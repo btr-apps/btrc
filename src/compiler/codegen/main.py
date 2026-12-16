@@ -22,6 +22,7 @@ from .hosted_abi import (
 )
 from .intrinsic_effects import IntrinsicEffectManifest
 from .native_headers import NativeHeaderDescriptionSet
+from .providers import native_providers
 from .runtime import RuntimeCatalogGenerator, RuntimeManifest, bootstrap_provider
 from .stdlib_symbols import StdlibSymbolIndexGenerator
 from .textmate import TextMateGrammarGenerator
@@ -300,6 +301,7 @@ class CompilerCodegenCommand:
                 *InfixOperatorGenerator(self._repository_root).artifacts(),
                 *NativeAbiCatalogGenerator(self._repository_root).artifacts(),
                 bootstrap,
+                *native_providers(self._repository_root),
                 *RuntimeCatalogGenerator(runtime, intrinsic_effects).artifacts(),
                 *HostedAbiCatalogGenerator(hosted_abi, targets).artifacts(),
                 *GpuCatalogGenerator(gpu).artifacts(),

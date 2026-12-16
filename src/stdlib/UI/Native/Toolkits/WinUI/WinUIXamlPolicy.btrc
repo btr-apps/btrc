@@ -1,0 +1,281 @@
+//! The UI thread owns one XAML session, its resource dictionaries and all
+//! attached islands. Windows supplies the handles and COM calls.
+
+struct BtrcXamlIsland {
+	void* host;
+	void* source;
+	void* bridge;
+};
+
+enum { XAML_FAILURE_SIZE = 512 };
+
+struct XamlSession {
+	uint32_t thread;
+	char failure[XAML_FAILURE_SIZE];
+	void* dispatcherQueue;
+	void* manager;
+	void* application;
+	void* styleMap;
+};
+
+@noThrow void copyReason(char* destination, size_t size, const char* text);
+@noThrow void threadFailure(char* reason, size_t size, uint32_t thread);
+@noThrow bool fail(char* reason, size_t size, const char* step, int result);
+@noThrow int notImplemented();
+@noThrow int noInterface();
+@noThrow int noPointer();
+@noThrow int failedOperation();
+@noThrow bool exists(const uint16_t* path);
+@noThrow size_t modulePath(bool runtime, uint16_t* path, size_t capacity);
+@noThrow int createResourceManager(const uint16_t* path, void** manager);
+@noThrow bool resourceHandler(const char* eventClass, int eventInterface, void** handler);
+@noThrow int btrcRtListen(void* object, int method, void* handler, int64_t* token);
+@noThrow int outOfMemory();
+@noThrow bool findWindowId();
+@noThrow int createOnThread(const char* name, int index, int method, void** instance);
+@noThrow int btrcRtSlotOf(int method);
+@noThrow void publishOuter(void* provider, int typeSlot, int byNameSlot, int xmlnsSlot);
+@noThrow void* createApplication();
+@noThrow void* xamlActivate(const char* name);
+@noThrow void* xamlCompose(const char* name, int factory, int method);
+@noThrow void btrcRtRelease(void* object);
+@noThrow void* btrcRtAs(void* object, int index);
+@noThrow int btrcRtCall(void* object, int method);
+@noThrow int btrcRtLastActivation();
+@noThrow int btrcRtGetObject(void* object, int method, void** value);
+@noThrow int btrcRtSetObject(void* object, int method, void* value);
+@noThrow int btrcRtSetInt(void* object, int method, int value);
+@noThrow int btrcRtVectorAppend(void* collection, void* element);
+@noThrow void* btrcRtObjectMap(void* collection);
+@noThrow int btrcRtMapLookup(void* map, void* key, void** value);
+@noThrow void* btrcRtBoxText(const char* text);
+@noThrow bool btrcWinIsDark();
+@noThrow void btrcWinFail(const char* message);
+@noThrow void* btrcWinNurseryWindow();
+@noThrow void* topWindow(void* host);
+@noThrow int parentId(void* host, uint64_t* parent);
+@noThrow int initializeIsland(void* source, uint64_t parent);
+@noThrow bool attachIsland(struct BtrcXamlIsland* island);
+@noThrow void detachIsland(struct BtrcXamlIsland* island);
+@noThrow int fitIsland(struct BtrcXamlIsland* island);
+@noThrow void islandFailure(int result);
+
+// The six IInspectable slots precede the three metadata methods.
+// Publish the table only after each method has its own usable slot.
+@noThrow
+bool buildOuter(void* provider) {
+	int type = btrcRtSlotOf(BTRC_RT_M_XamlMetadataProvider_GetXamlType);
+	int byName = btrcRtSlotOf(BTRC_RT_M_XamlMetadataProvider_GetXamlTypeByFullName);
+	int xmlns = btrcRtSlotOf(BTRC_RT_M_XamlMetadataProvider_GetXmlnsDefinitions);
+	if (type < 6 || type >= 9 || byName < 6 || byName >= 9 || xmlns < 6 || xmlns >= 9) { return false; }
+	if (type == byName || type == xmlns || byName == xmlns) { return false; }
+	publishOuter(provider, type, byName, xmlns);
+	return true;
+}
+
+@noThrow
+bool writeSuffix(Span<uint16_t> path, size_t at, Span<const uint16_t> suffix) {
+	if (at > path.length || suffix.length > path.length - at) { return false; }
+	for (size_t i = 0; i < suffix.length; i++) {
+		path.trySet(at + i, suffix.getOr(i, (uint16_t)0));
+	}
+	return true;
+}
+
+// Prefer the executable's <program>.pri, then resources.pri. The runtime
+// can only supply resources.pri next to Microsoft.UI.Xaml.dll.
+@noThrow
+bool resourceIndex(bool runtime, uint16_t* path, size_t capacity) {
+	size_t length = modulePath(runtime, path, capacity);
+	if (length == (size_t)0 || length >= capacity) { return false; }
+	Span<uint16_t> file = Span(path, capacity);
+	size_t base = length;
+	size_t dot = length;
+	while (base > (size_t)0) {
+		uint16_t unit = file.getOr(base - (size_t)1, (uint16_t)0);
+		if (unit == 92) { break; }
+		base--;
+		if (unit == '.' && dot == length) { dot = base; }
+	}
+	if (base == (size_t)0) { return false; }
+	if (!runtime && dot < length) {
+		uint16_t extension[5] = {'.', 'p', 'r', 'i', 0};
+		if (writeSuffix(file, dot, Span(extension)) && exists(path)) { return true; }
+	}
+	uint16_t filename[14] = {'r', 'e', 's', 'o', 'u', 'r', 'c', 'e', 's', '.', 'p', 'r', 'i', 0};
+	return writeSuffix(file, base, Span(filename)) && exists(path);
+}
+
+@noThrow
+void giveRuntimeResources(void* args, uint16_t* path, size_t capacity) {
+	if (!resourceIndex(true, path, capacity)) { return; }
+	void* manager = null;
+	int result = createResourceManager(path, &manager);
+	void* custom = result >= 0 ? btrcRtAs(manager, BTRC_RT_ResourceManager) : null;
+	btrcRtRelease(manager);
+	if (custom != null) {
+		btrcRtSetObject(args, BTRC_RT_M_ResourceManagerRequestedEventArgs_put_CustomResourceManager, custom);
+		btrcRtRelease(custom);
+	}
+}
+
+@noThrow
+bool offerRuntimeIndex(void* application, char* reason, size_t size) {
+	void* handler = null;
+	if (!resourceHandler("Microsoft.UI.Xaml.ResourceManagerRequestedEventArgs", BTRC_RT_ResourceManagerRequestedEventArgs, &handler)) {
+		return fail(reason, size, "the ResourceManagerRequested handler's type cannot be derived", noInterface());
+	}
+	int64_t token = 0;
+	int result = handler == null ? outOfMemory() : btrcRtListen(application, BTRC_RT_M_Application2_add_ResourceManagerRequested, handler, &token);
+	btrcRtRelease(handler);
+	if (result < 0) { return fail(reason, size, "the toolkit cannot give XAML the runtime's resources", result); }
+	return true;
+}
+
+@noThrow
+bool mergeControlStyles(struct XamlSession* session, char* reason, size_t size) {
+	/* The runtime's metadata gives XamlControlsResources no composing
+	 * factory, only a default constructor. */
+	void* styles = xamlActivate("Microsoft.UI.Xaml.Controls.XamlControlsResources");
+	if (styles == null) { return fail(reason, size, "the WinUI control styles (XamlControlsResources) cannot be made", btrcRtLastActivation()); }
+	void* dictionary = btrcRtAs(styles, BTRC_RT_ResourceDictionary);
+	btrcRtRelease(styles);
+	if (dictionary == null) { return fail(reason, size, "XamlControlsResources is not a ResourceDictionary", noInterface()); }
+	void* resources = null;
+	void* merged = null;
+	int result = btrcRtGetObject(session->application, BTRC_RT_M_Application_get_Resources, &resources);
+	if (result < 0 || resources == null) {
+		btrcRtRelease(dictionary);
+		return fail(reason, size, "the XAML application has no resources", result < 0 ? result : noPointer());
+	}
+	result = btrcRtGetObject(resources, BTRC_RT_M_ResourceDictionary_get_MergedDictionaries, &merged);
+	if (result >= 0) { result = btrcRtVectorAppend(merged, dictionary); }
+	btrcRtRelease(merged);
+	btrcRtRelease(resources);
+	if (result >= 0) { session->styleMap = btrcRtObjectMap(dictionary); }
+	btrcRtRelease(dictionary);
+	if (result < 0) { return fail(reason, size, "the WinUI control styles cannot be merged into the application's resources", result); }
+	return true;
+}
+
+@noThrow
+bool startOnce(struct XamlSession* session, uint16_t* path, size_t capacity, char* reason, size_t size) {
+	if (!findWindowId()) { return fail(reason, size, "the Windows App Runtime has no Windowing_GetWindowIdFromWindow in Microsoft.Internal.FrameworkUdk.dll", notImplemented()); }
+	int result = createOnThread("Microsoft.UI.Dispatching.DispatcherQueueController", BTRC_RT_DispatcherQueueControllerStatics,
+		BTRC_RT_M_DispatcherQueueControllerStatics_CreateOnCurrentThread, &session->dispatcherQueue);
+	if (result < 0) { return fail(reason, size, "a dispatcher queue cannot be made on this thread", result); }
+
+	void* controlsProvider = xamlActivate("Microsoft.UI.Xaml.XamlTypeInfo.XamlControlsXamlMetaDataProvider");
+	void* provider = btrcRtAs(controlsProvider, BTRC_RT_XamlMetadataProvider);
+	btrcRtRelease(controlsProvider);
+	if (provider == null) { return fail(reason, size, "the WinUI controls' metadata provider cannot be made", noInterface()); }
+	if (!buildOuter(provider)) {
+		btrcRtRelease(provider);
+		return fail(reason, size, "IXamlMetadataProvider has methods this toolkit does not know", notImplemented());
+	}
+	session->application = createApplication();
+	if (session->application == null) { return fail(reason, size, "the XAML application cannot be made", failedOperation()); }
+	if (!resourceIndex(false, path, capacity)) {
+		if (!resourceIndex(true, path, capacity)) {
+			return fail(reason, size, "the program has no resources.pri and the Windows App Runtime has none beside Microsoft.UI.Xaml.dll", failedOperation());
+		}
+		if (!offerRuntimeIndex(session->application, reason, size)) { return false; }
+	}
+	result = createOnThread("Microsoft.UI.Xaml.Hosting.WindowsXamlManager", BTRC_RT_WindowsXamlManagerStatics,
+		BTRC_RT_M_WindowsXamlManagerStatics_InitializeForCurrentThread, &session->manager);
+	if (result < 0) { return fail(reason, size, "XAML cannot start on this thread", result); }
+	return mergeControlStyles(session, reason, size);
+}
+
+@noThrow
+bool startXaml(struct XamlSession* session, uint32_t thread, uint16_t* path, size_t capacity, char* reason, size_t size) {
+	if (session->thread != 0u) {
+		if (session->thread == thread) { return true; }
+		threadFailure(reason, size, session->thread);
+		return false;
+	}
+	if (session->failure[0] != 0) {
+		copyReason(reason, size, &session->failure[0]);
+		return false;
+	}
+	if (startOnce(session, path, capacity, reason, size)) {
+		session->thread = thread;
+		return true;
+	}
+	copyReason(&session->failure[0], (size_t)XAML_FAILURE_SIZE, reason);
+	/* What was made is let go; the runtime stays in the package graph,
+	 * because its libraries are loaded and may still run. */
+	if (session->manager != null) { btrcRtCall(session->manager, BTRC_RT_M_Closable_Close); }
+	btrcRtRelease(session->manager);
+	session->manager = null;
+	btrcRtRelease(session->styleMap);
+	session->styleMap = null;
+	return false;
+}
+
+@noThrow
+void closeIsland(struct BtrcXamlIsland* island) {
+	if (island->source == null) { return; }
+	if (island->host != null) { detachIsland(island); }
+	btrcRtSetObject(island->source, BTRC_RT_M_DesktopWindowXamlSource_put_Content, null);
+	btrcRtRelease(island->bridge);
+	btrcRtCall(island->source, BTRC_RT_M_Closable_Close);
+	btrcRtRelease(island->source);
+	struct BtrcXamlIsland empty = {};
+	*island = empty;
+}
+
+@noThrow
+bool openIsland(struct BtrcXamlIsland* island, void* host, void* content) {
+	void* top = topWindow(host);
+	if (top == null || top == btrcWinNurseryWindow()) {
+		btrcWinFail("WinUI needs a window for the XAML host");
+		return false;
+	}
+	uint64_t parent = 0;
+	int result = parentId(host, &parent);
+	if (result < 0) { btrcWinFail("WinUI cannot identify the XAML host window"); return false; }
+	void* instance = xamlCompose("Microsoft.UI.Xaml.Hosting.DesktopWindowXamlSource", BTRC_RT_DesktopWindowXamlSourceFactory, BTRC_RT_M_DesktopWindowXamlSourceFactory_CreateInstance);
+	void* source = btrcRtAs(instance, BTRC_RT_DesktopWindowXamlSource);
+	btrcRtRelease(instance);
+	if (source == null) { btrcWinFail("WinUI cannot create DesktopWindowXamlSource"); return false; }
+	island->source = source;
+	island->host = host;
+	result = initializeIsland(source, parent);
+	void* bridge = null;
+	if (result >= 0) { result = btrcRtGetObject(source, BTRC_RT_M_DesktopWindowXamlSource_get_SiteBridge, &bridge); }
+	if (result >= 0) { result = btrcRtSetInt(bridge, BTRC_RT_M_DesktopChildSiteBridge_put_ResizePolicy, BTRC_XAML_RESIZE_CONTENT_TO_PARENT); }
+	island->bridge = btrcRtAs(bridge, BTRC_RT_DesktopSiteBridge);
+	btrcRtRelease(bridge);
+	void* root = btrcRtAs(content, BTRC_RT_UIElement);
+	if (result >= 0 && (root == null || island->bridge == null)) { result = noInterface(); }
+	if (result >= 0) { result = btrcRtSetObject(source, BTRC_RT_M_DesktopWindowXamlSource_put_Content, root); }
+	btrcRtRelease(root);
+	if (result >= 0 && !attachIsland(island)) { result = failedOperation(); }
+	if (result >= 0) { result = fitIsland(island); }
+	if (result >= 0) { result = btrcRtCall(island->bridge, BTRC_RT_M_DesktopSiteBridge_Show); }
+	if (result < 0) {
+		closeIsland(island);
+		islandFailure(result);
+		return false;
+	}
+	return true;
+}
+
+@noThrow
+void setElementStyle(void* styleMap, void* element, const char* key) {
+	void* name = styleMap == null ? null : btrcRtBoxText(key);
+	void* found = null;
+	if (name != null && btrcRtMapLookup(styleMap, name, &found) >= 0) {
+		void* style = btrcRtAs(found, BTRC_RT_Style);
+		if (style != null) { btrcRtSetObject(element, BTRC_RT_M_FrameworkElement_put_Style, style); }
+		btrcRtRelease(style);
+	}
+	btrcRtRelease(found);
+	btrcRtRelease(name);
+}
+
+@noThrow
+void applyTheme(void* element) {
+	btrcRtSetInt(element, BTRC_RT_M_FrameworkElement_put_RequestedTheme, btrcWinIsDark() ? BTRC_XAML_THEME_DARK : BTRC_XAML_THEME_LIGHT);
+}

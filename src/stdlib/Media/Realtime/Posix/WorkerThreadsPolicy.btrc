@@ -1,0 +1,114 @@
+//! Worker scheduling for Linux and Android. Registration and CPU
+//! discovery run during setup. A realtime worker checks for overruns at
+//! the existing job checkpoints and only yields on its own thread.
+
+@noThrow long long btrcRealtimePlatformNow();
+@noThrow int pxSetFifo(int priority);
+@noThrow int pxAllowed();
+@noThrow struct WorkerPriority pxGetNice(int tid);
+@noThrow int pxSetNice(int tid, int priority);
+@noThrow int pxGrant(int* ids, int count, int priority, int* promoted);
+@noThrow long long pxFrequency(int cpu);
+@noThrow int pxNap(int nanoseconds);
+@noThrow int pxRealtime();
+
+// FIFO workers should run above the ALSA driver (70). Android uses the
+// urgent audio nice level if FIFO is unavailable.
+enum { POSIX_AUDIO = 75, POSIX_URGENT = -19 };
+
+struct PosixDriver {
+    int previous;
+    bool changed;
+};
+
+// RLIMIT_RTTIME is in microseconds. Preserve a stricter process limit,
+// including an explicit zero. An unbounded hard limit gets a finite guard.
+@noThrow uint64_t posixLimit(uint64_t current, uint64_t hard, uint64_t unlimited) {
+    uint64_t soft = hard == unlimited ? (uint64_t)200000 : hard >> (uint64_t)1;
+    return current < soft ? current : soft;
+}
+
+@noThrow int posixFifo(int low, int high) {
+    if (low < 0 || high < low) { return 0; }
+    int target = POSIX_AUDIO > high ? high : POSIX_AUDIO;
+    if (low > target) { target = low; }
+    if (pxSetFifo(target) != 0) { return 1; }
+    int allowed = pxAllowed();
+    if (allowed <= 0 || allowed < low || allowed >= target) { return 0; }
+    return pxSetFifo(allowed);
+}
+
+@noThrow int posixWorker(int tid, bool mobile) {
+    return mobile ? pxSetNice(tid, POSIX_URGENT) : 0;
+}
+
+// Retry through RealtimeKit in one batch on the owner, leaving workers
+// free of service calls. A driver has no pool and applies individually.
+@noThrow int posixGrant(int* ids, int count, int* promoted) {
+    if (count <= 0) { return 0; }
+    return pxGrant(ids, count, POSIX_AUDIO, promoted);
+}
+
+@noThrow int posixPromote(struct PosixDriver* state, int tid, bool mobile, int low, int high) {
+    if (posixFifo(low, high) != 0) { return 1; }
+    if (state == null) { return posixWorker(tid, mobile); }
+    if (!mobile) {
+        int granted = 0;
+        return posixGrant(&tid, 1, &granted) == 1 ? 1 : 0;
+    }
+    if (state->changed) { return 1; }
+    struct WorkerPriority previous = pxGetNice(tid);
+    if (!previous.valid || posixWorker(tid, true) == 0) { return 0; }
+    state->previous = previous.value;
+    state->changed = true;
+    return 1;
+}
+
+@noThrow int posixRestore(struct PosixDriver* state, int tid) {
+    if (!state->changed) { return 1; }
+    if (pxSetNice(tid, state->previous) == 0) { return 0; }
+    state->changed = false;
+    return 1;
+}
+
+// Use all online cores unless the kernel provides comparable clock data
+// for every CPU. The largest reported class is the performance cluster.
+@noThrow int posixCores(int online) {
+    if (online < 1) { return 1; }
+    long long fastest = 0LL;
+    int count = 0;
+    for (int cpu = 0; cpu < online; cpu++) {
+        long long frequency = pxFrequency(cpu);
+        if (frequency <= 0LL) { return online; }
+        if (frequency > fastest) {
+            fastest = frequency;
+            count = 1;
+        } else if (frequency == fastest) {
+            count++;
+        }
+    }
+    return count;
+}
+
+// RealtimeKit commonly grants 200 ms of continuous CPU. Block briefly
+// after 10 ms with no real sleep, counting a futex timeout as a sleep.
+@noThrow long long posixYield(long long lastBlocked, long long now) {
+    if (lastBlocked == 0LL || now < lastBlocked) { return now; }
+    if (now - lastBlocked >= 10000000LL && pxNap(50000) != 0) {
+        return btrcRealtimePlatformNow();
+    }
+    return lastBlocked;
+}
+
+@noThrow int posixCheck(long long seen, long long demotions) {
+    return seen == demotions ? 1 : pxRealtime();
+}
+
+@noThrow bool posixHintEnabled(int workers, long long period) {
+    return workers > 0 && period > 0LL;
+}
+
+@noThrow long long posixDuration(long long first, long long end) {
+    if (first <= 0LL || end <= first) { return 0LL; }
+    return end - first;
+}

@@ -1,0 +1,1140 @@
+//! The browser backend's handle ownership and packed WebGPU calls.
+//! Handles retain JavaScript object IDs for their full native lifetime.
+//! The Emscripten boundary consumes transient packets before this stack
+//! frame returns. Only registered mirrors are retained until destruction.
+
+struct BtrcGpuDevice {
+    int id;
+    struct BtrcGpuDeviceInfo info;
+    uint32_t alignmentMask;
+};
+
+struct BtrcGpuBuffer {
+    struct BtrcGpuDevice* device;
+    int id;
+    uint64_t size;
+    /* The host mirror; null for DEVICE storage. */
+    unsigned char* mirror;
+    /* The host's changes not yet written to the GPUBuffer, [begin, end).
+     * JavaScript reads and clears both words at batch_submit. */
+    uint32_t dirty[2];
+};
+
+struct BtrcGpuTexture {
+    struct BtrcGpuDevice* device;
+    int id;
+    uint32_t format;
+};
+
+struct BtrcGpuSampler {
+    struct BtrcGpuDevice* device;
+    int id;
+};
+
+// The shader descriptors belong to the caller. Retain only the slot
+// classification and uniform placement needed when recording commands.
+struct WgStageLayout {
+    uint32_t stage;
+    uint32_t uniformBytes;
+    uint32_t uniformStride;
+    uint32_t slots[BTRC_GPU_MAX_BINDING_SLOTS];
+};
+
+struct BtrcGpuPipeline {
+    struct WgStageLayout primary;
+    struct WgStageLayout pixel;
+    struct BtrcGpuDevice* device;
+    int id;
+};
+
+struct BtrcGpuBatch {
+    uint32_t uniformCursor;
+    struct BtrcGpuDevice* device;
+    int id;
+};
+
+struct BtrcGpuFence {
+    int id;
+};
+
+struct BtrcGpuSurface {
+    struct BtrcGpuDevice* device;
+    int id;
+    /* The texture every acquired frame lends: one record for the surface's
+     * life, resolved to the canvas's current texture at encode time. */
+    struct BtrcGpuTexture frame;
+    struct BtrcGpuSurfaceFrame current;
+    uint32_t colorSpaces;
+    uint32_t preferredFormat;
+};
+
+struct BtrcGpuOcclusionPool {
+    struct BtrcGpuDevice* device;
+    int id;
+    uint32_t count;
+    uint64_t* mirror;
+};
+
+@noThrow void* calloc(size_t count, size_t size);
+@noThrow void free(void* bytes);
+@noThrow void* memset(void* bytes, int value, size_t size);
+@noThrow void* memcpy(void* target, const void* bytes, size_t size);
+@noThrow uint32_t wg_format_texel_size(uint32_t format);
+
+@noThrow bool wg_fail(struct BtrcGpuError* error, uint32_t status, const char* format);
+@noThrow bool wg_fail_d(struct BtrcGpuError* error, uint32_t status, const char* format, int value);
+@noThrow bool wg_fail_lll(struct BtrcGpuError* error, uint32_t status, const char* format, unsigned long long size, unsigned long long source, unsigned long long destination);
+@noThrow bool wg_fail_l(struct BtrcGpuError* error, uint32_t status, const char* format, unsigned long long size);
+@noThrow bool wg_fail_s(struct BtrcGpuError* error, uint32_t status, const char* format, const char* name);
+@noThrow bool wg_fail_ss(struct BtrcGpuError* error, uint32_t status, const char* format, const char* name, const char* binding);
+@noThrow bool wg_fail_su(struct BtrcGpuError* error, uint32_t status, const char* format, const char* name, uint32_t index);
+@noThrow bool wg_fail_suu(struct BtrcGpuError* error, uint32_t status, const char* format, const char* name, uint32_t count, uint32_t limit);
+@noThrow bool wg_fail_u(struct BtrcGpuError* error, uint32_t status, const char* format, uint32_t kind);
+@noThrow bool wg_fail_uuu(struct BtrcGpuError* error, uint32_t status, const char* format, uint32_t alignment, uint32_t slot, uint32_t offset);
+@noThrow bool wg_fail_uu(struct BtrcGpuError* error, uint32_t status, const char* format, uint32_t count, uint32_t limit);
+
+@noThrow void wg_install();
+@noThrow int btrcWgHasApi();
+@noThrow int btrcWgProbe();
+@noThrow int btrcWgDeviceOpen(int lowPower, double* info, char* name, struct BtrcGpuError* error);
+@noThrow void btrcWgDeviceClose(int device);
+@noThrow int btrcWgWaitIdle(int device, double milliseconds);
+@noThrow int btrcWgDeviceLost(int device, struct BtrcGpuError* error);
+@noThrow int btrcWgBufferCreate(int device, double size, double aligned, int usage, unsigned char* mirror, uint32_t* dirty, const char* label, struct BtrcGpuError* error);
+@noThrow void btrcWgBufferDestroy(int buffer);
+@noThrow int btrcWgTextureCreate(int device, int dimension, int format, int width, int height, int depth, int mips, int samples, int usage, int depthFormat, int stencil, const char* label, struct BtrcGpuError* error);
+@noThrow void btrcWgTextureDestroy(int texture);
+@noThrow int btrcWgSamplerCreate(int device, int minFilter, int magFilter, int mipFilter, int addressU, int addressV, int addressW, int anisotropy, struct BtrcGpuError* error);
+@noThrow void btrcWgDrop(int object);
+@noThrow int btrcWgComputePipeline(int device, const uint32_t* shader, struct BtrcGpuError* error);
+@noThrow int btrcWgRenderPipeline(int device, const uint32_t* words, struct BtrcGpuError* error);
+@noThrow int btrcWgBatchBegin(int device, struct BtrcGpuError* error);
+@noThrow void btrcWgBatchDiscard(int batch);
+@noThrow int btrcWgSubmit(int batch, struct BtrcGpuError* error);
+@noThrow void btrcWgDispatch(int batch, int pipeline, const uint32_t* words, double x, double y, double z, int indirect, double indirectOffset, int aliased);
+@noThrow void btrcWgCopyBuffer(int batch, int source, double sourceOffset, int destination, double destinationOffset, double size, double whole);
+@noThrow void btrcWgCopyTexture(int batch, const uint32_t* source, const uint32_t* destination);
+@noThrow void btrcWgCopyTexels(int batch, int buffer, const uint32_t* region, double offset, double bytesPerRow, double rowsPerImage, double end, int rows, int toTexture);
+@noThrow void btrcWgGenerateMipmaps(int batch, int texture);
+@noThrow void btrcWgRenderBegin(int batch, const uint32_t* words, const float* clears, double clearDepth);
+@noThrow void btrcWgRenderEnd(int batch);
+@noThrow void btrcWgSetViewport(int batch, double x, double y, double width, double height, double minDepth, double maxDepth);
+@noThrow void btrcWgSetScissor(int batch, double x, double y, double width, double height);
+@noThrow void btrcWgSetStencilReference(int batch, double reference);
+@noThrow void btrcWgSetBlendConstants(int batch, double r, double g, double b, double a);
+@noThrow void btrcWgSetVertexBuffer(int batch, int index, int buffer, double offset);
+@noThrow void btrcWgSetIndexBuffer(int batch, int buffer, int format, double offset);
+@noThrow void btrcWgDraw(int batch, int pipeline, const uint32_t* vertex, const uint32_t* pixel, const uint32_t* draw);
+@noThrow int btrcWgFenceState(int fence);
+@noThrow int btrcWgFenceWait(int fence, double milliseconds);
+@noThrow void btrcWgFenceError(int fence, struct BtrcGpuError* error);
+@noThrow int btrcWgSurfaceCreate(int device, const char* selector, uint32_t* properties, struct BtrcGpuError* error);
+@noThrow int btrcWgSurfaceConfigure(int surface, int width, int height, int format, int extended, int readable, int transparent, int colorSpace, struct BtrcGpuError* error);
+@noThrow int btrcWgSurfaceAcquire(int surface, uint32_t* size, struct BtrcGpuError* error);
+@noThrow void btrcWgSurfaceDestroy(int surface);
+@noThrow int btrcWgOcclusionPoolCreate(int device, int count, uint64_t* mirror, struct BtrcGpuError* error);
+@noThrow void btrcWgOcclusionPoolDestroy(int pool);
+@noThrow void btrcWgBatchOcclusionReset(int batch, int pool, int first, int count);
+@noThrow void btrcWgBatchOcclusionBegin(int batch, int pool, int slot);
+@noThrow void btrcWgBatchOcclusionEnd(int batch);
+@noThrow void btrcWgBufferSetReadbackLimit(int bufferId, double limitBytes);
+@noThrow void btrcWgBatchNoteReadbackRange(int batchId, int bufferId, double begin, double end, double length);
+
+
+// JavaScript uses milliseconds. A negative timeout denotes an unbounded wait.
+@noThrow double wg_milliseconds(uint64_t nanoseconds) {
+    return nanoseconds == ~(uint64_t)0 ? -1.0 : (double)nanoseconds / 1000000.0;
+}
+
+@noThrow bool wg_probe(int* known) {
+    if (*known < 0) {
+        // A second probe can arrive while the browser is awaiting a device.
+        *known = 0;
+        wg_install();
+        if (btrcWgHasApi() != 0) { *known = btrcWgProbe(); }
+    }
+    return *known == 1;
+}
+
+@noThrow struct BtrcGpuDevice* wg_device_open(const struct BtrcGpuDeviceDescriptor* descriptor, struct BtrcGpuError* error) {
+    double limits[8] = {};
+    struct BtrcGpuDevice* device;
+    wg_install();
+    if (descriptor->deviceIndex > 0) {
+        wg_fail_d(error, BTRC_GPU_UNAVAILABLE, "WebGPU: a browser offers one adapter; there is no adapter %d", (int)descriptor->deviceIndex);
+        return (struct BtrcGpuDevice*)0;
+    }
+    device = (struct BtrcGpuDevice*)calloc((size_t)1, sizeof(struct BtrcGpuDevice));
+    if (device == null) {
+        wg_fail(error, BTRC_GPU_OUT_OF_MEMORY, "WebGPU: out of memory opening a device");
+        return (struct BtrcGpuDevice*)0;
+    }
+    device->id = btrcWgDeviceOpen(descriptor->preferLowPower ? 1 : 0, limits, device->info.name, error);
+    if (device->id == 0) {
+        free(device);
+        return (struct BtrcGpuDevice*)0;
+    }
+    device->alignmentMask = (uint32_t)limits[7] - 1u;
+    device->info.backend = BTRC_GPU_BACKEND_WEBGPU;
+    /* WGSL has no 64-bit integers, no 16-bit floats and no 8-bit or 16-bit
+     * storage, and a write texture names its format, so none of those
+     * features is offered. A browser shares no memory with the page. */
+    device->info.features = BTRC_GPU_FEATURE_RENDER | BTRC_GPU_FEATURE_INDIRECT;
+    device->info.maxBufferSize = (uint64_t)limits[0];
+    device->info.maxBufferBindingSize = (uint64_t)limits[1];
+    /* The uniform block is a read-only storage buffer, so it shares the
+     * storage binding limit. */
+    device->info.maxUniformBlockSize = (uint64_t)limits[1];
+    device->info.totalMemory = 0u;
+    device->info.maxTextureDimension2D = (uint32_t)limits[2];
+    device->info.maxTextureDimension3D = (uint32_t)limits[3];
+    device->info.maxTextureArrayLayers = (uint32_t)limits[4];
+    device->info.maxSampleCount = 4u;
+    device->info.maxWorkgroupTotal = (uint32_t)limits[5];
+    device->info.maxWorkgroupsPerDimension = (uint32_t)limits[6];
+    return device;
+}
+
+@noThrow void wg_device_close(struct BtrcGpuDevice* device) {
+    btrcWgDeviceClose(device->id);
+    free(device);
+}
+
+@noThrow void wg_device_info(struct BtrcGpuDevice* device, struct BtrcGpuDeviceInfo* info) { *info = device->info; }
+
+@noThrow bool wg_device_wait_idle(struct BtrcGpuDevice* device, uint64_t timeoutNanoseconds, struct BtrcGpuError* error) {
+    if (btrcWgWaitIdle(device->id, wg_milliseconds(timeoutNanoseconds)) != 0) { return true; }
+    return wg_fail(error, BTRC_GPU_TIMEOUT, "WebGPU: submitted work did not complete within the time limit");
+}
+
+/* ------------------------------------------------------------------ */
+/* Buffers, textures, samplers                                         */
+/* ------------------------------------------------------------------ */
+
+@noThrow @realtime uint64_t wg_word_size(uint64_t bytes) {
+    return (bytes + (uint64_t)3) & ~(uint64_t)3;
+}
+
+@noThrow struct BtrcGpuBuffer* wg_buffer_create(struct BtrcGpuDevice* device, const struct BtrcGpuBufferDescriptor* descriptor, struct BtrcGpuError* error) {
+    if (descriptor->size > ~(uint64_t)0 - (uint64_t)3) {
+        wg_fail(error, BTRC_GPU_OUT_OF_MEMORY, "WebGPU: buffer size exceeds the aligned address range");
+        return null;
+    }
+    struct BtrcGpuBuffer* buffer = (struct BtrcGpuBuffer*)calloc((size_t)1, sizeof(struct BtrcGpuBuffer));
+    if (buffer == null) {
+        wg_fail(error, BTRC_GPU_OUT_OF_MEMORY, "WebGPU: out of memory creating a buffer");
+        return (struct BtrcGpuBuffer*)0;
+    }
+    buffer->device = device;
+    buffer->size = descriptor->size;
+    uint64_t aligned = wg_word_size(buffer->size);
+    if (descriptor->storage != BTRC_GPU_STORAGE_DEVICE) {
+        /* Whole words, zeroed like the GPUBuffer, so an upload may read to
+         * the padded end. */
+        if (descriptor->size <= (uint64_t)(~(size_t)0) - 3u) {
+            buffer->mirror = (unsigned char*)calloc((size_t)1, (size_t)aligned);
+        }
+        if (buffer->mirror == null) {
+            free(buffer);
+            wg_fail_l(error, BTRC_GPU_OUT_OF_MEMORY, "WebGPU: out of memory for the host copy of a %llu-byte buffer", (unsigned long long)descriptor->size);
+            return (struct BtrcGpuBuffer*)0;
+        }
+    }
+    buffer->id = btrcWgBufferCreate(device->id, (double)buffer->size, (double)aligned, (int)descriptor->usage, buffer->mirror, buffer->dirty, descriptor->label, error);
+    if (buffer->id == 0) {
+        free(buffer->mirror);
+        free(buffer);
+        return (struct BtrcGpuBuffer*)0;
+    }
+    return buffer;
+}
+
+@noThrow void wg_buffer_destroy(struct BtrcGpuBuffer* buffer) {
+    btrcWgBufferDestroy(buffer->id);
+    free(buffer->mirror);
+    free(buffer);
+}
+
+@noThrow void* wg_buffer_contents(struct BtrcGpuBuffer* buffer) { return buffer->mirror; }
+
+@noThrow void wg_buffer_did_modify(struct BtrcGpuBuffer* buffer, uint64_t offset, uint64_t size) {
+    if (buffer->mirror == null || size == 0u || offset >= buffer->size) { return; }
+    uint64_t end = size > buffer->size - offset ? buffer->size : offset + size;
+    wg_merge_upload(Span(buffer->dirty), (uint32_t)offset & ~3u, (uint32_t)wg_word_size(end));
+}
+
+@noThrow @realtime void wg_merge_upload(Span<uint32_t> dirty, uint32_t begin, uint32_t end) {
+    bool empty = dirty[1] <= dirty[0];
+    if (empty || begin < dirty[0]) { dirty[0] = begin; }
+    if (empty || end > dirty[1]) { dirty[1] = end; }
+}
+
+@noThrow struct BtrcGpuTexture* wg_texture_create(struct BtrcGpuDevice* device, const struct BtrcGpuTextureDescriptor* descriptor, struct BtrcGpuError* error) {
+    if (btrcWgDeviceLost(device->id, error) != 0) { return null; }
+    if (descriptor->sampleCount != 1u && descriptor->sampleCount != 4u) {
+        wg_fail_u(error, BTRC_GPU_UNSUPPORTED, "WebGPU: a texture has 1 or 4 samples, not %u", descriptor->sampleCount);
+        return null;
+    }
+    if (descriptor->dimension == BTRC_GPU_TEXTURE_1D_ARRAY) {
+        wg_fail(error, BTRC_GPU_UNSUPPORTED, "WebGPU: 1D array textures are not supported");
+        return null;
+    }
+    uint32_t format = descriptor->format;
+    bool stencil = format == BTRC_GPU_FORMAT_DEPTH32_FLOAT_STENCIL8;
+    bool depth = stencil || format == BTRC_GPU_FORMAT_DEPTH32_FLOAT;
+    bool integer = format == BTRC_GPU_FORMAT_R16_UINT || format == BTRC_GPU_FORMAT_R32_UINT || format == BTRC_GPU_FORMAT_R32_SINT;
+    uint32_t usage = descriptor->usage;
+    if (descriptor->mipLevels > 1u && !depth && !integer && descriptor->dimension != BTRC_GPU_TEXTURE_1D) {
+        usage |= BTRC_GPU_TEXTURE_SAMPLED | BTRC_GPU_TEXTURE_RENDER_TARGET;
+    }
+    struct BtrcGpuTexture* texture = (struct BtrcGpuTexture*)calloc((size_t)1, sizeof(struct BtrcGpuTexture));
+    if (texture == null) {
+        wg_fail(error, BTRC_GPU_OUT_OF_MEMORY, "WebGPU: out of memory creating a texture");
+        return (struct BtrcGpuTexture*)0;
+    }
+    texture->device = device;
+    texture->format = descriptor->format;
+    /* DEPTH32_FLOAT_STENCIL8 is `depth32float-stencil8` where the device has
+     * that feature and `depth24plus-stencil8`, which every device has,
+     * where it does not: the stencil is the same and the depth is coarser. */
+    texture->id = btrcWgTextureCreate(device->id, (int)descriptor->dimension, (int)descriptor->format, (int)descriptor->width, (int)descriptor->height, (int)descriptor->depthOrLayers, (int)descriptor->mipLevels, (int)descriptor->sampleCount, (int)usage, depth ? 1 : 0, stencil ? 1 : 0, descriptor->label, error);
+    if (texture->id == 0) {
+        free(texture);
+        return (struct BtrcGpuTexture*)0;
+    }
+    return texture;
+}
+
+@noThrow void wg_texture_destroy(struct BtrcGpuTexture* texture) {
+    btrcWgTextureDestroy(texture->id);
+    free(texture);
+}
+
+@noThrow struct BtrcGpuSampler* wg_sampler_create(struct BtrcGpuDevice* device, const struct BtrcGpuSamplerDescriptor* descriptor, struct BtrcGpuError* error) {
+    struct BtrcGpuSampler* sampler = (struct BtrcGpuSampler*)calloc((size_t)1, sizeof(struct BtrcGpuSampler));
+    if (sampler == null) {
+        wg_fail(error, BTRC_GPU_OUT_OF_MEMORY, "WebGPU: out of memory creating a sampler");
+        return (struct BtrcGpuSampler*)0;
+    }
+    sampler->device = device;
+    bool linear = descriptor->minFilter == BTRC_GPU_FILTER_LINEAR && descriptor->magFilter == BTRC_GPU_FILTER_LINEAR &&
+                  descriptor->mipFilter == BTRC_GPU_FILTER_LINEAR;
+    uint32_t anisotropy = linear && descriptor->maxAnisotropy > 1u ? descriptor->maxAnisotropy : 1u;
+    sampler->id = btrcWgSamplerCreate(device->id, (int)descriptor->minFilter, (int)descriptor->magFilter, (int)descriptor->mipFilter, (int)descriptor->addressU, (int)descriptor->addressV, (int)descriptor->addressW, anisotropy > 16u ? 16 : (int)anisotropy, error);
+    if (sampler->id == 0) {
+        free(sampler);
+        return (struct BtrcGpuSampler*)0;
+    }
+    return sampler;
+}
+
+@noThrow void wg_sampler_destroy(struct BtrcGpuSampler* sampler) {
+    btrcWgDrop(sampler->id);
+    free(sampler);
+}
+
+@noThrow struct BtrcGpuOcclusionPool* wg_occlusion_pool_create(struct BtrcGpuDevice* device, uint32_t count, struct BtrcGpuError* error) {
+    struct BtrcGpuOcclusionPool* pool = (struct BtrcGpuOcclusionPool*)calloc((size_t)1, sizeof(struct BtrcGpuOcclusionPool));
+    if (pool == null) {
+        wg_fail(error, BTRC_GPU_OUT_OF_MEMORY, "WebGPU: out of memory creating an occlusion query pool");
+        return (struct BtrcGpuOcclusionPool*)0;
+    }
+    pool->mirror = (uint64_t*)calloc((size_t)count, sizeof(uint64_t));
+    if (pool->mirror == null) {
+        free(pool);
+        wg_fail(error, BTRC_GPU_OUT_OF_MEMORY, "WebGPU: out of memory allocating an occlusion query mirror");
+        return (struct BtrcGpuOcclusionPool*)0;
+    }
+    pool->device = device;
+    pool->count = count;
+    pool->id = btrcWgOcclusionPoolCreate(device->id, (int)count, pool->mirror, error);
+    if (pool->id == 0) {
+        free(pool->mirror);
+        free(pool);
+        return (struct BtrcGpuOcclusionPool*)0;
+    }
+    return pool;
+}
+
+@noThrow void wg_occlusion_pool_destroy(struct BtrcGpuOcclusionPool* pool) {
+    if (pool == null) { return; }
+    btrcWgOcclusionPoolDestroy(pool->id);
+    free(pool->mirror);
+    free(pool);
+}
+
+@noThrow bool wg_query_range(struct BtrcGpuDevice* device, struct BtrcGpuOcclusionPool* pool, uint32_t first, uint32_t count, struct BtrcGpuError* error) {
+    if (pool == null || pool->device != device || first > pool->count || count > pool->count - first) {
+        return wg_fail(error, BTRC_GPU_INVALID_ARGUMENT, "WebGPU: invalid occlusion query range");
+    }
+    return true;
+}
+
+@noThrow bool wg_occlusion_pool_reset(struct BtrcGpuDevice* device, struct BtrcGpuOcclusionPool* pool, uint32_t first, uint32_t count, struct BtrcGpuError* error) {
+    if (!wg_query_range(device, pool, first, count, error)) { return false; }
+    memset(pool->mirror + first, 0, (size_t)count * sizeof(uint64_t));
+    return true;
+}
+
+@noThrow bool wg_occlusion_pool_read(struct BtrcGpuDevice* device, struct BtrcGpuOcclusionPool* pool, uint32_t first, uint32_t count, uint64_t* outSamples, struct BtrcGpuError* error) {
+    if (!wg_query_range(device, pool, first, count, error)) { return false; }
+    if (btrcWgDeviceLost(device->id, error) != 0) { return false; }
+    memcpy(outSamples, pool->mirror + first, (size_t)count * sizeof(uint64_t));
+    return true;
+}
+
+
+
+/* WGSL descriptors pinned for a single browser call. The binding and
+ * specialization records are indexed in 32-bit words on both sides. */
+enum {
+    WG_SHADER_WORDS = 8,
+    WG_BINDING_WORDS = 6,
+    WG_RENDER_WORDS = 27,
+    WG_TARGET_WORDS = 9,
+    WG_RESOURCE_WORDS = 6,
+    WG_GROUP_HEADER = 5,
+    WG_UNIFORM_CHUNK = 65536,
+    WG_FILTERED_TEXTURE = 7,
+    WG_WRITABLE_BUFFER = 8
+};
+
+@noThrow const char* wg_label(const char* name) {
+    if (name == null) { return "<unnamed>"; }
+    return name;
+}
+
+struct WgShaderPack {
+    struct WgStageLayout layout;
+    uint32_t words[WG_SHADER_WORDS];
+    uint32_t bindings[BTRC_GPU_MAX_BINDING_SLOTS * WG_BINDING_WORDS];
+    double* constants;
+};
+
+@noThrow @realtime uint32_t wg_binding_kind(const struct BtrcGpuBindingDescriptor* binding) {
+    if (binding->kind == BTRC_GPU_BINDING_BUFFER && binding->access != BTRC_GPU_ACCESS_READ) { return WG_WRITABLE_BUFFER; }
+    if (binding->kind == BTRC_GPU_BINDING_SAMPLED_TEXTURE && binding->sampleType == BTRC_GPU_SAMPLE_FLOAT &&
+        binding->dimension != BTRC_GPU_TEXTURE_2D_MS) { return WG_FILTERED_TEXTURE; }
+    return binding->kind;
+}
+
+@noThrow @realtime void wg_pack_binding(Span<uint32_t> words, uint32_t index, const struct BtrcGpuBindingDescriptor* binding, uint32_t kind) {
+    uint32_t at = index * WG_BINDING_WORDS;
+    words[at] = binding->slot;
+    words[at + 1u] = kind;
+    words[at + 2u] = binding->access;
+    words[at + 3u] = binding->dimension;
+    words[at + 4u] = binding->sampleType;
+    words[at + 5u] = binding->format;
+}
+
+@noThrow bool wg_pack_shader(struct BtrcGpuDevice* device, const struct BtrcGpuShaderDescriptor* shader, struct WgShaderPack* pack, struct BtrcGpuError* error) {
+    const struct BtrcGpuShaderPayload* payload = (const struct BtrcGpuShaderPayload*)0;
+    const char* name = wg_label(shader->name);
+    memset(pack, 0, sizeof(struct WgShaderPack));
+    pack->layout.stage = shader->stage;
+    for (uint32_t index = 0u; index < shader->payloadCount; index++) {
+        if (shader->payloads[index].format == BTRC_GPU_PAYLOAD_WGSL) { payload = &shader->payloads[index]; }
+    }
+    if (payload == null || payload->data == null || payload->entry == null) { return wg_fail_s(error, BTRC_GPU_SHADER_REJECTED, "WebGPU: shader '%.80s' carries no WGSL payload; compile it with --gpu-target wgsl", name); }
+    if (shader->bindingCount > BTRC_GPU_MAX_BINDING_SLOTS) { return wg_fail_suu(error, BTRC_GPU_SHADER_REJECTED, "WebGPU: shader '%.80s' declares %u bindings; at most %u exist", name, (uint32_t)shader->bindingCount, (uint32_t)BTRC_GPU_MAX_BINDING_SLOTS); }
+    for (uint32_t index = 0u; index < shader->bindingCount; index++) {
+        const struct BtrcGpuBindingDescriptor* binding = &shader->bindings[index];
+        if (binding->kind == BTRC_GPU_BINDING_STORAGE_TEXTURE && binding->format == BTRC_GPU_FORMAT_UNDEFINED) { return wg_fail_ss(error, BTRC_GPU_UNSUPPORTED, "WebGPU: shader '%.80s': the write texture '%.60s' names no format, which WGSL requires", name, wg_label(binding->name)); }
+        if (binding->slot >= BTRC_GPU_MAX_BINDING_SLOTS) {
+            return wg_fail_su(error, BTRC_GPU_SHADER_REJECTED, "WebGPU: shader '%.80s' has an invalid binding slot %u", name, binding->slot);
+        }
+        uint32_t kind = wg_binding_kind(binding);
+        if (kind == BTRC_GPU_BINDING_UNIFORM_BLOCK) {
+            if (shader->uniformSize > ~3u) {
+                return wg_fail_s(error, BTRC_GPU_SHADER_REJECTED, "WebGPU: shader '%.80s' has an oversized uniform block", name);
+            }
+            uint32_t bytes = shader->uniformSize == 0u ? 4u : (uint32_t)wg_word_size(shader->uniformSize);
+            pack->layout.uniformBytes = bytes;
+            pack->layout.uniformStride = (bytes + device->alignmentMask) & ~device->alignmentMask;
+        }
+        pack->layout.slots[binding->slot] = kind;
+        wg_pack_binding(Span(pack->bindings), index, binding, kind);
+    }
+    if (shader->specializationCount != 0u) {
+        if (shader->specializationTypes == null) {
+            return wg_fail_s(error, BTRC_GPU_SHADER_REJECTED, "WebGPU: shader '%.80s' declares constants without types", name);
+        }
+        pack->constants = (double*)calloc((size_t)shader->specializationCount, sizeof(double));
+        if (pack->constants == null) { return wg_fail_s(error, BTRC_GPU_OUT_OF_MEMORY, "WebGPU: out of memory packing the constants of shader '%.80s'", name); }
+        for (uint32_t index = 0u; index < shader->specializationCount; index++) {
+            uint32_t type = shader->specializationTypes[index];
+            uint64_t value = shader->specializationValues != null ? shader->specializationValues[index] : 0u;
+            if (type == BTRC_GPU_SPECIALIZE_I64 || type == BTRC_GPU_SPECIALIZE_U64 || type == BTRC_GPU_SPECIALIZE_F16 || type == BTRC_GPU_SPECIALIZE_BF16) {
+                free(pack->constants);
+                pack->constants = null;
+                return wg_fail_su(error, BTRC_GPU_UNSUPPORTED, "WebGPU: shader '%.80s': constant %u has a 64-bit or 16-bit float type, which WGSL does not have", name, (uint32_t)index);
+            }
+            // WGSL transports overrides as doubles. An F32 override is
+            // declared as u32 and bitcast in the shader, preserving its bits.
+            uint32_t low = (uint32_t)value;
+            if (type == BTRC_GPU_SPECIALIZE_I32) { pack->constants[index] = (double)(int32_t)low; }
+            else if (type == BTRC_GPU_SPECIALIZE_BOOL) { pack->constants[index] = low != 0u ? 1.0 : 0.0; }
+            else { pack->constants[index] = (double)low; }
+        }
+    }
+    pack->words[0] = (uint32_t)(uintptr_t)payload->data;
+    pack->words[1] = (uint32_t)(uintptr_t)payload->entry;
+    pack->words[2] = (uint32_t)(uintptr_t)shader->name;
+    pack->words[3] = (uint32_t)(uintptr_t)pack->bindings;
+    pack->words[4] = shader->bindingCount;
+    pack->words[5] = (uint32_t)(uintptr_t)pack->constants;
+    pack->words[6] = shader->specializationCount;
+    pack->words[7] = shader->uniformSize;
+    return true;
+}
+
+@noThrow struct BtrcGpuPipeline* wg_pipeline_wrap(struct BtrcGpuDevice* device, int id, const struct WgStageLayout* primary, const struct WgStageLayout* pixel, struct BtrcGpuError* error) {
+    struct BtrcGpuPipeline* pipeline;
+    if (id == 0) { return (struct BtrcGpuPipeline*)0; }
+    pipeline = (struct BtrcGpuPipeline*)calloc((size_t)1, sizeof(struct BtrcGpuPipeline));
+    if (pipeline == null) {
+        btrcWgDrop(id);
+        wg_fail(error, BTRC_GPU_OUT_OF_MEMORY, "WebGPU: out of memory creating a pipeline");
+        return (struct BtrcGpuPipeline*)0;
+    }
+    pipeline->device = device;
+    pipeline->id = id;
+    pipeline->primary = *primary;
+    if (pixel != null) { pipeline->pixel = *pixel; }
+    return pipeline;
+}
+
+@noThrow struct BtrcGpuPipeline* wg_compute_pipeline_create(struct BtrcGpuDevice* device, const struct BtrcGpuShaderDescriptor* shader, struct BtrcGpuError* error) {
+    struct WgShaderPack pack;
+    int id;
+    if (!wg_pack_shader(device, shader, &pack, error)) { return (struct BtrcGpuPipeline*)0; }
+    id = btrcWgComputePipeline(device->id, pack.words, error);
+    free(pack.constants);
+    return wg_pipeline_wrap(device, id, &pack.layout, null, error);
+}
+
+@noThrow @realtime void wg_pack_vertex_layout(const struct BtrcGpuShaderDescriptor* vertex, Span<uint32_t> attributes, Span<uint32_t> buffers) {
+    for (size_t index = 0; index < attributes.length && index < (size_t)vertex->attributeCount; index++) {
+        const struct BtrcGpuVertexAttribute* attribute = &vertex->attributes[index];
+        uint32_t at = (uint32_t)index * 4u;
+        attributes[at] = attribute->location;
+        attributes[at + 1u] = attribute->format;
+        attributes[at + 2u] = attribute->offset;
+        attributes[at + 3u] = attribute->buffer;
+    }
+    for (size_t index = 0; index < buffers.length && index < (size_t)vertex->vertexBufferCount; index++) {
+        uint32_t at = (uint32_t)index * 2u;
+        buffers[at] = vertex->vertexBuffers[index].stride;
+        buffers[at + 1u] = vertex->vertexBuffers[index].step;
+    }
+}
+
+// Normalize both render descriptor forms into one WebGPU color target.
+// Min and max use unit factors even when the descriptor names other ones.
+@noThrow @realtime struct BtrcGpuBlendState wg_blend_preset(uint32_t mode) {
+    struct BtrcGpuBlendState state = {};
+    state.colorWriteMask = BTRC_GPU_COLOR_WRITE_ALL;
+    state.blendEnable = mode == BTRC_GPU_BLEND_ALPHA || mode == BTRC_GPU_BLEND_PREMULTIPLIED || mode == BTRC_GPU_BLEND_ADDITIVE;
+    state.srcColor = mode == BTRC_GPU_BLEND_ALPHA ? BTRC_GPU_BLEND_FACTOR_SRC_ALPHA : BTRC_GPU_BLEND_FACTOR_ONE;
+    state.dstColor = mode == BTRC_GPU_BLEND_ADDITIVE ? BTRC_GPU_BLEND_FACTOR_ONE : BTRC_GPU_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    state.srcAlpha = BTRC_GPU_BLEND_FACTOR_ONE;
+    state.dstAlpha = state.dstColor;
+    state.colorOp = BTRC_GPU_BLEND_OP_ADD;
+    state.alphaOp = BTRC_GPU_BLEND_OP_ADD;
+    return state;
+}
+
+@noThrow @realtime void wg_blend_component(Span<uint32_t> words, uint32_t at, uint32_t src, uint32_t dst, uint32_t op) {
+    bool unit = op == BTRC_GPU_BLEND_OP_MIN || op == BTRC_GPU_BLEND_OP_MAX;
+    words[at] = unit || src == 0u ? BTRC_GPU_BLEND_FACTOR_ONE : src;
+    words[at + 1u] = unit ? BTRC_GPU_BLEND_FACTOR_ONE : dst == 0u ? BTRC_GPU_BLEND_FACTOR_ZERO : dst;
+    words[at + 2u] = op == 0u ? BTRC_GPU_BLEND_OP_ADD : op;
+}
+
+@noThrow @realtime void wg_pack_targets(const struct BtrcGpuRenderPipelineDescriptor* descriptor, Span<uint32_t> words) {
+    for (size_t index = 0; index < words.length && index < (size_t)descriptor->colorTargetCount; index++) {
+        struct BtrcGpuBlendState state = descriptor->blendStates != null
+            ? descriptor->blendStates[index] : wg_blend_preset(descriptor->blend[index]);
+        uint32_t at = (uint32_t)index * WG_TARGET_WORDS;
+        words[at] = descriptor->colorFormats[index];
+        words[at + 1u] = state.colorWriteMask & BTRC_GPU_COLOR_WRITE_ALL;
+        words[at + 2u] = state.blendEnable ? 1u : 0u;
+        if (state.blendEnable) {
+            wg_blend_component(words, at + 3u, state.srcColor, state.dstColor, state.colorOp);
+            wg_blend_component(words, at + 6u, state.srcAlpha, state.dstAlpha, state.alphaOp);
+        }
+    }
+}
+
+@noThrow struct BtrcGpuPipeline* wg_render_pipeline_create(struct BtrcGpuDevice* device, const struct BtrcGpuRenderPipelineDescriptor* descriptor, struct BtrcGpuError* error) {
+    struct WgShaderPack vertex;
+    struct WgShaderPack pixel;
+    uint32_t attributes[BTRC_GPU_MAX_VERTEX_ATTRIBUTES * 4u];
+    uint32_t buffers[BTRC_GPU_MAX_VERTEX_BUFFERS * 2u];
+    uint32_t targets[BTRC_GPU_MAX_COLOR_TARGETS * WG_TARGET_WORDS];
+    uint32_t words[WG_RENDER_WORDS];
+    int id;
+    memset(&pixel, 0, sizeof(struct WgShaderPack));
+    if (descriptor->colorTargetCount > BTRC_GPU_MAX_COLOR_TARGETS) {
+        wg_fail(error, BTRC_GPU_SHADER_REJECTED, "WebGPU: the pipeline declares too many color targets");
+        return (struct BtrcGpuPipeline*)0;
+    }
+    if (descriptor->vertex->attributeCount > BTRC_GPU_MAX_VERTEX_ATTRIBUTES || descriptor->vertex->vertexBufferCount > BTRC_GPU_MAX_VERTEX_BUFFERS) {
+        wg_fail(error, BTRC_GPU_SHADER_REJECTED, "WebGPU: the vertex shader declares more attributes or vertex buffers than exist");
+        return (struct BtrcGpuPipeline*)0;
+    }
+    if (!wg_pack_shader(device, descriptor->vertex, &vertex, error)) { return (struct BtrcGpuPipeline*)0; }
+    if (descriptor->pixel != null && !wg_pack_shader(device, descriptor->pixel, &pixel, error)) {
+        free(vertex.constants);
+        return (struct BtrcGpuPipeline*)0;
+    }
+    wg_pack_vertex_layout(descriptor->vertex, Span(attributes), Span(buffers));
+    memset(words, 0, (size_t)WG_RENDER_WORDS * sizeof(uint32_t));
+    words[0] = (uint32_t)(uintptr_t)vertex.words;
+    words[1] = descriptor->pixel != null ? (uint32_t)(uintptr_t)pixel.words : 0u;
+    words[2] = (uint32_t)(uintptr_t)attributes;
+    words[3] = descriptor->vertex->attributeCount;
+    words[4] = (uint32_t)(uintptr_t)buffers;
+    words[5] = descriptor->vertex->vertexBufferCount;
+    words[6] = descriptor->colorTargetCount;
+    wg_pack_targets(descriptor, Span(targets));
+    words[7] = (uint32_t)(uintptr_t)targets;
+    words[8] = descriptor->depthStencilFormat;
+    words[9] = descriptor->depthCompare;
+    words[10] = descriptor->depthWrite ? 1u : 0u;
+    words[11] = descriptor->stencilEnabled && descriptor->depthStencilFormat == BTRC_GPU_FORMAT_DEPTH32_FLOAT_STENCIL8 ? 1u : 0u;
+    words[12] = descriptor->stencilFront.compare;
+    words[13] = descriptor->stencilFront.fail;
+    words[14] = descriptor->stencilFront.depthFail;
+    words[15] = descriptor->stencilFront.pass;
+    words[16] = descriptor->stencilBack.compare;
+    words[17] = descriptor->stencilBack.fail;
+    words[18] = descriptor->stencilBack.depthFail;
+    words[19] = descriptor->stencilBack.pass;
+    words[20] = descriptor->stencilReadMask;
+    words[21] = descriptor->stencilWriteMask;
+    words[22] = descriptor->topology;
+    words[23] = descriptor->cullMode;
+    words[24] = descriptor->frontFace;
+    words[25] = descriptor->sampleCount;
+    words[26] = (uint32_t)(uintptr_t)descriptor->label;
+    id = btrcWgRenderPipeline(device->id, words, error);
+    free(vertex.constants);
+    free(pixel.constants);
+    return wg_pipeline_wrap(device, id, &vertex.layout, &pixel.layout, error);
+}
+
+@noThrow void wg_pipeline_destroy(struct BtrcGpuPipeline* pipeline) {
+    btrcWgDrop(pipeline->id);
+    free(pipeline);
+}
+
+
+/* Batches. Shader bindings from at most two stages share one packet. */
+@noThrow struct BtrcGpuBatch* wg_batch_begin(struct BtrcGpuDevice* device, struct BtrcGpuError* error) {
+    struct BtrcGpuBatch* batch = (struct BtrcGpuBatch*)calloc((size_t)1, sizeof(struct BtrcGpuBatch));
+    if (batch == null) {
+        wg_fail(error, BTRC_GPU_OUT_OF_MEMORY, "WebGPU: out of memory beginning a batch");
+        return (struct BtrcGpuBatch*)0;
+    }
+    batch->device = device;
+    batch->uniformCursor = WG_UNIFORM_CHUNK;
+    batch->id = btrcWgBatchBegin(device->id, error);
+    if (batch->id == 0) {
+        free(batch);
+        return (struct BtrcGpuBatch*)0;
+    }
+    return batch;
+}
+
+@noThrow void wg_batch_discard(struct BtrcGpuBatch* batch) {
+    btrcWgBatchDiscard(batch->id);
+    free(batch);
+}
+
+@noThrow struct BtrcGpuFence* wg_batch_submit(struct BtrcGpuBatch* batch, struct BtrcGpuError* error) {
+    struct BtrcGpuFence* fence = (struct BtrcGpuFence*)calloc((size_t)1, sizeof(struct BtrcGpuFence));
+    if (fence == null) {
+        wg_batch_discard(batch);
+        wg_fail(error, BTRC_GPU_OUT_OF_MEMORY, "WebGPU: out of memory submitting a batch");
+        return (struct BtrcGpuFence*)0;
+    }
+    fence->id = btrcWgSubmit(batch->id, error);
+    free(batch);
+    if (fence->id == 0) {
+        free(fence);
+        return (struct BtrcGpuFence*)0;
+    }
+    return fence;
+}
+
+// Each stage has its own packet so a draw visits each resource once.
+// The header stores the uniform image, chunk offset, padded size, allocation
+// size and record count. Only populated records cross the browser boundary.
+struct WgGroupPacket {
+    uint32_t words[WG_GROUP_HEADER + BTRC_GPU_MAX_BINDING_SLOTS * WG_RESOURCE_WORDS];
+};
+
+struct WgCall {
+    struct WgGroupPacket primary;
+    struct WgGroupPacket pixel;
+    bool aliased;
+};
+
+@noThrow @realtime void wg_place_uniform(struct BtrcGpuBatch* batch, const struct WgStageLayout* layout, const void* image, Span<uint32_t> words) {
+    uint32_t bytes = layout->uniformBytes;
+    if (bytes == 0u) { return; }
+    uint32_t offset = 0u;
+    uint32_t allocation = 0u;
+    if (bytes > WG_UNIFORM_CHUNK) {
+        allocation = ~0u; // Dedicated buffer, outside the chunk pool.
+    } else {
+        if (batch->uniformCursor > WG_UNIFORM_CHUNK - bytes) { allocation = WG_UNIFORM_CHUNK; }
+        else { offset = batch->uniformCursor; }
+        batch->uniformCursor = offset + layout->uniformStride;
+    }
+    words[0] = (uint32_t)(uintptr_t)image;
+    words[1] = offset;
+    words[2] = bytes;
+    words[3] = allocation;
+}
+
+@noThrow @realtime void wg_pack_resource(Span<uint32_t> words, uint32_t kind, const struct BtrcGpuBoundResource* resource, uint64_t size) {
+    uint32_t count = words[4];
+    uint32_t at = WG_GROUP_HEADER + count * WG_RESOURCE_WORDS;
+    words[at] = resource->slot;
+    words[at + 1u] = kind;
+    if (kind == BTRC_GPU_BINDING_BUFFER || kind == WG_WRITABLE_BUFFER) {
+        words[at + 2u] = (uint32_t)resource->buffer->id;
+        words[at + 3u] = (uint32_t)resource->offset;
+        words[at + 4u] = (uint32_t)size;
+        words[at + 5u] = (uint32_t)(wg_word_size(size) >> 2u);
+    } else if (kind == BTRC_GPU_BINDING_SAMPLER) {
+        words[at + 2u] = (uint32_t)resource->sampler->id;
+    } else {
+        words[at + 2u] = (uint32_t)resource->texture->id;
+        words[at + 3u] = resource->sampler != null ? (uint32_t)resource->sampler->id : 0u;
+    }
+    words[4] = count + 1u;
+}
+
+// Validate every binding before consuming space in the batch's uniform
+// chunks. The error path leaves the cursor at the preceding command.
+@noThrow bool wg_pack_call(struct BtrcGpuBatch* batch, const struct BtrcGpuPipeline* pipeline,
+        const struct BtrcGpuArguments* arguments, const struct BtrcGpuBuffer* indirect,
+        struct WgCall* call, struct BtrcGpuError* error) {
+    uint32_t capacity = 2u * BTRC_GPU_MAX_BINDING_SLOTS;
+    if (arguments->resourceCount > capacity) {
+        return wg_fail_uu(error, BTRC_GPU_INVALID_ARGUMENT, "WebGPU: a call binds %u resources; at most %u exist", arguments->resourceCount, capacity);
+    }
+    call->primary.words[4] = 0u;
+    call->pixel.words[4] = 0u;
+    call->aliased = false;
+    for (uint32_t index = 0u; index < arguments->resourceCount; index++) {
+        const struct BtrcGpuBoundResource* resource = &arguments->resources[index];
+        bool pixel = resource->stage == BTRC_GPU_STAGE_PIXEL;
+        const struct WgStageLayout* stage = pixel ? &pipeline->pixel : &pipeline->primary;
+        if (resource->stage != stage->stage || resource->slot >= BTRC_GPU_MAX_BINDING_SLOTS) { continue; }
+        uint32_t kind = stage->slots[resource->slot];
+        if (kind == 0u || kind == BTRC_GPU_BINDING_UNIFORM_BLOCK) { continue; }
+        struct WgGroupPacket* group = pixel ? &call->pixel : &call->primary;
+        if (group->words[4] >= BTRC_GPU_MAX_BINDING_SLOTS) {
+            return wg_fail(error, BTRC_GPU_INVALID_ARGUMENT, "WebGPU: too many resources in one shader stage");
+        }
+        uint64_t size = resource->size;
+        if (kind == BTRC_GPU_BINDING_BUFFER || kind == WG_WRITABLE_BUFFER) {
+            const struct BtrcGpuBuffer* buffer = resource->buffer;
+            if (buffer == null || resource->offset > buffer->size || size > buffer->size - resource->offset) {
+                return wg_fail_u(error, BTRC_GPU_INVALID_ARGUMENT, "WebGPU: binding %u exceeds its buffer", resource->slot);
+            }
+            if (size == 0u) { size = buffer->size - resource->offset; }
+            if (size > 4294967295ULL || resource->offset > 4294967295ULL) {
+                return wg_fail_u(error, BTRC_GPU_UNSUPPORTED, "WebGPU: binding %u exceeds the 32-bit browser packet", resource->slot);
+            }
+            uint32_t mask = batch->device->alignmentMask;
+            if (((uint32_t)resource->offset & mask) != 0u) {
+                return wg_fail_uuu(error, BTRC_GPU_UNSUPPORTED, "WebGPU: a buffer binds at a multiple of %u bytes; slot %u is bound at byte %u",
+                                   mask + 1u, resource->slot, (uint32_t)resource->offset);
+            }
+            if (buffer == indirect && kind == WG_WRITABLE_BUFFER) { call->aliased = true; }
+        } else if (kind == BTRC_GPU_BINDING_SAMPLER ? resource->sampler == null : resource->texture == null) {
+            return wg_fail_u(error, BTRC_GPU_INVALID_ARGUMENT, "WebGPU: binding %u has no resource", resource->slot);
+        }
+        wg_pack_resource(Span(group->words), kind, resource, size);
+    }
+    wg_place_uniform(batch, &pipeline->primary, arguments->uniforms[0], Span(call->primary.words));
+    if (pipeline->pixel.uniformBytes != 0u) {
+        wg_place_uniform(batch, &pipeline->pixel, arguments->uniforms[1], Span(call->pixel.words));
+    }
+    return true;
+}
+
+@noThrow bool wg_batch_dispatch(struct BtrcGpuBatch* batch, struct BtrcGpuPipeline* pipeline, const struct BtrcGpuArguments* arguments, uint32_t x, uint32_t y, uint32_t z, struct BtrcGpuError* error) {
+    struct WgCall call;
+    if (!wg_pack_call(batch, pipeline, arguments, null, &call, error)) { return false; }
+    btrcWgDispatch(batch->id, pipeline->id, call.primary.words, (double)x, (double)y, (double)z, 0, 0.0, 0);
+    return true;
+}
+
+@noThrow bool wg_batch_dispatch_indirect(struct BtrcGpuBatch* batch, struct BtrcGpuPipeline* pipeline, const struct BtrcGpuArguments* arguments, struct BtrcGpuBuffer* indirect, uint64_t offset, struct BtrcGpuError* error) {
+    struct WgCall call;
+    if (!wg_pack_call(batch, pipeline, arguments, indirect, &call, error)) { return false; }
+    btrcWgDispatch(batch->id, pipeline->id, call.primary.words, 0.0, 0.0, 0.0, indirect->id, (double)offset, call.aliased ? 1 : 0);
+    return true;
+}
+
+@noThrow bool wg_batch_copy_buffer(struct BtrcGpuBatch* batch, struct BtrcGpuBuffer* source, uint64_t sourceOffset, struct BtrcGpuBuffer* destination, uint64_t destinationOffset, uint64_t size, struct BtrcGpuError* error) {
+    // A partial word can include padding only when both logical buffers
+    // end there. The mirror still records exactly the caller's bytes.
+    uint64_t whole = size;
+    if (size <= source->size && sourceOffset == source->size - size &&
+        size <= destination->size && destinationOffset == destination->size - size) {
+        whole = wg_word_size(size);
+    }
+    if (((sourceOffset | destinationOffset | whole) & (uint64_t)3) != 0u) {
+        return wg_fail_lll(error, BTRC_GPU_UNSUPPORTED, "WebGPU: a buffer copy moves whole 4-byte words; this one copies %llu bytes from byte %llu to byte %llu",
+                           (unsigned long long)size, (unsigned long long)sourceOffset, (unsigned long long)destinationOffset);
+    }
+    btrcWgCopyBuffer(batch->id, source->id, (double)sourceOffset, destination->id, (double)destinationOffset, (double)size, (double)whole);
+    return true;
+}
+
+@noThrow @realtime void wg_pack_region(const struct BtrcGpuTextureRegion* region, Span<uint32_t> words) {
+    words[0] = (uint32_t)region->texture->id;
+    words[1] = region->mipLevel;
+    words[2] = region->x;
+    words[3] = region->y;
+    words[4] = region->z;
+    words[5] = region->width;
+    words[6] = region->height;
+    words[7] = region->depth;
+    words[8] = region->aspect;
+}
+
+@noThrow bool wg_batch_copy_texture(struct BtrcGpuBatch* batch, const struct BtrcGpuTextureRegion* source, const struct BtrcGpuTextureRegion* destination, struct BtrcGpuError* error) {
+    uint32_t from[9];
+    uint32_t to[9];
+    (void)error;
+    wg_pack_region(source, Span(from));
+    wg_pack_region(destination, Span(to));
+    btrcWgCopyTexture(batch->id, from, to);
+    return true;
+}
+
+
+// Row pitch includes alignment padding. Use the texture format to mark
+// exactly the bytes written in the final row, including depth-only copies.
+@noThrow int wg_texel_size(const struct BtrcGpuTextureRegion* region) {
+    uint32_t format = region->texture->format;
+    if (format == BTRC_GPU_FORMAT_DEPTH32_FLOAT_STENCIL8) {
+        return region->aspect == BTRC_GPU_ASPECT_STENCIL ? 1 : 4;
+    }
+    return (int)wg_format_texel_size(format);
+}
+
+// A single row needs no pitch. Otherwise WebGPU requires a 256-byte
+// pitch for a bulk copy. The encoder splits other layouts into rows.
+@noThrow void wg_copy_texels(struct BtrcGpuBatch* batch, struct BtrcGpuBuffer* buffer, const struct BtrcGpuTexelLayout* layout, const struct BtrcGpuTextureRegion* region, bool upload) {
+    uint32_t words[9];
+    wg_pack_region(region, Span(words));
+    bool single = region->height == 1u && region->depth == 1u;
+    bool rows = !single && (layout->bytesPerRow & 255u) != 0u;
+    uint64_t end = 0u;
+    if (!upload) {
+        uint64_t last = (uint64_t)(region->depth - 1u) * layout->rowsPerImage + (uint64_t)(region->height - 1u);
+        end = layout->offset + last * layout->bytesPerRow + (uint64_t)region->width * (uint64_t)wg_texel_size(region);
+    }
+    btrcWgCopyTexels(batch->id, buffer->id, words, (double)layout->offset,
+                     single ? 0.0 : (double)layout->bytesPerRow, (double)layout->rowsPerImage,
+                     (double)end, rows ? 1 : 0, upload ? 1 : 0);
+}
+
+@noThrow bool wg_batch_copy_buffer_to_texture(struct BtrcGpuBatch* batch, struct BtrcGpuBuffer* source, const struct BtrcGpuTexelLayout* layout, const struct BtrcGpuTextureRegion* destination, struct BtrcGpuError* error) {
+    (void)error;
+    wg_copy_texels(batch, source, layout, destination, true);
+    return true;
+}
+
+@noThrow bool wg_batch_copy_texture_to_buffer(struct BtrcGpuBatch* batch, const struct BtrcGpuTextureRegion* source, struct BtrcGpuBuffer* destination, const struct BtrcGpuTexelLayout* layout, struct BtrcGpuError* error) {
+    (void)error;
+    wg_copy_texels(batch, destination, layout, source, false);
+    return true;
+}
+
+@noThrow bool wg_batch_generate_mipmaps(struct BtrcGpuBatch* batch, struct BtrcGpuTexture* texture, struct BtrcGpuError* error) {
+    (void)error;
+    btrcWgGenerateMipmaps(batch->id, texture->id);
+    return true;
+}
+
+// Six words per color, then a seven-word depth and query record. A zero
+// texture ID omits the attachment. The browser reads clear colors as floats.
+@noThrow @realtime void wg_pack_attachments(const struct BtrcGpuRenderPassDescriptor* descriptor, Span<uint32_t> words, Span<float> clears) {
+    words[0] = descriptor->colorCount;
+    for (size_t index = 0; index < words.length && index < (size_t)descriptor->colorCount; index++) {
+        const struct BtrcGpuColorAttachment* color = &descriptor->colors[index];
+        uint32_t at = 1u + (uint32_t)index * 6u;
+        words[at] = (uint32_t)color->texture->id;
+        words[at + 1u] = color->resolve != null ? (uint32_t)color->resolve->id : 0u;
+        words[at + 2u] = color->layer;
+        words[at + 3u] = color->mipLevel;
+        words[at + 4u] = color->load;
+        words[at + 5u] = color->store;
+        uint32_t base = (uint32_t)index * 4u;
+        clears[base] = color->clear[0];
+        clears[base + 1u] = color->clear[1];
+        clears[base + 2u] = color->clear[2];
+        clears[base + 3u] = color->clear[3];
+    }
+    const struct BtrcGpuDepthStencilAttachment* depth = &descriptor->depthStencil;
+    uint32_t at = 1u + descriptor->colorCount * 6u;
+    words[at] = depth->texture != null ? (uint32_t)depth->texture->id : 0u;
+    if (depth->texture != null) {
+        words[at + 1u] = depth->depthLoad;
+        words[at + 2u] = depth->depthStore;
+        words[at + 3u] = depth->stencilLoad;
+        words[at + 4u] = depth->stencilStore;
+        words[at + 5u] = depth->clearStencil;
+    }
+    words[at + 6u] = descriptor->occlusionPool != null ? (uint32_t)descriptor->occlusionPool->id : 0u;
+}
+
+@noThrow bool wg_batch_render_begin(struct BtrcGpuBatch* batch, const struct BtrcGpuRenderPassDescriptor* descriptor, struct BtrcGpuError* error) {
+    if (descriptor->colorCount > BTRC_GPU_MAX_COLOR_TARGETS) {
+        return wg_fail(error, BTRC_GPU_INVALID_ARGUMENT, "WebGPU: too many render pass color attachments");
+    }
+    uint32_t words[1u + BTRC_GPU_MAX_COLOR_TARGETS * 6u + 7u];
+    float clears[BTRC_GPU_MAX_COLOR_TARGETS * 4u];
+    wg_pack_attachments(descriptor, Span(words), Span(clears));
+    double depth = (double)descriptor->depthStencil.clearDepth;
+    btrcWgRenderBegin(batch->id, words, clears, depth < 0.0 ? 0.0 : depth > 1.0 ? 1.0 : depth);
+    return true;
+}
+
+@noThrow void wg_batch_render_end(struct BtrcGpuBatch* batch) { btrcWgRenderEnd(batch->id); }
+
+@noThrow bool wg_batch_occlusion_reset(struct BtrcGpuBatch* batch, struct BtrcGpuOcclusionPool* pool, uint32_t first, uint32_t count, struct BtrcGpuError* error) {
+    if (!wg_query_range(batch->device, pool, first, count, error)) { return false; }
+    btrcWgBatchOcclusionReset(batch->id, pool->id, (int)first, (int)count);
+    return true;
+}
+
+@noThrow bool wg_batch_occlusion_begin(struct BtrcGpuBatch* batch, struct BtrcGpuOcclusionPool* pool, uint32_t slot, bool precise, struct BtrcGpuError* error) {
+    /* WebGPU occlusion queries are boolean (0 or non-zero). */
+    (void)precise;
+    (void)error;
+    btrcWgBatchOcclusionBegin(batch->id, pool->id, (int)slot);
+    return true;
+}
+
+@noThrow bool wg_batch_occlusion_end(struct BtrcGpuBatch* batch, struct BtrcGpuOcclusionPool* pool, uint32_t slot, struct BtrcGpuError* error) {
+    (void)pool;
+    (void)slot;
+    (void)error;
+    btrcWgBatchOcclusionEnd(batch->id);
+    return true;
+}
+
+@noThrow void wg_batch_set_viewport(struct BtrcGpuBatch* batch, float x, float y, float width, float height, float minDepth, float maxDepth) {
+    btrcWgSetViewport(batch->id, (double)x, (double)y, (double)width, (double)height, (double)minDepth, (double)maxDepth);
+}
+
+@noThrow void wg_batch_set_scissor(struct BtrcGpuBatch* batch, uint32_t x, uint32_t y, uint32_t width, uint32_t height) {
+    btrcWgSetScissor(batch->id, (double)x, (double)y, (double)width, (double)height);
+}
+
+@noThrow void wg_batch_set_stencil_reference(struct BtrcGpuBatch* batch, uint32_t reference) { btrcWgSetStencilReference(batch->id, (double)reference); }
+
+@noThrow void wg_batch_set_stencil_reference_separate(struct BtrcGpuBatch* batch, uint32_t frontReference, uint32_t backReference) {
+    /* WebGPU defines one shared stencil reference value across both faces. */
+    (void)backReference;
+    btrcWgSetStencilReference(batch->id, (double)frontReference);
+}
+
+@noThrow void wg_batch_set_blend_constants(struct BtrcGpuBatch* batch, float r, float g, float b, float a) {
+    btrcWgSetBlendConstants(batch->id, (double)r, (double)g, (double)b, (double)a);
+}
+
+@noThrow void wg_batch_set_vertex_buffer(struct BtrcGpuBatch* batch, uint32_t index, struct BtrcGpuBuffer* buffer, uint64_t offset) {
+    btrcWgSetVertexBuffer(batch->id, (int)index, buffer->id, (double)offset);
+}
+
+@noThrow void wg_batch_set_index_buffer(struct BtrcGpuBatch* batch, struct BtrcGpuBuffer* buffer, uint32_t format, uint64_t offset) {
+    btrcWgSetIndexBuffer(batch->id, buffer->id, (int)format, (double)offset);
+}
+
+
+
+// Draw packets always contain six words. Their layout depends on the
+// direct, indexed, indirect or indexed-indirect opcode in the first word.
+@noThrow bool wg_draw(struct BtrcGpuBatch* batch, struct BtrcGpuPipeline* pipeline, const struct BtrcGpuArguments* arguments,
+        uint32_t kind, uint32_t a, uint32_t b, uint32_t c, uint32_t d, uint32_t e, struct BtrcGpuError* error) {
+    struct WgCall call;
+    if (!wg_pack_call(batch, pipeline, arguments, null, &call, error)) { return false; }
+    uint32_t draw[6];
+    draw[0] = kind;
+    draw[1] = a;
+    draw[2] = b;
+    draw[3] = c;
+    draw[4] = d;
+    draw[5] = e;
+    btrcWgDraw(batch->id, pipeline->id, call.primary.words, call.pixel.words, draw);
+    return true;
+}
+
+@noThrow bool wg_batch_draw(struct BtrcGpuBatch* batch, struct BtrcGpuPipeline* pipeline, const struct BtrcGpuArguments* arguments, uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance, struct BtrcGpuError* error) {
+    return wg_draw(batch, pipeline, arguments, 0u, vertexCount, instanceCount, firstVertex, firstInstance, 0u, error);
+}
+
+@noThrow bool wg_batch_draw_indexed(struct BtrcGpuBatch* batch, struct BtrcGpuPipeline* pipeline, const struct BtrcGpuArguments* arguments, uint32_t indexCount, uint32_t instanceCount, uint32_t firstIndex, int32_t baseVertex, uint32_t firstInstance, struct BtrcGpuError* error) {
+    return wg_draw(batch, pipeline, arguments, 1u, indexCount, instanceCount, firstIndex, (uint32_t)baseVertex, firstInstance, error);
+}
+
+@noThrow bool wg_batch_draw_indirect(struct BtrcGpuBatch* batch, struct BtrcGpuPipeline* pipeline, const struct BtrcGpuArguments* arguments, struct BtrcGpuBuffer* indirect, uint64_t offset, uint32_t drawCount, uint32_t stride, bool indexed, struct BtrcGpuError* error) {
+    if (offset > 4294967295ULL) {
+        return wg_fail(error, BTRC_GPU_UNSUPPORTED, "WebGPU: indirect offset exceeds the 32-bit browser packet");
+    }
+    return wg_draw(batch, pipeline, arguments, indexed ? 3u : 2u, (uint32_t)indirect->id, (uint32_t)offset, drawCount, stride, 0u, error);
+}
+
+/* The browser presents a canvas when the page's task ends, so a present
+ * records nothing; the frame's draws are already in the batch. */
+@noThrow bool wg_batch_present(struct BtrcGpuBatch* batch, struct BtrcGpuSurface* surface, struct BtrcGpuError* error) {
+    (void)batch;
+    (void)surface;
+    (void)error;
+    return true;
+}
+
+/* ------------------------------------------------------------------ */
+/* Fences                                                              */
+/* ------------------------------------------------------------------ */
+@noThrow uint32_t wg_observe_fence(struct BtrcGpuFence* fence, uint64_t timeoutNanoseconds, struct BtrcGpuError* error) {
+    int state = btrcWgFenceState(fence->id);
+    /* Zero polls: nothing settles without a turn of the event loop, so a
+     * caller that polls must yield between polls. */
+    if (state == BTRC_GPU_FENCE_PENDING && timeoutNanoseconds != 0u) { state = btrcWgFenceWait(fence->id, wg_milliseconds(timeoutNanoseconds)); }
+    if (state == BTRC_GPU_FENCE_FAILED && error != null) { btrcWgFenceError(fence->id, error); }
+    return (uint32_t)state;
+}
+
+@noThrow void wg_fence_destroy(struct BtrcGpuFence* fence) {
+    btrcWgDrop(fence->id);
+    free(fence);
+}
+
+/* ------------------------------------------------------------------ */
+/* Surfaces                                                            */
+/* ------------------------------------------------------------------ */
+
+@noThrow struct BtrcGpuSurface* wg_surface_create(struct BtrcGpuDevice* device, const struct BtrcGpuSurfaceSource* source, struct BtrcGpuError* error) {
+    struct BtrcGpuSurface* surface;
+    if (source->kind != BTRC_GPU_SURFACE_WEB_CANVAS) {
+        wg_fail_u(error, BTRC_GPU_UNSUPPORTED, "WebGPU: a surface is a canvas named by its CSS selector, not surface kind %u", (uint32_t)source->kind);
+        return (struct BtrcGpuSurface*)0;
+    }
+    surface = (struct BtrcGpuSurface*)calloc((size_t)1, sizeof(struct BtrcGpuSurface));
+    if (surface == null) {
+        wg_fail(error, BTRC_GPU_OUT_OF_MEMORY, "WebGPU: out of memory creating a surface");
+        return (struct BtrcGpuSurface*)0;
+    }
+    surface->device = device;
+    /* The selector is read here and not kept: the record holds the canvas. */
+    uint32_t properties[3];
+    surface->id = btrcWgSurfaceCreate(device->id, (const char*)source->first, properties, error);
+    if (surface->id == 0) {
+        free(surface);
+        return (struct BtrcGpuSurface*)0;
+    }
+    surface->frame.device = device;
+    surface->frame.id = (int)properties[0];
+    surface->colorSpaces = properties[1];
+    surface->preferredFormat = properties[2];
+    return surface;
+}
+
+@noThrow bool wg_surface_configure(struct BtrcGpuSurface* surface, const struct BtrcGpuSurfaceConfiguration* configuration, struct BtrcGpuError* error) {
+    uint32_t space = configuration->colorSpace;
+    uint32_t spaces = surface->colorSpaces;
+    bool hdr = (spaces & (1u << BTRC_GPU_COLOR_SPACE_EXTENDED_LINEAR_FLOAT16)) != 0u;
+    if (space == BTRC_GPU_COLOR_SPACE_REC2020) {
+        return wg_fail(error, BTRC_GPU_UNSUPPORTED, "WebGPU: a canvas has no Rec. 2020 color space");
+    }
+    if (space == BTRC_GPU_COLOR_SPACE_DISPLAY_P3 && (spaces & (1u << BTRC_GPU_COLOR_SPACE_DISPLAY_P3)) == 0u) {
+        return wg_fail(error, BTRC_GPU_UNSUPPORTED, "WebGPU: this browser's canvases do not take the display-p3 color space");
+    }
+    if (space == BTRC_GPU_COLOR_SPACE_EXTENDED_LINEAR_FLOAT16 && !hdr) {
+        return wg_fail(error, BTRC_GPU_UNSUPPORTED, "WebGPU: this browser's canvases do not take linear float16 with extended tone mapping");
+    }
+    // A named color space is required. The legacy extendedRange flag is
+    // a preference and falls back to the browser's ordinary canvas.
+    bool extended = space == BTRC_GPU_COLOR_SPACE_EXTENDED_LINEAR_FLOAT16 ||
+                    (space == BTRC_GPU_COLOR_SPACE_DEFAULT && configuration->extendedRange && hdr);
+    uint32_t format = configuration->format;
+    if (format == BTRC_GPU_FORMAT_UNDEFINED) {
+        format = extended ? BTRC_GPU_FORMAT_RGBA16_FLOAT : surface->preferredFormat;
+    }
+    if (format != BTRC_GPU_FORMAT_RGBA16_FLOAT && (extended ||
+        (format != BTRC_GPU_FORMAT_BGRA8_UNORM && format != BTRC_GPU_FORMAT_RGBA8_UNORM))) {
+        return wg_fail_u(error, BTRC_GPU_UNSUPPORTED, "WebGPU: incompatible canvas format %u for the requested color space", format);
+    }
+    if (btrcWgSurfaceConfigure(surface->id, (int)configuration->width, (int)configuration->height, (int)format,
+            extended ? 1 : 0, configuration->readable ? 1 : 0, configuration->transparent ? 1 : 0, (int)space, error) == 0) { return false; }
+    surface->frame.format = format;
+    surface->current.texture = &surface->frame;
+    surface->current.width = configuration->width;
+    surface->current.height = configuration->height;
+    surface->current.format = format;
+    surface->current.extendedRange = extended;
+    surface->current.colorSpace = space;
+    surface->current.presentMode = BTRC_GPU_PRESENT_VSYNC;
+    return true;
+}
+
+@noThrow bool wg_surface_acquire(struct BtrcGpuSurface* surface, struct BtrcGpuSurfaceFrame* frame, struct BtrcGpuError* error) {
+    uint32_t size[2];
+    if (btrcWgSurfaceAcquire(surface->id, size, error) == 0) { return false; }
+    if (surface->current.width != size[0] || surface->current.height != size[1]) {
+        return wg_fail_uu(error, BTRC_GPU_SURFACE_OUTDATED, "WebGPU: the canvas was resized to %u x %u after it was configured", size[0], size[1]);
+    }
+    *frame = surface->current;
+    return true;
+}
+
+/* A canvas keeps its last presented picture until something is drawn. */
+@noThrow void wg_surface_discard(struct BtrcGpuSurface* surface) { (void)surface; }
+
+@noThrow void wg_surface_destroy(struct BtrcGpuSurface* surface) {
+    btrcWgSurfaceDestroy(surface->id);
+    free(surface);
+}
+
+/* What the browser's canvases accept, which does not depend on the display:
+ * the browser converts a wide-gamut or extended canvas to whatever display
+ * it is shown on. */
+@noThrow bool wg_surface_capabilities(struct BtrcGpuSurface* surface, struct BtrcGpuSurfaceCapabilities* capabilities, struct BtrcGpuError* error) {
+    if (btrcWgDeviceLost(surface->device->id, error) != 0) { return false; }
+    capabilities->colorSpaces = surface->colorSpaces;
+    /* Every WebGPU canvas takes alphaMode "premultiplied". */
+    capabilities->transparent = 1u;
+    return true;
+}
+
+
+@noThrow void wg_buffer_set_readback_limit(struct BtrcGpuBuffer* buffer, uint64_t limitBytes) {
+    if (buffer == null) { return; }
+    if (limitBytes > buffer->size) { limitBytes = buffer->size; }
+    btrcWgBufferSetReadbackLimit(buffer->id, (double)limitBytes);
+}
+
+@noThrow void wg_batch_note_readback_range(struct BtrcGpuBatch* batch, struct BtrcGpuBuffer* buffer, uint64_t offset, uint64_t size) {
+    if (batch == null || buffer == null || buffer->mirror == null || offset > buffer->size) { return; }
+    if (size > buffer->size - offset) { size = buffer->size - offset; }
+    // An empty hint suppresses automatic readback. Round only the GPU copy
+    // to words and stop the host copy at the requested end.
+    uint64_t begin = offset & ~(uint64_t)3;
+    uint64_t end = offset + size;
+    uint64_t length = size == 0u ? (uint64_t)0 : wg_word_size(end) - begin;
+    btrcWgBatchNoteReadbackRange(batch->id, buffer->id, (double)begin, (double)end, (double)length);
+}

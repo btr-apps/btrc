@@ -1,0 +1,699 @@
+//! UIKit control layout, hit regions and gestures. All coordinates are in
+//! points, except image dimensions and the final premultiplied RGBA pass.
+
+struct UIKitBox {
+	double x;
+	double y;
+	double width;
+	double height;
+};
+
+enum { UIKIT_HOLE, UIKIT_MATERIAL, UIKIT_CONTROL };
+
+@noThrow void* realloc(void* old, size_t bytes);
+@noThrow void free(void* buffer);
+@noThrow double fmin(double first, double second);
+@noThrow double ceil(double value);
+@noThrow void uikitControlEvent(void* control, unsigned int type, int data, double value);
+@noThrow void uikitSetDrag(void* control, bool tracking, bool cancelled, double grabbed);
+@noThrow void* uikitWindowOf(void* control);
+@noThrow bool uikitItemEnabled(void* control, int index);
+@noThrow int uikitPlacementKind(void* context, int index);
+@noThrow void uikitDetachMissing(void* context);
+@noThrow void uikitOrderSlot(void* context, int index, size_t position);
+@noThrow double uikitMeasureItem(void* context, size_t index);
+@noThrow void uikitPlaceSlot(void* context, int index, const struct UIKitBox* frame, const struct UIKitBox* clip, const struct UIKitBox* holes, int count);
+
+@noThrow
+struct UIKitBox boxInPoints(double x, double y, double width, double height) {
+	struct UIKitBox box = {};
+	box.x = x;
+	box.y = y;
+	box.width = width;
+	box.height = height;
+	return box;
+}
+
+@noThrow
+bool sameBox(const struct UIKitBox* a, const struct UIKitBox* b) {
+	return a->x == b->x && a->y == b->y && a->width == b->width && a->height == b->height;
+}
+
+@noThrow
+struct UIKitBox intersectBox(const struct UIKitBox* a, const struct UIKitBox* b) {
+	double x = a->x > b->x ? a->x : b->x;
+	double y = a->y > b->y ? a->y : b->y;
+	double right = fmin(a->x + a->width, b->x + b->width);
+	double bottom = fmin(a->y + a->height, b->y + b->height);
+	if (!(right > x && bottom > y)) { return boxInPoints(0.0, 0.0, 0.0, 0.0); }
+	return boxInPoints(x, y, right - x, bottom - y);
+}
+
+struct UIKitCrop {
+	bool active;
+	struct UIKitBox source;
+};
+
+@noThrow
+bool changeCrop(struct UIKitCrop* crop, bool active, double x, double y, double width, double height) {
+	struct UIKitBox source = boxInPoints(x, y, width, height);
+	if (crop->active == active && (!active || sameBox(&crop->source, &source))) { return false; }
+	crop->active = active;
+	crop->source = source;
+	return true;
+}
+
+@noThrow
+struct UIKitBox fitCrop(const struct UIKitCrop* crop, double pixelsWide, double pixelsHigh, double width, double height) {
+	double w = pixelsWide * crop->source.width;
+	double h = pixelsHigh * crop->source.height;
+	if (!(w > 0.0 && h > 0.0 && width > 0.0 && height > 0.0)) { return boxInPoints(0.0, 0.0, 0.0, 0.0); }
+	double scale = fmin(width / w, height / h);
+	w *= scale;
+	h *= scale;
+	return boxInPoints((width - w) * 0.5, (height - h) * 0.5, w, h);
+}
+
+// The path and hit testing use the same disjoint rectangles. Uncut slots
+// store their only rectangle inline. A split reuses the slot's own buffer.
+struct UIKitMask {
+	struct UIKitBox clip;
+	struct UIKitBox* pieces;
+	int count;
+	int capacity;
+	bool ready;
+	bool cut;
+};
+
+@noThrow
+void releaseMask(struct UIKitMask* mask) {
+	free(mask->pieces);
+}
+
+@noThrow
+bool beginMask(struct UIKitMask* mask, const struct UIKitBox* clip, int holes) {
+	if (holes == 0 && mask->ready && !mask->cut && sameBox(&mask->clip, clip)) { return false; }
+	mask->clip = *clip;
+	mask->count = 1;
+	mask->cut = false;
+	mask->ready = true;
+	return true;
+}
+
+@noThrow
+struct UIKitBox maskPiece(const struct UIKitMask* mask, int index) {
+	if (!mask->cut) { return mask->clip; }
+	Span<struct UIKitBox> pieces = Span(mask->pieces, (size_t)mask->count);
+	struct UIKitBox empty = {};
+	return pieces.getOr((size_t)index, empty);
+}
+
+@noThrow
+bool maskContains(const struct UIKitMask* mask, double x, double y) {
+	for (int index = 0; index < mask->count; index++) {
+		struct UIKitBox box = maskPiece(mask, index);
+		if (x >= box.x && y >= box.y && x < box.x + box.width && y < box.y + box.height) { return true; }
+	}
+	return false;
+}
+
+@noThrow
+bool reservePieces(struct UIKitMask* mask) {
+	if (mask->capacity - mask->count >= 3) { return true; }
+	if (mask->count > 0x3ffffffc) { return false; }
+	int capacity = (mask->count + 3) * 2;
+	size_t bytes = (size_t)capacity * sizeof(struct UIKitBox);
+	if (bytes / sizeof(struct UIKitBox) != (size_t)capacity) { return false; }
+	struct UIKitBox* grown = (struct UIKitBox*)realloc(mask->pieces, bytes);
+	if (grown == null) { return false; }
+	mask->pieces = grown;
+	mask->capacity = capacity;
+	return true;
+}
+
+// Work backwards. Each split replaces the old piece with the last one,
+// already processed, and appends up to four strips around the cut.
+@noThrow
+void cutMask(struct UIKitMask* mask, const struct UIKitBox* hole) {
+	for (int index = mask->count - 1; index >= 0; index--) {
+		struct UIKitBox whole = maskPiece(mask, index);
+		struct UIKitBox cut = intersectBox(&whole, hole);
+		if (cut.width <= 0.0) { continue; }
+		if (!reservePieces(mask)) {
+			mask->count = 0;
+			mask->ready = false;
+			return;
+		}
+		mask->cut = true;
+		mask->count--;
+		Span<struct UIKitBox> pieces = Span(mask->pieces, (size_t)mask->capacity);
+		if (index != mask->count) { pieces.trySet((size_t)index, pieces.getOr((size_t)mask->count, whole)); }
+		double bottom = cut.y + cut.height;
+		double right = cut.x + cut.width;
+		if (cut.y > whole.y) {
+			pieces.trySet((size_t)mask->count, boxInPoints(whole.x, whole.y, whole.width, cut.y - whole.y));
+			mask->count++;
+		}
+		if (bottom < whole.y + whole.height) {
+			pieces.trySet((size_t)mask->count, boxInPoints(whole.x, bottom, whole.width, whole.y + whole.height - bottom));
+			mask->count++;
+		}
+		if (cut.x > whole.x) {
+			pieces.trySet((size_t)mask->count, boxInPoints(whole.x, cut.y, cut.x - whole.x, cut.height));
+			mask->count++;
+		}
+		if (right < whole.x + whole.width) {
+			pieces.trySet((size_t)mask->count, boxInPoints(right, cut.y, whole.x + whole.width - right, cut.height));
+			mask->count++;
+		}
+	}
+}
+
+// The placement buffer contains paired frame and clip boxes followed by
+// one scratch box per possible hole. No temporary arrays during a flush.
+@noThrow
+int placementCapacity(int count, int capacity) {
+	if (count < 0 || count > 0x3fffffff) { return 0; }
+	if (count < capacity) { return capacity; }
+	int grown = count == 0 ? 32 : count * 2;
+	unsigned long long bytes = (unsigned long long)grown * 3ULL * (unsigned long long)sizeof(struct UIKitBox);
+	return (unsigned long long)(size_t)bytes == bytes ? grown : 0;
+}
+
+@noThrow
+double* growPlacements(double* old, int capacity) {
+	return (double*)realloc(old, (size_t)capacity * (size_t)3 * sizeof(struct UIKitBox));
+}
+
+@noThrow
+bool recordPlacement(double* rectangles, int capacity, int index, double x, double y, double width, double height,
+		double clipX, double clipY, double clipWidth, double clipHeight) {
+	if (index < 0 || index >= capacity) { return false; }
+	Span<struct UIKitBox> boxes = Span((struct UIKitBox*)(void*)rectangles, (size_t)capacity * (size_t)2);
+	size_t offset = (size_t)index * (size_t)2;
+	return boxes.trySet(offset, boxInPoints(x, y, width, height))
+		&& boxes.trySet(offset + (size_t)1, boxInPoints(clipX, clipY, clipWidth, clipHeight));
+}
+
+@noThrow
+void placeControls(void* context, double* rectangles, int count, int capacity) {
+	if (count == 0) { uikitDetachMissing(context); return; }
+	if (rectangles == null || count < 0 || count > capacity) { return; }
+	struct UIKitBox* data = (struct UIKitBox*)(void*)rectangles;
+	size_t pairs = (size_t)count * (size_t)2;
+	Span<struct UIKitBox> boxes = Span(data, pairs);
+	struct UIKitBox* holes = data + pairs;
+	Span<struct UIKitBox> scratch = Span(holes, (size_t)count);
+	struct UIKitBox empty = {};
+	int cuts = 0;
+	for (int index = count - 1; index >= 0; index--) {
+		size_t offset = (size_t)index * (size_t)2;
+		struct UIKitBox frame = boxes.getOr(offset, empty);
+		struct UIKitBox clip = boxes.getOr(offset + (size_t)1, empty);
+		int kind = uikitPlacementKind(context, index);
+		if (kind == UIKIT_HOLE) {
+			struct UIKitBox cut = intersectBox(&frame, &clip);
+			if (cut.width > 0.0 && scratch.trySet((size_t)cuts, cut)) { cuts++; }
+			continue;
+		}
+		clip.x -= frame.x;
+		clip.y -= frame.y;
+		uikitPlaceSlot(context, index, &frame, &clip, holes, kind == UIKIT_MATERIAL ? 0 : cuts);
+	}
+
+	// Preserve back-to-front order in each layer. Leave one view between
+	// the materials and the controls for the drawn frame.
+	uikitDetachMissing(context);
+	size_t position = 0;
+	for (int layer = UIKIT_MATERIAL; layer <= UIKIT_CONTROL; layer++) {
+		for (int index = 0; index < count; index++) {
+			if (uikitPlacementKind(context, index) != layer) { continue; }
+			uikitOrderSlot(context, index, position);
+			position++;
+		}
+		position++;
+	}
+}
+
+@noThrow
+bool slotMask(struct UIKitMask* mask, const struct UIKitBox* frame, const struct UIKitBox* clip, const struct UIKitBox* holes, int count) {
+	if (!beginMask(mask, clip, count)) { return false; }
+	if (count <= 0) { return true; }
+	Span<const struct UIKitBox> cuts = Span(holes, (size_t)count);
+	struct UIKitBox empty = {};
+	for (size_t index = 0; index < cuts.length && mask->count > 0; index++) {
+		struct UIKitBox local = cuts.getOr(index, empty);
+		local.x -= frame->x;
+		local.y -= frame->y;
+		cutMask(mask, &local);
+	}
+	return true;
+}
+
+enum { UIKIT_PLAIN, UIKIT_FILLED, UIKIT_DESTRUCTIVE, UIKIT_TINTED, UIKIT_GRAY };
+enum { UIKIT_DEFAULT_ROLE, UIKIT_PRIMARY_ROLE, UIKIT_DESTRUCTIVE_ROLE, UIKIT_SUBTLE_ROLE };
+
+struct UIKitButtonStyle {
+	int kind;
+	bool centered;
+	bool emphasize;
+	double alpha;
+	double symbolSize;
+};
+
+@noThrow
+int buttonRole(int role) {
+	return role >= UIKIT_DEFAULT_ROLE && role <= UIKIT_SUBTLE_ROLE ? role : UIKIT_DEFAULT_ROLE;
+}
+
+@noThrow
+struct UIKitButtonStyle buttonStyle(bool select, bool bordered, bool selected, bool centered, bool transparent,
+		int role, double fontSize) {
+	struct UIKitButtonStyle style = {};
+	if (!bordered || (!select && role == UIKIT_SUBTLE_ROLE)) { style.kind = UIKIT_PLAIN; }
+	else if (!select && role == UIKIT_PRIMARY_ROLE) { style.kind = UIKIT_FILLED; }
+	else if (!select && role == UIKIT_DESTRUCTIVE_ROLE) { style.kind = UIKIT_DESTRUCTIVE; }
+	else { style.kind = selected ? UIKIT_TINTED : UIKIT_GRAY; }
+	style.centered = centered && !select;
+	style.emphasize = !bordered && selected;
+	style.alpha = transparent ? 0.0 : 1.0;
+	style.symbolSize = fontSize * 0.75;
+	return style;
+}
+
+enum { UIKIT_LINE = 1, UIKIT_TRIANGLE, UIKIT_RECTANGLE, UIKIT_CIRCLE };
+
+// One shape occupies seven numbers in the control's symbol buffer.
+struct UIKitShape {
+	double kind;
+	double x;
+	double y;
+	double a;
+	double b;
+	double c;
+	double d;
+};
+
+@noThrow
+bool appendSymbol(double** shapes, int* count, int kind, double x, double y, double a, double b, double c, double d) {
+	if (*count < 0 || *count >= 0x7fffffff) { return false; }
+	size_t index = (size_t)(*count);
+	if (*shapes == null || (index >= (size_t)8 && (index & (index - (size_t)1)) == (size_t)0)) {
+		size_t capacity = index < (size_t)8 ? (size_t)8 : index * (size_t)2;
+		size_t bytes = capacity * sizeof(struct UIKitShape);
+		if (bytes / sizeof(struct UIKitShape) != capacity) { return false; }
+		double* grown = (double*)realloc(*shapes, bytes);
+		if (grown == null) { return false; }
+		*shapes = grown;
+	}
+	Span<struct UIKitShape> entries = Span((struct UIKitShape*)(void*)(*shapes), index + (size_t)1);
+	struct UIKitShape shape = {(double)kind, x, y, a, b, c, d};
+	if (kind == UIKIT_LINE && !(c > 0.0)) { shape.c = 1.0; }
+	if (!entries.trySet(index, shape)) { return false; }
+	*count += 1;
+	return true;
+}
+
+struct UIKitPath {
+	int kind;
+	double x;
+	double y;
+	double x1;
+	double y1;
+	double x2;
+	double y2;
+	double radius;
+	double stroke;
+};
+
+@noThrow
+struct UIKitPath symbolPath(const double* shapes, int count, int index) {
+	struct UIKitPath path = {};
+	if (count <= 0) { return path; }
+	Span<const struct UIKitShape> entries = Span((const struct UIKitShape*)(const void*)shapes, (size_t)count);
+	struct UIKitShape empty = {};
+	struct UIKitShape shape = entries.getOr((size_t)index, empty);
+	path.kind = (int)shape.kind;
+	path.x = shape.x;
+	path.y = shape.y;
+	path.x1 = shape.a;
+	path.y1 = shape.b;
+	if (path.kind == UIKIT_LINE) { path.stroke = shape.c; }
+	if (path.kind == UIKIT_TRIANGLE) { path.x2 = shape.c; path.y2 = shape.d; }
+	if (path.kind == UIKIT_RECTANGLE) { path.radius = shape.c; path.stroke = shape.d; }
+	if (path.kind == UIKIT_CIRCLE) { path.radius = shape.a; path.stroke = shape.b; }
+	return path;
+}
+
+@noThrow
+double unitValue(double value) {
+	return value < 0.0 ? 0.0 : value > 1.0 ? 1.0 : value;
+}
+
+enum { UIKIT_NORMAL, UIKIT_WARNING, UIKIT_CRITICAL };
+
+struct UIKitLevel {
+	double value;
+	int band;
+};
+
+@noThrow
+struct UIKitLevel levelReading(double value, double warning, double critical) {
+	struct UIKitLevel level = {};
+	level.value = unitValue(value);
+	level.band = level.value >= critical ? UIKIT_CRITICAL : level.value >= warning ? UIKIT_WARNING : UIKIT_NORMAL;
+	return level;
+}
+
+struct UIKitColor {
+	double red;
+	double green;
+	double blue;
+	double alpha;
+};
+
+@noThrow
+struct UIKitColor controlColor(int red, int green, int blue, int alpha) {
+	struct UIKitColor color = {};
+	color.red = unitValue((double)red / 255.0);
+	color.green = unitValue((double)green / 255.0);
+	color.blue = unitValue((double)blue / 255.0);
+	color.alpha = unitValue((double)alpha / 255.0);
+	return color;
+}
+
+@noThrow
+double sliderValue(double x, double grabbed, double low, double high, double minimum, double maximum) {
+	double along = high != low ? (x - grabbed - low) / (high - low) : 0.0;
+	return minimum + (maximum - minimum) * unitValue(along);
+}
+
+// These are borrowed identities on the main thread. A control clears
+// its references before UIKit releases the view.
+struct UIKitInteractions {
+	void* dragging;
+	void* cancelled;
+	void* opened;
+	void* editing;
+};
+
+@noThrow
+void forgetControl(struct UIKitInteractions* input, void* control) {
+	if (input->dragging == control) { input->dragging = null; }
+	if (input->cancelled == control) { input->cancelled = null; }
+	if (input->opened == control) { input->opened = null; }
+	if (input->editing == control) { input->editing = null; }
+}
+
+@noThrow
+void* controlInWindow(void* control, void* window) {
+	return control != null && uikitWindowOf(control) == window ? control : null;
+}
+
+@noThrow
+void fieldFocus(struct UIKitInteractions* input, void* field, bool focused) {
+	if (focused) { input->editing = field; }
+	else if (input->editing == field) { input->editing = null; }
+	uikitControlEvent(field, focused ? BTRC_SHIM_EVENT_CONTROL_FOCUS_GAINED : BTRC_SHIM_EVENT_CONTROL_FOCUS_LOST, 0, 0.0);
+}
+
+@noThrow
+double sliderLimit(double minimum, double maximum) {
+	return maximum > minimum ? maximum : minimum + 1.0;
+}
+
+enum { UIKIT_SLIDE_IGNORE, UIKIT_SLIDE_GRAB, UIKIT_SLIDE_JUMP };
+
+@noThrow
+int startSlide(struct UIKitInteractions* input, void* slider, bool tracking, bool cancelled,
+		double x, double left, double right, double center) {
+	if (tracking || cancelled) { return UIKIT_SLIDE_IGNORE; }
+	bool thumb = x >= left - 8.0 && x <= right + 8.0;
+	input->dragging = slider;
+	uikitSetDrag(slider, true, false, thumb ? x - center : 0.0);
+	uikitControlEvent(slider, BTRC_SHIM_EVENT_CONTROL_SLIDER_PRESSED, 0, 0.0);
+	return thumb ? UIKIT_SLIDE_GRAB : UIKIT_SLIDE_JUMP;
+}
+
+@noThrow
+void requestSlide(void* slider, double x, double grabbed, double low, double high, double minimum, double maximum) {
+	double value = sliderValue(x, grabbed, low, high, minimum, maximum);
+	uikitControlEvent(slider, BTRC_SHIM_EVENT_CONTROL_SLIDER_CHANGED, BTRC_SHIM_SLIDER_JUMP, value);
+}
+
+@noThrow
+void releaseSlide(struct UIKitInteractions* input, void* slider, bool tracking) {
+	if (input->dragging == slider) { input->dragging = null; }
+	if (!tracking) { return; }
+	uikitSetDrag(slider, false, false, 0.0);
+	uikitControlEvent(slider, BTRC_SHIM_EVENT_CONTROL_SLIDER_RELEASED, 0, 0.0);
+}
+
+// Escape ends a drag. The slider still owns the finger until it lifts.
+@noThrow
+void* cancelSlide(struct UIKitInteractions* input, unsigned int key) {
+	if (key != BTRC_SHIM_KEY_ESCAPE || input->dragging == null) { return null; }
+	void* slider = input->dragging;
+	input->cancelled = slider;
+	input->dragging = null;
+	uikitSetDrag(slider, false, true, 0.0);
+	uikitControlEvent(slider, BTRC_SHIM_EVENT_CONTROL_SLIDER_CANCELLED, 0, 0.0);
+	return slider;
+}
+
+@noThrow
+void resetSlide(struct UIKitInteractions* input) {
+	if (input->cancelled == null) { return; }
+	uikitSetDrag(input->cancelled, false, false, 0.0);
+	input->cancelled = null;
+}
+
+struct UIKitScrollTrack {
+	struct UIKitBox bar;
+	double travel;
+	double range;
+	double start;
+	bool vertical;
+};
+
+@noThrow
+struct UIKitScrollTrack scrollTrack(bool vertical, double width, double height, double viewport, double content, double offset) {
+	struct UIKitScrollTrack track = {};
+	track.vertical = vertical;
+	track.range = content - viewport;
+	if (track.range <= 0.0 || content <= 0.0) { return track; }
+	double length = vertical ? height : width;
+	double thumb = length * viewport / content;
+	if (thumb < 16.0) { thumb = 16.0; }
+	track.travel = length - thumb;
+	track.start = track.travel * offset / track.range;
+	if (vertical) { track.bar = boxInPoints(2.0, track.start, width - 4.0, thumb); }
+	else { track.bar = boxInPoints(track.start, 2.0, thumb, height - 4.0); }
+	return track;
+}
+
+@noThrow
+double scrollDrag(void* control, struct UIKitScrollTrack track, bool began, double x, double y, double grabbed) {
+	if (track.range <= 0.0) { return grabbed; }
+	double point = track.vertical ? y : x;
+	if (began) { return point - track.start; }
+	double fraction = track.travel > 0.0 ? (point - grabbed) / track.travel : 0.0;
+	uikitControlEvent(control, BTRC_SHIM_EVENT_CONTROL_SCROLLBAR_CHANGED, track.vertical ? 1 : 0, unitValue(fraction) * track.range);
+	return grabbed;
+}
+
+enum { UIKIT_SELECT_ROW = 44, UIKIT_SELECT_ROWS = 8 };
+enum { UIKIT_FIT, UIKIT_FIT_SCROLLBAR, UIKIT_FIT_TRACK, UIKIT_FIT_SELECT, UIKIT_FIT_SEGMENTS };
+
+struct UIKitSize {
+	int width;
+	int height;
+};
+
+@noThrow
+int measureWidth(int mode, int requested) {
+	if (mode == UIKIT_FIT_TRACK) { return 120; }
+	return mode == UIKIT_FIT && requested > 0 ? requested : 0;
+}
+
+@noThrow
+int wholePoints(double size) {
+	if (!(size > 0.0)) { return 0; }
+	return size >= 2147483647.0 ? 0x7fffffff : (int)ceil(size);
+}
+
+@noThrow
+struct UIKitSize naturalSize(int mode, bool vertical, int width, double measuredWidth, double height,
+		void* context, double shown, size_t items) {
+	if (mode == UIKIT_FIT_SCROLLBAR) {
+		measuredWidth = vertical ? 8.0 : 40.0;
+		height = vertical ? 40.0 : 8.0;
+	} else if (mode == UIKIT_FIT_SELECT) {
+		// Retain the native button insets when fitting the longest item.
+		double widest = shown;
+		for (size_t index = 0; index < items; index++) {
+			double item = uikitMeasureItem(context, index);
+			if (item > widest) { widest = item; }
+		}
+		measuredWidth += widest - shown;
+	} else if (mode == UIKIT_FIT_SEGMENTS && height < 44.0) { height = 44.0; }
+	else if (width > 0) { measuredWidth = (double)width; }
+	struct UIKitSize size = {wholePoints(measuredWidth), wholePoints(height)};
+	return size;
+}
+
+struct UIKitBatch {
+	int depth;
+	bool pending;
+	bool flush;
+};
+
+enum { UIKIT_BEGIN_BATCH, UIKIT_END_BATCH, UIKIT_END_PLACEMENT };
+
+@noThrow
+struct UIKitBatch placementBatch(int depth, bool pending, int action) {
+	struct UIKitBatch state = {depth, pending, false};
+	if (action == UIKIT_BEGIN_BATCH) {
+		if (state.depth < 0x7fffffff) { state.depth++; }
+	} else if (action == UIKIT_END_BATCH) {
+		if (state.depth <= 0) { return state; }
+		state.depth--;
+	} else { state.pending = true; }
+	state.flush = state.depth == 0 && state.pending;
+	if (state.flush) { state.pending = false; }
+	return state;
+}
+
+@noThrow
+struct UIKitBox selectFrame(const struct UIKitBox* anchor, const struct UIKitBox* safe, size_t count) {
+	size_t rows = count < (size_t)UIKIT_SELECT_ROWS ? count : (size_t)UIKIT_SELECT_ROWS;
+	double height = (double)rows * (double)UIKIT_SELECT_ROW;
+	double width = anchor->width < 200.0 ? 200.0 : anchor->width;
+	if (width > safe->width - 16.0) { width = safe->width - 16.0; }
+	double x = anchor->x;
+	if (x + width > safe->x + safe->width - 8.0) { x = safe->x + safe->width - 8.0 - width; }
+	if (x < safe->x + 8.0) { x = safe->x + 8.0; }
+	double y = anchor->y + anchor->height + 4.0;
+	if (y + height > safe->y + safe->height - 8.0) { y = anchor->y - 4.0 - height; }
+	if (y < safe->y + 8.0) { y = safe->y + 8.0; }
+	return boxInPoints(x, y, width, height);
+}
+
+@noThrow
+int selectedIndex(int index, size_t count) {
+	return index >= 0 && (size_t)index < count ? index : -1;
+}
+
+@noThrow
+bool canOpenSelect(bool open, bool placed, size_t count) {
+	return !open && placed && count > (size_t)0;
+}
+
+@noThrow
+int openSelect(struct UIKitInteractions* input, void* control, int marked, size_t count) {
+	input->opened = control;
+	uikitControlEvent(control, BTRC_SHIM_EVENT_CONTROL_SELECT_OPENED, 0, 0.0);
+	return selectedIndex(marked, count);
+}
+
+@noThrow
+void closeSelect(struct UIKitInteractions* input, void* control, bool report, bool escaped) {
+	if (input->opened == control) { input->opened = null; }
+	if (report) { uikitControlEvent(control, BTRC_SHIM_EVENT_CONTROL_SELECT_DISMISSED, escaped ? 1 : 0, 0.0); }
+}
+
+@noThrow
+bool enabledItem(void* control, long row, size_t count) {
+	return control != null && row >= 0 && row <= 0x7fffffffL && (size_t)row < count && uikitItemEnabled(control, (int)row);
+}
+
+@noThrow
+bool chooseItem(void* control, long row, size_t count) {
+	if (!enabledItem(control, row, count)) { return false; }
+	uikitControlEvent(control, BTRC_SHIM_EVENT_CONTROL_SELECT_CHOSEN, (int)row, 0.0);
+	return true;
+}
+
+@noThrow
+void activateSegment(void* control, long row, size_t count) {
+	if (row >= 0 && row <= 0x7fffffffL && (size_t)row < count) {
+		uikitControlEvent(control, BTRC_SHIM_EVENT_CONTROL_ACTIVATED, (int)row, 0.0);
+	}
+}
+
+// Arrow keys remain consumed at either end without announcing a change.
+enum { UIKIT_PASS, UIKIT_CONSUME, UIKIT_CANDIDATE, UIKIT_CHOOSE, UIKIT_DISMISS };
+struct UIKitChoice {
+	int action;
+	int index;
+};
+
+@noThrow
+struct UIKitChoice controlKey(struct UIKitInteractions* input, void* window, unsigned int key,
+		void* select, int candidate, size_t count) {
+	struct UIKitChoice choice = {};
+	if (select == null) {
+		if (key == BTRC_SHIM_KEY_ESCAPE) {
+			void* field = controlInWindow(input->editing, window);
+			if (field != null) { uikitControlEvent(field, BTRC_SHIM_EVENT_CONTROL_TEXT_ESCAPED, 0, 0.0); }
+		}
+		return choice;
+	}
+	if (key == BTRC_SHIM_KEY_ESCAPE) {
+		choice.action = UIKIT_DISMISS;
+		return choice;
+	}
+	if (key == BTRC_SHIM_KEY_RETURN || key == BTRC_SHIM_KEY_KP_ENTER || key == BTRC_SHIM_KEY_SPACE) {
+		choice.action = chooseItem(select, candidate, count) ? UIKIT_CHOOSE : UIKIT_CONSUME;
+		return choice;
+	}
+	if (key != BTRC_SHIM_KEY_DOWN && key != BTRC_SHIM_KEY_UP) { return choice; }
+	choice.action = UIKIT_CONSUME;
+	int direction = key == BTRC_SHIM_KEY_DOWN ? 1 : -1;
+	int index = selectedIndex(candidate, count);
+	while (index < 0x7fffffff || direction < 0) {
+		index += direction;
+		if (selectedIndex(index, count) < 0) { break; }
+		if (!uikitItemEnabled(select, index)) { continue; }
+		choice.action = UIKIT_CANDIDATE;
+		choice.index = index;
+		uikitControlEvent(select, BTRC_SHIM_EVENT_CONTROL_SELECT_CANDIDATE, index, 0.0);
+		break;
+	}
+	return choice;
+}
+
+// CFData lengths fit a signed CFIndex. Invalid rectangles have no rows.
+struct UIKitRaster {
+	size_t stride;
+	size_t bytes;
+};
+
+@noThrow
+struct UIKitRaster controlRaster(int width, int height) {
+	struct UIKitRaster raster = {};
+	if (width <= 0 || height <= 0) { return raster; }
+	unsigned long long stride = (unsigned long long)width * 4ULL;
+	unsigned long long bytes = stride * (unsigned long long)height;
+	if (bytes > (unsigned long long)(((size_t)0 - (size_t)1) >> (size_t)1)) { return raster; }
+	raster.stride = (size_t)stride;
+	raster.bytes = (size_t)bytes;
+	return raster;
+}
+
+@noThrow
+bool compositeControls(unsigned char* pixels, const unsigned char* over, size_t stride, struct UIKitRaster raster) {
+	if (pixels == null || over == null || raster.bytes == (size_t)0 || stride != raster.stride) { return false; }
+	Span<const unsigned char> source = Span(over, raster.bytes);
+	Span<unsigned char> dest = Span(pixels, raster.bytes);
+	for (size_t index = 0; index + (size_t)3 < source.length; index += (size_t)4) {
+		unsigned int covered = 255u - source.getOr(index + (size_t)3, (unsigned char)0);
+		for (size_t channel = 0; channel < (size_t)4; channel++) {
+			size_t offset = index + channel;
+			unsigned int below = dest.getOr(offset, (unsigned char)0);
+			unsigned int above = source.getOr(offset, (unsigned char)0);
+			dest.trySet(offset, (unsigned char)(above + (below * covered + 127u) / 255u));
+		}
+	}
+	return true;
+}

@@ -1,0 +1,56 @@
+//! Common device ID grammar, inventory rows and output batches. The record
+//! and row types come directly from the MIDI headers at generation time.
+//! A platform supplies midiPortEmit. A null record ends a flushed batch.
+
+@noThrow int btrcMidiAppend(void* inventory, const struct BtrcMidiDeviceRow* row);
+@noThrow void btrcMidiCopyText(char* target, size_t capacity, const char* source);
+@noThrow void btrcMidiDeliverBytes(void* input, const unsigned char* bytes, size_t length, unsigned long long stamp);
+@noThrow int strcmp(const char* left, const char* right);
+
+enum {
+    PORT_OK = 0, PORT_INVALID = 1, PORT_MISSING = 2, PORT_DENIED = 3,
+    PORT_UNAVAILABLE = 4, PORT_UNSUPPORTED = 5, PORT_BUSY = 6, PORT_FAILED = 8,
+    PORT_SYSEX = 1, PORT_START = 2, PORT_END = 4, PORT_ABORTED = 8,
+    PORT_PAYLOAD = 16, PORT_TEXT = 256
+};
+
+// Parse only an unsigned decimal field. Stop at its separator and reject
+// overflow before multiplying, including when the platform int is 32 bits.
+@noThrow int midiPortNumber(const char* id, int* at, int limit) {
+    int first = *at;
+    int value = 0;
+    int index = first;
+    while (id[index] >= '0' && id[index] <= '9') {
+        int digit = (int)id[index] - (int)'0';
+        if (value > (limit - digit) / 10) { return -1; }
+        value = value * 10 + digit;
+        index++;
+    }
+    if (index == first) { return -1; }
+    *at = index;
+    return value;
+}
+
+@noThrow bool midiPortPrefix(const char* id, int* at, const char* prefix) {
+    int index = 0;
+    while (prefix[index] != 0) {
+        if (id[*at + index] != prefix[index]) { return false; }
+        index++;
+    }
+    *at = *at + index;
+    return true;
+}
+
+@noThrow int midiPortAppend(void* inventory, const struct BtrcMidiDeviceRow* row) {
+    return btrcMidiAppend(inventory, row) != 0 ? PORT_OK : PORT_FAILED;
+}
+
+@noThrow int midiPortSend(void* output, const struct BtrcMidiRecord* records, unsigned int count, int flush) {
+    for (unsigned int index = 0U; index < count; index++) {
+        const struct BtrcMidiRecord* record = &records[index];
+        if (record->length > PORT_PAYLOAD) { return PORT_INVALID; }
+        int status = midiPortEmit(output, record);
+        if (status != PORT_OK) { return status; }
+    }
+    return flush != 0 ? midiPortEmit(output, null) : PORT_OK;
+}

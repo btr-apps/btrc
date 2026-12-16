@@ -16,6 +16,10 @@
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <uuid/uuid.h>
+
+typedef struct BtrcFSHostState BtrcFSHostState;
+#include "FSKitHostPolicy.generated.h"
+
 struct BtrcFSPlatform {
     BtrcFSKitResource resource;
     int listener, mounted, hasServer, hasMounter;
@@ -108,11 +112,9 @@ static int writeResource(struct BtrcFSPlatform *p, int block) {
     NSDictionary *plist = [NSPropertyListSerialization propertyListWithData:data options:0 format:NULL error:NULL];
     for (NSDictionary *entity in plist[@"system-entities"]) {
         NSString *dev = entity[@"dev-entry"];
-        if (![dev isKindOfClass:NSString.class] || ![dev hasPrefix:@"/dev/disk"])
-            continue;
+        if (![dev isKindOfClass:NSString.class]) continue;
         const char *d = dev.fileSystemRepresentation;
-        const char *number = d + 9;
-        if (*number && strspn(number, "0123456789") == strlen(number)) {
+        if (fsDiskDevice(d)) {
             p->device = strdup(d);
             return p->device ? 0 : ENOMEM;
         }
@@ -126,52 +128,8 @@ static void connection(BtrcFSHost host, int sock) {
     setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &deadline, sizeof(deadline));
     setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &deadline, sizeof(deadline));
     BtrcFSKitResource *resource = &host->platform->resource;
-    BtrcFSKitRequest wire;
-    char name[BtrcFSMaxName], other[BtrcFSMaxName];
-    if (btrcFSKitAuthenticate(sock, resource, 1) || btrcFSKitTransfer(sock, &wire, sizeof(wire), 0) ||
-        wire.nameSize >= sizeof(name) || wire.otherSize >= sizeof(other) || wire.dataSize > BtrcFSMaxData)
-        return;
-    if (wire.amount < 0 || wire.amount > BtrcFSMaxData ||
-        ((wire.operation == BTRC_FS_WRITE || wire.operation == BTRC_FS_SET_XATTR) &&
-         wire.dataSize != (unsigned)wire.amount))
-        return;
-    unsigned char *bytes = wire.dataSize ? malloc(wire.dataSize) : NULL;
-    if (wire.dataSize && !bytes)
-        return;
-    int e = btrcFSKitTransfer(sock, name, wire.nameSize, 0);
-    if (!e)
-        e = btrcFSKitTransfer(sock, other, wire.otherSize, 0);
-    if (!e)
-        e = btrcFSKitTransfer(sock, bytes, wire.dataSize, 0);
-    name[wire.nameSize] = 0;
-    other[wire.otherSize] = 0;
-    BtrcFSResult result = {0};
-    if (!e && wire.operation == BtrcFSKitDetach)
-        btrcFSDisconnected(host);
-    else if (!e) {
-        BtrcFSRequest request = {.operation = wire.operation,
-                                 .node = wire.node,
-                                 .otherNode = wire.otherNode,
-                                 .handle = wire.handle,
-                                 .offset = wire.offset,
-                                 .count = wire.count,
-                                 .flags = wire.flags,
-                                 .mode = wire.mode,
-                                 .amount = wire.amount,
-                                 .user = resource->allowOthers ? -1 : resource->uid,
-                                 .group = resource->allowOthers ? -1 : resource->gid,
-                                 .process = -1,
-                                 .name = name,
-                                 .otherName = other,
-                                 .bytes = bytes,
-                                 .attributes = wire.attributes};
-        e = btrcFSDispatch(host, &request, &result);
-    }
-    BtrcFSKitReply reply = {.reply = result.reply, .error = e, .size = result.size};
-    if (!btrcFSKitTransfer(sock, &reply, sizeof(reply), 1) && !e)
-        btrcFSKitTransfer(sock, result.data, result.size, 1);
-    free(bytes);
-    free(result.data);
+    if (!btrcFSKitAuthenticate(sock, resource, 1))
+        fsConnection(host, sock, resource);
 }
 static void *serve(void *arg) {
     BtrcFSHost host = arg;

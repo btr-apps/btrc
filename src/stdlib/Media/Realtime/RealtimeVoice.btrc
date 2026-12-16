@@ -92,9 +92,7 @@ class RealtimeControls {
 
 	@realtime
 	private class Atomic<int>* cell(struct RealtimeControlsView view, int index) {
-		if (index < 0 || (size_t)index >= view._cells.count) { return null; }
-		Atomic<int>* cells = (Atomic<int>*)OwnedBuffers.borrow(&view._cells, sizeof(Atomic<int>));
-		return cells == null ? null : &cells[index];
+		return index < 0 ? null : AtomicBuffer<int>.cell(&view._cells, (size_t)index);
 	}
 
 	@realtime
@@ -136,14 +134,28 @@ struct SamplePlane {
 /// Bounded access to a call's interleaved samples or a persistent plane.
 class RealtimeSamples {
 	@realtime
-	class float at(Span<float> samples, int index) {
-		float value = 0.0f;
-		if (index >= 0) { samples.tryGet((size_t)index, &value); }
-		return value;
+	class float at(Span<const float> samples, int index) {
+		return samples.getOr((size_t)index, 0.0f);
 	}
 
 	@realtime
 	class int frames(struct SamplePlane plane) { return (int)plane._count; }
+
+	/// Borrow pinned float storage for a callback. A missing buffer or
+	/// mismatched element width gives an empty plane.
+	@realtime
+	class struct SamplePlane view(struct OwnedBufferStorage* storage) {
+		struct SamplePlane plane = {};
+		plane._values = (float*)OwnedBuffers.borrow(storage, sizeof(float));
+		if (plane._values != null) { plane._count = storage->count; }
+		return plane;
+	}
+
+	/// Borrow read-only samples through the last use of a pinned plane.
+	@realtime
+	class Span<const float> constSpan(struct SamplePlane plane) {
+		return Span(plane._values, plane._values == null ? (size_t)0 : plane._count);
+	}
 
 	/// Borrow once per block while the render graph pins the voice. The
 	/// span aliases exactly this plane and is empty for an absent plane.
@@ -156,17 +168,26 @@ class RealtimeSamples {
 	/// request returns an empty view without computing an invalid address.
 	@realtime
 	class struct SamplePlane slice(struct SamplePlane plane, int start, int length) {
+		if (start < 0 || length <= 0) {
+			struct SamplePlane empty = {};
+			return empty;
+		}
+		return RealtimeSamples.region(plane, (size_t)start, (size_t)length);
+	}
+
+	/// Keep the full owner extent when selecting a channel in a large pool.
+	@realtime
+	class struct SamplePlane region(struct SamplePlane plane, size_t start, size_t length) {
 		struct SamplePlane part = {};
-		if (plane._values == null || start < 0 || length <= 0 || (size_t)start > plane._count ||
-				(size_t)length > plane._count - (size_t)start) { return part; }
-		part._values = plane._values + start;
-		part._count = (size_t)length;
+		struct OwnedBufferStorage samples = {(unsigned char*)plane._values, plane._count, sizeof(float)};
+		part._values = (float*)OwnedBuffers.rangeAddress(samples, sizeof(float), start, length);
+		if (part._values != null) { part._count = length; }
 		return part;
 	}
 
 	@realtime
 	class float atPlane(struct SamplePlane plane, int index) {
-		return RealtimeSamples.at(RealtimeSamples.span(plane), index);
+		return RealtimeSamples.at(RealtimeSamples.constSpan(plane), index);
 	}
 
 	@realtime
@@ -230,8 +251,7 @@ class RealtimeVoice<T> {
 	/// Borrow one state for a processor that accepts T*. Invalid or closed
 	/// slots return null. Do this once when preparing the graph's plain view.
 	public T* state(int index = 0) {
-		if (index < 0 || index >= self.stateCount()) { return null; }
-		return self._states.borrow() + index;
+		return index < 0 ? null : self._states.rangeAddress((size_t)index, (size_t)1);
 	}
 
 	/// Borrow all states for a callback that traverses a checked span.
@@ -239,20 +259,18 @@ class RealtimeVoice<T> {
 
 	/// Borrow the first sample of one plane. Invalid or closed planes return null.
 	public float* plane(int index = 0) {
-		var samples = self._samples;
-		if (samples == null || index < 0 || index >= self._planes) { return null; }
-		return samples.borrow() + (size_t)index * (size_t)self._frames;
+		return self.planeView(index)._values;
 	}
 
 	/// Borrow a checked sample plane for a callback graph. No ownership
 	/// moves into the view. Invalid and closed planes return an empty view.
 	public struct SamplePlane planeView(int index = 0) {
 		struct SamplePlane view = {};
-		float* values = self.plane(index);
-		if (values != null) {
-			view._values = values;
-			view._count = (size_t)self._frames;
-		}
+		var samples = self._samples;
+		if (samples == null || index < 0 || index >= self._planes) { return view; }
+		size_t width = (size_t)self._frames;
+		view._values = samples.rangeAddress((size_t)index * width, width);
+		if (view._values != null) { view._count = width; }
 		return view;
 	}
 

@@ -32,6 +32,9 @@ class StereoDelayLines {
 	@realtime
 	class bool bind(struct StereoDelayLine* line, float* left, float* right, int capacity) {
 		if (line == null || left == null || right == null || left == right || capacity < 2) { return false; }
+		var leftPlane = Span(left, (size_t)capacity);
+		var rightPlane = Span(right, (size_t)capacity);
+		if (!leftPlane.isValid() || !rightPlane.isValid()) { return false; }
 		line->left = left;
 		line->right = right;
 		line->capacity = capacity;
@@ -58,8 +61,9 @@ class StereoDelayLines {
 	class void writeFinite(struct StereoDelayLine* line, float left, float right) {
 		if (line == null || line->capacity < 2) { return; }
 		int pos = line->cursor;
-		line->left[pos] = left;
-		line->right[pos] = right;
+		var leftPlane = Span(line->left, (size_t)line->capacity);
+		var rightPlane = Span(line->right, (size_t)line->capacity);
+		if (!leftPlane.trySet((size_t)pos, left) || !rightPlane.trySet((size_t)pos, right)) { return; }
 		line->cursor = pos + 1 == line->capacity ? 0 : pos + 1;
 		if (line->written < line->capacity) { line->written++; }
 	}
@@ -68,32 +72,34 @@ class StereoDelayLines {
 	@realtime
 	class struct EffectStereoFrame read(struct StereoDelayLine* line, int frames) {
 		struct EffectStereoFrame result = {};
-		if (line == null || frames < 1 || frames > line->written) { return result; }
+		if (line == null || line->capacity < 2 || frames < 1 || frames > line->written) { return result; }
 		int pos = line->cursor - frames;
 		if (pos < 0) { pos += line->capacity; }
-		result.left = line->left[pos];
-		result.right = line->right[pos];
+		result.left = RealtimeEffectMath.sample(Span(line->left, (size_t)line->capacity), (size_t)pos);
+		result.right = RealtimeEffectMath.sample(Span(line->right, (size_t)line->capacity), (size_t)pos);
 		return result;
 	}
 
 	@realtime
-	private class float sample(struct StereoDelayLine* line, float* plane, int frames) {
-		if (frames < 1 || frames > line->written) { return 0.0f; }
-		int pos = line->cursor - frames;
-		return plane[pos < 0 ? pos + line->capacity : pos];
+	private class float sample(Span<const float> plane, int cursor, int written, int frames) {
+		int capacity = (int)plane.length();
+		if (frames < 1 || frames > written) { return 0.0f; }
+		int pos = cursor - frames;
+		return RealtimeEffectMath.sample(plane, (size_t)(pos < 0 ? pos + capacity : pos));
 	}
 
 	@realtime
-	private class float linearTap(struct StereoDelayLine* line, float* plane, float frames) {
-		if (!(frames >= 1.0f && frames < (float)line->capacity)) { return 0.0f; }
+	private class float linearTap(Span<const float> plane, int cursor, int written, float frames) {
+		int capacity = (int)plane.length();
+		if (!(frames >= 1.0f && frames < (float)capacity)) { return 0.0f; }
 		int age = (int)frames;
 		// Both taps are silent past the live window. On its last frame
 		// the older neighbor alone is silent, even after a reset.
-		if (age > line->written) { return 0.0f; }
-		int pos = line->cursor - age;
-		if (pos < 0) { pos += line->capacity; }
-		float near = plane[pos];
-		float far = age < line->written ? plane[pos == 0 ? line->capacity - 1 : pos - 1] : 0.0f;
+		if (age > written) { return 0.0f; }
+		int pos = cursor - age;
+		if (pos < 0) { pos += capacity; }
+		float near = RealtimeEffectMath.sample(plane, (size_t)pos);
+		float far = age < written ? RealtimeEffectMath.sample(plane, (size_t)(pos == 0 ? capacity - 1 : pos - 1)) : 0.0f;
 		return near + (frames - (float)age) * (far - near);
 	}
 
@@ -102,30 +108,31 @@ class StereoDelayLines {
 	@realtime
 	class struct EffectStereoFrame linear(struct StereoDelayLine* line, float leftFrames, float rightFrames) {
 		struct EffectStereoFrame result = {};
-		if (line == null) { return result; }
-		result.left = StereoDelayLines.linearTap(line, line->left, leftFrames);
-		result.right = StereoDelayLines.linearTap(line, line->right, rightFrames);
+		if (line == null || line->capacity < 2) { return result; }
+		result.left = StereoDelayLines.linearTap(Span(line->left, (size_t)line->capacity), line->cursor, line->written, leftFrames);
+		result.right = StereoDelayLines.linearTap(Span(line->right, (size_t)line->capacity), line->cursor, line->written, rightFrames);
 		return result;
 	}
 
 	@realtime
-	private class float cubicTap(struct StereoDelayLine* line, float* plane, float frames) {
-		if (!(frames >= 2.0f && frames <= (float)(line->capacity - 2))) { return 0.0f; }
+	private class float cubicTap(Span<const float> plane, int cursor, int written, float frames) {
+		int capacity = (int)plane.length();
+		if (!(frames >= 2.0f && frames <= (float)(capacity - 2))) { return 0.0f; }
 		// Compute the fractional position in the forward direction, as in the
 		// studio delay. At a wrap the preceding sample is still one frame older.
-		float pos = (float)line->cursor - frames;
-		if (pos < 0.0f) { pos += (float)line->capacity; }
+		float pos = (float)cursor - frames;
+		if (pos < 0.0f) { pos += (float)capacity; }
 		// A negative fraction smaller than half an ulp at the ring length
 		// rounds to the length on wrap. That is sample zero, not silence.
-		if (pos == (float)line->capacity) { pos = 0.0f; }
-		if (!(pos >= 0.0f && pos < (float)line->capacity)) { return 0.0f; }
+		if (pos == (float)capacity) { pos = 0.0f; }
+		if (!(pos >= 0.0f && pos < (float)capacity)) { return 0.0f; }
 		int index = (int)pos;
-		int age = line->cursor - index;
-		if (age <= 0) { age += line->capacity; }
-		float y0 = age < line->capacity ? StereoDelayLines.sample(line, plane, age + 1) : 0.0f;
-		float y1 = StereoDelayLines.sample(line, plane, age);
-		float y2 = StereoDelayLines.sample(line, plane, age - 1);
-		float y3 = StereoDelayLines.sample(line, plane, age - 2);
+		int age = cursor - index;
+		if (age <= 0) { age += capacity; }
+		float y0 = age < capacity ? StereoDelayLines.sample(plane, cursor, written, age + 1) : 0.0f;
+		float y1 = StereoDelayLines.sample(plane, cursor, written, age);
+		float y2 = StereoDelayLines.sample(plane, cursor, written, age - 1);
+		float y3 = StereoDelayLines.sample(plane, cursor, written, age - 2);
 		float t = pos - (float)index;
 		return RealtimeEffectMath.catmullRom(y0, y1, y2, y3, t);
 	}
@@ -135,9 +142,9 @@ class StereoDelayLines {
 	@realtime
 	class struct EffectStereoFrame cubic(struct StereoDelayLine* line, float leftFrames, float rightFrames) {
 		struct EffectStereoFrame result = {};
-		if (line == null) { return result; }
-		result.left = StereoDelayLines.cubicTap(line, line->left, leftFrames);
-		result.right = StereoDelayLines.cubicTap(line, line->right, rightFrames);
+		if (line == null || line->capacity < 2) { return result; }
+		result.left = StereoDelayLines.cubicTap(Span(line->left, (size_t)line->capacity), line->cursor, line->written, leftFrames);
+		result.right = StereoDelayLines.cubicTap(Span(line->right, (size_t)line->capacity), line->cursor, line->written, rightFrames);
 		return result;
 	}
 }
@@ -358,14 +365,12 @@ class RealtimeDelay {
 	@realtime
 	class bool processBlock(struct RealtimeDelayState* s, Span<float> interleaved, int channels, int frames) {
 		if (s == null || s->line.capacity < 2 || (channels != 1 && channels != 2) || frames < 0) { return false; }
-		if (!interleaved.isValid() || (size_t)frames * (size_t)channels > interleaved.length()) { return false; }
+		if (!RealtimeEffectMath.fitsBlock(interleaved, channels, frames)) { return false; }
 		for (int i = 0; i < frames; i++) {
 			size_t offset = (size_t)i * (size_t)channels;
-			float left = 0.0f;
-			float right = 0.0f;
-			interleaved.tryGet(offset, &left);
-			if (channels == 2) { interleaved.tryGet(offset + (size_t)1, &right); }
-			struct EffectStereoFrame y = RealtimeDelay.processFrame(s, left, channels == 2 ? right : left);
+			float left = RealtimeEffectMath.sample(interleaved, offset);
+			float right = channels == 2 ? RealtimeEffectMath.sample(interleaved, offset + (size_t)1) : left;
+			struct EffectStereoFrame y = RealtimeDelay.processFrame(s, left, right);
 			interleaved.trySet(offset, y.left);
 			if (channels == 2) { interleaved.trySet(offset + (size_t)1, y.right); }
 		}
@@ -649,14 +654,12 @@ class StudioDelay {
 	@realtime
 	class bool processBlock(struct StudioDelayState* s, Span<float> interleaved, int channels, int frames) {
 		if (s == null || s->line.capacity < 4 || (channels != 1 && channels != 2) || frames < 0) { return false; }
-		if (!interleaved.isValid() || (size_t)frames * (size_t)channels > interleaved.length()) { return false; }
+		if (!RealtimeEffectMath.fitsBlock(interleaved, channels, frames)) { return false; }
 		for (int i = 0; i < frames; i++) {
 			size_t offset = (size_t)i * (size_t)channels;
-			float left = 0.0f;
-			float right = 0.0f;
-			interleaved.tryGet(offset, &left);
-			if (channels == 2) { interleaved.tryGet(offset + (size_t)1, &right); }
-			struct EffectStereoFrame y = StudioDelay.processFrame(s, left, channels == 2 ? right : left);
+			float left = RealtimeEffectMath.sample(interleaved, offset);
+			float right = channels == 2 ? RealtimeEffectMath.sample(interleaved, offset + (size_t)1) : left;
+			struct EffectStereoFrame y = StudioDelay.processFrame(s, left, right);
 			interleaved.trySet(offset, y.left);
 			if (channels == 2) { interleaved.trySet(offset + (size_t)1, y.right); }
 		}

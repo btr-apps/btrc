@@ -1,0 +1,163 @@
+//! Borrowed fields from Client.h, Window.h and Shim.h. The host declares
+//! the records and owns their layout, including callback and lock fields.
+struct BtrcWaylandWire;
+struct BtrcWaylandDisplay;
+struct BtrcWaylandWindow;
+struct BtrcWaylandPopup;
+struct BtrcWaylandEntered;
+struct BtrcWaylandBuffer;
+struct BtrcWaylandGPUView;
+struct BtrcWaylandOutput;
+struct BtrcWaylandExport;
+struct BtrcWaylandMenuEvents {
+	void* input;
+	void* dismissed;
+};
+
+struct BtrcWaylandEvent {
+	struct BtrcWaylandWire* wire;
+	bool valid;
+};
+
+struct BtrcWaylandPixelRect {
+	int left;
+	int top;
+	int right;
+	int bottom;
+};
+
+struct BtrcWaylandDamage {
+	struct BtrcWaylandPixelRect rects[16];
+	int count;
+};
+
+struct BtrcShimEvent {
+	unsigned int type;
+	unsigned int window;
+	float x;
+	float y;
+	int data1;
+	int data2;
+	int down;
+	const char* text;
+	unsigned long long frameTimestampNs;
+	unsigned long long frameTargetTimestampNs;
+	int frameRefreshRateMillihertz;
+	double frameDisplayScale;
+	unsigned long long frameSequence;
+	unsigned long long timestampNs;
+};
+
+struct BtrcWaylandDisplay {
+	struct BtrcWaylandWire* wire;
+	struct BtrcWaylandWindow* windows;
+	struct BtrcWaylandOutput* outputs;
+	uint32_t compositor;
+	uint32_t compositorVersion;
+	uint32_t subcompositorName;
+	uint32_t subcompositor;
+	uint32_t shell;
+	uint32_t dialogManager;
+	uint32_t dialogManagerName;
+	uint32_t colorManager;
+	uint32_t fractionalScaleManager;
+	uint32_t viewporter;
+	uint32_t activation;
+	uint32_t activationToken;
+	uint32_t activationWindow;
+	uint32_t pointerConstraints;
+	uint32_t relativePointerManager;
+	uint32_t shortcutsInhibitManager;
+	uint32_t exporterName[2];
+	uint32_t exporter[2];
+	uint32_t effectManager;
+	uint32_t effectCapabilities;
+	uint32_t blurManager;
+	uint32_t nextWindow;
+	bool failed;
+};
+
+struct BtrcWaylandWindow {
+	struct BtrcWaylandDisplay* display;
+	struct BtrcWaylandWindow* next;
+	uint32_t id;
+	uint32_t surface;
+	uint32_t xdg;
+	uint32_t toplevel;
+	uint32_t activationSeat;
+	uint32_t activationSerial;
+	uint32_t dialog;
+	struct BtrcWaylandExport* exports;
+	struct BtrcWaylandPopup* popup;
+	char* title;
+	int barHeight;
+	int minWidth;
+	int minHeight;
+	uint32_t frame;
+	int width;
+	int height;
+	int requestedWidth;
+	int requestedHeight;
+	int configuredWidth;
+	int configuredHeight;
+	int preferredScale;
+	int scale;
+	uint32_t fractionalScaleObj;
+	uint32_t viewport;
+	uint32_t fractionalScale120;
+	bool viewportActive;
+	bool displayFrameActive;
+	uint32_t displayFrameCallback;
+	unsigned long long displayFrameSeq;
+	bool visible;
+	bool configured;
+	bool activated;
+	bool configuredActivated;
+	bool configuredSuspended;
+	bool suspended;
+	bool resizing;
+	bool configuredResizing;
+	bool modes[3];
+	bool configuredFullscreen;
+	bool fullscreenAsked;
+	bool fullscreenWanted;
+	bool fullscreenUnavailable;
+	bool fullscreenSettling;
+	uint32_t fullscreenSync;
+	int batchDepth;
+	bool batchCommitPending;
+	bool textInput;
+	bool edrEnabled;
+	bool extendedSpace;
+	double edrHeadroom;
+	int textWidth;
+	int textHeight;
+	bool mapped;
+	bool dirty;
+	unsigned int frames;
+	uint32_t presentedMs;
+	uint32_t* pixels;
+	size_t pixelCapacity;
+	unsigned int pixelsSerial;
+	uint32_t* keptPixels;
+	int keptWidth;
+	int keptHeight;
+	unsigned int keptSerial;
+	unsigned int copiedSerial;
+	unsigned int copiedFrom;
+	int copiedWidth;
+	int copiedHeight;
+	unsigned long long paintSerial;
+	unsigned long long sizedSerial;
+	struct BtrcWaylandDamage paintAreas[4];
+	struct BtrcWaylandDamage committed;
+	bool commitAll;
+	unsigned long long barSerial;
+	struct BtrcWaylandGPUView* gpuViews;
+	uint32_t backgroundEffect;
+	uint32_t blur;
+	int* blurRectangles;
+	size_t blurCount;
+	struct BtrcWaylandBuffer* buffers;
+	struct BtrcWaylandEntered* entered;
+};

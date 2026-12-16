@@ -162,6 +162,7 @@ def test_relocated_bundle_shares_windows_object_security(architecture, zig, tmp_
         "src/runtime/windows-win32/windows_security.h",
         "src/runtime/windows-win32/windows_file_identity.h",
         "src/runtime/windows-win32/windows_filesystem.h",
+        "src/runtime/windows-win32/WindowsFilesystemPolicy.generated.h",
     ):
         destination = source_root / relative
         destination.parent.mkdir(parents=True, exist_ok=True)

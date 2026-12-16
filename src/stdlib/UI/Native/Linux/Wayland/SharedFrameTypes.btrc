@@ -1,0 +1,90 @@
+//! The host supplies these records. Only the members used by the shared
+//! frame providers are visible here. The receiver owns the wire layout.
+
+struct BtrcWaylandWire;
+struct BtrcWaylandEvent {
+	struct BtrcWaylandWire* wire;
+	bool valid;
+};
+struct BtrcShimControl;
+// A host callback can be copied but is invoked only in the native adapter.
+struct BtrcLinuxFrameReader { void* opaque; };
+struct BtrcWaylandWindow {
+	struct BtrcWaylandWindow* next;
+	uint32_t id;
+	uint32_t surface;
+	int barHeight;
+};
+
+struct BtrcWaylandDisplay {
+	struct BtrcWaylandWire* wire;
+	uint32_t compositor;
+	uint32_t registry;
+	uint32_t subcompositor;
+	uint32_t compositorVersion;
+	uint32_t viewporter;
+	uint32_t subcompositorName;
+	struct BtrcWaylandWindow* windows;
+};
+
+struct BtrcWaylandRect {
+	double x;
+	double y;
+	double width;
+	double height;
+};
+
+struct BtrcWaylandPlacement {
+	struct BtrcShimControl* control;
+	struct BtrcWaylandRect frame;
+	struct BtrcWaylandRect clip;
+};
+
+struct BtrcWaylandPlacements {
+	struct BtrcWaylandPlacement* items;
+	size_t count;
+};
+
+struct BtrcShimWindow {
+	struct BtrcWaylandWindow* native;
+	struct BtrcShimWindow* next;
+	struct BtrcWaylandPlacements visible;
+};
+
+struct BtrcWaylandPixelRect {
+	int left;
+	int top;
+	int right;
+	int bottom;
+};
+
+struct BtrcWaylandDamage {
+	struct BtrcWaylandPixelRect rects[16];
+	int count;
+};
+
+struct BtrcGpuDmaBufDescriptor {
+	uint32_t width;
+	uint32_t height;
+};
+
+enum {
+	FRAME_XRGB8888 = 0x34325258, FRAME_ARGB8888 = 0x34325241,
+	FRAME_XBGR8888 = 0x34324258, FRAME_ABGR8888 = 0x34324241,
+	FRAME_ARGB2101010 = 0x30335241, FRAME_ABGR2101010 = 0x30334241,
+	FRAME_XRGB2101010 = 0x30335258, FRAME_XBGR2101010 = 0x30334258,
+	FRAME_NV12 = 0x3231564E, FRAME_P010 = 0x30313050,
+	FRAME_DEVICE_LIMIT = 16
+};
+
+@noThrow
+bool frameEightBit(uint32_t fourcc) {
+	return fourcc == FRAME_XRGB8888 || fourcc == FRAME_ARGB8888 ||
+		fourcc == FRAME_XBGR8888 || fourcc == FRAME_ABGR8888;
+}
+
+@noThrow
+bool frameHasAlpha(uint32_t fourcc) {
+	return fourcc == FRAME_ARGB8888 || fourcc == FRAME_ABGR8888 ||
+		fourcc == FRAME_ARGB2101010 || fourcc == FRAME_ABGR2101010;
+}

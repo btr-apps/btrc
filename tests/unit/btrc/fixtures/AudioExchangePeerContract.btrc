@@ -189,12 +189,13 @@ void exercisePeer(AudioExchange host, AudioExchangePeer peer, ExchangeProcessor 
 		int index[1] = {0};
 		float values[1] = {0.125f};
 		float stereo[64] = {};
+		Span<float> samples = Span(stereo);
 		var view = pipe.view();
 		for (int block = 0; block < 2; block++) {
 			values[0] = 0.125f;
-			assert(AudioPipelines.process(view, 32, 1, 0, 48000, 120.0, 4.0, true, Span(stereo, (size_t)6), index, values, 1, 0x100000001ULL));
+			assert(AudioPipelines.process(view, 32, 1, 0, 48000, 120.0, 4.0, true, samples.slice((size_t)0, (size_t)6), Span(index), Span(values), 0x100000001ULL));
 			values[0] = 0.25f;
-			assert(AudioPipelines.process(view, 32, 1, 0, 48000, 120.0, 4.0, true, Span(stereo + 6, (size_t)58), index, values, 1, 0x100000001ULL));
+			assert(AudioPipelines.process(view, 32, 1, 0, 48000, 120.0, 4.0, true, samples.slice((size_t)6, (size_t)58), Span(index), Span(values), 0x100000001ULL));
 			long long deadline = MonotonicClock.deadlineAfter(2000LL);
 			uint expected = block == 0 ? 0xffffffffu : 1u;
 			while (AudioPipelines.acquire(&mapping->pipeDoneRespSeq) != expected && MonotonicClock.before(deadline)) { Timer.sleepMillis(1); }

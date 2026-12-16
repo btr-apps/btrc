@@ -1,0 +1,286 @@
+//! Metadata lookup and parameterized interface identifiers for WinRT.
+//! The host reads COM metadata and owns the resolved IID storage.
+
+@noThrow size_t strlen(const char* text);
+@noThrow int strcmp(const char* left, const char* right);
+@noThrow int strncmp(const char* left, const char* right, size_t size);
+@noThrow int memcmp(const void* left, const void* right, size_t size);
+@noThrow void free(void* address);
+@noThrow void say(char* reason, size_t size, const char* text, const char* detail, int code);
+@noThrow const char* interfaceName(int index);
+@noThrow const char* requiredMethod(int method);
+@noThrow int btrcRtInterfaceOf(int method);
+struct BtrcRtScan;
+enum { RT_INVALID_NAME = -1, RT_SEARCH_INSTALLED = 0, RT_TYPE_FOUND = 1 };
+@noThrow int systemType(struct BtrcRtScan* scan, const char* full);
+@noThrow bool installedType(struct BtrcRtScan* scan, int index);
+@noThrow bool readIdentifier(struct BtrcRtScan* scan, int index);
+@noThrow uint32_t nextMethods(struct BtrcRtScan* scan);
+@noThrow void methodName(struct BtrcRtScan* scan, uint32_t at, char* name, size_t size);
+@noThrow void closeType(struct BtrcRtScan* scan);
+@noThrow void missingMethod(int index, int method, char* reason, size_t size);
+@noThrow bool btrcRtResolve(const char* prefix, char* reason, size_t size);
+@noThrow void* btrcRtBoxText(const char* text);
+@noThrow int btrcRtGetText(void* object, int method, char** text);
+@noThrow void btrcRtRelease(void* object);
+
+// The first two bytes are the custom attribute prolog. The next 16 bytes
+// already use the native little-endian IID layout.
+@noThrow
+bool parseGuid(const void* blob, size_t size, void* iid) {
+	Span<const uint8_t> data = Span((const uint8_t*)blob, size);
+	if (data.length < (size_t)20 || data.getOr((size_t)0, (uint8_t)0) != 1 || data.getOr((size_t)1, (uint8_t)0) != 0) { return false; }
+	Span<uint8_t> identifier = Span((uint8_t*)iid, (size_t)16);
+	for (size_t i = 0; i < identifier.length; i++) {
+		identifier.trySet(i, data.getOr(i + (size_t)2, (uint8_t)0));
+	}
+	return true;
+}
+
+// OverloadAttribute carries an ABI name as a short SerString.
+@noThrow
+bool overloadName(const void* blob, size_t size, char* name, size_t capacity) {
+	Span<const uint8_t> data = Span((const uint8_t*)blob, size);
+	if (data.length <= (size_t)3 || data.getOr((size_t)0, (uint8_t)0) != 1) { return false; }
+	size_t length = (size_t)data.getOr((size_t)2, (uint8_t)0);
+	Span<char> output = Span(name, capacity);
+	if (length >= (size_t)128 || length > data.length - (size_t)3 || length >= output.length) { return false; }
+	for (size_t i = 0; i < length; i++) {
+		output.trySet(i, (char)data.getOr(i + (size_t)3, (uint8_t)0));
+	}
+	return output.trySet(length, (char)0);
+}
+
+struct RtMetadata {
+	bool indexed;
+	bool resolved[BTRC_RT_INTERFACE_COUNT];
+	int first[BTRC_RT_INTERFACE_COUNT];
+	int next[BTRC_RT_METHOD_COUNT];
+	int slots[BTRC_RT_METHOD_COUNT];
+};
+
+// Group methods by interface once. Prepending in reverse order keeps the
+// first missing method deterministic even when declarations interleave.
+@noThrow
+void indexMethods(struct RtMetadata* metadata) {
+	for (int i = 0; i < BTRC_RT_INTERFACE_COUNT; i++) { metadata->first[i] = -1; }
+	for (int method = BTRC_RT_METHOD_COUNT - 1; method >= 0; method--) {
+		int index = btrcRtInterfaceOf(method);
+		metadata->next[method] = metadata->first[index];
+		metadata->first[index] = method;
+	}
+	metadata->indexed = true;
+}
+
+@noThrow
+void recordMethod(struct RtMetadata* metadata, int index, const char* name, int position) {
+	// IInspectable owns the first six slots.
+	for (int method = metadata->first[index]; method >= 0; method = metadata->next[method]) {
+		if (strcmp(requiredMethod(method), name) == 0) { metadata->slots[method] = 6 + position; }
+	}
+}
+
+// System metadata takes priority over adjacent .winmd files. Both
+// lookups need the same converted name.
+@noThrow
+bool readMetadata(struct RtMetadata* metadata, struct BtrcRtScan* scan, int scopes, int index, char* reason, size_t size) {
+	const char* full = interfaceName(index);
+	int found = systemType(scan, full);
+	for (int i = 0; found == RT_SEARCH_INSTALLED && i < scopes; i++) {
+		if (installedType(scan, i)) { found = RT_TYPE_FOUND; }
+	}
+	if (found != RT_TYPE_FOUND) {
+		say(reason, size, "no installed metadata defines ", full, 0);
+		return false;
+	}
+	bool identified = readIdentifier(scan, index);
+	if (!identified) {
+		say(reason, size, "the metadata gives no interface identifier for ", full, 0);
+	} else {
+		// Count every method, including those the toolkit does not call.
+		int position = 0;
+		uint32_t count = nextMethods(scan);
+		while (count > 0u) {
+			for (uint32_t at = 0u; at < count; at++) {
+				char name[128];
+				methodName(scan, at, &name[0], sizeof(name));
+				recordMethod(metadata, index, &name[0], position);
+				position++;
+			}
+			count = nextMethods(scan);
+		}
+	}
+	closeType(scan);
+	return identified;
+}
+
+@noThrow
+bool resolveMetadata(struct RtMetadata* metadata, struct BtrcRtScan* scan, int scopes, const char* prefix, char* reason, size_t size) {
+	if (!metadata->indexed) { indexMethods(metadata); }
+	size_t length = strlen(prefix);
+	for (int index = 0; index < BTRC_RT_INTERFACE_COUNT; index++) {
+		if (metadata->resolved[index] || strncmp(interfaceName(index), prefix, length) != 0) { continue; }
+		if (!readMetadata(metadata, scan, scopes, index, reason, size)) { return false; }
+		for (int method = metadata->first[index]; method >= 0; method = metadata->next[method]) {
+			if (metadata->slots[method] == 0) {
+				missingMethod(index, method, reason, size);
+				return false;
+			}
+		}
+		metadata->resolved[index] = true;
+	}
+	return true;
+}
+
+/* Parameterized type identifiers: the version 5 UUID (SHA-1) of the type's
+ * signature in the namespace 11f47ad5-7b73-42c0-abae-878b1e16adee. */
+
+struct BtrcRtSha1 {
+	uint32_t state[5];
+	uint64_t length;
+	uint8_t block[64];
+	size_t used;
+};
+
+@noThrow
+uint32_t rotate(uint32_t value, int bits) { return (value << bits) | (value >> (32 - bits)); }
+
+@noThrow
+void sha1Block(struct BtrcRtSha1* sha) {
+	uint32_t words[80];
+	for (int index = 0; index < 16; index++) {
+		words[index] = (uint32_t)sha->block[index * 4] << 24 | (uint32_t)sha->block[index * 4 + 1] << 16 | (uint32_t)sha->block[index * 4 + 2] << 8 | (uint32_t)sha->block[index * 4 + 3];
+	}
+	for (int index = 16; index < 80; index++) { words[index] = rotate(words[index - 3] ^ words[index - 8] ^ words[index - 14] ^ words[index - 16], 1); }
+	uint32_t a = sha->state[0];
+	uint32_t b = sha->state[1];
+	uint32_t c = sha->state[2];
+	uint32_t d = sha->state[3];
+	uint32_t e = sha->state[4];
+	for (int index = 0; index < 80; index++) {
+		uint32_t mix;
+		uint32_t constant;
+		if (index < 20) { mix = (b & c) | (~b & d); constant = 0x5a827999u; }
+		else if (index < 40) { mix = b ^ c ^ d; constant = 0x6ed9eba1u; }
+		else if (index < 60) { mix = (b & c) | (b & d) | (c & d); constant = 0x8f1bbcdcu; }
+		else { mix = b ^ c ^ d; constant = 0xca62c1d6u; }
+		uint32_t next = rotate(a, 5) + mix + e + constant + words[index];
+		e = d;
+		d = c;
+		c = rotate(b, 30);
+		b = a;
+		a = next;
+	}
+	sha->state[0] += a;
+	sha->state[1] += b;
+	sha->state[2] += c;
+	sha->state[3] += d;
+	sha->state[4] += e;
+}
+
+@noThrow
+void sha1Byte(struct BtrcRtSha1* sha, uint8_t value) {
+	sha->block[sha->used] = value;
+	sha->used++;
+	if (sha->used == (size_t)64) {
+		sha1Block(sha);
+		sha->used = 0;
+	}
+	sha->length += (uint64_t)8;
+}
+
+@noThrow
+void sha1Add(struct BtrcRtSha1* sha, Span<const uint8_t> bytes) {
+	for (size_t i = 0; i < bytes.length; i++) { sha1Byte(sha, bytes.getOr(i, (uint8_t)0)); }
+}
+
+@noThrow
+void signatureText(struct BtrcRtSha1* sha, const char* text) {
+	sha1Add(sha, Span((const uint8_t*)text, strlen(text)));
+}
+
+@noThrow
+void beginSignature(struct BtrcRtSha1* sha) {
+	uint8_t space[16] = {0x11, 0xf4, 0x7a, 0xd5, 0x7b, 0x73, 0x42, 0xc0, 0xab, 0xae, 0x87, 0x8b, 0x1e, 0x16, 0xad, 0xee};
+	sha->state[0] = 0x67452301u;
+	sha->state[1] = 0xefcdab89u;
+	sha->state[2] = 0x98badcfeu;
+	sha->state[3] = 0x10325476u;
+	sha->state[4] = 0xc3d2e1f0u;
+	sha1Add(sha, Span(space));
+}
+
+// The first three IID fields use little-endian order in memory. The
+// canonical text and SHA-1 digest put each field's high byte first.
+@noThrow
+size_t iidByte(size_t index) {
+	if (index < (size_t)4) { return (size_t)3 - index; }
+	if (index < (size_t)8) { return index ^ (size_t)1; }
+	return index;
+}
+
+@noThrow
+void finishSignature(struct BtrcRtSha1* sha, Span<uint8_t> iid) {
+	uint64_t length = sha->length;
+	sha1Byte(sha, (uint8_t)128);
+	while (sha->used != (size_t)56) { sha1Byte(sha, (uint8_t)0); }
+	for (int shift = 56; shift >= 0; shift -= 8) { sha1Byte(sha, (uint8_t)(length >> shift)); }
+	// Only the first 128 bits enter the UUID. Set version 5 and the RFC variant.
+	for (int i = 0; i < 16; i++) {
+		uint32_t octet = sha->state[i / 4] >> (24 - (i % 4) * 8);
+		if (i == 6) { octet = (octet & 0x0fu) | 0x50u; }
+		if (i == 8) { octet = (octet & 0x3fu) | 0x80u; }
+		iid.trySet(iidByte((size_t)i), (uint8_t)octet);
+	}
+}
+
+@noThrow
+uint8_t hexDigit(int digit) {
+	return (uint8_t)(digit < 10 ? '0' + digit : 'a' + digit - 10);
+}
+
+// Hash the TypedEventHandler<Object, Args> signature directly. The
+// argument class and its default interface identify the runtime class.
+@noThrow
+bool typedObjectHandler(const char* argsClass, const void* args, void* type) {
+	const char* prefix = (const char*)"pinterface({9de1c534-6ae1-11e0-84e1-18a905bcc53f};cinterface(IInspectable);rc(";
+	size_t length = strlen(argsClass);
+	// Keep the existing signature limit, including the 36-character IID,
+	// its five delimiters and the terminating zero.
+	if (length >= (size_t)256 - strlen(prefix) - (size_t)41) { return false; }
+	struct BtrcRtSha1 sha = {};
+	beginSignature(&sha);
+	signatureText(&sha, prefix);
+	sha1Add(&sha, Span((const uint8_t*)argsClass, length));
+	signatureText(&sha, ";{");
+	Span<const uint8_t> identifier = Span((const uint8_t*)args, (size_t)16);
+	for (size_t i = 0; i < identifier.length; i++) {
+		if (i == (size_t)4 || i == (size_t)6 || i == (size_t)8 || i == (size_t)10) { sha1Byte(&sha, (uint8_t)'-'); }
+		int value = (int)identifier.getOr(iidByte(i), (uint8_t)0);
+		sha1Byte(&sha, hexDigit(value >> 4));
+		sha1Byte(&sha, hexDigit(value & 15));
+	}
+	signatureText(&sha, "}))");
+	finishSignature(&sha, Span((uint8_t*)type, (size_t)16));
+	return true;
+}
+
+@noThrow
+bool checkRuntime(const void* objectHandler, char* reason, size_t size) {
+	uint8_t derived[16];
+	struct BtrcRtSha1 sha = {};
+	beginSignature(&sha);
+	signatureText(&sha, "pinterface({9de1c535-6ae1-11e0-84e1-18a905bcc53f};cinterface(IInspectable))");
+	finishSignature(&sha, Span(derived));
+	if (memcmp(&derived[0], objectHandler, (size_t)16) != 0) { say(reason, size, "a parameterized type's identifier is not derived from its signature as Windows derives it", "", 0); return false; }
+	if (!btrcRtResolve("Windows.Foundation.", reason, size)) { return false; }
+	void* boxed = btrcRtBoxText("btrc");
+	if (boxed == null) { say(reason, size, "Windows.Foundation.PropertyValue does not box a string through its resolved slot", "", 0); return false; }
+	char* back = null;
+	int read = btrcRtGetText(boxed, BTRC_RT_M_PropertyValue_GetString, &back);
+	btrcRtRelease(boxed);
+	bool same = read >= 0 && back != null && strcmp(back, "btrc") == 0;
+	free(back);
+	if (!same) { say(reason, size, "a string boxed by Windows.Foundation.PropertyValue does not read back", "", read); }
+	return same;
+}

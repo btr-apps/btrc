@@ -1,0 +1,345 @@
+//! A placement gives every slot its frame and clip in canvas coordinates.
+//! Keep hole geometry and pointer targets together in the same stacking order.
+
+struct CanvasRect {
+	int x;
+	int y;
+	int width;
+	int height;
+};
+
+struct CanvasSlot {
+	void* control;
+	struct CanvasRect frame;
+	struct CanvasRect clip;
+	struct CanvasRect visible;
+	bool placed;
+};
+
+struct CanvasHole {
+	struct CanvasRect area;
+	int below;
+	void* target;
+};
+
+struct CanvasLayout {
+	void* last;
+	int placed;
+	struct CanvasHole* holes;
+	unsigned int count;
+	unsigned int capacity;
+	unsigned int used;
+	bool changed;
+	int naturalWidth;
+	int naturalHeight;
+};
+
+@noThrow double floor(double value);
+@noThrow void* g_realloc_n(void* memory, size_t count, size_t bytes);
+@noThrow void* gtk_widget_get_first_child(void* widget);
+@noThrow void* gtk_widget_get_next_sibling(void* widget);
+@noThrow void* gtk_widget_get_prev_sibling(void* widget);
+@noThrow void* gtk_widget_get_parent(void* widget);
+@noThrow void gtk_widget_unparent(void* widget);
+@noThrow void gtk_widget_insert_after(void* widget, void* parent, void* previous);
+@noThrow int gtk_widget_get_can_target(void* widget);
+@noThrow void gtk_widget_set_can_target(void* widget, int enabled);
+@noThrow void gtk_widget_queue_allocate(void* widget);
+@noThrow void gtk_widget_queue_draw(void* widget);
+@noThrow void gtk_widget_queue_resize(void* widget);
+@noThrow int gtk_widget_get_child_visible(void* widget);
+@noThrow void gtk_widget_set_child_visible(void* widget, bool visible);
+@noThrow int gtk_widget_get_width(void* widget);
+@noThrow int gtk_widget_get_height(void* widget);
+@noThrow void* gtk_widget_get_root(void* widget);
+@noThrow int gtk_widget_get_visible(void* widget);
+@noThrow long long g_get_monotonic_time();
+@noThrow void btrcGtkTurn();
+@noThrow void gtk_widget_snapshot_child(void* widget, void* child, void* snapshot);
+@noThrow void gtk_snapshot_pop(void* snapshot);
+@noThrow struct CanvasSlot* canvasSlot(void* child);
+@noThrow void* newHoleTarget();
+@noThrow int canvasMinimum(void* child, bool vertical, int forSize);
+@noThrow void canvasAllocate(void* child, int x, int y, int width, int height, bool measure);
+@noThrow void presentPopover(void* child);
+@noThrow void beginMask(void* snapshot);
+@noThrow void snapshotArea(void* snapshot, void* picture, const void* whole, int x, int y, int width, int height);
+@noThrow struct CanvasLayout* innerLayout(void* canvas, void* child, int* x, int* y);
+
+@noThrow
+void canvasRectangle(struct CanvasRect* frame, double x, double y, double width, double height) {
+	frame->x = (int)floor(x + 0.5);
+	frame->y = (int)floor(y + 0.5);
+	frame->width = (int)floor(x + width + 0.5) - frame->x;
+	frame->height = (int)floor(y + height + 0.5) - frame->y;
+}
+
+@noThrow
+bool sameArea(const struct CanvasRect* a, const struct CanvasRect* b) {
+	return a->x == b->x && a->y == b->y && a->width == b->width && a->height == b->height;
+}
+
+@noThrow
+bool intersectArea(const struct CanvasRect* a, const struct CanvasRect* b, struct CanvasRect* result) {
+	int left = a->x > b->x ? a->x : b->x;
+	int top = a->y > b->y ? a->y : b->y;
+	long long right = (long long)a->x + a->width;
+	long long bottom = (long long)a->y + a->height;
+	if ((long long)b->x + b->width < right) { right = (long long)b->x + b->width; }
+	if ((long long)b->y + b->height < bottom) { bottom = (long long)b->y + b->height; }
+	bool visible = right > left && bottom > top;
+	if (result != null) {
+		result->x = left;
+		result->y = top;
+		result->width = visible ? (int)(right - left) : 0;
+		result->height = visible ? (int)(bottom - top) : 0;
+	}
+	return visible;
+}
+
+// The minimum belongs to the control. Its slot clips any excess, keeping
+// the control's leading edge and vertical center where the layout put them.
+@noThrow
+void allocateControl(struct CanvasSlot* slot) {
+	if (slot->control == null || slot->visible.width <= 0) { return; }
+	int wide = canvasMinimum(slot->control, false, -1);
+	if (wide < slot->frame.width) { wide = slot->frame.width; }
+	int tall = canvasMinimum(slot->control, true, wide);
+	if (tall < slot->frame.height) { tall = slot->frame.height; }
+	int x = slot->frame.x - slot->visible.x;
+	int y = slot->frame.y - slot->visible.y - (tall - slot->frame.height) / 2;
+	canvasAllocate(slot->control, x, y, wide, tall, false);
+}
+
+@noThrow
+void beginPlacement(struct CanvasLayout* layout, void* canvas, void* base) {
+	layout->last = base;
+	layout->placed = 0;
+	layout->used = 0;
+	layout->changed = false;
+	for (void* child = gtk_widget_get_first_child(canvas); child != null; child = gtk_widget_get_next_sibling(child)) {
+		struct CanvasSlot* slot = canvasSlot(child);
+		if (slot != null) { slot->placed = false; }
+	}
+}
+
+@noThrow
+void placeInOrder(struct CanvasLayout* layout, void* canvas, void* child) {
+	void* parent = gtk_widget_get_parent(child);
+	if (parent != canvas || gtk_widget_get_prev_sibling(child) != layout->last) {
+		if (parent != null && parent != canvas) { gtk_widget_unparent(child); }
+		gtk_widget_insert_after(child, canvas, layout->last);
+		layout->changed = true;
+	}
+	layout->last = child;
+}
+
+@noThrow
+void placeSlot(struct CanvasLayout* layout, void* canvas, void* child, double x, double y, double width, double height,
+		double clipX, double clipY, double clipWidth, double clipHeight) {
+	struct CanvasSlot* slot = canvasSlot(child);
+	if (slot == null) { return; }
+	placeInOrder(layout, canvas, child);
+	layout->placed++;
+	slot->placed = true;
+	if (slot->control != null) { gtk_widget_set_can_target(child, gtk_widget_get_can_target(slot->control)); }
+	struct CanvasRect frame;
+	struct CanvasRect clip;
+	canvasRectangle(&frame, x, y, width, height);
+	canvasRectangle(&clip, clipX, clipY, clipWidth, clipHeight);
+	if (sameArea(&frame, &slot->frame) && sameArea(&clip, &slot->clip)) { return; }
+	slot->frame = frame;
+	slot->clip = clip;
+	intersectArea(&frame, &clip, &slot->visible);
+	layout->changed = true;
+	gtk_widget_queue_allocate(child);
+}
+
+// A hole needs its own pointer target at the exact paint depth. Replacing
+// only the GPU frame underneath it does not require a new GTK snapshot.
+@noThrow
+void placeHole(struct CanvasLayout* layout, void* canvas, double x, double y, double width, double height,
+		double clipX, double clipY, double clipWidth, double clipHeight) {
+	struct CanvasRect frame;
+	struct CanvasRect clip;
+	struct CanvasRect area;
+	canvasRectangle(&frame, x, y, width, height);
+	canvasRectangle(&clip, clipX, clipY, clipWidth, clipHeight);
+	if (!intersectArea(&frame, &clip, &area)) { return; }
+	unsigned int at = layout->used;
+	if (at == layout->capacity) {
+		layout->capacity = at == 0u ? 4u : at * 2u;
+		layout->holes = (struct CanvasHole*)g_realloc_n(layout->holes, (size_t)layout->capacity, sizeof(struct CanvasHole));
+	}
+	layout->used++;
+	struct CanvasHole* hole = &layout->holes[at];
+	bool reused = at < layout->count;
+	if (!reused) { hole->target = newHoleTarget(); }
+	placeInOrder(layout, canvas, hole->target);
+	if (reused && hole->below == layout->placed && sameArea(&hole->area, &area)) { return; }
+	hole->area = area;
+	hole->below = layout->placed;
+	if (!reused) { layout->count++; }
+	layout->changed = true;
+	gtk_widget_queue_draw(canvas);
+}
+
+@noThrow
+void endPlacement(struct CanvasLayout* layout, void* canvas) {
+	if (layout->used < layout->count) {
+		for (unsigned int at = layout->used; at < layout->count; at++) {
+			gtk_widget_unparent(layout->holes[at].target);
+		}
+		layout->count = layout->used;
+		layout->changed = true;
+		gtk_widget_queue_draw(canvas);
+	}
+	void* child = gtk_widget_get_first_child(canvas);
+	while (child != null) {
+		void* next = gtk_widget_get_next_sibling(child);
+		struct CanvasSlot* slot = canvasSlot(child);
+		if (slot != null && !slot->placed) {
+			gtk_widget_unparent(child);
+			layout->changed = true;
+		}
+		child = next;
+	}
+	if (layout->changed) { gtk_widget_queue_allocate(canvas); }
+}
+
+@noThrow
+void setCanvasNatural(struct CanvasLayout* layout, void* widget, int width, int height) {
+	layout->naturalWidth = width < 0 ? 0 : width;
+	layout->naturalHeight = height < 0 ? 0 : height;
+	gtk_widget_queue_resize(widget);
+}
+
+@noThrow
+void canvasExtent(void* canvas, int* width, int* height) {
+	*width = 0;
+	*height = 0;
+	for (void* child = gtk_widget_get_first_child(canvas); child != null; child = gtk_widget_get_next_sibling(child)) {
+		struct CanvasSlot* slot = canvasSlot(child);
+		if (slot == null || !slot->placed) { continue; }
+		int right = slot->frame.x + slot->frame.width;
+		int bottom = slot->frame.y + slot->frame.height;
+		if (right > *width) { *width = right; }
+		if (bottom > *height) { *height = bottom; }
+	}
+}
+
+@noThrow
+void awaitCanvasLayout(void* canvas) {
+	void* root = gtk_widget_get_root(canvas);
+	long long deadline = g_get_monotonic_time() + 2000000;
+	while (root != null && gtk_widget_get_visible(root) != 0 &&
+			(gtk_widget_get_width(canvas) <= 0 || gtk_widget_get_height(canvas) <= 0) &&
+			g_get_monotonic_time() < deadline) {
+		btrcGtkTurn();
+		root = gtk_widget_get_root(canvas);
+	}
+}
+
+// Slots and holes use the same ordering. A slot completely covered by a
+// later hole must not accept keyboard focus even when its frame is on screen.
+@noThrow
+bool slotVisible(const struct CanvasLayout* layout, const struct CanvasSlot* slot, unsigned int first) {
+	if (!slot->placed || slot->visible.width <= 0) { return false; }
+	struct CanvasRect overlap;
+	for (unsigned int at = first; at < layout->count; at++) {
+		if (intersectArea(&layout->holes[at].area, &slot->visible, &overlap) && sameArea(&overlap, &slot->visible)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+@noThrow
+void allocateCanvas(const struct CanvasLayout* layout, void* widget, void* base) {
+	if (base != null) { canvasAllocate(base, 0, 0, gtk_widget_get_width(widget), gtk_widget_get_height(widget), true); }
+	for (unsigned int index = 0; index < layout->count; index++) {
+		const struct CanvasHole* hole = &layout->holes[index];
+		canvasAllocate(hole->target, hole->area.x, hole->area.y, hole->area.width, hole->area.height, true);
+	}
+	int index = 0;
+	unsigned int first = 0;
+	for (void* child = gtk_widget_get_first_child(widget); child != null; child = gtk_widget_get_next_sibling(child)) {
+		struct CanvasSlot* slot = canvasSlot(child);
+		if (slot == null) {
+			presentPopover(child);
+			continue;
+		}
+		while (first < layout->count && layout->holes[first].below <= index) { first++; }
+		index++;
+		bool shown = slotVisible(layout, slot, first);
+		gtk_widget_set_child_visible(child, shown);
+		if (shown) {
+			canvasAllocate(child, slot->visible.x, slot->visible.y, slot->visible.width, slot->visible.height, true);
+		}
+	}
+}
+
+// Translate inner holes as we paint them. The mask starts only when we
+// encounter the first hole, without a per-frame array of transformed areas.
+@noThrow
+void snapshotBase(void* canvas, void* base, void** inner, unsigned int count, void* picture, void* snapshot, const void* whole) {
+	if (base == null || gtk_widget_get_child_visible(base) == 0) { return; }
+	if (picture != null) { gtk_widget_snapshot_child(canvas, base, snapshot); }
+	bool masking = false;
+	for (unsigned int index = 0; index < count; index++) {
+		int x = 0;
+		int y = 0;
+		struct CanvasLayout* layout = innerLayout(canvas, inner[index], &x, &y);
+		if (layout == null) { continue; }
+		for (unsigned int at = 0; at < layout->count; at++) {
+			if (picture == null && !masking) {
+				beginMask(snapshot);
+				masking = true;
+			}
+			const struct CanvasRect* area = &layout->holes[at].area;
+			snapshotArea(snapshot, picture, whole, area->x + x, area->y + y, area->width, area->height);
+		}
+	}
+	if (masking) { gtk_snapshot_pop(snapshot); }
+	if (picture == null) { gtk_widget_snapshot_child(canvas, base, snapshot); }
+	if (masking) { gtk_snapshot_pop(snapshot); }
+}
+
+@noThrow
+void snapshotSlot(const struct CanvasLayout* layout, void* canvas, void* child, const struct CanvasSlot* slot,
+		unsigned int first, void* snapshot) {
+	if (gtk_widget_get_child_visible(child) == 0 || slot->visible.width <= 0) { return; }
+	bool masking = false;
+	for (unsigned int at = first; at < layout->count; at++) {
+		const struct CanvasRect* area = &layout->holes[at].area;
+		if (!intersectArea(area, &slot->visible, null)) { continue; }
+		if (!masking) {
+			beginMask(snapshot);
+			masking = true;
+		}
+		snapshotArea(snapshot, null, null, area->x, area->y, area->width, area->height);
+	}
+	if (masking) { gtk_snapshot_pop(snapshot); }
+	gtk_widget_snapshot_child(canvas, child, snapshot);
+	if (masking) { gtk_snapshot_pop(snapshot); }
+}
+
+// Software frames restore a hole's pixels in order. A GPU surface behind
+// the window and a controls-only capture both need transparent holes instead.
+@noThrow
+void snapshotSlots(const struct CanvasLayout* layout, void* canvas, void* picture, void* snapshot, const void* whole) {
+	unsigned int first = 0;
+	int index = 0;
+	for (void* child = gtk_widget_get_first_child(canvas); child != null; child = gtk_widget_get_next_sibling(child)) {
+		struct CanvasSlot* slot = canvasSlot(child);
+		if (slot == null) { continue; }
+		while (first < layout->count && layout->holes[first].below <= index) { first++; }
+		snapshotSlot(layout, canvas, child, slot, picture == null ? first : layout->count, snapshot);
+		index++;
+		while (picture != null && first < layout->count && layout->holes[first].below == index) {
+			const struct CanvasRect* area = &layout->holes[first].area;
+			snapshotArea(snapshot, picture, whole, area->x, area->y, area->width, area->height);
+			first++;
+		}
+	}
+}

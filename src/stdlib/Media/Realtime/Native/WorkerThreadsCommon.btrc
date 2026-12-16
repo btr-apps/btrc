@@ -1,0 +1,90 @@
+//! One control owner starts and joins native threads. Each platform adds
+//! its own handle and scheduling token to a slot in the same allocation.
+//! Only capacity and period are read on the worker and audio threads.
+
+struct BtrcRealtimePlatform;
+struct WorkerThreadStart;
+
+@noThrow void* calloc(size_t count, size_t bytes);
+@noThrow int wtCreate(struct BtrcRealtimePlatform* platform, int slot, struct WorkerThreadStart* start);
+@noThrow void wtJoin(struct BtrcRealtimePlatform* platform, int slot);
+@noThrow void wtWake(struct BtrcRealtimePlatform* platform, void* word, int count);
+
+enum { WORKER_THREADS = 64, WORKER_BROADCAST = 0, WORKER_FUTEX = 0, WORKER_ADDRESS = 1, WORKER_SEMAPHORE = 2 };
+
+struct WorkerPriority {
+    int value;
+    bool valid;
+};
+
+struct WorkerSleep {
+    long long seconds;
+    int nanoseconds;
+};
+
+struct WorkerThreads {
+    int capacity;
+    long long period;
+    uint64_t live;
+};
+
+// Only the control owner sleeps here. The platform supplies the unslept
+// part after an interruption, or zero on completion or a permanent error.
+@noThrow struct WorkerSleep wtNap(struct WorkerSleep duration);
+
+@noThrow struct WorkerSleep workerSleepTime(long long duration) {
+    if (duration < 0LL) { duration = 0LL; }
+    long long seconds = duration / 1000LL / 1000LL / 1000LL;
+    struct WorkerSleep time = {seconds, (int)(duration - seconds * 1000000000LL)};
+    return time;
+}
+
+@noThrow void workerThreadSleep(long long duration) {
+    struct WorkerSleep left = workerSleepTime(duration);
+    while (left.seconds > 0LL || left.nanoseconds > 0) { left = wtNap(left); }
+}
+
+@noThrow struct BtrcRealtimePlatform* workerThreadStorage(int workers, size_t header, size_t stride) {
+    if (workers < 0 || workers > WORKER_THREADS || stride > ((~(size_t)0 - header) >> (size_t)6)) {
+        return null;
+    }
+    return (struct BtrcRealtimePlatform*)calloc((size_t)1, header + (size_t)workers * stride);
+}
+
+@noThrow struct WorkerThreads workerThreads(int workers, long long period) {
+    struct WorkerThreads threads = {workers, period, (uint64_t)0};
+    return threads;
+}
+
+// The pool numbers workers from one. The owner publishes a live bit
+// only after creation succeeds, including during a partial launch.
+@noThrow int workerThreadStart(struct WorkerThreads* threads, struct BtrcRealtimePlatform* platform,
+        int index, struct WorkerThreadStart* start) {
+    if (index < 1 || index > threads->capacity) { return -1; }
+    int slot = index - 1;
+    uint64_t bit = (uint64_t)1 << (uint64_t)slot;
+    if ((threads->live & bit) != (uint64_t)0 || wtCreate(platform, slot, start) != 0) { return -1; }
+    threads->live |= bit;
+    return 0;
+}
+
+@noThrow void workerThreadJoin(struct WorkerThreads* threads, struct BtrcRealtimePlatform* platform, int index) {
+    if (index < 1 || index > threads->capacity) { return; }
+    int slot = index - 1;
+    uint64_t bit = (uint64_t)1 << (uint64_t)slot;
+    if ((threads->live & bit) == (uint64_t)0) { return; }
+    wtJoin(platform, slot);
+    threads->live &= ~bit;
+}
+
+// A futex takes a count. Address waits have single and broadcast wakes.
+// A semaphore must never retain a shutdown-sized surplus of signals.
+@noThrow void workerThreadWake(struct BtrcRealtimePlatform* platform, void* word, int requested, int workers, int mode) {
+    if (requested <= 0 || workers <= 0) { return; }
+    int count = requested < workers ? requested : workers;
+    if (mode == WORKER_FUTEX || (mode == WORKER_ADDRESS && count == workers)) {
+        wtWake(platform, word, mode == WORKER_FUTEX ? count : WORKER_BROADCAST);
+        return;
+    }
+    for (int i = 0; i < count; i++) { wtWake(platform, word, 1); }
+}

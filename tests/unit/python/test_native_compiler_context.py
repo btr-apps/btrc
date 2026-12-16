@@ -159,8 +159,8 @@ def test_python_and_reader_share_one_environment_policy():
     refused = {"BASH_ENV", "ENV", "BASH_FUNC_fixture%%", "DYLD_LIBRARY_PATH", "SHELLOPTS", "BASHOPTS", "BASH_XTRACEFD"}
     assert all(NativeToolEnvironment.relevant(name) for name in [*RELEVANT, *refused])
     assert not any(NativeToolEnvironment.relevant(name) for name in IRRELEVANT)
-    source = (Path(__file__).parents[3] / "src" / "compiler" / "native_readers" / "NativeHeaderReader.cpp").read_text()
-    policy = source.split("class NativeToolEnvironment {", 1)[1].split("};", 1)[0]
+    source = (Path(__file__).parents[3] / "src" / "compiler" / "native_readers" / "NativeHeaderReaderPolicy.btrc").read_text()
+    policy = source.split("bool nativeToolRelevant(", 1)[1].split("\n}", 1)[0]
     quoted = set(re.findall(r'"([A-Z_%]+)"', policy))
     python = {*NativeToolEnvironment.SCRATCH, *NativeToolEnvironment.PREFIXES}
     python |= {*NativeToolEnvironment.SUFFIXES, *NativeToolEnvironment.NAMES}

@@ -1,0 +1,154 @@
+//! Geometry for AppKit controls, in points. The host owns drawing, colors,
+//! timers and the Core Animation layer holding the current image.
+
+enum { BTRC_SPINNER_SPOKES = 12 };
+
+struct BtrcSpoke {
+	double x;
+	double y;
+	double endX;
+	double endY;
+	double alpha;
+};
+
+struct BtrcSpinner {
+	double side;
+	double centerX;
+	double centerY;
+	double stroke;
+	int phase;
+	struct BtrcSpoke spokes[BTRC_SPINNER_SPOKES];
+};
+
+@noThrow double btrcSpinnerInterval() {
+	return 1.0 / (double)BTRC_SPINNER_SPOKES;
+}
+
+@noThrow void btrcSpinnerTick(struct BtrcSpinner* spinner) {
+	spinner->phase++;
+	if (spinner->phase == BTRC_SPINNER_SPOKES) { spinner->phase = 0; }
+}
+
+// Sin at successive 30 degree intervals. A quarter turn gives cosine.
+@noThrow double btrcSpinnerSin(int index) {
+	int step = index >= 12 ? index - 12 : index;
+	int half = step >= 6 ? step - 6 : step;
+	double value = 0.0;
+	if (half == 1 || half == 5) { value = 0.5; }
+	if (half == 2 || half == 4) { value = 0.8660254037844386; }
+	if (half == 3) { value = 1.0; }
+	return step >= 6 ? -value : value;
+}
+
+// Only the phase changes on a tick. Cache positions and the opacity ramp
+// until the view's bounds change.
+@noThrow bool btrcSpinnerFit(struct BtrcSpinner* spinner, double x, double y, double width, double height) {
+	double side = width < height ? width : height;
+	if (side < 4.0) { return false; }
+	if (side == spinner->side && x == spinner->centerX && y == spinner->centerY) { return true; }
+	spinner->side = side;
+	spinner->centerX = x;
+	spinner->centerY = y;
+	double stroke = side * 0.095;
+	spinner->stroke = stroke < 1.5 ? 1.5 : stroke;
+	for (int i = 0; i < BTRC_SPINNER_SPOKES; i++) {
+		struct BtrcSpoke* spoke = &spinner->spokes[i];
+		double dx = side * 0.22 * btrcSpinnerSin(i + 3);
+		double dy = side * 0.22 * btrcSpinnerSin(i);
+		spoke->x = x + dx;
+		spoke->y = y + dy;
+		spoke->endX = x + 2.0 * dx;
+		spoke->endY = y + 2.0 * dy;
+		spoke->alpha = 1.0 - 0.78 * (double)i / (double)(BTRC_SPINNER_SPOKES - 1);
+	}
+	return true;
+}
+
+@noThrow double btrcSpinnerAlpha(const struct BtrcSpinner* spinner, int index) {
+	int age = index - spinner->phase;
+	if (age < 0) { age += BTRC_SPINNER_SPOKES; }
+	return spinner->spokes[age].alpha;
+}
+
+struct BtrcSliderBar {
+	double y;
+	double height;
+	double radius;
+	double opacity;
+	double fill;
+};
+
+@noThrow struct BtrcSliderBar btrcSliderBar(double x, double centerY, double width, double knobCenter, bool enabled) {
+	struct BtrcSliderBar bar;
+	bar.height = 4.0;
+	bar.radius = bar.height * 0.5;
+	bar.y = centerY - bar.radius;
+	bar.opacity = enabled ? 1.0 : 0.45;
+	double fill = knobCenter - x;
+	if (fill > width) { fill = width; }
+	bar.fill = fill > 0.5 ? fill : 0.0;
+	return bar;
+}
+
+struct BtrcCrop {
+	bool active;
+	double x;
+	double y;
+	double width;
+	double height;
+};
+
+struct BtrcCropFrame {
+	double x;
+	double y;
+	double width;
+	double height;
+	double contentsY;
+};
+
+enum { BTRC_CROP_UNCHANGED = 0, BTRC_CROP_BEGIN = 1, BTRC_CROP_UPDATE = 2 };
+
+@noThrow int btrcCropSet(struct BtrcCrop* crop, double x, double y, double width, double height) {
+	if (crop->active && crop->x == x && crop->y == y && crop->width == width && crop->height == height) {
+		return BTRC_CROP_UNCHANGED;
+	}
+	int change = crop->active ? BTRC_CROP_UPDATE : BTRC_CROP_BEGIN;
+	crop->active = true;
+	crop->x = x;
+	crop->y = y;
+	crop->width = width;
+	crop->height = height;
+	return change;
+}
+
+@noThrow bool btrcCropReset(struct BtrcCrop* crop) {
+	bool active = crop->active;
+	crop->active = false;
+	crop->x = 0.0;
+	crop->y = 0.0;
+	crop->width = 1.0;
+	crop->height = 1.0;
+	return active;
+}
+
+// Fit the selected image pixels inside the view, preserving aspect ratio.
+// The caller specifies source coordinates from the top left.
+@noThrow bool btrcCropFit(const struct BtrcCrop* crop, double imageWidth, double imageHeight,
+		double width, double height, bool flipped, struct BtrcCropFrame* frame) {
+	double w = imageWidth * crop->width;
+	double h = imageHeight * crop->height;
+	if (!(w > 0.0 && h > 0.0 && width > 0.0 && height > 0.0)) { return false; }
+	double scaleX = width / w;
+	double scaleY = height / h;
+	double fit = scaleX < scaleY ? scaleX : scaleY;
+	frame->width = w * fit;
+	frame->height = h * fit;
+	frame->x = (width - frame->width) * 0.5;
+	frame->y = (height - frame->height) * 0.5;
+	frame->contentsY = flipped ? crop->y : 1.0 - crop->y - crop->height;
+	return true;
+}
+
+@noThrow bool btrcSegmentValid(int64_t index, int64_t count) {
+	return index >= 0 && index < count;
+}

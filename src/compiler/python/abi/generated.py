@@ -224,12 +224,28 @@ HOSTED_FUNCTION_ROWS: tuple[GeneratedHostedFunctionRow, ...] = (
         parameters=(GeneratedHostedParameterRow(GeneratedAbiTypeRow('CFunction', 0, False, (GeneratedAbiTypeRow('int', 0, False, ()), GeneratedAbiTypeRow('void', 1, False, ()),)), 'value', 'during_call'), GeneratedHostedParameterRow(GeneratedAbiTypeRow('void', 1, False, ()), 'mutate', None), GeneratedHostedParameterRow(GeneratedAbiTypeRow('int', 1, False, ()), 'mutate', None),),
     ),
     GeneratedHostedFunctionRow(
+        name='__btrc_os_console',
+        origin='runtime',
+        result=GeneratedAbiTypeRow('int', 0, False, ()),
+        parameters=(GeneratedHostedParameterRow(GeneratedAbiTypeRow('char', 1, True, ()), 'read', None), GeneratedHostedParameterRow(GeneratedAbiTypeRow('int', 0, False, ()), 'value', None), GeneratedHostedParameterRow(GeneratedAbiTypeRow('int', 0, False, ()), 'value', None), GeneratedHostedParameterRow(GeneratedAbiTypeRow('int', 0, False, ()), 'value', None),),
+        realtime_effect='io',
+    ),
+    GeneratedHostedFunctionRow(
         name='__btrc_os_current_directory',
         origin='runtime',
         result=GeneratedAbiTypeRow('char', 1, False, ()),
         parameters=(),
         return_effect='fresh',
         return_deallocator='free',
+        realtime_effect='io',
+    ),
+    GeneratedHostedFunctionRow(
+        name='__btrc_os_environment',
+        origin='runtime',
+        result=GeneratedAbiTypeRow('char', 1, False, ()),
+        parameters=(GeneratedHostedParameterRow(GeneratedAbiTypeRow('char', 1, True, ()), 'read', None),),
+        semantic_result=GeneratedAbiTypeRow('string', 0, False, ()),
+        return_effect='fresh',
         realtime_effect='io',
     ),
     GeneratedHostedFunctionRow(
@@ -3441,7 +3457,9 @@ HOSTED_FUNCTION_NAMES: tuple[str, ...] = (
     '__btrc_linux_process_thread_count',
     '__btrc_move_descriptor_outside_stdio',
     '__btrc_native_thread_invoke',
+    '__btrc_os_console',
     '__btrc_os_current_directory',
+    '__btrc_os_environment',
     '__btrc_os_pid',
     '__btrc_os_program_name',
     '__btrc_os_set_env',
@@ -18553,7 +18571,7 @@ HOSTED_PLATFORM_TARGETS: MappingProxyType[str, GeneratedPlatformTargetRow] = Map
 HOSTED_STDLIB_SOURCE_MARKER = 'compiler:stdlib'
 HOSTED_USER_SOURCE_MARKER = 'compiler:user'
 HOSTED_GENERIC_ARGUMENT_NESTING_LIMIT = 32
-HOSTED_ABI_FINGERPRINT = '6dc9bc755733678ec88864c32b996f1d001d1cc69ba04b521706414dfa92686a'
+HOSTED_ABI_FINGERPRINT = '732889c51209dc856575c26bf534db61b7b7344b0e93a6831ddc8b257f6e82ed'
 
 TARGET_ROWS: tuple[GeneratedTargetRow, ...] = (
     GeneratedTargetRow(

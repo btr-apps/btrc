@@ -1,0 +1,99 @@
+//! Bluetooth addresses use little-endian octets at the socket boundary.
+//! The public spelling is the conventional most-significant octet first.
+enum {
+	BT_PROP_UNKNOWN = 0,
+	BT_PROP_ALIAS = 1,
+	BT_PROP_ADDRESS = 2,
+	BT_PROP_POWERED = 3,
+	BT_PROP_DISCOVERABLE = 4,
+	BT_PROP_PAIRABLE = 5,
+	BT_PROP_CONNECTED = 6,
+	BT_PROP_BONDED = 7
+};
+
+@noThrow int strcmp(const char* a, const char* b);
+@noThrow int strncmp(const char* a, const char* b, size_t count);
+
+@noThrow
+int btRadioIndex(const char* name, bool multiple) {
+	if (name == null) { return -1; }
+	if (strcmp(name, "default") == 0 || strcmp(name, "hci0") == 0) { return 0; }
+	if (!multiple || strncmp(name, "hci", (size_t)3) != 0 || name[3] == 0) { return -1; }
+	int index = 0;
+	for (int i = 3; name[i] != 0; i++) {
+		int digit = (int)name[i] - 48;
+		if (digit < 0 || digit > 9 || index > (2147483647 - digit) / 10) { return -1; }
+		index = index * 10 + digit;
+	}
+	return index;
+}
+
+@noThrow
+int btProperty(const char* name) {
+	if (name == null) { return BT_PROP_UNKNOWN; }
+	if (strcmp(name, "Alias") == 0) { return BT_PROP_ALIAS; }
+	if (strcmp(name, "Address") == 0) { return BT_PROP_ADDRESS; }
+	if (strcmp(name, "Powered") == 0) { return BT_PROP_POWERED; }
+	if (strcmp(name, "Discoverable") == 0) { return BT_PROP_DISCOVERABLE; }
+	if (strcmp(name, "Pairable") == 0) { return BT_PROP_PAIRABLE; }
+	if (strcmp(name, "Connected") == 0) { return BT_PROP_CONNECTED; }
+	if (strcmp(name, "Bonded") == 0) { return BT_PROP_BONDED; }
+	return BT_PROP_UNKNOWN;
+}
+
+@noThrow
+int btDigit(char code) {
+	if (code >= '0' && code <= '9') { return (int)code - 48; }
+	if (code >= 'a' && code <= 'f') { return (int)code - 87; }
+	if (code >= 'A' && code <= 'F') { return (int)code - 55; }
+	return -1;
+}
+
+@noThrow
+bool btParseAddress(const char* text, unsigned char* bytes) {
+	if (text == null) { return false; }
+	for (int i = 0; i < 6; i++) {
+		int high = btDigit(text[i * 3]);
+		if (high < 0) { return false; }
+		int low = btDigit(text[i * 3 + 1]);
+		if (low < 0 || (i < 5 && text[i * 3 + 2] != ':')) { return false; }
+		bytes[5 - i] = (unsigned char)(high * 16 + low);
+	}
+	return text[17] == 0;
+}
+
+@noThrow
+char btHex(int digit) {
+	return (char)(digit < 10 ? digit + 48 : digit + 55);
+}
+
+@noThrow
+void btFormatAddress(const unsigned char* bytes, char* output) {
+	for (int i = 0; i < 6; i++) {
+		int n = (int)bytes[5 - i];
+		output[i * 3] = btHex(n >> 4);
+		output[i * 3 + 1] = btHex(n & 15);
+		if (i < 5) { output[i * 3 + 2] = ':'; }
+	}
+	output[17] = 0;
+}
+
+@noThrow
+void btReverse(const unsigned char* source, unsigned char* target) {
+	for (int i = 0; i < 6; i++) { target[i] = source[5 - i]; }
+}
+
+@noThrow
+unsigned long long btNumber(const unsigned char* bytes) {
+	unsigned long long result = 0ULL;
+	for (int i = 5; i >= 0; i--) { result = (result << 8ULL) | (unsigned long long)bytes[i]; }
+	return result;
+}
+
+@noThrow
+void btBytes(unsigned long long number, unsigned char* bytes) {
+	for (int i = 0; i < 6; i++) {
+		bytes[i] = (unsigned char)(number & 255ULL);
+		number = number >> 8ULL;
+	}
+}

@@ -1,0 +1,84 @@
+//! A successful shell invocation is not sufficient. Require the per-item
+//! recycle callback to confirm success and reject an aborted operation.
+
+@noThrow void* malloc(size_t bytes);
+@noThrow void free(void* allocation);
+@noThrow int shellMessage(char* text, size_t capacity, unsigned int code);
+@noThrow int shellWide(const char* text, unsigned short* output, int capacity);
+@noThrow int shellUtf8(const unsigned short* text, char* output, int capacity);
+@noThrow unsigned int shellFull(const unsigned short* name, unsigned short* output, unsigned int capacity);
+@noThrow bool shellDispatch(const unsigned short* name, void* result);
+@noThrow int shellBind(void* host);
+@noThrow int shellInitialize(void* host);
+@noThrow int shellCreate(void* host);
+@noThrow int shellItem(void* host, const unsigned short* path);
+@noThrow int shellOptions(void* host);
+@noThrow int shellSchedule(void* host);
+@noThrow int shellPerform(void* host);
+@noThrow int shellCompletion(void* host, bool* stopped, int* status);
+
+@noThrow
+char* shellDestination(const unsigned short* path) {
+	int bytes = shellUtf8(path, (char*)0, 0);
+	if (bytes <= 0) { return (char*)0; }
+	char* text = (char*)malloc((size_t)bytes);
+	if (text != null && shellUtf8(path, text, bytes) != bytes) {
+		free(text);
+		return (char*)0;
+	}
+	return text;
+}
+
+@noThrow
+char* shellFailure(unsigned int code) {
+	char* message = (char*)malloc((size_t)64);
+	if (message != null && shellMessage(message, (size_t)64, code) < 0) {
+		free(message);
+		return (char*)0;
+	}
+	return message;
+}
+
+@noThrow
+const char* shellRecycle(void* host, const unsigned short* path, char** message, int aborted) {
+	int loaded = shellBind(host);
+	if (loaded == 1) { return "The Windows shell libraries are unavailable"; }
+	if (loaded != 0) { return "The Windows shell recycle APIs are unavailable"; }
+	int status = shellInitialize(host);
+	if (status >= 0) { status = shellCreate(host); }
+	if (status >= 0) { status = shellItem(host, path); }
+	if (status >= 0) { status = shellOptions(host); }
+	if (status >= 0) { status = shellSchedule(host); }
+	if (status >= 0) { status = shellPerform(host); }
+	if (status >= 0) {
+		bool stopped = false;
+		int item = aborted;
+		status = shellCompletion(host, &stopped, &item);
+		if (status >= 0 && (stopped || item != 0)) { status = item < 0 ? item : aborted; }
+	}
+	if (status >= 0) { return (const char*)0; }
+	*message = shellFailure((unsigned int)status);
+	return "The shell could not recycle the item";
+}
+
+@noThrow
+const char* shellMove(const char* path, void* result) {
+	int units = path == null ? 0 : shellWide(path, (unsigned short*)0, 0);
+	unsigned short* name = units > 0 ? (unsigned short*)malloc((size_t)units * sizeof(unsigned short)) : (unsigned short*)0;
+	if (name == null || shellWide(path, name, units) != units) {
+		free(name);
+		return "Invalid UTF-8 path or out of memory";
+	}
+	unsigned int capacity = shellFull(name, (unsigned short*)0, 0U);
+	unsigned short* full = capacity == 0U ? (unsigned short*)0 : (unsigned short*)malloc((size_t)capacity * sizeof(unsigned short));
+	unsigned int length = full == null ? 0U : shellFull(name, full, capacity);
+	free(name);
+	if (length == 0U || length >= capacity) {
+		free(full);
+		return "Could not resolve the Windows path";
+	}
+	bool started = shellDispatch(full, result);
+	free(full);
+	if (!started) { return "Could not start the shell recycle operation"; }
+	return (const char*)0;
+}

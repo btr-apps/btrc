@@ -1,0 +1,425 @@
+//! Telemetry for threaded shims. Native leaves own thread handles, locks,
+//! stack reads and sockets. ShimTelemetry.btrc supplies the common snapshot,
+//! watchdog and driver codecs, also used by the browser.
+
+struct BtrcTelemetryService {
+	struct BtrcShimWatchdog watch;
+	struct BtrcShimMetrics metrics;
+	bool running;
+	bool stopping;
+};
+
+struct BtrcTelemetryTrace {
+	uintptr_t pcs[24];
+	size_t count;
+};
+
+@noThrow bool btrcShimTelemetryWriteBytes(const char* path, const char* data, size_t length);
+@noThrow uint64_t btrcShimNowNs();
+@noThrow int btrcShimPid();
+@noThrow bool btrcShimTelemetryIsRunning();
+@noThrow uint64_t btrcShimTelemetryInputEventsReceived();
+@noThrow uint64_t telemetryAllocatedBytes();
+@noThrow void btrcShimTelCaptureCurrentUiThread();
+@noThrow double btrcShimTelQueryDisplayRefreshHz();
+@noThrow struct BtrcTelemetryService* telemetryLock();
+@noThrow void telemetryUnlock();
+@noThrow void telemetryWait(bool sampling, unsigned int ms);
+@noThrow void telemetryNotify(bool sampling);
+@noThrow bool telemetryLaunch();
+@noThrow void telemetryInterrupt();
+@noThrow void telemetryJoin();
+@noThrow void telemetryDetach();
+@noThrow bool telemetryPost(uintptr_t sequence);
+@noThrow bool telemetryReadFrame(uintptr_t address, uintptr_t* pair);
+@noThrow void telemetryCollect(bool onUiThread, struct BtrcTelemetryTrace* trace, unsigned int waitMs);
+@noThrow void btrcShimFormatPc(uintptr_t address, char* text, size_t capacity);
+@noThrow void telemetryHostUsage(struct BtrcShimHostMetrics* host);
+@noThrow void telemetryResetInputs();
+@noThrow bool telemetryRunPosted();
+
+// A callback may post more work. Count only calls made, and return to the
+// platform event loop after one bounded batch even if producers stay busy.
+@noThrow
+int btrcShimDrainPosted(int maxItems) {
+	btrcShimTelCaptureCurrentUiThread();
+	int limit = maxItems <= 0 ? 64 : maxItems;
+	int ran = 0;
+	while (ran < limit && telemetryRunPosted()) { ran++; }
+	return ran;
+}
+
+@noThrow
+uint64_t telemetryClockNs(uint64_t seconds, uint64_t nanos) {
+	return seconds * (uint64_t)1000000000 + nanos;
+}
+
+@noThrow
+uint64_t telemetryDeadlineNs(uint64_t seconds, uint64_t nanos, unsigned int waitMs) {
+	return telemetryClockNs(seconds, nanos) + (uint64_t)waitMs * (uint64_t)1000000;
+}
+
+// Called from a signal handler or while a thread is suspended. No allocation,
+// locks, formatting or symbol lookup is permitted until the thread resumes.
+@noThrow
+void telemetryWalk(struct BtrcTelemetryTrace* trace, uintptr_t pc, uintptr_t link,
+	uintptr_t frame, uintptr_t stack, bool mach) {
+	uintptr_t* pcs = trace->pcs;
+	size_t capacity = sizeof(trace->pcs) / sizeof(uintptr_t);
+	size_t count = (size_t)0;
+	if (pc != (uintptr_t)0 && count < capacity) { pcs[count++] = pc; }
+	if (link != (uintptr_t)0 && link != pc && count < capacity) { pcs[count++] = link; }
+	uintptr_t base = stack != (uintptr_t)0 ? stack : frame;
+	uintptr_t mask = (uintptr_t)sizeof(uintptr_t) - (uintptr_t)1;
+	uintptr_t limit = (uintptr_t)524288 - (uintptr_t)2 * (uintptr_t)sizeof(uintptr_t);
+	while (count < capacity && frame != (uintptr_t)0 && (frame & mask) == (uintptr_t)0) {
+		if (!mach && (frame < base || frame - base > limit)) { break; }
+		uintptr_t pair[2];
+		if (!telemetryReadFrame(frame, pair) || pair[1] == (uintptr_t)0) { break; }
+		if (count == (size_t)0 || pcs[count - (size_t)1] != pair[1]) { pcs[count++] = pair[1]; }
+		if (pair[0] <= frame || (mach && pair[0] - frame > (uintptr_t)8388608)) { break; }
+		frame = pair[0];
+	}
+	trace->count = count;
+}
+
+@noThrow
+void telemetryCapture(double duration, bool onUiThread, unsigned long long start) {
+	struct BtrcTelemetryTrace trace;
+	trace.count = (size_t)0;
+	telemetryCollect(onUiThread, &trace, onUiThread ? 0U : 20U);
+	struct BtrcShimHitchSample sample;
+	size_t capacity = sizeof(sample.frames) / sizeof(struct BtrcShimStackLine);
+	size_t count = trace.count < capacity ? trace.count : capacity;
+	memset(&sample, 0, sizeof(struct BtrcShimHitchSample));
+	sample.timestampMs = btrcShimElapsedMs(start, (unsigned long long)btrcShimNowNs(), 0ULL);
+	sample.durationMs = duration;
+	sample.frameCount = (unsigned int)count;
+	for (size_t i = (size_t)0; i < count; i++) {
+		btrcShimFormatPc(trace.pcs[i], sample.frames[i].text, sizeof(sample.frames[i].text));
+	}
+	struct BtrcTelemetryService* service = telemetryLock();
+	btrcShimWatchSampled(&service->watch, &service->metrics, start, &sample);
+	telemetryNotify(true);
+	telemetryUnlock();
+}
+
+@noThrow
+void telemetryAck(void* context) {
+	struct BtrcTelemetryService* service = telemetryLock();
+	unsigned long long start = service->metrics.startNs;
+	double delay = 0.0;
+	if (service->watch.pending && service->watch.sequence == (uintptr_t)context && !service->stopping) {
+		delay = btrcShimWatchObserve(&service->watch, &service->metrics.hitches, (unsigned long long)btrcShimNowNs(), true);
+	}
+	telemetryUnlock();
+	if (delay > 0.0) { telemetryCapture(delay, true, start); }
+}
+
+@noThrow
+void telemetryLoop() {
+	while (true) {
+		struct BtrcTelemetryService* service = telemetryLock();
+		if (!service->stopping) { telemetryWait(false, 5U); }
+		if (service->stopping) { telemetryUnlock(); return; }
+		unsigned long long start = service->metrics.startNs;
+		unsigned long long now = (unsigned long long)btrcShimNowNs();
+		bool post = btrcShimWatchBegin(&service->watch, now);
+		uintptr_t sequence = service->watch.sequence;
+		double delay = 0.0;
+		if (!post && service->watch.pauseDepth == 0) {
+			delay = btrcShimWatchObserve(&service->watch, &service->metrics.hitches, now, false);
+		}
+		telemetryUnlock();
+		if (post && !telemetryPost(sequence)) {
+			service = telemetryLock();
+			if (sequence == service->watch.sequence) { service->watch.pending = false; }
+			telemetryUnlock();
+		} else if (delay > 0.0) { telemetryCapture(delay, false, start); }
+	}
+}
+
+@noThrow
+bool btrcShimTelemetryStart() {
+	btrcShimTelCaptureCurrentUiThread();
+	if (btrcShimTelemetryIsRunning()) { return true; }
+	double hz = btrcShimTelQueryDisplayRefreshHz();
+	struct BtrcTelemetryService* service = telemetryLock();
+	if (!service->running && !service->stopping) {
+		service->metrics.startNs = (unsigned long long)btrcShimNowNs();
+		btrcShimSetHz(&service->metrics, hz);
+		btrcShimResetWatch(&service->watch, service->metrics.startNs);
+		service->running = telemetryLaunch();
+	}
+	bool running = service->running;
+	telemetryUnlock();
+	return running;
+}
+
+@noThrow
+void btrcShimTelemetryStop() {
+	struct BtrcTelemetryService* service = telemetryLock();
+	if (!service->running) { telemetryUnlock(); return; }
+	service->running = false;
+	service->stopping = true;
+	service->watch.pending = false;
+	telemetryInterrupt();
+	telemetryNotify(false);
+	telemetryUnlock();
+	telemetryJoin();
+	service = telemetryLock();
+	telemetryDetach();
+	service->stopping = false;
+	telemetryUnlock();
+}
+
+@noThrow
+struct BtrcTelemetryService* telemetrySnapshotLock() {
+	struct BtrcTelemetryService* service = telemetryLock();
+	for (int i = 0; i < 25 && service->watch.sampling > 0; i++) { telemetryWait(true, 20U); }
+	return service;
+}
+
+@noThrow
+void btrcShimTelemetryReset() {
+	double hz = btrcShimTelQueryDisplayRefreshHz();
+	struct BtrcTelemetryService* service = telemetrySnapshotLock();
+	btrcShimResetMetrics(&service->metrics, &service->watch, (unsigned long long)btrcShimNowNs(), hz);
+	telemetryResetInputs();
+	telemetryNotify(false);
+	telemetryUnlock();
+}
+
+@noThrow
+void btrcShimTelemetryPauseWatchdog() {
+	struct BtrcTelemetryService* service = telemetryLock();
+	btrcShimWatchPause(&service->watch, (unsigned long long)btrcShimNowNs());
+	telemetryUnlock();
+}
+
+@noThrow
+void btrcShimTelemetryResumeWatchdog() {
+	struct BtrcTelemetryService* service = telemetryLock();
+	btrcShimWatchResume(&service->watch, (unsigned long long)btrcShimNowNs());
+	telemetryUnlock();
+}
+
+@noThrow
+void btrcShimTelemetryUpdateDisplayRefresh(double hz) {
+	if (!btrcShimReportedHz(hz)) { return; }
+	struct BtrcTelemetryService* service = telemetryLock();
+	service->metrics.displayRefreshHz = hz;
+	telemetryUnlock();
+}
+
+@noThrow
+void btrcShimTelemetryRecordGpuAcquire(uint64_t waitNs, int retried) {
+	if (!btrcShimTelemetryIsRunning()) { return; }
+	struct BtrcShimMetrics* metrics = &telemetryLock()->metrics;
+	btrcShimRecordWait(&metrics->counters, &metrics->wait, (unsigned long long)waitNs, retried);
+	telemetryUnlock();
+}
+
+@noThrow
+void telemetryPresent(double time, double interval) {
+	if (!btrcShimTelemetryIsRunning()) { return; }
+	if (!(time > 0.0)) { time = (double)btrcShimNowNs() / 1000000000.0; }
+	struct BtrcShimMetrics* metrics = &telemetryLock()->metrics;
+	btrcShimRecordInterval(&metrics->counters, &metrics->present, time, interval, metrics->displayRefreshHz);
+	telemetryUnlock();
+}
+
+@noThrow
+void btrcShimTelemetryRecordGpuPresent(double time) { telemetryPresent(time, -1.0); }
+
+@noThrow
+void btrcShimTelemetryRecordGpuExecution(double ms, int failed) {
+	if (!btrcShimTelemetryIsRunning()) { return; }
+	struct BtrcShimMetrics* metrics = &telemetryLock()->metrics;
+	btrcShimRecordExecution(&metrics->counters, &metrics->execution, ms, failed);
+	telemetryUnlock();
+}
+
+@noThrow
+void btrcShimTelemetryRecordGpuError(uint64_t count) {
+	if (!btrcShimTelemetryIsRunning() || count == (uint64_t)0) { return; }
+	struct BtrcTelemetryService* service = telemetryLock();
+	service->metrics.counters.errors += (unsigned long long)count;
+	telemetryUnlock();
+}
+
+@noThrow
+void telemetryGpuAcquire(uint64_t ns, bool retried) { btrcShimTelemetryRecordGpuAcquire(ns, retried ? 1 : 0); }
+
+@noThrow
+void telemetryGpuPresent(uint64_t timestamp, uint64_t elapsed) {
+	double interval = elapsed == (uint64_t)0 ? -1.0 : (double)elapsed / 1000000.0;
+	telemetryPresent((double)timestamp / 1000000000.0, interval);
+}
+
+@noThrow
+void telemetryGpuExecution(uint64_t ns, bool failed) {
+	// The sentinel means no measurement. Zero is a valid overlapping batch.
+	double ms = ns == ~(uint64_t)0 ? -1.0 : (double)ns / 1000000.0;
+	btrcShimTelemetryRecordGpuExecution(ms, failed ? 1 : 0);
+}
+
+@noThrow
+void telemetryGpuError(int32_t errorCode) {
+	(void)errorCode;
+	btrcShimTelemetryRecordGpuError((uint64_t)1);
+}
+
+@noThrow
+@realtime
+uint64_t telemetryCounterNs(uint64_t ticks, uint64_t rate) {
+	uint64_t frequency = rate;
+	if (frequency == (uint64_t)0) { return (uint64_t)0; }
+	uint64_t billion = (uint64_t)1000000000;
+	return ticks / frequency * billion + (ticks % frequency) * billion / frequency;
+}
+
+@noThrow
+void telemetryMemoryBytes(struct BtrcShimHostMetrics* host, unsigned long long physical,
+	unsigned long long internalBytes, unsigned long long compressed) {
+	host->physMb = btrcShimMegabytes(physical);
+	host->internalMb = btrcShimMegabytes(internalBytes);
+	host->compressedMb = btrcShimMegabytes(compressed);
+}
+
+@noThrow
+void telemetryMemoryPages(struct BtrcShimHostMetrics* host, unsigned long long resident, unsigned long long sharedPages, long size) {
+	double pageMb = (size > 0L ? (double)size : 4096.0) / (1024.0 * 1024.0);
+	host->physMb = (double)resident * pageMb;
+	host->internalMb = resident > sharedPages ? (double)(resident - sharedPages) * pageMb : 0.0;
+}
+
+// /proc/self/statm starts with total, resident and optionally shared
+// pages. Parse the bounded line once, without locale or formatted I/O.
+@noThrow
+const char* telemetryPageCount(const char* text, unsigned long long* result) {
+	while (*text == ' ' || *text == '\t') { text = text + 1; }
+	if (*text < '0' || *text > '9') { return (const char*)0; }
+	unsigned long long value = 0ULL;
+	while (*text >= '0' && *text <= '9') {
+		unsigned long long digit = (unsigned long long)(*text - '0');
+		if (value > (18446744073709551615ULL - digit) / 10ULL) { return (const char*)0; }
+		value = value * 10ULL + digit;
+		text = text + 1;
+	}
+	*result = value;
+	return text;
+}
+
+@noThrow
+void telemetryStatm(struct BtrcShimHostMetrics* host, const char* text, long pageSize) {
+	unsigned long long pages = 0ULL;
+	unsigned long long sharedPages = 0ULL;
+	text = telemetryPageCount(text, &pages);
+	if (text == (const char*)0) { return; }
+	text = telemetryPageCount(text, &pages);
+	if (text == (const char*)0) { return; }
+	telemetryPageCount(text, &sharedPages);
+	telemetryMemoryPages(host, pages, sharedPages, pageSize);
+}
+
+@noThrow
+double telemetryFileTimeMs(unsigned int high, unsigned int low) {
+	return (double)(((unsigned long long)high << 32U) | (unsigned long long)low) / 10000.0;
+}
+
+@noThrow
+void telemetryCpuUsage(struct BtrcShimHostMetrics* host, long long userSeconds,
+	long long userMicros, long long kernelSeconds, long long kernelMicros) {
+	host->cpuUserMs = (double)userSeconds * 1000.0 + (double)userMicros / 1000.0;
+	host->cpuSysMs = (double)kernelSeconds * 1000.0 + (double)kernelMicros / 1000.0;
+}
+
+@noThrow
+struct BtrcShimTelemetryBuffer* btrcShimTelemetrySnapshotJson() {
+	struct BtrcShimMetrics snapshot;
+	struct BtrcShimHostMetrics host;
+	memset(&host, 0, sizeof(struct BtrcShimHostMetrics));
+	double hz = btrcShimTelQueryDisplayRefreshHz();
+	struct BtrcTelemetryService* service = telemetrySnapshotLock();
+	btrcShimSetHz(&service->metrics, hz);
+	host.running = service->running;
+	host.inputEvents = (unsigned long long)btrcShimTelemetryInputEventsReceived();
+	host.nowNs = (unsigned long long)btrcShimNowNs();
+	btrcShimReadMetrics(&service->metrics, &snapshot, &service->watch, host.nowNs);
+	telemetryUnlock();
+	telemetryHostUsage(&host);
+	host.gpuBytes = (unsigned long long)telemetryAllocatedBytes();
+	host.pid = btrcShimPid();
+	struct BtrcJsonBuf buffer;
+	btrcJsonInit(&buffer, (size_t)2048);
+	btrcShimWriteSnapshot(&buffer, &snapshot, &host);
+	return telemetryOwnJson(&buffer);
+}
+
+@noThrow
+bool btrcShimTelemetryWriteSnapshot(const char* path) {
+	if (path == (const char*)0 || *path == (char)0) { return false; }
+	struct BtrcShimTelemetryBuffer* snapshot = btrcShimTelemetrySnapshotJson();
+	if (snapshot == (struct BtrcShimTelemetryBuffer*)0) { return false; }
+	bool written = btrcShimTelemetryWriteBytes(path, snapshot->data, snapshot->length);
+	btrcShimTelemetryBufferRelease(snapshot);
+	return written;
+}
+
+@noThrow
+bool btrcShimTelemetryWriteText(const char* path, const char* text) {
+	if (path == (const char*)0 || *path == (char)0 || text == (const char*)0) { return false; }
+	return btrcShimTelemetryWriteBytes(path, text, strlen(text));
+}
+
+@noThrow
+struct BtrcShimHitches telemetryCurrentHitches() {
+	struct BtrcTelemetryService* service = telemetryLock();
+	struct BtrcShimHitches totals = btrcShimHitchTotals(service->metrics.hitches, &service->watch, (unsigned long long)btrcShimNowNs());
+	telemetryUnlock();
+	return totals;
+}
+
+@noThrow double btrcShimTelemetryMaxHitchMs() { return telemetryCurrentHitches().longest; }
+@noThrow uint64_t btrcShimTelemetryHitches8Ms() { return (uint64_t)telemetryCurrentHitches().over8; }
+@noThrow uint64_t btrcShimTelemetryHitches16Ms() { return (uint64_t)telemetryCurrentHitches().over16; }
+@noThrow uint64_t btrcShimTelemetryHitches33Ms() { return (uint64_t)telemetryCurrentHitches().over33; }
+@noThrow uint64_t btrcShimTelemetryHitches100Ms() { return (uint64_t)telemetryCurrentHitches().over100; }
+@noThrow uint64_t btrcShimTelemetryHitches500Ms() { return (uint64_t)telemetryCurrentHitches().over500; }
+
+@noThrow
+uint64_t btrcShimTelemetryFrameCount() {
+	uint64_t frames = (uint64_t)telemetryLock()->metrics.counters.frames;
+	telemetryUnlock();
+	return frames;
+}
+
+@noThrow
+uint64_t btrcShimTelemetryGpuErrorCount() {
+	uint64_t errors = (uint64_t)telemetryLock()->metrics.counters.errors;
+	telemetryUnlock();
+	return errors;
+}
+
+@noThrow
+double btrcShimTelemetryDisplayRefreshHz() {
+	double hz = btrcShimTelQueryDisplayRefreshHz();
+	struct BtrcTelemetryService* service = telemetryLock();
+	btrcShimSetHz(&service->metrics, hz);
+	double current = service->metrics.displayRefreshHz;
+	telemetryUnlock();
+	return btrcShimDisplayHz(current);
+}
+
+@noThrow
+double btrcShimTelemetryPhysFootprintMb() {
+	struct BtrcShimHostMetrics host;
+	memset(&host, 0, sizeof(struct BtrcShimHostMetrics));
+	telemetryHostUsage(&host);
+	return host.physMb;
+}
+
+@noThrow double btrcShimTelemetryGpuAllocatedMb() { return btrcShimMegabytes((unsigned long long)telemetryAllocatedBytes()); }
+@noThrow int btrcShimTelemetryProcessId() { return btrcShimPid(); }
+@noThrow double btrcShimDriverMonotonicSeconds() { return (double)btrcShimNowNs() / 1000000000.0; }

@@ -1,0 +1,1673 @@
+//! Portable, runtime-free straight RGBA8 image decode for ImageDecode.h.
+//! The host exposes the C ABI and optional system codecs. All portable
+//! decoding and output layout operate on caller-owned spans and C storage.
+
+@noThrow void* malloc(size_t bytes);
+@noThrow void* calloc(size_t count, size_t bytes);
+@noThrow void free(void* memory);
+@noThrow void* memcpy(void* destination, const void* source, size_t bytes);
+@noThrow void* memset(void* destination, int value, size_t bytes);
+@noThrow int memcmp(const void* first, const void* second, size_t bytes);
+
+@noThrow struct BtrcImageDecodeOptions btrcImageDecodeDefaultOptions();
+
+// A positive divisor comes from a checked extent, channel, or sample count.
+// Keep the proof local so freestanding callers need no runtime trap helper.
+@noThrow @realtime
+uint32_t btrcImgDivide_(uint32_t value, uint32_t divisor) {
+	uint32_t d = divisor;
+	if (d == 0) { return 0u; }
+	return value / d;
+}
+
+@noThrow @realtime
+uint64_t btrcImgWideDivide_(uint64_t value, uint64_t divisor) {
+	uint64_t d = divisor;
+	if (d == 0) { return 0u; }
+	return value / d;
+}
+
+@noThrow
+uint16_t btrcImgReadBe16_(const unsigned char* p) {
+	return (uint16_t)(((uint16_t)p[0] << 8) | (uint16_t)p[1]);
+}
+
+@noThrow
+uint32_t btrcImgReadBe32_(const unsigned char* p) {
+	return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+
+@noThrow
+unsigned char btrcImgClampU8_(int32_t v) {
+	if (v <= 0) { return 0u; }
+	if (v >= 255) { return 255u; }
+	return (unsigned char)v;
+}
+
+@noThrow
+struct BtrcImageDecodeOptions btrcImgResolveOptions_(const struct BtrcImageDecodeOptions* options) {
+	struct BtrcImageDecodeOptions limits = btrcImageDecodeDefaultOptions();
+	if (options == (const struct BtrcImageDecodeOptions*)0) { return limits; }
+	struct BtrcImageDecodeOptions result = *options;
+	if (result.maxWidth == 0u || result.maxWidth > limits.maxWidth) { result.maxWidth = limits.maxWidth; }
+	if (result.maxHeight == 0u || result.maxHeight > limits.maxHeight) { result.maxHeight = limits.maxHeight; }
+	if (result.maxPixels == 0u || result.maxPixels > limits.maxPixels) { result.maxPixels = limits.maxPixels; }
+	return result;
+}
+
+// The resolved options cap each axis and the product before allocation.
+@noThrow
+bool btrcImgCheckDimensions_(uint32_t width, uint32_t height, const struct BtrcImageDecodeOptions* limits) {
+	if (width == 0u || height == 0u || width > limits->maxWidth || height > limits->maxHeight) { return false; }
+	uint64_t pixels = (uint64_t)width * (uint64_t)height;
+	return pixels <= limits->maxPixels && pixels <= (uint64_t)((~(size_t)0) >> (size_t)2);
+}
+
+struct BtrcImgSize {
+	uint32_t width;
+	uint32_t height;
+};
+
+@noThrow
+struct BtrcImgSize btrcImgTargetSize_(uint32_t w, uint32_t h, uint32_t maxEdge) {
+	struct BtrcImgSize result = {};
+	uint32_t edge = w > h ? w : h;
+	result.width = w;
+	result.height = h;
+	if (maxEdge != 0u && edge > maxEdge) {
+		result.width = btrcImgDivide_(w * maxEdge + edge / 2u, edge);
+		result.height = btrcImgDivide_(h * maxEdge + edge / 2u, edge);
+		if (result.width == 0u) { result.width = 1u; }
+		if (result.height == 0u) { result.height = 1u; }
+	}
+	return result;
+}
+
+// Average every source sample touched by a target footprint. Floor the
+// first coordinate and round the exclusive upper bound up on each axis.
+@noThrow @realtime
+void btrcImgDownscaleRGBA8_(Span<const unsigned char> src, uint32_t srcW, uint32_t srcH,
+	Span<unsigned char> dst, uint32_t dstW, uint32_t dstH) {
+	size_t out = 0;
+	for (uint32_t dy = 0u; dy < dstH; dy++) {
+		uint32_t sy0 = btrcImgDivide_(dy * srcH, dstH);
+		uint32_t sy1 = btrcImgDivide_((dy + 1u) * srcH + dstH - 1u, dstH);
+		for (uint32_t dx = 0u; dx < dstW; dx++) {
+			uint32_t sx0 = btrcImgDivide_(dx * srcW, dstW);
+			uint32_t sx1 = btrcImgDivide_((dx + 1u) * srcW + dstW - 1u, dstW);
+			uint64_t count = (uint64_t)(sx1 - sx0) * (uint64_t)(sy1 - sy0);
+			uint64_t sumR = count / 2u;
+			uint64_t sumG = sumR;
+			uint64_t sumB = sumR;
+			uint64_t sumA = sumR;
+			for (uint32_t sy = sy0; sy < sy1; sy++) {
+				size_t at = ((size_t)sy * (size_t)srcW + (size_t)sx0) * (size_t)4;
+				for (uint32_t sx = sx0; sx < sx1; sx++) {
+					sumR += src[at];
+					sumG += src[at + (size_t)1];
+					sumB += src[at + (size_t)2];
+					sumA += src[at + (size_t)3];
+					at += (size_t)4;
+				}
+			}
+			dst[out] = (unsigned char)btrcImgWideDivide_(sumR, count);
+			dst[out + (size_t)1] = (unsigned char)btrcImgWideDivide_(sumG, count);
+			dst[out + (size_t)2] = (unsigned char)btrcImgWideDivide_(sumB, count);
+			dst[out + (size_t)3] = (unsigned char)btrcImgWideDivide_(sumA, count);
+			out += (size_t)4;
+		}
+	}
+}
+
+@noThrow
+void btrcImgFlipVerticalInPlace_(unsigned char* pixels, uint32_t width, uint32_t height) {
+	size_t stride = (size_t)width * (size_t)4;
+	unsigned char scratch[1024];
+	for (uint32_t y = 0u; y < height / 2u; y++) {
+		unsigned char* top = pixels + (size_t)y * stride;
+		unsigned char* bottom = pixels + (size_t)(height - 1u - y) * stride;
+		size_t offset = (size_t)0;
+		while (offset < stride) {
+			size_t bytes = stride - offset;
+			if (bytes > sizeof(scratch)) { bytes = sizeof(scratch); }
+			memcpy(scratch, top + offset, bytes);
+			memcpy(top + offset, bottom + offset, bytes);
+			memcpy(bottom + offset, scratch, bytes);
+			offset += bytes;
+		}
+	}
+}
+
+@noThrow @realtime
+void btrcImgUnpremultiply_(Span<unsigned char> rgba) {
+	size_t pixels = rgba.length >> (size_t)2;
+	for (size_t index = 0; index < pixels; index++) {
+		size_t at = index << (size_t)2;
+		uint32_t alpha = rgba[at + (size_t)3];
+		if (alpha == 0u || alpha == 255u) { continue; }
+		for (int c = 0; c < 3; c++) {
+			size_t channel = at + (size_t)c;
+			uint32_t value = btrcImgDivide_((uint32_t)rgba[channel] * 255u + alpha / 2u, alpha);
+			rgba[channel] = (unsigned char)(value > 255u ? 255u : value);
+		}
+	}
+}
+
+@noThrow
+void btrcImgStraightPixels_(unsigned char* pixels, uint32_t width, uint32_t height) {
+	btrcImgUnpremultiply_(Span(pixels, (size_t)width * (size_t)height * (size_t)4));
+}
+
+// Portable RFC 1950/1951 Zlib + Deflate inflater (for PNG)
+
+struct BtrcImgDeflateHuff_ {
+	uint16_t fast[512];    /* 9-bit LSB-first fast table: (len << 10) | sym */
+	uint16_t count[16];    /* codes per bit length 1..15 */
+	uint16_t firstCode[16];
+	uint16_t firstSym[16];
+	uint16_t symbols[288];
+};
+
+struct BtrcImgBitIn_ {
+	const unsigned char* data;
+	size_t len;
+	size_t pos;
+	uint64_t buf;
+	int bits;
+};
+
+@noThrow
+void btrcImgBitFill_(struct BtrcImgBitIn_* input, int need) {
+	while (input->bits < need && input->pos < input->len) {
+		input->buf |= (uint64_t)input->data[input->pos] << input->bits;
+		input->pos++;
+		input->bits += 8;
+	}
+}
+
+@noThrow
+bool btrcImgBitRead_(struct BtrcImgBitIn_* input, int count, uint32_t* result) {
+	if (count == 0) {
+		*result = 0u;
+		return true;
+	}
+	btrcImgBitFill_(input, count);
+	if (input->bits < count) { return false; }
+	*result = (uint32_t)(input->buf & (((uint64_t)1 << count) - 1u));
+	input->buf >>= count;
+	input->bits -= count;
+	return true;
+}
+
+@noThrow
+uint32_t btrcImgBitReverse_(uint32_t code, int len) {
+	uint32_t r = 0u;
+	for (int i = 0; i < len; i++) {
+		r = (r << 1) | (code & 1u);
+		code >>= 1;
+	}
+	return r;
+}
+
+@noThrow
+bool btrcImgDeflateBuildHuff_(
+	struct BtrcImgDeflateHuff_* h, const uint8_t* lengths, int numSyms, bool allowEmpty) {
+	memset(h, 0, sizeof(*h));
+	if (numSyms < 0 || numSyms > 288) { return false; }
+	int total = 0;
+	for (int i = 0; i < numSyms; i++) {
+		if (lengths[i] > 15u) { return false; }
+		if (lengths[i] > 0u) {
+			h->count[lengths[i]]++;
+			total++;
+		}
+	}
+	if (total == 0) { return allowEmpty; }
+
+	uint32_t code = 0u;
+	uint16_t symOffset = 0u;
+	uint16_t nextIdx[16];
+	memset(nextIdx, 0, sizeof(nextIdx));
+	for (int len = 1; len <= 15; len++) {
+		code <<= 1;
+		h->firstCode[len] = (uint16_t)code;
+		h->firstSym[len] = symOffset;
+		nextIdx[len] = symOffset;
+		uint32_t c = h->count[len];
+		if (code + c > (1u << len)) { return false; }
+		code += c;
+		symOffset = (uint16_t)(symOffset + c);
+	}
+	for (int sym = 0; sym < numSyms; sym++) {
+		uint8_t len = lengths[sym];
+		if (len > 0u) {
+			uint16_t idx = nextIdx[len]++;
+			h->symbols[idx] = (uint16_t)sym;
+			if (len <= 9u) {
+				uint32_t cw = (uint32_t)h->firstCode[len] + (uint32_t)(idx - h->firstSym[len]);
+				uint32_t rev = btrcImgBitReverse_(cw, (int)len);
+				uint32_t step = 1u << len;
+				uint16_t packed = (uint16_t)(((uint32_t)len << 10) | (uint32_t)sym);
+				for (uint32_t slot = rev; slot < 512u; slot += step) {
+					h->fast[slot] = packed;
+				}
+			}
+		}
+	}
+	return true;
+}
+
+@noThrow
+bool btrcImgDeflateDecodeSym_(struct BtrcImgBitIn_* input, const struct BtrcImgDeflateHuff_* h, uint32_t* outSym) {
+	btrcImgBitFill_(input, 15);
+	uint16_t entry = h->fast[input->buf & 511u];
+	if (entry != 0u) {
+		int len = (int)(entry >> 10);
+		if (input->bits < len) { return false; }
+		input->buf >>= len;
+		input->bits -= len;
+		*outSym = (uint32_t)(entry & 1023u);
+		return true;
+	}
+	uint32_t code = 0u;
+	for (int len = 1; len <= 15; len++) {
+		if (input->bits < 1) {
+			btrcImgBitFill_(input, 1);
+			if (input->bits < 1) { return false; }
+		}
+		code = (code << 1) | (uint32_t)(input->buf & 1u);
+		input->buf >>= 1;
+		input->bits--;
+		uint32_t first = h->firstCode[len];
+		uint32_t count = h->count[len];
+		if (code >= first && code - first < count) {
+			*outSym = h->symbols[h->firstSym[len] + (code - first)];
+			return true;
+		}
+	}
+	return false;
+}
+
+@noThrow
+bool btrcImgZlibInflate_(
+	const unsigned char* src, size_t srcLen, unsigned char* dst, size_t expectedLen, size_t* outWritten) {
+	const uint16_t lenBase[29] = {
+		3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
+		35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258
+	};
+	const uint8_t lenExtra[29] = {
+		0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
+		3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0
+	};
+	const uint16_t distBase[30] = {
+		1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193,
+		257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577
+	};
+	const uint8_t distExtra[30] = {
+		0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
+		7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13
+	};
+	const uint8_t clOrder[19] = {
+		16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15
+	};
+
+	if (srcLen < (size_t)6) { return false; }
+	uint32_t cmf = src[0];
+	uint32_t flg = src[1];
+	if ((cmf & 0x0Fu) != 8u || (cmf >> 4) > 7u || (((cmf << 8) | flg) % 31u) != 0u || (flg & 0x20u) != 0u) {
+		return false;
+	}
+
+	struct BtrcImgBitIn_ input;
+	input.data = src + 2;
+	input.len = srcLen - (size_t)2;
+	input.pos = 0u;
+	input.buf = 0u;
+	input.bits = 0;
+
+	struct BtrcImgDeflateHuff_ litHuff;
+	struct BtrcImgDeflateHuff_ distHuff;
+	struct BtrcImgDeflateHuff_ clHuff;
+
+	size_t outPos = (size_t)0;
+	bool finalBlock = false;
+	while (!finalBlock) {
+		uint32_t bfinal = 0u;
+		uint32_t btype = 0u;
+		if (!btrcImgBitRead_(&input, 1, &bfinal) || !btrcImgBitRead_(&input, 2, &btype)) {
+			return false;
+		}
+		finalBlock = bfinal != 0u;
+		if (btype == 0u) {
+			// A stored block starts at the next byte boundary.
+			int drop = input.bits & 7;
+			input.buf >>= drop;
+			input.bits -= drop;
+			// Return buffered bytes to the stream cursor.
+			while (input.bits >= 8) {
+				input.pos--;
+				input.bits -= 8;
+			}
+			input.buf = 0u;
+			input.bits = 0;
+			if (input.len - input.pos < (size_t)4) { return false; }
+			uint16_t blen = (uint16_t)((uint16_t)input.data[input.pos] | ((uint16_t)input.data[input.pos + (size_t)1] << 8));
+			uint16_t nlen = (uint16_t)((uint16_t)input.data[input.pos + (size_t)2] | ((uint16_t)input.data[input.pos + (size_t)3] << 8));
+			input.pos += (size_t)4;
+			if ((uint16_t)(blen ^ nlen) != 0xFFFFu) { return false; }
+			if (input.len - input.pos < (size_t)blen || expectedLen - outPos < (size_t)blen) { return false; }
+			if (blen > 0u) {
+				memcpy(dst + outPos, input.data + input.pos, blen);
+				input.pos += (size_t)blen;
+				outPos += (size_t)blen;
+			}
+			continue;
+		}
+		if (btype == 3u) { return false; }
+
+		if (btype == 1u) {
+			uint8_t litLens[288];
+			uint8_t distLens[32];
+			for (int i = 0; i <= 143; i++) { litLens[i] = 8u; }
+			for (int i = 144; i <= 255; i++) { litLens[i] = 9u; }
+			for (int i = 256; i <= 279; i++) { litLens[i] = 7u; }
+			for (int i = 280; i <= 287; i++) { litLens[i] = 8u; }
+			for (int i = 0; i < 32; i++) { distLens[i] = 5u; }
+			if (!btrcImgDeflateBuildHuff_(&litHuff, litLens, 288, false) ||
+				!btrcImgDeflateBuildHuff_(&distHuff, distLens, 32, false)) {
+				return false;
+			}
+		} else {
+			uint32_t hlit = 0u;
+			uint32_t hdist = 0u;
+			uint32_t hclen = 0u;
+			if (!btrcImgBitRead_(&input, 5, &hlit) || !btrcImgBitRead_(&input, 5, &hdist) || !btrcImgBitRead_(&input, 4, &hclen)) {
+				return false;
+			}
+			hlit += 257u;
+			hdist += 1u;
+			hclen += 4u;
+			if (hlit > 286u || hdist > 30u || hclen > 19u) { return false; }
+			uint8_t clLens[19];
+			memset(clLens, 0, sizeof(clLens));
+			for (uint32_t i = 0u; i < hclen; i++) {
+				uint32_t v = 0u;
+				if (!btrcImgBitRead_(&input, 3, &v)) { return false; }
+				clLens[clOrder[i]] = (uint8_t)v;
+			}
+			if (!btrcImgDeflateBuildHuff_(&clHuff, clLens, 19, false)) { return false; }
+			uint8_t lengths[320];
+			memset(lengths, 0, sizeof(lengths));
+			uint32_t totalCodes = hlit + hdist;
+			uint32_t idx = 0u;
+			while (idx < totalCodes) {
+				uint32_t sym = 0u;
+				if (!btrcImgDeflateDecodeSym_(&input, &clHuff, &sym)) { return false; }
+				if (sym < 16u) {
+					lengths[idx++] = (uint8_t)sym;
+				} else if (sym == 16u) {
+					if (idx == 0u) { return false; }
+					uint32_t extra = 0u;
+					if (!btrcImgBitRead_(&input, 2, &extra)) { return false; }
+					uint32_t rep = 3u + extra;
+					if (idx + rep > totalCodes) { return false; }
+					uint8_t prev = lengths[idx - 1u];
+					for (uint32_t r = 0u; r < rep; r++) { lengths[idx++] = prev; }
+				} else if (sym == 17u) {
+					uint32_t extra = 0u;
+					if (!btrcImgBitRead_(&input, 3, &extra)) { return false; }
+					uint32_t rep = 3u + extra;
+					if (idx + rep > totalCodes) { return false; }
+					idx += rep;
+				} else if (sym == 18u) {
+					uint32_t extra = 0u;
+					if (!btrcImgBitRead_(&input, 7, &extra)) { return false; }
+					uint32_t rep = 11u + extra;
+					if (idx + rep > totalCodes) { return false; }
+					idx += rep;
+				} else {
+					return false;
+				}
+			}
+			if (lengths[256] == 0u) { return false; }
+			if (!btrcImgDeflateBuildHuff_(&litHuff, lengths, (int)hlit, false) ||
+				!btrcImgDeflateBuildHuff_(&distHuff, lengths + hlit, (int)hdist, true)) {
+				return false;
+			}
+		}
+
+		while (true) {
+			uint32_t sym = 0u;
+			if (!btrcImgDeflateDecodeSym_(&input, &litHuff, &sym)) { return false; }
+			if (sym < 256u) {
+				if (outPos >= expectedLen) { return false; }
+				dst[outPos++] = (unsigned char)sym;
+			} else if (sym == 256u) {
+				break;
+			} else {
+				uint32_t lidx = sym - 257u;
+				if (lidx >= 29u) { return false; }
+				uint32_t extra = 0u;
+				if (!btrcImgBitRead_(&input, (int)lenExtra[lidx], &extra)) { return false; }
+				uint32_t matchLen = (uint32_t)lenBase[lidx] + extra;
+				uint32_t dsym = 0u;
+				if (!btrcImgDeflateDecodeSym_(&input, &distHuff, &dsym) || dsym >= 30u) {
+					return false;
+				}
+				uint32_t dextra = 0u;
+				if (!btrcImgBitRead_(&input, (int)distExtra[dsym], &dextra)) { return false; }
+				uint32_t dist = (uint32_t)distBase[dsym] + dextra;
+				if (dist == 0u || (size_t)dist > outPos || expectedLen - outPos < (size_t)matchLen) {
+					return false;
+				}
+				if (dist >= matchLen) {
+					memcpy(dst + outPos, dst + outPos - (size_t)dist, matchLen);
+					outPos += (size_t)matchLen;
+				} else {
+					for (uint32_t k = 0u; k < matchLen; k++) {
+						dst[outPos] = dst[outPos - (size_t)dist];
+						outPos++;
+					}
+				}
+			}
+		}
+	}
+
+	*outWritten = outPos;
+	return true;
+}
+
+@noThrow
+int btrcImgSniff_(const unsigned char* data, size_t len) {
+	if (data == (const unsigned char*)0) { return BTRC_IMAGE_FORMAT_UNKNOWN; }
+	const unsigned char signature[8] = {137u, 80u, 78u, 71u, 13u, 10u, 26u, 10u};
+	if (len >= sizeof(signature) && memcmp(data, signature, sizeof(signature)) == 0) { return BTRC_IMAGE_FORMAT_PNG; }
+	if (len >= (size_t)2 && data[0] == 0xFFu && data[1] == 0xD8u) { return BTRC_IMAGE_FORMAT_JPEG; }
+	return BTRC_IMAGE_FORMAT_UNKNOWN;
+}
+
+// Portable PNG decoder (RFC 2083)
+
+@noThrow
+unsigned char btrcImgPngPaeth_(int a, int b, int c) {
+	int p = a + b - c;
+	int pa = p >= a ? p - a : a - p;
+	int pb = p >= b ? p - b : b - p;
+	int pc = p >= c ? p - c : c - p;
+	if (pa <= pb && pa <= pc) { return (unsigned char)a; }
+	if (pb <= pc) { return (unsigned char)b; }
+	return (unsigned char)c;
+}
+
+@noThrow
+uint32_t btrcImgPngChannels_(uint8_t colorType) {
+	switch (colorType) {
+		case 0u: return 1u;
+		case 2u: return 3u;
+		case 3u: return 1u;
+		case 4u: return 2u;
+		case 6u: return 4u;
+		default: return 0u;
+	}
+}
+
+@noThrow
+bool btrcImgPngValidDepth_(uint8_t colorType, uint8_t bitDepth) {
+	switch (colorType) {
+		case 0u: return bitDepth == 1u || bitDepth == 2u || bitDepth == 4u || bitDepth == 8u || bitDepth == 16u;
+		case 2u: return bitDepth == 8u || bitDepth == 16u;
+		case 3u: return bitDepth == 1u || bitDepth == 2u || bitDepth == 4u || bitDepth == 8u;
+		case 4u: return bitDepth == 8u || bitDepth == 16u;
+		case 6u: return bitDepth == 8u || bitDepth == 16u;
+		default: return false;
+	}
+}
+
+@noThrow
+int btrcImgPngProbe_(const unsigned char* data, size_t len, struct BtrcImageInfo* outInfo) {
+	if (len < (size_t)33 || btrcImgSniff_(data, len) != BTRC_IMAGE_FORMAT_PNG) { return BTRC_IMAGE_DECODE_CORRUPT_DATA; }
+	uint32_t ihdrLen = btrcImgReadBe32_(data + 8u);
+	if (ihdrLen != 13u || memcmp(data + 12u, "IHDR", (size_t)4) != 0) { return BTRC_IMAGE_DECODE_CORRUPT_DATA; }
+	uint32_t w = btrcImgReadBe32_(data + 16u);
+	uint32_t h = btrcImgReadBe32_(data + 20u);
+	uint8_t bitDepth = data[24u];
+	uint8_t colorType = data[25u];
+	uint8_t compression = data[26u];
+	uint8_t filter = data[27u];
+	uint8_t interlace = data[28u];
+	if (w == 0u || h == 0u || compression != 0u || filter != 0u || interlace > 1u ||
+		!btrcImgPngValidDepth_(colorType, bitDepth)) {
+		return BTRC_IMAGE_DECODE_CORRUPT_DATA;
+	}
+	outInfo->format = BTRC_IMAGE_FORMAT_PNG;
+	outInfo->width = w;
+	outInfo->height = h;
+	outInfo->channels = colorType == 3u ? 3u : btrcImgPngChannels_(colorType);
+	outInfo->bitDepth = bitDepth;
+	return BTRC_IMAGE_DECODE_OK;
+}
+
+@noThrow
+unsigned char btrcImgPngScaleSubByte_(uint32_t sample, uint8_t bitDepth) {
+	if (bitDepth == 1u) { return sample != 0u ? 255u : 0u; }
+	if (bitDepth == 2u) { return (unsigned char)(sample * 85u); }
+	if (bitDepth == 4u) { return (unsigned char)(sample * 17u); }
+	return (unsigned char)sample;
+}
+
+// Size the passes once and replay that exact schedule after inflation.
+// Non-interlaced images have one contiguous pass.
+struct BtrcImgPngPass_ {
+	uint32_t x;
+	uint32_t y;
+	uint32_t stepX;
+	uint32_t stepY;
+	uint32_t width;
+	uint32_t height;
+	uint32_t rowBytes;
+};
+
+@noThrow
+uint64_t btrcImgPngLayout_(uint32_t width, uint32_t height, uint32_t bitsPerPixel,
+	struct BtrcImgPngPass_* passes, int count) {
+	const uint32_t x[7] = {0u, 4u, 0u, 2u, 0u, 1u, 0u};
+	const uint32_t y[7] = {0u, 0u, 4u, 0u, 2u, 0u, 1u};
+	const uint32_t dx[7] = {8u, 8u, 4u, 4u, 2u, 2u, 1u};
+	const uint32_t dy[7] = {8u, 8u, 8u, 4u, 4u, 2u, 2u};
+	uint64_t size = 0u;
+	for (int i = 0; i < count; i++) {
+		struct BtrcImgPngPass_* pass = passes + i;
+		pass->height = 0u;
+		if (width <= x[i] || height <= y[i]) { continue; }
+		pass->x = x[i];
+		pass->y = y[i];
+		pass->stepX = count == 1 ? 1u : dx[i];
+		pass->stepY = count == 1 ? 1u : dy[i];
+		pass->width = btrcImgDivide_(width - x[i] + pass->stepX - 1u, pass->stepX);
+		pass->height = btrcImgDivide_(height - y[i] + pass->stepY - 1u, pass->stepY);
+		pass->rowBytes = (pass->width * bitsPerPixel + 7u) / 8u;
+		size += (uint64_t)pass->height * (uint64_t)(1u + pass->rowBytes);
+	}
+	return size;
+}
+
+@noThrow
+bool btrcImgPngUnfilter_(unsigned char* cur, const unsigned char* prevRow, uint32_t rowBytes, uint32_t bpp, uint8_t ftype) {
+	if (ftype == 1u) {
+		for (uint32_t i = bpp; i < rowBytes; i++) {
+			cur[i] = (unsigned char)(cur[i] + cur[i - bpp]);
+		}
+	} else if (ftype == 2u) {
+		if (prevRow != (const unsigned char*)0) {
+			for (uint32_t i = 0u; i < rowBytes; i++) {
+				cur[i] = (unsigned char)(cur[i] + prevRow[i]);
+			}
+		}
+	} else if (ftype == 3u) {
+		for (uint32_t i = 0u; i < rowBytes; i++) {
+			int a = i >= bpp ? (int)cur[i - bpp] : 0;
+			int b = prevRow != (const unsigned char*)0 ? (int)prevRow[i] : 0;
+			cur[i] = (unsigned char)(cur[i] + ((a + b) >> 1));
+		}
+	} else if (ftype == 4u) {
+		for (uint32_t i = 0u; i < rowBytes; i++) {
+			int a = i >= bpp ? (int)cur[i - bpp] : 0;
+			int b = prevRow != (const unsigned char*)0 ? (int)prevRow[i] : 0;
+			int c = (i >= bpp && prevRow != (const unsigned char*)0) ? (int)prevRow[i - bpp] : 0;
+			cur[i] = (unsigned char)(cur[i] + btrcImgPngPaeth_(a, b, c));
+		}
+	} else if (ftype != 0u) {
+		return false;
+	}
+	return true;
+}
+
+struct BtrcImgPngPalette_ {
+	unsigned char colors[768];
+	unsigned char alpha[256];
+	uint32_t count;
+	bool transparent;
+	uint16_t gray;
+	uint16_t red;
+	uint16_t green;
+	uint16_t blue;
+};
+
+// Transparency compares the full source sample before reducing to eight bits.
+@noThrow
+void btrcImgPngRow_(const unsigned char* src, unsigned char* row, const struct BtrcImgPngPass_* pass,
+	uint8_t depth, uint8_t color, const struct BtrcImgPngPalette_* palette) {
+	if (color == 6u && depth == 8u && pass->stepX == 1u) {
+		memcpy(row, src, (size_t)pass->rowBytes);
+		return;
+	}
+	uint32_t stride = depth == 16u ? 2u : 1u;
+	for (uint32_t x = 0u; x < pass->width; x++) {
+		unsigned char* px = row + x * pass->stepX * 4u;
+		if (color == 6u) {
+			const unsigned char* s = src + x * 4u * stride;
+			px[0] = s[0]; px[1] = s[stride]; px[2] = s[2u * stride]; px[3] = s[3u * stride];
+		} else if (color == 2u) {
+			const unsigned char* s = src + x * 3u * stride;
+			px[0] = s[0]; px[1] = s[stride]; px[2] = s[2u * stride];
+			px[3] = 255u;
+			if (palette->transparent) {
+				uint16_t red = depth == 16u ? btrcImgReadBe16_(s) : (uint16_t)s[0];
+				uint16_t green = depth == 16u ? btrcImgReadBe16_(s + 2) : (uint16_t)s[1];
+				uint16_t blue = depth == 16u ? btrcImgReadBe16_(s + 4) : (uint16_t)s[2];
+				if (red == palette->red && green == palette->green && blue == palette->blue) { px[3] = 0u; }
+			}
+		} else if (color == 4u) {
+			const unsigned char* s = src + x * 2u * stride;
+			px[0] = s[0]; px[1] = s[0]; px[2] = s[0]; px[3] = s[stride];
+		} else {
+			uint32_t sample = 0u;
+			if (depth == 16u) { sample = btrcImgReadBe16_(src + x * 2u); }
+			else if (depth == 8u) { sample = src[x]; }
+			else {
+				uint32_t bit = x * (uint32_t)depth;
+				uint32_t shift = 8u - (uint32_t)depth - (bit & 7u);
+				sample = ((uint32_t)src[bit >> 3] >> shift) & ((1u << depth) - 1u);
+			}
+			if (color == 0u) {
+				unsigned char gray = depth == 16u ? (unsigned char)(sample >> 8) : btrcImgPngScaleSubByte_(sample, depth);
+				px[0] = gray; px[1] = gray; px[2] = gray;
+				px[3] = palette->transparent && sample == palette->gray ? 0u : 255u;
+			} else if (sample < palette->count) {
+				const unsigned char* rgb = palette->colors + sample * 3u;
+				px[0] = rgb[0]; px[1] = rgb[1]; px[2] = rgb[2]; px[3] = palette->alpha[sample];
+			} else {
+				px[0] = 0u; px[1] = 0u; px[2] = 0u; px[3] = 255u;
+			}
+		}
+	}
+}
+
+@noThrow
+int btrcImgPngDecodeRaw_(
+	const unsigned char* data, size_t len, const struct BtrcImageDecodeOptions* opt,
+	unsigned char** outPixels, uint32_t* outW, uint32_t* outH) {
+	struct BtrcImageInfo info;
+	int st = btrcImgPngProbe_(data, len, &info);
+	if (st != BTRC_IMAGE_DECODE_OK) { return st; }
+	if (!btrcImgCheckDimensions_(info.width, info.height, opt)) { return BTRC_IMAGE_DECODE_LIMIT_EXCEEDED; }
+
+	uint8_t bitDepth = data[24u];
+	uint8_t colorType = data[25u];
+	uint8_t interlace = data[28u];
+	uint32_t rawChannels = btrcImgPngChannels_(colorType);
+	uint32_t bitsPerPixel = rawChannels * (uint32_t)bitDepth;
+	uint32_t bpp = (bitsPerPixel + 7u) / 8u;
+	if (bpp == 0u) { bpp = 1u; }
+
+	struct BtrcImgPngPalette_ palette;
+	memset(&palette, 0, sizeof(palette));
+	memset(palette.alpha, 255, sizeof(palette.alpha));
+	const unsigned char* idat = (const unsigned char*)0;
+	bool split = false;
+	// Validate chunk sizes, capture the palette and count IDAT bytes.
+	size_t totalIdat = (size_t)0;
+	bool sawIend = false;
+	size_t pos = (size_t)8;
+	while (pos < len) {
+		if (len - pos < (size_t)12) { return BTRC_IMAGE_DECODE_CORRUPT_DATA; }
+		uint32_t clen = btrcImgReadBe32_(data + pos);
+		if (clen > 0x7FFFFFFFu || (size_t)clen > len - pos - (size_t)12) { return BTRC_IMAGE_DECODE_CORRUPT_DATA; }
+		const unsigned char* ctype = data + pos + 4u;
+		const unsigned char* cdata = data + pos + 8u;
+		if (memcmp(ctype, "PLTE", (size_t)4) == 0) {
+			if (clen == 0u || (clen % 3u) != 0u || clen > 768u) { return BTRC_IMAGE_DECODE_CORRUPT_DATA; }
+			palette.count = clen / 3u;
+			memcpy(palette.colors, cdata, clen);
+		} else if (memcmp(ctype, "tRNS", (size_t)4) == 0) {
+			palette.transparent = true;
+			if (colorType == 3u) {
+				if (clen > 256u) { return BTRC_IMAGE_DECODE_CORRUPT_DATA; }
+				memcpy(palette.alpha, cdata, clen);
+			} else if (colorType == 0u && clen >= 2u) {
+				palette.gray = btrcImgReadBe16_(cdata);
+			} else if (colorType == 2u && clen >= 6u) {
+				palette.red = btrcImgReadBe16_(cdata);
+				palette.green = btrcImgReadBe16_(cdata + 2u);
+				palette.blue = btrcImgReadBe16_(cdata + 4u);
+			}
+		} else if (memcmp(ctype, "IDAT", (size_t)4) == 0) {
+			if ((size_t)clen > (~(size_t)0) - totalIdat) { return BTRC_IMAGE_DECODE_LIMIT_EXCEEDED; }
+			if (clen > 0u) {
+				if (totalIdat == (size_t)0) { idat = cdata; }
+				else { split = true; }
+				totalIdat += (size_t)clen;
+			}
+		} else if (memcmp(ctype, "IEND", (size_t)4) == 0) {
+			sawIend = true;
+			break;
+		}
+		pos += (size_t)12 + (size_t)clen;
+	}
+	if (!sawIend || totalIdat == (size_t)0) { return BTRC_IMAGE_DECODE_CORRUPT_DATA; }
+	if (colorType == 3u && palette.count == 0u) { return BTRC_IMAGE_DECODE_CORRUPT_DATA; }
+
+	struct BtrcImgPngPass_ passes[7];
+	int count = interlace == 1u ? 7 : 1;
+	uint64_t expected = btrcImgPngLayout_(info.width, info.height, bitsPerPixel, passes, count);
+	if (expected == 0u || expected > (uint64_t)(~(size_t)0)) { return BTRC_IMAGE_DECODE_LIMIT_EXCEEDED; }
+
+	// Borrow a single IDAT directly. Only split streams need a joining buffer.
+	unsigned char* joined = (unsigned char*)0;
+	if (split) {
+		joined = (unsigned char*)malloc(totalIdat);
+		if (joined == (unsigned char*)0) { return BTRC_IMAGE_DECODE_OUT_OF_MEMORY; }
+		size_t copied = (size_t)0;
+		pos = (size_t)8;
+		while (copied < totalIdat) {
+			size_t length = (size_t)btrcImgReadBe32_(data + pos);
+			if (memcmp(data + pos + 4u, "IDAT", (size_t)4) == 0) {
+				memcpy(joined + copied, data + pos + 8u, length);
+				copied += length;
+			}
+			pos += (size_t)12 + length;
+		}
+		idat = joined;
+	}
+	unsigned char* raw = (unsigned char*)malloc((size_t)expected);
+	if (raw == (unsigned char*)0) {
+		free(joined);
+		return BTRC_IMAGE_DECODE_OUT_OF_MEMORY;
+	}
+	size_t inflated = (size_t)0;
+	bool ok = btrcImgZlibInflate_(idat, totalIdat, raw, (size_t)expected, &inflated);
+	free(joined);
+	if (!ok || inflated != (size_t)expected) {
+		free(raw);
+		return BTRC_IMAGE_DECODE_CORRUPT_DATA;
+	}
+	unsigned char* rgba = (unsigned char*)malloc((size_t)(info.width * info.height * 4u));
+	if (rgba == (unsigned char*)0) {
+		free(raw);
+		return BTRC_IMAGE_DECODE_OUT_OF_MEMORY;
+	}
+	size_t offset = (size_t)0;
+	for (int i = 0; i < count; i++) {
+		const struct BtrcImgPngPass_* pass = passes + i;
+		const unsigned char* prev = (const unsigned char*)0;
+		for (uint32_t y = 0u; y < pass->height; y++) {
+			unsigned char* cur = raw + offset + 1u;
+			if (!btrcImgPngUnfilter_(cur, prev, pass->rowBytes, bpp, raw[offset])) {
+				free(rgba);
+				free(raw);
+				return BTRC_IMAGE_DECODE_CORRUPT_DATA;
+			}
+			offset += (size_t)(1u + pass->rowBytes);
+			prev = cur;
+			uint32_t pixel = (pass->y + pass->stepY * y) * info.width + pass->x;
+			btrcImgPngRow_(cur, rgba + pixel * 4u, pass, bitDepth, colorType, &palette);
+		}
+	}
+	free(raw);
+	*outPixels = rgba;
+	*outW = info.width;
+	*outH = info.height;
+	return BTRC_IMAGE_DECODE_OK;
+}
+
+// Portable JPEG decoder (ITU-T T.81: baseline SOF0, extended SOF1, progressive SOF2)
+
+struct BtrcImgJpegHuff_ {
+	bool valid;
+	uint16_t fast[256]; /* 8-bit MSB-first fast lookup: (len << 8) | sym */
+	int32_t maxCode[18];
+	int32_t valOffset[18];
+	uint8_t symbols[256];
+};
+
+struct BtrcImgJpegComp_ {
+	uint8_t id;
+	uint8_t h;
+	uint8_t v;
+	uint8_t qt;
+	uint8_t td;
+	uint8_t ta;
+	int64_t dcPred;
+	uint32_t blocksX;
+	uint32_t blocksY;
+	uint32_t visibleW;
+	uint32_t visibleH;
+	uint32_t planeW;
+	uint32_t planeH;
+	int16_t* coeffs;      /* allocated only for progressive (SOF2) */
+	unsigned char* plane; /* decoded 8-bit samples: planeW * planeH */
+};
+
+struct BtrcImgJpegBit_ {
+	const unsigned char* data;
+	size_t len;
+	size_t pos;
+	uint64_t buf;
+	int bits;
+	bool hitMarker;
+};
+
+@noThrow
+void btrcImgJpegBitReset_(struct BtrcImgJpegBit_* br, const unsigned char* data, size_t len, size_t pos) {
+	br->data = data;
+	br->len = len;
+	br->pos = pos;
+	br->buf = 0u;
+	br->bits = 0;
+	br->hitMarker = false;
+}
+
+@noThrow
+void btrcImgJpegBitFill_(struct BtrcImgJpegBit_* br, int need) {
+	while (br->bits < need) {
+		uint32_t byteVal = 0u;
+		if (!br->hitMarker && br->pos < br->len) {
+			unsigned char b = br->data[br->pos];
+			if (b == 0xFFu) {
+				if (br->pos + (size_t)1 < br->len && br->data[br->pos + (size_t)1] == 0x00u) {
+					byteVal = 0xFFu;
+					br->pos += (size_t)2;
+				} else {
+					br->hitMarker = true;
+					byteVal = 0u;
+				}
+			} else {
+				byteVal = b;
+				br->pos++;
+			}
+		}
+		br->buf = (br->buf << 8) | (uint64_t)byteVal;
+		br->bits += 8;
+	}
+}
+
+@noThrow
+uint32_t btrcImgJpegGetBits_(struct BtrcImgJpegBit_* br, int count) {
+	if (count <= 0) { return 0u; }
+	btrcImgJpegBitFill_(br, count);
+	br->bits -= count;
+	return (uint32_t)((br->buf >> br->bits) & (((uint64_t)1 << count) - 1u));
+}
+
+@noThrow
+int32_t btrcImgJpegExtend_(uint32_t bits, int s) {
+	if (s <= 0) { return 0; }
+	uint32_t half = 1u << (s - 1);
+	if (bits < half) {
+		return (int32_t)bits - (int32_t)((1u << s) - 1u);
+	}
+	return (int32_t)bits;
+}
+
+@noThrow
+bool btrcImgJpegBuildHuff_(struct BtrcImgJpegHuff_* h, const unsigned char* counts, const unsigned char* syms) {
+	memset(h, 0, sizeof(*h));
+	int total = 0;
+	for (int len = 1; len <= 16; len++) { total += counts[len - 1]; }
+	if (total > 256) { return false; }
+	if (total > 0) { memcpy(h->symbols, syms, (size_t)total); }
+	int32_t code = 0;
+	int idx = 0;
+	for (int len = 1; len <= 16; len++) {
+		int c = counts[len - 1];
+		if (c == 0) {
+			h->maxCode[len] = -1;
+			h->valOffset[len] = 0;
+		} else {
+			if (code + c > (1 << len)) { return false; }
+			h->valOffset[len] = idx - code;
+			h->maxCode[len] = code + c - 1;
+			if (len <= 8) {
+				int shift = 8 - len;
+				int span = 1 << shift;
+				for (int j = 0; j < c; j++) {
+					int startCode = (code + j) << shift;
+					uint16_t packed = (uint16_t)(((uint32_t)len << 8) | (uint32_t)syms[idx + j]);
+					for (int k = 0; k < span; k++) { h->fast[startCode + k] = packed; }
+				}
+			}
+			idx += c;
+			code += c;
+		}
+		code <<= 1;
+	}
+	h->valid = true;
+	return true;
+}
+
+@noThrow
+int btrcImgJpegDecodeHuff_(struct BtrcImgJpegBit_* br, const struct BtrcImgJpegHuff_* h) {
+	if (!h->valid) { return -1; }
+	btrcImgJpegBitFill_(br, 16);
+	uint32_t peek8 = (uint32_t)((br->buf >> (br->bits - 8)) & 0xFFu);
+	uint16_t fast = h->fast[peek8];
+	if (fast != 0u) {
+		br->bits -= (int)(fast >> 8);
+		return (int)(fast & 0xFFu);
+	}
+	int32_t code = (int32_t)peek8;
+	br->bits -= 8;
+	for (int len = 9; len <= 16; len++) {
+		br->bits--;
+		code = (code << 1) | (int32_t)((br->buf >> br->bits) & 1u);
+		if (code <= h->maxCode[len]) {
+			int idx = code + h->valOffset[len];
+			if (idx < 0 || idx >= 256) { return -1; }
+			return (int)h->symbols[idx];
+		}
+	}
+	return -1;
+}
+
+/* 13-bit fixed-point 8x8 integer IDCT matching Library.Media.Image.JPEG.Transform. */
+@noThrow
+void btrcImgJpegIdctBlock_(
+	unsigned char* dst, size_t dstStride, const int16_t* coeffs, const uint16_t* qt) {
+	const uint8_t zigzag[64] = {
+		0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5,
+		12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
+		35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51,
+		58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63
+	};
+	const int32_t basis[64] = {
+		8192, 11363, 10703, 9633, 8192, 6437, 4433, 2260,
+		8192, 9633, 4433, -2259, -8192, -11362, -10704, -6436,
+		8192, 6437, -4433, -11362, -8192, 2261, 10704, 9633,
+		8192, 2260, -10703, -6436, 8192, 9633, -4433, -11363,
+		8192, -2260, -10703, 6436, 8192, -9633, -4433, 11363,
+		8192, -6437, -4433, 11362, -8192, -2261, 10704, -9633,
+		8192, -9633, 4433, 2259, -8192, 11362, -10704, 6436,
+		8192, -11363, 10703, -9633, 8192, -6437, 4433, -2260
+	};
+	int64_t deq[64];
+	for (int i = 0; i < 64; i++) {
+		deq[zigzag[i]] = (int64_t)coeffs[i] * (int64_t)qt[i];
+	}
+	int64_t mid[64];
+	for (int x = 0; x < 8; x++) {
+		for (int y = 0; y < 8; y++) {
+			int64_t sum = 1024;
+			for (int v = 0; v < 8; v++) { sum += deq[v * 8 + x] * (int64_t)basis[y * 8 + v]; }
+			mid[y * 8 + x] = sum >> 11;
+		}
+	}
+	for (int y = 0; y < 8; y++) {
+		unsigned char* row = dst + (size_t)y * dstStride;
+		for (int x = 0; x < 8; x++) {
+			int64_t sum = 131072;
+			for (int u = 0; u < 8; u++) { sum += mid[y * 8 + u] * (int64_t)basis[x * 8 + u]; }
+			int64_t sample = 128 + (sum >> 18);
+			row[x] = btrcImgClampU8_((int32_t)sample);
+		}
+	}
+}
+
+@noThrow
+void btrcImgJpegConsumeRestart_(struct BtrcImgJpegBit_* br, struct BtrcImgJpegComp_* comps, int numComp, uint32_t* eobrun) {
+	/* Align stream position back to the start of the restart marker if needed. */
+	if (!br->hitMarker) {
+		int extraBytes = br->bits / 8;
+		if ((size_t)extraBytes <= br->pos) { br->pos -= (size_t)extraBytes; }
+	}
+	br->buf = 0u;
+	br->bits = 0;
+	br->hitMarker = false;
+	while (br->pos < br->len && br->data[br->pos] != 0xFFu) { br->pos++; }
+	while (br->pos < br->len && br->data[br->pos] == 0xFFu) { br->pos++; }
+	if (br->pos < br->len) {
+		unsigned char m = br->data[br->pos];
+		if (m >= 0xD0u && m <= 0xD7u) {
+			br->pos++;
+		} else {
+			// Leave the marker for the outer segment reader.
+			if (br->pos > (size_t)0) { br->pos--; }
+		}
+	}
+	for (int c = 0; c < numComp; c++) { comps[c].dcPred = 0; }
+	*eobrun = 0u;
+}
+
+@noThrow
+bool btrcImgJpegDecodeBaselineBlock_(
+	struct BtrcImgJpegBit_* br, struct BtrcImgJpegComp_* comp,
+	const struct BtrcImgJpegHuff_* dcHuff, const struct BtrcImgJpegHuff_* acHuff, int16_t* outCoeffs) {
+	memset(outCoeffs, 0, (size_t)64 * sizeof(int16_t));
+	int t = btrcImgJpegDecodeHuff_(br, dcHuff);
+	if (t < 0 || t > 11) { return false; }
+	int32_t diff = t > 0 ? btrcImgJpegExtend_(btrcImgJpegGetBits_(br, t), t) : 0;
+	comp->dcPred += diff;
+	outCoeffs[0] = (int16_t)comp->dcPred;
+	for (int k = 1; k < 64; k++) {
+		int rs = btrcImgJpegDecodeHuff_(br, acHuff);
+		if (rs < 0) { return false; }
+		int r = rs >> 4;
+		int s = rs & 0x0F;
+		if (s == 0) {
+			if (r == 15) {
+				k += 15;
+				continue;
+			}
+			break;
+		}
+		if (s > 11) { return false; }
+		k += r;
+		if (k >= 64) { return false; }
+		outCoeffs[k] = (int16_t)btrcImgJpegExtend_(btrcImgJpegGetBits_(br, s), s);
+	}
+	return true;
+}
+
+@noThrow
+bool btrcImgJpegDecodeProgAcFirst_(
+	struct BtrcImgJpegBit_* br, const struct BtrcImgJpegHuff_* acHuff, int ss, int se, int al,
+	uint32_t* eobrun, int16_t* coeffs) {
+	if (*eobrun > 0u) {
+		(*eobrun)--;
+		return true;
+	}
+	int32_t scale = 1 << al;
+	for (int k = ss; k <= se; k++) {
+		int rs = btrcImgJpegDecodeHuff_(br, acHuff);
+		if (rs < 0) { return false; }
+		int r = rs >> 4;
+		int s = rs & 0x0F;
+		if (s == 0) {
+			if (r == 15) {
+				k += 15;
+				continue;
+			}
+			*eobrun = (1u << r) + btrcImgJpegGetBits_(br, r) - 1u;
+			break;
+		}
+		if (s > 11) { return false; }
+		k += r;
+		if (k > se) { return false; }
+		int32_t val = btrcImgJpegExtend_(btrcImgJpegGetBits_(br, s), s);
+		coeffs[k] = (int16_t)(val * scale);
+	}
+	return true;
+}
+
+@noThrow
+void btrcImgJpegRefineNz_(struct BtrcImgJpegBit_* br, int16_t* slot, int32_t p1, int32_t m1) {
+	if (btrcImgJpegGetBits_(br, 1) != 0u) {
+		int32_t v = (int32_t)(*slot);
+		int32_t mag = v >= 0 ? v : -v;
+		if ((mag & p1) == 0) {
+			*slot = (int16_t)(v + (v >= 0 ? p1 : m1));
+		}
+	}
+}
+
+@noThrow
+bool btrcImgJpegDecodeProgAcRefine_(
+	struct BtrcImgJpegBit_* br, const struct BtrcImgJpegHuff_* acHuff, int ss, int se, int al,
+	uint32_t* eobrun, int16_t* coeffs) {
+	int32_t p1 = 1 << al;
+	int32_t m1 = -p1;
+	int k = ss;
+	if (*eobrun == 0u) {
+		for (; k <= se; k++) {
+			int rs = btrcImgJpegDecodeHuff_(br, acHuff);
+			if (rs < 0) { return false; }
+			int r = rs >> 4;
+			int s = rs & 0x0F;
+			int32_t newVal = 0;
+			if (s != 0) {
+				if (s != 1) { return false; }
+				newVal = btrcImgJpegGetBits_(br, 1) != 0u ? p1 : m1;
+			} else if (r != 15) {
+				*eobrun = (1u << r) + btrcImgJpegGetBits_(br, r);
+				break;
+			}
+			for (; k <= se; k++) {
+				if (coeffs[k] != 0) {
+					btrcImgJpegRefineNz_(br, &coeffs[k], p1, m1);
+				} else {
+					if (r == 0) { break; }
+					r--;
+				}
+			}
+			if (s != 0) {
+				if (k > se) { return false; }
+				coeffs[k] = (int16_t)newVal;
+			}
+		}
+	}
+	if (*eobrun > 0u) {
+		for (; k <= se; k++) {
+			if (coeffs[k] != 0) {
+				btrcImgJpegRefineNz_(br, &coeffs[k], p1, m1);
+			}
+		}
+		(*eobrun)--;
+	}
+	return true;
+}
+@noThrow
+unsigned char btrcImgJpegSamplePlane_(
+	const struct BtrcImgJpegComp_* comp, uint32_t x, uint32_t y, uint32_t maxH, uint32_t maxV) {
+	if (comp->h == maxH && comp->v == maxV) {
+		return comp->plane[(size_t)y * (size_t)comp->planeW + (size_t)x];
+	}
+	uint32_t sx = btrcImgDivide_(x * (uint32_t)comp->h, maxH);
+	uint32_t sy = btrcImgDivide_(y * (uint32_t)comp->v, maxV);
+	if (sx >= comp->visibleW) { sx = comp->visibleW - 1u; }
+	if (sy >= comp->visibleH) { sy = comp->visibleH - 1u; }
+	int32_t center = (int32_t)comp->plane[(size_t)sy * (size_t)comp->planeW + (size_t)sx];
+	bool horizontal = ((uint32_t)comp->h * 2u == maxH && comp->visibleW > 2u);
+	bool vertical = ((uint32_t)comp->v * 2u == maxV);
+	if (!horizontal && !vertical) { return (unsigned char)center; }
+	if (((uint32_t)comp->h != maxH && !horizontal) || ((uint32_t)comp->v != maxV && !vertical)) {
+		return (unsigned char)center;
+	}
+	int32_t nx = (int32_t)sx + ((x & 1u) == 0u ? -1 : 1);
+	int32_t ny = (int32_t)sy + ((y & 1u) == 0u ? -1 : 1);
+	uint32_t ux = (nx < 0 || (uint32_t)nx >= comp->visibleW) ? sx : (uint32_t)nx;
+	uint32_t uy = (ny < 0 || (uint32_t)ny >= comp->visibleH) ? sy : (uint32_t)ny;
+	if (!vertical) {
+		int32_t adj = (int32_t)comp->plane[(size_t)sy * (size_t)comp->planeW + (size_t)ux];
+		return (unsigned char)((3 * center + adj + 1 + (int32_t)(x & 1u)) >> 2);
+	}
+	if (!horizontal) {
+		int32_t adj = (int32_t)comp->plane[(size_t)uy * (size_t)comp->planeW + (size_t)sx];
+		return (unsigned char)((3 * center + adj + 1 + (int32_t)(y & 1u)) >> 2);
+	}
+	int32_t sxy = (int32_t)comp->plane[(size_t)uy * (size_t)comp->planeW + (size_t)sx];
+	int32_t nxs = (int32_t)comp->plane[(size_t)sy * (size_t)comp->planeW + (size_t)ux];
+	int32_t nxy = (int32_t)comp->plane[(size_t)uy * (size_t)comp->planeW + (size_t)ux];
+	int32_t col = 3 * center + sxy;
+	int32_t adj = 3 * nxs + nxy;
+	return (unsigned char)((3 * col + adj + 8 - (int32_t)(x & 1u)) >> 4);
+}
+
+struct BtrcImgJpegSegment_ {
+	const unsigned char* data;
+	uint32_t length;
+};
+
+// Both probe and decode skip fill bytes and standalone markers. Leave the
+// cursor immediately after the segment so entropy data is never scanned twice.
+@noThrow
+int btrcImgJpegNext_(const unsigned char* data, size_t len, size_t* offset, struct BtrcImgJpegSegment_* segment) {
+	size_t pos = *offset;
+	while (pos < len) {
+		while (pos < len && data[pos] != 0xFFu) { pos++; }
+		while (pos < len && data[pos] == 0xFFu) { pos++; }
+		if (pos >= len) { break; }
+		unsigned char marker = data[pos];
+		pos++;
+		if (marker == 0xD9u) { break; }
+		if (marker == 0x01u || (marker >= 0xD0u && marker <= 0xD8u)) { continue; }
+		if (len - pos < (size_t)2) { return -1; }
+		uint32_t size = btrcImgReadBe16_(data + pos);
+		if (size < 2u || (size_t)size > len - pos) { return -1; }
+		segment->data = data + pos + 2;
+		segment->length = size - 2u;
+		*offset = pos + (size_t)size;
+		return (int)marker;
+	}
+	return 0xD9;
+}
+
+@noThrow
+bool btrcImgJpegUnsupported_(int marker) {
+	return marker == 0xC3 || (marker >= 0xC5 && marker <= 0xCF && marker != 0xC8 && marker != 0xCC);
+}
+
+@noThrow
+int btrcImgJpegProbe_(const unsigned char* data, size_t len, struct BtrcImageInfo* info) {
+	size_t pos = (size_t)2;
+	while (pos < len) {
+		struct BtrcImgJpegSegment_ segment;
+		int marker = btrcImgJpegNext_(data, len, &pos, &segment);
+		if (marker < 0 || marker == 0xD9) { break; }
+		if (btrcImgJpegUnsupported_(marker)) { return BTRC_IMAGE_DECODE_UNSUPPORTED_FORMAT; }
+		if (marker < 0xC0 || marker > 0xC2) { continue; }
+		if (segment.length < 6u) { return BTRC_IMAGE_DECODE_CORRUPT_DATA; }
+		const unsigned char* frame = segment.data;
+		uint32_t width = btrcImgReadBe16_(frame + 3);
+		uint32_t height = btrcImgReadBe16_(frame + 1);
+		uint32_t channels = frame[5];
+		if (frame[0] != 8u || width == 0u || height == 0u || (channels != 1u && channels != 3u && channels != 4u)) {
+			return BTRC_IMAGE_DECODE_UNSUPPORTED_FORMAT;
+		}
+		info->format = BTRC_IMAGE_FORMAT_JPEG;
+		info->width = width;
+		info->height = height;
+		info->channels = channels;
+		info->bitDepth = 8u;
+		return BTRC_IMAGE_DECODE_OK;
+	}
+	return BTRC_IMAGE_DECODE_CORRUPT_DATA;
+}
+
+struct BtrcImgQuantTable_ {
+	uint16_t values[64];
+	bool valid;
+};
+
+struct BtrcImgJpeg_ {
+	struct BtrcImgQuantTable_ quant[4];
+	struct BtrcImgJpegHuff_ dc[4];
+	struct BtrcImgJpegHuff_ ac[4];
+	struct BtrcImgJpegComp_ comps[4];
+	uint32_t width;
+	uint32_t height;
+	uint32_t maxH;
+	uint32_t maxV;
+	uint32_t cols;
+	uint32_t rows;
+	uint32_t restart;
+	int count;
+	bool progressive;
+	bool jfif;
+	bool adobe;
+	uint8_t transform;
+};
+
+@noThrow
+bool btrcImgJpegTables_(struct BtrcImgJpeg_* frame, const unsigned char* seg, uint32_t size, bool quant) {
+	uint32_t pos = 0u;
+	while (pos < size) {
+		uint32_t kind = (uint32_t)seg[pos] >> 4;
+		uint32_t index = (uint32_t)seg[pos] & 15u;
+		pos++;
+		if (index >= 4u || kind > 1u) { return false; }
+		if (quant) {
+			uint32_t bytes = kind == 0u ? 64u : 128u;
+			if (size - pos < bytes) { return false; }
+			struct BtrcImgQuantTable_* table = &frame->quant[index];
+			for (uint32_t i = 0u; i < 64u; i++) {
+				table->values[i] = kind == 0u ? (uint16_t)seg[pos + i] : btrcImgReadBe16_(seg + pos + i * 2u);
+			}
+			table->valid = true;
+			pos += bytes;
+		} else {
+			if (size - pos < 16u) { return false; }
+			const unsigned char* counts = seg + pos;
+			pos += 16u;
+			uint32_t total = 0u;
+			for (int i = 0; i < 16; i++) { total += counts[i]; }
+			if (total > 256u || size - pos < total) { return false; }
+			struct BtrcImgJpegHuff_* table = kind == 0u ? &frame->dc[index] : &frame->ac[index];
+			if (!btrcImgJpegBuildHuff_(table, counts, seg + pos)) { return false; }
+			pos += total;
+		}
+	}
+	return true;
+}
+
+@noThrow
+int btrcImgJpegFrame_(struct BtrcImgJpeg_* frame, const unsigned char* seg, uint32_t size,
+	const struct BtrcImageDecodeOptions* options, bool progressive) {
+	if (frame->count != 0 || size < 6u) { return BTRC_IMAGE_DECODE_CORRUPT_DATA; }
+	frame->height = btrcImgReadBe16_(seg + 1);
+	frame->width = btrcImgReadBe16_(seg + 3);
+	int count = (int)seg[5];
+	if (seg[0] != 8u || (count != 1 && count != 3 && count != 4) || size != (uint32_t)(6 + count * 3)) {
+		return BTRC_IMAGE_DECODE_UNSUPPORTED_FORMAT;
+	}
+	if (!btrcImgCheckDimensions_(frame->width, frame->height, options)) { return BTRC_IMAGE_DECODE_LIMIT_EXCEEDED; }
+	frame->count = count;
+	frame->progressive = progressive;
+	for (int i = 0; i < count; i++) {
+		struct BtrcImgJpegComp_* comp = &frame->comps[i];
+		comp->id = seg[6 + i * 3];
+		comp->h = seg[7 + i * 3] >> 4;
+		comp->v = seg[7 + i * 3] & 15u;
+		comp->qt = seg[8 + i * 3];
+		if (comp->h == 0u || comp->h > 4u || comp->v == 0u || comp->v > 4u || comp->qt >= 4u) {
+			return BTRC_IMAGE_DECODE_CORRUPT_DATA;
+		}
+		if (comp->h > frame->maxH) { frame->maxH = comp->h; }
+		if (comp->v > frame->maxV) { frame->maxV = comp->v; }
+	}
+	frame->cols = btrcImgDivide_(frame->width + frame->maxH * 8u - 1u, frame->maxH * 8u);
+	frame->rows = btrcImgDivide_(frame->height + frame->maxV * 8u - 1u, frame->maxV * 8u);
+	for (int i = 0; i < count; i++) {
+		struct BtrcImgJpegComp_* comp = &frame->comps[i];
+		comp->visibleW = btrcImgDivide_(frame->width * comp->h + frame->maxH - 1u, frame->maxH);
+		comp->visibleH = btrcImgDivide_(frame->height * comp->v + frame->maxV - 1u, frame->maxV);
+		comp->blocksX = (comp->visibleW + 7u) / 8u;
+		comp->blocksY = (comp->visibleH + 7u) / 8u;
+		comp->planeW = frame->cols * comp->h * 8u;
+		comp->planeH = frame->rows * comp->v * 8u;
+		// The same padded dimensions index byte samples and progressive
+		// coefficients. Each 8x8 block occupies exactly 64 cells of either.
+		uint64_t cells = (uint64_t)comp->planeW * (uint64_t)comp->planeH;
+		if (cells > (uint64_t)((~(size_t)0) / sizeof(int16_t))) { return BTRC_IMAGE_DECODE_LIMIT_EXCEEDED; }
+		comp->plane = (unsigned char*)calloc((size_t)cells, (size_t)1);
+		if (comp->plane == (unsigned char*)0) { return BTRC_IMAGE_DECODE_OUT_OF_MEMORY; }
+		if (progressive) {
+			comp->coeffs = (int16_t*)calloc((size_t)cells, sizeof(int16_t));
+			if (comp->coeffs == (int16_t*)0) { return BTRC_IMAGE_DECODE_OUT_OF_MEMORY; }
+		}
+	}
+	return BTRC_IMAGE_DECODE_OK;
+}
+
+struct BtrcImgJpegScan_ {
+	struct BtrcImgJpegBit_ bits;
+	int indices[4];
+	int first;
+	int last;
+	int high;
+	int low;
+	uint32_t eobrun;
+};
+
+@noThrow
+int16_t* btrcImgJpegCoefficients_(struct BtrcImgJpegComp_* comp, uint32_t bx, uint32_t by) {
+	return comp->coeffs + (by * (comp->planeW / 8u) + bx) * 64u;
+}
+
+@noThrow
+void btrcImgJpegReconstruct_(struct BtrcImgJpegComp_* comp, uint32_t bx, uint32_t by,
+	const int16_t* coefficients, const struct BtrcImgQuantTable_* quant) {
+	unsigned char* dst = comp->plane + (by * comp->planeW + bx) * 8u;
+	btrcImgJpegIdctBlock_(dst, (size_t)comp->planeW, coefficients, quant->values);
+}
+
+@noThrow
+bool btrcImgJpegBlock_(struct BtrcImgJpeg_* frame, struct BtrcImgJpegScan_* scan,
+	struct BtrcImgJpegComp_* comp, uint32_t bx, uint32_t by) {
+	struct BtrcImgJpegBit_* bits = &scan->bits;
+	const struct BtrcImgJpegHuff_* dc = &frame->dc[comp->td];
+	const struct BtrcImgJpegHuff_* ac = &frame->ac[comp->ta];
+	if (!frame->progressive) {
+		int16_t block[64];
+		if (!btrcImgJpegDecodeBaselineBlock_(bits, comp, dc, ac, block)) { return false; }
+		btrcImgJpegReconstruct_(comp, bx, by, block, &frame->quant[comp->qt]);
+		return true;
+	}
+	int16_t* values = btrcImgJpegCoefficients_(comp, bx, by);
+	if (scan->first != 0) {
+		if (scan->high == 0) {
+			return btrcImgJpegDecodeProgAcFirst_(bits, ac, scan->first, scan->last, scan->low, &scan->eobrun, values);
+		}
+		return btrcImgJpegDecodeProgAcRefine_(bits, ac, scan->first, scan->last, scan->low, &scan->eobrun, values);
+	}
+	int scale = 1 << scan->low;
+	if (scan->high == 0) {
+		int category = btrcImgJpegDecodeHuff_(bits, dc);
+		if (category < 0 || category > 11) { return false; }
+		comp->dcPred += btrcImgJpegExtend_(btrcImgJpegGetBits_(bits, category), category);
+		values[0] = (int16_t)(comp->dcPred * (int64_t)scale);
+	} else if (btrcImgJpegGetBits_(bits, 1) != 0u) {
+		values[0] = (int16_t)(values[0] + scale);
+	}
+	return true;
+}
+
+// Single-component scans carry one block per MCU, omitting edge padding.
+// Interleaved scans carry each component's sampling footprint. Baseline
+// and progressive scans use identical restart and addressing rules.
+@noThrow
+bool btrcImgJpegScan_(struct BtrcImgJpeg_* frame, const unsigned char* data, size_t len,
+	size_t* pos, const unsigned char* seg, uint32_t size) {
+	if (frame->count == 0 || size < 4u) { return false; }
+	int count = (int)seg[0];
+	if (count < 1 || count > frame->count || size != (uint32_t)(4 + count * 2)) { return false; }
+	struct BtrcImgJpegScan_ scan;
+	for (int i = 0; i < count; i++) {
+		uint8_t id = seg[1 + i * 2];
+		uint32_t selectors = seg[2 + i * 2];
+		int found = -1;
+		for (int c = 0; c < frame->count; c++) {
+			if (frame->comps[c].id == id) { found = c; break; }
+		}
+		if (found < 0 || (selectors >> 4) >= 4u || (selectors & 15u) >= 4u) { return false; }
+		scan.indices[i] = found;
+		struct BtrcImgJpegComp_* comp = &frame->comps[found];
+		comp->td = (uint8_t)(selectors >> 4);
+		comp->ta = (uint8_t)(selectors & 15u);
+		comp->dcPred = 0;
+		if (!frame->progressive && !frame->quant[comp->qt].valid) { return false; }
+	}
+	scan.first = (int)seg[1 + count * 2];
+	scan.last = (int)seg[2 + count * 2];
+	scan.high = (int)seg[3 + count * 2] >> 4;
+	scan.low = (int)seg[3 + count * 2] & 15;
+	if (scan.first > scan.last || scan.last >= 64 || scan.high > 13 || scan.low > 13) { return false; }
+	if (frame->progressive && (scan.first == 0 ? scan.last != 0 : count != 1)) { return false; }
+
+	btrcImgJpegBitReset_(&scan.bits, data, len, *pos);
+	scan.eobrun = 0u;
+	const struct BtrcImgJpegComp_* first = &frame->comps[scan.indices[0]];
+	uint32_t cols = count == 1 ? first->blocksX : frame->cols;
+	uint32_t rows = count == 1 ? first->blocksY : frame->rows;
+	uint32_t untilRestart = frame->restart;
+	for (uint32_t my = 0u; my < rows; my++) {
+		for (uint32_t mx = 0u; mx < cols; mx++) {
+			if (frame->restart != 0u) {
+				if (untilRestart == 0u) {
+					btrcImgJpegConsumeRestart_(&scan.bits, frame->comps, frame->count, &scan.eobrun);
+					untilRestart = frame->restart;
+				}
+				untilRestart--;
+			}
+			for (int i = 0; i < count; i++) {
+				struct BtrcImgJpegComp_* comp = &frame->comps[scan.indices[i]];
+				uint32_t h = count == 1 ? 1u : (uint32_t)comp->h;
+				uint32_t v = count == 1 ? 1u : (uint32_t)comp->v;
+				for (uint32_t y = 0u; y < v; y++) {
+					for (uint32_t x = 0u; x < h; x++) {
+						if (!btrcImgJpegBlock_(frame, &scan, comp, mx * h + x, my * v + y)) { return false; }
+					}
+				}
+			}
+		}
+	}
+	*pos = scan.bits.pos;
+	if (!scan.bits.hitMarker) {
+		size_t buffered = (size_t)(scan.bits.bits / 8);
+		if (buffered <= *pos) { *pos -= buffered; }
+	}
+	return true;
+}
+
+@noThrow
+int btrcImgJpegRead_(struct BtrcImgJpeg_* frame, const unsigned char* data, size_t len,
+	const struct BtrcImageDecodeOptions* options) {
+	size_t offset = (size_t)2;
+	bool scanned = false;
+	while (offset < len) {
+		struct BtrcImgJpegSegment_ segment;
+		int marker = btrcImgJpegNext_(data, len, &offset, &segment);
+		if (marker < 0) { return BTRC_IMAGE_DECODE_CORRUPT_DATA; }
+		if (marker == 0xD9) { break; }
+		const unsigned char* seg = segment.data;
+		uint32_t size = segment.length;
+		if (marker == 0xE0 && size >= 5u && memcmp(seg, "JFIF", (size_t)5) == 0) {
+			frame->jfif = true;
+		} else if (marker == 0xEE && size >= 12u && memcmp(seg, "Adobe", (size_t)5) == 0) {
+			frame->adobe = true;
+			frame->transform = seg[11];
+		} else if (marker == 0xDD) {
+			if (size != 2u) { return BTRC_IMAGE_DECODE_CORRUPT_DATA; }
+			frame->restart = btrcImgReadBe16_(seg);
+		} else if (marker == 0xDB || marker == 0xC4) {
+			if (!btrcImgJpegTables_(frame, seg, size, marker == 0xDB)) { return BTRC_IMAGE_DECODE_CORRUPT_DATA; }
+		} else if (marker >= 0xC0 && marker <= 0xC2) {
+			int status = btrcImgJpegFrame_(frame, seg, size, options, marker == 0xC2);
+			if (status != BTRC_IMAGE_DECODE_OK) { return status; }
+		} else if (marker == 0xDA) {
+			if (!btrcImgJpegScan_(frame, data, len, &offset, seg, size)) { return BTRC_IMAGE_DECODE_CORRUPT_DATA; }
+			scanned = true;
+		} else if (btrcImgJpegUnsupported_(marker)) {
+			return BTRC_IMAGE_DECODE_UNSUPPORTED_FORMAT;
+		}
+	}
+	if (!scanned) { return BTRC_IMAGE_DECODE_CORRUPT_DATA; }
+	if (frame->progressive) {
+		for (int i = 0; i < frame->count; i++) {
+			struct BtrcImgJpegComp_* comp = &frame->comps[i];
+			const struct BtrcImgQuantTable_* table = &frame->quant[comp->qt];
+			if (!table->valid) { return BTRC_IMAGE_DECODE_CORRUPT_DATA; }
+			for (uint32_t by = 0u; by < comp->blocksY; by++) {
+				for (uint32_t bx = 0u; bx < comp->blocksX; bx++) {
+					btrcImgJpegReconstruct_(comp, bx, by, btrcImgJpegCoefficients_(comp, bx, by), table);
+				}
+			}
+		}
+	}
+	return BTRC_IMAGE_DECODE_OK;
+}
+
+// JFIF wins over coincidental R, G, B component IDs. Adobe marks RGB
+// explicitly with transform 0 and YCCK with transform 2.
+@noThrow
+void btrcImgJpegPixels_(const struct BtrcImgJpeg_* frame, unsigned char* rgba) {
+	const struct BtrcImgJpegComp_* comps = frame->comps;
+	bool rgb = frame->count == 3 && ((frame->adobe && frame->transform == 0u)
+		|| (!frame->jfif && !frame->adobe && comps[0].id == 'R' && comps[1].id == 'G' && comps[2].id == 'B'));
+	bool ycck = frame->count == 4 && frame->adobe && frame->transform == 2u;
+	bool convert = (frame->count == 3 && !rgb) || ycck;
+	for (uint32_t y = 0u; y < frame->height; y++) {
+		unsigned char* row = rgba + y * frame->width * 4u;
+		for (uint32_t x = 0u; x < frame->width; x++) {
+			int a = (int)btrcImgJpegSamplePlane_(comps, x, y, frame->maxH, frame->maxV);
+			int b = a;
+			int c = a;
+			if (frame->count > 1) {
+				b = (int)btrcImgJpegSamplePlane_(comps + 1, x, y, frame->maxH, frame->maxV);
+				c = (int)btrcImgJpegSamplePlane_(comps + 2, x, y, frame->maxH, frame->maxV);
+			}
+			if (convert) {
+				int luma = a;
+				int cb = b - 128;
+				int cr = c - 128;
+				a = (int)btrcImgClampU8_(luma + ((91881 * cr + 32768) >> 16));
+				b = (int)btrcImgClampU8_(luma + ((-22554 * cb - 46802 * cr + 32768) >> 16));
+				c = (int)btrcImgClampU8_(luma + ((116130 * cb + 32768) >> 16));
+			}
+			if (frame->count == 4) {
+				if (ycck) { a = 255 - a; b = 255 - b; c = 255 - c; }
+				int k = (int)btrcImgJpegSamplePlane_(comps + 3, x, y, frame->maxH, frame->maxV);
+				a = (a * k + 127) / 255;
+				b = (b * k + 127) / 255;
+				c = (c * k + 127) / 255;
+			}
+			row[0] = (unsigned char)a;
+			row[1] = (unsigned char)b;
+			row[2] = (unsigned char)c;
+			row[3] = 255u;
+			row = row + 4;
+		}
+	}
+}
+
+@noThrow
+int btrcImgJpegDecodeRaw_(const unsigned char* data, size_t len, const struct BtrcImageDecodeOptions* options,
+	unsigned char** outPixels, uint32_t* outW, uint32_t* outH) {
+	struct BtrcImgJpeg_ frame;
+	memset(&frame, 0, sizeof(frame));
+	int status = btrcImgJpegRead_(&frame, data, len, options);
+	if (status == BTRC_IMAGE_DECODE_OK) {
+		unsigned char* pixels = (unsigned char*)malloc((size_t)(frame.width * frame.height * 4u));
+		if (pixels == (unsigned char*)0) { status = BTRC_IMAGE_DECODE_OUT_OF_MEMORY; }
+		else {
+			btrcImgJpegPixels_(&frame, pixels);
+			*outPixels = pixels;
+			*outW = frame.width;
+			*outH = frame.height;
+		}
+	}
+	for (int i = 0; i < frame.count; i++) {
+		free(frame.comps[i].coeffs);
+		free(frame.comps[i].plane);
+	}
+	return status;
+}
+
+// Shared memory API, including caller capacity and ownership. A short
+// destination reports the required layout without publishing any pixels.
+@noThrow
+int btrcImgProbe_(const unsigned char* data, size_t len, struct BtrcImageInfo* info) {
+	if (data == (const unsigned char*)0 || len == (size_t)0 || info == (struct BtrcImageInfo*)0) {
+		return BTRC_IMAGE_DECODE_INVALID_ARGUMENT;
+	}
+	memset(info, 0, sizeof(*info));
+	int format = btrcImgSniff_(data, len);
+	if (format == BTRC_IMAGE_FORMAT_PNG) { return btrcImgPngProbe_(data, len, info); }
+	if (format == BTRC_IMAGE_FORMAT_JPEG) { return btrcImgJpegProbe_(data, len, info); }
+	return BTRC_IMAGE_DECODE_UNSUPPORTED_FORMAT;
+}
+
+@noThrow
+int btrcImgPrepareOutput_(struct BtrcDecodedImage* image, uint32_t width, uint32_t height,
+	uint32_t originalWidth, uint32_t originalHeight, unsigned char* dst, size_t capacity, unsigned char* reusable) {
+	size_t bytes = (size_t)(width * height * 4u);
+	bool borrowed = dst != (unsigned char*)0;
+	bool shortBuffer = borrowed && capacity < bytes;
+	unsigned char* pixels = dst;
+	if (!borrowed) {
+		pixels = reusable;
+		if (pixels == (unsigned char*)0) { pixels = (unsigned char*)malloc(bytes); }
+		if (pixels == (unsigned char*)0) { return BTRC_IMAGE_DECODE_OUT_OF_MEMORY; }
+	}
+	image->width = width;
+	image->height = height;
+	image->stride = width * 4u;
+	image->originalWidth = originalWidth;
+	image->originalHeight = originalHeight;
+	if (shortBuffer) { return BTRC_IMAGE_DECODE_BUFFER_TOO_SMALL; }
+	image->pixels = pixels;
+	image->callerOwned = borrowed;
+	return BTRC_IMAGE_DECODE_OK;
+}
+
+@noThrow
+void btrcImgFree_(struct BtrcDecodedImage* image) {
+	if (image == (struct BtrcDecodedImage*)0) { return; }
+	if (!image->callerOwned) { free(image->pixels); }
+	memset(image, 0, sizeof(*image));
+}
+
+@noThrow
+int btrcImgPortable_(const unsigned char* data, size_t len, const struct BtrcImageDecodeOptions* options,
+	unsigned char* dst, size_t capacity, struct BtrcDecodedImage* image) {
+	unsigned char* raw = (unsigned char*)0;
+	uint32_t w = 0u;
+	uint32_t h = 0u;
+	int status = BTRC_IMAGE_DECODE_UNSUPPORTED_FORMAT;
+	if (image->format == BTRC_IMAGE_FORMAT_PNG) {
+		status = btrcImgPngDecodeRaw_(data, len, options, &raw, &w, &h);
+	} else if (image->format == BTRC_IMAGE_FORMAT_JPEG) {
+		status = btrcImgJpegDecodeRaw_(data, len, options, &raw, &w, &h);
+	}
+	if (status != BTRC_IMAGE_DECODE_OK) { return status; }
+
+	struct BtrcImgSize target = btrcImgTargetSize_(w, h, options->maxEdge);
+	uint32_t width = target.width;
+	uint32_t height = target.height;
+	bool resize = width != w || height != h;
+	status = btrcImgPrepareOutput_(image, width, height, w, h, dst, capacity, resize ? (unsigned char*)0 : raw);
+	if (status == BTRC_IMAGE_DECODE_OK) {
+		if (resize) {
+			btrcImgDownscaleRGBA8_(Span(raw, (size_t)w * (size_t)h * (size_t)4), w, h,
+				Span(image->pixels, (size_t)width * (size_t)height * (size_t)4), width, height);
+		}
+		else if (image->pixels != raw) { memcpy(image->pixels, raw, (size_t)(width * height * 4u)); }
+	}
+	if (image->pixels != raw) { free(raw); }
+	return status;
+}
+
+// System decoders can decline a stream after acquiring a destination.
+// Clear their partial result before retrying with the portable decoder.
+@noThrow
+int btrcImgFinish_(int status, int format, const unsigned char* data, size_t len, const struct BtrcImageDecodeOptions* options,
+	unsigned char* dst, size_t capacity, struct BtrcDecodedImage* image) {
+	bool retry = status != BTRC_IMAGE_DECODE_OK && status != BTRC_IMAGE_DECODE_LIMIT_EXCEEDED
+		&& status != BTRC_IMAGE_DECODE_BUFFER_TOO_SMALL;
+	if (retry && image->pixels != (unsigned char*)0) { btrcImgFree_(image); }
+	image->format = format;
+	if (retry) { status = btrcImgPortable_(data, len, options, dst, capacity, image); }
+	if (status == BTRC_IMAGE_DECODE_OK && options->flipVertical) {
+		btrcImgFlipVerticalInPlace_(image->pixels, image->width, image->height);
+	}
+	image->status = status;
+	return status;
+}

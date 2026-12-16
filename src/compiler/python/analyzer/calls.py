@@ -24,10 +24,13 @@ from src.compiler.python.analyzer.types import (
     C_SCALAR_CALL_RESULTS,
     GENERIC_COMPARISON_INTRINSICS,
     GENERIC_INTRINSICS,
+    SPAN_METHODS,
+    SPAN_SLICE_PARAMETERS,
     STRING_METHODS,
     OperatorTypeError,
     TypeSystem,
 )
+from src.compiler.python.analyzer.unsafe import raw_value, require_raw
 from src.compiler.python.frontend.native.models import NativeHeaderSource
 from src.compiler.python.syntax.ast.generated import (
     BraceInitializer,
@@ -337,6 +340,10 @@ class CallAnalyzer:
             self._validate_atomic_method(expression, receiver_type)
             return True
         if receiver_type and receiver_type.base == "Span" and receiver_type.generic_args:
+            if callee.field in SPAN_SLICE_PARAMETERS:
+                expected = [value for _, value in self.types.span_slice_parameters(callee.field)]
+                self._validate_builtin_signature(f"Span.{callee.field}", expected, expression)
+                return True
             element = receiver_type.generic_args[0]
             output_element = replace(element, is_const=False, is_volatile=False)
             const_span = TypeExpr(base="Span", generic_args=[replace(element, is_const=True)])
@@ -344,16 +351,9 @@ class CallAnalyzer:
                 "length": [],
                 "isEmpty": [],
                 "isValid": [],
+                "getOr": [TypeExpr(base="size_t"), self.types.span_value_type(self.types.canonical_type(element))],
                 "tryGet": [TypeExpr(base="size_t"), self.types.add_outer_pointer(output_element)],
                 "trySet": [TypeExpr(base="size_t"), element],
-                "slice": [TypeExpr(base="size_t"), TypeExpr(base="size_t")],
-                "sliceFrom": [TypeExpr(base="size_t")],
-                "trySlice": [
-                    TypeExpr(base="size_t"),
-                    TypeExpr(base="size_t"),
-                    TypeExpr(base="bool", pointer_depth=1),
-                ],
-                "trySliceFrom": [TypeExpr(base="size_t"), TypeExpr(base="bool", pointer_depth=1)],
                 "copyFrom": [const_span],
                 "fill": [output_element],
                 "compare": [const_span],
@@ -715,6 +715,8 @@ class CallAnalyzer:
             if expected.base in unresolved:
                 continue
             argument = args[arg_index]
+            if raw_value(self.types.canonical_type(expected), self.index):
+                require_raw(self.session, argument)
             self._bind_realtime_context(expected, argument, params, param_index, args, names)
             param_name = params[param_index].name
             arg_label = (
@@ -884,22 +886,7 @@ class CallAnalyzer:
         if canonical_receiver and self.types.is_scalar_string_value(canonical_receiver):
             return self.types.string_method_return_type(callee.field) is not None
         if canonical_receiver and canonical_receiver.base == "Span" and len(canonical_receiver.generic_args) == 1:
-            return callee.field in {
-                "length",
-                "isEmpty",
-                "isValid",
-                "tryGet",
-                "trySet",
-                "slice",
-                "sliceFrom",
-                "trySlice",
-                "trySliceFrom",
-                "copyFrom",
-                "fill",
-                "compare",
-                "equals",
-                "asBytes",
-            }
+            return callee.field in SPAN_METHODS
         if receiver and receiver.base in self.index.interface_table:
             return callee.field in self.index.interface_table[receiver.base].methods
         if (
@@ -1092,7 +1079,10 @@ class CallAnalyzer:
                 return TypeExpr(base="bool")
             if callee.field in {"init", "store"}:
                 return TypeExpr(base="void")
-        if object_type and object_type.base == "Span" and object_type.generic_args:
+        span_type = self.types.canonical_type(object_type)
+        if span_type and span_type.base == "Span" and span_type.generic_args:
+            if callee.field == "getOr":
+                return self.types.span_value_type(self.types.canonical_type(span_type.generic_args[0]))
             if callee.field == "length":
                 return TypeExpr(base="size_t")
             if callee.field in {"isEmpty", "isValid", "tryGet", "trySet", "copyFrom", "equals"}:
@@ -1101,10 +1091,10 @@ class CallAnalyzer:
                 return TypeExpr(base="void")
             if callee.field == "compare":
                 return TypeExpr(base="int")
-            if callee.field in {"slice", "sliceFrom", "trySlice", "trySliceFrom"}:
-                return object_type
+            if callee.field in SPAN_SLICE_PARAMETERS:
+                return span_type
             if callee.field == "asBytes":
-                byte_elem = TypeExpr(base="unsigned char", is_const=object_type.generic_args[0].is_const)
+                byte_elem = TypeExpr(base="unsigned char", is_const=span_type.generic_args[0].is_const)
                 return TypeExpr(base="Span", generic_args=[byte_elem])
         if (
             object_type
@@ -1153,6 +1143,8 @@ class CallAnalyzer:
             self.session.error(f"'{name}()' expects {len(expected_types)} argument(s) but got {len(args)}", line, col)
             return
         for index, (expected, arg) in enumerate(zip(expected_types, args), 1):
+            if raw_value(self.types.canonical_type(expected), self.index):
+                require_raw(self.session, arg)
             self.validate_managed_string_source(
                 expected, arg, f"Argument {index} to '{name}()'", getattr(arg, "line", line), getattr(arg, "col", col)
             )
@@ -1352,6 +1344,8 @@ class CallAnalyzer:
             if signature:
                 self.session.error(f"'{name}()' expects {signature}", expr.line, expr.col)
             else:
+                if name.startswith(("load", "store")) and not self.gpu.values.cpu_span_access(name, len(expr.args)):
+                    require_raw(self.session, expr)
                 self.session.record_gpu_value_call(expr)
             return
         if self.gpu_value_operation(expr, form) is not None:
@@ -1392,6 +1386,7 @@ class CallAnalyzer:
             return
         if self.ownership.is_raw_lifetime_call(expr):
             self.ownership.validate_raw_lifetime_call(expr)
+            require_raw(self.session, expr)
         hosted_call_validated = self._validate_hosted_abi_call(expr)
         if self.ownership.hosted_call_bypasses_source_definition(expr):
             return
@@ -1519,6 +1514,8 @@ class CallAnalyzer:
                 expression.col,
             )
         if len(expression.args) == 2:
+            if not source.is_array:
+                require_raw(self.session, expression)
             count_type = self.types.canonical_type(self.type_of(expression.args[1]))
             if count_type is not None and not self.types.is_integral_value(count_type):
                 self.session.error("Span() element count must be integral", expression.line, expression.col)
@@ -2186,6 +2183,13 @@ class CallAnalyzer:
                 getattr(argument, "col", call.col),
             )
             actual = self.type_of(argument)
+            if raw_value(expected, self.index) and not (
+                expected.base == "char"
+                and expected.pointer_depth == 1
+                and expected.is_const
+                and self.types.is_scalar_string_value(actual)
+            ):
+                require_raw(self.session, call)
             if (
                 actual is not None
                 and (not self._hosted_argument_type_is_deferred(expected, actual))

@@ -1,0 +1,184 @@
+//! Row metadata, measurement and scroll anchoring for a recycling list.
+//! Staging belongs to the caller. A synchronous main-thread edit consumes
+//! the staged prefix and publishes the next generation before UIKit binds.
+
+@noThrow void* realloc(void* old, size_t bytes);
+@noThrow void free(void* buffer);
+@noThrow void* memcpy(void* dest, const void* source, size_t bytes);
+@noThrow void* memmove(void* dest, const void* source, size_t bytes);
+@noThrow void uikitReplacedRow(void* paths, int row);
+
+struct UIKitRows {
+	int count;
+	int capacity;
+	int* kinds;
+	double* heights;
+	double* measured;
+};
+
+struct UIKitListState {
+	struct UIKitRows rows;
+	struct UIKitRows staged;
+	unsigned int generation;
+	int lastKind;
+	bool layoutPending;
+};
+
+struct UIKitAnchor {
+	int row;
+	double into;
+};
+
+@noThrow
+void releaseRows(struct UIKitRows* rows) {
+	free(rows->kinds);
+	free(rows->heights);
+	free(rows->measured);
+}
+
+// Only live rows need a cache of measured heights. Keep the old capacity
+// until all columns have grown so a failed allocation can be retried.
+@noThrow
+bool reserveRows(struct UIKitRows* rows, int needed, bool live) {
+	if (needed <= rows->capacity) { return true; }
+	int capacity = rows->capacity < 64 ? 64 : rows->capacity;
+	while (capacity < needed) {
+		capacity = capacity > 0x3fffffff ? needed : capacity * 2;
+	}
+	size_t bytes = (size_t)capacity * sizeof(double);
+	if (bytes / sizeof(double) != (size_t)capacity) { return false; }
+	int* kinds = (int*)realloc(rows->kinds, (size_t)capacity * sizeof(int));
+	if (kinds == null) { return false; }
+	rows->kinds = kinds;
+	double* heights = (double*)realloc(rows->heights, bytes);
+	if (heights == null) { return false; }
+	rows->heights = heights;
+	if (live) {
+		double* measured = (double*)realloc(rows->measured, bytes);
+		if (measured == null) { return false; }
+		rows->measured = measured;
+	}
+	rows->capacity = capacity;
+	return true;
+}
+
+@noThrow
+void stageRow(struct UIKitRows* rows, int kind, double height) {
+	if (kind < 0 || rows->count == 0x7fffffff || !reserveRows(rows, rows->count + 1, false)) { return; }
+	rows->kinds[rows->count] = kind;
+	rows->heights[rows->count] = height;
+	rows->count++;
+}
+
+@noThrow
+bool hasRow(const struct UIKitRows* rows, long row) {
+	return row >= 0 && row < rows->count;
+}
+
+@noThrow
+double heightOfRow(const struct UIKitRows* rows, long row) {
+	if (hasRow(rows, row)) {
+		if (rows->heights[row] > 0.0) { return rows->heights[row]; }
+		if (rows->measured[row] > 0.0) { return rows->measured[row]; }
+	}
+	return 44.0;
+}
+
+@noThrow
+bool measureRow(struct UIKitListState* list, long row, double height) {
+	struct UIKitRows* rows = &list->rows;
+	if (!hasRow(rows, row) || !(rows->heights[row] <= 0.0) || rows->measured[row] == height) { return false; }
+	rows->measured[row] = height;
+	if (list->layoutPending) { return false; }
+	list->layoutPending = true;
+	return true;
+}
+
+@noThrow
+void shiftRows(struct UIKitRows* rows, int dest, int source, int count) {
+	if (count <= 0) { return; }
+	memmove(rows->kinds + dest, rows->kinds + source, (size_t)count * sizeof(int));
+	memmove(rows->heights + dest, rows->heights + source, (size_t)count * sizeof(double));
+	memmove(rows->measured + dest, rows->measured + source, (size_t)count * sizeof(double));
+}
+
+// Register new kinds before any cell is requested. Existing registrations
+// survive deletions, so only incoming rows can raise the high-water mark.
+@noThrow
+bool takeRows(struct UIKitListState* list, int first, int count, bool insert, void* replaced) {
+	struct UIKitRows* rows = &list->rows;
+	struct UIKitRows* staged = &list->staged;
+	if (first < 0 || first > rows->count || count <= 0 || count > staged->count) { return false; }
+	if (insert) {
+		if (count > 0x7fffffff - rows->count || !reserveRows(rows, rows->count + count, true)) { return false; }
+		shiftRows(rows, first + count, first, rows->count - first);
+		rows->count += count;
+	} else if (count > rows->count - first) { return false; }
+	for (int index = 0; index < count; index++) {
+		int kind = staged->kinds[index];
+		if (kind > list->lastKind) { list->lastKind = kind; }
+		if (!insert && rows->kinds[first + index] != kind) { uikitReplacedRow(replaced, first + index); }
+		rows->measured[first + index] = 0.0;
+	}
+	memcpy(rows->kinds + first, staged->kinds, (size_t)count * sizeof(int));
+	memcpy(rows->heights + first, staged->heights, (size_t)count * sizeof(double));
+	list->generation++;
+	return true;
+}
+
+@noThrow
+void reloadRows(struct UIKitListState* list, int count) {
+	list->rows.count = 0;
+	if (!takeRows(list, 0, count, true, null)) { list->generation++; }
+}
+
+@noThrow
+bool insertRows(struct UIKitListState* list, int index, int count, struct UIKitAnchor* anchor) {
+	if (!takeRows(list, index, count, true, null)) { return false; }
+	if (anchor->row >= index) { anchor->row += count; }
+	return true;
+}
+
+@noThrow
+bool removeRows(struct UIKitListState* list, int index, int count, struct UIKitAnchor* anchor) {
+	struct UIKitRows* rows = &list->rows;
+	if (index < 0 || count <= 0 || count > rows->count - index) { return false; }
+	rows->count -= count;
+	shiftRows(rows, index, index + count, rows->count - index);
+	list->generation++;
+	if (anchor->row >= index + count) {
+		anchor->row -= count;
+	} else if (anchor->row >= index) {
+		anchor->row = index;
+		anchor->into = 0.0;
+	}
+	if (anchor->row >= rows->count) { anchor->row = rows->count - 1; }
+	return true;
+}
+
+@noThrow
+bool moveRow(struct UIKitListState* list, int from, int to, struct UIKitAnchor* anchor) {
+	struct UIKitRows* rows = &list->rows;
+	if (!hasRow(rows, from) || !hasRow(rows, to) || from == to) { return false; }
+	int kind = rows->kinds[from];
+	double height = rows->heights[from];
+	double measured = rows->measured[from];
+	if (from < to) { shiftRows(rows, from, from + 1, to - from); }
+	else { shiftRows(rows, to + 1, to, from - to); }
+	rows->kinds[to] = kind;
+	rows->heights[to] = height;
+	rows->measured[to] = measured;
+	list->generation++;
+	if (anchor->row == from) { anchor->row = to; }
+	else if (anchor->row > from && anchor->row <= to) { anchor->row--; }
+	else if (anchor->row >= to && anchor->row < from) { anchor->row++; }
+	return true;
+}
+
+@noThrow
+double anchoredOffset(const struct UIKitAnchor* anchor, double origin, double content, double viewport, double top, double bottom) {
+	double limit = content + bottom - viewport;
+	double offset = origin + anchor->into;
+	if (offset > limit) { offset = limit; }
+	return offset < -top ? -top : offset;
+}

@@ -4,6 +4,7 @@ import Library.System.FileSystem;
 import Library.System.FileSystem.FileSystemHandles;
 import Library.System.FileSystem.IO;
 import Library.System.Platform;
+import Library.System.Terminal.Console;
 import Library.Crypto.Hash.SHA256;
 import Library.Core.Text.Strings;
 import Library.Core.Data.TOML;
@@ -15,7 +16,7 @@ import ./Models.btrc;
 
 class FePackageFailure {
 	class void fail(string diagnostic) {
-		fprintf(stderr, "error: package resolution failed: %s\n", diagnostic);
+		Console.error(f"error: package resolution failed: {diagnostic}");
 		exit(1);
 	}
 }

@@ -1,0 +1,515 @@
+//! FSKit requests share one wire exchange. Reads go directly into the
+//! caller's buffer. Variable-sized metadata instead transfers ownership
+//! to the caller on success.
+
+@noThrow void* malloc(size_t size);
+@noThrow void free(void* block);
+@noThrow void* memset(void* target, int value, size_t size);
+@noThrow const void* memchr(const void* data, int value, size_t size);
+@noThrow int strcmp(const char* a, const char* b);
+@noThrow size_t strnlen(const char* text, size_t limit);
+@noThrow int strncmp(const char* a, const char* b, size_t length);
+@noThrow void* memcpy(void* target, const void* source, size_t length);
+@noThrow const char* fsMagic();
+@noThrow int fsUnrecognized();
+@noThrow int fsBadDescriptor();
+@noThrow int fsFileTooLarge();
+@noThrow int fsOpenDirectory(const char* path);
+@noThrow int fsOpenSession(int directory);
+@noThrow bool fsStatus(int fd, long* length, unsigned int* permissions, unsigned int* owner, bool* regular);
+@noThrow long read(int fd, void* bytes, size_t length);
+@noThrow size_t fsReadBlock(void* device, void* bytes, size_t length);
+@noThrow int fsSocket();
+@noThrow int fsLastError();
+@noThrow int fsDial(int fd, unsigned short port);
+@noThrow int btrcFSKitAuthenticate(int fd, const struct BtrcFSKitResource* session, int server);
+@noThrow int fsSyncAt(const struct BtrcFSKitResource* session, void* items, size_t index);
+@noThrow int close(int descriptor);
+@noThrow int btrcFSKitTransfer(int fd, void* bytes, size_t count, int writing);
+@noThrow int fsBadData();
+@noThrow int fsInvalid();
+@noThrow int fsTooLarge();
+@noThrow int fsNoMemory();
+@noThrow int fsNoEntry();
+@noThrow int fsStale();
+@noThrow int fsOpenFlags(bool writing);
+@noThrow bool fsPack(void* volume, void* packer, const struct BtrcFSDirEntry* row, const struct BtrcFSReply* found);
+@noThrow bool fsValidName(const char* name);
+@noThrow void fsAddXattr(void* names, const char* name, size_t size);
+
+// Block devices and path resources carry exactly the same descriptor.
+@noThrow int fsValidateResource(const struct BtrcFSKitResource* resource) {
+    if (strncmp(resource->magic, fsMagic(), sizeof(resource->magic)) != 0 || resource->port == 0 ||
+        resource->name[0] == 0 || memchr(resource->name, 0, sizeof(resource->name)) == null ||
+        !fsValidName(resource->name)) { return fsUnrecognized(); }
+    return 0;
+}
+
+@noThrow int fsLoadBlock(void* device, size_t size, struct BtrcFSKitResource* resource) {
+    if (size < sizeof(struct BtrcFSKitResource) || size > (size_t)65536) { return fsInvalid(); }
+    void* block = malloc(size);
+    if (block == null) { return fsNoMemory(); }
+    bool complete = fsReadBlock(device, block, size) == size;
+    if (complete) { memcpy(resource, block, sizeof(struct BtrcFSKitResource)); }
+    free(block);
+    return complete ? fsValidateResource(resource) : fsInvalid();
+}
+
+@noThrow bool fsPrivateSession(int dir, int fd) {
+    long length;
+    unsigned int mode;
+    unsigned int user;
+    bool regular;
+    if (!fsStatus(fd, &length, &mode, &user, &regular) || !regular ||
+        length != (long)sizeof(struct BtrcFSKitResource) || (mode & 0o77u) != 0u) { return false; }
+    unsigned int owner;
+    return fsStatus(dir, &length, &mode, &owner, &regular) && (mode & 0o77u) == 0u && owner == user;
+}
+
+@noThrow int fsLoadPath(const char* path, struct BtrcFSKitResource* resource) {
+    if (path == null) { return fsInvalid(); }
+    int dir = fsOpenDirectory(path);
+    if (dir < 0) { return fsInvalid(); }
+    int fd = fsOpenSession(dir);
+    bool complete = fd >= 0 && fsPrivateSession(dir, fd) &&
+        read(fd, resource, sizeof(struct BtrcFSKitResource)) == (long)sizeof(struct BtrcFSKitResource);
+    if (fd >= 0) { close(fd); }
+    close(dir);
+    return complete ? fsValidateResource(resource) : fsInvalid();
+}
+
+@noThrow int fsConnect(const struct BtrcFSKitResource* session, int* descriptor) {
+    int fd = fsSocket();
+    if (fd < 0) { return fsLastError(); }
+    int error = fsDial(fd, session->port);
+    if (error == 0) { error = btrcFSKitAuthenticate(fd, session, 0); }
+    if (error == 0) { *descriptor = fd; }
+    else { close(fd); }
+    return error;
+}
+
+struct FSKitBytes {
+    unsigned char* bytes;
+    int capacity;
+    int length;
+};
+
+struct FSKitHandles {
+    long readHandle;
+    long writeHandle;
+    bool reading;
+    bool writing;
+};
+
+// The registry owns lookup references. Open modes are independent and
+// protected by the item lock, so a read or write can snapshot both handles.
+struct FSKitItem {
+    long node;
+    long references;
+    struct FSKitHandles handles;
+};
+
+@noThrow void fsTrack(struct FSKitItem* item, long node, bool acquired) {
+    // The node becomes immutable before the registry publishes this item.
+    if (item->node == 0) { item->node = node; }
+    if (acquired) { item->references++; }
+}
+
+@noThrow long fsTakeReferences(struct FSKitItem* item) {
+    long count = item->references;
+    item->references = 0;
+    return count;
+}
+
+@noThrow uint64_t fsItemID(long node, uint64_t invalid) {
+    return node > 0 ? (uint64_t)node + 1ULL : invalid;
+}
+
+@noThrow bool fsAllows(const struct BtrcFSKitResource* session, long user) {
+    return session->allowOthers != 0 || (user >= 0 && user == (long)session->uid);
+}
+
+@noThrow void fsRequest(struct BtrcFSKitRequest* wire, int operation, long node, long handle) {
+    memset(wire, 0, sizeof(struct BtrcFSKitRequest));
+    wire->operation = operation;
+    wire->node = node;
+    wire->handle = handle;
+}
+
+@noThrow int fsReadReply(int fd, struct BtrcFSReply* result, struct FSKitBytes* output) {
+    struct BtrcFSKitReply out;
+    int error = btrcFSKitTransfer(fd, &out, sizeof(out), 0);
+    if (error != 0) { return error; }
+    if (out.error != 0) { return out.error; }
+    if (out.size < 0 || out.size > BtrcFSMaxData) { return fsBadData(); }
+    if (out.size > 0) {
+        if (output == null || out.size > output->capacity) { return fsBadData(); }
+        unsigned char* bytes = output->bytes;
+        if (bytes == null) {
+            bytes = (unsigned char*)malloc((size_t)out.size);
+            if (bytes == null) { return fsNoMemory(); }
+        }
+        error = btrcFSKitTransfer(fd, bytes, (size_t)out.size, 0);
+        if (error != 0) {
+            if (output->bytes == null) { free(bytes); }
+            return error;
+        }
+        output->bytes = bytes;
+    }
+    if (output != null) { output->length = out.size; }
+    if (result != null) { *result = out.reply; }
+    return 0;
+}
+
+@noThrow int fsExchange(const struct BtrcFSKitResource* session, struct BtrcFSKitRequest* wire,
+    const void* name, size_t nameSize, const void* other, size_t otherSize,
+    const void* data, size_t size, struct BtrcFSReply* result, struct FSKitBytes* output) {
+    if (nameSize >= (size_t)BtrcFSMaxName || otherSize >= (size_t)BtrcFSMaxName || size > (size_t)BtrcFSMaxData) {
+        return fsTooLarge();
+    }
+    if (size != (size_t)0 && data == null) { return fsInvalid(); }
+    if (nameSize != (size_t)0 && (name == null || memchr(name, 0, nameSize) != null)) { return fsInvalid(); }
+    if (otherSize != (size_t)0 && (other == null || memchr(other, 0, otherSize) != null)) { return fsInvalid(); }
+    wire->nameSize = (unsigned int)nameSize;
+    wire->otherSize = (unsigned int)otherSize;
+    wire->dataSize = (unsigned int)size;
+    int fd = -1;
+    int error = fsConnect(session, &fd);
+    if (error != 0) { return error; }
+    error = btrcFSKitTransfer(fd, wire, sizeof(struct BtrcFSKitRequest), 1);
+    if (error == 0) { error = btrcFSKitTransfer(fd, (void*)name, nameSize, 1); }
+    if (error == 0) { error = btrcFSKitTransfer(fd, (void*)other, otherSize, 1); }
+    if (error == 0) { error = btrcFSKitTransfer(fd, (void*)data, size, 1); }
+    if (error == 0) { error = fsReadReply(fd, result, output); }
+    close(fd);
+    return error;
+}
+
+@noThrow int fsSimple(const struct BtrcFSKitResource* session, int operation, long node, long handle,
+    long count, int flags, struct BtrcFSReply* reply) {
+    struct BtrcFSKitRequest wire;
+    fsRequest(&wire, operation, node, handle);
+    wire.count = count;
+    wire.flags = flags;
+    return fsExchange(session, &wire, null, 0, null, 0, null, 0, reply, null);
+}
+
+@noThrow int fsForget(const struct BtrcFSKitResource* session, long node, long count) {
+    if (count <= 0) { return 0; }
+    return fsSimple(session, BTRC_FS_FORGET, node, 0, count, 0, null);
+}
+
+@noThrow bool fsStatistics(const struct BtrcFSKitResource* session, struct BtrcFSReply* reply, long* used) {
+    if (fsSimple(session, BTRC_FS_STATISTICS, 1, 0, 0, 0, reply) != 0) { return false; }
+    if (reply->blocks < 0 || reply->blocksFree < 0 || reply->blocksFree > reply->blocks) { return false; }
+    *used = reply->blocks - reply->blocksFree;
+    return true;
+}
+
+@noThrow int fsSyncItem(const struct BtrcFSKitResource* session, const struct FSKitItem* item) {
+    if (!item->handles.writing) { return 0; }
+    return fsSimple(session, BTRC_FS_SYNC, item->node, item->handles.writeHandle, 0, 0, null);
+}
+
+@noThrow int fsSyncAll(const struct BtrcFSKitResource* session, void* items, size_t count) {
+    for (size_t index = 0; index < count; index++) {
+        int error = fsSyncAt(session, items, index);
+        if (error != 0) { return error; }
+    }
+    return 0;
+}
+
+@noThrow int fsNamed(const struct BtrcFSKitResource* session, int operation, long node, long otherNode,
+    const void* name, size_t length, const void* other, size_t otherSize, struct BtrcFSReply* result) {
+    struct BtrcFSKitRequest wire;
+    fsRequest(&wire, operation, node, 0);
+    wire.otherNode = otherNode;
+    struct BtrcFSReply reply;
+    int error = fsExchange(session, &wire, name, length, other, otherSize, null, 0, &reply, null);
+    if (error != 0) { return error; }
+    if (operation == BTRC_FS_LOOKUP || operation == BTRC_FS_SYMLINK || operation == BTRC_FS_LINK) {
+        if (reply.node <= 0) { return fsBadData(); }
+        // Hard links reuse an existing FSItem. Drop the extra lookup.
+        if (operation == BTRC_FS_LINK) { fsForget(session, reply.node, 1); }
+    }
+    if (result != null) { *result = reply; }
+    return 0;
+}
+
+// An upgrade can fail after acquiring read access. Only roll back the
+// handle opened by this call, leaving previous access intact.
+@noThrow int fsAcquire(const struct BtrcFSKitResource* session, long node, struct FSKitHandles* handles,
+    bool reading, bool writing) {
+    struct BtrcFSReply reply;
+    bool acquired = reading && !handles->reading;
+    if (acquired) {
+        int error = fsSimple(session, BTRC_FS_OPEN, node, 0, 0, fsOpenFlags(false), &reply);
+        if (error != 0) { return error; }
+        handles->readHandle = reply.handle;
+        handles->reading = true;
+    }
+    if (writing && !handles->writing) {
+        int error = fsSimple(session, BTRC_FS_OPEN, node, 0, 0, fsOpenFlags(true), &reply);
+        if (error != 0) {
+            if (acquired) {
+                fsSimple(session, BTRC_FS_CLOSE, node, handles->readHandle, 0, 0, null);
+                handles->reading = false;
+            }
+            return error;
+        }
+        handles->writeHandle = reply.handle;
+        handles->writing = true;
+    }
+    return 0;
+}
+
+@noThrow int fsReleaseModes(const struct BtrcFSKitResource* session, long node, struct FSKitHandles* handles,
+    bool keepReading, bool keepWriting) {
+    int error = 0;
+    if (handles->reading && !keepReading) {
+        error = fsSimple(session, BTRC_FS_CLOSE, node, handles->readHandle, 0, 0, null);
+        handles->reading = false;
+    }
+    if (handles->writing && !keepWriting) {
+        int status = fsSimple(session, BTRC_FS_CLOSE, node, handles->writeHandle, 0, 0, null);
+        handles->writing = false;
+        if (error == 0) { error = status; }
+    }
+    return error;
+}
+
+// A short transfer ends the operation. Once bytes have been delivered,
+// return the partial count even if a later exchange fails.
+@noThrow int fsFileIO(const struct BtrcFSKitResource* session, long node, struct FSKitHandles handles, bool writing, long offset,
+    unsigned char* readBuffer, const unsigned char* writeBuffer, size_t length, size_t capacity, size_t* transferred) {
+    *transferred = 0;
+    if (writing ? !handles.writing : !handles.reading) { return fsBadDescriptor(); }
+    long handle = writing ? handles.writeHandle : handles.readHandle;
+    if (offset < 0 || length > capacity || (uint64_t)length > 0x7fffffffffffffffULL - (uint64_t)offset) {
+        return fsInvalid();
+    }
+    if ((writing ? writeBuffer == null : readBuffer == null) && length != (size_t)0) { return fsInvalid(); }
+    struct BtrcFSKitRequest wire;
+    fsRequest(&wire, writing ? BTRC_FS_WRITE : BTRC_FS_READ, node, handle);
+    int error = 0;
+    size_t done = 0;
+    while (done < length) {
+        size_t remaining = length - done;
+        int chunk = remaining > (size_t)BtrcFSMaxData ? BtrcFSMaxData : (int)remaining;
+        wire.offset = offset + (long)done;
+        wire.amount = chunk;
+        int count = 0;
+        if (writing) {
+            struct BtrcFSReply reply;
+            error = fsExchange(session, &wire, null, 0, null, 0, writeBuffer + done, (size_t)chunk, &reply, null);
+            if (error != 0) { break; }
+            if (reply.count <= 0 || reply.count > chunk) {
+                error = fsBadData();
+                break;
+            }
+            count = (int)reply.count;
+        } else {
+            struct FSKitBytes output;
+            output.bytes = readBuffer + done;
+            output.capacity = chunk;
+            error = fsExchange(session, &wire, null, 0, null, 0, null, 0, null, &output);
+            if (error != 0) { break; }
+            count = output.length;
+        }
+        done += (size_t)count;
+        if (count < chunk) { break; }
+    }
+    *transferred = done;
+    return done != (size_t)0 ? 0 : error;
+}
+
+@noThrow int fsSeek(const struct BtrcFSKitResource* session, long node, struct FSKitHandles handles, long offset,
+    bool hole, long* position) {
+    if (!handles.reading && !handles.writing) { return fsBadDescriptor(); }
+    struct BtrcFSKitRequest wire;
+    fsRequest(&wire, BTRC_FS_SEEK, node, handles.reading ? handles.readHandle : handles.writeHandle);
+    wire.offset = offset;
+    wire.flags = hole ? 1 : 0;
+    struct BtrcFSReply reply;
+    int error = fsExchange(session, &wire, null, 0, null, 0, null, 0, &reply, null);
+    if (error == 0) { *position = reply.count; }
+    return error;
+}
+
+@noThrow int fsReadValue(const struct BtrcFSKitResource* session, int operation, long node,
+    const void* name, size_t length, struct FSKitBytes* output) {
+    struct BtrcFSKitRequest wire;
+    fsRequest(&wire, operation, node, 0);
+    if (operation != BTRC_FS_READLINK) { wire.amount = BtrcFSMaxData; }
+    output->bytes = null;
+    output->capacity = BtrcFSMaxData;
+    output->length = 0;
+    return fsExchange(session, &wire, name, length, null, 0, null, 0, null, output);
+}
+
+@noThrow int fsSetXattr(const struct BtrcFSKitResource* session, long node, const void* name, size_t length,
+    const void* data, size_t size, int policy, bool remove) {
+    if (size > (size_t)BtrcFSMaxData) { return fsTooLarge(); }
+    struct BtrcFSKitRequest wire;
+    fsRequest(&wire, remove ? BTRC_FS_REMOVE_XATTR : BTRC_FS_SET_XATTR, node, 0);
+    wire.flags = policy;
+    wire.amount = (int)size;
+    return fsExchange(session, &wire, name, length, null, 0, data, size, null, null);
+}
+
+@noThrow int fsXattrNames(void* names, const char* bytes, size_t length) {
+    size_t offset = 0;
+    while (offset < length) {
+        size_t count = strnlen(bytes + offset, length - offset);
+        if (count == (size_t)0 || count == length - offset) { return fsBadData(); }
+        fsAddXattr(names, bytes + offset, count);
+        offset += count + (size_t)1;
+    }
+    return 0;
+}
+
+@noThrow int fsListXattrs(const struct BtrcFSKitResource* session, long node, void* names) {
+    struct FSKitBytes output;
+    int error = fsReadValue(session, BTRC_FS_LIST_XATTR, node, null, 0, &output);
+    if (error != 0) { return error; }
+    error = fsXattrNames(names, (const char*)output.bytes, (size_t)output.length);
+    free(output.bytes);
+    return error;
+}
+
+struct FSKitListing {
+    void* volume;
+    void* packer;
+    long node;
+    long offset;
+    bool attributes;
+    bool full;
+};
+
+@noThrow int fsListPage(const struct BtrcFSKitResource* session, struct FSKitListing* list, const struct FSKitBytes* page) {
+    if ((size_t)page->length % sizeof(struct BtrcFSDirEntry) != (size_t)0) { return fsBadData(); }
+    long start = list->offset;
+    const struct BtrcFSDirEntry* rows = (const struct BtrcFSDirEntry*)page->bytes;
+    for (size_t i = 0; i < (size_t)page->length / sizeof(struct BtrcFSDirEntry); i++) {
+        const struct BtrcFSDirEntry* row = rows + i;
+        size_t length = strnlen(row->name, (size_t)BtrcFSMaxName);
+        if (length == (size_t)BtrcFSMaxName || row->next == 0) { return fsBadData(); }
+        list->offset = row->next;
+        struct BtrcFSReply found;
+        if (list->attributes) {
+            if (strcmp(row->name, ".") == 0 || strcmp(row->name, "..") == 0) { continue; }
+            if (!fsValidName(row->name)) { return fsInvalid(); }
+            struct BtrcFSKitRequest lookup;
+            fsRequest(&lookup, BTRC_FS_LOOKUP, list->node, 0);
+            int error = fsExchange(session, &lookup, row->name, length, null, 0, null, 0, &found, null);
+            if (error == fsNoEntry()) { continue; }
+            if (error != 0) { return error; }
+            fsForget(session, found.node, 1);
+        }
+        if (!fsPack(list->volume, list->packer, row, list->attributes ? &found : null)) {
+            list->full = true;
+            return 0;
+        }
+    }
+    return start == list->offset ? fsBadData() : 0;
+}
+
+@noThrow int fsEnumerate(const struct BtrcFSKitResource* session, struct FSKitListing* list,
+    uint64_t cookie, uint64_t verifier, uint64_t* version) {
+    *version = 1;
+    struct BtrcFSReply reply;
+    int error = fsSimple(session, BTRC_FS_ATTRIBUTES, list->node, 0, 0, 0, &reply);
+    if (error != 0) { return error; }
+    uint64_t value = (uint64_t)reply.attributes.modified * 1000000000ULL + (uint64_t)reply.attributes.modifiedNanos + 1ULL;
+    if (value != 0ULL) { *version = value; }
+    if (cookie > 0x7fffffffffffffffULL || (verifier != 0ULL && verifier != *version)) { return fsStale(); }
+    error = fsSimple(session, BTRC_FS_OPEN_DIR, list->node, 0, 0, 0, &reply);
+    if (error != 0) { return error; }
+    struct BtrcFSKitRequest wire;
+    fsRequest(&wire, BTRC_FS_LIST, list->node, reply.handle);
+    list->offset = (long)cookie;
+    list->full = false;
+    while (!list->full) {
+        wire.offset = list->offset;
+        struct FSKitBytes page;
+        page.bytes = null;
+        page.capacity = BtrcFSMaxData;
+        error = fsExchange(session, &wire, null, 0, null, 0, null, 0, null, &page);
+        if (error != 0 || page.length == 0) { break; }
+        error = fsListPage(session, list, &page);
+        free(page.bytes);
+        if (error != 0) { break; }
+    }
+    int closed = fsSimple(session, BTRC_FS_CLOSE_DIR, list->node, reply.handle, 0, 0, null);
+    return error != 0 ? error : closed;
+}
+
+@noThrow uint64_t fsVisibleAttributes(struct BtrcFSAttributes* attributes, const struct BtrcFSKitResource* session, long node) {
+    if (node == 1 && session->allowOthers == 0) {
+        attributes->permissions &= 0o700;
+        attributes->user = session->uid;
+        attributes->group = session->gid;
+    }
+    return (uint64_t)attributes->blocks * 512ULL;
+}
+
+// The wire updates both owner IDs together. Preserve the unrequested
+// field when FSKit changes only one.
+struct FSKitChange {
+    struct BtrcFSAttributes attributes;
+    uint64_t size;
+    bool setUser;
+    bool setGroup;
+    bool setMode;
+    bool setSize;
+    bool setAccessed;
+    bool setModified;
+};
+
+enum { FS_MODE = 1, FS_OWNER = 2, FS_SIZE = 4, FS_ACCESSED = 8, FS_MODIFIED = 16 };
+
+@noThrow int fsChange(const struct BtrcFSKitResource* session, long node, const struct FSKitChange* change,
+    struct BtrcFSReply* reply) {
+    struct BtrcFSKitRequest request;
+    fsRequest(&request, BTRC_FS_CHANGE, node, 0);
+    request.attributes = change->attributes;
+    if (change->setMode) { request.flags |= FS_MODE; }
+    if (change->setAccessed) { request.flags |= FS_ACCESSED; }
+    if (change->setModified) { request.flags |= FS_MODIFIED; }
+    if (change->setUser || change->setGroup) {
+        struct BtrcFSReply old;
+        int error = fsSimple(session, BTRC_FS_ATTRIBUTES, node, 0, 0, 0, &old);
+        if (error != 0) { return error; }
+        request.flags |= FS_OWNER;
+        if (!change->setUser) { request.attributes.user = old.attributes.user; }
+        if (!change->setGroup) { request.attributes.group = old.attributes.group; }
+    }
+    if (change->setSize) {
+        if (change->size > 0x7fffffffffffffffULL) { return fsFileTooLarge(); }
+        request.flags |= FS_SIZE;
+        request.attributes.size = (long)change->size;
+    }
+    if (request.flags == 0) { request.operation = BTRC_FS_ATTRIBUTES; }
+    return fsExchange(session, &request, null, 0, null, 0, null, 0, reply, null);
+}
+
+@noThrow int fsCreateItem(const struct BtrcFSKitResource* session, long parent, const void* name, size_t length,
+    bool file, int mode, int flags, struct FSKitChange* change, long* node) {
+    struct BtrcFSKitRequest wire;
+    fsRequest(&wire, file ? BTRC_FS_CREATE : BTRC_FS_MKDIR, parent, 0);
+    wire.mode = mode;
+    wire.flags = flags;
+    struct BtrcFSReply reply;
+    int error = fsExchange(session, &wire, name, length, null, 0, null, 0, &reply, null);
+    if (error != 0) { return error; }
+    *node = reply.node;
+    if (file) { error = fsSimple(session, BTRC_FS_CLOSE, *node, reply.handle, 0, 0, null); }
+    if (error == 0 && *node <= 0) { error = fsBadData(); }
+    if (error == 0) { error = fsChange(session, *node, change, &reply); }
+    if (error != 0) {
+        fsRequest(&wire, file ? BTRC_FS_REMOVE : BTRC_FS_RMDIR, parent, 0);
+        fsExchange(session, &wire, name, length, null, 0, null, 0, null, null);
+        if (*node > 0) { fsForget(session, *node, 1); }
+    }
+    return error;
+}

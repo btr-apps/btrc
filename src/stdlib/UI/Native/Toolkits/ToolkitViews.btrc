@@ -1,0 +1,370 @@
+//! Composite views share event payloads, layout changes and row ranges.
+//! The toolkit keeps its own widgets, model storage and scheduling hooks.
+
+struct BtrcShimControl;
+struct Table;
+@noThrow void* memset(void* memory, int byte, size_t bytes);
+@noThrow void sendViewEvent(struct BtrcShimControl* view, struct BtrcShimEvent* event, const char* text);
+
+enum { KIND_HOST = 0x484f5354, KIND_TOOLBAR, KIND_SPLIT, KIND_TABLE, KIND_POPOVER, KIND_DIALOG, KIND_TABS };
+enum { CONTENT_PANE = 1, MAX_PANES = 3 };
+
+@noThrow
+void viewEvent(struct BtrcShimControl* view, unsigned int type, int item, int detail, bool down, const char* text) {
+	struct BtrcShimEvent event;
+	memset(&event, 0, sizeof(struct BtrcShimEvent));
+	event.type = type;
+	event.data1 = item;
+	event.data2 = detail;
+	event.down = down ? 1 : 0;
+	sendViewEvent(view, &event, text);
+}
+
+@noThrow
+void viewAction(struct BtrcShimControl* view, unsigned int type, int item) {
+	viewEvent(view, type, item, 0, false, null);
+}
+
+@noThrow
+void viewToggle(struct BtrcShimControl* view, unsigned int type, int item, bool on) {
+	viewEvent(view, type, item, on ? 1 : 0, on, null);
+}
+
+@noThrow
+void viewSearch(struct BtrcShimControl* view, int item, const char* text) {
+	viewEvent(view, BTRC_SHIM_EVENT_TOOLBAR_SEARCH, item, 0, false, text);
+}
+
+@noThrow
+void tabMoved(struct BtrcShimControl* view, int number, int position) {
+	viewEvent(view, BTRC_SHIM_EVENT_TAB_MOVED, number, position, false, null);
+}
+
+@noThrow
+int tabPosition(int index, int count) {
+	return index < 0 || index > count ? count : index;
+}
+
+struct ViewFrame {
+	int width;
+	int height;
+	double x;
+	double y;
+	int exposed;
+	bool reported;
+};
+
+@noThrow
+int viewExposure(bool visible, int width, int height) {
+	return visible && width > 0 && height > 0 ? 1 : -1;
+}
+
+// Only an actual width change needs a second notification for a split.
+@noThrow
+bool reportViewFrame(struct BtrcShimControl* view, int index, struct ViewFrame* frame,
+		int width, int height, double x, double y, int exposed, bool reportInitialWidth) {
+	bool resized = frame->width != width || (!frame->reported && reportInitialWidth);
+	if (frame->reported && !resized && frame->height == height && frame->x == x &&
+			frame->y == y && frame->exposed == exposed) { return false; }
+	frame->width = width;
+	frame->height = height;
+	frame->x = x;
+	frame->y = y;
+	frame->exposed = exposed;
+	frame->reported = true;
+	struct BtrcShimEvent event;
+	memset(&event, 0, sizeof(struct BtrcShimEvent));
+	event.type = BTRC_SHIM_EVENT_HOST_RESIZED;
+	event.data1 = index;
+	event.data2 = exposed;
+	event.x = (float)width;
+	event.y = (float)height;
+	event.wheelX = (float)x;
+	event.wheelY = (float)y;
+	sendViewEvent(view, &event, null);
+	return resized;
+}
+
+@noThrow
+void splitResized(struct BtrcShimControl* view, int pane, int width) {
+	struct BtrcShimEvent event;
+	memset(&event, 0, sizeof(struct BtrcShimEvent));
+	event.type = BTRC_SHIM_EVENT_SPLIT_RESIZED;
+	event.data1 = pane;
+	event.x = (float)width;
+	sendViewEvent(view, &event, null);
+}
+
+struct Column {
+	int column;
+	unsigned int flags;
+	void* view;
+};
+
+struct ColumnSpan {
+	const struct Column* data;
+	int count;
+};
+
+@noThrow
+int viewColumn(struct ColumnSpan columns, int number) {
+	for (int i = 0; i < columns.count; i++) {
+		if (columns.data[i].column == number) { return i; }
+	}
+	return -1;
+}
+
+struct ColumnStyle {
+	bool resizable;
+	bool sortable;
+	bool editable;
+	bool checkBox;
+	int width;
+};
+
+@noThrow
+struct ColumnStyle columnStyle(unsigned int flags, double width) {
+	struct ColumnStyle style;
+	style.resizable = (flags & BTRC_SHIM_TABLE_RESIZABLE) != 0u;
+	style.sortable = (flags & BTRC_SHIM_TABLE_SORTABLE) != 0u;
+	style.editable = (flags & BTRC_SHIM_TABLE_EDITABLE) != 0u;
+	style.checkBox = (flags & BTRC_SHIM_TABLE_CHECK_BOX) != 0u;
+	style.width = width > 0.0 ? (int)(width + 0.5) : -1;
+	return style;
+}
+
+@noThrow
+bool tableSort(struct BtrcShimControl* view, const struct Column* column, bool ascending) {
+	if (column == null || (column->flags & BTRC_SHIM_TABLE_SORTABLE) == 0u) { return false; }
+	viewToggle(view, BTRC_SHIM_EVENT_TABLE_SORT, column->column, ascending);
+	return true;
+}
+
+struct Outline {
+	int depth;
+	bool expandable;
+	bool expanded;
+};
+
+@noThrow
+struct Outline rowOutline(int depth, bool expandable, bool expanded) {
+	struct Outline outline;
+	outline.depth = depth > 0 ? depth : 0;
+	outline.expandable = expandable;
+	outline.expanded = expanded;
+	return outline;
+}
+
+@noThrow
+bool hasOutline(struct Outline outline) {
+	return outline.depth != 0 || outline.expandable || outline.expanded;
+}
+
+@noThrow
+bool expandRow(struct BtrcShimControl* view, int row, struct Outline outline) {
+	if (!outline.expandable) { return false; }
+	viewToggle(view, BTRC_SHIM_EVENT_TABLE_EXPANDED, row, !outline.expanded);
+	return true;
+}
+
+@noThrow
+void changeCheck(struct BtrcShimControl* view, int row, int column, bool on) {
+	viewEvent(view, BTRC_SHIM_EVENT_TABLE_TOGGLED, row, column, on, null);
+}
+
+@noThrow
+void editCell(struct BtrcShimControl* view, int row, int column, const char* text) {
+	viewEvent(view, BTRC_SHIM_EVENT_TABLE_EDITED, row, column, false, text);
+}
+
+struct RowChange {
+	int first;
+	int removed;
+	int added;
+};
+
+@noThrow
+struct RowChange rowChange(int previous, int rows) {
+	struct RowChange change;
+	change.first = previous;
+	change.added = 0;
+	change.removed = 0;
+	if (rows < 0) { return change; }
+	if (rows < previous) {
+		change.first = rows;
+		change.removed = previous - rows;
+	} else {
+		change.first = previous;
+		change.added = rows - previous;
+	}
+	return change;
+}
+
+struct RowSpan {
+	int first;
+	int count;
+};
+
+@noThrow
+bool containsRow(struct RowSpan rows, int row) {
+	return row >= rows.first && (long long)row < (long long)rows.first + rows.count;
+}
+
+@noThrow
+bool tableRow(int rows, int row) { return row >= 0 && row < rows; }
+
+struct TableSelection {
+	int first;
+	int count;
+	bool clear;
+	bool extend;
+};
+
+@noThrow
+struct TableSelection tableSelection(int rows, int first, int count, bool extend) {
+	struct TableSelection selection;
+	selection.first = 0;
+	selection.count = 0;
+	selection.clear = !extend && count <= 0;
+	selection.extend = extend;
+	if (count > 0 && tableRow(rows, first)) {
+		selection.first = first;
+		selection.count = count < rows - first ? count : rows - first;
+	}
+	return selection;
+}
+
+@noThrow int pendingRow(struct Table* table);
+@noThrow bool pendingContains(struct Table* table, int row);
+@noThrow void consumePending(struct Table* table, int first, int count);
+
+// The GTK bitset starts at the minimum. A Qt hash may start mid-run.
+// Never bridge a gap after a jump to a distant viewport.
+@noThrow
+void requestRowsInView(struct BtrcShimControl* view, struct Table* table) {
+	while (true) {
+		int first = pendingRow(table);
+		if (first < 0) { return; }
+		int end = first + 1;
+		while (first > 0 && pendingContains(table, first - 1)) { first--; }
+		while (pendingContains(table, end)) { end++; }
+		consumePending(table, first, end - first);
+		viewEvent(view, BTRC_SHIM_EVENT_TABLE_VISIBLE, first, end - first, false, null);
+	}
+}
+
+enum { POPUP_BOTTOM, POPUP_TOP, POPUP_LEFT, POPUP_RIGHT };
+
+@noThrow
+int popupSide(int edge, bool rightToLeft) {
+	if (edge == BTRC_SHIM_EDGE_TOP) { return POPUP_TOP; }
+	if (edge == BTRC_SHIM_EDGE_LEADING) { return rightToLeft ? POPUP_RIGHT : POPUP_LEFT; }
+	if (edge == BTRC_SHIM_EDGE_TRAILING) { return rightToLeft ? POPUP_LEFT : POPUP_RIGHT; }
+	return POPUP_BOTTOM;
+}
+
+struct ToolItem {
+	int item;
+	void* widget;
+	int kind;
+	bool symbol;
+};
+
+struct ToolSpan {
+	struct ToolItem* data;
+	int count;
+};
+
+@noThrow
+struct ToolItem* viewTool(struct ToolSpan items, int item) {
+	for (int i = 0; i < items.count; i++) {
+		if (items.data[i].item == item) { return &items.data[i]; }
+	}
+	return null;
+}
+
+@noThrow
+const char* viewToolTip(const char* label, const char* hint, bool symbolic) {
+	if (hint != null && hint[0] != 0) { return hint; }
+	return symbolic && label != null && label[0] != 0 ? label : null;
+}
+
+enum { VIEW_BUTTON, VIEW_TOGGLE, VIEW_MENU, VIEW_SEARCH };
+
+
+@noThrow void nativeToolCheck(struct ToolItem* item, bool checked);
+@noThrow void nativeSearchFocus(struct ToolItem* item);
+@noThrow void nativeSearchText(struct ToolItem* item, const char* text);
+
+@noThrow
+void setToolCheck(struct ToolItem* item, bool* silent, bool checked) {
+	if (item == null || item->kind != VIEW_TOGGLE) { return; }
+	bool previous = *silent;
+	*silent = true;
+	nativeToolCheck(item, checked);
+	*silent = previous;
+}
+
+@noThrow
+void focusToolSearch(struct ToolItem* item) {
+	if (item != null && item->kind == VIEW_SEARCH) { nativeSearchFocus(item); }
+}
+
+@noThrow
+void setToolSearch(struct ToolItem* item, bool* silent, const char* text) {
+	if (item == null || item->kind != VIEW_SEARCH) { return; }
+	bool previous = *silent;
+	*silent = true;
+	nativeSearchText(item, text);
+	*silent = previous;
+}
+
+// The model borrows the toolkit's column storage for one synchronous update.
+// A nested update must leave the outer notification guard in place.
+struct ViewModel {
+	struct Table* table;
+	struct ColumnSpan columns;
+	int rows;
+	bool* silent;
+};
+
+@noThrow void nativeChangeRows(struct Table* table, struct RowChange change);
+@noThrow void nativeSelectRows(struct Table* table, struct TableSelection selection);
+@noThrow void nativeSortRows(struct Table* table, int section, bool ascending);
+
+@noThrow
+void changeModelRows(struct ViewModel model, int rows) {
+	if (model.table == null || rows < 0 || rows == model.rows) { return; }
+	struct RowChange change = rowChange(model.rows, rows);
+	bool previous = *model.silent;
+	*model.silent = true;
+	nativeChangeRows(model.table, change);
+	*model.silent = previous;
+}
+
+@noThrow
+int modelCell(struct ViewModel model, int row, int column) {
+	if (!tableRow(model.rows, row)) { return -1; }
+	return viewColumn(model.columns, column);
+}
+
+@noThrow
+void selectModelRows(struct ViewModel model, int first, int count, bool extend) {
+	if (model.table == null) { return; }
+	struct TableSelection selection = tableSelection(model.rows, first, count, extend);
+	if (!selection.clear && selection.count == 0) { return; }
+	bool previous = *model.silent;
+	*model.silent = true;
+	nativeSelectRows(model.table, selection);
+	*model.silent = previous;
+}
+
+@noThrow
+void sortModelRows(struct ViewModel model, int column, bool ascending) {
+	if (model.table == null) { return; }
+	int section = viewColumn(model.columns, column);
+	bool previous = *model.silent;
+	*model.silent = true;
+	nativeSortRows(model.table, section, ascending);
+	*model.silent = previous;
+}

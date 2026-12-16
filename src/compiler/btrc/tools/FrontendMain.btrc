@@ -106,9 +106,9 @@ class FrontendInspectionCommand {
 		FeFrontendResolver resolver = FeFrontendResolver(grammar, stdlib, includeStdlib, strictImports, packages, null, environment);
 		FeResolvedSource resolved = resolver.resolve(source, path);
 		if (self.output.write(resolved.source)) { return 0; }
-		fprintf(stderr, "frontend: error: cannot write standard output\n");
+		Console.error("frontend: error: cannot write standard output");
 		return 1;
 	}
 }
 
-int main(Vector<string> arguments) { return FrontendInspectionCommand(BtrccOutput(stdout)).run(arguments); }
+int main(Vector<string> arguments) { return FrontendInspectionCommand(BtrccOutput()).run(arguments); }

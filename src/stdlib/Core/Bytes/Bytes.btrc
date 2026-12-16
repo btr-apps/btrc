@@ -61,6 +61,12 @@ class Bytes {
 			throw "Bytes capacity overflow";
 		}
 		if (need <= self.cap) { return; }
+		int newCap = self.capacityFor(need);
+		self.data = (char*)__btrc_safe_realloc(self.data, (size_t)newCap);
+		self.cap = newCap;
+	}
+
+	private int capacityFor(int need) {
 		int newCap = self.cap == 0 ? 8 : self.cap;
 		while (newCap < need) {
 			if (newCap > 1073741823) {
@@ -69,8 +75,7 @@ class Bytes {
 				newCap = newCap * 2;
 			}
 		}
-		self.data = (char*)__btrc_safe_realloc(self.data, (size_t)newCap);
-		self.cap = newCap;
+		return newCap;
 	}
 
 	/// Allocated backing capacity in bytes.
@@ -83,6 +88,16 @@ class Bytes {
 	/// @returns true when `length` is 0
 	public bool isEmpty() { return self.len == 0; }
 
+	/// Whether both buffers refer to the same allocated storage.
+	public bool sameStorage(Bytes other) {
+		return other != null && self.data != null && self.data == other.data;
+	}
+
+	// Only writers that have already reserved space may touch the unused tail.
+	private Span<unsigned char> storage() {
+		return Span((unsigned char*)self.data, (size_t)self.cap);
+	}
+
 	/// Returns a mutable zero-copy view of the buffer's bytes.
 	///
 	/// The view borrows this buffer's storage and must not outlive it or be
@@ -90,7 +105,6 @@ class Bytes {
 	///
 	/// @returns a mutable span over the current bytes, or an empty span when empty
 	public Span<unsigned char> asSpan() {
-		if (self.data == null || self.len <= 0) { return Span((unsigned char*)null, (size_t)0); }
 		return Span((unsigned char*)self.data, (size_t)self.len);
 	}
 
@@ -101,7 +115,6 @@ class Bytes {
 	///
 	/// @returns a read-only span over the current bytes, or an empty span when empty
 	public Span<const unsigned char> asConstSpan() {
-		if (self.data == null || self.len <= 0) { return Span((const unsigned char*)null, (size_t)0); }
 		return Span((const unsigned char*)self.data, (size_t)self.len);
 	}
 
@@ -123,7 +136,7 @@ class Bytes {
 		self.len = 0;
 		if (count > 0) {
 			self.reserve(count);
-			memset(self.data, 0, (size_t)count);
+			self.storage().slice((size_t)0, (size_t)count).fill((unsigned char)0);
 			self.len = count;
 		}
 	}
@@ -142,7 +155,7 @@ class Bytes {
 		}
 		if (newLength > self.len) {
 			self.reserve(newLength);
-			memset(self.data + self.len, 0, (size_t)(newLength - self.len));
+			self.storage().slice((size_t)self.len, (size_t)(newLength - self.len)).fill((unsigned char)0);
 		}
 		self.len = newLength;
 	}
@@ -160,7 +173,7 @@ class Bytes {
 		int actual = count < 0 ? self.len - start : count;
 		if (actual < 0 || actual > self.len - start) { throw "Bytes fill count out of bounds"; }
 		if (actual > 0) {
-			memset(self.data + start, value & 255, (size_t)actual);
+			self.asSpan().slice((size_t)start, (size_t)actual).fill((unsigned char)value);
 		}
 	}
 
@@ -213,7 +226,8 @@ class Bytes {
 		if (i < 0 || i >= self.len) {
 			throw f"Bytes index out of bounds: {i} (length={self.len})";
 		}
-		return (int)((unsigned char)self.data[i]);
+		var bytes = self.asConstSpan();
+		return (int)bytes[i];
 	}
 
 	/// Replaces the byte at an offset.
@@ -226,7 +240,8 @@ class Bytes {
 		if (i < 0 || i >= self.len) {
 			throw f"Bytes index out of bounds: {i} (length={self.len})";
 		}
-		self.data[i] = (char)(b & 255);
+		var bytes = self.asSpan();
+		bytes[i] = (unsigned char)b;
 	}
 
 	/// Adds one byte at the end.
@@ -239,7 +254,8 @@ class Bytes {
 			throw "Bytes length overflow";
 		}
 		self.reserve(self.len + 1);
-		self.data[self.len] = (char)(b & 255);
+		var bytes = self.storage();
+		bytes[self.len] = (unsigned char)b;
 		self.len++;
 	}
 
@@ -258,7 +274,7 @@ class Bytes {
 	/// start at `offset`
 	public int readU16LE(int offset) {
 		if (offset < 0 || offset > self.len - 2) { throw "Bytes readU16LE out of bounds"; }
-		return self.get(offset) | (self.get(offset + 1) << 8);
+		return self.loadU16LE((long long)offset);
 	}
 
 	/// Reads an unsigned 16-bit integer stored big-endian at `offset`.
@@ -269,7 +285,7 @@ class Bytes {
 	/// start at `offset`
 	public int readU16BE(int offset) {
 		if (offset < 0 || offset > self.len - 2) { throw "Bytes readU16BE out of bounds"; }
-		return (self.get(offset) << 8) | self.get(offset + 1);
+		return self.loadU16BE((long long)offset);
 	}
 
 	/// Reads an unsigned 32-bit integer stored little-endian at `offset`.
@@ -280,7 +296,7 @@ class Bytes {
 	/// start at `offset`
 	public unsigned int readU32LE(int offset) {
 		if (offset < 0 || offset > self.len - 4) { throw "Bytes readU32LE out of bounds"; }
-		return (unsigned int)self.get(offset) | ((unsigned int)self.get(offset + 1) << 8) | ((unsigned int)self.get(offset + 2) << 16) | ((unsigned int)self.get(offset + 3) << 24);
+		return self.loadU32LE((long long)offset);
 	}
 
 	/// Reads an unsigned 32-bit integer stored big-endian at `offset`.
@@ -291,7 +307,7 @@ class Bytes {
 	/// start at `offset`
 	public unsigned int readU32BE(int offset) {
 		if (offset < 0 || offset > self.len - 4) { throw "Bytes readU32BE out of bounds"; }
-		return ((unsigned int)self.get(offset) << 24) | ((unsigned int)self.get(offset + 1) << 16) | ((unsigned int)self.get(offset + 2) << 8) | (unsigned int)self.get(offset + 3);
+		return self.loadU32BE((long long)offset);
 	}
 
 	/// Reads an unsigned 64-bit integer stored little-endian at `offset`.
@@ -302,11 +318,7 @@ class Bytes {
 	/// start at `offset`
 	public unsigned long long readU64LE(int offset) {
 		if (offset < 0 || offset > self.len - 8) { throw "Bytes readU64LE out of bounds"; }
-		unsigned long long value = 0ULL;
-		for (int i = 0; i < 8; i++) {
-			value = value | ((unsigned long long)self.get(offset + i) << (i * 8));
-		}
-		return value;
+		return self.loadU64LE((long long)offset);
 	}
 
 	/// Reads an unsigned 64-bit integer stored big-endian at `offset`.
@@ -317,19 +329,13 @@ class Bytes {
 	/// start at `offset`
 	public unsigned long long readU64BE(int offset) {
 		if (offset < 0 || offset > self.len - 8) { throw "Bytes readU64BE out of bounds"; }
-		unsigned long long value = 0ULL;
-		for (int i = 0; i < 8; i++) {
-			value = (value << 8) | (unsigned long long)self.get(offset + i);
-		}
-		return value;
+		return self.loadU64BE((long long)offset);
 	}
 
-	/* Fixed-width loads for binary formats. Each checks its range once and
-	 * reads the buffer directly, so a decoder loop pays no per-byte check.
-	 * The messages are literals: a formatted one would make the loads too
-	 * large to inline. */
+	// Fixed-width slices give the compiler constant bounds for each load.
+	// Literal diagnostics keep these methods small enough to inline.
 	/// Reads an unsigned 16-bit integer stored big-endian at `offset`,
-	/// with one range check and a direct load. Unlike `readU16BE` it takes a
+	/// from a fixed-width byte range. Unlike `readU16BE` it takes a
 	/// `long long` offset.
 	///
 	/// @param offset the offset of the first of its 2 bytes
@@ -338,11 +344,12 @@ class Bytes {
 	/// bytes start at `offset`
 	public int loadU16BE(long long offset) {
 		if (offset < 0LL || offset > (long long)self.len - 2LL) { throw "Bytes loadU16BE offset is out of bounds"; }
-		return ((int)(unsigned char)self.data[offset] << 8) | (int)(unsigned char)self.data[offset + 1LL];
+		var bytes = self.asConstSpan().slice((size_t)offset, (size_t)2);
+		return ((int)bytes[0] << 8) | (int)bytes[1];
 	}
 
 	/// Reads an unsigned 16-bit integer stored little-endian at `offset`,
-	/// with one range check and a direct load. Unlike `readU16LE` it takes a
+	/// from a fixed-width byte range. Unlike `readU16LE` it takes a
 	/// `long long` offset.
 	///
 	/// @param offset the offset of the first of its 2 bytes
@@ -351,11 +358,12 @@ class Bytes {
 	/// bytes start at `offset`
 	public int loadU16LE(long long offset) {
 		if (offset < 0LL || offset > (long long)self.len - 2LL) { throw "Bytes loadU16LE offset is out of bounds"; }
-		return (int)(unsigned char)self.data[offset] | ((int)(unsigned char)self.data[offset + 1LL] << 8);
+		var bytes = self.asConstSpan().slice((size_t)offset, (size_t)2);
+		return (int)bytes[0] | ((int)bytes[1] << 8);
 	}
 
 	/// Reads an unsigned 32-bit integer stored big-endian at `offset`,
-	/// with one range check and a direct load. Unlike `readU32BE` it takes a
+	/// from a fixed-width byte range. Unlike `readU32BE` it takes a
 	/// `long long` offset.
 	///
 	/// @param offset the offset of the first of its 4 bytes
@@ -364,11 +372,12 @@ class Bytes {
 	/// bytes start at `offset`
 	public uint loadU32BE(long long offset) {
 		if (offset < 0LL || offset > (long long)self.len - 4LL) { throw "Bytes loadU32BE offset is out of bounds"; }
-		return ((uint)(unsigned char)self.data[offset] << 24) | ((uint)(unsigned char)self.data[offset + 1LL] << 16) | ((uint)(unsigned char)self.data[offset + 2LL] << 8) | (uint)(unsigned char)self.data[offset + 3LL];
+		var bytes = self.asConstSpan().slice((size_t)offset, (size_t)4);
+		return ((uint)bytes[0] << 24) | ((uint)bytes[1] << 16) | ((uint)bytes[2] << 8) | (uint)bytes[3];
 	}
 
 	/// Reads an unsigned 32-bit integer stored little-endian at `offset`,
-	/// with one range check and a direct load. Unlike `readU32LE` it takes a
+	/// from a fixed-width byte range. Unlike `readU32LE` it takes a
 	/// `long long` offset.
 	///
 	/// @param offset the offset of the first of its 4 bytes
@@ -377,11 +386,12 @@ class Bytes {
 	/// bytes start at `offset`
 	public uint loadU32LE(long long offset) {
 		if (offset < 0LL || offset > (long long)self.len - 4LL) { throw "Bytes loadU32LE offset is out of bounds"; }
-		return (uint)(unsigned char)self.data[offset] | ((uint)(unsigned char)self.data[offset + 1LL] << 8) | ((uint)(unsigned char)self.data[offset + 2LL] << 16) | ((uint)(unsigned char)self.data[offset + 3LL] << 24);
+		var bytes = self.asConstSpan().slice((size_t)offset, (size_t)4);
+		return (uint)bytes[0] | ((uint)bytes[1] << 8) | ((uint)bytes[2] << 16) | ((uint)bytes[3] << 24);
 	}
 
 	/// Reads an unsigned 64-bit integer stored big-endian at `offset`,
-	/// with one range check and a direct load. Unlike `readU64BE` it takes a
+	/// from a fixed-width byte range. Unlike `readU64BE` it takes a
 	/// `long long` offset.
 	///
 	/// @param offset the offset of the first of its 8 bytes
@@ -390,11 +400,12 @@ class Bytes {
 	/// bytes start at `offset`
 	public unsigned long long loadU64BE(long long offset) {
 		if (offset < 0LL || offset > (long long)self.len - 8LL) { throw "Bytes loadU64BE offset is out of bounds"; }
-		return ((unsigned long long)(unsigned char)self.data[offset] << 56) | ((unsigned long long)(unsigned char)self.data[offset + 1LL] << 48) | ((unsigned long long)(unsigned char)self.data[offset + 2LL] << 40) | ((unsigned long long)(unsigned char)self.data[offset + 3LL] << 32) | ((unsigned long long)(unsigned char)self.data[offset + 4LL] << 24) | ((unsigned long long)(unsigned char)self.data[offset + 5LL] << 16) | ((unsigned long long)(unsigned char)self.data[offset + 6LL] << 8) | (unsigned long long)(unsigned char)self.data[offset + 7LL];
+		var bytes = self.asConstSpan().slice((size_t)offset, (size_t)8);
+		return ((unsigned long long)bytes[0] << 56) | ((unsigned long long)bytes[1] << 48) | ((unsigned long long)bytes[2] << 40) | ((unsigned long long)bytes[3] << 32) | ((unsigned long long)bytes[4] << 24) | ((unsigned long long)bytes[5] << 16) | ((unsigned long long)bytes[6] << 8) | (unsigned long long)bytes[7];
 	}
 
 	/// Reads an unsigned 64-bit integer stored little-endian at `offset`,
-	/// with one range check and a direct load. Unlike `readU64LE` it takes a
+	/// from a fixed-width byte range. Unlike `readU64LE` it takes a
 	/// `long long` offset.
 	///
 	/// @param offset the offset of the first of its 8 bytes
@@ -403,44 +414,40 @@ class Bytes {
 	/// bytes start at `offset`
 	public unsigned long long loadU64LE(long long offset) {
 		if (offset < 0LL || offset > (long long)self.len - 8LL) { throw "Bytes loadU64LE offset is out of bounds"; }
-		return (unsigned long long)(unsigned char)self.data[offset] | ((unsigned long long)(unsigned char)self.data[offset + 1LL] << 8) | ((unsigned long long)(unsigned char)self.data[offset + 2LL] << 16) | ((unsigned long long)(unsigned char)self.data[offset + 3LL] << 24) | ((unsigned long long)(unsigned char)self.data[offset + 4LL] << 32) | ((unsigned long long)(unsigned char)self.data[offset + 5LL] << 40) | ((unsigned long long)(unsigned char)self.data[offset + 6LL] << 48) | ((unsigned long long)(unsigned char)self.data[offset + 7LL] << 56);
+		var bytes = self.asConstSpan().slice((size_t)offset, (size_t)8);
+		return (unsigned long long)bytes[0] | ((unsigned long long)bytes[1] << 8) | ((unsigned long long)bytes[2] << 16) | ((unsigned long long)bytes[3] << 24) | ((unsigned long long)bytes[4] << 32) | ((unsigned long long)bytes[5] << 40) | ((unsigned long long)bytes[6] << 48) | ((unsigned long long)bytes[7] << 56);
 	}
 
-	private const unsigned char* packedStart(int offset, int count, int width) {
+	private Span<const unsigned char> packedBytes(int offset, int count, int width) {
 		if (offset < 0 || offset > self.len || count < 0 || count > (self.len - offset) / width) { throw "Bytes packed read out of bounds"; }
-		if (count == 0) { return null; }
-		return (const unsigned char*)self.data + offset;
+		return self.asConstSpan().slice((size_t)offset, (size_t)(count * width));
 	}
 
 	/// Reads count unsigned 16-bit samples into target, starting at targetOffset.
 	public void readU16Into(int offset, Array<unsigned short> target, int targetOffset, int count, ByteOrder order) {
 		if (target == null) { throw "Missing packed word destination"; }
-		var first = self.packedStart(offset, count, 2);
-		Span<const unsigned char> source = Span(first, count * 2);
+		var source = self.packedBytes(offset, count, 2);
 		target.copyPackedScalars(targetOffset, source, order == BIG_ENDIAN_ORDER);
 	}
 
 	/// Reads count unsigned 32-bit samples into target, starting at targetOffset.
 	public void readU32Into(int offset, Array<uint> target, int targetOffset, int count, ByteOrder order) {
 		if (target == null) { throw "Missing packed word destination"; }
-		var first = self.packedStart(offset, count, 4);
-		Span<const unsigned char> source = Span(first, count * 4);
+		var source = self.packedBytes(offset, count, 4);
 		target.copyPackedScalars(targetOffset, source, order == BIG_ENDIAN_ORDER);
 	}
 
 	/// Widens count binary16 samples into target.
 	public void readF16Into(int offset, Array<float> target, int targetOffset, int count, ByteOrder order) {
 		if (target == null) { throw "Missing packed word destination"; }
-		var first = self.packedStart(offset, count, 2);
-		Span<const unsigned char> source = Span(first, count * 2);
+		var source = self.packedBytes(offset, count, 2);
 		target.copyPackedWords(targetOffset, source, 2, order == BIG_ENDIAN_ORDER, PackedSample.binary16);
 	}
 
 	/// Reinterprets count binary32 samples into target, preserving their bits.
 	public void readF32Into(int offset, Array<float> target, int targetOffset, int count, ByteOrder order) {
 		if (target == null) { throw "Missing packed word destination"; }
-		var first = self.packedStart(offset, count, 4);
-		Span<const unsigned char> source = Span(first, count * 4);
+		var source = self.packedBytes(offset, count, 4);
 		target.copyPackedScalars(targetOffset, source, order == BIG_ENDIAN_ORDER);
 	}
 
@@ -452,7 +459,7 @@ class Bytes {
 		if ((size_t)length > (size_t)(2147483646 - self.len) / sizeof(T)) { throw "Bytes length overflow"; }
 		int count = length * (int)sizeof(T);
 		self.reserve(self.len + count);
-		samples.copyPackedScalarsTo(offset, Span((unsigned char*)self.data + self.len, (size_t)count), order == BIG_ENDIAN_ORDER);
+		samples.copyPackedScalarsTo(offset, self.storage().slice((size_t)self.len, (size_t)count), order == BIG_ENDIAN_ORDER);
 		self.len += count;
 	}
 
@@ -584,17 +591,30 @@ class Bytes {
 	/// @throws "Bytes length overflow" when the result would pass 2147483646
 	/// bytes
 	public void appendBytes(Bytes other) {
-		if (other == null || other.len == 0) { return; }
-		int count = other.len;
-		if (count > 2147483646 - self.len) {
-			throw "Bytes length overflow";
+		if (other != null) { self.appendSlice(other, 0, other.len); }
+	}
+
+	/// Appends a borrowed byte range, including a range of this buffer.
+	/// A growing append invalidates any previous views into this buffer.
+	public void appendSpan(Span<const unsigned char> source) {
+		if (source.length == (size_t)0) { return; }
+		if (source.length > (size_t)(2147483646 - self.len)) { throw "Bytes length overflow"; }
+		int nextLength = self.len + (int)source.length;
+		if (nextLength > self.cap) {
+			// Source may alias our storage. Fill the new buffer while both
+			// views are live, then retire the old allocation.
+			int nextCap = self.capacityFor(nextLength);
+			char* next = (char*)__btrc_safe_realloc(null, (size_t)nextCap);
+			var bytes = Span(next, (size_t)nextLength).asBytes();
+			if (self.len > 0) { bytes.slice((size_t)0, (size_t)self.len).copyFrom(self.asConstSpan()); }
+			bytes.sliceFrom((size_t)self.len).copyFrom(source);
+			free(self.data);
+			self.data = next;
+			self.cap = nextCap;
+		} else {
+			self.storage().slice((size_t)self.len, source.length).copyFrom(source);
 		}
-		int oldLength = self.len;
-		self.reserve(oldLength + count);
-		/* memmove makes self-append well-defined after reserve updates the
-         * shared object's data pointer. */
-		memmove(self.data + oldLength, other.data, (size_t)count);
-		self.len = oldLength + count;
+		self.len = nextLength;
 	}
 
 	/// The address of the backing storage, for passing to C.
@@ -616,24 +636,7 @@ class Bytes {
 	/// bytes
 	public void appendRaw(char* p, int n) {
 		if (p == null || n <= 0) { return; }
-		if (n > 2147483646 - self.len) {
-			throw "Bytes length overflow";
-		}
-		int oldLength = self.len;
-		int newLength = oldLength + n;
-		if (newLength > self.cap) {
-			/* p is allowed to point into this buffer. Preserve it before a
-             * realloc can invalidate the address; external sources take the
-             * same bounded path only when capacity grows. */
-			char* snapshot = (char*)__btrc_safe_realloc(NULL, (size_t)n);
-			memcpy(snapshot, p, (size_t)n);
-			self.reserve(newLength);
-			memcpy(self.data + oldLength, snapshot, (size_t)n);
-			free(snapshot);
-		} else {
-			memmove(self.data + oldLength, p, (size_t)n);
-		}
-		self.len = newLength;
+		self.appendSpan(Span(p, (size_t)n).asBytes());
 	}
 
 	/// A copy of the bytes from `start` up to, not including, `end`.
@@ -652,7 +655,7 @@ class Bytes {
 		if (end > self.len) { end = self.len; }
 		Bytes result = Bytes();
 		if (start < end) {
-			result.appendRaw(self.data + start, end - start);
+			result.appendSlice(self, start, end - start);
 		}
 		return result;
 	}
@@ -669,7 +672,11 @@ class Bytes {
 		if (start < 0 || count > other.len - start) {
 			throw "Bytes slice out of bounds";
 		}
-		self.appendRaw(other.data + start, count);
+		if (count > 2147483646 - self.len) { throw "Bytes length overflow"; }
+		// Take both views after reserve so self-append survives relocation.
+		self.reserve(self.len + count);
+		self.storage().slice((size_t)self.len, (size_t)count).copyFrom(other.asConstSpan().slice((size_t)start, (size_t)count));
+		self.len += count;
 	}
 
 	/// Copies `count` bytes of this buffer over bytes that `dst` already holds.
@@ -691,7 +698,7 @@ class Bytes {
 		if (srcOffset < 0 || count > self.len - srcOffset || dstOffset < 0 || count > dst.len - dstOffset) {
 			throw "Bytes copyInto out of bounds";
 		}
-		memmove(dst.data + dstOffset, self.data + srcOffset, (size_t)count);
+		dst.asSpan().slice((size_t)dstOffset, (size_t)count).copyFrom(self.asConstSpan().slice((size_t)srcOffset, (size_t)count));
 	}
 
 	/// Copies `count` bytes of `src` over bytes that this buffer already holds.
@@ -713,7 +720,7 @@ class Bytes {
 		if (dstOffset < 0 || count > self.len - dstOffset || srcOffset < 0 || count > src.len - srcOffset) {
 			throw "Bytes copyFrom out of bounds";
 		}
-		memmove(self.data + dstOffset, src.data + srcOffset, (size_t)count);
+		self.asSpan().slice((size_t)dstOffset, (size_t)count).copyFrom(src.asConstSpan().slice((size_t)srcOffset, (size_t)count));
 	}
 
 	/// Whether the buffer begins with the bytes of `prefix`.
@@ -724,7 +731,7 @@ class Bytes {
 	public bool startsWith(Bytes prefix) {
 		if (prefix == null || prefix.len > self.len) { return false; }
 		if (prefix.len == 0) { return true; }
-		return memcmp(self.data, prefix.data, (size_t)prefix.len) == 0;
+		return self.asConstSpan().slice((size_t)0, (size_t)prefix.len).equals(prefix.asConstSpan());
 	}
 
 	/// Whether a range of this buffer holds the same bytes as a range of
@@ -742,7 +749,7 @@ class Bytes {
 		int actual = count < 0 ? other.len - otherOffset : count;
 		if (actual < 0 || actual > self.len - offset || actual > other.len - otherOffset) { return false; }
 		if (actual == 0) { return true; }
-		return memcmp(self.data + offset, other.data + otherOffset, (size_t)actual) == 0;
+		return self.asConstSpan().slice((size_t)offset, (size_t)actual).equals(other.asConstSpan().slice((size_t)otherOffset, (size_t)actual));
 	}
 
 	/// The offset of the first byte equal to `value`, searching from `start`.
@@ -776,7 +783,8 @@ class Bytes {
 		int textLength = Strings.checkedLength(text);
 		if (offset > textLength - count) { return false; }
 		if (count == 0) { return true; }
-		return memcmp(self.data, (char*)text + offset, (size_t)count) == 0;
+		var bytes = Span((const unsigned char*)text, (size_t)textLength);
+		return self.asConstSpan().equals(bytes.slice((size_t)offset, (size_t)count));
 	}
 
 	/// Whether both buffers hold the same bytes; `==` compares the same way.
@@ -791,7 +799,7 @@ class Bytes {
 		if ((void*)self == null || other == null) { return false; }
 		if (self.len != other.len) { return false; }
 		if (self.len == 0) { return true; }
-		return memcmp(self.data, other.data, (size_t)self.len) == 0;
+		return self.asConstSpan().equals(other.asConstSpan());
 	}
 
 	public bool __ne__(Bytes? other) { return !self.__eq__(other); }
@@ -806,21 +814,21 @@ class Bytes {
 	/// @returns true for an empty buffer
 	/// @see UTF8.width
 	public bool isNulFreeUtf8() {
+		var bytes = self.asConstSpan();
 		int index = 0;
 		while (index < self.len) {
 			/* Eight ASCII bytes, none of them NUL, at a time: text is mostly
 			 * that, and a word test is exact for both conditions. */
 			if (self.len - index >= 8) {
-				unsigned long long word = 0ULL;
-				memcpy(&word, self.data + index, (size_t)8);
+				unsigned long long word = self.loadU64LE((long long)index);
 				if ((word & 0x8080808080808080ULL) == 0ULL && ((word - 0x0101010101010101ULL) & ~word & 0x8080808080808080ULL) == 0ULL) {
 					index = index + 8;
 					continue;
 				}
 			}
-			int width = UTF8.width(self.data, self.len, index);
-			if (width == 0 || self.data[index] == '\0') { return false; }
-			index += width;
+			var scalar = UTF8.scalarIn(bytes, index);
+			if (scalar.width == 0 || scalar.codePoint == 0) { return false; }
+			index += scalar.width;
 		}
 		return true;
 	}
@@ -833,15 +841,9 @@ class Bytes {
 	/// @returns the text; "" for an empty buffer or one that starts with NUL
 	/// @see toStringLossy
 	public string toString() {
-		int n = self.len;
-		if (n > 0) {
-			char* nul = (char*)memchr(self.data, 0, (size_t)n);
-			if (nul != NULL) { n = (int)(nul - self.data); }
-		}
-		char* out = (char*)__btrc_safe_realloc(NULL, (size_t)n + (size_t)1);
-		if (n > 0) { memcpy(out, self.data, (size_t)n); }
-		out[n] = '\0';
-		return __btrc_string_adopt(out);
+		int nul = self.findByte(0);
+		if (nul < 0) { return self.toStringLossy(); }
+		return Strings.fromSpan(self.asConstSpan().slice((size_t)0, (size_t)nul));
 	}
 
 	/// Every byte, copied into a new string with a NUL added at the end.
@@ -852,12 +854,7 @@ class Bytes {
 	///
 	/// @returns the copy; "" for an empty buffer
 	/// @see isNulFreeUtf8
-	public string toStringLossy() {
-		char* out = (char*)__btrc_safe_realloc(NULL, (size_t)self.len + (size_t)1);
-		if (self.len > 0) { memcpy(out, self.data, (size_t)self.len); }
-		out[self.len] = '\0';
-		return __btrc_string_adopt(out);
-	}
+	public string toStringLossy() { return Strings.fromSpan(self.asConstSpan()); }
 
 	/// A new buffer holding the bytes of a string, without its terminating NUL.
 	///
@@ -875,9 +872,15 @@ class Bytes {
 			if (length > (size_t)2147483646) {
 				throw "Bytes source string exceeds supported range";
 			}
-			int n = (int)length;
-			result.appendRaw((char*)s, n);
+			result.appendSpan(Span((const unsigned char*)s, length));
 		}
+		return result;
+	}
+
+	/// Copies the entire borrowed byte range into a new buffer.
+	class Bytes fromSpan(Span<const unsigned char> source) {
+		Bytes result = Bytes();
+		result.appendSpan(source);
 		return result;
 	}
 

@@ -1,0 +1,2259 @@
+//! Portable control state and pixel layout. The Win32 adapter owns HWNDs,
+//! converts labels to UTF-16 and dispatches native messages and painting.
+
+struct WinRect {
+	int left;
+	int top;
+	int right;
+	int bottom;
+};
+
+struct BtrcShimControl;
+struct BtrcShimWindow;
+
+// Native placement records.
+
+struct BtrcShimWindow {
+	unsigned int id;
+	void* handle;
+	struct BtrcWinPlacement placement;
+	struct BtrcShimControl* toolbar;
+	struct BtrcShimControl* split;
+	int batchDepth;
+	bool batchRedrawPending;
+};
+
+@noThrow int PtInRegion(void* region, int x, int y);
+@noThrow void free(void* address);
+@noThrow void* malloc(size_t bytes);
+@noThrow void* memcpy(void* destination, const void* source, size_t bytes);
+@noThrow void* realloc(void* address, size_t bytes);
+@noThrow size_t strlen(const char* text);
+@noThrow double btrcWinScale(void* handle);
+@noThrow void btrcWinControlAdopt(struct BtrcShimControl* control, struct BtrcShimWindow* window);
+@noThrow void btrcWinReshapeAbove(void* handle);
+@noThrow void* SetParent(void* handle, void* parent);
+@noThrow int ReleaseCapture();
+@noThrow unsigned int GetDpiForSystem();
+@noThrow unsigned int GetDpiForWindow(void* handle);
+@noThrow void* btrcWinLookDefaultFont(unsigned int dpi);
+@noThrow void* btrcWinLookFont(double size, bool bold, unsigned int dpi);
+@noThrow int DeleteObject(void* object);
+@noThrow void* winCurrentFont(void* handle);
+@noThrow void winUseFont(void* handle, void* font, bool redraw);
+@noThrow int EnableWindow(void* handle, int enabled);
+@noThrow bool btrcWinIsDark();
+@noThrow void btrcWinLookControl(void* handle, int theme, bool dark);
+@noThrow void btrcWinForget(struct BtrcShimControl* control);
+@noThrow void winDestroyHandle(void* handle);
+@noThrow void winReleaseHost(struct BtrcShimControl* control);
+@noThrow struct BtrcShimControl* winAllocateControl();
+@noThrow void* winCreateHandle(const struct BtrcShimControl* control, const void* title, const void* hostClass);
+@noThrow void winAttachControl(struct BtrcShimControl* control, void* handle);
+@noThrow void winSubclass(struct BtrcShimControl* control, void* handle);
+@noThrow void winSetRange(void* handle, bool slider, int range);
+@noThrow void winSetLevel(void* handle, int position, bool warning, bool critical);
+@noThrow void winSetScroll(void* handle, int last, uint32_t page, int position);
+@noThrow void btrcWinSelectApplyHeight(struct BtrcShimControl* control, int height);
+@noThrow void* winBeginRegion(const struct WinRect* local, int width, int height, int corner);
+@noThrow void winCutRegion(void* region, const struct WinRect* area);
+@noThrow void winCutDescendants(void* region, void* handle);
+@noThrow bool winInstallRegion(void* handle, void* region);
+@noThrow void winControlVisible(void* handle, bool visible);
+@noThrow void* winSiblingAbove(void* handle);
+@noThrow void* BeginDeferWindowPos(int changes);
+@noThrow int EndDeferWindowPos(void* batch);
+@noThrow bool winPosition(void** batch, const struct BtrcShimControl* control, void* above, bool restack);
+@noThrow void winRaiseToolbar(void* window, void* toolbar);
+@noThrow void btrcWinFail(const char* message);
+@noThrow bool btrcWinPush(const struct BtrcShimEvent* event, const char* text);
+@noThrow void* SetFocus(void* handle);
+@noThrow void* SetCapture(void* handle);
+@noThrow int IsWindowEnabled(void* handle);
+@noThrow void winInvalidate(void* handle);
+@noThrow int winClientWidth(void* handle);
+@noThrow bool winAltDown();
+@noThrow void winClick(void* handle);
+@noThrow double btrcWinSliderAt(const struct BtrcShimControl* slider, int x);
+@noThrow void* btrcWinWide(const char* text);
+@noThrow void winRedrawEnabled(void* handle, bool enabled);
+@noThrow void winRedrawAll(void* handle);
+@noThrow void winButtonMargin(void* handle, int margin);
+@noThrow void winLabelStyle(void* handle, int alignment, bool wrapping);
+@noThrow bool winIsChecked(void* handle);
+@noThrow int winMenuSelection(void* handle);
+@noThrow bool winMenuOpen(void* handle);
+@noThrow bool winEscapeDown();
+@noThrow void winMenuSelect(void* handle, int index);
+@noThrow int winTrackPosition(void* handle);
+@noThrow void winSliderShow(void* handle, int position);
+@noThrow void winSetButtonState(void* handle, bool selected);
+@noThrow int SetWindowTextW(void* handle, const void* title);
+@noThrow void winSetToolTip(void* handle, void* title);
+@noThrow void winButtonCenter(void* handle, bool centered);
+@noThrow void winSpinnerRun(void* handle, bool running, int interval);
+@noThrow void winSpinnerColor(void* handle, bool custom, uint32_t color);
+@noThrow void winDismissMenu(void* handle);
+@noThrow void winSetCheck(void* handle, bool checked);
+@noThrow void btrcWinAnnounce(struct BtrcShimControl* control);
+@noThrow void winSetBorderless(void* handle, bool borderless);
+@noThrow void winSetCue(void* handle, void* text);
+@noThrow void btrcWinPaintRectangle(double x, double y, double width, double height, double radius, uint32_t colour, int alpha, double stroke);
+@noThrow void btrcWinPaintLine(double x0, double y0, double x1, double y1, double width, uint32_t colour);
+@noThrow void btrcWinPaintTriangle(double x0, double y0, double x1, double y1, double x2, double y2, uint32_t colour);
+@noThrow void btrcWinPaintCircle(double centerX, double centerY, double radius, uint32_t colour, double stroke);
+@noThrow int winMenuWidth(struct BtrcShimControl* control, int index);
+@noThrow int winScrollThickness(bool vertical);
+@noThrow int winButtonHeight(void* handle);
+@noThrow int winMeasureLabel(struct BtrcShimControl* control, const void* label, int width, int* height);
+@noThrow int GetWindowTextLengthW(void* handle);
+@noThrow int GetWindowTextW(void* handle, void* text, int capacity);
+@noThrow char* btrcWinNarrow(const void* text);
+@noThrow void winMenuClear(void* handle);
+@noThrow bool winMenuAdd(void* handle, void* label);
+@noThrow void winMenuShow(void* handle, int index, void* cue, bool available);
+@noThrow void winApplyText(void* handle, void* text);
+@noThrow bool winDifferentText(const void* text, const void* present);
+
+enum {
+	BTRC_WIN_BUTTON = 1,
+	BTRC_WIN_LABEL,
+	BTRC_WIN_SPINNER,
+	BTRC_WIN_LEVEL,
+	BTRC_WIN_SLIDER,
+	BTRC_WIN_SELECT,
+	BTRC_WIN_TEXT,
+	BTRC_WIN_PICTURE,
+	BTRC_WIN_FILL,
+	BTRC_WIN_SCROLLBAR,
+	BTRC_WIN_SWITCH,
+	BTRC_WIN_SEGMENTED,
+	BTRC_WIN_HOSTED
+};
+
+enum {
+	BTRC_WIN_SHAPE_LINE = 1,
+	BTRC_WIN_SHAPE_TRIANGLE,
+	BTRC_WIN_SHAPE_RECTANGLE,
+	BTRC_WIN_SHAPE_CIRCLE
+};
+
+// Reserve before publishing a new item. Keep the previous allocation
+// and capacity intact when a growth request fails.
+@noThrow
+void* win_reserve(void* items, int count, int* capacity, size_t width) {
+	if (count < *capacity) { return items; }
+	if (count > 0x3fffffff) { return null; }
+	int next = count > 0 ? count * 2 : 8;
+	uint64_t bytes = (uint64_t)next * (uint64_t)width;
+	if (bytes > (uint64_t)(~(size_t)0)) { return null; }
+	void* moved = realloc(items, (size_t)bytes);
+	if (moved != null) { *capacity = next; }
+	return moved;
+}
+
+@noThrow
+char* win_copy_symbol(const char* symbol) {
+	const char* text = symbol == null ? "" : symbol;
+	size_t bytes = strlen(text) + (size_t)1;
+	char* copy = (char*)malloc(bytes);
+	if (copy != null) { memcpy(copy, text, bytes); }
+	return copy;
+}
+
+struct WinSegment {
+	void* label;
+	char* symbol;
+	bool enabled;
+};
+
+struct WinSegments {
+	struct WinSegment* items;
+	int count;
+	int capacity;
+	int selected;
+};
+
+@noThrow
+void win_clear_segments(struct WinSegments* segments) {
+	for (int i = 0; i < segments->count; i++) {
+		free(segments->items[i].label);
+		free(segments->items[i].symbol);
+	}
+	segments->count = 0;
+	segments->selected = -1;
+}
+
+// Takes ownership of the converted label, including on failure.
+@noThrow
+bool win_add_segment(struct WinSegments* segments, void* label, const char* symbol, bool enabled) {
+	if (label == null) { return false; }
+	struct WinSegment* items = (struct WinSegment*)win_reserve(segments->items,
+		segments->count, &segments->capacity, sizeof(struct WinSegment));
+	if (items == null) {
+		free(label);
+		return false;
+	}
+	segments->items = items;
+	char* copy = win_copy_symbol(symbol);
+	if (copy == null) {
+		free(label);
+		return false;
+	}
+	struct WinSegment* item = &items[segments->count];
+	item->label = label;
+	item->symbol = copy;
+	item->enabled = enabled;
+	segments->count++;
+	return true;
+}
+
+@noThrow
+bool win_segment_icon(struct WinSegments* segments, int index, const char* symbol) {
+	if (index < 0 || index >= segments->count) { return false; }
+	char* copy = win_copy_symbol(symbol);
+	if (copy == null) { return false; }
+	free(segments->items[index].symbol);
+	segments->items[index].symbol = copy;
+	return true;
+}
+
+@noThrow
+bool win_segment_enabled(struct WinSegments* segments, int index, bool enabled) {
+	if (index < 0 || index >= segments->count || segments->items[index].enabled == enabled) { return false; }
+	segments->items[index].enabled = enabled;
+	return true;
+}
+
+@noThrow
+bool win_segment_selected(struct WinSegments* segments, int index) {
+	int selected = index >= 0 && index < segments->count ? index : -1;
+	if (segments->selected == selected) { return false; }
+	segments->selected = selected;
+	return true;
+}
+
+// A pointer selects the hit segment only. Arrows skip disabled segments,
+// starting from the nearest end when there is no current selection.
+@noThrow
+int win_segment_press(struct WinSegments* segments, int x, int width) {
+	if (width <= 0 || segments->count == 0) { return -1; }
+	int index = x <= 0 ? 0 : x >= width ? segments->count - 1 : (int)((double)x * (double)segments->count / (double)width);
+	if (!segments->items[index].enabled) { return -1; }
+	segments->selected = index;
+	return index;
+}
+
+@noThrow
+int win_segment_arrow(struct WinSegments* segments, bool forward) {
+	int delta = forward ? 1 : -1;
+	int index = segments->selected < 0 ? (forward ? 0 : segments->count - 1) : segments->selected + delta;
+	while (index >= 0 && index < segments->count) {
+		if (segments->items[index].enabled) {
+			segments->selected = index;
+			return index;
+		}
+		index += delta;
+	}
+	return -1;
+}
+
+struct WinSegmentLayout {
+	int left;
+	int right;
+	bool active;
+	bool divider;
+	bool enabled;
+};
+
+@noThrow
+struct WinSegmentLayout win_segment_layout(const struct WinSegments* segments, int index, int left,
+		int width, bool enabled) {
+	struct WinSegmentLayout cell = {};
+	cell.left = left + (int)((double)index * (double)width / (double)segments->count);
+	cell.right = left + (int)((double)(index + 1) * (double)width / (double)segments->count);
+	cell.active = index == segments->selected;
+	cell.divider = !cell.active && index > 0 && index - 1 != segments->selected;
+	cell.enabled = enabled && segments->items[index].enabled;
+	return cell;
+}
+
+struct WinSelect {
+	bool* enabled;
+	int capacity;
+	int count;
+	int selected;
+	bool closing;
+	bool escaped;
+};
+
+@noThrow
+bool win_select_reserve(struct WinSelect* state) {
+	bool* items = (bool*)win_reserve(state->enabled, state->count, &state->capacity, sizeof(bool));
+	if (items == null) { return false; }
+	state->enabled = items;
+	return true;
+}
+
+// A closing menu can send one more selection change.
+struct WinSelectAction {
+	uint32_t event;
+	int data;
+	bool restore;
+};
+
+enum {
+	WIN_SELECT_CHANGE = 1,
+	WIN_SELECT_OPEN = 7,
+	WIN_SELECT_CLOSE = 8,
+	WIN_SELECT_ACCEPT = 9,
+	WIN_SELECT_CANCEL = 10
+};
+
+@noThrow
+struct WinSelectAction win_select_notify(struct WinSelect* state, uint32_t code, int current, bool open, bool escapeDown) {
+	struct WinSelectAction action = {};
+	bool allowed = current >= 0 && current < state->count && state->enabled[current];
+	switch (code) {
+	case WIN_SELECT_OPEN:
+		state->closing = false;
+		state->escaped = false;
+		action.event = BTRC_SHIM_EVENT_CONTROL_SELECT_OPENED;
+		break;
+	case WIN_SELECT_ACCEPT:
+		state->closing = true;
+		state->escaped = false;
+		action.event = allowed ? BTRC_SHIM_EVENT_CONTROL_SELECT_CHOSEN : BTRC_SHIM_EVENT_CONTROL_SELECT_DISMISSED;
+		action.data = allowed ? current : 0;
+		break;
+	case WIN_SELECT_CANCEL:
+		state->closing = true;
+		action.event = BTRC_SHIM_EVENT_CONTROL_SELECT_DISMISSED;
+		action.data = state->escaped || escapeDown ? 1 : 0;
+		state->escaped = false;
+		break;
+	case WIN_SELECT_CLOSE:
+		state->escaped = false;
+		action.restore = true;
+		break;
+	case WIN_SELECT_CHANGE:
+		if (open && !state->closing) {
+			action.event = BTRC_SHIM_EVENT_CONTROL_SELECT_CANDIDATE;
+			action.data = current;
+		} else {
+			if (!state->closing && allowed) {
+				action.event = BTRC_SHIM_EVENT_CONTROL_SELECT_CHOSEN;
+				action.data = current;
+			}
+			state->closing = false;
+			action.restore = true;
+		}
+		break;
+	}
+	return action;
+}
+
+@noThrow
+void win_select_set(struct WinSelect* state, int index) {
+	state->selected = index >= 0 && index < state->count ? index : -1;
+}
+
+@noThrow
+int win_select_height(int height, int edges) {
+	if (edges < 0 || edges > 16) { edges = 6; }
+	return height > edges ? height - edges : 0;
+}
+
+struct WinPicture {
+	unsigned char* pixels;
+	size_t capacity;
+	int width;
+	int height;
+	bool active;
+	double x;
+	double y;
+	double cropWidth;
+	double cropHeight;
+};
+
+// Keep a buffer across replacements. A failed growth leaves the old
+// image and its dimensions intact.
+@noThrow
+void win_picture_set(struct WinPicture* picture, const unsigned char* pixels, int width, int height) {
+	if (pixels == null || width <= 0 || height <= 0) {
+		free(picture->pixels);
+		picture->pixels = null;
+		picture->capacity = 0;
+		picture->width = 0;
+		picture->height = 0;
+		return;
+	}
+	uint64_t bytes = (uint64_t)width * (uint64_t)height * (uint64_t)4;
+	if (bytes > (uint64_t)(~(size_t)0)) { return; }
+	if ((size_t)bytes > picture->capacity) {
+		unsigned char* moved = (unsigned char*)realloc(picture->pixels, (size_t)bytes);
+		if (moved == null) { return; }
+		picture->pixels = moved;
+		picture->capacity = (size_t)bytes;
+	}
+	memcpy(picture->pixels, pixels, (size_t)bytes);
+	picture->width = width;
+	picture->height = height;
+}
+
+@noThrow
+bool win_picture_crop(struct WinPicture* picture, bool active, double x, double y, double width, double height) {
+	if (picture->active == active && (!active || (picture->x == x && picture->y == y &&
+		picture->cropWidth == width && picture->cropHeight == height))) { return false; }
+	picture->active = active;
+	picture->x = active ? x : 0.0;
+	picture->y = active ? y : 0.0;
+	picture->cropWidth = active ? width : 1.0;
+	picture->cropHeight = active ? height : 1.0;
+	return true;
+}
+
+// Centre the selected source rectangle without stretching it.
+@noThrow
+struct WinRect win_picture_area(const struct WinPicture* picture, int width, int height) {
+	struct WinRect area = {};
+	if (picture->pixels == null || width <= 0 || height <= 0) { return area; }
+	double sourceWidth = (double)picture->width * (picture->active ? picture->cropWidth : 1.0);
+	double sourceHeight = (double)picture->height * (picture->active ? picture->cropHeight : 1.0);
+	if (!(sourceWidth > 0.0) || !(sourceHeight > 0.0)) { return area; }
+	double horizontal = (double)width / sourceWidth;
+	double vertical = (double)height / sourceHeight;
+	double fit = vertical < horizontal ? vertical : horizontal;
+	int shownWidth = (int)(sourceWidth * fit + 0.5);
+	int shownHeight = (int)(sourceHeight * fit + 0.5);
+	area.left = (width - shownWidth) / 2;
+	area.top = (height - shownHeight) / 2;
+	area.right = area.left + shownWidth;
+	area.bottom = area.top + shownHeight;
+	return area;
+}
+
+struct WinShape {
+	int kind;
+	double a;
+	double b;
+	double c;
+	double d;
+	double e;
+	double f;
+};
+
+struct WinShapes {
+	struct WinShape* items;
+	int count;
+	int capacity;
+};
+
+@noThrow
+bool win_add_shape(struct WinShapes* shapes, int kind, double a, double b, double c, double d, double e, double f) {
+	struct WinShape* items = (struct WinShape*)win_reserve(shapes->items, shapes->count,
+		&shapes->capacity, sizeof(struct WinShape));
+	if (items == null) { return false; }
+	shapes->items = items;
+	struct WinShape* item = &items[shapes->count];
+	item->kind = kind;
+	item->a = a;
+	item->b = b;
+	item->c = c;
+	item->d = d;
+	item->e = e;
+	item->f = f;
+	shapes->count++;
+	return true;
+}
+
+// Coordinates are relative to the symbol origin. Lengths only scale.
+@noThrow
+struct WinShape win_project_shape(const struct WinShape* item, double x, double y, double scale) {
+	struct WinShape projected = {};
+	projected.kind = item->kind;
+	projected.a = x + item->a * scale;
+	projected.b = y + item->b * scale;
+	projected.c = item->c * scale;
+	projected.d = item->d * scale;
+	projected.e = item->e * scale;
+	projected.f = item->f * scale;
+	if (item->kind == BTRC_WIN_SHAPE_LINE || item->kind == BTRC_WIN_SHAPE_TRIANGLE) {
+		projected.c += x;
+		projected.d += y;
+	}
+	if (item->kind == BTRC_WIN_SHAPE_TRIANGLE) {
+		projected.e += x;
+		projected.f += y;
+	}
+	return projected;
+}
+
+@noThrow
+int win_channel(int color, int base, int alpha) {
+	return (color * alpha + base * (255 - alpha) + 127) / 255;
+}
+
+@noThrow
+uint32_t win_rgb(int red, int green, int blue) {
+	return (uint32_t)(red & 255) | ((uint32_t)(green & 255) << 8) | ((uint32_t)(blue & 255) << 16);
+}
+
+@noThrow
+uint32_t win_fill_rgb(int red, int green, int blue, int alpha, bool dark) {
+	int base = dark ? 30 : 238;
+	return win_rgb(win_channel(red, base, alpha), win_channel(green, base, alpha),
+		win_channel(blue, dark ? 33 : 240, alpha));
+}
+
+struct WinButtonStyle {
+	uint32_t background;
+	uint32_t foreground;
+	bool pill;
+};
+
+@noThrow
+struct WinButtonStyle win_button_style(int role, bool enabled, bool pressed, bool hot, bool chosen,
+		bool dark, uint32_t textColor) {
+	struct WinButtonStyle style = {};
+	style.foreground = textColor;
+	if (role == 1) {
+		style.background = pressed ? win_rgb(28, 95, 184) : (hot ? win_rgb(64, 144, 238) : win_rgb(45, 125, 222));
+		style.foreground = enabled ? win_rgb(255, 255, 255) : win_rgb(215, 225, 240);
+		style.pill = true;
+	} else if (role == 2) {
+		style.background = pressed ? win_rgb(178, 38, 34) : (hot ? win_rgb(232, 68, 62) : win_rgb(210, 52, 48));
+		style.foreground = enabled ? win_rgb(255, 255, 255) : win_rgb(240, 215, 215);
+		style.pill = true;
+	} else if (role == 3 && (hot || pressed || chosen)) {
+		style.background = dark ? (pressed ? win_rgb(74, 74, 80) : win_rgb(56, 56, 62))
+			: (pressed ? win_rgb(212, 212, 218) : win_rgb(228, 228, 232));
+		style.pill = true;
+	}
+	return style;
+}
+
+@noThrow
+double win_unit(double value) {
+	if (value < 0.0) { return 0.0; }
+	return value > 1.0 ? 1.0 : value;
+}
+
+struct WinLevel {
+	int position;
+	bool warning;
+	bool critical;
+};
+
+enum {
+	WIN_LEVEL_RANGE = 1000,
+	WIN_SLIDER_RANGE = 10000
+};
+
+@noThrow
+struct WinLevel win_level(double value, double warning, double critical) {
+	struct WinLevel level = {};
+	double fraction = win_unit(value);
+	level.position = (int)(fraction * (double)WIN_LEVEL_RANGE + 0.5);
+	level.warning = fraction >= warning;
+	level.critical = fraction >= critical;
+	return level;
+}
+
+@noThrow
+double win_slider_at(double minimum, double maximum, int x, int channelLeft, int channelRight, int thumbWidth) {
+	int left = channelLeft + thumbWidth / 2;
+	int right = channelRight - thumbWidth / 2;
+	double fraction = right > left ? (double)(x - left) / (double)(right - left) : 0.0;
+	return minimum + win_unit(fraction) * (maximum - minimum);
+}
+
+@noThrow
+int win_slider_position(double minimum, double maximum, double value) {
+	double span = maximum - minimum;
+	return span > 0.0 ? (int)((value - minimum) / span * (double)WIN_SLIDER_RANGE + 0.5) : 0;
+}
+
+struct WinScroll {
+	double offset;
+	double viewport;
+	double content;
+};
+
+struct WinScrollInfo {
+	int last;
+	uint32_t page;
+	int position;
+};
+
+@noThrow
+struct WinScrollInfo win_scroll_set(struct WinScroll* scroll, double offset, double viewport, double content) {
+	scroll->offset = offset;
+	scroll->viewport = viewport;
+	scroll->content = content;
+	struct WinScrollInfo info = {};
+	info.last = content > 1.0 ? (int)(content + 0.5) - 1 : 0;
+	info.page = viewport > 0.0 ? (uint32_t)(viewport + 0.5) : 0u;
+	info.position = (int)(offset + 0.5);
+	return info;
+}
+
+enum {
+	WIN_SCROLL_LINE_UP = 0,
+	WIN_SCROLL_LINE_DOWN,
+	WIN_SCROLL_PAGE_UP,
+	WIN_SCROLL_PAGE_DOWN,
+	WIN_SCROLL_POSITION,
+	WIN_SCROLL_TRACK,
+	WIN_SCROLL_TOP,
+	WIN_SCROLL_BOTTOM
+};
+
+// Return a negative target for a notification with no position change.
+@noThrow
+double win_scroll_target(const struct WinScroll* scroll, uint32_t code, int track) {
+	double target = scroll->offset;
+	double furthest = scroll->content - scroll->viewport;
+	switch (code) {
+	case WIN_SCROLL_LINE_UP: target -= 40.0; break;
+	case WIN_SCROLL_LINE_DOWN: target += 40.0; break;
+	case WIN_SCROLL_PAGE_UP: target -= scroll->viewport; break;
+	case WIN_SCROLL_PAGE_DOWN: target += scroll->viewport; break;
+	case WIN_SCROLL_POSITION:
+	case WIN_SCROLL_TRACK: target = (double)track; break;
+	case WIN_SCROLL_TOP: target = 0.0; break;
+	case WIN_SCROLL_BOTTOM: target = furthest; break;
+	default: return -1.0;
+	}
+	if (target > furthest) { target = furthest; }
+	return target < 0.0 ? 0.0 : target;
+}
+
+struct WinSize {
+	int width;
+	int height;
+};
+
+@noThrow
+int win_segment_width(int textWidth, double scale) {
+	int padded = textWidth + (int)(24.0 * scale);
+	int minimum = (int)(56.0 * scale);
+	return padded > minimum ? padded : minimum;
+}
+
+@noThrow
+int win_symbol_margin(double size, double scale) {
+	return size > 0.0 ? (int)((size + 8.0) * scale) : 0;
+}
+
+// Native measurement supplies text, the default button height, the menu
+// width in points or the system scrollbar thickness, according to kind.
+@noThrow
+struct WinSize win_natural_size(int kind, double scale, int width, int height, int metric,
+		double symbolSize, bool vertical) {
+	struct WinSize size = {};
+	switch (kind) {
+	case BTRC_WIN_BUTTON:
+		width += (int)(24.0 * scale) + win_symbol_margin(symbolSize, scale);
+		height += (int)(12.0 * scale);
+		if (metric > height) { height = metric; }
+		break;
+	case BTRC_WIN_SWITCH:
+		width = (int)(40.0 * scale);
+		height = (int)(24.0 * scale);
+		break;
+	case BTRC_WIN_SEGMENTED:
+		if (width <= 0) { width = (int)(64.0 * scale); }
+		height = (int)(40.0 * scale);
+		break;
+	case BTRC_WIN_TEXT:
+	case BTRC_WIN_SELECT:
+		width = (int)((kind == BTRC_WIN_TEXT ? 120.0 : (double)metric) * scale);
+		height += (int)(10.0 * scale);
+		break;
+	case BTRC_WIN_SLIDER:
+		width = (int)(120.0 * scale);
+		height = (int)(28.0 * scale);
+		break;
+	case BTRC_WIN_SPINNER:
+		width = (int)(48.0 * scale);
+		height = (int)(12.0 * scale);
+		break;
+	case BTRC_WIN_LEVEL:
+		width = (int)(100.0 * scale);
+		height = (int)(16.0 * scale);
+		break;
+	case BTRC_WIN_SCROLLBAR:
+		width = vertical ? metric : (int)(40.0 * scale);
+		height = vertical ? (int)(40.0 * scale) : metric;
+		break;
+	}
+	size.width = (int)((double)width / scale + 0.999);
+	size.height = (int)((double)height / scale + 0.999);
+	return size;
+}
+
+@noThrow
+struct WinRect win_pixels(double scale, double x, double y, double width, double height) {
+	struct WinRect area = {};
+	area.left = (int)(x * scale + 0.5);
+	area.top = (int)(y * scale + 0.5);
+	area.right = (int)((x + width) * scale + 0.5);
+	area.bottom = (int)((y + height) * scale + 0.5);
+	return area;
+}
+
+@noThrow
+bool win_intersect(struct WinRect* area, const struct WinRect* first, const struct WinRect* second) {
+	area->left = first->left > second->left ? first->left : second->left;
+	area->top = first->top > second->top ? first->top : second->top;
+	area->right = first->right < second->right ? first->right : second->right;
+	area->bottom = first->bottom < second->bottom ? first->bottom : second->bottom;
+	return area->right > area->left && area->bottom > area->top;
+}
+
+@noThrow
+struct WinRect win_local(const struct WinRect* area, const struct WinRect* frame) {
+	struct WinRect relative = {};
+	relative.left = area->left - frame->left;
+	relative.top = area->top - frame->top;
+	relative.right = area->right - frame->left;
+	relative.bottom = area->bottom - frame->top;
+	return relative;
+}
+
+// Hash only local pixels. Moving an unclipped window leaves its region unchanged.
+@noThrow
+uint32_t win_region_part(uint32_t shape, const struct WinRect* local) {
+	shape = (shape ^ (uint32_t)local->left) * 16777619u;
+	shape = (shape ^ (uint32_t)local->top) * 16777619u;
+	shape = (shape ^ (uint32_t)local->right) * 16777619u;
+	return (shape ^ (uint32_t)local->bottom) * 16777619u;
+}
+
+struct WinRegion {
+	struct WinRect visible;
+	struct WinRect local;
+	uint32_t shape;
+	int corner;
+	bool shown;
+};
+
+@noThrow
+struct WinRegion win_region(const struct WinRect* frame, const struct WinRect* clip, double scale, double radius) {
+	struct WinRegion region = {};
+	region.shape = 2166136261u;
+	region.shown = win_intersect(&region.visible, frame, clip);
+	if (!region.shown) { return region; }
+	region.local = win_local(&region.visible, frame);
+	region.shape = win_region_part(region.shape, &region.local);
+	region.corner = radius > 0.0 ? (int)(radius * scale * 2.0 + 0.5) : 0;
+	if (region.corner > 0) {
+		struct WinRect bounds = win_local(frame, frame);
+		region.shape = (win_region_part(region.shape, &bounds) ^ (uint32_t)region.corner) * 16777619u;
+	}
+	return region;
+}
+
+@noThrow
+bool win_region_cut(struct WinRect* cut, const struct WinRegion* region, const struct WinRect* frame,
+		int order, const struct WinRect* area, int after) {
+	if (after <= order) { return false; }
+	struct WinRect overlap = {};
+	if (!win_intersect(&overlap, &region->visible, area)) { return false; }
+	*cut = win_local(&overlap, frame);
+	return true;
+}
+
+struct WinPosition {
+	int width;
+	int height;
+	int windowHeight;
+	bool move;
+	bool resize;
+};
+
+// Compute this once when counting changes. The deferred batch and the
+// immediate retry use the same dimensions and preserve independent z-order.
+@noThrow
+struct WinPosition win_position(const struct WinRect* frame, const struct WinRect* previous, bool shown,
+		bool metricsChanged, bool dropdown, double scale) {
+	struct WinPosition plan = {};
+	plan.width = frame->right - frame->left;
+	plan.height = frame->bottom - frame->top;
+	plan.move = !shown || frame->left != previous->left || frame->top != previous->top;
+	plan.resize = !shown || metricsChanged || plan.width != previous->right - previous->left ||
+		plan.height != previous->bottom - previous->top;
+	plan.windowHeight = plan.height;
+	if (dropdown && plan.resize) { plan.windowHeight += (int)(240.0 * scale); }
+	return plan;
+}
+
+// A printed DIB is top-down BGRX. Only copy the intersection of the
+// visible window, its region and the destination bitmap. Only complex
+// regions need a point query to determine which pixels lie in cutouts.
+@noThrow
+void win_blit(unsigned char* pixels, int pixelWidth, int pixelHeight, const unsigned char* rows,
+		const struct WinRect* frame, const struct WinRect* visible, const struct WinRect* region, void* mask) {
+	struct WinRect destination = {};
+	destination.right = pixelWidth;
+	destination.bottom = pixelHeight;
+	struct WinRect area = {};
+	if (!win_intersect(&area, &destination, visible)) { return; }
+	if (!win_intersect(&area, &area, frame)) { return; }
+	if (region != null && !win_intersect(&area, &area, region)) { return; }
+	size_t stride = (size_t)(frame->right - frame->left);
+	for (int y = area.top; y < area.bottom; y++) {
+		const unsigned char* source = rows + ((size_t)(y - frame->top) * stride + (size_t)(area.left - frame->left)) * (size_t)4;
+		unsigned char* target = pixels + ((size_t)y * (size_t)pixelWidth + (size_t)area.left) * (size_t)4;
+		for (int x = area.left; x < area.right; x++) {
+			if (mask == null || PtInRegion(mask, x - frame->left, y - frame->top) != 0) {
+				target[0] = source[2];
+				target[1] = source[1];
+				target[2] = source[0];
+				target[3] = 255;
+			}
+			source = source + 4;
+			target = target + 4;
+		}
+	}
+}
+
+struct BtrcShimControl {
+	unsigned int id;
+	int kind;
+	void* handle;
+	struct BtrcShimWindow* window;
+	// An explicit font follows the control to each display.
+	void* font;
+	double fontSize;
+	bool fontBold;
+	uint32_t fontDpi;
+	bool silent;
+	// Both stacking directions use the same links, including during capture.
+	struct BtrcWinPlacement* placement;
+	bool containsHosts;
+	struct BtrcShimControl* nextPlaced;
+	struct BtrcShimControl* below;
+	struct BtrcShimControl* above;
+	bool selectMetricsChanged;
+	bool placed;
+	int order;
+	struct WinRect frame;
+	struct WinRect clip;
+	struct WinRect shownFrame;
+	struct WinPosition position;
+	uint32_t shape;
+	bool shapeValid;
+	bool shownOnce;
+	// A button.
+	bool chosen;
+	bool bordered;
+	bool transparent;
+	int role;
+	double symbolSize;
+	struct WinShapes shapes;
+	// A label.
+	bool secondary;
+	bool monospacedDigits;
+	bool hasCustomColor;
+	uint32_t customColor;
+	int labelAlignment;
+	bool labelWrapping;
+	// Accessibility.
+	void* accessibleLabel;
+	// A text field.
+	int textAlignment;
+	bool textBorderless;
+	void* textPlaceholder;
+	// A level.
+	double warning;
+	double critical;
+	// A slider.
+	double minimum;
+	double maximum;
+	double step;
+	double value;
+	bool dragging;
+	bool hasAccentColor;
+	uint32_t accentColor;
+	bool hasTrackColor;
+	uint32_t trackColor;
+	struct WinSelect select;
+	struct WinPicture picture;
+	struct WinSegments segments;
+	// A fill.
+	int red;
+	int green;
+	int blue;
+	int alpha;
+	double radius;
+	uint32_t borderColor;
+	int borderAlpha;
+	double borderWidth;
+	// A hosted window: what its owner keeps for it, and how that is let go.
+	void* extension;
+	// A scroll bar.
+	bool vertical;
+	struct WinScroll scroll;
+};
+
+enum { WIN_THEME_NONE, WIN_THEME_EXPLORER, WIN_THEME_FIELD };
+
+@noThrow
+int btrcWinControlTheme(const struct BtrcShimControl* control) {
+	switch (control->kind) {
+	case BTRC_WIN_BUTTON:
+	case BTRC_WIN_SWITCH:
+	case BTRC_WIN_SCROLLBAR: return WIN_THEME_EXPLORER;
+	case BTRC_WIN_TEXT:
+	case BTRC_WIN_SELECT: return WIN_THEME_FIELD;
+	}
+	return WIN_THEME_NONE;
+}
+
+// Unplaced controls live in the nursery at the system DPI.
+@noThrow
+unsigned int btrcWinControlDpi(const struct BtrcShimControl* control) {
+	unsigned int dpi = control->window == null ? GetDpiForSystem() : GetDpiForWindow(control->window->handle);
+	return dpi == 0U ? 96U : dpi;
+}
+
+@noThrow
+double btrcWinControlScale(const struct BtrcShimControl* control) {
+	if (control->window != null) { return btrcWinScale(control->window->handle); }
+	return (double)btrcWinControlDpi(control) / 96.0;
+}
+
+@noThrow
+void* btrcWinControlFont(const struct BtrcShimControl* control) {
+	if (control->font != null) { return control->font; }
+	return btrcWinLookDefaultFont(btrcWinControlDpi(control));
+}
+
+@noThrow
+void winCustomFont(struct BtrcShimControl* control, double size, bool bold, unsigned int dpi) {
+	void* font = btrcWinLookFont(size, bold, dpi);
+	if (font == null) { return; }
+	winUseFont(control->handle, font, true);
+	if (control->font != null) { DeleteObject(control->font); }
+	control->font = font;
+	control->fontSize = size;
+	control->fontBold = bold;
+	control->fontDpi = dpi;
+}
+
+@noThrow
+void btrcShimControlSetFont(struct BtrcShimControl* control, double size, bool bold) {
+	winCustomFont(control, size, bold, btrcWinControlDpi(control));
+}
+
+@noThrow
+void btrcWinControlRefont(struct BtrcShimControl* control) {
+	unsigned int dpi = btrcWinControlDpi(control);
+	if (control->font != null) {
+		if (control->fontDpi != dpi) { winCustomFont(control, control->fontSize, control->fontBold, dpi); }
+		return;
+	}
+	void* font = btrcWinLookDefaultFont(dpi);
+	if (winCurrentFont(control->handle) != font) { winUseFont(control->handle, font, true); }
+}
+
+@noThrow
+void* btrcWinControlText(void* handle) {
+	int length = GetWindowTextLengthW(handle);
+	if (length < 0 || length == 2147483647) { return null; }
+	unsigned short* text = (unsigned short*)malloc(((size_t)length + (size_t)1) * sizeof(unsigned short));
+	if (text == null) { return null; }
+	text[0] = (unsigned short)0;
+	GetWindowTextW(handle, text, length + 1);
+	return text;
+}
+
+@noThrow
+void winPrepareHandle(struct BtrcShimControl* control, void* handle) {
+	winAttachControl(control, handle);
+	winUseFont(handle, btrcWinControlFont(control), false);
+	int theme = btrcWinControlTheme(control);
+	btrcWinLookControl(handle, theme, btrcWinIsDark());
+}
+
+@noThrow
+struct BtrcShimControl* winControlNew(unsigned int id, int kind, const char* title, bool vertical, const void* hostClass) {
+	struct BtrcShimControl* control = winAllocateControl();
+	if (control == null) { return null; }
+	control->id = id;
+	control->kind = kind;
+	control->bordered = true;
+	control->select.selected = -1;
+	control->segments.selected = -1;
+	control->vertical = vertical;
+	if (kind == BTRC_WIN_SLIDER) { control->maximum = 1.0; }
+	void* wide = title == null ? null : btrcWinWide(title);
+	control->handle = winCreateHandle(control, wide, hostClass);
+	free(wide);
+	if (control->handle == null) { free(control); return null; }
+	winPrepareHandle(control, control->handle);
+	winSubclass(control, control->handle);
+	return control;
+}
+
+@noThrow
+void btrcShimControlSetEnabled(struct BtrcShimControl* control, bool enabled) {
+	EnableWindow(control->handle, enabled ? 1 : 0);
+}
+
+@noThrow
+void btrcShimControlFocus(struct BtrcShimControl* control) {
+	if (control != null && control->handle != null) { SetFocus(control->handle); }
+}
+
+@noThrow
+void winControlDispose(struct BtrcShimControl* control) {
+	free(control->shapes.items);
+	free(control->select.enabled);
+	free(control->picture.pixels);
+	free(control->accessibleLabel);
+	free(control->textPlaceholder);
+	win_clear_segments(&control->segments);
+	free(control->segments.items);
+	free(control);
+}
+
+// Keep the previous parent until the nested window leaves. Only then can
+// it rebuild the region that excluded the child's holes.
+@noThrow
+void* winControlUnlink(struct BtrcShimControl* control) {
+	struct BtrcWinPlacement* placement = control->placement;
+	if (placement == null) { return null; }
+	struct BtrcShimControl** link = &placement->placed;
+	while (*link != null && *link != control) { link = &(*link)->nextPlaced; }
+	if (*link == control) { *link = control->nextPlaced; }
+	if (control->placed) {
+		if (control->above != null) { control->above->below = control->below; }
+		else { placement->ordered = control->below; }
+		if (control->below != null) { control->below->above = control->above; }
+		if (control->order == placement->placedCount - 1) { placement->placedCount--; }
+	}
+	if (placement->placed == null) { placement->placedCount = 0; }
+	control->placement = null;
+	control->placed = false;
+	return control->containsHosts ? placement->parent : null;
+}
+
+@noThrow
+void btrcShimControlDestroy(struct BtrcShimControl* control) {
+	if (control == null) { return; }
+	void* reshape = winControlUnlink(control);
+	winReleaseHost(control);
+	btrcWinForget(control);
+	winDestroyHandle(control->handle);
+	if (reshape != null) { btrcWinReshapeAbove(reshape); }
+	if (control->font != null) { DeleteObject(control->font); }
+	winControlDispose(control);
+}
+
+@noThrow
+struct BtrcShimControl* winLowestControl(const struct BtrcWinPlacement* placement) {
+	struct BtrcShimControl* control = placement->ordered;
+	while (control != null && control->below != null) { control = control->below; }
+	return control;
+}
+
+@noThrow
+void winPlacementAdopt(struct BtrcWinPlacement* placement, struct BtrcShimWindow* window) {
+	placement->window = window;
+	for (struct BtrcShimControl* control = placement->placed; control != null; control = control->nextPlaced) { btrcWinControlAdopt(control, window); }
+}
+
+@noThrow
+void winPlacementBegin(struct BtrcWinPlacement* placement) {
+	for (struct BtrcShimControl* control = placement->placed; control != null; control = control->nextPlaced) { control->placed = false; }
+	placement->ordered = null;
+	placement->scale = btrcWinScale(placement->parent);
+	placement->placedCount = 0;
+	placement->holeCount = 0;
+}
+
+@noThrow
+void winPlacementPlace(struct BtrcWinPlacement* placement, struct BtrcShimControl* control, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
+	if (control->placement != placement) {
+		// A control can arrive from the nursery or another host.
+		void* reshape = null;
+		if (control->placement != null) {
+			// Detach hosted islands before the old window loses its child.
+			btrcWinControlAdopt(control, null);
+			reshape = winControlUnlink(control);
+		}
+		control->placement = placement;
+		control->nextPlaced = placement->placed;
+		placement->placed = control;
+		control->shownOnce = false;
+		SetParent(control->handle, placement->parent);
+		if (reshape != null) { btrcWinReshapeAbove(reshape); }
+		btrcWinControlAdopt(control, placement->window);
+		btrcWinControlRefont(control);
+	}
+	if (!control->placed) {
+		if (!control->shownOnce || control->order != placement->placedCount) { placement->stackChanged = true; }
+		control->placed = true;
+		control->order = placement->placedCount;
+		placement->placedCount++;
+		control->above = null;
+		control->below = placement->ordered;
+		if (control->below != null) { control->below->above = control; }
+		placement->ordered = control;
+	}
+	control->frame = win_pixels(placement->scale, x, y, width, height);
+	control->clip = win_pixels(placement->scale, clipX, clipY, clipWidth, clipHeight);
+}
+
+@noThrow
+void winPlacementHole(struct BtrcWinPlacement* placement, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
+	struct WinRect frame = win_pixels(placement->scale, x, y, width, height);
+	struct WinRect clip = win_pixels(placement->scale, clipX, clipY, clipWidth, clipHeight);
+	struct WinRect area = {};
+	if (!win_intersect(&area, &frame, &clip)) { return; }
+	struct BtrcWinHole* holes = (struct BtrcWinHole*)win_reserve(placement->holes, placement->holeCount, &placement->holeCapacity, sizeof(struct BtrcWinHole));
+	if (holes == null) { return; }
+	placement->holes = holes;
+	struct BtrcWinHole* hole = &holes[placement->holeCount];
+	placement->holeCount++;
+	hole->area.left = area.left;
+	hole->area.top = area.top;
+	hole->area.right = area.right;
+	hole->area.bottom = area.bottom;
+	hole->after = placement->placedCount;
+}
+
+@noThrow
+bool winPositionControls(struct BtrcWinPlacement* placement, bool restack, void* batch) {
+	void* above = null;
+	bool success = true;
+	bool deferred = batch != null;
+	for (struct BtrcShimControl* control = placement->ordered; control != null; control = control->below) {
+		if (!restack && !control->position.move && !control->position.resize) { continue; }
+		if (!winPosition(&batch, control, above, restack)) {
+			if (deferred) { return false; }
+			success = false;
+		}
+		above = control->handle;
+	}
+	return deferred ? EndDeferWindowPos(batch) != 0 : success;
+}
+
+@noThrow
+bool winApplyPositions(struct BtrcWinPlacement* placement, int changes, bool restack) {
+	if (changes > 1) {
+		void* batch = BeginDeferWindowPos(changes);
+		if (batch != null && winPositionControls(placement, restack, batch)) { return true; }
+	}
+	return winPositionControls(placement, restack, null);
+}
+
+// Commit cached geometry only after Windows accepts the batch or retry.
+@noThrow
+void winPlacementEnd(struct BtrcWinPlacement* placement) {
+	struct BtrcShimControl** link = &placement->placed;
+	bool hostsMoved = false;
+	void* lowest = null;
+	while (*link != null) {
+		struct BtrcShimControl* control = *link;
+		if (!control->placed) {
+			if (control->containsHosts) { hostsMoved = true; }
+			*link = control->nextPlaced;
+			control->nextPlaced = null;
+			control->placement = null;
+			btrcWinControlAdopt(control, null);
+			if (control->dragging) { control->dragging = false; ReleaseCapture(); }
+			winControlVisible(control->handle, false);
+			continue;
+		}
+		if (control->order == 0) { lowest = control->handle; }
+		link = &control->nextPlaced;
+	}
+	// Inspect siblings only when the split boundary or stacking order changed.
+	bool restack = lowest != null && placement->bottom != null && winSiblingAbove(placement->bottom) != lowest;
+	if (!restack && placement->stackChanged) {
+		for (struct BtrcShimControl* above = placement->ordered; above != null && above->below != null; above = above->below) {
+			if (winSiblingAbove(above->below->handle) != above->handle) { restack = true; break; }
+		}
+	}
+	int changes = 0;
+	for (struct BtrcShimControl* control = placement->ordered; control != null; control = control->below) {
+		control->position = win_position(&control->frame, &control->shownFrame, control->shownOnce,
+			control->selectMetricsChanged, control->kind == BTRC_WIN_SELECT, placement->scale);
+		bool geometry = control->position.move || control->position.resize;
+		if (restack || geometry) { changes++; }
+		if (control->containsHosts && geometry) {
+			hostsMoved = true;
+			control->shapeValid = false;
+		}
+	}
+	if (changes != 0 && !winApplyPositions(placement, changes, restack)) {
+		placement->stackChanged = true;
+		for (struct BtrcShimControl* control = placement->ordered; control != null; control = control->below) {
+			control->shownOnce = false;
+		}
+		btrcWinFail("Cannot position the window's controls");
+		return;
+	}
+	for (struct BtrcShimControl* control = placement->ordered; control != null; control = control->below) {
+		// Windows sizes the drop-down before the closed field.
+		if (control->kind == BTRC_WIN_SELECT && control->position.resize) {
+			btrcWinSelectApplyHeight(control, control->position.height);
+		}
+		control->shownFrame = control->frame;
+		control->selectMetricsChanged = false;
+		btrcWinShape(placement, control);
+		if (!control->shownOnce) { control->shownOnce = true; winControlVisible(control->handle, true); }
+	}
+	placement->stackChanged = false;
+	struct BtrcShimWindow* window = placement->window;
+	if (hostsMoved && (window == null || placement->parent != window->handle)) { btrcWinReshapeAbove(placement->parent); }
+	if (window != null && window->batchDepth > 0) { window->batchRedrawPending = true; }
+}
+
+@noThrow
+void btrcShimWindowBeginPlacement(struct BtrcShimWindow* window) { winPlacementBegin(&window->placement); }
+
+@noThrow
+void btrcShimWindowPlace(struct BtrcShimWindow* window, struct BtrcShimControl* control, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
+	winPlacementPlace(&window->placement, control, x, y, width, height, clipX, clipY, clipWidth, clipHeight);
+}
+
+@noThrow
+void btrcShimWindowPlaceHole(struct BtrcShimWindow* window, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
+	winPlacementHole(&window->placement, x, y, width, height, clipX, clipY, clipWidth, clipHeight);
+}
+
+@noThrow
+void btrcShimWindowEndPlacement(struct BtrcShimWindow* window) {
+	winPlacementEnd(&window->placement);
+	if (window->toolbar != null) { winRaiseToolbar(window->handle, window->toolbar->handle); }
+}
+
+@noThrow
+void btrcWinControlPush(struct BtrcShimControl* control, unsigned int type, int data, double value, const char* text) {
+	struct BtrcShimEvent event = {};
+	event.type = type;
+	event.window = control->window == null ? 0u : control->window->id;
+	event.control = control->id;
+	event.data1 = data;
+	event.value = value;
+	btrcWinPush(&event, text);
+}
+
+enum {
+	WIN_VK_TAB = 0x9,
+	WIN_VK_RETURN = 0xd,
+	WIN_VK_ESCAPE = 0x1b,
+	WIN_VK_PRIOR = 0x21,
+	WIN_VK_NEXT = 0x22,
+	WIN_VK_END = 0x23,
+	WIN_VK_HOME = 0x24,
+	WIN_VK_LEFT = 0x25,
+	WIN_VK_UP = 0x26,
+	WIN_VK_RIGHT = 0x27,
+	WIN_VK_DOWN = 0x28
+};
+
+enum {
+	WIN_WM_SETFOCUS = 0x7,
+	WIN_WM_KILLFOCUS = 0x8,
+	WIN_WM_KEYDOWN = 0x100,
+	WIN_WM_KEYUP = 0x101,
+	WIN_WM_CHAR = 0x102,
+	WIN_WM_MOUSEMOVE = 0x200,
+	WIN_WM_LBUTTONDOWN = 0x201,
+	WIN_WM_LBUTTONUP = 0x202,
+	WIN_WM_LBUTTONDBLCLK = 0x203,
+	WIN_WM_MOUSEWHEEL = 0x20a,
+	WIN_WM_MOUSEHWHEEL = 0x20e,
+	WIN_WM_CAPTURECHANGED = 0x215,
+	WIN_WM_MOUSELEAVE = 0x2a3
+};
+
+@noThrow
+int winSliderKey(uint32_t key) {
+	switch (key) {
+	case WIN_VK_LEFT:
+	case WIN_VK_DOWN: return BTRC_SHIM_SLIDER_STEP_BACKWARD;
+	case WIN_VK_RIGHT:
+	case WIN_VK_UP: return BTRC_SHIM_SLIDER_STEP_FORWARD;
+	case WIN_VK_PRIOR: return BTRC_SHIM_SLIDER_PAGE_FORWARD;
+	case WIN_VK_NEXT: return BTRC_SHIM_SLIDER_PAGE_BACKWARD;
+	case WIN_VK_HOME: return BTRC_SHIM_SLIDER_START;
+	case WIN_VK_END: return BTRC_SHIM_SLIDER_END;
+	}
+	return -1;
+}
+
+// Releasing capture can synchronously send CAPTURECHANGED. End the
+// interaction first so each drag produces exactly one terminal event.
+@noThrow
+void winSliderEnd(struct BtrcShimControl* control, bool cancelled, bool releasePointer) {
+	if (!control->dragging) { return; }
+	control->dragging = false;
+	if (releasePointer) { ReleaseCapture(); }
+	btrcWinControlPush(control, cancelled ? BTRC_SHIM_EVENT_CONTROL_SLIDER_CANCELLED :
+		BTRC_SHIM_EVENT_CONTROL_SLIDER_RELEASED, 0, 0.0, null);
+}
+
+// The displayed value belongs to the application. Input only requests changes.
+@noThrow
+bool winSliderInput(struct BtrcShimControl* control, uint32_t message, uint32_t key, int x) {
+	switch (message) {
+	case WIN_WM_LBUTTONDOWN:
+	case WIN_WM_LBUTTONDBLCLK:
+		SetFocus(control->handle);
+		if (message == WIN_WM_LBUTTONDBLCLK || winAltDown()) {
+			btrcWinControlPush(control, BTRC_SHIM_EVENT_CONTROL_SLIDER_CHANGED,
+				BTRC_SHIM_SLIDER_RESET_DEFAULT, control->value, null);
+			return true;
+		}
+		SetCapture(control->handle);
+		control->dragging = true;
+		btrcWinControlPush(control, BTRC_SHIM_EVENT_CONTROL_SLIDER_PRESSED, 0, 0.0, null);
+		break;
+	case WIN_WM_MOUSEMOVE:
+		if (!control->dragging) { return true; }
+		break;
+	case WIN_WM_LBUTTONUP:
+		winSliderEnd(control, false, true);
+		return true;
+	case WIN_WM_CAPTURECHANGED:
+		winSliderEnd(control, true, false);
+		return false;
+	case WIN_WM_KEYDOWN: {
+		if (key == WIN_VK_ESCAPE && control->dragging) {
+			winSliderEnd(control, true, true);
+			return true;
+		}
+		int change = winSliderKey(key);
+		if (change < 0) { return false; }
+		btrcWinControlPush(control, BTRC_SHIM_EVENT_CONTROL_SLIDER_CHANGED, change, control->value, null);
+		return true;
+	}
+	case WIN_WM_KEYUP: return true;
+	default: return false;
+	}
+	btrcWinControlPush(control, BTRC_SHIM_EVENT_CONTROL_SLIDER_CHANGED,
+		BTRC_SHIM_SLIDER_JUMP, btrcWinSliderAt(control, x), null);
+	return true;
+}
+
+@noThrow
+bool winControlInput(struct BtrcShimControl* control, uint32_t message, uint32_t key, int x) {
+	switch (message) {
+	case WIN_WM_SETFOCUS:
+		btrcWinControlPush(control, BTRC_SHIM_EVENT_CONTROL_FOCUS_GAINED, 0, 0.0, null);
+		break;
+	case WIN_WM_KILLFOCUS:
+		winSliderEnd(control, true, true);
+		btrcWinControlPush(control, BTRC_SHIM_EVENT_CONTROL_FOCUS_LOST, 0, 0.0, null);
+		break;
+	case WIN_WM_MOUSEWHEEL:
+	case WIN_WM_MOUSEHWHEEL:
+		// The enclosing view owns the wheel even over a control.
+		return true;
+	}
+	bool down = message == WIN_WM_KEYDOWN;
+	switch (control->kind) {
+	case BTRC_WIN_TEXT:
+		if (down && (key == WIN_VK_RETURN || key == WIN_VK_ESCAPE)) {
+			btrcWinControlPush(control, key == WIN_VK_RETURN ? BTRC_SHIM_EVENT_CONTROL_TEXT_ACTIVATED :
+				BTRC_SHIM_EVENT_CONTROL_TEXT_ESCAPED, 0, 0.0, null);
+			return true;
+		}
+		return message == WIN_WM_CHAR && (key == WIN_VK_RETURN || key == WIN_VK_ESCAPE || key == WIN_VK_TAB);
+	case BTRC_WIN_SLIDER:
+		return winSliderInput(control, message, key, x);
+	case BTRC_WIN_SEGMENTED: {
+		bool pointer = message == WIN_WM_LBUTTONDOWN;
+		bool arrow = down && (key == WIN_VK_LEFT || key == WIN_VK_RIGHT);
+		if ((!pointer && !arrow) || control->segments.count == 0 || IsWindowEnabled(control->handle) == 0) { return false; }
+		if (pointer) { SetFocus(control->handle); }
+		int index = pointer ? win_segment_press(&control->segments, x, winClientWidth(control->handle))
+			: win_segment_arrow(&control->segments, key == WIN_VK_RIGHT);
+		if (index >= 0) {
+			winInvalidate(control->handle);
+			btrcWinControlPush(control, BTRC_SHIM_EVENT_CONTROL_ACTIVATED, index, 0.0, null);
+		}
+		return true;
+	}
+	case BTRC_WIN_BUTTON:
+		if (down && key == WIN_VK_RETURN) { winClick(control->handle); return true; }
+		break;
+	}
+	return false;
+}
+
+@noThrow
+bool winRestoreButton(const struct BtrcShimControl* control, uint32_t message) {
+	return control->kind == BTRC_WIN_BUTTON && control->chosen &&
+		(message == WIN_WM_LBUTTONUP || message == WIN_WM_KEYUP || message == WIN_WM_KILLFOCUS ||
+		message == WIN_WM_MOUSELEAVE || message == WIN_WM_CAPTURECHANGED);
+}
+
+@noThrow
+void btrcShimWindowBeginBatchUpdates(struct BtrcShimWindow* window) {
+	if (window == null) { return; }
+	if (window->batchDepth == 0 && window->handle != null) {
+		winRedrawEnabled(window->handle, false);
+	}
+	window->batchDepth++;
+}
+
+@noThrow
+void btrcShimWindowEndBatchUpdates(struct BtrcShimWindow* window) {
+	if (window == null || window->batchDepth <= 0) { return; }
+	window->batchDepth--;
+	if (window->batchDepth == 0 && window->handle != null) {
+		winRedrawEnabled(window->handle, true);
+		if (window->batchRedrawPending) {
+			window->batchRedrawPending = false;
+			winRedrawAll(window->handle);
+		}
+	}
+}
+
+@noThrow
+void winSetControlText(void* handle, const char* text) {
+	void* wide = btrcWinWide(text);
+	if (wide == null) { return; }
+	SetWindowTextW(handle, wide);
+	free(wide);
+}
+
+@noThrow
+void btrcShimControlSetToolTip(struct BtrcShimControl* control, const char* text) {
+	void* wide = text == null || text[0] == '\0' ? null : btrcWinWide(text);
+	winSetToolTip(control->handle, wide);
+	free(wide);
+}
+
+@noThrow
+void btrcShimButtonSetCentered(struct BtrcShimControl* button, bool centered) {
+	winButtonCenter(button->handle, centered);
+	winInvalidate(button->handle);
+}
+
+@noThrow
+void btrcShimSpinnerSetRunning(struct BtrcShimControl* spinner, bool running) {
+	winSpinnerRun(spinner->handle, running, 30);
+}
+
+@noThrow
+void btrcShimSpinnerSetColor(struct BtrcShimControl* spinner, bool custom, int red, int green, int blue, int alpha) {
+	if (spinner == null) { return; }
+	(void)alpha;
+	uint32_t color = win_rgb(red, green, blue);
+	winSpinnerColor(spinner->handle, custom, color);
+	winInvalidate(spinner->handle);
+}
+
+@noThrow
+void btrcShimSelectDismiss(struct BtrcShimControl* select) { winDismissMenu(select->handle); }
+
+@noThrow
+void btrcShimButtonSetTitle(struct BtrcShimControl* button, const char* title) {
+	winSetControlText(button->handle, title);
+}
+
+@noThrow
+void btrcShimLabelSetText(struct BtrcShimControl* label, const char* text) {
+	winSetControlText(label->handle, text);
+}
+
+@noThrow
+int winAlignment(int alignment) {
+	return alignment == 1 || alignment == 2 ? alignment : 0;
+}
+
+@noThrow
+void btrcShimLabelSetAlignment(struct BtrcShimControl* label, int alignment) {
+	if (label == null) { return; }
+	label->labelAlignment = winAlignment(alignment);
+	winLabelStyle(label->handle, label->labelAlignment, label->labelWrapping);
+}
+
+@noThrow
+void btrcShimLabelSetCentered(struct BtrcShimControl* label, bool centered) {
+	btrcShimLabelSetAlignment(label, centered ? 1 : 0);
+}
+
+@noThrow
+void btrcShimLabelSetWrapping(struct BtrcShimControl* label, bool wrapping) {
+	label->labelWrapping = wrapping;
+	if (label->labelAlignment == 0) { winLabelStyle(label->handle, 0, wrapping); }
+}
+
+@noThrow
+void btrcShimLabelSetSecondary(struct BtrcShimControl* label, bool secondary) {
+	label->secondary = secondary;
+	winInvalidate(label->handle);
+}
+
+@noThrow
+void btrcShimLabelSetMonospacedDigits(struct BtrcShimControl* label, bool enabled) {
+	if (label == null) { return; }
+	label->monospacedDigits = enabled;
+	winInvalidate(label->handle);
+}
+
+@noThrow
+void btrcShimLabelSetColor(struct BtrcShimControl* label, bool custom, int red, int green, int blue, int alpha) {
+	if (label == null) { return; }
+	(void)alpha;
+	label->hasCustomColor = custom;
+	label->customColor = win_rgb(red, green, blue);
+	winInvalidate(label->handle);
+}
+
+@noThrow
+void winCheck(struct BtrcShimControl* control, bool on) {
+	control->silent = true;
+	winSetCheck(control->handle, on);
+	control->silent = false;
+}
+
+@noThrow
+void btrcShimSwitchSet(struct BtrcShimControl* control, bool on) {
+	if (control == null || control->kind != BTRC_WIN_SWITCH) { return; }
+	winCheck(control, on);
+	winInvalidate(control->handle);
+}
+
+@noThrow
+void btrcWinButtonShape(struct BtrcShimControl* button, int kind, double a, double b, double c, double d, double e, double f) {
+	if (!win_add_shape(&button->shapes, kind, a, b, c, d, e, f)) { return; }
+	winInvalidate(button->handle);
+}
+
+@noThrow
+void btrcShimButtonBeginSymbol(struct BtrcShimControl* button, double size) {
+	button->symbolSize = size;
+	button->shapes.count = 0;
+	winButtonMargin(button->handle, win_symbol_margin(size, btrcWinControlScale(button)));
+	winInvalidate(button->handle);
+}
+
+@noThrow
+void btrcShimButtonSymbolLine(struct BtrcShimControl* button, double x0, double y0, double x1, double y1, double width) { btrcWinButtonShape(button, BTRC_WIN_SHAPE_LINE, x0, y0, x1, y1, width, 0.0); }
+
+@noThrow
+void btrcShimButtonSymbolTriangle(struct BtrcShimControl* button, double x0, double y0, double x1, double y1, double x2, double y2) { btrcWinButtonShape(button, BTRC_WIN_SHAPE_TRIANGLE, x0, y0, x1, y1, x2, y2); }
+
+@noThrow
+void btrcShimButtonSymbolRectangle(struct BtrcShimControl* button, double x, double y, double width, double height, double radius, double stroke) { btrcWinButtonShape(button, BTRC_WIN_SHAPE_RECTANGLE, x, y, width, height, radius, stroke); }
+
+@noThrow
+void btrcShimButtonSymbolCircle(struct BtrcShimControl* button, double centerX, double centerY, double radius, double stroke) { btrcWinButtonShape(button, BTRC_WIN_SHAPE_CIRCLE, centerX, centerY, radius, stroke, 0.0, 0.0); }
+
+@noThrow
+void btrcShimButtonSetBordered(struct BtrcShimControl* button, bool bordered) { button->bordered = bordered; winInvalidate(button->handle); }
+
+// Restore the pressed appearance after each click without changing the accessible role.
+@noThrow
+void btrcShimButtonSetSelected(struct BtrcShimControl* button, bool selected) {
+	button->chosen = selected;
+	winSetButtonState(button->handle, selected);
+}
+
+@noThrow
+void btrcShimButtonSetTransparent(struct BtrcShimControl* button, bool transparent) { button->transparent = transparent; winInvalidate(button->handle); }
+
+@noThrow
+void btrcShimButtonSetRole(struct BtrcShimControl* button, int role) {
+	if (button == null) { return; }
+	button->role = (role >= 0 && role <= 3) ? role : 0;
+	winInvalidate(button->handle);
+}
+
+@noThrow
+void btrcShimSliderSet(struct BtrcShimControl* slider, double minimum, double maximum, double step, double value) {
+	slider->minimum = minimum;
+	slider->maximum = maximum;
+	slider->step = step;
+	slider->value = value;
+	winSliderShow(slider->handle, win_slider_position(minimum, maximum, value));
+}
+
+@noThrow
+void btrcShimSliderSetAccentColor(struct BtrcShimControl* slider, bool custom, int red, int green, int blue, int alpha) {
+	if (slider == null) { return; }
+	(void)alpha;
+	slider->hasAccentColor = custom;
+	slider->accentColor = win_rgb(red, green, blue);
+	winInvalidate(slider->handle);
+}
+
+@noThrow
+void btrcShimSliderSetTrackColor(struct BtrcShimControl* slider, bool custom, int red, int green, int blue, int alpha) {
+	if (slider == null) { return; }
+	(void)alpha;
+	slider->hasTrackColor = custom;
+	slider->trackColor = win_rgb(red, green, blue);
+	winInvalidate(slider->handle);
+}
+
+@noThrow
+void btrcShimControlSetAccessibilityLabel(struct BtrcShimControl* control, const char* label) {
+	if (control == null) { return; }
+	free(control->accessibleLabel);
+	control->accessibleLabel = (label != null && label[0] != '\0') ? btrcWinWide(label) : null;
+	btrcWinAnnounce(control);
+}
+
+@noThrow
+void btrcShimPictureSet(struct BtrcShimControl* picture, const unsigned char* pixels, int width, int height) {
+	win_picture_set(&picture->picture, pixels, width, height);
+	winInvalidate(picture->handle);
+}
+
+@noThrow
+void btrcShimPictureSetSourceRect(struct BtrcShimControl* picture, bool active, double x, double y, double width, double height) {
+	if (picture == null || picture->kind != BTRC_WIN_PICTURE) { return; }
+	if (win_picture_crop(&picture->picture, active, x, y, width, height)) {
+		winInvalidate(picture->handle);
+	}
+}
+
+@noThrow
+void btrcShimFillSet(struct BtrcShimControl* fill, int red, int green, int blue, int alpha, double radius) {
+	fill->red = red;
+	fill->green = green;
+	fill->blue = blue;
+	fill->alpha = alpha;
+	if (fill->radius != radius) { fill->shapeValid = false; }
+	fill->radius = radius;
+	// Placement rebuilds the region for the new corners.
+	fill->shownOnce = fill->shownOnce && fill->window != null;
+	winInvalidate(fill->handle);
+}
+
+@noThrow
+void btrcShimFillSetBorder(struct BtrcShimControl* fill, int red, int green, int blue, int alpha, double width) {
+	if (fill == null) { return; }
+	fill->borderColor = win_rgb(red, green, blue);
+	fill->borderAlpha = alpha;
+	fill->borderWidth = width > 0.0 ? width : 0.0;
+	winInvalidate(fill->handle);
+}
+
+@noThrow
+void btrcShimTextSetPlaceholder(struct BtrcShimControl* field, const char* placeholder) {
+	void* wide = btrcWinWide(placeholder);
+	free(field->textPlaceholder);
+	field->textPlaceholder = wide;
+	if (wide != null) { winSetCue(field->handle, wide); }
+}
+
+struct WinTextSelection {
+	uint32_t first;
+	uint32_t end;
+};
+
+@noThrow void winReadSelection(void* handle, struct WinTextSelection* selection);
+@noThrow void winWriteSelection(void* handle, const struct WinTextSelection* selection);
+@noThrow void* winCreateEdit(void* old, int alignment, bool borderless, const void* text);
+@noThrow int IsWindowVisible(void* handle);
+@noThrow void* GetFocus();
+
+// EDIT alignment is fixed at creation. Keep the original field intact
+// until the replacement exists, including its text and focus selection.
+@noThrow
+void btrcShimTextSetAlignment(struct BtrcShimControl* field, int alignment) {
+	if (field == null) { return; }
+	int clamped = winAlignment(alignment);
+	if (field->textAlignment == clamped) { return; }
+	void* old = field->handle;
+	bool visible = IsWindowVisible(old) != 0;
+	int enabled = IsWindowEnabled(old);
+	bool focused = GetFocus() == old;
+	struct WinTextSelection selection = {};
+	if (focused) { winReadSelection(old, &selection); }
+	void* text = btrcWinControlText(old);
+	if (text == null) { return; }
+	void* fresh = winCreateEdit(old, clamped, field->textBorderless, text);
+	free(text);
+	if (fresh == null) { return; }
+	winPrepareHandle(field, fresh);
+	if (field->accessibleLabel != null) { btrcWinForget(field); }
+	if (field->textPlaceholder != null) { winSetCue(fresh, field->textPlaceholder); }
+	EnableWindow(fresh, enabled);
+	winSubclass(field, fresh);
+	field->handle = fresh;
+	field->textAlignment = clamped;
+	field->shownOnce = false;
+	if (field->accessibleLabel != null) { btrcWinAnnounce(field); }
+	winDestroyHandle(old);
+	if (visible) { winControlVisible(fresh, true); }
+	if (focused) {
+		SetFocus(fresh);
+		winWriteSelection(fresh, &selection);
+	}
+	winInvalidate(fresh);
+}
+
+@noThrow
+void btrcShimTextSetBorderless(struct BtrcShimControl* field, bool borderless) {
+	if (field == null || field->textBorderless == borderless) { return; }
+	field->textBorderless = borderless;
+	winSetBorderless(field->handle, borderless);
+}
+
+@noThrow
+void btrcShimSegmentedClear(struct BtrcShimControl* control) {
+	if (control == null || control->kind != BTRC_WIN_SEGMENTED) { return; }
+	win_clear_segments(&control->segments);
+	winInvalidate(control->handle);
+}
+
+@noThrow
+void btrcShimSegmentedAppend(struct BtrcShimControl* control, const char* label, const char* symbol, bool enabled) {
+	if (control == null || control->kind != BTRC_WIN_SEGMENTED) { return; }
+	if (win_add_segment(&control->segments, btrcWinWide(label != null ? label : ""), symbol, enabled)) {
+		winInvalidate(control->handle);
+	}
+}
+
+@noThrow
+void btrcShimSegmentedSetSelected(struct BtrcShimControl* control, int index) {
+	if (control == null || control->kind != BTRC_WIN_SEGMENTED) { return; }
+	if (win_segment_selected(&control->segments, index)) { winInvalidate(control->handle); }
+}
+
+@noThrow
+void btrcShimSegmentedSetSegmentIcon(struct BtrcShimControl* control, int index, const char* symbol) {
+	if (control == null || control->kind != BTRC_WIN_SEGMENTED) { return; }
+	if (win_segment_icon(&control->segments, index, symbol)) { winInvalidate(control->handle); }
+}
+
+@noThrow
+void btrcShimSegmentedSetSegmentEnabled(struct BtrcShimControl* control, int index, bool enabled) {
+	if (control == null || control->kind != BTRC_WIN_SEGMENTED) { return; }
+	if (win_segment_enabled(&control->segments, index, enabled)) { winInvalidate(control->handle); }
+}
+
+@noThrow
+void winPaintShapes(const struct BtrcShimControl* button, double x, double y, double scale, uint32_t colour) {
+	for (int index = 0; index < button->shapes.count; index++) {
+		struct WinShape shape = win_project_shape(&button->shapes.items[index], x, y, scale);
+		switch (shape.kind) {
+		case BTRC_WIN_SHAPE_LINE:
+			btrcWinPaintLine(shape.a, shape.b, shape.c, shape.d, shape.e, colour);
+			break;
+		case BTRC_WIN_SHAPE_TRIANGLE:
+			btrcWinPaintTriangle(shape.a, shape.b, shape.c, shape.d, shape.e, shape.f, colour);
+			break;
+		case BTRC_WIN_SHAPE_RECTANGLE:
+			btrcWinPaintRectangle(shape.a, shape.b, shape.c, shape.d, shape.e, colour, 255, shape.f);
+			break;
+		case BTRC_WIN_SHAPE_CIRCLE:
+			btrcWinPaintCircle(shape.a, shape.b, shape.c, colour, shape.d);
+			break;
+		default: break;
+		}
+	}
+}
+
+@noThrow
+void btrcShimSelectClear(struct BtrcShimControl* select) {
+	winMenuClear(select->handle);
+	select->select.count = 0;
+	select->select.selected = -1;
+}
+
+@noThrow
+void btrcShimSelectAppend(struct BtrcShimControl* select, const char* title, bool enabled) {
+	void* wide = btrcWinWide(title);
+	if (wide == null) { return; }
+	struct WinSelect* state = &select->select;
+	if (win_select_reserve(state) && winMenuAdd(select->handle, wide)) {
+		state->enabled[state->count] = enabled;
+		state->count++;
+	}
+	free(wide);
+}
+
+@noThrow
+void btrcShimSelectShow(struct BtrcShimControl* select, int selected, const char* shown, bool available) {
+	win_select_set(&select->select, selected);
+	void* cue = btrcWinWide(select->select.selected < 0 ? shown : "");
+	winMenuShow(select->handle, select->select.selected, cue, available);
+	free(cue);
+}
+
+@noThrow
+int btrcShimSelectNaturalWidth(struct BtrcShimControl* select) {
+	int widest = 0;
+	for (int index = 0; index < select->select.count; index++) {
+		int width = winMenuWidth(select, index);
+		if (width > widest) { widest = width; }
+	}
+	return (int)(((double)widest + (double)winScrollThickness(true)) / btrcWinControlScale(select) + 20.0);
+}
+
+// A programmatic update puts the caret at the end without reporting an edit.
+@noThrow
+void btrcShimTextSet(struct BtrcShimControl* field, const char* text) {
+	void* wide = btrcWinWide(text);
+	if (wide == null) { return; }
+	void* present = btrcWinControlText(field->handle);
+	if (present != null && winDifferentText(wide, present)) {
+		field->silent = true;
+		winApplyText(field->handle, wide);
+		field->silent = false;
+	}
+	free(wide);
+	free(present);
+}
+
+@noThrow
+struct WinSize winNatural(struct BtrcShimControl* control, int width) {
+	double scale = btrcWinControlScale(control);
+	int measured = 0;
+	int height = 0;
+	int metric = 0;
+	switch (control->kind) {
+	case BTRC_WIN_BUTTON:
+	case BTRC_WIN_LABEL: {
+		if (control->kind == BTRC_WIN_BUTTON && control->font == null) { metric = winButtonHeight(control->handle); }
+		int wrap = control->kind == BTRC_WIN_LABEL && width > 0 ? (int)((double)width * scale) : 0;
+		void* title = btrcWinControlText(control->handle);
+		measured = winMeasureLabel(control, title, wrap, &height);
+		free(title);
+		break;
+	}
+	case BTRC_WIN_SEGMENTED:
+		for (int i = 0; i < control->segments.count; i++) {
+			int label = winMeasureLabel(control, control->segments.items[i].label, 0, &height);
+			measured += win_segment_width(label, scale);
+		}
+		break;
+	case BTRC_WIN_TEXT:
+	case BTRC_WIN_SELECT:
+		winMeasureLabel(control, null, 0, &height);
+		if (control->kind == BTRC_WIN_SELECT) { metric = btrcShimSelectNaturalWidth(control); }
+		break;
+	case BTRC_WIN_SCROLLBAR:
+		metric = winScrollThickness(control->vertical);
+		break;
+	}
+	return win_natural_size(control->kind, scale, measured, height, metric, control->symbolSize, control->vertical);
+}
+
+@noThrow
+int btrcShimControlNaturalWidth(struct BtrcShimControl* control) {
+	struct WinSize size = winNatural(control, 0);
+	return size.width;
+}
+
+@noThrow
+int btrcShimControlNaturalHeightFor(struct BtrcShimControl* control, int width) {
+	struct WinSize size = winNatural(control, width);
+	return size.height;
+}
+
+@noThrow
+int btrcShimControlNaturalHeight(struct BtrcShimControl* control) {
+	return btrcShimControlNaturalHeightFor(control, 0);
+}
+
+@noThrow
+bool winHoleCut(struct WinRect* cut, const struct WinRegion* region, const struct BtrcShimControl* control,
+		const struct BtrcWinHole* hole) {
+	struct WinRect area = {};
+	area.left = hole->area.left;
+	area.top = hole->area.top;
+	area.right = hole->area.right;
+	area.bottom = hole->area.bottom;
+	return win_region_cut(cut, region, &control->frame, control->order, &area, hole->after);
+}
+
+@noThrow
+bool winRegionChanged(struct WinRegion* plan, const struct BtrcWinPlacement* placement,
+		const struct BtrcShimControl* control) {
+	*plan = win_region(&control->frame, &control->clip, placement->scale,
+		control->kind == BTRC_WIN_FILL ? control->radius : 0.0);
+	for (int index = 0; plan->shown && index < placement->holeCount; index++) {
+		struct WinRect cut = {};
+		if (winHoleCut(&cut, plan, control, &placement->holes[index])) {
+			plan->shape = win_region_part(plan->shape, &cut);
+		}
+	}
+	return !control->shownOnce || !control->shapeValid || plan->shape != control->shape;
+}
+
+// Construct a native region only when the local clip, rounded bounds
+// or visible holes changed. Windows takes ownership on success.
+@noThrow
+void btrcWinShape(struct BtrcWinPlacement* placement, struct BtrcShimControl* control) {
+	struct WinRegion plan = {};
+	if (!winRegionChanged(&plan, placement, control)) { return; }
+	int width = control->frame.right - control->frame.left;
+	int height = control->frame.bottom - control->frame.top;
+	void* region = winBeginRegion(&plan.local, width, height, plan.corner);
+	if (region == null) { return; }
+	if (plan.shown) {
+		for (int index = 0; index < placement->holeCount; index++) {
+			struct WinRect cut = {};
+			if (winHoleCut(&cut, &plan, control, &placement->holes[index])) { winCutRegion(region, &cut); }
+		}
+		if (control->containsHosts) { winCutDescendants(region, control->handle); }
+	}
+	if (winInstallRegion(control->handle, region)) {
+		control->shape = plan.shape;
+		control->shapeValid = true;
+	} else {
+		DeleteObject(region);
+	}
+}
+
+struct WinSegmentStyle {
+	uint32_t background;
+	uint32_t border;
+	uint32_t pill;
+	int radius;
+	int pillRadius;
+	int padding;
+	int inset;
+};
+
+@noThrow
+struct WinSegmentStyle winSegmentStyle(double scale, bool dark) {
+	struct WinSegmentStyle style = {};
+	style.background = dark ? win_rgb(44, 44, 48) : win_rgb(226, 226, 230);
+	style.border = dark ? win_rgb(78, 78, 84) : win_rgb(192, 192, 198);
+	style.pill = dark ? win_rgb(84, 84, 92) : win_rgb(255, 255, 255);
+	style.radius = (int)(10.0 * scale + 0.5);
+	style.pillRadius = (int)(8.0 * scale + 0.5);
+	style.padding = (int)(2.0 * scale + 0.5);
+	if (style.padding < 1) { style.padding = 1; }
+	style.inset = (int)(6.0 * scale + 0.5);
+	return style;
+}
+
+struct WinSliderTrack {
+	int top;
+	int bottom;
+	int height;
+	int fillRight;
+	uint32_t track;
+	uint32_t accent;
+};
+
+@noThrow
+struct WinSliderTrack winSliderTrack(const struct BtrcShimControl* control, int top, int bottom,
+		int right, int thumbLeft, int thumbRight, bool dark) {
+	struct WinSliderTrack area = {};
+	area.height = (int)(4.0 * btrcWinControlScale(control) + 0.5);
+	if (area.height < 2) { area.height = 2; }
+	area.top = (top + bottom) / 2 - area.height / 2;
+	area.bottom = area.top + area.height;
+	area.fillRight = (thumbLeft + thumbRight) / 2;
+	if (area.fillRight > right) { area.fillRight = right; }
+	area.track = control->hasTrackColor ? control->trackColor :
+		(dark ? win_rgb(72, 72, 78) : win_rgb(204, 204, 210));
+	area.accent = control->hasAccentColor ? control->accentColor : win_rgb(45, 125, 222);
+	return area;
+}
+
+@noThrow
+void winPaintBorder(const struct BtrcShimControl* control, int width, int height) {
+	if (control->borderWidth <= 0.0 || control->borderAlpha <= 0) { return; }
+	double scale = btrcWinControlScale(control);
+	double stroke = control->borderWidth * scale;
+	btrcWinPaintRectangle(0.0, 0.0, (double)width, (double)height, control->radius * scale,
+		control->borderColor, control->borderAlpha, stroke < 1.0 ? 1.0 : stroke);
+}
+
+struct WinButtonLayout {
+	double x;
+	double y;
+	double scale;
+	int radius;
+	int inset;
+	int margin;
+};
+
+@noThrow
+struct WinButtonLayout winButtonLayout(const struct BtrcShimControl* control, int width, int height,
+		bool alone, bool nativeFrame) {
+	struct WinButtonLayout layout = {};
+	double scale = btrcWinControlScale(control);
+	double side = control->symbolSize * scale;
+	layout.scale = scale;
+	layout.x = alone ? ((double)width - side) / 2.0 : (nativeFrame ? 8.0 : 4.0) * scale;
+	layout.y = ((double)height - side) / 2.0;
+	layout.radius = (int)(10.0 * scale + 0.5);
+	layout.inset = (int)(4.0 * scale);
+	layout.margin = control->symbolSize > 0.0 ? win_symbol_margin(control->symbolSize, scale) : layout.inset;
+	return layout;
+}
+
+enum { WIN_CLICKED = 0, WIN_EDIT_CHANGE = 0x300 };
+
+@noThrow
+void winSelectCommand(struct BtrcShimControl* control, uint32_t code) {
+	// Opening, cancelling and closing do not need an item query.
+	bool change = code == WIN_SELECT_CHANGE;
+	int current = change || code == WIN_SELECT_ACCEPT ? winMenuSelection(control->handle) : -1;
+	bool open = change && winMenuOpen(control->handle);
+	bool escapeDown = code == WIN_SELECT_CANCEL && winEscapeDown();
+	struct WinSelectAction action = win_select_notify(&control->select, code, current, open, escapeDown);
+	if (action.event != 0u) { btrcWinControlPush(control, action.event, action.data, 0.0, null); }
+	if (action.restore) { winMenuSelect(control->handle, control->select.selected); }
+}
+
+@noThrow
+bool winControlCommand(struct BtrcShimControl* control, uint32_t code) {
+	if (control == null) { return false; }
+	switch (control->kind) {
+	case BTRC_WIN_BUTTON:
+		if (code == WIN_CLICKED) { btrcWinControlPush(control, BTRC_SHIM_EVENT_CONTROL_ACTIVATED, 0, 0.0, null); }
+		break;
+	case BTRC_WIN_SWITCH:
+		if (code == WIN_CLICKED && !control->silent) {
+			int checked = winIsChecked(control->handle) ? 1 : 0;
+			btrcWinControlPush(control, BTRC_SHIM_EVENT_CONTROL_ACTIVATED, checked, 0.0, null);
+		}
+		break;
+	case BTRC_WIN_TEXT:
+		if (code == WIN_EDIT_CHANGE && !control->silent) {
+			void* wide = btrcWinControlText(control->handle);
+			char* text = btrcWinNarrow(wide);
+			btrcWinControlPush(control, BTRC_SHIM_EVENT_CONTROL_TEXT_CHANGED, 0, 0.0, text);
+			free(text);
+			free(wide);
+		}
+		break;
+	case BTRC_WIN_SELECT:
+		winSelectCommand(control, code);
+		break;
+	}
+	return true;
+}
+
+@noThrow
+bool winScrollCommand(struct BtrcShimControl* control, uint32_t code) {
+	if (control == null || control->kind != BTRC_WIN_SCROLLBAR) { return false; }
+	int track = code == WIN_SCROLL_TRACK || code == WIN_SCROLL_POSITION ? winTrackPosition(control->handle) : 0;
+	double target = win_scroll_target(&control->scroll, code, track);
+	if (target >= 0.0) {
+		btrcWinControlPush(control, BTRC_SHIM_EVENT_CONTROL_SCROLLBAR_CHANGED, control->vertical ? 1 : 0, target, null);
+	}
+	return true;
+}
+
+@noThrow
+void winControlRescale(struct BtrcShimControl* control) {
+	btrcWinControlRefont(control);
+	if (control->kind == BTRC_WIN_SELECT) { control->selectMetricsChanged = true; }
+	if (control->kind == BTRC_WIN_FILL) { control->shownOnce = false; }
+	control->shapeValid = false;
+	winInvalidate(control->handle);
+}
+
+@noThrow
+uint32_t winControlBackground(const struct BtrcShimControl* control, bool dark) {
+	if (control->kind == BTRC_WIN_FILL) {
+		return win_fill_rgb(control->red, control->green, control->blue, control->alpha, dark);
+	}
+	return dark ? win_rgb(30, 30, 33) : win_rgb(238, 238, 240);
+}
+
+@noThrow
+void winControlMetrics(struct BtrcShimControl* control) {
+	if (!control->shownOnce || !control->placed) { return; }
+	int height = control->frame.bottom - control->frame.top;
+	if (height > 0) { btrcWinSelectApplyHeight(control, height); }
+}
+
+// Record restacking even outside placement. Mark metrics before Windows
+// handles a font change and resize only after it measures the new font.
+@noThrow
+bool winControlBefore(struct BtrcShimControl* control, uint32_t message, uint32_t key, bool restacked, bool fontChanged) {
+	if (restacked && control->placement != null) { control->placement->stackChanged = true; }
+	if (control->kind != BTRC_WIN_SELECT) { return false; }
+	if (fontChanged) { control->selectMetricsChanged = true; }
+	if (message == WIN_WM_KEYDOWN && key == WIN_VK_ESCAPE) { control->select.escaped = true; }
+	return fontChanged;
+}
+
+@noThrow
+void winControlAfter(struct BtrcShimControl* control, uint32_t message, bool metrics) {
+	if (metrics) { winControlMetrics(control); }
+	if (winRestoreButton(control, message)) { winSetButtonState(control->handle, true); }
+}
+
+// Each constructor owns the portable defaults. The native class and
+// style corresponding to its kind live together in the window adapter.
+@noThrow
+struct BtrcShimControl* btrcShimButtonCreate(unsigned int id, const char* title) {
+	return winControlNew(id, BTRC_WIN_BUTTON, title, false, null);
+}
+
+@noThrow
+struct BtrcShimControl* btrcShimLabelCreate(unsigned int id, const char* text) {
+	return winControlNew(id, BTRC_WIN_LABEL, text, false, null);
+}
+
+@noThrow
+struct BtrcShimControl* btrcShimSpinnerCreate(unsigned int id) {
+	return winControlNew(id, BTRC_WIN_SPINNER, null, false, null);
+}
+
+@noThrow
+struct BtrcShimControl* btrcShimLevelCreate(unsigned int id, double warning, double critical) {
+	struct BtrcShimControl* level = winControlNew(id, BTRC_WIN_LEVEL, null, false, null);
+	if (level == null) { return null; }
+	level->warning = warning;
+	level->critical = critical;
+	winSetRange(level->handle, false, WIN_LEVEL_RANGE);
+	return level;
+}
+
+@noThrow
+void btrcShimLevelSetValue(struct BtrcShimControl* level, double value) {
+	struct WinLevel plan = win_level(value, level->warning, level->critical);
+	winSetLevel(level->handle, plan.position, plan.warning, plan.critical);
+}
+
+@noThrow
+struct BtrcShimControl* btrcShimSliderCreate(unsigned int id) {
+	struct BtrcShimControl* slider = winControlNew(id, BTRC_WIN_SLIDER, null, false, null);
+	if (slider != null) { winSetRange(slider->handle, true, WIN_SLIDER_RANGE); }
+	return slider;
+}
+
+@noThrow
+struct BtrcShimControl* btrcShimSelectCreate(unsigned int id) {
+	return winControlNew(id, BTRC_WIN_SELECT, null, false, null);
+}
+
+@noThrow
+struct BtrcShimControl* btrcShimTextCreate(unsigned int id, const char* text, const char* placeholder) {
+	struct BtrcShimControl* control = winControlNew(id, BTRC_WIN_TEXT, text, false, null);
+	if (control != null) { btrcShimTextSetPlaceholder(control, placeholder); }
+	return control;
+}
+
+@noThrow
+struct BtrcShimControl* btrcShimPictureCreate(unsigned int id) {
+	struct BtrcShimControl* control = winControlNew(id, BTRC_WIN_PICTURE, null, false, null);
+	if (control != null) { btrcWinAnnounce(control); }
+	return control;
+}
+
+@noThrow
+struct BtrcShimControl* btrcShimFillCreate(unsigned int id) {
+	return winControlNew(id, BTRC_WIN_FILL, null, false, null);
+}
+
+@noThrow
+struct BtrcShimControl* btrcShimScrollbarCreate(unsigned int id, bool vertical) {
+	return winControlNew(id, BTRC_WIN_SCROLLBAR, null, vertical, null);
+}
+
+@noThrow
+void btrcShimScrollbarSet(struct BtrcShimControl* bar, double offset, double viewport, double content) {
+	struct WinScrollInfo metrics = win_scroll_set(&bar->scroll, offset, viewport, content);
+	winSetScroll(bar->handle, metrics.last, metrics.page, metrics.position);
+}
+
+@noThrow
+struct BtrcShimControl* btrcShimSwitchCreate(unsigned int id, bool on) {
+	struct BtrcShimControl* control = winControlNew(id, BTRC_WIN_SWITCH, null, false, null);
+	if (control != null) { winCheck(control, on); }
+	return control;
+}
+
+@noThrow
+struct BtrcShimControl* btrcShimSegmentedCreate(unsigned int id) {
+	return winControlNew(id, BTRC_WIN_SEGMENTED, null, false, null);
+}
+
+// The split sits behind placed controls and the toolbar in front. Capture
+// and native enumeration share the same back-to-front traversal.
+enum { WIN_FRAME_SPLIT, WIN_FRAME_FIRST, WIN_FRAME_PLACED, WIN_FRAME_DONE };
+
+struct WinControlCursor {
+	struct BtrcShimWindow* window;
+	struct BtrcShimControl* next;
+	int phase;
+};
+
+struct WinControlFrame {
+	void* handle;
+	struct WinRect frame;
+	struct WinRect visible;
+};
+
+@noThrow bool winReadFrame(void* window, void* handle, struct WinRect* frame, struct WinRect* client);
+@noThrow void* GetDC(void* handle);
+@noThrow void* CreateCompatibleDC(void* screen);
+@noThrow int DeleteDC(void* drawing);
+@noThrow int ReleaseDC(void* handle, void* screen);
+struct WinCapture {
+	unsigned char* pixels;
+	int width;
+	int height;
+};
+
+@noThrow bool winPrintControl(void* drawing, const struct WinControlFrame* item, const struct WinCapture* capture);
+
+@noThrow
+bool winWindowFrame(struct WinControlFrame* item, struct BtrcShimWindow* window, struct BtrcShimControl* control) {
+	if (control == null || control->handle == null || IsWindowVisible(control->handle) == 0) { return false; }
+	item->handle = control->handle;
+	struct WinRect client = {};
+	if (!winReadFrame(window->handle, item->handle, &item->frame, &client)) { return false; }
+	return win_intersect(&item->visible, &item->frame, &client);
+}
+
+@noThrow
+bool winNextFrame(struct WinControlCursor* cursor, struct WinControlFrame* item, bool printing) {
+	if (cursor->phase == WIN_FRAME_DONE) { return false; }
+	struct BtrcShimWindow* window = cursor->window;
+	if (cursor->phase == WIN_FRAME_SPLIT) {
+		cursor->phase = WIN_FRAME_FIRST;
+		if (winWindowFrame(item, window, window->split)) { return true; }
+	}
+	if (cursor->phase == WIN_FRAME_FIRST) {
+		cursor->phase = WIN_FRAME_PLACED;
+		cursor->next = winLowestControl(&window->placement);
+	}
+	while (cursor->next != null) {
+		struct BtrcShimControl* control = cursor->next;
+		cursor->next = control->above;
+		if (printing && control->kind == BTRC_WIN_BUTTON && control->transparent) { continue; }
+		if (!win_intersect(&item->visible, &control->frame, &control->clip)) { continue; }
+		item->handle = control->handle;
+		item->frame = control->frame;
+		return true;
+	}
+	cursor->phase = WIN_FRAME_DONE;
+	return winWindowFrame(item, window, window->toolbar);
+}
+
+@noThrow
+bool btrcShimWindowDrawControls(struct BtrcShimWindow* window, unsigned char* pixels, int pixelWidth, int pixelHeight) {
+	if (pixels == null || pixelWidth <= 0 || pixelHeight <= 0) { return false; }
+	if (window->placement.placedCount <= 0 && window->split == null && window->toolbar == null) { return true; }
+	void* screen = GetDC(null);
+	void* drawing = CreateCompatibleDC(screen);
+	bool drawn = drawing != null;
+	struct WinControlCursor cursor = {};
+	cursor.window = window;
+	struct WinControlFrame item = {};
+	struct WinCapture capture = {pixels, pixelWidth, pixelHeight};
+	while (drawn && winNextFrame(&cursor, &item, true)) {
+		drawn = winPrintControl(drawing, &item, &capture);
+	}
+	if (drawing != null) { DeleteDC(drawing); }
+	ReleaseDC(null, screen);
+	return drawn;
+}

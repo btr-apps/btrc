@@ -4,8 +4,8 @@
 //! `Image` is the raster the whole package exchanges: `width * height`
 //! pixels, top row first, four bytes per pixel in the order red, green, blue,
 //! alpha, with straight (not premultiplied) alpha. The typed methods check
-//! coordinates and throw for a pixel outside the image; `data` exposes the
-//! bytes to codec and GPU code. An image owns its pixels and frees them when it
+//! coordinates and throw for a pixel outside the image. Use `asSpan` and
+//! `asConstSpan` for bulk work. An image owns its pixels and frees them when it
 //! is destroyed. Nothing here locks, so use an image from one thread at a time.
 //!
 //! `ImageIO` reads and writes binary PPM (P6) and 24- or 32-bit BMP, simple
@@ -74,8 +74,8 @@ class RGBA {
 	}
 
 	public bool __eq__(RGBA? other) {
-		if ((void*)self == (void*)other) { return true; }
-		if ((void*)self == null || other == null) { return false; }
+		if (self == null) { return other == null; }
+		if (other == null) { return false; }
 		return self.red == other.red && self.green == other.green && self.blue == other.blue && self.alpha == other.alpha;
 	}
 
@@ -193,6 +193,16 @@ class Image {
 	/// image owns the buffer and frees it when it is destroyed: do not keep the
 	/// pointer longer than the image.
 	public unsigned char* data;
+	// Bound views by the allocation, even if a caller changes width or height.
+	private size_t _byteCount = (size_t)0;
+
+	/// Borrow the packed straight RGBA bytes for the lifetime of this image.
+	/// Call markDirty after writing through the view.
+	public Span<unsigned char> asSpan() { return Span(self.data, self._byteCount); }
+
+	/// Borrow the packed straight RGBA bytes without write access.
+	public Span<const unsigned char> asConstSpan() { return Span(self.data, self._byteCount); }
+
 	/* Optional dirty tracking for incremental consumers such as partial GPU
 	 * uploads. Off by default; every typed write widens the box while on. */
 	private bool _trackDirty = false;
@@ -225,18 +235,26 @@ class Image {
 		if (!Image.validDimensions(width, height)) {
 			throw f"Image dimensions out of range: {width} x {height}";
 		}
-		self.width = width;
-		self.height = height;
-		long long byteCount = (long long)width * (long long)height * 4LL;
-		self.data = (unsigned char*)calloc((size_t)byteCount, sizeof(unsigned char));
-		if (self.data == null) {
+		if (!self.allocatePixels(width, height)) {
+			long long byteCount = (long long)width * (long long)height * 4LL;
 			throw f"Image: cannot allocate {byteCount} pixel bytes";
 		}
 	}
 
+	// Only the owner and native adapters need the ABI storage address.
+	private bool allocatePixels(int width, int height) {
+		size_t byteCount = (size_t)width * (size_t)height * (size_t)4;
+		self.data = (unsigned char*)calloc(byteCount, sizeof(unsigned char));
+		if (self.data == null) { return false; }
+		self._byteCount = byteCount;
+		self.width = width;
+		self.height = height;
+		return true;
+	}
+
 	/// Packed RGBA backing retained by this image, excluding presentation copies.
 	public long long storageBytes() {
-		return self.data == null ? 0LL : (long long)self.width * (long long)self.height * 4LL;
+		return (long long)self._byteCount;
 	}
 
 	/// The empty image: 0 x 0, with no pixels.
@@ -254,10 +272,7 @@ class Image {
 	class Image? tryCreate(int width, int height) {
 		if (!Image.validDimensions(width, height)) { return null; }
 		var image = Image.empty();
-		image.data = (unsigned char*)calloc((size_t)((long long)width * (long long)height * 4LL), sizeof(unsigned char));
-		if (image.data == null) { return null; }
-		image.width = width;
-		image.height = height;
+		if (!image.allocatePixels(width, height)) { return null; }
 		return image;
 	}
 
@@ -294,9 +309,10 @@ class Image {
 	/// Whether any submitted row contains a non-opaque pixel.
 	public bool rowsHaveTransparency(int first, int count) {
 		if (first < 0 || count < 0 || first > self.height - count) { throw "Invalid image rows"; }
+		var pixels = self.asConstSpan();
 		int end = (first + count) * self.width * 4;
 		for (int i = first * self.width * 4 + 3; i < end; i += 4) {
-			if (self.data[i] != 255) { return true; }
+			if (pixels[i] != 255) { return true; }
 		}
 		return false;
 	}
@@ -305,13 +321,19 @@ class Image {
 	/// @throws "Invalid image row" if y is outside the image
 	/// @throws "Image row buffer too small" if the row does not fit
 	public void copyPackedRow(int y, Bytes destination, bool includeAlpha = true) {
+		var pixels = self.asConstSpan();
 		if (y < 0 || y >= self.height) { throw "Invalid image row"; }
 		var channels = includeAlpha ? 4 : 3;
 		if (destination.length < self.width * channels) { throw "Image row buffer too small"; }
 		var target = destination.asSpan();
 		var start = y * self.width * 4;
+		if (includeAlpha) {
+			size_t bytes = (size_t)self.width * (size_t)4;
+			target.slice((size_t)0, bytes).copyFrom(pixels.slice((size_t)start, bytes));
+			return;
+		}
 		for (int x = 0; x < self.width; x++) {
-			for (int k = 0; k < channels; k++) { target[x * channels + k] = self.data[start + x * 4 + k]; }
+			for (int k = 0; k < channels; k++) { target[x * channels + k] = pixels[start + x * 4 + k]; }
 		}
 	}
 
@@ -345,6 +367,10 @@ class Image {
 		if (bands < 1 || bands > 64) { throw "Image.trackDirty: bands out of range"; }
 		self._trackDirty = enabled;
 		self._dirtyBands = enabled && self.width > 0 && bands <= self.width ? bands : 1;
+		while (self._bandTop.length < self._dirtyBands) {
+			self._bandTop.push(self.height);
+			self._bandBottom.push(0);
+		}
 		self.clearDirty();
 	}
 
@@ -354,9 +380,11 @@ class Image {
 		self._dirtyTop = self.height;
 		self._dirtyRight = 0;
 		self._dirtyBottom = 0;
-		self._bandTop = [];
-		self._bandBottom = [];
-		for (int band = 0; band < self._dirtyBands; band++) { self._bandTop.push(self.height); self._bandBottom.push(0); }
+		if (!self._trackDirty) { return; }
+		for (int band = 0; band < self._dirtyBands; band++) {
+			self._bandTop.set(band, self.height);
+			self._bandBottom.set(band, 0);
+		}
 	}
 
 	private int bandLeft(int band) { return (int)((long long)band * (long long)self.width / (long long)self._dirtyBands); }
@@ -381,6 +409,7 @@ class Image {
 	}
 
 	private int dirtyBandAt(int index) {
+		if (!self.hasDirty()) { throw f"Image dirty region index out of range: {index}"; }
 		int seen = 0;
 		for (int band = 0; band < self._dirtyBands; band++) {
 			if (self._bandBottom.get(band) <= self._bandTop.get(band)) { continue; }
@@ -516,18 +545,21 @@ class Image {
 	/// preserve the original source. Only the destination becomes dirty.
 	/// Returns false without writing when either rectangle is invalid.
 	public bool copyRectFrom(Image source, int sourceX, int sourceY, int width, int height, int destX, int destY) {
-		if (source == null || source.data == null || self.data == null ||
+		if (source == null ||
 			!source.containsRegion(sourceX, sourceY, width, height) || !self.containsRegion(destX, destY, width, height)) { return false; }
 		size_t bytes = (size_t)width * (size_t)4;
-		bool reverse = source.data == self.data && destY > sourceY && destY - sourceY < height;
+		var src = source.asConstSpan();
+		var dst = self.asSpan();
+		bool reverse = source == self && destY > sourceY && destY - sourceY < height;
 		if (width == self.width && width == source.width) {
-			memmove(self.data + (size_t)destY * bytes, source.data + (size_t)sourceY * bytes, (size_t)height * bytes);
+			size_t size = (size_t)height * bytes;
+			dst.slice((size_t)destY * bytes, size).copyFrom(src.slice((size_t)sourceY * bytes, size));
 		} else {
 			for (int i = 0; i < height; i++) {
 				int row = reverse ? height - 1 - i : i;
 				size_t from = ((size_t)(sourceY + row) * (size_t)source.width + (size_t)sourceX) * (size_t)4;
 				size_t to = ((size_t)(destY + row) * (size_t)self.width + (size_t)destX) * (size_t)4;
-				memmove(self.data + to, source.data + from, bytes);
+				dst.slice(to, bytes).copyFrom(src.slice(from, bytes));
 			}
 		}
 		self.markDirty(destX, destY, width, height);
@@ -557,8 +589,9 @@ class Image {
 	/// @throws "Image pixel out of bounds: (<x>, <y>) in <width> x <height>" when
 	/// the pixel is outside the image
 	public RGBA pixel(int x, int y) {
+		var pixels = self.asConstSpan();
 		int offset = self.offset(x, y);
-		return RGBA((int)self.data[offset], (int)self.data[offset + 1], (int)self.data[offset + 2], (int)self.data[offset + 3]);
+		return RGBA((int)pixels[offset], (int)pixels[offset + 1], (int)pixels[offset + 2], (int)pixels[offset + 3]);
 	}
 
 	/// Replaces one pixel, alpha included.
@@ -579,12 +612,13 @@ class Image {
 	/// @throws "Image pixel out of bounds: (<x>, <y>) in <width> x <height>" when
 	/// the pixel is outside the image
 	public void setRGBA(int x, int y, int red, int green, int blue, int alpha = 255) {
+		var pixels = self.asSpan();
 		int offset = self.offset(x, y);
 		self.touch(x, y);
-		self.data[offset] = (unsigned char)RGBA.channel(red);
-		self.data[offset + 1] = (unsigned char)RGBA.channel(green);
-		self.data[offset + 2] = (unsigned char)RGBA.channel(blue);
-		self.data[offset + 3] = (unsigned char)RGBA.channel(alpha);
+		pixels[offset] = (unsigned char)RGBA.channel(red);
+		pixels[offset + 1] = (unsigned char)RGBA.channel(green);
+		pixels[offset + 2] = (unsigned char)RGBA.channel(blue);
+		pixels[offset + 3] = (unsigned char)RGBA.channel(alpha);
 	}
 
 	/// Replaces every pixel with one colour, alpha included.
@@ -612,15 +646,16 @@ class Image {
 	}
 
 	private void compositeChannels(int x, int y, int red, int green, int blue, int sourceAlpha, double coverage) {
+		var pixels = self.asConstSpan();
 		int offset = self.offset(x, y);
 		if (!(coverage > 0.0)) { return; }
 		int alpha = RGBA.channel(sourceAlpha);
 		if (coverage < 1.0) { alpha = (int)((double)alpha * coverage + 0.5); }
 		int sourceWeight = alpha * 255;
-		int destinationWeight = (int)self.data[offset + 3] * (255 - alpha);
+		int destinationWeight = (int)pixels[offset + 3] * (255 - alpha);
 		int weight = sourceWeight + destinationWeight;
 		if (weight == 0) { self.setRGBA(x, y, 0, 0, 0, 0); return; }
-		self.setRGBA(x, y, (RGBA.channel(red) * sourceWeight + (int)self.data[offset] * destinationWeight) / weight, (RGBA.channel(green) * sourceWeight + (int)self.data[offset + 1] * destinationWeight) / weight, (RGBA.channel(blue) * sourceWeight + (int)self.data[offset + 2] * destinationWeight) / weight, weight / 255);
+		self.setRGBA(x, y, (RGBA.channel(red) * sourceWeight + (int)pixels[offset] * destinationWeight) / weight, (RGBA.channel(green) * sourceWeight + (int)pixels[offset + 1] * destinationWeight) / weight, (RGBA.channel(blue) * sourceWeight + (int)pixels[offset + 2] * destinationWeight) / weight, weight / 255);
 	}
 
 	/// Draws another image over this one with source-over blending, its top-left
@@ -635,6 +670,7 @@ class Image {
 	/// @throws "Image.compositeImage: source is null" when `source` is null
 	public void compositeImage(Image source, int left, int top) {
 		if (source == null) { throw "Image.compositeImage: source is null"; }
+		var sourcePixels = source.asConstSpan();
 		for (int y = 0; y < source.height; y++) {
 			int targetY = top + y;
 			if (targetY < 0 || targetY >= self.height) { continue; }
@@ -642,8 +678,8 @@ class Image {
 				int targetX = left + x;
 				if (targetX < 0 || targetX >= self.width) { continue; }
 				int offset = (y * source.width + x) * 4;
-				if (source.data[offset + 3] == 0) { continue; }
-				self.compositeChannels(targetX, targetY, (int)source.data[offset], (int)source.data[offset + 1], (int)source.data[offset + 2], (int)source.data[offset + 3], 1.0);
+				if (sourcePixels[offset + 3] == 0) { continue; }
+				self.compositeChannels(targetX, targetY, (int)sourcePixels[offset], (int)sourcePixels[offset + 1], (int)sourcePixels[offset + 2], (int)sourcePixels[offset + 3], 1.0);
 			}
 		}
 	}
@@ -655,10 +691,11 @@ class Image {
 	///
 	/// @throws "Image.tintCoverage: color is null" when `color` is null
 	public void tintCoverage(RGBA color) {
+		var pixels = self.asConstSpan();
 		if (color == null) { throw "Image.tintCoverage: color is null"; }
 		for (int y = 0; y < self.height; y++) {
 			for (int x = 0; x < self.width; x++) {
-				int coverage = (int)self.data[(y * self.width + x) * 4 + 3];
+				int coverage = (int)pixels[(y * self.width + x) * 4 + 3];
 				self.setRGBA(x, y, color.red, color.green, color.blue, coverage * RGBA.channel(color.alpha) / 255);
 			}
 		}
@@ -676,10 +713,11 @@ class Image {
 	/// @throws "Image.mixPixel: invalid color or weight" when `color` is null or
 	/// `weight` is outside 0..1 or NaN
 	public void mixPixel(int x, int y, RGBA color, double weight) {
+		var pixels = self.asConstSpan();
 		int offset = self.offset(x, y);
 		if (color == null || !(weight >= 0.0 && weight <= 1.0)) { throw "Image.mixPixel: invalid color or weight"; }
 		self.touch(x, y);
-		self.mixAt(offset, RGBA.channel(color.red), RGBA.channel(color.green), RGBA.channel(color.blue), RGBA.channel(color.alpha), (int)self.data[offset], (int)self.data[offset + 1], (int)self.data[offset + 2], (int)self.data[offset + 3], weight);
+		self.mixAt(offset, RGBA.channel(color.red), RGBA.channel(color.green), RGBA.channel(color.blue), RGBA.channel(color.alpha), (int)pixels[offset], (int)pixels[offset + 1], (int)pixels[offset + 2], (int)pixels[offset + 3], weight);
 	}
 
 	/// Fades a rectangle against a saved background of the same size.
@@ -695,13 +733,15 @@ class Image {
 	/// @returns false, changing nothing, when `background` is null, `opacity` is
 	/// outside 0..1 or the rectangle does not fit inside the image
 	public bool fadeRegion(Image? background, int x, int y, double opacity) {
+		var pixels = self.asConstSpan();
 		if (background == null || !(opacity >= 0.0 && opacity <= 1.0) || !self.containsRegion(x, y, background.width, background.height)) { return false; }
 		self.markDirty(x, y, background.width, background.height);
+		var backgroundPixels = background.asConstSpan();
 		for (int row = 0; row < background.height; row++) {
 			int target = ((y + row) * self.width + x) * 4;
 			int source = row * background.width * 4;
 			for (int column = 0; column < background.width; column++) {
-				self.mixAt(target, (int)self.data[target], (int)self.data[target + 1], (int)self.data[target + 2], (int)self.data[target + 3], (int)background.data[source], (int)background.data[source + 1], (int)background.data[source + 2], (int)background.data[source + 3], opacity);
+				self.mixAt(target, (int)pixels[target], (int)pixels[target + 1], (int)pixels[target + 2], (int)pixels[target + 3], (int)backgroundPixels[source], (int)backgroundPixels[source + 1], (int)backgroundPixels[source + 2], (int)backgroundPixels[source + 3], opacity);
 				target += 4;
 				source += 4;
 			}
@@ -711,24 +751,25 @@ class Image {
 
 	/* Operands are already byte channels and offset has been validated. */
 	private void mixAt(int offset, int red, int green, int blue, int alpha, int underRed, int underGreen, int underBlue, int underAlpha, double weight) {
+		var pixels = self.asSpan();
 		if (alpha == 255 && underAlpha == 255) {
-			self.data[offset] = (unsigned char)((double)red * weight + (double)underRed * (1.0 - weight) + 0.5);
-			self.data[offset + 1] = (unsigned char)((double)green * weight + (double)underGreen * (1.0 - weight) + 0.5);
-			self.data[offset + 2] = (unsigned char)((double)blue * weight + (double)underBlue * (1.0 - weight) + 0.5);
-			self.data[offset + 3] = 255;
+			pixels[offset] = (unsigned char)((double)red * weight + (double)underRed * (1.0 - weight) + 0.5);
+			pixels[offset + 1] = (unsigned char)((double)green * weight + (double)underGreen * (1.0 - weight) + 0.5);
+			pixels[offset + 2] = (unsigned char)((double)blue * weight + (double)underBlue * (1.0 - weight) + 0.5);
+			pixels[offset + 3] = 255;
 			return;
 		}
 		double sourceWeight = (double)alpha * weight;
 		double destinationWeight = (double)underAlpha * (1.0 - weight);
 		double resultAlpha = sourceWeight + destinationWeight;
 		if (resultAlpha <= 0.0) {
-			for (int channel = 0; channel < 4; channel++) { self.data[offset + channel] = 0; }
+			for (int channel = 0; channel < 4; channel++) { pixels[offset + channel] = 0; }
 			return;
 		}
-		self.data[offset] = (unsigned char)(((double)red * sourceWeight + (double)underRed * destinationWeight) / resultAlpha + 0.5);
-		self.data[offset + 1] = (unsigned char)(((double)green * sourceWeight + (double)underGreen * destinationWeight) / resultAlpha + 0.5);
-		self.data[offset + 2] = (unsigned char)(((double)blue * sourceWeight + (double)underBlue * destinationWeight) / resultAlpha + 0.5);
-		self.data[offset + 3] = (unsigned char)(resultAlpha + 0.5);
+		pixels[offset] = (unsigned char)(((double)red * sourceWeight + (double)underRed * destinationWeight) / resultAlpha + 0.5);
+		pixels[offset + 1] = (unsigned char)(((double)green * sourceWeight + (double)underGreen * destinationWeight) / resultAlpha + 0.5);
+		pixels[offset + 2] = (unsigned char)(((double)blue * sourceWeight + (double)underBlue * destinationWeight) / resultAlpha + 0.5);
+		pixels[offset + 3] = (unsigned char)(resultAlpha + 0.5);
 	}
 
 	/// Replaces every pixel of a rectangle with one colour, alpha included,
@@ -740,6 +781,7 @@ class Image {
 	/// @throws "Image.fillRect: color is null" when `color` is null and the
 	/// clipped rectangle is not empty
 	public void fillRect(int x, int y, int width, int height, RGBA color) {
+		var pixels = self.asSpan();
 		if (width <= 0 || height <= 0 || self.isEmpty()) { return; }
 		long long right = (long long)x + (long long)width;
 		long long bottom = (long long)y + (long long)height;
@@ -757,12 +799,15 @@ class Image {
 		int first = (top * self.width + left) * 4;
 		int rowBytes = (endX - left) * 4;
 		for (int offset = first; offset < first + rowBytes; offset += 4) {
-			self.data[offset] = red;
-			self.data[offset + 1] = green;
-			self.data[offset + 2] = blue;
-			self.data[offset + 3] = alpha;
+			pixels[offset] = red;
+			pixels[offset + 1] = green;
+			pixels[offset + 2] = blue;
+			pixels[offset + 3] = alpha;
 		}
-		for (int row = top + 1; row < endY; row++) { memcpy(self.data + (row * self.width + left) * 4, self.data + first, (size_t)rowBytes); }
+		var pattern = pixels.slice((size_t)first, (size_t)rowBytes);
+		for (int row = top + 1; row < endY; row++) {
+			pixels.slice((size_t)((row * self.width + left) * 4), (size_t)rowBytes).copyFrom(pattern);
+		}
 	}
 
 	private class int clampMinBound(double value, int limit) {
@@ -808,41 +853,43 @@ class Image {
 
 	/* Straight-alpha source-over composite at a validated byte offset. */
 	private void blendOffset(int offset, int red, int green, int blue, int alpha) {
+		var pixels = self.asSpan();
 		if (alpha <= 0) { return; }
 		if (alpha >= 255) {
-			self.data[offset] = (unsigned char)red;
-			self.data[offset + 1] = (unsigned char)green;
-			self.data[offset + 2] = (unsigned char)blue;
-			self.data[offset + 3] = 255;
+			pixels[offset] = (unsigned char)red;
+			pixels[offset + 1] = (unsigned char)green;
+			pixels[offset + 2] = (unsigned char)blue;
+			pixels[offset + 3] = 255;
 			return;
 		}
-		int dstAlpha = (int)self.data[offset + 3];
+		int dstAlpha = (int)pixels[offset + 3];
 		if (dstAlpha == 255) {
 			int inv = 255 - alpha;
-			self.data[offset] = (unsigned char)((red * alpha + (int)self.data[offset] * inv + 127) / 255);
-			self.data[offset + 1] = (unsigned char)((green * alpha + (int)self.data[offset + 1] * inv + 127) / 255);
-			self.data[offset + 2] = (unsigned char)((blue * alpha + (int)self.data[offset + 2] * inv + 127) / 255);
-			self.data[offset + 3] = 255;
+			pixels[offset] = (unsigned char)((red * alpha + (int)pixels[offset] * inv + 127) / 255);
+			pixels[offset + 1] = (unsigned char)((green * alpha + (int)pixels[offset + 1] * inv + 127) / 255);
+			pixels[offset + 2] = (unsigned char)((blue * alpha + (int)pixels[offset + 2] * inv + 127) / 255);
+			pixels[offset + 3] = 255;
 			return;
 		}
 		if (dstAlpha == 0) {
-			self.data[offset] = (unsigned char)red;
-			self.data[offset + 1] = (unsigned char)green;
-			self.data[offset + 2] = (unsigned char)blue;
-			self.data[offset + 3] = (unsigned char)alpha;
+			pixels[offset] = (unsigned char)red;
+			pixels[offset + 1] = (unsigned char)green;
+			pixels[offset + 2] = (unsigned char)blue;
+			pixels[offset + 3] = (unsigned char)alpha;
 			return;
 		}
 		int sourceWeight = alpha * 255;
 		int destinationWeight = dstAlpha * (255 - alpha);
 		int weight = sourceWeight + destinationWeight;
 		int half = weight / 2;
-		self.data[offset] = (unsigned char)((red * sourceWeight + (int)self.data[offset] * destinationWeight + half) / weight);
-		self.data[offset + 1] = (unsigned char)((green * sourceWeight + (int)self.data[offset + 1] * destinationWeight + half) / weight);
-		self.data[offset + 2] = (unsigned char)((blue * sourceWeight + (int)self.data[offset + 2] * destinationWeight + half) / weight);
-		self.data[offset + 3] = (unsigned char)((weight + 127) / 255);
+		pixels[offset] = (unsigned char)((red * sourceWeight + (int)pixels[offset] * destinationWeight + half) / weight);
+		pixels[offset + 1] = (unsigned char)((green * sourceWeight + (int)pixels[offset + 1] * destinationWeight + half) / weight);
+		pixels[offset + 2] = (unsigned char)((blue * sourceWeight + (int)pixels[offset + 2] * destinationWeight + half) / weight);
+		pixels[offset + 3] = (unsigned char)((weight + 127) / 255);
 	}
 
 	private void fillSpan(int rowOffset, int startX, int endX, int red, int green, int blue, int alpha) {
+		var pixels = self.asSpan();
 		int offset = rowOffset + startX * 4;
 		int limit = rowOffset + endX * 4;
 		if (alpha >= 255) {
@@ -850,10 +897,10 @@ class Image {
 			unsigned char g = (unsigned char)green;
 			unsigned char b = (unsigned char)blue;
 			while (offset < limit) {
-				self.data[offset] = r;
-				self.data[offset + 1] = g;
-				self.data[offset + 2] = b;
-				self.data[offset + 3] = 255;
+				pixels[offset] = r;
+				pixels[offset + 1] = g;
+				pixels[offset + 2] = b;
+				pixels[offset + 3] = 255;
 				offset += 4;
 			}
 			return;
@@ -894,7 +941,7 @@ class Image {
 	///     canvas.fillTriangle(16.0, 6.0, 24.0, 22.0, 8.0, 22.0, RGBA(0, 255, 255, 255));
 	///     if (canvas.pixel(16, 16).green != 255) { return 1; }
 	public void fillRoundedRect(double x, double y, double width, double height, double radius, RGBA color) {
-		if (self.isEmpty() || self.data == null) { return; }
+		if (self.isEmpty()) { return; }
 		if (!Math.isFinite(x) || !Math.isFinite(y) || !Math.isFinite(width) || !Math.isFinite(height) || !Math.isFinite(radius)) { return; }
 		if (width <= 0.0 || height <= 0.0) { return; }
 		int startX = Image.clampMinBound(x, self.width);
@@ -927,6 +974,7 @@ class Image {
 			midStartX = Image.clampCeilBound(x + r - 0.5, fullStartX, fullEndX);
 			midEndX = Image.clampFloorBound(x + width - r + 0.5, fullStartX, fullEndX);
 		}
+		var pixels = self.asSpan();
 		int solidFirstRow = -1;
 		int solidRowBytes = fullEndX > fullStartX ? (fullEndX - fullStartX) * 4 : 0;
 		for (int py = startY; py < endY; py++) {
@@ -947,7 +995,8 @@ class Image {
 							self.fillSpan(rowOffset, spanStart, spanEnd, red, green, blue, 255);
 							solidFirstRow = rowOffset + spanStart * 4;
 						} else {
-							memcpy(self.data + rowOffset + spanStart * 4, self.data + solidFirstRow, (size_t)solidRowBytes);
+							pixels.slice((size_t)(rowOffset + spanStart * 4), (size_t)solidRowBytes).copyFrom(
+								pixels.slice((size_t)solidFirstRow, (size_t)solidRowBytes));
 						}
 					} else {
 						self.fillSpan(rowOffset, spanStart, spanEnd, red, green, blue, alpha);
@@ -985,7 +1034,7 @@ class Image {
 	/// @throws "Image.strokeRoundedRect: color is null" when `color` is null and
 	/// the clipped bounds are not empty
 	public void strokeRoundedRect(double x, double y, double width, double height, double radius, double strokeWidth, RGBA color) {
-		if (self.isEmpty() || self.data == null) { return; }
+		if (self.isEmpty()) { return; }
 		if (!Math.isFinite(x) || !Math.isFinite(y) || !Math.isFinite(width) || !Math.isFinite(height) || !Math.isFinite(radius) || !Math.isFinite(strokeWidth)) { return; }
 		if (width <= 0.0 || height <= 0.0 || strokeWidth <= 0.0) { return; }
 		double halfStroke = strokeWidth * 0.5;
@@ -1079,7 +1128,7 @@ class Image {
 	///     canvas.strokeRoundedRectInset(4.0, 4.0, 16.0, 16.0, 4.0, 2.0, RGBA(255, 0, 0, 255));
 	///     if (canvas.pixel(3, 12).red != 0 || canvas.pixel(4, 12).red != 255 || canvas.pixel(12, 12).red != 0) { return 1; }
 	public void strokeRoundedRectInset(double x, double y, double w, double h, double radius, double thickness, RGBA color) {
-		if (self.isEmpty() || self.data == null) { return; }
+		if (self.isEmpty()) { return; }
 		if (!Math.isFinite(x) || !Math.isFinite(y) || !Math.isFinite(w) || !Math.isFinite(h) || !Math.isFinite(radius) || !Math.isFinite(thickness)) { return; }
 		if (w <= 0.0 || h <= 0.0 || thickness <= 0.0) { return; }
 		int startX = Image.clampMinBound(x, self.width);
@@ -1177,7 +1226,7 @@ class Image {
 	/// @throws "Image.fillCircle: color is null" when `color` is null and the
 	/// clipped bounds are not empty
 	public void fillCircle(double cx, double cy, double radius, RGBA color) {
-		if (self.isEmpty() || self.data == null) { return; }
+		if (self.isEmpty()) { return; }
 		if (!Math.isFinite(cx) || !Math.isFinite(cy) || !Math.isFinite(radius)) { return; }
 		if (radius <= 0.0) { return; }
 		int startX = Image.clampMinBound(cx - radius, self.width);
@@ -1228,7 +1277,7 @@ class Image {
 	/// @throws "Image.strokeCircle: color is null" when `color` is null and the
 	/// clipped bounds are not empty
 	public void strokeCircle(double cx, double cy, double radius, double strokeWidth, RGBA color) {
-		if (self.isEmpty() || self.data == null) { return; }
+		if (self.isEmpty()) { return; }
 		if (!Math.isFinite(cx) || !Math.isFinite(cy) || !Math.isFinite(radius) || !Math.isFinite(strokeWidth)) { return; }
 		if (radius <= 0.0 || strokeWidth <= 0.0) { return; }
 		double halfStroke = strokeWidth * 0.5;
@@ -1282,7 +1331,7 @@ class Image {
 	/// @throws "Image.strokeArc: color is null" when `color` is null and the
 	/// clipped bounds are not empty
 	public void strokeArc(double cx, double cy, double radius, double startAngle, double endAngle, double strokeWidth, RGBA color) {
-		if (self.isEmpty() || self.data == null) { return; }
+		if (self.isEmpty()) { return; }
 		if (!Math.isFinite(cx) || !Math.isFinite(cy) || !Math.isFinite(radius) || !Math.isFinite(startAngle) || !Math.isFinite(endAngle) || !Math.isFinite(strokeWidth)) { return; }
 		if (radius <= 0.0 || strokeWidth <= 0.0) { return; }
 		double sweep = endAngle - startAngle;
@@ -1375,7 +1424,7 @@ class Image {
 	/// @throws "Image.drawLine: color is null" when `color` is null and the
 	/// clipped bounds are not empty
 	public void drawLine(double x0, double y0, double x1, double y1, double strokeWidth, RGBA color) {
-		if (self.isEmpty() || self.data == null) { return; }
+		if (self.isEmpty()) { return; }
 		if (!Math.isFinite(x0) || !Math.isFinite(y0) || !Math.isFinite(x1) || !Math.isFinite(y1) || !Math.isFinite(strokeWidth)) { return; }
 		if (strokeWidth <= 0.0) { return; }
 		double halfStroke = strokeWidth * 0.5;
@@ -1447,7 +1496,7 @@ class Image {
 	/// @throws "Image.fillTriangle: color is null" when `color` is null and the
 	/// clipped bounds are not empty
 	public void fillTriangle(double x0, double y0, double x1, double y1, double x2, double y2, RGBA color) {
-		if (self.isEmpty() || self.data == null) { return; }
+		if (self.isEmpty()) { return; }
 		if (!Math.isFinite(x0) || !Math.isFinite(y0) || !Math.isFinite(x1) || !Math.isFinite(y1) || !Math.isFinite(x2) || !Math.isFinite(y2)) { return; }
 		double e0x = x1 - x0;
 		double e0y = y1 - y0;
@@ -1545,8 +1594,8 @@ class Image {
 			return source == null && byteCount == 0ULL;
 		}
 		unsigned long long expected = (unsigned long long)self.width * (unsigned long long)self.height * 4ULL;
-		if (source == null || byteCount != expected) { return false; }
-		if (source != self.data) { memcpy(self.data, source, (size_t)expected); }
+		if (source == null || byteCount != expected || expected != (unsigned long long)self._byteCount) { return false; }
+		if (source != self.data) { self.asSpan().copyFrom(Span((const unsigned char*)source, self._byteCount)); }
 		self.markDirty(0, 0, self.width, self.height);
 		return true;
 	}
@@ -1557,13 +1606,9 @@ class Image {
 	/// not `width * height * 4`; on the empty image, true only for empty bytes
 	public bool tryCopyPackedRgbaBytes(Bytes pixels) {
 		if (pixels == null) { return false; }
-		if (self.isEmpty()) { return pixels.isEmpty(); }
-		unsigned long long expected = (unsigned long long)self.width * (unsigned long long)self.height * 4ULL;
-		if ((unsigned long long)pixels.length != expected) { return false; }
-		int byteCount = (int)expected;
-		for (int i = 0; i < byteCount; i++) {
-			self.data[i] = (unsigned char)pixels.get(i);
-		}
+		if ((size_t)pixels.length != self._byteCount) { return false; }
+		if (self.isEmpty()) { return true; }
+		self.asSpan().copyFrom(pixels.asConstSpan());
 		self.markDirty(0, 0, self.width, self.height);
 		return true;
 	}
@@ -1582,12 +1627,13 @@ class Image {
 	/// @see tryCopyPackedRgba
 	public bool tryCopyPremultipliedRgba(const void* source, unsigned long long byteCount) {
 		if (!self.tryCopyPackedRgba(source, byteCount)) { return false; }
+		var pixels = self.asSpan();
 		for (int offset = 0; offset < (int)byteCount; offset += 4) {
-			int alpha = (int)self.data[offset + 3];
+			int alpha = (int)pixels[offset + 3];
 			if (alpha == 255) { continue; }
 			for (int channel = 0; channel < 3; channel++) {
-				int straight = alpha == 0 ? 0 : ((int)self.data[offset + channel] * 255 + alpha / 2) / alpha;
-				self.data[offset + channel] = (unsigned char)(straight > 255 ? 255 : straight);
+				int straight = alpha == 0 ? 0 : ((int)pixels[offset + channel] * 255 + alpha / 2) / alpha;
+				pixels[offset + channel] = (unsigned char)(straight > 255 ? 255 : straight);
 			}
 		}
 		return true;
@@ -1624,10 +1670,10 @@ class Image {
 		if (self.isEmpty() || exifOrientation <= 1 || exifOrientation > 8) { return self; }
 		int w = self.width;
 		int h = self.height;
-		unsigned char* srcData = self.data;
+		var srcData = self.asConstSpan();
 		if (exifOrientation >= 5) {
 			Image result = Image(h, w);
-			unsigned char* dstData = result.data;
+			var dstData = result.asSpan();
 			for (int dy = 0; dy < w; dy++) {
 				int dstRow = dy * h * 4;
 				for (int dx = 0; dx < h; dx++) {
@@ -1657,7 +1703,7 @@ class Image {
 			return result;
 		}
 		Image result = Image(w, h);
-		unsigned char* dstData = result.data;
+		var dstData = result.asSpan();
 		for (int dy = 0; dy < h; dy++) {
 			int dstRow = dy * w * 4;
 			for (int dx = 0; dx < w; dx++) {
@@ -1736,7 +1782,7 @@ class Image {
 			destination.width > self.width || destination.height > self.height) { return false; }
 		if (self.width == destination.width && self.height == destination.height &&
 			transform == null && red == null && green == null && blue == null && matrix == null) { return self.resizeInto(destination); }
-		if (!LinearResample.apply(self.data, self.width, self.height, destination.data, destination.width, destination.height,
+		if (!LinearResample.apply(self.asConstSpan(), self.width, self.height, destination.asSpan(), destination.width, destination.height,
 			red, green, blue, matrix, transform, cancel)) { return false; }
 		destination.markDirty(0, 0, destination.width, destination.height);
 		return true;
@@ -1756,77 +1802,38 @@ class Image {
 		int targetWidth = result.width;
 		int targetHeight = result.height;
 		result.markDirty(0, 0, targetWidth, targetHeight);
-		if (self.width == targetWidth && self.height == targetHeight) {
-			memcpy(result.data, self.data, (size_t)targetWidth * (size_t)targetHeight * (size_t)4);
-			return true;
-		}
-		if (prefilter && (targetWidth < self.width || targetHeight < self.height)) {
-			if (targetWidth <= self.width && targetHeight <= self.height) { self.reduceInto(result); }
-			else { self.reduceMixedInto(result); }
-			return true;
-		}
-		unsigned char* srcData = self.data;
-		unsigned char* dstData = result.data;
-		int sw = self.width;
-		int sh = self.height;
-		double scaleX = (double)sw / (double)targetWidth;
-		double scaleY = (double)sh / (double)targetHeight;
-		for (int y = 0; y < targetHeight; y++) {
-			double fy = ((double)y + 0.5) * scaleY - 0.5;
-			if (fy < 0.0) { fy = 0.0; }
-			int y0 = (int)fy;
-			int y1 = y0 + 1;
-			if (y0 >= sh) { y0 = sh - 1; }
-			if (y1 >= sh) { y1 = sh - 1; }
-			double wy = fy - (double)y0;
-			if (wy < 0.0) { wy = 0.0; }
-			if (wy > 1.0) { wy = 1.0; }
-			int row0 = y0 * sw * 4;
-			int row1 = y1 * sw * 4;
-			int dstRow = y * targetWidth * 4;
-			for (int x = 0; x < targetWidth; x++) {
-				double fx = ((double)x + 0.5) * scaleX - 0.5;
-				if (fx < 0.0) { fx = 0.0; }
-				int x0 = (int)fx;
-				int x1 = x0 + 1;
-				if (x0 >= sw) { x0 = sw - 1; }
-				if (x1 >= sw) { x1 = sw - 1; }
-				double wx = fx - (double)x0;
-				if (wx < 0.0) { wx = 0.0; }
-				if (wx > 1.0) { wx = 1.0; }
-				int o00 = row0 + x0 * 4;
-				int o10 = row0 + x1 * 4;
-				int o01 = row1 + x0 * 4;
-				int o11 = row1 + x1 * 4;
-				double w00 = (1.0 - wx) * (1.0 - wy);
-				double w10 = wx * (1.0 - wy);
-				double w01 = (1.0 - wx) * wy;
-				double w11 = wx * wy;
-				int dstOff = dstRow + x * 4;
-				dstData[dstOff] = (unsigned char)((double)srcData[o00] * w00 + (double)srcData[o10] * w10 + (double)srcData[o01] * w01 + (double)srcData[o11] * w11 + 0.5);
-				dstData[dstOff + 1] = (unsigned char)((double)srcData[o00 + 1] * w00 + (double)srcData[o10 + 1] * w10 + (double)srcData[o01 + 1] * w01 + (double)srcData[o11 + 1] * w11 + 0.5);
-				dstData[dstOff + 2] = (unsigned char)((double)srcData[o00 + 2] * w00 + (double)srcData[o10 + 2] * w10 + (double)srcData[o01 + 2] * w01 + (double)srcData[o11 + 2] * w11 + 0.5);
-				dstData[dstOff + 3] = (unsigned char)((double)srcData[o00 + 3] * w00 + (double)srcData[o10 + 3] * w10 + (double)srcData[o01 + 3] * w01 + (double)srcData[o11 + 3] * w11 + 0.5);
-			}
+		if (prefilter && (targetWidth < self.width || targetHeight < self.height) &&
+			(targetWidth > self.width || targetHeight > self.height)) {
+			self.reduceMixedInto(result);
+		} else {
+			Image.resizeStrided(self.asConstSpan(), self.width, self.height, result.asSpan(), targetWidth, targetHeight, targetWidth * 4, prefilter);
 		}
 		return true;
+	}
+
+	private class void resizeStrided(Span<const unsigned char> src, int sw, int sh, Span<unsigned char> dst,
+			int dw, int dh, int stride, bool prefilter) {
+		if (sw == dw && sh == dh) {
+			size_t rowBytes = (size_t)dw * (size_t)4;
+			if (stride == dw * 4) {
+				size_t size = rowBytes * (size_t)dh;
+				dst.slice((size_t)0, size).copyFrom(src.slice((size_t)0, size));
+			} else {
+				for (int y = 0; y < dh; y++) {
+					dst.slice((size_t)y * (size_t)stride, rowBytes).copyFrom(src.slice((size_t)y * rowBytes, rowBytes));
+				}
+			}
+		} else if (prefilter && dw <= sw && dh <= sh) {
+			Image.reduceStrided(src, sw, sh, dst, dw, dh, stride);
+		} else {
+			Image.bilinearStrided(src, sw, sh, dst, dw, dh, stride);
+		}
 	}
 
 	/* Exact alpha-weighted integer area downscale writing into a strided RGBA8
 	 * buffer with zero allocations. Uses an integer-factor box fast path when
 	 * `sw % dw == 0 && sh % dh == 0` (exact power-of-two / LOD pyramid tiers). */
-	private class void reduceRawRGBA8Strided(const unsigned char* srcData, int sw, int sh, unsigned char* dstData, int dw, int dh, int dstStrideBytes) {
-		if (sw == dw && sh == dh) {
-			size_t rowBytes = (size_t)dw * (size_t)4;
-			if (dstStrideBytes == dw * 4) {
-				memcpy(dstData, srcData, rowBytes * (size_t)dh);
-			} else {
-				for (int y = 0; y < dh; y++) {
-					memcpy(dstData + (size_t)y * (size_t)dstStrideBytes, srcData + (size_t)y * rowBytes, rowBytes);
-				}
-			}
-			return;
-		}
+	private class void reduceStrided(Span<const unsigned char> srcData, int sw, int sh, Span<unsigned char> dstData, int dw, int dh, int dstStrideBytes) {
 		if (sw % dw == 0 && sh % dh == 0) {
 			int fx = sw / dw;
 			int fy = sh / dh;
@@ -1907,7 +1914,7 @@ class Image {
 	}
 
 	/* Bilinear resample into a strided RGBA8 buffer for non-reduction cases. */
-	private class void bilinearRawRGBA8Strided(const unsigned char* srcData, int sw, int sh, unsigned char* dstData, int dw, int dh, int dstStrideBytes) {
+	private class void bilinearStrided(Span<const unsigned char> srcData, int sw, int sh, Span<unsigned char> dstData, int dw, int dh, int dstStrideBytes) {
 		double scaleX = (double)sw / (double)dw;
 		double scaleY = (double)sh / (double)dh;
 		for (int y = 0; y < dh; y++) {
@@ -1978,14 +1985,9 @@ class Image {
 		long long srcBytes = (long long)srcWidth * (long long)srcHeight * 4LL;
 		long long dstBytes = (long long)dstWidth * (long long)dstHeight * 4LL;
 		if ((long long)srcOffset + srcBytes > (long long)source.length || (long long)dstOffset + dstBytes > (long long)destination.length) { return false; }
-		if ((void*)source == (void*)destination && (long long)srcOffset < (long long)dstOffset + dstBytes && (long long)dstOffset < (long long)srcOffset + srcBytes) { return false; }
-		const unsigned char* srcPtr = (const unsigned char*)source.rawPointer() + srcOffset;
-		unsigned char* dstPtr = (unsigned char*)destination.rawPointer() + dstOffset;
-		if (dstWidth <= srcWidth && dstHeight <= srcHeight) {
-			Image.reduceRawRGBA8Strided(srcPtr, srcWidth, srcHeight, dstPtr, dstWidth, dstHeight, dstWidth * 4);
-		} else {
-			Image.bilinearRawRGBA8Strided(srcPtr, srcWidth, srcHeight, dstPtr, dstWidth, dstHeight, dstWidth * 4);
-		}
+		if (source.sameStorage(destination) && (long long)srcOffset < (long long)dstOffset + dstBytes && (long long)dstOffset < (long long)srcOffset + srcBytes) { return false; }
+		Image.resizeStrided(source.asConstSpan().slice((size_t)srcOffset, (size_t)srcBytes), srcWidth, srcHeight,
+			destination.asSpan().slice((size_t)dstOffset, (size_t)dstBytes), dstWidth, dstHeight, dstWidth * 4, true);
 		return true;
 	}
 
@@ -2010,157 +2012,7 @@ class Image {
 		size_t srcBytes = (size_t)srcWidth * (size_t)srcHeight * (size_t)4;
 		size_t dstBytes = (size_t)dstWidth * (size_t)dstHeight * (size_t)4;
 		if (source.length < srcBytes || destination.length < dstBytes) { return false; }
-		if (srcWidth == dstWidth && srcHeight == dstHeight) {
-			for (size_t i = (size_t)0; i < dstBytes; i++) {
-				unsigned char b = (unsigned char)0;
-				source.tryGet(i, &b);
-				destination.trySet(i, b);
-			}
-			return true;
-		}
-		if (dstWidth <= srcWidth && dstHeight <= srcHeight && srcWidth % dstWidth == 0 && srcHeight % dstHeight == 0) {
-			int fx = srcWidth / dstWidth;
-			int fy = srcHeight / dstHeight;
-			long long blockCount = (long long)fx * (long long)fy;
-			long long halfBlock = blockCount / 2LL;
-			for (int y = 0; y < dstHeight; y++) {
-				int sy0 = y * fy;
-				int sy1 = sy0 + fy;
-				size_t dstRow = (size_t)y * (size_t)dstWidth * (size_t)4;
-				for (int x = 0; x < dstWidth; x++) {
-					int sx0 = x * fx;
-					int sx1 = sx0 + fx;
-					long long red = 0LL;
-					long long green = 0LL;
-					long long blue = 0LL;
-					long long alpha = 0LL;
-					for (int sy = sy0; sy < sy1; sy++) {
-						size_t rowBase = (size_t)sy * (size_t)srcWidth * (size_t)4;
-						for (int sx = sx0; sx < sx1; sx++) {
-							size_t idx = rowBase + (size_t)sx * (size_t)4;
-							unsigned char sr = (unsigned char)0;
-							unsigned char sg = (unsigned char)0;
-							unsigned char sb = (unsigned char)0;
-							unsigned char sa = (unsigned char)0;
-							source.tryGet(idx, &sr);
-							source.tryGet(idx + (size_t)1, &sg);
-							source.tryGet(idx + (size_t)2, &sb);
-							source.tryGet(idx + (size_t)3, &sa);
-							long long w = (long long)sa;
-							alpha += w;
-							red += w * (long long)sr;
-							green += w * (long long)sg;
-							blue += w * (long long)sb;
-						}
-					}
-					size_t at = dstRow + (size_t)x * (size_t)4;
-					destination.trySet(at, (unsigned char)(alpha > 0LL ? (red + alpha / 2LL) / alpha : 0LL));
-					destination.trySet(at + (size_t)1, (unsigned char)(alpha > 0LL ? (green + alpha / 2LL) / alpha : 0LL));
-					destination.trySet(at + (size_t)2, (unsigned char)(alpha > 0LL ? (blue + alpha / 2LL) / alpha : 0LL));
-					destination.trySet(at + (size_t)3, (unsigned char)((alpha + halfBlock) / blockCount));
-				}
-			}
-			return true;
-		}
-		if (dstWidth <= srcWidth && dstHeight <= srcHeight) {
-			long long area = (long long)srcWidth * (long long)srcHeight;
-			long long halfArea = area / 2LL;
-			for (int y = 0; y < dstHeight; y++) {
-				long long top = (long long)y * (long long)srcHeight;
-				long long bottom = top + srcHeight;
-				int firstY = (int)(top / dstHeight);
-				int endY = (int)((bottom + dstHeight - 1) / dstHeight);
-				size_t dstRow = (size_t)y * (size_t)dstWidth * (size_t)4;
-				for (int x = 0; x < dstWidth; x++) {
-					long long left = (long long)x * (long long)srcWidth;
-					long long right = left + srcWidth;
-					int firstX = (int)(left / dstWidth);
-					int endX = (int)((right + dstWidth - 1) / dstWidth);
-					long long red = 0LL;
-					long long green = 0LL;
-					long long blue = 0LL;
-					long long alpha = 0LL;
-					for (int sy = firstY; sy < endY; sy++) {
-						long long y0 = (long long)sy * dstHeight;
-						long long y1 = y0 + dstHeight;
-						long long wy = (y1 < bottom ? y1 : bottom) - (y0 > top ? y0 : top);
-						size_t rowBase = (size_t)sy * (size_t)srcWidth * (size_t)4;
-						for (int sx = firstX; sx < endX; sx++) {
-							long long x0 = (long long)sx * dstWidth;
-							long long x1 = x0 + dstWidth;
-							long long wx = (x1 < right ? x1 : right) - (x0 > left ? x0 : left);
-							size_t idx = rowBase + (size_t)sx * (size_t)4;
-							unsigned char sr = (unsigned char)0;
-							unsigned char sg = (unsigned char)0;
-							unsigned char sb = (unsigned char)0;
-							unsigned char sa = (unsigned char)0;
-							source.tryGet(idx, &sr);
-							source.tryGet(idx + (size_t)1, &sg);
-							source.tryGet(idx + (size_t)2, &sb);
-							source.tryGet(idx + (size_t)3, &sa);
-							long long weight = wx * wy * (long long)sa;
-							alpha += weight;
-							red += weight * (long long)sr;
-							green += weight * (long long)sg;
-							blue += weight * (long long)sb;
-						}
-					}
-					size_t at = dstRow + (size_t)x * (size_t)4;
-					destination.trySet(at, (unsigned char)(alpha > 0LL ? (red + alpha / 2LL) / alpha : 0LL));
-					destination.trySet(at + (size_t)1, (unsigned char)(alpha > 0LL ? (green + alpha / 2LL) / alpha : 0LL));
-					destination.trySet(at + (size_t)2, (unsigned char)(alpha > 0LL ? (blue + alpha / 2LL) / alpha : 0LL));
-					destination.trySet(at + (size_t)3, (unsigned char)((alpha + halfArea) / area));
-				}
-			}
-			return true;
-		}
-		double scaleX = (double)srcWidth / (double)dstWidth;
-		double scaleY = (double)srcHeight / (double)dstHeight;
-		for (int y = 0; y < dstHeight; y++) {
-			double fy = ((double)y + 0.5) * scaleY - 0.5;
-			if (fy < 0.0) { fy = 0.0; }
-			int y0 = (int)fy;
-			int y1 = y0 + 1;
-			if (y0 >= srcHeight) { y0 = srcHeight - 1; }
-			if (y1 >= srcHeight) { y1 = srcHeight - 1; }
-			double wy = fy - (double)y0;
-			if (wy < 0.0) { wy = 0.0; }
-			if (wy > 1.0) { wy = 1.0; }
-			size_t row0 = (size_t)y0 * (size_t)srcWidth * (size_t)4;
-			size_t row1 = (size_t)y1 * (size_t)srcWidth * (size_t)4;
-			size_t dstRow = (size_t)y * (size_t)dstWidth * (size_t)4;
-			for (int x = 0; x < dstWidth; x++) {
-				double fx = ((double)x + 0.5) * scaleX - 0.5;
-				if (fx < 0.0) { fx = 0.0; }
-				int x0 = (int)fx;
-				int x1 = x0 + 1;
-				if (x0 >= srcWidth) { x0 = srcWidth - 1; }
-				if (x1 >= srcWidth) { x1 = srcWidth - 1; }
-				double wx = fx - (double)x0;
-				if (wx < 0.0) { wx = 0.0; }
-				if (wx > 1.0) { wx = 1.0; }
-				double w00 = (1.0 - wx) * (1.0 - wy);
-				double w10 = wx * (1.0 - wy);
-				double w01 = (1.0 - wx) * wy;
-				double w11 = wx * wy;
-				size_t o00 = row0 + (size_t)x0 * (size_t)4;
-				size_t o10 = row0 + (size_t)x1 * (size_t)4;
-				size_t o01 = row1 + (size_t)x0 * (size_t)4;
-				size_t o11 = row1 + (size_t)x1 * (size_t)4;
-				size_t dstOff = dstRow + (size_t)x * (size_t)4;
-				for (size_t c = (size_t)0; c < (size_t)4; c++) {
-					unsigned char p00 = (unsigned char)0;
-					unsigned char p10 = (unsigned char)0;
-					unsigned char p01 = (unsigned char)0;
-					unsigned char p11 = (unsigned char)0;
-					source.tryGet(o00 + c, &p00);
-					source.tryGet(o10 + c, &p10);
-					source.tryGet(o01 + c, &p01);
-					source.tryGet(o11 + c, &p11);
-					destination.trySet(dstOff + c, (unsigned char)((double)p00 * w00 + (double)p10 * w10 + (double)p01 * w01 + (double)p11 * w11 + 0.5));
-				}
-			}
-		}
+		Image.resizeStrided(source, srcWidth, srcHeight, destination, dstWidth, dstHeight, dstWidth * 4, true);
 		return true;
 	}
 
@@ -2178,12 +2030,8 @@ class Image {
 		if (!Image.validDimensions((long long)dstWidth, (long long)dstHeight)) { return false; }
 		long long dstBytes = (long long)dstWidth * (long long)dstHeight * 4LL;
 		if ((long long)dstOffset + dstBytes > (long long)destination.length) { return false; }
-		unsigned char* dstPtr = (unsigned char*)destination.rawPointer() + dstOffset;
-		if (dstWidth <= self.width && dstHeight <= self.height) {
-			Image.reduceRawRGBA8Strided(self.data, self.width, self.height, dstPtr, dstWidth, dstHeight, dstWidth * 4);
-		} else {
-			Image.bilinearRawRGBA8Strided(self.data, self.width, self.height, dstPtr, dstWidth, dstHeight, dstWidth * 4);
-		}
+		Image.resizeStrided(self.asConstSpan(), self.width, self.height,
+			destination.asSpan().slice((size_t)dstOffset, (size_t)dstBytes), dstWidth, dstHeight, dstWidth * 4, true);
 		return true;
 	}
 
@@ -2202,6 +2050,11 @@ class Image {
 		if (!Image.validDimensions((long long)tileWidth, (long long)tileHeight)) { return false; }
 		long long dstBytes = (long long)tileWidth * (long long)tileHeight * 4LL;
 		if ((long long)dstOffset + dstBytes > (long long)destination.length) { return false; }
+		self.fitStrided(destination.asSpan().slice((size_t)dstOffset, (size_t)dstBytes), tileWidth, tileHeight, true, true);
+		return true;
+	}
+
+	private void fitStrided(Span<unsigned char> dstData, int tileWidth, int tileHeight, bool prefilter, bool preserveHidden) {
 		int sw = self.width;
 		int sh = self.height;
 		int fitW = tileWidth;
@@ -2215,12 +2068,13 @@ class Image {
 			if (fitW < 1) { fitW = 1; }
 			if (fitW > tileWidth) { fitW = tileWidth; }
 		}
-		unsigned char* dstData = (unsigned char*)destination.rawPointer() + dstOffset;
 		int dstStride = tileWidth * 4;
-		if (fitW <= sw && fitH <= sh) {
-			Image.reduceRawRGBA8Strided(self.data, sw, sh, dstData, fitW, fitH, dstStride);
+		// A byte-for-byte staging copy preserves hidden colour. A filtered
+		// image tile averages by alpha, even for a one-pixel footprint.
+		if (!preserveHidden && prefilter && fitW == sw && fitH == sh) {
+			Image.reduceStrided(self.asConstSpan(), sw, sh, dstData, fitW, fitH, dstStride);
 		} else {
-			Image.bilinearRawRGBA8Strided(self.data, sw, sh, dstData, fitW, fitH, dstStride);
+			Image.resizeStrided(self.asConstSpan(), sw, sh, dstData, fitW, fitH, dstStride, prefilter);
 		}
 		if (fitW < tileWidth) {
 			for (int y = 0; y < fitH; y++) {
@@ -2241,18 +2095,10 @@ class Image {
 		}
 		if (fitH < tileHeight) {
 			size_t rowBytes = (size_t)dstStride;
-			const unsigned char* lastRow = dstData + (size_t)(fitH - 1) * rowBytes;
-			for (int y = fitH; y < tileHeight; y++) {
-				memcpy(dstData + (size_t)y * rowBytes, lastRow, rowBytes);
-			}
+			var lastRow = dstData.slice((size_t)(fitH - 1) * rowBytes, rowBytes);
+			for (int y = fitH; y < tileHeight; y++) { dstData.slice((size_t)y * rowBytes, rowBytes).copyFrom(lastRow); }
 		}
-		return true;
 	}
-
-	/* Measure overlap in integer subpixels. A destination pixel covers
-	 * exactly sw * sh units. Even the largest valid image times 255 squared
-	 * fits in a signed 64-bit sum. */
-	private void reduceInto(Image result) { Image.reduceRawRGBA8Strided(self.data, self.width, self.height, result.data, result.width, result.height, result.width * 4); }
 
 	/* Shrink one axis with exact integer subpixel area weighting and enlarge
 	 * the other axis linearly, keeping alpha weighting and zero scratch. */
@@ -2261,8 +2107,8 @@ class Image {
 		int sh = self.height;
 		int dw = result.width;
 		int dh = result.height;
-		unsigned char* srcData = self.data;
-		unsigned char* dstData = result.data;
+		var srcData = self.asConstSpan();
+		var dstData = result.asSpan();
 		if (dw < sw) {
 			double scaleY = (double)sh / (double)dh;
 			long long area = (long long)sw * 256LL;
@@ -2366,141 +2212,8 @@ class Image {
 	/// @returns false if either image is empty or `self == result`
 	public bool fitAspectInto(Image result, bool prefilter = true) {
 		if (self.isEmpty() || result == null || result.isEmpty() || self == result) { return false; }
-		int sw = self.width;
-		int sh = self.height;
-		int dstW = result.width;
-		int dstH = result.height;
-		int fitW = dstW;
-		int fitH = dstH;
-		if ((long long)sw * (long long)dstH >= (long long)sh * (long long)dstW) {
-			fitH = (int)((double)dstW * (double)sh / (double)sw + 0.5);
-			if (fitH < 1) { fitH = 1; }
-			if (fitH > dstH) { fitH = dstH; }
-		} else {
-			fitW = (int)((double)dstH * (double)sw / (double)sh + 0.5);
-			if (fitW < 1) { fitW = 1; }
-			if (fitW > dstW) { fitW = dstW; }
-		}
-		unsigned char* srcData = self.data;
-		unsigned char* dstData = result.data;
-		result.markDirty(0, 0, dstW, dstH);
-		if (prefilter && fitW <= sw && fitH <= sh) {
-			long long area = (long long)sw * (long long)sh;
-			for (int y = 0; y < fitH; y++) {
-				long long top = (long long)y * (long long)sh;
-				long long bottom = top + sh;
-				int firstY = (int)(top / fitH);
-				int endY = (int)((bottom + fitH - 1) / fitH);
-				int dstRow = y * dstW * 4;
-				for (int x = 0; x < fitW; x++) {
-					long long left = (long long)x * (long long)sw;
-					long long right = left + sw;
-					int firstX = (int)(left / fitW);
-					int endX = (int)((right + fitW - 1) / fitW);
-					long long red = 0LL;
-					long long green = 0LL;
-					long long blue = 0LL;
-					long long alpha = 0LL;
-					for (int sy = firstY; sy < endY; sy++) {
-						long long y0 = (long long)sy * fitH;
-						long long y1 = y0 + fitH;
-						long long wy = (y1 < bottom ? y1 : bottom) - (y0 > top ? y0 : top);
-						for (int sx = firstX; sx < endX; sx++) {
-							long long x0 = (long long)sx * fitW;
-							long long x1 = x0 + fitW;
-							long long wx = (x1 < right ? x1 : right) - (x0 > left ? x0 : left);
-							int index = (sy * sw + sx) * 4;
-							long long weight = wx * wy * (long long)srcData[index + 3];
-							alpha += weight;
-							red += weight * (long long)srcData[index];
-							green += weight * (long long)srcData[index + 1];
-							blue += weight * (long long)srcData[index + 2];
-						}
-					}
-					int at = dstRow + x * 4;
-					dstData[at] = (unsigned char)(alpha > 0LL ? (red + alpha / 2LL) / alpha : 0LL);
-					dstData[at + 1] = (unsigned char)(alpha > 0LL ? (green + alpha / 2LL) / alpha : 0LL);
-					dstData[at + 2] = (unsigned char)(alpha > 0LL ? (blue + alpha / 2LL) / alpha : 0LL);
-					dstData[at + 3] = (unsigned char)((alpha + area / 2LL) / area);
-				}
-				if (fitW < dstW) {
-					int edgeOff = dstRow + (fitW - 1) * 4;
-					unsigned char er = dstData[edgeOff];
-					unsigned char eg = dstData[edgeOff + 1];
-					unsigned char eb = dstData[edgeOff + 2];
-					unsigned char ea = dstData[edgeOff + 3];
-					for (int x = fitW; x < dstW; x++) {
-						int at = dstRow + x * 4;
-						dstData[at] = er;
-						dstData[at + 1] = eg;
-						dstData[at + 2] = eb;
-						dstData[at + 3] = ea;
-					}
-				}
-			}
-		} else {
-			double scaleX = (double)sw / (double)fitW;
-			double scaleY = (double)sh / (double)fitH;
-			for (int y = 0; y < fitH; y++) {
-				double fy = ((double)y + 0.5) * scaleY - 0.5;
-				if (fy < 0.0) { fy = 0.0; }
-				int y0 = (int)fy;
-				int y1 = y0 + 1;
-				if (y0 >= sh) { y0 = sh - 1; }
-				if (y1 >= sh) { y1 = sh - 1; }
-				double wy = fy - (double)y0;
-				if (wy < 0.0) { wy = 0.0; }
-				if (wy > 1.0) { wy = 1.0; }
-				int row0 = y0 * sw * 4;
-				int row1 = y1 * sw * 4;
-				int dstRow = y * dstW * 4;
-				for (int x = 0; x < fitW; x++) {
-					double fx = ((double)x + 0.5) * scaleX - 0.5;
-					if (fx < 0.0) { fx = 0.0; }
-					int x0 = (int)fx;
-					int x1 = x0 + 1;
-					if (x0 >= sw) { x0 = sw - 1; }
-					if (x1 >= sw) { x1 = sw - 1; }
-					double wx = fx - (double)x0;
-					if (wx < 0.0) { wx = 0.0; }
-					if (wx > 1.0) { wx = 1.0; }
-					int o00 = row0 + x0 * 4;
-					int o10 = row0 + x1 * 4;
-					int o01 = row1 + x0 * 4;
-					int o11 = row1 + x1 * 4;
-					double w00 = (1.0 - wx) * (1.0 - wy);
-					double w10 = wx * (1.0 - wy);
-					double w01 = (1.0 - wx) * wy;
-					double w11 = wx * wy;
-					int dstOff = dstRow + x * 4;
-					dstData[dstOff] = (unsigned char)((double)srcData[o00] * w00 + (double)srcData[o10] * w10 + (double)srcData[o01] * w01 + (double)srcData[o11] * w11 + 0.5);
-					dstData[dstOff + 1] = (unsigned char)((double)srcData[o00 + 1] * w00 + (double)srcData[o10 + 1] * w10 + (double)srcData[o01 + 1] * w01 + (double)srcData[o11 + 1] * w11 + 0.5);
-					dstData[dstOff + 2] = (unsigned char)((double)srcData[o00 + 2] * w00 + (double)srcData[o10 + 2] * w10 + (double)srcData[o01 + 2] * w01 + (double)srcData[o11 + 2] * w11 + 0.5);
-					dstData[dstOff + 3] = (unsigned char)((double)srcData[o00 + 3] * w00 + (double)srcData[o10 + 3] * w10 + (double)srcData[o01 + 3] * w01 + (double)srcData[o11 + 3] * w11 + 0.5);
-				}
-				if (fitW < dstW) {
-					int edgeOff = dstRow + (fitW - 1) * 4;
-					unsigned char er = dstData[edgeOff];
-					unsigned char eg = dstData[edgeOff + 1];
-					unsigned char eb = dstData[edgeOff + 2];
-					unsigned char ea = dstData[edgeOff + 3];
-					for (int x = fitW; x < dstW; x++) {
-						int at = dstRow + x * 4;
-						dstData[at] = er;
-						dstData[at + 1] = eg;
-						dstData[at + 2] = eb;
-						dstData[at + 3] = ea;
-					}
-				}
-			}
-		}
-		if (fitH < dstH) {
-			size_t rowBytes = (size_t)dstW * (size_t)4;
-			const unsigned char* lastRow = dstData + (size_t)(fitH - 1) * rowBytes;
-			for (int y = fitH; y < dstH; y++) {
-				memcpy(dstData + (size_t)y * rowBytes, lastRow, rowBytes);
-			}
-		}
+		self.fitStrided(result.asSpan(), result.width, result.height, prefilter, false);
+		result.markDirty(0, 0, result.width, result.height);
 		return true;
 	}
 
@@ -2535,8 +2248,8 @@ class Image {
 	public Image fitSquare(int tileSize) {
 		if (self.isEmpty() || tileSize <= 0) { return Image.empty(); }
 		Image result = Image(tileSize, tileSize);
-		unsigned char* srcData = self.data;
-		unsigned char* dstData = result.data;
+		var srcData = self.asConstSpan();
+		var dstData = result.asSpan();
 		int cropSize = self.width < self.height ? self.width : self.height;
 		int offX = (self.width - cropSize) / 2;
 		int offY = (self.height - cropSize) / 2;
@@ -2609,6 +2322,7 @@ class Image {
 	/// is null" or "comparison region is out of bounds", when `other` is null or
 	/// either rectangle is empty or does not fit
 	public ImageDiff diffRegion(Image other, int x, int y, int otherX, int otherY, int width, int height, int tolerance = 0) {
+		var pixels = self.asConstSpan();
 		if (other == null) {
 			return ImageDiff.incompatible("other image is null");
 		}
@@ -2619,13 +2333,14 @@ class Image {
 		int changed = 0;
 		int maximum = 0;
 		long long absoluteDelta = 0LL;
+		var otherPixels = other.asConstSpan();
 		for (int row = 0; row < height; row++) {
 			int left = ((y + row) * self.width + x) * 4;
 			int right = ((otherY + row) * other.width + otherX) * 4;
 			for (int column = 0; column < width; column++) {
 				bool pixelChanged = false;
 				for (int channel = 0; channel < 4; channel++) {
-					int delta = (int)self.data[left + channel] - (int)other.data[right + channel];
+					int delta = (int)pixels[left + channel] - (int)otherPixels[right + channel];
 					if (delta < 0) { delta = -delta; }
 					absoluteDelta += (long long)delta;
 					if (delta > maximum) { maximum = delta; }
@@ -3002,13 +2717,14 @@ class ImageIO {
 		Image? decoded = Image.tryCreate(width, height);
 		if (decoded == null) { return ImageLoad.failure("PPM pixels cannot be allocated"); }
 		Image image = decoded;
+		var pixels = image.asSpan();
 		int position = cursor.position;
 		for (int pixel = 0; pixel < image.area(); pixel++) {
 			int target = pixel * 4;
-			image.data[target] = (unsigned char)bytes.get(position);
-			image.data[target + 1] = (unsigned char)bytes.get(position + 1);
-			image.data[target + 2] = (unsigned char)bytes.get(position + 2);
-			image.data[target + 3] = (unsigned char)255;
+			pixels[target] = (unsigned char)bytes.get(position);
+			pixels[target + 1] = (unsigned char)bytes.get(position + 1);
+			pixels[target + 2] = (unsigned char)bytes.get(position + 2);
+			pixels[target + 3] = (unsigned char)255;
 			position += 3;
 		}
 		return ImageLoad.success(image);
@@ -3096,19 +2812,20 @@ class ImageIO {
 		Image? decoded = Image.tryCreate(width, height);
 		if (decoded == null) { return ImageLoad.failure("BMP pixels cannot be allocated"); }
 		Image image = decoded;
+		var pixels = image.asSpan();
 		for (int y = 0; y < height; y++) {
 			int sourceY = topDown ? y : height - 1 - y;
 			long long rowStart = pixelOffset + (long long)sourceY * rowStride;
 			for (int x = 0; x < width; x++) {
 				int position = (int)(rowStart + (long long)x * bytesPerPixel);
 				int target = (y * width + x) * 4;
-				image.data[target] = (unsigned char)bytes.get(position + 2);
-				image.data[target + 1] = (unsigned char)bytes.get(position + 1);
-				image.data[target + 2] = (unsigned char)bytes.get(position);
+				pixels[target] = (unsigned char)bytes.get(position + 2);
+				pixels[target + 1] = (unsigned char)bytes.get(position + 1);
+				pixels[target + 2] = (unsigned char)bytes.get(position);
 				/* BI_RGB's fourth byte is reserved, not a declared alpha
                  * channel. Only preserve it when a canonical alpha mask is
                  * present; otherwise decode the pixel as opaque. */
-				image.data[target + 3] = bitfields && bitfieldsHaveAlpha ? (unsigned char)bytes.get(position + 3) : (unsigned char)255;
+				pixels[target + 3] = bitfields && bitfieldsHaveAlpha ? (unsigned char)bytes.get(position + 3) : (unsigned char)255;
 			}
 		}
 		return ImageLoad.success(image);
@@ -3120,13 +2837,14 @@ class ImageIO {
 	class Bytes encodePpm(Image image) {
 		Bytes encoded = Bytes();
 		if (image == null || image.isEmpty()) { return encoded; }
+		var pixels = image.asConstSpan();
 		encoded.appendBytes(Bytes.fromString(f"P6\n{image.width} {image.height}\n255\n"));
 		for (int y = 0; y < image.height; y++) {
 			for (int x = 0; x < image.width; x++) {
 				int offset = (y * image.width + x) * 4;
-				encoded.append((int)image.data[offset]);
-				encoded.append((int)image.data[offset + 1]);
-				encoded.append((int)image.data[offset + 2]);
+				encoded.append((int)pixels[offset]);
+				encoded.append((int)pixels[offset + 1]);
+				encoded.append((int)pixels[offset + 2]);
 			}
 		}
 		return encoded;
@@ -3183,15 +2901,16 @@ class ImageIO {
 			ImageBinary.appendU32(encoded, 4278190080LL);
 		}
 
+		var pixels = image.asConstSpan();
 		for (int outputRow = 0; outputRow < image.height; outputRow++) {
 			int y = topDown ? outputRow : image.height - 1 - outputRow;
 			for (int x = 0; x < image.width; x++) {
 				int offset = (y * image.width + x) * 4;
-				encoded.append((int)image.data[offset + 2]);
-				encoded.append((int)image.data[offset + 1]);
-				encoded.append((int)image.data[offset]);
+				encoded.append((int)pixels[offset + 2]);
+				encoded.append((int)pixels[offset + 1]);
+				encoded.append((int)pixels[offset]);
 				if (bitsPerPixel == 32) {
-					encoded.append((int)image.data[offset + 3]);
+					encoded.append((int)pixels[offset + 3]);
 				}
 			}
 			for (long long padding = rowBytes; padding < rowStride; padding++) {

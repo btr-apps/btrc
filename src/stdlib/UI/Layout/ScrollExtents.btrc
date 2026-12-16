@@ -18,13 +18,14 @@
 //!     extents.setLength(0, 50.0);
 //!     if (extents.offsetOf(2) != 70.0 || extents.indexAt(60.0) != 1 || extents.total != 20030.0) { return 1; }
 
+import Library.Core.Collections.Array;
 import Library.Core.Math;
 
 /// Prefix sums of nonnegative lengths. Loading a document takes linear
 /// work. Changing one length, looking up an offset and finding the row at
 /// an offset take logarithmic work and need no temporary storage.
 class ScrollPrefix {
-	private double* _tree = null;
+	private Array<double> _tree = Array(0);
 	private int _capacity = 0;
 	private int _length = 0;
 	private int _highBit = 0;
@@ -35,9 +36,7 @@ class ScrollPrefix {
 		if (count > self._capacity) {
 			int capacity = self._capacity < 64 ? 64 : self._capacity;
 			while (capacity < count) { capacity *= 2; }
-			double* tree = (double*)__btrc_safe_calloc((size_t)(capacity + 1), sizeof(double));
-			free(self._tree);
-			self._tree = tree;
+			self._tree = new Array<double>(capacity + 1);
 			self._capacity = capacity;
 		}
 		self._length = 0;
@@ -49,12 +48,14 @@ class ScrollPrefix {
 	@alloc(none)
 	public void append(double length) {
 		if (self._length >= self._capacity) { throw "Scroll prefix capacity exhausted"; }
+		var storage = self._tree;
+		var tree = Span(storage);
 		self._length++;
 		int node = self._length;
 		int start = node - (node & -node);
 		if (start == 0) { self._highBit = node; }
-		for (int part = node - 1; part > start; part -= part & -part) { length += self._tree[part]; }
-		self._tree[node] = length;
+		for (int part = node - 1; part > start; part -= part & -part) { length += tree[part]; }
+		tree[node] = length;
 	}
 
 	/// Shift every boundary after index by the measured change.
@@ -62,15 +63,19 @@ class ScrollPrefix {
 	public void adjust(int index, double delta) {
 		if (index < 0 || index >= self._length) { throw "Scroll prefix row outside the document"; }
 		if (delta == 0.0) { return; }
-		for (int node = index + 1; node <= self._length; node += node & -node) { self._tree[node] += delta; }
+		var storage = self._tree;
+		var tree = Span(storage);
+		for (int node = index + 1; node <= self._length; node += node & -node) { tree[node] = tree[node] + delta; }
 	}
 
 	/// Sum of lengths before index. The sentinel at length is valid.
 	@alloc(none)
 	public double offsetOf(int index) {
 		if (index < 0 || index > self._length) { throw "Scroll prefix boundary outside the document"; }
+		var storage = self._tree;
+		var tree = Span(storage);
 		double sum = 0.0;
-		for (int node = index; node > 0; node -= node & -node) { sum += self._tree[node]; }
+		for (int node = index; node > 0; node -= node & -node) { sum += tree[node]; }
 		return sum;
 	}
 
@@ -78,11 +83,13 @@ class ScrollPrefix {
 	/// header height can change independently of the indexed detail.
 	@alloc(none)
 	public int completed(double offset, double header = 0.0) {
+		var storage = self._tree;
+		var tree = Span(storage);
 		int position = 0;
 		for (int step = self._highBit; step > 0; step /= 2) {
 			int next = position + step;
 			if (next > self._length) { continue; }
-			double span = self._tree[next] + (double)step * header;
+			double span = tree[next] + (double)step * header;
 			if (span <= offset) {
 				position = next;
 				offset -= span;
@@ -91,18 +98,13 @@ class ScrollPrefix {
 		return position;
 	}
 
-	/// Release the prefix index.
-	public void __del__() {
-		free(self._tree);
-		self._tree = null;
-	}
 }
 
 /// Item lengths along one axis, estimated until measured.
 class ScrollExtents {
 	private ScrollPrefix _prefix = ScrollPrefix();
-	private float* _lengths = null;
-	private bool* _measured = null;
+	private Array<float> _lengths = Array(0);
+	private Array<bool> _measured = Array(0);
 	private int _count = 0;
 	private int _capacity = 0;
 	private int _measuredCount = 0;
@@ -141,8 +143,10 @@ class ScrollExtents {
 			if (value <= 0.0 || value == self._estimate) { return; }
 			if (self._uniform) { throw "A uniform extent has a fixed stride"; }
 			self._estimate = value;
+			var lengths = self.lengths();
+			var measured = self.measurements();
 			for (int index = 0; index < self._count; index++) {
-				if (!self._measured[index]) { self._lengths[index] = (float)value; }
+				if (!measured[index]) { lengths[index] = (float)value; }
 			}
 			self.rebuild();
 		}
@@ -153,23 +157,32 @@ class ScrollExtents {
 		if (count > 1073741823) { throw "Scroll extent capacity overflow"; }
 		int capacity = self._capacity < 64 ? 64 : self._capacity;
 		while (capacity < count) { capacity *= 2; }
-		float* lengths = (float*)__btrc_safe_calloc((size_t)capacity, sizeof(float));
-		bool* measured = (bool*)__btrc_safe_calloc((size_t)capacity, sizeof(bool));
-		for (int index = 0; index < self._count; index++) {
-			lengths[index] = self._lengths[index];
-			measured[index] = self._measured[index];
-		}
-		free(self._lengths);
-		free(self._measured);
+		var lengths = new Array<float>(capacity);
+		var measured = new Array<bool>(capacity);
+		lengths.copyFrom(0, self._lengths, 0, self._count);
+		measured.copyFrom(0, self._measured, 0, self._count);
 		self._lengths = lengths;
 		self._measured = measured;
 		self._capacity = capacity;
 	}
 
+	@alloc(none)
+	private Span<float> lengths() {
+		var owner = self._lengths;
+		return Span(owner);
+	}
+
+	@alloc(none)
+	private Span<bool> measurements() {
+		var owner = self._measured;
+		return Span(owner);
+	}
+
 	/* Rebuilds the Fenwick tree from the lengths in O(n). */
 	private void rebuild() {
 		self._prefix.reset(self._count);
-		for (int index = 0; index < self._count; index++) { self._prefix.append((double)self._lengths[index]); }
+		var lengths = self.lengths();
+		for (int index = 0; index < self._count; index++) { self._prefix.append((double)lengths[index]); }
 	}
 
 	/// Sets the number of items. New items take the estimate; items past
@@ -181,12 +194,16 @@ class ScrollExtents {
 		if (wanted == self._count) { return; }
 		if (self._uniform) { self._count = wanted; return; }
 		self.reserve(wanted);
+		var lengths = self.lengths();
+		var measured = self.measurements();
 		for (int index = wanted; index < self._count; index++) {
-			if (self._measured[index]) { self._measuredCount--; }
+			if (measured[index]) { self._measuredCount--; }
 		}
-		for (int index = self._count; index < wanted; index++) {
-			self._lengths[index] = (float)self._estimate;
-			self._measured[index] = false;
+		if (wanted > self._count) {
+			size_t start = (size_t)self._count;
+			size_t added = (size_t)(wanted - self._count);
+			lengths.slice(start, added).fill((float)self._estimate);
+			measured.slice(start, added).fill(false);
 		}
 		self._count = wanted;
 		self.rebuild();
@@ -199,16 +216,13 @@ class ScrollExtents {
 	public void insert(int index, int count) {
 		if (index < 0 || index > self._count) { throw "ScrollExtents: insert position outside the items"; }
 		if (count <= 0) { return; }
+		if (count > 2147483647 - self._count) { throw "Scroll extent capacity overflow"; }
 		if (self._uniform) { self._count += count; return; }
 		self.reserve(self._count + count);
-		for (int from = self._count - 1; from >= index; from--) {
-			self._lengths[from + count] = self._lengths[from];
-			self._measured[from + count] = self._measured[from];
-		}
-		for (int offset = 0; offset < count; offset++) {
-			self._lengths[index + offset] = (float)self._estimate;
-			self._measured[index + offset] = false;
-		}
+		self._lengths.copyFrom(index + count, self._lengths, index, self._count - index);
+		self._measured.copyFrom(index + count, self._measured, index, self._count - index);
+		self.lengths().slice((size_t)index, (size_t)count).fill((float)self._estimate);
+		self.measurements().slice((size_t)index, (size_t)count).fill(false);
 		self._count += count;
 		self.rebuild();
 	}
@@ -218,16 +232,16 @@ class ScrollExtents {
 	/// @param index the first item to remove
 	/// @param count how many
 	public void remove(int index, int count) {
-		if (index < 0 || count < 0 || index + count > self._count) { throw "ScrollExtents: removed range outside the items"; }
+		if (index < 0 || count < 0 || count > self._count - index) { throw "ScrollExtents: removed range outside the items"; }
 		if (count == 0) { return; }
 		if (self._uniform) { self._count -= count; return; }
+		var measured = self.measurements();
 		for (int at = index; at < index + count; at++) {
-			if (self._measured[at]) { self._measuredCount--; }
+			if (measured[at]) { self._measuredCount--; }
 		}
-		for (int from = index + count; from < self._count; from++) {
-			self._lengths[from - count] = self._lengths[from];
-			self._measured[from - count] = self._measured[from];
-		}
+		int remaining = self._count - index - count;
+		self._lengths.copyFrom(index, self._lengths, index + count, remaining);
+		self._measured.copyFrom(index, self._measured, index + count, remaining);
 		self._count -= count;
 		self.rebuild();
 	}
@@ -235,10 +249,8 @@ class ScrollExtents {
 	/// Forgets every measurement.
 	public void clearMeasurements() {
 		if (self._uniform) { return; }
-		for (int index = 0; index < self._count; index++) {
-			self._lengths[index] = (float)self._estimate;
-			self._measured[index] = false;
-		}
+		self.lengths().slice((size_t)0, (size_t)self._count).fill((float)self._estimate);
+		self.measurements().slice((size_t)0, (size_t)self._count).fill(false);
 		self._measuredCount = 0;
 		self.rebuild();
 	}
@@ -256,7 +268,8 @@ class ScrollExtents {
 	public double lengthOf(int index) {
 		self.check(index);
 		if (self._uniform) { return self._estimate; }
-		return (double)self._lengths[index];
+		var lengths = self.lengths();
+		return (double)lengths[index];
 	}
 
 	/// Whether an item has been measured.
@@ -266,7 +279,9 @@ class ScrollExtents {
 	@alloc(none)
 	public bool isMeasured(int index) {
 		self.check(index);
-		return self._uniform || self._measured[index];
+		if (self._uniform) { return true; }
+		var measured = self.measurements();
+		return measured[index];
 	}
 
 	/// Records an item's measured length.
@@ -281,13 +296,15 @@ class ScrollExtents {
 			if (length != self._estimate) { throw "A uniform extent cannot change one row"; }
 			return 0.0;
 		}
-		if (!self._measured[index]) {
-			self._measured[index] = true;
+		var measured = self.measurements();
+		var lengths = self.lengths();
+		if (!measured[index]) {
+			measured[index] = true;
 			self._measuredCount++;
 		}
-		double old = (double)self._lengths[index];
-		self._lengths[index] = (float)length;
-		double delta = (double)self._lengths[index] - old;
+		double old = (double)lengths[index];
+		lengths[index] = (float)length;
+		double delta = (double)lengths[index] - old;
 		self._prefix.adjust(index, delta);
 		return delta;
 	}
@@ -323,13 +340,5 @@ class ScrollExtents {
 		}
 		int position = self._prefix.completed(offset);
 		return position < self._count ? position : self._count - 1;
-	}
-
-	/// Frees the storage.
-	public void __del__() {
-		free(self._lengths);
-		free(self._measured);
-		self._lengths = null;
-		self._measured = null;
 	}
 }

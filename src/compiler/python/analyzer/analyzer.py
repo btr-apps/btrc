@@ -34,6 +34,7 @@ from .realtime import RealtimeAnalyzer, UiEffectAnalyzer, VerifiabilityAnalyzer,
 from .statements import StatementAnalyzer
 from .storage import StorageModel
 from .types import NumericLiteralSemantics, TypeIdentity, TypeSystem
+from .unsafe import check_source
 
 
 class SemanticAnalyzer:
@@ -166,6 +167,8 @@ class SemanticAnalyzer:
         external_borrow_only: Mapping[str, frozenset[int]] | None = None,
         verification_runner: VerificationRunner | None = None,
         bootstrap_runtime_imports: tuple[str, ...] = (),
+        provider_abi: bool = False,
+        stdlib_root: str | None = None,
     ) -> AnalyzedProgram:
         """Register declarations, analyze bodies, and freeze the result.
 
@@ -178,6 +181,7 @@ class SemanticAnalyzer:
         state = self.session
         state.begin(program)
         state.bootstrap_runtime_imports = frozenset(bootstrap_runtime_imports)
+        state.provider_abi = provider_abi
         state.warn_nullable = warn_nullable
         if elided_bodies:
             state.elided_bodies = dict(elided_bodies)
@@ -193,6 +197,7 @@ class SemanticAnalyzer:
         self.declarations.register(program, verification_runner)
         if not self._parallel_signatures(program, verification_runner, parameters=True):
             self.declarations.validate_void_and_unnamed_parameters(program)
+        check_source(state, program, self.types, stdlib_root)
         AspectWeaver(self.session, self.index).weave_program(program)
         StateAndLambdaLowerer(self.session, self.index, self.declarations).lower_program(program)
         dsp_lowerer = DspLowerer(self.session, self.index, self.declarations)

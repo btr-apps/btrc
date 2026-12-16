@@ -1,0 +1,33 @@
+//! Fields shared with the Wayland scene, window and event adapters.
+struct BtrcShimControl;
+struct BtrcWaylandTextField;
+struct BtrcWaylandClipboard;
+struct BtrcWaylandGPUView;
+struct BtrcShimEvent {
+	unsigned int type;
+};
+struct BtrcWaylandDisplay {
+	unsigned long arrivals;
+	unsigned int modifiers;
+};
+struct BtrcWaylandWindow {
+	char* title;
+	bool visible;
+	bool suspended;
+	int batchDepth;
+	bool batchScenePending;
+	bool textInput;
+	int textX;
+	int textY;
+	int textWidth;
+	int textHeight;
+};
+struct BtrcShimWindow {
+	struct BtrcWaylandWindow* native;
+	struct BtrcWaylandGPUView* gpu;
+	struct BtrcShimWindow* next;
+	unsigned char* background;
+	int backgroundWidth;
+	int backgroundHeight;
+	struct BtrcShimControl* focused;
+};

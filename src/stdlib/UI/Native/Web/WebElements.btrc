@@ -1,0 +1,566 @@
+//! Node state is authoritative even when there is no browser.
+//! Each setter updates that state before notifying the live DOM.
+
+@noThrow struct BtrcWebDomNode* btrcWebDomNodeLookup(int elementId);
+@noThrow void btrcWebDomCopyString(char* dst, size_t capacity, const char* src);
+@noThrow const char* btrcWebDomCursorCss(int cursorKind);
+@noThrow int btrcWebDomClampByte(int value);
+@noThrow bool webImageSet(struct BtrcWebDomNode* node, int width, int height, const unsigned char* pixels);
+@noThrow void webImageCrop(struct BtrcWebDomNode* node, bool active, double x, double y, double width, double height);
+
+@noThrow
+void webSetColor(int* rgba, int red, int green, int blue, int alpha) {
+	rgba[0] = btrcWebDomClampByte(red);
+	rgba[1] = btrcWebDomClampByte(green);
+	rgba[2] = btrcWebDomClampByte(blue);
+	rgba[3] = btrcWebDomClampByte(alpha);
+}
+
+@noThrow
+void btrcWebDomElementSetRect(int elementId, double x, double y, double width, double height) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node == null) { return; }
+	node->x = x;
+	node->y = y;
+	node->width = width > 0.0 ? width : 0.0;
+	node->height = height > 0.0 ? height : 0.0;
+	btrcJsElementSetRect(elementId, node->x, node->y, node->width, node->height);
+}
+
+@noThrow
+void btrcWebDomElementSetVisible(int elementId, bool visible) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node == null) { return; }
+	node->visible = visible;
+	btrcJsElementSetVisible(elementId, visible ? 1 : 0);
+}
+
+@noThrow
+void btrcWebDomElementSetEnabled(int elementId, bool enabled) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node == null) { return; }
+	node->enabled = enabled;
+	btrcJsElementSetEnabled(elementId, enabled ? 1 : 0);
+}
+
+@noThrow
+void btrcWebDomElementSetCursor(int elementId, int cursorKind) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node == null) { return; }
+	node->cursorKind = cursorKind;
+	node->pixelCursor = false;
+	const char* css = btrcWebDomCursorCss(cursorKind);
+	btrcJsElementSetCursor(elementId, css);
+}
+
+@noThrow
+bool btrcWebDomElementPixelCursorSize(int elementId, double* width, double* height) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node == null || !node->pixelCursor) { return false; }
+	if (width != null) {
+		*width = node->pixelCursorWidth;
+	}
+	if (height != null) {
+		*height = node->pixelCursorHeight;
+	}
+	return true;
+}
+
+@noThrow
+void btrcWebDomElementSetFont(int elementId, double sizePoints, bool bold) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node == null) { return; }
+	node->fontSize = sizePoints;
+	node->bold = bold;
+	btrcJsElementSetFont(elementId, sizePoints, bold ? 1 : 0);
+}
+
+@noThrow
+void btrcWebDomElementSetText(int elementId, const char* text) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node == null) { return; }
+	btrcWebDomCopyString(node->text, sizeof(node->text), text);
+	btrcJsElementSetText(elementId, node->kind, node->text);
+}
+
+@noThrow
+const char* btrcWebDomElementText(int elementId) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	return node != null ? node->text : "";
+}
+
+@noThrow
+void btrcWebDomElementSetSearch(int elementId, bool decorated) {
+	btrcJsElementSetSearch(elementId, decorated ? 1 : 0);
+}
+
+@noThrow
+void btrcWebDomElementSetPlaceholder(int elementId, const char* placeholder) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node == null) { return; }
+	btrcWebDomCopyString(node->placeholder, sizeof(node->placeholder), placeholder);
+	btrcJsElementSetPlaceholder(elementId, node->placeholder);
+}
+
+@noThrow
+void btrcWebDomElementSetTooltip(int elementId, const char* tooltip) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node == null) { return; }
+	btrcWebDomCopyString(node->tooltip, sizeof(node->tooltip), tooltip);
+	btrcJsElementSetTooltip(elementId, node->tooltip);
+}
+
+@noThrow
+void btrcWebDomElementSetAccessibilityLabel(int elementId, const char* label) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node == null) { return; }
+	btrcWebDomCopyString(node->accessibilityLabel, sizeof(node->accessibilityLabel), label);
+	btrcJsElementSetAccessibilityLabel(elementId, node->accessibilityLabel);
+}
+
+@noThrow
+void btrcWebDomElementSetButtonRole(int elementId, int role) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node == null) { return; }
+	node->buttonRole = (role >= 0 && role <= 4) ? role : 0;
+	btrcJsElementSetButtonRole(elementId, node->buttonRole);
+}
+
+@noThrow
+void btrcWebDomElementSetButtonSymbol(int elementId, const char* symbolName, const char* svgMarkup) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node == null) { return; }
+	btrcWebDomCopyString(node->symbolName, sizeof(node->symbolName), symbolName);
+	btrcWebDomCopyString(node->symbolSvg, sizeof(node->symbolSvg), svgMarkup);
+	btrcJsElementSetButtonSymbol(elementId, node->symbolName, node->symbolSvg, node->text);
+}
+
+@noThrow
+const char* btrcWebDomElementButtonSymbol(int elementId) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	return node != null ? node->symbolName : "";
+}
+
+@noThrow
+const char* btrcWebDomElementButtonSvg(int elementId) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	return node != null ? node->symbolSvg : "";
+}
+
+@noThrow
+void btrcWebDomElementSetMonospacedDigits(int elementId, bool enabled) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node == null) { return; }
+	node->monospacedDigits = enabled;
+	btrcJsElementSetMonospacedDigits(elementId, enabled ? 1 : 0);
+}
+
+@noThrow
+void btrcWebDomElementSetTextColor(int elementId, bool custom, int red, int green, int blue, int alpha) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node == null) { return; }
+	node->hasTextColor = custom;
+	webSetColor(node->textColor, red, green, blue, alpha);
+	btrcJsElementSetTextColor(elementId, custom ? 1 : 0, node->textColor[0], node->textColor[1], node->textColor[2], node->textColor[3]);
+}
+
+@noThrow
+void btrcWebDomElementSetAlignment(int elementId, int alignment) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node == null) { return; }
+	node->textAlignment = (alignment >= 0 && alignment <= 2) ? alignment : 0;
+	node->centered = node->textAlignment == 1;
+	btrcJsElementSetAlignment(elementId, node->textAlignment);
+}
+
+@noThrow
+int btrcWebDomElementAlignment(int elementId) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	return node != null ? node->textAlignment : 0;
+}
+
+@noThrow
+void btrcWebDomElementSetSelected(int elementId, bool selected) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node != null) {
+		node->selected = selected;
+		btrcJsElementSetSelected(elementId, selected ? 1 : 0);
+	}
+}
+
+@noThrow
+void btrcWebDomElementSetCentered(int elementId, bool centered) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node != null) {
+		node->centered = centered;
+		node->textAlignment = centered ? 1 : 0;
+		btrcJsElementSetAlignment(elementId, node->textAlignment);
+	}
+}
+
+@noThrow
+void btrcWebDomElementSetWrapping(int elementId, bool wrapping) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node != null) {
+		node->wrapping = wrapping;
+		btrcJsElementSetWrapping(elementId, wrapping ? 1 : 0);
+	}
+}
+
+@noThrow
+void btrcWebDomElementSetSecondary(int elementId, bool secondary) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node != null) {
+		node->secondary = secondary;
+		btrcJsElementSetSecondary(elementId, secondary ? 1 : 0);
+	}
+}
+
+@noThrow
+void btrcWebDomElementSetBordered(int elementId, bool bordered) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node != null) {
+		node->bordered = bordered;
+		btrcJsElementSetBordered(elementId, bordered ? 1 : 0);
+	}
+}
+
+@noThrow
+bool btrcWebDomElementIsBordered(int elementId) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	return node != null && node->bordered;
+}
+
+@noThrow
+void btrcWebDomElementSetTransparent(int elementId, bool transparent) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node != null) {
+		node->transparent = transparent;
+		btrcJsElementSetTransparent(elementId, transparent ? 1 : 0);
+	}
+}
+
+@noThrow
+void btrcWebDomElementSetInputTransparent(int elementId, bool transparent) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node != null) {
+		node->inputTransparent = transparent;
+		btrcJsElementSetInputTransparent(elementId, transparent ? 1 : 0);
+	}
+}
+
+@noThrow
+bool btrcWebDomElementIsInputTransparent(int elementId) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	return node != null && node->inputTransparent;
+}
+
+@noThrow
+void btrcWebDomElementSetProgressColor(int elementId, bool custom, int red, int green, int blue, int alpha) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node == null) { return; }
+	node->hasProgressColor = custom;
+	webSetColor(node->progressColor, red, green, blue, alpha);
+	btrcJsElementSetProgressColor(
+		elementId,
+		custom ? 1 : 0,
+		node->progressColor[0],
+		node->progressColor[1],
+		node->progressColor[2],
+		node->progressColor[3]
+	);
+}
+
+@noThrow
+bool btrcWebDomElementHasProgressColor(int elementId) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	return node != null && node->hasProgressColor;
+}
+
+@noThrow
+void btrcWebDomElementSetSliderAccentColor(int elementId, bool custom, int red, int green, int blue, int alpha) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node == null) { return; }
+	node->hasSliderAccentColor = custom;
+	webSetColor(node->sliderAccentColor, red, green, blue, alpha);
+	btrcJsElementSetSliderAccentColor(
+		elementId,
+		custom ? 1 : 0,
+		node->sliderAccentColor[0],
+		node->sliderAccentColor[1],
+		node->sliderAccentColor[2],
+		node->sliderAccentColor[3]
+	);
+}
+
+@noThrow
+bool btrcWebDomElementHasSliderAccentColor(int elementId) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	return node != null && node->hasSliderAccentColor;
+}
+
+@noThrow
+void btrcWebDomElementSetSliderTrackColor(int elementId, bool custom, int red, int green, int blue, int alpha) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node == null) { return; }
+	node->hasSliderTrackColor = custom;
+	webSetColor(node->sliderTrackColor, red, green, blue, alpha);
+	btrcJsElementSetSliderTrackColor(
+		elementId,
+		custom ? 1 : 0,
+		node->sliderTrackColor[0],
+		node->sliderTrackColor[1],
+		node->sliderTrackColor[2],
+		node->sliderTrackColor[3]
+	);
+}
+
+@noThrow
+bool btrcWebDomElementHasSliderTrackColor(int elementId) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	return node != null && node->hasSliderTrackColor;
+}
+
+@noThrow
+void btrcWebDomElementSetFlexLayout(int elementId, bool vertical, double spacing, int alignment) {
+	if (btrcWebDomNodeLookup(elementId) == null) { return; }
+	btrcJsElementSetFlexLayout(elementId, vertical ? 1 : 0, spacing, alignment);
+}
+
+@noThrow
+void btrcWebDomElementSetPadding(int elementId, double top, double right, double bottom, double left) {
+	if (btrcWebDomNodeLookup(elementId) == null) { return; }
+	btrcJsElementSetPadding(elementId, top, right, bottom, left);
+}
+
+@noThrow
+void btrcWebDomElementSetPanelStyle(int elementId, int red, int green, int blue, int alpha, double radius, int appearance) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node == null) { return; }
+	node->hasPanelFill = true;
+	webSetColor(node->panelFill, red, green, blue, alpha);
+	node->panelRadius = radius > 0.0 ? radius : 0.0;
+	node->appearance = (appearance >= 0 && appearance <= 2) ? appearance : 0;
+	btrcJsElementSetPanelStyle(
+		elementId,
+		node->panelFill[0],
+		node->panelFill[1],
+		node->panelFill[2],
+		node->panelFill[3],
+		node->panelRadius,
+		node->appearance
+	);
+}
+
+@noThrow
+void btrcWebDomElementSetPanelBorder(int elementId, int red, int green, int blue, int alpha, double width) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node == null) { return; }
+	webSetColor(node->borderColor, red, green, blue, alpha);
+	node->borderWidth = width > 0.0 ? width : 0.0;
+	btrcJsElementSetPanelBorder(
+		elementId,
+		node->borderColor[0],
+		node->borderColor[1],
+		node->borderColor[2],
+		node->borderColor[3],
+		node->borderWidth
+	);
+}
+
+@noThrow
+void btrcWebDomElementSetGridTracks(int elementId, const char* columnTemplate, const char* rowTemplate) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node == null) { return; }
+	btrcWebDomCopyString(node->gridColumns, sizeof(node->gridColumns), columnTemplate);
+	btrcWebDomCopyString(node->gridRows, sizeof(node->gridRows), rowTemplate);
+	btrcJsElementSetGridTracks(elementId, node->gridColumns, node->gridRows);
+}
+
+@noThrow
+void btrcWebDomElementSetGridCell(int elementId, int column, int row, bool hidden) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node == null) { return; }
+	node->gridColumn = column;
+	node->gridRow = row;
+	node->gridHidden = hidden;
+	btrcJsElementSetGridCell(elementId, column, row, hidden ? 1 : 0);
+}
+
+@noThrow
+const char* btrcWebDomElementGridColumns(int elementId) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	return node != null ? node->gridColumns : "";
+}
+
+@noThrow
+const char* btrcWebDomElementGridRows(int elementId) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	return node != null ? node->gridRows : "";
+}
+
+@noThrow
+int btrcWebDomElementGridColumn(int elementId) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	return node != null ? node->gridColumn : -1;
+}
+
+@noThrow
+int btrcWebDomElementGridRow(int elementId) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	return node != null ? node->gridRow : -1;
+}
+
+@noThrow
+bool btrcWebDomElementGridHidden(int elementId) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	return node != null && node->gridHidden;
+}
+
+@noThrow
+void btrcWebDomElementSetScrollSize(int elementId, double width, double height) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node == null) { return; }
+	node->scrollWidth = width > 0.0 ? width : 0.0;
+	node->scrollHeight = height > 0.0 ? height : 0.0;
+}
+
+@noThrow
+void btrcWebDomElementSetScrollOffset(int elementId, double x, double y) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node == null) { return; }
+	node->scrollX = x > 0.0 ? x : 0.0;
+	node->scrollY = y > 0.0 ? y : 0.0;
+	btrcJsElementSetScrollOffset(elementId, node->scrollX, node->scrollY);
+}
+
+@noThrow
+void btrcWebDomElementSetScrollBars(int elementId, bool horizontal, bool vertical, bool autoHide) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node == null) { return; }
+	node->scrollBarHorizontal = horizontal;
+	node->scrollBarVertical = vertical;
+	node->scrollBarAutoHide = autoHide;
+	btrcJsElementSetScrollBars(elementId, horizontal ? 1 : 0, vertical ? 1 : 0, autoHide ? 1 : 0);
+}
+
+@noThrow
+void btrcWebDomElementSetRange(int elementId, double minimum, double maximum, double step) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node == null) { return; }
+	node->minimum = minimum;
+	node->maximum = maximum;
+	node->step = step;
+	btrcJsElementSetRange(elementId, minimum, maximum, step);
+}
+
+@noThrow
+void btrcWebDomElementSetValue(int elementId, double value) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node == null) { return; }
+	node->value = value;
+	btrcJsElementSetValue(elementId, value);
+}
+
+@noThrow
+void btrcWebDomElementSetSliderDefault(int elementId, bool hasDefault, double defaultValue) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node == null) { return; }
+	node->hasSliderDefault = hasDefault;
+	node->sliderDefaultValue = hasDefault ? defaultValue : 0.0;
+	btrcJsElementSetSliderDefault(elementId, hasDefault ? 1 : 0, node->sliderDefaultValue);
+}
+
+@noThrow
+bool btrcWebDomElementHasSliderDefault(int elementId) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	return node != null && node->hasSliderDefault;
+}
+
+@noThrow
+double btrcWebDomElementSliderDefault(int elementId) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	return (node != null && node->hasSliderDefault) ? node->sliderDefaultValue : 0.0;
+}
+
+@noThrow
+void btrcWebDomElementClearOptions(int elementId) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node == null) { return; }
+	node->optionCount = 0;
+	node->selectedIndex = -1;
+	btrcJsElementClearOptions(elementId);
+}
+
+@noThrow
+void btrcWebDomElementAddOption(int elementId, const char* key, const char* title, bool enabled) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node == null) { return; }
+	node->optionCount++;
+	btrcJsElementAddOption(elementId, key != null ? key : "", title != null ? title : "", enabled ? 1 : 0);
+}
+
+@noThrow
+void btrcWebDomElementSetSelectedIndex(int elementId, int index) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node == null) { return; }
+	node->selectedIndex = index;
+	btrcJsElementSetSelectedIndex(elementId, index);
+}
+
+@noThrow
+void btrcWebDomElementSetOptionEnabled(int elementId, int index, bool enabled) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node == null || index < 0 || index >= node->optionCount) { return; }
+	btrcJsElementSetOptionEnabled(elementId, index, enabled ? 1 : 0);
+}
+
+@noThrow
+void btrcWebDomElementSetOptionSymbol(int elementId, int index, const char* symbolName, const char* svgMarkup) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node == null || index < 0 || index >= node->optionCount) { return; }
+	btrcJsElementSetOptionSymbol(elementId, index, symbolName != null ? symbolName : "", svgMarkup != null ? svgMarkup : "");
+}
+
+@noThrow
+void btrcWebDomElementSetImageRGBA(int elementId, int width, int height, const unsigned char* pixels) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node == null || !webImageSet(node, width, height, pixels)) { return; }
+	btrcJsElementSetImageRGBA(elementId, node->pixelWidth, node->pixelHeight, node->image.pixels);
+}
+
+@noThrow
+void btrcWebDomElementSetImageSourceRect(int elementId, bool active, double x, double y, double width, double height) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node == null) { return; }
+	webImageCrop(node, active, x, y, width, height);
+	btrcJsElementSetImageSourceRect(elementId, active ? 1 : 0, node->imageCropX, node->imageCropY, node->imageCropW, node->imageCropH);
+}
+
+@noThrow
+void btrcWebDomElementSetIframeSrcDoc(int elementId, const char* htmlDocument) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node == null) { return; }
+	btrcWebDomCopyString(node->text, sizeof(node->text), htmlDocument);
+	btrcJsElementSetIframeSrcDoc(elementId, node->text);
+}
+
+@noThrow
+void btrcWebDomElementSetIframeAllowedOrigins(int elementId, const char* packedOrigins) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	if (node == null) { return; }
+	btrcWebDomCopyString(node->allowedOrigins, sizeof(node->allowedOrigins), packedOrigins);
+	btrcJsElementSetIframeAllowedOrigins(elementId, node->allowedOrigins);
+}
+
+@noThrow
+const char* btrcWebDomElementIframeAllowedOrigins(int elementId) {
+	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
+	return node != null ? node->allowedOrigins : "";
+}
+
+@noThrow
+void btrcWebDomElementPostIframeMessage(int elementId, const char* json) {
+	if (btrcWebDomNodeLookup(elementId) == null) { return; }
+	btrcJsElementPostIframeMessage(elementId, json != null ? json : "null");
+}

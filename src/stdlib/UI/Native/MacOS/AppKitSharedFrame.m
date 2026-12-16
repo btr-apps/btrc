@@ -5,9 +5,6 @@
 #include <objc/message.h>
 #include <servers/bootstrap.h>
 
-/* Frames held for a target that has been told about them and not shown yet. */
-enum { ANNOUNCED_FRAME_LIMIT = 2 };
-
 #if __has_feature(objc_arc)
 #define BTRC_BRIDGE_ID(cf) ((__bridge id)(cf))
 #define BTRC_BRIDGE_VOID(obj) ((__bridge void *)(obj))
@@ -29,10 +26,8 @@ enum { ANNOUNCED_FRAME_LIMIT = 2 };
 	dispatch_source_t _source;
 	BOOL _sourceSuspended;
 	BOOL *_sourceOwnsPort;
-	BOOL _announcing;
-	IOSurfaceRef _held[ANNOUNCED_FRAME_LIMIT];
-	int _heldCount;
-	int _announcements;
+	SharedFrameQueue _frames;
+	IOSurfaceRef _held[FRAME_HELD_LIMIT];
 	/* Zero-copy multi-view mirroring: mirrors share the primary's IOSurfaceRef
 	 * directly on their own CALayer without copying pixels or holding a second
 	 * Mach receive port. Entries are non-retaining NSValues so closing a mirror
@@ -141,7 +136,7 @@ enum { ANNOUNCED_FRAME_LIMIT = 2 };
  * still be registered with the kernel, so its cancel handler is the one place
  * the right can be released. Stopping the watch alone takes the right back. */
 - (void)watchPort {
-	if (_source || !_port || !_announcing) { return; }
+	if (_source || !_port || !_frames.announcing) { return; }
 	mach_port_t port = _port;
 	dispatch_source_t source = dispatch_source_create(DISPATCH_SOURCE_TYPE_MACH_RECV, port, 0, dispatch_get_main_queue());
 	if (!source) { return; }
@@ -187,34 +182,30 @@ enum { ANNOUNCED_FRAME_LIMIT = 2 };
  * tell the target once for each. A full hold stops the source, so the port's
  * own two-message queue fills and the producer's send times out. */
 - (void)receivePublished:(dispatch_source_t)source {
-	if (source != _source) { return; }
-	int accepted = 0;
-	while (_heldCount < ANNOUNCED_FRAME_LIMIT) {
+	if (source != _source || !_frames.announcing) { return; }
+	BOOL accepted = NO;
+	while (!frameQueueFull(&_frames)) {
 		IOSurfaceRef surface = NULL;
 		if (!receiveMessage(_port, _producer, &surface)) { break; }
 		if (!surface) { continue; }
 		if (!btrcSharedFrameIOSurface(surface)) { releaseReceivedFrame(surface); continue; }
-		_held[_heldCount++] = surface;
-		accepted++;
+		_held[frameOfferSlot(&_frames)] = surface;
+		accepted = YES;
 	}
-	if (_heldCount == ANNOUNCED_FRAME_LIMIT && !_sourceSuspended) { dispatch_suspend(source); _sourceSuspended = YES; }
-	_announcements += accepted;
+	if (frameQueueFull(&_frames) && !_sourceSuspended) { dispatch_suspend(source); _sourceSuspended = YES; }
 	id target = _target;
 	SEL action = _action;
 	if (accepted && target && action) { ((void (*)(id, SEL, id))objc_msgSend)(target, action, self); }
 }
 
 - (void)setAnnouncing:(BOOL)announcing {
-	if (_mirrorParent || _announcing == announcing) { return; }
-	_announcing = announcing;
+	if (_mirrorParent || !frameAnnouncements(&_frames, announcing, 0u)) { return; }
 	if (announcing) { [self watchPort]; }
-	else { [self unwatchPort:YES]; _announcements = 0; }
+	else { [self unwatchPort:YES]; }
 }
 
 - (BOOL)takeAnnouncement {
-	if (_announcements <= 0) { return NO; }
-	_announcements--;
-	return YES;
+	return frameTakeAnnouncement(&_frames);
 }
 
 - (NSString *)listenToProcess:(int)pid {
@@ -222,7 +213,7 @@ enum { ANNOUNCED_FRAME_LIMIT = 2 };
 	NSString *name = [@"org.btrc.frame." stringByAppendingString:NSUUID.UUID.UUIDString];
 	mach_port_t port = MACH_PORT_NULL;
 	if (bootstrap_check_in(bootstrap_port, name.UTF8String, &port) != KERN_SUCCESS) { return nil; }
-	mach_port_limits_t limits = { .mpl_qlimit = 2 };
+	mach_port_limits_t limits = { .mpl_qlimit = FRAME_HELD_LIMIT };
 	if (mach_port_set_attributes(mach_task_self(), port, MACH_PORT_LIMITS_INFO,
 		(mach_port_info_t)&limits, MACH_PORT_LIMITS_INFO_COUNT) != KERN_SUCCESS) {
 		mach_port_mod_refs(mach_task_self(), port, MACH_PORT_RIGHT_RECEIVE, -1);
@@ -239,10 +230,10 @@ enum { ANNOUNCED_FRAME_LIMIT = 2 };
 - (BOOL)presentPending {
 	if (_mirrorParent || !_port) { return NO; }
 	IOSurfaceRef surface = NULL;
-	if (_heldCount > 0) {
-		surface = _held[0];
-		_heldCount--;
-		for (int i = 0; i < _heldCount; i++) { _held[i] = _held[i + 1]; }
+	int slot = frameTakeSlot(&_frames);
+	if (slot >= 0) {
+		surface = _held[slot];
+		_held[slot] = NULL;
 		if (_sourceSuspended && _source) { _sourceSuspended = NO; dispatch_resume(_source); }
 	} else if (!_source) {
 		surface = receiveFrame(_port, _producer);
@@ -298,8 +289,12 @@ enum { ANNOUNCED_FRAME_LIMIT = 2 };
 	if (_source) { [self unwatchPort:NO]; }
 	else if (_port) { mach_port_mod_refs(mach_task_self(), _port, MACH_PORT_RIGHT_RECEIVE, -1); }
 	_port = MACH_PORT_NULL;
-	while (_heldCount > 0) { releaseReceivedFrame(_held[--_heldCount]); }
-	_announcements = 0;
+	int slot;
+	while ((slot = frameTakeSlot(&_frames)) >= 0) {
+		releaseReceivedFrame(_held[slot]);
+		_held[slot] = NULL;
+	}
+	_frames.announcements = 0u;
 	[CATransaction begin];
 	[CATransaction setDisableActions:YES];
 	[self clearDisplayLayer];

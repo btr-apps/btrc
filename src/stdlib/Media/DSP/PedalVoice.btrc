@@ -6,7 +6,6 @@ import Library.Core.Collections.Map;
 import Library.Media.DSP.EffectControls;
 import Library.Media.DSP.PedalChain;
 import Library.Media.DSP.PedalChainPreset;
-import Library.Media.Realtime.OwnedBuffer;
 import Library.Media.Realtime.RealtimeVoice;
 
 // Identity is assigned only during setup. A retired control bank can be
@@ -16,8 +15,9 @@ static Atomic<long long> pedalSnapshotSerial;
 /// A borrowed set of edits in signal-path order. Only a renderer's private
 /// automation snapshot is writable. A bank borrowed from a voice is read-only.
 struct PedalSnapshotView {
-	struct OwnedBufferStorage _edits;
-	struct OwnedBufferStorage _order;
+	struct PedalEdit* _edits;
+	struct PedalStageOrder* _order;
+	int _count;
 	struct PedalUpdates* _updates;
 	int _bank;
 };
@@ -25,8 +25,9 @@ struct PedalSnapshotView {
 /// Borrowed histories and two independent banks. Keep the voice alive
 /// while this view or either of its snapshots is in use.
 struct PedalVoiceView {
-	struct OwnedBufferStorage _chain;
-	struct OwnedBufferStorage _banks;
+	struct PedalChainState* _chain;
+	struct PedalEdit* _first;
+	struct PedalEdit* _second;
 };
 
 /// A private copy for automation or a seek. With a voice, prepare an
@@ -52,7 +53,7 @@ class PedalSnapshot {
 	/// Restore all controls from the editor while the snapshot is idle.
 	public void prepare() {
 		if (self._order != null) { throw "A linked pedal recall is immutable"; }
-		self._program.prepareSnapshot(self._rate, self._edits.state(), self._edits.stateCount());
+		self._program.prepareSnapshotSpan(self._rate, self._edits.asSpan());
 		var owner = self._updates;
 		if (owner != null) {
 			long long serial = pedalSnapshotSerial.fetchAdd(1LL, MemoryOrder.RELAXED);
@@ -66,17 +67,12 @@ class PedalSnapshot {
 
 	public struct PedalSnapshotView view() {
 		struct PedalSnapshotView result = {};
-		result._edits.values = (unsigned char*)self._edits.state();
-		result._edits.count = (size_t)self._edits.stateCount();
-		result._edits.valueSize = sizeof(struct PedalEdit);
+		result._edits = self._edits.state();
+		result._count = self._edits.stateCount();
 		var order = self._order;
 		var updates = self._updates;
 		if (updates != null) { result._updates = updates.state(); }
-		if (order != null) {
-			result._order.values = (unsigned char*)order.state();
-			result._order.count = (size_t)order.stateCount();
-			result._order.valueSize = sizeof(struct PedalStageOrder);
-		}
+		if (order != null) { result._order = order.state(); }
 		result._bank = -1;
 		return result;
 	}
@@ -101,9 +97,11 @@ class PedalVoice {
 		int count = program.stageCount();
 		self._banks = new RealtimeVoice<struct PedalEdit>(2 * count);
 		self._chain.prepareOrders();
-		var edits = self._banks.state();
-		program.prepareSnapshot(sampleRate, edits, count);
-		for (int i = 0; i < count; i++) { edits[count + i] = edits[i]; }
+		var edits = self._banks.asSpan();
+		var first = edits.slice((size_t)0, (size_t)count);
+		var second = edits.slice((size_t)count, (size_t)count);
+		program.prepareSnapshotSpan(sampleRate, first);
+		if (!second.copyFrom(first)) { throw "Cannot initialize second pedal bank"; }
 	}
 
 	/// The same chain used by this voice. Keep one render owner even when
@@ -131,13 +129,18 @@ class PedalVoice {
 		return PedalVoice(program, state->sampleRate, maxNewSamples, self);
 	}
 
-	private void mapOrder(PedalChainPreset candidate, struct PedalStageOrder* order) {
+	private void mapOrder(PedalChainPreset candidate, Span<struct PedalStageOrder> order) {
 		if (!self._program.sameStages(candidate, false)) { throw "Pedal stage identities or models changed"; }
 		int count = candidate.stageCount();
+		if (order.length != (size_t)count) { throw "Invalid pedal order storage"; }
 		for (int i = 0; i < count; i++) {
 			int slot = self._program.positionOf(candidate.stageId(i));
-			order[i].slot = slot;
-			order[slot].position = i;
+			var forward = order[(size_t)i];
+			forward.slot = slot;
+			order[(size_t)i] = forward;
+			var inverse = order[(size_t)slot];
+			inverse.position = i;
+			order[(size_t)slot] = inverse;
 		}
 	}
 
@@ -147,7 +150,7 @@ class PedalVoice {
 		var chain = self._chain.view();
 		if (program == null || chain->sampleRate != sampleRate) { throw "Incompatible pedal recall"; }
 		var order = new RealtimeVoice<struct PedalStageOrder>(chain->stageCount);
-		self.mapOrder(program, order.state());
+		self.mapOrder(program, order.asSpan());
 		return order;
 	}
 
@@ -161,18 +164,16 @@ class PedalVoice {
 		int count = self._program.stageCount();
 		var chain = self._chain.view();
 		chain->bankVersion[bank]++;
-		self.mapOrder(candidate, chain->banks + bank * count);
-		candidate.prepareSnapshot(chain->sampleRate, self._banks.state(bank * count), count);
+		self.mapOrder(candidate, PedalChain.orderBank(chain, bank));
+		var edits = self._banks.asSpan().slice((size_t)(bank * count), (size_t)count);
+		candidate.prepareSnapshotSpan(chain->sampleRate, edits);
 	}
 
 	public struct PedalVoiceView view() {
 		struct PedalVoiceView result = {};
-		result._chain.values = (unsigned char*)self._chain.view();
-		result._chain.count = (size_t)1;
-		result._chain.valueSize = sizeof(struct PedalChainState);
-		result._banks.values = (unsigned char*)self._banks.state();
-		result._banks.count = (size_t)self._banks.stateCount();
-		result._banks.valueSize = sizeof(struct PedalEdit);
+		result._chain = self._chain.view();
+		result._first = self._banks.state();
+		result._second = self._banks.state(self._banks.stateCount() / 2);
 		return result;
 	}
 }
@@ -210,23 +211,18 @@ class PedalSampleSet {
 /// Operations on pinned pedal voices. The renderer resolves lanes into
 /// one private snapshot, then applies the complete set at the event frame.
 class PedalVoices {
-	@realtime
-	private class struct PedalChainState* borrow(struct PedalVoiceView voice) {
-		return (struct PedalChainState*)OwnedBuffers.borrow(&voice._chain, sizeof(struct PedalChainState));
-	}
-
 	/// True for one voice and its structural edits, even after Undo.
 	/// No common stage on a fork starts an independent render domain.
 	@realtime
 	class bool related(struct PedalVoiceView a, struct PedalVoiceView b) {
-		var left = PedalVoices.borrow(a);
-		var right = PedalVoices.borrow(b);
+		var left = a._chain;
+		var right = b._chain;
 		return left != null && right != null && left->path != null && left->path == right->path;
 	}
 
 	@realtime
 	class int stageCount(struct PedalVoiceView voice) {
-		var chain = PedalVoices.borrow(voice);
+		var chain = voice._chain;
 		return chain == null ? 0 : chain->stageCount;
 	}
 
@@ -235,22 +231,19 @@ class PedalVoices {
 	class struct PedalSnapshotView snapshot(struct PedalVoiceView voice, int bank) {
 		struct PedalSnapshotView result = {};
 		int count = PedalVoices.stageCount(voice);
-		if (bank < 0 || bank > 1 || count <= 0 || voice._banks.count != (size_t)count * (size_t)2) { return result; }
-		var edits = (struct PedalEdit*)OwnedBuffers.borrow(&voice._banks, sizeof(struct PedalEdit));
-		if (edits != null) {
-			result._bank = bank;
-			result._edits.values = (unsigned char*)(edits + bank * count);
-			result._edits.count = (size_t)count;
-			result._edits.valueSize = sizeof(struct PedalEdit);
-		}
+		if (bank < 0 || bank > 1 || count <= 0) { return result; }
+		result._edits = bank == 0 ? voice._first : voice._second;
+		result._count = count;
+		result._bank = bank;
 		return result;
 	}
 
 	@realtime
 	private class struct PedalEdit* writable(struct PedalSnapshotView edits, int stage) {
-		if (edits._updates == null || stage < 0 || (size_t)stage >= edits._edits.count) { return null; }
-		var data = (struct PedalEdit*)OwnedBuffers.borrow(&edits._edits, sizeof(struct PedalEdit));
-		return data;
+		if (edits._updates == null || stage < 0 || stage >= edits._count) { return null; }
+		if (edits._updates->count < 0 || edits._updates->count > edits._count) { return null; }
+		if (edits._edits == null || (edits._updates->count == edits._count && !edits._edits[stage].queued)) { return null; }
+		return edits._edits;
 	}
 
 	// Multiple knobs and repeated samples before one render occupy one
@@ -298,54 +291,50 @@ class PedalVoices {
 	/// writable snapshot per simultaneous renderer.
 	@realtime
 	class bool apply(struct PedalVoiceView voice, struct PedalSnapshotView edits, bool fresh, int rampFrames = -1, int bank = -1) {
-		var chain = PedalVoices.borrow(voice);
-		if (chain == null || edits._edits.count != (size_t)chain->stageCount || rampFrames < -1 || bank < -1 || bank > 1) { return false; }
-		struct PedalStageOrder* mapping = null;
-		if (edits._order.count > 0u) {
-			if (bank >= 0 || edits._updates != null || edits._order.count != edits._edits.count) { return false; }
-			mapping = (struct PedalStageOrder*)OwnedBuffers.borrow(&edits._order, sizeof(struct PedalStageOrder));
-			if (mapping == null) { return false; }
+		var chain = voice._chain;
+		if (chain == null || edits._count != chain->stageCount || rampFrames < -1 || bank < -1 || bank > 1) { return false; }
+		if (edits._order != null) {
+			if (bank >= 0 || edits._updates != null) { return false; }
 		} else if (edits._updates == null) {
 			if (bank >= 0 && bank != edits._bank) { return false; }
 			bank = edits._bank;
 		}
-		var data = (struct PedalEdit*)OwnedBuffers.borrow(&edits._edits, sizeof(struct PedalEdit));
 		int frames = fresh ? 0 : (rampFrames < 0 ? PedalChain.rampFrames(chain->sampleRate) : rampFrames);
-		if (!PedalChain.applySnapshot(chain, data, chain->stageCount, frames, bank, mapping, edits._updates)) { return false; }
+		if (!PedalChain.applySnapshot(chain, edits._edits, edits._count, frames, bank, edits._order, edits._updates)) { return false; }
 		if (fresh) { PedalChain.reset(chain); }
 		return true;
 	}
 
 	@realtime
 	class void reset(struct PedalVoiceView voice) {
-		PedalChain.reset(PedalVoices.borrow(voice));
+		PedalChain.reset(voice._chain);
 	}
 
 	@realtime
 	class struct EffectStereoFrame processMono(struct PedalVoiceView voice, float input) {
-		return PedalChain.processMono(PedalVoices.borrow(voice), input);
+		return PedalChain.processMono(voice._chain, input);
 	}
 
 	@realtime
 	class struct EffectStereoFrame processFrame(struct PedalVoiceView voice, float left, float right) {
-		return PedalChain.processFrame(PedalVoices.borrow(voice), left, right);
+		return PedalChain.processFrame(voice._chain, left, right);
 	}
 
 	/// Fade a stereo insert's input once while retaining delay and reverb
 	/// returns. A zero dryGain continues only the remaining tail.
 	@realtime
 	class struct EffectStereoFrame processDepartureFrame(struct PedalVoiceView voice, float left, float right, float dryGain) {
-		return PedalChain.processDepartureFrame(PedalVoices.borrow(voice), left, right, dryGain);
+		return PedalChain.processDepartureFrame(voice._chain, left, right, dryGain);
 	}
 
 	@realtime
 	class bool processBlock(struct PedalVoiceView voice, Span<float> slice, int channels, int frames) {
-		return PedalChain.processBlock(PedalVoices.borrow(voice), slice, channels, frames);
+		return PedalChain.processBlock(voice._chain, slice, channels, frames);
 	}
 
 	/// Render separate input and output buffers. Channel counts may differ.
 	@realtime
-	class bool processInto(struct PedalVoiceView voice, Span<float> input, int inputChannels, Span<float> output, int outputChannels, int frames) {
-		return PedalChain.processInto(PedalVoices.borrow(voice), input, inputChannels, output, outputChannels, frames);
+	class bool processInto(struct PedalVoiceView voice, Span<const float> input, int inputChannels, Span<float> output, int outputChannels, int frames) {
+		return PedalChain.processInto(voice._chain, input, inputChannels, output, outputChannels, frames);
 	}
 }

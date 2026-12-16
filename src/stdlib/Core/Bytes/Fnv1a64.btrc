@@ -44,7 +44,8 @@ class Fnv1a64 {
 		if (value == null) { return hash; }
 		int length = value.length;
 		if (count >= 0 && count < length) { length = count; }
-		return Fnv1a64.appendSpan(hash, Span((const unsigned char*)value, (size_t)length));
+		for (int i = 0; i < length; i++) { hash = Fnv1a64.mix(hash, (unsigned long long)(unsigned char)value[i]); }
+		return hash;
 	}
 
 	/// Hashes all bytes of a string.

@@ -1197,9 +1197,8 @@ class JSONNum {
 	class string format(double value, bool isInt) {
 		if (!isfinite(value)) { return "null"; }
 		if (isInt && value >= -9223372036854775808.0 && value < 9223372036854775808.0) {
-			char* buf = (char*)__btrc_safe_realloc(null, (size_t)32);
-			snprintf(buf, 32, "%lld", (long long)value);
-			return __btrc_string_adopt(buf);
+			long long integer = (long long)value;
+			return integer.toString();
 		}
 		char* buf = (char*)__btrc_safe_realloc(null, (size_t)40);
 		snprintf(buf, 40, "%.17g", value);

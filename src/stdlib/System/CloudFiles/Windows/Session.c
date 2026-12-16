@@ -5,60 +5,46 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { FETCH = 1, CANCEL, CLOSED, RENAMED, DELETED, RESCAN, CAPACITY = 64 };
-typedef struct {
-    BtrcCloudNote note;
-    char path[CLOUD_PATH], previous[CLOUD_PATH], image[CLOUD_PATH], identity[CLOUD_IDENTITY];
-} Event;
-typedef struct {
-    long long token, transfer, request, next, end, size;
-} Pending;
+/* Keep native wchar_t width and atomic token allocation at the ABI boundary. */
+static int cloudUnit(const void *path, int index) { return (int)((const wchar_t *)path)[index]; }
+static void cloudSeparator(void *path, int index) { ((wchar_t *)path)[index] = L'\\'; }
+static _Atomic long long nextToken = 1;
+static long long cloudToken(int reserve) {
+    return reserve ? atomic_fetch_add(&nextToken, 1) : atomic_load(&nextToken);
+}
+
+struct CloudPending;
+static int cloudSubmit(long long key, const struct CloudPending *request, const char *data, long long length);
+static int cloudDisconnectRoot(long long key) {
+    return cloudApi()->disconnect((CloudConnection){.value = key});
+}
+
+#include "CloudFilesPolicy.generated.h"
+
+_Static_assert((int)CLOUD_PATH_LIMIT == (int)CLOUD_PATH, "Cloud callback path capacity");
+_Static_assert((int)CLOUD_ID_LIMIT == (int)CLOUD_IDENTITY, "Cloud callback identity capacity");
+
 struct BtrcCloudSession {
     pthread_mutex_t lock;
     wchar_t root[CLOUD_PATH];
     CloudConnection connection;
-    int signal[2], connected, closing, head, count, rescan;
-    Event queue[CAPACITY], current;
-    Pending active[CAPACITY];
+    CloudQueue queue;
 };
-static _Atomic long long nextToken = 1;
 
-static int execute(CloudConnection connection, Pending request, const char *data, long long length) {
+static int cloudSubmit(long long key, const CloudPending *request, const char *data, long long length) {
     CloudOperation op = {.size = sizeof(op),
                          .type = CF_TRANSFER_DATA,
-                         .connection = connection,
-                         .transfer = request.transfer,
-                         .request = request.request};
+                         .connection = {.value = key},
+                         .transfer = request->transfer,
+                         .request = request->request};
     CloudTransfer transfer = {
         .size = sizeof(transfer),
-        .data = {.status = data ? 0 : CF_FAILURE, .buffer = data, .offset = request.next, .length = length}};
+        .data = {.status = data ? 0 : CF_FAILURE, .buffer = data, .offset = request->next, .length = length}};
     return cloudApi()->execute(&op, &transfer) >= 0;
 }
 
-static int validPath(wchar_t *path) {
-    wchar_t *component = path;
-    for (wchar_t *p = path;; ++p) {
-        if (*p == L'/')
-            *p = L'\\';
-        if (!*p || *p == L'\\') {
-            if (p == component || p[-1] == L'.' || p[-1] == L' ')
-                return 0;
-            if (!*p)
-                return 1;
-            component = p + 1;
-        } else if (*p < 32 || wcschr(L":*?\"<>|", *p))
-            return 0;
-    }
-}
-
 static int rootPath(const char *path, wchar_t *root) {
-    if (!cloudWide(path, root, CLOUD_PATH))
-        return 0;
-    if (!((root[0] >= L'A' && root[0] <= L'Z') || (root[0] >= L'a' && root[0] <= L'z')) || root[1] != L':' ||
-        (root[2] != L'\\' && root[2] != L'/'))
-        return 0;
-    root[2] = L'\\';
-    return validPath(root + 3);
+    return cloudWide(path, root, CLOUD_PATH) && cloudRootPath(root);
 }
 
 static int relative(BtrcCloudHost host, const wchar_t *path, char *target) {
@@ -68,54 +54,7 @@ static int relative(BtrcCloudHost host, const wchar_t *path, char *target) {
     if (!path || wcslen(path) <= length || path[length] != L'\\' || !cloudPrefix(path, prefix, length) ||
         !cloudUtf8(path + length + 1, target, CLOUD_PATH))
         return 0;
-    for (char *p = target; *p; ++p)
-        if (*p == '\\')
-            *p = '/';
-    return *target != 0;
-}
-
-static Pending *find(BtrcCloudHost host, long long token) {
-    for (int i = 0; i < CAPACITY; ++i)
-        if (host->active[i].token == token)
-            return &host->active[i];
-    return NULL;
-}
-
-/* The signal stays readable until the consumer drains the queue. */
-static void push(BtrcCloudHost host, const Event *event) {
-    if (!host->count && !host->rescan)
-        cloudSignalSet(host->signal, 1);
-    if (!event || host->count == CAPACITY)
-        host->rescan = 1;
-    else
-        host->queue[(host->head + host->count++) % CAPACITY] = *event;
-}
-
-/* Transfers are page aligned except for the final page at EOF. */
-static Pending pages(Pending part) {
-    part.next &= ~4095LL;
-    if (part.end >= part.size || part.end > INT64_MAX - 4095)
-        part.end = part.size;
-    else {
-        part.end = (part.end + 4095) & ~4095LL;
-        if (part.end > part.size)
-            part.end = part.size;
-    }
-    return part;
-}
-
-static int enqueue(BtrcCloudHost host, Event *event, Pending part) {
-    Pending *slot = find(host, 0);
-    if (!slot || host->count == CAPACITY)
-        return 0;
-    part.token = atomic_fetch_add(&nextToken, 1);
-    *slot = part;
-    event->note.kind = FETCH;
-    event->note.token = part.token;
-    event->note.offset = part.next;
-    event->note.length = part.end - part.next;
-    push(host, event);
-    return 1;
+    return cloudRelative(target);
 }
 
 static void receive(const CloudInfo *info, const CloudParameters *params, int kind) {
@@ -126,88 +65,36 @@ static void receive(const CloudInfo *info, const CloudParameters *params, int ki
         (kind == RENAMED && params->size < sizeof(uint32_t) + sizeof(params->renamed)))
         return;
     BtrcCloudHost host = info->context;
-    Event event = {0};
-    BtrcCloudNote *note = &event.note;
-    note->kind = kind;
-    note->flags = (int)params->flags;
-    note->size = info->fileSize;
-    note->fileId = info->fileId;
-    note->transferKey = info->transfer;
-    note->requestKey = info->size >= sizeof(*info) ? info->request : 0;
-    note->pid = -1;
+    CloudEvent event = {0};
+    event.kind = kind;
+    event.flags = (int)params->flags;
+    event.size = info->fileSize;
+    event.fileId = info->fileId;
+    event.transferKey = info->transfer;
+    event.requestKey = info->size >= sizeof(*info) ? info->request : 0;
+    event.pid = -1;
     if (info->size >= offsetof(CloudInfo, request) && info->process) {
         const CloudProcess *process = info->process;
         if (process->size >= offsetof(CloudProcess, image))
-            note->pid = process->id;
+            event.pid = process->id;
         if (process->size >= sizeof(*process) && process->image && !cloudUtf8(process->image, event.image, CLOUD_PATH))
             event.image[0] = 0;
     }
     int valid = relative(host, info->path, event.path) && info->identityBytes <= CLOUD_IDENTITY &&
                 (!info->identityBytes || info->identity);
     if (valid && info->identityBytes) {
-        note->identityLength = (int)info->identityBytes;
+        event.identityLength = (int)info->identityBytes;
         memcpy(event.identity, info->identity, info->identityBytes);
     }
     if (kind == RENAMED && !relative(host, params->renamed.source, event.previous))
         valid = 0;
     if (kind == CLOSED && (params->flags & CF_CLOSE_DELETED))
-        note->kind = DELETED;
+        event.kind = DELETED;
     if (kind == FETCH || kind == CANCEL) {
-        note->offset = params->range.offset;
-        note->length = params->range.length;
-        if (note->offset < 0)
-            return;
-        if (note->length == -1 && note->size > note->offset)
-            note->length = note->size - note->offset;
-        if (note->length <= 0 || note->offset > INT64_MAX - note->length)
-            return;
+        event.offset = params->range.offset;
+        event.length = params->range.length;
     }
-    Pending part = {0, note->transferKey, note->requestKey, note->offset, note->offset + note->length, note->size};
-    Pending failed[CAPACITY * 2];
-    int failures = 0;
-
-    pthread_mutex_lock(&host->lock);
-    if (kind == FETCH) {
-        part = pages(part);
-        if (host->closing || !valid || part.end <= part.next || !enqueue(host, &event, part)) {
-            if (part.end <= part.next)
-                part.end = note->offset + note->length;
-            failed[failures++] = part;
-        }
-    } else if (!host->closing) {
-        push(host, valid ? &event : NULL);
-        if (kind == CANCEL) {
-            /* A cancellation can cover the middle of a request. Retire the
-             * original token before issuing fresh work for either edge. */
-            long long frontier = atomic_load(&nextToken);
-            event.note.flags = 0;
-            for (int i = 0; i < CAPACITY; ++i) {
-                Pending old = host->active[i];
-                if (!old.token || old.token >= frontier || old.transfer != part.transfer ||
-                    old.request != part.request || old.next >= part.end || old.end <= part.next)
-                    continue;
-                host->active[i].token = 0;
-                Pending edges[] = {{0, old.transfer, old.request, old.next, part.next, old.size},
-                                   {0, old.transfer, old.request, part.end, old.end, old.size}};
-                for (int j = 0; j < 2; ++j) {
-                    if (edges[j].next >= edges[j].end)
-                        continue;
-                    edges[j] = pages(edges[j]);
-                    if (j && edges[0].end > old.next && edges[j].next < edges[0].end) {
-                        edges[j].next = edges[0].end;
-                        if (edges[j].next >= edges[j].end)
-                            continue;
-                    }
-                    if (!valid || !enqueue(host, &event, edges[j]))
-                        failed[failures++] = edges[j];
-                }
-            }
-        }
-    }
-    pthread_mutex_unlock(&host->lock);
-    /* CfExecute may reenter the provider. Never call it with the queue locked. */
-    for (int i = 0; i < failures; ++i)
-        execute(info->connection, failed[i], NULL, failed[i].end - failed[i].next);
+    cloudReceive(&host->queue, info->connection.value, &event, valid);
 }
 
 static void fetch(const CloudInfo *i, const CloudParameters *p) { receive(i, p, FETCH); }
@@ -223,7 +110,7 @@ int btrcCloudRegister(const char *root, const char *provider, const char *versio
     wchar_t path[CLOUD_PATH], name[256], release[256];
     if (!btrcCloudSupported())
         return CF_UNAVAILABLE;
-    if (!identity || length < 1 || length > 65536 || !rootPath(root, path) || !cloudWide(provider, name, 256) ||
+    if (!cloudRootIdentity(identity, length) || !rootPath(root, path) || !cloudWide(provider, name, 256) ||
         !cloudWide(version, release, 256) || !*name || !*release)
         return CF_INVALID;
     int status = cloudRoot(path, identity, length, name);
@@ -247,7 +134,7 @@ BtrcCloudHost btrcCloudConnect(const char *root, const char *identity, int lengt
     if (!btrcCloudSupported())
         return NULL;
     *status = CF_INVALID;
-    if (!identity || length < 1 || length > 65536 || !rootPath(root, path))
+    if (!cloudRootIdentity(identity, length) || !rootPath(root, path))
         return NULL;
     *status = cloudRoot(path, identity, length, NULL);
     if (*status)
@@ -261,7 +148,8 @@ BtrcCloudHost btrcCloudConnect(const char *root, const char *identity, int lengt
         free(host);
         return NULL;
     }
-    if (!cloudSignalOpen(host->signal)) {
+    host->queue.lock = &host->lock;
+    if (!cloudSignalOpen(host->queue.signal)) {
         pthread_mutex_destroy(&host->lock);
         free(host);
         return NULL;
@@ -272,19 +160,18 @@ BtrcCloudHost btrcCloudConnect(const char *root, const char *identity, int lengt
         btrcCloudRelease(host);
         return NULL;
     }
-    host->connected = 1;
+    host->queue.connected = 1;
     return host;
 }
 
-int btrcCloudHandle(BtrcCloudHost host) { return host->connected ? host->signal[0] : -1; }
+int btrcCloudHandle(BtrcCloudHost host) { return host->queue.connected ? host->queue.signal[0] : -1; }
 int btrcCloudCreate(BtrcCloudHost host, const char *path, const char *identity, int length, long long size,
                     long long modifiedSeconds, int directory) {
     wchar_t relativePath[CLOUD_PATH];
-    if (!host->connected || !identity || length < 1 || length > CLOUD_IDENTITY || size < 0 || (directory && size) ||
-        !cloudWide(path, relativePath, CLOUD_PATH) || !validPath(relativePath) || modifiedSeconds < -11644473600LL ||
-        modifiedSeconds > INT64_MAX / 10000000 - 11644473600LL)
+    long long stamp = cloudPlaceholderTime(identity, length, size, modifiedSeconds, directory);
+    if (!host->queue.connected || stamp < 0 || !cloudWide(path, relativePath, CLOUD_PATH) ||
+        !cloudValidPath(relativePath, 0))
         return CF_INVALID;
-    int64_t stamp = (modifiedSeconds + 11644473600LL) * 10000000;
     CloudPlaceholder item = {.path = relativePath,
                              .created = stamp,
                              .written = stamp,
@@ -300,11 +187,11 @@ int btrcCloudCreate(BtrcCloudHost host, const char *path, const char *identity, 
 
 static int resolve(BtrcCloudHost host, const char *path, wchar_t *full) {
     size_t n = wcslen(host->root);
-    if (!host->connected || n + 2 >= CLOUD_PATH)
+    if (!host->queue.connected || n + 2 >= CLOUD_PATH)
         return 0;
     wcscpy(full, host->root);
     full[n++] = L'\\';
-    return cloudWide(path, full + n, CLOUD_PATH - (int)n) && validPath(full + n);
+    return cloudWide(path, full + n, CLOUD_PATH - (int)n) && cloudValidPath(full, (int)n);
 }
 
 int btrcCloudInspect(BtrcCloudHost host, const char *path, BtrcCloudNote *note) {
@@ -314,10 +201,10 @@ int btrcCloudInspect(BtrcCloudHost host, const char *path, BtrcCloudNote *note) 
     *note = (BtrcCloudNote){.kind = CLOSED,
                             .pid = -1,
                             .path = path,
-                            .identity = host->current.identity,
+                            .identity = host->queue.current.identity,
                             .previousPath = "",
                             .processPath = ""};
-    return cloudInspect(full, note, host->current.identity);
+    return cloudInspect(full, note, host->queue.current.identity);
 }
 
 BtrcCloudSource btrcCloudOpenDirty(BtrcCloudHost host, const char *path, long long fileId, long long size,
@@ -329,93 +216,30 @@ BtrcCloudSource btrcCloudOpenDirty(BtrcCloudHost host, const char *path, long lo
 }
 
 int btrcCloudNext(BtrcCloudHost host, BtrcCloudNote *note) {
-    if (!host->connected)
+    if (!host->queue.connected || !cloudNext(&host->queue))
         return 0;
-    pthread_mutex_lock(&host->lock);
-    int ready = 0;
-    int signalled = host->count || host->rescan;
-    Event *event = &host->current;
-    while (host->count) {
-        *event = host->queue[host->head];
-        host->head = (host->head + 1) % CAPACITY;
-        --host->count;
-        if (event->note.kind != FETCH || find(host, event->note.token)) {
-            ready = 1;
-            break;
-        }
-    }
-    if (!ready && host->rescan) {
-        *event = (Event){.note = {.kind = RESCAN, .pid = -1}};
-        host->rescan = 0;
-        ready = 1;
-    }
-    if (signalled && !host->count && !host->rescan)
-        cloudSignalSet(host->signal, 0);
-    pthread_mutex_unlock(&host->lock);
-    if (!ready)
-        return 0;
-    *note = event->note;
-    note->path = event->path;
-    note->previousPath = event->previous;
-    note->processPath = event->image;
-    note->identity = event->identity;
+    CloudEvent *event = &host->queue.current;
+    *note = (BtrcCloudNote){.kind = event->kind, .flags = event->flags, .pid = event->pid,
+                            .fileId = event->fileId, .size = event->size, .token = event->token,
+                            .transferKey = event->transferKey, .requestKey = event->requestKey,
+                            .offset = event->offset, .length = event->length, .identityLength = event->identityLength,
+                            .path = event->path, .previousPath = event->previous,
+                            .processPath = event->image, .identity = event->identity};
     if (note->kind == CLOSED || note->kind == RENAMED)
         note->dirty = cloudDirty(host->root, note->path, &note->directory, &note->modifiedTicks);
     return 1;
 }
 
 int btrcCloudTransfer(BtrcCloudHost host, long long token, long long offset, const char *data, int length) {
-    if (!host->connected || !token || !data || length <= 0 || (offset & 4095))
-        return 0;
-    pthread_mutex_lock(&host->lock);
-    Pending *slot = find(host, token);
-    if (!slot || offset != slot->next || length > slot->end - offset ||
-        ((length & 4095) && length != slot->size - offset)) {
-        pthread_mutex_unlock(&host->lock);
-        return 0;
-    }
-    Pending pending = *slot;
-    pthread_mutex_unlock(&host->lock);
-    if (!execute(host->connection, pending, data, length))
-        return 0;
-    pthread_mutex_lock(&host->lock);
-    slot = find(host, token);
-    if (slot)
-        slot->next += length;
-    pthread_mutex_unlock(&host->lock);
-    return slot != NULL;
+    return cloudTransfer(&host->queue, host->connection.value, token, offset, data, length);
 }
 
 int btrcCloudComplete(BtrcCloudHost host, long long token, int status) {
-    if (!host->connected || !token)
-        return 0;
-    pthread_mutex_lock(&host->lock);
-    Pending *slot = find(host, token);
-    if (!slot || (status == 0) != (slot->next == slot->end)) {
-        pthread_mutex_unlock(&host->lock);
-        return 0;
-    }
-    Pending pending = *slot;
-    slot->token = 0;
-    pthread_mutex_unlock(&host->lock);
-    return !status || execute(host->connection, pending, NULL, pending.end - pending.next);
+    return cloudComplete(&host->queue, host->connection.value, token, status);
 }
 
 int btrcCloudDisconnect(BtrcCloudHost host) {
-    if (!host->connected)
-        return 0;
-    pthread_mutex_lock(&host->lock);
-    host->closing = 1;
-    pthread_mutex_unlock(&host->lock);
-    int status = cloudApi()->disconnect(host->connection);
-    pthread_mutex_lock(&host->lock);
-    if (status < 0) {
-        host->closing = 0;
-        push(host, NULL);
-    } else
-        host->connected = 0;
-    pthread_mutex_unlock(&host->lock);
-    return status < 0 ? status : 0;
+    return cloudDisconnect(&host->queue, host->connection.value);
 }
 
 void btrcCloudRelease(BtrcCloudHost host) {
@@ -423,7 +247,7 @@ void btrcCloudRelease(BtrcCloudHost host) {
      * preserves ownership for retry. Never free a registered callback target. */
     if (!host || btrcCloudDisconnect(host))
         return;
-    cloudSignalClose(host->signal);
+    cloudSignalClose(host->queue.signal);
     pthread_mutex_destroy(&host->lock);
     free(host);
 }

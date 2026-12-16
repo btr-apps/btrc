@@ -8,6 +8,17 @@
 #include <stdint.h>
 #include <wchar.h>
 
+static void winFrameWatch(void* host, bool start);
+static bool winFrameWaiting(void* host);
+static bool winFrameRead(void* host, void* message);
+static bool winFrameImport(void* host, const void* message);
+static void winFrameReply(void* host, bool accepted);
+static void winFrameLayout(void* host);
+static int winFrameSwap(void* host);
+static void winFrameHide(void* host);
+
+#include "Win32SharedFramePolicy.generated.h"
+
 typedef struct {
 	HWND host, canvas;
 	HANDLE pipe;
@@ -19,14 +30,8 @@ typedef struct {
 	ID3D11DeviceContext *context;
 	IDXGISwapChain1 *chain;
 	UINT bufferWidth, bufferHeight;
-	int width, height;
-	/* Announcing. The producer sets `ready` after each message; a thread-pool
-	 * wait posts BTRC_FRAME_READY to the host, whose procedure looks at the
-	 * pipe on the application thread. `counted` says the message waiting in
-	 * the pipe has been announced. */
+	WinFrame frame;
 	HANDLE ready, wait;
-	bool announcing, counted;
-	unsigned int id, window, announcements;
 } BtrcFrameView;
 
 #define BTRC_FRAME_READY (WM_APP + 0x3F1)
@@ -37,7 +42,7 @@ static VOID CALLBACK frameReady(PVOID host, BOOLEAN timedOut) {
 }
 
 static void watch(BtrcFrameView *view) {
-	if (view->wait || !view->ready || !view->announcing) { return; }
+	if (view->wait || !view->ready || !view->frame.announcing) { return; }
 	if (!RegisterWaitForSingleObject(&view->wait, view->ready, frameReady, view->host, INFINITE, WT_EXECUTEINWAITTHREAD)) { view->wait = NULL; }
 }
 
@@ -63,13 +68,12 @@ static void releaseDevice(BtrcFrameView *view) {
 static void disconnect(BtrcFrameView *view) {
 	unwatch(view);
 	if (view->ready) { CloseHandle(view->ready); view->ready = NULL; }
-	view->counted = false;
-	view->announcements = 0;
+	winFrameReset(&view->frame);
 	if (view->pipe != INVALID_HANDLE_VALUE) { CloseHandle(view->pipe); view->pipe = INVALID_HANDLE_VALUE; }
 	releaseDevice(view);
 	view->producer = 0;
 	view->address[0] = '\0';
-	view->width = view->height = 0;
+	view->frame.width = view->frame.height = 0;
 	if (view->canvas) { ShowWindow(view->canvas, SW_HIDE); }
 }
 
@@ -80,22 +84,25 @@ static void releaseView(void *data) {
 	free(view);
 }
 
-static void layout(BtrcFrameView *view) {
+static void winFrameWatch(void *host, bool start) {
+	if (start) { watch(host); } else { unwatch(host); }
+}
+
+static void winFrameHide(void *host) { ShowWindow(((BtrcFrameView *)host)->canvas, SW_HIDE); }
+
+static void winFrameLayout(void *host) {
+	BtrcFrameView *view = host;
 	RECT area;
-	if (!view->width || !view->height || !GetClientRect(view->host, &area)) { return; }
-	int w = area.right, h = area.bottom;
-	if ((int64_t)w * view->height > (int64_t)h * view->width) { w = MulDiv(h, view->width, view->height); }
-	else { h = MulDiv(w, view->height, view->width); }
-	SetWindowPos(view->canvas, NULL, (area.right - w) / 2, (area.bottom - h) / 2, w, h,
+	if (!view->frame.width || !view->frame.height || !GetClientRect(view->host, &area)) { return; }
+	WinFrameArea fit = winFitFrame(&view->frame, area.right, area.bottom);
+	SetWindowPos(view->canvas, NULL, fit.x, fit.y, fit.width, fit.height,
 	             SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW);
 }
 
-static void count(BtrcFrameView *view);
-
 static LRESULT CALLBACK hostProcedure(HWND window, UINT message, WPARAM w, LPARAM l) {
 	BtrcFrameView *view = (void *)GetWindowLongPtrW(window, GWLP_USERDATA);
-	if (message == WM_SIZE && view) { layout(view); }
-	if (message == BTRC_FRAME_READY) { if (view) { count(view); } return 0; }
+	if (message == WM_SIZE && view) { winFrameLayout(view); }
+	if (message == BTRC_FRAME_READY) { if (view) { winFrameCount(&view->frame, view); } return 0; }
 	return DefWindowProcW(window, message, w, l);
 }
 
@@ -126,7 +133,7 @@ BtrcShimControl *btrcShimFrameCreate(unsigned int id) {
 	view->pipe = INVALID_HANDLE_VALUE;
 	BtrcShimControl *control = btrcWinControlHost(id, L"BtrcSharedFrameHost", view, releaseView);
 	if (!control) { free(view); return NULL; }
-	view->id = id;
+	view->frame.id = id;
 	view->host = btrcWinControlHandle(control);
 	view->canvas = CreateWindowExW(0, L"BtrcSharedFrameCanvas", L"", WS_CHILD | WS_DISABLED, 0, 0, 0, 0,
 	                               view->host, NULL, btrcWinModule(), NULL);
@@ -161,7 +168,7 @@ static bool openDevice(BtrcFrameView *view, LUID luid) {
 	if (view->device && view->adapter.LowPart == luid.LowPart && view->adapter.HighPart == luid.HighPart) { return true; }
 	/* An attached producer uses one adapter. Keep its last frame visible
 	 * if a message for another adapter arrives. listen() starts a new session. */
-	if (view->width) { return false; }
+	if (view->frame.width) { return false; }
 	releaseDevice(view);
 	if (FAILED(CreateDXGIFactory1(&IID_IDXGIFactory2, (void **)&view->factory))) { return false; }
 	for (UINT i = 0; ; ++i) {
@@ -232,24 +239,23 @@ static bool presentTexture(BtrcFrameView *view, ID3D11Texture2D *texture) {
 	}
 	IDXGIKeyedMutex_Release(mutex);
 	if (!copied) { return false; }
-	int previousWidth = view->width, previousHeight = view->height;
-	view->width = (int)desc.Width;
-	view->height = (int)desc.Height;
-	layout(view);
-	HRESULT hr = IDXGISwapChain1_Present(view->chain, 0, DXGI_PRESENT_DO_NOT_WAIT);
-	if (hr == S_OK) { return true; }
-	if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
-		releaseDevice(view);
-		previousWidth = previousHeight = 0;
-	}
-	view->width = previousWidth;
-	view->height = previousHeight;
-	if (previousWidth) { layout(view); }
-	else { ShowWindow(view->canvas, SW_HIDE); }
-	return false;
+	return winFramePresent(&view->frame, view, (int)desc.Width, (int)desc.Height);
 }
 
-static bool importFrame(BtrcFrameView *view, const BtrcDxgiFrameMessage *message) {
+static int winFrameSwap(void *host) {
+	BtrcFrameView *view = host;
+	HRESULT hr = IDXGISwapChain1_Present(view->chain, 0, DXGI_PRESENT_DO_NOT_WAIT);
+	if (hr == S_OK) { return WIN_FRAME_SHOWN; }
+	if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
+		releaseDevice(view);
+		return WIN_FRAME_LOST;
+	}
+	return WIN_FRAME_BUSY;
+}
+
+static bool winFrameImport(void *host, const void *data) {
+	BtrcFrameView *view = host;
+	const BtrcDxgiFrameMessage *message = data;
 	wchar_t suffix[39], name[64];
 	if (message->version != BTRC_DXGI_FRAME_VERSION || !StringFromGUID2(&message->resource, suffix, 39) ||
 	    swprintf(name, 64, BTRC_DXGI_RESOURCE_PREFIX L"%ls", suffix) < 0 || !openDevice(view, message->adapter)) { return false; }
@@ -268,7 +274,8 @@ static void listenAgain(BtrcFrameView *view) {
 
 /* True when one whole message from the producer waits in the pipe. Anything
  * else that arrived is refused. */
-static bool messageWaiting(BtrcFrameView *view) {
+static bool winFrameWaiting(void *host) {
+	BtrcFrameView *view = host;
 	if (view->pipe == INVALID_HANDLE_VALUE) { return false; }
 	if (ConnectNamedPipe(view->pipe, NULL)) { return false; }
 	DWORD error = GetLastError();
@@ -286,59 +293,37 @@ static bool messageWaiting(BtrcFrameView *view) {
 	return true;
 }
 
-static void wake(BtrcFrameView *view) {
-	if (!view->window || !view->announcements) { return; }
-	BtrcShimEvent event;
-	memset(&event, 0, sizeof event);
-	event.type = BTRC_SHIM_EVENT_CONTROL_ACTIVATED;
-	event.window = view->window;
-	event.control = view->id;
-	btrcWinPush(&event, NULL);
+static bool winFrameRead(void *host, void *message) {
+	BtrcFrameView *view = host;
+	DWORD bytes;
+	if (ReadFile(view->pipe, message, sizeof(BtrcDxgiFrameMessage), &bytes, NULL) && bytes == sizeof(BtrcDxgiFrameMessage)) { return true; }
+	listenAgain(view);
+	return false;
 }
 
-/* Application thread. Count the message that waits, once. */
-static void count(BtrcFrameView *view) {
-	if (!view->announcing || view->counted || !messageWaiting(view)) { return; }
-	view->counted = true;
-	view->announcements++;
-	wake(view);
+static void winFrameReply(void *host, bool accepted) {
+	BtrcFrameView *view = host;
+	unsigned char ack = accepted ? 1 : 0;
+	DWORD bytes;
+	if (!WriteFile(view->pipe, &ack, 1, &bytes, NULL) || bytes != 1) { listenAgain(view); }
 }
 
 bool btrcShimFramePresent(BtrcShimControl *control) {
 	BtrcFrameView *view = btrcWinControlExtension(control);
-	if (!messageWaiting(view)) { return false; }
 	BtrcDxgiFrameMessage message;
-	DWORD bytes;
-	view->counted = false;
-	if (!ReadFile(view->pipe, &message, sizeof message, &bytes, NULL) || bytes != sizeof message) {
-		listenAgain(view);
-		return false;
-	}
-	unsigned char ack = importFrame(view, &message) ? 1 : 0;
-	if (!WriteFile(view->pipe, &ack, 1, &bytes, NULL) || bytes != 1) { listenAgain(view); }
-	/* A producer that does not wait for the answer may have written again
-	 * and set an event that was already set. */
-	count(view);
-	return ack != 0;
+	return winFrameReceive(&view->frame, view, &message);
 }
 
 void btrcShimFrameAnnounce(BtrcShimControl *control, bool announcing, unsigned int window) {
 	BtrcFrameView *view = btrcWinControlExtension(control);
-	view->window = announcing ? window : 0;
-	if (announcing == view->announcing) { wake(view); return; }
-	view->announcing = announcing;
-	if (!announcing) { unwatch(view); view->counted = false; view->announcements = 0; return; }
-	watch(view);
-	count(view);
+	winFrameAnnounce(&view->frame, view, announcing, window);
 }
 
 bool btrcShimFrameTakeAnnouncement(BtrcShimControl *control) {
 	BtrcFrameView *view = btrcWinControlExtension(control);
-	if (!view->announcements) { return false; }
-	view->announcements--;
-	return true;
+	return winFrameTake(&view->frame);
 }
 
 void btrcShimFrameDisconnect(BtrcShimControl *control) { disconnect(btrcWinControlExtension(control)); }
-int btrcShimFrameWidth(BtrcShimControl *control) { return ((BtrcFrameView *)btrcWinControlExtension(control))->width; }
-int btrcShimFrameHeight(BtrcShimControl *control) { return ((BtrcFrameView *)btrcWinControlExtension(control))->height; }
+int btrcShimFrameWidth(BtrcShimControl *control) { return ((BtrcFrameView *)btrcWinControlExtension(control))->frame.width; }
+int btrcShimFrameHeight(BtrcShimControl *control) { return ((BtrcFrameView *)btrcWinControlExtension(control))->frame.height; }

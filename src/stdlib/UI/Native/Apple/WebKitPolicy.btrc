@@ -1,0 +1,268 @@
+//! Policy for a WKWebView on macOS and iOS. The host keeps the engine,
+//! native strings and bundle files. Incoming and outgoing messages own
+//! their strings until the consumer takes them or the view closes.
+
+@noThrow void* malloc(size_t bytes);
+@noThrow void* realloc(void* base, size_t bytes);
+@noThrow void free(void* base);
+@noThrow void* memcpy(void* dst, const void* src, size_t bytes);
+@noThrow size_t strlen(const char* text);
+@noThrow int strcmp(const char* a, const char* b);
+@noThrow int strncmp(const char* a, const char* b, size_t bytes);
+@noThrow const char* strrchr(const char* text, int byte);
+@noThrow void* wkCopy(void* text);
+@noThrow void wkRelease(void* text);
+@noThrow void wkSend(void* web, void* json);
+
+enum { WK_BUNDLE_ALLOW = 0, WK_BUNDLE_REFUSE = 1, WK_BUNDLE_EXTERNAL = 2 };
+
+@noThrow
+const char* wkBridge() {
+	return "window.btrc = { onMessage: null, post: function (value) { window.webkit.messageHandlers.btrc.postMessage(JSON.stringify(value)); } };";
+}
+
+@noThrow
+const char* wkOrigin() { return "app://bundle/"; }
+
+@noThrow
+const char* wkDelivery() {
+	return "if (window.btrc && typeof window.btrc.onMessage === 'function') { window.btrc.onMessage(%@); }";
+}
+
+@noThrow
+bool wkBundle(const char* uri) {
+	return uri != null && strncmp(uri, wkOrigin(), strlen(wkOrigin())) == 0;
+}
+
+@noThrow
+const char* wkRelative(const char* path) {
+	if (path == null) { return ""; }
+	while (*path == '/') { path++; }
+	return path;
+}
+
+// In-memory bundles have exact keys. Directory requests instead resolve
+// each component against the root, rejecting a parent at the root itself.
+@noThrow
+char* wkDirectoryPath(const char* path) {
+	const char* cursor = wkRelative(path);
+	char* normalized = (char*)malloc(strlen(cursor) + (size_t)1);
+	if (normalized == null) { return null; }
+	size_t used = (size_t)0;
+	while (*cursor != 0) {
+		if (*cursor == '/') { cursor++; continue; }
+		size_t n = (size_t)0;
+		while (cursor[n] != 0 && cursor[n] != '/') { n++; }
+		if (n == (size_t)2 && cursor[0] == '.' && cursor[1] == '.') {
+			if (used == (size_t)0) { free(normalized); return null; }
+			while (used != (size_t)0 && normalized[used - (size_t)1] != '/') { used--; }
+			if (used != (size_t)0) { used--; }
+		} else if (n != (size_t)1 || cursor[0] != '.') {
+			if (used != (size_t)0) { normalized[used] = '/'; used++; }
+			memcpy(normalized + used, cursor, n);
+			used += n;
+		}
+		cursor = cursor + n;
+	}
+	if (used == (size_t)0) { free(normalized); return null; }
+	normalized[used] = 0;
+	return normalized;
+}
+
+@noThrow
+const char* wkMime(const char* path) {
+	const char* ext = strrchr(path, '.');
+	if (ext != null) {
+		if (strcmp(ext, ".html") == 0 || strcmp(ext, ".htm") == 0) { return "text/html"; }
+		if (strcmp(ext, ".js") == 0 || strcmp(ext, ".mjs") == 0) { return "text/javascript"; }
+		if (strcmp(ext, ".css") == 0) { return "text/css"; }
+		if (strcmp(ext, ".json") == 0) { return "application/json"; }
+		if (strcmp(ext, ".svg") == 0) { return "image/svg+xml"; }
+		if (strcmp(ext, ".png") == 0) { return "image/png"; }
+		if (strcmp(ext, ".jpg") == 0 || strcmp(ext, ".jpeg") == 0) { return "image/jpeg"; }
+		if (strcmp(ext, ".gif") == 0) { return "image/gif"; }
+		if (strcmp(ext, ".webp") == 0) { return "image/webp"; }
+		if (strcmp(ext, ".wasm") == 0) { return "application/wasm"; }
+		if (strcmp(ext, ".txt") == 0) { return "text/plain"; }
+		if (strcmp(ext, ".woff2") == 0) { return "font/woff2"; }
+	}
+	return "application/octet-stream";
+}
+
+// The content policy and navigation allowlist use the same origin bytes.
+// Extend the header once when an origin is registered, never per resource.
+struct WebKitOrigins {
+	char* header;
+	size_t bytes;
+	size_t first;
+};
+
+@noThrow
+const char* wkPolicy(const struct WebKitOrigins* origins) {
+	if (origins->header != null) { return origins->header; }
+	return "default-src app://bundle 'unsafe-inline' 'unsafe-eval' data: blob:";
+}
+
+@noThrow
+bool wkNetwork(const char* address) {
+	return strncmp(address, "https://", (size_t)8) == 0 || strncmp(address, "http://", (size_t)7) == 0;
+}
+
+@noThrow
+void wkAllow(struct WebKitOrigins* origins, const char* origin) {
+	if (origin == null || !wkNetwork(origin)) { return; }
+	size_t count = (size_t)0;
+	while (origin[count] != 0) {
+		if ((unsigned char)origin[count] <= 32 || origin[count] == ';') { return; }
+		count++;
+	}
+	size_t previous = origins->bytes;
+	if (origins->header == null) { previous = strlen(wkPolicy(origins)); }
+	if (count > (~(size_t)0) - previous - (size_t)2) { return; }
+	size_t total = previous + count + (size_t)1;
+	char* next = (char*)realloc(origins->header, total + (size_t)1);
+	if (next == null) { return; }
+	if (origins->bytes == (size_t)0) {
+		memcpy(next, wkPolicy(origins), previous);
+		origins->first = previous + (size_t)1;
+	}
+	next[previous] = ' ';
+	memcpy(next + previous + 1, origin, count + (size_t)1);
+	origins->header = next;
+	origins->bytes = total;
+}
+
+@noThrow
+bool wkReaches(const struct WebKitOrigins* origins, const char* address) {
+	if (wkBundle(address) || strcmp(address, "about:blank") == 0) { return true; }
+	size_t index = origins->first;
+	while (index < origins->bytes) {
+		const char* origin = origins->header + index;
+		size_t n = (size_t)0;
+		while (origin[n] != 0 && origin[n] != ' ') { n++; }
+		if (strncmp(address, origin, n) == 0 && (address[n] == '/' || address[n] == 0)) { return true; }
+		index += n + (size_t)1;
+	}
+	return false;
+}
+
+@noThrow
+int wkDecide(const struct WebKitOrigins* origins, const char* address, bool target, bool activated) {
+	if (address == null) { return WK_BUNDLE_REFUSE; }
+	if (target && wkReaches(origins, address)) { return WK_BUNDLE_ALLOW; }
+	if (activated && wkNetwork(address)) { return WK_BUNDLE_EXTERNAL; }
+	return WK_BUNDLE_REFUSE;
+}
+
+struct WebKitMessage {
+	void* text;
+	int kind;
+	int outcome;
+};
+
+struct WebKitQueue {
+	struct WebKitMessage* slots;
+	int head;
+	int count;
+	int capacity;
+};
+
+struct WebKitPage {
+	struct WebKitOrigins origins;
+	struct WebKitQueue waiting;
+	bool loaded;
+	bool closed;
+};
+
+@noThrow
+int wkIndex(const struct WebKitQueue* queue, int offset) {
+	int slot = queue->head + offset;
+	return slot < queue->capacity ? slot : slot - queue->capacity;
+}
+
+// Keep the ring across page loads. Only a new high-water mark grows it.
+@noThrow
+bool wkEnqueue(struct WebKitQueue* queue, void* text, int kind, int outcome) {
+	if (queue->count == queue->capacity) {
+		if (queue->capacity > 0x1fffffff) { return false; }
+		int capacity = queue->capacity == 0 ? 8 : queue->capacity * 2;
+		struct WebKitMessage* slots = (struct WebKitMessage*)malloc((size_t)capacity * sizeof(struct WebKitMessage));
+		if (slots == null) { return false; }
+		for (int i = 0; i < queue->count; i++) { slots[i] = queue->slots[wkIndex(queue, i)]; }
+		free(queue->slots);
+		queue->slots = slots;
+		queue->head = 0;
+		queue->capacity = capacity;
+	}
+	int index = wkIndex(queue, queue->count);
+	struct WebKitMessage* message = &queue->slots[index];
+	message->text = wkCopy(text);
+	if (message->text == null) { return false; }
+	message->kind = kind;
+	message->outcome = outcome;
+	queue->count++;
+	return true;
+}
+
+@noThrow
+bool wkTake(struct WebKitQueue* queue, struct WebKitMessage* result) {
+	wkRelease(result->text);
+	if (queue->count == 0) {
+		result->text = null;
+		result->kind = 0;
+		result->outcome = WK_BUNDLE_REFUSE;
+		return false;
+	}
+	*result = queue->slots[queue->head];
+	queue->head = wkIndex(queue, 1);
+	queue->count--;
+	return true;
+}
+
+@noThrow
+void wkClear(struct WebKitQueue* queue) {
+	for (int i = 0; i < queue->count; i++) { wkRelease(queue->slots[wkIndex(queue, i)].text); }
+	queue->head = 0;
+	queue->count = 0;
+}
+
+@noThrow
+void wkDisposeQueue(struct WebKitQueue* queue) {
+	wkClear(queue);
+	free(queue->slots);
+	queue->slots = null;
+	queue->capacity = 0;
+}
+
+@noThrow
+void wkBegin(struct WebKitPage* page, bool newBundle) {
+	page->loaded = false;
+	if (newBundle) { wkClear(&page->waiting); }
+}
+
+@noThrow
+void wkPost(struct WebKitPage* page, void* web, void* json) {
+	if (page->closed || json == null) { return; }
+	if (page->loaded) { wkSend(web, json); }
+	else { wkEnqueue(&page->waiting, json, 0, 0); }
+}
+
+// Delivery may reenter WebKit. A new load owns the remaining queue.
+@noThrow
+void wkFinished(struct WebKitPage* page, void* web) {
+	if (page->closed) { return; }
+	page->loaded = true;
+	struct WebKitMessage message = {};
+	while (page->loaded && wkTake(&page->waiting, &message)) { wkSend(web, message.text); }
+	wkRelease(message.text);
+}
+
+@noThrow
+void wkClose(struct WebKitPage* page) {
+	page->closed = true;
+	page->loaded = false;
+	wkDisposeQueue(&page->waiting);
+	free(page->origins.header);
+	struct WebKitOrigins empty = {};
+	page->origins = empty;
+}

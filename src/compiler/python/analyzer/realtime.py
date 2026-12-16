@@ -75,20 +75,20 @@ class _PositiveDivisors:
             return
         t = declaration.type
         if (
-            declaration.is_state or declaration.initializer is None or t is None or t.base not in {"int", "size_t"}
+            declaration.is_state or declaration.initializer is None or t is None or t.base not in {"int", "size_t", "uint32_t", "uint64_t"}
             or t.is_static or t.is_extern or t.is_volatile or t.is_nullable or t.is_array or t.pointer_depth
         ):
             return
         test = statement.condition
         # For an unsigned extent a zero test excludes every unsafe divisor.
         # A signed snapshot still needs a positive guard (MIN / -1).
-        if t.base == "size_t":
+        if t.base in {"size_t", "uint32_t", "uint64_t"}:
             if not isinstance(test, ast.BinaryExpr) or test.op != "==":
                 return
             value, limit = test.left, test.right
             if not isinstance(value, ast.Identifier):
                 value, limit = limit, value
-            if isinstance(limit, ast.CastExpr) and limit.target_type.base == "size_t":
+            if isinstance(limit, ast.CastExpr) and limit.target_type.base == t.base:
                 limit = limit.expr
             if (isinstance(value, ast.Identifier) and value.name == declaration.name
                     and isinstance(limit, ast.IntLiteral) and limit.raw == "0"
@@ -568,11 +568,12 @@ class RealtimeAnalyzer:
                 finally:
                     self._loop_guards.pop()
                 violated = initializer.violated
-            self._visit(callable_, node.condition)
             self._visit(callable_, step)
             guard = RealtimeLoopGuard(protected_names, node, violated=violated)
             self._loop_guards.append(guard)
             try:
+                # A short-circuit predicate must not change the counter or its bound.
+                self._visit(callable_, node.condition)
                 # Every other update operand runs each iteration, so like the
                 # body it may write neither the induction variable nor its bound.
                 for update in self._for_update_operands(node.update):
@@ -864,7 +865,7 @@ class RealtimeAnalyzer:
             and id(node) in proof.sites
             and node.right.name in proof.stable
             and node.right.name not in callable_.address_taken_names
-            and right_type is not None and right_type.base in {"int", "size_t"}
+            and right_type is not None and right_type.base in {"int", "size_t", "uint32_t", "uint64_t"}
             and TypeSystem.is_numeric_type(left_type, self.index.enum_table)
             and not TypeSystem.is_floating_type(left_type)
         ):
@@ -1016,6 +1017,9 @@ class RealtimeAnalyzer:
             if isinstance(declaration, ast.VarDeclStmt)
         }
         condition = loop.condition
+        # Later conjuncts can stop the loop early. The first test always runs.
+        while isinstance(condition, ast.BinaryExpr) and condition.op == "&&":
+            condition = condition.left
         if not isinstance(condition, ast.BinaryExpr) or condition.op not in {"<", ">", "<=", ">="}:
             return None
         # Either side may name the induction variable; with a declarator on
@@ -1026,7 +1030,9 @@ class RealtimeAnalyzer:
             (condition.right, condition.left, "--" if ascending else "++"),
         ):
             if isinstance(name, ast.Identifier) and name.name in declarations:
-                proven = self._canonical_induction(callable_, loop, declarations[name.name], bound, direction)
+                proven = self._canonical_induction(
+                    callable_, loop, declarations[name.name], bound, direction, condition.op in {"<=", ">="}
+                )
                 if proven is not None:
                     return proven
         return None
@@ -1053,6 +1059,7 @@ class RealtimeAnalyzer:
         declaration: ast.VarDeclStmt,
         bound,
         direction: str,
+        inclusive: bool,
     ) -> tuple[frozenset[str], ast.VarDeclStmt, object] | None:
         init_expr = declaration.initializer
         start = self._loop_literal(init_expr.expr if isinstance(init_expr, ast.CastExpr) else init_expr)
@@ -1143,7 +1150,6 @@ class RealtimeAnalyzer:
         # An inclusive comparison still runs the step at equality. Compare
         # endpoints directly so the proof itself cannot overflow.
         bound_min, bound_max = bound_range
-        inclusive = loop.condition.op in {"<=", ">="}
         if direction == "++":
             if bound_max > ind_max or (inclusive and bound_max == ind_max):
                 return None

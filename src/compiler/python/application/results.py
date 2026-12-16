@@ -141,6 +141,9 @@ class CompilerOptions:
     abi_header: bool = False
     abi_atomics: tuple[str, ...] = ()
     abi_aliases: tuple[str, ...] = ()
+    # Only runtime codegen opts in. Standalone --bootstrap-runtime inputs
+    # and application packages obey the usual source safety rules.
+    _provider_abi: bool = field(default=False, repr=False, kw_only=True)
 
     @property
     def isolated_profile(self) -> str:

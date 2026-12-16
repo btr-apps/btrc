@@ -1,0 +1,226 @@
+//! A swapchain keeps its Wayland surface while GTK may replace its parent.
+//! Drop the subsurface role on unmap and reattach it to the current parent.
+
+@noThrow void* calloc(size_t count, size_t size);
+@noThrow void free(void* memory);
+@noThrow long long llround(double value);
+@noThrow void* wl_compositor_create_surface(void* compositor);
+@noThrow void* wl_compositor_create_region(void* compositor);
+@noThrow void wl_surface_set_input_region(void* surface, void* region);
+@noThrow void wl_region_destroy(void* region);
+@noThrow void wl_subsurface_destroy(void* subsurface);
+@noThrow void wl_surface_destroy(void* surface);
+@noThrow void* wl_subcompositor_get_subsurface(void* compositor, void* surface, void* parent);
+@noThrow void wl_subsurface_place_below(void* subsurface, void* parent);
+@noThrow void wl_subsurface_set_desync(void* subsurface);
+@noThrow void wl_subsurface_set_position(void* subsurface, int x, int y);
+@noThrow void* viewportFor(void* surface);
+@noThrow void resizeViewport(void* viewport, int width, int height);
+@noThrow void destroyViewport(void* viewport);
+@noThrow void* parentSurface(void* widget);
+@noThrow void contentOrigin(void* window, double* x, double* y);
+@noThrow void gtk_widget_queue_draw(void* widget);
+@noThrow int gtk_widget_get_width(void* widget);
+@noThrow int gtk_widget_get_height(void* widget);
+@noThrow long long g_get_monotonic_time();
+@noThrow void* gtk_widget_get_frame_clock(void* widget);
+@noThrow void* g_object_ref(void* object);
+@noThrow void g_object_unref(void* object);
+@noThrow unsigned long watchPaint(void* clock, bool* painted);
+@noThrow void g_signal_handler_disconnect(void* object, unsigned long handler);
+@noThrow void waitForPaint();
+@noThrow void wl_surface_commit(void* surface);
+
+struct BtrcShimChildSurface {
+	void* window;
+	struct BtrcShimChildSurface* next;
+	void* surface;
+	void* subsurface;
+	void* viewport;
+	int x;
+	int y;
+	int width;
+	int height;
+	bool visible;
+	bool placed;
+};
+
+@noThrow
+void releaseLayer(void* surface, void* subsurface, void* viewport) {
+	if (viewport != null) { destroyViewport(viewport); }
+	if (subsurface != null) { wl_subsurface_destroy(subsurface); }
+	if (surface != null) { wl_surface_destroy(surface); }
+}
+
+// The parent window receives every pointer event, even over a GPU layer.
+@noThrow
+void* createLayer(void* compositor, int width, int height, void** viewport) {
+	void* surface = wl_compositor_create_surface(compositor);
+	if (surface == null) { return null; }
+	void* target = viewportFor(surface);
+	if (target == null) {
+		wl_surface_destroy(surface);
+		return null;
+	}
+	void* empty = wl_compositor_create_region(compositor);
+	if (empty == null) {
+		releaseLayer(surface, null, target);
+		return null;
+	}
+	resizeViewport(target, width, height);
+	wl_surface_set_input_region(surface, empty);
+	wl_region_destroy(empty);
+	*viewport = target;
+	return surface;
+}
+
+@noThrow
+struct BtrcShimChildSurface* createChildLayer(void* window, void* compositor, struct BtrcShimChildSurface** first) {
+	struct BtrcShimChildSurface* child = (struct BtrcShimChildSurface*)calloc(1, sizeof(struct BtrcShimChildSurface));
+	if (child == null) { return null; }
+	child->surface = createLayer(compositor, 1, 1, &child->viewport);
+	if (child->surface == null) {
+		free(child);
+		return null;
+	}
+	child->window = window;
+	child->next = *first;
+	*first = child;
+	return child;
+}
+
+// The window can die before callers release the handles. Leave detached handles
+// safe to destroy, with no references to their old display or other children.
+@noThrow
+void detachChildLayers(struct BtrcShimChildSurface** first) {
+	while (*first != null) {
+		struct BtrcShimChildSurface* child = *first;
+		*first = child->next;
+		child->next = null;
+		child->window = null;
+		releaseLayer(child->surface, child->subsurface, child->viewport);
+		child->surface = null;
+		child->subsurface = null;
+		child->viewport = null;
+	}
+}
+
+@noThrow
+void destroyChildLayer(struct BtrcShimChildSurface* child, struct BtrcShimChildSurface** first) {
+	if (first != null) {
+		struct BtrcShimChildSurface** link = first;
+		while (*link != null && *link != child) { link = &(*link)->next; }
+		if (*link != null) { *link = child->next; }
+	}
+	releaseLayer(child->surface, child->subsurface, child->viewport);
+	free(child);
+}
+
+@noThrow
+void* attachLayer(void* compositor, void* surface, void* widget) {
+	void* parent = parentSurface(widget);
+	if (parent == null) { return null; }
+	void* role = wl_subcompositor_get_subsurface(compositor, surface, parent);
+	if (role != null) {
+		wl_subsurface_place_below(role, parent);
+		wl_subsurface_set_desync(role);
+	}
+	return role;
+}
+
+@noThrow
+void placeChildLayer(struct BtrcShimChildSurface* child, void* compositor, void* widget, bool mapped, bool commitNow) {
+	if (!mapped || !child->visible) {
+		if (child->subsurface != null) {
+			wl_subsurface_destroy(child->subsurface);
+			child->subsurface = null;
+			if (commitNow && widget != null) { gtk_widget_queue_draw(widget); }
+		}
+		return;
+	}
+	if (child->subsurface == null) {
+		child->subsurface = attachLayer(compositor, child->surface, widget);
+		if (child->subsurface == null) { return; }
+	}
+	double x = 0.0;
+	double y = 0.0;
+	contentOrigin(child->window, &x, &y);
+	wl_subsurface_set_position(child->subsurface, (int)llround(x) + child->x, (int)llround(y) + child->y);
+	resizeViewport(child->viewport, child->width, child->height);
+	if (commitNow) { gtk_widget_queue_draw(widget); }
+}
+
+@noThrow
+void updateChildLayer(struct BtrcShimChildSurface* child, void* compositor, void* widget, bool mapped,
+		double x, double y, double width, double height, bool visible) {
+	int ix = (int)llround(x);
+	int iy = (int)llround(y);
+	int iw = width > 0.0 ? (int)llround(width) : 0;
+	int ih = height > 0.0 ? (int)llround(height) : 0;
+	bool shown = visible && iw > 0 && ih > 0;
+	if (child->placed && child->visible == shown && (!shown ||
+			(child->x == ix && child->y == iy && child->width == iw && child->height == ih))) { return; }
+	child->x = ix;
+	child->y = iy;
+	child->width = iw;
+	child->height = ih;
+	child->visible = shown;
+	child->placed = true;
+	placeChildLayer(child, compositor, widget, mapped, true);
+}
+
+@noThrow
+void* placeWindowLayer(void* window, void* widget, void* content, bool mapped, void* compositor,
+		void* surface, void* role, void* viewport, struct BtrcShimChildSurface* first) {
+	if (surface != null) {
+		if (!mapped) {
+			if (role != null) { wl_subsurface_destroy(role); }
+			role = null;
+		} else {
+			if (role == null) { role = attachLayer(compositor, surface, widget); }
+			int width = gtk_widget_get_width(content);
+			int height = gtk_widget_get_height(content);
+			if (role != null && width > 0 && height > 0) {
+				double x = 0.0;
+				double y = 0.0;
+				contentOrigin(window, &x, &y);
+				wl_subsurface_set_position(role, (int)x, (int)y);
+				resizeViewport(viewport, width, height);
+				gtk_widget_queue_draw(widget);
+			}
+		}
+	}
+	for (struct BtrcShimChildSurface* child = first; child != null; child = child->next) {
+		placeChildLayer(child, compositor, widget, mapped, false);
+	}
+	return role;
+}
+
+// Before first present, let GTK commit one painted frame. Otherwise the
+// compositor may wait for the parent while present blocks GTK's own thread.
+@noThrow
+void commitSubsurface(void* widget, const bool* mapped) {
+	long long deadline = g_get_monotonic_time() + 3000000;
+	void* clock = null;
+	bool painted = false;
+	unsigned long handler = 0;
+	while (!painted && g_get_monotonic_time() < deadline) {
+		if (clock == null && *mapped) {
+			clock = gtk_widget_get_frame_clock(widget);
+			if (clock != null) {
+				g_object_ref(clock);
+				handler = watchPaint(clock, &painted);
+				gtk_widget_queue_draw(widget);
+			}
+		}
+		waitForPaint();
+	}
+	if (clock != null) {
+		if (handler != 0) { g_signal_handler_disconnect(clock, handler); }
+		g_object_unref(clock);
+	}
+	if (painted && *mapped) {
+		void* parent = parentSurface(widget);
+		if (parent != null) { wl_surface_commit(parent); }
+	}
+}

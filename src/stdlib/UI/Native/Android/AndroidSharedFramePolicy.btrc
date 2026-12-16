@@ -1,0 +1,133 @@
+//! Each producer connection carries one buffer. The application thread
+//! owns the listener and peer. The watcher only posts one-shot wakeups.
+
+@noThrow void arc4random_buf(void* bytes, size_t length);
+@noThrow void* memcpy(void* dest, const void* source, size_t length);
+@noThrow int frameBind(const char* name, size_t length);
+@noThrow void frameClose(int* socket);
+@noThrow int frameAccept(int listener, int producer, int* peer);
+@noThrow int frameReady(int peer);
+@noThrow void frameWatch(void* host, bool active);
+@noThrow void frameArm(void* host, int socket);
+@noThrow void frameWake(void* host);
+@noThrow void* frameReceive(int peer);
+@noThrow bool frameShow(void* control, void* buffer, int* width, int* height);
+
+struct AndroidFrameChannel {
+	int listener;
+	int peer;
+	int producer;
+	int width;
+	int height;
+	char address[48];
+	bool announcing;
+	bool counted;
+	unsigned int announcements;
+};
+
+@noThrow
+bool disconnectFrameChannel(struct AndroidFrameChannel* channel, void* host) {
+	frameWatch(host, false);
+	frameClose(&channel->peer);
+	frameClose(&channel->listener);
+	channel->counted = false;
+	channel->announcements = 0u;
+	channel->address[0] = '\0';
+	channel->producer = 0;
+	bool clear = channel->width != 0;
+	channel->width = 0;
+	channel->height = 0;
+	return clear;
+}
+
+@noThrow
+const char* listenFrameChannel(struct AndroidFrameChannel* channel, void* host, int producer) {
+	if (producer <= 0) { return null; }
+	unsigned char nonce[16];
+	arc4random_buf(nonce, sizeof(nonce));
+	const char* digits = (const char*)"0123456789abcdef";
+	memcpy(channel->address, "btrc-frame-", (size_t)11);
+	size_t length = (size_t)11;
+	for (size_t index = (size_t)0; index < sizeof(nonce); index++) {
+		channel->address[length++] = digits[nonce[index] >> 4];
+		channel->address[length++] = digits[nonce[index] & 15];
+	}
+	channel->address[length] = '\0';
+	channel->listener = frameBind(channel->address, length);
+	if (channel->listener < 0) {
+		channel->address[0] = '\0';
+		return null;
+	}
+	channel->producer = producer;
+	if (channel->announcing) {
+		frameWatch(host, true);
+		frameArm(host, channel->listener);
+	}
+	return channel->address;
+}
+
+// Skip refused or closed peers without letting a burst of bad connections
+// consume an entire event-loop turn. Never count a peer twice.
+@noThrow
+void inspectFrameChannel(struct AndroidFrameChannel* channel, void* host) {
+	if (!channel->announcing || channel->listener < 0 || channel->counted) { return; }
+	for (int attempt = 0; attempt < 8; attempt++) {
+		if (channel->peer < 0) {
+			int taken = frameAccept(channel->listener, channel->producer, &channel->peer);
+			if (taken == 0) { break; }
+			if (taken < 0) { continue; }
+		}
+		int ready = frameReady(channel->peer);
+		if (ready == 0) { break; }
+		if (ready > 0) {
+			channel->counted = true;
+			channel->announcements++;
+			return;
+		}
+		frameClose(&channel->peer);
+	}
+	frameArm(host, channel->peer >= 0 ? channel->peer : channel->listener);
+}
+
+@noThrow
+void notifyFrameChannel(struct AndroidFrameChannel* channel, void* host) {
+	inspectFrameChannel(channel, host);
+	if (channel->announcements > 0u) { frameWake(host); }
+}
+
+@noThrow
+void announceFrameChannel(struct AndroidFrameChannel* channel, void* host, bool enabled) {
+	if (enabled != channel->announcing) {
+		channel->announcing = enabled;
+		if (!enabled) {
+			frameWatch(host, false);
+			channel->counted = false;
+			channel->announcements = 0u;
+			return;
+		}
+		if (channel->listener >= 0) { frameWatch(host, true); }
+	}
+	notifyFrameChannel(channel, host);
+}
+
+@noThrow
+bool takeFrameAnnouncement(struct AndroidFrameChannel* channel, void* host) {
+	inspectFrameChannel(channel, host);
+	if (channel->announcements == 0u) { return false; }
+	channel->announcements--;
+	return true;
+}
+
+@noThrow
+bool presentFrameChannel(struct AndroidFrameChannel* channel, void* host, void* control) {
+	if (channel->listener < 0) { return false; }
+	if (channel->peer < 0 && frameAccept(channel->listener, channel->producer, &channel->peer) <= 0) { return false; }
+	int ready = frameReady(channel->peer);
+	if (ready == 0) { return false; }
+	void* buffer = ready > 0 ? frameReceive(channel->peer) : null;
+	frameClose(&channel->peer);
+	channel->counted = false;
+	bool shown = buffer != null && frameShow(control, buffer, &channel->width, &channel->height);
+	notifyFrameChannel(channel, host);
+	return shown;
+}

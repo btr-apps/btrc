@@ -33,7 +33,8 @@ struct ImpulseLayout {
 	int historyFloats;
 	struct ImpulsePartition early;
 	struct ImpulsePartition late;
-	struct OwnedBufferStorage filters;
+	struct SamplePlane leftFilters;
+	struct SamplePlane rightFilters;
 };
 
 /// Prepared direct taps and immutable frequency-domain coefficients. The
@@ -63,21 +64,21 @@ class ImpulseKernel {
 		return p;
 	}
 
-	private class void transform(struct ImpulsePartition p, Array<float> samples, float* filters, RealFft fft) {
+	private class void transform(struct ImpulsePartition p, Span<const float> samples, Span<float> filters, RealFft fft) {
 		float window[IMPULSE_WINDOW] = {};
 		int stride = 2 * p.hop + 2;
 		for (int part = 0; part < p.partitions; part++) {
 			int first = (part + 2) * p.hop;
 			for (int i = 0; i < p.hop; i++) {
-				float tap = first + i < samples.length ? samples.get(first + i) : 0.0f;
+				float tap = (size_t)(first + i) < samples.length ? samples[(size_t)(first + i)] : 0.0f;
 				if (!Math.isFiniteFloat(tap)) { throw "Non-finite impulse tap"; }
 				window[i] = tap;
 			}
-			fft.forward(window, filters + p.filterStart + part * stride);
+			fft.forward(Span(window), filters.slice((size_t)(p.filterStart + part * stride), (size_t)stride));
 		}
 	}
 
-	private class void prepareStage(struct ImpulsePartition p, Array<float> left, Array<float> right, float* a, float* b) {
+	private class void prepareStage(struct ImpulsePartition p, Span<const float> left, Span<const float> right, Span<float> a, Span<float> b) {
 		if (p.partitions == 0) { return; }
 		var fft = RealFft(2 * p.hop);
 		ImpulseKernel.transform(p, left, a, fft);
@@ -96,19 +97,19 @@ class ImpulseKernel {
 		self._filters = new OwnedBuffer<float>((size_t)layout.filterFloats * (size_t)2);
 		if (!self._filters.opened()) { throw "Cannot allocate impulse spectra"; }
 		self._filters.prefault();
-		float* a = self._filters.borrow();
-		float* b = a + layout.filterFloats;
+		struct SamplePlane filters = {self._filters.borrow(), self._filters.length};
+		layout.leftFilters = RealtimeSamples.slice(filters, 0, layout.filterFloats);
+		layout.rightFilters = RealtimeSamples.slice(filters, layout.filterFloats, layout.filterFloats);
+		var a = RealtimeSamples.span(layout.leftFilters);
+		var b = RealtimeSamples.span(layout.rightFilters);
 		int head = Math.min(IMPULSE_HEAD, left.length);
 		for (int i = 0; i < head; i++) {
-			a[i] = left.get(i);
-			b[i] = right.get(i);
-			if (!Math.isFiniteFloat(a[i]) || !Math.isFiniteFloat(b[i])) { throw "Non-finite impulse tap"; }
+			a[(size_t)i] = left.get(i);
+			b[(size_t)i] = right.get(i);
+			if (!Math.isFiniteFloat(a[(size_t)i]) || !Math.isFiniteFloat(b[(size_t)i])) { throw "Non-finite impulse tap"; }
 		}
-		ImpulseKernel.prepareStage(layout.early, left, right, a, b);
-		ImpulseKernel.prepareStage(layout.late, left, right, a, b);
-		layout.filters.values = (unsigned char*)a;
-		layout.filters.count = self._filters.length;
-		layout.filters.valueSize = sizeof(float);
+		ImpulseKernel.prepareStage(layout.early, Span(left), Span(right), a, b);
+		ImpulseKernel.prepareStage(layout.late, Span(left), Span(right), a, b);
 		self._layout = layout;
 	}
 
@@ -138,7 +139,7 @@ struct ImpulseState {
 
 /// A non-owning renderer handle. A zero view produces silence.
 struct ImpulseVoiceView {
-	struct OwnedBufferStorage _state;
+	struct ImpulseState* _state;
 };
 
 /// Retain this owner until its final callback retires. A second owner
@@ -176,27 +177,20 @@ class ImpulseVoice {
 		var fft = RealFft(2 * hop);
 		float input[IMPULSE_WINDOW] = {};
 		float spectrum[IMPULSE_SPECTRUM];
-		fft.forward(input, spectrum);
-		fft.inverse(spectrum, input);
+		fft.forward(Span(input), Span(spectrum));
+		fft.inverse(Span(spectrum), Span(input));
 		return fft;
 	}
 
 	public struct ImpulseVoiceView view() {
 		struct ImpulseVoiceView result = {};
-		result._state.values = (unsigned char*)self._storage.state();
-		result._state.count = (size_t)1;
-		result._state.valueSize = sizeof(struct ImpulseState);
+		result._state = self._storage.state();
 		return result;
 	}
 }
 
 /// The early and late clocks count samples, independent of host block size.
 class ImpulseVoices {
-	@realtime
-	private class struct ImpulseState* borrow(struct ImpulseVoiceView view) {
-		return (struct ImpulseState*)OwnedBuffers.borrow(&view._state, sizeof(struct ImpulseState));
-	}
-
 	@realtime
 	private class void rewind(struct ImpulseClock* clock) {
 		clock->position = 0;
@@ -211,7 +205,7 @@ class ImpulseVoices {
 	/// without walking its storage. Keep the immutable spectra and FFTs.
 	@realtime
 	class void reset(struct ImpulseVoiceView view) {
-		var state = ImpulseVoices.borrow(view);
+		var state = view._state;
 		if (state == null) { return; }
 		state->cursor = 0;
 		state->written = 0;
@@ -222,7 +216,7 @@ class ImpulseVoices {
 
 	@realtime
 	class int frames(struct ImpulseVoiceView view) {
-		var state = ImpulseVoices.borrow(view);
+		var state = view._state;
 		return state == null ? 0 : state->layout.frames;
 	}
 
@@ -230,7 +224,9 @@ class ImpulseVoices {
 	// then older inputs with later taps. The first product overwrites stale
 	// accumulator data after each reset or completed hop.
 	@realtime
-	private class void accumulate(float* sum, float* x, float* h, int bins, bool first) {
+	private class void accumulate(Span<float> sum, Span<const float> x, Span<const float> h, bool first) {
+		if (x.length != sum.length || h.length != sum.length) { return; }
+		int bins = (int)(sum.length / (size_t)2);
 		for (int i = 0; i < bins; i++) {
 			int j = 2 * i;
 			float real = x[j] * h[j] - x[j + 1] * h[j + 1];
@@ -241,15 +237,16 @@ class ImpulseVoices {
 	}
 
 	@realtime
-	private class struct EffectStereoFrame advance(struct ImpulseClock* clock, struct ImpulsePartition* p, float* left, float* right, float* hL, float* hR, float l, float r) {
-		int hop = p->hop;
+	private class struct EffectStereoFrame advance(struct ImpulseClock* clock, struct ImpulsePartition p,
+			Span<float> left, Span<float> right, Span<const float> hL, Span<const float> hR, float l, float r) {
+		int hop = p.hop;
 		int pos = clock->position;
 		int size = 2 * hop;
 		int stride = size + 2;
-		float* a = left + p->historyStart;
-		float* b = right + p->historyStart;
-		float* sumL = a + 2 * size;
-		float* sumR = b + 2 * size;
+		int sumStart = 2 * size;
+		int stageSize = sumStart + (1 + p.partitions) * stride;
+		var a = left.slice((size_t)p.historyStart, (size_t)stageSize);
+		var b = right.slice((size_t)p.historyStart, (size_t)stageSize);
 		struct EffectStereoFrame out = {};
 		if (clock->ready) {
 			out.left = a[size + hop + pos];
@@ -257,32 +254,36 @@ class ImpulseVoices {
 		}
 		if (pos == 0 && clock->captured) {
 			int newest = clock->newest + 1;
-			if (newest == p->partitions) { newest = 0; }
+			if (newest == p.partitions) { newest = 0; }
 			clock->newest = newest;
-			if (clock->filled < p->partitions) { clock->filled++; }
+			if (clock->filled < p.partitions) { clock->filled++; }
 			clock->next = 0;
 			int offset = (newest + 1) * stride;
-			RealFfts.forward(clock->fft, a, sumL + offset);
-			RealFfts.forward(clock->fft, b, sumR + offset);
+			RealFfts.forward(clock->fft, a.slice((size_t)0, (size_t)size), a.slice((size_t)(sumStart + offset), (size_t)stride));
+			RealFfts.forward(clock->fft, b.slice((size_t)0, (size_t)size), b.slice((size_t)(sumStart + offset), (size_t)stride));
 		} else if (pos == hop - 1) {
 			// The last sample of the previous output was consumed above.
 			// Overlap-save discards the first half of the new inverse.
 			clock->ready = clock->filled != 0;
 			if (clock->ready) {
-				RealFfts.inverse(clock->fft, sumL, a + size);
-				RealFfts.inverse(clock->fft, sumR, b + size);
+				RealFfts.inverse(clock->fft, a.slice((size_t)sumStart, (size_t)stride), a.slice((size_t)size, (size_t)size));
+				RealFfts.inverse(clock->fft, b.slice((size_t)sumStart, (size_t)stride), b.slice((size_t)size, (size_t)size));
 			}
 		} else if (clock->next < clock->filled) {
-			int count = p->quota;
+			var sumL = a.slice((size_t)sumStart, (size_t)stride);
+			var sumR = b.slice((size_t)sumStart, (size_t)stride);
+			int count = p.quota;
 			for (int i = 0; i < count; i++) {
 				int part = clock->next;
 				if (part == clock->filled) { break; }
 				int slot = clock->newest - part;
-				if (slot < 0) { slot += p->partitions; }
+				if (slot < 0) { slot += p.partitions; }
 				int offset = (slot + 1) * stride;
-				int taps = p->filterStart + part * stride;
-				ImpulseVoices.accumulate(sumL, sumL + offset, hL + taps, hop + 1, part == 0);
-				ImpulseVoices.accumulate(sumR, sumR + offset, hR + taps, hop + 1, part == 0);
+				int taps = p.filterStart + part * stride;
+				ImpulseVoices.accumulate(sumL, a.slice((size_t)(sumStart + offset), (size_t)stride),
+					hL.slice((size_t)taps, (size_t)stride), part == 0);
+				ImpulseVoices.accumulate(sumR, b.slice((size_t)(sumStart + offset), (size_t)stride),
+					hR.slice((size_t)taps, (size_t)stride), part == 0);
 				clock->next++;
 			}
 		}
@@ -302,7 +303,7 @@ class ImpulseVoices {
 	@realtime
 	class struct EffectStereoFrame processFrame(struct ImpulseVoiceView view, float left, float right) {
 		struct EffectStereoFrame wet = {};
-		var s = ImpulseVoices.borrow(view);
+		var s = view._state;
 		if (s == null) { return wet; }
 		left = RealtimeEffectMath.studioSample(left, false);
 		right = RealtimeEffectMath.studioSample(right, false);
@@ -310,10 +311,10 @@ class ImpulseVoices {
 			if (s->remaining == 0) { return wet; }
 			s->remaining--;
 		} else { s->remaining = s->layout.frames - 1; }
-		float* a = s->left._values;
-		float* b = s->right._values;
-		float* hL = (float*)s->layout.filters.values;
-		float* hR = hL + s->layout.filterFloats;
+		var a = RealtimeSamples.span(s->left);
+		var b = RealtimeSamples.span(s->right);
+		var hL = RealtimeSamples.constSpan(s->layout.leftFilters);
+		var hR = RealtimeSamples.constSpan(s->layout.rightFilters);
 		int pos = s->cursor;
 		a[pos] = left;
 		b[pos] = right;
@@ -326,12 +327,12 @@ class ImpulseVoices {
 			wet.right += b[tap] * hR[i];
 		}
 		if (s->layout.early.partitions > 0) {
-			var early = ImpulseVoices.advance(&s->early, &s->layout.early, a, b, hL, hR, left, right);
+			var early = ImpulseVoices.advance(&s->early, s->layout.early, a, b, hL, hR, left, right);
 			wet.left += early.left;
 			wet.right += early.right;
 		}
 		if (s->layout.late.partitions > 0) {
-			var late = ImpulseVoices.advance(&s->late, &s->layout.late, a, b, hL, hR, left, right);
+			var late = ImpulseVoices.advance(&s->late, s->layout.late, a, b, hL, hR, left, right);
 			wet.left += late.left;
 			wet.right += late.right;
 		}

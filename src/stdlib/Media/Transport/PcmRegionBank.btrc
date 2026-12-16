@@ -269,6 +269,9 @@ class PcmRegions {
 	@realtime
 	private class long long accumulate(struct PcmRegion* r, struct PcmMixWindow* window, long long first, long long end,
 			long long targetStart, Span<float> target, int channels) {
+		size_t count = (size_t)(window->end - window->first);
+		var sourceLeft = Span((const float*)window->left, count);
+		var sourceRight = Span((const float*)window->right, count);
 		for (long long t = first; t < end; t++) {
 			float fraction = 0.0f;
 			long long index = PcmRegions.sourceFrame(r, t, &fraction);
@@ -276,20 +279,18 @@ class PcmRegions {
 			bool interpolate = r->ratio != 1.0 && index < r->source.frames - 1LL;
 			if (index + (interpolate ? 1LL : 0LL) >= window->end) { return t; }
 			size_t k = (size_t)(index - window->first);
-			float left = window->left[k];
-			float right = window->right[k];
+			float left = sourceLeft.getOr(k, 0.0f);
+			float right = sourceRight.getOr(k, 0.0f);
 			if (interpolate) {
-				left += (window->left[k + (size_t)1] - left) * fraction;
-				right += (window->right[k + (size_t)1] - right) * fraction;
+				left += (sourceLeft.getOr(k + (size_t)1, left) - left) * fraction;
+				right += (sourceRight.getOr(k + (size_t)1, right) - right) * fraction;
 			}
 			float gain = PcmRegions.envelope(r, t);
 			size_t dst = (size_t)(t - targetStart) * (size_t)channels;
-			float a = 0.0f;
-			target.tryGet(dst, &a);
+			float a = target.getOr(dst, 0.0f);
 			target.trySet(dst, a + left * gain * r->leftScale);
 			if (channels > 1) {
-				float b = 0.0f;
-				target.tryGet(dst + (size_t)1, &b);
+				float b = target.getOr(dst + (size_t)1, 0.0f);
 				target.trySet(dst + (size_t)1, b + right * gain * r->rightScale);
 			}
 		}
@@ -376,10 +377,12 @@ class PcmRegions {
 	// when a later input has clips earlier in the song.
 	@realtime
 	private class int next(struct PcmRegionLane* track, int index, int limit, long long first, long long end) {
+		var nodes = Span(track->nodes, (size_t)limit);
+		struct PcmRegionNode stop = {end, end, -1, limit};
 		while (index < limit) {
-			var node = &track->nodes[index];
-			if (node->start >= end || node->end <= first) { index = node->skip; }
-			else if (node->region >= 0) { return index; }
+			struct PcmRegionNode node = nodes.getOr((size_t)index, stop);
+			if (node.start >= end || node.end <= first) { index = node.skip; }
+			else if (node.region >= 0) { return index; }
 			else { index++; }
 		}
 		return limit;
@@ -395,13 +398,19 @@ class PcmRegions {
 	}
 
 	@realtime
-	private class void balanceInput(struct PcmRegionLane* track, int input, int frames) {
-		var slot = &track->inputs[input];
-		if (slot->left == 1.0f && slot->right == 1.0f) { return; }
-		for (int i = 0; i < frames; i++) {
-			size_t pos = (size_t)i * (size_t)2;
-			track->bus[pos] *= slot->left;
-			track->bus[pos + (size_t)1] *= slot->right;
+	private class struct PcmRegionInput inputAt(struct PcmRegionLane* track, int index) {
+		var inputs = Span(track->inputs, (size_t)track->inputCount);
+		struct PcmRegionInput silent = {};
+		return inputs.getOr((size_t)index, silent);
+	}
+
+	@realtime
+	private class void balanceInput(Span<float> samples, struct PcmRegionInput input) {
+		if (input.left == 1.0f && input.right == 1.0f) { return; }
+		for (size_t pos = (size_t)0; pos < samples.length; pos += (size_t)2) {
+			size_t right = pos + (size_t)1;
+			samples.trySet(pos, samples.getOr(pos, 0.0f) * input.left);
+			samples.trySet(right, samples.getOr(right, 0.0f) * input.right);
 		}
 	}
 
@@ -415,13 +424,14 @@ class PcmRegions {
 		int i = PcmRegions.next(track, track->groupFirst, limit, start, end);
 		while (i < limit) {
 			int input = track->regions[track->nodes[i].region].input;
-			for (size_t k = 0u; k < output.length; k++) { track->bus[k] = 0.0f; }
+			samples.fill(0.0f);
 			while (i < limit && track->regions[track->nodes[i].region].input == input) {
 				PcmRegions.mix(&track->regions[track->nodes[i].region], track, start, end, samples);
 				i = PcmRegions.next(track, i + 1, limit, start, end);
 			}
-			PcmRegions.balanceInput(track, input, frames);
-			MixSamples.add(output, samples, track->mode, count, track->inputs[input].weight);
+			struct PcmRegionInput control = PcmRegions.inputAt(track, input);
+			PcmRegions.balanceInput(samples, control);
+			MixSamples.add(output, samples, track->mode, count, control.weight);
 			count++;
 		}
 		int active = track->mode == DSP_AGG_RING_MOD && count < track->inputCount ? 0 : track->inputCount;
@@ -454,10 +464,10 @@ class PcmRegions {
 			long long b = PcmRegions.relative(cut->end, start);
 			var edge = MixCuts.transition(previous, previousEnd, a, b, track->fade, frames);
 			if (seeded && edge.start >= frames) { break; }
-			var input = &track->inputs[cut->region];
-			for (size_t k = 0u; k < output.length; k++) { track->bus[k] = 0.0f; }
-			PcmRegions.placements(track, input->first, input->limit, start, end, samples);
-			PcmRegions.balanceInput(track, cut->region, frames);
+			struct PcmRegionInput input = PcmRegions.inputAt(track, cut->region);
+			samples.fill(0.0f);
+			PcmRegions.placements(track, input.first, input.limit, start, end, samples);
+			PcmRegions.balanceInput(samples, input);
 			if (seeded) { MixSamples.fade(output, samples, output, 2, frames, edge.start, edge.length, true, true); }
 			else { MixSamples.add(output, samples, DSP_AGG_SUM, 0, 1.0f); }
 			MixCuts.gap(output, 2, frames, previousEnd, a);
@@ -490,8 +500,8 @@ class PcmRegions {
 		long long last = PcmRegions.relative(end, -margin);
 		int i = PcmRegions.next(track, track->groupFirst, limit, first, last);
 		while (i < limit) {
-			var input = &track->inputs[track->nodes[i].region];
-			if (PcmRegions.next(track, input->first, input->limit, firstFrame, end) < input->limit) { return true; }
+			var input = PcmRegions.inputAt(track, track->nodes[i].region);
+			if (PcmRegions.next(track, input.first, input.limit, firstFrame, end) < input.limit) { return true; }
 			i = PcmRegions.next(track, i + 1, limit, first, last);
 		}
 		return false;
@@ -502,7 +512,7 @@ class PcmRegions {
 	@realtime
 	class void read(struct PcmRegionView view, int lane, long long songFrame, Span<float> stereo) {
 		if (!stereo.isValid()) { return; }
-		for (size_t i = (size_t)0; i < stereo.length; i++) { stereo.trySet(i, 0.0f); }
+		stereo.fill(0.0f);
 		if (!PcmRegions.has(view, lane) || (stereo.length & (size_t)1) != (size_t)0) { return; }
 		size_t frames = stereo.length >> (size_t)1;
 		if (frames == (size_t)0 || frames > (size_t)view.blockFrames) { return; }
@@ -535,23 +545,31 @@ class PcmRegionAsset {
 		return value < -16.0f ? -16.0f : (value > 16.0f ? 16.0f : value);
 	}
 
-	class void deinterleave(Array<float> data, int channels, int first, int frames, float* left, float* right) {
-		for (int i = 0; i < frames; i++) {
-			int base = (first + i) * channels;
-			left[i] = PcmRegionAsset.amplitude(data[base]);
-			right[i] = channels == 1 ? left[i] : PcmRegionAsset.amplitude(data[base + 1]);
+	private class void split(Span<float> data, int channels, int first, Span<float> left, Span<float> right) {
+		for (size_t i = (size_t)0; i < left.length; i++) {
+			size_t base = ((size_t)first + i) * (size_t)channels;
+			float sample = PcmRegionAsset.amplitude(data[base]);
+			left[i] = sample;
+			right[i] = channels == 1 ? sample : PcmRegionAsset.amplitude(data[base + (size_t)1]);
 		}
+	}
+
+	class void deinterleave(Array<float> data, int channels, int first, int frames, float* left, float* right) {
+		if (frames <= 0) { return; }
+		PcmRegionAsset.split(Span(data), channels, first, Span(left, (size_t)frames), Span(right, (size_t)frames));
 	}
 
 	public void copySamples(Array<float> data, int channels, int frames) {
 		var memory = new OwnedBuffer<float>((size_t)frames * (size_t)2);
 		if (!memory.opened()) { throw "Cannot allocate region samples"; }
+		float* right = null;
+		size_t count = (size_t)frames;
+		if (!memory.tryPointerAt(count, &right)) { throw "Cannot bind region samples"; }
+		var planes = memory.asSpan();
+		PcmRegionAsset.split(Span(data), channels, 0, planes.slice((size_t)0, count), planes.sliceFrom(count));
 		self.samples = memory;
 		self.channels = channels;
-		float* left = memory.borrow();
-		float* right = left + frames;
-		PcmRegionAsset.deinterleave(data, channels, 0, frames, left, right);
-		self.source.left = left;
+		self.source.left = memory.borrow();
 		self.source.right = right;
 	}
 }
@@ -685,12 +703,9 @@ class PcmInputPlan {
 		if (count == 0) { return; }
 		var memory = new OwnedBuffer<struct PcmRegionInput>((size_t)count);
 		if (!memory.opened()) { throw "Cannot allocate PCM input controls"; }
-		var inputs = memory.borrow();
-		for (int i = 0; i < count; i++) {
-			inputs[i].left = 1.0f;
-			inputs[i].right = 1.0f;
-			inputs[i].weight = 1.0f;
-		}
+		var inputs = memory.asSpan();
+		struct PcmRegionInput unity = {1.0f, 1.0f, 1.0f, 0, 0};
+		inputs.fill(unity);
 		self._slots = memory;
 	}
 
@@ -888,10 +903,13 @@ class PcmRegionBank {
 	public void input(int lane, int input, float left, float right, float weight = 1.0f) {
 		self.requireOpen();
 		if (!Math.isFiniteFloat(left) || !Math.isFiniteFloat(right) || !Math.isFiniteFloat(weight)) { throw "Invalid PCM input gain"; }
-		var controls = self.plan(lane, input).controls();
-		controls[input].left = left;
-		controls[input].right = right;
-		controls[input].weight = weight;
+		var plan = self.plan(lane, input);
+		var controls = Span(plan.controls(), (size_t)plan.count);
+		struct PcmRegionInput control = controls[(size_t)input];
+		control.left = left;
+		control.right = right;
+		control.weight = weight;
+		controls[(size_t)input] = control;
 	}
 
 	/// Half-open output-frame interval. Neighboring cuts can overlap
@@ -920,30 +938,35 @@ class PcmRegionBank {
 		self._state.set(lane, 1);
 	}
 
-	private class int indexRange(struct PcmRegionLane* track, int cursor, int first, int limit, Vector<PcmPlacement>? cuts = null) {
-		struct PcmRegionNode* node = &track->nodes[cursor];
+	private class int indexRange(Span<struct PcmRegionNode> nodes, Span<struct PcmRegion> regions,
+			int cursor, int first, int limit, Vector<PcmPlacement>? cuts = null) {
+		struct PcmRegionNode node = {};
 		if (limit == first + 1) {
 			if (cuts == null) {
-				node->start = track->regions[first].start;
-				node->end = track->regions[first].end;
-				node->region = first;
+				struct PcmRegion region = regions[(size_t)first];
+				node.start = region.start;
+				node.end = region.end;
+				node.region = first;
 			} else {
 				var cut = cuts.get(first);
-				node->start = cut.region.start;
-				node->end = cut.region.end;
-				node->region = cut.region.input;
+				node.start = cut.region.start;
+				node.end = cut.region.end;
+				node.region = cut.region.input;
 			}
-			node->skip = cursor + 1;
+			node.skip = cursor + 1;
 		} else {
 			int middle = first + (limit - first) / 2;
 			int left = cursor + 1;
-			int right = PcmRegionBank.indexRange(track, left, first, middle, cuts);
-			node->skip = PcmRegionBank.indexRange(track, right, middle, limit, cuts);
-			node->region = -1;
-			node->start = track->nodes[left].start < track->nodes[right].start ? track->nodes[left].start : track->nodes[right].start;
-			node->end = track->nodes[left].end > track->nodes[right].end ? track->nodes[left].end : track->nodes[right].end;
+			int right = PcmRegionBank.indexRange(nodes, regions, left, first, middle, cuts);
+			node.skip = PcmRegionBank.indexRange(nodes, regions, right, middle, limit, cuts);
+			struct PcmRegionNode a = nodes[(size_t)left];
+			struct PcmRegionNode b = nodes[(size_t)right];
+			node.region = -1;
+			node.start = a.start < b.start ? a.start : b.start;
+			node.end = a.end > b.end ? a.end : b.end;
 		}
-		return node->skip;
+		nodes[(size_t)cursor] = node;
+		return node.skip;
 	}
 
 	// All indexes, including input and cut roots, are local to this lane.
@@ -959,6 +982,8 @@ class PcmRegionBank {
 		long long nodes = 2LL * ((long long)count + (long long)(cutLimit - cutFirst)) - roots;
 		var edition = PcmLaneEdition(count, nodes);
 		struct PcmRegionLane track = edition.track;
+		var regions = Span(track.regions, (size_t)count);
+		var tree = Span(track.nodes, (size_t)nodes);
 		int index = first;
 		int cursor = 0;
 		while (index < limit) {
@@ -967,12 +992,12 @@ class PcmRegionBank {
 			while (index < limit) {
 				var item = self._pending.get(index);
 				if (item.group != group) { break; }
-				track.regions[index - first] = item.region;
+				regions[(size_t)(index - first)] = item.region;
 				if (!edition.assets.has(item.asset)) { edition.assets.put(item.asset, self._assets.get(item.asset)); }
 				if (item.region.source.left == null) { edition.streamed = true; }
 				index++;
 			}
-			int next = PcmRegionBank.indexRange(&track, cursor, start - first, index - first);
+			int next = PcmRegionBank.indexRange(tree, regions, cursor, start - first, index - first);
 			if (group < 0) {
 				track.first = cursor;
 				track.limit = next;
@@ -989,8 +1014,11 @@ class PcmRegionBank {
 					track.fade = plan.fade;
 				}
 				if (track.sliced) {
-					track.inputs[group].first = cursor;
-					track.inputs[group].limit = next;
+					var controls = Span(track.inputs, (size_t)track.inputCount);
+					struct PcmRegionInput control = controls[(size_t)group];
+					control.first = cursor;
+					control.limit = next;
+					controls[(size_t)group] = control;
 				} else {
 					track.groupFirst = cursor;
 					track.groupLimit = next;
@@ -1000,7 +1028,7 @@ class PcmRegionBank {
 		}
 		if (cutFirst < cutLimit) {
 			track.groupFirst = cursor;
-			track.groupLimit = PcmRegionBank.indexRange(&track, cursor, cutFirst, cutLimit, self._cuts);
+			track.groupLimit = PcmRegionBank.indexRange(tree, regions, cursor, cutFirst, cutLimit, self._cuts);
 		}
 		edition.track = track;
 		return edition;
@@ -1045,29 +1073,36 @@ class PcmRegionBank {
 			self._tracks = tracks;
 			view.lanes = tracks.borrow();
 		}
-		float* scratch = null;
 		if (samples > 0LL) {
 			var memory = new OwnedBuffer<float>((size_t)samples);
 			if (!memory.opened()) { throw "Cannot allocate PCM streaming windows"; }
 			memory.prefault();
 			self._scratch = memory;
-			scratch = memory.borrow();
 		}
+		var lanes = Span(view.lanes, (size_t)view.count);
+		var scratch = self._scratch;
+		size_t used = (size_t)0;
+		size_t width = (size_t)self._block + (size_t)1;
 		for (int lane = 0; lane < self._lanes; lane++) {
 			var edition = self._editions.get(lane);
 			if (edition == null) { continue; }
-			view.lanes[lane] = edition.track;
-			var track = &view.lanes[lane];
-			if (edition.streamed) {
-				track->left = scratch;
-				track->right = scratch + (self._block + 1);
-				scratch = track->right + (self._block + 1);
+			struct PcmRegionLane track = edition.track;
+			if (edition.streamed || edition.group != null) {
+				if (scratch == null) { throw "Missing PCM work buffers"; }
+				if (edition.streamed) {
+					if (!scratch.tryPointerAt(used, &track.left) || !scratch.tryPointerAt(used + width, &track.right)) {
+						throw "Cannot bind PCM streaming windows";
+					}
+					used += width * (size_t)2;
+				}
+				if (edition.group != null) {
+					if (!scratch.tryPointerAt(used, &track.bus)) { throw "Cannot bind PCM input bus"; }
+					used += (size_t)self._block * (size_t)2;
+				}
 			}
-			if (edition.group != null) {
-				track->bus = scratch;
-				scratch = scratch + self._block + self._block;
-			}
+			lanes[(size_t)lane] = track;
 		}
+		if (used != (size_t)samples) { throw "Invalid PCM work buffer size"; }
 		self._bytes += storage + samples * (long long)sizeof(float) + (long long)self._lanes * (long long)sizeof(struct PcmRegionLane);
 		self._view = view;
 		self._pending = [];

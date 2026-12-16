@@ -1,0 +1,163 @@
+//! One compositor frame supplies all WinUI islands in a window capture.
+//! Ordinary presentation never waits for a capture or a readback.
+
+struct BtrcXamlFrame {
+	void* interop;
+	void* statics;
+	void* item;
+	void* pool;
+	void* session;
+	void* staging;
+	const unsigned char* bits;
+	size_t pitch;
+	int width;
+	int height;
+	int originX;
+	int originY;
+	unsigned char* pixels;
+	int pixelWidth;
+	int pixelHeight;
+};
+
+@noThrow void* memset(void* memory, int value, size_t size);
+@noThrow int snprintf(char* buffer, size_t size, const char* format, const char* reason);
+@noThrow void btrcWinFail(const char* message);
+@noThrow bool fail(const char* step, int result);
+@noThrow bool btrcRtResolve(const char* prefix, char* reason, size_t size);
+@noThrow void btrcRtRelease(void* object);
+@noThrow int btrcRtCall(void* object, int method);
+@noThrow int btrcRtSetBool(void* object, int method, bool value);
+@noThrow int btrcRtGetObject(void* object, int method, void** value);
+@noThrow int createReadbackDevice(bool software);
+@noThrow int wrapReadbackDevice();
+@noThrow int createCaptureSession(void* window, struct BtrcXamlFrame* frame);
+@noThrow int mapCaptureSurface(void* surface, struct BtrcXamlFrame* frame);
+@noThrow void releaseStaging(void* staging, bool mapped);
+@noThrow unsigned long long GetTickCount64();
+@noThrow void Sleep(unsigned int milliseconds);
+@noThrow int IsWindowVisible(void* handle);
+@noThrow int IsIconic(void* handle);
+@noThrow int PtInRegion(void* region, int x, int y);
+@noThrow int btrcXamlLayoutForCapture(void* handle);
+@noThrow int DwmFlush();
+@noThrow bool copyIslands(void* window, struct BtrcXamlFrame* frame);
+
+@noThrow
+bool startCaptureReader(bool* tried, bool ready, int unavailable) {
+	if (*tried) { return ready || fail("no Direct3D 11 device for Windows.Graphics.Capture", unavailable); }
+	*tried = true;
+	char reason[256];
+	reason[0] = 0;
+	if (!btrcRtResolve("Windows.Graphics.Capture.", reason, sizeof(reason))) {
+		char message[320];
+		snprintf(message, sizeof(message), "Cannot capture the WinUI controls: %s", reason);
+		btrcWinFail(message);
+		return false;
+	}
+	int made = createReadbackDevice(false);
+	if (made < 0) { made = createReadbackDevice(true); }
+	if (made < 0) { return fail("D3D11CreateDevice", made); }
+	made = wrapReadbackDevice();
+	if (made < 0) { return fail("CreateDirect3D11DeviceFromDXGIDevice", made); }
+	return true;
+}
+
+@noThrow
+void closeCaptureObject(void* object) {
+	if (object == null) { return; }
+	btrcRtCall(object, BTRC_RT_M_Closable_Close);
+	btrcRtRelease(object);
+}
+
+// Free-threaded pools don't need the UI loop. Older sessions can lack
+// cursor suppression, so a failure of that optional setting is harmless.
+@noThrow
+int captureFrame(void* handle, struct BtrcXamlFrame* frame, int timedOut) {
+	int result = createCaptureSession(handle, frame);
+	void* shot = null;
+	void* surface = null;
+	if (result >= 0) {
+		btrcRtSetBool(frame->session, BTRC_RT_M_CaptureSession2_put_IsCursorCaptureEnabled, false);
+		result = btrcRtCall(frame->session, BTRC_RT_M_CaptureSession_StartCapture);
+	}
+	unsigned long long deadline = GetTickCount64() + 2000u;
+	while (result >= 0 && shot == null) {
+		result = btrcRtGetObject(frame->pool, BTRC_RT_M_CaptureFramePool_TryGetNextFrame, &shot);
+		if (result >= 0 && shot == null) {
+			if (GetTickCount64() >= deadline) { result = timedOut; }
+			else { Sleep(1u); }
+		}
+	}
+	if (result >= 0) { result = btrcRtGetObject(shot, BTRC_RT_M_CaptureFrame_get_Surface, &surface); }
+	if (result >= 0) { result = mapCaptureSurface(surface, frame); }
+	btrcRtRelease(surface);
+	closeCaptureObject(shot);
+	closeCaptureObject(frame->session);
+	closeCaptureObject(frame->pool);
+	btrcRtRelease(frame->item);
+	btrcRtRelease(frame->statics);
+	btrcRtRelease(frame->interop);
+	return result;
+}
+
+// Intersect each axis once, including both the destination bounds and the
+// translated source bounds. A shaped window may still have holes inside.
+@noThrow
+bool clipCaptureAxis(int* first, int* end, int destination, int origin, int source) {
+	long long start = *first;
+	long long stop = *end;
+	if (start < 0) { start = 0; }
+	if (start + origin < 0) { start = -(long long)origin; }
+	if (stop > destination) { stop = destination; }
+	if (stop + origin > source) { stop = (long long)source - origin; }
+	if (start >= stop) { return false; }
+	*first = (int)start;
+	*end = (int)stop;
+	return true;
+}
+
+@noThrow
+void copyVisibleIsland(const struct BtrcXamlFrame* frame, int x0, int y0, int left, int top, int right, int bottom, void* region) {
+	if (!clipCaptureAxis(&left, &right, frame->pixelWidth, frame->originX, frame->width) ||
+			!clipCaptureAxis(&top, &bottom, frame->pixelHeight, frame->originY, frame->height)) { return; }
+	for (int y = top; y < bottom; y++) {
+		const unsigned char* row = frame->bits + (size_t)(frame->originY + y) * frame->pitch;
+		unsigned char* out = frame->pixels + (size_t)y * (size_t)frame->pixelWidth * (size_t)4;
+		for (int x = left; x < right; x++) {
+			if (region != null && PtInRegion(region, x - x0, y - y0) == 0) { continue; }
+			const unsigned char* source = row + (size_t)(frame->originX + x) * (size_t)4;
+			unsigned char* target = out + (size_t)x * (size_t)4;
+			target[0] = source[2];
+			target[1] = source[1];
+			target[2] = source[0];
+			target[3] = 255u;
+		}
+	}
+}
+
+@noThrow
+bool drawCapturedControls(void* window, void* handle, unsigned char* pixels, int width, int height,
+		bool* tried, bool ready, int unavailable, int timedOut) {
+	if (IsWindowVisible(handle) == 0 || IsIconic(handle) != 0) {
+		btrcWinFail("Cannot capture the WinUI controls of a window that is not on the screen");
+		return false;
+	}
+	if (!startCaptureReader(tried, ready, unavailable)) { return false; }
+	int layout = btrcXamlLayoutForCapture(handle);
+	if (layout < 0) { return fail("XAML could not lay out the window's controls", layout); }
+	int flushed = DwmFlush();
+	if (flushed < 0) { return fail("the compositor could not present the controls", flushed); }
+	struct BtrcXamlFrame frame;
+	memset(&frame, 0, sizeof(struct BtrcXamlFrame));
+	int captured = captureFrame(handle, &frame, timedOut);
+	if (captured < 0) {
+		if (frame.staging != null) { releaseStaging(frame.staging, false); }
+		return fail("Windows.Graphics.Capture gave no frame of the window", captured);
+	}
+	frame.pixels = pixels;
+	frame.pixelWidth = width;
+	frame.pixelHeight = height;
+	bool copied = copyIslands(window, &frame);
+	releaseStaging(frame.staging, true);
+	return copied;
+}

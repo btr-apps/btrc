@@ -202,6 +202,7 @@ class StereoMixer {
 		self._view._incoming = self._incoming.state();
 		self._view._order = self._order.state();
 		self._view._fades = &controls[lanes];
+		var order = self._order.asSpan();
 		for (int i = 0; i < buses; i++) {
 			var bus = self._nodes.state(i);
 			bus->pre = self._nodes.plane(3 * i);
@@ -211,7 +212,7 @@ class StereoMixer {
 			bus->generation = &generations[i + 1];
 			bus->missed = &stamps[2 * i + 1];
 			if (i < lanes) { bus->cost = &controls[i]; }
-			self._view._order[i] = i;
+			order[i] = i;
 		}
 	}
 
@@ -222,7 +223,8 @@ class StereoMixer {
 	public void order(int rank, int node) {
 		self.building();
 		if (rank < 0 || rank >= self._view.tasks || node < 0 || node >= self._view.tasks) { throw "Invalid mixer order"; }
-		self._view._order[rank] = node;
+		var order = self._order.asSpan();
+		order[rank] = node;
 	}
 
 	/// Seed a cost before sealing or read the most recent moving average.
@@ -318,8 +320,9 @@ class StereoMixer {
 	public bool setSend(int source, int target, int send, bool pre, float levelDb, bool preview) {
 		if (!self._sealed || self._closed || target < 0 || target > self._view.tasks || send < 0 || !(levelDb >= -60.0f && levelDb <= 6.0f)) { return false; }
 		var bus = self._nodes.state(target);
+		var incoming = self._incoming.asSpan();
 		for (int i = bus->first; i < bus->end; i++) {
-			var edge = self._edges.state(self._view._incoming[i]);
+			var edge = self._edges.state(incoming[i]);
 			if (edge->source == source && edge->send == send && edge->pre == pre) {
 				edge->manual[0].store(StereoMixer.manual(levelDb, preview), MemoryOrder.RELEASE);
 				return true;
@@ -334,6 +337,7 @@ class StereoMixer {
 	private bool orderTasks() {
 		int lanes = self._view.tasks;
 		var levels = RealtimeTaskGraph(lanes);
+		var order = self._order.asSpan();
 		var nodes = self._view._nodes;
 		var edges = self._view._edges;
 		for (int i = 0; i < self._count; i++) {
@@ -349,7 +353,7 @@ class StereoMixer {
 		Vector<long long> keys = [];
 		for (int i = 0; i < lanes; i++) { nodes[i].task = -1; }
 		for (int i = 0; i < lanes; i++) {
-			int node = self._view._order[i];
+			int node = order[i];
 			if (nodes[node].task != -1) { throw "Duplicate mixer node in task order"; }
 			nodes[node].task = i;
 			long long priority = (long long)(2147483647 - self.cost(node));
@@ -358,17 +362,18 @@ class StereoMixer {
 		keys.sort();
 		for (int i = 0; i < lanes; i++) {
 			int rank = (int)(keys.get(i) & 0x7fffffffLL);
-			int node = self._view._order[rank];
+			int node = order[rank];
 			int level = levels.levelOf(node);
 			int task = starts.get(level);
 			nodes[node].task = task;
 			starts.set(level, task + 1);
 		}
-		for (int i = 0; i < lanes; i++) { self._view._order[nodes[i].task] = i; }
+		for (int i = 0; i < lanes; i++) { order[nodes[i].task] = i; }
 		return true;
 	}
 
 	private void indexInputs() {
+		var incoming = self._incoming.asSpan();
 		var nodes = self._view._nodes;
 		var edges = self._view._edges;
 		for (int i = 0; i <= self._view.tasks; i++) {
@@ -394,11 +399,11 @@ class StereoMixer {
 			// Keep key dependencies adjacent to the taps for preparing
 			// dispatches. Audio reads stop before this suffix.
 			if (edges[i].send == -2) {
-				self._view._incoming[nodes[dst].afterKeys] = i;
+				incoming[nodes[dst].afterKeys] = i;
 				nodes[dst].afterKeys++;
 				continue;
 			}
-			self._view._incoming[nodes[dst].end] = i;
+			incoming[nodes[dst].end] = i;
 			nodes[dst].end++;
 		}
 	}
@@ -407,6 +412,7 @@ class StereoMixer {
 	// 32 inputs. The final sum is always in ascending chunk order.
 	private void prepareReducers(RealtimeTaskGraph graph, int chunks) {
 		var nodes = self._view._nodes;
+		var incoming = self._incoming.asSpan();
 		int lanes = self._view.tasks;
 		int first = nodes[lanes].first;
 		int inputs = nodes[lanes].end - first;
@@ -422,7 +428,7 @@ class StereoMixer {
 			bus->post = owner.plane(2 * c);
 			bus->scratch = owner.plane(2 * c + 1);
 			for (int i = bus->first; i < bus->end; i++) {
-				int src = self._view._edges[self._view._incoming[i]].source;
+				int src = self._view._edges[incoming[i]].source;
 				graph.dependsOn(lanes + c, nodes[src].task);
 			}
 		}
@@ -505,8 +511,8 @@ class StereoDispatch {
 		if (base._nodes == null) { throw "A stereo dispatch requires an open, sealed mixer"; }
 		self._mixer = mixer;
 		self._rank = new RealtimeVoice<int>(base.master + 1);
-		var rank = self._rank.state();
-		for (int i = 0; i < base.master; i++) { rank[i] = -1; }
+		var rank = self._rank.asSpan();
+		rank.slice((size_t)0, (size_t)base.master).fill(-1);
 	}
 
 	/// Activate by original lane number. Repeated activation is harmless.
@@ -514,17 +520,23 @@ class StereoDispatch {
 		if (self._mixer == null || self._sealed || lane < 0 || lane >= self._rank.stateCount() - 1) {
 			throw "Invalid stereo dispatch activation";
 		}
-		var rank = self._rank.state();
+		var rank = self._rank.asSpan();
 		rank[lane] = 0;
+	}
+
+	// The master is the final row in the full mixer's edge table.
+	private class Span<const int> edgeOrder(struct StereoMixView base) {
+		return Span(base._incoming, (size_t)base._nodes[base.master].afterKeys);
 	}
 
 	// Count only audible taps, but follow ordering-only edges too. A
 	// source already has its final rank when its destination is visited.
-	private class int selectInputs(struct StereoMixView base, int* rank, int node) {
+	private class int selectInputs(struct StereoMixView base, Span<int> rank, int node) {
 		var bus = &base._nodes[node];
+		var incoming = StereoDispatch.edgeOrder(base);
 		int inputs = 0;
 		for (int i = bus->first; i < bus->afterKeys; i++) {
-			int source = base._edges[base._incoming[i]].source;
+			int source = base._edges[incoming[i]].source;
 			if (rank[source] < 0) { continue; }
 			rank[node] = 0;
 			if (i < bus->end) { inputs++; }
@@ -535,17 +547,18 @@ class StereoDispatch {
 	// Keep original edge IDs in insertion order. The keys following
 	// 'end' constrain the worker graph but never contribute to the sum.
 	private class int selectBus(struct StereoMixView base, struct StereoMixView view, RealtimeTaskGraph graph,
-		int task, int node, int first, int end, int afterKeys, int next) {
+		Span<int> selected, Span<const int> rank, int task, int node, int first, int end, int afterKeys, int next) {
+		var incoming = StereoDispatch.edgeOrder(base);
 		var selection = &view._selection[task];
 		selection->node = node;
 		selection->first = next;
 		for (int i = first; i < afterKeys; i++) {
-			int id = base._incoming[i];
-			int dependency = view._rank[base._edges[id].source];
+			int id = incoming[i];
+			int dependency = rank[base._edges[id].source];
 			if (dependency < 0) { continue; }
 			if (task < view.tasks + view.reducers) { graph.dependsOn(task, dependency); }
 			if (i < end) {
-				view._incoming[next] = id;
+				selected[next] = id;
 				next++;
 			}
 		}
@@ -553,10 +566,11 @@ class StereoDispatch {
 		return next;
 	}
 
-	private class bool usesChunk(struct StereoMixView base, int* rank, int chunk) {
+	private class bool usesChunk(struct StereoMixView base, Span<const int> rank, int chunk) {
 		var bus = &base._chunks[chunk];
+		var incoming = StereoDispatch.edgeOrder(base);
 		for (int i = bus->first; i < bus->end; i++) {
-			if (rank[base._edges[base._incoming[i]].source] >= 0) { return true; }
+			if (rank[base._edges[incoming[i]].source] >= 0) { return true; }
 		}
 		return false;
 	}
@@ -569,11 +583,12 @@ class StereoDispatch {
 		var base = mixer.view();
 		if (base._nodes == null) { return false; }
 		if (self._sealed) { return true; }
-		var rank = self._rank.state();
+		var rank = self._rank.asSpan();
+		var baseOrder = Span(base._order, (size_t)base.master);
 		int tasks = 0;
 		int inputs = 0;
 		for (int i = 0; i < base.master; i++) {
-			int node = base._order[i];
+			int node = baseOrder[i];
 			inputs += StereoDispatch.selectInputs(base, rank, node);
 			if (rank[node] >= 0) {
 				rank[node] = tasks;
@@ -597,28 +612,30 @@ class StereoDispatch {
 		var view = base;
 		view.tasks = tasks;
 		view.reducers = reducers;
-		view._rank = rank;
+		view._rank = self._rank.state();
 		view._order = indices.state();
 		view._incoming = indices.state(tasks);
 		view._selection = selection.state();
+		var order = indices.asSpan().slice((size_t)0, (size_t)tasks);
+		var selected = indices.asSpan().slice((size_t)tasks, (size_t)inputs);
 		int next = 0;
 		for (int i = 0; i < base.master; i++) {
-			int node = base._order[i];
+			int node = baseOrder[i];
 			int task = rank[node];
 			if (task < 0) { continue; }
-			view._order[task] = node;
+			order[task] = node;
 			var bus = &base._nodes[node];
-			next = StereoDispatch.selectBus(base, view, graph, task, node, bus->first, bus->end, bus->afterKeys, next);
+			next = StereoDispatch.selectBus(base, view, graph, selected, rank, task, node, bus->first, bus->end, bus->afterKeys, next);
 		}
 		if (reducers == 0) {
 			var bus = &base._nodes[base.master];
-			StereoDispatch.selectBus(base, view, graph, tasks, base.master, bus->first, bus->end, bus->end, next);
+			StereoDispatch.selectBus(base, view, graph, selected, rank, tasks, base.master, bus->first, bus->end, bus->end, next);
 		} else {
 			int task = tasks;
 			for (int c = 0; c < base.reducers; c++) {
 				if (!StereoDispatch.usesChunk(base, rank, c)) { continue; }
 				var bus = &base._chunks[c];
-				next = StereoDispatch.selectBus(base, view, graph, task, c, bus->first, bus->end, bus->end, next);
+				next = StereoDispatch.selectBus(base, view, graph, selected, rank, task, c, bus->first, bus->end, bus->end, next);
 				task++;
 			}
 		}
@@ -721,14 +738,22 @@ class StereoMixers {
 
 	@realtime
 	class int node(struct StereoMixView view, int task) {
-		return task < 0 || task >= view.tasks || view._order == null ? -1 : view._order[task];
+		if (view._order == null || view.tasks <= 0) { return -1; }
+		return Span(view._order, (size_t)view.tasks).getOr((size_t)task, -1);
+	}
+
+	@realtime
+	private class int rank(struct StereoMixView view, int node) {
+		if (view._rank == null) { return node; }
+		var ranks = Span(view._rank, (size_t)view.master + (size_t)1);
+		return ranks[node];
 	}
 
 	/// Whether an original lane has a render task. Master processing
 	/// is independent of lane dispatch, even in an empty session.
 	@realtime
 	class bool active(struct StereoMixView view, int lane) {
-		return view._nodes != null && lane >= 0 && lane < view.master && (view._rank == null || view._rank[lane] >= 0);
+		return view._nodes != null && lane >= 0 && lane < view.master && StereoMixers.rank(view, lane) >= 0;
 	}
 
 	@realtime
@@ -785,12 +810,10 @@ class StereoMixers {
 		var bus = &view._nodes[node];
 		StereoMixers.prepare(view, bus);
 		if (bus->stamp[0].load(MemoryOrder.RELAXED) >= sequence) { return false; }
-		int count = (int)pre.length;
-		for (int i = 0; i < count; i++) {
-			bus->pre[i] = RealtimeSamples.at(pre, i);
-			bus->post[i] = RealtimeSamples.at(post, i);
-		}
-		bus->frames = count >> 1;
+		var before = Span(bus->pre, pre.length);
+		var after = Span(bus->post, post.length);
+		if (!before.copyFrom(pre) || !after.copyFrom(post)) { return false; }
+		bus->frames = (int)pre.length >> 1;
 		bus->stamp[0].store(sequence, MemoryOrder.RELEASE);
 		return true;
 	}
@@ -811,7 +834,8 @@ class StereoMixers {
 	}
 
 	@realtime
-	private class float* input(struct StereoMixView view, struct StereoMixEdge* edge, float* scratch, int frames, long long sequence, long long generation) {
+	private class void mixInput(struct StereoMixView view, struct StereoMixEdge* edge, Span<float> scratch, Span<float> mix,
+			long long sequence, long long generation, double tick, double ticksPerFrame, struct StereoAutomationView curves) {
 		if (edge->generation != generation) {
 			if (edge->delayed) { Sidechains.reset(edge->delay); }
 			edge->heard = false;
@@ -819,12 +843,13 @@ class StereoMixers {
 			edge->generation = generation;
 		}
 		var source = &view._nodes[edge->source];
-		int count = frames * 2;
+		int count = (int)scratch.length;
+		int frames = count >> 1;
 		bool fresh = source->generation[0].load(MemoryOrder.ACQUIRE) == generation &&
 			source->stamp[0].load(MemoryOrder.ACQUIRE) == sequence && source->frames == frames;
-		float* samples = scratch;
+		var samples = scratch;
 		if (fresh) {
-			float* tap = edge->pre ? source->pre : source->post;
+			var tap = Span(edge->pre ? source->pre : source->post, scratch.length);
 			edge->lastLeft = tap[count - 2];
 			edge->lastRight = tap[count - 1];
 			edge->heard = true;
@@ -838,7 +863,7 @@ class StereoMixers {
 			} else { samples = tap; }
 			edge->missing = false;
 		} else {
-			if (!edge->heard) { return null; }
+			if (!edge->heard) { return; }
 			if (!edge->missing) {
 				StereoMixers.missed(view, source, sequence);
 				float step = 1.0f / (float)frames;
@@ -849,17 +874,20 @@ class StereoMixers {
 				}
 				edge->missing = true;
 			} else {
-				if (!edge->delayed) { return null; }
-				for (int i = 0; i < count; i++) { scratch[i] = 0.0f; }
+				if (!edge->delayed) { return; }
+				scratch.fill(0.0f);
 			}
 		}
-		if (!edge->delayed) { return samples; }
-		Sidechains.align(edge->delay, Span(samples, (size_t)count), Span(scratch, (size_t)count));
-		return scratch;
+		if (edge->delayed) {
+			Sidechains.align(edge->delay, samples, scratch);
+			samples = scratch;
+		}
+		StereoMixers.add(view, edge, samples, mix, tick, ticksPerFrame, curves);
 	}
 
 	@realtime
-	private class void add(struct StereoMixView view, struct StereoMixEdge* edge, float* samples, Span<float> mix, int frames, double tick, double ticksPerFrame, struct StereoAutomationView curves) {
+	private class void add(struct StereoMixView view, struct StereoMixEdge* edge, Span<const float> samples, Span<float> mix, double tick, double ticksPerFrame, struct StereoAutomationView curves) {
+		int frames = (int)mix.length >> 1;
 		float left = edge->gain;
 		float right = edge->gain;
 		if (edge->send >= 0) {
@@ -895,8 +923,8 @@ class StereoMixers {
 						int at = i * 2;
 						float db = EffectCurve.valueAt(curve, position, &edge->cursor);
 						float gain = StereoMixers.sendGain(db);
-						mix.trySet((size_t)at, RealtimeSamples.at(mix, at) + samples[at] * gain * edge->panLeft);
-						mix.trySet((size_t)(at + 1), RealtimeSamples.at(mix, at + 1) + samples[at + 1] * gain * edge->panRight);
+						mix[at] += samples[at] * gain * edge->panLeft;
+						mix[at + 1] += samples[at + 1] * gain * edge->panRight;
 					}
 					return;
 				}
@@ -908,24 +936,25 @@ class StereoMixers {
 		}
 		for (int i = 0; i < frames; i++) {
 			int at = i * 2;
-			mix.trySet((size_t)at, RealtimeSamples.at(mix, at) + samples[at] * left);
-			mix.trySet((size_t)(at + 1), RealtimeSamples.at(mix, at + 1) + samples[at + 1] * right);
+			mix[at] += samples[at] * left;
+			mix[at + 1] += samples[at + 1] * right;
 		}
 	}
 
 	@realtime
 	private class void gather(struct StereoMixView view, struct StereoMixBus* bus, int task, Span<float> mix, long long sequence, long long generation, double tick, double ticksPerFrame, struct StereoAutomationView curves) {
-		int frames = (int)mix.length >> 1;
 		int first = bus->first;
 		int end = bus->end;
 		if (view._selection != null) {
 			first = view._selection[task].first;
 			end = view._selection[task].end;
 		}
+		if (first == end) { return; }
+		var scratch = Span(bus->scratch, mix.length);
+		var incoming = Span(view._incoming, (size_t)end);
 		for (int i = first; i < end; i++) {
-			var edge = &view._edges[view._incoming[i]];
-			float* samples = StereoMixers.input(view, edge, bus->scratch, frames, sequence, generation);
-			if (samples != null) { StereoMixers.add(view, edge, samples, mix, frames, tick, ticksPerFrame, curves); }
+			var edge = &view._edges[incoming[i]];
+			StereoMixers.mixInput(view, edge, scratch, mix, sequence, generation, tick, ticksPerFrame, curves);
 		}
 	}
 
@@ -945,7 +974,7 @@ class StereoMixers {
 		var bus = &view._nodes[node];
 		long long generation = StereoMixers.prepare(view, bus);
 		if (bus->delayed) { Sidechains.align(bus->delay, mix, mix); }
-		int task = view._rank == null ? node : view._rank[node];
+		int task = StereoMixers.rank(view, node);
 		StereoMixers.gather(view, bus, task, mix, sequence, generation, tick, ticksPerFrame, curves);
 		return true;
 	}
@@ -963,9 +992,9 @@ class StereoMixers {
 		var bus = StereoMixers.reducer(view, chunk);
 		long long generation = StereoMixers.prepare(view, bus);
 		if (bus->stamp[0].load(MemoryOrder.RELAXED) >= sequence) { return false; }
-		int count = frames * 2;
-		for (int i = 0; i < count; i++) { bus->post[i] = 0.0f; }
-		StereoMixers.gather(view, bus, view.tasks + chunk, Span(bus->post, (size_t)count), sequence, generation, tick, ticksPerFrame, curves);
+		var post = Span(bus->post, (size_t)frames * (size_t)2);
+		post.fill(0.0f);
+		StereoMixers.gather(view, bus, view.tasks + chunk, post, sequence, generation, tick, ticksPerFrame, curves);
 		bus->frames = frames;
 		bus->stamp[0].store(sequence, MemoryOrder.RELEASE);
 		return true;
@@ -988,9 +1017,8 @@ class StereoMixers {
 				complete = false;
 				continue;
 			}
-			for (int i = 0; i < count; i++) {
-				mix.trySet((size_t)i, RealtimeSamples.at(mix, i) + bus->post[i]);
-			}
+			Span<const float> partial = Span(bus->post, mix.length);
+			for (int i = 0; i < count; i++) { mix[i] += partial[i]; }
 		}
 		return complete;
 	}

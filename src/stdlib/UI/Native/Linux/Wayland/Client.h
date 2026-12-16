@@ -9,7 +9,7 @@ typedef struct BtrcWaylandOutput BtrcWaylandOutput;
 typedef struct BtrcWaylandSeat BtrcWaylandSeat;
 typedef struct BtrcWaylandBuffer BtrcWaylandBuffer;
 typedef struct BtrcWaylandEntered BtrcWaylandEntered;
-typedef struct BtrcWaylandQueuedEvent BtrcWaylandQueuedEvent;
+typedef struct BtrcWaylandEventQueue BtrcWaylandEventQueue;
 
 struct BtrcEditContext;
 
@@ -88,10 +88,8 @@ struct BtrcWaylandDisplay {
     BtrcWaylandWindow *windows;
     BtrcWaylandOutput *outputs;
     BtrcWaylandSeat *seats;
-    BtrcWaylandQueuedEvent *first;
-    BtrcWaylandQueuedEvent *last;
+    BtrcWaylandEventQueue *queue;
     char *lastText;
-    size_t queueSize;
     pthread_mutex_t queueLock;
     bool (*queueFilter)(const BtrcShimEvent *);
     uint32_t nextWindow;

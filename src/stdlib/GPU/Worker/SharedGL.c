@@ -4,33 +4,28 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stddef.h>
+#include <stdbool.h>
 #include <dlfcn.h>
 
 typedef void (*Procedure)(void);
-typedef struct BtrcSharedGL {
-    void *parent, *worker, *display, *sync;
+/* The live handle holds only the entry points used after setup. */
+typedef struct SharedCalls {
     void *(*current)(void);
-#if defined(__APPLE__)
     int (*bind)(void *);
     int (*destroy)(void *);
-#else
     unsigned (*bindApi)(unsigned);
     unsigned (*queryApi)(void);
-    unsigned previousApi;
     unsigned (*eglBind)(void *, void *, void *, void *);
     unsigned (*eglDestroy)(void *, void *);
     int (*glxBind)(void *, unsigned long, unsigned long, void *);
     void (*glxDestroy)(void *, void *);
     Procedure (*eglProc)(const char *);
     Procedure (*glxProc)(const unsigned char *);
-#endif
     void *(*fence)(unsigned, unsigned);
     unsigned (*wait)(void *, unsigned, unsigned long long);
     void (*deleteSync)(void *);
     void (*flush)(void);
     void (*finish)(void);
-    unsigned buffer;
-    int capacity, length;
     unsigned (*error)(void);
     void (*integer)(unsigned, int *);
     void (*gen)(int, unsigned *);
@@ -42,9 +37,28 @@ typedef struct BtrcSharedGL {
     void (*readBuffer)(unsigned);
     void (*pixelStore)(unsigned, int);
     void (*readPixels)(int, int, int, int, unsigned, unsigned, void *);
-} Shared;
+} SharedCalls;
 
-static Procedure symbol(Shared *s, const char *name) {
+struct SharedSetup {
+    void *(*format)(void *);
+    int (*createCGL)(void *, void *, void **);
+    void *(*display)(void);
+    unsigned (*queryEGL)(void *, void *, int, int *);
+    unsigned (*chooseEGL)(void *, const int *, void **, int, int *);
+    void *(*createEGL)(void *, void *, void *, const int *);
+    const char *(*extensions)(void *, int);
+    int (*direct)(void *, void *);
+    int (*queryGLX)(void *, void *, int, int *);
+    void **(*chooseGLX)(void *, int, const int *, int *);
+    int (*freeConfigs)(void *);
+    void *(*createGLX)(void *, void *, void *, int, const int *);
+};
+
+static BtrcSharedGLHandle sharedAllocate(void);
+static SharedCalls* sharedCalls(BtrcSharedGLHandle owner);
+static bool sharedConfigure(BtrcSharedGLHandle owner);
+
+static Procedure symbol(SharedCalls *s, const char *name) {
     void *address = dlsym(RTLD_DEFAULT, name);
     Procedure proc;
     _Static_assert(sizeof(proc) == sizeof(address), "GL procedure ABI");
@@ -64,124 +78,60 @@ static Procedure symbol(Shared *s, const char *name) {
     memcpy(&(field), &entry, sizeof entry); \
 } while (0)
 
-#if defined(__APPLE__)
-static int share(Shared *s) {
-    void *(*format)(void *);
-    int (*create)(void *, void *, void **);
+static bool sharedLoadCGL(BtrcSharedGLHandle owner, struct SharedSetup* setup) {
+    SharedCalls* s = sharedCalls(owner);
     GET(s->current, "CGLGetCurrentContext");
     GET(s->bind, "CGLSetCurrentContext");
     GET(s->destroy, "CGLDestroyContext");
-    GET(format, "CGLGetPixelFormat");
-    GET(create, "CGLCreateContext");
-    s->parent = s->current();
-    if (!s->parent) return 0;
-    void *pixelFormat = format(s->parent);
-    return pixelFormat && create(pixelFormat, s->parent, &s->worker) == 0 && s->worker;
+    GET(setup->format, "CGLGetPixelFormat");
+    GET(setup->createCGL, "CGLCreateContext");
+    return true;
 }
 
-static int makeCurrent(Shared *s, void *context) { return s->bind(context) == 0; }
-static void release(Shared *s) { s->destroy(s->worker); }
-#else
-static int shareEGL(Shared *s) {
-    void *(*display)(void);
-    unsigned (*query)(void *, void *, int, int *);
-    unsigned (*choose)(void *, const int *, void **, int, int *);
-    void *(*create)(void *, void *, void *, const int *);
-    const char *(*extensions)(void *, int);
+static bool sharedLoadEGL(BtrcSharedGLHandle owner, struct SharedSetup* setup) {
+    SharedCalls* s = sharedCalls(owner);
     GET(s->current, "eglGetCurrentContext");
-    GET(display, "eglGetCurrentDisplay");
-    GET(query, "eglQueryContext");
-    GET(choose, "eglChooseConfig");
-    GET(create, "eglCreateContext");
+    GET(setup->display, "eglGetCurrentDisplay");
+    GET(setup->queryEGL, "eglQueryContext");
+    GET(setup->chooseEGL, "eglChooseConfig");
+    GET(setup->createEGL, "eglCreateContext");
     GET(s->queryApi, "eglQueryAPI");
     GET(s->bindApi, "eglBindAPI");
     GET(s->eglBind, "eglMakeCurrent");
     GET(s->eglDestroy, "eglDestroyContext");
-    GET(extensions, "eglQueryString");
+    GET(setup->extensions, "eglQueryString");
     GET(s->eglProc, "eglGetProcAddress");
-    s->parent = s->current();
-    s->display = display();
-    if (!s->parent || !s->display || s->queryApi() != 0x30A2 /* EGL_OPENGL_API */) return 0;
-    const char *ext = extensions(s->display, 0x3055);
-    if (!ext || !strstr(ext, "EGL_KHR_surfaceless_context")) return 0;
-    int id = 0, count = 0;
-    void *config = NULL;
-    if (!query(s->display, s->parent, 0x3028, &id)) return 0;
-    const int filter[] = { id ? 0x3028 : 0x3040, id ? id : 8, 0x3038 };
-    if (!choose(s->display, filter, &config, 1, &count) || !count) return 0;
-    /* Request low priority only when the driver provides it. */
-    const int core[] = { 0x3098, 3, 0x30FB, 3, 0x30FD, 1,
-                         strstr(ext, "EGL_IMG_context_priority") ? 0x3100 : 0x3038, 0x3103, 0x3038 };
-    s->worker = create(s->display, config, s->parent, core);
-    if (!s->worker) s->worker = create(s->display, config, s->parent, NULL);
-    return s->worker != NULL;
+    return true;
 }
 
-static int shareGLX(Shared *s) {
-    void *(*display)(void);
-    int (*direct)(void *, void *);
-    int (*query)(void *, void *, int, int *);
-    void **(*choose)(void *, int, const int *, int *);
-    int (*freeConfigs)(void *);
-    void *(*create)(void *, void *, void *, int, const int *);
+static bool sharedLoadGLX(BtrcSharedGLHandle owner, struct SharedSetup* setup) {
+    SharedCalls* s = sharedCalls(owner);
+    memset(s, 0, sizeof *s); /* Discard a partial EGL resolution. */
     GET(s->current, "glXGetCurrentContext");
-    GET(display, "glXGetCurrentDisplay");
-    GET(direct, "glXIsDirect");
-    GET(query, "glXQueryContext");
-    GET(choose, "glXChooseFBConfig");
+    GET(setup->display, "glXGetCurrentDisplay");
+    GET(setup->direct, "glXIsDirect");
+    GET(setup->queryGLX, "glXQueryContext");
+    GET(setup->chooseGLX, "glXChooseFBConfig");
     GET(s->glxBind, "glXMakeContextCurrent");
     GET(s->glxDestroy, "glXDestroyContext");
-    GET(freeConfigs, "XFree");
+    GET(setup->freeConfigs, "XFree");
     GET(s->glxProc, "glXGetProcAddressARB");
-    GET(create, "glXCreateContextAttribsARB");
-    s->parent = s->current();
-    s->display = display();
-    if (!s->parent || !s->display || !direct(s->display, s->parent)) return 0;
-    int id = 0, screen = 0, count = 0;
-    if (query(s->display, s->parent, 0x8013, &id) || query(s->display, s->parent, 0x800C, &screen)) return 0;
-    const int filter[] = { 0x8013, id, 0 };
-    void **configs = choose(s->display, screen, filter, &count);
-    const int core[] = { 0x2091, 3, 0x2092, 3, 0x9126, 1, 0 };
-    if (configs && count) s->worker = create(s->display, configs[0], s->parent, 1, core);
-    if (configs) freeConfigs(configs);
-    return s->worker != NULL;
+    GET(setup->createGLX, "glXCreateContextAttribsARB");
+    return true;
 }
 
-static int share(Shared *s) {
-    if (shareEGL(s)) return 1;
-    memset(s, 0, sizeof *s);
-    return shareGLX(s);
-}
-
-static int makeCurrent(Shared *s, void *context) {
-    if (s->glxBind) return s->glxBind(s->display, 0, 0, context);
-    if (context) {
-        s->previousApi = s->queryApi();
-        if (!s->bindApi(0x30A2)) return 0;
-    }
-    int ok = s->eglBind(s->display, NULL, NULL, context) != 0;
-    if (!context || !ok) s->bindApi(s->previousApi);
-    return ok;
-}
-
-static void release(Shared *s) {
-    if (s->glxDestroy) s->glxDestroy(s->display, s->worker);
-    else s->eglDestroy(s->display, s->worker);
-}
-#endif
-
-enum {
-    PACK = 0x88EB, PACK_BINDING = 0x88ED, READ_FBO = 0x8CA8, READ_BINDING = 0x8CAA,
-    READ_BUFFER = 0x0C02, COMPLETE = 0x9117, SIGNALED = 0x911A, TIMEOUT = 0x911B, SATISFIED = 0x911C
-};
-
-static int prepare(Shared *s, int capacity) {
+static bool sharedLoadSync(BtrcSharedGLHandle owner) {
+    SharedCalls* s = sharedCalls(owner);
     GET(s->fence, "glFenceSync");
     GET(s->wait, "glClientWaitSync");
     GET(s->deleteSync, "glDeleteSync");
     GET(s->flush, "glFlush");
     GET(s->finish, "glFinish");
-    if (!capacity) return 1;
+    return true;
+}
+
+static bool sharedLoadPixels(BtrcSharedGLHandle owner) {
+    SharedCalls* s = sharedCalls(owner);
     GET(s->error, "glGetError");
     GET(s->integer, "glGetIntegerv");
     GET(s->gen, "glGenBuffers");
@@ -193,97 +143,71 @@ static int prepare(Shared *s, int capacity) {
     GET(s->readBuffer, "glReadBuffer");
     GET(s->pixelStore, "glPixelStorei");
     GET(s->readPixels, "glReadPixels");
-    int previous = 0;
-    s->integer(PACK_BINDING, &previous);
-    s->gen(1, &s->buffer);
-    if (!s->buffer) return 0;
-    s->bindBuffer(PACK, s->buffer);
-    s->allocate(PACK, capacity, NULL, 0x88E1 /* GL_STREAM_READ */);
-    s->bindBuffer(PACK, (unsigned)previous);
-    s->capacity = capacity;
-    return !s->error();
+    return true;
 }
+
 #undef GET
 
-BtrcSharedGLHandle btrcSharedGLCreate(int capacity) {
-    if (capacity < 0) return NULL;
-    Shared *s = calloc(1, sizeof *s);
-    if (s && (!share(s) || !prepare(s, capacity))) {
-        btrcSharedGLDestroy(s);
-        return NULL;
-    }
-    return s;
+/* Adapters for the platform's typed function pointers. */
+#define sharedCurrent(s) sharedCalls(s)->current()
+#define sharedDisplay(c) (c)->display()
+#define sharedPixelFormat(c, p) (c)->format(p)
+#define sharedCreateCGL(c, f, p, w) (c)->createCGL(f, p, w)
+#define sharedBindCGL(s, ctx) sharedCalls(s)->bind(ctx)
+#define sharedDestroyCGL(s) sharedCalls(s)->destroy((s)->worker)
+#define sharedQueryApi(s) sharedCalls(s)->queryApi()
+#define sharedBindApi(s, api) sharedCalls(s)->bindApi(api)
+#define sharedExtensions(c, d) (c)->extensions(d, 0x3055)
+#define sharedQueryEGL(c, d, p, a, v) (c)->queryEGL(d, p, a, v)
+#define sharedChooseEGL(c, d, f, cfg, n) (c)->chooseEGL(d, f, cfg, 1, n)
+#define sharedCreateEGL(c, d, cfg, p, a) (c)->createEGL(d, cfg, p, a)
+#define sharedBindEGL(s, ctx) sharedCalls(s)->eglBind((s)->display, NULL, NULL, ctx)
+#define sharedDestroyEGL(s) sharedCalls(s)->eglDestroy((s)->display, (s)->worker)
+#define sharedDirect(c, d, p) (c)->direct(d, p)
+#define sharedQueryGLX(c, d, p, a, v) (c)->queryGLX(d, p, a, v)
+#define sharedChooseGLX(c, d, screen, f, n) (c)->chooseGLX(d, screen, f, n)
+#define sharedCreateGLX(c, d, cfg, p, a) (c)->createGLX(d, cfg, p, 1, a)
+#define sharedFreeConfigs(c, cfg) (c)->freeConfigs(cfg)
+#define sharedBindGLX(s, ctx) sharedCalls(s)->glxBind((s)->display, 0, 0, ctx)
+#define sharedDestroyGLX(s) sharedCalls(s)->glxDestroy((s)->display, (s)->worker)
+#define sharedFence(s, condition) sharedCalls(s)->fence(condition, 0)
+#define sharedWait(s, sync) sharedCalls(s)->wait(sync, 0, 0)
+#define sharedDeleteSync(s, sync) sharedCalls(s)->deleteSync(sync)
+#define sharedFlush(s) sharedCalls(s)->flush()
+#define sharedFinish(s) sharedCalls(s)->finish()
+#define sharedError(s) sharedCalls(s)->error()
+#define sharedInteger(s, key, value) sharedCalls(s)->integer(key, value)
+#define sharedGenBuffer(s, buffer) sharedCalls(s)->gen(1, buffer)
+#define sharedDeleteBuffer(s, buffer) sharedCalls(s)->deleteBuffers(1, buffer)
+#define sharedBindBuffer(s, target, buffer) sharedCalls(s)->bindBuffer(target, buffer)
+#define sharedBufferData(s, target, size, usage) sharedCalls(s)->allocate(target, size, NULL, usage)
+#define sharedCopyBuffer(s, target, size, bytes) sharedCalls(s)->copy(target, 0, size, bytes)
+#define sharedBindFramebuffer(s, target, fb) sharedCalls(s)->bindFramebuffer(target, fb)
+#define sharedReadBuffer(s, source) sharedCalls(s)->readBuffer(source)
+#define sharedPixelStore(s, key, value) sharedCalls(s)->pixelStore(key, value)
+#define sharedReadPixels(s, w, h) sharedCalls(s)->readPixels(0, 0, w, h, 0x1908, 0x1401, NULL)
+#include "SharedGLPolicy.generated.h"
+
+/* The state and GL dispatch table share a single allocation. */
+typedef struct SharedStorage {
+    BtrcSharedGL owner;
+    SharedCalls calls;
+} SharedStorage;
+
+static BtrcSharedGLHandle sharedAllocate(void) {
+    SharedStorage* storage = calloc(1, sizeof *storage);
+    return storage == NULL ? NULL : &storage->owner;
 }
 
-void btrcSharedGLDestroy(Shared *s) {
-    if (!s) return;
-    if (s->worker) {
-        int rebound = !s->current() && makeCurrent(s, s->worker);
-        if (rebound || s->current() == s->parent) {
-            if (s->sync) s->deleteSync(s->sync);
-            if (s->buffer) s->deleteBuffers(1, &s->buffer);
-        }
-        if (rebound) makeCurrent(s, NULL);
-        release(s);
-    }
-    free(s);
+static SharedCalls* sharedCalls(BtrcSharedGLHandle owner) {
+    return &((SharedStorage*)owner)->calls;
 }
 
-int btrcSharedGLCurrent(Shared *s) { return s && s->current() == s->parent; }
-int btrcSharedGLBind(Shared *s) { return s && !s->current() && makeCurrent(s, s->worker); }
-
-int btrcSharedGLPublish(Shared *s) {
-    if (!s || s->current() != s->worker) return 0;
-    s->sync = s->fence(COMPLETE, 0);
-    if (s->sync) s->flush();
-    else s->finish(); /* Failure recovery stays on the worker. */
-    return makeCurrent(s, NULL) && s->sync;
-}
-
-int btrcSharedGLPoll(Shared *s) {
-    if (!btrcSharedGLCurrent(s) || !s->sync) return -1;
-    unsigned status = s->wait(s->sync, 0, 0);
-    if (status == TIMEOUT) return 0;
-    s->deleteSync(s->sync);
-    s->sync = NULL;
-    return status == SIGNALED || status == SATISFIED ? 1 : -1;
-}
-
-int btrcSharedGLRead(Shared *s, unsigned framebuffer, unsigned source, int width, int height) {
-    if (!btrcSharedGLCurrent(s) || s->sync || !s->buffer || width < 1 || height < 1 ||
-        width > s->capacity / 4 / height) return 0;
-    /* The read selector belongs to its framebuffer. Save it after binding
-     * the source, then restore it before returning to the caller's FBO. */
-    static const unsigned packs[] = {0x0D00, 0x0D01, 0x0D02, 0x806C, 0x0D04, 0x0D03, 0x806B, 0x0D05};
-    int values[8] = {0}, buffer = 0, previous = 0, selector = 0;
-    s->integer(PACK_BINDING, &buffer);
-    s->integer(READ_BINDING, &previous);
-    s->bindFramebuffer(READ_FBO, framebuffer);
-    s->integer(READ_BUFFER, &selector);
-    s->readBuffer(source);
-    s->bindBuffer(PACK, s->buffer);
-    for (int i = 0; i < 8; ++i) {
-        s->integer(packs[i], &values[i]);
-        s->pixelStore(packs[i], i == 7 ? 1 : 0);
-    }
-    s->readPixels(0, 0, width, height, 0x1908 /* RGBA */, 0x1401 /* UNSIGNED_BYTE */, NULL);
-    for (int i = 0; i < 8; ++i) s->pixelStore(packs[i], values[i]);
-    s->bindBuffer(PACK, (unsigned)buffer);
-    s->readBuffer((unsigned)selector);
-    s->bindFramebuffer(READ_FBO, (unsigned)previous);
-    if (s->error()) return 0;
-    s->length = width * height * 4;
-    s->sync = s->fence(COMPLETE, 0);
-    s->flush();
-    return s->sync != NULL;
-}
-
-int btrcSharedGLCopy(Shared *s, unsigned char *bytes, int length) {
-    if (!s || s->current() != s->worker || !bytes || s->length < 1 || length < s->length) return 0;
-    int previous = 0;
-    s->integer(PACK_BINDING, &previous);
-    s->bindBuffer(PACK, s->buffer);
-    s->copy(PACK, 0, s->length, bytes);
-    s->bindBuffer(PACK, (unsigned)previous);
-    return !s->error();
+static bool sharedConfigure(BtrcSharedGLHandle owner) {
+    SharedSetup setup;
+#if defined(__APPLE__)
+    return sharedAttach(owner, &setup, true);
+#else
+    return sharedAttach(owner, &setup, false);
+#endif
 }

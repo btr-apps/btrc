@@ -12,10 +12,13 @@ typedef enum {
     BTRC_LINE_BREAK_NO_MEMORY
 } BtrcLineBreakResult;
 
-typedef struct {
+/* The provider obtains the same named record from UnicodePolicy. */
+#ifndef BTRC_LINE_OPPORTUNITY_DEFINED
+typedef struct BtrcLineOpportunity {
     uint32_t byteOffset;
     bool mandatory;
 } BtrcLineOpportunity;
+#endif
 
 typedef struct {
     BtrcLineOpportunity *items;

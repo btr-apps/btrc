@@ -1,0 +1,192 @@
+//! Control policy shared by GTK and Qt. The application owns each value.
+//! Widgets report proposed edits and keep the value the application supplied.
+
+struct BtrcShimControl;
+@noThrow unsigned long long btrcShimTicksNS();
+@noThrow double fmin(double first, double second);
+@noThrow double fmax(double first, double second);
+@noThrow double ceil(double value);
+@noThrow size_t windowRgbaBytes(int width, int height);
+
+@noThrow
+void addressControlEvent(struct BtrcShimEvent* event, unsigned int id, unsigned int window) {
+	event->control = id;
+	event->window = window;
+	event->timestampNs = btrcShimTicksNS();
+}
+
+@noThrow
+void controlEvent(struct BtrcShimEvent* event, unsigned int type, int data, double value) {
+	event->type = type;
+	event->data1 = data;
+	event->value = value;
+}
+
+// App enablement and a select's item availability are independent.
+// Changing one cannot re-enable a control still blocked by the other.
+enum { CONTROL_DISABLED = 1, SELECT_UNAVAILABLE = 2 };
+
+@noThrow
+bool enableControl(int* disabled, int reason, bool enabled) {
+	*disabled = enabled ? *disabled & ~reason : *disabled | reason;
+	return *disabled == 0;
+}
+
+// A popup borrows the keyboard without ending focus on its owner.
+@noThrow
+unsigned int focusTransition(bool* focused, bool entered, bool popup) {
+	if (*focused == entered || (!entered && popup)) { return 0u; }
+	*focused = entered;
+	return entered ? BTRC_SHIM_EVENT_CONTROL_FOCUS_GAINED : BTRC_SHIM_EVENT_CONTROL_FOCUS_LOST;
+}
+
+// Preserve the cause of a dismissal even if a new popup opens before
+// the toolkit delivers the close event.
+enum { SELECT_CLOSED, SELECT_OPEN, SELECT_ESCAPED };
+
+@noThrow
+void escapeSelection(int* state) {
+	if (*state != SELECT_CLOSED) { *state = SELECT_ESCAPED; }
+}
+
+@noThrow
+int dismissSelection(int* state) {
+	if (*state == SELECT_CLOSED) { return -1; }
+	int escaped = *state == SELECT_ESCAPED ? 1 : 0;
+	*state = SELECT_CLOSED;
+	return escaped;
+}
+
+@noThrow
+bool previewCandidate(int state, int index) {
+	return state == SELECT_OPEN && index >= 0;
+}
+
+@noThrow
+bool textPresent(const char* text) { return text != null && text[0] != 0; }
+
+@noThrow
+const char* controlText(const char* text) { return text == null ? (const char*)"" : text; }
+
+enum { CONTROL_LEADING, CONTROL_CENTER, CONTROL_TRAILING };
+enum { BUTTON_PLAIN, BUTTON_PRIMARY, BUTTON_DESTRUCTIVE, BUTTON_SUBTLE };
+enum { SEGMENT_HEIGHT = 34 };
+
+@noThrow
+int controlAlignment(int alignment) {
+	return alignment == CONTROL_CENTER || alignment == CONTROL_TRAILING ? alignment : CONTROL_LEADING;
+}
+
+@noThrow
+int colorChannel(int component) {
+	return component < 0 ? 0 : component > 255 ? 255 : component;
+}
+
+@noThrow
+double unitValue(double value) {
+	return value < 0.0 ? 0.0 : value > 1.0 ? 1.0 : value;
+}
+
+@noThrow
+bool validPicture(const unsigned char* pixels, int width, int height) {
+	return pixels != null && width <= 2147483647 / 4 && windowRgbaBytes(width, height) != (size_t)0;
+}
+
+// Both renderers inset the stroke by half its width. Limit the outer
+// radius before shrinking it for the inner path.
+struct FillGeometry {
+	double radius;
+	double inset;
+	double innerRadius;
+};
+
+@noThrow
+void fitBorder(struct FillGeometry* border, double width, double height, double radius, double stroke) {
+	border->radius = fmin(radius, fmin(width, height) * 0.5);
+	border->inset = stroke * 0.5;
+	border->innerRadius = fmax(0.0, border->radius - border->inset);
+}
+
+// A native range may distinguish left/right, up/down and relative steps.
+// The control contract has a single pair for each step size.
+struct SliderSteps {
+	int backward;
+	int forward;
+	int previousPage;
+	int nextPage;
+};
+
+@noThrow @realtime
+int sliderAction(int action, int start, int end, Span<const struct SliderSteps> steps) {
+	if (action == start) { return BTRC_SHIM_SLIDER_START; }
+	if (action == end) { return BTRC_SHIM_SLIDER_END; }
+	for (size_t i = 0; i < steps.length; i++) {
+		struct SliderSteps pair = steps[i];
+		if (action == pair.backward) { return BTRC_SHIM_SLIDER_STEP_BACKWARD; }
+		if (action == pair.forward) { return BTRC_SHIM_SLIDER_STEP_FORWARD; }
+		if (action == pair.previousPage) { return BTRC_SHIM_SLIDER_PAGE_BACKWARD; }
+		if (action == pair.nextPage) { return BTRC_SHIM_SLIDER_PAGE_FORWARD; }
+	}
+	return BTRC_SHIM_SLIDER_JUMP;
+}
+
+// A symbol is a series of paths in points from its top left.
+// Width zero fills the path with the button's current text color.
+enum { SHAPE_LINE, SHAPE_TRIANGLE, SHAPE_RECTANGLE, SHAPE_CIRCLE };
+
+struct SymbolShape {
+	int kind;
+	double a;
+	double b;
+	double c;
+	double d;
+	double e;
+	double f;
+	double width;
+};
+
+@noThrow @realtime
+struct SymbolShape symbolShapeAt(Span<const struct SymbolShape> shapes, size_t index) {
+	return shapes[index];
+}
+
+@noThrow void appendControlShape(struct BtrcShimControl* button, const struct SymbolShape* shape);
+
+@noThrow
+int symbolPixels(double side, double density) {
+	return (int)ceil(side * density);
+}
+
+@noThrow
+void addShape(struct BtrcShimControl* button, int kind, double a, double b, double c, double d, double e, double f, double width) {
+	struct SymbolShape shape;
+	shape.kind = kind;
+	shape.a = a;
+	shape.b = b;
+	shape.c = c;
+	shape.d = d;
+	shape.e = e;
+	shape.f = f;
+	shape.width = width;
+	appendControlShape(button, &shape);
+}
+
+@noThrow
+void btrcShimButtonSymbolLine(struct BtrcShimControl* button, double x0, double y0, double x1, double y1, double width) {
+	addShape(button, SHAPE_LINE, x0, y0, x1, y1, 0.0, 0.0, width);
+}
+
+@noThrow
+void btrcShimButtonSymbolTriangle(struct BtrcShimControl* button, double x0, double y0, double x1, double y1, double x2, double y2) {
+	addShape(button, SHAPE_TRIANGLE, x0, y0, x1, y1, x2, y2, 0.0);
+}
+
+@noThrow
+void btrcShimButtonSymbolRectangle(struct BtrcShimControl* button, double x, double y, double width, double height, double radius, double stroke) {
+	addShape(button, SHAPE_RECTANGLE, x, y, width, height, radius, 0.0, stroke);
+}
+
+@noThrow
+void btrcShimButtonSymbolCircle(struct BtrcShimControl* button, double centerX, double centerY, double radius, double stroke) {
+	addShape(button, SHAPE_CIRCLE, centerX, centerY, radius, 0.0, 0.0, 0.0, stroke);
+}

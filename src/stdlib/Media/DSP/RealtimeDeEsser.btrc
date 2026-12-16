@@ -71,7 +71,7 @@ class RealtimeDeEsser {
 
 	/// Threshold, range and mode automation reuse the prepared filters.
 	@realtime
-	class struct RealtimeDeEsserParams params(int sampleRate, float frequency, float thresholdDb, float rangeDb, float splitBand, struct RealtimeDeEsserParams* previous = null) {
+	class struct RealtimeDeEsserParams params(int sampleRate, float frequency, float thresholdDb, float rangeDb, float splitBand, const struct RealtimeDeEsserParams* previous = null) {
 		struct RealtimeDeEsserParams p = {};
 		if (sampleRate < 8000 || sampleRate > 768000) { return p; }
 		p.sampleRate = sampleRate;
@@ -160,17 +160,16 @@ class RealtimeDeEsser {
 	// Advance each control once per frame, independent of channel count.
 	@realtime
 	private class float detect(struct RealtimeDeEsserState* s, float left, float right) {
-		struct RealtimeDeEsserParams* p = &s->target;
 		s->primed = true;
 		EffectControls.next(&s->split);
 		RealtimeEq.advance(&s->low);
 		RealtimeEq.advance(&s->high);
-		s->threshold = EffectControls.smooth(s->threshold, p->threshold, p->detector.smoothingPole);
-		s->range = EffectControls.smooth(s->range, p->range, p->detector.smoothingPole);
+		s->threshold = EffectControls.smooth(s->threshold, s->target.threshold, s->target.detector.smoothingPole);
+		s->range = EffectControls.smooth(s->range, s->target.range, s->target.detector.smoothingPole);
 		var bp = RealtimeEq.processFrame(&s->detector, left, right);
 		float peak = Math.fmax(dspAbs(bp.left), dspAbs(bp.right));
 		float level = RealtimeEffectMath.levelDb(peak, true);
-		float pole = level > s->envelopeDb ? p->attack : p->releasePole;
+		float pole = level > s->envelopeDb ? s->target.attack : s->target.releasePole;
 		s->envelopeDb = dspPoleStep(s->envelopeDb, level, pole);
 		float over = s->envelopeDb - s->threshold;
 		float gr = over > 0.0f ? Math.fmin(s->range, over * 0.85f) : 0.0f;
@@ -197,7 +196,7 @@ class RealtimeDeEsser {
 	/// same interleaved span can provide the key, input and destination.
 	/// A shorter sidechain feeds silence through the detector's release.
 	@realtime
-	class bool processKeyedInto(struct RealtimeDeEsserState* s, Span<float> input, int inputChannels, Span<float> output, int outputChannels, int frames, Span<float> detector, int detectorChannels, struct RealtimeDeEsserExtras* extra = null) {
+	class bool processKeyedInto(struct RealtimeDeEsserState* s, Span<const float> input, int inputChannels, Span<float> output, int outputChannels, int frames, Span<const float> detector, int detectorChannels, struct RealtimeDeEsserExtras* extra = null) {
 		if (s == null || s->target.sampleRate <= 0 || detectorChannels < 0 || !detector.isValid()) { return false; }
 		if (!RealtimeEffectMath.fitsBlock(input, inputChannels, frames) || !RealtimeEffectMath.fitsBlock(output, outputChannels, frames)) { return false; }
 		int channels = inputChannels < outputChannels ? inputChannels : outputChannels;
@@ -212,16 +211,14 @@ class RealtimeDeEsser {
 			float r = 0.0f;
 			if ((size_t)i < keys) {
 				size_t key = (size_t)i * (size_t)detectorChannels;
-				detector.tryGet(key, &l);
-				if (detectorChannels > 1) { detector.tryGet(key + (size_t)1, &r); }
-				else { r = l; }
+				l = RealtimeEffectMath.sample(detector, key);
+				r = detectorChannels > 1 ? RealtimeEffectMath.sample(detector, key + (size_t)1) : l;
 			}
 			float gain = RealtimeDeEsser.detect(s, l, r);
 			size_t src = (size_t)i * (size_t)inputChannels;
 			size_t dst = (size_t)i * (size_t)outputChannels;
 			for (int c = 0; c < channels; c++) {
-				float x = 0.0f;
-				input.tryGet(src + (size_t)c, &x);
+				float x = RealtimeEffectMath.sample(input, src + (size_t)c);
 				struct DeEsserChannel* h = c < 2 ? &s->channels[c] : &extra->channels[c - 2];
 				float value = RealtimeDeEsser.channel(s, h, RealtimeEffectMath.studioSample(x, true), gain);
 				output.trySet(dst + (size_t)c, value);
@@ -231,7 +228,7 @@ class RealtimeDeEsser {
 	}
 
 	@realtime
-	class bool processInto(struct RealtimeDeEsserState* s, Span<float> input, int inputChannels, Span<float> output, int outputChannels, int frames, struct RealtimeDeEsserExtras* extra = null) {
+	class bool processInto(struct RealtimeDeEsserState* s, Span<const float> input, int inputChannels, Span<float> output, int outputChannels, int frames, struct RealtimeDeEsserExtras* extra = null) {
 		return RealtimeDeEsser.processKeyedInto(s, input, inputChannels, output, outputChannels, frames, input, inputChannels, extra);
 	}
 

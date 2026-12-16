@@ -1,0 +1,44 @@
+//! Resolve the three paths as one set. The no-backup directory is optional
+//! on older Android releases. An undersized buffer must still be reported.
+
+@noThrow char* getenv(const char* name);
+@noThrow size_t strlen(const char* text);
+@noThrow void* memcpy(void* destination, const void* source, size_t bytes);
+@noThrow int androidDirQuery(void* session, const char* method, char* out, size_t capacity);
+
+@noThrow
+int androidDirCopy(char* out, size_t capacity, const char* path) {
+	if (path == null) { return 0; }
+	size_t length = strlen(path);
+	if (length >= capacity) { return -1; }
+	memcpy(out, path, length + (size_t)1);
+	return 1;
+}
+
+@noThrow
+int androidDirs(void* session, char* state, size_t stateCap, char* cache, size_t cacheCap,
+	char* config, size_t configCap) {
+	if (state == null || cache == null || config == null || stateCap == (size_t)0 ||
+		cacheCap == (size_t)0 || configCap == (size_t)0) { return 0; }
+	if (session != null) {
+		int status = androidDirQuery(session, "getFilesDir", state, stateCap);
+		if (status != 1) { return status; }
+		status = androidDirQuery(session, "getCacheDir", cache, cacheCap);
+		if (status != 1) { return status; }
+		status = androidDirQuery(session, "getNoBackupFilesDir", config, configCap);
+		return status == 0 ? androidDirCopy(config, configCap, state) : status;
+	}
+	const char* filesPath = getenv("BTRC_ANDROID_FILES_DIR");
+	const char* cachePath = getenv("BTRC_ANDROID_CACHE_DIR");
+	const char* configPath = getenv("BTRC_ANDROID_CONFIG_DIR");
+	if (filesPath == null || filesPath[0] != '/' || cachePath == null || cachePath[0] != '/') { return 0; }
+	if (configPath == null || configPath[0] != '/') { configPath = filesPath; }
+	size_t filesLength = strlen(filesPath);
+	size_t cacheLength = strlen(cachePath);
+	size_t configLength = strlen(configPath);
+	if (filesLength >= stateCap || cacheLength >= cacheCap || configLength >= configCap) { return -1; }
+	memcpy(state, filesPath, filesLength + (size_t)1);
+	memcpy(cache, cachePath, cacheLength + (size_t)1);
+	memcpy(config, configPath, configLength + (size_t)1);
+	return 1;
+}

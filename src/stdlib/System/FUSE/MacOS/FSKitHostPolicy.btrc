@@ -1,0 +1,82 @@
+//! A connection carries one authenticated request. The resource determines
+//! the caller identity. Only the request payload needs a separate allocation.
+
+@noThrow void* malloc(size_t size);
+@noThrow void free(void* data);
+@noThrow void* memset(void* target, int value, size_t size);
+@noThrow int strncmp(const char* a, const char* b, size_t length);
+@noThrow int btrcFSKitTransfer(int fd, void* bytes, size_t count, int writing);
+@noThrow int btrcFSDispatch(struct BtrcFSHostState* host, const struct BtrcFSRequest* request, struct BtrcFSResult* result);
+@noThrow void btrcFSDisconnected(struct BtrcFSHostState* host);
+
+@noThrow bool fsDiskDevice(const char* path) {
+    if (path == null || strncmp(path, "/dev/disk", 9) != 0 || path[9] == 0) { return false; }
+    for (int i = 9; path[i] != 0; i++) {
+        if (path[i] < '0' || path[i] > '9') { return false; }
+    }
+    return true;
+}
+
+@noThrow bool fsValidRequest(const struct BtrcFSKitRequest* wire) {
+    if (wire->nameSize >= (unsigned int)BtrcFSMaxName || wire->otherSize >= (unsigned int)BtrcFSMaxName) { return false; }
+    if (wire->dataSize > (unsigned int)BtrcFSMaxData || wire->amount < 0 || wire->amount > BtrcFSMaxData) { return false; }
+    if (wire->operation == BTRC_FS_WRITE || wire->operation == BTRC_FS_SET_XATTR) {
+        return wire->dataSize == (unsigned int)wire->amount;
+    }
+    return true;
+}
+
+@noThrow int fsReceiveRequest(struct BtrcFSHostState* host, int fd, const struct BtrcFSKitResource* resource,
+    const struct BtrcFSKitRequest* wire, unsigned char* bytes, struct BtrcFSResult* result) {
+    char name[BtrcFSMaxName];
+    char other[BtrcFSMaxName];
+    int error = btrcFSKitTransfer(fd, name, (size_t)wire->nameSize, 0);
+    if (error == 0) { error = btrcFSKitTransfer(fd, other, (size_t)wire->otherSize, 0); }
+    if (error == 0) { error = btrcFSKitTransfer(fd, bytes, (size_t)wire->dataSize, 0); }
+    if (error != 0) { return error; }
+    if (wire->operation == BtrcFSKitDetach) {
+        btrcFSDisconnected(host);
+        return 0;
+    }
+    name[wire->nameSize] = 0;
+    other[wire->otherSize] = 0;
+    struct BtrcFSRequest request;
+    request.operation = wire->operation;
+    request.node = wire->node;
+    request.otherNode = wire->otherNode;
+    request.handle = wire->handle;
+    request.offset = wire->offset;
+    request.count = wire->count;
+    request.flags = wire->flags;
+    request.mode = wire->mode;
+    request.amount = wire->amount;
+    request.user = resource->allowOthers != 0 ? -1 : resource->uid;
+    request.group = resource->allowOthers != 0 ? -1 : resource->gid;
+    request.process = -1;
+    request.name = name;
+    request.otherName = other;
+    request.bytes = bytes;
+    request.attributes = wire->attributes;
+    return btrcFSDispatch(host, &request, result);
+}
+
+@noThrow void fsConnection(struct BtrcFSHostState* host, int fd, const struct BtrcFSKitResource* resource) {
+    struct BtrcFSKitRequest wire;
+    if (btrcFSKitTransfer(fd, &wire, sizeof(wire), 0) != 0 || !fsValidRequest(&wire)) { return; }
+    unsigned char* bytes = null;
+    if (wire.dataSize != 0u) {
+        bytes = (unsigned char*)malloc((size_t)wire.dataSize);
+        if (bytes == null) { return; }
+    }
+    struct BtrcFSResult result;
+    memset(&result, 0, sizeof(result));
+    struct BtrcFSKitReply reply;
+    reply.error = fsReceiveRequest(host, fd, resource, &wire, bytes, &result);
+    free(bytes);
+    reply.reply = result.reply;
+    reply.size = result.size;
+    if (btrcFSKitTransfer(fd, &reply, sizeof(reply), 1) == 0 && reply.error == 0) {
+        btrcFSKitTransfer(fd, result.data, (size_t)result.size, 1);
+    }
+    free(result.data);
+}

@@ -1,0 +1,755 @@
+//! Telemetry policy for the native shim. The caller owns clocks, locks,
+//! atomic counters and OS sampling. Only the snapshot copy is sorted.
+
+struct BtrcShimHitches {
+	unsigned long long over8;
+	unsigned long long over16;
+	unsigned long long over33;
+	unsigned long long over100;
+	unsigned long long over500;
+	double longest;
+};
+
+struct BtrcShimTimingRing {
+	unsigned int count;
+	unsigned int cursor;
+	double samples[2048];
+};
+
+struct BtrcShimFrameCounters {
+	unsigned long long frames;
+	unsigned long long dropped;
+	unsigned long long errors;
+	unsigned long long maxWaitNs;
+	unsigned long long retries;
+	double lastPresentedSec;
+};
+
+struct BtrcShimTimingStats {
+	double p50;
+	double p95;
+	double p99;
+	double maximum;
+	double fps;
+	double low1;
+	double low01;
+};
+
+@noThrow
+double btrcShimElapsedMs(unsigned long long startNs, unsigned long long endNs, unsigned long long pausedNs) {
+	if (endNs <= startNs || endNs - startNs <= pausedNs) { return 0.0; }
+	return (double)(endNs - startNs - pausedNs) / 1000000.0;
+}
+
+// Watchdog polls may update the high water mark repeatedly. Only a completed
+// delay or the single outstanding delay in a snapshot contributes counts.
+@noThrow
+bool btrcShimObserveHitch(struct BtrcShimHitches* totals, double ms, bool count) {
+	if (ms > totals->longest) { totals->longest = ms; }
+	if (count) {
+		if (ms >= 1000.0 / 120.0) { totals->over8++; }
+		if (ms >= 16.67) { totals->over16++; }
+		if (ms >= 33.33) { totals->over33++; }
+		if (ms >= 100.0) { totals->over100++; }
+		if (ms >= 500.0) { totals->over500++; }
+	}
+	return ms >= 100.0;
+}
+
+@noThrow
+double btrcShimDisplayHz(double reported) {
+	return reported > 0.0 ? reported : 120.0;
+}
+
+@noThrow
+void btrcShimAppendTiming(struct BtrcShimTimingRing* ring, double ms) {
+	unsigned int capacity = (unsigned int)(sizeof(ring->samples) / sizeof(double));
+	double* samples = ring->samples;
+	samples[ring->cursor] = ms;
+	ring->cursor++;
+	if (ring->cursor == capacity) { ring->cursor = 0; }
+	if (ring->count < capacity) { ring->count++; }
+}
+
+@noThrow
+void btrcShimRecordWait(struct BtrcShimFrameCounters* counters, struct BtrcShimTimingRing* ring, unsigned long long ns, int retried) {
+	if (ns > counters->maxWaitNs) { counters->maxWaitNs = ns; }
+	if (retried != 0) { counters->retries++; }
+	btrcShimAppendTiming(ring, (double)ns / 1000000.0);
+}
+
+@noThrow
+void btrcShimRecordInterval(struct BtrcShimFrameCounters* counters, struct BtrcShimTimingRing* ring, double nowSec, double intervalMs, double hz) {
+	counters->frames++;
+	double previous = counters->lastPresentedSec;
+	counters->lastPresentedSec = nowSec;
+	if (intervalMs < 0.0 && previous > 0.0 && nowSec >= previous) {
+		intervalMs = (nowSec - previous) * 1000.0;
+	}
+	if (intervalMs >= 0.0 && intervalMs < 60000.0) {
+		btrcShimAppendTiming(ring, intervalMs);
+		if (intervalMs > 1000.0 / btrcShimDisplayHz(hz) + 1.0) { counters->dropped++; }
+	}
+}
+
+@noThrow
+void btrcShimRecordExecution(struct BtrcShimFrameCounters* counters, struct BtrcShimTimingRing* ring, double ms, int hadError) {
+	if (hadError != 0) { counters->errors++; }
+	if (ms >= 0.0 && ms <= 1.7976931348623157e308) { btrcShimAppendTiming(ring, ms); }
+}
+
+// The bounded copy has no spare storage. A max heap sorts it in place
+// without allocating scratch memory or calling out to a comparator.
+@noThrow
+void btrcShimSiftTiming(double* samples, unsigned int root, unsigned int count) {
+	double value = samples[root];
+	while (root < count / 2U) {
+		unsigned int child = root * 2U + 1U;
+		if (child + 1U < count && samples[child] < samples[child + 1U]) { child++; }
+		if (value >= samples[child]) { break; }
+		samples[root] = samples[child];
+		root = child;
+	}
+	samples[root] = value;
+}
+
+@noThrow
+double btrcShimMeanFps(double sum, unsigned int count) {
+	double mean = sum / (double)count;
+	return mean > 0.000001 ? 1000.0 / mean : 0.0;
+}
+
+@noThrow
+double btrcShimLowTailFps(const double* samples, unsigned int count, unsigned int tail) {
+	double sum = 0.0;
+	for (unsigned int i = count - tail; i < count; i++) { sum += samples[i]; }
+	return btrcShimMeanFps(sum, tail);
+}
+
+// Nearest ranks use integer arithmetic
+// so a complete percentile bucket ends at that bucket's final sample.
+@noThrow
+void btrcShimSummarize(struct BtrcShimTimingRing* copy, struct BtrcShimTimingStats* output, bool pacing) {
+	unsigned int count = copy->count;
+	memset(output, 0, sizeof(struct BtrcShimTimingStats));
+	if (count == 0) { return; }
+	double* samples = copy->samples;
+	double sum = 0.0;
+	if (pacing) {
+		for (unsigned int i = 0; i < count; i++) { sum += samples[i]; }
+	}
+	for (unsigned int parent = count / 2U; parent > 0; parent--) {
+		btrcShimSiftTiming(samples, parent - 1U, count);
+	}
+	for (unsigned int last = count - 1U; last > 0; last--) {
+		double maximum = samples[0];
+		samples[0] = samples[last];
+		samples[last] = maximum;
+		btrcShimSiftTiming(samples, 0, last);
+	}
+	output->maximum = samples[count - 1U];
+	output->p95 = samples[(count * 95U - 1U) / 100U];
+	if (pacing) {
+		output->p50 = samples[(count - 1U) / 2U];
+		output->p99 = samples[(count * 99U - 1U) / 100U];
+		output->fps = btrcShimMeanFps(sum, count);
+		output->low1 = btrcShimLowTailFps(samples, count, (count - 1U) / 100U + 1U);
+		output->low01 = btrcShimLowTailFps(samples, count, (count - 1U) / 1000U + 1U);
+	}
+}
+
+// Reset and snapshot touch only live slots. Order is immaterial for the
+// distributions, even after the write cursor has wrapped.
+@noThrow
+void btrcShimClearTimings(struct BtrcShimTimingRing* ring) {
+	ring->count = 0;
+	ring->cursor = 0;
+}
+
+@noThrow
+void btrcShimCopyTimings(struct BtrcShimTimingRing* source, struct BtrcShimTimingRing* copy) {
+	copy->count = source->count;
+	copy->cursor = source->cursor;
+	double* input = source->samples;
+	double* output = copy->samples;
+	for (unsigned int i = 0; i < source->count; i++) { output[i] = input[i]; }
+}
+
+@noThrow void* malloc(size_t bytes);
+@noThrow void free(void* memory);
+@noThrow void* memcpy(void* destination, const void* source, size_t bytes);
+@noThrow void* memset(void* destination, int value, size_t bytes);
+@noThrow size_t strlen(const char* text);
+@noThrow void btrcJsonAppendStr(void* output, const char* text);
+@noThrow void btrcJsonAppendEscaped(void* output, const char* text);
+@noThrow void btrcJsonAppendFmt(void* output, const char* format, double value);
+
+struct BtrcShimTelemetryBuffer {
+	char* data;
+	size_t length;
+};
+
+@noThrow
+char* btrcShimStrdup(const char* text) {
+	if (text == (const char*)0) { return (char*)0; }
+	size_t bytes = strlen(text) + (size_t)1;
+	char* copy = (char*)malloc(bytes);
+	if (copy != (char*)0) { memcpy(copy, text, bytes); }
+	return copy;
+}
+
+// The receiver either takes ownership of the text or releases it.
+@noThrow
+struct BtrcShimTelemetryBuffer* btrcShimOwnText(char* text, size_t length) {
+	if (text == (char*)0) { return (struct BtrcShimTelemetryBuffer*)0; }
+	struct BtrcShimTelemetryBuffer* buffer = (struct BtrcShimTelemetryBuffer*)malloc(sizeof(struct BtrcShimTelemetryBuffer));
+	if (buffer == (struct BtrcShimTelemetryBuffer*)0) { free(text); return buffer; }
+	buffer->data = text;
+	buffer->length = length;
+	return buffer;
+}
+
+// A fixed FIFO of function/context pairs. Only its owner locks the queue
+// and invokes callbacks, always after removing an item and unlocking.
+struct BtrcShimPostRing {
+	int head;
+	int count;
+};
+
+@noThrow
+int btrcShimPostSlot(struct BtrcShimPostRing* ring, int capacity) {
+	if (ring->count >= capacity) { return -1; }
+	int slot = ring->head + ring->count;
+	ring->count++;
+	return slot >= capacity ? slot - capacity : slot;
+}
+
+@noThrow
+int btrcShimTakePost(struct BtrcShimPostRing* ring, int capacity) {
+	if (ring->count == 0) { return -1; }
+	int slot = ring->head;
+	ring->head = slot + 1 == capacity ? 0 : slot + 1;
+	ring->count--;
+	return slot;
+}
+
+struct BtrcShimStackLine {
+	char text[160];
+};
+
+struct BtrcShimHitchSample {
+	double timestampMs;
+	double durationMs;
+	unsigned int frameCount;
+	struct BtrcShimStackLine frames[24];
+};
+
+struct BtrcShimMetrics {
+	unsigned long long startNs;
+	double displayRefreshHz;
+	struct BtrcShimHitches hitches;
+	struct BtrcShimFrameCounters counters;
+	struct BtrcShimTimingRing present;
+	struct BtrcShimTimingRing execution;
+	struct BtrcShimTimingRing wait;
+	unsigned int sampleCount;
+	unsigned int sampleWrite;
+	struct BtrcShimHitchSample samples[16];
+};
+
+struct BtrcShimHostMetrics {
+	bool running;
+	int pid;
+	unsigned long long nowNs;
+	unsigned long long gpuBytes;
+	unsigned long long inputEvents;
+	double physMb;
+	double internalMb;
+	double compressedMb;
+	double cpuUserMs;
+	double cpuSysMs;
+};
+
+// The caller serializes the watchdog, timing rings and history under a
+// single lock. Sequence numbers cross the UI post ABI as pointer values.
+struct BtrcShimWatchdog {
+	uintptr_t sequence;
+	unsigned long long sentNs;
+	unsigned long long pausedAtNs;
+	unsigned long long pausedNs;
+	int pauseDepth;
+	int sampling;
+	bool pending;
+	bool sampled;
+};
+
+@noThrow
+bool btrcShimReportedHz(double hz) { return hz > 0.0 && hz <= 1.7976931348623157e308; }
+
+@noThrow
+void btrcShimSetHz(struct BtrcShimMetrics* metrics, double hz) {
+	if (btrcShimReportedHz(hz)) { metrics->displayRefreshHz = hz; }
+}
+
+@noThrow
+void btrcShimResetWatch(struct BtrcShimWatchdog* watch, unsigned long long nowNs) {
+	watch->sequence++;
+	watch->pending = false;
+	watch->sampled = false;
+	watch->pausedNs = 0ULL;
+	if (watch->pauseDepth > 0) { watch->pausedAtNs = nowNs; }
+}
+
+@noThrow
+void btrcShimResetMetrics(struct BtrcShimMetrics* metrics, struct BtrcShimWatchdog* watch, unsigned long long nowNs, double hz) {
+	metrics->startNs = nowNs;
+	metrics->sampleCount = 0U;
+	metrics->sampleWrite = 0U;
+	memset(&metrics->hitches, 0, sizeof(metrics->hitches));
+	memset(&metrics->counters, 0, sizeof(metrics->counters));
+	btrcShimClearTimings(&metrics->present);
+	btrcShimClearTimings(&metrics->execution);
+	btrcShimClearTimings(&metrics->wait);
+	btrcShimSetHz(metrics, hz);
+	btrcShimResetWatch(watch, nowNs);
+}
+
+@noThrow
+void btrcShimWatchPause(struct BtrcShimWatchdog* watch, unsigned long long nowNs) {
+	if (watch->pauseDepth == 0) { watch->pausedAtNs = nowNs; }
+	watch->pauseDepth++;
+}
+
+@noThrow
+void btrcShimWatchResume(struct BtrcShimWatchdog* watch, unsigned long long nowNs) {
+	if (watch->pauseDepth == 0) { return; }
+	watch->pauseDepth--;
+	if (watch->pauseDepth > 0) { return; }
+	if (watch->pending && nowNs >= watch->pausedAtNs) { watch->pausedNs += nowNs - watch->pausedAtNs; }
+	watch->pausedAtNs = 0ULL;
+}
+
+@noThrow
+double btrcShimPendingMs(const struct BtrcShimWatchdog* watch, unsigned long long nowNs) {
+	if (!watch->pending) { return 0.0; }
+	return btrcShimElapsedMs(watch->sentNs, watch->pauseDepth > 0 ? watch->pausedAtNs : nowNs, watch->pausedNs);
+}
+
+@noThrow
+struct BtrcShimHitches btrcShimHitchTotals(struct BtrcShimHitches hitches, const struct BtrcShimWatchdog* watch, unsigned long long nowNs) {
+	btrcShimObserveHitch(&hitches, btrcShimPendingMs(watch, nowNs), true);
+	return hitches;
+}
+
+// A poll can reserve a single mid-hitch sample. Its matching UI callback
+// records the completed delay and takes a sample only if no poll did.
+@noThrow
+double btrcShimWatchObserve(struct BtrcShimWatchdog* watch, struct BtrcShimHitches* hitches,
+	unsigned long long nowNs, bool acknowledge) {
+	double delay = btrcShimPendingMs(watch, nowNs);
+	if (acknowledge) { watch->pending = false; }
+	if (!btrcShimObserveHitch(hitches, delay, acknowledge) || watch->sampled) { return 0.0; }
+	watch->sampled = true;
+	watch->sampling++;
+	return delay;
+}
+
+@noThrow
+bool btrcShimWatchBegin(struct BtrcShimWatchdog* watch, unsigned long long nowNs) {
+	if (watch->pending || watch->pauseDepth != 0) { return false; }
+	watch->sequence++;
+	watch->sentNs = nowNs;
+	watch->pausedNs = 0ULL;
+	watch->sampled = false;
+	watch->pending = true;
+	return true;
+}
+
+@noThrow
+void btrcShimWatchSampled(struct BtrcShimWatchdog* watch, struct BtrcShimMetrics* metrics,
+	unsigned long long startNs, const struct BtrcShimHitchSample* sample) {
+	if (watch->sampling > 0) { watch->sampling--; }
+	if (startNs != metrics->startNs) { return; }
+	unsigned int capacity = (unsigned int)(sizeof(metrics->samples) / sizeof(struct BtrcShimHitchSample));
+	metrics->samples[metrics->sampleWrite] = *sample;
+	metrics->sampleWrite++;
+	if (metrics->sampleWrite == capacity) { metrics->sampleWrite = 0U; }
+	if (metrics->sampleCount < capacity) { metrics->sampleCount++; }
+}
+
+@noThrow
+void btrcShimReadMetrics(struct BtrcShimMetrics* source, struct BtrcShimMetrics* copy,
+	const struct BtrcShimWatchdog* watch, unsigned long long nowNs) {
+	copy->startNs = source->startNs;
+	copy->displayRefreshHz = source->displayRefreshHz;
+	copy->hitches = btrcShimHitchTotals(source->hitches, watch, nowNs);
+	copy->counters = source->counters;
+	btrcShimCopyTimings(&source->present, &copy->present);
+	btrcShimCopyTimings(&source->execution, &copy->execution);
+	btrcShimCopyTimings(&source->wait, &copy->wait);
+	unsigned int capacity = (unsigned int)(sizeof(source->samples) / sizeof(struct BtrcShimHitchSample));
+	copy->sampleCount = source->sampleCount;
+	unsigned int slot = source->sampleCount == capacity ? source->sampleWrite : 0U;
+	for (unsigned int i = 0U; i < source->sampleCount; i++) {
+		copy->samples[i] = source->samples[slot];
+		slot++;
+		if (slot == capacity) { slot = 0U; }
+	}
+}
+
+// Preserve full-width counters rather than converting them to doubles.
+@noThrow
+void btrcShimJsonCount(void* output, const char* prefix, unsigned long long value) {
+	char digits[21];
+	int start = 20;
+	digits[start] = (char)0;
+	while (true) {
+		start--;
+		digits[start] = (char)(48 + (int)(value % 10ULL));
+		value = value / 10ULL;
+		if (value == 0ULL) { break; }
+	}
+	btrcJsonAppendStr(output, prefix);
+	btrcJsonAppendStr(output, digits + start);
+}
+
+@noThrow
+double btrcShimMegabytes(unsigned long long bytes) {
+	return (double)bytes / (1024.0 * 1024.0);
+}
+
+@noThrow
+void btrcShimWriteSnapshot(void* j, struct BtrcShimMetrics* metrics, const struct BtrcShimHostMetrics* host) {
+	struct BtrcShimTimingStats frame;
+	struct BtrcShimTimingStats gpu;
+	struct BtrcShimTimingStats drawable;
+	btrcShimSummarize(&metrics->present, &frame, true);
+	btrcShimSummarize(&metrics->execution, &gpu, false);
+	btrcShimSummarize(&metrics->wait, &drawable, false);
+	double hz = btrcShimDisplayHz(metrics->displayRefreshHz);
+	double uptime = metrics->startNs == 0ULL ? 0.0 : btrcShimElapsedMs(metrics->startNs, host->nowNs, 0ULL);
+	const struct BtrcShimFrameCounters* counts = &metrics->counters;
+	double ratio = counts->frames == 0ULL ? 0.0 : (double)host->inputEvents / (double)counts->frames;
+	if (host->running) { btrcJsonAppendStr(j, "{\"running\":true"); }
+	else { btrcJsonAppendStr(j, "{\"running\":false"); }
+	btrcShimJsonCount(j, ",\"pid\":", (unsigned long long)host->pid);
+	btrcJsonAppendFmt(j, ",\"uptime_ms\":%.4f", uptime);
+	btrcJsonAppendFmt(j, ",\"display_refresh_hz\":%.4f", hz);
+	btrcJsonAppendFmt(j, ",\"vsync_budget_ms\":%.4f", 1000.0 / hz);
+	if (metrics->displayRefreshHz > 0.0) { btrcJsonAppendStr(j, ",\"display_refresh_reported\":true"); }
+	else { btrcJsonAppendStr(j, ",\"display_refresh_reported\":false"); }
+	btrcShimJsonCount(j, ",\"hitches_8ms\":", metrics->hitches.over8);
+	btrcShimJsonCount(j, ",\"hitches_16ms\":", metrics->hitches.over16);
+	btrcShimJsonCount(j, ",\"hitches_33ms\":", metrics->hitches.over33);
+	btrcShimJsonCount(j, ",\"hitches_100ms\":", metrics->hitches.over100);
+	btrcShimJsonCount(j, ",\"hitches_500ms\":", metrics->hitches.over500);
+	btrcJsonAppendFmt(j, ",\"max_hitch_ms\":%.4f", metrics->hitches.longest);
+	btrcShimJsonCount(j, ",\"frame_count\":", counts->frames);
+	btrcShimJsonCount(j, ",\"frames_presented\":", counts->frames);
+	btrcJsonAppendFmt(j, ",\"present_p50_ms\":%.4f", frame.p50);
+	btrcJsonAppendFmt(j, ",\"present_p95_ms\":%.4f", frame.p95);
+	btrcJsonAppendFmt(j, ",\"present_p99_ms\":%.4f", frame.p99);
+	btrcJsonAppendFmt(j, ",\"present_max_ms\":%.4f", frame.maximum);
+	btrcJsonAppendFmt(j, ",\"fps_avg\":%.4f", frame.fps);
+	btrcJsonAppendFmt(j, ",\"fps_1pct_low\":%.4f", frame.low1);
+	btrcJsonAppendFmt(j, ",\"fps_0_1pct_low\":%.4f", frame.low01);
+	btrcShimJsonCount(j, ",\"dropped_vsyncs\":", counts->dropped);
+	btrcShimJsonCount(j, ",\"gpu_exec_samples\":", (unsigned long long)metrics->execution.count);
+	btrcJsonAppendFmt(j, ",\"gpu_exec_p95_ms\":%.4f", gpu.p95);
+	btrcJsonAppendFmt(j, ",\"gpu_exec_max_ms\":%.4f", gpu.maximum);
+	btrcJsonAppendFmt(j, ",\"next_drawable_wait_p95_ms\":%.4f", drawable.p95);
+	btrcJsonAppendFmt(j, ",\"next_drawable_wait_max_ms\":%.4f", (double)counts->maxWaitNs / 1000000.0);
+	btrcShimJsonCount(j, ",\"drawable_retries\":", counts->retries);
+	btrcShimJsonCount(j, ",\"gpu_errors\":", counts->errors);
+	btrcShimJsonCount(j, ",\"input_events_received\":", host->inputEvents);
+	btrcJsonAppendFmt(j, ",\"coalesce_ratio\":%.4f", ratio);
+	btrcJsonAppendFmt(j, ",\"phys_footprint_mb\":%.4f", host->physMb);
+	btrcJsonAppendFmt(j, ",\"internal_mb\":%.4f", host->internalMb);
+	btrcJsonAppendFmt(j, ",\"compressed_mb\":%.4f", host->compressedMb);
+	btrcJsonAppendFmt(j, ",\"gpu_allocated_mb\":%.4f", btrcShimMegabytes(host->gpuBytes));
+	btrcJsonAppendFmt(j, ",\"cpu_user_ms\":%.4f", host->cpuUserMs);
+	btrcJsonAppendFmt(j, ",\"cpu_sys_ms\":%.4f", host->cpuSysMs);
+	btrcJsonAppendStr(j, ",\"hitch_samples\":[");
+	for (unsigned int i = 0U; i < metrics->sampleCount; i++) {
+		const struct BtrcShimHitchSample* sample = &metrics->samples[i];
+		if (i > 0U) { btrcJsonAppendStr(j, ","); }
+		btrcJsonAppendFmt(j, "{\"timestamp_ms\":%.4f", sample->timestampMs);
+		btrcJsonAppendFmt(j, ",\"duration_ms\":%.4f", sample->durationMs);
+		btrcJsonAppendStr(j, ",\"stack\":[");
+		for (unsigned int f = 0U; f < sample->frameCount; f++) {
+			if (f > 0U) { btrcJsonAppendStr(j, ","); }
+			btrcJsonAppendEscaped(j, sample->frames[f].text);
+		}
+		btrcJsonAppendStr(j, "]}");
+	}
+	btrcJsonAppendStr(j, "]}");
+}
+
+@noThrow void* realloc(void* memory, size_t bytes);
+@noThrow void* memmove(void* destination, const void* source, size_t bytes);
+@noThrow int strncmp(const char* a, const char* b, size_t length);
+@noThrow int strcmp(const char* a, const char* b);
+@noThrow unsigned long strtoul(const char* text, char** end, int base);
+
+// A request can arrive in fragments or share a read with later requests.
+// Scan each byte once. A returned line is borrowed until the next read.
+struct BtrcShimLines {
+	char* data;
+	unsigned int capacity;
+	unsigned int length;
+	unsigned int start;
+	unsigned int scan;
+};
+
+@noThrow
+unsigned int btrcShimReadRoom(struct BtrcShimLines* lines) {
+	if (lines->start > 0U) {
+		lines->length -= lines->start;
+		if (lines->length > 0U) { memmove(lines->data, lines->data + lines->start, (size_t)lines->length); }
+		lines->scan -= lines->start;
+		lines->start = 0U;
+	}
+	if (lines->length + 4096U >= lines->capacity) {
+		if (lines->capacity >= 4194304U) { return 0U; }
+		unsigned int capacity = lines->capacity == 0U ? 8192U : lines->capacity * 2U;
+		char* data = (char*)realloc(lines->data, (size_t)capacity);
+		if (data == (char*)0) { return 0U; }
+		lines->capacity = capacity;
+		lines->data = data;
+	}
+	return lines->capacity - lines->length - 1U;
+}
+
+@noThrow
+const char* btrcShimNextLine(struct BtrcShimLines* lines) {
+	while (lines->scan < lines->length) {
+		unsigned int end = lines->scan;
+		lines->scan++;
+		if (lines->data[end] != '\n') { continue; }
+		unsigned int start = lines->start;
+		lines->start = lines->scan;
+		if (end > start && lines->data[end - 1U] == '\r') { end--; }
+		lines->data[end] = (char)0;
+		if (lines->data[start] != (char)0) { return lines->data + start; }
+	}
+	return (const char*)0;
+}
+
+// Bare addresses are accepted only for loopback. Everything else without
+// the TCP prefix is a Unix socket path.
+@noThrow
+bool btrcShimLooksLikeTcpAddress(const char* address) {
+	return address != (const char*)0 && (strncmp(address, "tcp://", (size_t)6) == 0
+		|| strncmp(address, "127.0.0.1:", (size_t)10) == 0 || strncmp(address, "localhost:", (size_t)10) == 0);
+}
+
+@noThrow
+bool btrcShimParseTcpAddress(const char* address, char* host, size_t capacity, unsigned short* port) {
+	const char* first = address;
+	if (strncmp(first, "tcp://", (size_t)6) == 0) { first = first + 6; }
+	size_t colon = (size_t)0;
+	for (size_t i = (size_t)0; first[i] != (char)0; i++) {
+		if (first[i] == ':') { colon = i; }
+	}
+	if (colon == (size_t)0 || colon >= capacity) { return false; }
+	const char* digits = first + colon + 1;
+	if (*digits == (char)0) { return false; }
+	char* end = (char*)0;
+	unsigned long value = strtoul(digits, &end, 10);
+	if (end == (char*)0 || *end != (char)0 || value > 65535UL) { return false; }
+	memcpy(host, first, colon);
+	host[colon] = (char)0;
+	if (strcmp(host, "localhost") == 0) { memcpy(host, "127.0.0.1", (size_t)10); }
+	*port = (unsigned short)value;
+	return true;
+}
+
+@noThrow unsigned int btrcShimScreenshotBytes(int width, int height);
+@noThrow unsigned int btrcShimPngSize(int width, int height);
+@noThrow bool btrcShimEncodePng(unsigned char* png, unsigned int size, const unsigned char* rgba, int width, int height, unsigned long long* hash);
+@noThrow bool btrcShimTelemetryWriteBytes(const char* path, const char* data, size_t length);
+@noThrow char btrcJsonHex(unsigned int digit);
+
+// The UI places one owned response in the mailbox. The worker takes it
+// under the lock, then writes the PNG and formats the response unlocked.
+struct BtrcShimDriverReply {
+	bool ready;
+	char* json;
+	char* path;
+	unsigned char* rgba;
+	int width;
+	int height;
+	int requestId;
+	bool hasRequestId;
+};
+
+@noThrow
+void btrcShimClearReply(struct BtrcShimDriverReply* reply) {
+	free(reply->json);
+	free(reply->path);
+	free(reply->rgba);
+	memset(reply, 0, sizeof(struct BtrcShimDriverReply));
+}
+
+@noThrow
+void btrcShimTextReply(struct BtrcShimDriverReply* reply, const char* json) {
+	btrcShimClearReply(reply);
+	if (json == (const char*)0) { reply->json = btrcShimStrdup("{\"ok\":true}"); }
+	else { reply->json = btrcShimStrdup(json); }
+	reply->ready = true;
+}
+
+@noThrow
+struct BtrcShimDriverReply btrcShimScreenshotReply(int requestId, bool hasRequestId, const char* path,
+	const unsigned char* rgba, int width, int height) {
+	struct BtrcShimDriverReply reply;
+	memset(&reply, 0, sizeof(struct BtrcShimDriverReply));
+	unsigned int bytes = btrcShimScreenshotBytes(width, height);
+	if (bytes > 0U && rgba != (const unsigned char*)0 && path != (const char*)0 && *path != (char)0) {
+		reply.path = btrcShimStrdup(path);
+		reply.rgba = (unsigned char*)malloc((size_t)bytes);
+		if (reply.path != (char*)0 && reply.rgba != (unsigned char*)0) {
+			memcpy(reply.rgba, rgba, (size_t)bytes);
+			reply.width = width;
+			reply.height = height;
+			reply.requestId = requestId;
+			reply.hasRequestId = hasRequestId;
+			reply.ready = true;
+			return reply;
+		}
+	}
+	btrcShimTextReply(&reply, "{\"ok\":false,\"error\":\"screenshot capture failed\"}");
+	return reply;
+}
+
+// Take a response without discarding the data just transferred to the worker.
+@noThrow
+struct BtrcShimDriverReply btrcShimTakeReply(struct BtrcShimDriverReply* source) {
+	struct BtrcShimDriverReply reply = *source;
+	memset(source, 0, sizeof(struct BtrcShimDriverReply));
+	if (reply.json == (char*)0 && reply.rgba == (unsigned char*)0) {
+		reply.json = btrcShimStrdup("{\"ok\":false,\"error\":\"driver closed before response\"}");
+	}
+	return reply;
+}
+
+@noThrow
+void btrcShimWriteShotOnWorker(void* j, struct BtrcShimDriverReply* reply) {
+	unsigned int size = btrcShimPngSize(reply->width, reply->height);
+	unsigned char* png = size == 0U ? (unsigned char*)0 : (unsigned char*)malloc((size_t)size);
+	unsigned long long hash = 0ULL;
+	bool written = png != (unsigned char*)0 && btrcShimEncodePng(png, size, reply->rgba, reply->width, reply->height, &hash)
+		&& btrcShimTelemetryWriteBytes(reply->path, (const char*)png, (size_t)size);
+	free(png);
+	if (!written) {
+		btrcJsonAppendStr(j, "{\"ok\":false,\"error\":\"failed to write PNG file\"}");
+	} else {
+		btrcJsonAppendStr(j, "{");
+		if (reply->hasRequestId) {
+			long long id = (long long)reply->requestId;
+			if (id < 0LL) { btrcShimJsonCount(j, "\"id\":-", (unsigned long long)(-id)); }
+			else { btrcShimJsonCount(j, "\"id\":", (unsigned long long)id); }
+			btrcJsonAppendStr(j, ",");
+		}
+		btrcJsonAppendStr(j, "\"ok\":true,\"path\":");
+		btrcJsonAppendEscaped(j, reply->path);
+		btrcShimJsonCount(j, ",\"width\":", (unsigned long long)reply->width);
+		btrcShimJsonCount(j, ",\"height\":", (unsigned long long)reply->height);
+		char hex[17];
+		hex[16] = (char)0;
+		for (int i = 15; i >= 0; i--) {
+			hex[i] = btrcJsonHex((unsigned int)(hash & 15ULL));
+			hash = hash >> 4U;
+		}
+		btrcJsonAppendStr(j, ",\"hash\":\"");
+		btrcJsonAppendStr(j, hex);
+		btrcJsonAppendStr(j, "\"}");
+	}
+	btrcShimClearReply(reply);
+}
+
+// The platform reader supplies sorted load-relative addresses. Cache both
+// successful and missing tables so repeated stack frames do not reopen files.
+struct BtrcShimElfSymbol {
+	uintptr_t start;
+	uintptr_t size;
+	unsigned int name;
+};
+
+struct BtrcShimElfModule {
+	char path[512];
+	uintptr_t bias;
+	struct BtrcShimElfSymbol* symbols;
+	size_t symbolCount;
+	char* names;
+};
+
+struct BtrcShimElfCache {
+	unsigned int count;
+	struct BtrcShimElfModule modules[32];
+};
+
+@noThrow
+struct BtrcShimElfModule* btrcShimFindSymbols(struct BtrcShimElfCache* cache, const char* path,
+	uintptr_t bias, bool* added) {
+	*added = false;
+	for (unsigned int i = 0U; i < cache->count; i++) {
+		struct BtrcShimElfModule* entry = &cache->modules[i];
+		if (entry->bias == bias && strcmp(entry->path, path) == 0) { return entry; }
+	}
+	unsigned int capacity = (unsigned int)(sizeof(cache->modules) / sizeof(struct BtrcShimElfModule));
+	if (cache->count == capacity) { return (struct BtrcShimElfModule*)0; }
+	struct BtrcShimElfModule* module = &cache->modules[cache->count];
+	size_t length = strlen(path);
+	if (length >= sizeof(module->path)) { return (struct BtrcShimElfModule*)0; }
+	memcpy(module->path, path, length + (size_t)1);
+	module->bias = bias;
+	cache->count++;
+	*added = true;
+	return module;
+}
+
+@noThrow
+int btrcShimElfCompareSymbols(const void* a, const void* b) {
+	uintptr_t left = ((const struct BtrcShimElfSymbol*)a)->start;
+	uintptr_t right = ((const struct BtrcShimElfSymbol*)b)->start;
+	return left < right ? -1 : (left > right ? 1 : 0);
+}
+
+@noThrow
+const char* btrcShimResolveSymbol(const struct BtrcShimElfModule* module, uintptr_t pc, uintptr_t* offset) {
+	if (module == (const struct BtrcShimElfModule*)0 || pc < module->bias) { return (const char*)0; }
+	uintptr_t address = pc - module->bias;
+	size_t lo = (size_t)0;
+	size_t hi = module->symbolCount;
+	while (lo < hi) {
+		size_t mid = lo + ((hi - lo) >> (size_t)1);
+		if (module->symbols[mid].start <= address) { lo = mid + (size_t)1; }
+		else { hi = mid; }
+	}
+	if (lo == (size_t)0) { return (const char*)0; }
+	const struct BtrcShimElfSymbol* found = &module->symbols[lo - (size_t)1];
+	*offset = address - found->start;
+	if (found->size != (uintptr_t)0 && *offset >= found->size) { return (const char*)0; }
+	return module->names + found->name;
+}
+
+@noThrow
+bool btrcShimBuildId(const unsigned char* note, size_t length, char* hex, size_t capacity) {
+	if (note == (const unsigned char*)0 || length <= (size_t)12) { return false; }
+	unsigned int nameBytes = 0U;
+	unsigned int idBytes = 0U;
+	memcpy(&nameBytes, note, (size_t)4);
+	memcpy(&idBytes, note + 4, (size_t)4);
+	if ((size_t)nameBytes > length - (size_t)12 || idBytes < 2U || idBytes > 64U) { return false; }
+	if ((size_t)(2U * idBytes) >= capacity) { return false; }
+	size_t offset = (size_t)12 + (((size_t)nameBytes + (size_t)3) & ~(size_t)3);
+	if (offset > length || (size_t)idBytes > length - offset) { return false; }
+	const unsigned char* id = note + offset;
+	for (unsigned int b = 0U; b < idBytes; b++) {
+		hex[b * 2U] = btrcJsonHex((unsigned int)id[b] >> 4U);
+		hex[b * 2U + 1U] = btrcJsonHex((unsigned int)id[b] & 15U);
+	}
+	hex[2U * idBytes] = (char)0;
+	return true;
+}

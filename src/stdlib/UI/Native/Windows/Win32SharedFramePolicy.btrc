@@ -1,0 +1,120 @@
+//! Shared textures keep their last visible dimensions until a replacement
+//! presents. Announcements count messages, even if a wake is coalesced.
+
+@noThrow int MulDiv(int value, int numerator, int denominator);
+@noThrow bool btrcWinPush(const struct BtrcShimEvent* event, const char* text);
+@noThrow void winFrameWatch(void* host, bool start);
+@noThrow bool winFrameWaiting(void* host);
+@noThrow bool winFrameRead(void* host, void* message);
+@noThrow bool winFrameImport(void* host, const void* message);
+@noThrow void winFrameReply(void* host, bool accepted);
+@noThrow void winFrameLayout(void* host);
+@noThrow int winFrameSwap(void* host);
+@noThrow void winFrameHide(void* host);
+
+struct WinFrame {
+	int width;
+	int height;
+	unsigned int id;
+	unsigned int window;
+	unsigned int announcements;
+	bool announcing;
+	bool counted;
+};
+
+struct WinFrameArea {
+	int x;
+	int y;
+	int width;
+	int height;
+};
+
+@noThrow
+struct WinFrameArea winFitFrame(const struct WinFrame* frame, int width, int height) {
+	struct WinFrameArea area = {};
+	area.width = width;
+	area.height = height;
+	if ((long long)width * frame->height > (long long)height * frame->width) {
+		area.width = MulDiv(height, frame->width, frame->height);
+	} else {
+		area.height = MulDiv(width, frame->height, frame->width);
+	}
+	area.x = (width - area.width) / 2;
+	area.y = (height - area.height) / 2;
+	return area;
+}
+
+@noThrow
+void winFrameReset(struct WinFrame* frame) {
+	frame->counted = false;
+	frame->announcements = 0;
+}
+
+@noThrow
+void winFrameWake(const struct WinFrame* frame) {
+	if (frame->window == 0 || frame->announcements == 0) { return; }
+	struct BtrcShimEvent event = {};
+	event.type = BTRC_SHIM_EVENT_CONTROL_ACTIVATED;
+	event.window = frame->window;
+	event.control = frame->id;
+	btrcWinPush(&event, null);
+}
+
+@noThrow
+void winFrameCount(struct WinFrame* frame, void* host) {
+	if (!frame->announcing || frame->counted || !winFrameWaiting(host)) { return; }
+	frame->counted = true;
+	frame->announcements++;
+	winFrameWake(frame);
+}
+
+@noThrow
+void winFrameAnnounce(struct WinFrame* frame, void* host, bool enabled, unsigned int window) {
+	frame->window = enabled ? window : 0;
+	if (enabled == frame->announcing) {
+		winFrameWake(frame);
+		return;
+	}
+	frame->announcing = enabled;
+	winFrameWatch(host, enabled);
+	if (enabled) { winFrameCount(frame, host); }
+	else { winFrameReset(frame); }
+}
+
+@noThrow
+bool winFrameTake(struct WinFrame* frame) {
+	if (frame->announcements == 0) { return false; }
+	frame->announcements--;
+	return true;
+}
+
+enum { WIN_FRAME_BUSY, WIN_FRAME_SHOWN, WIN_FRAME_LOST };
+
+@noThrow
+bool winFramePresent(struct WinFrame* frame, void* host, int width, int height) {
+	int oldWidth = frame->width;
+	int oldHeight = frame->height;
+	frame->width = width;
+	frame->height = height;
+	winFrameLayout(host);
+	int result = winFrameSwap(host);
+	if (result == WIN_FRAME_SHOWN) { return true; }
+	frame->width = result == WIN_FRAME_LOST ? 0 : oldWidth;
+	frame->height = result == WIN_FRAME_LOST ? 0 : oldHeight;
+	if (frame->width != 0) { winFrameLayout(host); }
+	else { winFrameHide(host); }
+	return false;
+}
+
+// A producer can submit again before receiving the acknowledgement. Peek
+// again because two signals on the same event can collapse into one.
+@noThrow
+bool winFrameReceive(struct WinFrame* frame, void* host, void* message) {
+	if (!winFrameWaiting(host)) { return false; }
+	frame->counted = false;
+	if (!winFrameRead(host, message)) { return false; }
+	bool accepted = winFrameImport(host, message);
+	winFrameReply(host, accepted);
+	winFrameCount(frame, host);
+	return accepted;
+}

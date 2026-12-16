@@ -123,8 +123,10 @@
   -- Annotations: built-in decorators listed here map to AT_<UPPER> tokens.
   -- Any other "@" followed by an identifier lexes as AT_CUSTOM for user
   -- @aspect classes and custom @effect / marker annotations. The analyzer
-  -- reserves one such name: @export("symbol") on a top-level @noThrow
-  -- function exports it from a shared library under that C symbol.
+  -- reserves @export("symbol") on a top-level @noThrow function to export
+  -- it from a shared library under that C symbol. It also reserves @unsafe
+  -- for functions and methods that use raw pointers or call unsafe code.
+  -- @unsafe takes no arguments and is forbidden in the standard library.
 
   @annotations {
     gpu           -- followed by a parenthesized stage (compute, vertex, pixel, stage): a GPU entry point

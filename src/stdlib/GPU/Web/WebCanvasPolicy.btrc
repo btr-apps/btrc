@@ -1,0 +1,35 @@
+//! A canvas source may outlive its caller's selector. Keep a single copy
+//! of each distinct selector for the page's lifetime.
+
+struct WgSelector {
+    struct WgSelector* next;
+};
+
+@noThrow void* malloc(size_t bytes);
+@noThrow size_t strlen(const char* text);
+@noThrow int strcmp(const char* left, const char* right);
+@noThrow void* memcpy(void* destination, const void* source, size_t bytes);
+
+@noThrow char* wg_keep_selector(struct WgSelector** head, const char* selector) {
+    for (struct WgSelector* entry = *head; entry != null; entry = entry->next) {
+        char* text = (char*)(entry + 1);
+        if (strcmp(text, selector) == 0) { return text; }
+    }
+    size_t length = strlen(selector);
+    if (length >= ~(size_t)0 - sizeof(struct WgSelector)) { return null; }
+    struct WgSelector* entry = (struct WgSelector*)malloc(sizeof(struct WgSelector) + length + (size_t)1);
+    if (entry == null) { return null; }
+    char* text = (char*)(entry + 1);
+    memcpy(text, selector, length + (size_t)1);
+    entry->next = *head;
+    *head = entry;
+    return text;
+}
+
+@noThrow struct BtrcGpuSurfaceSource wg_canvas_source(struct WgSelector** head, const char* selector) {
+    struct BtrcGpuSurfaceSource source = {};
+    if (selector == null || selector[0] == 0) { return source; }
+    source.first = wg_keep_selector(head, selector);
+    if (source.first != null) { source.kind = BTRC_GPU_SURFACE_WEB_CANVAS; }
+    return source;
+}

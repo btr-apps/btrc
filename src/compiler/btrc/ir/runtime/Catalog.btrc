@@ -1,5 +1,6 @@
 /* Runtime-helper lookup and canonical selection over generated specifications. */
 
+import Library.System.Terminal.Console;
 
 import ../../generated/runtime/Catalog.btrc;
 import ../Model.btrc;
@@ -34,7 +35,7 @@ class RuntimeHelperCatalog {
 		while (index < self.rows.length) {
 			GeneratedRuntimeHelperRow row = self.rows.get(index);
 			if (self.indices.has(row.name)) {
-				fprintf(stderr, "internal compiler error: duplicate runtime helper '%s'\n", row.name);
+				Console.error(f"internal compiler error: duplicate runtime helper '{row.name}'");
 				exit(1);
 			}
 			self.indices.put(row.name, index);
@@ -44,7 +45,7 @@ class RuntimeHelperCatalog {
 			while (providedTypes != null && typeIndex < providedTypes.length) {
 				string providedType = providedTypes.get(typeIndex);
 				if (self.typeProviders.has(providedType)) {
-					fprintf(stderr, "internal compiler error: runtime type '%s' is provided by both '%s' and '%s'\n", providedType, self.typeProviders.get(providedType), row.name);
+					Console.error(f"internal compiler error: runtime type '{providedType}' is provided by both '{self.typeProviders.get(providedType)}' and '{row.name}'");
 					exit(1);
 				}
 				self.typeProviders.put(providedType, row.name);
@@ -56,7 +57,7 @@ class RuntimeHelperCatalog {
 			while (providedObjects != null && objectIndex < providedObjects.length) {
 				string providedObject = providedObjects.get(objectIndex);
 				if (self.objectProviders.has(providedObject)) {
-					fprintf(stderr, "internal compiler error: runtime object '%s' is provided by both '%s' and '%s'\n", providedObject, self.objectProviders.get(providedObject), row.name);
+					Console.error(f"internal compiler error: runtime object '{providedObject}' is provided by both '{self.objectProviders.get(providedObject)}' and '{row.name}'");
 					exit(1);
 				}
 				self.objectProviders.put(providedObject, row.name);
@@ -69,14 +70,14 @@ class RuntimeHelperCatalog {
 		while (index < self.intrinsicEffects.length) {
 			GeneratedIntrinsicEffectRow effect = self.intrinsicEffects.get(index);
 			if (self.intrinsicIndices.has(effect.provenance)) {
-				fprintf(stderr, "internal compiler error: duplicate compiler intrinsic '%s'\n", effect.provenance);
+				Console.error(f"internal compiler error: duplicate compiler intrinsic '{effect.provenance}'");
 				exit(1);
 			}
 			self.intrinsicIndices.put(effect.provenance, index);
 			if (effect.cCallee != "") { self.intrinsicTargets.put(effect.cCallee, true); }
 			if (effect.realtimeEffect == "safe" && effect.cCallee != "") {
 				if (self.realtimeIntrinsicTargets.has(effect.cCallee)) {
-					fprintf(stderr, "internal compiler error: compiler intrinsic C callee '%s' is owned by both '%s' and '%s'\n", effect.cCallee, self.realtimeIntrinsicTargets.get(effect.cCallee), effect.provenance);
+					Console.error(f"internal compiler error: compiler intrinsic C callee '{effect.cCallee}' is owned by both '{self.realtimeIntrinsicTargets.get(effect.cCallee)}' and '{effect.provenance}'");
 					exit(1);
 				}
 				self.realtimeIntrinsicTargets.put(effect.cCallee, effect.provenance);

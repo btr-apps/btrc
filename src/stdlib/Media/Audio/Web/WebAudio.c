@@ -7,7 +7,7 @@
  *   SPSC ring with Atomics control words and zero allocations per quantum.
  * - When SharedArrayBuffer is unavailable, the same AudioWorkletProcessor
  *   recycles a fixed pool of transferable Float32Array chunks over MessagePort.
- * - On native hosts (outside Emscripten), the same C11 session state machine,
+ * - On native hosts (outside Emscripten), the same btrc session state machine,
  *   entry-barrier stop, latency accounting, and quantum renderer run directly
  *   for strict C11 and ASan/UBSan testing alongside Node.js worklet verification. */
 #include "WebAudio.h"
@@ -17,257 +17,245 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum BtrcWebAudioStatus {
-    WebAudioOK = 0,
-    WebAudioInvalid = 1,
-    WebAudioStale = 2,
-    WebAudioMissing = 3,
-    WebAudioFormat = 4,
-    WebAudioDenied = 5,
-    WebAudioUnavailable = 6,
-    WebAudioWrongState = 7,
-    WebAudioBusy = 8,
-    WebAudioFailed = 9,
-    WebAudioIndeterminate = 10
-};
+#include <stdbool.h>
 
-enum {
-    WebAudioInputGap = 1u,
-    WebAudioOutputGap = 2u,
-    WebAudioMaxSessions = 16
-};
-
-struct BtrcWebAudioSession {
-    int slot;
-    int inputs;
-    int outputs;
-    int rate;
-    int frames;
-    int inputLatencyFrames;
-    int outputLatencyFrames;
-    unsigned long long epoch;
+/* The session and the callback gate are one allocation. Only this boundary
+ * touches atomics, calls the C function pointer or enters the browser. */
+typedef struct {
     BtrcWebAudioCallback callback;
-    atomic_int running;
-    atomic_int activeCallbacks;
-    atomic_int fault;
-    atomic_ullong inputFrame;
-    atomic_ullong outputFrame;
-    float *inputScratch;
-    float *outputScratch;
-};
+    atomic_int running, active, fault;
+    atomic_ullong frame;
+} WebGate;
 
-static atomic_ullong g_nextEpoch = 1;
-static struct BtrcWebAudioSession *g_sessions[WebAudioMaxSessions];
+static atomic_ullong nextEpoch = 1;
+static unsigned long long webEpochLoad(void) { return atomic_load_explicit(&nextEpoch, memory_order_relaxed); }
+static bool webEpochClaim(unsigned long long *value) {
+    return atomic_compare_exchange_weak_explicit(&nextEpoch, value, *value + 1, memory_order_relaxed, memory_order_relaxed);
+}
+static bool webBound(WebGate *gate) { return gate->callback.process != NULL; }
+static unsigned webCallbackSize(void) { return (unsigned)sizeof(BtrcWebAudioCallback); }
+static void webInstall(WebGate *gate, const void *data) { memcpy(&gate->callback, data, sizeof(gate->callback)); }
+static bool webAdmit(WebGate *gate) {
+    int idle = 0;
+    return atomic_compare_exchange_strong_explicit(&gate->running, &idle, 1, memory_order_acq_rel, memory_order_acquire);
+}
+static bool webRunning(WebGate *gate) { return atomic_load_explicit(&gate->running, memory_order_acquire) != 0; }
+static void webSuspend(WebGate *gate) { atomic_store_explicit(&gate->running, 0, memory_order_release); }
+static void webEnter(WebGate *gate) { atomic_fetch_add_explicit(&gate->active, 1, memory_order_acq_rel); }
+static void webLeave(WebGate *gate) { atomic_fetch_sub_explicit(&gate->active, 1, memory_order_release); }
+static bool webBusy(WebGate *gate) { return atomic_load_explicit(&gate->active, memory_order_acquire) != 0; }
+static int webFault(WebGate *gate) { return atomic_load_explicit(&gate->fault, memory_order_acquire); }
+static void webSetFault(WebGate *gate, int code) { atomic_store_explicit(&gate->fault, code, memory_order_release); }
+static unsigned long long webAdvance(WebGate *gate, int frames) {
+    return atomic_fetch_add_explicit(&gate->frame, (unsigned long long)frames, memory_order_relaxed);
+}
+static void webProcess(WebGate *gate, const float *input, float *output, int frames, int inputs, int outputs,
+                       unsigned flags, unsigned long long inputFrame, unsigned long long outputFrame,
+                       unsigned long long host) {
+    BtrcWebAudioPeriod period = {input, output, frames, inputs, outputs, flags, inputFrame, outputFrame, host};
+    gate->callback.process(gate->callback.context, &period);
+}
+static BtrcWebAudioSessionRef webAllocate(void);
+static double webMetric(int field);
+struct WebRegistry;
+struct WebWorklet;
+static struct WebRegistry *webRegistry(void);
+static int webStartWorklet(const struct BtrcWebAudioSession *, const struct WebWorklet *);
+static void webStopWorklet(int);
+#include "WebAudioPolicy.generated.h"
 
-static int g_testOverride = 0;
-static double g_testBaseLatency = 0.0;
-static double g_testOutputLatency = 0.0;
+static WebRegistry registry;
+static WebRegistry *webRegistry(void) { return &registry; }
+static BtrcWebAudioSessionRef webAllocate(void) {
+    struct { BtrcWebAudioSession session; WebGate gate; } *owner = calloc(1, sizeof(*owner));
+    if (!owner) return NULL;
+    atomic_init(&owner->gate.running, 0);
+    atomic_init(&owner->gate.active, 0);
+    atomic_init(&owner->gate.fault, WEB_OK);
+    atomic_init(&owner->gate.frame, 0);
+    owner->session.gate = &owner->gate;
+    return &owner->session;
+}
 
 /* Canonical AudioWorkletProcessor source shared by Emscripten Blob registration
  * and host-side Node.js worklet verification. */
-static const char kWorkletSourcePartA[] =
-    "class BtrcAudioWorkletProcessor extends AudioWorkletProcessor {\n"
-    "  constructor(options) {\n"
-    "    super();\n"
-    "    const opt = (options && options.processorOptions) || {};\n"
-    "    this.mode = opt.mode || 'port';\n"
-    "    this.outCh = opt.outputChannels || 2;\n"
-    "    this.inCh = opt.inputChannels || 0;\n"
-    "    this.stopped = false;\n"
-    "    if (this.mode === 'sab' && opt.sab) {\n"
-    "      this.ringFrames = opt.ringFrames || 2048;\n"
-    "      this.mask = this.ringFrames - 1;\n"
-    "      this.ctrl = new Int32Array(opt.sab, 0, 8);\n"
-    "      this.outRing = new Float32Array(opt.sab, 32, this.ringFrames * this.outCh);\n"
-    "      const inByteOffset = 32 + this.ringFrames * this.outCh * 4;\n"
-    "      this.inRing = this.inCh > 0 ? new Float32Array(opt.sab, inByteOffset, this.ringFrames * this.inCh) : null;\n"
-    "    } else {\n"
-    "      this.queue = [];\n"
-    "      this.head = null;\n"
-    "      this.headFrame = 0;\n"
-    "      this.headFrames = 0;\n"
-    "      this.port.onmessage = (e) => {\n"
-    "        const msg = e.data;\n"
-    "        if (!msg) return;\n"
-    "        if (msg.type === 'stop') { this.stopped = true; this.queue.length = 0; this.head = null; return; }\n"
-    "        if (msg.type === 'chunk' && msg.pcm) { this.queue.push(msg.pcm); }\n"
-    "      };\n"
-    "    }\n"
-    "  }\n";
-
-static const char kWorkletSourcePartB[] =
-    "  process(inputs, outputs) {\n"
-    "    const out = outputs && outputs[0];\n"
-    "    const frames = out && out[0] ? out[0].length : 128;\n"
-    "    const chCount = out ? out.length : 0;\n"
-    "    if (this.stopped) {\n"
-    "      for (let c = 0; c < chCount; c++) out[c].fill(0);\n"
-    "      return false;\n"
-    "    }\n"
-    "    if (this.mode === 'sab') {\n"
-    "      if (Atomics.load(this.ctrl, 3) !== 0) {\n"
-    "        this.stopped = true;\n"
-    "        for (let c = 0; c < chCount; c++) out[c].fill(0);\n"
-    "        return false;\n"
-    "      }\n"
-    "      const write = Atomics.load(this.ctrl, 0);\n"
-    "      let read = Atomics.load(this.ctrl, 1);\n"
-    "      const avail = (write - read) & this.mask;\n"
-    "      const take = avail < frames ? avail : frames;\n"
-    "      const outCh = this.outCh;\n"
-    "      const mask = this.mask;\n"
-    "      const ring = this.outRing;\n"
-    "      for (let f = 0; f < take; f++) {\n"
-    "        const base = ((read + f) & mask) * outCh;\n"
-    "        for (let c = 0; c < chCount; c++) {\n"
-    "          out[c][f] = c < outCh ? ring[base + c] : 0;\n"
-    "        }\n"
-    "      }\n"
-    "      if (take < frames) {\n"
-    "        for (let c = 0; c < chCount; c++) out[c].fill(0, take);\n"
-    "        Atomics.add(this.ctrl, 2, 1);\n"
-    "      }\n"
-    "      if (take > 0) Atomics.store(this.ctrl, 1, (read + take) & mask);\n"
-    "      if (this.inRing && inputs && inputs[0] && inputs[0].length > 0) {\n"
-    "        const inp = inputs[0];\n"
-    "        const inW = Atomics.load(this.ctrl, 4);\n"
-    "        const inR = Atomics.load(this.ctrl, 5);\n"
-    "        const free = (inR - inW - 1) & mask;\n"
-    "        const put = free < frames ? free : frames;\n"
-    "        const inCh = this.inCh;\n"
-    "        for (let f = 0; f < put; f++) {\n"
-    "          const base = ((inW + f) & mask) * inCh;\n"
-    "          for (let c = 0; c < inCh; c++) {\n"
-    "            this.inRing[base + c] = c < inp.length ? inp[c][f] : 0;\n"
-    "          }\n"
-    "        }\n"
-    "        if (put < frames) Atomics.add(this.ctrl, 6, 1);\n"
-    "        if (put > 0) Atomics.store(this.ctrl, 4, (inW + put) & mask);\n"
-    "      }\n"
-    "      return true;\n"
-    "    }\n";
-
-static const char kWorkletSourcePartC[] =
-    "    let written = 0;\n"
-    "    const outCh = this.outCh;\n"
-    "    while (written < frames) {\n"
-    "      if (!this.head) {\n"
-    "        if (this.queue.length === 0) break;\n"
-    "        this.head = this.queue.shift();\n"
-    "        this.headFrame = 0;\n"
-    "        this.headFrames = Math.floor(this.head.length / outCh);\n"
-    "      }\n"
-    "      const rem = this.headFrames - this.headFrame;\n"
-    "      const need = frames - written;\n"
-    "      const take = rem < need ? rem : need;\n"
-    "      for (let f = 0; f < take; f++) {\n"
-    "        const base = (this.headFrame + f) * outCh;\n"
-    "        for (let c = 0; c < chCount; c++) {\n"
-    "          out[c][written + f] = c < outCh ? this.head[base + c] : 0;\n"
-    "        }\n"
-    "      }\n"
-    "      this.headFrame += take;\n"
-    "      written += take;\n"
-    "      if (this.headFrame >= this.headFrames) {\n"
-    "        const done = this.head;\n"
-    "        this.head = null;\n"
-    "        this.port.postMessage({ type: 'recycle', pcm: done }, [done.buffer]);\n"
-    "      }\n"
-    "    }\n"
-    "    if (written < frames) {\n"
-    "      for (let c = 0; c < chCount; c++) out[c].fill(0, written);\n"
-    "      this.port.postMessage({ type: 'underrun' });\n"
-    "    }\n"
-    "    return true;\n"
+#define WORKLET_SETUP \
+    "class BtrcAudioWorkletProcessor extends AudioWorkletProcessor {\n" \
+    "  constructor(options) {\n" \
+    "    super();\n" \
+    "    const opt = (options && options.processorOptions) || {};\n" \
+    "    this.mode = opt.mode || 'port';\n" \
+    "    this.outCh = opt.outputChannels || 2;\n" \
+    "    this.inCh = opt.inputChannels || 0;\n" \
+    "    this.stopped = false;\n" \
+    "    if (this.mode === 'sab' && opt.sab) {\n" \
+    "      this.ringFrames = opt.ringFrames || 2048;\n" \
+    "      this.mask = this.ringFrames - 1;\n" \
+    "      const controlBytes = opt.controlBytes || 32;\n" \
+    "      this.ctrl = new Int32Array(opt.sab, 0, controlBytes >>> 2);\n" \
+    "      this.outRing = new Float32Array(opt.sab, controlBytes, this.ringFrames * this.outCh);\n" \
+    "      const inByteOffset = opt.inputOffset || controlBytes + this.outRing.byteLength;\n" \
+    "      this.inRing = this.inCh > 0 ? new Float32Array(opt.sab, inByteOffset, this.ringFrames * this.inCh) : null;\n" \
+    "    } else {\n" \
+    "      this.queue = new Array(opt.chunks || 6);\n" \
+    "      this.recycle = { type: 'recycle', pcm: null };\n" \
+    "      this.transfer = [null];\n" \
+    "      this.underrun = { type: 'underrun' };\n" \
+    "      this.read = 0;\n" \
+    "      this.pending = 0;\n" \
+    "      this.head = null;\n" \
+    "      this.headFrame = 0;\n" \
+    "      this.headFrames = 0;\n" \
+    "      this.port.onmessage = (e) => {\n" \
+    "        const msg = e.data;\n" \
+    "        if (!msg) return;\n" \
+    "        if (msg.type === 'stop') { this.stopped = true; this.pending = 0; this.head = null; return; }\n" \
+    "        if (msg.type === 'chunk' && msg.pcm && this.pending < this.queue.length) {\n" \
+    "          this.queue[(this.read + this.pending) % this.queue.length] = msg.pcm;\n" \
+    "          this.pending++;\n" \
+    "        }\n" \
+    "      };\n" \
+    "    }\n" \
     "  }\n"
-    "}\n"
-    "registerProcessor('btrc-audio-worklet', BtrcAudioWorkletProcessor);\n";
 
-static char g_workletJoined[sizeof(kWorkletSourcePartA) + sizeof(kWorkletSourcePartB) + sizeof(kWorkletSourcePartC)];
-static atomic_int g_workletReady = 0;
+#define WORKLET_RING \
+    "  process(inputs, outputs) {\n" \
+    "    const out = outputs && outputs[0];\n" \
+    "    const frames = out && out[0] ? out[0].length : 128;\n" \
+    "    const chCount = out ? out.length : 0;\n" \
+    "    if (this.stopped) {\n" \
+    "      for (let c = 0; c < chCount; c++) out[c].fill(0);\n" \
+    "      return false;\n" \
+    "    }\n" \
+    "    if (this.mode === 'sab') {\n" \
+    "      if (Atomics.load(this.ctrl, 3) !== 0) {\n" \
+    "        this.stopped = true;\n" \
+    "        for (let c = 0; c < chCount; c++) out[c].fill(0);\n" \
+    "        return false;\n" \
+    "      }\n" \
+    "      const write = Atomics.load(this.ctrl, 0);\n" \
+    "      let read = Atomics.load(this.ctrl, 1);\n" \
+    "      const avail = (write - read) & this.mask;\n" \
+    "      const take = avail < frames ? avail : frames;\n" \
+    "      const outCh = this.outCh;\n" \
+    "      const mask = this.mask;\n" \
+    "      const ring = this.outRing;\n" \
+    "      for (let f = 0; f < take; f++) {\n" \
+    "        const base = ((read + f) & mask) * outCh;\n" \
+    "        for (let c = 0; c < chCount; c++) {\n" \
+    "          out[c][f] = c < outCh ? ring[base + c] : 0;\n" \
+    "        }\n" \
+    "      }\n" \
+    "      if (take < frames) {\n" \
+    "        for (let c = 0; c < chCount; c++) out[c].fill(0, take);\n" \
+    "        Atomics.add(this.ctrl, 2, 1);\n" \
+    "      }\n" \
+    "      if (take > 0) Atomics.store(this.ctrl, 1, (read + take) & mask);\n" \
+    "      if (this.inRing && inputs && inputs[0] && inputs[0].length > 0) {\n" \
+    "        const inp = inputs[0];\n" \
+    "        const inW = Atomics.load(this.ctrl, 4);\n" \
+    "        const inR = Atomics.load(this.ctrl, 5);\n" \
+    "        const free = (inR - inW - 1) & mask;\n" \
+    "        const put = free < frames ? free : frames;\n" \
+    "        const inCh = this.inCh;\n" \
+    "        for (let f = 0; f < put; f++) {\n" \
+    "          const base = ((inW + f) & mask) * inCh;\n" \
+    "          for (let c = 0; c < inCh; c++) {\n" \
+    "            this.inRing[base + c] = c < inp.length ? inp[c][f] : 0;\n" \
+    "          }\n" \
+    "        }\n" \
+    "        if (put < frames) Atomics.add(this.ctrl, 6, 1);\n" \
+    "        if (put > 0) Atomics.store(this.ctrl, 4, (inW + put) & mask);\n" \
+    "      }\n" \
+    "      return true;\n" \
+    "    }\n"
 
-const char *btrcWebAudioWorkletSource(void) {
-    if (atomic_load_explicit(&g_workletReady, memory_order_acquire) == 0) {
-        size_t a = sizeof(kWorkletSourcePartA) - 1;
-        size_t b = sizeof(kWorkletSourcePartB) - 1;
-        size_t c = sizeof(kWorkletSourcePartC) - 1;
-        memcpy(g_workletJoined, kWorkletSourcePartA, a);
-        memcpy(g_workletJoined + a, kWorkletSourcePartB, b);
-        memcpy(g_workletJoined + a + b, kWorkletSourcePartC, c);
-        g_workletJoined[a + b + c] = '\0';
-        atomic_store_explicit(&g_workletReady, 1, memory_order_release);
-    }
-    return g_workletJoined;
-}
+#define WORKLET_PORT \
+    "    let written = 0;\n" \
+    "    const outCh = this.outCh;\n" \
+    "    while (written < frames) {\n" \
+    "      if (!this.head) {\n" \
+    "        if (this.pending === 0) break;\n" \
+    "        this.head = this.queue[this.read];\n" \
+    "        this.queue[this.read] = null;\n" \
+    "        this.read = (this.read + 1) % this.queue.length;\n" \
+    "        this.pending--;\n" \
+    "        this.headFrame = 0;\n" \
+    "        this.headFrames = Math.floor(this.head.length / outCh);\n" \
+    "      }\n" \
+    "      const rem = this.headFrames - this.headFrame;\n" \
+    "      const need = frames - written;\n" \
+    "      const take = rem < need ? rem : need;\n" \
+    "      for (let f = 0; f < take; f++) {\n" \
+    "        const base = (this.headFrame + f) * outCh;\n" \
+    "        for (let c = 0; c < chCount; c++) {\n" \
+    "          out[c][written + f] = c < outCh ? this.head[base + c] : 0;\n" \
+    "        }\n" \
+    "      }\n" \
+    "      this.headFrame += take;\n" \
+    "      written += take;\n" \
+    "      if (this.headFrame >= this.headFrames) {\n" \
+    "        const done = this.head;\n" \
+    "        this.head = null;\n" \
+    "        this.recycle.pcm = done;\n" \
+    "        this.transfer[0] = done.buffer;\n" \
+    "        this.port.postMessage(this.recycle, this.transfer);\n" \
+    "      }\n" \
+    "    }\n" \
+    "    if (written < frames) {\n" \
+    "      for (let c = 0; c < chCount; c++) out[c].fill(0, written);\n" \
+    "      this.port.postMessage(this.underrun);\n" \
+    "    }\n" \
+    "    return true;\n" \
+    "  }\n" \
+    "}\n" \
+    "registerProcessor('btrc-audio-worklet', BtrcAudioWorkletProcessor);\n"
+
+/* Keep each fragment within the C11 portable limit. Store the bytes contiguously,
+ * with just one terminator, so simultaneous callers never build a shared buffer. */
+static const struct {
+    char setup[sizeof(WORKLET_SETUP) - 1];
+    char ring[sizeof(WORKLET_RING) - 1];
+    char port[sizeof(WORKLET_PORT)];
+} worklet = {WORKLET_SETUP, WORKLET_RING, WORKLET_PORT};
+
+_Static_assert(sizeof(worklet) == sizeof(WORKLET_SETUP) + sizeof(WORKLET_RING) + sizeof(WORKLET_PORT) - 2,
+               "WebAudio worklet layout");
+#undef WORKLET_SETUP
+#undef WORKLET_RING
+#undef WORKLET_PORT
+const char *btrcWebAudioWorkletSource(void) { return (const char *)&worklet; }
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 
-static struct BtrcWebAudioSession *lookupSlot(int slot) {
-    if (slot < 0 || slot >= WebAudioMaxSessions)
-        return NULL;
-    return g_sessions[slot];
-}
-
 EMSCRIPTEN_KEEPALIVE float *btrcWebAudioInputScratchPtr(int slot) {
-    struct BtrcWebAudioSession *s = lookupSlot(slot);
-    return s ? s->inputScratch : NULL;
+    return webScratch(slot, true);
 }
-
 EMSCRIPTEN_KEEPALIVE float *btrcWebAudioOutputScratchPtr(int slot) {
-    struct BtrcWebAudioSession *s = lookupSlot(slot);
-    return s ? s->outputScratch : NULL;
+    return webScratch(slot, false);
+}
+EMSCRIPTEN_KEEPALIVE int btrcWebAudioRenderForJs(int slot, int frames, double seconds, unsigned flags) {
+    return webDriveScratch(webLookup(&registry, slot), frames, seconds, flags);
+}
+EMSCRIPTEN_KEEPALIVE void btrcWebAudioReportFaultFromJs(int slot, int code) {
+    webReport(webLookup(&registry, slot), code);
 }
 
-EMSCRIPTEN_KEEPALIVE int btrcWebAudioRenderForJs(int slot, int frames, double currentTimeSeconds, unsigned flags) {
-    struct BtrcWebAudioSession *s = lookupSlot(slot);
-    if (!s || frames <= 0 || frames > s->frames)
+EM_JS(double, btrcWebAudioJsMetric, (int field), {
+    try {
+        var ctx = globalThis.__btrcAudioCtx;
+        if (!ctx && field !== 2) {
+            var Ctor = typeof AudioContext !== "undefined" ? AudioContext
+                : (typeof webkitAudioContext !== "undefined" ? webkitAudioContext : null);
+            if (Ctor) ctx = globalThis.__btrcAudioCtx = new Ctor();
+        }
+        if (!ctx) return 0;
+        var v = Number(field === 0 ? ctx.sampleRate : field === 1 ? ctx.baseLatency : ctx.outputLatency);
+        return isFinite(v) ? v : 0;
+    } catch (e) {
         return 0;
-    return btrcWebAudioDriveQuantum(s, s->inputs > 0 ? s->inputScratch : NULL, s->outputScratch,
-                                    frames, currentTimeSeconds, flags);
-}
-
-EMSCRIPTEN_KEEPALIVE void btrcWebAudioReportFaultFromJs(int slot, int faultCode) {
-    struct BtrcWebAudioSession *s = lookupSlot(slot);
-    if (s && faultCode > WebAudioOK)
-        atomic_store_explicit(&s->fault, faultCode, memory_order_release);
-}
-
-EM_JS(int, btrcWebAudioJsSampleRate, (void), {
-    var Ctor = typeof AudioContext !== "undefined" ? AudioContext
-        : (typeof webkitAudioContext !== "undefined" ? webkitAudioContext : null);
-    if (!Ctor)
-        return 48000;
-    try {
-        if (!globalThis.__btrcAudioCtx)
-            globalThis.__btrcAudioCtx = new Ctor();
-        var rate = Number(globalThis.__btrcAudioCtx.sampleRate || 48000);
-        return (rate >= 8000 && rate <= 768000) ? Math.round(rate) : 48000;
-    } catch (e) {
-        return 48000;
     }
-});
-
-EM_JS(double, btrcWebAudioJsBaseLatency, (void), {
-    var Ctor = typeof AudioContext !== "undefined" ? AudioContext
-        : (typeof webkitAudioContext !== "undefined" ? webkitAudioContext : null);
-    if (!Ctor)
-        return 128.0 / 48000.0;
-    try {
-        if (!globalThis.__btrcAudioCtx)
-            globalThis.__btrcAudioCtx = new Ctor();
-        var v = Number(globalThis.__btrcAudioCtx.baseLatency || 0);
-        return (v > 0 && isFinite(v)) ? v : (128.0 / (globalThis.__btrcAudioCtx.sampleRate || 48000.0));
-    } catch (e) {
-        return 128.0 / 48000.0;
-    }
-});
-
-EM_JS(double, btrcWebAudioJsOutputLatency, (void), {
-    if (!globalThis.__btrcAudioCtx)
-        return 0.0;
-    var v = Number(globalThis.__btrcAudioCtx.outputLatency || 0);
-    return (v > 0 && isFinite(v)) ? v : 0.0;
 });
 
 EM_JS(int, btrcWebAudioJsInputSupported, (void), {
@@ -275,7 +263,7 @@ EM_JS(int, btrcWebAudioJsInputSupported, (void), {
             typeof navigator.mediaDevices.getUserMedia === "function") ? 1 : 0;
 });
 
-EM_JS(int, btrcWebAudioJsStartSession, (int slot, int inputs, int outputs, int rate, int blockFrames, const char *workletSrcPtr), {
+EM_JS(int, btrcWebAudioJsStartSession, (int slot, int inputs, int outputs, int rate, int blockFrames, int ringFrames, int targetLead, int intervalMs, int chunks, int controlBytes, int inputOffset, int totalBytes, const char *workletSrcPtr), {
     var Ctor = typeof AudioContext !== "undefined" ? AudioContext
         : (typeof webkitAudioContext !== "undefined" ? webkitAudioContext : null);
     if (!Ctor)
@@ -301,28 +289,26 @@ EM_JS(int, btrcWebAudioJsStartSession, (int slot, int inputs, int outputs, int r
             ctrl: null,
             outRing: null,
             inRing: null,
-            ringFrames: 2048,
+            ringFrames: ringFrames,
             pool: [],
+            post: { type: "chunk", pcm: null },
+            transfer: [null],
             underruns: 0,
             overruns: 0
         };
         globalThis.__btrcAudioSessions[slot] = state;
 
-        var ringFrames = 2048;
-        while (ringFrames < blockFrames * 4) ringFrames *= 2;
-        state.ringFrames = ringFrames;
         var useSab = typeof SharedArrayBuffer !== "undefined" && globalThis.crossOriginIsolated === true;
         var sab = null;
         if (useSab) {
-            var totalBytes = 32 + ringFrames * (outputs + inputs) * 4;
             sab = new SharedArrayBuffer(totalBytes);
             state.mode = "sab";
-            state.ctrl = new Int32Array(sab, 0, 8);
-            state.outRing = new Float32Array(sab, 32, ringFrames * outputs);
+            state.ctrl = new Int32Array(sab, 0, controlBytes >>> 2);
+            state.outRing = new Float32Array(sab, controlBytes, ringFrames * outputs);
             if (inputs > 0)
-                state.inRing = new Float32Array(sab, 32 + ringFrames * outputs * 4, ringFrames * inputs);
+                state.inRing = new Float32Array(sab, inputOffset, ringFrames * inputs);
         } else {
-            for (var p = 0; p < 6; p++)
+            for (var p = 0; p < chunks; p++)
                 state.pool.push(new Float32Array(blockFrames * outputs));
         }
 
@@ -347,8 +333,6 @@ EM_JS(int, btrcWebAudioJsStartSession, (int slot, int inputs, int outputs, int r
             if (!outPtr)
                 return;
             var inPtr = inputs > 0 ? Module._btrcWebAudioInputScratchPtr(slot) : 0;
-            var targetLead = blockFrames * 2;
-            if (targetLead < 512) targetLead = 512;
 
             if (state.mode === "sab") {
                 var mask = state.ringFrames - 1;
@@ -366,25 +350,25 @@ EM_JS(int, btrcWebAudioJsStartSession, (int slot, int inputs, int outputs, int r
                         var inAvail = (inW - inR) & mask;
                         var ov = Atomics.exchange(state.ctrl, 6, 0);
                         if (ov > 0 || inAvail < blockFrames) flags |= 1;
-                        var inHeap = HEAPF32.subarray(inPtr >> 2, (inPtr >> 2) + blockFrames * inputs);
+                        var inBase = inPtr >>> 2;
                         var copyIn = inAvail < blockFrames ? inAvail : blockFrames;
                         for (var f = 0; f < copyIn; f++) {
                             var srcOff = ((inR + f) & mask) * inputs;
                             for (var c = 0; c < inputs; c++)
-                                inHeap[f * inputs + c] = state.inRing[srcOff + c];
+                                HEAPF32[inBase + f * inputs + c] = state.inRing[srcOff + c];
                         }
                         if (copyIn < blockFrames)
-                            inHeap.fill(0, copyIn * inputs);
+                            HEAPF32.fill(0, inBase + copyIn * inputs, inBase + blockFrames * inputs);
                         if (copyIn > 0)
                             Atomics.store(state.ctrl, 5, (inR + copyIn) & mask);
                     }
                     if (!Module._btrcWebAudioRenderForJs(slot, blockFrames, ctx.currentTime || 0, flags))
                         break;
-                    var outHeap = HEAPF32.subarray(outPtr >> 2, (outPtr >> 2) + blockFrames * outputs);
+                    var outBase = outPtr >>> 2;
                     for (var f2 = 0; f2 < blockFrames; f2++) {
                         var dstOff = ((w + f2) & mask) * outputs;
                         for (var c2 = 0; c2 < outputs; c2++)
-                            state.outRing[dstOff + c2] = outHeap[f2 * outputs + c2];
+                            state.outRing[dstOff + c2] = HEAPF32[outBase + f2 * outputs + c2];
                     }
                     w = (w + blockFrames) & mask;
                     Atomics.store(state.ctrl, 0, w);
@@ -399,9 +383,11 @@ EM_JS(int, btrcWebAudioJsStartSession, (int slot, int inputs, int outputs, int r
                     if (!Module._btrcWebAudioRenderForJs(slot, blockFrames, ctx.currentTime || 0, flags2))
                         break;
                     var chunk = state.pool.pop();
-                    var srcHeap = HEAPF32.subarray(outPtr >> 2, (outPtr >> 2) + blockFrames * outputs);
-                    chunk.set(srcHeap);
-                    state.node.port.postMessage({ type: "chunk", pcm: chunk }, [chunk.buffer]);
+                    var src = outPtr >>> 2;
+                    for (var i = 0; i < chunk.length; i++) chunk[i] = HEAPF32[src + i];
+                    state.post.pcm = chunk;
+                    state.transfer[0] = chunk.buffer;
+                    state.node.port.postMessage(state.post, state.transfer);
                 }
             }
         };
@@ -418,6 +404,9 @@ EM_JS(int, btrcWebAudioJsStartSession, (int slot, int inputs, int outputs, int r
                     outputChannels: outputs,
                     inputChannels: inputs,
                     ringFrames: state.ringFrames,
+                    chunks: chunks,
+                    controlBytes: controlBytes,
+                    inputOffset: inputOffset,
                     sab: sab
                 }
             });
@@ -448,17 +437,16 @@ EM_JS(int, btrcWebAudioJsStartSession, (int slot, int inputs, int outputs, int r
                         state.inputNode = ctx.createMediaStreamSource(mediaStream);
                         state.inputNode.connect(node);
                     }, function() {
-                        if (Module._btrcWebAudioReportFaultFromJs)
+                        if (state.active && Module._btrcWebAudioReportFaultFromJs)
                             Module._btrcWebAudioReportFaultFromJs(slot, 5);
                     });
             }
             if (ctx.state === "suspended" && typeof ctx.resume === "function")
                 ctx.resume().catch(function() {});
             pumpOnce();
-            var intervalMs = Math.max(2, Math.floor((blockFrames * 500) / rate));
             state.timer = setInterval(pumpOnce, intervalMs);
         }, function() {
-            if (Module._btrcWebAudioReportFaultFromJs)
+            if (state.active && Module._btrcWebAudioReportFaultFromJs)
                 Module._btrcWebAudioReportFaultFromJs(slot, 6);
         });
         return 0;
@@ -501,42 +489,30 @@ EM_JS(void, btrcWebAudioJsStopSession, (int slot), {
 });
 #endif
 
-void btrcWebAudioTestSetLatency(double baseSeconds, double outputSeconds) {
-    g_testOverride = 1;
-    g_testBaseLatency = baseSeconds > 0.0 ? baseSeconds : 0.0;
-    g_testOutputLatency = outputSeconds > 0.0 ? outputSeconds : 0.0;
-}
-
-void btrcWebAudioTestResetLatency(void) {
-    g_testOverride = 0;
-    g_testBaseLatency = 0.0;
-    g_testOutputLatency = 0.0;
-}
-
-int btrcWebAudioSampleRate(void) {
+static int webStartWorklet(const BtrcWebAudioSession *session, const WebWorklet *plan) {
 #ifdef __EMSCRIPTEN__
-    return btrcWebAudioJsSampleRate();
+    return btrcWebAudioJsStartSession(session->slot, session->inputs, session->outputs, session->rate,
+                                      session->frames, plan->ringFrames, plan->targetLead, plan->intervalMs,
+                                      plan->chunks, plan->controlBytes, plan->inputOffset, plan->totalBytes,
+                                      btrcWebAudioWorkletSource());
 #else
-    return 48000;
+    (void)session;
+    (void)plan;
+    return WEB_OK;
 #endif
 }
-
-double btrcWebAudioBaseLatencySeconds(void) {
-    if (g_testOverride)
-        return g_testBaseLatency;
+static void webStopWorklet(int slot) {
 #ifdef __EMSCRIPTEN__
-    return btrcWebAudioJsBaseLatency();
+    btrcWebAudioJsStopSession(slot);
 #else
-    return 128.0 / 48000.0;
+    (void)slot;
 #endif
 }
-
-double btrcWebAudioOutputLatencySeconds(void) {
-    if (g_testOverride)
-        return g_testOutputLatency;
+static double webMetric(int field) {
 #ifdef __EMSCRIPTEN__
-    return btrcWebAudioJsOutputLatency();
+    return btrcWebAudioJsMetric(field);
 #else
+    (void)field;
     return 0.0;
 #endif
 }
@@ -547,192 +523,4 @@ int btrcWebAudioInputSupported(void) {
 #else
     return 0;
 #endif
-}
-
-int btrcWebAudioOpen(int inputs, int outputs, int rate, int frames, int exclusive,
-                     unsigned long long *epoch, BtrcWebAudioSessionRef *result) {
-    if (!result || !epoch)
-        return WebAudioInvalid;
-    *result = NULL;
-    *epoch = 0;
-    if (exclusive != 0)
-        return WebAudioFormat;
-    if (inputs < 0 || inputs > 256 || outputs < 1 || outputs > 256 ||
-        rate < 8000 || rate > 768000 || frames < 16 || frames > 8192)
-        return WebAudioInvalid;
-
-    int slot = -1;
-    for (int i = 0; i < WebAudioMaxSessions; i++) {
-        if (g_sessions[i] == NULL) {
-            slot = i;
-            break;
-        }
-    }
-    if (slot < 0)
-        return WebAudioBusy;
-
-    struct BtrcWebAudioSession *s = (struct BtrcWebAudioSession *)calloc(1, sizeof(*s));
-    if (!s)
-        return WebAudioFailed;
-    s->slot = slot;
-    s->inputs = inputs;
-    s->outputs = outputs;
-    s->rate = rate;
-    s->frames = frames;
-    double baseSec = btrcWebAudioBaseLatencySeconds();
-    double outSec = btrcWebAudioOutputLatencySeconds();
-    int baseFrames = baseSec > 0.0 ? (int)(baseSec * (double)rate + 0.5) : 0;
-    int outFrames = outSec > 0.0 ? (int)(outSec * (double)rate + 0.5) : 0;
-    s->inputLatencyFrames = inputs > 0 ? baseFrames : 0;
-    s->outputLatencyFrames = baseFrames + outFrames;
-    atomic_init(&s->running, 0);
-    atomic_init(&s->activeCallbacks, 0);
-    atomic_init(&s->fault, WebAudioOK);
-    atomic_init(&s->inputFrame, 0);
-    atomic_init(&s->outputFrame, 0);
-
-    size_t outCount = (size_t)frames * (size_t)outputs;
-    s->outputScratch = (float *)calloc(outCount, sizeof(float));
-    if (!s->outputScratch) {
-        free(s);
-        return WebAudioFailed;
-    }
-    if (inputs > 0) {
-        size_t inCount = (size_t)frames * (size_t)inputs;
-        s->inputScratch = (float *)calloc(inCount, sizeof(float));
-        if (!s->inputScratch) {
-            free(s->outputScratch);
-            free(s);
-            return WebAudioFailed;
-        }
-    }
-
-    unsigned long long epochValue = atomic_load_explicit(&g_nextEpoch, memory_order_relaxed);
-    while (epochValue && !atomic_compare_exchange_weak_explicit(&g_nextEpoch, &epochValue, epochValue + 1,
-                                                                memory_order_relaxed, memory_order_relaxed)) {
-    }
-    if (!epochValue) {
-        free(s->inputScratch);
-        free(s->outputScratch);
-        free(s);
-        return WebAudioFailed;
-    }
-    s->epoch = epochValue;
-    g_sessions[slot] = s;
-    *epoch = epochValue;
-    *result = s;
-    return WebAudioOK;
-}
-
-int btrcWebAudioSetCallback(BtrcWebAudioSessionRef session, const void *data, unsigned size) {
-    if (!session || !data || size != sizeof(BtrcWebAudioCallback) || session->callback.process)
-        return WebAudioInvalid;
-    memcpy(&session->callback, data, sizeof(session->callback));
-    return WebAudioOK;
-}
-
-int btrcWebAudioStart(BtrcWebAudioSessionRef session) {
-    if (!session || !session->callback.process)
-        return WebAudioWrongState;
-    int expected = 0;
-    if (!atomic_compare_exchange_strong_explicit(&session->running, &expected, 1,
-                                                 memory_order_acq_rel, memory_order_acquire))
-        return WebAudioWrongState;
-#ifdef __EMSCRIPTEN__
-    int status = btrcWebAudioJsStartSession(session->slot, session->inputs, session->outputs,
-                                            session->rate, session->frames, btrcWebAudioWorkletSource());
-    if (status != WebAudioOK) {
-        atomic_store_explicit(&session->running, 0, memory_order_release);
-        return status;
-    }
-#endif
-    return WebAudioOK;
-}
-
-int btrcWebAudioStop(BtrcWebAudioSessionRef session) {
-    if (!session)
-        return WebAudioInvalid;
-    atomic_store_explicit(&session->running, 0, memory_order_release);
-#ifdef __EMSCRIPTEN__
-    btrcWebAudioJsStopSession(session->slot);
-#endif
-    return WebAudioOK;
-}
-
-int btrcWebAudioFault(BtrcWebAudioSessionRef session) {
-    if (!session)
-        return WebAudioInvalid;
-    return atomic_load_explicit(&session->fault, memory_order_acquire);
-}
-
-unsigned long long btrcWebAudioEpoch(BtrcWebAudioSessionRef session) {
-    return session ? session->epoch : 0;
-}
-
-int btrcWebAudioInputLatencyFrames(BtrcWebAudioSessionRef session) {
-    return session && session->inputLatencyFrames > 0 ? session->inputLatencyFrames : 0;
-}
-
-int btrcWebAudioOutputLatencyFrames(BtrcWebAudioSessionRef session) {
-    return session && session->outputLatencyFrames > 0 ? session->outputLatencyFrames : 0;
-}
-
-int btrcWebAudioClose(BtrcWebAudioSessionRef session) {
-    if (!session)
-        return WebAudioOK;
-    if (atomic_load_explicit(&session->running, memory_order_acquire) != 0)
-        btrcWebAudioStop(session);
-    if (atomic_load_explicit(&session->activeCallbacks, memory_order_acquire) != 0)
-        return WebAudioBusy;
-    if (session->slot >= 0 && session->slot < WebAudioMaxSessions && g_sessions[session->slot] == session)
-        g_sessions[session->slot] = NULL;
-    free(session->inputScratch);
-    free(session->outputScratch);
-    free(session);
-    return WebAudioOK;
-}
-
-int btrcWebAudioDriveQuantum(BtrcWebAudioSessionRef session, const float *input, float *output,
-                             int frames, double currentTimeSeconds, unsigned flags) {
-    if (!session || !output || frames <= 0)
-        return 0;
-    memset(output, 0, (size_t)frames * (size_t)session->outputs * sizeof(float));
-    atomic_fetch_add_explicit(&session->activeCallbacks, 1, memory_order_acq_rel);
-    int rendered = 0;
-    if (atomic_load_explicit(&session->running, memory_order_acquire) == 1 &&
-        session->callback.process != NULL &&
-        atomic_load_explicit(&session->fault, memory_order_acquire) == WebAudioOK) {
-        unsigned long long baseHostNs = currentTimeSeconds > 0.0
-            ? (unsigned long long)(currentTimeSeconds * 1000000000.0)
-            : 0ULL;
-        for (int offset = 0; offset < frames; offset += session->frames) {
-            int sliceFrames = frames - offset;
-            if (sliceFrames > session->frames)
-                sliceFrames = session->frames;
-            unsigned long long outPos = atomic_fetch_add_explicit(&session->outputFrame,
-                                                                  (unsigned long long)sliceFrames,
-                                                                  memory_order_relaxed);
-            unsigned long long inPos = session->inputs > 0
-                ? atomic_fetch_add_explicit(&session->inputFrame,
-                                            (unsigned long long)sliceFrames,
-                                            memory_order_relaxed)
-                : 0ULL;
-            BtrcWebAudioPeriod period;
-            period.input = (session->inputs > 0 && input != NULL)
-                ? input + (size_t)offset * (size_t)session->inputs
-                : NULL;
-            period.output = output + (size_t)offset * (size_t)session->outputs;
-            period.frames = sliceFrames;
-            period.inputChannels = session->inputs;
-            period.outputChannels = session->outputs;
-            period.flags = offset == 0 ? flags : 0u;
-            period.inputFrame = inPos;
-            period.outputFrame = outPos;
-            period.hostNanoseconds = baseHostNs + (unsigned long long)offset * 1000000000ULL / (unsigned long long)session->rate;
-            session->callback.process(session->callback.context, &period);
-            rendered += sliceFrames;
-        }
-    }
-    atomic_fetch_sub_explicit(&session->activeCallbacks, 1, memory_order_release);
-    return rendered;
 }

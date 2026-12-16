@@ -1,6 +1,8 @@
+import Library.System.Platform;
 import Library.Core.Bytes;
 import Library.Core.Text.Strings;
 import Library.Crypto.Hash.SHA256;
+import Library.System.Terminal.Console;
 
 /* Optional host-accelerated one-shot SHA-256 (e.g. CommonCrypto NativeSHA256
  * on macOS), falling back to portable SHA256.digest when unset. */
@@ -49,7 +51,7 @@ class BtrccPhaseTimer {
 	class Vector<string>? workers = null;
 
 	class void begin() {
-		BtrccPhaseTimer.enabled = getenv("BTRC_TIMING") != null;
+		BtrccPhaseTimer.enabled = Environment.find("BTRC_TIMING") != null;
 		BtrccPhaseTimer.restart();
 	}
 
@@ -109,10 +111,10 @@ class BtrccPhaseTimer {
 		Vector<string>? report = BtrccPhaseTimer.report;
 		if (!BtrccPhaseTimer.enabled || report == null) { return; }
 		string rendered = BtrccPhaseTimer.rendered();
-		fprintf(stderr, "btrcc timing: %s\n", rendered);
+		Console.error(f"btrcc timing: {rendered}");
 		Vector<string>? workers = BtrccPhaseTimer.workers;
 		if (workers == null) { return; }
-		for line in workers { fprintf(stderr, "btrcc worker timing: %s\n", line); }
+		for line in workers { Console.error(f"btrcc worker timing: {line}"); }
 	}
 }
 

@@ -358,11 +358,8 @@ class YinCmndfScratch {
 		Array<double> prefix = self._prefix;
 		prefix[0] = 0.0;
 		double accum = 0.0;
-		size_t sampleCount = monoSamples.length;
 		for (int k = 0; k < totalLen; k++) {
-			float sample = 0.0f;
-			if ((size_t)k < sampleCount) { monoSamples.tryGet((size_t)k, &sample); }
-			double dSample = (double)sample;
+			double dSample = (double)monoSamples.getOr((size_t)k, 0.0f);
 			frame[k] = dSample;
 			accum = accum + dSample * dSample;
 			prefix[k + 1] = accum;

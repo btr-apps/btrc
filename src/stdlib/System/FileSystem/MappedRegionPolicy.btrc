@@ -1,0 +1,46 @@
+//! A read-only view outlives its source handle. Empty files own a region
+//! without an OS mapping, on platforms where a zero-length map is invalid.
+
+@noThrow void* calloc(size_t count, size_t width);
+@noThrow void free(void* address);
+@noThrow bool mappedOpenFile(const char* path, uintptr_t* file);
+@noThrow long long mappedExtent(uintptr_t file);
+@noThrow void mappedReleaseFile(uintptr_t file);
+@noThrow unsigned char* mappedView(uintptr_t file, size_t bytes);
+@noThrow void mappedUnview(unsigned char* data, size_t bytes);
+
+struct BtrcMappedRegion {
+	unsigned char* data;
+	long long size;
+};
+
+@noThrow
+struct BtrcMappedRegion* mappedRegionOpen(const char* path) {
+	uintptr_t file = 0;
+	if (path == null || path[0] == '\0' || !mappedOpenFile(path, &file)) {
+		return (struct BtrcMappedRegion*)0;
+	}
+	long long bytes = mappedExtent(file);
+	struct BtrcMappedRegion* region = null;
+	if (bytes >= 0LL && (unsigned long long)bytes <= (unsigned long long)(~(size_t)0)) {
+		region = (struct BtrcMappedRegion*)calloc((size_t)1, sizeof(struct BtrcMappedRegion));
+		if (region != null && bytes != 0LL) {
+			region->data = mappedView(file, (size_t)bytes);
+			if (region->data == null) {
+				free(region);
+				region = null;
+			} else {
+				region->size = bytes;
+			}
+		}
+	}
+	mappedReleaseFile(file);
+	return region;
+}
+
+@noThrow
+void mappedRegionClose(struct BtrcMappedRegion* region) {
+	if (region == null) { return; }
+	if (region->data != null) { mappedUnview(region->data, (size_t)region->size); }
+	free(region);
+}

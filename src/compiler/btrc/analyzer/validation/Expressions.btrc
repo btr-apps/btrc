@@ -166,6 +166,7 @@ class ExpressionValidator implements ICallInitializerValidator {
 		if (targetPointer && !sourcePointer && self.knownNumericZero(expression.expr)) { return; }
 		Node scalar = sourcePointer ? target : source;
 		if (scalar.base == "intptr_t" || scalar.base == "uintptr_t") {
+			self.state.requireUnsafe(expression);
 			return;
 		}
 		if (scalar.pointerDepth == 0 && !scalar.isArray && NumericSemantics.isType(scalar, self.state.analyzed)) {
@@ -651,6 +652,7 @@ class ExpressionValidator implements ICallInitializerValidator {
 		if (self.names.validateResolvedMemberAccess(className, expression.field, NK_METHOD_DECL, true, true, "method", expression)) {
 			if (!callTarget) {
 				Node? method = self.state.analyzed.isGenericClass(className) ? self.state.analyzed.genericClassMethod(className, expression.field) : self.state.analyzed.classMethod(className, expression.field);
+				self.state.useCallable(method, expression, false);
 				if (method != null && method.genericParams().length > 0) {
 					TypeValidator.fail("Generic static method '" + className + "." + expression.field + "' cannot be used as a value without a call", expression);
 				}
@@ -695,6 +697,8 @@ class ExpressionValidator implements ICallInitializerValidator {
 			return;
 		}
 		if (!callTarget && self.names.validateResolvedMemberAccess(receiver.base, expression.field, NK_METHOD_DECL, false, true, "method", expression)) {
+			Node? method = self.state.analyzed.isGenericClass(receiver.base) ? self.state.analyzed.genericClassMethod(receiver.base, expression.field) : self.state.analyzed.classMethod(receiver.base, expression.field);
+			self.state.useCallable(method, expression, false);
 			TypeValidator.fail("Instance method '" + receiver.base + "." + expression.field + "' cannot be used as a value without a call", expression);
 		}
 		string classPropertyOwner = self.names.resolveMemberOwner(receiver.base, expression.field, NK_PROPERTY_DECL, true, false, self.state.analyzed);
@@ -716,8 +720,18 @@ class ExpressionValidator implements ICallInitializerValidator {
 		if (!owner.isEmpty() && self.state.analyzed.nativeFieldCallContract(owner, expression.field) != null) { TypeValidator.fail("Reading a native callback field with non-null parameters requires a checked callback adapter", expression); }
 	}
 
+	private void validateArrow(Node field, Map<string, Node> vars) {
+		/* Both ?. and -> carry arrow=true. Only explicit dereferencing
+		 * outside the managed class/interface model needs permission. */
+		if (!field.arrow || field.optional || self.state.allowUnsafe) { return; }
+		if (!SemanticTypeSystem.implicitReference(self.types.inferType(field.obj, vars), self.state.analyzed)) {
+			self.state.requireUnsafe(field);
+		}
+	}
+
 	public void validateField(Node expression, bool requireGetter, Map<string, Node> vars) {
 		if (expression.obj == null) { return; }
+		self.validateArrow(expression, vars);
 		if (requireGetter) { self.validateNativeCallbackRead(expression, vars); }
 		if (expression.obj.kind == NK_GENERIC_TYPE_REF) {
 			if (expression.obj.type != null && expression.obj.type.base == "Span") {
@@ -790,7 +804,7 @@ class ExpressionValidator implements ICallInitializerValidator {
 		}
 		if (receiver.base == "Span") {
 			string member = expression.field;
-			if (member != "length" && member != "isEmpty" && member != "isValid" && member != "tryGet" && member != "trySet" && member != "slice" && member != "sliceFrom" && member != "trySlice" && member != "trySliceFrom" && member != "copyFrom" && member != "fill" && member != "compare" && member != "equals" && member != "asBytes") {
+			if (!ExpressionValidator.spanMember(member)) {
 				TypeValidator.fail("Span<T> has no method '" + member + "'", expression);
 			}
 			if (member != "length") {
@@ -863,8 +877,6 @@ class ExpressionValidator implements ICallInitializerValidator {
 		return true;
 	}
 
-	public bool rawPointer(Node? typeExpr, Analyzed analyzed) { return typeExpr != null && (typeExpr.pointerDepth > 0 || typeExpr.isArray) && !analyzed.isClass(typeExpr.base) && !analyzed.isGenericClass(typeExpr.base); }
-
 	public bool hasUnaryOverload(Node operandType, string op) { return self.operators.operatorMethod(operandType, op, true) != null; }
 
 	public void operatorFailure(Node expression, Node left, Node right) { TypeValidator.fail("Operator '" + expression.op + "' is not defined for '" + self.types.formatType(left) + "' and '" + self.types.formatType(right) + "'", expression); }
@@ -917,18 +929,19 @@ class ExpressionValidator implements ICallInitializerValidator {
 		} else if (op == "&" || op == "|" || op == "^" || op == "<<" || op == ">>") {
 			valid = self.types.integralType(left, self.state.analyzed) && self.types.integralType(right, self.state.analyzed);
 		} else if (op == "+" || op == "-") {
+			bool leftPointer = SemanticTypeSystem.pointerOperand(left, self.state.analyzed);
+			bool rightPointer = SemanticTypeSystem.pointerOperand(right, self.state.analyzed);
+			bool offset = (leftPointer && self.types.integralType(right, self.state.analyzed)) ||
+				(op == "+" && rightPointer && self.types.integralType(left, self.state.analyzed));
+			bool difference = op == "-" && leftPointer && rightPointer &&
+				self.operators.referenceTypesCompatible(left, right);
+			if (offset || difference) { self.state.requireUnsafe(expression); }
 			valid = (NumericSemantics.isType(left, self.state.analyzed)
 				&& NumericSemantics.isType(right, self.state.analyzed)
 				&& left.base != "bool" && right.base != "bool")
 				|| (op == "+" && TypeComposition.isSemanticScalarString(left)
 				&& TypeComposition.isSemanticScalarString(right))
-				|| (self.rawPointer(left, self.state.analyzed)
-				&& self.types.integralType(right, self.state.analyzed))
-				|| (op == "+" && self.types.integralType(left, self.state.analyzed)
-				&& self.rawPointer(right, self.state.analyzed))
-				|| (op == "-" && self.rawPointer(left, self.state.analyzed)
-				&& self.rawPointer(right, self.state.analyzed)
-				&& self.operators.referenceTypesCompatible(left, right));
+				|| offset || difference;
 		} else if (op == "*" || op == "/" || op == "%") {
 			valid = NumericSemantics.isType(left, self.state.analyzed) && NumericSemantics.isType(right, self.state.analyzed) && left.base != "bool" && right.base != "bool";
 		} else if (self.operators.isComparisonOperator(op)) {
@@ -992,6 +1005,7 @@ class ExpressionValidator implements ICallInitializerValidator {
 		if (expression.op == "*") {
 			valid = operand.pointerDepth > 0 || operand.isArray;
 		} else if (expression.op == "++" || expression.op == "--") {
+			if (SemanticTypeSystem.pointerOperand(operand, self.state.analyzed)) { self.state.requireUnsafe(expression); }
 			if (expression.operand.kind == NK_IDENTIFIER && self.state.constGenericParams.has(expression.operand.name) && !self.state.localBindings.has(expression.operand.name)) {
 				TypeValidator.fail("Cannot assign to constant generic parameter '" + expression.operand.name + "'", expression);
 			}
@@ -1166,6 +1180,13 @@ class ExpressionValidator implements ICallInitializerValidator {
 			self.validateExprChildren(expression,  vars);
 		}
 		self.rejectNonescapingConstruction(expression, vars);
+		/* These values may expose a pointer without a star in this source,
+		 * e.g. a native result, a projected field or inferred storage. */
+		if (!self.state.allowUnsafe && (expression.kind == NK_IDENTIFIER || expression.kind == NK_CALL_EXPR ||
+			expression.kind == NK_FIELD_ACCESS_EXPR || expression.kind == NK_INDEX_EXPR ||
+			expression.kind == NK_CAST_EXPR || expression.kind == NK_TERNARY_EXPR || expression.kind == NK_ASSIGN_EXPR)) {
+			self.state.checkPointerValue(self.types.inferType(expression, vars), expression);
+		}
 	}
 
 	public void recordSpawnedLambda(Node expression) {
@@ -1208,6 +1229,7 @@ class ExpressionValidator implements ICallInitializerValidator {
 	private void validateCalleeMember(Node callee, Map<string, Node> vars) {
 		Node? obj = callee.obj;
 		if (obj == null) { return; }
+		self.validateArrow(callee, vars);
 		if (obj.kind == NK_GENERIC_TYPE_REF) {
 			if (obj.type != null && obj.type.base == "Span") {
 				if (callee.field != "reinterpret" && callee.field != "tryReinterpret") {
@@ -1252,7 +1274,7 @@ class ExpressionValidator implements ICallInitializerValidator {
 			return;
 		}
 		if (receiver.base == "Span") {
-			if (member != "length" && member != "isEmpty" && member != "isValid" && member != "tryGet" && member != "trySet" && member != "slice" && member != "sliceFrom" && member != "trySlice" && member != "trySliceFrom" && member != "copyFrom" && member != "fill" && member != "compare" && member != "equals" && member != "asBytes") { TypeValidator.fail("Span<T> has no method '" + member + "'", callee); }
+			if (!ExpressionValidator.spanMember(member)) { TypeValidator.fail("Span<T> has no method '" + member + "'", callee); }
 			return;
 		}
 		if (self.state.analyzed.isRichEnum(receiver.base)) {
@@ -1358,6 +1380,13 @@ class ExpressionValidator implements ICallInitializerValidator {
 		if (lambdaType != null && lambdaType.genericArgs().length > 0) {
 			self.types.validateFlexibleArrayValue(lambdaType.genericArgs().get(0), "Lambda return type", expression);
 		}
+	}
+
+	class bool spanMember(string member) {
+		return member == "length" || member == "isEmpty" || member == "isValid" ||
+			member == "getOr" || member == "tryGet" || member == "trySet" ||
+			SemanticTypeSystem.isSpanSlice(member) ||
+			member == "copyFrom" || member == "fill" || member == "compare" || member == "equals" || member == "asBytes";
 	}
 
 	/* A `Span(...)` call, which takes the span type its context expects. */
@@ -1470,6 +1499,8 @@ class ExpressionValidator implements ICallInitializerValidator {
 	}
 
 	public void validateLambda(Node expression, Map<string, Node> vars) {
+		bool previousUnsafe = self.state.allowUnsafe;
+		self.state.allowUnsafe = false;
 		LambdaValidationPlan plan = self.planLambda(expression, vars);
 		Map<string, bool> previousBorrowedBindings = self.types.cloneFlags(self.state.borrowedBindings);
 		Map<string, bool> previousParameterNames = self.types.cloneFlags(self.state.parameterNames);
@@ -1526,6 +1557,7 @@ class ExpressionValidator implements ICallInitializerValidator {
 		self.state.activeBorrows = previousActiveBorrows;
 		self.state.borrowerTargets = previousBorrowerTargets;
 		self.state.bindingOrders = previousBindingOrders;
+		self.state.allowUnsafe = previousUnsafe;
 	}
 
 	/* Diagnostics name the spawn, as the reference compiler's do. */
@@ -1665,6 +1697,9 @@ class ExpressionValidator implements ICallInitializerValidator {
 	public void validateExprChildren(Node expression, Map<string, Node> vars) {
 		if (expression.kind == NK_IDENTIFIER) {
 			string name = expression.name;
+			if (!vars.has(name) && self.state.analyzed.funcTable.has(name)) {
+				self.state.useCallable(self.state.analyzed.funcTable.get(name), expression, false);
+			}
 			/* Code sees every macro's final state: an #undef'd one is refused
 			 * (U1, U2). */
 			if (!vars.has(name)) { self.sourceMacros.refuseCodeUse(name, expression); }

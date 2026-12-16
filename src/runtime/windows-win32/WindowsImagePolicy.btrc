@@ -1,0 +1,444 @@
+//! Verify the supervisor next to the running executable. Keep the module,
+//! every ancestor and the verified image open through startup and cleanup.
+
+@noThrow void* malloc(size_t bytes);
+@noThrow void* calloc(size_t count, size_t bytes);
+@noThrow void free(void* memory);
+@noThrow void* memcpy(void* destination, const void* source, size_t size);
+@noThrow int memcmp(const void* first, const void* second, size_t size);
+@noThrow int strcmp(const char* first, const char* second);
+@noThrow size_t strlen(const char* text);
+@noThrow uint32_t GetLastError();
+@noThrow uint64_t GetTickCount64();
+@noThrow int CloseHandle(void* handle);
+@noThrow int btrcWinRootLength(const char* path);
+@noThrow int btrcWinValidComponent(const char* name);
+@noThrow int btrcWinDescribeHandle(void* handle, long long* fields);
+@noThrow int btrcWinNarrow(const uint16_t* path, int units, char** result);
+@noThrow int btrcWinWide(const char* path, uint16_t** result);
+@noThrow size_t wcslen(const uint16_t* path);
+@noThrow int imageFail(void* error, uint32_t stage, uint32_t domain, uint32_t code);
+@noThrow uint32_t imageOwnership(void* error);
+@noThrow void imageSetOwnership(void* error, uint32_t ownership);
+@noThrow void imageCopyError(void* target, void* source);
+@noThrow bool imageSurrogate(long long tag);
+@noThrow uint32_t imageModulePath(void* module, uint16_t* path, uint32_t capacity);
+@noThrow void* imageOpenModule(const uint16_t* path);
+@noThrow int imageOpenChild(void* parent, const char* name, bool directory, void** handle, int32_t* native);
+@noThrow bool imageSeek(void* handle, uint32_t offset);
+@noThrow int imageRead(void* handle, unsigned char* bytes, uint32_t size);
+@noThrow int32_t imageSha256(void** algorithm);
+@noThrow int32_t BCryptCreateHash(void* algorithm, void** hash, unsigned char* object, uint32_t size,
+	unsigned char* secret, uint32_t length, uint32_t flags);
+@noThrow int32_t BCryptHashData(void* hash, unsigned char* bytes, uint32_t size, uint32_t flags);
+@noThrow int32_t BCryptFinishHash(void* hash, unsigned char* digest, uint32_t size, uint32_t flags);
+@noThrow int32_t BCryptDestroyHash(void* hash);
+@noThrow int32_t BCryptCloseAlgorithmProvider(void* algorithm, uint32_t flags);
+
+// windows_file_identity.h and the Win32 error table are checked by the adapter.
+enum {
+	WI_KIND = 0, WI_SIZE = 1, WI_VOLUME = 2, WI_ID = 3, WI_TAG = 10,
+	WI_HIGH = 12, WI_PENDING = 13, WI_FIELDS = 14, WI_FILE = 0, WI_DIRECTORY = 1,
+	WI_PATH_UNITS = 32768
+};
+enum {
+	WI_INVALID_HANDLE = 6, WI_NO_MEMORY = 8, WI_INVALID_DATA = 13, WI_CRC = 23,
+	WI_INVALID_PARAMETER = 87, WI_INVALID_NAME = 123, WI_BAD_EXE = 193, WI_LONG_PATH = 206,
+	WI_FILE_INVALID = 1006, WI_REVISION = 1306, WI_TIMEOUT = 1460, WI_INACCESSIBLE = 1920,
+	WI_INVALID_STATE = 5023
+};
+
+struct ImageFile {
+	void* handle;
+	long long identity[WI_FIELDS];
+};
+
+struct ImageLaunch;
+
+// Mutable transfer ownership survives timeouts independently of the const
+// image borrow. Only a fully released transfer can be reused.
+struct ImageTransfer {
+	struct ImageLaunch* launch;
+	void* record;
+	bool poisoned;
+};
+
+struct ImageOwner {
+	struct ImageFile module;
+	struct ImageFile image;
+	struct ImageFile* directories;
+	size_t count;
+	uint16_t* path;
+	void* algorithm;
+	void* hash;
+	struct ImageTransfer* transfer;
+	bool poisoned;
+};
+
+@noThrow int imageCloseTransfer(struct ImageTransfer* state, uint64_t deadline, void* error);
+
+@noThrow
+int imageNative(void* error, int status, int32_t native) {
+	if (native != 0) { return imageFail(error, 17U, 3U, (uint32_t)native); }
+	if (status > 0) { return imageFail(error, 17U, 2U, (uint32_t)status); }
+	return imageFail(error, 17U, 4U, WI_INVALID_PARAMETER);
+}
+
+@noThrow
+int imageNoMemory(void* error) {
+	return imageFail(error, 3U, 2U, WI_NO_MEMORY);
+}
+
+@noThrow
+int imageInspect(void* handle, int kind, long long* fields, void* error) {
+	int status = btrcWinDescribeHandle(handle, fields);
+	if (status != 0) { return imageNative(error, status, 0); }
+	if (fields[WI_KIND] != kind || fields[WI_PENDING] != 0LL || imageSurrogate(fields[WI_TAG])) {
+		return imageFail(error, 5U, 4U, WI_INACCESSIBLE);
+	}
+	return 0;
+}
+
+@noThrow
+int imageSame(const struct ImageFile* file, void* error) {
+	long long current[WI_FIELDS];
+	if (imageInspect(file->handle, (int)file->identity[WI_KIND], current, error) != 0) { return -1; }
+	if (current[WI_VOLUME] != file->identity[WI_VOLUME] || current[WI_ID] != file->identity[WI_ID] ||
+		current[WI_HIGH] != file->identity[WI_HIGH] || current[WI_TAG] != file->identity[WI_TAG]) {
+		return imageFail(error, 5U, 4U, WI_FILE_INVALID);
+	}
+	return 0;
+}
+
+@noThrow
+int imageRecheck(const struct ImageOwner* owner, void* error) {
+	if (imageSame(&owner->module, error) != 0 || imageSame(&owner->image, error) != 0) { return -1; }
+	for (size_t index = 0; index < owner->count; index++) {
+		if (imageSame(&owner->directories[index], error) != 0) { return -1; }
+	}
+	return 0;
+}
+
+@noThrow
+int imageCryptoClose(struct ImageOwner* owner, void* error) {
+	if (owner->hash != null) {
+		int32_t status = BCryptDestroyHash(owner->hash);
+		if (status < 0) { return imageFail(error, 5U, 3U, (uint32_t)status); }
+		owner->hash = null;
+	}
+	if (owner->algorithm != null) {
+		int32_t status = BCryptCloseAlgorithmProvider(owner->algorithm, 0U);
+		if (status < 0) { return imageFail(error, 5U, 3U, (uint32_t)status); }
+		owner->algorithm = null;
+	}
+	return 0;
+}
+
+@noThrow
+int imagePoisoned(void* error) {
+	imageSetOwnership(error, 2U);
+	return imageFail(error, 5U, 4U, WI_INVALID_HANDLE);
+}
+
+@noThrow
+int imageRelease(struct ImageOwner* owner, void* error) {
+	if (owner == null) { return 0; }
+	if (owner->transfer != null && owner->transfer->poisoned) { return imagePoisoned(error); }
+	if (owner->transfer != null && imageCloseTransfer(owner->transfer, GetTickCount64(), error) != 0) { return -1; }
+	if (owner->poisoned) { return imagePoisoned(error); }
+	// Uncertain release retains the storage and forbids a second attempt.
+	owner->poisoned = true;
+	if (imageCryptoClose(owner, error) != 0) {
+		imageSetOwnership(error, 2U);
+		return -1;
+	}
+	for (size_t index = owner->count + (size_t)2; index > (size_t)0; index--) {
+		struct ImageFile* file = index == owner->count + (size_t)2 ? &owner->image :
+			index == (size_t)1 ? &owner->module : &owner->directories[index - (size_t)2];
+		if (file->handle != null && CloseHandle(file->handle) == 0) {
+			uint32_t code = GetLastError();
+			imageSetOwnership(error, 2U);
+			return imageFail(error, 17U, 2U, code);
+		}
+		file->handle = null;
+	}
+	free(owner->directories);
+	free(owner->path);
+	free(owner->transfer);
+	free(owner);
+	return 0;
+}
+
+@noThrow
+int imageMetadata(const char* suffix, const char* abi, const char* declared, uint32_t protocol, const char* basename, void* error) {
+	if (abi[0] == '\0' || declared == null || basename == null || protocol != 1U || strcmp(declared, abi) != 0) {
+		return imageFail(error, 5U, 4U, WI_REVISION);
+	}
+	size_t length = strlen(basename);
+	size_t tail = strlen(suffix);
+	if (btrcWinValidComponent(basename) == 0 || length <= tail || strcmp(basename + (length - tail), suffix) != 0) {
+		return imageFail(error, 5U, 4U, WI_INVALID_NAME);
+	}
+	return 0;
+}
+
+@noThrow
+int imageResolve(struct ImageFile* module, uint16_t* path, char** names, void* error) {
+	// Resolve the final path through the held executable, after opening the
+	// path the loader reported. Neither call may silently truncate a name.
+	for (int pass = 0; pass < 2; pass++) {
+		uint32_t units = imageModulePath(module->handle, path, WI_PATH_UNITS);
+		if (units == 0U) { return imageFail(error, 17U, 2U, GetLastError()); }
+		if (units >= WI_PATH_UNITS) { return imageFail(error, 17U, 2U, WI_LONG_PATH); }
+		if (pass == 1) {
+			int status = btrcWinNarrow(path, (int)units, names);
+			return status == 0 ? 0 : imageNative(error, status, 0);
+		}
+		module->handle = imageOpenModule(path);
+		if (module->handle == null) { return imageFail(error, 17U, 2U, GetLastError()); }
+		if (imageInspect(module->handle, WI_FILE, module->identity, error) != 0) { return -1; }
+	}
+	return -1;
+}
+
+@noThrow
+int imageWalk(struct ImageOwner* owner, char* names, size_t root, size_t parentSize, void* error) {
+	int status = btrcWinWide(names, &owner->path);
+	if (status != 0) { return imageNative(error, status, 0); }
+	if (wcslen(owner->path) >= (size_t)WI_PATH_UNITS) { return imageFail(error, 17U, 4U, WI_LONG_PATH); }
+	size_t capacity = 1;
+	for (size_t index = root; index < parentSize; index++) {
+		if (names[index] == '\\') { capacity++; }
+	}
+	owner->directories = (struct ImageFile*)calloc(capacity, sizeof(struct ImageFile));
+	if (owner->directories == null) { return imageNoMemory(error); }
+	// Only the root uses an absolute path. Every subsequent open is relative
+	// to the already checked parent and refuses name-surrogate reparses.
+	void* parent = null;
+	size_t begin = 0;
+	size_t end = root;
+	while (owner->count < capacity) {
+		struct ImageFile* held = &owner->directories[owner->count];
+		char saved = names[end];
+		names[end] = '\0';
+		int32_t native = 0;
+		status = imageOpenChild(parent, names + begin, true, &held->handle, &native);
+		names[end] = saved;
+		if (status != 0) { return imageNative(error, status, native); }
+		owner->count++;
+		if (imageInspect(held->handle, WI_DIRECTORY, held->identity, error) != 0) { return -1; }
+		begin = parent == null ? end : end + (size_t)1;
+		parent = held->handle;
+		end = begin;
+		while (end < parentSize && names[end] != '\\') { end++; }
+	}
+	int32_t native = 0;
+	status = imageOpenChild(parent, names + begin, false, &owner->image.handle, &native);
+	if (status != 0) { return imageNative(error, status, native); }
+	return imageInspect(owner->image.handle, WI_FILE, owner->image.identity, error);
+}
+
+@noThrow
+int imageOpen(struct ImageOwner* owner, const char* basename, void* error) {
+	uint16_t* path = (uint16_t*)calloc(WI_PATH_UNITS, sizeof(uint16_t));
+	if (path == null) { return imageNoMemory(error); }
+	char* names = null;
+	int status = imageResolve(&owner->module, path, &names, error);
+	free(path);
+	if (status != 0) { return -1; }
+	int root = btrcWinRootLength(names);
+	size_t parentSize = strlen(names);
+	while (parentSize > (size_t)0 && names[parentSize - (size_t)1] != '\\') { parentSize--; }
+	if (root <= 0 || parentSize < (size_t)root) {
+		free(names);
+		return imageFail(error, 17U, 4U, WI_INVALID_NAME);
+	}
+	size_t tail = strlen(basename) + (size_t)1;
+	char* combined = (char*)malloc(parentSize + tail);
+	if (combined == null) {
+		free(names);
+		return imageNoMemory(error);
+	}
+	memcpy(combined, names, parentSize);
+	free(names);
+	memcpy(combined + parentSize, basename, tail);
+	status = imageWalk(owner, combined, (size_t)root, parentSize, error);
+	free(combined);
+	return status;
+}
+
+@noThrow
+int imageReadAt(void* handle, uint32_t offset, unsigned char* bytes, uint32_t size, void* error) {
+	if (!imageSeek(handle, offset)) { return imageFail(error, 5U, 2U, GetLastError()); }
+	int count = imageRead(handle, bytes, size);
+	if (count < 0) { return imageFail(error, 5U, 2U, GetLastError()); }
+	if ((uint32_t)count != size) { return imageFail(error, 5U, 4U, WI_BAD_EXE); }
+	return 0;
+}
+
+@noThrow
+uint32_t imageWord(const unsigned char* bytes) {
+	return (uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8);
+}
+
+// Check the DOS offset, PE signature, COFF machine and executable flags,
+// then require a bounded PE32+ optional header.
+@noThrow
+int imagePe(const struct ImageFile* file, uint16_t machine, void* error) {
+	unsigned char dos[64];
+	unsigned char header[26];
+	if (imageReadAt(file->handle, 0U, dos, (uint32_t)sizeof(dos), error) != 0) { return -1; }
+	uint32_t offset = imageWord(dos + 60) | (imageWord(dos + 62) << 16);
+	uint64_t size = (uint64_t)file->identity[WI_SIZE];
+	if (dos[0] != 'M' || dos[1] != 'Z' || offset < 64U || offset > 0x100000U ||
+		(uint64_t)offset + (uint64_t)sizeof(header) > size) {
+		return imageFail(error, 5U, 4U, WI_BAD_EXE);
+	}
+	if (imageReadAt(file->handle, offset, header, (uint32_t)sizeof(header), error) != 0) { return -1; }
+	uint32_t optional = imageWord(header + 20);
+	uint32_t flags = imageWord(header + 22);
+	if (imageWord(header) != 0x4550U || imageWord(header + 2) != 0U || imageWord(header + 4) != machine ||
+		optional < 112U || (uint64_t)offset + 24ULL + (uint64_t)optional > size ||
+		(flags & 2U) == 0U || (flags & 0x2000U) != 0U || imageWord(header + 24) != 0x20BU) {
+		return imageFail(error, 5U, 4U, WI_BAD_EXE);
+	}
+	return 0;
+}
+
+@noThrow
+int imageHash(struct ImageOwner* owner, const unsigned char* expected, void* error) {
+	int32_t status = imageSha256(&owner->algorithm);
+	if (status < 0) { return imageFail(error, 5U, 3U, (uint32_t)status); }
+	status = BCryptCreateHash(owner->algorithm, &owner->hash, null, 0U, null, 0U, 0U);
+	if (status < 0) { return imageFail(error, 5U, 3U, (uint32_t)status); }
+	if (!imageSeek(owner->image.handle, 0U)) { return imageFail(error, 5U, 2U, GetLastError()); }
+	unsigned char buffer[65536];
+	unsigned char digest[32];
+	while (true) {
+		int count = imageRead(owner->image.handle, buffer, (uint32_t)sizeof(buffer));
+		if (count < 0) { return imageFail(error, 5U, 2U, GetLastError()); }
+		if (count == 0) { break; }
+		status = BCryptHashData(owner->hash, buffer, (uint32_t)count, 0U);
+		if (status < 0) { return imageFail(error, 5U, 3U, (uint32_t)status); }
+	}
+	status = BCryptFinishHash(owner->hash, digest, (uint32_t)sizeof(digest), 0U);
+	if (status < 0) { return imageFail(error, 5U, 3U, (uint32_t)status); }
+	if (imageCryptoClose(owner, error) != 0) {
+		owner->poisoned = true;
+		return -1;
+	}
+	if (memcmp(digest, expected, sizeof(digest)) != 0) { return imageFail(error, 5U, 4U, WI_CRC); }
+	return 0;
+}
+
+@noThrow
+int imageVerify(struct ImageOwner** out, uint16_t machine, const char* abi, const char* declared,
+	uint32_t protocol, const char* basename, const unsigned char* expected, void* error, void* cleanup) {
+	if (out == null) { return imageFail(error, 1U, 1U, 1U); }
+	if (imageMetadata(".btrc-supervisor.exe", abi, declared, protocol, basename, error) != 0) { return -1; }
+	struct ImageOwner* owner = (struct ImageOwner*)calloc(1U, sizeof(struct ImageOwner));
+	if (owner == null) { return imageNoMemory(error); }
+	owner->transfer = (struct ImageTransfer*)calloc(1U, sizeof(struct ImageTransfer));
+	int status = owner->transfer == null ? imageNoMemory(error) : imageOpen(owner, basename, error);
+	if (status == 0) { status = imagePe(&owner->image, machine, error); }
+	if (status == 0) { status = imageHash(owner, expected, error); }
+	if (status == 0) { status = imageRecheck(owner, error); }
+	if (status != 0) {
+		if (imageRelease(owner, cleanup) == 0) { owner = null; }
+		else { imageSetOwnership(error, imageOwnership(cleanup)); }
+	}
+	*out = owner;
+	return status;
+}
+
+
+// Startup uses one deadline from snapshot through final cleanup. The native
+// session owns the borrowed startup views and wipes their backing storage.
+@noThrow int imageSnapshot(void* session, const unsigned char* token, uint64_t budget, void* error);
+@noThrow int32_t imageRandom(unsigned char* nonces, uint32_t length);
+@noThrow void imageWipe(void* data, size_t size);
+@noThrow int imageLaunchOpen(const uint16_t* path, void* file, const unsigned char* nonces, uint64_t deadline,
+	struct ImageLaunch** launch, uint32_t* pid, uint32_t* lifetime, void* error);
+@noThrow int imageHandshake(void* session, uint32_t pid, uint32_t lifetime);
+@noThrow int imageResume(struct ImageLaunch* launch, void* error);
+@noThrow int imageSendInit(void* session, struct ImageLaunch* launch, uint64_t deadline, void* error);
+@noThrow int imageReceive(void* session, struct ImageLaunch* launch, uint64_t deadline, void* error);
+@noThrow int imageBeginCommit(struct ImageLaunch* launch, uint64_t deadline, void* error);
+@noThrow int imageCommit(void* session, struct ImageLaunch* launch, uint64_t deadline, void* error);
+@noThrow int imageRecord(void* session, uint32_t pid, void** record, void* error);
+@noThrow int imageVerified(void* session);
+@noThrow void imageSessionClose(void* session);
+
+@noThrow
+int imageCloseResult(struct ImageTransfer* state, int launched, void* launchError, int recorded,
+	void* recordError, void* error) {
+	if (launched == 0 && recorded == 0) { return 0; }
+	bool recordLost = recorded != 0 && imageOwnership(recordError) == 2U;
+	state->poisoned = recordLost || (launched != 0 && imageOwnership(launchError) == 2U);
+	imageCopyError(error, recordLost || launched == 0 ? recordError : launchError);
+	imageSetOwnership(error, state->poisoned ? 2U : 1U);
+	return -1;
+}
+
+@noThrow
+int imageDeadline(uint64_t deadline, void* error) {
+	if (GetTickCount64() < deadline) { return 0; }
+	return imageFail(error, 13U, 2U, WI_TIMEOUT);
+}
+
+@noThrow
+int imageExchange(const struct ImageOwner* image, void* session, const unsigned char* token, uint64_t budget,
+	uint64_t deadline, uint32_t* outcome, uint32_t* pid, uint32_t* lifetime, void* error) {
+	struct ImageTransfer* state = image->transfer;
+	if (imageSnapshot(session, token, budget, error) != 0 || imageRecheck(image, error) != 0) { return -1; }
+	unsigned char nonces[32] = {};
+	int32_t randomStatus = imageRandom(nonces, (uint32_t)sizeof(nonces));
+	if (randomStatus < 0) {
+		imageWipe(nonces, sizeof(nonces));
+		return imageFail(error, 5U, 3U, (uint32_t)randomStatus);
+	}
+	int opened = imageLaunchOpen(image->path, image->image.handle, nonces, deadline, &state->launch, pid, lifetime, error);
+	imageWipe(nonces, sizeof(nonces));
+	if (opened != 0) { return -1; }
+	if (imageHandshake(session, *pid, *lifetime) != 0) { return imageFail(error, 1U, 4U, WI_INVALID_DATA); }
+	if (imageResume(state->launch, error) != 0 || imageSendInit(session, state->launch, deadline, error) != 0 ||
+		imageReceive(session, state->launch, deadline, error) != 0 ||
+		imageBeginCommit(state->launch, deadline, error) != 0) { return -1; }
+	// From here a failed write or missing ACK cannot authorize a replacement.
+	*outcome = 2U;
+	if (imageCommit(session, state->launch, deadline, error) != 0 ||
+		imageReceive(session, state->launch, deadline, error) != 0 || imageDeadline(deadline, error) != 0 ||
+		imageRecord(session, *pid, &state->record, error) != 0 || imageDeadline(deadline, error) != 0) { return -1; }
+	if (imageVerified(session) != 0) { return imageFail(error, 12U, 4U, WI_INVALID_DATA); }
+	return 0;
+}
+
+@noThrow
+int imageTransfer(const struct ImageOwner* image, void* session, const unsigned char* token, uint64_t budget,
+	uint32_t* outcome, uint32_t* pid, uint32_t* lifetime, void* error, void* cleanup) {
+	if (image == null || outcome == null || session == null || token == null) {
+		imageSetOwnership(error, image == null ? 0U : 1U);
+		return imageFail(error, 1U, 1U, WI_INVALID_PARAMETER);
+	}
+	struct ImageTransfer* state = image->transfer;
+	if (image->poisoned || state == null || state->poisoned || state->launch != null || state->record != null) {
+		imageSetOwnership(error, image->poisoned || (state != null && state->poisoned) ? 2U : 1U);
+		return imageFail(error, 1U, 4U, WI_INVALID_STATE);
+	}
+	uint64_t now = GetTickCount64();
+	if (budget == 0ULL || budget >= ~(uint64_t)0 - now) {
+		imageSetOwnership(error, 1U);
+		return imageFail(error, 1U, 1U, WI_INVALID_PARAMETER);
+	}
+	uint64_t deadline = now + budget;
+	int status = imageExchange(image, session, token, budget, deadline, outcome, pid, lifetime, error);
+	imageSessionClose(session);
+	if (imageCloseTransfer(state, deadline, cleanup) != 0) {
+		if (status == 0 || imageOwnership(cleanup) == 2U) { imageCopyError(error, cleanup); }
+		status = -1;
+	}
+	if (status == 0) { status = imageDeadline(deadline, error); }
+	if (status == 0) { *outcome = 0U; }
+	else { imageSetOwnership(error, state->poisoned ? 2U : 1U); }
+	return status;
+}

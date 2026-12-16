@@ -1,0 +1,198 @@
+//! Publish the shim's accessibility tree in view order. UIKit supplies
+//! trait constants, stable element identities and screen-space hit tests.
+
+struct UIKitTraits {
+	unsigned long long button;
+	unsigned long long toggle;
+	unsigned long long adjustable;
+	unsigned long long text;
+	unsigned long long link;
+	unsigned long long image;
+	unsigned long long header;
+	unsigned long long tabs;
+	unsigned long long updates;
+	unsigned long long disabled;
+	unsigned long long selected;
+};
+
+struct UIKitElementDescription {
+	unsigned long long traits;
+	const char* value;
+	bool focused;
+	bool modal;
+	bool child;
+};
+
+@noThrow int strcmp(const char* a, const char* b);
+@noThrow struct BtrcShimAccessible* btrcShimAccessibleNode(struct BtrcShimAccessibleView* view, long long key);
+@noThrow bool uikitPublishElement(void* context, unsigned int view, const struct BtrcShimAccessible* node, const struct UIKitElementDescription* description);
+@noThrow bool uikitElementContains(void* context, struct BtrcShimAccessibleView* view, int index, double x, double y);
+@noThrow unsigned int uikitTextUnit(void* text, size_t index);
+
+@noThrow
+struct UIKitElementDescription describeElement(const struct UIKitTraits* traits, const struct BtrcShimAccessible* node) {
+	struct UIKitElementDescription description = {};
+	description.value = node->value;
+	description.focused = (node->state & (unsigned int)BTRC_SHIM_ACCESSIBLE_FOCUSED) != 0u;
+	description.modal = node->role == BTRC_SHIM_ACCESSIBLE_DIALOG;
+	switch (node->role) {
+	case BTRC_SHIM_ACCESSIBLE_BUTTON:
+	case BTRC_SHIM_ACCESSIBLE_RADIO:
+	case BTRC_SHIM_ACCESSIBLE_LIST_ITEM:
+	case BTRC_SHIM_ACCESSIBLE_TAB:
+	case BTRC_SHIM_ACCESSIBLE_MENU_ITEM:
+		description.traits = traits->button;
+		break;
+	case BTRC_SHIM_ACCESSIBLE_CHECKBOX:
+	case BTRC_SHIM_ACCESSIBLE_SWITCH:
+		description.traits = traits->button | traits->toggle;
+		if ((node->state & (unsigned int)BTRC_SHIM_ACCESSIBLE_MIXED) != 0u) { description.value = "2"; }
+		else if ((node->state & (unsigned int)BTRC_SHIM_ACCESSIBLE_CHECKED) != 0u) { description.value = "1"; }
+		else { description.value = "0"; }
+		break;
+	case BTRC_SHIM_ACCESSIBLE_SLIDER:
+	case BTRC_SHIM_ACCESSIBLE_PROGRESS:
+		description.traits = node->role == BTRC_SHIM_ACCESSIBLE_SLIDER ? traits->adjustable : traits->updates | traits->text;
+		if (node->value[0] == '\0') { description.value = null; }
+		break;
+	case BTRC_SHIM_ACCESSIBLE_TEXT: description.traits = traits->text; break;
+	case BTRC_SHIM_ACCESSIBLE_LINK: description.traits = traits->link; break;
+	case BTRC_SHIM_ACCESSIBLE_IMAGE: description.traits = traits->image; break;
+	case BTRC_SHIM_ACCESSIBLE_HEADING: description.traits = traits->header; break;
+	case BTRC_SHIM_ACCESSIBLE_TAB_LIST: description.traits = traits->tabs; break;
+	default: break;
+	}
+	if ((node->state & (unsigned int)BTRC_SHIM_ACCESSIBLE_DISABLED) != 0u) { description.traits |= traits->disabled; }
+	if ((node->state & (unsigned int)(BTRC_SHIM_ACCESSIBLE_SELECTED | BTRC_SHIM_ACCESSIBLE_CHECKED)) != 0u) { description.traits |= traits->selected; }
+	return description;
+}
+
+@noThrow
+bool publishElements(void* context, struct BtrcShimWindow* window, struct BtrcShimAccessibleView* first, const struct UIKitTraits* traits, size_t previous) {
+	bool structure = previous == (size_t)0;
+	size_t count = (size_t)0;
+	for (struct BtrcShimAccessibleView* view = first; view != null; view = view->next) {
+		if (view->window != window) { continue; }
+		for (int index = 0; index < view->count; index++) {
+			const struct BtrcShimAccessible* node = &view->nodes[index];
+			struct UIKitElementDescription description = describeElement(traits, node);
+			description.child = node->parent >= 0LL && btrcShimAccessibleNode(view, node->parent) != null;
+			if (uikitPublishElement(context, view->view, node, &description)) { structure = true; }
+			count++;
+		}
+	}
+	return structure || count != previous;
+}
+
+@noThrow
+const char* exposedRole(const struct UIKitTraits* traits, unsigned long long bits, bool group) {
+	if (group) { return "group"; }
+	if ((bits & traits->adjustable) != 0ULL) { return "adjustable"; }
+	if ((bits & traits->button) != 0ULL) { return "button"; }
+	if ((bits & traits->link) != 0ULL) { return "link"; }
+	if ((bits & traits->image) != 0ULL) { return "image"; }
+	if ((bits & traits->header) != 0ULL) { return "header"; }
+	if ((bits & traits->tabs) != 0ULL) { return "tabBar"; }
+	if ((bits & traits->text) != 0ULL) { return "staticText"; }
+	return "element";
+}
+
+// For equal depths the last published element wins.
+@noThrow
+long long elementKeyAt(void* context, struct BtrcShimAccessibleView* view, double x, double y) {
+	long long key = -1LL;
+	int depth = -1;
+	for (int index = view->count - 1; index >= 0; index--) {
+		const struct BtrcShimAccessible* node = &view->nodes[index];
+		if (node->depth > depth && uikitElementContains(context, view, index, x, y)) {
+			depth = node->depth;
+			key = node->key;
+		}
+	}
+	return key;
+}
+
+// The composition uses UTF-16 offsets in UIKit and code points in the
+// shim. Map both endpoints in one pass without allocating substrings.
+struct UIKitSelection {
+	size_t start;
+	size_t length;
+};
+
+@noThrow
+struct UIKitSelection boundedSelection(size_t start, size_t length, size_t units) {
+	struct UIKitSelection result = {};
+	result.start = start < units ? start : units;
+	size_t rest = units - result.start;
+	result.length = length < rest ? length : rest;
+	return result;
+}
+
+@noThrow
+struct UIKitSelection markedRange(long from, long to, size_t units) {
+	size_t start = from < 0 ? (size_t)0 : (size_t)from;
+	size_t end = to < 0 ? (size_t)0 : (size_t)to;
+	return boundedSelection(start, end > start ? end - start : (size_t)0, units);
+}
+
+@noThrow
+size_t nextTextUnit(void* text, size_t index, size_t units) {
+	unsigned int code = uikitTextUnit(text, index);
+	if (code >= 0xd800u && code <= 0xdbffu && index + (size_t)1 < units) { return index + (size_t)2; }
+	return index + (size_t)1;
+}
+
+@noThrow
+struct UIKitSelection compositionCharacters(void* text, size_t units, size_t start, size_t length) {
+	struct UIKitSelection selection = boundedSelection(start, length, units);
+	struct UIKitSelection result = {};
+	size_t end = selection.start + selection.length;
+	size_t index = (size_t)0;
+	while (index < end) {
+		if (index < selection.start) { result.start++; }
+		else { result.length++; }
+		index = nextTextUnit(text, index, units);
+	}
+	return result;
+}
+
+@noThrow
+struct UIKitSelection compositionUnits(void* text, size_t units, int start, int length) {
+	struct UIKitSelection result = {};
+	size_t index = (size_t)0;
+	long long end = (long long)start + (long long)length;
+	for (long long count = 0LL; index < units && (count < start || count < end); count++) {
+		index = nextTextUnit(text, index, units);
+		if (count < start) { result.start = index; }
+	}
+	result.length = index - result.start;
+	return result;
+}
+
+enum { UIKIT_IGNORE, UIKIT_INSERT, UIKIT_NEWLINE, UIKIT_TAB, UIKIT_DELETE, UIKIT_COMMAND };
+
+@noThrow
+int committedText(void* text, size_t units, bool hardware) {
+	if (units == (size_t)0) { return UIKIT_IGNORE; }
+	if (units == (size_t)1) {
+		unsigned int code = uikitTextUnit(text, (size_t)0);
+		if (code == 10u) { return hardware ? UIKIT_IGNORE : UIKIT_NEWLINE; }
+		if (code == 9u) { return hardware ? UIKIT_IGNORE : UIKIT_TAB; }
+	}
+	return UIKIT_INSERT;
+}
+
+@noThrow
+int textCommand(const char* name) {
+	if (name == null) { return UIKIT_COMMAND; }
+	if (strcmp(name, "deleteBackward:") == 0) { return UIKIT_DELETE; }
+	if (strcmp(name, "insertNewline:") == 0) { return UIKIT_NEWLINE; }
+	if (strcmp(name, "insertTab:") == 0) { return UIKIT_TAB; }
+	return UIKIT_COMMAND;
+}
+
+@noThrow
+long movedPosition(long at, long offset, long length) {
+	if (at < 0 || at > length || offset < -at || offset > length - at) { return -1; }
+	return at + offset;
+}

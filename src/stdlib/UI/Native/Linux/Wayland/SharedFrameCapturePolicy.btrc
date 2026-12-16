@@ -1,0 +1,204 @@
+//! Read back a compositor frame. A format and modifier identify the
+//! import path. Keep the last working device open between captures.
+
+struct BtrcGpuDevice;
+struct BtrcGpuTexture;
+enum { CAPTURE_WAIT_MS = 2000, ROUTE_LIMIT = 32 };
+enum { ROUTE_VULKAN, ROUTE_GLES, ROUTE_GLES_PLANES };
+enum { FRAME_SIGNALED = 1, FRAME_EVENTFD = 2, FRAME_BLOCKING = 3 };
+
+struct CaptureRoute {
+	uint32_t fourcc;
+	uint64_t modifier;
+	int route;
+};
+
+struct FrameCapture {
+	struct BtrcGpuDevice* device;
+	struct CaptureRoute routes[ROUTE_LIMIT];
+	int count;
+	int next;
+	unsigned long long vulkan;
+	unsigned long long gles;
+	unsigned long long unread;
+};
+
+@noThrow long long frameNow();
+@noThrow int pollPlane(int fd, int timeout);
+@noThrow struct BtrcGpuDevice* openVulkan(int index);
+@noThrow void closeVulkan(struct BtrcGpuDevice* device);
+@noThrow void describeFrame(const struct BtrcDmaBufFrame* frame, struct BtrcGpuDmaBufDescriptor* image);
+@noThrow struct BtrcGpuTexture* importOn(struct BtrcGpuDevice* device, const struct BtrcGpuDmaBufDescriptor* image, bool* unsupported);
+@noThrow unsigned char* copyOut(struct BtrcGpuDevice* device, struct BtrcGpuTexture* texture, uint32_t width, uint32_t height, int timeout);
+@noThrow void destroyTexture(struct BtrcGpuTexture* texture);
+@noThrow unsigned char* btrcLinuxFrameReadGles(const struct BtrcDmaBufFrame* frame, bool* planes);
+@noThrow void btrcDmaBufStatistics(struct BtrcDmaBufStatistics* counts);
+@noThrow int captureCounts(char* text, size_t capacity, const char* format,
+	unsigned long long implicit, unsigned long long signaled, unsigned long long eventfd,
+	unsigned long long blocking, unsigned long long unacquired, const char* last,
+	unsigned long long released, unsigned long long fenced, const char* open,
+	unsigned long long vulkan, unsigned long long gles, unsigned long long failed);
+@noThrow int captureEntry(char* text, size_t capacity, const char* format, const char* comma,
+	const char* fourcc, unsigned long long modifier, const char* route);
+@noThrow void* memcpy(void* destination, const void* source, size_t bytes);
+
+// Only an unsupported import justifies searching for a different device.
+@noThrow
+struct BtrcGpuTexture* captureImport(struct FrameCapture* capture, const struct BtrcGpuDmaBufDescriptor* image) {
+	bool unsupported = true;
+	if (capture->device != null) {
+		struct BtrcGpuTexture* current = importOn(capture->device, image, &unsupported);
+		if (current != null || !unsupported) { return current; }
+	}
+	for (int i = 0; i < FRAME_DEVICE_LIMIT; i++) {
+		struct BtrcGpuDevice* candidate = openVulkan(i);
+		if (candidate == null) { continue; }
+		struct BtrcGpuTexture* texture = importOn(candidate, image, &unsupported);
+		if (texture != null) {
+			if (capture->device != null) { closeVulkan(capture->device); }
+			capture->device = candidate;
+			return texture;
+		}
+		closeVulkan(candidate);
+	}
+	return null;
+}
+
+@noThrow
+unsigned char* captureVulkan(struct FrameCapture* capture, const struct BtrcDmaBufFrame* frame) {
+	struct BtrcGpuDmaBufDescriptor image;
+	describeFrame(frame, &image);
+	struct BtrcGpuTexture* texture = captureImport(capture, &image);
+	if (texture == null) { return null; }
+	unsigned char* rows = copyOut(capture->device, texture, image.width, image.height, CAPTURE_WAIT_MS);
+	destroyTexture(texture);
+	return rows;
+}
+
+// All planes share the deadline, including interrupted waits.
+@noThrow
+bool frameWritten(const struct BtrcDmaBufFrame* frame) {
+	long long deadline = frameNow() + (long long)CAPTURE_WAIT_MS;
+	for (uint32_t i = 0U; i < frame->header.planes; i++) {
+		int ready = -1;
+		while (ready < 0) {
+			long long left = deadline - frameNow();
+			ready = pollPlane(frame->fd[i], left > 0LL ? (int)left : 0);
+		}
+		if (ready == 0) { return false; }
+	}
+	return true;
+}
+
+@noThrow
+struct CaptureRoute* captureRoute(struct FrameCapture* capture, const struct BtrcDmaBufHeader* header) {
+	for (int i = 0; i < capture->count; i++) {
+		struct CaptureRoute* pair = &capture->routes[i];
+		if (pair->fourcc == header->fourcc && pair->modifier == header->modifier) { return pair; }
+	}
+	return null;
+}
+
+// Replace the oldest pair only after the new one has been read.
+@noThrow
+struct CaptureRoute* captureRemember(struct FrameCapture* capture, const struct BtrcDmaBufHeader* header) {
+	struct CaptureRoute* pair = &capture->routes[capture->next];
+	if (capture->count < ROUTE_LIMIT) { capture->count++; }
+	capture->next++;
+	if (capture->next == ROUTE_LIMIT) { capture->next = 0; }
+	pair->fourcc = header->fourcc;
+	pair->modifier = header->modifier;
+	return pair;
+}
+
+@noThrow
+void swapRedBlue(unsigned char* rows, size_t count) {
+	for (size_t i = (size_t)0; i < count; i++) {
+		unsigned char* pixel = rows + i * (size_t)4;
+		unsigned char first = pixel[0];
+		pixel[0] = pixel[2];
+		pixel[2] = first;
+	}
+}
+
+@noThrow
+unsigned char* captureRows(struct FrameCapture* capture, const struct BtrcDmaBufFrame* frame) {
+	const struct BtrcDmaBufHeader* header = &frame->header;
+	if (header->planes < 1U || header->planes > 4U || !frameWritten(frame)) { return null; }
+	struct CaptureRoute* pair = captureRoute(capture, header);
+	unsigned char* rows = null;
+	if ((pair == null || pair->route == ROUTE_VULKAN) && frameEightBit(header->fourcc)) {
+		rows = captureVulkan(capture, frame);
+	}
+	// The scene reads BGRA. Vulkan preserves producer order and GLES returns RGBA.
+	bool swap = true;
+	int route = ROUTE_VULKAN;
+	if (rows != null) {
+		capture->vulkan++;
+		swap = header->fourcc == FRAME_XBGR8888 || header->fourcc == FRAME_ABGR8888;
+	} else {
+		bool planes = false;
+		rows = btrcLinuxFrameReadGles(frame, &planes);
+		if (rows == null) { capture->unread++; return null; }
+		capture->gles++;
+		route = planes ? ROUTE_GLES_PLANES : ROUTE_GLES;
+	}
+	if (pair == null) { pair = captureRemember(capture, header); }
+	pair->route = route;
+	if (swap) { swapRedBlue(rows, (size_t)header->width * (size_t)header->height); }
+	return rows;
+}
+
+@noThrow
+const char* frameWaitName(int wait) {
+	if (wait == FRAME_SIGNALED) { return "signaled"; }
+	if (wait == FRAME_EVENTFD) { return "eventfd"; }
+	if (wait == FRAME_BLOCKING) { return "blocking"; }
+	return "implicit";
+}
+
+@noThrow
+const char* frameRouteName(int route) {
+	if (route == ROUTE_VULKAN) { return "vulkan"; }
+	if (route == ROUTE_GLES_PLANES) { return "egl-planes"; }
+	return "egl";
+}
+
+@noThrow
+const char* frameJsonBool(bool enabled) {
+	if (enabled) { return "true"; }
+	return "false";
+}
+
+@noThrow
+const char* frameComma(int index) {
+	if (index == 0) { return ""; }
+	return ",";
+}
+
+@noThrow
+void frameTelemetry(const struct FrameCapture* capture, char* text, size_t capacity) {
+	struct BtrcDmaBufStatistics counts;
+	btrcDmaBufStatistics(&counts);
+	int used = captureCounts(text, capacity,
+		"{\"acquire\":{\"implicit\":%llu,\"signaled\":%llu,\"eventfd\":%llu,\"blocking\":%llu,\"unacquired\":%llu,\"last\":\"%s\"},\"release\":{\"signaled\":%llu,\"fenced\":%llu},\"sync_device_open\":%s,\"capture\":{\"vulkan\":%llu,\"egl\":%llu,\"failed\":%llu,\"routes\":[",
+		(unsigned long long)counts.implicit, (unsigned long long)counts.signaled, (unsigned long long)counts.eventfd,
+		(unsigned long long)counts.blocking, (unsigned long long)counts.unacquired, frameWaitName(counts.lastWait),
+		(unsigned long long)counts.released, (unsigned long long)counts.fenced, frameJsonBool(counts.syncDeviceOpen),
+		capture->vulkan, capture->gles, capture->unread);
+	for (int i = 0; i < capture->count && used > 0 && (size_t)used < capacity; i++) {
+		const struct CaptureRoute* pair = &capture->routes[i];
+		char name[5];
+		for (int c = 0; c < 4; c++) {
+			unsigned char letter = (unsigned char)(pair->fourcc >> (8 * c));
+			name[c] = letter >= '0' && letter <= 'Z' ? (char)letter : '?';
+		}
+		name[4] = '\0';
+		int added = captureEntry(text + used, capacity - (size_t)used,
+			"%s{\"fourcc\":\"%s\",\"modifier\":\"0x%016llx\",\"route\":\"%s\"}",
+			frameComma(i), name, (unsigned long long)pair->modifier, frameRouteName(pair->route));
+		used = added > 0 ? used + added : 0;
+	}
+	if (used > 0 && (size_t)used + (size_t)3 < capacity) { memcpy(text + used, "]}}", (size_t)4); }
+	else if (capacity >= (size_t)3) { memcpy(text, "{}", (size_t)3); }
+}

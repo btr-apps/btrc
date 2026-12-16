@@ -2,31 +2,8 @@
 #include "WebDom.h"
 #include "../Canvas2DList.h"
 
-#include <stdlib.h>
-#include <string.h>
-
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
-#endif
-
-typedef struct CanvasView {
-	int element;
-	/* Being received, then checked. On the web the page has its own copy and this one is emptied. */
-	BtrcCanvasList* list;
-	int shown;
-} CanvasView;
-
-static CanvasView views[BTRC_WEB_DOM_CANVAS2D_VIEW_LIMIT];
-
-static CanvasView* viewOf(int elementId) {
-	if (elementId <= 0) { return NULL; }
-	for (int index = 0; index < BTRC_WEB_DOM_CANVAS2D_VIEW_LIMIT; index++) {
-		if (views[index].element == elementId) { return &views[index]; }
-	}
-	return NULL;
-}
-
-#ifdef __EMSCRIPTEN__
 
 /* The page's side: one record for each canvas view, the walk over a checked
  * drawing, and the watchers that redraw when size or pixel ratio change. */
@@ -226,111 +203,53 @@ EM_JS(void, btrcJsCanvas2DDraw, (int elementId), {
 	window.__btrcWebDom.canvas2dDraw(elementId);
 });
 
-#endif
+static bool webHasPage(void) { return true; }
 
-/* Hand a checked (or emptied) list to the page and draw it. */
-static bool show(CanvasView* view) {
-	view->shown++;
-#ifdef __EMSCRIPTEN__
-	bool complete = true;
-	btrcJsCanvas2DSetNumbers(view->element, view->list->numbers, view->list->count);
-	for (int index = 0; index < view->list->imageCount; index++) {
-		const BtrcCanvasImage* image = &view->list->images[index];
-		if (!btrcJsCanvas2DAddImage(view->element, image->pixels, image->width, image->height)) { complete = false; }
-	}
-	if (!complete) { btrcJsCanvas2DSetNumbers(view->element, NULL, 0); }
-	btrcJsCanvas2DDraw(view->element);
-	/* The page has its copy. */
-	btrcCanvasListReset(view->list);
-	return complete;
 #else
-	return true;
+
+static bool webHasPage(void) { return false; }
+static int btrcJsCanvas2DInstall(void) { return 1; }
+static void btrcJsCanvas2DOpen(int elementId) { (void)elementId; }
+static void btrcJsCanvas2DClose(int elementId) { (void)elementId; }
+static void btrcJsCanvas2DSetNumbers(int elementId, const double* numbers, int count) {
+	(void)elementId; (void)numbers; (void)count;
+}
+static int btrcJsCanvas2DAddImage(int elementId, const unsigned char* pixels, int width, int height) {
+	(void)elementId; (void)pixels; (void)width; (void)height;
+	return 0;
+}
+static void btrcJsCanvas2DDraw(int elementId) { (void)elementId; }
+
 #endif
-}
 
-int btrcWebDomCanvas2DCreate(void) {
-	CanvasView* slot = NULL;
-	for (int index = 0; index < BTRC_WEB_DOM_CANVAS2D_VIEW_LIMIT && slot == NULL; index++) {
-		if (views[index].element == 0) { slot = &views[index]; }
-	}
-	if (slot == NULL) { return 0; }
-#ifdef __EMSCRIPTEN__
-	if (!btrcJsCanvas2DInstall()) { return 0; }
-#endif
-	BtrcCanvasList* list = calloc(1, sizeof *list);
-	if (list == NULL) { return 0; }
-	int elementId = btrcWebDomElementCreate(BTRC_WEB_DOM_ELEMENT_IMAGE, "");
-	if (elementId <= 0) { free(list); return 0; }
-	/* An application that shut down with a view still open left its slot behind, and element numbers start over. */
-	CanvasView* stale = viewOf(elementId);
-	if (stale != NULL) {
-		btrcCanvasListReset(stale->list);
-		free(stale->list);
-		slot = stale;
-	}
-	slot->element = elementId;
-	slot->list = list;
-	slot->shown = 0;
-#ifdef __EMSCRIPTEN__
-	btrcJsCanvas2DOpen(elementId);
-#endif
-	return elementId;
-}
+static int webCreateImage(void) { return btrcWebDomElementCreate(BTRC_WEB_DOM_ELEMENT_IMAGE, ""); }
+static struct CanvasStore* canvasStore(void);
 
-void btrcWebDomCanvas2DRelease(int elementId) {
-	CanvasView* view = viewOf(elementId);
-	if (view == NULL) { return; }
-#ifdef __EMSCRIPTEN__
-	btrcJsCanvas2DClose(elementId);
-#endif
-	btrcCanvasListReset(view->list);
-	free(view->list);
-	memset(view, 0, sizeof *view);
-}
+#include "WebDomCanvas2DPolicy.generated.h"
 
-void btrcWebDomCanvas2DBegin(int elementId) {
-	CanvasView* view = viewOf(elementId);
-	if (view != NULL) { btrcCanvasListReset(view->list); }
-}
+_Static_assert((int)CANVAS_VIEW_LIMIT == (int)BTRC_WEB_DOM_CANVAS2D_VIEW_LIMIT, "canvas view capacity");
 
-void btrcWebDomCanvas2DNumber(int elementId, double value) {
-	CanvasView* view = viewOf(elementId);
-	if (view != NULL) { btrcCanvasListNumber(view->list, value); }
-}
-
-void btrcWebDomCanvas2DImage(int elementId, const unsigned char* rgba, int width, int height) {
-	CanvasView* view = viewOf(elementId);
-	if (view != NULL) { btrcCanvasListImage(view->list, rgba, width, height); }
-}
-
-bool btrcWebDomCanvas2DEnd(int elementId) {
-	CanvasView* view = viewOf(elementId);
-	if (view == NULL) { return false; }
-	/* A refused list comes back empty, and the empty drawing is what the element then shows. */
-	bool accepted = btrcCanvasListCheck(view->list);
-	if (!accepted) { (void)btrcCanvasListCheck(view->list); }
-	return show(view) && accepted;
+static CanvasStore* canvasStore(void) {
+	static CanvasStore store;
+	return &store;
 }
 
 #ifndef __EMSCRIPTEN__
 
 int btrcWebDomCanvas2DTestNumberCount(int elementId) {
-	CanvasView* view = viewOf(elementId);
-	return view == NULL || !view->list->checked ? -1 : view->list->count;
+	BtrcCanvasList* list = checkedList(elementId);
+	return list == NULL ? -1 : list->count;
 }
 
-double btrcWebDomCanvas2DTestNumber(int elementId, int index) {
-	CanvasView* view = viewOf(elementId);
-	return view == NULL || !view->list->checked || index < 0 || index >= view->list->count ? 0.0 : view->list->numbers[index];
-}
+double btrcWebDomCanvas2DTestNumber(int elementId, int index) { return canvasNumber(elementId, index); }
 
 int btrcWebDomCanvas2DTestImageCount(int elementId) {
-	CanvasView* view = viewOf(elementId);
-	return view == NULL || !view->list->checked ? -1 : view->list->imageCount;
+	BtrcCanvasList* list = checkedList(elementId);
+	return list == NULL ? -1 : list->imageCount;
 }
 
 int btrcWebDomCanvas2DTestShownCount(int elementId) {
-	CanvasView* view = viewOf(elementId);
+	CanvasView* view = canvasView(elementId);
 	return view == NULL ? -1 : view->shown;
 }
 

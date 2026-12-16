@@ -192,9 +192,13 @@ class PedalMotion {
 		struct PedalMotionParams* b = &s->target;
 		if (s->rate.remaining > 0) {
 			float t = EffectControls.next(&s->rate);
-			RealtimeEffectMath.interpolateRotation(&p->dc, &p->ds, s->fromDc, s->fromDs, b->dc, b->ds, t);
+			var step = RealtimeEffectMath.interpolateRotation(s->fromDc, s->fromDs, b->dc, b->ds, t);
+			p->dc = step.cosine;
+			p->ds = step.sine;
 			if (p->kind == PEDAL_ROTARY) {
-				RealtimeEffectMath.interpolateRotation(&p->drumDc, &p->drumDs, s->fromDrumDc, s->fromDrumDs, b->drumDc, b->drumDs, t);
+				var drumStep = RealtimeEffectMath.interpolateRotation(s->fromDrumDc, s->fromDrumDs, b->drumDc, b->drumDs, t);
+				p->drumDc = drumStep.cosine;
+				p->drumDs = drumStep.sine;
 			}
 		}
 		p->level = EffectControls.next(&s->level);
@@ -236,11 +240,11 @@ class PedalMotion {
 	}
 
 	@realtime
-	private class float phase(float* history, float coefficient, float sample, float mix) {
+	private class float phase(Span<float> history, float coefficient, float sample, float mix) {
 		float x = sample;
 		for (int i = 0; i < 4; i++) {
-			float y = -coefficient * x + history[i];
-			history[i] = x + coefficient * y;
+			float y = -coefficient * x + RealtimeEffectMath.sample(history, (size_t)i);
+			history.trySet((size_t)i, x + coefficient * y);
 			x = y;
 		}
 		return sample * (1.0f - mix) + RealtimeEffectMath.pedalSample(x) * mix;
@@ -285,7 +289,10 @@ class PedalMotion {
 	private class struct EffectStereoFrame rotary(struct PedalMotionState* s, float wave, float horn, float left, float right) {
 		struct PedalMotionParams* p = &s->params;
 		float drum = Math.fclamp((float)s->drumCosine, -1.0f, 1.0f);
-		RealtimeEffectMath.rotate(&s->drumCosine, &s->drumSine, &s->drumTurns, p->drumDc, p->drumDs);
+		var position = RealtimeEffectMath.rotate(s->drumCosine, s->drumSine, s->drumTurns, p->drumDc, p->drumDs);
+		s->drumCosine = position.cosine;
+		s->drumSine = position.sine;
+		s->drumTurns = position.frames;
 		s->lowLeft += p->lowAlpha * (left - s->lowLeft);
 		s->lowRight += p->lowAlpha * (right - s->lowRight);
 		float dl = p->baseFrames + (1.0f + wave) * 0.5f * p->depthFrames;
@@ -307,15 +314,18 @@ class PedalMotion {
 		struct PedalMotionParams* p = &s->params;
 		float cosine = Math.fclamp((float)s->cosine, -1.0f, 1.0f);
 		float wave = Math.fclamp((float)s->sine, -1.0f, 1.0f);
-		RealtimeEffectMath.rotate(&s->cosine, &s->sine, &s->turns, p->dc, p->ds);
+		var position = RealtimeEffectMath.rotate(s->cosine, s->sine, s->turns, p->dc, p->ds);
+		s->cosine = position.cosine;
+		s->sine = position.sine;
+		s->turns = position.frames;
 		if (p->kind == PEDAL_VIBRATO) { return PedalMotion.vibrato(s, wave, left, right); }
 		if (p->kind == PEDAL_ROTARY) { return PedalMotion.rotary(s, wave, cosine, left, right); }
 		struct EffectStereoFrame out = {};
 		if (p->kind == PEDAL_PHASER) {
 			float a = p->phaserMinimum + (1.0f + wave) * 0.5f * p->phaserRange;
 			float b = p->phaserMinimum + (1.0f - wave) * 0.5f * p->phaserRange;
-			out.left = PedalMotion.phase(s->left, a, left, p->mix);
-			out.right = PedalMotion.phase(s->right, b, right, p->mix);
+			out.left = PedalMotion.phase(Span(s->left), a, left, p->mix);
+			out.right = PedalMotion.phase(Span(s->right), b, right, p->mix);
 		} else {
 			float gain = (1.0f - p->amount * (1.0f - cosine) * 0.5f) * p->level;
 			out.left = left * gain;

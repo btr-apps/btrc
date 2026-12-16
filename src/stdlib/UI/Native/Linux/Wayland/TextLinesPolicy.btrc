@@ -1,0 +1,367 @@
+//! Fit native glyph runs to Unicode line opportunities and paint the retained runs.
+
+struct BtrcFragment {
+    void* run;
+    double x;
+};
+
+struct BtrcWaylandTextLine {
+    double advance;
+    double fitWidth;
+    double height;
+    double ascent;
+    double descent;
+    size_t count;
+    struct BtrcFragment* parts;
+};
+
+struct BtrcParagraph {
+    void* font;
+    char* text;
+    const struct BtrcLineOpportunity* breaks;
+    size_t end;
+    size_t last;
+    double width;
+    double tabWidth;
+};
+
+@noThrow void* malloc(size_t size);
+@noThrow void* realloc(void* ptr, size_t size);
+@noThrow void* calloc(size_t count, size_t size);
+@noThrow void free(void* ptr);
+@noThrow size_t strlen(const char* text);
+@noThrow void* memcpy(void* dest, const void* src, size_t size);
+@noThrow void* memset(void* dest, int value, size_t size);
+@noThrow const char* strchr(const char* text, int ch);
+@noThrow double fmax(double x, double y);
+@noThrow double fmin(double x, double y);
+@noThrow double ceil(double x);
+@noThrow double floor(double x);
+@noThrow double fmod(double x, double y);
+@noThrow bool isfinite(double x);
+@noThrow void btrcWaylandPaintTextRun(const struct BtrcWaylandControlCanvas* canvas, void* run, double x, double baseline, const unsigned char* color);
+@noThrow void* btrcSystemTextOpenDefaultFont(double size, double scale, bool bold);
+@noThrow void btrcSystemTextCloseFont(void* font);
+@noThrow void* btrcSystemTextShapeLine(void* font, const char* text, double width, int overflow);
+@noThrow void btrcSystemTextCloseRun(void* run);
+@noThrow double btrcSystemTextAdvance(void* run);
+@noThrow double btrcSystemTextAscent(void* run);
+@noThrow double btrcSystemTextDescent(void* run);
+@noThrow double btrcSystemTextLineHeight(void* run);
+@noThrow int btrcSystemTextInkWidth(void* run);
+@noThrow int btrcSystemTextInkHeight(void* run);
+@noThrow int btrcSystemTextInkLeft(void* run);
+@noThrow int btrcSystemTextInkTop(void* run);
+@noThrow bool hasSeparatorSize();
+@noThrow size_t providedSeparatorSize(const char* text, size_t end);
+@noThrow bool hasTabAdvance();
+@noThrow double tabAdvance(double advance, double tabWidth, double availableWidth);
+@noThrow int btrcLineBreaks(const char* text, size_t bytes, struct BtrcLineBreaks* breaks);
+@noThrow void btrcLineBreakDestroy(struct BtrcLineBreaks* breaks);
+
+@noThrow
+void freeLine(struct BtrcWaylandTextLine* line) {
+    if (line == null) { return; }
+    for (size_t i = 0; i < line->count; i++) { btrcSystemTextCloseRun(line->parts[i].run); }
+    free(line);
+}
+
+@noThrow
+double btrcWaylandLineAdvance(const struct BtrcWaylandTextLines* lines, size_t index) {
+    return lines != null && index < lines->count ? lines->rows[index]->advance : 0;
+}
+
+@noThrow
+void btrcWaylandFreeLines(struct BtrcWaylandTextLines* lines) {
+    if (lines == null) { return; }
+    for (size_t i = 0; i < lines->count; i++) { freeLine(lines->rows[i]); }
+    free(lines->rows);
+    free(lines);
+}
+
+@noThrow
+bool append(struct BtrcWaylandTextLines* lines, struct BtrcWaylandTextLine* line) {
+    if (lines->count == lines->capacity) {
+        if (lines->capacity > (~(size_t)0) / sizeof(struct BtrcWaylandTextLine*) >> (size_t)1) { return false; }
+        size_t capacity = lines->capacity != (size_t)0 ? lines->capacity * (size_t)2 : (size_t)4;
+        struct BtrcWaylandTextLine** more = (struct BtrcWaylandTextLine**)realloc(lines->rows, capacity * sizeof(struct BtrcWaylandTextLine*));
+        if (more == null) { return false; }
+        lines->rows = more;
+        lines->capacity = capacity;
+    }
+    lines->rows[lines->count] = line;
+    lines->count++;
+    lines->width = fmax(lines->width, line->advance);
+    lines->height += line->height;
+    return true;
+}
+
+/* A soft break consumes the final space or horizontal tab. A tab inside
+ * the line moves the pen to the desktop's next eight-space stop. Split only
+ * there so kerning, ligatures and signed ink positions inside each span stay
+ * with the font shaper. Even an empty line has the face's natural metrics. */
+@noThrow
+struct BtrcWaylandTextLine* shapeSpan(void* font, char* text, size_t begin, size_t end,
+                                double tabWidth, double availableWidth) {
+    size_t parts = 1;
+    for (size_t i = begin; i < end; i++) { if (text[i] == '\t') { parts++; } }
+    if (parts > ((~(size_t)0) - sizeof(struct BtrcWaylandTextLine)) / sizeof(struct BtrcFragment)) { return null; }
+    struct BtrcWaylandTextLine* line = (struct BtrcWaylandTextLine*)calloc(1, sizeof(struct BtrcWaylandTextLine) + parts * sizeof(struct BtrcFragment));
+    if (line == null) { return null; }
+    line->parts = (struct BtrcFragment*)(line + 1);
+    size_t first = begin;
+    while (first <= end) {
+        size_t last = first;
+        while (last < end && text[last] != '\t') { last++; }
+        if (last > first || line->count == (size_t)0) {
+            char saved = text[last];
+            text[last] = 0;
+            void* run = btrcSystemTextShapeLine(font, text + first, 0, BTRC_TEXT_UNBOUNDED);
+            text[last] = saved;
+            if (run == null) { freeLine(line); return null; }
+            struct BtrcFragment fragment = {run, line->advance};
+            line->parts[line->count] = fragment;
+            line->count++;
+            line->advance += btrcSystemTextAdvance(run);
+            line->height = fmax(line->height, btrcSystemTextLineHeight(run));
+            line->ascent = fmax(line->ascent, btrcSystemTextAscent(run));
+            line->descent = fmax(line->descent, btrcSystemTextDescent(run));
+        }
+        if (last == end) { break; }
+        /* An indivisible word may already extend past the allocated edge.
+         * GTK computes the tab's remaining space from the available layout
+         * width in that case, while retaining the word's full advance. */
+        double gap = 0;
+        if (hasTabAdvance()) {
+            gap = tabAdvance(line->advance, tabWidth, availableWidth);
+        } else {
+            double position = availableWidth >= 0 ? fmin(line->advance, availableWidth) : line->advance;
+            gap = tabWidth - fmod(position, tabWidth);
+            if (gap < tabWidth / 8) { gap += tabWidth; }
+        }
+        line->advance += gap;
+        first = last + (size_t)1;
+    }
+    line->fitWidth = line->advance;
+    return line;
+}
+
+@noThrow
+struct BtrcWaylandTextLine* span(void* font, char* text, size_t begin, size_t end, bool soft,
+                                 double tabWidth, double availableWidth) {
+    if (soft && end > begin && (text[end - (size_t)1] == ' ' || text[end - (size_t)1] == '\t')) { end--; }
+    struct BtrcWaylandTextLine* line = shapeSpan(font, text, begin, end, tabWidth, availableWidth);
+    if (line == null) { return null; }
+    if (end > begin && text[end - (size_t)1] == '\t') {
+        /* Pango can fit a final tab on a line whose last word fits even when
+         * its visual tab stop extends beyond the allocation. Ordinary final
+         * spaces are measured in full. Retain both widths in this case. */
+        size_t wordEnd = end;
+        while (wordEnd > begin && (text[wordEnd - (size_t)1] == ' ' || text[wordEnd - (size_t)1] == '\t')) { wordEnd--; }
+        struct BtrcWaylandTextLine* words = shapeSpan(font, text, begin, wordEnd, tabWidth, availableWidth);
+        if (words == null) { freeLine(line); return null; }
+        line->fitWidth = words->advance;
+        freeLine(words);
+    }
+    return line;
+}
+
+@noThrow
+struct BtrcWaylandTextLine* candidate(const struct BtrcParagraph* p, size_t begin, size_t choice) {
+    return span(p->font, p->text, begin, choice == p->last ? p->end : (size_t)p->breaks[choice].byteOffset, choice != p->last, p->tabWidth, p->width);
+}
+
+/* Start at a single indivisible word, then grow and bisect the candidate
+ * range. Never shape the full rest of a large paragraph once per narrow line.
+ * Retaining the selected run avoids rasterizing its glyphs a second time. */
+@noThrow
+struct BtrcWaylandTextLine* fit(const struct BtrcParagraph* p, size_t begin, size_t* first) {
+    if (p->width < 0) { *first = p->last; return candidate(p, begin, p->last); }
+    size_t lo = *first;
+    size_t hi = p->last;
+    size_t next = lo;
+    struct BtrcWaylandTextLine* best = candidate(p, begin, lo);
+    if (best == null || best->fitWidth > p->width) { return best; }
+    size_t step = 1;
+    while (lo < hi) {
+        next = step < hi - lo ? lo + step : hi;
+        struct BtrcWaylandTextLine* run = candidate(p, begin, next);
+        if (run == null) { freeLine(best); return null; }
+        if (run->fitWidth > p->width) { freeLine(run); hi = next - (size_t)1; break; }
+        freeLine(best);
+        best = run;
+        lo = next;
+        if (step <= ((~(size_t)0) >> (size_t)1)) { step *= (size_t)2; }
+    }
+    while (lo < hi) {
+        next = lo + ((hi - lo + (size_t)1) >> (size_t)1);
+        struct BtrcWaylandTextLine* run = candidate(p, begin, next);
+        if (run == null) { freeLine(best); return null; }
+        if (run->fitWidth > p->width) { freeLine(run); hi = next - (size_t)1; }
+        else { freeLine(best); best = run; lo = next; }
+    }
+    *first = lo;
+    return best;
+}
+
+@noThrow
+size_t separatorSize(const char* text, size_t end) {
+    if (hasSeparatorSize()) { return providedSeparatorSize(text, end); }
+    if (end != (size_t)0 && text[end - (size_t)1] == '\n') { return end > (size_t)1 && text[end - (size_t)2] == '\r' ? 2 : 1; }
+    if (end != (size_t)0 && text[end - (size_t)1] == '\r') { return 1; }
+    if (end >= (size_t)3 && (unsigned char)text[end - (size_t)3] == 0xe2 && (unsigned char)text[end - (size_t)2] == 0x80 &&
+        ((unsigned char)text[end - (size_t)1] == 0xa8 || (unsigned char)text[end - (size_t)1] == 0xa9)) { return 3; }
+    return 0;
+}
+
+@noThrow
+bool wrap(struct BtrcWaylandTextLines* lines, void* font, char* copy, size_t bytes,
+                 double width, struct BtrcLineBreaks breaks) {
+    /* Word wrapping keeps a contiguous horizontal whitespace run together,
+     * even when it follows an indivisible word wider than the allocation.
+     * LB18 otherwise offers an extra break between a space and a tab. */
+    size_t retained = 0;
+    for (size_t i = 0; i < breaks.count; i++) {
+        struct BtrcLineOpportunity point = breaks.items[i];
+        if (!point.mandatory && point.byteOffset != (uint32_t)0 && (size_t)point.byteOffset < bytes &&
+            copy[(size_t)point.byteOffset - (size_t)1] == ' ' && copy[point.byteOffset] == '\t') { continue; }
+        breaks.items[retained] = point;
+        retained++;
+    }
+    breaks.count = retained;
+    double tabWidth = 0;
+    if (strchr(copy, '\t') != null) {
+        void* spaces = btrcSystemTextShapeLine(font, "        ", 0, BTRC_TEXT_UNBOUNDED);
+        if (spaces == null) { return false; }
+        tabWidth = btrcSystemTextAdvance(spaces);
+        btrcSystemTextCloseRun(spaces);
+        if (!(tabWidth > 0)) { return false; }
+    }
+    size_t begin = 0;
+    size_t first = 0;
+    for (size_t last = 0; last < breaks.count; last++) {
+        if (!breaks.items[last].mandatory) { continue; }
+        size_t end = breaks.items[last].byteOffset;
+        size_t separator = separatorSize(copy, end);
+        struct BtrcParagraph p = {font, copy, breaks.items, end - separator, last, width, tabWidth};
+        while (first <= last) {
+            size_t chosen = first;
+            struct BtrcWaylandTextLine* run = fit(&p, begin, &chosen);
+            if (run == null || !append(lines, run)) { freeLine(run); return false; }
+            begin = breaks.items[chosen].byteOffset;
+            first = chosen + (size_t)1;
+        }
+        if (end == bytes && separator != (size_t)0) {
+            struct BtrcWaylandTextLine* empty = span(font, copy, bytes, bytes, false, tabWidth, width);
+            if (empty == null || !append(lines, empty)) { freeLine(empty); return false; }
+        }
+    }
+    return true;
+}
+
+@noThrow
+struct BtrcWaylandTextLines* btrcWaylandShapeLines(void* font, const char* utf8, double width) {
+    if (font == null || utf8 == null || !isfinite(width)) { return null; }
+    size_t bytes = strlen(utf8);
+    struct BtrcLineBreaks breaks = {};
+    if (btrcLineBreaks(utf8, bytes, &breaks) != BTRC_LINE_BREAK_OK) { return null; }
+    struct BtrcWaylandTextLines* lines = (struct BtrcWaylandTextLines*)calloc(1, sizeof(struct BtrcWaylandTextLines));
+    char* copy = (char*)malloc(bytes + (size_t)1);
+    bool ok = lines != null && copy != null;
+    if (ok) {
+        memcpy(copy, utf8, bytes + (size_t)1);
+        ok = wrap(lines, font, copy, bytes, width, breaks);
+    }
+    btrcLineBreakDestroy(&breaks);
+    free(copy);
+    if (!ok) { btrcWaylandFreeLines(lines); return null; }
+    return lines;
+}
+
+@noThrow
+void paintLinesAligned(const struct BtrcWaylandControlCanvas* canvas, const struct BtrcWaylandTextLines* lines,
+                                  double left, double top, double availableWidth, int alignment,
+                                  const unsigned char* foreground) {
+    if (lines == null) { return; }
+    for (size_t i = 0; i < lines->count; i++) {
+        const struct BtrcWaylandTextLine* line = lines->rows[i];
+        double offset = 0;
+        if (alignment == 1) { offset = (availableWidth - line->advance) / 2; }
+        else if (alignment == 2) { offset = availableWidth - line->advance; }
+        double x = left + offset;
+        double baseline = top + (line->height + line->ascent - line->descent) / 2;
+        for (size_t j = 0; j < line->count; j++) {
+            btrcWaylandPaintTextRun(canvas, line->parts[j].run, x + line->parts[j].x, baseline, foreground);
+        }
+        top += line->height;
+    }
+}
+
+@noThrow
+void paintLines(const struct BtrcWaylandControlCanvas* canvas, const struct BtrcWaylandTextLines* lines,
+                           double left, double top, double availableWidth, bool centered,
+                           const unsigned char* foreground) {
+    paintLinesAligned(canvas, lines, left, top, availableWidth, centered ? 1 : 0, foreground);
+}
+
+/* Public TextRun images use backing pixels and preserve white RGB even at
+ * zero coverage. Include overhangs beyond the logical line rectangle. */
+@noThrow
+unsigned char* btrcShimRasterizeText(const char* text, double pixelSize, bool bold,
+                                     int lineHeight, int* width, int* height) {
+    if (text == null || width == null || height == null || !(pixelSize > 0) || lineHeight < 1 || lineHeight > 4096) { return null; }
+    void* font = btrcSystemTextOpenDefaultFont(pixelSize, 1, bold);
+    if (font == null) { return null; }
+    struct BtrcWaylandTextLines* lines = btrcWaylandShapeLines(font, text, -1);
+    btrcSystemTextCloseFont(font);
+    if (lines == null) { return null; }
+    double left = 0;
+    double right = ceil(lines->width);
+    double top = 0;
+    double bottom = ceil(lines->height);
+    double rowY = 0;
+    for (size_t i = 0; i < lines->count; i++) {
+        const struct BtrcWaylandTextLine* line = lines->rows[i];
+        double baseline = floor(rowY + (line->height + line->ascent - line->descent) / 2 + 0.5);
+        for (size_t j = 0; j < line->count; j++) {
+            void* run = line->parts[j].run;
+            int inkWidth = btrcSystemTextInkWidth(run);
+            int inkHeight = btrcSystemTextInkHeight(run);
+            if (inkWidth <= 0 || inkHeight <= 0) { continue; }
+            double x = floor(line->parts[j].x + 0.5) + btrcSystemTextInkLeft(run);
+            double y = baseline + btrcSystemTextInkTop(run);
+            left = fmin(left, x);
+            right = fmax(right, x + inkWidth);
+            top = fmin(top, y);
+            bottom = fmax(bottom, y + inkHeight);
+        }
+        rowY += line->height;
+    }
+    double w = fmax(1, right - left);
+    double h = fmax(lineHeight, bottom - top);
+    unsigned char* pixels = null;
+    if (w <= 4096 && h <= 4096) {
+        size_t count = (size_t)w * (size_t)h;
+        pixels = (unsigned char*)calloc(count, (size_t)4);
+        if (pixels != null) {
+            const unsigned char white[4] = {255,255,255,255};
+            struct BtrcWaylandRect rect = {0, 0, w, h};
+            struct BtrcWaylandControlCanvas canvas = {};
+            canvas.rgba = pixels;
+            canvas.width = (int)w;
+            canvas.height = (int)h;
+            canvas.scale = 1;
+            canvas.frame = rect;
+            canvas.clip = rect;
+            paintLines(&canvas, lines, -left, floor((h - (bottom - top)) / 2) - top, w, false, white);
+            for (size_t i = 0; i < count; i++) { memset(pixels + (size_t)4*i, 255, 3); }
+            *width = (int)w;
+            *height = (int)h;
+        }
+    }
+    btrcWaylandFreeLines(lines);
+    return pixels;
+}
+
+@noThrow
+void btrcShimFreePixels(unsigned char* pixels) { free(pixels); }

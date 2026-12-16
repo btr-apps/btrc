@@ -18,6 +18,8 @@ from src.compiler.python.analyzer.gpu import GpuTypedCallPlan, GpuValueSemantics
 from src.compiler.python.analyzer.ownership import OwnershipAnalyzer
 from src.compiler.python.analyzer.program import AnalyzedProgram
 from src.compiler.python.analyzer.types import (
+    SPAN_METHODS,
+    SPAN_SLICE_PARAMETERS,
     STRING_CONVERSIONS,
     STRING_METHODS,
     TypeIdentity,
@@ -2427,6 +2429,12 @@ class CallLowerer:
         if dispatch is CallDispatch.SPAN_METHOD:
             if receiver_type is None or receiver_type.base != "Span" or len(receiver_type.generic_args) != 1:
                 raise CodegenError("Span method has no concrete analyzed receiver type")
+            method_name = getattr(node.callee, "field", "")
+            if method_name in SPAN_SLICE_PARAMETERS:
+                return tuple(
+                    self._synthetic_parameter(name, value)
+                    for name, value in TypeSystem.span_slice_parameters(method_name)
+                )
             element = receiver_type.generic_args[0]
             output_element = (
                 replace(element, is_const=False, is_volatile=False) if element.pointer_depth == 0 else element
@@ -2437,6 +2445,12 @@ class CallLowerer:
                 "length": (),
                 "isEmpty": (),
                 "isValid": (),
+                "getOr": (
+                    self._synthetic_parameter("index", TypeExpr(base="size_t")),
+                    self._synthetic_parameter(
+                        "fallback", TypeSystem.span_value_type(self._types.canonical_type(element))
+                    ),
+                ),
                 "tryGet": (
                     self._synthetic_parameter("index", TypeExpr(base="size_t")),
                     self._synthetic_parameter("output", TypeSystem.add_outer_pointer(output_element)),
@@ -2445,27 +2459,13 @@ class CallLowerer:
                     self._synthetic_parameter("index", TypeExpr(base="size_t")),
                     self._synthetic_parameter("value", element),
                 ),
-                "slice": (
-                    self._synthetic_parameter("offset", TypeExpr(base="size_t")),
-                    self._synthetic_parameter("count", TypeExpr(base="size_t")),
-                ),
-                "sliceFrom": (self._synthetic_parameter("offset", TypeExpr(base="size_t")),),
-                "trySlice": (
-                    self._synthetic_parameter("offset", TypeExpr(base="size_t")),
-                    self._synthetic_parameter("count", TypeExpr(base="size_t")),
-                    self._synthetic_parameter("ok", TypeExpr(base="bool", pointer_depth=1)),
-                ),
-                "trySliceFrom": (
-                    self._synthetic_parameter("offset", TypeExpr(base="size_t")),
-                    self._synthetic_parameter("ok", TypeExpr(base="bool", pointer_depth=1)),
-                ),
                 "copyFrom": (self._synthetic_parameter("source", const_span),),
                 "fill": (self._synthetic_parameter("value", output_element),),
                 "compare": (self._synthetic_parameter("other", const_span),),
                 "equals": (self._synthetic_parameter("other", const_span),),
                 "asBytes": (),
             }
-            return signatures.get(getattr(node.callee, "field", ""), ())
+            return signatures.get(method_name, ())
         if dispatch is CallDispatch.SPAN_STATIC_METHOD:
             method_name = getattr(node.callee, "field", "")
             source_type = (
@@ -2664,27 +2664,7 @@ class CallLowerer:
         member_name: str,
     ) -> CallDispatch | None:
         """Classify calls owned by the language rather than a source declaration."""
-        if (
-            receiver_type is not None
-            and receiver_type.base == "Span"
-            and member_name
-            in {
-                "length",
-                "isEmpty",
-                "isValid",
-                "tryGet",
-                "trySet",
-                "slice",
-                "sliceFrom",
-                "trySlice",
-                "trySliceFrom",
-                "copyFrom",
-                "fill",
-                "compare",
-                "equals",
-                "asBytes",
-            }
-        ):
+        if receiver_type is not None and receiver_type.base == "Span" and member_name in SPAN_METHODS:
             return CallDispatch.SPAN_METHOD
         if self._type_identity.is_scalar_string(receiver_type):
             if member_name in _STRING_METHODS:
@@ -2946,29 +2926,62 @@ class CallLowerer:
             self._types.require_runtime_helper(helper)
             return IRCall(callee=helper, args=[], helper_ref=helper)
         wide = name.endswith("8")
-        if name.startswith("load"):
-            helper = "__btrc_simd8_load" if wide else "__btrc_simd_load4"
-            self._types.require_runtime_helper(helper)
-            return IRCall(callee=helper, args=arguments, helper_ref=helper)
+        load = name.startswith("load")
         store = name.startswith("store")
-        helper = "__btrc_simd_store4" if store else "__btrc_simd_shuffle4"
-        if wide:
-            helper = "__btrc_simd8_store" if store else "__btrc_simd8_shuffle"
+        if load:
+            helper = "__btrc_simd8_load" if wide else "__btrc_simd_load4"
+        elif store:
+            helper = "__btrc_simd8_store" if wide else "__btrc_simd_store4"
+        else:
+            helper = "__btrc_simd8_shuffle" if wide else "__btrc_simd_shuffle4"
         self._types.require_runtime_helper(helper)
+        if load and len(arguments) == 1:
+            return IRCall(callee=helper, args=arguments, helper_ref=helper)
+
+        span_type = None
+        if GpuValueSemantics.cpu_span_access(name, len(arguments)):
+            span_type = self._types.canonical_type(self._session.type_of(source.args[0]))
+            if span_type is None or span_type.base != "Span":
+                raise CodegenError("SIMD memory access requires an analyzed Span type")
+            span_type = replace(span_type, is_const=False)
+            saved_types = [self._types.render(span_type), "uint64_t"]
+            if store:
+                saved_types.append(self._types.render(TypeExpr(base="Float8" if wide else "Float4")))
+        else:
+            vector = self._types.render(TypeExpr(base="Float8" if wide else "Float4"))
+            saved_types = ["float*" if store else vector, vector]
+
         declarations = []
         sequence: list[IRExpr] = []
-        operands = []
-        for index, argument in enumerate(arguments[:2]):
-            c_type = "float*" if store and index == 0 else self._types.render(TypeExpr(base="Float8" if wide else "Float4"))
+        operands: list[IRExpr] = []
+        for c_type, argument in zip(saved_types, arguments[: len(saved_types)], strict=True):
             saved = self._temporary("__btrc_simd", c_type)
             declarations.append(saved)
             value = IRVar(name=saved.name)
             operands.append(value)
             sequence.append(IRBinOp(left=value, op="=", right=argument))
-        # The native shuffle intrinsic requires literal selectors, even in an unoptimized build.
-        operands.extend(IRLiteral(text=str(selector.value)) for selector in source.args[2:])
+        if span_type is not None:
+            pointer = self._simd_span_pointer(span_type, operands[0], operands[1], 8 if wide else 4)
+            operands = [pointer, *operands[2:]]
+        elif not store:
+            # Native shuffles require literal selectors even in an unoptimized build.
+            operands.extend(IRLiteral(text=str(selector.value)) for selector in source.args[2:])
         sequence.append(IRCall(callee=helper, args=operands, helper_ref=helper))
         return IRStmtExpr(stmts=declarations, result=IRCommaExpr(expressions=sequence))
+
+    def _simd_span_pointer(self, span_type: TypeExpr, span: IRExpr, offset: IRExpr, width: int) -> IRFieldAccess:
+        # Narrow only after comparing against the extent, including on wasm32.
+        # A full vector never fits at the end, so the slice rejects any excess.
+        length = IRFieldAccess(obj=span, field="length", arrow=False)
+        start = IRTernary(
+            condition=IRBinOp(left=offset, op="<=", right=length),
+            true_expr=IRCast(target_type=CType(text="size_t"), expr=offset),
+            false_expr=length,
+        )
+        helper = self._types.span_helpers.require_slice(span_type, realtime=self._session.realtime_body)
+        checked = IRCall(callee=helper, args=[span, start, IRLiteral(text=str(width))])
+        self._cleanup_scope.record_value_type(checked, self._types.span_helpers.return_c_type(helper))
+        return IRFieldAccess(obj=checked, field="data", arrow=False)
 
     def _gpu_packed_operands(self, gpu_call: GpuTypedCallPlan, operands: list[IRExpr]) -> list[IRExpr]:
         """Replace a typed GPU call's trailing binding values by its argument pack.
@@ -3063,6 +3076,11 @@ class CallLowerer:
         method = plan.member_name
         realtime = self._session.realtime_body
         helper_call: IRCall | None = None
+        if method in {"sliceOrEmpty", "sliceFromOrEmpty"}:
+            # Only the helper ABI has an optional status output. The source
+            # call borrows its receiver and evaluates just the range arguments.
+            method = "trySlice" if method == "sliceOrEmpty" else "trySliceFrom"
+            arguments = [*arguments, IRLiteral(text="NULL")]
         if method == "slice":
             helper = self._types.span_helpers.require_slice(receiver_type, realtime=realtime)
             helper_call = IRCall(callee=helper, args=[receiver, arguments[0], arguments[1]])
@@ -3112,9 +3130,10 @@ class CallLowerer:
                 right=IRBinOp(left=length, op="==", right=IRLiteral(text="0")),
             )
         else:
-            if method not in {"tryGet", "trySet"} or len(arguments) != 2:
+            if method not in {"getOr", "tryGet", "trySet"} or len(arguments) != 2:
                 raise CodegenError(f"unsupported Span<T> method '{method}'")
-            index_decl = self._temporary("__btrc_span_index", "size_t")
+            # Keep oversized indices out of range even when size_t is 32 bits.
+            index_decl = self._temporary("__btrc_span_index", "uint64_t" if method == "getOr" else "size_t")
             declarations.append(index_decl)
             index = IRVar(name=index_decl.name)
             sequence.append(IRBinOp(left=index, op="=", right=arguments[0]))
@@ -3124,6 +3143,14 @@ class CallLowerer:
                 right=IRBinOp(left=index, op="<", right=length),
             )
             target = IRIndex(obj=data, index=index)
+            if method == "getOr":
+                # Like any argument, the fallback runs once even on a hit.
+                fallback_decl = self._temporary("__btrc_span_fallback", self._types.render(plan.parameters[1].type))
+                declarations.append(fallback_decl)
+                fallback = IRVar(name=fallback_decl.name)
+                sequence.append(IRBinOp(left=fallback, op="=", right=arguments[1]))
+                sequence.append(IRTernary(condition=condition, true_expr=target, false_expr=fallback))
+                return IRStmtExpr(stmts=declarations, result=IRCommaExpr(expressions=sequence))
             if method == "tryGet":
                 element_type = replace(
                     receiver_type.generic_args[0],

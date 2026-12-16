@@ -1,0 +1,96 @@
+//! The connection table is separate from the last published frame. A device
+//! may come and go between refreshes. A new serial always means a new pad.
+
+@noThrow struct BtrcGamepadSlot* btrcGamepadSlot(int index);
+@noThrow void btrcGamepadSlotClear(struct BtrcGamepadSlot* slot);
+@noThrow void btrcGamepadSlotName(struct BtrcGamepadSlot* slot, const char* name);
+@noThrow long long btrcGamepadNextSerial();
+@noThrow void padLock();
+@noThrow void padUnlock();
+@noThrow int padBegin();
+@noThrow void padEnd();
+@noThrow void padUnlink(int index);
+
+struct PadConnection {
+    uintptr_t device;
+    long long serial;
+};
+
+struct PadRoster {
+    int users;
+    struct PadConnection connections[16];
+};
+
+// Lock only the control plane. Registration may synchronously attach pads.
+@noThrow int padStart(struct PadRoster* roster) {
+    padLock();
+    roster->users++;
+    bool first = roster->users == 1;
+    padUnlock();
+    if (!first || padBegin() != 0) { return 1; }
+    padStop(roster);
+    return 0;
+}
+
+@noThrow void padForget(struct PadConnection* connection, int index) {
+    if (connection->serial == 0LL) { return; }
+    padUnlink(index);
+    connection->serial = 0LL;
+    connection->device = (uintptr_t)0;
+}
+
+@noThrow void padStop(struct PadRoster* roster) {
+    padLock();
+    if (roster->users == 0) {
+        padUnlock();
+        return;
+    }
+    roster->users--;
+    bool last = roster->users == 0;
+    if (last) {
+        for (int index = 0; index < PAD_CAPACITY; index++) {
+            padForget(&roster->connections[index], index);
+            btrcGamepadSlotClear(btrcGamepadSlot(index));
+        }
+    }
+    padUnlock();
+    if (last) { padEnd(); }
+}
+
+// The platform holds the control lock until the selected slot is ready.
+@noThrow int padClaim(struct PadRoster* roster, uintptr_t device, bool allowUpdate) {
+    if (roster->users == 0) { return -1; }
+    int spare = -1;
+    for (int index = 0; index < PAD_CAPACITY; index++) {
+        struct PadConnection* connection = &roster->connections[index];
+        if (connection->serial == 0LL) {
+            if (spare < 0) { spare = index; }
+        } else if (connection->device == device) {
+            return allowUpdate ? index : -1;
+        }
+    }
+    if (spare >= 0) {
+        roster->connections[spare].device = device;
+        roster->connections[spare].serial = btrcGamepadNextSerial();
+    }
+    return spare;
+}
+
+@noThrow void padDetach(struct PadRoster* roster, uintptr_t device) {
+    padLock();
+    for (int index = 0; index < PAD_CAPACITY; index++) {
+        struct PadConnection* connection = &roster->connections[index];
+        if (connection->serial != 0LL && connection->device == device) {
+            padForget(connection, index);
+            break;
+        }
+    }
+    padUnlock();
+}
+
+// A rumble request belongs to the last published connection, even when
+// this slot has already been assigned to a different controller.
+@noThrow bool padCurrent(struct PadRoster* roster, int index) {
+    struct BtrcGamepadSlot* slot = btrcGamepadSlot(index);
+    return slot != null && slot->serial != 0LL && slot->serial == roster->connections[index].serial;
+}

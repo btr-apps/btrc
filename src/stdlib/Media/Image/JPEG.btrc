@@ -568,7 +568,7 @@ class JPEGPhoto {
 		self.image = JPEGReader(encoded, maxPixels).decode();
 	}
 
-	private void average(Image result, int x, int y, int width, int height) {
+	private void average(Span<const unsigned char> pixels, Image result, int x, int y, int width, int height) {
 		// Measure overlaps in units of 1/width and 1/height of a source pixel.
 		// Every output footprint then has exactly sourceWidth * sourceHeight units.
 		long long left = (long long)x * self.image.width;
@@ -587,9 +587,9 @@ class JPEGPhoto {
 				var x1 = x0 + width;
 				var weight = dy * ((right < x1 ? right : x1) - (left > x0 ? left : x0));
 				var offset = (sy * self.image.width + sx) * 4;
-				red += weight * self.image.data[offset];
-				green += weight * self.image.data[offset + 1];
-				blue += weight * self.image.data[offset + 2];
+				red += weight * pixels[offset];
+				green += weight * pixels[offset + 1];
+				blue += weight * pixels[offset + 2];
 			}
 		}
 		var orientation = self.header.orientation;
@@ -635,8 +635,9 @@ class JPEGPhoto {
 		if (output == null) { throw "Could not allocate JPEG thumbnail"; }
 		var w = self.header.orientation >= 5 ? height : width;
 		var h = self.header.orientation >= 5 ? width : height;
+		var pixels = self.image.asConstSpan();
 		for (int y = 0; y < h; y++) {
-			for (int x = 0; x < w; x++) { self.average(output, x, y, w, h); }
+			for (int x = 0; x < w; x++) { self.average(pixels, output, x, y, w, h); }
 		}
 		return JPEGWriter.whole(output, quality, 0, self.header.colorProfile);
 	}

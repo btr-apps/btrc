@@ -9,25 +9,6 @@ import ../LinearResample.btrc;
 import ../DecodeWindow.btrc;
 import ./Filter.btrc;
 
-// Scanline storage whose allocation can fail without ending the process.
-class PNGRows {
-	public unsigned char* data = null;
-
-	public PNGRows() {}
-
-	class PNGRows? tryCreate(long long length) {
-		var rows = PNGRows();
-		rows.data = (unsigned char*)calloc((size_t)length, sizeof(unsigned char));
-		if (rows.data == null) { return null; }
-		return rows;
-	}
-
-	public void __del__() {
-		free(self.data);
-		self.data = null;
-	}
-}
-
 // Preview color belongs to the decode request, never to the encoded file.
 class PNGPreview {
 	public int maxEdge;
@@ -245,7 +226,8 @@ class PNGReader {
 		if (!started) { throw "Missing PNG image data"; }
 	}
 
-	private void unfilter(int kind, unsigned char* row, unsigned char* above, int size, int unit) {
+	private void unfilter(int kind, Span<unsigned char> row, Span<const unsigned char> above, int unit) {
+		int size = (int)row.length;
 		if (kind == 0) { return; }
 		if (kind == 1) {
 			for (int i = unit; i < size; i++) { row[i] = (unsigned char)((int)row[i] + (int)row[i - unit]); }
@@ -316,7 +298,7 @@ class PNGReader {
 
 	// Expands one unfiltered scanline of `columns` pixels to straight RGBA,
 	// writing every `step`-th pixel of image row `y` from column `left`.
-	private void store(Image image, unsigned char* row, int columns, int left, int step, int y, int originX, int originY) {
+	private void store(Image image, Span<const unsigned char> row, int columns, int left, int step, int y, int originX, int originY) {
 		int dy = y - originY;
 		if (dy < 0 || dy >= image.height) { return; }
 		// Adam7 passes have different origins and strides. Keep the original
@@ -328,17 +310,33 @@ class PNGReader {
 		if (stop > columns) { stop = columns; }
 		if (first >= stop) { return; }
 		int dx = left + first * step - originX;
-		unsigned char* target = image.data + ((long long)dy * image.width + dx) * 4LL;
+		var target = image.asSpan().slice((size_t)((dy * image.width + dx) * 4), (size_t)((image.width - dx) * 4));
 		var kind = self.colorType;
 		var depth = self.depth;
 		if (kind == 6 && depth == 8 && step == 1 && self.colorTable == null) {
-			memcpy(target, row + first * 4, (size_t)((stop - first) * 4));
+			size_t bytes = (size_t)((stop - first) * 4);
+			target.slice((size_t)0, bytes).copyFrom(row.slice((size_t)(first * 4), bytes));
 			return;
 		}
 		var stride = step * 4;
 		var mask = (1 << depth) - 1;
 		var scale = depth < 8 ? 255 / mask : 1;
-		var span = self.channels * (depth == 16 ? 2 : 1);
+		if (kind == 3) {
+			var palette = self.palette;
+			if (palette == null) { throw "Missing PNG palette"; }
+			var colors = palette.asConstSpan();
+			for (int i = first; i < stop; i++) {
+				int bit = i * depth;
+				int entry = (((int)row[bit >> 3] >> (8 - depth - (bit & 7))) & mask) * 4;
+				int offset = (i - first) * stride;
+				target[offset] = colors[entry];
+				target[offset + 1] = colors[entry + 1];
+				target[offset + 2] = colors[entry + 2];
+				target[offset + 3] = colors[entry + 3];
+			}
+			return;
+		}
+		var sampleBytes = self.channels * (depth == 16 ? 2 : 1);
 		for (int i = first; i < stop; i++) {
 			int red = 0;
 			int green = 0;
@@ -347,41 +345,31 @@ class PNGReader {
 			if (depth < 8) {
 				var bit = i * depth;
 				var sample = ((int)row[bit >> 3] >> (8 - depth - (bit & 7))) & mask;
-				if (kind == 3) {
-					Bytes pal = self.ensurePalette();
-					int entry = sample * 4;
-					red = pal.get(entry); green = pal.get(entry + 1); blue = pal.get(entry + 2); alpha = pal.get(entry + 3);
-				} else {
-					red = sample * scale; green = red; blue = red;
-					if (self.keyed && sample == self.keyRed) { alpha = 0; }
-				}
+				red = sample * scale; green = red; blue = red;
+				if (self.keyed && sample == self.keyRed) { alpha = 0; }
 			} else if (depth == 8) {
-				unsigned char* pixel = row + i * span;
-				if (kind == 3) {
-					Bytes pal = self.ensurePalette();
-					int entry = (int)pixel[0] * 4;
-					red = pal.get(entry); green = pal.get(entry + 1); blue = pal.get(entry + 2); alpha = pal.get(entry + 3);
-				} else if (kind == 0 || kind == 4) {
-					red = pixel[0]; green = red; blue = red;
-					if (kind == 4) { alpha = pixel[1]; }
+				int pixel = i * sampleBytes;
+				if (kind == 0 || kind == 4) {
+					red = row[pixel]; green = red; blue = red;
+					if (kind == 4) { alpha = row[pixel + 1]; }
 					else if (self.keyed && red == self.keyRed) { alpha = 0; }
 				} else {
-					red = pixel[0]; green = pixel[1]; blue = pixel[2];
-					if (kind == 6) { alpha = pixel[3]; }
+					red = row[pixel]; green = row[pixel + 1]; blue = row[pixel + 2];
+					if (kind == 6) { alpha = row[pixel + 3]; }
 					else if (self.keyed && red == self.keyRed && green == self.keyGreen && blue == self.keyBlue) { alpha = 0; }
 				}
 			} else {
 				// A colour key matches whole 16-bit samples, before they are narrowed.
-				unsigned char* pixel = row + (long long)i * span;
-				red = ((int)pixel[0] << 8) | (int)pixel[1];
+				int pixel = i * sampleBytes;
+				red = ((int)row[pixel] << 8) | (int)row[pixel + 1];
 				if (kind == 0 || kind == 4) {
-					if (kind == 4) { alpha = PNGReader.narrow(((int)pixel[2] << 8) | (int)pixel[3]); }
+					if (kind == 4) { alpha = PNGReader.narrow(((int)row[pixel + 2] << 8) | (int)row[pixel + 3]); }
 					else if (self.keyed && red == self.keyRed) { alpha = 0; }
 					red = self.display16(red); green = red; blue = red;
 				} else {
-					green = ((int)pixel[2] << 8) | (int)pixel[3];
-					blue = ((int)pixel[4] << 8) | (int)pixel[5];
-					if (kind == 6) { alpha = PNGReader.narrow(((int)pixel[6] << 8) | (int)pixel[7]); }
+					green = ((int)row[pixel + 2] << 8) | (int)row[pixel + 3];
+					blue = ((int)row[pixel + 4] << 8) | (int)row[pixel + 5];
+					if (kind == 6) { alpha = PNGReader.narrow(((int)row[pixel + 6] << 8) | (int)row[pixel + 7]); }
 					else if (self.keyed && red == self.keyRed && green == self.keyGreen && blue == self.keyBlue) { alpha = 0; }
 					red = self.display16(red); green = self.display16(green); blue = self.display16(blue);
 				}
@@ -389,11 +377,11 @@ class PNGReader {
 			if (depth < 16 && self.colorTable != null) {
 				red = self.colorTable.get(red); green = self.colorTable.get(green); blue = self.colorTable.get(blue);
 			}
-			target[0] = (unsigned char)red;
-			target[1] = (unsigned char)green;
-			target[2] = (unsigned char)blue;
-			target[3] = (unsigned char)alpha;
-			if (i + 1 < stop) { target = target + stride; }
+			int offset = (i - first) * stride;
+			target[offset] = (unsigned char)red;
+			target[offset + 1] = (unsigned char)green;
+			target[offset + 2] = (unsigned char)blue;
+			target[offset + 3] = (unsigned char)alpha;
 		}
 	}
 
@@ -401,14 +389,10 @@ class PNGReader {
 		if (preview != null) { preview.check(); }
 		self.header();
 		if (!Image.validDimensions(self.width, self.height) || self.width > self.maxPixels / self.height) { throw "PNG exceeds pixel limit"; }
-		int originX = 0;
-		int originY = 0;
 		int w = self.width;
 		int h = self.height;
 		if (window != null) {
 			window.resolve(w, h);
-			originX = window.x;
-			originY = window.y;
 			w = window.width;
 			h = window.height;
 		}
@@ -417,7 +401,21 @@ class PNGReader {
 		// A scanline may need no more memory than the largest raster does.
 		if (rowBytes > 1073740800LL) { throw "PNG row exceeds limit"; }
 		self.chunks(pixelsOnly);
-		if (pixelsOnly) { self.prepareColors(); }
+		if (pixelsOnly) {
+			self.prepareColors();
+			// Indexed images reuse each colour. Convert the palette once.
+			var palette = self.palette;
+			var table = self.colorTable;
+			if (palette != null && table != null) {
+				var colors = palette.asSpan();
+				var curve = table.asConstSpan();
+				for (int entry = 0; entry < self.paletteCount * 4; entry += 4) {
+					colors[entry] = curve[colors[entry]];
+					colors[entry + 1] = curve[colors[entry + 1]];
+					colors[entry + 2] = curve[colors[entry + 2]];
+				}
+			}
+		}
 		// Adam7: the first column and row of each pass, then its steps.
 		Vector<int> passes = [0,0,1,1];
 		if (self.interlaced) { passes = [0,0,8,8, 4,0,8,8, 0,4,4,8, 2,0,4,4, 0,2,2,4, 1,0,2,2, 0,1,1,2]; }
@@ -440,42 +438,41 @@ class PNGReader {
 			if (dw != w || dh != h) {
 				target = Image.tryCreate(dw, dh);
 				if (target == null) { throw "Could not allocate PNG preview"; }
-				// A near-native Adam7 accumulator can exceed the raster.
-				// In that case retain the smaller straight RGBA buffer.
-				if (!self.interlaced || (long long)dw * dh * (long long)sizeof(struct LinearCoverage) < (long long)w * h * 4LL) {
+				// A near-native Adam7 grid or one unusually wide row can
+				// cost more than a full raster. Keep the smaller representation.
+				long long cells = self.interlaced ? (long long)dw * dh : (long long)dw;
+				if (cells * (long long)sizeof(struct LinearCoverage) < (long long)w * h * 4LL) {
 					reducer = LinearRowReducer(w, h, dw, dh, self.interlaced, preview.red, preview.green, preview.blue, preview.matrix, preview.transform);
 				}
 			}
 		}
 		var image = Image.tryCreate(w, reducer != null ? 1 : h);
 		if (image == null) { throw "Could not allocate PNG raster"; }
-		long long scanlineBytes = (rowBytes + 1LL) * 2LL;
+		int stride = (int)rowBytes + 1;
+		int scanlineBytes = stride * 2;
 		var scratch = self.scratch;
-		bool usingArena = false;
-		struct ArenaMark arenaMark;
-		unsigned char* scanBase = null;
-		PNGRows? rows = null;
-		if (scratch != null && scanlineBytes > 0LL && scanlineBytes <= 16777216LL) {
-			arenaMark = scratch.mark();
+		if (scratch != null && scanlineBytes <= 16777216) {
+			var mark = scratch.mark();
 			try {
-				struct ArenaBytes arenaBuf = scratch.allocBytes((int)scanlineBytes, 16);
-				scanBase = arenaBuf.data;
-				usingArena = true;
-			} catch (string ignored) {
-				scratch.resetTo(arenaMark);
-				usingArena = false;
-			}
+				ArenaSlice<unsigned char>? rows = null;
+				try { rows = new ArenaSlice<unsigned char>(scratch, scanlineBytes); } catch (string ignored) {}
+				if (rows != null) {
+					return self.decodeRows(rows.asSpan(), stride, passes, image, target, reducer, window, preview);
+				}
+			} finally { scratch.resetTo(mark); }
 		}
-		if (!usingArena) {
-			rows = PNGRows.tryCreate(scanlineBytes);
-			if (rows == null) { throw "Could not allocate PNG scanlines"; }
-			scanBase = rows.data;
-		}
+		var fallback = Bytes.tryZeros(scanlineBytes);
+		if (fallback == null) { throw "Could not allocate PNG scanlines"; }
+		return self.decodeRows(fallback.asSpan(), stride, passes, image, target, reducer, window, preview);
+	}
+
+	private Image decodeRows(Span<unsigned char> rows, int stride, Vector<int> passes, Image image, Image? target,
+			LinearRowReducer? reducer, DecodeWindow? window, PNGPreview? preview) {
+		int originX = window != null ? window.x : 0;
+		int originY = window != null ? window.y : 0;
+		int pixelBits = self.channels * self.depth;
 		var inflate = ZlibReader(self.bytes, self.data, self.pool);
 		try {
-			// Each buffer holds the filter type, then the scanline.
-			unsigned char* current = scanBase;
-			unsigned char* previous = scanBase + rowBytes + 1LL;
 			var unit = pixelBits >= 8 ? pixelBits / 8 : 1;
 			for (int p = 0; p < passes.length; p += 4) {
 				var left = passes.get(p);
@@ -484,26 +481,28 @@ class PNGReader {
 				var lines = (self.height - top + passes.get(p + 3) - 1) / passes.get(p + 3);
 				if (columns <= 0 || lines <= 0) { continue; }
 				var size = (int)(((long long)columns * pixelBits + 7LL) / 8LL);
-				memset(previous, 0, (size_t)(size + 1));
+				// Alternate between two fixed slots. Each starts with the filter tag.
+				rows.slice((size_t)(stride + 1), (size_t)size).fill((unsigned char)0);
 				for (int line = 0; line < lines; line++) {
 					if (window != null) { window.check(); }
 					if (preview != null) { preview.check(); }
-					inflate.read(current, size + 1);
-					self.unfilter((int)current[0], current + 1, previous + 1, size, unit);
+					int offset = (line & 1) * stride;
+					var current = rows.slice((size_t)offset, (size_t)(size + 1));
+					var previous = rows.slice((size_t)(stride - offset + 1), (size_t)size);
+					inflate.readSpan(current);
+					var row = current.sliceFrom((size_t)1);
+					self.unfilter((int)current[0], row, previous, unit);
 					int y = top + line * passes.get(p + 3);
 					int step = passes.get(p + 2);
-					self.store(image, current + 1, columns, left, step, y, originX, reducer != null ? y : originY);
-					if (reducer != null && target != null) { reducer.add(image.data, y, left, step, target.data); }
-					unsigned char* swap = current;
-					current = previous;
-					previous = swap;
+					self.store(image, row, columns, left, step, y, originX, reducer != null ? y : originY);
+					if (reducer != null && target != null) { reducer.add(image.asConstSpan(), y, left, step, target.asSpan()); }
 				}
 			}
 			inflate.finish(false);
 			if (preview == null) { return image; }
 			preview.check();
 			if (target != null && reducer != null) {
-				reducer.finish(target.data);
+				reducer.finish(target.asSpan());
 				target.markDirty(0, 0, target.width, target.height);
 				return target;
 			}
@@ -514,7 +513,6 @@ class PNGReader {
 			return display;
 		} finally {
 			inflate.releaseBuffers();
-			if (usingArena && scratch != null) { scratch.resetTo(arenaMark); }
 		}
 	}
 }

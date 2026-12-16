@@ -1,0 +1,621 @@
+//! The launcher and supervisor share a little-endian wire format. Decoded
+//! views borrow a complete frame buffer. The protocol checks bytes and order,
+//! leaving path validation, deadlines and resource ownership to the host.
+
+@noThrow size_t windows_utf8_next(const unsigned char* text, size_t available, unsigned int* value);
+@noThrow void* memset(void* target, int value, size_t count);
+@noThrow int memcmp(const void* left, const void* right, size_t count);
+
+enum {
+	BTRC_DAEMON_HEADER_BYTES = 16,
+	BTRC_DAEMON_MAX_PAYLOAD = 1048576,
+	BTRC_DAEMON_MAX_TEXT = 65536,
+	BTRC_DAEMON_MAX_ITEMS = 4096,
+	BTRC_DAEMON_INIT = 1,
+	BTRC_DAEMON_READY = 2,
+	BTRC_DAEMON_COMMIT = 3,
+	BTRC_DAEMON_ACK = 4,
+	BTRC_DAEMON_ERROR = 5
+};
+
+struct DaemonText {
+	const unsigned char* data;
+	size_t size;
+};
+
+// The encoded view omits the count prefix.
+struct DaemonVector {
+	struct DaemonText encoded;
+	uint32_t count;
+};
+
+struct DaemonReader {
+	const unsigned char* next;
+	size_t remaining;
+	int valid;
+};
+
+struct DaemonFrame {
+	uint16_t type;
+	unsigned char token[16];
+	uint64_t remaining_startup_ms;
+	uint32_t lifetime;
+	uint32_t auto_restart;
+	uint32_t supervisor_pid;
+	struct DaemonText name;
+	struct DaemonText control_path;
+	struct DaemonText log_path;
+	struct DaemonText cwd;
+	struct DaemonText executable;
+	struct DaemonVector arguments;
+	struct DaemonVector environment;
+	uint32_t stage;
+	uint32_t domain;
+	uint32_t native_code;
+	uint32_t ownership_state;
+};
+
+// Explicit byte lengths keep embedded NULs visible to validation.
+struct DaemonInit {
+	unsigned char token[16];
+	uint64_t remaining_startup_ms;
+	uint32_t lifetime;
+	uint32_t auto_restart;
+	struct DaemonText name;
+	struct DaemonText control_path;
+	struct DaemonText log_path;
+	struct DaemonText cwd;
+	struct DaemonText executable;
+	const struct DaemonText* arguments;
+	const struct DaemonText* environment;
+	size_t argument_count;
+	size_t environment_count;
+};
+
+struct DaemonWriter {
+	unsigned char* data;
+	size_t capacity;
+	size_t size;
+	int valid;
+};
+
+@noThrow
+int daemonTextValid(struct DaemonText text) {
+	if (text.size > (size_t)BTRC_DAEMON_MAX_TEXT || (text.data == null && text.size != (size_t)0)) { return 0; }
+	size_t offset = 0;
+	while (offset < text.size) {
+		unsigned int scalar = 0U;
+		size_t count = windows_utf8_next(text.data + offset, text.size - offset, &scalar);
+		if (count == (size_t)0 || scalar == 0U) { return 0; }
+		offset += count;
+	}
+	return 1;
+}
+
+@noThrow
+const unsigned char* daemonRead(struct DaemonReader* reader, size_t size) {
+	if (reader->valid == 0 || size > reader->remaining) {
+		reader->valid = 0;
+		return (const unsigned char*)0;
+	}
+	const unsigned char* data = reader->next;
+	if (size != (size_t)0) { reader->next = data + size; }
+	reader->remaining -= size;
+	return data;
+}
+
+@noThrow
+uint64_t daemonReadInteger(struct DaemonReader* reader, size_t size) {
+	const unsigned char* data = daemonRead(reader, size);
+	uint64_t value = 0ULL;
+	if (data != null) {
+		for (size_t index = 0; index < size; index++) {
+			value |= (uint64_t)data[index] << (uint64_t)(index * (size_t)8);
+		}
+	}
+	return value;
+}
+
+@noThrow
+struct DaemonText daemonReadText(struct DaemonReader* reader) {
+	struct DaemonText text = {};
+	text.size = (size_t)daemonReadInteger(reader, (size_t)4);
+	text.data = daemonRead(reader, text.size);
+	if (daemonTextValid(text) == 0) { reader->valid = 0; }
+	return text;
+}
+
+@noThrow
+struct DaemonVector daemonReadVector(struct DaemonReader* reader) {
+	struct DaemonVector vector = {};
+	vector.count = (uint32_t)daemonReadInteger(reader, (size_t)4);
+	vector.encoded.data = reader->next;
+	size_t before = reader->remaining;
+	if (vector.count > BTRC_DAEMON_MAX_ITEMS || (size_t)vector.count * (size_t)4 > reader->remaining) {
+		reader->valid = 0;
+	}
+	for (uint32_t index = 0U; reader->valid != 0 && index < vector.count; index++) {
+		daemonReadText(reader);
+	}
+	vector.encoded.size = before - reader->remaining;
+	return vector;
+}
+
+// Validate the fixed header before transport allocates a payload.
+@noThrow
+int daemonHeader(const unsigned char* data, size_t size, uint16_t* type, uint32_t* payload_size) {
+	*type = (uint16_t)0;
+	*payload_size = 0U;
+	if (data == null || size != (size_t)BTRC_DAEMON_HEADER_BYTES || memcmp(data, "BTRCDM1\0", (size_t)8) != 0) { return -1; }
+	struct DaemonReader reader = {data + 8, (size_t)8, 1};
+	uint16_t version = (uint16_t)daemonReadInteger(&reader, (size_t)2);
+	uint16_t kind = (uint16_t)daemonReadInteger(&reader, (size_t)2);
+	uint32_t length = (uint32_t)daemonReadInteger(&reader, (size_t)4);
+	if (version != 1 || kind < BTRC_DAEMON_INIT || kind > BTRC_DAEMON_ERROR || length > BTRC_DAEMON_MAX_PAYLOAD) { return -1; }
+	*type = kind;
+	*payload_size = length;
+	return 0;
+}
+
+@noThrow
+bool daemonValidPid(uint32_t pid) {
+	// INT_MAX is the positive range of the signed host process ID.
+	return pid >= 2U && pid <= (uint32_t)(~0U >> 1U);
+}
+
+// Clear the output on every failure, including a partially consumed frame.
+@noThrow
+int daemonDecode(const unsigned char* data, size_t size, struct DaemonFrame* frame) {
+	memset(frame, 0, sizeof(struct DaemonFrame));
+	uint16_t type = 0;
+	uint32_t length = 0U;
+	if (size < (size_t)BTRC_DAEMON_HEADER_BYTES ||
+		daemonHeader(data, (size_t)BTRC_DAEMON_HEADER_BYTES, &type, &length) != 0 ||
+		size - (size_t)BTRC_DAEMON_HEADER_BYTES != (size_t)length) { return -1; }
+	struct DaemonReader reader = {data + BTRC_DAEMON_HEADER_BYTES, (size_t)length, 1};
+	frame->type = type;
+	if (type == BTRC_DAEMON_INIT || type == BTRC_DAEMON_COMMIT || type == BTRC_DAEMON_ACK) {
+		const unsigned char* token = daemonRead(&reader, sizeof(frame->token));
+		if (token != null) { Span(frame->token).copyFrom(Span(token, sizeof(frame->token))); }
+	}
+	if (type == BTRC_DAEMON_INIT) {
+		frame->remaining_startup_ms = daemonReadInteger(&reader, (size_t)8);
+		frame->lifetime = (uint32_t)daemonReadInteger(&reader, (size_t)4);
+		frame->auto_restart = (uint32_t)daemonReadInteger(&reader, (size_t)4);
+		frame->name = daemonReadText(&reader);
+		frame->control_path = daemonReadText(&reader);
+		frame->log_path = daemonReadText(&reader);
+		frame->cwd = daemonReadText(&reader);
+		frame->executable = daemonReadText(&reader);
+		frame->arguments = daemonReadVector(&reader);
+		frame->environment = daemonReadVector(&reader);
+		if (frame->remaining_startup_ms == 0ULL || frame->auto_restart > 1U || frame->lifetime > 1U ||
+			frame->arguments.count == 0U) { reader.valid = 0; }
+	} else if (type == BTRC_DAEMON_READY || type == BTRC_DAEMON_ACK) {
+		frame->supervisor_pid = (uint32_t)daemonReadInteger(&reader, (size_t)4);
+		frame->lifetime = (uint32_t)daemonReadInteger(&reader, (size_t)4);
+		if (!daemonValidPid(frame->supervisor_pid) || frame->lifetime > 1U) { reader.valid = 0; }
+	} else if (type == BTRC_DAEMON_ERROR) {
+		frame->stage = (uint32_t)daemonReadInteger(&reader, (size_t)4);
+		frame->domain = (uint32_t)daemonReadInteger(&reader, (size_t)4);
+		frame->native_code = (uint32_t)daemonReadInteger(&reader, (size_t)4);
+		frame->ownership_state = (uint32_t)daemonReadInteger(&reader, (size_t)4);
+		if (frame->ownership_state > 2U) { reader.valid = 0; }
+	}
+	if (reader.valid == 0 || reader.remaining != (size_t)0) {
+		memset(frame, 0, sizeof(struct DaemonFrame));
+		return -1;
+	}
+	return 0;
+}
+
+// Rebind the startup views after the caller has released its temporary
+// strings. Both vectors borrow the same immutable frame as the fixed fields.
+@noThrow
+void daemonBindVector(struct DaemonVector vector, struct DaemonText* items) {
+	struct DaemonReader reader = {};
+	reader.next = vector.encoded.data;
+	reader.remaining = vector.encoded.size;
+	reader.valid = 1;
+	for (uint32_t index = 0U; index < vector.count; index++) {
+		items[index] = daemonReadText(&reader);
+	}
+}
+
+
+// On the launcher the temporary command views borrow argv and a converted
+// environment. They only live through encoding. daemonBindStartup then reuses
+// their slots for views into the owned frame.
+@noThrow size_t strlen(const char* text);
+
+@noThrow
+size_t daemonTextBytes() { return sizeof(struct DaemonText); }
+
+@noThrow
+void daemonSetEntry(struct DaemonText* values, size_t index, const char* text) {
+	values[index].data = (const unsigned char*)text;
+	values[index].size = strlen(text);
+}
+
+@noThrow
+const unsigned char* daemonEntryAt(const struct DaemonText* values, size_t index) {
+	return values[index].data;
+}
+
+@noThrow
+bool daemonCommandView(struct DaemonInit* init, const char* cwd, const char* executable,
+	char** argv, size_t count, struct DaemonText* arguments, struct DaemonText* environment, size_t entries) {
+	daemonSetEntry(&init->cwd, (size_t)0, cwd);
+	daemonSetEntry(&init->executable, (size_t)0, executable);
+	for (size_t i = 0; i < count; i++) {
+		if (argv[i] == null) { return false; }
+		daemonSetEntry(arguments, i, argv[i]);
+	}
+	init->arguments = arguments;
+	init->argument_count = count;
+	init->environment = environment;
+	init->environment_count = entries;
+	return true;
+}
+
+@noThrow
+void daemonBindStartup(struct DaemonInit* startup, const struct DaemonFrame* frame,
+	struct DaemonText* arguments, struct DaemonText* environment) {
+	Span(startup->token).copyFrom(Span(frame->token));
+	startup->remaining_startup_ms = frame->remaining_startup_ms;
+	startup->lifetime = frame->lifetime;
+	startup->auto_restart = frame->auto_restart;
+	startup->name = frame->name;
+	startup->control_path = frame->control_path;
+	startup->log_path = frame->log_path;
+	startup->cwd = frame->cwd;
+	startup->executable = frame->executable;
+	startup->argument_count = (size_t)frame->arguments.count;
+	startup->environment_count = (size_t)frame->environment.count;
+	startup->arguments = arguments;
+	startup->environment = environment;
+	daemonBindVector(frame->arguments, arguments);
+	daemonBindVector(frame->environment, environment);
+}
+
+@noThrow
+unsigned char daemonHex(unsigned int digit) {
+	return (unsigned char)(digit < 10U ? 48U + digit : 87U + digit);
+}
+
+@noThrow
+void daemonTokenHex(unsigned char* bytes, const unsigned char* token) {
+	for (size_t index = 0; index < (size_t)16; index++) {
+		unsigned int value = (unsigned int)token[index];
+		bytes[index * (size_t)2] = daemonHex(value >> 4U);
+		bytes[index * (size_t)2 + (size_t)1] = daemonHex(value & 15U);
+	}
+}
+
+@noThrow
+size_t daemonPidDigits(unsigned char* bytes, uint32_t pid) {
+	unsigned char digits[10];
+	size_t count = 0;
+	while (count == (size_t)0 || pid != 0U) {
+		uint32_t quotient = pid / 10U;
+		digits[count++] = (unsigned char)(48U + (pid - quotient * 10U));
+		pid = quotient;
+	}
+	for (size_t i = 0; i < count; i++) { bytes[i] = digits[count - i - (size_t)1]; }
+	return count;
+}
+
+// Pipe names and records use the same canonical decimal and lowercase hex.
+// Only the nonce belongs in a pipe name. The record token stays private.
+@noThrow
+bool daemonPipeName(unsigned short* name, size_t capacity, const char* prefix, size_t length,
+	uint32_t pid, const unsigned char* nonce) {
+	unsigned char suffix[43];
+	size_t digits = daemonPidDigits(suffix, pid);
+	if (length >= capacity || capacity - length < digits + (size_t)34) { return false; }
+	suffix[digits] = (unsigned char)'-';
+	daemonTokenHex(suffix + digits + 1, nonce);
+	for (size_t i = 0; i < length; i++) { name[i] = (unsigned short)prefix[i]; }
+	for (size_t i = 0; i < digits + (size_t)33; i++) { name[length + i] = (unsigned short)suffix[i]; }
+	name[length + digits + (size_t)33] = (unsigned short)0;
+	return true;
+}
+
+@noThrow
+const char* daemonRecordPrefix() { return "btrc-daemon-v1\n"; }
+
+@noThrow
+size_t daemonRecord(unsigned char* bytes, size_t capacity, const unsigned char* token, uint32_t pid) {
+	const char* prefix = daemonRecordPrefix();
+	size_t length = strlen(prefix);
+	if (capacity < length + (size_t)44 || !daemonValidPid(pid)) { return (size_t)0; }
+	if (!Span((char*)bytes, capacity).copyFrom(Span(prefix, length))) { return (size_t)0; }
+	daemonTokenHex(bytes + length, token);
+	length += (size_t)32;
+	bytes[length++] = (unsigned char)10;
+	size_t digits = daemonPidDigits(bytes + length, pid);
+	length += digits;
+	bytes[length++] = (unsigned char)10;
+	return length;
+}
+
+@noThrow
+size_t daemonMaximumBytes() {
+	return (size_t)(BTRC_DAEMON_HEADER_BYTES + BTRC_DAEMON_MAX_PAYLOAD);
+}
+
+@noThrow
+void daemonBoundInit(struct DaemonInit* startup, uint64_t remaining) {
+	if (startup->remaining_startup_ms > remaining) { startup->remaining_startup_ms = remaining; }
+}
+
+@noThrow
+void daemonWrite(struct DaemonWriter* writer, const void* data, size_t size) {
+	if (writer->valid == 0) { return; }
+	size_t maximum = daemonMaximumBytes();
+	if (size > maximum - writer->size || (size != (size_t)0 && data == null) ||
+		(writer->data != null && !Span(writer->data + writer->size, writer->capacity - writer->size)
+			.copyFrom(Span((const unsigned char*)data, size)))) {
+		writer->valid = 0;
+		return;
+	}
+	writer->size += size;
+}
+
+@noThrow
+void daemonWriteInteger(struct DaemonWriter* writer, uint64_t value, size_t size) {
+	unsigned char bytes[8];
+	for (size_t index = 0; index < size; index++) {
+		bytes[index] = (unsigned char)(value >> (uint64_t)(index * (size_t)8));
+	}
+	daemonWrite(writer, bytes, size);
+}
+
+@noThrow
+void daemonWriteText(struct DaemonWriter* writer, struct DaemonText text) {
+	if (daemonTextValid(text) == 0) { writer->valid = 0; return; }
+	daemonWriteInteger(writer, (uint64_t)text.size, (size_t)4);
+	daemonWrite(writer, text.data, text.size);
+}
+
+@noThrow
+void daemonWriteVector(struct DaemonWriter* writer, const struct DaemonText* items, size_t count) {
+	if (count > (size_t)BTRC_DAEMON_MAX_ITEMS || (items == null && count != (size_t)0)) {
+		writer->valid = 0;
+		return;
+	}
+	daemonWriteInteger(writer, (uint64_t)count, (size_t)4);
+	for (size_t index = 0; writer->valid != 0 && index < count; index++) { daemonWriteText(writer, items[index]); }
+}
+
+@noThrow
+struct DaemonWriter daemonBegin(unsigned char* data, size_t capacity, uint16_t type) {
+	struct DaemonWriter writer = {data, capacity, (size_t)0, 1};
+	daemonWrite(&writer, "BTRCDM1\0", (size_t)8);
+	daemonWriteInteger(&writer, 1ULL, (size_t)2);
+	daemonWriteInteger(&writer, (uint64_t)type, (size_t)2);
+	daemonWriteInteger(&writer, 0ULL, (size_t)4);
+	return writer;
+}
+
+@noThrow
+int daemonFinish(struct DaemonWriter* writer, size_t* size) {
+	*size = (size_t)0;
+	if (writer->valid == 0) { return -1; }
+	uint32_t payload = (uint32_t)(writer->size - (size_t)BTRC_DAEMON_HEADER_BYTES);
+	if (writer->data != null) {
+		for (uint32_t index = 0U; index < 4U; index++) {
+			writer->data[12U + index] = (unsigned char)(payload >> (index * 8U));
+		}
+	}
+	*size = writer->size;
+	return 0;
+}
+
+// A null buffer with zero capacity requests the encoded size. Report zero
+// on failure even when the writer already emitted a partial prefix.
+@noThrow
+int daemonEncodeInit(const struct DaemonInit* init, unsigned char* data, size_t capacity, size_t* size) {
+	*size = (size_t)0;
+	if (init == null || (data == null && capacity != (size_t)0) || init->remaining_startup_ms == 0ULL ||
+		init->lifetime > 1U || init->auto_restart > 1U || init->argument_count == (size_t)0) { return -1; }
+	struct DaemonWriter writer = daemonBegin(data, capacity, (uint16_t)BTRC_DAEMON_INIT);
+	daemonWrite(&writer, init->token, (size_t)16);
+	daemonWriteInteger(&writer, init->remaining_startup_ms, (size_t)8);
+	daemonWriteInteger(&writer, (uint64_t)init->lifetime, (size_t)4);
+	daemonWriteInteger(&writer, (uint64_t)init->auto_restart, (size_t)4);
+	daemonWriteText(&writer, init->name);
+	daemonWriteText(&writer, init->control_path);
+	daemonWriteText(&writer, init->log_path);
+	daemonWriteText(&writer, init->cwd);
+	daemonWriteText(&writer, init->executable);
+	daemonWriteVector(&writer, init->arguments, init->argument_count);
+	daemonWriteVector(&writer, init->environment, init->environment_count);
+	return daemonFinish(&writer, size);
+}
+
+@noThrow
+int daemonEncodeSignal(const struct DaemonFrame* frame, unsigned char* data, size_t capacity, size_t* size) {
+	*size = (size_t)0;
+	if (frame == null || (data == null && capacity != (size_t)0) ||
+		frame->type < BTRC_DAEMON_READY || frame->type > BTRC_DAEMON_ERROR) { return -1; }
+	struct DaemonWriter writer = daemonBegin(data, capacity, frame->type);
+	if (frame->type == BTRC_DAEMON_COMMIT || frame->type == BTRC_DAEMON_ACK) {
+		daemonWrite(&writer, frame->token, (size_t)16);
+	}
+	if (frame->type == BTRC_DAEMON_READY || frame->type == BTRC_DAEMON_ACK) {
+		if (!daemonValidPid(frame->supervisor_pid) || frame->lifetime > 1U) { writer.valid = 0; }
+		daemonWriteInteger(&writer, (uint64_t)frame->supervisor_pid, (size_t)4);
+		daemonWriteInteger(&writer, (uint64_t)frame->lifetime, (size_t)4);
+	} else if (frame->type == BTRC_DAEMON_ERROR) {
+		if (frame->ownership_state > 2U) { writer.valid = 0; }
+		daemonWriteInteger(&writer, (uint64_t)frame->stage, (size_t)4);
+		daemonWriteInteger(&writer, (uint64_t)frame->domain, (size_t)4);
+		daemonWriteInteger(&writer, (uint64_t)frame->native_code, (size_t)4);
+		daemonWriteInteger(&writer, (uint64_t)frame->ownership_state, (size_t)4);
+	}
+	return daemonFinish(&writer, size);
+}
+
+// The lifecycle owner marks preparation, verified publication and drained
+// bootstrap endpoints only after it has established each condition.
+enum { BTRC_DAEMON_LAUNCHER = 1, BTRC_DAEMON_SUPERVISOR = 2 };
+
+struct DaemonHandshake {
+	uint32_t role;
+	uint32_t supervisor_pid;
+	uint32_t lifetime;
+	uint16_t last_type;
+	unsigned char token[16];
+	int prepared;
+	int record_verified;
+	int commit_attempted;
+	int commit_accepted;
+	int ack_received;
+	int bootstrap_closed;
+	int failed;
+};
+
+@noThrow
+void daemonHandshakeClear(struct DaemonHandshake* state) {
+	volatile unsigned char* bytes = (volatile unsigned char*)state;
+	for (size_t index = 0; index < sizeof(struct DaemonHandshake); index++) { bytes[index] = (unsigned char)0; }
+}
+
+@noThrow
+int daemonHandshakeFail(struct DaemonHandshake* state) {
+	state->failed = 1;
+	return -1;
+}
+
+@noThrow
+int daemonHandshakeStart(struct DaemonHandshake* state, uint32_t role, uint32_t supervisor_pid,
+	uint32_t lifetime, const unsigned char* token) {
+	memset(state, 0, sizeof(struct DaemonHandshake));
+	if ((role != BTRC_DAEMON_LAUNCHER && role != BTRC_DAEMON_SUPERVISOR) ||
+		!daemonValidPid(supervisor_pid) || lifetime > 1U || (role == BTRC_DAEMON_LAUNCHER && token == null)) {
+		return daemonHandshakeFail(state);
+	}
+	state->role = role;
+	state->supervisor_pid = supervisor_pid;
+	state->lifetime = lifetime;
+	if (token != null) { Span(state->token).copyFrom(Span(token, sizeof(state->token))); }
+	return 0;
+}
+
+@noThrow
+int daemonTokenMatches(const unsigned char* first, const unsigned char* second) {
+	unsigned int difference = 0U;
+	for (size_t index = 0; index < (size_t)16; index++) { difference |= (uint32_t)(first[index] ^ second[index]); }
+	return difference == 0U ? 1 : 0;
+}
+
+// Record a send immediately before attempting the write. Receive only
+// complete, validated frames. A pre-COMMIT ERROR from the peer returns 1.
+@noThrow
+int daemonHandshakeMessage(struct DaemonHandshake* state, const struct DaemonFrame* frame, int sending) {
+	if (state->failed != 0 || frame == null ||
+		(state->role != BTRC_DAEMON_LAUNCHER && state->role != BTRC_DAEMON_SUPERVISOR)) {
+		return daemonHandshakeFail(state);
+	}
+	uint16_t kind = frame->type;
+	if (kind == BTRC_DAEMON_ERROR) {
+		if (state->last_type >= BTRC_DAEMON_COMMIT) { return daemonHandshakeFail(state); }
+		state->failed = 1;
+		return sending != 0 ? 0 : 1;
+	}
+	bool fromLauncher = kind == BTRC_DAEMON_INIT || kind == BTRC_DAEMON_COMMIT;
+	int outgoing = (state->role == BTRC_DAEMON_LAUNCHER) == fromLauncher ? 1 : 0;
+	if ((int)kind != (int)state->last_type + 1 || kind > BTRC_DAEMON_ACK || sending != outgoing) {
+		return daemonHandshakeFail(state);
+	}
+	if (kind == BTRC_DAEMON_INIT) {
+		if (state->role == BTRC_DAEMON_LAUNCHER) {
+			if (frame->lifetime != state->lifetime || daemonTokenMatches(frame->token, state->token) == 0) {
+				return daemonHandshakeFail(state);
+			}
+		} else {
+			state->lifetime = frame->lifetime;
+			Span(state->token).copyFrom(Span(frame->token));
+		}
+	}
+	if (kind == BTRC_DAEMON_READY || kind == BTRC_DAEMON_ACK) {
+		if (frame->supervisor_pid != state->supervisor_pid || frame->lifetime != state->lifetime) {
+			return daemonHandshakeFail(state);
+		}
+	}
+	if (kind == BTRC_DAEMON_READY && sending != 0 && state->prepared == 0) { return daemonHandshakeFail(state); }
+	if (kind == BTRC_DAEMON_COMMIT || kind == BTRC_DAEMON_ACK) {
+		if (daemonTokenMatches(frame->token, state->token) == 0) { return daemonHandshakeFail(state); }
+	}
+	if (kind == BTRC_DAEMON_ACK && sending != 0 && state->record_verified == 0) { return daemonHandshakeFail(state); }
+	state->last_type = kind;
+	if (kind == BTRC_DAEMON_COMMIT) {
+		if (sending != 0) { state->commit_attempted = 1; }
+		else { state->commit_accepted = 1; }
+	}
+	if (kind == BTRC_DAEMON_ACK && sending == 0) { state->ack_received = 1; }
+	return 0;
+}
+
+@noThrow
+bool daemonStartupReady(const struct DaemonHandshake* state, bool prepared) {
+	return state->failed == 0 && (state->prepared != 0) == prepared && state->last_type == BTRC_DAEMON_INIT;
+}
+
+@noThrow
+bool daemonCanAck(const struct DaemonHandshake* state) {
+	return state->failed == 0 && state->prepared != 0 && state->commit_accepted != 0 &&
+		state->record_verified == 0 && state->last_type == BTRC_DAEMON_COMMIT;
+}
+
+@noThrow
+void daemonBuildReply(const struct DaemonHandshake* state, struct DaemonFrame* frame, bool ack) {
+	memset(frame, 0, sizeof(struct DaemonFrame));
+	frame->type = (uint16_t)(ack ? BTRC_DAEMON_ACK : BTRC_DAEMON_READY);
+	frame->supervisor_pid = state->supervisor_pid;
+	frame->lifetime = state->lifetime;
+	if (ack) { Span(frame->token).copyFrom(Span(state->token)); }
+}
+
+@noThrow
+int daemonHandshakePrepared(struct DaemonHandshake* state) {
+	if (state->failed != 0 || state->role != BTRC_DAEMON_SUPERVISOR || state->last_type != BTRC_DAEMON_INIT) {
+		return daemonHandshakeFail(state);
+	}
+	state->prepared = 1;
+	return 0;
+}
+
+@noThrow
+int daemonHandshakeRecordVerified(struct DaemonHandshake* state) {
+	if (state->failed != 0 || (state->role == BTRC_DAEMON_SUPERVISOR ? state->commit_accepted == 0 : state->ack_received == 0)) {
+		return daemonHandshakeFail(state);
+	}
+	state->record_verified = 1;
+	return 0;
+}
+
+// A failed ACK delivery still allows cleanup. An uncertain native close
+// must never grant permission to run.
+@noThrow
+int daemonHandshakeBootstrapClosed(struct DaemonHandshake* state) {
+	if (state->role != BTRC_DAEMON_SUPERVISOR || state->commit_accepted == 0 || state->record_verified == 0) {
+		return daemonHandshakeFail(state);
+	}
+	state->bootstrap_closed = 1;
+	return 0;
+}
+
+@noThrow
+int daemonHandshakeCanRun(const struct DaemonHandshake* state) {
+	return state->role == BTRC_DAEMON_SUPERVISOR && state->commit_accepted != 0 &&
+		state->record_verified != 0 && state->bootstrap_closed != 0 ? 1 : 0;
+}
+
+// The launcher cannot infer receipt of ACK from a record alone.
+@noThrow
+uint32_t daemonHandshakeResult(const struct DaemonHandshake* state) {
+	if (state->commit_attempted == 0) { return 1U; }
+	return state->ack_received != 0 && state->record_verified != 0 ? 0U : 2U;
+}

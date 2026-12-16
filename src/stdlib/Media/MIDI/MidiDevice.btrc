@@ -129,8 +129,8 @@ class MidiDeviceInfo {
 	public bool isVirtual() { return self._virtual; }
 
 	public bool __eq__(MidiDeviceInfo? other) {
-		if ((void*)self == (void*)other) { return true; }
-		if ((void*)self == null || other == null) { return false; }
+		if (self == null) { return other == null; }
+		if (other == null) { return false; }
 		return self._id == other._id && self._input == other._input && self._output == other._output;
 	}
 

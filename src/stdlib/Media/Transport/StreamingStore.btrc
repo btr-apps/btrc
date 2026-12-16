@@ -94,7 +94,7 @@ class StreamStore {
 		reader->storage = owner;
 		reader->closed = (Atomic<int>*)StreamMemory.allocate(&reader->cells, (size_t)1, sizeof(Atomic<int>));
 		if (reader->closed == null) { OwnedBuffers.close(&owner); return null; }
-		reader->closed[0].init(0);
+		reader->closed->init(0);
 		reader->source = source;
 		reader->group = group;
 		reader->next = group->readers;
@@ -108,8 +108,8 @@ class StreamStore {
 	}
 
 	class void readerClose(struct StreamReader* reader) {
-		if (reader == null || reader->closed[0].load(MemoryOrder.RELAXED) != 0) { return; }
-		reader->closed[0].store(1, MemoryOrder.RELEASE);
+		if (reader == null || reader->closed->load(MemoryOrder.RELAXED) != 0) { return; }
+		reader->closed->store(1, MemoryOrder.RELEASE);
 		reader->retired = StreamStore.epoch(reader->group);
 		reader->group->cache->retiring = true;
 	}
@@ -132,8 +132,11 @@ class StreamStore {
 		StreamStore.changeRevision(source, 0LL);
 		source->cache->retiring = true;
 		for (struct StreamGroup* group = source->cache->groups; group != null; group = group->next) {
-			group->window.count = StreamBanks.indexSpans(group->window.spans, group->window.count, source);
-			if (!group->prepared) { group->pendingCount = StreamBanks.indexSpans(group->pending, group->pendingCount, source); }
+			group->window.count = StreamBanks.compact(StreamMemory.placements(&group->window), source);
+			if (!group->prepared) {
+				var pending = Span(group->pending, (size_t)group->pendingCount);
+				group->pendingCount = StreamBanks.compact(pending, source);
+			}
 			for (struct StreamReader* r = group->readers; r != null; r = r->next) {
 				if (r->source == source) { StreamStore.readerClose(r); }
 			}
@@ -167,48 +170,70 @@ class StreamStore {
 		OwnedBuffers.close(&owner);
 	}
 
+	private class void collectReaders(struct StreamGroup* group, unsigned long long epoch) {
+		struct StreamReader* previous = null;
+		struct StreamReader* reader = group->readers;
+		while (reader != null) {
+			struct StreamReader* next = reader->next;
+			bool closed = reader->closed->load(MemoryOrder.ACQUIRE) != 0;
+			if (closed && (group->drained || epoch - reader->retired >= 2ULL)) {
+				if (previous == null) { group->readers = next; }
+				else { previous->next = next; }
+				StreamStore.freeReader(reader);
+			} else {
+				if (closed) { group->cache->retiring = true; }
+				previous = reader;
+			}
+			reader = next;
+		}
+	}
+
+	private class void collectGroups(struct StreamCache* cache) {
+		struct StreamGroup* previous = null;
+		struct StreamGroup* group = cache->groups;
+		while (group != null) {
+			struct StreamGroup* next = group->next;
+			unsigned long long epoch = StreamStore.epoch(group);
+			StreamStore.collectReaders(group, epoch);
+			bool closing = group->state[STREAM_CLOSED].load(MemoryOrder.ACQUIRE) != 0LL;
+			if (closing && StreamBanks.adopt(group) && group->loading == 0 && group->readers == null &&
+				(group->drained || epoch - group->retired >= 2ULL)) {
+				if (previous == null) { cache->groups = next; }
+				else { previous->next = next; }
+				StreamStore.freeGroup(group);
+			} else {
+				if (closing) { cache->retiring = true; }
+				previous = group;
+			}
+			group = next;
+		}
+	}
+
+	private class void collectSources(struct StreamCache* cache) {
+		struct StreamSource* previous = null;
+		struct StreamSource* source = cache->sources;
+		while (source != null) {
+			struct StreamSource* next = source->next;
+			if (source->references == 0 && source->readers == 0 && source->loading == 0 && source->stale == 0 &&
+				source->state[STREAM_STAGED].load(MemoryOrder.RELAXED) == 0LL) {
+				if (previous == null) { cache->sources = next; }
+				else { previous->next = next; }
+				StreamStore.freeSource(source);
+			} else {
+				if (source->references == 0) { cache->retiring = true; }
+				previous = source;
+			}
+			source = next;
+		}
+	}
+
 	private class void collect(struct StreamCache* cache) {
 		StreamPool.sweep(cache);
 		if (!cache->retiring) { return; }
 		cache->retiring = false;
-		struct StreamGroup** groups = &cache->groups;
-		while (*groups != null) {
-			struct StreamGroup* group = *groups;
-			unsigned long long epoch = StreamStore.epoch(group);
-			struct StreamReader** readers = &group->readers;
-			while (*readers != null) {
-				struct StreamReader* reader = *readers;
-				bool closed = reader->closed[0].load(MemoryOrder.ACQUIRE) != 0;
-				if (closed && (group->drained || epoch - reader->retired >= 2ULL)) {
-					*readers = reader->next;
-					StreamStore.freeReader(reader);
-				} else {
-					if (closed) { cache->retiring = true; }
-					readers = &reader->next;
-				}
-			}
-			bool closing = group->state[STREAM_CLOSED].load(MemoryOrder.ACQUIRE) != 0LL;
-			if (closing && StreamBanks.adopt(group) && group->loading == 0 && group->readers == null &&
-				(group->drained || epoch - group->retired >= 2ULL)) {
-				*groups = group->next;
-				StreamStore.freeGroup(group);
-			} else {
-				if (closing) { cache->retiring = true; }
-				groups = &group->next;
-			}
-		}
-		struct StreamSource** sources = &cache->sources;
-		while (*sources != null) {
-			struct StreamSource* source = *sources;
-			if (source->references == 0 && source->readers == 0 && source->loading == 0 && source->stale == 0 &&
-				source->state[STREAM_STAGED].load(MemoryOrder.RELAXED) == 0LL) {
-				*sources = source->next;
-				StreamStore.freeSource(source);
-			} else {
-				if (source->references == 0) { cache->retiring = true; }
-				sources = &source->next;
-			}
-		}
+		// A group can release the last reader or staged reference to a source.
+		StreamStore.collectGroups(cache);
+		StreamStore.collectSources(cache);
 	}
 
 	class struct StreamPlan* beginPlan(struct StreamCache* cache, int limit) {
@@ -217,16 +242,19 @@ class StreamStore {
 		struct StreamPlan* plan = &cache->plan;
 		plan->generation++;
 		plan->jobCount = 0;
-		plan->limit = limit < STREAM_MAX_TASKS ? limit : STREAM_MAX_TASKS;
+		int capacity = (int)OwnedBuffers.count(cache->jobStorage, sizeof(int));
+		plan->limit = limit < capacity ? limit : capacity;
 		plan->budget = cache->counters[STREAM_BUDGET].load(MemoryOrder.ACQUIRE);
-		struct StreamWindow** tail = &plan->groups;
+		struct StreamWindow* tail = null;
+		plan->groups = null;
 		for (struct StreamGroup* group = cache->groups; group != null; group = group->next) {
 			if (group->state[STREAM_CLOSED].load(MemoryOrder.ACQUIRE) != 0LL) { continue; }
 			StreamBanks.snapshot(group);
-			*tail = &group->window;
-			tail = &group->window.next;
+			if (tail == null) { plan->groups = &group->window; }
+			else { tail->next = &group->window; }
+			tail = &group->window;
 		}
-		*tail = null;
+		if (tail != null) { tail->next = null; }
 		return plan;
 	}
 

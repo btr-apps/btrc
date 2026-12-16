@@ -1,0 +1,659 @@
+//! AppKit event, view inspection and stack sampling policy. DriverChannel
+//! owns the shared request queue, worker, reply encoding and shutdown.
+
+@noThrow void* realloc(void* memory, size_t bytes);
+@noThrow void btrcTelUnhold(void* object);
+@noThrow unsigned long long btrcTelStripPtrAuth(unsigned long long address);
+@noThrow bool btrcTelReadFrame(unsigned long long address, unsigned long long* pair);
+@noThrow void btrcJsonAppendStr(void* output, const char* text);
+@noThrow void btrcJsonAppendEscaped(void* output, const char* text);
+@noThrow void btrcJsonAppendDouble(void* output, double value);
+@noThrow void btrcInspectString(void* output, void* text);
+
+// The service is protected by the host lock. A trace leaves that lock
+// only as a bounded value, never as a pointer into a live sample slot.
+struct BtrcTelTrace {
+	uint64_t pcs[24];
+	size_t count;
+};
+
+struct BtrcTelService {
+	struct BtrcShimMetrics metrics;
+	struct BtrcShimWatchdog watch;
+	struct BtrcTelTrace early;
+	uintptr_t earlySequence;
+	uintptr_t generation;
+	bool running;
+	bool stopping;
+};
+
+struct BtrcTelCapture {
+	struct BtrcTelTrace fallback;
+	uintptr_t generation;
+	unsigned long long start;
+	double duration;
+};
+
+@noThrow struct BtrcTelService* telNativeLock();
+@noThrow void telNativeUnlock();
+@noThrow uint64_t telNativeNow();
+@noThrow double telNativeDisplayHz();
+@noThrow bool telNativeMainThread();
+@noThrow bool telNativeLaunch(uintptr_t generation);
+@noThrow void telNativeInterrupt();
+@noThrow void telNativeJoin();
+@noThrow void telNativePost(uintptr_t sequence);
+@noThrow void telNativeTick(unsigned int ms);
+@noThrow void telNativeWaitForSamples(unsigned int ms);
+@noThrow void telNativeSampleDone();
+@noThrow size_t telNativeCollect(bool current, uintptr_t generation, uint64_t* pcs, size_t limit);
+@noThrow void telNativeFormatPc(uintptr_t pc, char* text, size_t capacity);
+@noThrow bool btrcTelemetryIsRunning();
+@noThrow void telNativeResetInputs();
+@noThrow uint64_t btrcTelemetryInputEventsReceived();
+@noThrow uint64_t telNativeGpuBytes();
+@noThrow void telNativeHostUsage(struct BtrcShimHostMetrics* host);
+@noThrow int btrcTelemetryProcessId();
+@noThrow bool btrcShimTelemetryWriteBytes(const char* path, const char* data, size_t length);
+
+@noThrow
+@realtime
+uint64_t btrcTelMachTime(uint64_t ticks, uint64_t numerator, uint64_t denominator) {
+	uint64_t rate = denominator;
+	if (rate == (uint64_t)0) { return ticks; }
+	return ticks / rate * numerator + (ticks % rate) * numerator / rate;
+}
+
+@noThrow
+double btrcTelCpuMs(long long seconds, long long micros) {
+	return (double)seconds * 1000.0 + (double)micros / 1000.0;
+}
+
+// The sampled thread may own the allocator or a loader lock. Read only
+// complete, aligned frames. Symbol resolution waits until the host resumes it.
+@noThrow
+size_t btrcTelWalkFrames(unsigned long long pc, unsigned long long fp, unsigned long long lr,
+	unsigned long long* pcs, size_t limit) {
+	size_t count = (size_t)0;
+	if (pc != 0ULL && count < limit) { pcs[count] = pc; count++; }
+	if (lr != 0ULL && lr != pc && count < limit) { pcs[count] = lr; count++; }
+	unsigned long long pair[2];
+	while (count < limit && fp != 0ULL && (fp & 7ULL) == 0ULL) {
+		if (!btrcTelReadFrame(fp, pair)) { break; }
+		unsigned long long next = btrcTelStripPtrAuth(pair[0]);
+		unsigned long long address = btrcTelStripPtrAuth(pair[1]);
+		if (address == 0ULL) { break; }
+		if (count == (size_t)0 || pcs[count - (size_t)1] != address) { pcs[count] = address; count++; }
+		if (next <= fp || next - fp > 8ULL * 1024ULL * 1024ULL) { break; }
+		fp = next;
+	}
+	return count;
+}
+
+// Capture a short stall at 50 ms, but count it only if the same ping
+// crosses the hitch threshold. A reset or an acknowledgement retires it.
+@noThrow
+void btrcTelRememberEarly(uintptr_t sequence, uintptr_t generation) {
+	struct BtrcTelTrace trace;
+	trace.count = telNativeCollect(false, generation, trace.pcs, sizeof(trace.pcs) / sizeof(uint64_t));
+	if (trace.count == (size_t)0) { return; }
+	struct BtrcTelService* service = telNativeLock();
+	if (service->watch.pending && !service->watch.sampled && service->watch.sequence == sequence) {
+		service->earlySequence = sequence;
+		service->early.count = trace.count;
+		memcpy(service->early.pcs, trace.pcs, trace.count * sizeof(uint64_t));
+	}
+	telNativeUnlock();
+}
+
+@noThrow
+bool btrcTelObserve(struct BtrcTelService* service, struct BtrcTelCapture* capture,
+	unsigned long long now, bool acknowledge) {
+	capture->duration = btrcShimWatchObserve(&service->watch, &service->metrics.hitches, now, acknowledge);
+	if (capture->duration == 0.0) { return false; }
+	capture->generation = service->generation;
+	capture->start = service->metrics.startNs;
+	capture->fallback.count = (size_t)0;
+	if (service->earlySequence == service->watch.sequence) {
+		capture->fallback.count = service->early.count;
+		memcpy(capture->fallback.pcs, service->early.pcs, service->early.count * sizeof(uint64_t));
+	}
+	return true;
+}
+
+@noThrow
+void btrcTelCapture(struct BtrcTelCapture* capture, bool onMainThread) {
+	struct BtrcTelTrace trace;
+	size_t limit = sizeof(trace.pcs) / sizeof(uint64_t);
+	trace.count = onMainThread ? (size_t)0 : telNativeCollect(false, capture->generation, trace.pcs, limit);
+	struct BtrcTelTrace* chosen = &trace;
+	if (trace.count == (size_t)0) {
+		if (capture->fallback.count != (size_t)0) { chosen = &capture->fallback; }
+		else { trace.count = telNativeCollect(true, capture->generation, trace.pcs, limit); }
+	}
+
+	// The target thread has resumed. It is now safe to consult dyld.
+	struct BtrcShimHitchSample sample;
+	memset(&sample, 0, sizeof(struct BtrcShimHitchSample));
+	sample.timestampMs = btrcShimElapsedMs(capture->start, (unsigned long long)telNativeNow(), 0ULL);
+	sample.durationMs = capture->duration;
+	size_t capacity = sizeof(sample.frames) / sizeof(struct BtrcShimStackLine);
+	size_t count = chosen->count < capacity ? chosen->count : capacity;
+	sample.frameCount = (unsigned int)count;
+	for (size_t i = (size_t)0; i < count; i++) {
+		telNativeFormatPc((uintptr_t)chosen->pcs[i], sample.frames[i].text, sizeof(sample.frames[i].text));
+	}
+	struct BtrcTelService* service = telNativeLock();
+	btrcShimWatchSampled(&service->watch, &service->metrics, capture->start, &sample);
+	if (service->watch.sampling == 0) { telNativeSampleDone(); }
+	telNativeUnlock();
+}
+
+@noThrow
+void btrcTelAcknowledge(uintptr_t sequence) {
+	struct BtrcTelCapture capture;
+	struct BtrcTelService* service = telNativeLock();
+	bool collect = service->running && service->watch.pending && service->watch.sequence == sequence
+		&& btrcTelObserve(service, &capture, (unsigned long long)telNativeNow(), true);
+	telNativeUnlock();
+	if (collect) { btrcTelCapture(&capture, true); }
+}
+
+@noThrow
+void btrcTelWatchdog() {
+	while (true) {
+		struct BtrcTelService* service = telNativeLock();
+		if (!service->stopping) { telNativeTick(5U); }
+		if (service->stopping) { telNativeUnlock(); return; }
+		struct BtrcTelCapture capture;
+		unsigned long long now = (unsigned long long)telNativeNow();
+		bool send = btrcShimWatchBegin(&service->watch, now);
+		uintptr_t sequence = service->watch.sequence;
+		uintptr_t generation = service->generation;
+		bool observe = !send && service->watch.pauseDepth == 0;
+		bool collect = observe && btrcTelObserve(service, &capture, now, false);
+		bool early = observe && !service->watch.sampled && service->earlySequence != sequence
+			&& btrcShimPendingMs(&service->watch, now) >= 50.0;
+		telNativeUnlock();
+		if (send) { telNativePost(sequence); }
+		else if (collect) { btrcTelCapture(&capture, false); }
+		else if (early) { btrcTelRememberEarly(sequence, generation); }
+	}
+}
+
+@noThrow
+bool btrcTelemetryStart() {
+	if (btrcTelemetryIsRunning()) { return true; }
+	double hz = telNativeDisplayHz();
+	struct BtrcTelService* service = telNativeLock();
+	if (!service->running && !service->stopping) {
+		service->generation++;
+		service->metrics.startNs = (unsigned long long)telNativeNow();
+		service->metrics.displayRefreshHz = hz;
+		btrcShimResetWatch(&service->watch, service->metrics.startNs);
+		service->running = telNativeLaunch(service->generation);
+	}
+	bool running = service->running;
+	telNativeUnlock();
+	return running;
+}
+
+@noThrow
+void btrcTelemetryStop() {
+	struct BtrcTelService* service = telNativeLock();
+	if (!service->running) { telNativeUnlock(); return; }
+	service->running = false;
+	service->stopping = true;
+	service->watch.pending = false;
+	telNativeInterrupt();
+	telNativeUnlock();
+	telNativeJoin();
+	service = telNativeLock();
+	service->stopping = false;
+	telNativeUnlock();
+}
+
+@noThrow
+void btrcTelemetryReset() {
+	double hz = telNativeDisplayHz();
+	struct BtrcTelService* service = telNativeLock();
+	unsigned long long now = (unsigned long long)telNativeNow();
+	service->metrics.displayRefreshHz = 0.0;
+	btrcShimResetMetrics(&service->metrics, &service->watch, now, hz);
+	service->early.count = (size_t)0;
+	service->earlySequence = (uintptr_t)0;
+	telNativeResetInputs();
+	// Post before the first turn after reset can stall.
+	bool send = service->running && btrcShimWatchBegin(&service->watch, now);
+	uintptr_t sequence = service->watch.sequence;
+	telNativeUnlock();
+	if (send) { telNativePost(sequence); }
+}
+
+@noThrow
+void btrcTelemetryPauseWatchdog() {
+	struct BtrcTelService* service = telNativeLock();
+	btrcShimWatchPause(&service->watch, (unsigned long long)telNativeNow());
+	telNativeUnlock();
+}
+
+@noThrow
+void btrcTelemetryResumeWatchdog() {
+	struct BtrcTelService* service = telNativeLock();
+	btrcShimWatchResume(&service->watch, (unsigned long long)telNativeNow());
+	telNativeUnlock();
+}
+
+// The relaxed active check is the entire disabled path for GPU callbacks.
+// Both native hook tables feed the same counters and preallocated rings.
+@noThrow bool telNativeActive();
+
+@noThrow
+void btrcTelMetalRecordNextDrawable(uint64_t waitNs, int retried) {
+	if (!telNativeActive()) { return; }
+	struct BtrcShimMetrics* metrics = &telNativeLock()->metrics;
+	btrcShimRecordWait(&metrics->counters, &metrics->wait, (unsigned long long)waitNs, retried);
+	telNativeUnlock();
+}
+
+@noThrow
+void btrcTelRecordPresent(double seconds, double intervalMs) {
+	if (!telNativeActive()) { return; }
+	if (!(seconds > 0.0)) { seconds = (double)telNativeNow() / 1000000000.0; }
+	struct BtrcShimMetrics* metrics = &telNativeLock()->metrics;
+	btrcShimRecordInterval(&metrics->counters, &metrics->present, seconds, intervalMs, metrics->displayRefreshHz);
+	telNativeUnlock();
+}
+
+@noThrow
+void btrcTelMetalRecordPresent(double seconds) { btrcTelRecordPresent(seconds, -1.0); }
+
+@noThrow
+void btrcTelMetalRecordGpuExec(double ms, int failed) {
+	if (!telNativeActive()) { return; }
+	struct BtrcShimMetrics* metrics = &telNativeLock()->metrics;
+	btrcShimRecordExecution(&metrics->counters, &metrics->execution, ms, failed);
+	telNativeUnlock();
+}
+
+@noThrow
+void btrcTelGpuBridgeAcquire(uint64_t waitNs, bool retried) {
+	btrcTelMetalRecordNextDrawable(waitNs, retried ? 1 : 0);
+}
+
+@noThrow
+void btrcTelGpuBridgePresent(uint64_t timestamp, uint64_t elapsed) {
+	double interval = elapsed == (uint64_t)0 ? -1.0 : (double)elapsed / 1000000.0;
+	btrcTelRecordPresent((double)timestamp / 1000000000.0, interval);
+}
+
+@noThrow
+void btrcTelGpuBridgeExecution(uint64_t elapsed, bool failed) {
+	double ms = elapsed == ~(uint64_t)0 ? -1.0 : (double)elapsed / 1000000.0;
+	btrcTelMetalRecordGpuExec(ms, failed ? 1 : 0);
+}
+
+@noThrow
+void btrcTelGpuBridgeError(int32_t code) {
+	(void)code;
+	btrcTelMetalRecordGpuExec(-1.0, 1);
+}
+
+@noThrow
+void btrcTelemetryUpdateDisplayRefresh(double hz) {
+	if (!btrcShimReportedHz(hz)) { return; }
+	struct BtrcTelService* service = telNativeLock();
+	service->metrics.displayRefreshHz = hz;
+	telNativeUnlock();
+}
+
+@noThrow
+struct BtrcShimTelemetryBuffer* btrcTelSnapshotJson() {
+	double hz = telNativeDisplayHz();
+	struct BtrcTelCapture capture;
+	struct BtrcShimMetrics metrics;
+	struct BtrcShimHostMetrics host;
+	memset(&host, 0, sizeof(struct BtrcShimHostMetrics));
+	struct BtrcTelService* service = telNativeLock();
+	if (service->watch.pauseDepth == 0 && service->watch.pending
+			&& btrcTelObserve(service, &capture, (unsigned long long)telNativeNow(), false)) {
+		telNativeUnlock();
+		btrcTelCapture(&capture, telNativeMainThread());
+		service = telNativeLock();
+	}
+	if (service->watch.sampling > 0) { telNativeWaitForSamples(250U); }
+	host.running = service->running;
+	host.nowNs = (unsigned long long)telNativeNow();
+	btrcShimSetHz(&service->metrics, hz);
+	btrcShimReadMetrics(&service->metrics, &metrics, &service->watch, host.nowNs);
+	telNativeUnlock();
+
+	host.pid = btrcTelemetryProcessId();
+	host.gpuBytes = (unsigned long long)telNativeGpuBytes();
+	host.inputEvents = (unsigned long long)btrcTelemetryInputEventsReceived();
+	telNativeHostUsage(&host);
+	struct BtrcJsonBuf buffer;
+	btrcJsonInit(&buffer, (size_t)2048);
+	btrcShimWriteSnapshot(&buffer, &metrics, &host);
+	return telemetryOwnJson(&buffer);
+}
+
+@noThrow
+bool btrcTelemetryWriteSnapshot(const char* path) {
+	if (path == (const char*)0 || *path == (char)0) { return false; }
+	struct BtrcShimTelemetryBuffer* snapshot = btrcTelSnapshotJson();
+	if (snapshot == (struct BtrcShimTelemetryBuffer*)0) { return false; }
+	bool written = btrcShimTelemetryWriteBytes(path, snapshot->data, snapshot->length);
+	btrcShimTelemetryBufferRelease(snapshot);
+	return written;
+}
+
+@noThrow
+bool btrcTelemetryWriteText(const char* path, const char* text) {
+	if (path == (const char*)0 || *path == (char)0 || text == (const char*)0) { return false; }
+	return btrcShimTelemetryWriteBytes(path, text, strlen(text));
+}
+
+@noThrow
+struct BtrcShimHitches btrcTelTotals() {
+	struct BtrcTelService* service = telNativeLock();
+	struct BtrcShimHitches totals = btrcShimHitchTotals(service->metrics.hitches,
+		&service->watch, (unsigned long long)telNativeNow());
+	telNativeUnlock();
+	return totals;
+}
+
+@noThrow double btrcTelemetryMaxHitchMs() { return btrcTelTotals().longest; }
+@noThrow uint64_t btrcTelemetryHitches8Ms() { return (uint64_t)btrcTelTotals().over8; }
+@noThrow uint64_t btrcTelemetryHitches16Ms() { return (uint64_t)btrcTelTotals().over16; }
+@noThrow uint64_t btrcTelemetryHitches33Ms() { return (uint64_t)btrcTelTotals().over33; }
+@noThrow uint64_t btrcTelemetryHitches100Ms() { return (uint64_t)btrcTelTotals().over100; }
+@noThrow uint64_t btrcTelemetryHitches500Ms() { return (uint64_t)btrcTelTotals().over500; }
+
+@noThrow
+uint64_t btrcTelemetryFrameCount() {
+	uint64_t frames = (uint64_t)telNativeLock()->metrics.counters.frames;
+	telNativeUnlock();
+	return frames;
+}
+
+@noThrow
+uint64_t btrcTelemetryGpuErrorCount() {
+	uint64_t errors = (uint64_t)telNativeLock()->metrics.counters.errors;
+	telNativeUnlock();
+	return errors;
+}
+
+@noThrow
+double btrcTelemetryDisplayRefreshHz() {
+	double hz = telNativeDisplayHz();
+	struct BtrcTelService* service = telNativeLock();
+	btrcShimSetHz(&service->metrics, hz);
+	double current = service->metrics.displayRefreshHz;
+	telNativeUnlock();
+	return btrcShimDisplayHz(current);
+}
+
+@noThrow
+double btrcTelemetryGpuAllocatedMb() { return btrcShimMegabytes((unsigned long long)telNativeGpuBytes()); }
+
+struct BtrcTelMonitor {
+	void* token;
+	unsigned long long mask;
+	void* handler;
+};
+
+struct BtrcTelMonitors {
+	struct BtrcTelMonitor* entries;
+	size_t count;
+	size_t capacity;
+	size_t depth;
+	bool removed;
+};
+
+// A dispatch freezes just the end index. Appended handlers start on the next
+// event, removed handlers are skipped immediately, and nested callbacks may
+// grow the table. No event needs a copy of the list or a registration scan.
+@noThrow
+void btrcTelAddMonitor(struct BtrcTelMonitors* table, void* token, unsigned long long mask, void* handler) {
+	if (table->count == table->capacity) {
+		size_t capacity = table->capacity == (size_t)0 ? (size_t)16 : table->capacity * (size_t)2;
+		if (capacity <= table->capacity || capacity > ((size_t)0 - (size_t)1) / sizeof(struct BtrcTelMonitor)) {
+			btrcTelUnhold(handler);
+			return;
+		}
+		struct BtrcTelMonitor* grown = (struct BtrcTelMonitor*)realloc(table->entries, capacity * sizeof(struct BtrcTelMonitor));
+		if (grown == (struct BtrcTelMonitor*)0) { btrcTelUnhold(handler); return; }
+		table->entries = grown;
+		table->capacity = capacity;
+	}
+	struct BtrcTelMonitor* slot = table->entries + table->count;
+	slot->token = token;
+	slot->mask = mask;
+	slot->handler = handler;
+	table->count++;
+}
+
+@noThrow
+void btrcTelCompactMonitors(struct BtrcTelMonitors* table) {
+	if (table->depth != (size_t)0 || !table->removed) { return; }
+	size_t live = (size_t)0;
+	for (size_t i = (size_t)0; i < table->count; i++) {
+		if (table->entries[i].token != (void*)0) { table->entries[live] = table->entries[i]; live++; }
+	}
+	table->count = live;
+	table->removed = false;
+}
+
+@noThrow
+void btrcTelRemoveMonitor(struct BtrcTelMonitors* table, void* token) {
+	for (size_t i = (size_t)0; i < table->count; i++) {
+		if (table->entries[i].token != token) { continue; }
+		void* handler = table->entries[i].handler;
+		table->entries[i].token = (void*)0;
+		table->entries[i].handler = (void*)0;
+		table->removed = true;
+		btrcTelCompactMonitors(table);
+		btrcTelUnhold(handler);
+		return;
+	}
+}
+
+@noThrow
+void* btrcTelMonitorAt(struct BtrcTelMonitors* table, size_t index, unsigned long long bit, void* skip) {
+	const struct BtrcTelMonitor* slot = table->entries + index;
+	if (slot->token == skip || (slot->mask & bit) == 0ULL) { return (void*)0; }
+	return slot->handler;
+}
+
+// AppKit returns text objects. The host escapes their full UTF-8 byte
+// length, including embedded NULs, while the objects are borrowed.
+struct BtrcTelView {
+	const char* role;
+	void* className;
+	double x;
+	double y;
+	double width;
+	double height;
+	bool visible;
+	bool localVisible;
+	bool hasEnabled;
+	bool enabled;
+	void* title;
+	void* text;
+	void* value;
+	bool hasNumber;
+	double number;
+	void* label;
+	void* tip;
+};
+
+@noThrow
+void btrcTelJsonBool(void* output, const char* prefix, bool value) {
+	btrcJsonAppendStr(output, prefix);
+	if (value) { btrcJsonAppendStr(output, "true"); }
+	else { btrcJsonAppendStr(output, "false"); }
+}
+
+@noThrow
+void btrcTelJsonNumber(void* output, const char* prefix, double value) {
+	btrcJsonAppendStr(output, prefix);
+	btrcJsonAppendDouble(output, value);
+}
+
+@noThrow
+void btrcTelJsonText(void* output, const char* prefix, void* text) {
+	if (text == (void*)0) { return; }
+	btrcJsonAppendStr(output, prefix);
+	btrcInspectString(output, text);
+}
+
+@noThrow
+void btrcTelBeginView(void* j, const struct BtrcTelView* view, double left, double top, double height, bool flipped) {
+	btrcJsonAppendStr(j, "{\"role\":");
+	btrcJsonAppendEscaped(j, view->role);
+	btrcJsonAppendStr(j, ",\"className\":");
+	btrcInspectString(j, view->className);
+	btrcTelJsonNumber(j, ",\"x\":", view->x - left);
+	btrcTelJsonNumber(j, ",\"y\":", flipped ? view->y - top : top + height - (view->y + view->height));
+	btrcTelJsonNumber(j, ",\"w\":", view->width);
+	btrcTelJsonNumber(j, ",\"h\":", view->height);
+	btrcTelJsonBool(j, ",\"visible\":", view->visible);
+	btrcTelJsonBool(j, ",\"localVisible\":", view->localVisible);
+	if (view->hasEnabled) { btrcTelJsonBool(j, ",\"enabled\":", view->enabled); }
+	btrcTelJsonText(j, ",\"title\":", view->title);
+	btrcTelJsonText(j, ",\"text\":", view->text);
+	btrcTelJsonText(j, ",\"value\":", view->value);
+	if (view->hasNumber) { btrcTelJsonNumber(j, ",\"numericValue\":", view->number); }
+	btrcTelJsonText(j, ",\"accessibilityLabel\":", view->label);
+	btrcTelJsonText(j, ",\"toolTip\":", view->tip);
+	btrcJsonAppendStr(j, ",\"children\":[");
+}
+
+@noThrow
+void btrcTelBeginWindow(void* j, unsigned long long index, void* title, double width, double height,
+	double scale, bool visible, bool focused) {
+	if (index > 0ULL) { btrcJsonAppendStr(j, ","); }
+	btrcShimJsonCount(j, "{\"index\":", index);
+	btrcJsonAppendStr(j, ",\"title\":");
+	btrcInspectString(j, title);
+	btrcJsonAppendStr(j, ",\"x\":0.0,\"y\":0.0");
+	btrcTelJsonNumber(j, ",\"w\":", width);
+	btrcTelJsonNumber(j, ",\"h\":", height);
+	btrcTelJsonNumber(j, ",\"backingScale\":", scale);
+	btrcTelJsonBool(j, ",\"visible\":", visible);
+	btrcTelJsonBool(j, ",\"focused\":", focused);
+	btrcJsonAppendStr(j, ",\"views\":[");
+}
+
+// Driver coordinates start at the top left regardless of the content
+// view's native coordinate system. An omitted touch position uses center.
+@noThrow
+double btrcTelWindowY(double y, double origin, double height, bool flipped) {
+	return flipped ? origin + y : origin + height - y;
+}
+
+@noThrow
+double btrcTelScrollOrigin(double origin, double delta, double documentSize, double clipSize) {
+	double maximum = documentSize > clipSize ? documentSize - clipSize : 0.0;
+	double value = origin - delta;
+	if (value < 0.0) { return 0.0; }
+	return value > maximum ? maximum : value;
+}
+
+struct BtrcTelTouch {
+	double x;
+	double y;
+	double width;
+	double height;
+	double firstY;
+	double secondY;
+};
+
+@noThrow
+struct BtrcTelTouch btrcTelTouch(double x, double y, double viewWidth, double viewHeight,
+	double width, double height, double firstY, double secondY) {
+	struct BtrcTelTouch touch;
+	touch.x = x >= 0.0 ? x : viewWidth * 0.5;
+	touch.y = y >= 0.0 ? y : viewHeight * 0.5;
+	touch.width = width > 0.0 ? width : 160.0;
+	touch.height = height > 0.0 ? height : 110.0;
+	touch.firstY = 1.0 - firstY;
+	touch.secondY = 1.0 - secondY;
+	return touch;
+}
+
+struct BtrcTelPointer {
+	int button;
+	int phase;
+	int clicks;
+	float pressure;
+};
+
+@noThrow
+struct BtrcTelPointer btrcTelPointer(int action, int button, int clicks) {
+	struct BtrcTelPointer result;
+	result.button = button == 2 || button == 3 ? button - 1 : 0;
+	result.phase = action == 1 ? 1 : action == 2 ? 2 : action == 5 ? 3 : 0;
+	result.pressure = action == 1 || action == 5 ? 1.0f : 0.0f;
+	result.clicks = result.phase == 0 ? 0 : clicks < 1 ? 1 : clicks;
+	return result;
+}
+
+@noThrow
+double btrcTelSliderValue(double x, double width, double low, double high) {
+	double fraction = width > 0.0 ? x / width : 0.0;
+	if (fraction < 0.0) { fraction = 0.0; }
+	if (fraction > 1.0) { fraction = 1.0; }
+	return low + fraction * (high - low);
+}
+
+// A modifier generates two flags-changed events instead of typed text.
+// Preserve unrelated modifiers and release only this key's own bits.
+struct BtrcTelKeyPair {
+	unsigned long long down;
+	unsigned long long up;
+	double releasedAt;
+	bool modifier;
+};
+
+@noThrow
+struct BtrcTelKeyPair btrcTelKeyPair(unsigned long long flags, unsigned long long held, double timestamp) {
+	struct BtrcTelKeyPair pair;
+	pair.down = flags | held;
+	pair.up = flags & ~held;
+	pair.releasedAt = timestamp + 0.004;
+	pair.modifier = held != 0ULL;
+	return pair;
+}
+
+@noThrow
+const char* btrcTelTypedText(const char* text, const char* fallback) {
+	if (text != (const char*)0 && text[0] != (char)0) { return text; }
+	return fallback;
+}
+
+// US layout defaults for hardware usage codes.
+@noThrow
+const char* btrcTelKeyCharacters(unsigned int usage, const char* canonical, const char* name) {
+	if (name[0] >= '!' && name[0] <= '~' && name[1] == (char)0) { return name; }
+	switch (usage) {
+	case 0x28U: return "\r";
+	case 0x29U: return "\x1b";
+	case 0x2AU: return "\x7f";
+	case 0x2BU: return "\t";
+	case 0x2CU: return " ";
+	case 0x2DU: return "-";
+	case 0x2EU: return "=";
+	case 0x2FU: return "[";
+	case 0x30U: return "]";
+	case 0x31U: return "\\";
+	case 0x33U: return ";";
+	case 0x34U: return "'";
+	case 0x35U: return "`";
+	case 0x36U: return ",";
+	case 0x37U: return ".";
+	case 0x38U: return "/";
+	default: return usage >= 0x04U && usage <= 0x27U ? canonical : "";
+	}
+}

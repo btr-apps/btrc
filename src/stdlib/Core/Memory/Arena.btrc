@@ -407,6 +407,7 @@ class ArenaSlice<T> {
 		if (count < 0) { throw "ArenaSlice count must be non-negative"; }
 		if ((size_t)count > (size_t)(-1) / sizeof(T)) { throw "ArenaSlice allocation size overflow"; }
 		size_t byteCount = (size_t)count * sizeof(T);
+		if (byteCount > (size_t)2147483647) { throw "ArenaSlice allocation size overflow"; }
 		size_t align = sizeof(T) >= (size_t)16 ? (size_t)16 : (sizeof(T) >= (size_t)8 ? (size_t)8 : (sizeof(T) >= (size_t)4 ? (size_t)4 : (sizeof(T) >= (size_t)2 ? (size_t)2 : (size_t)1)));
 		ArenaBytes raw = arena.allocBytes((int)byteCount, (int)align);
 		if (byteCount > (size_t)0) {
@@ -429,6 +430,13 @@ class ArenaSlice<T> {
 	public bool isValid() {
 		if (self._arena == null || self._epoch == 0u || self._epoch != self._arena.epoch()) { return false; }
 		return self._arena.isLiveRange(self._chunkIndex, self._endOffset);
+	}
+
+	/// Borrows the live elements without copying them. Finish using the
+	/// view before rewinding, resetting or freeing the arena.
+	public Span<T> asSpan() {
+		if (!self.isValid()) { throw "ArenaSlice is invalid or stale"; }
+		return Span(self._data, (size_t)self._length);
 	}
 
 	/// Reads the element at `index`, throwing if the slice is stale or out of bounds.

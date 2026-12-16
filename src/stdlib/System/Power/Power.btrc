@@ -19,6 +19,7 @@
 //!     }
 
 import Library.Core.Collections.Vector;
+import Library.System.Power.PowerEventData;
 
 /// What a `WakeLock` keeps awake.
 enum WakeLockKind {
@@ -214,12 +215,12 @@ class PowerSubscription {
 		NativePowerMonitorState? listening = self.state;
 		if (listening == null) { return 0; }
 		int delivered = 0;
-		int packed = PowerProvider.nextEvent(listening);
-		while (packed >= 0) {
-			self.handler.onPowerEvent(PowerEvent((PowerEventKind)(packed % 256), packed / 256 - 1));
+		struct NativePowerEvent event = PowerProvider.nextEvent(listening);
+		while (event.available) {
+			self.handler.onPowerEvent(PowerEvent((PowerEventKind)event.kind, event.batteryPercent));
 			delivered++;
 			if (self.state == null) { return delivered; }
-			packed = PowerProvider.nextEvent(listening);
+			event = PowerProvider.nextEvent(listening);
 		}
 		return delivered;
 	}

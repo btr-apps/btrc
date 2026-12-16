@@ -3,108 +3,87 @@
 #include <ws2bth.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 #include "RFCOMM.h"
+#include "../Native/AddressPolicy.generated.h"
 
-typedef struct { SOCKET socket; } Channel;
-
-static SOCKET createSocket(int secure) {
+static bool rfAcquire(void) {
     WSADATA wsa;
-    if (WSAStartup(MAKEWORD(2, 2), &wsa)) return INVALID_SOCKET;
+    return WSAStartup(MAKEWORD(2, 2), &wsa) == 0;
+}
+static void rfRelease(void) { WSACleanup(); }
+static bool rfSocket(uint64_t *result) {
     SOCKET s = socket(AF_BTH, SOCK_STREAM, BTHPROTO_RFCOMM);
-    if (s == INVALID_SOCKET) { WSACleanup(); return s; }
-    u_long nonblocking = 1;
-    BOOL enable = TRUE;
-    if (ioctlsocket(s, FIONBIO, &nonblocking) ||
-        (secure && (setsockopt(s, SOL_RFCOMM, SO_BTH_AUTHENTICATE, (const char *)&enable, sizeof(enable)) ||
-                    setsockopt(s, SOL_RFCOMM, SO_BTH_ENCRYPT, (const char *)&enable, sizeof(enable))))) {
-        closesocket(s); WSACleanup(); return INVALID_SOCKET;
-    }
-    return s;
+    *result = s;
+    return s != INVALID_SOCKET;
 }
-
-static long long take(SOCKET s) {
-    Channel *channel = malloc(sizeof(*channel));
-    if (!channel) { closesocket(s); WSACleanup(); return -1; }
-    channel->socket = s;
-    return (long long)(intptr_t)channel;
+static void rfDrop(uint64_t s) { closesocket((SOCKET)s); }
+static bool rfNonblocking(uint64_t s) {
+    u_long enabled = 1;
+    return ioctlsocket((SOCKET)s, FIONBIO, &enabled) == 0;
 }
-
-int btrcRFCOMMAvailable(void) {
-    SOCKET s = createSocket(0);
-    if (s == INVALID_SOCKET) return 0;
-    closesocket(s); WSACleanup(); return 1;
+static bool rfOption(uint64_t s, int option) {
+    BOOL enabled = TRUE;
+    return setsockopt((SOCKET)s, SOL_RFCOMM, option, (const char *)&enabled, sizeof(enabled)) == 0;
 }
-
-static int ready(SOCKET s, int writing, int timeout) {
-    ULONGLONG end = GetTickCount64() + (DWORD)timeout;
-    for (;;) {
-        ULONGLONG now = GetTickCount64();
-        int left = end > now ? (int)(end - now) : 0;
-        struct timeval tv = {.tv_sec = left / 1000, .tv_usec = (left % 1000) * 1000};
-        fd_set wait, failed;
-        FD_ZERO(&wait); FD_SET(s, &wait);
-        FD_ZERO(&failed); FD_SET(s, &failed);
-        int n = select(0, writing ? NULL : &wait, writing ? &wait : NULL, &failed, &tv);
-        if (n >= 0) return FD_ISSET(s, &failed) ? -1 : n;
-        if (WSAGetLastError() != WSAEINTR) return -1;
-    }
+static bool rfAuthenticate(uint64_t s) { return rfOption(s, SO_BTH_AUTHENTICATE); }
+static bool rfEncrypt(uint64_t s) { return rfOption(s, SO_BTH_ENCRYPT); }
+static int rfPoll(uint64_t socket, bool writing, int timeout) {
+    SOCKET s = (SOCKET)socket;
+    struct timeval tv = {.tv_sec = timeout / 1000, .tv_usec = (timeout % 1000) * 1000};
+    fd_set wait, failed;
+    FD_ZERO(&wait); FD_SET(s, &wait);
+    FD_ZERO(&failed); FD_SET(s, &failed);
+    int n = select(0, writing ? NULL : &wait, writing ? &wait : NULL, &failed, &tv);
+    if (n < 0) return WSAGetLastError() == WSAEINTR ? -2 : -1;
+    return FD_ISSET(s, &failed) ? -1 : n;
 }
-
-long long btrcRFCOMMConnect(unsigned char *peer, int port, int secure, int timeout) {
-    SOCKET s = createSocket(secure);
-    if (s == INVALID_SOCKET) return -1;
-    SOCKADDR_BTH remote = {.addressFamily = AF_BTH, .port = (ULONG)port};
-    for (int i = 0; i < 6; ++i) remote.btAddr |= (BTH_ADDR)peer[i] << (8 * i);
-    if (connect(s, (SOCKADDR *)&remote, sizeof(remote)) == SOCKET_ERROR) {
-        int error = WSAGetLastError(), size = sizeof(error);
-        if ((error != WSAEWOULDBLOCK && error != WSAEINPROGRESS) || ready(s, 1, timeout) <= 0 ||
-            getsockopt(s, SOL_SOCKET, SO_ERROR, (char *)&error, &size) || error) {
-            closesocket(s); WSACleanup(); return -1;
-        }
-    }
-    return take(s);
+static int rfBegin(uint64_t s, unsigned long long address, int port) {
+    SOCKADDR_BTH remote = {.addressFamily = AF_BTH, .btAddr = address, .port = (ULONG)port};
+    if (connect((SOCKET)s, (SOCKADDR *)&remote, sizeof(remote)) != SOCKET_ERROR) return 0;
+    int error = WSAGetLastError();
+    return error == WSAEWOULDBLOCK || error == WSAEINPROGRESS ? 1 : -1;
 }
-
-long long btrcRFCOMMListen(int port, int secure, int *assigned) {
-    SOCKET s = createSocket(secure);
-    if (s == INVALID_SOCKET) return -1;
+static bool rfConnected(uint64_t s) {
+    int error = 0, size = sizeof(error);
+    return !getsockopt((SOCKET)s, SOL_SOCKET, SO_ERROR, (char *)&error, &size) && !error;
+}
+static bool rfBind(uint64_t s, int port, int backlog, int *assigned) {
     SOCKADDR_BTH local = {.addressFamily = AF_BTH, .port = port ? (ULONG)port : BT_PORT_ANY};
     int size = sizeof(local);
-    if (bind(s, (SOCKADDR *)&local, size) || listen(s, 4) || getsockname(s, (SOCKADDR *)&local, &size)) {
-        closesocket(s); WSACleanup(); return -1;
-    }
+    if (bind((SOCKET)s, (SOCKADDR *)&local, size) || listen((SOCKET)s, backlog) ||
+        getsockname((SOCKET)s, (SOCKADDR *)&local, &size)) return false;
     *assigned = (int)local.port;
-    return take(s);
+    return true;
 }
-
-long long btrcRFCOMMAccept(long long listener, unsigned char *peer, int timeout) {
-    SOCKET server = ((Channel *)(intptr_t)listener)->socket;
-    if (ready(server, 0, timeout) <= 0) return -1;
+static bool rfIncoming(uint64_t listener, uint64_t *result, unsigned long long *address) {
     SOCKADDR_BTH remote = {0};
     int size = sizeof(remote);
-    SOCKET s = accept(server, (SOCKADDR *)&remote, &size);
-    if (s == INVALID_SOCKET) return -1;
-    WSADATA wsa;
-    if (WSAStartup(MAKEWORD(2, 2), &wsa)) { closesocket(s); return -1; }
-    for (int i = 0; i < 6; ++i) peer[i] = (unsigned char)(remote.btAddr >> (8 * i));
-    return take(s);
+    SOCKET s = accept((SOCKET)listener, (SOCKADDR *)&remote, &size);
+    if (s == INVALID_SOCKET) return false;
+    *result = s;
+    *address = remote.btAddr;
+    return true;
 }
-
-static int transfer(long long handle, unsigned char *data, int size, int timeout, int writing) {
-    SOCKET s = ((Channel *)(intptr_t)handle)->socket;
-    int n = ready(s, writing, timeout);
-    if (n <= 0) return n == 0 ? -1 : -2;
-    n = writing ? send(s, (const char *)data, size, 0) : recv(s, (char *)data, size, 0);
+static int rfExchange(uint64_t s, unsigned char *data, int size, bool writing) {
+    int n = writing ? send((SOCKET)s, (const char *)data, size, 0) : recv((SOCKET)s, (char *)data, size, 0);
     return n >= 0 ? n : WSAGetLastError() == WSAEWOULDBLOCK ? -1 : -2;
 }
+#include "RfcommPolicy.generated.h"
 
+static long long rfHandle(RfChannel *channel) { return channel ? (long long)(intptr_t)channel : -1; }
+int btrcRFCOMMAvailable(void) { return rfAvailable(); }
+long long btrcRFCOMMConnect(unsigned char *peer, int port, int secure, int timeout) {
+    return rfHandle(rfConnect(peer, port, secure != 0, timeout));
+}
+long long btrcRFCOMMListen(int port, int secure, int *assigned) { return rfHandle(rfListen(port, secure != 0, assigned)); }
+long long btrcRFCOMMAccept(long long listener, unsigned char *peer, int timeout) {
+    return rfHandle(rfAccept((RfChannel *)(intptr_t)listener, peer, timeout));
+}
 int btrcRFCOMMRead(long long channel, unsigned char *data, int size, int timeout) {
-    return transfer(channel, data, size, timeout, 0);
+    return rfTransfer((RfChannel *)(intptr_t)channel, data, size, timeout, false);
 }
 int btrcRFCOMMWrite(long long channel, unsigned char *data, int size, int timeout) {
-    return transfer(channel, data, size, timeout, 1);
+    return rfTransfer((RfChannel *)(intptr_t)channel, data, size, timeout, true);
 }
-void btrcRFCOMMClose(long long handle) {
-    Channel *channel = (Channel *)(intptr_t)handle;
-    closesocket(channel->socket); free(channel); WSACleanup();
-}
+void btrcRFCOMMClose(long long handle) { rfClose((RfChannel *)(intptr_t)handle); }

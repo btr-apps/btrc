@@ -2,48 +2,34 @@
  * keeps their state in window.__btrcAria. */
 #include "WebAccessibility.h"
 
+#include "../Shim/ShimAccessibility.h"
 #include <stdlib.h>
+#include <string.h>
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 
 EM_JS(void, btrcJsAriaInstallState, (void), {
 	if (typeof window === "undefined" || window.__btrcAria) return;
-	var roles = ["group", "button", "checkbox", "radio", "switch", "slider", "", "textbox", "link", "img", "list", "listitem",
-		"heading", "tab", "tablist", "menuitem", "region", "progressbar", "dialog"];
-	var commands = {
-		"deleteBackward:": "Backspace", "deleteForward:": "Delete", "insertNewline:": "Enter", "insertTab:": "Tab",
-		"moveLeft:": "ArrowLeft", "moveRight:": "ArrowRight", "moveUp:": "ArrowUp", "moveDown:": "ArrowDown",
-		"moveToBeginningOfLine:": "Home", "moveToEndOfLine:": "End", "cancelOperation:": "Escape"
-	};
 	var a = {
 		mirrors: Object.create(null),
 		inputs: Object.create(null),
 		next: 1,
 		actions: [],
 		texts: [],
-		taken: null,
-		read: null,
-		roles: roles,
-		commands: commands,
+		keys: Object.create(null),
+		commands: Object.create(null),
+		actionKeys: [],
 		wake: function() {
 			if (window.__btrcWebDom && window.__btrcWebDom.pushEvent) window.__btrcWebDom.pushEvent(2, 0);
 		},
 		keyOf: function(lo, hi) { return (hi >>> 0) + ":" + (lo >>> 0); },
 		/* UTF-8 bytes in the first `units` UTF-16 units of text. */
 		bytes: function(text, units) { return lengthBytesUTF8(text.slice(0, units)); },
-		takes: function(el, action) {
-			if (el.getAttribute("aria-disabled") === "true") return false;
-			var role = Number(el.dataset.btrcRole);
-			if (action === 1) return [1, 2, 3, 4, 8, 11, 13, 15].indexOf(role) >= 0;
-			if (action === 2 || action === 3) return role === 5;
-			if (action === 4) return true;
-			if (action === 5) return role === 18 || role === 0;
-			return false;
-		},
+		takes: function(el, action) { return (el.btrcActions & (1 << action)) !== 0; },
 		queue: function(m, el, action) {
 			if (m.syncing || !a.takes(el, action)) return false;
-			a.actions.push({mirror: m.id, key: el.dataset.btrcKey, action: action});
+			a.actions.push({mirror: m.id, lo: el.btrcLo, hi: el.btrcHi, action: action});
 			a.wake();
 			return true;
 		},
@@ -53,15 +39,10 @@ EM_JS(void, btrcJsAriaInstallState, (void), {
 				a.queue(m, el, 1);
 			});
 			el.addEventListener("keydown", function(ev) {
-				var action = 0;
-				if (ev.key === "Enter" || ev.key === " ") action = 1;
-				else if (ev.key === "ArrowUp" || ev.key === "ArrowRight") action = 2;
-				else if (ev.key === "ArrowDown" || ev.key === "ArrowLeft") action = 3;
-				else if (ev.key === "Escape") action = 5;
-				if (action && a.takes(el, action)) {
+				var binding = a.keys[ev.key];
+				if (binding && binding.action && a.queue(m, el, binding.action)) {
 					ev.preventDefault();
 					ev.stopPropagation();
-					a.queue(m, el, action);
 				}
 			});
 			el.addEventListener("focus", function(ev) {
@@ -76,119 +57,62 @@ EM_JS(void, btrcJsAriaInstallState, (void), {
 			m.root.style.width = canvas.offsetWidth + "px";
 			m.root.style.height = canvas.offsetHeight + "px";
 		},
-		ordered: function(m) { return Array.prototype.slice.call(m.root.querySelectorAll("[data-btrc-key]")); },
+		ordered: function(m) { return m.root.querySelectorAll("[data-btrc-key]"); },
 	};
 	window.__btrcAria = a;
 });
 
-/* An element's role, name, text and states from its node. */
+EM_JS(void, btrcJsBindKey, (const char *key, int action, const char *plain, const char *word, const char *shift, const char *both, const char *shortcut), {
+	var a = window.__btrcAria;
+	var name = UTF8ToString(key);
+	var commands = [UTF8ToString(plain), UTF8ToString(word), UTF8ToString(shift), UTF8ToString(both)];
+	a.keys[name] = {action: action, commands: commands, shortcut: UTF8ToString(shortcut)};
+	if (commands[0]) a.commands[commands[0]] = name;
+	if (action) a.actionKeys[action] = name;
+});
+
+/* Shared wasm32 layouts are checked below the generated declarations. */
 EM_JS(void, btrcJsAriaInstallAttributes, (void), {
 	var a = window.__btrcAria;
 	if (a.attributes) return;
-	var roles = a.roles;
-	a.attributes = function(el, n) {
-		el.dataset.btrcRole = String(n.role);
-		var role = roles[n.role] || "";
-		if (role) el.setAttribute("role", role); else el.removeAttribute("role");
-		var interactive = [1, 2, 3, 4, 5, 7, 8, 11, 13, 15].indexOf(n.role) >= 0;
-		var disabled = (n.state & 1) !== 0;
-		el.tabIndex = interactive && !disabled ? 0 : -1;
-		if (disabled) el.setAttribute("aria-disabled", "true"); else el.removeAttribute("aria-disabled");
-		if (n.hint) el.setAttribute("aria-description", n.hint); else el.removeAttribute("aria-description");
-		var text = "";
-		if (n.role === 6) {
-			text = n.value || n.label;
-			if (n.value && n.label) el.setAttribute("aria-label", n.label); else el.removeAttribute("aria-label");
-		} else {
-			if (n.label) el.setAttribute("aria-label", n.label); else el.removeAttribute("aria-label");
-			if (n.role === 7) text = n.value;
-		}
-		var own = null;
-		for (var c = el.firstChild; c; c = c.nextSibling) { if (c.nodeType === 3) { own = c; break; } }
+	var names = ["aria-disabled", "aria-checked", "aria-pressed", "aria-selected", "aria-expanded", "aria-level", "aria-modal"];
+	var values = [null, "false", "true", "mixed", "2"];
+	function attr(el, name, value) {
+		if (value) {
+			if (el.getAttribute(name) !== value) el.setAttribute(name, value);
+		} else if (el.hasAttribute(name)) el.removeAttribute(name);
+	}
+	function string(pool, offset) { return offset ? UTF8ToString(pool + offset) : ""; }
+	a.attributes = function(el, ptr, pool) {
+		var w = ptr >>> 2, d = ptr >>> 3;
+		el.btrcActions = HEAPU32[w + 23];
+		attr(el, "tabindex", String(HEAP32[w + 24]));
+		attr(el, "data-btrc-role", String(HEAP32[w + 17]));
+		attr(el, "role", string(0, HEAPU32[w + 18]));
+		attr(el, "aria-label", string(pool, HEAP32[w + 19]));
+		attr(el, "aria-description", string(pool, HEAP32[w + 20]));
+		var text = string(pool, HEAP32[w + 21]);
 		if (text) {
-			if (!own) { own = document.createTextNode(""); el.insertBefore(own, el.firstChild); }
-			if (own.data !== text) own.data = text;
-		} else if (own) {
-			el.removeChild(own);
+			if (!el.btrcText) {
+				el.btrcText = document.createTextNode(text);
+				el.insertBefore(el.btrcText, el.firstChild);
+			} else if (el.btrcText.data !== text) el.btrcText.data = text;
+		} else if (el.btrcText) {
+			el.btrcText.remove();
+			el.btrcText = null;
 		}
-		var checkable = n.role === 2 || n.role === 3 || n.role === 4;
-		var checked = (n.state & 16) ? "mixed" : ((n.state & 8) ? "true" : "false");
-		if (checkable) el.setAttribute("aria-checked", checked); else el.removeAttribute("aria-checked");
-		if (n.role === 1 && (n.state & 8)) el.setAttribute("aria-pressed", "true"); else el.removeAttribute("aria-pressed");
-		if (n.state & 4) el.setAttribute("aria-selected", "true");
-		else if (n.role === 13 || n.role === 11) el.setAttribute("aria-selected", "false");
-		else el.removeAttribute("aria-selected");
-		if (n.state & 32) el.setAttribute("aria-expanded", "true");
-		else if (n.state & 64) el.setAttribute("aria-expanded", "false");
-		else el.removeAttribute("aria-expanded");
-		if (n.role === 12) el.setAttribute("aria-level", "2"); else el.removeAttribute("aria-level");
-		if (n.role === 18) el.setAttribute("aria-modal", "true"); else el.removeAttribute("aria-modal");
-		if (n.role === 5 || n.role === 17) {
-			el.setAttribute("aria-valuemin", String(n.minimum));
-			el.setAttribute("aria-valuemax", String(n.maximum));
-			el.setAttribute("aria-valuenow", String(n.current));
-			if (n.value) el.setAttribute("aria-valuetext", n.value); else el.removeAttribute("aria-valuetext");
-		} else {
-			["aria-valuemin", "aria-valuemax", "aria-valuenow", "aria-valuetext"].forEach(function(name) { el.removeAttribute(name); });
-		}
-	};
-});
-
-/* Brings the mirror to the pending nodes: creates, moves and removes
- * elements, and focuses the one the drawn view focuses. */
-EM_JS(void, btrcJsAriaInstallCommit, (void), {
-	var a = window.__btrcAria;
-	if (a.commit) return;
-	a.commit = function(m) {
-		a.place(m);
-		var keep = Object.create(null);
-		var byKey = Object.create(null);
-		m.pending.forEach(function(n) { byKey[n.key] = n; });
-		var focus = null;
-		m.syncing = true;
-		m.pending.forEach(function(n) {
-			var el = m.nodes[n.key];
-			if (!el) {
-				el = document.createElement("div");
-				el.dataset.btrcKey = n.key;
-				el.style.position = "absolute";
-				el.style.boxSizing = "border-box";
-				el.style.overflow = "hidden";
-				el.style.whiteSpace = "nowrap";
-				el.style.color = "transparent";
-				a.bind(m, el);
-				m.nodes[n.key] = el;
-			}
-			keep[n.key] = true;
-			var parent = byKey[n.parent] ? m.nodes[n.parent] : m.root;
-			var px = byKey[n.parent] ? byKey[n.parent].x : 0;
-			var py = byKey[n.parent] ? byKey[n.parent].y : 0;
-			if (el.parentNode !== parent || parent.lastElementChild !== el) parent.appendChild(el);
-			el.style.left = (n.x - px) + "px";
-			el.style.top = (n.y - py) + "px";
-			el.style.width = n.width + "px";
-			el.style.height = n.height + "px";
-			a.attributes(el, n);
-			if (n.state & 2) focus = el;
-		});
-		Object.keys(m.nodes).forEach(function(key) {
-			if (keep[key]) return;
-			var el = m.nodes[key];
-			if (el.parentNode) el.parentNode.removeChild(el);
-			delete m.nodes[key];
-		});
-		var active = document.activeElement;
-		var mine = !active || active === document.body || active === m.element || m.root.contains(active);
-		if (focus && mine && active !== focus) focus.focus({preventScroll: true});
-		m.syncing = false;
-		m.pending = [];
+		for (var i = 0; i < names.length; i++) attr(el, names[i], values[HEAPU8[ptr + 100 + i]]);
+		var numeric = HEAPU8[ptr + 107];
+		attr(el, "aria-valuemin", numeric ? String(HEAPF64[d + 5]) : null);
+		attr(el, "aria-valuemax", numeric ? String(HEAPF64[d + 6]) : null);
+		attr(el, "aria-valuenow", numeric ? String(HEAPF64[d + 7]) : null);
+		attr(el, "aria-valuetext", string(pool, HEAP32[w + 22]));
 	};
 });
 
 static void btrcJsAriaInstall(void) {
 	btrcJsAriaInstallState();
 	btrcJsAriaInstallAttributes();
-	btrcJsAriaInstallCommit();
 }
 
 EM_JS(int, btrcJsAriaOpen, (int elementId), {
@@ -214,30 +138,62 @@ EM_JS(int, btrcJsAriaOpen, (int elementId), {
 	});
 	canvas.parentNode.insertBefore(root, canvas.nextSibling);
 	var id = a.next++;
-	a.mirrors[id] = {id: id, element: canvas, root: root, polite: polite, assertive: assertive, nodes: Object.create(null), pending: [], syncing: false};
+	a.mirrors[id] = {id: id, element: canvas, root: root, polite: polite, assertive: assertive, nodes: Object.create(null), order: [], serial: 0, syncing: false};
 	a.place(a.mirrors[id]);
 	return id;
 });
 
-EM_JS(void, btrcJsAriaBegin, (int mirror), {
-	var m = window.__btrcAria && window.__btrcAria.mirrors[mirror];
-	if (m) m.pending = [];
-});
-
-EM_JS(void, btrcJsAriaAdd, (int mirror, int keyLo, int keyHi, int parentLo, int parentHi, int role, const char *label, const char *value, const char *hint,
-	double x, double y, double width, double height, int state, double minimum, double maximum, double current), {
+/* Keep elements in place when document order is unchanged. Live regions
+ * precede all mirror children and stay in the tree across commits. */
+EM_JS(void, btrcJsAriaCommit, (int mirror, const void *nodes, int count, const char *pool, int focus), {
 	var a = window.__btrcAria;
 	var m = a && a.mirrors[mirror];
 	if (!m) return;
-	m.pending.push({key: a.keyOf(keyLo, keyHi), parent: parentHi === -1 && parentLo === -1 ? "" : a.keyOf(parentLo, parentHi), role: role,
-		label: UTF8ToString(label), value: UTF8ToString(value), hint: UTF8ToString(hint), x: x, y: y, width: width, height: height,
-		state: state, minimum: minimum, maximum: maximum, current: current});
-});
-
-EM_JS(void, btrcJsAriaCommit, (int mirror), {
-	var a = window.__btrcAria;
-	var m = a && a.mirrors[mirror];
-	if (m) a.commit(m);
+	a.place(m);
+	m.syncing = true;
+	try {
+		var serial = ++m.serial;
+		m.root.btrcLast = m.assertive;
+		for (var i = 0; i < count; i++) {
+			var ptr = nodes + i * 112, w = ptr >>> 2, d = ptr >>> 3;
+			var lo = HEAP32[w], hi = HEAP32[w + 1], key = a.keyOf(lo, hi);
+			var el = m.nodes[key];
+			if (!el) {
+				el = document.createElement("div");
+				el.dataset.btrcKey = key;
+				el.btrcLo = lo;
+				el.btrcHi = hi;
+				el.style.cssText = "position:absolute;box-sizing:border-box;overflow:hidden;white-space:nowrap;color:transparent";
+				a.bind(m, el);
+				m.nodes[key] = el;
+			}
+			el.btrcSerial = serial;
+			el.btrcLast = null;
+			m.order[i] = el;
+			var parentIndex = HEAP32[w + 16];
+			var parent = parentIndex < 0 ? m.root : m.order[parentIndex];
+			var next = parent.btrcLast ? parent.btrcLast.nextElementSibling : parent.firstElementChild;
+			if (next !== el) parent.insertBefore(el, next);
+			parent.btrcLast = el;
+			var x = HEAPF64[d + 1], y = HEAPF64[d + 2], width = HEAPF64[d + 3], height = HEAPF64[d + 4];
+			if (el.btrcX !== x) { el.btrcX = x; el.style.left = x + "px"; }
+			if (el.btrcY !== y) { el.btrcY = y; el.style.top = y + "px"; }
+			if (el.btrcWidth !== width) { el.btrcWidth = width; el.style.width = width + "px"; }
+			if (el.btrcHeight !== height) { el.btrcHeight = height; el.style.height = height + "px"; }
+			a.attributes(el, ptr, pool);
+		}
+		m.order.length = count;
+		for (var stale in m.nodes) {
+			if (m.nodes[stale].btrcSerial === serial) continue;
+			m.nodes[stale].remove();
+			delete m.nodes[stale];
+		}
+		var active = document.activeElement, focused = m.order[focus];
+		var mine = !active || active === document.body || active === m.element || m.root.contains(active);
+		if (focused && mine && active !== focused) focused.focus({preventScroll: true});
+	} finally {
+		m.syncing = false;
+	}
 });
 
 EM_JS(void, btrcJsAriaAnnounce, (int mirror, const char *text, int assertive), {
@@ -262,7 +218,7 @@ EM_JS(int, btrcJsAriaCount, (int mirror), {
 	return m ? a.ordered(m).length : 0;
 });
 
-EM_JS(int, btrcJsAriaRead, (int mirror, int index), {
+EM_JS(int, btrcJsAriaRead, (int mirror, int index, void *result), {
 	var a = window.__btrcAria;
 	var m = a && a.mirrors[mirror];
 	var el = m ? a.ordered(m)[index] : null;
@@ -277,20 +233,21 @@ EM_JS(int, btrcJsAriaRead, (int mirror, int index), {
 	for (var p = el.parentNode; p && p !== m.root; p = p.parentNode) { if (p.dataset && p.dataset.btrcKey) depth++; }
 	var box = el.getBoundingClientRect();
 	var origin = m.root.getBoundingClientRect();
-	a.read = {role: role, label: el.getAttribute("aria-label") || own, value: value, depth: depth,
-		enabled: el.getAttribute("aria-disabled") !== "true", focused: document.activeElement === el,
-		x: box.left - origin.left, y: box.top - origin.top, width: box.width, height: box.height};
+	var roleText = stringToNewUTF8(role);
+	var labelText = stringToNewUTF8(el.getAttribute("aria-label") || own);
+	var valueText = stringToNewUTF8(String(value));
+	var w = result >>> 2, d = result >>> 3;
+	HEAPF64[d] = box.left - origin.left;
+	HEAPF64[d + 1] = box.top - origin.top;
+	HEAPF64[d + 2] = box.width;
+	HEAPF64[d + 3] = box.height;
+	HEAP32[w + 8] = depth;
+	HEAP32[w + 9] = el.getAttribute("aria-disabled") !== "true" ? 1 : 0;
+	HEAP32[w + 10] = document.activeElement === el ? 1 : 0;
+	HEAPU32[w + 11] = roleText;
+	HEAPU32[w + 12] = labelText;
+	HEAPU32[w + 13] = valueText;
 	return 1;
-});
-
-EM_JS(char *, btrcJsAriaReadText, (int field), {
-	var r = window.__btrcAria.read;
-	return stringToNewUTF8(String(field === 0 ? r.role : field === 1 ? r.label : r.value));
-});
-
-EM_JS(double, btrcJsAriaReadNumber, (int field), {
-	var r = window.__btrcAria.read;
-	return [r.depth, r.enabled ? 1 : 0, r.focused ? 1 : 0, r.x, r.y, r.width, r.height][field];
 });
 
 EM_JS(int, btrcJsAriaPerform, (int mirror, int index, int action), {
@@ -302,48 +259,38 @@ EM_JS(int, btrcJsAriaPerform, (int mirror, int index, int action), {
 	if (action === 1) el.click();
 	else if (action === 4) el.focus({preventScroll: true});
 	else {
-		var key = action === 2 ? "ArrowUp" : action === 3 ? "ArrowDown" : "Escape";
+		var key = a.actionKeys[action];
 		el.dispatchEvent(new KeyboardEvent("keydown", {key: key, bubbles: true, cancelable: true}));
 	}
 	if (action === 4 && document.activeElement === el && a.actions.length === before) a.queue(m, el, 4);
 	return a.actions.length > before ? 1 : 0;
 });
 
-EM_JS(int, btrcJsAriaHit, (int mirror, double x, double y), {
+EM_JS(int, btrcJsAriaHit, (int mirror, double x, double y, void *result), {
 	var a = window.__btrcAria;
 	var m = a && a.mirrors[mirror];
-	if (!m) return -1;
-	var origin = m.root.getBoundingClientRect();
-	var found = -1;
-	a.ordered(m).forEach(function(el, index) {
-		var box = el.getBoundingClientRect();
+	if (!m) return 0;
+	var origin = m.root.getBoundingClientRect(), elements = a.ordered(m);
+	for (var i = elements.length - 1; i >= 0; i--) {
+		var el = elements[i], box = el.getBoundingClientRect();
 		var left = box.left - origin.left, top = box.top - origin.top;
-		if (x >= left && y >= top && x < left + box.width && y < top + box.height) found = index;
-	});
-	return found;
+		if (x >= left && y >= top && x < left + box.width && y < top + box.height) {
+			HEAP32[(result >>> 2) + 1] = el.btrcLo;
+			HEAP32[(result >>> 2) + 2] = el.btrcHi;
+			return 1;
+		}
+	}
+	return 0;
 });
 
-EM_JS(int, btrcJsAriaKeyPart, (int mirror, int index, int high), {
-	var a = window.__btrcAria;
-	var m = a && a.mirrors[mirror];
-	var el = m ? a.ordered(m)[index] : null;
-	if (!el) return -1;
-	var parts = el.dataset.btrcKey.split(":");
-	return Number(parts[high ? 0 : 1]) | 0;
-});
-
-EM_JS(int, btrcJsAriaTake, (void), {
+EM_JS(int, btrcJsAriaTake, (void *result), {
 	var a = window.__btrcAria;
 	if (!a || !a.actions.length) return 0;
-	var item = a.actions.shift();
-	var parts = item.key.split(":");
-	a.taken = {mirror: item.mirror, hi: Number(parts[0]) | 0, lo: Number(parts[1]) | 0};
+	var item = a.actions.shift(), w = result >>> 2;
+	HEAP32[w] = item.mirror;
+	HEAP32[w + 1] = item.lo;
+	HEAP32[w + 2] = item.hi;
 	return item.action;
-});
-
-EM_JS(int, btrcJsAriaTaken, (int field), {
-	var t = window.__btrcAria.taken;
-	return field === 0 ? t.mirror : field === 1 ? t.lo : t.hi;
 });
 
 EM_JS(int, btrcJsTextOpen, (int elementId), {
@@ -391,28 +338,18 @@ EM_JS(int, btrcJsTextOpen, (int elementId), {
 	});
 	area.addEventListener("input", function(ev) {
 		if (ev.isComposing || t.composing || ev.inputType === "insertCompositionText") return;
-		if (ev.inputType === "insertLineBreak" || ev.inputType === "insertParagraph") report(3, "insertNewline:", 0, 0);
-		else if (ev.inputType === "deleteContentBackward") report(3, "deleteBackward:", 0, 0);
-		else if (ev.inputType === "deleteContentForward") report(3, "deleteForward:", 0, 0);
+		if (ev.inputType === "insertLineBreak" || ev.inputType === "insertParagraph") report(3, a.keys.Enter.commands[0], 0, 0);
+		else if (ev.inputType === "deleteContentBackward") report(3, a.keys.Backspace.commands[0], 0, 0);
+		else if (ev.inputType === "deleteContentForward") report(3, a.keys.Delete.commands[0], 0, 0);
 		else if (ev.data) report(1, ev.data, 0, 0);
 		area.value = "";
 	});
 	area.addEventListener("keydown", function(ev) {
 		if (ev.isComposing || t.composing) return;
-		var name = "";
-		var word = ev.altKey || ev.ctrlKey;
-		if (ev.key === "Backspace") name = word ? "deleteWordBackward:" : "deleteBackward:";
-		else if (ev.key === "Delete") name = "deleteForward:";
-		else if (ev.key === "Enter") name = "insertNewline:";
-		else if (ev.key === "Tab") name = ev.shiftKey ? "insertBacktab:" : "insertTab:";
-		else if (ev.key === "Escape") name = "cancelOperation:";
-		else if (ev.key === "ArrowLeft") name = ev.shiftKey ? "moveLeftAndModifySelection:" : word ? "moveWordLeft:" : "moveLeft:";
-		else if (ev.key === "ArrowRight") name = ev.shiftKey ? "moveRightAndModifySelection:" : word ? "moveWordRight:" : "moveRight:";
-		else if (ev.key === "ArrowUp") name = "moveUp:";
-		else if (ev.key === "ArrowDown") name = "moveDown:";
-		else if (ev.key === "Home") name = "moveToBeginningOfLine:";
-		else if (ev.key === "End") name = "moveToEndOfLine:";
-		else if ((ev.metaKey || ev.ctrlKey) && (ev.key === "a" || ev.key === "A")) name = "selectAll:";
+		var binding = a.keys[ev.key];
+		if (!binding) return;
+		var modifiers = (ev.altKey || ev.ctrlKey ? 1 : 0) | (ev.shiftKey ? 2 : 0);
+		var name = (ev.metaKey || ev.ctrlKey) && binding.shortcut ? binding.shortcut : binding.commands[modifiers];
 		if (!name) return;
 		ev.preventDefault();
 		report(3, name, 0, 0);
@@ -446,10 +383,10 @@ EM_JS(void, btrcJsTextSetCaret, (int input, double x, double y, double width, do
 	if (!t) return;
 	t.area.style.left = (t.element.offsetLeft + x) + "px";
 	t.area.style.top = (t.element.offsetTop + y) + "px";
-	t.area.style.width = Math.max(1, width) + "px";
-	t.area.style.height = Math.max(1, height) + "px";
-	t.area.style.fontSize = Math.max(1, height) + "px";
-	t.area.style.lineHeight = Math.max(1, height) + "px";
+	t.area.style.width = width + "px";
+	t.area.style.height = height + "px";
+	t.area.style.fontSize = height + "px";
+	t.area.style.lineHeight = height + "px";
 });
 
 EM_JS(void, btrcJsTextClose, (int input), {
@@ -504,39 +441,35 @@ EM_JS(double, btrcJsTextCaret, (int input, int component), {
 	return [box.left + window.scrollX, box.top + window.scrollY, box.width, box.height][component];
 });
 
-EM_JS(int, btrcJsTextTake, (void), {
+EM_JS(int, btrcJsTextTake, (void *result), {
 	var a = window.__btrcAria;
 	if (!a || !a.texts.length) return 0;
-	a.taken = a.texts.shift();
-	return a.taken.kind;
+	var item = a.texts.shift(), text = stringToNewUTF8(item.text), w = result >>> 2;
+	HEAP32[w] = item.input;
+	HEAP32[w + 1] = item.start;
+	HEAP32[w + 2] = item.length;
+	HEAPU32[w + 3] = text;
+	return item.kind;
 });
-
-EM_JS(int, btrcJsTextTaken, (int field), {
-	var t = window.__btrcAria.taken;
-	return field === 0 ? t.input : field === 1 ? t.start : t.length;
-});
-
-EM_JS(char *, btrcJsTextTakenText, (void), { return stringToNewUTF8(window.__btrcAria.taken.text); });
 
 #else
 
 /* Off the web nothing mirrors the tree: the host build links the same
  * bridge and every request finds no browser. */
 static int btrcJsAriaOpen(int elementId) { (void)elementId; return 0; }
-static void btrcJsAriaBegin(int mirror) { (void)mirror; }
-static void btrcJsAriaAdd(int mirror, int keyLo, int keyHi, int parentLo, int parentHi, int role, const char *label, const char *value, const char *hint, double x, double y, double width, double height, int state, double minimum, double maximum, double current) { (void)mirror; (void)keyLo; (void)keyHi; (void)parentLo; (void)parentHi; (void)role; (void)label; (void)value; (void)hint; (void)x; (void)y; (void)width; (void)height; (void)state; (void)minimum; (void)maximum; (void)current; }
-static void btrcJsAriaCommit(int mirror) { (void)mirror; }
+static void btrcJsBindKey(const char *key, int action, const char *plain, const char *word, const char *shift, const char *both, const char *shortcut) {
+	(void)key; (void)action; (void)plain; (void)word; (void)shift; (void)both; (void)shortcut;
+}
+static void btrcJsAriaCommit(int mirror, const void *nodes, int count, const char *pool, int focus) {
+	(void)mirror; (void)nodes; (void)count; (void)pool; (void)focus;
+}
 static void btrcJsAriaAnnounce(int mirror, const char *text, int assertive) { (void)mirror; (void)text; (void)assertive; }
 static void btrcJsAriaClose(int mirror) { (void)mirror; }
 static int btrcJsAriaCount(int mirror) { (void)mirror; return 0; }
-static int btrcJsAriaRead(int mirror, int index) { (void)mirror; (void)index; return 0; }
-static char *btrcJsAriaReadText(int field) { (void)field; return NULL; }
-static double btrcJsAriaReadNumber(int field) { (void)field; return 0.0; }
+static int btrcJsAriaRead(int mirror, int index, void *result) { (void)mirror; (void)index; (void)result; return 0; }
 static int btrcJsAriaPerform(int mirror, int index, int action) { (void)mirror; (void)index; (void)action; return 0; }
-static int btrcJsAriaHit(int mirror, double x, double y) { (void)mirror; (void)x; (void)y; return -1; }
-static int btrcJsAriaKeyPart(int mirror, int index, int high) { (void)mirror; (void)index; (void)high; return 0; }
-static int btrcJsAriaTake(void) { return 0; }
-static int btrcJsAriaTaken(int field) { (void)field; return 0; }
+static int btrcJsAriaHit(int mirror, double x, double y, void *result) { (void)mirror; (void)x; (void)y; (void)result; return 0; }
+static int btrcJsAriaTake(void *result) { (void)result; return 0; }
 static int btrcJsTextOpen(int elementId) { (void)elementId; return 0; }
 static int btrcJsTextActivate(int input, int active) { (void)input; (void)active; return 0; }
 static int btrcJsTextIsActive(int input) { (void)input; return 0; }
@@ -544,103 +477,26 @@ static void btrcJsTextSetCaret(int input, double x, double y, double width, doub
 static void btrcJsTextClose(int input) { (void)input; }
 static int btrcJsTextDeliver(int input, int kind, const char *text, int start, int length, int keyCode) { (void)input; (void)kind; (void)text; (void)start; (void)length; (void)keyCode; return 0; }
 static double btrcJsTextCaret(int input, int component) { (void)input; (void)component; return 0.0; }
-static int btrcJsTextTake(void) { return 0; }
-static int btrcJsTextTaken(int field) { (void)field; return 0; }
-static char *btrcJsTextTakenText(void) { return NULL; }
+static int btrcJsTextTake(void *result) { (void)result; return 0; }
 static void btrcJsAriaInstall(void) {}
 
 #endif
 
-static char *readRole = NULL, *readLabel = NULL, *readValue = NULL, *takenText = NULL;
+static struct AriaPage* ariaPage(void);
 
-static void keep(char **slot, char *text) {
-	free(*slot);
-	*slot = text;
+#include "WebAccessibilityPolicy.generated.h"
+
+#ifdef __EMSCRIPTEN__
+_Static_assert(sizeof(AriaNode) == 112 && offsetof(AriaNode, x) == 8 && offsetof(AriaNode, parent) == 64 &&
+	offsetof(AriaNode, roleName) == 72 && offsetof(AriaNode, disabled) == 100 && offsetof(AriaNode, numeric) == 107,
+	"ARIA node layout must match btrcJsAriaCommit and btrcJsAriaInstallAttributes");
+_Static_assert(sizeof(AriaReading) == 56 && offsetof(AriaReading, depth) == 32 && offsetof(AriaReading, role) == 44,
+	"ARIA reading layout must match btrcJsAriaRead");
+_Static_assert(sizeof(AriaAction) == 12 && offsetof(AriaAction, lo) == 4, "ARIA action layout must match btrcJsAriaTake");
+_Static_assert(sizeof(TextReport) == 16 && offsetof(TextReport, text) == 12, "Text report layout must match btrcJsTextTake");
+#endif
+
+static AriaPage* ariaPage(void) {
+	static AriaPage page;
+	return &page;
 }
-
-static unsigned int low(long long value) { return (unsigned int)((unsigned long long)value & 0xffffffffu); }
-static unsigned int high(long long value) { return (unsigned int)((unsigned long long)value >> 32); }
-static long long joined(int lo, int hi) { return (long long)(((unsigned long long)(unsigned int)hi << 32) | (unsigned int)lo); }
-
-int btrcWebAccessibilityOpen(int elementId) {
-	btrcJsAriaInstall();
-	return btrcJsAriaOpen(elementId);
-}
-
-void btrcWebAccessibilityBegin(int mirror) { btrcJsAriaBegin(mirror); }
-
-void btrcWebAccessibilityAdd(int mirror, long long key, long long parent, int role, const char *label, const char *value, const char *hint,
-	double x, double y, double width, double height, unsigned int state, double minimum, double maximum, double current) {
-	btrcJsAriaAdd(mirror, (int)low(key), (int)high(key), (int)low(parent), (int)high(parent), role, label, value, hint, x, y, width, height, (int)state,
-		minimum, maximum, current);
-}
-
-void btrcWebAccessibilityCommit(int mirror) { btrcJsAriaCommit(mirror); }
-void btrcWebAccessibilityAnnounce(int mirror, const char *text, bool assertive) { btrcJsAriaAnnounce(mirror, text, assertive ? 1 : 0); }
-void btrcWebAccessibilityClose(int mirror) { btrcJsAriaClose(mirror); }
-int btrcWebAccessibilityExposedCount(int mirror) { return btrcJsAriaCount(mirror); }
-
-bool btrcWebAccessibilityRead(int mirror, int index) {
-	if (!btrcJsAriaRead(mirror, index)) { return false; }
-	keep(&readRole, btrcJsAriaReadText(0));
-	keep(&readLabel, btrcJsAriaReadText(1));
-	keep(&readValue, btrcJsAriaReadText(2));
-	return true;
-}
-
-const char *btrcWebAccessibilityReadRole(void) { return readRole ? readRole : ""; }
-const char *btrcWebAccessibilityReadLabel(void) { return readLabel ? readLabel : ""; }
-const char *btrcWebAccessibilityReadValue(void) { return readValue ? readValue : ""; }
-int btrcWebAccessibilityReadDepth(void) { return (int)btrcJsAriaReadNumber(0); }
-bool btrcWebAccessibilityReadEnabled(void) { return btrcJsAriaReadNumber(1) != 0.0; }
-bool btrcWebAccessibilityReadFocused(void) { return btrcJsAriaReadNumber(2) != 0.0; }
-double btrcWebAccessibilityReadX(void) { return btrcJsAriaReadNumber(3); }
-double btrcWebAccessibilityReadY(void) { return btrcJsAriaReadNumber(4); }
-double btrcWebAccessibilityReadWidth(void) { return btrcJsAriaReadNumber(5); }
-double btrcWebAccessibilityReadHeight(void) { return btrcJsAriaReadNumber(6); }
-bool btrcWebAccessibilityPerform(int mirror, int index, int action) { return btrcJsAriaPerform(mirror, index, action) != 0; }
-
-long long btrcWebAccessibilityKeyAt(int mirror, double x, double y) {
-	int index = btrcJsAriaHit(mirror, x, y);
-	if (index < 0) { return -1; }
-	return joined(btrcJsAriaKeyPart(mirror, index, 0), btrcJsAriaKeyPart(mirror, index, 1));
-}
-
-int btrcWebAccessibilityTakeAction(void) {
-	btrcJsAriaInstall();
-	return btrcJsAriaTake();
-}
-
-int btrcWebAccessibilityTakenMirror(void) { return btrcJsAriaTaken(0); }
-long long btrcWebAccessibilityTakenKey(void) { return joined(btrcJsAriaTaken(1), btrcJsAriaTaken(2)); }
-
-int btrcWebTextInputOpen(int elementId) {
-	btrcJsAriaInstall();
-	return btrcJsTextOpen(elementId);
-}
-
-bool btrcWebTextInputActivate(int input, bool active) { return btrcJsTextActivate(input, active ? 1 : 0) != 0; }
-bool btrcWebTextInputIsActive(int input) { return btrcJsTextIsActive(input) != 0; }
-void btrcWebTextInputSetCaret(int input, double x, double y, double width, double height) { btrcJsTextSetCaret(input, x, y, width, height); }
-void btrcWebTextInputClose(int input) { btrcJsTextClose(input); }
-bool btrcWebTextInputDeliverText(int input, const char *text) { return btrcJsTextDeliver(input, 1, text, 0, 0, 0) != 0; }
-
-bool btrcWebTextInputDeliverComposition(int input, const char *text, int start, int length) {
-	return btrcJsTextDeliver(input, 2, text, start, length, 0) != 0;
-}
-
-bool btrcWebTextInputDeliverCommand(int input, const char *name) { return btrcJsTextDeliver(input, 3, name, 0, 0, 0) != 0; }
-bool btrcWebTextInputDeliverKey(int input, const char *characters, int keyCode) { return btrcJsTextDeliver(input, 4, characters, 0, 0, keyCode) != 0; }
-double btrcWebTextInputCaret(int input, int component) { return btrcJsTextCaret(input, component); }
-
-int btrcWebTextInputTake(void) {
-	btrcJsAriaInstall();
-	int kind = btrcJsTextTake();
-	if (kind) { keep(&takenText, btrcJsTextTakenText()); }
-	return kind;
-}
-
-int btrcWebTextInputTakenInput(void) { return btrcJsTextTaken(0); }
-const char *btrcWebTextInputTakenText(void) { return takenText ? takenText : ""; }
-int btrcWebTextInputTakenStart(void) { return btrcJsTextTaken(1); }
-int btrcWebTextInputTakenLength(void) { return btrcJsTextTaken(2); }

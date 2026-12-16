@@ -156,8 +156,9 @@ class FloatImage {
 			height = (int)(((long long)height * maxEdge + edge / 2) / edge);
 		}
 		var result = FloatImage(width > 0 ? width : 1, height > 0 ? height : 1);
-		if (!LinearResample.apply(image.data, image.width, image.height, null, result.width, result.height,
-				red, green, blue, matrix, transform, null, result.pixels)) { throw "Invalid device color transform"; }
+		var samples = result.pixels;
+		if (!LinearResample.applyLinear(image.asConstSpan(), image.width, image.height, Span(samples), result.width, result.height,
+				red, green, blue, matrix, transform)) { throw "Invalid device color transform"; }
 		return result;
 	}
 
@@ -169,15 +170,16 @@ class FloatImage {
 	/// @throws "FloatImage.fromRGBA8 requires a valid Image" when `image` is null
 	/// or empty
 	class FloatImage fromRGBA8(Image image, bool decodeSRGB = true) {
-		if (image == null || image.data == null) { throw "FloatImage.fromRGBA8 requires a valid Image"; }
+		if (image == null || image.isEmpty()) { throw "FloatImage.fromRGBA8 requires a valid Image"; }
+		var rgba = image.asConstSpan();
 		FloatImage out = FloatImage(image.width, image.height);
 		int count = image.width * image.height;
 		for (int i = 0; i < count; i++) {
 			int off = i * 4;
-			float r = (float)image.data[off] / 255.0f;
-			float g = (float)image.data[off + 1] / 255.0f;
-			float b = (float)image.data[off + 2] / 255.0f;
-			float a = (float)image.data[off + 3] / 255.0f;
+			float r = (float)rgba[off] / 255.0f;
+			float g = (float)rgba[off + 1] / 255.0f;
+			float b = (float)rgba[off + 2] / 255.0f;
+			float a = (float)rgba[off + 3] / 255.0f;
 			if (decodeSRGB) {
 				r = FloatImage.srgbToLinear(r);
 				g = FloatImage.srgbToLinear(g);
@@ -260,6 +262,7 @@ class FloatImage {
 		if (first < 0 || first >= capacity || step <= 0 || count - 1 > (capacity - 1 - first) / step) {
 			throw "RGBA destination does not fit the supplied pixels";
 		}
+		var rgba = out.asSpan();
 		for (int i = 0; i < count; i++) {
 			int off = i * 4;
 			int dst = (first + i * step) * 4;
@@ -276,10 +279,10 @@ class FloatImage {
 			if (!(g > 0.0f)) { g = 0.0f; } else if (g > 1.0f) { g = 1.0f; }
 			if (!(b > 0.0f)) { b = 0.0f; } else if (b > 1.0f) { b = 1.0f; }
 			if (!(a > 0.0f)) { a = 0.0f; } else if (a > 1.0f) { a = 1.0f; }
-			out.data[dst] = (unsigned char)(r * 255.0f + 0.5f);
-			out.data[dst + 1] = (unsigned char)(g * 255.0f + 0.5f);
-			out.data[dst + 2] = (unsigned char)(b * 255.0f + 0.5f);
-			out.data[dst + 3] = (unsigned char)(a * 255.0f + 0.5f);
+			rgba[dst] = (unsigned char)(r * 255.0f + 0.5f);
+			rgba[dst + 1] = (unsigned char)(g * 255.0f + 0.5f);
+			rgba[dst + 2] = (unsigned char)(b * 255.0f + 0.5f);
+			rgba[dst + 3] = (unsigned char)(a * 255.0f + 0.5f);
 		}
 	}
 

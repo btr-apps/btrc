@@ -1,0 +1,255 @@
+//! A worker and its caller share GL objects. Each context stays on its
+//! own thread. Only the worker may block to recover a failed fence.
+struct SharedSetup;
+struct BtrcSharedGL {
+    void* parent;
+    void* worker;
+    void* display;
+    void* sync;
+    int backend;
+    unsigned int previousApi;
+    unsigned int buffer;
+    int capacity;
+    int length;
+};
+
+enum {
+    SHARED_CGL, SHARED_EGL, SHARED_GLX,
+    SHARED_OPENGL_API = 0x30A2,
+    SHARED_PACK = 0x88EB, SHARED_PACK_BINDING = 0x88ED,
+    SHARED_READ_FBO = 0x8CA8, SHARED_READ_BINDING = 0x8CAA,
+    SHARED_READ_BUFFER = 0x0C02, SHARED_COMPLETE = 0x9117,
+    SHARED_SIGNALED = 0x911A, SHARED_TIMEOUT = 0x911B, SHARED_SATISFIED = 0x911C
+};
+
+@noThrow void free(void* storage);
+@noThrow char* strstr(const char* text, const char* part);
+@noThrow struct BtrcSharedGL* sharedAllocate();
+@noThrow bool sharedConfigure(struct BtrcSharedGL* owner);
+@noThrow bool sharedLoadCGL(struct BtrcSharedGL* owner, struct SharedSetup* setup);
+@noThrow bool sharedLoadEGL(struct BtrcSharedGL* owner, struct SharedSetup* setup);
+@noThrow bool sharedLoadGLX(struct BtrcSharedGL* owner, struct SharedSetup* setup);
+@noThrow bool sharedLoadSync(struct BtrcSharedGL* owner);
+@noThrow bool sharedLoadPixels(struct BtrcSharedGL* owner);
+@noThrow void* sharedCurrent(struct BtrcSharedGL* owner);
+@noThrow void* sharedDisplay(struct SharedSetup* setup);
+@noThrow void* sharedPixelFormat(struct SharedSetup* setup, void* parent);
+@noThrow int sharedCreateCGL(struct SharedSetup* setup, void* format, void* parent, void** worker);
+@noThrow int sharedBindCGL(struct BtrcSharedGL* owner, void* context);
+@noThrow void sharedDestroyCGL(struct BtrcSharedGL* owner);
+@noThrow unsigned int sharedQueryApi(struct BtrcSharedGL* owner);
+@noThrow unsigned int sharedBindApi(struct BtrcSharedGL* owner, unsigned int api);
+@noThrow const char* sharedExtensions(struct SharedSetup* setup, void* display);
+@noThrow unsigned int sharedQueryEGL(struct SharedSetup* setup, void* display, void* parent, int attribute, int* value);
+@noThrow unsigned int sharedChooseEGL(struct SharedSetup* setup, void* display, const int* filter, void** config, int* count);
+@noThrow void* sharedCreateEGL(struct SharedSetup* setup, void* display, void* config, void* parent, const int* attributes);
+@noThrow unsigned int sharedBindEGL(struct BtrcSharedGL* owner, void* context);
+@noThrow void sharedDestroyEGL(struct BtrcSharedGL* owner);
+@noThrow int sharedDirect(struct SharedSetup* setup, void* display, void* parent);
+@noThrow int sharedQueryGLX(struct SharedSetup* setup, void* display, void* parent, int attribute, int* value);
+@noThrow void** sharedChooseGLX(struct SharedSetup* setup, void* display, int screen, const int* filter, int* count);
+@noThrow void* sharedCreateGLX(struct SharedSetup* setup, void* display, void* config, void* parent, const int* attributes);
+@noThrow void sharedFreeConfigs(struct SharedSetup* setup, void** configs);
+@noThrow int sharedBindGLX(struct BtrcSharedGL* owner, void* context);
+@noThrow void sharedDestroyGLX(struct BtrcSharedGL* owner);
+
+@noThrow bool sharedCGL(struct BtrcSharedGL* owner, struct SharedSetup* setup) {
+    if (!sharedLoadCGL(owner, setup)) { return false; }
+    owner->backend = SHARED_CGL;
+    owner->parent = sharedCurrent(owner);
+    if (owner->parent == null) { return false; }
+    void* format = sharedPixelFormat(setup, owner->parent);
+    return format != null && sharedCreateCGL(setup, format, owner->parent, &owner->worker) == 0 && owner->worker != null;
+}
+
+@noThrow bool sharedEGL(struct BtrcSharedGL* owner, struct SharedSetup* setup) {
+    if (!sharedLoadEGL(owner, setup)) { return false; }
+    owner->backend = SHARED_EGL;
+    owner->parent = sharedCurrent(owner);
+    owner->display = sharedDisplay(setup);
+    if (owner->parent == null || owner->display == null || sharedQueryApi(owner) != SHARED_OPENGL_API) { return false; }
+    const char* extensions = sharedExtensions(setup, owner->display);
+    if (extensions == null || strstr(extensions, "EGL_KHR_surfaceless_context") == null) { return false; }
+    int id = 0;
+    int count = 0;
+    void* config = null;
+    if (sharedQueryEGL(setup, owner->display, owner->parent, 0x3028, &id) == 0u) { return false; }
+    int filter[3] = {id != 0 ? 0x3028 : 0x3040, id != 0 ? id : 8, 0x3038};
+    if (sharedChooseEGL(setup, owner->display, filter, &config, &count) == 0u || count == 0) { return false; }
+    // Ask for a low-priority OpenGL 3.3 core context when available.
+    int core[9] = {0x3098, 3, 0x30FB, 3, 0x30FD, 1, 0x3038, 0x3103, 0x3038};
+    if (strstr(extensions, "EGL_IMG_context_priority") != null) { core[6] = 0x3100; }
+    owner->worker = sharedCreateEGL(setup, owner->display, config, owner->parent, core);
+    if (owner->worker == null) {
+        owner->worker = sharedCreateEGL(setup, owner->display, config, owner->parent, (const int*)0);
+    }
+    return owner->worker != null;
+}
+
+@noThrow bool sharedGLX(struct BtrcSharedGL* owner, struct SharedSetup* setup) {
+    if (!sharedLoadGLX(owner, setup)) { return false; }
+    owner->backend = SHARED_GLX;
+    owner->parent = sharedCurrent(owner);
+    owner->display = sharedDisplay(setup);
+    if (owner->parent == null || owner->display == null || sharedDirect(setup, owner->display, owner->parent) == 0) { return false; }
+    int id = 0;
+    int screen = 0;
+    int count = 0;
+    if (sharedQueryGLX(setup, owner->display, owner->parent, 0x8013, &id) != 0 ||
+        sharedQueryGLX(setup, owner->display, owner->parent, 0x800C, &screen) != 0) { return false; }
+    int filter[3] = {0x8013, id, 0};
+    void** configs = sharedChooseGLX(setup, owner->display, screen, filter, &count);
+    if (configs == null) { return false; }
+    if (count != 0) {
+        int core[7] = {0x2091, 3, 0x2092, 3, 0x9126, 1, 0};
+        owner->worker = sharedCreateGLX(setup, owner->display, configs[0], owner->parent, core);
+    }
+    sharedFreeConfigs(setup, configs);
+    return owner->worker != null;
+}
+
+@noThrow bool sharedAttach(struct BtrcSharedGL* owner, struct SharedSetup* setup, bool apple) {
+    if (apple) { return sharedCGL(owner, setup); }
+    return sharedEGL(owner, setup) || sharedGLX(owner, setup);
+}
+
+@noThrow bool sharedMakeCurrent(struct BtrcSharedGL* owner, void* context) {
+    if (owner->backend == SHARED_CGL) { return sharedBindCGL(owner, context) == 0; }
+    if (owner->backend == SHARED_GLX) { return sharedBindGLX(owner, context) != 0; }
+    if (context != null) {
+        owner->previousApi = sharedQueryApi(owner);
+        if (sharedBindApi(owner, SHARED_OPENGL_API) == 0u) { return false; }
+    }
+    bool bound = sharedBindEGL(owner, context) != 0u;
+    if (context == null || !bound) { sharedBindApi(owner, owner->previousApi); }
+    return bound;
+}
+
+@noThrow void* sharedFence(struct BtrcSharedGL* owner, unsigned int condition);
+@noThrow unsigned int sharedWait(struct BtrcSharedGL* owner, void* sync);
+@noThrow void sharedDeleteSync(struct BtrcSharedGL* owner, void* sync);
+@noThrow void sharedFlush(struct BtrcSharedGL* owner);
+@noThrow void sharedFinish(struct BtrcSharedGL* owner);
+@noThrow unsigned int sharedError(struct BtrcSharedGL* owner);
+@noThrow void sharedInteger(struct BtrcSharedGL* owner, unsigned int key, int* value);
+@noThrow void sharedGenBuffer(struct BtrcSharedGL* owner, unsigned int* buffer);
+@noThrow void sharedDeleteBuffer(struct BtrcSharedGL* owner, const unsigned int* buffer);
+@noThrow void sharedBindBuffer(struct BtrcSharedGL* owner, unsigned int target, unsigned int buffer);
+@noThrow void sharedBufferData(struct BtrcSharedGL* owner, unsigned int target, int capacity, unsigned int usage);
+@noThrow void sharedCopyBuffer(struct BtrcSharedGL* owner, unsigned int target, int length, unsigned char* bytes);
+@noThrow void sharedBindFramebuffer(struct BtrcSharedGL* owner, unsigned int target, unsigned int framebuffer);
+@noThrow void sharedReadBuffer(struct BtrcSharedGL* owner, unsigned int source);
+@noThrow void sharedPixelStore(struct BtrcSharedGL* owner, unsigned int key, int value);
+@noThrow void sharedReadPixels(struct BtrcSharedGL* owner, int width, int height);
+
+@noThrow bool sharedPrepare(struct BtrcSharedGL* owner, int capacity) {
+    if (!sharedLoadSync(owner)) { return false; }
+    if (capacity == 0) { return true; }
+    if (!sharedLoadPixels(owner)) { return false; }
+    int previous = 0;
+    sharedInteger(owner, SHARED_PACK_BINDING, &previous);
+    sharedGenBuffer(owner, &owner->buffer);
+    if (owner->buffer == 0u) { return false; }
+    sharedBindBuffer(owner, SHARED_PACK, owner->buffer);
+    sharedBufferData(owner, SHARED_PACK, capacity, 0x88E1);
+    sharedBindBuffer(owner, SHARED_PACK, (unsigned int)previous);
+    owner->capacity = capacity;
+    return sharedError(owner) == 0u;
+}
+
+@noThrow void btrcSharedGLDestroy(struct BtrcSharedGL* owner) {
+    if (owner == null) { return; }
+    if (owner->worker != null) {
+        bool rebound = sharedCurrent(owner) == null && sharedMakeCurrent(owner, owner->worker);
+        if (rebound || sharedCurrent(owner) == owner->parent) {
+            if (owner->sync != null) { sharedDeleteSync(owner, owner->sync); }
+            if (owner->buffer != 0u) { sharedDeleteBuffer(owner, &owner->buffer); }
+        }
+        if (rebound) { sharedMakeCurrent(owner, (void*)0); }
+        if (owner->backend == SHARED_CGL) { sharedDestroyCGL(owner); }
+        else if (owner->backend == SHARED_GLX) { sharedDestroyGLX(owner); }
+        else { sharedDestroyEGL(owner); }
+    }
+    free(owner);
+}
+
+@noThrow struct BtrcSharedGL* btrcSharedGLCreate(int capacity) {
+    if (capacity < 0) { return (struct BtrcSharedGL*)0; }
+    struct BtrcSharedGL* owner = sharedAllocate();
+    if (owner != null && (!sharedConfigure(owner) || !sharedPrepare(owner, capacity))) {
+        btrcSharedGLDestroy(owner);
+        return (struct BtrcSharedGL*)0;
+    }
+    return owner;
+}
+
+@noThrow int btrcSharedGLCurrent(struct BtrcSharedGL* owner) {
+    if (owner != null && sharedCurrent(owner) == owner->parent) { return 1; }
+    return 0;
+}
+
+@noThrow int btrcSharedGLBind(struct BtrcSharedGL* owner) {
+    if (owner != null && sharedCurrent(owner) == null && sharedMakeCurrent(owner, owner->worker)) { return 1; }
+    return 0;
+}
+
+@noThrow int btrcSharedGLPublish(struct BtrcSharedGL* owner) {
+    if (owner == null || sharedCurrent(owner) != owner->worker) { return 0; }
+    owner->sync = sharedFence(owner, SHARED_COMPLETE);
+    if (owner->sync != null) { sharedFlush(owner); }
+    else { sharedFinish(owner); }
+    return sharedMakeCurrent(owner, (void*)0) && owner->sync != null ? 1 : 0;
+}
+
+@noThrow int btrcSharedGLPoll(struct BtrcSharedGL* owner) {
+    if (btrcSharedGLCurrent(owner) == 0 || owner->sync == null) { return -1; }
+    unsigned int status = sharedWait(owner, owner->sync);
+    if (status == SHARED_TIMEOUT) { return 0; }
+    sharedDeleteSync(owner, owner->sync);
+    owner->sync = null;
+    return status == SHARED_SIGNALED || status == SHARED_SATISFIED ? 1 : -1;
+}
+
+@noThrow int btrcSharedGLRead(struct BtrcSharedGL* owner, unsigned int framebuffer, unsigned int source, int width, int height) {
+    if (btrcSharedGLCurrent(owner) == 0 || owner->sync != null || owner->buffer == 0u || width < 1 || height < 1) { return 0; }
+    uint64_t pixels = (uint64_t)width * (uint64_t)height;
+    if (pixels > ((uint64_t)owner->capacity >> 2u)) { return 0; }
+
+    // The selector belongs to its framebuffer. Save it after binding the
+    // source, then restore it before returning to the caller's framebuffer.
+    unsigned int packs[8] = {0x0D00, 0x0D01, 0x0D02, 0x806C, 0x0D04, 0x0D03, 0x806B, 0x0D05};
+    int values[8] = {0};
+    int buffer = 0;
+    int previous = 0;
+    int selector = 0;
+    sharedInteger(owner, SHARED_PACK_BINDING, &buffer);
+    sharedInteger(owner, SHARED_READ_BINDING, &previous);
+    sharedBindFramebuffer(owner, SHARED_READ_FBO, framebuffer);
+    sharedInteger(owner, SHARED_READ_BUFFER, &selector);
+    sharedReadBuffer(owner, source);
+    sharedBindBuffer(owner, SHARED_PACK, owner->buffer);
+    for (int i = 0; i < 8; i++) {
+        sharedInteger(owner, packs[i], &values[i]);
+        sharedPixelStore(owner, packs[i], i == 7 ? 1 : 0);
+    }
+    sharedReadPixels(owner, width, height);
+    for (int i = 0; i < 8; i++) { sharedPixelStore(owner, packs[i], values[i]); }
+    sharedBindBuffer(owner, SHARED_PACK, (unsigned int)buffer);
+    sharedReadBuffer(owner, (unsigned int)selector);
+    sharedBindFramebuffer(owner, SHARED_READ_FBO, (unsigned int)previous);
+    if (sharedError(owner) != 0u) { return 0; }
+    owner->length = (int)(pixels << 2u);
+    owner->sync = sharedFence(owner, SHARED_COMPLETE);
+    sharedFlush(owner);
+    return owner->sync != null ? 1 : 0;
+}
+
+@noThrow int btrcSharedGLCopy(struct BtrcSharedGL* owner, unsigned char* bytes, int length) {
+    if (owner == null || sharedCurrent(owner) != owner->worker || bytes == null || owner->length < 1 || length < owner->length) { return 0; }
+    int previous = 0;
+    sharedInteger(owner, SHARED_PACK_BINDING, &previous);
+    sharedBindBuffer(owner, SHARED_PACK, owner->buffer);
+    sharedCopyBuffer(owner, SHARED_PACK, owner->length, bytes);
+    sharedBindBuffer(owner, SHARED_PACK, (unsigned int)previous);
+    return sharedError(owner) == 0u ? 1 : 0;
+}

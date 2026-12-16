@@ -682,6 +682,8 @@ class AnalysisSession(AnalysisContext):
     def __init__(self) -> None:
         super().__init__()
         self.bootstrap_runtime_imports: frozenset[str] = frozenset()
+        self.provider_abi = False
+        self.raw_pointer_reports: set[int] = set()
         # Only stdlib callable roots are excluded. Nested lambdas follow their enclosing body.
         self.unreached_stdlib_bodies: frozenset[int] = frozenset()
         self.unreached_stdlib_declarations: frozenset[int] = frozenset()
@@ -789,6 +791,8 @@ class AnalysisSession(AnalysisContext):
         self.diagnostics = []
         self.current_source_file = None
         self.bootstrap_runtime_imports = frozenset()
+        self.provider_abi = False
+        self.raw_pointer_reports = set()
         self.warn_nullable = False
         self.unreached_stdlib_bodies = frozenset()
         self.unreached_stdlib_declarations = frozenset()

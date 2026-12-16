@@ -1,0 +1,23 @@
+// Decode one scalar, rejecting truncated, overlong and surrogate encodings.
+// Input is explicitly sized and may include U+0000.
+@noThrow
+size_t unicodeDecode(const unsigned char* text, size_t remaining, unsigned int* value) {
+	if (remaining == (size_t)0) { return (size_t)0; }
+	unsigned int first = text[0];
+	if (first < 0x80U) {
+		*value = first;
+		return (size_t)1;
+	}
+	if (first < 0xc2U || first >= 0xf5U) { return (size_t)0; }
+	unsigned int width = first < 0xe0U ? 2U : first < 0xf0U ? 3U : 4U;
+	if ((size_t)width > remaining) { return (size_t)0; }
+	unsigned int cp = first & (0x7fU >> width);
+	for (unsigned int i = 1; i < width; i++) {
+		if ((text[i] & 0xc0U) != 0x80U) { return (size_t)0; }
+		cp = (cp << 6) | (text[i] & 63U);
+	}
+	if ((width == 3U && cp < 0x800U) || (width == 4U && cp < 0x10000U) ||
+		(cp >= 0xd800U && cp <= 0xdfffU) || cp > 0x10ffffU) { return (size_t)0; }
+	*value = cp;
+	return (size_t)width;
+}

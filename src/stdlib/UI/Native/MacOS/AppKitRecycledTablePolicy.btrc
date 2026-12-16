@@ -1,0 +1,207 @@
+//! Recycled table slots, nested callbacks and viewport geometry.
+//! AppKit owns the row views. The table holds every cell by its stable,
+//! one-based number, so links embedded in idle cells never need allocation.
+
+enum { BTRC_ROW_BUCKETS = 64 };
+
+struct BtrcRowSlot;
+struct BtrcRowSlot {
+	int64_t number;
+	int64_t kind;
+	int64_t row;
+	bool pooled;
+	struct BtrcRowSlot* next;
+};
+
+struct BtrcRowPool {
+	struct BtrcRowSlot* buckets[BTRC_ROW_BUCKETS];
+};
+
+@noThrow void btrcRowCreate(struct BtrcRowSlot* slot, int64_t number, int64_t kind) {
+	slot->number = number;
+	slot->kind = kind;
+	slot->row = -1;
+	slot->pooled = false;
+	slot->next = null;
+}
+
+@noThrow bool btrcRowUnbind(struct BtrcRowSlot* slot) {
+	if (slot->row < 0) { return false; }
+	slot->row = -1;
+	return true;
+}
+
+// Mark before the unbind callback. A nested removal cannot enqueue the
+// same cell, and a nested request cannot take it until AppKit detaches it.
+@noThrow bool btrcRowDetach(struct BtrcRowSlot* slot) {
+	if (slot->pooled) { return false; }
+	slot->pooled = true;
+	return true;
+}
+
+@noThrow int btrcRowBucket(int64_t kind) {
+	return (int)(kind & (int64_t)(BTRC_ROW_BUCKETS - 1));
+}
+
+@noThrow void btrcRowReturn(struct BtrcRowPool* pool, struct BtrcRowSlot* slot) {
+	int bucket = btrcRowBucket(slot->kind);
+	slot->next = pool->buckets[bucket];
+	pool->buckets[bucket] = slot;
+}
+
+// Sparse kind identifiers share buckets. Only exact matches reuse a slot.
+@noThrow int64_t btrcRowTake(struct BtrcRowPool* pool, int64_t kind) {
+	int bucket = btrcRowBucket(kind);
+	struct BtrcRowSlot** link = &pool->buckets[bucket];
+	while (*link != null) {
+		struct BtrcRowSlot* slot = *link;
+		if (slot->kind == kind) {
+			*link = slot->next;
+			slot->next = null;
+			slot->pooled = false;
+			return slot->number;
+		}
+		link = &slot->next;
+	}
+	return 0;
+}
+
+struct BtrcRowAnswer {
+	int64_t kind;
+	double height;
+};
+
+struct BtrcRowRequest {
+	int64_t request;
+	int64_t cell;
+	int64_t row;
+	int64_t kind;
+	double width;
+	double height;
+	struct BtrcRowAnswer answer;
+};
+
+struct BtrcRowTable {
+	int64_t rows;
+	int64_t depth;
+	struct BtrcRowRequest current;
+	struct BtrcRowPool pool;
+	bool closed;
+	bool flushPending;
+};
+
+@noThrow struct BtrcRowRequest btrcRowBegin(struct BtrcRowTable* table, int64_t request, int64_t cell,
+		int64_t row, int64_t kind, double width, double height) {
+	struct BtrcRowRequest previous = table->current;
+	table->current.request = request;
+	table->current.cell = cell;
+	table->current.row = row;
+	table->current.kind = kind;
+	table->current.width = width;
+	table->current.height = height;
+	table->current.answer.kind = 0;
+	table->current.answer.height = 44.0;
+	table->depth++;
+	return previous;
+}
+
+@noThrow struct BtrcRowAnswer btrcRowEnd(struct BtrcRowTable* table, const struct BtrcRowRequest* previous) {
+	struct BtrcRowAnswer answer = table->current.answer;
+	table->depth--;
+	table->current = *previous;
+	if (answer.kind < 0) { answer.kind = 0; }
+	if (!(answer.height > 0.0)) { answer.height = 1.0; }
+	return answer;
+}
+
+@noThrow bool btrcRowScheduleFlush(struct BtrcRowTable* table) {
+	if (table->closed || table->depth != 0 || table->flushPending) { return false; }
+	table->flushPending = true;
+	return true;
+}
+
+@noThrow bool btrcRowValid(const struct BtrcRowTable* table, int64_t row) {
+	return row >= 0 && row < table->rows;
+}
+
+@noThrow bool btrcRowRange(const struct BtrcRowTable* table, int64_t first, int64_t count) {
+	return first >= 0 && count > 0 && count <= table->rows - first;
+}
+
+@noThrow bool btrcRowInsertable(const struct BtrcRowTable* table, int64_t first, int64_t count) {
+	return first >= 0 && first <= table->rows && count > 0 && count <= 0x7FFFFFFFFFFFFFFFLL - table->rows;
+}
+
+struct BtrcRowAnchor {
+	int64_t row;
+	double offset;
+};
+
+// A negative anchor means the viewport is pinned to the top. A deleted
+// anchor is replaced by the start of its successor, or the last row.
+@noThrow void btrcRowsInserted(struct BtrcRowTable* table, struct BtrcRowAnchor* anchor, int64_t first, int64_t count) {
+	table->rows += count;
+	if (anchor->row >= first) { anchor->row += count; }
+}
+
+@noThrow void btrcRowsRemoved(struct BtrcRowTable* table, struct BtrcRowAnchor* anchor, int64_t first, int64_t count) {
+	table->rows -= count;
+	if (anchor->row >= first + count) {
+		anchor->row -= count;
+	} else if (anchor->row >= first) {
+		anchor->row = first < table->rows ? first : table->rows - 1;
+		anchor->offset = 0.0;
+	}
+}
+
+@noThrow void btrcRowMoved(struct BtrcRowAnchor* anchor, int64_t from, int64_t to) {
+	if (anchor->row == from) { anchor->row = to; }
+	else if (anchor->row > from && anchor->row <= to) { anchor->row--; }
+	else if (anchor->row >= to && anchor->row < from) { anchor->row++; }
+}
+
+@noThrow bool btrcRowChanged(double before, double after) {
+	double delta = after - before;
+	return delta >= 0.5 || delta <= -0.5;
+}
+
+@noThrow bool btrcRowScroll(double* top, double current, double documentHeight, double viewportHeight) {
+	double limit = documentHeight - viewportHeight;
+	if (*top > limit) { *top = limit; }
+	if (*top < 0.0) { *top = 0.0; }
+	return btrcRowChanged(current, *top);
+}
+
+enum {
+	BTRC_ROW_CENTER = 1,
+	BTRC_ROW_END = 2,
+	BTRC_ROW_NEAREST = 3
+};
+
+@noThrow double btrcRowAlign(int64_t alignment, double start, double height, double current, double viewport) {
+	if (alignment == BTRC_ROW_CENTER) { return start - (viewport - height) * 0.5; }
+	if (alignment == BTRC_ROW_END) { return start + height - viewport; }
+	if (alignment == BTRC_ROW_NEAREST) {
+		if (start < current) { return start; }
+		if (start + height > current + viewport) { return start + height - viewport; }
+		return current;
+	}
+	return start;
+}
+
+struct BtrcRowLayout {
+	double width;
+	double height;
+	bool resizeColumn;
+	bool layoutRows;
+};
+
+@noThrow void btrcRowLayout(struct BtrcRowLayout* layout, double width, double height, double column, bool force) {
+	bool valid = width > 0.0 && height > 0.0;
+	layout->resizeColumn = width > 0.0 && (valid || force) && btrcRowChanged(column, width);
+	layout->layoutRows = force || (valid && (layout->width != width || layout->height != height));
+	if (valid) {
+		layout->width = width;
+		layout->height = height;
+	}
+}

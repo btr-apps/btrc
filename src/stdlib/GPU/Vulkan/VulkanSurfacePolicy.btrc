@@ -1,0 +1,153 @@
+//! Swapchain choices and frame metadata. The host supplies the surface's
+//! current capabilities and the native image and semaphore handles.
+
+@noThrow uint32_t bvk_format_of(uint32_t format);
+@noThrow uint32_t bvk_mode_at(const void* modes, uint32_t index);
+@noThrow bool bvk_inherit_transparency();
+@noThrow bool bvk_surface_pick(const struct VkSurfaceFormatKHR* formats, uint32_t count, uint32_t space, uint32_t wanted, bool wideSpaces, struct VkSurfaceFormatKHR* chosen);
+
+@noThrow
+uint32_t bvk_transparent_alpha(uint32_t supported) {
+	if ((supported & VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR) != 0U) { return VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR; }
+	if (bvk_inherit_transparency() && (supported & VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR) != 0U) {
+		return VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
+	}
+	return 0U;
+}
+
+@noThrow
+uint32_t bvk_surface_alpha(uint32_t supported, bool transparent) {
+	if (transparent) { return bvk_transparent_alpha(supported); }
+	if ((supported & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) != 0U) { return VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR; }
+	if ((supported & VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR) != 0U) { return VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR; }
+	return VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
+}
+
+// Keep the first candidate at each preference level. As before explicit
+// color spaces, the default path considers only the first 64 native formats.
+@noThrow
+bool bvk_surface_format(const struct VkSurfaceFormatKHR* formats, uint32_t count,
+		const struct BtrcGpuSurfaceConfiguration* config, uint32_t wanted, bool wide,
+		struct VkSurfaceFormatKHR* chosen, bool* extended) {
+	*extended = false;
+	if (count == 0U) { return false; }
+	if (config->colorSpace != BTRC_GPU_COLOR_SPACE_DEFAULT) {
+		if (bvk_surface_pick(formats, count, config->colorSpace, wanted, wide, chosen)) {
+			*extended = chosen->colorSpace == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT;
+			return true;
+		}
+		if (config->colorSpace != BTRC_GPU_COLOR_SPACE_SRGB || config->format != BTRC_GPU_FORMAT_UNDEFINED) { return false; }
+	}
+	uint32_t best = 0U;
+	uint32_t rank = 0U;
+	for (uint32_t i = 0U; i < count && i < 64U; i++) {
+		uint32_t format = formats[i].format;
+		uint32_t space = formats[i].colorSpace;
+		if (config->extendedRange && wide && format == VK_FORMAT_R16G16B16A16_SFLOAT
+				&& space == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT) {
+			*extended = true;
+			best = i;
+			break;
+		}
+		uint32_t priority = 0U;
+		if (space == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
+			if (wanted != VK_FORMAT_UNDEFINED && format == wanted) { priority = 4U; }
+			else if (format == VK_FORMAT_B8G8R8A8_UNORM) { priority = 3U; }
+			else if (format == VK_FORMAT_R8G8B8A8_UNORM) { priority = 2U; }
+		}
+		if (priority == 0U && rank == 0U && bvk_format_of(format) != BTRC_GPU_FORMAT_UNDEFINED) { priority = 1U; }
+		if (priority > rank) {
+			rank = priority;
+			best = i;
+		}
+	}
+	*chosen = formats[best];
+	return true;
+}
+
+// Low latency modes fall back to each other before the mandatory FIFO mode.
+@noThrow
+uint32_t bvk_present_mode(const void* modes, uint32_t count, uint32_t wanted) {
+	if (wanted != BTRC_GPU_PRESENT_IMMEDIATE && wanted != BTRC_GPU_PRESENT_MAILBOX) { return VK_PRESENT_MODE_FIFO_KHR; }
+	uint32_t first = wanted == BTRC_GPU_PRESENT_IMMEDIATE ? VK_PRESENT_MODE_IMMEDIATE_KHR : VK_PRESENT_MODE_MAILBOX_KHR;
+	uint32_t fallback = VK_PRESENT_MODE_FIFO_KHR;
+	for (uint32_t i = 0U; i < count; i++) {
+		uint32_t mode = bvk_mode_at(modes, i);
+		if (mode == first) { return mode; }
+		if (mode == VK_PRESENT_MODE_MAILBOX_KHR || mode == VK_PRESENT_MODE_IMMEDIATE_KHR) { fallback = mode; }
+	}
+	return fallback;
+}
+
+@noThrow
+uint32_t bvk_clamp(uint32_t value, uint32_t low, uint32_t high) {
+	if (value < low) { return low; }
+	return value > high ? high : value;
+}
+
+struct BvkSwapchain {
+	uint32_t width;
+	uint32_t height;
+	uint32_t images;
+	uint32_t usage;
+	uint32_t alpha;
+};
+
+@noThrow
+struct BvkSwapchain bvk_swapchain(const struct BtrcGpuSurfaceConfiguration* config,
+		uint32_t width, uint32_t height, uint32_t minWidth, uint32_t minHeight,
+		uint32_t maxWidth, uint32_t maxHeight, uint32_t minimum, uint32_t maximum,
+		uint32_t alpha, uint32_t usage) {
+	struct BvkSwapchain plan = {};
+	plan.width = width == ~0U ? bvk_clamp(config->width, minWidth, maxWidth) : width;
+	plan.height = width == ~0U ? bvk_clamp(config->height, minHeight, maxHeight) : height;
+	plan.images = minimum + 1U;
+	if (maximum != 0U && plan.images > maximum) { plan.images = maximum; }
+	plan.alpha = bvk_surface_alpha(alpha, config->transparent);
+	plan.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+	if (config->readable) { plan.usage |= usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT; }
+	return plan;
+}
+
+@noThrow
+struct BtrcGpuTextureDescriptor bvk_surface_image(const struct BvkSwapchain* plan, uint32_t format) {
+	struct BtrcGpuTextureDescriptor image = {};
+	image.dimension = BTRC_GPU_TEXTURE_2D;
+	image.format = format;
+	image.width = plan->width;
+	image.height = plan->height;
+	image.depthOrLayers = 1U;
+	image.mipLevels = 1U;
+	image.sampleCount = 1U;
+	image.usage = BTRC_GPU_TEXTURE_RENDER_TARGET;
+	if ((plan->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0U) { image.usage |= BTRC_GPU_TEXTURE_COPY_SOURCE; }
+	return image;
+}
+
+enum { BVK_ACQUIRE_OK, BVK_ACQUIRE_RETRY, BVK_ACQUIRE_OUTDATED, BVK_ACQUIRE_FAILURE, BVK_ACQUIRE_INVALID };
+
+@noThrow
+uint32_t bvk_acquire_status(int result, bool valid, bool* outdated) {
+	if (result == VK_TIMEOUT || result == VK_NOT_READY) { return BVK_ACQUIRE_RETRY; }
+	if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_ERROR_SURFACE_LOST_KHR || result == VK_SUBOPTIMAL_KHR) {
+		*outdated = true;
+	}
+	if (result == VK_ERROR_OUT_OF_DATE_KHR) { return BVK_ACQUIRE_OUTDATED; }
+	if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) { return BVK_ACQUIRE_FAILURE; }
+	if (!valid) {
+		*outdated = true;
+		return BVK_ACQUIRE_INVALID;
+	}
+	return BVK_ACQUIRE_OK;
+}
+
+@noThrow
+void bvk_frame_info(struct BtrcGpuSurfaceFrame* frame, uint32_t mode, const uint64_t* serials,
+		uint32_t current, uint32_t count, uint64_t latest) {
+	frame->presentMode = mode == VK_PRESENT_MODE_IMMEDIATE_KHR ? BTRC_GPU_PRESENT_IMMEDIATE
+		: mode == VK_PRESENT_MODE_MAILBOX_KHR ? BTRC_GPU_PRESENT_MAILBOX : BTRC_GPU_PRESENT_VSYNC;
+	frame->bufferAge = 0;
+	if (serials == null || current >= count || serials[current] == (uint64_t)0 || latest < serials[current]) { return; }
+	uint64_t age = latest - serials[current] + (uint64_t)1;
+	if (age <= (uint64_t)65535) { frame->bufferAge = (uint16_t)age; }
+}

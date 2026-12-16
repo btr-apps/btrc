@@ -10,7 +10,6 @@
 #include "../Native/WorkerPool.h"
 #include "../Native/WorkerPoolPlatform.h"
 
-#include <stdlib.h>
 #include <time.h>
 
 struct BtrcRealtimePlatform {
@@ -39,10 +38,13 @@ int btrcRealtimePlatformPerformanceCores(void) { return 1; }
 BtrcRealtimePlatform *btrcRealtimePlatformOpen(int workers, long long periodNanoseconds) {
     (void)workers;
     (void)periodNanoseconds;
-    return calloc(1, sizeof(BtrcRealtimePlatform));
+    /* The ABI requires a non-null token. Every hook ignores it and all
+     * run state belongs to the individual pool, even across worklets. */
+    static BtrcRealtimePlatform serial;
+    return &serial;
 }
 
-void btrcRealtimePlatformClose(BtrcRealtimePlatform *platform) { free(platform); }
+void btrcRealtimePlatformClose(BtrcRealtimePlatform *platform) { (void)platform; }
 
 int btrcRealtimePlatformStart(BtrcRealtimePlatform *platform, int index, void *(*entry)(void *), void *argument) {
     (void)platform;

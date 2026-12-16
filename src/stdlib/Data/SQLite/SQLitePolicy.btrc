@@ -1,0 +1,507 @@
+//! Connection and statement ownership shared by all SQLite providers.
+//! One user operates on the handles at a time. A different thread can
+//! release a handle, so link changes and counts share the connection lock.
+
+struct sqlite3;
+struct sqlite3_stmt;
+struct BtrcSQLiteStatement;
+
+struct BtrcSQLiteConnection {
+    struct sqlite3* raw;
+    struct BtrcSQLiteStatement* statements;
+    int references;
+    bool released;
+    int code;
+    char* message;
+};
+
+struct BtrcSQLiteStatement {
+    struct BtrcSQLiteConnection* connection;
+    struct sqlite3_stmt* raw;
+    struct BtrcSQLiteStatement* previous;
+    struct BtrcSQLiteStatement* next;
+    bool linked;
+};
+
+// These are the stable values checked against the selected SQLite header
+// by SQLiteNativeImplementation.h.
+enum {
+    SQP_OK = 0, SQP_BUSY = 5, SQP_LOCKED = 6, SQP_NOMEM = 7, SQP_CANTOPEN = 14,
+    SQP_MISUSE = 21, SQP_ROW = 100, SQP_DONE = 101,
+    SQP_READONLY = 1, SQP_READWRITE = 2, SQP_CREATE = 4, SQP_URI = 64, SQP_FULLMUTEX = 65536,
+    SQP_INTEGER = 1, SQP_FLOAT = 2, SQP_TEXT = 3, SQP_BLOB = 4
+};
+
+@noThrow void* malloc(size_t bytes);
+@noThrow void* calloc(size_t count, size_t bytes);
+@noThrow void free(void* address);
+@noThrow size_t strlen(const char* text);
+@noThrow void* memcpy(void* destination, const void* source, size_t bytes);
+@noThrow int backendReady();
+@noThrow int dbWindowsPaths();
+@noThrow struct BtrcSQLiteConnection* dbAllocate();
+@noThrow void dbDestroy(struct BtrcSQLiteConnection* owner);
+@noThrow void dbEnter(struct BtrcSQLiteConnection* owner);
+@noThrow void dbLeave(struct BtrcSQLiteConnection* owner);
+@noThrow int dbExec(struct sqlite3* raw, const char* sql);
+@noThrow int dbDefensive(struct sqlite3* raw, int enabled);
+@noThrow int dbBindText(struct sqlite3_stmt* raw, int index, const char* text);
+@noThrow int dbBindBlob(struct sqlite3_stmt* raw, int index, const unsigned char* bytes, int length);
+@noThrow const char* sqlite3_libversion();
+@noThrow int sqlite3_open_v2(const char* path, struct sqlite3** raw, int flags, const char* vfs);
+@noThrow int sqlite3_close_v2(struct sqlite3* raw);
+@noThrow int sqlite3_extended_result_codes(struct sqlite3* raw, int enabled);
+@noThrow int sqlite3_busy_timeout(struct sqlite3* raw, int milliseconds);
+@noThrow const char* sqlite3_errmsg(struct sqlite3* raw);
+@noThrow int sqlite3_extended_errcode(struct sqlite3* raw);
+@noThrow const char* sqlite3_errstr(int code);
+@noThrow int sqlite3_changes(struct sqlite3* raw);
+@noThrow int sqlite3_total_changes(struct sqlite3* raw);
+@noThrow long long sqlite3_last_insert_rowid(struct sqlite3* raw);
+@noThrow int sqlite3_get_autocommit(struct sqlite3* raw);
+@noThrow int sqlite3_db_readonly(struct sqlite3* raw, const char* schema);
+@noThrow int sqlite3_limit(struct sqlite3* raw, int limit, int value);
+@noThrow int sqlite3_prepare_v2(struct sqlite3* raw, const char* sql, int length, struct sqlite3_stmt** result, const char** rest);
+@noThrow int sqlite3_finalize(struct sqlite3_stmt* raw);
+@noThrow int sqlite3_step(struct sqlite3_stmt* raw);
+@noThrow int sqlite3_reset(struct sqlite3_stmt* raw);
+@noThrow int sqlite3_clear_bindings(struct sqlite3_stmt* raw);
+@noThrow int sqlite3_stmt_readonly(struct sqlite3_stmt* raw);
+@noThrow int sqlite3_bind_parameter_count(struct sqlite3_stmt* raw);
+@noThrow int sqlite3_bind_parameter_index(struct sqlite3_stmt* raw, const char* name);
+@noThrow int sqlite3_bind_null(struct sqlite3_stmt* raw, int index);
+@noThrow int sqlite3_bind_int64(struct sqlite3_stmt* raw, int index, long long value);
+@noThrow int sqlite3_bind_double(struct sqlite3_stmt* raw, int index, double value);
+@noThrow int sqlite3_column_count(struct sqlite3_stmt* raw);
+@noThrow const char* sqlite3_column_name(struct sqlite3_stmt* raw, int column);
+@noThrow int sqlite3_column_type(struct sqlite3_stmt* raw, int column);
+@noThrow long long sqlite3_column_int64(struct sqlite3_stmt* raw, int column);
+@noThrow double sqlite3_column_double(struct sqlite3_stmt* raw, int column);
+@noThrow const unsigned char* sqlite3_column_text(struct sqlite3_stmt* raw, int column);
+@noThrow const void* sqlite3_column_blob(struct sqlite3_stmt* raw, int column);
+@noThrow int sqlite3_column_bytes(struct sqlite3_stmt* raw, int column);
+
+@noThrow const char* btrcSQLiteLibraryVersion() {
+    if (backendReady() == 0) { return ""; }
+    return sqlite3_libversion();
+}
+
+// Take a snapshot before any further call can disturb the error text,
+// including finalizing a second statement or closing a failed open.
+@noThrow char* dbCopyError(const char* message) {
+    size_t length = strlen(message) + (size_t)1;
+    char* copy = (char*)malloc(length);
+    if (copy != null) { memcpy(copy, message, length); }
+    return copy;
+}
+
+@noThrow int dbFail(struct BtrcSQLiteConnection* owner, int code, const char* message) {
+    char* copy = message == null ? dbCopyError("unknown error") : dbCopyError(message);
+    free(owner->message);
+    owner->message = copy;
+    owner->code = code;
+    return code;
+}
+
+@noThrow int dbFailure(struct BtrcSQLiteConnection* owner, struct sqlite3* raw, int code) {
+    int extended = sqlite3_extended_errcode(raw);
+    return dbFail(owner, extended != SQP_OK ? extended : code, sqlite3_errmsg(raw));
+}
+
+@noThrow int dbResult(struct BtrcSQLiteConnection* owner, int code) {
+    return code == SQP_OK ? SQP_OK : dbFailure(owner, owner->raw, code);
+}
+
+@noThrow int dbClosed(struct BtrcSQLiteConnection* owner) {
+    return dbFail(owner, SQP_MISUSE, "the database is closed");
+}
+
+@noThrow int dbStatementClosed(struct BtrcSQLiteStatement* statement) {
+    if (statement->connection->raw == null) { return dbClosed(statement->connection); }
+    return dbFail(statement->connection, SQP_MISUSE, "the statement is closed");
+}
+
+@noThrow int btrcSQLiteErrorCode(struct BtrcSQLiteConnection* connection) { return connection->code; }
+
+@noThrow const char* btrcSQLiteErrorMessage(struct BtrcSQLiteConnection* connection) {
+    if (connection->message == null) { return ""; }
+    return connection->message;
+}
+
+@noThrow char dbHex(int nibble) {
+    return (char)(nibble < 10 ? (int)'0' + nibble : (int)'A' + nibble - 10);
+}
+
+// Encode bytes, including '?', '#' and '%', before appending the URI
+// query. Never allow a filename to introduce another SQLite option.
+@noThrow char* dbImmutableName(const char* path) {
+    size_t length = strlen(path);
+    // "file:" + optional "///" + "?immutable=1" and its terminator.
+    size_t maximum = (size_t)(-1);
+    if ((unsigned long long)length > ((unsigned long long)maximum - 21ULL) / 3ULL) { return null; }
+    char* name = (char*)malloc(length * (size_t)3 + (size_t)21);
+    if (name == null) { return null; }
+    memcpy(name, "file:", (size_t)5);
+    size_t at = 5;
+    bool windows = dbWindowsPaths() != 0;
+    bool drive = windows && length >= (size_t)2 && path[1] == ':';
+    if (drive) {
+        memcpy(name + at, "///", (size_t)3);
+        at = at + (size_t)3;
+    }
+    for (size_t index = 0; index < length; index++) {
+        int byte = (int)(unsigned char)path[index];
+        if (windows && byte == '\\') { byte = '/'; }
+        if ((drive && index == (size_t)1) || (byte >= 'A' && byte <= 'Z') ||
+            (byte >= 'a' && byte <= 'z') || (byte >= '0' && byte <= '9') ||
+            byte == '-' || byte == '.' || byte == '_' || byte == '~' || byte == '/') {
+            name[at] = (char)byte;
+            at++;
+        } else {
+            name[at] = '%';
+            name[at + (size_t)1] = dbHex(byte >> 4);
+            name[at + (size_t)2] = dbHex(byte & 15);
+            at = at + (size_t)3;
+        }
+    }
+    memcpy(name + at, "?immutable=1", (size_t)13);
+    return name;
+}
+
+@noThrow struct BtrcSQLiteConnection* btrcSQLiteOpen(const char* path, int access, int immutable, int busyTimeoutMs) {
+    struct BtrcSQLiteConnection* owner = dbAllocate();
+    if (owner == null) { return null; }
+    owner->references = 1;
+    if (backendReady() == 0) {
+        dbFail(owner, SQP_CANTOPEN, "winsqlite3.dll is not available on this system");
+        return owner;
+    }
+    if (path == null) {
+        dbFail(owner, SQP_MISUSE, "the database path is missing");
+        return owner;
+    }
+    int flags = SQP_FULLMUTEX | (access == 0 ? SQP_READONLY : SQP_READWRITE);
+    if (access == 2) { flags |= SQP_CREATE; }
+    char* name = null;
+    if (immutable != 0) {
+        name = dbImmutableName(path);
+        if (name == null) {
+            dbFail(owner, SQP_NOMEM, "out of memory");
+            return owner;
+        }
+        flags |= SQP_URI;
+    }
+    struct sqlite3* raw = null;
+    int code = sqlite3_open_v2(name != null ? name : path, &raw, flags, null);
+    free(name);
+    if (code != SQP_OK) {
+        if (raw != null) {
+            dbFail(owner, code, sqlite3_errmsg(raw));
+            sqlite3_close_v2(raw);
+        } else {
+            dbFail(owner, code, sqlite3_errstr(code));
+        }
+        return owner;
+    }
+    sqlite3_extended_result_codes(raw, 1);
+    if (busyTimeoutMs > 0) { sqlite3_busy_timeout(raw, busyTimeoutMs); }
+    // SQLite defers its first read. Reject corrupt input immediately but
+    // keep a valid database that another connection currently locks.
+    code = dbExec(raw, "SELECT count(*) FROM sqlite_master");
+    int primary = code & 255;
+    if (code != SQP_OK && primary != SQP_BUSY && primary != SQP_LOCKED) {
+        dbFailure(owner, raw, code);
+        sqlite3_close_v2(raw);
+        return owner;
+    }
+    owner->raw = raw;
+    return owner;
+}
+
+
+// The owner's reference and each statement's reference protect the error
+// snapshot and lock even after the native database has closed.
+@noThrow void dbDrop(struct BtrcSQLiteConnection* owner) {
+    dbEnter(owner);
+    owner->references--;
+    bool last = owner->references == 0;
+    dbLeave(owner);
+    if (last) {
+        free(owner->message);
+        dbDestroy(owner);
+    }
+}
+
+@noThrow int btrcSQLiteIsOpen(struct BtrcSQLiteConnection* connection) {
+    return connection->raw != null ? 1 : 0;
+}
+
+// Explicit close invalidates every live statement. Their owning wrappers
+// keep the now-closed records and may release them later in any order.
+@noThrow int btrcSQLiteCloseNow(struct BtrcSQLiteConnection* connection) {
+    dbEnter(connection);
+    struct sqlite3* raw = connection->raw;
+    connection->raw = null;
+    struct BtrcSQLiteStatement* cursor = connection->statements;
+    connection->statements = null;
+    while (cursor != null) {
+        struct BtrcSQLiteStatement* next = cursor->next;
+        cursor->linked = false;
+        cursor->previous = null;
+        cursor->next = null;
+        sqlite3_finalize(cursor->raw);
+        cursor->raw = null;
+        cursor = next;
+    }
+    dbLeave(connection);
+    return raw == null ? SQP_OK : sqlite3_close_v2(raw);
+}
+
+// Ordinary release lets outstanding statements finish. Whichever party
+// removes the last live owner takes responsibility for closing the handle.
+@noThrow void btrcSQLiteRelease(struct BtrcSQLiteConnection* connection) {
+    if (connection == null) { return; }
+    dbEnter(connection);
+    connection->released = true;
+    bool idle = connection->statements == null;
+    dbLeave(connection);
+    if (idle) { btrcSQLiteCloseNow(connection); }
+    dbDrop(connection);
+}
+
+@noThrow int btrcSQLiteExecute(struct BtrcSQLiteConnection* connection, const char* sql) {
+    if (connection->raw == null) { return dbClosed(connection); }
+    return dbResult(connection, dbExec(connection->raw, sql));
+}
+
+@noThrow int btrcSQLiteSetBusyTimeout(struct BtrcSQLiteConnection* connection, int milliseconds) {
+    if (connection->raw == null) { return dbClosed(connection); }
+    return dbResult(connection, sqlite3_busy_timeout(connection->raw, milliseconds > 0 ? milliseconds : 0));
+}
+
+@noThrow long long btrcSQLiteChanges(struct BtrcSQLiteConnection* connection) {
+    return connection->raw == null ? 0LL : (long long)sqlite3_changes(connection->raw);
+}
+
+@noThrow long long btrcSQLiteTotalChanges(struct BtrcSQLiteConnection* connection) {
+    return connection->raw == null ? 0LL : (long long)sqlite3_total_changes(connection->raw);
+}
+
+@noThrow long long btrcSQLiteLastInsertRowId(struct BtrcSQLiteConnection* connection) {
+    return connection->raw == null ? 0LL : sqlite3_last_insert_rowid(connection->raw);
+}
+
+@noThrow int btrcSQLiteInTransaction(struct BtrcSQLiteConnection* connection) {
+    return connection->raw != null && sqlite3_get_autocommit(connection->raw) == 0 ? 1 : 0;
+}
+
+@noThrow int btrcSQLiteIsReadOnly(struct BtrcSQLiteConnection* connection) {
+    return connection->raw != null && sqlite3_db_readonly(connection->raw, "main") == 1 ? 1 : 0;
+}
+
+@noThrow int btrcSQLiteSetDefensive(struct BtrcSQLiteConnection* connection, int enabled) {
+    if (connection->raw == null) { return dbClosed(connection); }
+    return dbResult(connection, dbDefensive(connection->raw, enabled == 0 ? 0 : 1));
+}
+
+@noThrow int btrcSQLiteLimit(struct BtrcSQLiteConnection* connection, int limit, int value) {
+    return connection->raw == null ? -1 : sqlite3_limit(connection->raw, limit, value);
+}
+
+@noThrow struct BtrcSQLiteStatement* btrcSQLitePrepare(struct BtrcSQLiteConnection* connection, const char* sql) {
+    struct sqlite3* database = connection->raw;
+    if (database == null) {
+        dbClosed(connection);
+        return null;
+    }
+    struct sqlite3_stmt* raw = null;
+    const char* rest = null;
+    int code = sqlite3_prepare_v2(database, sql, -1, &raw, &rest);
+    if (code != SQP_OK) {
+        dbFailure(connection, database, code);
+        return null;
+    }
+    if (raw == null) {
+        dbFail(connection, SQP_MISUSE, "the SQL holds no statement");
+        return null;
+    }
+
+    // Let SQLite distinguish trailing whitespace and comments from a
+    // second statement. Preserve a syntax error before finalizing either.
+    if (rest != null && rest[0] != 0) {
+        struct sqlite3_stmt* second = null;
+        code = sqlite3_prepare_v2(database, rest, -1, &second, null);
+        if (code != SQP_OK || second != null) {
+            if (code != SQP_OK) { dbFailure(connection, database, code); }
+            else { dbFail(connection, SQP_MISUSE, "the SQL holds more than one statement"); }
+            if (second != null) { sqlite3_finalize(second); }
+            sqlite3_finalize(raw);
+            return null;
+        }
+    }
+    struct BtrcSQLiteStatement* statement = (struct BtrcSQLiteStatement*)calloc((size_t)1, sizeof(struct BtrcSQLiteStatement));
+    if (statement == null) {
+        sqlite3_finalize(raw);
+        dbFail(connection, SQP_NOMEM, "out of memory");
+        return null;
+    }
+    statement->connection = connection;
+    statement->raw = raw;
+    dbEnter(connection);
+    statement->next = connection->statements;
+    if (statement->next != null) { statement->next->previous = statement; }
+    connection->statements = statement;
+    statement->linked = true;
+    connection->references++;
+    dbLeave(connection);
+    return statement;
+}
+
+@noThrow void btrcSQLiteStatementCloseNow(struct BtrcSQLiteStatement* statement) {
+    struct BtrcSQLiteConnection* owner = statement->connection;
+    dbEnter(owner);
+    if (!statement->linked) {
+        dbLeave(owner);
+        return;
+    }
+    struct sqlite3_stmt* raw = statement->raw;
+    statement->raw = null;
+    if (statement->previous != null) { statement->previous->next = statement->next; }
+    else { owner->statements = statement->next; }
+    if (statement->next != null) { statement->next->previous = statement->previous; }
+    statement->previous = null;
+    statement->next = null;
+    statement->linked = false;
+    bool last = owner->released && owner->statements == null;
+    dbLeave(owner);
+    sqlite3_finalize(raw);
+    if (last) { btrcSQLiteCloseNow(owner); }
+}
+
+@noThrow void btrcSQLiteFinalize(struct BtrcSQLiteStatement* statement) {
+    if (statement == null) { return; }
+    struct BtrcSQLiteConnection* owner = statement->connection;
+    btrcSQLiteStatementCloseNow(statement);
+    free(statement);
+    dbDrop(owner);
+}
+
+@noThrow int btrcSQLiteStatementIsOpen(struct BtrcSQLiteStatement* statement) {
+    return statement->raw != null ? 1 : 0;
+}
+
+@noThrow int btrcSQLiteStatementErrorCode(struct BtrcSQLiteStatement* statement) {
+    return btrcSQLiteErrorCode(statement->connection);
+}
+
+@noThrow const char* btrcSQLiteStatementErrorMessage(struct BtrcSQLiteStatement* statement) {
+    return btrcSQLiteErrorMessage(statement->connection);
+}
+
+@noThrow int btrcSQLiteStatementIsReadOnly(struct BtrcSQLiteStatement* statement) {
+    return statement->raw != null && sqlite3_stmt_readonly(statement->raw) != 0 ? 1 : 0;
+}
+
+@noThrow long long btrcSQLiteStatementChanges(struct BtrcSQLiteStatement* statement) {
+    return btrcSQLiteChanges(statement->connection);
+}
+
+
+// Reset after a terminal result to drop the read lock while preserving
+// bindings for the next run. The failure belongs to step, not to reset.
+@noThrow int btrcSQLiteStep(struct BtrcSQLiteStatement* statement) {
+    if (statement->raw == null) {
+        dbStatementClosed(statement);
+        return -1;
+    }
+    int code = sqlite3_step(statement->raw);
+    if (code == SQP_ROW) { return 1; }
+    if (code != SQP_DONE) { dbFailure(statement->connection, statement->connection->raw, code); }
+    sqlite3_reset(statement->raw);
+    return code == SQP_DONE ? 0 : -1;
+}
+
+@noThrow int btrcSQLiteReset(struct BtrcSQLiteStatement* statement) {
+    if (statement->raw == null) { return dbStatementClosed(statement); }
+    sqlite3_reset(statement->raw);
+    return SQP_OK;
+}
+
+@noThrow int btrcSQLiteClearBindings(struct BtrcSQLiteStatement* statement) {
+    if (statement->raw == null) { return dbStatementClosed(statement); }
+    return dbResult(statement->connection, sqlite3_clear_bindings(statement->raw));
+}
+
+@noThrow int btrcSQLiteParameterCount(struct BtrcSQLiteStatement* statement) {
+    return statement->raw == null ? 0 : sqlite3_bind_parameter_count(statement->raw);
+}
+
+@noThrow int btrcSQLiteParameterIndex(struct BtrcSQLiteStatement* statement, const char* name) {
+    return statement->raw == null ? 0 : sqlite3_bind_parameter_index(statement->raw, name);
+}
+
+@noThrow int btrcSQLiteBindNull(struct BtrcSQLiteStatement* statement, int index) {
+    if (statement->raw == null) { return dbStatementClosed(statement); }
+    return dbResult(statement->connection, sqlite3_bind_null(statement->raw, index));
+}
+
+@noThrow int btrcSQLiteBindInt64(struct BtrcSQLiteStatement* statement, int index, long long value) {
+    if (statement->raw == null) { return dbStatementClosed(statement); }
+    return dbResult(statement->connection, sqlite3_bind_int64(statement->raw, index, value));
+}
+
+@noThrow int btrcSQLiteBindDouble(struct BtrcSQLiteStatement* statement, int index, double value) {
+    if (statement->raw == null) { return dbStatementClosed(statement); }
+    return dbResult(statement->connection, sqlite3_bind_double(statement->raw, index, value));
+}
+
+@noThrow int btrcSQLiteBindText(struct BtrcSQLiteStatement* statement, int index, const char* text) {
+    if (statement->raw == null) { return dbStatementClosed(statement); }
+    if (text == null) { return dbFail(statement->connection, SQP_MISUSE, "text to bind is missing"); }
+    return dbResult(statement->connection, dbBindText(statement->raw, index, text));
+}
+
+@noThrow int btrcSQLiteBindBlob(struct BtrcSQLiteStatement* statement, int index, const unsigned char* data, int length) {
+    if (statement->raw == null) { return dbStatementClosed(statement); }
+    if (length < 0 || (data == null && length > 0)) {
+        return dbFail(statement->connection, SQP_MISUSE, "bytes to bind are missing");
+    }
+    // SQLITE_TRANSIENT copies the data before this call returns. A real
+    // address keeps a zero-length blob distinct from SQL NULL.
+    unsigned char empty = 0;
+    return dbResult(statement->connection, dbBindBlob(statement->raw, index, length == 0 ? &empty : data, length));
+}
+
+@noThrow int btrcSQLiteColumnCount(struct BtrcSQLiteStatement* statement) {
+    return statement->raw == null ? 0 : sqlite3_column_count(statement->raw);
+}
+
+@noThrow const char* btrcSQLiteColumnName(struct BtrcSQLiteStatement* statement, int column) {
+    return statement->raw == null ? null : sqlite3_column_name(statement->raw, column);
+}
+
+@noThrow int btrcSQLiteColumnType(struct BtrcSQLiteStatement* statement, int column) {
+    if (statement->raw == null) { return 0; }
+    int kind = sqlite3_column_type(statement->raw, column);
+    return kind >= SQP_INTEGER && kind <= SQP_BLOB ? kind : 0;
+}
+
+@noThrow long long btrcSQLiteColumnInt64(struct BtrcSQLiteStatement* statement, int column) {
+    return statement->raw == null ? 0LL : sqlite3_column_int64(statement->raw, column);
+}
+
+@noThrow double btrcSQLiteColumnDouble(struct BtrcSQLiteStatement* statement, int column) {
+    return statement->raw == null ? 0.0 : sqlite3_column_double(statement->raw, column);
+}
+
+@noThrow const char* btrcSQLiteColumnText(struct BtrcSQLiteStatement* statement, int column) {
+    return statement->raw == null ? null : (const char*)sqlite3_column_text(statement->raw, column);
+}
+
+@noThrow const unsigned char* btrcSQLiteColumnBlob(struct BtrcSQLiteStatement* statement, int column) {
+    return statement->raw == null ? null : (const unsigned char*)sqlite3_column_blob(statement->raw, column);
+}
+
+@noThrow int btrcSQLiteColumnBytes(struct BtrcSQLiteStatement* statement, int column) {
+    return statement->raw == null ? 0 : sqlite3_column_bytes(statement->raw, column);
+}

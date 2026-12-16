@@ -1,0 +1,1045 @@
+//! UIKit supplies native objects, coordinates and timestamps. Each window
+//! owns its input state. Only the scene owns a pointer lock.
+
+@noThrow void* malloc(size_t bytes);
+@noThrow void* calloc(size_t count, size_t bytes);
+@noThrow void free(void* ptr);
+@noThrow char* strdup(const char* text);
+@noThrow double ceil(double x);
+@noThrow double floor(double x);
+@noThrow long long llround(double x);
+@noThrow bool btrcUIKitPush(const struct BtrcShimEvent* event, const char* text);
+@noThrow unsigned long long btrcShimTicksNS();
+@noThrow void btrcUIKitFail(const char* message);
+@noThrow const char* uiKitPickedPath(void* urls, int index, bool folder);
+@noThrow void uiKitSetModifiers(unsigned int modifiers);
+@noThrow bool uiKitPlacePointer(void* native, bool held, double* x, double* y);
+@noThrow void btrcUIKitControlsTouchDown();
+@noThrow bool btrcUIKitMouseTellsButtons();
+@noThrow bool uiKitTitleMatches(void* owner, void* name);
+@noThrow void uiKitPathPoint(void* path, bool move, double x, double y);
+
+@noThrow
+bool uiKitNotify(unsigned int window, unsigned int type, const char* text) {
+	struct BtrcShimEvent event = {};
+	event.type = type;
+	event.window = window;
+	return btrcUIKitPush(&event, text);
+}
+
+@noThrow
+void uiKitControl(unsigned int window, unsigned int control, unsigned int type, int data, double value, const char* text) {
+	struct BtrcShimEvent event = {};
+	event.type = type;
+	event.window = window;
+	event.control = control;
+	event.data1 = data;
+	event.value = value;
+	btrcUIKitPush(&event, text);
+}
+
+@noThrow
+void uiKitMode(unsigned int window, int mode, bool on, int reason) {
+	struct BtrcShimEvent event = {};
+	event.type = BTRC_SHIM_EVENT_WINDOW_MODE_CHANGED;
+	event.window = window;
+	event.data1 = mode;
+	event.data2 = reason;
+	event.down = on ? 1 : 0;
+	btrcUIKitPush(&event, null);
+}
+
+// The owning UIWindow embeds a link. Showing or hiding a window only
+// touches its neighbors. The host retains windows until they are destroyed.
+struct UIKitWindowState {
+	struct UIKitWindowState* earlier;
+	struct UIKitWindowState* later;
+	struct UIKitWindowState* above;
+	struct UIKitWindowState* below;
+	void* owner;
+	unsigned int identifier;
+	bool shown;
+};
+
+struct UIKitScene {
+	struct UIKitWindowState* first;
+	struct UIKitWindowState* last;
+	int windows;
+	unsigned int nextIdentifier;
+	struct UIKitWindowState* top;
+	struct UIKitWindowState* bottom;
+	int shows;
+	bool active;
+	double activeSince;
+	bool wantsSecond;
+	bool awaitingSecond;
+};
+
+// Creation order survives hiding and decides which duplicate title wins.
+// These links borrow the same lifetime as the public window handle.
+@noThrow
+unsigned int uiKitRegister(struct UIKitScene* scene, struct UIKitWindowState* window, void* owner) {
+	window->owner = owner;
+	scene->nextIdentifier++;
+	window->identifier = scene->nextIdentifier;
+	window->earlier = scene->last;
+	if (scene->last != null) { scene->last->later = window; }
+	else { scene->first = window; }
+	scene->last = window;
+	scene->windows++;
+	return window->identifier;
+}
+
+@noThrow
+void* uiKitWindowWith(const struct UIKitScene* scene, unsigned int identifier) {
+	for (struct UIKitWindowState* window = scene->first; window != null; window = window->later) {
+		if (window->identifier == identifier) { return window->owner; }
+	}
+	return null;
+}
+
+@noThrow
+unsigned int uiKitNamed(const struct UIKitScene* scene, void* title) {
+	for (struct UIKitWindowState* window = scene->first; window != null; window = window->later) {
+		if (uiKitTitleMatches(window->owner, title)) { return window->identifier; }
+	}
+	return 0;
+}
+
+enum { UIKIT_KEEP_SCENE, UIKIT_ADOPT_SCENE, UIKIT_REQUEST_SCENE };
+
+@noThrow
+int uiKitConnect(struct UIKitScene* scene, bool connected, bool multiple) {
+	if (scene->wantsSecond && !connected && multiple) {
+		scene->wantsSecond = false;
+		scene->awaitingSecond = true;
+		return UIKIT_REQUEST_SCENE;
+	}
+	return !connected || scene->top == null ? UIKIT_ADOPT_SCENE : UIKIT_KEEP_SCENE;
+}
+
+@noThrow
+bool uiKitAdopt(struct UIKitScene* scene, bool active, double now) {
+	bool second = scene->awaitingSecond;
+	scene->awaitingSecond = false;
+	scene->active = active;
+	scene->activeSince = now;
+	return second;
+}
+
+@noThrow
+void uiKitDisconnect(const struct UIKitScene* scene) {
+	for (struct UIKitWindowState* item = scene->bottom; item != null; item = item->above) {
+		uiKitNotify(item->identifier, BTRC_SHIM_EVENT_WINDOW_CLOSE_REQUESTED, null);
+	}
+}
+
+@noThrow
+void* uiKitTop(const struct UIKitScene* scene) {
+	return scene->top == null ? null : scene->top->owner;
+}
+
+@noThrow
+void* uiKitHost(const struct UIKitScene* scene, const struct UIKitWindowState* preferred) {
+	return preferred != null && preferred->shown ? preferred->owner : uiKitTop(scene);
+}
+
+@noThrow
+void uiKitActivate(struct UIKitScene* scene, double now) {
+	if (scene->active) { return; }
+	scene->active = true;
+	scene->activeSince = now;
+	if (scene->top != null) { uiKitNotify(scene->top->identifier, BTRC_SHIM_EVENT_WINDOW_FOCUS_GAINED, null); }
+}
+
+@noThrow
+void* uiKitResign(struct UIKitScene* scene) {
+	if (!scene->active) { return null; }
+	scene->active = false;
+	return uiKitTop(scene);
+}
+
+enum { UIKIT_ALREADY_SHOWN, UIKIT_SHOW_WINDOW, UIKIT_SHOW_SHEET };
+
+@noThrow
+int uiKitPresentation(const struct UIKitWindowState* window, const struct UIKitWindowState* parent) {
+	if (window->shown) { return UIKIT_ALREADY_SHOWN; }
+	return parent != null && parent->shown ? UIKIT_SHOW_SHEET : UIKIT_SHOW_WINDOW;
+}
+
+@noThrow
+void uiKitShow(struct UIKitScene* scene, struct UIKitWindowState* window) {
+	window->below = scene->top;
+	if (scene->top != null) { scene->top->above = window; }
+	else { scene->bottom = window; }
+	window->shown = true;
+	scene->top = window;
+	scene->shows++;
+}
+
+@noThrow
+bool uiKitRemove(struct UIKitScene* scene, struct UIKitWindowState* window) {
+	if (!window->shown) { return false; }
+	bool top = scene->top == window;
+	if (window->above != null) { window->above->below = window->below; }
+	else { scene->top = window->below; }
+	if (window->below != null) { window->below->above = window->above; }
+	else { scene->bottom = window->above; }
+	window->below = null;
+	window->above = null;
+	window->shown = false;
+	return top;
+}
+
+@noThrow
+void uiKitUnregister(struct UIKitScene* scene, struct UIKitWindowState* window) {
+	uiKitRemove(scene, window);
+	if (window->earlier != null) { window->earlier->later = window->later; }
+	else { scene->first = window->later; }
+	if (window->later != null) { window->later->earlier = window->earlier; }
+	else { scene->last = window->earlier; }
+	window->earlier = null;
+	window->later = null;
+	window->owner = null;
+	scene->windows--;
+}
+
+@noThrow
+void uiKitShown(unsigned int window, bool active) {
+	uiKitNotify(window, BTRC_SHIM_EVENT_WINDOW_SHOWN, null);
+	if (active) { uiKitNotify(window, BTRC_SHIM_EVENT_WINDOW_FOCUS_GAINED, null); }
+}
+
+@noThrow
+void uiKitHidden(const struct UIKitScene* scene, unsigned int window, bool closing, bool top) {
+	if (closing) { uiKitNotify(window, BTRC_SHIM_EVENT_WINDOW_CLOSE_REQUESTED, null); }
+	uiKitNotify(window, BTRC_SHIM_EVENT_WINDOW_HIDDEN, null);
+	if (top && scene->active && scene->top != null) { uiKitNotify(scene->top->identifier, BTRC_SHIM_EVENT_WINDOW_FOCUS_GAINED, null); }
+}
+
+@noThrow
+void uiKitResized(unsigned int window) {
+	uiKitNotify(window, BTRC_SHIM_EVENT_WINDOW_RESIZED, null);
+	uiKitNotify(window, BTRC_SHIM_EVENT_WINDOW_PIXEL_SIZE_CHANGED, null);
+	uiKitNotify(window, BTRC_SHIM_EVENT_WINDOW_EXPOSED, null);
+}
+
+// Both UIApplication and UIKeyCommand can deliver the same Command-W.
+@noThrow
+void uiKitClose(unsigned int window, double* last, double now) {
+	if (now - *last < 0.25) { return; }
+	*last = now;
+	uiKitNotify(window, BTRC_SHIM_EVENT_WINDOW_CLOSE_REQUESTED, null);
+}
+
+// UIKey reports USB HID keyboard page usages. Translate the physical
+// usage independently of the text the current layout produces.
+@noThrow
+unsigned int uiKitKey(unsigned int usage) {
+	switch (usage) {
+	case 0x04: return BTRC_SHIM_KEY_A;
+	case 0x06: return BTRC_SHIM_KEY_C;
+	case 0x19: return BTRC_SHIM_KEY_V;
+	case 0x28: return BTRC_SHIM_KEY_RETURN;
+	case 0x29: return BTRC_SHIM_KEY_ESCAPE;
+	case 0x2a: return BTRC_SHIM_KEY_BACKSPACE;
+	case 0x2b: return BTRC_SHIM_KEY_TAB;
+	case 0x2c: return BTRC_SHIM_KEY_SPACE;
+	case 0x43: return BTRC_SHIM_KEY_F10;
+	case 0x4a: return BTRC_SHIM_KEY_HOME;
+	case 0x4b: return BTRC_SHIM_KEY_PAGE_UP;
+	case 0x4c: return BTRC_SHIM_KEY_DELETE;
+	case 0x4d: return BTRC_SHIM_KEY_END;
+	case 0x4e: return BTRC_SHIM_KEY_PAGE_DOWN;
+	case 0x4f: return BTRC_SHIM_KEY_RIGHT;
+	case 0x50: return BTRC_SHIM_KEY_LEFT;
+	case 0x51: return BTRC_SHIM_KEY_DOWN;
+	case 0x52: return BTRC_SHIM_KEY_UP;
+	case 0x58: return BTRC_SHIM_KEY_KP_ENTER;
+	case 0x65: return BTRC_SHIM_KEY_MENU;
+	case 0xe1: return BTRC_SHIM_KEY_LSHIFT;
+	case 0xe2: return BTRC_SHIM_KEY_LALT;
+	case 0xe5: return BTRC_SHIM_KEY_RSHIFT;
+	case 0xe6: return BTRC_SHIM_KEY_RALT;
+	default: return BTRC_SHIM_KEY_UNKNOWN;
+	}
+}
+
+@noThrow
+unsigned int uiKitScan(unsigned int usage) {
+	if (usage >= 0x04U && usage <= 0x1dU) { return (unsigned int)'a' + usage - 0x04U; }
+	if (usage >= 0x1eU && usage <= 0x26U) { return (unsigned int)'1' + usage - 0x1eU; }
+	switch (usage) {
+	case 0x27: return '0';
+	case 0x2a: return BTRC_SHIM_SCANCODE_BACKSPACE;
+	case 0x2d: return '-';
+	case 0x2e: return '=';
+	case 0x2f: return BTRC_SHIM_SCANCODE_LEFTBRACKET;
+	case 0x30: return BTRC_SHIM_SCANCODE_RIGHTBRACKET;
+	case 0x31: return '\\';
+	case 0x36: return ',';
+	case 0x37: return '.';
+	case 0x38: return '/';
+	case 0x4d: return BTRC_SHIM_SCANCODE_END;
+	case 0x50: return BTRC_SHIM_SCANCODE_LEFT;
+	default: return 0;
+	}
+}
+
+// The keyboard page assigns 0x00 through 0xe7. Reserve one more entry
+// for UIKit's 0xffff sentinel. Zero is up, one held, two held by a control.
+enum { UIKIT_KEY_SLOTS = 233 };
+enum { UIKIT_PASS, UIKIT_TAKEN, UIKIT_DOWN };
+struct UIKitKeyboard {
+	unsigned char state[UIKIT_KEY_SLOTS];
+	unsigned int held;
+};
+
+@noThrow
+unsigned int uiKitKeyIndex(unsigned int usage) {
+	return usage < 0xe8U ? usage : 0xe8U;
+}
+
+@noThrow
+int uiKitPress(struct UIKitKeyboard* keyboard, unsigned int window, unsigned int usage, unsigned int modifiers,
+		bool began, bool ended) {
+	unsigned int index = uiKitKeyIndex(usage);
+	unsigned int state = keyboard->state[index];
+	bool down = began && state == 0;
+	if (!down && !(ended && state != 0)) { return state == 2 ? UIKIT_TAKEN : UIKIT_PASS; }
+	struct BtrcShimEvent event = {};
+	uiKitSetModifiers(modifiers);
+	event.type = down ? BTRC_SHIM_EVENT_KEY_DOWN : BTRC_SHIM_EVENT_KEY_UP;
+	event.window = window;
+	event.scancode = uiKitScan(usage);
+	if (usage != 0) {
+		event.physicalSet = BTRC_SHIM_PHYSICAL_USB_KEYBOARD;
+		event.physicalCode = usage;
+	}
+	event.key = uiKitKey(usage);
+	event.modifiers = modifiers;
+	event.down = down ? 1 : 0;
+	btrcUIKitPush(&event, null);
+	if (down) {
+		keyboard->state[index] = 1;
+		keyboard->held++;
+		return UIKIT_DOWN;
+	}
+	keyboard->state[index] = 0;
+	keyboard->held--;
+	return state == 2 ? UIKIT_TAKEN : UIKIT_PASS;
+}
+
+@noThrow
+void uiKitTakeKey(struct UIKitKeyboard* keyboard, unsigned int usage) {
+	keyboard->state[uiKitKeyIndex(usage)] = 2;
+}
+
+@noThrow
+bool uiKitTextAllowed(unsigned int first, unsigned int modifiers) {
+	return first >= 0x20U && first != 0x7fU && (modifiers & (BTRC_SHIM_MOD_CTRL | BTRC_SHIM_MOD_GUI)) == 0;
+}
+
+@noThrow
+bool uiKitCloseCommand(unsigned int usage, unsigned int modifiers) {
+	return uiKitScan(usage) == BTRC_SHIM_SCANCODE_W && modifiers == BTRC_SHIM_MOD_GUI;
+}
+
+@noThrow
+bool uiKitDismissCommand(unsigned int key) {
+	return key == BTRC_SHIM_KEY_RETURN || key == BTRC_SHIM_KEY_KP_ENTER || key == BTRC_SHIM_KEY_ESCAPE;
+}
+
+// Each live contact belongs to a single window. The main thread shares
+// one pool across windows. A lifted contact releases its slot immediately.
+struct UIKitContact {
+	void* object;
+	unsigned int window;
+	long long number;
+};
+
+struct UIKitContacts {
+	struct UIKitContact* slots;
+	int capacity;
+	int count;
+};
+
+@noThrow
+void uiKitDropContact(struct UIKitContacts* pool, Span<struct UIKitContact> slots, int index) {
+	struct UIKitContact empty = {};
+	pool->count--;
+	slots.trySet((size_t)index, slots.getOr((size_t)pool->count, empty));
+}
+
+@noThrow
+void uiKitForgetContacts(struct UIKitContacts* pool, unsigned int window) {
+	Span<struct UIKitContact> slots = Span(pool->slots, (size_t)pool->capacity);
+	struct UIKitContact empty = {};
+	for (int i = pool->count - 1; i >= 0; i--) {
+		struct UIKitContact contact = slots.getOr((size_t)i, empty);
+		if (contact.window == window) { uiKitDropContact(pool, slots, i); }
+	}
+}
+
+@noThrow
+long long uiKitContact(struct UIKitContacts* pool, unsigned int window, long long* last, void* object, unsigned int phase) {
+	Span<struct UIKitContact> slots = Span(pool->slots, (size_t)pool->capacity);
+	struct UIKitContact empty = {};
+	struct UIKitContact contact = {};
+	int i = 0;
+	for (; i < pool->count; i++) {
+		contact = slots.getOr((size_t)i, empty);
+		if (contact.object == object && contact.window == window) { break; }
+	}
+	if (i == pool->count) {
+		if ((size_t)i >= slots.length) { return 0; }
+		contact.object = object;
+		contact.window = window;
+		contact.number = *last + 1;
+		slots.trySet((size_t)i, contact);
+		*last = contact.number;
+		pool->count++;
+	}
+	if (phase == BTRC_SHIM_TOUCH_ENDED || phase == BTRC_SHIM_TOUCH_CANCELLED) { uiKitDropContact(pool, slots, i); }
+	return contact.number;
+}
+
+struct UIKitTouch {
+	void* object;
+	long long number;
+	unsigned int phase;
+	unsigned int clicks;
+	bool indirect;
+	bool indirectPointer;
+	bool direct;
+	double x;
+	double y;
+	double timestamp;
+};
+
+struct UIKitFrame {
+	struct UIKitTouch* touches;
+	unsigned int capacity;
+	unsigned int count;
+	unsigned int window;
+	unsigned int modifiers;
+	double width;
+	double height;
+};
+
+@noThrow
+bool uiKitAppendTouch(struct UIKitFrame* frame, struct UIKitContacts* contacts, long long* last, struct UIKitTouch sample) {
+	Span<struct UIKitTouch> touches = Span(frame->touches, (size_t)frame->capacity);
+	if ((size_t)frame->count >= touches.length) { return false; }
+	sample.number = uiKitContact(contacts, frame->window, last, sample.object, sample.phase);
+	if (sample.number == 0) { return false; }
+	sample.indirect = sample.indirect || sample.indirectPointer;
+	touches.trySet((size_t)frame->count, sample);
+	frame->count++;
+	return true;
+}
+
+@noThrow
+void uiKitTouch(struct BtrcShimEvent* event, const struct UIKitFrame* frame, unsigned int index) {
+	struct BtrcShimEvent empty = {};
+	*event = empty;
+	Span<struct UIKitTouch> touches = Span(frame->touches, (size_t)frame->count);
+	if ((size_t)index >= touches.length) { return; }
+	struct UIKitTouch missing = {};
+	struct UIKitTouch touch = touches.getOr((size_t)index, missing);
+	event->type = BTRC_SHIM_EVENT_TOUCH;
+	event->window = frame->window;
+	event->x = (float)touch.x;
+	event->y = (float)touch.y;
+	event->modifiers = frame->modifiers;
+	event->touchId = touch.number;
+	event->touchPhase = touch.phase;
+	event->touchKind = touch.indirect ? BTRC_SHIM_TOUCH_INDIRECT : BTRC_SHIM_TOUCH_DIRECT;
+	event->touchWidth = frame->width;
+	event->touchHeight = frame->height;
+	event->touchX = frame->width > 0.0 ? touch.x / frame->width : 0.0;
+	event->touchY = frame->height > 0.0 ? touch.y / frame->height : 0.0;
+	event->touchTime = touch.timestamp;
+	event->touchRemaining = frame->count - index - 1;
+}
+
+// The shared queue asks for a ready event or one contact from a frame.
+// Stamp both forms, preserving any earlier capture time supplied by the host.
+@noThrow
+void uiKitWriteEvent(struct BtrcShimEvent* event, const void* source, unsigned int index, bool eventRecord) {
+	if (eventRecord) {
+		*event = *(const struct BtrcShimEvent*)source;
+	} else {
+		uiKitTouch(event, (const struct UIKitFrame*)source, index);
+	}
+	if (event->timestampNs == 0ULL) { event->timestampNs = btrcShimTicksNS(); }
+	event->text = null;
+}
+
+struct UIKitPointer {
+	void* primary;
+	unsigned int primaryButton;
+	unsigned int buttons;
+	double turnedX;
+	double turnedY;
+};
+
+@noThrow
+void uiKitPointer(unsigned int window, unsigned int type, double x, double y, unsigned int button,
+		unsigned int clicks, unsigned int modifiers, bool direct) {
+	struct BtrcShimEvent event = {};
+	event.type = type;
+	event.window = window;
+	event.x = (float)x;
+	event.y = (float)y;
+	event.button = button;
+	event.clicks = clicks;
+	event.down = type == BTRC_SHIM_EVENT_MOUSE_BUTTON_DOWN ? 1 : 0;
+	event.modifiers = modifiers;
+	event.timestampNs = btrcShimTicksNS();
+	event.pointerDirectTouch = direct ? 1 : 0;
+	btrcUIKitPush(&event, null);
+}
+
+@noThrow
+bool uiKitBoundary(unsigned int window, bool wasInside, bool inside) {
+	if (wasInside != inside) {
+		uiKitNotify(window, inside ? BTRC_SHIM_EVENT_WINDOW_MOUSE_ENTER : BTRC_SHIM_EVENT_WINDOW_MOUSE_LEAVE, null);
+	}
+	return inside;
+}
+
+// UIKit and GameController may both report a button across a lock change.
+@noThrow
+void uiKitButton(struct UIKitPointer* pointer, unsigned int window, unsigned int button, bool down, double x, double y,
+		unsigned int clicks, unsigned int modifiers, bool direct) {
+	if (button > 3U) { return; }
+	unsigned int bit = 1U << button;
+	if (((pointer->buttons & bit) != 0) == down) { return; }
+	pointer->buttons = down ? (pointer->buttons | bit) : (pointer->buttons & ~bit);
+	unsigned int type = down ? BTRC_SHIM_EVENT_MOUSE_BUTTON_DOWN : BTRC_SHIM_EVENT_MOUSE_BUTTON_UP;
+	uiKitPointer(window, type, x, y, button, clicks, modifiers, direct);
+}
+
+@noThrow
+void uiKitReleaseButtons(struct UIKitPointer* pointer, unsigned int window, double x, double y, unsigned int modifiers) {
+	for (unsigned int button = 1; button <= 3; button++) {
+		if (button != pointer->primaryButton) { uiKitButton(pointer, window, button, false, x, y, 1, modifiers, false); }
+	}
+}
+
+// Publish the touch frame first, then mirror only its primary contact as
+// pointer input. A press begun inside still ends when released outside.
+@noThrow
+bool uiKitTouchPointers(struct UIKitPointer* pointer, void* native, const struct UIKitFrame* frame, bool locked, bool secondary) {
+	bool attached = false;
+	unsigned int window = frame->window;
+	unsigned int modifiers = frame->modifiers;
+	Span<struct UIKitTouch> touches = Span(frame->touches, (size_t)frame->count);
+	struct UIKitTouch missing = {};
+	for (size_t i = 0; i < touches.length; i++) {
+		struct UIKitTouch sample = touches.getOr(i, missing);
+		if (sample.indirect) { attached = true; }
+		bool began = sample.phase == BTRC_SHIM_TOUCH_BEGAN;
+		if (began && pointer->primary == null) { pointer->primary = sample.object; }
+		if (pointer->primary != sample.object) { continue; }
+		if (!sample.direct) { attached = true; }
+
+		bool held = locked && sample.indirectPointer;
+		double x = sample.x;
+		double y = sample.y;
+		bool within = uiKitPlacePointer(native, held, &x, &y);
+		if (began) {
+			btrcUIKitControlsTouchDown();
+			if (held && btrcUIKitMouseTellsButtons()) { continue; }
+		}
+		if (began || sample.phase == BTRC_SHIM_TOUCH_MOVED) {
+			if (!within) { continue; }
+			if (!locked) { uiKitPointer(window, BTRC_SHIM_EVENT_MOUSE_MOTION, x, y, 0, 0, modifiers, sample.direct); }
+			if (began) {
+				pointer->primaryButton = secondary ? 3 : 1;
+				uiKitButton(pointer, window, pointer->primaryButton, true, x, y, sample.clicks, modifiers, sample.direct);
+			}
+		} else if (sample.phase == BTRC_SHIM_TOUCH_ENDED || sample.phase == BTRC_SHIM_TOUCH_CANCELLED) {
+			if (pointer->primaryButton != 0) {
+				uiKitButton(pointer, window, pointer->primaryButton, false, x, y, sample.clicks, modifiers, sample.direct);
+			}
+			pointer->primaryButton = 0;
+			pointer->primary = null;
+		}
+	}
+	return attached;
+}
+
+// UIKit reports cumulative translation and a location that follows it.
+// Recover the stationary origin and the delta since the previous report.
+@noThrow
+void uiKitScroll(struct UIKitPointer* pointer, void* native, unsigned int window, bool began, bool locked,
+		double placeX, double placeY, double tx, double ty, unsigned int modifiers) {
+	double dx = began ? tx : tx - pointer->turnedX;
+	double dy = began ? ty : ty - pointer->turnedY;
+	pointer->turnedX = tx;
+	pointer->turnedY = ty;
+	if (dx == 0.0 && dy == 0.0) { return; }
+	double x = placeX - tx;
+	double y = placeY - ty;
+	if (!uiKitPlacePointer(native, locked, &x, &y)) { return; }
+	struct BtrcShimEvent event = {};
+	event.type = BTRC_SHIM_EVENT_MOUSE_WHEEL;
+	event.window = window;
+	event.x = (float)x;
+	event.y = (float)y;
+	event.wheelX = (float)dx;
+	event.wheelY = (float)dy;
+	event.modifiers = modifiers;
+	event.data1 = 1;
+	btrcUIKitPush(&event, null);
+}
+
+@noThrow
+void uiKitPinch(unsigned int window, unsigned int phase, double x, double y, double width, double height,
+		double scale, double timestamp, unsigned int modifiers) {
+	struct BtrcShimEvent event = {};
+	event.type = BTRC_SHIM_EVENT_TOUCH_GESTURE;
+	event.window = window;
+	event.x = (float)x;
+	event.y = (float)y;
+	event.gestureKind = 2;
+	event.gesturePhase = phase;
+	event.gestureFingers = 2;
+	event.gestureScale = scale;
+	event.touchWidth = width;
+	event.touchHeight = height;
+	event.touchTime = timestamp;
+	event.modifiers = modifiers;
+	btrcUIKitPush(&event, null);
+}
+
+enum { UIKIT_SCENE_MS = 30000, UIKIT_SETTLE_MS = 20 };
+
+@noThrow
+void uiKitDeadline(long* seconds, long* nanos, int milliseconds) {
+	if (milliseconds <= 0) { return; }
+	*seconds = *seconds + (long)(milliseconds / 1000);
+	*nanos = *nanos + (long)(milliseconds % 1000) * 1000000L;
+	if (*nanos >= 1000000000L) {
+		*seconds = *seconds + 1L;
+		*nanos = *nanos - 1000000000L;
+	}
+}
+
+// Invalidate both pending timers each time ownership changes. UIKit can
+// retain a lock across a withdrawal or report its loss before focus loss.
+enum { UIKIT_GRANT_MS = 1000, UIKIT_LOSS_MS = 100, UIKIT_HOVER_MS = 50 };
+enum { UIKIT_LOCK_IDLE, UIKIT_LOCK_GRANTED, UIKIT_LOCK_LOSS_PENDING, UIKIT_LOCK_REFUSED };
+struct UIKitLock {
+	void* owner;
+	bool on;
+	bool held;
+	unsigned long generation;
+};
+
+@noThrow
+bool uiKitLocked(const struct UIKitLock* lock, void* window) {
+	return window != null && lock->on && lock->owner == window;
+}
+
+// GameController reports y growing upward. The shim reports it growing downward.
+@noThrow
+void uiKitRelativeMotion(const struct UIKitLock* lock, unsigned int window, double dx, double dy, unsigned int modifiers) {
+	if (!lock->on || !lock->held || (dx == 0.0 && dy == 0.0)) { return; }
+	uiKitPointer(window, BTRC_SHIM_EVENT_POINTER_MOTION_RELATIVE, dx, -dy, 0, 0, modifiers, false);
+}
+
+@noThrow
+bool uiKitCanLock(bool supported, bool active, bool top, bool sheet, bool covered) {
+	return supported && active && top && !sheet && !covered;
+}
+
+@noThrow
+unsigned long uiKitAsk(struct UIKitLock* lock, void* window) {
+	lock->owner = window;
+	lock->generation++;
+	return lock->generation;
+}
+
+@noThrow
+int uiKitObserveLock(struct UIKitLock* lock, bool held) {
+	lock->held = held;
+	if (lock->owner == null) { return UIKIT_LOCK_IDLE; }
+	if (!held) { return lock->on ? UIKIT_LOCK_LOSS_PENDING : UIKIT_LOCK_IDLE; }
+	if (lock->on) { return UIKIT_LOCK_IDLE; }
+	lock->on = true;
+	return UIKIT_LOCK_GRANTED;
+}
+
+// A lock retained across requests may arrive without a change notification.
+@noThrow
+int uiKitGrantDeadline(struct UIKitLock* lock, unsigned long generation, bool held) {
+	if (lock->generation != generation || lock->on || lock->owner == null) { return UIKIT_LOCK_IDLE; }
+	return uiKitObserveLock(lock, held) == UIKIT_LOCK_GRANTED ? UIKIT_LOCK_GRANTED : UIKIT_LOCK_REFUSED;
+}
+
+@noThrow
+bool uiKitEndLock(struct UIKitLock* lock) {
+	bool on = lock->on;
+	lock->on = false;
+	lock->owner = null;
+	lock->generation++;
+	return on;
+}
+
+// A pending request ends in refusal even if loss of focus prompted it.
+@noThrow
+void uiKitReportLockEnd(struct UIKitPointer* pointer, unsigned int window, bool granted, int reason,
+		double x, double y, unsigned int modifiers) {
+	if (granted) { uiKitReleaseButtons(pointer, window, x, y, modifiers); }
+	uiKitMode(window, BTRC_SHIM_WINDOW_MODE_POINTER_LOCK, false, granted ? reason : BTRC_SHIM_WINDOW_MODE_REFUSED);
+}
+
+@noThrow
+int uiKitLossReason(const struct UIKitLock* lock, unsigned long generation, bool active) {
+	if (lock->generation != generation || lock->held) { return -1; }
+	return active ? BTRC_SHIM_WINDOW_MODE_USER : BTRC_SHIM_WINDOW_MODE_FOCUS_LOST;
+}
+
+// The vertical arrow is a reflection of the horizontal one across y=x.
+@noThrow
+bool uiKitResizePath(void* path, int kind) {
+	if (kind == BTRC_SHIM_CURSOR_RESIZE_NWSE || kind == BTRC_SHIM_CURSOR_RESIZE_NESW) {
+		double sign = kind == BTRC_SHIM_CURSOR_RESIZE_NESW ? -1.0 : 1.0;
+		uiKitPathPoint(path, true, -7.0, -7.0 * sign);
+		uiKitPathPoint(path, false, 7.0, 7.0 * sign);
+		uiKitPathPoint(path, false, 2.0, 7.0 * sign);
+		uiKitPathPoint(path, false, 7.0, 2.0 * sign);
+		uiKitPathPoint(path, true, -7.0, -7.0 * sign);
+		uiKitPathPoint(path, false, -2.0, -7.0 * sign);
+		uiKitPathPoint(path, false, -7.0, -2.0 * sign);
+		return false;
+	}
+	bool horizontal = kind == BTRC_SHIM_CURSOR_RESIZE_EW;
+	double x[10] = {-9.0, -5.0, -5.0, 5.0, 5.0, 9.0, 5.0, 5.0, -5.0, -5.0};
+	double y[10] = {0.0, -4.0, -1.5, -1.5, -4.0, 0.0, 4.0, 1.5, 1.5, 4.0};
+	for (int i = 0; i < 10; i++) {
+		uiKitPathPoint(path, i == 0, horizontal ? x[i] : y[i], horizontal ? y[i] : x[i]);
+	}
+	return true;
+}
+
+@noThrow
+double uiKitPointerRadius(int kind) {
+	switch (kind) {
+	case BTRC_SHIM_CURSOR_POINTER: return 10.0;
+	case BTRC_SHIM_CURSOR_MOVE: return 10.0;
+	case BTRC_SHIM_CURSOR_OPEN_HAND: return 11.0;
+	case BTRC_SHIM_CURSOR_CLOSED_HAND: return 7.0;
+	case BTRC_SHIM_CURSOR_NOT_ALLOWED: return 8.0;
+	default: return 0.0;
+	}
+}
+
+enum { UIKIT_IGNORE_MODE, UIKIT_APPLY_FULLSCREEN, UIKIT_REQUEST_LOCK, UIKIT_WITHDRAW_LOCK, UIKIT_REFUSE_MODE };
+
+@noThrow
+int uiKitModeAction(int mode, bool on, bool supportsLock, bool owner) {
+	if (mode == BTRC_SHIM_WINDOW_MODE_FULL_SCREEN) { return UIKIT_APPLY_FULLSCREEN; }
+	if (mode == BTRC_SHIM_WINDOW_MODE_POINTER_LOCK) {
+		if (!on) { return owner ? UIKIT_WITHDRAW_LOCK : UIKIT_IGNORE_MODE; }
+		if (!supportsLock) { return UIKIT_REFUSE_MODE; }
+		return owner ? UIKIT_IGNORE_MODE : UIKIT_REQUEST_LOCK;
+	}
+	return on && mode == BTRC_SHIM_WINDOW_MODE_KEYBOARD_GRAB ? UIKIT_REFUSE_MODE : UIKIT_IGNORE_MODE;
+}
+
+// A sheet presents over another window and has no system bars of its own.
+@noThrow
+bool uiKitChangeFullScreen(unsigned int window, bool active, bool wanted, bool sheet) {
+	if (active == wanted) { return false; }
+	if (wanted && sheet) {
+		uiKitMode(window, BTRC_SHIM_WINDOW_MODE_FULL_SCREEN, false, BTRC_SHIM_WINDOW_MODE_REFUSED);
+		return false;
+	}
+	return true;
+}
+
+struct UIKitBackground {
+	double red;
+	double green;
+	double blue;
+};
+
+@noThrow
+struct UIKitBackground uiKitBackground(bool appDark, bool custom, bool customDark, bool inherited, bool systemDark) {
+	bool dark = custom ? customDark : inherited ? systemDark : appDark;
+	struct UIKitBackground color = {};
+	color.red = dark ? 0.118 : 0.933;
+	color.green = color.red;
+	color.blue = dark ? 0.129 : 0.941;
+	return color;
+}
+
+struct UIKitExtent {
+	double width;
+	double height;
+	double scale;
+};
+
+@noThrow
+double uiKitScale(double scale) { return scale > 0.0 ? scale : 1.0; }
+
+@noThrow
+struct UIKitExtent uiKitExtent(bool sized, double width, double height, double scale, int requestedWidth, int requestedHeight) {
+	struct UIKitExtent extent = {};
+	extent.width = sized && width > 0.0 ? width : (double)requestedWidth;
+	extent.height = sized && height > 0.0 ? height : (double)requestedHeight;
+	extent.scale = uiKitScale(scale);
+	return extent;
+}
+
+struct UIKitLayout {
+	double width;
+	double height;
+	bool updateScale;
+	bool updateFrame;
+	bool announce;
+};
+
+@noThrow
+struct UIKitLayout uiKitLayout(double width, double height, double scale, double oldWidth, double oldHeight,
+		double oldScale, bool moved, bool announced) {
+	struct UIKitLayout layout = {};
+	layout.width = floor(width);
+	layout.height = floor(height);
+	if (!(layout.width > 0.0 && layout.height > 0.0)) { return layout; }
+	bool resized = layout.width != oldWidth || layout.height != oldHeight;
+	layout.updateScale = scale > 0.0 && scale != oldScale;
+	layout.updateFrame = moved || resized;
+	layout.announce = !announced || resized || layout.updateScale;
+	return layout;
+}
+
+@noThrow
+struct UIKitExtent uiKitSheetSize(int width, int height) {
+	return uiKitExtent(true, (double)width, (double)height, 1.0, 540, 420);
+}
+
+@noThrow
+int uiKitPixels(double points, double scale) {
+	double pixels = points * scale + 0.5;
+	return pixels > 0.0 && pixels < 2147483648.0 ? (int)pixels : 0;
+}
+
+struct UIKitCapture {
+	int width;
+	int height;
+	size_t stride;
+	size_t bytes;
+	bool draw;
+	double scaleX;
+	double scaleY;
+};
+
+@noThrow
+struct UIKitCapture uiKitCapture(double width, double height, double density, int requestedWidth, int requestedHeight) {
+	struct UIKitCapture capture = {};
+	double scale = uiKitScale(density);
+	capture.width = uiKitPixels(width, scale);
+	capture.height = uiKitPixels(height, scale);
+	if (capture.width <= 0 || capture.height <= 0) {
+		capture.width = requestedWidth;
+		capture.height = requestedHeight;
+	}
+	if (capture.width <= 0 || capture.height <= 0) { return capture; }
+	unsigned long long bytes = (unsigned long long)capture.width * (unsigned long long)capture.height * 4ULL;
+	if ((unsigned long long)(size_t)bytes != bytes) { return capture; }
+	capture.stride = (size_t)capture.width * (size_t)4;
+	capture.bytes = (size_t)bytes;
+	capture.draw = width > 0.0 && height > 0.0;
+	if (capture.draw) {
+		capture.scaleX = (double)capture.width / width;
+		capture.scaleY = -(double)capture.height / height;
+	}
+	return capture;
+}
+
+@noThrow
+int uiKitRefresh(long fps) { return fps > 0L && fps <= 2147483L ? (int)(fps * 1000L) : 120000; }
+
+struct UIKitRefreshRange {
+	float minimum;
+	float maximum;
+};
+
+@noThrow
+struct UIKitRefreshRange uiKitRefreshRange(long fps) {
+	struct UIKitRefreshRange range = {};
+	range.maximum = fps > 0L ? (float)fps : 60.0f;
+	range.minimum = range.maximum < 60.0f ? range.maximum : 60.0f;
+	return range;
+}
+
+// The display link reflects adaptive refresh. Use the screen maximum
+// only when the link supplied no plausible interval.
+@noThrow
+void uiKitDisplayFrame(unsigned int window, unsigned long long sequence, double timestamp, double target,
+		long fps, double scale) {
+	int rate = uiKitRefresh(fps);
+	double interval = target - timestamp;
+	if (interval >= 0.002 && interval <= 0.1) {
+		int measured = (int)llround(1000.0 / interval);
+		if (measured >= 10000 && measured <= 500000) { rate = measured; }
+	}
+	struct BtrcShimEvent event = {};
+	event.type = BTRC_SHIM_EVENT_DISPLAY_FRAME;
+	event.window = window;
+	event.frameTimestampNs = timestamp > 0.0 ? (unsigned long long)(timestamp * 1000000000.0) : 0ULL;
+	event.frameTargetTimestampNs = target > timestamp
+		? (unsigned long long)(target * 1000000000.0)
+		: event.frameTimestampNs + (unsigned long long)(1000000000000.0 / (double)rate);
+	event.frameRefreshRateMillihertz = rate;
+	event.frameDisplayScale = uiKitScale(scale);
+	event.frameSequence = sequence;
+	btrcUIKitPush(&event, null);
+}
+
+struct UIKitDynamicRange {
+	bool enabled;
+	bool extendedSpace;
+};
+
+@noThrow
+bool uiKitExtended(const struct UIKitDynamicRange* range) {
+	return range->enabled || range->extendedSpace;
+}
+
+@noThrow
+double uiKitHeadroom(double value) { return value > 1.0 ? value : 1.0; }
+
+struct UIKitTextRun {
+	int width;
+	int height;
+	double baseline;
+	size_t count;
+};
+
+@noThrow
+struct UIKitTextRun uiKitMeasure(double advance, double ascent, double descent, int lineHeight) {
+	struct UIKitTextRun run = {};
+	double width = ceil(advance);
+	double rows = ceil(ascent + descent);
+	double height = (double)lineHeight > rows ? (double)lineHeight : rows;
+	if (!(width <= 4096.0 && height > 0.0 && height <= 4096.0)) { return run; }
+	run.width = width < 1.0 ? 1 : (int)width;
+	run.height = (int)height;
+	run.baseline = (height - rows) * 0.5 + descent;
+	run.count = (size_t)run.width * (size_t)run.height;
+	return run;
+}
+
+@noThrow
+unsigned char* uiKitTextPixels(const unsigned char* coverage, struct UIKitTextRun run) {
+	Span<const unsigned char> mask = Span(coverage, run.count);
+	size_t bytes = run.count * (size_t)4;
+	unsigned char* pixels = (unsigned char*)malloc(bytes);
+	if (pixels == null) { return null; }
+	Span<unsigned char> rgba = Span(pixels, bytes);
+	for (size_t i = 0; i < mask.length; i++) {
+		size_t offset = i * (size_t)4;
+		rgba.trySet(offset, (unsigned char)255);
+		rgba.trySet(offset + (size_t)1, (unsigned char)255);
+		rgba.trySet(offset + (size_t)2, (unsigned char)255);
+		rgba.trySet(offset + (size_t)3, mask.getOr(i, (unsigned char)0));
+	}
+	return pixels;
+}
+
+enum { UIKIT_PENDING = 0, UIKIT_PICKED = 1, UIKIT_CANCELLED = 2, UIKIT_FAILED = 3, UIKIT_UNAVAILABLE = 4 };
+struct UIKitPath {
+	char* text;
+};
+
+struct UIKitSelection {
+	int state;
+	bool folder;
+	struct UIKitPath* paths;
+	int count;
+};
+
+@noThrow
+void uiKitFreePaths(Span<struct UIKitPath> paths) {
+	struct UIKitPath empty = {};
+	for (size_t i = 0; i < paths.length; i++) {
+		struct UIKitPath path = paths.getOr(i, empty);
+		free(path.text);
+	}
+}
+
+@noThrow
+void uiKitClearPaths(struct UIKitSelection* selection) {
+	uiKitFreePaths(Span(selection->paths, (size_t)selection->count));
+	free(selection->paths);
+	selection->paths = null;
+	selection->count = 0;
+}
+
+@noThrow
+void uiKitCancel(struct UIKitSelection* selection) {
+	if (selection->state == UIKIT_PENDING) { selection->state = UIKIT_CANCELLED; }
+}
+
+@noThrow
+bool uiKitCopyPaths(Span<struct UIKitPath> paths, void* urls, bool folder) {
+	for (size_t i = 0; i < paths.length; i++) {
+		const char* path = uiKitPickedPath(urls, (int)i, folder);
+		if (path == null || path[0] == 0) {
+			btrcUIKitFail("iOS document picker returned an invalid path");
+			return false;
+		}
+		struct UIKitPath copy = {};
+		copy.text = strdup(path);
+		if (copy.text == null) {
+			btrcUIKitFail("out of memory copying picked files");
+			return false;
+		}
+		paths.trySet(i, copy);
+	}
+	return true;
+}
+
+@noThrow
+void uiKitPicked(struct UIKitSelection* selection, void* urls, size_t count) {
+	if (selection->state != UIKIT_PENDING) { return; }
+	selection->state = UIKIT_FAILED;
+	if (count == (size_t)0) { btrcUIKitFail("iOS document picker returned no files"); return; }
+	if (count > (size_t)2147483647) { btrcUIKitFail("too many picked files"); return; }
+	selection->paths = (struct UIKitPath*)calloc(count, sizeof(struct UIKitPath));
+	if (selection->paths == null) { btrcUIKitFail("out of memory copying picked files"); return; }
+	selection->count = (int)count;
+	if (!uiKitCopyPaths(Span(selection->paths, count), urls, selection->folder)) {
+		uiKitClearPaths(selection);
+		return;
+	}
+	selection->state = UIKIT_PICKED;
+}
+
+@noThrow
+const char* uiKitPathAt(const struct UIKitSelection* selection, int index) {
+	Span<struct UIKitPath> paths = Span(selection->paths, (size_t)selection->count);
+	struct UIKitPath empty = {};
+	struct UIKitPath path = paths.getOr((size_t)index, empty);
+	return path.text != null ? path.text : "";
+}
+
+@noThrow
+const char* uiKitLabel(const char* label, const char* fallback) {
+	return label != null && label[0] != 0 ? label : fallback;
+}
+
+@noThrow
+size_t uiKitButtonCount(int count, size_t labels) {
+	size_t wanted = count > 0 ? (size_t)count : (size_t)1;
+	return wanted < labels ? wanted : labels;
+}
+
+@noThrow
+bool uiKitSceneReady(const struct UIKitScene* scene, double now) { return scene->active && now - scene->activeSince >= 1.0; }

@@ -10,7 +10,9 @@
 !src/compiler/
 !src/compiler/native_readers/
 !src/compiler/native_readers/NativeHeaderReader.cpp
+!src/compiler/native_readers/NativeHeaderReaderPolicy.generated.h
 !src/compiler/native_readers/JavaClassReader.c
+!src/compiler/native_readers/JavaClassPolicy.generated.h
 !src/compiler/python/
 !src/compiler/python/**
 !src/tools/

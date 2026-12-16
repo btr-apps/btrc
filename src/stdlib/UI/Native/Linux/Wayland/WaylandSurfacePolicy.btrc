@@ -1,0 +1,134 @@
+@noThrow void free(void* address);
+@noThrow void* calloc(size_t count, size_t size);
+@noThrow long long llround(double x);
+@noThrow void installDetach(struct BtrcShimWindow* window);
+@noThrow bool surfaceSource(struct BtrcWaylandGPUView* view, struct BtrcGpuSurfaceSource* source);
+@noThrow void btrcWaylandGPUViewDestroy(struct BtrcWaylandGPUView* view);
+@noThrow struct BtrcWaylandGPUView* btrcWaylandWindowAttachGPU(struct BtrcWaylandWindow* window, int x, int y);
+@noThrow bool btrcWaylandGPUViewPlaceBelowParent(struct BtrcWaylandGPUView* view);
+@noThrow void btrcWaylandSceneDamageAll(struct BtrcShimWindow* window);
+@noThrow bool btrcWaylandScenePresent(struct BtrcShimWindow* window);
+@noThrow bool btrcWaylandGPUViewMove(struct BtrcWaylandGPUView* view, int x, int y);
+
+struct BtrcShimChildSurface {
+	struct BtrcShimWindow* window;
+	struct BtrcWaylandGPUView* view;
+	struct BtrcShimChildSurface* next;
+	int x;
+	int y;
+	int width;
+	int height;
+	bool visible;
+	bool placed;
+};
+
+@noThrow
+void detachChildSurfaces(struct BtrcShimWindow* window) {
+	struct BtrcShimChildSurface* cur = (struct BtrcShimChildSurface*)window->childSurfaces;
+	while (cur) {
+		struct BtrcShimChildSurface* next = cur->next;
+		cur->next = null;
+		cur->window = null;
+		if (cur->view) {
+			btrcWaylandGPUViewDestroy(cur->view);
+			cur->view = null;
+		}
+		cur = next;
+	}
+	window->childSurfaces = null;
+}
+
+@noThrow
+bool btrcShimWindowSurfaceSource(struct BtrcShimWindow* window, struct BtrcGpuSurfaceSource* source) {
+	if (!window || !source) { return false; }
+	struct BtrcWaylandGPUView* child = window->gpu;
+	if (!child) {
+		child = btrcWaylandWindowAttachGPU(window->native, 0, 0);
+		if (!child) { return false; }
+		if (!btrcWaylandGPUViewPlaceBelowParent(child)) { btrcWaylandGPUViewDestroy(child); return false; }
+		window->gpu = child;
+		btrcWaylandSceneDamageAll(window);
+		if (!btrcWaylandScenePresent(window)) {
+			window->gpu = null;
+			btrcWaylandGPUViewDestroy(child);
+			return false;
+		}
+	}
+	return surfaceSource(child, source);
+}
+
+@noThrow
+struct BtrcShimChildSurface* btrcShimChildSurfaceCreate(struct BtrcShimWindow* window) {
+	if (!window || !window->native) { return null; }
+	struct BtrcWaylandGPUView* view = btrcWaylandWindowAttachGPU(window->native, 0, 0);
+	if (!view) { return null; }
+	/* Placed directly below the parent overlay surface: above the window's
+	 * background GPU surface and below the parent's control layer. */
+	if (!btrcWaylandGPUViewPlaceBelowParent(view)) {
+		btrcWaylandGPUViewDestroy(view);
+		return null;
+	}
+	struct BtrcShimChildSurface* child = (struct BtrcShimChildSurface*)calloc(1, sizeof(struct BtrcShimChildSurface));
+	if (!child) {
+		btrcWaylandGPUViewDestroy(view);
+		return null;
+	}
+	child->window = window;
+	child->view = view;
+	child->next = (struct BtrcShimChildSurface*)window->childSurfaces;
+	window->childSurfaces = child;
+	installDetach(window);
+	return child;
+}
+
+@noThrow
+bool btrcShimChildSurfaceSource(struct BtrcShimChildSurface* surface, struct BtrcGpuSurfaceSource* source) {
+	if (!surface || !source || !surface->view) { return false; }
+	return surfaceSource(surface->view, source);
+}
+
+@noThrow
+void btrcShimChildSurfacePlace(struct BtrcShimChildSurface* surface, double x, double y, double width, double height, bool visible) {
+	if (!surface || !surface->view || !surface->window) { return; }
+	int ix = (int)llround(x);
+	int iy = (int)llround(y);
+	int iw = width > 0.0 ? (int)llround(width) : 0;
+	int ih = height > 0.0 ? (int)llround(height) : 0;
+	bool shown = visible && iw > 0 && ih > 0;
+	if (surface->placed && surface->visible == shown && (!shown || (surface->x == ix && surface->y == iy && surface->width == iw && surface->height == ih))) {
+		return;
+	}
+	surface->x = ix;
+	surface->y = iy;
+	surface->width = iw;
+	surface->height = ih;
+	surface->visible = shown;
+	surface->placed = true;
+	/* Keep the subsurface at its logical origin when visible, or parked far
+	 * off-canvas when hidden so it never peeks through adjacent holes. */
+	if (shown) {
+		btrcWaylandGPUViewPlaceBelowParent(surface->view);
+		btrcWaylandGPUViewMove(surface->view, ix, iy);
+	} else {
+		btrcWaylandGPUViewMove(surface->view, -16384, -16384);
+	}
+}
+
+@noThrow
+void btrcShimChildSurfaceDestroy(struct BtrcShimChildSurface* surface) {
+	if (!surface) { return; }
+	if (surface->window) {
+		struct BtrcShimChildSurface* head = (struct BtrcShimChildSurface*)surface->window->childSurfaces;
+		if (head == surface) { surface->window->childSurfaces = surface->next; }
+		else {
+			while (head != null && head->next != surface) { head = head->next; }
+			if (head) { head->next = surface->next; }
+		}
+		surface->window = null;
+	}
+	if (surface->view) {
+		btrcWaylandGPUViewDestroy(surface->view);
+		surface->view = null;
+	}
+	free(surface);
+}

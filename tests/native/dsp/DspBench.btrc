@@ -18,18 +18,18 @@ double medianMicroseconds(Vector<double> trials) {
 	return sorted.get(sorted.length / 2);
 }
 
-double detectTime(PitchDetector detector, const float* samples, int trials, int repeats) {
+double detectTime(PitchDetector detector, Span<const float> samples, int trials, int repeats) {
 	var view = detector.view();
 	Vector<double> elapsed = [];
 	double sink = 0.0;
 	for (int trial = 0; trial < trials; trial++) {
 		long long start = MonotonicClock.nanoseconds();
 		for (int repeat = 0; repeat < repeats; repeat++) {
-			sink += (double)PitchDetectors.detect(view, samples, 2048).hz;
+			sink += (double)PitchDetectors.detect(view, samples).hz;
 		}
 		elapsed.push((double)(MonotonicClock.nanoseconds() - start) / (double)repeats / 1000.0);
 	}
-	var estimate = detector.detect(samples, 2048);
+	var estimate = detector.detect(samples);
 	if (!estimate.voiced || fabs((double)estimate.hz - 196.0) > 0.5 || !(sink > 0.0)) { throw "Incorrect detector result"; }
 	return medianMicroseconds(elapsed);
 }
@@ -53,11 +53,11 @@ double fftTime(RealFft fft, bool correlate, int trials, int repeats) {
 					work[i] = samples[i];
 					work[2048 + i] = 0.0f;
 				}
-				RealFfts.forward(view, work, spectrum);
-				RealFfts.correlate(view, spectrum, spectrum, work);
+				RealFfts.forward(view, Span(work), Span(spectrum));
+				RealFfts.correlate(view, Span(spectrum), Span(spectrum), Span(work));
 				sink += (double)work[100];
 			} else {
-				RealFfts.forward(view, samples, spectrum);
+				RealFfts.forward(view, Span(samples), Span(spectrum));
 				sink += (double)spectrum[2];
 			}
 		}
@@ -72,7 +72,7 @@ void stretchCallbacks(DspInstructionSet isa, bool quick) {
 	var stretch = TimeStretcher(TimeStretchOptions(48000, 2, 128), isa);
 	var view = stretch.view();
 	var source = new OwnedBuffer<float>((size_t)(2 * stretch.capacityFrames()));
-	float* input = source.borrow();
+	var input = source.asSpan();
 	float tone[8192];
 	float output[256];
 	for (int i = 0; i < 8192; i++) {
@@ -92,7 +92,7 @@ void stretchCallbacks(DspInstructionSet isa, bool quick) {
 			input[i * 2 + 1] = sample;
 		}
 		read += needed;
-		int written = TimeStretchers.process(view, input, needed, output, 128, 0.75);
+		int written = TimeStretchers.process(view, input.slice((size_t)0, (size_t)(2 * needed)), Span(output), 0.75);
 		double us = (double)(MonotonicClock.nanoseconds() - start) / 1000.0;
 		if (written != 128 || !(fabsf(output[0]) <= 1.0f)) { throw "Invalid stretch output"; }
 		if (call >= 0) { elapsed.push(us); total += us; }
@@ -149,8 +149,8 @@ int main(Vector<string> args) {
 		}
 		stretchCallbacks(isa, quick);
 		int calls = quick ? 1 : 500;
-		double yin = detectTime(PitchDetector(yinOptions, isa), samples, trials, calls);
-		double mpm = detectTime(PitchDetector(PitchDetectorOptions(48000, 2048), isa), samples, trials, calls);
+		double yin = detectTime(PitchDetector(yinOptions, isa), Span(samples), trials, calls);
+		double mpm = detectTime(PitchDetector(PitchDetectorOptions(48000, 2048), isa), Span(samples), trials, calls);
 		if (isa == DSP_INSTRUCTION_SET_SCALAR) { scalarYin = yin; scalarMpm = mpm; }
 		printf("PitchDetector ISA %d, YIN %.2f us, MPM %.2f us\n", code, yin, mpm);
 		if (yin > 0.0 && mpm > 0.0 && !quick) {

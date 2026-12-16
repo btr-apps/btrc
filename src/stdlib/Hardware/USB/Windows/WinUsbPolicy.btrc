@@ -1,0 +1,131 @@
+//! Match the WinUSB service and a complete VID/PID token, then choose
+//! the first interface path in ordinal order across all registered GUIDs.
+@noThrow void free(void* block);
+@noThrow size_t wcslen(const uint16_t* value);
+@noThrow int wcscmp(const uint16_t* left, const uint16_t* right);
+@noThrow int winPrefixCompare(const uint16_t* left, const uint16_t* right, size_t count);
+@noThrow uint16_t* winDuplicate(const uint16_t* value);
+@noThrow bool winDevices(void* search, int vendor, int product, uint16_t* prefix);
+@noThrow void winEndDevices(void* search);
+@noThrow bool winNextDevice(void* search, unsigned int index);
+@noThrow bool winService(void* search);
+@noThrow uint16_t* winHardwareIds(void* search);
+@noThrow void* winKey(void* search);
+@noThrow uint16_t* winGuids(void* key, bool plural);
+@noThrow void winEndKey(void* key);
+@noThrow bool winPaths(void* search, uint16_t* guid);
+@noThrow bool winNextPath(void* search, unsigned int index);
+@noThrow void* winPath(void* search, const uint16_t** candidate);
+@noThrow void winEndPaths(void* search);
+@noThrow char* winText(const uint16_t* path);
+@noThrow int winNumber(void* claim);
+@noThrow void* winAssociated(void* primary, int index);
+@noThrow bool usbDropInterface(void* claim);
+@noThrow int winEndpoints(void* claim);
+@noThrow int winPipe(void* claim, int index, int* kind);
+@noThrow int winWait(void* operation, int timeout);
+@noThrow void winCancel(void* device, void* operation);
+@noThrow long long winResult(void* primary, void* operation);
+@noThrow void winEndOperation(void* operation);
+
+@noThrow
+bool winMatches(void* search, const uint16_t* prefix) {
+	if (!winService(search)) { return false; }
+	uint16_t* ids = winHardwareIds(search);
+	if (ids == null) { return false; }
+	size_t length = wcslen(prefix);
+	const uint16_t* current = ids;
+	bool found = false;
+	while (current[0] != (uint16_t)0) {
+		if (winPrefixCompare(current, prefix, length) == 0 &&
+			(current[length] == (uint16_t)0 || current[length] == (uint16_t)38)) {
+			found = true;
+			break;
+		}
+		current = current + wcslen(current) + (size_t)1;
+	}
+	free(ids);
+	return found;
+}
+
+@noThrow
+uint16_t* winChoosePath(void* search, uint16_t* guid, uint16_t* first) {
+	if (!winPaths(search, guid)) { return first; }
+	for (unsigned int i = 0U; winNextPath(search, i); i++) {
+		const uint16_t* candidate = null;
+		void* detail = winPath(search, &candidate);
+		if (candidate != null && (first == null || wcscmp(candidate, first) < 0)) {
+			uint16_t* copy = winDuplicate(candidate);
+			if (copy != null) {
+				free(first);
+				first = copy;
+			}
+		}
+		free(detail);
+	}
+	winEndPaths(search);
+	return first;
+}
+
+@noThrow
+char* winFind(void* search, int vendor, int product) {
+	if (vendor < 0 || vendor > 65535 || product < 0 || product > 65535) { return null; }
+	uint16_t prefix[32];
+	if (!winDevices(search, vendor, product, prefix)) { return null; }
+	uint16_t* path = null;
+	for (unsigned int i = 0U; winNextDevice(search, i); i++) {
+		if (!winMatches(search, prefix)) { continue; }
+		void* key = winKey(search);
+		if (key == null) { continue; }
+		uint16_t* guids = winGuids(key, true);
+		if (guids == null) { guids = winGuids(key, false); }
+		winEndKey(key);
+		uint16_t* item = guids;
+		while (item != null && item[0] != (uint16_t)0) {
+			path = winChoosePath(search, item, path);
+			item = item + wcslen(item) + (size_t)1;
+		}
+		free(guids);
+	}
+	winEndDevices(search);
+	if (path == null) { return null; }
+	char* location = winText(path);
+	free(path);
+	return location;
+}
+
+@noThrow
+void* usbGetInterface(void* primary, int number) {
+	if (winNumber(primary) == number) { return primary; }
+	for (int i = 0; i < 255; i++) {
+		void* claim = winAssociated(primary, i);
+		if (claim == null) { break; }
+		if (winNumber(claim) == number) { return claim; }
+		usbDropInterface(claim);
+	}
+	return null;
+}
+
+@noThrow
+void* usbGetPipe(void* claim, int endpoint, int* kind) {
+	int count = winEndpoints(claim);
+	for (int i = 0; i < count; i++) {
+		if (winPipe(claim, i, kind) == endpoint) { return claim; }
+	}
+	return null;
+}
+
+// A cancellation request does not return the overlapped record or the
+// caller's data. Always drain a pending request before releasing the event.
+@noThrow
+long long winFinish(void* device, void* primary, void* operation, int state, long long bytes, int timeout) {
+	long long result = state > 0 ? bytes : (long long)state;
+	if (state == 0) {
+		int status = winWait(operation, timeout);
+		if (status != 0) { winCancel(device, operation); }
+		result = winResult(primary, operation);
+		if (status != 0) { result = (long long)status; }
+	}
+	winEndOperation(operation);
+	return result;
+}

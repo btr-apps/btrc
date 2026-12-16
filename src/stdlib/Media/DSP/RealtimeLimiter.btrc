@@ -361,18 +361,13 @@ class RealtimeLimiter {
 	/// one meter interval. Invalid spans leave state and audio unchanged.
 	@realtime
 	class bool processBlock(struct RealtimeLimiterState* s, Span<float> interleaved, int channels, int frames) {
-		if (s == null || (channels != 1 && channels != 2) || frames < 0) { return false; }
-		if (!interleaved.isValid() || (size_t)frames * (size_t)channels > interleaved.length()) { return false; }
+		if (s == null || !EffectFrames.fits(interleaved, channels, frames)) { return false; }
 		RealtimeLimiter.beginBlock(s);
 		for (int i = 0; i < frames; i++) {
-			size_t off = (size_t)i * (size_t)channels;
-			float left = 0.0f;
-			interleaved.tryGet(off, &left);
-			float right = left;
-			if (channels == 2) { interleaved.tryGet(off + (size_t)1, &right); }
-			struct EffectStereoFrame y = RealtimeLimiter.processFrame(s, left, right);
-			interleaved.trySet(off, y.left);
-			if (channels == 2) { interleaved.trySet(off + (size_t)1, y.right); }
+			size_t offset = (size_t)i * (size_t)channels;
+			var input = EffectFrames.read(interleaved, offset, channels);
+			var output = RealtimeLimiter.processFrame(s, input.left, input.right);
+			EffectFrames.write(interleaved, offset, channels, output);
 		}
 		return true;
 	}

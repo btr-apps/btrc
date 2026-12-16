@@ -44,7 +44,7 @@ class JPEGTransform {
 	// The 8-point inverse DCT in the 13-bit fixed-point basis used by the
 	// integer decoder. The column pass retains two fractional bits. Rounding
 	// each pass to its specified precision also makes results CPU independent.
-	public void inverseBlock(unsigned char* out, int* coefficients, int* steps) {
+	public void inverseBlock(Span<unsigned char> out, Span<const int> coefficients, Span<const int> steps) {
 		static const int basis[64] = {
 			8192, 11363, 10703, 9633, 8192, 6437, 4433, 2260,
 			8192, 9633, 4433, -2259, -8192, -11362, -10704, -6436,
@@ -76,7 +76,7 @@ class JPEGTransform {
 	}
 
 	// Exact 2x2 box-averaged 8x8 inverse DCT for 1/4-scale preview decoding.
-	public void inverseBlock2x2(unsigned char* out, int outStride, int* coefficients, int* steps) {
+	public void inverseBlock2x2(Span<unsigned char> out, int outStride, Span<const int> coefficients, Span<const int> steps) {
 		static const int activeZZ[25] = {
 			0, 1, 6, 15, 28,
 			2, 4, 13, 26, 42,
@@ -116,7 +116,7 @@ class JPEGTransform {
 	// times cos(u pi / 16), so each 4x4 output is the average of the 2x2
 	// pixels a full decode would give, before rounding. 14-bit fixed point;
 	// the row pass keeps four fractional bits.
-	public void inverseBlock4x4(unsigned char* out, int outStride, int* coefficients, int* steps) {
+	public void inverseBlock4x4(Span<unsigned char> out, int outStride, Span<const int> coefficients, Span<const int> steps) {
 		static const int basis[32] = {
 			5793, 7423, 5352, 2607, 0, -1742, -2217, -1477,
 			5793, 3075, -5352, -6293, 0, 4205, 2217, -612,

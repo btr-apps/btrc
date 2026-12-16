@@ -2,8 +2,7 @@
 #import "AppKit.h"
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
-#include <math.h>
-#include <stdint.h>
+#include "AppKitControlsPolicy.generated.h"
 
 /* ── Tinted NSProgressIndicator overlay ─────────────────────────────────── */
 
@@ -22,7 +21,7 @@ static const void *kBtrcSpinnerRunningKey = &kBtrcSpinnerRunningKey;
 @interface BtrcTintedSpinnerView : NSView {
 	NSColor *_color;
 	BOOL _running;
-	int _phase;
+	BtrcSpinner _spinner;
 	NSTimer *_timer;
 	BtrcSpinnerTimerTarget *_timerTarget;
 }
@@ -46,7 +45,6 @@ static const void *kBtrcSpinnerRunningKey = &kBtrcSpinnerRunningKey;
 		self.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
 		_color = [[NSColor labelColor] retain];
 		_running = NO;
-		_phase = 0;
 		_timer = nil;
 		_timerTarget = nil;
 		self.hidden = YES;
@@ -71,7 +69,7 @@ static const void *kBtrcSpinnerRunningKey = &kBtrcSpinnerRunningKey;
 	if (!_running || self.window == nil || _timer != nil) { return; }
 	_timerTarget = [[BtrcSpinnerTimerTarget alloc] init];
 	_timerTarget->_view = self;
-	_timer = [[NSTimer timerWithTimeInterval:(1.0 / 12.0)
+	_timer = [[NSTimer timerWithTimeInterval:btrcSpinnerInterval()
 	                                  target:_timerTarget
 	                                selector:@selector(tick:)
 	                                userInfo:nil
@@ -119,7 +117,7 @@ static const void *kBtrcSpinnerRunningKey = &kBtrcSpinnerRunningKey;
 }
 
 - (void)advancePhase {
-	_phase = (_phase + 1) % 12;
+	btrcSpinnerTick(&_spinner);
 	[self setNeedsDisplay:YES];
 }
 
@@ -127,31 +125,20 @@ static const void *kBtrcSpinnerRunningKey = &kBtrcSpinnerRunningKey;
 	(void)dirtyRect;
 	if (!_running || _color == nil) { return; }
 	NSRect bounds = self.bounds;
-	CGFloat side = fmin(bounds.size.width, bounds.size.height);
-	if (side < 4.0) { return; }
-	CGFloat cx = NSMidX(bounds);
-	CGFloat cy = NSMidY(bounds);
-	CGFloat outerR = side * 0.44;
-	CGFloat innerR = side * 0.22;
-	CGFloat strokeWidth = fmax(1.5, side * 0.095);
-	const int spokes = 12;
-	const double twoPi = 6.28318530717958647692;
-	CGFloat baseAlpha = [_color alphaComponent];
-
-	for (int i = 0; i < spokes; i++) {
-		int age = (i - _phase + spokes) % spokes;
-		double frac = 0.22 + 0.78 * ((double)(spokes - 1 - age) / (double)(spokes - 1));
-		double angle = twoPi * ((double)i / (double)spokes);
-		CGFloat cosA = (CGFloat)cos(angle);
-		CGFloat sinA = (CGFloat)sin(angle);
-		NSBezierPath *path = [NSBezierPath bezierPath];
-		[path setLineWidth:strokeWidth];
-		[path setLineCapStyle:NSLineCapStyleRound];
-		[path moveToPoint:NSMakePoint(cx + innerR * cosA, cy + innerR * sinA)];
-		[path lineToPoint:NSMakePoint(cx + outerR * cosA, cy + outerR * sinA)];
-		[[_color colorWithAlphaComponent:baseAlpha * (CGFloat)frac] setStroke];
-		[path stroke];
+	if (!btrcSpinnerFit(&_spinner, NSMidX(bounds), NSMidY(bounds), NSWidth(bounds), NSHeight(bounds))) { return; }
+	CGContextRef context = [NSGraphicsContext currentContext].CGContext;
+	if (context == NULL) { return; }
+	CGContextSaveGState(context);
+	CGContextSetStrokeColorWithColor(context, _color.CGColor);
+	CGContextSetLineWidth(context, _spinner.stroke);
+	CGContextSetLineCap(context, kCGLineCapRound);
+	for (int i = 0; i < BTRC_SPINNER_SPOKES; i++) {
+		const BtrcSpoke *spoke = &_spinner.spokes[i];
+		CGPoint line[] = {{spoke->x, spoke->y}, {spoke->endX, spoke->endY}};
+		CGContextSetAlpha(context, btrcSpinnerAlpha(&_spinner, i));
+		CGContextStrokeLineSegments(context, line, 2);
 	}
+	CGContextRestoreGState(context);
 }
 
 @end
@@ -224,30 +211,22 @@ static const void *kBtrcSpinnerRunningKey = &kBtrcSpinnerRunningKey;
 		[super drawBarInside:rect flipped:flipped];
 		return;
 	}
-	CGFloat barHeight = 4.0;
-	CGFloat barY = NSMidY(rect) - barHeight * 0.5;
-	NSRect trackRect = NSMakeRect(rect.origin.x, barY, rect.size.width, barHeight);
-	CGFloat radius = barHeight * 0.5;
-	CGFloat dim = self.isEnabled ? 1.0 : 0.45;
-
+	NSRect knob = [self knobRectFlipped:flipped];
+	BtrcSliderBar bar = btrcSliderBar(NSMinX(rect), NSMidY(rect), NSWidth(rect), NSMidX(knob), self.isEnabled);
+	NSRect trackRect = NSMakeRect(NSMinX(rect), bar.y, NSWidth(rect), bar.height);
 	NSColor *inactive = _hasTrack && _trackColor != nil
 		? _trackColor
 		: [NSColor colorWithSRGBRed:0.5 green:0.5 blue:0.5 alpha:0.35];
-	[[inactive colorWithAlphaComponent:[inactive alphaComponent] * dim] setFill];
-	[[NSBezierPath bezierPathWithRoundedRect:trackRect xRadius:radius yRadius:radius] fill];
+	[[inactive colorWithAlphaComponent:[inactive alphaComponent] * bar.opacity] setFill];
+	[[NSBezierPath bezierPathWithRoundedRect:trackRect xRadius:bar.radius yRadius:bar.radius] fill];
 
-	NSRect knob = [self knobRectFlipped:flipped];
-	CGFloat fillWidth = (knob.origin.x + knob.size.width * 0.5) - trackRect.origin.x;
-	if (fillWidth < 0.0) { fillWidth = 0.0; }
-	if (fillWidth > trackRect.size.width) { fillWidth = trackRect.size.width; }
-
-	if (fillWidth > 0.5) {
+	if (bar.fill > 0.0) {
 		NSColor *active = _hasAccent && _accentColor != nil
 			? _accentColor
 			: [NSColor controlAccentColor];
-		[[active colorWithAlphaComponent:[active alphaComponent] * dim] setFill];
-		NSRect activeRect = NSMakeRect(trackRect.origin.x, barY, fillWidth, barHeight);
-		[[NSBezierPath bezierPathWithRoundedRect:activeRect xRadius:radius yRadius:radius] fill];
+		[[active colorWithAlphaComponent:[active alphaComponent] * bar.opacity] setFill];
+		NSRect activeRect = NSMakeRect(NSMinX(rect), bar.y, bar.fill, bar.height);
+		[[NSBezierPath bezierPathWithRoundedRect:activeRect xRadius:bar.radius yRadius:bar.radius] fill];
 	}
 }
 
@@ -267,12 +246,8 @@ static const void *kBtrcSpinnerRunningKey = &kBtrcSpinnerRunningKey;
 	NSImage *_sourceImage;
 	CGImageRef _cachedCGImage;
 	CALayer *_cropLayer;
-	BOOL _hasSourceRect;
+	BtrcCrop _crop;
 	BOOL _cropLayerImageDirty;
-	double _cropX;
-	double _cropY;
-	double _cropW;
-	double _cropH;
 }
 - (void)btrcApplySourceRectX:(double)x y:(double)y width:(double)width height:(double)height;
 - (void)btrcResetSourceRect;
@@ -286,12 +261,8 @@ static const void *kBtrcSpinnerRunningKey = &kBtrcSpinnerRunningKey;
 		_sourceImage = nil;
 		_cachedCGImage = NULL;
 		_cropLayer = nil;
-		_hasSourceRect = NO;
 		_cropLayerImageDirty = NO;
-		_cropX = 0.0;
-		_cropY = 0.0;
-		_cropW = 1.0;
-		_cropH = 1.0;
+		btrcCropReset(&_crop);
 	}
 	return self;
 }
@@ -325,12 +296,13 @@ static const void *kBtrcSpinnerRunningKey = &kBtrcSpinnerRunningKey;
 }
 
 - (void)btrcSyncCropLayer {
-	if (!_hasSourceRect) {
+	if (!_crop.active) {
 		if (_cropLayer != nil) {
 			[CATransaction begin];
 			[CATransaction setDisableActions:YES];
 			_cropLayer.hidden = YES;
 			_cropLayer.contents = nil;
+			_cropLayerImageDirty = YES;
 			[CATransaction commit];
 		}
 		return;
@@ -356,32 +328,21 @@ static const void *kBtrcSpinnerRunningKey = &kBtrcSpinnerRunningKey;
 	if (_cachedCGImage == NULL) {
 		_cropLayer.hidden = YES;
 		_cropLayer.contents = nil;
+		_cropLayerImageDirty = YES;
 	} else {
 		if (_cropLayerImageDirty) {
 			_cropLayer.contents = (id)_cachedCGImage;
 			_cropLayerImageDirty = NO;
 		}
-		double imgW = (double)CGImageGetWidth(_cachedCGImage);
-		double imgH = (double)CGImageGetHeight(_cachedCGImage);
-		double srcW = imgW * _cropW;
-		double srcH = imgH * _cropH;
 		NSRect bounds = self.bounds;
-		double bw = (double)bounds.size.width;
-		double bh = (double)bounds.size.height;
-		if (srcW > 0.0 && srcH > 0.0 && bw > 0.0 && bh > 0.0) {
-			double fit = fmin(bw / srcW, bh / srcH);
-			double tw = srcW * fit;
-			double th = srcH * fit;
-			double tx = (bw - tw) * 0.5;
-			double ty = (bh - th) * 0.5;
-			_cropLayer.frame = CGRectMake((CGFloat)tx, (CGFloat)ty, (CGFloat)tw, (CGFloat)th);
-			BOOL flipped = [_cropLayer contentsAreFlipped];
-			double cy = flipped ? _cropY : (1.0 - _cropY - _cropH);
-			_cropLayer.contentsRect = CGRectMake((CGFloat)_cropX, (CGFloat)cy, (CGFloat)_cropW, (CGFloat)_cropH);
-			_cropLayer.hidden = NO;
-		} else {
-			_cropLayer.hidden = YES;
+		BtrcCropFrame frame;
+		BOOL visible = btrcCropFit(&_crop, CGImageGetWidth(_cachedCGImage), CGImageGetHeight(_cachedCGImage),
+			NSWidth(bounds), NSHeight(bounds), [_cropLayer contentsAreFlipped], &frame);
+		if (visible) {
+			_cropLayer.frame = CGRectMake(frame.x, frame.y, frame.width, frame.height);
+			_cropLayer.contentsRect = CGRectMake(_crop.x, frame.contentsY, _crop.width, _crop.height);
 		}
+		_cropLayer.hidden = !visible;
 	}
 	[CATransaction commit];
 }
@@ -397,7 +358,7 @@ static const void *kBtrcSpinnerRunningKey = &kBtrcSpinnerRunningKey;
 		_cachedCGImage = NULL;
 	}
 	_cropLayerImageDirty = YES;
-	if (_hasSourceRect) {
+	if (_crop.active) {
 		[super setImage:nil];
 		[self btrcSyncCropLayer];
 	} else {
@@ -407,39 +368,28 @@ static const void *kBtrcSpinnerRunningKey = &kBtrcSpinnerRunningKey;
 
 - (void)layout {
 	[super layout];
-	if (_hasSourceRect) { [self btrcSyncCropLayer]; }
+	if (_crop.active) { [self btrcSyncCropLayer]; }
 }
 
 - (void)setFrameSize:(NSSize)newSize {
 	[super setFrameSize:newSize];
-	if (_hasSourceRect) { [self btrcSyncCropLayer]; }
+	if (_crop.active) { [self btrcSyncCropLayer]; }
 }
 
 - (void)viewDidMoveToWindow {
 	[super viewDidMoveToWindow];
-	if (_hasSourceRect) { [self btrcSyncCropLayer]; }
+	if (_crop.active) { [self btrcSyncCropLayer]; }
 }
 
 - (void)btrcApplySourceRectX:(double)x y:(double)y width:(double)width height:(double)height {
-	if (_hasSourceRect && _cropX == x && _cropY == y && _cropW == width && _cropH == height) { return; }
-	_cropX = x;
-	_cropY = y;
-	_cropW = width;
-	_cropH = height;
-	if (!_hasSourceRect) {
-		_hasSourceRect = YES;
-		[super setImage:nil];
-	}
+	int change = btrcCropSet(&_crop, x, y, width, height);
+	if (change == BTRC_CROP_UNCHANGED) { return; }
+	if (change == BTRC_CROP_BEGIN) { [super setImage:nil]; }
 	[self btrcSyncCropLayer];
 }
 
 - (void)btrcResetSourceRect {
-	if (!_hasSourceRect) { return; }
-	_hasSourceRect = NO;
-	_cropX = 0.0;
-	_cropY = 0.0;
-	_cropW = 1.0;
-	_cropH = 1.0;
+	if (!btrcCropReset(&_crop)) { return; }
 	[self btrcSyncCropLayer];
 	[super setImage:_sourceImage];
 }
@@ -486,12 +436,12 @@ static const void *kBtrcSpinnerRunningKey = &kBtrcSpinnerRunningKey;
 }
 
 - (void)btrcSetLabel:(NSString *)label forSegment:(NSInteger)index {
-	if (index < 0 || index >= [self segmentCount]) { return; }
+	if (!btrcSegmentValid(index, [self segmentCount])) { return; }
 	[self setLabel:(label != nil ? label : @"") forSegment:index];
 }
 
 - (void)btrcSetSymbol:(NSString *)symbolName forSegment:(NSInteger)index {
-	if (index < 0 || index >= [self segmentCount]) { return; }
+	if (!btrcSegmentValid(index, [self segmentCount])) { return; }
 	if (symbolName == nil || [symbolName length] == 0) {
 		[self setImage:nil forSegment:index];
 		return;
@@ -507,12 +457,12 @@ static const void *kBtrcSpinnerRunningKey = &kBtrcSpinnerRunningKey;
 }
 
 - (void)btrcSetEnabled:(BOOL)enabled forSegment:(NSInteger)index {
-	if (index < 0 || index >= [self segmentCount]) { return; }
+	if (!btrcSegmentValid(index, [self segmentCount])) { return; }
 	[self setEnabled:enabled forSegment:index];
 }
 
 - (void)btrcSelectSegmentProgrammatic:(NSInteger)index {
-	if (index < 0 || index >= [self segmentCount]) {
+	if (!btrcSegmentValid(index, [self segmentCount])) {
 		[self setSelectedSegment:-1];
 		return;
 	}
@@ -520,7 +470,7 @@ static const void *kBtrcSpinnerRunningKey = &kBtrcSpinnerRunningKey;
 }
 
 - (BOOL)btrcActivateSegment:(NSInteger)index {
-	if (![self isEnabled] || index < 0 || index >= [self segmentCount] || ![self isEnabledForSegment:index]) { return NO; }
+	if (![self isEnabled] || !btrcSegmentValid(index, [self segmentCount]) || ![self isEnabledForSegment:index]) { return NO; }
 	[self setSelectedSegment:index];
 	if ([self action] != NULL && [self target] != nil) {
 		[self sendAction:[self action] to:[self target]];

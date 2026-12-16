@@ -1,0 +1,36 @@
+//! One mapping transaction for fixed records and snapshots. The host
+//! supplies storage for its atomic reference count and native handles.
+//! Failed opens and failed creates both release partial mappings.
+
+@noThrow int btrcShmPlatformNameValid(const char* name);
+@noThrow int btrcShmPlatformCreate(const char* name, size_t bytes, void* mapping, int* systemError);
+@noThrow int btrcShmPlatformCreateShared(size_t bytes, void* mapping, int* systemError);
+@noThrow int btrcShmPlatformOpen(const char* name, void* mapping, int* systemError);
+@noThrow int btrcShmPlatformOpenShared(int region, void* mapping, int* systemError);
+@noThrow void* shmAllocate(void** mapping);
+@noThrow void* shmFinish(void* endpoint, int error, int systemError);
+
+enum { RECORD_CREATE_NAMED, RECORD_CREATE_SHARED, RECORD_OPEN_NAMED, RECORD_OPEN_SHARED };
+enum { RECORD_BAD_NAME = 1, RECORD_BAD_CAPACITY = 2, RECORD_NO_MEMORY = 9 };
+
+@noThrow
+void* recordMap(int operation, const char* name, int region, size_t bytes) {
+	bool named = operation == RECORD_CREATE_NAMED || operation == RECORD_OPEN_NAMED;
+	bool create = operation == RECORD_CREATE_NAMED || operation == RECORD_CREATE_SHARED;
+	if (named && btrcShmPlatformNameValid(name) == 0) { return shmFinish(null, RECORD_BAD_NAME, 0); }
+	if (create && bytes == (size_t)0) { return shmFinish(null, RECORD_BAD_CAPACITY, 0); }
+	void* mapping = null;
+	void* endpoint = shmAllocate(&mapping);
+	if (endpoint == null) { return shmFinish(null, RECORD_NO_MEMORY, 0); }
+	int systemError = 0;
+	int error = 0;
+	if (create) {
+		error = named ? btrcShmPlatformCreate(name, bytes, mapping, &systemError)
+			: btrcShmPlatformCreateShared(bytes, mapping, &systemError);
+	} else {
+		error = named ? btrcShmPlatformOpen(name, mapping, &systemError)
+			: btrcShmPlatformOpenShared(region, mapping, &systemError);
+	}
+	if (error != 0) { return shmFinish(endpoint, error, systemError); }
+	return endpoint;
+}

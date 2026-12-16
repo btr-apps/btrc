@@ -156,11 +156,14 @@ def test_runtime_assets_are_cohesive_domains_with_no_behavior_outside_markers() 
         "GpuScalar.btrc",
         "GpuValues.btrc",
         "ProcessPolicy.btrc",
+        "Utf8.btrc",
         "OsPolicy.btrc",
         "ArcWeak.btrc",
         "ErrorPolicy.btrc",
         "ValueHash.btrc",
         "CycleOwners.btrc",
+        "ThreadPolicy.btrc",
+        "MutexPolicy.btrc",
         "CyclePolicy.btrc",
         "CycleGraph.btrc",
         "threads.c",
@@ -176,6 +179,9 @@ def test_runtime_assets_are_cohesive_domains_with_no_behavior_outside_markers() 
 
 def test_batch_collector_keeps_retirement_without_the_graph_walker() -> None:
     rows = {row.name: row for row in RUNTIME_HELPER_ROWS}
+    owner = rows["__btrc_cycle_has_owner"]
+    assert owner.c_source.startswith("#ifdef __BTRC_ARC_BIASED")
+    assert "__btrc_arc_callback_types" in owner.depends_on
     for name in ("cycle_due", "cycle_grow_vertices", "cycle_owner_push", "cycle_defer_exit", "cycle_advance"):
         row = rows["__btrc_" + name]
         assert row.batch_c_source == ""
@@ -364,13 +370,14 @@ def test_required_runtime_dependency_edges_live_in_the_manifest() -> None:
         "__btrc_string_batch_retain": "__btrc_string_batch_header",
         "__btrc_string_batch_length": "__btrc_string_checked_length",
         "__btrc_collect_cycles": "__btrc_arc_drain",
-        "__btrc_collect_cycles_once": "__btrc_suspect_state",
+        "__btrc_collect_cycles_once": "__btrc_cycle_borrow_snapshot",
+        "__btrc_cycle_borrow_snapshot": "__btrc_suspect_state",
         "__btrc_arc_header_of": "__btrc_arc_callback_types",
         "__btrc_arc_type_of": "__btrc_arc_header_of",
         "__btrc_arc_validate": "__btrc_arc_header_of",
         "__btrc_arc_deferred_state": "__btrc_arc_header_of",
         "__btrc_arc_mutation_lock": "__btrc_arc_snapshot_state",
-        "__btrc_arc_exclusive_snapshot": "__btrc_arc_snapshot_gate_state",
+        "__btrc_cycle_snapshot_publish": "__btrc_arc_snapshot_gate_state",
         "__btrc_arc_topology_begin": "__btrc_arc_topology_state",
         "__btrc_arc_topology_leave": "__btrc_arc_topology_depth_state",
         "__btrc_arc_topology_cleanup": "__btrc_arc_topology_leave",
@@ -645,26 +652,23 @@ def test_generated_catalogs_are_data_only() -> None:
     assert "public string source(" not in btrc_source
 
 
-# A helper may only reach a system header its manifest entry declares. These
-# three ask for one inside a platform branch, which the manifest models no
-# way to express, and each is reachable only from a program that already
-# spawns processes. Nothing here may join them: an undeclared include in a
-# helper a plain program reaches lands in --freestanding output, where the
-# only legal include is btrc_rt.h.
+# Conditional platform headers stay in the helper that makes the native call.
+# Unconditional headers belong in the runtime manifest.
 HELPERS_WITH_PLATFORM_INCLUDES = {
-    "__btrc_apple_preferred_languages": {"dlfcn.h"},
+    "__btrc_os_load_library": {"dlfcn.h"},
     "__btrc_apple_process_thread_count": {"libproc.h", "sys/proc_info.h"},
     "__btrc_process_close_native": {"sys/syscall.h"},
     "__btrc_process_fd_action": {"spawn.h"},
-    "__btrc_descriptor_close_bound": {"sys/sysctl.h"},
-    "__btrc_os_program_name": {"crt_externs.h", "mach-o/dyld.h"},
-    "__btrc_posix_desktop_open": {"TargetConditionals.h", "dlfcn.h"},
+    "__btrc_process_native_limit": {"sys/sysctl.h"},
+    "__btrc_os_program_name": {"crt_externs.h"},
+    "__btrc_os_apple_executable": {"mach-o/dyld.h"},
+    "__btrc_process_watch_register": {"sys/event.h"},
+    "__btrc_process_watch_event": {"sys/event.h"},
+    "__btrc_posix_desktop_open": {"TargetConditionals.h"},
     "__btrc_posix_protected_stage_source": {"sys/acl.h"},
     "__btrc_posix_spawn_cloexec": {
         "spawn.h",
-        "sys/event.h",
         "sys/prctl.h",
-        "sys/sysctl.h",
     },
     "__btrc_posix_total_memory_bytes": {"sys/sysctl.h"},
 }

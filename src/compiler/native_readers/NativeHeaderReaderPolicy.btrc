@@ -1,0 +1,306 @@
+//! Native header reader policy. Clang owns the token stream, AST and target
+//! semantics. The reader supplies borrowed slices, never assumed NUL-terminated.
+
+@noThrow size_t strlen(const char* text);
+@noThrow int memcmp(const void* left, const void* right, size_t count);
+@noThrow const char* nativeMacroOperator(void* reader);
+@noThrow void* nativeMacroUnary(void* reader);
+@noThrow void* nativeMacroReduce(void* reader, size_t token, int operation, void* left, void* right);
+
+@noThrow
+bool nativeStarts(const char* text, size_t length, const char* prefix) {
+    size_t size = strlen(prefix);
+    return length >= size && memcmp(text, prefix, size) == 0;
+}
+
+@noThrow
+bool nativeEnds(const char* text, size_t length, const char* suffix) {
+    size_t size = strlen(suffix);
+    return length >= size && memcmp(text + (length - size), suffix, size) == 0;
+}
+
+@noThrow
+bool nativeEquals(const char* text, size_t length, const char* value) {
+    return length == strlen(value) && memcmp(text, value, length) == 0;
+}
+
+// Mirror the frontend's NativeToolEnvironment. Scratch locations do not
+// affect the identity of compiler output, even when prefixed by NIX_.
+@noThrow
+bool nativeToolRelevant(const char* name, size_t n) {
+    if (nativeEquals(name, n, "TMPDIR") || nativeEquals(name, n, "TMP") || nativeEquals(name, n, "TEMP") ||
+        nativeEquals(name, n, "TEMPDIR") || nativeEquals(name, n, "NIX_BUILD_TOP")) { return false; }
+    return nativeStarts(name, n, "NIX_") || nativeStarts(name, n, "CLANG_") || nativeStarts(name, n, "LLVM_") ||
+        nativeStarts(name, n, "CC_") || nativeStarts(name, n, "CCC_") || nativeStarts(name, n, "LD_") ||
+        nativeStarts(name, n, "DYLD_") || nativeStarts(name, n, "RC_") || nativeStarts(name, n, "GCC_") ||
+        nativeStarts(name, n, "BASH_FUNC_") || nativeEnds(name, n, "_DEPLOYMENT_TARGET") || nativeEnds(name, n, "_INCLUDE_PATH") ||
+        nativeEquals(name, n, "CPATH") || nativeEquals(name, n, "LIBRARY_PATH") || nativeEquals(name, n, "COMPILER_PATH") ||
+        nativeEquals(name, n, "SDKROOT") || nativeEquals(name, n, "DEVELOPER_DIR") || nativeEquals(name, n, "SOURCE_DATE_EPOCH") ||
+        nativeEquals(name, n, "ZERO_AR_DATE") || nativeEquals(name, n, "AS_SECURE_LOG_FILE") || nativeEquals(name, n, "BASH_ENV") ||
+        nativeEquals(name, n, "ENV") || nativeEquals(name, n, "SHELLOPTS") || nativeEquals(name, n, "BASHOPTS") ||
+        nativeEquals(name, n, "BASH_XTRACEFD") || nativeEquals(name, n, "BASH_COMPAT") || nativeEquals(name, n, "POSIXLY_CORRECT") ||
+        nativeEquals(name, n, "GLOBIGNORE") || nativeEquals(name, n, "CDPATH");
+}
+
+@noThrow
+bool nativeDynamicTool(const char* name, size_t n) {
+    return nativeStarts(name, n, "DYLD_") || nativeStarts(name, n, "BASH_FUNC_") || nativeEquals(name, n, "BASH_ENV") ||
+        nativeEquals(name, n, "ENV") || nativeEquals(name, n, "SHELLOPTS") || nativeEquals(name, n, "BASHOPTS") ||
+        nativeEquals(name, n, "BASH_XTRACEFD");
+}
+
+// Return the end of the Nix store object component. The host still checks
+// file ownership and permissions before trusting the object.
+@noThrow
+size_t nativeStoreObject(const char* path, size_t length, bool strict) {
+    if (length < (size_t)45 || !nativeStarts(path, length, "/nix/store/") || path[43] != '-' || path[44] == '/') { return 0; }
+    for (size_t i = 11; i < (size_t)43; i++) {
+        char c = path[i];
+        if (c >= '0' && c <= '9') { continue; }
+        if (c < 'a' || c > 'z' || c == 'e' || c == 'o' || c == 't' || c == 'u') { return 0; }
+    }
+    size_t end = 44;
+    while (end < length && path[end] != '/') {
+        if (strict && path[end] == '.' && path[end - (size_t)1] == '.') { return 0; }
+        end++;
+    }
+    return end;
+}
+
+@noThrow
+char nativeHexDigit(unsigned int digit) {
+    return (char)(digit < 10U ? 48U + digit : 87U + digit);
+}
+
+@noThrow
+void nativeHexBytes(const unsigned char* bytes, size_t length, char* output) {
+    for (size_t i = 0; i < length; i++) {
+        unsigned int byte = (unsigned int)bytes[i];
+        output[i * (size_t)2] = nativeHexDigit(byte >> 4);
+        output[i * (size_t)2 + (size_t)1] = nativeHexDigit(byte & 15U);
+    }
+}
+
+@noThrow
+bool nativeDigestValid(const char* text, size_t length) {
+    if (length != (size_t)64) { return false; }
+    for (size_t i = 0; i < length; i++) {
+        char c = text[i];
+        if ((c < '0' || c > '9') && (c < 'a' || c > 'f')) { return false; }
+    }
+    return true;
+}
+
+// The low six bits select stable trace boundaries even after a row is
+// inserted. Limit the maximum number of observations in one fragment.
+@noThrow
+bool nativeTraceBoundary(const char* digest, unsigned int rows) {
+    return rows >= 256U || (digest[1] == '0' && (digest[0] == '0' || digest[0] == '4' || digest[0] == '8' || digest[0] == 'c'));
+}
+
+@noThrow
+bool nativeTraceFits(unsigned long long used, unsigned long long incoming, unsigned long long overhead, unsigned long long limit) {
+    return used <= limit && overhead <= limit - used && incoming <= limit - used - overhead;
+}
+
+// Only supported binary operators may enter the AST. The IDs match the
+// order of Clang operation kinds in nativeMacroReduce.
+enum {
+    NH_OR, NH_AND, NH_BIT_OR, NH_XOR, NH_BIT_AND, NH_EQ, NH_NE,
+    NH_LT, NH_GT, NH_LE, NH_GE, NH_SHL, NH_SHR, NH_ADD, NH_SUB, NH_MUL, NH_DIV, NH_REM
+};
+
+@noThrow
+int nativeBinaryOperator(const char* spelling) {
+    if (spelling == null || spelling[0] == 0) { return -1; }
+    char first = spelling[0];
+    char second = spelling[1];
+    if (second == 0) {
+        if (first == '|') { return NH_BIT_OR; }
+        if (first == '^') { return NH_XOR; }
+        if (first == '&') { return NH_BIT_AND; }
+        if (first == '<') { return NH_LT; }
+        if (first == '>') { return NH_GT; }
+        if (first == '+') { return NH_ADD; }
+        if (first == '-') { return NH_SUB; }
+        if (first == '*') { return NH_MUL; }
+        if (first == '/') { return NH_DIV; }
+        if (first == '%') { return NH_REM; }
+    } else if (spelling[2] == 0) {
+        if (second == '=') {
+            if (first == '=') { return NH_EQ; }
+            if (first == '!') { return NH_NE; }
+            if (first == '<') { return NH_LE; }
+            if (first == '>') { return NH_GE; }
+        } else if (first == second) {
+            if (first == '|') { return NH_OR; }
+            if (first == '&') { return NH_AND; }
+            if (first == '<') { return NH_SHL; }
+            if (first == '>') { return NH_SHR; }
+        }
+    }
+    return -1;
+}
+
+@noThrow
+int nativePrecedence(int operation) {
+    if (operation < 0) { return 0; }
+    if (operation <= NH_BIT_AND) { return operation + 1; }
+    if (operation <= NH_NE) { return 6; }
+    if (operation <= NH_GE) { return 7; }
+    if (operation <= NH_SHR) { return 8; }
+    if (operation <= NH_SUB) { return 9; }
+    return 10;
+}
+
+// Equal precedence reduces immediately for left associativity. The stack
+// therefore holds at most one pending operation of each precedence.
+@noThrow
+void* nativeBinaryExpression(void* reader, size_t* position) {
+    void* operands[10];
+    int operators[10];
+    size_t tokens[10];
+    int depth = 0;
+    void* current = nativeMacroUnary(reader);
+    while (current != null) {
+        int operation = nativeBinaryOperator(nativeMacroOperator(reader));
+        int rank = nativePrecedence(operation);
+        while (depth > 0 && nativePrecedence(operators[depth - 1]) >= rank) {
+            depth--;
+            current = nativeMacroReduce(reader, tokens[depth], operators[depth], operands[depth], current);
+            if (current == null) { return null; }
+        }
+        if (rank == 0) { return current; }
+        operands[depth] = current;
+        operators[depth] = operation;
+        tokens[depth] = *position;
+        depth++;
+        *position = *position + (size_t)1;
+        current = nativeMacroUnary(reader);
+    }
+    return null;
+}
+
+// dyld reports mapped images and subsequent moves between active and
+// delayed loading. Only these exact records can prove a runtime identity.
+enum { NH_INVALID_IMAGE, NH_IMAGE, NH_DELAY_IMAGE, NH_ACTIVATE_IMAGE };
+
+struct NativeImageRecord {
+    size_t processLength;
+    size_t pathOffset;
+    char uuid[32];
+};
+
+@noThrow
+int nativeImageLine(const char* line, size_t n, struct NativeImageRecord* record) {
+    if (!nativeStarts(line, n, "dyld[")) { return NH_INVALID_IMAGE; }
+    size_t at = 5;
+    while (at < n && line[at] >= '0' && line[at] <= '9') { at++; }
+    if (at == (size_t)5 || !nativeStarts(line + at, n - at, "]: ")) { return NH_INVALID_IMAGE; }
+    record->processLength = at - (size_t)5;
+    at += (size_t)3;
+    if (at == n) { return NH_INVALID_IMAGE; }
+    if (line[at] != '<') {
+        int action = NH_INVALID_IMAGE;
+        if (nativeStarts(line + at, n - at, "move loaded to delayed: ")) {
+            action = NH_DELAY_IMAGE;
+            at += strlen("move loaded to delayed: ");
+        } else if (nativeStarts(line + at, n - at, "move delayed to loaded: ")) {
+            action = NH_ACTIVATE_IMAGE;
+            at += strlen("move delayed to loaded: ");
+        }
+        record->pathOffset = at;
+        return at < n ? action : NH_INVALID_IMAGE;
+    }
+    at++;
+    if (n - at < (size_t)40) { return NH_INVALID_IMAGE; }
+    int digit = 0;
+    for (int i = 0; i < 36; i++) {
+        char c = line[at];
+        at++;
+        if (i == 8 || i == 13 || i == 18 || i == 23) {
+            if (c != '-') { return NH_INVALID_IMAGE; }
+        } else {
+            if (c >= 'A' && c <= 'F') { c = (char)(c + 32); }
+            if ((c < '0' || c > '9') && (c < 'a' || c > 'f')) { return NH_INVALID_IMAGE; }
+            record->uuid[digit] = c;
+            digit++;
+        }
+    }
+    if (!nativeStarts(line + at, n - at, "> /")) { return NH_INVALID_IMAGE; }
+    record->pathOffset = at + (size_t)2;
+    return NH_IMAGE;
+}
+
+enum { NH_INVALID, NH_SEPARATOR, NH_FLAG, NH_SOURCE, NH_BATCH, NH_SYMBOL, NH_RECORD_PATH, NH_RECORD_VALUE, NH_PACKAGE };
+struct NativeHeaderArguments {
+    bool flags;
+    bool source;
+    bool batch;
+    bool symbols;
+    bool records;
+    size_t offset;
+};
+
+// Parse one reader argument at a time so request validation can borrow
+// JSON slices and the host can keep its existing Clang argument vectors.
+@noThrow
+int nativeHeaderArgument(struct NativeHeaderArguments* args, const char* text, size_t n) {
+    if (args->flags) { return NH_FLAG; }
+    if (nativeEquals(text, n, "--")) {
+        args->flags = true;
+        return NH_SEPARATOR;
+    }
+    if (nativeEquals(text, n, "--batch=-")) {
+        if (args->batch || args->symbols || args->records) { return NH_INVALID; }
+        args->batch = true;
+        return NH_BATCH;
+    }
+    int kind = NH_SOURCE;
+    if (nativeStarts(text, n, "--pkg-config=")) {
+        args->offset = strlen("--pkg-config=");
+        return NH_PACKAGE;
+    }
+    if (nativeStarts(text, n, "--symbol=")) {
+        kind = NH_SYMBOL;
+        args->symbols = true;
+        args->offset = strlen("--symbol=");
+    } else if (nativeStarts(text, n, "--record-path=")) {
+        kind = NH_RECORD_PATH;
+        args->records = true;
+        args->offset = strlen("--record-path=");
+    } else if (nativeStarts(text, n, "--record-value=")) {
+        kind = NH_RECORD_VALUE;
+        args->records = true;
+        args->offset = strlen("--record-value=");
+    } else {
+        if (args->source || n == (size_t)0 || text[0] == '-') { return NH_INVALID; }
+        args->source = true;
+        return NH_SOURCE;
+    }
+    return args->batch || n == args->offset ? NH_INVALID : kind;
+}
+
+@noThrow
+bool nativeHeaderComplete(const struct NativeHeaderArguments* args, bool input, bool empty) {
+    if (!args->source || !args->flags) { return false; }
+    if (args->batch) { return input; }
+    return args->symbols && empty;
+}
+
+// Observation filenames are local to the worker. They never enter the
+// semantic identity or a request accepted from the parent process.
+@noThrow
+bool nativeRequestArgument(const char* text, size_t n, bool* flags, bool cached) {
+    if (nativeEquals(text, n, "--")) { *flags = true; }
+    if (*flags) { return true; }
+    if (!cached) {
+        return !nativeStarts(text, n, "--input-report=") && !nativeStarts(text, n, "--trace-files=");
+    }
+    if (nativeStarts(text, n, "--input-report") || nativeStarts(text, n, "--trace-files") ||
+        nativeStarts(text, n, "--cached-native-read")) { return false; }
+    for (size_t i = 0; i < n; i++) {
+        if (text[i] == 'n' && nativeStarts(text + i, n - i, "native-session")) { return false; }
+    }
+    return true;
+}

@@ -18,6 +18,7 @@
 //!     if (breaks.get(1).byteOffset != 11 || !breaks.get(1).mandatory) { return 1; }
 
 import Library.Core.Bytes;
+import Library.Core.Text.Strings;
 import Library.Core.Collections.Vector;
 
 /// One place where a line may or must break.
@@ -48,34 +49,6 @@ class LineBreak {
 	 * 13=EB 14=EM 15=EX 16=GL 17=H2 18=H3 19=HH 20=HL 21=HY 22=ID 23=IN
 	 * 24=IS 25=JL 26=JT 27=JV 28=LF 29=NL 30=NS 31=NU 32=OP 33=PO 34=PR
 	 * 35=QU 36=RI 37=SP 38=SY 39=VF 40=VI 41=WJ 42=ZW 43=ZWJ 44=END. */
-	private class int byteAt(string? text, Bytes? data, int index) {
-		if (text != null) { return (int)(unsigned char)text[index]; }
-		if (data != null) { return data.get(index); }
-		return 0;
-	}
-
-	private class int decodeUtf8(string? text, Bytes? data, int offset, int length, int* outCodePoint) {
-		if (offset >= length) { return 0; }
-		int a = LineBreak.byteAt(text, data, offset);
-		if (a < 0x80) {
-			*outCodePoint = a;
-			return 1;
-		}
-		int count = a < 0xc2 ? 0 : a < 0xe0 ? 2 : a < 0xf0 ? 3 : a < 0xf5 ? 4 : 0;
-		if (count == 0 || offset + count > length) { return 0; }
-		int cp = a & (0x7f >> count);
-		for (int i = 1; i < count; i++) {
-			int b = LineBreak.byteAt(text, data, offset + i);
-			if ((b & 0xc0) != 0x80) { return 0; }
-			cp = (cp << 6) | (b & 63);
-		}
-		if ((count == 3 && cp < 0x800) || (count == 4 && cp < 0x10000) || (cp >= 0xd800 && cp <= 0xdfff) || cp > 0x10ffff) {
-			return 0;
-		}
-		*outCodePoint = cp;
-		return count;
-	}
-
 	/* Unicode 17.0.0 property lookup: each entry packs (firstCodePoint << 11) | properties. */
 	private class int properties(int cp) {
 		if (cp >= 0xac00 && cp <= 0xd7a3) {
@@ -376,10 +349,9 @@ class LineBreak {
 		Vector<int> unitProps = [];
 		int offset = 0;
 		while (offset < bytes) {
-			int cp = 0;
-			int width = LineBreak.decodeUtf8(text, data, offset, bytes, &cp);
-			if (width == 0) { throw "Failed to compute line break opportunities"; }
-			int prop = LineBreak.properties(cp);
+			var scalar = data != null ? UTF8.scalarIn(data.asConstSpan(), offset) : UTF8.scalarAt(text, bytes, offset);
+			if (scalar.width == 0) { throw "Failed to compute line break opportunities"; }
+			int prop = LineBreak.properties(scalar.codePoint);
 			int c = prop & 63;
 			bool combining = c == 10 || c == 43;
 			int count = unitProps.length;
@@ -392,7 +364,7 @@ class LineBreak {
 				unitOffsets.push(offset);
 				unitProps.push(stored);
 			}
-			offset = offset + width;
+			offset += scalar.width;
 		}
 
 		Vector<LineBreakOpportunity> result = [];

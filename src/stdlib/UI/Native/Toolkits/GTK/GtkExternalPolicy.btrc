@@ -1,0 +1,169 @@
+//! External widgets borrow the embedding library's callbacks. A GTK widget
+//! can replace the drawing area and take over placement, input and painting.
+
+struct BtrcShimControl;
+struct BtrcShimWindow {
+	void* content;
+};
+
+struct External {
+	void* state;
+	const void* methods;
+	struct BtrcShimControl* control;
+	bool adopted;
+};
+
+@noThrow unsigned int pollerCount();
+@noThrow int runPoller(unsigned int index);
+@noThrow bool samePoller(unsigned int index, const void* poller);
+@noThrow void appendPoller(const void* poller);
+@noThrow void* calloc(size_t count, size_t size);
+@noThrow void free(void* memory);
+@noThrow void destroyLibrary(const void* methods, void* state);
+@noThrow bool canPaint(const void* methods);
+@noThrow bool canPlace(const void* methods);
+@noThrow bool paintLibrary(struct External* external, unsigned char* pixels, size_t stride, int width, int height);
+@noThrow void placeLibrary(struct External* external, int x, int y, int width, int height, bool visible, double scale);
+@noThrow void* cairo_image_surface_create(int format, int width, int height);
+@noThrow int cairo_surface_status(void* surface);
+@noThrow void cairo_surface_destroy(void* surface);
+@noThrow void cairo_surface_flush(void* surface);
+@noThrow unsigned char* cairo_image_surface_get_data(void* surface);
+@noThrow int cairo_image_surface_get_stride(void* surface);
+@noThrow void premultiplyPicture(const unsigned char* source, unsigned char* base, int stride, int width, int height);
+@noThrow void cairo_surface_mark_dirty(void* surface);
+@noThrow void cairo_surface_set_device_scale(void* surface, double scaleX, double scaleY);
+@noThrow void cairo_set_source_surface(void* context, void* surface, double x, double y);
+@noThrow void cairo_paint(void* context);
+@noThrow void* btrcGtkControlWidget(struct BtrcShimControl* control);
+@noThrow struct BtrcShimWindow* btrcGtkControlWindow(struct BtrcShimControl* control);
+@noThrow bool widgetOrigin(void* widget, void* content, int* x, int* y);
+@noThrow int gtk_widget_get_width(void* widget);
+@noThrow int gtk_widget_get_height(void* widget);
+@noThrow double btrcShimWindowPixelDensity(struct BtrcShimWindow* window);
+@noThrow unsigned int gdk_keyval_to_unicode(unsigned int key);
+@noThrow int g_unichar_to_utf8(unsigned int character, char* utf8);
+@noThrow void keyLibrary(struct External* external, unsigned int type, unsigned int modifiers);
+@noThrow void textLibrary(struct External* external, const char* utf8);
+@noThrow void* btrcGtkControlState(struct BtrcShimControl* control);
+@noThrow void gtk_widget_queue_draw(void* widget);
+@noThrow bool GTK_IS_WIDGET(void* widget);
+@noThrow void btrcGtkControlReplaceWidget(struct BtrcShimControl* control, void* widget);
+@noThrow struct BtrcShimControl* createDrawingArea(unsigned int id, struct External* external);
+@noThrow void bindRelease(struct External* external);
+
+@noThrow
+int pollLibraries() {
+	int wait = -1;
+	for (unsigned int index = 0; index < pollerCount(); index++) {
+		int asked = runPoller(index);
+		if (asked >= 0 && (wait < 0 || asked < wait)) { wait = asked; }
+	}
+	return wait;
+}
+
+@noThrow
+void registerLibrary(const void* poller) {
+	for (unsigned int index = 0; index < pollerCount(); index++) {
+		if (samePoller(index, poller)) { return; }
+	}
+	appendPoller(poller);
+}
+
+@noThrow
+void releaseLibrary(struct External* external) {
+	destroyLibrary(external->methods, external->state);
+	free(external);
+}
+
+@noThrow
+struct BtrcShimControl* createExternal(unsigned int id, void* state, const void* methods) {
+	if (methods == null) { return null; }
+	struct External* external = (struct External*)calloc(1, sizeof(struct External));
+	if (external == null) {
+		destroyLibrary(methods, state);
+		return null;
+	}
+	external->state = state;
+	external->methods = methods;
+	external->control = createDrawingArea(id, external);
+	if (external->control == null) {
+		releaseLibrary(external);
+		return null;
+	}
+	bindRelease(external);
+	return external->control;
+}
+
+// Cairo's new image is transparent. Let the library fill it with straight
+// RGBA, then convert each row in place before handing the image to GTK.
+@noThrow
+void drawExternal(struct External* external, void* context, int width, int height, int scale, int format) {
+	if (external->adopted || width <= 0 || height <= 0 || scale <= 0 || !canPaint(external->methods)) { return; }
+	if ((long long)width * scale > 2147483647 || (long long)height * scale > 2147483647) { return; }
+	int pixelWidth = width * scale;
+	int pixelHeight = height * scale;
+	void* surface = cairo_image_surface_create(format, pixelWidth, pixelHeight);
+	if (cairo_surface_status(surface) == 0) {
+		cairo_surface_flush(surface);
+		unsigned char* pixels = cairo_image_surface_get_data(surface);
+		int stride = cairo_image_surface_get_stride(surface);
+		if (paintLibrary(external, pixels, (size_t)stride, pixelWidth, pixelHeight)) {
+			for (int row = 0; row < pixelHeight; row++) {
+				unsigned char* start = pixels + (size_t)row * (size_t)stride;
+				premultiplyPicture(start, start, stride, pixelWidth, 1);
+			}
+			cairo_surface_mark_dirty(surface);
+			cairo_surface_set_device_scale(surface, (double)scale, (double)scale);
+			cairo_set_source_surface(context, surface, 0.0, 0.0);
+			cairo_paint(context);
+		}
+	}
+	cairo_surface_destroy(surface);
+}
+
+@noThrow
+void tellPlace(struct External* external, bool visible) {
+	if (external->adopted || !canPlace(external->methods)) { return; }
+	void* widget = btrcGtkControlWidget(external->control);
+	struct BtrcShimWindow* window = btrcGtkControlWindow(external->control);
+	int x = 0;
+	int y = 0;
+	bool placed = window != null && widgetOrigin(widget, window->content, &x, &y);
+	double scale = window == null ? 1.0 : btrcShimWindowPixelDensity(window);
+	placeLibrary(external, x, y, gtk_widget_get_width(widget), gtk_widget_get_height(widget), visible && placed, scale);
+}
+
+@noThrow
+void externalKey(struct External* external, unsigned int keyval, unsigned int modifiers) {
+	keyLibrary(external, BTRC_SHIM_EVENT_KEY_DOWN, modifiers);
+	unsigned int character = gdk_keyval_to_unicode(keyval);
+	if (character >= 0x20u && character != 0x7fu) {
+		char text[8];
+		int bytes = g_unichar_to_utf8(character, text);
+		char* end = text + bytes;
+		*end = 0;
+		textLibrary(external, text);
+	}
+}
+
+@noThrow
+void* externalState(struct BtrcShimControl* control) {
+	struct External* external = (struct External*)btrcGtkControlState(control);
+	return external == null ? null : external->state;
+}
+
+@noThrow
+void externalMarkDirty(struct BtrcShimControl* control) {
+	struct External* external = (struct External*)btrcGtkControlState(control);
+	if (external != null && !external->adopted) { gtk_widget_queue_draw(btrcGtkControlWidget(control)); }
+}
+
+@noThrow
+bool externalAdoptWidget(struct BtrcShimControl* control, void* widget) {
+	struct External* external = (struct External*)btrcGtkControlState(control);
+	if (external == null || widget == null || !GTK_IS_WIDGET(widget)) { return false; }
+	external->adopted = true;
+	btrcGtkControlReplaceWidget(control, widget);
+	return true;
+}

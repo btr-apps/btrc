@@ -1,0 +1,53 @@
+//! Shared stack frame formatting after the sampled thread resumes.
+
+@noThrow char btrcJsonHex(unsigned int digit);
+
+@noThrow
+size_t telemetryAppend(char* text, size_t capacity, size_t at, const char* value) {
+	if (at >= capacity) { return capacity; }
+	while (at < capacity - (size_t)1 && *value != (char)0) {
+		text[at] = *value;
+		at++;
+		value = value + 1;
+	}
+	text[at] = (char)0;
+	return at;
+}
+
+// Preserve the platform's diagnostic shape. Without symbols Windows names
+// the module with a relative offset, and unknown frames keep a raw address.
+@noThrow
+void telemetryLocation(char* text, size_t capacity, const char* symbol, uintptr_t offset, const char* path) {
+	if (capacity == (size_t)0) { return; }
+	size_t at = (size_t)0;
+	if (symbol != (const char*)0) {
+		at = telemetryAppend(text, capacity, at, symbol);
+		at = telemetryAppend(text, capacity, at, " + ");
+	}
+	char hex[17];
+	int start = 16;
+	hex[start] = (char)0;
+	while (true) {
+		start--;
+		hex[start] = btrcJsonHex((unsigned int)(offset & (uintptr_t)15));
+		offset = offset >> (uintptr_t)4;
+		if (offset == (uintptr_t)0) { break; }
+	}
+	at = telemetryAppend(text, capacity, at, "0x");
+	at = telemetryAppend(text, capacity, at, hex + start);
+	if (path == (const char*)0) { return; }
+	size_t base = strlen(path);
+	while (base > (size_t)0 && path[base - (size_t)1] != '/') { base--; }
+	at = telemetryAppend(text, capacity, at, " (");
+	at = telemetryAppend(text, capacity, at, path + base);
+	telemetryAppend(text, capacity, at, ")");
+}
+
+@noThrow
+void telemetryResolvedPc(char* text, size_t capacity, uintptr_t pc, uintptr_t base,
+	const char* symbol, const char* path) {
+	uintptr_t offset = base != (uintptr_t)0 && pc >= base ? pc - base : (uintptr_t)0;
+	if (symbol == (const char*)0) { symbol = "<unknown>"; }
+	if (path == (const char*)0) { path = "?"; }
+	telemetryLocation(text, capacity, symbol, offset, path);
+}

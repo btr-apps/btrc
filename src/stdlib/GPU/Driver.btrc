@@ -102,6 +102,24 @@ class GPUDriver {
 		throw GPUDriver.describe(error);
 	}
 
+	/// Copies only the active part of each row. The last row needs no trailing padding.
+	class void copyRows(Span<unsigned char> target, size_t pitch, Span<const unsigned char> source, size_t stride, size_t rowBytes, int rows) {
+		if (!target.isValid() || !source.isValid() || rows < 0 || pitch < rowBytes || stride < rowBytes) { throw "Invalid GPU row layout"; }
+		if (rows == 0 || rowBytes == (size_t)0) { return; }
+		size_t last = (size_t)(rows - 1);
+		if (target.length < rowBytes || source.length < rowBytes || last > (target.length - rowBytes) / pitch || last > (source.length - rowBytes) / stride) {
+			throw "GPU rows exceed the transfer range";
+		}
+		if (pitch == rowBytes && stride == rowBytes) {
+			size_t length = rowBytes * (size_t)rows;
+			target.slice((size_t)0, length).copyFrom(source.slice((size_t)0, length));
+			return;
+		}
+		for (int y = 0; y < rows; y++) {
+			target.slice((size_t)y * pitch, rowBytes).copyFrom(source.slice((size_t)y * stride, rowBytes));
+		}
+	}
+
 	class BtrcGpuTextureRegion region(BtrcGpuTexture* texture, int x, int y, int z, int width, int height, int depth) {
 		BtrcGpuTextureRegion region;
 		memset(&region, 0, sizeof(BtrcGpuTextureRegion));
@@ -117,9 +135,7 @@ class GPUDriver {
 }
 
 /* Host memory the GPU copies from or into: an UPLOAD or READBACK driver
- * buffer of one transfer. Every bulk path of Library.GPU moves bytes through
- * one of these with a block copy; only the Array<T> paths step element by
- * element, because Core's Array exposes no storage address. */
+ * buffer. Pooled buffers can hold more bytes than the active transfer. */
 class GPUStagingBuffer {
 	private BtrcGpuDevice* _device = null;
 	private BtrcGpuBuffer* _buffer = null;
@@ -129,6 +145,7 @@ class GPUStagingBuffer {
 
 	private GPUStagingBuffer(BtrcGpuDevice* device, unsigned long long byteCount, uint32_t storage) {
 		if (byteCount == 0ULL) { throw "GPU staging buffer must hold at least one byte"; }
+		if (byteCount > (unsigned long long)(size_t)(-1)) { throw "GPU staging buffer exceeds host address space"; }
 		BtrcGpuBufferDescriptor descriptor;
 		memset(&descriptor, 0, sizeof(BtrcGpuBufferDescriptor));
 		descriptor.size = byteCount;
@@ -154,23 +171,30 @@ class GPUStagingBuffer {
 	/* The destination of a copy the host reads after the fence. */
 	class GPUStagingBuffer readback(BtrcGpuDevice* device, unsigned long long byteCount) { return GPUStagingBuffer(device, byteCount, (uint32_t)BTRC_GPU_STORAGE_READBACK); }
 
-	public unsigned char* bytes() { return self._bytes; }
+	/// Borrows the active transfer only, excluding unused pool capacity.
+	public Span<unsigned char> asSpan() {
+		if (self._bytes == null) { throw "GPU staging buffer is closed"; }
+		return Span(self._bytes, (size_t)self._byteCount);
+	}
 
-	private const unsigned char* wordBytes() {
+	public Span<const unsigned char> asConstSpan() {
+		if (self._bytes == null) { throw "GPU staging buffer is closed"; }
+		return Span((const unsigned char*)self._bytes, (size_t)self._byteCount);
+	}
+
+	private Span<const unsigned char> wordBytes() {
 		if (self._bytes == null || self._byteCount % 4ULL != 0ULL || self._byteCount / 4ULL > 2147483647ULL) { throw "GPU readback requires an addressable number of 32-bit words"; }
-		return (const unsigned char*)self._bytes;
+		return self.asConstSpan();
 	}
 
 	public void copyUints(Array<uint> target, int offset) {
 		if (target == null) { throw "Missing GPU readback destination"; }
-		Span<const unsigned char> words = Span(self.wordBytes(), (size_t)self._byteCount);
-		target.copyPackedScalars(offset, words);
+		target.copyPackedScalars(offset, self.wordBytes());
 	}
 
 	public void copyFloats(Array<float> target, int offset) {
 		if (target == null) { throw "Missing GPU readback destination"; }
-		Span<const unsigned char> words = Span(self.wordBytes(), (size_t)self._byteCount);
-		target.copyPackedScalars(offset, words);
+		target.copyPackedScalars(offset, self.wordBytes());
 	}
 
 	public unsigned long long byteCount() { return self._byteCount; }
@@ -220,6 +244,7 @@ class GPUStagingBuffer {
 	}
 
 	/* Idempotent. Safe while a submitted copy still uses the buffer. */
+	@noThrow
 	public void close() {
 		self._bytes = null;
 		if (self._buffer == null) { return; }

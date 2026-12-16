@@ -1,0 +1,154 @@
+//! Qt input sequences, frame timing. The host delivers
+//! shim events and starts or stops the toolkit's precise frame timer.
+
+struct BtrcShimWindow {
+	bool focused;
+	bool mapped;
+	bool scrolling;
+	struct BtrcShimEvent gesture;
+};
+struct BtrcKineticScroll;
+
+@noThrow long lround(double value);
+@noThrow int displayRate(int millihertz);
+@noThrow double fabs(double value);
+@noThrow double seconds();
+@noThrow void pushScroll(struct BtrcShimWindow* window, double dx, double dy, bool precise, int phase, int momentum);
+@noThrow void setMomentumClock(struct BtrcShimWindow* window, bool active);
+@noThrow void btrcKineticBegin(struct BtrcKineticScroll* kinetic);
+@noThrow void btrcKineticNote(struct BtrcKineticScroll* kinetic, double now, double dx, double dy);
+@noThrow bool btrcKineticRelease(struct BtrcKineticScroll* kinetic, double now, bool known, double velocityX, double velocityY);
+@noThrow void stopMomentum(struct BtrcShimWindow* window, struct BtrcKineticScroll* kinetic);
+@noThrow bool advanceMomentum(struct BtrcShimWindow* window, struct BtrcKineticScroll* kinetic, double now);
+@noThrow unsigned int btrcShimModState();
+@noThrow void pushGesture(struct BtrcShimWindow* window, unsigned int phase, unsigned int modifiers);
+@noThrow void beginGesture(struct BtrcShimWindow* window, unsigned int kind, unsigned int fingers, double x, double y, unsigned int modifiers);
+@noThrow void windowFocus(struct BtrcShimWindow* window, bool active, bool compositorFocused);
+@noThrow void windowShown(struct BtrcShimWindow* window);
+@noThrow void windowHidden(struct BtrcShimWindow* window, bool* focused);
+
+@noThrow
+void qtActivation(struct BtrcShimWindow* window, bool active, bool visible) {
+	bool focused = active && visible;
+	if (focused == window->focused) { return; }
+	window->focused = focused;
+	windowFocus(window, focused, false);
+}
+
+@noThrow
+void qtVisibility(struct BtrcShimWindow* window, bool shown, bool spontaneous) {
+	if (spontaneous && (!shown || window->mapped)) { return; }
+	if (shown) { windowShown(window); }
+	else { windowHidden(window, &window->focused); }
+}
+
+@noThrow
+int refreshMillihertz(double rate) {
+	return displayRate(rate > 1.0 ? (int)lround(rate * 1000.0) : 0);
+}
+
+@noThrow
+int frameMilliseconds(int rate) {
+	int period = (int)lround(1000000.0 / (double)rate);
+	return period > 0 ? period : 1;
+}
+
+struct Clicks {
+	unsigned int button;
+	unsigned int count;
+	double x;
+	double y;
+};
+
+// Qt labels only the second press. Continue counting while time and
+// Manhattan distance stay within the system's double-click thresholds.
+@noThrow
+unsigned int nextClick(struct Clicks* clicks, unsigned int button, double x, double y,
+		long long elapsed, int interval, int distance) {
+	bool again = clicks->count > 0 && clicks->button == button && elapsed >= 0 && elapsed <= interval
+		&& fabs(x - clicks->x) + fabs(y - clicks->y) <= (double)distance;
+	clicks->count = again ? clicks->count + 1u : 1u;
+	clicks->button = button;
+	clicks->x = x;
+	clicks->y = y;
+	return clicks->count;
+}
+
+enum { SCROLL_NONE, SCROLL_BEGAN, SCROLL_CHANGED, SCROLL_ENDED, SCROLL_MOMENTUM };
+
+@noThrow
+void stepMomentum(struct BtrcShimWindow* window, struct BtrcKineticScroll* kinetic) {
+	if (!advanceMomentum(window, kinetic, seconds())) { setMomentumClock(window, false); }
+}
+
+// One notch is 120 eighths of a degree. Touchpads report points. The
+// shim's positive horizontal direction is the opposite of Qt's.
+@noThrow
+void scrollWindow(struct BtrcShimWindow* window, struct BtrcKineticScroll* kinetic,
+		int phase, int pixelX, int pixelY, int angleX, int angleY) {
+	bool precise = pixelX != 0 || pixelY != 0;
+	double dx = precise ? -(double)pixelX : -(double)angleX / 120.0;
+	double dy = precise ? (double)pixelY : (double)angleY / 120.0;
+	if (phase == SCROLL_BEGAN && window->scrolling) {
+		// Wayland may send a second begin carrying the first motion.
+		if (dx == 0.0 && dy == 0.0) { return; }
+		phase = SCROLL_CHANGED;
+	}
+	if (phase == SCROLL_BEGAN || phase == SCROLL_CHANGED) {
+		if (phase == SCROLL_BEGAN) {
+			stopMomentum(window, kinetic);
+			window->scrolling = true;
+			btrcKineticBegin(kinetic);
+		}
+		pushScroll(window, dx, dy, true, window->scrolling ? phase : SCROLL_NONE, SCROLL_NONE);
+		btrcKineticNote(kinetic, seconds(), dx, dy);
+	} else if (phase == SCROLL_ENDED) {
+		if (!window->scrolling) { return; }
+		window->scrolling = false;
+		pushScroll(window, dx, dy, true, SCROLL_ENDED, SCROLL_NONE);
+		if (btrcKineticRelease(kinetic, seconds(), false, 0.0, 0.0)) { setMomentumClock(window, true); }
+	} else {
+		stopMomentum(window, kinetic);
+		bool momentum = phase == SCROLL_MOMENTUM;
+		pushScroll(window, dx, dy, precise || momentum, SCROLL_NONE, momentum ? SCROLL_CHANGED : SCROLL_NONE);
+	}
+}
+
+enum { GESTURE_SWIPE = 1, GESTURE_PINCH = 2 };
+enum { GESTURE_CHANGE = 2, GESTURE_END, GESTURE_CANCEL };
+
+@noThrow
+void startGesture(struct BtrcShimWindow* window, int fingers, double x, double y) {
+	unsigned int modifiers = btrcShimModState();
+	if (window->gesture.gestureKind != 0u) { pushGesture(window, GESTURE_CANCEL, modifiers); }
+	beginGesture(window, fingers >= 3 ? GESTURE_SWIPE : GESTURE_PINCH, (unsigned int)(fingers > 0 ? fingers : 2), x, y, modifiers);
+}
+
+// A swipe that scales or turns was a pinch. Restart it at the original
+// touch point. Qt measures clockwise degrees, the shim counterclockwise radians.
+@noThrow
+void transformGesture(struct BtrcShimWindow* window, bool zoom, double value) {
+	struct BtrcShimEvent* gesture = &window->gesture;
+	if (gesture->gestureKind == 0u) { return; }
+	unsigned int modifiers = btrcShimModState();
+	if (gesture->gestureKind == GESTURE_SWIPE) {
+		pushGesture(window, GESTURE_CANCEL, modifiers);
+		beginGesture(window, GESTURE_PINCH, gesture->gestureFingers, gesture->x, gesture->y, modifiers);
+	}
+	if (zoom) { gesture->gestureScale += value; }
+	else { gesture->gestureRotation -= value * (3.14159265358979323846 / 180.0); }
+	pushGesture(window, GESTURE_CHANGE, modifiers);
+}
+
+@noThrow
+void panGesture(struct BtrcShimWindow* window, double dx, double dy) {
+	if (window->gesture.gestureKind == 0u) { return; }
+	window->gesture.gestureX += dx;
+	window->gesture.gestureY += dy;
+	pushGesture(window, GESTURE_CHANGE, btrcShimModState());
+}
+
+@noThrow
+void endGesture(struct BtrcShimWindow* window) {
+	if (window->gesture.gestureKind != 0u) { pushGesture(window, GESTURE_END, btrcShimModState()); }
+}

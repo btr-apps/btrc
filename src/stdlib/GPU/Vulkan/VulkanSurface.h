@@ -24,6 +24,25 @@
 
 #include "VulkanSurfaceFormat.h"
 
+static uint32_t bvk_mode_at(const void* modes, uint32_t index) {
+    return ((const VkPresentModeKHR*)modes)[index];
+}
+
+/* How a swapchain composites transparent frames, or 0 when it cannot.
+ * Premultiplied alpha where the surface offers it, as Wayland's do. Android
+ * offers only INHERIT, which leaves composition to the window system: a
+ * SurfaceView whose format has alpha is blended premultiplied. A Win32
+ * surface usually offers OPAQUE alone. */
+static bool bvk_inherit_transparency(void) {
+#if defined(__ANDROID__)
+    return true;
+#else
+    return false;
+#endif
+}
+
+#include "VulkanSurfacePolicy.generated.h"
+
 /* Destroys the swapchain's image records and semaphore rings. The device
  * is idle first, so no submitted work still uses them. */
 static void bvk_surface_release_swapchain(BtrcGpuSurface* surface) {
@@ -35,11 +54,7 @@ static void bvk_surface_release_swapchain(BtrcGpuSurface* surface) {
     for (uint32_t index = 0; index < surface->imageCount; index++) {
         BtrcGpuTexture* texture = surface->images[index];
         if (texture == NULL) { continue; }
-        if (texture->object.uses == 0) {
-            bvk_texture_free(texture);
-        } else {
-            texture->object.destroyed = true;
-        }
+        if (bvk_object_destroy(&texture->object)) { bvk_texture_free(texture); }
     }
     free(surface->images);
     free(surface->imagePresentSerial);
@@ -141,19 +156,6 @@ static bool bvk_surface_formats(BtrcGpuSurface* surface, VkSurfaceFormatKHR** fo
     return true;
 }
 
-/* How a swapchain composites transparent frames, or 0 when it cannot.
- * Premultiplied alpha where the surface offers it, as Wayland's do. Android
- * offers only INHERIT, which leaves composition to the window system: a
- * SurfaceView whose format has alpha is blended premultiplied. A Win32
- * surface usually offers OPAQUE alone. */
-static VkCompositeAlphaFlagBitsKHR bvk_transparent_alpha(VkCompositeAlphaFlagsKHR supported) {
-    if ((supported & (VkCompositeAlphaFlagsKHR)VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR) != 0) { return VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR; }
-#if defined(__ANDROID__)
-    if ((supported & (VkCompositeAlphaFlagsKHR)VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR) != 0) { return VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR; }
-#endif
-    return (VkCompositeAlphaFlagBitsKHR)0;
-}
-
 /* The color spaces `surface_configure` accepts on the display the surface is
  * on now. The front adds DEFAULT and SRGB. */
 static bool bvk_surface_capabilities(BtrcGpuSurface* surface, BtrcGpuSurfaceCapabilities* capabilities, BtrcGpuError* error) {
@@ -167,61 +169,6 @@ static bool bvk_surface_capabilities(BtrcGpuSurface* surface, BtrcGpuSurfaceCapa
     if (!bvk_check(surface->device, result, "querying the surface", error)) { return false; }
     capabilities->transparent = bvk_transparent_alpha(surfaceCapabilities.supportedCompositeAlpha) != 0 ? 1u : 0u;
     return true;
-}
-
-/* How many formats a surface configured without a color space chooses among:
- * the size of the list this driver read before color spaces existed. */
-#define BVK_LEGACY_FORMATS 64u
-
-/* Chooses the swapchain format of a configuration that names no color
- * space: the configured one when the surface has it, a 16-bit float
- * extended-range format when that was asked for, else an 8-bit unorm
- * format. */
-static VkSurfaceFormatKHR bvk_surface_format(const VkSurfaceFormatKHR* formats, uint32_t count, const BtrcGpuSurfaceConfiguration* configuration, bool* extended) {
-    *extended = false;
-    if (configuration->extendedRange && bvk.extendedColorSpace) {
-        for (uint32_t index = 0; index < count; index++) {
-            if (formats[index].format == VK_FORMAT_R16G16B16A16_SFLOAT && formats[index].colorSpace == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT) {
-                *extended = true;
-                return formats[index];
-            }
-        }
-    }
-    VkFormat wanted = bvk_format(configuration->format)->format;
-    for (uint32_t index = 0; index < count && wanted != VK_FORMAT_UNDEFINED; index++) {
-        if (formats[index].format == wanted && formats[index].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) { return formats[index]; }
-    }
-    const VkFormat preferred[] = {VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM};
-    for (uint32_t choice = 0; choice < 2; choice++) {
-        for (uint32_t index = 0; index < count; index++) {
-            if (formats[index].format == preferred[choice] && formats[index].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) { return formats[index]; }
-        }
-    }
-    for (uint32_t index = 0; index < count; index++) {
-        if (bvk_format_of(formats[index].format) != BTRC_GPU_FORMAT_UNDEFINED) { return formats[index]; }
-    }
-    return formats[0];
-}
-
-/* IMMEDIATE prefers tearing, then the newest-frame queue; MAILBOX the
- * other way round. FIFO is the fallback every surface has. */
-static VkPresentModeKHR bvk_present_mode(const VkPresentModeKHR* modes, uint32_t count, uint32_t wanted) {
-    if (wanted == BTRC_GPU_PRESENT_IMMEDIATE || wanted == BTRC_GPU_PRESENT_MAILBOX) {
-        const VkPresentModeKHR immediateFirst[] = {VK_PRESENT_MODE_IMMEDIATE_KHR, VK_PRESENT_MODE_MAILBOX_KHR};
-        const VkPresentModeKHR mailboxFirst[] = {VK_PRESENT_MODE_MAILBOX_KHR, VK_PRESENT_MODE_IMMEDIATE_KHR};
-        const VkPresentModeKHR* preferred = wanted == BTRC_GPU_PRESENT_IMMEDIATE ? immediateFirst : mailboxFirst;
-        for (uint32_t choice = 0; choice < 2; choice++) {
-            for (uint32_t index = 0; index < count; index++) {
-                if (modes[index] == preferred[choice]) { return preferred[choice]; }
-            }
-        }
-    }
-    return VK_PRESENT_MODE_FIFO_KHR; /* every surface has it */
-}
-
-static uint32_t bvk_clamp(uint32_t value, uint32_t low, uint32_t high) {
-    if (value < low) { return low; }
-    return value > high ? high : value;
 }
 
 static bool bvk_surface_configure(BtrcGpuSurface* surface, const BtrcGpuSurfaceConfiguration* configuration, BtrcGpuError* error) {
@@ -241,16 +188,8 @@ static bool bvk_surface_configure(BtrcGpuSurface* surface, const BtrcGpuSurfaceC
 
     bool extended = false;
     VkSurfaceFormatKHR format;
-    uint32_t legacyCount = formatCount < BVK_LEGACY_FORMATS ? formatCount : BVK_LEGACY_FORMATS;
-    if (configuration->colorSpace == BTRC_GPU_COLOR_SPACE_DEFAULT) {
-        format = bvk_surface_format(formats, legacyCount, configuration, &extended);
-    } else if (bvk_surface_pick(formats, formatCount, configuration->colorSpace, bvk_format(configuration->format)->format, bvk.extendedColorSpace, &format)) {
-        extended = format.colorSpace == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT;
-    } else if (configuration->colorSpace == BTRC_GPU_COLOR_SPACE_SRGB && configuration->format == BTRC_GPU_FORMAT_UNDEFINED) {
-        /* sRGB is presentable wherever a surface is: one that lists none of
-         * the usual sRGB formats gets what it got before color spaces. */
-        format = bvk_surface_format(formats, legacyCount, configuration, &extended);
-    } else {
+    if (!bvk_surface_format(formats, formatCount, configuration, bvk_format(configuration->format)->format,
+            bvk.extendedColorSpace, &format, &extended)) {
         free(formats);
         if (configuration->colorSpace == BTRC_GPU_COLOR_SPACE_REC2020) {
             /* See bvk_color_space: Vulkan names no such swapchain. */
@@ -267,41 +206,32 @@ static bool bvk_surface_configure(BtrcGpuSurface* surface, const BtrcGpuSurfaceC
         bvk_fail(error, BTRC_GPU_UNSUPPORTED, "Vulkan: the surface offers no format this driver names");
         return false;
     }
-    VkExtent2D extent = capabilities.currentExtent;
-    if (extent.width == UINT32_MAX) {
-        extent.width = bvk_clamp(configuration->width, capabilities.minImageExtent.width, capabilities.maxImageExtent.width);
-        extent.height = bvk_clamp(configuration->height, capabilities.minImageExtent.height, capabilities.maxImageExtent.height);
-    }
+    BvkSwapchain plan = bvk_swapchain(configuration, capabilities.currentExtent.width, capabilities.currentExtent.height,
+        capabilities.minImageExtent.width, capabilities.minImageExtent.height, capabilities.maxImageExtent.width,
+        capabilities.maxImageExtent.height, capabilities.minImageCount, capabilities.maxImageCount,
+        capabilities.supportedCompositeAlpha, capabilities.supportedUsageFlags);
+    VkExtent2D extent = {plan.width, plan.height};
     if (extent.width == 0 || extent.height == 0) {
         bvk_fail(error, BTRC_GPU_SURFACE_OUTDATED, "Vulkan: the surface has no area to present to");
         return false;
     }
-    uint32_t images = capabilities.minImageCount + 1;
-    if (capabilities.maxImageCount != 0 && images > capabilities.maxImageCount) { images = capabilities.maxImageCount; }
-    VkCompositeAlphaFlagBitsKHR alpha = configuration->transparent ? bvk_transparent_alpha(capabilities.supportedCompositeAlpha) : VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-    if (configuration->transparent && alpha == 0) {
+    if (plan.alpha == 0u) {
         bvk_fail(error, BTRC_GPU_UNSUPPORTED, "Vulkan: the surface composites opaque frames only (supportedCompositeAlpha 0x%x)", (unsigned)capabilities.supportedCompositeAlpha);
         return false;
     }
-    if (!configuration->transparent && (capabilities.supportedCompositeAlpha & (VkCompositeAlphaFlagsKHR)alpha) == 0) {
-        alpha = VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
-        if ((capabilities.supportedCompositeAlpha & (VkCompositeAlphaFlagsKHR)alpha) == 0) { alpha = VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR; }
-    }
-    VkImageUsageFlags usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-    if (configuration->readable && (capabilities.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0) { usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT; }
     VkSwapchainKHR previous = surface->swapchain;
     VkSwapchainCreateInfoKHR create = {
         .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
         .surface = surface->surface,
-        .minImageCount = images,
+        .minImageCount = plan.images,
         .imageFormat = format.format,
         .imageColorSpace = format.colorSpace,
         .imageExtent = extent,
         .imageArrayLayers = 1,
-        .imageUsage = usage,
+        .imageUsage = plan.usage,
         .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE,
         .preTransform = capabilities.currentTransform,
-        .compositeAlpha = alpha,
+        .compositeAlpha = plan.alpha,
         .presentMode = bvk_present_mode(modes, modeCount, configuration->presentMode),
         .clipped = VK_TRUE,
         .oldSwapchain = previous,
@@ -366,8 +296,7 @@ static bool bvk_surface_configure(BtrcGpuSurface* surface, const BtrcGpuSurfaceC
             bvk_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory configuring a surface");
             return false;
         }
-        texture->object.kind = BVK_KIND_TEXTURE;
-        texture->object.id = ++device->nextObjectId;
+        bvk_object_init(&texture->object, BVK_KIND_TEXTURE, &device->nextObjectId);
         texture->device = device;
         texture->surface = surface;
         texture->image = handles[index];
@@ -375,16 +304,7 @@ static bool bvk_surface_configure(BtrcGpuSurface* surface, const BtrcGpuSurfaceC
         texture->aspect = VK_IMAGE_ASPECT_COLOR_BIT;
         texture->layers = 1;
         texture->mips = 1;
-        texture->descriptor = (BtrcGpuTextureDescriptor){
-            .dimension = BTRC_GPU_TEXTURE_2D,
-            .format = surface->format,
-            .width = extent.width,
-            .height = extent.height,
-            .depthOrLayers = 1,
-            .mipLevels = 1,
-            .sampleCount = 1,
-            .usage = BTRC_GPU_TEXTURE_RENDER_TARGET | ((usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0 ? (uint32_t)BTRC_GPU_TEXTURE_COPY_SOURCE : 0u),
-        };
+        texture->descriptor = bvk_surface_image(&plan, surface->format);
         surface->images[surface->imageCount++] = texture;
         if (!bvk_texture_finish(texture, error)) {
             bvk_surface_release_swapchain(surface);
@@ -410,7 +330,7 @@ static bool bvk_surface_acquire(BtrcGpuSurface* surface, BtrcGpuSurfaceFrame* fr
         return false;
     }
     if (!surface->holding) {
-        uint32_t slot = surface->semaphoreCount > 0u ? (surface->acquireCursor % surface->semaphoreCount) : 0u;
+        uint32_t slot = surface->semaphoreCount > 0u ? surface->acquireCursor % surface->semaphoreCount : 0u;
         if (surface->acquireValues != NULL && surface->semaphoreCount > 0u && surface->acquireValues[slot] != 0u) {
             bvk_collect(device);
             if (!bvk_submission_complete(device, surface->acquireValues[slot])) {
@@ -430,39 +350,22 @@ static bool bvk_surface_acquire(BtrcGpuSurface* surface, BtrcGpuSurfaceFrame* fr
         VkResult result = device->vk.AcquireNextImageKHR(device->device, surface->swapchain, 0ull, acquireSem, VK_NULL_HANDLE, &surface->current);
         uint64_t acquireEndNs = telemetryActive ? bvk_now_ns() : 0ull;
         uint64_t waitNs = (telemetryActive && acquireEndNs >= acquireStartNs) ? (acquireEndNs - acquireStartNs) : 0ull;
-        if (result == VK_TIMEOUT || result == VK_NOT_READY) {
+        bool valid = (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR) &&
+                     surface->current < surface->imageCount && surface->images[surface->current] != NULL;
+        uint32_t status = bvk_acquire_status(result, valid, &surface->outdated);
+        if (status != BVK_ACQUIRE_OK) {
             btrcGpuTelemetryEmitAcquire(waitNs, true);
-            bvk_fail(error, BTRC_GPU_SURFACE_RETRY, "Vulkan: swapchain image not ready");
+            if (status == BVK_ACQUIRE_RETRY) {
+                bvk_fail(error, BTRC_GPU_SURFACE_RETRY, "Vulkan: swapchain image not ready");
+            } else if (status == BVK_ACQUIRE_OUTDATED) {
+                bvk_fail(error, BTRC_GPU_SURFACE_OUTDATED, "Vulkan: the swapchain is out of date");
+            } else if (status == BVK_ACQUIRE_INVALID) {
+                btrcGpuTelemetryEmitError((int32_t)BTRC_GPU_INTERNAL);
+                bvk_fail(error, BTRC_GPU_INTERNAL, "Vulkan: AcquireNextImageKHR returned invalid image index %u", (unsigned)surface->current);
+            } else {
+                return bvk_check(device, result, "acquiring a surface frame", error);
+            }
             return false;
-        }
-        if (result == VK_ERROR_OUT_OF_DATE_KHR) {
-            /* The window changed size: recreate, a retry rather than an error. */
-            surface->outdated = true;
-            btrcGpuTelemetryEmitAcquire(waitNs, true);
-            bvk_fail(error, BTRC_GPU_SURFACE_OUTDATED, "Vulkan: the swapchain is out of date");
-            return false;
-        }
-        if (result == VK_ERROR_SURFACE_LOST_KHR) {
-            surface->outdated = true;
-            btrcGpuTelemetryEmitAcquire(waitNs, true);
-            return bvk_check(device, result, "acquiring a surface frame", error);
-        }
-        if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
-            btrcGpuTelemetryEmitAcquire(waitNs, true);
-            return bvk_check(device, result, "acquiring a surface frame", error);
-        }
-        if (surface->current >= surface->imageCount || surface->images[surface->current] == NULL) {
-            surface->outdated = true;
-            btrcGpuTelemetryEmitAcquire(waitNs, true);
-            btrcGpuTelemetryEmitError((int32_t)BTRC_GPU_INTERNAL);
-            bvk_fail(error, BTRC_GPU_INTERNAL, "Vulkan: AcquireNextImageKHR returned invalid image index %u", (unsigned)surface->current);
-            return false;
-        }
-        if (result == VK_SUBOPTIMAL_KHR) {
-            /* The image was acquired and its semaphore will signal; present or
-             * discard this frame, then trigger clean swapchain recreation on the
-             * next acquire without leaking semaphores or fences. */
-            surface->outdated = true;
         }
         btrcGpuTelemetryEmitAcquire(waitNs, false);
         if (telemetryActive) {
@@ -471,7 +374,7 @@ static bool bvk_surface_acquire(BtrcGpuSurface* surface, BtrcGpuSurfaceFrame* fr
         surface->acquired = acquireSem;
         surface->acquiredSlot = slot;
         if (surface->semaphoreCount > 0u) {
-            surface->acquireCursor = (slot + 1u) % surface->semaphoreCount;
+            surface->acquireCursor = slot + 1u < surface->semaphoreCount ? slot + 1u : 0u;
             if (surface->current < surface->semaphoreCount) {
                 surface->rendered = surface->renderedSemaphores[surface->current];
             }
@@ -496,16 +399,8 @@ static bool bvk_surface_acquire(BtrcGpuSurface* surface, BtrcGpuSurfaceFrame* fr
     frame->height = surface->height;
     frame->format = surface->format;
     frame->extendedRange = surface->extendedRange;
-    frame->presentMode = surface->presentMode == VK_PRESENT_MODE_IMMEDIATE_KHR ? BTRC_GPU_PRESENT_IMMEDIATE
-        : surface->presentMode == VK_PRESENT_MODE_MAILBOX_KHR ? BTRC_GPU_PRESENT_MAILBOX : BTRC_GPU_PRESENT_VSYNC;
-    if (surface->imagePresentSerial != NULL && surface->current < surface->imageCount
-        && surface->imagePresentSerial[surface->current] != 0u
-        && surface->presentSerial >= surface->imagePresentSerial[surface->current]) {
-        uint64_t age = surface->presentSerial - surface->imagePresentSerial[surface->current] + 1u;
-        frame->bufferAge = age <= 65535u ? (uint16_t)age : 0u;
-    } else {
-        frame->bufferAge = 0u;
-    }
+    bvk_frame_info(frame, surface->presentMode, surface->imagePresentSerial,
+        surface->current, surface->imageCount, surface->presentSerial);
     frame->colorSpace = surface->colorSpace;
     return true;
 }

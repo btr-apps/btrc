@@ -97,7 +97,8 @@ int archive_verify_program_growth_and_reset(void) {
     if (__btrc_suspect_index.count != 1) return 21;
     __btrc_error_caught();
     __btrc_cycle_state_cleanup();
-    if (__btrc_tls.error_pending || __btrc_suspect_index.count || __btrc_suspect_cap) return 22;
+    if (__btrc_tls.error_pending || __btrc_suspect_index.count || __btrc_suspects.capacity || __btrc_suspects.objects
+            || __btrc_suspects.callbacks || __btrc_suspects.links) return 22;
     return 0;
 }
 """
@@ -114,7 +115,6 @@ def test_mutable_helper_groups_have_complete_ownership():
                 "__btrc_arc_snapshot_gate_state",
                 "__btrc_arc_topology_state",
                 "__btrc_suspect_state",
-                "__btrc_suspect_capacity",
                 "__btrc_arc_reverse_state",
                 "__btrc_cycle_collector_state",
                 "__btrc_weak_state",
@@ -147,13 +147,11 @@ def test_mutable_helper_groups_have_complete_ownership():
             ("int error_pending;", "int foreign_wait;", "int native_entry_depth;", "char error_msg[1024];"),
         ),
         (
-            CYCLES["__btrc_suspect_state"].c_source + CYCLES["__btrc_suspect_capacity"].c_source,
+            CYCLES["__btrc_suspect_state"].c_source,
             (
                 "__btrc_suspects",
                 "__btrc_suspect_index",
-                "__btrc_suspect_cap",
-                "__btrc_visit_table",
-                "__btrc_destroy_table",
+                "BtrcCycleSuspects",
             ),
         ),
         (

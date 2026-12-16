@@ -1,0 +1,318 @@
+//! MIDI 1.0 message assembly, bounded delivery, inventory and port policy.
+//! Backend and device lifetime run on the control thread. The parser borrows
+//! each port's fields directly and keeps incomplete messages across packets.
+
+@noThrow void* calloc(size_t count, size_t bytes);
+@noThrow void free(void* address);
+@noThrow void* realloc(void* address, size_t bytes);
+@noThrow void* memcpy(void* destination, const void* source, size_t bytes);
+@noThrow size_t strlen(const char* text);
+@noThrow void lockBackend();
+@noThrow void unlockBackend();
+@noThrow int btrcPlatformMidiStart();
+@noThrow void btrcPlatformMidiStop();
+@noThrow int btrcPlatformMidiVirtualPorts();
+@noThrow int btrcPlatformMidiEnumerate(void* rows);
+@noThrow void btrcMidiInventoryFree(void* rows);
+@noThrow unsigned int midiQueueOwn(void* word);
+@noThrow unsigned int midiQueuePublished(void* word);
+@noThrow void midiQueueAdvance(void* word, unsigned int value);
+@noThrow void midiQueueDropped(void* word);
+@noThrow void midiStoreRecord(void* slots, unsigned int at, const void* record, unsigned int flags);
+@noThrow void midiSendRecord(void* sink, unsigned long long timestamp, unsigned int length,
+	unsigned int flags, const unsigned char* bytes);
+@noThrow int midiSendBatch(void* port, void* records, unsigned int count, int flush);
+@noThrow void midiInitQueue(void* port, void* slots, unsigned int mask);
+@noThrow char* midiDeviceName(void* port, int input);
+@noThrow int midiDeviceOpen(void* port, int input, const char* id);
+@noThrow void midiDeviceClose(void* port, int input);
+
+enum {
+	MIDI_SUCCESS = 0, MIDI_INVALID = 1, MIDI_UNSUPPORTED = 5, MIDI_FAILED = 8,
+	MIDI_EXCLUSIVE = 1, MIDI_START = 2, MIDI_END = 4, MIDI_ABORTED = 8, MIDI_AFTER_OVERFLOW = 16,
+	MIDI_CHUNK = 16, MIDI_RECORD_BYTES = 32, MIDI_BATCH = 32, MIDI_NAME_BYTES = 256
+};
+
+struct MidiParserFields {
+	unsigned char* status;
+	unsigned char* have;
+	unsigned char* need;
+	unsigned char* inSysex;
+	unsigned char* sysexStarted;
+	unsigned char* data;
+	unsigned char* chunk;
+	unsigned int* chunkLength;
+};
+
+struct MidiOutputBatch {
+	void* port;
+	unsigned char* records;
+	unsigned int count;
+	int status;
+};
+
+@noThrow
+int midiRetain(unsigned long long* users) {
+	lockBackend();
+	int status = MIDI_SUCCESS;
+	if (*users == 0ULL) { status = btrcPlatformMidiStart(); }
+	if (status == MIDI_SUCCESS) { *users = *users + 1ULL; }
+	unlockBackend();
+	return status;
+}
+
+@noThrow
+void midiRelease(unsigned long long* users) {
+	lockBackend();
+	if (*users > 0ULL) {
+		*users = *users - 1ULL;
+		if (*users == 0ULL) { btrcPlatformMidiStop(); }
+	}
+	unlockBackend();
+}
+
+// Truncation backs up to a UTF-8 boundary before adding the final NUL.
+@noThrow
+void midiCopyText(char* target, size_t size, const char* source) {
+	if (size == (size_t)0 || target == null) { return; }
+	size_t length = source == null ? (size_t)0 : strlen(source);
+	if (length >= size) {
+		length = size - (size_t)1;
+		while (length > (size_t)0 && ((unsigned char)source[length] & 0xc0) == 0x80) { length--; }
+	}
+	if (length > (size_t)0) { memcpy(target, source, length); }
+	target[length] = (char)0;
+}
+
+@noThrow
+unsigned int midiCapacity(unsigned int requested) {
+	if (requested == 0U || requested > 65536U) { return 0U; }
+	unsigned int slots = 16U;
+	while (slots < requested) { slots = slots << 1U; }
+	return slots;
+}
+
+// One producer, one consumer. Publish the new cursor only after the
+// complete record has been written or copied out of its slot.
+@noThrow
+void midiPush(void* slots, unsigned int mask, void* head, void* tail, void* dropped, int* overflow,
+		const void* record, unsigned int flags) {
+	unsigned int next = midiQueueOwn(tail);
+	unsigned int first = midiQueuePublished(head);
+	if (next - first > mask) {
+		midiQueueDropped(dropped);
+		*overflow = 1;
+		return;
+	}
+	if (*overflow != 0) {
+		flags = flags | MIDI_AFTER_OVERFLOW;
+		*overflow = 0;
+	}
+	midiStoreRecord(slots, next & mask, record, flags);
+	midiQueueAdvance(tail, next + 1U);
+}
+
+@noThrow
+int midiPop(unsigned char* slots, unsigned int mask, void* head, void* tail, void* destination) {
+	unsigned int first = midiQueueOwn(head);
+	if (first == midiQueuePublished(tail)) { return 0; }
+	size_t offset = (size_t)(first & mask) * (size_t)MIDI_RECORD_BYTES;
+	memcpy(destination, slots + offset, (size_t)MIDI_RECORD_BYTES);
+	midiQueueAdvance(head, first + 1U);
+	return 1;
+}
+
+@noThrow
+void midiChunk(struct MidiParserFields* state, unsigned int flags, unsigned long long timestamp, void* sink) {
+	unsigned int length = *state->chunkLength;
+	flags = flags | MIDI_EXCLUSIVE;
+	if (*state->sysexStarted == 0) { flags = flags | MIDI_START; }
+	*state->sysexStarted = (unsigned char)1;
+	*state->chunkLength = 0U;
+	midiSendRecord(sink, timestamp, length, flags, state->chunk);
+}
+
+@noThrow
+void midiParse(struct MidiParserFields* state, const unsigned char* bytes, size_t length,
+		unsigned long long timestamp, void* sink) {
+	for (size_t index = 0; index < length; index++) {
+		unsigned char byte = bytes[index];
+		// System Realtime may interrupt any message without changing
+		// running status or a partial System Exclusive chunk.
+		if (byte >= 0xf8) {
+			if (byte != 0xf9 && byte != 0xfd) { midiSendRecord(sink, timestamp, 1U, 0U, &byte); }
+			continue;
+		}
+		if ((byte & 0x80) != 0) {
+			if (*state->inSysex != 0) {
+				*state->inSysex = (unsigned char)0;
+				*state->status = (unsigned char)0;
+				if (byte == 0xf7) {
+					state->chunk[*state->chunkLength] = byte;
+					*state->chunkLength = *state->chunkLength + 1U;
+					midiChunk(state, MIDI_END, timestamp, sink);
+					continue;
+				}
+				midiChunk(state, MIDI_END | MIDI_ABORTED, timestamp, sink);
+			}
+			*state->have = (unsigned char)0;
+			if (byte == 0xf0) {
+				*state->inSysex = (unsigned char)1;
+				*state->sysexStarted = (unsigned char)0;
+				*state->status = (unsigned char)0;
+				state->chunk[0] = byte;
+				*state->chunkLength = 1U;
+			} else if (byte >= 0xf0) {
+				// System Common cancels running status. A stray EOX
+				// and the reserved status codes carry no data.
+				*state->status = (unsigned char)0;
+				if (byte == 0xf6) { midiSendRecord(sink, timestamp, 1U, 0U, &byte); }
+				else if (byte == 0xf1 || byte == 0xf2 || byte == 0xf3) {
+					*state->status = byte;
+					*state->need = (unsigned char)(byte == 0xf2 ? 2 : 1);
+				}
+			} else {
+				*state->status = byte;
+				*state->need = (unsigned char)((byte & 0xe0) == 0xc0 ? 1 : 2);
+			}
+			continue;
+		}
+		if (*state->inSysex != 0) {
+			state->chunk[*state->chunkLength] = byte;
+			*state->chunkLength = *state->chunkLength + 1U;
+			if (*state->chunkLength == MIDI_CHUNK) { midiChunk(state, 0U, timestamp, sink); }
+			continue;
+		}
+		if (*state->status == 0) { continue; }
+		state->data[*state->have] = byte;
+		*state->have = (unsigned char)(*state->have + 1);
+		if (*state->have < *state->need) { continue; }
+		unsigned char message[3];
+		message[0] = *state->status;
+		message[1] = state->data[0];
+		if (*state->need == 2) { message[2] = state->data[1]; }
+		midiSendRecord(sink, timestamp, 1U + (unsigned int)*state->need, 0U, message);
+		*state->have = (unsigned char)0;
+		if (*state->status >= 0xf0) { *state->status = (unsigned char)0; }
+	}
+}
+
+// A full final batch is itself the flush. A zero-length abort marker
+// describes bytes already sent and must never reach the device.
+@noThrow
+void midiOutputRecord(struct MidiOutputBatch* batch, const void* record, unsigned int length, unsigned int flags) {
+	if (batch->status != MIDI_SUCCESS || (length == 0U && (flags & MIDI_ABORTED) != 0U)) { return; }
+	if (batch->count == MIDI_BATCH) {
+		batch->status = midiSendBatch(batch->port, batch->records, batch->count, 0);
+		if (batch->status != MIDI_SUCCESS) { return; }
+		batch->count = 0U;
+	}
+	size_t offset = (size_t)batch->count * (size_t)MIDI_RECORD_BYTES;
+	memcpy(batch->records + offset, record, (size_t)MIDI_RECORD_BYTES);
+	batch->count++;
+}
+
+@noThrow
+int midiOutputFlush(struct MidiOutputBatch* batch) {
+	if (batch->status != MIDI_SUCCESS) { return batch->status; }
+	return midiSendBatch(batch->port, batch->records, batch->count, 1);
+}
+
+// Borrow the native row width. A failed growth leaves the previous
+// allocation, published count and capacity unchanged.
+@noThrow
+void* midiAppendRow(unsigned char* rows, int* count, int* capacity, const void* row, size_t width, size_t maxRows) {
+	if (*count == *capacity) {
+		if (*capacity > 1073741823) { return (void*)0; }
+		int next = *capacity == 0 ? 8 : *capacity * 2;
+		if ((size_t)next > maxRows) { return (void*)0; }
+		rows = (unsigned char*)realloc(rows, (size_t)next * width);
+		if (rows == null) { return (void*)0; }
+		*capacity = next;
+	}
+	size_t offset = (size_t)(*count) * width;
+	memcpy(rows + offset, row, width);
+	*count = *count + 1;
+	return rows;
+}
+
+@noThrow
+void* midiInventory(unsigned long long* users, size_t width, int* status) {
+	*status = MIDI_FAILED;
+	void* rows = calloc((size_t)1, width);
+	if (rows == null) { return (void*)0; }
+	*status = midiRetain(users);
+	if (*status == MIDI_SUCCESS) {
+		*status = btrcPlatformMidiEnumerate(rows);
+		midiRelease(users);
+	}
+	if (*status != MIDI_SUCCESS) {
+		btrcMidiInventoryFree(rows);
+		return (void*)0;
+	}
+	return rows;
+}
+
+@noThrow
+void* midiWatch(unsigned long long* users, size_t width, int* status) {
+	*status = MIDI_FAILED;
+	void* watch = calloc((size_t)1, width);
+	if (watch == null) { return (void*)0; }
+	*status = midiRetain(users);
+	if (*status != MIDI_SUCCESS) {
+		free(watch);
+		return (void*)0;
+	}
+	return watch;
+}
+
+// Input and output ports have the same registration and rollback rules.
+// Complete the ring before the platform may start delivering input.
+@noThrow
+void* midiOpenPort(unsigned long long* users, int input, size_t width, const char* id,
+		const char* name, unsigned int capacity, int* status) {
+	*status = MIDI_INVALID;
+	bool physical = id != null && *id != 0;
+	bool named = name != null && *name != 0;
+	if (physical == named) { return (void*)0; }
+	unsigned int slots = midiCapacity(capacity);
+	if (input != 0 && slots == 0U) { return (void*)0; }
+	if (named && btrcPlatformMidiVirtualPorts() == 0) {
+		*status = MIDI_UNSUPPORTED;
+		return (void*)0;
+	}
+	*status = MIDI_FAILED;
+	void* port = calloc((size_t)1, width);
+	if (port == null) { return (void*)0; }
+	void* records = (void*)0;
+	if (input != 0) {
+		records = calloc((size_t)slots, (size_t)MIDI_RECORD_BYTES);
+		if (records == null) {
+			free(port);
+			return (void*)0;
+		}
+		midiInitQueue(port, records, slots - 1U);
+	}
+	*status = midiRetain(users);
+	if (*status == MIDI_SUCCESS) {
+		if (named) { midiCopyText(midiDeviceName(port, input), (size_t)MIDI_NAME_BYTES, name); }
+		*status = midiDeviceOpen(port, input, named ? (const char*)0 : id);
+		if (*status != MIDI_SUCCESS) { midiRelease(users); }
+	}
+	if (*status != MIDI_SUCCESS) {
+		free(records);
+		free(port);
+		return (void*)0;
+	}
+	return port;
+}
+
+@noThrow
+void midiClosePort(unsigned long long* users, void* port, int input, void* records) {
+	if (port == null) { return; }
+	// The platform owns the last callback until close returns.
+	midiDeviceClose(port, input);
+	midiRelease(users);
+	free(records);
+	free(port);
+}

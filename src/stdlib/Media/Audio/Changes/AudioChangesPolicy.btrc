@@ -1,0 +1,62 @@
+//! Each watcher keeps its own last observed generation. Platform registration
+//! and report waiting use distinct locks because a listener can fire inside
+//! either platform lifecycle call.
+
+@noThrow unsigned long long audioChangesCount();
+@noThrow int btrcPlatformAudioChangesStart();
+@noThrow void btrcPlatformAudioChangesStop();
+@noThrow long long nowMillis();
+@noThrow void enter();
+@noThrow void sleepOn(long long remainingMillis);
+@noThrow void leave();
+
+struct AudioChangeSubscription {
+	unsigned long long users;
+	int started;
+};
+
+// Even a failed start is paired with one unwatch per watcher. Preserve
+// the generation observed before registration in case it reports inline.
+@noThrow
+int audioChangeWatch(struct AudioChangeSubscription* feed, unsigned long long* seen) {
+	if (seen != null) { *seen = audioChangesCount(); }
+	feed->users++;
+	if (feed->users == 1ULL) { feed->started = btrcPlatformAudioChangesStart(); }
+	return feed->started;
+}
+
+@noThrow
+void audioChangeUnwatch(struct AudioChangeSubscription* feed) {
+	if (feed->users == 0ULL) { return; }
+	feed->users--;
+	if (feed->users == 0ULL && feed->started != 0) {
+		btrcPlatformAudioChangesStop();
+		feed->started = 0;
+	}
+}
+
+@noThrow
+int audioChangeAwait(unsigned long long* seen, int timeoutMillis) {
+	if (seen == null) { return 0; }
+	unsigned long long generation = audioChangesCount();
+	if (generation == *seen && timeoutMillis > 0) {
+		long long start = nowMillis();
+		if (start < 0LL) { return 0; }
+		long long deadline = start > 9223372036854775807LL - (long long)timeoutMillis ?
+			9223372036854775807LL : start + (long long)timeoutMillis;
+		enter();
+		// Recheck under the wait lock, including after a spurious wake.
+		// A second listener must never restart the original timeout.
+		while (true) {
+			generation = audioChangesCount();
+			if (generation != *seen) { break; }
+			long long now = nowMillis();
+			if (now < 0LL || now >= deadline) { break; }
+			sleepOn(deadline - now);
+		}
+		leave();
+	}
+	if (generation == *seen) { return 0; }
+	*seen = generation;
+	return 1;
+}

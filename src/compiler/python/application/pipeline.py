@@ -141,7 +141,6 @@ class StdlibArchiveAdapter:
                     "__btrc_arc_snapshot_gate_state",
                     "__btrc_arc_topology_state",
                     "__btrc_suspect_state",
-                    "__btrc_suspect_capacity",
                     "__btrc_arc_reverse_state",
                     "__btrc_cycle_collector_state",
                     "__btrc_weak_state",
@@ -1034,12 +1033,15 @@ class CompilationPipeline:
         external_borrow_only=None,
         verification_runner: ForkedVerificationChecks | None = None,
         bootstrap_runtime_imports: tuple[str, ...] = (),
+        provider_abi: bool = False,
     ):
         """Analyze for ``target``'s data model, the host's when unset."""
         start = time.perf_counter()
         analyzed = self._new_analyzer(target).analyze(
             program,
             bootstrap_runtime_imports=bootstrap_runtime_imports,
+            provider_abi=provider_abi,
+            stdlib_root=self.frontend.stdlib.directory(),
             prune_stdlib=prune_stdlib,
             report_ui_escapes=report_ui_escapes,
             warn_unmarked_blocking=warn_unmarked_blocking,
@@ -1232,7 +1234,7 @@ class CompilationPipeline:
             validator.verify_after(optimized, self.runtime_catalog, for_archive=for_archive)
         if options.bootstrap_runtime:
             IROptimizer.refresh_type_declarations(optimized)
-            prepare_bootstrap_provider(optimized, options.runtime_imports)
+            prepare_bootstrap_provider(optimized, options.runtime_imports, provider_abi=options._provider_abi)
             IRVerifier(optimized).validate()
         else:
             self._finalize_optimized_ir(optimized)
@@ -1592,6 +1594,7 @@ class CompilationPipeline:
                 source.native_plan.target,
                 verification_runner=ForkedVerificationChecks(options.module_jobs, profile),
                 bootstrap_runtime_imports=options.runtime_imports if options.bootstrap_runtime else (),
+                provider_abi=options.bootstrap_runtime and options._provider_abi,
                 prune_stdlib=options.dce and not options.stdlib_strict and not uses_archive,
                 report_ui_escapes=options.report_ui_escapes,
                 warn_unmarked_blocking=options.warn_unmarked_blocking,

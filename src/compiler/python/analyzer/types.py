@@ -1253,6 +1253,32 @@ COMPARISON_OPERATORS = frozenset(("==", "!=", "<", ">", "<=", ">="))
 EQUALITY_OPERATORS = frozenset(("==", "!="))
 GENERIC_COMPARISON_INTRINSICS = {"__btrc_eq": "==", "__btrc_lt": "<", "__btrc_gt": ">"}
 GENERIC_INTRINSICS = frozenset((*GENERIC_COMPARISON_INTRINSICS, "__btrc_hash"))
+SPAN_SLICE_PARAMETERS = MappingProxyType(
+    {
+        "slice": ("offset", "count"),
+        "sliceFrom": ("offset",),
+        "sliceOrEmpty": ("offset", "count"),
+        "sliceFromOrEmpty": ("offset",),
+        "trySlice": ("offset", "count", "ok"),
+        "trySliceFrom": ("offset", "ok"),
+    }
+)
+SPAN_METHODS = frozenset(
+    {
+        "length",
+        "isEmpty",
+        "isValid",
+        "getOr",
+        "tryGet",
+        "trySet",
+        *SPAN_SLICE_PARAMETERS,
+        "copyFrom",
+        "fill",
+        "compare",
+        "equals",
+        "asBytes",
+    }
+)
 STRING_METHODS: dict[str, StringMethod] = {
     "len": StringMethod("int"),
     "byteLen": StringMethod("int"),
@@ -3151,6 +3177,9 @@ class TypeSystem:
             return False
         if canonical.base == "bool" or self.is_numeric_type(canonical, self.index.enum_table):
             return True
+        # Vectors, matrices and narrow storage formats are native values.
+        if GpuCatalog.shared().is_cpu_value_name(canonical.base):
+            return True
         name = TypeSystem.record_tag_name(canonical.base)
         if name in visiting:
             return False
@@ -4069,6 +4098,21 @@ class TypeSystem:
         ):
             return None
         return type_expr.generic_args[0]
+
+    @staticmethod
+    def span_slice_parameters(method: str) -> tuple[tuple[str, TypeExpr], ...]:
+        """Share the source signature between call checking and argument lowering."""
+        return tuple(
+            (name, TypeExpr(base="bool", pointer_depth=1) if name == "ok" else TypeExpr(base="size_t"))
+            for name in SPAN_SLICE_PARAMETERS[method]
+        )
+
+    @staticmethod
+    def span_value_type(element: TypeExpr) -> TypeExpr:
+        """Read a canonical element by value, preserving any pointee qualifiers."""
+        if element.pointer_depth or not (element.is_const or element.is_volatile):
+            return element
+        return replace(element, is_const=False, is_volatile=False)
 
     def read_only_span_view(self, target, source) -> bool:
         """Whether ``source`` is a ``Span<T>`` that converts to the read-only ``Span<const T>`` ``target``."""

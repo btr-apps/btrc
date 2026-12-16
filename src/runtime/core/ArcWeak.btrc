@@ -3,6 +3,14 @@
 //! through promotion, even if the last strong reference is being released.
 //! The target supplies the atomic operations and its aligned lock storage.
 
+// The low hash bits choose an aligned lock. Independent high bits select
+// the chain within its shard. These dimensions also size native storage.
+enum {
+	BTRC_WEAK_SHARD_BITS = 6,
+	BTRC_WEAK_BUCKETS = 16,
+	BTRC_WEAK_SLOT_LOCKS = 64
+};
+
 struct BtrcWeakLink {
 	void* target;
 	struct BtrcWeakLink* next;
@@ -18,13 +26,13 @@ void storage_free(void* address);
 void runtime_fatal(const char* message);
 
 @noThrow
-struct BtrcWeakLink** weak_lock_bucket(size_t hash);
+struct BtrcWeakLink** weak_lock_bucket(size_t shard, size_t bucket);
 @noThrow
-void weak_unlock_bucket(size_t hash);
+void weak_unlock_bucket(size_t shard);
 @noThrow
-void weak_lock_slot(size_t hash);
+void weak_lock_slot(size_t index);
 @noThrow
-void weak_unlock_slot(size_t hash);
+void weak_unlock_slot(size_t index);
 @noThrow
 int weak_active_boxes();
 @noThrow
@@ -54,13 +62,19 @@ bool weak_biased();
 @noThrow
 bool weak_traced(void* object);
 @noThrow
-size_t weak_enter(void* object, bool lock);
+size_t weak_enter();
 @noThrow
-void weak_leave(void* object, bool lock, size_t stripe);
+void weak_leave(size_t stripe);
+@noThrow
+void weak_lock_object(void* object);
+@noThrow
+void weak_unlock_object(void* object);
 @noThrow
 bool weak_live(void* object);
 @noThrow
-bool weak_local_owner(void* object, bool resolve);
+bool weak_local_owner(void* object);
+@noThrow
+bool weak_resolve_owner(void* object);
 @noThrow
 int weak_count(void* object);
 @noThrow
@@ -68,7 +82,11 @@ int weak_bias(void* object);
 @noThrow
 int weak_pin(void* object);
 @noThrow
-bool weak_add_reference(void* object, int* observed, int desired, bool merging);
+bool weak_add_reference(void* object, int* observed, int desired);
+@noThrow
+void weak_increment(void* object);
+@noThrow
+void* weak_witness(void* object);
 @noThrow
 void weak_clear_witness(void* object);
 
@@ -76,6 +94,21 @@ void weak_clear_witness(void* object);
 unsigned long long ui_raw_thread();
 @noThrow
 unsigned long long ui_registered_thread();
+
+@noThrow
+size_t weak_shard_index(size_t hash) {
+	return hash & (((size_t)1 << (size_t)BTRC_WEAK_SHARD_BITS) - (size_t)1);
+}
+
+@noThrow
+size_t weak_bucket_index(size_t hash) {
+	return (hash >> (size_t)BTRC_WEAK_SHARD_BITS) & ((size_t)BTRC_WEAK_BUCKETS - (size_t)1);
+}
+
+@noThrow
+size_t weak_slot_index(void** slot) {
+	return ptr_hash(slot) & ((size_t)BTRC_WEAK_SLOT_LOCKS - (size_t)1);
+}
 
 // The shard protects the chain. Returning the link itself lets a removal
 // splice either the head or an interior entry with the same single write.
@@ -95,9 +128,9 @@ struct BtrcWeakLink** weak_find(struct BtrcWeakLink** link, void* object) {
 @noThrow
 bool weak_owned(void* object, bool locked) {
 	bool merging = false;
-	if (locked) { merging = weak_local_owner(object, true); }
+	if (locked) { merging = weak_resolve_owner(object); }
 	if (!weak_live(object)) { return false; }
-	if (!locked) { merging = weak_local_owner(object, false); }
+	if (!locked) { merging = weak_local_owner(object); }
 	int pin = locked ? weak_pin(object) : 0;
 	int count = weak_count(object);
 	int local = merging ? weak_bias(object) : 0;
@@ -108,20 +141,23 @@ bool weak_owned(void* object, bool locked) {
 void* weak_retain(void* object) {
 	if (object == (void*)0) { return (void*)0; }
 	if (weak_biased()) {
-		size_t stripe = weak_enter(object, true);
+		size_t stripe = weak_enter();
+		weak_lock_object(object);
 		bool owned = weak_owned(object, true);
-		weak_leave(object, true, stripe);
+		weak_unlock_object(object);
+		weak_leave(stripe);
 		if (!owned) { return (void*)0; }
 	} else if (!weak_owned(object, false)) {
 		return (void*)0;
 	}
 
 	size_t hash = ptr_hash(object);
-	struct BtrcWeakLink** bucket = weak_lock_bucket(hash);
+	size_t shard = weak_shard_index(hash);
+	struct BtrcWeakLink** bucket = weak_lock_bucket(shard, weak_bucket_index(hash));
 	// The final release may have won between the two locks. Never publish
 	// an entry after destruction has already checked the shard.
 	if (!weak_owned(object, false)) {
-		weak_unlock_bucket(hash);
+		weak_unlock_bucket(shard);
 		return (void*)0;
 	}
 	struct BtrcWeakLink** link = weak_find(bucket, object);
@@ -134,11 +170,11 @@ void* weak_retain(void* object) {
 		*bucket = box;
 		weak_adjust_boxes(1);
 	} else if (weak_keep_box(box) >= ((~0U) >> 1)) {
-		weak_unlock_bucket(hash);
+		weak_unlock_bucket(shard);
 		runtime_fatal("btrc: weak reference count overflow");
 		return (void*)0;
 	}
-	weak_unlock_bucket(hash);
+	weak_unlock_bucket(shard);
 	return (void*)box;
 }
 
@@ -178,7 +214,7 @@ bool weak_begin_read(struct BtrcWeakLink* box) {
 @noThrow
 int weak_promote(void* object, bool traced) {
 	if (!weak_live(object)) { return 0; }
-	bool merging = weak_local_owner(object, true);
+	bool merging = weak_resolve_owner(object);
 	int pin = weak_pin(object);
 	int count = weak_count(object);
 	int local = merging ? weak_bias(object) : 0;
@@ -186,10 +222,15 @@ int weak_promote(void* object, bool traced) {
 		if (count == (int)((~0U) >> 1)) { return -1; }
 		// A merging owner is protected by the object lock. The shared
 		// path must win a CAS against a simultaneous final release.
-		if (weak_add_reference(object, &count, count + 1, merging)) {
-			if (traced) { weak_clear_witness(object); }
-			return 1;
+		if (merging) {
+			weak_increment(object);
+		} else if (!weak_add_reference(object, &count, count + 1)) {
+			continue;
 		}
+		// Promotion invalidates the self-witness, never an incoming
+		// owner. The native exchange rechecks it against a racing write.
+		if (traced && weak_witness(object) == object) { weak_clear_witness(object); }
+		return 1;
 	}
 	return 0;
 }
@@ -204,9 +245,11 @@ void* weak_load(void* handle) {
 	if (object != (void*)0) {
 		bool traced = weak_traced(object);
 		bool lock = weak_biased() || traced;
-		size_t stripe = weak_enter(object, lock);
+		size_t stripe = weak_enter();
+		if (lock) { weak_lock_object(object); }
 		result = weak_promote(object, traced);
-		weak_leave(object, lock, stripe);
+		if (lock) { weak_unlock_object(object); }
+		weak_leave(stripe);
 	}
 	weak_depart(box);
 	if (result < 0) { runtime_fatal("btrc: reference count overflow"); }
@@ -218,21 +261,21 @@ void* weak_load(void* handle) {
 @noThrow
 void* weak_load_slot(void** slot) {
 	if (slot == (void**)0) { return (void*)0; }
-	size_t hash = ptr_hash(slot);
-	weak_lock_slot(hash);
+	size_t index = weak_slot_index(slot);
+	weak_lock_slot(index);
 	struct BtrcWeakLink* box = (struct BtrcWeakLink*)*slot;
 	if (box == (struct BtrcWeakLink*)0) {
-		weak_unlock_slot(hash);
+		weak_unlock_slot(index);
 		return (void*)0;
 	}
 	if ((weak_readers(box) & weak_dead_bit()) != 0U) {
 		*slot = (void*)0;
-		weak_unlock_slot(hash);
+		weak_unlock_slot(index);
 		weak_release((void*)box);
 		return (void*)0;
 	}
 	unsigned int previous = weak_keep_box(box);
-	weak_unlock_slot(hash);
+	weak_unlock_slot(index);
 	if (previous >= ((~0U) >> 1)) {
 		runtime_fatal("btrc: weak reference count overflow");
 		return (void*)0;
@@ -246,11 +289,11 @@ void* weak_load_slot(void** slot) {
 void weak_store(void** slot, void* object) {
 	if (slot == (void**)0) { return; }
 	void* replacement = weak_retain(object);
-	size_t hash = ptr_hash(slot);
-	weak_lock_slot(hash);
+	size_t index = weak_slot_index(slot);
+	weak_lock_slot(index);
 	void* previous = *slot;
 	*slot = replacement;
-	weak_unlock_slot(hash);
+	weak_unlock_slot(index);
 	weak_release(previous);
 }
 
@@ -260,7 +303,8 @@ void weak_store(void** slot, void* object) {
 void weak_detach(void* object) {
 	if (object == (void*)0 || weak_active_boxes() == 0) { return; }
 	size_t hash = ptr_hash(object);
-	struct BtrcWeakLink** bucket = weak_lock_bucket(hash);
+	size_t shard = weak_shard_index(hash);
+	struct BtrcWeakLink** bucket = weak_lock_bucket(shard, weak_bucket_index(hash));
 	struct BtrcWeakLink** link = weak_find(bucket, object);
 	struct BtrcWeakLink* box = *link;
 	if (box != (struct BtrcWeakLink*)0) {
@@ -268,7 +312,7 @@ void weak_detach(void* object) {
 		box->next = (struct BtrcWeakLink*)0;
 		weak_adjust_boxes(-1);
 	}
-	weak_unlock_bucket(hash);
+	weak_unlock_bucket(shard);
 	if (box == (struct BtrcWeakLink*)0) { return; }
 	weak_mark(box, weak_dead_bit());
 	while ((weak_readers(box) & ~weak_dead_bit()) != 0U) { weak_relax(); }

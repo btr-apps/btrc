@@ -22,6 +22,7 @@
 //!     if (cache.lookupRef(name, 0, 10.0f) != byId || cache.naturalWidth(byId) != 4.0f * 10.0f * 0.58f) { return 1; }
 
 import Library.Core.Bytes.Fnv1a64;
+import Library.Core.Collections.Array;
 import Library.UI.Layout.IUITextMeasure;
 import Library.UI.Layout.TextTable;
 
@@ -75,8 +76,8 @@ struct UITextMeasureEntry {
 /// When the table is half full or the pool is full the cache empties and
 /// starts again, so memory stays bounded.
 class UITextMeasureCache {
-	private UITextMeasureEntry* _entries = null;
-	private UITextWord* _words = null;
+	private Array<UITextMeasureEntry> _entries;
+	private Array<UITextWord> _words;
 	private int _slots = 0;
 	private int _wordCapacity = 0;
 	private int _wordCount = 0;
@@ -97,9 +98,9 @@ class UITextMeasureCache {
 		int slots = 16;
 		while (slots < entries) { slots *= 2; }
 		self._slots = slots;
-		self._entries = (UITextMeasureEntry*)__btrc_safe_calloc((size_t)slots, sizeof(UITextMeasureEntry));
+		self._entries = new Array<UITextMeasureEntry>(slots);
 		self._wordCapacity = words < 64 ? 64 : words;
-		self._words = (UITextWord*)__btrc_safe_calloc((size_t)self._wordCapacity, sizeof(UITextWord));
+		self._words = new Array<UITextWord>(self._wordCapacity);
 	}
 
 	/// The hash of a text's bytes, font and size: what a lookup keys on.
@@ -130,8 +131,10 @@ class UITextMeasureCache {
 		uint64_t hash = UITextMeasureCache.key(text, textLength, font, size);
 		int mask = self._slots - 1;
 		int slot = (int)(hash & (uint64_t)mask);
-		while (self._entries[slot].hash != 0ULL) {
-			if (self._entries[slot].hash == hash && self._entries[slot].textId == -1 && self._entries[slot].textLength == textLength && self._entries[slot].font == font && self._entries[slot].size == size) {
+		var storage = self._entries;
+		var entries = Span(storage);
+		while (entries[slot].hash != 0ULL) {
+			if (entries[slot].hash == hash && entries[slot].textId == -1 && entries[slot].textLength == textLength && entries[slot].font == font && entries[slot].size == size) {
 				self.hits++;
 				return slot;
 			}
@@ -142,7 +145,9 @@ class UITextMeasureCache {
 
 	/// Empties the cache. Entry numbers from before are no longer valid.
 	public void clear() {
-		memset(self._entries, 0, (size_t)self._slots * sizeof(UITextMeasureEntry));
+		var storage = self._entries;
+		UITextMeasureEntry empty = {};
+		Span(storage).fill(empty);
 		self._entryCount = 0;
 		self._wordCount = 0;
 		self.clears++;
@@ -192,8 +197,10 @@ class UITextMeasureCache {
 		uint64_t hash = UITextMeasureCache.keyOfId(text.id, font, size);
 		int mask = self._slots - 1;
 		int slot = (int)(hash & (uint64_t)mask);
-		while (self._entries[slot].hash != 0ULL) {
-			if (self._entries[slot].hash == hash && self._entries[slot].textId == text.id && self._entries[slot].font == font && self._entries[slot].size == size) {
+		var storage = self._entries;
+		var entries = Span(storage);
+		while (entries[slot].hash != 0ULL) {
+			if (entries[slot].hash == hash && entries[slot].textId == text.id && entries[slot].font == font && entries[slot].size == size) {
 				self.hits++;
 				return slot;
 			}
@@ -225,14 +232,17 @@ class UITextMeasureCache {
 		int runs = UITextMeasureCache.countRuns(text, textLength);
 		if (runs > self._wordCapacity) {
 			while (self._wordCapacity < runs) { self._wordCapacity *= 2; }
-			free(self._words);
-			self._words = (UITextWord*)__btrc_safe_calloc((size_t)self._wordCapacity, sizeof(UITextWord));
+			self._words = new Array<UITextWord>(self._wordCapacity);
 			self.clear();
 		}
 		if ((self._entryCount + 1) * 2 > self._slots || self._wordCount + runs > self._wordCapacity) { self.clear(); }
 		int mask = self._slots - 1;
 		int slot = (int)(hash & (uint64_t)mask);
-		while (self._entries[slot].hash != 0ULL) { slot = (slot + 1) & mask; }
+		var storage = self._entries;
+		var entries = Span(storage);
+		while (entries[slot].hash != 0ULL) { slot = (slot + 1) & mask; }
+		var wordStorage = self._words;
+		var words = Span(wordStorage);
 		UITextMeasureEntry entry;
 		entry.hash = hash;
 		entry.textLength = textLength;
@@ -263,7 +273,7 @@ class UITextMeasureCache {
 			word.length = end - position;
 			word.kind = kind;
 			word.width = kind == UI_TEXT_NEWLINE ? 0.0f : measure.width(text, position, end - position, font, size);
-			self._words[self._wordCount] = word;
+			words[self._wordCount] = word;
 			self._wordCount++;
 			entry.wordCount++;
 			if (kind == UI_TEXT_NEWLINE) {
@@ -275,7 +285,7 @@ class UITextMeasureCache {
 			}
 			position = end;
 		}
-		self._entries[slot] = entry;
+		entries[slot] = entry;
 		self._entryCount++;
 		return slot;
 	}
@@ -302,8 +312,11 @@ class UITextMeasureCache {
 	}
 
 	@alloc(none)
-	private void check(int entry) {
-		if (entry < 0 || entry >= self._slots || self._entries[entry].hash == 0ULL) { throw "UITextMeasureCache: no such entry"; }
+	private UITextMeasureEntry checkedEntry(int index) {
+		var storage = self._entries;
+		var entries = Span(storage);
+		if (index < 0 || index >= self._slots || entries[index].hash == 0ULL) { throw "UITextMeasureCache: no such entry"; }
+		return entries[index];
 	}
 
 	/// The first run of an entry in the run pool.
@@ -312,8 +325,7 @@ class UITextMeasureCache {
 	/// @returns an index for `word`
 	@alloc(none)
 	public int firstWord(int entry) {
-		self.check(entry);
-		return self._entries[entry].firstWord;
+		return self.checkedEntry(entry).firstWord;
 	}
 
 	/// How many runs an entry's text has.
@@ -322,8 +334,7 @@ class UITextMeasureCache {
 	/// @returns the run count
 	@alloc(none)
 	public int wordCount(int entry) {
-		self.check(entry);
-		return self._entries[entry].wordCount;
+		return self.checkedEntry(entry).wordCount;
 	}
 
 	/// The widest line of an entry's text when it breaks only at newlines.
@@ -332,8 +343,7 @@ class UITextMeasureCache {
 	/// @returns the width in points
 	@alloc(none)
 	public float naturalWidth(int entry) {
-		self.check(entry);
-		return self._entries[entry].naturalWidth;
+		return self.checkedEntry(entry).naturalWidth;
 	}
 
 	/// The widest word of an entry's text: the narrowest it can wrap to.
@@ -342,8 +352,7 @@ class UITextMeasureCache {
 	/// @returns the width in points
 	@alloc(none)
 	public float minWidth(int entry) {
-		self.check(entry);
-		return self._entries[entry].minWidth;
+		return self.checkedEntry(entry).minWidth;
 	}
 
 	/// The font's line height for an entry.
@@ -352,8 +361,7 @@ class UITextMeasureCache {
 	/// @returns the line height in points
 	@alloc(none)
 	public float lineHeight(int entry) {
-		self.check(entry);
-		return self._entries[entry].lineHeight;
+		return self.checkedEntry(entry).lineHeight;
 	}
 
 	/// One run from the pool.
@@ -363,19 +371,13 @@ class UITextMeasureCache {
 	@alloc(none)
 	public UITextWord word(int index) {
 		if (index < 0 || index >= self._wordCount) { throw "UITextMeasureCache: word outside the pool"; }
-		return self._words[index];
+		var storage = self._words;
+		var words = Span(storage);
+		return words[index];
 	}
 
 	/// How many texts the cache holds.
 	public int length {
 		get { return self._entryCount; }
-	}
-
-	/// Frees the table and the run pool.
-	public void __del__() {
-		free(self._entries);
-		free(self._words);
-		self._entries = null;
-		self._words = null;
 	}
 }

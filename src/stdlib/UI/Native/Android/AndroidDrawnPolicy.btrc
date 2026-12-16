@@ -1,0 +1,132 @@
+//! The window's virtual accessibility tree and the caret kept for its input connection.
+
+struct BtrcShimWindow {
+	unsigned int id;
+	bool textInput;
+	int textX;
+	int textY;
+	int textWidth;
+	int textHeight;
+};
+
+@noThrow struct BtrcShimAccessibleView* btrcShimAccessibleViews(struct BtrcShimWindow* window);
+@noThrow void btrcShimAccessibleCopy(char* target, size_t size, const char* text);
+@noThrow bool btrcAndroidPush(const struct BtrcShimEvent* event, const char* text);
+@noThrow void drawnPublishNode(void* context, int at, unsigned int view, const struct BtrcShimAccessible* node);
+@noThrow void drawnTextInput(unsigned int id, bool active, int x, int y, int width, int height);
+@noThrow bool drawnDeliver(unsigned int id, int kind, const char* text, int start, int length);
+@noThrow int atoi(const char* text);
+@noThrow double atof(const char* text);
+
+// The same order assigns virtual ids and resolves actions. A null stop counts the window.
+@noThrow
+int drawnOffset(struct BtrcShimWindow* window, struct BtrcShimAccessibleView* stop) {
+	int offset = 0;
+	for (struct BtrcShimAccessibleView* view = btrcShimAccessibleViews(window); view != null && view != stop; view = view->next) {
+		if (view->window == window) { offset += view->count; }
+	}
+	return offset;
+}
+
+@noThrow
+int drawnIndex(struct BtrcShimWindow* window, struct BtrcShimAccessibleView* view, int index) {
+	if (index < 0 || index >= view->count) { return -1; }
+	return drawnOffset(window, view) + index;
+}
+
+@noThrow
+void drawnPublish(struct BtrcShimWindow* window, void* context) {
+	int at = 0;
+	for (struct BtrcShimAccessibleView* view = btrcShimAccessibleViews(window); view != null; view = view->next) {
+		if (view->window != window) { continue; }
+		for (int i = 0; i < view->count; i++) {
+			drawnPublishNode(context, at, view->view, &view->nodes[i]);
+			at++;
+		}
+	}
+}
+
+@noThrow
+bool drawnPushAction(struct BtrcShimWindow* window, unsigned int view, long long key, int action) {
+	unsigned long long bits = (unsigned long long)key;
+	struct BtrcShimEvent event = {};
+	event.type = BTRC_SHIM_EVENT_ACCESSIBILITY_ACTION;
+	event.window = window->id;
+	event.control = view;
+	event.data1 = (int)(unsigned int)bits;
+	event.data2 = (int)(unsigned int)(bits >> 32);
+	event.button = (unsigned int)action;
+	return btrcAndroidPush(&event, null);
+}
+
+@noThrow
+void drawnSetInput(struct BtrcShimWindow* window, bool active) {
+	window->textInput = active;
+	if (active) { drawnTextInput(window->id, true, window->textX, window->textY, window->textWidth, window->textHeight); }
+	else { drawnTextInput(window->id, false, 0, 0, 0, 0); }
+}
+
+@noThrow
+void drawnSetArea(struct BtrcShimWindow* window, int x, int y, int width, int height) {
+	window->textX = x;
+	window->textY = y;
+	window->textWidth = width;
+	window->textHeight = height;
+	if (window->textInput) { drawnTextInput(window->id, true, x, y, width, height); }
+}
+
+// InputConnection takes UTF-16 units. Only composition has a range, in code points.
+@noThrow
+bool drawnSend(struct BtrcShimWindow* window, int kind, const char* text, int start, int length) {
+	if (window == null || !window->textInput) { return false; }
+	int units = 0;
+	int end = 0;
+	if (kind == 2) {
+		long long limit = (long long)start + (long long)length;
+		int counted = 0;
+		for (int at = 0; text[at] != 0 && (counted < start || (long long)counted < limit); at++) {
+			unsigned int byte = (unsigned int)(unsigned char)text[at];
+			if ((byte & 192U) == 128U) { continue; }
+			int width = byte >= 240U ? 2 : 1;
+			if (counted < start) { units += width; }
+			if ((long long)counted < limit) { end += width; }
+			counted++;
+		}
+	}
+	return drawnDeliver(window->id, kind, text, units, end - units);
+}
+
+struct DrawnField { char text[256]; };
+
+// AccessibilityNodeInfo reports ten fields joined by U+001F. Validate their
+// count before updating the output, including when a label was truncated.
+@noThrow
+bool drawnRead(const char* text, struct BtrcShimExposed* out) {
+	struct DrawnField fields[10];
+	int field = 0;
+	int length = 0;
+	for (int at = 0; text[at] != 0; at++) {
+		if (text[at] == 31) {
+			fields[field].text[length] = 0;
+			field++;
+			if (field == 10) { return false; }
+			length = 0;
+		} else if (length < 255) {
+			fields[field].text[length] = text[at];
+			length++;
+		}
+	}
+	if (field != 9) { return false; }
+	fields[field].text[length] = 0;
+	btrcShimAccessibleCopy(out->role, sizeof(out->role), fields[0].text);
+	btrcShimAccessibleCopy(out->label, sizeof(out->label), fields[1].text);
+	btrcShimAccessibleCopy(out->value, sizeof(out->value), fields[2].text);
+	out->depth = atoi(fields[3].text);
+	out->enabled = fields[4].text[0] == '1';
+	out->focused = fields[5].text[0] == '1';
+	out->x = atof(fields[6].text);
+	out->y = atof(fields[7].text);
+	out->width = atof(fields[8].text);
+	out->height = atof(fields[9].text);
+	return true;
+}

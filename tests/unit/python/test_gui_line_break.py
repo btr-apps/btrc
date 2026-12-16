@@ -61,7 +61,7 @@ def test_gui_line_break(tmp_path, compiler, request, line_break_cases, sanitized
         TEXT / "LineBreak.h",
         ("BtrcLineOpportunity", "BtrcLineBreaks", "btrcLineBreaks", "btrcLineBreakDestroy"),
     )
-    for name in ("LineBreak.c", "LineBreakData.h", "UTF8.h"):
+    for name in ("LineBreak.c", "LineBreakData.h", "UnicodePolicy.generated.h"):
         shutil.copyfile(TEXT / name, package / name)
     with (package / "btrc.toml").open("a") as manifest:
         manifest.write(

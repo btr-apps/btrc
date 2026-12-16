@@ -10,6 +10,7 @@
 #include "Qt.h"
 #include "../SymbolNames.h"
 #include <QtCore/QHash>
+#include <QtCore/QItemSelectionModel>
 #include <QtCore/QSet>
 #include <QtCore/QTimer>
 #include <QtGui/QAction>
@@ -34,12 +35,46 @@
 #include <QtWidgets/QTreeView>
 #include <QtWidgets/QTreeWidget>
 #include <QtWidgets/QVBoxLayout>
-#include <algorithm>
+#include <cstring>
 #include <math.h>
 
 namespace {
 
-enum Kind { KIND_HOST = 0x484f5354, KIND_TOOLBAR, KIND_SPLIT, KIND_TABLE, KIND_POPOVER, KIND_DIALOG, KIND_TABS };
+struct ToolItem {
+	int item;
+	int kind;
+	QAction* action;
+	QLineEdit* search;
+};
+
+void nativeToolCheck(ToolItem* item, bool checked) { item->action->setChecked(checked); }
+
+void nativeSearchFocus(ToolItem* item) {
+	if (item->search->isEnabled()) { item->search->setFocus(Qt::ShortcutFocusReason); }
+}
+
+void nativeSearchText(ToolItem* item, const char* text) {
+	const auto value = QString::fromUtf8(text == nullptr ? "" : text);
+	if (item->search->text() != value) { item->search->setText(value); }
+}
+
+struct Table;
+struct RowChange;
+struct TableSelection;
+void nativeChangeRows(Table* table, RowChange change);
+void nativeSelectRows(Table* table, TableSelection selection);
+void nativeSortRows(Table* table, int section, bool ascending);
+void showSortIndicator(Table* table, int section, bool ascending);
+void queueVisibleRows(Table* table);
+bool markWanted(Table* table, int row);
+struct RowSpan;
+struct SelectedRows { QItemSelection ranges; };
+RowSpan selectedRange(const SelectedRows* selection, int index);
+int pendingRow(Table* table);
+bool pendingContains(Table* table, int row);
+void consumePending(Table* table, int first, int count);
+void sendViewEvent(BtrcShimControl* view, BtrcShimEvent* event, const char* text) { btrcQtControlPushEvent(view, *event, text); }
+#include "QtViewsPolicy.generated.h"
 
 struct Record {
 	explicit Record(int what) : kind(what) {}
@@ -51,29 +86,6 @@ template <typename T>
 T* recordOf(BtrcShimControl* control, int kind) {
 	auto* record = control == nullptr ? nullptr : static_cast<Record*>(btrcQtControlState(control));
 	return record != nullptr && record->kind == kind ? static_cast<T*>(record) : nullptr;
-}
-
-void pushViewFrame(BtrcShimControl* view, unsigned int type, int data1, int data2, double x, double y, double originX, double originY) {
-	BtrcShimEvent event = {};
-	event.type = type;
-	event.data1 = data1;
-	event.data2 = data2;
-	event.x = (float)x;
-	event.y = (float)y;
-	event.wheelX = (float)originX;
-	event.wheelY = (float)originY;
-	btrcQtControlPushEvent(view, event, nullptr);
-}
-
-void pushView(BtrcShimControl* view, unsigned int type, int data1 = 0, int data2 = 0, double x = 0.0, double y = 0.0, int down = 0, const char* text = nullptr) {
-	BtrcShimEvent event = {};
-	event.type = type;
-	event.data1 = data1;
-	event.data2 = data2;
-	event.x = (float)x;
-	event.y = (float)y;
-	event.down = down;
-	btrcQtControlPushEvent(view, event, text);
 }
 
 QString textOf(const char* text) { return QString::fromUtf8(text == nullptr ? "" : text); }
@@ -108,10 +120,7 @@ public:
 	int index;
 	BtrcQtPlacement placement;
 	QSize natural = QSize(0, 0);
-	QSize reported = QSize(-1, -1);
-	QPoint reportedOrigin = QPoint(0, 0);
-	int reportedExposed = 0;
-	bool hasReported = false;
+	ViewFrame reported = {};
 	bool closing = false;
 	QSize sizeHint() const override { return natural; }
 
@@ -129,14 +138,9 @@ public:
 				exposed = -1;
 			}
 		}
-		if (hasReported && size() == reported && origin == reportedOrigin && exposed == reportedExposed) { return; }
-		bool widthChanged = width() != reported.width();
-		reported = size();
-		reportedOrigin = origin;
-		reportedExposed = exposed;
-		hasReported = true;
-		pushViewFrame(view, BTRC_SHIM_EVENT_HOST_RESIZED, index, exposed, width(), height(), origin.x(), origin.y());
-		if (widthChanged) { onSplitHostResized(this); }
+		if (reportViewFrame(view, index, &reported, width(), height(), origin.x(), origin.y(), exposed, true)) {
+			onSplitHostResized(this);
+		}
 	}
 
 protected:
@@ -222,13 +226,6 @@ double btrcShimHostHeight(BtrcShimControl* control) {
 
 namespace {
 
-struct ToolItem {
-	int item;
-	QAction* action;
-	QLineEdit* search;
-	bool symbol;
-};
-
 struct Toolbar : Record {
 	Toolbar() : Record(KIND_TOOLBAR) {}
 	BtrcShimControl* control = nullptr;
@@ -241,11 +238,7 @@ struct Toolbar : Record {
 Toolbar* toolbarOf(BtrcShimControl* control) { return recordOf<Toolbar>(control, KIND_TOOLBAR); }
 
 ToolItem* findItem(Toolbar* toolbar, int item) {
-	if (toolbar == nullptr) { return nullptr; }
-	for (ToolItem& entry : toolbar->items) {
-		if (entry.item == item) { return &entry; }
-	}
-	return nullptr;
+	return toolbar == nullptr ? nullptr : viewTool({toolbar->items.data(), (int)toolbar->items.size()}, item);
 }
 
 void releaseToolbar(void* state) {
@@ -256,13 +249,11 @@ void releaseToolbar(void* state) {
 
 /* A symbol shows as the icon, with the label as its tooltip; without one
  * the label is the item's text. */
-bool labelAction(QAction* action, const char* label, const char* symbol, const char* toolTip) {
+void labelAction(QAction* action, const char* label, const char* symbol, const char* toolTip) {
 	QIcon icon = iconOf(symbol);
 	action->setText(textOf(label));
 	action->setIcon(icon);
-	QString tip = toolTip != nullptr && toolTip[0] != '\0' ? textOf(toolTip) : textOf(label);
-	action->setToolTip(tip);
-	return !icon.isNull();
+	action->setToolTip(textOf(viewToolTip(label, toolTip, true)));
 }
 
 } // namespace
@@ -287,23 +278,23 @@ void btrcShimToolbarAddButton(BtrcShimControl* control, int item, const char* la
 	Toolbar* toolbar = toolbarOf(control);
 	if (toolbar == nullptr) { return; }
 	QAction* action = toolbar->bar->addAction(QString());
-	bool icon = labelAction(action, label, symbol, toolTip);
-	QObject::connect(action, &QAction::triggered, action, [control, item] { pushView(control, BTRC_SHIM_EVENT_TOOLBAR_ITEM, item); });
-	toolbar->items.append({item, action, nullptr, icon});
+	labelAction(action, label, symbol, toolTip);
+	QObject::connect(action, &QAction::triggered, action, [control, item] { viewAction(control, BTRC_SHIM_EVENT_TOOLBAR_ITEM, item); });
+	toolbar->items.append({item, VIEW_BUTTON, action, nullptr});
 }
 
 void btrcShimToolbarAddToggle(BtrcShimControl* control, int item, const char* label, const char* symbol, bool checked) {
 	Toolbar* toolbar = toolbarOf(control);
 	if (toolbar == nullptr) { return; }
 	QAction* action = toolbar->bar->addAction(QString());
-	bool icon = labelAction(action, label, symbol, nullptr);
+	labelAction(action, label, symbol, nullptr);
 	action->setCheckable(true);
 	action->setChecked(checked);
 	QObject::connect(action, &QAction::toggled, action, [control, item](bool on) {
 		Toolbar* owner = toolbarOf(control);
-		if (owner != nullptr && !owner->silent) { pushView(control, BTRC_SHIM_EVENT_TOOLBAR_TOGGLE, item, on ? 1 : 0, 0.0, 0.0, on ? 1 : 0); }
+		if (owner != nullptr && !owner->silent) { viewToggle(control, BTRC_SHIM_EVENT_TOOLBAR_TOGGLE, item, on); }
 	});
-	toolbar->items.append({item, action, nullptr, icon});
+	toolbar->items.append({item, VIEW_TOGGLE, action, nullptr});
 }
 
 void btrcShimToolbarAddMenu(BtrcShimControl* control, int item, const char* label, const char* symbol, BtrcShimMenu* menu) {
@@ -312,7 +303,7 @@ void btrcShimToolbarAddMenu(BtrcShimControl* control, int item, const char* labe
 	auto* button = new QToolButton(toolbar->bar);
 	auto* shown = new QMenu(button);
 	QAction* action = new QAction(button);
-	bool icon = labelAction(action, label, symbol, nullptr);
+	labelAction(action, label, symbol, nullptr);
 	action->setMenu(shown);
 	button->setDefaultAction(action);
 	button->setPopupMode(QToolButton::InstantPopup);
@@ -323,7 +314,7 @@ void btrcShimToolbarAddMenu(BtrcShimControl* control, int item, const char* labe
 	});
 	QAction* placed = toolbar->bar->addWidget(button);
 	(void)placed;
-	toolbar->items.append({item, action, nullptr, icon});
+	toolbar->items.append({item, VIEW_MENU, action, nullptr});
 }
 
 void btrcShimToolbarAddSearch(BtrcShimControl* control, int item, const char* placeholder) {
@@ -338,10 +329,10 @@ void btrcShimToolbarAddSearch(BtrcShimControl* control, int item, const char* pl
 	if (!find.isNull()) { field->addAction(find, QLineEdit::LeadingPosition); }
 	QObject::connect(field, &QLineEdit::textEdited, field, [control, item](const QString& text) {
 		QByteArray utf8 = text.toUtf8();
-		pushView(control, BTRC_SHIM_EVENT_TOOLBAR_SEARCH, item, 0, 0.0, 0.0, 0, utf8.constData());
+		viewSearch(control, item, utf8.constData());
 	});
 	QAction* action = toolbar->bar->addWidget(field);
-	toolbar->items.append({item, action, field, false});
+	toolbar->items.append({item, VIEW_SEARCH, action, field});
 }
 
 void btrcShimToolbarAddSpace(BtrcShimControl* control, bool flexible) {
@@ -365,25 +356,16 @@ void btrcShimToolbarSetItemEnabled(BtrcShimControl* control, int item, bool enab
 
 void btrcShimToolbarSetItemChecked(BtrcShimControl* control, int item, bool checked) {
 	Toolbar* toolbar = toolbarOf(control);
-	ToolItem* entry = findItem(toolbar, item);
-	if (entry == nullptr || !entry->action->isCheckable()) { return; }
-	toolbar->silent = true;
-	entry->action->setChecked(checked);
-	toolbar->silent = false;
+	if (toolbar != nullptr) { setToolCheck(findItem(toolbar, item), &toolbar->silent, checked); }
 }
 
 void btrcShimToolbarFocusSearch(BtrcShimControl* control, int item) {
-	ToolItem* entry = findItem(toolbarOf(control), item);
-	if (entry != nullptr && entry->search != nullptr && entry->search->isEnabled()) {
-		entry->search->setFocus(Qt::ShortcutFocusReason);
-	}
+	focusToolSearch(findItem(toolbarOf(control), item));
 }
 
 void btrcShimToolbarSetSearchText(BtrcShimControl* control, int item, const char* text) {
-	ToolItem* entry = findItem(toolbarOf(control), item);
-	if (entry == nullptr || entry->search == nullptr) { return; }
-	const auto value = textOf(text);
-	if (entry->search->text() != value) { entry->search->setText(value); }
+	Toolbar* toolbar = toolbarOf(control);
+	if (toolbar != nullptr) { setToolSearch(findItem(toolbar, item), &toolbar->silent, text); }
 }
 
 void btrcShimToolbarSetItemLabel(BtrcShimControl* control, int item, const char* label) {
@@ -416,8 +398,7 @@ struct Split : Record {
 	int panes = 0;
 	QPointer<QSplitter> splitter;
 	QList<QPointer<Host>> hosts;
-	QList<int> restore;
-	QList<bool> collapsed;
+	Pane widths[MAX_PANES] = {};
 	QPointer<QTreeWidget> list;
 	QHash<int, QTreeWidgetItem*> items;
 	bool silent = false;
@@ -427,7 +408,7 @@ Split* splitOf(BtrcShimControl* control) { return recordOf<Split>(control, KIND_
 
 void onSplitHostResized(Host* host) {
 	Split* split = splitOf(host->view);
-	if (split != nullptr) { pushView(split->control, BTRC_SHIM_EVENT_SPLIT_RESIZED, host->index, 0, host->width()); }
+	if (split != nullptr) { splitResized(split->control, host->index, host->width()); }
 }
 
 int paneWidth(Split* split, int pane) {
@@ -437,14 +418,8 @@ int paneWidth(Split* split, int pane) {
 
 /* A drag that shuts a pane or opens it again reports that. */
 void onSplitterMoved(Split* split) {
-	for (int pane = 0; pane < split->panes; pane++) {
-		bool now = paneWidth(split, pane) == 0;
-		if (now == split->collapsed[pane]) { continue; }
-		split->collapsed[pane] = now;
-		if (!split->silent) { pushView(split->control, BTRC_SHIM_EVENT_SPLIT_COLLAPSED, pane, now ? 1 : 0, 0.0, 0.0, now ? 1 : 0); }
-	}
-	/* The navigation list stands in for the sidebar's host, which reports no size. */
-	if (split->list != nullptr) { pushView(split->control, BTRC_SHIM_EVENT_SPLIT_RESIZED, 0, 0, paneWidth(split, 0)); }
+	const QList<int> sizes = split->splitter->sizes();
+	splitterMoved(split->control, split->widths, split->panes, sizes.constData(), (int)sizes.size(), split->silent, split->list != nullptr);
 }
 
 void releaseSplit(void* state) {
@@ -461,7 +436,7 @@ void releaseSplit(void* state) {
 } // namespace
 
 BtrcShimControl* btrcShimSplitCreate(BtrcShimWindow* window, unsigned int id, int panes) {
-	if (!windowAlive(window) || panes < 2 || panes > 3) { return nullptr; }
+	if (!windowAlive(window) || panes < 2 || panes > MAX_PANES) { return nullptr; }
 	auto* split = new Split;
 	split->window = window;
 	split->panes = panes;
@@ -474,9 +449,7 @@ BtrcShimControl* btrcShimSplitCreate(BtrcShimWindow* window, unsigned int id, in
 		Host* host = hostNew(split->control, pane);
 		split->hosts.append(host);
 		split->splitter->addWidget(host);
-		split->splitter->setStretchFactor(pane, pane == 1 ? 1 : 0);
-		split->restore.append(0);
-		split->collapsed.append(false);
+		split->splitter->setStretchFactor(pane, pane == CONTENT_PANE ? 1 : 0);
 	}
 	QObject::connect(split->splitter, &QSplitter::splitterMoved, split->splitter, [split] { onSplitterMoved(split); });
 	window->content->base = split->splitter;
@@ -497,19 +470,15 @@ void btrcShimSplitSetWidths(BtrcShimControl* control, int pane, double minimum, 
 	Split* split = splitOf(control);
 	if (split == nullptr || pane < 0 || pane >= split->panes) { return; }
 	QWidget* widget = split->splitter->widget(pane);
-	widget->setMinimumWidth((int)lround(fmax(0.0, minimum)));
-	widget->setMaximumWidth(maximum > 0.0 ? (int)lround(fmax(minimum, maximum)) : QWIDGETSIZE_MAX);
-	if (preferred <= 0.0 || split->collapsed[pane]) { return; }
-	int wanted = (int)lround(preferred);
-	/* A splitter not laid out yet shares its width by its panes' hints. */
-	split->hosts[pane]->natural = QSize(wanted, 0);
+	PaneLimits limits = paneLimits(minimum, preferred, maximum, QWIDGETSIZE_MAX);
+	widget->setMinimumWidth(limits.minimum);
+	widget->setMaximumWidth(limits.maximum);
+	if (limits.preferred < 0 || split->widths[pane].collapsed) { return; }
+	/* Before the first layout, Qt uses the panes' size hints. */
+	split->hosts[pane]->natural = QSize(limits.preferred, 0);
 	split->hosts[pane]->updateGeometry();
 	QList<int> sizes = split->splitter->sizes();
-	int total = 0;
-	for (int size : sizes) { total += size; }
-	if (total == 0) { return; }
-	sizes[1] = qMax(0, sizes[1] + sizes[pane] - wanted);
-	sizes[pane] = wanted;
+	if (!preferWidth(sizes.data(), (int)sizes.size(), pane, limits.preferred)) { return; }
 	split->silent = true;
 	split->splitter->setSizes(sizes);
 	split->silent = false;
@@ -517,18 +486,10 @@ void btrcShimSplitSetWidths(BtrcShimControl* control, int pane, double minimum, 
 
 void btrcShimSplitSetCollapsed(BtrcShimControl* control, int pane, bool collapsed) {
 	Split* split = splitOf(control);
-	if (split == nullptr || pane < 0 || pane >= split->panes || pane == 1 || split->collapsed[pane] == collapsed) { return; }
+	if (split == nullptr || pane < 0 || pane >= split->panes) { return; }
 	QList<int> sizes = split->splitter->sizes();
-	if (collapsed) {
-		split->restore[pane] = sizes[pane];
-		sizes[1] += sizes[pane];
-		sizes[pane] = 0;
-	} else {
-		int width = split->restore[pane] > 0 ? split->restore[pane] : qMax(split->splitter->widget(pane)->minimumWidth(), 200);
-		sizes[1] = qMax(0, sizes[1] - width);
-		sizes[pane] = width;
-	}
-	split->collapsed[pane] = collapsed;
+	int minimum = split->splitter->widget(pane)->minimumWidth();
+	if (!collapsePane(&split->widths[pane], pane, sizes.data(), (int)sizes.size(), minimum, collapsed)) { return; }
 	split->silent = true;
 	split->splitter->setSizes(sizes);
 	split->silent = false;
@@ -536,7 +497,7 @@ void btrcShimSplitSetCollapsed(BtrcShimControl* control, int pane, bool collapse
 
 bool btrcShimSplitCollapsed(BtrcShimControl* control, int pane) {
 	Split* split = splitOf(control);
-	return split != nullptr && pane >= 0 && pane < split->panes && split->collapsed[pane];
+	return split != nullptr && pane >= 0 && pane < split->panes && split->widths[pane].collapsed;
 }
 
 double btrcShimSplitWidth(BtrcShimControl* control, int pane) {
@@ -572,7 +533,7 @@ void btrcShimSplitAddItem(BtrcShimControl* control, int item, int parent, const 
 		split->splitter->setSizes(sizes);
 		split->silent = false;
 		QObject::connect(split->list, &QTreeWidget::currentItemChanged, split->list, [split](QTreeWidgetItem* current) {
-			if (current != nullptr && !split->silent) { pushView(split->control, BTRC_SHIM_EVENT_SPLIT_ITEM, current->data(0, Qt::UserRole).toInt()); }
+			if (current != nullptr && !split->silent) { viewAction(split->control, BTRC_SHIM_EVENT_SPLIT_ITEM, current->data(0, Qt::UserRole).toInt()); }
 		});
 	}
 	QTreeWidgetItem* above = split->items.value(parent, nullptr);
@@ -610,20 +571,6 @@ struct RowCells {
 	QList<Cell> cells;
 };
 
-struct Outline {
-	int depth = 0;
-	bool expandable = false;
-	bool expanded = false;
-};
-
-struct Column {
-	int column;
-	QString title;
-	unsigned int flags;
-};
-
-struct Table;
-
 class Rows : public QAbstractTableModel {
 public:
 	explicit Rows(Table* owner) : table(owner) {}
@@ -635,7 +582,7 @@ public:
 	QVariant headerData(int section, Qt::Orientation orientation, int role) const override;
 	Qt::ItemFlags flags(const QModelIndex& index) const override;
 	bool setData(const QModelIndex& index, const QVariant& value, int role) override;
-	void appendColumn(Table* owner, const Column& column);
+	void appendColumn(const Column& column, const QString& title);
 	void changed(int first, int last) { Q_EMIT dataChanged(createIndex(first, 0), createIndex(last, qMax(0, columnCount(QModelIndex()) - 1))); }
 	void changed(int row) { changed(row, row); }
 	void insert(int first, int last) {
@@ -653,24 +600,20 @@ public:
 struct Table : Record {
 	Table() : Record(KIND_TABLE) {}
 	BtrcShimControl* control = nullptr;
-	bool outline = false;
 	QTreeView* view = nullptr;
 	Rows* rows = nullptr;
 	QList<Column> columns;
+	QStringList titles;
 	QHash<int, Outline> outlines;
 	/* An empty entry is a request waiting for BTRC's answer. */
 	QHash<int, RowCells> cells;
 	QSet<int> wanted;
 	bool asking = false;
 	bool silent = false;
-	int sortSection = -1;
-	Qt::SortOrder sortOrder = Qt::AscendingOrder;
+	SortIndicator sort{-1, true, false};
 
 	int columnIndex(int column) const {
-		for (qsizetype index = 0; index < columns.size(); index++) {
-			if (columns[index].column == column) { return (int)index; }
-		}
-		return -1;
+		return viewColumn({columns.constData(), (int)columns.size()}, column);
 	}
 
 	const Cell* cell(int row, int at) const {
@@ -678,51 +621,100 @@ struct Table : Record {
 		return found == cells.constEnd() || at >= found->cells.size() ? nullptr : &found->cells[at];
 	}
 
-	/* Qt can ask about a row for sizing or focus even when it is far from
-	 * the viewport. Keep only the visible rows and send one event for each
-	 * consecutive run of missing cells. */
+	void discardRows(RowSpan range, bool keepRange) {
+		ChangedRows changes{rows->count, -1};
+		for (auto it = cells.begin(); it != cells.end();) {
+			if (!discardCachedRow(&changes, it.key(), range, keepRange)) { ++it; continue; }
+			wanted.remove(it.key());
+			it = cells.erase(it);
+		}
+		if (changes.last >= changes.first) { rows->changed(changes.first, changes.last); }
+	}
+
+	/* Ignore requests Qt made for offscreen sizing or focus. */
 	void requestRows() {
 		int top = view->indexAt(QPoint(0, 0)).row();
 		int bottom = view->indexAt(QPoint(0, view->viewport()->height() - 1)).row();
-		if (bottom < top) { bottom = rows->count - 1; }
-		for (auto it = cells.begin(); it != cells.end();) {
-			if (top < 0 || it.key() < top || it.key() > bottom) {
-				wanted.remove(it.key());
-				it = cells.erase(it);
-			}
-			else { ++it; }
-		}
-		while (!wanted.isEmpty()) {
-			int first = *wanted.constBegin();
-			wanted.remove(first);
-			int end = first + 1;
-			while (wanted.remove(first - 1)) { first--; }
-			while (wanted.remove(end)) { end++; }
-			pushView(control, BTRC_SHIM_EVENT_TABLE_VISIBLE, first, end - first);
-		}
-	}
-
-	void want(int row) {
-		if (cells.contains(row)) { return; }
-		cells.insert(row, RowCells());
-		wanted.insert(row);
-		if (asking) { return; }
-		asking = true;
-		QPointer<QTreeView> guard = view;
-		QTimer::singleShot(0, view, [this, guard] {
-			if (guard == nullptr) { return; }
-			requestRows();
-			asking = false;
-		});
+		discardRows(viewportRows(top, bottom, rows->count), true);
+		requestRowsInView(control, this);
 	}
 };
 
+ViewModel viewModel(Table* table) {
+	if (table == nullptr) { return {}; }
+	return {table, {table->columns.constData(), (int)table->columns.size()}, table->rows->count, &table->silent};
+}
+
+bool markWanted(Table* table, int row) {
+	if (table->cells.contains(row)) { return false; }
+	table->cells.insert(row, RowCells());
+	table->wanted.insert(row);
+	return true;
+}
+
+void queueVisibleRows(Table* table) {
+	QPointer<QTreeView> guard = table->view;
+	QTimer::singleShot(0, table->view, [table, guard] {
+		if (guard == nullptr) { return; }
+		table->requestRows();
+		table->asking = false;
+	});
+}
+
+void nativeChangeRows(Table* table, RowChange change) {
+	if (change.added) { table->rows->insert(change.first, change.first + change.added - 1); }
+	else {
+		table->rows->remove(change.first, change.first + change.removed - 1);
+		table->discardRows({0, change.first}, true);
+		for (auto it = table->outlines.begin(); it != table->outlines.end();) {
+			if (it.key() >= change.first) { it = table->outlines.erase(it); }
+			else { ++it; }
+		}
+	}
+}
+
+void nativeSelectRows(Table* table, TableSelection selection) {
+	QItemSelectionModel* model = table->view->selectionModel();
+	if (selection.clear) { model->clearSelection(); }
+	else if (selection.count > 0) {
+		int last = selection.first + selection.count - 1;
+		QItemSelection range(table->rows->index(selection.first, 0), table->rows->index(last, 0));
+		model->select(range, (selection.extend ? QItemSelectionModel::Select : QItemSelectionModel::ClearAndSelect) | QItemSelectionModel::Rows);
+	}
+}
+
+void showSortIndicator(Table* table, int section, bool ascending) {
+	table->view->header()->setSortIndicator(section, ascending ? Qt::AscendingOrder : Qt::DescendingOrder);
+}
+
+void nativeSortRows(Table* table, int section, bool ascending) {
+	table->sort.section = section;
+	table->sort.ascending = ascending;
+	showSortIndicator(table, section, ascending);
+}
+
+int pendingRow(Table* table) {
+	return table->wanted.isEmpty() ? -1 : *table->wanted.constBegin();
+}
+
+bool pendingContains(Table* table, int row) { return table->wanted.contains(row); }
+
+void consumePending(Table* table, int first, int count) {
+	for (int row = first; row < first + count; row++) { table->wanted.remove(row); }
+}
+
+RowSpan selectedRange(const SelectedRows* selection, int index) {
+	const QItemSelectionRange& range = selection->ranges.at(index);
+	return {range.top(), range.height()};
+}
+
 Table* tableOf(BtrcShimControl* control) { return recordOf<Table>(control, KIND_TABLE); }
 
-void Rows::appendColumn(Table* owner, const Column& column) {
-	int section = (int)owner->columns.size();
+void Rows::appendColumn(const Column& column, const QString& title) {
+	int section = (int)table->columns.size();
 	beginInsertColumns(QModelIndex(), section, section);
-	owner->columns.append(column);
+	table->columns.append(column);
+	table->titles.append(title);
 	endInsertColumns();
 }
 
@@ -732,7 +724,7 @@ QVariant Rows::data(const QModelIndex& index, int role) const {
 	if (!index.isValid() || index.column() >= table->columns.size()) { return QVariant(); }
 	const Cell* cell = table->cell(index.row(), index.column());
 	if (cell == nullptr) {
-		if (role == Qt::DisplayRole) { table->want(index.row()); }
+		if (role == Qt::DisplayRole) { wantModelRow(table, &table->asking, index.row()); }
 		return QVariant();
 	}
 	unsigned int flags = table->columns[index.column()].flags;
@@ -746,7 +738,7 @@ QVariant Rows::data(const QModelIndex& index, int role) const {
 		return icon.isNull() ? QVariant() : QVariant(icon);
 	}
 	case Qt::CheckStateRole:
-		return flags & BTRC_SHIM_TABLE_CHECK_BOX ? QVariant(cell->checked ? Qt::Checked : Qt::Unchecked) : QVariant();
+		return columnStyle(flags, 0.0).checkBox ? QVariant(cell->checked ? Qt::Checked : Qt::Unchecked) : QVariant();
 	default:
 		return QVariant();
 	}
@@ -754,15 +746,15 @@ QVariant Rows::data(const QModelIndex& index, int role) const {
 
 QVariant Rows::headerData(int section, Qt::Orientation orientation, int role) const {
 	if (orientation != Qt::Horizontal || role != Qt::DisplayRole || section >= table->columns.size()) { return QVariant(); }
-	return table->columns[section].title;
+	return table->titles.at(section);
 }
 
 Qt::ItemFlags Rows::flags(const QModelIndex& index) const {
 	Qt::ItemFlags flags = Qt::ItemIsEnabled | Qt::ItemIsSelectable;
 	if (!index.isValid() || index.column() >= table->columns.size()) { return flags; }
-	unsigned int column = table->columns[index.column()].flags;
-	if (column & BTRC_SHIM_TABLE_EDITABLE) { flags |= Qt::ItemIsEditable; }
-	if (column & BTRC_SHIM_TABLE_CHECK_BOX) { flags |= Qt::ItemIsUserCheckable; }
+	ColumnStyle style = columnStyle(table->columns.at(index.column()).flags, 0.0);
+	if (style.editable) { flags |= Qt::ItemIsEditable; }
+	if (style.checkBox) { flags |= Qt::ItemIsUserCheckable; }
 	return flags;
 }
 
@@ -775,10 +767,10 @@ bool Rows::setData(const QModelIndex& index, const QVariant& value, int role) {
 		QString text = value.toString();
 		if (cell != nullptr && cell->text == text) { return false; }
 		QByteArray utf8 = text.toUtf8();
-		pushView(table->control, BTRC_SHIM_EVENT_TABLE_EDITED, index.row(), column, 0.0, 0.0, 0, utf8.constData());
+		editCell(table->control, index.row(), column, utf8.constData());
 	} else if (role == Qt::CheckStateRole) {
 		bool on = value.toInt() == Qt::Checked;
-		pushView(table->control, BTRC_SHIM_EVENT_TABLE_TOGGLED, index.row(), column, 0.0, 0.0, on ? 1 : 0);
+		changeCheck(table->control, index.row(), column, on);
 	}
 	return false;
 }
@@ -789,11 +781,10 @@ class OutlineDelegate : public QStyledItemDelegate {
 public:
 	OutlineDelegate(Table* owner, QObject* parent) : QStyledItemDelegate(parent), table(owner) {}
 	Table* table;
-	static constexpr int indent = 18;
 
 	Outline rowOf(int row) const { return table->outlines.value(row); }
 
-	QRect arrow(const QStyleOptionViewItem& option, int depth) const { return QRect(option.rect.left() + depth * indent, option.rect.top(), indent, option.rect.height()); }
+	QRect arrow(const QStyleOptionViewItem& option, int depth) const { return QRect(outlinePosition(option.rect.left(), depth, false), option.rect.top(), OUTLINE_INDENT, option.rect.height()); }
 
 	void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override {
 		if (index.column() != 0) {
@@ -802,7 +793,7 @@ public:
 		}
 		Outline row = rowOf(index.row());
 		QStyleOptionViewItem shifted = option;
-		shifted.rect.setLeft(option.rect.left() + (row.depth + 1) * indent);
+		shifted.rect.setLeft(outlinePosition(option.rect.left(), row.depth, true));
 		if (row.expandable) {
 			QStyleOption branch;
 			branch.rect = arrow(option, row.depth);
@@ -818,10 +809,7 @@ public:
 		if (index.column() == 0 && event->type() == QEvent::MouseButtonRelease) {
 			Outline row = rowOf(index.row());
 			auto* mouse = static_cast<QMouseEvent*>(event);
-			if (row.expandable && arrow(option, row.depth).contains(mouse->position().toPoint())) {
-				pushView(table->control, BTRC_SHIM_EVENT_TABLE_EXPANDED, index.row(), row.expanded ? 0 : 1, 0.0, 0.0, row.expanded ? 0 : 1);
-				return true;
-			}
+			if (arrow(option, row.depth).contains(mouse->position().toPoint()) && expandRow(table->control, index.row(), row)) { return true; }
 		}
 		return QStyledItemDelegate::editorEvent(event, model, option, index);
 	}
@@ -833,7 +821,6 @@ void releaseTable(void* state) { delete static_cast<Table*>(static_cast<Record*>
 
 BtrcShimControl* btrcShimTableCreate(unsigned int id, bool outline) {
 	auto* table = new Table;
-	table->outline = outline;
 	table->view = new QTreeView;
 	table->rows = new Rows(table);
 	table->rows->setParent(table->view);
@@ -853,23 +840,12 @@ BtrcShimControl* btrcShimTableCreate(unsigned int id, bool outline) {
 	BtrcShimControl* control = table->control;
 	QObject::connect(table->view->selectionModel(), &QItemSelectionModel::selectionChanged, table->view, [control] {
 		Table* owner = tableOf(control);
-		if (owner != nullptr && !owner->silent) { pushView(control, BTRC_SHIM_EVENT_TABLE_SELECTION); }
+		if (owner != nullptr && !owner->silent) { viewAction(control, BTRC_SHIM_EVENT_TABLE_SELECTION, 0); }
 	});
-	QObject::connect(table->view, &QAbstractItemView::activated, table->view, [control](const QModelIndex& index) { pushView(control, BTRC_SHIM_EVENT_TABLE_ACTIVATED, index.row()); });
+	QObject::connect(table->view, &QAbstractItemView::activated, table->view, [control](const QModelIndex& index) { viewAction(control, BTRC_SHIM_EVENT_TABLE_ACTIVATED, index.row()); });
 	QObject::connect(table->view->header(), &QHeaderView::sortIndicatorChanged, table->view, [control](int section, Qt::SortOrder order) {
 		Table* owner = tableOf(control);
-		if (owner == nullptr || owner->silent || section < 0 || section >= owner->columns.size()) { return; }
-		if (!(owner->columns[section].flags & BTRC_SHIM_TABLE_SORTABLE)) {
-			/* A column that does not sort keeps the indicator where it was. */
-			owner->silent = true;
-			owner->view->header()->setSortIndicator(owner->sortSection, owner->sortOrder);
-			owner->silent = false;
-			return;
-		}
-		owner->sortSection = section;
-		owner->sortOrder = order;
-		bool ascending = order == Qt::AscendingOrder;
-		pushView(control, BTRC_SHIM_EVENT_TABLE_SORT, owner->columns[section].column, ascending ? 1 : 0, 0.0, 0.0, ascending ? 1 : 0);
+		if (owner != nullptr) { sortRequested(viewModel(owner), control, &owner->sort, section, order == Qt::AscendingOrder); }
 	});
 	return control;
 }
@@ -878,130 +854,72 @@ void btrcShimTableAddColumn(BtrcShimControl* control, int column, const char* ti
 	Table* table = tableOf(control);
 	if (table == nullptr || table->columnIndex(column) >= 0) { return; }
 	int section = (int)table->columns.size();
-	table->rows->appendColumn(table, {column, textOf(title), flags});
+	ColumnStyle style = columnStyle(flags, width);
+	table->rows->appendColumn({column, flags, nullptr}, textOf(title));
 	QHeaderView* header = table->view->header();
-	header->setSectionResizeMode(section, flags & BTRC_SHIM_TABLE_RESIZABLE ? QHeaderView::Interactive : QHeaderView::Fixed);
-	if (width > 0.0) { header->resizeSection(section, (int)lround(width)); }
-	bool sortable = false;
-	for (const Column& each : table->columns) { sortable = sortable || (each.flags & BTRC_SHIM_TABLE_SORTABLE); }
-	header->setSectionsClickable(sortable);
-	header->setSortIndicatorShown(sortable);
-	if (sortable && table->sortSection < 0) {
-		table->silent = true;
-		header->setSortIndicator(-1, Qt::AscendingOrder);
-		table->silent = false;
-	}
+	header->setSectionResizeMode(section, style.resizable ? QHeaderView::Interactive : QHeaderView::Fixed);
+	if (style.width >= 0) { header->resizeSection(section, style.width); }
+	enableSorting(viewModel(table), &table->sort, style.sortable);
+	header->setSectionsClickable(table->sort.enabled);
+	header->setSortIndicatorShown(table->sort.enabled);
 }
 
 void btrcShimTableSetRowCount(BtrcShimControl* control, int rows) {
-	Table* table = tableOf(control);
-	if (table == nullptr || rows < 0 || rows == table->rows->count) { return; }
-	table->silent = true;
-	if (rows > table->rows->count) { table->rows->insert(table->rows->count, rows - 1); }
-	else {
-		table->rows->remove(rows, table->rows->count - 1);
-		for (auto it = table->cells.begin(); it != table->cells.end();) {
-			if (it.key() >= rows) {
-				table->wanted.remove(it.key());
-				it = table->cells.erase(it);
-			}
-			else { ++it; }
-		}
-		for (auto it = table->outlines.begin(); it != table->outlines.end();) {
-			if (it.key() >= rows) { it = table->outlines.erase(it); }
-			else { ++it; }
-		}
-	}
-	table->silent = false;
+	changeModelRows(viewModel(tableOf(control)), rows);
 }
 
 void btrcShimTableSetCell(BtrcShimControl* control, int row, int column, const char* text, const char* symbol, bool checked) {
 	Table* table = tableOf(control);
-	int at = table == nullptr ? -1 : table->columnIndex(column);
-	if (at < 0 || row < 0 || row >= table->rows->count) { return; }
+	int at = modelCell(viewModel(table), row, column);
+	if (at < 0) { return; }
 	auto found = table->cells.find(row);
 	if (found == table->cells.end()) { return; }
 	RowCells& cells = found.value();
 	table->wanted.remove(row);
-	while (cells.cells.size() < table->columns.size()) { cells.cells.append(Cell()); }
+	if (cells.cells.size() < table->columns.size()) { cells.cells.resize(table->columns.size()); }
 	cells.cells[at] = {textOf(text), textOf(symbol), checked};
 	table->rows->changed(row);
 }
 
 void btrcShimTableReloadRows(BtrcShimControl* control, int first, int count) {
 	Table* table = tableOf(control);
-	if (table == nullptr || count <= 0) { return; }
-	int start = table->rows->count;
-	int last = -1;
-	for (auto it = table->cells.begin(); it != table->cells.end();) {
-		int row = it.key();
-		if (row < first || row >= (long long)first + count) { ++it; continue; }
-		start = qMin(start, row);
-		last = qMax(last, row);
-		table->wanted.remove(row);
-		it = table->cells.erase(it);
-	}
-	if (last >= start) { table->rows->changed(start, last); }
+	if (table != nullptr && count > 0) { table->discardRows({first, count}, false); }
 }
 
 void btrcShimTableSetOutline(BtrcShimControl* control, int row, int depth, bool expandable, bool expanded) {
 	Table* table = tableOf(control);
-	if (table == nullptr || row < 0 || row >= table->rows->count) { return; }
-	table->outlines[row] = {qMax(depth, 0), expandable, expanded};
+	if (table == nullptr || !tableRow(table->rows->count, row)) { return; }
+	Outline outline = rowOutline(depth, expandable, expanded);
+	if (hasOutline(outline)) { table->outlines[row] = outline; }
+	else { table->outlines.remove(row); }
 	table->rows->changed(row);
 }
 
 void btrcShimTableSetSelection(BtrcShimControl* control, int first, int count, bool extend) {
-	Table* table = tableOf(control);
-	if (table == nullptr) { return; }
-	QItemSelectionModel* model = table->view->selectionModel();
-	table->silent = true;
-	if (count <= 0) {
-		if (!extend) { model->clearSelection(); }
-	} else if (first >= 0 && first < table->rows->count) {
-		int last = qMin(first + count, table->rows->count) - 1;
-		QItemSelection range(table->rows->index(first, 0), table->rows->index(last, 0));
-		model->select(range, (extend ? QItemSelectionModel::Select : QItemSelectionModel::ClearAndSelect) | QItemSelectionModel::Rows);
-	}
-	table->silent = false;
+	selectModelRows(viewModel(tableOf(control)), first, count, extend);
 }
-
-namespace {
-
-QList<int> selectedRows(Table* table) {
-	QList<int> rows;
-	for (const QModelIndex& index : table->view->selectionModel()->selectedRows()) { rows.append(index.row()); }
-	std::sort(rows.begin(), rows.end());
-	return rows;
-}
-
-} // namespace
 
 int btrcShimTableSelectedCount(BtrcShimControl* control) {
 	Table* table = tableOf(control);
-	return table == nullptr ? 0 : (int)table->view->selectionModel()->selectedRows().size();
+	if (table == nullptr) { return 0; }
+	SelectedRows selection{table->view->selectionModel()->selection()};
+	return selectedBefore(&selection, (int)selection.ranges.size(), table->rows->count);
 }
 
 int btrcShimTableSelected(BtrcShimControl* control, int index) {
 	Table* table = tableOf(control);
 	if (table == nullptr || index < 0) { return -1; }
-	QList<int> rows = selectedRows(table);
-	return index < rows.size() ? rows[index] : -1;
+	SelectedRows selection{table->view->selectionModel()->selection()};
+	return selectedAt(&selection, (int)selection.ranges.size(), table->rows->count, index);
 }
 
 void btrcShimTableScrollToRow(BtrcShimControl* control, int row) {
 	Table* table = tableOf(control);
-	if (table != nullptr && row >= 0 && row < table->rows->count) { table->view->scrollTo(table->rows->index(row, 0)); }
+	if (table != nullptr && tableRow(table->rows->count, row)) { table->view->scrollTo(table->rows->index(row, 0)); }
 }
 
 void btrcShimTableSetSort(BtrcShimControl* control, int column, bool ascending) {
-	Table* table = tableOf(control);
-	if (table == nullptr) { return; }
-	table->sortSection = table->columnIndex(column);
-	table->sortOrder = ascending ? Qt::AscendingOrder : Qt::DescendingOrder;
-	table->silent = true;
-	table->view->header()->setSortIndicator(table->sortSection, table->sortOrder);
-	table->silent = false;
+	sortModelRows(viewModel(tableOf(control)), column, ascending);
 }
 
 /* Popovers: a frame with Qt::Popup next to the anchor's frame or a
@@ -1035,7 +953,7 @@ protected:
 	void hideEvent(QHideEvent* event) override {
 		QFrame::hideEvent(event);
 		Popover* popover = popoverOf(control);
-		if (popover != nullptr && !popover->closing) { pushView(control, BTRC_SHIM_EVENT_POPOVER_CLOSED, 1); }
+		if (popover != nullptr && !popover->closing) { viewAction(control, BTRC_SHIM_EVENT_POPOVER_CLOSED, 1); }
 	}
 };
 
@@ -1087,14 +1005,9 @@ bool btrcShimPopoverShow(BtrcShimControl* control, BtrcShimControl* anchor, Btrc
 	btrcQtControlSetWindow(control, owner);
 	popover->frame->adjustSize();
 	QSize size = popover->frame->sizeHint();
-	bool rightToLeft = QApplication::layoutDirection() == Qt::RightToLeft;
-	bool left = (edge == BTRC_SHIM_EDGE_LEADING && !rightToLeft) || (edge == BTRC_SHIM_EDGE_TRAILING && rightToLeft);
-	bool right = (edge == BTRC_SHIM_EDGE_TRAILING && !rightToLeft) || (edge == BTRC_SHIM_EDGE_LEADING && rightToLeft);
-	QPoint at(area.left(), area.bottom() + 1);
-	if (edge == BTRC_SHIM_EDGE_TOP) { at = QPoint(area.left(), area.top() - size.height()); }
-	else if (left) { at = QPoint(area.left() - size.width(), area.top()); }
-	else if (right) { at = QPoint(area.right() + 1, area.top()); }
-	popover->frame->move(at);
+	PopupPoint at = placePopup(area.x(), area.y(), area.width(), area.height(), size.width(), size.height(),
+			edge, QApplication::layoutDirection() == Qt::RightToLeft);
+	popover->frame->move(at.x, at.y);
 	popover->frame->show();
 	return true;
 }
@@ -1164,7 +1077,7 @@ BtrcShimControl* btrcShimDialogCreate(BtrcShimWindow* window, unsigned int id, c
 	QObject::connect(dialog->dialog, &QDialog::finished, dialog->dialog, [control] {
 		Dialog* owner = dialogOf(control);
 		if (owner == nullptr || owner->closing) { return; }
-		pushView(control, BTRC_SHIM_EVENT_DIALOG_CLOSED, owner->chosen);
+		viewAction(control, BTRC_SHIM_EVENT_DIALOG_CLOSED, owner->chosen);
 	});
 	return control;
 }
@@ -1244,13 +1157,13 @@ bool resolveHostFrame(Host* host, QWidget*& reference, int& exposed) {
 	Split* split = splitOf(host->view);
 	if (split != nullptr) {
 		reference = windowAlive(split->window) ? static_cast<QWidget*>(split->window->content) : nullptr;
-		exposed = (host->isVisible() && host->width() > 0 && host->height() > 0) ? 1 : -1;
+		exposed = viewExposure(host->isVisible(), host->width(), host->height());
 		return true;
 	}
 	Tabs* tabs = tabsOf(host->view);
 	if (tabs != nullptr) {
 		reference = tabs->widget;
-		exposed = (tabs->widget->currentWidget() == host && host->isVisible() && host->width() > 0 && host->height() > 0) ? 1 : -1;
+		exposed = viewExposure(tabs->widget->currentWidget() == host && host->isVisible(), host->width(), host->height());
 		return true;
 	}
 	return false;
@@ -1306,16 +1219,16 @@ BtrcShimControl* btrcShimTabsCreate(unsigned int id, int style) {
 		if (owner == nullptr) { return; }
 		reportTabHosts(owner);
 		if (owner->silent || position < 0) { return; }
-		pushView(control, BTRC_SHIM_EVENT_TAB_SELECTED, hostAt(owner, position)->index);
+		viewAction(control, BTRC_SHIM_EVENT_TAB_SELECTED, hostAt(owner, position)->index);
 	});
 	QObject::connect(tabs->widget, &QTabWidget::tabCloseRequested, tabs->widget, [control](int position) {
 		Tabs* owner = tabsOf(control);
-		if (owner != nullptr) { pushView(control, BTRC_SHIM_EVENT_TAB_CLOSE_REQUESTED, hostAt(owner, position)->index); }
+		if (owner != nullptr) { viewAction(control, BTRC_SHIM_EVENT_TAB_CLOSE_REQUESTED, hostAt(owner, position)->index); }
 	});
 	QObject::connect(tabs->widget->tabBar(), &QTabBar::tabMoved, tabs->widget, [control](int from, int to) {
 		Tabs* owner = tabsOf(control);
 		(void)from;
-		if (owner != nullptr) { pushView(control, BTRC_SHIM_EVENT_TAB_MOVED, hostAt(owner, to)->index, to); }
+		if (owner != nullptr) { tabMoved(control, hostAt(owner, to)->index, to); }
 	});
 	return control;
 }
@@ -1326,7 +1239,7 @@ BtrcShimControl* btrcShimTabsInsert(BtrcShimControl* control, int index, int num
 	Host* host = hostNew(control, number);
 	tabs->hosts.append(host);
 	tabs->silent = true;
-	int position = tabs->widget->insertTab(index < 0 ? tabs->widget->count() : index, host, iconOf(symbol), textOf(label));
+	int position = tabs->widget->insertTab(tabPosition(index, tabs->widget->count()), host, iconOf(symbol), textOf(label));
 	if (!closable && tabs->widget->tabsClosable()) {
 		/* The close button is on whichever side the style puts it. */
 		auto side = (QTabBar::ButtonPosition)tabs->widget->style()->styleHint(QStyle::SH_TabBar_CloseButtonPosition, nullptr, tabs->widget->tabBar());
@@ -1376,7 +1289,7 @@ void btrcShimTabsSetAddButton(BtrcShimControl* control, bool shown) {
 		add->setIcon(icon);
 		add->setAutoRaise(true);
 		add->setToolTip(QStringLiteral("New Tab"));
-		QObject::connect(add, &QToolButton::clicked, add, [control] { pushView(control, BTRC_SHIM_EVENT_TAB_ADD_REQUESTED); });
+		QObject::connect(add, &QToolButton::clicked, add, [control] { viewAction(control, BTRC_SHIM_EVENT_TAB_ADD_REQUESTED, 0); });
 		tabs->widget->setCornerWidget(add, Qt::TopRightCorner);
 		add->show();
 	} else if (!shown && corner != nullptr) {

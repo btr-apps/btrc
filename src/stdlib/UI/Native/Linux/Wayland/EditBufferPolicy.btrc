@@ -1,0 +1,237 @@
+@noThrow void free(void* address);
+@noThrow void* malloc(size_t bytes);
+@noThrow size_t strlen(const char* text);
+@noThrow void* memcpy(void* target, const void* source, size_t bytes);
+@noThrow void btrcGraphemeDestroy(struct BtrcGraphemes* clusters);
+@noThrow int btrcGraphemeBoundaries(const char* text, size_t bytes, struct BtrcGraphemes* out);
+@noThrow uint32_t btrcGraphemeFloor(const struct BtrcGraphemes* clusters, size_t byteOffset);
+@noThrow uint32_t btrcGraphemeCeil(const struct BtrcGraphemes* clusters, size_t byteOffset);
+
+struct BtrcEditHistory {
+	char* text;
+	struct BtrcGraphemes clusters;
+	size_t anchor;
+	size_t caret;
+	struct BtrcEditHistory* next;
+};
+
+@noThrow
+void clear(struct BtrcEditHistory** stack) {
+	while (*stack) {
+		struct BtrcEditHistory* entry = *stack;
+		*stack = entry->next;
+		free(entry->text);
+		btrcGraphemeDestroy(&entry->clusters);
+		free(entry);
+	}
+}
+
+@noThrow
+void btrcEditDestroy(struct BtrcEditBuffer* edit) {
+	clear(&edit->undo);
+	clear(&edit->redo);
+	free(edit->text);
+	btrcGraphemeDestroy(&edit->clusters);
+	struct BtrcEditBuffer empty = {};
+	*edit = empty;
+}
+
+@noThrow
+char* copy(const char* text, size_t length) {
+	char* result = (char*)malloc(length + (size_t)1);
+	if (result) { memcpy(result, text, length); result[length] = 0; }
+	return result;
+}
+
+@noThrow
+bool btrcEditReset(struct BtrcEditBuffer* edit, const char* text) {
+	size_t length = strlen(text);
+	struct BtrcGraphemes graphemes = {};
+	if (btrcGraphemeBoundaries(text, length, &graphemes) != BTRC_GRAPHEME_OK) { return false; }
+	char* value = copy(text, length);
+	if (!value) { btrcGraphemeDestroy(&graphemes); return false; }
+	btrcEditDestroy(edit);
+	edit->text = value;
+	edit->clusters = graphemes;
+	edit->caret = length;
+	edit->anchor = length;
+	return true;
+}
+
+@noThrow
+void btrcEditSelect(struct BtrcEditBuffer* edit, size_t anchor, size_t caret) {
+	edit->anchor = btrcGraphemeFloor(&edit->clusters, anchor);
+	edit->caret = btrcGraphemeFloor(&edit->clusters, caret);
+}
+
+@noThrow
+size_t edge(const struct BtrcEditBuffer* edit, bool right) {
+	return (edit->anchor > edit->caret) == right ? edit->anchor : edit->caret;
+}
+
+@noThrow
+size_t adjacent(const struct BtrcEditBuffer* edit, bool forward) {
+	if (forward) { return (size_t)btrcGraphemeCeil(&edit->clusters, edit->caret + (size_t)1); }
+	return edit->caret ? (size_t)btrcGraphemeFloor(&edit->clusters, edit->caret - (size_t)1) : (size_t)0;
+}
+
+@noThrow
+void btrcEditMove(struct BtrcEditBuffer* edit, bool forward, bool extend) {
+	if (!extend && edit->anchor != edit->caret) { edit->caret = edge(edit, forward); }
+	else { edit->caret = adjacent(edit, forward); }
+	if (!extend) { edit->anchor = edit->caret; }
+}
+
+@noThrow
+char* btrcEditSelection(const struct BtrcEditBuffer* edit) {
+	size_t begin = edge(edit, false);
+	size_t end = edge(edit, true);
+	return copy(edit->text + begin, end - begin);
+}
+
+@noThrow
+char* replaceRange(const struct BtrcEditBuffer* edit, size_t begin, size_t end, const char* text, size_t insert) {
+	size_t suffix = (size_t)edit->clusters.byteOffsets[edit->clusters.count] - end;
+	if (insert >= (~(size_t)0) - begin - suffix) { return null; }
+	char* value = (char*)malloc(begin + insert + suffix + (size_t)1);
+	if (value) {
+		memcpy(value, edit->text, begin);
+		memcpy(value + begin, text, insert);
+		memcpy(value + begin + insert, edit->text + end, suffix + (size_t)1);
+	}
+	return value;
+}
+
+@noThrow
+char* btrcEditDraft(const struct BtrcEditBuffer* edit, const char* preedit) {
+	return replaceRange(edit, edge(edit, false), edge(edit, true), preedit, strlen(preedit));
+}
+
+/* Retain the most recent native undo states within a memory budget. The
+ * active text has independent ownership, including after undo or redo. */
+@noThrow
+void trim(struct BtrcEditHistory** stack) {
+	size_t bytes = 0;
+	for (size_t i = 0; *stack; i++) {
+		struct BtrcEditHistory* entry = *stack;
+		bytes += sizeof(struct BtrcEditHistory) + (entry->clusters.count + (size_t)1) * sizeof(uint32_t)
+			+ (size_t)1 + (size_t)entry->clusters.byteOffsets[entry->clusters.count];
+		if (i >= (size_t)64 || bytes > (size_t)4194304) { clear(stack); return; }
+		stack = &entry->next;
+	}
+}
+
+@noThrow
+void saveEdit(struct BtrcEditHistory* entry, const struct BtrcEditBuffer* edit, struct BtrcEditHistory* next) {
+	entry->text = edit->text;
+	entry->clusters = edit->clusters;
+	entry->anchor = edit->anchor;
+	entry->caret = edit->caret;
+	entry->next = next;
+}
+
+@noThrow
+bool apply(struct BtrcEditBuffer* edit, size_t begin, size_t end, const char* text) {
+	if (begin == end && !*text) { return true; }
+	size_t insert = strlen(text);
+	char* value = replaceRange(edit, begin, end, text, insert);
+	if (!value) { return false; }
+	struct BtrcGraphemes graphemes = {};
+	size_t bytes = (size_t)edit->clusters.byteOffsets[edit->clusters.count] - (end - begin) + insert;
+	if (btrcGraphemeBoundaries(value, bytes, &graphemes) != BTRC_GRAPHEME_OK) { free(value); return false; }
+	struct BtrcEditHistory* previous = (struct BtrcEditHistory*)malloc(sizeof(struct BtrcEditHistory));
+	if (!previous) { free(value); btrcGraphemeDestroy(&graphemes); return false; }
+	saveEdit(previous, edit, edit->undo);
+	edit->undo = previous;
+	clear(&edit->redo);
+	trim(&edit->undo);
+	edit->text = value;
+	edit->clusters = graphemes;
+	edit->caret = btrcGraphemeCeil(&graphemes, begin + insert);
+	edit->anchor = edit->caret;
+	return true;
+}
+
+@noThrow
+bool btrcEditReplace(struct BtrcEditBuffer* edit, const char* text) {
+	return apply(edit, edge(edit, false), edge(edit, true), text);
+}
+
+@noThrow
+bool btrcEditReplaceRange(struct BtrcEditBuffer* edit, size_t begin, size_t end, const char* text) {
+	if (!text || begin > end || (size_t)btrcGraphemeFloor(&edit->clusters, begin) != begin ||
+		(size_t)btrcGraphemeFloor(&edit->clusters, end) != end) { return false; }
+	return apply(edit, begin, end, text);
+}
+
+@noThrow
+bool btrcEditDelete(struct BtrcEditBuffer* edit, bool forward) {
+	size_t begin = edge(edit, false);
+	size_t end = edge(edit, true);
+	if (begin == end) {
+		if (forward) { end = adjacent(edit, true); } else { begin = adjacent(edit, false); }
+	}
+	return apply(edit, begin, end, "");
+}
+
+@noThrow
+bool btrcEditUndo(struct BtrcEditBuffer* edit, bool redo) {
+	struct BtrcEditHistory** source = redo ? &edit->redo : &edit->undo;
+	struct BtrcEditHistory** target = redo ? &edit->undo : &edit->redo;
+	struct BtrcEditHistory* entry = *source;
+	if (!entry) { return false; }
+	struct BtrcEditHistory current;
+	saveEdit(&current, edit, *target);
+	*source = entry->next;
+	edit->text = entry->text;
+	edit->clusters = entry->clusters;
+	edit->anchor = entry->anchor;
+	edit->caret = entry->caret;
+	*entry = current;
+	*target = entry;
+	trim(target);
+	return true;
+}
+
+@noThrow
+bool utf8Boundary(const char* text, size_t position) {
+	return ((unsigned char)text[position] & 0xc0) != 0x80;
+}
+
+@noThrow
+bool btrcEditContext(const struct BtrcEditBuffer* edit, struct BtrcEditContext* context) {
+	size_t length = edit->clusters.byteOffsets[edit->clusters.count];
+	size_t begin = edge(edit, false);
+	size_t end = edge(edit, true);
+	if (end - begin > sizeof(context->text) - (size_t)1) { return false; }
+	size_t spare = sizeof(context->text) - (size_t)1 - (end - begin);
+	size_t after = length - end < (spare >> (size_t)1) ? length - end : (spare >> (size_t)1);
+	size_t before = begin < spare - after ? begin : spare - after;
+	begin -= before;
+	end += length - end < spare - before ? length - end : spare - before;
+	while (!utf8Boundary(edit->text, begin)) { ++begin; }
+	while (!utf8Boundary(edit->text, end)) { --end; }
+	memcpy(context->text, edit->text + begin, end - begin);
+	context->text[end - begin] = 0;
+	context->cursor = (int)(edit->caret - begin);
+	context->anchor = (int)(edit->anchor - begin);
+	return true;
+}
+
+@noThrow
+bool btrcEditDeleteAround(struct BtrcEditBuffer* edit, size_t before, size_t after) {
+	size_t left = edge(edit, false);
+	size_t right = edge(edit, true);
+	size_t length = edit->clusters.byteOffsets[edit->clusters.count];
+	if (before > left || after > length - right || !utf8Boundary(edit->text, left - before) ||
+		!utf8Boundary(edit->text, right + after)) { return true; }
+	if (!before && !after) { return true; }
+	size_t anchor = edit->anchor - before;
+	size_t caret = edit->caret - before;
+	char* selected = btrcEditSelection(edit);
+	if (!selected) { return false; }
+	bool ok = apply(edit, left - before, right + after, selected);
+	free(selected);
+	if (ok) { btrcEditSelect(edit, anchor, caret); }
+	return ok;
+}

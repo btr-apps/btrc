@@ -28,45 +28,42 @@ EM_JS(void, btrcJsStoreInstallCore, (void), {
 			if (key === path || key.indexOf(path + "/") === 0) delete S.stamps[key];
 		}
 	};
-	S.open = async function() {
-		if (S.backend) return S.backend;
-		var writable = typeof FileSystemFileHandle !== "undefined" && "createWritable" in FileSystemFileHandle.prototype;
-		try {
-			if (writable && typeof navigator !== "undefined" && navigator.storage && typeof navigator.storage.getDirectory === "function") {
-				S.opfs = await navigator.storage.getDirectory();
-				S.ops = S.opfsOps;
-				S.backend = "opfs";
-				return S.backend;
-			}
-		} catch (refused) {
-			S.opfs = null;
-		}
-		try {
-			if (typeof indexedDB !== "undefined") {
-				S.db = await new Promise(function(resolve, reject) {
-					var request = indexedDB.open("btrc-files", 1);
-					request.onupgradeneeded = function() { request.result.createObjectStore("entries"); };
-					request.onsuccess = function() { resolve(request.result); };
-					request.onerror = function() { reject(request.error); };
-				});
-				S.ops = S.idbOps;
-				S.backend = "indexeddb";
-				return S.backend;
-			}
-		} catch (refused) {
-			S.db = null;
-		}
-		S.backend = "none";
-		return S.backend;
-	};
+});
+
+EM_ASYNC_JS(int, btrcJsStoreOpenOpfs, (void), {
+	try {
+		if (typeof FileSystemFileHandle === "undefined" || !("createWritable" in FileSystemFileHandle.prototype)) return 0;
+		Module.btrcStore.opfs = await navigator.storage.getDirectory();
+		return 1;
+	} catch (refused) {
+		return 0;
+	}
+});
+
+EM_ASYNC_JS(int, btrcJsStoreOpenIndexedDb, (void), {
+	try {
+		Module.btrcStore.db = await new Promise(function(resolve, reject) {
+			var request = indexedDB.open("btrc-files", 1);
+			request.onupgradeneeded = function() { request.result.createObjectStore("entries"); };
+			request.onsuccess = function() { resolve(request.result); };
+			request.onerror = function() { reject(request.error); };
+		});
+		return 1;
+	} catch (refused) {
+		return 0;
+	}
+});
+
+EM_JS(void, btrcJsStoreUnavailable, (void), {
+	Module.btrcStore.backend = "none";
 });
 
 /* Saved entries in the origin private file system. */
 EM_JS(void, btrcJsStoreInstallOpfs, (void), {
 	var S = Module.btrcStore;
-	if (S.opfsOps) return;
+	S.backend = "opfs";
 	var O = {};
-	S.opfsOps = O;
+	S.ops = O;
 	O.dir = async function(parts, create) {
 		var directory = S.opfs;
 		for (var i = 0; i < parts.length; i++) directory = await directory.getDirectoryHandle(parts[i], {create: create});
@@ -107,8 +104,9 @@ EM_JS(void, btrcJsStoreInstallOpfs, (void), {
 		var start;
 		try { start = await O.dir(S.segments(root), false); } catch (missing) { return found; }
 		var queue = [[root, start]];
-		while (queue.length > 0) {
-			var item = queue.shift();
+		for (var index = 0; index < queue.length; index++) {
+			var item = queue[index];
+			queue[index] = null;
 			var entries = item[1].entries();
 			for (;;) {
 				var next = await entries.next();
@@ -131,9 +129,9 @@ EM_JS(void, btrcJsStoreInstallOpfs, (void), {
 /* Saved entries in IndexedDB, for browsers without a writable OPFS. */
 EM_JS(void, btrcJsStoreInstallIndexedDb, (void), {
 	var S = Module.btrcStore;
-	if (S.idbOps) return;
+	S.backend = "indexeddb";
 	var I = {};
-	S.idbOps = I;
+	S.ops = I;
 	I.run = function(mode, body) {
 		return new Promise(function(resolve, reject) {
 			var transaction = S.db.transaction("entries", mode);
@@ -197,7 +195,7 @@ EM_JS(void, btrcJsStoreInstallIndexedDb, (void), {
 /* Saving a descriptor's file or directory, and restoring a root. */
 EM_JS(void, btrcJsStoreInstallSync, (void), {
 	var S = Module.btrcStore;
-	if (S.save) return;
+	if (S.saveDir) return;
 	S.saveFile = async function(path) {
 		var stamp = S.stamp(path);
 		if (S.stamps[path] === stamp) return;
@@ -208,8 +206,10 @@ EM_JS(void, btrcJsStoreInstallSync, (void), {
 		await S.ops.mkdir(path);
 		var names = FS.readdir(path).filter(function(name) { return name !== "." && name !== ".."; });
 		var saved = await S.ops.list(path);
+		var present = new Set(names);
+		var persisted = new Set(saved);
 		for (var i = 0; i < saved.length; i++) {
-			if (names.indexOf(saved[i]) < 0) {
+			if (!present.has(saved[i])) {
 				await S.ops.remove(path + "/" + saved[i]);
 				S.forget(path + "/" + saved[i]);
 			}
@@ -218,59 +218,62 @@ EM_JS(void, btrcJsStoreInstallSync, (void), {
 			var child = path + "/" + names[j];
 			var mode = FS.lstat(child).mode;
 			if (FS.isDir(mode)) {
-				if (saved.indexOf(names[j]) < 0) await S.ops.mkdir(child);
+				if (!persisted.has(names[j])) await S.ops.mkdir(child);
 			} else if (FS.isFile(mode)) {
 				await S.saveFile(child);
 			}
 		}
 	};
-	S.save = async function(descriptor) {
-		if (!S.ops || S.roots.length === 0) return true;
-		var stream = FS.getStream(descriptor);
-		if (!stream || !stream.node) return true;
-		var path = FS.getPath(stream.node);
-		if (!S.under(path)) return true;
-		var found;
-		try { found = FS.lookupPath(path, {follow: false}).node; } catch (unlinked) { return true; }
-		if (found !== stream.node) return true;
-		if (FS.isDir(stream.node.mode)) {
-			await S.saveDir(path);
-		} else if (FS.isFile(stream.node.mode)) {
-			await S.saveFile(path);
-		}
-		return true;
-	};
-	S.restore = async function(root) {
-		if (S.roots.indexOf(root) >= 0) return 0;
-		if (await S.open() === "none") return -1;
-		var entries = await S.ops.walk(root);
-		S.roots.push(root);
-		for (var i = 0; i < entries.length; i++) {
-			var entry = entries[i];
-			if (entry.dir) {
-				FS.mkdirTree(entry.path, 448);
-			} else {
-				FS.mkdirTree(S.parent(entry.path), 448);
-				FS.writeFile(entry.path, entry.data);
-				FS.chmod(entry.path, 384);
-				S.stamps[entry.path] = S.stamp(entry.path);
-			}
-		}
-		return entries.length;
-	};
 });
 
-EM_ASYNC_JS(int, btrcJsStoreRestore, (const char *root), {
+EM_JS(int, btrcJsStoreKind, (int descriptor), {
 	try {
-		return await Module.btrcStore.restore(UTF8ToString(root));
+		var S = Module.btrcStore;
+		if (S.roots.length === 0) return 0;
+		var stream = FS.getStream(descriptor);
+		if (!stream || !stream.node) return 0;
+		var path = FS.getPath(stream.node);
+		if (!S.under(path)) return 0;
+		var found;
+		try { found = FS.lookupPath(path, {follow: false}).node; } catch (unlinked) { return 0; }
+		if (found !== stream.node) return 0;
+		return FS.isDir(stream.node.mode) ? 2 : (FS.isFile(stream.node.mode) ? 1 : 0);
 	} catch (failure) {
 		return -1;
 	}
 });
 
-EM_ASYNC_JS(int, btrcJsStoreSave, (int descriptor), {
+EM_ASYNC_JS(int, btrcJsStoreRestore, (const char *name, int directoryMode, int fileMode), {
 	try {
-		return (await Module.btrcStore.save(descriptor)) ? 1 : 0;
+		var S = Module.btrcStore;
+		var root = UTF8ToString(name);
+		if (S.roots.indexOf(root) >= 0) return 0;
+		var entries = await S.ops.walk(root);
+		for (var i = 0; i < entries.length; i++) {
+			var entry = entries[i];
+			if (entry.dir) {
+				FS.mkdirTree(entry.path, directoryMode);
+			} else {
+				FS.mkdirTree(S.parent(entry.path), directoryMode);
+				FS.writeFile(entry.path, entry.data);
+				FS.chmod(entry.path, fileMode);
+				S.stamps[entry.path] = S.stamp(entry.path);
+			}
+		}
+		S.roots.push(root);
+		return entries.length;
+	} catch (failure) {
+		return -1;
+	}
+});
+
+EM_ASYNC_JS(int, btrcJsStoreSave, (int descriptor, int directory), {
+	try {
+		var S = Module.btrcStore;
+		var path = FS.getPath(FS.getStream(descriptor).node);
+		if (directory) await S.saveDir(path);
+		else await S.saveFile(path);
+		return 1;
 	} catch (failure) {
 		return 0;
 	}
@@ -281,29 +284,4 @@ EM_JS(int, btrcJsStoreBackendCode, (void), {
 	return backend === "opfs" ? 1 : (backend === "indexeddb" ? 2 : (backend === "none" ? 3 : 0));
 });
 
-static void btrcWebStoreInstall(void) {
-	btrcJsStoreInstallCore();
-	btrcJsStoreInstallOpfs();
-	btrcJsStoreInstallIndexedDb();
-	btrcJsStoreInstallSync();
-}
-
-int btrcWebStoreRestore(const char *root) {
-	if (root == NULL || root[0] != '/') { return -1; }
-	btrcWebStoreInstall();
-	return btrcJsStoreRestore(root);
-}
-
-bool btrcWebStoreSave(int descriptor) {
-	btrcWebStoreInstall();
-	return btrcJsStoreSave(descriptor) != 0;
-}
-
-const char *btrcWebStoreBackend(void) {
-	switch (btrcJsStoreBackendCode()) {
-	case 1: return "opfs";
-	case 2: return "indexeddb";
-	case 3: return "none";
-	default: return "";
-	}
-}
+#include "PersistentStorePolicy.generated.h"

@@ -99,6 +99,7 @@ from src.compiler.python.syntax.ast.generated import (
 from src.compiler.python.syntax.tokens import SourceSymbolDirective
 
 from ..frontend.native.models import NativeHeaderSource
+from .unsafe import UNSAFE_CALL, declared_unsafe
 from .value_generics import ValueGenericEvaluator
 
 if TYPE_CHECKING:
@@ -887,6 +888,8 @@ class HierarchyValidator:
             )
         if bool(getattr(implementation, "gpu", None) is not None) != bool(getattr(expected, "gpu", None) is not None):
             self.context.error(f"Override '{name}' in '{class_name}' changes @gpu execution from {source}", line, col)
+        if declared_unsafe(implementation) and not declared_unsafe(expected):
+            self.context.error(UNSAFE_CALL, line, col)
         if isinstance(expected, MethodDecl) and implementation.is_realtime != expected.is_realtime:
             self.context.error(
                 f"Override '{name}' in '{class_name}' changes @realtime execution from {source}", line, col
@@ -1284,6 +1287,7 @@ class DeclarationRegistry:
             or self._function_type_key(left.return_type) != self._function_type_key(right.return_type)
             or (left.gpu is not None) != (right.gpu is not None)
             or left.is_realtime != right.is_realtime
+            or declared_unsafe(left) != declared_unsafe(right)
             or (left.keep_return != right.keep_return)
             or (len(left.params) != len(right.params))
         ):
@@ -2856,6 +2860,9 @@ class AspectWeaver:
         allow_layout: bool = False,
     ) -> None:
         for dec in decorators:
+            if dec.name == "unsafe":
+                # The source safety check owns both the target and its body.
+                continue
             if dec.name == EXPORT_DECORATOR:
                 # ExportAnalyzer checks the symbol and signature once types resolve.
                 if not allow_export:

@@ -57,7 +57,7 @@ def grapheme_package(package: Path) -> Path:
         TEXT / "Grapheme.h",
         ("BtrcGraphemes", "btrcGraphemeBoundaries", "btrcGraphemeFloor", "btrcGraphemeCeil", "btrcGraphemeDestroy"),
     )
-    for name in ("Grapheme.c", "GraphemeData.h", "UTF8.h"):
+    for name in ("Grapheme.c", "GraphemeData.h", "UnicodePolicy.generated.h"):
         shutil.copyfile(TEXT / name, package / name)
     with (package / "btrc.toml").open("a") as manifest:
         manifest.write(

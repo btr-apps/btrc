@@ -17,12 +17,10 @@
 //!
 //!     AudioTap tap = AudioTap(2u, 4u);
 //!     float period[6] = {0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f};
-//!     tap.write(period, 3u);
+//!     tap.writeSpan(Span(period), 3u);
 //!     float recent[4];
-//!     if (tap.snapshot(recent, 2u) != 2u || recent[0] != 0.3f || recent[3] != 0.6f) { return 1; }
+//!     if (tap.snapshotSpan(Span(recent), 2u) != 2u || recent[0] != 0.3f || recent[3] != 0.6f) { return 1; }
 //!     if (tap.framesWritten() != 3u) { return 1; }
-
-import Library.Media.Realtime.SPSC;
 
 /// The outcome of opening a tap.
 ///
@@ -70,6 +68,14 @@ struct AudioTapStorage {
 	uint channelCount;
 };
 
+/// One completed tap read. Keep the cursor for the next call. If no
+/// snapshot was available the cursor does not advance.
+struct AudioTapSnapshot {
+	uint frames;
+	uint cursor;
+	bool gap;
+};
+
 /// The raw tap boundary: open, write, snapshot and close an
 /// `AudioTapStorage` through a pointer.
 ///
@@ -88,27 +94,13 @@ struct AudioTapStorage {
 ///     AudioTaps.close(&meter);
 ///     if (!ok || meter != null) { return 1; }
 class AudioTaps {
-	/// The bit pattern of a sample, copied byte by byte.
-	///
-	/// @param sample the sample
-	/// @returns its 32 bits
+	/// The exact 32 bits of a sample.
 	@realtime
-	class uint bitsOf(float sample) {
-		uint bits = 0u;
-		SPSCQueues.copyBytes((unsigned char*)&bits, (const unsigned char*)&sample, sizeof(float));
-		return bits;
-	}
+	class uint bitsOf(float sample) { return floatBitsToUint(sample); }
 
-	/// The sample a bit pattern stands for, copied byte by byte.
-	///
-	/// @param bits 32 bits from `bitsOf`
-	/// @returns the sample
+	/// Restore a sample from its stored bits.
 	@realtime
-	class float sampleOf(uint bits) {
-		float sample = 0.0f;
-		SPSCQueues.copyBytes((unsigned char*)&sample, (const unsigned char*)&bits, sizeof(float));
-		return sample;
-	}
+	class float sampleOf(uint bits) { return uintBitsToFloat(bits); }
 
 	/// Allocates an empty tap that keeps the newest frames.
 	///
@@ -129,6 +121,10 @@ class AudioTaps {
 		while (capacity < capacityFrames) { capacity = capacity << 1u; }
 		struct AudioTapStorage* tap = (struct AudioTapStorage*)calloc((size_t)1, sizeof(struct AudioTapStorage));
 		if (tap == null) { return AUDIO_TAP_OUT_OF_MEMORY; }
+		if ((size_t)capacity > (size_t)(-1) / sizeof(Atomic<uint>) / (size_t)channelCount) {
+			free(tap);
+			return AUDIO_TAP_OUT_OF_MEMORY;
+		}
 		size_t cellCount = (size_t)capacity * (size_t)channelCount;
 		tap->cells = (Atomic<uint>*)calloc(cellCount, sizeof(Atomic<uint>));
 		tap->cursors = (Atomic<uint>*)calloc((size_t)AUDIO_TAP_CURSOR_COUNT, sizeof(Atomic<uint>));
@@ -235,7 +231,7 @@ class AudioTaps {
 	class uint snapshotSpan(struct AudioTapStorage* tap, Span<float> interleaved, uint maximumFrames) {
 		if (tap == null || maximumFrames == 0u || !interleaved.isValid() ||
 			tap->channelCount == 0u || (unsigned long long)maximumFrames * (unsigned long long)tap->channelCount > (unsigned long long)interleaved.length) { return 0u; }
-		return AudioTaps.copyLatest(tap, interleaved, maximumFrames, null, null);
+		return AudioTaps.copyLatest(tap, interleaved, maximumFrames, false, 0u).frames;
 	}
 
 	/// Copy only unread frames and advance the reader's cursor to the end
@@ -246,29 +242,43 @@ class AudioTaps {
 	@realtime
 	class uint snapshotSince(struct AudioTapStorage* tap, Span<float> destination, uint* cursor, bool* gap) {
 		if (gap != null) { *gap = false; }
-		if (tap == null || cursor == null || !destination.isValid()) { return 0u; }
+		if (tap == null || cursor == null) { return 0u; }
+		var snapshot = AudioTaps.readSince(tap, destination, *cursor);
+		if (snapshot.frames == 0u) { return 0u; }
+		*cursor = snapshot.cursor;
+		if (gap != null) { *gap = snapshot.gap; }
+		return snapshot.frames;
+	}
+
+	/// Read unread frames into complete interleaved rows. Start with the
+	/// cursor returned by framesWritten and advance only on a stable read.
+	@realtime
+	class struct AudioTapSnapshot readSince(struct AudioTapStorage* tap, Span<float> destination, uint cursor) {
+		struct AudioTapSnapshot empty = {0u, cursor, false};
+		if (tap == null || !destination.isValid()) { return empty; }
 		size_t stride = (size_t)tap->channelCount;
-		if (stride == (size_t)0) { return 0u; }
+		if (stride == (size_t)0) { return empty; }
 		size_t room = destination.length / stride;
-		if (room == 0) { return 0u; }
-		return AudioTaps.copyLatest(tap, destination, room < (size_t)tap->capacity ? (uint)room : tap->capacity, cursor, gap);
+		if (room == 0) { return empty; }
+		return AudioTaps.copyLatest(tap, destination, room < (size_t)tap->capacity ? (uint)room : tap->capacity, true, cursor);
 	}
 
 	@realtime
-	private class uint copyLatest(struct AudioTapStorage* tap, Span<float> interleaved, uint maximumFrames, uint* cursor, bool* gap) {
+	private class struct AudioTapSnapshot copyLatest(struct AudioTapStorage* tap, Span<float> interleaved, uint maximumFrames, bool track, uint cursor) {
+		struct AudioTapSnapshot empty = {0u, cursor, false};
 		uint channels = tap->channelCount;
 		for (int attempt = 0; attempt < 8; attempt++) {
 			uint version = tap->cursors[AUDIO_TAP_PUBLICATION].load(MemoryOrder.ACQUIRE);
 			if ((version & 1u) != 0u) { continue; }
 			uint filled = tap->cursors[AUDIO_TAP_FILLED].load(MemoryOrder.ACQUIRE);
 			uint end = tap->cursors[AUDIO_TAP_COMMITTED].load(MemoryOrder.ACQUIRE);
-			uint applied = cursor == null ? 0u : tap->cursors[AUDIO_TAP_CLEARS_APPLIED].load(MemoryOrder.ACQUIRE);
+			uint applied = track ? tap->cursors[AUDIO_TAP_CLEARS_APPLIED].load(MemoryOrder.ACQUIRE) : 0u;
 			if (version != tap->cursors[AUDIO_TAP_PUBLICATION].load(MemoryOrder.ACQUIRE)) { continue; }
-			if (cursor != null && applied != tap->cursors[AUDIO_TAP_CLEAR_REQUESTS].load(MemoryOrder.ACQUIRE)) { return 0u; }
+			if (track && applied != tap->cursors[AUDIO_TAP_CLEAR_REQUESTS].load(MemoryOrder.ACQUIRE)) { return empty; }
 			uint count = maximumFrames < filled ? maximumFrames : filled;
-			uint unread = cursor == null ? count : end - *cursor;
+			uint unread = track ? end - cursor : count;
 			if (unread < count) { count = unread; }
-			if (count == 0u) { return 0u; }
+			if (count == 0u) { return empty; }
 			uint start = end - count;
 			for (uint frame = 0u; frame < count; frame++) {
 				size_t cell = (size_t)((start + frame) & tap->mask) * (size_t)channels;
@@ -281,15 +291,12 @@ class AudioTaps {
 			 * reserved past `start + capacity`. */
 			uint reserved = tap->cursors[AUDIO_TAP_RESERVED].load(MemoryOrder.ACQUIRE);
 			if (reserved - start <= tap->capacity) {
-				if (cursor != null) {
-					if (applied != tap->cursors[AUDIO_TAP_CLEAR_REQUESTS].load(MemoryOrder.ACQUIRE)) { return 0u; }
-					*cursor = end;
-				}
-				if (gap != null) { *gap = unread > count; }
-				return count;
+				if (track && applied != tap->cursors[AUDIO_TAP_CLEAR_REQUESTS].load(MemoryOrder.ACQUIRE)) { return empty; }
+				struct AudioTapSnapshot result = {count, end, unread > count};
+				return result;
 			}
 		}
-		return 0u;
+		return empty;
 	}
 
 	/// Frames the writer has finished since the tap was opened, wrapping at
@@ -348,12 +355,12 @@ class AudioTaps {
 ///     AudioTap tap = AudioTap(1u, 3u);
 ///     if (tap.channelCount() != 1u || tap.capacityFrames() != 4u) { return 1; }
 ///     float first[2] = {1.0f, 2.0f};
-///     tap.write(first, 2u);
+///     tap.writeSpan(Span(first), 2u);
 ///     tap.requestClear();
 ///     float second[1] = {9.0f};
-///     tap.write(second, 1u);
+///     tap.writeSpan(Span(second), 1u);
 ///     float seen[4];
-///     if (tap.snapshot(seen, 4u) != 1u || seen[0] != 9.0f) { return 1; }
+///     if (tap.snapshotSpan(Span(seen), 4u) != 1u || seen[0] != 9.0f) { return 1; }
 class AudioTap {
 	private struct AudioTapStorage* _tap;
 
@@ -399,6 +406,21 @@ class AudioTap {
 	/// @param maximumFrames the most frames to take
 	/// @returns how many frames were copied
 	public uint snapshot(float* interleaved, uint maximumFrames) { return AudioTaps.snapshot(self._tap, interleaved, maximumFrames); }
+
+	/// Publish complete frames from the borrowed samples.
+	public void writeSpan(Span<const float> samples, uint frames) {
+		AudioTaps.writeSpan(self._tap, samples, frames);
+	}
+
+	/// Copy the newest complete frames into the borrowed destination.
+	public uint snapshotSpan(Span<float> destination, uint maximumFrames) {
+		return AudioTaps.snapshotSpan(self._tap, destination, maximumFrames);
+	}
+
+	/// Return the cursor and gap flag from the same read as the samples.
+	public struct AudioTapSnapshot readSince(Span<float> destination, uint cursor) {
+		return AudioTaps.readSince(self._tap, destination, cursor);
+	}
 
 	/// Frames the writer has finished since the tap was opened, wrapping at
 	/// 2 to the 32nd.

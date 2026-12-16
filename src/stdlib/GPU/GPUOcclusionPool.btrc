@@ -1,9 +1,9 @@
 //! Hardware occlusion query pools for counting passing samples in render passes.
 
-import Library.Core.Bytes;
 import Library.Core.Collections.Array;
 import Library.GPU.Driver;
 import Library.GPU.GPUDevice;
+import Library.Media.Realtime.OwnedBuffer;
 
 /// A fixed-size pool of hardware occlusion query slots owned by a GPU device.
 ///
@@ -25,6 +25,7 @@ class GPUOcclusionPool {
 	private GPUDevice _device;
 	private BtrcGpuOcclusionPool* _pool = null;
 	private int _count = 0;
+	private OwnedBuffer<uint64_t>? _samples = null;
 
 	private GPUOcclusionPool(GPUDevice device, int count) {
 		if (count <= 0 || count > 65536) { throw "GPU occlusion pool count must be between 1 and 65536"; }
@@ -98,18 +99,35 @@ class GPUOcclusionPool {
 	/// @param count number of slots to read, or negative for the rest of the pool
 	/// @returns host array of sample counts
 	public Array<long> read(int first = 0, int count = -1) {
-		BtrcGpuOcclusionPool* pool = self.driverPool();
+		self.driverPool();
 		int resolved = self.resolveRange(first, count);
 		var result = new Array<long>(resolved);
-		if (resolved == 0) { return result; }
-		Bytes scratch = Bytes.zeros(resolved * 8);
-		uint64_t* raw = (uint64_t*)scratch.rawPointer();
+		if (resolved > 0) { self.readSpan(Span(result), first); }
+		return result;
+	}
+
+	/// Reads one completed query per output element, reusing the pool's scratch storage.
+	public void readSpan(Span<long> output, int first = 0) {
+		BtrcGpuOcclusionPool* pool = self.driverPool();
+		if (!output.isValid() || output.length > (size_t)self._count) { throw "Invalid GPU occlusion query destination"; }
+		int count = self.resolveRange(first, (int)output.length);
+		if (count == 0) { return; }
+		var samples = self.sampleStorage();
 		BtrcGpuError error = GPUDriver.noError();
-		if (!btrc_gpu_occlusion_pool_read(self._device.driverDevice(), pool, (uint32_t)first, (uint32_t)resolved, raw, &error)) {
+		if (!btrc_gpu_occlusion_pool_read(self._device.driverDevice(), pool, (uint32_t)first, (uint32_t)count, samples.borrow(), &error)) {
 			throw GPUDriver.describe(error);
 		}
-		for (int index = 0; index < resolved; index++) { result.set(index, (long)raw[index]); }
-		return result;
+		var values = samples.asConstSpan().slice((size_t)0, output.length);
+		for (int index = 0; index < count; index++) { output[index] = (long)values[index]; }
+	}
+
+	private OwnedBuffer<uint64_t> sampleStorage() {
+		var existing = self._samples;
+		if (existing != null) { return existing; }
+		var samples = new OwnedBuffer<uint64_t>((size_t)self._count);
+		if (!samples.opened()) { throw "Cannot allocate GPU occlusion results"; }
+		self._samples = samples;
+		return samples;
 	}
 
 	/// Releases this occlusion query pool and its device reference.
@@ -117,6 +135,7 @@ class GPUOcclusionPool {
 		if (self._pool == null) { return; }
 		btrc_gpu_occlusion_pool_destroy(self._pool);
 		self._pool = null;
+		self._samples = null;
 		self._device.driverRelease();
 	}
 

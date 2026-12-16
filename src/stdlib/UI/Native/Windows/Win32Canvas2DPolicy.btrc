@@ -1,0 +1,531 @@
+//! A canvas retains its checked list across paints. Bitmaps and clip
+//! storage belong to a single render target, including during a capture.
+
+struct BtrcShimControl;
+
+// Value types from Direct2DInterfaces.h. The host owns all COM objects.
+struct BtrcD2DColor {
+	float r;
+	float g;
+	float b;
+	float a;
+};
+
+struct BtrcD2DGradientStop {
+	float position;
+	struct BtrcD2DColor color;
+};
+
+struct BtrcD2DRect {
+	float left;
+	float top;
+	float right;
+	float bottom;
+};
+
+struct BtrcD2DMatrix {
+	float m11;
+	float m12;
+	float m21;
+	float m22;
+	float dx;
+	float dy;
+};
+
+struct WinCanvasTarget {
+	void* target;
+	void* bitmaps[BTRC_CANVAS_IMAGE_LIMIT];
+	void** layers;
+	int capacity;
+};
+
+struct WinCanvasSize {
+	int width;
+	int height;
+};
+
+struct WinCanvas {
+	void* handle;
+	struct BtrcCanvasList list;
+	struct WinCanvasTarget screen;
+	struct WinCanvasSize size;
+	double scale;
+};
+
+struct WinCanvasSaved {
+	struct BtrcD2DMatrix matrix;
+	int clips;
+};
+
+struct WinCanvasReplay {
+	struct WinCanvasTarget* place;
+	struct BtrcD2DMatrix matrix;
+	struct WinCanvasSaved saved[BTRC_CANVAS_SAVE_LIMIT];
+	size_t savedCount;
+	int clipCount;
+	int hidden;
+	void* fill;
+	void* stroke;
+	float strokeWidth;
+};
+
+@noThrow void* calloc(size_t count, size_t bytes);
+@noThrow void* realloc(void* memory, size_t bytes);
+@noThrow void free(void* memory);
+@noThrow void winCanvasDrop(void* object);
+@noThrow void winPathBegin(void* sink, double x, double y);
+@noThrow void winPathEnd(void* sink, bool closed);
+@noThrow void winPathLine(void* sink, double x, double y);
+@noThrow void winPathQuad(void* sink, double cx, double cy, double x, double y);
+@noThrow void winPathCubic(void* sink, double ax, double ay, double bx, double by, double x, double y);
+@noThrow void* winPathOpen(void** sink);
+@noThrow bool winPathClose(void* sink);
+@noThrow void* winRectangle(const struct BtrcD2DRect* box, bool rounded, float radius);
+
+@noThrow
+struct BtrcD2DRect winCanvasBox(double x, double y, double width, double height) {
+	struct BtrcD2DRect box = {(float)x, (float)y, (float)(x + width), (float)(y + height)};
+	return box;
+}
+
+// Begin a figure only when its first segment arrives. Closing a path
+// returns the current position to the most recent move.
+@noThrow
+bool winPathReplay(void* sink, Span<const double> steps) {
+	double startX = 0.0;
+	double startY = 0.0;
+	bool open = false;
+	bool drawn = false;
+	size_t at = 0;
+	while (at < steps.length) {
+		int code = (int)steps.getOr(at, 0.0);
+		at++;
+		if (code == BTRC_CANVAS_MOVE || code == BTRC_CANVAS_CLOSE) {
+			if (open) { winPathEnd(sink, code == BTRC_CANVAS_CLOSE); }
+			open = false;
+			if (code == BTRC_CANVAS_MOVE) {
+				startX = steps.getOr(at, 0.0);
+				startY = steps.getOr(at + (size_t)1, 0.0);
+				at += (size_t)2;
+			}
+			continue;
+		}
+		if (!open) {
+			winPathBegin(sink, startX, startY);
+			open = true;
+			drawn = true;
+		}
+		double x = steps.getOr(at, 0.0);
+		double y = steps.getOr(at + (size_t)1, 0.0);
+		at += (size_t)2;
+		if (code == BTRC_CANVAS_LINE) {
+			winPathLine(sink, x, y);
+			continue;
+		}
+		double x2 = steps.getOr(at, 0.0);
+		double y2 = steps.getOr(at + (size_t)1, 0.0);
+		at += (size_t)2;
+		if (code == BTRC_CANVAS_QUAD) {
+			winPathQuad(sink, x, y, x2, y2);
+		} else {
+			winPathCubic(sink, x, y, x2, y2, steps.getOr(at, 0.0), steps.getOr(at + (size_t)1, 0.0));
+			at += (size_t)2;
+		}
+	}
+	if (open) { winPathEnd(sink, false); }
+	return drawn;
+}
+
+@noThrow
+void* winCanvasOutline(const struct BtrcCanvasShape* shape) {
+	if (shape->kind != BTRC_CANVAS_PATH) {
+		struct BtrcD2DRect box = winCanvasBox(shape->x, shape->y, shape->width, shape->height);
+		return winRectangle(&box, shape->kind == BTRC_CANVAS_ROUNDED_RECT, (float)shape->radius);
+	}
+	void* sink = null;
+	void* path = winPathOpen(&sink);
+	if (path == null) { return null; }
+	bool drawn = winPathReplay(sink, Span(shape->steps, (size_t)shape->stepCount));
+	bool closed = winPathClose(sink);
+	winCanvasDrop(sink);
+	if (!closed || !drawn) { winCanvasDrop(path); return null; }
+	return path;
+}
+
+@noThrow void winApplyMatrix(void* target, const struct BtrcD2DMatrix* matrix);
+@noThrow void winClipPop(void* target, void* layer);
+@noThrow void winClipAxisAligned(void* target, const struct BtrcD2DRect* box);
+@noThrow void* winClipMask(void* target, void* outline, const struct BtrcD2DMatrix* matrix);
+
+@noThrow
+void winCanvasSave(void* context) {
+	struct WinCanvasReplay* state = (struct WinCanvasReplay*)context;
+	struct WinCanvasSaved saved = {state->matrix, state->clipCount + state->hidden};
+	Span(state->saved).trySet(state->savedCount, saved);
+	state->savedCount++;
+}
+
+@noThrow
+void winCanvasUnwind(struct WinCanvasReplay* state, int depth) {
+	Span<void*> layers = Span(state->place->layers, (size_t)state->place->capacity);
+	while (state->clipCount + state->hidden > depth) {
+		if (state->hidden > 0) { state->hidden--; }
+		else {
+			state->clipCount--;
+			void* layer = layers.getOr((size_t)state->clipCount, null);
+			winClipPop(state->place->target, layer);
+			winCanvasDrop(layer);
+		}
+	}
+}
+
+@noThrow
+void winCanvasRestore(void* context) {
+	struct WinCanvasReplay* state = (struct WinCanvasReplay*)context;
+	state->savedCount--;
+	struct WinCanvasSaved empty = {};
+	struct WinCanvasSaved saved = Span(state->saved).getOr(state->savedCount, empty);
+	winCanvasUnwind(state, saved.clips);
+	state->matrix = saved.matrix;
+	winApplyMatrix(state->place->target, &state->matrix);
+}
+
+// Direct2D multiplies a row vector. Apply the new transform first.
+@noThrow
+void winCanvasTransform(void* context, const double* matrix) {
+	struct WinCanvasReplay* state = (struct WinCanvasReplay*)context;
+	Span<const double> m = Span(matrix, (size_t)6);
+	struct BtrcD2DMatrix now = state->matrix;
+	double a = m.getOr(0, 0.0);
+	double b = m.getOr(1, 0.0);
+	double c = m.getOr(2, 0.0);
+	double d = m.getOr(3, 0.0);
+	double tx = m.getOr(4, 0.0);
+	double ty = m.getOr(5, 0.0);
+	state->matrix.m11 = (float)(a * now.m11 + b * now.m21);
+	state->matrix.m12 = (float)(a * now.m12 + b * now.m22);
+	state->matrix.m21 = (float)(c * now.m11 + d * now.m21);
+	state->matrix.m22 = (float)(c * now.m12 + d * now.m22);
+	state->matrix.dx = (float)(tx * now.m11 + ty * now.m21 + now.dx);
+	state->matrix.dy = (float)(tx * now.m12 + ty * now.m22 + now.dy);
+	winApplyMatrix(state->place->target, &state->matrix);
+}
+
+@noThrow
+bool winCanvasReserve(struct WinCanvasTarget* place, int used) {
+	if (used < place->capacity) { return true; }
+	int capacity = used == 0 ? 16 : used * 2;
+	void** slots = (void**)realloc(place->layers, (size_t)capacity * sizeof(void*));
+	if (slots == null) { return false; }
+	place->layers = slots;
+	place->capacity = capacity;
+	return true;
+}
+
+// A failed clip hides all later drawing until restored. A null layer
+// records an axis-aligned clip and requires no mask geometry.
+@noThrow
+void winCanvasClip(void* context, const struct BtrcCanvasShape* shape) {
+	struct WinCanvasReplay* state = (struct WinCanvasReplay*)context;
+	struct WinCanvasTarget* place = state->place;
+	if (state->hidden > 0 || !winCanvasReserve(place, state->clipCount)) {
+		state->hidden++;
+		return;
+	}
+	void* layer = null;
+	if (shape->kind == BTRC_CANVAS_RECT && state->matrix.m12 == 0.0f && state->matrix.m21 == 0.0f) {
+		struct BtrcD2DRect box = winCanvasBox(shape->x, shape->y, shape->width, shape->height);
+		winClipAxisAligned(place->target, &box);
+	} else {
+		void* outline = winCanvasOutline(shape);
+		if (outline != null) {
+			layer = winClipMask(place->target, outline, &state->matrix);
+			winCanvasDrop(outline);
+		}
+		if (layer == null) { state->hidden++; return; }
+	}
+	Span(place->layers, (size_t)place->capacity).trySet((size_t)state->clipCount, layer);
+	state->clipCount++;
+}
+
+@noThrow void* winSolidBrush(void* target, const struct BtrcD2DColor* color);
+@noThrow void* winGradientStops(void* target, const struct BtrcD2DGradientStop* stops, size_t count);
+@noThrow void* winLinearBrush(void* target, void* stops, double x, double y, double endX, double endY);
+@noThrow void* winRadialBrush(void* target, void* stops, double x, double y, float radius);
+@noThrow void winFillGeometry(void* target, void* outline, void* brush);
+@noThrow void winStrokeGeometry(void* target, void* outline, void* brush, float width);
+@noThrow void winDrawText(void* target, void* brush, const char* utf8, double x, double y, float size, int weight);
+
+@noThrow
+struct BtrcD2DColor winCanvasColor(double red, double green, double blue, double alpha) {
+	struct BtrcD2DColor color = {(float)(red / 255.0), (float)(green / 255.0), (float)(blue / 255.0), (float)(alpha / 255.0)};
+	return color;
+}
+
+@noThrow
+void* winCanvasSolid(void* target, Span<const double> rgba) {
+	struct BtrcD2DColor color = winCanvasColor(rgba.getOr(0, 0.0), rgba.getOr(1, 0.0), rgba.getOr(2, 0.0), rgba.getOr(3, 0.0));
+	return winSolidBrush(target, &color);
+}
+
+@noThrow
+void winCanvasFillColor(void* context, const double* rgba) {
+	struct WinCanvasReplay* state = (struct WinCanvasReplay*)context;
+	winCanvasDrop(state->fill);
+	state->fill = winCanvasSolid(state->place->target, Span(rgba, (size_t)4));
+}
+
+@noThrow
+void winCanvasStrokeColor(void* context, const double* rgba) {
+	struct WinCanvasReplay* state = (struct WinCanvasReplay*)context;
+	winCanvasDrop(state->stroke);
+	state->stroke = winCanvasSolid(state->place->target, Span(rgba, (size_t)4));
+}
+
+@noThrow
+void winCanvasStrokeWidth(void* context, double width) {
+	struct WinCanvasReplay* state = (struct WinCanvasReplay*)context;
+	state->strokeWidth = (float)width;
+}
+
+@noThrow
+void winCanvasGradient(struct WinCanvasReplay* state, Span<const double> geometry, bool radial, Span<const struct BtrcCanvasStop> stops) {
+	winCanvasDrop(state->fill);
+	state->fill = null;
+	struct BtrcD2DGradientStop converted[BTRC_CANVAS_STOP_LIMIT];
+	Span<struct BtrcD2DGradientStop> output = Span(converted);
+	if (stops.length > output.length) { return; }
+	struct BtrcCanvasStop empty = {};
+	for (size_t i = 0; i < stops.length; i++) {
+		struct BtrcCanvasStop stop = stops.getOr(i, empty);
+		struct BtrcD2DGradientStop item;
+		item.position = (float)stop.offset;
+		item.color = winCanvasColor(stop.red, stop.green, stop.blue, stop.alpha);
+		output.trySet(i, item);
+	}
+	void* target = state->place->target;
+	void* collection = winGradientStops(target, converted, stops.length);
+	if (collection == null) { return; }
+	double x = geometry.getOr(0, 0.0);
+	double y = geometry.getOr(1, 0.0);
+	if (radial) {
+		state->fill = winRadialBrush(target, collection, x, y, (float)geometry.getOr(2, 0.0));
+	} else {
+		state->fill = winLinearBrush(target, collection, x, y, geometry.getOr(2, 0.0), geometry.getOr(3, 0.0));
+	}
+	winCanvasDrop(collection);
+}
+
+@noThrow
+void winCanvasFillLinear(void* context, const double* line, const struct BtrcCanvasStop* stops, int count) {
+	winCanvasGradient((struct WinCanvasReplay*)context, Span(line, (size_t)4), false, Span(stops, (size_t)count));
+}
+
+@noThrow
+void winCanvasFillRadial(void* context, const double* circle, const struct BtrcCanvasStop* stops, int count) {
+	winCanvasGradient((struct WinCanvasReplay*)context, Span(circle, (size_t)3), true, Span(stops, (size_t)count));
+}
+
+@noThrow
+void winCanvasFill(void* context, const struct BtrcCanvasShape* shape) {
+	struct WinCanvasReplay* state = (struct WinCanvasReplay*)context;
+	if (state->hidden > 0 || state->fill == null) { return; }
+	void* outline = winCanvasOutline(shape);
+	if (outline == null) { return; }
+	winFillGeometry(state->place->target, outline, state->fill);
+	winCanvasDrop(outline);
+}
+
+@noThrow
+void winCanvasStroke(void* context, const struct BtrcCanvasShape* shape) {
+	struct WinCanvasReplay* state = (struct WinCanvasReplay*)context;
+	if (state->hidden > 0 || state->stroke == null) { return; }
+	void* outline = winCanvasOutline(shape);
+	if (outline == null) { return; }
+	winStrokeGeometry(state->place->target, outline, state->stroke, state->strokeWidth);
+	winCanvasDrop(outline);
+}
+
+@noThrow
+void winCanvasText(void* context, const char* utf8, double x, double y, double size, int weight) {
+	struct WinCanvasReplay* state = (struct WinCanvasReplay*)context;
+	if (state->hidden > 0 || state->fill == null) { return; }
+	winDrawText(state->place->target, state->fill, utf8, x, y, (float)size, weight);
+}
+
+@noThrow unsigned char* winPremultipliedRows(const unsigned char* rgba, int width, int height);
+@noThrow void* winCanvasUpload(void* target, const unsigned char* rows, int width, int height);
+@noThrow void winDrawBitmap(void* target, void* bitmap, const struct BtrcD2DRect* box);
+
+// Convert once per retained image, even if it appears many times in
+// the drawing or the same target replays the list after a resize.
+@noThrow
+void winCanvasImage(void* context, int index, const struct BtrcCanvasImage* image, double x, double y, double width, double height) {
+	struct WinCanvasReplay* state = (struct WinCanvasReplay*)context;
+	if (state->hidden > 0) { return; }
+	Span<void*> slots = Span(state->place->bitmaps);
+	if ((size_t)index >= slots.length) { return; }
+	void* bitmap = slots.getOr((size_t)index, null);
+	if (bitmap == null) {
+		unsigned char* rows = winPremultipliedRows(image->pixels, image->width, image->height);
+		if (rows == null) { return; }
+		bitmap = winCanvasUpload(state->place->target, rows, image->width, image->height);
+		free(rows);
+		if (bitmap == null) { return; }
+		slots.trySet((size_t)index, bitmap);
+	}
+	struct BtrcD2DRect box = winCanvasBox(x, y, width, height);
+	winDrawBitmap(state->place->target, bitmap, &box);
+}
+
+@noThrow
+void winCanvasForgetBitmaps(Span<void*> slots) {
+	for (size_t i = 0; i < slots.length; i++) {
+		winCanvasDrop(slots.getOr(i, null));
+		slots.trySet(i, null);
+	}
+}
+
+@noThrow
+void winCanvasForgetTarget(struct WinCanvasTarget* place) {
+	winCanvasForgetBitmaps(Span(place->bitmaps));
+	free(place->layers);
+	place->layers = null;
+	place->capacity = 0;
+	winCanvasDrop(place->target);
+	place->target = null;
+}
+
+@noThrow bool btrcWinIsDark();
+@noThrow double btrcWinScale(void* handle);
+@noThrow void winBeginDrawing(void* target, const struct BtrcD2DColor* background);
+@noThrow void winReplayList(const struct BtrcCanvasList* list, struct WinCanvasReplay* state);
+@noThrow bool winEndDrawing(void* target);
+@noThrow struct WinCanvasSize winClientSize(void* handle);
+@noThrow void* winCreateScreen(void* handle, struct WinCanvasSize size, float dpi);
+@noThrow bool winResizeScreen(void* target, struct WinCanvasSize size, float dpi);
+@noThrow void* winCreateCapture(void* drawing, struct WinCanvasSize size, float dpi);
+
+@noThrow
+bool winCanvasPaint(const struct BtrcCanvasList* list, struct WinCanvasTarget* place) {
+	struct WinCanvasReplay state = {};
+	state.place = place;
+	state.matrix.m11 = 1.0f;
+	state.matrix.m22 = 1.0f;
+	state.strokeWidth = 1.0f;
+	struct BtrcD2DColor background = btrcWinIsDark() ? winCanvasColor(30.0, 30.0, 33.0, 255.0) : winCanvasColor(238.0, 238.0, 240.0, 255.0);
+	winBeginDrawing(place->target, &background);
+	struct BtrcD2DColor black = winCanvasColor(0.0, 0.0, 0.0, 255.0);
+	state.fill = winSolidBrush(place->target, &black);
+	state.stroke = winSolidBrush(place->target, &black);
+	winReplayList(list, &state);
+	// Clips outside a save still end with the frame.
+	winCanvasUnwind(&state, 0);
+	winCanvasDrop(state.fill);
+	winCanvasDrop(state.stroke);
+	return winEndDrawing(place->target);
+}
+
+@noThrow
+bool winCanvasScreen(struct WinCanvas* canvas) {
+	struct WinCanvasSize size = winClientSize(canvas->handle);
+	if (size.width < 1) { size.width = 1; }
+	if (size.height < 1) { size.height = 1; }
+	double scale = btrcWinScale(canvas->handle);
+	float dpi = (float)(96.0 * scale);
+	if (canvas->screen.target == null) {
+		canvas->screen.target = winCreateScreen(canvas->handle, size, dpi);
+		if (canvas->screen.target == null) { return false; }
+	} else if (size.width != canvas->size.width || size.height != canvas->size.height || scale != canvas->scale) {
+		if (!winResizeScreen(canvas->screen.target, size, dpi)) {
+			winCanvasForgetTarget(&canvas->screen);
+			return false;
+		}
+	}
+	canvas->size = size;
+	canvas->scale = scale;
+	return true;
+}
+
+// Recreate a lost target once within the current paint message.
+@noThrow
+bool winCanvasShow(struct WinCanvas* canvas) {
+	for (int attempt = 0; attempt < 2; attempt++) {
+		if (!winCanvasScreen(canvas)) { return false; }
+		if (winCanvasPaint(&canvas->list, &canvas->screen)) { return true; }
+		winCanvasForgetTarget(&canvas->screen);
+	}
+	return false;
+}
+
+@noThrow
+bool winCanvasPrint(struct WinCanvas* canvas, void* drawing) {
+	struct WinCanvasSize size = winClientSize(canvas->handle);
+	if (size.width <= 0 || size.height <= 0) { return true; }
+	struct WinCanvasTarget capture = {};
+	capture.target = winCreateCapture(drawing, size, (float)(96.0 * btrcWinScale(canvas->handle)));
+	if (capture.target == null) { return false; }
+	bool drawn = winCanvasPaint(&canvas->list, &capture);
+	winCanvasForgetTarget(&capture);
+	return drawn;
+}
+
+@noThrow bool winCanvasReady();
+@noThrow struct BtrcShimControl* winCanvasHost(unsigned int id, struct WinCanvas* canvas);
+@noThrow void winCanvasDetach(void* handle);
+@noThrow void* btrcWinControlExtension(struct BtrcShimControl* control);
+@noThrow void btrcCanvasListReset(struct BtrcCanvasList* list);
+@noThrow void btrcCanvasListNumber(struct BtrcCanvasList* list, double value);
+@noThrow void btrcCanvasListImage(struct BtrcCanvasList* list, const unsigned char* rgba, int width, int height);
+@noThrow bool btrcCanvasListCheck(struct BtrcCanvasList* list);
+@noThrow int InvalidateRect(void* handle, const void* rect, int erase);
+
+@noThrow
+void winCanvasFree(void* data) {
+	struct WinCanvas* canvas = (struct WinCanvas*)data;
+	winCanvasDetach(canvas->handle);
+	winCanvasForgetTarget(&canvas->screen);
+	btrcCanvasListReset(&canvas->list);
+	free(canvas);
+}
+
+@noThrow
+struct BtrcShimControl* btrcShimCanvasCreate(unsigned int id) {
+	if (!winCanvasReady()) { return null; }
+	struct WinCanvas* canvas = (struct WinCanvas*)calloc((size_t)1, sizeof(struct WinCanvas));
+	if (canvas == null) { return null; }
+	struct BtrcShimControl* control = winCanvasHost(id, canvas);
+	if (control == null) { free(canvas); }
+	return control;
+}
+
+@noThrow
+struct WinCanvas* winCanvasOf(struct BtrcShimControl* control) {
+	return (struct WinCanvas*)btrcWinControlExtension(control);
+}
+
+@noThrow
+void btrcShimCanvasBegin(struct BtrcShimControl* control) {
+	struct WinCanvas* canvas = winCanvasOf(control);
+	// The previous drawing's image indexes are about to be reused.
+	winCanvasForgetBitmaps(Span(canvas->screen.bitmaps));
+	btrcCanvasListReset(&canvas->list);
+}
+
+@noThrow
+void btrcShimCanvasNumber(struct BtrcShimControl* control, double value) {
+	btrcCanvasListNumber(&winCanvasOf(control)->list, value);
+}
+
+@noThrow
+void btrcShimCanvasImage(struct BtrcShimControl* control, const unsigned char* rgba, int width, int height) {
+	btrcCanvasListImage(&winCanvasOf(control)->list, rgba, width, height);
+}
+
+@noThrow
+bool btrcShimCanvasEnd(struct BtrcShimControl* control) {
+	struct WinCanvas* canvas = winCanvasOf(control);
+	bool accepted = btrcCanvasListCheck(&canvas->list);
+	InvalidateRect(canvas->handle, null, 0);
+	return accepted;
+}

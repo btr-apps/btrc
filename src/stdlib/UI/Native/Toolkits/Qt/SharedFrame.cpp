@@ -28,6 +28,7 @@
 #include <QtOpenGLWidgets/QOpenGLWidget>
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
+#include <math.h>
 #include <linux/dma-buf.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -38,22 +39,21 @@
 #pragma GCC visibility pop
 #include "../../Linux/DmaBufReceiver.c"
 
+#include "../ToolkitPicture.generated.h"
+
 namespace {
 
-constexpr int heldLimit = 2;
-
-/* DRM's four-character codes for the 32-bit layouts Qt has images for. */
-constexpr uint32_t fourcc(char a, char b, char c, char d) { return (uint32_t)a | (uint32_t)b << 8 | (uint32_t)c << 16 | (uint32_t)d << 24; }
-
-/* DRM_FORMAT_MOD_LINEAR and DRM_FORMAT_MOD_INVALID. */
-constexpr uint64_t linearLayout = 0;
-constexpr uint64_t unknownLayout = 0x00ffffffffffffffULL;
+void feedWatch(void* owner, int descriptor, bool active);
+void feedNotify(void* owner, unsigned int window);
+bool feedShow(void* owner, BtrcDmaBufFrame* packet);
+#include "../ToolkitFeed.generated.h"
+#include "QtSharedFramePolicy.generated.h"
 
 QImage::Format formatOf(uint32_t code) {
-	if (code == fourcc('A', 'R', '2', '4')) { return QImage::Format_ARGB32_Premultiplied; }
-	if (code == fourcc('X', 'R', '2', '4')) { return QImage::Format_RGB32; }
-	if (code == fourcc('A', 'B', '2', '4')) { return QImage::Format_RGBA8888_Premultiplied; }
-	if (code == fourcc('X', 'B', '2', '4')) { return QImage::Format_RGBX8888; }
+	if (code == FRAME_ARGB) { return QImage::Format_ARGB32_Premultiplied; }
+	if (code == FRAME_XRGB) { return QImage::Format_RGB32; }
+	if (code == FRAME_ABGR) { return QImage::Format_RGBA8888_Premultiplied; }
+	if (code == FRAME_XBGR) { return QImage::Format_RGBX8888; }
 	return QImage::Format_Invalid;
 }
 
@@ -61,11 +61,11 @@ QImage::Format formatOf(uint32_t code) {
 bool copyFrame(const BtrcDmaBufFrame& packet, QImage& copy) {
 	const BtrcDmaBufHeader& header = packet.header;
 	QImage::Format format = formatOf(header.fourcc);
-	if (format == QImage::Format_Invalid || header.modifier != linearLayout || header.planes != 1) {
+	size_t length = copyLength(&header);
+	if (format == QImage::Format_Invalid || length == 0) {
 		btrcQtFail("the Qt toolkit shows this shared frame's layout only where EGL imports it");
 		return false;
 	}
-	size_t length = (size_t)header.plane[0].offset + (size_t)header.plane[0].stride * header.height;
 	void* mapped = mmap(nullptr, length, PROT_READ, MAP_SHARED, packet.fd[0], 0);
 	if (mapped == MAP_FAILED) {
 		btrcQtFail("the shared frame cannot be mapped");
@@ -78,13 +78,15 @@ bool copyFrame(const BtrcDmaBufFrame& packet, QImage& copy) {
 	sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
 	(void)ioctl(packet.fd[0], DMA_BUF_IOCTL_SYNC, &sync);
 	munmap(mapped, length);
-	return true;
+	return !copy.isNull();
 }
 
 /* The place a frame of this size takes in the view, kept whole and centred. */
 QRectF fitted(QSize frame, QSize view) {
-	QSizeF size = QSizeF(frame).scaled(QSizeF(view), Qt::KeepAspectRatio);
-	return QRectF(QPointF((view.width() - size.width()) / 2.0, (view.height() - size.height()) / 2.0), size);
+	PictureCrop crop = {};
+	PictureFit fit;
+	if (!fitPicture(&fit, &crop, frame.width(), frame.height(), view.width(), view.height())) { return {}; }
+	return QRectF(fit.x, fit.y, fit.width, fit.height);
 }
 
 /* What a view does with the socket: count each frame for the handler and
@@ -94,13 +96,8 @@ public:
 	virtual ~Feed() = default;
 
 	unsigned int id = 0;
-	BtrcDmaBufReceiver* receiver = nullptr;
+	FrameFeed frames = {};
 	QSocketNotifier* notifier = nullptr;
-	bool announcing = false;
-	unsigned int window = 0;
-	unsigned int announcements = 0;
-	BtrcDmaBufFrame held[heldLimit] = {};
-	int heldCount = 0;
 
 	virtual QWidget* widget() = 0;
 	/* Show the frame; false when it cannot be shown. */
@@ -108,48 +105,36 @@ public:
 	virtual void clear() = 0;
 	virtual QSize shownSize() const = 0;
 
-	void queueWake() {
-		if (window == 0 || announcements == 0) { return; }
-		BtrcShimEvent event = {};
-		event.type = BTRC_SHIM_EVENT_CONTROL_ACTIVATED;
-		event.window = window;
-		event.control = id;
-		btrcQtPush(event);
-	}
-
-	/* Read ahead for the handler: count each valid datagram once and hold
-	 * its frame. With the hold full the socket is left alone, so the
-	 * kernel's queue fills and the producer's send fails until a frame is
-	 * presented. */
-	void collect() {
-		if (!announcing || receiver == nullptr) { return; }
-		for (int refused = 0; heldCount < heldLimit && refused < 64;) {
-			int taken = btrcDmaBufTake(receiver, &held[heldCount]);
-			if (taken == 0) { break; }
-			if (taken < 0) {
-				refused++;
-				continue;
-			}
-			heldCount++;
-			announcements++;
-		}
-		if (notifier != nullptr) { notifier->setEnabled(heldCount < heldLimit); }
-	}
-
-	/* Each kind of view calls this from its own destructor, while it can
-	 * still clear what it shows. */
 	void disconnectFrames() {
-		delete notifier;
-		notifier = nullptr;
-		if (receiver != nullptr) {
-			btrcDmaBufDisconnect(receiver);
-			receiver = nullptr;
-		}
-		while (heldCount > 0) { btrcDmaBufRelease(&held[--heldCount]); }
-		announcements = 0;
+		disconnectFeed(&frames);
 		clear();
 	}
 };
+
+void feedWatch(void* owner, int descriptor, bool active) {
+	auto* feed = static_cast<Feed*>(owner);
+	if (descriptor < 0) {
+		delete feed->notifier;
+		feed->notifier = nullptr;
+		return;
+	}
+	if (active && feed->notifier == nullptr) {
+		QWidget* widget = feed->widget();
+		feed->notifier = new QSocketNotifier((qintptr)descriptor, QSocketNotifier::Read, widget);
+		QObject::connect(feed->notifier, &QSocketNotifier::activated, widget, [feed] { feedReadable(&feed->frames); });
+	}
+	if (feed->notifier != nullptr) { feed->notifier->setEnabled(active); }
+}
+
+void feedNotify(void* owner, unsigned int window) {
+	BtrcShimEvent event = {};
+	event.type = BTRC_SHIM_EVENT_CONTROL_ACTIVATED;
+	event.window = window;
+	event.control = static_cast<Feed*>(owner)->id;
+	btrcQtPush(event);
+}
+
+bool feedShow(void* owner, BtrcDmaBufFrame* packet) { return static_cast<Feed*>(owner)->show(*packet); }
 
 /* The copying view: a widget that paints the last frame's copy. */
 class CopyView : public QWidget, public Feed {
@@ -271,15 +256,6 @@ struct Importer {
 	bool available = false;
 };
 
-bool mentions(const char* list, const char* name) {
-	if (list == nullptr) { return false; }
-	size_t length = strlen(name);
-	for (const char* at = strstr(list, name); at != nullptr; at = strstr(at + 1, name)) {
-		if ((at == list || at[-1] == ' ') && (at[length] == ' ' || at[length] == '\0')) { return true; }
-	}
-	return false;
-}
-
 /* Whether Qt draws with OpenGL on EGL here, and EGL and the context take
  * dma-bufs: asked of a context made like the ones Qt's widgets get. */
 const Importer& importer() {
@@ -287,8 +263,6 @@ const Importer& importer() {
 	static bool asked = false;
 	if (asked) { return found; }
 	asked = true;
-	const char* choice = getenv("BTRC_QT_SHARED_FRAME");
-	if (choice != nullptr && strcmp(choice, "copy") == 0) { return found; }
 	QOpenGLContext context;
 	QOffscreenSurface surface;
 	surface.setFormat(context.format());
@@ -299,13 +273,12 @@ const Importer& importer() {
 	}
 	EGLDisplay display = context.nativeInterface<QNativeInterface::QEGLContext>()->display();
 	const char* extensions = eglQueryString(display, EGL_EXTENSIONS);
-	bool imports = mentions(extensions, "EGL_EXT_image_dma_buf_import") && mentions(extensions, "EGL_KHR_image_base") &&
-		context.hasExtension("GL_OES_EGL_image");
+	bool imports = importsFrames(extensions) && context.hasExtension("GL_OES_EGL_image");
 	if (imports) {
 		found.createImage = reinterpret_cast<PFNEGLCREATEIMAGEKHRPROC>(eglGetProcAddress("eglCreateImageKHR"));
 		found.destroyImage = reinterpret_cast<PFNEGLDESTROYIMAGEKHRPROC>(eglGetProcAddress("eglDestroyImageKHR"));
 		found.bindImage = reinterpret_cast<void (*)(GLenum, void*)>(context.getProcAddress("glEGLImageTargetTexture2DOES"));
-		found.modifiers = mentions(extensions, "EGL_EXT_image_dma_buf_import_modifiers");
+		found.modifiers = hasExtensionName(extensions, "EGL_EXT_image_dma_buf_import_modifiers");
 		found.available = found.createImage != nullptr && found.destroyImage != nullptr && found.bindImage != nullptr;
 	}
 	context.doneCurrent();
@@ -421,12 +394,8 @@ protected:
 			return;
 		}
 		if (image == EGL_NO_IMAGE_KHR || program == nullptr) { return; }
-		/* The place in clip space; row zero of the frame is its top. */
-		float left = (float)(place.left() / width() * 2.0 - 1.0);
-		float right = (float)(place.right() / width() * 2.0 - 1.0);
-		float top = (float)(1.0 - place.top() / height() * 2.0);
-		float bottom = (float)(1.0 - place.bottom() / height() * 2.0);
-		const GLfloat positions[] = {left, top, right, top, left, bottom, right, bottom};
+		GLfloat positions[8];
+		frameStrip(positions, place.left(), place.top(), place.right(), place.bottom(), width(), height());
 		const GLfloat coordinates[] = {0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f};
 		program->bind();
 		program->setUniformValue("frame", 0);
@@ -454,32 +423,8 @@ private:
 	bool import(const BtrcDmaBufFrame& packet) {
 		const BtrcDmaBufHeader& header = packet.header;
 		const Importer& egl = importer();
-		bool described = header.modifier == linearLayout || header.modifier == unknownLayout || egl.modifiers;
-		if (texture == 0 || header.planes < 1 || header.planes > 4 || !described) { return false; }
-		static const EGLint planeKeys[4][5] = {
-			{EGL_DMA_BUF_PLANE0_FD_EXT, EGL_DMA_BUF_PLANE0_OFFSET_EXT, EGL_DMA_BUF_PLANE0_PITCH_EXT, EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT, EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT},
-			{EGL_DMA_BUF_PLANE1_FD_EXT, EGL_DMA_BUF_PLANE1_OFFSET_EXT, EGL_DMA_BUF_PLANE1_PITCH_EXT, EGL_DMA_BUF_PLANE1_MODIFIER_LO_EXT, EGL_DMA_BUF_PLANE1_MODIFIER_HI_EXT},
-			{EGL_DMA_BUF_PLANE2_FD_EXT, EGL_DMA_BUF_PLANE2_OFFSET_EXT, EGL_DMA_BUF_PLANE2_PITCH_EXT, EGL_DMA_BUF_PLANE2_MODIFIER_LO_EXT, EGL_DMA_BUF_PLANE2_MODIFIER_HI_EXT},
-			{EGL_DMA_BUF_PLANE3_FD_EXT, EGL_DMA_BUF_PLANE3_OFFSET_EXT, EGL_DMA_BUF_PLANE3_PITCH_EXT, EGL_DMA_BUF_PLANE3_MODIFIER_LO_EXT, EGL_DMA_BUF_PLANE3_MODIFIER_HI_EXT},
-		};
-		EGLint attributes[7 + 4 * 10] = {EGL_WIDTH, (EGLint)header.width, EGL_HEIGHT, (EGLint)header.height, EGL_LINUX_DRM_FOURCC_EXT, (EGLint)header.fourcc};
-		int count = 6;
-		for (uint32_t plane = 0; plane < header.planes; plane++) {
-			if (packet.fd[plane] < 0) { return false; }
-			attributes[count++] = planeKeys[plane][0];
-			attributes[count++] = packet.fd[plane];
-			attributes[count++] = planeKeys[plane][1];
-			attributes[count++] = (EGLint)header.plane[plane].offset;
-			attributes[count++] = planeKeys[plane][2];
-			attributes[count++] = (EGLint)header.plane[plane].stride;
-			if (egl.modifiers && header.modifier != unknownLayout) {
-				attributes[count++] = planeKeys[plane][3];
-				attributes[count++] = (EGLint)(header.modifier & 0xffffffffu);
-				attributes[count++] = planeKeys[plane][4];
-				attributes[count++] = (EGLint)(header.modifier >> 32);
-			}
-		}
-		attributes[count] = EGL_NONE;
+		EGLint attributes[IMPORT_ATTRIBUTES];
+		if (texture == 0 || !describeTexture(attributes, &packet, egl.modifiers)) { return false; }
 		EGLDisplay display = eglGetCurrentDisplay();
 		EGLImageKHR imported = egl.createImage(display, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, nullptr, attributes);
 		if (imported == EGL_NO_IMAGE_KHR) { return false; }
@@ -493,7 +438,7 @@ private:
 		release();
 		image = imported;
 		/* An X layout's fourth byte is padding, not coverage. */
-		opaque = header.fourcc == fourcc('X', 'R', '2', '4') || header.fourcc == fourcc('X', 'B', '2', '4');
+		opaque = frameOpaque(header.fourcc);
 		return true;
 	}
 };
@@ -503,12 +448,11 @@ Feed* feedOf(BtrcShimControl* control) { return static_cast<Feed*>(btrcQtControl
 const char* transport() { return "dmabuf"; }
 
 BtrcShimControl* create(unsigned int id) {
-	const char* choice = getenv("BTRC_QT_SHARED_FRAME");
-	bool layered = choice == nullptr || (strcmp(choice, "copy") != 0 && strcmp(choice, "texture") != 0);
-	BtrcQtFrameLayer* layer = layered ? btrcQtFrameLayerNew() : nullptr;
+	int choice = framePreference(getenv("BTRC_QT_SHARED_FRAME"));
+	BtrcQtFrameLayer* layer = choice == FRAME_LAYER ? btrcQtFrameLayerNew() : nullptr;
 	Feed* feed = nullptr;
 	if (layer != nullptr) { feed = new LayerView(layer); }
-	else if (importer().available) { feed = new TextureView; }
+	else if (choice != FRAME_COPY && importer().available) { feed = new TextureView; }
 	else { feed = new CopyView; }
 	feed->id = id;
 	BtrcShimControl* control = btrcQtControlNew(id, feed->widget());
@@ -519,62 +463,18 @@ BtrcShimControl* create(unsigned int id) {
 const char* listenFor(BtrcShimControl* control, int producerPid) {
 	Feed* feed = feedOf(control);
 	feed->disconnectFrames();
-	feed->receiver = btrcDmaBufListen(producerPid);
-	if (feed->receiver == nullptr) { return nullptr; }
-	QWidget* widget = feed->widget();
-	feed->notifier = new QSocketNotifier((qintptr)btrcDmaBufDescriptor(feed->receiver), QSocketNotifier::Read, widget);
-	QObject::connect(feed->notifier, &QSocketNotifier::activated, widget, [feed] {
-		feed->collect();
-		feed->queueWake();
-	});
-	feed->collect();
-	return btrcDmaBufAddress(feed->receiver);
+	return listenFeed(&feed->frames, feed, producerPid);
 }
 
 void frameDisconnect(BtrcShimControl* control) { feedOf(control)->disconnectFrames(); }
 
-/* A frame the handler was told about is shown before a newer one. While
- * announcing, every frame passes through the hold so each is counted. */
-bool present(BtrcShimControl* control) {
-	Feed* feed = feedOf(control);
-	if (feed->receiver == nullptr) { return false; }
-	BtrcDmaBufFrame packet;
-	feed->collect();
-	if (feed->heldCount > 0) {
-		packet = feed->held[0];
-		feed->heldCount--;
-		for (int index = 0; index < feed->heldCount; index++) { feed->held[index] = feed->held[index + 1]; }
-		feed->collect();
-	} else if (feed->announcing || btrcDmaBufTake(feed->receiver, &packet) != 1) {
-		return false;
-	}
-	bool shown = feed->show(packet);
-	btrcDmaBufRelease(&packet);
-	feed->queueWake();
-	return shown;
-}
+bool present(BtrcShimControl* control) { return presentFeed(&feedOf(control)->frames); }
 
 void announce(BtrcShimControl* control, bool announcing, unsigned int window) {
-	Feed* feed = feedOf(control);
-	feed->window = announcing ? window : 0;
-	if (announcing != feed->announcing) {
-		feed->announcing = announcing;
-		if (!announcing) {
-			feed->announcements = 0;
-			return;
-		}
-	}
-	feed->collect();
-	feed->queueWake();
+	announceFeed(&feedOf(control)->frames, announcing, window);
 }
 
-bool takeAnnouncement(BtrcShimControl* control) {
-	Feed* feed = feedOf(control);
-	feed->collect();
-	if (feed->announcements == 0) { return false; }
-	feed->announcements--;
-	return true;
-}
+bool takeAnnouncement(BtrcShimControl* control) { return takeFeedAnnouncement(&feedOf(control)->frames); }
 
 int width(BtrcShimControl* control) { return feedOf(control)->shownSize().width(); }
 

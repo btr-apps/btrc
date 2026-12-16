@@ -14,8 +14,6 @@
 #include <string.h>
 #include <wayland-client.h>
 
-enum { LOCK, GRAB, MODE_COUNT };
-
 static const struct wl_interface* scalarTypes[6];
 
 static const struct wl_message lockedRequests[] = {
@@ -53,13 +51,12 @@ static const struct wl_message inhibitManagerRequests[] = {
 };
 static const struct wl_interface inhibitManagerInterface = {"zwp_keyboard_shortcuts_inhibit_manager_v1", 1, 2, inhibitManagerRequests, 0, NULL};
 
-/* One mode: the protocol object that holds it, whether the compositor said
- * it is on, and the sync that decides why it ended. */
-typedef struct {
-	struct wl_proxy* object;
-	struct wl_callback* ending;
-	bool on;
-} Mode;
+static void destroyProxy(struct wl_proxy** proxy);
+static bool modeHostActive(BtrcWaylandModes* host);
+static void modeChangedOnHost(BtrcWaylandModes* host, int index, bool on, int reason);
+static struct wl_callback* syncMode(BtrcWaylandModes* host);
+static bool acquireMode(BtrcWaylandModes* host, int index, struct wl_surface* surface, struct wl_pointer* pointer, struct wl_seat* seat);
+#include "WaylandModesPolicy.generated.h"
 
 struct BtrcWaylandModes {
 	struct wl_display* display;
@@ -67,8 +64,7 @@ struct BtrcWaylandModes {
 	struct wl_proxy* constraints;
 	struct wl_proxy* relativeManager;
 	struct wl_proxy* inhibitManager;
-	struct wl_proxy* relative;
-	Mode modes[MODE_COUNT];
+	ModeSet state;
 };
 
 typedef struct {
@@ -95,82 +91,34 @@ static void destroyProxy(struct wl_proxy** proxy) {
 	*proxy = NULL;
 }
 
-/* Destroy what a mode holds and say nothing. */
-static void dropMode(BtrcWaylandModes* modes, int index) {
-	Mode* mode = &modes->modes[index];
-	destroyProxy(&mode->object);
-	if (index == LOCK) { destroyProxy(&modes->relative); }
-	if (mode->ending != NULL) { wl_callback_destroy(mode->ending); }
-	mode->ending = NULL;
-	mode->on = false;
-}
+static bool modeHostActive(BtrcWaylandModes* modes) { return modes->host.active(modes->host.owner); }
 
-/* End a mode and report it off. One the compositor never turned on was only
- * a request, and its end answers that request as refused. */
-static void endMode(BtrcWaylandModes* modes, int index, int reason) {
-	Mode* mode = &modes->modes[index];
-	if (mode->object == NULL && mode->ending == NULL) { return; }
-	bool told = mode->on || mode->ending != NULL;
-	dropMode(modes, index);
-	if (index == LOCK && told) { modes->host.hidePointer(modes->host.owner, false); }
-	modes->host.changed(modes->host.owner, shimMode(index), false, told ? reason : BTRC_SHIM_WINDOW_MODE_REFUSED);
-}
-
-static int unaskedReason(BtrcWaylandModes* modes) {
-	return modes->host.active(modes->host.owner) ? BTRC_SHIM_WINDOW_MODE_USER : BTRC_SHIM_WINDOW_MODE_FOCUS_LOST;
+static void modeChangedOnHost(BtrcWaylandModes* modes, int index, bool on, int reason) {
+	static const int reasons[] = {BTRC_SHIM_WINDOW_MODE_REQUESTED, BTRC_SHIM_WINDOW_MODE_USER,
+		BTRC_SHIM_WINDOW_MODE_FOCUS_LOST, BTRC_SHIM_WINDOW_MODE_REFUSED};
+	if (index == LOCK && reason != MODE_REFUSED) { modes->host.hidePointer(modes->host.owner, on); }
+	modes->host.changed(modes->host.owner, shimMode(index), on, reasons[reason]);
 }
 
 static void ended(void* data, struct wl_callback* callback, uint32_t time) {
-	BtrcWaylandModes* modes = (BtrcWaylandModes*)data;
 	(void)time;
-	for (int index = 0; index < MODE_COUNT; index++) {
-		if (modes->modes[index].ending == callback) {
-			endMode(modes, index, unaskedReason(modes));
-			return;
-		}
-	}
+	modeSynced(&((BtrcWaylandModes*)data)->state, callback);
 }
 
 static const struct wl_callback_listener endedListener = {ended};
 
-static int owning(BtrcWaylandModes* modes, struct wl_proxy* object) {
-	for (int index = 0; index < MODE_COUNT; index++) {
-		if (modes->modes[index].object == object) { return index; }
+static struct wl_callback* syncMode(BtrcWaylandModes* modes) {
+	struct wl_callback* callback = wl_display_sync(modes->display);
+	if (callback != NULL && wl_callback_add_listener(callback, &endedListener, modes) != 0) {
+		wl_callback_destroy(callback);
+		return NULL;
 	}
-	return -1;
+	return callback;
 }
 
-/* locked, or active. */
-static void started(void* data, struct wl_proxy* object) {
-	BtrcWaylandModes* modes = (BtrcWaylandModes*)data;
-	int index = owning(modes, object);
-	if (index < 0 || modes->modes[index].on) { return; }
-	modes->modes[index].on = true;
-	if (index == LOCK) { modes->host.hidePointer(modes->host.owner, true); }
-	modes->host.changed(modes->host.owner, shimMode(index), true, BTRC_SHIM_WINDOW_MODE_REQUESTED);
-}
+static void started(void* data, struct wl_proxy* object) { modeStarted(&((BtrcWaylandModes*)data)->state, object); }
 
-/* unlocked, or inactive: a mode never turned on was refused. One that was
- * on ends once a sync says why. */
-static void stopped(void* data, struct wl_proxy* object) {
-	BtrcWaylandModes* modes = (BtrcWaylandModes*)data;
-	int index = owning(modes, object);
-	if (index < 0) { return; }
-	Mode* mode = &modes->modes[index];
-	if (!mode->on) {
-		endMode(modes, index, BTRC_SHIM_WINDOW_MODE_REFUSED);
-		return;
-	}
-	destroyProxy(&mode->object);
-	if (index == LOCK) { destroyProxy(&modes->relative); }
-	mode->on = false;
-	mode->ending = wl_display_sync(modes->display);
-	if (mode->ending == NULL) {
-		modes->host.changed(modes->host.owner, shimMode(index), false, unaskedReason(modes));
-		return;
-	}
-	wl_callback_add_listener(mode->ending, &endedListener, modes);
-}
+static void stopped(void* data, struct wl_proxy* object) { modeStopped(&((BtrcWaylandModes*)data)->state, object); }
 
 static const PairListener modeListener = {started, stopped};
 
@@ -181,7 +129,7 @@ static void relativeMotion(void* data, struct wl_proxy* object, uint32_t timeHig
 	(void)timeLow;
 	(void)dx;
 	(void)dy;
-	if (object != modes->relative || !modes->modes[LOCK].on || (rawX == 0 && rawY == 0)) { return; }
+	if (!modeMotion(&modes->state, object, rawX, rawY)) { return; }
 	modes->host.moved(modes->host.owner, wl_fixed_to_double(rawX), wl_fixed_to_double(rawY));
 }
 
@@ -221,6 +169,7 @@ BtrcWaylandModes* btrcWaylandModesNew(struct wl_display* display, BtrcWaylandMod
 	if (modes == NULL) { return NULL; }
 	modes->display = display;
 	modes->host = host;
+	modes->state.host = modes;
 	struct wl_event_queue* queue = wl_display_create_queue(display);
 	struct wl_display* wrapper = (struct wl_display*)wl_proxy_create_wrapper(display);
 	struct wl_registry* registry = NULL;
@@ -249,7 +198,7 @@ BtrcWaylandModes* btrcWaylandModesNew(struct wl_display* display, BtrcWaylandMod
 
 void btrcWaylandModesFree(BtrcWaylandModes* modes) {
 	if (modes == NULL) { return; }
-	for (int index = 0; index < MODE_COUNT; index++) { dropMode(modes, index); }
+	dropModes(&modes->state);
 	destroyProxy(&modes->constraints);
 	destroyProxy(&modes->relativeManager);
 	destroyProxy(&modes->inhibitManager);
@@ -264,57 +213,30 @@ bool btrcWaylandModesSupports(const BtrcWaylandModes* modes, int mode) {
 
 bool btrcWaylandModesActive(const BtrcWaylandModes* modes, int mode) {
 	int index = indexOf(mode);
-	return modes != NULL && index >= 0 && modes->modes[index].on;
+	return modes != NULL && index >= 0 && modes->state.modes[index].on;
 }
 
 void btrcWaylandModesRequest(BtrcWaylandModes* modes, int mode, bool on, struct wl_surface* surface,
 	struct wl_pointer* pointer, struct wl_seat* seat) {
-	int index = indexOf(mode);
-	if (modes == NULL || index < 0) { return; }
-	Mode* held = &modes->modes[index];
-	if (held->object != NULL || held->ending != NULL) {
-		if (held->ending == NULL) {
-			if (on) { return; }
-			if (!held->on) { dropMode(modes, index); }
-			else { endMode(modes, index, BTRC_SHIM_WINDOW_MODE_REQUESTED); }
-			return;
-		}
-		/* The compositor ended it and the reason is still on its way. Off
-		 * is where it is heading; on needs that end told first. */
-		if (!on) { return; }
-		endMode(modes, index, unaskedReason(modes));
-	}
-	if (!on) { return; }
-	bool lock = index == LOCK;
-	if (!btrcWaylandModesSupports(modes, mode) || surface == NULL || (lock ? pointer == NULL : seat == NULL) ||
-		!modes->host.active(modes->host.owner)) {
-		modes->host.changed(modes->host.owner, mode, false, BTRC_SHIM_WINDOW_MODE_REFUSED);
-		return;
-	}
-	if (lock) {
+	if (modes == NULL) { return; }
+	requestMode(&modes->state, indexOf(mode), on, btrcWaylandModesSupports(modes, mode), surface, pointer, seat);
+}
+
+static bool acquireMode(BtrcWaylandModes* modes, int index, struct wl_surface* surface, struct wl_pointer* pointer, struct wl_seat* seat) {
+	Mode* held = &modes->state.modes[index];
+	if (index == LOCK) {
 		/* lock_pointer(id, surface, pointer, no region, lifetime oneshot). */
 		held->object = wl_proxy_marshal_flags(modes->constraints, 1, &lockedInterface, 1, 0, (void*)0, surface, pointer, (void*)0, 1u);
-		modes->relative = wl_proxy_marshal_flags(modes->relativeManager, 1, &relativeInterface, 1, 0, (void*)0, pointer);
-		if (modes->relative != NULL) {
-			wl_proxy_add_listener(modes->relative, (void (**)(void))(void*)&relativeListener, modes);
-		}
+		modes->state.relative = wl_proxy_marshal_flags(modes->relativeManager, 1, &relativeInterface, 1, 0, (void*)0, pointer);
+		if (modes->state.relative == NULL || wl_proxy_add_listener(modes->state.relative, (void (**)(void))(void*)&relativeListener, modes) != 0) { return false; }
 	} else {
 		held->object = wl_proxy_marshal_flags(modes->inhibitManager, 1, &inhibitorInterface, 1, 0, (void*)0, surface, seat);
 	}
-	if (held->object == NULL || (lock && modes->relative == NULL)) {
-		dropMode(modes, index);
-		modes->host.changed(modes->host.owner, mode, false, BTRC_SHIM_WINDOW_MODE_REFUSED);
-		return;
-	}
-	wl_proxy_add_listener(held->object, (void (**)(void))(void*)&modeListener, modes);
+	if (held->object == NULL || wl_proxy_add_listener(held->object, (void (**)(void))(void*)&modeListener, modes) != 0) { return false; }
 	wl_display_flush(modes->display);
+	return true;
 }
 
-/* A lock ends, asked for or on. A grab ends only once the window was told
- * it is on: a compositor may take the keyboard to ask about a grab. */
 void btrcWaylandModesFocusLost(BtrcWaylandModes* modes) {
-	if (modes == NULL) { return; }
-	endMode(modes, LOCK, BTRC_SHIM_WINDOW_MODE_FOCUS_LOST);
-	Mode* grab = &modes->modes[GRAB];
-	if (grab->on || grab->ending != NULL) { endMode(modes, GRAB, BTRC_SHIM_WINDOW_MODE_FOCUS_LOST); }
+	if (modes != NULL) { modesLostFocus(&modes->state); }
 }

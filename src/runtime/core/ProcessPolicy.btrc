@@ -1,6 +1,58 @@
 //! Process policy for native launchers. Every operation reachable after
 //! fork uses only scalar locals and async-signal-safe target leaves.
 
+// The launcher borrows argv and the environment for the duration of a
+// spawn. The low flag bit combines output and error. The next requests
+// that the child terminate when the launching process dies.
+struct BtrcProcessLaunch {
+	const char* executable;
+	char** argv;
+	char** envp;
+	const char* cwd;
+	int output;
+	int errorOutput;
+	int input;
+	int flags;
+	int inheritInput;
+	int inheritOutput;
+	int inheritError;
+};
+
+@noThrow
+int process_spawn_directory(void* actions, const char* directory);
+@noThrow
+int process_actions_init(void* actions);
+@noThrow
+int process_attributes_init(void* attributes);
+@noThrow
+int process_actions_destroy(void* actions);
+@noThrow
+int process_attributes_destroy(void* attributes);
+@noThrow
+int process_apple_start(const struct BtrcProcessLaunch* launch, void* actions, void* attributes, int* child);
+@noThrow
+int process_current_pid();
+@noThrow
+int process_fork();
+@noThrow
+void process_child_exit(int status);
+@noThrow
+int process_monitor_sink();
+@noThrow
+int process_monitor_queue();
+@noThrow
+int process_pipe(int* descriptors);
+@noThrow
+unsigned long long process_native_limit(int maximum, int unavailable, int invalid);
+@noThrow
+int exec_signal_guard_begin(void* previous);
+@noThrow
+int exec_signal_guard_parent_end(const void* previous);
+@noThrow
+int process_set_group(int process);
+@noThrow
+int process_exec_image(const struct BtrcProcessLaunch* launch, const void* previous);
+
 @noThrow
 int process_close_native(unsigned int first, unsigned int last);
 @noThrow
@@ -19,6 +71,24 @@ int process_restore_error(int error);
 int process_fd_action(void* actions, int source, int target);
 @noThrow
 int process_signal_default(int number);
+@noThrow
+int process_watch_register(int queue, int process);
+@noThrow
+int process_watch_event(int queue, int graceNanoseconds);
+@noThrow
+int process_watch_signal(int process, int force);
+@noThrow
+void process_watch_ack(int descriptor);
+@noThrow
+int process_wait_native(int child);
+@noThrow
+int process_read_native(int descriptor, void* output, int count);
+@noThrow
+int process_terminal_absent();
+@noThrow
+int terminal_foreground_group(int descriptor);
+@noThrow
+int process_thread_entry(void* tasks);
 
 // A descriptor sweep must not silently stop below a finite hard limit.
 // The launch watcher uses a smaller best-effort budget, separately.
@@ -32,6 +102,11 @@ int process_finite_bound(unsigned long long value, unsigned long long infinity, 
 int process_scan_bound(unsigned long long value, unsigned long long infinity, int maximum) {
 	if (value == infinity || value > (unsigned long long)maximum) { return maximum; }
 	return value < 3ULL ? 3 : (int)value;
+}
+
+@noThrow
+int descriptor_close_bound() {
+	return process_finite_bound(process_native_limit(1048576, 0, 0), ~0ULL, 1048576);
 }
 
 // The native range operation can close descriptors above the fallback
@@ -107,11 +182,18 @@ int move_descriptor_outside_stdio(int* descriptor) {
 // The watcher and the exec-error channel both need private ends even
 // when the caller opened the process with a standard stream missing.
 @noThrow
-int process_prepare_pipe(int* descriptors) {
+int process_prepare_pipe(int* descriptors, const int* errorSlot) {
 	for (int i = 0; i < 2; i++) {
-		if (descriptors[i] > 2) {
-			if (process_cloexec(descriptors[i]) != 0) { return -1; }
-		} else if (move_descriptor_outside_stdio(descriptors + i) != 0) { return -1; }
+		int status = descriptors[i] > 2 ? process_cloexec(descriptors[i]) : move_descriptor_outside_stdio(descriptors + i);
+		if (status != 0) {
+			// A failed move may have released its old slot. Only close
+			// descriptors that still belong to us, preserving the first error.
+			int saved = *errorSlot;
+			for (int end = 0; end < 2; end++) {
+				if (descriptors[end] >= 0) { process_close_error(descriptors[end]); }
+			}
+			return process_restore_error(saved);
+		}
 	}
 	return 0;
 }
@@ -119,9 +201,15 @@ int process_prepare_pipe(int* descriptors) {
 // The parent-death monitor owns no application descriptors and continues
 // cleanup even if one close fails. Its acknowledgement pipe stays open.
 @noThrow
-void process_watcher_close(int bound, int acknowledgement) {
+void process_watcher_close(int bound, int acknowledgement, int sink) {
+	if (sink >= 0) {
+		for (int target = 0; target < 3; target++) {
+			process_fd_action((void*)0, sink, target);
+		}
+		if (sink > 2 && sink != acknowledgement) { process_close_one(sink); }
+	}
 	for (int i = 3; i < bound; i++) {
-		if (i != acknowledgement) { process_close_one(i); }
+		if (i != acknowledgement && i != sink) { process_close_one(i); }
 	}
 }
 
@@ -152,9 +240,201 @@ int process_reset_signals(int limit, int strict) {
 	return 0;
 }
 
+// Signal the whole group first. Fall back to the child only if the
+// group no longer exists. Never escalate after observing the child exit.
+@noThrow
+void process_terminate_group(int queue, int child) {
+	if (process_watch_signal(-child, 0) != 0) { process_watch_signal(child, 0); }
+	int graceNanoseconds = 200000000;
+	if (process_watch_event(queue, graceNanoseconds) != child) {
+		if (process_watch_signal(-child, 1) != 0) { process_watch_signal(child, 1); }
+	}
+}
+
+// Register the child first. A missing child is already finished. A
+// missing parent requires cleanup even before the ready acknowledgement.
+@noThrow
+void process_watch_parent(int queue, int parent, int child, int acknowledgement) {
+	int watching = process_watch_register(queue, child);
+	if (watching >= 0 && process_watch_register(queue, parent) < 0) {
+		process_close_one(acknowledgement);
+		process_terminate_group(queue, child);
+		return;
+	}
+	process_watch_ack(acknowledgement);
+	process_close_one(acknowledgement);
+	if (watching < 0) { return; }
+	int exited = process_watch_event(queue, -1);
+	while (exited == -2 || (exited >= 0 && exited != child && exited != parent)) {
+		exited = process_watch_event(queue, -1);
+	}
+	if (exited == parent) { process_terminate_group(queue, child); }
+}
+
+// Retry only an interrupted call. A closed status pipe means exec
+// succeeded, while a payload carries the child launch error.
+@noThrow
+void process_reap(int child) {
+	while (process_wait_native(child) != 0) {}
+}
+
+@noThrow
+int process_read_status(int descriptor, void* output, int count) {
+	int result = process_read_native(descriptor, output, count);
+	while (result == -2) { result = process_read_native(descriptor, output, count); }
+	process_close_one(descriptor);
+	return result;
+}
+
+// Check standard input, output and error in POSIX descriptor order.
+// A redirected input does not rule out an attached terminal on output.
+@noThrow
+int controlling_terminal_descriptor() {
+	for (int descriptor = 0; descriptor < 3; descriptor++) {
+		if (terminal_foreground_group(descriptor) >= 0) { return descriptor; }
+	}
+	return process_terminal_absent();
+}
+
+// The native iterator returns the first byte of a task name, zero at
+// end and a negative value on failure. Never report a partial count.
+@noThrow
+int process_count_threads(void* tasks) {
+	int count = 0;
+	int first = process_thread_entry(tasks);
+	while (first > 0) {
+		if (first != '.') { count++; }
+		first = process_thread_entry(tasks);
+	}
+	return first == 0 ? count : -1;
+}
+
 @noThrow
 int process_exit_status(int raw, int exited, int code, int signalNumber) {
 	if (raw == -1) { return 127; }
 	if (exited != 0) { return code; }
 	return signalNumber > 0 ? 128 + signalNumber : raw;
+}
+
+@noThrow
+bool process_watch_requested(const struct BtrcProcessLaunch* launch) {
+	return (launch->flags & 2) != 0;
+}
+
+// On macOS an inherited descriptor needs an explicit file action. A
+// forked child already has its parent's standard descriptors.
+@noThrow
+int process_install_streams(const struct BtrcProcessLaunch* launch, void* actions) {
+	int error = process_redirect(actions, launch->output, launch->errorOutput, launch->input,
+		launch->flags & 1, actions != null ? launch->inheritInput : 0,
+		actions != null ? launch->inheritOutput : 0, actions != null ? launch->inheritError : 0);
+	if (error != 0 || launch->cwd == null || launch->cwd[0] == 0) { return error; }
+	return process_spawn_directory(actions, launch->cwd);
+}
+
+@noThrow
+int process_launch_pipe(int* descriptors, const int* errorSlot) {
+	if (process_pipe(descriptors) != 0) { return -1; }
+	return process_prepare_pipe(descriptors, errorSlot);
+}
+
+// Keep the monitor independent of the parent. The parent reaps only
+// the intermediate child, then waits for the registration acknowledgement.
+@noThrow
+void process_attach_monitor(int parent, int child, const int* errorSlot) {
+	int ready[2];
+	if (process_launch_pipe(ready, errorSlot) != 0) { return; }
+	int bound = process_scan_bound(process_native_limit(65536, 1024, 4096), ~0ULL, 65536);
+	int middle = process_fork();
+	if (middle != 0) {
+		process_close_one(ready[1]);
+		if (middle < 0) { process_close_one(ready[0]); return; }
+		process_reap(middle);
+		unsigned char ack = 0;
+		process_read_status(ready[0], &ack, (int)sizeof(ack));
+		return;
+	}
+	process_close_one(ready[0]);
+	if (process_fork() != 0) {
+		process_close_one(ready[1]);
+		process_child_exit(0);
+		return;
+	}
+	process_watcher_close(bound, ready[1], process_monitor_sink());
+	int queue = process_monitor_queue();
+	if (queue < 0) {
+		process_close_one(ready[1]);
+		process_child_exit(1);
+		return;
+	}
+	process_watch_parent(queue, parent, child, ready[1]);
+	process_close_one(queue);
+	process_child_exit(0);
+}
+
+// The spawn API returns an error number. Destroy only initialized
+// resources and publish the original error after both releases.
+@noThrow
+int process_spawn_apple(const struct BtrcProcessLaunch* launch, void* actions, void* attributes,
+		const int* errorSlot) {
+	int error = process_actions_init(actions);
+	if (error != 0) { return process_restore_error(error); }
+	int child = -1;
+	error = process_attributes_init(attributes);
+	if (error == 0) {
+		error = process_install_streams(launch, actions);
+		if (error == 0) { error = process_apple_start(launch, actions, attributes, &child); }
+		process_attributes_destroy(attributes);
+	}
+	process_actions_destroy(actions);
+	if (error != 0) { return process_restore_error(error); }
+	if (child > 0 && process_watch_requested(launch)) { process_attach_monitor(process_current_pid(), child, errorSlot); }
+	return child;
+}
+
+// Linux uses this fork path only for a parent-death signal. Return -2
+// before touching any descriptors when the regular launcher can be used.
+@noThrow
+int process_linux_prepare(const struct BtrcProcessLaunch* launch, int* bound, int* channel,
+		void* previous, const int* errorSlot) {
+	if (!process_watch_requested(launch)) { return -2; }
+	*bound = descriptor_close_bound();
+	if (*bound < 3) { *bound = 1024; }
+	if (process_launch_pipe(channel, errorSlot) != 0) { return -1; }
+	if (exec_signal_guard_begin(previous) == 0) { return 0; }
+	int saved = *errorSlot;
+	process_close_one(channel[0]);
+	process_close_one(channel[1]);
+	return process_restore_error(saved);
+}
+
+// Keep the error channel open until exec. Reset ignored signals before
+// restoring the calling thread's mask, including SIGINT and SIGQUIT.
+@noThrow
+int process_linux_exec(const struct BtrcProcessLaunch* launch, int bound, int report,
+		int signalLimit, const void* previous) {
+	process_set_group(0);
+	if (process_install_streams(launch, null) != 0) { return -1; }
+	if (close_descriptors_except(bound, report) != 0) { return -1; }
+	process_reset_signals(signalLimit, 0);
+	return process_exec_image(launch, previous);
+}
+
+// Restore the signal mask before waiting on the exec channel. On a
+// failed fork or exec the saved error takes priority over cleanup errors.
+@noThrow
+int process_linux_finish(int child, int* channel, const void* previous, int saved, int noExec) {
+	process_close_one(channel[1]);
+	exec_signal_guard_parent_end(previous);
+	if (child < 0) {
+		process_close_one(channel[0]);
+		return process_restore_error(saved);
+	}
+	int error = 0;
+	if (process_read_status(channel[0], &error, (int)sizeof(error)) > 0) {
+		process_reap(child);
+		return process_restore_error(error != 0 ? error : noExec);
+	}
+	process_set_group(child);
+	return child;
 }

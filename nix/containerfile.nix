@@ -28,7 +28,7 @@ in
     COPY --chown=${uid}:${uid} flake.nix flake.lock /tmp/flake/
     COPY --chown=${uid}:${uid} nix/ /tmp/flake/nix/
     COPY --chown=${uid}:${uid} src/compiler/python/ /tmp/flake/src/compiler/python/
-    COPY --chown=${uid}:${uid} src/compiler/native_readers/NativeHeaderReader.cpp src/compiler/native_readers/JavaClassReader.c /tmp/flake/src/compiler/native_readers/
+    COPY --chown=${uid}:${uid} src/compiler/native_readers/NativeHeaderReader.cpp src/compiler/native_readers/NativeHeaderReaderPolicy.generated.h src/compiler/native_readers/JavaClassReader.c src/compiler/native_readers/JavaClassPolicy.generated.h /tmp/flake/src/compiler/native_readers/
     COPY --chown=${uid}:${uid} src/tools/lsp/ /tmp/flake/src/tools/lsp/
     COPY --chown=${uid}:${uid} src/language/ /tmp/flake/src/language/
     COPY --chown=${uid}:${uid} src/stdlib/ /tmp/flake/src/stdlib/

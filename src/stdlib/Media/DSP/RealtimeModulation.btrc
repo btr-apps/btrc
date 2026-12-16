@@ -363,7 +363,10 @@ class RealtimeModulation {
 		struct RealtimeModulationParams* p = &s->params;
 		float wave = (float)s->sine;
 		wave = wave < -1.0f ? -1.0f : (wave > 1.0f ? 1.0f : wave);
-		RealtimeEffectMath.rotate(&s->cosine, &s->sine, &s->rotationFrames, p->rotationCosine, p->rotationSine);
+		var position = RealtimeEffectMath.rotate(s->cosine, s->sine, s->rotationFrames, p->rotationCosine, p->rotationSine);
+		s->cosine = position.cosine;
+		s->sine = position.sine;
+		s->rotationFrames = position.frames;
 		float dl = p->baseFrames + (1.0f + wave) * 0.5f * p->depthFrames;
 		float dr = p->baseFrames + (1.0f - wave) * 0.5f * p->depthFrames;
 		return StereoDelayLines.linear(&s->line, dl, dr);
@@ -442,10 +445,10 @@ class RealtimeModulation {
 	private class float flush(float x) { return x != x || (x > -1.0e-20f && x < 1.0e-20f) ? 0.0f : x; }
 
 	@realtime
-	private class float allPass(float* history, float a, float signal) {
+	private class float allPass(Span<float> history, float a, float signal) {
 		for (int i = 0; i < 4; i++) {
-			float y = a * signal + history[i];
-			history[i] = RealtimeModulation.flush(signal - a * y);
+			float y = a * signal + RealtimeEffectMath.sample(history, (size_t)i);
+			history.trySet((size_t)i, RealtimeModulation.flush(signal - a * y));
 			signal = y;
 		}
 		return signal;
@@ -491,8 +494,8 @@ class RealtimeModulation {
 			float lfoR = 0.5f + 0.5f * (p->fast ? (float)RealtimeEffectMath.liveSine((double)ph + 1.57079632679489661923) : cosf(ph));
 			float aL = RealtimeModulation.phaserCoefficient(p, s->depth, lfoL);
 			float aR = RealtimeModulation.phaserCoefficient(p, s->depth, lfoR);
-			tap.left = RealtimeModulation.allPass(s->allPassLeft, aL, left + s->phaserLeft * s->feedback);
-			tap.right = RealtimeModulation.allPass(s->allPassRight, aR, right + s->phaserRight * s->feedback);
+			tap.left = RealtimeModulation.allPass(Span(s->allPassLeft), aL, left + s->phaserLeft * s->feedback);
+			tap.right = RealtimeModulation.allPass(Span(s->allPassRight), aR, right + s->phaserRight * s->feedback);
 			s->phaserLeft = RealtimeModulation.flush(RealtimeEffectMath.pedalSample(tap.left));
 			s->phaserRight = RealtimeModulation.flush(RealtimeEffectMath.pedalSample(tap.right));
 		}
@@ -530,14 +533,12 @@ class RealtimeModulation {
 	@realtime
 	class bool processBlock(struct RealtimeModulationState* s, Span<float> interleaved, int channels, int frames) {
 		if (s == null || s->line.capacity < 4 || (channels != 1 && channels != 2) || frames < 0) { return false; }
-		if (!interleaved.isValid() || (size_t)frames * (size_t)channels > interleaved.length()) { return false; }
+		if (!RealtimeEffectMath.fitsBlock(interleaved, channels, frames)) { return false; }
 		for (int i = 0; i < frames; i++) {
 			size_t offset = (size_t)i * (size_t)channels;
-			float left = 0.0f;
-			float right = 0.0f;
-			interleaved.tryGet(offset, &left);
-			if (channels == 2) { interleaved.tryGet(offset + (size_t)1, &right); }
-			struct EffectStereoFrame y = RealtimeModulation.processFrame(s, left, channels == 2 ? right : left);
+			float left = RealtimeEffectMath.sample(interleaved, offset);
+			float right = channels == 2 ? RealtimeEffectMath.sample(interleaved, offset + (size_t)1) : left;
+			struct EffectStereoFrame y = RealtimeModulation.processFrame(s, left, right);
 			interleaved.trySet(offset, y.left);
 			if (channels == 2) { interleaved.trySet(offset + (size_t)1, y.right); }
 		}
@@ -657,7 +658,9 @@ class PedalSweep {
 			p->depthFrames = EffectControls.next(&s->travel);
 			if (s->rate.remaining > 0) {
 				float t = EffectControls.next(&s->rate);
-				RealtimeEffectMath.interpolateRotation(&p->rotationCosine, &p->rotationSine, s->fromCosine, s->fromSine, b->rotationCosine, b->rotationSine, t);
+				var step = RealtimeEffectMath.interpolateRotation(s->fromCosine, s->fromSine, b->rotationCosine, b->rotationSine, t);
+				p->rotationCosine = step.cosine;
+				p->rotationSine = step.sine;
 			}
 		}
 		s->remaining--;

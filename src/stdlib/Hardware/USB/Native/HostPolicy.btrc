@@ -1,0 +1,120 @@
+//! Direct USB hosts share interface ownership and pipe selection. The
+//! descriptor's interface number is a byte. Keep only claimed numbers in
+//! transfer order, preserving the lowest-number match for duplicate pipes.
+struct UsbHostState {
+	void* device;
+	void* primary;
+	void* claims[256];
+	unsigned char active[256];
+	int count;
+	bool interfaceControls;
+};
+
+@noThrow void* calloc(size_t count, size_t bytes);
+@noThrow void free(void* memory);
+@noThrow void usbEndHost(void* device, void* primary);
+@noThrow void* usbGetInterface(void* primary, int number);
+@noThrow bool usbDropInterface(void* claim);
+@noThrow void* usbGetPipe(void* claim, int endpoint, int* kind);
+@noThrow void usbDropPipe(void* pipe);
+@noThrow long long usbRequest(void* device, void* primary, void* target, int type, int request, int value, int index, unsigned char* data, int length, int timeout);
+@noThrow long long usbSend(void* device, void* primary, void* pipe, int endpoint, bool input, bool timedInterrupt, unsigned char* data, int length, int timeout);
+@noThrow int usbNoAccess();
+@noThrow int usbNoEndpoint();
+@noThrow int usbInvalid();
+@noThrow int usbIOError();
+
+@noThrow
+struct UsbHostState* usbOwn(void* device, void* primary, bool interfaceControls) {
+	struct UsbHostState* host = (struct UsbHostState*)calloc((size_t)1, sizeof(struct UsbHostState));
+	if (host == null) {
+		usbEndHost(device, primary);
+		return null;
+	}
+	host->device = device;
+	host->primary = primary;
+	host->interfaceControls = interfaceControls;
+	return host;
+}
+
+@noThrow
+int usbClaim(struct UsbHostState* host, int number) {
+	if (number < 0 || number >= 256 || host->claims[number] != null) { return 0; }
+	void* claim = usbGetInterface(host->primary, number);
+	if (claim == null) { return 0; }
+	int index = host->count;
+	while (index > 0 && (int)host->active[index - 1] > number) {
+		host->active[index] = host->active[index - 1];
+		index--;
+	}
+	host->active[index] = (unsigned char)number;
+	host->claims[number] = claim;
+	host->count++;
+	return 1;
+}
+
+@noThrow
+bool usbRelease(struct UsbHostState* host, int number) {
+	void* claim = host->claims[number];
+	// A WinUSB primary interface lives until device close.
+	if (claim != host->primary && !usbDropInterface(claim)) { return false; }
+	host->claims[number] = null;
+	return true;
+}
+
+@noThrow
+int usbUnclaim(struct UsbHostState* host, int number) {
+	if (number < 0 || number >= 256 || host->claims[number] == null || !usbRelease(host, number)) { return 0; }
+	int index = 0;
+	while (index < host->count && (int)host->active[index] != number) { index++; }
+	host->count--;
+	while (index < host->count) {
+		host->active[index] = host->active[index + 1];
+		index++;
+	}
+	return 1;
+}
+
+@noThrow
+void usbClose(struct UsbHostState* host) {
+	if (host == null) { return; }
+	for (int i = 0; i < host->count; i++) { usbRelease(host, (int)host->active[i]); }
+	usbEndHost(host->device, host->primary);
+	free(host);
+}
+
+@noThrow
+int usbCount(long long result, int length) {
+	if (result > (long long)length || result < -2147483648LL) { return usbIOError(); }
+	return (int)result;
+}
+
+@noThrow
+int usbControl(struct UsbHostState* host, int type, int request, int value, int index,
+	unsigned char* data, int length, int timeout) {
+	void* target = host->primary;
+	if (host->interfaceControls && (type & 31) == 1) {
+		target = host->claims[index & 255];
+		if (target == null) { return usbNoAccess(); }
+	}
+	return usbCount(usbRequest(host->device, host->primary, target, type, request, value, index, data, length, timeout), length);
+}
+
+@noThrow
+int usbTransfer(struct UsbHostState* host, int endpoint, unsigned char* data, int length, int timeout) {
+	for (int i = 0; i < host->count; i++) {
+		int kind = 0;
+		void* pipe = usbGetPipe(host->claims[(int)host->active[i]], endpoint, &kind);
+		if (pipe == null) { continue; }
+		int result = usbInvalid();
+		// Bulk and interrupt endpoints are the two synchronous pipe types.
+		if (kind == 2 || kind == 3) {
+			long long count = usbSend(host->device, host->primary, pipe, endpoint,
+				(endpoint & 128) != 0, kind == 3 && timeout > 0, data, length, timeout);
+			result = usbCount(count, length);
+		}
+		usbDropPipe(pipe);
+		return result;
+	}
+	return usbNoEndpoint();
+}

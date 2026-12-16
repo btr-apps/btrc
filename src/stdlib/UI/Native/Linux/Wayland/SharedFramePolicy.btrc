@@ -1,0 +1,1255 @@
+//! A view samples CPU-backed linear buffers directly. Other frames
+//! stay on the GPU and appear on a child surface over the view. A mirror
+//! shares the mapping or the DMA-BUF lease. The last reader releases
+//! the producer, including any compositor still using a previous frame.
+
+@noThrow
+long lround(double value);
+
+@noThrow
+void* memcpy(void* destination, const void* source, size_t bytes);
+
+@noThrow
+void* reallocarray(void* allocation, size_t count, size_t stride);
+
+// DMA-BUF feedback v3 offers pairs individually. In v4, tranches refer
+// to a native-endian shared table. Publish the new set only at done.
+struct BtrcImportPair {
+	uint32_t format;
+	uint64_t modifier;
+};
+
+struct BtrcImportPairs {
+	struct BtrcImportPair* items;
+	size_t count;
+	size_t capacity;
+};
+
+@noThrow
+bool frameOffered(const struct BtrcImportPairs* pairs, uint32_t format, uint64_t modifier) {
+	for (size_t i = (size_t)0; i < pairs->count; i++) {
+		if (pairs->items[i].format == format && pairs->items[i].modifier == modifier) { return true; }
+	}
+	return false;
+}
+
+@noThrow
+void frameOffer(struct BtrcImportPairs* pairs, uint32_t format, uint64_t modifier) {
+	if (frameOffered(pairs, format, modifier)) { return; }
+	if (pairs->count == pairs->capacity) {
+		size_t capacity = pairs->capacity == (size_t)0 ? (size_t)64 : pairs->capacity * (size_t)2;
+		if (capacity <= pairs->capacity) { return; }
+		struct BtrcImportPair* grown = (struct BtrcImportPair*)reallocarray(pairs->items, capacity, sizeof(struct BtrcImportPair));
+		if (grown == (struct BtrcImportPair*)0) { return; }
+		pairs->items = grown;
+		pairs->capacity = capacity;
+	}
+	pairs->items[pairs->count].format = format;
+	pairs->items[pairs->count].modifier = modifier;
+	pairs->count++;
+}
+
+@noThrow
+void frameTranche(struct BtrcImportPairs* pairs, const unsigned char* indices, uint32_t size,
+	const unsigned char* table, size_t tableSize) {
+	if (indices == (const unsigned char*)0 || table == (const unsigned char*)0) { return; }
+	for (uint32_t i = 0U; i < size / 2U; i++) {
+		uint16_t index = 0;
+		memcpy(&index, indices + i * 2U, sizeof(index));
+		size_t offset = (size_t)index * (size_t)16;
+		if (offset + (size_t)16 > tableSize) { continue; }
+		uint32_t format = 0U;
+		uint64_t modifier = 0;
+		memcpy(&format, table + offset, sizeof(format));
+		memcpy(&modifier, table + offset + 8, sizeof(modifier));
+		frameOffer(pairs, format, modifier);
+	}
+}
+
+@noThrow
+void framePublishOffers(struct BtrcImportPairs* offered, struct BtrcImportPairs* arriving) {
+	struct BtrcImportPairs previous = *offered;
+	*offered = *arriving;
+	previous.count = (size_t)0;
+	*arriving = previous;
+}
+
+// Destination positions are window coordinates. The viewport source is
+// 24.8 fixed point and must stay entirely within the producer's buffer.
+struct BtrcFrameAxis {
+	int origin;
+	int length;
+	int source;
+	int extent;
+};
+
+struct BtrcFrameViewport {
+	struct BtrcFrameAxis x;
+	struct BtrcFrameAxis y;
+	bool placed;
+	bool moved;
+	bool resized;
+};
+
+@noThrow
+int frameFixed(double value, int least, int most) {
+	double fixed = value * 256.0;
+	if (fixed <= least) { return least; }
+	if (fixed >= most) { return most; }
+	return (int)lround(fixed);
+}
+
+@noThrow
+bool frameAxis(struct BtrcFrameAxis* axis, double origin, double size, double clip, double length,
+	int pixels, double fit, int inset) {
+	double span = pixels * fit;
+	double start = origin + (size - span) / 2.0;
+	double left = start > clip ? start : clip;
+	double right = start + span < clip + length ? start + span : clip + length;
+	double visible = right - left;
+	if (!(visible >= 1.0 && visible <= 2147483647.0 && left >= -2147483648.0 && left <= 2147483647.0)) { return false; }
+	long long position = (long long)lround(left) + (long long)inset;
+	if (position < -2147483648LL || position > 2147483647LL) { return false; }
+	axis->origin = (int)position;
+	axis->length = (int)lround(visible);
+	int limit = pixels * 256;
+	axis->source = frameFixed((left - start) / fit, 0, limit - 256);
+	axis->extent = frameFixed(visible / fit, 256, limit - axis->source);
+	return true;
+}
+
+@noThrow
+bool frameScaleChanged(struct BtrcFrameAxis a, struct BtrcFrameAxis b) {
+	return a.length != b.length || a.source != b.source || a.extent != b.extent;
+}
+
+@noThrow
+bool frameLayout(struct BtrcFrameViewport* next, const struct BtrcFrameViewport* previous,
+	struct BtrcWaylandRect frame, struct BtrcWaylandRect clip, int width, int height, int barHeight) {
+	if (width <= 0 || height <= 0 || width > 2147483647 / 256 || height > 2147483647 / 256) { return false; }
+	double sx = frame.width / (double)width;
+	double sy = frame.height / (double)height;
+	if (!(sx > 0.0 && sy > 0.0 && clip.width > 0.0 && clip.height > 0.0)) { return false; }
+	double fit = sx < sy ? sx : sy;
+	if (!frameAxis(&next->x, frame.x, frame.width, clip.x, clip.width, width, fit, 0) ||
+		!frameAxis(&next->y, frame.y, frame.height, clip.y, clip.height, height, fit, barHeight)) { return false; }
+	next->moved = !previous->placed || next->x.origin != previous->x.origin || next->y.origin != previous->y.origin;
+	next->resized = !previous->placed || frameScaleChanged(next->x, previous->x) || frameScaleChanged(next->y, previous->y);
+	next->placed = true;
+	return true;
+}
+
+// Before wl_surface v4, damage was expressed in destination coordinates.
+// Only an unchanged source viewport can reuse the producer's partial list.
+struct BtrcFrameDamage {
+	bool source;
+	uint32_t count;
+	int width;
+	int height;
+};
+
+@noThrow
+struct BtrcFrameDamage frameDamage(uint32_t version, const struct BtrcFrameViewport* viewport,
+	int width, int height, uint32_t count) {
+	struct BtrcFrameDamage damage;
+	damage.source = version >= 4U;
+	damage.count = damage.source && !viewport->resized ? count : 0U;
+	damage.width = damage.source ? width : viewport->x.length;
+	damage.height = damage.source ? height : viewport->y.length;
+	return damage;
+}
+
+struct BtrcFrameFormat {
+	uint32_t width;
+	uint32_t height;
+	uint32_t fourcc;
+	uint64_t modifier;
+};
+
+struct BtrcFramePlane {
+	uint32_t stride;
+	uint32_t offset;
+	uint64_t device;
+	uint64_t inode;
+};
+
+struct BtrcFrameKey {
+	struct BtrcFrameFormat format;
+	uint32_t planes;
+	struct BtrcFramePlane plane[4];
+};
+
+@noThrow
+bool frameSameFormat(struct BtrcFrameFormat a, struct BtrcFrameFormat b) {
+	return a.width == b.width && a.height == b.height && a.fourcc == b.fourcc && a.modifier == b.modifier;
+}
+
+@noThrow
+bool frameSameBuffer(const struct BtrcFrameKey* a, const struct BtrcFrameKey* b) {
+	if (a->planes != b->planes || !frameSameFormat(a->format, b->format)) { return false; }
+	for (uint32_t i = 0U; i < a->planes; i++) {
+		struct BtrcFramePlane left = a->plane[i];
+		struct BtrcFramePlane right = b->plane[i];
+		if (left.stride != right.stride || left.offset != right.offset ||
+			left.device != right.device || left.inode != right.inode) { return false; }
+	}
+	return true;
+}
+
+@noThrow
+unsigned long long frameIdentity(unsigned long long device, unsigned long long inode) {
+	unsigned long long hash = (14695981039346656037ULL ^ device) * 1099511628211ULL;
+	hash = (hash ^ inode) * 1099511628211ULL;
+	return hash == 0ULL ? 1ULL : hash;
+}
+
+// DRM fourcc values are little-endian on every architecture. Only linear,
+// single-plane XRGB8888 and ARGB8888 can be sampled by the software scene.
+@noThrow
+bool frameXrgb(uint32_t fourcc) { return fourcc == FRAME_XRGB8888; }
+
+@noThrow
+size_t frameLinearBytes(struct BtrcFrameFormat format, uint32_t planes, uint32_t stride, uint32_t offset) {
+	if (format.modifier != 0 || planes != 1U || (!frameXrgb(format.fourcc) && format.fourcc != FRAME_ARGB8888)) { return (size_t)0; }
+	unsigned long long row = (unsigned long long)format.width * 4ULL;
+	if (row == 0ULL || row > (unsigned long long)stride || format.height == 0U) { return (size_t)0; }
+	unsigned long long bytes = (unsigned long long)offset + (unsigned long long)(format.height - 1U) * (unsigned long long)stride + row;
+	size_t length = (size_t)bytes;
+	return (unsigned long long)length == bytes ? length : (size_t)0;
+}
+
+// A compositor may hold released-to-display slots for several frames.
+// Prefer an empty slot, then the least recently used idle slot. The
+// attached slot is still visible even after receiving wl_buffer.release.
+struct BtrcFrameVacancy {
+	int index;
+	unsigned long long age;
+};
+
+@noThrow
+void frameConsider(struct BtrcFrameVacancy* scan, int index, unsigned long long used) {
+	if (scan->index < 0 || used < scan->age) {
+		scan->index = index;
+		scan->age = used;
+	}
+}
+
+@noThrow
+bool frameProbe(struct BtrcFrameVacancy* scan, int index, const struct BtrcFrameKey* stored,
+	const struct BtrcFrameKey* requested, unsigned long long used, bool pinned) {
+	if (stored->planes == 0U) { frameConsider(scan, index, 0ULL); }
+	else if (frameSameBuffer(stored, requested)) { return true; }
+	else if (!pinned) { frameConsider(scan, index, used); }
+	return false;
+}
+
+// A successful DMA_BUF_IOCTL_SYNC does not prove that a linear GPU
+// buffer exposes its actual backing store. Only CPU exporters qualify.
+@noThrow
+int strcmp(const char* a, const char* b);
+
+@noThrow
+int strncmp(const char* a, const char* b, size_t length);
+
+@noThrow
+int frameCpuExporter(const char* line) {
+	if (strncmp(line, "exp_name:", (size_t)9) != 0) { return -1; }
+	return strcmp(line, "exp_name:\tudmabuf\n") == 0 || strcmp(line, "exp_name:\tsystem\n") == 0 ? 1 : 0;
+}
+
+struct BtrcFrameStorage {
+	uint64_t device;
+	uint64_t inode;
+	int fd;
+	bool cpu;
+	unsigned long long used;
+};
+
+@noThrow
+int frameStorageIndex(struct BtrcFrameStorage* slots, int count, uint64_t device, uint64_t inode, unsigned long long* clock) {
+	for (int i = 0; i < count; i++) {
+		if (slots[i].device == device && slots[i].inode == inode) {
+			*clock += 1ULL;
+			slots[i].used = *clock;
+			return i;
+		}
+	}
+	return -1;
+}
+
+// Return the descriptor that the native owner may now close.
+@noThrow
+int frameRememberStorage(struct BtrcFrameStorage* slots, int* count, int capacity,
+	uint64_t device, uint64_t inode, int fd, bool cpu, unsigned long long* clock) {
+	if (capacity <= 0) { return fd; }
+	int slot = *count;
+	int displaced = -1;
+	if (slot == capacity) {
+		struct BtrcFrameVacancy scan;
+		scan.index = -1;
+		scan.age = 0ULL;
+		for (int i = 0; i < capacity; i++) { frameConsider(&scan, i, slots[i].used); }
+		slot = scan.index;
+		displaced = slots[slot].fd;
+	} else { *count += 1; }
+	*clock += 1ULL;
+	slots[slot].device = device;
+	slots[slot].inode = inode;
+	slots[slot].fd = fd;
+	slots[slot].cpu = cpu;
+	slots[slot].used = *clock;
+	return displaced;
+}
+
+// Pending notices count accepted datagrams. Presenting a frame and
+// consuming a notice are independent operations. The FIFO indices only
+// move when a frame is taken or presented, never on a rejected packet.
+struct BtrcFrameQueue {
+	bool announcing;
+	unsigned int window;
+	unsigned int announcements;
+	int head;
+	int count;
+};
+
+@noThrow
+bool frameAnnounce(struct BtrcFrameQueue* queue, bool enabled, unsigned int window) {
+	bool removed = queue->announcing && !enabled;
+	queue->announcing = enabled;
+	queue->window = enabled ? window : 0U;
+	if (removed) { queue->announcements = 0U; }
+	return removed;
+}
+
+@noThrow
+bool frameTakeNotice(struct BtrcFrameQueue* queue) {
+	if (queue->announcements == 0U) { return false; }
+	queue->announcements--;
+	return true;
+}
+
+@noThrow
+int frameWriteIndex(const struct BtrcFrameQueue* queue, int capacity) {
+	if (!queue->announcing || queue->count >= capacity) { return -1; }
+	int index = queue->head + queue->count;
+	return index >= capacity ? index - capacity : index;
+}
+
+@noThrow
+void frameQueued(struct BtrcFrameQueue* queue) {
+	queue->count++;
+	queue->announcements++;
+}
+
+@noThrow
+int frameDequeue(struct BtrcFrameQueue* queue, int capacity) {
+	if (queue->count == 0) { return -1; }
+	int index = queue->head;
+	queue->head = index + 1 == capacity ? 0 : index + 1;
+	queue->count--;
+	return index;
+}
+
+// Slot addresses are listener owners. Keep them stable until view teardown.
+enum { HELD_LIMIT = 2, BUFFER_LIMIT = 8, ANSWER_MS = 1000 };
+
+struct Buffer {
+	uint32_t object;
+	struct BtrcFrameKey key;
+	int descriptor;
+	bool busy;
+	struct BtrcDmaBufLease* lease;
+	bool refused;
+	unsigned long long used;
+};
+
+struct ReadMapping {
+	void* memory;
+	size_t length;
+	int descriptor;
+	struct BtrcDmaBufLease* lease;
+	int refs;
+};
+
+struct BtrcLinuxFrameView {
+	struct BtrcLinuxFrameView* next;
+	struct BtrcShimControl* picture;
+	unsigned int id;
+	struct BtrcDmaBufReceiver* receiver;
+	int width;
+	int height;
+	unsigned long long bufferId;
+	struct BtrcFrameQueue queue;
+	struct BtrcDmaBufFrame held[HELD_LIMIT];
+
+	// Keep the current mapping alive while installing its replacement.
+	struct ReadMapping mappings[2];
+	struct ReadMapping* linearMapping;
+	struct BtrcDmaBufHeader linearHeader;
+	struct BtrcLinuxFrameView* mirrorSource;
+	struct BtrcLinuxFrameView* mirrors;
+	struct BtrcLinuxFrameView* nextMirror;
+
+	// Keep a direct frame across window changes. A fresh frame has not
+	// been attached yet. A skipped frame breaks the damage history.
+	bool direct;
+	bool fresh;
+	bool skipped;
+	struct BtrcDmaBufFrame current;
+	struct BtrcWaylandDisplay* display;
+	uint32_t hostId;
+	uint32_t hostSurface;
+	uint32_t surface;
+	uint32_t subsurface;
+	uint32_t viewport;
+	unsigned long long stacking;
+	struct Buffer slots[BUFFER_LIMIT];
+	struct Buffer* attached;
+	unsigned long long clock;
+	struct BtrcFrameViewport placement;
+	struct BtrcLinuxFrameReader reader;
+};
+
+struct FrameHost {
+	struct BtrcLinuxFrameView* views;
+	unsigned long long childrenMade;
+	bool pumping;
+};
+
+struct FrameImports {
+	struct BtrcWaylandDisplay* display;
+	bool searched;
+	uint32_t registry;
+	uint32_t name;
+	uint32_t version;
+	uint32_t global;
+	uint32_t feedback;
+	struct BtrcImportPairs offered;
+	struct BtrcImportPairs arriving;
+	unsigned char* table;
+	size_t tableSize;
+};
+
+@noThrow int close(int fd);
+@noThrow int duplicatePlane(int fd);
+@noThrow bool planeIdentity(int fd, uint64_t* device, uint64_t* inode);
+@noThrow bool readCpuStorage(int fd);
+@noThrow bool hasCpuStorage(int fd);
+@noThrow void* mapPlane(int fd, size_t length);
+@noThrow void unmapPlane(int fd, void* memory, size_t length);
+@noThrow void publishMapping(struct BtrcShimControl* picture, struct ReadMapping* mapping,
+	const struct BtrcDmaBufHeader* header, const struct BtrcWaylandDamage* damage);
+@noThrow void btrcShimPictureSet(struct BtrcShimControl* picture, const unsigned char* pixels, int width, int height);
+@noThrow struct BtrcDmaBufLease* btrcDmaBufHold(const struct BtrcDmaBufFrame* frame);
+@noThrow void btrcDmaBufLetGo(struct BtrcDmaBufLease* lease);
+@noThrow void btrcDmaBufRelease(struct BtrcDmaBufFrame* frame);
+@noThrow struct BtrcDmaBufReceiver* btrcDmaBufListen(int pid);
+@noThrow const char* btrcDmaBufAddress(struct BtrcDmaBufReceiver* receiver);
+@noThrow void btrcDmaBufDisconnect(struct BtrcDmaBufReceiver* receiver);
+@noThrow int btrcDmaBufTake(struct BtrcDmaBufReceiver* receiver, struct BtrcDmaBufFrame* frame);
+@noThrow struct BtrcWaylandDisplay* btrcWaylandPlatformDisplay();
+@noThrow struct BtrcShimWindow* btrcWaylandPlatformWindows();
+@noThrow bool btrcWaylandWindowMapped(const struct BtrcWaylandWindow* window);
+@noThrow struct FrameImports* frameImports();
+@noThrow void free(void* memory);
+@noThrow int munmap(void* memory, size_t length);
+@noThrow unsigned char* mapFormats(int fd, uint32_t size);
+@noThrow uint32_t btrcWaylandUint(struct BtrcWaylandEvent* event);
+@noThrow int btrcWaylandFd(struct BtrcWaylandEvent* event);
+@noThrow const void* btrcWaylandArray(struct BtrcWaylandEvent* event, uint32_t* size);
+@noThrow const char* btrcWaylandString(struct BtrcWaylandEvent* event);
+@noThrow void* calloc(size_t count, size_t size);
+@noThrow struct FrameHost* frameHost();
+@noThrow struct BtrcShimControl* btrcShimPictureCreate(unsigned int id);
+@noThrow void btrcShimControlDestroy(struct BtrcShimControl* control);
+@noThrow void installCapture(struct BtrcLinuxFrameView* view);
+@noThrow void installPump();
+@noThrow void forgetStorage();
+@noThrow uint32_t frameObject(struct BtrcWaylandWire* wire, int kind, void* owner);
+@noThrow bool bindGlobal(struct BtrcWaylandWire* wire, uint32_t registry, uint32_t name, int kind, uint32_t version, uint32_t object);
+@noThrow bool sendEmpty(struct BtrcWaylandWire* wire, uint32_t target, unsigned int opcode);
+@noThrow bool sendId(struct BtrcWaylandWire* wire, uint32_t target, unsigned int opcode, uint32_t id);
+@noThrow bool sendPair(struct BtrcWaylandWire* wire, uint32_t target, unsigned int opcode, int x, int y);
+@noThrow bool sendRect(struct BtrcWaylandWire* wire, uint32_t target, unsigned int opcode, int x, int y, int width, int height);
+@noThrow bool sendPlane(struct BtrcWaylandWire* wire, uint32_t params, const struct BtrcDmaBufFrame* frame, uint32_t index);
+@noThrow bool sendBuffer(struct BtrcWaylandWire* wire, uint32_t params, uint32_t object, const struct BtrcDmaBufHeader* header);
+@noThrow bool sendChild(struct BtrcWaylandWire* wire, uint32_t compositor, uint32_t child, uint32_t surface, uint32_t parent);
+@noThrow bool sendViewport(struct BtrcWaylandWire* wire, uint32_t viewporter, uint32_t viewport, uint32_t surface);
+@noThrow bool sendAttachment(struct BtrcWaylandWire* wire, uint32_t surface, uint32_t object);
+@noThrow long long btrcWaylandMilliseconds();
+@noThrow int btrcWaylandPoll(struct BtrcWaylandWire* wire, int timeout);
+@noThrow void btrcWaylandRetire(struct BtrcWaylandWire* wire, uint32_t object);
+@noThrow bool btrcWaylandWake(struct BtrcWaylandWire* wire);
+@noThrow void arm(struct BtrcLinuxFrameView* view);
+@noThrow void disarm(struct BtrcLinuxFrameView* view);
+@noThrow void queueWake(struct BtrcLinuxFrameView* view);
+
+
+@noThrow
+bool cachedCpuStorage(struct BtrcFrameStorage* slots, int* count, int capacity, unsigned long long* clock,
+	int fd, uint64_t device, uint64_t inode) {
+	int index = frameStorageIndex(slots, *count, device, inode, clock);
+	if (index >= 0) { return slots[index].cpu; }
+	bool cpu = readCpuStorage(fd);
+	int kept = duplicatePlane(fd);
+	if (kept >= 0) {
+		int displaced = frameRememberStorage(slots, count, capacity, device, inode, kept, cpu, clock);
+		if (displaced >= 0) { close(displaced); }
+	}
+	return cpu;
+}
+
+@noThrow
+void forgetImports() {
+	struct FrameImports* state = frameImports();
+	free(state->offered.items);
+	free(state->arriving.items);
+	if (state->table != null) { munmap(state->table, state->tableSize); }
+	struct FrameImports empty = {};
+	*state = empty;
+}
+
+enum {
+	FRAME_DMABUF, FRAME_FEEDBACK, FRAME_REGISTRY, FRAME_CALLBACK,
+	FRAME_PARAMS, FRAME_BUFFER, FRAME_SUBCOMPOSITOR, FRAME_SURFACE,
+	FRAME_SUBSURFACE, FRAME_REGION, FRAME_VIEWPORT
+};
+
+// An object ID that was never sent has no server resource to destroy.
+@noThrow
+uint32_t sentObject(struct BtrcWaylandWire* wire, uint32_t object, bool sent) {
+	if (sent) { return object; }
+	if (object != 0U) { btrcWaylandRetire(wire, object); }
+	return 0U;
+}
+
+@noThrow
+uint32_t requestObject(struct BtrcWaylandWire* wire, uint32_t target, unsigned int opcode, int kind, void* owner) {
+	uint32_t object = frameObject(wire, kind, owner);
+	return sentObject(wire, object, object != 0U && sendId(wire, target, opcode, object));
+}
+
+@noThrow
+uint32_t bindObject(struct BtrcWaylandWire* wire, uint32_t registry, uint32_t name, int kind, uint32_t version, void* owner) {
+	uint32_t object = frameObject(wire, kind, owner);
+	return sentObject(wire, object, object != 0U && bindGlobal(wire, registry, name, kind, version, object));
+}
+
+@noThrow
+void destroyObject(struct BtrcWaylandWire* wire, uint32_t* object) {
+	if (*object == 0U) { return; }
+	sendEmpty(wire, *object, 0U);
+	btrcWaylandRetire(wire, *object);
+	*object = 0U;
+}
+
+@noThrow
+bool dmabufEvent(void* owner, uint32_t id, unsigned int opcode, struct BtrcWaylandEvent* event) {
+	(void)owner;
+	(void)id;
+	uint32_t format = btrcWaylandUint(event);
+	if (opcode == 0U) { return event->valid; }
+	if (opcode != 1U) { return false; }
+	uint64_t high = btrcWaylandUint(event);
+	uint64_t low = btrcWaylandUint(event);
+	if (!event->valid) { return false; }
+	frameOffer(&frameImports()->offered, format, (high << 32) | low);
+	return true;
+}
+
+@noThrow
+bool feedbackEvent(void* owner, uint32_t id, unsigned int opcode, struct BtrcWaylandEvent* event) {
+	(void)owner;
+	(void)id;
+	struct FrameImports* state = frameImports();
+	if (opcode == 0U) {
+		framePublishOffers(&state->offered, &state->arriving);
+		return true;
+	}
+	if (opcode == 1U) {
+		int fd = btrcWaylandFd(event);
+		uint32_t size = btrcWaylandUint(event);
+		if (fd < 0) { return false; }
+		if (!event->valid) { close(fd); return false; }
+		if (state->table != null) { munmap(state->table, state->tableSize); }
+		state->table = size == 0U ? null : mapFormats(fd, size);
+		state->tableSize = state->table == null ? (size_t)0 : (size_t)size;
+		close(fd);
+		return true;
+	}
+	// All tranches are importable, regardless of target device or flags.
+	if (opcode == 2U || opcode == 4U || opcode == 5U) {
+		uint32_t size = 0U;
+		const unsigned char* indices = (const unsigned char*)btrcWaylandArray(event, &size);
+		if (event->valid && opcode == 5U) {
+			frameTranche(&state->arriving, indices, size, state->table, state->tableSize);
+		}
+		return event->valid;
+	}
+	if (opcode == 6U) { btrcWaylandUint(event); return event->valid; }
+	return opcode == 3U;
+}
+
+@noThrow
+bool importRegistryEvent(void* owner, uint32_t id, unsigned int opcode, struct BtrcWaylandEvent* event) {
+	(void)owner;
+	(void)id;
+	struct FrameImports* state = frameImports();
+	uint32_t name = btrcWaylandUint(event);
+	if (opcode == 1U) {
+		if (name == state->name) { state->name = 0U; state->offered.count = (size_t)0; }
+		return event->valid;
+	}
+	if (opcode != 0U) { return false; }
+	const char* protocol = btrcWaylandString(event);
+	uint32_t version = btrcWaylandUint(event);
+	if (!event->valid) { return false; }
+	if (state->global != 0U || version < 3U || strcmp(protocol, "zwp_linux_dmabuf_v1") != 0) { return true; }
+	state->version = version < 4U ? version : 4U;
+	state->global = bindObject(event->wire, state->registry, name, FRAME_DMABUF, state->version, null);
+	if (state->global != 0U) {
+		state->name = name;
+		if (state->version >= 4U) { state->feedback = requestObject(event->wire, state->global, 2U, FRAME_FEEDBACK, null); }
+	}
+	return true;
+}
+
+@noThrow
+bool answered(void* owner, uint32_t id, unsigned int opcode, struct BtrcWaylandEvent* event) {
+	if (opcode != 0U) { return false; }
+	btrcWaylandUint(event);
+	*(bool*)owner = true;
+	btrcWaylandRetire(event->wire, id);
+	return true;
+}
+
+// A wake from a different thread during the round trip still belongs to
+// the event loop. Restore it even when the compositor times out.
+@noThrow
+bool settle(struct BtrcWaylandWire* wire) {
+	bool done = false;
+	bool woken = false;
+	uint32_t callback = requestObject(wire, 1U, 0U, FRAME_CALLBACK, &done);
+	if (callback == 0U) { return false; }
+	long long deadline = btrcWaylandMilliseconds() + (long long)ANSWER_MS;
+	while (!done) {
+		long long remaining = deadline - btrcWaylandMilliseconds();
+		int result = remaining > 0LL ? btrcWaylandPoll(wire, (int)remaining) : -1;
+		if (result < 0) { btrcWaylandRetire(wire, callback); break; }
+		if (result == 2) { woken = true; }
+	}
+	if (woken) { btrcWaylandWake(wire); }
+	return done;
+}
+
+// The first reply identifies the global. The second supplies its pairs.
+@noThrow
+bool offered(struct BtrcWaylandDisplay* display, const struct BtrcDmaBufHeader* header) {
+	struct FrameImports* state = frameImports();
+	if (state->display != display) { forgetImports(); state->display = display; }
+	if (!state->searched) {
+		state->searched = true;
+		state->registry = requestObject(display->wire, 1U, 1U, FRAME_REGISTRY, null);
+		if (state->registry != 0U && settle(display->wire) && state->global != 0U) { settle(display->wire); }
+	}
+	return state->global != 0U && state->name != 0U && frameOffered(&state->offered, header->fourcc, header->modifier);
+}
+
+@noThrow
+struct BtrcFrameFormat frameFormat(const struct BtrcDmaBufHeader* header) {
+	struct BtrcFrameFormat format = {header->width, header->height, header->fourcc, header->modifier};
+	return format;
+}
+
+@noThrow
+void freeBuffer(struct BtrcLinuxFrameView* view, struct Buffer* buffer, bool send) {
+	if (buffer->key.planes == 0U) { return; }
+	if (view->attached == buffer) { view->attached = null; }
+	if (send) { destroyObject(view->display->wire, &buffer->object); }
+	if (buffer->descriptor >= 0) { close(buffer->descriptor); }
+	btrcDmaBufLetGo(buffer->lease);
+	struct Buffer empty = {};
+	*buffer = empty;
+}
+
+@noThrow
+bool bufferEvent(void* owner, uint32_t id, unsigned int opcode, struct BtrcWaylandEvent* event) {
+	(void)event;
+	if (opcode != 0U) { return false; }
+	struct Buffer* buffer = (struct Buffer*)owner;
+	if (buffer == null || buffer->object != id) { return true; }
+	buffer->busy = false;
+	btrcDmaBufLetGo(buffer->lease);
+	buffer->lease = null;
+	return true;
+}
+
+@noThrow
+bool paramsEvent(void* owner, uint32_t id, unsigned int opcode, struct BtrcWaylandEvent* event) {
+	(void)id;
+	if (opcode == 0U) { btrcWaylandUint(event); return event->valid; }
+	if (opcode != 1U) { return false; }
+	*(bool*)owner = true;
+	return true;
+}
+
+// Keep the parameters alive until the server has reported any refusal.
+@noThrow
+bool importBuffer(struct BtrcWaylandWire* wire, struct Buffer* buffer, const struct BtrcDmaBufFrame* frame, bool* failed) {
+	uint32_t params = requestObject(wire, frameImports()->global, 1U, FRAME_PARAMS, failed);
+	if (!params) { return false; }
+	bool sent = true;
+	for (uint32_t i = 0U; sent && i < frame->header.planes; ++i) {
+		sent = sendPlane(wire, params, frame, i);
+	}
+	if (sent) {
+		uint32_t object = frameObject(wire, FRAME_BUFFER, buffer);
+		sent = object != 0U && sendBuffer(wire, params, object, &frame->header);
+		buffer->object = sentObject(wire, object, sent);
+	}
+	bool heard = sent && settle(wire);
+	destroyObject(wire, &params);
+	return heard;
+}
+
+@noThrow
+bool childEvent(void* owner, uint32_t id, unsigned int opcode, struct BtrcWaylandEvent* event) {
+	(void)owner;
+	(void)id;
+	if (opcode > 3U) { return false; }
+	btrcWaylandUint(event);
+	return event->valid;
+}
+
+@noThrow
+void dropChild(struct BtrcLinuxFrameView* view, bool send) {
+	for (int i = 0; i < BUFFER_LIMIT; i++) { freeBuffer(view, &view->slots[i], send); }
+	if (send && view->surface != 0U) {
+		struct BtrcWaylandWire* wire = view->display->wire;
+		destroyObject(wire, &view->viewport);
+		destroyObject(wire, &view->subsurface);
+		destroyObject(wire, &view->surface);
+	}
+	view->surface = 0U;
+	view->subsurface = 0U;
+	view->viewport = 0U;
+	view->display = null;
+	view->hostId = 0U;
+	view->hostSurface = 0U;
+	view->placement.placed = false;
+}
+
+// An empty input region lets the parent receive pointer events. Desync
+// lets each child present a new frame without a parent commit.
+@noThrow
+bool configureChild(struct BtrcLinuxFrameView* view) {
+	struct BtrcWaylandDisplay* display = view->display;
+	struct BtrcWaylandWire* wire = display->wire;
+	view->surface = requestObject(wire, display->compositor, 0U, FRAME_SURFACE, view);
+	if (!view->surface) { return false; }
+	uint32_t child = frameObject(wire, FRAME_SUBSURFACE, view);
+	view->subsurface = sentObject(wire, child, child != 0U &&
+		sendChild(wire, display->subcompositor, child, view->surface, view->hostSurface));
+	if (!view->subsurface || !sendEmpty(wire, child, 5U)) { return false; }
+	uint32_t region = requestObject(wire, display->compositor, 1U, FRAME_REGION, null);
+	if (!region) { return false; }
+	bool empty = sendId(wire, view->surface, 5U, region);
+	destroyObject(wire, &region);
+	if (!empty) { return false; }
+	uint32_t viewport = frameObject(wire, FRAME_VIEWPORT, view);
+	view->viewport = sentObject(wire, viewport, viewport != 0U && sendViewport(wire, display->viewporter, viewport, view->surface));
+	return view->viewport != 0U;
+}
+
+@noThrow
+bool makeChild(struct BtrcLinuxFrameView* view, struct BtrcWaylandDisplay* display, struct BtrcWaylandWindow* parent) {
+	if (!display->compositor || !display->viewporter || !display->subcompositorName) { return false; }
+	if (!display->subcompositor) {
+		display->subcompositor = bindObject(display->wire, display->registry, display->subcompositorName,
+			FRAME_SUBCOMPOSITOR, 1U, display);
+		if (!display->subcompositor) { return false; }
+	}
+	view->display = display;
+	view->hostId = parent->id;
+	view->hostSurface = parent->surface;
+	struct FrameHost* host = frameHost();
+	host->childrenMade++;
+	view->stacking = host->childrenMade;
+	if (configureChild(view)) { return true; }
+	dropChild(view, true);
+	return false;
+}
+
+@noThrow
+bool damageChild(struct BtrcLinuxFrameView* view, const struct BtrcFrameViewport* viewport) {
+	struct BtrcWaylandWire* wire = view->display->wire;
+	const struct BtrcDmaBufFrame* frame = &view->current;
+	struct BtrcFrameDamage damage = frameDamage(view->display->compositorVersion, viewport,
+		view->width, view->height, frame->header.damageCount);
+	if (!damage.count) {
+		return sendRect(wire, view->surface, damage.source ? 9U : 2U, 0, 0, damage.width, damage.height);
+	}
+	for (uint32_t i = 0U; i < damage.count; ++i) {
+		const struct BtrcDmaBufRect* r = &frame->damage[i];
+		if (!sendRect(wire, view->surface, 9U, (int)r->x, (int)r->y, (int)r->width, (int)r->height)) { return false; }
+	}
+	return true;
+}
+
+@noThrow
+bool commitChild(struct BtrcLinuxFrameView* view, const struct BtrcFrameViewport* next, uint32_t object) {
+	struct BtrcWaylandWire* wire = view->display->wire;
+	if (next->moved && !sendPair(wire, view->subsurface, 1U, next->x.origin, next->y.origin)) { return false; }
+	if (next->resized) {
+		if (!sendRect(wire, view->viewport, 1U, next->x.source, next->y.source, next->x.extent, next->y.extent) ||
+			!sendPair(wire, view->viewport, 2U, next->x.length, next->y.length)) { return false; }
+	}
+	if (object != 0U && (!sendAttachment(wire, view->surface, object) || !damageChild(view, next))) { return false; }
+	return sendEmpty(wire, view->surface, 6U);
+}
+
+@noThrow
+bool sameConnection(const struct BtrcLinuxFrameView* view) {
+	return view->display != null && view->display == btrcWaylandPlatformDisplay();
+}
+
+@noThrow
+void hide(struct BtrcLinuxFrameView* view) {
+	if (view->surface == 0U || !view->placement.placed) { return; }
+	sendAttachment(view->display->wire, view->surface, 0U);
+	sendEmpty(view->display->wire, view->surface, 6U);
+	view->attached = null;
+	view->placement.placed = false;
+}
+
+@noThrow
+void releaseCurrent(struct BtrcLinuxFrameView* view) {
+	if (view->direct) { btrcDmaBufRelease(&view->current); }
+	view->direct = false;
+	view->fresh = false;
+}
+
+@noThrow
+void leaveDirect(struct BtrcLinuxFrameView* view) {
+	releaseCurrent(view);
+	if (view->surface == 0U) { return; }
+	if (sameConnection(view)) { hide(view); }
+	else { dropChild(view, false); }
+}
+
+@noThrow
+void failedCommit(struct BtrcLinuxFrameView* view) {
+	leaveDirect(view);
+	view->width = 0;
+	view->height = 0;
+}
+
+// Pin plane zero so an inode cannot be recycled underneath a cache hit.
+// Cache compositor refusals too, but retry transport failures.
+@noThrow
+struct Buffer* bufferFor(struct BtrcLinuxFrameView* view, const struct BtrcDmaBufFrame* frame, bool* waiting) {
+	*waiting = false;
+	const struct BtrcDmaBufHeader* header = &frame->header;
+	if (header->planes == 0U || header->planes > 4U) { return null; }
+	struct BtrcFrameKey key = {};
+	key.format = frameFormat(header);
+	key.planes = header->planes;
+	for (uint32_t i = 0U; i < header->planes; i++) {
+		struct BtrcFramePlane* plane = &key.plane[i];
+		if (!planeIdentity(frame->fd[i], &plane->device, &plane->inode)) { return null; }
+		plane->stride = header->plane[i].stride;
+		plane->offset = header->plane[i].offset;
+	}
+	struct BtrcFrameVacancy scan = {-1, 0ULL};
+	for (int i = 0; i < BUFFER_LIMIT; i++) {
+		struct Buffer* slot = &view->slots[i];
+		if (frameProbe(&scan, i, &slot->key, &key, slot->used, slot->busy || slot == view->attached)) {
+			return slot->refused ? null : slot;
+		}
+	}
+	if (scan.index < 0) { *waiting = true; return null; }
+	struct Buffer* buffer = &view->slots[scan.index];
+	freeBuffer(view, buffer, true);
+	buffer->key = key;
+	buffer->descriptor = duplicatePlane(frame->fd[0]);
+	bool failed = false;
+	if (buffer->descriptor < 0 || !importBuffer(view->display->wire, buffer, frame, &failed)) {
+		freeBuffer(view, buffer, true);
+		return null;
+	}
+	view->clock++;
+	buffer->used = view->clock;
+	if (failed) {
+		buffer->refused = true;
+		destroyObject(view->display->wire, &buffer->object);
+		return null;
+	}
+	return buffer;
+}
+
+@noThrow
+bool childOf(const struct BtrcLinuxFrameView* view, const struct BtrcWaylandWindow* window) {
+	return window != null && window->id == view->hostId && window->surface == view->hostSurface;
+}
+
+@noThrow
+void place(struct BtrcLinuxFrameView* view) {
+	struct BtrcWaylandDisplay* display = btrcWaylandPlatformDisplay();
+	if (view->surface != 0U && view->display != display) { dropChild(view, false); }
+	if (!view->direct || display == null) { return; }
+	struct BtrcWaylandWindow* parent = null;
+	const struct BtrcWaylandPlacement* where = null;
+	for (struct BtrcShimWindow* window = btrcWaylandPlatformWindows(); window != null && where == null; window = window->next) {
+		for (size_t i = (size_t)0; i < window->visible.count; i++) {
+			if (window->visible.items[i].control == view->picture) {
+				where = &window->visible.items[i];
+				parent = window->native;
+				break;
+			}
+		}
+	}
+	if (view->surface != 0U && !childOf(view, parent)) {
+		for (struct BtrcWaylandWindow* host = display->windows; host != null; host = host->next) {
+			if (childOf(view, host)) { hide(view); break; }
+		}
+		dropChild(view, true);
+	}
+	if (parent == null || parent->surface == 0U || !btrcWaylandWindowMapped(parent)) { return; }
+	struct BtrcFrameViewport next;
+	if (!frameLayout(&next, &view->placement, where->frame, where->clip, view->width, view->height, parent->barHeight)) {
+		hide(view);
+		return;
+	}
+	if (!next.moved && !next.resized && !view->fresh) { return; }
+	if (!offered(display, &view->current.header)) { leaveDirect(view); return; }
+	if (view->surface == 0U && !makeChild(view, display, parent)) { return; }
+	bool waiting = false;
+	struct Buffer* buffer = bufferFor(view, &view->current, &waiting);
+	// Keep the previous image visible when all slots are pinned. A
+	// compositor release will wake the loop for the next placement.
+	if (waiting) { return; }
+	if (buffer == null) { failedCommit(view); return; }
+	bool attach = view->fresh || !view->placement.placed || view->attached != buffer;
+	if (!commitChild(view, &next, attach ? buffer->object : 0U)) { failedCommit(view); return; }
+	if (attach) {
+		buffer->busy = true;
+		btrcDmaBufLetGo(buffer->lease);
+		buffer->lease = btrcDmaBufHold(&view->current);
+		view->clock++;
+		buffer->used = view->clock;
+		view->attached = buffer;
+		view->fresh = false;
+	}
+	view->placement = next;
+	if (next.moved && !sendEmpty(display->wire, parent->surface, 6U)) { failedCommit(view); }
+}
+
+@noThrow
+void dropMapping(struct ReadMapping* mapping) {
+	if (mapping == null) { return; }
+	mapping->refs--;
+	if (mapping->refs > 0) { return; }
+	unmapPlane(mapping->descriptor, mapping->memory, mapping->length);
+	btrcDmaBufLetGo(mapping->lease);
+	mapping->memory = null;
+	mapping->lease = null;
+}
+
+@noThrow
+void releaseLinear(struct BtrcLinuxFrameView* view) {
+	dropMapping(view->linearMapping);
+	view->linearMapping = null;
+}
+
+@noThrow
+void applyLinearMapping(struct BtrcLinuxFrameView* view, struct ReadMapping* mapping,
+	const struct BtrcDmaBufHeader* header, const struct BtrcWaylandDamage* damage, unsigned long long bufferId) {
+	leaveDirect(view);
+	mapping->refs++;
+	publishMapping(view->picture, mapping, header, damage);
+	view->width = (int)header->width;
+	view->height = (int)header->height;
+	view->bufferId = bufferId;
+}
+
+@noThrow
+bool presentLinear(struct BtrcLinuxFrameView* view, struct BtrcDmaBufFrame* packet, unsigned long long bufferId) {
+	const struct BtrcDmaBufHeader* header = &packet->header;
+	size_t length = frameLinearBytes(frameFormat(header), header->planes, header->plane[0].stride, header->plane[0].offset);
+	int fd = packet->fd[0];
+	if (length == (size_t)0 || !hasCpuStorage(fd)) { return false; }
+	struct ReadMapping* mapping = view->mappings[0].refs == 0 ? &view->mappings[0] : &view->mappings[1];
+	if (mapping->refs != 0) { return false; }
+	mapping->memory = mapPlane(fd, length);
+	if (mapping->memory == null) { return false; }
+	mapping->length = length;
+	mapping->descriptor = fd;
+	mapping->lease = btrcDmaBufHold(packet);
+	mapping->refs = 1;
+	packet->fd[0] = -1;
+
+	struct BtrcWaylandDamage damage;
+	damage.count = (int)header->damageCount;
+	for (int i = 0; i < damage.count; i++) {
+		struct BtrcDmaBufRect r = packet->damage[i];
+		damage.rects[i].left = (int)r.x;
+		damage.rects[i].top = (int)r.y;
+		damage.rects[i].right = (int)(r.x + r.width);
+		damage.rects[i].bottom = (int)(r.y + r.height);
+	}
+	releaseLinear(view);
+	view->linearMapping = mapping;
+	view->linearHeader = *header;
+	applyLinearMapping(view, mapping, header, &damage, bufferId);
+	for (struct BtrcLinuxFrameView* mirror = view->mirrors; mirror != null; mirror = mirror->nextMirror) {
+		bool sameSize = mirror->width == view->width && mirror->height == view->height;
+		applyLinearMapping(mirror, mapping, header, sameSize ? &damage : null, bufferId);
+	}
+	return true;
+}
+
+@noThrow
+bool frameDirect(const struct BtrcLinuxFrameView* view) {
+	return view->direct && !view->fresh && view->attached != null;
+}
+
+@noThrow
+bool showDirectFrame(struct BtrcLinuxFrameView* view, struct BtrcDmaBufFrame* frame, unsigned long long bufferId) {
+	struct BtrcWaylandDisplay* display = btrcWaylandPlatformDisplay();
+	if (display == null || display->viewporter == 0U || display->subcompositorName == 0U ||
+		!offered(display, &frame->header)) { return false; }
+	if (!frameDirect(view) || !frameSameFormat(frameFormat(&view->current.header), frameFormat(&frame->header))) {
+		frame->header.damageCount = 0U;
+	}
+	releaseLinear(view);
+	releaseCurrent(view);
+	view->current = *frame;
+	for (int i = 0; i < 4; i++) { frame->fd[i] = -1; }
+	frame->lease = null;
+	view->direct = true;
+	view->fresh = true;
+	view->width = (int)view->current.header.width;
+	view->height = (int)view->current.header.height;
+	view->bufferId = bufferId;
+	btrcShimPictureSet(view->picture, null, 0, 0);
+	place(view);
+	return view->direct;
+}
+
+// Each mirror owns its descriptors and shares the producer's release
+// point. On a partial clone, close only the descriptors already copied.
+@noThrow
+void mirrorDirect(struct BtrcLinuxFrameView* mirror, const struct BtrcLinuxFrameView* source) {
+	struct BtrcDmaBufFrame cloned = source->current;
+	for (int i = 0; i < 4; i++) { cloned.fd[i] = -1; }
+	for (uint32_t i = 0U; i < cloned.header.planes && i < 4U; i++) {
+		cloned.fd[i] = duplicatePlane(source->current.fd[i]);
+		if (cloned.fd[i] < 0) {
+			for (uint32_t j = 0U; j < i; j++) { close(cloned.fd[j]); }
+			return;
+		}
+	}
+	cloned.lease = btrcDmaBufHold(&source->current);
+	if (!showDirectFrame(mirror, &cloned, source->bufferId)) { btrcDmaBufRelease(&cloned); }
+}
+
+@noThrow
+bool show(struct BtrcLinuxFrameView* view, struct BtrcDmaBufFrame* frame) {
+	if (view->skipped) { frame->header.damageCount = 0U; }
+	uint64_t device = 0;
+	uint64_t inode = 0;
+	unsigned long long bufferId = planeIdentity(frame->fd[0], &device, &inode) ? frameIdentity(device, inode) : 0ULL;
+	if (presentLinear(view, frame, bufferId)) { return true; }
+	if (!showDirectFrame(view, frame, bufferId)) { return false; }
+	for (struct BtrcLinuxFrameView* mirror = view->mirrors; mirror != null; mirror = mirror->nextMirror) {
+		mirrorDirect(mirror, view);
+	}
+	return true;
+}
+
+// Leave the socket disarmed while both slots are occupied. Each valid
+// datagram earns one notice, even if the handler presents it later.
+@noThrow
+void collect(struct BtrcLinuxFrameView* view) {
+	if (view->receiver == null) { return; }
+	int refused = 0;
+	while (refused < 64) {
+		int slot = frameWriteIndex(&view->queue, HELD_LIMIT);
+		if (slot < 0) { return; }
+		int taken = btrcDmaBufTake(view->receiver, &view->held[slot]);
+		if (taken == 0) { break; }
+		if (taken < 0) { refused++; continue; }
+		frameQueued(&view->queue);
+	}
+	if (frameWriteIndex(&view->queue, HELD_LIMIT) >= 0) { arm(view); }
+}
+
+@noThrow
+void frameReady(struct BtrcLinuxFrameView* view) {
+	collect(view);
+	if (view->queue.window != 0U && view->queue.announcements != 0U) { queueWake(view); }
+}
+
+@noThrow
+void placeFrames(struct BtrcLinuxFrameView* views) {
+	for (struct BtrcLinuxFrameView* view = views; view != null; view = view->next) {
+		if (view->direct || view->surface != 0U) { place(view); }
+	}
+}
+
+@noThrow
+bool btrcLinuxSupportsSharedFrames() { return true; }
+
+@noThrow
+struct BtrcLinuxFrameView* btrcLinuxFrameCreate(unsigned int id) {
+	struct BtrcLinuxFrameView* view = (struct BtrcLinuxFrameView*)calloc(1, sizeof(struct BtrcLinuxFrameView));
+	if (!view) { return null; }
+	view->picture = btrcShimPictureCreate(id);
+	if (!view->picture) { free(view); return null; }
+	view->id = id;
+	installCapture(view);
+	struct FrameHost* host = frameHost();
+	view->next = host->views;
+	host->views = view;
+	if (!host->pumping) {
+		installPump();
+		host->pumping = true;
+	}
+	return view;
+}
+
+@noThrow
+struct BtrcLinuxFrameView* btrcLinuxFrameCreateMirror(struct BtrcLinuxFrameView* source, unsigned int id) {
+	if (source == null) { return null; }
+	if (source->mirrorSource != null) { source = source->mirrorSource; }
+	struct BtrcLinuxFrameView* mirror = btrcLinuxFrameCreate(id);
+	if (mirror == null) { return null; }
+	mirror->reader = source->reader;
+	mirror->mirrorSource = source;
+	mirror->nextMirror = source->mirrors;
+	source->mirrors = mirror;
+	if (source->linearMapping != null) {
+		applyLinearMapping(mirror, source->linearMapping, &source->linearHeader, null, source->bufferId);
+	} else if (source->direct) { mirrorDirect(mirror, source); }
+	return mirror;
+}
+
+@noThrow
+void clearViewFrame(struct BtrcLinuxFrameView* view) {
+	releaseLinear(view);
+	leaveDirect(view);
+	btrcShimPictureSet(view->picture, null, 0, 0);
+	view->width = 0;
+	view->height = 0;
+	view->bufferId = 0ULL;
+}
+
+@noThrow
+void unlinkMirror(struct BtrcLinuxFrameView* mirror) {
+	struct BtrcLinuxFrameView* source = mirror->mirrorSource;
+	if (source == null) { return; }
+	struct BtrcLinuxFrameView** link = &source->mirrors;
+	while (*link != null && *link != mirror) { link = &(*link)->nextMirror; }
+	if (*link != null) { *link = mirror->nextMirror; }
+	mirror->mirrorSource = null;
+	mirror->nextMirror = null;
+}
+
+@noThrow
+void btrcLinuxFrameDisconnect(struct BtrcLinuxFrameView* view) {
+	if (view->mirrorSource != null) {
+		unlinkMirror(view);
+		clearViewFrame(view);
+		return;
+	}
+	if (view->receiver != null) {
+		btrcDmaBufDisconnect(view->receiver);
+		view->receiver = null;
+	}
+	while (view->queue.count > 0) {
+		int slot = frameDequeue(&view->queue, HELD_LIMIT);
+		btrcDmaBufRelease(&view->held[slot]);
+	}
+	view->queue.announcements = 0U;
+	view->skipped = false;
+	clearViewFrame(view);
+	for (struct BtrcLinuxFrameView* mirror = view->mirrors; mirror != null; mirror = mirror->nextMirror) {
+		clearViewFrame(mirror);
+	}
+}
+
+@noThrow
+void removeFrame(struct BtrcLinuxFrameView** views, struct BtrcLinuxFrameView* view) {
+	btrcLinuxFrameDisconnect(view);
+	while (view->mirrors != null) { unlinkMirror(view->mirrors); }
+	if (view->surface != 0U) { dropChild(view, sameConnection(view)); }
+	struct BtrcLinuxFrameView** link = views;
+	while (*link != null && *link != view) { link = &(*link)->next; }
+	if (*link != null) { *link = view->next; }
+}
+
+@noThrow
+const char* btrcLinuxFrameListen(struct BtrcLinuxFrameView* view, int producerPid) {
+	if (view->mirrorSource != null) { return null; }
+	btrcLinuxFrameDisconnect(view);
+	view->receiver = btrcDmaBufListen(producerPid);
+	if (view->receiver == null) { return null; }
+	if (view->queue.announcing) { arm(view); }
+	return btrcDmaBufAddress(view->receiver);
+}
+
+@noThrow
+bool btrcLinuxFramePresent(struct BtrcLinuxFrameView* view) {
+	if (view->mirrorSource != null || view->receiver == null) { return false; }
+	struct BtrcDmaBufFrame frame;
+	collect(view);
+	int slot = frameDequeue(&view->queue, HELD_LIMIT);
+	if (slot >= 0) {
+		frame = view->held[slot];
+		collect(view);
+	} else if (view->queue.announcing || btrcDmaBufTake(view->receiver, &frame) != 1) {
+		return false;
+	}
+	bool shown = show(view, &frame);
+	view->skipped = !shown;
+	btrcDmaBufRelease(&frame);
+	if (view->queue.window != 0U && view->queue.announcements != 0U) { queueWake(view); }
+	return shown;
+}
+
+@noThrow
+void btrcLinuxFrameAnnounce(struct BtrcLinuxFrameView* view, bool announcing, unsigned int window) {
+	if (frameAnnounce(&view->queue, announcing, window)) { disarm(view); }
+	else { frameReady(view); }
+}
+
+@noThrow
+void btrcLinuxFrameDestroy(struct BtrcLinuxFrameView* view) {
+	if (!view) { return; }
+	struct FrameHost* host = frameHost();
+	removeFrame(&host->views, view);
+	btrcShimControlDestroy(view->picture);
+	free(view);
+	if (!host->views) { forgetStorage(); }
+}
+
+@noThrow
+bool btrcLinuxFrameTakeAnnouncement(struct BtrcLinuxFrameView* view) {
+	collect(view);
+	return frameTakeNotice(&view->queue);
+}
+
+@noThrow
+struct BtrcShimControl* btrcLinuxFramePicture(struct BtrcLinuxFrameView* view) { return view->picture; }
+
+@noThrow
+int btrcLinuxFrameWidth(struct BtrcLinuxFrameView* view) { return view->width; }
+
+@noThrow
+int btrcLinuxFrameHeight(struct BtrcLinuxFrameView* view) { return view->height; }
+
+@noThrow
+unsigned long long btrcLinuxFrameBufferId(struct BtrcLinuxFrameView* view) { return view->bufferId; }
+
+@noThrow
+bool btrcLinuxFrameDirect(struct BtrcLinuxFrameView* view) { return frameDirect(view); }

@@ -1,0 +1,67 @@
+//! Fields used from Wire.h and WirePrivate.h. The host supplies the records,
+//! including callback slots and the trailing request payload.
+enum {
+	WIRE_MESSAGE_LIMIT = 65532,
+	WIRE_QUEUE_LIMIT = 4194304,
+	WIRE_OFFER_LIMIT = 65536,
+	WIRE_FD_LIMIT = 64
+};
+struct BtrcWaylandGPUWire;
+struct Object {
+	void* owner;
+	uint32_t fdEvents;
+	uint32_t nextFree;
+	uint32_t offerDevice;
+	bool allocated;
+	bool retired;
+};
+struct Request {
+	struct Request* next;
+	size_t size;
+	size_t sent;
+	int fd;
+	unsigned char* data;
+};
+struct BtrcWaylandWire {
+	int socket;
+	int wake;
+	int auxiliary;
+	struct BtrcWaylandGPUWire* gpu;
+	char error[256];
+	struct Object* objects;
+	struct Object* offers;
+	size_t offerCapacity;
+	uint32_t used;
+	uint32_t capacity;
+	uint32_t freeObject;
+	struct Request* first;
+	struct Request* last;
+	size_t queued;
+	unsigned char input[131064];
+	size_t length;
+	int fds[WIRE_FD_LIMIT];
+	size_t fdCount;
+};
+struct BtrcWaylandEvent {
+	struct BtrcWaylandWire* wire;
+	const unsigned char* data;
+	size_t left;
+	bool valid;
+};
+
+// The GPU transport indexes libwayland proxies by the same IDs as the wire.
+struct Proxy {
+	void* handle;
+	const void* type;
+};
+struct BtrcWaylandGPUWire {
+	void* library;
+	void* display;
+	void* queue;
+	struct BtrcWaylandWire* wire;
+	struct Proxy* objects;
+	size_t capacity;
+	struct Proxy* offers;
+	size_t offerCapacity;
+	bool restoringOffers;
+};

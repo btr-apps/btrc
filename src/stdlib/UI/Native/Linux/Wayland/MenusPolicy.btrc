@@ -1,0 +1,478 @@
+//! Application menu bar, popup stack and shortcut routing.
+
+enum { BAR_HEIGHT = 28, ROW_HEIGHT = 26, MARGIN = 4 };
+
+struct BtrcWaylandMenuLevel {
+    struct BtrcWaylandMenuLevel* parent;
+    struct BtrcShimWindow* window;
+    struct BtrcShimMenu* menu;
+    int count;
+    int first;
+    int visible;
+    int selected;
+    int pressed;
+    int x;
+    int y;
+    int anchorWidth;
+    int anchorHeight;
+    int width;
+    int height;
+    int* rows;
+};
+
+@noThrow void* malloc(size_t size);
+@noThrow void* calloc(size_t count, size_t size);
+@noThrow void free(void* ptr);
+@noThrow int strcmp(const char* first, const char* second);
+@noThrow double fmax(double x, double y);
+@noThrow double fmin(double x, double y);
+@noThrow double ceil(double x);
+@noThrow bool isfinite(double x);
+@noThrow void btrcWaylandPaintTextRun(const struct BtrcWaylandControlCanvas* canvas, void* run, double x, double baseline, const unsigned char* color);
+@noThrow void* btrcSystemTextOpenDefaultFont(double size, double scale, bool bold);
+@noThrow void btrcSystemTextCloseFont(void* font);
+@noThrow void* btrcSystemTextShapeLine(void* font, const char* text, double width, int overflow);
+@noThrow void btrcSystemTextCloseRun(void* run);
+@noThrow double btrcSystemTextAdvance(void* run);
+@noThrow double btrcSystemTextAscent(void* run);
+@noThrow double btrcSystemTextDescent(void* run);
+@noThrow bool btrcWaylandQueueEvent(struct BtrcWaylandDisplay* display, struct BtrcShimEvent event);
+@noThrow bool btrcWaylandSceneDark();
+@noThrow int toupper(int c);
+@noThrow struct BtrcShimMenu* getApplicationBar();
+@noThrow void setApplicationBar(struct BtrcShimMenu* tree);
+@noThrow bool attachMenuBar(struct BtrcWaylandWindow* window, int height);
+@noThrow bool openMenu(struct BtrcWaylandWindow* window, bool nested, int x, int y, int aw, int ah, int width, int height, uint32_t* pixels, size_t count, void* level);
+@noThrow bool btrcWaylandWindowUpdateMenu(struct BtrcWaylandWindow* window, const uint32_t* pixels, size_t count);
+@noThrow void btrcWaylandWindowCloseMenuLevel(struct BtrcWaylandWindow* window);
+@noThrow bool btrcWaylandSelectClose(struct BtrcWaylandSelect* state, bool notify, bool escaped);
+@noThrow bool btrcWaylandWindowDark(const struct BtrcShimWindow* window);
+@noThrow bool btrcWaylandSceneStandardEdit(struct BtrcShimWindow* window, int action);
+@noThrow struct BtrcShimWindow* btrcWaylandPlatformWindows();
+
+@noThrow
+bool queue(struct BtrcShimWindow* w, const struct BtrcShimMenu* tree, int action) {
+    struct BtrcShimEvent e = {};
+    e.type = action != 0 ? BTRC_SHIM_EVENT_MENU_CHOSEN : BTRC_SHIM_EVENT_MENU_DISMISSED;
+    e.window = w->native->id;
+    e.data1 = tree->token;
+    e.data2 = action;
+    return btrcWaylandQueueEvent(w->native->display, e);
+}
+
+@noThrow
+void pop(struct BtrcShimWindow* w) {
+    struct BtrcWaylandMenuLevel* level = w->applicationMenu;
+    w->applicationMenu = level->parent;
+    btrcWaylandWindowCloseMenuLevel(w->native);
+    free(level);
+}
+
+@noThrow
+bool btrcWaylandDismissMenu(struct BtrcShimWindow* w, bool notify) {
+    if (w->applicationMenu == null) { return true; }
+    struct BtrcShimMenu* tree = w->applicationMenu->menu;
+    while (w->applicationMenu != null) { pop(w); }
+    if (!tree->bar) { tree->platform = null; }
+    return tree->bar || !notify || queue(w, tree, 0);
+}
+
+@noThrow
+bool dismissed(void* owner) {
+    struct BtrcWaylandMenuLevel* level = (struct BtrcWaylandMenuLevel*)owner;
+    return btrcWaylandDismissMenu(level->window, true);
+}
+
+@noThrow
+bool choose(struct BtrcShimWindow* w, struct BtrcShimMenu* tree, int id) {
+    return queue(w, tree, id) && btrcWaylandDismissMenu(w, true);
+}
+
+@noThrow
+void fill(struct BtrcWaylandControlCanvas* canvas, int left, int top, int width, int height, unsigned char tone) {
+    int scale = (int)canvas->scale;
+    int x0 = left * scale;
+    int y0 = top * scale;
+    int x1 = (left + width) * scale;
+    int y1 = (top + height) * scale;
+    if (x0 < 0) { x0 = 0; }
+    if (y0 < 0) { y0 = 0; }
+    if (x1 > canvas->width) { x1 = canvas->width; }
+    if (y1 > canvas->height) { y1 = canvas->height; }
+    for (int y = y0; y < y1; y++) {
+        for (int x = x0; x < x1; x++) {
+            unsigned char* p = canvas->rgba + ((size_t)y * (size_t)canvas->width + (size_t)x) * (size_t)4;
+            p[0] = tone;
+            p[1] = tone;
+            p[2] = tone;
+            p[3] = 255;
+        }
+    }
+}
+
+@noThrow
+double label(void* font, struct BtrcWaylandControlCanvas* canvas, const char* text, double x, double y,
+                    double maxWidth, unsigned char ink) {
+    if (text == null || text[0] == 0) { return 0; }
+    void* run =
+        btrcSystemTextShapeLine(font, text, maxWidth, maxWidth > 0 ? BTRC_TEXT_ELLIPSIZE_END : BTRC_TEXT_UNBOUNDED);
+    if (run == null) { return 0; }
+    double advance = btrcSystemTextAdvance(run);
+    if (canvas != null) {
+        unsigned char color[4] = {ink, ink, ink, 255};
+        double baseline = y + (ROW_HEIGHT + btrcSystemTextAscent(run) - btrcSystemTextDescent(run)) / 2.0;
+        btrcWaylandPaintTextRun(canvas, run, x, baseline, color);
+    }
+    btrcSystemTextCloseRun(run);
+    return advance;
+}
+
+@noThrow
+struct BtrcWaylandControlCanvas canvasFor(uint32_t* pixels, int width, int height, int scale, bool dark) {
+    struct BtrcWaylandRect frame = {0, 0, (double)width / scale, (double)height / scale};
+    struct BtrcWaylandControlCanvas canvas = {};
+    canvas.rgba = (unsigned char*)pixels;
+    canvas.width = width;
+    canvas.height = height;
+    canvas.frame = frame;
+    canvas.clip = frame;
+    canvas.scale = scale;
+    canvas.dark = dark;
+    return canvas;
+}
+
+@noThrow
+void pack(struct BtrcWaylandControlCanvas* c) {
+    for (size_t i = 0; i < (size_t)c->width * (size_t)c->height; i++) {
+        unsigned char* p = c->rgba + i * (size_t)4;
+        ((uint32_t *)c->rgba)[i] = 0xff000000u | ((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | p[2];
+    }
+}
+
+@noThrow
+bool render(struct BtrcWaylandMenuLevel* level, bool opening) {
+    struct BtrcWaylandWindow* w = level->window->native;
+    int scale = w->scale;
+    if (scale < 1 || (long long)level->width * scale > 2147483647LL || (long long)level->height * scale > 2147483647LL) { return false; }
+    int width = level->width * scale;
+    int height = level->height * scale;
+    if ((long long)width * height > 2147483647LL / 4LL) { return false; }
+    size_t count = (size_t)width * (size_t)height;
+    uint32_t* pixels = (uint32_t*)malloc(count * (size_t)4);
+    void* font = btrcSystemTextOpenDefaultFont(14, scale, false);
+    if (font == null || pixels == null) {
+        free(pixels);
+        btrcSystemTextCloseFont(font);
+        return false;
+    }
+    struct BtrcWaylandControlCanvas c = canvasFor(pixels, width, height, scale, btrcWaylandWindowDark(level->window));
+    fill(&c, 0, 0, level->width, level->height, c.dark ? 48 : 248);
+    for (int i = 0; i < level->visible; i++) {
+        int row = level->first + i;
+        struct BtrcShimMenuItem* item = &level->menu->items[level->rows[row]];
+        int y = MARGIN + i * ROW_HEIGHT;
+        if (item->kind == BTRC_MENU_SEPARATOR) {
+            fill(&c, 8, y + ROW_HEIGHT / 2, level->width - 16, 1, c.dark ? 105 : 175);
+            continue;
+        }
+        bool selected = row == level->selected;
+        if (selected) { fill(&c, 2, y, level->width - 4, ROW_HEIGHT, c.dark ? 92 : 205); }
+        unsigned char ink = item->enabled ? (c.dark ? 250 : 30) : (c.dark ? 145 : 118);
+        const char* suffix = item->shortcut;
+        if (item->kind == BTRC_MENU_SUBMENU) { suffix = "›"; }
+        double end = label(font, null, suffix, 0, 0, 0, ink);
+        if (end > level->width * 0.45) { end = level->width * 0.45; }
+        label(font, &c, suffix, level->width - end - 10, y, end, ink);
+        label(font, &c, item->title, 26, y, fmax(1, level->width - end - 48), ink);
+        if (item->checked) { label(font, &c, "✓", 6, y, 18, ink); }
+    }
+    pack(&c);
+    bool ok = opening ? openMenu(w, level->parent != null, level->x, level->y, level->anchorWidth,
+                                 level->anchorHeight, level->width, level->height, pixels, count, level)
+                      : btrcWaylandWindowUpdateMenu(w, pixels, count);
+    free(pixels);
+    btrcSystemTextCloseFont(font);
+    return ok;
+}
+
+@noThrow
+bool openLevel(struct BtrcShimWindow* w, struct BtrcShimMenu* tree, int parent, int x, int y, int aw, int ah, bool nested) {
+    if (!nested) {
+        if (!btrcWaylandDismissMenu(w, true) || !btrcWaylandSelectClose(w->menu, true, false)) { return false; }
+        w->tooltipTarget = null;
+        w->tooltipAt = 0;
+    }
+    int count = 0;
+    for (int i = 0; i < tree->count; i++) {
+        if (tree->items[i].parent == parent) { count++; }
+    }
+    if ((size_t)count > ((~(size_t)0) - sizeof(struct BtrcWaylandMenuLevel)) / sizeof(int)) { return false; }
+    struct BtrcWaylandMenuLevel* l = (struct BtrcWaylandMenuLevel*)calloc(1, sizeof(struct BtrcWaylandMenuLevel) + (size_t)count * sizeof(int));
+    void* font = btrcSystemTextOpenDefaultFont(14, 1, false);
+    if (l == null || font == null) {
+        free(l);
+        btrcSystemTextCloseFont(font);
+        return false;
+    }
+    l->rows = (int*)(l + 1);
+    l->window = w;
+    l->menu = tree;
+    l->parent = w->applicationMenu;
+    l->selected = -1;
+    l->pressed = -1;
+    l->x = x;
+    l->y = y;
+    l->anchorWidth = aw;
+    l->anchorHeight = ah;
+    double width = 96;
+    for (int i = 0; i < tree->count; i++) {
+        struct BtrcShimMenuItem* item = &tree->items[i];
+        if (item->parent != parent) { continue; }
+        l->rows[l->count] = i;
+        l->count++;
+        width = fmax(width,
+                     48 + label(font, null, item->title, 0, 0, 0, 0) + label(font, null, item->shortcut, 0, 0, 0, 0));
+    }
+    btrcSystemTextCloseFont(font);
+    l->width = (int)fmin(fmax(64, w->native->width), ceil(width));
+    l->visible = (int)fmin(count, fmax(1, (w->native->height - 2 * MARGIN) / (double)ROW_HEIGHT));
+    l->height = 2 * MARGIN + ROW_HEIGHT * l->visible;
+    if (!render(l, true)) {
+        free(l);
+        return false;
+    }
+    w->applicationMenu = l;
+    if (!tree->bar) { tree->platform = w; }
+    return true;
+}
+
+@noThrow
+bool selectable(const struct BtrcWaylandMenuLevel* l, int index) {
+    if (index < 0 || index >= l->count) { return false; }
+    const struct BtrcShimMenuItem* item = &l->menu->items[l->rows[index]];
+    return item->enabled && item->kind != BTRC_MENU_SEPARATOR;
+}
+
+@noThrow
+bool selectRow(struct BtrcWaylandMenuLevel* l, int row) {
+    while (l->window->applicationMenu != l) { pop(l->window); }
+    if (l->selected == row) { return true; }
+    l->selected = row;
+    if (row >= 0 && row < l->first) { l->first = row; }
+    if (row >= l->first + l->visible) { l->first = row - l->visible + 1; }
+    return render(l, false);
+}
+
+@noThrow
+bool step(struct BtrcWaylandMenuLevel* l, int direction) {
+    int row = l->selected;
+    if (row < 0 && direction < 0) { row = 0; }
+    for (int i = 0; i < l->count; i++) {
+        row += direction;
+        if (row < 0) { row = l->count - 1; }
+        if (row >= l->count) { row = 0; }
+        if (selectable(l, row)) { return selectRow(l, row); }
+    }
+    return true;
+}
+
+@noThrow
+bool activate(struct BtrcWaylandMenuLevel* l, int row, bool keyboard) {
+    if (!selectable(l, row)) { return true; }
+    int index = l->rows[row];
+    const struct BtrcShimMenuItem* item = &l->menu->items[index];
+    if (item->kind == BTRC_MENU_ACTION) { return choose(l->window, l->menu, item->id); }
+    if (item->kind == BTRC_MENU_STANDARD_EDIT) { return btrcWaylandSceneStandardEdit(l->window, item->id) && btrcWaylandDismissMenu(l->window, true); }
+    if (!openLevel(l->window, l->menu, index + 1, 0, MARGIN + (row - l->first) * ROW_HEIGHT, l->width, ROW_HEIGHT, true)) { return false; }
+    return !keyboard || step(l->window->applicationMenu, 1);
+}
+
+@noThrow
+bool popupInput(void* owner, const struct BtrcShimEvent* e) {
+    struct BtrcWaylandMenuLevel* l = (struct BtrcWaylandMenuLevel*)owner;
+    if (e->type == BTRC_SHIM_EVENT_MOUSE_WHEEL) {
+        int first = l->first + (e->wheelY < 0 ? 1 : -1);
+        if (first < 0 || first + l->visible > l->count) { return true; }
+        while (l->window->applicationMenu != l) { pop(l->window); }
+        l->first = first;
+        l->pressed = -1;
+        l->selected = -1;
+        return render(l, false);
+    }
+    if (e->x < 0 || e->x >= l->width || e->y < MARGIN || e->y >= l->height - MARGIN) { return true; }
+    int row = l->first + (int)((e->y - MARGIN) / (double)ROW_HEIGHT);
+    if (e->type == BTRC_SHIM_EVENT_MOUSE_MOTION || e->type == BTRC_SHIM_EVENT_WINDOW_MOUSE_ENTER) {
+        if (!selectable(l, row) || l->selected == row) { return true; }
+        return selectRow(l, row);
+    }
+    if (e->button != 1 || !selectable(l, row)) { return true; }
+    if (e->type == BTRC_SHIM_EVENT_MOUSE_BUTTON_DOWN) {
+        l->pressed = row;
+        return selectRow(l, row);
+    }
+    return e->type != BTRC_SHIM_EVENT_MOUSE_BUTTON_UP || l->pressed != row || activate(l, row, false);
+}
+
+@noThrow
+int barLayout(struct BtrcWaylandWindow* w, struct BtrcWaylandControlCanvas* canvas, int x, int* left, int* width) {
+    struct BtrcShimMenu* applicationBar = getApplicationBar();
+    if (applicationBar == null) { return -1; }
+    void* font = btrcSystemTextOpenDefaultFont(14, w->scale, false);
+    if (font == null) { return -1; }
+    int at = 0;
+    int found = -1;
+    for (int i = 0; i < applicationBar->count && at < w->width; i++) {
+        const struct BtrcShimMenuItem* item = &applicationBar->items[i];
+        if (item->parent != 0) { continue; }
+        int size = 20 + (int)fmin(w->width, ceil(label(font, null, item->title, 0, 0, 0, 0)));
+        if (canvas != null) { label(font, canvas, item->title, at + 10, 1, size - 20, canvas->dark ? 246 : 32); }
+        if (x >= at && x < at + size) {
+            if (left != null) { *left = at; }
+            if (width != null) { *width = size; }
+            found = i;
+            break;
+        }
+        at += size;
+    }
+    btrcSystemTextCloseFont(font);
+    return found;
+}
+
+@noThrow
+bool paintBar(struct BtrcWaylandWindow* w, uint32_t* pixels, int width, int height, int scale) {
+    bool dark = btrcWaylandSceneDark();
+    for (struct BtrcShimWindow* sw = btrcWaylandPlatformWindows(); sw != null; sw = sw->next) {
+        if (sw->native == w) {
+            dark = btrcWaylandWindowDark(sw);
+            break;
+        }
+    }
+    struct BtrcWaylandControlCanvas c = canvasFor(pixels, width, height, scale, dark);
+    fill(&c, 0, 0, w->width, BAR_HEIGHT, c.dark ? 53 : 244);
+    fill(&c, 0, BAR_HEIGHT - 1, w->width, 1, c.dark ? 75 : 186);
+    barLayout(w, &c, -1, null, null);
+    pack(&c);
+    return true;
+}
+
+@noThrow
+bool btrcWaylandAttachMenuBar(struct BtrcShimWindow* w) {
+    return attachMenuBar(w->native, getApplicationBar() != null ? BAR_HEIGHT : 0);
+}
+
+@noThrow
+bool shortcut(const struct BtrcShimMenu* tree, const struct BtrcShimMenuItem* item, const struct BtrcShimEvent* e) {
+    if ((item->kind != BTRC_MENU_ACTION && item->kind != BTRC_MENU_STANDARD_EDIT) || !item->enabled || item->key[0] == 0 || item->modifiers != e->modifiers) { return false; }
+    for (int p = item->parent; p != 0; p = tree->items[p - 1].parent) {
+        if (!tree->items[p - 1].enabled) { return false; }
+    }
+    if (item->key[1] == 0) { return e->scancode < 128 && toupper((int)e->scancode) == toupper((unsigned char)item->key[0]); }
+    if (e->key == BTRC_SHIM_KEY_ESCAPE) { return strcmp(item->key, "Escape") == 0; }
+    if (e->key == BTRC_SHIM_KEY_RETURN || e->key == BTRC_SHIM_KEY_KP_ENTER) { return strcmp(item->key, "Enter") == 0; }
+    if (e->key == BTRC_SHIM_KEY_SPACE) { return strcmp(item->key, "Space") == 0; }
+    if (e->key == BTRC_SHIM_KEY_LEFT) { return strcmp(item->key, "Left") == 0; }
+    if (e->key == BTRC_SHIM_KEY_RIGHT) { return strcmp(item->key, "Right") == 0; }
+    if (e->key == BTRC_SHIM_KEY_UP) { return strcmp(item->key, "Up") == 0; }
+    if (e->key == BTRC_SHIM_KEY_DOWN) { return strcmp(item->key, "Down") == 0; }
+    if (e->key == BTRC_SHIM_KEY_TAB) { return strcmp(item->key, "Tab") == 0; }
+    if (e->key == BTRC_SHIM_KEY_BACKSPACE) { return strcmp(item->key, "Backspace") == 0; }
+    if (e->key == BTRC_SHIM_KEY_DELETE) { return strcmp(item->key, "Delete") == 0; }
+    if (e->key == BTRC_SHIM_KEY_HOME) { return strcmp(item->key, "Home") == 0; }
+    if (e->key == BTRC_SHIM_KEY_END) { return strcmp(item->key, "End") == 0; }
+    if (e->key == BTRC_SHIM_KEY_PAGE_UP) { return strcmp(item->key, "PageUp") == 0; }
+    if (e->key == BTRC_SHIM_KEY_PAGE_DOWN) { return strcmp(item->key, "PageDown") == 0; }
+    return false;
+}
+
+@noThrow
+bool btrcWaylandApplicationMenuInput(struct BtrcShimWindow* w, const struct BtrcShimEvent* e, bool* handled) {
+    struct BtrcShimMenu* applicationBar = getApplicationBar();
+    struct BtrcWaylandMenuLevel* l = w->applicationMenu;
+    bool key = e->type == BTRC_SHIM_EVENT_KEY_DOWN || e->type == BTRC_SHIM_EVENT_KEY_UP;
+    bool press = e->type == BTRC_SHIM_EVENT_MOUSE_BUTTON_DOWN ||
+                 (e->type == BTRC_SHIM_EVENT_TOUCH && e->touchPhase == BTRC_SHIM_TOUCH_BEGAN);
+    if (e->type == BTRC_SHIM_EVENT_WINDOW_FOCUS_LOST || e->type == BTRC_SHIM_EVENT_WINDOW_HIDDEN) { return btrcWaylandDismissMenu(w, true); }
+    if (key && l != null) {
+        *handled = true;
+        if (e->down == 0) { return true; }
+        if (e->key == BTRC_SHIM_KEY_ESCAPE) { return btrcWaylandDismissMenu(w, true); }
+        if (e->key == BTRC_SHIM_KEY_DOWN || e->key == BTRC_SHIM_KEY_UP) { return step(l, e->key == BTRC_SHIM_KEY_DOWN ? 1 : -1); }
+        if (e->key == BTRC_SHIM_KEY_LEFT && l->parent != null) {
+            pop(w);
+            return true;
+        }
+        if (e->key == BTRC_SHIM_KEY_RETURN || e->key == BTRC_SHIM_KEY_KP_ENTER ||
+            (e->key == BTRC_SHIM_KEY_RIGHT && selectable(l, l->selected) &&
+             l->menu->items[l->rows[l->selected]].kind == BTRC_MENU_SUBMENU)) {
+            return activate(l, l->selected, true);
+        }
+        return true;
+    }
+    if (key && applicationBar != null && e->down != 0 && e->repeat == 0) {
+        for (int i = 0; i < applicationBar->count; i++) {
+            if (shortcut(applicationBar, &applicationBar->items[i], e)) {
+                *handled = true;
+                if (applicationBar->items[i].kind == BTRC_MENU_STANDARD_EDIT) { return btrcWaylandSceneStandardEdit(w, applicationBar->items[i].id); }
+                return queue(w, applicationBar, applicationBar->items[i].id);
+            }
+        }
+    }
+    if (key || e->type == BTRC_SHIM_EVENT_TEXT_INPUT || e->type == BTRC_SHIM_EVENT_TEXT_EDITING) {
+        *handled = l != null;
+        return true;
+    }
+    if (applicationBar != null && e->y < 0 && e->y >= -BAR_HEIGHT) {
+        *handled = true;
+        if (!press) { return true; }
+        int x = 0;
+        int width = 0;
+        int i = barLayout(w->native, null, (int)e->x, &x, &width);
+        if (i < 0 || !applicationBar->items[i].enabled) { return btrcWaylandDismissMenu(w, true); }
+        if (applicationBar->items[i].kind == BTRC_MENU_ACTION) { return choose(w, applicationBar, applicationBar->items[i].id); }
+        if (applicationBar->items[i].kind == BTRC_MENU_STANDARD_EDIT) { return btrcWaylandSceneStandardEdit(w, applicationBar->items[i].id) && btrcWaylandDismissMenu(w, true); }
+        return openLevel(w, applicationBar, i + 1, x, -BAR_HEIGHT, width, BAR_HEIGHT, false);
+    }
+    if (l != null) {
+        *handled = true;
+        if (press) { return btrcWaylandDismissMenu(w, true); }
+    }
+    return true;
+}
+
+@noThrow
+bool btrcShimHasMenuBar() { return true; }
+@noThrow
+bool btrcShimHasContextMenus() { return true; }
+
+@noThrow
+bool btrcShimMenuPresent(struct BtrcShimMenu* tree, struct BtrcShimWindow* w, double x, double y) {
+    if (tree == null) { return false; }
+    if (!tree->bar) {
+        if (w == null || !isfinite(x) || !isfinite(y)) { return false; }
+        return openLevel(w, tree, 0, (int)fmax(0, fmin(w->native->width, x)), (int)fmax(0, fmin(w->native->height, y)),
+                         1, 1, false);
+    }
+    struct BtrcShimMenu* applicationBar = getApplicationBar();
+    if (applicationBar != null && applicationBar != tree) { btrcShimMenuDismiss(applicationBar); }
+    setApplicationBar(tree);
+    for (struct BtrcShimWindow* window = btrcWaylandPlatformWindows(); window != null; window = window->next) {
+        if (!btrcWaylandAttachMenuBar(window)) {
+            btrcShimMenuDismiss(tree);
+            return false;
+        }
+    }
+    return true;
+}
+
+@noThrow
+void btrcShimMenuDismiss(struct BtrcShimMenu* tree) {
+    if (tree == getApplicationBar()) {
+        setApplicationBar(null);
+        for (struct BtrcShimWindow* w = btrcWaylandPlatformWindows(); w != null; w = w->next) {
+            if (w->applicationMenu != null && w->applicationMenu->menu == tree) { btrcWaylandDismissMenu(w, false); }
+            btrcWaylandAttachMenuBar(w);
+        }
+    } else if (tree != null && tree->platform != null) {
+        btrcWaylandDismissMenu((struct BtrcShimWindow*)tree->platform, false);
+    }
+}

@@ -340,6 +340,8 @@ def test_macos_panel_and_progress_controls(
     if fixture_name == "controls/macos/NativeSearch":
         for name in ("SearchProbe.h", "SearchProbe.m"):
             (root / name).write_text((REPO / "tests/native/gui/controls/macos" / name).read_text())
+        for name in ("UI2MacOSSelect.h", "UI2MacOSSelect.m"):
+            (root / name).write_text((REPO / "tests/native/gui/ui2/probes/macos" / name).read_text())
         manifest = root / "btrc.toml"
         manifest.write_text(
             manifest.read_text() + '\n[[native.bindings]]\nmodule = "Main"\nheader = "SearchProbe.h"\n'
@@ -353,6 +355,10 @@ def test_macos_panel_and_progress_controls(
             '"NSFocusRingTypeNone", "NSFocusRingTypeExterior", "NSControlSizeSmall", '
             '"NSControlSizeRegular", "NSControlSizeLarge", "+[NSFont systemFontSizeForControlSize:]"]\n'
             '[[native.sources]]\npath = "SearchProbe.m"\nlanguage = "objective-c"\nstandard = "c11"\n'
+            '[[native.bindings]]\nmodule = "Main"\nheader = "UI2MacOSSelect.h"\n'
+            'language = "objective-c"\nstandard = "c11"\nos = ["macos"]\n'
+            'symbols = ["+[BTRCUI2SelectProbe choose:index:]"]\n'
+            '[[native.sources]]\npath = "UI2MacOSSelect.m"\nlanguage = "objective-c"\nstandard = "c11"\n'
         )
     if fixture_name in {"controls/macos/WindowToolbar", "controls/macos/ToolbarFind"}:
         for name in ("ToolbarProbe.h", "ToolbarProbe.m"):

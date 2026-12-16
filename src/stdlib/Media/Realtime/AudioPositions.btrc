@@ -40,9 +40,7 @@ class AudioPositions {
 
 	@realtime
 	private class Atomic<long long>* at(struct AudioPositionView view, int cell) {
-		if (cell < 0 || (size_t)cell >= view._cells.count) { return null; }
-		Atomic<long long>* cells = (Atomic<long long>*)OwnedBuffers.borrow(&view._cells, sizeof(Atomic<long long>));
-		return cells == null ? null : &cells[cell];
+		return cell < 0 ? null : AtomicBuffer<long long>.cell(&view._cells, (size_t)cell);
 	}
 
 	/// Empty views and invalid cells return zero.

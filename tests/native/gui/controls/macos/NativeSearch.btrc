@@ -5,6 +5,7 @@ import Library.UI.Native;
 import Library.UI.Native.ControlEvents;
 import Library.UI.Native.IContainer;
 import Library.UI.Native.ISegmentedControl;
+import Library.UI.Native.ISelect;
 import Library.UI.Native.IView;
 import Library.UI.Native.MacOS.MacOSView;
 import Library.UI.Native.MacOS.MacOSViewState;
@@ -35,7 +36,8 @@ NSView mountedControl(IView control) {
 
 class FormSelection implements ISegmentedControlHandler {
 	public int choice = -1;
-	public @ui void segmentSelected(int index) { self.choice = index; }
+	public int calls = 0;
+	public @ui void segmentSelected(int index) { self.choice = index; self.calls++; }
 }
 
 void nativeSegments(IContainer host) {
@@ -55,6 +57,55 @@ void nativeSegments(IContainer host) {
 	host.detach(segments);
 	Expect.isTrue(segments.close() == CALLBACK_CANCELLATION_COMPLETE && !registration.isOpen(), "detaching permits full target shutdown");
 	scope.cancel();
+}
+
+void adaptiveChoice(IContainer host, IMacOSView source) {
+	var scope = CallbackScope();
+	var receiver = FormSelection();
+	var choice = NativeChoice("Channel", ["Red", "Green", "Blue"], 0, receiver, scope);
+	host.attach(choice.root());
+	var segments = (ISegmentedControl?)choice.root().childAt(0);
+	var menu = (ISelect?)choice.root().childAt(1);
+	if (segments == null || menu == null) { throw "Expected native choice controls"; }
+	var popup = (NSPopUpButton?)mountedControl(menu);
+	if (popup == null) { throw "Expected an AppKit pop-up"; }
+	double wide = segments.fittingWidth();
+	double narrow = wide - 1.0;
+	double height = choice.fit(wide);
+	choice.root().arrange(0.0, 40.0, wide, height);
+	var tree = choice.root().treeRevision();
+	// AppKit may disallow keyboard navigation for these controls.
+	bool focused = GUI.requestFocus(segments);
+	choice.fit(narrow);
+	if (focused) { Expect.isTrue(GUI.hasFocus(menu), "the compact control inherits keyboard focus"); }
+	BTRCUI2SelectProbe.choose(popup, 1L);
+	Expect.isTrue(menu.selectedIndex() == 1 && choice.selectedIndex() == 0 && receiver.calls == 0, "the native selection awaits delivery");
+	bool menuFocused = GUI.hasFocus(menu);
+	choice.fit(wide);
+	if (menuFocused) { Expect.isTrue(GUI.hasFocus(segments), "the expanded control inherits keyboard focus"); }
+	choice.fit(narrow);
+	dispatchSearch(source);
+	Expect.isTrue(menu.selectedIndex() == 0 && choice.selectedIndex() == 0 && receiver.calls == 0, "returning to compact does not revive a pending action");
+	BTRCUI2SelectProbe.choose(popup, 2L);
+	dispatchSearch(source);
+	Expect.isTrue(receiver.calls == 1 && receiver.choice == 2 && choice.selectedIndex() == 2, "a new choice still commits once");
+
+	var sibling = GUI.createTextField("Draft");
+	host.attach(sibling);
+	sibling.arrange(0.0, 80.0, 140.0, height);
+	sibling.focus();
+	Expect.isTrue(GUI.hasFocus(sibling));
+	choice.fit(wide);
+	choice.fit(narrow);
+	choice.setItems("Canal", ["Rouge", "Vert", "Bleu"], 2);
+	choice.fit(segments.fittingWidth());
+	Expect.isTrue(GUI.hasFocus(sibling) && sibling.text() == "Draft", "layout changes leave other editors alone");
+	Expect.isTrue(tree == choice.root().treeRevision() && receiver.calls == 1 && segments.selectedIndex() == 2, "reflow keeps both controls and the committed choice");
+	scope.cancel();
+	host.detach(choice.root());
+	choice.root().close();
+	host.detach(sibling);
+	sibling.close();
 }
 
 void nativeForm(IContainer host) {
@@ -145,6 +196,7 @@ int main() {
 	var root = (IMacOSView?)host;
 	if (root == null) { throw "Missing native search host"; }
 	root.stateNode().windowChanged(true, WINDOW_EXPOSURE_EXPOSED);
+	adaptiveChoice(host, root);
 	Expect.isTrue(editor.stateNode().effectiveEligible(), "hidden fixture admits search input");
 	double height = search.fittingHeight();
 	Expect.isTrue(height >= field.fittingHeight() && search.fittingWidth() >= minimum);

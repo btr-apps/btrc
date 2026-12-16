@@ -1,0 +1,40 @@
+//! Geometry and pixel formats for GTK controls. GTK supplies the themed
+//! drawing context and owns surfaces, textures and widget lifetimes.
+
+@noThrow double fmin(double first, double second);
+@noThrow void cairo_new_sub_path(void* context);
+@noThrow void cairo_arc(void* context, double x, double y, double radius, double first, double last);
+@noThrow void cairo_rectangle(void* context, double x, double y, double width, double height);
+@noThrow void cairo_close_path(void* context);
+
+@noThrow
+void roundedRectangle(void* context, double x, double y, double width, double height, double radius) {
+	radius = fmin(radius, fmin(width, height) * 0.5);
+	if (radius <= 0.0) {
+		cairo_rectangle(context, x, y, width, height);
+		return;
+	}
+	double quarter = 1.57079632679489661923;
+	cairo_new_sub_path(context);
+	cairo_arc(context, x + width - radius, y + radius, radius, -quarter, 0.0);
+	cairo_arc(context, x + width - radius, y + height - radius, radius, 0.0, quarter);
+	cairo_arc(context, x + radius, y + height - radius, radius, quarter, 2.0 * quarter);
+	cairo_arc(context, x + radius, y + radius, radius, 2.0 * quarter, 3.0 * quarter);
+	cairo_close_path(context);
+}
+
+// Convert tightly packed straight RGBA to Cairo's native-endian ARGB32.
+@noThrow
+void premultiplyPicture(const unsigned char* source, unsigned char* base, int stride, int width, int height) {
+	for (int row = 0; row < height; row++) {
+		uint32_t* destination = (uint32_t*)(void*)(base + (size_t)row * (size_t)stride);
+		for (int column = 0; column < width; column++) {
+			unsigned int alpha = source[3];
+			unsigned int red = (source[0] * alpha + 127u) / 255u;
+			unsigned int green = (source[1] * alpha + 127u) / 255u;
+			unsigned int blue = (source[2] * alpha + 127u) / 255u;
+			destination[column] = (uint32_t)((alpha << 24) | (red << 16) | (green << 8) | blue);
+			source = source + 4;
+		}
+	}
+}

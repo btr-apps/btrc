@@ -176,14 +176,16 @@ class Bidi {
 		Vector<int> offsets = [];
 		Vector<int> codes = [];
 		Vector<int> types = [];
+		int length = text.length;
 		int at = 0;
-		while (at < text.length) {
+		while (at < length) {
 			offsets.push(at);
-			int cp = UTF8.decode(text, text.length, &at);
-			codes.push(cp);
-			types.push((int)CharacterProperties.bidiClass(cp));
+			var scalar = UTF8.scalarAt(text, length, at);
+			codes.push(scalar.codePoint);
+			types.push((int)CharacterProperties.bidiClass(scalar.codePoint));
+			at += scalar.width == 0 ? 1 : scalar.width;
 		}
-		offsets.push(text.length);
+		offsets.push(length);
 		int count = codes.length;
 		int paragraph = direction == TEXT_DIRECTION_RIGHT_TO_LEFT ? 1 : 0;
 		if (direction == TEXT_DIRECTION_AUTO && Bidi.firstStrong(types, 0, false) == 1) { paragraph = 1; }

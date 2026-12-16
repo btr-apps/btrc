@@ -8,7 +8,6 @@
 #include <amidi/AMidi.h>
 #include <jni.h>
 #include <pthread.h>
-#include <stdio.h>
 #include <time.h>
 
 static struct {
@@ -78,12 +77,6 @@ static int leave(Call *call) {
 int btrcPlatformMidiBackend(void) { return BTRC_MIDI_BACKEND_AMIDI; }
 int btrcPlatformMidiVirtualPorts(void) { return 0; }
 
-unsigned long long btrcPlatformMidiNow(void) {
-    struct timespec now;
-    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return 0ULL;
-    return (unsigned long long)now.tv_sec * 1000000000ULL + (unsigned long long)now.tv_nsec;
-}
-
 unsigned long long btrcPlatformMidiChanges(void) { return atomic_load(&changes); }
 
 int btrcPlatformMidiStart(void) {
@@ -106,8 +99,20 @@ void btrcPlatformMidiStop(void) {
 
 /* ── devices ────────────────────────────────────────────────────────────── */
 
+static int amRows(void *inventory, const char *id, BtrcMidiDeviceRow *found);
+static int amDevice(int deviceId, void *handle);
+static int amConnect(void *handle, int number, int input);
+static void amStop(void *handle);
+static void amRelease(void *port);
+static int amReader(void *port, void *owner);
+static int amStopping(void *port);
+static int amRead(void *port, unsigned char *bytes, size_t capacity, size_t *count, int64_t *stamp);
+static void amIdle(void);
+static int amSend(void *port, const unsigned char *bytes, size_t length);
+
 /* Copies one string of the bridge's list and frees its local reference. */
-static int copyElement(JNIEnv *env, jobjectArray list, jsize index, char *target, size_t size) {
+static int amElement(void *context, void *list, int index, char *target, size_t size) {
+    JNIEnv *env = context;
     jstring text = (jstring)(*env)->GetObjectArrayElement(env, list, index);
     target[0] = '\0';
     if (!text) return !(*env)->ExceptionCheck(env);
@@ -120,7 +125,15 @@ static int copyElement(JNIEnv *env, jobjectArray list, jsize index, char *target
     return characters != NULL;
 }
 
-int btrcPlatformMidiEnumerate(BtrcMidiInventory inventory) {
+#include "AMidiPolicy.generated.h"
+
+unsigned long long btrcPlatformMidiNow(void) {
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return 0ULL;
+    return midiPortTime((unsigned long long)now.tv_sec, (unsigned long long)now.tv_nsec);
+}
+
+static int amRows(void *inventory, const char *id, BtrcMidiDeviceRow *found) {
     Call call = {0};
     JNIEnv *env = enter(&call);
     if (!env) return BTRC_MIDI_UNAVAILABLE;
@@ -129,47 +142,13 @@ int btrcPlatformMidiEnumerate(BtrcMidiInventory inventory) {
     jobjectArray list = method ? (jobjectArray)(*env)->CallStaticObjectMethod(env, bridge.type, method) : NULL;
     if (list && !(*env)->ExceptionCheck(env)) {
         jsize count = (*env)->GetArrayLength(env, list);
-        status = BTRC_MIDI_OK;
-        for (jsize index = 0; index + 4 < count && status == BTRC_MIDI_OK; index += 5) {
-            BtrcMidiDeviceRow row;
-            char direction[8];
-            char isVirtual[8];
-            memset(&row, 0, sizeof row);
-            if (!copyElement(env, list, index, row.id, sizeof row.id) ||
-                !copyElement(env, list, index + 1, row.name, sizeof row.name) ||
-                !copyElement(env, list, index + 2, row.manufacturer, sizeof row.manufacturer) ||
-                !copyElement(env, list, index + 3, direction, sizeof direction) ||
-                !copyElement(env, list, index + 4, isVirtual, sizeof isVirtual)) {
-                status = BTRC_MIDI_FAILED;
-                break;
-            }
-            row.input = strcmp(direction, "in") == 0;
-            row.output = !row.input;
-            row.isVirtual = isVirtual[0] == '1';
-            if (!btrcMidiAppend(inventory, &row)) status = BTRC_MIDI_FAILED;
-        }
+        status = androidMidiRows(env, list, count, inventory, id, found);
     }
     if (!leave(&call) && status == BTRC_MIDI_OK) status = BTRC_MIDI_FAILED;
     return status;
 }
 
-/* Fills `row` with the listed port that has this id. */
-static int findRow(const char *id, BtrcMidiDeviceRow *row) {
-    struct BtrcMidiInventoryStorage inventory = {0};
-    int status = btrcPlatformMidiEnumerate(&inventory);
-    if (status == BTRC_MIDI_OK) {
-        status = BTRC_MIDI_MISSING;
-        for (int index = 0; index < inventory.count; index++) {
-            if (strcmp(inventory.rows[index].id, id) == 0) {
-                *row = inventory.rows[index];
-                status = BTRC_MIDI_OK;
-                break;
-            }
-        }
-    }
-    free(inventory.rows);
-    return status;
-}
+int btrcPlatformMidiEnumerate(BtrcMidiInventory inventory) { return amRows(inventory, NULL, NULL); }
 
 static void closeJava(jobject device) {
     Call call = {0};
@@ -181,128 +160,94 @@ static void closeJava(jobject device) {
     leave(&call);
 }
 
-static void closePort(AndroidPort *port) {
+static void amRelease(void *handle) {
+    AndroidPort *port = handle;
     if (port->receiving) AMidiOutputPort_close(port->receiving);
     if (port->sending) AMidiInputPort_close(port->sending);
     if (port->device) AMidiDevice_release(port->device);
     if (port->java) closeJava(port->java);
-    free(port);
 }
 
-/* Opens the device an `android:<device>:<in|out>:<port>` id names and the
- * port on it. */
-static int openPort(const char *id, int input, BtrcMidiDeviceRow *row, AndroidPort **opened) {
-    int deviceId = -1;
-    int portNumber = -1;
-    char trailing = 0;
-    if (sscanf(id, input ? "android:%d:in:%d%c" : "android:%d:out:%d%c", &deviceId, &portNumber, &trailing) != 2 ||
-        deviceId < 0 || portNumber < 0) {
-        return BTRC_MIDI_MISSING;
-    }
-    int status = findRow(id, row);
-    if (status != BTRC_MIDI_OK) return status;
-    AndroidPort *port = calloc(1, sizeof *port);
-    if (!port) return BTRC_MIDI_FAILED;
+static int amDevice(int deviceId, void *handle) {
+    AndroidPort *port = handle;
     atomic_init(&port->stopping, 0);
     Call call = {0};
     JNIEnv *env = enter(&call);
-    if (!env) {
-        free(port);
-        return BTRC_MIDI_UNAVAILABLE;
-    }
+    if (!env) return BTRC_MIDI_UNAVAILABLE;
     jmethodID method = (*env)->GetStaticMethodID(env, bridge.type, "open", "(I)Landroid/media/midi/MidiDevice;");
     jobject device = method ? (*env)->CallStaticObjectMethod(env, bridge.type, method, (jint)deviceId) : NULL;
-    status = BTRC_MIDI_MISSING;
+    int status = BTRC_MIDI_MISSING;
     if (device && !(*env)->ExceptionCheck(env)) {
         port->java = (*env)->NewGlobalRef(env, device);
-        status = BTRC_MIDI_FAILED;
-        if (port->java && AMidiDevice_fromJava(env, port->java, &port->device) == AMEDIA_OK) {
-            media_status_t result = input ? AMidiOutputPort_open(port->device, portNumber, &port->receiving)
-                                          : AMidiInputPort_open(port->device, portNumber, &port->sending);
-            /* A device's input port admits one writer at a time. */
-            status = result == AMEDIA_OK ? BTRC_MIDI_OK : input ? BTRC_MIDI_FAILED : BTRC_MIDI_BUSY;
-        }
+        status = port->java && AMidiDevice_fromJava(env, port->java, &port->device) == AMEDIA_OK
+                     ? BTRC_MIDI_OK : BTRC_MIDI_FAILED;
     }
     if (!leave(&call) && status == BTRC_MIDI_OK) status = BTRC_MIDI_FAILED;
-    if (status != BTRC_MIDI_OK) {
-        closePort(port);
-        return status;
-    }
-    *opened = port;
-    return BTRC_MIDI_OK;
+    return status;
 }
 
-/* ── input ──────────────────────────────────────────────────────────────── */
+static int amConnect(void *handle, int number, int input) {
+    AndroidPort *port = handle;
+    return input ? AMidiOutputPort_open(port->device, number, &port->receiving) == AMEDIA_OK
+                 : AMidiInputPort_open(port->device, number, &port->sending) == AMEDIA_OK;
+}
 
-/* AMidi has no blocking read, so the reader looks once a millisecond. The
- * framework stamped each message when it arrived, so the wait adds delay and
- * no error to the timestamp. */
 static void *readerThread(void *argument) {
     AndroidPort *port = argument;
-    uint8_t bytes[1024];
-    while (!atomic_load(&port->stopping)) {
-        int32_t opcode = 0;
-        size_t count = 0;
-        int64_t stamp = 0;
-        ssize_t got = AMidiOutputPort_receive(port->receiving, &opcode, bytes, sizeof bytes, &count, &stamp);
-        if (got > 0) {
-            if (opcode == AMIDI_OPCODE_DATA && count > 0) {
-                btrcMidiDeliverBytes(port->owner, bytes, count, stamp > 0 ? (unsigned long long)stamp : btrcPlatformMidiNow());
-            }
-            continue;
-        }
-        struct timespec nap = {0, 1000000};
-        nanosleep(&nap, NULL);
-    }
+    androidMidiRead(port, port->owner);
     return NULL;
 }
 
-int btrcPlatformMidiInputOpen(struct BtrcMidiInputStorage *input, const char *id) {
-    AndroidPort *port = NULL;
-    if (!id) return BTRC_MIDI_UNSUPPORTED;
-    int status = openPort(id, 1, &input->row, &port);
-    if (status != BTRC_MIDI_OK) return status;
-    port->owner = input;
-    if (pthread_create(&port->reader, NULL, readerThread, port) != 0) {
-        closePort(port);
-        return BTRC_MIDI_FAILED;
-    }
-    input->platform = port;
-    return BTRC_MIDI_OK;
+static int amReader(void *handle, void *owner) {
+    AndroidPort *port = handle;
+    port->owner = owner;
+    int status = pthread_create(&port->reader, NULL, readerThread, port);
+    if (status != 0) port->owner = NULL;
+    return status;
 }
 
-void btrcPlatformMidiInputClose(struct BtrcMidiInputStorage *input) {
-    AndroidPort *port = input->platform;
+static int amStopping(void *port) { return atomic_load(&((AndroidPort *)port)->stopping); }
+
+static int amRead(void *handle, unsigned char *bytes, size_t capacity, size_t *count, int64_t *stamp) {
+    AndroidPort *port = handle;
+    int32_t opcode = 0;
+    ssize_t got = AMidiOutputPort_receive(port->receiving, &opcode, bytes, capacity, count, stamp);
+    if (opcode != AMIDI_OPCODE_DATA) *count = 0;
+    return got > 0;
+}
+
+static void amIdle(void) {
+    struct timespec nap = {0, 1000000};
+    nanosleep(&nap, NULL);
+}
+
+int btrcPlatformMidiInputOpen(struct BtrcMidiInputStorage *input, const char *id) {
+    return midiPortOpen(id, 1, input, &input->row, &input->platform, sizeof(AndroidPort));
+}
+
+static void amStop(void *handle) {
+    AndroidPort *port = handle;
+    if (!port->owner) return; /* The open failed before a reader started. */
     atomic_store(&port->stopping, 1);
     pthread_join(port->reader, NULL);
-    closePort(port);
-    input->platform = NULL;
 }
+
+void btrcPlatformMidiInputClose(struct BtrcMidiInputStorage *input) { midiPortClose(&input->platform, 1); }
 
 /* ── output ─────────────────────────────────────────────────────────────── */
 
 int btrcPlatformMidiOutputOpen(struct BtrcMidiOutputStorage *output, const char *id) {
-    AndroidPort *port = NULL;
-    if (!id) return BTRC_MIDI_UNSUPPORTED;
-    int status = openPort(id, 0, &output->row, &port);
-    if (status != BTRC_MIDI_OK) return status;
-    output->platform = port;
-    return BTRC_MIDI_OK;
+    return midiPortOpen(id, 0, NULL, &output->row, &output->platform, sizeof(AndroidPort));
 }
 
-void btrcPlatformMidiOutputClose(struct BtrcMidiOutputStorage *output) {
-    closePort(output->platform);
-    output->platform = NULL;
+void btrcPlatformMidiOutputClose(struct BtrcMidiOutputStorage *output) { midiPortClose(&output->platform, 0); }
+
+static int amSend(void *handle, const unsigned char *bytes, size_t length) {
+    AndroidPort *port = handle;
+    return AMidiInputPort_send(port->sending, bytes, length) < 0 ? -1 : 0;
 }
 
 int btrcPlatformMidiOutputSend(struct BtrcMidiOutputStorage *output, const BtrcMidiRecord *records, unsigned count,
                                int flush) {
-    (void)flush;
-    AndroidPort *port = output->platform;
-    for (unsigned index = 0; index < count; index++) {
-        const BtrcMidiRecord *record = &records[index];
-        if (record->length == 0) continue;
-        if (AMidiInputPort_send(port->sending, record->bytes, record->length) < 0) return BTRC_MIDI_FAILED;
-    }
-    return BTRC_MIDI_OK;
+    return midiPortSend(output->platform, records, count, flush);
 }

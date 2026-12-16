@@ -8,14 +8,44 @@
 
 #include <math.h>
 #include <stdlib.h>
-#include <string.h>
 
-/* The slider a person is dragging, the one whose drag Escape ended, the
- * select whose list is open, and the text field the keyboard is in. */
-static BtrcUIKitControl* btrcUIKitDragging;
-static BtrcUIKitControl* btrcUIKitCancelled;
-static BtrcUIKitControl* btrcUIKitOpened;
-static BtrcUIKitControl* btrcUIKitEditing;
+static void uikitControlEvent(void* control, unsigned int type, int data, double value) {
+	btrcUIKitPushControl(control, type, data, value, nil);
+}
+static void uikitSetDrag(void* slider, bool tracking, bool cancelled, double grabbed) {
+	BtrcUIKitControl* control = slider;
+	control->tracking = tracking;
+	control->cancelledDrag = cancelled;
+	control->grabbed = grabbed;
+}
+static void* uikitWindowOf(void* control) {
+	return ((BtrcUIKitControl*)control)->window;
+}
+struct UIKitBox;
+static bool uikitItemEnabled(void* control, int index) {
+	return ((BtrcUIKitControl*)control)->itemEnabled[(NSUInteger)index].boolValue;
+}
+static int uikitPlacementKind(void* context, int index);
+static void uikitDetachMissing(void* context);
+static void uikitOrderSlot(void* context, int index, size_t position);
+static double uikitMeasureItem(void* context, size_t index);
+static void uikitPlaceSlot(void* context, int index, const struct UIKitBox* frame, const struct UIKitBox* clip, const struct UIKitBox* holes, int count);
+#include "UIKitControlsPolicy.generated.h"
+
+static UIKitBox uikitBox(CGRect rect) {
+	return boxInPoints(rect.origin.x, rect.origin.y, rect.size.width, rect.size.height);
+}
+
+static CGRect uikitRect(const UIKitBox* box) {
+	return CGRectMake(box->x, box->y, box->width, box->height);
+}
+
+static UIColor* uikitColor(int red, int green, int blue, int alpha) {
+	UIKitColor color = controlColor(red, green, blue, alpha);
+	return [UIColor colorWithRed:color.red green:color.green blue:color.blue alpha:color.alpha];
+}
+
+static UIKitInteractions btrcUIKitInput;
 
 static void btrcUIKitSelectClose(BtrcUIKitControl* control, BOOL report, BOOL escaped);
 
@@ -32,25 +62,12 @@ static void btrcUIKitSelectClose(BtrcUIKitControl* control, BOOL report, BOOL es
 @interface BtrcUIKitPictureView : UIImageView {
 	UIImage* _sourceImage;
 	CALayer* _cropLayer;
-	BOOL _cropActive;
-	double _cropX;
-	double _cropY;
-	double _cropW;
-	double _cropH;
+	UIKitCrop _crop;
 }
 - (void)btrcSetSourceRectActive:(BOOL)active x:(double)x y:(double)y width:(double)width height:(double)height;
 @end
 
 @implementation BtrcUIKitPictureView
-
-- (instancetype)initWithFrame:(CGRect)frame {
-	self = [super initWithFrame:frame];
-	if (self != nil) {
-		_cropW = 1.0;
-		_cropH = 1.0;
-	}
-	return self;
-}
 
 - (void)dealloc {
 	[_cropLayer removeFromSuperlayer];
@@ -62,7 +79,7 @@ static void btrcUIKitSelectClose(BtrcUIKitControl* control, BOOL report, BOOL es
 - (UIImage*)image { return _sourceImage; }
 
 - (void)btrcSyncCropLayer {
-	if (!_cropActive) {
+	if (!_crop.active) {
 		if (_cropLayer != nil) {
 			[CATransaction begin];
 			[CATransaction setDisableActions:YES];
@@ -86,17 +103,11 @@ static void btrcUIKitSelectClose(BtrcUIKitControl* control, BOOL report, BOOL es
 		_cropLayer.contents = nil;
 	} else {
 		_cropLayer.contents = (id)cg;
-		double srcW = (double)CGImageGetWidth(cg) * _cropW;
-		double srcH = (double)CGImageGetHeight(cg) * _cropH;
-		CGRect bounds = self.bounds;
-		if (srcW > 0.0 && srcH > 0.0 && bounds.size.width > 0.0 && bounds.size.height > 0.0) {
-			double fit = fmin((double)bounds.size.width / srcW, (double)bounds.size.height / srcH);
-			double tw = srcW * fit;
-			double th = srcH * fit;
-			double tx = ((double)bounds.size.width - tw) * 0.5;
-			double ty = ((double)bounds.size.height - th) * 0.5;
-			_cropLayer.frame = CGRectMake((CGFloat)tx, (CGFloat)ty, (CGFloat)tw, (CGFloat)th);
-			_cropLayer.contentsRect = CGRectMake((CGFloat)_cropX, (CGFloat)_cropY, (CGFloat)_cropW, (CGFloat)_cropH);
+		CGSize size = self.bounds.size;
+		UIKitBox frame = fitCrop(&_crop, CGImageGetWidth(cg), CGImageGetHeight(cg), size.width, size.height);
+		if (frame.width > 0.0 && frame.height > 0.0) {
+			_cropLayer.frame = uikitRect(&frame);
+			_cropLayer.contentsRect = uikitRect(&_crop.source);
 			_cropLayer.hidden = NO;
 		} else {
 			_cropLayer.hidden = YES;
@@ -111,7 +122,7 @@ static void btrcUIKitSelectClose(BtrcUIKitControl* control, BOOL report, BOOL es
 		[_sourceImage release];
 		_sourceImage = image;
 	}
-	if (_cropActive) {
+	if (_crop.active) {
 		[super setImage:nil];
 		[self btrcSyncCropLayer];
 	} else {
@@ -121,31 +132,15 @@ static void btrcUIKitSelectClose(BtrcUIKitControl* control, BOOL report, BOOL es
 
 - (void)layoutSubviews {
 	[super layoutSubviews];
-	if (_cropActive) { [self btrcSyncCropLayer]; }
+	if (_crop.active) { [self btrcSyncCropLayer]; }
 }
 
 - (void)btrcSetSourceRectActive:(BOOL)active x:(double)x y:(double)y width:(double)width height:(double)height {
-	if (!active) {
-		if (!_cropActive) { return; }
-		_cropActive = NO;
-		_cropX = 0.0;
-		_cropY = 0.0;
-		_cropW = 1.0;
-		_cropH = 1.0;
-		[self btrcSyncCropLayer];
-		[super setImage:_sourceImage];
-		return;
-	}
-	if (_cropActive && _cropX == x && _cropY == y && _cropW == width && _cropH == height) { return; }
-	_cropX = x;
-	_cropY = y;
-	_cropW = width;
-	_cropH = height;
-	if (!_cropActive) {
-		_cropActive = YES;
-		[super setImage:nil];
-	}
+	BOOL wasActive = _crop.active;
+	if (!changeCrop(&_crop, active, x, y, width, height)) { return; }
+	if (!wasActive) { [super setImage:nil]; }
 	[self btrcSyncCropLayer];
+	if (!active) { [super setImage:_sourceImage]; }
 }
 
 @end
@@ -153,83 +148,50 @@ static void btrcUIKitSelectClose(BtrcUIKitControl* control, BOOL report, BOOL es
 /* Slots. */
 
 @implementation BtrcUIKitSlot {
-	CGRect _clip;
-	CGRect* _holes;
-	int _holeCount;
+	UIKitMask _region;
+@public
+	bool included;
 }
 
 - (void)dealloc {
-	free(_holes);
+	releaseMask(&_region);
 	[super dealloc];
 }
 
-/* What shows is the clip less the holes, as rectangles that do not overlap:
- * each hole splits what it crosses into the strips around it. */
-- (void)showWithin:(CGRect)clip cutting:(const CGRect*)holes count:(int)count {
-	_clip = clip;
-	free(_holes);
-	_holes = NULL;
-	_holeCount = 0;
-	if (count > 0) {
-		_holes = malloc((size_t)count * sizeof *_holes);
-		if (_holes != NULL) {
-			memcpy(_holes, holes, (size_t)count * sizeof *_holes);
-			_holeCount = count;
-		}
-	}
-	int capacity = 1 + _holeCount * 4;
-	int pieces = 1;
-	CGRect* shown = malloc((size_t)capacity * sizeof *shown);
-	CGRect* next = malloc((size_t)capacity * sizeof *next);
+- (void)applyMask {
 	CGMutablePathRef path = CGPathCreateMutable();
-	if (shown != NULL && next != NULL) {
-		shown[0] = clip;
-		for (int hole = 0; hole < _holeCount; hole++) {
-			int kept = 0;
-			for (int piece = 0; piece < pieces; piece++) {
-				CGRect whole = shown[piece];
-				CGRect cut = CGRectIntersection(whole, _holes[hole]);
-				if (CGRectIsNull(cut) || CGRectIsEmpty(cut)) { next[kept++] = whole; continue; }
-				if (kept + 4 > capacity) {
-					capacity = (kept + 4) * 2;
-					CGRect* grown = realloc(next, (size_t)capacity * sizeof *next);
-					if (grown == NULL) { break; }
-					next = grown;
-				}
-				if (CGRectGetMinY(cut) > CGRectGetMinY(whole)) { next[kept++] = CGRectMake(whole.origin.x, whole.origin.y, whole.size.width, CGRectGetMinY(cut) - CGRectGetMinY(whole)); }
-				if (CGRectGetMaxY(cut) < CGRectGetMaxY(whole)) { next[kept++] = CGRectMake(whole.origin.x, CGRectGetMaxY(cut), whole.size.width, CGRectGetMaxY(whole) - CGRectGetMaxY(cut)); }
-				if (CGRectGetMinX(cut) > CGRectGetMinX(whole)) { next[kept++] = CGRectMake(whole.origin.x, cut.origin.y, CGRectGetMinX(cut) - CGRectGetMinX(whole), cut.size.height); }
-				if (CGRectGetMaxX(cut) < CGRectGetMaxX(whole)) { next[kept++] = CGRectMake(CGRectGetMaxX(cut), cut.origin.y, CGRectGetMaxX(whole) - CGRectGetMaxX(cut), cut.size.height); }
-			}
-			CGRect* grown = realloc(shown, (size_t)capacity * sizeof *shown);
-			if (grown == NULL) { break; }
-			shown = grown;
-			memcpy(shown, next, (size_t)kept * sizeof *shown);
-			pieces = kept;
-		}
-		for (int piece = 0; piece < pieces; piece++) { CGPathAddRect(path, NULL, shown[piece]); }
+	for (int index = 0; index < _region.count; index++) {
+		UIKitBox piece = maskPiece(&_region, index);
+		CGPathAddRect(path, NULL, uikitRect(&piece));
 	}
-	free(shown);
-	free(next);
-	CAShapeLayer* mask = [CAShapeLayer layer];
+	CAShapeLayer* mask = (CAShapeLayer*)self.layer.mask;
+	if (mask == nil) {
+		mask = [CAShapeLayer layer];
+		self.layer.mask = mask;
+	}
 	mask.path = path;
 	CGPathRelease(path);
-	self.layer.mask = mask;
 }
 
-- (BOOL)shows:(CGPoint)point {
-	if (!CGRectContainsPoint(_clip, point)) { return NO; }
-	for (int hole = 0; hole < _holeCount; hole++) {
-		if (CGRectContainsPoint(_holes[hole], point)) { return NO; }
+- (void)showWithin:(CGRect)clip cutting:(const CGRect*)holes count:(int)count {
+	UIKitBox bounds = uikitBox(clip);
+	if (!beginMask(&_region, &bounds, count)) { return; }
+	for (int index = 0; index < count; index++) {
+		UIKitBox hole = uikitBox(holes[index]);
+		cutMask(&_region, &hole);
 	}
-	return YES;
+	[self applyMask];
+}
+
+- (void)showFrame:(const UIKitBox*)frame clip:(const UIKitBox*)clip holes:(const UIKitBox*)holes count:(int)count {
+	if (slotMask(&_region, frame, clip, holes, count)) { [self applyMask]; }
 }
 
 /* The slot is never a touch's own: what does not belong to its control goes
  * to whatever lies behind. A transparent button draws nothing and still
  * takes touches, which UIKit would deny a view it cannot see. */
 - (UIView*)hitTest:(CGPoint)point withEvent:(UIEvent*)event {
-	if (![self shows:point]) { return nil; }
+	if (!maskContains(&_region, point.x, point.y)) { return nil; }
 	UIView* hit = [super hitTest:point withEvent:event];
 	if (hit != nil && hit != self) { return hit; }
 	if (owner != nil && owner->transparent && [owner->view isKindOfClass:UIControl.class] && ((UIControl*)owner->view).enabled && CGRectContainsPoint(owner->view.frame, point)) { return owner->view; }
@@ -262,10 +224,7 @@ static void btrcUIKitSelectClose(BtrcUIKitControl* control, BOOL report, BOOL es
 }
 
 - (void)segmentedChanged:(UISegmentedControl*)sender {
-	NSInteger index = sender.selectedSegmentIndex;
-	if (index >= 0) {
-		btrcUIKitPushControl(self, BTRC_SHIM_EVENT_CONTROL_ACTIVATED, (int)index, 0.0, nil);
-	}
+	activateSegment(self, sender.selectedSegmentIndex, sender.numberOfSegments);
 }
 
 /* Text fields. UIKit owns the editing; what it leaves is reported. */
@@ -276,14 +235,12 @@ static void btrcUIKitSelectClose(BtrcUIKitControl* control, BOOL report, BOOL es
 
 - (void)textBegan:(UITextField*)field {
 	(void)field;
-	btrcUIKitEditing = self;
-	btrcUIKitPushControl(self, BTRC_SHIM_EVENT_CONTROL_FOCUS_GAINED, 0, 0.0, nil);
+	fieldFocus(&btrcUIKitInput, self, true);
 }
 
 - (void)textEnded:(UITextField*)field {
 	(void)field;
-	if (btrcUIKitEditing == self) { btrcUIKitEditing = nil; }
-	btrcUIKitPushControl(self, BTRC_SHIM_EVENT_CONTROL_FOCUS_LOST, 0, 0.0, nil);
+	fieldFocus(&btrcUIKitInput, self, false);
 }
 
 /* Return in the field, from any keyboard. The field keeps the keyboard. */
@@ -304,31 +261,29 @@ static UIImage* btrcUIKitSymbol(BtrcUIKitControl* control) {
 		(void)context;
 		[UIColor.blackColor set];
 		for (int index = 0; index < control->shapeCount; index++) {
-			const double* shape = control->shapes + (size_t)index * 7u;
-			int kind = (int)shape[0];
+			UIKitPath shape = symbolPath(control->shapes, control->shapeCount, index);
 			UIBezierPath* path = nil;
-			double stroke = 0.0;
-			if (kind == 1) {
+			switch (shape.kind) {
+			case UIKIT_LINE:
+			case UIKIT_TRIANGLE:
 				path = [UIBezierPath bezierPath];
-				[path moveToPoint:CGPointMake(shape[1], shape[2])];
-				[path addLineToPoint:CGPointMake(shape[3], shape[4])];
-				path.lineCapStyle = kCGLineCapRound;
-				stroke = shape[5] > 0.0 ? shape[5] : 1.0;
-			} else if (kind == 2) {
-				path = [UIBezierPath bezierPath];
-				[path moveToPoint:CGPointMake(shape[1], shape[2])];
-				[path addLineToPoint:CGPointMake(shape[3], shape[4])];
-				[path addLineToPoint:CGPointMake(shape[5], shape[6])];
-				[path closePath];
-			} else if (kind == 3) {
-				path = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(shape[1], shape[2], shape[3], shape[4]) cornerRadius:shape[5]];
-				stroke = shape[6];
-			} else if (kind == 4) {
-				path = [UIBezierPath bezierPathWithArcCenter:CGPointMake(shape[1], shape[2]) radius:shape[3] startAngle:0.0 endAngle:2.0 * M_PI clockwise:YES];
-				stroke = shape[4];
+				[path moveToPoint:CGPointMake(shape.x, shape.y)];
+				[path addLineToPoint:CGPointMake(shape.x1, shape.y1)];
+				if (shape.kind == UIKIT_LINE) { path.lineCapStyle = kCGLineCapRound; }
+				else {
+					[path addLineToPoint:CGPointMake(shape.x2, shape.y2)];
+					[path closePath];
+				}
+				break;
+			case UIKIT_RECTANGLE:
+				path = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(shape.x, shape.y, shape.x1, shape.y1) cornerRadius:shape.radius];
+				break;
+			case UIKIT_CIRCLE:
+				path = [UIBezierPath bezierPathWithArcCenter:CGPointMake(shape.x, shape.y) radius:shape.radius startAngle:0.0 endAngle:2.0 * M_PI clockwise:YES];
+				break;
 			}
-			if (stroke > 0.0) {
-				path.lineWidth = stroke;
+			if (shape.stroke > 0.0) {
+				path.lineWidth = shape.stroke;
 				[path stroke];
 			} else {
 				[path fill];
@@ -351,13 +306,21 @@ static UIFont* btrcUIKitFont(BtrcUIKitControl* control) {
 static void btrcUIKitShowButton(BtrcUIKitControl* control) {
 	UIButton* button = (UIButton*)control->view;
 	BOOL select = control->kind == BTRC_UIKIT_SELECT;
-	UIButtonConfiguration* configuration = (!control->bordered || (!select && control->role == 3))
-		? [UIButtonConfiguration plainButtonConfiguration]
-		: (!select && (control->role == 1 || control->role == 2))
-		? [UIButtonConfiguration filledButtonConfiguration]
-		: control->selected ? [UIButtonConfiguration tintedButtonConfiguration] : [UIButtonConfiguration grayButtonConfiguration];
-	if (!select && control->role == 2 && control->bordered) { configuration.baseBackgroundColor = UIColor.systemRedColor; }
-	NSAttributedString* text = [[NSAttributedString alloc] initWithString:control->title != nil ? control->title : @"" attributes:@{NSFontAttributeName : btrcUIKitFont(control)}];
+	UIButtonConfiguration* configuration;
+	UIFont* font = btrcUIKitFont(control);
+	UIKitButtonStyle style = buttonStyle(select, control->bordered, control->selected, control->centered,
+		control->transparent, control->role, font.pointSize);
+	switch (style.kind) {
+	case UIKIT_PLAIN: configuration = [UIButtonConfiguration plainButtonConfiguration]; break;
+	case UIKIT_FILLED: configuration = [UIButtonConfiguration filledButtonConfiguration]; break;
+	case UIKIT_DESTRUCTIVE:
+		configuration = [UIButtonConfiguration filledButtonConfiguration];
+		configuration.baseBackgroundColor = UIColor.systemRedColor;
+		break;
+	case UIKIT_TINTED: configuration = [UIButtonConfiguration tintedButtonConfiguration]; break;
+	default: configuration = [UIButtonConfiguration grayButtonConfiguration]; break;
+	}
+	NSAttributedString* text = [[NSAttributedString alloc] initWithString:control->title != nil ? control->title : @"" attributes:@{NSFontAttributeName : font}];
 	configuration.attributedTitle = text;
 	[text release];
 	configuration.titleLineBreakMode = NSLineBreakByTruncatingTail;
@@ -365,16 +328,16 @@ static void btrcUIKitShowButton(BtrcUIKitControl* control) {
 	if (select) {
 		configuration.image = [UIImage systemImageNamed:@"chevron.up.chevron.down"];
 		configuration.imagePlacement = NSDirectionalRectEdgeTrailing;
-		configuration.preferredSymbolConfigurationForImage = [UIImageSymbolConfiguration configurationWithPointSize:btrcUIKitFont(control).pointSize * 0.75];
+		configuration.preferredSymbolConfigurationForImage = [UIImageSymbolConfiguration configurationWithPointSize:style.symbolSize];
 	} else {
 		configuration.image = btrcUIKitSymbol(control);
 	}
 	configuration.imagePadding = 6.0;
-	if (!control->bordered && control->selected) { configuration.baseForegroundColor = UIColor.labelColor; }
+	if (style.emphasize) { configuration.baseForegroundColor = UIColor.labelColor; }
 	button.configuration = configuration;
-	button.contentHorizontalAlignment = control->centered && !select ? UIControlContentHorizontalAlignmentCenter : UIControlContentHorizontalAlignmentLeading;
+	button.contentHorizontalAlignment = style.centered ? UIControlContentHorizontalAlignmentCenter : UIControlContentHorizontalAlignmentLeading;
 	button.selected = control->selected;
-	button.alpha = control->transparent ? 0.0 : 1.0;
+	button.alpha = style.alpha;
 }
 
 /* Sliders. A slider shows the value it is given and never changes it itself:
@@ -385,16 +348,12 @@ static void btrcUIKitShowButton(BtrcUIKitControl* control) {
 static void btrcUIKitShowSlider(BtrcUIKitControl* control) {
 	UISlider* slider = (UISlider*)control->view;
 	slider.minimumValue = (float)control->minimum;
-	slider.maximumValue = (float)(control->maximum > control->minimum ? control->maximum : control->minimum + 1.0);
+	slider.maximumValue = (float)sliderLimit(control->minimum, control->maximum);
 	slider.value = (float)control->value;
 }
 
 static void btrcUIKitSliderRelease(BtrcUIKitControl* control) {
-	if (btrcUIKitDragging == control) { btrcUIKitDragging = nil; }
-	if (control->tracking) {
-		control->tracking = NO;
-		btrcUIKitPushControl(control, BTRC_SHIM_EVENT_CONTROL_SLIDER_RELEASED, 0, 0.0, nil);
-	}
+	releaseSlide(&btrcUIKitInput, control, control->tracking);
 	btrcUIKitShowSlider(control);
 }
 
@@ -411,35 +370,28 @@ static void btrcUIKitSliderRelease(BtrcUIKitControl* control) {
 }
 
 /* The value whose thumb would be centred at `x`, less where the thumb was grabbed. */
-- (double)valueAt:(CGFloat)x {
+- (void)requestValueAt:(CGFloat)x {
 	CGRect track = [self trackRectForBounds:self.bounds];
 	CGFloat low = CGRectGetMidX([self thumbRectForBounds:self.bounds trackRect:track value:self.minimumValue]);
 	CGFloat high = CGRectGetMidX([self thumbRectForBounds:self.bounds trackRect:track value:self.maximumValue]);
-	double along = high != low ? (double)((x - (CGFloat)owner->grabbed - low) / (high - low)) : 0.0;
-	along = along < 0.0 ? 0.0 : along > 1.0 ? 1.0 : along;
-	return owner->minimum + (owner->maximum - owner->minimum) * along;
+	requestSlide(owner, x, owner->grabbed, low, high, owner->minimum, owner->maximum);
 }
 
 - (BOOL)beginTrackingWithTouch:(UITouch*)touch withEvent:(UIEvent*)event {
 	(void)event;
-	if (owner == nil || owner->cancelledDrag || owner->tracking) { return NO; }
+	if (owner == nil) { return NO; }
 	CGPoint at = [touch locationInView:self];
 	CGRect thumb = [self thumbRectForBounds:self.bounds trackRect:[self trackRectForBounds:self.bounds] value:self.value];
-	/* A touch over the thumb drags it from where it was taken; one beside it
-	 * brings the thumb to the finger. */
-	BOOL onThumb = at.x >= CGRectGetMinX(thumb) - 8.0 && at.x <= CGRectGetMaxX(thumb) + 8.0;
-	owner->grabbed = onThumb ? (double)(at.x - CGRectGetMidX(thumb)) : 0.0;
-	owner->tracking = YES;
-	btrcUIKitDragging = owner;
-	btrcUIKitPushControl(owner, BTRC_SHIM_EVENT_CONTROL_SLIDER_PRESSED, 0, 0.0, nil);
-	if (!onThumb) { btrcUIKitPushControl(owner, BTRC_SHIM_EVENT_CONTROL_SLIDER_CHANGED, BTRC_SHIM_SLIDER_JUMP, [self valueAt:at.x], nil); }
-	return YES;
+	int action = startSlide(&btrcUIKitInput, owner, owner->tracking, owner->cancelledDrag, at.x,
+		CGRectGetMinX(thumb), CGRectGetMaxX(thumb), CGRectGetMidX(thumb));
+	if (action == UIKIT_SLIDE_JUMP) { [self requestValueAt:at.x]; }
+	return action != UIKIT_SLIDE_IGNORE;
 }
 
 - (BOOL)continueTrackingWithTouch:(UITouch*)touch withEvent:(UIEvent*)event {
 	(void)event;
 	if (owner == nil) { return NO; }
-	if (owner->tracking) { btrcUIKitPushControl(owner, BTRC_SHIM_EVENT_CONTROL_SLIDER_CHANGED, BTRC_SHIM_SLIDER_JUMP, [self valueAt:[touch locationInView:self].x], nil); }
+	if (owner->tracking) { [self requestValueAt:[touch locationInView:self].x]; }
 	/* After Escape the finger is still down, and still nobody else's. */
 	return owner->tracking || owner->cancelledDrag;
 }
@@ -465,44 +417,35 @@ static void btrcUIKitSliderRelease(BtrcUIKitControl* control) {
 @end
 
 @implementation BtrcUIKitScrollbar
-- (CGFloat)length {
-	return owner->vertical ? self.bounds.size.height : self.bounds.size.width;
-}
-
-- (CGFloat)thumb {
-	CGFloat thumb = (CGFloat)((double)[self length] * owner->viewport / owner->content);
-	return thumb < 16.0 ? 16.0 : thumb;
+- (UIKitScrollTrack)track {
+	CGSize size = self.bounds.size;
+	return scrollTrack(owner->vertical, size.width, size.height, owner->viewport, owner->content, owner->offset);
 }
 
 - (void)drawRect:(CGRect)rect {
 	(void)rect;
-	if (owner == nil || owner->content <= owner->viewport || owner->content <= 0.0) { return; }
-	CGFloat thumb = [self thumb];
-	CGFloat start = (CGFloat)((double)([self length] - thumb) * owner->offset / (owner->content - owner->viewport));
-	CGRect bar = owner->vertical ? CGRectMake(2.0, start, self.bounds.size.width - 4.0, thumb) : CGRectMake(start, 2.0, thumb, self.bounds.size.height - 4.0);
+	if (owner == nil) { return; }
+	UIKitScrollTrack track = [self track];
+	if (track.bar.width <= 0.0 || track.bar.height <= 0.0) { return; }
+	CGRect bar = uikitRect(&track.bar);
 	[[UIColor colorWithWhite:0.5 alpha:0.4] setFill];
 	[[UIBezierPath bezierPathWithRoundedRect:bar cornerRadius:3.0] fill];
 }
 
-- (CGFloat)along:(NSSet<UITouch*>*)touches {
+- (void)trackTouches:(NSSet<UITouch*>*)touches began:(BOOL)began {
+	if (owner == nil) { return; }
 	CGPoint at = [touches.anyObject locationInView:self];
-	return owner->vertical ? at.y : at.x;
+	owner->grabbed = scrollDrag(owner, [self track], began, at.x, at.y, owner->grabbed);
 }
 
 - (void)touchesBegan:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
 	(void)event;
-	if (owner == nil || owner->content <= owner->viewport) { return; }
-	double travel = (double)([self length] - [self thumb]);
-	owner->grabbed = (double)[self along:touches] - travel * owner->offset / (owner->content - owner->viewport);
+	[self trackTouches:touches began:YES];
 }
 
 - (void)touchesMoved:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
 	(void)event;
-	if (owner == nil || owner->content <= owner->viewport) { return; }
-	double travel = (double)([self length] - [self thumb]);
-	double asked = travel > 0.0 ? ((double)[self along:touches] - owner->grabbed) / travel * (owner->content - owner->viewport) : 0.0;
-	asked = asked < 0.0 ? 0.0 : asked > owner->content - owner->viewport ? owner->content - owner->viewport : asked;
-	btrcUIKitPushControl(owner, BTRC_SHIM_EVENT_CONTROL_SCROLLBAR_CHANGED, owner->vertical ? 1 : 0, asked, nil);
+	[self trackTouches:touches began:NO];
 }
 
 - (void)touchesEnded:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
@@ -526,8 +469,6 @@ static void btrcUIKitSliderRelease(BtrcUIKitControl* control) {
 }
 @end
 
-enum { BTRC_UIKIT_SELECT_ROW = 44, BTRC_UIKIT_SELECT_ROWS = 8 };
-
 @implementation BtrcUIKitSelectList
 - (void)dealloc {
 	[table release];
@@ -543,7 +484,8 @@ enum { BTRC_UIKIT_SELECT_ROW = 44, BTRC_UIKIT_SELECT_ROWS = 8 };
 - (UITableViewCell*)tableView:(UITableView*)tableView cellForRowAtIndexPath:(NSIndexPath*)path {
 	UITableViewCell* cell = [tableView dequeueReusableCellWithIdentifier:@"item"];
 	if (cell == nil) { cell = [[[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"item"] autorelease]; }
-	BOOL enabled = owner->itemEnabled[(NSUInteger)path.row].boolValue;
+	if (owner == nil || path.row < 0 || (NSUInteger)path.row >= owner->items.count) { return cell; }
+	BOOL enabled = enabledItem(owner, path.row, owner->itemEnabled.count);
 	UIListContentConfiguration* content = [UIListContentConfiguration cellConfiguration];
 	content.text = owner->items[(NSUInteger)path.row];
 	content.textProperties.color = enabled ? UIColor.labelColor : UIColor.tertiaryLabelColor;
@@ -556,14 +498,13 @@ enum { BTRC_UIKIT_SELECT_ROW = 44, BTRC_UIKIT_SELECT_ROWS = 8 };
 
 - (NSIndexPath*)tableView:(UITableView*)tableView willSelectRowAtIndexPath:(NSIndexPath*)path {
 	(void)tableView;
-	return owner != nil && owner->itemEnabled[(NSUInteger)path.row].boolValue ? path : nil;
+	return owner != nil && enabledItem(owner, path.row, owner->itemEnabled.count) ? path : nil;
 }
 
 - (void)tableView:(UITableView*)tableView didSelectRowAtIndexPath:(NSIndexPath*)path {
 	(void)tableView;
 	BtrcUIKitControl* control = owner;
-	if (control == nil) { return; }
-	btrcUIKitPushControl(control, BTRC_SHIM_EVENT_CONTROL_SELECT_CHOSEN, (int)path.row, 0.0, nil);
+	if (control == nil || !chooseItem(control, path.row, control->itemEnabled.count)) { return; }
 	btrcUIKitSelectClose(control, NO, NO);
 }
 @end
@@ -572,36 +513,26 @@ static void btrcUIKitSelectClose(BtrcUIKitControl* control, BOOL report, BOOL es
 	if (control->list == nil) { return; }
 	UIView* backdrop = control->list;
 	control->list = nil;
-	if (btrcUIKitOpened == control) { btrcUIKitOpened = nil; }
 	for (UIView* part in backdrop.subviews) {
 		if ([part isKindOfClass:BtrcUIKitSelectList.class]) { ((BtrcUIKitSelectList*)part)->owner = nil; }
 	}
 	[backdrop removeFromSuperview];
 	[backdrop release];
-	if (report) { btrcUIKitPushControl(control, BTRC_SHIM_EVENT_CONTROL_SELECT_DISMISSED, escaped ? 1 : 0, 0.0, nil); }
+	closeSelect(&btrcUIKitInput, control, report, escaped);
 }
 
 static void btrcUIKitSelectOpen(BtrcUIKitControl* control) {
-	if (control->list != nil || control->window == nil || control->items.count == 0u) { return; }
-	if (btrcUIKitOpened != nil) { btrcUIKitSelectClose(btrcUIKitOpened, YES, NO); }
+	if (!canOpenSelect(control->list != nil, control->window != nil, control->items.count)) { return; }
+	if (btrcUIKitInput.opened != NULL) { btrcUIKitSelectClose(btrcUIKitInput.opened, YES, NO); }
 	UIView* root = btrcUIKitPresenter(control->window).view;
 	/* Everything outside the list is the backdrop: a touch there closes it. */
 	UIControl* backdrop = [[UIControl alloc] initWithFrame:root.bounds];
 	backdrop.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
 	[backdrop addTarget:control action:@selector(selectBackdrop:) forControlEvents:UIControlEventTouchDown];
-	CGRect anchor = [control->view convertRect:control->view.bounds toView:root];
-	CGRect safe = root.safeAreaLayoutGuide.layoutFrame;
-	NSUInteger rows = control->items.count < BTRC_UIKIT_SELECT_ROWS ? control->items.count : BTRC_UIKIT_SELECT_ROWS;
-	CGFloat height = (CGFloat)rows * BTRC_UIKIT_SELECT_ROW;
-	CGFloat width = anchor.size.width < 200.0 ? 200.0 : anchor.size.width;
-	if (width > safe.size.width - 16.0) { width = safe.size.width - 16.0; }
-	CGFloat x = anchor.origin.x;
-	if (x + width > CGRectGetMaxX(safe) - 8.0) { x = CGRectGetMaxX(safe) - 8.0 - width; }
-	if (x < CGRectGetMinX(safe) + 8.0) { x = CGRectGetMinX(safe) + 8.0; }
-	CGFloat y = CGRectGetMaxY(anchor) + 4.0;
-	if (y + height > CGRectGetMaxY(safe) - 8.0) { y = CGRectGetMinY(anchor) - 4.0 - height; }
-	if (y < CGRectGetMinY(safe) + 8.0) { y = CGRectGetMinY(safe) + 8.0; }
-	BtrcUIKitSelectList* list = [[BtrcUIKitSelectList alloc] initWithFrame:CGRectMake(x, y, width, height)];
+	UIKitBox anchor = uikitBox([control->view convertRect:control->view.bounds toView:root]);
+	UIKitBox safe = uikitBox(root.safeAreaLayoutGuide.layoutFrame);
+	UIKitBox frame = selectFrame(&anchor, &safe, control->items.count);
+	BtrcUIKitSelectList* list = [[BtrcUIKitSelectList alloc] initWithFrame:uikitRect(&frame)];
 	list->owner = control;
 	list.backgroundColor = UIColor.secondarySystemBackgroundColor;
 	list.layer.cornerRadius = 12.0;
@@ -610,7 +541,7 @@ static void btrcUIKitSelectOpen(BtrcUIKitControl* control) {
 	list.layer.shadowRadius = 12.0;
 	list.layer.shadowOffset = CGSizeMake(0.0, 4.0);
 	list->table = [[UITableView alloc] initWithFrame:list.bounds style:UITableViewStylePlain];
-	list->table.rowHeight = BTRC_UIKIT_SELECT_ROW;
+	list->table.rowHeight = UIKIT_SELECT_ROW;
 	list->table.backgroundColor = UIColor.clearColor;
 	list->table.layer.cornerRadius = 12.0;
 	list->table.clipsToBounds = YES;
@@ -622,9 +553,7 @@ static void btrcUIKitSelectOpen(BtrcUIKitControl* control) {
 	[list release];
 	[root addSubview:backdrop];
 	control->list = backdrop;
-	control->candidate = control->marked;
-	btrcUIKitOpened = control;
-	btrcUIKitPushControl(control, BTRC_SHIM_EVENT_CONTROL_SELECT_OPENED, 0, 0.0, nil);
+	control->candidate = openSelect(&btrcUIKitInput, control, control->marked, control->items.count);
 	if (control->candidate >= 0) { [list->table scrollToRowAtIndexPath:[NSIndexPath indexPathForRow:control->candidate inSection:0] atScrollPosition:UITableViewScrollPositionMiddle animated:NO]; }
 }
 
@@ -647,71 +576,46 @@ static UITableView* btrcUIKitSelectTable(BtrcUIKitControl* control) {
 	return nil;
 }
 
-static int btrcUIKitSelectStep(BtrcUIKitControl* control, int from, int direction) {
-	for (int index = from + direction; index >= 0 && index < (int)control->items.count; index += direction) {
-		if (control->itemEnabled[(NSUInteger)index].boolValue) { return index; }
-	}
-	return from;
-}
-
 /* What the window's event observation asks of the controls. */
 
 BOOL btrcUIKitControlsKeyDown(BtrcUIKitWindow* window, unsigned int key) {
-	if (key == BTRC_SHIM_KEY_ESCAPE && btrcUIKitDragging != nil) {
-		/* Escape abandons the drag: what the finger does until it lifts is no longer the slider's. */
-		btrcUIKitCancelled = btrcUIKitDragging;
-		btrcUIKitDragging = nil;
-		btrcUIKitCancelled->tracking = NO;
-		btrcUIKitCancelled->cancelledDrag = YES;
-		btrcUIKitPushControl(btrcUIKitCancelled, BTRC_SHIM_EVENT_CONTROL_SLIDER_CANCELLED, 0, 0.0, nil);
-		btrcUIKitShowSlider(btrcUIKitCancelled);
+	BtrcUIKitControl* cancelled = cancelSlide(&btrcUIKitInput, key);
+	if (cancelled != nil) { btrcUIKitShowSlider(cancelled); }
+	BtrcUIKitControl* select = controlInWindow(btrcUIKitInput.opened, window);
+	UIKitChoice choice = controlKey(&btrcUIKitInput, window, key, select,
+		select == nil ? -1 : select->candidate, select == nil ? 0u : select->itemEnabled.count);
+	switch (choice.action) {
+	case UIKIT_CANDIDATE: {
+		select->candidate = choice.index;
+		UITableView* table = btrcUIKitSelectTable(select);
+		for (UITableViewCell* cell in table.visibleCells) {
+			NSIndexPath* path = [table indexPathForCell:cell];
+			cell.accessoryType = path != nil && path.row == choice.index ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
+		}
+		[table scrollToRowAtIndexPath:[NSIndexPath indexPathForRow:choice.index inSection:0] atScrollPosition:UITableViewScrollPositionNone animated:NO];
+		break;
 	}
-	BtrcUIKitControl* select = btrcUIKitOpened;
-	if (select != nil && select->window == window) {
-		if (key == BTRC_SHIM_KEY_DOWN || key == BTRC_SHIM_KEY_UP) {
-			int next = btrcUIKitSelectStep(select, select->candidate, key == BTRC_SHIM_KEY_DOWN ? 1 : -1);
-			if (next != select->candidate && next >= 0) {
-				select->candidate = next;
-				UITableView* table = btrcUIKitSelectTable(select);
-				[table reloadData];
-				[table scrollToRowAtIndexPath:[NSIndexPath indexPathForRow:next inSection:0] atScrollPosition:UITableViewScrollPositionNone animated:NO];
-				btrcUIKitPushControl(select, BTRC_SHIM_EVENT_CONTROL_SELECT_CANDIDATE, next, 0.0, nil);
-			}
-			return YES;
-		}
-		if (key == BTRC_SHIM_KEY_RETURN || key == BTRC_SHIM_KEY_KP_ENTER || key == BTRC_SHIM_KEY_SPACE) {
-			if (select->candidate >= 0 && select->itemEnabled[(NSUInteger)select->candidate].boolValue) {
-				btrcUIKitPushControl(select, BTRC_SHIM_EVENT_CONTROL_SELECT_CHOSEN, select->candidate, 0.0, nil);
-				btrcUIKitSelectClose(select, NO, NO);
-			}
-			return YES;
-		}
-		if (key == BTRC_SHIM_KEY_ESCAPE) {
-			btrcUIKitSelectClose(select, YES, YES);
-			return YES;
-		}
-		return NO;
+	case UIKIT_CHOOSE: btrcUIKitSelectClose(select, NO, NO); break;
+	case UIKIT_DISMISS: btrcUIKitSelectClose(select, YES, YES); break;
 	}
-	if (key == BTRC_SHIM_KEY_ESCAPE && btrcUIKitEditing != nil && btrcUIKitEditing->window == window) { btrcUIKitPushControl(btrcUIKitEditing, BTRC_SHIM_EVENT_CONTROL_TEXT_ESCAPED, 0, 0.0, nil); }
-	return NO;
+	return choice.action != UIKIT_PASS;
 }
 
-void btrcUIKitControlsTouchDown(void) {
-	if (btrcUIKitCancelled != nil) {
-		btrcUIKitCancelled->cancelledDrag = NO;
-		btrcUIKitCancelled = nil;
-	}
-}
+void btrcUIKitControlsTouchDown(void) { resetSlide(&btrcUIKitInput); }
 
 void btrcUIKitControlsTouchUp(void) {
-	if (btrcUIKitDragging != nil) { btrcUIKitSliderRelease(btrcUIKitDragging); }
+	if (btrcUIKitInput.dragging != NULL) { btrcUIKitSliderRelease(btrcUIKitInput.dragging); }
 }
 
 void btrcUIKitControlsLeave(BtrcUIKitWindow* window) {
-	if (btrcUIKitOpened != nil && btrcUIKitOpened->window == window) { btrcUIKitSelectClose(btrcUIKitOpened, YES, NO); }
+	BtrcUIKitControl* select = controlInWindow(btrcUIKitInput.opened, window);
+	if (select != nil) { btrcUIKitSelectClose(select, YES, NO); }
 }
 
-BOOL btrcUIKitControlsTextFocused(BtrcUIKitWindow* window) { return btrcUIKitEditing != nil && btrcUIKitEditing->window == window && btrcUIKitEditing->view.isFirstResponder; }
+BOOL btrcUIKitControlsTextFocused(BtrcUIKitWindow* window) {
+	BtrcUIKitControl* field = controlInWindow(btrcUIKitInput.editing, window);
+	return field != nil && field->view.isFirstResponder;
+}
 
 /* Making and unmaking. */
 
@@ -868,9 +772,7 @@ void btrcShimControlDestroy(BtrcShimControl* handle) {
 	BtrcUIKitControl* control = btrcUIKitControl(handle);
 	btrcUIKitOnMain(^{
 		btrcUIKitSelectClose(control, NO, NO);
-		if (btrcUIKitDragging == control) { btrcUIKitDragging = nil; }
-		if (btrcUIKitCancelled == control) { btrcUIKitCancelled = nil; }
-		if (btrcUIKitEditing == control) { btrcUIKitEditing = nil; }
+		forgetControl(&btrcUIKitInput, control);
 		if ([control->view isKindOfClass:UIControl.class]) { [(UIControl*)control->view removeTarget:control action:NULL forControlEvents:UIControlEventAllEvents]; }
 		if (control->kind == BTRC_UIKIT_TEXT) { ((UITextField*)control->view).delegate = nil; }
 		if (control->kind == BTRC_UIKIT_SLIDER) { ((BtrcUIKitSlider*)control->view)->owner = nil; }
@@ -933,86 +835,69 @@ void btrcShimControlSetFont(BtrcShimControl* handle, double size, bool bold) {
 	});
 }
 
-/* {width, height} in points: what the control takes when nothing constrains it, or at this width. */
-static void btrcUIKitNatural(BtrcShimControl* handle, int forWidth, int* width, int* height) {
+typedef struct {
+	NSArray<NSString*>* items;
+	NSDictionary* attributes;
+} UIKitMeasure;
+
+static double uikitMeasureItem(void* context, size_t index) {
+	UIKitMeasure* measure = context;
+	return [measure->items[index] sizeWithAttributes:measure->attributes].width;
+}
+
+static UIKitSize btrcUIKitNatural(BtrcShimControl* handle, int forWidth) {
 	BtrcUIKitControl* control = btrcUIKitControl(handle);
+	__block UIKitSize size = {0};
 	btrcUIKitOnMain(^{
-		CGSize size = CGSizeZero;
+		int mode = UIKIT_FIT;
 		switch (control->kind) {
-		case BTRC_UIKIT_SCROLLBAR:
-			size = control->vertical ? CGSizeMake(8.0, 40.0) : CGSizeMake(40.0, 8.0);
-			break;
+		case BTRC_UIKIT_SCROLLBAR: mode = UIKIT_FIT_SCROLLBAR; break;
 		case BTRC_UIKIT_SLIDER:
-		case BTRC_UIKIT_LEVEL:
-			/* Neither has a width of its own. */
-			size = CGSizeMake(120.0, [control->view sizeThatFits:CGSizeMake(120.0, CGFLOAT_MAX)].height);
-			break;
-		case BTRC_UIKIT_SELECT: {
-			/* Wide enough for the longest item, not only the one shown. */
-			size = [control->view sizeThatFits:CGSizeMake(CGFLOAT_MAX, CGFLOAT_MAX)];
-			CGFloat shown = [control->title sizeWithAttributes:@{NSFontAttributeName : btrcUIKitFont(control)}].width;
-			CGFloat widest = shown;
-			for (NSString* item in control->items) {
-				CGFloat wide = [item sizeWithAttributes:@{NSFontAttributeName : btrcUIKitFont(control)}].width;
-				if (wide > widest) { widest = wide; }
-			}
-			size.width += widest - shown;
-			break;
+		case BTRC_UIKIT_LEVEL: mode = UIKIT_FIT_TRACK; break;
+		case BTRC_UIKIT_SELECT: mode = UIKIT_FIT_SELECT; break;
+		case BTRC_UIKIT_SEGMENTED: mode = UIKIT_FIT_SEGMENTS; break;
 		}
-		case BTRC_UIKIT_SEGMENTED:
-			size = [control->view sizeThatFits:CGSizeMake(CGFLOAT_MAX, CGFLOAT_MAX)];
-			if (size.height < 44.0) { size.height = 44.0; }
-			break;
-		default:
-			size = [control->view sizeThatFits:CGSizeMake(forWidth > 0 ? (CGFloat)forWidth : CGFLOAT_MAX, CGFLOAT_MAX)];
-			if (forWidth > 0) { size.width = (CGFloat)forWidth; }
-			break;
+		int width = measureWidth(mode, forWidth);
+		CGSize measured = CGSizeZero;
+		if (mode != UIKIT_FIT_SCROLLBAR) {
+			measured = [control->view sizeThatFits:CGSizeMake(width > 0 ? (CGFloat)width : CGFLOAT_MAX, CGFLOAT_MAX)];
 		}
-		*width = (int)ceil(size.width);
-		*height = (int)ceil(size.height);
+		UIKitMeasure measure = {control->items, nil};
+		CGFloat shown = 0.0;
+		if (mode == UIKIT_FIT_SELECT) {
+			measure.attributes = @{NSFontAttributeName : btrcUIKitFont(control)};
+			shown = [control->title sizeWithAttributes:measure.attributes].width;
+		}
+		size = naturalSize(mode, control->vertical, width, measured.width, measured.height, &measure, shown, measure.items.count);
 	});
+	return size;
 }
 
-int btrcShimControlNaturalWidth(BtrcShimControl* control) {
-	int width = 0;
-	int height = 0;
-	btrcUIKitNatural(control, 0, &width, &height);
-	return width;
-}
+int btrcShimControlNaturalWidth(BtrcShimControl* control) { return btrcUIKitNatural(control, 0).width; }
 
-int btrcShimControlNaturalHeight(BtrcShimControl* control) {
-	int width = 0;
-	int height = 0;
-	btrcUIKitNatural(control, 0, &width, &height);
-	return height;
-}
+int btrcShimControlNaturalHeight(BtrcShimControl* control) { return btrcUIKitNatural(control, 0).height; }
 
-int btrcShimControlNaturalHeightFor(BtrcShimControl* control, int forWidth) {
-	int width = 0;
-	int height = 0;
-	btrcUIKitNatural(control, forWidth, &width, &height);
-	return height;
-}
+int btrcShimControlNaturalHeightFor(BtrcShimControl* control, int forWidth) { return btrcUIKitNatural(control, forWidth).height; }
 
 /* Placement. The program's thread gathers one, and it crosses to the main thread whole. */
 
 void btrcShimWindowBeginPlacement(BtrcShimWindow* window) { btrcUIKitWindow(window)->placingCount = 0; }
 
 static void btrcUIKitPlace(BtrcUIKitWindow* window, BtrcUIKitControl* control, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
-	if (window->placingCount == window->placingCapacity) {
-		int capacity = window->placingCapacity == 0 ? 32 : window->placingCapacity * 2;
+	int index = window->placingCount;
+	int capacity = placementCapacity(index, window->placingCapacity);
+	if (capacity == 0) { return; }
+	if (capacity != window->placingCapacity) {
 		BtrcUIKitControl** controls = realloc(window->placing, (size_t)capacity * sizeof *controls);
 		if (controls == NULL) { return; }
 		window->placing = controls;
-		double* rectangles = realloc(window->rectangles, (size_t)capacity * 8u * sizeof *rectangles);
+		double* rectangles = growPlacements(window->rectangles, capacity);
 		if (rectangles == NULL) { return; }
 		window->rectangles = rectangles;
 		window->placingCapacity = capacity;
 	}
-	window->placing[window->placingCount] = control;
-	double* rectangle = window->rectangles + (size_t)window->placingCount * 8u;
-	rectangle[0] = x; rectangle[1] = y; rectangle[2] = width; rectangle[3] = height;
-	rectangle[4] = clipX; rectangle[5] = clipY; rectangle[6] = clipWidth; rectangle[7] = clipHeight;
+	if (!recordPlacement(window->rectangles, capacity, index, x, y, width, height, clipX, clipY, clipWidth, clipHeight)) { return; }
+	window->placing[index] = control;
 	window->placingCount++;
 }
 
@@ -1024,105 +909,100 @@ void btrcShimWindowPlaceHole(BtrcShimWindow* window, double x, double y, double 
 	btrcUIKitPlace(btrcUIKitWindow(window), nil, x, y, width, height, clipX, clipY, clipWidth, clipHeight);
 }
 
+typedef struct {
+	BtrcUIKitWindow* window;
+	NSArray<UIView*>* children;
+} UIKitPlacement;
+
+static int uikitPlacementKind(void* context, int index) {
+	BtrcUIKitControl* control = ((UIKitPlacement*)context)->window->placing[index];
+	if (control == nil) { return UIKIT_HOLE; }
+	return control->kind == BTRC_UIKIT_MATERIAL ? UIKIT_MATERIAL : UIKIT_CONTROL;
+}
+
+static void uikitPlaceSlot(void* context, int index, const UIKitBox* frame, const UIKitBox* clip, const UIKitBox* holes, int count) {
+	UIKitPlacement* placement = context;
+	BtrcUIKitWindow* window = placement->window;
+	BtrcUIKitControl* control = window->placing[index];
+	BtrcUIKitSlot* slot = control->slot;
+	if (control->window != window) {
+		if (control->window != nil) {
+			[control->window->placed removeObject:slot];
+			[slot removeFromSuperview];
+		}
+		control->window = window;
+	}
+	CGRect bounds = uikitRect(frame);
+	if (!CGRectEqualToRect(slot.frame, bounds)) { slot.frame = bounds; }
+	CGRect inside = CGRectMake(0.0, 0.0, frame->width, frame->height);
+	if (!CGRectEqualToRect(control->view.frame, inside)) { control->view.frame = inside; }
+	[slot showFrame:frame clip:clip holes:holes count:count];
+	slot->included = true;
+}
+
+static void uikitDetachMissing(void* context) {
+	BtrcUIKitWindow* window = ((UIKitPlacement*)context)->window;
+	for (BtrcUIKitSlot* slot in window->placed) {
+		if (slot->included) { continue; }
+		if (slot->owner != nil) {
+			if (slot->owner == btrcUIKitInput.opened) { btrcUIKitSelectClose(slot->owner, YES, NO); }
+			slot->owner->window = nil;
+		}
+		[slot removeFromSuperview];
+	}
+	[window->placed removeAllObjects];
+}
+
+static void uikitOrderSlot(void* context, int index, size_t position) {
+	UIKitPlacement* placement = context;
+	BtrcUIKitWindow* window = placement->window;
+	BtrcUIKitSlot* slot = window->placing[index]->slot;
+	slot->included = false;
+	[window->placed addObject:slot];
+	if (slot.superview == window->content) {
+		if (placement->children == nil) { placement->children = window->content.subviews; }
+		if (position < placement->children.count && placement->children[position] == slot) { return; }
+	}
+	[window->content insertSubview:slot atIndex:(NSInteger)position];
+	placement->children = nil;
+}
+
 static void btrcUIKitFlushPlacement(BtrcUIKitWindow* window) {
 	btrcUIKitOnMain(^{
 		[CATransaction begin];
 		[CATransaction setDisableActions:YES];
-		NSMutableArray<BtrcUIKitSlot*>* now = [NSMutableArray array];
-		int holeCount = 0;
-		CGRect* holes = window->placingCount > 0 ? malloc((size_t)window->placingCount * sizeof *holes) : NULL;
-		CGRect* local = window->placingCount > 0 ? malloc((size_t)window->placingCount * sizeof *local) : NULL;
-		/* Holes cut the controls placed before them: walk front to back. */
-		for (int index = window->placingCount - 1; index >= 0 && holes != NULL && local != NULL; index--) {
-			const double* rectangle = window->rectangles + (size_t)index * 8u;
-			CGRect frame = CGRectMake(rectangle[0], rectangle[1], rectangle[2], rectangle[3]);
-			CGRect clip = CGRectMake(rectangle[4], rectangle[5], rectangle[6], rectangle[7]);
-			BtrcUIKitControl* control = window->placing[index];
-			if (control == nil) {
-				CGRect hole = CGRectIntersection(frame, clip);
-				if (!CGRectIsNull(hole) && !CGRectIsEmpty(hole)) { holes[holeCount++] = hole; }
-				continue;
-			}
-			BtrcUIKitSlot* slot = control->slot;
-			BOOL beneath = control->kind == BTRC_UIKIT_MATERIAL;
-			if (control->window != window) {
-				if (control->window != nil) {
-					[control->window->placed removeObject:slot];
-					[slot removeFromSuperview];
-				}
-				control->window = window;
-			}
-			if (!CGRectEqualToRect(slot.frame, frame)) { slot.frame = frame; }
-			CGRect inside = CGRectMake(0.0, 0.0, frame.size.width, frame.size.height);
-			if (!CGRectEqualToRect(control->view.frame, inside)) { control->view.frame = inside; }
-			/* Drawn content cuts the controls over it; a material lies beneath it. */
-			int cuts = beneath ? 0 : holeCount;
-			for (int hole = 0; hole < cuts; hole++) { local[hole] = CGRectOffset(holes[hole], -frame.origin.x, -frame.origin.y); }
-			[slot showWithin:CGRectOffset(clip, -frame.origin.x, -frame.origin.y) cutting:local count:cuts];
-			[now insertObject:slot atIndex:0];
-		}
-		free(holes);
-		free(local);
-		for (BtrcUIKitSlot* slot in window->placed) {
-			if (![now containsObject:slot]) {
-				if (slot->owner != nil) {
-					if (slot->owner == btrcUIKitOpened) { btrcUIKitSelectClose(slot->owner, YES, NO); }
-					slot->owner->window = nil;
-				}
-				[slot removeFromSuperview];
-			}
-		}
-		/* Materials lie beneath the drawn frame and the controls over it, each in order. */
-		NSUInteger at = 0;
-		for (int pass = 0; pass < 2; pass++) {
-			for (BtrcUIKitSlot* slot in now) {
-				if ((slot->owner != nil && slot->owner->kind == BTRC_UIKIT_MATERIAL) != (pass == 0)) { continue; }
-				if (slot.superview != window->content || [window->content.subviews indexOfObjectIdenticalTo:slot] != at) { [window->content insertSubview:slot atIndex:(NSInteger)at]; }
-				at++;
-			}
-			/* The drawn frame. */
-			if (pass == 0) { at++; }
-		}
-		[window->placed setArray:now];
+		UIKitPlacement placement = {window, nil};
+		placeControls(&placement, window->rectangles, window->placingCount, window->placingCapacity);
 		[CATransaction commit];
 	});
 }
 
-void btrcShimWindowEndPlacement(BtrcShimWindow* handle) {
-	BtrcUIKitWindow* window = btrcUIKitWindow(handle);
-	if (window->batchDepth > 0) {
-		window->batchPlacementPending = YES;
-		return;
-	}
-	btrcUIKitFlushPlacement(window);
-}
-
-void btrcShimWindowBeginBatchUpdates(BtrcShimWindow* handle) {
+static void btrcUIKitBatch(BtrcShimWindow* handle, int action) {
 	BtrcUIKitWindow* window = btrcUIKitWindow(handle);
 	if (window == nil) { return; }
-	window->batchDepth++;
+	UIKitBatch state = placementBatch(window->batchDepth, window->batchPlacementPending, action);
+	window->batchDepth = state.depth;
+	window->batchPlacementPending = state.pending;
+	if (state.flush) { btrcUIKitFlushPlacement(window); }
 }
 
-void btrcShimWindowEndBatchUpdates(BtrcShimWindow* handle) {
-	BtrcUIKitWindow* window = btrcUIKitWindow(handle);
-	if (window == nil || window->batchDepth <= 0) { return; }
-	window->batchDepth--;
-	if (window->batchDepth == 0 && window->batchPlacementPending) {
-		window->batchPlacementPending = NO;
-		btrcUIKitFlushPlacement(window);
-	}
-}
+void btrcShimWindowEndPlacement(BtrcShimWindow* handle) { btrcUIKitBatch(handle, UIKIT_END_PLACEMENT); }
+
+void btrcShimWindowBeginBatchUpdates(BtrcShimWindow* handle) { btrcUIKitBatch(handle, UIKIT_BEGIN_BATCH); }
+
+void btrcShimWindowEndBatchUpdates(BtrcShimWindow* handle) { btrcUIKitBatch(handle, UIKIT_END_BATCH); }
 
 /* The controls as UIKit draws them, laid over a picture of the content. */
 bool btrcShimWindowDrawControls(BtrcShimWindow* handle, unsigned char* pixels, int pixelWidth, int pixelHeight) {
-	if (pixels == NULL || pixelWidth <= 0 || pixelHeight <= 0) { return false; }
+	UIKitRaster raster = controlRaster(pixelWidth, pixelHeight);
+	if (pixels == NULL || raster.bytes == 0u) { return false; }
 	BtrcUIKitWindow* window = btrcUIKitWindow(handle);
 	__block bool drawn = false;
 	btrcUIKitOnMain(^{
 		CGSize size = window->content.bounds.size;
 		if (size.width <= 0.0 || size.height <= 0.0) { return; }
 		CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-		CGContextRef context = CGBitmapContextCreate(NULL, (size_t)pixelWidth, (size_t)pixelHeight, 8u, (size_t)pixelWidth * 4u, space, (CGBitmapInfo)kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+		CGContextRef context = CGBitmapContextCreate(NULL, (size_t)pixelWidth, (size_t)pixelHeight, 8u, raster.stride, space, (CGBitmapInfo)kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
 		CGColorSpaceRelease(space);
 		if (context == NULL) { return; }
 		/* UIKit's points from the top left, onto the picture's pixels. */
@@ -1144,15 +1024,7 @@ bool btrcShimWindowDrawControls(BtrcShimWindow* handle, unsigned char* pixels, i
 		UIGraphicsPopContext();
 		const unsigned char* over = CGBitmapContextGetData(context);
 		size_t stride = CGBitmapContextGetBytesPerRow(context);
-		for (int row = 0; over != NULL && row < pixelHeight; row++) {
-			const unsigned char* from = over + (size_t)row * stride;
-			unsigned char* onto = pixels + (size_t)row * (size_t)pixelWidth * 4u;
-			for (size_t index = 0; index < (size_t)pixelWidth * 4u; index += 4u) {
-				unsigned int covered = 255u - from[index + 3u];
-				for (size_t channel = 0; channel < 4u; channel++) { onto[index + channel] = (unsigned char)(from[index + channel] + (onto[index + channel] * covered + 127u) / 255u); }
-			}
-		}
-		drawn = over != NULL;
+		drawn = compositeControls(pixels, over, stride, raster);
 		CGContextRelease(context);
 	});
 	return drawn;
@@ -1190,26 +1062,21 @@ void btrcShimButtonBeginSymbol(BtrcShimControl* handle, double size) {
 	});
 }
 
-static void btrcUIKitShape(BtrcShimControl* handle, double kind, double a, double b, double c, double d, double e, double f) {
+static void btrcUIKitShape(BtrcShimControl* handle, int kind, double a, double b, double c, double d, double e, double f) {
 	BtrcUIKitControl* button = btrcUIKitControl(handle);
 	btrcUIKitOnMain(^{
-		double* shapes = realloc(button->shapes, ((size_t)button->shapeCount + 1u) * 7u * sizeof *shapes);
-		if (shapes == NULL) { return; }
-		button->shapes = shapes;
-		double* shape = shapes + (size_t)button->shapeCount * 7u;
-		shape[0] = kind; shape[1] = a; shape[2] = b; shape[3] = c; shape[4] = d; shape[5] = e; shape[6] = f;
-		button->shapeCount++;
+		if (!appendSymbol(&button->shapes, &button->shapeCount, kind, a, b, c, d, e, f)) { return; }
 		btrcUIKitShowButton(button);
 	});
 }
 
-void btrcShimButtonSymbolLine(BtrcShimControl* button, double x0, double y0, double x1, double y1, double width) { btrcUIKitShape(button, 1.0, x0, y0, x1, y1, width, 0.0); }
+void btrcShimButtonSymbolLine(BtrcShimControl* button, double x0, double y0, double x1, double y1, double width) { btrcUIKitShape(button, UIKIT_LINE, x0, y0, x1, y1, width, 0.0); }
 
-void btrcShimButtonSymbolTriangle(BtrcShimControl* button, double x0, double y0, double x1, double y1, double x2, double y2) { btrcUIKitShape(button, 2.0, x0, y0, x1, y1, x2, y2); }
+void btrcShimButtonSymbolTriangle(BtrcShimControl* button, double x0, double y0, double x1, double y1, double x2, double y2) { btrcUIKitShape(button, UIKIT_TRIANGLE, x0, y0, x1, y1, x2, y2); }
 
-void btrcShimButtonSymbolRectangle(BtrcShimControl* button, double x, double y, double width, double height, double radius, double stroke) { btrcUIKitShape(button, 3.0, x, y, width, height, radius, stroke); }
+void btrcShimButtonSymbolRectangle(BtrcShimControl* button, double x, double y, double width, double height, double radius, double stroke) { btrcUIKitShape(button, UIKIT_RECTANGLE, x, y, width, height, radius, stroke); }
 
-void btrcShimButtonSymbolCircle(BtrcShimControl* button, double centerX, double centerY, double radius, double stroke) { btrcUIKitShape(button, 4.0, centerX, centerY, radius, stroke, 0.0, 0.0); }
+void btrcShimButtonSymbolCircle(BtrcShimControl* button, double centerX, double centerY, double radius, double stroke) { btrcUIKitShape(button, UIKIT_CIRCLE, centerX, centerY, radius, stroke, 0.0, 0.0); }
 
 void btrcShimButtonSetBordered(BtrcShimControl* handle, bool bordered) {
 	BtrcUIKitControl* button = btrcUIKitControl(handle);
@@ -1238,8 +1105,8 @@ void btrcShimButtonSetTransparent(BtrcShimControl* handle, bool transparent) {
 void btrcShimButtonSetRole(BtrcShimControl* handle, int role) {
 	BtrcUIKitControl* button = btrcUIKitControl(handle);
 	btrcUIKitOnMain(^{
-		button->role = (role >= 0 && role <= 3) ? role : 0;
-		if (button->role == 2) { button->view.tintColor = UIColor.systemRedColor; }
+		button->role = buttonRole(role);
+		if (button->role == UIKIT_DESTRUCTIVE_ROLE) { button->view.tintColor = UIColor.systemRedColor; }
 		else { button->view.tintColor = nil; }
 		btrcUIKitShowButton(button);
 	});
@@ -1284,7 +1151,7 @@ void btrcShimLabelSetColor(BtrcShimControl* handle, bool custom, int red, int gr
 	BtrcUIKitControl* label = btrcUIKitControl(handle);
 	btrcUIKitOnMain(^{
 		((UILabel*)label->view).textColor = custom
-			? [UIColor colorWithRed:(CGFloat)red / 255.0 green:(CGFloat)green / 255.0 blue:(CGFloat)blue / 255.0 alpha:(CGFloat)alpha / 255.0]
+			? uikitColor(red, green, blue, alpha)
 			: UIColor.labelColor;
 	});
 }
@@ -1310,7 +1177,7 @@ void btrcShimSpinnerSetColor(BtrcShimControl* handle, bool custom, int red, int 
 	BtrcUIKitControl* spinner = btrcUIKitControl(handle);
 	btrcUIKitOnMain(^{
 		((UIActivityIndicatorView*)spinner->view).color = custom
-			? [UIColor colorWithRed:(CGFloat)red / 255.0 green:(CGFloat)green / 255.0 blue:(CGFloat)blue / 255.0 alpha:(CGFloat)alpha / 255.0]
+			? uikitColor(red, green, blue, alpha)
 			: nil;
 	});
 }
@@ -1327,10 +1194,10 @@ BtrcShimControl* btrcShimLevelCreate(unsigned int id, double warning, double cri
 void btrcShimLevelSetValue(BtrcShimControl* handle, double value) {
 	BtrcUIKitControl* level = btrcUIKitControl(handle);
 	btrcUIKitOnMain(^{
-		double shown = value < 0.0 ? 0.0 : value > 1.0 ? 1.0 : value;
+		UIKitLevel shown = levelReading(value, level->warning, level->critical);
 		UIProgressView* bar = (UIProgressView*)level->view;
-		bar.progressTintColor = shown >= level->critical ? UIColor.systemRedColor : shown >= level->warning ? UIColor.systemOrangeColor : UIColor.systemGreenColor;
-		bar.progress = (float)shown;
+		bar.progressTintColor = shown.band == UIKIT_CRITICAL ? UIColor.systemRedColor : shown.band == UIKIT_WARNING ? UIColor.systemOrangeColor : UIColor.systemGreenColor;
+		bar.progress = (float)shown.value;
 	});
 }
 
@@ -1351,7 +1218,7 @@ void btrcShimSliderSetAccentColor(BtrcShimControl* handle, bool custom, int red,
 	BtrcUIKitControl* slider = btrcUIKitControl(handle);
 	btrcUIKitOnMain(^{
 		((UISlider*)slider->view).minimumTrackTintColor = custom
-			? [UIColor colorWithRed:(CGFloat)red / 255.0 green:(CGFloat)green / 255.0 blue:(CGFloat)blue / 255.0 alpha:(CGFloat)alpha / 255.0]
+			? uikitColor(red, green, blue, alpha)
 			: nil;
 	});
 }
@@ -1360,7 +1227,7 @@ void btrcShimSliderSetTrackColor(BtrcShimControl* handle, bool custom, int red, 
 	BtrcUIKitControl* slider = btrcUIKitControl(handle);
 	btrcUIKitOnMain(^{
 		((UISlider*)slider->view).maximumTrackTintColor = custom
-			? [UIColor colorWithRed:(CGFloat)red / 255.0 green:(CGFloat)green / 255.0 blue:(CGFloat)blue / 255.0 alpha:(CGFloat)alpha / 255.0]
+			? uikitColor(red, green, blue, alpha)
 			: nil;
 	});
 }
@@ -1391,7 +1258,7 @@ void btrcShimSelectShow(BtrcShimControl* handle, int selected, const char* shown
 	BtrcUIKitControl* select = btrcUIKitControl(handle);
 	NSString* text = btrcUIKitString(shown);
 	btrcUIKitOnMain(^{
-		select->marked = selected >= 0 && selected < (int)select->items.count ? selected : -1;
+		select->marked = selectedIndex(selected, select->items.count);
 		[select->title release];
 		select->title = [text copy];
 		btrcUIKitShowButton(select);
@@ -1450,11 +1317,12 @@ void btrcShimPictureSet(BtrcShimControl* handle, const unsigned char* pixels, in
 	BtrcUIKitControl* picture = btrcUIKitControl(handle);
 	btrcUIKitOnMain(^{
 		UIImage* image = nil;
-		if (pixels != NULL && width > 0 && height > 0) {
-			CFDataRef data = CFDataCreate(kCFAllocatorDefault, pixels, (CFIndex)width * (CFIndex)height * 4);
+		UIKitRaster raster = controlRaster(width, height);
+		if (pixels != NULL && raster.bytes > 0u) {
+			CFDataRef data = CFDataCreate(kCFAllocatorDefault, pixels, (CFIndex)raster.bytes);
 			CGDataProviderRef provider = data == NULL ? NULL : CGDataProviderCreateWithCFData(data);
 			CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-			CGImageRef bitmap = provider == NULL ? NULL : CGImageCreate((size_t)width, (size_t)height, 8u, 32u, (size_t)width * 4u, space, (CGBitmapInfo)kCGImageAlphaLast | kCGBitmapByteOrder32Big, provider, NULL, false, kCGRenderingIntentDefault);
+			CGImageRef bitmap = provider == NULL ? NULL : CGImageCreate((size_t)width, (size_t)height, 8u, 32u, raster.stride, space, (CGBitmapInfo)kCGImageAlphaLast | kCGBitmapByteOrder32Big, provider, NULL, false, kCGRenderingIntentDefault);
 			if (bitmap != NULL) {
 				image = [UIImage imageWithCGImage:bitmap scale:1.0 orientation:UIImageOrientationUp];
 				CGImageRelease(bitmap);
@@ -1482,7 +1350,7 @@ BtrcShimControl* btrcShimFillCreate(unsigned int id) { return btrcUIKitControlNe
 void btrcShimFillSet(BtrcShimControl* handle, int red, int green, int blue, int alpha, double radius) {
 	BtrcUIKitControl* fill = btrcUIKitControl(handle);
 	btrcUIKitOnMain(^{
-		fill->view.backgroundColor = [UIColor colorWithRed:(CGFloat)red / 255.0 green:(CGFloat)green / 255.0 blue:(CGFloat)blue / 255.0 alpha:(CGFloat)alpha / 255.0];
+		fill->view.backgroundColor = uikitColor(red, green, blue, alpha);
 		fill->view.layer.cornerRadius = (CGFloat)radius;
 	});
 }
@@ -1491,7 +1359,7 @@ void btrcShimFillSetBorder(BtrcShimControl* handle, int red, int green, int blue
 	BtrcUIKitControl* fill = btrcUIKitControl(handle);
 	btrcUIKitOnMain(^{
 		fill->view.layer.borderWidth = (CGFloat)(width > 0.0 ? width : 0.0);
-		fill->view.layer.borderColor = [UIColor colorWithRed:(CGFloat)red / 255.0 green:(CGFloat)green / 255.0 blue:(CGFloat)blue / 255.0 alpha:(CGFloat)alpha / 255.0].CGColor;
+		fill->view.layer.borderColor = uikitColor(red, green, blue, alpha).CGColor;
 	});
 }
 
@@ -1559,7 +1427,7 @@ void btrcShimSegmentedSetSelected(BtrcShimControl* handle, int index) {
 	if (control == NULL) { return; }
 	btrcUIKitOnMain(^{
 		UISegmentedControl* seg = (UISegmentedControl*)control->view;
-		NSInteger target = (index >= 0 && (NSUInteger)index < seg.numberOfSegments) ? (NSInteger)index : UISegmentedControlNoSegment;
+		NSInteger target = selectedIndex(index, seg.numberOfSegments);
 		if (seg.selectedSegmentIndex != target) { seg.selectedSegmentIndex = target; }
 	});
 }
@@ -1570,7 +1438,7 @@ void btrcShimSegmentedSetSegmentIcon(BtrcShimControl* handle, int index, const c
 	NSString* sym = btrcUIKitString(symbol);
 	btrcUIKitOnMain(^{
 		UISegmentedControl* seg = (UISegmentedControl*)control->view;
-		if (index < 0 || (NSUInteger)index >= seg.numberOfSegments) { return; }
+		if (selectedIndex(index, seg.numberOfSegments) < 0) { return; }
 		if (sym.length > 0u) {
 			if (@available(iOS 13.0, *)) {
 				UIImage* img = [UIImage systemImageNamed:sym];
@@ -1586,7 +1454,7 @@ void btrcShimSegmentedSetSegmentEnabled(BtrcShimControl* handle, int index, bool
 	if (control == NULL) { return; }
 	btrcUIKitOnMain(^{
 		UISegmentedControl* seg = (UISegmentedControl*)control->view;
-		if (index >= 0 && (NSUInteger)index < seg.numberOfSegments) {
+		if (selectedIndex(index, seg.numberOfSegments) >= 0) {
 			[seg setEnabled:(enabled ? YES : NO) forSegmentAtIndex:(NSUInteger)index];
 		}
 	});

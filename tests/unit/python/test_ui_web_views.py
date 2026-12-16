@@ -1,7 +1,7 @@
 """The composite views of the web toolkit, as Chrome shows them and as a person uses them.
 
-The state of every view is C (src/stdlib/UI/Native/Web/WebDomViews.c); the
-first test runs it built for the host, with ASan and UBSan, reporting in the
+WebDomViewsPolicy.btrc owns the view state. The first test runs the host
+build with ASan and UBSan, reporting in the
 page's place (tests/native/gui/web/views_host.c). The second builds the probe
 tests/native/gui/web/views_probe.c with emcc and opens it in headless Chrome:
 it reads Chrome's own accessibility tree over the DevTools protocol and acts

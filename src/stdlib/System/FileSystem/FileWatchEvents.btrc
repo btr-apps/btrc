@@ -1,0 +1,163 @@
+//! One retained event array and one path buffer per watcher. Native batches
+//! arrive only after the caller drains the previous one. Store offsets so
+//! growing a batch never invalidates a name already published in that batch.
+
+@noThrow void* calloc(size_t count, size_t width);
+@noThrow void* realloc(void* data, size_t bytes);
+@noThrow void free(void* address);
+@noThrow size_t strlen(const char* text);
+@noThrow void* memcpy(void* destination, const void* source, size_t bytes);
+
+struct FileWatchItem {
+	size_t offset;
+	size_t length;
+	int kind;
+	int directory;
+};
+
+struct FileWatchBatch {
+	char* root;
+	struct FileWatchItem* items;
+	char* bytes;
+	size_t used;
+	size_t allocated;
+	size_t head;
+	size_t count;
+	size_t capacity;
+	bool rescan;
+};
+
+@noThrow
+void* fileWatchNew(const char* root) {
+	size_t bytes = strlen(root) + (size_t)1;
+	struct FileWatchBatch* batch = (struct FileWatchBatch*)calloc((size_t)1, sizeof(struct FileWatchBatch) + bytes);
+	if (batch != null) {
+		batch->root = (char*)batch + sizeof(struct FileWatchBatch);
+		memcpy(batch->root, root, bytes);
+	}
+	return batch;
+}
+
+@noThrow
+const char* fileWatchRoot(void* raw) {
+	struct FileWatchBatch* batch = (struct FileWatchBatch*)raw;
+	return batch->root;
+}
+
+@noThrow
+void fileWatchClose(void* raw) {
+	struct FileWatchBatch* batch = (struct FileWatchBatch*)raw;
+	if (batch == null) { return; }
+	free(batch->items);
+	free(batch->bytes);
+	free(batch);
+}
+
+@noThrow
+int fileWatchCount(void* raw) {
+	struct FileWatchBatch* batch = (struct FileWatchBatch*)raw;
+	if (batch == null) { return 0; }
+	return batch->rescan ? 1 : (int)(batch->count - batch->head);
+}
+
+// Overflow and allocation failures must still be observable without
+// allocating anything else. A single root rescan supersedes the batch.
+@noThrow
+void fileWatchRescan(void* raw) {
+	struct FileWatchBatch* batch = (struct FileWatchBatch*)raw;
+	batch->rescan = true;
+}
+
+@noThrow
+bool fileWatchReserve(struct FileWatchBatch* batch, size_t bytes) {
+	if (batch->count == batch->capacity) {
+		if (batch->capacity == (size_t)65536) { return false; }
+		size_t capacity = batch->capacity == (size_t)0 ? (size_t)64 : batch->capacity * (size_t)2;
+		struct FileWatchItem* grown = (struct FileWatchItem*)realloc(batch->items, capacity * sizeof(struct FileWatchItem));
+		if (grown == null) { return false; }
+		batch->items = grown;
+		batch->capacity = capacity;
+	}
+	if (bytes > ~(size_t)0 - batch->used) { return false; }
+	size_t needed = batch->used + bytes;
+	if (needed > batch->allocated) {
+		size_t capacity = batch->allocated == (size_t)0 ? (size_t)4096 : batch->allocated;
+		while (capacity < needed) {
+			capacity = capacity > (~(size_t)0 >> (size_t)1) ? needed : capacity * (size_t)2;
+		}
+		char* grown = (char*)realloc(batch->bytes, capacity);
+		if (grown == null) { return false; }
+		batch->bytes = grown;
+		batch->allocated = capacity;
+	}
+	return true;
+}
+
+// The caller writes the leaf directly into the reserved tail, then commits
+// the record. Linux names are bytes, Windows names are converted from UTF-16.
+@noThrow
+char* fileWatchBegin(void* raw, const char* base, size_t leaf, bool windows, size_t* prefix) {
+	struct FileWatchBatch* batch = (struct FileWatchBatch*)raw;
+	if (batch->rescan) { return (char*)0; }
+	size_t bytes = strlen(base);
+	bool separate = leaf != (size_t)0 && bytes != (size_t)0 && base[bytes - (size_t)1] != '/' &&
+		(!windows || base[bytes - (size_t)1] != '\\');
+	*prefix = separate ? bytes + (size_t)1 : bytes;
+	size_t length = *prefix + leaf;
+	if (length < leaf || length == ~(size_t)0 || !fileWatchReserve(batch, length + (size_t)1)) {
+		batch->rescan = true;
+		return (char*)0;
+	}
+	char* path = batch->bytes + batch->used;
+	memcpy(path, base, bytes);
+	if (separate) { path[bytes] = windows ? '\\' : '/'; }
+	path[length] = '\0';
+	batch->items[batch->count].offset = batch->used;
+	batch->items[batch->count].length = length;
+	return path;
+}
+
+@noThrow
+void fileWatchCommit(void* raw, int kind, int directory) {
+	struct FileWatchBatch* batch = (struct FileWatchBatch*)raw;
+	struct FileWatchItem* item = &batch->items[batch->count];
+	item->kind = kind;
+	item->directory = directory;
+	batch->used += item->length + (size_t)1;
+	batch->count++;
+}
+
+@noThrow
+int fileWatchPop(void* raw, int* kind, int* directory, char* buffer, size_t capacity, size_t* length, bool required) {
+	struct FileWatchBatch* batch = (struct FileWatchBatch*)raw;
+	if (fileWatchCount(raw) == 0 || (required && (kind == null || directory == null || length == null))) { return 0; }
+	const char* path = batch->root;
+	size_t size = 0;
+	if (batch->rescan) {
+		if (kind != null) { *kind = 4; }
+		if (directory != null) { *directory = 1; }
+		size = strlen(path);
+		batch->head = batch->count;
+		batch->rescan = false;
+	} else {
+		struct FileWatchItem* item = &batch->items[batch->head];
+		if (kind != null) { *kind = item->kind; }
+		if (directory != null) { *directory = item->directory; }
+		path = batch->bytes + item->offset;
+		size = item->length;
+		batch->head++;
+	}
+	size_t copied = 0;
+	if (buffer != null && capacity > (size_t)0) {
+		copied = size < capacity ? size : capacity - (size_t)1;
+		memcpy(buffer, path, copied);
+		buffer[copied] = '\0';
+	}
+	if (length != null) { *length = required ? size : copied; }
+	if (batch->head == batch->count) {
+		batch->head = (size_t)0;
+		batch->count = (size_t)0;
+		batch->used = (size_t)0;
+	}
+	return 1;
+}

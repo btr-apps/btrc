@@ -21,13 +21,30 @@
  * A browser reports a machine without a battery as fully charged on external
  * power, and so does this.
  *
- * Events wait in a queue of the newest 64 per monitor, kept in JavaScript,
- * in the kind + 256 * (percent + 1) form btrcPowerMonitorNext unpacks. */
-#include "../PowerNative.h"
+ * Battery events use the same bounded ring as native notifications. */
+#include "../PowerQueue.h"
 
 #include <emscripten.h>
-#include <stdlib.h>
-#include <string.h>
+
+struct BtrcWakeLock {
+	int kind;
+};
+
+struct BtrcPowerMonitor {
+	BtrcPowerListener listener;
+	BtrcPowerRing ring;
+};
+
+#include "../PowerBackend.h"
+
+static BtrcPowerReading powerCurrent = {BTRC_POWER_SOURCE_UNKNOWN, -1};
+
+/* A resolved promise establishes the baseline. Only later changes are events. */
+EMSCRIPTEN_KEEPALIVE void btrcPowerBrowserReading(int charging, double level, int changed) {
+	pthread_mutex_lock(&powerLiveLock);
+	powerBrowserReading(powerLive, &powerCurrent, charging, level, changed);
+	pthread_mutex_unlock(&powerLiveLock);
+}
 
 /* The state every function below shares, made on first use. */
 EM_JS(void, btrcJsPowerInit, (void), {
@@ -39,11 +56,7 @@ EM_JS(void, btrcJsPowerInit, (void), {
 		watching: false,  // the visibilitychange listener is installed
 		battery: null,    // the BatteryManager once the browser has answered
 		batteryAsked: false,
-		batteryRefused: false,
-		source: 0,
-		percent: -1,
-		monitors: Object.create(null),
-		nextMonitor: 1
+		batteryRefused: false
 	};
 	p.hasWakeLock = function () {
 		if (typeof navigator === "undefined" || typeof document === "undefined") return false;
@@ -81,27 +94,11 @@ EM_JS(void, btrcJsPowerInit, (void), {
 	p.hasBattery = function () {
 		return typeof navigator !== "undefined" && typeof navigator.getBattery === "function" && !p.batteryRefused;
 	};
-	p.read = function () {
+	p.read = function (changed) {
 		var battery = p.battery;
-		if (!battery) return;
-		p.source = battery.charging ? 1 : 2;
-		var level = Number(battery.level);
-		p.percent = level >= 0 && level <= 1 ? Math.round(level * 100) : -1;
+		if (battery) Module._btrcPowerBrowserReading(battery.charging ? 1 : 0, Number(battery.level), changed);
 	};
-	p.push = function (kind) {
-		for (var id in p.monitors) {
-			var queue = p.monitors[id];
-			if (queue.length >= 64) queue.shift();
-			queue.push(kind + 256 * (p.percent + 1));
-		}
-	};
-	p.changed = function () {
-		var source = p.source;
-		var percent = p.percent;
-		p.read();
-		if (p.source !== source) p.push(p.source === 2 ? 6 : 7);
-		if (p.percent !== percent && p.percent >= 0) p.push(8);
-	};
+	p.changed = function () { p.read(1); };
 	p.askBattery = function () {
 		if (p.batteryAsked || !p.hasBattery()) return;
 		p.batteryAsked = true;
@@ -114,7 +111,7 @@ EM_JS(void, btrcJsPowerInit, (void), {
 		}
 		asked.then(function (battery) {
 			p.battery = battery;
-			p.read();
+			p.read(0);
 			battery.addEventListener("chargingchange", p.changed);
 			battery.addEventListener("levelchange", p.changed);
 		}, function () {
@@ -156,32 +153,8 @@ EM_JS(int, btrcJsPowerHasBattery, (void), {
 	return globalThis.__btrcPower.hasBattery() ? 1 : 0;
 })
 
-EM_JS(int, btrcJsPowerSource, (void), {
-	var p = globalThis.__btrcPower;
-	p.read();
-	return p.source;
-})
-
-EM_JS(int, btrcJsPowerPercent, (void), {
-	var p = globalThis.__btrcPower;
-	p.read();
-	return p.percent;
-})
-
-EM_JS(int, btrcJsPowerMonitorOpen, (void), {
-	var p = globalThis.__btrcPower;
-	var id = p.nextMonitor++;
-	p.monitors[id] = [];
-	return id;
-})
-
-EM_JS(int, btrcJsPowerMonitorNext, (int id), {
-	var queue = globalThis.__btrcPower.monitors[id];
-	return queue && queue.length > 0 ? queue.shift() : -1;
-})
-
-EM_JS(void, btrcJsPowerMonitorClose, (int id), {
-	delete globalThis.__btrcPower.monitors[id];
+EM_JS(void, btrcJsPowerRead, (void), {
+	globalThis.__btrcPower.read(0);
 })
 
 /* The battery is asked for as the program loads, so the answer is there by
@@ -191,98 +164,64 @@ __attribute__((constructor)) static void powerBegin(void) {
 	btrcJsPowerAskBattery();
 }
 
-static void powerFail(char **error, const char *text) {
-	if (error == NULL) return;
-	size_t length = strlen(text);
-	char *copy = (char *)malloc(length + 1u);
-	if (copy != NULL) memcpy(copy, text, length + 1u);
-	*error = copy;
-}
-
 /* --- WakeLock --- */
-
-struct BtrcWakeLock {
-	int kind;
-};
 
 int btrcWakeLockSupported(int kind) {
 	btrcJsPowerInit();
 	return kind == BTRC_WAKE_LOCK_DISPLAY && btrcJsPowerHasWakeLock() != 0;
 }
 
-BtrcWakeLock *btrcWakeLockAcquire(int kind, const char *reason, char **error) {
-	(void)reason; /* a browser shows no list of who holds the screen on */
-	if (error != NULL) *error = NULL;
-	if (!btrcWakeLockSupported(kind)) {
-		powerFail(error, kind == BTRC_WAKE_LOCK_DISPLAY ? "the browser has no Screen Wake Lock API for this page" : "a browser has no such kind of wake lock");
-		return NULL;
-	}
-	BtrcWakeLock *lock = (BtrcWakeLock *)calloc(1u, sizeof(*lock));
-	if (lock == NULL) {
-		powerFail(error, "out of memory");
-		return NULL;
-	}
-	lock->kind = kind;
-	btrcJsPowerHold();
-	return lock;
+static const char *powerLockError(int kind) {
+	if (kind != BTRC_WAKE_LOCK_DISPLAY) return "a browser has no such kind of wake lock";
+	return btrcWakeLockSupported(kind) ? NULL : "the browser has no Screen Wake Lock API for this page";
 }
 
-void btrcWakeLockRelease(BtrcWakeLock *lock) {
-	if (lock == NULL) return;
+static bool powerHoldLock(BtrcWakeLock *lock, int kind, const char *reason, char **error) {
+	(void)reason;
+	(void)error;
+	lock->kind = kind;
+	btrcJsPowerHold();
+	return true;
+}
+
+static void powerDropLock(BtrcWakeLock *lock) {
+	(void)lock;
 	btrcJsPowerDrop();
-	free(lock);
 }
 
 /* --- Power source --- */
 
-int btrcPowerSourceNow(void) {
+static BtrcPowerReading powerRead(void) {
 	btrcJsPowerInit();
 	btrcJsPowerAskBattery();
-	return btrcJsPowerSource();
+	btrcJsPowerRead();
+	pthread_mutex_lock(&powerLiveLock);
+	BtrcPowerReading reading = powerCurrent;
+	pthread_mutex_unlock(&powerLiveLock);
+	return reading;
 }
 
-int btrcPowerBatteryPercentNow(void) {
-	btrcJsPowerInit();
-	btrcJsPowerAskBattery();
-	return btrcJsPowerPercent();
-}
+int btrcPowerSourceNow(void) { return powerRead().source; }
+
+int btrcPowerBatteryPercentNow(void) { return powerRead().percent; }
 
 /* --- Monitor --- */
 
 int btrcPowerMonitorReports(int kind) {
-	if (kind != BTRC_POWER_EVENT_ON_BATTERY && kind != BTRC_POWER_EVENT_ON_EXTERNAL_POWER && kind != BTRC_POWER_EVENT_BATTERY_LEVEL) return 0;
+	if (!powerBatteryEvent(kind)) return 0;
 	btrcJsPowerInit();
 	return btrcJsPowerHasBattery();
 }
 
-struct BtrcPowerMonitor {
-	int id;
-};
-
-BtrcPowerMonitor *btrcPowerMonitorStart(char **error) {
-	if (error != NULL) *error = NULL;
-	BtrcPowerMonitor *monitor = (BtrcPowerMonitor *)calloc(1u, sizeof(*monitor));
-	if (monitor == NULL) {
-		powerFail(error, "out of memory");
-		return NULL;
-	}
+static bool powerWatch(BtrcPowerMonitor *monitor, char **error) {
+	(void)monitor;
+	(void)error;
 	btrcJsPowerInit();
 	btrcJsPowerAskBattery();
-	monitor->id = btrcJsPowerMonitorOpen();
-	return monitor;
+	return true;
 }
 
-int btrcPowerMonitorNext(BtrcPowerMonitor *monitor, int *kind, int *batteryPercent) {
-	if (monitor == NULL) return 0;
-	int packed = btrcJsPowerMonitorNext(monitor->id);
-	if (packed < 0) return 0;
-	if (kind != NULL) *kind = packed % 256;
-	if (batteryPercent != NULL) *batteryPercent = packed / 256 - 1;
-	return 1;
-}
-
-void btrcPowerMonitorStop(BtrcPowerMonitor *monitor) {
-	if (monitor == NULL) return;
-	btrcJsPowerMonitorClose(monitor->id);
-	free(monitor);
+static bool powerUnwatch(BtrcPowerMonitor *monitor) {
+	(void)monitor;
+	return true;
 }

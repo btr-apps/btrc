@@ -301,7 +301,7 @@ def test_thread_only_runtime_omits_optional_cycle_and_launder_callables(
         timeout=120,
     )
     assert emitted.returncode == 0 and emitted.stderr == ""
-    assert "static _Thread_local void** __btrc_suspects" not in emitted.stdout
+    assert "static _Thread_local BtrcCycleSuspects __btrc_suspects" not in emitted.stdout
     assert "int error_pending;" in emitted.stdout
     assert "static inline void __btrc_suspect(" not in emitted.stdout
     assert "static inline void* __btrc_launder(" not in emitted.stdout

@@ -11,6 +11,22 @@ self-hosted compiler in `src/compiler/`, runtime, stdlib, and tools in `src/tool
 - Both compilers change together, with matching diagnostics and byte-identical C.
 - Generated C is strict C11. The stdlib links no third-party native library.
 
+## Pointer safety
+
+- P-1 is tracked in btr-apps/btrc#412. The compiler, stdlib, runtime and
+  their providers must never declare or call `@unsafe`, even with `--unsafe`.
+  Keep only the smallest necessary bootstrap, hardware or platform primitives
+  outside btrc. Document why each one cannot be expressed in safe btrc.
+- All app implementation, tests and tools must use safe btrc. No native
+  bindings, foreign source, raw pointers or `@unsafe`. Move missing capabilities
+  into the SDK. Build the complete dependency graph without `--unsafe`.
+- Use `Span<const T>` for borrowed input and `Span<T>` for writable buffers.
+  Derive bounds from the owner. Keep the owner alive for the whole borrow and
+  never keep a span across reset, resize or release.
+- Only eligible external code can opt in to unsafe operations. Require both
+  an explicit `--unsafe` flag and an `@unsafe` function or method. Keep the
+  two compilers, imported interfaces and cache checks in sync.
+
 ## Machine rules
 
 - Heavy work holds a lock in `~/.cache/btrc/locks/` (`gate`, `bench`, `linux-ci`,

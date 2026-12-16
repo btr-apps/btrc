@@ -27,13 +27,12 @@
 //!     	int needed = stretch.inputFramesNeeded(256, 0.75);
 //!     	for (int index = 0; index < needed; index++) { source[index] = sinf(2.0f * 3.14159265f * 440.0f * (float)(read + (long long)index) / 48000.0f); }
 //!     	read = read + (long long)needed;
-//!     	if (stretch.process(source, needed, block, 256, 0.75) != 256) { return 1; }
+//!     	if (stretch.process(Span(source).slice((size_t)0, (size_t)needed), Span(block), 0.75) != 256) { return 1; }
 //!     }
 //!     if (stretch.position() != 40.0 * 256.0 * 0.75) { return 1; }
 
 import Library.Media.DSP.DspHelpers;
 import Library.Media.DSP.RealFft;
-import Library.Media.Realtime.OwnedBuffer;
 import Library.Media.Realtime.RealtimeVoice;
 
 const double BTRC_TIME_STRETCH_MIN_SPEED = 0.05;
@@ -82,14 +81,14 @@ struct TimeStretchState {
 	int capacity;
 	int fftSize;
 	struct RealFftView fft;
-	float* hann;
-	float* input;
-	float* output;
-	float* tail;
-	float* scratch;
-	float* reference;
-	float* search;
-	double* energy;
+	struct SamplePlane hann;
+	struct SamplePlane input;
+	struct SamplePlane output;
+	struct SamplePlane tail;
+	struct SamplePlane scratch;
+	struct SamplePlane reference;
+	struct SamplePlane search;
+	struct SamplePlane energyStorage;
 
 	// One circular run per channel. Index first represents source frame base.
 	long long base;
@@ -138,7 +137,6 @@ struct TimeStretcherView {
 class TimeStretcher {
 	private RealFft _fft;
 	private RealtimeVoice<struct TimeStretchState> _owner;
-	private OwnedBuffer<double> _energy;
 	private struct TimeStretcherView _view;
 
 	/// Checks the options and allocates the window, the input buffer and the
@@ -164,11 +162,16 @@ class TimeStretcher {
 		int capacity = (int)ceil((double)(options.maximumBlockFrames + 3 * hop) * options.maximumSpeed) + 2 * radius + window + 64;
 		// At most 64 channels, 65536 frames per block and 8x speed. Even
 		// the widest layout fits a signed sample offset on 32-bit targets.
-		int samples = options.channels * (capacity + 2 * hop) + 2 * window + 2 * (fftSize + 2);
-		self._owner = new RealtimeVoice<struct TimeStretchState>(1, samples, 1);
-		self._energy = new OwnedBuffer<double>((size_t)window + (size_t)1);
-		if (!self._energy.opened()) { throw "TimeStretcher: out of memory"; }
-		self._energy.prefault();
+		int inputSamples = options.channels * capacity;
+		int outputSamples = options.channels * hop;
+		int spectrum = fftSize + 2;
+		int samples = inputSamples + 2 * (outputSamples + window + spectrum);
+		// Keep the running energy sums in double precision. Round their
+		// start up to the next double boundary in the same allocation.
+		int stride = (int)(sizeof(double) / sizeof(float));
+		int energyStart = (samples + stride - 1) / stride * stride;
+		int energySamples = (window + 1) * stride;
+		self._owner = new RealtimeVoice<struct TimeStretchState>(1, energyStart + energySamples, 1);
 		var s = self._owner.state();
 		s->channels = options.channels;
 		s->maximumBlock = options.maximumBlockFrames;
@@ -181,17 +184,21 @@ class TimeStretcher {
 		s->capacity = capacity;
 		s->fftSize = fftSize;
 		s->fft = self._fft.view();
-		s->hann = self._owner.plane();
-		s->input = s->hann + window;
-		s->output = s->input + options.channels * capacity;
-		s->tail = s->output + options.channels * hop;
-		s->scratch = s->tail + options.channels * hop;
-		s->reference = s->scratch + window;
-		s->search = s->reference + (fftSize + 2);
-		s->energy = self._energy.borrow();
+		var storage = self._owner.planeView();
+		s->hann = RealtimeSamples.slice(storage, 0, window);
+		s->input = RealtimeSamples.slice(storage, window, inputSamples);
+		int output = window + inputSamples;
+		s->output = RealtimeSamples.slice(storage, output, outputSamples);
+		s->tail = RealtimeSamples.slice(storage, output + outputSamples, outputSamples);
+		int scratch = output + 2 * outputSamples;
+		s->scratch = RealtimeSamples.slice(storage, scratch, window);
+		s->reference = RealtimeSamples.slice(storage, scratch + window, spectrum);
+		s->search = RealtimeSamples.slice(storage, scratch + window + spectrum, spectrum);
+		s->energyStorage = RealtimeSamples.slice(storage, energyStart, energySamples);
+		var hann = RealtimeSamples.span(s->hann);
 		// Periodic Hann weights a half-window apart sum to one.
 		for (int i = 0; i < window; i++) {
-			s->hann[i] = (float)(0.5 * (1.0 - cos(6.28318530717958647692 * (double)i / (double)window)));
+			hann[i] = (float)(0.5 * (1.0 - cos(6.28318530717958647692 * (double)i / (double)window)));
 		}
 		self._view.storage = s;
 		TimeStretchers.reset(self._view);
@@ -211,24 +218,20 @@ class TimeStretcher {
 	@realtime
 	public int inputFramesNeeded(int outputFrames, double speed) { return TimeStretchers.inputFramesNeeded(self._view, outputFrames, speed); }
 
-	/// Takes source frames, then writes up to `outputFrames` stretched frames.
+	/// Push whole interleaved frames and write as many stretched frames
+	/// as fit in `output`, up to `maximumBlockFrames`. Pass an empty input
+	/// to drain the buffer. Incomplete frames leave the stream unchanged.
 	///
-	/// No allocation, lock or I/O. Writes all of them when the input
-	/// `inputFramesNeeded` asked for was given, and stops early (returning
-	/// fewer) when input is missing. Input past what the buffer holds is
-	/// dropped and counted in `droppedInputFrames`. After `close` it writes
-	/// nothing and returns 0.
+	/// Excess input is counted in `droppedInputFrames`. If input falls
+	/// short, the method stops before it needs an unavailable sample.
 	///
-	/// @param input `inputFrames` interleaved frames that follow the ones
-	/// given before
-	/// @param inputFrames how many frames `input` holds
-	/// @param output room for `outputFrames` interleaved frames
-	/// @param outputFrames how many frames to write
+	/// @param input interleaved frames following the previous block
+	/// @param output room for the requested interleaved frames
 	/// @param speed source frames per output frame
-	/// @returns how many frames it wrote
+	/// @returns frames written, or 0 after `close`
 	@realtime
-	public int process(const float* input, int inputFrames, float* output, int outputFrames, double speed) {
-		return TimeStretchers.process(self._view, input, inputFrames, output, outputFrames, speed);
+	public int process(Span<const float> input, Span<float> output, double speed) {
+		return TimeStretchers.process(self._view, input, output, speed);
 	}
 
 	/// Forgets all input and output, for a seek or a new stream.
@@ -290,7 +293,6 @@ class TimeStretcher {
 		if (self._view.storage == null) { return; }
 		self._view.storage = null;
 		self._owner.close();
-		self._energy.close();
 		self._fft.close();
 	}
 
@@ -310,10 +312,11 @@ class TimeStretcher {
 ///     	int read;
 ///     };
 ///
-///     @realtime int render(struct Player* player, float* block, int frames, double speed) {
-///     	int needed = TimeStretchers.inputFramesNeeded(player->stretch, frames, speed);
+///     @realtime int render(struct Player* player, Span<float> block, double speed) {
+///     	int needed = TimeStretchers.inputFramesNeeded(player->stretch, (int)block.length, speed);
 ///     	if (player->read + needed > 4096) { return 0; }
-///     	int written = TimeStretchers.process(player->stretch, player->source + player->read, needed, block, frames, speed);
+///     	var source = Span(player->source).slice((size_t)player->read, (size_t)needed);
+///     	int written = TimeStretchers.process(player->stretch, source, block, speed);
 ///     	player->read = player->read + needed;
 ///     	return written;
 ///     }
@@ -326,7 +329,7 @@ class TimeStretcher {
 ///     	for (int index = 0; index < 4096; index++) { player.source[index] = sinf((float)index * 0.2f); }
 ///     	float block[64];
 ///     	for (int callback = 0; callback < 10; callback++) {
-///     		if (render(&player, block, 64, 1.5) != 64) { return 1; }
+///     		if (render(&player, Span(block), 1.5) != 64) { return 1; }
 ///     	}
 ///     	return TimeStretchers.position(player.stretch) == 960.0 ? 0 : 1;
 ///     }
@@ -367,7 +370,7 @@ class TimeStretchers {
 	}
 
 	@realtime
-	private class void append(struct TimeStretchState* s, const float* input, int frames) {
+	private class void append(struct TimeStretchState* s, Span<const float> input, int frames) {
 		if (frames > s->capacity - s->buffered) {
 			int discard = TimeStretchers.discardable(s);
 			s->first = TimeStretchers.physical(s, discard);
@@ -381,8 +384,9 @@ class TimeStretchers {
 		int head = taken < s->capacity - start ? taken : s->capacity - start;
 		int rest = taken - head;
 		int channels = s->channels;
+		var ring = RealtimeSamples.span(s->input);
 		for (int channel = 0; channel < channels; channel++) {
-			float* plane = s->input + channel * s->capacity;
+			var plane = ring.slice((size_t)(channel * s->capacity), (size_t)s->capacity);
 			for (int i = 0; i < head; i++) { plane[start + i] = input[i * channels + channel]; }
 			for (int i = 0; i < rest; i++) { plane[i] = input[(head + i) * channels + channel]; }
 		}
@@ -390,7 +394,8 @@ class TimeStretchers {
 	}
 
 	@realtime
-	private class void mono(struct TimeStretchState* s, long long start, int count, float* destination) {
+	private class void mono(struct TimeStretchState* s, long long start, int count, Span<float> destination) {
+		var ring = RealtimeSamples.constSpan(s->input);
 		int channels = s->firstChannel ? 1 : s->channels;
 		float scale = s->firstChannel ? 1.0f : s->channelScale;
 		long long offset = start - s->base;
@@ -400,7 +405,7 @@ class TimeStretchers {
 			if (relative >= 0LL && relative < (long long)s->buffered) {
 				int index = TimeStretchers.physical(s, (int)relative);
 				for (int channel = 0; channel < channels; channel++) {
-					sum += s->input[channel * s->capacity + index];
+					sum += ring[channel * s->capacity + index];
 				}
 			}
 			destination[i] = sum * scale;
@@ -410,31 +415,34 @@ class TimeStretchers {
 	// A placement is admitted only once its entire window is resident.
 	// Consume the plane directly except on a ring seam.
 	@realtime
-	private class float* samples(struct TimeStretchState* s, int channel, long long start) {
-		float* plane = s->input + channel * s->capacity;
-		int index = TimeStretchers.physical(s, (int)(start - s->base));
-		int head = s->capacity - index;
-		if (head >= s->window) { return plane + index; }
-		int rest = s->window - head;
-		for (int i = 0; i < head; i++) { s->scratch[i] = plane[index + i]; }
-		for (int i = 0; i < rest; i++) { s->scratch[head + i] = plane[i]; }
-		return s->scratch;
-	}
-
-	@realtime
 	private class void place(struct TimeStretchState* s, long long start) {
 		int hop = s->hop;
 		int channels = s->channels;
+		var hann = RealtimeSamples.constSpan(s->hann);
+		var fadeIn = hann.slice((size_t)0, (size_t)hop);
+		var fadeOut = hann.sliceFrom((size_t)hop);
+		var outputs = RealtimeSamples.span(s->output);
+		var tails = RealtimeSamples.span(s->tail);
+		var ring = RealtimeSamples.constSpan(s->input);
+		var scratch = RealtimeSamples.span(s->scratch);
+		int index = TimeStretchers.physical(s, (int)(start - s->base));
+		int head = s->capacity - index;
 		for (int channel = 0; channel < channels; channel++) {
-			float* grain = TimeStretchers.samples(s, channel, start);
-			float* output = s->output + channel * hop;
-			float* tail = s->tail + channel * hop;
-			if (s->primed) {
-				RealFfts.window(s->fft, grain, s->hann, output, hop, tail);
+			var plane = ring.slice((size_t)(channel * s->capacity), (size_t)s->capacity);
+			Span<const float> grain = scratch;
+			if (head >= s->window) {
+				grain = plane.slice((size_t)index, (size_t)s->window);
 			} else {
-				for (int i = 0; i < hop; i++) { output[i] = grain[i]; }
+				scratch.slice((size_t)0, (size_t)head).copyFrom(plane.sliceFrom((size_t)index));
+				scratch.sliceFrom((size_t)head).copyFrom(plane.slice((size_t)0, (size_t)(s->window - head)));
 			}
-			RealFfts.window(s->fft, grain + hop, s->hann + hop, tail, hop);
+			var first = grain.slice((size_t)0, (size_t)hop);
+			size_t offset = (size_t)(channel * hop);
+			var output = outputs.slice(offset, (size_t)hop);
+			var tail = tails.slice(offset, (size_t)hop);
+			if (s->primed) { RealFfts.windowAdd(s->fft, first, fadeIn, output, tail); }
+			else { output.copyFrom(first); }
+			RealFfts.window(s->fft, grain.sliceFrom((size_t)hop), fadeOut, tail);
 		}
 		s->grain = start;
 		s->outIndex = 0;
@@ -447,7 +455,7 @@ class TimeStretchers {
 	}
 
 	@realtime
-	private class void transform(struct TimeStretchState* s, float* plane, int count) {
+	private class void transform(struct TimeStretchState* s, Span<float> plane, int count) {
 		int pad = s->fftSize - count;
 		for (int i = 0; i < pad; i++) { plane[count + i] = 0.0f; }
 		RealFfts.forward(s->fft, plane, plane);
@@ -456,7 +464,8 @@ class TimeStretchers {
 	// Prefer the strongest normalized correlation. Penalize distance
 	// from the nominal grain without dividing by near-silent energy.
 	@realtime
-	private class int bestLag(struct TimeStretchState* s) {
+	private class int bestLag(struct TimeStretchState* s, Span<const float> reference) {
+		var sums = RealtimeSamples.constSpan(s->energyStorage).reinterpret<const double>();
 		int minimum = s->center < (long long)s->radius ? -(int)s->center : -s->radius;
 		int count = s->radius - minimum + 1;
 		int best = 0;
@@ -465,8 +474,8 @@ class TimeStretchers {
 		for (int i = 0; i < count; i++) {
 			int lag = minimum + i;
 			int tau = lag + s->radius;
-			double dot = (double)s->reference[tau];
-			double energy = s->energy[tau + s->hop] - s->energy[tau];
+			double dot = (double)reference[tau];
+			double energy = sums[tau + s->hop] - sums[tau];
 			double penalty = 0.02 * (double)(lag < 0 ? -lag : lag) * s->inverseRadius;
 			double numerator = -penalty;
 			double denominator = 1.0;
@@ -487,40 +496,45 @@ class TimeStretchers {
 	// for the search interval while already synthesized audio plays.
 	@realtime
 	private class int advance(struct TimeStretchState* s, int due) {
+		if (s->step >= due) { return 0; }
+		var reference = RealtimeSamples.span(s->reference);
+		var search = RealtimeSamples.span(s->search);
 		int done = 0;
 		int hop = s->hop;
 		for (int step = 0; step < 4; step++) {
 			if (s->step >= due) { break; }
 			if (s->step == 0) {
 				long long start = s->grain + (long long)hop;
-				TimeStretchers.mono(s, start, hop, s->reference);
-				float energy = RealFfts.energy(s->fft, s->reference, hop);
+				TimeStretchers.mono(s, start, hop, reference);
+				var grain = reference.slice((size_t)0, (size_t)hop);
+				float energy = RealFfts.energy(s->fft, grain);
 				// Inverted stereo channels can cancel completely on downmix.
 				if (energy <= 1e-12f && s->channels > 1) {
 					s->firstChannel = true;
-					TimeStretchers.mono(s, start, hop, s->reference);
-					energy = RealFfts.energy(s->fft, s->reference, hop);
+					TimeStretchers.mono(s, start, hop, reference);
+					energy = RealFfts.energy(s->fft, grain);
 				}
 				if (energy <= 1e-12f) {
 					s->step = TIME_STRETCH_STEPS;
 					return done + 1;
 				}
-				TimeStretchers.transform(s, s->reference, hop);
+				TimeStretchers.transform(s, reference, hop);
 			} else if (s->step == 1) {
 				long long start = s->center - (long long)s->radius;
 				int count = s->window;
 				if (start + (long long)count > s->base + (long long)s->buffered) { break; }
-				TimeStretchers.mono(s, start, count, s->search);
-				s->energy[0] = 0.0;
+				TimeStretchers.mono(s, start, count, search);
+				var sums = RealtimeSamples.span(s->energyStorage).reinterpret<double>();
+				sums[0] = 0.0;
 				for (int i = 0; i < count; i++) {
-					double sample = (double)s->search[i];
-					s->energy[i + 1] = s->energy[i] + sample * sample;
+					double sample = (double)search[i];
+					sums[i + 1] = sums[i] + sample * sample;
 				}
-				TimeStretchers.transform(s, s->search, count);
+				TimeStretchers.transform(s, search, count);
 			} else if (s->step == 2) {
-				RealFfts.correlate(s->fft, s->reference, s->search, s->reference);
+				RealFfts.correlate(s->fft, reference, search, reference);
 			} else {
-				s->lag = TimeStretchers.bestLag(s);
+				s->lag = TimeStretchers.bestLag(s, reference);
 			}
 			s->step++;
 			done++;
@@ -560,23 +574,20 @@ class TimeStretchers {
 	}
 
 	/// `TimeStretcher.process` through a view.
-	///
-	/// @param stretcher the stretcher's view
-	/// @param input `inputFrames` interleaved frames
-	/// @param inputFrames how many frames `input` holds
-	/// @param output room for `outputFrames` interleaved frames
-	/// @param outputFrames how many frames to write
-	/// @param speed source frames per output frame
-	/// @returns how many frames it wrote
 	@realtime
-	class int process(struct TimeStretcherView stretcher, const float* input, int inputFrames, float* output, int outputFrames, double speed) {
-		struct TimeStretchState* s = stretcher.storage;
-		if (s == null) { return 0; }
-		if (input != null && inputFrames > 0) { TimeStretchers.append(s, input, inputFrames); }
-		if (output == null || outputFrames <= 0) { return 0; }
+	class int process(struct TimeStretcherView stretcher, Span<const float> input, Span<float> output, double speed) {
+		var s = stretcher.storage;
+		if (s == null || !input.isValid() || !output.isValid()) { return 0; }
+		size_t width = (size_t)s->channels;
+		if (width == (size_t)0 || input.length % width != (size_t)0 || output.length % width != (size_t)0) { return 0; }
+		size_t framesIn = input.length / width;
+		if (framesIn > (size_t)2147483647) { return 0; }
+		if (framesIn > (size_t)0) { TimeStretchers.append(s, input, (int)framesIn); }
 		int hop = s->hop;
-		if (hop <= 0) { return 0; }
-		int limit = outputFrames < s->maximumBlock ? outputFrames : s->maximumBlock;
+		if (hop <= 0 || output.isEmpty()) { return 0; }
+		size_t framesOut = output.length / width;
+		int limit = framesOut < (size_t)s->maximumBlock ? (int)framesOut : s->maximumBlock;
+		var rendered = RealtimeSamples.constSpan(s->output);
 		double rate = TimeStretchers.speedFor(s, speed);
 		if (rate != s->speed) {
 			s->anchor = TimeStretchers.position(stretcher);
@@ -604,7 +615,7 @@ class TimeStretchers {
 			if (frames > limit - written) { frames = limit - written; }
 			for (int frame = 0; frame < frames; frame++) {
 				for (int channel = 0; channel < channels; channel++) {
-					output[(written + frame) * channels + channel] = s->output[channel * hop + s->outIndex + frame];
+					output[(written + frame) * channels + channel] = rendered[channel * hop + s->outIndex + frame];
 				}
 			}
 			written += frames;

@@ -1,6 +1,49 @@
 //! Allocation, filename encoding, and desktop message policy. The target
 //! supplies storage, file system observations and Unix socket transfers.
 
+struct BtrcTrashResultStorage {
+	char* destination;
+	char* message;
+	const char* fallback;
+};
+
+// Native mode bits and timestamp layouts vary. Both a path snapshot and
+// an open stream publish the same nine values.
+struct BtrcFileObservation {
+	int regular;
+	int directory;
+	int link;
+	long long bytes;
+	unsigned long long device;
+	unsigned long long inode;
+	unsigned long long mode;
+	unsigned long long modified;
+	unsigned long long modifiedNanos;
+	unsigned long long changed;
+	unsigned long long changedNanos;
+};
+
+@noThrow
+int os_stream_observe(void* stream, struct BtrcFileObservation* info, int* nativeError);
+@noThrow
+void* os_open_wide(const unsigned short* path, const unsigned short* mode);
+@noThrow
+int os_resolve_path(const char* path, char* resolved);
+@noThrow
+int posix_path_exists(const char* path);
+@noThrow
+void* os_load_library(const char* path);
+@noThrow
+void* os_load_symbol(void* library, const char* name);
+@noThrow
+void os_close_library(void* library);
+@noThrow
+void os_workspace_bind(void* bridge, void* lookup, void* selector, void* send);
+@noThrow
+long long os_language_bind(void* source, void* copy, void* count, void* value, void* convert, void* dispose);
+@noThrow
+void os_language_finish(void* source);
+
 @noThrow
 void storage_free(void* address);
 @noThrow
@@ -8,40 +51,55 @@ void* storage_realloc(void* address, size_t bytes);
 @noThrow
 size_t strlen(const char* text);
 @noThrow
-void* memcpy(void* destination, const void* source, size_t count);
+void* storage_copy(void* destination, const void* source, size_t count);
 @noThrow
 int os_getcwd_result(char* buffer, int capacity);
 @noThrow
+int os_hostname_read(char* buffer, size_t count);
+@noThrow
+int os_open_readonly(const char* path);
+@noThrow
+int process_close_one(int descriptor);
+@noThrow
 int os_program_read(int descriptor, char* buffer, int available);
+@noThrow
+int os_apple_executable(char* path, unsigned int* length);
+@noThrow
+int os_stat_probe(const char* path, int follow, int* nativeError, int* mode,
+	long long* bytes, int* uid, int* gid, long long* mtime);
+@noThrow
+int os_language_tag(void* source, long long index, char* tag, int capacity);
+@noThrow
+int os_bus_connect();
 @noThrow
 int os_bus_send(int fd, const unsigned char* bytes, size_t count, int attachment);
 @noThrow
 int os_bus_recv(int fd, unsigned char* bytes, size_t count);
+@noThrow
+void* os_workspace_class(void* bridge, const char* name);
+@noThrow
+void* os_workspace_string(void* bridge, void* textClass, const char* text);
+@noThrow
+void* os_workspace_id(void* bridge, void* receiver, const char* selector, void* argument);
+@noThrow
+int os_workspace_bool(void* bridge, void* receiver, const char* selector, void* argument);
+@noThrow
+void os_workspace_send(void* bridge, void* receiver, const char* selector, void* argument);
 
-// Reject truncated sequences before reading the next byte. Only Unicode
-// scalar values can reach the Windows wide-character interface.
+@noThrow
+size_t unicodeDecode(const unsigned char* text, size_t remaining, unsigned int* value);
+
+// A terminating NUL cannot be a continuation byte, so a truncated
+// sequence stops at the terminator without needing a separate scan.
 @noThrow
 size_t os_utf16_units(const char* text, unsigned short* destination) {
 	const unsigned char* bytes = (const unsigned char*)text;
 	size_t used = 0;
 	while (*bytes != 0) {
-		unsigned int value = (unsigned int)*bytes;
-		bytes++;
-		int trailing = 0;
-		unsigned int minimum = 0U;
-		if (value >= 128U) {
-			if (value < 194U || value > 244U) { return ~(size_t)0; }
-			if (value < 224U) { value = value & 31U; trailing = 1; minimum = 128U; }
-			else if (value < 240U) { value = value & 15U; trailing = 2; minimum = 2048U; }
-			else { value = value & 7U; trailing = 3; minimum = 65536U; }
-			for (int i = 0; i < trailing; i++) {
-				unsigned int next = (unsigned int)*bytes;
-				if ((next & 192U) != 128U) { return ~(size_t)0; }
-				value = (value << 6) | (next & 63U);
-				bytes++;
-			}
-			if (value < minimum || value > 1114111U || (value >= 55296U && value <= 57343U)) { return ~(size_t)0; }
-		}
+		unsigned int value = 0U;
+		size_t width = unicodeDecode(bytes, (size_t)4, &value);
+		if (width == (size_t)0) { return ~(size_t)0; }
+		bytes = bytes + width;
 		if (value > 65535U) {
 			value -= 65536U;
 			if (destination != null) { destination[used] = (unsigned short)(55296U + (value >> 10)); }
@@ -65,6 +123,60 @@ unsigned short* utf8_to_wide_strict(const char* text) {
 	return wide;
 }
 
+@noThrow
+void* os_open_utf8(const char* path, const char* mode) {
+	unsigned short* widePath = utf8_to_wide_strict(path);
+	if (widePath == null) { return (void*)0; }
+	unsigned short* wideMode = utf8_to_wide_strict(mode);
+	void* stream = (void*)0;
+	if (wideMode != null) { stream = os_open_wide(widePath, wideMode); }
+	storage_free(widePath);
+	storage_free(wideMode);
+	return stream;
+}
+
+// A successful move transfers only the destination. The diagnostic
+// fallback is borrowed, so always return an independent error string.
+@noThrow
+int os_finish_trash(struct BtrcTrashResultStorage* result, char** destination, char** error) {
+	if (destination != null) { *destination = (char*)0; }
+	if (error != null) { *error = (char*)0; }
+	if (result == null) { return -1; }
+	const char* message = result->message;
+	if (message == null) { message = result->fallback; }
+	int failed = message == null ? 0 : 1;
+	if (failed != 0 && error != null) {
+		size_t bytes = strlen(message) + (size_t)1;
+		char* copy = (char*)storage_realloc((void*)0, bytes);
+		if (copy != null) { storage_copy(copy, message, bytes); }
+		*error = copy;
+	}
+	if (failed == 0 && destination != null) { *destination = result->destination; }
+	else { storage_free(result->destination); }
+	storage_free(result->message);
+	storage_free(result);
+	return failed;
+}
+
+// Keep the target and directory-entry observations independent. A
+// dangling link has a valid mode even when its target could not be read.
+@noThrow
+int posix_stat_pair(const char* path, int* found, int* mode, long long* bytes,
+	int* uid, int* gid, long long* mtime, int* error, int* linkFound, int* linkMode, int* linkError) {
+	*mode = 0;
+	*bytes = 0LL;
+	*uid = 0;
+	*gid = 0;
+	*mtime = 0LL;
+	*error = 0;
+	int present = os_stat_probe(path, 1, error, mode, bytes, uid, gid, mtime);
+	*found = present;
+	*linkMode = 0;
+	*linkError = 0;
+	*linkFound = os_stat_probe(path, 0, linkError, linkMode, (long long*)0, (int*)0, (int*)0, (long long*)0);
+	return present;
+}
+
 // A private staging directory is owner-only. Shared ancestors may also
 // belong to root, but neither group nor other users may write them.
 @noThrow
@@ -76,19 +188,68 @@ int os_stage_permissions(unsigned long long owner, unsigned long long user, unsi
 }
 
 @noThrow
-void os_snapshot_words(long long* fields, int kind, long long bytes, unsigned long long device,
-	unsigned long long inode, unsigned long long mode, unsigned long long modified,
-	unsigned long long modifiedNanos, unsigned long long changed, unsigned long long changedNanos) {
-	fields[0] = (long long)kind;
-	fields[1] = bytes;
-	fields[2] = (long long)device;
-	fields[3] = (long long)inode;
-	fields[4] = (long long)mode;
-	fields[5] = (long long)modified;
-	fields[6] = (long long)modifiedNanos;
-	fields[7] = (long long)changed;
-	fields[8] = (long long)changedNanos;
+unsigned long long os_memory_bytes(long long pages, long long width) {
+	if (pages <= 0LL || width <= 0LL) { return 0ULL; }
+	// A variable division needs the very runtime we are bootstrapping.
+	// Check the high word of the product using the smaller factor.
+	unsigned long long larger = (unsigned long long)(pages > width ? pages : width);
+	unsigned long long smaller = (unsigned long long)(pages > width ? width : pages);
+	if (smaller > 0xffffffffULL) { return 0ULL; }
+	unsigned long long low = (larger & 0xffffffffULL) * smaller;
+	unsigned long long high = (larger >> 32ULL) * smaller + (low >> 32ULL);
+	if (high > 0xffffffffULL) { return 0ULL; }
+	return (high << 32ULL) | (low & 0xffffffffULL);
+}
+
+@noThrow
+int posix_hostname(char* buffer, int capacity) {
+	if (buffer == null || capacity <= 1) { return -1; }
+	if (os_hostname_read(buffer, (size_t)(capacity - 1)) != 0) { return -1; }
+	buffer[capacity - 1] = (char)0;
+	return 0;
+}
+
+@noThrow
+int os_snapshot_kind(const struct BtrcFileObservation* info) {
+	if (info->regular != 0) { return 0; }
+	if (info->directory != 0) { return 1; }
+	if (info->link != 0) { return 2; }
+	return 3;
+}
+
+// The caller owns words 9 through 11.
+@noThrow
+void os_snapshot_words(long long* fields, const struct BtrcFileObservation* info) {
+	fields[0] = (long long)os_snapshot_kind(info);
+	fields[1] = info->bytes;
+	fields[2] = (long long)info->device;
+	fields[3] = (long long)info->inode;
+	fields[4] = (long long)info->mode;
+	fields[5] = (long long)info->modified;
+	fields[6] = (long long)info->modifiedNanos;
+	fields[7] = (long long)info->changed;
+	fields[8] = (long long)info->changedNanos;
 	fields[12] = 0LL;
+}
+
+// Leave the caller's outputs untouched on failure, apart from nativeError.
+@noThrow
+int os_stream_fields(void* stream, int* nativeError, int* kind, long long* bytes,
+		unsigned long long* device, unsigned long long* inode, unsigned long long* mode,
+		unsigned long long* modified, unsigned long long* modifiedNanos,
+		unsigned long long* changed, unsigned long long* changedNanos) {
+	struct BtrcFileObservation info;
+	if (os_stream_observe(stream, &info, nativeError) == 0) { return 1; }
+	*kind = os_snapshot_kind(&info);
+	*bytes = info.bytes;
+	*device = info.device;
+	*inode = info.inode;
+	*mode = info.mode;
+	*modified = info.modified;
+	*modifiedNanos = info.modifiedNanos;
+	*changed = info.changed;
+	*changedNanos = info.changedNanos;
+	return 0;
 }
 
 // A failed growth retains the old allocation until this function frees it.
@@ -118,10 +279,11 @@ char* os_current_directory() {
 // On Linux the first NUL in /proc/self/cmdline terminates argv[0].
 // An unavailable or empty command line falls back to /proc/self/exe.
 @noThrow
-char* os_linux_name(int descriptor) {
+char* os_linux_name() {
 	char* buffer = (char*)0;
 	int capacity = 256;
 	int length = 0;
+	int descriptor = os_open_readonly("/proc/self/cmdline");
 	if (descriptor >= 0) {
 		while (capacity <= 1048576) {
 			if (buffer == null || length == capacity - 1) {
@@ -130,7 +292,7 @@ char* os_linux_name(int descriptor) {
 					capacity *= 2;
 				}
 				buffer = os_grow(buffer, (size_t)capacity);
-				if (buffer == null) { return (char*)0; }
+				if (buffer == null) { process_close_one(descriptor); return (char*)0; }
 			}
 			int count = os_program_read(descriptor, buffer + length, capacity - length - 1);
 			if (count == -2) { continue; }
@@ -139,6 +301,7 @@ char* os_linux_name(int descriptor) {
 			while (length < end && buffer[length] != 0) { length++; }
 			if (length < end) { break; }
 		}
+		process_close_one(descriptor);
 		if (length > 0) { buffer[length] = (char)0; return buffer; }
 	}
 	capacity = 256;
@@ -159,10 +322,22 @@ char* os_linux_name(int descriptor) {
 
 @noThrow
 char* os_copy_argument(const char* argument) {
-	size_t bytes = strlen(argument) + (size_t)1;
-	char* copy = os_grow((char*)0, bytes);
-	if (copy != null) { memcpy(copy, argument, bytes); }
-	return copy;
+	if (argument != null) {
+		size_t bytes = strlen(argument) + (size_t)1;
+		char* copy = os_grow((char*)0, bytes);
+		if (copy != null) { storage_copy(copy, argument, bytes); }
+		return copy;
+	}
+	// The loader includes the trailing NUL in its required size.
+	unsigned int size = 0U;
+	os_apple_executable((char*)0, &size);
+	if (size == 0U || size > 1048576U) { return (char*)0; }
+	char* buffer = os_grow((char*)0, (size_t)size);
+	if (buffer != null && os_apple_executable(buffer, &size) != 0) {
+		storage_free(buffer);
+		return (char*)0;
+	}
+	return buffer;
 }
 
 // A language tag is indivisible. Always keep the list NUL-terminated.
@@ -173,10 +348,25 @@ int os_append_language(char* buffer, size_t capacity, size_t* used, const char* 
 	size_t separator = *used == (size_t)0 ? (size_t)0 : (size_t)1;
 	if (*used >= capacity || capacity - *used <= separator || length >= capacity - *used - separator) { return 0; }
 	if (separator != (size_t)0) { buffer[*used] = '\n'; *used = *used + (size_t)1; }
-	memcpy(buffer + *used, tag, length);
+	storage_copy(buffer + *used, tag, length);
 	*used = *used + length;
 	buffer[*used] = (char)0;
 	return 1;
+}
+
+// A failed tag conversion skips just that item. Stop at the first
+// complete tag that will not fit, preserving order and a final NUL.
+@noThrow
+size_t os_language_list(void* source, long long count, char* buffer, size_t capacity) {
+	if (buffer == null || capacity == (size_t)0) { return (size_t)0; }
+	buffer[0] = (char)0;
+	size_t used = 0;
+	char tag[128];
+	for (long long i = 0LL; i < count; i++) {
+		if (os_language_tag(source, i, tag, 128) == 0) { continue; }
+		if (os_append_language(buffer, capacity, &used, tag) == 0) { break; }
+	}
+	return used;
 }
 
 // Keep exact bytes in the address. The bus may advertise several
@@ -209,8 +399,8 @@ int os_bus_address(char* result, size_t capacity, const char* address, const cha
 	if (runtime == null || *runtime == 0) { return 0; }
 	size_t length = strlen(runtime);
 	if (length >= capacity || capacity - length < (size_t)5) { return 0; }
-	memcpy(result, runtime, length);
-	memcpy(result + length, "/bus", (size_t)5);
+	storage_copy(result, runtime, length);
+	storage_copy(result + length, "/bus", (size_t)5);
 	return 1;
 }
 
@@ -218,7 +408,7 @@ int os_bus_address(char* result, size_t capacity, const char* address, const cha
 int encode_file_uri(const char* path, char* out, size_t capacity) {
 	if (capacity <= (size_t)8 || path == null) { return 0; }
 	const char* digits = (const char*)"0123456789ABCDEF";
-	memcpy(out, "file://", (size_t)7);
+	storage_copy(out, "file://", (size_t)7);
 	size_t used = 7;
 	while (*path != 0) {
 		unsigned int c = (unsigned int)(unsigned char)*path;
@@ -274,7 +464,7 @@ int os_bus_string(unsigned char* buffer, int cursor, const char* text, int signa
 		buffer[cursor] = (unsigned char)length;
 	} else { os_bus_store(buffer + cursor, (unsigned int)length); }
 	cursor += prefix;
-	memcpy(buffer + cursor, text, length + (size_t)1);
+	storage_copy(buffer + cursor, text, length + (size_t)1);
 	return cursor + (int)length + 1;
 }
 
@@ -453,7 +643,7 @@ int os_bus_auth(unsigned char* bytes, unsigned int uid) {
 		uid = quotient;
 	}
 	bytes[0] = (unsigned char)0;
-	memcpy(bytes + 1, "AUTH EXTERNAL ", (size_t)14);
+	storage_copy(bytes + 1, "AUTH EXTERNAL ", (size_t)14);
 	int cursor = 15;
 	while (count > 0) {
 		count--;
@@ -482,4 +672,157 @@ int os_bus_exchange(int fd, unsigned int uid, int attachment, const char* path) 
 	count = os_bus_message(packet, 0, attachment < 0 ? 1 : 0, path);
 	if (os_bus_write(fd, packet, count, attachment) == 0) { return 0; }
 	return os_bus_reply(fd, 2U);
+}
+
+// A reveal sends a file URI. An open transfers a descriptor to the
+// portal. Keep both ends local until the final reply or first failure.
+@noThrow
+int os_linux_desktop(const char* path, int reveal, unsigned int uid) {
+	int attachment = -1;
+	if (reveal == 0) {
+		attachment = os_open_readonly(path);
+		if (attachment < 0) { return 0; }
+	}
+	int bus = os_bus_connect();
+	int ok = 0;
+	if (bus >= 0) { ok = os_bus_exchange(bus, uid, attachment, path); }
+	if (attachment >= 0) { process_close_one(attachment); }
+	if (bus >= 0) { process_close_one(bus); }
+	return ok;
+}
+
+// The bridge borrows the dynamic runtime for one call. Every temporary
+// object, including those created while loading AppKit, belongs to the pool.
+@noThrow
+int os_workspace_open(void* bridge, const char* path, int reveal) {
+	void* poolClass = os_workspace_class(bridge, "NSAutoreleasePool");
+	void* textClass = os_workspace_class(bridge, "NSString");
+	void* urlClass = os_workspace_class(bridge, "NSURL");
+	void* arrayClass = os_workspace_class(bridge, "NSArray");
+	void* bundleClass = os_workspace_class(bridge, "NSBundle");
+	if (poolClass == null || textClass == null || urlClass == null || arrayClass == null || bundleClass == null) { return 0; }
+	void* pool = os_workspace_id(bridge, poolClass, "alloc", (void*)0);
+	pool = os_workspace_id(bridge, pool, "init", (void*)0);
+	if (pool == null) { return 0; }
+	void* workspaceClass = os_workspace_class(bridge, "NSWorkspace");
+	if (workspaceClass == null) {
+		void* appkit = os_workspace_string(bridge, textClass, "/System/Library/Frameworks/AppKit.framework");
+		if (appkit != null) {
+			void* bundle = os_workspace_id(bridge, bundleClass, "bundleWithPath:", appkit);
+			if (bundle != null && os_workspace_bool(bridge, bundle, "load", (void*)0) != 0) {
+				workspaceClass = os_workspace_class(bridge, "NSWorkspace");
+			}
+		}
+	}
+	int ok = 0;
+	if (workspaceClass != null) {
+		void* workspace = os_workspace_id(bridge, workspaceClass, "sharedWorkspace", (void*)0);
+		void* text = os_workspace_string(bridge, textClass, path);
+		if (workspace != null && text != null) {
+			void* url = os_workspace_id(bridge, urlClass, "fileURLWithPath:", text);
+			if (url != null && reveal != 0) {
+				void* urls = os_workspace_id(bridge, arrayClass, "arrayWithObject:", url);
+				if (urls != null) {
+					os_workspace_send(bridge, workspace, "activateFileViewerSelectingURLs:", urls);
+					ok = 1;
+				}
+			} else if (url != null) {
+				ok = os_workspace_bool(bridge, workspace, "openURL:", url);
+			}
+		}
+	}
+	os_workspace_send(bridge, pool, "drain", (void*)0);
+	return ok;
+}
+
+
+// The loader returns untyped addresses. The host binds them to native
+// function pointers only after the whole interface has been found.
+@noThrow
+size_t os_preferred_languages(void* source, char* buffer, size_t capacity) {
+	if (buffer == null || capacity == (size_t)0) { return (size_t)0; }
+	buffer[0] = (char)0;
+	void* library = os_load_library("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation");
+	if (library == null) { return (size_t)0; }
+	void* copy = os_load_symbol(library, "CFLocaleCopyPreferredLanguages");
+	void* count = os_load_symbol(library, "CFArrayGetCount");
+	void* value = os_load_symbol(library, "CFArrayGetValueAtIndex");
+	void* convert = os_load_symbol(library, "CFStringGetCString");
+	void* dispose = os_load_symbol(library, "CFRelease");
+	size_t used = (size_t)0;
+	if (copy != null && count != null && value != null && convert != null && dispose != null) {
+		long long length = os_language_bind(source, copy, count, value, convert, dispose);
+		if (length >= 0LL) {
+			used = os_language_list(source, length, buffer, capacity);
+			os_language_finish(source);
+		}
+	}
+	os_close_library(library);
+	return used;
+}
+
+@noThrow
+int os_desktop_path(const char* path, char* resolved) {
+	if (path == null || path[0] == 0) { return 0; }
+	return os_resolve_path(path, resolved);
+}
+
+// The workspace and its autorelease pool must finish before unloading
+// Foundation. Close both libraries even if a selector is unavailable.
+@noThrow
+int os_apple_desktop(void* bridge, const char* path, int reveal) {
+	if (posix_path_exists(path) == 0) { return 0; }
+	void* objc = os_load_library("/usr/lib/libobjc.A.dylib");
+	if (objc == null) { return 0; }
+	void* foundation = os_load_library("/System/Library/Frameworks/Foundation.framework/Foundation");
+	int ok = 0;
+	if (foundation != null) {
+		void* lookup = os_load_symbol(objc, "objc_getClass");
+		void* selector = os_load_symbol(objc, "sel_registerName");
+		void* send = os_load_symbol(objc, "objc_msgSend");
+		if (lookup != null && selector != null && send != null) {
+			os_workspace_bind(bridge, lookup, selector, send);
+			ok = os_workspace_open(bridge, path, reveal);
+		}
+		os_close_library(foundation);
+	}
+	os_close_library(objc);
+	return ok;
+}
+
+@noThrow
+const char* os_getenv(const char* name);
+
+@noThrow
+size_t os_console_write(const char* text, size_t count, int error);
+
+@noThrow
+int os_console_flush(int error);
+
+@noThrow
+int os_console_error(int error);
+
+@noThrow
+int string_length(const char* text);
+@noThrow
+char* string_slice(const char* text, int first, int end);
+
+// Copy the borrowed process string before returning to managed code.
+// Preserve the distinction between an absent variable and an empty one.
+@noThrow
+char* os_environment(const char* name) {
+	if (name == null) { return null; }
+	const char* value = os_getenv(name);
+	if (value == null) { return null; }
+	return string_slice(value, 0, string_length(value));
+}
+
+// Preserve embedded NUL bytes and report both short and deferred writes.
+@noThrow
+int os_console(const char* text, int error, int newline, int flush) {
+	size_t count = (size_t)string_length(text);
+	if (count != (size_t)0 && os_console_write(text, count, error) != count) { return 0; }
+	if (newline != 0 && os_console_write("\n", (size_t)1, error) != (size_t)1) { return 0; }
+	if (flush != 0 && os_console_flush(error) != 0) { return 0; }
+	return os_console_error(error) == 0 ? 1 : 0;
 }

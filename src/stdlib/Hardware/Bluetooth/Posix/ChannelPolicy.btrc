@@ -1,0 +1,24 @@
+//! A stream read returns zero at EOF, -1 on timeout and -2 on an I/O
+//! error. EINTR resumes against the original monotonic deadline.
+@noThrow int64_t leMillis();
+@noThrow int lePoll(int fd, bool writing, int timeout);
+@noThrow int leReceive(int fd, unsigned char* data, int length);
+@noThrow int leSend(int fd, const unsigned char* data, int length);
+
+@noThrow
+int leWait(int fd, bool writing, int timeout) {
+	int64_t until = leMillis() + (int64_t)timeout;
+	while (true) {
+		int64_t left = until - leMillis();
+		int ready = lePoll(fd, writing, left > (int64_t)0 ? (int)left : 0);
+		if (ready != -2) { return ready; }
+	}
+}
+
+@noThrow
+int leTransfer(int fd, bool writing, unsigned char* data, int length, int timeout) {
+	int ready = leWait(fd, writing, timeout);
+	if (ready <= 0) { return ready == 0 ? -1 : -2; }
+	if (writing) { return leSend(fd, data, length); }
+	return leReceive(fd, data, length);
+}

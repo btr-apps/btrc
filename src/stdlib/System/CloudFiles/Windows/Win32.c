@@ -2,6 +2,7 @@
 #include "Session.h"
 #include "../../../Net/Sockets/Windows/Win32Sockets.h"
 #include <windows.h>
+#include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -65,52 +66,82 @@ void cloudSignalSet(int pair[2], int ready) {
         btrcWinSocketReceive(btrcWinSocketDefaultRegistry(), pair[0], &byte, 1, &count);
 }
 
-/* Reject aliases and junctions in the root and in any placeholder parent.
- * The handle denies concurrent renames while CfCreatePlaceholders runs. */
-enum { SNAPSHOT, DIRECTORY_ONLY, METADATA };
-static HANDLE openChecked(const wchar_t *path, int mode) {
+struct WinCloudFile;
+struct WinCloudTag;
+static bool winCloudFile(HANDLE handle, struct WinCloudFile *file);
+static bool winCloudTag(HANDLE handle, struct WinCloudTag *tag);
+static int winCloudCreate(const wchar_t *parent, const wchar_t *name, void *item);
+static int winCloudDirty(const wchar_t *path, int *directory, long long *modified);
+
+static HANDLE winCloudOpen(const wchar_t *path, bool snapshot) {
     DWORD flags = FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL;
-    if (mode != SNAPSHOT)
+    if (!snapshot)
         flags |= FILE_FLAG_BACKUP_SEMANTICS;
-    HANDLE dir =
-        CreateFileW(path, mode != SNAPSHOT ? FILE_READ_ATTRIBUTES : GENERIC_READ,
-                    FILE_SHARE_READ | (mode != SNAPSHOT ? FILE_SHARE_WRITE : 0), NULL, OPEN_EXISTING, flags, NULL);
-    if (dir == INVALID_HANDLE_VALUE)
-        return dir;
-    FILE_ATTRIBUTE_TAG_INFO tag;
-    wchar_t resolved[CLOUD_PATH + 4];
-    DWORD count = GetFinalPathNameByHandleW(dir, resolved, CLOUD_PATH + 4, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
-    if (!GetFileInformationByHandleEx(dir, FileAttributeTagInfo, &tag, sizeof(tag)) ||
-        (mode != METADATA && ((tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) != (mode == DIRECTORY_ONLY)) ||
-        ((tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && (tag.ReparseTag & ~0xf000u) != 0x9000001au) ||
-        count != wcslen(path) + 4 || wcsncmp(resolved, L"\\\\?\\", 4) || !cloudPrefix(resolved + 4, path, count - 4)) {
-        CloseHandle(dir);
-        return INVALID_HANDLE_VALUE;
-    }
-    return dir;
+    HANDLE file = CreateFileW(path, snapshot ? GENERIC_READ : FILE_READ_ATTRIBUTES,
+                              FILE_SHARE_READ | (snapshot ? 0 : FILE_SHARE_WRITE), NULL, OPEN_EXISTING, flags, NULL);
+    return file == INVALID_HANDLE_VALUE ? NULL : file;
+}
+
+static int winCloudResolved(HANDLE file, wchar_t *path, int capacity) {
+    return (int)GetFinalPathNameByHandleW(file, path, (DWORD)capacity, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+}
+
+static bool winCloudLocal(uint32_t attributes, uint32_t tag) {
+    return !(api.state(attributes, tag) & (CF_IN_SYNC | CF_PARTIAL_FILE | CF_PARTIAL_DISK));
+}
+
+#include "WinCloudPolicy.generated.h"
+
+_Static_assert(sizeof(wchar_t) == sizeof(uint16_t), "Cloud paths require UTF-16");
+_Static_assert((int)WIN_CLOUD_PATH == (int)CLOUD_PATH && (int)WIN_CLOUD_IDENTITY == (int)CLOUD_IDENTITY,
+               "Cloud path and identity capacities");
+_Static_assert(WIN_CLOUD_PROVIDER == sizeof(((CloudRootInfo *)0)->name) / sizeof(wchar_t), "Provider name capacity");
+
+static long long ticks(FILETIME time) {
+    return (long long)(((uint64_t)time.dwHighDateTime << 32) | time.dwLowDateTime);
+}
+
+static bool winCloudFile(HANDLE handle, WinCloudFile *file) {
+    BY_HANDLE_FILE_INFORMATION info;
+    if (!GetFileInformationByHandle(handle, &info))
+        return false;
+    file->id = ((uint64_t)info.nFileIndexHigh << 32) | info.nFileIndexLow;
+    file->size = ((uint64_t)info.nFileSizeHigh << 32) | info.nFileSizeLow;
+    file->modified = ticks(info.ftLastWriteTime);
+    file->links = info.nNumberOfLinks;
+    file->directory = (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    file->reparse = (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+    return true;
+}
+
+static bool winCloudTag(HANDLE handle, WinCloudTag *tag) {
+    FILE_ATTRIBUTE_TAG_INFO info;
+    if (!GetFileInformationByHandleEx(handle, FileAttributeTagInfo, &info, sizeof(info)))
+        return false;
+    tag->attributes = info.FileAttributes;
+    tag->tag = info.ReparseTag;
+    tag->directory = (info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    tag->reparse = (info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+    tag->offline = (info.FileAttributes & FILE_ATTRIBUTE_OFFLINE) != 0;
+    return true;
 }
 
 int cloudRoot(const wchar_t *root, const char *identity, int length, const wchar_t *provider) {
     HANDLE dir = openChecked(root, DIRECTORY_ONLY);
-    if (dir == INVALID_HANDLE_VALUE)
+    if (!dir)
         return CF_INVALID;
     CloudRootInfo *info = calloc(1, sizeof(*info));
     if (!info) {
         CloseHandle(dir);
         return CF_NO_MEMORY;
     }
-    BY_HANDLE_FILE_INFORMATION file;
     uint32_t returned = 0;
     int status = api.rootInfo(dir, 1, info, sizeof(*info), &returned);
     if (status >= 0) {
-        /* The lookup also succeeds for children. Compare the root file ID. */
-        status = GetFileInformationByHandle(dir, &file) &&
-                         (((uint64_t)file.nFileIndexHigh << 32) | file.nFileIndexLow) == (uint64_t)info->id &&
-                         returned >= offsetof(CloudRootInfo, identity) + (size_t)length &&
-                         info->length == (uint32_t)length && !memcmp(info->identity, identity, (size_t)length) &&
-                         (!provider || !wcsncmp(info->name, provider, 256))
-                     ? 0
-                     : CF_INVALID;
+        const uint32_t prefix = offsetof(CloudRootInfo, identity);
+        status = returned >= prefix && winCloudRootMatches(dir, (uint64_t)info->id, info->name, info->identity,
+                                                          info->length, returned - prefix, identity, length, provider)
+                     ? 0 : CF_INVALID;
     } else if (provider && (status == HRESULT_FROM_WIN32(376) || status == HRESULT_FROM_WIN32(390))) {
         /* ERROR_NOT_A_CLOUD_FILE or ERROR_CLOUD_FILE_NOT_UNDER_SYNC_ROOT */
         status = 1;
@@ -120,76 +151,54 @@ int cloudRoot(const wchar_t *root, const char *identity, int length, const wchar
     return status;
 }
 
-int cloudCreate(const wchar_t *root, CloudPlaceholder *item) {
-    wchar_t parent[CLOUD_PATH];
-    const wchar_t *separator = wcsrchr(item->path, L'\\');
-    size_t length = wcslen(root);
-    wcscpy(parent, root);
-    if (separator) {
-        size_t bytes = (size_t)(separator - item->path);
-        if (length + bytes + 2 > CLOUD_PATH)
-            return CF_INVALID;
-        parent[length++] = L'\\';
-        wmemcpy(parent + length, item->path, bytes);
-        parent[length + bytes] = 0;
-        item->path = separator + 1;
-    }
-    HANDLE dir = openChecked(parent, DIRECTORY_ONLY);
-    if (dir == INVALID_HANDLE_VALUE)
-        return CF_INVALID;
+static int winCloudCreate(const wchar_t *parent, const wchar_t *name, void *data) {
+    CloudPlaceholder *item = data;
+    item->path = name;
     uint32_t processed = 0;
     int status = api.create(parent, item, 1, 0, &processed);
-    CloseHandle(dir);
     if (status < 0)
         return status;
     return processed == 1 ? item->result : CF_INVALID;
 }
 
-static long long ticks(FILETIME time) {
-    return (long long)(((uint64_t)time.dwHighDateTime << 32) | time.dwLowDateTime);
+int cloudCreate(const wchar_t *root, CloudPlaceholder *item) {
+    return winCloudPlaceholder(root, item->path, item, CF_INVALID);
 }
 
-int cloudDirty(const wchar_t *root, const char *path, int *directory, long long *modifiedTicks) {
-    wchar_t full[CLOUD_PATH];
-    size_t n = wcslen(root);
-    if (n + 2 >= CLOUD_PATH)
-        return 1;
-    wcscpy(full, root);
-    full[n++] = L'\\';
-    if (!cloudWide(path, full + n, CLOUD_PATH - (int)n))
-        return 1;
-    for (wchar_t *p = full + n; *p; ++p)
-        if (*p == L'/')
-            *p = L'\\';
+static int winCloudDirty(const wchar_t *path, int *directory, long long *modified) {
     WIN32_FIND_DATAW data;
-    HANDLE found = FindFirstFileW(full, &data);
+    HANDLE found = FindFirstFileW(path, &data);
     if (found == INVALID_HANDLE_VALUE)
         return 1;
     FindClose(found);
-    *modifiedTicks = ticks(data.ftLastWriteTime);
+    *modified = ticks(data.ftLastWriteTime);
     *directory = (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
     uint32_t state = api.state(data.dwFileAttributes, data.dwReserved0);
     return state == UINT32_MAX || !(state & CF_IN_SYNC);
 }
 
+int cloudDirty(const wchar_t *root, const char *path, int *directory, long long *modifiedTicks) {
+    return winCloudChanged(root, path, directory, modifiedTicks);
+}
+
 int cloudInspect(const wchar_t *path, BtrcCloudNote *note, char *identity) {
     HANDLE file = openChecked(path, METADATA);
-    if (file == INVALID_HANDLE_VALUE)
+    if (!file)
         return 0;
-    BY_HANDLE_FILE_INFORMATION entry;
-    CloudBasicInfo basic;
-    uint32_t returned = 0;
-    int ok = GetFileInformationByHandle(file, &entry);
+    WinCloudFile entry;
+    int ok = winCloudFile(file, &entry);
     if (ok) {
-        note->modifiedTicks = ticks(entry.ftLastWriteTime);
-        note->directory = (entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-        note->size = (long long)(((uint64_t)entry.nFileSizeHigh << 32) | entry.nFileSizeLow);
-        note->fileId = (long long)(((uint64_t)entry.nFileIndexHigh << 32) | entry.nFileIndexLow);
+        note->modifiedTicks = entry.modified;
+        note->directory = entry.directory;
+        note->size = (long long)entry.size;
+        note->fileId = (long long)entry.id;
         note->dirty = 1;
-        if (entry.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
-            ok = api.placeholderInfo(file, 0, &basic, sizeof(basic), &returned) >= 0 &&
-                 returned >= offsetof(CloudBasicInfo, identity) && basic.fileId == note->fileId &&
-                 basic.length <= CLOUD_IDENTITY && returned >= offsetof(CloudBasicInfo, identity) + basic.length;
+        if (entry.reparse) {
+            CloudBasicInfo basic;
+            uint32_t returned = 0;
+            const uint32_t prefix = offsetof(CloudBasicInfo, identity);
+            ok = api.placeholderInfo(file, 0, &basic, sizeof(basic), &returned) >= 0 && returned >= prefix &&
+                 winCloudIdentity(&entry, (uint64_t)basic.fileId, basic.length, returned - prefix);
             if (ok) {
                 memcpy(identity, basic.identity, basic.length);
                 note->identityLength = (int)basic.length;
@@ -206,21 +215,9 @@ struct CloudReader {
 };
 
 BtrcCloudSource cloudOpen(const wchar_t *path, long long fileId, long long size, long long modifiedTicks) {
-    HANDLE file = openChecked(path, SNAPSHOT);
-    if (file == INVALID_HANDLE_VALUE)
+    HANDLE file = winCloudSnapshot(path, fileId, size, modifiedTicks);
+    if (!file)
         return NULL;
-    BY_HANDLE_FILE_INFORMATION info;
-    FILE_ATTRIBUTE_TAG_INFO tag;
-    if (!GetFileInformationByHandle(file, &info) || info.nNumberOfLinks != 1 ||
-        !cloudSameSnapshot(((uint64_t)info.nFileIndexHigh << 32) | info.nFileIndexLow,
-                           ((uint64_t)info.nFileSizeHigh << 32) | info.nFileSizeLow, ticks(info.ftLastWriteTime),
-                           fileId, size, modifiedTicks) ||
-        !GetFileInformationByHandleEx(file, FileAttributeTagInfo, &tag, sizeof(tag)) ||
-        (tag.FileAttributes & FILE_ATTRIBUTE_OFFLINE) ||
-        (api.state(tag.FileAttributes, tag.ReparseTag) & (CF_IN_SYNC | CF_PARTIAL_FILE | CF_PARTIAL_DISK))) {
-        CloseHandle(file);
-        return NULL;
-    }
     BtrcCloudSource reader = malloc(sizeof(*reader));
     if (reader)
         reader->file = file;

@@ -490,7 +490,7 @@ class NativeChoice implements ISegmentedControlHandler, ISelectionControlEventHa
 		self._root.attach(self._segments);
 		self._root.attach(self._menu);
 		self._menu.setVisible(false);
-		self.setItems(name, labels, selected);
+		self.configureMenu(name, labels);
 		self._segments.onCommit(self, scope);
 		self._menu.onCommit(self, scope);
 	}
@@ -500,10 +500,14 @@ class NativeChoice implements ISegmentedControlHandler, ISelectionControlEventHa
 
 	/// Replace the choices or their display language without losing placement.
 	public void setItems(string name, Vector<string> labels, int selected) {
+		self._segments.setSegments(labels, selected);
+		self.configureMenu(name, labels);
+	}
+
+	private void configureMenu(string name, Vector<string> labels) {
 		self._segments.setAccessibilityLabel(name);
 		self._menu.setAccessibilityLabel(name);
-		self._segments.setSegments(labels, selected);
-		self._menu.setItems(labels, selected);
+		self._menu.setItems(labels, self._segments.selectedIndex());
 		self._natural = self._segments.fittingWidth();
 		self._height = ControlMetrics.fit(self._segments.fittingHeight(), self._menu.fittingHeight());
 		double width = self._width;
@@ -521,18 +525,31 @@ class NativeChoice implements ISegmentedControlHandler, ISelectionControlEventHa
 	/// The last committed choice, independent of a pop-up highlight.
 	public int selectedIndex() { return self._segments.selectedIndex(); }
 
-	/// Place the child inside the row and return the row's natural height.
+	/// Keep keyboard focus with the same choice when switching presentations.
+	/// A different editor, including one with marked text, keeps its focus.
 	public double fit(double width) {
+		if (!self._root.isOpen()) { return 0.0; }
+		if (width < 0.0) { width = 0.0; }
 		if (self._width == width) { return self._height; }
-		self._width = width;
 		bool compact = self._natural <= 0.0 || self._natural > width;
+		IView next = self._menu;
+		if (!compact) { next = self._segments; }
+		next.arrange(0.0, 0.0, width, self._height);
 		if (self._compact != compact) {
+			IView previous = self._segments;
+			if (!compact) { previous = self._menu; }
+			bool focused = GUI.hasFocus(previous);
+			// The hidden control mirrors only delivered choices. Restore that
+			// value and retire the old control's pending input before a fast
+			// resize can display it again with a stale native selection.
+			if (compact) { self._segments.bindSelectedIndex(self._menu.selectedIndex()); }
+			else { self._menu.bindSelectedIndex(self._segments.selectedIndex()); }
 			self._compact = compact;
-			self._segments.setVisible(!compact);
-			self._menu.setVisible(compact);
+			next.setVisible(true);
+			if (focused) { GUI.requestFocus(next); }
+			previous.setVisible(false);
 		}
-		if (compact) { self._menu.arrange(0.0, 0.0, width, self._height); }
-		else { self._segments.arrange(0.0, 0.0, width, self._height); }
+		self._width = width;
 		return self._height;
 	}
 

@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -12,9 +13,11 @@ from src.compiler.python.application.compiler import Compiler
 from src.compiler.python.application.modular import (
     ModularAnalysisInputs,
     ModularCompiler,
+    ModularGenerationRecord,
     ModularGroupRecord,
     ModularGroupScan,
     ModularImportedEffects,
+    ModularPackageOwner,
     ModularPackageProofs,
     PrebuiltStdlib,
 )
@@ -300,6 +303,68 @@ def test_package_proofs_bind_shared_effects_layouts_and_native_inputs() -> None:
     assert all(native) and all(a != b for a, b in zip(layout, native, strict=True))
     del records["shared"]
     assert not any(keys())
+
+
+def test_private_native_wrapper_edit_rebinds_only_checked_importers() -> None:
+    class Imports:
+        topo_order = ["device", "reader", "relay", "unrelated"]
+        outgoing = {"device": set(), "reader": {"device"}, "relay": {"reader"}, "unrelated": set()}
+
+    scan = Imports()
+    scan.source_digests = {name: "a" * 64 for name in scan.topo_order}
+    scan.import_edge_digests = {name: "b" * 64 for name in scan.topo_order}
+    scan.files_by_group = {name: [name] for name in scan.topo_order}
+    scan.native_digests = {"device": "c" * 64}
+    exports = frozenset({"relay", "unrelated"})
+    identity = "d" * 64
+    previous = {
+        name: ModularGroupRecord(
+            group=name,
+            source_digest=scan.source_digests[name],
+            native_digest=scan.native_digests.get(name, ""),
+            entry_shape="e" * 64,
+            interface_content_hash="f" * 64,
+            header_hash="1" * 64,
+            btrs_digest="2" * 64,
+        )
+        for name in scan.topo_order
+    }
+
+    def receipts(reader=identity):
+        native = PrebuiltStdlib._native_context(scan, reader)
+        result = {}
+        for name in scan.topo_order:
+            syntax = PrebuiltStdlib.package_key(scan, "context", name)
+            result[name] = PrebuiltStdlib._package_receipt(scan, name, syntax, exports, result, native)
+        return result
+
+    original = receipts()
+    scan.source_digests["device"] = "3" * 64
+    updated = receipts()
+    assert {name for name in updated if updated[name] != original[name]} == {"device", "reader", "relay"}
+    assert receipts("4" * 64)["unrelated"] != updated["unrelated"]
+
+    def refresh(verified, **changes):
+        generation = ModularGenerationRecord(native_identity=identity)
+        generation.package_owners = {
+            name: ModularPackageOwner(receipt, () if name == "device" else (name,))
+            for name, receipt in original.items()
+        }
+        device = replace(previous["device"], source_digest="3" * 64, **changes)
+        current = {**previous, "device": device}
+        pending = PrebuiltStdlib.refresh_owners(generation, scan, "context", exports, previous, current, {}, verified)
+        return pending, generation.package_owners
+
+    pending, owners = refresh({"device"})
+    assert set(pending) == {"reader", "relay"}
+    assert {name: owner.receipt for name, owner in owners.items()} == updated
+    assert not owners["device"].available
+    assert refresh(set()) == ({}, {})
+    for field in ("btrs_digest", "header_hash", "interface_content_hash", "native_digest"):
+        assert refresh({"device"}, **{field: "5" * 64}) == ({}, {})
+    scan.native_digests["device"] = "6" * 64
+    assert receipts()["unrelated"] != updated["unrelated"]
+    assert refresh({"device"}) == ({}, {})
 
 
 def test_live_template_key_requires_exact_shape_effects_and_dependencies() -> None:
@@ -1364,6 +1429,12 @@ def test_new_app_reuses_only_the_checked_caller_of_a_live_provider(frontend, bin
     assert clean.returncode == 0 and files == expected, clean.stderr
 
     if binding:
+        peer.write_text("int readCount() { return (int)counter() + 3; }\n")
+        replay, *edited = build("monitor")
+        assert replay.returncode == 0 and "prebuilt-package=1" in replay.stderr, replay.stderr
+        assert "prebuilt-package-interfaces=" not in replay.stderr, replay.stderr
+        clean, *expected = build("monitor", "fresh-wrapper")
+        assert clean.returncode == 0 and edited == expected and edited != files, clean.stderr
         (widgets / "Counter.h").write_text("static inline long counter(void) { return 2; }\n")
     else:
         peer.write_text("extern long readCount();\n")
@@ -1423,7 +1494,7 @@ def test_unrelated_native_import_does_not_disable_prebuilt_groups(
         '[dependencies]\nwidgets = { path = "widgets" }\n',
     )
     root = tmp_path / "src"
-    for entry in ("Seed.btrc", "Use.btrc", "Changed.btrc"):
+    for entry in ("Seed.btrc", "Use.btrc", "Private.btrc", "Changed.btrc"):
         (root / entry).write_text(
             'import "./Peer.btrc";\n'
             "import Library.Core.Math.Float;\n"
@@ -1446,6 +1517,10 @@ def test_unrelated_native_import_does_not_disable_prebuilt_groups(
     assert "prebuilt-package-interfaces=1" in log, log
     _, clean = build("clean", "Use.btrc", "fresh")
     assert reused == clean
+    (root / "Peer.btrc").write_text("int readCount() { return (int)counter() + 4; }\n")
+    log, private = build("private", "Private.btrc", "shared")
+    assert "prebuilt-package=1" in log and "prebuilt-package-interfaces=" not in log, log
+    assert private != reused and private == build("clean-private", "Private.btrc", "fresh-private")[1]
     (tmp_path / "Counter.h").write_text("static inline long counter(void) { return 2; }\n")
     log, changed = build("changed", "Changed.btrc", "shared")
     assert "prebuilt-package-interfaces=1" in log and "prebuilt-package=" not in log, log

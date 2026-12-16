@@ -1,0 +1,239 @@
+//! Each platform thread lends its request and result until dispatch returns.
+//! A call waits on the dispatcher's stack. It leaves the FIFO on delivery
+//! and stays in the pending list until the reply or shutdown.
+
+@noThrow size_t strlen(const char* value);
+@noThrow void* memset(void* target, int value, size_t size);
+@noThrow void* memcpy(void* target, const void* source, size_t size);
+@noThrow void* malloc(size_t size);
+@noThrow void* realloc(void* bytes, size_t size);
+@noThrow void free(void* bytes);
+@noThrow int fsInvalid();
+@noThrow int fsNoMemory();
+@noThrow int fsDisconnected();
+@noThrow int fsOverflow();
+@noThrow long fsLastId();
+@noThrow void fsLock(struct BtrcFSHostState* host);
+@noThrow void fsUnlock(struct BtrcFSHostState* host);
+@noThrow void fsWake(struct BtrcFSHostState* host);
+@noThrow void fsWait(struct BtrcFSHostState* host);
+@noThrow int fsSignal(int descriptor, char signal);
+@noThrow void fsDrain(int descriptor);
+@noThrow void fsDestroy(struct BtrcFSHostState* host);
+@noThrow int btrcFSPlatformOpen(struct BtrcFSHostState* host, const char* directory, const char* name, int writable,
+    int links, int xattrs, int allowOthers, int permissions, int uid, int gid);
+@noThrow int btrcFSPlatformClose(struct BtrcFSHostState* host);
+
+struct BtrcFSCall {
+    struct BtrcFSCall* queueNext;
+    struct BtrcFSCall* pendingNext;
+    struct BtrcFSCall* pendingPrevious;
+    const struct BtrcFSRequest* request;
+    struct BtrcFSResult* result;
+    long id;
+    int error;
+    int allocated;
+    bool complete;
+};
+
+@noThrow int btrcFSOpen(struct BtrcFSHostState* host, const char* directory, const char* name, int writable,
+    int links, int xattrs, int allowOthers, int permissions, int uid, int gid) {
+    if (directory == null || *directory == 0 || name == null || *name == 0 || strlen(name) > (size_t)90) {
+        return fsInvalid();
+    }
+    return btrcFSPlatformOpen(host, directory, name, writable, links, xattrs, allowOthers, permissions, uid, gid);
+}
+
+@noThrow int btrcFSHandle(struct BtrcFSHostState* host) {
+    return host != null && host->closed == 0 ? host->signal[0] : -1;
+}
+
+// One signal covers the entire FIFO until the reader takes the last item.
+@noThrow int queueCall(struct BtrcFSHostState* host, struct BtrcFSCall* call) {
+    if (host->closing != 0) { return fsDisconnected(); }
+    if (host->next == fsLastId()) { return fsOverflow(); }
+    call->id = host->next;
+    host->next++;
+    struct BtrcFSCall* last = (struct BtrcFSCall*)host->last;
+    if (last != null) { last->queueNext = call; }
+    else {
+        int error = fsSignal(host->signal[1], 'r');
+        if (error != 0) { return error; }
+        host->first = call;
+    }
+    host->last = call;
+    call->pendingNext = (struct BtrcFSCall*)host->pending;
+    if (call->pendingNext != null) { call->pendingNext->pendingPrevious = call; }
+    host->pending = call;
+    fsWake(host);
+    return 0;
+}
+
+@noThrow int btrcFSDispatch(struct BtrcFSHostState* host, const struct BtrcFSRequest* request, struct BtrcFSResult* result) {
+    memset(result, 0, sizeof(struct BtrcFSResult));
+    struct BtrcFSCall call;
+    memset(&call, 0, sizeof(struct BtrcFSCall));
+    call.request = request;
+    call.result = result;
+    fsLock(host);
+    int error = queueCall(host, &call);
+    if (error == 0) {
+        while (host->closing == 0 && !call.complete) { fsWait(host); }
+        if (call.pendingPrevious != null) { call.pendingPrevious->pendingNext = call.pendingNext; }
+        else { host->pending = call.pendingNext; }
+        if (call.pendingNext != null) { call.pendingNext->pendingPrevious = call.pendingPrevious; }
+        error = call.complete ? call.error : fsDisconnected();
+        fsWake(host);
+    }
+    fsUnlock(host);
+    if (error != 0) {
+        free(result->data);
+        result->data = null;
+        result->size = 0;
+    }
+    return error;
+}
+
+@noThrow void btrcFSStarted(struct BtrcFSHostState* host, int error) {
+    fsLock(host);
+    host->mountError = error;
+    host->opening = 0;
+    fsWake(host);
+    fsUnlock(host);
+}
+
+@noThrow void btrcFSDisconnected(struct BtrcFSHostState* host) {
+    fsLock(host);
+    if (host->disconnected == 0) {
+        host->disconnected = 1;
+        fsSignal(host->signal[1], 'x');
+        fsWake(host);
+    }
+    fsUnlock(host);
+}
+
+@noThrow int btrcFSStartStatus(struct BtrcFSHostState* host) {
+    fsLock(host);
+    int error = host->mountError;
+    fsUnlock(host);
+    return error;
+}
+
+@noThrow long btrcFSNext(struct BtrcFSHostState* host, struct BtrcFSRequest* request, int opening) {
+    if (host == null || request == null) { return 0; }
+    fsLock(host);
+    long id = 0;
+    while (host->closing == 0 && host->disconnected == 0 && (opening == 0 || host->opening != 0)) {
+        struct BtrcFSCall* call = (struct BtrcFSCall*)host->first;
+        if (call == null) {
+            fsWait(host);
+            continue;
+        }
+        host->first = call->queueNext;
+        if (host->first == null) {
+            host->last = null;
+            fsDrain(host->signal[0]);
+        }
+        *request = *call->request;
+        id = call->id;
+        break;
+    }
+    fsUnlock(host);
+    return id;
+}
+
+@noThrow struct BtrcFSCall* pendingCall(struct BtrcFSHostState* host, long id) {
+    struct BtrcFSCall* call = (struct BtrcFSCall*)host->pending;
+    while (call != null) {
+        if (call->id == id && !call->complete) { return call; }
+        call = call->pendingNext;
+    }
+    return null;
+}
+
+@noThrow int copyReply(struct BtrcFSResult* result, const void* data, int size) {
+    if (data == null || size < 0 || size > BtrcFSMaxData || result->data != null) { return fsInvalid(); }
+    result->data = (unsigned char*)malloc((size_t)size);
+    if (result->data == null) { return fsNoMemory(); }
+    memcpy(result->data, data, (size_t)size);
+    result->size = size;
+    return 0;
+}
+
+@noThrow void btrcFSFinish(struct BtrcFSHostState* host, long id, int error, const struct BtrcFSReply* reply,
+    const void* data, int size) {
+    if (host == null) { return; }
+    fsLock(host);
+    struct BtrcFSCall* call = pendingCall(host, id);
+    if (call != null) {
+        if (call->error == 0) { call->error = error; }
+        if (reply != null) { call->result->reply = *reply; }
+        if (call->error == 0 && size != 0) { call->error = copyReply(call->result, data, size); }
+        call->complete = true;
+        fsWake(host);
+    }
+    fsUnlock(host);
+}
+
+@noThrow int appendEntry(struct BtrcFSCall* call, const char* name, long node, int kind, long next) {
+    size_t length = strlen(name);
+    if (length == (size_t)0 || length >= (size_t)BtrcFSMaxName || next == 0) {
+        call->error = fsInvalid();
+        return 0;
+    }
+    int size = call->result->size;
+    int rowSize = (int)sizeof(struct BtrcFSDirEntry);
+    if (size > BtrcFSMaxData - rowSize) { return 0; }
+    if (size + rowSize > call->allocated) {
+        int grown = call->allocated > 0 ? call->allocated * 2 : rowSize * 8;
+        if (grown > BtrcFSMaxData) { grown = BtrcFSMaxData; }
+        unsigned char* data = (unsigned char*)realloc(call->result->data, (size_t)grown);
+        if (data == null) {
+            call->error = fsNoMemory();
+            return 0;
+        }
+        call->result->data = data;
+        call->allocated = grown;
+    }
+    // The wire includes the whole row, including padding and the unused name tail.
+    struct BtrcFSDirEntry* row = (struct BtrcFSDirEntry*)(call->result->data + size);
+    memset(row, 0, (size_t)rowSize);
+    row->node = node;
+    row->kind = kind;
+    row->next = next;
+    memcpy(row->name, name, length);
+    call->result->size = size + rowSize;
+    return 1;
+}
+
+@noThrow int btrcFSListItem(struct BtrcFSHostState* host, long id, const char* name, long node, int kind, long next) {
+    if (host == null || name == null) { return 0; }
+    fsLock(host);
+    struct BtrcFSCall* call = pendingCall(host, id);
+    int added = 0;
+    if (call != null && call->error == 0) { added = appendEntry(call, name, node, kind, next); }
+    fsUnlock(host);
+    return added;
+}
+
+@noThrow int btrcFSUnmount(struct BtrcFSHostState* host) {
+    if (host == null || host->closed != 0) { return 0; }
+    fsLock(host);
+    host->closing = 1;
+    host->first = null;
+    host->last = null;
+    fsWake(host);
+    fsUnlock(host);
+    int error = btrcFSPlatformClose(host);
+    if (error == 0) {
+        fsLock(host);
+        while (host->pending != null) { fsWait(host); }
+        host->closed = 1;
+        fsUnlock(host);
+    }
+    return error;
+}
+
+@noThrow void btrcFSRelease(struct BtrcFSHostState* host) {
+    if (host != null && btrcFSUnmount(host) == 0) { fsDestroy(host); }
+}

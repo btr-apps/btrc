@@ -7,43 +7,6 @@
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
-#endif
-
-enum { ADDRESS_CAPACITY = 48, SIDE_LIMIT = 16384, PIXEL_LIMIT = 35389440 };
-
-typedef struct FrameSize {
-	int width;
-	int height;
-#ifndef __EMSCRIPTEN__
-	unsigned int rgba;
-#endif
-} FrameSize;
-
-typedef struct FrameView {
-	int element;
-	char address[ADDRESS_CAPACITY];
-	/* The waiting frames, oldest first. The page keeps the frames themselves in the same order. */
-	FrameSize held[BTRC_WEB_DOM_FRAME_HELD_LIMIT];
-	int heldCount;
-	int width;
-	int height;
-	bool announcing;
-	unsigned int announcements;
-	/* An announcement was counted while the event queue was full. */
-	bool wakeOwed;
-} FrameView;
-
-static FrameView views[BTRC_WEB_DOM_FRAME_VIEW_LIMIT];
-
-static FrameView* viewOf(int elementId) {
-	if (elementId <= 0) { return NULL; }
-	for (int index = 0; index < BTRC_WEB_DOM_FRAME_VIEW_LIMIT; index++) {
-		if (views[index].element == elementId) { return &views[index]; }
-	}
-	return NULL;
-}
-
-#ifdef __EMSCRIPTEN__
 
 /* One listener for the page. It finds the view through
  * btrcWebDomFrameOfferFromJs and keeps the frames the views accepted. */
@@ -150,36 +113,36 @@ EM_JS(void, btrcJsFrameWakeLater, (int elementId), {
 	window.setTimeout(function() { Module._btrcWebDomFrameWakeFromJs(elementId); }, 4);
 });
 
+static bool webHasPage(void) { return true; }
+
 #else
 
-static int openFrames;
+static bool webHasPage(void) { return false; }
+static int btrcJsFrameInstall(void) { return 0; }
+static int btrcJsFrameRandomHex(char* output) { (void)output; return 0; }
+static void btrcJsFrameDrop(int elementId, int clearPicture) { (void)elementId; (void)clearPicture; }
+static int btrcJsFramePresent(int elementId) { (void)elementId; return 0; }
+static void btrcJsFrameWakeLater(int elementId) { (void)elementId; }
 
 #endif
 
-static void wake(FrameView* view) {
-	view->wakeOwed = !btrcWebDomPushEvent(BTRC_WEB_DOM_EVENT_FRAME_AVAILABLE, view->element, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0.0, 0, "");
-#ifdef __EMSCRIPTEN__
-	if (view->wakeOwed) { btrcJsFrameWakeLater(view->element); }
-#endif
+static int webCreateImage(void) { return btrcWebDomElementCreate(BTRC_WEB_DOM_ELEMENT_IMAGE, ""); }
+static bool webFrameWake(int elementId) {
+	return btrcWebDomPushEvent(BTRC_WEB_DOM_EVENT_FRAME_AVAILABLE, elementId, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0.0, 0, "");
 }
+static struct FrameStore* frameStore(void);
 
-/* The decision for one message: the element of the view that takes the
- * frame, or 0. The caller keeps an accepted frame and closes a refused one. */
-static int offer(const char* address, bool sameOrigin, FrameSize size) {
-	if (!sameOrigin || address == NULL || address[0] == '\0') { return 0; }
-	if (size.width <= 0 || size.height <= 0 || size.width > SIDE_LIMIT || size.height > SIDE_LIMIT || (long long)size.width * (long long)size.height > PIXEL_LIMIT) { return 0; }
-	for (int index = 0; index < BTRC_WEB_DOM_FRAME_VIEW_LIMIT; index++) {
-		FrameView* view = &views[index];
-		if (view->element == 0 || strcmp(view->address, address) != 0) { continue; }
-		if (view->heldCount == BTRC_WEB_DOM_FRAME_HELD_LIMIT) { return 0; }
-		view->held[view->heldCount++] = size;
-		if (view->announcing) {
-			view->announcements++;
-			wake(view);
-		}
-		return view->element;
-	}
-	return 0;
+#include "WebDomFramePolicy.generated.h"
+
+_Static_assert((int)FRAME_VIEW_LIMIT == (int)BTRC_WEB_DOM_FRAME_VIEW_LIMIT &&
+	(int)FRAME_HELD_LIMIT == (int)BTRC_WEB_DOM_FRAME_HELD_LIMIT, "frame queue capacity");
+_Static_assert(FRAME_HELD_LIMIT > 0 && (FRAME_HELD_LIMIT & (FRAME_HELD_LIMIT - 1)) == 0, "frame ring size must be a power of two");
+_Static_assert(ADDRESS_PREFIX_LENGTH == sizeof("btrc-frame-") - 1 && ADDRESS_PREFIX_LENGTH + 33 <= ADDRESS_CAPACITY,
+	"room for the session address");
+
+static FrameStore* frameStore(void) {
+	static FrameStore store;
+	return &store;
 }
 
 #ifdef __EMSCRIPTEN__
@@ -187,153 +150,17 @@ static int offer(const char* address, bool sameOrigin, FrameSize size) {
 char* btrcWebDomJsScratchPtr(void);
 
 EMSCRIPTEN_KEEPALIVE int btrcWebDomFrameOfferFromJs(int sameOrigin, int width, int height) {
-	return offer(btrcWebDomJsScratchPtr(), sameOrigin != 0, (FrameSize){width, height});
+	return offer(btrcWebDomJsScratchPtr(), sameOrigin != 0, width, height, 0u);
 }
 
-EMSCRIPTEN_KEEPALIVE void btrcWebDomFrameWakeFromJs(int elementId) {
-	FrameView* view = viewOf(elementId);
-	if (view != NULL && view->wakeOwed) { wake(view); }
-}
+EMSCRIPTEN_KEEPALIVE void btrcWebDomFrameWakeFromJs(int elementId) { retryWake(elementId); }
 
-#endif
-
-/* Close what waits. The page's frames and this count go together. */
-static void drop(FrameView* view, bool clearPicture) {
-#ifdef __EMSCRIPTEN__
-	btrcJsFrameDrop(view->element, clearPicture ? 1 : 0);
 #else
-	openFrames -= view->heldCount;
-	if (clearPicture) { btrcWebDomElementSetImageRGBA(view->element, 0, 0, NULL); }
-#endif
-	view->heldCount = 0;
-	view->announcements = 0;
-	view->wakeOwed = false;
-	if (clearPicture) {
-		view->width = 0;
-		view->height = 0;
-	}
-}
-
-int btrcWebDomFrameCreate(void) {
-	FrameView* slot = NULL;
-	for (int index = 0; index < BTRC_WEB_DOM_FRAME_VIEW_LIMIT && slot == NULL; index++) {
-		if (views[index].element == 0) { slot = &views[index]; }
-	}
-	if (slot == NULL) { return 0; }
-	int elementId = btrcWebDomElementCreate(BTRC_WEB_DOM_ELEMENT_IMAGE, "");
-	if (elementId <= 0) { return 0; }
-	/* An application that shut down with a view still open left its slot behind, and element numbers start over. */
-	FrameView* stale = viewOf(elementId);
-	if (stale != NULL) {
-		drop(stale, false);
-		slot = stale;
-	}
-	memset(slot, 0, sizeof *slot);
-	slot->element = elementId;
-	return elementId;
-}
-
-void btrcWebDomFrameRelease(int elementId) {
-	FrameView* view = viewOf(elementId);
-	if (view == NULL) { return; }
-	drop(view, true);
-	memset(view, 0, sizeof *view);
-}
-
-const char* btrcWebDomFrameListen(int elementId) {
-	FrameView* view = viewOf(elementId);
-	if (view == NULL) { return NULL; }
-	drop(view, true);
-	view->address[0] = '\0';
-#ifdef __EMSCRIPTEN__
-	char digits[33];
-	if (!btrcJsFrameInstall() || !btrcJsFrameRandomHex(digits)) { return NULL; }
-	snprintf(view->address, sizeof view->address, "btrc-frame-%s", digits);
-#else
-	static unsigned int sessions;
-	snprintf(view->address, sizeof view->address, "btrc-frame-host-%u", ++sessions);
-#endif
-	return view->address;
-}
-
-void btrcWebDomFrameDisconnect(int elementId) {
-	FrameView* view = viewOf(elementId);
-	if (view == NULL) { return; }
-	drop(view, true);
-	view->address[0] = '\0';
-}
-
-bool btrcWebDomFramePresent(int elementId) {
-	FrameView* view = viewOf(elementId);
-	if (view == NULL || view->heldCount == 0) { return false; }
-	FrameSize frame = view->held[0];
-	for (int index = 1; index < view->heldCount; index++) { view->held[index - 1] = view->held[index]; }
-	view->heldCount--;
-#ifdef __EMSCRIPTEN__
-	bool drawn = btrcJsFramePresent(elementId) != 0;
-#else
-	openFrames--;
-	bool drawn = false;
-	unsigned char* pixels = malloc((size_t)frame.width * (size_t)frame.height * 4u);
-	if (pixels != NULL) {
-		for (size_t at = 0; at < (size_t)frame.width * (size_t)frame.height; at++) {
-			pixels[at * 4 + 0] = (unsigned char)(frame.rgba >> 24);
-			pixels[at * 4 + 1] = (unsigned char)(frame.rgba >> 16);
-			pixels[at * 4 + 2] = (unsigned char)(frame.rgba >> 8);
-			pixels[at * 4 + 3] = (unsigned char)frame.rgba;
-		}
-		btrcWebDomElementSetImageRGBA(elementId, frame.width, frame.height, pixels);
-		free(pixels);
-		drawn = true;
-	}
-#endif
-	if (drawn) {
-		view->width = frame.width;
-		view->height = frame.height;
-	}
-	if (view->wakeOwed) { wake(view); }
-	return drawn;
-}
-
-void btrcWebDomFrameAnnounce(int elementId, bool announcing) {
-	FrameView* view = viewOf(elementId);
-	if (view == NULL || view->announcing == announcing) { return; }
-	view->announcing = announcing;
-	view->announcements = 0;
-	view->wakeOwed = false;
-	/* Frames that arrived before anyone listened are announced now, in order. */
-	if (announcing && view->heldCount > 0) {
-		view->announcements = (unsigned int)view->heldCount;
-		wake(view);
-	}
-}
-
-bool btrcWebDomFrameTakeAnnouncement(int elementId) {
-	FrameView* view = viewOf(elementId);
-	if (view == NULL || view->announcements == 0) { return false; }
-	view->announcements--;
-	return true;
-}
-
-int btrcWebDomFrameWidth(int elementId) {
-	FrameView* view = viewOf(elementId);
-	return view == NULL ? 0 : view->width;
-}
-
-int btrcWebDomFrameHeight(int elementId) {
-	FrameView* view = viewOf(elementId);
-	return view == NULL ? 0 : view->height;
-}
-
-#ifndef __EMSCRIPTEN__
 
 bool btrcWebDomFrameTestDeliver(const char* address, bool sameOrigin, int width, int height, unsigned int rgba) {
-	/* The message event owns its frame: an accepted one stays open, a refused one is closed at once. */
-	bool accepted = offer(address, sameOrigin, (FrameSize){width, height, rgba}) > 0;
-	if (accepted) { openFrames++; }
-	return accepted;
+	return offer(address, sameOrigin, width, height, rgba) > 0;
 }
 
-int btrcWebDomFrameTestOpenFrames(void) { return openFrames; }
+int btrcWebDomFrameTestOpenFrames(void) { return openFrameCount(); }
 
 #endif

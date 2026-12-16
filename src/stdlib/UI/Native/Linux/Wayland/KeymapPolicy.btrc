@@ -1,0 +1,630 @@
+//! Decode the compositor's compiled XKB map once. Token views borrow the
+//! mapping during parsing. Only levels, modifiers and the keycode index
+//! survive the mapping, so a key press never scans the keyboard or allocates.
+
+@noThrow size_t strlen(const char* text);
+@noThrow int memcmp(const void* a, const void* b, size_t bytes);
+@noThrow void* calloc(size_t count, size_t bytes);
+@noThrow void* reallocarray(void* storage, size_t count, size_t stride);
+@noThrow void free(void* storage);
+@noThrow size_t xkbLegacyCount();
+@noThrow uint32_t xkbLegacySymbol(size_t index);
+@noThrow uint32_t xkbLegacyScalar(size_t index);
+@noThrow size_t xkbNameCount();
+@noThrow const char* xkbName(size_t index);
+@noThrow uint32_t xkbNamedSymbol(size_t index);
+@noThrow size_t xkbCaseCount();
+@noThrow uint32_t xkbCaseScalar(size_t index);
+@noThrow uint32_t xkbCaseUpper(size_t index);
+@noThrow int xkbCaseKind(size_t index);
+@noThrow uint32_t xkbKeyCode(uint32_t symbol);
+@noThrow uint32_t xkbScanCode(uint32_t symbol);
+
+struct XkbToken {
+	const char* start;
+	size_t size;
+};
+
+struct XkbLexer {
+	const char* bytes;
+	size_t size;
+	size_t offset;
+};
+
+@noThrow
+struct XkbToken xkbToken(const char* start, size_t size) {
+	struct XkbToken token;
+	token.start = start;
+	token.size = size;
+	return token;
+}
+
+@noThrow
+bool xkbWord(char c) {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+}
+
+@noThrow
+struct XkbToken xkbNext(struct XkbLexer* lexer) {
+	const char* bytes = lexer->bytes;
+	size_t end = lexer->size;
+	size_t i = lexer->offset;
+	while (i < end) {
+		char c = bytes[i];
+		if (c == ' ' || (c >= '\t' && c <= '\r')) { i++; continue; }
+		if (c == '#' || (c == '/' && i + (size_t)1 < end && bytes[i + (size_t)1] == '/')) {
+			while (i < end && bytes[i] != '\n') { i++; }
+			continue;
+		}
+		if (c == '/' && i + (size_t)1 < end && bytes[i + (size_t)1] == '*') {
+			i += (size_t)2;
+			while (i + (size_t)1 < end && !(bytes[i] == '*' && bytes[i + (size_t)1] == '/')) { i++; }
+			i = i + (size_t)1 < end ? i + (size_t)2 : end;
+			continue;
+		}
+		size_t start = i;
+		i++;
+		if (c == '"' || c == '<') {
+			char stop = c == '"' ? '"' : '>';
+			while (i < end) {
+				char value = bytes[i];
+				i++;
+				if (value == stop) { break; }
+				if (c == '"' && value == '\\' && i < end) { i++; }
+			}
+		} else if (xkbWord(c)) {
+			while (i < end && xkbWord(bytes[i])) { i++; }
+		}
+		lexer->offset = i;
+		return xkbToken(bytes + start, i - start);
+	}
+	lexer->offset = end;
+	return xkbToken(bytes + end, (size_t)0);
+}
+
+@noThrow
+bool xkbIs(struct XkbToken token, const char* name) {
+	return token.size == strlen(name) && memcmp(token.start, name, token.size) == 0;
+}
+
+@noThrow
+bool xkbSame(struct XkbToken a, struct XkbToken b) {
+	return a.size == b.size && memcmp(a.start, b.start, a.size) == 0;
+}
+
+@noThrow
+struct XkbToken xkbSuffix(struct XkbToken token, size_t prefix) {
+	return xkbToken(token.start + prefix, token.size - prefix);
+}
+
+@noThrow
+bool xkbNumber(struct XkbToken token, uint32_t base, uint32_t* value) {
+	if (token.size == (size_t)0) { return false; }
+	uint64_t n = 0U;
+	for (size_t i = 0; i < token.size; i++) {
+		char c = token.start[i];
+		uint32_t digit;
+		if (c >= '0' && c <= '9') { digit = (uint32_t)(c - '0'); }
+		else if (c >= 'a' && c <= 'f') { digit = (uint32_t)(c - 'a') + 10U; }
+		else if (c >= 'A' && c <= 'F') { digit = (uint32_t)(c - 'A') + 10U; }
+		else { return false; }
+		if (digit >= base) { return false; }
+		n = n * base + digit;
+		if (n > 0xffffffffU) { return false; }
+	}
+	*value = (uint32_t)n;
+	return true;
+}
+
+@noThrow
+uint32_t xkbUnicode(uint32_t scalar) {
+	return scalar < 256U ? scalar : 0x01000000U | scalar;
+}
+
+// Remote-control numbers print directly, independent of Num Lock.
+@noThrow
+uint32_t xkbNormalize(uint32_t symbol) {
+	if (symbol >= 0x10081200U && symbol <= 0x10081209U) { return '0' + (symbol - 0x10081200U); }
+	if (symbol == 0x1008120aU) { return '*'; }
+	if (symbol == 0x1008120bU) { return '#'; }
+	if (symbol < 0x100U || symbol >= 0xfe00U) { return symbol; }
+	size_t first = 0;
+	size_t end = xkbLegacyCount();
+	while (first < end) {
+		size_t mid = first + ((end - first) >> (size_t)1);
+		uint32_t candidate = xkbLegacySymbol(mid);
+		if (symbol == candidate) { return xkbUnicode(xkbLegacyScalar(mid)); }
+		if (symbol < candidate) { end = mid; } else { first = mid + (size_t)1; }
+	}
+	return symbol;
+}
+
+@noThrow
+uint32_t xkbSymbol(struct XkbToken token) {
+	if (token.size == (size_t)1 && (unsigned char)token.start[0] < 128) { return (unsigned char)token.start[0]; }
+	uint32_t value = 0U;
+	if (token.size >= (size_t)3 && token.start[0] == '0' && token.start[1] == 'x' &&
+		xkbNumber(xkbSuffix(token, 2), 16U, &value)) { return xkbNormalize(value); }
+	if (token.size >= (size_t)5 && token.start[0] == 'U' &&
+		xkbNumber(xkbSuffix(token, 1), 16U, &value) && value <= 0x10ffffU) { return xkbUnicode(value); }
+	if (token.size > (size_t)11 && memcmp(token.start, "XF86Numeric", 11) == 0) {
+		struct XkbToken suffix = xkbSuffix(token, 11);
+		if (suffix.size == (size_t)1 && suffix.start[0] >= '0' && suffix.start[0] <= '9') { return (uint32_t)suffix.start[0]; }
+		if (xkbIs(suffix, "Star")) { return '*'; }
+		if (xkbIs(suffix, "Pound")) { return '#'; }
+		return 0U;
+	}
+	size_t first = 0;
+	size_t end = xkbNameCount();
+	while (first < end) {
+		size_t mid = first + ((end - first) >> (size_t)1);
+		const char* name = xkbName(mid);
+		size_t length = strlen(name);
+		int order = memcmp(token.start, name, token.size < length ? token.size : length);
+		if (order == 0 && token.size == length) { return xkbNormalize(xkbNamedSymbol(mid)); }
+		if (order < 0 || (order == 0 && token.size < length)) { end = mid; }
+		else { first = mid + (size_t)1; }
+	}
+	return 0U;
+}
+
+enum { XKB_NUM_LOCK = 256, XKB_LEVEL_THREE = 512, XKB_LEVEL_FIVE = 1024 };
+
+struct XkbMapping {
+	uint32_t modifiers;
+	uint32_t level;
+	uint32_t preserved;
+};
+
+struct XkbType {
+	struct XkbToken name;
+	uint32_t modifiers;
+	struct XkbMapping* rows;
+	size_t count;
+	size_t capacity;
+	bool supported;
+};
+
+struct XkbGroup {
+	uint32_t levels[8];
+	uint32_t count;
+	size_t type;
+};
+
+struct XkbKey {
+	struct XkbToken name;
+	uint32_t code;
+	struct XkbGroup groups[4];
+	uint32_t realModifiers;
+	int repeat;
+};
+
+struct BtrcWaylandKeymap {
+	size_t count;
+	size_t capacity;
+	struct XkbKey* keys;
+	struct XkbType* types;
+	size_t typeCount;
+	size_t typeCapacity;
+	uint32_t numLockMask;
+	uint32_t levelThreeMask;
+	uint32_t levelFiveMask;
+	uint32_t highest;
+	uint32_t* byCode;
+};
+
+@noThrow
+void xkbFree(struct BtrcWaylandKeymap* map) {
+	if (map == null) { return; }
+	for (size_t i = 0; i < map->typeCount; i++) { free(map->types[i].rows); }
+	free(map->types);
+	free(map->keys);
+	free(map->byCode);
+	free(map);
+}
+
+@noThrow
+void* xkbGrow(void* items, size_t* capacity, size_t stride) {
+	size_t next = *capacity == (size_t)0 ? (size_t)8 : *capacity * (size_t)2;
+	if (next <= *capacity) { return null; }
+	void* grown = reallocarray(items, next, stride);
+	if (grown != null) { *capacity = next; }
+	return grown;
+}
+
+@noThrow
+struct XkbKey* xkbNamedKey(struct BtrcWaylandKeymap* map, struct XkbToken name) {
+	for (size_t i = 0; i < map->count; i++) {
+		if (xkbSame(map->keys[i].name, name)) { return &map->keys[i]; }
+	}
+	return null;
+}
+
+@noThrow
+bool xkbAddKey(struct BtrcWaylandKeymap* map, struct XkbToken name, uint32_t code) {
+	if (code < 8U || code > 0xffffU) { return true; }
+	if (map->count == map->capacity) {
+		if (map->capacity >= (size_t)65536) { return false; }
+		struct XkbKey* grown = (struct XkbKey*)xkbGrow(map->keys, &map->capacity, sizeof(struct XkbKey));
+		if (grown == null) { return false; }
+		map->keys = grown;
+	}
+	struct XkbKey key = {};
+	key.name = name;
+	key.code = code;
+	map->keys[map->count] = key;
+	map->count++;
+	if (code > map->highest) { map->highest = code; }
+	return true;
+}
+
+// Core modifiers use wire positions. Virtual level selectors get their
+// real modifier masks from the compiled map's modifier_map declarations.
+@noThrow
+uint32_t xkbModifier(struct XkbToken name) {
+	if (xkbIs(name, "Shift")) { return 1U; }
+	if (xkbIs(name, "Lock")) { return 2U; }
+	if (xkbIs(name, "Control")) { return 4U; }
+	if (name.size == (size_t)4 && memcmp(name.start, "Mod", 3) == 0 && name.start[3] >= '1' && name.start[3] <= '5') {
+		return 1U << (name.start[3] - '1' + 3);
+	}
+	if (xkbIs(name, "NumLock")) { return XKB_NUM_LOCK; }
+	if (xkbIs(name, "LevelThree")) { return XKB_LEVEL_THREE; }
+	if (xkbIs(name, "LevelFive")) { return XKB_LEVEL_FIVE; }
+	return 0U;
+}
+
+@noThrow
+bool xkbReadMask(struct XkbLexer* lexer, const char* stop, uint32_t* mask) {
+	bool supported = true;
+	*mask = 0U;
+	while (true) {
+		struct XkbToken token = xkbNext(lexer);
+		if (token.size == (size_t)0) { return false; }
+		if (xkbIs(token, stop)) { return supported; }
+		if (xkbIs(token, "+") || xkbIs(token, "None") || xkbIs(token, "none")) { continue; }
+		uint32_t bit = xkbModifier(token);
+		if (bit == 0U) { supported = false; }
+		*mask |= bit;
+	}
+}
+
+@noThrow
+size_t xkbTypeIndex(const struct BtrcWaylandKeymap* map, struct XkbToken name) {
+	for (size_t i = 0; i < map->typeCount; i++) {
+		if (xkbSame(map->types[i].name, name)) { return i + (size_t)1; }
+	}
+	return (size_t)0;
+}
+
+@noThrow
+struct XkbMapping* xkbTypeRow(struct XkbType* type, uint32_t mask) {
+	for (size_t i = 0; i < type->count; i++) {
+		if (type->rows[i].modifiers == mask) { return &type->rows[i]; }
+	}
+	if (type->count == type->capacity) {
+		struct XkbMapping* grown = (struct XkbMapping*)xkbGrow(type->rows, &type->capacity, sizeof(struct XkbMapping));
+		if (grown == null) { return null; }
+		type->rows = grown;
+	}
+	struct XkbMapping row = {};
+	row.modifiers = mask;
+	size_t index = type->count;
+	type->rows[index] = row;
+	type->count++;
+	return &type->rows[index];
+}
+
+@noThrow
+bool xkbReadType(struct BtrcWaylandKeymap* map, struct XkbLexer* lexer) {
+	struct XkbToken name = xkbNext(lexer);
+	if (name.size < (size_t)2 || name.start[0] != '"' || !xkbIs(xkbNext(lexer), "{")) { return true; }
+	if (map->typeCount == map->typeCapacity) {
+		struct XkbType* grown = (struct XkbType*)xkbGrow(map->types, &map->typeCapacity, sizeof(struct XkbType));
+		if (grown == null) { return false; }
+		map->types = grown;
+	}
+	struct XkbType value = {};
+	value.name = name;
+	value.supported = true;
+	struct XkbType* type = &map->types[map->typeCount];
+	*type = value;
+	map->typeCount++;
+	while (true) {
+		struct XkbToken token = xkbNext(lexer);
+		if (token.size == (size_t)0) { return false; }
+		if (xkbIs(token, "}")) { return true; }
+		if (xkbIs(token, "modifiers") && xkbIs(xkbNext(lexer), "=")) {
+			if (!xkbReadMask(lexer, ";", &type->modifiers)) { type->supported = false; }
+		} else if ((xkbIs(token, "map") || xkbIs(token, "preserve")) && xkbIs(xkbNext(lexer), "[")) {
+			uint32_t mask = 0U;
+			bool known = xkbReadMask(lexer, "]", &mask);
+			if (!xkbIs(xkbNext(lexer), "=")) { return false; }
+			struct XkbMapping* row = null;
+			if (known) {
+				row = xkbTypeRow(type, mask);
+				if (row == null) { return false; }
+			}
+			if (xkbIs(token, "preserve")) {
+				uint32_t preserved = 0U;
+				if (xkbReadMask(lexer, ";", &preserved) && row != null) { row->preserved = preserved; }
+			} else {
+				struct XkbToken levelName = xkbNext(lexer);
+				if (levelName.size > (size_t)5 && memcmp(levelName.start, "Level", 5) == 0) {
+					levelName = xkbSuffix(levelName, 5);
+				}
+				uint32_t level = 0U;
+				if (row != null && xkbNumber(levelName, 10U, &level) && level >= 1U && level <= 8U) {
+					row->level = level - 1U;
+				}
+			}
+		}
+	}
+}
+
+@noThrow
+int xkbGroupNumber(struct XkbToken token) {
+	if (token.size == (size_t)6 && memcmp(token.start, "Group", 5) == 0) { token = xkbSuffix(token, 5); }
+	if (token.size == (size_t)1 && token.start[0] >= '1' && token.start[0] <= '4') { return token.start[0] - '1'; }
+	return 4;
+}
+
+@noThrow
+void xkbReadModifiers(struct BtrcWaylandKeymap* map, struct XkbLexer* lexer) {
+	uint32_t mask = xkbModifier(xkbNext(lexer));
+	if (!xkbIs(xkbNext(lexer), "{")) { return; }
+	while (true) {
+		struct XkbToken token = xkbNext(lexer);
+		if (token.size == (size_t)0 || xkbIs(token, "}")) { return; }
+		if (token.start[0] != '<') { continue; }
+		struct XkbKey* key = xkbNamedKey(map, token);
+		if (key != null) { key->realModifiers |= mask; }
+	}
+}
+
+@noThrow
+void xkbReadSymbols(struct BtrcWaylandKeymap* map, struct XkbLexer* lexer, struct XkbKey* key) {
+	int group = 0;
+	int depth = 1;
+	while (depth > 0) {
+		struct XkbToken token = xkbNext(lexer);
+		if (token.size == (size_t)0) { return; }
+		if (xkbIs(token, "{")) { depth++; continue; }
+		if (xkbIs(token, "}")) { depth--; continue; }
+		if (depth != 1) { continue; }
+		if (xkbIs(token, "type")) {
+			int target = 0;
+			struct XkbToken equals = xkbNext(lexer);
+			if (xkbIs(equals, "[")) {
+				target = xkbGroupNumber(xkbNext(lexer));
+				if (!xkbIs(xkbNext(lexer), "]")) { continue; }
+				equals = xkbNext(lexer);
+			}
+			if (xkbIs(equals, "=")) {
+				struct XkbToken name = xkbNext(lexer);
+				if (key != null && target < 4) { key->groups[target].type = xkbTypeIndex(map, name); }
+			}
+			continue;
+		}
+		if (xkbIs(token, "repeat")) {
+			if (xkbIs(xkbNext(lexer), "=")) {
+				struct XkbToken value = xkbNext(lexer);
+				if (key == null) { continue; }
+				if (xkbIs(value, "Yes") || xkbIs(value, "True") || xkbIs(value, "true")) { key->repeat = 1; }
+				if (xkbIs(value, "No") || xkbIs(value, "False") || xkbIs(value, "false")) { key->repeat = -1; }
+			}
+			continue;
+		}
+		if (!xkbIs(token, "[")) { continue; }
+		// A digit in brackets only selects a group when followed by '='.
+		struct XkbLexer look = *lexer;
+		int selected = xkbGroupNumber(xkbNext(&look));
+		if (selected < 4 && xkbIs(xkbNext(&look), "]") && xkbIs(xkbNext(&look), "=")) {
+			group = selected;
+			*lexer = look;
+			continue;
+		}
+		uint32_t level = 0U;
+		while (true) {
+			token = xkbNext(lexer);
+			if (token.size == (size_t)0 || xkbIs(token, "]")) { break; }
+			if (xkbIs(token, ",")) { continue; }
+			if (key != null && group < 4 && level < 8U) {
+				key->groups[group].levels[level] = xkbSymbol(token);
+				key->groups[group].count = level + 1U;
+			}
+			level++;
+		}
+		group++;
+	}
+}
+
+@noThrow
+size_t xkbCase(uint32_t symbol) {
+	size_t count = xkbCaseCount();
+	if (symbol > 255U && (symbol >> 24) != 1U) { return count; }
+	uint32_t scalar = symbol & 0xffffffU;
+	size_t first = 0;
+	size_t end = count;
+	while (first < end) {
+		size_t mid = first + ((end - first) >> (size_t)1);
+		uint32_t candidate = xkbCaseScalar(mid);
+		if (scalar == candidate) { return mid; }
+		if (scalar < candidate) { end = mid; } else { first = mid + (size_t)1; }
+	}
+	return count;
+}
+
+@noThrow
+uint32_t xkbUpper(uint32_t symbol) {
+	size_t index = xkbCase(symbol);
+	return index < xkbCaseCount() ? xkbUnicode(xkbCaseUpper(index)) : symbol;
+}
+
+@noThrow
+bool xkbPair(uint32_t lower, uint32_t upper) {
+	size_t a = xkbCase(lower);
+	if (a >= xkbCaseCount() || xkbCaseKind(a) != 1) { return false; }
+	size_t b = xkbCase(upper);
+	return b < xkbCaseCount() && xkbCaseKind(b) == 2;
+}
+
+// Shorthand symbol arrays inherit a type from their width and case pairs.
+@noThrow
+const char* xkbImplicitType(const struct XkbGroup* group) {
+	if (group->count < 2U) { return "\"ONE_LEVEL\""; }
+	if (group->count > 4U) { return null; }
+	uint32_t first = group->levels[0];
+	uint32_t second = group->levels[1];
+	bool keypad = (first >= 0xff80U && first <= 0xffbdU) || (second >= 0xff80U && second <= 0xffbdU);
+	bool alphabetic = xkbPair(first, second);
+	if (group->count == 2U) {
+		if (keypad) { return "\"KEYPAD\""; }
+		if (alphabetic) { return "\"ALPHABETIC\""; }
+		return "\"TWO_LEVEL\"";
+	}
+	if (keypad) { return "\"FOUR_LEVEL_KEYPAD\""; }
+	if (!alphabetic) { return "\"FOUR_LEVEL\""; }
+	if (xkbPair(group->levels[2], group->levels[3])) { return "\"FOUR_LEVEL_ALPHABETIC\""; }
+	return "\"FOUR_LEVEL_SEMIALPHABETIC\"";
+}
+
+@noThrow
+bool xkbIndex(struct BtrcWaylandKeymap* map) {
+	if (map->count == (size_t)0) { return false; }
+	map->byCode = (uint32_t*)calloc((size_t)map->highest + (size_t)1, sizeof(uint32_t));
+	if (map->byCode == null) { return false; }
+	struct XkbToken empty = {};
+	for (size_t i = 0; i < map->count; i++) {
+		struct XkbKey* key = &map->keys[i];
+		key->name = empty;
+		// A duplicate code retains its first binding.
+		if (map->byCode[key->code] == 0U) { map->byCode[key->code] = (uint32_t)i + 1U; }
+		for (int g = 0; g < 4; g++) {
+			struct XkbGroup* group = &key->groups[g];
+			if (group->type == (size_t)0 && group->count != 0U) {
+				const char* name = xkbImplicitType(group);
+				if (name != null) { group->type = xkbTypeIndex(map, xkbToken(name, strlen(name))); }
+			}
+			for (int j = 0; j < 8; j++) {
+				uint32_t symbol = group->levels[j];
+				if (symbol == 0xff7fU) { map->numLockMask |= key->realModifiers; }
+				if (symbol >= 0xfe03U && symbol <= 0xfe05U) { map->levelThreeMask |= key->realModifiers; }
+				if (symbol >= 0xfe11U && symbol <= 0xfe13U) { map->levelFiveMask |= key->realModifiers; }
+			}
+		}
+	}
+	for (size_t i = 0; i < map->typeCount; i++) { map->types[i].name = empty; }
+	return true;
+}
+
+enum { XKB_IGNORE, XKB_CODES, XKB_TYPES, XKB_SYMBOLS };
+
+@noThrow
+bool xkbParse(struct BtrcWaylandKeymap* map, struct XkbLexer* lexer) {
+	int section = XKB_IGNORE;
+	while (true) {
+		struct XkbToken token = xkbNext(lexer);
+		if (token.size == (size_t)0) { return xkbIndex(map); }
+		if (xkbIs(token, "xkb_keycodes")) { section = XKB_CODES; continue; }
+		if (xkbIs(token, "xkb_types")) { section = XKB_TYPES; continue; }
+		if (xkbIs(token, "xkb_symbols")) { section = XKB_SYMBOLS; continue; }
+		if (xkbIs(token, "xkb_compatibility") || xkbIs(token, "xkb_geometry")) { section = XKB_IGNORE; continue; }
+		if (section == XKB_CODES && token.start[0] == '<') {
+			struct XkbLexer look = *lexer;
+			uint32_t code = 0U;
+			if (xkbIs(xkbNext(&look), "=") && xkbNumber(xkbNext(&look), 10U, &code)) {
+				if (!xkbAddKey(map, token, code)) { return false; }
+				*lexer = look;
+			}
+		} else if (section == XKB_TYPES && xkbIs(token, "type")) {
+			if (!xkbReadType(map, lexer)) { return false; }
+		} else if (section == XKB_SYMBOLS && xkbIs(token, "modifier_map")) {
+			xkbReadModifiers(map, lexer);
+		} else if (section == XKB_SYMBOLS && xkbIs(token, "key")) {
+			struct XkbToken name = xkbNext(lexer);
+			if (name.size > (size_t)0 && name.start[0] == '<' && xkbIs(xkbNext(lexer), "{")) {
+				xkbReadSymbols(map, lexer, xkbNamedKey(map, name));
+			}
+		}
+	}
+}
+
+@noThrow
+struct BtrcWaylandKeymap* xkbRead(const char* data, size_t size) {
+	if (size == (size_t)0 || data[size - (size_t)1] != '\0') { return null; }
+	struct BtrcWaylandKeymap* map = (struct BtrcWaylandKeymap*)calloc(1, sizeof(struct BtrcWaylandKeymap));
+	if (map == null) { return null; }
+	struct XkbLexer lexer = {};
+	lexer.bytes = data;
+	lexer.size = size - (size_t)1;
+	if (!xkbParse(map, &lexer)) { xkbFree(map); return null; }
+	return map;
+}
+
+@noThrow
+uint32_t xkbSelect(const struct BtrcWaylandKeymap* map, const struct XkbGroup* group, uint32_t mods) {
+	if (group->type == (size_t)0 || !map->types[group->type - (size_t)1].supported) {
+		bool shift = (mods & 1U) != 0U;
+		if ((mods & 2U) != 0U && xkbPair(group->levels[0], group->levels[1])) { shift = !shift; }
+		int fallback = (shift ? 1 : 0) + ((mods & 128U) != 0U ? 2 : 0);
+		return group->levels[fallback] != 0U ? group->levels[fallback] : group->levels[0];
+	}
+	const struct XkbType* type = &map->types[group->type - (size_t)1];
+	uint32_t active = mods & 255U;
+	if ((mods & map->numLockMask) != 0U) { active |= XKB_NUM_LOCK; }
+	if ((mods & map->levelThreeMask) != 0U) { active |= XKB_LEVEL_THREE; }
+	if ((mods & map->levelFiveMask) != 0U) { active |= XKB_LEVEL_FIVE; }
+	active &= type->modifiers;
+	uint32_t level = 0U;
+	uint32_t consumed = type->modifiers;
+	for (size_t i = 0; i < type->count; i++) {
+		const struct XkbMapping* row = &type->rows[i];
+		if (row->modifiers != active) { continue; }
+		level = row->level;
+		consumed &= ~row->preserved;
+		break;
+	}
+	uint32_t symbol = group->levels[level];
+	if ((mods & 2U) != 0U && (consumed & 2U) == 0U) { return xkbUpper(symbol); }
+	return symbol;
+}
+
+@noThrow
+void xkbText(uint32_t symbol, char* text) {
+	uint32_t cp = symbol;
+	if (symbol == 0xff80U) { cp = ' '; }
+	else if (symbol == 0xffbdU) { cp = '='; }
+	else if (symbol >= 0xffaaU && symbol <= 0xffb9U) { cp = '*' + (symbol - 0xffaaU); }
+	else if ((symbol >> 24) == 1U) { cp = symbol & 0xffffffU; }
+	else if (symbol > 255U && symbol != 0x20acU) { return; }
+	if (cp < 0x20U || (cp > 0x7eU && cp < 0xa0U) || cp > 0x10ffffU || (cp >= 0xd800U && cp <= 0xdfffU)) { return; }
+	if (cp < 0x80U) { text[0] = (char)cp; return; }
+	int size = cp < 0x800U ? 2 : cp < 0x10000U ? 3 : 4;
+	for (int i = size - 1; i > 0; i--) { text[i] = (char)(0x80U | (cp & 63U)); cp >>= 6; }
+	text[0] = (char)((size == 2 ? 0xc0U : size == 3 ? 0xe0U : 0xf0U) | cp);
+}
+
+@noThrow
+bool xkbRepeats(uint32_t symbol, int setting) {
+	if (setting != 0) { return setting > 0; }
+	return (symbol >= 0x20U && symbol <= 0xfeffU) || (symbol >> 24) == 1U ||
+		(symbol >= 0xff95U && symbol <= 0xffbdU) || (symbol >= 0xff08U && symbol <= 0xff1bU) ||
+		(symbol >= 0xff50U && symbol <= 0xff58U) || symbol == 0xffffU || symbol == 0xff8dU;
+}
+
+@noThrow
+void xkbLookup(const struct BtrcWaylandKeymap* map, uint32_t evdev, uint32_t mods, uint32_t group,
+	uint32_t* keyCode, uint32_t* scanCode, bool* repeats, char* text) {
+	if (map == null || evdev > map->highest - 8U) { return; }
+	uint32_t slot = map->byCode[evdev + 8U];
+	if (slot == 0U) { return; }
+	const struct XkbKey* key = &map->keys[slot - 1U];
+	if (group >= 4U || key->groups[group].count == 0U) { group = 0U; }
+	const struct XkbGroup* selected = &key->groups[group];
+	uint32_t symbol = xkbSelect(map, selected, mods);
+	*keyCode = xkbKeyCode(symbol);
+	*scanCode = xkbScanCode(selected->levels[0]);
+	*repeats = xkbRepeats(symbol, key->repeat);
+	if ((mods & (4U | 8U | 64U)) == 0U) { xkbText(symbol, text); }
+}

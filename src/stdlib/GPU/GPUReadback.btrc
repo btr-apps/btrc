@@ -249,13 +249,7 @@ class GPUReadback implements ICallbackRegistration {
 			Image? allocated = Image.tryCreate(self._width, self._height);
 			if (allocated == null) { throw f"Cannot allocate a {self._width} x {self._height} image for a GPU readback"; }
 			Image image = allocated;
-			unsigned char* bytes = staging.bytes();
-			size_t count = (size_t)self._width * (size_t)self._height;
-			if (!GPUTextureFormats.isBGRA(self._format)) {
-				memcpy(image.data, bytes, count * (size_t)4);
-			} else {
-				btrc_gpu_swizzle_rb_u8(image.data, bytes, count);
-			}
+			GPUTextureFormats.copyImageTexels(staging, self._format, image);
 			return image;
 		} finally {
 			self.close();
@@ -268,9 +262,7 @@ class GPUReadback implements ICallbackRegistration {
 		var staging = self.readyBytes();
 		try {
 			if (self._byteCount > 2147483646ULL) { throw "GPU readback exceeds the size of Bytes"; }
-			Bytes result = Bytes.zeros((int)self._byteCount);
-			memcpy(result.rawPointer(), staging.bytes(), (size_t)self._byteCount);
-			return result;
+			return Bytes.fromSpan(staging.asConstSpan());
 		} finally {
 			self.close();
 		}

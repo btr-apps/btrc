@@ -567,6 +567,11 @@ doc = "Whether pointer and extent form a valid view"
 
 [[members]]
 type = "Span"
+name = "getOr"
+doc = "Read the element at index, or return fallback if the span is invalid or the index is out of range"
+
+[[members]]
+type = "Span"
 name = "tryGet"
 doc = "Copy an in-range element without changing output on failure"
 
@@ -584,6 +589,16 @@ doc = "Zero-copy checked sub-span starting at offset with count elements"
 type = "Span"
 name = "sliceFrom"
 doc = "Zero-copy checked sub-span from offset to the end"
+
+[[members]]
+type = "Span"
+name = "sliceOrEmpty"
+doc = "Borrow count elements at offset without copying. An invalid span or range returns an empty span without throwing."
+
+[[members]]
+type = "Span"
+name = "sliceFromOrEmpty"
+doc = "Borrow from offset to the end without copying. An invalid span or offset returns an empty span without throwing."
 
 [[members]]
 type = "Span"

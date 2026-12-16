@@ -3482,7 +3482,8 @@ class ExpressionLowerer {
 		throw "error: irgen: unsupported Span static method";
 	}
 
-	private IRNode lowerSpanMethod(IRNode receiver, string method, Node receiverType, Vector<IRNode> args) {
+	private IRNode lowerSpanMethod(IRNode receiver, CallTarget target, Node receiverType, Vector<IRNode> args) {
+		string method = target.symbol;
 		bool realtime = self.managedLifetime.realtimeBody;
 		IRNode? helperCall = null;
 		if (method == "slice") {
@@ -3493,13 +3494,15 @@ class ExpressionLowerer {
 			string helper = self.spanHelpers.requireSliceFrom(receiverType, realtime);
 			Vector<IRNode> callArgs = [receiver, args.get(0)];
 			helperCall = IRNode.call(helper, callArgs);
-		} else if (method == "trySlice") {
+		} else if (method == "trySlice" || method == "sliceOrEmpty") {
 			string helper = self.spanHelpers.requireTrySlice(receiverType);
-			Vector<IRNode> callArgs = [receiver, args.get(0), args.get(1), args.get(2)];
+			IRNode ok = method == "trySlice" ? args.get(2) : IRNode.literal("NULL");
+			Vector<IRNode> callArgs = [receiver, args.get(0), args.get(1), ok];
 			helperCall = IRNode.call(helper, callArgs);
-		} else if (method == "trySliceFrom") {
+		} else if (method == "trySliceFrom" || method == "sliceFromOrEmpty") {
 			string helper = self.spanHelpers.requireTrySliceFrom(receiverType);
-			Vector<IRNode> callArgs = [receiver, args.get(0), args.get(1)];
+			IRNode ok = method == "trySliceFrom" ? args.get(1) : IRNode.literal("NULL");
+			Vector<IRNode> callArgs = [receiver, args.get(0), ok];
 			helperCall = IRNode.call(helper, callArgs);
 		} else if (method == "copyFrom") {
 			string helper = self.spanHelpers.requireCopyFrom(receiverType);
@@ -3548,11 +3551,20 @@ class ExpressionLowerer {
 		} else {
 			string indexName = self.context.freshTemporary("__btrc_span_index");
 			IRNode index = IRNode.variable(indexName);
-			declarations.push(IRNode.variableDeclaration("size_t", indexName, null));
+			/* Keep an oversized getOr index out of range on 32-bit targets. */
+			declarations.push(IRNode.variableDeclaration(method == "getOr" ? "uint64_t" : "size_t", indexName, null));
 			sequence.push(IRNode.binary(index, "=", args.get(0)));
 			IRNode condition = IRNode.binary(IRNode.binary(data, "!=", IRNode.literal("NULL")), "&&", IRNode.binary(index, "<", length));
 			IRNode? success = null;
-			if (method == "tryGet") {
+			IRNode failure = IRNode.literal("false");
+			if (method == "getOr") {
+				/* The fallback is a regular argument and runs once even on a hit. */
+				string fallbackName = self.context.freshTemporary("__btrc_span_fallback");
+				declarations.push(IRNode.variableDeclaration(self.cTypes.lower(target.signature.parameters.get(1).type), fallbackName, null));
+				failure = IRNode.variable(fallbackName);
+				sequence.push(IRNode.binary(failure, "=", args.get(1)));
+				success = IRNode.indexAccess(data, index);
+			} else if (method == "tryGet") {
 				Node outputElement = TypeShape.copy(element);
 				outputElement.isConst = false;
 				outputElement.isVolatile = false;
@@ -3571,39 +3583,72 @@ class ExpressionLowerer {
 				successSequence.push(IRNode.literal("true"));
 				success = IRNode.commaExpression(successSequence);
 			}
-			sequence.push(IRNode.ternary(condition, success, IRNode.literal("false")));
+			sequence.push(IRNode.ternary(condition, success, failure));
 		}
 		return IRNode.statementExpression(declarations, IRNode.commaExpression(sequence));
 	}
 
-	/* Evaluate both operands before any possibly overlapping write, even
-	 * if all the lanes from one input are omitted by the shuffle. */
-	private IRNode lowerCpuIntrinsic(Node source, Vector<IRNode> args) {
-		string name = source.callee.name;
+	/* A past-end offset must fail even if size_t is narrower than the
+	 * source integer. The end itself is always invalid for a nonempty slice. */
+	private IRNode checkedCpuSpanData(Node spanType, IRNode span, IRNode offset, bool wide) {
+		IRNode length = IRNode.fieldAccess(span, "length", false);
+		IRNode index = IRNode.ternary(IRNode.binary(offset, "<=", length), IRNode.cast("size_t", offset), length);
+		string slice = self.spanHelpers.requireSlice(spanType, self.managedLifetime.realtimeBody);
+		IRNode checked = IRNode.call(slice, [span, index, IRNode.literal(wide ? "8" : "4")]);
+		self.managedLifetime.recordValueType(checked, self.spanHelpers.returnCType(slice));
+		return IRNode.fieldAccess(checked, "data", false);
+	}
+
+	/* Save operands in source order before any possibly overlapping write,
+	 * even if a shuffle omits all the lanes from one input. */
+	private IRNode lowerCpuIntrinsic(CallTarget target, Vector<IRNode> args) {
+		string name = target.symbol;
 		if (name == "simdArchitecture") { return IRNode.call("__btrc_simd_arch", args); }
 		if (name == "simdFloatWidth") { return IRNode.call("__btrc_simd_width", args); }
 		if (name == "simdFusedWidth") { return IRNode.call("__btrc_simd_fused_width", args); }
 		bool wide = name.endsWith("8");
-		if (name.startsWith("load")) { return IRNode.call(wide ? "__btrc_simd8_load" : "__btrc_simd_load4", args); }
+		bool load = name.startsWith("load");
 		bool store = name.startsWith("store");
-		string helper = store ? "__btrc_simd_store4" : "__btrc_simd_shuffle4";
-		if (wide) { helper = store ? "__btrc_simd8_store" : "__btrc_simd8_shuffle"; }
+		string helper = wide ? "__btrc_simd8_shuffle" : "__btrc_simd_shuffle4";
+		if (load) { helper = wide ? "__btrc_simd8_load" : "__btrc_simd_load4"; }
+		if (store) { helper = wide ? "__btrc_simd8_store" : "__btrc_simd_store4"; }
+		if (load && args.length == 1) { return IRNode.call(helper, args); }
+
+		Node? spanType = null;
+		if (GpuValueSemantics.cpuSpanAccess(name, args.length)) {
+			Node? resolved = SemanticTypeSystem.resolveOuterTypedefType(target.signature.parameters.get(0).type, self.analyzed.typedefTable);
+			if (resolved == null || resolved.base != "Span") { throw "error: irgen: SIMD access requires a concrete Span type"; }
+			spanType = TypeShape.copy(resolved);
+			spanType.isConst = false;
+		}
 		Vector<IRNode> declarations = [];
 		Vector<IRNode> sequence = [];
 		Vector<IRNode> operands = [];
-		for (int i = 0; i < 2; i++) {
-			string cType = store && i == 0 ? "float*" : self.cTypes.lower(SemanticTypeSystem.primitive(wide ? "Float8" : "Float4"));
+		int savedCount = spanType == null ? 2 : args.length;
+		for (int i = 0; i < savedCount; i++) {
+			string cType = "";
+			if (spanType != null && i == 0) { cType = self.cTypes.lower(spanType); }
+			else if (spanType != null && i == 1) { cType = "uint64_t"; }
+			else if (store && i == 0) { cType = "float*"; }
+			else { cType = self.cTypes.lower(SemanticTypeSystem.primitive(wide ? "Float8" : "Float4")); }
 			string saved = self.context.freshTemporary("__btrc_simd");
 			declarations.push(IRNode.variableDeclaration(cType, saved, null));
 			IRNode value = IRNode.variable(saved);
 			operands.push(value);
 			sequence.push(IRNode.binary(value, "=", args.get(i)));
 		}
-		/* The native shuffle requires immediate selectors even without optimization. */
-		for (int i = 2; i < source.args().length; i++) {
-			operands.push(IRNode.literal(Strings.fromInt(source.args().get(i).valueInt)));
+		if (spanType != null) {
+			IRNode data = self.checkedCpuSpanData(spanType, operands.get(0), operands.get(1), wide);
+			Vector<IRNode> memory = [data];
+			if (store) { memory.push(operands.get(2)); }
+			sequence.push(IRNode.call(helper, memory));
+		} else {
+			/* The native shuffle requires immediate selectors even without optimization. */
+			for (int i = 2; i < target.call.args().length; i++) {
+				operands.push(IRNode.literal(Strings.fromInt(target.call.args().get(i).valueInt)));
+			}
+			sequence.push(IRNode.call(helper, operands));
 		}
-		sequence.push(IRNode.call(helper, operands));
 		return IRNode.statementExpression(declarations, IRNode.commaExpression(sequence));
 	}
 
@@ -3627,7 +3672,7 @@ class ExpressionLowerer {
 				if (callableCall != null) { return callableCall; }
 			}
 			if (target.kind == CALL_TARGET_GPU_VALUE) {
-				if (GpuValueSemantics.cpuIntrinsic(name)) { return self.lowerCpuIntrinsic(node, args); }
+				if (GpuValueSemantics.cpuIntrinsic(name)) { return self.lowerCpuIntrinsic(target, args); }
 				Vector<Node> parameterTypes = [];
 				for parameter in target.signature.parameters { parameterTypes.push(parameter.type); }
 				return self.cTypes.gpuValues.call(name, args, parameterTypes);
@@ -3850,7 +3895,7 @@ class ExpressionLowerer {
 		}
 		if (ot != null && ot.base == "Span" && ot.genericArgs().length > 0) {
 			IRNode obj = self.lowerExpr(objNode, varTypes, callableFlow);
-			return self.lowerSpanMethod(obj, method, ot, arguments);
+			return self.lowerSpanMethod(obj, target, ot, arguments);
 		}
 		throw "error: irgen: unsupported method call";
 	}

@@ -1,8 +1,5 @@
-/* Process-wide JNI state for Library.Java (docs/design/native-interop-ownership.md
- * section 2.3): the one VM, the per-thread environment, user claim counting and
- * the class and member ID cache. It is C rather than BTRC because the thread key
- * destructor runs after BTRC's thread cleanup and must touch no BTRC state, and
- * because the cache is shared by every module unit.
+/* JNI handles, thread keys and locking are process-wide. The bootstrap
+ * provider owns slot growth, claim accounting and string conversion.
  *
  * The VM is created by the optional desktop host or adopted
  * (btrcJavaAdopt, from the JNI_OnLoad of a library a running VM loaded: an
@@ -38,12 +35,6 @@ static int javaAttached;
 static char** javaOptions;
 static int javaOptionCount;
 #endif
-static jclass** javaClassSlots;
-static size_t javaClassCount;
-static jmethodID** javaMethodSlots;
-static size_t javaMethodCount;
-static jfieldID** javaFieldSlots;
-static size_t javaFieldCount;
 static pthread_once_t javaKeyOnce = PTHREAD_ONCE_INIT;
 static pthread_key_t javaKey;
 static _Thread_local JNIEnv* javaThreadEnvironment;
@@ -62,10 +53,22 @@ static void javaAbort(const char* message) {
 	abort();
 }
 
-static void* javaGrow(void* items, size_t count, size_t size) {
-	void* grown = realloc(items, (count + 1) * size);
-	if (grown == NULL) { javaAbort("out of memory"); }
-	return grown;
+static void javaClearSlot(void* environment, int kind, void* slot);
+#include "JavaRuntimePolicy.generated.h"
+
+static JavaSlots javaClasses, javaMethods, javaFields;
+
+static void javaClearSlot(void* environment, int kind, void* slot) {
+	JNIEnv* env = environment;
+	if (kind == JAVA_CLASS_SLOT) {
+		jclass* entry = slot;
+		(*env)->DeleteGlobalRef(env, *entry);
+		*entry = NULL;
+	} else if (kind == JAVA_METHOD_SLOT) {
+		*(jmethodID*)slot = NULL;
+	} else {
+		*(jfieldID*)slot = NULL;
+	}
 }
 
 /* Runs at the exit of a thread this runtime attached, after BTRC's thread
@@ -217,45 +220,17 @@ JNIEnv* btrcJavaEnvironment(void) {
 	return environment;
 }
 
-void btrcJavaClaim(void) {
+static void javaReference(bool weak, bool claim) {
 	pthread_mutex_lock(&javaLock);
-	if (javaMachine == NULL) {
-		pthread_mutex_unlock(&javaLock);
-		javaAbort("a Java reference outlived its VM");
-	}
-	javaClaims++;
+	const char* problem = javaReferenceChange(weak ? &javaWeaks : &javaClaims, javaMachine != NULL, weak, claim);
 	pthread_mutex_unlock(&javaLock);
+	if (problem != NULL) { javaAbort(problem); }
 }
 
-void btrcJavaUnclaim(void) {
-	pthread_mutex_lock(&javaLock);
-	if (javaClaims <= 0) {
-		pthread_mutex_unlock(&javaLock);
-		javaAbort("a Java reference was released twice");
-	}
-	javaClaims--;
-	pthread_mutex_unlock(&javaLock);
-}
-
-void btrcJavaWeakClaim(void) {
-	pthread_mutex_lock(&javaLock);
-	if (javaMachine == NULL) {
-		pthread_mutex_unlock(&javaLock);
-		javaAbort("a Java weak reference outlived its VM");
-	}
-	javaWeaks++;
-	pthread_mutex_unlock(&javaLock);
-}
-
-void btrcJavaWeakUnclaim(void) {
-	pthread_mutex_lock(&javaLock);
-	if (javaWeaks <= 0) {
-		pthread_mutex_unlock(&javaLock);
-		javaAbort("a Java weak reference was released twice");
-	}
-	javaWeaks--;
-	pthread_mutex_unlock(&javaLock);
-}
+void btrcJavaClaim(void) { javaReference(false, true); }
+void btrcJavaUnclaim(void) { javaReference(false, false); }
+void btrcJavaWeakClaim(void) { javaReference(true, true); }
+void btrcJavaWeakUnclaim(void) { javaReference(true, false); }
 
 long long btrcJavaLiveWeaks(void) {
 	pthread_mutex_lock(&javaLock);
@@ -282,15 +257,9 @@ static void javaDescribe(JNIEnv* env, jthrowable thrown, const char* prefix, cha
 	if (units == NULL) { javaAbort("out of memory"); }
 	(*env)->GetStringRegion(env, text, 0, count, units);
 	if ((*env)->ExceptionCheck(env)) { javaAbort("cannot describe a Java exception"); }
-	/* U+0000 cannot reach a message; it reads as U+FFFD instead. */
-	for (jsize index = 0; index < count; index++) {
-		if (units[index] == 0) { units[index] = 0xFFFD; }
-	}
-	long long length = btrcJavaStringLength(units, count);
-	char* encoded = malloc((size_t)length + 1);
-	if (encoded == NULL) { javaAbort("out of memory"); }
-	btrcJavaEncodeString(units, count, encoded);
-	encoded[length] = '\0';
+	long long length;
+	char* encoded = javaCopyUtf8(units, count, true, &length);
+	if (encoded == NULL) { javaAbort("a Java exception description is too long"); }
 	snprintf(message, capacity, "%s%s", prefix, encoded);
 	free(encoded);
 	free(units);
@@ -345,10 +314,7 @@ static void javaRequireLinked(JNIEnv* env, const char* owner, const char* name, 
  * a host whose JNI_OnLoad thread had an unrelated context class loader.
  * Returns a local reference, or NULL with an exception pending. */
 static jclass javaLoadClassNamed(JNIEnv* env, jobject loader, jmethodID loadClass, const char* binaryName) {
-	size_t length = strlen(binaryName);
-	char* dotted = malloc(length + 1);
-	if (dotted == NULL) { javaAbort("out of memory"); }
-	for (size_t index = 0; index <= length; index++) { dotted[index] = binaryName[index] == '/' ? '.' : binaryName[index]; }
+	char* dotted = javaDottedName(binaryName);
 	jstring name = btrcJavaNewString(env, dotted);
 	free(dotted);
 	if ((*env)->ExceptionCheck(env)) { return NULL; }
@@ -380,8 +346,7 @@ jclass btrcJavaClass(JNIEnv* env, jclass* slot, const char* binaryName) {
 	if (global == NULL) { javaAbort("out of memory for a global class reference"); }
 	pthread_mutex_lock(&javaLock);
 	if (*slot == NULL) {
-		javaClassSlots = javaGrow(javaClassSlots, javaClassCount, sizeof *javaClassSlots);
-		javaClassSlots[javaClassCount++] = slot;
+		javaRemember(&javaClasses, slot);
 		*slot = global;
 		global = NULL;
 	}
@@ -404,8 +369,7 @@ jmethodID btrcJavaMethod(JNIEnv* env, jclass owner, jmethodID* slot, const char*
 	if (found == NULL) { javaAbort("a method ID lookup returned null without an exception"); }
 	pthread_mutex_lock(&javaLock);
 	if (*slot == NULL) {
-		javaMethodSlots = javaGrow(javaMethodSlots, javaMethodCount, sizeof *javaMethodSlots);
-		javaMethodSlots[javaMethodCount++] = slot;
+		javaRemember(&javaMethods, slot);
 		*slot = found;
 	}
 	cached = *slot;
@@ -426,8 +390,7 @@ jfieldID btrcJavaField(JNIEnv* env, jclass owner, jfieldID* slot, const char* na
 	if (found == NULL) { javaAbort("a field ID lookup returned null without an exception"); }
 	pthread_mutex_lock(&javaLock);
 	if (*slot == NULL) {
-		javaFieldSlots = javaGrow(javaFieldSlots, javaFieldCount, sizeof *javaFieldSlots);
-		javaFieldSlots[javaFieldCount++] = slot;
+		javaRemember(&javaFields, slot);
 		*slot = found;
 	}
 	cached = *slot;
@@ -507,87 +470,19 @@ void btrcJavaRequireMain(JNIEnv* env, const char* what) {
 
 jstring btrcJavaNewString(JNIEnv* env, const char* text) {
 	if (text == NULL) { return NULL; }
-	const unsigned char* bytes = (const unsigned char*)text;
-	size_t length = strlen(text);
-	if (length > 0x7fffffffu) { javaAbort("a string is too long for Java"); }
-	jchar* units = malloc((length > 0 ? length : 1u) * sizeof *units);
-	if (units == NULL) { javaAbort("out of memory"); }
-	size_t count = 0;
-	for (size_t index = 0; index < length;) {
-		unsigned int first = bytes[index];
-		unsigned int point = 0xFFFD;
-		size_t width = 1;
-		if (first < 0x80) { point = first; }
-		else if (first >= 0xC2 && first < 0xE0 && index + 1 < length && (bytes[index + 1] & 0xC0) == 0x80) {
-			point = ((first & 0x1Fu) << 6) | (bytes[index + 1] & 0x3Fu);
-			width = 2;
-		} else if (first >= 0xE0 && first < 0xF0 && index + 2 < length && (bytes[index + 1] & 0xC0) == 0x80 && (bytes[index + 2] & 0xC0) == 0x80) {
-			unsigned int decoded = ((first & 0x0Fu) << 12) | ((bytes[index + 1] & 0x3Fu) << 6) | (bytes[index + 2] & 0x3Fu);
-			if (decoded >= 0x800 && (decoded < 0xD800 || decoded > 0xDFFF)) {
-				point = decoded;
-				width = 3;
-			}
-		} else if (first >= 0xF0 && first < 0xF5 && index + 3 < length && (bytes[index + 1] & 0xC0) == 0x80 && (bytes[index + 2] & 0xC0) == 0x80 && (bytes[index + 3] & 0xC0) == 0x80) {
-			unsigned int decoded = ((first & 0x07u) << 18) | ((bytes[index + 1] & 0x3Fu) << 12) | ((bytes[index + 2] & 0x3Fu) << 6) | (bytes[index + 3] & 0x3Fu);
-			if (decoded >= 0x10000 && decoded <= 0x10FFFF) {
-				point = decoded;
-				width = 4;
-			}
-		}
-		if (point >= 0x10000) {
-			point -= 0x10000;
-			units[count++] = (jchar)(0xD800 + (point >> 10));
-			units[count++] = (jchar)(0xDC00 + (point & 0x3FFu));
-		} else {
-			units[count++] = (jchar)point;
-		}
-		index += width;
-	}
-	jstring result = (*env)->NewString(env, units, (jsize)count);
+	jsize count;
+	jchar* units = javaUtf16(text, &count);
+	jstring result = (*env)->NewString(env, units, count);
 	free(units);
 	return result;
 }
 
-/* The scalar value of the unit at `index`, and how many units it spans. */
-static unsigned int javaScalar(const jchar* units, jsize count, jsize index, jsize* width) {
-	unsigned int unit = units[index];
-	*width = 1;
-	if (unit >= 0xD800 && unit <= 0xDBFF && index + 1 < count && units[index + 1] >= 0xDC00 && units[index + 1] <= 0xDFFF) {
-		*width = 2;
-		return 0x10000 + ((unit - 0xD800) << 10) + (units[index + 1] - 0xDC00u);
-	}
-	return unit >= 0xD800 && unit <= 0xDFFF ? 0xFFFD : unit;
-}
-
 long long btrcJavaStringLength(const jchar* units, jsize count) {
-	long long length = 0;
-	for (jsize index = 0, width = 1; index < count; index += width) {
-		unsigned int point = javaScalar(units, count, index, &width);
-		if (point == 0) { return -1; }
-		length += point < 0x80 ? 1 : point < 0x800 ? 2 : point < 0x10000 ? 3 : 4;
-	}
-	return length;
+	return javaUtf8(units, count, NULL, false);
 }
 
 void btrcJavaEncodeString(const jchar* units, jsize count, char* text) {
-	unsigned char* out = (unsigned char*)text;
-	for (jsize index = 0, width = 1; index < count; index += width) {
-		unsigned int point = javaScalar(units, count, index, &width);
-		if (point < 0x80) { *out++ = (unsigned char)point; }
-		else if (point < 0x800) {
-			*out++ = (unsigned char)(0xC0 | (point >> 6));
-			*out++ = (unsigned char)(0x80 | (point & 0x3F));
-		} else if (point < 0x10000) {
-			*out++ = (unsigned char)(0xE0 | (point >> 12));
-			*out++ = (unsigned char)(0x80 | ((point >> 6) & 0x3F));
-			*out++ = (unsigned char)(0x80 | (point & 0x3F));
-		} else {
-			*out++ = (unsigned char)(0xF0 | (point >> 18));
-			*out++ = (unsigned char)(0x80 | ((point >> 12) & 0x3F));
-			*out++ = (unsigned char)(0x80 | ((point >> 6) & 0x3F));
-			*out++ = (unsigned char)(0x80 | (point & 0x3F));
-		}
-	}
+	javaUtf8(units, count, text, false);
 }
 
 JNIEnv* btrcJavaEnter(JNIEnv* env) {
@@ -638,17 +533,12 @@ char* btrcJavaCopyString(JNIEnv* env, jstring value) {
 		free(units);
 		return NULL;
 	}
-	long long length = btrcJavaStringLength(units, count);
-	if (length < 0 || length > 2147483646) {
-		free(units);
-		btrcJavaThrow(env, "java/lang/IllegalArgumentException", length < 0 ? "Java string contains U+0000, which a BTRC string cannot hold" : "Java string is too long for a BTRC string");
-		return NULL;
-	}
-	char* text = malloc((size_t)length + 1);
-	if (text == NULL) { javaAbort("out of memory"); }
-	btrcJavaEncodeString(units, count, text);
-	text[length] = '\0';
+	long long length;
+	char* text = javaCopyUtf8(units, count, false, &length);
 	free(units);
+	if (text == NULL) {
+		btrcJavaThrow(env, "java/lang/IllegalArgumentException", length < 0 ? "Java string contains U+0000, which a BTRC string cannot hold" : "Java string is too long for a BTRC string");
+	}
 	return text;
 }
 
@@ -708,23 +598,13 @@ void btrcJavaDestroy(void) {
 	/* The cache is outside the user count: its global class references go
 	 * first, and its IDs die with the VM. */
 	pthread_mutex_lock(&javaLock);
-	for (size_t index = 0; index < javaClassCount; index++) {
-		(*env)->DeleteGlobalRef(env, *javaClassSlots[index]);
-		*javaClassSlots[index] = NULL;
-	}
+	javaForgetAll(env, JAVA_CLASS_SLOT, &javaClasses);
 	if (javaMain != NULL) {
 		(*env)->DeleteGlobalRef(env, javaMain);
 		javaMain = NULL;
 	}
-	for (size_t index = 0; index < javaMethodCount; index++) { *javaMethodSlots[index] = NULL; }
-	for (size_t index = 0; index < javaFieldCount; index++) { *javaFieldSlots[index] = NULL; }
-	free(javaClassSlots);
-	free(javaMethodSlots);
-	free(javaFieldSlots);
-	javaClassSlots = NULL;
-	javaMethodSlots = NULL;
-	javaFieldSlots = NULL;
-	javaClassCount = javaMethodCount = javaFieldCount = 0;
+	javaForgetAll(env, JAVA_METHOD_SLOT, &javaMethods);
+	javaForgetAll(env, JAVA_FIELD_SLOT, &javaFields);
 	javaMachine = NULL;
 	javaDestroyed = 1;
 	pthread_mutex_unlock(&javaLock);

@@ -27,6 +27,24 @@ class SemanticValidationState {
 	public int loopDepth;
 	public int breakDepth;
 	public Node? callable;
+	/* Lambda validation keeps the enclosing declaration for ownership
+	 * diagnostics, but its raw storage permission is strictly lexical. */
+	public bool allowUnsafe = false;
+
+	public void requireUnsafe(Node site) {
+		if (!self.allowUnsafe) { TypeValidator.fail("Raw pointer use requires @unsafe", site); }
+	}
+
+	public void useCallable(Node? target, Node site, bool direct) {
+		if (!DeclaredEffects.requiresUnsafe(target)) { return; }
+		if (!direct) { TypeValidator.fail("An @unsafe callable must be called directly", site); }
+		if (!self.allowUnsafe) { TypeValidator.fail("Use of an @unsafe callable requires @unsafe", site); }
+	}
+
+	public void checkPointerValue(Node? typeExpr, Node site) {
+		if (SemanticTypeSystem.rawPointerValue(typeExpr, self.analyzed)) { self.requireUnsafe(site); }
+	}
+
 	public Node? previousStatement;
 	public Node? standaloneExpression;
 	public Map<string, bool> parameterNames;
@@ -146,6 +164,11 @@ class SemanticValidationState {
 		self.bindingOrders = {};
 		self.nextBindingOrder = 2;
 	}
+}
+
+class SpanBorrowInputs {
+	public Vector<Node> sources = [];
+	public bool temporary = false;
 }
 
 class TypeValidator implements IGpuArgumentRules {
@@ -870,6 +893,101 @@ class TypeValidator implements IGpuArgumentRules {
 		}
 	}
 
+	public Vector<string> spanPointerFields(Node record) {
+		Vector<string> names = [];
+		string tag = SemanticTypeSystem.recordTagName(record.base);
+		if (!self.state.analyzed.structTable.has(tag)) { return names; }
+		Node declaration = self.state.analyzed.structTable.get(tag);
+		if (declaration.isUnion) { return names; }
+		for field in SemanticTypeSystem.recordFields(declaration) {
+			Node? backing = self.resolveAliases(field.type);
+			if (backing != null && backing.pointerDepth == 1 && !backing.isArray) { names.push(field.name); }
+		}
+		return names;
+	}
+
+	public bool spanManagedOwner(Node type) {
+		return type.base == "Array" || (!type.isArray && type.pointerDepth <= 1 &&
+			(type.base == "string" || type.base == "Mutex" || (!self.state.typeParams.has(type.base) &&
+			(self.state.analyzed.isAnyClass(type.base) || self.state.analyzed.isInterface(type.base)))));
+	}
+
+	public bool spanParameter(string name) {
+		return self.state.parameterNames.has(name) && self.state.bindingOrders.has(name) && self.state.bindingOrders.get(name) == 1;
+	}
+
+	private bool callerStorage(Node root) {
+		while (root.kind == NK_FIELD_ACCESS_EXPR || root.kind == NK_INDEX_EXPR || root.kind == NK_UNARY_EXPR || root.kind == NK_CAST_EXPR) {
+			if (root.kind == NK_CAST_EXPR) { root = root.expr; }
+			else if (root.kind == NK_UNARY_EXPR) {
+				if (root.op != "&" && root.op != "*") { return false; }
+				root = root.operand;
+			} else { root = root.obj; }
+		}
+		if (root.kind == NK_TERNARY_EXPR) {
+			return self.callerStorage(root.trueExpr) && self.callerStorage(root.falseExpr);
+		}
+		if (root.kind == NK_IDENTIFIER) {
+			return self.spanParameter(root.name) || (!self.state.localBindings.has(root.name) && self.state.analyzed.globalVarTypes.has(root.name));
+		}
+		return root.kind == NK_SELF_EXPR || root.kind == NK_NULL_LITERAL;
+	}
+
+	/* A method may borrow any view or external buffer it receives. Builtin
+	 * slices borrow only the receiver, never their offsets or status outputs. */
+	public SpanBorrowInputs spanInputs(Node call, Map<string, Node> vars, Vector<string>? owners = null) {
+		SpanBorrowInputs inputs = SpanBorrowInputs();
+		Node callee = call.callee;
+		if (callee.kind == NK_IDENTIFIER && callee.name == "Span") {
+			if (call.args().length > 0) { inputs.sources.push(call.args().get(0)); }
+			return inputs;
+		}
+		if (callee.kind != NK_FIELD_ACCESS_EXPR || callee.obj == null) { return inputs; }
+		Node receiver = callee.obj;
+		if (receiver.kind == NK_GENERIC_TYPE_REF && receiver.type != null && receiver.type.base == "Span" &&
+			(callee.field == "reinterpret" || callee.field == "tryReinterpret")) {
+			if (call.args().length > 0) { inputs.sources.push(call.args().get(0)); }
+			return inputs;
+		}
+		Node? result = self.resolveAliases(self.inferType(call, vars));
+		if (result == null || result.base != "Span" || result.pointerDepth != 0) { return inputs; }
+		inputs.sources.push(receiver);
+		Node? receiverType = self.resolveAliases(self.inferType(receiver, vars));
+		if (receiverType != null && receiverType.base == "Span") { return inputs; }
+		for argument in call.args() {
+			if (argument.kind == NK_CALL_EXPR && argument.callee.kind == NK_IDENTIFIER && argument.callee.name == "Span") {
+				inputs.sources.push(argument);
+				continue;
+			}
+			Node? type = self.resolveAliases(self.inferType(argument, vars));
+			if (type == null) { continue; }
+			if ((type.base == "Span" && type.pointerDepth == 0) || self.spanManagedOwner(type)) {
+				inputs.sources.push(argument);
+			} else if (type.isArray || type.pointerDepth > 0 || self.state.analyzed.structTable.has(SemanticTypeSystem.recordTagName(type.base))) {
+				inputs.sources.push(argument);
+				if (owners != null) {
+					if (!self.callerStorage(argument)) { inputs.temporary = true; }
+					// The owner must not free or replace a projected buffer while it is borrowed.
+					Node owner = argument;
+					while (owner.kind == NK_CAST_EXPR || (owner.kind == NK_UNARY_EXPR && (owner.op == "&" || owner.op == "*"))) {
+						owner = owner.kind == NK_CAST_EXPR ? owner.expr : owner.operand;
+					}
+					string path = TypeValidator.accessPath(owner);
+					if (!path.isEmpty()) {
+						for field in self.spanPointerFields(type) { TypeValidator.appendBorrowedPath(path + "." + field, owners); }
+					}
+				}
+			}
+		}
+		return inputs;
+	}
+
+	/* A temporary has no path on which to register a mutation guard. Keep it
+	 * in the borrow history so that naming the view cannot let it escape. */
+	private class void temporarySpanBacking(Vector<string> collected) {
+		if (!collected.contains("<temporary>")) { collected.push("<temporary>"); }
+	}
+
 	private void collectBorrowedOwners(Node? expression, bool isSpan, Map<string, Node> vars, Vector<string> collected) {
 		if (expression == null) { return; }
 		if (expression.kind == NK_IDENTIFIER) {
@@ -891,6 +1009,9 @@ class TypeValidator implements IGpuArgumentRules {
 		}
 		if (expression.kind == NK_FIELD_ACCESS_EXPR && !expression.optional) {
 			string path = TypeValidator.accessPath(expression);
+			if (isSpan && path.isEmpty()) {
+				self.collectBorrowedOwners(expression.obj, true, vars, collected);
+			}
 			if (path != "") {
 				int dot = path.indexOf(".");
 				string root = dot < 0 ? path : path.substring(0, dot);
@@ -910,6 +1031,13 @@ class TypeValidator implements IGpuArgumentRules {
 			return;
 		}
 		if (expression.kind == NK_UNARY_EXPR && (expression.op == "&" || expression.op == "*")) {
+			if (isSpan && expression.op == "&") {
+				Node root = expression.operand;
+				while (root.kind == NK_INDEX_EXPR || (root.kind == NK_FIELD_ACCESS_EXPR && !root.arrow)) { root = root.obj; }
+				if (root.kind == NK_IDENTIFIER && self.state.localBindings.has(root.name)) {
+					TypeValidator.temporarySpanBacking(collected);
+				}
+			}
 			self.collectBorrowedOwners(expression.operand, isSpan, vars, collected);
 			return;
 		}
@@ -929,17 +1057,10 @@ class TypeValidator implements IGpuArgumentRules {
 			return;
 		}
 		if (expression.kind == NK_CALL_EXPR) {
-			if (isSpan && expression.callee != null && expression.callee.kind == NK_IDENTIFIER && expression.callee.name == "Span") {
-				if (expression.args().length > 0) {
-					self.collectBorrowedOwners(expression.args().get(0), true, vars, collected);
-				}
-			} else if (isSpan && expression.callee != null && expression.callee.kind == NK_FIELD_ACCESS_EXPR && expression.callee.obj != null && expression.callee.obj.kind == NK_GENERIC_TYPE_REF && expression.callee.obj.type != null && expression.callee.obj.type.base == "Span" && (expression.callee.field == "reinterpret" || expression.callee.field == "tryReinterpret") && expression.args().length > 0) {
-				self.collectBorrowedOwners(expression.args().get(0), true, vars, collected);
-			} else if (isSpan && expression.callee != null && expression.callee.kind == NK_FIELD_ACCESS_EXPR && expression.callee.obj != null) {
-				Node? callType = self.resolveAliases(self.inferType(expression, vars));
-				if (callType != null && callType.base == "Span" && callType.pointerDepth == 0) {
-					self.collectBorrowedOwners(expression.callee.obj, true, vars, collected);
-				}
+			if (isSpan && expression.callee != null) {
+				SpanBorrowInputs inputs = self.spanInputs(expression, vars, collected);
+				if (inputs.temporary) { TypeValidator.temporarySpanBacking(collected); }
+				for source in inputs.sources { self.collectBorrowedOwners(source, true, vars, collected); }
 			} else if (expression.callee != null && expression.callee.kind == NK_FIELD_ACCESS_EXPR && expression.callee.obj != null && expression.callee.obj.kind == NK_IDENTIFIER && self.state.analyzed.richEnumTable.has(expression.callee.obj.name)) {
 				for argument in expression.args() {
 					self.collectBorrowedOwners(argument, false, vars, collected);
@@ -1022,7 +1143,7 @@ class TypeValidator implements IGpuArgumentRules {
 		for path in collected {
 			if (path == name) { continue; }
 			recorded.push(path);
-			if (!self.state.activeBorrows.has(path)) {
+			if (path != "<temporary>" && !self.state.activeBorrows.has(path)) {
 				self.state.activeBorrows.put(path, name);
 			}
 		}

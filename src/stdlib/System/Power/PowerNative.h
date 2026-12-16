@@ -8,35 +8,9 @@
  *
  * Every function may be called from any thread. */
 
-/* Values of WakeLockKind in Power.btrc. */
-enum {
-	BTRC_WAKE_LOCK_DISPLAY = 0, /* the display stays on, and so does the system */
-	BTRC_WAKE_LOCK_SYSTEM = 1   /* the system does not idle-sleep; the display may turn off */
-};
-
-/* Values of PowerEventKind in Power.btrc. */
-enum {
-	BTRC_POWER_EVENT_SLEEP = 0,             /* the system is about to sleep */
-	BTRC_POWER_EVENT_WAKE = 1,              /* the system woke up */
-	BTRC_POWER_EVENT_DISPLAY_OFF = 2,       /* the display turned off or the screen locked dark */
-	BTRC_POWER_EVENT_DISPLAY_ON = 3,
-	BTRC_POWER_EVENT_LID_CLOSED = 4,
-	BTRC_POWER_EVENT_LID_OPENED = 5,
-	BTRC_POWER_EVENT_ON_BATTERY = 6,        /* external power was removed */
-	BTRC_POWER_EVENT_ON_EXTERNAL_POWER = 7, /* external power was connected */
-	BTRC_POWER_EVENT_BATTERY_LEVEL = 8,     /* the charge changed by a whole percent */
-	BTRC_POWER_EVENT_COUNT = 9
-};
-
-/* Values of PowerSource in Power.btrc. */
-enum {
-	BTRC_POWER_SOURCE_UNKNOWN = 0,
-	BTRC_POWER_SOURCE_EXTERNAL = 1,
-	BTRC_POWER_SOURCE_BATTERY = 2
-};
+#include "Native/PowerPolicy.generated.h"
 
 typedef struct BtrcWakeLock BtrcWakeLock;
-typedef struct BtrcPowerMonitor BtrcPowerMonitor;
 
 /* 1 when this system can hold a lock of that kind, 0 when it has no such
  * thing. An unsupported kind is never acquired as some other kind. */

@@ -1,0 +1,120 @@
+//! A Mutex owns one boxed value. Readers take an independent strong
+//! reference. Writers publish a new edge before retiring the old one.
+
+@noThrow
+void* safe_realloc(void* address, size_t bytes);
+@noThrow
+void storage_free(void* address);
+@noThrow
+void* storage_copy(void* destination, const void* source, size_t count);
+@noThrow
+void runtime_fatal(const char* message);
+@noThrow
+void* arc_topology_begin();
+@noThrow
+int arc_topology_leave(void* token);
+@noThrow
+int arc_retain(void* object);
+@noThrow
+int arc_retain_edge(void* object, void* owner);
+@noThrow
+int arc_unlink_edge(void* object, void* owner);
+@noThrow
+int arc_release(void* object, const void* descriptor);
+@noThrow
+int arc_release_edge(void* object, const void* descriptor, void* replacement);
+
+@noThrow
+void mutex_lock(void* mutex, void* pending);
+@noThrow
+void mutex_unlock(void* mutex, void* pending);
+@noThrow
+void mutex_dispose_lock(void* mutex);
+@noThrow
+void mutex_retain_value(void* mutex, const void* storage, void* owner);
+@noThrow
+void mutex_release_value(void* mutex, const void* storage);
+@noThrow
+void mutex_finalize(void* mutex);
+
+@noThrow
+void mutex_validate(void* initial, size_t size, const void* context, size_t contextSize,
+		bool hasAccess, bool hasSlots, bool hasRetain, bool hasRelease, bool hasFinalize, bool hasRaise) {
+	if (initial == null || size == (size_t)0) {
+		runtime_fatal("btrc: Mutex requires an initial value");
+		return;
+	}
+	if (hasRetain != hasRelease || hasAccess != hasRetain || (hasSlots && !hasRetain)
+			|| ((hasFinalize || hasRaise) && !hasRelease)
+			|| ((context == null) != (contextSize == (size_t)0))) {
+		storage_free(initial);
+		runtime_fatal("btrc: invalid Mutex ownership metadata");
+	}
+}
+
+@noThrow
+void* mutex_copy_context(const void* context, size_t size) {
+	if (size == (size_t)0) { return (void*)0; }
+	void* copy = safe_realloc((void*)0, size);
+	storage_copy(copy, context, size);
+	return copy;
+}
+
+@noThrow
+void mutex_retain_object(void* object, void* owner) {
+	if (owner == null) { arc_retain(object); }
+	else { arc_retain_edge(object, owner); }
+}
+
+@noThrow
+void mutex_release_object(void* object, const void* descriptor, void* owner) {
+	if (owner == null) { arc_release(object, descriptor); }
+	else {
+		arc_unlink_edge(object, owner);
+		arc_release_edge(object, descriptor, (void*)0);
+	}
+}
+
+// Enter the topology gate before the object lock. The collector may be
+// visiting this mutex under the exclusive gate and needs the same lock.
+@noThrow
+void* mutex_enter(void* mutex, bool tracked, void* pending) {
+	void* topology = (void*)0;
+	if (tracked) { topology = arc_topology_begin(); }
+	mutex_lock(mutex, pending);
+	return topology;
+}
+
+@noThrow
+void mutex_finish(void* mutex, void* topology, bool destroying) {
+	if (topology == null) { return; }
+	int flush = arc_topology_leave(topology);
+	if (flush != 0 && !destroying) { mutex_finalize(mutex); }
+}
+
+@noThrow
+void* mutex_snapshot(void* mutex, void** slot, size_t size, bool tracked) {
+	void* copy = safe_realloc((void*)0, size);
+	void* topology = mutex_enter(mutex, tracked, copy);
+	storage_copy(copy, *slot, size);
+	mutex_retain_value(mutex, copy, (void*)0);
+	mutex_unlock(mutex, copy);
+	mutex_finish(mutex, topology, false);
+	return copy;
+}
+
+// A null replacement is reserved for the destructor. Release can invoke
+// user destructors, so it runs outside the mutex but inside the gate.
+@noThrow
+void mutex_exchange(void* mutex, void** slot, bool tracked, void* replacement) {
+	bool destroying = replacement == null;
+	void* topology = mutex_enter(mutex, tracked, replacement);
+	if (!destroying) { mutex_retain_value(mutex, replacement, mutex); }
+	void* previous = *slot;
+	*slot = replacement;
+	mutex_unlock(mutex, (void*)0);
+	if (destroying) { mutex_dispose_lock(mutex); }
+	if (previous != null) { mutex_release_value(mutex, previous); }
+	mutex_finish(mutex, topology, destroying);
+	storage_free(previous);
+}

@@ -25,8 +25,8 @@ def test_forgetting_a_suspect_uses_its_hash_slot_index(semantic_btrcc: Path, tmp
     """Both compilers materialize the indexed suspect buffer and the program runs clean."""
     for frontend, generated in compile_snippet_pair(semantic_btrcc, tmp_path, FIXTURE.read_text(), FIXTURE.stem):
         emitted = generated.read_text()
-        assert "__btrc_cycle_insert(&__btrc_suspect_index, obj, row)" in emitted, frontend
-        assert "__btrc_cycle_forget(&__btrc_suspect_index, __btrc_suspects, obj)" in emitted, frontend
+        assert "__btrc_cycle_add_suspect(&__btrc_suspects, &__btrc_suspect_index," in emitted, frontend
+        assert "__btrc_cycle_forget(&__btrc_suspect_index, __btrc_suspects.objects, obj)" in emitted, frontend
         for compiler in HOST_C_COMPILERS:
             output = tmp_path / f"{frontend}-{Path(compiler).name}"
             build_and_run_strict(generated, output, compiler)

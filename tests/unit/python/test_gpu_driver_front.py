@@ -125,9 +125,16 @@ def test_front_and_fake_compile_as_strict_c11(compiler: str, path: Path, tmp_pat
     assert built.returncode == 0, built.stderr
 
 
+def _driver_source() -> str:
+    front = (GPU / "btrc_gpu.c").read_text(encoding="utf-8")
+    include = '#include "DriverPolicy.generated.h"'
+    assert front.count(include) == 1
+    return front.replace(include, (GPU / "DriverPolicy.generated.h").read_text(encoding="utf-8"))
+
+
 def test_front_defines_every_declared_function() -> None:
     """Every ``btrc_gpu_*`` prototype of the two headers has a definition in the front."""
-    front = (GPU / "btrc_gpu.c").read_text(encoding="utf-8")
+    front = _driver_source()
     backends = {
         "btrc_gpu_metal_driver",
         "btrc_gpu_vulkan_driver",
@@ -155,7 +162,7 @@ def test_front_defines_every_declared_function() -> None:
 
 def test_front_never_polls_a_fixed_number_of_times() -> None:
     """Waiting is the backend's, bounded by time: the front holds no loop that sleeps or spins."""
-    front = (GPU / "btrc_gpu.c").read_text(encoding="utf-8")
+    front = _driver_source()
     for forbidden in ("nanosleep", "usleep", "sleep(", "sched_yield", "thrd_sleep"):
         assert forbidden not in front, forbidden
 
@@ -175,7 +182,7 @@ def test_backend_switches_name_translation_units_that_exist() -> None:
 
 def test_auto_selection_reads_the_platform_default_from_the_gpu_spec() -> None:
     """The default backend is the generated gpu.toml table (amendment A2), not an order written in the front."""
-    front = (GPU / "btrc_gpu.c").read_text(encoding="utf-8")
+    front = _driver_source()
     assert '#include "../core/btrc_gpu_backend_defaults.h"' in front
     assert "BTRC_GPU_DEFAULT_BACKEND" in front
     defaults = ROOT / "src" / "runtime" / "core" / "btrc_gpu_backend_defaults.h"

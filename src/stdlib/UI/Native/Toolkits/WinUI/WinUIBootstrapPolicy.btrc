@@ -1,0 +1,117 @@
+//! Choose one Windows App Runtime for the process. An explicit bootstrapper
+//! takes precedence over dynamic dependencies and installed package copies.
+
+enum { XAML_FIRST_MINOR = 4, XAML_LAST_MINOR = 8 };
+enum { RUNTIME_OLD_WINDOWS, RUNTIME_NO_ENTRY, RUNTIME_ADD_FAILED, RUNTIME_INIT_FAILED, RUNTIME_MISSING };
+
+struct BootstrapState {
+	void* module;
+	void* dependency;
+	bool started;
+};
+
+@noThrow void* calloc(size_t count, size_t size);
+@noThrow void free(void* data);
+@noThrow unsigned long btrcWinBuild();
+@noThrow void* localBootstrap();
+@noThrow const uint16_t* processArchitecture();
+@noThrow bool runtimePackage(unsigned int revision, uint16_t* family, unsigned int* count, unsigned int* length);
+@noThrow int GetPackagesByPackageFamily(const uint16_t* family, unsigned int* count, uint16_t** names, unsigned int* length, uint16_t* buffer);
+@noThrow void* packageBootstrap(const uint16_t* name);
+@noThrow int addRuntimePackage(const uint16_t* family, void** context, bool* available);
+@noThrow int initializeVersion(void* module, unsigned int version, bool* available);
+@noThrow int FreeLibrary(void* module);
+@noThrow bool runtimeFailure(char* reason, size_t size, int problem, unsigned int oldest, unsigned int newest, unsigned long result);
+@noThrow void removeDependency(void* context);
+@noThrow void shutdownBootstrap(void* module);
+
+// The architecture is a whole field of the package's full name.
+@noThrow
+bool matchesArchitecture(const uint16_t* name, const uint16_t* architecture) {
+	for (int start = 0; name[start] != 0; start++) {
+		if (name[start] != '_') { continue; }
+		int at = 0;
+		while (architecture[at] != 0 && name[start + 1 + at] == architecture[at]) { at++; }
+		if (architecture[at] == 0 && name[start + 1 + at] == '_') { return true; }
+	}
+	return false;
+}
+
+@noThrow
+void* installedBootstrap(unsigned int revision) {
+	uint16_t family[96];
+	unsigned int count = 0;
+	unsigned int length = 0;
+	if (!runtimePackage(revision, family, &count, &length)) { return null; }
+	uint16_t** names = (uint16_t**)calloc((size_t)count, sizeof(uint16_t*));
+	uint16_t* buffer = (uint16_t*)calloc((size_t)length, sizeof(uint16_t));
+	void* module = null;
+	if (names != null && buffer != null && GetPackagesByPackageFamily(family, &count, names, &length, buffer) == 0) {
+		const uint16_t* architecture = processArchitecture();
+		for (unsigned int index = 0; index < count && module == null; index++) {
+			if (matchesArchitecture(names[index], architecture)) { module = packageBootstrap(names[index]); }
+		}
+	}
+	free(names);
+	free(buffer);
+	return module;
+}
+
+@noThrow
+bool initializeRuntime(struct BootstrapState* state, void* module, unsigned int newest, unsigned int oldest,
+		char* reason, size_t size) {
+	bool available = false;
+	int result = 0;
+	for (unsigned int revision = newest; revision >= oldest; revision--) {
+		result = initializeVersion(module, 0x00010000u | revision, &available);
+		if (!available) { break; }
+		if (result >= 0) {
+			state->module = module;
+			state->started = true;
+			return true;
+		}
+	}
+	FreeLibrary(module);
+	return runtimeFailure(reason, size, available ? RUNTIME_INIT_FAILED : RUNTIME_NO_ENTRY, oldest, newest, (unsigned long)result);
+}
+
+@noThrow
+bool bootstrapRuntime(struct BootstrapState* state, char* reason, size_t size) {
+	if (state->started) { return true; }
+	unsigned long build = btrcWinBuild();
+	if (build != 0ul && build < 17763ul) { return runtimeFailure(reason, size, RUNTIME_OLD_WINDOWS, 0u, 0u, build); }
+	void* module = localBootstrap();
+	if (module != null) { return initializeRuntime(state, module, XAML_LAST_MINOR, XAML_FIRST_MINOR, reason, size); }
+	if (size > (size_t)0) { reason[0] = 0; }
+	for (unsigned int revision = XAML_LAST_MINOR; revision >= XAML_FIRST_MINOR; revision--) {
+		uint16_t family[96];
+		unsigned int count = 0;
+		unsigned int length = 0;
+		if (!runtimePackage(revision, family, &count, &length)) { continue; }
+		bool available = false;
+		void* dependency = null;
+		int result = addRuntimePackage(family, &dependency, &available);
+		if (!available) { break; }
+		if (result < 0) { return runtimeFailure(reason, size, RUNTIME_ADD_FAILED, revision, revision, (unsigned long)result); }
+		state->dependency = dependency;
+		state->started = true;
+		return true;
+	}
+	for (unsigned int revision = XAML_LAST_MINOR; revision >= XAML_FIRST_MINOR; revision--) {
+		module = installedBootstrap(revision);
+		if (module != null) { return initializeRuntime(state, module, revision, revision, reason, size); }
+	}
+	return runtimeFailure(reason, size, RUNTIME_MISSING, XAML_FIRST_MINOR, XAML_LAST_MINOR, 0ul);
+}
+
+@noThrow
+void shutdownRuntime(struct BootstrapState* state) {
+	if (!state->started) { return; }
+	if (state->dependency != null) {
+		removeDependency(state->dependency);
+		state->dependency = null;
+	} else {
+		shutdownBootstrap(state->module);
+	}
+	state->started = false;
+}

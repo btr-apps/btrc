@@ -26,12 +26,14 @@ class AudioExchange {
 		var region = SharedRegion.create(name, AudioPipeline.exchangeSize());
 		self._region = region;
 		try {
-			var mapping = AudioPipeline.layout(region.borrow(), region.size());
+			var bytes = region.borrow();
+			var mapping = AudioPipeline.layout(bytes, region.size());
+			var rate = AudioPipeline.rateStorage(bytes, region.size());
+			if (rate == null) { throw "Incomplete audio rate control"; }
 			// The new region is exclusive. Touch every page before either
 			// audio thread can use it. A free control cell starts at its index.
-			memset(mapping, 0, sizeof(struct AudioPipelineMapping));
-			var rate = (struct AudioPipelineRate*)((unsigned char*)region.borrow() + AudioPipeline.byteSize());
-			memset(rate, 0, sizeof(struct AudioPipelineRate));
+			Span<unsigned char> storage = Span((unsigned char*)bytes, (size_t)AudioPipeline.exchangeSize());
+			storage.fill((unsigned char)0);
 			rate->tag = AUDIO_RATE_TAG;
 			mapping->version = AUDIO_PIPELINE_VERSION;
 			mapping->tempoBpm = 120.0;
@@ -141,20 +143,24 @@ class AudioExchange {
 	public void writeSample(int frame, float left, float right) {
 		var mapping = self._mapping;
 		if (mapping == null || frame < 0 || frame >= AUDIO_PIPELINE_MAX_FRAMES || self.pending()) { return; }
-		mapping->inL[frame] = left;
-		mapping->inR[frame] = right;
+		Span<float> inL = Span(mapping->inL);
+		Span<float> inR = Span(mapping->inR);
+		inL[(size_t)frame] = left;
+		inR[(size_t)frame] = right;
 	}
 
 	public float readL(int frame) {
 		var mapping = self._mapping;
 		if (mapping == null || frame < 0 || frame >= AUDIO_PIPELINE_MAX_FRAMES || (uint)frame >= mapping->frameCount || self.pending()) { return 0.0f; }
-		return mapping->outL[frame];
+		Span<const float> output = Span(mapping->outL);
+		return output.getOr((size_t)frame, 0.0f);
 	}
 
 	public float readR(int frame) {
 		var mapping = self._mapping;
 		if (mapping == null || frame < 0 || frame >= AUDIO_PIPELINE_MAX_FRAMES || (uint)frame >= mapping->frameCount || self.pending()) { return 0.0f; }
-		return mapping->outR[frame];
+		Span<const float> output = Span(mapping->outR);
+		return output.getOr((size_t)frame, 0.0f);
 	}
 
 	public void clearEvents() {
@@ -173,11 +179,11 @@ class AudioExchange {
 		if (mapping == null || self.pending() || !isfinite(value) || index < 0 || index >= AUDIO_PIPELINE_MAX_PARAMS ||
 			sampleOffset < 0 || sampleOffset >= AUDIO_PIPELINE_MAX_FRAMES) { return false; }
 		uint count = mapping->pointCount;
-		if (count >= (uint)AUDIO_PIPELINE_MAX_PARAMS || (sampleOffset != 0 && mapping->eventCount != 0u) ||
-			(count > 0u && sampleOffset < (int)mapping->points[count - 1u].offset)) { return false; }
-		mapping->points[count].index = (uint16_t)index;
-		mapping->points[count].offset = (uint16_t)sampleOffset;
-		mapping->points[count].value = value;
+		Span<struct AudioPipelinePoint> points = Span(mapping->points);
+		if ((size_t)count >= points.length || (sampleOffset != 0 && mapping->eventCount != 0u) ||
+			(count > 0u && sampleOffset < (int)points[count - 1u].offset)) { return false; }
+		struct AudioPipelinePoint point = {(uint16_t)sampleOffset, (uint16_t)index, value};
+		points[(size_t)count] = point;
 		mapping->pointCount = count + 1u;
 		return true;
 	}
@@ -191,23 +197,20 @@ class AudioExchange {
 			kind < 0 || kind > 3 || (kind == 3 && (paramId < 0 || !isfinite(value)))) { return false; }
 		uint count = mapping->eventCount;
 		uint points = mapping->pointCount;
-		if (count >= (uint)AUDIO_PIPELINE_MAX_EVENTS || points > (uint)AUDIO_PIPELINE_MAX_PARAMS ||
-			(points != 0u && mapping->points[points - 1u].offset != 0)) { return false; }
+		Span<struct AudioPipelineMidiEvent> events = Span(mapping->events);
+		Span<const struct AudioPipelinePoint> changes = Span(mapping->points);
+		if ((size_t)count >= events.length || (size_t)points > changes.length ||
+			(points != 0u && changes[points - 1u].offset != 0)) { return false; }
 		uint offset = sampleOffset > 0 ? (uint)sampleOffset : 0u;
 		// Keep equal-time events in authored order.
 		uint at = count;
-		while (at > 0u && mapping->events[at - 1u].sampleOffset > offset) {
-			mapping->events[at] = mapping->events[at - 1u];
+		while (at > 0u && events[at - 1u].sampleOffset > offset) {
+			events[at] = events[at - 1u];
 			at--;
 		}
-		var event = &mapping->events[at];
-		event->sampleOffset = offset;
-		event->kind = (uint8_t)kind;
-		event->chOrFlags = (uint8_t)channel;
-		event->data1 = (uint8_t)d1;
-		event->data2 = (uint8_t)d2;
-		event->paramId = (uint)paramId;
-		event->paramValue = value;
+		struct AudioPipelineMidiEvent event = {offset, (uint8_t)kind, (uint8_t)channel,
+			(uint8_t)d1, (uint8_t)d2, (uint)paramId, value};
+		events[at] = event;
 		mapping->eventCount = count + 1u;
 		return true;
 	}
@@ -219,9 +222,11 @@ class AudioExchange {
 		if (mapping == null || frames <= 0 || frames > AUDIO_PIPELINE_MAX_FRAMES || !self.live() || self.pending()) { return false; }
 		uint events = mapping->eventCount;
 		uint points = mapping->pointCount;
-		if (events > (uint)AUDIO_PIPELINE_MAX_EVENTS || points > (uint)AUDIO_PIPELINE_MAX_PARAMS ||
-			(events != 0u && mapping->events[events - 1u].sampleOffset >= (uint)frames) ||
-			(points != 0u && (int)mapping->points[points - 1u].offset >= frames)) { return false; }
+		Span<const struct AudioPipelineMidiEvent> messages = Span(mapping->events);
+		Span<const struct AudioPipelinePoint> changes = Span(mapping->points);
+		if ((size_t)events > messages.length || (size_t)points > changes.length ||
+			(events != 0u && messages[events - 1u].sampleOffset >= (uint)frames) ||
+			(points != 0u && (int)changes[points - 1u].offset >= frames)) { return false; }
 		long long now = MonotonicClock.nanoseconds();
 		if (now < 0LL) { return false; }
 		mapping->sampleRate = sampleRate > 0 ? (uint)sampleRate : 48000u;

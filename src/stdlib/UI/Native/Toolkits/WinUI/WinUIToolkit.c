@@ -16,38 +16,12 @@
 #include "WinUIControls.h"
 #include <stdio.h>
 
-static char failure[512];
-
-/* The probe takes the path the start takes, so it cannot pass and the start
- * then fail: it bootstraps the runtime and starts XAML on this thread (the
- * dispatcher queue, the application, the XAML manager and the control
- * styles). The program chooses the toolkit and starts it on one thread
- * (ShimToolkits.choose, then btrcShimInit), and the start reuses what the
- * probe made. */
-static bool probe(char* reason, unsigned int reasonSize) {
-	if (!btrcRtStart(reason, reasonSize) || !btrcRtSelfTest(reason, reasonSize) || !btrcXamlBootstrap(reason, reasonSize)) { return false; }
-	if (!btrcRtResolve("Microsoft.", reason, reasonSize) || !btrcRtResolve("Windows.Foundation.", reason, reasonSize)) {
-		btrcXamlBootstrapShutdown();
-		return false;
-	}
-	/* XAML makes windows of its own, so the awareness Win32's start sets
-	 * comes first. */
-	if (!SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) && !AreDpiAwarenessContextsEqual(GetThreadDpiAwarenessContext(), DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)) {
-		(void)snprintf(reason, reasonSize, "the process already chose a DPI awareness other than per-monitor v2");
-		return false;
-	}
-	return btrcXamlStart(reason, reasonSize);
+static bool xamlDpiAware(void) {
+	return SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) ||
+	       AreDpiAwarenessContextsEqual(GetThreadDpiAwarenessContext(), DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 }
 
-/* Win32's start on the thread XAML started on. */
-static bool start(void) {
-	if (!btrcShimInit()) { return false; }
-	if (!btrcXamlStart(failure, sizeof failure)) {
-		btrcWinFail(failure);
-		return false;
-	}
-	return true;
-}
+#include "WinUIToolkitPolicy.generated.h"
 
 #define BTRC_SHIM_ENTRY(type, function, member, parameters, arguments) .member = function,
 #define BTRC_SHIM_ENTRY_VOID(function, member, parameters, arguments) .member = function,

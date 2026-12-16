@@ -36,100 +36,116 @@ static _Atomic(const BtrcShimToolkit*) chosenToolkit;
 /* Big enough for any module path the loader builds, plus the reason. */
 static char lastError[8192];
 
-static const BtrcShimToolkit* btrcShimActive(void) {
-	const BtrcShimToolkit* toolkit = atomic_load(&chosenToolkit);
-	return toolkit != NULL ? toolkit : &btrcShimBuiltinToolkit;
+static inline char* dispatchError(void) { return lastError; }
+static inline size_t dispatchErrorCapacity(void) { return sizeof lastError; }
+static inline const BtrcShimToolkit* dispatchChosen(void) { return atomic_load(&chosenToolkit); }
+static inline const BtrcShimToolkit* dispatchBuiltin(void) { return &btrcShimBuiltinToolkit; }
+static inline void dispatchChoose(const BtrcShimToolkit* toolkit) { atomic_store(&chosenToolkit, toolkit); }
+static inline const char* dispatchName(const BtrcShimToolkit* toolkit) { return toolkit->name; }
+static inline const BtrcShimWebFamily* dispatchWeb(const BtrcShimToolkit* toolkit) { return toolkit->web; }
+static inline unsigned int dispatchVersion(const BtrcShimToolkit* toolkit) { return toolkit->abiVersion; }
+static inline unsigned int dispatchAbi(void) { return BTRC_SHIM_TOOLKIT_ABI; }
+static inline unsigned int dispatchSize(const BtrcShimToolkit* toolkit) { return toolkit->size; }
+static inline unsigned int dispatchMinimumSize(void) { return BTRC_SHIM_TOOLKIT_FIRST_SIZE; }
+static bool dispatchProbe(const BtrcShimToolkit* toolkit, char* reason, unsigned int length) {
+	return toolkit->probe == NULL || toolkit->probe(reason, length);
 }
 
-/* Records why a choice failed; false, for returning. */
-#define fail(format, first, second) ((void)snprintf(lastError, sizeof lastError, format, first, second), false)
-
-/* Every member of a present family is set. */
-#define BTRC_SHIM_CHECK(type, function, member, parameters, arguments) \
-	if (family->member == NULL) { return fail("%s.%s is not set", familyName, #member); }
-#define BTRC_SHIM_CHECK_VOID(function, member, parameters, arguments) \
-	if (family->member == NULL) { return fail("%s.%s is not set", familyName, #member); }
-#define BTRC_SHIM_FAMILY_CHECKER(Type, LIST) \
-	static bool check##Type(const Btrc##Type* family, const char* familyName) { \
-		if (family->size < sizeof(Btrc##Type)) { return fail("%s is older than this program's ABI%s", familyName, ""); } \
-		LIST(BTRC_SHIM_CHECK, BTRC_SHIM_CHECK_VOID) \
-		return true; \
-	}
-BTRC_SHIM_FAMILY_CHECKER(ShimCoreFamily, BTRC_SHIM_CORE)
-BTRC_SHIM_FAMILY_CHECKER(ShimControlsFamily, BTRC_SHIM_CONTROLS)
-BTRC_SHIM_FAMILY_CHECKER(ShimSurfaceFamily, BTRC_SHIM_SURFACE)
-BTRC_SHIM_FAMILY_CHECKER(ShimCanvasFamily, BTRC_SHIM_CANVAS)
-BTRC_SHIM_FAMILY_CHECKER(ShimMaterialFamily, BTRC_SHIM_MATERIAL)
-BTRC_SHIM_FAMILY_CHECKER(ShimSharedFrameFamily, BTRC_SHIM_SHARED_FRAME)
-BTRC_SHIM_FAMILY_CHECKER(ShimAccessibilityFamily, BTRC_SHIM_ACCESSIBILITY)
-BTRC_SHIM_FAMILY_CHECKER(ShimExternalFamily, BTRC_SHIM_EXTERNAL)
-BTRC_SHIM_FAMILY_CHECKER(ShimPortalFamily, BTRC_SHIM_PORTAL)
-BTRC_SHIM_FAMILY_CHECKER(ShimHostFamily, BTRC_SHIM_HOST)
-BTRC_SHIM_FAMILY_CHECKER(ShimToolbarFamily, BTRC_SHIM_TOOLBAR)
-BTRC_SHIM_FAMILY_CHECKER(ShimToolbarSearchFamily, BTRC_SHIM_TOOLBAR_SEARCH)
-BTRC_SHIM_FAMILY_CHECKER(ShimToolbarFocusFamily, BTRC_SHIM_TOOLBAR_FOCUS)
-BTRC_SHIM_FAMILY_CHECKER(ShimSplitFamily, BTRC_SHIM_SPLIT)
-BTRC_SHIM_FAMILY_CHECKER(ShimTableFamily, BTRC_SHIM_TABLE)
-BTRC_SHIM_FAMILY_CHECKER(ShimPopoverFamily, BTRC_SHIM_POPOVER)
-BTRC_SHIM_FAMILY_CHECKER(ShimDialogFamily, BTRC_SHIM_DIALOG)
-BTRC_SHIM_FAMILY_CHECKER(ShimTabsFamily, BTRC_SHIM_TABS)
-BTRC_SHIM_FAMILY_CHECKER(ShimBackdropFamily, BTRC_SHIM_BACKDROP)
-BTRC_SHIM_FAMILY_CHECKER(ShimAccessibilityHooksFamily, BTRC_SHIM_ACCESSIBILITY_HOOKS)
-BTRC_SHIM_FAMILY_CHECKER(ShimWebFamily, BTRC_SHIM_WEB)
-BTRC_SHIM_FAMILY_CHECKER(ShimColorFamily, BTRC_SHIM_COLOR)
-BTRC_SHIM_FAMILY_CHECKER(ShimListFamily, BTRC_SHIM_LIST)
-BTRC_SHIM_FAMILY_CHECKER(ShimChildSurfaceFamily, BTRC_SHIM_CHILD_SURFACE)
-BTRC_SHIM_FAMILY_CHECKER(ShimSwitchFamily, BTRC_SHIM_SWITCH)
-BTRC_SHIM_FAMILY_CHECKER(ShimPictureCropFamily, BTRC_SHIM_PICTURE_CROP)
-BTRC_SHIM_FAMILY_CHECKER(ShimSegmentedFamily, BTRC_SHIM_SEGMENTED)
-
-static bool validTable(const BtrcShimToolkit* toolkit, const char* name) {
-	if (toolkit->size < BTRC_SHIM_TOOLKIT_FIRST_SIZE) { return fail("the %s table is older than this program's ABI%s", name, ""); }
-	if (toolkit->abiVersion != BTRC_SHIM_TOOLKIT_ABI) { return fail("the %s table has another ABI version%s", name, ""); }
-	if (toolkit->name == NULL || strcmp(toolkit->name, name) != 0) { return fail("the module for %s names itself %s", name, toolkit->name == NULL ? "nothing" : toolkit->name); }
-	if (toolkit->core == NULL || toolkit->controls == NULL || toolkit->surface == NULL) { return fail("the %s table lacks a required family%s", name, ""); }
-	if (!checkShimCoreFamily(toolkit->core, "core") || !checkShimControlsFamily(toolkit->controls, "controls") || !checkShimSurfaceFamily(toolkit->surface, "surface")) { return false; }
-	if (toolkit->canvas != NULL && !checkShimCanvasFamily(toolkit->canvas, "canvas")) { return false; }
-	if (toolkit->material != NULL && !checkShimMaterialFamily(toolkit->material, "material")) { return false; }
-	if (toolkit->sharedFrame != NULL && !checkShimSharedFrameFamily(toolkit->sharedFrame, "sharedFrame")) { return false; }
-	if (toolkit->accessibility != NULL && !checkShimAccessibilityFamily(toolkit->accessibility, "accessibility")) { return false; }
-	if (toolkit->external != NULL && !checkShimExternalFamily(toolkit->external, "external")) { return false; }
-	if (toolkit->portal != NULL && !checkShimPortalFamily(toolkit->portal, "portal")) { return false; }
-	if (toolkit->host != NULL && !checkShimHostFamily(toolkit->host, "host")) { return false; }
-	if (toolkit->toolbar != NULL && !checkShimToolbarFamily(toolkit->toolbar, "toolbar")) { return false; }
-	if (toolkit->toolbarSearch != NULL && !checkShimToolbarSearchFamily(toolkit->toolbarSearch, "toolbarSearch")) { return false; }
-	if (toolkit->toolbarFocus != NULL && !checkShimToolbarFocusFamily(toolkit->toolbarFocus, "toolbarFocus")) { return false; }
-	if (toolkit->split != NULL && !checkShimSplitFamily(toolkit->split, "split")) { return false; }
-	if (toolkit->table != NULL && !checkShimTableFamily(toolkit->table, "table")) { return false; }
-	if (toolkit->popover != NULL && !checkShimPopoverFamily(toolkit->popover, "popover")) { return false; }
-	if (toolkit->dialog != NULL && !checkShimDialogFamily(toolkit->dialog, "dialog")) { return false; }
-	if (toolkit->tabs != NULL && !checkShimTabsFamily(toolkit->tabs, "tabs")) { return false; }
-	if (toolkit->backdrop != NULL && !checkShimBackdropFamily(toolkit->backdrop, "backdrop")) { return false; }
-	if (toolkit->accessibilityHooks != NULL && !checkShimAccessibilityHooksFamily(toolkit->accessibilityHooks, "accessibilityHooks")) { return false; }
-	if (toolkit->web != NULL && !checkShimWebFamily(toolkit->web, "web")) { return false; }
-	if (toolkit->color != NULL && !checkShimColorFamily(toolkit->color, "color")) { return false; }
-	if (toolkit->list != NULL && !checkShimListFamily(toolkit->list, "list")) { return false; }
-	if (toolkit->childSurface != NULL && !checkShimChildSurfaceFamily(toolkit->childSurface, "childSurface")) { return false; }
-	if (toolkit->switches != NULL && !checkShimSwitchFamily(toolkit->switches, "switch")) { return false; }
-	if (toolkit->pictureCrop != NULL && !checkShimPictureCropFamily(toolkit->pictureCrop, "pictureCrop")) { return false; }
-	if (toolkit->segmented != NULL && !checkShimSegmentedFamily(toolkit->segmented, "segmented")) { return false; }
-	/* The composite views place controls in hosts. */
-	if ((toolkit->split != NULL || toolkit->popover != NULL || toolkit->dialog != NULL || toolkit->tabs != NULL) && toolkit->host == NULL) { return fail("the %s table has views with hosts but no host family%s", name, ""); }
-	return true;
-}
-
-static bool validName(const char* name) {
-	if (name == NULL || name[0] == '\0' || strlen(name) > 32) { return false; }
-	for (const char* c = name; *c != '\0'; c++) {
-		if (!((*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9'))) { return false; }
-	}
-	return true;
-}
+static bool executableDirectory(char* directory, size_t size);
+static const BtrcShimToolkit* dispatchLoad(const char* path, bool* tried);
+static const BtrcShimToolkit* dispatchAdopt(const BtrcShimToolkit* toolkit);
+static const char* dispatchFamilyName(int index);
+static bool dispatchPresent(const BtrcShimToolkit* toolkit, int index);
+static size_t dispatchFamilySize(const BtrcShimToolkit* toolkit, int index, size_t* required);
+static const char* dispatchMissing(const BtrcShimToolkit* toolkit, int index);
 
 #if defined(_WIN32)
-#define BTRC_SHIM_SEPARATOR ';'
-#define BTRC_SHIM_SLASH "\\"
-#define BTRC_SHIM_MODULE_FORMAT "%s\\btrc-toolkit-%s.dll"
+#define dispatchWindows() true
+#else
+#define dispatchWindows() false
+#endif
+#define dispatchFormat snprintf
+#include "ShimDispatchPolicy.generated.h"
+#undef dispatchFormat
+#undef dispatchWindows
+
+/* One typed mapping for family queries and validation. ShimToolkit.h
+ * supplies the exact member signatures and declaration order. */
+#define SHIM_FAMILIES(X) \
+	X(CORE, Core, core, "core") \
+	X(CONTROLS, Controls, controls, "controls") \
+	X(SURFACE, Surface, surface, "surface") \
+	X(CANVAS, Canvas, canvas, "canvas") \
+	X(MATERIAL, Material, material, "material") \
+	X(SHARED_FRAME, SharedFrame, sharedFrame, "sharedFrame") \
+	X(ACCESSIBILITY, Accessibility, accessibility, "accessibility") \
+	X(EXTERNAL, External, external, "external") \
+	X(PORTAL, Portal, portal, "portal") \
+	X(HOST, Host, host, "host") \
+	X(TOOLBAR, Toolbar, toolbar, "toolbar") \
+	X(TOOLBAR_SEARCH, ToolbarSearch, toolbarSearch, "toolbarSearch") \
+	X(TOOLBAR_FOCUS, ToolbarFocus, toolbarFocus, "toolbarFocus") \
+	X(SPLIT, Split, split, "split") \
+	X(TABLE, Table, table, "table") \
+	X(POPOVER, Popover, popover, "popover") \
+	X(DIALOG, Dialog, dialog, "dialog") \
+	X(TABS, Tabs, tabs, "tabs") \
+	X(BACKDROP, Backdrop, backdrop, "backdrop") \
+	X(ACCESSIBILITY_HOOKS, AccessibilityHooks, accessibilityHooks, "accessibilityHooks") \
+	X(WEB, Web, web, "web") \
+	X(COLOR, Color, color, "color") \
+	X(LIST, List, list, "list") \
+	X(CHILD_SURFACE, ChildSurface, childSurface, "childSurface") \
+	X(SWITCH, Switch, switches, "switch") \
+	X(PICTURE_CROP, PictureCrop, pictureCrop, "pictureCrop") \
+	X(SEGMENTED, Segmented, segmented, "segmented")
+
+#define FAMILY_NAME(key, Type, field, label) [DISPATCH_##key] = label,
+static const char* dispatchFamilyName(int index) {
+	static const char* const names[] = { SHIM_FAMILIES(FAMILY_NAME) };
+	_Static_assert(sizeof names / sizeof names[0] == DISPATCH_COUNT, "toolkit families");
+	return names[index];
+}
+#undef FAMILY_NAME
+
+#define FAMILY_PRESENT(key, Type, field, label) case DISPATCH_##key: return toolkit->field != NULL;
+static bool dispatchPresent(const BtrcShimToolkit* toolkit, int index) {
+	switch (index) {
+		SHIM_FAMILIES(FAMILY_PRESENT)
+		default: return false;
+	}
+}
+#undef FAMILY_PRESENT
+
+#define FAMILY_SIZE(key, Type, field, label) \
+	case DISPATCH_##key: *required = sizeof(BtrcShim##Type##Family); return toolkit->field->size;
+static size_t dispatchFamilySize(const BtrcShimToolkit* toolkit, int index, size_t* required) {
+	switch (index) {
+		SHIM_FAMILIES(FAMILY_SIZE)
+		default: return 0;
+	}
+}
+#undef FAMILY_SIZE
+
+#define MISSING_MEMBER(type, function, member, parameters, arguments) if (family->member == NULL) { return #member; }
+#define MISSING_VOID(function, member, parameters, arguments) if (family->member == NULL) { return #member; }
+#define FAMILY_MISSING(key, Type, field, label) \
+	case DISPATCH_##key: { \
+		const BtrcShim##Type##Family* family = toolkit->field; \
+		BTRC_SHIM_##key(MISSING_MEMBER, MISSING_VOID) \
+		return NULL; \
+	}
+static const char* dispatchMissing(const BtrcShimToolkit* toolkit, int index) {
+	switch (index) {
+		SHIM_FAMILIES(FAMILY_MISSING)
+		default: return NULL;
+	}
+}
+#undef FAMILY_MISSING
+#undef MISSING_VOID
+#undef MISSING_MEMBER
+
+#if defined(_WIN32)
 
 static bool executableDirectory(char* directory, size_t size) {
 	wchar_t wide[MAX_PATH];
@@ -144,19 +160,19 @@ static bool executableDirectory(char* directory, size_t size) {
 /* The entry of the module at `path`, or null with the reason recorded. */
 static BtrcShimToolkitEntryFn openModule(const char* path) {
 	wchar_t wide[MAX_PATH];
-	if (MultiByteToWideChar(CP_UTF8, 0, path, -1, wide, MAX_PATH) <= 0) { (void)fail("cannot convert the path %s%s", path, ""); return NULL; }
+	if (MultiByteToWideChar(CP_UTF8, 0, path, -1, wide, MAX_PATH) <= 0) { (void)dispatchFail("cannot convert the path %s%s", path, ""); return NULL; }
 	if (GetFileAttributesW(wide) == INVALID_FILE_ATTRIBUTES) { return NULL; }
 	HMODULE module = LoadLibraryExW(wide, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
 	if (module == NULL) {
 		char code[32];
 		snprintf(code, sizeof code, "%lu", (unsigned long)GetLastError());
-		(void)fail("cannot load %s: error %s", path, code);
+		(void)dispatchFail("cannot load %s: error %s", path, code);
 		return NULL;
 	}
 	FARPROC entry = GetProcAddress(module, "btrcShimToolkitEntry");
 	if (entry == NULL) {
 		FreeLibrary(module);
-		(void)fail("%s does not export btrcShimToolkitEntry%s", path, "");
+		(void)dispatchFail("%s does not export btrcShimToolkitEntry%s", path, "");
 		return NULL;
 	}
 	BtrcShimToolkitEntryFn function;
@@ -164,9 +180,6 @@ static BtrcShimToolkitEntryFn openModule(const char* path) {
 	return function;
 }
 #else
-#define BTRC_SHIM_SEPARATOR ':'
-#define BTRC_SHIM_SLASH "/"
-#define BTRC_SHIM_MODULE_FORMAT "%s/libbtrc-toolkit-%s.so"
 
 static bool executableDirectory(char* directory, size_t size) {
 	ssize_t length = readlink("/proc/self/exe", directory, size - 1);
@@ -183,13 +196,13 @@ static BtrcShimToolkitEntryFn openModule(const char* path) {
 	void* module = dlopen(path, RTLD_NOW | RTLD_LOCAL);
 	if (module == NULL) {
 		const char* reason = dlerror();
-		(void)fail("cannot load %s: %s", path, reason == NULL ? "unknown error" : reason);
+		(void)dispatchFail("cannot load %s: %s", path, reason == NULL ? "unknown error" : reason);
 		return NULL;
 	}
 	void* entry = dlsym(module, "btrcShimToolkitEntry");
 	if (entry == NULL) {
 		dlclose(module);
-		(void)fail("%s does not export btrcShimToolkitEntry%s", path, "");
+		(void)dispatchFail("%s does not export btrcShimToolkitEntry%s", path, "");
 		return NULL;
 	}
 	BtrcShimToolkitEntryFn function;
@@ -198,139 +211,41 @@ static BtrcShimToolkitEntryFn openModule(const char* path) {
 }
 #endif
 
-/* A module's table as this program's: the families its version ends before
- * read as absent. One module is adopted per process, since the choice is
- * made once. */
-static BtrcShimToolkit adopted;
-
-static const BtrcShimToolkit* widened(const BtrcShimToolkit* toolkit, const char* name) {
-	if (toolkit->size < BTRC_SHIM_TOOLKIT_FIRST_SIZE) {
-		(void)fail("the %s table is older than this program's ABI%s", name, "");
-		return NULL;
-	}
-	memset(&adopted, 0, sizeof adopted);
-	memcpy(&adopted, toolkit, toolkit->size < sizeof adopted ? toolkit->size : sizeof adopted);
-	adopted.size = (unsigned int)sizeof adopted;
-	return validTable(&adopted, name) ? &adopted : NULL;
-}
-
-/* Tries the module for `name` in one directory. Returns its table, or null
- * with *tried set when a file was there but failed. */
-static const BtrcShimToolkit* moduleIn(const char* directory, const char* name, bool* tried) {
-	char path[4096];
-	int count = snprintf(path, sizeof path, BTRC_SHIM_MODULE_FORMAT, directory, name);
-	if (count < 0 || (size_t)count >= sizeof path) { return NULL; }
-	lastError[0] = '\0';
+static const BtrcShimToolkit* dispatchLoad(const char* path, bool* tried) {
 	BtrcShimToolkitEntryFn entry = openModule(path);
-	if (entry == NULL) {
-		if (lastError[0] != '\0') { *tried = true; }
-		return NULL;
-	}
-	*tried = true;
+	*tried = entry != NULL || lastError[0] != '\0';
+	if (entry == NULL) { return NULL; }
 	const BtrcShimToolkit* toolkit = entry(BTRC_SHIM_TOOLKIT_ABI);
 	if (toolkit == NULL) {
-		(void)fail("%s cannot serve this program's ABI%s", path, "");
+		dispatchFail("%s cannot serve this program's ABI%s", path, "");
 		return NULL;
 	}
-	if (toolkit->size >= offsetof(BtrcShimToolkit, connect) + sizeof toolkit->connect && toolkit->connect != NULL) { toolkit->connect(&btrcShimHostServices); }
-	return widened(toolkit, name);
-}
-
-static const BtrcShimToolkit* findModule(const char* name) {
-	bool tried = false;
-	const char* configured = getenv("BTRC_UI_TOOLKIT_PATH");
-	if (configured != NULL && configured[0] != '\0') {
-		const char* start = configured;
-		while (*start != '\0') {
-			const char* end = strchr(start, BTRC_SHIM_SEPARATOR);
-			size_t length = end == NULL ? strlen(start) : (size_t)(end - start);
-			if (length > 0 && length < 4000) {
-				char directory[4000];
-				memcpy(directory, start, length);
-				directory[length] = '\0';
-				const BtrcShimToolkit* toolkit = moduleIn(directory, name, &tried);
-				if (toolkit != NULL || tried) { return toolkit; }
-			}
-			if (end == NULL) { break; }
-			start = end + 1;
-		}
+	if (toolkit->size >= offsetof(BtrcShimToolkit, connect) + sizeof toolkit->connect && toolkit->connect != NULL) {
+		toolkit->connect(&btrcShimHostServices);
 	}
-	char directory[4000];
-	if (executableDirectory(directory, sizeof directory)) {
-		const BtrcShimToolkit* toolkit = moduleIn(directory, name, &tried);
-		if (toolkit != NULL || tried) { return toolkit; }
-		size_t length = strlen(directory);
-		const char* suffix = BTRC_SHIM_SLASH ".." BTRC_SHIM_SLASH "lib" BTRC_SHIM_SLASH "btrc";
-		if (length + strlen(suffix) < sizeof directory) {
-			memcpy(directory + length, suffix, strlen(suffix) + 1);
-			toolkit = moduleIn(directory, name, &tried);
-			if (toolkit != NULL || tried) { return toolkit; }
-		}
-	}
-	(void)fail("no %s toolkit is linked in and no module for it was found%s", name, "");
-	return NULL;
+	return toolkit;
 }
 
-bool btrcShimToolkitUse(const char* name) {
-	lastError[0] = '\0';
-	const BtrcShimToolkit* chosen = atomic_load(&chosenToolkit);
-	if (chosen != NULL) { return fail("the %s toolkit is already chosen%s", chosen->name, ""); }
-	if (!validName(name)) { return fail("'%s' is not a toolkit name%s", name == NULL ? "" : name, ""); }
-	const BtrcShimToolkit* toolkit = strcmp(name, btrcShimBuiltinToolkit.name) == 0 ? &btrcShimBuiltinToolkit : findModule(name);
-	if (toolkit == NULL) { return false; }
-	char reason[384] = "";
-	if (toolkit->probe != NULL && !toolkit->probe(reason, (unsigned int)sizeof reason)) {
-		reason[sizeof reason - 1] = '\0';
-		return fail("%s cannot start here: %s", name, reason[0] == '\0' ? "no reason given" : reason);
-	}
-	atomic_store(&chosenToolkit, toolkit);
-	return true;
+/* A short ABI 1 table has no trailing families. Copy only complete
+ * fields, even when the reported size ends partway through a pointer. */
+#define FAMILY_COPY(key, Type, field, label) \
+	if (toolkit->size >= offsetof(BtrcShimToolkit, field) + sizeof toolkit->field) { adopted.field = toolkit->field; }
+static const BtrcShimToolkit* dispatchAdopt(const BtrcShimToolkit* toolkit) {
+	static BtrcShimToolkit adopted;
+	adopted = (BtrcShimToolkit){
+		.size = (unsigned int)sizeof adopted,
+		.abiVersion = toolkit->abiVersion,
+		.name = toolkit->name,
+		.probe = toolkit->probe,
+	};
+	SHIM_FAMILIES(FAMILY_COPY)
+	return &adopted;
 }
+#undef FAMILY_COPY
+#undef SHIM_FAMILIES
 
-const char* btrcShimToolkitName(void) {
-	const BtrcShimToolkit* chosen = atomic_load(&chosenToolkit);
-	return chosen == NULL ? "" : chosen->name;
-}
-
-const char* btrcShimToolkitBuiltin(void) { return btrcShimBuiltinToolkit.name; }
-
-const char* btrcShimToolkitError(void) { return lastError; }
-
-bool btrcShimToolkitHas(const char* family) {
-	const BtrcShimToolkit* chosen = atomic_load(&chosenToolkit);
-	if (chosen == NULL || family == NULL) { return false; }
-	if (strcmp(family, "canvas") == 0) { return chosen->canvas != NULL; }
-	if (strcmp(family, "material") == 0) { return chosen->material != NULL; }
-	if (strcmp(family, "sharedFrame") == 0) { return chosen->sharedFrame != NULL; }
-	if (strcmp(family, "accessibility") == 0) { return chosen->accessibility != NULL; }
-	if (strcmp(family, "external") == 0) { return chosen->external != NULL; }
-	if (strcmp(family, "portal") == 0) { return chosen->portal != NULL; }
-	if (strcmp(family, "host") == 0) { return chosen->host != NULL; }
-	if (strcmp(family, "toolbar") == 0) { return chosen->toolbar != NULL; }
-	if (strcmp(family, "toolbarSearch") == 0) { return chosen->toolbarSearch != NULL; }
-	if (strcmp(family, "toolbarFocus") == 0) { return chosen->toolbarFocus != NULL; }
-	if (strcmp(family, "split") == 0) { return chosen->split != NULL; }
-	if (strcmp(family, "table") == 0) { return chosen->table != NULL; }
-	if (strcmp(family, "popover") == 0) { return chosen->popover != NULL; }
-	if (strcmp(family, "dialog") == 0) { return chosen->dialog != NULL; }
-	if (strcmp(family, "tabs") == 0) { return chosen->tabs != NULL; }
-	if (strcmp(family, "backdrop") == 0) { return chosen->backdrop != NULL; }
-	if (strcmp(family, "accessibilityHooks") == 0) { return chosen->accessibilityHooks != NULL; }
-	if (strcmp(family, "web") == 0) { return chosen->web != NULL; }
-	if (strcmp(family, "color") == 0) { return chosen->color != NULL; }
-	if (strcmp(family, "list") == 0) { return chosen->list != NULL; }
-	if (strcmp(family, "childSurface") == 0) { return chosen->childSurface != NULL; }
-	if (strcmp(family, "switch") == 0) { return chosen->switches != NULL; }
-	if (strcmp(family, "pictureCrop") == 0) { return chosen->pictureCrop != NULL; }
-	if (strcmp(family, "segmented") == 0) { return chosen->segmented != NULL; }
-	return false;
-}
-
-/* A module must use its own window system and event queue. Falling back to
- * the program's web engine here would pass controls between toolkits. */
 const BtrcShimWebFamily* btrcShimSelectedWeb(const BtrcShimWebFamily* builtin) {
-	const BtrcShimToolkit* chosen = btrcShimActive();
-	return chosen == &btrcShimBuiltinToolkit ? builtin : chosen->web;
+	return dispatchSelectedWeb(builtin);
 }
 
 /* The required families forward every function. btrcShimInit's forwarder
@@ -339,9 +254,9 @@ const BtrcShimWebFamily* btrcShimSelectedWeb(const BtrcShimWebFamily* builtin) {
 bool btrcShimForwardInit(void);
 #define btrcShimInit btrcShimForwardInit
 #define BTRC_SHIM_FORWARD_CORE(type, function, member, parameters, arguments) \
-	type function parameters { return btrcShimActive()->core->member arguments; }
+	type function parameters { return dispatchActive()->core->member arguments; }
 #define BTRC_SHIM_FORWARD_CORE_VOID(function, member, parameters, arguments) \
-	void function parameters { btrcShimActive()->core->member arguments; }
+	void function parameters { dispatchActive()->core->member arguments; }
 BTRC_SHIM_CORE(BTRC_SHIM_FORWARD_CORE, BTRC_SHIM_FORWARD_CORE_VOID)
 #undef btrcShimInit
 
@@ -352,112 +267,108 @@ bool btrcShimInit(void) {
 }
 
 #define BTRC_SHIM_FORWARD_CONTROLS(type, function, member, parameters, arguments) \
-	type function parameters { return btrcShimActive()->controls->member arguments; }
+	type function parameters { return dispatchActive()->controls->member arguments; }
 #define BTRC_SHIM_FORWARD_CONTROLS_VOID(function, member, parameters, arguments) \
-	void function parameters { btrcShimActive()->controls->member arguments; }
+	void function parameters { dispatchActive()->controls->member arguments; }
 BTRC_SHIM_CONTROLS(BTRC_SHIM_FORWARD_CONTROLS, BTRC_SHIM_FORWARD_CONTROLS_VOID)
 
 #define BTRC_SHIM_FORWARD_SURFACE(type, function, member, parameters, arguments) \
-	type function parameters { return btrcShimActive()->surface->member arguments; }
+	type function parameters { return dispatchActive()->surface->member arguments; }
 #define BTRC_SHIM_FORWARD_SURFACE_VOID(function, member, parameters, arguments) \
-	void function parameters { btrcShimActive()->surface->member arguments; }
+	void function parameters { dispatchActive()->surface->member arguments; }
 BTRC_SHIM_SURFACE(BTRC_SHIM_FORWARD_SURFACE, BTRC_SHIM_FORWARD_SURFACE_VOID)
 
 /* The optional families: without one, creators answer null, queries
  * answer false or zero, and a limitation says what is missing. */
-static const char* absent(const char* family) {
-	static char text[160];
-	snprintf(text, sizeof text, "the %s toolkit has no %s views", btrcShimActive()->name, family);
-	return text;
-}
-
 bool btrcShimWindowShowColor(BtrcShimWindow* window, int width, int height, int red, int green, int blue, int alpha) {
-	const BtrcShimColorFamily* family = btrcShimActive()->color;
+	const BtrcShimColorFamily* family = dispatchActive()->color;
 	return family != NULL && family->windowShowColor(window, width, height, red, green, blue, alpha);
 }
 
 BtrcShimControl* btrcShimCanvasCreate(unsigned int id) {
-	const BtrcShimCanvasFamily* family = btrcShimActive()->canvas;
+	const BtrcShimCanvasFamily* family = dispatchActive()->canvas;
 	return family == NULL ? NULL : family->canvasCreate(id);
 }
 void btrcShimCanvasBegin(BtrcShimControl* canvas) {
-	const BtrcShimCanvasFamily* family = btrcShimActive()->canvas;
+	const BtrcShimCanvasFamily* family = dispatchActive()->canvas;
 	if (family != NULL) { family->canvasBegin(canvas); }
 }
 void btrcShimCanvasNumber(BtrcShimControl* canvas, double value) {
-	const BtrcShimCanvasFamily* family = btrcShimActive()->canvas;
+	const BtrcShimCanvasFamily* family = dispatchActive()->canvas;
 	if (family != NULL) { family->canvasNumber(canvas, value); }
 }
 void btrcShimCanvasImage(BtrcShimControl* canvas, const unsigned char* rgba, int width, int height) {
-	const BtrcShimCanvasFamily* family = btrcShimActive()->canvas;
+	const BtrcShimCanvasFamily* family = dispatchActive()->canvas;
 	if (family != NULL) { family->canvasImage(canvas, rgba, width, height); }
 }
 bool btrcShimCanvasEnd(BtrcShimControl* canvas) {
-	const BtrcShimCanvasFamily* family = btrcShimActive()->canvas;
+	const BtrcShimCanvasFamily* family = dispatchActive()->canvas;
 	return family != NULL && family->canvasEnd(canvas);
 }
 
 const char* btrcShimMaterialLimitation(void) {
-	const BtrcShimMaterialFamily* family = btrcShimActive()->material;
-	return family == NULL ? absent("material") : family->materialLimitation();
+	const BtrcShimMaterialFamily* family = dispatchActive()->material;
+	if (family != NULL) { return family->materialLimitation(); }
+	static char text[160];
+	return dispatchLimitation(text, sizeof text, "material views");
 }
 BtrcShimControl* btrcShimMaterialCreate(unsigned int id, int kind) {
-	const BtrcShimMaterialFamily* family = btrcShimActive()->material;
+	const BtrcShimMaterialFamily* family = dispatchActive()->material;
 	return family == NULL ? NULL : family->materialCreate(id, kind);
 }
 bool btrcShimMaterialIsGlass(BtrcShimControl* material) {
-	const BtrcShimMaterialFamily* family = btrcShimActive()->material;
+	const BtrcShimMaterialFamily* family = dispatchActive()->material;
 	return family != NULL && family->materialIsGlass(material);
 }
 bool btrcShimMaterialSetTint(BtrcShimControl* material, double red, double green, double blue, double alpha) {
-	const BtrcShimMaterialFamily* family = btrcShimActive()->material;
+	const BtrcShimMaterialFamily* family = dispatchActive()->material;
 	return family != NULL && family->materialSetTint(material, red, green, blue, alpha);
 }
 void btrcShimMaterialSetCornerRadius(BtrcShimControl* material, double radius) {
-	const BtrcShimMaterialFamily* family = btrcShimActive()->material;
+	const BtrcShimMaterialFamily* family = dispatchActive()->material;
 	if (family != NULL) { family->materialSetCornerRadius(material, radius); }
 }
 
 const char* btrcShimFrameTransport(void) {
-	const BtrcShimSharedFrameFamily* family = btrcShimActive()->sharedFrame;
+	const BtrcShimSharedFrameFamily* family = dispatchActive()->sharedFrame;
 	return family == NULL ? "" : family->frameTransport();
 }
 BtrcShimControl* btrcShimFrameCreate(unsigned int id) {
-	const BtrcShimSharedFrameFamily* family = btrcShimActive()->sharedFrame;
+	const BtrcShimSharedFrameFamily* family = dispatchActive()->sharedFrame;
 	return family == NULL ? NULL : family->frameCreate(id);
 }
 const char* btrcShimFrameListen(BtrcShimControl* control, int producerPid) {
-	const BtrcShimSharedFrameFamily* family = btrcShimActive()->sharedFrame;
+	const BtrcShimSharedFrameFamily* family = dispatchActive()->sharedFrame;
 	return family == NULL ? NULL : family->frameListen(control, producerPid);
 }
 void btrcShimFrameDisconnect(BtrcShimControl* control) {
-	const BtrcShimSharedFrameFamily* family = btrcShimActive()->sharedFrame;
+	const BtrcShimSharedFrameFamily* family = dispatchActive()->sharedFrame;
 	if (family != NULL) { family->frameDisconnect(control); }
 }
 bool btrcShimFramePresent(BtrcShimControl* control) {
-	const BtrcShimSharedFrameFamily* family = btrcShimActive()->sharedFrame;
+	const BtrcShimSharedFrameFamily* family = dispatchActive()->sharedFrame;
 	return family != NULL && family->framePresent(control);
 }
 void btrcShimFrameAnnounce(BtrcShimControl* control, bool announcing, unsigned int window) {
-	const BtrcShimSharedFrameFamily* family = btrcShimActive()->sharedFrame;
+	const BtrcShimSharedFrameFamily* family = dispatchActive()->sharedFrame;
 	if (family != NULL) { family->frameAnnounce(control, announcing, window); }
 }
 bool btrcShimFrameTakeAnnouncement(BtrcShimControl* control) {
-	const BtrcShimSharedFrameFamily* family = btrcShimActive()->sharedFrame;
+	const BtrcShimSharedFrameFamily* family = dispatchActive()->sharedFrame;
 	return family != NULL && family->frameTakeAnnouncement(control);
 }
 int btrcShimFrameWidth(BtrcShimControl* control) {
-	const BtrcShimSharedFrameFamily* family = btrcShimActive()->sharedFrame;
+	const BtrcShimSharedFrameFamily* family = dispatchActive()->sharedFrame;
 	return family == NULL ? 0 : family->frameWidth(control);
 }
 int btrcShimFrameHeight(BtrcShimControl* control) {
-	const BtrcShimSharedFrameFamily* family = btrcShimActive()->sharedFrame;
+	const BtrcShimSharedFrameFamily* family = dispatchActive()->sharedFrame;
 	return family == NULL ? 0 : family->frameHeight(control);
 }
 
 /* Without accessibility, drawn views publish nothing, the readers find no
  * exposed element, and the input-method drivers refuse. */
-#define USE_ACCESSIBILITY const BtrcShimAccessibilityFamily* family = btrcShimActive()->accessibility
+#define USE_ACCESSIBILITY const BtrcShimAccessibilityFamily* family = dispatchActive()->accessibility
 void btrcShimAccessibilityBegin(BtrcShimWindow* window, unsigned int view, float x, float y, float width, float height) {
 	USE_ACCESSIBILITY;
 	if (family != NULL) { family->accessibilityBegin(window, view, x, y, width, height); }
@@ -569,7 +480,7 @@ const char* btrcShimTextInputPlatformName(void) {
 #undef USE_ACCESSIBILITY
 
 /* External controls (ShimExternal.h). */
-static const BtrcShimExternalFamily* externalFamily(void) { return btrcShimActive()->external; }
+static const BtrcShimExternalFamily* externalFamily(void) { return dispatchActive()->external; }
 
 BtrcShimControl* btrcShimExternalCreate(unsigned int id, void* state, const BtrcShimExternalMethods* methods) {
 	const BtrcShimExternalFamily* family = externalFamily();
@@ -597,7 +508,7 @@ bool btrcShimExternalAdoptWidget(BtrcShimControl* control, void* widget) {
 }
 
 /* The desktop portal's parent window (ShimPortal.h). */
-static const BtrcShimPortalFamily* portalFamily(void) { return btrcShimActive()->portal; }
+static const BtrcShimPortalFamily* portalFamily(void) { return dispatchActive()->portal; }
 
 BtrcShimWindowExport* btrcShimPortalExport(BtrcShimWindow* window) {
 	const BtrcShimPortalFamily* family = portalFamily();
@@ -615,7 +526,7 @@ void btrcShimPortalRelease(BtrcShimWindowExport* exported) {
 /* The store's publishing hooks (ShimAccessibility.c calls them by these
  * names): without the family, nothing is published or exposed and no
  * action is pushed. */
-#define USE_HOOKS const BtrcShimAccessibilityHooksFamily* family = btrcShimActive()->accessibilityHooks
+#define USE_HOOKS const BtrcShimAccessibilityHooksFamily* family = dispatchActive()->accessibilityHooks
 void btrcShimAccessibilityPublished(BtrcShimWindow* window, BtrcShimAccessibleView* view, bool removed) {
 	USE_HOOKS;
 	if (family != NULL) { family->accessibilityPublished(window, view, removed); }
@@ -651,12 +562,12 @@ long long btrcShimAccessibilityPlatformKeyAt(BtrcShimWindow* window, BtrcShimAcc
  * nothing. */
 #define BTRC_SHIM_OPTIONAL(Type, field, type, function, member, parameters, arguments) \
 	type function parameters { \
-		const BtrcShim##Type##Family* present = btrcShimActive()->field; \
+		const BtrcShim##Type##Family* present = dispatchActive()->field; \
 		return present == NULL ? (type)0 : present->member arguments; \
 	}
 #define BTRC_SHIM_OPTIONAL_VOID(Type, field, function, member, parameters, arguments) \
 	void function parameters { \
-		const BtrcShim##Type##Family* present = btrcShimActive()->field; \
+		const BtrcShim##Type##Family* present = dispatchActive()->field; \
 		if (present != NULL) { present->member arguments; } \
 	}
 #define BTRC_SHIM_FORWARD_HOST(type, function, member, parameters, arguments) BTRC_SHIM_OPTIONAL(Host, host, type, function, member, parameters, arguments)
@@ -666,12 +577,12 @@ BTRC_SHIM_HOST(BTRC_SHIM_FORWARD_HOST, BTRC_SHIM_FORWARD_HOST_VOID)
 #define BTRC_SHIM_FORWARD_TOOLBAR_VOID(function, member, parameters, arguments) BTRC_SHIM_OPTIONAL_VOID(Toolbar, toolbar, function, member, parameters, arguments)
 BTRC_SHIM_TOOLBAR(BTRC_SHIM_FORWARD_TOOLBAR, BTRC_SHIM_FORWARD_TOOLBAR_VOID)
 void btrcShimToolbarFocusSearch(BtrcShimControl* toolbar, int item) {
-	const BtrcShimToolbarFocusFamily* family = btrcShimActive()->toolbarFocus;
+	const BtrcShimToolbarFocusFamily* family = dispatchActive()->toolbarFocus;
 	if (family != NULL) { family->toolbarFocusSearch(toolbar, item); }
 }
 
 void btrcShimToolbarSetSearchText(BtrcShimControl* toolbar, int item, const char* text) {
-	const BtrcShimToolbarSearchFamily* family = btrcShimActive()->toolbarSearch;
+	const BtrcShimToolbarSearchFamily* family = dispatchActive()->toolbarSearch;
 	if (family != NULL) { family->toolbarSetSearchText(toolbar, item, text); }
 }
 #define BTRC_SHIM_FORWARD_SPLIT(type, function, member, parameters, arguments) BTRC_SHIM_OPTIONAL(Split, split, type, function, member, parameters, arguments)
@@ -696,73 +607,72 @@ BTRC_SHIM_LIST(BTRC_SHIM_FORWARD_LIST, BTRC_SHIM_FORWARD_LIST_VOID)
 /* Per-view native GPU surfaces (ShimSurface.h): optional, absent falls back
  * to offscreen compositing inside ShimGPUView. */
 BtrcShimChildSurface* btrcShimChildSurfaceCreate(BtrcShimWindow* window) {
-	const BtrcShimChildSurfaceFamily* family = btrcShimActive()->childSurface;
+	const BtrcShimChildSurfaceFamily* family = dispatchActive()->childSurface;
 	return family == NULL ? NULL : family->childSurfaceCreate(window);
 }
 bool btrcShimChildSurfaceSource(BtrcShimChildSurface* surface, BtrcGpuSurfaceSource* source) {
-	const BtrcShimChildSurfaceFamily* family = btrcShimActive()->childSurface;
+	const BtrcShimChildSurfaceFamily* family = dispatchActive()->childSurface;
 	return family != NULL && family->childSurfaceSource(surface, source);
 }
 void btrcShimChildSurfacePlace(BtrcShimChildSurface* surface, double x, double y, double width, double height, bool visible) {
-	const BtrcShimChildSurfaceFamily* family = btrcShimActive()->childSurface;
+	const BtrcShimChildSurfaceFamily* family = dispatchActive()->childSurface;
 	if (family != NULL) { family->childSurfacePlace(surface, x, y, width, height, visible); }
 }
 void btrcShimChildSurfaceDestroy(BtrcShimChildSurface* surface) {
-	const BtrcShimChildSurfaceFamily* family = btrcShimActive()->childSurface;
+	const BtrcShimChildSurfaceFamily* family = dispatchActive()->childSurface;
 	if (family != NULL) { family->childSurfaceDestroy(surface); }
 }
 
 /* Native two-state switch (ShimControls.h): optional, absent falls back to a
  * checkable button in ShimSwitch. */
 BtrcShimControl* btrcShimSwitchCreate(unsigned int id, bool on) {
-	const BtrcShimSwitchFamily* family = btrcShimActive()->switches;
+	const BtrcShimSwitchFamily* family = dispatchActive()->switches;
 	return family == NULL ? NULL : family->switchCreate(id, on);
 }
 void btrcShimSwitchSet(BtrcShimControl* control, bool on) {
-	const BtrcShimSwitchFamily* family = btrcShimActive()->switches;
+	const BtrcShimSwitchFamily* family = dispatchActive()->switches;
 	if (family != NULL) { family->switchSet(control, on); }
 }
 
 /* Optional normalized sub-rectangle crop on a picture (ShimControls.h). */
 void btrcShimPictureSetSourceRect(BtrcShimControl* picture, bool active, double x, double y, double width, double height) {
-	const BtrcShimPictureCropFamily* family = btrcShimActive()->pictureCrop;
+	const BtrcShimPictureCropFamily* family = dispatchActive()->pictureCrop;
 	if (family != NULL) { family->pictureSetSourceRect(picture, active, x, y, width, height); }
 }
 
 /* Optional native single-selection segmented control (ShimControls.h). */
 BtrcShimControl* btrcShimSegmentedCreate(unsigned int id) {
-	const BtrcShimSegmentedFamily* family = btrcShimActive()->segmented;
+	const BtrcShimSegmentedFamily* family = dispatchActive()->segmented;
 	return family == NULL ? NULL : family->segmentedCreate(id);
 }
 void btrcShimSegmentedClear(BtrcShimControl* control) {
-	const BtrcShimSegmentedFamily* family = btrcShimActive()->segmented;
+	const BtrcShimSegmentedFamily* family = dispatchActive()->segmented;
 	if (family != NULL) { family->segmentedClear(control); }
 }
 void btrcShimSegmentedAppend(BtrcShimControl* control, const char* label, const char* symbol, bool enabled) {
-	const BtrcShimSegmentedFamily* family = btrcShimActive()->segmented;
+	const BtrcShimSegmentedFamily* family = dispatchActive()->segmented;
 	if (family != NULL) { family->segmentedAppend(control, label, symbol, enabled); }
 }
 void btrcShimSegmentedSetSelected(BtrcShimControl* control, int index) {
-	const BtrcShimSegmentedFamily* family = btrcShimActive()->segmented;
+	const BtrcShimSegmentedFamily* family = dispatchActive()->segmented;
 	if (family != NULL) { family->segmentedSetSelected(control, index); }
 }
 void btrcShimSegmentedSetSegmentIcon(BtrcShimControl* control, int index, const char* symbol) {
-	const BtrcShimSegmentedFamily* family = btrcShimActive()->segmented;
+	const BtrcShimSegmentedFamily* family = dispatchActive()->segmented;
 	if (family != NULL) { family->segmentedSetSegmentIcon(control, index, symbol); }
 }
 void btrcShimSegmentedSetSegmentEnabled(BtrcShimControl* control, int index, bool enabled) {
-	const BtrcShimSegmentedFamily* family = btrcShimActive()->segmented;
+	const BtrcShimSegmentedFamily* family = dispatchActive()->segmented;
 	if (family != NULL) { family->segmentedSetSegmentEnabled(control, index, enabled); }
 }
 
 bool btrcShimWindowSetBackdrop(BtrcShimWindow* window, int kind) {
-	const BtrcShimBackdropFamily* family = btrcShimActive()->backdrop;
+	const BtrcShimBackdropFamily* family = dispatchActive()->backdrop;
 	return family != NULL && family->windowSetBackdrop(window, kind);
 }
 const char* btrcShimBackdropLimitation(void) {
-	const BtrcShimBackdropFamily* family = btrcShimActive()->backdrop;
+	const BtrcShimBackdropFamily* family = dispatchActive()->backdrop;
 	if (family != NULL) { return family->backdropLimitation(); }
 	static char text[160];
-	snprintf(text, sizeof text, "the %s toolkit has no window backdrops", btrcShimActive()->name);
-	return text;
+	return dispatchLimitation(text, sizeof text, "window backdrops");
 }

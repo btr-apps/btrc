@@ -1,0 +1,303 @@
+//! Retained canvas commands for the native painters. Check the entire
+//! recording before it can draw. Replay skips scans of validated payloads.
+
+struct BtrcCanvasPainter;
+
+@noThrow void* malloc(size_t bytes);
+@noThrow void* realloc(void* memory, size_t bytes);
+@noThrow void free(void* memory);
+@noThrow void* memcpy(void* dst, const void* src, size_t bytes);
+@noThrow void* memset(void* dst, int value, size_t bytes);
+@noThrow bool canvasFinite(double value);
+@noThrow double floor(double value);
+@noThrow void canvasSave(const struct BtrcCanvasPainter* painter);
+@noThrow void canvasRestore(const struct BtrcCanvasPainter* painter);
+@noThrow void canvasTransform(const struct BtrcCanvasPainter* painter, const double* matrix);
+@noThrow void canvasClip(const struct BtrcCanvasPainter* painter, const struct BtrcCanvasShape* shape);
+@noThrow void canvasFill(const struct BtrcCanvasPainter* painter, const struct BtrcCanvasShape* shape);
+@noThrow void canvasStroke(const struct BtrcCanvasPainter* painter, const struct BtrcCanvasShape* shape);
+@noThrow void canvasFillColor(const struct BtrcCanvasPainter* painter, const double* rgba);
+@noThrow void canvasStrokeColor(const struct BtrcCanvasPainter* painter, const double* rgba);
+@noThrow void canvasStrokeWidth(const struct BtrcCanvasPainter* painter, double width);
+@noThrow void canvasLinear(const struct BtrcCanvasPainter* painter, const double* line, const struct BtrcCanvasStop* stops, int count);
+@noThrow void canvasRadial(const struct BtrcCanvasPainter* painter, const double* circle, const struct BtrcCanvasStop* stops, int count);
+@noThrow void canvasText(const struct BtrcCanvasPainter* painter, const char* text, const double* at, int weight);
+@noThrow void canvasDrawImage(const struct BtrcCanvasPainter* painter, int index, const struct BtrcCanvasImage* image, const struct BtrcCanvasShape* box);
+
+@noThrow
+void canvasReset(struct BtrcCanvasList* list) {
+	free(list->numbers);
+	for (int i = 0; i < list->imageCount; i++) { free(list->images[i].pixels); }
+	memset(list, 0, sizeof(struct BtrcCanvasList));
+}
+
+@noThrow
+void canvasRecordNumber(struct BtrcCanvasList* list, double value) {
+	list->checked = false;
+	if (list->refused) { return; }
+	if (list->count == list->capacity) {
+		if (list->count >= BTRC_CANVAS_NUMBER_LIMIT) { list->refused = true; return; }
+		int capacity = list->capacity == 0 ? 256 : list->capacity * 2;
+		double* grown = (double*)realloc(list->numbers, (size_t)capacity * sizeof(double));
+		if (grown == null) { list->refused = true; return; }
+		list->numbers = grown;
+		list->capacity = capacity;
+	}
+	list->numbers[list->count] = value;
+	list->count++;
+}
+
+@noThrow
+void canvasRecordImage(struct BtrcCanvasList* list, const unsigned char* rgba, int width, int height) {
+	list->checked = false;
+	if (list->refused) { return; }
+	if (rgba == null || width <= 0 || height <= 0 || width > 16384 || height > 16384 || list->imageCount == BTRC_CANVAS_IMAGE_LIMIT) {
+		list->refused = true;
+		return;
+	}
+	size_t length = (size_t)width * (size_t)height * (size_t)4;
+	unsigned char* copy = (unsigned char*)malloc(length);
+	if (copy == null) { list->refused = true; return; }
+	memcpy(copy, rgba, length);
+	struct BtrcCanvasImage* image = &list->images[list->imageCount];
+	image->pixels = copy;
+	image->width = width;
+	image->height = height;
+	list->imageCount++;
+}
+
+struct CanvasReader {
+	const double* numbers;
+	int count;
+	int at;
+	bool checking;
+};
+
+@noThrow
+const double* canvasTake(struct CanvasReader* reader, int count) {
+	if (count < 0 || count > reader->count - reader->at) { return null; }
+	const double* first = reader->numbers + reader->at;
+	if (reader->checking) {
+		for (int i = 0; i < count; i++) {
+			if (!canvasFinite(first[i])) { return null; }
+		}
+	}
+	reader->at += count;
+	return first;
+}
+
+@noThrow
+int canvasWhole(struct CanvasReader* reader, int low, int high) {
+	const double* value = canvasTake(reader, 1);
+	if (value == null || *value < (double)low || *value > (double)high) { return -1; }
+	if (reader->checking && *value != floor(*value)) { return -1; }
+	return (int)*value;
+}
+
+@noThrow
+int canvasStepPoints(int code) {
+	switch (code) {
+	case BTRC_CANVAS_MOVE:
+	case BTRC_CANVAS_LINE: return 2;
+	case BTRC_CANVAS_QUAD: return 4;
+	case BTRC_CANVAS_CUBIC: return 6;
+	case BTRC_CANVAS_CLOSE: return 0;
+	default: break;
+	}
+	return -1;
+}
+
+@noThrow
+bool canvasPath(struct CanvasReader* reader, struct BtrcCanvasShape* shape) {
+	int count = canvasWhole(reader, 0, BTRC_CANVAS_NUMBER_LIMIT);
+	const double* steps = canvasTake(reader, count);
+	if (steps == null) { return false; }
+	if (reader->checking) {
+		int at = 0;
+		while (at < count) {
+			double step = steps[at];
+			if (step < 0.0 || step > (double)BTRC_CANVAS_CLOSE || step != floor(step)) { return false; }
+			int points = canvasStepPoints((int)step);
+			if (points < 0 || points > count - at - 1 || (at == 0 && (int)step != BTRC_CANVAS_MOVE)) { return false; }
+			at += 1 + points;
+		}
+	}
+	shape->kind = BTRC_CANVAS_PATH;
+	shape->x = 0.0;
+	shape->y = 0.0;
+	shape->width = 0.0;
+	shape->height = 0.0;
+	shape->radius = 0.0;
+	shape->steps = steps;
+	shape->stepCount = count;
+	return true;
+}
+
+@noThrow
+bool canvasBox(struct CanvasReader* reader, bool rounded, struct BtrcCanvasShape* shape) {
+	const double* box = canvasTake(reader, rounded ? 5 : 4);
+	if (box == null || box[2] < 0.0 || box[3] < 0.0 || (rounded && box[4] < 0.0)) { return false; }
+	shape->kind = BTRC_CANVAS_RECT;
+	shape->x = box[0];
+	shape->y = box[1];
+	shape->width = box[2];
+	shape->height = box[3];
+	shape->radius = 0.0;
+	shape->steps = null;
+	shape->stepCount = 0;
+	if (rounded) {
+		double limit = (box[2] < box[3] ? box[2] : box[3]) / 2.0;
+		shape->radius = box[4] < limit ? box[4] : limit;
+		if (shape->radius > 0.0) { shape->kind = BTRC_CANVAS_ROUNDED_RECT; }
+	}
+	return true;
+}
+
+@noThrow
+bool canvasChannels(const double* rgba) {
+	for (int i = 0; i < 4; i++) {
+		if (rgba[i] < 0.0 || rgba[i] > 255.0) { return false; }
+	}
+	return true;
+}
+
+@noThrow
+bool canvasGradient(struct CanvasReader* reader, const struct BtrcCanvasPainter* painter, bool radial) {
+	const double* geometry = canvasTake(reader, radial ? 3 : 4);
+	if (geometry == null || (radial && geometry[2] <= 0.0)) { return false; }
+	int count = canvasWhole(reader, 2, BTRC_CANVAS_STOP_LIMIT);
+	const double* stops = canvasTake(reader, count * 5);
+	if (stops == null) { return false; }
+	if (reader->checking) {
+		double last = 0.0;
+		for (int i = 0; i < count; i++) {
+			const double* stop = stops + i * 5;
+			if (stop[0] < last || stop[0] > 1.0 || !canvasChannels(stop + 1)) { return false; }
+			last = stop[0];
+		}
+	}
+	if (painter != null) {
+		if (radial) { canvasRadial(painter, geometry, (const struct BtrcCanvasStop*)stops, count); }
+		else { canvasLinear(painter, geometry, (const struct BtrcCanvasStop*)stops, count); }
+	}
+	return true;
+}
+
+@noThrow
+bool canvasReadText(struct CanvasReader* reader, const struct BtrcCanvasPainter* painter) {
+	const double* at = canvasTake(reader, 3);
+	if (at == null || at[2] < 8.0 || at[2] > 256.0) { return false; }
+	int weight = canvasWhole(reader, 400, 700);
+	if (weight < 0 || weight % 100 != 0) { return false; }
+	int length = canvasWhole(reader, 0, BTRC_CANVAS_TEXT_LIMIT);
+	const double* bytes = canvasTake(reader, length);
+	if (bytes == null) { return false; }
+	if (reader->checking) {
+		for (int i = 0; i < length; i++) {
+			if (bytes[i] < 1.0 || bytes[i] > 255.0 || bytes[i] != floor(bytes[i])) { return false; }
+		}
+	}
+	if (painter != null && length > 0) {
+		char text[BTRC_CANVAS_TEXT_LIMIT + 1];
+		for (int i = 0; i < length; i++) { text[i] = (char)(unsigned char)bytes[i]; }
+		text[length] = 0;
+		canvasText(painter, text, at, weight);
+	}
+	return true;
+}
+
+@noThrow
+bool canvasReadShape(struct CanvasReader* reader, const struct BtrcCanvasPainter* painter, int code) {
+	bool path = code == BTRC_CANVAS_CLIP_PATH || code == BTRC_CANVAS_FILL_PATH || code == BTRC_CANVAS_STROKE_PATH;
+	bool rounded = code == BTRC_CANVAS_CLIP_ROUNDED_RECT || code == BTRC_CANVAS_FILL_ROUNDED_RECT || code == BTRC_CANVAS_STROKE_ROUNDED_RECT;
+	struct BtrcCanvasShape shape;
+	if (!(path ? canvasPath(reader, &shape) : canvasBox(reader, rounded, &shape))) { return false; }
+	if (painter == null) { return true; }
+	if (code == BTRC_CANVAS_CLIP_RECT || code == BTRC_CANVAS_CLIP_ROUNDED_RECT || code == BTRC_CANVAS_CLIP_PATH) {
+		canvasClip(painter, &shape);
+	} else if (code == BTRC_CANVAS_FILL_RECT || code == BTRC_CANVAS_FILL_ROUNDED_RECT || code == BTRC_CANVAS_FILL_PATH) {
+		canvasFill(painter, &shape);
+	} else { canvasStroke(painter, &shape); }
+	return true;
+}
+
+@noThrow
+bool canvasWalk(const struct BtrcCanvasList* list, const struct BtrcCanvasPainter* painter) {
+	struct CanvasReader reader;
+	reader.numbers = list->numbers;
+	reader.count = list->count;
+	reader.at = 0;
+	reader.checking = painter == null;
+	int saves = 0;
+	while (reader.at < reader.count) {
+		int code = canvasWhole(&reader, BTRC_CANVAS_SAVE, BTRC_CANVAS_DRAW_IMAGE);
+		const double* operands;
+		switch (code) {
+		case BTRC_CANVAS_SAVE:
+			saves++;
+			if (saves > BTRC_CANVAS_SAVE_LIMIT) { return false; }
+			if (painter != null) { canvasSave(painter); }
+			break;
+		case BTRC_CANVAS_RESTORE:
+			if (saves == 0) { return false; }
+			saves--;
+			if (painter != null) { canvasRestore(painter); }
+			break;
+		case BTRC_CANVAS_TRANSFORM:
+			operands = canvasTake(&reader, 6);
+			if (operands == null) { return false; }
+			if (painter != null) { canvasTransform(painter, operands); }
+			break;
+		case BTRC_CANVAS_FILL_COLOR:
+		case BTRC_CANVAS_STROKE_COLOR:
+			operands = canvasTake(&reader, 4);
+			if (operands == null || (reader.checking && !canvasChannels(operands))) { return false; }
+			if (painter != null) {
+				if (code == BTRC_CANVAS_FILL_COLOR) { canvasFillColor(painter, operands); }
+				else { canvasStrokeColor(painter, operands); }
+			}
+			break;
+		case BTRC_CANVAS_FILL_LINEAR:
+		case BTRC_CANVAS_FILL_RADIAL:
+			if (!canvasGradient(&reader, painter, code == BTRC_CANVAS_FILL_RADIAL)) { return false; }
+			break;
+		case BTRC_CANVAS_STROKE_WIDTH:
+			operands = canvasTake(&reader, 1);
+			if (operands == null || *operands <= 0.0) { return false; }
+			if (painter != null) { canvasStrokeWidth(painter, *operands); }
+			break;
+		case BTRC_CANVAS_FILL_TEXT:
+			if (!canvasReadText(&reader, painter)) { return false; }
+			break;
+		case BTRC_CANVAS_DRAW_IMAGE: {
+			int index = canvasWhole(&reader, 0, list->imageCount - 1);
+			struct BtrcCanvasShape box;
+			if (index < 0 || !canvasBox(&reader, false, &box)) { return false; }
+			if (painter != null && box.width > 0.0 && box.height > 0.0) {
+				canvasDrawImage(painter, index, &list->images[index], &box);
+			}
+			break;
+		}
+		default:
+			if (code < 0 || !canvasReadShape(&reader, painter, code)) { return false; }
+			break;
+		}
+	}
+	while (painter != null && saves > 0) { canvasRestore(painter); saves--; }
+	return true;
+}
+
+@noThrow
+bool canvasCheck(struct BtrcCanvasList* list) {
+	if (list->refused || !canvasWalk(list, null)) {
+		canvasReset(list);
+		return false;
+	}
+	list->checked = true;
+	return true;
+}
+
+@noThrow
+void canvasReplay(const struct BtrcCanvasList* list, const struct BtrcCanvasPainter* painter) {
+	if (list->checked && painter != null) { canvasWalk(list, painter); }
+}

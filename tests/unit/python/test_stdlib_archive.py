@@ -352,22 +352,22 @@ def test_build_stdlib_writes_archive(tmp_path, monkeypatch, capsys):
     assert "    int error_pending;" in header
     assert "    int native_entry_depth;" in header
     assert "    int foreign_wait;" in header
-    assert "extern void** __btrc_suspects;" in header
-    assert "extern int __btrc_suspect_cap;" in header
+    assert "extern BtrcCycleSuspects __btrc_suspects;" in header
+    assert "extern BtrcCycleIndex __btrc_suspect_index;" in header
     assert "void __btrc_cycle_state_cleanup(void);" in header
     assert "const char* JSONKind_toString(JSONKind val);" in header
     assert "static const char* JSONKind_toString(JSONKind val);" not in header
     assert "static void __btrc_cycle_state_cleanup(void)" not in header
     assert "static _Thread_local __btrc_tls_record __btrc_tls" not in header
-    assert "_Thread_local void** __btrc_suspects" not in header
+    assert "_Thread_local BtrcCycleSuspects __btrc_suspects" not in header
     assert "_Thread_local __btrc_tls_record __btrc_tls;" in impl
-    assert "void** __btrc_suspects = NULL;" in impl
-    assert "int __btrc_suspect_cap = 0;" in impl
+    assert "BtrcCycleSuspects __btrc_suspects;" in impl
+    assert "BtrcCycleIndex __btrc_suspect_index;" in impl
     assert "const char* JSONKind_toString(JSONKind val) {" in impl
     assert "static const char* JSONKind_toString(JSONKind val) {" not in impl
     assert "void __btrc_cycle_state_cleanup(void) {" in impl
     assert "static _Thread_local __btrc_tls_record __btrc_tls" not in impl
-    assert "_Thread_local void** __btrc_suspects" not in impl
+    assert "_Thread_local BtrcCycleSuspects __btrc_suspects" not in impl
 
 
 # --------------------------------------------------------------------------

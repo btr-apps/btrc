@@ -38,18 +38,6 @@ class Unicode {
 	/// @returns normalized text, reusing the input when the quick check succeeds
 	class string nfd(string text) { return Unicode.normalize(text, false); }
 
-	/* UTF8.width verifies the complete scalar before we unpack its payload. */
-	private class int scalar(string text, int start, int width) {
-		if (width == 0) { return 0xfffd; }
-		int first = (int)(unsigned char)text[start];
-		if (width == 1) { return first; }
-		int value = first & (0x7f >> width);
-		for (int i = 1; i < width; i++) {
-			value = (value << 6) | ((int)text[start + i] & 63);
-		}
-		return value;
-	}
-
 	/* A Yes quick check also requires canonical ordering, even in NFC. */
 	private class bool normalized(string text, int length, int mask) {
 		int previous = 0;
@@ -60,14 +48,14 @@ class Unicode {
 				at++;
 				continue;
 			}
-			int width = UTF8.width(text, length, at);
-			if (width == 0) { return false; }
-			int props = NormalizationData.properties(Unicode.scalar(text, at, width));
+			var scalar = UTF8.scalarAt(text, length, at);
+			if (scalar.width == 0) { return false; }
+			int props = NormalizationData.properties(scalar.codePoint);
 			if ((props & mask) != 0) { return false; }
 			int order = props >> 2;
 			if (order != 0 && order < previous) { return false; }
 			previous = order;
-			at += width;
+			at += scalar.width;
 		}
 		return true;
 	}
@@ -78,9 +66,9 @@ class Unicode {
 		var state = Unicode(compose);
 		int at = 0;
 		while (at < length) {
-			int width = UTF8.width(text, length, at);
-			state.decompose(Unicode.scalar(text, at, width));
-			at += width == 0 ? 1 : width;
+			var scalar = UTF8.scalarAt(text, length, at);
+			state.decompose(scalar.codePoint);
+			at += scalar.width == 0 ? 1 : scalar.width;
 		}
 		state.advance(-1);
 		return state.output.toString();

@@ -1,0 +1,208 @@
+//! Build the replacement beside its destination. A failed extent request can
+//! leave a partial clone, so rewind and truncate before streaming the bytes.
+
+enum {
+	CLONE_FAILED = 0, CLONE_SHARED = 1, CLONE_COPIED = 2,
+	RENAME_DONE = 0, RENAME_EXISTS = 1, RENAME_CROSS_DEVICE = 2, RENAME_FAILED = 3,
+	WIN_MEMORY = 8, WIN_DIFFERENT_VOLUME = 17, WIN_EXISTS = 80, WIN_ALREADY_EXISTS = 183,
+	COPY_CHUNK = 1048576, CANDIDATE_LIMIT = 128
+};
+
+struct TransferPaths {
+	unsigned short* source;
+	unsigned short* destination;
+	int directory;
+	int length;
+};
+
+@noThrow void* malloc(size_t bytes);
+@noThrow void free(void* memory);
+@noThrow void transferFail(char** message, const char* format, const char* first, const char* second, int error);
+@noThrow unsigned short* transferWide(const char* path);
+@noThrow int transferCandidate(unsigned short* candidate, size_t capacity, const unsigned short* destination, int directory, int attempt);
+@noThrow void* transferOpen(const unsigned short* path);
+@noThrow long long transferSize(void* file);
+@noThrow void* transferCreate(const unsigned short* path);
+@noThrow long long transferPrepareExtents(void* source, void* target, long long size);
+@noThrow int transferExtent(void* source, void* target, long long offset, long long bytes);
+@noThrow int transferReset(void* source, void* target);
+@noThrow int transferRead(void* file, char* buffer, int capacity);
+@noThrow int transferWrite(void* file, const char* buffer, int length);
+@noThrow int transferFlush(void* file);
+@noThrow void transferClose(void* file);
+@noThrow int transferMove(const unsigned short* source, const unsigned short* destination, int replace);
+@noThrow void transferRemove(const unsigned short* path);
+@noThrow int transferError();
+
+// A colon also introduces a leaf in a drive-relative path, such as C:file.
+@noThrow
+int transferNormalize(unsigned short* path, int* directory) {
+	int length = 0;
+	while (path[length] != 0) {
+		if (path[length] == '/') { path[length] = '\\'; }
+		if (path[length] == '\\' || path[length] == ':') { *directory = length + 1; }
+		length++;
+	}
+	return length;
+}
+
+@noThrow
+bool transferPaths(struct TransferPaths* paths, const char* source, const char* destination, char** message) {
+	if (message != null) { *message = (char*)0; }
+	if (source == null || destination == null || source[0] == 0 || destination[0] == 0) {
+		transferFail(message, "a source and a destination path are required", null, null, 0);
+		return false;
+	}
+	paths->source = transferWide(source);
+	paths->destination = transferWide(destination);
+	if (paths->source != null && paths->destination != null) {
+		int directory = 0;
+		transferNormalize(paths->source, &directory);
+		paths->directory = 0;
+		paths->length = transferNormalize(paths->destination, &paths->directory);
+		return true;
+	}
+	free(paths->source);
+	free(paths->destination);
+	transferFail(message, "a path is not valid UTF-8", null, null, 0);
+	return false;
+}
+
+@noThrow
+bool transferExists(int error) {
+	return error == WIN_EXISTS || error == WIN_ALREADY_EXISTS;
+}
+
+@noThrow
+int btrcFileRenameExclusive(const char* source, const char* destination, char** message) {
+	struct TransferPaths paths;
+	if (!transferPaths(&paths, source, destination, message)) { return RENAME_FAILED; }
+	int error = transferMove(paths.source, paths.destination, 0);
+	free(paths.source);
+	free(paths.destination);
+	if (error == 0) { return RENAME_DONE; }
+	if (transferExists(error)) { return RENAME_EXISTS; }
+	if (error == WIN_DIFFERENT_VOLUME) { return RENAME_CROSS_DEVICE; }
+	transferFail(message, "cannot rename %s to %s without replacing: Windows error %lu", source, destination, error);
+	return RENAME_FAILED;
+}
+
+// ReFS accepts the final request rounded up to a whole cluster at EOF.
+@noThrow
+bool transferShare(void* source, void* target, long long size) {
+	if (size <= 0LL) { return false; }
+	long long cluster = transferPrepareExtents(source, target, size);
+	if (cluster <= 0LL || (cluster & (cluster - 1LL)) != 0LL) { return false; }
+	long long mask = cluster - 1LL;
+	long long step = cluster > 1073741824LL ? cluster : 1073741824LL;
+	long long offset = 0LL;
+	while (offset < size) {
+		long long bytes = size - offset < step ? size - offset : step;
+		long long rounded = (bytes + mask) & ~mask;
+		if (transferExtent(source, target, offset, rounded) == 0) { return false; }
+		offset += bytes;
+	}
+	return true;
+}
+
+@noThrow
+int transferStream(void* source, void* target, char* buffer) {
+	while (true) {
+		int length = transferRead(source, buffer, COPY_CHUNK);
+		if (length < 0) { return transferError(); }
+		if (length == 0) { return 0; }
+		int offset = 0;
+		while (offset < length) {
+			int written = transferWrite(target, buffer + offset, length - offset);
+			if (written <= 0) { return transferError(); }
+			offset += written;
+		}
+	}
+}
+
+@noThrow
+int transferCopy(void* source, void* target) {
+	if (transferReset(source, target) == 0) { return transferError(); }
+	char* buffer = (char*)malloc((size_t)COPY_CHUNK);
+	if (buffer == null) { return WIN_MEMORY; }
+	int error = transferStream(source, target, buffer);
+	free(buffer);
+	return error;
+}
+
+@noThrow
+int transferClone(void* input, long long size, const struct TransferPaths* paths,
+		const char* source, const char* destination, char** message) {
+	// Reuse one buffer for all exclusive-create attempts. The suffix includes
+	// a dot, the process ID and the decimal attempt number.
+	size_t capacity = (size_t)paths->length + (size_t)64;
+	unsigned short* candidate = null;
+	if (capacity <= ((~(size_t)0) >> (size_t)1)) {
+		candidate = (unsigned short*)malloc(capacity * sizeof(unsigned short));
+	}
+	void* output = null;
+	int error = WIN_EXISTS;
+	for (int attempt = 0; attempt < CANDIDATE_LIMIT; attempt++) {
+		if (candidate == null || transferCandidate(candidate, capacity, paths->destination, paths->directory, attempt) == 0) {
+			error = WIN_MEMORY;
+			break;
+		}
+		output = transferCreate(candidate);
+		if (output != null) { break; }
+		error = transferError();
+		if (!transferExists(error)) { break; }
+	}
+	if (output == null) {
+		transferFail(message, "cannot create a temporary file beside %s: Windows error %lu", destination, null, error);
+		free(candidate);
+		transferClose(input);
+		return CLONE_FAILED;
+	}
+	int outcome = CLONE_SHARED;
+	if (!transferShare(input, output, size)) {
+		error = transferCopy(input, output);
+		outcome = error == 0 ? CLONE_COPIED : CLONE_FAILED;
+		if (error != 0) {
+			transferFail(message, "cannot copy %s to %s: Windows error %lu", source, destination, error);
+		}
+	}
+	if (outcome != CLONE_FAILED && transferFlush(output) == 0) {
+		transferFail(message, "cannot flush %s: Windows error %lu", destination, null, transferError());
+		outcome = CLONE_FAILED;
+	}
+	transferClose(output);
+	transferClose(input);
+	if (outcome != CLONE_FAILED) {
+		error = transferMove(candidate, paths->destination, 1);
+		if (error != 0) {
+			transferFail(message, "cannot publish %s: Windows error %lu", destination, null, error);
+			outcome = CLONE_FAILED;
+		}
+	}
+	if (outcome == CLONE_FAILED) { transferRemove(candidate); }
+	free(candidate);
+	return outcome;
+}
+
+@noThrow
+int btrcFileClone(const char* source, const char* destination, int mode, char** message) {
+	(void)mode;
+	struct TransferPaths paths;
+	if (!transferPaths(&paths, source, destination, message)) { return CLONE_FAILED; }
+	void* input = transferOpen(paths.source);
+	int outcome = CLONE_FAILED;
+	if (input == null) {
+		transferFail(message, "cannot open %s: Windows error %lu", source, null, transferError());
+	} else {
+		long long size = transferSize(input);
+		if (size < 0LL) {
+			transferFail(message, "%s is not a regular file", source, null, 0);
+			transferClose(input);
+		} else {
+			outcome = transferClone(input, size, &paths, source, destination, message);
+		}
+	}
+	free(paths.source);
+	free(paths.destination);
+	return outcome;
+}

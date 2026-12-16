@@ -354,6 +354,7 @@ class StorageValidator {
 	}
 
 	private void validateMethodAccess(string className, Node method, Node site) {
+		self.state.useCallable(method, site, true);
 		if (method.access != "private" && !method.isPrivateStatic) { return; }
 		string owner = className;
 		string current = className;
@@ -1280,12 +1281,12 @@ class StorageValidator {
 	public void validateIndex(Node expression, Map<string, Node> vars, bool requireGetter) {
 		Node? objectType = self.types.inferType(expression.obj,  vars);
 		Node? indexType = self.types.inferType(expression.index,  vars);
-		/* A receiver with no btrc type is opaque C storage, such as a pointer
-		 * or array member of a record a C header declares (`glob_t`'s
-		 * `gl_pathv`): C indexes it, as the reference compiler's
-		 * _validate_index_expr accepts. */
-		if (objectType == null) { return; }
+		/* Unknown receivers may be opaque pointer storage from a C header. */
+		if (objectType == null) { self.state.requireUnsafe(expression); return; }
 		Node concreteObject = objectType;
+		if (!concreteObject.isArray && concreteObject.base != "Span" && concreteObject.base != "string" &&
+			!SemanticTypeSystem.implicitReference(concreteObject, self.state.analyzed) &&
+			self.rawIndexedPointerInState(concreteObject)) { self.state.requireUnsafe(expression); }
 		if (concreteObject.base == "Tuple" && !concreteObject.isArray && concreteObject.pointerDepth == 0) {
 			TypeValidator.fail("Tuple values are not dynamically indexable; use ._N fields", expression);
 		}
@@ -1603,6 +1604,11 @@ class StorageValidator {
 		if (self.readOnlyNativeGlobal(expression.target)) { TypeValidator.fail("Cannot modify read-only native global", expression); }
 		Node? storageTarget = self.types.inferType(expression.target, vars);
 		Node? canonicalStorageTarget = self.types.resolveAliases(storageTarget);
+		self.state.checkPointerValue(canonicalStorageTarget, expression.target);
+		if ((expression.op == "+=" || expression.op == "-=") &&
+			SemanticTypeSystem.pointerOperand(canonicalStorageTarget, self.state.analyzed)) {
+			self.state.requireUnsafe(expression);
+		}
 		if (canonicalStorageTarget != null && canonicalStorageTarget.base == "Atomic" && canonicalStorageTarget.pointerDepth == 0 && !canonicalStorageTarget.isArray) {
 			TypeValidator.fail("Atomic<T> owner cannot be assigned or copied; use Atomic.init/store on stable storage", expression);
 		}

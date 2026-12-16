@@ -7,8 +7,6 @@
 //! capacities up to `1u << 29` work cleanly under 32-bit wraparound and
 //! `@realtime` rules without slot-recycling races.
 
-import Library.Media.Realtime.SPSC;
-
 /// The outcome of opening an MPSC queue.
 enum MPSCQueueOpenKind {
 	/// The queue is allocated and empty.
@@ -117,6 +115,18 @@ class MPSCQueues {
 	@realtime
 	class MPSCQueuePushKind tryPushBorrowedStatus(struct MPSCQueueStorage* queue, const void* value) {
 		if (queue == null || value == null) { return MPSC_PUSH_INVALID; }
+		return MPSCQueues.tryPushSpanStatus(queue, Span((const unsigned char*)value, queue->valueSize));
+	}
+
+	/// Validate one whole value before claiming a slot. A producer cannot
+	/// abandon the slot after it advances the enqueue cursor.
+	@realtime
+	class MPSCQueuePushKind tryPushSpanStatus(struct MPSCQueueStorage* queue, Span<const unsigned char> value) {
+		if (queue == null || !value.isValid() || value.length == (size_t)0 || value.length != queue->valueSize) { return MPSC_PUSH_INVALID; }
+		size_t width = value.length;
+		Span<unsigned char> ring = Span(queue->values, (size_t)queue->ringSize * width);
+		// A reserved producer position cannot be rolled back.
+		if (!ring.isValid()) { return MPSC_PUSH_INVALID; }
 		uint mask = queue->ringMask;
 		uint maxAttempts = 4096u;
 		for (uint attempt = 0u; attempt < maxAttempts; attempt++) {
@@ -125,9 +135,11 @@ class MPSCQueues {
 			uint seq = queue->readySeqs[cell].load(MemoryOrder.ACQUIRE);
 			int diff = (int)(seq - pos);
 			if (diff == 0) {
+				Span<unsigned char> target = ring.sliceOrEmpty((size_t)cell * width, width);
+				if (target.length != width) { return MPSC_PUSH_INVALID; }
 				uint expectedPos = pos;
 				if (queue->cursors[MPSC_READY_ENQUEUE].compareExchangeStrong(&expectedPos, pos + 1u, MemoryOrder.RELAXED, MemoryOrder.RELAXED)) {
-					SPSCQueues.copyBytes(queue->values + (size_t)cell * queue->valueSize, (const unsigned char*)value, queue->valueSize);
+					target.copyFrom(value);
 					queue->readySeqs[cell].store(pos + 1u, MemoryOrder.RELEASE);
 					return MPSC_PUSH_OK;
 				}
@@ -146,12 +158,23 @@ class MPSCQueues {
 	@realtime
 	class bool tryPopBorrowed(struct MPSCQueueStorage* queue, void* output) {
 		if (queue == null || output == null) { return false; }
+		return MPSCQueues.tryPopSpan(queue, Span((unsigned char*)output, queue->valueSize));
+	}
+
+	/// Leave the queue unchanged if the destination cannot hold one value.
+	@realtime
+	class bool tryPopSpan(struct MPSCQueueStorage* queue, Span<unsigned char> output) {
+		if (queue == null || !output.isValid()) { return false; }
+		size_t width = queue->valueSize;
+		if (width == (size_t)0 || output.length < width) { return false; }
 		uint mask = queue->ringMask;
 		uint pos = queue->cursors[MPSC_READY_DEQUEUE].load(MemoryOrder.RELAXED);
 		uint cell = pos & mask;
 		uint seq = queue->readySeqs[cell].load(MemoryOrder.ACQUIRE);
 		if (seq != pos + 1u) { return false; }
-		SPSCQueues.copyBytes((unsigned char*)output, queue->values + (size_t)cell * queue->valueSize, queue->valueSize);
+		Span<const unsigned char> ring = Span((const unsigned char*)queue->values, (size_t)queue->ringSize * width);
+		Span<const unsigned char> item = ring.sliceOrEmpty((size_t)cell * width, width);
+		if (item.length != width || !output.copyFrom(item)) { return false; }
 		/* Opening cell `(pos + capacity) & mask` enforces exact `capacity`:
 		 * that cell was last read at `pos + capacity - ringSize <= pos`. */
 		uint openPos = pos + queue->capacity;

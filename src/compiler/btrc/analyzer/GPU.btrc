@@ -659,8 +659,13 @@ class GpuValueSemantics {
 		return name.endsWith("8") ? "Float8" : "Float4";
 	}
 
+	/* Only the checked memory overloads take an element offset. */
+	class bool cpuSpanAccess(string name, int arity) {
+		return (name.startsWith("load") && arity == 2) || (name.startsWith("store") && arity == 3);
+	}
+
 	/* Return the required signature or the empty string for a valid operation. */
-	public string cpuMismatch(string name, Vector<Node> argumentTypes, Vector<Node> arguments) {
+	public string cpuMismatch(string name, Vector<Node> argumentTypes, Vector<Node> arguments, bool integerOffset) {
 		if (name.startsWith("simd")) { return arguments.length == 0 ? "" : "()"; }
 		int width = name.endsWith("8") ? 8 : 4;
 		string vector = width == 8 ? "Float8" : "Float4";
@@ -681,16 +686,23 @@ class GpuValueSemantics {
 			}
 			return "";
 		}
-		/* Access ordinary float-aligned storage. The caller owns its extent. */
 		bool store = name.startsWith("store");
+		int arity = argumentTypes.length;
+		Node? storage = arity > 0 ? SemanticTypeSystem.resolveTypedefType(argumentTypes.get(0), self.typedefs) : null;
+		bool span = GpuValueSemantics.cpuSpanAccess(name, arity);
 		string expected = store ? "(float*, " + vector + ")" : "(const float*)";
-		if (argumentTypes.length != (store ? 2 : 1)) { return expected; }
-		Node? pointer = SemanticTypeSystem.resolveTypedefType(argumentTypes.get(0), self.typedefs);
-		if (pointer == null || pointer.base != "float" || pointer.pointerDepth != 1 || pointer.isArray ||
-			pointer.arrayPointerDepth != 0 || pointer.isNullable || pointer.isVolatile ||
-			pointer.genericArgs().length != 0 || (store && pointer.isConst)) { return expected; }
+		if (span || (storage != null && storage.base == "Span")) {
+			expected = store ? "(Span<float>, size_t, " + vector + ")" : "(Span<const float>, size_t)";
+			if (!span || !integerOffset || storage == null || storage.base != "Span" || storage.pointerDepth != 0 ||
+				storage.isArray || storage.arrayPointerDepth != 0 || storage.isNullable || storage.isVolatile ||
+				storage.genericArgs().length != 1) { return expected; }
+			Node? element = self.plain(storage.genericArgs().get(0));
+			if (element == null || element.base != "float" || element.arrayPointerDepth != 0 || element.isVolatile || (store && element.isConst)) { return expected; }
+		} else if (arity != (store ? 2 : 1) || storage == null || storage.base != "float" || storage.pointerDepth != 1 ||
+			storage.isArray || storage.arrayPointerDepth != 0 || storage.isNullable || storage.isVolatile ||
+			storage.genericArgs().length != 0 || (store && storage.isConst)) { return expected; }
 		if (store) {
-			Node? value = self.plain(argumentTypes.get(1));
+			Node? value = self.plain(argumentTypes.get(arity - 1));
 			if (value == null || value.base != vector) { return expected; }
 		}
 		return "";

@@ -1,0 +1,131 @@
+//! Element state shared by the DOM adapter and the host compositor.
+enum {
+	WEB_WINDOW = 1, WEB_CONTAINER, WEB_BUTTON, WEB_LABEL, WEB_TEXT_INPUT, WEB_CANVAS, WEB_IMAGE,
+	WEB_PROGRESS, WEB_METER, WEB_SLIDER, WEB_SELECT, WEB_IFRAME, WEB_SWITCH, WEB_SEGMENTED
+};
+
+enum {
+	WEB_MOVE = 4, WEB_DOWN = 5, WEB_UP = 6, WEB_WHEEL = 9, WEB_KEY_DOWN = 10,
+	WEB_KEY_UP = 11, WEB_CLICK = 12, WEB_MAGNIFY = 30, WEB_TOUCH = 31
+};
+
+enum {
+	WEB_DOM_MAX_ELEMENTS = 4096,
+	WEB_DOM_MAX_CHILDREN = 256,
+	WEB_DOM_TEXT_CAPACITY = 1024,
+	WEB_DOM_SELECTOR_CAPACITY = 64,
+	WEB_DOM_MODE_COUNT = 3,
+	WEB_MAX_RASTER_DIM = 4096,
+	WEB_LIGHT = 1, WEB_DARK = 2
+};
+
+struct WebRaster {
+	unsigned char* pixels;
+	int width;
+	int height;
+};
+
+struct WebCaptureLayer {
+	int elementId;
+	struct WebRaster image;
+};
+
+struct WebCaptureLayers {
+	struct WebCaptureLayer slots[64];
+	int count;
+};
+
+struct BtrcWebDomNode {
+	bool active;
+	int kind;
+	int parentId;
+	int siblingIndex;
+	int childCount;
+	int children[WEB_DOM_MAX_CHILDREN];
+	double x;
+	double y;
+	double width;
+	double height;
+	double scrollWidth;
+	double scrollHeight;
+	double scrollX;
+	double scrollY;
+	double value;
+	double minimum;
+	double maximum;
+	double step;
+	double fontSize;
+	bool bold;
+	bool visible;
+	bool enabled;
+	bool selected;
+	bool centered;
+	bool wrapping;
+	bool secondary;
+	bool bordered;
+	bool transparent;
+	bool inputTransparent;
+	bool capture;
+	bool webgpuReady;
+	bool canvas2dFallback;
+	bool hdr;
+	bool displayFrameActive;
+	int refreshRateMillihertz;
+	uint64_t displayFrameSequence;
+	bool hasSliderDefault;
+	double sliderDefaultValue;
+	int gridColumn;
+	int gridRow;
+	bool gridHidden;
+	bool monospacedDigits;
+	bool hasTextColor;
+	bool hasPanelFill;
+	bool hasProgressColor;
+	bool hasSliderAccentColor;
+	bool hasSliderTrackColor;
+	bool isSheet;
+	int sheetParentId;
+	int appearance;
+	bool scrollBarHorizontal;
+	bool scrollBarVertical;
+	bool scrollBarAutoHide;
+	int cursorKind;
+	bool pixelCursor;
+	double pixelCursorWidth;
+	double pixelCursorHeight;
+	/* What the last mode event for this window said, per BtrcWebDomWindowMode. */
+	bool modeReported[WEB_DOM_MODE_COUNT];
+	int buttonRole;
+	int textAlignment;
+	int textColor[4];
+	int panelFill[4];
+	double panelRadius;
+	int borderColor[4];
+	double borderWidth;
+	int progressColor[4];
+	int sliderAccentColor[4];
+	int sliderTrackColor[4];
+	int pixelWidth;
+	int pixelHeight;
+	struct WebRaster image;
+	int captureSlot;
+	bool compositeDark;
+	bool imageCropActive;
+	double imageCropX;
+	double imageCropY;
+	double imageCropW;
+	double imageCropH;
+	int selectedIndex;
+	int optionCount;
+	char text[WEB_DOM_TEXT_CAPACITY];
+	char placeholder[WEB_DOM_TEXT_CAPACITY];
+	char tooltip[WEB_DOM_TEXT_CAPACITY];
+	char accessibilityLabel[WEB_DOM_TEXT_CAPACITY];
+	char selector[WEB_DOM_SELECTOR_CAPACITY];
+	char gridColumns[256];
+	char gridRows[256];
+	char symbolName[64];
+	char symbolSvg[WEB_DOM_TEXT_CAPACITY];
+	char allowedOrigins[WEB_DOM_TEXT_CAPACITY];
+	int batchDepth;
+};

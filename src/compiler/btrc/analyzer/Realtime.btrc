@@ -64,16 +64,16 @@ class RealtimePositiveDivisors {
 	public void afterStatement(Node? declaration, Node statement) {
 		if (declaration == null || declaration.kind != NK_VAR_DECL_STMT || statement.kind != NK_IF_STMT || statement.elseBlock != null) { return; }
 		Node? t = declaration.type;
-		if (declaration.isState || declaration.initializer == null || t == null || (t.base != "int" && t.base != "size_t") ||
+		if (declaration.isState || declaration.initializer == null || t == null || (t.base != "int" && t.base != "size_t" && t.base != "uint32_t" && t.base != "uint64_t") ||
 			t.isStatic || t.isExtern || t.isVolatile || t.isNullable || t.isArray || t.pointerDepth != 0) { return; }
 		Node? test = statement.condition;
 		// An unsigned extent has no negative values, so rejecting zero is sufficient.
-		if (t.base == "size_t") {
+		if (t.base == "size_t" || t.base == "uint32_t" || t.base == "uint64_t") {
 			if (test == null || test.kind != NK_BINARY_EXPR || test.op != "==") { return; }
 			bool direct = test.left.kind == NK_IDENTIFIER;
 			Node extent = direct ? test.left : test.right;
 			Node zero = direct ? test.right : test.left;
-			if (zero.kind == NK_CAST_EXPR && zero.targetType.base == "size_t") { zero = zero.expr; }
+			if (zero.kind == NK_CAST_EXPR && zero.targetType.base == t.base) { zero = zero.expr; }
 			if (extent.kind == NK_IDENTIFIER && extent.name == declaration.name && zero.kind == NK_INT_LITERAL &&
 				zero.raw == "0" && self.endsWithReturn(statement.thenBlock)) { self.stable.put(extent.name, true); }
 			return;
@@ -1059,13 +1059,13 @@ class RealtimeAnalyzer implements ICallableEffectScan {
 			}
 			declarationIndex++;
 		}
-		self.visit(node.condition, callable);
 		self.visit(updates.get(proof.stepIndex), callable);
 		RealtimeLoopGuard guard = RealtimeLoopGuard(node);
 		guard.violated = violated;
 		guard.names.put(proof.induction, true);
 		if (proof.bound != "") { guard.names.put(proof.bound, true); }
 		self.loopGuards.push(guard);
+		self.visit(node.condition, callable);
 		/* Every other update operand runs each iteration, so like the body
 		 * it may write neither the induction variable nor its bound. */
 		int updateIndex = 0;
@@ -1387,7 +1387,7 @@ class RealtimeAnalyzer implements ICallableEffectScan {
 		if (NumericSemantics.directDivmod(op, leftType, rightType, divisor, self.analyzed)) { return; }
 		RealtimePositiveDivisors? proof = callable.divisors;
 		if (proof != null && proof.proves(site) && !callable.addressTakenNames.has(site.right.name) &&
-			rightType != null && (rightType.base == "int" || rightType.base == "size_t") && NumericSemantics.isType(leftType, self.analyzed) && !NumericSemantics.isFloating(leftType)) {
+			rightType != null && (rightType.base == "int" || rightType.base == "size_t" || rightType.base == "uint32_t" || rightType.base == "uint64_t") && NumericSemantics.isType(leftType, self.analyzed) && !NumericSemantics.isFloating(leftType)) {
 			self.analyzed.recordPositiveDivisor(site);
 			return;
 		}
@@ -1465,23 +1465,28 @@ class RealtimeAnalyzer implements ICallableEffectScan {
 			return RealtimeLoopProof();
 		}
 		Node? condition = loop.condition;
+		// Only the first test must run. Later conjuncts can end the loop early.
+		while (condition != null && condition.kind == NK_BINARY_EXPR && condition.op == "&&") {
+			condition = condition.left;
+		}
 		if (condition == null || condition.kind != NK_BINARY_EXPR || condition.op != "<" && condition.op != ">" && condition.op != "<=" && condition.op != ">=") {
 			return RealtimeLoopProof();
 		}
 		/* Either side may name the induction variable; with a declarator on
 		 * each side, the one the update steps is it. */
 		bool ascending = condition.op == "<" || condition.op == "<=";
+		bool inclusive = condition.op == "<=" || condition.op == ">=";
 		if (condition.left.kind == NK_IDENTIFIER) {
-			RealtimeLoopProof leftProof = self.canonicalInduction(loop, callable, condition.left.name, condition.right, ascending ? "++" : "--");
+			RealtimeLoopProof leftProof = self.canonicalInduction(loop, callable, condition.left.name, condition.right, ascending ? "++" : "--", inclusive);
 			if (leftProof.valid) { return leftProof; }
 		}
 		if (condition.right.kind == NK_IDENTIFIER) {
-			return self.canonicalInduction(loop, callable, condition.right.name, condition.left, ascending ? "--" : "++");
+			return self.canonicalInduction(loop, callable, condition.right.name, condition.left, ascending ? "--" : "++", inclusive);
 		}
 		return RealtimeLoopProof();
 	}
 
-	private RealtimeLoopProof canonicalInduction(Node loop, RealtimeCallable callable, string name, Node bound, string direction) {
+	private RealtimeLoopProof canonicalInduction(Node loop, RealtimeCallable callable, string name, Node bound, string direction, bool inclusive) {
 		RealtimeLoopProof proof = RealtimeLoopProof();
 		Vector<Node> declarations = loop.init.declarations();
 		int inductionIndex = -1;
@@ -1547,7 +1552,6 @@ class RealtimeAnalyzer implements ICallableEffectScan {
 
 		/* An inclusive test runs the step at equality. Compare the endpoints
 		 * directly so the proof itself cannot overflow. */
-		bool inclusive = loop.condition.op == "<=" || loop.condition.op == ">=";
 		if (direction == "++") {
 			if (boundRange.maxUnsigned > indRange.maxUnsigned || inclusive && boundRange.maxUnsigned == indRange.maxUnsigned) { return proof; }
 			if (!indRange.isSigned && boundRange.minSigned < 0LL && (inclusive || boundRange.maxUnsigned == 0ULL)) { return proof; }
@@ -3248,6 +3252,12 @@ class MustCloseSlot {
 	}
 }
 
+struct VerifiabilityRoots {
+	bool noThrow;
+	bool noAlloc;
+	bool allocArena;
+};
+
 /* Enforces `@nothrow`, `@noalloc`, `@alloc(arena)`, and `@must_close` in the
  * self-hosted compiler with diagnostic parity against Python's
  * VerifiabilityAnalyzer. */
@@ -3311,17 +3321,14 @@ class VerifiabilityAnalyzer {
 	 * Task order is diagnostic order, including the resource checks. */
 	public int prepareChecks(int capacity) {
 		self.collectMustCloseClasses();
-		bool hasNt = false;
-		bool hasNa = false;
-		bool hasAa = false;
-		self.hasEffectRoots(&hasNt, &hasNa, &hasAa);
-		if (!hasNt && !hasNa && !hasAa && self.mustCloseClasses.length == 0) { return 0; }
+		struct VerifiabilityRoots roots = self.effectRoots();
+		if (!roots.noThrow && !roots.noAlloc && !roots.allocArena && self.mustCloseClasses.length == 0) { return 0; }
 		self.indexCallables();
 		self.preparedGlobals.merge(self.analyzed.globalVarTypes);
 		int count = 0;
-		if (hasNt && self.nothrowRoots.length > 0) { self.noThrowTask = count; count++; }
-		if (hasNa && self.noallocRoots.length > 0) { self.noAllocTask = count; count++; }
-		if (hasAa && self.allocArenaRoots.length > 0) { self.arenaTask = count; count++; }
+		if (roots.noThrow && self.nothrowRoots.length > 0) { self.noThrowTask = count; count++; }
+		if (roots.noAlloc && self.noallocRoots.length > 0) { self.noAllocTask = count; count++; }
+		if (roots.allocArena && self.allocArenaRoots.length > 0) { self.arenaTask = count; count++; }
 		self.firstCloseTask = count;
 		if (self.mustCloseClasses.length > 0) {
 			self.computeConsumingParams();
@@ -3393,15 +3400,16 @@ class VerifiabilityAnalyzer {
 		}
 	}
 
-	private void hasEffectRoots(bool* outNt, bool* outNa, bool* outAa) {
+	private struct VerifiabilityRoots effectRoots() {
+		struct VerifiabilityRoots roots = {};
 		int index = 0;
 		while (index < self.program.declarations().length) {
 			Node decl = self.program.declarations().get(index);
 			if (decl.kind == NK_FUNCTION_DECL) {
 				if (self.analyzed.bodyReached(decl.bodyNode)) {
-					if (decl.isNothrow) { *outNt = true; }
-					if (decl.isNoalloc) { *outNa = true; }
-					if (decl.isAllocArena) { *outAa = true; }
+					if (decl.isNothrow) { roots.noThrow = true; }
+					if (decl.isNoalloc) { roots.noAlloc = true; }
+					if (decl.isAllocArena) { roots.allocArena = true; }
 				}
 			} else if (decl.kind == NK_CLASS_DECL) {
 				if (decl.isAspect) { index = index + 1; continue; }
@@ -3409,15 +3417,16 @@ class VerifiabilityAnalyzer {
 				while (m < decl.members().length) {
 					Node item = decl.members().get(m);
 					if (item.kind == NK_METHOD_DECL && self.analyzed.bodyReached(item.bodyNode)) {
-						if (item.isNothrow) { *outNt = true; }
-						if (item.isNoalloc) { *outNa = true; }
-						if (item.isAllocArena) { *outAa = true; }
+						if (item.isNothrow) { roots.noThrow = true; }
+						if (item.isNoalloc) { roots.noAlloc = true; }
+						if (item.isAllocArena) { roots.allocArena = true; }
 					}
 					m = m + 1;
 				}
 			}
 			index = index + 1;
 		}
+		return roots;
 	}
 
 	private void indexCallables() {

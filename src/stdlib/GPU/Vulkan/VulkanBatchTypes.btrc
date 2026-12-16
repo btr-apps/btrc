@@ -1,0 +1,429 @@
+//! Views of VulkanDriver.c and VulkanBatch.h records used by the batch
+//! provider. The generated functions use the host types and their native
+//! strides. Command payloads are alternative members of one C union.
+
+struct BvkObject {
+	uint32_t kind;
+	uint32_t uses;
+	uint64_t id;
+	bool destroyed;
+};
+
+struct BvkUse {
+	uint32_t writeStages;
+	uint32_t writeAccess;
+	uint32_t waitStages;
+	uint32_t visibleStages;
+	uint32_t visibleAccess;
+};
+
+struct BvkImageUse {
+	uint32_t layout;
+	uint32_t syncStages;
+	uint32_t writeAccess;
+	uint32_t waitStages;
+	uint32_t visibleStages;
+	uint32_t visibleAccess;
+};
+
+struct BtrcGpuBuffer {
+	struct BvkObject object;
+	uint64_t size;
+	struct BvkUse use;
+	uint64_t dirtyBegin;
+	uint64_t dirtyEnd;
+	uint64_t readbackLimit;
+	uint64_t writtenBegin;
+	uint64_t writtenEnd;
+	uint64_t readbackHinted;
+	uint64_t visited;
+	bool written;
+};
+
+struct BtrcGpuTexture {
+	uint32_t format;
+	struct BvkObject object;
+	struct BtrcGpuSurface* surface;
+	struct BtrcGpuTextureDescriptor descriptor;
+	uint32_t aspect;
+	uint32_t mips;
+	uint32_t layers;
+	bool foreignOwned;
+	struct BvkImageUse* uses;
+};
+
+struct BtrcGpuSurface {
+	bool holding;
+	bool outdated;
+	bool waitPending;
+	uint32_t width;
+	uint32_t height;
+	uint32_t current;
+	uint32_t imageCount;
+	uint32_t semaphoreCount;
+	uint32_t acquiredSlot;
+	uint64_t* acquireValues;
+	uint64_t* imagePresentSerial;
+	uint64_t presentSerial;
+	uint64_t lastPresentNs;
+	struct BtrcGpuTexture** images;
+};
+
+struct BtrcGpuSampler {
+	struct BvkObject object;
+};
+
+struct BtrcGpuOcclusionPool {
+	struct BvkObject object;
+	uint8_t* dirtyReset;
+	uint8_t* written;
+};
+
+struct BtrcGpuPipeline {
+	struct BvkObject object;
+	uint32_t stageCount;
+	const struct BtrcGpuShaderDescriptor* shaders[3];
+};
+
+struct BvkBindings {
+	uint64_t uniformBufferId[3];
+	uint64_t uniformOffset[3];
+	struct BtrcGpuPipeline* pipeline;
+	struct BtrcGpuBoundResource* resources;
+	uint32_t resourceCount;
+};
+
+struct BvkDispatchFields {
+	struct BvkBindings bindings;
+	uint32_t x;
+	uint32_t y;
+	uint32_t z;
+	struct BtrcGpuBuffer* indirect;
+	uint64_t offset;
+};
+
+struct BvkCopyBufferFields {
+	struct BtrcGpuBuffer* source;
+	struct BtrcGpuBuffer* destination;
+	uint64_t sourceOffset;
+	uint64_t destinationOffset;
+	uint64_t size;
+};
+
+struct BvkCopyTextureFields {
+	struct BtrcGpuTextureRegion source;
+	struct BtrcGpuTextureRegion destination;
+};
+
+struct BvkCopyTexelsFields {
+	struct BtrcGpuBuffer* buffer;
+	struct BtrcGpuTexelLayout layout;
+	struct BtrcGpuTextureRegion region;
+};
+
+struct BvkViewportFields {
+	float x;
+	float y;
+	float width;
+	float height;
+	float minDepth;
+	float maxDepth;
+};
+
+struct BvkScissorFields {
+	uint32_t x;
+	uint32_t y;
+	uint32_t width;
+	uint32_t height;
+};
+
+struct BvkStencilReferenceFields {
+	uint32_t front;
+	uint32_t back;
+};
+
+struct BvkShareFields {
+	struct BtrcGpuTexture* texture;
+	bool relinquish;
+};
+
+struct BvkOcclusionResetFields {
+	struct BtrcGpuOcclusionPool* pool;
+	uint32_t first;
+	uint32_t count;
+};
+
+struct BvkOcclusionFields {
+	struct BtrcGpuOcclusionPool* pool;
+	uint32_t slot;
+	bool precise;
+};
+
+struct BvkInputBufferFields {
+	struct BtrcGpuBuffer* buffer;
+	uint64_t offset;
+	uint32_t index;
+	uint32_t format;
+};
+
+struct BvkDrawFields {
+	struct BvkBindings bindings;
+	uint32_t count;
+	uint32_t instances;
+	uint32_t first;
+	int32_t baseVertex;
+	uint32_t firstInstance;
+	struct BtrcGpuBuffer* indirect;
+	uint64_t offset;
+	uint32_t drawCount;
+	uint32_t stride;
+	bool indexed;
+};
+
+struct BvkPresentFields {
+	struct BtrcGpuSurface* surface;
+	uint32_t damageCount;
+	struct BtrcGpuDamageRect damage[BTRC_GPU_MAX_DAMAGE_RECTS];
+};
+
+struct BvkCommandPayload {
+	struct BvkDispatchFields dispatch;
+	struct BvkCopyBufferFields copyBuffer;
+	struct BvkCopyTextureFields copyTexture;
+	struct BvkCopyTexelsFields copyTexels;
+	struct BtrcGpuTexture* mipmaps;
+	struct BtrcGpuRenderPassDescriptor* pass;
+	struct BvkViewportFields viewport;
+	struct BvkScissorFields scissor;
+	struct BvkStencilReferenceFields stencilReference;
+	float blendConstants[4];
+	struct BvkShareFields share;
+	struct BvkOcclusionResetFields occlusionReset;
+	struct BvkOcclusionFields occlusion;
+	struct BvkInputBufferFields inputBuffer;
+	struct BvkDrawFields draw;
+	struct BvkPresentFields present;
+};
+
+struct BvkCommand {
+	uint32_t kind;
+	struct BvkCommandPayload u;
+};
+
+struct BvkArenaBlock {
+	struct BvkArenaBlock* next;
+	size_t size;
+	size_t used;
+};
+
+struct BvkReadbackHint {
+	struct BtrcGpuBuffer* buffer;
+	uint64_t offset;
+	uint64_t size;
+};
+
+struct BvkChunk {
+	struct BvkChunk* next;
+	uint64_t id;
+	uint8_t* bytes;
+	uint64_t size;
+	uint64_t used;
+};
+
+struct BvkSync {
+	bool submitted;
+};
+
+struct BtrcGpuFence {
+	struct BtrcGpuDevice* device;
+	uint64_t value;
+	struct BvkSync* sync;
+	uint32_t previousSlot;
+	uint64_t previousGeneration;
+	struct BtrcGpuFence* nextFree;
+	uint32_t querySlot;
+	uint64_t queryGeneration;
+};
+
+struct BvkCommandSet {
+	void* pool;
+	void* buffer;
+};
+
+struct BvkDescriptorRequest;
+
+struct BtrcGpuBatch {
+	struct BvkCommandSet commandSet;
+	uint32_t descriptorPoolCount;
+	uint32_t descriptorPoolCapacity;
+	uint32_t framebufferCount;
+	struct BvkSync* sync;
+	struct BtrcGpuDevice* device;
+	struct BtrcGpuBatch* next;
+	struct BtrcGpuBatch* nextFree;
+	struct BvkCommand* commands;
+	uint32_t commandCount;
+	uint32_t commandCapacity;
+	struct BvkReadbackHint* readbackHints;
+	uint32_t readbackHintCount;
+	uint32_t readbackHintCapacity;
+	struct BvkArenaBlock* arena;
+	struct BvkArenaBlock* arenaCurrent;
+	struct BvkObject* inlineObjects[16];
+	struct BvkObject** objects;
+	uint32_t objectCount;
+	uint32_t objectCapacity;
+	struct BvkChunk* chunks;
+	uint32_t querySlot;
+	void* descriptorPools;
+	void* framebuffers;
+	uint64_t value;
+	struct BtrcGpuFence* submission;
+	bool submittedToQueue;
+	bool exhausted;
+};
+
+struct BvkDescriptorBindingKey {
+	uint32_t slot;
+	uint32_t kind;
+	uint64_t primary;
+	uint64_t secondary;
+	uint64_t range;
+};
+
+struct BvkDescriptorEntry {
+	uint64_t hash;
+	uint64_t layoutId;
+	uint32_t stage;
+	uint32_t bindingCount;
+	struct BvkDescriptorBindingKey bindings[BTRC_GPU_MAX_BINDING_SLOTS];
+	uint64_t lastValue;
+	bool used;
+};
+
+struct BvkPendingBuffer {
+	struct BtrcGpuBuffer* buffer;
+	uint32_t writeStages;
+	uint32_t writeAccess;
+	uint32_t readStages;
+	uint32_t readAccess;
+};
+
+struct BvkPendingImage {
+	struct BtrcGpuTexture* texture;
+	uint32_t level;
+	uint32_t slice;
+	uint32_t layout;
+	uint32_t writeStages;
+	uint32_t writeAccess;
+	uint32_t readStages;
+	uint32_t readAccess;
+};
+
+struct BvkPresentRequest {
+	struct BtrcGpuSurface* surface;
+	uint32_t damageCount;
+	struct BtrcGpuDamageRect damage[BTRC_GPU_MAX_DAMAGE_RECTS];
+};
+
+struct BvkEncoder {
+	struct BtrcGpuBatch* batch;
+	struct BtrcGpuDevice* device;
+	void* commands;
+	struct BvkPendingBuffer* pendingBuffers;
+	uint32_t pendingBufferCount;
+	uint32_t pendingBufferCapacity;
+	struct BvkPendingImage* pendingImages;
+	uint32_t pendingImageCount;
+	uint32_t pendingImageCapacity;
+	void* bufferBarriers;
+	uint32_t bufferBarrierCount;
+	void* imageBarriers;
+	uint32_t imageBarrierCount;
+	uint32_t sourceStages;
+	uint32_t destinationStages;
+	struct BtrcGpuBuffer** written;
+	uint32_t writtenCount;
+	uint32_t writtenCapacity;
+	struct BtrcGpuSurface** waits;
+	uint32_t waitCount;
+	uint32_t waitCapacity;
+	struct BvkPresentRequest* presents;
+	uint32_t presentCount;
+	uint32_t presentCapacity;
+	void* semaphores;
+	uint32_t semaphoreCapacity;
+	uint64_t* semaphoreValues;
+	uint32_t valueCapacity;
+	uint32_t* waitStages;
+	uint32_t stageCapacity;
+	uint32_t width;
+	uint32_t height;
+	uint32_t resolveMask;
+	bool exhausted;
+};
+
+struct BtrcGpuDevice {
+	struct BvkCommandSet* freeCommandSets;
+	uint32_t freeCommandSetCount;
+	uint32_t freeCommandSetCapacity;
+	void* freeDescriptorPools;
+	uint32_t freeDescriptorPoolCount;
+	uint32_t freeDescriptorPoolCapacity;
+	struct BtrcGpuFence* freeFences;
+	uint32_t freeFenceCount;
+	struct BvkSync* lastSync;
+	uint64_t lastStampEnd;
+	bool hasTimeline;
+	bool incrementalPresent;
+	struct BtrcGpuDeviceInfo info;
+	bool multiDrawIndirect;
+	bool occlusionQueryPrecise;
+	uint32_t queryFree[256];
+	uint32_t queryFreeCount;
+	struct BtrcGpuBatch* freeBatches;
+	uint32_t freeBatchCount;
+	struct BtrcGpuBatch* pendingHead;
+	struct BtrcGpuBatch* pendingTail;
+	struct BvkEncoder* encoder;
+	struct BvkChunk* freeChunks;
+	uint64_t nextObjectId;
+	uint64_t timestampMask;
+	double timestampPeriod;
+	uint64_t encodings;
+};
+
+struct BvkPassKey {
+	uint32_t colorCount;
+	uint32_t samples;
+	uint32_t colors[BTRC_GPU_MAX_COLOR_TARGETS];
+	uint32_t depth;
+	uint8_t colorLoad[BTRC_GPU_MAX_COLOR_TARGETS];
+	uint8_t colorStore[BTRC_GPU_MAX_COLOR_TARGETS];
+	uint8_t resolve[BTRC_GPU_MAX_COLOR_TARGETS];
+	uint8_t depthLoad;
+	uint8_t depthStore;
+	uint8_t stencilLoad;
+	uint8_t stencilStore;
+};
+
+struct VkClearColorValue {
+	float float32[4];
+	int32_t int32[4];
+	uint32_t uint32[4];
+};
+
+struct VkClearDepthStencilValue {
+	float depth;
+	uint32_t stencil;
+};
+
+struct VkClearValue {
+	struct VkClearColorValue color;
+	struct VkClearDepthStencilValue depthStencil;
+};
+
+struct BvkRenderTargets {
+	struct BvkPassKey key;
+	struct VkClearValue clears[2 * BTRC_GPU_MAX_COLOR_TARGETS + 1];
+};

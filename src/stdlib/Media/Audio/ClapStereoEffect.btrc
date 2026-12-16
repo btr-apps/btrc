@@ -4,6 +4,7 @@
 //! per sample. The host owns the channels, including in-place buffers.
 
 import Library.Media.Audio.ClapAbi;
+import Library.Media.Realtime.OwnedBuffer;
 
 typedef const void* ClapExtension;
 
@@ -37,6 +38,7 @@ struct ClapStereoInstance {
 	uint32_t activations;
 	double value;
 	bool started;
+	struct OwnedBufferStorage* owner;
 };
 
 @noThrow
@@ -75,10 +77,11 @@ bool clapStereoControlInfo(const struct ClapPlugin* plugin, uint32_t index, stru
 	struct ClapStereoInstance* state = clapStereoState(plugin);
 	if (state == null || index != 0u || info == null) { return false; }
 	const struct ClapStereoEffect* effect = state->definition;
-	memset(info, 0, sizeof(struct ClapParamInfo));
+	struct ClapParamInfo blank = {};
+	*info = blank;
+	Span<char> name = Span(info->name);
 	size_t length = strlen(effect->parameter);
-	if (length >= sizeof(info->name)) { return false; }
-	memcpy(info->name, effect->parameter, length);
+	if (length >= name.length || !name.copyFrom(Span(effect->parameter, length))) { return false; }
 	info->min_value = effect->minimum;
 	info->max_value = effect->maximum;
 	info->default_value = effect->initial;
@@ -139,9 +142,11 @@ uint32_t clapStereoPortCount(const struct ClapPlugin* plugin, bool input) { retu
 @noThrow
 bool clapStereoPortInfo(const struct ClapPlugin* plugin, uint32_t index, bool input, struct ClapAudioPortInfo* info) {
 	if (index != 0u || info == null) { return false; }
-	memset(info, 0, sizeof(struct ClapAudioPortInfo));
-	if (input) { memcpy(info->name, "Input", 5u); }
-	else { memcpy(info->name, "Output", 6u); }
+	struct ClapAudioPortInfo blank = {};
+	*info = blank;
+	Span<char> name = Span(info->name);
+	const char* label = input ? "Input" : "Output";
+	if (!name.copyFrom(Span(label, input ? (size_t)5 : (size_t)6))) { return false; }
 	info->flags = CLAP_AUDIO_PORT_IS_MAIN;
 	info->channel_count = 2u;
 	info->port_type = "stereo";
@@ -161,21 +166,30 @@ const void* clapStereoExtension(const struct ClapPlugin* plugin, const char* id)
 
 @noThrow
 bool clapStereoRender(const struct ClapProcess* block, uint32_t start, uint32_t end, float gain) {
+	if (block == null || start > end || end > block->frames_count) { return false; }
 	if (block->audio_outputs_count == 0u) { return true; }
-	if (block->audio_outputs == null) { return false; }
-	struct ClapAudioBuffer* output = block->audio_outputs;
-	if (output->data32 == null) { return false; }
-	const struct ClapAudioBuffer* input = block->audio_inputs;
-	if (block->audio_inputs_count == 0u) { input = null; }
-	for (uint32_t c = 0u; c < output->channel_count; c++) {
-		float* dest = output->data32[c];
+	var output = block->audio_outputs;
+	if (output == null || output->data32 == null) { return false; }
+	var input = block->audio_inputs;
+	bool connected = block->audio_inputs_count != 0u && input != null && input->data32 != null;
+	Span<float*> inputs = Span(connected ? input->data32 : (float**)null, connected ? (size_t)input->channel_count : (size_t)0);
+	Span<float*> outputs = Span(output->data32, (size_t)output->channel_count);
+	size_t first = (size_t)start;
+	size_t count = (size_t)(end - start);
+	for (size_t c = 0; c < outputs.length; c++) {
+		float* dest = outputs.getOr(c, null);
 		if (dest == null) { return false; }
-		const float* source = null;
-		if (input != null && c < input->channel_count && input->data32 != null) { source = input->data32[c]; }
+		Span<float> channel = Span(dest, (size_t)block->frames_count);
+		var target = channel.sliceOrEmpty(first, count);
+		if (target.length != count) { return false; }
+		const float* source = inputs.getOr(c, null);
 		if (source == null) {
-			for (uint32_t f = start; f < end; f++) { dest[f] = 0.0f; }
+			target.fill(0.0f);
 		} else {
-			for (uint32_t f = start; f < end; f++) { dest[f] = source[f] * gain; }
+			Span<const float> samples = Span(source, (size_t)block->frames_count);
+			var run = samples.sliceOrEmpty(first, count);
+			if (run.length != count) { return false; }
+			for (size_t f = 0; f < count; f++) { target.trySet(f, run.getOr(f, 0.0f) * gain); }
 		}
 	}
 	output->constant_mask = 0ULL;
@@ -240,7 +254,9 @@ void clapStereoIdle(const struct ClapPlugin* plugin) {}
 @noThrow
 void clapStereoDestroy(const struct ClapPlugin* plugin) {
 	struct ClapStereoInstance* state = clapStereoState(plugin);
-	if (state != null) { free(state); }
+	if (state == null) { return; }
+	var owner = state->owner;
+	OwnedBuffers.close(&owner);
 }
 
 @noThrow
@@ -249,8 +265,11 @@ const struct ClapPlugin* clapStereoCreate(const struct ClapPluginFactory* factor
 	if (descriptor == null || id == null || strcmp(id, descriptor->id) != 0) { return null; }
 	const struct ClapStereoEffect* effect = (const struct ClapStereoEffect*)factory;
 	if (effect->parameter == null || effect->level == null || effect->initial < effect->minimum || effect->initial > effect->maximum) { return null; }
-	struct ClapStereoInstance* state = (struct ClapStereoInstance*)calloc(1u, sizeof(struct ClapStereoInstance));
-	if (state == null) { return null; }
+	struct OwnedBufferStorage* owner = null;
+	if (OwnedBuffers.tryOpen((size_t)1, sizeof(struct ClapStereoInstance), &owner) != OWNED_BUFFER_OPENED) { return null; }
+	var state = (struct ClapStereoInstance*)OwnedBuffers.borrow(owner, sizeof(struct ClapStereoInstance));
+	if (state == null) { OwnedBuffers.close(&owner); return null; }
+	state->owner = owner;
 	state->definition = effect;
 	state->value = effect->initial;
 	state->plugin.desc = descriptor;

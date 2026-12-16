@@ -73,6 +73,7 @@ import Library.Interop.Callback;
 import Library.Media.Audio.RealtimeAudio;
 import Library.Media.Realtime.OwnedBuffer;
 import Library.Media.Realtime.RealtimeClock;
+import Library.Media.Realtime.RealtimeVoice;
 import Library.Media.Transport.RealtimeClipPractice;
 import Library.Media.Transport.RealtimeClipStream;
 import Library.Media.Transport.RealtimeClipTransportRuntime;
@@ -392,16 +393,15 @@ class RealtimeClip {
 	public bool tryWriteChannel(int channel, long long firstFrame, Span<const float> source) {
 		if (!self.isOpen() || channel < 0 || channel >= self._format.channels() || firstFrame < 0LL || firstFrame > self._frames || !source.isValid() || (unsigned long long)source.length > (unsigned long long)(self._frames - firstFrame)) { return false; }
 		for (size_t index = (size_t)0; index < source.length; index++) {
-			float sample = 0.0f;
-			if (!source.tryGet(index, &sample) || !isfinite(sample)) { return false; }
+			if (!isfinite(source[index])) { return false; }
 		}
 		OwnedBuffer<float>? samples = self._samples;
 		if (samples == null) { return false; }
-		for (size_t index = (size_t)0; index < source.length; index++) {
-			float sample = 0.0f;
-			if (!source.tryGet(index, &sample) || !samples.set((size_t)((long long)channel * self._frames + firstFrame) + index, sample)) { return false; }
-		}
-		return true;
+		Span<float> storage = samples.asSpan();
+		size_t offset = (size_t)channel * (size_t)self._frames + (size_t)firstFrame;
+		if (offset > storage.length) { return false; }
+		Span<float> destination = storage.sliceOrEmpty(offset, source.length);
+		return destination.length == source.length && destination.copyFrom(source);
 	}
 
 	/// Copies samples out of one channel, starting at a frame.
@@ -416,11 +416,11 @@ class RealtimeClip {
 		if (!self.isOpen() || channel < 0 || channel >= self._format.channels() || firstFrame < 0LL || firstFrame > self._frames || !destination.isValid() || (unsigned long long)destination.length > (unsigned long long)(self._frames - firstFrame)) { return false; }
 		OwnedBuffer<float>? samples = self._samples;
 		if (samples == null) { return false; }
-		for (size_t index = (size_t)0; index < destination.length; index++) {
-			float sample = 0.0f;
-			if (!samples.tryGet((size_t)((long long)channel * self._frames + firstFrame) + index, &sample) || !destination.trySet(index, sample)) { return false; }
-		}
-		return true;
+		Span<const float> storage = samples.asConstSpan();
+		size_t offset = (size_t)channel * (size_t)self._frames + (size_t)firstFrame;
+		if (offset > storage.length) { return false; }
+		Span<const float> source = storage.sliceOrEmpty(offset, destination.length);
+		return destination.length == source.length && destination.copyFrom(source);
 	}
 
 	/// Frees the samples; later calls do nothing.
@@ -1329,8 +1329,7 @@ interface IRealtimeClipTransport {
 ///     	if (!RealtimeClipTransport.render(renderer, block, inputs, outputs)) { return false; }
 ///     	size_t count = outputs.length;
 ///     	for (size_t index = 0u; index < count; index++) {
-///     		float sample = 0.0f;
-///     		if (outputs.tryGet(index, &sample)) { outputs.trySet(index, sample * 0.5f); }
+///     		outputs.trySet(index, outputs.getOr(index, 0.0f) * 0.5f);
 ///     	}
 ///     	return true;
 ///     }
@@ -1715,12 +1714,14 @@ class RealtimeClipTransport implements IRealtimeClipTransport {
 		if (!self.acceptsCommands()) { return RealtimeClipStageResult.Failed(REALTIME_CLIP_TRANSPORT_WRONG_STATE); }
 		if (clip == null || !clip.isOpen() || clip.format() != self.format()) { return RealtimeClipStageResult.Failed(REALTIME_CLIP_TRANSPORT_INVALID_ARGUMENT); }
 		unsigned long long token = 0ULL;
-		float* samples = null;
-		RealtimeClipTransportStatus status = btrcRealtimeClipTransportOwnerStageBegin(self._owner, clip.frames(), &token, &samples);
+		struct SamplePlane plane = {};
+		long long frames = clip.frames();
+		RealtimeClipTransportStatus status = btrcRealtimeClipTransportOwnerStageBegin(self._owner, frames, &token, &plane);
 		if (status != REALTIME_CLIP_TRANSPORT_OK) { return RealtimeClipStageResult.Failed(status); }
+		Span<float> samples = RealtimeSamples.span(plane);
 		for (int channel = 0; channel < self.format().channels(); channel++) {
-			float* destination = samples + (size_t)channel * (size_t)clip.frames();
-			if (!clip.tryCopyChannel(channel, 0LL, Span(destination, (size_t)clip.frames()))) {
+			Span<float> destination = samples.sliceOrEmpty((size_t)channel * (size_t)frames, (size_t)frames);
+			if (destination.length != (size_t)frames || !clip.tryCopyChannel(channel, 0LL, destination)) {
 				btrcRealtimeClipTransportOwnerStageAbort(self._owner, token);
 				return RealtimeClipStageResult.Failed(REALTIME_CLIP_TRANSPORT_FAILED);
 			}
@@ -1871,16 +1872,19 @@ class RealtimeClipTransport implements IRealtimeClipTransport {
 
 	private RealtimeClipTransportStatus queueLead(RealtimeClipToken token, RealtimeFrameRate rate, int beats, long long uniform, Vector<long long>? intervals, int gainPermille) {
 		if (!self.acceptsCommands()) { return REALTIME_CLIP_TRANSPORT_WRONG_STATE; }
-		if (token == null || rate == null || rate.framesPerSecond() != self.format().sampleRate() || beats < 1 || beats > 16 || gainPermille < 0 || gainPermille > 1000) { return REALTIME_CLIP_TRANSPORT_INVALID_ARGUMENT; }
-		long long lead[16];
+		if (token == null || rate == null || rate.framesPerSecond() != self.format().sampleRate() || beats < 1 || gainPermille < 0 || gainPermille > 1000) { return REALTIME_CLIP_TRANSPORT_INVALID_ARGUMENT; }
+		long long storage[16];
+		Span<long long> buffer = Span(storage);
+		Span<long long> lead = buffer.sliceOrEmpty((size_t)0, (size_t)beats);
+		if (lead.length != (size_t)beats) { return REALTIME_CLIP_TRANSPORT_INVALID_ARGUMENT; }
 		long long total = 0LL;
 		for (int i = 0; i < beats; i++) {
 			long long frames = intervals == null ? uniform : intervals.get(i);
 			if (frames < 1LL || frames > 9223372036854775807LL - total) { return REALTIME_CLIP_TRANSPORT_INVALID_ARGUMENT; }
 			total += frames;
-			lead[i] = frames;
+			lead.trySet((size_t)i, frames);
 		}
-		return btrcRealtimeClipTransportOwnerControl(self._owner, token.value(), BTRC_REALTIME_CLIP_TRANSPORT_COMMAND_PLAY, 0LL, 1.0, 1000, 0, 0LL, 0LL, lead, beats, gainPermille);
+		return btrcRealtimeClipTransportOwnerControl(self._owner, token.value(), BTRC_REALTIME_CLIP_TRANSPORT_COMMAND_PLAY, 0LL, 1.0, 1000, 0, 0LL, 0LL, lead, gainPermille);
 	}
 
 	/// Queues pausing the current clip at its playhead; an ended clip stays
@@ -2176,7 +2180,7 @@ class RealtimeClipTransport implements IRealtimeClipTransport {
 	private RealtimeClipTransportStatus control(RealtimeClipToken token, BtrcRealtimeClipTransportCommandKind kind, long long frame, double speed, int volumePermille, RealtimePlaybackLoop loop) {
 		if (!self.acceptsCommands()) { return REALTIME_CLIP_TRANSPORT_WRONG_STATE; }
 		if (token == null || loop == null) { return REALTIME_CLIP_TRANSPORT_INVALID_ARGUMENT; }
-		return btrcRealtimeClipTransportOwnerControl(self._owner, token.value(), kind, frame, speed, volumePermille, loop.enabled() ? 1 : 0, loop.startFrame(), loop.endFrame(), null, 0, 0);
+		return btrcRealtimeClipTransportOwnerControl(self._owner, token.value(), kind, frame, speed, volumePermille, loop.enabled() ? 1 : 0, loop.startFrame(), loop.endFrame(), Span((const long long*)null, (size_t)0), 0);
 	}
 
 	private long long clampFrame(unsigned long long frame) { return frame > 9223372036854775807ULL ? 9223372036854775807LL : (long long)frame; }

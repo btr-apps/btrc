@@ -1,6 +1,7 @@
 /* Complete typed IR model for lowering, optimization, and emission. */
 
 import Library.Core.Text.Strings;
+import Library.System.Terminal.Console;
 
 import ../generated/ast/Node.btrc;
 
@@ -254,11 +255,11 @@ class IRNode {
 		int expected = IRNode.domainOfKind(self.kind);
 		if (expected == IR_PAYLOAD_NONE) {
 			if (self.payload != null) {
-				fprintf(stderr, "internal compiler error: payload on an inline IR kind\n");
+				Console.error("internal compiler error: payload on an inline IR kind");
 				exit(1);
 			}
 		} else if (self.payload == null || self.payload.domain != expected) {
-			fprintf(stderr, "internal compiler error: IR kind/payload mismatch\n");
+			Console.error("internal compiler error: IR kind/payload mismatch");
 			exit(1);
 		}
 		return expected;
@@ -266,7 +267,7 @@ class IRNode {
 
 	public void requirePayload(int expected) {
 		if (self.payloadDomain() != expected) {
-			fprintf(stderr, "internal compiler error: wrong IR payload domain\n");
+			Console.error("internal compiler error: wrong IR payload domain");
 			exit(1);
 		}
 	}
@@ -283,7 +284,7 @@ class IRNode {
 	public Vector<IRNode> args() {
 		if (self.argsStorage != null) { return self.argsStorage; }
 		if (IRNode.sharedEmptyNodes == null) { Vector<IRNode> fresh = []; IRNode.sharedEmptyNodes = fresh; return fresh; }
-		if ((IRNode.sharedEmptyNodes?.length ?? 0) != 0) { fprintf(stderr, "internal compiler error: IRNode.sharedEmptyNodes is no longer empty; a list answered by a lazy field reader was mutated instead of written through its Mut()\n"); exit(1); }
+		if ((IRNode.sharedEmptyNodes?.length ?? 0) != 0) { Console.error("internal compiler error: IRNode.sharedEmptyNodes is no longer empty; a list answered by a lazy field reader was mutated instead of written through its Mut()"); exit(1); }
 		return IRNode.sharedEmptyNodes;
 	}
 
@@ -303,7 +304,7 @@ class IRNode {
 			if (storage != null) { return storage; }
 		}
 		if (IRNode.sharedEmptyNodes == null) { Vector<IRNode> fresh = []; IRNode.sharedEmptyNodes = fresh; return fresh; }
-		if ((IRNode.sharedEmptyNodes?.length ?? 0) != 0) { fprintf(stderr, "internal compiler error: IRNode.sharedEmptyNodes is no longer empty; a list answered by a lazy field reader was mutated instead of written through its Mut()\n"); exit(1); }
+		if ((IRNode.sharedEmptyNodes?.length ?? 0) != 0) { Console.error("internal compiler error: IRNode.sharedEmptyNodes is no longer empty; a list answered by a lazy field reader was mutated instead of written through its Mut()"); exit(1); }
 		return IRNode.sharedEmptyNodes;
 	}
 
@@ -322,7 +323,7 @@ class IRNode {
 			if (storage != null) { return storage; }
 		}
 		if (IRNode.sharedEmptyStrings == null) { Vector<string> fresh = []; IRNode.sharedEmptyStrings = fresh; return fresh; }
-		if ((IRNode.sharedEmptyStrings?.length ?? 0) != 0) { fprintf(stderr, "internal compiler error: IRNode.sharedEmptyStrings is no longer empty; a list answered by a lazy field reader was mutated instead of written through its Mut()\n"); exit(1); }
+		if ((IRNode.sharedEmptyStrings?.length ?? 0) != 0) { Console.error("internal compiler error: IRNode.sharedEmptyStrings is no longer empty; a list answered by a lazy field reader was mutated instead of written through its Mut()"); exit(1); }
 		return IRNode.sharedEmptyStrings;
 	}
 
@@ -676,7 +677,7 @@ class IRNode {
 			case IRK_LINE_MARKER: return IR_PAYLOAD_SOURCE;
 			case IRK_ASSIGN: case IRK_RETURN: return IR_PAYLOAD_VALUE_FLOW;
 			case IRK_NONE: case IRK_LITERAL: case IRK_VAR: case IRK_FUNCTION_REF: case IRK_BINOP: case IRK_COMMA_EXPR: case IRK_ADDRESS_OF: case IRK_DEREF: case IRK_EXPR_STMT: case IRK_INITIALIZER_LIST: case IRK_INVALID_EXPR: case IRK_OBJECTIVE_C_SELECTOR: case IRK_BREAK: case IRK_CONTINUE: case IRK_GOTO: return IR_PAYLOAD_NONE;
-			default: fprintf(stderr, "internal compiler error: unsupported IR kind for payload\n");
+			default: Console.error("internal compiler error: unsupported IR kind for payload");
 			exit(1);
 		}
 		return IR_PAYLOAD_NONE;
@@ -1918,7 +1919,7 @@ class IRGpuModuleRenderer {
 			case IRGPU_OP_RETURN: return "return";
 			case IRGPU_OP_DISCARD: return "discard";
 			case IRGPU_OP_SPECIALIZATION: return "specialization";
-			default: fprintf(stderr, "internal compiler error: unknown GPU opcode %d\n", op);
+			default: Console.error(f"internal compiler error: unknown GPU opcode {op}");
 			exit(1);
 		}
 		return "";

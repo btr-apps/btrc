@@ -2,6 +2,7 @@
  * (mirrors src/compiler/python/gpu/catalog.py). */
 
 import Library.Core.Text.Strings;
+import Library.System.Terminal.Console;
 
 import ../../generated/gpu/Tables.btrc;
 
@@ -61,8 +62,8 @@ class GpuType {
 	class GpuType atomicOf(string scalar) { return GpuType("atomic", scalar, 0, 0); }
 
 	public bool __eq__(GpuType? other) {
-		if ((void*)self == (void*)other) { return true; }
-		if ((void*)self == null || other == null) { return false; }
+		if (self == null) { return other == null; }
+		if (other == null) { return false; }
 		if (self.kind != other.kind || self.scalar != other.scalar || self.rows != other.rows || self.columns != other.columns || self.length != other.length || self.structName != other.structName) {
 			return false;
 		}
@@ -97,7 +98,7 @@ class GpuType {
 	public GpuType elementType() {
 		GpuType? element = self.element;
 		if (element == null) {
-			fprintf(stderr, "internal compiler error: GPU type '%s' has no element\n", self.spelling());
+			Console.error(f"internal compiler error: GPU type '{self.spelling()}' has no element");
 			exit(1);
 		}
 		return element;
@@ -273,7 +274,7 @@ class GpuCatalog {
 	private string valueName(GpuType gpuType) {
 		string spelling = gpuType.spelling();
 		if (!self.valueNames.has(spelling)) {
-			fprintf(stderr, "internal compiler error: GPU type '%s' has no source name\n", spelling);
+			Console.error(f"internal compiler error: GPU type '{spelling}' has no source name");
 			exit(1);
 		}
 		return self.valueNames.get(spelling);

@@ -51,11 +51,12 @@ import Library.GPU.Driver;
 import Library.GPU.GPUDevice;
 import Library.GPU.GPUTexture;
 import Library.Media.Image.Pixels;
+import Library.Media.Realtime.OwnedBuffer;
 
 /// Host memory for one square RGBA tile: where a worker writes a tile it
 /// derives coarser tiles from, since ring memory may be slow to read back.
 class GPUTileScratch {
-	private unsigned char* _bytes = null;
+	private OwnedBuffer<unsigned char> _bytes;
 	private int _edge;
 
 	/// Allocates room for an `edge` by `edge` tile.
@@ -64,26 +65,24 @@ class GPUTileScratch {
 	/// @throws when the edge is not positive or memory runs out
 	public GPUTileScratch(int edge) {
 		if (edge <= 0) { throw f"GPUTileScratch needs a positive edge, not {edge}"; }
+		unsigned long long count = (unsigned long long)edge * (unsigned long long)edge * 4ULL;
+		if (count > (unsigned long long)(size_t)(-1)) { throw "GPU tile exceeds host address space"; }
 		self._edge = edge;
-		self._bytes = (unsigned char*)malloc((size_t)edge * (size_t)edge * (size_t)4);
-		if (self._bytes == null) { throw f"GPUTileScratch of {edge} x {edge} texels is out of memory"; }
+		self._bytes = new OwnedBuffer<unsigned char>((size_t)count);
+		if (!self._bytes.opened()) { throw f"GPUTileScratch of {edge} x {edge} texels is out of memory"; }
 	}
 
 	/// The largest tile edge it holds.
 	public int edge { get { return self._edge; } }
 
-	/// For GPUTileTarget: the first byte.
-	public unsigned char* driverBytes() { return self._bytes; }
-
-	/// Frees the memory. Idempotent.
-	public void close() {
-		if (self._bytes != null) {
-			free(self._bytes);
-			self._bytes = null;
-		}
+	/// Borrows all RGBA rows until the scratch tile closes.
+	public Span<unsigned char> asSpan() {
+		if (!self._bytes.opened()) { throw "GPU tile scratch is closed"; }
+		return self._bytes.asSpan();
 	}
 
-	public void __del__() { self.close(); }
+	/// Frees the memory. Idempotent.
+	public void close() { self._bytes.close(); }
 }
 
 /// Where a worker writes one tile: a span of the device's upload ring, or a
@@ -91,7 +90,7 @@ class GPUTileScratch {
 /// its top-left corner. One target serves one tile at a time and is reused,
 /// so the steady path allocates nothing. Owned by one thread at a time.
 class GPUTileTarget {
-	private unsigned char* _bytes = null;
+	private GPUTileScratch? _scratch = null;
 	private int _pitch = 0;
 	private int _edge = 0;
 	private bool _span = false;
@@ -103,7 +102,7 @@ class GPUTileTarget {
 	public GPUTileTarget() {}
 
 	/// Whether it is open on a span or a scratch tile.
-	public bool isOpen { get { return self._bytes != null; } }
+	public bool isOpen { get { return self._span || self._scratch != null; } }
 
 	/// Whether it writes into the upload ring.
 	public bool isSpan { get { return self._span; } }
@@ -118,19 +117,23 @@ class GPUTileTarget {
 	/// @param pool the pool the tile is for
 	/// @throws when the target is open or the ring cannot grow
 	public void openSpan(GPUTilePool pool) {
-		if (self._bytes != null) { throw "GPUTileTarget is already open"; }
-		BtrcGpuTextureRegion region = pool.driverRegion(0, pool.tileSize, pool.tileSize);
+		if (self.isOpen) { throw "GPUTileTarget is already open"; }
+		self.reserveRing(pool.driverDevice(), pool.driverRegion(0, pool.tileSize, pool.tileSize));
+		self._edge = pool.tileSize;
+	}
+
+	private void reserveRing(BtrcGpuDevice* device, BtrcGpuTextureRegion region) {
 		BtrcGpuError error = GPUDriver.noError();
-		BtrcGpuDevice* device = pool.driverDevice();
 		BtrcGpuUploadSpan span;
 		BtrcGpuTexelLayout layout;
-		unsigned char* bytes = (unsigned char*)btrc_gpu_upload_reserve_texture(device, &region, &span, &layout, &error);
-		if (bytes == null) { throw GPUDriver.describe(error); }
+		if (btrc_gpu_upload_reserve_texture(device, &region, &span, &layout, &error) == null) { throw GPUDriver.describe(error); }
+		if (span.size > (unsigned long long)(size_t)(-1) || layout.bytesPerRow > 2147483647u) {
+			btrc_gpu_upload_cancel(device, &span);
+			throw "GPU tile exceeds host address space";
+		}
 		self._ring = span;
 		self._layout = layout;
-		self._bytes = bytes;
-		self._pitch = (int)self._layout.bytesPerRow;
-		self._edge = pool.tileSize;
+		self._pitch = (int)layout.bytesPerRow;
 		self._span = true;
 		self._device = device;
 	}
@@ -141,13 +144,13 @@ class GPUTileTarget {
 	/// @param pool the pool the tile is for
 	/// @throws when the target is open or the scratch is too small
 	public void openScratch(GPUTileScratch scratch, GPUTilePool pool) {
-		if (self._bytes != null) { throw "GPUTileTarget is already open"; }
+		if (self.isOpen) { throw "GPUTileTarget is already open"; }
 		if (scratch.edge < pool.tileSize) { throw f"GPUTileScratch of {scratch.edge} texels cannot hold a tile of {pool.tileSize}"; }
-		self._bytes = scratch.driverBytes();
+		scratch.asSpan();
+		self._device = pool.driverDevice();
+		self._scratch = scratch;
 		self._pitch = pool.tileSize * 4;
 		self._edge = pool.tileSize;
-		self._span = false;
-		self._device = pool.driverDevice();
 	}
 
 	/// Moves a scratch tile's `extent` into a span of the ring, so the commit
@@ -156,33 +159,38 @@ class GPUTileTarget {
 	/// @param pool the pool the tile is for
 	/// @param extent the content's packed size
 	public void stageInRing(GPUTilePool pool, int extent) {
-		if (self._bytes == null) { throw "GPUTileTarget is not open"; }
+		if (!self.isOpen) { throw "GPUTileTarget is not open"; }
 		if (self._span) { return; }
-		unsigned char* from = self._bytes;
-		int fromPitch = self._pitch;
-		self._bytes = null;
-		self.openSpan(pool);
 		int width = GPUTilePool.extentWidth(extent);
 		int height = GPUTilePool.extentHeight(extent);
-		for (int row = 0; row < height; row++) { memcpy(self._bytes + (size_t)row * (size_t)self._pitch, from + (size_t)row * (size_t)fromPitch, (size_t)width * (size_t)4); }
+		if (self._edge != pool.tileSize || self._device != pool.driverDevice()) { throw "GPU tile belongs to a different pool"; }
+		self.stageScratch(pool.driverRegion(0, self._edge, self._edge), width, height);
 	}
 
-	/// For GPUTilePool.commit: the open span and its layout, consumed.
-	public bool driverTakeSpan(BtrcGpuUploadSpan* span, BtrcGpuTexelLayout* layout) {
-		if (self._bytes == null || !self._span) { return false; }
-		*span = self._ring;
-		*layout = self._layout;
-		self._bytes = null;
+	private void stageScratch(BtrcGpuTextureRegion region, int width, int height) {
+		var scratch = self._scratch;
+		if (scratch == null || width < 1 || height < 1 || width > self._edge || height > self._edge) { throw "Invalid GPU scratch tile extent"; }
+		var source = scratch.asSpan();
+		size_t stride = (size_t)self._pitch;
+		self.reserveRing(self._device, region);
+		self._scratch = null;
+		try {
+			GPUDriver.copyRows(self.pixels(), (size_t)self._pitch, source, stride, (size_t)width * (size_t)4, height);
+		} catch (string failure) {
+			self.cancel();
+			throw failure;
+		}
+	}
+
+	/// Consumes the open tile. A direct scratch commit reserves only its content.
+	public void driverCommit(BtrcGpuDevice* device, BtrcGpuTextureRegion region) {
+		if (!self.isOpen || device != self._device || region.width > (uint32_t)self._edge || region.height > (uint32_t)self._edge) { throw "Invalid GPU tile target"; }
+		if (!self._span) { self.stageScratch(region, (int)region.width, (int)region.height); }
+		BtrcGpuUploadSpan span = self._ring;
+		BtrcGpuTexelLayout layout = self._layout;
 		self._span = false;
-		return true;
-	}
-
-	/// For GPUTilePool.commit: the rows of a scratch target, consumed.
-	public unsigned char* driverTakeScratch() {
-		if (self._span) { return null; }
-		unsigned char* bytes = self._bytes;
-		self._bytes = null;
-		return bytes;
+		BtrcGpuError error = GPUDriver.noError();
+		if (!btrc_gpu_upload_commit_texture(device, &span, &layout, &region, &error)) { throw GPUDriver.describe(error); }
 	}
 
 	/// Row pitch in bytes.
@@ -191,17 +199,24 @@ class GPUTileTarget {
 	/// Gives the target back without copying anything: a span returns to
 	/// the ring. Idempotent.
 	public void cancel() {
-		if (self._bytes != null && self._span) {
+		if (self._span) {
 			BtrcGpuUploadSpan span = self._ring;
 			btrc_gpu_upload_cancel(self._device, &span);
 		}
-		self._bytes = null;
+		self._scratch = null;
 		self._span = false;
 	}
 
-	private unsigned char* row(int y) {
-		if (self._bytes == null) { throw "GPUTileTarget is not open"; }
-		return self._bytes + (size_t)y * (size_t)self._pitch;
+	private Span<unsigned char> pixels() {
+		if (self._span) { return Span((unsigned char*)self._ring.bytes, (size_t)self._ring.size); }
+		var scratch = self._scratch;
+		if (scratch == null) { throw "GPUTileTarget is not open"; }
+		return scratch.asSpan().slice((size_t)0, (size_t)self._pitch * (size_t)self._edge);
+	}
+
+	private Span<unsigned char> row(int y) {
+		if (y < 0 || y >= self._edge) { throw "GPU tile row out of bounds"; }
+		return self.pixels().slice((size_t)y * (size_t)self._pitch, (size_t)self._edge * (size_t)4);
 	}
 
 	/// The content size of a `width` by `height` image fitted inside the tile
@@ -230,13 +245,15 @@ class GPUTileTarget {
 	public Bytes record(int extent) {
 		int width = GPUTilePool.extentWidth(extent);
 		int height = GPUTilePool.extentHeight(extent);
-		if (self._bytes == null || width <= 0 || height <= 0 || width > self._edge || height > self._edge) { throw "GPUTileTarget.record needs an open target and an extent inside it"; }
+		if (!self.isOpen || width <= 0 || height <= 0 || width > self._edge || height > self._edge) { throw "GPUTileTarget.record needs an open target and an extent inside it"; }
+		long long count = 4LL + (long long)width * (long long)height * 4LL;
+		if (count > 2147483646LL) { throw "GPU tile record exceeds the size of Bytes"; }
 		var out = Bytes();
+		out.reserve((int)count);
 		out.appendU16BE(width);
 		out.appendU16BE(height);
 		for (int y = 0; y < height; y++) {
-			unsigned char* line = self.row(y);
-			for (int x = 0; x < width * 4; x++) { out.append((int)line[x]); }
+			out.appendSpan(self.row(y).slice((size_t)0, (size_t)width * (size_t)4));
 		}
 		return out;
 	}
@@ -247,15 +264,12 @@ class GPUTileTarget {
 	/// @returns the content's packed extent, or 0 when the record does not
 	/// fit this tile or is malformed
 	public int writeRecord(Bytes record) {
-		if (self._bytes == null || record.length < 4) { return 0; }
+		if (!self.isOpen || record.length < 4) { return 0; }
 		int width = record.readU16BE(0);
 		int height = record.readU16BE(2);
-		if (width <= 0 || height <= 0 || width > self._edge || height > self._edge || record.length != 4 + width * height * 4) { return 0; }
-		for (int y = 0; y < height; y++) {
-			unsigned char* line = self.row(y);
-			int base = 4 + y * width * 4;
-			for (int x = 0; x < width * 4; x++) { line[x] = (unsigned char)record.get(base + x); }
-		}
+		if (width <= 0 || height <= 0 || width > self._edge || height > self._edge || (long long)record.length != 4LL + (long long)width * (long long)height * 4LL) { return 0; }
+		size_t rowBytes = (size_t)width * (size_t)4;
+		GPUDriver.copyRows(self.pixels(), (size_t)self._pitch, record.asConstSpan().sliceFrom((size_t)4), rowBytes, rowBytes, height);
 		return GPUTilePool.extent(width, height);
 	}
 
@@ -270,7 +284,7 @@ class GPUTileTarget {
 			int fittedExtent = self.fitted(image.width, image.height);
 			return self.fill(GPUTilePool.extentWidth(fittedExtent), GPUTilePool.extentHeight(fittedExtent), 0, 0, 0, 0);
 		}
-		return self.writePixels(image.data, image.width * 4, image.width, image.height);
+		return self.writePixels(image.asConstSpan(), image.width * 4, image.width, image.height);
 	}
 
 	/// Scales the content of another target into this one, fitted with its
@@ -280,12 +294,21 @@ class GPUTileTarget {
 	/// @param source the target holding the source tile
 	/// @param sourceExtent the source content's packed size
 	/// @returns this content's packed extent
-	public int writeScaled(GPUTileTarget source, int sourceExtent) { return self.writePixels(source.row(0), source.pitch, GPUTilePool.extentWidth(sourceExtent), GPUTilePool.extentHeight(sourceExtent)); }
+	public int writeScaled(GPUTileTarget source, int sourceExtent) {
+		int width = GPUTilePool.extentWidth(sourceExtent);
+		int height = GPUTilePool.extentHeight(sourceExtent);
+		if (width < 1 || height < 1 || width > source.edge || height > source.edge) { throw "Invalid GPU source tile extent"; }
+		return self.writePixels(source.pixels(), source.pitch, width, height);
+	}
 
-	private int writePixels(unsigned char* source, int sourcePitch, int sourceWidth, int sourceHeight) {
+	private int writePixels(Span<const unsigned char> source, int sourcePitch, int sourceWidth, int sourceHeight) {
 		int fittedExtent = self.fitted(sourceWidth, sourceHeight);
 		int width = GPUTilePool.extentWidth(fittedExtent);
 		int height = GPUTilePool.extentHeight(fittedExtent);
+		if (sourceWidth == width && sourceHeight == height) {
+			GPUDriver.copyRows(self.pixels(), (size_t)self._pitch, source, (size_t)sourcePitch, (size_t)width * (size_t)4, height);
+			return fittedExtent;
+		}
 		/* Each target texel covers a footprint of source texels; up to four
 		 * samples a side are averaged, spread evenly over it. */
 		int footprintX = sourceWidth / width;
@@ -297,7 +320,7 @@ class GPUTileTarget {
 		int samples = samplesX * samplesY;
 		for (int y = 0; y < height; y++) {
 			int originY = (int)(((long long)y * (long long)sourceHeight) / (long long)height);
-			unsigned char* out = self.row(y);
+			var out = self.row(y);
 			for (int x = 0; x < width; x++) {
 				int originX = (int)(((long long)x * (long long)sourceWidth) / (long long)width);
 				int red = 0;
@@ -307,18 +330,18 @@ class GPUTileTarget {
 				for (int sy = 0; sy < samplesY; sy++) {
 					int py = originY + sy * strideY;
 					if (py >= sourceHeight) { py = sourceHeight - 1; }
-					unsigned char* line = source + (size_t)py * (size_t)sourcePitch;
+					size_t line = (size_t)py * (size_t)sourcePitch;
 					for (int sx = 0; sx < samplesX; sx++) {
 						int px = originX + sx * strideX;
 						if (px >= sourceWidth) { px = sourceWidth - 1; }
-						unsigned char* texel = line + (size_t)px * (size_t)4;
+						var texel = source.slice(line + (size_t)px * (size_t)4, (size_t)4);
 						red += (int)texel[0];
 						green += (int)texel[1];
 						blue += (int)texel[2];
 						alpha += (int)texel[3];
 					}
 				}
-				unsigned char* texelOut = out + (size_t)x * (size_t)4;
+				var texelOut = out.slice((size_t)x * (size_t)4, (size_t)4);
 				texelOut[0] = (unsigned char)(red / samples);
 				texelOut[1] = (unsigned char)(green / samples);
 				texelOut[2] = (unsigned char)(blue / samples);
@@ -341,8 +364,7 @@ class GPUTileTarget {
 		if (width < 1 || height < 1 || width > self._edge || height > self._edge) { throw f"GPUTileTarget fill of {width} x {height} does not fit a tile of {self._edge}"; }
 		unsigned int packed = (unsigned int)red | ((unsigned int)green << 8) | ((unsigned int)blue << 16) | ((unsigned int)alpha << 24);
 		for (int y = 0; y < height; y++) {
-			unsigned char* out = self.row(y);
-			for (int x = 0; x < width; x++) { memcpy(out + (size_t)x * (size_t)4, &packed, (size_t)4); }
+			self.row(y).reinterpret<unsigned int>().slice((size_t)0, (size_t)width).fill(packed);
 		}
 		return GPUTilePool.extent(width, height);
 	}
@@ -358,12 +380,14 @@ class GPUTileTarget {
 	/// @param green the green channel, 0 to 255
 	/// @param blue the blue channel, 0 to 255
 	public void fillRect(int x, int y, int width, int height, int red, int green, int blue) {
-		int right = x + width > self._edge ? self._edge : x + width;
-		int bottom = y + height > self._edge ? self._edge : y + height;
+		if (width <= 0 || height <= 0 || x >= self._edge || y >= self._edge) { return; }
+		int left = x < 0 ? 0 : x;
+		int right = (long long)x + (long long)width > (long long)self._edge ? self._edge : x + width;
+		int bottom = (long long)y + (long long)height > (long long)self._edge ? self._edge : y + height;
+		if (right <= left) { return; }
 		unsigned int packed = (unsigned int)red | ((unsigned int)green << 8) | ((unsigned int)blue << 16) | (255u << 24);
 		for (int rowIndex = y < 0 ? 0 : y; rowIndex < bottom; rowIndex++) {
-			unsigned char* out = self.row(rowIndex);
-			for (int column = x < 0 ? 0 : x; column < right; column++) { memcpy(out + (size_t)column * (size_t)4, &packed, (size_t)4); }
+			self.row(rowIndex).reinterpret<unsigned int>().slice((size_t)left, (size_t)(right - left)).fill(packed);
 		}
 	}
 
@@ -374,7 +398,8 @@ class GPUTileTarget {
 	/// @param y the row
 	/// @returns the texel
 	public unsigned int texel(int x, int y) {
-		unsigned char* at = self.row(y) + (size_t)x * (size_t)4;
+		if (x < 0 || x >= self._edge) { throw "GPU tile column out of bounds"; }
+		var at = self.row(y).slice((size_t)x * (size_t)4, (size_t)4);
 		return ((unsigned int)at[0] << 24) | ((unsigned int)at[1] << 16) | ((unsigned int)at[2] << 8) | (unsigned int)at[3];
 	}
 
@@ -560,18 +585,7 @@ class GPUTilePool {
 			target.cancel();
 			throw f"GPUTilePool commit of {width} x {height} into slot {slot} does not fit a tile of {self._tileSize} in {self._capacity}";
 		}
-		BtrcGpuTextureRegion region = self.driverRegion(slot, width, height);
-		BtrcGpuError error = GPUDriver.noError();
-		BtrcGpuUploadSpan span;
-		BtrcGpuTexelLayout layout;
-		if (target.driverTakeSpan(&span, &layout)) {
-			if (!btrc_gpu_upload_commit_texture(self.driverDevice(), &span, &layout, &region, &error)) { throw GPUDriver.describe(error); }
-			return;
-		}
-		int pitch = target.pitch;
-		unsigned char* rows = target.driverTakeScratch();
-		if (rows == null) { throw "GPUTilePool commit of a target that is not open"; }
-		if (!btrc_gpu_upload_texture(self.driverDevice(), &region, (const void*)rows, (unsigned long long)pitch, 0ULL, &error)) { throw GPUDriver.describe(error); }
+		target.driverCommit(self.driverDevice(), self.driverRegion(slot, width, height));
 	}
 
 	/// Releases the texture array. Idempotent; safe while submitted work

@@ -1,0 +1,120 @@
+//! The socket worker owns the captured RGBA and a single output buffer.
+//! It can encode before entering the managed runtime. The pixel hash covers
+//! the original RGBA bytes, independent of PNG filters and block framing.
+
+@noThrow
+unsigned int btrcShimScreenshotBytes(int width, int height) {
+	// Bound both the queued copy and the complete PNG on 32-bit targets.
+	if (width <= 0 || height <= 0 || width > 16384 || height > 16384) { return 0U; }
+	return (unsigned int)width * (unsigned int)height * 4U;
+}
+
+@noThrow
+unsigned int btrcShimPngSize(int width, int height) {
+	unsigned int pixels = btrcShimScreenshotBytes(width, height);
+	if (pixels == 0U) { return 0U; }
+	unsigned int filtered = pixels + (unsigned int)height;
+	// A stored block carries 65535 = 255 * 257 bytes. Both divisors
+	// fit even the bootstrap compiler's smallest target int.
+	unsigned int blocks = 1U + (filtered - 1U) / 255U / 257U;
+	// Signature, IHDR, IDAT and IEND framing, zlib header and Adler-32.
+	return 8U + 25U + 12U + 12U + 6U + 5U * blocks + filtered;
+}
+
+@noThrow
+void btrcShimPngWord(unsigned char* dst, unsigned int value) {
+	dst[0] = (unsigned char)(value >> 24U);
+	dst[1] = (unsigned char)(value >> 16U);
+	dst[2] = (unsigned char)(value >> 8U);
+	dst[3] = (unsigned char)value;
+}
+
+@noThrow
+void btrcShimPngCrcTable(unsigned int* table) {
+	for (unsigned int i = 0U; i < 256U; i++) {
+		unsigned int value = i;
+		for (int bit = 0; bit < 8; bit++) {
+			value = (value >> 1U) ^ ((value & 1U) != 0U ? 0xEDB88320U : 0U);
+		}
+		table[i] = value;
+	}
+}
+
+// A PNG chunk protects the type and payload, excluding the length.
+@noThrow
+void btrcShimPngChunk(unsigned char* chunk, unsigned int tag, unsigned int length, const unsigned int* table) {
+	btrcShimPngWord(chunk, length);
+	btrcShimPngWord(chunk + 4U, tag);
+	unsigned int crc = 0xFFFFFFFFU;
+	for (unsigned int i = 4U; i < length + 8U; i++) {
+		crc = (crc >> 8U) ^ table[(crc ^ (unsigned int)chunk[i]) & 255U];
+	}
+	btrcShimPngWord(chunk + 8U + length, ~crc);
+}
+
+// Emit stored DEFLATE blocks. A block can end anywhere in a row, including
+// immediately after its filter byte. Only the row cursor crosses blocks.
+@noThrow
+unsigned long long btrcShimPngScanlines(unsigned char* dst, const unsigned char* rgba, unsigned int stride, unsigned int height) {
+	unsigned int remaining = (stride + 1U) * height;
+	unsigned int rowLeft = 0U;
+	unsigned int pixel = 0U;
+	unsigned int a = 1U;
+	unsigned int b = 0U;
+	unsigned long long hash = 14695981039346656037ULL;
+	dst[0] = 0x78U;
+	dst[1] = 0x01U;
+	dst = dst + 2U;
+	while (remaining > 0U) {
+		unsigned int length = remaining > 65535U ? 65535U : remaining;
+		remaining -= length;
+		dst[0] = (unsigned char)(remaining == 0U ? 1U : 0U);
+		dst[1] = (unsigned char)length;
+		dst[2] = (unsigned char)(length >> 8U);
+		dst[3] = (unsigned char)(~length);
+		dst[4] = (unsigned char)((~length) >> 8U);
+		dst = dst + 5U;
+		for (unsigned int i = 0U; i < length; i++) {
+			unsigned int value = 0U;
+			if (rowLeft == 0U) {
+				rowLeft = stride; // filter 0
+			} else {
+				value = (unsigned int)rgba[pixel];
+				pixel++;
+				rowLeft--;
+				hash = (hash ^ (unsigned long long)value) * 1099511628211ULL;
+			}
+			dst[i] = (unsigned char)value;
+			a += value;
+			if (a >= 65521U) { a -= 65521U; }
+			b += a;
+			if (b >= 65521U) { b -= 65521U; }
+		}
+		dst = dst + length;
+	}
+	btrcShimPngWord(dst, (b << 16U) | a);
+	return hash;
+}
+
+@noThrow
+bool btrcShimEncodePng(unsigned char* png, unsigned int size, const unsigned char* rgba, int width, int height, unsigned long long* hash) {
+	if (size == 0U || size != btrcShimPngSize(width, height)) { return false; }
+	unsigned int table[256];
+	btrcShimPngCrcTable(table);
+	btrcShimPngWord(png, 0x89504E47U);
+	btrcShimPngWord(png + 4U, 0x0D0A1A0AU);
+
+	unsigned char* header = png + 8U;
+	btrcShimPngWord(header + 8U, (unsigned int)width);
+	btrcShimPngWord(header + 12U, (unsigned int)height);
+	btrcShimPngWord(header + 16U, 0x08060000U); // 8-bit RGBA
+	header[20] = 0U;
+	btrcShimPngChunk(header, 0x49484452U, 13U, table); // IHDR
+
+	unsigned char* data = header + 25U;
+	unsigned int length = size - 8U - 25U - 12U - 12U;
+	*hash = btrcShimPngScanlines(data + 8U, rgba, (unsigned int)width * 4U, (unsigned int)height);
+	btrcShimPngChunk(data, 0x49444154U, length, table); // IDAT
+	btrcShimPngChunk(data + 12U + length, 0x49454E44U, 0U, table); // IEND
+	return true;
+}

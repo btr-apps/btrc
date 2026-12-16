@@ -498,7 +498,10 @@ class ExpressionTypeResolver {
 		 * conditional has the wider type, as the reference compiler's
 		 * assignment-compatibility choice gives it. */
 		Node chosen = trueType;
-		if (self.classUpcastTarget(falseType, trueType, a, operators)) { chosen = trueType; }
+		// A literal has static storage. Choosing the pointer arm keeps the
+		// conditional borrowed regardless of which arm holds the literal.
+		if (StringConstant.isNode(node.trueExpr) && operators.isCStringPointer(canonicalFalse)) { chosen = falseType; }
+		else if (self.classUpcastTarget(falseType, trueType, a, operators)) { chosen = trueType; }
 		else if (self.classUpcastTarget(trueType, falseType, a, operators)) { chosen = falseType; }
 		else if (!trueIsNullable && falseIsNullable && canonicalTrue != null && canonicalFalse != null && canonicalTrue.base == canonicalFalse.base && operators.genericArgsEqual(canonicalTrue.genericArgs(), canonicalFalse.genericArgs())) { chosen = falseType; }
 		Node? canonicalChosen = SemanticTypeSystem.resolveOuterTypedefType(chosen, a.typedefTable);
@@ -1102,6 +1105,9 @@ class ExpressionTypeResolver {
 				}
 				Node? resolvedSpanOt = ot == null ? null : SemanticTypeSystem.resolveTypedefType(ot, a.typedefTable);
 				if (resolvedSpanOt != null && resolvedSpanOt.base == "Span" && resolvedSpanOt.genericArgs().length > 0) {
+					if (method == "getOr") {
+						return SemanticTypeSystem.spanValueType(resolvedSpanOt.genericArgs().get(0), a.typedefTable);
+					}
 					if (method == "length") {
 						return SemanticTypeSystem.primitive("size_t");
 					}
@@ -1114,7 +1120,7 @@ class ExpressionTypeResolver {
 					if (method == "compare") {
 						return SemanticTypeSystem.primitive("int");
 					}
-					if (method == "slice" || method == "sliceFrom" || method == "trySlice" || method == "trySliceFrom") {
+					if (SemanticTypeSystem.isSpanSlice(method)) {
 						return resolvedSpanOt;
 					}
 					if (method == "asBytes") {

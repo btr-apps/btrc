@@ -1,0 +1,336 @@
+//! A cloud session owns a fixed queue of notifications and a separate set
+//! of active byte ranges. CfExecute and CfDisconnectSyncRoot may reenter
+//! the session. Both calls must run outside the notification lock.
+
+@noThrow int cloudUnit(const void* path, int index);
+@noThrow void cloudSeparator(void* path, int index);
+@noThrow long long cloudToken(int reserve);
+@noThrow void cloudSignalSet(int* pair, int ready);
+@noThrow void* memset(void* buffer, int value, size_t bytes);
+
+enum { FETCH = 1, CANCEL, CLOSED, RENAMED, DELETED, RESCAN };
+enum { CLOUD_SLOTS = 64, CLOUD_PATH_LIMIT = 4096, CLOUD_ID_LIMIT = 4096 };
+
+struct CloudEvent {
+	long long fileId;
+	long long token;
+	long long transferKey;
+	long long requestKey;
+	long long pid;
+	long long offset;
+	long long length;
+	long long size;
+	int kind;
+	int flags;
+	int identityLength;
+	char path[CLOUD_PATH_LIMIT];
+	char previous[CLOUD_PATH_LIMIT];
+	char image[CLOUD_PATH_LIMIT];
+	char identity[CLOUD_ID_LIMIT];
+};
+
+struct CloudPending {
+	long long token;
+	long long transfer;
+	long long request;
+	long long next;
+	long long end;
+	long long size;
+};
+
+@noThrow int pthread_mutex_lock(void* lock);
+@noThrow int pthread_mutex_unlock(void* lock);
+@noThrow int cloudSubmit(long long connection, const struct CloudPending* pending, const char* data, long long length);
+@noThrow int cloudDisconnectRoot(long long connection);
+
+struct CloudQueue {
+	void* lock;
+	int signal[2];
+	int head;
+	int count;
+	bool rescan;
+	bool closing;
+	bool connected;
+	struct CloudEvent events[CLOUD_SLOTS];
+	struct CloudEvent current;
+	struct CloudPending active[CLOUD_SLOTS];
+};
+
+@noThrow
+bool cloudValidPath(void* path, int start) {
+	int component = start;
+	for (int index = start; ; index++) {
+		int c = cloudUnit(path, index);
+		if (c == '/') {
+			cloudSeparator(path, index);
+			c = 92;
+		}
+		if (c == 0 || c == 92) {
+			if (index == component) { return false; }
+			int last = cloudUnit(path, index - 1);
+			if (last == '.' || last == ' ') { return false; }
+			if (c == 0) { return true; }
+			component = index + 1;
+		} else if (c < 32 || c == ':' || c == '*' || c == '?' || c == 34 || c == '<' || c == '>' || c == '|') {
+			return false;
+		}
+	}
+}
+
+@noThrow
+bool cloudRootPath(void* root) {
+	int drive = cloudUnit(root, 0);
+	if (!((drive >= 'A' && drive <= 'Z') || (drive >= 'a' && drive <= 'z')) || cloudUnit(root, 1) != ':') {
+		return false;
+	}
+	int separator = cloudUnit(root, 2);
+	if (separator != 92 && separator != '/') { return false; }
+	cloudSeparator(root, 2);
+	return cloudValidPath(root, 3);
+}
+
+@noThrow
+bool cloudRelative(char* path) {
+	for (int i = 0; path[i] != 0; i++) {
+		if (path[i] == 92) { path[i] = '/'; }
+	}
+	return path[0] != 0;
+}
+
+@noThrow
+bool cloudRootIdentity(const char* identity, int length) {
+	return identity != null && length >= 1 && length <= 65536;
+}
+
+@noThrow
+long long cloudPlaceholderTime(const char* identity, int length, long long size, long long seconds, int directory) {
+	if (identity == null || length < 1 || length > CLOUD_ID_LIMIT || size < 0LL || (directory != 0 && size != 0LL)) {
+		return -1LL;
+	}
+	if (seconds < -11644473600LL || seconds > 922337203685LL - 11644473600LL) { return -1LL; }
+	return (seconds + 11644473600LL) * 10000000LL;
+}
+
+@noThrow
+struct CloudPending* cloudFind(struct CloudQueue* queue, long long token) {
+	for (int i = 0; i < CLOUD_SLOTS; i++) {
+		if (queue->active[i].token == token) { return &queue->active[i]; }
+	}
+	return null;
+}
+
+// A single rescan covers lost notifications. Keep the descriptor readable
+// from the first pending event through the last event or rescan.
+@noThrow
+void cloudPush(struct CloudQueue* queue, const struct CloudEvent* event) {
+	if (queue->count == 0 && !queue->rescan) { cloudSignalSet(queue->signal, 1); }
+	if (event == null || queue->count == CLOUD_SLOTS) {
+		queue->rescan = true;
+		return;
+	}
+	int slot = queue->head + queue->count;
+	if (slot >= CLOUD_SLOTS) { slot -= CLOUD_SLOTS; }
+	queue->events[slot] = *event;
+	queue->count++;
+}
+
+// Transfers are page aligned except at EOF.
+@noThrow
+void cloudPages(struct CloudPending* part) {
+	part->next = part->next & ~4095LL;
+	if (part->end >= part->size || part->end > 9223372036854775807LL - 4095LL) {
+		part->end = part->size;
+	} else {
+		part->end = (part->end + 4095LL) & ~4095LL;
+		if (part->end > part->size) { part->end = part->size; }
+	}
+}
+
+@noThrow
+bool cloudEnqueue(struct CloudQueue* queue, struct CloudEvent* event, const struct CloudPending* part) {
+	if (queue->count == CLOUD_SLOTS) { return false; }
+	struct CloudPending* slot = cloudFind(queue, 0LL);
+	if (slot == null) { return false; }
+	*slot = *part;
+	slot->token = cloudToken(1);
+	event->kind = FETCH;
+	event->token = slot->token;
+	event->offset = part->next;
+	event->length = part->end - part->next;
+	cloudPush(queue, event);
+	return true;
+}
+
+// Retire each overlapping token before reissuing either edge. Reuse of a
+// later slot must never cause a new token to be cancelled in the same pass.
+@noThrow
+int cloudCancel(struct CloudQueue* queue, struct CloudEvent* event, const struct CloudPending* cut,
+		bool valid, struct CloudPending* failed) {
+	long long frontier = cloudToken(0);
+	int failures = 0;
+	event->flags = 0;
+	for (int i = 0; i < CLOUD_SLOTS; i++) {
+		struct CloudPending old = queue->active[i];
+		if (old.token == 0LL || old.token >= frontier || old.transfer != cut->transfer ||
+			old.request != cut->request || old.next >= cut->end || old.end <= cut->next) { continue; }
+		queue->active[i].token = 0LL;
+		long long through = old.next;
+		if (old.next < cut->next) {
+			struct CloudPending left = old;
+			left.end = cut->next;
+			cloudPages(&left);
+			through = left.end;
+			if (!valid || !cloudEnqueue(queue, event, &left)) {
+				failed[failures] = left;
+				failures++;
+			}
+		}
+		if (cut->end < old.end) {
+			struct CloudPending right = old;
+			right.next = cut->end;
+			cloudPages(&right);
+			if (right.next < through) { right.next = through; }
+			if (right.next < right.end && (!valid || !cloudEnqueue(queue, event, &right))) {
+				failed[failures] = right;
+				failures++;
+			}
+		}
+	}
+	return failures;
+}
+
+@noThrow
+int cloudRoute(struct CloudQueue* queue, struct CloudEvent* event, bool valid, struct CloudPending* failed) {
+	int kind = event->kind;
+	struct CloudPending part = {};
+	if (kind == FETCH || kind == CANCEL) {
+		if (event->offset < 0LL) { return 0; }
+		if (event->length == -1LL && event->size > event->offset) { event->length = event->size - event->offset; }
+		if (event->length <= 0LL || event->offset > 9223372036854775807LL - event->length) { return 0; }
+		part.transfer = event->transferKey;
+		part.request = event->requestKey;
+		part.next = event->offset;
+		part.end = event->offset + event->length;
+		part.size = event->size;
+	}
+	if (kind == FETCH) {
+		cloudPages(&part);
+		if (queue->closing || !valid || part.end <= part.next || !cloudEnqueue(queue, event, &part)) {
+			if (part.end <= part.next) { part.end = event->offset + event->length; }
+			failed[0] = part;
+			return 1;
+		}
+	} else if (!queue->closing) {
+		cloudPush(queue, valid ? event : null);
+		if (kind == CANCEL) { return cloudCancel(queue, event, &part, valid, failed); }
+	}
+	return 0;
+}
+
+@noThrow
+void cloudReceive(struct CloudQueue* queue, long long connection, struct CloudEvent* event, bool valid) {
+	// Each active range can split into at most two failed transfers.
+	struct CloudPending failed[CLOUD_SLOTS * 2];
+	pthread_mutex_lock(queue->lock);
+	int failures = cloudRoute(queue, event, valid, failed);
+	pthread_mutex_unlock(queue->lock);
+	for (int i = 0; i < failures; i++) {
+		struct CloudPending* part = &failed[i];
+		cloudSubmit(connection, part, null, part->end - part->next);
+	}
+}
+
+@noThrow
+bool cloudNext(struct CloudQueue* queue) {
+	pthread_mutex_lock(queue->lock);
+	bool signalled = queue->count != 0 || queue->rescan;
+	bool ready = false;
+	while (queue->count > 0) {
+		struct CloudEvent* event = &queue->events[queue->head];
+		queue->head++;
+		if (queue->head == CLOUD_SLOTS) { queue->head = 0; }
+		queue->count--;
+		if (event->kind != FETCH || cloudFind(queue, event->token) != null) {
+			queue->current = *event;
+			ready = true;
+			break;
+		}
+	}
+	if (!ready && queue->rescan) {
+		memset(&queue->current, 0, sizeof(struct CloudEvent));
+		queue->current.kind = RESCAN;
+		queue->current.pid = -1LL;
+		queue->rescan = false;
+		ready = true;
+	}
+	if (signalled && queue->count == 0 && !queue->rescan) { cloudSignalSet(queue->signal, 0); }
+	pthread_mutex_unlock(queue->lock);
+	return ready;
+}
+
+@noThrow
+bool cloudBeginTransfer(struct CloudQueue* queue, long long token, long long offset, const char* data, int length,
+		struct CloudPending* pending) {
+	if (token == 0LL || data == null || length <= 0 || (offset & 4095LL) != 0LL) { return false; }
+	struct CloudPending* slot = cloudFind(queue, token);
+	if (slot == null || offset != slot->next || (long long)length > slot->end - offset ||
+		((length & 4095) != 0 && (long long)length != slot->size - offset)) { return false; }
+	*pending = *slot;
+	return true;
+}
+
+// Snapshot the request before submitting bytes. A cancellation during
+// submission may retire its token or replace either edge.
+@noThrow
+bool cloudTransfer(struct CloudQueue* queue, long long connection, long long token, long long offset,
+		const char* data, int length) {
+	struct CloudPending pending = {};
+	pthread_mutex_lock(queue->lock);
+	bool ready = queue->connected && cloudBeginTransfer(queue, token, offset, data, length, &pending);
+	pthread_mutex_unlock(queue->lock);
+	if (!ready || cloudSubmit(connection, &pending, data, (long long)length) == 0) { return false; }
+	pthread_mutex_lock(queue->lock);
+	struct CloudPending* slot = cloudFind(queue, token);
+	bool current = slot != null && slot->next == pending.next;
+	if (current) { slot->next += (long long)length; }
+	pthread_mutex_unlock(queue->lock);
+	return current;
+}
+
+@noThrow
+bool cloudComplete(struct CloudQueue* queue, long long connection, long long token, int status) {
+	if (token == 0LL) { return false; }
+	pthread_mutex_lock(queue->lock);
+	struct CloudPending* slot = cloudFind(queue, token);
+	if (!queue->connected || slot == null || (status == 0) != (slot->next == slot->end)) {
+		pthread_mutex_unlock(queue->lock);
+		return false;
+	}
+	struct CloudPending pending = *slot;
+	slot->token = 0LL;
+	pthread_mutex_unlock(queue->lock);
+	return status == 0 || cloudSubmit(connection, &pending, null, pending.end - pending.next) != 0;
+}
+
+// The callback context remains live on failure. A rescan recovers changes
+// that arrived while callbacks were paused for disconnect.
+@noThrow
+int cloudDisconnect(struct CloudQueue* queue, long long connection) {
+	pthread_mutex_lock(queue->lock);
+	if (!queue->connected) {
+		pthread_mutex_unlock(queue->lock);
+		return 0;
+	}
+	queue->closing = true;
+	pthread_mutex_unlock(queue->lock);
+	int status = cloudDisconnectRoot(connection);
+	pthread_mutex_lock(queue->lock);
+	if (status < 0) {
+		queue->closing = false;
+		cloudPush(queue, null);
+	} else {
+		queue->connected = false;
+	}
+	pthread_mutex_unlock(queue->lock);
+	return status < 0 ? status : 0;
+}

@@ -17,8 +17,8 @@
 
 /* --- FileSystem and FileIdentity --- */
 
-static int btrc_wos_errno_from_win32(DWORD error) {
-    switch (error) {
+static int winStatusError(int status) {
+    switch (status) {
         case ERROR_FILE_NOT_FOUND:
         case ERROR_PATH_NOT_FOUND:
         case ERROR_INVALID_DRIVE:
@@ -43,13 +43,33 @@ static int btrc_wos_errno_from_win32(DWORD error) {
     }
 }
 
-int __btrc_win_path_exists(const char *path) {
-    if (path == NULL) return 0;
-    wchar_t *wide = NULL;
-    if (btrcWinLongPath(path, &wide) != 0 && btrcWinWide(path, &wide) != 0) return 0;
-    DWORD attrs = GetFileAttributesW(wide);
-    free(wide);
-    return attrs != INVALID_FILE_ATTRIBUTES ? 1 : 0;
+static int winOpenRelative(void *parent, const char *name, bool removing, void **child) {
+    return btrcWinOpenAt(parent, name, removing ? BTRC_WIN_PURPOSE_REMOVE : BTRC_WIN_PURPOSE_LIST,
+        0, removing ? BTRC_WIN_SHAPE_ANY : BTRC_WIN_SHAPE_DIRECTORY, NULL, child);
+}
+
+static HANDLE winNewFile(const unsigned short *path) {
+    HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_NEW,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    return file == INVALID_HANDLE_VALUE ? NULL : file;
+}
+
+static HANDLE winFollowFile(const unsigned short *path) {
+    HANDLE file = CreateFileW(path, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+        OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    return file == INVALID_HANDLE_VALUE ? NULL : file;
+}
+
+static int winCrtStat(const char *path, const unsigned short *wide,
+        int *mode, long long *size, long long *modified) {
+    struct _stat64 st;
+    errno = 0;
+    if ((wide ? _wstat64(wide, &st) : _stat64(path, &st)) != 0) return errno ? errno : EINVAL;
+    *mode = (int)st.st_mode;
+    *size = (long long)st.st_size;
+    *modified = (long long)st.st_mtime;
+    return 0;
 }
 
 int __btrc_win_describe_stream(FILE *handle, long long *fields) {
@@ -58,35 +78,6 @@ int __btrc_win_describe_stream(FILE *handle, long long *fields) {
 
 int __btrc_win_fs_check_private(void *handle, int require_protected) {
     return btrcWinCheckPrivate(handle, require_protected);
-}
-
-int __btrc_win_fs_chmod_path(const char *path, int mode) {
-    if (path == NULL) {
-        errno = EINVAL;
-        return -1;
-    }
-    wchar_t *wide = NULL;
-    int status = btrcWinLongPath(path, &wide);
-    if (status != 0) {
-        errno = status > 0 ? btrc_wos_errno_from_win32((DWORD)status) : EINVAL;
-        return -1;
-    }
-    DWORD attrs = GetFileAttributesW(wide);
-    if (attrs == INVALID_FILE_ATTRIBUTES) {
-        errno = btrc_wos_errno_from_win32(GetLastError());
-        free(wide);
-        return -1;
-    }
-    DWORD next = (mode & 0200) != 0
-        ? (attrs & ~((DWORD)FILE_ATTRIBUTE_READONLY))
-        : (attrs | (DWORD)FILE_ATTRIBUTE_READONLY);
-    if (next != attrs && !SetFileAttributesW(wide, next)) {
-        errno = btrc_wos_errno_from_win32(GetLastError());
-        free(wide);
-        return -1;
-    }
-    free(wide);
-    return 0;
 }
 
 int __btrc_win_fs_close(void *handle) {
@@ -156,24 +147,6 @@ char *__btrc_win_fs_message(int code) {
     return btrcWinMessage(code);
 }
 
-int __btrc_win_fs_mkdir_path(const char *path, int mode) {
-    (void)mode;
-    if (path == NULL) {
-        errno = EINVAL;
-        return -1;
-    }
-    wchar_t *wide = NULL;
-    int status = btrcWinLongPath(path, &wide);
-    if (status != 0) {
-        errno = status > 0 ? btrc_wos_errno_from_win32((DWORD)status) : EINVAL;
-        return -1;
-    }
-    int ok = CreateDirectoryW(wide, NULL) ? 0 : -1;
-    if (ok != 0) errno = btrc_wos_errno_from_win32(GetLastError());
-    free(wide);
-    return ok;
-}
-
 int __btrc_win_fs_open_at(void *parent, const char *name, int purpose, int disposition,
         int shape, void *descriptor, void **handle) {
     return btrcWinOpenAt(parent, name, purpose, disposition, shape, descriptor, handle);
@@ -229,136 +202,8 @@ int __btrc_win_fs_read_link(const char *path, char **target) {
     return btrcWinReadLink(path, target);
 }
 
-char *__btrc_win_fs_real_path_dup(const char *path) {
-    if (path == NULL || path[0] == '\0') return NULL;
-    void *handle = NULL;
-    if (btrcWinOpenPath(path, BTRC_WIN_PURPOSE_INSPECT, 0, NULL, &handle) == 0) {
-        char *final_path = NULL;
-        int status = btrcWinFinalPath(handle, &final_path);
-        btrcWinClose(handle);
-        if (status == 0 && final_path != NULL) return final_path;
-    }
-    char *full = NULL;
-    if (btrcWinFullPath(path, &full) == 0 && full != NULL) {
-        wchar_t *wide = NULL;
-        if (btrcWinLongPath(full, &wide) == 0) {
-            DWORD attrs = GetFileAttributesW(wide);
-            free(wide);
-            if (attrs != INVALID_FILE_ATTRIBUTES) return full;
-        }
-        btrcWinFree(full);
-    }
-    return NULL;
-}
-
-static int btrc_wos_remove_recursive_at(void *parent_handle, const char *name) {
-    void *child = NULL;
-    int status = btrcWinOpenAt(parent_handle, name, BTRC_WIN_PURPOSE_REMOVE, 0, BTRC_WIN_SHAPE_ANY, NULL, &child);
-    if (status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND) return 0;
-    if (status != 0) return -1;
-    long long fields[BTRC_WIN_FIELD_COUNT];
-    memset(fields, 0, sizeof(fields));
-    if (btrcWinDescribeHandle(child, fields) != 0) {
-        btrcWinClose(child);
-        return -1;
-    }
-    int result = 0;
-    if (fields[BTRC_WIN_FIELD_KIND] == BTRC_WIN_KIND_DIRECTORY) {
-        void *cursor = btrcWinDirectoryOpen(child);
-        if (cursor == NULL) {
-            btrcWinClose(child);
-            return -1;
-        }
-        for (;;) {
-            char *entry_name = NULL;
-            int next_status = btrcWinDirectoryNext(cursor, &entry_name);
-            if (next_status != 0) { result = -1; break; }
-            if (entry_name == NULL) break;
-            result = btrc_wos_remove_recursive_at(child, entry_name);
-            btrcWinFree(entry_name);
-            if (result != 0) break;
-        }
-        btrcWinDirectoryClose(cursor);
-    }
-    if (result == 0 && btrcWinDelete(child, 1) != 0) result = -1;
-    btrcWinClose(child);
-    return result;
-}
-
-int __btrc_win_fs_remove_recursive_path(const char *path) {
-    if (path == NULL || path[0] == '\0') return -1;
-    char *full = NULL;
-    int status = btrcWinFullPath(path, &full);
-    if (status != 0 || full == NULL) return -1;
-    int root_len = btrcWinRootLength(full);
-    if (root_len <= 0 || full[root_len] == '\0') {
-        btrcWinFree(full);
-        return -1;
-    }
-    void *current = NULL;
-    int consumed = 0;
-    status = btrcWinOpenRoot(full, &current, &consumed);
-    if (status != 0) {
-        btrcWinFree(full);
-        return -1;
-    }
-    const char *cursor = full + consumed;
-    while (*cursor != '\0') {
-        while (*cursor == '\\' || *cursor == '/') cursor++;
-        if (*cursor == '\0') break;
-        const char *next = cursor;
-        while (*next != '\0' && *next != '\\' && *next != '/') next++;
-        const char *tail = next;
-        while (*tail == '\\' || *tail == '/') tail++;
-        size_t len = (size_t)(next - cursor);
-        char *part = (char *)malloc(len + 1u);
-        if (part == NULL) {
-            btrcWinClose(current);
-            btrcWinFree(full);
-            return -1;
-        }
-        memcpy(part, cursor, len);
-        part[len] = '\0';
-        if (*tail == '\0') {
-            int deleted = btrc_wos_remove_recursive_at(current, part);
-            free(part);
-            btrcWinClose(current);
-            btrcWinFree(full);
-            return deleted;
-        }
-        void *child = NULL;
-        status = btrcWinOpenAt(current, part, BTRC_WIN_PURPOSE_LIST, 0, BTRC_WIN_SHAPE_DIRECTORY, NULL, &child);
-        free(part);
-        btrcWinClose(current);
-        if (status != 0) {
-            btrcWinFree(full);
-            return (status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND) ? 0 : -1;
-        }
-        current = child;
-        cursor = next;
-    }
-    btrcWinClose(current);
-    btrcWinFree(full);
-    return -1;
-}
-
 int __btrc_win_fs_rename_at(void *handle, void *directory, const char *name, int replace) {
     return btrcWinRenameAt(handle, directory, name, replace);
-}
-
-int __btrc_win_fs_rename_path(const char *source, const char *destination) {
-    if (source == NULL || destination == NULL) return -1;
-    wchar_t *wide_src = NULL;
-    wchar_t *wide_dst = NULL;
-    if (btrcWinLongPath(source, &wide_src) != 0) return -1;
-    if (btrcWinLongPath(destination, &wide_dst) != 0) {
-        free(wide_src);
-        return -1;
-    }
-    int ok = MoveFileExW(wide_src, wide_dst, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) ? 0 : -1;
-    free(wide_src);
-    free(wide_dst);
-    return ok;
 }
 
 int __btrc_win_fs_reserve_temporary_directory(const char *template_path, char **path) {
@@ -373,150 +218,12 @@ int __btrc_win_fs_same_name(const char *left, const char *right) {
     return btrcWinSameName(left, right);
 }
 
-int __btrc_win_fs_stat_pair(const char *path, int *found_out, int *mode_out,
-        long long *size_out, int *uid_out, int *gid_out, long long *mtime_out,
-        int *err_out, int *link_found_out, int *link_mode_out, int *link_err_out) {
-    int ok = 0;
-    int stat_err = EINVAL;
-    int stat_mode = 0;
-    long long stat_size = 0LL;
-    long long stat_mtime = 0LL;
-    if (path != NULL) {
-        wchar_t *wide = NULL;
-        int path_status = btrcWinLongPath(path, &wide);
-        if (path_status == 0 && wide != NULL) {
-            HANDLE followed = CreateFileW(
-                wide,
-                FILE_READ_ATTRIBUTES,
-                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                NULL,
-                OPEN_EXISTING,
-                FILE_FLAG_BACKUP_SEMANTICS,
-                NULL);
-            if (followed != INVALID_HANDLE_VALUE) {
-                long long stat_fields[BTRC_WIN_FIELD_COUNT];
-                memset(stat_fields, 0, sizeof(stat_fields));
-                if (btrcWinDescribeHandle((void *)followed, stat_fields) == 0) {
-                    ok = 1;
-                    stat_err = 0;
-                    stat_mode = (int)stat_fields[BTRC_WIN_FIELD_MODE];
-                    stat_size = stat_fields[BTRC_WIN_FIELD_SIZE];
-                    stat_mtime = stat_fields[BTRC_WIN_FIELD_MODIFIED_SECONDS];
-                }
-                CloseHandle(followed);
-            } else {
-                DWORD open_err = GetLastError();
-                struct _stat64 st;
-                errno = 0;
-                if (_wstat64(wide, &st) == 0) {
-                    ok = 1;
-                    stat_err = 0;
-                    stat_mode = (int)st.st_mode;
-                    stat_size = (long long)st.st_size;
-                    stat_mtime = (long long)st.st_mtime;
-                } else {
-                    stat_err = btrc_wos_errno_from_win32(open_err);
-                }
-            }
-            free(wide);
-        } else {
-            struct _stat64 st;
-            errno = 0;
-            if (_stat64(path, &st) == 0) {
-                ok = 1;
-                stat_err = 0;
-                stat_mode = (int)st.st_mode;
-                stat_size = (long long)st.st_size;
-                stat_mtime = (long long)st.st_mtime;
-            } else {
-                stat_err = path_status > 0
-                    ? btrc_wos_errno_from_win32((DWORD)path_status)
-                    : (errno != 0 ? errno : EINVAL);
-            }
-        }
-    }
-    *found_out = ok;
-    *err_out = ok ? 0 : stat_err;
-    *mode_out = ok ? stat_mode : 0;
-    *size_out = ok ? stat_size : 0LL;
-    *uid_out = 0;
-    *gid_out = 0;
-    *mtime_out = ok ? stat_mtime : 0LL;
-
-    void *handle = NULL;
-    int status = path == NULL ? BTRC_WIN_STATUS_INVALID
-        : btrcWinOpenPath(path, BTRC_WIN_PURPOSE_INSPECT, 0, NULL, &handle);
-    if (status != 0) {
-        *link_found_out = 0;
-        *link_mode_out = 0;
-        *link_err_out = status > 0 ? btrc_wos_errno_from_win32((DWORD)status) : EINVAL;
-        return ok;
-    }
-    long long fields[BTRC_WIN_FIELD_COUNT];
-    memset(fields, 0, sizeof(fields));
-    status = btrcWinDescribeHandle(handle, fields);
-    btrcWinClose(handle);
-    if (status != 0) {
-        *link_found_out = 0;
-        *link_mode_out = 0;
-        *link_err_out = EINVAL;
-        return ok;
-    }
-    *link_found_out = 1;
-    *link_err_out = 0;
-    *link_mode_out = (int)fields[BTRC_WIN_FIELD_MODE];
-    if (fields[BTRC_WIN_FIELD_KIND] == BTRC_WIN_KIND_SYMLINK) {
-        *mode_out = ok ? *mode_out : (int)fields[BTRC_WIN_FIELD_MODE];
-    }
-    return ok;
-}
-
 int __btrc_win_fs_temporary_root(char **path) {
     return btrcWinTemporaryRoot(path);
 }
 
 long long __btrc_win_fs_ticks(void) {
     return btrcWinTicks();
-}
-
-int __btrc_win_fs_unlink_path(const char *path) {
-    if (path == NULL) {
-        errno = EINVAL;
-        return -1;
-    }
-    wchar_t *wide = NULL;
-    int status = btrcWinLongPath(path, &wide);
-    if (status != 0) {
-        errno = status > 0 ? btrc_wos_errno_from_win32((DWORD)status) : EINVAL;
-        return -1;
-    }
-    DWORD attrs = GetFileAttributesW(wide);
-    if (attrs == INVALID_FILE_ATTRIBUTES) {
-        errno = btrc_wos_errno_from_win32(GetLastError());
-        free(wide);
-        return -1;
-    }
-    if ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0 && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) == 0) {
-        errno = EISDIR;
-        free(wide);
-        return -1;
-    }
-    BOOL removed = (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0
-        ? RemoveDirectoryW(wide)
-        : DeleteFileW(wide);
-    if (!removed) {
-        DWORD error = GetLastError();
-        if (error == ERROR_ACCESS_DENIED && (attrs & FILE_ATTRIBUTE_READONLY) != 0) {
-            SetFileAttributesW(wide, attrs & ~((DWORD)FILE_ATTRIBUTE_READONLY));
-            removed = (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0
-                ? RemoveDirectoryW(wide)
-                : DeleteFileW(wide);
-            if (!removed) error = GetLastError();
-        }
-        if (!removed) errno = btrc_wos_errno_from_win32(error);
-    }
-    free(wide);
-    return removed ? 0 : -1;
 }
 
 int __btrc_win_fs_unlock(void *handle) {
@@ -529,34 +236,6 @@ int __btrc_win_fs_valid_component(const char *name) {
 
 int __btrc_win_fs_write_all(void *handle, const char *data, int count) {
     return btrcWinWriteAll(handle, data, count);
-}
-
-int __btrc_win_fs_write_temp_and_replace(const char *path, const char *candidate,
-        const char *data, int total) {
-    wchar_t *wide = NULL;
-    if (btrcWinLongPath(candidate, &wide) != 0) return 0;
-    HANDLE file = CreateFileW(
-        wide, GENERIC_WRITE, 0, NULL, CREATE_NEW,
-        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
-    free(wide);
-    if (file == INVALID_HANDLE_VALUE) return 0;
-    void *handle = (void *)file;
-    if (total > 0 && btrcWinWriteAll(handle, data, total) != 0) {
-        btrcWinDelete(handle, 1);
-        btrcWinClose(handle);
-        return 0;
-    }
-    if (btrcWinFlush(handle) != 0) {
-        btrcWinDelete(handle, 1);
-        btrcWinClose(handle);
-        return 0;
-    }
-    btrcWinClose(handle);
-    if (__btrc_win_fs_rename_path(candidate, path) != 0) {
-        __btrc_win_fs_unlink_path(candidate);
-        return 0;
-    }
-    return 1;
 }
 
 /* --- Platform and Locale --- */
@@ -770,930 +449,114 @@ size_t __btrc_win_preferred_languages(char *buf, size_t cap) {
 
 /* --- Executable resolution, PipeProcess, and BackgroundProcess --- */
 
-static wchar_t *btrc_wos_proc_utf8_to_wide(const char *utf8) {
-    if (utf8 == NULL) return NULL;
-    int needed = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8, -1, NULL, 0);
-    if (needed <= 0) return NULL;
-    wchar_t *wide = (wchar_t *)malloc((size_t)needed * sizeof(wchar_t));
-    if (wide == NULL) return NULL;
-    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8, -1, wide, needed) != needed) {
-        free(wide);
-        return NULL;
-    }
-    return wide;
+/* Shared runtime launch services lend only the PATH view to the policy.
+ * The packed block owns it until winDiscardLaunch. */
+static unsigned short *winEnvironment(char **overrides, size_t count, char **unsets,
+        size_t unset_count, const unsigned short **path) {
+    __btrc_windows_launch_options_t options = {0};
+    options.environment_overrides_utf8 = overrides;
+    options.override_count = count;
+    options.environment_unsets_utf8 = unsets;
+    options.unset_count = unset_count;
+    struct BtrcWindowsEnvironment environment = {0};
+    if (btrc_wos_environment_build(&options, &environment, NULL) != 0) return NULL;
+    *path = environment.path;
+    return environment.block;
 }
 
-static char *btrc_wos_proc_wide_to_utf8(const wchar_t *wide) {
-    if (wide == NULL) return NULL;
-    int needed = WideCharToMultiByte(CP_UTF8, 0, wide, -1, NULL, 0, NULL, NULL);
-    if (needed <= 0) return NULL;
-    char *utf8 = (char *)malloc((size_t)needed);
-    if (utf8 == NULL) return NULL;
-    if (WideCharToMultiByte(CP_UTF8, 0, wide, -1, utf8, needed, NULL, NULL) != needed) {
-        free(utf8);
-        return NULL;
-    }
-    return utf8;
+static char *winWideToUtf8(const unsigned short *name) {
+    return btrc_wos_startup_utf8(name, NULL);
 }
 
-static int btrc_wos_proc_wide_eq_i(const wchar_t *a, size_t a_len, const wchar_t *b, size_t b_len) {
-    if (a_len != b_len) return 0;
-    for (size_t i = 0; i < a_len; i++) {
-        if (towlower((wint_t)a[i]) != towlower((wint_t)b[i])) return 0;
-    }
-    return 1;
+/* The spawn lock in btrc_wos_spawn covers the only inheritable copies. */
+static HANDLE winChannel(int stream, bool suppress) {
+    DWORD which = stream == 0 ? STD_INPUT_HANDLE : stream == 1 ? STD_OUTPUT_HANDLE : STD_ERROR_HANDLE;
+    HANDLE channel = suppress ? btrc_wos_null(stream != 0) : btrc_wos_parent_stream(which, stream != 0);
+    return channel == INVALID_HANDLE_VALUE ? NULL : channel;
 }
 
-static int btrc_wos_proc_wide_cmp_i(const wchar_t *a, const wchar_t *b) {
-    while (*a != 0 && *b != 0) {
-        wint_t ca = towlower((wint_t)*a);
-        wint_t cb = towlower((wint_t)*b);
-        if (ca != cb) return ca < cb ? -1 : 1;
-        a++;
-        b++;
-    }
-    return *a == *b ? 0 : (*a == 0 ? -1 : 1);
+static bool winMakePipe(HANDLE *reader, HANDLE *writer) {
+    HANDLE input = NULL, output = NULL;
+    if (!CreatePipe(&input, &output, NULL, 0)) return false;
+    *reader = input;
+    *writer = output;
+    return true;
 }
 
-static int btrc_wos_proc_env_cmp(const void *lhs, const void *rhs) {
-    const wchar_t *a = *(const wchar_t *const *)lhs;
-    const wchar_t *b = *(const wchar_t *const *)rhs;
-    return btrc_wos_proc_wide_cmp_i(a, b);
+static HANDLE winErrorLog(const unsigned short *path) {
+    HANDLE file = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+        CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    return file == INVALID_HANDLE_VALUE ? NULL : file;
 }
 
-static size_t btrc_wos_proc_env_name_len(const wchar_t *entry) {
-    const wchar_t *eq = wcschr(entry, L'=');
-    if (eq == entry && entry[0] == L'=') eq = wcschr(entry + 1, L'=');
-    return eq != NULL ? (size_t)(eq - entry) : wcslen(entry);
+static int winWrite(HANDLE handle, const char *bytes, int count) {
+    DWORD written = 0;
+    return WriteFile(handle, bytes, (DWORD)count, &written, NULL) ? (int)written : -1;
 }
 
-static int btrc_wos_proc_file_exists_not_dir(const wchar_t *path) {
-    DWORD attr = GetFileAttributesW(path);
-    return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) == 0;
+static int winPeek(HANDLE handle) {
+    DWORD available = 0;
+    if (PeekNamedPipe(handle, NULL, 0, NULL, &available, NULL)) return available != 0;
+    DWORD reason = GetLastError();
+    return reason == ERROR_BROKEN_PIPE || reason == ERROR_PIPE_NOT_CONNECTED ? -1 : -2;
 }
 
-static wchar_t *btrc_wos_proc_dup_wide(const wchar_t *s) {
-    size_t n = wcslen(s);
-    wchar_t *copy = (wchar_t *)malloc((n + 1u) * sizeof(wchar_t));
-    if (copy != NULL) memcpy(copy, s, (n + 1u) * sizeof(wchar_t));
-    return copy;
-}
-
-static wchar_t *btrc_wos_proc_build_env_block(
-        char **env_overrides, int env_count, char **env_unsets, int unset_count,
-        wchar_t **out_path, wchar_t **out_pathext) {
-    if (out_path != NULL) *out_path = NULL;
-    if (out_pathext != NULL) *out_pathext = NULL;
-
-    wchar_t **unsets_w = NULL;
-    if (unset_count > 0 && env_unsets != NULL) {
-        unsets_w = (wchar_t **)calloc((size_t)unset_count, sizeof(wchar_t *));
-        if (unsets_w == NULL) return NULL;
-        for (int i = 0; i < unset_count; i++) {
-            unsets_w[i] = btrc_wos_proc_utf8_to_wide(env_unsets[i]);
-            if (unsets_w[i] == NULL) {
-                for (int j = 0; j < i; j++) free(unsets_w[j]);
-                free(unsets_w);
-                return NULL;
-            }
-        }
-    }
-
-    wchar_t **overrides_w = NULL;
-    if (env_count > 0 && env_overrides != NULL) {
-        overrides_w = (wchar_t **)calloc((size_t)env_count, sizeof(wchar_t *));
-        if (overrides_w == NULL) {
-            for (int j = 0; j < unset_count; j++) free(unsets_w[j]);
-            free(unsets_w);
-            return NULL;
-        }
-        for (int i = 0; i < env_count; i++) {
-            overrides_w[i] = btrc_wos_proc_utf8_to_wide(env_overrides[i]);
-            if (overrides_w[i] == NULL) {
-                for (int j = 0; j < i; j++) free(overrides_w[j]);
-                free(overrides_w);
-                for (int j = 0; j < unset_count; j++) free(unsets_w[j]);
-                free(unsets_w);
-                return NULL;
-            }
-        }
-    }
-
-    size_t cap = 64u;
-    size_t count = 0u;
-    wchar_t **entries = (wchar_t **)calloc(cap, sizeof(wchar_t *));
-    if (entries == NULL) {
-        for (int j = 0; j < env_count; j++) free(overrides_w[j]);
-        free(overrides_w);
-        for (int j = 0; j < unset_count; j++) free(unsets_w[j]);
-        free(unsets_w);
-        return NULL;
-    }
-
-    LPWCH raw_env = GetEnvironmentStringsW();
-    if (raw_env != NULL) {
-        const wchar_t *p = raw_env;
-        while (*p != 0) {
-            size_t len = wcslen(p);
-            size_t name_len = btrc_wos_proc_env_name_len(p);
-            int drop = 0;
-            for (int i = 0; i < unset_count; i++) {
-                if (btrc_wos_proc_wide_eq_i(p, name_len, unsets_w[i], wcslen(unsets_w[i]))) { drop = 1; break; }
-            }
-            if (!drop) {
-                for (int i = 0; i < env_count; i++) {
-                    if (btrc_wos_proc_wide_eq_i(p, name_len, overrides_w[i], btrc_wos_proc_env_name_len(overrides_w[i]))) { drop = 1; break; }
-                }
-            }
-            if (!drop) {
-                if (count == cap) {
-                    cap *= 2u;
-                    wchar_t **grown = (wchar_t **)realloc(entries, cap * sizeof(wchar_t *));
-                    if (grown == NULL) break;
-                    entries = grown;
-                }
-                wchar_t *dup = btrc_wos_proc_dup_wide(p);
-                if (dup != NULL) entries[count++] = dup;
-            }
-            p += len + 1u;
-        }
-        FreeEnvironmentStringsW(raw_env);
-    }
-
-    for (int i = 0; i < env_count; i++) {
-        if (count == cap) {
-            cap *= 2u;
-            wchar_t **grown = (wchar_t **)realloc(entries, cap * sizeof(wchar_t *));
-            if (grown == NULL) break;
-            entries = grown;
-        }
-        entries[count++] = overrides_w[i];
-        overrides_w[i] = NULL;
-    }
-    free(overrides_w);
-    for (int i = 0; i < unset_count; i++) free(unsets_w[i]);
-    free(unsets_w);
-
-    if (count > 1u) qsort(entries, count, sizeof(wchar_t *), btrc_wos_proc_env_cmp);
-
-    size_t total_units = 2u;
-    for (size_t i = 0; i < count; i++) {
-        total_units += wcslen(entries[i]) + 1u;
-        size_t name_len = btrc_wos_proc_env_name_len(entries[i]);
-        if (out_path != NULL && *out_path == NULL && btrc_wos_proc_wide_eq_i(entries[i], name_len, L"PATH", 4u)) {
-            const wchar_t *eq = wcschr(entries[i], L'=');
-            if (eq != NULL) *out_path = btrc_wos_proc_dup_wide(eq + 1);
-        }
-        if (out_pathext != NULL && *out_pathext == NULL && btrc_wos_proc_wide_eq_i(entries[i], name_len, L"PATHEXT", 7u)) {
-            const wchar_t *eq = wcschr(entries[i], L'=');
-            if (eq != NULL) *out_pathext = btrc_wos_proc_dup_wide(eq + 1);
-        }
-    }
-
-    wchar_t *block = (wchar_t *)calloc(total_units, sizeof(wchar_t));
-    if (block != NULL) {
-        size_t pos = 0u;
-        for (size_t i = 0; i < count; i++) {
-            size_t len = wcslen(entries[i]);
-            memcpy(block + pos, entries[i], (len + 1u) * sizeof(wchar_t));
-            pos += len + 1u;
-        }
-        block[pos] = 0;
-    }
-    for (size_t i = 0; i < count; i++) free(entries[i]);
-    free(entries);
-    return block;
-}
-
-static wchar_t *btrc_wos_proc_try_extensions(const wchar_t *candidate, const wchar_t *path_ext) {
-    if (btrc_wos_proc_file_exists_not_dir(candidate)) {
-        DWORD full_len = GetFullPathNameW(candidate, 0, NULL, NULL);
-        if (full_len > 0) {
-            wchar_t *full = (wchar_t *)malloc((size_t)full_len * sizeof(wchar_t));
-            if (full != NULL && GetFullPathNameW(candidate, full_len, full, NULL) > 0) return full;
-            free(full);
-        }
-        return btrc_wos_proc_dup_wide(candidate);
-    }
-    const wchar_t *exts = (path_ext != NULL && path_ext[0] != 0) ? path_ext : L".COM;.EXE;.BAT;.CMD";
-    size_t base_len = wcslen(candidate);
-    const wchar_t *p = exts;
-    while (*p != 0) {
-        while (*p == L';') p++;
-        if (*p == 0) break;
-        const wchar_t *end = wcschr(p, L';');
-        size_t ext_len = end != NULL ? (size_t)(end - p) : wcslen(p);
-        if (ext_len > 0) {
-            wchar_t *joined = (wchar_t *)malloc((base_len + ext_len + 1u) * sizeof(wchar_t));
-            if (joined != NULL) {
-                memcpy(joined, candidate, base_len * sizeof(wchar_t));
-                memcpy(joined + base_len, p, ext_len * sizeof(wchar_t));
-                joined[base_len + ext_len] = 0;
-                if (btrc_wos_proc_file_exists_not_dir(joined)) {
-                    DWORD full_len = GetFullPathNameW(joined, 0, NULL, NULL);
-                    if (full_len > 0) {
-                        wchar_t *full = (wchar_t *)malloc((size_t)full_len * sizeof(wchar_t));
-                        if (full != NULL && GetFullPathNameW(joined, full_len, full, NULL) > 0) {
-                            free(joined);
-                            return full;
-                        }
-                        free(full);
-                    }
-                    return joined;
-                }
-                free(joined);
-            }
-        }
-        if (end == NULL) break;
-        p = end + 1;
-    }
-    return NULL;
-}
-
-static wchar_t *btrc_wos_proc_find_executable_wide(
-        const char *executable, const char *cwd,
-        char **env_overrides, int env_count, char **env_unsets, int unset_count) {
-    if (executable == NULL || executable[0] == '\0') return NULL;
-    wchar_t *exe_w = btrc_wos_proc_utf8_to_wide(executable);
-    if (exe_w == NULL) return NULL;
-
-    wchar_t *path_w = NULL;
-    wchar_t *pathext_w = NULL;
-    wchar_t *block = btrc_wos_proc_build_env_block(env_overrides, env_count, env_unsets, unset_count, &path_w, &pathext_w);
-    free(block);
-
-    int has_sep = (wcschr(exe_w, L'/') != NULL || wcschr(exe_w, L'\\') != NULL || wcschr(exe_w, L':') != NULL);
-    wchar_t *found = NULL;
-
-    if (has_sep) {
-        int is_abs = (exe_w[0] == L'\\' || exe_w[0] == L'/' || (exe_w[0] != 0 && exe_w[1] == L':'));
-        if (!is_abs && cwd != NULL && cwd[0] != '\0') {
-            wchar_t *cwd_w = btrc_wos_proc_utf8_to_wide(cwd);
-            if (cwd_w != NULL) {
-                size_t cl = wcslen(cwd_w);
-                size_t el = wcslen(exe_w);
-                wchar_t *joined = (wchar_t *)malloc((cl + 1u + el + 1u) * sizeof(wchar_t));
-                if (joined != NULL) {
-                    memcpy(joined, cwd_w, cl * sizeof(wchar_t));
-                    size_t pos = cl;
-                    if (pos > 0 && joined[pos - 1] != L'\\' && joined[pos - 1] != L'/') joined[pos++] = L'\\';
-                    memcpy(joined + pos, exe_w, (el + 1u) * sizeof(wchar_t));
-                    found = btrc_wos_proc_try_extensions(joined, pathext_w);
-                    free(joined);
-                }
-                free(cwd_w);
-            }
-        } else {
-            found = btrc_wos_proc_try_extensions(exe_w, pathext_w);
-        }
-    } else if (path_w != NULL && path_w[0] != 0) {
-        size_t exe_len = wcslen(exe_w);
-        const wchar_t *p = path_w;
-        while (*p != 0 && found == NULL) {
-            while (*p == L';') p++;
-            if (*p == 0) break;
-            const wchar_t *end = wcschr(p, L';');
-            size_t dir_len = end != NULL ? (size_t)(end - p) : wcslen(p);
-            if (dir_len > 0) {
-                if (dir_len >= 2u && p[0] == L'"' && p[dir_len - 1] == L'"') {
-                    p++;
-                    dir_len -= 2u;
-                }
-                if (dir_len > 0) {
-                    wchar_t *cand = (wchar_t *)malloc((dir_len + 1u + exe_len + 1u) * sizeof(wchar_t));
-                    if (cand != NULL) {
-                        memcpy(cand, p, dir_len * sizeof(wchar_t));
-                        size_t pos = dir_len;
-                        if (cand[pos - 1] != L'\\' && cand[pos - 1] != L'/') cand[pos++] = L'\\';
-                        memcpy(cand + pos, exe_w, (exe_len + 1u) * sizeof(wchar_t));
-                        found = btrc_wos_proc_try_extensions(cand, pathext_w);
-                        free(cand);
-                    }
-                }
-            }
-            if (end == NULL) break;
-            p = end + 1;
-        }
-    }
-
-    free(exe_w);
-    free(path_w);
-    free(pathext_w);
-    return found;
-}
-
-char *__btrc_win_find_executable(const char *executable, const char *cwd,
-        char **env_overrides, int env_count, char **env_unsets, int unset_count) {
-    wchar_t *found = btrc_wos_proc_find_executable_wide(
-        executable, cwd, env_overrides, env_count, env_unsets, unset_count);
-    if (found == NULL) return NULL;
-    char *utf8 = btrc_wos_proc_wide_to_utf8(found);
-    free(found);
-    return utf8;
-}
-
-static int btrc_wos_proc_append_quoted_arg(wchar_t **buf, size_t *len, size_t *cap, const wchar_t *arg) {
-    size_t arg_len = wcslen(arg);
-    int needs_quotes = (arg_len == 0u);
-    for (size_t i = 0; i < arg_len; i++) {
-        if (arg[i] == L' ' || arg[i] == L'\t' || arg[i] == L'"') { needs_quotes = 1; break; }
-    }
-    size_t worst = *len + arg_len * 2u + 4u;
-    if (worst > *cap) {
-        size_t next_cap = (*cap > 0u ? *cap : 256u);
-        while (next_cap < worst) next_cap *= 2u;
-        wchar_t *grown = (wchar_t *)realloc(*buf, next_cap * sizeof(wchar_t));
-        if (grown == NULL) return 0;
-        *buf = grown;
-        *cap = next_cap;
-    }
-    if (*len > 0u) (*buf)[(*len)++] = L' ';
-    if (!needs_quotes) {
-        memcpy(*buf + *len, arg, arg_len * sizeof(wchar_t));
-        *len += arg_len;
-        (*buf)[*len] = 0;
-        return 1;
-    }
-    (*buf)[(*len)++] = L'"';
-    size_t backslashes = 0u;
-    for (size_t i = 0; i < arg_len; i++) {
-        if (arg[i] == L'\\') {
-            backslashes++;
-        } else if (arg[i] == L'"') {
-            for (size_t b = 0; b < backslashes * 2u + 1u; b++) (*buf)[(*len)++] = L'\\';
-            (*buf)[(*len)++] = L'"';
-            backslashes = 0u;
-        } else {
-            for (size_t b = 0; b < backslashes; b++) (*buf)[(*len)++] = L'\\';
-            backslashes = 0u;
-            (*buf)[(*len)++] = arg[i];
-        }
-    }
-    for (size_t b = 0; b < backslashes * 2u; b++) (*buf)[(*len)++] = L'\\';
-    (*buf)[(*len)++] = L'"';
-    (*buf)[*len] = 0;
-    return 1;
-}
-
-static wchar_t *btrc_wos_proc_build_cmdline(char **argv, int argc) {
-    wchar_t *buf = NULL;
-    size_t len = 0u;
-    size_t cap = 0u;
-    for (int i = 0; i < argc; i++) {
-        wchar_t *arg_w = btrc_wos_proc_utf8_to_wide(argv[i] != NULL ? argv[i] : "");
-        if (arg_w == NULL || !btrc_wos_proc_append_quoted_arg(&buf, &len, &cap, arg_w)) {
-            free(arg_w);
-            free(buf);
-            return NULL;
-        }
-        free(arg_w);
-    }
-    return buf != NULL ? buf : btrc_wos_proc_dup_wide(L"");
-}
-
-static HANDLE btrc_wos_proc_create_kill_job(void) {
-    HANDLE job = CreateJobObjectW(NULL, NULL);
-    if (job == NULL) return NULL;
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION info;
-    memset(&info, 0, sizeof(info));
-    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &info, sizeof(info))) {
-        CloseHandle(job);
-        return NULL;
-    }
-    return job;
-}
-
-static HANDLE btrc_wos_proc_open_nul(int for_write) {
-    SECURITY_ATTRIBUTES sa;
-    memset(&sa, 0, sizeof(sa));
-    sa.nLength = sizeof(sa);
-    sa.bInheritHandle = TRUE;
-    return CreateFileW(
-        L"NUL",
-        for_write ? GENERIC_WRITE : GENERIC_READ,
-        FILE_SHARE_READ | FILE_SHARE_WRITE,
-        &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-}
-
-typedef struct {
-    HANDLE process;
-    HANDLE job;
-    HANDLE stdin_write;
-    HANDLE stdout_read;
-    DWORD pid;
-    int waited;
-    int exit_code;
-    unsigned char read_buf[65536];
-    int read_len;
-} btrc_wos_pipe_session;
-
-void *__btrc_win_pipe_open(const char *executable, char **argv, int argc,
-        const char *error_log, const char *cwd, char **env_overrides, int env_count,
-        char **env_unsets, int unset_count, int *error_code_out) {
-    if (error_code_out != NULL) *error_code_out = 0;
-    wchar_t *app_path = btrc_wos_proc_find_executable_wide(
-        executable, cwd, env_overrides, env_count, env_unsets, unset_count);
-    if (app_path == NULL) {
-        if (error_code_out != NULL) *error_code_out = 1;
-        return NULL;
-    }
-    wchar_t *cmd_line = btrc_wos_proc_build_cmdline(argv, argc);
-    wchar_t *env_block = btrc_wos_proc_build_env_block(env_overrides, env_count, env_unsets, unset_count, NULL, NULL);
-    wchar_t *cwd_w = (cwd != NULL && cwd[0] != '\0') ? btrc_wos_proc_utf8_to_wide(cwd) : NULL;
-    if (cmd_line == NULL || env_block == NULL || (cwd != NULL && cwd[0] != '\0' && cwd_w == NULL)) {
-        free(app_path); free(cmd_line); free(env_block); free(cwd_w);
-        if (error_code_out != NULL) *error_code_out = 3;
-        return NULL;
-    }
-
-    SECURITY_ATTRIBUTES sa;
-    memset(&sa, 0, sizeof(sa));
-    sa.nLength = sizeof(sa);
-    sa.bInheritHandle = TRUE;
-
-    HANDLE in_read = NULL, in_write = NULL, out_read = NULL, out_write = NULL, err_handle = NULL;
-    int owns_err = 0;
-
-    if (!CreatePipe(&in_read, &in_write, &sa, 0) || !SetHandleInformation(in_write, HANDLE_FLAG_INHERIT, 0)) {
-        if (in_read) CloseHandle(in_read);
-        if (in_write) CloseHandle(in_write);
-        free(app_path); free(cmd_line); free(env_block); free(cwd_w);
-        if (error_code_out != NULL) *error_code_out = 3;
-        return NULL;
-    }
-    if (!CreatePipe(&out_read, &out_write, &sa, 0) || !SetHandleInformation(out_read, HANDLE_FLAG_INHERIT, 0)) {
-        CloseHandle(in_read); CloseHandle(in_write);
-        if (out_read) CloseHandle(out_read);
-        if (out_write) CloseHandle(out_write);
-        free(app_path); free(cmd_line); free(env_block); free(cwd_w);
-        if (error_code_out != NULL) *error_code_out = 3;
-        return NULL;
-    }
-    if (error_log != NULL && error_log[0] != '\0') {
-        wchar_t *err_w = btrc_wos_proc_utf8_to_wide(error_log);
-        if (err_w != NULL) {
-            err_handle = CreateFileW(err_w, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-            free(err_w);
-        }
-        if (err_handle == NULL || err_handle == INVALID_HANDLE_VALUE) {
-            CloseHandle(in_read); CloseHandle(in_write); CloseHandle(out_read); CloseHandle(out_write);
-            free(app_path); free(cmd_line); free(env_block); free(cwd_w);
-            if (error_code_out != NULL) *error_code_out = 2;
-            return NULL;
-        }
-        owns_err = 1;
-    } else {
-        HANDLE std_err = GetStdHandle(STD_ERROR_HANDLE);
-        if (std_err != NULL && std_err != INVALID_HANDLE_VALUE) {
-            if (DuplicateHandle(GetCurrentProcess(), std_err, GetCurrentProcess(), &err_handle, 0, TRUE, DUPLICATE_SAME_ACCESS))
-                owns_err = 1;
-        }
-        if (err_handle == NULL) {
-            err_handle = btrc_wos_proc_open_nul(1);
-            owns_err = (err_handle != NULL && err_handle != INVALID_HANDLE_VALUE);
-        }
-    }
-
-    HANDLE inherit_list[3];
-    DWORD inherit_count = 0;
-    inherit_list[inherit_count++] = in_read;
-    inherit_list[inherit_count++] = out_write;
-    if (err_handle != NULL && err_handle != INVALID_HANDLE_VALUE) inherit_list[inherit_count++] = err_handle;
-
-    SIZE_T attr_size = 0;
-    InitializeProcThreadAttributeList(NULL, 1, 0, &attr_size);
-    LPPROC_THREAD_ATTRIBUTE_LIST attr_list = (LPPROC_THREAD_ATTRIBUTE_LIST)malloc(attr_size);
-    int attr_ready = attr_list != NULL
-        && InitializeProcThreadAttributeList(attr_list, 1, 0, &attr_size)
-        && UpdateProcThreadAttribute(attr_list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherit_list, inherit_count * sizeof(HANDLE), NULL, NULL);
-
-    STARTUPINFOEXW si;
-    memset(&si, 0, sizeof(si));
-    si.StartupInfo.cb = attr_ready ? (DWORD)sizeof(STARTUPINFOEXW) : (DWORD)sizeof(STARTUPINFOW);
-    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-    si.StartupInfo.hStdInput = in_read;
-    si.StartupInfo.hStdOutput = out_write;
-    si.StartupInfo.hStdError = err_handle;
-    if (attr_ready) si.lpAttributeList = attr_list;
-
-    PROCESS_INFORMATION pi;
-    memset(&pi, 0, sizeof(pi));
-    DWORD create_flags = CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP;
-    if (attr_ready) create_flags |= EXTENDED_STARTUPINFO_PRESENT;
-
-    BOOL ok = CreateProcessW(app_path, cmd_line, NULL, NULL, TRUE, create_flags, env_block, cwd_w, &si.StartupInfo, &pi);
-
-    if (attr_ready) DeleteProcThreadAttributeList(attr_list);
-    free(attr_list);
-    CloseHandle(in_read);
-    CloseHandle(out_write);
-    if (owns_err && err_handle != NULL && err_handle != INVALID_HANDLE_VALUE) CloseHandle(err_handle);
-    free(app_path); free(cmd_line); free(env_block); free(cwd_w);
-
-    if (!ok) {
-        CloseHandle(in_write);
-        CloseHandle(out_read);
-        if (error_code_out != NULL) *error_code_out = 4;
-        return NULL;
-    }
-
-    HANDLE job = btrc_wos_proc_create_kill_job();
-    if (job != NULL && !AssignProcessToJobObject(job, pi.hProcess)) {
-        CloseHandle(job);
-        job = NULL;
-    }
-    ResumeThread(pi.hThread);
-    CloseHandle(pi.hThread);
-
-    btrc_wos_pipe_session *session = (btrc_wos_pipe_session *)calloc(1, sizeof(*session));
-    if (session == NULL) {
-        if (job != NULL) { TerminateJobObject(job, 137); CloseHandle(job); }
-        TerminateProcess(pi.hProcess, 137);
-        CloseHandle(pi.hProcess);
-        CloseHandle(in_write);
-        CloseHandle(out_read);
-        if (error_code_out != NULL) *error_code_out = 3;
-        return NULL;
-    }
-    session->process = pi.hProcess;
-    session->job = job;
-    session->stdin_write = in_write;
-    session->stdout_read = out_read;
-    session->pid = pi.dwProcessId;
-    return session;
-}
-
-int __btrc_win_pipe_pid(void *raw) {
-    btrc_wos_pipe_session *session = (btrc_wos_pipe_session *)raw;
-    if (session == NULL || session->process == NULL || session->waited) return -1;
-    return (int)session->pid;
-}
-
-int __btrc_win_pipe_write(void *raw, const char *data, int length) {
-    btrc_wos_pipe_session *session = (btrc_wos_pipe_session *)raw;
-    if (session == NULL || session->stdin_write == NULL) return -2;
-    if (data == NULL || length <= 0) return 0;
-    int offset = 0;
-    while (offset < length) {
-        DWORD written = 0;
-        if (!WriteFile(session->stdin_write, data + offset, (DWORD)(length - offset), &written, NULL)) return -1;
-        if (written == 0) return -1;
-        offset += (int)written;
-    }
-    return offset;
-}
-
-int __btrc_win_pipe_read(void *raw, int timeout_ms) {
-    btrc_wos_pipe_session *session = (btrc_wos_pipe_session *)raw;
-    if (session == NULL || session->stdout_read == NULL) return 0;
-    session->read_len = 0;
-    if (timeout_ms >= 0) {
-        ULONGLONG deadline = GetTickCount64() + (ULONGLONG)timeout_ms;
-        for (;;) {
-            DWORD avail = 0;
-            if (!PeekNamedPipe(session->stdout_read, NULL, 0, NULL, &avail, NULL)) {
-                DWORD err = GetLastError();
-                if (err == ERROR_BROKEN_PIPE || err == ERROR_PIPE_NOT_CONNECTED) return 0;
-                return -2;
-            }
-            if (avail > 0) break;
-            if (GetTickCount64() >= deadline) return -1;
-            Sleep(5);
-        }
-    }
+static int winRead(HANDLE handle, unsigned char *bytes, int size) {
     DWORD got = 0;
-    if (!ReadFile(session->stdout_read, session->read_buf, (DWORD)sizeof(session->read_buf), &got, NULL)) {
-        DWORD err = GetLastError();
-        if (err == ERROR_BROKEN_PIPE || err == ERROR_HANDLE_EOF) return 0;
-        return -2;
-    }
-    session->read_len = (int)got;
-    return (int)got;
+    if (ReadFile(handle, bytes, (DWORD)size, &got, NULL)) return (int)got;
+    DWORD reason = GetLastError();
+    return reason == ERROR_BROKEN_PIPE || reason == ERROR_HANDLE_EOF ? 0 : -2;
 }
 
-char *__btrc_win_pipe_copy_read_bytes(void *raw, int *length_out) {
-    btrc_wos_pipe_session *session = (btrc_wos_pipe_session *)raw;
-    int n = (session != NULL && session->read_len > 0) ? session->read_len : 0;
-    if (length_out != NULL) *length_out = n;
-    if (n <= 0) return NULL;
-    char *copy = (char *)malloc((size_t)n);
-    if (copy == NULL) {
-        if (length_out != NULL) *length_out = 0;
-        return NULL;
-    }
-    memcpy(copy, session->read_buf, (size_t)n);
-    return copy;
+static int winWait(HANDLE process, int timeout_ms, int *code) {
+    DWORD result = WaitForSingleObject(process, timeout_ms < 0 ? INFINITE : (DWORD)timeout_ms);
+    if (result == WAIT_TIMEOUT) return 0;
+    if (result != WAIT_OBJECT_0) return -1;
+    DWORD status = 0;
+    if (code != NULL && GetExitCodeProcess(process, &status)) *code = (int)status;
+    return 1;
 }
-
-void __btrc_win_pipe_close_input(void *raw) {
-    btrc_wos_pipe_session *session = (btrc_wos_pipe_session *)raw;
-    if (session != NULL && session->stdin_write != NULL) {
-        CloseHandle(session->stdin_write);
-        session->stdin_write = NULL;
-    }
-}
-
-int __btrc_win_pipe_wait(void *raw, int timeout_ms) {
-    btrc_wos_pipe_session *session = (btrc_wos_pipe_session *)raw;
-    if (session == NULL) return -1;
-    if (session->waited) return session->exit_code;
-    if (session->process == NULL) return 0;
-    DWORD wait_ms = timeout_ms < 0 ? INFINITE : (DWORD)timeout_ms;
-    DWORD res = WaitForSingleObject(session->process, wait_ms);
-    if (res == WAIT_TIMEOUT) return -2;
-    if (res != WAIT_OBJECT_0) return -1;
-    DWORD code = 0;
-    if (!GetExitCodeProcess(session->process, &code)) code = 1;
-    CloseHandle(session->process);
-    session->process = NULL;
-    if (session->job != NULL) { CloseHandle(session->job); session->job = NULL; }
-    session->waited = 1;
-    session->exit_code = (int)code;
-    return session->exit_code;
-}
-
-void __btrc_win_pipe_kill(void *raw) {
-    btrc_wos_pipe_session *session = (btrc_wos_pipe_session *)raw;
-    if (session == NULL) return;
-    if (session->job != NULL) (void)TerminateJobObject(session->job, 137);
-    if (session->process != NULL) (void)TerminateProcess(session->process, 137);
-}
-
-static void btrc_wos_pipe_close(void *raw) {
-    btrc_wos_pipe_session *session = (btrc_wos_pipe_session *)raw;
-    if (session == NULL) return;
-    __btrc_win_pipe_close_input(session);
-    if (session->stdout_read != NULL) {
-        CloseHandle(session->stdout_read);
-        session->stdout_read = NULL;
-    }
-    if (!session->waited && session->process != NULL) {
-        __btrc_win_pipe_kill(session);
-        (void)WaitForSingleObject(session->process, 5000);
-        CloseHandle(session->process);
-        session->process = NULL;
-        session->waited = 1;
-    }
-    if (session->job != NULL) {
-        CloseHandle(session->job);
-        session->job = NULL;
-    }
-}
-
-void __btrc_win_pipe_release(void *raw) {
-    if (raw == NULL) return;
-    btrc_wos_pipe_close(raw);
-    free(raw);
-}
-
-typedef struct {
-    int used;
-    DWORD pid;
-    HANDLE process;
-    HANDLE job;
-} btrc_wos_bg_entry;
 
 static SRWLOCK btrc_wos_bg_lock = SRWLOCK_INIT;
-static btrc_wos_bg_entry btrc_wos_bg_table[256];
+static void winChildrenLock(void) { AcquireSRWLockExclusive(&btrc_wos_bg_lock); }
+static void winChildrenUnlock(void) { ReleaseSRWLockExclusive(&btrc_wos_bg_lock); }
 
-static void btrc_wos_bg_register(DWORD pid, HANDLE process, HANDLE job) {
-    AcquireSRWLockExclusive(&btrc_wos_bg_lock);
-    for (int i = 0; i < 256; i++) {
-        if (!btrc_wos_bg_table[i].used) {
-            btrc_wos_bg_table[i].used = 1;
-            btrc_wos_bg_table[i].pid = pid;
-            btrc_wos_bg_table[i].process = process;
-            btrc_wos_bg_table[i].job = job;
-            ReleaseSRWLockExclusive(&btrc_wos_bg_lock);
-            return;
-        }
-    }
-    ReleaseSRWLockExclusive(&btrc_wos_bg_lock);
-    if (job != NULL) CloseHandle(job);
-    CloseHandle(process);
+static HANDLE winDuplicate(HANDLE handle) {
+    HANDLE copy = NULL;
+    return DuplicateHandle(GetCurrentProcess(), handle, GetCurrentProcess(), &copy, 0, FALSE,
+        DUPLICATE_SAME_ACCESS) ? copy : NULL;
 }
 
-/* Resolve against the parent's directory. Do not follow a reparse point
- * or truncate until all three streams have been checked. Sharing read
- * access only prevents a second output from aliasing a live input/output. */
-static HANDLE btrc_wos_bg_file(const char *path, int output, long long offset) {
-    const char *name = path;
-    for (const char *p = path; *p; ++p) {
-        if (*p == '/' || *p == '\\') name = p + 1;
-    }
-    if (!btrcWinValidComponent(name)) return NULL;
-    wchar_t *wide = NULL;
-    if (btrcWinLongPath(path, &wide) != 0) return NULL;
-    void *security = NULL;
-    if (output && btrcWinPrivateDescriptor(0, &security) != 0) {
-        free(wide);
-        return NULL;
-    }
-    SECURITY_ATTRIBUTES attributes = {sizeof(attributes), security, TRUE};
-    HANDLE file = CreateFileW(wide, output ? GENERIC_WRITE | READ_CONTROL | FILE_READ_ATTRIBUTES : GENERIC_READ,
+static HANDLE winOpenChild(int pid, bool terminating) {
+    DWORD access = terminating ? PROCESS_TERMINATE : SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION;
+    return OpenProcess(access, FALSE, (DWORD)pid);
+}
+
+/* Sharing read access only prevents another output from aliasing a live stream. */
+static HANDLE winOpenRedirect(const unsigned short *path, bool output, void *security) {
+    SECURITY_ATTRIBUTES attributes = {sizeof(attributes), security, FALSE};
+    HANDLE file = CreateFileW(path, output ? GENERIC_WRITE | READ_CONTROL | FILE_READ_ATTRIBUTES : GENERIC_READ,
         FILE_SHARE_READ, &attributes, output ? OPEN_ALWAYS : OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
-    free(security);
-    free(wide);
-    if (file == INVALID_HANDLE_VALUE) return NULL;
+    return file == INVALID_HANDLE_VALUE ? NULL : file;
+}
+
+static bool winRedirectInfo(HANDLE file, unsigned int *attributes, unsigned int *links) {
     BY_HANDLE_FILE_INFORMATION info;
-    int valid = GetFileType(file) == FILE_TYPE_DISK && GetFileInformationByHandle(file, &info)
-        && !(info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))
-        && (!output || info.nNumberOfLinks == 1);
-    if (valid && output) valid = btrcWinCheckPrivate(file, 0) == 0;
-    if (valid && !output) {
-        LARGE_INTEGER size, position;
-        position.QuadPart = offset;
-        valid = offset >= 0 && GetFileSizeEx(file, &size) && offset <= size.QuadPart
-            && SetFilePointerEx(file, position, NULL, FILE_BEGIN);
-    }
-    if (valid) return file;
-    CloseHandle(file);
-    return NULL;
+    if (GetFileType(file) != FILE_TYPE_DISK || !GetFileInformationByHandle(file, &info)) return false;
+    *attributes = info.dwFileAttributes;
+    *links = info.nNumberOfLinks;
+    return true;
 }
 
-/* Only the selected standard handles may cross a concurrent launch. */
-static BOOL btrc_wos_bg_create(wchar_t *app_path, wchar_t *cmd_line, wchar_t *env_block, wchar_t *cwd,
-        HANDLE input, HANDLE output, HANDLE error, PROCESS_INFORMATION *pi) {
-    STARTUPINFOEXW si;
-    memset(&si, 0, sizeof(si));
-    si.StartupInfo.cb = sizeof(STARTUPINFOW);
-    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-    si.StartupInfo.hStdInput = input;
-    si.StartupInfo.hStdOutput = output;
-    si.StartupInfo.hStdError = error;
-    HANDLE handles[3];
-    size_t count = 0;
-    if (input != NULL && input != INVALID_HANDLE_VALUE) handles[count++] = input;
-    if (output != NULL && output != INVALID_HANDLE_VALUE) handles[count++] = output;
-    if (error != NULL && error != INVALID_HANDLE_VALUE && error != output) handles[count++] = error;
-    DWORD flags = CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP;
-    if (count != 0) {
-        SIZE_T size = 0;
-        InitializeProcThreadAttributeList(NULL, 1, 0, &size);
-        si.lpAttributeList = (LPPROC_THREAD_ATTRIBUTE_LIST)malloc(size);
-        if (si.lpAttributeList == NULL || !InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &size)) {
-            free(si.lpAttributeList);
-            return FALSE;
-        }
-        if (!UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-                handles, count * sizeof(HANDLE), NULL, NULL)) {
-            DeleteProcThreadAttributeList(si.lpAttributeList);
-            free(si.lpAttributeList);
-            return FALSE;
-        }
-        flags |= EXTENDED_STARTUPINFO_PRESENT;
-        si.StartupInfo.cb = sizeof(si);
-    }
-    BOOL ok = CreateProcessW(app_path, cmd_line, NULL, NULL, count != 0, flags, env_block, cwd, &si.StartupInfo, pi);
-    if (si.lpAttributeList != NULL) DeleteProcThreadAttributeList(si.lpAttributeList);
-    free(si.lpAttributeList);
-    return ok;
+static long long winRedirectLength(HANDLE file) {
+    LARGE_INTEGER size;
+    return GetFileSizeEx(file, &size) ? size.QuadPart : -1LL;
 }
 
-int __btrc_win_bg_start(const char *executable, char **argv, int argc, const char *cwd,
-        char **env_overrides, int env_count, char **env_unsets, int unset_count,
-        int stdout_mode, int stderr_mode, int stdin_mode, const char *stdout_path,
-        const char *stderr_path, const char *stdin_path, long long stdin_offset, int *error_code_out) {
-    if (error_code_out != NULL) *error_code_out = 0;
-    wchar_t *app_path = btrc_wos_proc_find_executable_wide(
-        executable, cwd, env_overrides, env_count, env_unsets, unset_count);
-    if (app_path == NULL) {
-        if (error_code_out != NULL) *error_code_out = 1;
-        return -1;
-    }
-    wchar_t *cmd_line = btrc_wos_proc_build_cmdline(argv, argc);
-    wchar_t *env_block = btrc_wos_proc_build_env_block(env_overrides, env_count, env_unsets, unset_count, NULL, NULL);
-    wchar_t *cwd_w = (cwd != NULL && cwd[0] != '\0') ? btrc_wos_proc_utf8_to_wide(cwd) : NULL;
-    if (cmd_line == NULL || env_block == NULL || (cwd != NULL && cwd[0] != '\0' && cwd_w == NULL)) {
-        free(app_path); free(cmd_line); free(env_block); free(cwd_w);
-        if (error_code_out != NULL) *error_code_out = 3;
-        return -1;
-    }
-
-    int kill_on_drop = (stdin_mode & 256) != 0;
-    int actual_stdin_mode = stdin_mode & 0xFF;
-    HANDLE h_in = NULL, h_out = NULL, h_err = NULL;
-    int own_in = 0, own_out = 0, own_err = 0;
-
-    int file_in = stdin_path != NULL && stdin_path[0] != '\0';
-    int file_out = stdout_path != NULL && stdout_path[0] != '\0';
-    int file_err = stderr_path != NULL && stderr_path[0] != '\0';
-    int valid = file_in || stdin_offset == 0;
-    if (file_in) {
-        h_in = btrc_wos_bg_file(stdin_path, 0, stdin_offset);
-        valid = own_in = h_in != NULL;
-    } else if (actual_stdin_mode == 0) {
-        h_in = btrc_wos_proc_open_nul(0);
-        own_in = (h_in != NULL && h_in != INVALID_HANDLE_VALUE);
-    } else {
-        HANDLE cur = GetStdHandle(STD_INPUT_HANDLE);
-        if (cur != NULL && cur != INVALID_HANDLE_VALUE
-                && DuplicateHandle(GetCurrentProcess(), cur, GetCurrentProcess(), &h_in, 0, TRUE, DUPLICATE_SAME_ACCESS))
-            own_in = 1;
-    }
-    if (file_out) {
-        if (valid) h_out = btrc_wos_bg_file(stdout_path, 1, 0);
-        valid = own_out = h_out != NULL;
-    } else if (stdout_mode == 3) {
-        h_out = btrc_wos_proc_open_nul(1);
-        own_out = (h_out != NULL && h_out != INVALID_HANDLE_VALUE);
-    } else {
-        HANDLE cur = GetStdHandle(STD_OUTPUT_HANDLE);
-        if (cur != NULL && cur != INVALID_HANDLE_VALUE
-                && DuplicateHandle(GetCurrentProcess(), cur, GetCurrentProcess(), &h_out, 0, TRUE, DUPLICATE_SAME_ACCESS))
-            own_out = 1;
-    }
-    if (file_err) {
-        if (valid) h_err = btrc_wos_bg_file(stderr_path, 1, 0);
-        valid = own_err = h_err != NULL;
-    } else if (stderr_mode == 2) {
-        h_err = h_out;
-    } else if (stderr_mode == 3) {
-        h_err = btrc_wos_proc_open_nul(1);
-        own_err = (h_err != NULL && h_err != INVALID_HANDLE_VALUE);
-    } else {
-        HANDLE cur = GetStdHandle(STD_ERROR_HANDLE);
-        if (cur != NULL && cur != INVALID_HANDLE_VALUE
-                && DuplicateHandle(GetCurrentProcess(), cur, GetCurrentProcess(), &h_err, 0, TRUE, DUPLICATE_SAME_ACCESS))
-            own_err = 1;
-    }
-
-    /* CreateFileW returns the handle at byte zero, even for OPEN_ALWAYS. */
-    valid = valid && (!file_out || SetEndOfFile(h_out)) && (!file_err || SetEndOfFile(h_err));
-    PROCESS_INFORMATION pi;
-    memset(&pi, 0, sizeof(pi));
-    BOOL ok = valid && btrc_wos_bg_create(app_path, cmd_line, env_block, cwd_w, h_in, h_out, h_err, &pi);
-
-    if (own_in && h_in != NULL && h_in != INVALID_HANDLE_VALUE) CloseHandle(h_in);
-    if (own_out && h_out != NULL && h_out != INVALID_HANDLE_VALUE) CloseHandle(h_out);
-    if (own_err && h_err != NULL && h_err != INVALID_HANDLE_VALUE) CloseHandle(h_err);
-    free(app_path); free(cmd_line); free(env_block); free(cwd_w);
-
-    if (!ok) {
-        if (error_code_out != NULL) *error_code_out = valid ? 4 : 2;
-        return -1;
-    }
-
-    HANDLE job = kill_on_drop ? btrc_wos_proc_create_kill_job() : CreateJobObjectW(NULL, NULL);
-    if (job != NULL && !AssignProcessToJobObject(job, pi.hProcess)) {
-        CloseHandle(job);
-        job = NULL;
-    }
-    DWORD pid = pi.dwProcessId;
-    btrc_wos_bg_register(pid, pi.hProcess, job);
-    ResumeThread(pi.hThread);
-    CloseHandle(pi.hThread);
-    return (int)pid;
-}
-
-int __btrc_win_bg_reap(int child_pid, int blocking, int *raw_status_out) {
-    if (child_pid <= 0) return -1;
-    HANDLE process = NULL;
-    int slot = -1;
-    AcquireSRWLockExclusive(&btrc_wos_bg_lock);
-    for (int i = 0; i < 256; i++) {
-        if (btrc_wos_bg_table[i].used && btrc_wos_bg_table[i].pid == (DWORD)child_pid) {
-            slot = i;
-            process = btrc_wos_bg_table[i].process;
-            break;
-        }
-    }
-    ReleaseSRWLockExclusive(&btrc_wos_bg_lock);
-
-    int opened_temp = 0;
-    if (process == NULL) {
-        process = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)child_pid);
-        if (process == NULL) {
-            if (raw_status_out != NULL) *raw_status_out = 0;
-            return 1;
-        }
-        opened_temp = 1;
-    }
-    DWORD res = WaitForSingleObject(process, blocking ? INFINITE : 0);
-    if (res == WAIT_TIMEOUT) {
-        if (opened_temp) CloseHandle(process);
-        return 0;
-    }
-    if (res != WAIT_OBJECT_0) {
-        if (opened_temp) CloseHandle(process);
-        return -1;
-    }
-    DWORD code = 0;
-    if (!GetExitCodeProcess(process, &code)) code = 0;
-    if (raw_status_out != NULL) *raw_status_out = (int)code;
-    if (opened_temp) {
-        CloseHandle(process);
-    } else {
-        AcquireSRWLockExclusive(&btrc_wos_bg_lock);
-        if (slot >= 0 && btrc_wos_bg_table[slot].used && btrc_wos_bg_table[slot].pid == (DWORD)child_pid) {
-            CloseHandle(btrc_wos_bg_table[slot].process);
-            if (btrc_wos_bg_table[slot].job != NULL) CloseHandle(btrc_wos_bg_table[slot].job);
-            memset(&btrc_wos_bg_table[slot], 0, sizeof(btrc_wos_bg_table[slot]));
-        }
-        ReleaseSRWLockExclusive(&btrc_wos_bg_lock);
-    }
-    return 1;
+static bool winRedirectSeek(HANDLE file, long long offset) {
+    LARGE_INTEGER position;
+    position.QuadPart = offset;
+    return SetFilePointerEx(file, position, NULL, FILE_BEGIN) != 0;
 }
 
 /* The polite half of a graceful stop. Windows has no signal to send, so the
@@ -1716,7 +579,8 @@ static BOOL CALLBACK btrc_wos_close_window(HWND window, LPARAM raw) {
     return TRUE;
 }
 
-static int btrc_wos_request_stop(DWORD pid) {
+static int winRequestStop(int child_pid) {
+    DWORD pid = (DWORD)child_pid;
     int asked = 0;
     /* user32 is loaded on demand so a console program does not link it. */
     HMODULE user = LoadLibraryW(L"user32.dll");
@@ -1738,39 +602,128 @@ static int btrc_wos_request_stop(DWORD pid) {
     return asked;
 }
 
-/* kind 0 ends the child with exit code 143, kind 1 ends its whole job with
- * 137, and kind 2 asks it to stop (btrc_wos_request_stop). */
+struct WinLaunch;
+struct WinStreams;
+struct WinChild;
+static bool winCreateSuspended(struct WinLaunch *launch, struct WinStreams *streams,
+    struct WinChild *child, void **thread);
+#define winClose btrc_wos_close
+#define winFullPath btrc_wos_full_path
+#include "Win32ProcessPolicy.generated.h"
+#undef winFullPath
+#undef winClose
+
+static bool winCreateSuspended(WinLaunch *launch, WinStreams *streams, WinChild *child, void **thread) {
+    PROCESS_INFORMATION pi = {0};
+    if (btrc_wos_spawn(launch->image, launch->command, launch->environment, launch->directory,
+            streams->input, streams->output, streams->errors, &pi, NULL) != 0) return false;
+    child->pid = (int)pi.dwProcessId;
+    child->process = pi.hProcess;
+    *thread = pi.hThread;
+    return true;
+}
+
+_Static_assert(WOS_FS_KIND == BTRC_WIN_FIELD_KIND && WOS_FS_SIZE == BTRC_WIN_FIELD_SIZE &&
+    WOS_FS_MODE == BTRC_WIN_FIELD_MODE && WOS_FS_MODIFIED == BTRC_WIN_FIELD_MODIFIED_SECONDS &&
+    WOS_FS_FIELDS == BTRC_WIN_FIELD_COUNT && WOS_FS_DIRECTORY == BTRC_WIN_KIND_DIRECTORY &&
+    WOS_FS_SYMLINK == BTRC_WIN_KIND_SYMLINK, "file identity layout");
+_Static_assert(WOS_FS_READONLY == FILE_ATTRIBUTE_READONLY && WOS_FS_DIR_ATTRIBUTE == FILE_ATTRIBUTE_DIRECTORY &&
+    WOS_FS_REPARSE == FILE_ATTRIBUTE_REPARSE_POINT && WOS_FS_MISSING_FILE == ERROR_FILE_NOT_FOUND &&
+    WOS_FS_MISSING_PATH == ERROR_PATH_NOT_FOUND && WOS_FS_DENIED == ERROR_ACCESS_DENIED &&
+    WOS_FS_REPLACE == (MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH), "Win32 path constants");
+
+static int winPathResult(int status) {
+    if (status == 0) return 0;
+    errno = status == WOS_FS_IS_DIRECTORY ? EISDIR : winStatusError(status);
+    return -1;
+}
+
+int __btrc_win_path_exists(const char *path) {
+    return winPathExists(path, true) ? 1 : 0;
+}
+
+int __btrc_win_fs_chmod_path(const char *path, int mode) {
+    return winPathResult(winChangePath(path, WOS_FS_CHMOD, mode));
+}
+
+int __btrc_win_fs_mkdir_path(const char *path, int mode) {
+    return winPathResult(winChangePath(path, WOS_FS_MKDIR, mode));
+}
+
+char *__btrc_win_fs_real_path_dup(const char *path) {
+    return winRealPath(path);
+}
+
+int __btrc_win_fs_remove_recursive_path(const char *path) {
+    return winRemovePath(path);
+}
+
+int __btrc_win_fs_rename_path(const char *source, const char *destination) {
+    return winRename(source, destination);
+}
+
+int __btrc_win_fs_stat_pair(const char *path, int *found_out, int *mode_out,
+        long long *size_out, int *uid_out, int *gid_out, long long *mtime_out,
+        int *err_out, int *link_found_out, int *link_mode_out, int *link_err_out) {
+    *uid_out = 0;
+    *gid_out = 0;
+    *found_out = winStatPair(path, mode_out, size_out, mtime_out, err_out,
+        link_found_out, link_mode_out, link_err_out);
+    return *found_out;
+}
+
+int __btrc_win_fs_unlink_path(const char *path) {
+    return winPathResult(winChangePath(path, WOS_FS_UNLINK, 0));
+}
+
+int __btrc_win_fs_write_temp_and_replace(const char *path, const char *candidate,
+        const char *data, int total) {
+    return winWriteReplacement(path, candidate, data, total);
+}
+
+char *__btrc_win_find_executable(const char *executable, const char *cwd,
+        char **env_overrides, int env_count, char **env_unsets, int unset_count) {
+    return winFind(executable, cwd, env_overrides, env_count, env_unsets, unset_count);
+}
+
+void *__btrc_win_pipe_open(const char *executable, char **argv, int argc,
+        const char *error_log, const char *cwd, char **env_overrides, int env_count,
+        char **env_unsets, int unset_count, int *error_code_out) {
+    return winPipeOpen(executable, argv, argc, error_log, cwd,
+        env_overrides, env_count, env_unsets, unset_count, error_code_out);
+}
+
+int __btrc_win_pipe_pid(void *raw) { return winPipePid(raw); }
+int __btrc_win_pipe_write(void *raw, const char *data, int length) { return winPipeWrite(raw, data, length); }
+int __btrc_win_pipe_read(void *raw, int timeout_ms) { return winPipeRead(raw, timeout_ms); }
+char *__btrc_win_pipe_copy_read_bytes(void *raw, int *length_out) { return winPipeCopy(raw, length_out); }
+void __btrc_win_pipe_close_input(void *raw) { winPipeCloseInput(raw); }
+int __btrc_win_pipe_wait(void *raw, int timeout_ms) { return winPipeWait(raw, timeout_ms); }
+void __btrc_win_pipe_kill(void *raw) { winPipeKill(raw); }
+void __btrc_win_pipe_release(void *raw) { winPipeRelease(raw); }
+
+static WinChildren btrc_wos_bg_table;
+
+int __btrc_win_bg_start(const char *executable, char **argv, int argc, const char *cwd,
+        char **env_overrides, int env_count, char **env_unsets, int unset_count,
+        int stdout_mode, int stderr_mode, int stdin_mode, const char *stdout_path,
+        const char *stderr_path, const char *stdin_path, long long stdin_offset, int *error_code_out) {
+    return winBackgroundStart(&btrc_wos_bg_table, executable, argv, argc, cwd,
+        env_overrides, env_count, env_unsets, unset_count, stdout_mode, stderr_mode, stdin_mode,
+        stdout_path, stderr_path, stdin_path, stdin_offset, error_code_out);
+}
+
+int __btrc_win_bg_reap(int child_pid, int blocking, int *raw_status_out) {
+    return winBackgroundReap(&btrc_wos_bg_table, child_pid, blocking != 0, raw_status_out);
+}
+
 int __btrc_win_bg_signal(int child_pid, int kind) {
-    if (child_pid <= 0) return 0;
-    if (kind == 2) return btrc_wos_request_stop((DWORD)child_pid);
-    UINT exit_code = kind == 0 ? 143u : 137u;
-    HANDLE process = NULL;
-    HANDLE job = NULL;
-    AcquireSRWLockExclusive(&btrc_wos_bg_lock);
-    for (int i = 0; i < 256; i++) {
-        if (btrc_wos_bg_table[i].used && btrc_wos_bg_table[i].pid == (DWORD)child_pid) {
-            process = btrc_wos_bg_table[i].process;
-            job = btrc_wos_bg_table[i].job;
-            break;
-        }
-    }
-    ReleaseSRWLockExclusive(&btrc_wos_bg_lock);
-    if (process != NULL) {
-        if (kind != 0 && job != NULL) (void)TerminateJobObject(job, exit_code);
-        return TerminateProcess(process, exit_code) ? 1 : 0;
-    }
-    HANDLE temp = OpenProcess(PROCESS_TERMINATE, FALSE, (DWORD)child_pid);
-    if (temp == NULL) return 0;
-    BOOL ok = TerminateProcess(temp, exit_code);
-    CloseHandle(temp);
-    return ok ? 1 : 0;
+    return winBackgroundSignal(&btrc_wos_bg_table, child_pid, kind);
 }
 
 void __btrc_win_bg_kill_and_reap(int child_pid) {
-    if (child_pid <= 0) return;
     (void)__btrc_win_bg_signal(child_pid, 1);
-    int raw = 0;
-    (void)__btrc_win_bg_reap(child_pid, 1, &raw);
+    (void)__btrc_win_bg_reap(child_pid, 1, NULL);
 }
 
 #else

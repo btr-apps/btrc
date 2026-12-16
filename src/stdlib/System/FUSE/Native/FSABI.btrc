@@ -1,0 +1,123 @@
+//! Views of the native records in Requests.h, Host.h and MacOS/Session.h.
+//! The host headers supply the actual layouts and operation numbers.
+//! Only fields used by the providers are declared here.
+
+enum {
+    BTRC_FS_LOOKUP, BTRC_FS_FORGET, BTRC_FS_ATTRIBUTES, BTRC_FS_OPEN,
+    BTRC_FS_READ, BTRC_FS_CLOSE, BTRC_FS_OPEN_DIR, BTRC_FS_LIST,
+    BTRC_FS_CLOSE_DIR, BTRC_FS_STATISTICS, BTRC_FS_WRITE, BTRC_FS_CREATE,
+    BTRC_FS_MKDIR, BTRC_FS_REMOVE, BTRC_FS_RMDIR, BTRC_FS_RENAME,
+    BTRC_FS_CHANGE, BTRC_FS_LINK, BTRC_FS_SYMLINK, BTRC_FS_READLINK,
+    BTRC_FS_SYNC, BTRC_FS_ALLOCATE, BTRC_FS_GET_XATTR, BTRC_FS_LIST_XATTR,
+    BTRC_FS_SET_XATTR, BTRC_FS_REMOVE_XATTR, BTRC_FS_SEEK,
+    BtrcFSKitDetach = 100, BtrcFSMaxData = 1048576, BtrcFSMaxName = 1024
+};
+
+struct BtrcFSAttributes {
+    long size;
+    long blocks;
+    long accessed;
+    long accessedNanos;
+    long changed;
+    long changedNanos;
+    int blockSize;
+    long modified;
+    long modifiedNanos;
+    int kind;
+    int permissions;
+    int user;
+    int group;
+};
+
+struct BtrcFSRequest {
+    long node;
+    long otherNode;
+    long handle;
+    long offset;
+    long count;
+    int operation;
+    int flags;
+    int mode;
+    int amount;
+    int user;
+    int group;
+    int process;
+    const char* name;
+    const char* otherName;
+    const unsigned char* bytes;
+    struct BtrcFSAttributes attributes;
+};
+
+struct BtrcFSReply {
+    long blocks;
+    long blocksFree;
+    long blocksAvailable;
+    long nodes;
+    long nodesFree;
+    long node;
+    long handle;
+    long count;
+    struct BtrcFSAttributes attributes;
+};
+
+struct BtrcFSDirEntry {
+    long node;
+    long next;
+    int kind;
+    char name[BtrcFSMaxName];
+};
+
+struct BtrcFSResult {
+    struct BtrcFSReply reply;
+    unsigned char* data;
+    int size;
+};
+
+struct BtrcFSHostState {
+    void* platform;
+    void* first;
+    void* last;
+    void* pending;
+    long next;
+    int signal[2];
+    int closing;
+    int closed;
+    int opening;
+    int mountError;
+    int disconnected;
+};
+
+struct BtrcFSKitResource {
+    char magic[16];
+    char name[91];
+    int writable;
+    int links;
+    int xattrs;
+    int kernelPermissions;
+    unsigned short port;
+    int allowOthers;
+    int uid;
+    int gid;
+};
+
+struct BtrcFSKitRequest {
+    long node;
+    long otherNode;
+    long handle;
+    long offset;
+    long count;
+    int operation;
+    int flags;
+    int mode;
+    int amount;
+    unsigned int nameSize;
+    unsigned int otherSize;
+    unsigned int dataSize;
+    struct BtrcFSAttributes attributes;
+};
+
+struct BtrcFSKitReply {
+    struct BtrcFSReply reply;
+    int error;
+    int size;
+};

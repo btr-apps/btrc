@@ -1,0 +1,231 @@
+//! Unix shared region ownership. A successful map takes one descriptor.
+//! A failed map closes that descriptor and leaves the caller's mapping alone.
+
+@noThrow int regionStyle();
+@noThrow int btrcShmPortableName(const char* name);
+@noThrow int regionSize(int descriptor, size_t bytes, int* systemError);
+@noThrow int regionAcquire(const char* path, int create, size_t bytes, int* descriptor, int* systemError);
+@noThrow int regionRemove(const char* path, int* systemError);
+@noThrow int descriptorBytes(int descriptor, size_t* bytes, int* systemError);
+@noThrow int regionDuplicate(int descriptor, int* systemError);
+@noThrow int regionMap(int descriptor, size_t bytes, void** base, int* systemError);
+@noThrow int regionDoorbell(int* ends, int* systemError);
+@noThrow int regionNonblocking(int descriptor, int* systemError);
+@noThrow int kernelWait();
+@noThrow int munmap(void* base, size_t bytes);
+@noThrow int close(int descriptor);
+@noThrow const char* strchr(const char* text, int ch);
+@noThrow const char* strrchr(const char* text, int ch);
+@noThrow unsigned long long strtoull(const char* text, char** end, int base);
+
+enum { REGION_DESCRIPTOR_ONLY, REGION_NAMED, REGION_GROUPS };
+enum { REGION_NAME_LIMIT = 30, REGION_PATH_BYTES = 34 };
+enum {
+	REGION_ERROR_NONE = 0, REGION_ERROR_EXISTS = 3, REGION_ERROR_ABSENT = 4,
+	REGION_ERROR_UNSUPPORTED = 5, REGION_ERROR_SYSTEM = 6, REGION_ERROR_FORMAT = 7
+};
+enum {
+	REGION_CAN_NAME = 1, REGION_CAN_CROSS_PROCESS = 2, REGION_CAN_DESCRIPTOR = 4,
+	REGION_CAN_BLOCK = 8, REGION_CAN_DETECT_CRASH = 16, REGION_CAN_PERSIST = 32, REGION_CAN_KERNEL_WAIT = 64
+};
+
+@noThrow
+int btrcShmPlatformCapabilities() {
+	int result = REGION_CAN_CROSS_PROCESS | REGION_CAN_DESCRIPTOR | REGION_CAN_BLOCK | REGION_CAN_DETECT_CRASH;
+	if (regionStyle() != REGION_DESCRIPTOR_ONLY) { result |= REGION_CAN_NAME | REGION_CAN_PERSIST; }
+	if (kernelWait() != 0) { result |= REGION_CAN_KERNEL_WAIT; }
+	return result;
+}
+
+// On an iOS device a group id and one slash may precede the object name.
+// The slash takes the byte normally reserved for the leading POSIX slash.
+@noThrow
+int btrcShmPlatformNameValid(const char* name) {
+	if (btrcShmPortableName(name) != 0) { return 1; }
+	if (name == null || regionStyle() != REGION_GROUPS) { return 0; }
+	char group[REGION_PATH_BYTES];
+	int length = 0;
+	while (name[length] != '/') {
+		if (name[length] == 0 || length >= REGION_NAME_LIMIT) { return 0; }
+		group[length] = name[length];
+		length++;
+	}
+	group[length] = 0;
+	const char* object = name + length + 1;
+	if (btrcShmPortableName(group) == 0 || btrcShmPortableName(object) == 0) { return 0; }
+	for (int i = 0; object[i] != 0; i++) {
+		length++;
+		if (length > REGION_NAME_LIMIT) { return 0; }
+	}
+	return 1;
+}
+
+@noThrow
+void regionPath(const char* name, char* path) {
+	int used = 0;
+	if (strchr(name, '/') == null) {
+		path[0] = '/';
+		used++;
+	}
+	for (int i = 0; name[i] != 0 && used < REGION_PATH_BYTES - 1; i++) {
+		path[used] = name[i];
+		used++;
+	}
+	path[used] = 0;
+}
+
+@noThrow
+int regionAttach(int descriptor, size_t bytes, struct BtrcShmMapping* mapping, int* systemError) {
+	void* base = null;
+	if (regionMap(descriptor, bytes, &base, systemError) == 0) {
+		close(descriptor);
+		return REGION_ERROR_SYSTEM;
+	}
+	mapping->base = base;
+	mapping->bytes = bytes;
+	mapping->descriptor = descriptor;
+	mapping->system = null;
+	return REGION_ERROR_NONE;
+}
+
+// A zero-sized named object may still be waiting for its creator to size
+// it. A descriptor delivered by a peer should already have a valid size.
+@noThrow
+int regionOpen(int descriptor, int emptyError, struct BtrcShmMapping* mapping, int* systemError) {
+	size_t bytes = 0;
+	if (descriptorBytes(descriptor, &bytes, systemError) == 0) {
+		close(descriptor);
+		return REGION_ERROR_SYSTEM;
+	}
+	if (bytes == (size_t)0) {
+		close(descriptor);
+		return emptyError;
+	}
+	return regionAttach(descriptor, bytes, mapping, systemError);
+}
+
+@noThrow
+int btrcShmPlatformOpenDescriptor(int descriptor, struct BtrcShmMapping* mapping, int* systemError) {
+	int own = regionDuplicate(descriptor, systemError);
+	if (own < 0) { return REGION_ERROR_SYSTEM; }
+	return regionOpen(own, REGION_ERROR_FORMAT, mapping, systemError);
+}
+
+@noThrow
+int btrcShmPlatformOpenShared(int handle, struct BtrcShmMapping* mapping, int* systemError) {
+	return btrcShmPlatformOpenDescriptor(handle, mapping, systemError);
+}
+
+@noThrow
+int btrcShmPlatformOpen(const char* name, struct BtrcShmMapping* mapping, int* systemError) {
+	if (regionStyle() == REGION_DESCRIPTOR_ONLY) { return REGION_ERROR_UNSUPPORTED; }
+	char path[REGION_PATH_BYTES];
+	regionPath(name, path);
+	int descriptor = -1;
+	int error = regionAcquire(path, 0, 0, &descriptor, systemError);
+	if (error != REGION_ERROR_NONE) { return error; }
+	return regionOpen(descriptor, REGION_ERROR_ABSENT, mapping, systemError);
+}
+
+@noThrow
+int btrcShmPlatformRemove(const char* name, int* systemError) {
+	if (regionStyle() == REGION_DESCRIPTOR_ONLY) { return REGION_ERROR_UNSUPPORTED; }
+	char path[REGION_PATH_BYTES];
+	regionPath(name, path);
+	return regionRemove(path, systemError);
+}
+
+@noThrow
+int regionCreate(const char* path, size_t bytes, struct BtrcShmMapping* mapping, int* systemError) {
+	int descriptor = -1;
+	int error = regionAcquire(path, 1, bytes, &descriptor, systemError);
+	if (error != REGION_ERROR_NONE) { return error; }
+	if (regionStyle() != REGION_DESCRIPTOR_ONLY && regionSize(descriptor, bytes, systemError) == 0) {
+		close(descriptor);
+		error = REGION_ERROR_SYSTEM;
+	} else {
+		error = regionAttach(descriptor, bytes, mapping, systemError);
+	}
+	if (error != REGION_ERROR_NONE && path != null) {
+		int ignored = 0;
+		regionRemove(path, &ignored);
+	}
+	return error;
+}
+
+@noThrow
+int btrcShmPlatformCreate(const char* name, size_t bytes, struct BtrcShmMapping* mapping, int* systemError) {
+	if (regionStyle() == REGION_DESCRIPTOR_ONLY) { return REGION_ERROR_UNSUPPORTED; }
+	char path[REGION_PATH_BYTES];
+	regionPath(name, path);
+	return regionCreate(path, bytes, mapping, systemError);
+}
+
+@noThrow
+int btrcShmPlatformCreateAnonymous(size_t bytes, struct BtrcShmMapping* mapping, int* systemError) {
+	for (int attempt = 0; attempt < 16; attempt++) {
+		int error = regionCreate(null, bytes, mapping, systemError);
+		if (error != REGION_ERROR_EXISTS) { return error; }
+	}
+	return REGION_ERROR_SYSTEM;
+}
+
+@noThrow
+int btrcShmPlatformCreateShared(size_t bytes, struct BtrcShmMapping* mapping, int* systemError) {
+	return btrcShmPlatformCreateAnonymous(bytes, mapping, systemError);
+}
+
+@noThrow
+void btrcShmPlatformUnmap(struct BtrcShmMapping* mapping) {
+	if (mapping->base != null) { munmap(mapping->base, mapping->bytes); }
+	if (mapping->descriptor >= 0) { close(mapping->descriptor); }
+	mapping->base = null;
+	mapping->descriptor = -1;
+}
+
+// Linux /proc/<pid>/stat starts with "pid (name) state". The name can
+// contain spaces and parentheses. Count to field 22 from the last ')'.
+@noThrow
+uint64_t regionStatToken(const char* text) {
+	const char* field = strrchr(text, ')');
+	if (field == null || field[1] != ' ') { return 1; }
+	field = field + 2;
+	if (*field == 'Z' || *field == 'X') { return 0; }
+	for (int skipped = 0; skipped < 19; skipped++) {
+		field = strchr(field, ' ');
+		if (field == null) { return 1; }
+		field = field + 1;
+	}
+	return (uint64_t)strtoull(field, null, 10) + (uint64_t)2;
+}
+
+@noThrow
+void btrcShmPlatformDoorbellClose(int end) {
+	if (end >= 0) { close(end); }
+}
+
+@noThrow
+int btrcShmPlatformDoorbellOpen(int* consumerEnd, int* producerEnd, int* systemError) {
+	int ends[2];
+	ends[0] = -1;
+	ends[1] = -1;
+	if (regionDoorbell(ends, systemError) == 0) {
+		btrcShmPlatformDoorbellClose(ends[0]);
+		btrcShmPlatformDoorbellClose(ends[1]);
+		return REGION_ERROR_SYSTEM;
+	}
+	*consumerEnd = ends[0];
+	*producerEnd = ends[1];
+	return REGION_ERROR_NONE;
+}
+
+@noThrow
+int btrcShmPlatformDoorbellAdopt(int producerEnd, int* systemError) {
+	int own = regionDuplicate(producerEnd, systemError);
+	if (own < 0) { return -1; }
+	if (regionNonblocking(own, systemError) == 0) {
+		close(own);
+		return -1;
+	}
+	return own;
+}

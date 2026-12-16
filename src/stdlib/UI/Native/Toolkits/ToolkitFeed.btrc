@@ -1,0 +1,124 @@
+//! GTK and Qt shared frame delivery. Two packets may wait for presentation.
+//! A third slot keeps the packet being displayed intact during refill.
+
+@noThrow struct BtrcDmaBufReceiver* btrcDmaBufListen(int producerPid);
+@noThrow const char* btrcDmaBufAddress(struct BtrcDmaBufReceiver* receiver);
+@noThrow int btrcDmaBufDescriptor(struct BtrcDmaBufReceiver* receiver);
+@noThrow int btrcDmaBufTake(struct BtrcDmaBufReceiver* receiver, struct BtrcDmaBufFrame* frame);
+@noThrow void btrcDmaBufRelease(struct BtrcDmaBufFrame* frame);
+@noThrow void btrcDmaBufDisconnect(struct BtrcDmaBufReceiver* receiver);
+@noThrow void feedWatch(void* owner, int descriptor, bool active);
+@noThrow void feedNotify(void* owner, unsigned int window);
+@noThrow bool feedShow(void* owner, struct BtrcDmaBufFrame* packet);
+
+enum { FEED_AHEAD = 2, FEED_SLOTS = 3 };
+
+struct FrameFeed {
+	void* owner;
+	struct BtrcDmaBufReceiver* receiver;
+	bool announcing;
+	unsigned int window;
+	unsigned int announcements;
+	struct BtrcDmaBufFrame packets[FEED_SLOTS];
+	int head;
+	int count;
+};
+
+@noThrow
+void wakeFeed(struct FrameFeed* feed) {
+	if (feed->window != 0u && feed->announcements != 0u) { feedNotify(feed->owner, feed->window); }
+}
+
+// Leave a full socket alone. The producer gets backpressure until a
+// packet is presented. Bound the time spent skipping refused datagrams.
+@noThrow
+void collectFeed(struct FrameFeed* feed) {
+	if (!feed->announcing || feed->receiver == null) { return; }
+	int refused = 0;
+	while (feed->count < FEED_AHEAD && refused < 64) {
+		int tail = feed->head + feed->count;
+		if (tail >= FEED_SLOTS) { tail -= FEED_SLOTS; }
+		int taken = btrcDmaBufTake(feed->receiver, &feed->packets[tail]);
+		if (taken == 0) { break; }
+		if (taken < 0) {
+			refused++;
+			continue;
+		}
+		feed->count++;
+		feed->announcements++;
+	}
+	feedWatch(feed->owner, btrcDmaBufDescriptor(feed->receiver), feed->count < FEED_AHEAD);
+}
+
+@noThrow
+void feedReadable(struct FrameFeed* feed) {
+	collectFeed(feed);
+	wakeFeed(feed);
+}
+
+@noThrow
+const char* listenFeed(struct FrameFeed* feed, void* owner, int producerPid) {
+	feed->owner = owner;
+	feed->receiver = btrcDmaBufListen(producerPid);
+	if (feed->receiver == null) { return null; }
+	collectFeed(feed);
+	return btrcDmaBufAddress(feed->receiver);
+}
+
+@noThrow
+struct BtrcDmaBufFrame* popFeed(struct FrameFeed* feed) {
+	struct BtrcDmaBufFrame* packet = &feed->packets[feed->head];
+	feed->head = feed->head + 1 == FEED_SLOTS ? 0 : feed->head + 1;
+	feed->count--;
+	return packet;
+}
+
+@noThrow
+void disconnectFeed(struct FrameFeed* feed) {
+	if (feed->receiver != null) {
+		feedWatch(feed->owner, -1, false);
+		btrcDmaBufDisconnect(feed->receiver);
+		feed->receiver = null;
+	}
+	while (feed->count > 0) { btrcDmaBufRelease(popFeed(feed)); }
+	feed->head = 0;
+	feed->announcements = 0u;
+}
+
+// Present held frames first, even when announcements were just disabled.
+@noThrow
+bool presentFeed(struct FrameFeed* feed) {
+	if (feed->receiver == null) { return false; }
+	collectFeed(feed);
+	struct BtrcDmaBufFrame* packet = &feed->packets[feed->head];
+	if (feed->count > 0) {
+		packet = popFeed(feed);
+		collectFeed(feed);
+	} else if (feed->announcing || btrcDmaBufTake(feed->receiver, packet) != 1) {
+		return false;
+	}
+	bool shown = feedShow(feed->owner, packet);
+	btrcDmaBufRelease(packet);
+	wakeFeed(feed);
+	return shown;
+}
+
+@noThrow
+void announceFeed(struct FrameFeed* feed, bool announcing, unsigned int window) {
+	feed->window = announcing ? window : 0u;
+	feed->announcing = announcing;
+	if (!announcing) {
+		feed->announcements = 0u;
+		if (feed->receiver != null) { feedWatch(feed->owner, btrcDmaBufDescriptor(feed->receiver), false); }
+		return;
+	}
+	feedReadable(feed);
+}
+
+@noThrow
+bool takeFeedAnnouncement(struct FrameFeed* feed) {
+	collectFeed(feed);
+	if (feed->announcements == 0u) { return false; }
+	feed->announcements--;
+	return true;
+}

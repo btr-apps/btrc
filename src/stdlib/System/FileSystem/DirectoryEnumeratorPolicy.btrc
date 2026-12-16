@@ -1,0 +1,254 @@
+//! Depth-first enumeration. Each native frame keeps a handle and its prefix
+//! length. The current path already contains every ancestor, so siblings
+//! overwrite just the leaf and descending never copies a path.
+
+struct DirectoryBuffer {
+	char* bytes;
+	size_t capacity;
+};
+
+struct BtrcDirEnumerator {
+	void* frames;
+	int count;
+	int capacity;
+	int recursive;
+	int metadata;
+	int maxDepth;
+	int skipHidden;
+	int done;
+	int descend;
+	struct DirectoryBuffer path;
+	struct DirectoryBuffer scratch;
+	size_t length;
+	size_t nameOffset;
+	int kind;
+	int depth;
+	int hasMetadata;
+	long long size;
+	long long mtime;
+	int visited;
+	int skipped;
+	int stats;
+	char error[256];
+};
+
+@noThrow void* calloc(size_t count, size_t bytes);
+@noThrow void* realloc(void* memory, size_t bytes);
+@noThrow void free(void* memory);
+@noThrow size_t strlen(const char* text);
+@noThrow void* memcpy(void* destination, const void* source, size_t bytes);
+@noThrow char dirSeparator();
+@noThrow size_t dirFrameBytes();
+@noThrow int dirOpenFrame(struct BtrcDirEnumerator* walk, size_t length);
+@noThrow void dirCloseFrame(struct BtrcDirEnumerator* walk);
+@noThrow int dirReadEntry(struct BtrcDirEnumerator* walk);
+
+@noThrow
+void dirError(struct BtrcDirEnumerator* walk, const char* text) {
+	size_t length = strlen(text);
+	if (length > (size_t)255) { length = (size_t)255; }
+	memcpy(walk->error, text, length);
+	walk->error[length] = 0;
+}
+
+@noThrow
+bool dirReserve(struct DirectoryBuffer* buffer, size_t needed) {
+	if (needed <= buffer->capacity) { return true; }
+	size_t capacity = buffer->capacity == (size_t)0 ? (size_t)256 : buffer->capacity;
+	while (capacity < needed) {
+		if (capacity > ((~(size_t)0) >> (size_t)1)) { return false; }
+		capacity *= (size_t)2;
+	}
+	char* bytes = (char*)realloc(buffer->bytes, capacity);
+	if (bytes == null) { return false; }
+	buffer->bytes = bytes;
+	buffer->capacity = capacity;
+	return true;
+}
+
+@noThrow
+bool dirGrowFrames(struct BtrcDirEnumerator* walk) {
+	if (walk->count < walk->capacity) { return true; }
+	if (walk->capacity > 1073741823) { return false; }
+	int capacity = walk->capacity == 0 ? 16 : walk->capacity * 2;
+	uint64_t bytes = (uint64_t)capacity * (uint64_t)dirFrameBytes();
+	if (bytes > (uint64_t)(~(size_t)0)) { return false; }
+	void* frames = realloc(walk->frames, (size_t)bytes);
+	if (frames == null) { return false; }
+	walk->frames = frames;
+	walk->capacity = capacity;
+	return true;
+}
+
+// An empty search on Windows has no handle and is not a skipped directory.
+@noThrow
+void dirPush(struct BtrcDirEnumerator* walk, size_t length) {
+	int result = -1;
+	if (!dirGrowFrames(walk)) {
+		dirError(walk, "out of memory");
+	} else {
+		result = dirOpenFrame(walk, length);
+	}
+	if (result > 0) { walk->count++; }
+	else if (walk->count == 0) { walk->done = 1; }
+	else if (result < 0) { walk->skipped++; }
+}
+
+@noThrow
+bool dirIsSeparator(char value) {
+	return value == '/' || value == dirSeparator();
+}
+
+@noThrow
+struct BtrcDirEnumerator* btrcDirEnumOpen(const char* rootPath, int recursive, int includeMetadata,
+		int maxDepth, int skipHidden) {
+	struct BtrcDirEnumerator* walk = (struct BtrcDirEnumerator*)calloc((size_t)1, sizeof(struct BtrcDirEnumerator));
+	if (walk == null) { return null; }
+	walk->recursive = recursive;
+	walk->metadata = includeMetadata;
+	walk->maxDepth = maxDepth;
+	walk->skipHidden = skipHidden;
+	if (rootPath == null || rootPath[0] == 0) {
+		walk->done = 1;
+		dirError(walk, "root path is empty");
+		return walk;
+	}
+	size_t length = strlen(rootPath);
+	while (length > (size_t)1 && dirIsSeparator(rootPath[length - (size_t)1])) {
+		if (dirSeparator() != '/' && length == (size_t)3 && rootPath[1] == ':') { break; }
+		length--;
+	}
+	if (!dirReserve(&walk->path, length + (size_t)1)) {
+		walk->done = 1;
+		dirError(walk, "out of memory");
+		return walk;
+	}
+	memcpy(walk->path.bytes, rootPath, length);
+	walk->path.bytes[length] = 0;
+	dirPush(walk, length);
+	return walk;
+}
+
+@noThrow
+void btrcDirEnumClose(struct BtrcDirEnumerator* walk) {
+	if (walk == null) { return; }
+	while (walk->count > 0) {
+		walk->count--;
+		dirCloseFrame(walk);
+	}
+	free(walk->frames);
+	free(walk->path.bytes);
+	free(walk->scratch.bytes);
+	free(walk);
+}
+
+@noThrow
+int btrcDirEnumIsOpen(const struct BtrcDirEnumerator* walk) { return walk != null && walk->done == 0 ? 1 : 0; }
+
+@noThrow
+int btrcDirEnumIsDone(const struct BtrcDirEnumerator* walk) { return walk == null || walk->done != 0 ? 1 : 0; }
+
+@noThrow
+bool dirAccept(struct BtrcDirEnumerator* walk, size_t prefix, const char* name, int hidden) {
+	if (name[0] == '.' && (name[1] == 0 || (name[1] == '.' && name[2] == 0))) { return false; }
+	if (walk->skipHidden != 0 && (hidden != 0 || name[0] == '.')) { return false; }
+	bool separator = !dirIsSeparator(walk->path.bytes[prefix - (size_t)1]);
+	size_t offset = separator ? prefix + (size_t)1 : prefix;
+	size_t length = strlen(name);
+	if (length >= (~(size_t)0) - offset || !dirReserve(&walk->path, offset + length + (size_t)1)) {
+		dirError(walk, "out of memory");
+		walk->done = 1;
+		return false;
+	}
+	if (separator) { walk->path.bytes[prefix] = dirSeparator(); }
+	memcpy(walk->path.bytes + offset, name, length + (size_t)1);
+	walk->length = offset + length;
+	walk->nameOffset = offset;
+	return true;
+}
+
+@noThrow
+bool dirNeedsStat(struct BtrcDirEnumerator* walk, int kind) {
+	if (walk->metadata == 0 && kind != 0) { return false; }
+	walk->stats++;
+	return true;
+}
+
+@noThrow
+int btrcDirEnumNext(struct BtrcDirEnumerator* walk) {
+	if (btrcDirEnumIsOpen(walk) == 0) { return 0; }
+	if (walk->descend != 0) {
+		walk->descend = 0;
+		dirPush(walk, walk->length);
+	}
+	while (walk->count > 0) {
+		int status = dirReadEntry(walk);
+		if (walk->done != 0) { return 0; }
+		if (status < 0) { continue; }
+		if (status == 0) {
+			walk->count--;
+			dirCloseFrame(walk);
+			continue;
+		}
+		walk->depth = walk->count - 1;
+		walk->visited++;
+		if (walk->kind == 2 && walk->recursive != 0 && (walk->maxDepth < 0 || walk->depth < walk->maxDepth)) {
+			walk->descend = 1;
+		}
+		return 1;
+	}
+	walk->done = 1;
+	return 0;
+}
+
+@noThrow
+int btrcDirEnumEntryKind(const struct BtrcDirEnumerator* walk) { return walk == null ? 0 : walk->kind; }
+@noThrow
+int btrcDirEnumEntryDepth(const struct BtrcDirEnumerator* walk) { return walk == null ? 0 : walk->depth; }
+@noThrow
+int btrcDirEnumEntryHasMetadata(const struct BtrcDirEnumerator* walk) { return walk == null ? 0 : walk->hasMetadata; }
+@noThrow
+long long btrcDirEnumEntrySize(const struct BtrcDirEnumerator* walk) { return walk == null ? 0LL : walk->size; }
+@noThrow
+long long btrcDirEnumEntryMtime(const struct BtrcDirEnumerator* walk) { return walk == null ? 0LL : walk->mtime; }
+@noThrow
+int btrcDirEnumVisitedCount(const struct BtrcDirEnumerator* walk) { return walk == null ? 0 : walk->visited; }
+@noThrow
+int btrcDirEnumSkippedDirs(const struct BtrcDirEnumerator* walk) { return walk == null ? 0 : walk->skipped; }
+@noThrow
+int btrcDirEnumStatCalls(const struct BtrcDirEnumerator* walk) { return walk == null ? 0 : walk->stats; }
+@noThrow
+int btrcDirEnumEntryPathLength(const struct BtrcDirEnumerator* walk) { return walk == null ? 0 : (int)walk->length; }
+@noThrow
+int btrcDirEnumEntryNameLength(const struct BtrcDirEnumerator* walk) {
+	return walk == null ? 0 : (int)(walk->length - walk->nameOffset);
+}
+@noThrow
+int btrcDirEnumLastErrorLength(const struct BtrcDirEnumerator* walk) {
+	return walk == null ? 0 : (int)strlen(walk->error);
+}
+
+@noThrow
+int dirCopy(const char* source, size_t offset, size_t length, char* destination, int capacity) {
+	if (destination == null || capacity < 0 || length > (size_t)capacity) { return -1; }
+	if (length != (size_t)0) { memcpy(destination, source + offset, length); }
+	return (int)length;
+}
+
+@noThrow
+int btrcDirEnumEntryCopyPath(const struct BtrcDirEnumerator* walk, char* destination, int capacity) {
+	if (walk == null) { return -1; }
+	return dirCopy(walk->path.bytes, (size_t)0, walk->length, destination, capacity);
+}
+
+@noThrow
+int btrcDirEnumEntryCopyName(const struct BtrcDirEnumerator* walk, char* destination, int capacity) {
+	if (walk == null) { return -1; }
+	return dirCopy(walk->path.bytes, walk->nameOffset, walk->length - walk->nameOffset, destination, capacity);
+}
+
+@noThrow
+int btrcDirEnumCopyLastError(const struct BtrcDirEnumerator* walk, char* destination, int capacity) {
+	if (walk == null) { return -1; }
+	return dirCopy(walk->error, (size_t)0, strlen(walk->error), destination, capacity);
+}

@@ -243,7 +243,7 @@ class MidiInputRoute {
 		}
 		int staging = self._banks.tryStage();
 		if (staging < 0) { throw "MIDI input publication has no free bank"; }
-		var slots = self._slots.state();
+		var slots = self._slots.asSpan();
 		next.generation = slots[staging].generation + 1ULL;
 		var prior = self._input;
 		ITaskRetirementWork? work = null;

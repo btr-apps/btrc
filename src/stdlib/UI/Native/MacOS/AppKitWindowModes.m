@@ -45,25 +45,10 @@
 #define BTRC_WM_BRIDGE_FROM_VOID(type, ptr) ((type)(ptr))
 #endif
 
-/* The values of BtrcShimWindowMode and BtrcShimWindowModeReason. */
-enum {
-	BTRC_WM_FULL_SCREEN = 0,
-	BTRC_WM_POINTER_LOCK = 1,
-	BTRC_WM_KEYBOARD_GRAB = 2,
-	BTRC_WM_MODES = 3
-};
-enum {
-	BTRC_WM_REQUESTED = 0,
-	BTRC_WM_USER = 1,
-	BTRC_WM_FOCUS_LOST = 2,
-	BTRC_WM_REFUSED = 3
-};
-enum { BTRC_WM_QUEUE = 64 };
+static bool btrcWindowModesApplyInput(void *owner, int mode, bool on);
+static void btrcWindowModesWakeHost(void *owner);
 
-/* How long the system has to start a full-screen transition it was asked
- * for, and to finish one it started, before the request counts as refused. */
-static const NSTimeInterval kBtrcFullScreenStart = 2.0;
-static const NSTimeInterval kBtrcFullScreenFinish = 6.0;
+#include "AppKitWindowModesPolicy.generated.h"
 
 static const void *kBtrcWindowModesKey = &kBtrcWindowModesKey;
 
@@ -71,57 +56,24 @@ static const void *kBtrcWindowModesKey = &kBtrcWindowModesKey;
 @public
 	__unsafe_unretained NSWindow *_window;
 	NSString *_wake;
-	BOOL _active[BTRC_WM_MODES];
-	/* Full screen: what the program asked for last, whether a transition the
-	 * program started is under way, and a request waiting for activation. */
-	BOOL _fullWanted;
-	BOOL _fullAsked;
-	BOOL _fullDeferred;
-	BOOL _fullTransition;
-	unsigned long long _fullGeneration;
+	BtrcWindowModes _modes;
 	/* Pointer lock. */
 	id _motionMonitor;
 	BOOL _cursorHidden;
 	BOOL _acceptedMouseMoved;
-	double _deltaX;
-	double _deltaY;
-	unsigned long long _motionTimestampNs;
-	BOOL _moved;
-	double _takenDeltaX;
-	double _takenDeltaY;
-	unsigned long long _takenTimestampNs;
 	/* Keyboard grab. */
 	CFMachPortRef _tap;
 	CFRunLoopSourceRef _tapSource;
-	/* Mode changes waiting for the BTRC window, oldest first. */
-	int _queue[BTRC_WM_QUEUE][3];
-	int _queueHead;
-	int _queueCount;
-	int _taken[3];
 	NSMutableArray *_observers;
 }
 - (instancetype)initWithWindow:(NSWindow *)window;
 @end
 
-static void btrcWindowModesWake(BtrcWindowModeState *state) {
+static void btrcWindowModesWakeHost(void *owner) {
+	BtrcWindowModeState *state = BTRC_WM_BRIDGE_FROM_VOID(BtrcWindowModeState *, owner);
 	if (state->_wake != nil && state->_wake.length > 0) {
 		[[NSNotificationCenter defaultCenter] postNotificationName:state->_wake object:nil];
 	}
-}
-
-static void btrcWindowModesNote(BtrcWindowModeState *state, int mode, BOOL on, int reason) {
-	state->_active[mode] = on;
-	if (state->_queueCount == BTRC_WM_QUEUE) {
-		/* A BTRC window that has stopped taking changes loses the oldest. */
-		state->_queueHead = (state->_queueHead + 1) % BTRC_WM_QUEUE;
-		state->_queueCount--;
-	}
-	int slot = (state->_queueHead + state->_queueCount) % BTRC_WM_QUEUE;
-	state->_queue[slot][0] = mode;
-	state->_queue[slot][1] = on ? 1 : 0;
-	state->_queue[slot][2] = reason;
-	state->_queueCount++;
-	btrcWindowModesWake(state);
 }
 
 static BOOL btrcWindowModesCanHoldInput(BtrcWindowModeState *state) {
@@ -147,9 +99,7 @@ static void btrcWindowModesUnlockPointer(BtrcWindowModeState *state) {
 		state->_cursorHidden = NO;
 	}
 	if (state->_window != nil) { [state->_window setAcceptsMouseMovedEvents:state->_acceptedMouseMoved]; }
-	state->_deltaX = 0.0;
-	state->_deltaY = 0.0;
-	state->_moved = NO;
+	btrcMotionReset(&state->_modes);
 }
 
 static BOOL btrcWindowModesLockPointer(BtrcWindowModeState *state) {
@@ -172,12 +122,8 @@ static BOOL btrcWindowModesLockPointer(BtrcWindowModeState *state) {
 	NSEventMask mask = NSEventMaskMouseMoved | NSEventMaskLeftMouseDragged | NSEventMaskRightMouseDragged | NSEventMaskOtherMouseDragged;
 	BtrcWindowModeState *owner = state;
 	id monitor = [NSEvent addLocalMonitorForEventsMatchingMask:mask handler:^NSEvent *(NSEvent *event) {
-		if (!owner->_active[BTRC_WM_POINTER_LOCK]) { return event; }
-		owner->_deltaX += [event deltaX];
-		owner->_deltaY += [event deltaY];
-		owner->_motionTimestampNs = (unsigned long long)([event timestamp] * 1000000000.0);
-		owner->_moved = YES;
-		btrcWindowModesWake(owner);
+		if (!owner->_modes.active[BTRC_WM_POINTER_LOCK]) { return event; }
+		btrcMotionAdd(&owner->_modes, [event deltaX], [event deltaY], [event timestamp]);
 		/* Absolute movement does not reach the views while the lock is on. */
 		return nil;
 	}];
@@ -202,7 +148,7 @@ static CGEventRef btrcWindowModesTap(CGEventTapProxy proxy, CGEventType type, CG
 		return event;
 	}
 	if (type == kCGEventTapDisabledByUserInput) { return event; }
-	if (!state->_active[BTRC_WM_KEYBOARD_GRAB] || !btrcWindowModesCanHoldInput(state)) { return event; }
+	if (!state->_modes.active[BTRC_WM_KEYBOARD_GRAB] || !btrcWindowModesCanHoldInput(state)) { return event; }
 	if (type != kCGEventKeyDown && type != kCGEventKeyUp && type != kCGEventFlagsChanged) { return event; }
 	NSEvent *key = [NSEvent eventWithCGEvent:event];
 	if (key == nil) { return event; }
@@ -238,16 +184,16 @@ static BOOL btrcWindowModesGrab(BtrcWindowModeState *state) {
 	return YES;
 }
 
-/* Losing the keyboard ends the lock and the grab. */
-static void btrcWindowModesFocusLost(BtrcWindowModeState *state) {
-	if (state->_active[BTRC_WM_POINTER_LOCK]) {
+static bool btrcWindowModesApplyInput(void *owner, int mode, bool on) {
+	BtrcWindowModeState *state = BTRC_WM_BRIDGE_FROM_VOID(BtrcWindowModeState *, owner);
+	if (mode == BTRC_WM_POINTER_LOCK) {
+		if (on) { return btrcWindowModesCanHoldInput(state) && btrcWindowModesLockPointer(state); }
 		btrcWindowModesUnlockPointer(state);
-		btrcWindowModesNote(state, BTRC_WM_POINTER_LOCK, NO, BTRC_WM_FOCUS_LOST);
-	}
-	if (state->_active[BTRC_WM_KEYBOARD_GRAB]) {
+	} else {
+		if (on) { return CGPreflightPostEventAccess() && btrcWindowModesCanHoldInput(state) && btrcWindowModesGrab(state); }
 		btrcWindowModesUngrab(state);
-		btrcWindowModesNote(state, BTRC_WM_KEYBOARD_GRAB, NO, BTRC_WM_FOCUS_LOST);
 	}
+	return false;
 }
 
 /* Full screen. */
@@ -260,23 +206,14 @@ static void btrcWindowModesStartFullScreen(BtrcWindowModeState *state);
 
 /* The system has not started or finished a transition it was asked for. */
 static void btrcWindowModesFullScreenDeadline(BtrcWindowModeState *state, unsigned long long generation, BOOL started) {
-	NSTimeInterval delay = started ? kBtrcFullScreenFinish : kBtrcFullScreenStart;
+	NSTimeInterval delay = btrcFullScreenTimeout(started);
 	BtrcWindowModeState *owner = state;
 #if !__has_feature(objc_arc)
 	[owner retain];
 #endif
 	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * (double)NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-		/* The start deadline does not apply once the transition has begun. */
-		BOOL current = owner->_window != nil && owner->_fullAsked && owner->_fullGeneration == generation && owner->_fullTransition == started;
-		if (current) {
-			owner->_fullAsked = NO;
-			owner->_fullTransition = NO;
-			BOOL now = btrcWindowModesIsFullScreen(owner);
-			if (now != owner->_active[BTRC_WM_FULL_SCREEN]) {
-				btrcWindowModesNote(owner, BTRC_WM_FULL_SCREEN, now, now == owner->_fullWanted ? BTRC_WM_REQUESTED : BTRC_WM_REFUSED);
-			} else if (owner->_fullWanted && !now) {
-				btrcWindowModesNote(owner, BTRC_WM_FULL_SCREEN, NO, BTRC_WM_REFUSED);
-			}
+		if (btrcFullScreenDue(&owner->_modes, generation, started)) {
+			btrcFullScreenExpired(&owner->_modes, btrcWindowModesIsFullScreen(owner));
 		}
 		BTRC_WM_RELEASE(owner);
 	});
@@ -284,35 +221,16 @@ static void btrcWindowModesFullScreenDeadline(BtrcWindowModeState *state, unsign
 
 static void btrcWindowModesStartFullScreen(BtrcWindowModeState *state) {
 	NSWindow *window = state->_window;
-	if (window == nil || btrcWindowModesIsFullScreen(state) == state->_fullWanted) {
-		state->_fullAsked = NO;
-		return;
-	}
-	if (state->_fullWanted) {
+	if (!btrcFullScreenBegin(&state->_modes, btrcWindowModesIsFullScreen(state), [NSApp isActive])) { return; }
+	if (state->_modes.wanted) {
 		[window setCollectionBehavior:([window collectionBehavior] | NSWindowCollectionBehaviorFullScreenPrimary)];
 	}
-	state->_fullAsked = YES;
-	state->_fullTransition = NO;
-	state->_fullGeneration++;
 	[window toggleFullScreen:nil];
-	btrcWindowModesFullScreenDeadline(state, state->_fullGeneration, NO);
+	btrcWindowModesFullScreenDeadline(state, state->_modes.generation, NO);
 }
 
 static void btrcWindowModesFullScreenChanged(BtrcWindowModeState *state, BOOL on) {
-	BOOL asked = state->_fullAsked && state->_fullWanted == on;
-	state->_fullAsked = NO;
-	state->_fullTransition = NO;
-	if (!asked) {
-		/* The person used the window's button or the system's shortcut: what
-		 * they chose becomes what is wanted. */
-		state->_fullWanted = on;
-		state->_fullDeferred = NO;
-	}
-	if (state->_active[BTRC_WM_FULL_SCREEN] != on) {
-		btrcWindowModesNote(state, BTRC_WM_FULL_SCREEN, on, asked ? BTRC_WM_REQUESTED : BTRC_WM_USER);
-	}
-	/* The program changed its mind during the transition. */
-	if (state->_fullWanted != on && !state->_fullDeferred) { btrcWindowModesStartFullScreen(state); }
+	if (btrcFullScreenChanged(&state->_modes, on)) { btrcWindowModesStartFullScreen(state); }
 }
 
 @implementation BtrcWindowModeState
@@ -322,8 +240,7 @@ static void btrcWindowModesFullScreenChanged(BtrcWindowModeState *state, BOOL on
 	if (self == nil) { return nil; }
 	_window = window;
 	/* The person may have put the window in full screen before anything asked. */
-	_active[BTRC_WM_FULL_SCREEN] = ([window styleMask] & NSWindowStyleMaskFullScreen) != 0;
-	_fullWanted = _active[BTRC_WM_FULL_SCREEN];
+	btrcModesBegin(&_modes, BTRC_WM_BRIDGE_TO_VOID(self), btrcWindowModesIsFullScreen(self));
 	_observers = [[NSMutableArray alloc] init];
 	NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
 	BtrcWindowModeState *owner = self;
@@ -332,20 +249,14 @@ static void btrcWindowModesFullScreenChanged(BtrcWindowModeState *state, BOOL on
 		id token = [center addObserverForName:name object:object queue:main usingBlock:block];
 		if (token != nil) { [owner->_observers addObject:token]; }
 	};
-	observe(NSWindowWillEnterFullScreenNotification, window, ^(NSNotification *note) {
+	void (^started)(NSNotification *) = ^(NSNotification *note) {
 		(void)note;
-		if (owner->_fullAsked && !owner->_fullTransition) {
-			owner->_fullTransition = YES;
-			btrcWindowModesFullScreenDeadline(owner, owner->_fullGeneration, YES);
+		if (btrcFullScreenStarted(&owner->_modes)) {
+			btrcWindowModesFullScreenDeadline(owner, owner->_modes.generation, YES);
 		}
-	});
-	observe(NSWindowWillExitFullScreenNotification, window, ^(NSNotification *note) {
-		(void)note;
-		if (owner->_fullAsked && !owner->_fullTransition) {
-			owner->_fullTransition = YES;
-			btrcWindowModesFullScreenDeadline(owner, owner->_fullGeneration, YES);
-		}
-	});
+	};
+	observe(NSWindowWillEnterFullScreenNotification, window, started);
+	observe(NSWindowWillExitFullScreenNotification, window, started);
 	observe(NSWindowDidEnterFullScreenNotification, window, ^(NSNotification *note) {
 		(void)note;
 		btrcWindowModesFullScreenChanged(owner, YES);
@@ -354,38 +265,26 @@ static void btrcWindowModesFullScreenChanged(BtrcWindowModeState *state, BOOL on
 		(void)note;
 		btrcWindowModesFullScreenChanged(owner, NO);
 	});
-	observe(NSWindowDidResignKeyNotification, window, ^(NSNotification *note) {
+	void (^lostFocus)(NSNotification *) = ^(NSNotification *note) {
 		(void)note;
-		btrcWindowModesFocusLost(owner);
-	});
-	observe(NSWindowDidMiniaturizeNotification, window, ^(NSNotification *note) {
-		(void)note;
-		btrcWindowModesFocusLost(owner);
-	});
-	observe(NSApplicationDidResignActiveNotification, nil, ^(NSNotification *note) {
-		(void)note;
-		btrcWindowModesFocusLost(owner);
-	});
+		btrcModesLostFocus(&owner->_modes);
+	};
+	observe(NSWindowDidResignKeyNotification, window, lostFocus);
+	observe(NSWindowDidMiniaturizeNotification, window, lostFocus);
+	observe(NSApplicationDidResignActiveNotification, nil, lostFocus);
 	observe(NSApplicationDidBecomeActiveNotification, nil, ^(NSNotification *note) {
 		(void)note;
-		if (owner->_fullDeferred) {
-			owner->_fullDeferred = NO;
-			btrcWindowModesStartFullScreen(owner);
-		}
+		if (btrcModesActivated(&owner->_modes)) { btrcWindowModesStartFullScreen(owner); }
 	});
 	return self;
 }
 
 - (void)end {
-	if (_active[BTRC_WM_POINTER_LOCK]) { btrcWindowModesUnlockPointer(self); }
+	if (_modes.active[BTRC_WM_POINTER_LOCK]) { btrcWindowModesUnlockPointer(self); }
 	btrcWindowModesUngrab(self);
 	for (id token in _observers) { [[NSNotificationCenter defaultCenter] removeObserver:token]; }
 	[_observers removeAllObjects];
-	for (int mode = 0; mode < BTRC_WM_MODES; mode++) { _active[mode] = NO; }
-	_fullAsked = NO;
-	_fullDeferred = NO;
-	_fullWanted = NO;
-	_queueCount = 0;
+	btrcModesEnd(&_modes);
 	_window = nil;
 }
 
@@ -434,104 +333,59 @@ static BtrcWindowModeState *btrcWindowModesWatch(NSWindow *window, NSString *wak
 }
 
 - (void)btrcRequestMode:(int)mode on:(BOOL)on wakeNotification:(NSString *)wake {
-	if (mode < 0 || mode >= BTRC_WM_MODES) { return; }
+	if (!btrcModeValid(mode)) { return; }
 	BtrcWindowModeState *state = btrcWindowModesWatch(self, wake);
-	if (state == nil) { return; }
-	if (mode == BTRC_WM_FULL_SCREEN) {
-		BOOL pending = state->_fullAsked || state->_fullDeferred;
-		if (state->_fullWanted == on && (pending || state->_active[mode] == on)) { return; }
-		state->_fullWanted = on;
-		if (state->_fullDeferred && !on) {
-			/* Taken back before the application became active. */
-			state->_fullDeferred = NO;
-			return;
-		}
-		if (state->_fullAsked) { return; } /* applied when the transition under way ends */
-		if (on && ![NSApp isActive]) {
-			state->_fullDeferred = YES;
-			return;
-		}
+	if (state != nil && btrcModeRequest(&state->_modes, mode, on)) {
 		btrcWindowModesStartFullScreen(state);
-		return;
 	}
-	if (state->_active[mode] == on) { return; }
-	if (mode == BTRC_WM_POINTER_LOCK) {
-		if (!on) {
-			btrcWindowModesUnlockPointer(state);
-			btrcWindowModesNote(state, mode, NO, BTRC_WM_REQUESTED);
-			return;
-		}
-		BOOL locked = btrcWindowModesCanHoldInput(state) && btrcWindowModesLockPointer(state);
-		btrcWindowModesNote(state, mode, locked, locked ? BTRC_WM_REQUESTED : BTRC_WM_REFUSED);
-		return;
-	}
-	if (!on) {
-		btrcWindowModesUngrab(state);
-		btrcWindowModesNote(state, mode, NO, BTRC_WM_REQUESTED);
-		return;
-	}
-	BOOL grabbed = CGPreflightPostEventAccess() && btrcWindowModesCanHoldInput(state) && btrcWindowModesGrab(state);
-	btrcWindowModesNote(state, mode, grabbed, grabbed ? BTRC_WM_REQUESTED : BTRC_WM_REFUSED);
 }
 
 - (BOOL)btrcModeActive:(int)mode {
 	BtrcWindowModeState *state = btrcWindowModesFor(self, NO);
 	if (state == nil) { return mode == BTRC_WM_FULL_SCREEN && ([self styleMask] & NSWindowStyleMaskFullScreen) != 0; }
-	return mode >= 0 && mode < BTRC_WM_MODES && state->_active[mode];
+	return btrcModeActive(&state->_modes, mode);
 }
 
 - (BOOL)btrcTakeModeChange {
 	BtrcWindowModeState *state = btrcWindowModesFor(self, NO);
-	if (state == nil || state->_queueCount == 0) { return NO; }
-	int *change = state->_queue[state->_queueHead];
-	state->_taken[0] = change[0];
-	state->_taken[1] = change[1];
-	state->_taken[2] = change[2];
-	state->_queueHead = (state->_queueHead + 1) % BTRC_WM_QUEUE;
-	state->_queueCount--;
-	return YES;
+	return state != nil && btrcModeTake(&state->_modes);
 }
 
 - (int)btrcModeChangeMode {
 	BtrcWindowModeState *state = btrcWindowModesFor(self, NO);
-	return state != nil ? state->_taken[0] : 0;
+	return state != nil ? state->_modes.taken.mode : 0;
 }
 
 - (BOOL)btrcModeChangeActive {
 	BtrcWindowModeState *state = btrcWindowModesFor(self, NO);
-	return state != nil && state->_taken[1] != 0;
+	return state != nil && state->_modes.taken.active;
 }
 
 - (int)btrcModeChangeReason {
 	BtrcWindowModeState *state = btrcWindowModesFor(self, NO);
-	return state != nil ? state->_taken[2] : 0;
+	return state != nil ? state->_modes.taken.reason : 0;
 }
 
 - (BOOL)btrcTakePointerMotion {
 	BtrcWindowModeState *state = btrcWindowModesFor(self, NO);
-	if (state == nil || !state->_moved) { return NO; }
-	state->_takenDeltaX = state->_deltaX;
-	state->_takenDeltaY = state->_deltaY;
-	state->_takenTimestampNs = state->_motionTimestampNs != 0ULL ? state->_motionTimestampNs : btrcWindowModesNow();
-	state->_deltaX = 0.0;
-	state->_deltaY = 0.0;
-	state->_moved = NO;
+	if (state == nil || !btrcMotionTake(&state->_modes)) { return NO; }
+	if (state->_modes.motion.timestamp == 0) { state->_modes.motion.timestamp = btrcWindowModesNow(); }
 	return YES;
 }
 
 - (double)btrcPointerMotionDeltaX {
 	BtrcWindowModeState *state = btrcWindowModesFor(self, NO);
-	return state != nil ? state->_takenDeltaX : 0.0;
+	return state != nil ? state->_modes.motion.x : 0.0;
 }
 
 - (double)btrcPointerMotionDeltaY {
 	BtrcWindowModeState *state = btrcWindowModesFor(self, NO);
-	return state != nil ? state->_takenDeltaY : 0.0;
+	return state != nil ? state->_modes.motion.y : 0.0;
 }
 
 - (unsigned long long)btrcPointerMotionTimestampNs {
 	BtrcWindowModeState *state = btrcWindowModesFor(self, NO);
-	return state != nil ? state->_takenTimestampNs : 0ULL;
+	return state != nil ? state->_modes.motion.timestamp : 0ULL;
 }
 
 - (void)btrcEndModes {

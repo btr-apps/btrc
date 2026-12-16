@@ -1,0 +1,261 @@
+//! Cursor rasterization and sizing. The compositor owns the scale if it
+//! accepts the original pixels. Otherwise sample once at the output density.
+
+enum { CURSOR_SIZE = 24, CURSOR_SIDE_LIMIT = 256, CURSOR_BUFFER_LIMIT = 1024 };
+
+@noThrow
+bool cursorShape(bool text, int x, int y) {
+	if (text) {
+		return ((x == 10 || x == 11) && y >= 3 && y <= 20) ||
+			(x >= 7 && x <= 14 && (y == 3 || y == 20));
+	}
+	return (x >= 2 && x <= y && x <= 14 && y >= 2 && y <= 17 && (x <= 6 || x >= y - 4)) ||
+		(y >= 13 && y <= 21 && x >= y / 2 - 1 && x <= y / 2 + 1);
+}
+
+@noThrow
+void cursorFallback(uint32_t* pixels, bool text) {
+	for (int y = 0; y < CURSOR_SIZE; y++) {
+		for (int x = 0; x < CURSOR_SIZE; x++) {
+			uint32_t color = 0U;
+			if (cursorShape(text, x, y)) { color = 0xff191919U; }
+			else if (cursorShape(text, x - 1, y) || cursorShape(text, x + 1, y) ||
+				cursorShape(text, x, y - 1) || cursorShape(text, x, y + 1)) { color = 0xffffffffU; }
+			pixels[y * CURSOR_SIZE + x] = color;
+		}
+	}
+}
+
+struct CursorLayout {
+	int width;
+	int height;
+	int hotX;
+	int hotY;
+	int scale;
+	bool stretched;
+	bool resampled;
+	int bufferWidth;
+	int bufferHeight;
+};
+
+// The hotspot is the point that contains the specified pixel.
+@noThrow
+int cursorHotspot(int pixel, double scale, int extent) {
+	double point = pixel / scale;
+	return point < 0.0 ? 0 : point >= extent ? extent - 1 : (int)point;
+}
+
+@noThrow
+bool cursorLayout(struct CursorLayout* layout, int width, int height, int hotX, int hotY, double scale,
+	int outputScale, bool bufferScale, bool viewport) {
+	if (width <= 0 || height <= 0 || width > CURSOR_SIDE_LIMIT || height > CURSOR_SIDE_LIMIT ||
+		!(scale > 0.0) || scale > CURSOR_SIDE_LIMIT) { return false; }
+	int whole = (int)(scale + 0.5);
+	double wide = width / scale + 0.5;
+	double high = height / scale + 0.5;
+	if (!(wide < CURSOR_SIDE_LIMIT + 1) || !(high < CURSOR_SIDE_LIMIT + 1)) { return false; }
+	layout->width = wide < 1.0 ? 1 : (int)wide;
+	layout->height = high < 1.0 ? 1 : (int)high;
+	bool exact = whole >= 1 && scale - whole < 0.000001 && whole - scale < 0.000001 &&
+		layout->width * whole == width && layout->height * whole == height && (whole == 1 || bufferScale);
+	layout->hotX = cursorHotspot(hotX, scale, layout->width);
+	layout->hotY = cursorHotspot(hotY, scale, layout->height);
+	layout->scale = exact ? whole : 1;
+	layout->stretched = !exact && viewport;
+	layout->resampled = !exact && !viewport;
+	layout->bufferWidth = width;
+	layout->bufferHeight = height;
+	if (layout->resampled) {
+		int density = bufferScale && outputScale > 1 ? outputScale : 1;
+		if ((long long)density * layout->width > CURSOR_BUFFER_LIMIT ||
+			(long long)density * layout->height > CURSOR_BUFFER_LIMIT) { return false; }
+		layout->scale = density;
+		layout->bufferWidth = layout->width * density;
+		layout->bufferHeight = layout->height * density;
+	}
+	return true;
+}
+
+@noThrow
+void cursorPremultiply(const unsigned char* rgba, uint32_t* argb, int count) {
+	for (int i = 0; i < count; i++) {
+		uint32_t a = rgba[i * 4 + 3];
+		uint32_t r = (rgba[i * 4] * a + 127U) / 255U;
+		uint32_t g = (rgba[i * 4 + 1] * a + 127U) / 255U;
+		uint32_t b = (rgba[i * 4 + 2] * a + 127U) / 255U;
+		argb[i] = (a << 24) | (r << 16) | (g << 8) | b;
+	}
+}
+
+@noThrow
+double cursorOverlap(int pixel, double start, double end) {
+	double right = pixel + 1 < end ? (double)(pixel + 1) : end;
+	return right - (pixel > start ? (double)pixel : start);
+}
+
+// Weight each premultiplied channel by the covered source area.
+@noThrow
+void cursorResample(const uint32_t* source, int width, int height, uint32_t* output, int wide, int high) {
+	double stepX = (double)width / wide;
+	double stepY = (double)height / high;
+	for (int y = 0; y < high; y++) {
+		double top = y * stepY;
+		double bottom = top + stepY;
+		for (int x = 0; x < wide; x++) {
+			double left = x * stepX;
+			double right = left + stepX;
+			double area = 0.0;
+			double sum[4];
+			for (int channel = 0; channel < 4; channel++) { sum[channel] = 0.0; }
+			for (int v = (int)top; v < height && v < bottom; v++) {
+				double rows = cursorOverlap(v, top, bottom);
+				for (int u = (int)left; u < width && u < right; u++) {
+					double weight = rows * cursorOverlap(u, left, right);
+					uint32_t color = source[v * width + u];
+					for (int channel = 0; channel < 4; channel++) {
+						sum[channel] += weight * ((color >> (channel * 8)) & 255U);
+					}
+					area += weight;
+				}
+			}
+			uint32_t pixel = 0U;
+			for (int channel = 0; channel < 4 && area > 0.0; channel++) {
+				pixel |= (uint32_t)(sum[channel] / area + 0.5) << (channel * 8);
+			}
+			output[y * wide + x] = pixel;
+		}
+	}
+}
+
+@noThrow void* malloc(size_t size);
+@noThrow void free(void* address);
+@noThrow void destroy(struct BtrcWaylandWire* wire, uint32_t id, unsigned int opcode);
+@noThrow uint32_t pixelBuffer(struct BtrcWaylandDisplay* d, const uint32_t* argb, int width, int height);
+@noThrow uint32_t cursorNewSurface(struct BtrcWaylandDisplay* d);
+@noThrow uint32_t cursorNewDevice(struct BtrcWaylandDisplay* d, const char* name, uint32_t manager, uint32_t target);
+@noThrow bool cursorScale(struct BtrcWaylandDisplay* d, uint32_t surface, int scale);
+@noThrow bool cursorSize(struct BtrcWaylandDisplay* d, uint32_t viewport, int width, int height);
+@noThrow bool cursorSetShape(struct BtrcWaylandDisplay* d, uint32_t device, uint32_t serial, uint32_t shape);
+@noThrow bool cursorSetSurface(struct BtrcWaylandDisplay* d, uint32_t pointer, uint32_t serial, uint32_t surface, int x, int y);
+@noThrow bool cursorAttach(struct BtrcWaylandDisplay* d, uint32_t surface, uint32_t buffer, int width, int height);
+
+@noThrow
+uint32_t cursorShapeId(int kind) {
+	if (kind == BTRC_SHIM_CURSOR_TEXT) { return 9U; }
+	if (kind == BTRC_SHIM_CURSOR_POINTER) { return 6U; }
+	if (kind == BTRC_SHIM_CURSOR_CROSSHAIR) { return 7U; }
+	if (kind == BTRC_SHIM_CURSOR_RESIZE_EW) { return 25U; }
+	if (kind == BTRC_SHIM_CURSOR_RESIZE_NS) { return 26U; }
+	if (kind == BTRC_SHIM_CURSOR_OPEN_HAND) { return 16U; }
+	if (kind == BTRC_SHIM_CURSOR_CLOSED_HAND) { return 17U; }
+	if (kind == BTRC_SHIM_CURSOR_RESIZE_NWSE) { return 29U; }
+	if (kind == BTRC_SHIM_CURSOR_RESIZE_NESW) { return 28U; }
+	if (kind == BTRC_SHIM_CURSOR_COPY) { return 14U; }
+	if (kind == BTRC_SHIM_CURSOR_MOVE) { return 18U; }
+	if (kind == BTRC_SHIM_CURSOR_NOT_ALLOWED) { return 12U; }
+	return 1U;
+}
+
+@noThrow
+bool cursorSurface(struct BtrcWaylandDisplay* d, struct BtrcWaylandCursor* c) {
+	if (!c->surface) { c->surface = cursorNewSurface(d); }
+	return c->surface != 0;
+}
+
+// A surface keeps its previous scale and viewport until explicitly reset.
+@noThrow
+bool surfaceShape(struct BtrcWaylandDisplay* d, struct BtrcWaylandCursor* c, int scale, bool stretched, int width, int height) {
+	if (scale != (c->scale ? c->scale : 1)) {
+		if (!cursorScale(d, c->surface, scale)) { return false; }
+		c->scale = scale;
+	}
+	if (stretched && !c->viewport) {
+		c->viewport = cursorNewDevice(d, "wp_viewport", d->viewporter, c->surface);
+		if (!c->viewport) { return false; }
+	}
+	if (!stretched && !c->stretched) { return true; }
+	c->stretched = stretched;
+	return cursorSize(d, c->viewport, stretched ? width : -1, stretched ? height : -1);
+}
+
+@noThrow
+bool btrcWaylandCursorApply(struct BtrcWaylandDisplay* d, struct BtrcWaylandCursor* c, uint32_t pointer, uint32_t serial, int kind) {
+	if (d->cursorManager) {
+		if (!c->shapeDevice) {
+			c->shapeDevice = cursorNewDevice(d, "wp_cursor_shape_device_v1", d->cursorManager, pointer);
+			if (!c->shapeDevice) { return false; }
+		}
+		return cursorSetShape(d, c->shapeDevice, serial, cursorShapeId(kind));
+	}
+	if (!cursorSurface(d, c) || !surfaceShape(d, c, 1, false, 0, 0)) { return false; }
+	bool text = kind == BTRC_SHIM_CURSOR_TEXT;
+	uint32_t* image = text ? &c->text : &c->arrow;
+	if (!*image) {
+		uint32_t pixels[CURSOR_SIZE * CURSOR_SIZE];
+		cursorFallback(pixels, text);
+		*image = pixelBuffer(d, pixels, CURSOR_SIZE, CURSOR_SIZE);
+	}
+	return *image != 0 && cursorSetSurface(d, pointer, serial, c->surface, text ? 10 : 2, text ? 12 : 2) &&
+		cursorAttach(d, c->surface, *image, CURSOR_SIZE, CURSOR_SIZE);
+}
+
+@noThrow
+bool btrcWaylandCursorHide(struct BtrcWaylandDisplay* d, uint32_t pointer, uint32_t serial) {
+	return cursorSetSurface(d, pointer, serial, 0, 0, 0);
+}
+
+@noThrow
+void btrcWaylandCursorClose(struct BtrcWaylandDisplay* d, struct BtrcWaylandCursor* c) {
+	destroy(d->wire, c->shapeDevice, 0);
+	destroy(d->wire, c->viewport, 0);
+	destroy(d->wire, c->surface, 0);
+	destroy(d->wire, c->arrow, 0);
+	destroy(d->wire, c->text, 0);
+	struct BtrcWaylandCursor empty = {};
+	*c = empty;
+}
+
+@noThrow
+bool btrcWaylandCursorBuildImage(struct BtrcWaylandDisplay* d, const struct BtrcWaylandCursorSource* source, int outputScale,
+	struct BtrcWaylandCursorImage* image) {
+	struct BtrcWaylandCursorImage empty = {};
+	*image = empty;
+	struct CursorLayout layout;
+	if (!d || !d->shm || !source || !source->rgba ||
+		!cursorLayout(&layout, source->width, source->height, source->hotX, source->hotY, source->scale,
+			outputScale, d->compositorVersion >= 3, d->viewporter != 0)) { return false; }
+	int count = source->width * source->height;
+	int extra = layout.resampled ? layout.bufferWidth * layout.bufferHeight : 0;
+	uint32_t* argb = (uint32_t*)malloc((size_t)(count + extra) * sizeof(uint32_t));
+	if (!argb) { return false; }
+	cursorPremultiply(source->rgba, argb, count);
+	uint32_t* pixels = argb;
+	if (layout.resampled) {
+		pixels = argb + count;
+		cursorResample(argb, source->width, source->height, pixels, layout.bufferWidth, layout.bufferHeight);
+	}
+	image->buffer = pixelBuffer(d, pixels, layout.bufferWidth, layout.bufferHeight);
+	free(argb);
+	image->width = layout.width;
+	image->height = layout.height;
+	image->scale = layout.scale;
+	image->hotX = layout.hotX;
+	image->hotY = layout.hotY;
+	image->stretched = layout.stretched;
+	image->resampled = layout.resampled;
+	return image->buffer != 0;
+}
+
+@noThrow
+void btrcWaylandCursorDestroyBuffer(struct BtrcWaylandDisplay* d, uint32_t buffer) {
+	if (d != null && buffer != 0) { destroy(d->wire, buffer, 0); }
+}
+
+@noThrow
+bool btrcWaylandCursorApplyImage(struct BtrcWaylandDisplay* d, struct BtrcWaylandCursor* c, uint32_t pointer,
+	uint32_t serial, const struct BtrcWaylandCursorImage* image) {
+	if (!image->buffer || !cursorSurface(d, c) ||
+		!surfaceShape(d, c, image->scale, image->stretched, image->width, image->height)) { return false; }
+	return cursorSetSurface(d, pointer, serial, c->surface, image->hotX, image->hotY) &&
+		cursorAttach(d, c->surface, image->buffer, image->width, image->height);
+}

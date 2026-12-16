@@ -17,6 +17,23 @@ struct BtrcGpuMatrix4x4 { struct BtrcGpuFloat4 columns[4]; };
 struct BtrcGpuFloat16 { uint16_t bits; };
 struct BtrcGpuBFloat16 { uint16_t bits; };
 
+// An out-of-range lvalue still needs an address. Distinct overloads
+// have independent scratch slots and only a miss touches thread storage.
+struct BtrcGpuDiscarded {
+	float float2;
+	float float3;
+	float float4;
+	int32_t int2;
+	int32_t int3;
+	int32_t int4;
+	uint32_t uint2;
+	uint32_t uint3;
+	uint32_t uint4;
+	struct BtrcGpuFloat3 column3;
+	struct BtrcGpuFloat4 column4;
+};
+@noThrow struct BtrcGpuDiscarded* gpu_discarded();
+
 // Host scalar math and bit primitives. A vector uses only the matching leaf.
 @noThrow float gpu_abs_float(float a);
 @noThrow float gpu_acos_float(float a);
@@ -2569,4 +2586,113 @@ float gpu_determinant_Matrix4x4(struct BtrcGpuMatrix4x4 m) {
 	float term2 = m.columns[2].x * gpu_determinant_Matrix3x3(gpu_make_Matrix3x3(c0, c1, c3));
 	float term3 = m.columns[3].x * gpu_determinant_Matrix3x3(gpu_make_Matrix3x3(c0, c1, c2));
 	return term0 - term1 + term2 - term3;
+}
+
+// Return real component addresses, never a pointer into vector padding.
+@noThrow
+float* gpu_at_Float2(struct BtrcGpuFloat2* value, int64_t index) {
+	if (index == 0) { return &value->x; }
+	if (index == 1) { return &value->y; }
+	struct BtrcGpuDiscarded* sink = gpu_discarded();
+	sink->float2 = 0.0f;
+	return &sink->float2;
+}
+
+@noThrow
+float* gpu_at_Float3(struct BtrcGpuFloat3* value, int64_t index) {
+	if (index == 0) { return &value->x; }
+	if (index == 1) { return &value->y; }
+	if (index == 2) { return &value->z; }
+	struct BtrcGpuDiscarded* sink = gpu_discarded();
+	sink->float3 = 0.0f;
+	return &sink->float3;
+}
+
+@noThrow
+float* gpu_at_Float4(struct BtrcGpuFloat4* value, int64_t index) {
+	if (index == 0) { return &value->x; }
+	if (index == 1) { return &value->y; }
+	if (index == 2) { return &value->z; }
+	if (index == 3) { return &value->w; }
+	struct BtrcGpuDiscarded* sink = gpu_discarded();
+	sink->float4 = 0.0f;
+	return &sink->float4;
+}
+
+@noThrow
+int32_t* gpu_at_Int2(struct BtrcGpuInt2* value, int64_t index) {
+	if (index == 0) { return &value->x; }
+	if (index == 1) { return &value->y; }
+	struct BtrcGpuDiscarded* sink = gpu_discarded();
+	sink->int2 = 0;
+	return &sink->int2;
+}
+
+@noThrow
+int32_t* gpu_at_Int3(struct BtrcGpuInt3* value, int64_t index) {
+	if (index == 0) { return &value->x; }
+	if (index == 1) { return &value->y; }
+	if (index == 2) { return &value->z; }
+	struct BtrcGpuDiscarded* sink = gpu_discarded();
+	sink->int3 = 0;
+	return &sink->int3;
+}
+
+@noThrow
+int32_t* gpu_at_Int4(struct BtrcGpuInt4* value, int64_t index) {
+	if (index == 0) { return &value->x; }
+	if (index == 1) { return &value->y; }
+	if (index == 2) { return &value->z; }
+	if (index == 3) { return &value->w; }
+	struct BtrcGpuDiscarded* sink = gpu_discarded();
+	sink->int4 = 0;
+	return &sink->int4;
+}
+
+@noThrow
+uint32_t* gpu_at_UInt2(struct BtrcGpuUInt2* value, int64_t index) {
+	if (index == 0) { return &value->x; }
+	if (index == 1) { return &value->y; }
+	struct BtrcGpuDiscarded* sink = gpu_discarded();
+	sink->uint2 = 0u;
+	return &sink->uint2;
+}
+
+@noThrow
+uint32_t* gpu_at_UInt3(struct BtrcGpuUInt3* value, int64_t index) {
+	if (index == 0) { return &value->x; }
+	if (index == 1) { return &value->y; }
+	if (index == 2) { return &value->z; }
+	struct BtrcGpuDiscarded* sink = gpu_discarded();
+	sink->uint3 = 0u;
+	return &sink->uint3;
+}
+
+@noThrow
+uint32_t* gpu_at_UInt4(struct BtrcGpuUInt4* value, int64_t index) {
+	if (index == 0) { return &value->x; }
+	if (index == 1) { return &value->y; }
+	if (index == 2) { return &value->z; }
+	if (index == 3) { return &value->w; }
+	struct BtrcGpuDiscarded* sink = gpu_discarded();
+	sink->uint4 = 0u;
+	return &sink->uint4;
+}
+
+@noThrow
+struct BtrcGpuFloat3* gpu_at_Matrix3x3(struct BtrcGpuMatrix3x3* value, int64_t index) {
+	if (index >= 0 && index < 3) { return &value->columns[index]; }
+	struct BtrcGpuDiscarded* sink = gpu_discarded();
+	struct BtrcGpuFloat3 zero = {};
+	sink->column3 = zero;
+	return &sink->column3;
+}
+
+@noThrow
+struct BtrcGpuFloat4* gpu_at_Matrix4x4(struct BtrcGpuMatrix4x4* value, int64_t index) {
+	if (index >= 0 && index < 4) { return &value->columns[index]; }
+	struct BtrcGpuDiscarded* sink = gpu_discarded();
+	struct BtrcGpuFloat4 zero = {};
+	sink->column4 = zero;
+	return &sink->column4;
 }

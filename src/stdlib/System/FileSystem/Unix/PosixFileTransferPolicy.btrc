@@ -1,0 +1,250 @@
+//! Publish a fully written sibling with one rename. A failed candidate is
+//! removed only when this operation created it. Exclusive rename is a
+//! different primitive, with no fallback that can replace another writer.
+
+@noThrow void* malloc(size_t size);
+@noThrow void free(void* memory);
+@noThrow void* memcpy(void* target, const void* source, size_t bytes);
+@noThrow size_t strlen(const char* text);
+@noThrow char* strerror(int code);
+@noThrow int getpid();
+@noThrow int close(int descriptor);
+@noThrow int fsync(int descriptor);
+@noThrow int unlink(const char* path);
+@noThrow int rename(const char* source, const char* target);
+@noThrow int posixTransferError();
+@noThrow int posixTransferSource(const char* source);
+@noThrow bool posixTransferRegular(int file);
+@noThrow bool posixTransferCloneName(int file, const char* path, int* failure);
+@noThrow int posixTransferTarget(const char* path, bool cloned);
+@noThrow bool posixTransferCloneData(int source, int target);
+@noThrow int posixTransferRead(int source, char* bytes, int count);
+@noThrow int posixTransferWrite(int target, const char* bytes, int count);
+@noThrow int posixTransferMode(int target, int mode);
+@noThrow int posixTransferRename(const char* source, const char* target);
+
+enum { PT_FAILED, PT_SHARED, PT_COPIED };
+enum { PT_RENAMED, PT_EXISTS, PT_CROSS_DEVICE, PT_RENAME_FAILED };
+enum { PT_CHUNK = 1048576, PT_ATTEMPTS = 128 };
+
+struct PosixTransferErrors {
+	int interrupted;
+	int exists;
+	int memory;
+	int io;
+	int crossDevice;
+	int unavailable;
+	int unsupported;
+};
+
+// Preserve the host's 1023-byte diagnostic boundary even for long paths.
+@noThrow
+void posixTransferReport(char** message, const char* prefix, const char* first, const char* middle,
+	const char* second, const char* suffix, int failure) {
+	if (message == null) { return; }
+	const char* reason = failure == 0 ? (const char*)0 : strerror(failure);
+	const char* parts[6] = {prefix, first, middle, second, suffix, reason};
+	char text[1024];
+	size_t used = 0;
+	for (int i = 0; i < 6; i++) {
+		if (parts[i] != null) {
+			size_t length = strlen(parts[i]);
+			size_t room = sizeof(text) - (size_t)1 - used;
+			if (length > room) { length = room; }
+			memcpy(text + used, parts[i], length);
+			used += length;
+		}
+	}
+	text[used] = '\0';
+	*message = (char*)malloc(used + (size_t)1);
+	if (*message != null) { memcpy(*message, text, used + (size_t)1); }
+}
+
+@noThrow
+void posixTransferFail(char** message, const char* prefix, const char* path, int failure) {
+	posixTransferReport(message, prefix, path, ": ", "", "", failure);
+}
+
+@noThrow
+bool posixTransferPaths(const char* source, const char* target, char** message) {
+	if (message != null) { *message = null; }
+	if (source == null || target == null || source[0] == 0 || target[0] == 0) {
+		posixTransferReport(message, "a source and a destination path are required", "", "", "", "", 0);
+		return false;
+	}
+	return true;
+}
+
+@noThrow
+size_t posixTransferDigits(char* buffer, unsigned int value) {
+	char digits[10];
+	size_t count = 0;
+	while (count == (size_t)0 || value != 0U) {
+		unsigned int next = value / 10U;
+		digits[count++] = (char)(48U + (value - next * 10U));
+		value = next;
+	}
+	for (size_t i = 0; i < count; i++) { buffer[i] = digits[count - i - (size_t)1]; }
+	return count;
+}
+
+@noThrow
+char* posixTransferSibling(const char* target, size_t length, size_t* suffix) {
+	if (length > ~(size_t)0 - (size_t)64) { return (char*)0; }
+	char* candidate = (char*)malloc(length + (size_t)64);
+	if (candidate == null) { return (char*)0; }
+	size_t start = length;
+	while (start > (size_t)0 && target[start - (size_t)1] != '/') { start--; }
+	memcpy(candidate, target, start);
+	candidate[start] = '.';
+	memcpy(candidate + start + 1, target + start, length - start);
+	memcpy(candidate + length + 1, ".clone.", (size_t)7);
+	size_t offset = length + (size_t)8;
+	size_t digits = posixTransferDigits(candidate + offset, (unsigned int)getpid());
+	offset += digits;
+	candidate[offset] = '.';
+	*suffix = offset + (size_t)1;
+	return candidate;
+}
+
+// APFS creates the destination as part of cloning. Other filesystems clone
+// into an already open, exclusively created descriptor instead.
+@noThrow
+int posixTransferReserve(int source, char* candidate, size_t suffix, int* outcome,
+	const struct PosixTransferErrors* errors, int* failure) {
+	if (candidate == null) {
+		*failure = errors->memory;
+		return -1;
+	}
+	for (int attempt = 0; attempt < PT_ATTEMPTS; attempt++) {
+		size_t digits = posixTransferDigits(candidate + suffix, (unsigned int)attempt);
+		candidate[suffix + digits] = '\0';
+		int cloneError = 0;
+		bool cloned = posixTransferCloneName(source, candidate, &cloneError);
+		if (!cloned && cloneError == errors->exists) { continue; }
+		int target = posixTransferTarget(candidate, cloned);
+		if (target >= 0) {
+			if (cloned || posixTransferCloneData(source, target)) { *outcome = PT_SHARED; }
+			return target;
+		}
+		*failure = posixTransferError();
+		if (cloned) {
+			unlink(candidate);
+			return -1;
+		}
+		if (*failure != errors->exists) { return -1; }
+	}
+	*failure = errors->exists;
+	return -1;
+}
+
+@noThrow
+int posixTransferCopy(int source, int target, const struct PosixTransferErrors* errors) {
+	int capacity = PT_CHUNK;
+	char* buffer = (char*)malloc((size_t)capacity);
+	if (buffer == null) {
+		capacity = 65536;
+		buffer = (char*)malloc((size_t)capacity);
+	}
+	if (buffer == null) { return errors->memory; }
+	int failure = 0;
+	while (failure == 0) {
+		int got = posixTransferRead(source, buffer, capacity);
+		if (got == 0) { break; }
+		if (got < 0) {
+			int reason = posixTransferError();
+			if (reason == errors->interrupted) { continue; }
+			failure = reason;
+			break;
+		}
+		int done = 0;
+		while (done < got) {
+			int put = posixTransferWrite(target, buffer + done, got - done);
+			if (put <= 0) {
+				int reason = put == 0 ? errors->io : posixTransferError();
+				if (reason == errors->interrupted) { continue; }
+				failure = reason;
+				break;
+			}
+			done += put;
+		}
+	}
+	free(buffer);
+	return failure;
+}
+
+@noThrow
+int posixTransferClone(const char* source, const char* destination, int mode, char** message,
+	const struct PosixTransferErrors* errors) {
+	if (!posixTransferPaths(source, destination, message)) { return PT_FAILED; }
+	size_t length = strlen(destination);
+	if (destination[length - (size_t)1] == '/') {
+		posixTransferReport(message, destination, " names a directory", "", "", "", 0);
+		return PT_FAILED;
+	}
+	int file = posixTransferSource(source);
+	if (file < 0) {
+		posixTransferFail(message, "cannot open ", source, posixTransferError());
+		return PT_FAILED;
+	}
+	if (!posixTransferRegular(file)) {
+		posixTransferReport(message, source, " is not a regular file", "", "", "", 0);
+		close(file);
+		return PT_FAILED;
+	}
+	size_t suffix = 0;
+	char* candidate = posixTransferSibling(destination, length, &suffix);
+	int outcome = PT_COPIED;
+	int failure = 0;
+	int target = posixTransferReserve(file, candidate, suffix, &outcome, errors, &failure);
+	if (target < 0) {
+		posixTransferFail(message, "cannot create a temporary file beside ", destination, failure);
+		free(candidate);
+		close(file);
+		return PT_FAILED;
+	}
+	if (outcome == PT_COPIED) {
+		failure = posixTransferCopy(file, target, errors);
+		if (failure != 0) {
+			posixTransferReport(message, "cannot copy ", source, " to ", destination, ": ", failure);
+			outcome = PT_FAILED;
+		}
+	}
+	if (outcome != PT_FAILED && posixTransferMode(target, mode & 4095) != 0) {
+		posixTransferFail(message, "cannot set the mode of ", destination, posixTransferError());
+		outcome = PT_FAILED;
+	}
+	if (outcome != PT_FAILED && fsync(target) != 0) {
+		posixTransferFail(message, "cannot flush ", destination, posixTransferError());
+		outcome = PT_FAILED;
+	}
+	if (close(target) != 0 && outcome != PT_FAILED) {
+		posixTransferFail(message, "cannot close ", destination, posixTransferError());
+		outcome = PT_FAILED;
+	}
+	close(file);
+	if (outcome != PT_FAILED && rename(candidate, destination) != 0) {
+		posixTransferFail(message, "cannot publish ", destination, posixTransferError());
+		outcome = PT_FAILED;
+	}
+	if (outcome == PT_FAILED) { unlink(candidate); }
+	free(candidate);
+	return outcome;
+}
+
+@noThrow
+int posixTransferExclusive(const char* source, const char* destination, char** message,
+	const struct PosixTransferErrors* errors) {
+	if (!posixTransferPaths(source, destination, message)) { return PT_RENAME_FAILED; }
+	if (posixTransferRename(source, destination) == 0) { return PT_RENAMED; }
+	int failure = posixTransferError();
+	if (failure == errors->exists) { return PT_EXISTS; }
+	if (failure == errors->crossDevice) { return PT_CROSS_DEVICE; }
+	if (failure == errors->unavailable || failure == errors->unsupported) {
+		posixTransferReport(message, "cannot rename ", source, " to ", destination,
+			" without replacing: this system or file system has no atomic exclusive rename", 0);
+	} else {
+		posixTransferReport(message, "cannot rename ", source, " to ", destination, " without replacing: ", failure);
+	}
+	return PT_RENAME_FAILED;
+}

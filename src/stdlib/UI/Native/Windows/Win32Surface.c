@@ -13,6 +13,9 @@
 #include <math.h>
 #include <stdlib.h>
 
+static void releaseChildNative(void* context);
+#include "Win32SurfacePolicy.generated.h"
+
 typedef struct BtrcWinComposition {
 	BtrcGpuCompositionTarget target;
 	BtrcDCompDevice* device;
@@ -22,21 +25,15 @@ typedef struct BtrcWinComposition {
 } BtrcWinComposition;
 
 struct BtrcShimChildSurface {
+	/* First so releaseChildNative can accept the list node itself. */
+	WinSurface placement;
 	BtrcGpuCompositionTarget target;
-	BtrcShimWindow* window;
-	BtrcShimChildSurface* next;
 	HWND hwnd;
 	BtrcDCompDevice* ownDevice;
 	BtrcDCompTarget* ownHost;
 	BtrcDCompDevice* device;
 	BtrcDCompVisual* parentRoot;
 	BtrcDCompVisual* visual;
-	int px;
-	int py;
-	int pw;
-	int ph;
-	bool visible;
-	bool placed;
 };
 
 static void attach(void* context, void* swapChain, uint32_t width, uint32_t height) {
@@ -107,7 +104,8 @@ static BtrcWinComposition* make(BtrcShimWindow* window) {
 	return composition;
 }
 
-static void releaseChildNative(BtrcShimChildSurface* child) {
+static void releaseChildNative(void* context) {
+	BtrcShimChildSurface* child = context;
 	if (child->visual != NULL) {
 		(void)child->visual->lpVtbl->SetContent(child->visual, NULL);
 		if (child->parentRoot != NULL) {
@@ -134,15 +132,7 @@ static void releaseChildNative(BtrcShimChildSurface* child) {
 }
 
 static void detachChildSurfaces(BtrcShimWindow* window) {
-	BtrcShimChildSurface* cur = window->childSurfaces;
-	while (cur != NULL) {
-		BtrcShimChildSurface* next = cur->next;
-		cur->next = NULL;
-		cur->window = NULL;
-		releaseChildNative(cur);
-		cur = next;
-	}
-	window->childSurfaces = NULL;
+	winSurfaceDetachAll(&window->childSurfaces);
 }
 
 /* Without DirectComposition the content window itself is the surface. */
@@ -172,7 +162,6 @@ BtrcShimChildSurface* btrcShimChildSurfaceCreate(BtrcShimWindow* window) {
 	if (hwnd == NULL) { return NULL; }
 	BtrcShimChildSurface* child = calloc(1u, sizeof *child);
 	if (child == NULL) { DestroyWindow(hwnd); return NULL; }
-	child->window = window;
 	child->hwnd = hwnd;
 
 	/* Share the window's DirectComposition tree when Win32 owns it; under
@@ -219,8 +208,7 @@ BtrcShimChildSurface* btrcShimChildSurfaceCreate(BtrcShimWindow* window) {
 	}
 
 	child->target = (BtrcGpuCompositionTarget){.context = child, .attach = attachChild};
-	child->next = window->childSurfaces;
-	window->childSurfaces = child;
+	winSurfaceInsert(&window->childSurfaces, &child->placement, window);
 	window->releaseChildSurfaces = detachChildSurfaces;
 	return child;
 }
@@ -236,31 +224,19 @@ bool btrcShimChildSurfaceSource(BtrcShimChildSurface* surface, BtrcGpuSurfaceSou
 }
 
 void btrcShimChildSurfacePlace(BtrcShimChildSurface* surface, double x, double y, double width, double height, bool visible) {
-	if (surface == NULL || surface->window == NULL || surface->hwnd == NULL) { return; }
-	double scale = btrcWinScale(surface->window->handle);
-	if (!(scale > 0.0)) { scale = 1.0; }
-	int px = (int)llround(x * scale);
-	int py = (int)llround(y * scale);
-	int pw = width > 0.0 ? (int)llround(width * scale) : 0;
-	int ph = height > 0.0 ? (int)llround(height * scale) : 0;
-	bool shown = visible && pw > 0 && ph > 0;
-	if (surface->placed && surface->visible == shown && (!shown || (surface->px == px && surface->py == py && surface->pw == pw && surface->ph == ph))) {
-		return;
-	}
-	surface->px = px;
-	surface->py = py;
-	surface->pw = pw;
-	surface->ph = ph;
-	surface->visible = shown;
-	surface->placed = true;
+	if (surface == NULL || surface->hwnd == NULL) { return; }
+	BtrcShimWindow* window = surface->placement.window;
+	if (!window || !winSurfacePlace(&surface->placement, x, y, width, height, visible, btrcWinScale(window->handle))) { return; }
+	WinSurface frame = surface->placement;
+	bool shown = frame.visible;
 	UINT flags = SWP_NOACTIVATE | SWP_NOZORDER | (shown ? SWP_SHOWWINDOW : SWP_HIDEWINDOW);
-	(void)SetWindowPos(surface->hwnd, NULL, px, py, shown ? pw : 1, shown ? ph : 1, flags);
+	(void)SetWindowPos(surface->hwnd, NULL, frame.x, frame.y, shown ? frame.width : 1, shown ? frame.height : 1, flags);
 	if (surface->visual != NULL && surface->device != NULL) {
 		if (surface->ownHost == NULL) {
-			(void)surface->visual->lpVtbl->SetOffsetX(surface->visual, (float)px);
-			(void)surface->visual->lpVtbl->SetOffsetY(surface->visual, (float)py);
+			(void)surface->visual->lpVtbl->SetOffsetX(surface->visual, (float)frame.x);
+			(void)surface->visual->lpVtbl->SetOffsetY(surface->visual, (float)frame.y);
 		}
-		BtrcDCompRect clip = {0.0f, 0.0f, shown ? (float)pw : 0.0f, shown ? (float)ph : 0.0f};
+		BtrcDCompRect clip = {0.0f, 0.0f, shown ? (float)frame.width : 0.0f, shown ? (float)frame.height : 0.0f};
 		(void)surface->visual->lpVtbl->SetClip(surface->visual, &clip);
 		(void)surface->device->lpVtbl->Commit(surface->device);
 	}
@@ -268,12 +244,8 @@ void btrcShimChildSurfacePlace(BtrcShimChildSurface* surface, double x, double y
 
 void btrcShimChildSurfaceDestroy(BtrcShimChildSurface* surface) {
 	if (surface == NULL) { return; }
-	if (surface->window != NULL) {
-		BtrcShimChildSurface** where = (BtrcShimChildSurface**)&surface->window->childSurfaces;
-		while (*where != NULL && *where != surface) { where = &(*where)->next; }
-		if (*where != NULL) { *where = surface->next; }
-		surface->window = NULL;
-	}
+	BtrcShimWindow* window = surface->placement.window;
+	if (window) { winSurfaceRemove(&window->childSurfaces, &surface->placement); }
 	releaseChildNative(surface);
 	free(surface);
 }

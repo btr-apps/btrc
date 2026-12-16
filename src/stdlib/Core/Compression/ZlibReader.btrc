@@ -108,19 +108,18 @@ class ZlibReader {
 		return out;
 	}
 
-	/// Decompresses exactly `count` bytes into C memory.
-	///
-	/// @param target memory with room for `count` bytes; the reader cannot
-	/// check its size
-	/// @param count how many bytes to produce
-	/// @throws "zlib stream is too short" when the stream ends first
-	/// @throws a DEFLATE message when the compressed data is invalid
+	/// Fills the destination and includes every output byte in the Adler-32 check.
+	/// Throws if the stream ends before the destination fills.
+	public void readSpan(Span<unsigned char> target) {
+		if ((size_t)self.stream.readSome(target) != target.length) { throw "zlib stream is too short"; }
+		self.checksum.append(target);
+	}
+
+	/// Decompresses exactly `count` bytes into C memory with room for them.
+	/// Use `readSpan` when the destination has a known extent.
 	public void read(unsigned char* target, int count) {
-		if (self.stream.readSome(target, count) != count) { throw "zlib stream is too short"; }
-		if (count > 0) {
-			Span<const unsigned char> bytes = Span((const unsigned char*)target, (size_t)count);
-			self.checksum.append(bytes);
-		}
+		if (count < 0 || (count > 0 && target == null)) { throw "Invalid DEFLATE output span"; }
+		self.readSpan(Span(target, (size_t)count));
 	}
 
 	/// Ends the stream and checks its Adler-32 trailer.

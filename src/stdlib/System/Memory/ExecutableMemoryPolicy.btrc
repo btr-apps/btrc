@@ -1,0 +1,170 @@
+//! Executable region lifetime and nested write windows. The host provides
+//! the mapping, permission transitions and instruction cache operations.
+
+struct BtrcExecMem {
+	unsigned char* base;
+	unsigned char* writeBase;
+	size_t capacity;
+	int writeDepth;
+	int dualMapped;
+	size_t dirtyStart;
+	size_t dirtyEnd;
+};
+
+@noThrow int btrcExecMemSupported();
+@noThrow size_t btrcExecMemPageSize();
+@noThrow size_t execRemainder(size_t bytes, size_t page);
+@noThrow int execMap(struct BtrcExecMem* mem);
+@noThrow void execUnmap(struct BtrcExecMem* mem);
+@noThrow int execProtectWrite(struct BtrcExecMem* mem);
+@noThrow int execProtectRun(struct BtrcExecMem* mem);
+@noThrow int execFlush(const struct BtrcExecMem* mem, size_t offset, size_t length);
+@noThrow void* malloc(size_t bytes);
+@noThrow void free(void* address);
+@noThrow void* memcpy(void* destination, const void* source, size_t bytes);
+
+@noThrow
+size_t execCapacity(size_t bytes, size_t page) {
+	if (bytes == (size_t)0 || page == (size_t)0) { return 0; }
+	size_t remainder = execRemainder(bytes, page);
+	if (remainder == (size_t)0) { return bytes; }
+	size_t padding = page - remainder;
+	if (bytes > (~(size_t)0) - padding) { return 0; }
+	return bytes + padding;
+}
+
+@noThrow
+void execResetRange(struct BtrcExecMem* mem) {
+	mem->dirtyStart = ~(size_t)0;
+	mem->dirtyEnd = 0;
+}
+
+@noThrow
+struct BtrcExecMem* btrcExecMemAlloc(size_t minimumBytes) {
+	if (minimumBytes == (size_t)0 || btrcExecMemSupported() == 0) { return null; }
+	struct BtrcExecMem region = {};
+	region.capacity = execCapacity(minimumBytes, btrcExecMemPageSize());
+	if (region.capacity == (size_t)0 || execMap(&region) == 0) { return null; }
+	struct BtrcExecMem* mem = (struct BtrcExecMem*)malloc(sizeof(struct BtrcExecMem));
+	if (mem == null) {
+		execUnmap(&region);
+		return null;
+	}
+	*mem = region;
+	execResetRange(mem);
+	return mem;
+}
+
+@noThrow
+void btrcExecMemFree(struct BtrcExecMem* mem) {
+	if (mem == null) { return; }
+	if (mem->base != null) { execUnmap(mem); }
+	free(mem);
+}
+
+@noThrow
+size_t btrcExecMemCapacity(const struct BtrcExecMem* mem) {
+	return mem == null ? (size_t)0 : mem->capacity;
+}
+
+@noThrow
+int btrcExecMemIsWritable(const struct BtrcExecMem* mem) {
+	return mem != null && mem->writeDepth > 0 ? 1 : 0;
+}
+
+@noThrow
+int btrcExecMemIsDualMapped(const struct BtrcExecMem* mem) {
+	return mem != null && mem->dualMapped != 0 ? 1 : 0;
+}
+
+@noThrow
+bool execFits(const struct BtrcExecMem* mem, size_t offset, size_t length) {
+	return mem != null && offset <= mem->capacity && length <= mem->capacity - offset;
+}
+
+@noThrow
+int btrcExecMemFlush(const struct BtrcExecMem* mem, size_t offset, size_t length) {
+	if (!execFits(mem, offset, length) || mem->base == null || length == (size_t)0) { return 0; }
+	return execFlush(mem, offset, length);
+}
+
+@noThrow
+int btrcExecMemBeginWrite(struct BtrcExecMem* mem) {
+	if (mem == null || mem->base == null) { return 0; }
+	if (mem->writeDepth == 0) {
+		if (execProtectWrite(mem) == 0) { return 0; }
+		execResetRange(mem);
+	}
+	mem->writeDepth++;
+	return 1;
+}
+
+// Only the outermost end restores executable access and flushes the cache.
+// An explicit interval takes precedence over the union of recorded edits.
+@noThrow
+int btrcExecMemEndWrite(struct BtrcExecMem* mem, size_t flushOffset, size_t flushLength) {
+	if (mem == null || mem->base == null || mem->writeDepth <= 0) { return 0; }
+	if (mem->writeDepth > 1) {
+		mem->writeDepth--;
+		return 1;
+	}
+	size_t offset = flushOffset;
+	size_t length = flushLength;
+	if (length == (size_t)0 && mem->dirtyStart < mem->dirtyEnd) {
+		offset = mem->dirtyStart;
+		length = mem->dirtyEnd - mem->dirtyStart;
+	}
+	int ok = execProtectRun(mem);
+	if (ok != 0 && length > (size_t)0) { ok = btrcExecMemFlush(mem, offset, length); }
+	mem->writeDepth = 0;
+	execResetRange(mem);
+	return ok;
+}
+
+@noThrow
+int btrcExecMemWriteBytes(struct BtrcExecMem* mem, size_t offset, const unsigned char* data, size_t length) {
+	if (!execFits(mem, offset, length) || mem->writeBase == null) { return 0; }
+	if (length == (size_t)0) { return 1; }
+	if (data == null) { return 0; }
+	bool ownWindow = mem->writeDepth == 0;
+	if (ownWindow && btrcExecMemBeginWrite(mem) == 0) { return 0; }
+	memcpy(mem->writeBase + offset, data, length);
+	if (offset < mem->dirtyStart) { mem->dirtyStart = offset; }
+	if (offset + length > mem->dirtyEnd) { mem->dirtyEnd = offset + length; }
+	if (ownWindow) { return btrcExecMemEndWrite(mem, offset, length); }
+	return 1;
+}
+
+@noThrow
+int execWriteWord(struct BtrcExecMem* mem, size_t offset, uint64_t word, size_t length) {
+	unsigned char bytes[8];
+	for (size_t i = 0; i < length; i++) {
+		bytes[i] = (unsigned char)(word >> ((uint32_t)i << 3));
+	}
+	return btrcExecMemWriteBytes(mem, offset, bytes, length);
+}
+
+@noThrow
+int btrcExecMemWriteU32(struct BtrcExecMem* mem, size_t offset, uint32_t word) {
+	return execWriteWord(mem, offset, (uint64_t)word, sizeof(uint32_t));
+}
+
+@noThrow
+int btrcExecMemWriteU64(struct BtrcExecMem* mem, size_t offset, uint64_t word) {
+	return execWriteWord(mem, offset, word, sizeof(uint64_t));
+}
+
+@noThrow
+int btrcExecMemReadU32(const struct BtrcExecMem* mem, size_t offset, unsigned int* outWord) {
+	if (!execFits(mem, offset, sizeof(uint32_t)) || mem->writeBase == null || outWord == null) { return 0; }
+	const unsigned char* bytes = mem->writeBase + offset;
+	*outWord = (unsigned int)((uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8)
+		| ((uint32_t)bytes[2] << 16) | ((uint32_t)bytes[3] << 24));
+	return 1;
+}
+
+@noThrow
+unsigned char* execEntry(const struct BtrcExecMem* mem, size_t offset) {
+	if (mem == null || mem->base == null || mem->writeDepth != 0 || offset >= mem->capacity) { return null; }
+	return mem->base + offset;
+}

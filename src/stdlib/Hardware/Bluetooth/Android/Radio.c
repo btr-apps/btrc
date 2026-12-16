@@ -5,6 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../Native/AddressPolicy.generated.h"
+
 static HardwareBinding radioClass = {.lock = PTHREAD_MUTEX_INITIALIZER};
 
 JNIEXPORT void JNICALL Java_dev_btrc_hardware_BluetoothRadio_nativeInstall(JNIEnv *env, jclass type) {
@@ -21,7 +23,7 @@ int btrcBluetoothRadioAvailable(void) {
 }
 
 long long btrcBluetoothRadioOpen(const char *name) {
-    if (strcmp(name, "default") && strcmp(name, "hci0")) return -1;
+    if (btRadioIndex(name, false) < 0) return -1;
     HardwareCall call = {0};
     JNIEnv *env = hardwareEnter(&radioClass, &call);
     if (!env) return -1;

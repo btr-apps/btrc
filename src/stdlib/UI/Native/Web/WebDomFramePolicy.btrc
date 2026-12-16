@@ -1,0 +1,242 @@
+//! Keep one queue per view in the same order as the page's transferred
+//! frames. The host uses a solid color in place of the browser's frame.
+
+enum {
+	FRAME_VIEW_LIMIT = 64,
+	FRAME_HELD_LIMIT = 2,
+	ADDRESS_CAPACITY = 48,
+	ADDRESS_PREFIX_LENGTH = 11,
+	SIDE_LIMIT = 16384,
+	PIXEL_LIMIT = 35389440
+};
+
+struct Frame {
+	int width;
+	int height;
+	unsigned int rgba;
+};
+
+struct FrameView {
+	int element;
+	char address[ADDRESS_CAPACITY];
+	struct Frame held[FRAME_HELD_LIMIT];
+	int first;
+	int heldCount;
+	int width;
+	int height;
+	bool announcing;
+	unsigned int announcements;
+	bool wakeOwed;
+};
+
+struct FrameStore {
+	struct FrameView views[FRAME_VIEW_LIMIT];
+	unsigned int sessions;
+};
+
+@noThrow struct FrameStore* frameStore();
+@noThrow int webCreateImage();
+@noThrow bool webFrameWake(int elementId);
+@noThrow bool webHasPage();
+@noThrow int btrcJsFrameInstall();
+@noThrow int btrcJsFrameRandomHex(char* output);
+@noThrow void btrcJsFrameDrop(int elementId, int clearPicture);
+@noThrow int btrcJsFramePresent(int elementId);
+@noThrow void btrcJsFrameWakeLater(int elementId);
+@noThrow void btrcWebDomElementSetImageRGBA(int elementId, int width, int height, const unsigned char* pixels);
+@noThrow void* memset(void* slot, int value, size_t bytes);
+@noThrow void* memcpy(void* slot, const void* source, size_t bytes);
+@noThrow int strcmp(const char* left, const char* right);
+@noThrow int snprintf(char* output, size_t capacity, const char* format, unsigned int value);
+@noThrow void* malloc(size_t bytes);
+@noThrow void free(void* storage);
+
+@noThrow
+struct FrameView* frameView(int elementId) {
+	if (elementId <= 0) { return null; }
+	struct FrameView* views = frameStore()->views;
+	for (int index = 0; index < FRAME_VIEW_LIMIT; index++) {
+		if (views[index].element == elementId) { return &views[index]; }
+	}
+	return null;
+}
+
+@noThrow
+void wake(struct FrameView* view) {
+	view->wakeOwed = !webFrameWake(view->element);
+	if (view->wakeOwed) { btrcJsFrameWakeLater(view->element); }
+}
+
+@noThrow
+void retryWake(int elementId) {
+	struct FrameView* view = frameView(elementId);
+	if (view != null && view->wakeOwed) { wake(view); }
+}
+
+// Only the receiver decides whether to keep the frame. The sender gets the
+// decision immediately and the page closes a refused frame.
+@noThrow
+int offer(const char* address, bool sameOrigin, int width, int height, unsigned int rgba) {
+	if (!sameOrigin || address == null || address[0] == '\0') { return 0; }
+	if (width <= 0 || height <= 0 || width > SIDE_LIMIT || height > SIDE_LIMIT) { return 0; }
+	if ((long long)width * (long long)height > (long long)PIXEL_LIMIT) { return 0; }
+	struct FrameView* views = frameStore()->views;
+	for (int index = 0; index < FRAME_VIEW_LIMIT; index++) {
+		struct FrameView* view = &views[index];
+		if (view->element == 0 || strcmp(view->address, address) != 0) { continue; }
+		if (view->heldCount == FRAME_HELD_LIMIT) { return 0; }
+		int next = (view->first + view->heldCount) & (FRAME_HELD_LIMIT - 1);
+		struct Frame frame = {width, height, rgba};
+		view->held[next] = frame;
+		view->heldCount++;
+		if (view->announcing) {
+			view->announcements++;
+			wake(view);
+		}
+		return view->element;
+	}
+	return 0;
+}
+
+@noThrow
+void drop(struct FrameView* view, bool clearPicture) {
+	if (webHasPage()) {
+		btrcJsFrameDrop(view->element, clearPicture ? 1 : 0);
+	} else if (clearPicture) {
+		btrcWebDomElementSetImageRGBA(view->element, 0, 0, null);
+	}
+	view->first = 0;
+	view->heldCount = 0;
+	view->announcements = 0u;
+	view->wakeOwed = false;
+	view->address[0] = '\0';
+	if (clearPicture) {
+		view->width = 0;
+		view->height = 0;
+	}
+}
+
+@noThrow
+int btrcWebDomFrameCreate() {
+	struct FrameView* views = frameStore()->views;
+	struct FrameView* slot = null;
+	for (int index = 0; index < FRAME_VIEW_LIMIT; index++) {
+		if (views[index].element == 0) {
+			slot = &views[index];
+			break;
+		}
+	}
+	if (slot == null) { return 0; }
+	int elementId = webCreateImage();
+	if (elementId <= 0) { return 0; }
+	// An earlier application may have left a view with this same element ID.
+	struct FrameView* stale = frameView(elementId);
+	if (stale != null) {
+		drop(stale, false);
+		slot = stale;
+	}
+	memset(slot, 0, sizeof(struct FrameView));
+	slot->element = elementId;
+	return elementId;
+}
+
+@noThrow
+void btrcWebDomFrameRelease(int elementId) {
+	struct FrameView* view = frameView(elementId);
+	if (view == null) { return; }
+	drop(view, true);
+	view->element = 0;
+}
+
+@noThrow
+const char* btrcWebDomFrameListen(int elementId) {
+	struct FrameView* view = frameView(elementId);
+	if (view == null) { return null; }
+	drop(view, true);
+	if (webHasPage()) {
+		if (btrcJsFrameInstall() == 0 || btrcJsFrameRandomHex(view->address + ADDRESS_PREFIX_LENGTH) == 0) { return null; }
+		memcpy(view->address, "btrc-frame-", (size_t)ADDRESS_PREFIX_LENGTH);
+	} else {
+		struct FrameStore* store = frameStore();
+		store->sessions++;
+		snprintf(view->address, (size_t)ADDRESS_CAPACITY, "btrc-frame-host-%u", store->sessions);
+	}
+	return view->address;
+}
+
+@noThrow
+void btrcWebDomFrameDisconnect(int elementId) {
+	struct FrameView* view = frameView(elementId);
+	if (view != null) { drop(view, true); }
+}
+
+@noThrow
+bool hostPresent(int elementId, struct Frame frame) {
+	size_t bytes = (size_t)frame.width * (size_t)frame.height * (size_t)4;
+	unsigned char* pixels = (unsigned char*)malloc(bytes);
+	if (pixels == null) { return false; }
+	for (size_t at = (size_t)0; at < bytes; at += (size_t)4) {
+		pixels[at] = (unsigned char)(frame.rgba >> 24);
+		pixels[at + (size_t)1] = (unsigned char)(frame.rgba >> 16);
+		pixels[at + (size_t)2] = (unsigned char)(frame.rgba >> 8);
+		pixels[at + (size_t)3] = (unsigned char)frame.rgba;
+	}
+	btrcWebDomElementSetImageRGBA(elementId, frame.width, frame.height, pixels);
+	free(pixels);
+	return true;
+}
+
+@noThrow
+bool btrcWebDomFramePresent(int elementId) {
+	struct FrameView* view = frameView(elementId);
+	if (view == null || view->heldCount == 0) { return false; }
+	struct Frame frame = view->held[view->first];
+	view->first = (view->first + 1) & (FRAME_HELD_LIMIT - 1);
+	view->heldCount--;
+	bool drawn = webHasPage() ? btrcJsFramePresent(elementId) != 0 : hostPresent(elementId, frame);
+	if (drawn) {
+		view->width = frame.width;
+		view->height = frame.height;
+	}
+	if (view->wakeOwed) { wake(view); }
+	return drawn;
+}
+
+@noThrow
+void btrcWebDomFrameAnnounce(int elementId, bool announcing) {
+	struct FrameView* view = frameView(elementId);
+	if (view == null || view->announcing == announcing) { return; }
+	view->announcing = announcing;
+	view->wakeOwed = false;
+	// Announce the frames that arrived before anyone listened.
+	view->announcements = announcing ? (unsigned int)view->heldCount : 0u;
+	if (view->announcements > 0u) { wake(view); }
+}
+
+@noThrow
+bool btrcWebDomFrameTakeAnnouncement(int elementId) {
+	struct FrameView* view = frameView(elementId);
+	if (view == null || view->announcements == 0u) { return false; }
+	view->announcements--;
+	return true;
+}
+
+@noThrow
+int btrcWebDomFrameWidth(int elementId) {
+	struct FrameView* view = frameView(elementId);
+	return view == null ? 0 : view->width;
+}
+
+@noThrow
+int btrcWebDomFrameHeight(int elementId) {
+	struct FrameView* view = frameView(elementId);
+	return view == null ? 0 : view->height;
+}
+
+@noThrow
+int openFrameCount() {
+	struct FrameView* views = frameStore()->views;
+	int count = 0;
+	for (int index = 0; index < FRAME_VIEW_LIMIT; index++) { count += views[index].heldCount; }
+	return count;
+}

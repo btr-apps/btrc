@@ -1,0 +1,105 @@
+//! Native event queue shared by Android and Win32. Callers hold the host
+//! lock and supply accessors for opaque events and the application filter.
+//! Only the queue owns copied text. Pop lends it to the caller until the
+//! next poll, including a poll that finds the queue empty.
+
+@noThrow void* malloc(size_t bytes);
+@noThrow void free(void* ptr);
+@noThrow void* memcpy(void* dst, const void* src, size_t bytes);
+@noThrow size_t strlen(const char* text);
+@noThrow bool shimEventAllowed(const void* source, unsigned int index);
+@noThrow void shimWriteEvent(unsigned int slot, const void* source, unsigned int index, bool stamp);
+@noThrow void shimReadEvent(unsigned int slot, void* output, const char* text);
+@noThrow unsigned int shimEventType(unsigned int slot);
+@noThrow unsigned int shimEventWindow(unsigned int slot);
+@noThrow void shimShiftEvent(unsigned int from, unsigned int to);
+
+enum { SHIM_QUEUE_CAPACITY = 16384 };
+
+struct ShimEventQueue {
+	char* texts[SHIM_QUEUE_CAPACITY];
+	unsigned int head;
+	unsigned int count;
+	char* handed;
+};
+
+@noThrow
+char* shimCopyEventText(const char* text) {
+	if (text == null) { return null; }
+	size_t bytes = strlen(text) + (size_t)1;
+	char* copy = (char*)malloc(bytes);
+	if (copy != null) { memcpy(copy, text, bytes); }
+	return copy;
+}
+
+@noThrow
+unsigned int shimSlot(struct ShimEventQueue* queue, unsigned int index) {
+	unsigned int offset = queue->head + index;
+	return offset < SHIM_QUEUE_CAPACITY ? offset : offset - SHIM_QUEUE_CAPACITY;
+}
+
+// Filter an entire touch frame before publishing any part of it.
+@noThrow
+bool shimEnqueue(struct ShimEventQueue* queue, const void* source, unsigned int count, const char* text, bool touch) {
+	if (count > SHIM_QUEUE_CAPACITY - queue->count) { return false; }
+	for (unsigned int i = 0; i < count; i++) {
+		if (!shimEventAllowed(source, i)) { return false; }
+	}
+	// A filter may re-enter this queue and use some of the room.
+	if (count > SHIM_QUEUE_CAPACITY - queue->count) { return false; }
+	for (unsigned int i = 0; i < count; i++) {
+		unsigned int slot = shimSlot(queue, queue->count);
+		shimWriteEvent(slot, source, i, !touch);
+		queue->texts[slot] = shimCopyEventText(text);
+		queue->count++;
+	}
+	return true;
+}
+
+@noThrow
+int shimQueued(struct ShimEventQueue* queue, unsigned int firstType, unsigned int lastType) {
+	int found = 0;
+	for (unsigned int i = 0; i < queue->count; i++) {
+		unsigned int kind = shimEventType(shimSlot(queue, i));
+		if (kind >= firstType && kind <= lastType) { found++; }
+	}
+	return found;
+}
+
+// Stable compaction keeps application events even when their window closes.
+// Text ownership moves with each retained event, including across wraparound.
+@noThrow
+void shimDiscard(struct ShimEventQueue* queue, bool all, unsigned int window, unsigned int userEvent) {
+	unsigned int kept = 0;
+	for (unsigned int i = 0; i < queue->count; i++) {
+		unsigned int from = shimSlot(queue, i);
+		if (all || (shimEventWindow(from) == window && shimEventType(from) != userEvent)) {
+			free(queue->texts[from]);
+			queue->texts[from] = null;
+			continue;
+		}
+		unsigned int to = shimSlot(queue, kept);
+		if (from != to) {
+			shimShiftEvent(from, to);
+			queue->texts[to] = queue->texts[from];
+			queue->texts[from] = null;
+		}
+		kept++;
+	}
+	queue->count = kept;
+	if (kept == 0) { queue->head = 0; }
+}
+
+@noThrow
+int shimDequeue(struct ShimEventQueue* queue, void* output) {
+	free(queue->handed);
+	queue->handed = null;
+	if (queue->count == 0) { return 0; }
+	unsigned int slot = queue->head;
+	queue->handed = queue->texts[slot];
+	queue->texts[slot] = null;
+	shimReadEvent(slot, output, queue->handed);
+	queue->head = shimSlot(queue, 1);
+	queue->count--;
+	return 1;
+}

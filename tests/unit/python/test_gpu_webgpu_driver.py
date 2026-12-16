@@ -2,7 +2,7 @@
 
 Three kinds of check, each with its own needs:
 
-* Static checks of ``WebGPUDriver.c`` and its manifest records run anywhere.
+* Static checks of the driver, its btrc policy and manifest records run anywhere.
 * A strict C11 compile of the Web sources needs ``emcc`` with a built
   sysroot, and the WGSL of the test programs needs ``naga``.
 * Live runs need ``emcc`` and Chrome. ``tests/harness/webgpu_browser.py``
@@ -39,6 +39,7 @@ from tests.unit.python.test_media_dsp_parity import PARITY_HARNESS_BTRC
 REPO = Path(__file__).resolve().parents[3]
 GPU = REPO / "src/stdlib/GPU"
 DRIVER = GPU / "Web/WebGPUDriver.c"
+POLICY = DRIVER.with_name("WebGPUPolicy.btrc")
 PROGRAMS = REPO / "tests/native/gpu/webgpu"
 CORPUS = REPO / "tests/corpus/gpu"
 
@@ -158,10 +159,16 @@ def test_webgpu_driver_fills_the_whole_table_but_the_optional_members() -> None:
         "texture_create_shared",
         "batch_texture_share",
     }
-    # The browser API is bound here, not through Emscripten's WebGPU header or a port.
+    # Each non-null slot must have a body in the provider or its ABI bridge.
+    bodies = source + "\n" + POLICY.read_text(encoding="utf-8")
+    implemented = set(re.findall(r"^(?:static|@noThrow) [^()\n]*\b(wg_\w+)\([^;{}]*\)\s*\{", bodies, re.MULTILINE))
+    assert {assigned[name] for name in members} - {"NULL"} <= implemented
+    # Bind directly to the browser. Only the SDK's own policy header may match.
     included = set(re.findall(r'^#include [<"]([^>"]+)[>"]', source, re.MULTILINE))
     assert "../../../runtime/gpu/btrc_gpu_driver.h" in included and "emscripten.h" in included
-    assert not [name for name in included if "webgpu" in name.lower() or "dawn" in name.lower()]
+    policy_header = POLICY.with_suffix(".generated.h").name
+    assert policy_header in included
+    assert not [name for name in included - {policy_header} if "webgpu" in name.lower() or "dawn" in name.lower()]
 
 
 def test_webgpu_driver_is_a_web_only_source_of_the_driver_module() -> None:
@@ -293,7 +300,8 @@ def test_webgpu_refused_shader_and_lost_device_in_a_browser(tmp_path: Path) -> N
         f"-I{REPO / 'src/runtime/gpu'}",
         "-D_GNU_SOURCE=1",
         str(PROGRAMS / "webgpu_failure_probe.c"),
-        *map(str, ProviderSources.of("web-wasm32", "GPU/Driver.btrc").in_directory(GPU / "Web")),
+        # Texture copies use the driver's shared format-size function.
+        *map(str, ProviderSources.of("web-wasm32", "GPU/Driver.btrc").sources),
         "-sASYNCIFY",
         "-sASYNCIFY_STACK_SIZE=262144",
         "-sALLOW_MEMORY_GROWTH=1",

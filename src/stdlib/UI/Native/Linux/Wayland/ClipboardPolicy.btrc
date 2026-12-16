@@ -1,0 +1,424 @@
+//! The event thread owns the selection. A read borrows immutable local
+//! bytes or receives one external offer through a private socket.
+
+@noThrow int strcmp(const char* a, const char* b);
+@noThrow int strcasecmp(const char* a, const char* b);
+@noThrow void* realloc(void* storage, size_t bytes);
+@noThrow void free(void* storage);
+@noThrow long long btrcWaylandMilliseconds();
+@noThrow long long clipReceive(int fd, char* bytes, size_t size);
+@noThrow bool clipWait(int fd, int timeout);
+@noThrow int btrcWaylandDisplayPoll(void* display, int timeout);
+@noThrow long long clipWrite(int fd, const char* bytes, size_t size, bool pipe);
+
+enum { CLIP_FAILED = -1, CLIP_AGAIN = -2, CLIP_INTERRUPTED = -3 };
+enum { CLIP_TEXT = 1, CLIP_PNG = 2, CLIP_READ_LIMIT = 16777216, CLIP_TIMEOUT_MS = 1000 };
+
+@noThrow
+uint32_t mimeRank(const char* mime) {
+	if (strcasecmp(mime, "text/plain;charset=utf-8") == 0) { return 3U; }
+	if (strcmp(mime, "UTF8_STRING") == 0) { return 2U; }
+	return strcasecmp(mime, "text/plain") == 0 ? 1U : 0U;
+}
+
+@noThrow
+long long clipNextRevision(long long previous) {
+	return previous == 9223372036854775807LL ? 1LL : previous + 1LL;
+}
+
+@noThrow
+long long clipRevision(long long revision, bool local, bool lostFocus) {
+	return lostFocus && !local ? -1LL : revision;
+}
+
+@noThrow
+int clipFormats(bool local, bool lostFocus, bool text, bool png) {
+	if (local) { return CLIP_TEXT; }
+	if (lostFocus) { return 0; }
+	return (text ? CLIP_TEXT : 0) | (png ? CLIP_PNG : 0);
+}
+
+@noThrow
+bool clipAccept(long long revision, long long current, int format, int formats, int maximumBytes) {
+	return (format == CLIP_TEXT || format == CLIP_PNG) && maximumBytes >= 0 && maximumBytes <= CLIP_READ_LIMIT &&
+		revision >= 0 && revision == current && (format & formats) != 0;
+}
+
+// Advance a pipe by at most one chunk per wakeup. Files use the same
+// bounded writes, but their worker can continue until the transfer ends.
+@noThrow
+bool clipTransfer(int fd, const char* bytes, size_t size, size_t* offset, bool pipe) {
+	while (*offset < size) {
+		size_t remaining = size - *offset;
+		size_t chunk = remaining < (size_t)65536 ? remaining : (size_t)65536;
+		long long count = clipWrite(fd, bytes + *offset, chunk, pipe);
+		if (count == CLIP_INTERRUPTED) {
+			if (pipe) { return true; }
+			continue;
+		}
+		if (count <= 0) { return pipe && count == CLIP_AGAIN; }
+		*offset += (size_t)count;
+		if (pipe) { return *offset < size; }
+	}
+	return false;
+}
+
+@noThrow
+int clipRemaining(long long count, long long deadline) {
+	if (count == CLIP_FAILED) { return 0; }
+	long long left = deadline - btrcWaylandMilliseconds();
+	return left <= 0 ? 0 : (int)left;
+}
+
+// A synchronous text read pumps the display while waiting for the peer.
+// Reserve a trailing NUL even when the last read exactly fills its chunk.
+@noThrow
+char* clipReadText(void* display, int fd) {
+	long long deadline = btrcWaylandMilliseconds() + CLIP_TIMEOUT_MS;
+	size_t used = 0;
+	size_t capacity = 0;
+	char* text = null;
+	while (true) {
+		if (used + (size_t)1 >= capacity) {
+			size_t size = capacity == (size_t)0 ? (size_t)4096 : capacity * (size_t)2;
+			if (size <= capacity) { break; }
+			char* grown = (char*)realloc(text, size);
+			if (grown == null) { break; }
+			text = grown;
+			capacity = size;
+		}
+		long long count = clipReceive(fd, text + used, capacity - used - (size_t)1);
+		if (count == 0) { text[used] = '\0'; return text; }
+		if (count > 0) { used += (size_t)count; }
+		int timeout = clipRemaining(count, deadline);
+		if (timeout == 0 || (count == CLIP_AGAIN && btrcWaylandDisplayPoll(display, timeout) < 0)) { break; }
+	}
+	free(text);
+	return null;
+}
+
+// The worker must distinguish an exact fit from a truncated offer. Probe
+// one extra byte in local storage, including for a zero-length destination.
+@noThrow
+int clipReadBytes(int fd, char* bytes, int limit) {
+	long long deadline = btrcWaylandMilliseconds() + CLIP_TIMEOUT_MS;
+	int used = 0;
+	while (true) {
+		int left = limit - used;
+		char extra = '\0';
+		char* destination = left > 0 ? bytes + used : &extra;
+		long long count = clipReceive(fd, destination, left > 0 ? (size_t)left : (size_t)1);
+		if (count == 0) { return used; }
+		if (count > 0) {
+			if (left == 0) { return -1; }
+			used += (int)count;
+		}
+		int timeout = clipRemaining(count, deadline);
+		if (timeout == 0 || (count < 0 && !clipWait(fd, timeout))) { return -1; }
+	}
+}
+
+struct BtrcClipboardOffer {
+	struct BtrcWaylandClipboard* clip;
+	struct BtrcClipboardOffer* next;
+	char* mime;
+	unsigned int rank;
+	bool png;
+	uint32_t id;
+};
+struct BtrcClipboardSource {
+	struct BtrcClipboardSource* next;
+	struct BtrcWaylandClipboard* clip;
+	struct BtrcClipboardText* text;
+	uint32_t id;
+};
+
+/* Selection and preparation are owned by the Wayland event thread. The
+ * worker receives just a descriptor or a reference to immutable local text. */
+struct BtrcClipboardRead {
+	struct BtrcClipboardText* local;
+	int descriptor;
+	int limit;
+};
+
+@noThrow void* calloc(size_t count, size_t bytes);
+@noThrow void* memcpy(void* target, const void* source, size_t size);
+@noThrow char* strdup(const char* text);
+@noThrow int close(int fd);
+@noThrow void clipDropText(struct BtrcClipboardText* text);
+@noThrow void btrcWaylandClipboardChanged(struct BtrcWaylandClipboard* clip);
+@noThrow void btrcWaylandRetire(struct BtrcWaylandWire* wire, uint32_t object);
+@noThrow uint32_t btrcWaylandUint(struct BtrcWaylandEvent* event);
+@noThrow int btrcWaylandInt(struct BtrcWaylandEvent* event);
+@noThrow const void* btrcWaylandArray(struct BtrcWaylandEvent* event, uint32_t* size);
+@noThrow const char* btrcWaylandString(struct BtrcWaylandEvent* event);
+@noThrow int btrcWaylandFd(struct BtrcWaylandEvent* event);
+@noThrow void destroy(struct BtrcWaylandWire* wire, uint32_t id, unsigned int opcode);
+@noThrow void sendText(struct BtrcClipboardSource* source, int fd);
+@noThrow struct BtrcWaylandClipboard* currentClipboard();
+@noThrow struct BtrcClipboardText* clipText(const char* text);
+@noThrow void clipRetain(struct BtrcClipboardText* text);
+@noThrow bool clipOffer(struct BtrcWaylandWire* wire, uint32_t device, uint32_t id, struct BtrcClipboardOffer* offer);
+@noThrow uint32_t clipSource(struct BtrcWaylandWire* wire, struct BtrcClipboardSource* source);
+@noThrow uint32_t clipDevice(struct BtrcWaylandDisplay* display, struct BtrcWaylandClipboard* clip);
+@noThrow bool clipBind(struct BtrcWaylandDisplay* display, uint32_t device, uint32_t seat);
+@noThrow bool clipAdvertise(struct BtrcWaylandWire* wire, uint32_t source, const char* mime);
+@noThrow bool clipPublish(struct BtrcWaylandClipboard* clip, uint32_t source);
+@noThrow int clipSocket(struct BtrcWaylandDisplay* display, uint32_t id, const char* mime, bool synchronous);
+
+@noThrow
+void freeSource(struct BtrcClipboardSource* s) {
+	struct BtrcWaylandClipboard* c = s->clip;
+	struct BtrcClipboardSource** where = &c->sources;
+	while (*where != null && *where != s) { where = &(*where)->next; }
+	if (*where) { *where = s->next; }
+	if (c->owner == s) { c->owner = null; btrcWaylandClipboardChanged(c); }
+	destroy(c->display->wire, s->id, 1);
+	clipDropText(s->text);
+	free(s);
+}
+
+@noThrow
+bool sourceEvent(void* owner, uint32_t object, unsigned int opcode, struct BtrcWaylandEvent* e) {
+	(void)object;
+	struct BtrcClipboardSource* s = (struct BtrcClipboardSource*)owner;
+	if (opcode == 0) {
+		uint32_t length;
+		btrcWaylandArray(e, &length);
+		return true;
+	}
+	if (opcode == 1) {
+		const char* mime = btrcWaylandString(e);
+		int fd = btrcWaylandFd(e);
+		if (fd < 0) { return false; }
+		if (!mimeRank(mime)) { close(fd); return true; }
+		sendText(s, fd);
+		return true;
+	}
+	if (opcode == 2) { freeSource(s); return true; }
+	if (opcode == 5) { btrcWaylandUint(e); return true; }
+	return opcode == 3 || opcode == 4;
+}
+
+@noThrow
+bool publish(struct BtrcWaylandClipboard* c) {
+	if (!c->device || !c->hasSerial || !c->pending) { return true; }
+	struct BtrcClipboardSource* s = (struct BtrcClipboardSource*)calloc(1, sizeof(struct BtrcClipboardSource));
+	if (!s) { return false; }
+	s->clip = c;
+	struct BtrcWaylandWire* w = c->display->wire;
+	s->id = clipSource(w, s);
+	if (!s->id || !clipAdvertise(w, s->id, "text/plain;charset=utf-8") ||
+		!clipAdvertise(w, s->id, "text/plain") || !clipAdvertise(w, s->id, "UTF8_STRING") ||
+		!clipPublish(c, s->id)) {
+		freeSource(s);
+		return false;
+	}
+	s->text = c->pending;
+	c->pending = null;
+	s->next = c->sources;
+	c->sources = s;
+	c->owner = s;
+	return true;
+}
+
+@noThrow
+bool btrcWaylandClipboardSet(struct BtrcWaylandClipboard* c, const char* text) {
+	if (!c || !c->device || !text) { return false; }
+	struct BtrcClipboardText* value = clipText(text);
+	if (!value) { return false; }
+	clipDropText(c->pending);
+	c->pending = value;
+	btrcWaylandClipboardChanged(c);
+	return publish(c);
+}
+
+@noThrow
+bool btrcWaylandClipboardSerial(struct BtrcWaylandClipboard* c, uint32_t serial) {
+	c->hasSerial = true;
+	c->serial = serial;
+	return publish(c);
+}
+
+@noThrow
+void freeOffer(struct BtrcClipboardOffer* offer) {
+	if (!offer) { return; }
+	struct BtrcWaylandClipboard* c = offer->clip;
+	struct BtrcClipboardOffer** where = &c->offers;
+	while (*where != null && *where != offer) { where = &(*where)->next; }
+	if (*where) { *where = offer->next; }
+	if (c->selection == offer) { c->selection = null; }
+	if (c->drag == offer) { c->drag = null; }
+	destroy(c->display->wire, offer->id, 2);
+	free(offer->mime);
+	free(offer);
+}
+
+@noThrow
+bool offerEvent(void* owner, uint32_t object, unsigned int opcode, struct BtrcWaylandEvent* e) {
+	(void)object;
+	struct BtrcClipboardOffer* offer = (struct BtrcClipboardOffer*)owner;
+	if (opcode == 1 || opcode == 2) { btrcWaylandUint(e); return true; }
+	if (opcode) { return false; }
+	const char* mime = btrcWaylandString(e);
+	if (!strcmp(mime, "image/png")) { offer->png = true; }
+	unsigned int rank = mimeRank(mime);
+	if (rank > offer->rank) {
+		char* copy = strdup(mime);
+		if (!copy) { return false; }
+		free(offer->mime);
+		offer->mime = copy;
+		offer->rank = rank;
+	}
+	return true;
+}
+
+@noThrow
+struct BtrcClipboardOffer* lookupOffer(struct BtrcWaylandClipboard* c, uint32_t id) {
+	for (struct BtrcClipboardOffer* o = c->offers; o; o = o->next) { if (o->id == id) { return o; } }
+	return null;
+}
+
+@noThrow
+bool deviceEvent(void* owner, uint32_t device, unsigned int opcode, struct BtrcWaylandEvent* e) {
+	struct BtrcWaylandClipboard* c = (struct BtrcWaylandClipboard*)owner;
+	if (opcode == 0) {
+		uint32_t id = btrcWaylandUint(e);
+		struct BtrcClipboardOffer* offer = (struct BtrcClipboardOffer*)calloc(1, sizeof(struct BtrcClipboardOffer));
+		if (!offer || !clipOffer(e->wire, device, id, offer)) { free(offer); return false; }
+		offer->clip = c;
+		offer->id = id;
+		offer->next = c->offers;
+		c->offers = offer;
+		return true;
+	}
+	if (opcode == 1) {
+		btrcWaylandUint(e);
+		btrcWaylandUint(e);
+		btrcWaylandInt(e);
+		btrcWaylandInt(e);
+		c->drag = lookupOffer(c, btrcWaylandUint(e));
+		return true;
+	}
+	if (opcode == 2) { freeOffer(c->drag); return true; }
+	if (opcode == 3) {
+		btrcWaylandUint(e);
+		btrcWaylandInt(e);
+		btrcWaylandInt(e);
+		return true;
+	}
+	if (opcode == 4) { return true; }
+	if (opcode != 5) { return false; }
+	uint32_t id = btrcWaylandUint(e);
+	struct BtrcClipboardOffer* selected = lookupOffer(c, id);
+	if (selected != c->selection) { freeOffer(c->selection); c->selection = selected; }
+	c->lostFocus = false;
+	btrcWaylandClipboardChanged(c);
+	return !id || selected != null;
+}
+
+@noThrow
+bool btrcWaylandClipboardBind(struct BtrcWaylandClipboard* c, struct BtrcWaylandDisplay* d, uint32_t seat) {
+	c->display = d;
+	btrcWaylandClipboardChanged(c);
+	if (c->device != 0 || !d->dataManager) { return true; }
+	c->device = clipDevice(d, c);
+	return c->device != 0 && clipBind(d, c->device, seat);
+}
+
+@noThrow
+void btrcWaylandClipboardClose(struct BtrcWaylandClipboard* c) {
+	while (c->offers) { freeOffer(c->offers); }
+	while (c->sources) { freeSource(c->sources); }
+	if (c->device) {
+		if (c->display->dataVersion >= 2) { destroy(c->display->wire, c->device, 2); }
+		else { btrcWaylandRetire(c->display->wire, c->device); }
+	}
+	clipDropText(c->pending);
+}
+
+@noThrow
+struct BtrcClipboardText* clipLocal(struct BtrcWaylandClipboard* clip) {
+	if (clip->pending) { return clip->pending; }
+	if (clip->owner) { return clip->owner->text; }
+	return null;
+}
+
+@noThrow
+int clipAvailable(struct BtrcWaylandClipboard* clip) {
+	struct BtrcClipboardOffer* offer = clip->selection;
+	return clipFormats(clipLocal(clip) != null, clip->lostFocus,
+		offer != null && offer->mime != null, offer != null && offer->png);
+}
+
+@noThrow
+bool btrcWaylandClipboardHas(struct BtrcWaylandClipboard* clip) {
+	return clip != null && (clipAvailable(clip) & CLIP_TEXT) != 0;
+}
+
+@noThrow
+char* btrcWaylandClipboardRead(struct BtrcWaylandClipboard* clip) {
+	if (!btrcWaylandClipboardHas(clip)) { return null; }
+	struct BtrcClipboardText* local = clipLocal(clip);
+	if (local) { return strdup(local->bytes); }
+	int fd = clipSocket(clip->display, clip->selection->id, clip->selection->mime, true);
+	if (fd < 0) { return null; }
+	char* text = clipReadText(clip->display, fd);
+	close(fd);
+	return text;
+}
+
+@noThrow
+long long btrcClipboardRevision() {
+	struct BtrcWaylandClipboard* clip = currentClipboard();
+	if (!clip || !clip->device) { return -1; }
+	return clipRevision(clip->revision, clipLocal(clip) != null, clip->lostFocus);
+}
+
+@noThrow
+int btrcClipboardFormats() {
+	struct BtrcWaylandClipboard* clip = currentClipboard();
+	if (!clip || !clip->device) { return 0; }
+	return clipAvailable(clip);
+}
+
+@noThrow
+struct BtrcClipboardRead* btrcClipboardRequest(long long revision, int format, int maximumBytes) {
+	struct BtrcWaylandClipboard* clip = currentClipboard();
+	if (!clip || !clip->device) { return null; }
+	struct BtrcClipboardText* local = clipLocal(clip);
+	long long current = clipRevision(clip->revision, local != null, clip->lostFocus);
+	if (!clipAccept(revision, current, format, clipAvailable(clip), maximumBytes)) { return null; }
+	if (local != null && local->size > (size_t)maximumBytes) { return null; }
+	struct BtrcClipboardRead* request = (struct BtrcClipboardRead*)calloc(1, sizeof(struct BtrcClipboardRead));
+	if (!request) { return null; }
+	request->descriptor = -1;
+	request->limit = maximumBytes;
+	if (local) {
+		request->local = local;
+		clipRetain(local);
+		return request;
+	}
+	const char* mime = format == CLIP_TEXT ? clip->selection->mime : (const char*)"image/png";
+	request->descriptor = clipSocket(clip->display, clip->selection->id, mime, false);
+	if (request->descriptor < 0) { free(request); return null; }
+	return request;
+}
+
+@noThrow
+int btrcClipboardConsume(struct BtrcClipboardRead* request, char* bytes, int capacity) {
+	if (!request || capacity < request->limit || (capacity != 0 && !bytes)) { return -1; }
+	if (request->local) {
+		if (request->local->size) { memcpy(bytes, request->local->bytes, request->local->size); }
+		return (int)request->local->size;
+	}
+	return clipReadBytes(request->descriptor, bytes, request->limit);
+}
+
+@noThrow
+void btrcClipboardRelease(struct BtrcClipboardRead* request) {
+	if (!request) { return; }
+	if (request->descriptor >= 0) { close(request->descriptor); }
+	if (request->local) { clipDropText(request->local); }
+	free(request);
+}

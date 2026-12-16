@@ -1987,7 +1987,6 @@ def test_reader_v2_documents_decode_identically_in_both_codecs(reader, codec_pro
 def test_the_dev_shell_and_the_container_build_the_reader():
     """The default shell exports the reader; the CI image evaluates that shell from a copied subset of the tree."""
     flake = (REPO / "flake.nix").read_text()
-    assert "src = ./src/compiler/native_readers/JavaClassReader.c;" in flake
     assert "btrc-java-class-reader = javaClassReader;" in flake
     assert re.search(
         r'BTRC_JAVA_CLASS_READER = "\$\{self\.packages\.[^}]+\}\.btrc-java-class-reader\}/bin/btrc-java-class-reader";',
@@ -1998,5 +1997,9 @@ def test_the_dev_shell_and_the_container_build_the_reader():
         for line in (REPO / "nix" / "containerfile.nix").read_text().splitlines()
         if line.strip().startswith("COPY ")
     ]
-    assert any("src/compiler/native_readers/JavaClassReader.c" in sources for sources in copied)
-    assert "!src/compiler/native_readers/JavaClassReader.c" in (REPO / ".dockerignore").read_text().splitlines()
+    included = (REPO / ".dockerignore").read_text().splitlines()
+    for filename in ("JavaClassReader.c", "JavaClassPolicy.generated.h"):
+        source = "src/compiler/native_readers/" + filename
+        assert "./" + source in flake
+        assert any(source in sources for sources in copied)
+        assert "!" + source in included

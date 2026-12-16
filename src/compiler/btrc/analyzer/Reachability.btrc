@@ -211,9 +211,12 @@ class StdlibReachability {
 			built.put("asSpan", true);
 			built.put("compare", true);
 			built.put("copyFrom", true);
+			built.put("getOr", true);
 			built.put("reinterpret", true);
 			built.put("slice", true);
 			built.put("sliceFrom", true);
+			built.put("sliceOrEmpty", true);
+			built.put("sliceFromOrEmpty", true);
 			built.put("tryGet", true);
 			built.put("tryReinterpret", true);
 			built.put("trySet", true);

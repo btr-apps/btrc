@@ -1,5 +1,6 @@
 //! Texture formats, sampling capabilities and transfers between host images and GPU textures.
 
+import Library.Core.Bytes.BitPattern;
 import Library.Core.Collections.Array;
 import Library.GPU.Driver;
 import Library.GPU.GPUBuffer;
@@ -65,9 +66,22 @@ class GPUTextureFormats {
 		if (!GPUTextureFormats.isHalf(format)) { staging.copyFloats(output, offset); return; }
 		if (output == null || offset < 0 || offset > output.length ||
 			staging.byteCount() > (unsigned long long)(output.length - offset) * 2ULL) { throw "Invalid GPU half-float destination"; }
-		int count = (int)(staging.byteCount() / 2ULL);
-		unsigned short* halves = (unsigned short*)(void*)staging.bytes();
-		for (int i = 0; i < count; i++) { output.set(offset + i, GPUTextureFormats.halfToFloat(halves[i])); }
+		var halves = staging.asConstSpan().reinterpret<const unsigned short>();
+		for sample in halves { output.set(offset++, GPUTextureFormats.halfToFloat(sample)); }
+	}
+
+	/// Decodes tightly packed color pixels into an equally sized RGBA image.
+	class void copyImageTexels(GPUStagingBuffer staging, GPUTextureFormat format, Image image) {
+		var target = image.asSpan();
+		var source = staging.asConstSpan();
+		if (!target.isValid() || source.length != target.length || !GPUTextureFormats.isEightBitColor(format)) { throw "Invalid GPU image readback"; }
+		if (GPUTextureFormats.isBGRA(format)) {
+			const unsigned char* mapped = (const unsigned char*)btrc_gpu_buffer_contents(staging.driverBuffer());
+			if (mapped == null) { throw "GPU staging buffer has no host address"; }
+			btrc_gpu_swizzle_rb_u8(image.data, mapped, source.length / (size_t)4);
+		} else {
+			target.copyFrom(source);
+		}
 	}
 
 	/// The driver's format: GPUTextureFormat keeps its historical order, so it
@@ -129,8 +143,7 @@ class GPUTextureFormats {
 
 	/// IEEE-754 binary32 to binary16, rounding to nearest even.
 	class unsigned short floatToHalf(float value) {
-		uint32_t bits = 0u;
-		memcpy(&bits, &value, sizeof(uint32_t));
+		uint32_t bits = (uint32_t)BitPattern32.fromFloatingPoint(value);
 		uint32_t sign = (bits >> 16u) & 0x8000u;
 		uint32_t exponent = (bits >> 23u) & 0xFFu;
 		uint32_t fraction = bits & 0x7FFFFFu;
@@ -163,20 +176,14 @@ class GPUTextureFormats {
 		uint32_t expFrac = half & 0x7FFFu;
 		if (expFrac >= 0x0400u && expFrac < 0x7C00u) {
 			uint32_t bits = sign | ((expFrac << 13u) + 0x38000000u);
-			float result = 0.0f;
-			memcpy(&result, &bits, sizeof(float));
-			return result;
+			return BitPattern32.floatingPoint((uint)bits);
 		}
 		if (expFrac >= 0x7C00u) {
 			uint32_t bits = sign | 0x7F800000u | ((expFrac & 0x3FFu) << 13u);
-			float result = 0.0f;
-			memcpy(&result, &bits, sizeof(float));
-			return result;
+			return BitPattern32.floatingPoint((uint)bits);
 		}
 		if (expFrac == 0u) {
-			float result = 0.0f;
-			memcpy(&result, &sign, sizeof(float));
-			return result;
+			return BitPattern32.floatingPoint((uint)sign);
 		}
 		float value = (float)expFrac * 5.9604644775390625e-8f;
 		return sign != 0u ? -value : value;
@@ -340,15 +347,30 @@ class GPUTextureStorage {
 		if (!btrc_gpu_upload_commit_texture(self._device.driverDevice(), span, layout, region, &error)) { throw GPUDriver.describe(error); }
 	}
 
-	/// Copies `height` rows of `rowBytes` bytes, `sourceBytesPerRow` apart, per
-	/// slice into the region. `source` covers (slices - 1) *
-	/// sourceBytesPerSlice plus the rows of one slice. The rows go into the
-	/// device's upload ring, and the copy runs ahead of the device's next
-	/// batch: nothing is created or submitted per upload.
-	public void uploadRows(unsigned char* source, int x, int y, int layer, int width, int height, int slices, unsigned long long sourceBytesPerRow, unsigned long long sourceBytesPerSlice) {
+	/// Copies strided rows and slices directly into the device upload ring.
+	public void uploadRows(Span<const unsigned char> source, int x, int y, int layer, int width, int height, int slices, unsigned long long sourceBytesPerRow, unsigned long long sourceBytesPerSlice) {
 		BtrcGpuTextureRegion region = self.uploadRegion(x, y, layer, width, height, slices);
-		BtrcGpuError error = GPUDriver.noError();
-		if (!btrc_gpu_upload_texture(self._device.driverDevice(), &region, (const void*)source, sourceBytesPerRow, sourceBytesPerSlice, &error)) { throw GPUDriver.describe(error); }
+		unsigned long long rowBytes = (unsigned long long)width * (unsigned long long)GPUTextureFormats.bytesPerPixel(self.format);
+		unsigned long long available = (unsigned long long)source.length;
+		if (!source.isValid() || rowBytes == 0ULL || sourceBytesPerRow < rowBytes || sourceBytesPerRow > (unsigned long long)(size_t)(-1) ||
+			available < rowBytes || (unsigned long long)(height - 1) > (available - rowBytes) / sourceBytesPerRow) { throw "GPU upload exceeds the source rows"; }
+		unsigned long long extent = (unsigned long long)(height - 1) * sourceBytesPerRow + rowBytes;
+		if (slices > 1 && (sourceBytesPerSlice < extent || (unsigned long long)(slices - 1) > (available - extent) / sourceBytesPerSlice)) { throw "GPU upload exceeds the source slices"; }
+		BtrcGpuUploadSpan span;
+		BtrcGpuTexelLayout layout;
+		var bytes = self.reserveUpload(&region, &span, &layout);
+		try {
+			if (span.size > (unsigned long long)(size_t)(-1)) { throw "GPU upload exceeds host address space"; }
+			var target = Span(bytes, (size_t)span.size);
+			for (int slice = 0; slice < slices; slice++) {
+				size_t offset = (size_t)slice * (size_t)layout.rowsPerImage * (size_t)layout.bytesPerRow;
+				GPUDriver.copyRows(target.sliceFrom(offset), (size_t)layout.bytesPerRow, source.sliceFrom((size_t)slice * (size_t)sourceBytesPerSlice), (size_t)sourceBytesPerRow, (size_t)rowBytes, height);
+			}
+		} catch (string error) {
+			btrc_gpu_upload_cancel(self._device.driverDevice(), &span);
+			throw error;
+		}
+		self.commitUpload(&region, &span, &layout);
 	}
 
 	/// Copies whole slices back into a READBACK staging buffer of tightly
@@ -400,15 +422,16 @@ class GPUTextureStorage {
 		int height = fillTexture ? self.height : image.height;
 		GPUTextureFormats.requireRegion(sourceX, sourceY, width, height, image.width, image.height, "source");
 		size_t stride = (size_t)image.width * (size_t)4;
-		unsigned char* source = image.data + (size_t)sourceY * stride + (size_t)sourceX * (size_t)4;
+		size_t offset = (size_t)sourceY * stride + (size_t)sourceX * (size_t)4;
 		if (!GPUTextureFormats.isBGRA(self.format)) {
-			self.uploadRows(source, x, y, layer, width, height, 1, (unsigned long long)stride, (unsigned long long)stride * (unsigned long long)height);
+			self.uploadRows(image.asConstSpan().sliceFrom(offset), x, y, layer, width, height, 1, (unsigned long long)stride, (unsigned long long)stride * (unsigned long long)height);
 			return;
 		}
 		BtrcGpuTextureRegion region = self.uploadRegion(x, y, layer, width, height, 1);
 		BtrcGpuUploadSpan span;
 		BtrcGpuTexelLayout layout;
 		unsigned char* bytes = self.reserveUpload(&region, &span, &layout);
+		const unsigned char* source = image.data + offset;
 		size_t pitch = (size_t)layout.bytesPerRow;
 		if (pitch == stride && width == image.width) {
 			btrc_gpu_swizzle_rb_u8(bytes, source, (size_t)width * (size_t)height);
@@ -453,15 +476,18 @@ class GPUTextureStorage {
 		BtrcGpuTexelLayout layout;
 		unsigned char* bytes = self.reserveUpload(&region, &span, &layout);
 		try {
+			if (span.size > (unsigned long long)(size_t)(-1)) { throw "GPU upload exceeds host address space"; }
+			var storage = Span(bytes, (size_t)span.size);
+			size_t rowBytes = (size_t)rowValues * (half ? sizeof(unsigned short) : sizeof(T));
 			for (int slice = 0; slice < slices; slice++) {
 				for (int row = 0; row < height; row++) {
-					unsigned char* to = bytes + ((size_t)slice * (size_t)layout.rowsPerImage + (size_t)row) * (size_t)layout.bytesPerRow;
+					size_t offset = ((size_t)slice * (size_t)layout.rowsPerImage + (size_t)row) * (size_t)layout.bytesPerRow;
+					var target = storage.slice(offset, rowBytes);
 					int from = sourceOffset + (slice * height + row) * sourceStride;
 					if (half) {
-						unsigned short* halves = (unsigned short*)(void*)to;
+						var halves = target.reinterpret<unsigned short>();
 						for (int index = 0; index < rowValues; index++) { halves[index] = GPUTextureFormats.floatToHalf((float)data.iterGet(from + index)); }
 					} else {
-						Span<unsigned char> target = Span(to, (size_t)rowValues * sizeof(T));
 						data.copyPackedScalarsTo(from, target);
 					}
 				}
@@ -479,10 +505,8 @@ class GPUTextureStorage {
 		if (total > 2147483647ULL) { throw "GPU texture readback exceeds the size of an Array"; }
 		var staging = self.readSlices(layer, slices, timeoutMilliseconds);
 		try {
-			unsigned char* bytes = staging.bytes();
 			Array<unsigned char> result = Array((int)total);
-			Span<const unsigned char> src = Span((const unsigned char*)bytes, (size_t)total);
-			result.copyPackedScalars(0, src);
+			result.copyPackedScalars(0, staging.asConstSpan());
 			return result;
 		} finally {
 			self._device.driverReleaseReadback(staging);
@@ -518,13 +542,7 @@ class GPUTextureStorage {
 		Image image = allocated;
 		var staging = self.readSlices(layer, 1, timeoutMilliseconds);
 		try {
-			unsigned char* bytes = staging.bytes();
-			size_t count = (size_t)self.width * (size_t)self.height;
-			if (!GPUTextureFormats.isBGRA(self.format)) {
-				memcpy(image.data, bytes, count * (size_t)4);
-			} else {
-				btrc_gpu_swizzle_rb_u8(image.data, bytes, count);
-			}
+			GPUTextureFormats.copyImageTexels(staging, self.format, image);
 		} finally {
 			self._device.driverReleaseReadback(staging);
 		}

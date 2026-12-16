@@ -1,0 +1,171 @@
+//! Mach scheduling and workgroup publication. A worker joining a device
+//! group announces its borrow before retaining it. Only the control thread
+//! changes membership or releases retired publisher references.
+
+@noThrow void free(void* data);
+@noThrow int strncmp(const char* text, const char* prefix, size_t length);
+@noThrow int awCpuCount(const char* key);
+@noThrow void* awExchange(struct BtrcRealtimePlatform* platform, void* group);
+@noThrow void* awCurrent(struct BtrcRealtimePlatform* platform);
+@noThrow uint32_t awGeneration(struct BtrcRealtimePlatform* platform);
+@noThrow void awPublish(struct BtrcRealtimePlatform* platform, int kind);
+@noThrow void awProtect(struct BtrcRealtimePlatform* platform, int index, void* group);
+@noThrow void* awProtected(struct BtrcRealtimePlatform* platform, int index);
+@noThrow void awLeave(struct BtrcRealtimePlatform* platform, int index);
+@noThrow int awJoin(struct BtrcRealtimePlatform* platform, int index, void* group);
+@noThrow void awRetain(void* group);
+@noThrow void awRelease(void* group);
+@noThrow unsigned int awDeviceCount();
+@noThrow unsigned int awDevices(uint32_t* devices, unsigned int capacity);
+@noThrow int awUid(uint32_t device, char* text, int capacity);
+@noThrow uint32_t awFindDevice(const char* uid);
+@noThrow uint32_t awDefaultDevice();
+@noThrow void* awDeviceGroup(uint32_t device);
+@noThrow void* awNewInterval();
+
+enum { APPLE_NO_GROUP = 0, APPLE_DEVICE = 1, APPLE_INTERVAL = 2 };
+
+struct AppleGroups {
+    int workers;
+    int count;
+    void* retired[WORKER_THREADS];
+};
+
+@noThrow uint64_t appleTicks(long long duration, uint32_t numerator, uint32_t denominator) {
+    if (duration <= 0LL || numerator == 0U) { return (uint64_t)0; }
+    return (uint64_t)((double)duration * (double)denominator / (double)numerator);
+}
+
+@noThrow long long applePeriod(long long requested) {
+    if (requested <= 0LL) { return 2666667LL; }
+    if (requested < 500000LL) { return 500000LL; }
+    return requested > 50000000LL ? 50000000LL : requested;
+}
+
+struct AppleSchedule {
+    uint32_t period;
+    uint32_t computation;
+};
+
+@noThrow struct AppleSchedule appleSchedule(long long requested, uint32_t numerator, uint32_t denominator) {
+    long long period = applePeriod(requested);
+    struct AppleSchedule schedule = {
+        (uint32_t)appleTicks(period, numerator, denominator),
+        (uint32_t)appleTicks(period - period / 4LL, numerator, denominator)
+    };
+    return schedule;
+}
+
+@noThrow int appleCores() {
+    int count = awCpuCount("hw.perflevel0.physicalcpu");
+    if (count <= 0) { count = awCpuCount("hw.physicalcpu"); }
+    return count > 0 ? count : 1;
+}
+
+// The idle worker owns its current join and its announcement slot. A
+// changed group during the borrow is picked up on the next idle pass.
+@noThrow uint32_t appleRefresh(struct BtrcRealtimePlatform* platform, int index, uint32_t previous) {
+    uint32_t generation = awGeneration(platform);
+    if (generation == previous) { return previous; }
+    awLeave(platform, index);
+    void* group = awCurrent(platform);
+    if (group == null) { return generation; }
+    awProtect(platform, index, group);
+    if (awCurrent(platform) != group) {
+        awProtect(platform, index, null);
+        return previous;
+    }
+    awRetain(group);
+    awProtect(platform, index, null);
+    if (awJoin(platform, index, group) == 0) { awRelease(group); }
+    return generation;
+}
+
+@noThrow bool appleBorrowed(Span<void*> pins, void* group) {
+    for (size_t i = (size_t)0; i < pins.length; i++) {
+        if (pins.getOr(i, null) == group) { return true; }
+    }
+    return false;
+}
+
+// The exchange and the worker's protect/recheck pair are sequentially
+// consistent. Keep at most one retired reference per distinct pin. Repeated
+// replacement of the same object cannot consume a second slot.
+@noThrow void applePublish(struct BtrcRealtimePlatform* platform, struct AppleGroups* groups, void* next, int kind) {
+    void* old = awExchange(platform, next);
+    awPublish(platform, next == null ? APPLE_NO_GROUP : kind);
+    void* pins[WORKER_THREADS];
+    for (int i = 0; i < groups->workers; i++) { pins[i] = awProtected(platform, i); }
+    Span<void*> held = Span(pins, (size_t)groups->workers);
+    int kept = 0;
+    bool duplicate = false;
+    for (int i = 0; i < groups->count; i++) {
+        void* candidate = groups->retired[i];
+        if (appleBorrowed(held, candidate)) {
+            groups->retired[kept] = candidate;
+            kept++;
+            if (candidate == old) { duplicate = true; }
+        } else {
+            awRelease(candidate);
+        }
+    }
+    if (old != null) {
+        if (!duplicate && appleBorrowed(held, old)) {
+            groups->retired[kept] = old;
+            kept++;
+        } else {
+            awRelease(old);
+        }
+    }
+    groups->count = kept;
+}
+
+@noThrow void appleClear(struct BtrcRealtimePlatform* platform, struct AppleGroups* groups) {
+    awLeave(platform, -1);
+    if (awCurrent(platform) != null || groups->count != 0) {
+        applePublish(platform, groups, null, APPLE_NO_GROUP);
+    }
+}
+
+@noThrow uint32_t appleDuplexIn(Span<uint32_t> inventory) {
+    char uid[160];
+    for (size_t i = (size_t)0; i < inventory.length; i++) {
+        uint32_t device = inventory.getOr(i, 0U);
+        if (awUid(device, uid, 160) != 0 && strncmp(uid, "org.btrc.private.coreaudio.", (size_t)27) == 0) {
+            return device;
+        }
+    }
+    return 0U;
+}
+
+// Prefer the private duplex aggregate made for this process. Size this
+// control-thread read from CoreAudio's inventory, including external devices.
+@noThrow uint32_t appleDuplex() {
+    unsigned int capacity = awDeviceCount();
+    if (capacity == 0U) { return 0U; }
+    uint32_t* devices = (uint32_t*)calloc((size_t)capacity, sizeof(uint32_t));
+    if (devices == null) { return 0U; }
+    unsigned int count = awDevices(devices, capacity);
+    uint32_t found = appleDuplexIn(Span(devices, (size_t)(count < capacity ? count : capacity)));
+    free(devices);
+    return found;
+}
+
+@noThrow int appleDevice(struct BtrcRealtimePlatform* platform, struct AppleGroups* groups, const char* uid) {
+    uint32_t device = appleDuplex();
+    if (device == 0U && uid != null && uid[0] != 0) { device = awFindDevice(uid); }
+    if (device == 0U) { device = awDefaultDevice(); }
+    void* group = device == 0U ? null : awDeviceGroup(device);
+    awLeave(platform, -1);
+    applePublish(platform, groups, group, APPLE_DEVICE);
+    return group != null ? 1 : 0;
+}
+
+@noThrow int appleInterval(struct BtrcRealtimePlatform* platform, struct AppleGroups* groups) {
+    void* interval = awNewInterval();
+    if (interval == null) { return 0; }
+    awLeave(platform, -1);
+    applePublish(platform, groups, interval, APPLE_INTERVAL);
+    awJoin(platform, -1, interval);
+    return 1;
+}

@@ -6,6 +6,7 @@ import Library.Core.Collections.Map;
 import Library.Core.Collections.Vector;
 import Library.Core.Math;
 import Library.Media.DSP.DspKernelMath;
+import Library.Media.DSP.RealtimeEffectMath;
 
 /// A pair of audio samples at one instant.
 struct EffectStereoFrame {
@@ -14,6 +15,32 @@ struct EffectStereoFrame {
 	/// Right channel.
 	float right;
 };
+
+/// Interleaved audio shared by the meter and realtime effects. Check the
+/// complete block before advancing a processor's controls or history.
+class EffectFrames {
+	@realtime
+	class bool fits(Span<const float> samples, int channels, int frames) {
+		return (channels == 1 || channels == 2) && RealtimeEffectMath.fitsBlock(samples, channels, frames);
+	}
+
+	/// Mirror a mono source into both histories. For a wider bus measure
+	/// only its first pair. An absent input contributes silence.
+	@realtime
+	class struct EffectStereoFrame read(Span<const float> samples, size_t offset, int channels) {
+		struct EffectStereoFrame frame = {};
+		frame.left = samples.getOr(offset, 0.0f);
+		frame.right = channels > 1 ? samples.getOr(offset + (size_t)1, 0.0f) : frame.left;
+		return frame;
+	}
+
+	/// A mono destination receives only the left return.
+	@realtime
+	class void write(Span<float> samples, size_t offset, int channels, struct EffectStereoFrame frame) {
+		samples.trySet(offset, frame.left);
+		if (channels == 2) { samples.trySet(offset + (size_t)1, frame.right); }
+	}
+}
 
 /// Caller-owned sample peaks for one measurement window. Zero-initialize
 /// one per tap. The host decides when to publish and reset the window.
@@ -113,15 +140,11 @@ class EffectMeters {
 	/// Measure interleaved mono or stereo PCM. Reject an invalid span
 	/// before changing the window. No samples are written.
 	@realtime
-	class bool observeBlock(struct EffectMeter* meter, Span<float> samples, int channels, int frames) {
-		if (meter == null || !samples.isValid() || (channels != 1 && channels != 2) || frames < 0 || (size_t)frames * (size_t)channels > samples.length()) { return false; }
+	class bool observeBlock(struct EffectMeter* meter, Span<const float> samples, int channels, int frames) {
+		if (meter == null || !EffectFrames.fits(samples, channels, frames)) { return false; }
 		for (int i = 0; i < frames; i++) {
-			size_t index = (size_t)i * (size_t)channels;
-			float left = 0.0f;
-			samples.tryGet(index, &left);
-			float right = left;
-			if (channels == 2) { samples.tryGet(index + (size_t)1, &right); }
-			EffectMeters.observe(meter, left, right);
+			var frame = EffectFrames.read(samples, (size_t)i * (size_t)channels, channels);
+			EffectMeters.observe(meter, frame.left, frame.right);
 		}
 		return true;
 	}
@@ -435,12 +458,12 @@ struct EffectAutomationCursor {
 /// Each snapshot contains every control, so the last edit at a frame wins.
 class EffectAutomation {
 	/// Validate the parallel arrays once, before publication.
-	class bool valid(Span<long long> starts, int snapshots) {
+	class bool valid(Span<const long long> starts, int snapshots) {
 		if (!starts.isValid() || snapshots < 0 || starts.length() != (size_t)snapshots) { return false; }
 		long long previous = 0LL;
 		for (int i = 0; i < snapshots; i++) {
-			long long frame = 0LL;
-			if (!starts.tryGet((size_t)i, &frame) || frame < previous) { return false; }
+			long long frame = starts.getOr((size_t)i, -1LL);
+			if (frame < previous) { return false; }
 			previous = frame;
 		}
 		return true;
@@ -449,17 +472,18 @@ class EffectAutomation {
 	// The cursor usually points to the next edit or the one due now.
 	// Search only on seeks or when edits share the same frame.
 	@realtime
-	private class int firstAfter(Span<long long> starts, int cursor, long long start) {
-		long long frame = 0LL;
-		if (!starts.tryGet((size_t)cursor, &frame) || frame > start) { return cursor; }
-		cursor++;
-		if (!starts.tryGet((size_t)cursor, &frame) || frame > start) { return cursor; }
+	private class int firstAfter(Span<const long long> starts, int cursor, long long start) {
 		int end = (int)starts.length();
+		// Even the largest signed frame is a valid edit, so check the
+		// cursor explicitly instead of reserving a sentinel timestamp.
+		if (cursor == end || starts.getOr((size_t)cursor, 0LL) > start) { return cursor; }
+		cursor++;
+		if (cursor == end || starts.getOr((size_t)cursor, 0LL) > start) { return cursor; }
 		// A span indexed by a signed int has at most 31 bits to resolve.
 		for (int bit = 0; bit < 31; bit++) {
 			if (cursor >= end) { break; }
 			int mid = cursor + ((end - cursor) >> 1);
-			starts.tryGet((size_t)mid, &frame);
+			long long frame = starts.getOr((size_t)mid, 0LL);
 			if (frame <= start) { cursor = mid + 1; }
 			else { end = mid; }
 		}
@@ -469,7 +493,7 @@ class EffectAutomation {
 	/// Start with cursor zero on a new timeline or seek. Pass the number
 	/// of frames still available. A zero-length block consumes no edits.
 	@realtime
-	class struct EffectSlice next(Span<long long> starts, int cursor, long long start, int frames) {
+	class struct EffectSlice next(Span<const long long> starts, int cursor, long long start, int frames) {
 		struct EffectSlice result = {0, -1, cursor};
 		if (!starts.isValid() || starts.length() > (size_t)2147483647 || cursor < 0 || (size_t)cursor > starts.length() || start < 0LL || frames <= 0) { return result; }
 		result.cursor = EffectAutomation.firstAfter(starts, cursor, start);
@@ -479,8 +503,10 @@ class EffectAutomation {
 		if (start > 9223372036854775807LL - (long long)(frames - 1)) {
 			result.frames = (int)(9223372036854775807LL - start) + 1;
 		}
-		long long frame = 0LL;
-		if (starts.tryGet((size_t)result.cursor, &frame) && frame - start < (long long)result.frames) { result.frames = (int)(frame - start); }
+		if ((size_t)result.cursor < starts.length()) {
+			long long untilEdit = starts.getOr((size_t)result.cursor, start) - start;
+			if (untilEdit < (long long)result.frames) { result.frames = (int)untilEdit; }
+		}
 		return result;
 	}
 
@@ -491,7 +517,7 @@ class EffectAutomation {
 	/// prepared ramps by cursor.elapsed. A reapplied bank before its first
 	/// edit sets restoreInitial. An empty run leaves the cursor untouched.
 	@realtime
-	class struct EffectSlice follow(Span<long long> starts, struct EffectAutomationCursor* cursor, int generation, long long start, int frames) {
+	class struct EffectSlice follow(Span<const long long> starts, struct EffectAutomationCursor* cursor, int generation, long long start, int frames) {
 		struct EffectSlice run = {0, -1, 0};
 		if (cursor == null || frames <= 0 || !starts.isValid() || starts.length() > (size_t)2147483647) { return run; }
 		bool jumped = !cursor->active || cursor->nextFrame != start;
@@ -507,9 +533,7 @@ class EffectAutomation {
 		cursor->restoreInitial = reload && run.snapshot < 0;
 		cursor->elapsed = 0LL;
 		if (run.snapshot >= 0 && reload) {
-			long long first = 0LL;
-			starts.tryGet((size_t)run.snapshot, &first);
-			cursor->elapsed = start - first;
+			cursor->elapsed = start - starts.getOr((size_t)run.snapshot, start);
 		}
 		cursor->nextIndex = run.cursor;
 		cursor->generation = generation;

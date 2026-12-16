@@ -1,3 +1,5 @@
+import Library.System.Terminal.Console;
+
 import ../lexer/Stage.btrc;
 import ../frontend/Models.btrc;
 import ../frontend/SourceIo.btrc;
@@ -23,21 +25,21 @@ class LexerInspectionCommand {
 		Lexer lexer = Lexer(source, grammar);
 		Vector<Token> tokens = lexer.tokenize();
 		if (lexer.failed) {
-			fprintf(stderr, "error: %s\n", lexer.diagnostic);
+			Console.error("error: " + lexer.diagnostic);
 			return 1;
 		}
 		int index = 0;
 		while (index < tokens.length) {
 			if (!self.output.writeChunk(tokens.get(index).repr(), true)) {
-				fprintf(stderr, "lex: error: cannot write standard output\n");
+				Console.error("lex: error: cannot write standard output");
 				return 1;
 			}
 			index++;
 		}
 		if (self.output.flush()) { return 0; }
-		fprintf(stderr, "lex: error: cannot write standard output\n");
+		Console.error("lex: error: cannot write standard output");
 		return 1;
 	}
 }
 
-int main(Vector<string> arguments) { return LexerInspectionCommand(BtrccOutput(stdout)).run(arguments); }
+int main(Vector<string> arguments) { return LexerInspectionCommand(BtrccOutput()).run(arguments); }

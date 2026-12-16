@@ -11,6 +11,7 @@ import Library.System.FileSystem.ApplicationDirectories;
 import Library.System.FileSystem.IO;
 import Library.Crypto.Hash.SHA256;
 import Library.System.Platform;
+import Library.System.Terminal.Console;
 import Library.Core.Text.Strings;
 
 import ../Compiler.btrc;
@@ -136,8 +137,7 @@ class BtrccRuntimePaths {
 		return new BtrccDataPaths(true, canonical, grammar, stdlib, "");
 	}
 
-	private BtrccDataPaths fromEnvironment(char* configuredRaw) {
-		string configured = Strings.copy(configuredRaw);
+	private BtrccDataPaths fromEnvironment(string configured) {
 		if (configured.isEmpty()) {
 			return self.failure("BTRC_HOME is set but does not name a data directory");
 		}
@@ -146,8 +146,8 @@ class BtrccRuntimePaths {
 
 	/// Resolves and validates the grammar and stdlib paths for this compiler invocation.
 	public BtrccDataPaths resolve() {
-		char* configuredRaw = getenv("BTRC_HOME");
-		if (configuredRaw != NULL) {
+		string? configuredRaw = Environment.find("BTRC_HOME");
+		if (configuredRaw != null) {
 			/* An invalid explicit override is authoritative: never mask it by
              * falling back to executable-relative or repository data. */
 			return self.fromEnvironment(configuredRaw);
@@ -3119,7 +3119,7 @@ class BtrccDriver {
 	/// Creates a compiler driver with CLI `arguments` and optional host service providers.
 	public BtrccDriver(Vector<string> arguments, FeNativeHeaderReader nativeHeaderReader = (FeNativeHeaderReader)null, ISHA256Digest? artifactDigestProvider = null, IWorkerPoolFactory? workerPools = null, GpuMetallibCompiler? gpuMetallibCompiler = null) {
 		self.commandLine = BtrccCommandLine(arguments);
-		self.output = BtrccOutput(stdout);
+		self.output = BtrccOutput();
 		self.sourceFiles = FeSourceFileReader();
 		if (artifactDigestProvider != null) {
 			self.sourceFiles.useDigests(artifactDigestProvider);
@@ -3132,12 +3132,12 @@ class BtrccDriver {
 	}
 
 	private int fail(string diagnostic) {
-		fprintf(stderr, "btrcc: error: %s\n", diagnostic);
+		Console.error(f"btrcc: error: {diagnostic}");
 		return 1;
 	}
 
 	private int failWithUsage(string diagnostic) {
-		fprintf(stderr, "btrcc: error: %s\n%s\n", diagnostic, self.commandLine.usage());
+		Console.error(f"btrcc: error: {diagnostic}\n{self.commandLine.usage()}");
 		return 1;
 	}
 
@@ -3174,13 +3174,13 @@ class BtrccDriver {
 		if (!options.showStdlibDirectory) {
 			string targetDiagnostic = self.commandLine.selectTarget(options);
 			if (!targetDiagnostic.isEmpty()) {
-				fprintf(stderr, "error: %s\n", targetDiagnostic);
+				Console.error(f"error: {targetDiagnostic}");
 				return 1;
 			}
 			/* A package or stdlib archive build embeds the payloads `auto` selects. */
 			string gpuDiagnostic = (options.buildPackageGiven || options.buildStdlibGiven) ? "" : self.commandLine.selectGpuTarget(options);
 			if (!gpuDiagnostic.isEmpty()) {
-				fprintf(stderr, "error: %s\n", gpuDiagnostic);
+				Console.error(f"error: {gpuDiagnostic}");
 				return 1;
 			}
 		}
@@ -3220,7 +3220,7 @@ class BtrccDriver {
 			stdlibPipeline.setStdlibArchive(stdlibArchive);
 			BtrccCompilationResult built = stdlibPipeline.buildStdlibArchive(options.buildStdlib, options.target);
 			if (!built.success) {
-				fprintf(stderr, "%s\n", built.diagnostic);
+				Console.error(built.diagnostic);
 				return 1;
 			}
 			return self.writeLine(built.output);
@@ -3229,7 +3229,7 @@ class BtrccDriver {
 			Compiler packageCompiler = Compiler(grammar, dataPaths.stdlib, self.sourceFiles, self.nativeHeaderReader, null, null, self.workerPools, packageArchive);
 			BtrccCompilationResult built = packageCompiler.buildPackageArchive(options.buildPackage, options.outputPath, options.target);
 			if (!built.success) {
-				fprintf(stderr, "%s\n", built.diagnostic);
+				Console.error(built.diagnostic);
 				return 1;
 			}
 			return self.writeLine(built.output);
@@ -3279,11 +3279,11 @@ class BtrccDriver {
 		}
 		BtrccCompilationResult result = self.compileProgram(grammar, dataPaths.stdlib, source, sourcePath, options, cache, directiveCache, packageArchive, stdlibArchive);
 		if (!result.success) {
-			fprintf(stderr, "%s\n", result.diagnostic);
+			Console.error(result.diagnostic);
 			return 1;
 		}
 		/* Warnings never change the exit status. */
-		if (!result.diagnostic.isEmpty()) { fprintf(stderr, "%s\n", result.diagnostic); }
+		if (!result.diagnostic.isEmpty()) { Console.error(result.diagnostic); }
 		if (result.unitPaths.length != result.units.length) { return self.fail("translation-unit output inventory is inconsistent"); }
 		if (!options.summariesDir.isEmpty()) {
 			FileSystem.mkdirp(options.summariesDir);

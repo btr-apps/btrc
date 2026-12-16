@@ -1,0 +1,109 @@
+//! Linux toolkit picture placement and capture. A window keeps its last
+//! frame until the canvas changes size or the application replaces it.
+
+@noThrow double fmin(double first, double second);
+@noThrow void* malloc(size_t bytes);
+@noThrow void* calloc(size_t count, size_t bytes);
+@noThrow void free(void* data);
+@noThrow void* memcpy(void* destination, const void* source, size_t bytes);
+
+@noThrow
+size_t windowRgbaBytes(int width, int height) {
+	if (width <= 0 || height <= 0) { return 0; }
+	uint64_t bytes = (uint64_t)width * (uint64_t)height * (uint64_t)4;
+	return (uint64_t)(size_t)bytes == bytes ? (size_t)bytes : (size_t)0;
+}
+
+// Keep the last frame for capture, reusing its storage at a constant size.
+// A failed capture allocation must not prevent the canvas from displaying it.
+@noThrow
+const unsigned char* keepWindowPicture(unsigned char** saved, int* keptWidth, int* keptHeight, const unsigned char* pixels, int width, int height) {
+	size_t bytes = pixels == null ? (size_t)0 : windowRgbaBytes(width, height);
+	if (bytes == (size_t)0 || width != *keptWidth || height != *keptHeight) {
+		free(*saved);
+		*saved = bytes == (size_t)0 ? null : (unsigned char*)malloc(bytes);
+		*keptWidth = *saved == null ? 0 : width;
+		*keptHeight = *saved == null ? 0 : height;
+	}
+	if (*saved != null && *saved != pixels) { memcpy(*saved, pixels, bytes); }
+	return bytes == (size_t)0 ? null : pixels;
+}
+
+// A resized window has an opaque black background until its next frame.
+@noThrow
+unsigned char* copyWindowPicture(const unsigned char* saved, int keptWidth, int keptHeight, size_t stride, int width, int height) {
+	size_t bytes = windowRgbaBytes(width, height);
+	if (bytes == (size_t)0) { return null; }
+	if (saved != null && width == keptWidth && height == keptHeight) {
+		unsigned char* picture = (unsigned char*)malloc(bytes);
+		if (picture == null) { return null; }
+		size_t rowBytes = (size_t)width * (size_t)4;
+		if (stride == rowBytes) { memcpy(picture, saved, bytes); }
+		else {
+			for (size_t row = 0; row < (size_t)height; row++) {
+				memcpy(picture + row * rowBytes, saved + row * stride, rowBytes);
+			}
+		}
+		return picture;
+	}
+	unsigned char* background = (unsigned char*)calloc(1, bytes);
+	if (background != null) {
+		for (size_t index = 3; index < bytes; index += (size_t)4) { background[index] = 255u; }
+	}
+	return background;
+}
+
+struct PictureCrop {
+	bool active;
+	double x;
+	double y;
+	double width;
+	double height;
+};
+
+@noThrow
+bool updatePictureCrop(struct PictureCrop* crop, bool active, double x, double y, double width, double height) {
+	if (crop->active == active && (!active || (crop->x == x && crop->y == y && crop->width == width && crop->height == height))) {
+		return false;
+	}
+	crop->active = active;
+	crop->x = active ? x : 0.0;
+	crop->y = active ? y : 0.0;
+	crop->width = active ? width : 1.0;
+	crop->height = active ? height : 1.0;
+	return true;
+}
+
+struct PictureFit {
+	double sourceX;
+	double sourceY;
+	double sourceWidth;
+	double sourceHeight;
+	double x;
+	double y;
+	double width;
+	double height;
+	double scaleX;
+	double scaleY;
+};
+
+// Center the selected source rectangle without distorting it.
+@noThrow
+bool fitPicture(struct PictureFit* fit, const struct PictureCrop* crop, int pixelsWide, int pixelsHigh, int width, int height) {
+	if (pixelsWide <= 0 || pixelsHigh <= 0 || width <= 0 || height <= 0) { return false; }
+	double w = crop->active ? crop->width * (double)pixelsWide : (double)pixelsWide;
+	double h = crop->active ? crop->height * (double)pixelsHigh : (double)pixelsHigh;
+	if (!(w > 0.0) || !(h > 0.0)) { return false; }
+	double scale = fmin((double)width / w, (double)height / h);
+	fit->sourceX = crop->active ? crop->x * (double)pixelsWide : 0.0;
+	fit->sourceY = crop->active ? crop->y * (double)pixelsHigh : 0.0;
+	fit->sourceWidth = w;
+	fit->sourceHeight = h;
+	fit->width = w * scale;
+	fit->height = h * scale;
+	fit->x = ((double)width - fit->width) * 0.5;
+	fit->y = ((double)height - fit->height) * 0.5;
+	fit->scaleX = fit->width / w;
+	fit->scaleY = fit->height / h;
+	return true;
+}

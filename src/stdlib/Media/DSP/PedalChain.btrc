@@ -183,7 +183,7 @@ class PedalHistory {
 	public string model() { return self._model; }
 	public int samples() { return self._slot.planeFrames(); }
 	public struct PedalStage* stage() { return self._slot.state(); }
-	public float* plane() { return self._slot.plane(); }
+	public struct SamplePlane planeView() { return self._slot.planeView(); }
 }
 
 struct PedalLink {
@@ -390,13 +390,13 @@ class PedalChain {
 			added += capacity;
 			chain->sampleFloats += capacity;
 			if (edit.kind == PEDAL_STAGE_DRIVE) { drives++; }
-			float* plane = null;
+			struct SamplePlane plane = {};
 			if (layout != null) {
 				var owner = PedalHistory(preset.model(), capacity, edit.kind == PEDAL_STAGE_DRIVE);
 				layout.hold(i, id, owner);
 				stage = owner.stage();
 				stage->stageId = id;
-				if (capacity > 0) { plane = owner.plane(); }
+				if (capacity > 0) { plane = owner.planeView(); }
 			}
 			if (stage == null) { continue; }
 			stage->kind = edit.kind;
@@ -514,7 +514,7 @@ class PedalChain {
 		ArenaBytes slots = self._memory.allocBytes(slotBytes, 16);
 		chain->stages = (struct PedalStage*)slots.data;
 		int drives = PedalChain.planStages(chain, stages, maxSampleFloats, fixedBypass, reserveAutomation);
-		float* pool = null;
+		struct SamplePlane pool = {};
 		struct PedalDriveFade* fades = null;
 		if (drives > 0) {
 			int bytes = (int)sizeof(struct PedalDriveFade);
@@ -524,10 +524,12 @@ class PedalChain {
 		}
 		if (chain->sampleFloats > 0) {
 			ArenaBytes samples = self._memory.allocBytes(chain->sampleFloats * (int)sizeof(float), 16);
-			pool = (float*)samples.data;
-			for (int i = 0; i < chain->sampleFloats; i++) { pool[i] = 0.0f; }
+			pool._values = (float*)samples.data;
+			pool._count = (size_t)chain->sampleFloats;
+			RealtimeSamples.span(pool).fill(0.0f);
 		}
 		int driveIndex = 0;
+		int offset = 0;
 		for (int i = 0; i < stages.length; i++) {
 			struct PedalStage* stage = &chain->stages[i];
 			if (stage->kind == PEDAL_STAGE_DRIVE) {
@@ -537,8 +539,8 @@ class PedalChain {
 				driveIndex++;
 			}
 			if (stage->sampleFloats > 0) {
-				PedalChain.bind(stage, pool);
-				pool = pool + stage->sampleFloats;
+				PedalChain.bind(stage, RealtimeSamples.slice(pool, offset, stage->sampleFloats));
+				offset += stage->sampleFloats;
 			}
 			if (stage->kind == PEDAL_STAGE_MOTION || stage->sampleFloats == 0) { PedalChain.resetStage(stage); }
 		}
@@ -558,12 +560,23 @@ class PedalChain {
 		ArenaBytes bytes = self._memory.allocBytes(2 * count * (int)sizeof(struct PedalStageOrder), 16);
 		chain->banks = (struct PedalStageOrder*)bytes.data;
 		chain->order = (int*)live.data;
+		var order = Span(chain->order, (size_t)count);
+		var banks = Span(chain->banks, (size_t)count * (size_t)2);
 		for (int i = 0; i < count; i++) {
-			chain->order[i] = i;
+			order[(size_t)i] = i;
 			struct PedalStageOrder initial = {i, i};
-			chain->banks[i] = initial;
-			chain->banks[count + i] = initial;
+			banks[(size_t)i] = initial;
+			banks[(size_t)(count + i)] = initial;
 		}
+	}
+
+	/// The caller pins both banks and writes only the inactive one.
+	@realtime
+	class Span<struct PedalStageOrder> orderBank(struct PedalChainState* chain, int bank) {
+		size_t count = chain == null || chain->banks == null || chain->stageCount <= 0 ? (size_t)0 : (size_t)chain->stageCount;
+		if (count == (size_t)0 || bank < 0 || bank > 1) { return Span((struct PedalStageOrder*)null, (size_t)0); }
+		var banks = Span(chain->banks, count * (size_t)2);
+		return banks.slice((size_t)bank * count, count);
 	}
 
 	/// Default live edit length, 12 ms rounded to the nearest frame.
@@ -579,7 +592,9 @@ class PedalChain {
 
 	@realtime
 	private class int slot(struct PedalChainState* chain, int index) {
-		return chain->order == null ? index : chain->order[index];
+		if (chain->order == null) { return index; }
+		var order = Span(chain->order, (size_t)chain->stageCount);
+		return order[index];
 	}
 
 	@realtime
@@ -663,25 +678,24 @@ class PedalChain {
 	@realtime
 	private class void rebuild(struct PedalEdit* e) {
 		int rate = e->sampleRate;
-		int* v = &e->values[0];
-		if (e->kind == PEDAL_STAGE_GATE) { e->pair.gate = RealtimeGate.pedalRealtime(rate, v[0], v[1], v[2]); }
-		else if (e->kind == PEDAL_STAGE_COMPRESSOR) { e->pair.compressor = RealtimeCompressor.pedalRealtime(rate, v[0], v[1], v[2], v[3], v[4]); }
-		else if (e->kind == PEDAL_STAGE_DRIVE) { e->pair.drive = RealtimeDrive.pedalRealtime(rate, v[0], v[1], v[2], v[3], v[4]); }
-		else if (e->kind == PEDAL_STAGE_EQ) { e->pair.eq = RealtimeEq.pedalRealtime(rate, v[0], v[1], v[2]); }
-		else if (e->kind == PEDAL_STAGE_CABINET) { e->cabinet = PedalCabinet.pedalRealtime(rate, v[0], v[1], v[2], v[3]); }
-		else if (e->kind == PEDAL_STAGE_LIMITER) { e->pair.limiter = RealtimeLimiter.pedalRealtime(rate, v[0], v[1]); }
+		if (e->kind == PEDAL_STAGE_GATE) { e->pair.gate = RealtimeGate.pedalRealtime(rate, e->values[0], e->values[1], e->values[2]); }
+		else if (e->kind == PEDAL_STAGE_COMPRESSOR) { e->pair.compressor = RealtimeCompressor.pedalRealtime(rate, e->values[0], e->values[1], e->values[2], e->values[3], e->values[4]); }
+		else if (e->kind == PEDAL_STAGE_DRIVE) { e->pair.drive = RealtimeDrive.pedalRealtime(rate, e->values[0], e->values[1], e->values[2], e->values[3], e->values[4]); }
+		else if (e->kind == PEDAL_STAGE_EQ) { e->pair.eq = RealtimeEq.pedalRealtime(rate, e->values[0], e->values[1], e->values[2]); }
+		else if (e->kind == PEDAL_STAGE_CABINET) { e->cabinet = PedalCabinet.pedalRealtime(rate, e->values[0], e->values[1], e->values[2], e->values[3]); }
+		else if (e->kind == PEDAL_STAGE_LIMITER) { e->pair.limiter = RealtimeLimiter.pedalRealtime(rate, e->values[0], e->values[1]); }
 		else if (e->kind == PEDAL_STAGE_DELAY) {
-			e->delay = RealtimeDelay.pedalRealtime(rate, v[0], v[1], v[2]);
+			e->delay = RealtimeDelay.pedalRealtime(rate, e->values[0], e->values[1], e->values[2]);
 			e->sampleFloats = 2 * RealtimeDelay.requiredFrames(e->delay);
 		} else if (e->kind == PEDAL_STAGE_REVERB) {
-			e->reverb = RealtimeReverb.pedalRealtime(rate, v[0], v[1], v[2]);
+			e->reverb = RealtimeReverb.pedalRealtime(rate, e->values[0], e->values[1], e->values[2]);
 			e->sampleFloats = RealtimeReverb.requiredSamples(e->reverb);
 		} else if (e->kind == PEDAL_STAGE_SWEEP) {
-			if (e->sweep.mode == 0) { e->sweep = RealtimeModulation.chorusRealtime(rate, v[0], v[1], v[2]); }
-			else { e->sweep = RealtimeModulation.flangerRealtime(rate, v[0], v[1], v[2], v[3]); }
+			if (e->sweep.mode == 0) { e->sweep = RealtimeModulation.chorusRealtime(rate, e->values[0], e->values[1], e->values[2]); }
+			else { e->sweep = RealtimeModulation.flangerRealtime(rate, e->values[0], e->values[1], e->values[2], e->values[3]); }
 			e->sampleFloats = 2 * RealtimeModulation.requiredFrames(e->sweep);
 		} else if (e->kind == PEDAL_STAGE_MOTION) {
-			e->motion = PedalMotion.pedalRealtime(rate, e->motion.kind, v[0], v[1], v[2], v[3]);
+			e->motion = PedalMotion.pedalRealtime(rate, e->motion.kind, e->values[0], e->values[1], e->values[2], e->values[3]);
 			e->sampleFloats = 2 * e->motion.planeFrames;
 		}
 	}
@@ -724,13 +738,19 @@ class PedalChain {
 		return true;
 	}
 
-	private class void bind(struct PedalStage* s, float* pool) {
-		int plane = s->sampleFloats / 2;
+	private class void bind(struct PedalStage* s, struct SamplePlane pool) {
+		if (pool._count != (size_t)s->sampleFloats) { throw "Invalid pedal sample layout"; }
 		bool ready = false;
-		if (s->kind == PEDAL_STAGE_DELAY) { ready = RealtimeDelay.bind(&s->delay, pool, pool + plane, plane, s->delay.params); }
-		else if (s->kind == PEDAL_STAGE_REVERB) { ready = RealtimeReverb.bind(&s->reverb, pool, s->sampleFloats, s->reverb.plan); }
-		else if (s->kind == PEDAL_STAGE_SWEEP) { ready = PedalSweep.bind(&s->sweep, pool, pool + plane, plane, s->sweep.target); }
-		else if (s->kind == PEDAL_STAGE_MOTION) { ready = StereoDelayLines.bind(&s->motion.line, pool, pool + plane, plane); }
+		if (s->kind == PEDAL_STAGE_REVERB) {
+			ready = RealtimeReverb.bind(&s->reverb, pool._values, s->sampleFloats, s->reverb.plan);
+		} else {
+			int frames = s->sampleFloats / 2;
+			var left = RealtimeSamples.slice(pool, 0, frames);
+			var right = RealtimeSamples.slice(pool, frames, frames);
+			if (s->kind == PEDAL_STAGE_DELAY) { ready = RealtimeDelay.bind(&s->delay, left._values, right._values, frames, s->delay.params); }
+			else if (s->kind == PEDAL_STAGE_SWEEP) { ready = PedalSweep.bind(&s->sweep, left._values, right._values, frames, s->sweep.target); }
+			else if (s->kind == PEDAL_STAGE_MOTION) { ready = StereoDelayLines.bind(&s->motion.line, left._values, right._values, frames); }
+		}
 		if (!ready) { throw "Invalid pedal sample layout"; }
 	}
 
@@ -844,6 +864,13 @@ class PedalChain {
 		return s->kind != PEDAL_STAGE_UNAVAILABLE;
 	}
 
+	@realtime
+	private class struct PedalStageOrder orderAt(Span<struct PedalStageOrder> order, int index) {
+		if (order.length > (size_t)0) { return order[index]; }
+		struct PedalStageOrder identity = {index, index};
+		return identity;
+	}
+
 	/// Apply a bank from PedalChainPreset.prepareStage in signal-path order.
 	/// A mismatched bank changes no stages. Use either a prepared bank or an
 	/// independent permutation containing exactly count entries, never both.
@@ -854,11 +881,13 @@ class PedalChain {
 		if (chain == null || count < 0 || count != chain->stageCount || frames < 0 || (count != 0 && edits == null)) { return false; }
 		if (bank < -1 || bank > 1 || (bank >= 0 && mapping != null)) { return false; }
 		if (updates != null && (mapping != null || updates->serial == 0LL || updates->count < 0 || updates->count > count)) { return false; }
+		var order = Span(mapping, mapping == null ? (size_t)0 : (size_t)count);
 		if (bank >= 0) {
-			if (chain->banks == null) { return false; }
-			mapping = chain->banks + bank * count;
+			order = PedalChain.orderBank(chain, bank);
+			if (chain->banks == null || order.length != (size_t)count) { return false; }
 		}
-		if (mapping != null && chain->order == null) { return false; }
+		if (order.length > (size_t)0 && chain->order == null) { return false; }
+		var live = Span(chain->order, chain->order == null ? (size_t)0 : (size_t)count);
 		int lastPosition = -1;
 		bool switching = !PedalChain.current(chain);
 		unsigned long long version = bank < 0 ? 0ULL : chain->bankVersion[bank];
@@ -875,8 +904,8 @@ class PedalChain {
 		for (int row = 0; row < work; row++) {
 			int i = sparse ? edits[row].queuedStage : row;
 			if (i < 0 || i >= count) { return false; }
-			int slot = mapping == null ? i : mapping[i].slot;
-			if (slot < 0 || slot >= count || (mapping != null && mapping[slot].position != i)) { return false; }
+			int slot = PedalChain.orderAt(order, i).slot;
+			if (slot < 0 || slot >= count || PedalChain.orderAt(order, slot).position != i) { return false; }
 			struct PedalStage* s = PedalChain.history(chain, slot);
 			struct PedalEdit* edit = &edits[i];
 			if (edit->stageId < 0 || !PedalChain.matches(chain, s, edit)) { return false; }
@@ -891,10 +920,10 @@ class PedalChain {
 					}
 				}
 			} else if (!sparse && chain->order != null && !moved) {
-				int oldSlot = chain->order[i];
+				int oldSlot = PedalChain.slot(chain, i);
 				var old = PedalChain.history(chain, oldSlot);
 				if (old->active.value != 0.0f) {
-					int position = mapping == null ? oldSlot : mapping[oldSlot].position;
+					int position = PedalChain.orderAt(order, oldSlot).position;
 					moved = position < lastPosition;
 					lastPosition = position;
 				}
@@ -915,7 +944,7 @@ class PedalChain {
 		chain->installedSerial = 0LL;
 		for (int row = 0; row < work; row++) {
 			int i = sparse ? edits[row].queuedStage : row;
-			int slot = mapping == null ? i : mapping[i].slot;
+			int slot = PedalChain.orderAt(order, i).slot;
 			struct PedalStage* s = PedalChain.history(chain, slot);
 			struct PedalEdit* edit = &edits[i];
 			if (switching) {
@@ -931,7 +960,7 @@ class PedalChain {
 				PedalChain.bypass(s, edit->bypassed, frames);
 			}
 			if (!sparse) {
-				if (chain->order != null) { chain->order[i] = slot; }
+				if (chain->order != null) { live[i] = slot; }
 				if (chain->path != null) { s->position = i; }
 			}
 		}
@@ -1014,35 +1043,34 @@ class PedalChain {
 	// Only retarget changed coefficients, even on the incoming drive.
 	@realtime
 	private class void editPair(PedalStageKind kind, struct PedalPair* p, struct PedalPairParams* params, int frames) {
-		struct EffectRamp* r = &p->controls[0];
 		int count = 1;
 		if (kind == PEDAL_STAGE_DRIVE) {
-			EffectControls.setTarget(&r[0], params->drive.drive, frames);
-			EffectControls.setTarget(&r[1], params->drive.outputGain, frames);
-			EffectControls.setTarget(&r[2], params->drive.toneG, frames);
-			EffectControls.setTarget(&r[3], params->drive.mix, frames);
+			EffectControls.setTarget(&p->controls[0], params->drive.drive, frames);
+			EffectControls.setTarget(&p->controls[1], params->drive.outputGain, frames);
+			EffectControls.setTarget(&p->controls[2], params->drive.toneG, frames);
+			EffectControls.setTarget(&p->controls[3], params->drive.mix, frames);
 			count = 4;
 		} else if (kind == PEDAL_STAGE_EQ) {
-			EffectControls.setTarget(&r[0], params->eq.m0, frames);
-			EffectControls.setTarget(&r[1], params->eq.m1, frames);
-			EffectControls.setTarget(&r[2], params->eq.m2, frames);
+			EffectControls.setTarget(&p->controls[0], params->eq.m0, frames);
+			EffectControls.setTarget(&p->controls[1], params->eq.m1, frames);
+			EffectControls.setTarget(&p->controls[2], params->eq.m2, frames);
 			count = 3;
 		} else if (kind == PEDAL_STAGE_GATE) {
-			EffectControls.setTarget(&r[0], params->gate.openThreshold, frames);
-			EffectControls.setTarget(&r[1], params->gate.closeThreshold, frames);
+			EffectControls.setTarget(&p->controls[0], params->gate.openThreshold, frames);
+			EffectControls.setTarget(&p->controls[1], params->gate.closeThreshold, frames);
 			count = 2;
 		} else if (kind == PEDAL_STAGE_COMPRESSOR) {
-			EffectControls.setTarget(&r[0], params->compressor.threshold, frames);
-			EffectControls.setTarget(&r[1], params->compressor.slope, frames);
-			EffectControls.setTarget(&r[2], params->compressor.makeup, frames);
+			EffectControls.setTarget(&p->controls[0], params->compressor.threshold, frames);
+			EffectControls.setTarget(&p->controls[1], params->compressor.slope, frames);
+			EffectControls.setTarget(&p->controls[2], params->compressor.makeup, frames);
 			count = 3;
 		} else {
-			EffectControls.setTarget(&r[0], params->limiter.ceiling, frames);
+			EffectControls.setTarget(&p->controls[0], params->limiter.ceiling, frames);
 		}
 		p->target = *params;
 		p->remaining = 0;
 		for (int i = 0; i < count; i++) {
-			if (r[i].remaining > p->remaining) { p->remaining = r[i].remaining; }
+			if (p->controls[i].remaining > p->remaining) { p->remaining = p->controls[i].remaining; }
 		}
 		if (p->remaining == 0) { p->params = *params; }
 	}
@@ -1086,30 +1114,29 @@ class PedalChain {
 	// the last frame too, so a new gesture starts at the exact endpoint.
 	@realtime
 	private class void advance(PedalStageKind kind, struct PedalPair* p) {
-		struct EffectRamp* r = &p->controls[0];
 		struct PedalPairParams* b = &p->target;
 		struct PedalPairParams* c = &p->params;
 		if (kind == PEDAL_STAGE_DRIVE) {
-			c->drive.drive = EffectControls.next(&r[0]);
-			c->drive.outputGain = EffectControls.next(&r[1]);
-			c->drive.toneG = EffectControls.next(&r[2]);
-			c->drive.mix = EffectControls.next(&r[3]);
+			c->drive.drive = EffectControls.next(&p->controls[0]);
+			c->drive.outputGain = EffectControls.next(&p->controls[1]);
+			c->drive.toneG = EffectControls.next(&p->controls[2]);
+			c->drive.mix = EffectControls.next(&p->controls[3]);
 		} else if (kind == PEDAL_STAGE_EQ) {
-			c->eq.m0 = EffectControls.next(&r[0]);
-			c->eq.m1 = EffectControls.next(&r[1]);
-			c->eq.m2 = EffectControls.next(&r[2]);
+			c->eq.m0 = EffectControls.next(&p->controls[0]);
+			c->eq.m1 = EffectControls.next(&p->controls[1]);
+			c->eq.m2 = EffectControls.next(&p->controls[2]);
 		} else if (kind == PEDAL_STAGE_GATE) {
 			c->gate = b->gate;
-			c->gate.openThreshold = EffectControls.next(&r[0]);
-			c->gate.closeThreshold = EffectControls.next(&r[1]);
+			c->gate.openThreshold = EffectControls.next(&p->controls[0]);
+			c->gate.closeThreshold = EffectControls.next(&p->controls[1]);
 		} else if (kind == PEDAL_STAGE_COMPRESSOR) {
 			c->compressor = b->compressor;
-			c->compressor.threshold = EffectControls.next(&r[0]);
-			c->compressor.slope = EffectControls.next(&r[1]);
-			c->compressor.makeup = EffectControls.next(&r[2]);
+			c->compressor.threshold = EffectControls.next(&p->controls[0]);
+			c->compressor.slope = EffectControls.next(&p->controls[1]);
+			c->compressor.makeup = EffectControls.next(&p->controls[2]);
 		} else if (kind == PEDAL_STAGE_LIMITER) {
 			c->limiter.releaseStep = b->limiter.releaseStep;
-			c->limiter.ceiling = EffectControls.next(&r[0]);
+			c->limiter.ceiling = EffectControls.next(&p->controls[0]);
 		}
 		p->remaining--;
 		if (p->remaining == 0) { p->params = p->target; }
@@ -1386,19 +1413,17 @@ class PedalChain {
 	/// A mono destination takes the left channel. Use separate buffers
 	/// unless processing in place with the same layout.
 	@realtime
-	class bool processInto(struct PedalChainState* chain, Span<float> input, int inputChannels, Span<float> output, int outputChannels, int frames) {
+	class bool processInto(struct PedalChainState* chain, Span<const float> input, int inputChannels, Span<float> output, int outputChannels, int frames) {
 		if (chain == null || !PedalChain.current(chain)) { return false; }
 		if (!RealtimeEffectMath.fitsBlock(input, inputChannels, frames) || !RealtimeEffectMath.fitsBlock(output, outputChannels, frames)) { return false; }
 		for (int i = 0; i < frames; i++) {
 			size_t source = (size_t)i * (size_t)inputChannels;
 			size_t target = (size_t)i * (size_t)outputChannels;
-			float l = 0.0f;
-			input.tryGet(source, &l);
-			float r = l;
-			if (inputChannels > 1) { input.tryGet(source + (size_t)1, &r); }
-			var out = PedalChain.render(chain, l, r, inputChannels > 1);
-			output.trySet(target, out.left);
-			if (outputChannels > 1) { output.trySet(target + (size_t)1, out.right); }
+			float left = input[source];
+			float right = inputChannels > 1 ? input[source + (size_t)1] : left;
+			var out = PedalChain.render(chain, left, right, inputChannels > 1);
+			output[target] = out.left;
+			if (outputChannels > 1) { output[target + (size_t)1] = out.right; }
 		}
 		return true;
 	}

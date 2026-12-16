@@ -213,25 +213,21 @@ void btrcQtModesRequest(BtrcShimWindow* window, int mode, bool on) {
 	btrcWaylandModesRequest(window->modes, mode, on, window->mapped ? surfaceOf(window) : nullptr, pointer, seat);
 }
 
-struct BtrcShimChildSurface {
-	BtrcShimWindow* window = nullptr;
-	BtrcShimChildSurface* next = nullptr;
-	wl_surface* surface = nullptr;
-	wl_surface* parent = nullptr;
-	wl_subsurface* subsurface = nullptr;
-	wl_proxy* viewport = nullptr;
-	int x = 0;
-	int y = 0;
-	int width = 0;
-	int height = 0;
-	bool visible = false;
-	bool placed = false;
-};
+static bool planeIdentity(int descriptor, uint64_t* device, uint64_t* inode) {
+	struct stat status;
+	if (fstat(descriptor, &status) != 0) { return false; }
+	*device = status.st_dev;
+	*inode = status.st_ino;
+	return true;
+}
+
+static wl_buffer* importBuffer(BtrcQtFrameLayer* layer, const BtrcQtDmaBuf* frame);
+#include "QtWaylandPolicy.generated.h"
 
 static void placeChildSurface(BtrcShimChildSurface* child, bool commitNow) {
 	if (child == nullptr || child->window == nullptr || child->surface == nullptr) { return; }
 	BtrcShimWindow* window = child->window;
-	wl_surface* parent = (window->mapped && child->visible && child->width > 0 && child->height > 0) ? surfaceOf(window) : nullptr;
+	wl_surface* parent = (window->mapped && child->visible) ? surfaceOf(window) : nullptr;
 	if (parent != child->parent) {
 		if (child->subsurface != nullptr) {
 			wl_subsurface_destroy(child->subsurface);
@@ -336,21 +332,19 @@ bool btrcQtEnsureSurface(BtrcShimWindow* window) {
 	return true;
 }
 
-void btrcQtDestroySurface(BtrcShimWindow* window) {
-	for (BtrcShimChildSurface* cur = window->childSurfaces; cur != nullptr; ) {
-		BtrcShimChildSurface* next = cur->next;
-		cur->next = nullptr;
-		cur->window = nullptr;
-		cur->parent = nullptr;
-		if (cur->viewport != nullptr) {
-			wl_proxy_marshal_flags(cur->viewport, VIEWPORT_DESTROY, nullptr, wl_proxy_get_version(cur->viewport), WL_MARSHAL_FLAG_DESTROY);
-			cur->viewport = nullptr;
-		}
-		if (cur->subsurface != nullptr) { wl_subsurface_destroy(cur->subsurface); cur->subsurface = nullptr; }
-		if (cur->surface != nullptr) { wl_surface_destroy(cur->surface); cur->surface = nullptr; }
-		cur = next;
+static void detachChildSurface(BtrcShimChildSurface* child) {
+	if (child->window != nullptr) { removeChild(&child->window->childSurfaces, child); }
+	child->parent = nullptr;
+	if (child->viewport != nullptr) {
+		wl_proxy_marshal_flags(child->viewport, VIEWPORT_DESTROY, nullptr, wl_proxy_get_version(child->viewport), WL_MARSHAL_FLAG_DESTROY);
+		child->viewport = nullptr;
 	}
-	window->childSurfaces = nullptr;
+	if (child->subsurface != nullptr) { wl_subsurface_destroy(child->subsurface); child->subsurface = nullptr; }
+	if (child->surface != nullptr) { wl_surface_destroy(child->surface); child->surface = nullptr; }
+}
+
+void btrcQtDestroySurface(BtrcShimWindow* window) {
+	while (window->childSurfaces != nullptr) { detachChildSurface(window->childSurfaces); }
 	btrcWaylandFramesFree(window->presents);
 	window->presents = nullptr;
 	btrcQtLinkDisplay(window);
@@ -402,38 +396,12 @@ bool qtChildSurfaceSource(BtrcShimChildSurface* surface, BtrcGpuSurfaceSource* s
 }
 
 void qtChildSurfacePlace(BtrcShimChildSurface* surface, double x, double y, double width, double height, bool visible) {
-	if (surface == nullptr || surface->window == nullptr) { return; }
-	int ix = static_cast<int>(llround(x));
-	int iy = static_cast<int>(llround(y));
-	int iw = width > 0.0 ? static_cast<int>(llround(width)) : 0;
-	int ih = height > 0.0 ? static_cast<int>(llround(height)) : 0;
-	bool shown = visible && iw > 0 && ih > 0;
-	if (surface->placed && surface->visible == shown && (!shown || (surface->x == ix && surface->y == iy && surface->width == iw && surface->height == ih))) {
-		return;
-	}
-	surface->x = ix;
-	surface->y = iy;
-	surface->width = iw;
-	surface->height = ih;
-	surface->visible = shown;
-	surface->placed = true;
-	placeChildSurface(surface, true);
+	if (placeChild(surface, x, y, width, height, visible)) { placeChildSurface(surface, true); }
 }
 
 void qtChildSurfaceDestroy(BtrcShimChildSurface* surface) {
 	if (surface == nullptr) { return; }
-	if (surface->window != nullptr) {
-		BtrcShimChildSurface** where = &surface->window->childSurfaces;
-		while (*where != nullptr && *where != surface) { where = &(*where)->next; }
-		if (*where != nullptr) { *where = surface->next; }
-		surface->window = nullptr;
-	}
-	if (surface->viewport != nullptr) {
-		wl_proxy_marshal_flags(surface->viewport, VIEWPORT_DESTROY, nullptr, wl_proxy_get_version(surface->viewport), WL_MARSHAL_FLAG_DESTROY);
-		surface->viewport = nullptr;
-	}
-	if (surface->subsurface != nullptr) { wl_subsurface_destroy(surface->subsurface); surface->subsurface = nullptr; }
-	if (surface->surface != nullptr) { wl_surface_destroy(surface->surface); surface->surface = nullptr; }
+	detachChildSurface(surface);
 	delete surface;
 }
 
@@ -527,13 +495,6 @@ const BtrcShimPortalFamily btrcQtPortalFamily = {
  * by its inode, and kept while the producer cycles through its few. */
 
 struct BtrcQtFrameLayer {
-	struct Kept {
-		dev_t device = 0;
-		ino_t inode = 0;
-		BtrcQtDmaBuf frame = {};
-		wl_buffer* buffer = nullptr;
-		unsigned long long used = 0;
-	};
 	wl_display* display = nullptr;
 	wl_event_queue* queue = nullptr;
 	wl_proxy* dmabuf = nullptr;
@@ -541,26 +502,11 @@ struct BtrcQtFrameLayer {
 	wl_proxy* viewport = nullptr;
 	wl_subsurface* subsurface = nullptr;
 	wl_surface* parent = nullptr;
-	Kept kept[6];
-	unsigned long long uses = 0;
-	wl_buffer* attached = nullptr;
-	/* Where it shows on the parent, and the part of the frame shown there. */
-	QRect target;
-	QRectF source;
-	/* A layout the compositor declined: such frames are copied instead. */
-	uint32_t declinedFourcc = 0;
-	uint64_t declinedModifier = 0;
+	LayerCache cache = {};
+	LayerPlacement placement = {};
 };
 
 namespace {
-
-bool sameLayout(const BtrcQtDmaBuf& a, const BtrcQtDmaBuf& b) {
-	if (a.width != b.width || a.height != b.height || a.fourcc != b.fourcc || a.modifier != b.modifier || a.planes != b.planes) { return false; }
-	for (int plane = 0; plane < a.planes; plane++) {
-		if (a.offset[plane] != b.offset[plane] || a.stride[plane] != b.stride[plane]) { return false; }
-	}
-	return true;
-}
 
 struct Creation {
 	wl_buffer* buffer = nullptr;
@@ -586,12 +532,18 @@ struct ParamsListener {
 
 const ParamsListener paramsListener = {onCreated, onFailed};
 
-/* A buffer of the frame's planes, asked of the compositor on the layer's own queue so that nothing
- * of Qt's runs meanwhile. Null when the compositor declines the layout. */
-wl_buffer* createBuffer(BtrcQtFrameLayer* layer, const BtrcQtDmaBuf& frame) {
+} // namespace
+
+/* The layer's private queue keeps Qt out of the compositor round trip. */
+static wl_buffer* importBuffer(BtrcQtFrameLayer* layer, const BtrcQtDmaBuf* source) {
+	const BtrcQtDmaBuf& frame = *source;
 	wl_proxy* params = wl_proxy_marshal_flags(layer->dmabuf, DMABUF_CREATE_PARAMS, &paramsInterface, 3, 0, nullptr);
+	if (params == nullptr) { return nullptr; }
 	Creation creation;
-	wl_proxy_add_listener(params, reinterpret_cast<void (**)(void)>(const_cast<ParamsListener*>(&paramsListener)), &creation);
+	if (wl_proxy_add_listener(params, reinterpret_cast<void (**)(void)>(const_cast<ParamsListener*>(&paramsListener)), &creation) != 0) {
+		wl_proxy_marshal_flags(params, PARAMS_DESTROY, nullptr, 3, WL_MARSHAL_FLAG_DESTROY);
+		return nullptr;
+	}
 	for (int plane = 0; plane < frame.planes; plane++) {
 		wl_proxy_marshal_flags(params, PARAMS_ADD, nullptr, 3, 0, frame.fd[plane], (uint32_t)plane, frame.offset[plane], frame.stride[plane], (uint32_t)(frame.modifier >> 32), (uint32_t)(frame.modifier & 0xffffffffu));
 	}
@@ -603,34 +555,7 @@ wl_buffer* createBuffer(BtrcQtFrameLayer* layer, const BtrcQtDmaBuf& frame) {
 	return creation.buffer;
 }
 
-wl_buffer* bufferFor(BtrcQtFrameLayer* layer, const BtrcQtDmaBuf& frame) {
-	struct stat status;
-	if (fstat(frame.fd[0], &status) != 0) { return nullptr; }
-	BtrcQtFrameLayer::Kept* slot = nullptr;
-	for (BtrcQtFrameLayer::Kept& kept : layer->kept) {
-		if (kept.buffer != nullptr && kept.device == status.st_dev && kept.inode == status.st_ino && sameLayout(kept.frame, frame)) {
-			kept.used = ++layer->uses;
-			return kept.buffer;
-		}
-		/* The slot to fill: an empty one, else the one shown longest ago that is not on screen. */
-		bool spare = kept.buffer == nullptr || kept.buffer != layer->attached;
-		if (spare && (slot == nullptr || kept.used < slot->used)) { slot = &kept; }
-	}
-	if (frame.fourcc == layer->declinedFourcc && frame.modifier == layer->declinedModifier) { return nullptr; }
-	wl_buffer* buffer = createBuffer(layer, frame);
-	if (buffer == nullptr) {
-		layer->declinedFourcc = frame.fourcc;
-		layer->declinedModifier = frame.modifier;
-		return nullptr;
-	}
-	if (slot->buffer != nullptr) { wl_buffer_destroy(slot->buffer); }
-	slot->device = status.st_dev;
-	slot->inode = status.st_ino;
-	slot->frame = frame;
-	slot->buffer = buffer;
-	slot->used = ++layer->uses;
-	return buffer;
-}
+namespace {
 
 BtrcShimWindow* windowOf(QWidget* widget) {
 	for (BtrcShimWindow* window : btrcQtWindows()) {
@@ -658,14 +583,13 @@ bool visiblePart(QWidget* widget, QRectF place, QRectF& shown) {
 }
 
 /* Hangs the layer from the window's surface, which Qt makes again each time the window shows. */
-bool link(BtrcQtFrameLayer* layer, QWidget* widget) {
-	BtrcShimWindow* window = windowOf(widget);
+bool link(BtrcQtFrameLayer* layer, BtrcShimWindow* window) {
 	wl_surface* parent = window == nullptr ? nullptr : surfaceOf(window);
 	if (parent == layer->parent) { return parent != nullptr; }
 	if (layer->subsurface != nullptr) { wl_subsurface_destroy(layer->subsurface); }
 	layer->subsurface = nullptr;
 	layer->parent = parent;
-	layer->target = QRect();
+	layer->placement = {};
 	if (parent == nullptr) { return false; }
 	layer->subsurface = wl_subcompositor_get_subsurface(globals.subcompositor, layer->surface, parent);
 	wl_subsurface_place_above(layer->subsurface, parent);
@@ -673,32 +597,26 @@ bool link(BtrcQtFrameLayer* layer, QWidget* widget) {
 	return true;
 }
 
-wl_fixed_t fixed(double value) { return wl_fixed_from_double(value); }
-
 /* Puts the layer over `place`, cut to what shows; false when it cannot show there. A new place
  * applies with the window's next commit, which the widget's update brings. */
 bool position(BtrcQtFrameLayer* layer, QWidget* widget, QRectF place, const BtrcQtDmaBuf& frame) {
 	QRectF shown;
-	if (!link(layer, widget) || !visiblePart(widget, place, shown) || place.width() < 1.0 || place.height() < 1.0) { return false; }
 	BtrcShimWindow* window = windowOf(widget);
+	if (!link(layer, window) || !visiblePart(widget, place, shown)) { return false; }
 	QPoint origin = widget->mapTo(window->window, QPoint(0, 0));
 	if (QWindow* native = window->window->windowHandle()) { origin += QPoint(native->frameMargins().left(), native->frameMargins().top()); }
-	QRect target(origin.x() + (int)lround(shown.x()), origin.y() + (int)lround(shown.y()), (int)lround(shown.width()), (int)lround(shown.height()));
-	if (target.width() < 1 || target.height() < 1) { return false; }
-	double scaleX = frame.width / place.width();
-	double scaleY = frame.height / place.height();
-	QRectF source((shown.x() - place.x()) * scaleX, (shown.y() - place.y()) * scaleY, shown.width() * scaleX, shown.height() * scaleY);
-	source &= QRectF(0.0, 0.0, frame.width, frame.height);
-	if (source.width() <= 0.0 || source.height() <= 0.0) { return false; }
-	if (target == layer->target && source == layer->source) { return true; }
-	if (target.topLeft() != layer->target.topLeft()) {
-		wl_subsurface_set_position(layer->subsurface, target.x(), target.y());
+	LayerPlacement& layout = layer->placement;
+	if (!placeLayer(&layout, origin.x(), origin.y(), place.x(), place.y(), place.width(), place.height(),
+			shown.x(), shown.y(), shown.width(), shown.height(), frame.width, frame.height)) { return false; }
+	if (!layout.changed) { return true; }
+	const LayerAxis& x = layout.horizontal;
+	const LayerAxis& y = layout.vertical;
+	if (layout.moved) {
+		wl_subsurface_set_position(layer->subsurface, x.position, y.position);
 		widget->update();
 	}
-	layer->target = target;
-	layer->source = source;
-	wl_proxy_marshal_flags(layer->viewport, VIEWPORT_SET_SOURCE, nullptr, wl_proxy_get_version(layer->viewport), 0, fixed(source.x()), fixed(source.y()), fixed(source.width()), fixed(source.height()));
-	wl_proxy_marshal_flags(layer->viewport, VIEWPORT_SET_DESTINATION, nullptr, wl_proxy_get_version(layer->viewport), 0, target.width(), target.height());
+	wl_proxy_marshal_flags(layer->viewport, VIEWPORT_SET_SOURCE, nullptr, wl_proxy_get_version(layer->viewport), 0, x.source, y.source, x.extent, y.extent);
+	wl_proxy_marshal_flags(layer->viewport, VIEWPORT_SET_DESTINATION, nullptr, wl_proxy_get_version(layer->viewport), 0, x.length, y.length);
 	return true;
 }
 
@@ -706,7 +624,7 @@ bool position(BtrcQtFrameLayer* layer, QWidget* widget, QRectF place, const Btrc
 
 BtrcQtFrameLayer* btrcQtFrameLayerNew() {
 	wl_display* display = displayOfQt();
-	if (display == nullptr || !bindGlobals(display) || globals.dmabuf == nullptr || globals.viewporter == nullptr || globals.subcompositor == nullptr) { return nullptr; }
+	if (display == nullptr || !bindGlobals(display) || globals.compositor == nullptr || globals.dmabuf == nullptr || globals.viewporter == nullptr || globals.subcompositor == nullptr) { return nullptr; }
 	auto* layer = new BtrcQtFrameLayer;
 	layer->display = display;
 	layer->queue = wl_display_create_queue(display);
@@ -721,22 +639,23 @@ BtrcQtFrameLayer* btrcQtFrameLayerNew() {
 }
 
 bool btrcQtFrameLayerShow(BtrcQtFrameLayer* layer, QWidget* widget, const BtrcQtDmaBuf& frame, QRectF place) {
-	if (frame.planes < 1 || frame.planes > 4 || !position(layer, widget, place, frame)) { return false; }
-	wl_buffer* buffer = bufferFor(layer, frame);
+	if (frame.planes < 1 || frame.planes > LAYER_PLANES || !position(layer, widget, place, frame)) { return false; }
+	wl_buffer* buffer = layerBuffer(&layer->cache, layer, &frame, frame.width, frame.height, frame.fourcc, frame.modifier,
+			frame.planes, frame.fd, frame.offset, frame.stride);
 	if (buffer == nullptr) { return false; }
-	bool mapping = layer->attached == nullptr;
+	bool mapping = layer->cache.attached == nullptr;
 	wl_surface_attach(layer->surface, buffer, 0, 0);
 	wl_surface_damage_buffer(layer->surface, 0, 0, INT32_MAX, INT32_MAX);
 	wl_surface_commit(layer->surface);
 	wl_display_flush(layer->display);
-	layer->attached = buffer;
+	layer->cache.attached = buffer;
 	/* A subsurface maps with its parent's next commit. */
 	if (mapping) { widget->update(); }
 	return true;
 }
 
 bool btrcQtFrameLayerPlace(BtrcQtFrameLayer* layer, QWidget* widget, QRectF place, const BtrcQtDmaBuf& frame) {
-	if (layer->attached == nullptr) { return true; }
+	if (layer->cache.attached == nullptr) { return true; }
 	if (position(layer, widget, place, frame)) {
 		wl_surface_commit(layer->surface);
 		return true;
@@ -746,12 +665,12 @@ bool btrcQtFrameLayerPlace(BtrcQtFrameLayer* layer, QWidget* widget, QRectF plac
 }
 
 void btrcQtFrameLayerHide(BtrcQtFrameLayer* layer) {
-	if (layer->attached == nullptr) { return; }
+	if (layer->cache.attached == nullptr) { return; }
 	wl_surface_attach(layer->surface, nullptr, 0, 0);
 	wl_surface_commit(layer->surface);
 	wl_display_flush(layer->display);
-	layer->attached = nullptr;
-	layer->target = QRect();
+	layer->cache.attached = nullptr;
+	layer->placement = {};
 }
 
 void btrcQtFrameLayerFree(BtrcQtFrameLayer* layer) {
@@ -759,9 +678,7 @@ void btrcQtFrameLayerFree(BtrcQtFrameLayer* layer) {
 	if (layer->subsurface != nullptr) { wl_subsurface_destroy(layer->subsurface); }
 	wl_proxy_marshal_flags(layer->viewport, VIEWPORT_DESTROY, nullptr, wl_proxy_get_version(layer->viewport), WL_MARSHAL_FLAG_DESTROY);
 	wl_surface_destroy(layer->surface);
-	for (BtrcQtFrameLayer::Kept& kept : layer->kept) {
-		if (kept.buffer != nullptr) { wl_buffer_destroy(kept.buffer); }
-	}
+	freeLayerCache(&layer->cache);
 	wl_proxy_wrapper_destroy(layer->dmabuf);
 	wl_event_queue_destroy(layer->queue);
 	delete layer;

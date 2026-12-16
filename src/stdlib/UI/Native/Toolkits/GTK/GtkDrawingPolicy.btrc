@@ -1,0 +1,235 @@
+//! Replay a checked Canvas2D list into cairo. The GTK host supplies the
+//! current graphics context, platform constants and the retained image slots.
+
+@noThrow void cairo_new_path(void* context);
+@noThrow void cairo_rectangle(void* context, double x, double y, double width, double height);
+@noThrow void roundedRectangle(void* context, double x, double y, double width, double height, double radius);
+@noThrow void cairo_move_to(void* context, double x, double y);
+@noThrow void cairo_line_to(void* context, double x, double y);
+@noThrow int cairo_has_current_point(void* context);
+@noThrow void cairo_get_current_point(void* context, double* x, double* y);
+@noThrow void cairo_curve_to(void* context, double x1, double y1, double x2, double y2, double x, double y);
+@noThrow void cairo_close_path(void* context);
+@noThrow void cairo_clip(void* context);
+@noThrow void cairo_set_source(void* context, void* pattern);
+@noThrow void cairo_fill(void* context);
+@noThrow void cairo_stroke(void* context);
+@noThrow void cairo_pattern_destroy(void* pattern);
+@noThrow void* cairo_pattern_create_rgba(double red, double green, double blue, double alpha);
+@noThrow void* cairo_pattern_create_linear(double x0, double y0, double x1, double y1);
+@noThrow void* cairo_pattern_create_radial(double x0, double y0, double r0, double x1, double y1, double r1);
+@noThrow void cairo_pattern_add_color_stop_rgba(void* pattern, double offset, double red, double green, double blue, double alpha);
+@noThrow void cairo_pattern_set_extend(void* pattern, int extend);
+@noThrow void* pango_font_description_from_string(const char* description);
+@noThrow void pango_font_description_set_absolute_size(void* font, double size);
+@noThrow void pango_font_description_set_weight(void* font, int weight);
+@noThrow void* pango_layout_new(void* context);
+@noThrow void pango_layout_set_font_description(void* layout, void* font);
+@noThrow void pango_layout_set_text(void* layout, const char* text, int length);
+@noThrow void* pango_context_get_metrics(void* context, void* font, void* language);
+@noThrow int pango_font_metrics_get_ascent(void* metrics);
+@noThrow void pango_font_metrics_unref(void* metrics);
+@noThrow void* pango_layout_get_line_readonly(void* layout, int index);
+@noThrow void pango_cairo_show_layout_line(void* context, void* line);
+@noThrow void g_object_unref(void* object);
+@noThrow void pango_font_description_free(void* font);
+@noThrow void cairo_surface_destroy(void* surface);
+@noThrow void* cairo_image_surface_create(int format, int width, int height);
+@noThrow int cairo_surface_status(void* surface);
+@noThrow void cairo_surface_flush(void* surface);
+@noThrow unsigned char* cairo_image_surface_get_data(void* surface);
+@noThrow int cairo_image_surface_get_stride(void* surface);
+@noThrow void premultiplyPicture(const unsigned char* source, unsigned char* base, int stride, int width, int height);
+@noThrow void cairo_surface_mark_dirty(void* surface);
+@noThrow void cairo_save(void* context);
+@noThrow void cairo_translate(void* context, double x, double y);
+@noThrow void cairo_scale(void* context, double x, double y);
+@noThrow void cairo_set_source_surface(void* context, void* surface, double x, double y);
+@noThrow void* cairo_get_source(void* context);
+@noThrow void cairo_pattern_set_filter(void* pattern, int filter);
+@noThrow void cairo_restore(void* context);
+
+struct Painter {
+	void** surfaces;
+	void* cairo;
+	void* fill;
+	void* stroke;
+	void* text;
+	double textScale;
+	int imageFormat;
+	int filtering;
+	int extend;
+};
+
+@noThrow
+void forgetSurfaces(void** surfaces, int count) {
+	for (int index = 0; index < count; index++) {
+		if (surfaces[index] == null) { continue; }
+		cairo_surface_destroy(surfaces[index]);
+		surfaces[index] = null;
+	}
+}
+
+@noThrow
+void drawQuadratic(void* cairo, double cx, double cy, double x, double y) {
+	double x0 = 0.0;
+	double y0 = 0.0;
+	if (cairo_has_current_point(cairo) != 0) { cairo_get_current_point(cairo, &x0, &y0); }
+	double fraction = 2.0 / 3.0;
+	cairo_curve_to(cairo, x0 + fraction * (cx - x0), y0 + fraction * (cy - y0),
+			x + fraction * (cx - x), y + fraction * (cy - y), x, y);
+}
+
+@noThrow
+void traceShape(void* cairo, const struct BtrcCanvasShape* shape) {
+	cairo_new_path(cairo);
+	if (shape->kind == BTRC_CANVAS_RECT) {
+		cairo_rectangle(cairo, shape->x, shape->y, shape->width, shape->height);
+		return;
+	}
+	if (shape->kind == BTRC_CANVAS_ROUNDED_RECT) {
+		roundedRectangle(cairo, shape->x, shape->y, shape->width, shape->height, shape->radius);
+		return;
+	}
+	const double* s = shape->steps;
+	int at = 0;
+	while (at < shape->stepCount) {
+		int step = (int)s[at];
+		if (step == BTRC_CANVAS_MOVE) {
+			cairo_move_to(cairo, s[at + 1], s[at + 2]);
+			at += 3;
+		} else if (step == BTRC_CANVAS_LINE) {
+			cairo_line_to(cairo, s[at + 1], s[at + 2]);
+			at += 3;
+		} else if (step == BTRC_CANVAS_QUAD) {
+			drawQuadratic(cairo, s[at + 1], s[at + 2], s[at + 3], s[at + 4]);
+			at += 5;
+		} else if (step == BTRC_CANVAS_CUBIC) {
+			cairo_curve_to(cairo, s[at + 1], s[at + 2], s[at + 3], s[at + 4], s[at + 5], s[at + 6]);
+			at += 7;
+		} else {
+			cairo_close_path(cairo);
+			at++;
+		}
+	}
+}
+
+@noThrow
+void drawClip(void* context, const struct BtrcCanvasShape* shape) {
+	struct Painter* painter = (struct Painter*)context;
+	traceShape(painter->cairo, shape);
+	cairo_clip(painter->cairo);
+}
+
+@noThrow
+void replacePaint(void** slot, void* pattern) {
+	if (*slot != null) { cairo_pattern_destroy(*slot); }
+	*slot = pattern;
+}
+
+@noThrow
+void* solidPaint(const double* rgba) {
+	return cairo_pattern_create_rgba(rgba[0] / 255.0, rgba[1] / 255.0, rgba[2] / 255.0, rgba[3] / 255.0);
+}
+
+@noThrow
+void drawFillColor(void* context, const double* rgba) {
+	struct Painter* painter = (struct Painter*)context;
+	replacePaint(&painter->fill, solidPaint(rgba));
+}
+
+@noThrow
+void drawStrokeColor(void* context, const double* rgba) {
+	struct Painter* painter = (struct Painter*)context;
+	replacePaint(&painter->stroke, solidPaint(rgba));
+}
+
+// Gradients continue in their end colors on both sides.
+@noThrow
+void drawGradient(struct Painter* painter, void* pattern, const struct BtrcCanvasStop* stops, int count) {
+	for (int index = 0; index < count; index++) {
+		const struct BtrcCanvasStop* stop = &stops[index];
+		cairo_pattern_add_color_stop_rgba(pattern, stop->offset, stop->red / 255.0, stop->green / 255.0,
+				stop->blue / 255.0, stop->alpha / 255.0);
+	}
+	cairo_pattern_set_extend(pattern, painter->extend);
+	replacePaint(&painter->fill, pattern);
+}
+
+@noThrow
+void drawLinear(void* context, const double* line, const struct BtrcCanvasStop* stops, int count) {
+	void* pattern = cairo_pattern_create_linear(line[0], line[1], line[2], line[3]);
+	drawGradient((struct Painter*)context, pattern, stops, count);
+}
+
+@noThrow
+void drawRadial(void* context, const double* circle, const struct BtrcCanvasStop* stops, int count) {
+	void* pattern = cairo_pattern_create_radial(circle[0], circle[1], 0.0, circle[0], circle[1], circle[2]);
+	drawGradient((struct Painter*)context, pattern, stops, count);
+}
+
+@noThrow
+void drawFill(void* context, const struct BtrcCanvasShape* shape) {
+	struct Painter* painter = (struct Painter*)context;
+	traceShape(painter->cairo, shape);
+	cairo_set_source(painter->cairo, painter->fill);
+	cairo_fill(painter->cairo);
+}
+
+@noThrow
+void drawStroke(void* context, const struct BtrcCanvasShape* shape) {
+	struct Painter* painter = (struct Painter*)context;
+	traceShape(painter->cairo, shape);
+	cairo_set_source(painter->cairo, painter->stroke);
+	cairo_stroke(painter->cairo);
+}
+
+// The list records a top edge. Pango positions a single line at its baseline.
+@noThrow
+void drawText(void* context, const char* utf8, double x, double y, double size, int weight) {
+	if (!(size > 0.0)) { return; }
+	struct Painter* painter = (struct Painter*)context;
+	void* font = pango_font_description_from_string("Sans");
+	pango_font_description_set_absolute_size(font, size * painter->textScale);
+	pango_font_description_set_weight(font, weight < 100 ? 100 : weight > 1000 ? 1000 : weight);
+	void* layout = pango_layout_new(painter->text);
+	pango_layout_set_font_description(layout, font);
+	pango_layout_set_text(layout, utf8, -1);
+	void* metrics = pango_context_get_metrics(painter->text, font, null);
+	double ascent = (double)pango_font_metrics_get_ascent(metrics) / painter->textScale;
+	pango_font_metrics_unref(metrics);
+	cairo_move_to(painter->cairo, x, y + ascent);
+	cairo_set_source(painter->cairo, painter->fill);
+	pango_cairo_show_layout_line(painter->cairo, pango_layout_get_line_readonly(layout, 0));
+	cairo_new_path(painter->cairo);
+	g_object_unref(layout);
+	pango_font_description_free(font);
+}
+
+// Convert once per recorded image and keep the surface through subsequent replays.
+@noThrow
+void drawImage(void* context, int index, const struct BtrcCanvasImage* picture, double x, double y, double width, double height) {
+	struct Painter* painter = (struct Painter*)context;
+	if (picture->width <= 0 || picture->height <= 0) { return; }
+	void* surface = painter->surfaces[index];
+	if (surface == null) {
+		surface = cairo_image_surface_create(painter->imageFormat, picture->width, picture->height);
+		painter->surfaces[index] = surface;
+		if (cairo_surface_status(surface) != 0) { return; }
+		cairo_surface_flush(surface);
+		premultiplyPicture(picture->pixels, cairo_image_surface_get_data(surface), cairo_image_surface_get_stride(surface),
+				picture->width, picture->height);
+		cairo_surface_mark_dirty(surface);
+	}
+	if (cairo_surface_status(surface) != 0) { return; }
+	cairo_save(painter->cairo);
+	cairo_translate(painter->cairo, x, y);
+	cairo_scale(painter->cairo, width / (double)picture->width, height / (double)picture->height);
+	cairo_set_source_surface(painter->cairo, surface, 0.0, 0.0);
+	void* pattern = cairo_get_source(painter->cairo);
+	cairo_pattern_set_filter(pattern, painter->filtering);
+	cairo_pattern_set_extend(pattern, painter->extend);
+	cairo_rectangle(painter->cairo, 0.0, 0.0, (double)picture->width, (double)picture->height);
+	cairo_fill(painter->cairo);
+	cairo_restore(painter->cairo);
+}

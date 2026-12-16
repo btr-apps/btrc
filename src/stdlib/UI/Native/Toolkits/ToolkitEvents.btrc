@@ -1,0 +1,77 @@
+//! Linux toolkit event delivery. Hosts own the lock, payloads and event loop.
+
+@noThrow long long clockMicros();
+@noThrow int runPollers();
+@noThrow void turn();
+@noThrow int pop(void* out);
+@noThrow void awaitContext(int milliseconds);
+
+enum { TOOLKIT_EVENT_CAPACITY = 16384 };
+
+struct WindowQueue {
+	unsigned int head;
+	unsigned int count;
+	char* text[TOOLKIT_EVENT_CAPACITY];
+};
+
+// The host writes the event in the returned slot before releasing the lock.
+// Refuse the newest event on overflow. The caller still owns its text.
+@noThrow
+int reserveWindowEvent(struct WindowQueue* pending, char* copy) {
+	if (pending->count == TOOLKIT_EVENT_CAPACITY) { return -1; }
+	unsigned int slot = pending->head + pending->count;
+	if (slot >= TOOLKIT_EVENT_CAPACITY) { slot -= TOOLKIT_EVENT_CAPACITY; }
+	pending->text[slot] = copy;
+	pending->count++;
+	return (int)slot;
+}
+
+@noThrow
+int takeWindowEvent(struct WindowQueue* pending, char** taken) {
+	if (pending->count == 0) {
+		*taken = null;
+		return -1;
+	}
+	unsigned int slot = pending->head;
+	*taken = pending->text[slot];
+	pending->text[slot] = null;
+	pending->head = slot + 1u == TOOLKIT_EVENT_CAPACITY ? 0u : slot + 1u;
+	pending->count--;
+	return (int)slot;
+}
+
+// Pollers can shorten the next sleep. Only the caller's deadline ends the wait.
+@noThrow
+int waitWindowEvent(void* out, int milliseconds) {
+	if (milliseconds == 0) { return 0; }
+	long long deadline = milliseconds < 0 ? -1 : clockMicros() + (long long)milliseconds * 1000;
+	while (true) {
+		int wait = runPollers();
+		if (deadline >= 0) {
+			long long remaining = deadline - clockMicros();
+			if (remaining <= 0) { return pop(out); }
+			int left = (int)((remaining + 999) / 1000);
+			if (wait < 0 || left < wait) { wait = left; }
+		}
+		awaitContext(wait);
+		if (pop(out) != 0) { return 1; }
+	}
+}
+
+// One act of input can span several events. Wait for a quiet interval.
+@noThrow
+int awaitWindowInput(const unsigned long* arrivals, unsigned long serial, int milliseconds, bool indefinite) {
+	long long deadline = clockMicros() + (long long)milliseconds * 1000;
+	while (*arrivals == serial && (indefinite || clockMicros() < deadline)) { turn(); }
+	if (*arrivals == serial) { return 0; }
+	unsigned long seen = *arrivals;
+	long long quiet = clockMicros() + 20000;
+	while (clockMicros() < quiet) {
+		turn();
+		if (*arrivals != seen) {
+			seen = *arrivals;
+			quiet = clockMicros() + 20000;
+		}
+	}
+	return 1;
+}

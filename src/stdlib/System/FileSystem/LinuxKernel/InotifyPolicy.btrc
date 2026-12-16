@@ -1,0 +1,243 @@
+//! inotify assigns one descriptor per directory. Index those descriptors
+//! directly and walk new subtrees with a work list, keeping at most one
+//! enumeration open and avoiding recursion through the directory depth.
+
+@noThrow void* calloc(size_t count, size_t width);
+@noThrow void* malloc(size_t bytes);
+@noThrow void free(void* address);
+@noThrow size_t strlen(const char* text);
+@noThrow int strcmp(const char* a, const char* b);
+@noThrow void* memcpy(void* destination, const void* source, size_t bytes);
+@noThrow int close(int descriptor);
+@noThrow void* opendir(const char* name);
+@noThrow int closedir(void* directory);
+@noThrow void* fileWatchNew(const char* root);
+@noThrow const char* fileWatchRoot(void* queue);
+@noThrow void fileWatchClose(void* queue);
+@noThrow int fileWatchCount(void* queue);
+@noThrow void fileWatchRescan(void* queue);
+@noThrow char* fileWatchBegin(void* queue, const char* base, size_t leaf, bool windows, size_t* prefix);
+@noThrow void fileWatchCommit(void* queue, int kind, int directory);
+@noThrow bool notifyDirectory(const char* path, bool follow);
+@noThrow int notifyOpen();
+@noThrow int notifyAdd(int fd, const char* path);
+@noThrow const char* notifyNext(void* directory);
+@noThrow bool notifyReady(int fd, int timeoutMs);
+@noThrow int notifyRead(int fd, unsigned char* page, int capacity);
+
+struct NotifyFacts {
+	int descriptor;
+	unsigned int length;
+	bool directory;
+	bool overflow;
+	bool removed;
+	bool renamed;
+	bool arrived;
+	bool created;
+	bool ignored;
+};
+
+@noThrow void notifyDecode(const unsigned char* data, struct NotifyFacts* event);
+
+struct NotifyDirectory {
+	int descriptor;
+	char* path;
+	struct NotifyDirectory* next;
+	struct NotifyDirectory* pending;
+	unsigned long long walk;
+};
+
+struct BtrcLinuxFileWatcher {
+	int fd;
+	void* events;
+	struct NotifyDirectory** table;
+	size_t capacity;
+	size_t count;
+	unsigned long long walk;
+};
+
+@noThrow
+struct NotifyDirectory** notifyBucket(struct BtrcLinuxFileWatcher* state, int descriptor) {
+	size_t index = (size_t)descriptor & (state->capacity - (size_t)1);
+	struct NotifyDirectory** slot = &state->table[index];
+	while (*slot != null && (*slot)->descriptor != descriptor) { slot = &(*slot)->next; }
+	return slot;
+}
+
+@noThrow
+bool notifyGrow(struct BtrcLinuxFileWatcher* state) {
+	size_t old = state->capacity;
+	if (state->count < old) { return true; }
+	size_t capacity = old == (size_t)0 ? (size_t)32 : old * (size_t)2;
+	if (capacity <= old) { return false; }
+	struct NotifyDirectory** table = (struct NotifyDirectory**)calloc(capacity, sizeof(struct NotifyDirectory*));
+	if (table == null) { return false; }
+	for (size_t i = 0; i < old; i++) {
+		struct NotifyDirectory* node = state->table[i];
+		while (node != null) {
+			struct NotifyDirectory* next = node->next;
+			size_t slot = (size_t)node->descriptor & (capacity - (size_t)1);
+			node->next = table[slot];
+			table[slot] = node;
+			node = next;
+		}
+	}
+	free(state->table);
+	state->table = table;
+	state->capacity = capacity;
+	return true;
+}
+
+@noThrow
+void notifyForget(struct NotifyDirectory** slot) {
+	struct NotifyDirectory* node = *slot;
+	*slot = node->next;
+	free(node->path);
+	free(node);
+}
+
+@noThrow
+char* notifyPath(const char* base, const char* leaf) {
+	size_t prefix = strlen(base);
+	size_t bytes = leaf == null ? (size_t)0 : strlen(leaf);
+	bool separator = bytes != (size_t)0 && prefix != (size_t)0 && base[prefix - (size_t)1] != '/';
+	size_t length = prefix + bytes + (separator ? (size_t)1 : (size_t)0);
+	char* path = (char*)malloc(length + (size_t)1);
+	if (path == null) { return (char*)0; }
+	memcpy(path, base, prefix);
+	if (separator) { path[prefix++] = '/'; }
+	if (bytes != (size_t)0) { memcpy(path + prefix, leaf, bytes); }
+	path[length] = '\0';
+	return path;
+}
+
+@noThrow
+void notifySchedule(struct BtrcLinuxFileWatcher* state, struct NotifyDirectory** pending, char* path) {
+	if (path == null) { fileWatchRescan(state->events); return; }
+	if (!notifyGrow(state)) {
+		free(path);
+		fileWatchRescan(state->events);
+		return;
+	}
+	int descriptor = notifyAdd(state->fd, path);
+	if (descriptor < 0) { free(path); return; }
+	struct NotifyDirectory** slot = notifyBucket(state, descriptor);
+	struct NotifyDirectory* node = *slot;
+	if (node == null) {
+		node = (struct NotifyDirectory*)calloc((size_t)1, sizeof(struct NotifyDirectory));
+		if (node == null) {
+			free(path);
+			fileWatchRescan(state->events);
+			return;
+		}
+		node->descriptor = descriptor;
+		*slot = node;
+		state->count++;
+	} else {
+		// A renamed directory keeps its watch descriptor. Rebind its path
+		// and descendants once, even when a tree contains a mount cycle.
+		if (node->walk == state->walk || strcmp(node->path, path) == 0) { free(path); return; }
+		free(node->path);
+	}
+	node->path = path;
+	node->walk = state->walk;
+	node->pending = *pending;
+	*pending = node;
+}
+
+@noThrow
+void notifyTree(struct BtrcLinuxFileWatcher* state, char* path) {
+	struct NotifyDirectory* pending = null;
+	state->walk++;
+	notifySchedule(state, &pending, path);
+	while (pending != null) {
+		struct NotifyDirectory* node = pending;
+		pending = node->pending;
+		node->pending = null;
+		void* directory = opendir(node->path);
+		if (directory == null) { continue; }
+		while (true) {
+			const char* name = notifyNext(directory);
+			if (name == null) { break; }
+			if (name[0] == '.' && (name[1] == 0 || (name[1] == '.' && name[2] == 0))) { continue; }
+			char* child = notifyPath(node->path, name);
+			if (child != null && notifyDirectory(child, false)) { notifySchedule(state, &pending, child); }
+			else { free(child); }
+		}
+		closedir(directory);
+	}
+}
+
+@noThrow
+void notifyClose(struct BtrcLinuxFileWatcher* state) {
+	if (state == null) { return; }
+	close(state->fd);
+	for (size_t i = 0; i < state->capacity; i++) {
+		while (state->table[i] != null) { notifyForget(&state->table[i]); }
+	}
+	free(state->table);
+	fileWatchClose(state->events);
+	free(state);
+}
+
+@noThrow
+struct BtrcLinuxFileWatcher* notifyStart(const char* root) {
+	if (root == null || root[0] == 0 || !notifyDirectory(root, true)) { return (struct BtrcLinuxFileWatcher*)0; }
+	int fd = notifyOpen();
+	if (fd < 0) { return (struct BtrcLinuxFileWatcher*)0; }
+	struct BtrcLinuxFileWatcher* state = (struct BtrcLinuxFileWatcher*)calloc((size_t)1, sizeof(struct BtrcLinuxFileWatcher));
+	if (state == null) { close(fd); return (struct BtrcLinuxFileWatcher*)0; }
+	state->fd = fd;
+	state->events = fileWatchNew(root);
+	if (state->events != null) { notifyTree(state, notifyPath(root, (const char*)0)); }
+	if (state->count == (size_t)0) { notifyClose(state); return (struct BtrcLinuxFileWatcher*)0; }
+	return state;
+}
+
+@noThrow
+void notifyDispatch(struct BtrcLinuxFileWatcher* state, const struct NotifyFacts* event,
+	const char* name, size_t length) {
+	if (event->overflow) { fileWatchRescan(state->events); return; }
+	struct NotifyDirectory** slot = notifyBucket(state, event->descriptor);
+	const char* base = *slot == null ? fileWatchRoot(state->events) : (*slot)->path;
+	int kind = event->removed ? 2 : (event->renamed ? 3 : (event->created ? 0 : 1));
+	size_t prefix = 0;
+	char* full = fileWatchBegin(state->events, base, length, false, &prefix);
+	if (full != null) {
+		if (length != (size_t)0) { memcpy(full + prefix, name, length); }
+		fileWatchCommit(state->events, kind, event->directory ? 1 : 0);
+	}
+	if (event->ignored && *slot != null) {
+		notifyForget(slot);
+		state->count--;
+	} else if (event->directory && (event->created || event->arrived) && length != (size_t)0) {
+		notifyTree(state, notifyPath(base, name));
+	}
+}
+
+@noThrow
+int notifyPoll(struct BtrcLinuxFileWatcher* state, int timeoutMs, unsigned char* page, int capacity, size_t header) {
+	if (state == null) { return 0; }
+	int available = fileWatchCount(state->events);
+	if (available > 0) { return available; }
+	if (!notifyReady(state->fd, timeoutMs < 0 ? 0 : timeoutMs)) { return 0; }
+	while (true) {
+		int bytes = notifyRead(state->fd, page, capacity);
+		if (bytes <= 0) { break; }
+		size_t offset = 0;
+		while (offset < (size_t)bytes) {
+			if ((size_t)bytes - offset < header) { fileWatchRescan(state->events); break; }
+			struct NotifyFacts event = {};
+			notifyDecode(page + offset, &event);
+			offset += header;
+			if ((size_t)event.length > (size_t)bytes - offset) { fileWatchRescan(state->events); break; }
+			const char* name = (const char*)(page + offset);
+			size_t used = 0;
+			while (used < (size_t)event.length && name[used] != 0) { used++; }
+			if (used != (size_t)0 && used == (size_t)event.length) { fileWatchRescan(state->events); break; }
+			notifyDispatch(state, &event, name, used);
+			offset += (size_t)event.length;
+		}
+	}
+	return fileWatchCount(state->events);
+}

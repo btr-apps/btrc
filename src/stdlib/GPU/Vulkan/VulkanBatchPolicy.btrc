@@ -1,0 +1,2002 @@
+//! Command capture and synchronization for the Vulkan backend.
+//! A batch retains the objects it references and copies all transient input.
+//! Encoding commits reads and writes in submission order.
+
+@noThrow void* malloc(size_t bytes);
+@noThrow void* calloc(size_t count, size_t bytes);
+@noThrow void free(void* address);
+@noThrow void* memcpy(void* destination, const void* source, size_t bytes);
+@noThrow void* memset(void* destination, int value, size_t bytes);
+@noThrow int memcmp(const void* a, const void* b, size_t bytes);
+@noThrow void* bvk_grow(void* items, uint32_t* capacity, uint32_t needed, size_t itemSize);
+@noThrow void bvk_batch_error(struct BtrcGpuError* error, uint32_t status, const char* message);
+@noThrow uint32_t bvk_query_capacity();
+@noThrow uint32_t bvk_inline_references();
+@noThrow size_t bvk_arena_alignment();
+@noThrow unsigned char* bvk_arena_bytes(struct BvkArenaBlock* block);
+@noThrow uint64_t bvk_stage_alignment(const struct BtrcGpuDevice* device);
+@noThrow uint64_t bvk_chunk_capacity();
+@noThrow bool bvk_map_chunk(struct BtrcGpuDevice* device, struct BvkChunk* chunk, struct BtrcGpuError* error);
+@noThrow void bvk_bind_chunk(struct BvkBindings* bindings, uint32_t stage, struct BvkChunk* chunk);
+@noThrow uint32_t bvk_batch_capacity();
+@noThrow void bvk_object_unuse(struct BvkObject* object);
+@noThrow bool bvk_mirrored(const struct BtrcGpuBuffer* buffer);
+
+@noThrow uint32_t bvk_write_access();
+@noThrow bool bvk_emit_buffer(struct BvkEncoder* encoder, struct BtrcGpuBuffer* buffer, uint32_t source, uint32_t destination);
+@noThrow bool bvk_emit_image(struct BvkEncoder* encoder, const struct BvkPendingImage* pending, uint32_t previous, uint32_t source, uint32_t destination, bool acquire);
+@noThrow void bvk_emit_barriers(struct BvkEncoder* encoder);
+
+@noThrow void bvk_reset_query(struct BvkEncoder* encoder, struct BtrcGpuOcclusionPool* pool, uint32_t slot, uint32_t count);
+@noThrow uint32_t bvk_buffer_kind();
+@noThrow void bvk_copy_mirror(struct BvkEncoder* encoder, struct BtrcGpuBuffer* buffer, uint64_t offset, uint64_t length, bool upload);
+@noThrow bool bvk_submission_complete(struct BtrcGpuDevice* device, uint64_t value);
+@noThrow bool bvk_same_layout(const struct BvkDescriptorEntry* entry, const void* layout);
+
+@noThrow bool bvk_bind(struct BvkEncoder* encoder, const struct BvkBindings* bindings, struct BtrcGpuError* error);
+@noThrow uint32_t bvk_texel_width(uint32_t format);
+@noThrow float bvk_min_width();
+@noThrow void bvk_emit_blit(struct BvkEncoder* encoder, struct BtrcGpuTexture* texture, uint32_t level, uint32_t depth);
+@noThrow void bvk_emit_draw_indexed(struct BvkEncoder* encoder, const struct BvkCommand* command);
+@noThrow void bvk_emit_draw(struct BvkEncoder* encoder, const struct BvkCommand* command);
+@noThrow void bvk_emit_dispatch_indirect(struct BvkEncoder* encoder, const struct BvkCommand* command);
+@noThrow void bvk_emit_dispatch(struct BvkEncoder* encoder, const struct BvkCommand* command);
+@noThrow void bvk_emit_end_render_pass(struct BvkEncoder* encoder);
+@noThrow void bvk_emit_set_blend_constants(struct BvkEncoder* encoder, const struct BvkCommand* command);
+@noThrow void bvk_emit_end_query(struct BvkEncoder* encoder, const struct BvkCommand* command);
+@noThrow void bvk_emit_indexed_indirect(struct BvkEncoder* encoder, const struct BvkCommand* command, uint64_t offset, uint32_t each);
+@noThrow void bvk_emit_draw_indirect(struct BvkEncoder* encoder, const struct BvkCommand* command, uint64_t offset, uint32_t each);
+@noThrow void bvk_emit_copy_buffer(struct BvkEncoder* encoder, const struct BvkCommand* command);
+@noThrow void bvk_emit_copy_image(struct BvkEncoder* encoder, const struct BtrcGpuTextureRegion* source, const struct BtrcGpuTextureRegion* destination);
+@noThrow void bvk_emit_texels(struct BvkEncoder* encoder, const struct BvkCommand* command, const struct BvkTexelCopy* plan, bool upload);
+@noThrow void bvk_emit_viewport(struct BvkEncoder* encoder, const struct BvkCommand* command, float width);
+@noThrow void bvk_emit_scissor(struct BvkEncoder* encoder, uint32_t sx, uint32_t sy, uint32_t sw, uint32_t sh);
+@noThrow void bvk_emit_vertex(struct BvkEncoder* encoder, const struct BvkCommand* command);
+@noThrow void bvk_emit_index(struct BvkEncoder* encoder, const struct BvkCommand* command, uint32_t type);
+@noThrow void bvk_emit_begin_query(struct BvkEncoder* encoder, const struct BvkCommand* command, uint32_t flags);
+@noThrow void bvk_emit_stencil(struct BvkEncoder* encoder, uint32_t face, uint32_t reference);
+@noThrow void bvk_emit_share(struct BvkEncoder* encoder, struct BtrcGpuTexture* texture, bool relinquish, uint32_t sourceStages, uint32_t targetStages, uint32_t source, uint32_t target);
+
+@noThrow bool bvk_read_stamps(struct BtrcGpuDevice* device, uint32_t slot, uint64_t generation, uint64_t* begin, uint64_t* end);
+@noThrow void bvk_fence_lock(struct BtrcGpuDevice* device);
+@noThrow void bvk_fence_unlock(struct BtrcGpuDevice* device);
+@noThrow void bvk_sync_release(struct BtrcGpuDevice* device, struct BvkSync* sync);
+@noThrow void bvk_mark_completed(struct BtrcGpuDevice* device, uint64_t value);
+@noThrow void bvk_report_execution(struct BtrcGpuFence* fence, bool hadError);
+@noThrow uint32_t bvk_wait_value(struct BtrcGpuDevice* device, uint64_t value, uint64_t timeout, struct BtrcGpuError* error);
+@noThrow uint32_t bvk_wait_sync(struct BtrcGpuDevice* device, struct BvkSync* sync, uint64_t timeout, struct BtrcGpuError* error);
+@noThrow void btrcGpuTelemetryEmitError(int32_t status);
+@noThrow uint32_t bvk_status(int result);
+@noThrow void bvk_init_fence(struct BtrcGpuFence* fence);
+@noThrow bool bvk_last_fence_ref(struct BtrcGpuFence* fence);
+@noThrow uint64_t bvk_completed(const struct BtrcGpuDevice* device);
+@noThrow bool bvk_lost(const struct BtrcGpuDevice* device);
+@noThrow void bvk_mark_lost(struct BtrcGpuDevice* device);
+@noThrow int bvk_timeline_counter(struct BtrcGpuDevice* device, uint64_t* done);
+@noThrow int bvk_sync_status(struct BtrcGpuDevice* device, struct BvkSync* sync);
+@noThrow uint64_t bvk_elapsed_ns(struct BtrcGpuFence* fence);
+@noThrow uint64_t bvk_previous_end(struct BtrcGpuFence* fence);
+@noThrow void bvk_save_previous(struct BtrcGpuFence* fence, uint64_t end);
+@noThrow void bvk_save_ns(struct BtrcGpuFence* fence, uint64_t ns);
+@noThrow uint64_t bvk_publish_ns(struct BtrcGpuFence* fence, uint64_t ns);
+
+@noThrow uint32_t bvk_inline_semaphores();
+@noThrow size_t bvk_semaphore_width();
+@noThrow uint64_t bvk_submitted(const struct BtrcGpuDevice* device);
+@noThrow void bvk_store_submitted(struct BtrcGpuDevice* device, uint64_t value);
+@noThrow uint64_t bvk_stamp_generation(struct BtrcGpuDevice* device, uint32_t slot);
+@noThrow void bvk_publish_fence(struct BtrcGpuFence* fence, bool report, uint64_t previousEnd);
+@noThrow struct BvkSync* bvk_sync_take(struct BtrcGpuDevice* device, uint64_t value, struct BtrcGpuError* error);
+@noThrow struct BvkSync* bvk_sync_retain(struct BvkSync* sync);
+@noThrow bool btrcGpuTelemetryIsActive();
+@noThrow void btrcGpuTelemetryEmitExecution(uint64_t ns, bool failed);
+@noThrow void btrcGpuTelemetryEmitPresent(uint64_t ns, uint64_t interval);
+@noThrow uint64_t bvk_now_ns();
+@noThrow bool bvk_begin_commands(struct BvkEncoder* encoder, struct BtrcGpuError* error);
+@noThrow void bvk_host_barrier(struct BvkEncoder* encoder);
+@noThrow bool bvk_end_commands(struct BvkEncoder* encoder, struct BtrcGpuError* error);
+@noThrow bool bvk_submit_native(struct BvkEncoder* encoder, struct BvkSync* sync, uint64_t value, struct BtrcGpuError* error);
+@noThrow int bvk_present_native(struct BtrcGpuDevice* device, const struct BvkPresentRequest* request, uint32_t count);
+
+@noThrow uint32_t bvk_color_numeric(uint32_t format);
+@noThrow bool bvk_attach_view(struct BvkRenderTargets* targets, uint32_t index, struct BtrcGpuTexture* texture, uint32_t layer, uint32_t level, struct BtrcGpuError* error);
+@noThrow bool bvk_emit_render_begin(struct BvkEncoder* encoder, const struct BvkRenderTargets* targets, uint32_t count, uint32_t width, uint32_t height, struct BtrcGpuError* error);
+
+@noThrow size_t bvk_descriptor_pool_width();
+@noThrow bool bvk_recycle_descriptor_pool(struct BtrcGpuBatch* batch, uint32_t index, bool recycle);
+@noThrow bool bvk_owns_commands(struct BtrcGpuBatch* batch);
+@noThrow bool bvk_reset_commands(struct BtrcGpuBatch* batch);
+@noThrow void bvk_destroy_commands(struct BtrcGpuBatch* batch);
+@noThrow void bvk_destroy_framebuffer(struct BtrcGpuBatch* batch, uint32_t index);
+@noThrow int32_t bvk_allocate_set(struct BtrcGpuBatch* batch, struct BvkDescriptorRequest* request);
+@noThrow bool bvk_check_set(struct BtrcGpuDevice* device, int32_t result, struct BtrcGpuError* error);
+@noThrow void bvk_take_pool(struct BtrcGpuBatch* batch, uint32_t index);
+@noThrow bool bvk_create_pool(struct BtrcGpuBatch* batch, struct BtrcGpuError* error);
+
+@noThrow bool bvk_create_commands(struct BtrcGpuBatch* batch, struct BtrcGpuError* error);
+@noThrow void bvk_start_stamp(struct BvkEncoder* encoder, uint32_t slot);
+@noThrow void bvk_end_stamp(struct BvkEncoder* encoder, uint32_t slot);
+
+enum {
+	BVK_DISPATCH = 1,
+	BVK_COPY_BUFFER,
+	BVK_COPY_TEXTURE,
+	BVK_COPY_BUFFER_TO_TEXTURE,
+	BVK_COPY_TEXTURE_TO_BUFFER,
+	BVK_GENERATE_MIPMAPS,
+	BVK_RENDER_BEGIN,
+	BVK_RENDER_END,
+	BVK_SET_VIEWPORT,
+	BVK_SET_SCISSOR,
+	BVK_SET_STENCIL_REFERENCE,
+	BVK_SET_BLEND_CONSTANTS,
+	BVK_SET_VERTEX_BUFFER,
+	BVK_SET_INDEX_BUFFER,
+	BVK_DRAW,
+	BVK_PRESENT,
+	BVK_TEXTURE_SHARE,
+	BVK_OCCLUSION_RESET,
+	BVK_OCCLUSION_BEGIN,
+	BVK_OCCLUSION_END
+};
+
+@noThrow
+struct BtrcGpuBatch* bvk_batch_begin(struct BtrcGpuDevice* device, struct BtrcGpuError* error) {
+	bvk_collect(device);
+	struct BtrcGpuBatch* batch = device->freeBatches;
+	if (batch != null) {
+		device->freeBatches = batch->nextFree;
+		device->freeBatchCount--;
+		batch->nextFree = null;
+	} else {
+		batch = (struct BtrcGpuBatch*)calloc(1, sizeof(struct BtrcGpuBatch));
+		if (batch == null) {
+			bvk_batch_error(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory beginning a batch");
+			return null;
+		}
+		batch->objects = batch->inlineObjects;
+		batch->objectCapacity = bvk_inline_references();
+	}
+	batch->device = device;
+	batch->querySlot = bvk_query_capacity();
+	return batch;
+}
+
+// Frees a batch record and its arrays; it holds no Vulkan objects then.
+@noThrow
+void bvk_batch_free(struct BtrcGpuBatch* batch) {
+	while (batch->arena != null) {
+		struct BvkArenaBlock* block = batch->arena;
+		batch->arena = block->next;
+		free(block);
+	}
+	free(batch->descriptorPools);
+	free(batch->framebuffers);
+	free(batch->readbackHints);
+	if (batch->objects != batch->inlineObjects) { free((void*)batch->objects); }
+	free(batch->commands);
+	free(batch);
+}
+
+// Consecutive batches can overlap. Charge those ticks to the predecessor,
+// even when a fence reader gets here before the device thread retires it.
+@noThrow
+uint64_t bvk_elapsed(struct BtrcGpuDevice* device, uint64_t begin, uint64_t end, uint64_t previous) {
+	if (end >= begin && previous > begin && previous <= end) { begin = previous; }
+	uint64_t ticks = (end - begin) & device->timestampMask;
+	return (uint64_t)((double)ticks * device->timestampPeriod);
+}
+
+@noThrow
+void* bvk_batch_allocate(struct BtrcGpuBatch* batch, size_t size) {
+	size_t align = bvk_arena_alignment();
+	if (size == (size_t)0) { size = 1; }
+	size_t mask = align - (size_t)1;
+	if (size > (~(size_t)0) - mask) { return null; }
+	size = (size + mask) & ~mask;
+	struct BvkArenaBlock* block = batch->arenaCurrent;
+	while (block != null && block->size - block->used < size) {
+		block = block->next;
+		if (block != null) { block->used = 0; }
+	}
+	if (block == null) {
+		size_t capacity = size > (size_t)16384 ? size : (size_t)16384;
+		if (capacity > (~(size_t)0) - sizeof(struct BvkArenaBlock)) { return null; }
+		block = (struct BvkArenaBlock*)malloc(sizeof(struct BvkArenaBlock) + capacity);
+		if (block == null) { return null; }
+		block->size = capacity;
+		block->used = 0;
+		// Append so earlier blocks keep their order for the next reuse.
+		block->next = null;
+		struct BvkArenaBlock** link = &batch->arena;
+		while (*link != null) { link = &(*link)->next; }
+		*link = block;
+	}
+	batch->arenaCurrent = block;
+	unsigned char* bytes = bvk_arena_bytes(block) + block->used;
+	block->used += size;
+	memset(bytes, 0, size);
+	return bytes;
+}
+
+// Keeps `object` alive until the batch retires. null is ignored.
+@noThrow
+bool bvk_batch_reference(struct BtrcGpuBatch* batch, struct BvkObject* object) {
+	if (object == null) { return true; }
+	if (object->uses == (~0U)) { return false; }
+	if (batch->objectCount == batch->objectCapacity) {
+		// Keep all existing holds intact until growth succeeds. Never
+		// pass the embedded array to realloc, even on the first spill.
+		if (batch->objectCapacity >= 0x80000000U) { return false; }
+		bool embedded = batch->objects == batch->inlineObjects;
+		struct BvkObject** grown = (struct BvkObject**)bvk_grow(embedded ? null : (void*)batch->objects, &batch->objectCapacity, batch->objectCount + 1, sizeof(struct BvkObject*));
+		if (grown == null) { return false; }
+		if (embedded) { memcpy((void*)grown, (const void*)batch->inlineObjects, (size_t)batch->objectCount * sizeof(struct BvkObject*)); }
+		batch->objects = grown;
+	}
+	batch->objects[batch->objectCount] = object;
+	batch->objectCount++;
+	object->uses++;
+	return true;
+}
+
+@noThrow
+bool bvk_reference_buffer(struct BtrcGpuBatch* batch, struct BtrcGpuBuffer* buffer) { return buffer == null || bvk_batch_reference(batch, &buffer->object); }
+
+@noThrow
+bool bvk_reference_texture(struct BtrcGpuBatch* batch, struct BtrcGpuTexture* texture) { return texture == null || bvk_batch_reference(batch, &texture->object); }
+
+// Appends a zeroed command; null when memory runs out.
+@noThrow
+struct BvkCommand* bvk_batch_push(struct BtrcGpuBatch* batch, uint32_t kind) {
+	struct BvkCommand* grown = (struct BvkCommand*)bvk_grow(batch->commands, &batch->commandCapacity, batch->commandCount + 1, sizeof(struct BvkCommand));
+	if (grown == null) {
+		batch->exhausted = true;
+		return null;
+	}
+	batch->commands = grown;
+	struct BvkCommand* command = &batch->commands[batch->commandCount];
+	batch->commandCount++;
+	memset(command, 0, sizeof(struct BvkCommand));
+	command->kind = kind;
+	return command;
+}
+
+@noThrow
+bool bvk_record_failed(struct BtrcGpuBatch* batch, struct BtrcGpuError* error) {
+	batch->exhausted = true;
+	bvk_batch_error(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory recording a command");
+	return false;
+}
+
+// Copies `size` bytes into the staging ring and says where they went.
+@noThrow
+bool bvk_stage(struct BtrcGpuBatch* batch, const void* bytes, uint64_t size, struct BvkBindings* bindings, uint32_t stage, struct BtrcGpuError* error) {
+	struct BtrcGpuDevice* device = batch->device;
+	// Vulkan requires a power-of-two storage buffer alignment.
+	uint64_t alignment = bvk_stage_alignment(device);
+	uint64_t mask = alignment > 0 ? alignment - (uint64_t)1 : (uint64_t)0;
+	struct BvkChunk* chunk = batch->chunks;
+	uint64_t start = chunk != null ? (chunk->used + mask) & ~mask : 0;
+	if (chunk == null || start < chunk->used || start > chunk->size || size > chunk->size - start) {
+		// Take a free chunk that fits, or make one.
+		struct BvkChunk** link = &device->freeChunks;
+		while (*link != null && (*link)->size < size) { link = &(*link)->next; }
+		chunk = *link;
+		if (chunk != null) {
+			*link = chunk->next;
+		} else {
+			chunk = (struct BvkChunk*)calloc(1, sizeof(struct BvkChunk));
+			if (chunk == null) { return bvk_record_failed(batch, error); }
+			chunk->id = ++device->nextObjectId;
+			chunk->size = size > bvk_chunk_capacity() ? size : bvk_chunk_capacity();
+			if (!bvk_map_chunk(device, chunk, error)) {
+				free(chunk);
+				batch->exhausted = true;
+				return false;
+			}
+		}
+		chunk->next = batch->chunks;
+		batch->chunks = chunk;
+		start = 0;
+	}
+	memcpy(chunk->bytes + start, bytes, (size_t)size);
+	chunk->used = start + size;
+	bvk_bind_chunk(bindings, stage, chunk);
+	bindings->uniformBufferId[stage] = chunk->id;
+	bindings->uniformOffset[stage] = start;
+	return true;
+}
+
+// Copies an argument pack into the batch: the pack's storage ends with the
+// call that passed it.
+@noThrow
+bool bvk_capture(struct BtrcGpuBatch* batch, struct BtrcGpuPipeline* pipeline, const struct BtrcGpuArguments* arguments, struct BvkBindings* bindings, struct BtrcGpuError* error) {
+	bindings->pipeline = pipeline;
+	if (!bvk_batch_reference(batch, &pipeline->object)) { return bvk_record_failed(batch, error); }
+	bindings->resourceCount = arguments->resourceCount;
+	if (arguments->resourceCount > 0) {
+		bindings->resources = (struct BtrcGpuBoundResource*)bvk_batch_allocate(batch, (size_t)arguments->resourceCount * sizeof(struct BtrcGpuBoundResource));
+		if (bindings->resources == null) { return bvk_record_failed(batch, error); }
+		memcpy(bindings->resources, arguments->resources, (size_t)arguments->resourceCount * sizeof(struct BtrcGpuBoundResource));
+	}
+	for (uint32_t index = 0; index < arguments->resourceCount; index++) {
+		const struct BtrcGpuBoundResource* resource = &arguments->resources[index];
+		bool kept = bvk_reference_buffer(batch, resource->buffer) && bvk_reference_texture(batch, resource->texture);
+		if (kept && resource->sampler != null) { kept = bvk_batch_reference(batch, &resource->sampler->object); }
+		if (!kept) { return bvk_record_failed(batch, error); }
+	}
+	for (uint32_t stage = 0; stage < pipeline->stageCount; stage++) {
+		uint32_t size = pipeline->shaders[stage]->uniformSize;
+		if (size == 0) { continue; }
+		// A stage whose block the call left null reads zeros, never stale
+		// ring bytes.
+		const void* image = stage == 2U
+			? ((const struct BtrcGpuRenderStageArguments*)(const void*)arguments)->uniforms
+			: arguments->uniforms[stage];
+		if (image == null) { image = bvk_batch_allocate(batch, (size_t)size); }
+		if (image == null) { return bvk_record_failed(batch, error); }
+		if (!bvk_stage(batch, image, (uint64_t)size, bindings, stage, error)) { return false; }
+	}
+	return true;
+}
+
+@noThrow
+bool bvk_batch_dispatch(struct BtrcGpuBatch* batch, struct BtrcGpuPipeline* pipeline, const struct BtrcGpuArguments* arguments, uint32_t x, uint32_t y, uint32_t z, struct BtrcGpuError* error) {
+	struct BvkCommand* command = bvk_batch_push(batch, BVK_DISPATCH);
+	if (command == null) { return bvk_record_failed(batch, error); }
+	command->u.dispatch.x = x;
+	command->u.dispatch.y = y;
+	command->u.dispatch.z = z;
+	return bvk_capture(batch, pipeline, arguments, &command->u.dispatch.bindings, error);
+}
+
+@noThrow
+bool bvk_batch_dispatch_indirect(struct BtrcGpuBatch* batch, struct BtrcGpuPipeline* pipeline, const struct BtrcGpuArguments* arguments, struct BtrcGpuBuffer* indirect, uint64_t offset, struct BtrcGpuError* error) {
+	struct BvkCommand* command = bvk_batch_push(batch, BVK_DISPATCH);
+	if (command == null || !bvk_reference_buffer(batch, indirect)) { return bvk_record_failed(batch, error); }
+	command->u.dispatch.indirect = indirect;
+	command->u.dispatch.offset = offset;
+	return bvk_capture(batch, pipeline, arguments, &command->u.dispatch.bindings, error);
+}
+
+@noThrow
+bool bvk_batch_copy_buffer(struct BtrcGpuBatch* batch, struct BtrcGpuBuffer* source, uint64_t sourceOffset, struct BtrcGpuBuffer* destination, uint64_t destinationOffset, uint64_t size, struct BtrcGpuError* error) {
+	struct BvkCommand* command = bvk_batch_push(batch, BVK_COPY_BUFFER);
+	if (command == null || !bvk_reference_buffer(batch, source) || !bvk_reference_buffer(batch, destination)) { return bvk_record_failed(batch, error); }
+	command->u.copyBuffer.source = source;
+	command->u.copyBuffer.destination = destination;
+	command->u.copyBuffer.sourceOffset = sourceOffset;
+	command->u.copyBuffer.destinationOffset = destinationOffset;
+	command->u.copyBuffer.size = size;
+	return true;
+}
+
+@noThrow
+bool bvk_batch_copy_texture(struct BtrcGpuBatch* batch, const struct BtrcGpuTextureRegion* source, const struct BtrcGpuTextureRegion* destination, struct BtrcGpuError* error) {
+	struct BvkCommand* command = bvk_batch_push(batch, BVK_COPY_TEXTURE);
+	if (command == null || !bvk_reference_texture(batch, source->texture) || !bvk_reference_texture(batch, destination->texture)) { return bvk_record_failed(batch, error); }
+	command->u.copyTexture.source = *source;
+	command->u.copyTexture.destination = *destination;
+	return true;
+}
+
+@noThrow
+bool bvk_batch_copy_buffer_to_texture(struct BtrcGpuBatch* batch, struct BtrcGpuBuffer* source, const struct BtrcGpuTexelLayout* layout, const struct BtrcGpuTextureRegion* destination, struct BtrcGpuError* error) {
+	struct BvkCommand* command = bvk_batch_push(batch, BVK_COPY_BUFFER_TO_TEXTURE);
+	if (command == null || !bvk_reference_buffer(batch, source) || !bvk_reference_texture(batch, destination->texture)) { return bvk_record_failed(batch, error); }
+	command->u.copyTexels.buffer = source;
+	command->u.copyTexels.layout = *layout;
+	command->u.copyTexels.region = *destination;
+	return true;
+}
+
+@noThrow
+bool bvk_batch_copy_texture_to_buffer(struct BtrcGpuBatch* batch, const struct BtrcGpuTextureRegion* source, struct BtrcGpuBuffer* destination, const struct BtrcGpuTexelLayout* layout, struct BtrcGpuError* error) {
+	struct BvkCommand* command = bvk_batch_push(batch, BVK_COPY_TEXTURE_TO_BUFFER);
+	if (command == null || !bvk_reference_buffer(batch, destination) || !bvk_reference_texture(batch, source->texture)) { return bvk_record_failed(batch, error); }
+	command->u.copyTexels.buffer = destination;
+	command->u.copyTexels.layout = *layout;
+	command->u.copyTexels.region = *source;
+	return true;
+}
+
+@noThrow
+bool bvk_batch_generate_mipmaps(struct BtrcGpuBatch* batch, struct BtrcGpuTexture* texture, struct BtrcGpuError* error) {
+	struct BvkCommand* command = bvk_batch_push(batch, BVK_GENERATE_MIPMAPS);
+	if (command == null || !bvk_reference_texture(batch, texture)) { return bvk_record_failed(batch, error); }
+	command->u.mipmaps = texture;
+	return true;
+}
+
+@noThrow
+bool bvk_batch_render_begin(struct BtrcGpuBatch* batch, const struct BtrcGpuRenderPassDescriptor* descriptor, struct BtrcGpuError* error) {
+	if (descriptor->colorCount > BTRC_GPU_MAX_COLOR_TARGETS) {
+		bvk_batch_error(error, BTRC_GPU_INVALID_ARGUMENT, "Vulkan: too many color attachments");
+		return false;
+	}
+	struct BvkCommand* command = bvk_batch_push(batch, BVK_RENDER_BEGIN);
+	struct BtrcGpuRenderPassDescriptor* pass = command != null ? (struct BtrcGpuRenderPassDescriptor*)bvk_batch_allocate(batch, sizeof(struct BtrcGpuRenderPassDescriptor)) : null;
+	if (pass == null) { return bvk_record_failed(batch, error); }
+	*pass = *descriptor;
+	command->u.pass = pass;
+	bool kept = bvk_reference_texture(batch, descriptor->depthStencil.texture);
+	if (descriptor->occlusionPool != null) {
+		kept = kept && bvk_batch_reference(batch, &descriptor->occlusionPool->object);
+	}
+	for (uint32_t index = 0; index < descriptor->colorCount && kept; index++) {
+		kept = bvk_reference_texture(batch, descriptor->colors[index].texture) && bvk_reference_texture(batch, descriptor->colors[index].resolve);
+	}
+	return kept || bvk_record_failed(batch, error);
+}
+
+@noThrow
+void bvk_batch_render_end(struct BtrcGpuBatch* batch) { bvk_batch_push(batch, BVK_RENDER_END); }
+
+@noThrow
+bool bvk_batch_occlusion_reset(struct BtrcGpuBatch* batch, struct BtrcGpuOcclusionPool* pool, uint32_t first, uint32_t count, struct BtrcGpuError* error) {
+	struct BvkCommand* command = bvk_batch_push(batch, BVK_OCCLUSION_RESET);
+	if (command == null || !bvk_batch_reference(batch, &pool->object)) { return bvk_record_failed(batch, error); }
+	command->u.occlusionReset.pool = pool;
+	command->u.occlusionReset.first = first;
+	command->u.occlusionReset.count = count;
+	return true;
+}
+
+@noThrow
+bool bvk_batch_occlusion_begin(struct BtrcGpuBatch* batch, struct BtrcGpuOcclusionPool* pool, uint32_t slot, bool precise, struct BtrcGpuError* error) {
+	struct BvkCommand* command = bvk_batch_push(batch, BVK_OCCLUSION_BEGIN);
+	if (command == null || !bvk_batch_reference(batch, &pool->object)) { return bvk_record_failed(batch, error); }
+	command->u.occlusion.pool = pool;
+	command->u.occlusion.slot = slot;
+	command->u.occlusion.precise = precise;
+	return true;
+}
+
+@noThrow
+bool bvk_batch_occlusion_end(struct BtrcGpuBatch* batch, struct BtrcGpuOcclusionPool* pool, uint32_t slot, struct BtrcGpuError* error) {
+	struct BvkCommand* command = bvk_batch_push(batch, BVK_OCCLUSION_END);
+	if (command == null || !bvk_batch_reference(batch, &pool->object)) { return bvk_record_failed(batch, error); }
+	command->u.occlusion.pool = pool;
+	command->u.occlusion.slot = slot;
+	command->u.occlusion.precise = false;
+	return true;
+}
+
+@noThrow
+void bvk_batch_set_viewport(struct BtrcGpuBatch* batch, float x, float y, float width, float height, float minDepth, float maxDepth) {
+	struct BvkCommand* command = bvk_batch_push(batch, BVK_SET_VIEWPORT);
+	if (command == null) { return; }
+	command->u.viewport.x = x;
+	command->u.viewport.y = y;
+	command->u.viewport.width = width;
+	command->u.viewport.height = height;
+	command->u.viewport.minDepth = minDepth;
+	command->u.viewport.maxDepth = maxDepth;
+}
+
+@noThrow
+void bvk_batch_set_scissor(struct BtrcGpuBatch* batch, uint32_t x, uint32_t y, uint32_t width, uint32_t height) {
+	struct BvkCommand* command = bvk_batch_push(batch, BVK_SET_SCISSOR);
+	if (command == null) { return; }
+	command->u.scissor.x = x;
+	command->u.scissor.y = y;
+	command->u.scissor.width = width;
+	command->u.scissor.height = height;
+}
+
+@noThrow
+void bvk_batch_set_stencil_reference(struct BtrcGpuBatch* batch, uint32_t reference) {
+	struct BvkCommand* command = bvk_batch_push(batch, BVK_SET_STENCIL_REFERENCE);
+	if (command != null) {
+		command->u.stencilReference.front = reference;
+		command->u.stencilReference.back = reference;
+	}
+}
+
+@noThrow
+void bvk_batch_set_stencil_reference_separate(struct BtrcGpuBatch* batch, uint32_t frontReference, uint32_t backReference) {
+	struct BvkCommand* command = bvk_batch_push(batch, BVK_SET_STENCIL_REFERENCE);
+	if (command != null) {
+		command->u.stencilReference.front = frontReference;
+		command->u.stencilReference.back = backReference;
+	}
+}
+
+@noThrow
+void bvk_batch_set_blend_constants(struct BtrcGpuBatch* batch, float r, float g, float b, float a) {
+	struct BvkCommand* command = bvk_batch_push(batch, BVK_SET_BLEND_CONSTANTS);
+	if (command == null) { return; }
+	command->u.blendConstants[0] = r;
+	command->u.blendConstants[1] = g;
+	command->u.blendConstants[2] = b;
+	command->u.blendConstants[3] = a;
+}
+
+@noThrow
+bool bvk_batch_texture_share(struct BtrcGpuBatch* batch, struct BtrcGpuTexture* texture, bool relinquish, struct BtrcGpuError* error) {
+	struct BvkCommand* command = bvk_batch_push(batch, BVK_TEXTURE_SHARE);
+	if (command == null || !bvk_reference_texture(batch, texture)) { return bvk_record_failed(batch, error); }
+	command->u.share.texture = texture;
+	command->u.share.relinquish = relinquish;
+	return true;
+}
+
+@noThrow
+void bvk_batch_set_vertex_buffer(struct BtrcGpuBatch* batch, uint32_t index, struct BtrcGpuBuffer* buffer, uint64_t offset) {
+	struct BvkCommand* command = bvk_batch_push(batch, BVK_SET_VERTEX_BUFFER);
+	if (command == null) { return; }
+	if (!bvk_reference_buffer(batch, buffer)) { batch->exhausted = true; }
+	command->u.inputBuffer.buffer = buffer;
+	command->u.inputBuffer.offset = offset;
+	command->u.inputBuffer.index = index;
+}
+
+@noThrow
+void bvk_batch_set_index_buffer(struct BtrcGpuBatch* batch, struct BtrcGpuBuffer* buffer, uint32_t format, uint64_t offset) {
+	struct BvkCommand* command = bvk_batch_push(batch, BVK_SET_INDEX_BUFFER);
+	if (command == null) { return; }
+	if (!bvk_reference_buffer(batch, buffer)) { batch->exhausted = true; }
+	command->u.inputBuffer.buffer = buffer;
+	command->u.inputBuffer.offset = offset;
+	command->u.inputBuffer.format = format;
+}
+
+@noThrow
+bool bvk_batch_draw(struct BtrcGpuBatch* batch, struct BtrcGpuPipeline* pipeline, const struct BtrcGpuArguments* arguments, uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance, struct BtrcGpuError* error) {
+	struct BvkCommand* command = bvk_batch_push(batch, BVK_DRAW);
+	if (command == null) { return bvk_record_failed(batch, error); }
+	command->u.draw.count = vertexCount;
+	command->u.draw.instances = instanceCount;
+	command->u.draw.first = firstVertex;
+	command->u.draw.firstInstance = firstInstance;
+	return bvk_capture(batch, pipeline, arguments, &command->u.draw.bindings, error);
+}
+
+@noThrow
+bool bvk_batch_draw_indexed(struct BtrcGpuBatch* batch, struct BtrcGpuPipeline* pipeline, const struct BtrcGpuArguments* arguments, uint32_t indexCount, uint32_t instanceCount, uint32_t firstIndex, int32_t baseVertex, uint32_t firstInstance, struct BtrcGpuError* error) {
+	struct BvkCommand* command = bvk_batch_push(batch, BVK_DRAW);
+	if (command == null) { return bvk_record_failed(batch, error); }
+	command->u.draw.indexed = true;
+	command->u.draw.count = indexCount;
+	command->u.draw.instances = instanceCount;
+	command->u.draw.first = firstIndex;
+	command->u.draw.baseVertex = baseVertex;
+	command->u.draw.firstInstance = firstInstance;
+	return bvk_capture(batch, pipeline, arguments, &command->u.draw.bindings, error);
+}
+
+@noThrow
+bool bvk_batch_draw_indirect(struct BtrcGpuBatch* batch, struct BtrcGpuPipeline* pipeline, const struct BtrcGpuArguments* arguments, struct BtrcGpuBuffer* indirect, uint64_t offset, uint32_t drawCount, uint32_t stride, bool indexed, struct BtrcGpuError* error) {
+	struct BvkCommand* command = bvk_batch_push(batch, BVK_DRAW);
+	if (command == null || !bvk_reference_buffer(batch, indirect)) { return bvk_record_failed(batch, error); }
+	command->u.draw.indexed = indexed;
+	command->u.draw.indirect = indirect;
+	command->u.draw.offset = offset;
+	command->u.draw.drawCount = drawCount;
+	command->u.draw.stride = stride;
+	return bvk_capture(batch, pipeline, arguments, &command->u.draw.bindings, error);
+}
+
+// Capture only the rectangles that fit the fixed command payload.
+@noThrow @realtime
+uint32_t bvk_copy_damage(Span<struct BtrcGpuDamageRect> target, Span<const struct BtrcGpuDamageRect> source) {
+	size_t count = source.length < target.length ? source.length : target.length;
+	for (size_t i = 0; i < count; i++) { target[i] = source[i]; }
+	return (uint32_t)count;
+}
+
+@noThrow
+bool bvk_batch_present_damaged(struct BtrcGpuBatch* batch, struct BtrcGpuSurface* surface, const struct BtrcGpuDamageRect* rects, uint32_t rectCount, struct BtrcGpuError* error) {
+	if (!surface->holding) {
+		bvk_batch_error(error, BTRC_GPU_INVALID_ARGUMENT, "Vulkan: the surface has no acquired frame to present");
+		return false;
+	}
+	struct BvkCommand* command = bvk_batch_push(batch, BVK_PRESENT);
+	if (command == null || !bvk_reference_texture(batch, surface->images[surface->current])) { return bvk_record_failed(batch, error); }
+	command->u.present.surface = surface;
+	command->u.present.damageCount = rects == null ? 0U
+		: bvk_copy_damage(Span(command->u.present.damage), Span(rects, (size_t)rectCount));
+	return true;
+}
+
+@noThrow
+bool bvk_batch_present(struct BtrcGpuBatch* batch, struct BtrcGpuSurface* surface, struct BtrcGpuError* error) {
+	return bvk_batch_present_damaged(batch, surface, null, 0U, error);
+}
+
+
+// The device's encoder, its scratch arrays emptied for `batch`.
+@noThrow
+struct BvkEncoder* bvk_encoder_take(struct BtrcGpuDevice* device, struct BtrcGpuBatch* batch) {
+	struct BvkEncoder* encoder = device->encoder;
+	if (encoder == null) {
+		encoder = (struct BvkEncoder*)calloc(1, sizeof(struct BvkEncoder));
+		if (encoder == null) { return null; }
+		device->encoder = encoder;
+	}
+	encoder->batch = batch;
+	encoder->device = device;
+	encoder->commands = null;
+	encoder->pendingBufferCount = 0;
+	encoder->pendingImageCount = 0;
+	encoder->bufferBarrierCount = 0;
+	encoder->imageBarrierCount = 0;
+	encoder->sourceStages = 0;
+	encoder->destinationStages = 0;
+	encoder->writtenCount = 0;
+	encoder->waitCount = 0;
+	encoder->presentCount = 0;
+	encoder->width = 0;
+	encoder->height = 0;
+	encoder->resolveMask = 0;
+	encoder->exhausted = false;
+	return encoder;
+}
+
+@noThrow
+void bvk_encoder_free(struct BvkEncoder* encoder) {
+	if (encoder == null) { return; }
+	free(encoder->pendingBuffers);
+	free(encoder->pendingImages);
+	free(encoder->bufferBarriers);
+	free(encoder->imageBarriers);
+	free((void*)encoder->written);
+	free((void*)encoder->waits);
+	free(encoder->presents);
+	free(encoder->semaphores);
+	free(encoder->semaphoreValues);
+	free(encoder->waitStages);
+	free(encoder);
+}
+
+@noThrow
+void bvk_batch_note_readback_range(struct BtrcGpuBatch* batch, struct BtrcGpuBuffer* buffer, uint64_t offset, uint64_t size) {
+	if (batch == null || buffer == null || !bvk_mirrored(buffer) || offset > buffer->size) { return; }
+	if (size > buffer->size - offset) { size = buffer->size - offset; }
+	if (!bvk_batch_reference(batch, &buffer->object)) { return; }
+	struct BvkReadbackHint* grown = (struct BvkReadbackHint*)bvk_grow((void*)batch->readbackHints, &batch->readbackHintCapacity, batch->readbackHintCount + 1U, sizeof(struct BvkReadbackHint));
+	if (grown == null) {
+		batch->exhausted = true;
+		return;
+	}
+	batch->readbackHints = grown;
+	struct BvkReadbackHint* hint = &grown[batch->readbackHintCount];
+	hint->buffer = buffer;
+	hint->offset = offset;
+	hint->size = size;
+	batch->readbackHintCount++;
+}
+
+// Declares a use of `buffer` (and optionally a written byte subrange
+// `[offset, offset + size)`) by the command about to be encoded. Uses of the
+// same buffer before `bvk_flush` coalesce so every role sees the buffer's prior
+// writes and a read role never overwrites a write role.
+@noThrow
+void bvk_use_buffer_range(struct BvkEncoder* encoder, struct BtrcGpuBuffer* buffer, uint32_t stages, uint32_t access, uint64_t offset, uint64_t size) {
+	uint32_t writeAccess = access & bvk_write_access();
+	uint32_t readAccess = access & (uint32_t)~bvk_write_access();
+	if (writeAccess != 0 && bvk_mirrored(buffer)) {
+		if (!buffer->written) {
+			struct BtrcGpuBuffer** grown = (struct BtrcGpuBuffer**)bvk_grow((void*)encoder->written, &encoder->writtenCapacity, encoder->writtenCount + 1, sizeof(struct BtrcGpuBuffer*));
+			if (grown == null) {
+				encoder->exhausted = true;
+				return;
+			}
+			encoder->written = grown;
+			encoder->written[encoder->writtenCount] = buffer;
+			encoder->writtenCount++;
+			buffer->written = true;
+			buffer->writtenBegin = (~(uint64_t)0);
+			buffer->writtenEnd = 0U;
+		}
+		if (offset < buffer->size && size > 0U) {
+			uint64_t end = size > buffer->size - offset ? buffer->size : offset + size;
+			if (offset < buffer->writtenBegin) { buffer->writtenBegin = offset; }
+			if (end > buffer->writtenEnd) { buffer->writtenEnd = end; }
+		}
+	}
+	struct BvkPendingBuffer* entry = null;
+	for (uint32_t index = 0; index < encoder->pendingBufferCount; index++) {
+		if (encoder->pendingBuffers[index].buffer == buffer) {
+			entry = &encoder->pendingBuffers[index];
+			break;
+		}
+	}
+	if (entry == null) {
+		struct BvkPendingBuffer* grown = (struct BvkPendingBuffer*)bvk_grow((void*)encoder->pendingBuffers, &encoder->pendingBufferCapacity, encoder->pendingBufferCount + 1, sizeof(struct BvkPendingBuffer));
+		if (grown == null) {
+			encoder->exhausted = true;
+			return;
+		}
+		encoder->pendingBuffers = grown;
+		entry = &encoder->pendingBuffers[encoder->pendingBufferCount];
+		encoder->pendingBufferCount++;
+		memset(entry, 0, sizeof(struct BvkPendingBuffer));
+		entry->buffer = buffer;
+	}
+	if (writeAccess != 0) {
+		entry->writeStages |= stages;
+		entry->writeAccess |= writeAccess;
+	}
+	if (readAccess != 0) {
+		entry->readStages |= stages;
+		entry->readAccess |= readAccess;
+	}
+}
+
+@noThrow
+void bvk_use_buffer(struct BvkEncoder* encoder, struct BtrcGpuBuffer* buffer, uint32_t stages, uint32_t access) {
+	bvk_use_buffer_range(encoder, buffer, stages, access, 0U, buffer->size);
+}
+
+// The first submission to touch an acquired swapchain image waits for it.
+@noThrow
+void bvk_note_surface(struct BvkEncoder* encoder, struct BtrcGpuSurface* surface) {
+	if (!surface->waitPending) { return; }
+	for (uint32_t index = 0; index < encoder->waitCount; index++) {
+		if (encoder->waits[index] == surface) { return; }
+	}
+	struct BtrcGpuSurface** grown = (struct BtrcGpuSurface**)bvk_grow((void*)encoder->waits, &encoder->waitCapacity, encoder->waitCount + 1, sizeof(struct BtrcGpuSurface*));
+	if (grown == null) {
+		encoder->exhausted = true;
+		return;
+	}
+	encoder->waits = grown;
+	encoder->waits[encoder->waitCount] = surface;
+	encoder->waitCount++;
+}
+
+// Declares a use of a range of texture subresources by the command about to be
+// encoded. Uses of the same subresource and layout coalesce before `bvk_flush`.
+@noThrow
+void bvk_use_image(struct BvkEncoder* encoder, struct BtrcGpuTexture* texture, uint32_t mip, uint32_t mipCount, uint32_t layer, uint32_t layerCount, uint32_t layout, uint32_t stages, uint32_t access) {
+	if (texture->surface != null) { bvk_note_surface(encoder, texture->surface); }
+	uint32_t writeAccess = access & bvk_write_access();
+	uint32_t readAccess = access & (uint32_t)~bvk_write_access();
+	for (uint32_t level = mip; level < mip + mipCount && level < texture->mips; level++) {
+		for (uint32_t slice = layer; slice < layer + layerCount && slice < texture->layers; slice++) {
+			struct BvkPendingImage* entry = null;
+			for (uint32_t index = 0; index < encoder->pendingImageCount; index++) {
+				struct BvkPendingImage* candidate = &encoder->pendingImages[index];
+				if (candidate->texture == texture && candidate->level == level && candidate->slice == slice && candidate->layout == layout) {
+					entry = candidate;
+					break;
+				}
+			}
+			if (entry == null) {
+				struct BvkPendingImage* grown = (struct BvkPendingImage*)bvk_grow((void*)encoder->pendingImages, &encoder->pendingImageCapacity, encoder->pendingImageCount + 1, sizeof(struct BvkPendingImage));
+				if (grown == null) {
+					encoder->exhausted = true;
+					return;
+				}
+				encoder->pendingImages = grown;
+				entry = &encoder->pendingImages[encoder->pendingImageCount];
+				encoder->pendingImageCount++;
+				memset(entry, 0, sizeof(struct BvkPendingImage));
+				entry->texture = texture;
+				entry->level = level;
+				entry->slice = slice;
+				entry->layout = layout;
+			}
+			if (writeAccess != 0) {
+				entry->writeStages |= stages;
+				entry->writeAccess |= writeAccess;
+			}
+			if (readAccess != 0 || access == 0) {
+				entry->readStages |= stages;
+				entry->readAccess |= readAccess;
+			}
+		}
+	}
+}
+
+@noThrow
+void bvk_flush_buffer(struct BvkEncoder* encoder, const struct BvkPendingBuffer* pending) {
+	struct BtrcGpuBuffer* buffer = pending->buffer;
+	struct BvkUse* use = &buffer->use;
+	uint32_t nextStages = pending->writeStages | pending->readStages;
+	uint32_t nextAccess = pending->writeAccess | pending->readAccess;
+	bool writes = pending->writeAccess != 0;
+
+	if (use->waitStages == 0 && use->writeStages == 0) {
+		if (writes) {
+			use->writeStages = pending->writeStages;
+			use->writeAccess = pending->writeAccess;
+			use->waitStages = nextStages;
+			use->visibleStages = 0;
+			use->visibleAccess = 0;
+		} else {
+			use->waitStages = pending->readStages;
+			use->visibleStages = pending->readStages;
+			use->visibleAccess = pending->readAccess;
+		}
+		return;
+	}
+
+	if (!writes) {
+		if (use->writeStages == 0) {
+			use->waitStages |= pending->readStages;
+			use->visibleStages |= pending->readStages;
+			use->visibleAccess |= pending->readAccess;
+			return;
+		}
+		bool covered = (use->visibleStages & pending->readStages) == pending->readStages
+			&& (use->visibleAccess & pending->readAccess) == pending->readAccess;
+		if (covered) { return; }
+		if (!bvk_emit_buffer(encoder, buffer, use->writeAccess, pending->readAccess)) { encoder->exhausted = true; return; }
+		encoder->sourceStages |= use->writeStages;
+		encoder->destinationStages |= pending->readStages;
+		use->waitStages |= pending->readStages;
+		use->visibleStages |= pending->readStages;
+		use->visibleAccess |= pending->readAccess;
+		return;
+	}
+
+	if (use->writeAccess != 0) {
+		if (!bvk_emit_buffer(encoder, buffer, use->writeAccess, nextAccess)) { encoder->exhausted = true; return; }
+		encoder->sourceStages |= use->waitStages | use->writeStages;
+		encoder->destinationStages |= nextStages;
+	} else {
+		// Pure write-after-read: an execution dependency is sufficient.
+		encoder->sourceStages |= use->waitStages;
+		encoder->destinationStages |= pending->writeStages;
+	}
+	use->writeStages = pending->writeStages;
+	use->writeAccess = pending->writeAccess;
+	use->waitStages = nextStages;
+	use->visibleStages = 0;
+	use->visibleAccess = 0;
+}
+
+@noThrow
+void bvk_flush_image(struct BvkEncoder* encoder, const struct BvkPendingImage* pending) {
+	struct BtrcGpuTexture* texture = pending->texture;
+	struct BvkImageUse* use = &texture->uses[pending->level * texture->layers + pending->slice];
+	uint32_t nextStages = pending->writeStages | pending->readStages;
+	uint32_t nextAccess = pending->writeAccess | pending->readAccess;
+	bool writes = pending->writeAccess != 0;
+	// An imported DMA-BUF's first use takes it over from its producer,
+	// which makes the producer's writes visible; the barrier is needed even
+	// where the layout stays.
+	bool acquire = texture->foreignOwned;
+	bool layoutChanged = use->layout != pending->layout || acquire;
+
+	if (!layoutChanged && !writes) {
+		if (use->syncStages == 0) {
+			use->waitStages |= pending->readStages;
+			use->visibleStages |= pending->readStages;
+			use->visibleAccess |= pending->readAccess;
+			return;
+		}
+		bool covered = pending->readAccess != 0
+			&& (use->visibleStages & pending->readStages) == pending->readStages
+			&& (use->visibleAccess & pending->readAccess) == pending->readAccess;
+		if (covered) { return; }
+		if (!bvk_emit_image(encoder, pending, use->layout, use->writeAccess, pending->readAccess, false)) { encoder->exhausted = true; return; }
+		encoder->sourceStages |= use->syncStages;
+		encoder->destinationStages |= pending->readStages;
+		use->waitStages |= pending->readStages;
+		use->visibleStages |= pending->readStages;
+		use->visibleAccess |= pending->readAccess;
+		return;
+	}
+
+	if (!bvk_emit_image(encoder, pending, use->layout, use->writeAccess, nextAccess, acquire)) { encoder->exhausted = true; return; }
+	uint32_t srcStages = use->waitStages | use->syncStages;
+	if (srcStages == 0U) { srcStages = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT; }
+	encoder->sourceStages |= srcStages;
+	encoder->destinationStages |= nextStages;
+	texture->foreignOwned = false;
+	use->layout = pending->layout;
+	if (writes) {
+		use->syncStages = pending->writeStages;
+		use->writeAccess = pending->writeAccess;
+		use->waitStages = nextStages;
+		use->visibleStages = 0;
+		use->visibleAccess = 0;
+	} else {
+		// Read-only layout transition (or present): later reads in other stages
+		// chain after `nextStages` to wait for the layout transition and gain
+		// visibility of its writes.
+		use->syncStages = nextStages;
+		use->writeAccess = 0;
+		use->waitStages = nextStages;
+		use->visibleStages = pending->readAccess != 0 ? pending->readStages : 0;
+		use->visibleAccess = pending->readAccess;
+	}
+}
+
+// Resolves the command's gathered uses against prior committed state and puts
+// the resulting pipeline barrier before the command about to be encoded.
+@noThrow
+void bvk_flush(struct BvkEncoder* encoder) {
+	for (uint32_t index = 0; index < encoder->pendingBufferCount; index++) { bvk_flush_buffer(encoder, &encoder->pendingBuffers[index]); }
+	for (uint32_t index = 0; index < encoder->pendingImageCount; index++) { bvk_flush_image(encoder, &encoder->pendingImages[index]); }
+	encoder->pendingBufferCount = 0;
+	encoder->pendingImageCount = 0;
+	if (encoder->sourceStages == 0 && encoder->bufferBarrierCount == 0 && encoder->imageBarrierCount == 0) { return; }
+	bvk_emit_barriers(encoder);
+	encoder->bufferBarrierCount = 0;
+	encoder->imageBarrierCount = 0;
+	encoder->sourceStages = 0;
+	encoder->destinationStages = 0;
+}
+
+@noThrow
+uint32_t bvk_pipeline_stage(uint32_t stage) {
+	if (stage == BTRC_GPU_STAGE_VERTEX) { return VK_PIPELINE_STAGE_VERTEX_SHADER_BIT; }
+	if (stage == BTRC_GPU_STAGE_GEOMETRY) { return VK_PIPELINE_STAGE_GEOMETRY_SHADER_BIT; }
+	if (stage == BTRC_GPU_STAGE_PIXEL) { return VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT; }
+	return VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+}
+
+// The resource an argument pack binds to one slot of one stage.
+@noThrow
+const struct BtrcGpuBoundResource* bvk_bound(const struct BvkBindings* bindings, uint32_t stage, uint32_t slot) {
+	for (uint32_t index = 0; index < bindings->resourceCount; index++) {
+		if (bindings->resources[index].slot == slot && bindings->resources[index].stage == stage) { return &bindings->resources[index]; }
+	}
+	return null;
+}
+
+// Declares every use an argument pack's shaders make of its resources: the
+// access of each binding is the one its descriptor row states.
+@noThrow
+void bvk_use_bindings(struct BvkEncoder* encoder, const struct BvkBindings* bindings) {
+	for (uint32_t index = 0; index < bindings->pipeline->stageCount; index++) {
+		const struct BtrcGpuShaderDescriptor* shader = bindings->pipeline->shaders[index];
+		uint32_t stages = bvk_pipeline_stage(shader->stage);
+		for (uint32_t row = 0; row < shader->bindingCount; row++) {
+			const struct BtrcGpuBindingDescriptor* binding = &shader->bindings[row];
+			const struct BtrcGpuBoundResource* resource = bvk_bound(bindings, shader->stage, binding->slot);
+			if (resource == null) { continue; }
+			uint32_t access = VK_ACCESS_SHADER_READ_BIT;
+			if (binding->access == BTRC_GPU_ACCESS_WRITE) { access = VK_ACCESS_SHADER_WRITE_BIT; }
+			if (binding->access == BTRC_GPU_ACCESS_READ_WRITE) { access = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT; }
+			if (binding->kind == BTRC_GPU_BINDING_BUFFER && resource->buffer != null) {
+				uint64_t span = resource->size != 0U ? resource->size : (resource->offset < resource->buffer->size ? resource->buffer->size - resource->offset : 0U);
+				bvk_use_buffer_range(encoder, resource->buffer, stages, access, resource->offset, span);
+			} else if ((binding->kind == BTRC_GPU_BINDING_TEXTURE || binding->kind == BTRC_GPU_BINDING_SAMPLED_TEXTURE) && resource->texture != null) {
+				struct BtrcGpuTexture* texture = resource->texture;
+				bvk_use_image(encoder, texture, 0, texture->mips, 0, texture->layers, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, stages, VK_ACCESS_SHADER_READ_BIT);
+			} else if (binding->kind == BTRC_GPU_BINDING_STORAGE_TEXTURE && resource->texture != null) {
+				struct BtrcGpuTexture* texture = resource->texture;
+				bvk_use_image(encoder, texture, 0, 1, 0, texture->layers, VK_IMAGE_LAYOUT_GENERAL, stages, access);
+			}
+		}
+	}
+}
+
+@noThrow
+uint64_t bvk_hash_u64(uint64_t hash, uint64_t value) {
+	hash ^= value;
+	hash *= (uint64_t)1099511628211ULL;
+	return hash;
+}
+
+@noThrow
+uint64_t bvk_descriptor_key_hash(uint64_t layoutId, uint32_t stage, const struct BvkDescriptorBindingKey* keys, uint32_t count) {
+	uint64_t hash = (uint64_t)14695981039346656037ULL;
+	hash = bvk_hash_u64(hash, layoutId);
+	hash = bvk_hash_u64(hash, stage);
+	hash = bvk_hash_u64(hash, count);
+	for (uint32_t index = 0; index < count; index++) {
+		hash = bvk_hash_u64(hash, ((uint64_t)keys[index].slot << 32) | (uint64_t)keys[index].kind);
+		hash = bvk_hash_u64(hash, keys[index].primary);
+		hash = bvk_hash_u64(hash, keys[index].secondary);
+		hash = bvk_hash_u64(hash, keys[index].range);
+	}
+	return hash;
+}
+
+@noThrow
+bool bvk_volume(const struct BtrcGpuTexture* texture) { return texture->descriptor.dimension == BTRC_GPU_TEXTURE_3D; }
+
+@noThrow
+void bvk_use_region(struct BvkEncoder* encoder, const struct BtrcGpuTextureRegion* region, uint32_t layout, uint32_t access) {
+	bool volume = bvk_volume(region->texture);
+	bvk_use_image(encoder, region->texture, region->mipLevel, 1, volume ? 0U : region->z, volume ? 1U : region->depth, layout, VK_PIPELINE_STAGE_TRANSFER_BIT, access);
+}
+
+@noThrow
+uint32_t bvk_mip_extent(uint32_t extent, uint32_t level) {
+	uint32_t reduced = extent >> level;
+	return reduced > 0 ? reduced : 1U;
+}
+
+@noThrow
+uint32_t bvk_attachment_layer(const struct BtrcGpuTexture* texture, uint32_t layer) { return bvk_volume(texture) ? 0U : layer; }
+
+@noThrow
+void bvk_use_color(struct BvkEncoder* encoder, struct BtrcGpuTexture* texture, uint32_t layer, uint32_t mip) {
+	const uint32_t access = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+	bvk_use_image(encoder, texture, mip, 1, bvk_attachment_layer(texture, layer), 1, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, access);
+}
+
+// Gather every draw before beginning a pass. Barriers cannot run inside it.
+@noThrow
+void bvk_pass_uses(struct BvkEncoder* encoder, uint32_t position) {
+	struct BtrcGpuBatch* batch = encoder->batch;
+	for (uint32_t index = position + 1; index < batch->commandCount && batch->commands[index].kind != BVK_RENDER_END; index++) {
+		const struct BvkCommand* command = &batch->commands[index];
+		if (command->kind == BVK_DRAW) {
+			bvk_use_bindings(encoder, &command->u.draw.bindings);
+			if (command->u.draw.indirect != null) { bvk_use_buffer(encoder, command->u.draw.indirect, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, VK_ACCESS_INDIRECT_COMMAND_READ_BIT); }
+		} else if (command->kind == BVK_SET_VERTEX_BUFFER && command->u.inputBuffer.buffer != null) {
+			bvk_use_buffer(encoder, command->u.inputBuffer.buffer, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT);
+		} else if (command->kind == BVK_SET_INDEX_BUFFER && command->u.inputBuffer.buffer != null) {
+			bvk_use_buffer(encoder, command->u.inputBuffer.buffer, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, VK_ACCESS_INDEX_READ_BIT);
+		} else if (command->kind == BVK_OCCLUSION_BEGIN) {
+			struct BtrcGpuOcclusionPool* pool = command->u.occlusion.pool;
+			uint32_t slot = command->u.occlusion.slot;
+			if (pool->dirtyReset[slot] != 0U || pool->written[slot] != 0U) {
+				bvk_reset_query(encoder, pool, slot, 1U);
+				pool->dirtyReset[slot] = 0U;
+				pool->written[slot] = 0U;
+			}
+		}
+	}
+}
+
+// Copies the host's changes to every mirrored SHARED buffer the batch
+// references to the device, before the batch's own commands.
+@noThrow
+void bvk_encode_uploads(struct BvkEncoder* encoder) {
+	struct BtrcGpuBatch* batch = encoder->batch;
+	uint64_t encoding = ++encoder->device->encodings;
+	for (uint32_t index = 0; index < batch->objectCount; index++) {
+		if (batch->objects[index]->kind != bvk_buffer_kind()) { continue; }
+		struct BtrcGpuBuffer* buffer = (struct BtrcGpuBuffer*)batch->objects[index];
+		if (!bvk_mirrored(buffer) || buffer->visited == encoding) { continue; }
+		buffer->visited = encoding;
+		if (buffer->dirtyEnd <= buffer->dirtyBegin) { continue; }
+		bvk_use_buffer(encoder, buffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+		bvk_flush(encoder);
+		bvk_copy_mirror(encoder, buffer, buffer->dirtyBegin, buffer->dirtyEnd - buffer->dirtyBegin, true);
+		buffer->dirtyBegin = 0;
+		buffer->dirtyEnd = 0;
+	}
+	// The upload itself is not a write the host needs back.
+	for (uint32_t index = 0; index < encoder->writtenCount; index++) {
+		encoder->written[index]->written = false;
+		encoder->written[index]->writtenBegin = (~(uint64_t)0);
+		encoder->written[index]->writtenEnd = 0U;
+	}
+	encoder->writtenCount = 0;
+}
+
+// Copies every mirrored SHARED buffer the batch wrote back to its mirror,
+// after the batch's own commands, respecting per-batch readback hints and
+// per-buffer readback limits so host-managed regions are never clobbered.
+@noThrow
+void bvk_encode_readbacks(struct BvkEncoder* encoder) {
+	struct BtrcGpuBatch* batch = encoder->batch;
+	uint64_t hintEncoding = ++encoder->device->encodings;
+	for (uint32_t index = 0; index < batch->readbackHintCount; index++) {
+		struct BvkReadbackHint* hint = &batch->readbackHints[index];
+		struct BtrcGpuBuffer* buffer = hint->buffer;
+		if (buffer == null || !bvk_mirrored(buffer)) { continue; }
+		buffer->readbackHinted = hintEncoding;
+		if (hint->size == 0U || hint->offset >= buffer->size) { continue; }
+		uint64_t length = hint->size > buffer->size - hint->offset ? buffer->size - hint->offset : hint->size;
+		bvk_use_buffer(encoder, buffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+		bvk_flush(encoder);
+		bvk_copy_mirror(encoder, buffer, hint->offset, length, false);
+	}
+	for (uint32_t index = 0; index < encoder->writtenCount; index++) {
+		struct BtrcGpuBuffer* buffer = encoder->written[index];
+		uint64_t begin = buffer->writtenBegin;
+		uint64_t end = buffer->writtenEnd;
+		buffer->written = false;
+		buffer->writtenBegin = (~(uint64_t)0);
+		buffer->writtenEnd = 0U;
+		if (buffer->readbackHinted == hintEncoding) { continue; }
+		if (end > buffer->readbackLimit) { end = buffer->readbackLimit; }
+		if (begin >= end) { continue; }
+		bvk_use_buffer(encoder, buffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+		bvk_flush(encoder);
+		bvk_copy_mirror(encoder, buffer, begin, end - begin, false);
+	}
+	encoder->writtenCount = 0;
+}
+
+// Never replace an in-flight descriptor. A full bucket falls back to the transient pool.
+@noThrow
+struct BvkDescriptorEntry* bvk_cache_slot(struct BtrcGpuDevice* device, struct BvkDescriptorEntry* entries, uint32_t ways,
+	uint64_t hash, uint64_t layoutId, const void* layout, uint32_t stage, const struct BvkDescriptorBindingKey* keys,
+	uint32_t keyCount, uint64_t submitValue, bool* hit) {
+	struct BvkDescriptorEntry* victim = null;
+	for (uint32_t way = 0; way < ways; way++) {
+		struct BvkDescriptorEntry* entry = &entries[way];
+		if (entry->used && entry->hash == hash && entry->layoutId == layoutId && entry->stage == stage
+			&& entry->bindingCount == keyCount
+			&& (keyCount == 0 || memcmp(entry->bindings, keys, (size_t)keyCount * sizeof(struct BvkDescriptorBindingKey)) == 0)) {
+			entry->lastValue = submitValue;
+			*hit = true;
+			return entry;
+		}
+		if (!entry->used) {
+			victim = entry;
+		} else if (victim == null && bvk_submission_complete(device, entry->lastValue)) {
+			victim = entry;
+		} else if (victim != null && victim->used && bvk_submission_complete(device, entry->lastValue)) {
+			// Prefer reusing a completed entry with the same set layout so
+			// no vkFreeDescriptorSets / vkAllocateDescriptorSets runs.
+			bool entrySame = bvk_same_layout(entry, layout);
+			bool victimSame = bvk_same_layout(victim, layout);
+			if ((entrySame && !victimSame) || (entrySame == victimSame && entry->lastValue < victim->lastValue)) {
+				victim = entry;
+			}
+		}
+	}
+	return victim;
+}
+
+@noThrow
+void bvk_retire_chunks(struct BtrcGpuBatch* batch) {
+	struct BtrcGpuDevice* device = batch->device;
+	if (batch->querySlot < bvk_query_capacity()) {
+		bvk_return_stamp(Span(device->queryFree), &device->queryFreeCount, batch->querySlot);
+		batch->querySlot = bvk_query_capacity();
+	}
+	if (device->pendingHead == batch) {
+		device->pendingHead = batch->next;
+		if (device->pendingHead == null) { device->pendingTail = null; }
+	}
+	while (batch->chunks != null) {
+		struct BvkChunk* chunk = batch->chunks;
+		batch->chunks = chunk->next;
+		chunk->used = 0;
+		chunk->next = device->freeChunks;
+		device->freeChunks = chunk;
+	}
+}
+
+@noThrow
+void bvk_drop_references(struct BtrcGpuBatch* batch) {
+	for (uint32_t index = 0; index < batch->objectCount; index++) { bvk_object_unuse(batch->objects[index]); }
+	batch->objectCount = 0;
+	batch->readbackHintCount = 0;
+	for (struct BvkArenaBlock* block = batch->arena; block != null; block = block->next) { block->used = 0; }
+	batch->arenaCurrent = batch->arena;
+}
+
+@noThrow
+void bvk_recycle_batch(struct BtrcGpuBatch* batch) {
+	struct BtrcGpuDevice* device = batch->device;
+	batch->commandCount = 0;
+	batch->value = 0;
+	batch->next = null;
+	batch->submittedToQueue = false;
+	batch->exhausted = false;
+	if (device->freeBatchCount >= bvk_batch_capacity()) {
+		bvk_batch_free(batch);
+		return;
+	}
+	batch->nextFree = device->freeBatches;
+	device->freeBatches = batch;
+	device->freeBatchCount++;
+}
+
+struct BvkTexelCopy {
+	uint32_t aspect;
+	uint32_t texel;
+};
+
+// The chosen plane determines both row stride and the range written back.
+@noThrow
+struct BvkTexelCopy bvk_texel_plan(const struct BtrcGpuTextureRegion* region, uint32_t texel) {
+	struct BvkTexelCopy copy = {};
+	copy.aspect = region->texture->aspect;
+	copy.texel = texel;
+	if ((copy.aspect & VK_IMAGE_ASPECT_STENCIL_BIT) != 0U && region->aspect == BTRC_GPU_ASPECT_STENCIL) {
+		copy.aspect = VK_IMAGE_ASPECT_STENCIL_BIT;
+		copy.texel = 1U;
+	} else if ((copy.aspect & VK_IMAGE_ASPECT_DEPTH_BIT) != 0U) {
+		copy.aspect = VK_IMAGE_ASPECT_DEPTH_BIT;
+		copy.texel = 4U;
+	}
+	return copy;
+}
+
+@noThrow
+uint64_t bvk_texel_copy_bytes(const struct BtrcGpuTexelLayout* layout, const struct BtrcGpuTextureRegion* region, uint32_t texel) {
+	uint64_t rowBytes = layout->bytesPerRow != 0U ? (uint64_t)layout->bytesPerRow : (uint64_t)region->width * (uint64_t)texel;
+	uint64_t rowsPerImage = layout->rowsPerImage != 0U ? (uint64_t)layout->rowsPerImage : (uint64_t)region->height;
+	uint64_t slices = region->depth > 0U ? (uint64_t)region->depth : 1U;
+	uint64_t height = region->height > 0U ? (uint64_t)region->height : 1U;
+	uint64_t lastRowBytes = (uint64_t)region->width * (uint64_t)texel;
+	return (slices - 1U) * rowsPerImage * rowBytes + (height - 1U) * rowBytes + lastRowBytes;
+}
+
+@noThrow
+void bvk_commit_waits(struct BvkEncoder* encoder, uint64_t value) {
+	for (uint32_t index = 0; index < encoder->waitCount; index++) {
+		struct BtrcGpuSurface* surface = encoder->waits[index];
+		surface->waitPending = false;
+		if (surface->acquireValues != null && surface->acquiredSlot < surface->semaphoreCount) {
+			surface->acquireValues[surface->acquiredSlot] = value;
+		}
+	}
+}
+
+@noThrow @realtime
+bool bvk_clip_damage(struct BtrcGpuDamageRect* rect, uint32_t width, uint32_t height) {
+	if (rect->width == 0U || rect->height == 0U || rect->x >= width || rect->y >= height) { return false; }
+	if (rect->width > width - rect->x) { rect->width = width - rect->x; }
+	if (rect->height > height - rect->y) { rect->height = height - rect->y; }
+	return true;
+}
+
+// Only a successful presentation advances the serial used to derive buffer age.
+@noThrow
+bool bvk_presented(struct BtrcGpuSurface* surface, int result) {
+	if (result == VK_SUBOPTIMAL_KHR || result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_ERROR_SURFACE_LOST_KHR) {
+		surface->outdated = true;
+	}
+	if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) { return false; }
+	surface->presentSerial++;
+	if (surface->imagePresentSerial != null && surface->current < surface->imageCount) {
+		surface->imagePresentSerial[surface->current] = surface->presentSerial;
+	}
+	return true;
+}
+
+@noThrow
+uint64_t bvk_present_interval(struct BtrcGpuSurface* surface, uint64_t now) {
+	uint64_t previous = surface->lastPresentNs;
+	surface->lastPresentNs = now;
+	return previous != (uint64_t)0 && now >= previous ? now - previous : (uint64_t)0;
+}
+
+@noThrow
+void bvk_encode_mipmaps(struct BvkEncoder* encoder, struct BtrcGpuTexture* texture) {
+	uint32_t depth = bvk_volume(texture) ? texture->descriptor.depthOrLayers : 1U;
+	for (uint32_t level = 1; level < texture->mips; level++) {
+		bvk_use_image(encoder, texture, level - 1, 1, 0, texture->layers, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+		bvk_use_image(encoder, texture, level, 1, 0, texture->layers, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+		bvk_flush(encoder);
+		bvk_emit_blit(encoder, texture, level, depth);
+	}
+}
+
+// A release makes the final write available to the next owner. An acquire
+// establishes the dependency for all stages that can use a shared texture.
+@noThrow
+void bvk_share_barrier(struct BvkEncoder* encoder, struct BtrcGpuTexture* texture, bool relinquish) {
+	if (texture->foreignOwned == relinquish) { return; }
+	struct BvkImageUse* use = &texture->uses[0];
+	uint32_t after = 0U;
+	if (relinquish) {
+		uint32_t before = use->waitStages | use->syncStages;
+		if (before == 0U) { before = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT; }
+		bvk_emit_share(encoder, texture, true, before, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, use->writeAccess, 0U);
+	} else {
+		after = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+			| VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+		if ((encoder->device->info.features & BTRC_GPU_FEATURE_GEOMETRY) != 0U) { after |= VK_PIPELINE_STAGE_GEOMETRY_SHADER_BIT; }
+		uint32_t access = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
+			| VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+		bvk_emit_share(encoder, texture, false, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, after, 0U, access);
+	}
+	use->layout = VK_IMAGE_LAYOUT_GENERAL;
+	use->syncStages = after;
+	use->writeAccess = 0U;
+	use->waitStages = after;
+	use->visibleStages = 0U;
+	use->visibleAccess = 0U;
+	texture->foreignOwned = relinquish;
+}
+
+@noThrow
+bool bvk_encode_draw(struct BvkEncoder* encoder, const struct BvkCommand* command, struct BtrcGpuError* error) {
+	struct BtrcGpuDevice* device = encoder->device;
+	if (!bvk_bind(encoder, &command->u.draw.bindings, error)) { return false; }
+	if (command->u.draw.indirect == null) {
+		if (command->u.draw.indexed) {
+			bvk_emit_draw_indexed(encoder, command);
+		} else {
+			bvk_emit_draw(encoder, command);
+		}
+		return true;
+	}
+	// Without multiDrawIndirect each draw of the buffer is its own command.
+	uint32_t calls = device->multiDrawIndirect ? 1U : command->u.draw.drawCount;
+	uint32_t each = device->multiDrawIndirect ? command->u.draw.drawCount : 1U;
+	for (uint32_t call = 0; call < calls; call++) {
+		uint64_t offset = command->u.draw.offset + (uint64_t)call * command->u.draw.stride;
+		if (command->u.draw.indexed) {
+			bvk_emit_indexed_indirect(encoder, command, offset, each);
+		} else {
+			bvk_emit_draw_indirect(encoder, command, offset, each);
+		}
+	}
+	return true;
+}
+
+@noThrow
+bool bvk_encode_command(struct BvkEncoder* encoder, uint32_t position, struct BtrcGpuError* error) {
+	struct BtrcGpuDevice* device = encoder->device;
+	const struct BvkCommand* command = &encoder->batch->commands[position];
+	switch (command->kind) {
+		case BVK_DISPATCH: {
+			bvk_use_bindings(encoder, &command->u.dispatch.bindings);
+			if (command->u.dispatch.indirect != null) { bvk_use_buffer(encoder, command->u.dispatch.indirect, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, VK_ACCESS_INDIRECT_COMMAND_READ_BIT); }
+			bvk_flush(encoder);
+			if (!bvk_bind(encoder, &command->u.dispatch.bindings, error)) { return false; }
+			if (command->u.dispatch.indirect != null) {
+				bvk_emit_dispatch_indirect(encoder, command);
+			} else {
+				bvk_emit_dispatch(encoder, command);
+			}
+			return true;
+		}
+		case BVK_COPY_BUFFER: {
+			bvk_use_buffer(encoder, command->u.copyBuffer.source, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+			bvk_use_buffer_range(encoder, command->u.copyBuffer.destination, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+				command->u.copyBuffer.destinationOffset, command->u.copyBuffer.size);
+			bvk_flush(encoder);
+			bvk_emit_copy_buffer(encoder, command);
+			return true;
+		}
+		case BVK_COPY_TEXTURE: {
+			const struct BtrcGpuTextureRegion* source = &command->u.copyTexture.source;
+			const struct BtrcGpuTextureRegion* destination = &command->u.copyTexture.destination;
+			bvk_use_region(encoder, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_TRANSFER_READ_BIT);
+			bvk_use_region(encoder, destination, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT);
+			bvk_flush(encoder);
+			bvk_emit_copy_image(encoder, source, destination);
+			return true;
+		}
+		case BVK_COPY_BUFFER_TO_TEXTURE: {
+			const struct BtrcGpuTextureRegion* region = &command->u.copyTexels.region;
+			struct BvkTexelCopy plan = bvk_texel_plan(region, bvk_texel_width(region->texture->descriptor.format));
+			bvk_use_buffer(encoder, command->u.copyTexels.buffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+			bvk_use_region(encoder, region, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT);
+			bvk_flush(encoder);
+			bvk_emit_texels(encoder, command, &plan, true);
+			return true;
+		}
+		case BVK_COPY_TEXTURE_TO_BUFFER: {
+			const struct BtrcGpuTextureRegion* region = &command->u.copyTexels.region;
+			struct BvkTexelCopy plan = bvk_texel_plan(region, bvk_texel_width(region->texture->descriptor.format));
+			bvk_use_region(encoder, region, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_TRANSFER_READ_BIT);
+			bvk_use_buffer_range(encoder, command->u.copyTexels.buffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+				command->u.copyTexels.layout.offset, bvk_texel_copy_bytes(&command->u.copyTexels.layout, region, plan.texel));
+			bvk_flush(encoder);
+			bvk_emit_texels(encoder, command, &plan, false);
+			return true;
+		}
+		case BVK_GENERATE_MIPMAPS:
+			bvk_encode_mipmaps(encoder, command->u.mipmaps);
+			return true;
+		case BVK_RENDER_BEGIN:
+			return bvk_encode_render_begin(encoder, position, error);
+		case BVK_RENDER_END:
+			bvk_emit_end_render_pass(encoder);
+			encoder->width = 0U;
+			encoder->height = 0U;
+			return true;
+		case BVK_SET_VIEWPORT: {
+			// Only width must be strictly positive (VUID-VkViewport-width-01770).
+			float width = command->u.viewport.width == 0.0F ? bvk_min_width() : command->u.viewport.width;
+			bvk_emit_viewport(encoder, command, width);
+			return true;
+		}
+		case BVK_SET_SCISSOR: {
+			uint32_t sx = command->u.scissor.x;
+			uint32_t sy = command->u.scissor.y;
+			uint32_t sw = command->u.scissor.width;
+			uint32_t sh = command->u.scissor.height;
+			if (encoder->width > 0U && encoder->height > 0U) {
+				if (sx >= encoder->width || sy >= encoder->height) {
+					sx = 0U;
+					sy = 0U;
+					sw = 0U;
+					sh = 0U;
+				} else {
+					uint32_t maxW = encoder->width - sx;
+					uint32_t maxH = encoder->height - sy;
+					if (sw > maxW) { sw = maxW; }
+					if (sh > maxH) { sh = maxH; }
+				}
+			}
+			bvk_emit_scissor(encoder, sx, sy, sw, sh);
+			return true;
+		}
+		case BVK_SET_STENCIL_REFERENCE:
+			if (command->u.stencilReference.front == command->u.stencilReference.back) {
+				bvk_emit_stencil(encoder, VK_STENCIL_FACE_FRONT_AND_BACK, command->u.stencilReference.front);
+			} else {
+				bvk_emit_stencil(encoder, VK_STENCIL_FACE_FRONT_BIT, command->u.stencilReference.front);
+				bvk_emit_stencil(encoder, VK_STENCIL_FACE_BACK_BIT, command->u.stencilReference.back);
+			}
+			return true;
+		case BVK_SET_BLEND_CONSTANTS:
+			bvk_emit_set_blend_constants(encoder, command);
+			return true;
+		case BVK_OCCLUSION_RESET: {
+			struct BtrcGpuOcclusionPool* pool = command->u.occlusionReset.pool;
+			uint32_t first = command->u.occlusionReset.first;
+			uint32_t count = command->u.occlusionReset.count;
+			bvk_reset_query(encoder, pool, first, count);
+			memset(pool->dirtyReset + first, 0, (size_t)count);
+			memset(pool->written + first, 0, (size_t)count);
+			return true;
+		}
+		case BVK_OCCLUSION_BEGIN: {
+			uint32_t flags = (command->u.occlusion.precise && device->occlusionQueryPrecise) ? VK_QUERY_CONTROL_PRECISE_BIT : 0U;
+			bvk_emit_begin_query(encoder, command, flags);
+			return true;
+		}
+		case BVK_OCCLUSION_END:
+			bvk_emit_end_query(encoder, command);
+			command->u.occlusion.pool->written[command->u.occlusion.slot] = 1U;
+			return true;
+		case BVK_TEXTURE_SHARE:
+			bvk_share_barrier(encoder, command->u.share.texture, command->u.share.relinquish);
+			return true;
+		case BVK_SET_VERTEX_BUFFER: {
+			bvk_emit_vertex(encoder, command);
+			return true;
+		}
+		case BVK_SET_INDEX_BUFFER: {
+			uint32_t type = command->u.inputBuffer.format == BTRC_GPU_INDEX_UINT16 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
+			bvk_emit_index(encoder, command, type);
+			return true;
+		}
+		case BVK_DRAW:
+			return bvk_encode_draw(encoder, command, error);
+		case BVK_PRESENT: {
+			struct BtrcGpuSurface* surface = command->u.present.surface;
+			struct BtrcGpuTexture* texture = surface->images[surface->current];
+			bvk_use_image(encoder, texture, 0, 1, 0, 1, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0);
+			bvk_flush(encoder);
+			struct BvkPresentRequest* grown = (struct BvkPresentRequest*)bvk_grow(encoder->presents, &encoder->presentCapacity, encoder->presentCount + 1, sizeof(struct BvkPresentRequest));
+			if (grown == null) {
+				encoder->exhausted = true;
+				bvk_batch_error(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory tracking present surfaces");
+				return false;
+			}
+			encoder->presents = grown;
+			struct BvkPresentRequest* req = &encoder->presents[encoder->presentCount];
+			encoder->presentCount++;
+			req->surface = surface;
+			req->damageCount = bvk_copy_damage(Span(req->damage),
+				Span(command->u.present.damage, (size_t)command->u.present.damageCount));
+			return true;
+		}
+		default:
+			bvk_batch_error(error, BTRC_GPU_INTERNAL, "Vulkan: a batch holds an unknown command");
+			return false;
+	}
+}
+
+// A fence record from the device's pool, or a new one.
+@noThrow
+struct BtrcGpuFence* bvk_fence_take(struct BtrcGpuDevice* device) {
+	bvk_fence_lock(device);
+	struct BtrcGpuFence* fence = device->freeFences;
+	if (fence != null) {
+		device->freeFences = fence->nextFree;
+		device->freeFenceCount--;
+	}
+	bvk_fence_unlock(device);
+	if (fence == null) { fence = (struct BtrcGpuFence*)malloc(sizeof(struct BtrcGpuFence)); }
+	if (fence == null) { return null; }
+	memset(fence, 0, sizeof(struct BtrcGpuFence));
+	fence->device = device;
+	fence->querySlot = bvk_query_capacity();
+	bvk_init_fence(fence);
+	return fence;
+}
+
+// Returns a fence record to the pool. Any thread.
+@noThrow
+void bvk_fence_give(struct BtrcGpuFence* fence) {
+	if (fence == null || !bvk_last_fence_ref(fence)) { return; }
+	struct BtrcGpuDevice* device = fence->device;
+	bvk_fence_lock(device);
+	bool kept = device->freeFenceCount < bvk_batch_capacity();
+	if (kept) {
+		fence->nextFree = device->freeFences;
+		device->freeFences = fence;
+		device->freeFenceCount++;
+	}
+	bvk_fence_unlock(device);
+	if (!kept) { free(fence); }
+}
+
+// Batches retire in submission order. Save the duration and tell the next
+// batch where the overlap ends before allowing either query to be reused.
+@noThrow
+void bvk_save_timestamps(struct BtrcGpuBatch* batch) {
+	struct BtrcGpuFence* fence = batch->submission;
+	struct BtrcGpuDevice* device = batch->device;
+	uint64_t begin = 0;
+	uint64_t end = 0;
+	if (fence != null && bvk_read_stamps(device, fence->querySlot, fence->queryGeneration, &begin, &end)) {
+		uint64_t ns = bvk_elapsed(device, begin, end, device->lastStampEnd);
+		bvk_save_ns(fence, ns);
+		device->lastStampEnd = end;
+		if (batch->next != null && batch->next->submission != null) {
+			bvk_save_previous(batch->next->submission, end);
+		}
+	}
+}
+
+// Releases everything a batch holds and returns the record to the device for
+// the next batch_begin. Its staging chunks, descriptor pools and command set
+// go back to the device.
+@noThrow
+void bvk_batch_retire(struct BtrcGpuBatch* batch) {
+	struct BtrcGpuDevice* device = batch->device;
+	bvk_save_timestamps(batch);
+	bvk_retire_chunks(batch);
+	bvk_return_handles(batch);
+	bvk_drop_references(batch);
+	if (batch->submission != null) {
+		bvk_report_execution(batch->submission, bvk_lost(device));
+		bvk_fence_give(batch->submission);
+		batch->submission = null;
+	}
+	if (batch->sync != null) {
+		bvk_sync_release(device, batch->sync);
+		batch->sync = null;
+	}
+	bvk_recycle_batch(batch);
+}
+
+// Retires the submitted batches whose work has completed. Device thread.
+@noThrow
+void bvk_collect(struct BtrcGpuDevice* device) {
+	if (device->hasTimeline) {
+		uint64_t done = 0;
+		if (bvk_lost(device) || bvk_timeline_counter(device, &done) != VK_SUCCESS) { done = (~(uint64_t)0); }
+		while (device->pendingHead != null && device->pendingHead->value <= done) { bvk_batch_retire(device->pendingHead); }
+		return;
+	}
+	if (bvk_lost(device)) {
+		while (device->pendingHead != null) { bvk_batch_retire(device->pendingHead); }
+		return;
+	}
+	while (device->pendingHead != null) {
+		struct BtrcGpuBatch* batch = device->pendingHead;
+		if (batch->value <= bvk_completed(device) || batch->sync == null) {
+			bvk_batch_retire(batch);
+			continue;
+		}
+		int status = bvk_sync_status(device, batch->sync);
+		if (status == VK_SUCCESS) {
+			bvk_mark_completed(device, batch->value);
+			bvk_batch_retire(batch);
+		} else if (status == VK_NOT_READY) {
+			break;
+		} else {
+			if (status == VK_ERROR_DEVICE_LOST) { bvk_mark_lost(device); }
+			while (device->pendingHead != null) { bvk_batch_retire(device->pendingHead); }
+			break;
+		}
+	}
+}
+
+@noThrow
+void bvk_batch_discard(struct BtrcGpuBatch* batch) {
+	if (batch != null) { bvk_batch_retire(batch); }
+}
+
+// Frees the device's record pools and encoder scratch. After DestroyDevice:
+// none of these hold Vulkan objects.
+@noThrow
+void bvk_records_free(struct BtrcGpuDevice* device) {
+	while (device->freeBatches != null) {
+		struct BtrcGpuBatch* batch = device->freeBatches;
+		device->freeBatches = batch->nextFree;
+		bvk_batch_free(batch);
+	}
+	device->freeBatchCount = 0;
+	while (device->freeFences != null) {
+		struct BtrcGpuFence* fence = device->freeFences;
+		device->freeFences = fence->nextFree;
+		free(fence);
+	}
+	device->freeFenceCount = 0;
+	bvk_encoder_free(device->encoder);
+	device->encoder = null;
+}
+
+
+// A timeline reports a completed value, while a binary fence reports its
+// own state. A pending query must leave the telemetry sample unclaimed.
+@noThrow
+uint32_t bvk_poll_fence(struct BtrcGpuFence* fence) {
+	struct BtrcGpuDevice* device = fence->device;
+	if (bvk_lost(device)) {
+		bvk_report_execution(fence, true);
+		return BTRC_GPU_FENCE_FAILED;
+	}
+	int status = VK_SUCCESS;
+	if (device->hasTimeline) {
+		uint64_t done = 0;
+		status = bvk_timeline_counter(device, &done);
+		if (status == VK_SUCCESS && done < fence->value) { return BTRC_GPU_FENCE_PENDING; }
+	} else if (fence->sync != null && bvk_completed(device) < fence->value) {
+		status = bvk_sync_status(device, fence->sync);
+		if (status == VK_NOT_READY) { return BTRC_GPU_FENCE_PENDING; }
+		if (status == VK_SUCCESS) { bvk_mark_completed(device, fence->value); }
+	}
+	if (status != VK_SUCCESS) {
+		if (status == VK_ERROR_DEVICE_LOST) { bvk_mark_lost(device); }
+		btrcGpuTelemetryEmitError((int32_t)bvk_status(status));
+		bvk_report_execution(fence, true);
+		return BTRC_GPU_FENCE_FAILED;
+	}
+	bvk_report_execution(fence, false);
+	return BTRC_GPU_FENCE_SIGNALED;
+}
+
+@noThrow
+uint32_t bvk_wait_fence(struct BtrcGpuFence* fence, uint64_t timeoutNanoseconds, struct BtrcGpuError* error) {
+	uint32_t state = fence->device->hasTimeline
+		? bvk_wait_value(fence->device, fence->value, timeoutNanoseconds, error)
+		: bvk_wait_sync(fence->device, fence->sync, timeoutNanoseconds, error);
+	if (state != BTRC_GPU_FENCE_PENDING) {
+		bvk_report_execution(fence, state == BTRC_GPU_FENCE_FAILED);
+	}
+	return state;
+}
+
+@noThrow
+void bvk_fence_destroy(struct BtrcGpuFence* fence) {
+	if (fence == null) { return; }
+	if (fence->sync != null) { bvk_sync_release(fence->device, fence->sync); }
+	bvk_fence_give(fence);
+}
+
+// A user can observe completion before or after the batch retires. The first
+// reader saves the duration. If a query was recycled during the read, the
+// retiring batch already stored the result on this fence.
+@noThrow
+bool bvk_finished_gpu_time(struct BtrcGpuFence* fence, uint64_t* nanoseconds) {
+	uint64_t ns = bvk_elapsed_ns(fence);
+	if (ns == (~(uint64_t)0)) {
+		uint64_t begin = 0;
+		uint64_t end = 0;
+		if (bvk_read_stamps(fence->device, fence->querySlot, fence->queryGeneration, &begin, &end)) {
+			uint64_t unused = 0;
+			uint64_t previous = 0;
+			if (!bvk_read_stamps(fence->device, fence->previousSlot, fence->previousGeneration, &unused, &previous)) {
+				previous = bvk_previous_end(fence);
+			}
+			uint64_t measured = bvk_elapsed(fence->device, begin, end, previous);
+			ns = bvk_publish_ns(fence, measured);
+		} else {
+			ns = bvk_elapsed_ns(fence);
+		}
+	}
+	if (ns == (~(uint64_t)0)) { return false; }
+	*nanoseconds = (uint64_t)ns;
+	return true;
+}
+
+@noThrow
+bool bvk_fence_gpu_time(struct BtrcGpuFence* fence, uint64_t* nanoseconds) {
+	if (!bvk_submission_complete(fence->device, fence->value)) { return false; }
+	return bvk_finished_gpu_time(fence, nanoseconds);
+}
+
+@noThrow @realtime
+void bvk_return_stamp(Span<uint32_t> slots, uint32_t* count, uint32_t slot) {
+	slots[(size_t)(*count)] = slot;
+	*count += 1U;
+}
+
+@noThrow @realtime
+uint32_t bvk_take_stamp(Span<uint32_t> slots, uint32_t* count) {
+	*count -= 1U;
+	return slots[(size_t)(*count)];
+}
+
+@noThrow
+bool bvk_encode(struct BvkEncoder* encoder, struct BtrcGpuError* error) {
+	struct BtrcGpuBatch* batch = encoder->batch;
+	struct BtrcGpuDevice* device = encoder->device;
+	if (device->freeCommandSetCount > 0) {
+		device->freeCommandSetCount--;
+		batch->commandSet = device->freeCommandSets[device->freeCommandSetCount];
+	} else if (!bvk_create_commands(batch, error)) {
+		return false;
+	}
+	if (!bvk_begin_commands(encoder, error)) { return false; }
+	if (device->queryFreeCount > 0) {
+		batch->querySlot = bvk_take_stamp(Span(device->queryFree), &device->queryFreeCount);
+		bvk_start_stamp(encoder, batch->querySlot);
+	}
+	bvk_encode_uploads(encoder);
+	for (uint32_t position = 0; position < encoder->batch->commandCount; position++) {
+		if (!bvk_encode_command(encoder, position, error)) { return false; }
+	}
+	bvk_encode_readbacks(encoder);
+	bvk_host_barrier(encoder);
+	if (batch->querySlot < bvk_query_capacity()) { bvk_end_stamp(encoder, batch->querySlot); }
+	if (encoder->exhausted) {
+		bvk_batch_error(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory encoding a batch");
+		return false;
+	}
+	return bvk_end_commands(encoder, error);
+}
+
+// Native waits and signals occupy adjacent slices. Keep expanded arrays
+// with the encoder so the same submission mix needs no further allocations.
+@noThrow
+bool bvk_reserve_semaphores(struct BvkEncoder* encoder) {
+	uint32_t extra = encoder->device->hasTimeline ? 1U : 0U;
+	if (encoder->waitCount > ~0U - extra || encoder->presentCount > ~0U - extra - encoder->waitCount) { return false; }
+	uint32_t total = encoder->waitCount + encoder->presentCount + extra;
+	if (total <= bvk_inline_semaphores()) { return true; }
+	if (total > encoder->semaphoreCapacity) {
+		void* handles = bvk_grow(encoder->semaphores, &encoder->semaphoreCapacity, total, bvk_semaphore_width());
+		if (handles == null) { return false; }
+		encoder->semaphores = handles;
+	}
+	if (total > encoder->valueCapacity) {
+		uint64_t* values = (uint64_t*)bvk_grow(encoder->semaphoreValues, &encoder->valueCapacity, total, sizeof(uint64_t));
+		if (values == null) { return false; }
+		encoder->semaphoreValues = values;
+	}
+	if (encoder->waitCount > bvk_inline_semaphores() && encoder->waitCount > encoder->stageCapacity) {
+		uint32_t* stages = (uint32_t*)bvk_grow(encoder->waitStages, &encoder->stageCapacity, encoder->waitCount, sizeof(uint32_t));
+		if (stages == null) { return false; }
+		encoder->waitStages = stages;
+	}
+	return true;
+}
+
+@noThrow @realtime
+uint32_t bvk_compact_damage(Span<struct BtrcGpuDamageRect> damage, uint32_t count, uint32_t width, uint32_t height) {
+	size_t kept = 0;
+	for (size_t i = 0; i < damage.length && i < (size_t)count; i++) {
+		struct BtrcGpuDamageRect rect = damage[i];
+		if (!bvk_clip_damage(&rect, width, height)) { continue; }
+		damage[kept] = rect;
+		kept++;
+	}
+	return (uint32_t)kept;
+}
+
+@noThrow
+void bvk_present_frames(struct BvkEncoder* encoder) {
+	struct BtrcGpuDevice* device = encoder->device;
+	for (uint32_t i = 0U; i < encoder->presentCount; i++) {
+		struct BvkPresentRequest* request = &encoder->presents[i];
+		struct BtrcGpuSurface* surface = request->surface;
+		uint32_t count = device->incrementalPresent
+			? bvk_compact_damage(Span(request->damage), request->damageCount, surface->width, surface->height) : 0U;
+		int result = bvk_present_native(device, request, count);
+		if (result == VK_ERROR_DEVICE_LOST) { bvk_mark_lost(device); }
+		if (bvk_presented(surface, result)) {
+			if (btrcGpuTelemetryIsActive()) {
+				uint64_t now = bvk_now_ns();
+				btrcGpuTelemetryEmitPresent(now, bvk_present_interval(surface, now));
+			} else {
+				surface->lastPresentNs = 0;
+			}
+		} else if (result != VK_ERROR_OUT_OF_DATE_KHR) {
+			// After a resize, the next acquire reports the retry.
+			btrcGpuTelemetryEmitError((int32_t)bvk_status(result));
+		}
+		surface->holding = false;
+	}
+}
+
+@noThrow
+struct BtrcGpuFence* bvk_cancel_submit(struct BtrcGpuBatch* batch, struct BtrcGpuFence* fence) {
+	bvk_fence_give(fence);
+	bvk_batch_retire(batch);
+	return null;
+}
+
+@noThrow
+struct BtrcGpuFence* bvk_batch_submit(struct BtrcGpuBatch* batch, struct BtrcGpuError* error) {
+	struct BtrcGpuDevice* device = batch->device;
+	bvk_collect(device);
+	struct BtrcGpuFence* fence = batch->exhausted ? null : bvk_fence_take(device);
+	struct BvkEncoder* encoder = fence != null ? bvk_encoder_take(device, batch) : null;
+	if (encoder == null) {
+		bvk_batch_error(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory submitting a batch");
+		return bvk_cancel_submit(batch, fence);
+	}
+	if (!bvk_encode(encoder, error)) { return bvk_cancel_submit(batch, fence); }
+	uint64_t value = bvk_submitted(device) + (uint64_t)1;
+	if (!bvk_reserve_semaphores(encoder)) {
+		bvk_batch_error(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory allocating submission semaphores");
+		return bvk_cancel_submit(batch, fence);
+	}
+	struct BvkSync* sync = null;
+	if (!device->hasTimeline) {
+		sync = bvk_sync_take(device, value, error);
+		if (sync == null) { return bvk_cancel_submit(batch, fence); }
+	}
+	bool report = btrcGpuTelemetryIsActive();
+	if (!bvk_submit_native(encoder, sync, value, error)) {
+		if (report) { btrcGpuTelemetryEmitExecution(~(uint64_t)0, true); }
+		bvk_sync_release(device, sync);
+		return bvk_cancel_submit(batch, fence);
+	}
+	uint64_t generation = batch->querySlot < bvk_query_capacity() ? bvk_stamp_generation(device, batch->querySlot) : (uint64_t)0;
+	if (sync != null) {
+		sync->submitted = true;
+		bvk_fence_lock(device);
+		struct BvkSync* previous = device->lastSync;
+		device->lastSync = bvk_sync_retain(sync);
+		bvk_fence_unlock(device);
+		bvk_sync_release(device, previous);
+	}
+	bvk_store_submitted(device, value);
+	bvk_commit_waits(encoder, value);
+	bvk_present_frames(encoder);
+
+	// The batch and caller each keep a reference to the fence until
+	// retirement and destruction, which can occur in either order.
+	batch->value = value;
+	batch->sync = bvk_sync_retain(sync);
+	bvk_publish_fence(fence, report, device->lastStampEnd);
+	batch->submission = fence;
+	batch->submittedToQueue = true;
+	batch->next = null;
+	struct BtrcGpuFence* prior = device->pendingTail != null ? device->pendingTail->submission : null;
+	fence->previousSlot = prior != null ? prior->querySlot : bvk_query_capacity();
+	fence->previousGeneration = prior != null ? prior->queryGeneration : (uint64_t)0;
+	if (device->pendingTail != null) { device->pendingTail->next = batch; }
+	else { device->pendingHead = batch; }
+	device->pendingTail = batch;
+	fence->value = value;
+	fence->sync = sync;
+	fence->querySlot = batch->querySlot;
+	fence->queryGeneration = generation;
+	return fence;
+}
+
+@noThrow @realtime
+void bvk_clear_color(struct VkClearColorValue* clear, Span<const float> channels, uint32_t numeric) {
+	for (size_t i = 0; i < channels.length && i < (size_t)4; i++) {
+		if (numeric == 1U) { clear->uint32[i] = (uint32_t)channels[i]; }
+		else if (numeric == 2U) { clear->int32[i] = (int32_t)channels[i]; }
+		else { clear->float32[i] = channels[i]; }
+	}
+}
+
+// The attachment order must match the render pass key. All color targets
+// precede the resolve images, followed by the optional depth attachment.
+@noThrow
+bool bvk_encode_render_begin(struct BvkEncoder* encoder, uint32_t position, struct BtrcGpuError* error) {
+	struct BtrcGpuBatch* batch = encoder->batch;
+	const struct BtrcGpuRenderPassDescriptor* descriptor = batch->commands[position].u.pass;
+	const struct BtrcGpuDepthStencilAttachment* depth = &descriptor->depthStencil;
+
+	struct BvkRenderTargets targets;
+	memset(&targets.key, 0, sizeof(struct BvkPassKey));
+	memset(targets.clears, 0, sizeof(targets.clears));
+	targets.key.colorCount = descriptor->colorCount;
+	targets.key.samples = 1;
+	uint32_t count = 0;
+	uint32_t width = 0;
+	uint32_t height = 0;
+	uint32_t resolveMask = 0;
+	for (uint32_t index = 0; index < descriptor->colorCount; index++) {
+		const struct BtrcGpuColorAttachment* color = &descriptor->colors[index];
+		struct BtrcGpuTexture* texture = color->texture;
+		targets.key.colors[index] = texture->format;
+		targets.key.colorLoad[index] = (uint8_t)color->load;
+		targets.key.colorStore[index] = (uint8_t)color->store;
+		targets.key.resolve[index] = color->resolve != null ? 1 : 0;
+		if (color->resolve != null) { resolveMask |= 1U << index; }
+		targets.key.samples = texture->descriptor.sampleCount;
+		width = bvk_mip_extent(texture->descriptor.width, color->mipLevel);
+		height = bvk_mip_extent(texture->descriptor.height, color->mipLevel);
+		bvk_use_color(encoder, texture, color->layer, color->mipLevel);
+		if (!bvk_attach_view(&targets, count, texture, color->layer, color->mipLevel, error)) { return false; }
+		bvk_clear_color(&targets.clears[count].color, Span(color->clear), bvk_color_numeric(texture->descriptor.format));
+		count++;
+	}
+	for (uint32_t index = 0; index < descriptor->colorCount; index++) {
+		const struct BtrcGpuColorAttachment* color = &descriptor->colors[index];
+		if (color->resolve == null) { continue; }
+		// The resolve target takes the attachment's layer and level where it has them.
+		uint32_t layer = color->layer < color->resolve->descriptor.depthOrLayers ? color->layer : 0U;
+		uint32_t mip = color->mipLevel < color->resolve->mips ? color->mipLevel : 0U;
+		bvk_use_color(encoder, color->resolve, layer, mip);
+		if (!bvk_attach_view(&targets, count, color->resolve, layer, mip, error)) { return false; }
+		count++;
+	}
+	if (depth->texture != null) {
+		struct BtrcGpuTexture* texture = depth->texture;
+		targets.key.depth = texture->format;
+		targets.key.depthLoad = (uint8_t)depth->depthLoad;
+		targets.key.depthStore = (uint8_t)depth->depthStore;
+		targets.key.stencilLoad = (uint8_t)depth->stencilLoad;
+		targets.key.stencilStore = (uint8_t)depth->stencilStore;
+		targets.key.samples = texture->descriptor.sampleCount;
+		if (width == 0) {
+			width = texture->descriptor.width;
+			height = texture->descriptor.height;
+		}
+		const uint32_t stages = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+		const uint32_t access = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+		bvk_use_image(encoder, texture, 0, 1, 0, 1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, stages, access);
+		if (!bvk_attach_view(&targets, count, texture, 0, 0, error)) { return false; }
+		targets.clears[count].depthStencil.depth = depth->clearDepth;
+		targets.clears[count].depthStencil.stencil = depth->clearStencil;
+		count++;
+	}
+
+	bvk_pass_uses(encoder, position);
+	bvk_flush(encoder);
+
+	if (!bvk_emit_render_begin(encoder, &targets, count, width, height, error)) { return false; }
+	encoder->width = width;
+	encoder->height = height;
+	encoder->resolveMask = resolveMask;
+	return true;
+}
+
+// Reserve the free list once for the whole batch. A failed reset only
+// discards that pool. Other pools in the batch are still reusable.
+@noThrow
+void bvk_return_handles(struct BtrcGpuBatch* batch) {
+	struct BtrcGpuDevice* device = batch->device;
+	if (batch->descriptorPoolCount > 0) {
+		uint32_t needed = device->freeDescriptorPoolCount + batch->descriptorPoolCount;
+		void* pools = null;
+		if (needed >= batch->descriptorPoolCount) {
+			pools = bvk_grow(device->freeDescriptorPools, &device->freeDescriptorPoolCapacity, needed, bvk_descriptor_pool_width());
+			if (pools != null) { device->freeDescriptorPools = pools; }
+		}
+		for (uint32_t index = 0; index < batch->descriptorPoolCount; index++) {
+			if (bvk_recycle_descriptor_pool(batch, index, pools != null)) { device->freeDescriptorPoolCount++; }
+		}
+		batch->descriptorPoolCount = 0;
+	}
+	if (bvk_owns_commands(batch)) {
+		struct BvkCommandSet* grown = (struct BvkCommandSet*)bvk_grow(device->freeCommandSets, &device->freeCommandSetCapacity, device->freeCommandSetCount + 1U, sizeof(struct BvkCommandSet));
+		if (grown != null) { device->freeCommandSets = grown; }
+		if (grown != null && bvk_reset_commands(batch)) {
+			grown[device->freeCommandSetCount] = batch->commandSet;
+			device->freeCommandSetCount++;
+		} else {
+			bvk_destroy_commands(batch);
+		}
+		memset(&batch->commandSet, 0, sizeof(struct BvkCommandSet));
+	}
+	for (uint32_t index = 0; index < batch->framebufferCount; index++) { bvk_destroy_framebuffer(batch, index); }
+	batch->framebufferCount = 0;
+}
+
+// Only a full or fragmented pool warrants a second allocation attempt.
+@noThrow
+bool bvk_descriptor_set(struct BvkEncoder* encoder, struct BvkDescriptorRequest* request, struct BtrcGpuError* error) {
+	struct BtrcGpuBatch* batch = encoder->batch;
+	struct BtrcGpuDevice* device = encoder->device;
+	if (batch->descriptorPoolCount > 0) {
+		int32_t result = bvk_allocate_set(batch, request);
+		if (result == 0) { return true; }
+		if (result != VK_ERROR_OUT_OF_POOL_MEMORY && result != VK_ERROR_FRAGMENTED_POOL) {
+			return bvk_check_set(device, result, error);
+		}
+	}
+	void* grown = bvk_grow(batch->descriptorPools, &batch->descriptorPoolCapacity, batch->descriptorPoolCount + 1U, bvk_descriptor_pool_width());
+	if (grown == null) {
+		bvk_batch_error(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory taking a descriptor pool");
+		return false;
+	}
+	batch->descriptorPools = grown;
+	if (device->freeDescriptorPoolCount > 0) {
+		device->freeDescriptorPoolCount--;
+		bvk_take_pool(batch, device->freeDescriptorPoolCount);
+	} else if (!bvk_create_pool(batch, error)) {
+		return false;
+	}
+	batch->descriptorPoolCount++;
+	return bvk_check_set(device, bvk_allocate_set(batch, request), error);
+}

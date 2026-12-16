@@ -35,13 +35,13 @@ class TempoMaps {
 	// Rightmost change at or before the requested position. More than
 	// one authored change can round to the same sample. The last wins.
 	@realtime
-	private class int indexAt(struct TempoMapView map, double beat, long long frame, bool byFrame) {
-		if (map._points == null || map.count <= 0) { return -1; }
+	private class int indexAt(Span<const struct TempoSegment> points, double beat, long long frame, bool byFrame) {
+		if (points.isEmpty() || !points.isValid()) { return -1; }
 		int low = 0;
-		int high = map.count;
+		int high = (int)points.length;
 		for (int bits = 31; bits > 0 && low + 1 < high; bits--) {
 			int mid = low + ((high - low) >> 1);
-			bool before = byFrame ? map._points[mid].frame <= frame : map._points[mid].beat <= beat;
+			bool before = byFrame ? points[mid].frame <= frame : points[mid].beat <= beat;
 			if (before) { low = mid; }
 			else { high = mid; }
 		}
@@ -49,19 +49,23 @@ class TempoMaps {
 	}
 
 	@realtime
+	private class struct TempoSegment segment(struct TempoMapView map, double beat, long long frame, bool byFrame) {
+		struct TempoSegment empty = {};
+		if (map.count <= 0) { return empty; }
+		Span<const struct TempoSegment> points = Span(map._points, (size_t)map.count);
+		int index = TempoMaps.indexAt(points, beat, frame, byFrame);
+		if (index < 0) { return empty; }
+		return points[index];
+	}
+
+	@realtime
 	class struct TempoSegment tempoAtBeat(struct TempoMapView map, double beat) {
-		int index = TempoMaps.indexAt(map, beat, 0LL, false);
-		struct TempoSegment result = {};
-		if (index >= 0) { result = map._points[index]; }
-		return result;
+		return TempoMaps.segment(map, beat, 0LL, false);
 	}
 
 	@realtime
 	class struct TempoSegment tempoAtFrame(struct TempoMapView map, long long frame) {
-		int index = TempoMaps.indexAt(map, 0.0, frame, true);
-		struct TempoSegment result = {};
-		if (index >= 0) { result = map._points[index]; }
-		return result;
+		return TempoMaps.segment(map, 0.0, frame, true);
 	}
 
 	/// The prefix under one tempo. A change exactly at frame is already
@@ -69,9 +73,11 @@ class TempoMaps {
 	@realtime
 	class int framesUntilChange(struct TempoMapView map, long long frame, int limit) {
 		if (limit <= 0) { return 0; }
-		int index = TempoMaps.indexAt(map, 0.0, frame, true);
+		if (map.count <= 1) { return limit; }
+		Span<const struct TempoSegment> points = Span(map._points, (size_t)map.count);
+		int index = TempoMaps.indexAt(points, 0.0, frame, true);
 		if (index < 0 || index + 1 == map.count) { return limit; }
-		long long next = map._points[index + 1].frame;
+		long long next = points[index + 1].frame;
 		return frame <= next - (long long)limit ? limit : (int)(next - frame);
 	}
 
@@ -179,7 +185,7 @@ class TempoMap {
 	public void add(double beat, double bpm, int numerator = 4, int denominator = 4) {
 		if (self._remaining == 0) { throw "Tempo map is already complete"; }
 		if (!Math.isFinite(beat) || beat < 0.0 || !Math.isFinite(bpm) || bpm <= 0.0 || numerator <= 0 || denominator <= 0) { throw "Invalid tempo change"; }
-		var points = self._points.state();
+		var points = self._points.asSpan();
 		int index = self._count;
 		struct TempoSegment point = {};
 		if (index > 0) {

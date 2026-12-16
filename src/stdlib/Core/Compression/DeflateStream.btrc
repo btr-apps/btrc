@@ -233,60 +233,20 @@ class DeflateStream {
 		if (count < 0 || (count > 0 && (target == null || offset < 0 || count > target.length - offset))) {
 			throw "Invalid DEFLATE output span";
 		}
-		var win = self.window;
-		if (win == null) { throw "DEFLATE stream is closed"; }
-		int done = 0;
-		while (done < count) {
-			if (self.copyLength > 0) {
-				var n = self.copyLength < count - done ? self.copyLength : count - done;
-				var from = (self.cursor - self.copyDistance) & 32767;
-				var to = self.cursor;
-				for (int i = 0; i < n; i++) {
-					int value = win.get(from);
-					win.set(to, value);
-					target.set(offset + done + i, value);
-					from = (from + 1) & 32767;
-					to = (to + 1) & 32767;
-				}
-				self.cursor = to;
-				self.copyLength -= n;
-				self.produced += n;
-				done += n;
-			} else if (self.mode == 2) {
-				var symbol = self.symbol(self.lengths);
-				if (symbol < 256) {
-					win.set(self.cursor, symbol);
-					target.set(offset + done, symbol);
-					self.cursor = (self.cursor + 1) & 32767;
-					self.produced++;
-					done++;
-				} else if (symbol == 256) { self.mode = 0; }
-				else { self.match(symbol); }
-			} else if (self.mode == 1) {
-				if (self.stored == 0) {
-					self.mode = 0;
-					continue;
-				}
-				int value = self.take(8);
-				win.set(self.cursor, value);
-				target.set(offset + done, value);
-				self.cursor = (self.cursor + 1) & 32767;
-				self.stored--;
-				self.produced++;
-				done++;
-			} else {
-				if (self.last) { break; }
-				self.block();
-			}
+		if (count == 0) {
+			if (self.window == null) { throw "DEFLATE stream is closed"; }
+			return 0;
 		}
-		return done;
+		return self.readSome(target.asSpan().slice((size_t)offset, (size_t)count));
 	}
 
-	// Writes up to count bytes, returning fewer only on reaching the final block.
-	public int readSome(unsigned char* target, int count) {
-		if (count < 0 || (count > 0 && target == null)) { throw "Invalid DEFLATE output span"; }
+	// A short read means the final block ended before the destination filled.
+	public int readSome(Span<unsigned char> target) {
+		if (target.length > (size_t)2147483647) { throw "Invalid DEFLATE output span"; }
+		int count = (int)target.length;
 		var win = self.window;
 		if (win == null) { throw "DEFLATE stream is closed"; }
+		var history = win.asSpan();
 		int done = 0;
 		while (done < count) {
 			if (self.copyLength > 0) {
@@ -294,9 +254,9 @@ class DeflateStream {
 				var from = (self.cursor - self.copyDistance) & 32767;
 				var to = self.cursor;
 				for (int i = 0; i < n; i++) {
-					int value = win.get(from);
-					win.set(to, value);
-					target[done + i] = (unsigned char)value;
+					unsigned char value = history[from];
+					history[to] = value;
+					target[done + i] = value;
 					from = (from + 1) & 32767;
 					to = (to + 1) & 32767;
 				}
@@ -307,7 +267,7 @@ class DeflateStream {
 			} else if (self.mode == 2) {
 				var symbol = self.symbol(self.lengths);
 				if (symbol < 256) {
-					win.set(self.cursor, symbol);
+					history[self.cursor] = (unsigned char)symbol;
 					target[done] = (unsigned char)symbol;
 					self.cursor = (self.cursor + 1) & 32767;
 					self.produced++;
@@ -320,7 +280,7 @@ class DeflateStream {
 					continue;
 				}
 				int value = self.take(8);
-				win.set(self.cursor, value);
+				history[self.cursor] = (unsigned char)value;
 				target[done] = (unsigned char)value;
 				self.cursor = (self.cursor + 1) & 32767;
 				self.stored--;

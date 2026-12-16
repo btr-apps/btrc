@@ -125,6 +125,96 @@ void moveAdmission() {
 	StreamStore.close(cache);
 }
 
+// Register the replacement last so it is first in the cache's list.
+// A single decoder slot forces successive plans while the song is moving.
+void switchAtOffset(int pages, bool mixer) {
+	var cache = StreamStore.open(pages * PAGE_BYTES, pages * PAGE_BYTES, PAGE_FRAMES, 0.0);
+	var registrations = StreamRegistrations(cache);
+	var playing = StreamStore.groupOpen(cache, PAGE_FRAMES);
+	var song = registrations.open("playing", 6 * PAGE_FRAMES, 1);
+	var current = StreamStore.readerOpen(playing, song);
+	spans(playing, song, 0LL, 6 * PAGE_FRAMES);
+	if (mixer) { StreamBanks.setPlayhead(playing, 15LL, 1.0); }
+	else { StreamBanks.setPlayhead(playing, 12LL, 1.0, 12LL, 16LL); }
+	var opening = StreamStore.groupOpen(cache, PAGE_FRAMES);
+	var next = registrations.open("replacement", 6 * PAGE_FRAMES, 2);
+	var candidate = StreamStore.readerOpen(opening, next);
+	spans(opening, next, 0LL, 6 * PAGE_FRAMES);
+	var request = StreamingReservation();
+	request.window = StreamBanks.prefetchWindow(opening, 0LL, 0LL);
+	request.first = 48LL;
+	request.end = 64LL;
+	request.ahead = 80LL;
+	request.flag()->store(1u, MemoryOrder.RELEASE);
+	for (int i = 0; i < pages; i++) {
+		demand(StreamingPlanner.plan(cache, 1, null, request) == 1, "starved switch");
+		int slot = StreamPool.slot(cache, 0);
+		int decoder = i == 0 || i == 2 ? 1 : 2;
+		long long first = i == 0 ? 0LL : (i == 1 ? 48LL : (i == 2 ? 16LL : 64LL));
+		demand(StreamPool.jobDecoder(cache, slot) == decoder && StreamPool.jobStart(cache, slot) == first,
+			"idle page displaced playback or the requested move");
+		complete(cache, slot);
+		StreamingPlanner.published(request, &cache->slots[slot], PAGE_FRAMES);
+		demand(StreamingPlanner.admit(request) == (i >= 1), "wrong switch readiness");
+	}
+	demand(request.progress() == 1LL && StreamingPlanner.plan(cache, 1, null, request) == 0,
+		"speculative decode displaced the accepted switch");
+	float left[32];
+	float right[32];
+	int tail = pages > 2 ? 20 : 4;
+	demand(readFrames(current, 12LL, Span(left), Span(right), tail) == tail && left[tail - 1] == 111.0f + tail,
+		"audible track lost its continuation");
+	int lead = pages > 3 ? 32 : 16;
+	demand(readFrames(candidate, 48LL, Span(left), Span(right), lead) == lead && left[0] == 248.0f,
+		"candidate decoded from its default cursor");
+	// The old graph can outlive its last callback. Its parked cursor
+	// must yield to the newly audible group without waiting for close.
+	StreamBanks.setPlayhead(playing, 0LL, 0.0);
+	StreamBanks.setPlayhead(opening, 48LL, 1.0, 48LL, 64LL);
+	request.flag()->store(0u, MemoryOrder.RELEASE);
+	if (pages == 2) {
+		demand(StreamingPlanner.plan(cache, 1, null, request) == 1, "parked cursor retained the last slot");
+		int slot = StreamPool.slot(cache, 0);
+		demand(StreamPool.jobStart(cache, slot) == 64LL && StreamPool.jobDecoder(cache, slot) == 2, "wrong successor");
+		complete(cache, slot);
+		demand(StreamPool.read(candidate, 48LL, Span(left), Span(right)) == 32 && left[31] == 279.0f,
+			"missing first period after handoff");
+	}
+	registrations.detach();
+	StreamStore.close(cache);
+}
+
+void movingWithIdle(bool wrapped) {
+	var cache = StreamStore.open(4LL * PAGE_BYTES, 4LL * PAGE_BYTES, PAGE_FRAMES, 0.0);
+	var registrations = StreamRegistrations(cache);
+	var source = registrations.open("moving", 6 * PAGE_FRAMES, 1);
+	var playing = StreamStore.groupOpen(cache, PAGE_FRAMES);
+	var reader = StreamStore.readerOpen(playing, source);
+	var idle = StreamStore.groupOpen(cache, PAGE_FRAMES);
+	spans(playing, source, 0LL, 4 * PAGE_FRAMES);
+	spans(idle, source, 4 * PAGE_FRAMES, 2 * PAGE_FRAMES);
+	demand(StreamBanks.window(playing, 1.0, 0.0) != 0 && StreamBanks.window(idle, 0.0, 0.0) != 0,
+		"moving and idle windows");
+	if (wrapped) { StreamBanks.setPlayhead(playing, 62LL, 1.0, 62LL, 64LL, 30LL, 32LL); }
+	else { StreamBanks.setPlayhead(playing, 33LL, -1.0); }
+	int count = StreamingPlanner.plan(cache, 4);
+	demand(count == (wrapped ? 4 : 3), "lost idle prefetch with spare space");
+	int upcoming = StreamPool.slot(cache, count - 2);
+	int spare = StreamPool.slot(cache, count - 1);
+	demand(StreamPool.jobStart(cache, upcoming) == (wrapped ? 32LL : 16LL) &&
+		StreamPool.jobStart(cache, spare) == 64LL, "wrong playback direction");
+	long long due = StreamPool.deadline(cache, upcoming);
+	demand(due > 0LL && due < StreamPool.deadline(cache, spare), "idle task outranked the upcoming page");
+	for (int i = 0; i < count; i++) { complete(cache, StreamPool.slot(cache, i)); }
+	float left[17];
+	float right[17];
+	long long from = wrapped ? 30LL : 16LL;
+	demand(StreamPool.read(reader, from, Span(left), Span(right)) == 17 &&
+		left[16] == (float)(116LL + from), "missing playback across the page boundary");
+	registrations.detach();
+	StreamStore.close(cache);
+}
+
 void seekRequests() {
 	var cache = StreamStore.open(5LL * PAGE_BYTES, 5LL * PAGE_BYTES, PAGE_FRAMES, 0.0);
 	var registrations = StreamRegistrations(cache);
@@ -637,8 +727,13 @@ void reuse() {
 }
 
 int main() {
-	moveAdmission();
 	try {
+		moveAdmission();
+		switchAtOffset(2, false);
+		switchAtOffset(3, true);
+		switchAtOffset(4, false);
+		movingWithIdle(false);
+		movingWithIdle(true);
 		firstDecode();
 		competingGroups();
 		sharing();

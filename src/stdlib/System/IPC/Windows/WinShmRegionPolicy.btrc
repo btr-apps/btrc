@@ -1,0 +1,261 @@
+//! A named section owns a mapping and two auto-reset events. An unnamed
+//! section owns only a handle. Publish the mapping after every dependency
+//! has succeeded, and close each handle on the first failure.
+
+@noThrow int btrcShmPortableName(const char* name);
+@noThrow void* calloc(size_t count, size_t bytes);
+@noThrow void free(void* address);
+@noThrow void* winRegionCreate(const uint16_t* name, uint64_t bytes);
+@noThrow void* winRegionOpen(const uint16_t* name);
+@noThrow void* winRegionMap(void* object);
+@noThrow size_t winRegionBytes(void* base);
+@noThrow void* winRegionDuplicate(void* object);
+@noThrow void* winRegionEvent(const uint16_t* name);
+@noThrow void* winRegionHandle(int descriptor);
+@noThrow int winRegionDescriptor(void* handle);
+@noThrow void* winRegionProcess(uint32_t processId);
+@noThrow bool winRegionCreated(void* process, uint64_t* created);
+@noThrow uint32_t GetLastError();
+@noThrow int CloseHandle(void* handle);
+@noThrow int UnmapViewOfFile(const void* base);
+@noThrow uint32_t WaitForSingleObject(void* handle, uint32_t milliseconds);
+@noThrow uint32_t GetCurrentProcessId();
+@noThrow uint64_t GetTickCount64();
+
+enum {
+	WIN_REGION_OK = 0, WIN_REGION_NAME = 1, WIN_REGION_EXISTS = 3, WIN_REGION_ABSENT = 4,
+	WIN_REGION_UNSUPPORTED = 5, WIN_REGION_SYSTEM = 6, WIN_REGION_MEMORY = 9
+};
+enum {
+	WIN_CAN_NAME = 1, WIN_CAN_CROSS_PROCESS = 2, WIN_CAN_BLOCK = 8,
+	WIN_CAN_DETECT_CRASH = 16, WIN_CAN_KERNEL_WAIT = 64
+};
+enum {
+	WIN_FILE_NOT_FOUND = 2, WIN_ACCESS_DENIED = 5, WIN_ALREADY_EXISTS = 183, WIN_WAIT_TIMEOUT = 258,
+	WIN_REGION_UNITS = 62, WIN_WAIT_DATA = 0, WIN_WAIT_SPACE = 1
+};
+
+struct WinRegionEvents {
+	void* mapping;
+	void* wake[2];
+};
+
+@noThrow
+int btrcShmPlatformNameValid(const char* name) {
+	return btrcShmPortableName(name);
+}
+
+// Portable names are ASCII and limited to 30 bytes.
+@noThrow
+int winRegionAppend(uint16_t* output, int index, const char* text) {
+	for (int i = 0; text[i] != 0; i++) {
+		output[index] = (uint16_t)text[i];
+		index++;
+	}
+	return index;
+}
+
+@noThrow
+void winRegionName(uint16_t* output, const char* name, const char* suffix) {
+	int index = winRegionAppend(output, 0, "Local\\btrc-shm-");
+	index = winRegionAppend(output, index, name);
+	index = winRegionAppend(output, index, suffix);
+	output[index] = 0;
+}
+
+@noThrow
+void winRegionRelease(struct WinRegionEvents* events) {
+	if (events->wake[WIN_WAIT_DATA] != null) { CloseHandle(events->wake[WIN_WAIT_DATA]); }
+	if (events->wake[WIN_WAIT_SPACE] != null) { CloseHandle(events->wake[WIN_WAIT_SPACE]); }
+	CloseHandle(events->mapping);
+	free(events);
+}
+
+@noThrow
+bool winRegionSignals(const char* name, struct WinRegionEvents* events) {
+	uint16_t path[WIN_REGION_UNITS];
+	winRegionName(path, name, "-data");
+	events->wake[WIN_WAIT_DATA] = winRegionEvent(path);
+	if (events->wake[WIN_WAIT_DATA] == null) { return false; }
+	winRegionName(path, name, "-space");
+	events->wake[WIN_WAIT_SPACE] = winRegionEvent(path);
+	return events->wake[WIN_WAIT_SPACE] != null;
+}
+
+@noThrow
+int winRegionNamed(const char* name, size_t bytes, bool create, struct BtrcShmMapping* mapping, int* systemError) {
+	if (btrcShmPortableName(name) == 0) { return WIN_REGION_NAME; }
+	uint16_t path[WIN_REGION_UNITS];
+	winRegionName(path, name, "");
+	void* object = create ? winRegionCreate(path, (uint64_t)bytes) : winRegionOpen(path);
+	int error = (int)GetLastError();
+	if (object == null) {
+		*systemError = error;
+		return !create && error == WIN_FILE_NOT_FOUND ? WIN_REGION_ABSENT : WIN_REGION_SYSTEM;
+	}
+	if (create && error == WIN_ALREADY_EXISTS) {
+		CloseHandle(object);
+		*systemError = error;
+		return WIN_REGION_EXISTS;
+	}
+	struct WinRegionEvents* events = (struct WinRegionEvents*)calloc((size_t)1, sizeof(struct WinRegionEvents));
+	if (events == null) {
+		*systemError = (int)GetLastError();
+		CloseHandle(object);
+		return WIN_REGION_MEMORY;
+	}
+	events->mapping = object;
+	void* base = winRegionMap(object);
+	size_t mapped = base == null ? (size_t)0 : winRegionBytes(base);
+	if (mapped == (size_t)0 || !winRegionSignals(name, events)) {
+		*systemError = (int)GetLastError();
+		if (base != null) { UnmapViewOfFile(base); }
+		winRegionRelease(events);
+		return WIN_REGION_SYSTEM;
+	}
+	mapping->base = base;
+	mapping->bytes = mapped;
+	mapping->descriptor = -1;
+	mapping->system = events;
+	return WIN_REGION_OK;
+}
+
+@noThrow
+int btrcShmPlatformCreate(const char* name, size_t bytes, struct BtrcShmMapping* mapping, int* systemError) {
+	return winRegionNamed(name, bytes, true, mapping, systemError);
+}
+
+@noThrow
+int btrcShmPlatformOpen(const char* name, struct BtrcShmMapping* mapping, int* systemError) {
+	return winRegionNamed(name, (size_t)0, false, mapping, systemError);
+}
+
+@noThrow
+int btrcShmPlatformCreateAnonymous(size_t bytes, struct BtrcShmMapping* mapping, int* systemError) {
+	(void)bytes;
+	(void)mapping;
+	(void)systemError;
+	return WIN_REGION_UNSUPPORTED;
+}
+
+@noThrow
+int btrcShmPlatformOpenDescriptor(int descriptor, struct BtrcShmMapping* mapping, int* systemError) {
+	(void)descriptor;
+	(void)mapping;
+	(void)systemError;
+	return WIN_REGION_UNSUPPORTED;
+}
+
+@noThrow
+int winRegionShared(void* object, size_t bytes, struct BtrcShmMapping* mapping, int* systemError) {
+	if (object == null) {
+		*systemError = (int)GetLastError();
+		return WIN_REGION_SYSTEM;
+	}
+	void* base = winRegionMap(object);
+	if (base != null && bytes == (size_t)0) { bytes = winRegionBytes(base); }
+	if (base == null || bytes == (size_t)0) {
+		*systemError = (int)GetLastError();
+		if (base != null) { UnmapViewOfFile(base); }
+		CloseHandle(object);
+		return WIN_REGION_SYSTEM;
+	}
+	mapping->base = base;
+	mapping->bytes = bytes;
+	mapping->descriptor = winRegionDescriptor(object);
+	mapping->system = null;
+	return WIN_REGION_OK;
+}
+
+@noThrow
+int btrcShmPlatformCreateShared(size_t bytes, struct BtrcShmMapping* mapping, int* systemError) {
+	void* object = winRegionCreate(null, (uint64_t)bytes);
+	return winRegionShared(object, bytes, mapping, systemError);
+}
+
+@noThrow
+int btrcShmPlatformOpenShared(int handle, struct BtrcShmMapping* mapping, int* systemError) {
+	void* own = winRegionDuplicate(winRegionHandle(handle));
+	return winRegionShared(own, (size_t)0, mapping, systemError);
+}
+
+@noThrow
+int btrcShmPlatformRemove(const char* name, int* systemError) {
+	(void)name;
+	(void)systemError;
+	return WIN_REGION_UNSUPPORTED;
+}
+
+@noThrow
+void btrcShmPlatformUnmap(struct BtrcShmMapping* mapping) {
+	if (mapping->base != null) { UnmapViewOfFile(mapping->base); }
+	if (mapping->system != null) {
+		winRegionRelease((struct WinRegionEvents*)mapping->system);
+	} else if (mapping->descriptor != -1) {
+		CloseHandle(winRegionHandle(mapping->descriptor));
+	}
+	mapping->base = null;
+	mapping->descriptor = -1;
+	mapping->system = null;
+}
+
+@noThrow
+int btrcShmPlatformCapabilities() {
+	return WIN_CAN_NAME | WIN_CAN_CROSS_PROCESS | WIN_CAN_BLOCK | WIN_CAN_DETECT_CRASH | WIN_CAN_KERNEL_WAIT;
+}
+
+@noThrow uint32_t btrcShmPlatformProcessId() { return GetCurrentProcessId(); }
+@noThrow uint64_t btrcShmPlatformNowMilliseconds() { return GetTickCount64(); }
+
+// Zero denotes a dead process and one a live process whose birth time
+// cannot be queried. Reserve both values when encoding the creation time.
+@noThrow
+uint64_t btrcShmPlatformProcessToken(uint32_t processId) {
+	void* process = winRegionProcess(processId);
+	if (process == null) { return GetLastError() == WIN_ACCESS_DENIED ? 1U : 0U; }
+	uint64_t token = 0;
+	if (WaitForSingleObject(process, 0U) == WIN_WAIT_TIMEOUT) {
+		uint64_t created = 0;
+		token = winRegionCreated(process, &created) ? created + (uint64_t)2 : (uint64_t)1;
+	}
+	CloseHandle(process);
+	return token;
+}
+
+@noThrow
+int btrcShmPlatformDoorbellOpen(int* consumerEnd, int* producerEnd, int* systemError) {
+	void* event = winRegionEvent(null);
+	void* other = event == null ? null : winRegionDuplicate(event);
+	if (other == null) {
+		*systemError = (int)GetLastError();
+		if (event != null) { CloseHandle(event); }
+		return WIN_REGION_SYSTEM;
+	}
+	*consumerEnd = winRegionDescriptor(event);
+	*producerEnd = winRegionDescriptor(other);
+	return WIN_REGION_OK;
+}
+
+@noThrow
+int btrcShmPlatformDoorbellAdopt(int producerEnd, int* systemError) {
+	void* own = winRegionDuplicate(winRegionHandle(producerEnd));
+	if (own == null) {
+		*systemError = (int)GetLastError();
+		return -1;
+	}
+	return winRegionDescriptor(own);
+}
+
+@noThrow
+void btrcShmPlatformDoorbellClose(int end) {
+	if (end != -1) { CloseHandle(winRegionHandle(end)); }
+}
+
+@noThrow
+int btrcShmPlatformDoorbellWait(int consumerEnd, int milliseconds) {
+	uint32_t timeout = milliseconds < 0 ? ~0U : (uint32_t)milliseconds;
+	return WaitForSingleObject(winRegionHandle(consumerEnd), timeout) == 0U ? 1 : 0;
+}
+
+// An auto-reset event resets as the wait returns.
+@noThrow void btrcShmPlatformDoorbellDrain(int consumerEnd) { (void)consumerEnd; }

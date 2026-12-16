@@ -1,0 +1,413 @@
+//! One process-wide event loop owns the windows. Wake may arrive from
+//! another thread, so the host publishes the display atomically.
+@noThrow void* calloc(size_t count, size_t width);
+@noThrow void free(void* memory);
+@noThrow int strcmp(const char* left, const char* right);
+@noThrow void* memcpy(void* destination, const void* source, size_t count);
+@noThrow struct BtrcShimWindow** windowHead();
+@noThrow struct BtrcWaylandDisplay* publishedDisplay();
+@noThrow void releaseSurfaces(struct BtrcShimWindow* window);
+@noThrow void platformQuit(struct BtrcShimEvent* event);
+@noThrow bool platformDisconnected();
+@noThrow int runExternalPollers();
+@noThrow long long btrcWaylandMilliseconds();
+@noThrow void btrcWaylandAccessibilityChanged();
+@noThrow void btrcShimAccessibilityForget(struct BtrcShimWindow* window);
+@noThrow bool btrcShimWindowDrawControls(struct BtrcShimWindow* window, unsigned char* pixels, int width, int height);
+@noThrow bool btrcWaylandActivate(struct BtrcWaylandDisplay* display);
+@noThrow struct BtrcWaylandClipboard* btrcWaylandActiveClipboard(struct BtrcWaylandDisplay* display);
+@noThrow bool btrcWaylandAttachMenuBar(struct BtrcShimWindow* window);
+@noThrow bool btrcWaylandClipboardHas(struct BtrcWaylandClipboard* clip);
+@noThrow char* btrcWaylandClipboardRead(struct BtrcWaylandClipboard* clip);
+@noThrow bool btrcWaylandClipboardSet(struct BtrcWaylandClipboard* clip, const char* text);
+@noThrow int btrcWaylandDisplayPoll(struct BtrcWaylandDisplay* display, int timeoutMs);
+@noThrow bool btrcWaylandDisplayPop(struct BtrcWaylandDisplay* display, struct BtrcShimEvent* event);
+@noThrow bool btrcWaylandDisplayPushDirect(struct BtrcWaylandDisplay* display, const struct BtrcShimEvent* event, const char* text);
+@noThrow bool btrcWaylandDisplayWake(struct BtrcWaylandDisplay* display);
+@noThrow struct BtrcWaylandTextField* btrcWaylandFieldState(struct BtrcShimControl* control);
+@noThrow int btrcWaylandInputModality(struct BtrcWaylandDisplay* display);
+@noThrow struct BtrcWaylandDisplay* btrcWaylandPlatformDisplay();
+@noThrow struct BtrcShimWindow* btrcWaylandPlatformWindows();
+@noThrow bool btrcWaylandPointerPosition(struct BtrcWaylandDisplay* display, uint32_t window, double* x, double* y);
+@noThrow int btrcWaylandSceneAdvance(int timeout);
+@noThrow void btrcWaylandSceneClose(struct BtrcShimWindow* window);
+@noThrow bool btrcWaylandSceneInput(struct BtrcWaylandDisplay* display, const struct BtrcShimEvent* event, bool* handled);
+@noThrow bool btrcWaylandScenePresent(struct BtrcShimWindow* window);
+@noThrow int btrcWaylandShowAlert(struct BtrcShimWindow* parent, const char* title, const char* message);
+@noThrow int btrcWaylandShowConfirm(struct BtrcShimWindow* parent, const char* title, const char* message, const char* packedButtons, int count);
+@noThrow char* btrcWaylandShowPrompt(struct BtrcShimWindow* parent, const char* title, const char* message, const char* defaultValue, const char* placeholder, const char* confirmLabel, const char* cancelLabel);
+@noThrow void btrcWaylandUpdateTextInputs(struct BtrcWaylandWindow* window, bool reset);
+@noThrow void btrcWaylandWindowBeginBatch(struct BtrcWaylandWindow* window);
+@noThrow struct BtrcWaylandWindow* btrcWaylandWindowCreate(struct BtrcWaylandDisplay* display, const char* title, int width, int height);
+@noThrow double btrcWaylandWindowCurrentEdrHeadroom(const struct BtrcWaylandWindow* window);
+@noThrow void btrcWaylandWindowCursor(struct BtrcWaylandWindow* window, int kind);
+@noThrow void btrcWaylandWindowDestroy(struct BtrcWaylandWindow* window);
+@noThrow long long btrcWaylandWindowDisplayId(const struct BtrcWaylandWindow* window);
+@noThrow void btrcWaylandWindowEndBatch(struct BtrcWaylandWindow* window);
+@noThrow int btrcWaylandWindowHeight(const struct BtrcWaylandWindow* window);
+@noThrow bool btrcWaylandWindowHide(struct BtrcWaylandWindow* window);
+@noThrow uint32_t btrcWaylandWindowId(const struct BtrcWaylandWindow* window);
+@noThrow bool btrcWaylandWindowMakeDialog(struct BtrcWaylandWindow* window, struct BtrcWaylandWindow* parent);
+@noThrow bool btrcWaylandWindowMinimum(struct BtrcWaylandWindow* window, int width, int height);
+@noThrow bool btrcWaylandWindowModeActive(const struct BtrcWaylandWindow* window, int mode);
+@noThrow bool btrcWaylandWindowPixelCursor(struct BtrcWaylandWindow* window, const unsigned char* rgba, int width, int height, int hotX, int hotY, double scale);
+@noThrow double btrcWaylandWindowPixelDensity(const struct BtrcWaylandWindow* window);
+@noThrow int btrcWaylandWindowPixelHeight(const struct BtrcWaylandWindow* window);
+@noThrow int btrcWaylandWindowPixelWidth(const struct BtrcWaylandWindow* window);
+@noThrow double btrcWaylandWindowPotentialEdrHeadroom(const struct BtrcWaylandWindow* window);
+@noThrow int btrcWaylandWindowRefreshRateMillihertz(const struct BtrcWaylandWindow* window);
+@noThrow void btrcWaylandWindowRequestMode(struct BtrcWaylandWindow* window, int mode, bool on);
+@noThrow bool btrcWaylandWindowResize(struct BtrcWaylandWindow* window, int width, int height);
+@noThrow void btrcWaylandWindowSetColorSpace(struct BtrcWaylandWindow* window, int colorSpace);
+@noThrow void btrcWaylandWindowSetDisplayFrameActive(struct BtrcWaylandWindow* window, bool active);
+@noThrow void btrcWaylandWindowSetEdr(struct BtrcWaylandWindow* window, bool enabled);
+@noThrow bool btrcWaylandWindowShow(struct BtrcWaylandWindow* window);
+@noThrow bool btrcWaylandWindowSupportsMode(const struct BtrcWaylandWindow* window, int mode);
+@noThrow void btrcWaylandWindowTextInput(struct BtrcWaylandWindow* window, bool active);
+@noThrow bool btrcWaylandWindowTitle(struct BtrcWaylandWindow* window, const char* title);
+@noThrow int btrcWaylandWindowWidth(const struct BtrcWaylandWindow* window);
+
+@noThrow
+struct BtrcShimWindow* btrcShimWindowCreate(const char* title, int width, int height) {
+	struct BtrcWaylandDisplay* display = btrcWaylandPlatformDisplay();
+	if (display == (struct BtrcWaylandDisplay*)0) { return (struct BtrcShimWindow*)0; }
+	struct BtrcShimWindow* window = (struct BtrcShimWindow*)calloc((size_t)1, sizeof(struct BtrcShimWindow));
+	if (window == (struct BtrcShimWindow*)0) { return window; }
+	window->native = btrcWaylandWindowCreate(display, title, width, height);
+	if (window->native == (struct BtrcWaylandWindow*)0) { free(window); return (struct BtrcShimWindow*)0; }
+	if (!btrcWaylandAttachMenuBar(window)) {
+		btrcWaylandWindowDestroy(window->native);
+		free(window);
+		return (struct BtrcShimWindow*)0;
+	}
+	struct BtrcShimWindow** head = windowHead();
+	window->next = *head;
+	*head = window;
+	return window;
+}
+
+@noThrow
+void btrcShimWindowDestroy(struct BtrcShimWindow* window) {
+	if (window == (struct BtrcShimWindow*)0) { return; }
+	struct BtrcShimWindow** link = windowHead();
+	while (*link != (struct BtrcShimWindow*)0 && *link != window) { link = &(*link)->next; }
+	if (*link != (struct BtrcShimWindow*)0) { *link = window->next; }
+	btrcShimAccessibilityForget(window);
+	btrcWaylandAccessibilityChanged();
+	btrcWaylandSceneClose(window);
+	releaseSurfaces(window);
+	btrcWaylandWindowDestroy(window->native);
+	free(window);
+}
+
+@noThrow
+struct BtrcWaylandWindow* nativeWindow(struct BtrcShimWindow* window) {
+	if (window == (struct BtrcShimWindow*)0) { return (struct BtrcWaylandWindow*)0; }
+	return window->native;
+}
+
+@noThrow
+unsigned int btrcShimWindowId(struct BtrcShimWindow* w) { return btrcWaylandWindowId(w->native); }
+
+@noThrow
+bool btrcShimWindowShow(struct BtrcShimWindow* w) { btrcWaylandAccessibilityChanged(); return btrcWaylandWindowShow(w->native); }
+
+@noThrow
+bool btrcShimWindowPresentSheet(struct BtrcShimWindow* w, struct BtrcShimWindow* parent) {
+	if (w == (struct BtrcShimWindow*)0 || parent == (struct BtrcShimWindow*)0 || w == parent) { return false; }
+	btrcWaylandWindowMakeDialog(w->native, parent->native);
+	btrcWaylandAccessibilityChanged();
+	return btrcWaylandWindowShow(w->native);
+}
+
+@noThrow
+bool btrcShimWindowHide(struct BtrcShimWindow* w) { btrcWaylandAccessibilityChanged(); return btrcWaylandWindowHide(w->native); }
+
+@noThrow
+bool btrcShimWindowIsHidden(struct BtrcShimWindow* w) { return !w->native->visible; }
+
+@noThrow
+bool btrcShimWindowIsMinimized(struct BtrcShimWindow* w) { return w->native->suspended; }
+
+@noThrow
+int btrcShimWindowRefreshRateMillihertz(struct BtrcShimWindow* w) { return btrcWaylandWindowRefreshRateMillihertz(nativeWindow(w)); }
+
+@noThrow
+long long btrcShimWindowDisplayId(struct BtrcShimWindow* w) { return btrcWaylandWindowDisplayId(nativeWindow(w)); }
+
+@noThrow
+void btrcShimWindowSetDisplayFrameActive(struct BtrcShimWindow* w, bool active) { btrcWaylandWindowSetDisplayFrameActive(nativeWindow(w), active); }
+
+@noThrow
+void btrcShimWindowSetCursor(struct BtrcShimWindow* w, int kind) { btrcWaylandWindowCursor(w->native, kind); }
+
+@noThrow
+bool btrcShimWindowSetPixelCursor(struct BtrcShimWindow* w, const unsigned char* rgba, int width, int height, int hotX, int hotY, double scale) {
+	return btrcWaylandWindowPixelCursor(nativeWindow(w), rgba, width, height, hotX, hotY, scale);
+}
+
+@noThrow
+bool btrcShimWindowSupportsMode(struct BtrcShimWindow* w, int mode) { return w != (struct BtrcShimWindow*)0 && btrcWaylandWindowSupportsMode(w->native, mode); }
+
+@noThrow
+void btrcShimWindowRequestMode(struct BtrcShimWindow* w, int mode, bool on) { if (w != (struct BtrcShimWindow*)0) { btrcWaylandWindowRequestMode(w->native, mode, on); } }
+
+@noThrow
+bool btrcShimWindowModeActive(struct BtrcShimWindow* w, int mode) { return w != (struct BtrcShimWindow*)0 && btrcWaylandWindowModeActive(w->native, mode); }
+
+@noThrow
+void btrcShimWindowSetExtendedDynamicRange(struct BtrcShimWindow* w, bool enabled) { btrcWaylandWindowSetEdr(nativeWindow(w), enabled); }
+
+@noThrow
+double btrcShimWindowCurrentEdrHeadroom(struct BtrcShimWindow* w) { return btrcWaylandWindowCurrentEdrHeadroom(nativeWindow(w)); }
+
+@noThrow
+double btrcShimWindowPotentialEdrHeadroom(struct BtrcShimWindow* w) { return btrcWaylandWindowPotentialEdrHeadroom(nativeWindow(w)); }
+
+@noThrow
+void btrcShimWindowSetColorSpace(struct BtrcShimWindow* w, int colorSpace) { btrcWaylandWindowSetColorSpace(nativeWindow(w), colorSpace); }
+
+@noThrow
+void btrcShimWindowSetTitle(struct BtrcShimWindow* w, const char* title) { btrcWaylandAccessibilityChanged(); btrcWaylandWindowTitle(w->native, title); }
+
+@noThrow
+void btrcShimWindowSetSize(struct BtrcShimWindow* w, int width, int height) { btrcWaylandWindowResize(w->native, width, height); }
+
+@noThrow
+void btrcShimWindowSetMinimumSize(struct BtrcShimWindow* w, int width, int height) { btrcWaylandWindowMinimum(w->native, width, height); }
+
+@noThrow
+int btrcShimWindowWidth(struct BtrcShimWindow* w) { return btrcWaylandWindowWidth(w->native); }
+
+@noThrow
+int btrcShimWindowHeight(struct BtrcShimWindow* w) { return btrcWaylandWindowHeight(w->native); }
+
+@noThrow
+int btrcShimWindowPixelWidth(struct BtrcShimWindow* w) { return btrcWaylandWindowPixelWidth(w->native); }
+
+@noThrow
+int btrcShimWindowPixelHeight(struct BtrcShimWindow* w) { return btrcWaylandWindowPixelHeight(w->native); }
+
+@noThrow
+double btrcShimWindowPixelDensity(struct BtrcShimWindow* w) { return btrcWaylandWindowPixelDensity(w->native); }
+
+@noThrow
+int btrcShimInputModality() { return btrcWaylandInputModality(publishedDisplay()); }
+
+@noThrow
+bool btrcShimWindowSupportsSoftware(struct BtrcShimWindow* w) { return w != (struct BtrcShimWindow*)0; }
+
+@noThrow
+bool btrcShimWindowShowsPictures(struct BtrcShimWindow* w) { return w->gpu == (struct BtrcWaylandGPUView*)0; }
+
+@noThrow
+void btrcShimWindowStartTextInput(struct BtrcShimWindow* w) { btrcWaylandWindowTextInput(w->native, true); }
+
+@noThrow
+void btrcShimWindowStopTextInput(struct BtrcShimWindow* w) { btrcWaylandWindowTextInput(w->native, false); }
+
+@noThrow
+void btrcShimWindowClearComposition(struct BtrcShimWindow* w) {
+	btrcWaylandUpdateTextInputs(w->native, true);
+}
+
+@noThrow
+void btrcShimWindowSetTextInputArea(struct BtrcShimWindow* w, int x, int y, int width, int height) {
+	struct BtrcWaylandWindow* n = w->native;
+	if (n->textX == x && n->textY == y && n->textWidth == width && n->textHeight == height) { return; }
+	n->textX = x; n->textY = y; n->textWidth = width; n->textHeight = height;
+	if (n->textInput) { btrcWaylandUpdateTextInputs(n, false); }
+}
+
+@noThrow
+bool btrcShimWindowTextInputActive(struct BtrcShimWindow* w) { return w->native->textInput; }
+
+@noThrow
+bool btrcShimApplicationActivate() {
+	struct BtrcWaylandDisplay* current = btrcWaylandPlatformDisplay();
+	return current != (struct BtrcWaylandDisplay*)0 && btrcWaylandActivate(current);
+}
+
+@noThrow
+bool btrcShimPushWake() {
+	struct BtrcWaylandDisplay* current = publishedDisplay();
+	return current != (struct BtrcWaylandDisplay*)0 && btrcWaylandDisplayWake(current);
+}
+
+@noThrow
+void btrcShimWindowShowMessage(struct BtrcShimWindow* window, const char* title, const char* message) {
+	btrcWaylandShowAlert(window, title, message);
+}
+
+@noThrow
+int btrcShimWindowConfirm(struct BtrcShimWindow* window, const char* title, const char* message, const char* packedButtons, int count) {
+	return btrcWaylandShowConfirm(window, title, message, packedButtons, count);
+}
+
+@noThrow
+char* btrcShimWindowPrompt(struct BtrcShimWindow* window, const char* title, const char* message, const char* defaultValue, const char* placeholder, const char* confirmLabel, const char* cancelLabel) {
+	return btrcWaylandShowPrompt(window, title, message, defaultValue, placeholder, confirmLabel, cancelLabel);
+}
+
+@noThrow
+void btrcShimWindowBeginBatchUpdates(struct BtrcShimWindow* window) {
+	if (nativeWindow(window) == (struct BtrcWaylandWindow*)0) { return; }
+	btrcWaylandWindowBeginBatch(window->native);
+}
+
+@noThrow
+void btrcShimWindowEndBatchUpdates(struct BtrcShimWindow* window) {
+	if (nativeWindow(window) == (struct BtrcWaylandWindow*)0) { return; }
+	if (window->native->batchDepth == 1 && window->native->batchScenePending) {
+		window->native->batchScenePending = false;
+		btrcWaylandScenePresent(window);
+	}
+	btrcWaylandWindowEndBatch(window->native);
+}
+
+@noThrow
+bool btrcShimSetClipboardText(const char* text) { return btrcWaylandClipboardSet(btrcWaylandActiveClipboard(publishedDisplay()), text); }
+
+@noThrow
+bool btrcShimHasClipboardText() { return btrcWaylandClipboardHas(btrcWaylandActiveClipboard(publishedDisplay())); }
+
+@noThrow
+char* btrcShimGetClipboardText() { return btrcWaylandClipboardRead(btrcWaylandActiveClipboard(publishedDisplay())); }
+
+@noThrow
+void btrcShimFree(char* text) { free(text); }
+
+
+// Poll pending work on both sides of the wait. A disconnect delivers one
+// quit event, then allows the application to drain the remaining queue.
+@noThrow
+int btrcShimWaitEvent(struct BtrcShimEvent* out, int timeout) {
+	struct BtrcWaylandDisplay* display = publishedDisplay();
+	if (display == (struct BtrcWaylandDisplay*)0 || out == (struct BtrcShimEvent*)0) { return 0; }
+	long long deadline = timeout >= 0 ? btrcWaylandMilliseconds() + timeout : 0;
+	int remaining = timeout;
+	while (true) {
+		int externalWait = runExternalPollers();
+		if (btrcWaylandDisplayPop(display, out)) { return 1; }
+		if (platformDisconnected()) { return 0; }
+		int wait = btrcWaylandSceneAdvance(remaining);
+		if (externalWait >= 0 && (wait < 0 || externalWait < wait)) { wait = externalWait; }
+		if (btrcWaylandDisplayPoll(display, wait) < 0) {
+			platformQuit(out);
+			return 1;
+		}
+		runExternalPollers();
+		if (btrcWaylandDisplayPop(display, out)) { return 1; }
+		if (timeout >= 0) {
+			long long left = deadline - btrcWaylandMilliseconds();
+			if (left <= 0) { return 0; }
+			remaining = (int)left;
+		}
+	}
+}
+
+@noThrow
+int btrcShimPollEvent(struct BtrcShimEvent* out) {
+	return btrcShimWaitEvent(out, 0);
+}
+
+@noThrow
+struct BtrcShimWindow* platformWindow(unsigned int id) {
+	struct BtrcShimWindow* window = btrcWaylandPlatformWindows();
+	while (window != (struct BtrcShimWindow*)0 && btrcShimWindowId(window) != id) { window = window->next; }
+	return window;
+}
+
+@noThrow
+unsigned int btrcShimWindowNamed(const char* title) {
+	if (title == (const char*)0) { return 0U; }
+	for (struct BtrcShimWindow* w = btrcWaylandPlatformWindows(); w != (struct BtrcShimWindow*)0; w = w->next) {
+		if (strcmp(w->native->title, title) == 0) { return btrcShimWindowId(w); }
+	}
+	return 0U;
+}
+
+@noThrow
+int btrcShimAutomationTextFocused(unsigned int id) {
+	struct BtrcShimWindow* window = platformWindow(id);
+	return window != (struct BtrcShimWindow*)0 && btrcWaylandFieldState(window->focused) != (struct BtrcWaylandTextField*)0 ? 1 : 0;
+}
+
+@noThrow
+int btrcShimAutomationWindows() {
+	int count = 0;
+	for (struct BtrcShimWindow* w = btrcWaylandPlatformWindows(); w != (struct BtrcShimWindow*)0; w = w->next) { count++; }
+	return count;
+}
+
+@noThrow
+unsigned int btrcShimModState() {
+	struct BtrcWaylandDisplay* display = publishedDisplay();
+	return display == (struct BtrcWaylandDisplay*)0 ? 0U : display->modifiers;
+}
+
+@noThrow
+unsigned long btrcShimAutomationSerial() {
+	struct BtrcWaylandDisplay* display = publishedDisplay();
+	return display == (struct BtrcWaylandDisplay*)0 ? (unsigned long)0 : display->arrivals;
+}
+
+@noThrow
+int btrcShimAutomationPointer(unsigned int window, double* x, double* y) {
+	struct BtrcWaylandDisplay* display = publishedDisplay();
+	if (display == (struct BtrcWaylandDisplay*)0 || x == (double*)0 || y == (double*)0) { return 0; }
+	return btrcWaylandPointerPosition(display, window, x, y) ? 1 : 0;
+}
+
+@noThrow
+int btrcShimAutomationAwait(unsigned long serial, int timeout) {
+	struct BtrcWaylandDisplay* display = btrcWaylandPlatformDisplay();
+	if (display == (struct BtrcWaylandDisplay*)0) { return 0; }
+	if (timeout <= 0) { return serial != display->arrivals ? 1 : 0; }
+	long long deadline = btrcWaylandMilliseconds() + timeout;
+	unsigned long seen = serial;
+	long long quiet = 0;
+	while (true) {
+		long long now = btrcWaylandMilliseconds();
+		if (seen != display->arrivals) { seen = display->arrivals; quiet = now + 20; }
+		long long until = quiet != 0 && quiet < deadline ? quiet : deadline;
+		if (now >= until) { return seen != serial ? 1 : 0; }
+		if (btrcWaylandDisplayPoll(display, (int)(until - now)) < 0) { return 0; }
+	}
+}
+
+@noThrow
+bool platformInject(struct BtrcWaylandDisplay* display, const struct BtrcShimEvent* event, const char* text, unsigned int firstControl) {
+	if (display == (struct BtrcWaylandDisplay*)0 || event == (const struct BtrcShimEvent*)0) { return false; }
+	bool handled = false;
+	bool routed = event->type < firstControl && btrcWaylandSceneInput(display, event, &handled) && handled;
+	if (!routed && !btrcWaylandDisplayPushDirect(display, event, text)) { return false; }
+	btrcWaylandDisplayWake(display);
+	return true;
+}
+
+@noThrow
+unsigned char* btrcShimCaptureWindowRgba(unsigned int windowId, int* outWidth, int* outHeight) {
+	if (outWidth == (int*)0 || outHeight == (int*)0) { return (unsigned char*)0; }
+	*outWidth = 0;
+	*outHeight = 0;
+	struct BtrcShimWindow* window = platformWindow(windowId);
+	if (window == (struct BtrcShimWindow*)0) { return (unsigned char*)0; }
+	int width = btrcShimWindowPixelWidth(window);
+	int height = btrcShimWindowPixelHeight(window);
+	if (width <= 0 || height <= 0) { return (unsigned char*)0; }
+	unsigned long long bytes = (unsigned long long)width * (unsigned long long)height * 4ULL;
+	size_t count = (size_t)bytes;
+	if ((unsigned long long)count != bytes) { return (unsigned char*)0; }
+	unsigned char* rgba = (unsigned char*)calloc((size_t)1, count);
+	if (rgba == (unsigned char*)0) { return rgba; }
+	if (window->background != (unsigned char*)0 && window->backgroundWidth == width && window->backgroundHeight == height) {
+		memcpy(rgba, window->background, count);
+	} else {
+		for (size_t i = (size_t)0; i < count; i += (size_t)4) { rgba[i + (size_t)3] = 255; }
+	}
+	if (!btrcShimWindowDrawControls(window, rgba, width, height)) { free(rgba); return (unsigned char*)0; }
+	*outWidth = width;
+	*outHeight = height;
+	return rgba;
+}

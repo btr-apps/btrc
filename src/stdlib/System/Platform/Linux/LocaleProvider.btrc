@@ -17,25 +17,13 @@ class LocaleProvider {
 
 	class Vector<string> preferredLanguages() {
 		Vector<string> result = [];
-		char* lcAll = getenv("LC_ALL");
-		if (lcAll != NULL && lcAll[0] != '\0') {
-			LocaleProvider.appendCandidate(result, Strings.copy(lcAll));
+		LocaleProvider.appendCandidate(result, __btrc_os_environment("LC_ALL"));
+		string language = __btrc_os_environment("LANGUAGE");
+		if (language != null && !language.isEmpty()) {
+			for tag in Strings.split(language, ":") { LocaleProvider.appendCandidate(result, tag); }
 		}
-		char* language = getenv("LANGUAGE");
-		if (language != NULL && language[0] != '\0') {
-			Vector<string> parts = Strings.split(Strings.copy(language), ":");
-			for (int i = 0; i < parts.length; i++) {
-				LocaleProvider.appendCandidate(result, parts.get(i));
-			}
-		}
-		char* lcMsg = getenv("LC_MESSAGES");
-		if (lcMsg != NULL && lcMsg[0] != '\0') {
-			LocaleProvider.appendCandidate(result, Strings.copy(lcMsg));
-		}
-		char* lang = getenv("LANG");
-		if (lang != NULL && lang[0] != '\0') {
-			LocaleProvider.appendCandidate(result, Strings.copy(lang));
-		}
+		LocaleProvider.appendCandidate(result, __btrc_os_environment("LC_MESSAGES"));
+		LocaleProvider.appendCandidate(result, __btrc_os_environment("LANG"));
 		return result;
 	}
 }

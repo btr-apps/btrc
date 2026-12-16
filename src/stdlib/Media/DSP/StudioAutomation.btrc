@@ -135,27 +135,44 @@ class StudioAutomation {
 		return params;
 	}
 
-	/// Fill STUDIO_EQ_BANDS consecutive plans in processing order. With a
-	/// same-rate copy of the previous plans, pass a bit per changed field
-	/// in fields() order. A new rate or a cold start needs all eight bands.
+	/// Fixed-layout adapter for callers with STUDIO_EQ_CONTROLS values
+	/// and STUDIO_EQ_BANDS output plans.
 	@realtime
 	class void eq(int rate, float* v, struct RealtimeEqParams* dest, int changes = -1) {
+		StudioAutomation.eqInto(rate, Span(v, (size_t)STUDIO_EQ_CONTROLS),
+			Span(dest, (size_t)STUDIO_EQ_BANDS), changes);
+	}
+
+	/// Prepare only the bands affected by the changed fields. The mask is
+	/// in fields() order. A new rate or a cold start needs all eight bands.
+	/// Invalid spans leave the previous bank untouched.
+	@realtime
+	class bool eqInto(int rate, Span<const float> v, Span<struct RealtimeEqParams> dest, int changes = -1) {
+		if (!v.isValid() || v.length() < (size_t)STUDIO_EQ_CONTROLS ||
+				!dest.isValid() || dest.length() < (size_t)STUDIO_EQ_BANDS) { return false; }
 		if ((changes & 3) != 0) {
-			dest[0] = RealtimeEq.studioRealtime(rate, DSP_SVF_HIGHPASS, v[0], 0.70710678f, 0.0f, v[1] >= 0.5f, true);
+			dest.trySet((size_t)0, RealtimeEq.studioRealtime(rate, DSP_SVF_HIGHPASS,
+				v.getOr((size_t)0, 0.0f), 0.70710678f, 0.0f, v.getOr((size_t)1, 0.0f) >= 0.5f, true));
 		}
 		if ((changes & (7 << 2)) != 0) {
-			dest[1] = RealtimeEq.studioRealtime(rate, DSP_SVF_LOW_SHELF, v[2], 0.70710678f, v[3], v[4] >= 0.5f, true);
+			dest.trySet((size_t)1, RealtimeEq.studioRealtime(rate, DSP_SVF_LOW_SHELF,
+				v.getOr((size_t)2, 0.0f), 0.70710678f, v.getOr((size_t)3, 0.0f), v.getOr((size_t)4, 0.0f) >= 0.5f, true));
 		}
 		for (int band = 0; band < 4; band++) {
 			int pos = 5 + band * 4;
 			if ((changes & (15 << pos)) == 0) { continue; }
-			dest[2 + band] = RealtimeEq.studioRealtime(rate, DSP_SVF_PEAK, v[pos], v[pos + 1], v[pos + 2], v[pos + 3] >= 0.5f, true);
+			dest.trySet((size_t)(2 + band), RealtimeEq.studioRealtime(rate, DSP_SVF_PEAK,
+				v.getOr((size_t)pos, 0.0f), v.getOr((size_t)(pos + 1), 0.0f), v.getOr((size_t)(pos + 2), 0.0f),
+				v.getOr((size_t)(pos + 3), 0.0f) >= 0.5f, true));
 		}
 		if ((changes & (7 << 21)) != 0) {
-			dest[6] = RealtimeEq.studioRealtime(rate, DSP_SVF_HIGH_SHELF, v[21], 0.70710678f, v[22], v[23] >= 0.5f, true);
+			dest.trySet((size_t)6, RealtimeEq.studioRealtime(rate, DSP_SVF_HIGH_SHELF,
+				v.getOr((size_t)21, 0.0f), 0.70710678f, v.getOr((size_t)22, 0.0f), v.getOr((size_t)23, 0.0f) >= 0.5f, true));
 		}
 		if ((changes & (3 << 24)) != 0) {
-			dest[7] = RealtimeEq.studioRealtime(rate, DSP_SVF_LOWPASS, v[24], 0.70710678f, 0.0f, v[25] >= 0.5f, true);
+			dest.trySet((size_t)7, RealtimeEq.studioRealtime(rate, DSP_SVF_LOWPASS,
+				v.getOr((size_t)24, 0.0f), 0.70710678f, 0.0f, v.getOr((size_t)25, 0.0f) >= 0.5f, true));
 		}
+		return true;
 	}
 }

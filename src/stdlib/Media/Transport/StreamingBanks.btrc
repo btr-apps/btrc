@@ -25,7 +25,6 @@ class StreamBanks {
 	}
 
 	private class bool grow(struct OwnedBufferStorage** owner, int* capacity, int count, size_t width) {
-		if (count < *capacity) { return true; }
 		if (*capacity > 1073741823) { return false; }
 		int next = *capacity == 0 ? 16 : *capacity * 2;
 		struct OwnedBufferStorage* larger = null;
@@ -105,7 +104,7 @@ class StreamBanks {
 		if (group->prepared) {
 			if (group->pendingCount >= group->pendingCapacity) { group->failed = true; return 0; }
 			source->state[STREAM_STAGED].fetchAdd(1LL, MemoryOrder.RELAXED);
-		} else {
+		} else if (group->pendingCount >= group->pendingCapacity) {
 			if (!StreamBanks.grow(&group->pendingBank, &group->pendingCapacity, group->pendingCount, sizeof(struct StreamSpan))) {
 				group->failed = true;
 				return 0;
@@ -114,62 +113,82 @@ class StreamBanks {
 		}
 		long long limit = sourceEnd > 0LL && sourceEnd < source->frames ? sourceEnd : source->frames;
 		struct StreamSpan span = {source, start, start + frames, 0LL, offset, ratio, limit};
-		group->pending[group->pendingCount++] = span;
+		var pending = Span(group->pending, (size_t)group->pendingCapacity);
+		if (!pending.trySet((size_t)group->pendingCount, span)) {
+			if (group->prepared) { source->state[STREAM_STAGED].fetchSub(1LL, MemoryOrder.RELAXED); }
+			group->failed = true;
+			return 0;
+		}
+		group->pendingCount++;
 		return 1;
 	}
 
 	// Skip sorting for ordered edits. Otherwise use an in-place heap so
 	// even an adversarial order needs no scratch or recursion.
-	private class bool earlier(struct StreamSpan* a, struct StreamSpan* b) {
-		return a->start < b->start || (a->start == b->start && a->end < b->end);
+	private class bool earlier(struct StreamSpan a, struct StreamSpan b) {
+		return a.start < b.start || (a.start == b.start && a.end < b.end);
 	}
 
-	private class void sift(struct StreamSpan* spans, int root, int count) {
-		struct StreamSpan item = spans[root];
+	private class void sift(Span<struct StreamSpan> spans, int root, int count) {
+		struct StreamSpan item = spans[(size_t)root];
 		while (root < count / 2) {
 			int child = root * 2 + 1;
-			if (child + 1 < count && StreamBanks.earlier(&spans[child], &spans[child + 1])) { child++; }
-			if (!StreamBanks.earlier(&item, &spans[child])) { break; }
-			spans[root] = spans[child];
+			struct StreamSpan candidate = spans[(size_t)child];
+			if (child + 1 < count) {
+				struct StreamSpan other = spans[(size_t)(child + 1)];
+				if (StreamBanks.earlier(candidate, other)) { child++; candidate = other; }
+			}
+			if (!StreamBanks.earlier(item, candidate)) { break; }
+			spans[(size_t)root] = candidate;
 			root = child;
 		}
-		spans[root] = item;
+		spans[(size_t)root] = item;
 	}
 
-	private class void sort(struct StreamSpan* spans, int count) {
+	private class void sort(Span<struct StreamSpan> spans) {
+		int count = (int)spans.length;
 		int i = 1;
-		while (i < count && !StreamBanks.earlier(&spans[i], &spans[i - 1])) { i++; }
+		while (i < count && !StreamBanks.earlier(spans[(size_t)i], spans[(size_t)(i - 1)])) { i++; }
 		if (i >= count) { return; }
 		for (int root = count / 2 - 1; root >= 0; root--) { StreamBanks.sift(spans, root, count); }
 		for (int end = count - 1; end > 0; end--) {
 			struct StreamSpan temp = spans[0];
-			spans[0] = spans[end];
-			spans[end] = temp;
+			spans[0] = spans[(size_t)end];
+			spans[(size_t)end] = temp;
 			StreamBanks.sift(spans, 0, end);
 		}
 	}
 
 	// A null exclusion builds the same prefix index for an entire bank.
-	class int indexSpans(struct StreamSpan* spans, int count, struct StreamSource* exclude) {
+	class int compact(Span<struct StreamSpan> spans, struct StreamSource* exclude) {
 		int kept = 0;
 		long long furthest = 0LL;
-		for (int i = 0; i < count; i++) {
-			if (spans[i].source == exclude) { continue; }
-			if (spans[i].end > furthest) { furthest = spans[i].end; }
-			if (i != kept) { spans[kept] = spans[i]; }
-			spans[kept++].furthestEnd = furthest;
+		for (size_t i = (size_t)0; i < spans.length; i++) {
+			struct StreamSpan item = spans[i];
+			if (item.source == exclude) { continue; }
+			if (item.end > furthest) { furthest = item.end; }
+			item.furthestEnd = furthest;
+			spans[(size_t)kept] = item;
+			kept++;
 		}
 		return kept;
 	}
 
+	class int indexSpans(struct StreamSpan* spans, int count, struct StreamSource* exclude) {
+		if (count <= 0) { return 0; }
+		return StreamBanks.compact(Span(spans, (size_t)count), exclude);
+	}
+
 	private class void install(struct StreamGroup* group) {
-		StreamBanks.sort(group->pending, group->pendingCount);
+		var pending = Span(group->pending, (size_t)group->pendingCount);
+		StreamBanks.sort(pending);
+		int count = StreamBanks.compact(pending, null);
 		struct OwnedBufferStorage* old = group->activeBank;
 		struct StreamSpan* spans = group->window.spans;
 		int capacity = group->capacity;
 		group->activeBank = group->pendingBank;
 		group->window.spans = group->pending;
-		group->window.count = StreamBanks.indexSpans(group->pending, group->pendingCount, null);
+		group->window.count = count;
 		group->capacity = group->pendingCapacity;
 		group->pendingBank = old;
 		group->pending = spans;
@@ -196,8 +215,9 @@ class StreamBanks {
 		if (state == SPANS_WRITING || state == SPANS_RESIZING) { return false; }
 		if (state == SPANS_IDLE) { return true; }
 		bool valid = state == SPANS_READY && !StreamBanks.closed(group);
-		for (int i = 0; i < group->pendingCount; i++) {
-			struct StreamSource* source = group->pending[i].source;
+		var pending = Span(group->pending, (size_t)group->pendingCount);
+		for (size_t i = (size_t)0; i < pending.length; i++) {
+			struct StreamSource* source = pending[i].source;
 			if (source->references == 0) { valid = false; }
 			source->state[STREAM_STAGED].fetchSub(1LL, MemoryOrder.RELAXED);
 		}
@@ -209,9 +229,13 @@ class StreamBanks {
 
 	class int cue(struct StreamGroup* group, long long frame) {
 		if (StreamBanks.closed(group) || frame < 0LL || frame == 9223372036854775807LL) { return 0; }
-		if (!StreamBanks.grow(&group->cueStorage, &group->cueCapacity, group->window.cueCount, sizeof(long long))) { return 0; }
-		group->window.cues = (long long*)OwnedBuffers.borrow(group->cueStorage, sizeof(long long));
-		group->window.cues[group->window.cueCount++] = frame;
+		if (group->window.cueCount >= group->cueCapacity) {
+			if (!StreamBanks.grow(&group->cueStorage, &group->cueCapacity, group->window.cueCount, sizeof(long long))) { return 0; }
+			group->window.cues = (long long*)OwnedBuffers.borrow(group->cueStorage, sizeof(long long));
+		}
+		var cues = Span(group->window.cues, (size_t)group->cueCapacity);
+		if (!cues.trySet((size_t)group->window.cueCount, frame)) { return 0; }
+		group->window.cueCount++;
 		return 1;
 	}
 
@@ -291,6 +315,9 @@ class StreamBanks {
 		if (revision != state[STREAM_PUBLICATION].load(MemoryOrder.ACQUIRE)) { return; }
 		group->window.position = frame == 9223372036854775807LL ? frame - 1LL : frame;
 		group->window.speed = BitPattern64.floatingPoint(BitPattern64.fromSignedInteger(bits));
+		// A newly registered group has unit velocity for background
+		// prefetch. It has no audible cursor until the first publication.
+		group->window.moving = revision != 0LL && group->window.speed != 0.0;
 		group->window.periodFirst = first;
 		group->window.periodEnd = end;
 		group->window.periodWrap = wrap;

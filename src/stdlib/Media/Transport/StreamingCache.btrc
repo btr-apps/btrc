@@ -509,10 +509,11 @@ class StreamingCoordinator implements ITaskHandler, ITaskRanker, INativeWorkerBo
 	// an earlier proposal cannot confirm a later request.
 	private int revisions(StreamingReservation request, long long first, long long end, bool submit) {
 		var window = request.window;
+		var spans = StreamMemory.placements(window);
 		int index = StreamingPlanner.nextSource(window, first, end, -1);
 		int result = 1;
 		while (index >= 0) {
-			int decoder = StreamStore.decoder(window->spans[index].source);
+			int decoder = StreamStore.decoder(spans[(size_t)index].source);
 			var slot = self._decoders.get(decoder);
 			if (slot.registrations <= 0) { return -1; }
 			if (slot.registered != null) {
@@ -729,8 +730,11 @@ class StreamingCoordinator implements ITaskHandler, ITaskRanker, INativeWorkerBo
 				slot.checkPlayback();
 				return 0;
 			}
-			int frames = StreamPool.jobFrames(self.cache, argument);
-			int written = slot.decode(StreamPool.jobStart(self.cache, argument), frames, StreamPool.jobChannel(self.cache, argument, 0), StreamPool.jobChannel(self.cache, argument, 1), self._scratch.get(worker));
+			if (argument >= self.cache->maximum) { return -1; }
+			struct StreamBlock* block = &self.cache->slots[argument];
+			int frames = block->frames;
+			int written = slot.decodeInto(block->start, StreamPool.jobSamples(block, 0),
+				StreamPool.jobSamples(block, 1), self._scratch.get(worker));
 			return written == frames ? frames : -1;
 		} catch (string error) {
 			return -1;
@@ -1289,7 +1293,10 @@ class StreamingReader {
 		if (resident == total || frame >= self._source.frames() - (long long)resident) { return resident; }
 		size_t start = (size_t)resident;
 		size_t missing = requested - start;
-		int decoded = self._source.decodeInto(frame + (long long)resident, left.slice(start, missing), right.slice(start, missing), scratch);
+		var l = left.sliceOrEmpty(start, missing);
+		var r = right.sliceOrEmpty(start, missing);
+		if (l.length != missing || r.length != missing) { return -1; }
+		int decoded = self._source.decodeInto(frame + (long long)resident, l, r, scratch);
 		if (decoded < 0 || decoded > total - resident) { return -1; }
 		// Only an entirely fresh decode is independent of a changed prefix.
 		if (decoded != total && version != StreamPool.readerVersion(self._reader)) { return -1; }

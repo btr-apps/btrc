@@ -1,0 +1,90 @@
+//! Native ports become visible only after the driver and reader are ready.
+//! Each host supplies midiPortConnect and midiPortDispose. A partial open
+//! still owns any driver objects it acquired before the failure.
+
+@noThrow void* calloc(size_t count, size_t bytes);
+@noThrow void free(void* address);
+
+struct MidiPortRequest {
+    const char* id;
+    int input;
+    void* owner;
+    struct BtrcMidiDeviceRow* row;
+    size_t bytes;
+    void* handle;
+};
+
+// Validate the ID before reserving host storage. A sequencer input needs
+// no allocation: its handle names a slot in the client's fixed port table.
+@noThrow bool midiPortAllocate(struct MidiPortRequest* request) {
+    request->handle = calloc((size_t)1, request->bytes);
+    return request->handle != null;
+}
+
+@noThrow int midiPortOpen(const char* id, int input, void* owner, struct BtrcMidiDeviceRow* row,
+    void** platform, size_t bytes) {
+    struct MidiPortRequest request = {id, input, owner, row, bytes, null};
+    int status = midiPortConnect(&request);
+    if (status == PORT_OK) { *platform = request.handle; }
+    else if (request.handle != null) { midiPortDispose(request.handle, input); }
+    return status;
+}
+
+@noThrow void midiPortClose(void** platform, int input) {
+    if (*platform == null) { return; }
+    midiPortDispose(*platform, input);
+    *platform = null;
+}
+
+@noThrow @realtime
+uint64_t midiPortQuotient(uint64_t value, uint64_t divisor) {
+    uint64_t d = divisor;
+    if (d == 0) { return 0u; }
+    return value / d;
+}
+
+// Split off whole units before scaling a long-running counter.
+@noThrow @realtime
+uint64_t midiPortTicks(uint64_t ticks, uint64_t numer, uint64_t denom) {
+    uint64_t whole = midiPortQuotient(ticks, denom);
+    uint64_t fraction = ticks - whole * denom;
+    return whole * numer + midiPortQuotient(fraction * numer, denom);
+}
+
+@noThrow unsigned long long midiPortTime(unsigned long long seconds, unsigned long long nanos) {
+    return seconds * 1000000000ULL + nanos;
+}
+
+@noThrow int midiPortShortLength(int status) {
+    if (status < 0xF0) { return (status & 0xE0) == 0xC0 ? 2 : 3; }
+    if (status == 0xF2) { return 3; }
+    return status == 0xF1 || status == 0xF3 ? 2 : 1;
+}
+
+// Keep the platform's fixed-width text fields bounded on both sides.
+// The returned cursor points to the terminator for the next field.
+@noThrow int midiPortText(char* target, int at, const char* text, int limit) {
+    for (int i = 0; i < limit && at < PORT_TEXT - 1 && text[i] != 0; i++) {
+        target[at] = text[i];
+        at++;
+    }
+    target[at] = 0;
+    return at;
+}
+
+@noThrow int midiPortDecimal(char* target, int at, unsigned int value) {
+    char digits[10];
+    int count = 0;
+    do {
+        digits[count] = (char)((unsigned int)'0' + value % 10U);
+        count++;
+        value = value / 10U;
+    } while (value != 0U);
+    while (count > 0 && at < PORT_TEXT - 1) {
+        count--;
+        target[at] = digits[count];
+        at++;
+    }
+    target[at] = 0;
+    return at;
+}

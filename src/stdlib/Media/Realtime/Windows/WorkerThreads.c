@@ -21,23 +21,46 @@
 #include <windows.h>
 #include <avrt.h>
 #include <stdlib.h>
+#include <stdbool.h>
+#include <stddef.h>
 
 typedef BOOL(WINAPI *BtrcWaitOnAddressFn)(volatile VOID *, PVOID, SIZE_T, DWORD);
 typedef VOID(WINAPI *BtrcWakeByAddressSingleFn)(PVOID);
 typedef VOID(WINAPI *BtrcWakeByAddressAllFn)(PVOID);
 
-/* Worker thread state, handed to the thread so the platform can wrap entry. */
-typedef struct WorkerStart {
-    void *(*entry)(void *);
-    void *argument;
-} WorkerStart;
+static inline int wtOnline(void);
+static inline unsigned int wtTopology(unsigned char* records, unsigned int capacity);
+struct WinCore;
+struct WinEnrollment;
+struct WorkerPriority;
+static inline struct WinCore wtCore(const unsigned char *records, unsigned int offset, unsigned int remaining);
+static inline struct WinEnrollment wtRegister(uint32_t task);
+static inline int wtRevert(void* handle);
+static inline struct WorkerPriority wtPriority(void);
+static inline int wtCritical(void);
+static inline int wtRestore(int priority);
+static inline uint32_t wtTask(BtrcRealtimePlatform* platform);
+static inline void wtPublish(BtrcRealtimePlatform* platform, uint32_t task);
+static inline void wtSleep(unsigned int milliseconds);
+
+struct WorkerSleep;
+static inline struct WorkerSleep wtNap(struct WorkerSleep duration);
+static inline int wtCreate(BtrcRealtimePlatform *platform, int slot, struct WorkerThreadStart *start);
+static inline void wtJoin(BtrcRealtimePlatform *platform, int slot);
+static inline void wtWake(BtrcRealtimePlatform *platform, void *word, int count);
+
+#include "WorkerThreadsPolicy.generated.h"
+
+_Static_assert(WORKER_THREADS == BTRC_REALTIME_MAX_WORKERS, "worker slot capacity");
+
+typedef struct WorkerSlot {
+    HANDLE thread;
+    HANDLE mmcss;
+    struct WorkerThreadStart start;
+} WorkerSlot;
 
 struct BtrcRealtimePlatform {
-    int workers;
-    long long periodNanoseconds;
-    HANDLE *threads;
-    WorkerStart *starts;
-    HANDLE *mmcss;
+    WorkerThreads roster;
     /* The MMCSS task the first worker made; 0 until then. */
     volatile LONG task;
     /* WaitOnAddress / WakeByAddress* resolved once at open from the already-
@@ -46,6 +69,7 @@ struct BtrcRealtimePlatform {
     BtrcWaitOnAddressFn waitOnAddress;
     BtrcWakeByAddressSingleFn wakeByAddressSingle;
     BtrcWakeByAddressAllFn wakeByAddressAll;
+    WorkerSlot slots[];
 };
 
 /* QueryPerformanceFrequency and QueryPerformanceCounter read shared memory and
@@ -68,94 +92,78 @@ long long btrcRealtimeCpuNanoseconds(int process) {
     BOOL ok = process ? GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user)
                       : GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user);
     if (!ok) return 0;
-    uint64_t k = ((uint64_t)kernel.dwHighDateTime << 32) | kernel.dwLowDateTime;
-    uint64_t u = ((uint64_t)user.dwHighDateTime << 32) | user.dwLowDateTime;
-    return (long long)((k + u) * 100ULL);
+    return winCpuTime(kernel.dwHighDateTime, kernel.dwLowDateTime, user.dwHighDateTime, user.dwLowDateTime);
 }
 
-void btrcRealtimePlatformSleep(long long nanoseconds) {
-    if (nanoseconds <= 0) { return; }
-    DWORD milliseconds = (DWORD)((nanoseconds + 999999LL) / 1000000LL);
-    Sleep(milliseconds);
+static inline void wtSleep(unsigned int milliseconds) { Sleep(milliseconds); }
+
+static inline WorkerSleep wtNap(WorkerSleep duration) {
+    wtSleep(winMilliseconds(duration));
+    return (WorkerSleep){0};
 }
 
-static HANDLE registerProAudio(DWORD *task) {
-    HANDLE handle = AvSetMmThreadCharacteristicsW(L"Pro Audio", task);
+void btrcRealtimePlatformSleep(long long nanoseconds) { workerThreadSleep(nanoseconds); }
+
+static inline WinEnrollment wtRegister(uint32_t task) {
+    DWORD id = (DWORD)task;
+    HANDLE handle = AvSetMmThreadCharacteristicsW(L"Pro Audio", &id);
     if (handle != NULL) { AvSetMmThreadPriority(handle, AVRT_PRIORITY_CRITICAL); }
-    return handle;
+    return (WinEnrollment){handle, (uint32_t)id, handle != NULL};
 }
 
-/* Unlike a pool worker, an external driver owns its own MMCSS registration. */
-static _Thread_local HANDLE driverTask;
-static _Thread_local int driverPriority = THREAD_PRIORITY_ERROR_RETURN;
+static inline int wtRevert(void *handle) { return AvRevertMmThreadCharacteristics(handle) != FALSE; }
+
+static inline WorkerPriority wtPriority(void) {
+    int previous = GetThreadPriority(GetCurrentThread());
+    return (WorkerPriority){previous, previous != THREAD_PRIORITY_ERROR_RETURN};
+}
+
+static inline int wtCritical(void) { return SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) != FALSE; }
+static inline int wtRestore(int priority) { return SetThreadPriority(GetCurrentThread(), priority) != FALSE; }
+
+static inline uint32_t wtTask(BtrcRealtimePlatform *platform) {
+    return (uint32_t)InterlockedCompareExchange(&platform->task, 0, 0);
+}
+
+static inline void wtPublish(BtrcRealtimePlatform *platform, uint32_t task) {
+    InterlockedExchange(&platform->task, (LONG)task);
+}
+
+static _Thread_local WinThreadState driver;
 
 int btrcRealtimePlatformPromoteCurrent(long long periodNanoseconds) {
     (void)periodNanoseconds;
-    if (driverTask || driverPriority != THREAD_PRIORITY_ERROR_RETURN) return 1;
-    DWORD task = 0;
-    driverTask = registerProAudio(&task);
-    if (driverTask) return 1;
-    int previous = GetThreadPriority(GetCurrentThread());
-    if (previous == THREAD_PRIORITY_ERROR_RETURN || !SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL)) return 0;
-    driverPriority = previous;
-    return 1;
+    return winPromote(&driver);
 }
 
-int btrcRealtimeDemoteCurrentThread(void) {
-    if (driverTask) {
-        if (!AvRevertMmThreadCharacteristics(driverTask)) return 0;
-        driverTask = NULL;
-    } else if (driverPriority != THREAD_PRIORITY_ERROR_RETURN) {
-        if (!SetThreadPriority(GetCurrentThread(), driverPriority)) return 0;
-        driverPriority = THREAD_PRIORITY_ERROR_RETURN;
-    }
-    return 1;
+int btrcRealtimeDemoteCurrentThread(void) { return winDemote(&driver); }
+
+static inline int wtOnline(void) {
+    SYSTEM_INFO info;
+    GetSystemInfo(&info);
+    return (int)info.dwNumberOfProcessors;
 }
 
-int btrcRealtimePlatformPerformanceCores(void) {
-    DWORD bytes = 0;
-    GetLogicalProcessorInformationEx(RelationProcessorCore, NULL, &bytes);
-    if (bytes == 0u) {
-        SYSTEM_INFO info;
-        GetSystemInfo(&info);
-        return info.dwNumberOfProcessors > 0u ? (int)info.dwNumberOfProcessors : 1;
-    }
-    unsigned char *buffer = malloc(bytes);
-    if (buffer == NULL || !GetLogicalProcessorInformationEx(RelationProcessorCore, (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)buffer, &bytes)) {
-        free(buffer);
-        return 1;
-    }
-    /* Cores of the highest efficiency class are the performance cores. */
-    int best = -1;
-    int count = 0;
-    for (DWORD at = 0; at < bytes;) {
-        PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX entry = (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)(buffer + at);
-        int efficiency = entry->Processor.EfficiencyClass;
-        if (efficiency > best) {
-            best = efficiency;
-            count = 1;
-        } else if (efficiency == best) {
-            count++;
-        }
-        at += entry->Size;
-    }
-    free(buffer);
-    return count > 0 ? count : 1;
+static inline unsigned int wtTopology(unsigned char *records, unsigned int capacity) {
+    DWORD bytes = (DWORD)capacity;
+    BOOL ok = GetLogicalProcessorInformationEx(RelationProcessorCore,
+        (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)records, &bytes);
+    return ok || records == NULL ? (unsigned int)bytes : 0u;
 }
+
+static inline WinCore wtCore(const unsigned char *records, unsigned int offset, unsigned int remaining) {
+    const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX *entry = (const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX *)(records + offset);
+    size_t minimum = offsetof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX, Processor) + sizeof(PROCESSOR_RELATIONSHIP);
+    if (remaining < minimum || entry->Size < minimum) { return (WinCore){0}; }
+    return (WinCore){(unsigned int)entry->Size, entry->Processor.EfficiencyClass};
+}
+
+int btrcRealtimePlatformPerformanceCores(void) { return winCores(); }
 
 BtrcRealtimePlatform *btrcRealtimePlatformOpen(int workers, long long periodNanoseconds) {
-    BtrcRealtimePlatform *platform = calloc(1, sizeof *platform);
+    BtrcRealtimePlatform *platform = workerThreadStorage(workers, sizeof *platform, sizeof(WorkerSlot));
     if (platform == NULL) { return NULL; }
-    size_t slots = workers > 0 ? (size_t)workers : 1u;
-    platform->threads = calloc(slots, sizeof(HANDLE));
-    platform->starts = calloc(slots, sizeof(WorkerStart));
-    platform->mmcss = calloc(slots, sizeof(HANDLE));
-    if (platform->threads == NULL || platform->starts == NULL || platform->mmcss == NULL) {
-        btrcRealtimePlatformClose(platform);
-        return NULL;
-    }
-    platform->workers = workers;
-    platform->periodNanoseconds = periodNanoseconds;
+    platform->roster = workerThreads(workers, periodNanoseconds);
     HMODULE synch = GetModuleHandleW(L"kernelbase.dll");
     if (synch == NULL) { synch = GetModuleHandleW(L"api-ms-win-core-synch-l1-2-0.dll"); }
     if (synch != NULL) {
@@ -168,59 +176,46 @@ BtrcRealtimePlatform *btrcRealtimePlatformOpen(int workers, long long periodNano
 
 void btrcRealtimePlatformClose(BtrcRealtimePlatform *platform) {
     if (platform == NULL) { return; }
-    free(platform->threads);
-    free(platform->starts);
-    free(platform->mmcss);
     free(platform);
 }
 
 static DWORD WINAPI workerThread(LPVOID raw) {
-    WorkerStart *start = raw;
+    struct WorkerThreadStart *start = raw;
     start->entry(start->argument);
     return 0;
 }
 
+static inline int wtCreate(BtrcRealtimePlatform *platform, int slot, struct WorkerThreadStart *start) {
+    WorkerSlot *worker = &platform->slots[slot];
+    worker->start = *start;
+    worker->thread = CreateThread(NULL, 0, workerThread, &worker->start, 0, NULL);
+    return worker->thread != NULL ? 0 : -1;
+}
+
+static inline void wtJoin(BtrcRealtimePlatform *platform, int slot) {
+    HANDLE thread = platform->slots[slot].thread;
+    WaitForSingleObject(thread, INFINITE);
+    CloseHandle(thread);
+}
+
 int btrcRealtimePlatformStart(BtrcRealtimePlatform *platform, int index, void *(*entry)(void *), void *argument) {
-    if (index < 1 || index > platform->workers) { return -1; }
-    WorkerStart *start = &platform->starts[index - 1];
-    start->entry = entry;
-    start->argument = argument;
-    HANDLE thread = CreateThread(NULL, 0, workerThread, start, 0, NULL);
-    if (thread == NULL) { return -1; }
-    platform->threads[index - 1] = thread;
-    return 0;
+    struct WorkerThreadStart start = {entry, argument};
+    return workerThreadStart(&platform->roster, platform, index, &start);
 }
 
 void btrcRealtimePlatformJoin(BtrcRealtimePlatform *platform, int index) {
-    if (index < 1 || index > platform->workers || platform->threads[index - 1] == NULL) { return; }
-    WaitForSingleObject(platform->threads[index - 1], INFINITE);
-    CloseHandle(platform->threads[index - 1]);
-    platform->threads[index - 1] = NULL;
+    workerThreadJoin(&platform->roster, platform, index);
 }
 
 int btrcRealtimePlatformWorkerBegin(BtrcRealtimePlatform *platform, int index) {
-    /* Worker 1 makes the task; the others wait for it and join it. */
-    DWORD task = 0;
-    if (index > 1) {
-        for (int waited = 0; waited < 2000 && InterlockedCompareExchange(&platform->task, 0, 0) == 0; waited++) { Sleep(1); }
-        task = (DWORD)InterlockedCompareExchange(&platform->task, 0, 0);
-    }
-    HANDLE handle = registerProAudio(&task);
-    if (handle == NULL && task != 0) {
-        task = 0;
-        handle = registerProAudio(&task);
-    }
-    if (index == 1) { InterlockedExchange(&platform->task, handle != NULL && task != 0 ? (LONG)task : -1); }
-    platform->mmcss[index - 1] = handle;
-    if (handle != NULL) { return 1; }
-    return SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) ? 1 : 0;
+    WinEnrollment worker = winEnroll(platform, index);
+    platform->slots[index - 1].mmcss = worker.handle;
+    return worker.promoted;
 }
 
 void btrcRealtimePlatformWorkerEnd(BtrcRealtimePlatform *platform, int index) {
-    if (platform->mmcss[index - 1] != NULL) {
-        AvRevertMmThreadCharacteristics(platform->mmcss[index - 1]);
-        platform->mmcss[index - 1] = NULL;
-    }
+    winLeave(platform->slots[index - 1].mmcss);
+    platform->slots[index - 1].mmcss = NULL;
 }
 
 void btrcRealtimePlatformAfterStart(BtrcRealtimePlatform *platform, int workers, int *promoted) {
@@ -235,7 +230,7 @@ void btrcRealtimePlatformWorkerIdle(BtrcRealtimePlatform *platform, int index) {
 }
 
 void btrcRealtimePlatformWait(BtrcRealtimePlatform *platform, _Atomic uint32_t *word, uint32_t expected, long long timeoutNanoseconds) {
-    DWORD milliseconds = (DWORD)((timeoutNanoseconds + 999999LL) / 1000000LL);
+    DWORD milliseconds = (DWORD)winMilliseconds(workerSleepTime(timeoutNanoseconds));
     if (platform != NULL && platform->waitOnAddress != NULL) {
         platform->waitOnAddress((volatile VOID *)word, &expected, sizeof expected, milliseconds);
         return;
@@ -253,14 +248,16 @@ int btrcRealtimePlatformWorkerRealtime(BtrcRealtimePlatform *platform) {
     return 1;
 }
 
-void btrcRealtimePlatformWake(BtrcRealtimePlatform *platform, _Atomic uint32_t *word, int count) {
-    if (platform == NULL) { return; }
-    if (count >= platform->workers) {
-        if (platform->wakeByAddressAll != NULL) { platform->wakeByAddressAll((PVOID)word); }
-        return;
+static inline void wtWake(BtrcRealtimePlatform *platform, void *word, int count) {
+    if (count == WORKER_BROADCAST) {
+        if (platform->wakeByAddressAll != NULL) { platform->wakeByAddressAll(word); }
+    } else if (platform->wakeByAddressSingle != NULL) {
+        platform->wakeByAddressSingle(word);
     }
-    if (platform->wakeByAddressSingle == NULL) { return; }
-    for (int i = 0; i < count; i++) { platform->wakeByAddressSingle((PVOID)word); }
+}
+
+void btrcRealtimePlatformWake(BtrcRealtimePlatform *platform, _Atomic uint32_t *word, int count) {
+    if (platform != NULL) { workerThreadWake(platform, word, count, platform->roster.capacity, WORKER_ADDRESS); }
 }
 
 int btrcRealtimePlatformUseDevice(BtrcRealtimePlatform *platform, const char *deviceId) {

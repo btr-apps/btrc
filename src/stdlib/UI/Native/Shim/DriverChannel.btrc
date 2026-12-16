@@ -1,0 +1,280 @@
+//! One request and one owned response at a time. Thread handles and the
+//! means of waking the UI belong to the host. Never hold the mailbox lock
+//! across UI dispatch, image encoding, client reads or a thread join.
+
+struct BtrcDriverChannel {
+	bool running;
+	bool stopping;
+	bool local;
+	char address[256];
+	uintptr_t sequence;
+	char* request;
+	struct BtrcShimDriverReply reply;
+};
+
+@noThrow void free(void* data);
+@noThrow void* memset(void* data, int value, size_t size);
+@noThrow void* memcpy(void* destination, const void* source, size_t size);
+@noThrow size_t strlen(const char* text);
+@noThrow int strncmp(const char* left, const char* right, size_t count);
+@noThrow void btrcJsonInit(struct BtrcJsonBuf* buffer, size_t initial);
+
+@noThrow struct BtrcDriverChannel* driverLock();
+@noThrow void driverUnlock();
+@noThrow void driverWait();
+@noThrow void driverSignal();
+@noThrow bool driverPost(uintptr_t sequence);
+@noThrow void driverInterrupt();
+@noThrow void driverJoin();
+@noThrow void driverClose();
+@noThrow bool driverBind(const char* name, unsigned short* port);
+@noThrow bool driverLaunch(int backlog);
+@noThrow int driverPoll(uintptr_t socket, bool writing, int timeoutMs);
+@noThrow int snprintf(char* text, size_t capacity, const char* format, const char* host, unsigned int port);
+@noThrow int driverRead(uintptr_t socket, char* data, unsigned int limit);
+@noThrow int driverWrite(uintptr_t socket, const char* data, int size);
+@noThrow bool driverAccept(uintptr_t* socket);
+@noThrow void driverRelease(uintptr_t socket);
+
+@noThrow
+char* telemetryJsonText(struct BtrcJsonBuf* buffer) {
+	char* data = buffer->data;
+	buffer->data = (char*)0;
+	if (!buffer->failed) { return data; }
+	free(data);
+	return (char*)0;
+}
+
+@noThrow
+struct BtrcShimTelemetryBuffer* telemetryOwnJson(struct BtrcJsonBuf* buffer) {
+	return btrcShimOwnText(telemetryJsonText(buffer), buffer->len);
+}
+
+@noThrow
+const char* btrcShimTelemetryBufferText(const struct BtrcShimTelemetryBuffer* buffer) {
+	if (buffer == (const struct BtrcShimTelemetryBuffer*)0 || buffer->data == (char*)0) { return ""; }
+	return buffer->data;
+}
+
+@noThrow
+void btrcShimTelemetryBufferRelease(struct BtrcShimTelemetryBuffer* buffer) {
+	if (buffer == (struct BtrcShimTelemetryBuffer*)0) { return; }
+	free(buffer->data);
+	free(buffer);
+}
+
+@noThrow
+void driverClear(struct BtrcDriverChannel* channel) {
+	free(channel->request);
+	channel->request = (char*)0;
+	btrcShimClearReply(&channel->reply);
+	channel->sequence++;
+	channel->address[0] = (char)0;
+	channel->local = false;
+	channel->running = false;
+	channel->stopping = false;
+}
+
+@noThrow
+bool driverPending(struct BtrcDriverChannel* channel, uintptr_t sequence) {
+	return channel->running && channel->sequence == sequence && channel->request != (char*)0;
+}
+
+// Pass the actual port back to the caller when it asked for port zero.
+// Only a successful bind grants ownership of a filesystem socket.
+@noThrow
+bool driverBindAddress(struct BtrcDriverChannel* channel, const char* address, bool bareLoopback) {
+	bool tcp = bareLoopback ? btrcShimLooksLikeTcpAddress(address) : strncmp(address, "tcp://", (size_t)6) == 0;
+	if (tcp) {
+		char host[128];
+		unsigned short port = (unsigned short)0;
+		if (!btrcShimParseTcpAddress(address, host, sizeof(host), &port) || !driverBind(host, &port)) { return false; }
+		int length = snprintf(channel->address, sizeof(channel->address), "tcp://%s:%u", host, (unsigned int)port);
+		return length > 0 && (size_t)length < sizeof(channel->address);
+	}
+	size_t length = strlen(address);
+	if (length >= sizeof(channel->address) || !driverBind(address, (unsigned short*)0)) { return false; }
+	memcpy(channel->address, address, length + (size_t)1);
+	channel->local = true;
+	return true;
+}
+
+// The adapter holds the channel lock through publication of the wake callback.
+@noThrow
+bool driverStart(struct BtrcDriverChannel* channel, const char* address, bool bareLoopback) {
+	if (address == (const char*)0 || *address == (char)0 || channel->stopping) { return false; }
+	if (channel->running) { return true; }
+	if (!driverBindAddress(channel, address, bareLoopback) || !driverLaunch(8)) {
+		driverClose();
+		driverClear(channel);
+		return false;
+	}
+	channel->running = true;
+	return true;
+}
+
+@noThrow
+void btrcShimDriverStop() {
+	struct BtrcDriverChannel* channel = driverLock();
+	if (!channel->running || channel->stopping) { driverUnlock(); return; }
+	channel->stopping = true;
+	channel->running = false;
+	driverInterrupt();
+	driverSignal();
+	driverUnlock();
+	driverJoin();
+	channel = driverLock();
+	driverClose();
+	driverClear(channel);
+	driverUnlock();
+}
+
+@noThrow
+bool btrcShimDriverIsRunning() {
+	bool active = driverLock()->running;
+	driverUnlock();
+	return active;
+}
+
+@noThrow
+struct BtrcShimTelemetryBuffer* btrcShimDriverBoundAddress() {
+	char* text = btrcShimStrdup(driverLock()->address);
+	driverUnlock();
+	if (text == (char*)0) { return (struct BtrcShimTelemetryBuffer*)0; }
+	return btrcShimOwnText(text, strlen(text));
+}
+
+@noThrow
+struct BtrcShimTelemetryBuffer* btrcShimDriverTakePendingRequest() {
+	struct BtrcDriverChannel* channel = driverLock();
+	char* request = channel->request;
+	channel->request = (char*)0;
+	driverUnlock();
+	if (request == (char*)0) { return (struct BtrcShimTelemetryBuffer*)0; }
+	return btrcShimOwnText(request, strlen(request));
+}
+
+@noThrow
+void driverPublish(struct BtrcShimDriverReply* reply) {
+	struct BtrcDriverChannel* channel = driverLock();
+	if (channel->running) {
+		btrcShimClearReply(&channel->reply);
+		channel->reply = *reply;
+		driverSignal();
+		driverUnlock();
+	} else {
+		driverUnlock();
+		btrcShimClearReply(reply);
+	}
+}
+
+@noThrow
+void btrcShimDriverCompleteResponse(const char* json) {
+	struct BtrcShimDriverReply reply;
+	memset(&reply, 0, sizeof(struct BtrcShimDriverReply));
+	btrcShimTextReply(&reply, json);
+	driverPublish(&reply);
+}
+
+@noThrow
+void btrcShimDriverCompleteScreenshotResponse(int requestId, bool hasId, const char* path,
+	const unsigned char* pixels, int width, int height) {
+	struct BtrcShimDriverReply reply = btrcShimScreenshotReply(requestId, hasId, path, pixels, width, height);
+	driverPublish(&reply);
+}
+
+@noThrow
+char* driverDispatch(const char* line) {
+	char* copy = btrcShimStrdup(line);
+	if (copy == (char*)0) { return btrcShimStrdup("{\"ok\":false,\"error\":\"failed to queue driver request\"}"); }
+	struct BtrcDriverChannel* channel = driverLock();
+	if (!channel->running) {
+		driverUnlock();
+		free(copy);
+		return btrcShimStrdup("{\"ok\":false,\"error\":\"driver stopping\"}");
+	}
+	free(channel->request);
+	channel->request = copy;
+	channel->sequence++;
+	uintptr_t sequence = channel->sequence;
+	btrcShimClearReply(&channel->reply);
+	driverUnlock();
+
+	bool posted = driverPost(sequence);
+	channel = driverLock();
+	if (!posted) {
+		free(channel->request);
+		channel->request = (char*)0;
+		driverUnlock();
+		return btrcShimStrdup("{\"ok\":false,\"error\":\"failed to post driver request onto UI thread\"}");
+	}
+	while (!channel->reply.ready && channel->running) { driverWait(); }
+	struct BtrcShimDriverReply reply = btrcShimTakeReply(&channel->reply);
+	driverUnlock();
+
+	if (reply.rgba == (unsigned char*)0) { return reply.json; }
+	struct BtrcJsonBuf buffer;
+	btrcJsonInit(&buffer, (size_t)512);
+	btrcShimWriteShotOnWorker(&buffer, &reply);
+	return telemetryJsonText(&buffer);
+}
+
+// Reads can idle while the client is connected. Bound a blocked write,
+// and give hosts without an interrupt descriptor a chance to stop.
+@noThrow
+bool driverReady(uintptr_t socket, bool writing) {
+	while (btrcShimDriverIsRunning()) {
+		int ready = driverPoll(socket, writing, writing ? 1000 : 50);
+		if (ready > 0) { return true; }
+		if (ready < 0 || writing) { return false; }
+	}
+	return false;
+}
+
+@noThrow
+bool driverWriteAll(uintptr_t socket, const char* text, size_t remaining) {
+	while (remaining != (size_t)0) {
+		int amount = remaining > (size_t)2147483647 ? 2147483647 : (int)remaining;
+		int sent = driverWrite(socket, text, amount);
+		if (sent == -2 && driverReady(socket, true)) { continue; }
+		if (sent <= 0) { return false; }
+		text = text + sent;
+		remaining -= (size_t)sent;
+	}
+	return true;
+}
+
+@noThrow
+void driverServe(uintptr_t socket) {
+	struct BtrcShimLines lines;
+	memset(&lines, 0, sizeof(struct BtrcShimLines));
+	bool writable = true;
+	while (writable && driverReady(socket, false)) {
+		unsigned int room = btrcShimReadRoom(&lines);
+		if (room == 0U) { break; }
+		int received = driverRead(socket, lines.data + lines.length, room);
+		if (received == -2) { continue; }
+		if (received <= 0) { break; }
+		lines.length += (unsigned int)received;
+		while (writable) {
+			const char* line = btrcShimNextLine(&lines);
+			if (line == (const char*)0) { break; }
+			char* reply = driverDispatch(line);
+			if (reply == (char*)0) { continue; }
+			writable = driverWriteAll(socket, reply, strlen(reply)) && driverWriteAll(socket, "\n", (size_t)1);
+			free(reply);
+		}
+	}
+	free(lines.data);
+}
+
+@noThrow
+void driverLoop(uintptr_t listener) {
+	uintptr_t socket = (uintptr_t)0;
+	while (driverReady(listener, false)) {
+		if (driverAccept(&socket)) {
+			driverServe(socket);
+			driverRelease(socket);
+		}
+	}
+}

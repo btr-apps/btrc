@@ -4,6 +4,18 @@
 #include <hidpi.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "Win32TouchesPolicy.generated.h"
+
+/* Window messages run on the UI thread. Nested dispatch from an application
+ * filter must leave the outer report and any later packets in it intact. */
+static WinTouchPool touchPool;
+static POINTER_TOUCH_INFO pointerContacts[WIN_PAD_CONTACTS];
+static bool pointerBusy;
+static union {
+    RAWINPUT align;
+    unsigned char bytes[UINT16_MAX];
+} rawBuffer;
+static bool rawBusy;
 
 /* The digitizer/contact usages in Windows Precision Touchpad Collection.
  * A hybrid device starts a scan with its total count and continues the same
@@ -15,26 +27,15 @@ typedef struct {
     HIDP_VALUE_CAPS x, y;
 } FingerCollection;
 
-typedef struct {
-    ULONG id;
-    bool down;
-    double x, y;
-} PadContact;
-
 typedef struct BtrcWinPad {
     struct BtrcWinPad *next;
     HANDLE device;
-    unsigned serial;
+    WinPadState state;
     PHIDP_PREPARSED_DATA descriptor;
     FingerCollection *fingers;
     int fingerCount;
     USAGE *buttons;
     ULONG buttonCapacity;
-    PadContact *pending, *previous;
-    unsigned wanted, received, previousCount;
-    ULONG scan;
-    double width, height;
-    bool delivered;
 } BtrcWinPad;
 
 typedef BOOL (WINAPI *RegisterPad)(HWND, BOOL);
@@ -65,25 +66,19 @@ void btrcWinTouchAttach(BtrcShimWindow *window) {
 }
 
 int btrcShimTouchCapability(void) {
-    return BTRC_SHIM_TOUCH_SUPPORTS_DIRECT | ((rawRegistered || (registerPad && padFrame)) ? BTRC_SHIM_TOUCH_SUPPORTS_INDIRECT : 0);
+    return winTouchCapability(rawRegistered || (registerPad && padFrame));
 }
 const char *btrcShimTouchLimitation(void) {
-    return rawRegistered || (registerPad && padFrame) ? "" : "Neither precision touchpad pointer frames nor digitizer raw input is available";
+    return winTouchLimitation(rawRegistered || (registerPad && padFrame));
 }
 
 static double dimension(const HIDP_VALUE_CAPS *axis) {
-    double size = (double)axis->PhysicalMax - axis->PhysicalMin;
-    unsigned unit = axis->Units & 0xffu;
-    if (size <= 0 || (unit != 0x11 && unit != 0x13)) return (double)axis->LogicalMax - axis->LogicalMin;
-    int exponent = (int)(axis->UnitsExp & 15u);
-    if (exponent >= 8) exponent -= 16;
-    while (exponent < 0) { size /= 10; exponent++; }
-    while (exponent > 0) { size *= 10; exponent--; }
-    return size * (unit == 0x13 ? 96.0 : 96.0 / 2.54);
+    return winPadDimension((double)axis->PhysicalMax - axis->PhysicalMin,
+                           (double)axis->LogicalMax - axis->LogicalMin, axis->Units, axis->UnitsExp);
 }
 
 static void freePad(BtrcWinPad *pad) {
-    free(pad->pending); free(pad->previous); free(pad->descriptor);
+    free(pad->descriptor);
     free(pad->buttons); free(pad->fingers); free(pad);
 }
 
@@ -116,89 +111,44 @@ static BtrcWinPad *openPad(HANDLE device) {
     p->buttonCapacity = HidP_MaxUsageListLength(HidP_Input, DIGITIZER, p->descriptor);
     p->buttons = calloc(p->buttonCapacity, sizeof *p->buttons);
     if (!p->fingerCount || !p->buttons || !p->buttonCapacity) goto failed;
-    p->device = device; p->serial = nextDevice++;
-    p->width = dimension(&p->fingers[0].x); p->height = dimension(&p->fingers[0].y);
+    p->device = device; p->state.serial = nextDevice++;
+    p->state.width = dimension(&p->fingers[0].x); p->state.height = dimension(&p->fingers[0].y);
     return p;
 failed:
     freePad(p); return NULL;
 }
 
-static const PadContact *findContact(const PadContact *contacts, unsigned count, ULONG id) {
-    for (unsigned i = 0; i < count; i++) if (contacts[i].id == id) return &contacts[i];
-    return NULL;
-}
-
-static void emitPad(BtrcShimWindow *window, BtrcWinPad *pad, bool cancel) {
-    unsigned n = cancel ? 0 : pad->received;
-    unsigned missing = 0;
-    for (unsigned i = 0; i < pad->previousCount; i++)
-        if (pad->previous[i].down && !findContact(pad->pending,n,pad->previous[i].id)) missing++;
-    unsigned remaining = n + missing;
-    BtrcShimEvent *events = calloc(remaining, sizeof *events);
-    if (remaining && !events) return;
-    unsigned used = 0;
-    double now = btrcShimTicksNS() / 1.0e9;
-    for (unsigned i = 0; i < n + pad->previousCount; i++) {
-        bool departed = i >= n;
-        const PadContact *c = departed ? &pad->previous[i-n] : &pad->pending[i];
-        if (departed && (!c->down || findContact(pad->pending,n,c->id))) continue;
-        const PadContact *old = findContact(pad->previous,pad->previousCount,c->id);
-        unsigned phase = cancel ? BTRC_SHIM_TOUCH_CANCELLED : (departed || !c->down) ? BTRC_SHIM_TOUCH_ENDED :
-            !old || !old->down ? BTRC_SHIM_TOUCH_BEGAN : (old->x == c->x && old->y == c->y) ? BTRC_SHIM_TOUCH_STATIONARY : BTRC_SHIM_TOUCH_MOVED;
-        BtrcShimEvent event = {.type = BTRC_SHIM_EVENT_TOUCH, .window = window->id, .modifiers = btrcShimModState(),
-            .touchKind = BTRC_SHIM_TOUCH_INDIRECT, .touchPhase = phase,
-            .touchId = (long long)(((uint64_t)pad->serial << 32) | c->id),
-            .touchX = c->x, .touchY = c->y, .touchWidth = pad->width, .touchHeight = pad->height,
-            .touchTime = now, .touchRemaining = --remaining};
-        events[used++] = event;
-    }
-    btrcWinPushTouchFrame(events, used);
-    free(events);
-    if (used) pad->delivered = true;
-    free(pad->previous); pad->previous = pad->pending; pad->pending = NULL;
-    pad->previousCount = n;
-    pad->wanted = pad->received = 0;
-}
-
 static double normalize(ULONG raw, const HIDP_VALUE_CAPS *axis) {
-    double value = raw;
-    if (axis->LogicalMin < 0 && axis->BitSize && axis->BitSize <= 32 && ((uint64_t)raw & ((uint64_t)1 << (axis->BitSize-1))))
-        value -= (double)((uint64_t)1 << axis->BitSize);
-    return (value - axis->LogicalMin) / ((double)axis->LogicalMax - axis->LogicalMin);
+    return winPadCoordinate(raw, axis->LogicalMin, axis->LogicalMax, axis->BitSize);
 }
 
 static void readReport(BtrcShimWindow *window, BtrcWinPad *p, char *report, ULONG length) {
     ULONG count = 0, scan = 0;
     if (HidP_GetUsageValue(HidP_Input,DIGITIZER,0,CONTACT_COUNT,&count,p->descriptor,report,length) != HIDP_STATUS_SUCCESS) return;
     HidP_GetUsageValue(HidP_Input,DIGITIZER,0,SCAN_TIME,&scan,p->descriptor,report,length);
-    if (count) {
-        /* Contact Count is one byte in a Windows Precision Touchpad report. */
-        if (count > 255) return;
-        free(p->pending); p->pending = calloc(count, sizeof *p->pending);
-        p->received = 0; p->wanted = p->pending ? count : 0; p->scan = scan;
-    } else if (scan != p->scan) {
-        p->wanted = p->received = 0;
-    }
-    if (!p->wanted) return;
-    for (int i = 0; i < p->fingerCount && p->received < p->wanted; i++) {
+    if (!winPadBegin(&p->state, count, scan)) return;
+    for (int i = 0; i < p->fingerCount; i++) {
         FingerCollection *f = &p->fingers[i];
         ULONG id=0, x=0, y=0, buttons=p->buttonCapacity;
         if (HidP_GetUsageValue(HidP_Input,DIGITIZER,f->link,CONTACT_ID,&id,p->descriptor,report,length) != HIDP_STATUS_SUCCESS ||
             HidP_GetUsageValue(HidP_Input,DESKTOP,f->link,AXIS_X,&x,p->descriptor,report,length) != HIDP_STATUS_SUCCESS ||
             HidP_GetUsageValue(HidP_Input,DESKTOP,f->link,AXIS_Y,&y,p->descriptor,report,length) != HIDP_STATUS_SUCCESS ||
             HidP_GetUsages(HidP_Input,DIGITIZER,f->link,p->buttons,&buttons,p->descriptor,report,length) != HIDP_STATUS_SUCCESS) continue;
-        bool down = false;
-        for (ULONG j = 0; j < buttons; j++) if (p->buttons[j] == TIP) down = true;
-        p->pending[p->received++] = (PadContact){id,down,normalize(x,&f->x),normalize(y,&f->y)};
+        bool down = winPadTip(p->buttons, buttons, TIP);
+        if (winPadAdd(&p->state, id, down, normalize(x, &f->x), normalize(y, &f->y))) {
+            winPadEmit(&touchPool, &p->state, window->id, false);
+            return;
+        }
     }
-    if (p->received == p->wanted) emitPad(window,p,false);
 }
 
 static void rawInput(BtrcShimWindow *window, HRAWINPUT input) {
     UINT size = 0;
     if (GetRawInputData(input,RID_INPUT,NULL,&size,sizeof(RAWINPUTHEADER)) != 0 || size < offsetof(RAWINPUT,data.hid.bRawData)) return;
-    RAWINPUT *raw = malloc(size);
+    bool shared = !rawBusy && size <= sizeof rawBuffer;
+    RAWINPUT *raw = shared ? &rawBuffer.align : malloc(size);
     if (!raw) return;
+    if (shared) rawBusy = true;
     UINT capacity = size;
     UINT bytes = GetRawInputData(input,RID_INPUT,raw,&size,sizeof(RAWINPUTHEADER));
     if (bytes > capacity || bytes < offsetof(RAWINPUT,data.hid.bRawData) || raw->header.dwType != RIM_TYPEHID) goto done;
@@ -217,7 +167,7 @@ static void rawInput(BtrcShimWindow *window, HRAWINPUT input) {
         for (ULONG i = 0; i < hid->dwCount; i++) readReport(window,p,(char *)hid->bRawData+(size_t)i*hid->dwSizeHid,hid->dwSizeHid);
     }
 done:
-    free(raw);
+    if (shared) rawBusy = false; else free(raw);
 }
 
 void btrcWinTouchReset(BtrcShimWindow *window) {
@@ -239,48 +189,41 @@ void btrcWinReadTouchFrame(BtrcShimWindow *window, const POINTER_INFO *info, Btr
     if (!readFrame || (info->pointerType != PT_TOUCH && info->pointerType != PT_TOUCHPAD)) return;
     bool pad = info->pointerType == PT_TOUCHPAD;
     if (pad && !window->pointerPadActive) {
-        for (BtrcWinPad *device = window->pads; device; device = device->next) if (device->delivered) return;
+        for (BtrcWinPad *device = window->pads; device; device = device->next) if (device->state.delivered) return;
     }
-    if (window->lastPointerDevice == info->sourceDevice && window->lastPointerFrame == info->frameId) return;
+    if (!winPointerAccept(window, info->sourceDevice, info->frameId)) return;
     UINT32 count = 0;
     if (!readFrame(info->pointerId,&count,NULL) || !count) return;
-    POINTER_TOUCH_INFO *contacts = calloc(count,sizeof *contacts);
+    bool shared = !pointerBusy && count <= WIN_PAD_CONTACTS;
+    POINTER_TOUCH_INFO *contacts = shared ? pointerContacts : calloc(count, sizeof *contacts);
     if (!contacts) return;
+    if (shared) pointerBusy = true;
     UINT32 capacity = count;
     BOOL ok = readFrame(info->pointerId,&count,contacts);
     RECT device = {0}, display;
     if (!ok || count > capacity || (pad && (!GetPointerDeviceRects(info->sourceDevice,&device,&display) || device.right <= device.left || device.bottom <= device.top))) {
-        free(contacts); return;
+        goto done;
     }
-    BtrcShimEvent *events = calloc(count, sizeof *events);
-    if (!events) { free(contacts); return; }
-    ULONGLONG now = GetTickCount64();
-    window->lastPointerDevice = info->sourceDevice; window->lastPointerFrame = info->frameId;
-    unsigned active = 0;
-    double scale = btrcWinScale(window->handle);
-    for (UINT32 i = 0; i < count; i++) {
-        POINTER_INFO *p = &contacts[i].pointerInfo;
-        unsigned phase = (p->pointerFlags & POINTER_FLAG_CANCELED) ? BTRC_SHIM_TOUCH_CANCELLED :
-            (p->pointerFlags & POINTER_FLAG_UP) ? BTRC_SHIM_TOUCH_ENDED : (p->pointerFlags & POINTER_FLAG_DOWN) ? BTRC_SHIM_TOUCH_BEGAN : BTRC_SHIM_TOUCH_MOVED;
-        if (phase != BTRC_SHIM_TOUCH_CANCELLED && phase != BTRC_SHIM_TOUCH_ENDED) active++;
-        POINT location = p->ptPixelLocation;
-        ScreenToClient(window->handle,&location);
-        BtrcShimEvent event = {.type = BTRC_SHIM_EVENT_TOUCH, .window = window->id, .modifiers = btrcShimModState(),
-            .touchKind = pad ? BTRC_SHIM_TOUCH_INDIRECT : BTRC_SHIM_TOUCH_DIRECT, .touchPhase = phase,
-            .touchId = p->pointerId, .x = (float)(location.x/scale), .y = (float)(location.y/scale),
-            .touchWidth = window->width, .touchHeight = window->height, .touchTime = (now - (DWORD)((DWORD)now - p->dwTime))/1000.0, .touchRemaining = count-i-1};
-        if (pad) {
-            event.touchX = ((double)p->ptHimetricLocation.x-device.left)/(device.right-device.left);
-            event.touchY = ((double)p->ptHimetricLocation.y-device.top)/(device.bottom-device.top);
-            event.touchWidth = (device.right-device.left) * (96.0/2540.0);
-            event.touchHeight = (device.bottom-device.top) * (96.0/2540.0);
+    BtrcShimEvent *events = winBorrowEvents(&touchPool, count);
+    if (events) {
+        WinPointerFrame frame;
+        winPointerBegin(&frame, window, info->sourceDevice, info->frameId, events, count,
+                        GetTickCount64(), btrcWinScale(window->handle), pad,
+                        device.left, device.top, device.right - device.left, device.bottom - device.top);
+        for (UINT32 i = 0; i < count; i++) {
+            POINTER_INFO *p = &contacts[i].pointerInfo;
+            POINT location = p->ptPixelLocation;
+            ScreenToClient(window->handle, &location);
+            winPointerContact(&frame, window, i, p->pointerId, p->dwTime,
+                              (p->pointerFlags & POINTER_FLAG_CANCELED) != 0,
+                              (p->pointerFlags & POINTER_FLAG_UP) != 0,
+                              (p->pointerFlags & POINTER_FLAG_DOWN) != 0,
+                              location.x, location.y, p->ptHimetricLocation.x, p->ptHimetricLocation.y);
         }
-        events[i] = event;
+        winPointerFinish(&touchPool, &frame, window);
     }
-    btrcWinPushTouchFrame(events, count);
-    free(events);
-    if (pad) window->pointerPadActive = active != 0;
-    free(contacts);
+done:
+    if (shared) pointerBusy = false; else free(contacts);
 }
 
 void btrcWinObserveTouch(BtrcShimWindow *window, UINT message, WPARAM w, LPARAM l) {
@@ -290,7 +233,10 @@ void btrcWinObserveTouch(BtrcShimWindow *window, UINT message, WPARAM w, LPARAM 
         for (BtrcWinPad **at = &window->pads; *at; at = &(*at)->next) {
             BtrcWinPad *p = *at;
             if (p->device == (HANDLE)l) {
-                emitPad(window,p,true); *at = p->next; freePad(p); break;
+                *at = p->next;
+                winPadEmit(&touchPool, &p->state, window->id, true);
+                freePad(p);
+                break;
             }
         }
     }

@@ -1,0 +1,279 @@
+@noThrow void free(void* address);
+@noThrow void* calloc(size_t count, size_t size);
+@noThrow uint32_t bindTouch(struct BtrcWaylandTouchInput* input);
+@noThrow uint32_t bindGesture(struct BtrcWaylandTouchInput* input, unsigned int index, uint32_t pointer);
+@noThrow void releaseTouch(struct BtrcWaylandWire* wire, uint32_t id);
+@noThrow bool btrcWaylandQueueEvent(struct BtrcWaylandDisplay* display, struct BtrcShimEvent event);
+@noThrow bool btrcWaylandMenuPointer(struct BtrcWaylandWindow* window, uint32_t surface, const struct BtrcShimEvent* event);
+@noThrow int32_t btrcWaylandInt(struct BtrcWaylandEvent* event);
+@noThrow uint32_t btrcWaylandUint(struct BtrcWaylandEvent* event);
+@noThrow struct BtrcWaylandWindow* btrcWaylandSurfaceWindow(struct BtrcWaylandDisplay* display, uint32_t surface);
+@noThrow bool btrcWaylandPointerPosition(struct BtrcWaylandDisplay* display, uint32_t window, double* x, double* y);
+@noThrow void btrcWaylandRetire(struct BtrcWaylandWire* wire, uint32_t object);
+
+struct Contact {
+	struct Contact* next;
+	struct BtrcWaylandWindow* window;
+	uint32_t surface;
+	uint32_t id;
+	bool pending;
+	struct BtrcShimEvent event;
+};
+
+/* The seat owns its contact storage. Allocate one block when binding
+ * the touchscreen and reuse every slot after up or cancel. A compositor
+ * can report more contacts than fit in the first block. */
+struct BtrcWaylandContact {
+	struct Contact* active;
+	struct Contact* available;
+	struct BtrcWaylandContact* older;
+	struct Contact slots[16];
+};
+
+@noThrow
+bool reserveContacts(struct BtrcWaylandTouchInput* input) {
+	struct BtrcWaylandContact* block = (struct BtrcWaylandContact*)calloc(1, sizeof(struct BtrcWaylandContact));
+	if (!block) { return false; }
+	block->older = input->contacts;
+	if (block->older) { block->active = block->older->active; }
+	for (int i = 0; i < 16; ++i) {
+		block->slots[i].next = block->available;
+		block->available = &block->slots[i];
+	}
+	input->contacts = block;
+	return true;
+}
+
+@noThrow
+void recycle(struct BtrcWaylandContact* pool, struct Contact** at) {
+	struct Contact* c = *at;
+	*at = c->next;
+	c->next = pool->available;
+	pool->available = c;
+}
+
+@noThrow
+struct Contact* findContact(struct BtrcWaylandTouchInput* input, uint32_t id) {
+	struct Contact* c = input->contacts->active;
+	while (c != null && c->id != id) { c = c->next; }
+	return c;
+}
+
+@noThrow
+double seconds(struct BtrcWaylandTouchInput* input, uint32_t time) {
+	if (!input->elapsed) { input->elapsed = time; }
+	else { input->elapsed += time - input->lastTime; }
+	input->lastTime = time;
+	return input->elapsed / 1000.0;
+}
+
+@noThrow
+bool flush(struct BtrcWaylandTouchInput* input) {
+	struct Contact** at = &input->contacts->active;
+	while (*at) {
+		struct Contact* c = *at;
+		if (!c->pending) { at = &c->next; continue; }
+		unsigned int left = 0;
+		for (struct Contact* other = c->next; other; other = other->next) {
+			if (other->pending && other->window == c->window && other->surface == c->surface) { ++left; }
+		}
+		c->event.touchRemaining = left;
+		bool ok = true;
+		if (c->surface == c->window->surface) { ok = btrcWaylandQueueEvent(input->display, c->event); }
+		else {
+			/* A popup accepts the same target-relative press and release as a pointer. */
+			struct BtrcShimEvent e = c->event;
+			e.button = 1;
+			e.pointerDirectTouch = 1u;
+			e.down = e.touchPhase == BTRC_SHIM_TOUCH_BEGAN ? 1 : 0;
+			e.type = e.down ? BTRC_SHIM_EVENT_MOUSE_BUTTON_DOWN : e.touchPhase == BTRC_SHIM_TOUCH_ENDED ?
+					 BTRC_SHIM_EVENT_MOUSE_BUTTON_UP : BTRC_SHIM_EVENT_MOUSE_MOTION;
+			if (e.touchPhase != BTRC_SHIM_TOUCH_CANCELLED) { ok = btrcWaylandMenuPointer(c->window, c->surface, &e); }
+		}
+		if (!ok) { return false; }
+		c->pending = false;
+		if (c->event.touchPhase == BTRC_SHIM_TOUCH_ENDED || c->event.touchPhase == BTRC_SHIM_TOUCH_CANCELLED) {
+			recycle(input->contacts, at);
+		} else { at = &c->next; }
+	}
+	return true;
+}
+
+@noThrow
+bool cancel(struct BtrcWaylandTouchInput* input) {
+	for (struct Contact* c = input->contacts->active; c; c = c->next) {
+		c->event.touchPhase = BTRC_SHIM_TOUCH_CANCELLED;
+		c->pending = true;
+	}
+	return flush(input);
+}
+
+@noThrow
+bool touchEvent(void* owner, uint32_t object, unsigned int opcode, struct BtrcWaylandEvent* e) {
+	(void)object;
+	struct BtrcWaylandTouchInput* input = (struct BtrcWaylandTouchInput*)owner;
+	if (opcode == 3) { return flush(input); }
+	if (opcode == 4) { return cancel(input); }
+	if (opcode == 5 || opcode == 6) {
+		btrcWaylandInt(e);
+		btrcWaylandInt(e);
+		if (opcode == 5) { btrcWaylandInt(e); }
+		return e->valid;
+	}
+	if (opcode > 2) { return false; }
+	uint32_t serial = opcode == 2 ? 0 : btrcWaylandUint(e);
+	double time = seconds(input, btrcWaylandUint(e));
+	uint32_t surface = opcode == 0 ? btrcWaylandUint(e) : 0;
+	uint32_t id = btrcWaylandUint(e);
+	float x = 0;
+	float y = 0;
+	if (opcode != 1) { x = (float)btrcWaylandInt(e) / 256.0f; y = (float)btrcWaylandInt(e) / 256.0f; }
+	if (!e->valid) { return false; }
+	struct Contact* c = findContact(input, id);
+	if (c != null && c->pending) {
+		if (!flush(input)) { return false; }
+		c = findContact(input, id);
+	}
+	if (opcode == 0) {
+		struct BtrcWaylandWindow* w = btrcWaylandSurfaceWindow(input->display, surface);
+		if (!w) { return true; }
+		if (!input->contacts->available && !reserveContacts(input)) { return false; }
+		struct BtrcWaylandContact* pool = input->contacts;
+		c = pool->available;
+		pool->available = c->next;
+		c->window = w;
+		c->id = id;
+		c->surface = surface;
+		c->next = pool->active;
+		pool->active = c;
+		c->event.type = BTRC_SHIM_EVENT_TOUCH;
+		c->event.window = w->id;
+		c->event.touchKind = BTRC_SHIM_TOUCH_DIRECT;
+		c->event.touchId = (long long)(((uint64_t)input->name << 32) | id);
+		w->activationSeat = input->seat;
+		w->activationSerial = serial;
+	} else if (!c) {
+		return true;
+	}
+	if (opcode != 1) {
+		c->event.x = x;
+		c->event.y = y - (c->surface == c->window->surface ? c->window->barHeight : 0);
+	}
+	c->event.touchPhase = opcode == 0 ? BTRC_SHIM_TOUCH_BEGAN : opcode == 1 ? BTRC_SHIM_TOUCH_ENDED : BTRC_SHIM_TOUCH_MOVED;
+	c->event.touchTime = time;
+	c->event.touchWidth = c->window->width;
+	c->event.touchHeight = c->window->height;
+	c->event.modifiers = input->display->modifiers;
+	c->pending = true;
+	return true;
+}
+
+@noThrow
+bool endGesture(struct BtrcWaylandTouchInput* input, bool cancelled) {
+	if (!input->gestureWindow) { return true; }
+	input->gesture.gesturePhase = cancelled ? 4 : 3;
+	input->gestureWindow = null;
+	return btrcWaylandQueueEvent(input->display, input->gesture);
+}
+
+@noThrow
+bool gestureEvent(void* owner, uint32_t object, unsigned int opcode, struct BtrcWaylandEvent* e) {
+	struct BtrcWaylandTouchInput* input = (struct BtrcWaylandTouchInput*)owner;
+	unsigned int kind = object == input->gestures[0] ? 1 : object == input->gestures[1] ? 2 : 3;
+	bool ending = opcode == (kind == 3 ? 1u : 2u);
+	if (opcode == 0 || ending) { btrcWaylandUint(e); }
+	double time = seconds(input, btrcWaylandUint(e));
+	struct BtrcShimEvent* frame = &input->gesture;
+	if (!opcode) {
+		uint32_t surface = btrcWaylandUint(e);
+		unsigned int fingers = btrcWaylandUint(e);
+		if (!endGesture(input, true)) { return false; }
+		struct BtrcWaylandWindow* w = btrcWaylandSurfaceWindow(input->display, surface);
+		if (!w || surface != w->surface) { return true; }
+		input->gestureWindow = w;
+		double x = 0;
+		double y = 0;
+		btrcWaylandPointerPosition(input->display, w->id, &x, &y);
+		struct BtrcShimEvent initial = {};
+		initial.type = BTRC_SHIM_EVENT_TOUCH_GESTURE;
+		initial.window = w->id;
+		initial.gestureKind = kind;
+		initial.gesturePhase = 1;
+		initial.gestureFingers = fingers;
+		initial.gestureScale = 1.0;
+		initial.x = (float)x;
+		initial.y = (float)y;
+		initial.touchWidth = w->width;
+		initial.touchHeight = w->height;
+		*frame = initial;
+	} else if (ending) {
+		bool cancelled = btrcWaylandInt(e) != 0;
+		if (frame->gestureKind != kind) { return true; }
+		frame->touchTime = time;
+		return endGesture(input, cancelled);
+	} else if (opcode == 1 && kind != 3) {
+		double dx = btrcWaylandInt(e) / 256.0;
+		double dy = btrcWaylandInt(e) / 256.0;
+		double scale = kind == 2 ? btrcWaylandInt(e) / 256.0 : 1.0;
+		double rotation = kind == 2 ? -(double)btrcWaylandInt(e) / 256.0 * (3.14159265358979323846 / 180.0) : 0.0;
+		if (!input->gestureWindow || frame->gestureKind != kind) { return true; }
+		frame->gesturePhase = 2;
+		frame->gestureX += dx;
+		frame->gestureY += dy;
+		frame->gestureScale = scale;
+		frame->gestureRotation += rotation;
+	} else { return false; }
+	frame->touchTime = time;
+	frame->modifiers = input->display->modifiers;
+	return e->valid && btrcWaylandQueueEvent(input->display, *frame);
+}
+
+@noThrow
+void dropTouchDevice(struct BtrcWaylandWire* wire, uint32_t* id, bool request) {
+	if (!*id) { return; }
+	if (request) { releaseTouch(wire, *id); }
+	btrcWaylandRetire(wire, *id);
+	*id = 0;
+}
+
+@noThrow
+bool btrcWaylandTouchDevices(struct BtrcWaylandTouchInput* input, bool touchscreen, uint32_t pointer, uint32_t seatVersion) {
+	struct BtrcWaylandDisplay* d = input->display;
+	if (touchscreen && !input->touch) {
+		if (!input->contacts && !reserveContacts(input)) { return false; }
+		input->touch = bindTouch(input);
+		if (!input->touch) { return false; }
+	} else if (!touchscreen && input->touch != 0) {
+		if (!cancel(input)) { return false; }
+		dropTouchDevice(d->wire, &input->touch, seatVersion >= 3);
+	}
+	for (unsigned int i = 0; i < 3; i++) {
+		if (!pointer || !d->gestures || (i == 2 && d->gestureVersion < 3)) {
+			if (!endGesture(input, true)) { return false; }
+			dropTouchDevice(d->wire, &input->gestures[i], true);
+		} else if (!input->gestures[i]) {
+			input->gestures[i] = bindGesture(input, i, pointer);
+			if (!input->gestures[i]) { return false; }
+		}
+	}
+	return true;
+}
+
+@noThrow
+void btrcWaylandTouchForget(struct BtrcWaylandTouchInput* input, struct BtrcWaylandWindow* window) {
+	if (input->gestureWindow == window || !window) { input->gestureWindow = null; }
+	if (!window) {
+		while (input->contacts) {
+			struct BtrcWaylandContact* block = input->contacts;
+			input->contacts = block->older;
+			free(block);
+		}
+		return;
+	}
+	if (!input->contacts) { return; }
+	struct Contact** at = &input->contacts->active;
+	while (*at) {
+		if ((*at)->window == window) { recycle(input->contacts, at); }
+		else { at = &(*at)->next; }
+	}
+}

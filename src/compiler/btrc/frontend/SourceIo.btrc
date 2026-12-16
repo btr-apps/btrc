@@ -5,6 +5,7 @@ import Library.System.FileSystem;
 import Library.System.FileSystem.FileSystemHandles;
 import Library.System.FileSystem.IO;
 import Library.System.Platform;
+import Library.System.Terminal.Console;
 import Library.Core.Text.Strings;
 
 import ./Models.btrc;
@@ -412,7 +413,7 @@ class FeSourceFileReader {
 		try {
 			return self.readOrThrow(path, rawDigest);
 		} catch (string error) {
-			fprintf(stderr, "%s\n", error);
+			Console.error(error);
 			exit(1);
 		}
 		return "";
@@ -476,7 +477,7 @@ class FeSourceDirectoryScanner {
 	public FeSourceDirectoryScanner() { self.sourcePaths = FeSourcePathPolicy(); }
 
 	private void fail(string path) {
-		fprintf(stderr, "error: cannot scan source directory '%s'\n", path);
+		Console.error(f"error: cannot scan source directory '{path}'");
 		exit(1);
 	}
 

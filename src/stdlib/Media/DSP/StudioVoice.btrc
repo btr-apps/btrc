@@ -274,14 +274,14 @@ class StudioVoices {
 	}
 
 	@realtime
-	private class bool compile(struct StudioVoiceState* s, struct StudioVoicePlan* plan, int rate, Span<float> values, float beatMs, struct StudioVoicePlan* previous) {
+	private class bool compile(struct StudioVoiceState* s, struct StudioVoicePlan* plan, int rate, Span<const float> values, float beatMs, struct StudioVoicePlan* previous) {
 		int count = s->fields;
 		if (count < 1 || count > STUDIO_VOICE_FIELDS || rate < 8000 || rate > 768000 || !values.isValid() || values.length != (size_t)count) { return false; }
 		if (s->kind == STUDIO_VOICE_DELAY && (!(beatMs > 0.0f) || !Math.isFiniteFloat(beatMs))) { return false; }
 		float v[STUDIO_VOICE_FIELDS];
 		for (int i = 0; i < count; i++) {
-			float x = 0.0f;
-			if (!values.tryGet((size_t)i, &x) || !Math.isFiniteFloat(x)) { return false; }
+			float x = values.getOr((size_t)i, 0.0f);
+			if (!Math.isFiniteFloat(x)) { return false; }
 			v[i] = Math.fclamp(x, s->minimum[i], s->maximum[i]);
 		}
 		if (s->kind == STUDIO_VOICE_EQ) {
@@ -294,7 +294,7 @@ class StudioVoices {
 				plan->eq.values[i] = v[i];
 				changes |= 1 << i;
 			}
-			if (changes != 0) { StudioAutomation.eq(rate, v, &plan->eq.bands[0], changes); }
+			return changes == 0 || StudioAutomation.eqInto(rate, Span(v), Span(plan->eq.bands), changes);
 		} else if (s->kind == STUDIO_VOICE_COMPRESSOR) { plan->compressor = StudioAutomation.compressor(rate, v); }
 		else if (s->kind == STUDIO_VOICE_GATE) { plan->gate = StudioAutomation.gate(rate, v); }
 		else if (s->kind == STUDIO_VOICE_DE_ESSER) {
@@ -331,7 +331,7 @@ class StudioVoices {
 	/// Fill the inactive bank from a bounded control span. Never call on
 	/// a bank pinned by another thread. Failure leaves its old plan intact.
 	@realtime
-	class bool prepare(struct StudioVoiceView view, int bank, Span<float> values, float beatMs, int sampleRate) {
+	class bool prepare(struct StudioVoiceView view, int bank, Span<const float> values, float beatMs, int sampleRate) {
 		var s = StudioVoices.borrow(view);
 		if (s == null || bank < 0 || bank > 1) { return false; }
 		struct StudioVoiceBank* b = &s->banks[bank];
@@ -347,7 +347,7 @@ class StudioVoices {
 	/// Replace the working coefficients for the pinned bank. The prepared
 	/// preset remains immutable throughout rendering.
 	@realtime
-	class bool automate(struct StudioVoiceView view, int bank, Span<float> values, float beatMs = 500.0f) {
+	class bool automate(struct StudioVoiceView view, int bank, Span<const float> values, float beatMs = 500.0f) {
 		var s = StudioVoices.borrow(view);
 		if (s == null || bank < 0 || bank > 1) { return false; }
 		struct StudioVoiceBank* b = &s->banks[bank];
@@ -500,18 +500,13 @@ class StudioVoices {
 		return true;
 	}
 
-	@realtime
-	private class bool validBlock(Span<float> slice, int channels, int frames) {
-		return (channels == 1 || channels == 2) && frames >= 0 && slice.isValid() && (size_t)frames * (size_t)channels <= slice.length;
-	}
-
 	/// Apply one bank at this sample boundary. A fresh voice discards its
 	/// history. A changed voice retains filters, envelopes, delay and tails.
 	/// A bank edit or an automation event is also detected internally.
 	@realtime
 	class bool processBlock(struct StudioVoiceView view, int bank, bool fresh, bool changed, Span<float> slice, int channels, int frames) {
 		var s = StudioVoices.borrow(view);
-		if (!StudioVoices.validBlock(slice, channels, frames) || !StudioVoices.selectBank(s, bank, fresh, changed)) { return false; }
+		if (!EffectFrames.fits(slice, channels, frames) || !StudioVoices.selectBank(s, bank, fresh, changed)) { return false; }
 		if (s->kind == STUDIO_VOICE_EQ) { return StudioVoices.equalize(s, slice, channels, frames); }
 		if (s->kind == STUDIO_VOICE_COMPRESSOR) { return RealtimeCompressor.processBlock(&s->compressor, slice, channels, frames); }
 		if (s->kind == STUDIO_VOICE_GATE) { return RealtimeGate.processBlock(&s->gate, slice, channels, frames); }
@@ -535,13 +530,12 @@ class StudioVoices {
 	@realtime
 	class bool processSidechainBlock(struct StudioVoiceView view, int bank, bool fresh, bool changed, Span<float> slice, struct SidechainBusView bus, int lane, long long sequence, struct SidechainDelayView delay, int frames, int first = 0) {
 		var s = StudioVoices.borrow(view);
-		if (s == null || !s->keyed || first < 0 || !StudioVoices.validBlock(slice, 2, frames)) { return false; }
-		size_t samples = (size_t)frames * (size_t)2;
-		Span<float> scratch = RealtimeSamples.span(delay._scratch);
-		if (scratch.length == (size_t)0 || delay._state.values == null) { return false; }
-		bool valid = false;
-		Span<float> detector = scratch.trySlice((size_t)0, samples, &valid);
-		if (!valid) { return false; }
+		if (s == null || !s->keyed || first < 0 || !EffectFrames.fits(slice, 2, frames)) { return false; }
+		int capacity = RealtimeSamples.frames(delay._scratch);
+		if (capacity <= 0 || frames > capacity / 2 || delay._state.values == null) { return false; }
+		int samples = 2 * frames;
+		var detector = RealtimeSamples.span(RealtimeSamples.slice(delay._scratch, 0, samples));
+		if (!detector.isValid() || detector.length() != (size_t)samples) { return false; }
 		bool clearDelay = fresh || s->currentBank < 0;
 		if (!StudioVoices.selectBank(s, bank, fresh, changed)) { return false; }
 		if (clearDelay) { Sidechains.reset(delay); }
@@ -553,17 +547,17 @@ class StudioVoices {
 	/// meter as processBlock. A short key contributes silence once it ends.
 	/// The compressor receives an empty key then, leaving its HPF untouched.
 	@realtime
-	class bool processKeyedBlock(struct StudioVoiceView view, int bank, bool fresh, bool changed, Span<float> slice, Span<float> detector, int channels, int frames, int detectorChannels = 2) {
+	class bool processKeyedBlock(struct StudioVoiceView view, int bank, bool fresh, bool changed, Span<float> slice, Span<const float> detector, int channels, int frames, int detectorChannels = 2) {
 		var s = StudioVoices.borrow(view);
 		if (s == null || !s->keyed) { return false; }
-		if (!StudioVoices.validBlock(slice, channels, frames) || !StudioVoices.validBlock(detector, detectorChannels, 0)) { return false; }
+		if (!EffectFrames.fits(slice, channels, frames) || !EffectFrames.fits(detector, detectorChannels, 0)) { return false; }
 		if (detectorChannels == 2 && (detector.length & (size_t)1) != (size_t)0) { return false; }
 		if (!StudioVoices.selectBank(s, bank, fresh, changed)) { return false; }
 		return StudioVoices.renderKeyed(s, slice, detector, channels, frames, detectorChannels);
 	}
 
 	@realtime
-	private class bool renderKeyed(struct StudioVoiceState* s, Span<float> slice, Span<float> detector, int channels, int frames, int detectorChannels) {
+	private class bool renderKeyed(struct StudioVoiceState* s, Span<float> slice, Span<const float> detector, int channels, int frames, int detectorChannels) {
 		if (s->kind == STUDIO_VOICE_DE_ESSER) {
 			return RealtimeDeEsser.processKeyedInto(&s->deEsser, slice, channels, slice, channels, frames, detector, detectorChannels);
 		}
@@ -572,35 +566,22 @@ class StudioVoices {
 		for (int i = 0; i < frames; i++) {
 			size_t pos = (size_t)i * (size_t)channels;
 			size_t keyPos = (size_t)i * (size_t)detectorChannels;
-			float left = 0.0f;
-			slice.tryGet(pos, &left);
-			float right = left;
-			if (channels == 2) { slice.tryGet(pos + (size_t)1, &right); }
-			float keyL = 0.0f;
-			float keyR = 0.0f;
-			if (keyPos < detector.length) {
-				detector.tryGet(keyPos, &keyL);
-				if (detectorChannels == 2) { detector.tryGet(keyPos + (size_t)1, &keyR); }
-			}
+			var input = EffectFrames.read(slice, pos, channels);
+			struct EffectStereoFrame key = {};
+			int keyChannels = keyPos < detector.length() ? detectorChannels : 0;
+			if (keyChannels > 0) { key.left = detector.getOr(keyPos, 0.0f); }
+			if (keyChannels == 2) { key.right = detector.getOr(keyPos + (size_t)1, 0.0f); }
 			struct EffectStereoFrame out = {};
 			if (s->kind == STUDIO_VOICE_COMPRESSOR) {
-				struct CompressorKey key = {};
-				if (keyPos < detector.length) {
-					RealtimeCompressor.addKey(&s->compressor, &key, keyL);
-					if (detectorChannels == 2) { RealtimeCompressor.addKey(&s->compressor, &key, keyR); }
-				}
-				RealtimeCompressor.advance(&s->compressor, key);
-				out.left = RealtimeCompressor.applyChannel(&s->compressor, 0, left);
-				if (channels == 2) { out.right = RealtimeCompressor.applyChannel(&s->compressor, 1, right); }
+				out = RealtimeCompressor.processKeyedFrame(&s->compressor, input, channels, key, keyChannels);
 			} else {
-				float l = Math.fabs(RealtimeEffectMath.studioSample(keyL, false));
-				float r = Math.fabs(RealtimeEffectMath.studioSample(keyR, false));
+				float l = Math.fabs(RealtimeEffectMath.studioSample(key.left, false));
+				float r = Math.fabs(RealtimeEffectMath.studioSample(key.right, false));
 				float peak = l > r ? l : r;
-				if (s->kind == STUDIO_VOICE_GATE) { out = RealtimeGate.processFrame(&s->gate, left, right, peak); }
-				else { out = StudioDelay.processFrame(&s->delay, left, right, peak); }
+				if (s->kind == STUDIO_VOICE_GATE) { out = RealtimeGate.processFrame(&s->gate, input.left, input.right, peak); }
+				else { out = StudioDelay.processFrame(&s->delay, input.left, input.right, peak); }
 			}
-			slice.trySet(pos, out.left);
-			if (channels == 2) { slice.trySet(pos + (size_t)1, out.right); }
+			EffectFrames.write(slice, pos, channels, out);
 		}
 		return true;
 	}
@@ -690,12 +671,9 @@ class StudioVoices {
 		}
 		for (int f = 0; f < frames; f++) {
 			size_t offset = (size_t)f * (size_t)channels;
-			float left = 0.0f;
-			float right = 0.0f;
-			slice.tryGet(offset, &left);
-			if (channels == 2) { slice.tryGet(offset + (size_t)1, &right); }
-			left = RealtimeEffectMath.studioSample(left, true);
-			right = channels == 2 ? RealtimeEffectMath.studioSample(right, true) : left;
+			var input = EffectFrames.read(slice, offset, channels);
+			float left = RealtimeEffectMath.studioSample(input.left, true);
+			float right = channels == 2 ? RealtimeEffectMath.studioSample(input.right, true) : left;
 			for (int i = 0; i < running; i++) {
 				struct RealtimeEqState* band = &s->bands[active[i]];
 				if (band->moving || !band->primed) { RealtimeEq.advance(band); }

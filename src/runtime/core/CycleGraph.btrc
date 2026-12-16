@@ -536,6 +536,114 @@ void cycle_reclaim(struct BtrcCycleGraph* graph, struct BtrcCycleCursor* cursor,
 }
 
 @noThrow
+void cycle_begin(void* context, int budgeted);
+@noThrow
+void cycle_reclaim_lock(void* context, int suspend, int detach);
+
+// The host has excluded mutators. A timed slice keeps its roots and
+// invalidates old slot addresses. A stale proof (-2) instead asks the
+// next pass to start over. Return with the host's raw lock held so the
+// owner check and gate release cannot race a new topology scope.
+@noThrow
+int cycle_collect_pass(struct BtrcCycleGraph* graph, struct BtrcCycleCursor* cursor,
+		void* context, int pending, int resume, long long start, long long budget) {
+	int dead = -1;
+	if (pending != 0) {
+		if (resume == 0) { cycle_begin(context, budget != 0LL ? 1 : 0); }
+		dead = cycle_commit(graph, cursor, context, start, budget);
+	}
+	int suspended = pending != 0 && dead == -1 ? 1 : 0;
+	cycle_reclaim_lock(context, suspended, dead > 0 ? 1 : 0);
+	if (dead > 0) { cycle_reclaim(graph, cursor, context); }
+	return dead;
+}
+
+// These references stay valid while the snapshot excludes mutators.
+// Only the host knows the callback layout of the enclosing context.
+struct BtrcCycleSnapshot {
+	struct BtrcCycleGraph* graph;
+	struct BtrcCycleCursor* cursor;
+	void* context;
+	int pending;
+	int resume;
+};
+
+@noThrow
+int cycle_try_gate();
+@noThrow
+int cycle_candidates(int acquire);
+@noThrow
+int cycle_owner_ready(int exclusive);
+@noThrow
+int cycle_flush_pending();
+@noThrow
+void cycle_set_flush(int pending);
+@noThrow
+int cycle_close_gate();
+@noThrow
+void cycle_leave_gate(int closed);
+@noThrow
+void cycle_exclude_mutators();
+@noThrow
+void cycle_borrow_snapshot(struct BtrcCycleSnapshot* snapshot);
+@noThrow
+void cycle_finish_snapshot();
+@noThrow
+int cycle_topology_open();
+@noThrow
+void cycle_defer_frame(int clearFlush);
+
+// A contended pass returns -1 with no lock held. A frame or topology
+// scope defers collection until its owner leaves. The second topology
+// read pairs with the final scope's check of the flush request.
+@noThrow
+int collect_cycles_once(long long start, long long budget) {
+	if (cycle_try_gate() == 0) { return -1; }
+	if (cycle_candidates(1) == 0 || cycle_owner_ready(0) == 0) {
+		int flush = cycle_flush_pending();
+		if (flush != 0) {
+			cycle_close_gate();
+			if (cycle_topology_open() == 0) { cycle_set_flush(0); }
+		}
+		cycle_leave_gate(flush);
+		return 0;
+	}
+	if (cycle_close_gate() > 0) {
+		cycle_defer_frame(1);
+		cycle_leave_gate(1);
+		return 2;
+	}
+	if (cycle_topology_open() != 0) {
+		cycle_set_flush(1);
+		if (cycle_topology_open() != 0) {
+			cycle_leave_gate(1);
+			return 2;
+		}
+	}
+	cycle_exclude_mutators();
+	struct BtrcCycleSnapshot snapshot;
+	cycle_borrow_snapshot(&snapshot);
+	int dead = cycle_collect_pass(snapshot.graph, snapshot.cursor, snapshot.context,
+		snapshot.pending, snapshot.resume, start, budget);
+	// The pass reacquired the raw lock. The owner list cannot change
+	// until the snapshot gate opens again.
+	int finished = dead != -1 && (dead > 0 || cycle_owner_ready(1) != 0) ? 1 : 0;
+	cycle_finish_snapshot();
+	return finished;
+}
+
+// The host clears the enclosing context after releasing both indexes.
+// Callback and slot storage are opaque arrays, never function pointers.
+@noThrow
+void cycle_release_graph(struct BtrcCycleGraph* graph, void* callbacks, void* slots) {
+	safe_realloc(graph->vertices, (size_t)0);
+	safe_realloc(graph->edges, (size_t)0);
+	safe_realloc(callbacks, (size_t)0);
+	safe_realloc(slots, (size_t)0);
+	safe_realloc(graph->queue, (size_t)0);
+}
+
+@noThrow
 void cycle_construction_plan(struct BtrcCycleGraph* graph, struct BtrcCycleCursor* cursor,
 		void* context, void** roots, int rootCount) {
 	for (int i = 0; i < rootCount; i++) {
@@ -626,4 +734,23 @@ void cycle_construction_reclaim(struct BtrcCycleGraph* graph, struct BtrcCycleCu
 		struct BtrcCycleVertex* vertex = &graph->vertices[graph->queue[i]];
 		if (vertex->live != 1) { cycle_enqueue_partial(vertex->object, vertex->root); }
 	}
+}
+
+// Construction teardown uses the same graph and gate as collection.
+@noThrow void cycle_dispose_prepare(void* context, int count);
+@noThrow void cycle_snapshot_enter(const int* depth, int threaded);
+@noThrow int cycle_locked_threaded();
+@noThrow void cycle_gate_lock();
+@noThrow void cycle_snapshot_leave();
+
+@noThrow
+void cycle_dispose_snapshot(const int* depth, void* context, struct BtrcCycleGraph* graph, struct BtrcCycleCursor* cursor,
+		void** roots, int count, struct BtrcCycleExits* exits) {
+	cycle_snapshot_enter(depth, cycle_locked_threaded());
+	cycle_dispose_prepare(context, count);
+	cycle_construction_plan(graph, cursor, context, roots, count);
+	cycle_gate_lock();
+	cycle_construction_reclaim(graph, cursor, context, exits);
+	cycle_leave_gate(0);
+	cycle_snapshot_leave();
 }

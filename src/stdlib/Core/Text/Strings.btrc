@@ -78,10 +78,18 @@ class Strings {
 	class string copy(string? s) {
 		string text = s ?? "";
 		int length = Strings.checkedLength(text);
-		if (length < 0) { throw "Strings negative string length"; }
-		char* result = (char*)__btrc_safe_realloc(NULL, (size_t)length + (size_t)1);
-		memcpy(result, text, (size_t)length);
-		result[length] = '\0';
+		return Strings.fromSpan(Span((const unsigned char*)text, (size_t)length));
+	}
+
+	/// Copies a byte range into a new NUL-terminated string.
+	/// All bytes are copied. String operations stop at the first NUL.
+	class string fromSpan(Span<const unsigned char> source) {
+		if (source.length > (size_t)2147483647) { throw "A string is longer than 2147483647 bytes"; }
+		size_t capacity = source.length + (size_t)1;
+		char* result = (char*)__btrc_safe_realloc(null, capacity);
+		var bytes = Span(result, capacity).asBytes();
+		if (source.length > (size_t)0) { bytes.slice((size_t)0, source.length).copyFrom(source); }
+		bytes[source.length] = (unsigned char)0;
 		return __btrc_string_adopt(result);
 	}
 
@@ -137,34 +145,22 @@ class Strings {
 		int dlen = Strings.checkedLength(delim);
 		if (dlen <= 0) { return result; }
 		int slen = Strings.checkedLength(s);
-		if (slen < 0) { throw "Strings negative string length"; }
-		string first = delim.substring(0, 1);
+		// Measure both ranges once, including for strings borrowed from C.
+		var text = Span((const unsigned char*)s, (size_t)slen);
+		var separator = Span((const unsigned char*)delim, (size_t)dlen);
+		unsigned char first = separator[0];
 		int offset = 0;
-		while (true) {
-			/* Scan on from the offset with the lengths measured once:
-			 * re-measuring per piece would make splitting a large text
-			 * quadratic. strcspn skips to each candidate first byte; only a
-			 * candidate is compared in full. */
-			int found = -1;
-			int index = offset;
-			while (dlen <= slen - index) {
-				index = index + (int)strcspn((char*)s + index, first);
-				if (dlen > slen - index) { break; }
-				if (memcmp((char*)s + index, delim, (size_t)dlen) == 0) {
-					found = index;
-					break;
-				}
+		int index = 0;
+		while (index <= slen - dlen) {
+			if (text[index] != first || (dlen > 1 && !text.slice((size_t)index, (size_t)dlen).equals(separator))) {
 				index++;
+				continue;
 			}
-			int seglen = found >= 0 ? found - offset : slen - offset;
-			if (seglen < 0) { throw "Strings negative segment length"; }
-			char* item = (char*)__btrc_safe_realloc(NULL, (size_t)seglen + (size_t)1);
-			if (seglen > 0) { memcpy(item, (char*)s + offset, (size_t)seglen); }
-			item[seglen] = '\0';
-			result.push(__btrc_string_adopt(item));
-			if (found < 0) { break; }
-			offset = found + dlen;
+			result.push(Strings.fromSpan(text.slice((size_t)offset, (size_t)(index - offset))));
+			index += dlen;
+			offset = index;
 		}
+		result.push(Strings.fromSpan(text.sliceFrom((size_t)offset)));
 		return result;
 	}
 
@@ -317,14 +313,7 @@ class Strings {
 		int slen = Strings.checkedLength(s);
 		int sublen = Strings.checkedLength(sub);
 		if (sublen == 0) { return slen; }
-		int i = slen - sublen;
-		while (i >= 0) {
-			if (strncmp((char*)s + i, sub, sublen) == 0) {
-				return i;
-			}
-			i--;
-		}
-		return -1;
+		return s.lastIndexOf(sub);
 	}
 
 	/// Orders two strings byte by byte, comparing bytes as unsigned values.
@@ -367,11 +356,7 @@ class Strings {
 	/// Formats an integer in decimal.
 	///
 	/// @returns the digits, with a leading `-` for a negative value
-	class string fromInt(int n) {
-		char* buf = (char*)__btrc_safe_realloc(NULL, 32);
-		snprintf(buf, 32, "%d", n);
-		return __btrc_string_adopt(buf);
-	}
+	class string fromInt(int n) { return n.toString(); }
 
 	/// Formats a float with C's `%g` conversion: six significant digits, in
 	/// exponent form for very large or small values.
@@ -380,12 +365,16 @@ class Strings {
 	/// decimal point follows the C locale of the process.
 	///
 	/// @returns the formatted number, such as `3.14159` or `1e+20`
-	class string fromFloat(float f) {
-		char* buf = (char*)__btrc_safe_realloc(NULL, 64);
-		snprintf(buf, 64, "%g", f);
-		return __btrc_string_adopt(buf);
-	}
+	class string fromFloat(float f) { return f.toString(); }
 }
+
+/// A decoded Unicode scalar and its width in UTF-8 bytes.
+struct UTF8Scalar {
+	/// U+FFFD for malformed input or -1 outside the input.
+	int codePoint;
+	/// Zero for malformed input or an offset outside the input.
+	int width;
+};
 
 /// The UTF-8 scalar rules of RFC 3629: decoding, validation, boundaries and
 /// word navigation over a byte range.
@@ -395,10 +384,9 @@ class Strings {
 /// decodes as U+FFFD and counts as a one-byte scalar, so decoding and boundary
 /// walks always make progress and agree with each other.
 ///
-/// Every member takes the data and its length in bytes, and offsets are byte
-/// offsets into `data[0, length)`. Passing the length lets binary buffers
-/// with embedded NUL bytes use the same rules. U+0000 is well-formed, so a
-/// caller that forbids NUL checks for it itself. Every member is static.
+/// Offsets and lengths are byte counts. Use `scalarIn` for binary buffers
+/// with embedded NUL bytes. U+0000 is well-formed, so a caller that forbids
+/// NUL checks for it itself. Every member is static.
 ///
 /// @example
 ///     import Library.Core.Text.Strings;
@@ -416,6 +404,49 @@ class UTF8 {
 	/// @returns true for a continuation byte
 	class bool continuation(int value) { return value >= 0x80 && value <= 0xBF; }
 
+	/// Decodes one scalar from a borrowed byte range. A width of zero
+	/// distinguishes malformed bytes from the well-formed U+FFFD character.
+	class UTF8Scalar scalarIn(Span<const unsigned char> bytes, int offset) {
+		UTF8Scalar result;
+		result.width = 0;
+		result.codePoint = -1;
+		if (offset < 0 || (size_t)offset >= bytes.length) { return result; }
+		size_t start = (size_t)offset;
+		int first = (int)bytes[start];
+		if (first < 0x80) {
+			result.codePoint = first;
+			result.width = 1;
+			return result;
+		}
+		result.codePoint = 0xfffd;
+		if (first < 0xc2 || first > 0xf4) { return result; }
+		int width = first < 0xe0 ? 2 : first < 0xf0 ? 3 : 4;
+		if (bytes.length - start < (size_t)width) { return result; }
+		int code = first & (0x7f >> width);
+		for (int i = 1; i < width; i++) {
+			int next = (int)bytes[start + (size_t)i];
+			if (!UTF8.continuation(next)) { return result; }
+			code = (code << 6) | (next & 63);
+		}
+		if ((width == 3 && code < 0x800) || (width == 4 && code < 0x10000)
+			|| (code >= 0xd800 && code <= 0xdfff) || code > 0x10ffff) { return result; }
+		result.codePoint = code;
+		result.width = width;
+		return result;
+	}
+
+	/// Decodes a scalar in the first `length` bytes, without advancing a cursor.
+	/// Pass the measured length or a shorter prefix ending at the read limit.
+	class UTF8Scalar scalarAt(string? data, int length, int offset) {
+		if (data == null || offset < 0 || offset >= length) {
+			UTF8Scalar end;
+			end.codePoint = -1;
+			end.width = 0;
+			return end;
+		}
+		return UTF8.scalarIn(Span((const unsigned char*)data, (size_t)length), offset);
+	}
+
 	/// The number of bytes in the well-formed scalar that starts at `offset`.
 	///
 	/// @param data the bytes to read
@@ -426,28 +457,8 @@ class UTF8 {
 	/// U+10FFFF or a truncated sequence, when `offset` is outside
 	/// `[0, length)`, or when `data` is null
 	class int width(string? data, int length, int offset) {
-		if (data == null || offset < 0 || offset >= length) { return 0; }
-		int first = (int)(unsigned char)data[offset];
-		if (first <= 0x7F) { return 1; }
-		int remaining = length - offset;
-		if (first >= 0xC2 && first <= 0xDF) {
-			return remaining >= 2 && UTF8.continuation((int)(unsigned char)data[offset + 1]) ? 2 : 0;
-		}
-		if (first >= 0xE0 && first <= 0xEF) {
-			if (remaining < 3) { return 0; }
-			int second = (int)(unsigned char)data[offset + 1];
-			int low = first == 0xE0 ? 0xA0 : 0x80;
-			int high = first == 0xED ? 0x9F : 0xBF;
-			return second >= low && second <= high && UTF8.continuation((int)(unsigned char)data[offset + 2]) ? 3 : 0;
-		}
-		if (first >= 0xF0 && first <= 0xF4) {
-			if (remaining < 4) { return 0; }
-			int second = (int)(unsigned char)data[offset + 1];
-			int low = first == 0xF0 ? 0x90 : 0x80;
-			int high = first == 0xF4 ? 0x8F : 0xBF;
-			return second >= low && second <= high && UTF8.continuation((int)(unsigned char)data[offset + 2]) && UTF8.continuation((int)(unsigned char)data[offset + 3]) ? 4 : 0;
-		}
-		return 0;
+		var scalar = UTF8.scalarAt(data, length, offset);
+		return scalar.width;
 	}
 
 	/// Decodes the scalar at `*offset` and advances `*offset` past it.
@@ -462,21 +473,9 @@ class UTF8 {
 	/// `data` is null
 	class int decode(string? data, int length, int* offset) {
 		int start = *offset;
-		if (data == null || start < 0 || start >= length) {
-			*offset = length;
-			return -1;
-		}
-		int width = UTF8.width(data, length, start);
-		if (width == 0) {
-			*offset = start + 1;
-			return 0xFFFD;
-		}
-		*offset = start + width;
-		int first = (int)(unsigned char)data[start];
-		if (width == 1) { return first; }
-		int codepoint = first & (width == 2 ? 0x1F : (width == 3 ? 0x0F : 0x07));
-		for (int index = 1; index < width; index++) { codepoint = (codepoint << 6) | ((int)(unsigned char)data[start + index] & 0x3F); }
-		return codepoint;
+		var scalar = UTF8.scalarAt(data, length, start);
+		*offset = scalar.codePoint < 0 ? length : start + (scalar.width == 0 ? 1 : scalar.width);
+		return scalar.codePoint;
 	}
 
 	/// Whether `data[0, length)` is well-formed UTF-8 throughout.

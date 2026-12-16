@@ -119,7 +119,6 @@ class GPUBufferTransfer {
 	private BtrcGpuBuffer* _buffer = null;
 	private GPUStagingBuffer? _staging = null;
 	private bool _stagingComplete = false;
-	private void* _bytes = null;
 	private unsigned long long _offset = 0ULL;
 	private unsigned long long _byteCount = 0ULL;
 
@@ -130,20 +129,14 @@ class GPUBufferTransfer {
 		self._byteCount = byteCount;
 	}
 
-	private void* hostRange(BtrcGpuBuffer* buffer, unsigned long long offset) {
-		unsigned char* contents = (unsigned char*)btrc_gpu_buffer_contents(buffer);
-		if (contents == null) { throw "GPU buffer has no host address"; }
-		return (void*)(contents + (size_t)offset);
-	}
-
 	/// The source of a host read. Blocks until the bytes are current: until
 	/// the last batch that wrote the buffer completes for host-addressable
 	/// storage, or until a copy out of DEVICE storage has completed.
 	class GPUBufferTransfer read(GPUDevice device, BtrcGpuBuffer* buffer, GPUBufferStorage storage, unsigned long long offset, unsigned long long byteCount, long timeoutMilliseconds) {
+		if (byteCount > (unsigned long long)(size_t)(-1)) { throw "GPU read exceeds host address space"; }
 		var transfer = GPUBufferTransfer(device, buffer, offset, byteCount);
 		if (storage != GPU_BUFFER_DEVICE) {
 			if (storage != GPU_BUFFER_UPLOAD) { GPUDriver.awaitBuffer(buffer, timeoutMilliseconds); }
-			transfer._bytes = transfer.hostRange(buffer, offset);
 			return transfer;
 		}
 		var staging = device.driverAcquireReadback(byteCount);
@@ -151,7 +144,6 @@ class GPUBufferTransfer {
 		try {
 			GPUDriver.submitAndAwait(transfer.recordCopy(buffer, offset, staging.driverBuffer(), 0ULL), timeoutMilliseconds);
 			transfer._stagingComplete = true;
-			transfer._bytes = (void*)staging.bytes();
 		} catch (string failure) {
 			transfer.close();
 			throw failure;
@@ -167,12 +159,21 @@ class GPUBufferTransfer {
 		return batch;
 	}
 
-	/// The host address of the range: `byteCount` bytes.
-	public void* bytes() { return self._bytes; }
+	/// Borrows the completed read until close releases its staging buffer.
+	public Span<const unsigned char> asConstSpan() {
+		if (self._buffer == null) { throw "GPU buffer transfer is closed"; }
+		var staging = self._staging;
+		if (staging != null) { return staging.asConstSpan(); }
+		unsigned long long size = btrc_gpu_buffer_size(self._buffer);
+		if (size > (unsigned long long)(size_t)(-1) || self._offset > size) { throw "GPU read exceeds host address space"; }
+		const unsigned char* contents = (const unsigned char*)btrc_gpu_buffer_contents(self._buffer);
+		if (contents == null) { throw "GPU buffer has no host address"; }
+		return Span(contents, (size_t)size).slice((size_t)self._offset, (size_t)self._byteCount);
+	}
 
 	/// Releases the staging buffer back to the device pool when complete, or destroys it otherwise.
 	public void close() {
-		self._bytes = null;
+		self._buffer = null;
 		var staging = self._staging;
 		self._staging = null;
 		bool complete = self._stagingComplete;
@@ -192,9 +193,8 @@ class GPUBufferTransfer {
 /// the C layout of T, so a GPUBuffer<Particle> and an Array<Particle> hold the
 /// same bytes. Built with `new`: `new GPUBuffer<float>(device, count)`.
 ///
-/// Data moves in ranges. Bytes and file data are copied by the block; an
-/// Array<T> is copied element by element through its unchecked accessor,
-/// because Core's Array exposes no storage address.
+/// Arrays and spans transfer contiguous ranges in bulk. A host-visible
+/// buffer also exposes its elements in place while it stays open.
 ///
 /// @example Write and read an element
 /// ```btrc no-run
@@ -267,17 +267,15 @@ class GPUBuffer<T> implements IGPUBuffer {
 		if (width == 0 || rows == 0) { return; }
 		unsigned long long offset = self.elementBytes(destinationIndex);
 		unsigned long long byteCount = self.elementBytes(width * rows);
-		if (byteCount > (unsigned long long)(size_t)(-1)) { throw "GPU upload exceeds host address space"; }
 		BtrcGpuUploadSpan span;
-		unsigned char* bytes = self.startWrite(offset, byteCount, &span);
+		var bytes = self.startWrite(offset, byteCount, &span);
 		try {
 			if (stride == width || rows == 1) {
-				Span<unsigned char> target = Span(bytes, (size_t)byteCount);
-				source.copyPackedScalarsTo(sourceIndex, target);
+				source.copyPackedScalarsTo(sourceIndex, bytes);
 			} else {
 				size_t rowBytes = (size_t)self.elementBytes(width);
 				for (int y = 0; y < rows; y++) {
-					Span<unsigned char> row = Span(bytes + (size_t)y * rowBytes, rowBytes);
+					var row = bytes.slice((size_t)y * rowBytes, rowBytes);
 					source.copyPackedScalarsTo(sourceIndex + y * stride, row);
 				}
 			}
@@ -308,22 +306,17 @@ class GPUBuffer<T> implements IGPUBuffer {
 		unsigned long long byteCount = self.elementBytes(words);
 		if (byteCount > (unsigned long long)(size_t)(-1)) { throw "Packed raster exceeds host address space"; }
 		BtrcGpuUploadSpan span;
-		unsigned char* bytes = self.startWrite(offset, byteCount, &span);
+		var bytes = self.startWrite(offset, byteCount, &span);
 		try {
 			if (width % 2 == 0 && width == sourceStride) {
-				Span<unsigned char> raster = Span(bytes, (size_t)byteCount);
-				source.copyPackedScalarsTo(sourceOffset, raster);
+				source.copyPackedScalarsTo(sourceOffset, bytes);
 			} else {
 				size_t rowBytes = (size_t)width * (size_t)2;
 				size_t pitch = (size_t)rowWords * (size_t)4;
 				for (int y = 0; y < height; y++) {
-					unsigned char* row = bytes + (size_t)y * pitch;
-					Span<unsigned char> samples = Span(row, rowBytes);
-					source.copyPackedScalarsTo(sourceOffset + y * sourceStride, samples);
-					if (pitch != rowBytes) {
-						row[rowBytes] = 0;
-						row[rowBytes + (size_t)1] = 0;
-					}
+					var row = bytes.slice((size_t)y * pitch, pitch);
+					source.copyPackedScalarsTo(sourceOffset + y * sourceStride, row.slice((size_t)0, rowBytes));
+					if (pitch != rowBytes) { row.sliceFrom(rowBytes).fill((unsigned char)0); }
 				}
 			}
 		} catch (string error) {
@@ -340,17 +333,16 @@ class GPUBuffer<T> implements IGPUBuffer {
 	/* Where a host write of `byteCount` bytes at `offset` lands: the buffer's
 	 * own memory, or for DEVICE storage a span of the device's upload ring
 	 * whose copy runs ahead of the device's next batch. */
-	private unsigned char* startWrite(unsigned long long offset, unsigned long long byteCount, BtrcGpuUploadSpan* span) {
+	private Span<unsigned char> startWrite(unsigned long long offset, unsigned long long byteCount, BtrcGpuUploadSpan* span) {
+		if (byteCount > (unsigned long long)(size_t)(-1)) { throw "GPU upload exceeds host address space"; }
 		if (self._storage == GPU_BUFFER_READBACK) { throw "A GPU readback buffer is written only by GPU copies"; }
 		if (self._storage == GPU_BUFFER_DEVICE) {
 			BtrcGpuError error = GPUDriver.noError();
 			unsigned char* staged = (unsigned char*)btrc_gpu_upload_reserve(self._device.driverDevice(), byteCount, 16ULL, span, &error);
 			if (staged == null) { throw GPUDriver.describe(error); }
-			return staged;
+			return Span(staged, (size_t)byteCount);
 		}
-		unsigned char* contents = (unsigned char*)btrc_gpu_buffer_contents(self._buffer);
-		if (contents == null) { throw "GPU buffer has no host address"; }
-		return contents + (size_t)offset;
+		return self.hostElements().asBytes().slice((size_t)offset, (size_t)byteCount);
 	}
 
 	/* Completes startWrite: tells the backend the host changed the range, or
@@ -370,11 +362,39 @@ class GPUBuffer<T> implements IGPUBuffer {
 		self.requireOpen();
 		unsigned long long resolved = GPUBufferRanges.resolveBytes("writeBytes", (unsigned long long)source.length, sourceByteOffset, byteCount);
 		GPUBufferRanges.requireByteRoom("writeBytes", self.byteCount(), destinationByteOffset, resolved);
-		if (resolved == 0ULL) { return; }
+		self.writeRange(source.asConstSpan().slice((size_t)sourceByteOffset, (size_t)resolved), (unsigned long long)destinationByteOffset);
+	}
+
+	/// Copies all source elements, starting at destinationIndex in the buffer.
+	public void writeSpan(Span<const T> source, int destinationIndex = 0) {
+		self.requireOpen();
+		if (!source.isValid() || source.length > (size_t)self._length) { throw "Invalid GPU buffer source span"; }
+		GPUBufferRanges.requireRoom("writeSpan", self._length, destinationIndex, (int)source.length);
+		self.writeRange(source.asBytes(), self.elementBytes(destinationIndex));
+	}
+
+	private void writeRange(Span<const unsigned char> source, unsigned long long offset) {
+		if (source.length == (size_t)0) { return; }
 		BtrcGpuUploadSpan span;
-		unsigned char* bytes = self.startWrite((unsigned long long)destinationByteOffset, resolved, &span);
-		memcpy(bytes, source.rawPointer() + (size_t)sourceByteOffset, (size_t)resolved);
-		self.finishWrite((unsigned long long)destinationByteOffset, resolved, &span);
+		var target = self.startWrite(offset, (unsigned long long)source.length, &span);
+		if (!target.copyFrom(source)) {
+			self.cancelWrite(&span);
+			throw "Invalid GPU upload range";
+		}
+		self.finishWrite(offset, (unsigned long long)source.length, &span);
+	}
+
+	/// Waits for the GPU and fills the destination from sourceIndex onward.
+	@blocking(gpuWait)
+	public void readSpan(Span<T> destination, int sourceIndex = 0, long timeoutMilliseconds = 30000) {
+		self.requireOpen();
+		if (!destination.isValid() || destination.length > (size_t)self._length) { throw "Invalid GPU buffer destination span"; }
+		int count = GPUBufferRanges.resolve("readSpan", self._length, sourceIndex, (int)destination.length);
+		if (count == 0) { return; }
+		var transfer = GPUBufferTransfer.read(self._device, self._buffer, self._storage, self.elementBytes(sourceIndex), self.elementBytes(count), timeoutMilliseconds);
+		try {
+			if (!destination.asBytes().copyFrom(transfer.asConstSpan())) { throw "Invalid GPU readback range"; }
+		} finally { transfer.close(); }
 	}
 
 	/// Copies `count` elements, from `sourceIndex`, into `destination` at
@@ -388,8 +408,7 @@ class GPUBuffer<T> implements IGPUBuffer {
 		if (resolved == 0) { return; }
 		var transfer = GPUBufferTransfer.read(self._device, self._buffer, self._storage, self.elementBytes(sourceIndex), self.elementBytes(resolved), timeoutMilliseconds);
 		try {
-			Span<const unsigned char> bytes = Span((const unsigned char*)transfer.bytes(), (size_t)self.elementBytes(resolved));
-			destination.copyPackedScalars(destinationIndex, bytes);
+			destination.copyPackedScalars(destinationIndex, transfer.asConstSpan());
 		} finally { transfer.close(); }
 	}
 
@@ -410,8 +429,7 @@ class GPUBuffer<T> implements IGPUBuffer {
 		Bytes result = Bytes.zeros((int)resolved);
 		if (resolved == 0ULL) { return result; }
 		var transfer = GPUBufferTransfer.read(self._device, self._buffer, self._storage, (unsigned long long)byteOffset, resolved, timeoutMilliseconds);
-		memcpy(result.rawPointer(), transfer.bytes(), (size_t)resolved);
-		transfer.close();
+		try { result.asSpan().copyFrom(transfer.asConstSpan()); } finally { transfer.close(); }
 		return result;
 	}
 
@@ -419,15 +437,14 @@ class GPUBuffer<T> implements IGPUBuffer {
 	public void clearZero() {
 		self.requireOpen();
 		BtrcGpuUploadSpan span;
-		unsigned char* bytes = self.startWrite(0ULL, self.byteCount(), &span);
-		memset(bytes, 0, (size_t)self.byteCount());
+		var bytes = self.startWrite(0ULL, self.byteCount(), &span);
+		bytes.fill((unsigned char)0);
 		self.finishWrite(0ULL, self.byteCount(), &span);
 	}
 
-	/// For renderers that write elements in place: the host address of a
-	/// SHARED or UPLOAD buffer's elements. Write only elements no submitted
-	/// draw still reads, then call `driverDidModify`.
-	public T* driverHostElements() {
+	/// Borrows SHARED or UPLOAD storage until close. Write only elements
+	/// no submitted draw still reads, then call `driverDidModify`.
+	public Span<T> asSpan() {
 		self.requireOpen();
 		if (self._storage != GPU_BUFFER_SHARED && self._storage != GPU_BUFFER_UPLOAD) { throw "GPU buffer elements are written in place only in SHARED or UPLOAD storage"; }
 		return self.hostElements();
@@ -437,16 +454,23 @@ class GPUBuffer<T> implements IGPUBuffer {
 	/// host wrote elements `first` to `first + count - 1`.
 	public void driverDidModify(int first, int count) {
 		self.requireOpen();
-		if (first < 0 || count < 0 || first + count > self._length) { throw f"GPU buffer range {first}+{count} is outside its {self._length} elements"; }
+		if (first < 0 || count < 0 || first > self._length || count > self._length - first) { throw f"GPU buffer range {first}+{count} is outside its {self._length} elements"; }
 		if (count == 0) { return; }
 		btrc_gpu_buffer_did_modify(self._buffer, (unsigned long long)first * (unsigned long long)sizeof(T), (unsigned long long)count * (unsigned long long)sizeof(T));
 	}
 
-	private T* hostElements() {
+	private Span<T> hostElements() {
+		if (self.byteCount() > (unsigned long long)(size_t)(-1)) { throw "GPU buffer exceeds host address space"; }
 		if (self._storage == GPU_BUFFER_DEVICE) { throw "GPU buffer elements are reachable only in SHARED, UPLOAD or READBACK storage"; }
 		T* elements = (T*)btrc_gpu_buffer_contents(self._buffer);
 		if (elements == null) { throw "GPU buffer has no host address"; }
-		return elements;
+		return Span(elements, (size_t)self._length);
+	}
+
+	/// Borrows host-visible storage until close without waiting for GPU writes.
+	public Span<const T> asConstSpan() {
+		self.requireOpen();
+		return self.hostElements();
 	}
 
 	/// One element of a SHARED, UPLOAD or READBACK buffer, as the host sees it
@@ -455,7 +479,7 @@ class GPUBuffer<T> implements IGPUBuffer {
 	public T get(int index) {
 		self.requireOpen();
 		if (index < 0 || index >= self._length) { throw f"GPU buffer index out of bounds: {index} (length={self._length})"; }
-		T* elements = self.hostElements();
+		var elements = self.hostElements();
 		return elements[index];
 	}
 
@@ -463,7 +487,7 @@ class GPUBuffer<T> implements IGPUBuffer {
 	public void set(int index, T value) {
 		self.requireOpen();
 		if (index < 0 || index >= self._length) { throw f"GPU buffer index out of bounds: {index} (length={self._length})"; }
-		T* elements = self.hostElements();
+		var elements = self.hostElements();
 		elements[index] = value;
 		if (self._storage != GPU_BUFFER_READBACK) { btrc_gpu_buffer_did_modify(self._buffer, self.elementBytes(index), (unsigned long long)sizeof(T)); }
 	}

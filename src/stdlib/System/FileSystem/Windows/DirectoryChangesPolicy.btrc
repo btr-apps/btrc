@@ -1,0 +1,126 @@
+//! One outstanding ReadDirectoryChangesW request per watcher. Keep the
+//! native request stable while reusing the UTF-16 root for attribute probes.
+
+@noThrow void* realloc(void* storage, size_t bytes);
+@noThrow void free(void* allocation);
+@noThrow void* memcpy(void* destination, const void* source, size_t bytes);
+@noThrow void* fileWatchNew(const char* root);
+@noThrow const char* fileWatchRoot(void* queue);
+@noThrow void fileWatchClose(void* queue);
+@noThrow int fileWatchCount(void* queue);
+@noThrow void fileWatchRescan(void* queue);
+@noThrow char* fileWatchBegin(void* queue, const char* base, size_t leaf, bool windows, size_t* prefix);
+@noThrow void fileWatchCommit(void* queue, int kind, int directory);
+@noThrow int changesWide(const char* path, unsigned short* out, int capacity);
+@noThrow int changesUtf8(const unsigned short* name, int units, char* out, int capacity);
+@noThrow int changesDirectory(const unsigned short* path);
+@noThrow bool changesArm(void* host);
+@noThrow int changesWait(void* host, int timeoutMs);
+
+struct DirectoryChanges {
+	void* queue;
+	unsigned short* path;
+	size_t prefix;
+	size_t capacity;
+	bool pending;
+};
+
+struct DirectoryChangeHeader {
+	unsigned int next;
+	unsigned int action;
+	unsigned int bytes;
+};
+
+enum { DC_ADDED = 1, DC_REMOVED, DC_MODIFIED, DC_OLD, DC_NEW };
+
+@noThrow
+bool changesSpace(struct DirectoryChanges* state, size_t units) {
+	if (units <= state->capacity) { return true; }
+	unsigned short* next = (unsigned short*)realloc(state->path, units * sizeof(unsigned short));
+	if (next == null) { return false; }
+	state->path = next;
+	state->capacity = units;
+	return true;
+}
+
+@noThrow
+bool changesInit(struct DirectoryChanges* state, const char* root) {
+	if (root == null || root[0] == '\0') { return false; }
+	int units = changesWide(root, (unsigned short*)0, 0);
+	if (units <= 1 || !changesSpace(state, (size_t)units + (size_t)1)) { return false; }
+	if (changesWide(root, state->path, units) != units) { return false; }
+	state->queue = fileWatchNew(root);
+	state->prefix = (size_t)(units - 1);
+	return state->queue != null;
+}
+
+@noThrow
+void changesClose(struct DirectoryChanges* state) {
+	fileWatchClose(state->queue);
+	free(state->path);
+}
+
+@noThrow
+bool changesStart(struct DirectoryChanges* state, void* host) {
+	if (!state->pending) { state->pending = changesArm(host); }
+	return state->pending;
+}
+
+@noThrow
+int changesKind(unsigned int action) {
+	if (action == DC_ADDED) { return 0; }
+	if (action == DC_REMOVED) { return 2; }
+	if (action == DC_OLD || action == DC_NEW) { return 3; }
+	return 1;
+}
+
+@noThrow
+bool changesAppend(struct DirectoryChanges* state, unsigned int action, const unsigned short* text, int units) {
+	int bytes = changesUtf8(text, units, (char*)0, 0);
+	if (bytes <= 0) { return false; }
+	size_t prefix = 0;
+	char* path = fileWatchBegin(state->queue, fileWatchRoot(state->queue), (size_t)bytes, true, &prefix);
+	if (path == null || changesUtf8(text, units, path + prefix, bytes) != bytes) { return false; }
+	size_t offset = state->prefix;
+	if (!changesSpace(state, offset + (size_t)units + (size_t)2)) { return false; }
+	unsigned short last = state->path[offset - (size_t)1];
+	if (last != '/' && last != '\\') { state->path[offset++] = (unsigned short)'\\'; }
+	memcpy(state->path + offset, text, (size_t)units * sizeof(unsigned short));
+	state->path[offset + (size_t)units] = (unsigned short)0;
+	fileWatchCommit(state->queue, changesKind(action), changesDirectory(state->path));
+	return true;
+}
+
+@noThrow
+bool changesDecode(struct DirectoryChanges* state, const unsigned char* data, size_t bytes) {
+	size_t header = sizeof(struct DirectoryChangeHeader);
+	size_t offset = 0;
+	while (bytes >= header) {
+		struct DirectoryChangeHeader record = {};
+		memcpy(&record, data + offset, header);
+		if (record.bytes == 0U || (record.bytes & 1U) != 0U || (size_t)record.bytes > bytes - header) { return false; }
+		const unsigned short* name = (const unsigned short*)(data + offset + header);
+		if (!changesAppend(state, record.action, name, (int)(record.bytes >> 1U))) { return false; }
+		if (record.next == 0U) { return true; }
+		if ((record.next & 3U) != 0U || (size_t)record.next < header + (size_t)record.bytes ||
+			(size_t)record.next > bytes) { return false; }
+		offset += (size_t)record.next;
+		bytes -= (size_t)record.next;
+	}
+	return false;
+}
+
+@noThrow
+int changesPoll(struct DirectoryChanges* state, void* host, const unsigned char* data, size_t capacity, int timeoutMs) {
+	int count = fileWatchCount(state->queue);
+	if (count > 0) { return count; }
+	if (!changesStart(state, host)) { return 0; }
+	int bytes = changesWait(host, timeoutMs);
+	if (bytes == 0) { return 0; }
+	state->pending = false;
+	if (bytes < 0 || (size_t)bytes > capacity || !changesDecode(state, data, (size_t)bytes)) {
+		fileWatchRescan(state->queue);
+	}
+	changesStart(state, host);
+	return fileWatchCount(state->queue);
+}

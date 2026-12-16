@@ -1,0 +1,7 @@
+// Java array lengths are signed 32-bit quantities, including on 64-bit hosts.
+@noThrow
+int androidPixelBytes(int width, int height) {
+	if (width <= 0 || height <= 0) { return 0; }
+	unsigned long long bytes = (unsigned long long)width * (unsigned long long)height * 4ULL;
+	return bytes > 2147483647ULL ? 0 : (int)bytes;
+}

@@ -67,7 +67,7 @@ class RealtimeGainPan {
 	/// gain and polarity. Unmatched outputs are left untouched. Overlapping
 	/// input and output must be the same buffer with the same stride.
 	@realtime
-	class bool processInto(struct RealtimeGainPanState* state, Span<float> input, int inputChannels, Span<float> output, int outputChannels, int frames) {
+	class bool processInto(struct RealtimeGainPanState* state, Span<const float> input, int inputChannels, Span<float> output, int outputChannels, int frames) {
 		if (state == null || !RealtimeEffectMath.fitsBlock(input, inputChannels, frames) || !RealtimeEffectMath.fitsBlock(output, outputChannels, frames)) { return false; }
 		int width = inputChannels < outputChannels ? inputChannels : outputChannels;
 		for (int i = 0; i < frames; i++) {
@@ -79,8 +79,7 @@ class RealtimeGainPan {
 			size_t dest = (size_t)i * (size_t)outputChannels;
 			for (int c = 0; c < width; c++) {
 				float scale = width == 1 || c > 1 ? state->mono : (c == 0 ? state->left : state->right);
-				float x = 0.0f;
-				input.tryGet(source + (size_t)c, &x);
+				float x = RealtimeEffectMath.sample(input, source + (size_t)c);
 				output.trySet(dest + (size_t)c, dspStudioGainSample(x, scale));
 			}
 		}

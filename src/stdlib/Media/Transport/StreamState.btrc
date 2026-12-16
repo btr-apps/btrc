@@ -68,6 +68,7 @@ struct StreamWindow {
 	int cueCount;
 	long long position;
 	double speed;
+	bool moving;
 	long long periodFirst;
 	long long periodEnd;
 	long long periodWrap;
@@ -209,6 +210,18 @@ class StreamMemory {
 	class void* allocate(struct OwnedBufferStorage** owner, size_t count, size_t width) {
 		if (OwnedBuffers.tryOpen(count, width, owner) != OWNED_BUFFER_OPENED) { return null; }
 		return OwnedBuffers.borrow(*owner, width);
+	}
+
+	// Look up stable column and sample-plane addresses once during setup.
+	class void* element(struct OwnedBufferStorage* owner, size_t width, size_t index) {
+		void* value = null;
+		if (!OwnedBuffers.tryPointerAt(owner, width, index, &value)) { return null; }
+		return value;
+	}
+
+	// The coordinator holds the active bank for the lifetime of a plan.
+	class Span<struct StreamSpan> placements(struct StreamWindow* window) {
+		return Span(window->spans, (size_t)window->count);
 	}
 
 	class Atomic<long long>* cells(struct OwnedBufferStorage** owner, int count) {

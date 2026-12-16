@@ -1,0 +1,117 @@
+//! TLS record driving for a verified inner connection over a proxy stream.
+//! The host owns the JSSE engine and lends direct buffers for one step.
+
+@noThrow int strcmp(const char* left, const char* right);
+@noThrow int jsseHandshakeStatus(void* state);
+@noThrow int jsseTask(void* state);
+@noThrow int jsseTransform(void* state, bool encrypt, char* from, int count, char* to, int space, int* consumed, int* produced);
+@noThrow int jsseWireRead(void* state, char* data, int size);
+@noThrow int jsseWireWrite(void* state, char* data, int size);
+@noThrow int jsseWireRemaining(void* state);
+
+enum { ERROR = -2, TIMEOUT = -1 };
+enum { NEGOTIATE, RECEIVE, SEND };
+enum { READY, WRAP, UNWRAP, UNWRAP_AGAIN, TASK, OK, JSSE_UNDERFLOW, CLOSED, UNKNOWN };
+
+// Accommodate TLS 1.2 and 1.3 ciphertext expansion and the record header.
+enum { RECORD = 32768 };
+struct EngineBuffers {
+    char incoming[RECORD];
+    char outgoing[RECORD];
+    char plain[RECORD];
+    int received;
+    int offset;
+    int available;
+    bool end;
+};
+
+@noThrow
+int jsseState(const char* name) {
+    if (strcmp(name, "NOT_HANDSHAKING") == 0 || strcmp(name, "FINISHED") == 0) { return READY; }
+    if (strcmp(name, "NEED_WRAP") == 0) { return WRAP; }
+    if (strcmp(name, "NEED_UNWRAP") == 0) { return UNWRAP; }
+    if (strcmp(name, "NEED_UNWRAP_AGAIN") == 0) { return UNWRAP_AGAIN; }
+    if (strcmp(name, "NEED_TASK") == 0) { return TASK; }
+    if (strcmp(name, "OK") == 0) { return OK; }
+    if (strcmp(name, "BUFFER_UNDERFLOW") == 0) { return JSSE_UNDERFLOW; }
+    if (strcmp(name, "CLOSED") == 0) { return CLOSED; }
+    return UNKNOWN;
+}
+
+@noThrow
+int jsseFill(void* state, struct EngineBuffers* b) {
+    int space = RECORD - b->received;
+    if (space <= 0) { return ERROR; }
+    int n = jsseWireRead(state, b->incoming + b->received, space);
+    // A TCP EOF is not an authenticated close_notify from the origin.
+    if (n <= 0 || n > space) { return n == TIMEOUT ? TIMEOUT : ERROR; }
+    b->received += n;
+    return 0;
+}
+
+@noThrow
+bool jsseCopyRecord(Span<char> destination, Span<const char> record, int offset, int count) {
+    var bytes = record.sliceOrEmpty((size_t)offset, (size_t)count);
+    return bytes.length == (size_t)count && destination.copyFrom(bytes);
+}
+
+@noThrow
+int jsseDrive(void* state, struct EngineBuffers* b, int mode, char* data, int count) {
+    if (count < 0 || (count > 0 && data == null)) { return ERROR; }
+    int sent = 0;
+    while (jsseWireRemaining(state) > 0) {
+        if (mode == RECEIVE && b->available > 0) {
+            int n = b->available < count ? b->available : count;
+            if (!jsseCopyRecord(Span(data, (size_t)count), Span(b->plain), b->offset, n)) { return ERROR; }
+            b->available -= n;
+            b->offset = b->available == 0 ? 0 : b->offset + n;
+            return n;
+        }
+        if (b->end) { return mode == RECEIVE ? 0 : ERROR; }
+        int phase = jsseHandshakeStatus(state);
+        if (phase == TASK) {
+            if (jsseTask(state) != 0) { return ERROR; }
+            continue;
+        }
+        if (phase == READY && mode == NEGOTIATE) { return 0; }
+        if (phase == READY && mode == SEND && sent == count) { return count; }
+        int consumed = 0;
+        int produced = 0;
+        if (phase == WRAP || (phase == READY && mode == SEND)) {
+            int n = phase == READY ? count - sent : 0;
+            char* source = b->incoming;
+            if (n > 0) { source = data + sent; }
+            int status = jsseTransform(state, true, source, n, b->outgoing, RECORD, &consumed, &produced);
+            if (status != OK || consumed < 0 || consumed > n || produced < 0 || produced > RECORD) { return ERROR; }
+            if (produced > 0 && jsseWireWrite(state, b->outgoing, produced) != produced) { return ERROR; }
+            sent += consumed;
+        } else {
+            if (phase != UNWRAP && phase != UNWRAP_AGAIN && !(phase == READY && mode == RECEIVE)) { return ERROR; }
+            if (b->received == 0 && phase != UNWRAP_AGAIN) {
+                int result = jsseFill(state, b);
+                if (result != 0) { return result; }
+            }
+            // Compact only when a handshake needs more room after a partial read.
+            if (b->offset != 0) {
+                if (!jsseCopyRecord(Span(b->plain), Span(b->plain), b->offset, b->available)) { return ERROR; }
+                b->offset = 0;
+            }
+            int space = RECORD - b->available;
+            int status = jsseTransform(state, false, b->incoming, b->received, b->plain + b->available, space, &consumed, &produced);
+            if (status != OK && status != JSSE_UNDERFLOW && status != CLOSED) { return ERROR; }
+            if (consumed < 0 || consumed > b->received || produced < 0 || produced > space) { return ERROR; }
+            b->received -= consumed;
+            if (consumed > 0 && b->received > 0 &&
+                    !jsseCopyRecord(Span(b->incoming), Span(b->incoming), consumed, b->received)) { return ERROR; }
+            b->available += produced;
+            if (status == CLOSED) { b->end = true; continue; }
+            if (status == JSSE_UNDERFLOW) {
+                int result = jsseFill(state, b);
+                if (result != 0) { return result; }
+                continue;
+            }
+        }
+        if (consumed == 0 && produced == 0 && jsseHandshakeStatus(state) == phase) { return ERROR; }
+    }
+    return TIMEOUT;
+}

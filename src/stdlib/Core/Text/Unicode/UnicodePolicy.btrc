@@ -1,0 +1,444 @@
+//! Independent Unicode 17.0.0 reference for the grapheme and line-break
+//! ABI conformance fixtures. Each binding supplies its own generated range
+//! table. The shared decoder and lookup serve both UAX #29 and UAX #14.
+
+@noThrow
+unsigned int unicodeRangeStart(size_t index);
+@noThrow
+unsigned int unicodeRangeValue(size_t index);
+@noThrow
+void* realloc(void* storage, size_t bytes);
+@noThrow
+void free(void* storage);
+
+enum UnicodeStatus { UC_OK, UC_INVALID, UC_TOO_LARGE, UC_NO_MEMORY };
+
+// Both tables start at U+0000 and encode the start of each run. Hangul
+// syllables alternate LV and LVT algorithmically, outside the tables.
+@noThrow
+unsigned int unicodeProperties(unsigned int cp, size_t ranges, unsigned int lv, unsigned int lvt) {
+	if (cp >= 0xac00U && cp <= 0xd7a3U) {
+		unsigned int syllable = cp - 0xac00U;
+		return syllable == (syllable / 28U) * 28U ? lv : lvt;
+	}
+	size_t low = 0;
+	while (low + (size_t)1 < ranges) {
+		size_t middle = low + ((ranges - low) >> (size_t)1);
+		if (unicodeRangeStart(middle) <= cp) { low = middle; }
+		else { ranges = middle; }
+	}
+	return unicodeRangeValue(low);
+}
+
+// Counts are bounded by the 32-bit input byte length plus one terminal
+// offset. Widen before multiplying so size_t overflow is detected on wasm32.
+@noThrow
+size_t unicodeAllocation(size_t count, size_t width) {
+	unsigned long long total = (unsigned long long)count * (unsigned long long)width;
+	size_t bytes = (size_t)total;
+	if ((unsigned long long)bytes != total) { return (size_t)0; }
+	return bytes;
+}
+
+// UAX #29 extended grapheme clusters. The property word holds a four-bit
+// break class, two bits for Indic_Conjunct_Break and the pictographic flag.
+enum GraphemeKind {
+	GB_OTHER, GB_CR, GB_LF, GB_CONTROL, GB_EXTEND, GB_ZWJ, GB_RI, GB_PREPEND,
+	GB_SPACING, GB_L, GB_V, GB_T, GB_LV, GB_LVT
+};
+enum IndicKind { NONE, CONSONANT, INDIC_EXTEND, LINKER };
+
+struct GraphemeContext {
+	enum GraphemeKind previous;
+	bool oddRegional;
+	bool pictographExtend;
+	bool pictographZWJ;
+	bool consonant;
+	bool linked;
+};
+
+@noThrow
+bool newCluster(const struct GraphemeContext* c, enum GraphemeKind now, enum IndicKind indic, bool pictographic) {
+	enum GraphemeKind prev = c->previous;
+	if (prev == GB_CR && now == GB_LF) {
+		return false;
+	} /* GB3 */
+	if (prev == GB_CR || prev == GB_LF || prev == GB_CONTROL || now == GB_CR || now == GB_LF || now == GB_CONTROL) {
+		return true;
+	} /* GB4/5 */
+	if (prev == GB_L && (now == GB_L || now == GB_V || now == GB_LV || now == GB_LVT)) {
+		return false;
+	} /* GB6 */
+	if ((prev == GB_LV || prev == GB_V) && (now == GB_V || now == GB_T)) {
+		return false;
+	} /* GB7 */
+	if ((prev == GB_LVT || prev == GB_T) && now == GB_T) {
+		return false;
+	} /* GB8 */
+	if (now == GB_EXTEND || now == GB_ZWJ || now == GB_SPACING || prev == GB_PREPEND) {
+		return false;
+	} /* GB9/9a/9b */
+	if (indic == CONSONANT && c->linked) {
+		return false;
+	} /* GB9c */
+	if (pictographic && c->pictographZWJ) {
+		return false;
+	} /* GB11 */
+	return !(now == GB_RI && c->oddRegional); /* GB12/13, GB999 */
+}
+
+@noThrow
+void advance(struct GraphemeContext* c, enum GraphemeKind now, enum IndicKind indic, bool pictographic) {
+	c->oddRegional = now == GB_RI && !c->oddRegional;
+	c->pictographZWJ = now == GB_ZWJ && c->pictographExtend;
+	c->pictographExtend = pictographic || (now == GB_EXTEND && c->pictographExtend);
+	if (indic == CONSONANT) {
+		c->consonant = true;
+		c->linked = false;
+	} else if (indic == LINKER) {
+		c->linked = c->consonant;
+	} else if (indic != INDIC_EXTEND) {
+		c->consonant = false;
+		c->linked = false;
+	}
+	c->previous = now;
+}
+
+@noThrow
+enum UnicodeStatus unicodeGraphemes(const char* text, size_t bytes, size_t ranges,
+	unsigned int** result, size_t* resultCount) {
+	if (text == null && bytes != (size_t)0) { return UC_INVALID; }
+	if ((unsigned long long)bytes > 0xffffffffULL) { return UC_TOO_LARGE; }
+	size_t count = 0;
+	size_t capacity = 16;
+	unsigned int* offsets = (unsigned int*)realloc((void*)0, capacity * sizeof(unsigned int));
+	if (offsets == null) { return UC_NO_MEMORY; }
+	struct GraphemeContext state = {};
+	size_t offset = 0;
+	while (offset < bytes) {
+		unsigned int cp = 0U;
+		size_t width = unicodeDecode((const unsigned char*)text + offset, bytes - offset, &cp);
+		if (width == (size_t)0) { free(offsets); return UC_INVALID; }
+		unsigned int prop = unicodeProperties(cp, ranges, GB_LV, GB_LVT);
+		enum GraphemeKind current = (enum GraphemeKind)(prop & 15U);
+		enum IndicKind indic = (enum IndicKind)((prop >> 4) & 3U);
+		bool pictographic = (prop & 64U) != 0U;
+		if (offset == (size_t)0 || newCluster(&state, current, indic, pictographic)) {
+			if (count + (size_t)1 == capacity) {
+				capacity *= (size_t)2;
+				size_t size = unicodeAllocation(capacity, sizeof(unsigned int));
+				if (size == (size_t)0) { free(offsets); return UC_TOO_LARGE; }
+				unsigned int* grown = (unsigned int*)realloc(offsets, size);
+				if (grown == null) { free(offsets); return UC_NO_MEMORY; }
+				offsets = grown;
+			}
+			offsets[count] = (unsigned int)offset;
+			count++;
+		}
+		advance(&state, current, indic, pictographic);
+		offset += width;
+	}
+	offsets[count] = (unsigned int)bytes;
+	*result = offsets;
+	*resultCount = count;
+	return UC_OK;
+}
+
+// The last offset is always the text length. A search beyond it clamps
+// naturally, and an exact hit belongs to both inclusive directions.
+@noThrow
+unsigned int unicodeSnap(const unsigned int* offsets, size_t count, size_t position, bool floor) {
+	if (offsets == null) { return 0U; }
+	size_t index = 0;
+	while (index < count) {
+		size_t mid = index + ((count - index) >> (size_t)1);
+		if ((size_t)offsets[mid] < position) { index = mid + (size_t)1; }
+		else { count = mid; }
+	}
+	if (floor && index != (size_t)0 && (size_t)offsets[index] > position) { index--; }
+	return offsets[index];
+}
+
+// UAX #14. Ordinals match the generated line property records. Combining
+// marks attach to the previous unit before pair rules examine neighbors.
+enum LineKind {
+	AL, AK, AP, AS, B2, BA, BB, BK, CB, CL, CM, CP, CR, EB, EM, EX, GL,
+	H2, H3, HH, HL, HY, ID, IN, IS, JL, JT, JV, LF, NL, NS, NU, OP, PO,
+	PR, QU, RI, SP, SY, VF, VI, WJ, ZW, ZWJ, END
+};
+enum LineProperty {
+	EAST = 64, INITIAL_QUOTE = 128, FINAL_QUOTE = 256, UNASSIGNED_PICT = 512, DOTTED_CIRCLE = 1024
+};
+
+struct LineUnit {
+	unsigned int offset;
+	unsigned short properties;
+	bool endsZWJ;
+};
+
+struct BtrcLineOpportunity {
+	unsigned int byteOffset;
+	bool mandatory;
+};
+
+@noThrow
+enum LineKind kind(struct LineUnit unit) { return (enum LineKind)(unit.properties & 63); }
+@noThrow
+bool hard(enum LineKind c) { return c == BK || c == CR || c == LF || c == NL; }
+@noThrow
+bool alpha(enum LineKind c) { return c == AL || c == HL; }
+@noThrow
+bool affix(enum LineKind c) { return c == PR || c == PO; }
+@noThrow
+bool hangul(enum LineKind c) { return c == JL || c == JV || c == JT || c == H2 || c == H3; }
+@noThrow
+bool ideograph(enum LineKind c) { return c == ID || c == EB || c == EM; }
+@noThrow
+bool aksara(struct LineUnit unit) {
+	enum LineKind c = kind(unit);
+	return c == AK || c == AS || (unit.properties & DOTTED_CIRCLE) != 0;
+}
+@noThrow
+bool closingQuoteContext(enum LineKind c) {
+	return c == SP || c == GL || c == WJ || c == CL || c == QU || c == CP || c == EX || c == IS || c == SY ||
+		   c == ZW || c == END || hard(c);
+}
+@noThrow
+bool openingContext(enum LineKind c) { return c == END || c == SP || c == ZW || c == GL || hard(c); }
+/* Look behind a terminal number or its permitted punctuation. Evaluated
+ * only at the end of a punctuation run; each such run is visited once. */
+@noThrow
+bool numberTail(const struct LineUnit* u, size_t end) {
+	while (end != (size_t)0) {
+		end--;
+		enum LineKind c = kind(u[end]);
+		if (c != IS && c != SY) { return c == NU; }
+	}
+	return false;
+}
+
+enum LineAction { KEEP, ALLOW, REQUIRE };
+@noThrow
+enum LineAction boundary(const struct LineUnit* u, size_t count, size_t i, bool oddRegional) {
+	struct LineUnit left = u[i - (size_t)1];
+	struct LineUnit right = u[i];
+	enum LineKind a = kind(left);
+	enum LineKind b = kind(right);
+	enum LineKind before = i > (size_t)1 ? kind(u[i - (size_t)2]) : END;
+	enum LineKind next = i + (size_t)1 < count ? kind(u[i + (size_t)1]) : END;
+	if (a == BK) {
+		return REQUIRE;
+	} /* LB4-8a */
+	if (a == CR && b == LF) {
+		return KEEP;
+	}
+	if (hard(a)) {
+		return REQUIRE;
+	}
+	if (hard(b) || b == SP || b == ZW) {
+		return KEEP;
+	}
+	size_t preceding = i;
+	while (preceding != (size_t)0 && kind(u[preceding - (size_t)1]) == SP) {
+		--preceding;
+	}
+	enum LineKind previous = preceding != (size_t)0 ? kind(u[preceding - (size_t)1]) : END;
+	if (previous == ZW) {
+		return ALLOW;
+	}
+	if (left.endsZWJ) {
+		return KEEP;
+	}
+
+	if (a == WJ || b == WJ || a == GL) {
+		return KEEP;
+	} /* LB11-13 */
+	if (b == GL && a != SP && a != BA && a != HY && a != HH) {
+		return KEEP;
+	}
+	if (b == EX || b == CL || b == CP || b == SY) {
+		return KEEP;
+	}
+	if (previous == OP) {
+		return KEEP;
+	} /* LB14-18 */
+	if (previous == QU && (u[preceding - (size_t)1].properties & INITIAL_QUOTE) != 0) {
+		enum LineKind prior = preceding > (size_t)1 ? kind(u[preceding - (size_t)2]) : END;
+		if (openingContext(prior) || prior == OP || prior == QU) {
+			return KEEP;
+		}
+	}
+	if (b == QU && (right.properties & FINAL_QUOTE) != 0 && closingQuoteContext(next)) {
+		return KEEP;
+	}
+	if (a == SP && b == IS && next == NU) {
+		return ALLOW;
+	}
+	if (b == IS) {
+		return KEEP;
+	}
+	if ((previous == CL || previous == CP) && b == NS) {
+		return KEEP;
+	}
+	if (previous == B2 && b == B2) {
+		return KEEP;
+	}
+	if (a == SP) {
+		return ALLOW;
+	}
+
+	if (b == QU && !(right.properties & INITIAL_QUOTE)) {
+		return KEEP;
+	} /* LB19-19a */
+	if (a == QU && !(left.properties & FINAL_QUOTE)) {
+		return KEEP;
+	}
+	if (b == QU && (!(left.properties & EAST) || next == END || !(u[i + (size_t)1].properties & EAST))) {
+		return KEEP;
+	}
+	if (a == QU && (!(right.properties & EAST) || i == (size_t)1 || !(u[i - (size_t)2].properties & EAST))) {
+		return KEEP;
+	}
+	if (a == CB || b == CB) {
+		return ALLOW;
+	} /* LB20-22 */
+	if ((a == HY || a == HH) && alpha(b) && (openingContext(before) || before == CB)) {
+		return KEEP;
+	}
+	if (b == BA || b == HH || b == HY || b == NS || a == BB) {
+		return KEEP;
+	}
+	if (before == HL && (a == HY || a == HH) && b != HL) {
+		return KEEP;
+	}
+	if (a == SY && b == HL) {
+		return KEEP;
+	}
+	if (b == IN) {
+		return KEEP;
+	}
+
+	if ((alpha(a) && b == NU) || (a == NU && alpha(b))) {
+		return KEEP;
+	} /* LB23-25 */
+	if ((a == PR && ideograph(b)) || (ideograph(a) && b == PO)) {
+		return KEEP;
+	}
+	if ((affix(a) && alpha(b)) || (alpha(a) && affix(b))) {
+		return KEEP;
+	}
+	if (affix(b) && numberTail(u, (a == CL || a == CP) ? i - (size_t)1 : i)) {
+		return KEEP;
+	}
+	if (affix(a) &&
+		(b == NU || (b == OP && (next == NU || (next == IS && i + (size_t)2 < count && kind(u[i + (size_t)2]) == NU))))) {
+		return KEEP;
+	}
+	if (b == NU && (a == HY || a == IS || numberTail(u, i))) {
+		return KEEP;
+	}
+
+	if (a == JL && (b == JL || b == JV || b == H2 || b == H3)) {
+		return KEEP;
+	} /* LB26-28a */
+	if ((a == JV || a == H2) && (b == JV || b == JT)) {
+		return KEEP;
+	}
+	if ((a == JT || a == H3) && b == JT) {
+		return KEEP;
+	}
+	if ((hangul(a) && b == PO) || (a == PR && hangul(b))) {
+		return KEEP;
+	}
+	if (alpha(a) && alpha(b)) {
+		return KEEP;
+	}
+	if (a == AP && aksara(right)) {
+		return KEEP;
+	}
+	if (aksara(left) && (b == VF || b == VI)) {
+		return KEEP;
+	}
+	if (a == VI && i > (size_t)1 && aksara(u[i - (size_t)2]) && (b == AK || (right.properties & DOTTED_CIRCLE) != 0)) {
+		return KEEP;
+	}
+	if (aksara(left) && aksara(right) && next == VF) {
+		return KEEP;
+	}
+
+	if (a == IS && alpha(b)) {
+		return KEEP;
+	} /* LB29-31 */
+	if ((alpha(a) || a == NU) && b == OP && !(right.properties & EAST)) {
+		return KEEP;
+	}
+	if (a == CP && !(left.properties & EAST) && (alpha(b) || b == NU)) {
+		return KEEP;
+	}
+	if (a == RI && b == RI && oddRegional) {
+		return KEEP;
+	}
+	if ((a == EB || (left.properties & UNASSIGNED_PICT) != 0) && b == EM) {
+		return KEEP;
+	}
+	return ALLOW;
+}
+
+@noThrow
+enum UnicodeStatus unicodeLines(const char* text, size_t bytes, size_t ranges,
+	struct BtrcLineOpportunity** result, size_t* resultCount) {
+	if (text == null && bytes != (size_t)0) { return UC_INVALID; }
+	if ((unsigned long long)bytes > 0xffffffffULL) { return UC_TOO_LARGE; }
+	struct LineUnit* units = (struct LineUnit*)0;
+	size_t count = 0;
+	size_t capacity = 0;
+	size_t offset = 0;
+	while (offset < bytes) {
+		unsigned int cp = 0U;
+		size_t width = unicodeDecode((const unsigned char*)text + offset, bytes - offset, &cp);
+		if (width == (size_t)0) { free(units); return UC_INVALID; }
+		unsigned int prop = unicodeProperties(cp, ranges, (unsigned int)EAST | (unsigned int)H2, (unsigned int)EAST | (unsigned int)H3);
+		enum LineKind c = (enum LineKind)(prop & 63U);
+		bool combining = c == CM || c == ZWJ;
+		enum LineKind previous = count != (size_t)0 ? kind(units[count - (size_t)1]) : END;
+		if (combining && count != (size_t)0 && !hard(previous) && previous != SP && previous != ZW) {
+			units[count - (size_t)1].endsZWJ = c == ZWJ; // LB9
+		} else {
+			if (count == capacity) {
+				capacity = capacity == (size_t)0 ? (size_t)32 : capacity * (size_t)2;
+				size_t size = unicodeAllocation(capacity, sizeof(struct LineUnit));
+				if (size == (size_t)0) { free(units); return UC_TOO_LARGE; }
+				struct LineUnit* grown = (struct LineUnit*)realloc(units, size);
+				if (grown == null) { free(units); return UC_NO_MEMORY; }
+				units = grown;
+			}
+			units[count].offset = (unsigned int)offset;
+			units[count].properties = combining ? (unsigned short)AL : (unsigned short)prop; // LB10
+			units[count].endsZWJ = c == ZWJ;
+			count++;
+		}
+		offset += width;
+	}
+	size_t maximum = count == (size_t)0 ? (size_t)1 : count;
+	size_t size = unicodeAllocation(maximum, sizeof(struct BtrcLineOpportunity));
+	if (size == (size_t)0) { free(units); return UC_TOO_LARGE; }
+	struct BtrcLineOpportunity* items = (struct BtrcLineOpportunity*)realloc((void*)0, size);
+	if (items == null) { free(units); return UC_NO_MEMORY; }
+	size_t used = 0;
+	bool oddRegional = false;
+	for (size_t i = 1; i < count; i++) {
+		oddRegional = kind(units[i - (size_t)1]) == RI && !oddRegional;
+		enum LineAction action = boundary(units, count, i, oddRegional);
+		if (action != KEEP) {
+			items[used].byteOffset = units[i].offset;
+			items[used].mandatory = action == REQUIRE;
+			used++;
+		}
+	}
+	free(units);
+	items[used].byteOffset = (unsigned int)bytes;
+	items[used].mandatory = true; // LB3, including the empty string.
+	*result = items;
+	*resultCount = used + (size_t)1;
+	return UC_OK;
+}

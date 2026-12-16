@@ -16,58 +16,28 @@
 #pragma GCC visibility pop
 #include "../../Linux/DmaBufReceiver.c"
 
-enum { HELD_LIMIT = 2 };
+static void feedWatch(void* owner, int descriptor, bool active);
+static void feedNotify(void* owner, unsigned int window);
+static bool feedShow(void* owner, BtrcDmaBufFrame* packet);
+#include "../ToolkitFeed.generated.h"
 
 typedef struct Frame {
 	unsigned int id;
 	BtrcShimControl* control;
 	GtkWidget* picture;
-	BtrcDmaBufReceiver* receiver;
+	FrameFeed frames;
 	guint watch;
-	bool announcing;
-	unsigned int window;
-	unsigned int announcements;
-	BtrcDmaBufFrame held[HELD_LIMIT];
-	int heldCount;
 	int width;
 	int height;
 } Frame;
 
-static void queueWake(Frame* frame) {
-	if (frame->window == 0 || frame->announcements == 0) { return; }
+static void feedNotify(void* owner, unsigned int window) {
+	Frame* frame = owner;
 	BtrcShimEvent event = {0};
 	event.type = BTRC_SHIM_EVENT_CONTROL_ACTIVATED;
-	event.window = frame->window;
+	event.window = window;
 	event.control = frame->id;
 	btrcGtkPush(&event, NULL);
-}
-
-static gboolean onReadable(gint descriptor, GIOCondition condition, gpointer data);
-
-static void unwatch(Frame* frame) {
-	if (frame->watch != 0) {
-		g_source_remove(frame->watch);
-		frame->watch = 0;
-	}
-}
-
-/* Read ahead for the handler: count each valid datagram once and hold its
- * frame. With the hold full the socket is left alone, so the kernel's queue
- * fills and the producer's send fails until a frame is presented. */
-static void collect(Frame* frame) {
-	if (!frame->announcing || frame->receiver == NULL) { return; }
-	for (int refused = 0; frame->heldCount < HELD_LIMIT && refused < 64;) {
-		int taken = btrcDmaBufTake(frame->receiver, &frame->held[frame->heldCount]);
-		if (taken == 0) { break; }
-		if (taken < 0) {
-			refused++;
-			continue;
-		}
-		frame->heldCount++;
-		frame->announcements++;
-	}
-	if (frame->heldCount < HELD_LIMIT && frame->watch == 0) { frame->watch = g_unix_fd_add(btrcDmaBufDescriptor(frame->receiver), G_IO_IN, onReadable, frame); }
-	else if (frame->heldCount >= HELD_LIMIT) { unwatch(frame); }
 }
 
 static gboolean onReadable(gint descriptor, GIOCondition condition, gpointer data) {
@@ -75,9 +45,17 @@ static gboolean onReadable(gint descriptor, GIOCondition condition, gpointer dat
 	(void)descriptor;
 	(void)condition;
 	frame->watch = 0;
-	collect(frame);
-	queueWake(frame);
+	feedReadable(&frame->frames);
 	return G_SOURCE_REMOVE;
+}
+
+static void feedWatch(void* owner, int descriptor, bool active) {
+	Frame* frame = owner;
+	if (active && frame->watch == 0) { frame->watch = g_unix_fd_add(descriptor, G_IO_IN, onReadable, frame); }
+	else if (!active && frame->watch != 0) {
+		g_source_remove(frame->watch);
+		frame->watch = 0;
+	}
 }
 
 static void releaseFrame(gpointer data) {
@@ -87,7 +65,8 @@ static void releaseFrame(gpointer data) {
 }
 
 /* GDK borrows the descriptors until the last reference to the texture goes. */
-static bool show(Frame* frame, BtrcDmaBufFrame* packet) {
+static bool feedShow(void* data, BtrcDmaBufFrame* packet) {
+	Frame* frame = data;
 	const BtrcDmaBufHeader* header = &packet->header;
 	GdkDisplay* display = gtk_widget_get_display(frame->picture);
 	GdkDmabufTextureBuilder* builder = gdk_dmabuf_texture_builder_new();
@@ -103,6 +82,8 @@ static bool show(Frame* frame, BtrcDmaBufFrame* packet) {
 		gdk_dmabuf_texture_builder_set_offset(builder, plane, header->plane[plane].offset);
 	}
 	BtrcDmaBufFrame* owner = g_memdup2(packet, sizeof *packet);
+	/* Transfer the release point with the descriptors to the texture. */
+	packet->lease = NULL;
 	for (int plane = 0; plane < 4; plane++) { packet->fd[plane] = -1; }
 	GError* error = NULL;
 	GdkTexture* texture = gdk_dmabuf_texture_builder_build(builder, releaseFrame, owner, &error);
@@ -121,13 +102,7 @@ static bool show(Frame* frame, BtrcDmaBufFrame* packet) {
 }
 
 static void disconnect(Frame* frame) {
-	unwatch(frame);
-	if (frame->receiver != NULL) {
-		btrcDmaBufDisconnect(frame->receiver);
-		frame->receiver = NULL;
-	}
-	while (frame->heldCount > 0) { btrcDmaBufRelease(&frame->held[--frame->heldCount]); }
-	frame->announcements = 0;
+	disconnectFeed(&frame->frames);
 	gtk_picture_set_paintable(GTK_PICTURE(frame->picture), NULL);
 	frame->width = 0;
 	frame->height = 0;
@@ -164,10 +139,7 @@ static const char* listenFor(BtrcShimControl* control, int producerPid) {
 	Frame* frame = btrcGtkControlState(control);
 	if (frame == NULL) { return NULL; }
 	disconnect(frame);
-	frame->receiver = btrcDmaBufListen(producerPid);
-	if (frame->receiver == NULL) { return NULL; }
-	collect(frame);
-	return btrcDmaBufAddress(frame->receiver);
+	return listenFeed(&frame->frames, frame, producerPid);
 }
 
 static void frameDisconnect(BtrcShimControl* control) {
@@ -175,50 +147,19 @@ static void frameDisconnect(BtrcShimControl* control) {
 	if (frame != NULL) { disconnect(frame); }
 }
 
-/* A frame the handler was told about is shown before a newer one. While
- * announcing, every frame passes through the hold so each is counted. */
 static bool present(BtrcShimControl* control) {
 	Frame* frame = btrcGtkControlState(control);
-	if (frame == NULL || frame->receiver == NULL) { return false; }
-	BtrcDmaBufFrame packet;
-	collect(frame);
-	if (frame->heldCount > 0) {
-		packet = frame->held[0];
-		frame->heldCount--;
-		for (int index = 0; index < frame->heldCount; index++) { frame->held[index] = frame->held[index + 1]; }
-		collect(frame);
-	} else if (frame->announcing || btrcDmaBufTake(frame->receiver, &packet) != 1) {
-		return false;
-	}
-	bool shown = show(frame, &packet);
-	btrcDmaBufRelease(&packet);
-	queueWake(frame);
-	return shown;
+	return frame != NULL && presentFeed(&frame->frames);
 }
 
 static void announce(BtrcShimControl* control, bool announcing, unsigned int window) {
 	Frame* frame = btrcGtkControlState(control);
-	if (frame == NULL) { return; }
-	frame->window = announcing ? window : 0;
-	if (announcing != frame->announcing) {
-		frame->announcing = announcing;
-		if (!announcing) {
-			frame->announcements = 0;
-			unwatch(frame);
-			return;
-		}
-	}
-	collect(frame);
-	queueWake(frame);
+	if (frame != NULL) { announceFeed(&frame->frames, announcing, window); }
 }
 
 static bool takeAnnouncement(BtrcShimControl* control) {
 	Frame* frame = btrcGtkControlState(control);
-	if (frame == NULL) { return false; }
-	collect(frame);
-	if (frame->announcements == 0) { return false; }
-	frame->announcements--;
-	return true;
+	return frame != NULL && takeFeedAnnouncement(&frame->frames);
 }
 
 static int width(BtrcShimControl* control) {

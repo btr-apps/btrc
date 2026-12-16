@@ -1,6 +1,7 @@
 #include "AndroidShimPrivate.h"
 #include "../Shim/Menu.h"
-#include <limits.h>
+
+bool btrcAndroidPackMenu(JNIEnv* env, BtrcShimMenu* menu, jintArray* fields, jobjectArray* labels);
 
 _Static_assert(BTRC_SHIM_EVENT_MENU_CHOSEN == 42 && BTRC_SHIM_EVENT_MENU_DISMISSED == 43, "ShimMenus.java menu events");
 
@@ -8,29 +9,14 @@ bool btrcShimHasMenuBar(void) { return true; }
 bool btrcShimHasContextMenus(void) { return true; }
 
 bool btrcShimMenuPresent(BtrcShimMenu *menu, BtrcShimWindow *window, double x, double y) {
-    if (!menu || (!menu->bar && !window) || menu->count > INT_MAX / 6) return false;
+    if (!menu || (!menu->bar && !window)) return false;
     JNIEnv *env = btrcAndroidEnv();
     jclass shim = btrcAndroidShimClass();
     if (!env || !shim || (*env)->PushLocalFrame(env, 12) < 0) return false;
     bool ok = false;
-    jclass strings = (*env)->FindClass(env, "java/lang/String");
-    jintArray values = strings ? (*env)->NewIntArray(env, menu->count * 6) : NULL;
-    jobjectArray labels = values ? (*env)->NewObjectArray(env, menu->count * 3, strings, NULL) : NULL;
-    if (!labels) goto done;
-    for (int i = 0; i < menu->count; i++) {
-        const BtrcShimMenuItem *item = &menu->items[i];
-        jint fields[] = {item->parent, item->kind, item->id, item->enabled, item->checked, (jint)item->modifiers};
-        (*env)->SetIntArrayRegion(env, values, i * 6, 6, fields);
-        if ((*env)->ExceptionCheck(env)) goto done;
-        const char *texts[] = {item->title, item->key, item->shortcut};
-        for (int n = 0; n < 3; n++) {
-            jstring label = btrcAndroidString(env, texts[n]);
-            if (!label) goto done;
-            (*env)->SetObjectArrayElement(env, labels, i * 3 + n, label);
-            (*env)->DeleteLocalRef(env, label);
-            if ((*env)->ExceptionCheck(env)) goto done;
-        }
-    }
+    jintArray values;
+    jobjectArray labels;
+    if (!btrcAndroidPackMenu(env, menu, &values, &labels)) goto done;
     jmethodID show = btrcAndroidMethod(env, shim, "presentMenu", "(IZIDD[I[Ljava/lang/String;)Z");
     ok = (*env)->CallStaticBooleanMethod(env, shim, show, (jint)menu->token, (jboolean)menu->bar,
                     (jint)(window ? window->id : 0), (jdouble)x, (jdouble)y, values, labels) == JNI_TRUE;

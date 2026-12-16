@@ -358,6 +358,7 @@ btrcJsInstallPickerDownloadHelper();
 btrcJsInstallMenuNavigation();
 btrcJsInstallMenuPopupBuilder();
 btrcJsInstallMenuPresenters();
+btrcJsInstallPointerBindings();
 btrcJsInstallElementBindings();
 btrcJsInstallCapturePrimitives();
 btrcJsInstallCaptureTreeWalker();

@@ -95,6 +95,11 @@ c_callee = "memset"
 
 [[methods]]
 receiver = "Span"
+method = "getOr"
+realtime_effect = "safe"
+
+[[methods]]
+receiver = "Span"
 method = "isEmpty"
 realtime_effect = "safe"
 
@@ -121,6 +126,16 @@ realtime_effect = "safe"
 [[methods]]
 receiver = "Span"
 method = "sliceFrom"
+realtime_effect = "safe"
+
+[[methods]]
+receiver = "Span"
+method = "sliceFromOrEmpty"
+realtime_effect = "safe"
+
+[[methods]]
+receiver = "Span"
+method = "sliceOrEmpty"
 realtime_effect = "safe"
 
 [[methods]]

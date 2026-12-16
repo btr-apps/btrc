@@ -69,6 +69,8 @@ int main(void) {
     }
     assert(btrcWaylandTouchDevices(&input, false, 0, 7));
     btrcWaylandTouchForget(&input, NULL);
+    btrcWaylandDisplayFlush(&d);
+    free(d.lastText);
     btrcWaylandDisconnect(d.wire);
     close(pair[1]);
     pthread_mutex_destroy(&d.queueLock);

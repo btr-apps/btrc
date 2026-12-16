@@ -3,13 +3,27 @@
 
 import Library.Media.DSP.DspKernelMath;
 
+/// A unit-circle position or rotation step. Only running oscillators
+/// carry a nonzero count of frames since the last normalization.
+struct EffectRotation {
+	double cosine;
+	double sine;
+	int frames;
+};
+
 class RealtimeEffectMath {
 	/// Validate the entire interleaved block before advancing any history.
 	/// Widen both dimensions before multiplying, even on 32-bit hosts.
 	@realtime
-	class bool fitsBlock(Span<float> samples, int channels, int frames) {
+	class bool fitsBlock(Span<const float> samples, int channels, int frames) {
 		return samples.isValid() && channels > 0 && frames >= 0 &&
 			(unsigned long long)frames * (unsigned long long)channels <= (unsigned long long)samples.length();
+	}
+
+	/// Missing history reads as silence, including an empty delay line.
+	@realtime
+	class float sample(Span<const float> samples, size_t index) {
+		return samples.getOr(index, 0.0f);
 	}
 
 	@realtime
@@ -20,15 +34,17 @@ class RealtimeEffectMath {
 	/// the midpoint the squared length differs from unity by less than
 	/// 0.000062, so two Newton steps restore it to double precision.
 	@realtime
-	class void interpolateRotation(double* dc, double* ds, double aCos, double aSin, double bCos, double bSin, float t) {
-		if (t >= 1.0f) { *dc = bCos; *ds = bSin; return; }
+	class struct EffectRotation interpolateRotation(double aCos, double aSin, double bCos, double bSin, float t) {
+		struct EffectRotation step = {bCos, bSin, 0};
+		if (t >= 1.0f) { return step; }
 		double x = aCos + (bCos - aCos) * (double)t;
 		double y = aSin + (bSin - aSin) * (double)t;
 		double norm = x * x + y * y;
 		double scale = 1.5 - 0.5 * norm;
 		scale *= 1.5 - 0.5 * norm * scale * scale;
-		*dc = x * scale;
-		*ds = y * scale;
+		step.cosine = x * scale;
+		step.sine = y * scale;
+		return step;
 	}
 
 	/// The pedal chain retains quiet samples and limits the input of each stage.
@@ -41,19 +57,18 @@ class RealtimeEffectMath {
 	/// Advance a unit-circle oscillator by its prepared angle. One Newton
 	/// step every 512 samples limits drift without a square root.
 	@realtime
-	class void rotate(double* cosine, double* sine, int* frames, double dc, double ds) {
-		double nextCosine = *cosine * dc - *sine * ds;
-		double nextSine = *sine * dc + *cosine * ds;
-		int elapsed = *frames + 1;
+	class struct EffectRotation rotate(double cosine, double sine, int frames, double dc, double ds) {
+		double nextCosine = cosine * dc - sine * ds;
+		double nextSine = sine * dc + cosine * ds;
+		int elapsed = frames + 1;
 		if (elapsed == 512) {
 			double normalization = 1.5 - 0.5 * (nextCosine * nextCosine + nextSine * nextSine);
 			nextCosine *= normalization;
 			nextSine *= normalization;
 			elapsed = 0;
 		}
-		*cosine = nextCosine;
-		*sine = nextSine;
-		*frames = elapsed;
+		struct EffectRotation position = {nextCosine, nextSine, elapsed};
+		return position;
 	}
 
 	/// Log of a positive normal sample, with a floor for silent power.
@@ -140,22 +155,33 @@ class RealtimeEffectMath {
 
 	/// Unnormalized eight-point Walsh-Hadamard transform.
 	@realtime
-	class void butterfly8(float* x, float* h) {
-		float a = x[0] + x[1];
-		float b = x[0] - x[1];
-		float c = x[2] + x[3];
-		float d = x[2] - x[3];
-		float e = x[4] + x[5];
-		float f = x[4] - x[5];
-		float g = x[6] + x[7];
-		float j = x[6] - x[7];
-		h[0] = (a + c) + (e + g);
-		h[1] = (b + d) + (f + j);
-		h[2] = (a - c) + (e - g);
-		h[3] = (b - d) + (f - j);
-		h[4] = (a + c) - (e + g);
-		h[5] = (b + d) - (f + j);
-		h[6] = (a - c) - (e - g);
-		h[7] = (b - d) - (f - j);
+	class bool butterfly8(Span<const float> x, Span<float> h) {
+		if (!x.isValid() || !h.isValid() || x.length() < (size_t)8 || h.length() < (size_t)8) { return false; }
+		// Read all eight values before writing so the transform can run in place.
+		float x0 = RealtimeEffectMath.sample(x, (size_t)0);
+		float x1 = RealtimeEffectMath.sample(x, (size_t)1);
+		float x2 = RealtimeEffectMath.sample(x, (size_t)2);
+		float x3 = RealtimeEffectMath.sample(x, (size_t)3);
+		float x4 = RealtimeEffectMath.sample(x, (size_t)4);
+		float x5 = RealtimeEffectMath.sample(x, (size_t)5);
+		float x6 = RealtimeEffectMath.sample(x, (size_t)6);
+		float x7 = RealtimeEffectMath.sample(x, (size_t)7);
+		float a = x0 + x1;
+		float b = x0 - x1;
+		float c = x2 + x3;
+		float d = x2 - x3;
+		float e = x4 + x5;
+		float f = x4 - x5;
+		float g = x6 + x7;
+		float j = x6 - x7;
+		h.trySet((size_t)0, (a + c) + (e + g));
+		h.trySet((size_t)1, (b + d) + (f + j));
+		h.trySet((size_t)2, (a - c) + (e - g));
+		h.trySet((size_t)3, (b - d) + (f - j));
+		h.trySet((size_t)4, (a + c) - (e + g));
+		h.trySet((size_t)5, (b + d) - (f + j));
+		h.trySet((size_t)6, (a - c) - (e - g));
+		h.trySet((size_t)7, (b - d) - (f - j));
+		return true;
 	}
 }

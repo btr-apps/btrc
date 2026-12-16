@@ -1,0 +1,166 @@
+//! WinMM renumbers devices. Identity therefore includes direction, index
+//! and name. Look up all three again before opening a port.
+
+@noThrow unsigned int winCount(int input);
+@noThrow int winName(unsigned int index, int input, char* name);
+@noThrow int winOpen(void* owner, int input, unsigned int index, void* device);
+@noThrow int winPrepare(void* device, int buffer);
+@noThrow int winStart(void* device);
+@noThrow void winStop(void* device);
+@noThrow int winRetire(void* device, int buffer);
+@noThrow void winRelease(void* device, int input);
+@noThrow void winPause();
+@noThrow int winLong(void* device, unsigned int length);
+@noThrow int winShort(void* device, unsigned int packed);
+@noThrow int winComplete(void* device);
+@noThrow void winReset(void* device);
+@noThrow void* memcpy(void* destination, const void* source, size_t bytes);
+
+enum { WIN_MIDI_BUFFERS = 4, WIN_MIDI_NAME = 128, WIN_MIDI_FLUSH = 60000 };
+
+struct WinMidiBatch {
+    void* device;
+    unsigned char* pending;
+    unsigned int* length;
+};
+
+@noThrow void winMidiRow(struct BtrcMidiDeviceRow* row, int input, unsigned int index, const char* name) {
+    int at = input != 0 ? midiPortText(row->id, 0, "winmm:in:", PORT_TEXT) : midiPortText(row->id, 0, "winmm:out:", PORT_TEXT);
+    at = midiPortDecimal(row->id, at, index);
+    at = midiPortText(row->id, at, ":", 1);
+    midiPortText(row->id, at, name, WIN_MIDI_NAME);
+    btrcMidiCopyText(row->name, (size_t)PORT_TEXT, name);
+    row->manufacturer[0] = 0;
+    row->input = input;
+    row->output = 1 - input;
+    row->isVirtual = 0;
+}
+
+@noThrow int winMidiList(void* inventory) {
+    char name[128];
+    for (int input = 1; input >= 0; input--) {
+        unsigned int count = winCount(input);
+        for (unsigned int index = 0U; index < count; index++) {
+            if (winName(index, input, name) == 0) { continue; }
+            struct BtrcMidiDeviceRow row = {};
+            winMidiRow(&row, input, index, name);
+            if (midiPortAppend(inventory, &row) != PORT_OK) { return PORT_FAILED; }
+        }
+    }
+    return PORT_OK;
+}
+
+// There is no WinMM change notification without a window.
+@noThrow unsigned long long winMidiSignature() {
+    unsigned long long digest = 1469598103934665603ULL;
+    char name[128];
+    for (int input = 1; input >= 0; input--) {
+        unsigned int count = winCount(input);
+        digest = (digest ^ (unsigned long long)(count + 1U)) * 1099511628211ULL;
+        for (unsigned int index = 0U; index < count; index++) {
+            if (winName(index, input, name) != 0) {
+                for (int at = 0; at < WIN_MIDI_NAME && name[at] != 0; at++) {
+                    digest = (digest ^ (unsigned long long)(unsigned char)name[at]) * 1099511628211ULL;
+                }
+            }
+            digest = (digest ^ 255ULL) * 1099511628211ULL;
+        }
+    }
+    return digest;
+}
+
+@noThrow void winMidiReceive(void* port, unsigned int word, unsigned long long time) {
+    unsigned char bytes[3];
+    bytes[0] = (unsigned char)word;
+    bytes[1] = (unsigned char)(word >> 8);
+    bytes[2] = (unsigned char)(word >> 16);
+    int length = midiPortShortLength((int)bytes[0]);
+    btrcMidiDeliverBytes(port, bytes, (size_t)length, time);
+}
+
+@noThrow void midiPortDispose(void* device, int input) {
+    if (input != 0) {
+        winStop(device);
+        for (int buffer = 0; buffer < WIN_MIDI_BUFFERS; buffer++) {
+            for (int attempt = 0; attempt < 2000; attempt++) {
+                if (winRetire(device, buffer) != 0) { break; }
+                winPause();
+            }
+        }
+    } else {
+        winReset(device);
+        winComplete(device);
+    }
+    winRelease(device, input);
+    free(device);
+}
+
+@noThrow int midiPortConnect(struct MidiPortRequest* request) {
+    const char* id = request->id;
+    int input = request->input;
+    if (id == null) { return PORT_UNSUPPORTED; }
+    int at = 0;
+    bool direction = input != 0 ? midiPortPrefix(id, &at, "winmm:in:") : midiPortPrefix(id, &at, "winmm:out:");
+    if (!direction) { return PORT_MISSING; }
+    int number = midiPortNumber(id, &at, 2147483647);
+    if (number < 0 || id[at] != ':' || (unsigned int)number >= winCount(input)) { return PORT_MISSING; }
+    unsigned int index = (unsigned int)number;
+    char name[128];
+    if (winName(index, input, name) == 0 || strcmp(id + at + 1, name) != 0) { return PORT_MISSING; }
+    if (!midiPortAllocate(request)) { return PORT_FAILED; }
+    void* device = request->handle;
+    int status = winOpen(request->owner, input, index, device);
+    if (status != PORT_OK) {
+        // No WinMM handle exists to stop or unprepare on this path.
+        free(device);
+        request->handle = null;
+        return status;
+    }
+    winMidiRow(request->row, input, index, name);
+    if (input != 0) {
+        for (int buffer = 0; buffer < WIN_MIDI_BUFFERS; buffer++) {
+            if (winPrepare(device, buffer) == 0) { return PORT_FAILED; }
+        }
+        if (winStart(device) == 0) { return PORT_FAILED; }
+    }
+    return PORT_OK;
+}
+
+// Long messages use one buffer allocated with the output. Never recycle
+// its bytes while the driver still owns the prepared header.
+@noThrow int winMidiFlush(struct WinMidiBatch* batch) {
+    unsigned int length = *batch->length;
+    if (length == 0U) { return PORT_OK; }
+    *batch->length = 0U;
+    int status = winLong(batch->device, length);
+    for (int attempt = 0; attempt < 10000; attempt++) {
+        if (winComplete(batch->device) != 0) { return status; }
+        winPause();
+    }
+    winReset(batch->device);
+    winComplete(batch->device);
+    return PORT_BUSY;
+}
+
+@noThrow int midiPortEmit(void* output, const struct BtrcMidiRecord* record) {
+    struct WinMidiBatch* batch = (struct WinMidiBatch*)output;
+    if (record == null) { return winMidiFlush(batch); }
+    if ((record->flags & PORT_SYSEX) != 0) {
+        unsigned int at = *batch->length;
+        memcpy(batch->pending + at, record->bytes, (size_t)record->length);
+        *batch->length = at + record->length;
+        if ((record->flags & PORT_END) != 0 || *batch->length > WIN_MIDI_FLUSH) { return winMidiFlush(batch); }
+        return PORT_OK;
+    }
+    // A real-time byte inside SysEx follows the preceding bytes on the wire.
+    int status = winMidiFlush(batch);
+    if (status != PORT_OK) { return status; }
+    unsigned int packed = (unsigned int)record->bytes[0] | ((unsigned int)record->bytes[1] << 8) |
+        ((unsigned int)record->bytes[2] << 16);
+    return winShort(batch->device, packed);
+}
+
+@noThrow int winMidiSend(struct WinMidiBatch* batch, const struct BtrcMidiRecord* records, unsigned int count, int flush) {
+    if (winComplete(batch->device) == 0) { return PORT_BUSY; }
+    return midiPortSend(batch, records, count, flush);
+}

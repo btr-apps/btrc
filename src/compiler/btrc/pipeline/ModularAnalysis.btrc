@@ -3096,17 +3096,18 @@ class PrebuiltStdlib {
 		self.packageExports = exports;
 	}
 
-	/* A native owner cannot be elided. An unrelated owner may coexist
-	 * only under the same reader, bindings and conditioned native sources. */
+	/* Generated declarations coalesce across the program. Keep the full
+	 * reader, binding responses and group assignment. Wrapper source enters
+	 * its own package or SDK receipt and propagates through imports. */
 	private class string nativeContext(ModularGroupScan scan, string identity) {
 		if (identity.isEmpty()) { return ""; }
 		ModularTextWriter stamp = ModularTextWriter();
+		stamp.writeStr("package-bindings-v2");
 		stamp.writeStr(identity);
 		for group in scan.nativeDigests.keys().sorted() {
 			if (!scan.sourceDigests.has(group)) { return ""; }
 			stamp.writeStr(group);
 			stamp.writeStr(scan.nativeDigests.get(group));
-			stamp.writeStr(scan.sourceDigests.get(group));
 		}
 		return BtrccFastDigest.digest(stamp.finish());
 	}
@@ -3725,7 +3726,7 @@ class PrebuiltStdlib {
 	}
 
 	/// Keep templates and external declarations live. Check ordinary wrappers separately.
-	private class bool mixedOwner(Vector<Node> declarations, bool package = false, bool bound = false) {
+	class bool mixedOwner(Vector<Node> declarations, bool package = false, bool bound = false) {
 		Vector<Node> ordinary = [];
 		bool templates = false;
 		bool prototypes = bound;
@@ -4486,7 +4487,7 @@ class PrebuiltStdlib {
 	}
 
 	/* Rebind checked owners only while the original declaration inventory still holds. */
-	class Map<string, ModularPackageOwner> refreshOwners(ModularGenerationRecord generation, ModularGroupScan scan, string context, Map<string, bool> exports, Map<string, ModularGroupRecord> previous, Map<string, ModularGroupRecord> records, Map<string, Vector<string>> changed) {
+	class Map<string, ModularPackageOwner> refreshOwners(ModularGenerationRecord generation, ModularGroupScan scan, string context, Map<string, bool> exports, Map<string, ModularGroupRecord> previous, Map<string, ModularGroupRecord> records, Map<string, Vector<string>> changed, Map<string, bool> wrappers) {
 		Map<string, ModularPackageOwner> pending = {};
 		var owners = generation.packageOwners;
 		if (owners.length == 0) { return pending; }
@@ -4507,15 +4508,15 @@ class PrebuiltStdlib {
 			string nativeDigest = scan.nativeDigests.has(group) ? scan.nativeDigests.get(group) : "";
 			if (before.nativeDigest != nativeDigest) { owners.clear(); return pending; }
 			if (before.sourceDigest == scan.sourceDigests.get(group) || changed.has(group)) { continue; }
-			if (!records.has(group) || owners.has(group)) { owners.clear(); return pending; }
+			if (!records.has(group) || (owners.has(group) && !wrappers.has(group))) { owners.clear(); return pending; }
 			var record = records.get(group);
 			if (before.interfaceContentHash != record.interfaceContentHash || before.headerHash != record.headerHash || before.btrsDigest != record.btrsDigest || before.preprocTexts.length > 0 || record.preprocTexts.length > 0 || Strings.join(before.symbolNames, "\n") != Strings.join(record.symbolNames, "\n")) {
 				owners.clear();
 				return pending;
 			}
-			unchecked.put(group, true);
+			if (!wrappers.has(group)) { unchecked.put(group, true); }
 		}
-		if (changed.length == 0) { return pending; }
+		if (changed.length == 0 && wrappers.length == 0) { return pending; }
 		Map<string, string> prior = {};
 		Map<string, string> current = {};
 		string nativeContext = PrebuiltStdlib.nativeContext(scan, generation.nativeIdentity);
@@ -4527,10 +4528,16 @@ class PrebuiltStdlib {
 		for group in scan.topoOrder {
 			if (!owners.has(group)) { continue; }
 			var owner = owners.get(group);
-			if (owner.available.length == 0) { continue; }
+			bool wrapper = wrappers.has(group);
+			if (owner.available.length == 0 && !wrapper) { continue; }
 			var before = previous.get(group);
 			string oldKey = PrebuiltStdlib.packageKey(scan, context, group, before.sourceDigest);
-			if (!records.has(group) || !PrebuiltStdlib.shareable(records.get(group), true) || records.get(group).entryShape != before.entryShape || PrebuiltStdlib.packageReceipt(scan, group, oldKey, exports, prior, nativeContext) != owner.receipt) {
+			if (!records.has(group) || records.get(group).sourceDigest != scan.sourceDigests.get(group) ||
+				records.get(group).nativeDigest != before.nativeDigest ||
+				(wrapper && (owner.available.length > 0 || before.nativeDigest.isEmpty())) ||
+				(!wrapper && !PrebuiltStdlib.shareable(records.get(group), true)) ||
+				records.get(group).entryShape != before.entryShape ||
+				PrebuiltStdlib.packageReceipt(scan, group, oldKey, exports, prior, nativeContext) != owner.receipt) {
 				owners.clear();
 				pending.clear();
 				return pending;
@@ -4541,7 +4548,13 @@ class PrebuiltStdlib {
 			string receipt = PrebuiltStdlib.packageReceipt(scan, group, key, exports, current, nativeContext);
 			if (receipt != owner.receipt) {
 				current.put(group, receipt);
-				pending.put(group, ModularPackageOwner(receipt, owner.available, changed.has(group) ? changed.get(group) : owner.mentions));
+				if (wrapper) {
+					/* Only the dependency receipt moves. The live supplier
+					 * never publishes a replayable semantic record. */
+					owners.put(group, ModularPackageOwner(receipt, [], []));
+				} else {
+					pending.put(group, ModularPackageOwner(receipt, owner.available, changed.has(group) ? changed.get(group) : owner.mentions));
+				}
 			}
 		}
 		for group in pending.keys() { owners.put(group, pending.get(group)); }
@@ -5757,6 +5770,7 @@ class ModularCompiler {
 		}
 		Map<string, Bytes> pendingPackages = {};
 		Map<string, Vector<string>> packageMentions = {};
+		Map<string, bool> checkedWrappers = {};
 		int remaining = ModuleUnitInterfaces.maxSnapshotBytes();
 
 		Map<string, bool> unreachedStdlibSet = {};
@@ -6024,6 +6038,7 @@ class ModularCompiler {
 			self.hostedAbi.stampProgramSources(subProgram, resolved.stdlibLineCount, resolved.userLines, input.sourcePath, self.stdlib.directory(), stdlibOwners);
 
 			Vector<FeNativeImportedDeclaration> closureNatives = [];
+			Map<Node, bool> generatedBindingOwners = {};
 			Map<string, bool> coalescedNames = {};
 			Vector<Node> fullDecls = [];
 			for pos in visibleRows {
@@ -6088,6 +6103,7 @@ class ModularCompiler {
 				for pos in nativeIndex.semantic(visibleRows, coalescedNames) {
 					var imp = resolved.nativeDeclarations.get(pos);
 					if (!imp.generatedInput) { closureNatives.push(imp); }
+					else { generatedBindingOwners.put(imp.declaration, true); }
 					cleanDecls.push(imp.declaration);
 					if (self.hostedAbi.resolvedStdlibImport(imp.module, input.sourcePath, self.stdlib.directory(), stdlibOwners)) {
 						stdlibNativeNodes.put(imp.declaration, true);
@@ -6113,13 +6129,16 @@ class ModularCompiler {
 							if (owner.available.length > 0) {
 								Vector<string>? names = PrebuiltStdlib.packageMentions(owned.get(member), owner.available);
 								if (names != null) { packageMentions.put(member, names); }
+							} else if (snapshots.bindings.has(member) && PrebuiltStdlib.mixedOwner(owned.get(member), false, true)) {
+								checkedWrappers.put(member, true);
 							}
 						}
 					}
 				}
 			}
 			SemanticAnalyzer analyzer = SemanticAnalyzer(sourceRuntimeSymbols, self.macroRules, packages.linkPlan.target.row());
-			analyzer.configureNativeDeclarations(closureNatives);
+			analyzer.configureSdkDirectory(self.stdlib.directory());
+			analyzer.configureNativeDeclarations(closureNatives, generatedBindingOwners);
 			analyzer.configureVisibleTypeParameters(visChecked.visibleTypeParameters);
 			analyzer.configureUnmodeledIncludes(subProgram, resolved.stdlibLineCount, resolved.userLines);
 			if (options.runDce && !options.stdlibStrict && !options.stdlibArchiveGiven && !ownIsStdlib) {
@@ -6250,7 +6269,7 @@ class ModularCompiler {
 		/* Attempt scoped incremental lowering of ONLY the analyzed stale group(s). */
 		Map<string, ModularPackageOwner> pendingOwners = {};
 		if (priorGen.packageOwners.length > 0) {
-			pendingOwners = PrebuiltStdlib.refreshOwners(priorGen, scan, context, packages.exportedModuleFiles(), priorGroupRecords, records, packageMentions);
+			pendingOwners = PrebuiltStdlib.refreshOwners(priorGen, scan, context, packages.exportedModuleFiles(), priorGroupRecords, records, packageMentions, checkedWrappers);
 		}
 		BtrccCompilationResult? scoped = null;
 		try {

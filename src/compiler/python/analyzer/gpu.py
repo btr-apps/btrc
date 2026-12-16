@@ -92,6 +92,10 @@ class GpuTypeQueries(Protocol):
 
     def canonical_type(self, type_expr: TypeExpr) -> TypeExpr: ...
 
+    def is_integral_value(self, type_expr: TypeExpr) -> bool: ...
+
+    def is_native_enum_scalar(self, type_expr: TypeExpr) -> bool: ...
+
     def format_type(self, type_expr: TypeExpr) -> str: ...
 
     def format_source_type(self, type_expr: TypeExpr) -> str: ...
@@ -497,6 +501,11 @@ class GpuValueSemantics:
             return "void"
         return "Float8" if name.endswith("8") else "Float4"
 
+    @staticmethod
+    def cpu_span_access(name: str, arity: int) -> bool:
+        """Only the bounded memory overloads take an element offset."""
+        return (name.startswith("load") and arity == 2) or (name.startswith("store") and arity == 3)
+
     def cpu_mismatch(self, name: str, argument_types, arguments) -> str:
         """Return the required signature, or the empty string if the operation is valid."""
         if name.startswith("simd"):
@@ -516,26 +525,56 @@ class GpuValueSemantics:
                 if not isinstance(selector, IntLiteral) or not 0 <= selector.value < 2 * width:
                     return expected
             return ""
-        # Access ordinary float-aligned storage. The caller owns its extent.
         store = name.startswith("store")
-        expected = f"(float*, {vector})" if store else "(const float*)"
-        if len(argument_types) != (2 if store else 1) or argument_types[0] is None:
-            return expected
-        pointer = self.types.canonical_type(argument_types[0])
-        if (
-            pointer is None
-            or pointer.base != "float"
-            or pointer.pointer_depth != 1
-            or pointer.is_array
-            or pointer.array_pointer_depth
-            or pointer.is_nullable
-            or pointer.is_volatile
-            or pointer.generic_args
-            or (store and pointer.is_const)
-        ):
-            return expected
+        storage = self.types.canonical_type(argument_types[0]) if argument_types and argument_types[0] else None
+        span = self.cpu_span_access(name, len(argument_types))
+        if span or (storage is not None and storage.base == "Span"):
+            expected = f"(Span<float>, size_t, {vector})" if store else "(Span<const float>, size_t)"
+            if (
+                not span
+                or storage is None
+                or storage.base != "Span"
+                or storage.pointer_depth
+                or storage.is_array
+                or storage.array_pointer_depth
+                or storage.is_nullable
+                or storage.is_volatile
+                or len(storage.generic_args) != 1
+            ):
+                return expected
+            element = self.plain(storage.generic_args[0])
+            offset = self.plain(argument_types[1])
+            if (
+                element is None
+                or element.base != "float"
+                or element.array_pointer_depth
+                or element.is_volatile
+                or (store and element.is_const)
+                or offset is None
+                or offset.array_pointer_depth
+                or offset.base == "bool"
+                or not self.types.is_integral_value(offset)
+                or self.types.is_native_enum_scalar(offset)
+                or offset.base.startswith("enum ")
+            ):
+                return expected
+        else:
+            expected = f"(float*, {vector})" if store else "(const float*)"
+            if (
+                len(argument_types) != (2 if store else 1)
+                or storage is None
+                or storage.base != "float"
+                or storage.pointer_depth != 1
+                or storage.is_array
+                or storage.array_pointer_depth
+                or storage.is_nullable
+                or storage.is_volatile
+                or storage.generic_args
+                or (store and storage.is_const)
+            ):
+                return expected
         if store:
-            value = self.plain(argument_types[1])
+            value = self.plain(argument_types[-1])
             if value is None or value.base != vector:
                 return expected
         return ""

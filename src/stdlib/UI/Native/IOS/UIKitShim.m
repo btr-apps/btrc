@@ -29,21 +29,29 @@
 #include <time.h>
 #include <unistd.h>
 
-enum { BTRC_UIKIT_QUEUE = 16384, BTRC_UIKIT_SCENE_SECONDS = 30 };
-static const CFTimeInterval BTRC_UIKIT_SCENE_ARRIVAL_SECONDS = 1.0;
-/* How long the system has to grant a pointer lock before the request is
- * answered as refused: UIKit says when a lock changes, never that it will not
- * come. */
-static const CFTimeInterval BTRC_UIKIT_LOCK_GRANT_SECONDS = 1.0;
-/* How long after the system takes a lock away the shim waits to see whether
- * the scene stopped being the active one, which is the reason it reports. */
-static const CFTimeInterval BTRC_UIKIT_LOCK_REASON_SECONDS = 0.1;
+static void appleAddExtension(void* types, void* seen, const char* text, size_t length);
+static const char* uiKitPickedPath(void* urls, int index, bool folder);
+static void uiKitSetModifiers(unsigned int modifiers);
+static bool uiKitPlacePointer(void* native, bool held, double* x, double* y);
+static bool btrcUIKitMouseTellsButtons(void);
+static bool uiKitTitleMatches(void* owner, void* name) {
+	return [((BtrcUIKitWindow*)owner)->title isEqualToString:(NSString*)name];
+}
+static void uiKitPathPoint(void* path, bool move, double x, double y);
+#include "../Apple/FilePickerPolicy.generated.h"
+#include "UIKitShimPolicy.generated.h"
+
+static bool shimEventAllowed(const void* source, unsigned int index);
+static void shimWriteEvent(unsigned int slot, const void* source, unsigned int index, bool eventRecord);
+static void shimReadEvent(unsigned int slot, void* output, const char* text);
+static unsigned int shimEventType(unsigned int slot);
+static unsigned int shimEventWindow(unsigned int slot);
+static void shimShiftEvent(unsigned int from, unsigned int to);
+#include "../Shim/ShimEventQueuePolicy.generated.h"
 
 struct BtrcShimFileDialog {
 	pthread_mutex_t lock;
-	int state;
-	char** paths;
-	int pathCount;
+	UIKitSelection selection;
 	id delegate;
 	UIViewController* picker;
 };
@@ -86,13 +94,10 @@ static void btrcUIKitAcquireSecurityScope(NSURL* url) {
 }
 
 static struct {
-	BtrcShimEvent events[BTRC_UIKIT_QUEUE];
-	char* texts[BTRC_UIKIT_QUEUE];
-	unsigned int head;
-	unsigned int count;
+	BtrcShimEvent events[SHIM_QUEUE_CAPACITY];
+	ShimEventQueue queue;
 	pthread_mutex_t lock;
 	pthread_cond_t arrived;
-	char* handed;
 	unsigned long serial;
 } btrcUIKitQueue = {.lock = PTHREAD_MUTEX_INITIALIZER, .arrived = PTHREAD_COND_INITIALIZER};
 
@@ -112,24 +117,20 @@ static int btrcUIKitArgumentCount;
 static char** btrcUIKitArguments;
 static char btrcUIKitOutput[1024];
 static volatile unsigned int btrcUIKitModifiers;
+static void uiKitSetModifiers(unsigned int modifiers) { btrcUIKitModifiers = modifiers; }
 static BtrcShimLiveResizeFn btrcUIKitLiveResize;
 static int btrcUIKitCursorKind = BTRC_SHIM_CURSOR_DEFAULT;
-static BOOL btrcUIKitEdrEnabled = NO;
-/* The layer's frames are extended linear (btrcShimWindowSetColorSpace). The
- * Metal driver then owns the layer's color space and its extended range. */
-static BOOL btrcUIKitExtendedSpace = NO;
+static UIKitDynamicRange btrcUIKitRange;
 
 /* The main thread's. */
+/* A frame can never occupy more slots than the event queue. Reserve one
+ * scratch buffer for all windows. Only live contacts touch these pages. */
+static UIKitTouch btrcUIKitTouches[SHIM_QUEUE_CAPACITY];
+static UIKitContact btrcUIKitContactSlots[SHIM_QUEUE_CAPACITY];
+static UIKitContacts btrcUIKitContacts = {.slots = btrcUIKitContactSlots, .capacity = SHIM_QUEUE_CAPACITY};
 static UIWindowScene* btrcUIKitScene;
-static BOOL btrcUIKitActive;
-/* When the scene last became the one a person is using (CACurrentMediaTime). */
-static CFTimeInterval btrcUIKitActiveSince;
+static UIKitScene btrcUIKitStage;
 static BOOL btrcUIKitDark = YES;
-static BOOL btrcUIKitWantsSecondScene;
-static BOOL btrcUIKitAwaitsSecondScene;
-static NSMutableArray<BtrcUIKitWindow*>* btrcUIKitWindows;
-static NSMutableArray<BtrcUIKitWindow*>* btrcUIKitShown;
-static unsigned int btrcUIKitNextWindow = 1u;
 
 void btrcUIKitFail(const char* message) { snprintf(btrcUIKitFailure, sizeof btrcUIKitFailure, "%s", message); }
 
@@ -147,64 +148,51 @@ NSString* btrcUIKitString(const char* text) {
 
 /* The queue. */
 
-bool btrcUIKitPush(const BtrcShimEvent* event, const char* text) {
-	bool queued = false;
+static bool shimEventAllowed(const void* source, unsigned int index) {
+	(void)source;
+	(void)index;
+	return true;
+}
+
+static void shimWriteEvent(unsigned int slot, const void* source, unsigned int index, bool eventRecord) {
+	uiKitWriteEvent(&btrcUIKitQueue.events[slot], source, index, eventRecord);
+}
+
+static void shimReadEvent(unsigned int slot, void* output, const char* text) {
+	BtrcShimEvent* event = output;
+	*event = btrcUIKitQueue.events[slot];
+	event->text = text;
+}
+
+static unsigned int shimEventType(unsigned int slot) { return btrcUIKitQueue.events[slot].type; }
+static unsigned int shimEventWindow(unsigned int slot) { return btrcUIKitQueue.events[slot].window; }
+static void shimShiftEvent(unsigned int from, unsigned int to) { btrcUIKitQueue.events[to] = btrcUIKitQueue.events[from]; }
+
+static bool btrcUIKitPublish(const void* events, unsigned int count, const char* text, bool touch) {
 	pthread_mutex_lock(&btrcUIKitQueue.lock);
-	if (btrcUIKitQueue.count < BTRC_UIKIT_QUEUE) {
-		unsigned int slot = (btrcUIKitQueue.head + btrcUIKitQueue.count) % BTRC_UIKIT_QUEUE;
-		btrcUIKitQueue.events[slot] = *event;
-		if (btrcUIKitQueue.events[slot].timestampNs == 0ULL) { btrcUIKitQueue.events[slot].timestampNs = btrcShimTicksNS(); }
-		btrcUIKitQueue.events[slot].text = NULL;
-		btrcUIKitQueue.texts[slot] = text == NULL ? NULL : strdup(text);
-		btrcUIKitQueue.count++;
-		queued = true;
-	}
-	btrcUIKitQueue.serial++;
+	bool queued = shimEnqueue(&btrcUIKitQueue.queue, events, count, text, touch);
+	btrcUIKitQueue.serial += count;
 	pthread_cond_broadcast(&btrcUIKitQueue.arrived);
 	pthread_mutex_unlock(&btrcUIKitQueue.lock);
 	return queued;
 }
 
+bool btrcUIKitPush(const BtrcShimEvent* event, const char* text) {
+	return btrcUIKitPublish(event, 1u, text, false);
+}
+
 void btrcUIKitPushWindow(BtrcUIKitWindow* window, unsigned int type) {
-	BtrcShimEvent event;
-	memset(&event, 0, sizeof event);
-	event.type = type;
-	event.window = window->identifier;
-	btrcUIKitPush(&event, NULL);
+	uiKitNotify(window->identifier, type, NULL);
 }
 
 void btrcUIKitPushControl(BtrcUIKitControl* control, unsigned int type, int data, double value, NSString* text) {
-	BtrcShimEvent event;
-	memset(&event, 0, sizeof event);
-	event.type = type;
-	event.window = control->window == nil ? 0u : control->window->identifier;
-	event.control = control->identifier;
-	event.data1 = data;
-	event.value = value;
-	btrcUIKitPush(&event, text == nil ? NULL : text.UTF8String);
-}
-
-static int btrcUIKitPop(BtrcShimEvent* out) {
-	int popped = 0;
-	free(btrcUIKitQueue.handed);
-	btrcUIKitQueue.handed = NULL;
-	if (btrcUIKitQueue.count > 0u) {
-		unsigned int slot = btrcUIKitQueue.head;
-		*out = btrcUIKitQueue.events[slot];
-		btrcUIKitQueue.handed = btrcUIKitQueue.texts[slot];
-		btrcUIKitQueue.texts[slot] = NULL;
-		out->text = btrcUIKitQueue.handed;
-		btrcUIKitQueue.head = (btrcUIKitQueue.head + 1u) % BTRC_UIKIT_QUEUE;
-		btrcUIKitQueue.count--;
-		popped = 1;
-	}
-	return popped;
+	uiKitControl(control->window == nil ? 0u : control->window->identifier, control->identifier, type, data, value, text.UTF8String);
 }
 
 /* The main thread runs by itself: there is nothing to let run before looking. */
 int btrcShimPollEvent(BtrcShimEvent* out) {
 	pthread_mutex_lock(&btrcUIKitQueue.lock);
-	int popped = btrcUIKitPop(out);
+	int popped = shimDequeue(&btrcUIKitQueue.queue, out);
 	pthread_mutex_unlock(&btrcUIKitQueue.lock);
 	return popped;
 }
@@ -212,88 +200,28 @@ int btrcShimPollEvent(BtrcShimEvent* out) {
 static struct timespec btrcUIKitDeadline(int milliseconds) {
 	struct timespec deadline;
 	clock_gettime(CLOCK_REALTIME, &deadline);
-	deadline.tv_sec += milliseconds / 1000;
-	deadline.tv_nsec += (long)(milliseconds % 1000) * 1000000L;
-	if (deadline.tv_nsec >= 1000000000L) { deadline.tv_sec++; deadline.tv_nsec -= 1000000000L; }
+	uiKitDeadline(&deadline.tv_sec, &deadline.tv_nsec, milliseconds);
 	return deadline;
 }
 
 int btrcShimWaitEvent(BtrcShimEvent* out, int timeoutMilliseconds) {
 	pthread_mutex_lock(&btrcUIKitQueue.lock);
-	if (btrcUIKitQueue.count == 0u) {
+	if (btrcUIKitQueue.queue.count == 0u) {
 		if (timeoutMilliseconds < 0) { pthread_cond_wait(&btrcUIKitQueue.arrived, &btrcUIKitQueue.lock); }
 		else if (timeoutMilliseconds > 0) {
 			struct timespec deadline = btrcUIKitDeadline(timeoutMilliseconds);
 			pthread_cond_timedwait(&btrcUIKitQueue.arrived, &btrcUIKitQueue.lock, &deadline);
 		}
 	}
-	int popped = btrcUIKitPop(out);
+	int popped = shimDequeue(&btrcUIKitQueue.queue, out);
 	pthread_mutex_unlock(&btrcUIKitQueue.lock);
 	return popped;
 }
 
-bool btrcShimPushWake(void) {
-	BtrcShimEvent event;
-	memset(&event, 0, sizeof event);
-	event.type = BTRC_SHIM_EVENT_USER;
-	return btrcUIKitPush(&event, NULL);
-}
+bool btrcShimPushWake(void) { return uiKitNotify(0u, BTRC_SHIM_EVENT_USER, NULL); }
 
 /* iOS brings an app forward only at the person's request. */
 bool btrcShimApplicationActivate(void) { return false; }
-
-/* Keys. UIKey's codes are the keyboard page's usages. */
-
-static unsigned int btrcUIKitKey(UIKeyboardHIDUsage usage) {
-	switch (usage) {
-	case UIKeyboardHIDUsageKeyboardEscape: return BTRC_SHIM_KEY_ESCAPE;
-	case UIKeyboardHIDUsageKeyboardReturnOrEnter: return BTRC_SHIM_KEY_RETURN;
-	case UIKeyboardHIDUsageKeypadEnter: return BTRC_SHIM_KEY_KP_ENTER;
-	case UIKeyboardHIDUsageKeyboardSpacebar: return BTRC_SHIM_KEY_SPACE;
-	case UIKeyboardHIDUsageKeyboardLeftArrow: return BTRC_SHIM_KEY_LEFT;
-	case UIKeyboardHIDUsageKeyboardRightArrow: return BTRC_SHIM_KEY_RIGHT;
-	case UIKeyboardHIDUsageKeyboardUpArrow: return BTRC_SHIM_KEY_UP;
-	case UIKeyboardHIDUsageKeyboardDownArrow: return BTRC_SHIM_KEY_DOWN;
-	case UIKeyboardHIDUsageKeyboardTab: return BTRC_SHIM_KEY_TAB;
-	case UIKeyboardHIDUsageKeyboardDeleteOrBackspace: return BTRC_SHIM_KEY_BACKSPACE;
-	case UIKeyboardHIDUsageKeyboardDeleteForward: return BTRC_SHIM_KEY_DELETE;
-	case UIKeyboardHIDUsageKeyboardPageUp: return BTRC_SHIM_KEY_PAGE_UP;
-	case UIKeyboardHIDUsageKeyboardPageDown: return BTRC_SHIM_KEY_PAGE_DOWN;
-	case UIKeyboardHIDUsageKeyboardF10: return BTRC_SHIM_KEY_F10;
-	case UIKeyboardHIDUsageKeyboardApplication: return BTRC_SHIM_KEY_MENU;
-	case UIKeyboardHIDUsageKeyboardHome: return BTRC_SHIM_KEY_HOME;
-	case UIKeyboardHIDUsageKeyboardEnd: return BTRC_SHIM_KEY_END;
-	case UIKeyboardHIDUsageKeyboardLeftShift: return BTRC_SHIM_KEY_LSHIFT;
-	case UIKeyboardHIDUsageKeyboardRightShift: return BTRC_SHIM_KEY_RSHIFT;
-	case UIKeyboardHIDUsageKeyboardLeftAlt: return BTRC_SHIM_KEY_LALT;
-	case UIKeyboardHIDUsageKeyboardRightAlt: return BTRC_SHIM_KEY_RALT;
-	case UIKeyboardHIDUsageKeyboardA: return BTRC_SHIM_KEY_A;
-	case UIKeyboardHIDUsageKeyboardC: return BTRC_SHIM_KEY_C;
-	case UIKeyboardHIDUsageKeyboardV: return BTRC_SHIM_KEY_V;
-	default: return BTRC_SHIM_KEY_UNKNOWN;
-	}
-}
-
-/* Printable keys as their unshifted character; Shim.h's named codes. */
-static unsigned int btrcUIKitScancode(UIKeyboardHIDUsage usage) {
-	if (usage >= UIKeyboardHIDUsageKeyboard1 && usage <= UIKeyboardHIDUsageKeyboard9) { return '1' + (unsigned int)(usage - UIKeyboardHIDUsageKeyboard1); }
-	if (usage >= UIKeyboardHIDUsageKeyboardA && usage <= UIKeyboardHIDUsageKeyboardZ) { return (unsigned int)'a' + (unsigned int)(usage - UIKeyboardHIDUsageKeyboardA); }
-	switch (usage) {
-	case UIKeyboardHIDUsageKeyboardHyphen: return '-';
-	case UIKeyboardHIDUsageKeyboardEqualSign: return '=';
-	case UIKeyboardHIDUsageKeyboardComma: return ',';
-	case UIKeyboardHIDUsageKeyboardPeriod: return '.';
-	case UIKeyboardHIDUsageKeyboardSlash: return '/';
-	case UIKeyboardHIDUsageKeyboardBackslash: return '\\';
-	case UIKeyboardHIDUsageKeyboard0: return '0';
-	case UIKeyboardHIDUsageKeyboardOpenBracket: return BTRC_SHIM_SCANCODE_LEFTBRACKET;
-	case UIKeyboardHIDUsageKeyboardCloseBracket: return BTRC_SHIM_SCANCODE_RIGHTBRACKET;
-	case UIKeyboardHIDUsageKeyboardDeleteOrBackspace: return BTRC_SHIM_SCANCODE_BACKSPACE;
-	case UIKeyboardHIDUsageKeyboardLeftArrow: return BTRC_SHIM_SCANCODE_LEFT;
-	case UIKeyboardHIDUsageKeyboardEnd: return BTRC_SHIM_SCANCODE_END;
-	default: return 0u;
-	}
-}
 
 static unsigned int btrcUIKitModifierBits(UIKeyModifierFlags flags) {
 	return ((flags & UIKeyModifierShift) != 0 ? BTRC_SHIM_MOD_SHIFT : 0u) | ((flags & UIKeyModifierControl) != 0 ? BTRC_SHIM_MOD_CTRL : 0u) | ((flags & UIKeyModifierAlternate) != 0 ? BTRC_SHIM_MOD_ALT : 0u) |
@@ -304,10 +232,7 @@ unsigned int btrcShimModState(void) { return btrcUIKitModifiers; }
 
 /* Windows. */
 
-static BtrcUIKitWindow* btrcUIKitTop(void) { return btrcUIKitShown.lastObject; }
-
-/* How many times a window has been put on show. */
-static int btrcUIKitShows;
+static BtrcUIKitWindow* btrcUIKitTop(void) { return uiKitTop(&btrcUIKitStage); }
 
 /* The alert on show, and what the program's thread waits on for it. */
 static UIAlertController* btrcUIKitAlert;
@@ -323,27 +248,16 @@ static void btrcUIKitAlertFinished(void) {
 /* YES when the key was the alert's: Return and Escape dismiss it. */
 static BOOL btrcUIKitAlertKeyDown(unsigned int key) {
 	if (btrcUIKitAlert == nil) { return NO; }
-	if (key != BTRC_SHIM_KEY_RETURN && key != BTRC_SHIM_KEY_KP_ENTER && key != BTRC_SHIM_KEY_ESCAPE) { return NO; }
+	if (!uiKitDismissCommand(key)) { return NO; }
 	if (!btrcUIKitAlert.beingDismissed) { [btrcUIKitAlert dismissViewControllerAnimated:YES completion:^{ btrcUIKitAlertFinished(); }]; }
 	return YES;
 }
 
 static BOOL btrcUIKitPointerAttached = NO;
 
-static void btrcUIKitPushPointer(BtrcUIKitWindow* window, unsigned int type, CGPoint at, unsigned int button, unsigned int clicks, int down, unsigned int modifiers, unsigned int directTouch) {
-	BtrcShimEvent event;
-	memset(&event, 0, sizeof event);
-	event.type = type;
-	event.window = window->identifier;
-	event.x = (float)at.x;
-	event.y = (float)at.y;
-	event.button = button;
-	event.clicks = clicks;
-	event.down = down;
-	event.modifiers = modifiers;
-	event.timestampNs = btrcShimTicksNS();
-	event.pointerDirectTouch = directTouch;
-	btrcUIKitPush(&event, NULL);
+static void uiKitPathPoint(void* path, bool move, double x, double y) {
+	if (move) { [(UIBezierPath*)path moveToPoint:CGPointMake(x, y)]; }
+	else { [(UIBezierPath*)path addLineToPoint:CGPointMake(x, y)]; }
 }
 
 /* The view a window's drawn content is presented on: a CAMetalLayer in the
@@ -361,74 +275,30 @@ static UIBezierPath* btrcUIKitCrosshairPath(void) {
 	return path;
 }
 
-static UIBezierPath* btrcUIKitResizePath(BOOL horizontal, BOOL diagonal, BOOL flip) {
-	UIBezierPath* path = [UIBezierPath bezierPath];
-	if (diagonal) {
-		CGFloat s = flip ? -1.0 : 1.0;
-		[path moveToPoint:CGPointMake(-7.0, -7.0 * s)];
-		[path addLineToPoint:CGPointMake(7.0, 7.0 * s)];
-		[path addLineToPoint:CGPointMake(2.0, 7.0 * s)];
-		[path addLineToPoint:CGPointMake(7.0, 2.0 * s)];
-		[path moveToPoint:CGPointMake(-7.0, -7.0 * s)];
-		[path addLineToPoint:CGPointMake(-2.0, -7.0 * s)];
-		[path addLineToPoint:CGPointMake(-7.0, -2.0 * s)];
-	} else if (horizontal) {
-		[path moveToPoint:CGPointMake(-9.0, 0.0)];
-		[path addLineToPoint:CGPointMake(-5.0, -4.0)];
-		[path addLineToPoint:CGPointMake(-5.0, -1.5)];
-		[path addLineToPoint:CGPointMake(5.0, -1.5)];
-		[path addLineToPoint:CGPointMake(5.0, -4.0)];
-		[path addLineToPoint:CGPointMake(9.0, 0.0)];
-		[path addLineToPoint:CGPointMake(5.0, 4.0)];
-		[path addLineToPoint:CGPointMake(5.0, 1.5)];
-		[path addLineToPoint:CGPointMake(-5.0, 1.5)];
-		[path addLineToPoint:CGPointMake(-5.0, 4.0)];
-		[path closePath];
-	} else {
-		[path moveToPoint:CGPointMake(0.0, -9.0)];
-		[path addLineToPoint:CGPointMake(-4.0, -5.0)];
-		[path addLineToPoint:CGPointMake(-1.5, -5.0)];
-		[path addLineToPoint:CGPointMake(-1.5, 5.0)];
-		[path addLineToPoint:CGPointMake(-4.0, 5.0)];
-		[path addLineToPoint:CGPointMake(0.0, 9.0)];
-		[path addLineToPoint:CGPointMake(4.0, 5.0)];
-		[path addLineToPoint:CGPointMake(1.5, 5.0)];
-		[path addLineToPoint:CGPointMake(1.5, -5.0)];
-		[path addLineToPoint:CGPointMake(4.0, -5.0)];
-		[path closePath];
-	}
-	return path;
-}
-
 @implementation BtrcUIKitPointerDelegate
 - (UIPointerStyle *)pointerInteraction:(UIPointerInteraction *)interaction styleForRegion:(UIPointerRegion *)region API_AVAILABLE(ios(13.4)) {
 	(void)interaction;
 	(void)region;
-	switch (btrcUIKitCursorKind) {
+	int kind = btrcUIKitCursorKind;
+	CGFloat radius = uiKitPointerRadius(kind);
+	if (radius > 0.0) {
+		CGRect box = CGRectMake(-radius, -radius, radius * 2.0, radius * 2.0);
+		return [UIPointerStyle styleWithShape:[UIPointerShape shapeWithRoundedRect:box cornerRadius:radius] constrainedAxes:UIAxisNeither];
+	}
+	switch (kind) {
 	case BTRC_SHIM_CURSOR_TEXT:
 		return [UIPointerStyle styleWithShape:[UIPointerShape beamWithPreferredLength:18.0 axis:UIAxisVertical] constrainedAxes:UIAxisNeither];
-	case BTRC_SHIM_CURSOR_POINTER:
-		return [UIPointerStyle styleWithShape:[UIPointerShape shapeWithRoundedRect:CGRectMake(-10.0, -10.0, 20.0, 20.0) cornerRadius:10.0] constrainedAxes:UIAxisNeither];
+	case BTRC_SHIM_CURSOR_COPY:
 	case BTRC_SHIM_CURSOR_CROSSHAIR:
 		return [UIPointerStyle styleWithShape:[UIPointerShape shapeWithPath:btrcUIKitCrosshairPath()] constrainedAxes:UIAxisNeither];
 	case BTRC_SHIM_CURSOR_RESIZE_EW:
-		return [UIPointerStyle styleWithShape:[UIPointerShape shapeWithPath:btrcUIKitResizePath(YES, NO, NO)] constrainedAxes:UIAxisNeither];
 	case BTRC_SHIM_CURSOR_RESIZE_NS:
-		return [UIPointerStyle styleWithShape:[UIPointerShape shapeWithPath:btrcUIKitResizePath(NO, NO, NO)] constrainedAxes:UIAxisNeither];
-	case BTRC_SHIM_CURSOR_OPEN_HAND:
-		return [UIPointerStyle styleWithShape:[UIPointerShape shapeWithRoundedRect:CGRectMake(-11.0, -11.0, 22.0, 22.0) cornerRadius:11.0] constrainedAxes:UIAxisNeither];
-	case BTRC_SHIM_CURSOR_CLOSED_HAND:
-		return [UIPointerStyle styleWithShape:[UIPointerShape shapeWithRoundedRect:CGRectMake(-7.0, -7.0, 14.0, 14.0) cornerRadius:7.0] constrainedAxes:UIAxisNeither];
 	case BTRC_SHIM_CURSOR_RESIZE_NWSE:
-		return [UIPointerStyle styleWithShape:[UIPointerShape shapeWithPath:btrcUIKitResizePath(NO, YES, NO)] constrainedAxes:UIAxisNeither];
-	case BTRC_SHIM_CURSOR_RESIZE_NESW:
-		return [UIPointerStyle styleWithShape:[UIPointerShape shapeWithPath:btrcUIKitResizePath(NO, YES, YES)] constrainedAxes:UIAxisNeither];
-	case BTRC_SHIM_CURSOR_COPY:
-		return [UIPointerStyle styleWithShape:[UIPointerShape shapeWithPath:btrcUIKitCrosshairPath()] constrainedAxes:UIAxisNeither];
-	case BTRC_SHIM_CURSOR_MOVE:
-		return [UIPointerStyle styleWithShape:[UIPointerShape shapeWithRoundedRect:CGRectMake(-10.0, -10.0, 20.0, 20.0) cornerRadius:10.0] constrainedAxes:UIAxisNeither];
-	case BTRC_SHIM_CURSOR_NOT_ALLOWED:
-		return [UIPointerStyle styleWithShape:[UIPointerShape shapeWithRoundedRect:CGRectMake(-8.0, -8.0, 16.0, 16.0) cornerRadius:8.0] constrainedAxes:UIAxisNeither];
+	case BTRC_SHIM_CURSOR_RESIZE_NESW: {
+		UIBezierPath* path = [UIBezierPath bezierPath];
+		if (uiKitResizePath(path, kind)) { [path closePath]; }
+		return [UIPointerStyle styleWithShape:[UIPointerShape shapeWithPath:path] constrainedAxes:UIAxisNeither];
+	}
 	case BTRC_SHIM_CURSOR_NONE:
 		return [UIPointerStyle hiddenPointerStyle];
 	default:
@@ -497,9 +367,14 @@ static BtrcUIKitPointerDelegate *btrcUIKitPointerDelegate = nil;
 /* A window's root: it fills the scene, keeps the content inside the safe
  * area, and hears the keyboard's close request. UIKit asks it what the
  * window's modes want of the system. */
-@interface BtrcUIKitRootController : UIViewController {
+@interface BtrcUIKitController : UIViewController {
 @public
 	BtrcUIKitWindow* owner;
+}
+@end
+
+@interface BtrcUIKitRootController : BtrcUIKitController {
+@public
 	/* BTRC_SHIM_WINDOW_MODE_FULL_SCREEN is on: no status bar, and the home
 	 * indicator hides itself. */
 	BOOL fullScreen;
@@ -508,10 +383,7 @@ static BtrcUIKitPointerDelegate *btrcUIKitPointerDelegate = nil;
 }
 @end
 
-@interface BtrcUIKitSheetController : UIViewController <UIAdaptivePresentationControllerDelegate> {
-@public
-	BtrcUIKitWindow* owner;
-}
+@interface BtrcUIKitSheetController : BtrcUIKitController <UIAdaptivePresentationControllerDelegate>
 @end
 
 /* The UIWindow itself: what a person does reaches the program's queue before
@@ -519,29 +391,25 @@ static BtrcUIKitPointerDelegate *btrcUIKitPointerDelegate = nil;
 @interface BtrcUIKitNativeWindow : UIWindow <UIGestureRecognizerDelegate> {
 @public
 	BtrcUIKitWindow* owner;
-	/* The finger or button a press began with; compared, never used. */
-	UITouch* primary;
-	BOOL pressed;
-	unsigned int primaryButton;
-	NSMutableSet<NSNumber*>* held;
-	/* The keys the controls took, whose release is theirs too. */
-	NSMutableSet<NSNumber*>* taken;
-	/* Each finger's touch number, by the UITouch it is while it lasts. */
-	NSMutableDictionary<NSValue*, NSNumber*>* touchNumbers;
-	long long nextTouch;
+	UIKitWindowState order;
+	UIKitPointer pointer;
+	UIKitKeyboard keyboard;
+	long long lastTouch;
 	unsigned long hoverGeneration;
-	/* How far the wheel's gesture under way has turned, of which every report is the whole. */
-	CGPoint turned;
-	/* A bit for each button the program has been told is down (1u << button). */
-	unsigned int buttons;
 }
-- (void)button:(unsigned int)button down:(BOOL)down at:(CGPoint)at clicks:(unsigned int)clicks modifiers:(unsigned int)modifiers direct:(unsigned int)direct;
-- (void)releaseMouseButtons;
 - (BOOL)observePresses:(UIPressesEvent*)event;
 - (void)observeHover:(UIHoverGestureRecognizer*)hover;
 - (void)observeScroll:(UIPanGestureRecognizer*)scroll;
 - (void)observePinch:(UIPinchGestureRecognizer*)pinch;
 @end
+
+static UIKitWindowState* btrcUIKitOrder(BtrcUIKitWindow* window) {
+	return window == nil ? NULL : &((BtrcUIKitNativeWindow*)window->native)->order;
+}
+
+static BtrcUIKitWindow* btrcUIKitHost(BtrcUIKitWindow* window) {
+	return uiKitHost(&btrcUIKitStage, btrcUIKitOrder(window));
+}
 
 /* The pointer lock, of which the scene has one. The main thread's.
  *
@@ -549,47 +417,27 @@ static BtrcUIKitPointerDelegate *btrcUIKitPointerDelegate = nil;
  * grants it or not, and says so only when the scene's UIPointerLockState
  * changes. While the lock is on, the mouse's own movement comes from
  * GameController's GCMouse. */
-/* The window that asked for the lock or has it; not retained. */
-static BtrcUIKitWindow* btrcUIKitLockOwner;
-/* The last BTRC_SHIM_EVENT_WINDOW_MODE_CHANGED for the lock said on. */
-static BOOL btrcUIKitLockOn;
-/* What the scene's UIPointerLockState last said. */
-static BOOL btrcUIKitLockHeld;
-/* Counts every request and every end, so a block that waited knows whether
- * the request it waited for is still the one under way. */
-static unsigned long btrcUIKitLockAsk;
+static UIKitLock btrcUIKitLock;
 
-static BOOL btrcUIKitLocked(BtrcUIKitWindow* window) { return window != nil && btrcUIKitLockOn && btrcUIKitLockOwner == window; }
-static BOOL btrcUIKitMouseTellsButtons(void);
+static BOOL btrcUIKitLocked(BtrcUIKitWindow* window) { return uiKitLocked(&btrcUIKitLock, window); }
 static void btrcUIKitLockEnd(int reason, BOOL report);
 static void btrcUIKitFocusLost(BtrcUIKitWindow* window);
 
 static void btrcUIKitPushMode(BtrcUIKitWindow* window, int mode, BOOL on, int reason) {
-	BtrcShimEvent event;
-	memset(&event, 0, sizeof event);
-	event.type = BTRC_SHIM_EVENT_WINDOW_MODE_CHANGED;
-	event.window = window->identifier;
-	event.data1 = mode;
-	event.data2 = reason;
-	event.down = on ? 1 : 0;
-	btrcUIKitPush(&event, NULL);
+	uiKitMode(window->identifier, mode, on, reason);
 }
 
 @implementation BtrcUIKitWindow
 - (instancetype)initWithTitle:(NSString*)name width:(int)width height:(int)height {
 	self = [super init];
 	if (self == nil) { return nil; }
-	identifier = btrcUIKitNextWindow++;
 	title = [name copy];
 	askedWidth = width;
 	askedHeight = height;
 	placed = [[NSMutableArray alloc] init];
 	BtrcUIKitNativeWindow* window = [[BtrcUIKitNativeWindow alloc] initWithWindowScene:btrcUIKitScene];
 	window->owner = self;
-	window->held = [[NSMutableSet alloc] init];
-	window->taken = [[NSMutableSet alloc] init];
-	window->touchNumbers = [[NSMutableDictionary alloc] init];
-	window->nextTouch = 1;
+	identifier = uiKitRegister(&btrcUIKitStage, &window->order, self);
 	native = window;
 	BtrcUIKitRootController* root = [[BtrcUIKitRootController alloc] init];
 	root->owner = self;
@@ -634,10 +482,7 @@ static void btrcUIKitPushMode(BtrcUIKitWindow* window, int mode, BOOL on, int re
 /* One request a press of Command-W, whichever of UIKit's two ways of hearing
  * the key reaches here first. */
 - (void)closeRequested {
-	CFTimeInterval now = CACurrentMediaTime();
-	if (now - closeAsked < 0.25) { return; }
-	closeAsked = now;
-	btrcUIKitPushWindow(self, BTRC_SHIM_EVENT_WINDOW_CLOSE_REQUESTED);
+	uiKitClose(identifier, &closeAsked, CACurrentMediaTime());
 }
 
 /* The content is the safe area's whole points, once the window has been
@@ -646,35 +491,29 @@ static void btrcUIKitPushMode(BtrcUIKitWindow* window, int mode, BOOL on, int re
 	if (!sized) { return; }
 	UIView* root = sheetController != nil ? sheetController.view : native.rootViewController.view;
 	CGRect safe = root.safeAreaLayoutGuide.layoutFrame;
-	CGRect frame = CGRectMake(safe.origin.x, safe.origin.y, floor(safe.size.width), floor(safe.size.height));
-	if (frame.size.width <= 0.0 || frame.size.height <= 0.0) { return; }
-	CGFloat scale = (sheetController != nil ? sheetController.traitCollection.displayScale : native.traitCollection.displayScale);
+	CGFloat scale = sheetController != nil ? sheetController.traitCollection.displayScale : native.traitCollection.displayScale;
 	CAMetalLayer* metal = ((BtrcUIKitContentView*)content)->metal;
-	BOOL changed = !CGSizeEqualToSize(content.frame.size, frame.size) || (scale > 0.0 && metal.contentsScale != scale);
-	if (scale > 0.0) { metal.contentsScale = scale; }
-	if (!CGRectEqualToRect(content.frame, frame)) {
-		content.frame = frame;
+	CGRect previous = content.frame;
+	UIKitLayout layout = uiKitLayout(safe.size.width, safe.size.height, scale, previous.size.width, previous.size.height,
+		metal.contentsScale, !CGPointEqualToPoint(safe.origin, previous.origin), announced);
+	if (layout.updateScale) { metal.contentsScale = scale; }
+	if (layout.updateFrame) {
+		content.frame = CGRectMake(safe.origin.x, safe.origin.y, layout.width, layout.height);
 		[content layoutIfNeeded];
 	}
-	if (changed || !announced) {
+	if (layout.announce) {
 		announced = YES;
-		btrcUIKitPushWindow(self, BTRC_SHIM_EVENT_WINDOW_RESIZED);
-		btrcUIKitPushWindow(self, BTRC_SHIM_EVENT_WINDOW_PIXEL_SIZE_CHANGED);
-		btrcUIKitPushWindow(self, BTRC_SHIM_EVENT_WINDOW_EXPOSED);
+		uiKitResized(identifier);
 	}
 }
 @end
 
 static UIColor* btrcUIKitWindowBackground(BtrcUIKitWindow* window, UITraitCollection* traits) {
-	BOOL dark = btrcUIKitDark;
-	if (window != nil) {
-		if (window->hasCustomAppearance) {
-			dark = window->customDark;
-		} else if (window->native.overrideUserInterfaceStyle == UIUserInterfaceStyleUnspecified) {
-			dark = traits.userInterfaceStyle == UIUserInterfaceStyleDark;
-		}
-	}
-	return dark ? [UIColor colorWithRed:0.118 green:0.118 blue:0.129 alpha:1.0] : [UIColor colorWithRed:0.933 green:0.933 blue:0.941 alpha:1.0];
+	UIKitBackground background = uiKitBackground(btrcUIKitDark,
+		window != nil && window->hasCustomAppearance, window != nil && window->customDark,
+		window != nil && window->native.overrideUserInterfaceStyle == UIUserInterfaceStyleUnspecified,
+		traits.userInterfaceStyle == UIUserInterfaceStyleDark);
+	return [UIColor colorWithRed:background.red green:background.green blue:background.blue alpha:1.0];
 }
 
 static NSArray<UIKeyCommand*>* btrcUIKitBuildKeyCommands(void) {
@@ -690,7 +529,7 @@ static NSArray<UIKeyCommand*>* btrcUIKitBuildKeyCommands(void) {
 	return commands;
 }
 
-@implementation BtrcUIKitRootController
+@implementation BtrcUIKitController
 - (void)loadView {
 	UIView* view = [[UIView alloc] initWithFrame:CGRectZero];
 	self.view = view;
@@ -706,21 +545,6 @@ static NSArray<UIKeyCommand*>* btrcUIKitBuildKeyCommands(void) {
 - (void)viewSafeAreaInsetsDidChange {
 	[super viewSafeAreaInsetsDidChange];
 	[self.view setNeedsLayout];
-}
-
-- (void)viewWillTransitionToSize:(CGSize)size withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
-	[super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
-	BtrcUIKitWindow* win = owner;
-	if (win == nil) { return; }
-	btrcUIKitPushWindow(win, BTRC_SHIM_EVENT_WINDOW_LIVE_RESIZE_START);
-	if (coordinator != nil) {
-		[coordinator animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> context) {
-			(void)context;
-			btrcUIKitPushWindow(win, BTRC_SHIM_EVENT_WINDOW_LIVE_RESIZE_END);
-		}];
-	} else {
-		btrcUIKitPushWindow(win, BTRC_SHIM_EVENT_WINDOW_LIVE_RESIZE_END);
-	}
 }
 
 /* Command-W and menu bar shortcuts are listed here for hardware keyboards on
@@ -737,6 +561,23 @@ static NSArray<UIKeyCommand*>* btrcUIKitBuildKeyCommands(void) {
 - (void)btrcChooseMenuCommand:(UIKeyCommand*)command {
 	btrcUIKitMenuCommand(command);
 }
+@end
+
+@implementation BtrcUIKitRootController
+- (void)viewWillTransitionToSize:(CGSize)size withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
+	[super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
+	BtrcUIKitWindow* win = owner;
+	if (win == nil) { return; }
+	btrcUIKitPushWindow(win, BTRC_SHIM_EVENT_WINDOW_LIVE_RESIZE_START);
+	if (coordinator != nil) {
+		[coordinator animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> context) {
+			(void)context;
+			btrcUIKitPushWindow(win, BTRC_SHIM_EVENT_WINDOW_LIVE_RESIZE_END);
+		}];
+	} else {
+		btrcUIKitPushWindow(win, BTRC_SHIM_EVENT_WINDOW_LIVE_RESIZE_END);
+	}
+}
 
 - (BOOL)prefersStatusBarHidden { return fullScreen; }
 
@@ -748,42 +589,11 @@ static NSArray<UIKeyCommand*>* btrcUIKitBuildKeyCommands(void) {
 @end
 
 @implementation BtrcUIKitSheetController
-- (void)loadView {
-	UIView* view = [[UIView alloc] initWithFrame:CGRectZero];
-	self.view = view;
-	[view release];
-}
-
-- (void)viewDidLayoutSubviews {
-	[super viewDidLayoutSubviews];
-	self.view.backgroundColor = btrcUIKitWindowBackground(owner, self.traitCollection);
-	[owner settle];
-}
-
-- (void)viewSafeAreaInsetsDidChange {
-	[super viewSafeAreaInsetsDidChange];
-	[self.view setNeedsLayout];
-}
-
-- (NSArray<UIKeyCommand*>*)keyCommands {
-	return btrcUIKitBuildKeyCommands();
-}
-
-- (void)btrcCloseRequested:(id)sender {
-	(void)sender;
-	if (owner != nil) { [owner closeRequested]; }
-}
-
-- (void)btrcChooseMenuCommand:(UIKeyCommand*)command {
-	btrcUIKitMenuCommand(command);
-}
-
 - (void)presentationControllerDidDismiss:(UIPresentationController*)presentationController {
 	(void)presentationController;
 	BtrcUIKitWindow* window = owner;
 	if (window == nil) { return; }
 	owner = nil;
-	BOOL top = btrcUIKitTop() == window;
 	btrcUIKitControlsLeave(window);
 	[window->content removeFromSuperview];
 	[window->native.rootViewController.view addSubview:window->content];
@@ -791,210 +601,88 @@ static NSArray<UIKeyCommand*>* btrcUIKitBuildKeyCommands(void) {
 	window->sheetController = nil;
 	window->sheetParent = nil;
 	[oldSheet release];
-	[btrcUIKitShown removeObject:window];
+	bool top = uiKitRemove(&btrcUIKitStage, btrcUIKitOrder(window));
 	if (top) { btrcUIKitFocusLost(window); }
-	btrcUIKitPushWindow(window, BTRC_SHIM_EVENT_WINDOW_CLOSE_REQUESTED);
-	btrcUIKitPushWindow(window, BTRC_SHIM_EVENT_WINDOW_HIDDEN);
-	BtrcUIKitWindow* next = btrcUIKitTop();
-	if (top && next != nil && btrcUIKitActive) { btrcUIKitPushWindow(next, BTRC_SHIM_EVENT_WINDOW_FOCUS_GAINED); }
+	uiKitHidden(&btrcUIKitStage, window->identifier, true, top);
 }
 @end
 
-@implementation BtrcUIKitNativeWindow
-- (void)dealloc {
-	[held release];
-	[taken release];
-	[touchNumbers release];
-	[super dealloc];
+static unsigned int btrcUIKitTouchPhase(UITouchPhase phase) {
+	switch (phase) {
+	case UITouchPhaseBegan: return BTRC_SHIM_TOUCH_BEGAN;
+	case UITouchPhaseMoved: return BTRC_SHIM_TOUCH_MOVED;
+	case UITouchPhaseEnded: return BTRC_SHIM_TOUCH_ENDED;
+	case UITouchPhaseCancelled: return BTRC_SHIM_TOUCH_CANCELLED;
+	default: return BTRC_SHIM_TOUCH_STATIONARY;
+	}
 }
 
-/* Points are in content coordinates. UIKit identifies pointer and indirect touches separately. */
-- (void)pushTouchFrame:(UIEvent*)event {
-	NSArray<UITouch*>* touches = event.allTouches.allObjects;
-	NSUInteger count = touches.count;
-	NSUInteger index = 0;
+@implementation BtrcUIKitNativeWindow
+/* Publish each frame under one queue lock so a full queue cannot split it. */
+- (void)observeTouches:(UIEvent*)event {
+	NSSet<UITouch*>* touches = event.allTouches;
+	unsigned int modifiers = btrcUIKitModifierBits(event.modifierFlags);
+	if (touches.count == 0 || touches.count > SHIM_QUEUE_CAPACITY) { return; }
+	CGSize surface = owner->content.bounds.size;
+	UIKitFrame frame = {
+		.touches = btrcUIKitTouches, .capacity = SHIM_QUEUE_CAPACITY,
+		.window = owner->identifier, .modifiers = modifiers, .width = surface.width, .height = surface.height
+	};
 	for (UITouch* touch in touches) {
-		NSValue* key = [NSValue valueWithNonretainedObject:touch];
-		NSNumber* number = touchNumbers[key];
-		if (number == nil) {
-			number = @(nextTouch++);
-			touchNumbers[key] = number;
-		}
-		unsigned int phase = BTRC_SHIM_TOUCH_STATIONARY;
-		switch (touch.phase) {
-		case UITouchPhaseBegan: phase = BTRC_SHIM_TOUCH_BEGAN; break;
-		case UITouchPhaseMoved: phase = BTRC_SHIM_TOUCH_MOVED; break;
-		case UITouchPhaseEnded: phase = BTRC_SHIM_TOUCH_ENDED; break;
-		case UITouchPhaseCancelled: phase = BTRC_SHIM_TOUCH_CANCELLED; break;
-		default: break;
-		}
-		if (phase == BTRC_SHIM_TOUCH_ENDED || phase == BTRC_SHIM_TOUCH_CANCELLED) { [touchNumbers removeObjectForKey:key]; }
 		CGPoint at = [touch locationInView:owner->content];
-		BtrcShimEvent frame;
-		memset(&frame, 0, sizeof frame);
-		frame.type = BTRC_SHIM_EVENT_TOUCH;
-		frame.window = owner->identifier;
-		frame.x = (float)at.x;
-		frame.y = (float)at.y;
-		frame.modifiers = btrcUIKitModifierBits(event.modifierFlags);
-		frame.touchId = number.longLongValue;
-		frame.touchPhase = phase;
-		bool indirect = touch.type == UITouchTypeIndirect || touch.type == UITouchTypeIndirectPointer;
-		if (indirect) { btrcUIKitPointerAttached = YES; }
-		frame.touchKind = indirect ? BTRC_SHIM_TOUCH_INDIRECT : BTRC_SHIM_TOUCH_DIRECT;
-		CGSize surface = owner->content.bounds.size;
-		frame.touchWidth = surface.width; frame.touchHeight = surface.height;
-		frame.touchX = surface.width > 0 ? at.x / surface.width : 0;
-		frame.touchY = surface.height > 0 ? at.y / surface.height : 0;
-		frame.touchTime = touch.timestamp;
-		frame.touchRemaining = (unsigned int)(count - ++index);
-		btrcUIKitPush(&frame, NULL);
+		UITouchType type = touch.type;
+		UIKitTouch sample = {
+			.object = touch, .phase = btrcUIKitTouchPhase(touch.phase), .clicks = (unsigned int)touch.tapCount,
+			.direct = type == UITouchTypeDirect, .indirectPointer = type == UITouchTypeIndirectPointer,
+			.indirect = type == UITouchTypeIndirect, .x = at.x, .y = at.y, .timestamp = touch.timestamp
+		};
+		if (!uiKitAppendTouch(&frame, &btrcUIKitContacts, &lastTouch, sample)) { return; }
+	}
+	btrcUIKitPublish(&frame, frame.count, NULL, true);
+	bool secondary = false;
+#if defined(__IPHONE_13_4)
+	if (@available(iOS 13.4, *)) { secondary = (event.buttonMask & UIEventButtonMaskSecondary) != 0; }
+#endif
+	if (uiKitTouchPointers(&pointer, self, &frame, btrcUIKitLocked(owner), secondary)) {
+		btrcUIKitPointerAttached = YES;
 	}
 }
 
 - (void)leave {
-	if (owner != nil && owner->pointerInside) {
-		owner->pointerInside = NO;
-		btrcUIKitPushWindow(owner, BTRC_SHIM_EVENT_WINDOW_MOUSE_LEAVE);
-	}
+	if (owner != nil) { owner->pointerInside = uiKitBoundary(owner->identifier, owner->pointerInside, false); }
 }
 
 /* Where the pointer or the finger is now; NO when that is outside the content. */
 - (BOOL)pointAt:(CGPoint)at {
 	hoverGeneration++;
-	if (!CGRectContainsPoint(owner->content.bounds, at)) {
-		[self leave];
-		return NO;
-	}
-	if (!owner->pointerInside) {
-		owner->pointerInside = YES;
-		btrcUIKitPushWindow(owner, BTRC_SHIM_EVENT_WINDOW_MOUSE_ENTER);
-	}
-	owner->pointer = at;
-	return YES;
+	owner->pointerInside = uiKitBoundary(owner->identifier, owner->pointerInside, CGRectContainsPoint(owner->content.bounds, at));
+	if (owner->pointerInside) { owner->pointer = at; }
+	return owner->pointerInside;
 }
 
-/* A button went down or up. While the pointer is locked the mouse tells of
- * its own buttons and a press that began before the lock is UIKit's to end,
- * so two sources may tell of one change: the program hears of it once. */
-- (void)button:(unsigned int)button down:(BOOL)down at:(CGPoint)at clicks:(unsigned int)clicks modifiers:(unsigned int)modifiers direct:(unsigned int)direct {
-	unsigned int bit = 1u << button;
-	BOOL told = (buttons & bit) != 0u;
-	if (told ? down : !down) { return; }
-	buttons = down ? (buttons | bit) : (buttons & ~bit);
-	btrcUIKitPushPointer(owner, down ? BTRC_SHIM_EVENT_MOUSE_BUTTON_DOWN : BTRC_SHIM_EVENT_MOUSE_BUTTON_UP, at, button, clicks, down ? 1 : 0, modifiers, direct);
-}
-
-/* The lock is over and the mouse tells of its buttons no more: those it left
- * down are let go, but for the one a touch of UIKit's still holds. */
-- (void)releaseMouseButtons {
-	if (owner == nil) { return; }
-	for (unsigned int button = 1u; button <= 3u; button++) {
-		if (pressed && primaryButton == button) { continue; }
-		[self button:button down:NO at:owner->pointer clicks:1u modifiers:btrcUIKitModifiers direct:0u];
-	}
-}
-
-- (void)observeTouches:(UIEvent*)event {
-	unsigned int modifiers = btrcUIKitModifierBits(event.modifierFlags);
-	[self pushTouchFrame:event];
-	/* BTRC_SHIM_EVENT_MOUSE_MOTION is not sent while the pointer is locked. */
-	BOOL locked = btrcUIKitLocked(owner);
-	for (UITouch* touch in event.allTouches) {
-		if (touch.phase == UITouchPhaseBegan && primary == nil) { primary = touch; }
-		if (touch != primary) { continue; }
-		unsigned int directTouch = (touch.type == UITouchTypeDirect) ? 1u : 0u;
-		if (!directTouch) { btrcUIKitPointerAttached = YES; }
-		/* A locked pointer presses where it was held, whatever UIKit says of it. */
-		BOOL heldPointer = locked && touch.type == UITouchTypeIndirectPointer;
-		CGPoint at = heldPointer ? owner->pointer : [touch locationInView:owner->content];
-		BOOL within = heldPointer || [self pointAt:at];
-		switch (touch.phase) {
-		case UITouchPhaseBegan:
-			btrcUIKitControlsTouchDown();
-			/* The locked mouse tells of its own buttons (btrcUIKitMouseButton). */
-			if (heldPointer && btrcUIKitMouseTellsButtons()) { break; }
-			if (within) {
-				unsigned int button = 1u;
-#if defined(__IPHONE_13_4)
-				if (@available(iOS 13.4, *)) {
-					if ((event.buttonMask & UIEventButtonMaskSecondary) != 0) { button = 3u; }
-				}
-#endif
-				primaryButton = button;
-				pressed = YES;
-				if (!locked) { btrcUIKitPushPointer(owner, BTRC_SHIM_EVENT_MOUSE_MOTION, at, 0u, 0u, 0, modifiers, directTouch); }
-				[self button:button down:YES at:at clicks:(unsigned int)touch.tapCount modifiers:modifiers direct:directTouch];
-			}
-			break;
-		case UITouchPhaseMoved:
-			if (within && !locked) { btrcUIKitPushPointer(owner, BTRC_SHIM_EVENT_MOUSE_MOTION, at, 0u, 0u, 0, modifiers, directTouch); }
-			break;
-		case UITouchPhaseEnded:
-		case UITouchPhaseCancelled:
-			/* A press that began in the content ends wherever the finger lifts. */
-			if (pressed) { [self button:(primaryButton != 0u ? primaryButton : 1u) down:NO at:at clicks:(unsigned int)touch.tapCount modifiers:modifiers direct:directTouch]; }
-			pressed = NO;
-			primaryButton = 0u;
-			primary = nil;
-			break;
-		default:
-			break;
-		}
-	}
-}
-
-/* Every key down is the window's first; then the controls', which may keep
- * it from UIKit. YES when they did. */
+/* The window gets first refusal. A control that handles a press keeps
+ * its release too. */
 - (BOOL)observePresses:(UIPressesEvent*)event {
 	BOOL kept = NO;
 	for (UIPress* press in event.allPresses) {
 		UIKey* key = press.key;
 		if (key == nil) { continue; }
-		NSNumber* code = @(key.keyCode);
-		BOOL down = press.phase == UIPressPhaseBegan && ![held containsObject:code];
-		BOOL up = (press.phase == UIPressPhaseEnded || press.phase == UIPressPhaseCancelled) && [held containsObject:code];
-		if (!down && !up) {
-			if ([taken containsObject:code]) { kept = YES; }
-			continue;
-		}
+		unsigned int usage = (unsigned int)key.keyCode;
 		unsigned int modifiers = btrcUIKitModifierBits(key.modifierFlags);
-		btrcUIKitModifiers = modifiers;
-		BtrcShimEvent pushed;
-		memset(&pushed, 0, sizeof pushed);
-		pushed.type = down ? BTRC_SHIM_EVENT_KEY_DOWN : BTRC_SHIM_EVENT_KEY_UP;
-		pushed.window = owner->identifier;
-		pushed.scancode = btrcUIKitScancode(key.keyCode);
-		if (key.keyCode != 0) { pushed.physicalSet = BTRC_SHIM_PHYSICAL_USB_KEYBOARD; pushed.physicalCode = (unsigned int)key.keyCode; }
-		pushed.key = btrcUIKitKey(key.keyCode);
-		pushed.modifiers = modifiers;
-		pushed.down = down ? 1 : 0;
-		btrcUIKitPush(&pushed, NULL);
-		unsigned int scancode = pushed.scancode;
-		if (down) {
-			[held addObject:code];
-			NSString* typed = key.characters;
-			if (!btrcUIKitDrawnTextActive(owner) && typed.length > 0 && [typed characterAtIndex:0] >= 0x20 && [typed characterAtIndex:0] != 0x7f && ![typed hasPrefix:@"UIKeyInput"] && (modifiers & (BTRC_SHIM_MOD_CTRL | BTRC_SHIM_MOD_GUI)) == 0u) {
-				memset(&pushed, 0, sizeof pushed);
-				pushed.type = BTRC_SHIM_EVENT_TEXT_INPUT;
-				pushed.window = owner->identifier;
-				btrcUIKitPush(&pushed, typed.UTF8String);
-			}
-			if (scancode == BTRC_SHIM_SCANCODE_W && modifiers == BTRC_SHIM_MOD_GUI) {
-				[owner closeRequested];
-				[taken addObject:code];
-				kept = YES;
-			} else if (btrcUIKitAlertKeyDown(btrcUIKitKey(key.keyCode)) || btrcUIKitControlsKeyDown(owner, btrcUIKitKey(key.keyCode))) {
-				[taken addObject:code];
-				kept = YES;
-			}
-		} else {
-			[held removeObject:code];
-			if ([taken containsObject:code]) {
-				[taken removeObject:code];
-				kept = YES;
-			}
+		int action = uiKitPress(&keyboard, owner->identifier, usage, modifiers, press.phase == UIPressPhaseBegan,
+			press.phase == UIPressPhaseEnded || press.phase == UIPressPhaseCancelled);
+		if (action == UIKIT_TAKEN) { kept = YES; }
+		if (action != UIKIT_DOWN) { continue; }
+		NSString* typed = key.characters;
+		if (!btrcUIKitDrawnTextActive(owner) && typed.length > 0 &&
+			uiKitTextAllowed([typed characterAtIndex:0], modifiers) && ![typed hasPrefix:@"UIKeyInput"]) {
+			uiKitNotify(owner->identifier, BTRC_SHIM_EVENT_TEXT_INPUT, typed.UTF8String);
 		}
+		unsigned int code = uiKitKey(usage);
+		if (uiKitCloseCommand(usage, modifiers)) { [owner closeRequested]; }
+		else if (!btrcUIKitAlertKeyDown(code) && !btrcUIKitControlsKeyDown(owner, code)) { continue; }
+		uiKitTakeKey(&keyboard, usage);
+		kept = YES;
 	}
 	return kept;
 }
@@ -1003,7 +691,7 @@ static NSArray<UIKeyCommand*>* btrcUIKitBuildKeyCommands(void) {
 	BOOL touching = owner != nil && event.type == UIEventTypeTouches;
 	if (touching) { [self observeTouches:event]; }
 	[super sendEvent:event];
-	if (touching && primary == nil) { btrcUIKitControlsTouchUp(); }
+	if (touching && pointer.primary == NULL) { btrcUIKitControlsTouchUp(); }
 }
 
 /* A pointer over the content with no button down. A hover ends when the
@@ -1016,13 +704,13 @@ static NSArray<UIKeyCommand*>* btrcUIKitBuildKeyCommands(void) {
 	if (btrcUIKitLocked(owner)) { return; }
 	if (hover.state == UIGestureRecognizerStateBegan || hover.state == UIGestureRecognizerStateChanged) {
 		CGPoint at = [hover locationInView:owner->content];
-		if ([self pointAt:at]) { btrcUIKitPushPointer(owner, BTRC_SHIM_EVENT_MOUSE_MOTION, at, 0u, 0u, 0, btrcUIKitModifierBits(hover.modifierFlags), 0u); }
+		if ([self pointAt:at]) { uiKitPointer(owner->identifier, BTRC_SHIM_EVENT_MOUSE_MOTION, at.x, at.y, 0u, 0u, btrcUIKitModifierBits(hover.modifierFlags), false); }
 		return;
 	}
 	if (hover.state == UIGestureRecognizerStateEnded || hover.state == UIGestureRecognizerStateCancelled) {
 		unsigned long generation = ++hoverGeneration;
 		BtrcUIKitNativeWindow* window = [self retain];
-		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * (int64_t)NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, UIKIT_HOVER_MS * (int64_t)NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
 			if (window->hoverGeneration == generation && !btrcUIKitLocked(window->owner)) { [window leave]; }
 			[window release];
 		});
@@ -1042,28 +730,9 @@ static NSArray<UIKeyCommand*>* btrcUIKitBuildKeyCommands(void) {
 	if (owner == nil || (scroll.state != UIGestureRecognizerStateBegan && scroll.state != UIGestureRecognizerStateChanged)) { return; }
 	btrcUIKitPointerAttached = YES;
 	CGPoint whole = [scroll translationInView:owner->content];
-	if (scroll.state == UIGestureRecognizerStateBegan) { turned = CGPointZero; }
-	CGPoint moved = CGPointMake(whole.x - turned.x, whole.y - turned.y);
-	turned = whole;
-	if (moved.x == 0.0 && moved.y == 0.0) { return; }
-	/* The wheel turns where the pointer is, which may have rested there since before the
-	 * window was: the gesture's own place has moved from it by all the gesture has turned. */
 	CGPoint place = [scroll locationInView:owner->content];
-	CGPoint at = CGPointMake(place.x - whole.x, place.y - whole.y);
-	/* A locked pointer turns the wheel where it was held. */
-	if (btrcUIKitLocked(owner)) { at = owner->pointer; }
-	else if (![self pointAt:at]) { return; }
-	BtrcShimEvent event;
-	memset(&event, 0, sizeof event);
-	event.type = BTRC_SHIM_EVENT_MOUSE_WHEEL;
-	event.window = owner->identifier;
-	event.x = (float)at.x;
-	event.y = (float)at.y;
-	event.wheelX = (float)moved.x;
-	event.wheelY = (float)moved.y;
-	event.modifiers = btrcUIKitModifierBits(scroll.modifierFlags);
-	event.data1 = 1;
-	btrcUIKitPush(&event, NULL);
+	uiKitScroll(&pointer, self, owner->identifier, scroll.state == UIGestureRecognizerStateBegan, btrcUIKitLocked(owner),
+		place.x, place.y, whole.x, whole.y, btrcUIKitModifierBits(scroll.modifierFlags));
 }
 
 - (void)observePinch:(UIPinchGestureRecognizer*)pinch {
@@ -1079,54 +748,44 @@ static NSArray<UIKeyCommand*>* btrcUIKitBuildKeyCommands(void) {
 	btrcUIKitPointerAttached = YES;
 	CGPoint at = [pinch locationInView:owner->content];
 	CGSize surface = owner->content.bounds.size;
-	BtrcShimEvent event;
-	memset(&event, 0, sizeof event);
-	event.type = BTRC_SHIM_EVENT_TOUCH_GESTURE;
-	event.window = owner->identifier;
-	event.x = (float)at.x;
-	event.y = (float)at.y;
-	event.gestureKind = 2u;
-	event.gesturePhase = phase;
-	event.gestureFingers = 2u;
-	event.gestureScale = (double)pinch.scale;
-	event.touchWidth = surface.width;
-	event.touchHeight = surface.height;
-	event.touchTime = CACurrentMediaTime();
-	event.modifiers = btrcUIKitModifierBits(pinch.modifierFlags);
-	btrcUIKitPush(&event, NULL);
+	uiKitPinch(owner->identifier, phase, at.x, at.y, surface.width, surface.height, pinch.scale,
+		CACurrentMediaTime(), btrcUIKitModifierBits(pinch.modifierFlags));
 }
 @end
 
+static bool uiKitPlacePointer(void* native, bool held, double* x, double* y) {
+	BtrcUIKitNativeWindow* window = native;
+	if (!held) { return [window pointAt:CGPointMake(*x, *y)]; }
+	*x = window->owner->pointer.x;
+	*y = window->owner->pointer.y;
+	return true;
+}
+
 UIViewController* btrcUIKitPresenter(BtrcUIKitWindow* window) {
 	return window->sheetController != nil ? window->sheetController : window->native.rootViewController;
+}
+
+static UIViewController* btrcUIKitFrontPresenter(BtrcUIKitWindow* host) {
+	UIViewController* presenter = btrcUIKitPresenter(host);
+	while (presenter.presentedViewController != nil) { presenter = presenter.presentedViewController; }
+	return presenter;
 }
 
 /* The locked mouse, through GameController. Its handlers run on the main
  * queue, which is a GCDevice's handlerQueue unless a program changes it, and
  * are set only while the lock is on. */
 
-/* The distance is the mouse's own, which GCMouseInput.h says no sensitivity
- * setting touches, a count for a point. GameController's y grows upward and
- * the contract's downward. */
 static void btrcUIKitMouseMoved(float deltaX, float deltaY) {
-	BtrcUIKitWindow* window = btrcUIKitLockOwner;
-	if (!btrcUIKitLocked(window) || !btrcUIKitLockHeld || (deltaX == 0.0f && deltaY == 0.0f)) { return; }
-	BtrcShimEvent event;
-	memset(&event, 0, sizeof event);
-	event.type = BTRC_SHIM_EVENT_POINTER_MOTION_RELATIVE;
-	event.window = window->identifier;
-	event.x = deltaX;
-	event.y = -deltaY;
-	event.modifiers = btrcUIKitModifiers;
-	event.timestampNs = btrcShimTicksNS();
-	btrcUIKitPush(&event, NULL);
+	BtrcUIKitWindow* window = btrcUIKitLock.owner;
+	if (window != nil) { uiKitRelativeMotion(&btrcUIKitLock, window->identifier, deltaX, deltaY, btrcUIKitModifiers); }
 }
 
 /* A button of the locked mouse, at the place the pointer is held. */
 static void btrcUIKitMouseButton(unsigned int button, BOOL down) {
-	BtrcUIKitWindow* window = btrcUIKitLockOwner;
+	BtrcUIKitWindow* window = btrcUIKitLock.owner;
 	if (!btrcUIKitLocked(window)) { return; }
-	[(BtrcUIKitNativeWindow*)window->native button:button down:down at:window->pointer clicks:1u modifiers:btrcUIKitModifiers direct:0u];
+	BtrcUIKitNativeWindow* native = (BtrcUIKitNativeWindow*)window->native;
+	uiKitButton(&native->pointer, window->identifier, button, down, window->pointer.x, window->pointer.y, 1u, btrcUIKitModifiers, false);
 }
 
 static void btrcUIKitMouseListen(GCMouse* mouse) API_AVAILABLE(ios(14.0)) {
@@ -1165,7 +824,7 @@ static void btrcUIKitMouseIgnore(GCMouse* mouse) API_AVAILABLE(ios(14.0)) {
 /* Whether a mouse is there to tell of its own buttons while it is locked.
  * Then a press of the locked pointer that UIKit also delivers as a touch is
  * not a second press. */
-static BOOL btrcUIKitMouseTellsButtons(void) {
+static bool btrcUIKitMouseTellsButtons(void) {
 	if (@available(iOS 14.0, *)) { return GCMouse.mice.count > 0u; }
 	return NO;
 }
@@ -1179,9 +838,7 @@ static void btrcUIKitPreferLock(BtrcUIKitWindow* window, BOOL wanted) API_AVAILA
 
 /* The system granted the lock the owner asked for. */
 static void btrcUIKitLockGranted(void) API_AVAILABLE(ios(14.0)) {
-	BtrcUIKitWindow* window = btrcUIKitLockOwner;
-	if (window == nil || btrcUIKitLockOn) { return; }
-	btrcUIKitLockOn = YES;
+	BtrcUIKitWindow* window = btrcUIKitLock.owner;
 	for (GCMouse* mouse in GCMouse.mice) { btrcUIKitMouseListen(mouse); }
 	btrcUIKitPushMode(window, BTRC_SHIM_WINDOW_MODE_POINTER_LOCK, YES, BTRC_SHIM_WINDOW_MODE_REQUESTED);
 }
@@ -1191,21 +848,19 @@ static void btrcUIKitLockGranted(void) API_AVAILABLE(ios(14.0)) {
  * A request that was never granted is answered as refused, whatever ended
  * it; `report` is NO when the contract asks for no event. */
 static void btrcUIKitLockEnd(int reason, BOOL report) {
-	BtrcUIKitWindow* window = btrcUIKitLockOwner;
+	BtrcUIKitWindow* window = btrcUIKitLock.owner;
 	if (window == nil) { return; }
-	BOOL on = btrcUIKitLockOn;
-	btrcUIKitLockOwner = nil;
-	btrcUIKitLockOn = NO;
-	btrcUIKitLockAsk++;
+	BOOL on = uiKitEndLock(&btrcUIKitLock);
 	if (@available(iOS 14.0, *)) {
 		btrcUIKitPreferLock(window, NO);
 		if (on) {
 			for (GCMouse* mouse in GCMouse.mice) { btrcUIKitMouseIgnore(mouse); }
 		}
 	}
-	if (!report) { return; }
-	if (on) { [(BtrcUIKitNativeWindow*)window->native releaseMouseButtons]; }
-	btrcUIKitPushMode(window, BTRC_SHIM_WINDOW_MODE_POINTER_LOCK, NO, on ? reason : BTRC_SHIM_WINDOW_MODE_REFUSED);
+	if (report) {
+		BtrcUIKitNativeWindow* native = (BtrcUIKitNativeWindow*)window->native;
+		uiKitReportLockEnd(&native->pointer, window->identifier, on, reason, window->pointer.x, window->pointer.y, btrcUIKitModifiers);
+	}
 }
 
 /* The scene's UIPointerLockState changed. A lock the system took away is
@@ -1214,14 +869,13 @@ static void btrcUIKitLockEnd(int reason, BOOL report) {
  * reason, and does not say which of the two it tells of first. */
 static void btrcUIKitLockChanged(void) API_AVAILABLE(ios(14.0)) {
 	UIPointerLockState* state = btrcUIKitScene.pointerLockState;
-	btrcUIKitLockHeld = state != nil && state.locked;
-	if (btrcUIKitLockOwner == nil) { return; }
-	if (btrcUIKitLockHeld) { btrcUIKitLockGranted(); return; }
-	if (!btrcUIKitLockOn) { return; }
-	unsigned long asked = btrcUIKitLockAsk;
-	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(BTRC_UIKIT_LOCK_REASON_SECONDS * (double)NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-		if (btrcUIKitLockAsk != asked || btrcUIKitLockHeld) { return; }
-		btrcUIKitLockEnd(btrcUIKitActive ? BTRC_SHIM_WINDOW_MODE_USER : BTRC_SHIM_WINDOW_MODE_FOCUS_LOST, YES);
+	int action = uiKitObserveLock(&btrcUIKitLock, state.locked);
+	if (action == UIKIT_LOCK_GRANTED) { btrcUIKitLockGranted(); }
+	if (action != UIKIT_LOCK_LOSS_PENDING) { return; }
+	unsigned long asked = btrcUIKitLock.generation;
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, UIKIT_LOSS_MS * (int64_t)NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+		int reason = uiKitLossReason(&btrcUIKitLock, asked, btrcUIKitStage.active);
+		if (reason >= 0) { btrcUIKitLockEnd(reason, YES); }
 	});
 }
 
@@ -1229,33 +883,28 @@ static void btrcUIKitLockChanged(void) API_AVAILABLE(ios(14.0)) {
  * no other window's root controller is the one the system asks. The
  * preference "may or may not be honored" (UIViewController.h) and nothing
  * tells of one that is not, so a request not granted in
- * BTRC_UIKIT_LOCK_GRANT_SECONDS is withdrawn and answered as refused. */
+ * UIKIT_GRANT_MS is withdrawn and answered as refused. */
 static void btrcUIKitLockRequest(BtrcUIKitWindow* window) API_AVAILABLE(ios(14.0)) {
-	if (btrcUIKitLockOwner == window) { return; }
 	/* A sheet, an alert or a picker over the window is what the system asks instead. */
 	UIPointerLockState* state = btrcUIKitScene.pointerLockState;
-	if (state == nil || !btrcUIKitActive || btrcUIKitTop() != window || window->sheetController != nil || window->native.rootViewController.presentedViewController != nil) {
+	if (!uiKitCanLock(state != nil, btrcUIKitStage.active, btrcUIKitTop() == window, window->sheetController != nil, window->native.rootViewController.presentedViewController != nil)) {
 		btrcUIKitPushMode(window, BTRC_SHIM_WINDOW_MODE_POINTER_LOCK, NO, BTRC_SHIM_WINDOW_MODE_REFUSED);
 		return;
 	}
 	btrcUIKitLockEnd(BTRC_SHIM_WINDOW_MODE_FOCUS_LOST, YES);
-	btrcUIKitLockOwner = window;
-	unsigned long asked = ++btrcUIKitLockAsk;
+	unsigned long asked = uiKitAsk(&btrcUIKitLock, window);
 	btrcUIKitPreferLock(window, YES);
-	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(BTRC_UIKIT_LOCK_GRANT_SECONDS * (double)NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-		if (btrcUIKitLockAsk != asked || btrcUIKitLockOn) { return; }
-		/* A lock the scene kept from a request just withdrawn changes nothing, and so tells nothing. */
-		UIPointerLockState* now = btrcUIKitScene.pointerLockState;
-		btrcUIKitLockHeld = now != nil && now.locked;
-		if (btrcUIKitLockHeld) { btrcUIKitLockGranted(); return; }
-		btrcUIKitLockEnd(BTRC_SHIM_WINDOW_MODE_REFUSED, YES);
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, UIKIT_GRANT_MS * (int64_t)NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+		int action = uiKitGrantDeadline(&btrcUIKitLock, asked, btrcUIKitScene.pointerLockState.locked);
+		if (action == UIKIT_LOCK_GRANTED) { btrcUIKitLockGranted(); }
+		if (action == UIKIT_LOCK_REFUSED) { btrcUIKitLockEnd(BTRC_SHIM_WINDOW_MODE_REFUSED, YES); }
 	});
 }
 
 /* The window stopped being the one a person is using, which ends its lock. */
 static void btrcUIKitFocusLost(BtrcUIKitWindow* window) {
 	btrcUIKitPushWindow(window, BTRC_SHIM_EVENT_WINDOW_FOCUS_LOST);
-	if (btrcUIKitLockOwner == window) { btrcUIKitLockEnd(BTRC_SHIM_WINDOW_MODE_FOCUS_LOST, YES); }
+	if (btrcUIKitLock.owner == window) { btrcUIKitLockEnd(BTRC_SHIM_WINDOW_MODE_FOCUS_LOST, YES); }
 }
 
 /* An alert or a picker is about to cover the window, and the system would
@@ -1279,12 +928,7 @@ static void btrcUIKitFullScreenApply(BtrcUIKitRootController* root) {
 
 static void btrcUIKitFullScreenSet(BtrcUIKitWindow* window, BOOL on) {
 	BtrcUIKitRootController* root = (BtrcUIKitRootController*)window->native.rootViewController;
-	if (root->fullScreen == on) { return; }
-	if (on && window->sheetController != nil) {
-		/* A sheet is a card over another window: it has no bars of its own. */
-		btrcUIKitPushMode(window, BTRC_SHIM_WINDOW_MODE_FULL_SCREEN, NO, BTRC_SHIM_WINDOW_MODE_REFUSED);
-		return;
-	}
+	if (!uiKitChangeFullScreen(window->identifier, root->fullScreen, on, window->sheetController != nil)) { return; }
 	root->fullScreen = on;
 	btrcUIKitFullScreenApply(root);
 	btrcUIKitPushMode(window, BTRC_SHIM_WINDOW_MODE_FULL_SCREEN, on, BTRC_SHIM_WINDOW_MODE_REQUESTED);
@@ -1300,9 +944,6 @@ void* btrcUIKitContentLayer(BtrcShimWindow* handle) {
 
 /* Put the windows on show in the scene, the last one shown in front. */
 static void btrcUIKitArrange(void) {
-	for (BtrcUIKitWindow* window in btrcUIKitWindows) {
-		if (![btrcUIKitShown containsObject:window] || window->sheetController != nil) { window->native.hidden = YES; }
-	}
 	BtrcUIKitWindow* top = btrcUIKitTop();
 	if (top == nil) { return; }
 	if (top->sheetController != nil) {
@@ -1325,19 +966,19 @@ static void btrcUIKitArrange(void) {
 static void btrcUIKitAdopt(UIWindowScene* scene) {
 	/* A lock is one scene's. */
 	btrcUIKitLockEnd(BTRC_SHIM_WINDOW_MODE_FOCUS_LOST, YES);
-	btrcUIKitLockHeld = NO;
+	btrcUIKitLock.held = NO;
 	[scene retain];
 	[btrcUIKitScene release];
 	btrcUIKitScene = scene;
-	btrcUIKitActive = scene.activationState == UISceneActivationStateForegroundActive;
-	btrcUIKitActiveSince = CACurrentMediaTime();
-	if (btrcUIKitAwaitsSecondScene) {
-		/* Whoever asked for a second scene can see that the program has one. */
-		btrcUIKitAwaitsSecondScene = NO;
+	if (uiKitAdopt(&btrcUIKitStage, scene.activationState == UISceneActivationStateForegroundActive, CACurrentMediaTime())) {
 		fprintf(stderr, "btrc: the program's windows live in a second scene (%lu connected)\n", (unsigned long)UIApplication.sharedApplication.connectedScenes.count);
 		fflush(stderr);
 	}
-	for (BtrcUIKitWindow* window in btrcUIKitWindows) { window->native.windowScene = scene; }
+	for (UIKitWindowState* item = btrcUIKitStage.first; item != NULL; item = item->later) {
+		BtrcUIKitWindow* window = item->owner;
+		window->native.windowScene = scene;
+		if (!item->shown || window->sheetController != nil) { window->native.hidden = YES; }
+	}
 	btrcUIKitArrange();
 	pthread_mutex_lock(&btrcUIKitSession.lock);
 	btrcUIKitSession.connected = true;
@@ -1352,30 +993,27 @@ static void btrcUIKitAdopt(UIWindowScene* scene) {
 - (void)scene:(UIScene*)scene willConnectToSession:(UISceneSession*)session options:(UISceneConnectionOptions*)options {
 	(void)options;
 	if (![scene isKindOfClass:UIWindowScene.class]) { return; }
-	if (btrcUIKitWantsSecondScene && btrcUIKitScene == nil && UIApplication.sharedApplication.supportsMultipleScenes) {
-		/* The program's windows are to live in a second scene: this one stays
-		 * as the system made it, and the program waits for the next. */
-		btrcUIKitWantsSecondScene = NO;
-		btrcUIKitAwaitsSecondScene = YES;
+	int action = uiKitConnect(&btrcUIKitStage, btrcUIKitScene != nil, UIApplication.sharedApplication.supportsMultipleScenes);
+	if (action == UIKIT_REQUEST_SCENE) {
 		for (UISceneSession* stale in UIApplication.sharedApplication.openSessions) {
 			if (stale != session) { [UIApplication.sharedApplication requestSceneSessionDestruction:stale options:nil errorHandler:nil]; }
 		}
 		[UIApplication.sharedApplication activateSceneSessionForRequest:[UISceneSessionActivationRequest request] errorHandler:^(NSError* error) {
 			(void)error;
 			/* No second scene is to be had: the program has this one. */
-			btrcUIKitAwaitsSecondScene = NO;
+			btrcUIKitStage.awaitingSecond = false;
 			btrcUIKitAdopt((UIWindowScene*)scene);
 		}];
 		return;
 	}
-	if (btrcUIKitScene == nil || btrcUIKitShown.count == 0u) { btrcUIKitAdopt((UIWindowScene*)scene); }
+	if (action == UIKIT_ADOPT_SCENE) { btrcUIKitAdopt((UIWindowScene*)scene); }
 }
 
 /* The system took the scene away: the windows it showed are asked to close,
  * and live on in another scene if there is one. */
 - (void)sceneDidDisconnect:(UIScene*)scene {
 	if (scene != btrcUIKitScene) { return; }
-	for (BtrcUIKitWindow* window in btrcUIKitShown) { btrcUIKitPushWindow(window, BTRC_SHIM_EVENT_WINDOW_CLOSE_REQUESTED); }
+	uiKitDisconnect(&btrcUIKitStage);
 	UIWindowScene* next = nil;
 	for (UIScene* other in UIApplication.sharedApplication.connectedScenes) {
 		if (other != scene && [other isKindOfClass:UIWindowScene.class]) { next = (UIWindowScene*)other; break; }
@@ -1384,17 +1022,12 @@ static void btrcUIKitAdopt(UIWindowScene* scene) {
 }
 
 - (void)sceneDidBecomeActive:(UIScene*)scene {
-	if (scene != btrcUIKitScene || btrcUIKitActive) { return; }
-	btrcUIKitActive = YES;
-	btrcUIKitActiveSince = CACurrentMediaTime();
-	BtrcUIKitWindow* top = btrcUIKitTop();
-	if (top != nil) { btrcUIKitPushWindow(top, BTRC_SHIM_EVENT_WINDOW_FOCUS_GAINED); }
+	if (scene == btrcUIKitScene) { uiKitActivate(&btrcUIKitStage, CACurrentMediaTime()); }
 }
 
 - (void)sceneWillResignActive:(UIScene*)scene {
-	if (scene != btrcUIKitScene || !btrcUIKitActive) { return; }
-	btrcUIKitActive = NO;
-	BtrcUIKitWindow* top = btrcUIKitTop();
+	if (scene != btrcUIKitScene) { return; }
+	BtrcUIKitWindow* top = uiKitResign(&btrcUIKitStage);
 	if (top != nil) { btrcUIKitFocusLost(top); }
 }
 @end
@@ -1454,15 +1087,13 @@ static void* btrcUIKitProgram(void* unused) {
 - (BOOL)application:(UIApplication*)application didFinishLaunchingWithOptions:(NSDictionary<UIApplicationLaunchOptionsKey, id>*)options {
 	(void)application;
 	(void)options;
-	btrcUIKitWindows = [[NSMutableArray alloc] init];
-	btrcUIKitShown = [[NSMutableArray alloc] init];
 	if (@available(iOS 14.0, *)) {
 		/* The observers last as long as the process. */
 		[NSNotificationCenter.defaultCenter addObserverForName:UIPointerLockStateDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification* note) {
 			if (note.userInfo[UIPointerLockStateSceneUserInfoKey] == btrcUIKitScene) { btrcUIKitLockChanged(); }
 		}];
 		[NSNotificationCenter.defaultCenter addObserverForName:GCMouseDidConnectNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification* note) {
-			if (btrcUIKitLockOn && [note.object isKindOfClass:GCMouse.class]) { btrcUIKitMouseListen((GCMouse*)note.object); }
+			if (btrcUIKitLock.on && [note.object isKindOfClass:GCMouse.class]) { btrcUIKitMouseListen((GCMouse*)note.object); }
 		}];
 	}
 	pthread_attr_t attributes;
@@ -1500,7 +1131,7 @@ int btrcUIKitMain(int count, char** arguments) {
 		if (freopen(path, "w", stderr) == NULL) { return 127; }
 	}
 	const char* scene = getenv("BTRC_SHIM_SCENE");
-	btrcUIKitWantsSecondScene = scene != NULL && strcmp(scene, "second") == 0;
+	btrcUIKitStage.wantsSecond = scene != NULL && strcmp(scene, "second") == 0;
 	btrcUIKitArgumentCount = count;
 	btrcUIKitArguments = arguments;
 	@autoreleasepool {
@@ -1509,7 +1140,7 @@ int btrcUIKitMain(int count, char** arguments) {
 }
 
 static bool btrcUIKitAwaitScene(void) {
-	struct timespec deadline = btrcUIKitDeadline(BTRC_UIKIT_SCENE_SECONDS * 1000);
+	struct timespec deadline = btrcUIKitDeadline(UIKIT_SCENE_MS);
 	pthread_mutex_lock(&btrcUIKitSession.lock);
 	while (!btrcUIKitSession.connected) {
 		if (pthread_cond_timedwait(&btrcUIKitSession.changed, &btrcUIKitSession.lock, &deadline) != 0) { break; }
@@ -1535,20 +1166,21 @@ void btrcShimSetLiveResizeCallback(BtrcShimLiveResizeFn callback) {
 	btrcUIKitLiveResize = callback;
 }
 
-/* One setting for the whole application, live: UIKit redraws what is shown. */
+static void btrcUIKitApplyAppearance(BtrcUIKitWindow* window, UIUserInterfaceStyle style) {
+	window->native.overrideUserInterfaceStyle = style;
+	window->sheetController.overrideUserInterfaceStyle = style;
+	[window->sheetController.view setNeedsLayout];
+	[window->native.rootViewController.view setNeedsLayout];
+}
+
 void btrcShimSetDarkAppearance(bool dark) {
 	if (!btrcUIKitRunning) { return; }
 	btrcUIKitOnMain(^{
 		btrcUIKitDark = dark ? YES : NO;
-		for (BtrcUIKitWindow* window in btrcUIKitWindows) {
+		for (UIKitWindowState* item = btrcUIKitStage.first; item != NULL; item = item->later) {
+			BtrcUIKitWindow* window = item->owner;
 			if (window->hasCustomAppearance) { continue; }
-			UIUserInterfaceStyle style = btrcUIKitDark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
-			window->native.overrideUserInterfaceStyle = style;
-			if (window->sheetController != nil) {
-				window->sheetController.overrideUserInterfaceStyle = style;
-				[window->sheetController.view setNeedsLayout];
-			}
-			[window->native.rootViewController.view setNeedsLayout];
+			btrcUIKitApplyAppearance(window, dark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight);
 		}
 	});
 }
@@ -1559,13 +1191,7 @@ void btrcShimWindowSetDarkAppearance(BtrcShimWindow* handle, bool dark) {
 	btrcUIKitOnMain(^{
 		window->hasCustomAppearance = YES;
 		window->customDark = dark ? YES : NO;
-		UIUserInterfaceStyle style = dark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
-		window->native.overrideUserInterfaceStyle = style;
-		if (window->sheetController != nil) {
-			window->sheetController.overrideUserInterfaceStyle = style;
-			[window->sheetController.view setNeedsLayout];
-		}
-		[window->native.rootViewController.view setNeedsLayout];
+		btrcUIKitApplyAppearance(window, dark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight);
 	});
 }
 
@@ -1574,12 +1200,7 @@ void btrcShimWindowInheritAppearance(BtrcShimWindow* handle) {
 	BtrcUIKitWindow* window = btrcUIKitWindow(handle);
 	btrcUIKitOnMain(^{
 		window->hasCustomAppearance = NO;
-		window->native.overrideUserInterfaceStyle = UIUserInterfaceStyleUnspecified;
-		if (window->sheetController != nil) {
-			window->sheetController.overrideUserInterfaceStyle = UIUserInterfaceStyleUnspecified;
-			[window->sheetController.view setNeedsLayout];
-		}
-		[window->native.rootViewController.view setNeedsLayout];
+		btrcUIKitApplyAppearance(window, UIUserInterfaceStyleUnspecified);
 	});
 }
 
@@ -1589,7 +1210,6 @@ BtrcShimWindow* btrcShimWindowCreate(const char* title, int width, int height) {
 	NSString* name = btrcUIKitString(title);
 	btrcUIKitOnMain(^{
 		made = [[BtrcUIKitWindow alloc] initWithTitle:name width:width height:height];
-		if (made != nil) { [btrcUIKitWindows addObject:made]; }
 	});
 	[name release];
 	if (made == nil) { btrcUIKitFail("out of memory"); }
@@ -1627,7 +1247,7 @@ static void btrcUIKitStopDisplayLinkOnMain(BtrcUIKitWindow* window) {
 
 BOOL btrcUIKitHardwareKeyHeld(BtrcUIKitWindow* window) {
 	BtrcUIKitNativeWindow* native = (BtrcUIKitNativeWindow*)window->native;
-	return native != nil && native->held.count > 0;
+	return native != nil && native->keyboard.held > 0;
 }
 
 void btrcShimWindowDestroy(BtrcShimWindow* handle) {
@@ -1635,7 +1255,7 @@ void btrcShimWindowDestroy(BtrcShimWindow* handle) {
 	BtrcUIKitWindow* window = btrcUIKitWindow(handle);
 	btrcUIKitOnMain(^{
 		/* Its modes end with it, and without events. */
-		if (btrcUIKitLockOwner == window) { btrcUIKitLockEnd(BTRC_SHIM_WINDOW_MODE_REQUESTED, NO); }
+		if (btrcUIKitLock.owner == window) { btrcUIKitLockEnd(BTRC_SHIM_WINDOW_MODE_REQUESTED, NO); }
 		btrcUIKitStopDisplayLinkOnMain(window);
 		btrcUIKitControlsLeave(window);
 		btrcUIKitDrawnTextForget(window);
@@ -1646,9 +1266,9 @@ void btrcShimWindowDestroy(BtrcShimWindow* handle) {
 			[slot removeFromSuperview];
 		}
 		[window->placed removeAllObjects];
-		[btrcUIKitShown removeObject:window];
-		[btrcUIKitWindows removeObject:window];
+		uiKitUnregister(&btrcUIKitStage, btrcUIKitOrder(window));
 		BtrcUIKitNativeWindow* native = (BtrcUIKitNativeWindow*)window->native;
+		uiKitForgetContacts(&btrcUIKitContacts, window->identifier);
 		native->owner = nil;
 		((BtrcUIKitRootController*)native.rootViewController)->owner = nil;
 		native.hidden = YES;
@@ -1660,68 +1280,56 @@ void btrcShimWindowDestroy(BtrcShimWindow* handle) {
 
 unsigned int btrcShimWindowId(BtrcShimWindow* window) { return btrcUIKitWindow(window)->identifier; }
 
+static BtrcUIKitSheetController* btrcUIKitMakeSheet(BtrcUIKitWindow* window, BtrcUIKitWindow* parent) {
+	btrcUIKitFullScreenSet(window, NO);
+	BtrcUIKitSheetController* sheet = [[BtrcUIKitSheetController alloc] init];
+	sheet->owner = window;
+	sheet.modalPresentationStyle = UIModalPresentationFormSheet;
+	UIKitExtent size = uiKitSheetSize(window->askedWidth, window->askedHeight);
+	sheet.preferredContentSize = CGSizeMake(size.width, size.height);
+	sheet.overrideUserInterfaceStyle = window->native.overrideUserInterfaceStyle;
+	[window->content removeFromSuperview];
+	[sheet.view addSubview:window->content];
+	window->sheetParent = parent;
+	window->sheetController = sheet;
+	window->announced = NO;
+	return sheet;
+}
+
+static void btrcUIKitPresent(BtrcUIKitWindow* window, BtrcUIKitWindow* parent) {
+	UIKitWindowState* order = btrcUIKitOrder(window);
+	int action = uiKitPresentation(order, btrcUIKitOrder(parent));
+	if (action == UIKIT_ALREADY_SHOWN) { return; }
+	UIViewController* presenter = action == UIKIT_SHOW_SHEET ? btrcUIKitFrontPresenter(parent) : nil;
+	BtrcUIKitWindow* before = btrcUIKitTop();
+	if (before != nil) { btrcUIKitFocusLost(before); }
+	BtrcUIKitSheetController* sheet = action == UIKIT_SHOW_SHEET ? btrcUIKitMakeSheet(window, parent) : nil;
+	window->sized = YES;
+	uiKitShow(&btrcUIKitStage, order);
+	if (sheet != nil) {
+		sheet.presentationController.delegate = sheet;
+		[presenter presentViewController:sheet animated:YES completion:nil];
+	} else { btrcUIKitArrange(); }
+	uiKitShown(window->identifier, btrcUIKitStage.active);
+}
+
 bool btrcShimWindowShow(BtrcShimWindow* handle) {
-	BtrcUIKitWindow* window = btrcUIKitWindow(handle);
-	btrcUIKitOnMain(^{
-		if ([btrcUIKitShown containsObject:window]) { return; }
-		BtrcUIKitWindow* before = btrcUIKitTop();
-		if (before != nil) { btrcUIKitFocusLost(before); }
-		window->sized = YES;
-		btrcUIKitShows++;
-		[btrcUIKitShown addObject:window];
-		btrcUIKitArrange();
-		btrcUIKitPushWindow(window, BTRC_SHIM_EVENT_WINDOW_SHOWN);
-		if (btrcUIKitActive) { btrcUIKitPushWindow(window, BTRC_SHIM_EVENT_WINDOW_FOCUS_GAINED); }
-	});
+	if (handle == NULL) { return false; }
+	btrcUIKitOnMain(^{ btrcUIKitPresent(btrcUIKitWindow(handle), nil); });
 	return true;
 }
 
 bool btrcShimWindowPresentSheet(BtrcShimWindow* handle, BtrcShimWindow* parentHandle) {
 	if (handle == NULL || parentHandle == NULL || handle == parentHandle) { return false; }
-	BtrcUIKitWindow* window = btrcUIKitWindow(handle);
-	BtrcUIKitWindow* parent = btrcUIKitWindow(parentHandle);
-	__block bool fellBack = false;
-	btrcUIKitOnMain(^{
-		if ([btrcUIKitShown containsObject:window]) { return; }
-		if (![btrcUIKitShown containsObject:parent]) {
-			fellBack = true;
-			return;
-		}
-		UIViewController* presenter = btrcUIKitPresenter(parent);
-		while (presenter.presentedViewController != nil) { presenter = presenter.presentedViewController; }
-		BtrcUIKitWindow* before = btrcUIKitTop();
-		if (before != nil) { btrcUIKitFocusLost(before); }
-		/* The program made the window a sheet, which is not full screen. */
-		btrcUIKitFullScreenSet(window, NO);
-		BtrcUIKitSheetController* sheet = [[BtrcUIKitSheetController alloc] init];
-		sheet->owner = window;
-		sheet.modalPresentationStyle = UIModalPresentationFormSheet;
-		CGFloat sw = window->askedWidth > 0 ? (CGFloat)window->askedWidth : 540.0;
-		CGFloat sh = window->askedHeight > 0 ? (CGFloat)window->askedHeight : 420.0;
-		sheet.preferredContentSize = CGSizeMake(sw, sh);
-		sheet.overrideUserInterfaceStyle = window->native.overrideUserInterfaceStyle;
-		[window->content removeFromSuperview];
-		[sheet.view addSubview:window->content];
-		window->sheetParent = parent;
-		window->sheetController = sheet;
-		window->sized = YES;
-		window->announced = NO;
-		btrcUIKitShows++;
-		[btrcUIKitShown addObject:window];
-		sheet.presentationController.delegate = sheet;
-		[presenter presentViewController:sheet animated:YES completion:nil];
-		btrcUIKitPushWindow(window, BTRC_SHIM_EVENT_WINDOW_SHOWN);
-		if (btrcUIKitActive) { btrcUIKitPushWindow(window, BTRC_SHIM_EVENT_WINDOW_FOCUS_GAINED); }
-	});
-	if (fellBack) { return btrcShimWindowShow(handle); }
+	btrcUIKitOnMain(^{ btrcUIKitPresent(btrcUIKitWindow(handle), btrcUIKitWindow(parentHandle)); });
 	return true;
 }
 
 bool btrcShimWindowHide(BtrcShimWindow* handle) {
 	BtrcUIKitWindow* window = btrcUIKitWindow(handle);
 	btrcUIKitOnMain(^{
-		if (![btrcUIKitShown containsObject:window]) { return; }
-		BOOL top = btrcUIKitTop() == window;
+		UIKitWindowState* order = btrcUIKitOrder(window);
+		if (order == NULL || !order->shown) { return; }
 		btrcUIKitControlsLeave(window);
 		if (window->sheetController != nil) {
 			[window->sheetController.view endEditing:YES];
@@ -1729,12 +1337,11 @@ bool btrcShimWindowHide(BtrcShimWindow* handle) {
 		} else {
 			[window->native endEditing:YES];
 		}
-		[btrcUIKitShown removeObject:window];
+		bool top = uiKitRemove(&btrcUIKitStage, order);
+		window->native.hidden = YES;
 		btrcUIKitArrange();
 		if (top) { btrcUIKitFocusLost(window); }
-		btrcUIKitPushWindow(window, BTRC_SHIM_EVENT_WINDOW_HIDDEN);
-		BtrcUIKitWindow* next = btrcUIKitTop();
-		if (top && next != nil && btrcUIKitActive) { btrcUIKitPushWindow(next, BTRC_SHIM_EVENT_WINDOW_FOCUS_GAINED); }
+		uiKitHidden(&btrcUIKitStage, window->identifier, false, top);
 	});
 	return true;
 }
@@ -1742,7 +1349,7 @@ bool btrcShimWindowHide(BtrcShimWindow* handle) {
 bool btrcShimWindowIsHidden(BtrcShimWindow* handle) {
 	BtrcUIKitWindow* window = btrcUIKitWindow(handle);
 	__block bool shown = false;
-	btrcUIKitOnMain(^{ shown = [btrcUIKitShown containsObject:window]; });
+	btrcUIKitOnMain(^{ shown = window != nil && btrcUIKitOrder(window)->shown; });
 	return !shown;
 }
 
@@ -1780,47 +1387,31 @@ void btrcShimWindowSetMinimumSize(BtrcShimWindow* window, int width, int height)
 }
 
 /* {width, height} of the content in points, and its pixels to a point. */
-static void btrcUIKitExtent(BtrcShimWindow* handle, double* width, double* height, double* scale) {
+static UIKitExtent btrcUIKitExtent(BtrcShimWindow* handle) {
 	BtrcUIKitWindow* window = btrcUIKitWindow(handle);
+	__block UIKitExtent extent;
 	btrcUIKitOnMain(^{
 		CGSize size = window->content.bounds.size;
-		*width = window->sized && size.width > 0.0 ? size.width : (double)window->askedWidth;
-		*height = window->sized && size.height > 0.0 ? size.height : (double)window->askedHeight;
-		CGFloat pixels = ((BtrcUIKitContentView*)window->content)->metal.contentsScale;
-		*scale = pixels > 0.0 ? pixels : 1.0;
+		CGFloat scale = ((BtrcUIKitContentView*)window->content)->metal.contentsScale;
+		extent = uiKitExtent(window->sized, size.width, size.height, scale, window->askedWidth, window->askedHeight);
 	});
+	return extent;
 }
 
-int btrcShimWindowWidth(BtrcShimWindow* window) {
-	double width = 0.0, height = 0.0, scale = 1.0;
-	btrcUIKitExtent(window, &width, &height, &scale);
-	return (int)width;
-}
-
-int btrcShimWindowHeight(BtrcShimWindow* window) {
-	double width = 0.0, height = 0.0, scale = 1.0;
-	btrcUIKitExtent(window, &width, &height, &scale);
-	return (int)height;
-}
+int btrcShimWindowWidth(BtrcShimWindow* window) { return (int)btrcUIKitExtent(window).width; }
+int btrcShimWindowHeight(BtrcShimWindow* window) { return (int)btrcUIKitExtent(window).height; }
 
 int btrcShimWindowPixelWidth(BtrcShimWindow* window) {
-	double width = 0.0, height = 0.0, scale = 1.0;
-	btrcUIKitExtent(window, &width, &height, &scale);
-	return (int)(width * scale + 0.5);
+	UIKitExtent extent = btrcUIKitExtent(window);
+	return uiKitPixels(extent.width, extent.scale);
 }
 
 int btrcShimWindowPixelHeight(BtrcShimWindow* window) {
-	double width = 0.0, height = 0.0, scale = 1.0;
-	btrcUIKitExtent(window, &width, &height, &scale);
-	return (int)(height * scale + 0.5);
+	UIKitExtent extent = btrcUIKitExtent(window);
+	return uiKitPixels(extent.height, extent.scale);
 }
 
-double btrcShimWindowPixelDensity(BtrcShimWindow* window) {
-	double width = 0.0, height = 0.0, scale = 1.0;
-	btrcUIKitExtent(window, &width, &height, &scale);
-	return scale;
-}
-
+double btrcShimWindowPixelDensity(BtrcShimWindow* window) { return btrcUIKitExtent(window).scale; }
 
 static UIScreen *btrcUIKitWindowScreen(BtrcUIKitWindow *window) {
 	if (window != nil && window->native != nil && window->native.screen != nil) {
@@ -1831,14 +1422,8 @@ static UIScreen *btrcUIKitWindowScreen(BtrcUIKitWindow *window) {
 
 int btrcShimWindowRefreshRateMillihertz(BtrcShimWindow* handle) {
 	BtrcUIKitWindow* window = btrcUIKitWindow(handle);
-	__block int mhz = 120000;
-	btrcUIKitOnMain(^{
-		UIScreen *screen = btrcUIKitWindowScreen(window);
-		if (screen != nil) {
-			NSInteger fps = screen.maximumFramesPerSecond;
-			if (fps > 0) { mhz = (int)(fps * 1000); }
-		}
-	});
+	__block int mhz = 0;
+	btrcUIKitOnMain(^{ mhz = uiKitRefresh(btrcUIKitWindowScreen(window).maximumFramesPerSecond); });
 	return mhz;
 }
 
@@ -1883,35 +1468,9 @@ int btrcShimInputModality(void) {
 	BtrcUIKitWindow* window = self->owner;
 	if (window == nil || !window->displayFrameActive) { return; }
 	CFTimeInterval ts = link.timestamp;
-	CFTimeInterval targetTs = link.targetTimestamp;
 	if (!(ts > 0.0)) { ts = CACurrentMediaTime(); }
 	UIScreen* screen = btrcUIKitWindowScreen(window);
-	int refreshMhz = 120000;
-	if (screen != nil && screen.maximumFramesPerSecond > 0) {
-		refreshMhz = (int)(screen.maximumFramesPerSecond * 1000);
-	}
-	double dt = targetTs - ts;
-	if (dt >= 0.002 && dt <= 0.1) {
-		int measured = (int)llround(1000.0 / dt);
-		if (measured >= 10000 && measured <= 500000) { refreshMhz = measured; }
-	}
-	unsigned long long tsNs = ts > 0.0 ? (unsigned long long)(ts * 1000000000.0) : 0ULL;
-	unsigned long long targetNs = targetTs > ts
-		? (unsigned long long)(targetTs * 1000000000.0)
-		: (tsNs + (1000000000000ULL / (unsigned long long)(refreshMhz > 0 ? refreshMhz : 120000)));
-	CGFloat scale = screen != nil ? screen.scale : 1.0;
-	if (!(scale > 0.0)) { scale = 1.0; }
-	window->displayFrameSeq += 1ULL;
-	BtrcShimEvent ev;
-	memset(&ev, 0, sizeof ev);
-	ev.type = BTRC_SHIM_EVENT_DISPLAY_FRAME;
-	ev.window = window->identifier;
-	ev.frameTimestampNs = tsNs;
-	ev.frameTargetTimestampNs = targetNs;
-	ev.frameRefreshRateMillihertz = refreshMhz;
-	ev.frameDisplayScale = (double)scale;
-	ev.frameSequence = window->displayFrameSeq;
-	(void)btrcUIKitPush(&ev, NULL);
+	uiKitDisplayFrame(window->identifier, ++window->displayFrameSeq, ts, link.targetTimestamp, screen.maximumFramesPerSecond, screen.scale);
 }
 @end
 
@@ -1938,9 +1497,8 @@ void btrcShimWindowSetDisplayFrameActive(BtrcShimWindow* handle, bool active) {
 #if defined(__IPHONE_15_0)
 		if (@available(iOS 15.0, *)) {
 			UIScreen* screen = btrcUIKitWindowScreen(window);
-			NSInteger maxFps = screen != nil && screen.maximumFramesPerSecond > 0 ? screen.maximumFramesPerSecond : 60;
-			float maxRate = (float)maxFps;
-			link.preferredFrameRateRange = CAFrameRateRangeMake(fminf(60.0f, maxRate), maxRate, maxRate);
+			UIKitRefreshRange range = uiKitRefreshRange(screen.maximumFramesPerSecond);
+			link.preferredFrameRateRange = CAFrameRateRangeMake(range.minimum, range.maximum, range.maximum);
 		}
 #endif
 		[link addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
@@ -1997,23 +1555,22 @@ void btrcShimWindowRequestMode(BtrcShimWindow* handle, int mode, bool on) {
 	if (handle == NULL) { return; }
 	BtrcUIKitWindow* window = btrcUIKitWindow(handle);
 	btrcUIKitOnMain(^{
-		if (mode == BTRC_SHIM_WINDOW_MODE_FULL_SCREEN) {
-			btrcUIKitFullScreenSet(window, on ? YES : NO);
-			return;
+		bool supportsLock = false;
+		if (@available(iOS 14.0, *)) { supportsLock = true; }
+		switch (uiKitModeAction(mode, on, supportsLock, btrcUIKitLock.owner == window)) {
+		case UIKIT_APPLY_FULLSCREEN:
+			btrcUIKitFullScreenSet(window, on);
+			break;
+		case UIKIT_WITHDRAW_LOCK:
+			btrcUIKitLockEnd(BTRC_SHIM_WINDOW_MODE_REQUESTED, btrcUIKitLock.on);
+			break;
+		case UIKIT_REQUEST_LOCK:
+			if (@available(iOS 14.0, *)) { btrcUIKitLockRequest(window); }
+			break;
+		case UIKIT_REFUSE_MODE:
+			btrcUIKitPushMode(window, mode, NO, BTRC_SHIM_WINDOW_MODE_REFUSED);
+			break;
 		}
-		if (mode == BTRC_SHIM_WINDOW_MODE_POINTER_LOCK) {
-			if (!on) {
-				/* A request not yet granted is withdrawn: the mode was off and stays off. */
-				if (btrcUIKitLockOwner == window) { btrcUIKitLockEnd(BTRC_SHIM_WINDOW_MODE_REQUESTED, btrcUIKitLockOn); }
-				return;
-			}
-			if (@available(iOS 14.0, *)) {
-				btrcUIKitLockRequest(window);
-				return;
-			}
-		}
-		/* A mode this system does not have is off, and a request to turn it on is declined. */
-		if (on && (mode == BTRC_SHIM_WINDOW_MODE_POINTER_LOCK || mode == BTRC_SHIM_WINDOW_MODE_KEYBOARD_GRAB)) { btrcUIKitPushMode(window, mode, NO, BTRC_SHIM_WINDOW_MODE_REFUSED); }
 	});
 }
 
@@ -2028,23 +1585,36 @@ bool btrcShimWindowModeActive(BtrcShimWindow* handle, int mode) {
 	return active;
 }
 
-int btrcShimWindowConfirm(BtrcShimWindow* handle, const char* title, const char* message, const char* packedButtons, int count) {
+static void btrcUIKitRunAlert(BtrcShimWindow* handle, const char* title, const char* message, void (^configure)(UIAlertController*)) {
 	BtrcUIKitWindow* window = btrcUIKitWindow(handle);
 	NSString* heading = btrcUIKitString(title);
 	NSString* body = btrcUIKitString(message);
-	NSString* packed = btrcUIKitString(packedButtons);
 	dispatch_semaphore_t dismissed = dispatch_semaphore_create(0);
 	__block BOOL presented = NO;
-	__block int chosen = -1;
 	btrcUIKitOnMain(^{
-		BtrcUIKitWindow* host = [btrcUIKitShown containsObject:window] ? window : btrcUIKitTop();
+		BtrcUIKitWindow* host = btrcUIKitHost(window);
 		if (host == nil || btrcUIKitAlert != nil) { return; }
-		UIViewController* presenter = btrcUIKitPresenter(host);
-		while (presenter.presentedViewController != nil) { presenter = presenter.presentedViewController; }
+		UIViewController* presenter = btrcUIKitFrontPresenter(host);
 		UIAlertController* alert = [UIAlertController alertControllerWithTitle:heading message:body preferredStyle:UIAlertControllerStyleAlert];
+		configure(alert);
+		btrcUIKitAlert = [alert retain];
+		btrcUIKitAlertDismissed = dismissed;
+		btrcUIKitLockYield();
+		[presenter presentViewController:alert animated:YES completion:nil];
+		presented = YES;
+	});
+	if (presented) { dispatch_semaphore_wait(dismissed, DISPATCH_TIME_FOREVER); }
+	dispatch_release(dismissed);
+	[heading release];
+	[body release];
+}
+
+int btrcShimWindowConfirm(BtrcShimWindow* handle, const char* title, const char* message, const char* packedButtons, int count) {
+	NSString* packed = btrcUIKitString(packedButtons);
+	__block int chosen = -1;
+	btrcUIKitRunAlert(handle, title, message, ^(UIAlertController* alert) {
 		NSArray<NSString*>* labels = (count > 0 && packed.length > 0) ? [packed componentsSeparatedByString:@"\x1f"] : @[@"OK"];
-		NSUInteger limit = count > 0 ? (NSUInteger)count : 1u;
-		if (limit > labels.count) { limit = labels.count; }
+		NSUInteger limit = uiKitButtonCount(count, labels.count);
 		for (NSUInteger i = 0; i < limit; i++) {
 			int idx = (int)i;
 			UIAlertAction* act = [UIAlertAction actionWithTitle:labels[i] style:UIAlertActionStyleDefault handler:^(UIAlertAction* action) {
@@ -2055,37 +1625,18 @@ int btrcShimWindowConfirm(BtrcShimWindow* handle, const char* title, const char*
 			[alert addAction:act];
 			if (i == 0) { alert.preferredAction = act; }
 		}
-		btrcUIKitAlert = [alert retain];
-		btrcUIKitAlertDismissed = dismissed;
-		btrcUIKitLockYield();
-		[presenter presentViewController:alert animated:YES completion:nil];
-		presented = YES;
 	});
-	if (presented) { dispatch_semaphore_wait(dismissed, DISPATCH_TIME_FOREVER); }
-	dispatch_release(dismissed);
-	[heading release];
-	[body release];
 	[packed release];
 	return chosen;
 }
 
 char* btrcShimWindowPrompt(BtrcShimWindow* handle, const char* title, const char* message, const char* defaultValue, const char* placeholder, const char* confirmLabel, const char* cancelLabel) {
-	BtrcUIKitWindow* window = btrcUIKitWindow(handle);
-	NSString* heading = btrcUIKitString(title);
-	NSString* body = btrcUIKitString(message);
 	NSString* defVal = btrcUIKitString(defaultValue);
 	NSString* phVal = btrcUIKitString(placeholder);
-	NSString* okTitle = (confirmLabel != NULL && confirmLabel[0] != '\0') ? btrcUIKitString(confirmLabel) : btrcUIKitString("OK");
-	NSString* cancelTitle = (cancelLabel != NULL && cancelLabel[0] != '\0') ? btrcUIKitString(cancelLabel) : btrcUIKitString("Cancel");
-	dispatch_semaphore_t dismissed = dispatch_semaphore_create(0);
-	__block BOOL presented = NO;
+	NSString* okTitle = btrcUIKitString(uiKitLabel(confirmLabel, "OK"));
+	NSString* cancelTitle = btrcUIKitString(uiKitLabel(cancelLabel, "Cancel"));
 	__block char* result = NULL;
-	btrcUIKitOnMain(^{
-		BtrcUIKitWindow* host = [btrcUIKitShown containsObject:window] ? window : btrcUIKitTop();
-		if (host == nil || btrcUIKitAlert != nil) { return; }
-		UIViewController* presenter = btrcUIKitPresenter(host);
-		while (presenter.presentedViewController != nil) { presenter = presenter.presentedViewController; }
-		UIAlertController* alert = [UIAlertController alertControllerWithTitle:heading message:body preferredStyle:UIAlertControllerStyleAlert];
+	btrcUIKitRunAlert(handle, title, message, ^(UIAlertController* alert) {
 		[alert addTextFieldWithConfigurationHandler:^(UITextField* field) {
 			field.text = defVal;
 			if (phVal.length > 0) { field.placeholder = phVal; }
@@ -2096,28 +1647,15 @@ char* btrcShimWindowPrompt(BtrcShimWindow* handle, const char* title, const char
 		}];
 		UIAlertAction* okAct = [UIAlertAction actionWithTitle:okTitle style:UIAlertActionStyleDefault handler:^(UIAlertAction* action) {
 			(void)action;
-			UITextField* field = alert.textFields.firstObject;
+			UITextField* field = btrcUIKitAlert.textFields.firstObject;
 			const char* utf = (field != nil && field.text != nil) ? field.text.UTF8String : "";
-			if (utf != NULL) {
-				size_t len = strlen(utf);
-				result = malloc(len + 1u);
-				if (result != NULL) { memcpy(result, utf, len + 1u); }
-			}
+			if (utf != NULL) { result = strdup(utf); }
 			btrcUIKitAlertFinished();
 		}];
 		[alert addAction:cancelAct];
 		[alert addAction:okAct];
 		alert.preferredAction = okAct;
-		btrcUIKitAlert = [alert retain];
-		btrcUIKitAlertDismissed = dismissed;
-		btrcUIKitLockYield();
-		[presenter presentViewController:alert animated:YES completion:nil];
-		presented = YES;
 	});
-	if (presented) { dispatch_semaphore_wait(dismissed, DISPATCH_TIME_FOREVER); }
-	dispatch_release(dismissed);
-	[heading release];
-	[body release];
 	[defVal release];
 	[phVal release];
 	[okTitle release];
@@ -2128,13 +1666,13 @@ char* btrcShimWindowPrompt(BtrcShimWindow* handle, const char* title, const char
 void btrcShimWindowSetExtendedDynamicRange(BtrcShimWindow* handle, bool enabled) {
 	BtrcUIKitWindow* window = btrcUIKitWindow(handle);
 	btrcUIKitOnMain(^{
-		btrcUIKitEdrEnabled = enabled ? YES : NO;
+		btrcUIKitRange.enabled = enabled;
 		if (@available(iOS 16.0, *)) {
 			CAMetalLayer *metal = (window != nil && [window->content isKindOfClass:[BtrcUIKitContentView class]]) ? ((BtrcUIKitContentView *)window->content)->metal : nil;
 			if (metal != nil) {
 				/* A layer whose frames are extended linear keeps its extended
 				 * range when the preference is withdrawn: the frames need it. */
-				metal.wantsExtendedDynamicRangeContent = btrcUIKitEdrEnabled || btrcUIKitExtendedSpace;
+				metal.wantsExtendedDynamicRangeContent = uiKitExtended(&btrcUIKitRange);
 			}
 		}
 	});
@@ -2146,73 +1684,27 @@ void btrcShimWindowSetExtendedDynamicRange(BtrcShimWindow* handle, bool enabled)
  * and keeps btrcShimWindowSetExtendedDynamicRange from taking the range away. */
 void btrcShimWindowSetColorSpace(BtrcShimWindow* handle, int colorSpace) {
 	(void)handle;
-	btrcUIKitOnMain(^{ btrcUIKitExtendedSpace = colorSpace == 3 ? YES : NO; });
+	btrcUIKitOnMain(^{ btrcUIKitRange.extendedSpace = colorSpace == 3; });
 }
 
-double btrcShimWindowCurrentEdrHeadroom(BtrcShimWindow* handle) {
+static double btrcUIKitHeadroom(BtrcShimWindow* handle, bool potential) {
 	BtrcUIKitWindow* window = btrcUIKitWindow(handle);
 	__block double headroom = 1.0;
 	btrcUIKitOnMain(^{
-		if (!btrcUIKitEdrEnabled && !btrcUIKitExtendedSpace) { return; }
+		if (!potential && !uiKitExtended(&btrcUIKitRange)) { return; }
 		if (@available(iOS 16.0, *)) {
-			UIScreen *screen = btrcUIKitWindowScreen(window);
-			if (screen != nil) {
-				double v = (double)screen.currentEDRHeadroom;
-				if (v > 1.0) { headroom = v; }
-			}
+			UIScreen* screen = btrcUIKitWindowScreen(window);
+			headroom = uiKitHeadroom(potential ? screen.potentialEDRHeadroom : screen.currentEDRHeadroom);
 		}
 	});
 	return headroom;
 }
 
-double btrcShimWindowPotentialEdrHeadroom(BtrcShimWindow* handle) {
-	BtrcUIKitWindow* window = btrcUIKitWindow(handle);
-	__block double headroom = 1.0;
-	btrcUIKitOnMain(^{
-		if (@available(iOS 16.0, *)) {
-			UIScreen *screen = btrcUIKitWindowScreen(window);
-			if (screen != nil) {
-				double v = (double)screen.potentialEDRHeadroom;
-				if (v > 1.0) { headroom = v; }
-			}
-		}
-	});
-	return headroom;
-}
+double btrcShimWindowCurrentEdrHeadroom(BtrcShimWindow* handle) { return btrcUIKitHeadroom(handle, false); }
+double btrcShimWindowPotentialEdrHeadroom(BtrcShimWindow* handle) { return btrcUIKitHeadroom(handle, true); }
 
-/* An alert with one button; the program's thread waits here until it is
- * dismissed. Return presses the button and Escape dismisses the alert, as a
- * keyboard does a message box everywhere: UIKit leaves a hardware keyboard
- * out of an alert, so the keys are answered here. A window that is not on
- * show has nowhere to present one. */
 void btrcShimWindowShowMessage(BtrcShimWindow* handle, const char* title, const char* message) {
-	BtrcUIKitWindow* window = btrcUIKitWindow(handle);
-	NSString* heading = btrcUIKitString(title);
-	NSString* body = btrcUIKitString(message);
-	dispatch_semaphore_t dismissed = dispatch_semaphore_create(0);
-	__block BOOL presented = NO;
-	btrcUIKitOnMain(^{
-		BtrcUIKitWindow* host = [btrcUIKitShown containsObject:window] ? window : btrcUIKitTop();
-		if (host == nil || btrcUIKitAlert != nil) { return; }
-		UIViewController* presenter = btrcUIKitPresenter(host);
-		while (presenter.presentedViewController != nil) { presenter = presenter.presentedViewController; }
-		UIAlertController* alert = [UIAlertController alertControllerWithTitle:heading message:body preferredStyle:UIAlertControllerStyleAlert];
-		UIAlertAction* accept = [UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:^(UIAlertAction* action) {
-			(void)action;
-			btrcUIKitAlertFinished();
-		}];
-		[alert addAction:accept];
-		alert.preferredAction = accept;
-		btrcUIKitAlert = [alert retain];
-		btrcUIKitAlertDismissed = dismissed;
-		btrcUIKitLockYield();
-		[presenter presentViewController:alert animated:YES completion:nil];
-		presented = YES;
-	});
-	if (presented) { dispatch_semaphore_wait(dismissed, DISPATCH_TIME_FOREVER); }
-	dispatch_release(dismissed);
-	[heading release];
-	[body release];
+	(void)btrcShimWindowConfirm(handle, title, message, NULL, 0);
 }
 
 /* Frames are presented on the window's surface, never as pictures. */
@@ -2267,26 +1759,18 @@ unsigned char* btrcShimRasterizeText(const char* text, double pixelSize, bool bo
 		CTLineRef line = CTLineCreateWithAttributedString(attributed);
 		CGFloat ascent = 0.0, descent = 0.0, leading = 0.0;
 		double advance = CTLineGetTypographicBounds(line, &ascent, &descent, &leading);
-		int drawnWidth = (int)ceil(advance) < 1 ? 1 : (int)ceil(advance);
-		int lineRows = (int)ceil(ascent + descent);
-		int drawnHeight = lineHeight > lineRows ? lineHeight : lineRows;
-		if (drawnWidth <= 4096 && drawnHeight > 0 && drawnHeight <= 4096) {
-			unsigned char* coverage = calloc((size_t)drawnWidth * (size_t)drawnHeight, 1u);
-			CGContextRef context = coverage == NULL ? NULL : CGBitmapContextCreate(coverage, (size_t)drawnWidth, (size_t)drawnHeight, 8u, (size_t)drawnWidth, NULL, (CGBitmapInfo)kCGImageAlphaOnly);
+		UIKitTextRun run = uiKitMeasure(advance, ascent, descent, lineHeight);
+		if (run.count != 0u) {
+			unsigned char* coverage = calloc(run.count, 1u);
+			CGContextRef context = coverage == NULL ? NULL : CGBitmapContextCreate(coverage, (size_t)run.width, (size_t)run.height, 8u, (size_t)run.width, NULL, (CGBitmapInfo)kCGImageAlphaOnly);
 			if (context != NULL) {
 				/* The context's origin is its bottom left; its first row is its top. */
-				CGContextSetTextPosition(context, 0.0, (CGFloat)(drawnHeight - lineRows) / 2.0 + descent);
+				CGContextSetTextPosition(context, 0.0, run.baseline);
 				CTLineDraw(line, context);
 				CGContextRelease(context);
-				pixels = malloc((size_t)drawnWidth * (size_t)drawnHeight * 4u);
-				for (size_t index = 0; pixels != NULL && index < (size_t)drawnWidth * (size_t)drawnHeight; index++) {
-					pixels[index * 4u] = 255u;
-					pixels[index * 4u + 1u] = 255u;
-					pixels[index * 4u + 2u] = 255u;
-					pixels[index * 4u + 3u] = coverage[index];
-				}
-				*width = drawnWidth;
-				*height = drawnHeight;
+				pixels = uiKitTextPixels(coverage, run);
+				*width = run.width;
+				*height = run.height;
 			}
 			free(coverage);
 		}
@@ -2308,9 +1792,14 @@ void btrcShimFreePixels(unsigned char* pixels) { free(pixels); }
 @interface BtrcUIKitFilePickerDelegate : NSObject <UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate> {
 @public
 	BtrcShimFileDialog* dialog;
-	BOOL directoryScope;
 }
 @end
+
+static const char* uiKitPickedPath(void* urls, int index, bool folder) {
+	NSURL* url = [(NSArray*)urls objectAtIndex:(NSUInteger)index];
+	if (folder) { btrcUIKitAcquireSecurityScope(url); }
+	return url.path.UTF8String;
+}
 
 @implementation BtrcUIKitFilePickerDelegate
 - (void)documentPicker:(UIDocumentPickerViewController*)controller didPickDocumentsAtURLs:(NSArray<NSURL*>*)urls {
@@ -2318,87 +1807,48 @@ void btrcShimFreePixels(unsigned char* pixels) { free(pixels); }
 	BtrcShimFileDialog* target = self->dialog;
 	if (target == NULL) { return; }
 	pthread_mutex_lock(&target->lock);
-	NSUInteger count = [urls count];
-	if (count == 0) {
-		target->state = 3;
-		btrcUIKitFail("iOS document picker returned no files");
-	} else {
-		target->paths = calloc(count, sizeof(char*));
-		if (target->paths == NULL) {
-			target->state = 3;
-			btrcUIKitFail("out of memory copying picked files");
-		} else {
-			BOOL ok = YES;
-			for (NSUInteger i = 0; i < count; i++) {
-				NSURL* url = [urls objectAtIndex:i];
-				if (self->directoryScope) { btrcUIKitAcquireSecurityScope(url); }
-				const char* utf8 = [[url path] UTF8String];
-				if (utf8 == NULL || utf8[0] == '\0') { ok = NO; break; }
-				target->paths[target->pathCount++] = strdup(utf8);
-			}
-			target->state = (ok && target->pathCount > 0) ? 1 : 3;
-			if (target->state != 1) { btrcUIKitFail("iOS document picker returned an invalid path"); }
-		}
-	}
+	uiKitPicked(&target->selection, urls, urls.count);
+	pthread_mutex_unlock(&target->lock);
+	btrcShimPushWake();
+}
+
+- (void)cancelSelection {
+	BtrcShimFileDialog* target = self->dialog;
+	if (target == NULL) { return; }
+	pthread_mutex_lock(&target->lock);
+	uiKitCancel(&target->selection);
 	pthread_mutex_unlock(&target->lock);
 	btrcShimPushWake();
 }
 
 - (void)documentPickerWasCancelled:(UIDocumentPickerViewController*)controller {
 	(void)controller;
-	BtrcShimFileDialog* target = self->dialog;
-	if (target == NULL) { return; }
-	pthread_mutex_lock(&target->lock);
-	if (target->state == 0) { target->state = 2; }
-	pthread_mutex_unlock(&target->lock);
-	btrcShimPushWake();
+	[self cancelSelection];
 }
 
 - (void)presentationControllerDidDismiss:(UIPresentationController*)presentationController {
 	(void)presentationController;
-	BtrcShimFileDialog* target = self->dialog;
-	if (target == NULL) { return; }
-	pthread_mutex_lock(&target->lock);
-	if (target->state == 0) { target->state = 2; }
-	pthread_mutex_unlock(&target->lock);
-	btrcShimPushWake();
+	[self cancelSelection];
 }
 @end
 
+static void appleAddExtension(void* types, void* seen, const char* text, size_t length) {
+	NSString* ext = [[NSString alloc] initWithBytes:text length:length encoding:NSUTF8StringEncoding];
+	if (ext == nil) { return; }
+	NSString* lower = ext.lowercaseString;
+	if (![(NSMutableSet*)seen containsObject:lower]) {
+		[(NSMutableSet*)seen addObject:lower];
+		UTType* type = [UTType typeWithFilenameExtension:lower];
+		if (type != nil) { [(NSMutableArray*)types addObject:type]; }
+	}
+	[ext release];
+}
+
 static NSArray<UTType*>* btrcUIKitFileTypes(const char* filters) {
 	NSMutableArray<UTType*>* types = [[NSMutableArray alloc] init];
-	if (filters != NULL && filters[0] != '\0') {
+	if (filters != NULL && filters[0] != 0) {
 		NSMutableSet<NSString*>* seen = [[NSMutableSet alloc] init];
-		const char* cursor = filters;
-		while (*cursor != '\0') {
-			const char* lineEnd = strchr(cursor, '\n');
-			size_t lineLen = lineEnd == NULL ? strlen(cursor) : (size_t)(lineEnd - cursor);
-			const char* tab = memchr(cursor, '\t', lineLen);
-			if (tab != NULL) {
-				const char* extStart = tab + 1;
-				const char* extLimit = cursor + lineLen;
-				while (extStart < extLimit) {
-					const char* comma = memchr(extStart, ',', (size_t)(extLimit - extStart));
-					size_t extLen = comma == NULL ? (size_t)(extLimit - extStart) : (size_t)(comma - extStart);
-					if (extLen > 0) {
-						NSString* ext = [[NSString alloc] initWithBytes:extStart length:extLen encoding:NSUTF8StringEncoding];
-						if (ext != nil) {
-							NSString* lower = [ext lowercaseString];
-							if (![seen containsObject:lower]) {
-								[seen addObject:lower];
-								UTType* type = [UTType typeWithFilenameExtension:lower];
-								if (type != nil) { [types addObject:type]; }
-							}
-							[ext release];
-						}
-					}
-					if (comma == NULL) { break; }
-					extStart = comma + 1;
-				}
-			}
-			if (lineEnd == NULL) { break; }
-			cursor = lineEnd + 1;
-		}
+		appleExtensions(types, seen, filters);
 		[seen release];
 	}
 	if ([types count] == 0) { [types addObject:UTTypeItem]; }
@@ -2412,34 +1862,34 @@ BtrcShimFileDialog* btrcShimFileDialogOpen(BtrcShimWindow* handle, int mode, con
 	BtrcShimFileDialog* dialog = calloc(1, sizeof *dialog);
 	if (dialog == NULL) { return NULL; }
 	pthread_mutex_init(&dialog->lock, NULL);
-	BOOL isFolder = (mode == 3 || mode == 4);
-	if (mode != 1 && mode != 2 && !isFolder) {
+	ApplePickerMode options = applePickerMode(mode, false);
+	if (!options.supported) {
 		btrcUIKitFail("iOS document picker supports opening files and folders");
-		dialog->state = 4;
+		dialog->selection.state = UIKIT_UNAVAILABLE;
 		return dialog;
 	}
+	BOOL isFolder = options.folders;
+	dialog->selection.folder = isFolder;
 	BtrcUIKitWindow* window = btrcUIKitWindow(handle);
 	NSString* initialPath = (initialDirectory != NULL && initialDirectory[0] != '\0') ? btrcUIKitString(initialDirectory) : nil;
 	NSArray<UTType*>* types = isFolder ? [[NSArray alloc] initWithObjects:UTTypeFolder, nil] : btrcUIKitFileTypes(filters);
 	BtrcUIKitFilePickerDelegate* delegate = [[BtrcUIKitFilePickerDelegate alloc] init];
 	delegate->dialog = dialog;
-	delegate->directoryScope = isFolder;
 	dialog->delegate = delegate;
 	btrcUIKitOnMain(^{
-		BtrcUIKitWindow* host = (window != nil && [btrcUIKitShown containsObject:window]) ? window : btrcUIKitTop();
+		BtrcUIKitWindow* host = btrcUIKitHost(window);
 		if (host == nil) {
 			pthread_mutex_lock(&dialog->lock);
-			dialog->state = 4;
+			dialog->selection.state = UIKIT_UNAVAILABLE;
 			btrcUIKitFail("no active iOS window to present the file picker");
 			pthread_mutex_unlock(&dialog->lock);
 			return;
 		}
-		UIViewController* presenter = btrcUIKitPresenter(host);
-		while (presenter.presentedViewController != nil) { presenter = presenter.presentedViewController; }
+		UIViewController* presenter = btrcUIKitFrontPresenter(host);
 		UIDocumentPickerViewController* picker = isFolder
 			? [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:types]
 			: [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:types asCopy:YES];
-		picker.allowsMultipleSelection = (mode == 2 || mode == 4) ? YES : NO;
+		picker.allowsMultipleSelection = options.multiple;
 		if (initialPath != nil && initialPath.length > 0u) {
 			picker.directoryURL = [NSURL fileURLWithPath:initialPath];
 		}
@@ -2455,21 +1905,20 @@ BtrcShimFileDialog* btrcShimFileDialogOpen(BtrcShimWindow* handle, int mode, con
 }
 
 int btrcShimFileDialogState(BtrcShimFileDialog* dialog) {
-	if (dialog == NULL) { return 3; }
+	if (dialog == NULL) { return UIKIT_FAILED; }
 	pthread_mutex_lock(&dialog->lock);
-	int state = dialog->state;
+	int state = dialog->selection.state;
 	pthread_mutex_unlock(&dialog->lock);
 	return state;
 }
 
 int btrcShimFileDialogPathCount(const BtrcShimFileDialog* dialog) {
 	if (dialog == NULL) { return 0; }
-	return dialog->pathCount;
+	return dialog->selection.count;
 }
 
 const char* btrcShimFileDialogPathAt(const BtrcShimFileDialog* dialog, int index) {
-	if (dialog == NULL || index < 0 || index >= dialog->pathCount || dialog->paths[index] == NULL) { return ""; }
-	return dialog->paths[index];
+	return dialog == NULL ? "" : uiKitPathAt(&dialog->selection, index);
 }
 
 void btrcShimFileDialogRelease(BtrcShimFileDialog* dialog) {
@@ -2488,8 +1937,7 @@ void btrcShimFileDialogRelease(BtrcShimFileDialog* dialog) {
 		});
 		[delegate release];
 	}
-	for (int i = 0; i < dialog->pathCount; i++) { free(dialog->paths[i]); }
-	free(dialog->paths);
+	uiKitClearPaths(&dialog->selection);
 	pthread_mutex_destroy(&dialog->lock);
 	free(dialog);
 }
@@ -2502,20 +1950,13 @@ int btrcShimTouchCapability(void) { return BTRC_SHIM_TOUCH_SUPPORTS_DIRECT | BTR
 const char* btrcShimTouchLimitation(void) { return "UIKit reports indirect pointer interactions, without individual trackpad finger positions"; }
 
 static BtrcUIKitWindow* btrcUIKitWindowWith(unsigned int identifier) {
-	for (BtrcUIKitWindow* window in btrcUIKitWindows) {
-		if (window->identifier == identifier) { return window; }
-	}
-	return nil;
+	return uiKitWindowWith(&btrcUIKitStage, identifier);
 }
 
 unsigned int btrcShimWindowNamed(const char* title) {
 	__block unsigned int found = 0u;
 	NSString* name = btrcUIKitString(title);
-	btrcUIKitOnMain(^{
-		for (BtrcUIKitWindow* window in btrcUIKitWindows) {
-			if ([window->title isEqualToString:name]) { found = window->identifier; break; }
-		}
-	});
+	btrcUIKitOnMain(^{ found = uiKitNamed(&btrcUIKitStage, name); });
 	[name release];
 	return found;
 }
@@ -2529,7 +1970,7 @@ unsigned long btrcShimAutomationSerial(void) {
 
 /* Wait until something arrives after `serial` and arrivals then pause, or the timeout passes. */
 int btrcShimAutomationAwait(unsigned long serial, int timeoutMilliseconds) {
-	struct timespec deadline = btrcUIKitDeadline(timeoutMilliseconds < 0 ? 0 : timeoutMilliseconds);
+	struct timespec deadline = btrcUIKitDeadline(timeoutMilliseconds);
 	int arrived = 0;
 	pthread_mutex_lock(&btrcUIKitQueue.lock);
 	while (btrcUIKitQueue.serial == serial) {
@@ -2539,7 +1980,7 @@ int btrcShimAutomationAwait(unsigned long serial, int timeoutMilliseconds) {
 		arrived = 1;
 		for (;;) {
 			unsigned long seen = btrcUIKitQueue.serial;
-			struct timespec pause = btrcUIKitDeadline(20);
+			struct timespec pause = btrcUIKitDeadline(UIKIT_SETTLE_MS);
 			pthread_cond_timedwait(&btrcUIKitQueue.arrived, &btrcUIKitQueue.lock, &pause);
 			if (btrcUIKitQueue.serial == seen) { break; }
 		}
@@ -2562,7 +2003,7 @@ int btrcShimAutomationPointer(unsigned int identifier, double* x, double* y) {
 
 int btrcShimAutomationWindows(void) {
 	__block int count = 0;
-	btrcUIKitOnMain(^{ count = (int)btrcUIKitWindows.count; });
+	btrcUIKitOnMain(^{ count = btrcUIKitStage.windows; });
 	return count;
 }
 
@@ -2584,8 +2025,8 @@ int btrcUIKitAutomationOrigin(unsigned int identifier, double* x, double* y) {
 	__block int shown = 0;
 	btrcUIKitOnMain(^{
 		BtrcUIKitWindow* window = btrcUIKitWindowWith(identifier);
-		if (window == nil || btrcUIKitTop() != window || !btrcUIKitActive || window->native.windowScene == nil) { return; }
-		if (CACurrentMediaTime() - btrcUIKitActiveSince < BTRC_UIKIT_SCENE_ARRIVAL_SECONDS) { return; }
+		if (window == nil || btrcUIKitTop() != window || window->native.windowScene == nil) { return; }
+		if (!uiKitSceneReady(&btrcUIKitStage, CACurrentMediaTime())) { return; }
 		CGPoint origin = [window->content convertPoint:CGPointZero toCoordinateSpace:window->native.windowScene.screen.coordinateSpace];
 		*x = origin.x;
 		*y = origin.y;
@@ -2604,9 +2045,9 @@ int btrcUIKitAutomationScene(double* x, double* y, double* width, double* height
 	__block int kind = 0;
 	btrcUIKitOnMain(^{
 		BtrcUIKitWindow* window = btrcUIKitTop();
-		UIWindowScene* scene = window != nil ? window->native.windowScene : (btrcUIKitShows != 0 ? btrcUIKitScene : nil);
-		if (scene == nil || !btrcUIKitActive) { return; }
-		if (CACurrentMediaTime() - btrcUIKitActiveSince < BTRC_UIKIT_SCENE_ARRIVAL_SECONDS) { return; }
+		UIWindowScene* scene = window != nil ? window->native.windowScene : (btrcUIKitStage.shows != 0 ? btrcUIKitScene : nil);
+		if (scene == nil) { return; }
+		if (!uiKitSceneReady(&btrcUIKitStage, CACurrentMediaTime())) { return; }
 		id<UICoordinateSpace> part = window != nil ? (id<UICoordinateSpace>)window->native : scene.coordinateSpace;
 		CGRect frame = [part convertRect:part.bounds toCoordinateSpace:scene.screen.coordinateSpace];
 		*x = frame.origin.x;
@@ -2622,7 +2063,7 @@ int btrcUIKitAutomationScene(double* x, double* y, double* width, double* height
 /* How many times the program has put a window on show. */
 int btrcUIKitAutomationShows(void) {
 	__block int shows = 0;
-	btrcUIKitOnMain(^{ shows = btrcUIKitShows; });
+	btrcUIKitOnMain(^{ shows = btrcUIKitStage.shows; });
 	return shows;
 }
 
@@ -2689,40 +2130,32 @@ unsigned char* btrcShimCaptureWindowRgba(unsigned int windowId, int* outWidth, i
 		if (window == nil || window->content == nil) { return; }
 		CGSize size = window->content.bounds.size;
 		CGFloat scale = window->native.screen != nil ? window->native.screen.scale : UIScreen.mainScreen.scale;
-		if (scale <= 0.0) { scale = 1.0; }
-		int pw = (int)(size.width * scale + 0.5);
-		int ph = (int)(size.height * scale + 0.5);
-		if (pw <= 0 || ph <= 0) {
-			pw = window->askedWidth > 0 ? window->askedWidth : 0;
-			ph = window->askedHeight > 0 ? window->askedHeight : 0;
-		}
-		if (pw <= 0 || ph <= 0) { return; }
-		if ((size_t)pw > SIZE_MAX / 4u || (size_t)ph > (SIZE_MAX / 4u) / (size_t)pw) { return; }
-		size_t byteCount = (size_t)pw * (size_t)ph * 4u;
-		unsigned char* pixels = (unsigned char*)calloc(1u, byteCount);
+		UIKitCapture capture = uiKitCapture(size.width, size.height, scale, window->askedWidth, window->askedHeight);
+		if (capture.bytes == 0) { return; }
+		unsigned char* pixels = calloc(1u, capture.bytes);
 		if (pixels == NULL) { return; }
 		CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
 		CGContextRef ctx = CGBitmapContextCreate(
 			pixels,
-			(size_t)pw,
-			(size_t)ph,
+			(size_t)capture.width,
+			(size_t)capture.height,
 			8u,
-			(size_t)pw * 4u,
+			capture.stride,
 			space,
 			(CGBitmapInfo)kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big
 		);
 		CGColorSpaceRelease(space);
 		if (ctx != NULL) {
-			if (size.width > 0.0 && size.height > 0.0) {
-				CGContextTranslateCTM(ctx, 0.0, (CGFloat)ph);
-				CGContextScaleCTM(ctx, (CGFloat)pw / size.width, -(CGFloat)ph / size.height);
+			if (capture.draw) {
+				CGContextTranslateCTM(ctx, 0.0, (CGFloat)capture.height);
+				CGContextScaleCTM(ctx, (CGFloat)capture.scaleX, (CGFloat)capture.scaleY);
 				[window->content.layer renderInContext:ctx];
 			}
 			CGContextRelease(ctx);
 		}
 		rgba = pixels;
-		capturedW = pw;
-		capturedH = ph;
+		capturedW = capture.width;
+		capturedH = capture.height;
 	});
 	*outWidth = capturedW;
 	*outHeight = capturedH;

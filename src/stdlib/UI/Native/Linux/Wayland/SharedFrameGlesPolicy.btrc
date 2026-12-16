@@ -1,0 +1,275 @@
+//! EGL import and conversion policy. The platform owns the current
+//! context, extension entry points and shader programs.
+struct Device {
+	void* handle;
+	void* display;
+	void* context;
+	unsigned int program;
+	unsigned int planes;
+	int limit;
+	bool modifiers;
+};
+
+struct Previous {
+	void* display;
+	void* draw;
+	void* read;
+	void* context;
+};
+
+struct FrameConversion {
+	float scale;
+	float black;
+	float center;
+	float luma;
+	float chroma;
+	float kr;
+	float kb;
+};
+
+@noThrow size_t strlen(const char* text);
+@noThrow const char* strstr(const char* text, const char* needle);
+@noThrow bool load();
+@noThrow int queryDevices(void** handles, int capacity);
+@noThrow void* malloc(size_t bytes);
+@noThrow void free(void* memory);
+@noThrow struct Device* captureDevice();
+@noThrow void* openDisplay(void* handle);
+@noThrow const char* displayExtensions(void* display);
+@noThrow void* openContext(void* display);
+@noThrow void closeContext(void* display, void* context);
+@noThrow void closeDisplay(void* display);
+@noThrow bool activate(const struct Device* device, struct Previous* previous);
+@noThrow void restore(const struct Previous* previous, void* display);
+@noThrow const char* textureExtensions(int* limit);
+@noThrow unsigned int buildProgram(bool conversion);
+@noThrow void* createImage(void* display, const int32_t* attributes);
+@noThrow void destroyImage(void* display, void* image);
+@noThrow void useProgram(unsigned int program, uint32_t width, uint32_t height, const struct FrameConversion* conversion);
+@noThrow bool draw(void** images, int count, uint32_t width, uint32_t height, unsigned char* rows);
+
+@noThrow
+bool listed(const char* extensions, const char* name) {
+	size_t length = strlen(name);
+	if (length == (size_t)0) { return false; }
+	const char* at = extensions;
+	while (at != null) {
+		at = strstr(at, name);
+		if (at == null) { return false; }
+		if ((at == extensions || at[-1] == ' ') && (at[length] == ' ' || at[length] == '\0')) { return true; }
+		at = at + length;
+	}
+	return false;
+}
+
+@noThrow
+bool supportsDmaBuf(const char* extensions) {
+	return listed(extensions, "EGL_EXT_image_dma_buf_import") && listed(extensions, "EGL_KHR_image_base") &&
+		listed(extensions, "EGL_KHR_surfaceless_context") && listed(extensions, "EGL_KHR_no_config_context");
+}
+
+enum {
+	FRAME_R8 = 0x20203852, FRAME_R16 = 0x20363152,
+	FRAME_BT601 = 1, FRAME_BT2020 = 2, FRAME_FULL = 1,
+	EGL_NONE = 0x3038, EGL_HEIGHT = 0x3056, EGL_WIDTH = 0x3057, EGL_LINUX_DRM_FOURCC_EXT = 0x3271,
+	EGL_YUV_COLOR_SPACE_HINT_EXT = 0x327B, EGL_SAMPLE_RANGE_HINT_EXT = 0x327C,
+	EGL_ITU_REC601_EXT = 0x327F, EGL_ITU_REC709_EXT = 0x3280, EGL_ITU_REC2020_EXT = 0x3281,
+	EGL_YUV_FULL_RANGE_EXT = 0x3282, EGL_YUV_NARROW_RANGE_EXT = 0x3283
+};
+
+@noThrow
+void closeDevice(struct Device* device) {
+	if (device->context) { closeContext(device->display, device->context); }
+	if (device->display) { closeDisplay(device->display); }
+	struct Device empty = {};
+	*device = empty;
+}
+
+// Require external textures for every format. Planar conversion is optional:
+// drivers without high precision fragment shaders can sample hinted images.
+@noThrow
+bool prepareDevice(struct Device* device) {
+	const char* extensions = displayExtensions(device->display);
+	if (!supportsDmaBuf(extensions)) { return false; }
+	device->modifiers = listed(extensions, "EGL_EXT_image_dma_buf_import_modifiers");
+	device->context = openContext(device->display);
+	struct Previous previous;
+	if (!device->context || !activate(device, &previous)) { return false; }
+	const char* gl = textureExtensions(&device->limit);
+	if (device->limit > 0 && listed(gl, "GL_OES_EGL_image_external")) {
+		device->program = buildProgram(false);
+		if (device->program != 0U) { device->planes = buildProgram(true); }
+	}
+	restore(&previous, device->display);
+	return device->program != 0U;
+}
+
+@noThrow
+bool openDevice(void* handle, struct Device* device) {
+	struct Device opening = {};
+	opening.handle = handle;
+	opening.display = openDisplay(handle);
+	if (!opening.display) { return false; }
+	if (!prepareDevice(&opening)) { closeDevice(&opening); return false; }
+	*device = opening;
+	return true;
+}
+
+@noThrow
+unsigned char* renderImages(const struct Device* device, uint32_t width, uint32_t height,
+	void* first, void* second, const struct FrameConversion* conversion) {
+	// Both dimensions fit the signed GL texture limit. Guard 32-bit size_t.
+	uint64_t size = (uint64_t)width * (uint64_t)height * 4ULL;
+	if (!size || (uint64_t)(size_t)size != size) { return null; }
+	unsigned char* rows = (unsigned char*)malloc((size_t)size);
+	if (!rows) { return null; }
+	struct Previous previous;
+	if (!activate(device, &previous)) { free(rows); return null; }
+	void* images[2];
+	images[0] = first;
+	images[1] = second;
+	bool planar = conversion != null;
+	useProgram(planar ? device->planes : device->program, width, height, conversion);
+	bool ok = draw(images, planar ? 2 : 1, width, height, rows);
+	restore(&previous, device->display);
+	if (!ok) { free(rows); return null; }
+	return rows;
+}
+
+@noThrow
+int32_t frameLow(uint64_t value) {
+	uint32_t bits = (uint32_t)(value & 0xffffffffU);
+	return bits <= 0x7fffffffU ? (int32_t)bits : (int32_t)((long long)bits - 4294967296LL);
+}
+
+// A single plane is always plane zero in its EGLImage. The fourth
+// descriptor and the modifier pairs were added by the modifier extension.
+@noThrow
+void* importPlanes(const struct Device* device, const struct BtrcDmaBufFrame* frame, uint32_t fourcc,
+	uint32_t width, uint32_t height, uint32_t first, uint32_t count, bool hinted) {
+	const struct BtrcDmaBufHeader* header = &frame->header;
+	if (width > (uint32_t)device->limit || height > (uint32_t)device->limit) { return null; }
+	bool modifier = header->modifier != 0x00ffffffffffffffULL;
+	if (modifier && header->modifier != 0 && !device->modifiers) { return null; }
+	// Three image pairs, five pairs per plane, two color hints and a terminator.
+	int32_t attributes[6 + 4 * 10 + 4 + 1];
+	int n = 0;
+	attributes[n++] = EGL_WIDTH;
+	attributes[n++] = (int32_t)width;
+	attributes[n++] = EGL_HEIGHT;
+	attributes[n++] = (int32_t)height;
+	attributes[n++] = EGL_LINUX_DRM_FOURCC_EXT;
+	attributes[n++] = frameLow(fourcc);
+	for (uint32_t i = 0U; i < count && first + i < header->planes && i < 4U; i++) {
+		uint32_t plane = first + i;
+		int base = i == 3U ? 0x3440 : 0x3272 + (int)i * 3;
+		attributes[n++] = base;
+		attributes[n++] = frame->fd[plane];
+		attributes[n++] = base + 1;
+		attributes[n++] = frameLow(header->plane[plane].offset);
+		attributes[n++] = base + 2;
+		attributes[n++] = frameLow(header->plane[plane].stride);
+		if (modifier && device->modifiers) {
+			attributes[n++] = 0x3443 + (int)i * 2;
+			attributes[n++] = frameLow(header->modifier);
+			attributes[n++] = 0x3444 + (int)i * 2;
+			attributes[n++] = frameLow(header->modifier >> 32);
+		}
+	}
+	if (hinted) {
+		uint32_t encoding = frame->extension.encoding;
+		attributes[n++] = EGL_YUV_COLOR_SPACE_HINT_EXT;
+		attributes[n++] = encoding == FRAME_BT601 ? EGL_ITU_REC601_EXT :
+			encoding == FRAME_BT2020 ? EGL_ITU_REC2020_EXT : EGL_ITU_REC709_EXT;
+		attributes[n++] = EGL_SAMPLE_RANGE_HINT_EXT;
+		attributes[n++] = frame->extension.range == FRAME_FULL ? EGL_YUV_FULL_RANGE_EXT : EGL_YUV_NARROW_RANGE_EXT;
+	}
+	attributes[n] = EGL_NONE;
+	return createImage(device->display, attributes);
+}
+
+// P010 stores its ten bits in the high bits of an R16 sample.
+@noThrow
+struct FrameConversion frameConversion(const struct BtrcDmaBufFrame* frame) {
+	bool ten = frame->header.fourcc == FRAME_P010;
+	bool full = frame->extension.range == FRAME_FULL;
+	uint32_t encoding = frame->extension.encoding;
+	float step = ten ? 4.0f : 1.0f;
+	float most = ten ? 1023.0f : 255.0f;
+	struct FrameConversion conversion;
+	conversion.scale = ten ? 65535.0f / 64.0f : 255.0f;
+	conversion.black = full ? 0.0f : 16.0f * step;
+	conversion.center = 128.0f * step;
+	conversion.luma = full ? most : 219.0f * step;
+	conversion.chroma = full ? most : 224.0f * step;
+	conversion.kr = encoding == FRAME_BT601 ? 0.299f : encoding == FRAME_BT2020 ? 0.2627f : 0.2126f;
+	conversion.kb = encoding == FRAME_BT601 ? 0.114f : encoding == FRAME_BT2020 ? 0.0593f : 0.0722f;
+	return conversion;
+}
+
+// Linear, Intel and NVIDIA tilings address bytes independently of texel
+// width. Import each plane as a single channel, with alternating Cb and Cr.
+@noThrow
+unsigned char* readPlanes(const struct Device* device, const struct BtrcDmaBufFrame* frame) {
+	const struct BtrcDmaBufHeader* header = &frame->header;
+	uint64_t vendor = header->modifier >> 56;
+	if (device->planes == 0U || header->planes != 2U ||
+		(header->modifier != 0 && vendor != 1 && vendor != 3)) { return null; }
+	uint32_t channel = header->fourcc == FRAME_P010 ? FRAME_R16 : FRAME_R8;
+	void* y = importPlanes(device, frame, channel, header->width, header->height, 0U, 1U, false);
+	if (y == null) { return null; }
+	void* uv = importPlanes(device, frame, channel, 2U * ((header->width + 1U) / 2U), (header->height + 1U) / 2U, 1U, 1U, false);
+	unsigned char* rows = null;
+	if (uv != null) {
+		struct FrameConversion conversion = frameConversion(frame);
+		rows = renderImages(device, header->width, header->height, y, uv, &conversion);
+		destroyImage(device->display, uv);
+	}
+	destroyImage(device->display, y);
+	return rows;
+}
+
+@noThrow
+unsigned char* readOn(const struct Device* device, const struct BtrcDmaBufFrame* frame, bool yuv, bool* planes) {
+	const struct BtrcDmaBufHeader* header = &frame->header;
+	if (yuv) {
+		unsigned char* converted = readPlanes(device, frame);
+		if (converted != null) { *planes = true; return converted; }
+	}
+	void* image = importPlanes(device, frame, header->fourcc, header->width, header->height, 0U, header->planes, yuv);
+	if (image == null) { return null; }
+	unsigned char* rows = renderImages(device, header->width, header->height, image, null, null);
+	destroyImage(device->display, image);
+	return rows;
+}
+
+@noThrow
+unsigned char* btrcLinuxFrameReadGles(const struct BtrcDmaBufFrame* frame, bool* planes) {
+	struct Device* device = captureDevice();
+	*planes = false;
+	uint32_t fourcc = frame->header.fourcc;
+	bool yuv = fourcc == FRAME_NV12 || fourcc == FRAME_P010;
+	if (!yuv && !frameEightBit(fourcc) && !frameHasAlpha(fourcc) &&
+		fourcc != FRAME_XRGB2101010 && fourcc != FRAME_XBGR2101010) { return null; }
+	if (frame->header.planes < 1U || frame->header.planes > 4U || !load()) { return null; }
+	if (device->display != null) {
+		unsigned char* current = readOn(device, frame, yuv, planes);
+		if (current != null) { return current; }
+	}
+	void* handles[FRAME_DEVICE_LIMIT];
+	int count = queryDevices(handles, FRAME_DEVICE_LIMIT);
+	for (int i = 0; i < count; i++) {
+		// Opening the same display twice would close it on a failed probe.
+		if (device->display != null && handles[i] == device->handle) { continue; }
+		struct Device candidate;
+		if (!openDevice(handles[i], &candidate)) { continue; }
+		unsigned char* rows = readOn(&candidate, frame, yuv, planes);
+		if (rows != null) {
+			if (device->display != null) { closeDevice(device); }
+			*device = candidate;
+			return rows;
+		}
+		closeDevice(&candidate);
+	}
+	return null;
+}

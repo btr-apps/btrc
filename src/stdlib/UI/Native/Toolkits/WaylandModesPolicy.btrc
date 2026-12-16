@@ -1,0 +1,136 @@
+//! Wayland pointer lock and shortcut inhibition share a one-shot lifecycle.
+//! The native host binds protocol objects and dispatches compositor events.
+
+struct BtrcWaylandModes;
+struct wl_proxy;
+struct wl_callback;
+struct wl_surface;
+struct wl_pointer;
+struct wl_seat;
+
+@noThrow void destroyProxy(struct wl_proxy** object);
+@noThrow void wl_callback_destroy(struct wl_callback* callback);
+@noThrow bool modeHostActive(struct BtrcWaylandModes* host);
+@noThrow void modeChangedOnHost(struct BtrcWaylandModes* host, int index, bool on, int reason);
+@noThrow struct wl_callback* syncMode(struct BtrcWaylandModes* host);
+@noThrow bool acquireMode(struct BtrcWaylandModes* host, int index, struct wl_surface* surface,
+	struct wl_pointer* pointer, struct wl_seat* seat);
+
+enum { LOCK, GRAB, MODE_COUNT };
+enum { MODE_REQUESTED, MODE_USER, MODE_FOCUS_LOST, MODE_REFUSED };
+
+struct Mode {
+	struct wl_proxy* object;
+	struct wl_callback* ending;
+	bool on;
+};
+
+struct ModeSet {
+	struct BtrcWaylandModes* host;
+	struct wl_proxy* relative;
+	struct Mode modes[MODE_COUNT];
+};
+
+@noThrow
+void dropMode(struct ModeSet* set, int index) {
+	struct Mode* mode = &set->modes[index];
+	destroyProxy(&mode->object);
+	if (index == LOCK) { destroyProxy(&set->relative); }
+	if (mode->ending != null) { wl_callback_destroy(mode->ending); }
+	mode->ending = null;
+	mode->on = false;
+}
+
+@noThrow
+void dropModes(struct ModeSet* set) {
+	for (int index = 0; index < MODE_COUNT; index++) { dropMode(set, index); }
+}
+
+@noThrow
+void endMode(struct ModeSet* set, int index, int reason) {
+	struct Mode* mode = &set->modes[index];
+	if (mode->object == null && mode->ending == null) { return; }
+	bool granted = mode->on || mode->ending != null;
+	dropMode(set, index);
+	modeChangedOnHost(set->host, index, false, granted ? reason : MODE_REFUSED);
+}
+
+@noThrow
+int unaskedReason(struct ModeSet* set) {
+	return modeHostActive(set->host) ? MODE_USER : MODE_FOCUS_LOST;
+}
+
+@noThrow
+void modeSynced(struct ModeSet* set, struct wl_callback* callback) {
+	for (int index = 0; index < MODE_COUNT; index++) {
+		if (set->modes[index].ending == callback) {
+			endMode(set, index, unaskedReason(set));
+			return;
+		}
+	}
+}
+
+@noThrow
+int owningMode(struct ModeSet* set, struct wl_proxy* object) {
+	for (int index = 0; index < MODE_COUNT; index++) {
+		if (set->modes[index].object == object) { return index; }
+	}
+	return -1;
+}
+
+@noThrow
+void modeStarted(struct ModeSet* set, struct wl_proxy* object) {
+	int index = owningMode(set, object);
+	if (index < 0 || set->modes[index].on) { return; }
+	set->modes[index].on = true;
+	modeChangedOnHost(set->host, index, true, MODE_REQUESTED);
+}
+
+// Wait for pending focus changes before reporting why the compositor ended
+// a mode. A failed sync still has to restore the cursor and report the end.
+@noThrow
+void modeStopped(struct ModeSet* set, struct wl_proxy* object) {
+	int index = owningMode(set, object);
+	if (index < 0) { return; }
+	struct Mode* mode = &set->modes[index];
+	if (!mode->on) {
+		endMode(set, index, MODE_REFUSED);
+		return;
+	}
+	dropMode(set, index);
+	mode->ending = syncMode(set->host);
+	if (mode->ending == null) { modeChangedOnHost(set->host, index, false, unaskedReason(set)); }
+}
+
+@noThrow
+bool modeMotion(const struct ModeSet* set, struct wl_proxy* object, int dx, int dy) {
+	return object == set->relative && set->modes[LOCK].on && (dx != 0 || dy != 0);
+}
+
+@noThrow
+void requestMode(struct ModeSet* set, int index, bool on, bool supported, struct wl_surface* surface,
+		struct wl_pointer* pointer, struct wl_seat* seat) {
+	if (index < 0 || index >= MODE_COUNT) { return; }
+	struct Mode* held = &set->modes[index];
+	if (held->ending != null) {
+		if (!on) { return; }
+		endMode(set, index, unaskedReason(set));
+	} else if (held->object != null) {
+		if (on) { return; }
+		if (held->on) { endMode(set, index, MODE_REQUESTED); }
+		else { dropMode(set, index); }
+		return;
+	}
+	if (!on) { return; }
+	bool available = supported && surface != null && (index == LOCK ? pointer != null : seat != null);
+	if (available && modeHostActive(set->host) && acquireMode(set->host, index, surface, pointer, seat)) { return; }
+	dropMode(set, index);
+	modeChangedOnHost(set->host, index, false, MODE_REFUSED);
+}
+
+// A compositor may take focus to ask for permission to grab the keyboard.
+@noThrow
+void modesLostFocus(struct ModeSet* set) {
+	endMode(set, LOCK, MODE_FOCUS_LOST);
+	if (set->modes[GRAB].on || set->modes[GRAB].ending != null) { endMode(set, GRAB, MODE_FOCUS_LOST); }
+}

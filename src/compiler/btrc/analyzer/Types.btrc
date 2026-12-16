@@ -16,6 +16,32 @@ class SemanticTypeSystem {
 
 	public Node? canonical(Node? typeExpr) { return SemanticTypeSystem.resolveTypedefType(typeExpr, self.analyzed.typedefTable); }
 
+	/* All slices return the original span type. Only the try forms expose a
+	 * status argument. Validation and operand planning share this signature. */
+	class bool spanSliceHasCount(string method) {
+		return method == "slice" || method == "trySlice" || method == "sliceOrEmpty";
+	}
+
+	class bool isSpanSlice(string method) {
+		return SemanticTypeSystem.spanSliceHasCount(method) ||
+			method == "sliceFrom" || method == "trySliceFrom" || method == "sliceFromOrEmpty";
+	}
+
+	class bool spanSliceHasStatus(string method) {
+		return method == "trySlice" || method == "trySliceFrom";
+	}
+
+	/* Reading a span copies the element, retaining any pointee qualifiers. */
+	class Node spanValueType(Node element, Map<string, Node> typedefs) {
+		Node? resolved = SemanticTypeSystem.resolveTypedefType(element, typedefs);
+		if (resolved == null) { return element; }
+		if (resolved.pointerDepth != 0 || (!resolved.isConst && !resolved.isVolatile)) { return resolved; }
+		Node value = TypeShape.copy(resolved);
+		value.isConst = false;
+		value.isVolatile = false;
+		return value;
+	}
+
 	class string atomicPayloadRequirement() { return "must be bool, int, uint, long long, or a raw pointer"; }
 
 	/* The C11 lock-free family for an admitted scalar payload. */
@@ -1741,6 +1767,24 @@ class SemanticTypeSystem {
 			return analyzed.genericMemberIndex.get(key);
 		}
 		return null;
+	}
+
+	/* A resolved class or interface carries a single implicit reference.
+	 * Optional values also have a storage layer, even for scalar T?. */
+	class bool implicitReference(Node? value, Analyzed analyzed) {
+		return value != null && !value.isArray && value.pointerDepth <= 1 &&
+			(analyzed.isClass(value.base) || analyzed.isGenericClass(value.base) || analyzed.isInterface(value.base));
+	}
+
+	class bool rawPointerValue(Node? value, Analyzed analyzed) {
+		return value != null && !value.isArray && value.pointerDepth > (value.isNullable ? 1 : 0) &&
+			!SemanticTypeSystem.implicitReference(value, analyzed);
+	}
+
+	/* Offset arithmetic decays arrays and operates on the address of
+	 * nullable storage. A normal indexed array access does neither. */
+	class bool pointerOperand(Node? value, Analyzed analyzed) {
+		return value != null && (value.isArray || (value.pointerDepth > 0 && !SemanticTypeSystem.implicitReference(value, analyzed)));
 	}
 
 	class bool rawIndexedPointer(Node objectType, Analyzed analyzed) {

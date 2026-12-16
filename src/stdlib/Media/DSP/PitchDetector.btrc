@@ -24,12 +24,11 @@
 //!     PitchDetector detector = PitchDetector(options);
 //!     float samples[2048];
 //!     for (int index = 0; index < 2048; index++) { samples[index] = 0.5f * sinf(2.0f * 3.14159265f * 440.0f * (float)index / 48000.0f); }
-//!     PitchEstimate estimate = detector.detect(samples, 2048);
+//!     PitchEstimate estimate = detector.detect(Span(samples));
 //!     if (!estimate.voiced || estimate.midiNote != 69 || fabsf(estimate.cents) > 1.0f) { return 1; }
 
 import Library.Media.DSP.DspHelpers;
 import Library.Media.DSP.RealFft;
-import Library.Media.Realtime.OwnedBuffer;
 import Library.Media.Realtime.RealtimeVoice;
 
 const int BTRC_PITCH_MAX_WINDOW = 1048576;
@@ -129,9 +128,10 @@ struct PitchDetectorState {
 	float minimumLevel;
 	struct RealFftView fft;
 	int size;
-	float* frame;
-	float* reference;
-	double* energy;
+	PitchMethod method;
+	struct SamplePlane frame;
+	struct SamplePlane reference;
+	struct SamplePlane energyStorage;
 };
 
 /// A detector as realtime code holds it: plain data, copied by value.
@@ -153,14 +153,13 @@ struct PitchDetectorView {
 ///     PitchDetector detector = PitchDetector(PitchDetectorOptions(48000, 2048));
 ///     float samples[2048];
 ///     for (int index = 0; index < 2048; index++) { samples[index] = 0.0f; }
-///     if (detector.detect(samples, 2048).voiced) { return 1; }
+///     if (detector.detect(Span(samples)).voiced) { return 1; }
 ///     for (int index = 0; index < 2048; index++) { samples[index] = sinf(2.0f * 3.14159265f * 110.0f * (float)index / 48000.0f); }
-///     PitchEstimate estimate = detector.detect(samples, 2048);
+///     PitchEstimate estimate = detector.detect(Span(samples));
 ///     if (!estimate.voiced || fabsf(estimate.hz - 110.0f) > 0.1f) { return 1; }
 class PitchDetector {
 	private RealFft _fft;
 	private RealtimeVoice<struct PitchDetectorState> _owner;
-	private OwnedBuffer<double> _energy;
 	private struct PitchDetectorView _view;
 	private PitchMethod _method;
 
@@ -200,10 +199,12 @@ class PitchDetector {
 		bool yin = options.method == PITCH_YIN;
 		int size = DspHelpers.nextPowerOfTwo(yin ? options.window : options.window + maximum + 2);
 		self._fft = RealFft(size, isa);
-		self._energy = new OwnedBuffer<double>((size_t)options.window + (size_t)1);
-		if (!self._energy.opened()) { throw "PitchDetector: out of memory"; }
-		self._energy.prefault();
-		self._owner = new RealtimeVoice<struct PitchDetectorState>(1, size + 2, yin ? 2 : 1);
+		// Each spectrum has an even number of floats, so the following
+		// energy table starts on a double boundary.
+		int spectrum = size + 2;
+		int spectra = yin ? 2 * spectrum : spectrum;
+		int energySamples = (options.window + 1) * (int)(sizeof(double) / sizeof(float));
+		self._owner = new RealtimeVoice<struct PitchDetectorState>(1, spectra + energySamples, 1);
 		var s = self._owner.state();
 		s->sampleRate = options.sampleRate;
 		s->window = options.window;
@@ -215,9 +216,11 @@ class PitchDetector {
 		s->minimumLevel = options.minimumLevel;
 		s->fft = self._fft.view();
 		s->size = size;
-		s->frame = self._owner.plane();
-		s->reference = self._owner.plane(1);
-		s->energy = self._energy.borrow();
+		s->method = options.method;
+		var storage = self._owner.planeView();
+		s->frame = RealtimeSamples.slice(storage, 0, spectrum);
+		s->reference = yin ? RealtimeSamples.slice(storage, spectrum, spectrum) : s->frame;
+		s->energyStorage = RealtimeSamples.slice(storage, spectra, energySamples);
 		self._view.storage = s;
 		self._method = options.method;
 	}
@@ -249,11 +252,10 @@ class PitchDetector {
 	/// returns an empty, unvoiced estimate.
 	///
 	/// @param samples mono samples
-	/// @param count how many samples `samples` holds
 	/// @returns the estimate
 	@realtime
-	public PitchEstimate detect(const float* samples, int count) {
-		return PitchDetectors.detect(self._view, samples, count);
+	public PitchEstimate detect(Span<const float> samples) {
+		return PitchDetectors.detect(self._view, samples);
 	}
 
 	/// The detector as realtime code holds it.
@@ -269,7 +271,6 @@ class PitchDetector {
 		if (self._view.storage == null) { return; }
 		self._view.storage = null;
 		self._owner.close();
-		self._energy.close();
 		self._fft.close();
 	}
 
@@ -281,8 +282,8 @@ class PitchDetector {
 /// @example From a realtime function
 ///     import Library.Media.DSP.PitchDetector;
 ///
-///     @realtime bool hearsNote(struct PitchDetectorView detector, const float* block, int frames, int note) {
-///     	PitchEstimate estimate = PitchDetectors.detect(detector, block, frames);
+///     @realtime bool hearsNote(struct PitchDetectorView detector, Span<const float> block, int note) {
+///     	PitchEstimate estimate = PitchDetectors.detect(detector, block);
 ///     	return estimate.voiced && estimate.midiNote == note;
 ///     }
 ///
@@ -290,23 +291,19 @@ class PitchDetector {
 ///     	PitchDetector detector = PitchDetector(PitchDetectorOptions(48000, 2048));
 ///     	float block[2048];
 ///     	for (int index = 0; index < 2048; index++) { block[index] = sinf(2.0f * 3.14159265f * 220.0f * (float)index / 48000.0f); }
-///     	return hearsNote(detector.view(), block, 2048, 57) ? 0 : 1;
+///     	return hearsNote(detector.view(), Span(block), 57) ? 0 : 1;
 ///     }
 class PitchDetectors {
 	// The two spectra and then the lag curve reuse the input planes.
 	// No circular wrap reaches the searched lags. YIN shortens its first
 	// window by the lag range, MPM pads the full window by that range.
 	@realtime
-	private class void correlate(struct PitchDetectorState* s, int count, int head) {
-		int size = s->size;
-		float* frame = s->frame;
-		int padding = size - count;
-		for (int i = 0; i < padding; i++) { frame[count + i] = 0.0f; }
-		float* reference = s->reference;
-		if (reference == null) {
-			reference = frame;
-		} else {
-			for (int i = 0; i < size; i++) { reference[i] = i < head ? frame[i] : 0.0f; }
+	private class void correlate(struct PitchDetectorState* s, Span<float> frame, int count, int head) {
+		frame.slice((size_t)count, (size_t)(s->size - count)).fill(0.0f);
+		var reference = RealtimeSamples.span(s->reference);
+		if (s->method == PITCH_YIN) {
+			reference.slice((size_t)0, (size_t)head).copyFrom(frame.slice((size_t)0, (size_t)head));
+			reference.slice((size_t)head, (size_t)(s->size - head)).fill(0.0f);
 			RealFfts.forward(s->fft, reference, reference);
 		}
 		RealFfts.forward(s->fft, frame, frame);
@@ -316,12 +313,11 @@ class PitchDetectors {
 	// Return the first dip below threshold. If there is no such dip,
 	// report the best candidate but keep it unvoiced.
 	@realtime
-	private class int yin(struct PitchDetectorState* s, int head, int limit, bool* found) {
-		double* energy = s->energy;
-		float* curve = s->frame;
+	private class int yin(struct PitchDetectorState* s, Span<float> curve, Span<const double> energy, int head, int limit) {
 		double sum = 0.0;
 		double fixedEnergy = energy[head];
 		int lag = s->minimumLag;
+		bool found = false;
 		int end = limit + 2;
 		curve[0] = 1.0f;
 		for (int i = 1; i < end; i++) {
@@ -330,9 +326,9 @@ class PitchDetectors {
 			sum += difference;
 			curve[i] = sum > 1.0e-20 ? (float)(difference * (double)i / sum) : 1.0f;
 			if (i < s->minimumLag || i > limit) { continue; }
-			if (*found && curve[i] >= curve[lag]) { break; }
+			if (found && curve[i] >= curve[lag]) { break; }
 			if (curve[i] < curve[lag]) { lag = i; }
-			if (curve[i] < s->yinThreshold) { *found = true; }
+			if (curve[i] < s->yinThreshold) { found = true; }
 		}
 		return lag;
 	}
@@ -341,9 +337,7 @@ class PitchDetectors {
 	// point while normalizing, then keep just the peak of the first lobe
 	// reaching the relative cutoff. No per-peak scratch is needed.
 	@realtime
-	private class int mpm(struct PitchDetectorState* s, int count, int limit) {
-		double* energy = s->energy;
-		float* curve = s->frame;
+	private class int mpm(struct PitchDetectorState* s, Span<float> curve, Span<const double> energy, int count, int limit) {
 		double total = energy[count];
 		float highest = 0.0f;
 		int first = 0;
@@ -375,47 +369,50 @@ class PitchDetectors {
 	// Parabolic refinement uses the sample on either side of the lag.
 	// Clamp the fitted value to the correct side of the sampled extremum.
 	@realtime
-	private class void refine(struct PitchDetectorState* s, int lag, bool found, struct PitchEstimate* estimate) {
-		float left = s->frame[lag - 1];
-		float center = s->frame[lag];
-		float right = s->frame[lag + 1];
+	private class PitchEstimate refine(struct PitchDetectorState* s, Span<const float> curve, int lag, PitchEstimate estimate) {
+		float left = curve[lag - 1];
+		float center = curve[lag];
+		float right = curve[lag + 1];
 		float curvature = left - 2.0f * center + right;
 		float offset = curvature == 0.0f ? 0.0f : 0.5f * (left - right) / curvature;
 		if (offset > 1.0f) { offset = 1.0f; }
 		if (offset < -1.0f) { offset = -1.0f; }
 		float period = (float)lag + offset;
-		if (!(period > 0.0f)) { return; }
+		if (!(period > 0.0f)) { return estimate; }
 		float fitted = center - 0.25f * (left - right) * offset;
-		float clarity = s->reference == null ? fmaxf(fitted, center) : 1.0f - fminf(fitted, center);
+		bool mpm = s->method == PITCH_MPM;
+		float clarity = mpm ? fmaxf(fitted, center) : 1.0f - fminf(fitted, center);
 		double hz = (double)s->sampleRate / (double)period;
 		double note = 69.0 + 12.0 * log2(hz / 440.0);
 		double nearest = floor(note + 0.5);
-		estimate->hz = (float)hz;
-		estimate->midiNote = (int)nearest;
-		estimate->cents = (float)(100.0 * (note - nearest));
-		estimate->clarity = clarity < 0.0f ? 0.0f : (clarity > 1.0f ? 1.0f : clarity);
-		estimate->voiced = found && estimate->clarity >= s->minimumClarity;
+		estimate.hz = (float)hz;
+		estimate.midiNote = (int)nearest;
+		estimate.cents = (float)(100.0 * (note - nearest));
+		estimate.clarity = clarity < 0.0f ? 0.0f : (clarity > 1.0f ? 1.0f : clarity);
+		estimate.voiced = (mpm || center < s->yinThreshold) && estimate.clarity >= s->minimumClarity;
+		return estimate;
 	}
 
 	/// `PitchDetector.detect` through a view.
 	///
 	/// @param detector the detector's view
 	/// @param samples mono samples
-	/// @param count how many samples `samples` holds
 	/// @returns the estimate
 	@realtime
-	class PitchEstimate detect(struct PitchDetectorView detector, const float* samples, int count) {
+	class PitchEstimate detect(struct PitchDetectorView detector, Span<const float> samples) {
 		struct PitchEstimate estimate = {};
 		var s = detector.storage;
-		if (s == null || samples == null || count <= 0) { return estimate; }
-		int n = count < s->window ? count : s->window;
+		if (s == null || !samples.isValid() || samples.isEmpty()) { return estimate; }
+		int n = samples.length < (size_t)s->window ? (int)samples.length : s->window;
+		var frame = RealtimeSamples.span(s->frame);
+		var sums = RealtimeSamples.span(s->energyStorage).reinterpret<double>();
 		double energy = 0.0;
-		s->energy[0] = 0.0;
+		sums[0] = 0.0;
 		for (int i = 0; i < n; i++) {
 			float x = samples[i];
-			s->frame[i] = x;
+			frame[i] = x;
 			energy += (double)x * (double)x;
-			s->energy[i + 1] = energy;
+			sums[i + 1] = energy;
 		}
 		if (!(energy > 0.0) || !isfinite(energy)) { return estimate; }
 		estimate.level = (float)sqrt(energy / (double)n);
@@ -423,10 +420,8 @@ class PitchDetectors {
 		if (limit > s->maximumLag) { limit = s->maximumLag; }
 		if (limit <= s->minimumLag || estimate.level < s->minimumLevel) { return estimate; }
 		int head = n - limit - 2;
-		PitchDetectors.correlate(s, n, head);
-		bool found = s->reference == null;
-		int lag = found ? PitchDetectors.mpm(s, n, limit) : PitchDetectors.yin(s, head, limit, &found);
-		if (lag > 0) { PitchDetectors.refine(s, lag, found, &estimate); }
-		return estimate;
+		PitchDetectors.correlate(s, frame, n, head);
+		int lag = s->method == PITCH_MPM ? PitchDetectors.mpm(s, frame, sums, n, limit) : PitchDetectors.yin(s, frame, sums, head, limit);
+		return lag > 0 ? PitchDetectors.refine(s, frame, lag, estimate) : estimate;
 	}
 }

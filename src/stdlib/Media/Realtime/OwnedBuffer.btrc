@@ -16,15 +16,16 @@
 //! btrc objects, so allocating the object itself fails fast as every object
 //! does, while a failed backing allocation is reported through `status()`.
 //!
-//! Only `borrow` is `@realtime`; the copies and lookups are for control
-//! threads.
+//! Borrow an owner-bounded span for sample and record access. Borrow
+//! atomic cells individually. Allocate, prefault and close on a control
+//! thread after borrowers have stopped.
 //!
 //! @example
 //!     import Library.Media.Realtime.OwnedBuffer;
 //!
 //!     OwnedBuffer<float> gains = OwnedBuffer((size_t)2);
 //!     if (!gains.opened() || !gains.set((size_t)0, 0.5f) || !gains.set((size_t)1, 0.25f)) { return 1; }
-//!     float* shared = gains.borrow();
+//!     Span<const float> shared = gains.asConstSpan();
 //!     float total = shared[0] + shared[1];
 //!     if (total != 0.75f) { return 1; }
 
@@ -137,6 +138,7 @@ class OwnedBuffers {
 	/// @param storage the owner token
 	/// @param expectedValueSize the element size the caller reads
 	/// @returns the count, or 0 for a null token or a different element size
+	@realtime
 	class size_t count(struct OwnedBufferStorage* storage, size_t expectedValueSize) {
 		if (storage == null || expectedValueSize == (size_t)0 || storage->valueSize != expectedValueSize) {
 			return (size_t)0;
@@ -173,14 +175,42 @@ class OwnedBuffers {
 	/// @param output receives the address, or null on failure
 	/// @returns false for a null `output` or token, a different element size,
 	/// or an index past the end
+	@realtime
 	class bool tryPointerAt(struct OwnedBufferStorage* storage, size_t expectedValueSize, size_t index, void** output) {
 		if (output == null) { return false; }
 		*output = null;
-		if (storage == null || expectedValueSize == (size_t)0 || storage->valueSize != expectedValueSize || index >= storage->count) {
-			return false;
-		}
-		*output = storage->values + index * storage->valueSize;
-		return true;
+		if (storage == null) { return false; }
+		*output = OwnedBuffers.rangeAddress(*storage, expectedValueSize, index, (size_t)1);
+		return *output != null;
+	}
+
+	/// Borrow a nonempty range for a fixed-address ABI view. Use the typed
+	/// span methods for sample and record processing. Only the original
+	/// buffer owner may close the storage.
+	@realtime
+	class void* rangeAddress(struct OwnedBufferStorage storage, size_t width, size_t start, size_t count) {
+		if (storage.values == null || width == (size_t)0 || width != storage.valueSize ||
+			count == (size_t)0 || start >= storage.count || count > storage.count - start) { return null; }
+		return storage.values + start * width;
+	}
+
+	// Validate in elements, including the one-past-end empty range. The
+	// owner checked the byte product once, before allocating the buffer.
+	private class bool covers(struct OwnedBufferStorage* storage, size_t width, size_t start, size_t count) {
+		return storage != null && width != (size_t)0 && storage->valueSize == width &&
+			start <= storage->count && count <= storage->count - start;
+	}
+
+	private class Span<unsigned char> destination(struct OwnedBufferStorage* storage, size_t start, size_t bytes) {
+		size_t width = storage->valueSize;
+		Span<unsigned char> buffer = Span(storage->values, storage->count * width);
+		return buffer.sliceOrEmpty(start * width, bytes);
+	}
+
+	private class Span<const unsigned char> source(struct OwnedBufferStorage* storage, size_t start, size_t bytes) {
+		size_t width = storage->valueSize;
+		Span<const unsigned char> buffer = Span((const unsigned char*)storage->values, storage->count * width);
+		return buffer.sliceOrEmpty(start * width, bytes);
 	}
 
 	/// Copies elements into the buffer.
@@ -195,13 +225,12 @@ class OwnedBuffers {
 	/// the range is valid; false for a bad token or element size, a range
 	/// past the end, or a null `source`
 	class bool tryCopyFrom(struct OwnedBufferStorage* storage, size_t expectedValueSize, size_t destinationIndex, const void* source, size_t elementCount) {
-		if (storage == null || expectedValueSize == (size_t)0 || storage->valueSize != expectedValueSize || destinationIndex > storage->count || elementCount > storage->count - destinationIndex) {
-			return false;
-		}
+		if (!OwnedBuffers.covers(storage, expectedValueSize, destinationIndex, elementCount)) { return false; }
 		if (elementCount == (size_t)0) { return true; }
 		if (source == null) { return false; }
-		memmove(storage->values + destinationIndex * storage->valueSize, source, elementCount * storage->valueSize);
-		return true;
+		size_t bytes = elementCount * expectedValueSize;
+		Span<unsigned char> target = OwnedBuffers.destination(storage, destinationIndex, bytes);
+		return target.length == bytes && target.copyFrom(Span((const unsigned char*)source, bytes));
 	}
 
 	/// Copies elements out of the buffer.
@@ -216,13 +245,13 @@ class OwnedBuffers {
 	/// the range is valid; false for a bad token or element size, a range
 	/// past the end, or a null `output`
 	class bool tryCopyTo(struct OwnedBufferStorage* storage, size_t expectedValueSize, size_t sourceIndex, void* output, size_t elementCount) {
-		if (storage == null || expectedValueSize == (size_t)0 || storage->valueSize != expectedValueSize || sourceIndex > storage->count || elementCount > storage->count - sourceIndex) {
-			return false;
-		}
+		if (!OwnedBuffers.covers(storage, expectedValueSize, sourceIndex, elementCount)) { return false; }
 		if (elementCount == (size_t)0) { return true; }
 		if (output == null) { return false; }
-		memmove(output, storage->values + sourceIndex * storage->valueSize, elementCount * storage->valueSize);
-		return true;
+		size_t bytes = elementCount * expectedValueSize;
+		Span<const unsigned char> input = OwnedBuffers.source(storage, sourceIndex, bytes);
+		Span<unsigned char> target = Span((unsigned char*)output, bytes);
+		return input.length == bytes && target.copyFrom(input);
 	}
 
 	/// Copies elements from one buffer to another, or within one buffer.
@@ -237,12 +266,13 @@ class OwnedBuffers {
 	/// @returns false for a null token, a different element size, or a range
 	/// past the end of either buffer
 	class bool tryCopyBetween(struct OwnedBufferStorage* destination, size_t expectedValueSize, size_t destinationIndex, struct OwnedBufferStorage* source, size_t sourceIndex, size_t elementCount) {
-		if (destination == null || source == null || expectedValueSize == (size_t)0 || destination->valueSize != expectedValueSize || source->valueSize != expectedValueSize || destinationIndex > destination->count || elementCount > destination->count - destinationIndex || sourceIndex > source->count || elementCount > source->count - sourceIndex) {
-			return false;
-		}
+		if (!OwnedBuffers.covers(destination, expectedValueSize, destinationIndex, elementCount) ||
+			!OwnedBuffers.covers(source, expectedValueSize, sourceIndex, elementCount)) { return false; }
 		if (elementCount == (size_t)0) { return true; }
-		memmove(destination->values + destinationIndex * destination->valueSize, source->values + sourceIndex * source->valueSize, elementCount * expectedValueSize);
-		return true;
+		size_t bytes = elementCount * expectedValueSize;
+		Span<unsigned char> target = OwnedBuffers.destination(destination, destinationIndex, bytes);
+		Span<const unsigned char> input = OwnedBuffers.source(source, sourceIndex, bytes);
+		return input.length == bytes && target.length == bytes && target.copyFrom(input);
 	}
 
 	/// Frees a buffer and sets the caller's token to null.
@@ -278,8 +308,7 @@ class OwnedBuffers {
 ///     int source[3] = {7, 8, 9};
 ///     if (!frames.tryCopyFrom((size_t)1, source, (size_t)3) || frames.get((size_t)3) != 9) { return 1; }
 ///     if (frames.get((size_t)0) != 0 || frames.set((size_t)4, 1)) { return 1; }
-///     int last = 0;
-///     if (!frames.tryGet((size_t)2, &last) || last != 8) { return 1; }
+///     if (frames.asConstSpan().getOr((size_t)2, 0) != 8) { return 1; }
 ///     frames.close();
 ///     if (frames.length != (size_t)0 || frames.borrow() != null) { return 1; }
 class OwnedBuffer<T> {
@@ -322,17 +351,32 @@ class OwnedBuffer<T> {
 	/// access. It does not pin pages or prevent later eviction by the OS.
 	public void prefault() { OwnedBuffers.prefault(self._storage, sizeof(T)); }
 
+	/// Borrow the elements of an open token for one callback. A closed
+	/// token or mismatched element size gives an empty span.
+	@realtime
+	public class Span<T> span(struct OwnedBufferStorage* storage) {
+		if (storage == null || storage->values == null || storage->valueSize != sizeof(T)) {
+			return Span((T*)null, (size_t)0);
+		}
+		return Span((T*)storage->values, storage->count);
+	}
+
+	/// Read through a pinned token without transferring ownership.
+	@realtime
+	public class Span<const T> constSpan(struct OwnedBufferStorage* storage) {
+		if (storage == null || storage->values == null || storage->valueSize != sizeof(T)) {
+			return Span((const T*)null, (size_t)0);
+		}
+		return Span((const T*)storage->values, storage->count);
+	}
+
 	/// Returns a mutable zero-copy view of the buffer's elements.
 	///
 	/// The view borrows this buffer's storage and stays valid until the buffer
 	/// is closed or released. Returns an empty span when the buffer is closed.
 	///
 	/// @returns a mutable span over all elements, or an empty span when closed
-	public Span<T> asSpan() {
-		T* ptr = self.borrow();
-		if (ptr == null) { return Span((T*)null, (size_t)0); }
-		return Span(ptr, self.length);
-	}
+	public Span<T> asSpan() { return OwnedBuffer<T>.span(self._storage); }
 
 	/// Returns a read-only zero-copy view of the buffer's elements.
 	///
@@ -340,11 +384,7 @@ class OwnedBuffer<T> {
 	/// is closed or released. Returns an empty span when the buffer is closed.
 	///
 	/// @returns a read-only span over all elements, or an empty span when closed
-	public Span<const T> asConstSpan() {
-		T* ptr = self.borrow();
-		if (ptr == null) { return Span((const T*)null, (size_t)0); }
-		return Span((const T*)ptr, self.length);
-	}
+	public Span<const T> asConstSpan() { return OwnedBuffer<T>.constSpan(self._storage); }
 
 	/// Finds the address of one element.
 	///
@@ -352,6 +392,13 @@ class OwnedBuffer<T> {
 	/// @param output receives the address, or null on failure
 	/// @returns false for an index past the end or a buffer that is not open
 	public bool tryPointerAt(size_t index, T** output) { return OwnedBuffers.tryPointerAt(self._storage, sizeof(T), index, (void**)output); }
+
+	/// Borrow the first element of a nonempty range for a pinned ABI
+	/// view. A closed buffer or a range outside the owner returns null.
+	public T* rangeAddress(size_t index, size_t count) {
+		if (self._storage == null) { return null; }
+		return (T*)OwnedBuffers.rangeAddress(*self._storage, sizeof(T), index, count);
+	}
 
 	/// Copies one element out.
 	///
@@ -376,8 +423,9 @@ class OwnedBuffer<T> {
 	/// @throws "OwnedBuffer index out of bounds" for an index past the end or
 	/// a buffer that is not open
 	public T get(size_t index) {
-		if (self._storage == null || index >= self._storage->count) { throw "OwnedBuffer index out of bounds"; }
-		return ((T*)self._storage->values)[index];
+		Span<const T> elements = self.asConstSpan();
+		if (index >= elements.length) { throw "OwnedBuffer index out of bounds"; }
+		return elements[index];
 	}
 
 	/// Writes one element.
@@ -385,7 +433,7 @@ class OwnedBuffer<T> {
 	/// @param index the element, from 0
 	/// @param value the new value
 	/// @returns false for an index past the end or a buffer that is not open
-	public bool set(size_t index, T value) { return self.trySet(index, &value); }
+	public bool set(size_t index, T value) { return self.asSpan().trySet(index, value); }
 
 	/// Copies elements in from memory, such as a C array.
 	///
@@ -438,11 +486,9 @@ class OwnedBuffer<T> {
 	public void __del__() { self.close(); }
 }
 
-/* Atomic owners may only be initialized and accessed through their stable raw
- * borrow. There is intentionally no get/set/copy surface on this class. */
 /// A fixed-size buffer of `Atomic<T>` cells whose storage never moves.
 ///
-/// The cells are reached only through `borrow`; there is no get, set or copy,
+/// Borrow cells individually or in bulk. There is no get, set or copy,
 /// because copying an atomic is not an atomic operation. The storage starts
 /// as zero bytes: give each cell its value with `init` before threads share
 /// it. The buffer frees its storage on `close` or when it is released.
@@ -489,6 +535,14 @@ class AtomicBuffer<T> {
 	///
 	/// @returns the cells, or null when the buffer is not open
 	public Atomic<T>* borrow() { return (Atomic<T>*)OwnedBuffers.borrow(self._storage, sizeof(Atomic<T>)); }
+
+	/// Borrow one stable atomic cell. No operation copies a cell by value.
+	/// Invalid tokens, element widths and indices return null.
+	@realtime
+	public class Atomic<T>* cell(struct OwnedBufferStorage* storage, size_t index) {
+		if (storage == null) { return null; }
+		return (Atomic<T>*)OwnedBuffers.rangeAddress(*storage, sizeof(Atomic<T>), index, (size_t)1);
+	}
 
 	/// Frees the cells; later calls do nothing.
 	///

@@ -1,0 +1,1514 @@
+//! POSIX ERE and BRE bytecode compiler and matcher for the Windows overlay.
+//! Offsets count bytes in the C locale. The three entry points belong to regex.h.
+
+@noThrow void* malloc(size_t bytes);
+@noThrow void* calloc(size_t count, size_t width);
+@noThrow void* realloc(void* memory, size_t bytes);
+@noThrow void free(void* memory);
+@noThrow void* memset(void* destination, int value, size_t bytes);
+@noThrow void* memcpy(void* destination, const void* source, size_t bytes);
+@noThrow unsigned int win_fold(unsigned int b);
+@noThrow bool win_word(unsigned int b);
+@noThrow void win_set_add(struct win_byte_set* set, unsigned int b);
+@noThrow bool win_set_has(const struct win_byte_set* set, unsigned int b);
+@noThrow void win_set_finish(struct win_byte_set* set, int fold, int negate);
+@noThrow bool win_set_class(struct win_byte_set* set, const unsigned char* name, size_t len);
+@noThrow int win_parse_list(const unsigned char** after, struct win_byte_set* set, int shell, int fold);
+
+enum {
+	win_rx_byte,
+	win_rx_assert,
+	win_rx_ref,
+	win_rx_split,
+	win_rx_jump,
+	win_rx_open,
+	win_rx_close,
+	win_rx_mark,
+	win_rx_rank,
+	win_rx_accept,
+	win_rx_group,
+	win_rx_choice,
+	win_rx_repeat
+};
+
+enum {
+	win_rx_bol,
+	win_rx_eol,
+	win_rx_bow,
+	win_rx_eow,
+	win_rx_word_boundary,
+	win_rx_nonboundary
+};
+
+enum {
+	win_rx_max_nodes = 262144,
+	win_rx_max_code = 262144,
+	win_rx_max_depth = 256,
+	win_rx_dup_max = 255
+};
+
+struct win_rx_node {
+	int op;
+	int arg;
+	int child;
+	int next;
+	int min;
+	int max;
+	int tag;
+	int has_group;
+	int seq_has_group;
+	int compiled;
+	int entry;
+	int exit;
+	int arm_entry;
+	int arm_exit;
+	struct win_byte_set bytes;
+};
+
+struct win_rx_inst {
+	int op;
+	int arg;
+	int target;
+};
+
+struct win_rx_program {
+	struct win_rx_node* nodes;
+	struct win_rx_inst* code;
+	int node_count;
+	int code_count;
+	int code_capacity;
+	int root;
+	int flags;
+	int references;
+	int capture_count;
+	int tag_count;
+	int* group_tags;
+	unsigned char* maximize;
+};
+
+struct win_rx_parser {
+	struct win_rx_program* program;
+	const unsigned char* p;
+	int nodes;
+	int capacity;
+	int groups;
+	int closed_groups;
+	int error;
+};
+
+@noThrow
+int win_rx_new(struct win_rx_parser* parser, int op) {
+	if (parser->error) return 0;
+	if (parser->nodes + 1 >= parser->capacity) {
+		if (parser->capacity >= win_rx_max_nodes) {
+			parser->error = win_REG_ESPACE;
+			return 0;
+		}
+		int n = parser->capacity ? parser->capacity * 2 : 32;
+		if (n > win_rx_max_nodes) n = win_rx_max_nodes;
+		struct win_rx_node* next = (struct win_rx_node*)realloc(parser->program->nodes, (size_t)n * sizeof(struct win_rx_node));
+		if (!next) {
+			parser->error = win_REG_ESPACE;
+			return 0;
+		}
+		parser->program->nodes = next;
+		parser->capacity = n;
+	}
+	int i = ++parser->nodes;
+	memset(&parser->program->nodes[i], 0, sizeof(struct win_rx_node));
+	parser->program->nodes[i].op = op;
+	return i;
+}
+
+// BRE escapes parentheses, intervals, and the GNU operators +, ? and |.
+@noThrow
+int win_rx_token(const struct win_rx_parser* parser, unsigned char c) {
+	if (parser->program->flags & win_REG_EXTENDED) return *parser->p == c ? 1 : 0;
+	return parser->p[0] == '\\' && parser->p[1] == c ? 2 : 0;
+}
+
+@noThrow
+int win_rx_hex(unsigned char c) {
+	if (c >= '0' && c <= '9') return c - '0';
+	unsigned int lower = win_fold(c);
+	return lower >= 'a' && lower <= 'f' ? (int)lower - 'a' + 10 : -1;
+}
+
+@noThrow
+int win_rx_count(struct win_rx_parser* parser) {
+	int count = 0;
+	if (*parser->p < '0' || *parser->p > '9') return -1;
+	while (*parser->p >= '0' && *parser->p <= '9') {
+		count = 10 * count + (*parser->p++ - '0');
+		if (count > win_rx_dup_max) {
+			parser->error = win_REG_BADBR;
+			return -1;
+		}
+	}
+	return count;
+}
+
+@noThrow
+int win_rx_atom(struct win_rx_parser* parser, bool first) {
+	bool extended = (parser->program->flags & win_REG_EXTENDED) != 0;
+	int fold = parser->program->flags & win_REG_ICASE;
+	int n = win_rx_new(parser, win_rx_byte);
+	if (!n) return 0;
+	if ((extended && *parser->p == '*') || win_rx_token(parser, '+') != 0 ||
+	    win_rx_token(parser, '?') != 0 || win_rx_token(parser, '{') != 0) {
+		parser->error = win_REG_BADRPT;
+		return 0;
+	}
+	if (!extended && win_rx_token(parser, ')') != 0) {
+		parser->error = win_REG_EPAREN;
+		return 0;
+	}
+	unsigned int c = *parser->p++;
+	struct win_rx_node* node = &parser->program->nodes[n];
+	if (c == '[') {
+		bool negate = *parser->p == '^';
+		int err = win_parse_list(&parser->p, &node->bytes, 0, fold);
+		int errors[5] = {0, win_REG_EBRACK, win_REG_ERANGE, win_REG_ECTYPE, win_REG_ECOLLATE};
+		parser->error = errors[err];
+		if (negate && (parser->program->flags & win_REG_NEWLINE) != 0)
+			node->bytes.bits['\n' / 8] &= (unsigned char)~(1u << ('\n' % 8));
+		return n;
+	}
+	if (c == '.') {
+		memset(&node->bytes, 255, sizeof(struct win_byte_set));
+		if (parser->program->flags & win_REG_NEWLINE)
+			node->bytes.bits['\n' / 8] &= (unsigned char)~(1u << ('\n' % 8));
+		return n;
+	}
+	if ((c == '^' && (extended || first)) ||
+	    (c == '$' && (extended || !*parser->p || win_rx_token(parser, ')') != 0 || win_rx_token(parser, '|') != 0))) {
+		node->op = win_rx_assert;
+		node->arg = c == '^' ? win_rx_bol : win_rx_eol;
+		return n;
+	}
+	if (c == '\\') {
+		c = *parser->p;
+		if (!c) {
+			parser->error = win_REG_EESCAPE;
+			return 0;
+		}
+		++parser->p;
+		if (!extended && c >= '1' && c <= '9') {
+			int reference = (int)c - '0';
+			if (!(parser->closed_groups & (1 << reference))) {
+				parser->error = win_REG_ESUBREG;
+				return 0;
+			}
+			node->op = win_rx_ref;
+			node->arg = reference;
+			parser->program->references |= 1 << reference;
+			return n;
+		}
+		if (c == '<' || c == '>' || c == 'b' || c == 'B') {
+			node->op = win_rx_assert;
+			node->arg = c == '<' ? win_rx_bow : c == '>' ? win_rx_eow :
+				c == 'b' ? win_rx_word_boundary : win_rx_nonboundary;
+			return n;
+		}
+		unsigned int lower = win_fold(c);
+		if (lower == 'd' || lower == 's' || lower == 'w') {
+			unsigned char digit[5] = {'d', 'i', 'g', 'i', 't'};
+			unsigned char space[5] = {'s', 'p', 'a', 'c', 'e'};
+			unsigned char alnum[5] = {'a', 'l', 'n', 'u', 'm'};
+			const unsigned char* name = lower == 'd' ? digit : lower == 's' ? space : alnum;
+			win_set_class(&node->bytes, name, 5);
+			if (lower == 'w') win_set_add(&node->bytes, '_');
+			win_set_finish(&node->bytes, fold, (int)(c != lower));
+			if (c != lower && (parser->program->flags & win_REG_NEWLINE) != 0)
+				node->bytes.bits['\n' / 8] &= (unsigned char)~(1u << ('\n' % 8));
+			return n;
+		}
+		if (c == 'x') {
+			// Hex escapes specify exact bytes even under REG_ICASE.
+			fold = 0;
+			bool braces = *parser->p == '{';
+			if (braces) ++parser->p;
+			c = 0;
+			int count = 0;
+			while (count < (braces ? 8 : 2) && c <= 0x10ffffU) {
+				int digit = win_rx_hex(*parser->p);
+				if (digit < 0) { break; }
+				c = c * 16 + (unsigned int)digit;
+				++parser->p;
+				++count;
+			}
+			if (braces) {
+				if (*parser->p != '}') {
+					parser->error = win_REG_EBRACE;
+					return 0;
+				}
+				++parser->p;
+			}
+		} else {
+			switch (c) {
+			case 'a': c = '\a'; break;
+			case 'e': c = 27; break;
+			case 'f': c = '\f'; break;
+			case 'n': c = '\n'; break;
+			case 'r': c = '\r'; break;
+			case 't': c = '\t'; break;
+			}
+		}
+	}
+	if (c <= 255) win_set_add(&node->bytes, c);
+	win_set_finish(&node->bytes, fold, 0);
+	return n;
+}
+
+@noThrow
+int win_rx_quantify(struct win_rx_parser* parser, int atom, int depth) {
+	int nested = 0;
+	while (!parser->error) {
+		int min;
+		int max;
+		int token;
+		if (*parser->p == '*' && !(parser->program->flags & win_REG_EXTENDED) &&
+		    parser->program->nodes[atom].op == win_rx_assert &&
+		    parser->program->nodes[atom].arg == win_rx_bol) break;
+		if (*parser->p == '*') {
+			min = 0;
+			max = -1;
+			++parser->p;
+		} else if ((token = win_rx_token(parser, '+')) != 0) {
+			min = 1;
+			max = -1;
+			parser->p = parser->p + token;
+		} else if ((token = win_rx_token(parser, '?')) != 0) {
+			min = 0;
+			max = 1;
+			parser->p = parser->p + token;
+		} else if ((token = win_rx_token(parser, '{')) != 0) {
+			parser->p = parser->p + token;
+			if (!*parser->p) {
+				parser->error = win_REG_EBRACE;
+				break;
+			}
+			min = win_rx_count(parser);
+			if (min < 0) {
+				if (!parser->error) parser->error = win_REG_BADBR;
+				break;
+			}
+			max = min;
+			if (*parser->p == ',') {
+				++parser->p;
+				if (!*parser->p) {
+					parser->error = win_REG_EBRACE;
+					break;
+				}
+				if (win_rx_token(parser, '}')) {
+					max = -1;
+				} else {
+					max = win_rx_count(parser);
+					if (max < 0) {
+						if (!parser->error) parser->error = win_REG_BADBR;
+						break;
+					}
+				}
+			}
+			token = win_rx_token(parser, '}');
+			if (!token) {
+				parser->error = !*parser->p ? win_REG_EBRACE : win_REG_BADBR;
+				break;
+			}
+			if (max >= 0 && min > max) {
+				parser->error = win_REG_BADBR;
+				break;
+			}
+			parser->p = parser->p + token;
+		} else {
+			break;
+		}
+		if (++nested + depth > win_rx_max_depth) {
+			parser->error = win_REG_ESPACE;
+			break;
+		}
+		int index = win_rx_new(parser, win_rx_repeat);
+		if (!index) break;
+		struct win_rx_node* r = &parser->program->nodes[index];
+		r->child = atom;
+		r->min = min;
+		r->max = max;
+		atom = index;
+	}
+	return atom;
+}
+
+// A frame holds the unfinished sequence and the alternatives of one
+// parenthesis level. A flat expression never grows the stack.
+struct win_rx_expression {
+	int group;
+	int first;
+	int tail;
+	int choice;
+	int arm;
+};
+
+@noThrow
+int win_rx_parse(struct win_rx_parser* parser) {
+	struct win_rx_expression frames[win_rx_max_depth + 1];
+	int depth = 0;
+	struct win_rx_expression empty = {};
+	frames[0] = empty;
+	while (!parser->error) {
+		struct win_rx_expression* frame = &frames[depth];
+		int separator = win_rx_token(parser, '|');
+		if (separator) {
+			parser->p = parser->p + separator;
+			if (!frame->choice) {
+				frame->choice = win_rx_new(parser, win_rx_choice);
+				if (!frame->choice) { break; }
+				frame->arm = frame->choice;
+			}
+			int next = win_rx_new(parser, win_rx_choice);
+			if (!next) { break; }
+			parser->program->nodes[frame->arm].child = frame->first;
+			parser->program->nodes[frame->arm].arg = next;
+			frame->arm = next;
+			frame->first = 0;
+			frame->tail = 0;
+			continue;
+		}
+		int atom = 0;
+		int close = depth > 0 ? win_rx_token(parser, ')') : 0;
+		if (*parser->p == 0 || close != 0) {
+			int body = frame->first;
+			if (frame->choice) {
+				parser->program->nodes[frame->arm].child = body;
+				body = frame->choice;
+			}
+			if (!depth) { return body; }
+			if (!close) { parser->error = win_REG_EPAREN; break; }
+			parser->p = parser->p + close;
+			atom = frame->group;
+			struct win_rx_node* group = &parser->program->nodes[atom];
+			group->child = body;
+			group->max = parser->groups;
+			if (group->arg <= 9) { parser->closed_groups |= 1 << group->arg; }
+			depth--;
+			frame = &frames[depth];
+		} else {
+			int opening = win_rx_token(parser, '(');
+			if (opening) {
+				if (depth >= win_rx_max_depth) { parser->error = win_REG_ESPACE; break; }
+				parser->p = parser->p + opening;
+				int group = win_rx_new(parser, win_rx_group);
+				if (!group) { break; }
+				parser->groups++;
+				parser->program->nodes[group].arg = parser->groups;
+				depth++;
+				frames[depth] = empty;
+				frames[depth].group = group;
+				continue;
+			}
+			atom = win_rx_atom(parser, frame->first == 0);
+		}
+		atom = win_rx_quantify(parser, atom, depth);
+		if (parser->error) { break; }
+		if (frame->tail) { parser->program->nodes[frame->tail].next = atom; }
+		else { frame->first = atom; }
+		frame->tail = atom;
+	}
+	return 0;
+}
+
+@noThrow
+int win_rx_emit(struct win_rx_parser* p, int op, int arg, int target) {
+	if (p->error) return -1;
+	struct win_rx_program* rx = p->program;
+	if (rx->code_count == rx->code_capacity) {
+		if (rx->code_capacity >= win_rx_max_code) {
+			p->error = win_REG_ESPACE;
+			return -1;
+		}
+		int capacity = rx->code_capacity ? rx->code_capacity * 2 : 32;
+		if (capacity > win_rx_max_code) capacity = win_rx_max_code;
+		struct win_rx_inst* code = (struct win_rx_inst*)realloc(rx->code, (size_t)capacity * sizeof(struct win_rx_inst));
+		if (!code) {
+			p->error = win_REG_ESPACE;
+			return -1;
+		}
+		rx->code = code;
+		rx->code_capacity = capacity;
+	}
+	int pc = rx->code_count++;
+	struct win_rx_inst instruction = {op, arg, target};
+	rx->code[pc] = instruction;
+	return pc;
+}
+
+// Visit a sequence once, assigning tags in preorder. On the way back,
+// mark the prefix ending at its last capture. This skips dead suffixes
+// during extraction, even when an alternative or repetition contains them.
+struct win_rx_walk {
+	int first;
+	int current;
+	int lastGroup;
+	int arm;
+};
+
+@noThrow
+void win_rx_prepare(struct win_rx_parser* p, int root) {
+	struct win_rx_program* rx = p->program;
+	struct win_rx_walk stack[win_rx_max_depth + 1];
+	struct win_rx_walk initial = {root, root, 0, 0};
+	stack[0] = initial;
+	int depth = 0;
+	while (depth >= 0) {
+		struct win_rx_walk* frame = &stack[depth];
+		int n = frame->current;
+		if (!n) {
+			if (frame->lastGroup) {
+				for (int i = frame->first; i != 0; i = rx->nodes[i].next) {
+					rx->nodes[i].seq_has_group = 1;
+					if (i == frame->lastGroup) { break; }
+				}
+			}
+			depth--;
+			continue;
+		}
+		struct win_rx_node* node = &rx->nodes[n];
+		if (frame->arm) {
+			struct win_rx_node* arm = &rx->nodes[frame->arm];
+			if (arm->child != 0 && rx->nodes[arm->child].seq_has_group != 0 &&
+					(node->op != win_rx_repeat || node->max != 0)) {
+				node->has_group = 1;
+			}
+			frame->arm = node->op == win_rx_choice ? arm->arg : 0;
+		} else if (node->op == win_rx_group) {
+			rx->group_tags[node->arg] = rx->tag_count;
+			rx->maximize[rx->tag_count++] = 0;
+			rx->maximize[rx->tag_count++] = 1;
+			node->has_group = 1;
+			frame->arm = n;
+		} else if (node->op == win_rx_repeat || node->op == win_rx_choice) {
+			node->tag = rx->tag_count;
+			rx->maximize[rx->tag_count++] = 1;
+			if (node->op == win_rx_choice) { rx->maximize[rx->tag_count++] = 0; }
+			frame->arm = n;
+		}
+		if (frame->arm) {
+			if (depth == win_rx_max_depth) { p->error = win_REG_ESPACE; return; }
+			int child = rx->nodes[frame->arm].child;
+			struct win_rx_walk body = {child, child, 0, 0};
+			depth++;
+			stack[depth] = body;
+		} else {
+			if (node->has_group) { frame->lastGroup = n; }
+			frame->current = node->next;
+		}
+	}
+}
+
+// A repeat emits its required copies, then optional copies or one loop.
+// Alternatives share the same chain of exits, linked through jump targets.
+struct win_rx_emit_frame {
+	int node;
+	int arm;
+	int split;
+	int exits;
+	int count;
+	int start;
+};
+
+@noThrow
+void win_rx_patch(struct win_rx_program* rx, int exits) {
+	while (exits >= 0) {
+		int next = rx->code[exits].target;
+		rx->code[exits].target = rx->code_count;
+		exits = next;
+	}
+}
+
+@noThrow
+void win_rx_compile_nodes(struct win_rx_parser* p, int root) {
+	struct win_rx_program* rx = p->program;
+	struct win_rx_emit_frame frames[win_rx_max_depth + 1];
+	struct win_rx_emit_frame empty = {};
+	frames[0] = empty;
+	frames[0].node = root;
+	int depth = 0;
+	while (depth >= 0 && !p->error) {
+		struct win_rx_emit_frame* frame = &frames[depth];
+		int n = frame->node;
+		if (!n) { depth--; continue; }
+		struct win_rx_node* node = &rx->nodes[n];
+		if (!frame->count) {
+			frame->start = rx->code_count;
+			frame->exits = -1;
+		}
+		int child = -1;
+		switch (node->op) {
+		case win_rx_group:
+			if (!frame->count) {
+				win_rx_emit(p, win_rx_open, node->arg, node->max);
+				child = node->child;
+			} else {
+				win_rx_emit(p, win_rx_close, node->arg, 0);
+			}
+			break;
+		case win_rx_choice:
+			if (!frame->count) {
+				frame->arm = n;
+			} else {
+				struct win_rx_node* prior = &rx->nodes[frame->arm];
+				if (!node->compiled) { prior->arm_exit = rx->code_count; }
+				win_rx_emit(p, win_rx_mark, node->tag, 0);
+				win_rx_emit(p, win_rx_rank, node->tag + 1, frame->count - 1);
+				if (frame->split >= 0) {
+					frame->exits = win_rx_emit(p, win_rx_jump, 0, frame->exits);
+					rx->code[frame->split].target = rx->code_count;
+				}
+				frame->arm = prior->arg;
+			}
+			if (frame->arm) {
+				struct win_rx_node* arm = &rx->nodes[frame->arm];
+				frame->split = arm->arg ? win_rx_emit(p, win_rx_split, 0, 0) : -1;
+				if (!node->compiled) { arm->arm_entry = rx->code_count; }
+				child = arm->child;
+			} else {
+				win_rx_patch(rx, frame->exits);
+			}
+			break;
+		case win_rx_repeat:
+			if (!node->max) { break; }
+			if (frame->count < node->min) {
+				child = node->child;
+			} else if (frame->count < node->max || (node->max < 0 && frame->count == node->min)) {
+				frame->exits = win_rx_emit(p, win_rx_split, 0, frame->exits);
+				child = node->child;
+			} else {
+				if (node->max < 0) { win_rx_emit(p, win_rx_jump, 0, frame->exits); }
+				win_rx_patch(rx, frame->exits);
+				win_rx_emit(p, win_rx_mark, node->tag, 0);
+			}
+			break;
+		default:
+			win_rx_emit(p, node->op, node->op == win_rx_byte ? n : node->arg, 0);
+			break;
+		}
+		if (child >= 0) {
+			frame->count++;
+			depth++;
+			frames[depth] = empty;
+			frames[depth].node = child;
+			continue;
+		}
+		if (!node->compiled) {
+			node->compiled = 1;
+			node->entry = frame->start;
+			node->exit = rx->code_count;
+		}
+		frame->node = node->next;
+		frame->count = 0;
+	}
+}
+
+@noThrow
+void win_rx_free(struct win_rx_program* rx) {
+	if (!rx) return;
+	free(rx->group_tags);
+	free(rx->maximize);
+	free(rx->code);
+	free(rx->nodes);
+	free(rx);
+}
+
+@noThrow
+int win_rx_compile(struct win_rx_program** result, size_t* nsub, const char* pattern, int flags) {
+	*result = null;
+	*nsub = 0;
+	if (!pattern) return win_REG_BADPAT;
+	struct win_rx_program* rx = (struct win_rx_program*)calloc(1, sizeof(struct win_rx_program));
+	if (!rx) return win_REG_ESPACE;
+	rx->flags = flags;
+	struct win_rx_parser parser = {rx, (const unsigned char*)pattern, 0, 0, 0, 0, 0};
+	int root = win_rx_parse(&parser);
+	if (!parser.error && *parser.p != 0) parser.error = win_REG_BADPAT;
+	if (!parser.error) {
+		rx->root = root;
+		rx->node_count = parser.nodes;
+		rx->capture_count = parser.groups;
+		rx->group_tags = (int*)calloc((size_t)(parser.groups + 1), sizeof(int));
+		rx->maximize = (unsigned char*)calloc((size_t)(parser.nodes * 2 + 2), 1);
+		if (!rx->group_tags || !rx->maximize) parser.error = win_REG_ESPACE;
+	}
+	if (!parser.error) win_rx_prepare(&parser, root);
+	if (!parser.error) win_rx_compile_nodes(&parser, root);
+	if (!parser.error) win_rx_emit(&parser, win_rx_accept, 0, 0);
+	if (parser.error) {
+		win_rx_free(rx);
+		return parser.error;
+	}
+	*result = rx;
+	*nsub = (size_t)rx->capture_count;
+	return 0;
+}
+
+enum {
+	win_rx_stack_code = 256,
+	win_rx_live_limit = 16777216,
+	win_rx_frontier_limit = 16777216,
+	win_rx_total_work = 16000000
+};
+
+@noThrow
+bool win_rx_boundary_ok(int assertion, const unsigned char* s, int64_t pos, int flags, int execflags) {
+	unsigned char c = s[pos];
+	unsigned char prev = pos ? s[pos - 1] : 0;
+	bool word = win_word(c);
+	bool previous = win_word(prev);
+	switch (assertion) {
+	case win_rx_bol: return (!pos && !(execflags & win_REG_NOTBOL)) || ((flags & win_REG_NEWLINE) != 0 && prev == '\n');
+	case win_rx_eol: return (!c && !(execflags & win_REG_NOTEOL)) || ((flags & win_REG_NEWLINE) != 0 && c == '\n');
+	case win_rx_bow: return word && !previous;
+	case win_rx_eow: return !word && previous;
+	case win_rx_word_boundary: return word != previous;
+	}
+	return word == previous;
+}
+
+// Ordered origins keep the earliest start for each instruction at each byte.
+
+@noThrow
+void win_rx_close_span(const struct win_rx_program* rx, const unsigned char* s, int64_t pos,
+		int eflags, int root, int64_t origin, int64_t* now_start,
+		int* closed_list, int* closed_count, unsigned char* closed_seen,
+		int64_t* first, int64_t* last) {
+	int qhead = *closed_count;
+	closed_seen[root] = 1;
+	now_start[root] = origin;
+	closed_list[(*closed_count)++] = root;
+	while (qhead < *closed_count) {
+		int pc = closed_list[qhead++];
+		struct win_rx_inst instruction = rx->code[pc];
+		int d1 = -1;
+		int d2 = -1;
+		switch (instruction.op) {
+		case win_rx_byte:
+			continue;
+		case win_rx_assert:
+			if (!win_rx_boundary_ok(instruction.arg, s, pos, rx->flags, eflags)) continue;
+			d1 = pc + 1;
+			break;
+		case win_rx_split:
+			d1 = pc + 1;
+			d2 = instruction.target;
+			break;
+		case win_rx_jump:
+			d1 = instruction.target;
+			break;
+		case win_rx_open:
+		case win_rx_close:
+		case win_rx_mark:
+		case win_rx_rank:
+			d1 = pc + 1;
+			break;
+		case win_rx_accept:
+			if (*first < 0 || origin < *first || (origin == *first && pos > *last)) {
+				*first = origin;
+				*last = pos;
+			}
+			continue;
+		default:
+			continue;
+		}
+		if (d1 >= 0 && !closed_seen[d1]) {
+			closed_seen[d1] = 1;
+			now_start[d1] = origin;
+			closed_list[(*closed_count)++] = d1;
+		}
+		if (d2 >= 0 && !closed_seen[d2]) {
+			closed_seen[d2] = 1;
+			now_start[d2] = origin;
+			closed_list[(*closed_count)++] = d2;
+		}
+	}
+}
+
+@noThrow
+int win_rx_find_span(const struct win_rx_program* rx, const unsigned char* s, int eflags,
+		bool want_span, int64_t* out_first, int64_t* out_last) {
+	int m = rx->code_count;
+	int64_t stack_starts[2 * win_rx_stack_code];
+	int stack_lists[3 * win_rx_stack_code];
+	unsigned char stack_seen[win_rx_stack_code];
+	int64_t* starts = stack_starts;
+	int* lists = stack_lists;
+	unsigned char* closed_seen = stack_seen;
+	void* heap = null;
+	if (m > win_rx_stack_code) {
+		size_t sz_starts = (size_t)(2 * m) * sizeof(int64_t);
+		size_t sz_lists = (size_t)(3 * m) * sizeof(int);
+		size_t sz_seen = (size_t)m;
+		heap = malloc(sz_starts + sz_lists + sz_seen);
+		if (!heap) return win_REG_ESPACE;
+		starts = (int64_t*)heap;
+		lists = (int*)((unsigned char*)heap + sz_starts);
+		closed_seen = (unsigned char*)heap + sz_starts + sz_lists;
+	}
+	int64_t* now_start = starts;
+	int64_t* next_start = starts + m;
+	int* now_list = lists;
+	int* next_list = lists + m;
+	int* closed_list = lists + 2 * m;
+	for (int i = 0; i < m; ++i) {
+		now_start[i] = next_start[i] = -1;
+		closed_seen[i] = 0;
+	}
+	int now_count = 0;
+	int64_t first = -1;
+	int64_t last = -1;
+	for (int64_t pos = 0;; ++pos) {
+		int closed_count = 0;
+		for (int idx = 0; idx < now_count; ++idx) {
+			int root = now_list[idx];
+			if (closed_seen[root]) continue;
+			int64_t origin = now_start[root];
+			if (first >= 0 && origin > first) break;
+			win_rx_close_span(rx, s, pos, eflags, root, origin, now_start,
+				closed_list, &closed_count, closed_seen, &first, &last);
+		}
+		if (first < 0 && !closed_seen[0]) {
+			win_rx_close_span(rx, s, pos, eflags, 0, pos, now_start,
+				closed_list, &closed_count, closed_seen, &first, &last);
+		}
+		if ((first >= 0 && !want_span) || !s[pos]) break;
+		int next_count = 0;
+		unsigned char symbol = s[pos];
+		for (int idx = 0; idx < closed_count; ++idx) {
+			int pc = closed_list[idx];
+			int64_t origin = now_start[pc];
+			if (first >= 0 && origin > first) break;
+			struct win_rx_inst instruction = rx->code[pc];
+			if (instruction.op == win_rx_byte && win_set_has(&rx->nodes[instruction.arg].bytes, symbol)) {
+				int dst = pc + 1;
+				if (next_start[dst] < 0) {
+					next_start[dst] = origin;
+					next_list[next_count++] = dst;
+				}
+			}
+		}
+		for (int idx = 0; idx < closed_count; ++idx) {
+			int pc = closed_list[idx];
+			closed_seen[pc] = 0;
+			now_start[pc] = -1;
+		}
+		for (int idx = 0; idx < now_count; ++idx) now_start[now_list[idx]] = -1;
+		if (first >= 0 && next_count == 0) break;
+		int64_t* swap_s = now_start;
+		now_start = next_start;
+		next_start = swap_s;
+		int* swap_l = now_list;
+		now_list = next_list;
+		next_list = swap_l;
+		now_count = next_count;
+	}
+	free(heap);
+	if (first < 0) return win_REG_NOMATCH;
+	*out_first = first;
+	*out_last = last;
+	return 0;
+}
+
+// Recover captures inside the winning span by pruning unreachable suffixes.
+
+@noThrow
+struct win_regmatch_t win_rx_match(int64_t start, int64_t end) {
+	struct win_regmatch_t result = {start, end};
+	return result;
+}
+
+struct win_rx_extract_ctx {
+	const struct win_rx_program* rx;
+	const unsigned char* s;
+	int eflags;
+	struct win_regmatch_t* groups;
+	int* rev_head;
+	int* rev_from;
+	int* queue;
+	int* now_list;
+	int* next_list;
+	unsigned int* seen;
+	unsigned int gen;
+};
+
+struct win_rx_span_task {
+	int node;
+	int64_t start;
+	int64_t end;
+};
+
+@noThrow
+struct win_rx_span_task win_rx_task(int node, int64_t start, int64_t end) {
+	struct win_rx_span_task task = {node, start, end};
+	return task;
+}
+
+@noThrow
+unsigned int win_rx_next_gen(struct win_rx_extract_ctx* ctx) {
+	if (++ctx->gen == 0) {
+		memset(ctx->seen, 0, (size_t)ctx->rx->code_count * sizeof(unsigned int));
+		ctx->gen = 1;
+	}
+	return ctx->gen;
+}
+
+@noThrow
+bool win_rx_bit_get(const unsigned char* bits, size_t row, size_t col, size_t width) {
+	if (bits == null) { return true; }
+	unsigned int idx = (unsigned int)(row * width + col);
+	return ((bits[idx / 8u] >> (idx % 8u)) & 1) != 0;
+}
+
+@noThrow
+void win_rx_bit_set(unsigned char* bits, size_t row, size_t col, size_t width) {
+	unsigned int idx = (unsigned int)(row * width + col);
+	bits[idx / 8] |= (unsigned char)(1u << (idx % 8));
+}
+
+@noThrow
+int win_rx_backward(struct win_rx_extract_ctx* ctx, int lo, int hi, int64_t i, int64_t j,
+		unsigned char** out_bits) {
+	*out_bits = null;
+	const struct win_rx_program* rx = ctx->rx;
+	size_t width = (size_t)(hi - lo + 1);
+	size_t rows = (size_t)(j - i + 1);
+	size_t max_bits = (size_t)(win_rx_live_limit * 8);
+	if (rows > max_bits || (uint64_t)rows * (uint64_t)width > (uint64_t)max_bits) return win_REG_ESPACE;
+	size_t total_bits = rows * width;
+	unsigned char* bits = (unsigned char*)calloc((size_t)(((unsigned int)total_bits + 7u) >> 3), 1);
+	if (!bits) return win_REG_ESPACE;
+
+	// Reverse epsilon edges occupy one contiguous span per destination.
+	int* head = ctx->rev_head;
+	int* from = ctx->rev_from;
+	int m = hi - lo + 1;
+	for (int v = 0; v <= m; ++v) head[v] = 0;
+	for (int u = 0; u < m - 1; ++u) {
+		struct win_rx_inst instruction = rx->code[lo + u];
+		switch (instruction.op) {
+		case win_rx_assert:
+		case win_rx_open:
+		case win_rx_close:
+		case win_rx_mark:
+		case win_rx_rank:
+			head[u + 2]++;
+			break;
+		case win_rx_jump:
+			if (instruction.target >= lo && instruction.target <= hi) head[instruction.target - lo + 1]++;
+			break;
+		case win_rx_split:
+			head[u + 2]++;
+			if (instruction.target >= lo && instruction.target <= hi) head[instruction.target - lo + 1]++;
+			break;
+		default: break;
+		}
+	}
+	for (int v = 1; v <= m; ++v) head[v] += head[v - 1];
+	for (int u = 0; u < m - 1; ++u) {
+		struct win_rx_inst instruction = rx->code[lo + u];
+		switch (instruction.op) {
+		case win_rx_assert:
+		case win_rx_open:
+		case win_rx_close:
+		case win_rx_mark:
+		case win_rx_rank:
+			from[head[u + 1]++] = u;
+			break;
+		case win_rx_jump:
+			if (instruction.target >= lo && instruction.target <= hi) from[head[instruction.target - lo]++] = u;
+			break;
+		case win_rx_split:
+			from[head[u + 1]++] = u;
+			if (instruction.target >= lo && instruction.target <= hi) from[head[instruction.target - lo]++] = u;
+			break;
+		default: break;
+		}
+	}
+	// Restore the start offsets after using them as write cursors.
+	for (int v = m; v > 0; --v) head[v] = head[v - 1];
+	head[0] = 0;
+
+	int* queue = ctx->queue;
+	for (size_t off = rows; off-- > (size_t)0;) {
+		int64_t pos = i + (int64_t)off;
+		int qhead = 0;
+		int qtail = 0;
+		if (off == rows - (size_t)1) {
+			win_rx_bit_set(bits, off, width - (size_t)1, width);
+			queue[qtail++] = m - 1;
+		} else {
+			unsigned char symbol = ctx->s[pos];
+			for (int u = 0; u < m - 1; ++u) {
+				struct win_rx_inst instruction = rx->code[lo + u];
+				if (instruction.op == win_rx_byte &&
+				    win_rx_bit_get(bits, off + (size_t)1, (size_t)(u + 1), width) &&
+				    win_set_has(&rx->nodes[instruction.arg].bytes, symbol)) {
+					win_rx_bit_set(bits, off, (size_t)u, width);
+					queue[qtail++] = u;
+				}
+			}
+		}
+		while (qhead < qtail) {
+			int v = queue[qhead++];
+			for (int e = head[v]; e < head[v + 1]; ++e) {
+				int u = from[e];
+				if (win_rx_bit_get(bits, off, (size_t)u, width)) continue;
+				struct win_rx_inst instruction = rx->code[lo + u];
+				if (instruction.op == win_rx_assert &&
+				    !win_rx_boundary_ok(instruction.arg, ctx->s, pos, rx->flags, ctx->eflags))
+					continue;
+				win_rx_bit_set(bits, off, (size_t)u, width);
+				queue[qtail++] = u;
+			}
+		}
+	}
+	*out_bits = bits;
+	return 0;
+}
+
+@noThrow
+int64_t win_rx_forward_max(struct win_rx_extract_ctx* ctx, int lo, int hi, int64_t cur, int64_t j,
+		int require_nonempty, const unsigned char* bits,
+		int ext_lo, size_t ext_w, int64_t ext_i) {
+	if (lo == hi) {
+		if (require_nonempty) return -1;
+		return win_rx_bit_get(bits, (size_t)(cur - ext_i), (size_t)(hi - ext_lo), ext_w) ? cur : -1;
+	}
+	const struct win_rx_program* rx = ctx->rx;
+	int* now = ctx->now_list;
+	int* next = ctx->next_list;
+	int* queue = ctx->queue;
+	int now_count = 0;
+	if (win_rx_bit_get(bits, (size_t)(cur - ext_i), (size_t)(lo - ext_lo), ext_w)) now[now_count++] = lo;
+	int64_t best_k = -1;
+	for (int64_t pos = cur; pos <= j && now_count > 0; ++pos) {
+		size_t row = (size_t)(pos - ext_i);
+		unsigned int g = win_rx_next_gen(ctx);
+		int qhead = 0;
+		int qtail = 0;
+		for (int k = 0; k < now_count; ++k) {
+			int pc = now[k];
+			if (ctx->seen[pc - lo] != g) {
+				ctx->seen[pc - lo] = g;
+				queue[qtail++] = pc;
+			}
+		}
+		while (qhead < qtail) {
+			int pc = queue[qhead++];
+			if (pc == hi) {
+				if (!require_nonempty || pos > cur) best_k = pos;
+				continue;
+			}
+			struct win_rx_inst instruction = rx->code[pc];
+			int d1 = -1;
+			int d2 = -1;
+			switch (instruction.op) {
+			case win_rx_byte: continue;
+			case win_rx_assert:
+				if (!win_rx_boundary_ok(instruction.arg, ctx->s, pos, rx->flags, ctx->eflags)) continue;
+				d1 = pc + 1;
+				break;
+			case win_rx_split: d1 = pc + 1; d2 = instruction.target; break;
+			case win_rx_jump: d1 = instruction.target; break;
+			case win_rx_open:
+			case win_rx_close:
+			case win_rx_mark:
+			case win_rx_rank: d1 = pc + 1; break;
+			default: continue;
+			}
+			if (d1 >= lo && d1 <= hi && ctx->seen[d1 - lo] != g &&
+			    win_rx_bit_get(bits, row, (size_t)(d1 - ext_lo), ext_w)) {
+				ctx->seen[d1 - lo] = g;
+				queue[qtail++] = d1;
+			}
+			if (d2 >= lo && d2 <= hi && ctx->seen[d2 - lo] != g &&
+			    win_rx_bit_get(bits, row, (size_t)(d2 - ext_lo), ext_w)) {
+				ctx->seen[d2 - lo] = g;
+				queue[qtail++] = d2;
+			}
+		}
+		if (pos == j) break;
+		int next_count = 0;
+		unsigned int ng = win_rx_next_gen(ctx);
+		unsigned char symbol = ctx->s[pos];
+		size_t next_row = (size_t)(pos + 1 - ext_i);
+		for (int k = 0; k < qtail; ++k) {
+			int pc = queue[k];
+			if (pc >= hi) continue;
+			struct win_rx_inst instruction = rx->code[pc];
+			if (instruction.op == win_rx_byte && win_set_has(&rx->nodes[instruction.arg].bytes, symbol)) {
+				int dst = pc + 1;
+				if (dst <= hi && ctx->seen[dst - lo] != ng &&
+				    win_rx_bit_get(bits, next_row, (size_t)(dst - ext_lo), ext_w)) {
+					ctx->seen[dst - lo] = ng;
+					next[next_count++] = dst;
+				}
+			}
+		}
+		int* swap = now;
+		now = next;
+		next = swap;
+		now_count = next_count;
+	}
+	return best_k;
+}
+
+@noThrow
+bool win_rx_is_zero_width_noop(const struct win_rx_node* node) {
+	return node->op == win_rx_assert || (node->op == win_rx_repeat && node->max == 0);
+}
+
+
+// Without a suffix mask, a forward search answers whether an arm
+// covers exactly this slice. With a mask it chooses the longest prefix
+// that leaves a viable suffix.
+@noThrow
+bool win_rx_slice_matches(struct win_rx_extract_ctx* ctx, int lo, int hi, int64_t i, int64_t j) {
+	return win_rx_forward_max(ctx, lo, hi, i, j, 0, null, lo, 0, i) == j;
+}
+
+struct win_rx_tasks {
+	struct win_rx_span_task* items;
+	int count;
+	int capacity;
+};
+
+@noThrow
+bool win_rx_schedule(struct win_rx_tasks* stack, int node, int64_t start, int64_t end) {
+	if (stack->count == stack->capacity) {
+		if (stack->capacity > 0x3fffffff) { return false; }
+		int capacity = stack->capacity == 0 ? 16 : stack->capacity * 2;
+		struct win_rx_span_task* items = (struct win_rx_span_task*)realloc(stack->items,
+			(size_t)capacity * sizeof(struct win_rx_span_task));
+		if (items == null) { return false; }
+		stack->items = items;
+		stack->capacity = capacity;
+	}
+	stack->items[stack->count] = win_rx_task(node, start, end);
+	stack->count++;
+	return true;
+}
+
+// Append work in match order. Reverse only the newly appended tasks
+// before popping, so later iterations overwrite earlier captures.
+@noThrow
+int win_rx_extract_seq(struct win_rx_extract_ctx* ctx, struct win_rx_tasks* tasks,
+		int first, int64_t i, int64_t j) {
+	const struct win_rx_node* nodes = ctx->rx->nodes;
+	while (first != 0 && win_rx_is_zero_width_noop(&nodes[first])) { first = nodes[first].next; }
+	if (!first || !nodes[first].seq_has_group) { return 0; }
+	int tail = first;
+	for (int n = first; n != 0; n = nodes[n].next) {
+		if (!win_rx_is_zero_width_noop(&nodes[n])) { tail = n; }
+	}
+	if (first == tail) { return win_rx_schedule(tasks, first, i, j) ? 0 : win_REG_ESPACE; }
+	int lo = nodes[first].entry;
+	int hi = nodes[tail].exit;
+	size_t width = (size_t)(hi - lo + 1);
+	unsigned char* bits = null;
+	int err = win_rx_backward(ctx, lo, hi, i, j, &bits);
+	if (err) { return err; }
+	int64_t cur = i;
+	for (int n = first; n != nodes[tail].next; n = nodes[n].next) {
+		if (!nodes[n].seq_has_group) { break; }
+		int64_t k = n == tail ? j : win_rx_forward_max(ctx, nodes[n].entry, nodes[n].exit, cur, j, 0, bits, lo, width, i);
+		if (k < 0) { err = win_REG_BADPAT; break; }
+		if (nodes[n].has_group != 0 && !win_rx_schedule(tasks, n, cur, k)) { err = win_REG_ESPACE; break; }
+		cur = k;
+	}
+	free(bits);
+	return err;
+}
+
+@noThrow
+int win_rx_extract_repeat(struct win_rx_extract_ctx* ctx, struct win_rx_tasks* tasks,
+		const struct win_rx_node* node, int64_t i, int64_t j) {
+	int child = node->child;
+	const struct win_rx_node* body = &ctx->rx->nodes[child];
+	int size = body->exit - body->entry;
+	int lo = node->entry;
+	size_t width = (size_t)(node->exit - lo + 1);
+	unsigned char* bits = null;
+	int err = win_rx_backward(ctx, lo, node->exit, i, j, &bits);
+	if (err) { return err; }
+	int64_t cur = i;
+	int base = tasks->count;
+	int pc = lo;
+	for (int count = 0; node->max < 0 || count < node->max; count++) {
+		bool optional = count >= node->min;
+		int start = optional ? pc + 1 : pc;
+		int end = start + size;
+		int64_t k = j;
+		if (optional && cur == j) {
+			// An optional empty iteration participates only at the very start.
+			if (count != 0 || !win_rx_slice_matches(ctx, start, end, j, j)) { break; }
+		} else if (optional || count + 1 != node->max) {
+			k = win_rx_forward_max(ctx, start, end, cur, j, (int)optional, bits, lo, width, i);
+			if (optional && k <= cur) { break; }
+			if (k < 0) { err = win_REG_BADPAT; break; }
+		}
+		if (body->op == win_rx_group) { tasks->count = base; }
+		if (!win_rx_schedule(tasks, child, cur, k)) { err = win_REG_ESPACE; break; }
+		cur = k;
+		if (!optional || node->max >= 0) { pc = end; }
+	}
+	free(bits);
+	return err;
+}
+
+@noThrow
+int win_rx_capture(struct win_rx_extract_ctx* ctx, struct win_rx_tasks* tasks,
+		struct win_rx_span_task task) {
+	const struct win_rx_node* nodes = ctx->rx->nodes;
+	const struct win_rx_node* node = &nodes[task.node];
+	if (!node->has_group) { return 0; }
+	if (node->op == win_rx_group) {
+		for (int g = node->arg + 1; g <= node->max; g++) { ctx->groups[g] = win_rx_match(-1, -1); }
+		ctx->groups[node->arg] = win_rx_match(task.start, task.end);
+		return win_rx_extract_seq(ctx, tasks, node->child, task.start, task.end);
+	}
+	if (node->op == win_rx_choice) {
+		for (int arm = task.node; arm != 0; arm = nodes[arm].arg) {
+			if (win_rx_slice_matches(ctx, nodes[arm].arm_entry, nodes[arm].arm_exit, task.start, task.end)) {
+				return win_rx_extract_seq(ctx, tasks, nodes[arm].child, task.start, task.end);
+			}
+		}
+		return win_REG_BADPAT;
+	}
+	if (node->op == win_rx_repeat) { return win_rx_extract_repeat(ctx, tasks, node, task.start, task.end); }
+	return 0;
+}
+
+@noThrow
+int win_rx_extract_submatches(const struct win_rx_program* rx, const unsigned char* s, int eflags,
+		int64_t first, int64_t last, size_t nmatch, struct win_regmatch_t* matches) {
+	int m = rx->code_count;
+	size_t groupBytes = (size_t)(rx->capture_count + 1) * sizeof(struct win_regmatch_t);
+	size_t codeBytes = (size_t)(6 * m + 1) * sizeof(int) + (size_t)m * sizeof(unsigned int);
+	unsigned char* storage = (unsigned char*)malloc(groupBytes + codeBytes);
+	if (!storage) { return win_REG_ESPACE; }
+	struct win_regmatch_t* groups = (struct win_regmatch_t*)storage;
+	int* head = (int*)(storage + groupBytes);
+	int* edges = head + m + 1;
+	int* queue = edges + 2 * m;
+	int* now = queue + m;
+	int* next = now + m;
+	unsigned int* seen = (unsigned int*)(next + m);
+	memset(seen, 0, (size_t)m * sizeof(unsigned int));
+	groups[0] = win_rx_match(first, last);
+	for (int g = 1; g <= rx->capture_count; ++g) { groups[g] = win_rx_match(-1, -1); }
+	struct win_rx_extract_ctx ctx = {rx, s, eflags, groups, head, edges, queue, now, next, seen, 0};
+	struct win_rx_tasks tasks = {};
+	int base = 0;
+	int err = win_rx_extract_seq(&ctx, &tasks, rx->root, first, last);
+	while (!err && tasks.count > 0) {
+		int end = tasks.count - 1;
+		for (int left = base; left < end; left++) {
+			struct win_rx_span_task swap = tasks.items[left];
+			tasks.items[left] = tasks.items[end];
+			tasks.items[end] = swap;
+			end--;
+		}
+		tasks.count--;
+		base = tasks.count;
+		struct win_rx_span_task task = tasks.items[base];
+		err = win_rx_capture(&ctx, &tasks, task);
+	}
+	if (!err) {
+		for (size_t g = 0; g < nmatch; ++g) {
+			matches[g] = g <= (size_t)rx->capture_count ? groups[g] : win_rx_match(-1, -1);
+		}
+	}
+	free(tasks.items);
+	free(storage);
+	return err;
+}
+
+// The bounded tagged matcher handles backreferences and large captures.
+
+struct win_rx_state {
+	int pc;
+	int sibling;
+	int queue;
+	int64_t start;
+	int64_t progress;
+};
+
+struct win_rx_frontier {
+	int count;
+	int capacity;
+	int head;
+	int tail;
+	int tags;
+	unsigned int work;
+	int* at;
+	struct win_rx_state* states;
+	int64_t* spans;
+};
+
+@noThrow
+void win_rx_retire(struct win_rx_frontier* f) {
+	for (int i = 0; i < f->count; ++i) f->at[f->states[i].pc] = -1;
+	f->count = 0;
+	f->head = f->tail = -1;
+}
+
+@noThrow
+void win_rx_destroy(struct win_rx_frontier* f) {
+	free(f->at);
+	free(f->states);
+	free(f->spans);
+}
+
+@noThrow
+int win_rx_init(struct win_rx_frontier* f, const struct win_rx_program* rx, int tags) {
+	f->tags = tags;
+	f->at = (int*)malloc((size_t)rx->code_count * sizeof(int));
+	if (!f->at) return win_REG_ESPACE;
+	for (int i = 0; i < rx->code_count; ++i) f->at[i] = -1;
+	f->tail = f->head = -1;
+	return 0;
+}
+
+@noThrow
+int64_t* win_rx_spans(const struct win_rx_frontier* f, int index) {
+	return f->tags ? f->spans + (size_t)index * (size_t)f->tags : null;
+}
+
+@noThrow
+bool win_rx_better(const struct win_rx_program* rx, int tags,
+		const int64_t* candidate, const int64_t* existing) {
+	for (int t = 0; t < tags; ++t) {
+		if (candidate[t] == existing[t]) continue;
+		if (candidate[t] < 0) return false;
+		if (existing[t] < 0) return true;
+		return rx->maximize[t] ? candidate[t] > existing[t] : candidate[t] < existing[t];
+	}
+	return false;
+}
+
+@noThrow
+int win_rx_same_history(const struct win_rx_program* rx, const int64_t* a, const int64_t* b) {
+	for (int g = 1; (rx->references >> g) != 0; ++g) {
+		if (!(rx->references & (1 << g))) continue;
+		int t = rx->group_tags[g];
+		if (a[t] != b[t] || a[t + 1] != b[t + 1]) return 0;
+	}
+	return 1;
+}
+
+@noThrow
+int win_rx_add(struct win_rx_frontier* f, const struct win_rx_program* rx, int pc,
+		int64_t start, int64_t progress, const int64_t* spans,
+		unsigned int* total_work) {
+	if (!f->work || !*total_work) return win_REG_ESPACE;
+	--f->work;
+	--(*total_work);
+	int i = f->at[pc];
+	for (; i >= 0; i = f->states[i].sibling) {
+		if (!f->work || !*total_work) return win_REG_ESPACE;
+		--f->work;
+		--(*total_work);
+		struct win_rx_state* old = &f->states[i];
+		if (old->progress != progress || !win_rx_same_history(rx, spans, win_rx_spans(f, i))) continue;
+		if (old->start < start || (old->start == start &&
+		    !win_rx_better(rx, f->tags, spans, win_rx_spans(f, i)))) return 0;
+		break;
+	}
+	if (i < 0) {
+		if (f->count == f->capacity) {
+			size_t row = sizeof(struct win_rx_state) + (size_t)f->tags * sizeof(int64_t);
+			// The frontier is capped at 2^24 bytes. A double distinguishes
+			// every integral row count and its first fractional remainder.
+			size_t limit = (size_t)((double)win_rx_frontier_limit / (double)row);
+			int cap = f->capacity ? 2 * f->capacity : 8;
+			if ((size_t)cap > limit) cap = (int)limit;
+			if (cap <= f->capacity) return win_REG_ESPACE;
+			struct win_rx_state* states = (struct win_rx_state*)realloc(f->states, (size_t)cap * sizeof(struct win_rx_state));
+			if (!states) return win_REG_ESPACE;
+			f->states = states;
+			if (f->tags) {
+				int64_t* data = (int64_t*)realloc(f->spans, (size_t)cap * (size_t)f->tags * sizeof(int64_t));
+				if (!data) return win_REG_ESPACE;
+				f->spans = data;
+			}
+			f->capacity = cap;
+		}
+		i = f->count++;
+		struct win_rx_state state = {pc, f->at[pc], -2, start, progress};
+		f->states[i] = state;
+		f->at[pc] = i;
+	}
+	f->states[i].start = start;
+	if (f->tags) memcpy(win_rx_spans(f, i), spans, (size_t)f->tags * sizeof(int64_t));
+	if (f->states[i].queue == -2) {
+		if (f->tail >= 0) f->states[f->tail].queue = i;
+		else f->head = i;
+		f->tail = i;
+		f->states[i].queue = -1;
+	}
+	return 0;
+}
+
+@noThrow
+int win_rx_exec_tagged(const struct win_rx_program* rx, const unsigned char* s, size_t nmatch,
+		struct win_regmatch_t* matches, int eflags) {
+	int tags = rx->tag_count;
+	struct win_rx_frontier rows[2];
+	memset(rows, 0, sizeof(rows));
+	struct win_rx_frontier* now = &rows[0];
+	struct win_rx_frontier* next = &rows[1];
+	int error = win_rx_init(now, rx, tags);
+	if (!error) error = win_rx_init(next, rx, tags);
+	int64_t* scratch = tags ? (int64_t*)malloc((size_t)(tags * 2) * sizeof(int64_t)) : null;
+	if (tags != 0 && !scratch) error = win_REG_ESPACE;
+	int64_t* best = scratch != null ? scratch + tags : null;
+	int64_t first = -1;
+	int64_t last = -1;
+	unsigned int total_work = win_rx_total_work;
+	for (int64_t pos = 0; !error; ++pos) {
+		now->work = next->work = 65536u + 128u * (unsigned int)rx->code_count;
+		if (first < 0) {
+			for (int t = 0; t < tags; ++t) scratch[t] = -1;
+			error = win_rx_add(now, rx, 0, pos, 0, scratch, &total_work);
+		}
+		while (!error && now->head >= 0) {
+			int i = now->head;
+			struct win_rx_state st = now->states[i];
+			now->head = st.queue;
+			if (now->head < 0) now->tail = -1;
+			now->states[i].queue = -2;
+			if (first >= 0 && st.start > first) continue;
+			if (tags) memcpy(scratch, win_rx_spans(now, i), (size_t)tags * sizeof(int64_t));
+			struct win_rx_inst instruction = rx->code[st.pc];
+			int dest = st.pc + 1;
+			switch (instruction.op) {
+			case win_rx_byte:
+				continue;
+			case win_rx_ref: {
+				int t = rx->group_tags[instruction.arg];
+				if (scratch[t] < 0 || scratch[t + 1] < 0) continue;
+				if (scratch[t + 1] != scratch[t]) continue;
+				break;
+			}
+			case win_rx_assert:
+				if (!win_rx_boundary_ok(instruction.arg, s, pos, rx->flags, eflags)) continue;
+				break;
+			case win_rx_split:
+				error = win_rx_add(now, rx, instruction.target, st.start, 0, scratch, &total_work);
+				break;
+			case win_rx_jump:
+				dest = instruction.target;
+				break;
+			case win_rx_open:
+				if (tags) {
+					for (int g = instruction.arg; g <= instruction.target; ++g) {
+						int t = rx->group_tags[g];
+						scratch[t] = scratch[t + 1] = -1;
+					}
+					scratch[rx->group_tags[instruction.arg]] = pos;
+				}
+				break;
+			case win_rx_close:
+				if (tags) scratch[rx->group_tags[instruction.arg] + 1] = pos;
+				break;
+			case win_rx_rank:
+				if (tags) scratch[instruction.arg] = instruction.target;
+				break;
+			case win_rx_mark:
+				if (tags) scratch[instruction.arg] = pos;
+				break;
+			case win_rx_accept:
+				if (first < 0 || st.start < first || (st.start == first && (pos > last ||
+				    (pos == last && win_rx_better(rx, tags, scratch, best))))) {
+					first = st.start;
+					last = pos;
+					if (tags) memcpy(best, scratch, (size_t)tags * sizeof(int64_t));
+				}
+				continue;
+			default:
+				error = win_REG_BADPAT;
+				break;
+			}
+			if (!error) error = win_rx_add(now, rx, dest, st.start, 0, scratch, &total_work);
+		}
+		if (error != 0 || !s[pos] || (first >= 0 && !nmatch)) break;
+		for (int i = 0; !error && i < now->count; ++i) {
+			struct win_rx_state st = now->states[i];
+			if (first >= 0 && st.start > first) continue;
+			struct win_rx_inst instruction = rx->code[st.pc];
+			const int64_t* spans = win_rx_spans(now, i);
+			int dest = st.pc + 1;
+			int64_t progress = 0;
+			if (instruction.op == win_rx_byte) {
+				if (!win_set_has(&rx->nodes[instruction.arg].bytes, s[pos])) continue;
+			} else if (instruction.op == win_rx_ref) {
+				int t = rx->group_tags[instruction.arg];
+				if (spans[t] < 0 || spans[t + 1] < 0) continue;
+				int64_t len = spans[t + 1] - spans[t];
+				if (st.progress >= len) continue;
+				unsigned char captured = s[spans[t] + st.progress];
+				unsigned char cur = s[pos];
+				if ((rx->flags & win_REG_ICASE) ? (win_fold(captured) != win_fold(cur)) : (captured != cur))
+					continue;
+				if (st.progress + 1 < len) {
+					dest = st.pc;
+					progress = st.progress + 1;
+				}
+			} else {
+				continue;
+			}
+			error = win_rx_add(next, rx, dest, st.start, progress, spans, &total_work);
+		}
+		if (first >= 0 && !next->count) break;
+		win_rx_retire(now);
+		struct win_rx_frontier* swap = now;
+		now = next;
+		next = swap;
+	}
+	if (!error && first < 0) error = win_REG_NOMATCH;
+	if (!error && nmatch != (size_t)0) {
+		matches[0] = win_rx_match(first, last);
+		for (size_t g = 1; g < nmatch; ++g) {
+			if (g <= (size_t)rx->capture_count) {
+				int t = rx->group_tags[g];
+				matches[g] = win_rx_match(best[t], best[t + 1]);
+			} else {
+				matches[g] = win_rx_match(-1, -1);
+			}
+		}
+	}
+	free(scratch);
+	win_rx_destroy(now);
+	win_rx_destroy(next);
+	return error;
+}
+
+@noThrow
+int win_rx_exec(const struct win_rx_program* rx, const char* text, size_t nmatch,
+		struct win_regmatch_t* matches, int eflags) {
+	if (!rx || !text) return win_REG_BADPAT;
+	if (rx->flags & win_REG_NOSUB) nmatch = 0;
+	const unsigned char* s = (const unsigned char*)text;
+	if (rx->references) return win_rx_exec_tagged(rx, s, nmatch, matches, eflags);
+
+	int64_t first = -1;
+	int64_t last = -1;
+	int status = win_rx_find_span(rx, s, eflags, nmatch > (size_t)0, &first, &last);
+	if (status) return status;
+	if (!nmatch) return 0;
+	if (nmatch == (size_t)1 || rx->capture_count == 0) {
+		matches[0] = win_rx_match(first, last);
+		for (size_t g = 1; g < nmatch; ++g) matches[g] = win_rx_match(-1, -1);
+		return 0;
+	}
+	status = win_rx_extract_submatches(rx, s, eflags, first, last, nmatch, matches);
+	if (status == win_REG_ESPACE) return win_rx_exec_tagged(rx, s, nmatch, matches, eflags);
+	return status;
+}

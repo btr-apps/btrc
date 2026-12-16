@@ -6,6 +6,7 @@ import Library.Core.Collections.Array;
 import Library.Core.Collections.Vector;
 import Library.Core.Math;
 import Library.Media.DSP.DspKernelMath;
+import Library.Media.DSP.EffectControls;
 import Library.Media.DSP.IDSP;
 import Library.Media.DSP.RealtimeEffectMath;
 import Library.Media.DSP.RealtimeLimiter;
@@ -220,16 +221,12 @@ class StreamingLoudnessMeter {
 		}
 	}
 
-	public void processBlock(Span<float> interleaved, int channels, int frames, int sampleRate = 0) {
+	public void processBlock(Span<const float> interleaved, int channels, int frames, int sampleRate = 0) {
 		if (!RealtimeEffectMath.fitsBlock(interleaved, channels, frames)) { throw "Invalid loudness block"; }
 		if (sampleRate > 0) { self.configureSampleRate(sampleRate); }
 		for (int i = 0; i < frames; i++) {
-			size_t offset = (size_t)i * (size_t)channels;
-			float left = 0.0f;
-			interleaved.tryGet(offset, &left);
-			float right = left;
-			if (channels > 1) { interleaved.tryGet(offset + (size_t)1, &right); }
-			self.processSamplePair(left, right);
+			var frame = EffectFrames.read(interleaved, (size_t)i * (size_t)channels, channels);
+			self.processSamplePair(frame.left, frame.right);
 		}
 		self.flushShortBlockEstimate();
 	}

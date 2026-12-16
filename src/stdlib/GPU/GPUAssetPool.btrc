@@ -444,15 +444,23 @@ class GPUAssetPool implements ITaskHandler {
 		int pitch = (rowBytes + 255) / 256 * 256;
 		int rowsPerBand = (int)(self._bandBytes / (long long)pitch);
 		if (rowsPerBand < 1) { rowsPerBand = 1; }
+		var source = level.asConstSpan();
 		for (int y = 0; y < level.height; y += rowsPerBand) {
 			int rows = level.height - y < rowsPerBand ? level.height - y : rowsPerBand;
 			var band = AssetBand();
 			BtrcGpuError error = GPUDriver.noError();
 			BtrcGpuUploadSpan span;
 			unsigned long long size = (unsigned long long)pitch * (unsigned long long)(rows - 1) + (unsigned long long)rowBytes;
+			if (size > (unsigned long long)(size_t)(-1)) { throw "GPU asset band exceeds host address space"; }
 			unsigned char* bytes = (unsigned char*)btrc_gpu_upload_reserve(self._device.driverDevice(), size, 512ULL, &span, &error);
 			if (bytes == null) { throw GPUDriver.describe(error); }
-			for (int row = 0; row < rows; row++) { memcpy(bytes + (size_t)row * (size_t)pitch, level.data + (size_t)(y + row) * (size_t)rowBytes, (size_t)rowBytes); }
+			try {
+				var input = source.sliceFrom((size_t)y * (size_t)rowBytes);
+				GPUDriver.copyRows(Span(bytes, (size_t)size), (size_t)pitch, input, (size_t)rowBytes, (size_t)rowBytes, rows);
+			} catch (string failure) {
+				btrc_gpu_upload_cancel(self._device.driverDevice(), &span);
+				throw failure;
+			}
 			band.span = span;
 			band.layout.offset = 0ULL;
 			band.layout.bytesPerRow = (uint32_t)pitch;
@@ -470,16 +478,22 @@ class GPUAssetPool implements ITaskHandler {
 		int width = above.width > 1 ? above.width / 2 : 1;
 		int height = above.height > 1 ? above.height / 2 : 1;
 		var below = Image(width, height);
-		int pitch = above.width * 4;
+		var source = above.asConstSpan();
+		var target = below.asSpan();
+		size_t pitch = (size_t)above.width * (size_t)4;
 		for (int y = 0; y < height; y++) {
 			int top = y * 2 < above.height ? y * 2 : above.height - 1;
 			int bottom = top + 1 < above.height ? top + 1 : top;
+			var first = source.slice((size_t)top * pitch, pitch);
+			var second = source.slice((size_t)bottom * pitch, pitch);
 			for (int x = 0; x < width; x++) {
 				int left = x * 2 < above.width ? x * 2 : above.width - 1;
 				int right = left + 1 < above.width ? left + 1 : left;
-				unsigned char* out = below.data + (size_t)(y * width + x) * (size_t)4;
+				var out = target.slice(((size_t)y * (size_t)width + (size_t)x) * (size_t)4, (size_t)4);
 				for (int channel = 0; channel < 4; channel++) {
-					int sum = (int)above.data[(size_t)top * (size_t)pitch + (size_t)(left * 4 + channel)] + (int)above.data[(size_t)top * (size_t)pitch + (size_t)(right * 4 + channel)] + (int)above.data[(size_t)bottom * (size_t)pitch + (size_t)(left * 4 + channel)] + (int)above.data[(size_t)bottom * (size_t)pitch + (size_t)(right * 4 + channel)];
+					int a = left * 4 + channel;
+					int b = right * 4 + channel;
+					int sum = (int)first[a] + (int)first[b] + (int)second[a] + (int)second[b];
 					out[channel] = (unsigned char)((sum + 2) / 4);
 				}
 			}

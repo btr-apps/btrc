@@ -1,0 +1,67 @@
+//! Read one browser snapshot per refresh. The first 18 buttons are in
+//! standard mapping order, followed by the four stick axes.
+
+@noThrow int btrcWebPadSnapshot();
+@noThrow int btrcWebPadSample(int index, char* name, int size, double* values, int* motors);
+@noThrow int btrcWebPadNumber(int index, int field);
+@noThrow int btrcWebPadRumble(int index, double low, double high, int duration);
+@noThrow int strcmp(const char* left, const char* right);
+
+@noThrow char* btrcGamepadLayout() { return btrcGamepadText("Gamepad API"); }
+
+@noThrow void padEndPolling(int index) { btrcGamepadSlotClear(btrcGamepadSlot(index)); }
+
+// Stick clicks and d-pad precede Guide in the browser layout. Button 17
+// is the extra button. All other numbers already match GamepadButton.
+@noThrow int webButton(int button) {
+    if (button < PAD_GUIDE || button == PAD_MISC) { return button; }
+    return button == 16 ? PAD_GUIDE : button + 1;
+}
+
+@noThrow float webStick(double value) {
+    return value < -1.0 ? -1.0f : (value > 1.0 ? 1.0f : (float)value);
+}
+
+@noThrow void btrcGamepadRefresh() {
+    if (*padUsers() <= 0) { return; }
+    int listed = btrcWebPadSnapshot();
+    char identity[128];
+    double values[22];
+    for (int index = 0; index < PAD_CAPACITY; index++) {
+        struct BtrcGamepadSlot* slot = btrcGamepadSlot(index);
+        int motors = 0;
+        int count = index < listed ? btrcWebPadSample(index, identity, PAD_NAME_BYTES, values, &motors) : -1;
+        if (count < 0) {
+            if (slot->serial != 0LL) { btrcGamepadSlotClear(slot); }
+            continue;
+        }
+        if (slot->serial == 0LL || strcmp(slot->name, identity) != 0) {
+            padConnected(slot, identity);
+            slot->vendor = btrcWebPadNumber(index, 0);
+            slot->product = btrcWebPadNumber(index, 1);
+        }
+        unsigned long long controls = 0ULL;
+        unsigned long long held = 0ULL;
+        for (int button = 0; button < count; button++) {
+            int number = webButton(button);
+            controls = controls | (1ULL << number);
+            held = held | padButton(number, values[button] >= 0.5);
+        }
+        slot->controls = controls;
+        slot->buttons = held;
+        slot->rumble = motors;
+        slot->axis[PAD_LEFT_TRAVEL] = count > PAD_LEFT_TRIGGER ? padUnit((float)values[PAD_LEFT_TRIGGER]) : 0.0f;
+        slot->axis[PAD_RIGHT_TRAVEL] = count > PAD_RIGHT_TRIGGER ? padUnit((float)values[PAD_RIGHT_TRIGGER]) : 0.0f;
+        // The browser's Y axes grow downward.
+        slot->axis[PAD_LEFT_X] = webStick(values[18]);
+        slot->axis[PAD_LEFT_Y] = -webStick(values[19]);
+        slot->axis[PAD_RIGHT_X] = webStick(values[20]);
+        slot->axis[PAD_RIGHT_Y] = -webStick(values[21]);
+    }
+}
+
+@noThrow int btrcGamepadRumble(int index, float low, float high, int milliseconds) {
+    if (!padHasMotors(index)) { return 0; }
+    int duration = padDuration(low, high, milliseconds);
+    return btrcWebPadRumble(index, (double)padUnit(low), (double)padUnit(high), duration);
+}

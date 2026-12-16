@@ -1,0 +1,153 @@
+//! Same-account local records. A listener owns a handle to its endpoint.
+//! Deletion is always by that handle, including recovery of a stale socket.
+
+@noThrow void* malloc(size_t bytes);
+@noThrow void free(void* memory);
+@noThrow uintptr_t newSocket();
+@noThrow int closesocket(uintptr_t socket);
+@noThrow int listen(uintptr_t socket, int backlog);
+@noThrow void* holdEndpoint(const void* path, int listener);
+@noThrow int removeEndpoint(void* endpoint);
+@noThrow int CloseHandle(void* endpoint);
+@noThrow int connectNow(uintptr_t socket, const void* address);
+@noThrow int recordBind(uintptr_t socket, const void* address);
+@noThrow int sameUser(uintptr_t socket);
+@noThrow void recordSleep(int milliseconds);
+@noThrow void** btrcWinSocketDefaultRegistry();
+@noThrow int btrcWinSocketAdoptNative(void** registry, uintptr_t socket, int listener);
+@noThrow uintptr_t btrcWinSocketAcceptNative(void** registry, int listener);
+@noThrow int btrcWinSocketClose(void** registry, int token);
+@noThrow int btrcWinSocketWaitReady(void** registry, const int* tokens, const int* events, int count, int milliseconds, int* observed);
+@noThrow int btrcWinSocketReceive(void** registry, int token, char* data, int size, int* bytes);
+@noThrow int btrcWinSocketSend(void** registry, int token, char* data, int size, int* bytes);
+
+struct BtrcWinRecord {
+    int token;
+    void* endpoint;
+};
+
+@noThrow
+bool recordPath(const char* path, char* target, size_t capacity) {
+    if (path == null || path[0] == 0) { return false; }
+    for (size_t i = 0; i < capacity; i++) {
+        char c = path[i];
+        target[i] = c == '/' ? (char)92 : c;
+        if (c == 0) { return true; }
+    }
+    return false;
+}
+
+@noThrow
+bool recordBindEndpoint(uintptr_t socket, const void* address, const void* path) {
+    int status = recordBind(socket, address);
+    if (status != 0) { return status > 0; }
+    void* stale = holdEndpoint(path, 1);
+    if (stale == null) { return false; }
+    uintptr_t probe = newSocket();
+    bool refused = false;
+    if (probe != ~(uintptr_t)0) {
+        refused = connectNow(probe, address) < 0;
+        closesocket(probe);
+    }
+    if (!refused) { CloseHandle(stale); return false; }
+    return removeEndpoint(stale) != 0 && recordBind(socket, address) == 1;
+}
+
+@noThrow
+struct BtrcWinRecord* recordAdopt(uintptr_t socket, void* endpoint) {
+    void** registry = btrcWinSocketDefaultRegistry();
+    int token = btrcWinSocketAdoptNative(registry, socket, endpoint == null ? 0 : 1);
+    if (token >= 0) {
+        struct BtrcWinRecord* record = (struct BtrcWinRecord*)malloc(sizeof(struct BtrcWinRecord));
+        if (record != null) {
+            record->token = token;
+            record->endpoint = endpoint;
+            return record;
+        }
+        btrcWinSocketClose(registry, token);
+    }
+    if (endpoint != null) { removeEndpoint(endpoint); }
+    return null;
+}
+
+@noThrow
+struct BtrcWinRecord* recordOpen(const void* address, const void* path, bool listener) {
+    uintptr_t socket = newSocket();
+    if (socket == ~(uintptr_t)0) { return null; }
+    if (listener) {
+        if (recordBindEndpoint(socket, address, path)) {
+            void* endpoint = holdEndpoint(path, 1);
+            if (endpoint != null) {
+                if (listen(socket, 16) == 0) { return recordAdopt(socket, endpoint); }
+                closesocket(socket);
+                removeEndpoint(endpoint);
+                return null;
+            }
+        }
+    } else {
+        void* file = holdEndpoint(path, 0);
+        if (file != null) {
+            bool connected = connectNow(socket, address) == 1 && sameUser(socket) != 0;
+            CloseHandle(file);
+            if (connected) { return recordAdopt(socket, null); }
+        }
+    }
+    closesocket(socket);
+    return null;
+}
+
+@noThrow
+struct BtrcWinRecord* recordAccept(int listener) {
+    uintptr_t peer = btrcWinSocketAcceptNative(btrcWinSocketDefaultRegistry(), listener);
+    if (peer == ~(uintptr_t)0) { return null; }
+    if (sameUser(peer) != 0) { return recordAdopt(peer, null); }
+    closesocket(peer);
+    return null;
+}
+
+@noThrow
+void recordRelease(struct BtrcWinRecord* record) {
+    if (record == null) { return; }
+    btrcWinSocketClose(btrcWinSocketDefaultRegistry(), record->token);
+    if (record->endpoint != null) { removeEndpoint(record->endpoint); }
+    free(record);
+}
+
+@noThrow
+int recordTransfer(int token, char* data, int size, bool sending) {
+    int bytes = 0;
+    void** registry = btrcWinSocketDefaultRegistry();
+    int status = sending ? btrcWinSocketSend(registry, token, data, size, &bytes) : btrcWinSocketReceive(registry, token, data, size, &bytes);
+    return status == 0 ? bytes : status == 1 ? -2 : -1;
+}
+
+// The external notification token retains bit 2 even when a channel is absent.
+@noThrow
+int recordWait(int first, int second, int external, int writeFirst, int writeSecond, int milliseconds) {
+    int tokens[3];
+    int events[3];
+    int bits[3];
+    int observed[3];
+    int count = 0;
+    for (int i = 0; i < 3; i++) {
+        int token = i == 0 ? first : i == 1 ? second : external;
+        if (token < 0) { continue; }
+        int writing = i == 0 ? writeFirst : i == 1 ? writeSecond : 0;
+        tokens[count] = token;
+        events[count] = writing != 0 ? 5 : 1;
+        bits[count] = i == 0 ? 1 : i == 1 ? 2 : 4;
+        observed[count] = 0;
+        count++;
+    }
+    if (count == 0) {
+        if (milliseconds > 0) { recordSleep(milliseconds); }
+        return 0;
+    }
+    btrcWinSocketWaitReady(btrcWinSocketDefaultRegistry(), tokens, events, count, milliseconds, observed);
+    int ready = 0;
+    for (int i = 0; i < count; i++) {
+        if ((observed[i] & 1) != 0) { ready |= bits[i]; }
+        if ((observed[i] & 4) != 0) { ready |= bits[i] << 3; }
+    }
+    return ready;
+}

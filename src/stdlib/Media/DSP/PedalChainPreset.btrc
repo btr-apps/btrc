@@ -332,10 +332,17 @@ class PedalChainPreset {
 
 	/// Fill exactly one writable bank on the control thread. Keep it private
 	/// until this call returns, then publish it unchanged for the renderer.
-	public void prepareSnapshot(int sampleRate, struct PedalEdit* destination, int count) {
+	public void prepareSnapshotSpan(int sampleRate, Span<struct PedalEdit> destination) {
 		if (sampleRate < 8000 || sampleRate > 768000) { throw "Invalid pedal sample rate"; }
-		if (count != self.stageCount() || (count != 0 && destination == null)) { throw "Invalid pedal snapshot storage"; }
-		for (int i = 0; i < count; i++) { destination[i] = self.prepareStage(sampleRate, i); }
+		int count = self.stageCount();
+		if (destination.length != (size_t)count || !destination.isValid()) { throw "Invalid pedal snapshot storage"; }
+		for (int i = 0; i < count; i++) { destination[(size_t)i] = self.prepareStage(sampleRate, i); }
+	}
+
+	/// Prepare a bank in caller-owned storage.
+	public void prepareSnapshot(int sampleRate, struct PedalEdit* destination, int count) {
+		if (count < 0 || (count != 0 && destination == null)) { throw "Invalid pedal snapshot storage"; }
+		self.prepareSnapshotSpan(sampleRate, Span(destination, (size_t)count));
 	}
 
 	/// Create a new independent voice with room to automate every control.

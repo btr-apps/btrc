@@ -1,0 +1,66 @@
+//! A child surface is owned by its caller. Its window keeps a list only
+//! until teardown, when all native resources must be released together.
+
+@noThrow long long llround(double value);
+@noThrow void releaseChildNative(void* child);
+
+struct WinSurface {
+	struct WinSurface* next;
+	void* window;
+	int x;
+	int y;
+	int width;
+	int height;
+	bool visible;
+	bool placed;
+};
+
+@noThrow
+void winSurfaceInsert(void** head, struct WinSurface* child, void* window) {
+	child->window = window;
+	child->next = (struct WinSurface*)*head;
+	*head = child;
+}
+
+@noThrow
+void winSurfaceRemove(void** head, struct WinSurface* child) {
+	struct WinSurface* first = (struct WinSurface*)*head;
+	struct WinSurface** link = &first;
+	while (*link != null && *link != child) { link = &(*link)->next; }
+	if (*link != null) { *link = child->next; }
+	*head = first;
+	child->window = null;
+}
+
+@noThrow
+void winSurfaceDetachAll(void** head) {
+	while (*head != null) {
+		struct WinSurface* child = (struct WinSurface*)*head;
+		*head = child->next;
+		child->next = null;
+		child->window = null;
+		releaseChildNative(child);
+	}
+}
+
+// Skip redundant compositor commits. Geometry is immaterial while hidden.
+@noThrow
+bool winSurfacePlace(struct WinSurface* surface, double x, double y, double width, double height, bool visible, double density) {
+	double scale = density > 0.0 ? density : 1.0;
+	int px = (int)llround(x * scale);
+	int py = (int)llround(y * scale);
+	int pw = width > 0.0 ? (int)llround(width * scale) : 0;
+	int ph = height > 0.0 ? (int)llround(height * scale) : 0;
+	bool shown = visible && pw > 0 && ph > 0;
+	if (surface->placed && surface->visible == shown && (!shown ||
+		(surface->x == px && surface->y == py && surface->width == pw && surface->height == ph))) {
+		return false;
+	}
+	surface->x = px;
+	surface->y = py;
+	surface->width = pw;
+	surface->height = ph;
+	surface->visible = shown;
+	surface->placed = true;
+	return true;
+}

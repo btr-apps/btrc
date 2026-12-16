@@ -1,0 +1,1854 @@
+//! Standalone JNI declaration reader. JVM class data is read through bounded
+//! cursors. No declaration leaves this module until every symbol is resolved.
+//! The host supplies file I/O, raw DEFLATE, CRC, allocation and fatal errors.
+
+@noThrow
+void* allocate(size_t bytes);
+@noThrow
+void* reallocate(void* address, size_t bytes);
+@noThrow
+void free(void* address);
+@noThrow
+size_t strlen(const char* text);
+@noThrow
+void* memcpy(void* destination, const void* source, size_t bytes);
+@noThrow
+void* memset(void* destination, int byte, size_t bytes);
+@noThrow
+int memcmp(const void* first, const void* second, size_t bytes);
+@noThrow
+void* memchr(const void* start, int byte, size_t bytes);
+@noThrow
+int strcmp(const char* first, const char* second);
+@noThrow
+int strncmp(const char* first, const char* second, size_t length);
+@noThrow
+char* strchr(const char* text, int character);
+@noThrow
+char* strpbrk(const char* text, const char* characters);
+@noThrow
+void javaError(const char* format, const char* first, const char* second, const char* third);
+@noThrow
+void* javaOpenArchive(const char* path, unsigned long long* size);
+@noThrow
+int javaReadAt(void* stream, unsigned long long offset, void* destination, size_t count);
+@noThrow
+int javaInflate(unsigned char* source, unsigned int size, unsigned char* destination, unsigned int capacity);
+@noThrow
+unsigned int javaCrc(const unsigned char* bytes, unsigned int size);
+@noThrow
+unsigned char* javaReadFile(const char* path, size_t* size, size_t limit);
+
+@noThrow
+void fail(const char* message) {
+	javaError(message, null, null, null);
+}
+
+@noThrow
+void failOne(const char* format, const char* value) {
+	javaError(format, value, null, null);
+}
+
+@noThrow
+void failTwo(const char* format, const char* first, const char* second) {
+	javaError(format, first, second, null);
+}
+
+@noThrow
+char* copyText(const char* text, size_t length) {
+	char* copy = (char*)allocate(length + (size_t)1);
+	if (length) memcpy(copy, text, length);
+	copy[length] = '\0';
+	return copy;
+}
+
+/* A growable byte string, always NUL-terminated once it holds anything. */
+struct Buffer {
+	char* data;
+	size_t length;
+	size_t capacity;
+};
+
+@noThrow
+void appendBytes(struct Buffer* buffer, const void* bytes, size_t length) {
+	if (length >= (~(size_t)0) - buffer->length) fail("out of memory");
+	size_t needed = buffer->length + length + (size_t)1;
+	if (needed > buffer->capacity) {
+		size_t capacity = buffer->capacity != (size_t)0 ? buffer->capacity : (size_t)256;
+		while (capacity < needed) capacity = capacity > ((~(size_t)0) >> (size_t)1) ? needed : capacity * (size_t)2;
+		buffer->data = (char*)reallocate(buffer->data, capacity);
+		buffer->capacity = capacity;
+	}
+	if (length) memcpy(buffer->data + buffer->length, bytes, length);
+	buffer->length += length;
+	buffer->data[buffer->length] = '\0';
+}
+
+@noThrow
+void appendText(struct Buffer* buffer, const char* text) {
+	appendBytes(buffer, text, strlen(text));
+}
+
+/* ---- Text: UTF-8, modified UTF-8 and names ------------------------------ */
+
+/* Whether text is well-formed UTF-8: no overlong forms, surrogates or code
+   points past U+10FFFF. Everything the document prints passes through here
+   or through decodeName, so the JSON writer never sees invalid UTF-8. */
+@noThrow
+int isUtf8(const char* text, size_t length) {
+	const unsigned char* bytes = (const unsigned char *)text;
+	size_t index = 0;
+	while (index < length) {
+		unsigned int lead = bytes[index];
+		size_t extra;
+		unsigned int minimum;
+		unsigned int value;
+		if (lead < 0x80) {
+			++index;
+			continue;
+		}
+		if ((lead & 0xE0) == 0xC0) {
+			extra = 1;
+			minimum = 0x80;
+			value = lead & 0x1F;
+		} else if ((lead & 0xF0) == 0xE0) {
+			extra = 2;
+			minimum = 0x800;
+			value = lead & 0x0F;
+		} else if ((lead & 0xF8) == 0xF0) {
+			extra = 3;
+			minimum = 0x10000;
+			value = lead & 0x07;
+		} else {
+			return 0;
+		}
+		if (extra > length - index - (size_t)1) return 0;
+		for (size_t offset = 1; offset <= extra; ++offset) {
+			unsigned int next = bytes[index + offset];
+			if ((next & 0xC0) != 0x80) return 0;
+			value = value << 6 | (next & 0x3F);
+		}
+		if (value < minimum || value > 0x10FFFF || (value >= 0xD800 && value <= 0xDFFF)) return 0;
+		index += extra + (size_t)1;
+	}
+	return 1;
+}
+
+/* Re-encodes UTF-8 as the modified UTF-8 of a class file (JVMS 4.4.7), in
+   which a supplementary character is a surrogate pair of three-byte
+   sequences, so a symbol compares bytewise with constant pool names. Four
+   bytes become six, so the result is at most half again as long. */
+@noThrow
+char* toModifiedUtf8(const char* text, size_t* length) {
+	size_t size = strlen(text);
+	const unsigned char* bytes = (const unsigned char *)text;
+	char* encoded = (char*)allocate(size + (size >> (size_t)1) + (size_t)1);
+	size_t out = 0;
+	for (size_t index = 0; index < size;) {
+		if ((bytes[index] & 0xF8) != 0xF0) {
+			encoded[out] = text[index];
+			out++;
+			index++;
+			continue;
+		}
+		unsigned int value = ((unsigned int)(bytes[index] & 0x07) << 18 | (unsigned int)(bytes[index + (size_t)1] & 0x3F) << 12
+						  | (unsigned int)(bytes[index + (size_t)2] & 0x3F) << 6 | (unsigned int)(bytes[index + (size_t)3] & 0x3F))
+						 - 0x10000;
+		unsigned int units[2];
+		units[0] = 0xD800U + (value >> 10);
+		units[1] = 0xDC00U + (value & 0x3FFU);
+		for (int unit = 0; unit < 2; ++unit) {
+			encoded[out] = (char)(0xE0 | units[unit] >> 12);
+			out++;
+			encoded[out] = (char)(0x80 | (units[unit] >> 6 & 0x3F));
+			out++;
+			encoded[out] = (char)(0x80 | (units[unit] & 0x3F));
+			out++;
+		}
+		index += (size_t)4;
+	}
+	encoded[out] = '\0';
+	*length = out;
+	return encoded;
+}
+
+/* Whether name is a binary class name: non-empty segments split by
+   separator, none holding the other separator, ';' or '[' (JVMS 4.2.1). The
+   dotted form comes from symbols and the slashed form from class files. */
+@noThrow
+int isBinaryName(const char* name, char separator) {
+	char other = separator == '.' ? '/' : '.';
+	size_t segment = 0;
+	for (const char* character = name;; ++character) {
+		if (*character == '\0' || *character == separator) {
+			if (segment == (size_t)0) return 0;
+			if (*character == '\0') return 1;
+			segment = 0;
+		} else if (*character == other || *character == ';' || *character == '[') {
+			return 0;
+		} else {
+			++segment;
+		}
+	}
+}
+
+/* Whether name is an unqualified field or method name (JVMS 4.2.2). Only
+   the two initialization methods may use '<' and '>'. */
+@noThrow
+int isMemberName(const char* name, bool method) {
+	if (method && (strcmp(name, "<init>") == 0 || strcmp(name, "<clinit>") == 0)) return 1;
+	if (*name == '\0') return 0;
+	const char* forbidden = method ? (const char*)".;[/<>" : (const char*)".;[/";
+	return strpbrk(name, forbidden) == null ? 1 : 0;
+}
+
+@noThrow
+char* dottedName(const char* binaryName) {
+	char* name = copyText(binaryName, strlen(binaryName));
+	for (char* character = name; *character; ++character) {
+		if (*character == '/') *character = '.';
+	}
+	return name;
+}
+
+/* ---- Descriptors (JVMS 4.3) --------------------------------------------- */
+
+// A field descriptor is nonempty. Zero signals a malformed descriptor.
+// Array rank is bounded by JVMS 4.3.2. Parentheses are legal in binary names.
+@noThrow
+size_t fieldDescriptorEnd(const char* text, size_t position) {
+	int dimensions = 0;
+	while (text[position] == '[') {
+		dimensions++;
+		if (dimensions > 255) { return (size_t)0; }
+		position++;
+	}
+	char code = text[position];
+	if (code != '\0' && strchr("BCDFIJSZ", code) != null) { return position + (size_t)1; }
+	if (code != 'L') { return (size_t)0; }
+	position++;
+	size_t segment = position;
+	while (true) {
+		char c = text[position];
+		if (c == '\0' || c == '.' || c == '[') { return (size_t)0; }
+		if (c == ';' || c == '/') {
+			if (position == segment) { return (size_t)0; }
+			if (c == ';') { return position + (size_t)1; }
+			segment = position + (size_t)1;
+		}
+		position++;
+	}
+}
+
+@noThrow
+bool isFieldDescriptor(const char* text) {
+	size_t end = fieldDescriptorEnd(text, (size_t)0);
+	return end != (size_t)0 && text[end] == '\0';
+}
+
+@noThrow
+size_t returnTypePosition(const char* text) {
+	if (text[0] != '(') { return (size_t)0; }
+	size_t position = 1;
+	while (text[position] != ')') {
+		position = fieldDescriptorEnd(text, position);
+		if (position == (size_t)0) { return (size_t)0; }
+	}
+	return position + (size_t)1;
+}
+
+@noThrow
+bool isMethodDescriptor(const char* text) {
+	size_t position = returnTypePosition(text);
+	if (position == (size_t)0) { return false; }
+	if (text[position] == 'V') { return text[position + (size_t)1] == '\0'; }
+	return isFieldDescriptor(text + position);
+}
+
+/* ---- SHA-256 (FIPS 180-4), for the document's reader identity ----------- */
+
+struct Sha256 {
+	unsigned int state[8];
+	unsigned long long length;
+	unsigned char block[64];
+	size_t used;
+};
+
+@noThrow
+unsigned int rotateRight(unsigned int value, unsigned int count) {
+	return value >> count | value << (32 - count);
+}
+
+@noThrow
+void sha256Block(struct Sha256* hash, const unsigned char* block) {
+	const unsigned int sha256Rounds[64] = {
+		0x428a2f98U, 0x71374491U, 0xb5c0fbcfU, 0xe9b5dba5U, 0x3956c25bU, 0x59f111f1U, 0x923f82a4U, 0xab1c5ed5U,
+		0xd807aa98U, 0x12835b01U, 0x243185beU, 0x550c7dc3U, 0x72be5d74U, 0x80deb1feU, 0x9bdc06a7U, 0xc19bf174U,
+		0xe49b69c1U, 0xefbe4786U, 0x0fc19dc6U, 0x240ca1ccU, 0x2de92c6fU, 0x4a7484aaU, 0x5cb0a9dcU, 0x76f988daU,
+		0x983e5152U, 0xa831c66dU, 0xb00327c8U, 0xbf597fc7U, 0xc6e00bf3U, 0xd5a79147U, 0x06ca6351U, 0x14292967U,
+		0x27b70a85U, 0x2e1b2138U, 0x4d2c6dfcU, 0x53380d13U, 0x650a7354U, 0x766a0abbU, 0x81c2c92eU, 0x92722c85U,
+		0xa2bfe8a1U, 0xa81a664bU, 0xc24b8b70U, 0xc76c51a3U, 0xd192e819U, 0xd6990624U, 0xf40e3585U, 0x106aa070U,
+		0x19a4c116U, 0x1e376c08U, 0x2748774cU, 0x34b0bcb5U, 0x391c0cb3U, 0x4ed8aa4aU, 0x5b9cca4fU, 0x682e6ff3U,
+		0x748f82eeU, 0x78a5636fU, 0x84c87814U, 0x8cc70208U, 0x90befffaU, 0xa4506cebU, 0xbef9a3f7U, 0xc67178f2U,
+	};
+	unsigned int schedule[64];
+	for (int index = 0; index < 16; ++index) {
+		const unsigned char* word = block + 4 * index;
+		schedule[index] = (unsigned int)word[0] << 24 | (unsigned int)word[1] << 16 | (unsigned int)word[2] << 8 | word[3];
+	}
+	for (int index = 16; index < 64; ++index) {
+		unsigned int early = schedule[index - 15];
+		unsigned int late = schedule[index - 2];
+		unsigned int sigma0 = rotateRight(early, 7) ^ rotateRight(early, 18) ^ early >> 3;
+		unsigned int sigma1 = rotateRight(late, 17) ^ rotateRight(late, 19) ^ late >> 10;
+		schedule[index] = schedule[index - 16] + sigma0 + schedule[index - 7] + sigma1;
+	}
+	unsigned int a = hash->state[0];
+	unsigned int b = hash->state[1];
+	unsigned int c = hash->state[2];
+	unsigned int d = hash->state[3];
+	unsigned int e = hash->state[4];
+	unsigned int f = hash->state[5];
+	unsigned int g = hash->state[6];
+	unsigned int h = hash->state[7];
+	for (int index = 0; index < 64; ++index) {
+		unsigned int sum1 = rotateRight(e, 6) ^ rotateRight(e, 11) ^ rotateRight(e, 25);
+		unsigned int choose = (e & f) ^ (~e & g);
+		unsigned int first = h + sum1 + choose + sha256Rounds[index] + schedule[index];
+		unsigned int sum0 = rotateRight(a, 2) ^ rotateRight(a, 13) ^ rotateRight(a, 22);
+		unsigned int majority = (a & b) ^ (a & c) ^ (b & c);
+		h = g;
+		g = f;
+		f = e;
+		e = d + first;
+		d = c;
+		c = b;
+		b = a;
+		a = first + sum0 + majority;
+	}
+	hash->state[0] += a;
+	hash->state[1] += b;
+	hash->state[2] += c;
+	hash->state[3] += d;
+	hash->state[4] += e;
+	hash->state[5] += f;
+	hash->state[6] += g;
+	hash->state[7] += h;
+}
+
+@noThrow
+void sha256Start(struct Sha256* hash) {
+	const unsigned int initial[8] = {
+		0x6a09e667U, 0xbb67ae85U, 0x3c6ef372U, 0xa54ff53aU, 0x510e527fU, 0x9b05688cU, 0x1f83d9abU, 0x5be0cd19U,
+	};
+	memcpy(hash->state, initial, sizeof(initial));
+	hash->length = 0;
+	hash->used = 0;
+}
+
+@noThrow
+void sha256Update(struct Sha256* hash, const unsigned char* bytes, size_t length) {
+	hash->length += (unsigned long long)length;
+	while (length) {
+		size_t take = (size_t)64 - hash->used;
+		if (take > length) take = length;
+		memcpy(hash->block + hash->used, bytes, take);
+		hash->used += take;
+		bytes = bytes + take;
+		length -= take;
+		if (hash->used == (size_t)64) {
+			sha256Block(hash, hash->block);
+			hash->used = 0;
+		}
+	}
+}
+
+/* Pads, finishes and writes the digest as 64 lowercase hex digits. */
+@noThrow
+void sha256Finish(struct Sha256* hash, char* hexDigest) {
+	const char* hex = (const char*)"0123456789abcdef";
+	unsigned long long bits = hash->length * 8;
+	unsigned char padding = 0x80;
+	sha256Update(hash, &padding, 1);
+	padding = 0;
+	while (hash->used != (size_t)56) sha256Update(hash, &padding, 1);
+	unsigned char length[8];
+	for (int index = 0; index < 8; ++index) length[index] = (unsigned char)(bits >> (56 - 8 * index));
+	sha256Update(hash, length, sizeof(length));
+	for (int index = 0; index < 32; ++index) {
+		unsigned int byte = (unsigned int)(hash->state[index >> 2] >> (24 - 8 * (index & 3))) & 0xFF;
+		hexDigest[2 * index] = hex[byte >> 4];
+		hexDigest[2 * index + 1] = hex[byte & 0xF];
+	}
+	hexDigest[64] = '\0';
+}
+
+// Text has already passed UTF-8 validation. Copy unescaped runs together.
+@noThrow
+void appendJsonString(struct Buffer* buffer, const char* text, size_t length) {
+	const char* hex = (const char*)"0123456789abcdef";
+	appendText(buffer, "\"");
+	size_t start = 0;
+	for (size_t i = 0; i < length; i++) {
+		unsigned int byte = (unsigned char)text[i];
+		if (byte >= 32U && byte != 34U && byte != 92U) { continue; }
+		if (i != start) { appendBytes(buffer, text + start, i - start); }
+		if (byte == 34U) { appendText(buffer, "\\\""); }
+		else if (byte == 92U) { appendText(buffer, "\\\\"); }
+		else if (byte == 8U) { appendText(buffer, "\\b"); }
+		else if (byte == 12U) { appendText(buffer, "\\f"); }
+		else if (byte == 10U) { appendText(buffer, "\\n"); }
+		else if (byte == 13U) { appendText(buffer, "\\r"); }
+		else if (byte == 9U) { appendText(buffer, "\\t"); }
+		else {
+			appendText(buffer, "\\u00");
+			appendBytes(buffer, hex + (byte >> 4), (size_t)1);
+			appendBytes(buffer, hex + (byte & 15U), (size_t)1);
+		}
+		start = i + (size_t)1;
+	}
+	if (length != start) { appendBytes(buffer, text + start, length - start); }
+	appendText(buffer, "\"");
+}
+
+@noThrow
+void appendJsonText(struct Buffer* buffer, const char* text) {
+	appendJsonString(buffer, text, strlen(text));
+}
+
+@noThrow
+void appendJsonBool(struct Buffer* buffer, bool value) {
+	if (value) { appendText(buffer, "true"); }
+	else { appendText(buffer, "false"); }
+}
+
+/* Every type object ends with the qualifiers NativeHeaderReader reports. Java
+   has no const, volatile or restrict; a reference is nullable unless its
+   annotations make it nonnull, and a primitive is unannotated. */
+@noThrow
+void appendQualifiers(struct Buffer* buffer, const char* nullability) {
+	appendText(buffer, ",\"const\":false,\"volatile\":false,\"restrict\":false,\"nullability\":\"");
+	appendText(buffer, nullability);
+	appendText(buffer, "\"}");
+}
+
+/* What the annotations at one array level of a type say: a level marked
+   nonnull and nothing else is nonnull, and every other reference, including
+   one whose annotations conflict, is nullable. */
+enum AnnotationMark { MARK_NULLABLE = 1, MARK_NONNULL = 2 };
+
+/* One type in a member's descriptor (a field's value, a method's return type
+   or one of its parameters) and the nullability marks of each of its array
+   levels: level 0 is the type itself and level `depth` its element. The
+   element's binary name is kept in modified UTF-8, as the constant pool
+   spells it; it is null for a primitive or void. */
+struct TypePosition {
+	size_t depth;
+	const char* element;
+	size_t elementLength;
+	unsigned char marks[256];
+};
+
+/* A field has one position; a method has its return type, then each
+   parameter in descriptor order. */
+struct Nullability {
+	size_t count;
+	struct TypePosition* positions;
+};
+
+@noThrow
+const char* referenceNullability(const struct TypePosition* position, size_t level) {
+	return position != null && position->marks[level] == MARK_NONNULL ? (const char*)"nonnull" : (const char*)"nullable";
+}
+
+@noThrow
+void appendObjectType(struct Buffer* buffer, const char* binaryName, const char* nullability) {
+	char* name = dottedName(binaryName);
+	appendText(buffer, "{\"kind\":\"java_object\",\"name\":");
+	appendJsonText(buffer, name);
+	appendText(buffer, ",\"binary_name\":");
+	appendJsonText(buffer, binaryName);
+	appendQualifiers(buffer, nullability);
+	free(name);
+}
+
+// The ABI uses NativeBuiltin for JNI primitives. Floating types omit signed.
+@noThrow
+void appendPrimitive(struct Buffer* buffer, char code) {
+	appendText(buffer, "{\"kind\":\"builtin\",\"name\":\"");
+	if (code == 'V') { appendText(buffer, "void\""); }
+	else if (code == 'Z') { appendText(buffer, "jboolean\",\"bits\":8,\"alignment_bits\":8,\"signed\":false"); }
+	else if (code == 'B') { appendText(buffer, "jbyte\",\"bits\":8,\"alignment_bits\":8,\"signed\":true"); }
+	else if (code == 'C') { appendText(buffer, "jchar\",\"bits\":16,\"alignment_bits\":16,\"signed\":false"); }
+	else if (code == 'S') { appendText(buffer, "jshort\",\"bits\":16,\"alignment_bits\":16,\"signed\":true"); }
+	else if (code == 'I') { appendText(buffer, "jint\",\"bits\":32,\"alignment_bits\":32,\"signed\":true"); }
+	else if (code == 'J') { appendText(buffer, "jlong\",\"bits\":64,\"alignment_bits\":64,\"signed\":true"); }
+	else if (code == 'F') { appendText(buffer, "jfloat\",\"bits\":32,\"alignment_bits\":32"); }
+	else if (code == 'D') { appendText(buffer, "jdouble\",\"bits\":64,\"alignment_bits\":64"); }
+	else { fail("internal error: unchecked descriptor"); }
+	appendQualifiers(buffer, "unannotated");
+}
+
+// Array dimensions are nested JSON types. Close them from the innermost
+// outward so each dimension receives exactly the marks at its own depth.
+@noThrow
+size_t appendDescriptorType(struct Buffer* buffer, const char* descriptor, size_t start,
+	const struct TypePosition* type) {
+	size_t position = start;
+	while (descriptor[position] == '[') {
+		appendText(buffer, "{\"kind\":\"java_array\",\"element\":");
+		position++;
+	}
+	size_t level = position - start;
+	if (descriptor[position] == 'L') {
+		position++;
+		size_t begin = position;
+		while (descriptor[position] != ';') { position++; }
+		char* name = copyText(descriptor + begin, position - begin);
+		appendObjectType(buffer, name, referenceNullability(type, level));
+		free(name);
+	} else {
+		appendPrimitive(buffer, descriptor[position]);
+	}
+	while (level > (size_t)0) {
+		level--;
+		appendQualifiers(buffer, referenceNullability(type, level));
+	}
+	return position + (size_t)1;
+}
+
+@noThrow
+void appendMethodType(struct Buffer* buffer, const char* descriptor, const struct Nullability* nullability) {
+	appendText(buffer, "{\"kind\":\"function\",\"return_type\":");
+	appendDescriptorType(buffer, descriptor, returnTypePosition(descriptor), &nullability->positions[0]);
+	appendText(buffer, ",\"parameters\":[");
+	size_t parameter = 1;
+	for (size_t position = 1; descriptor[position] != ')';) {
+		if (position != (size_t)1) appendText(buffer, ",");
+		position = appendDescriptorType(buffer, descriptor, position, nullability->positions + parameter);
+		parameter++;
+	}
+	appendText(buffer, "],\"variadic\":false,\"calling_convention\":\"java\"");
+	appendQualifiers(buffer, "unannotated");
+}
+
+// Bound archive and plain file reads before allocating class storage.
+@noThrow
+size_t maximumClassBytes() {
+	return (size_t)67108864;
+}
+
+/* ---- Jars: the zip central directory, stored and deflated entries ------ */
+
+struct Jar {
+	const char* path;
+	void* stream;
+	unsigned long long size;
+	unsigned char* directory;
+	size_t directorySize;
+	unsigned int entryCount;
+};
+
+@noThrow
+void malformedJar(const struct Jar* jar, const char* problem) {
+	failTwo("malformed jar %s: %s", jar->path, problem);
+}
+
+@noThrow
+unsigned int littleU2(const unsigned char* bytes) {
+	return (unsigned int)bytes[0] | (unsigned int)bytes[1] << 8;
+}
+
+@noThrow
+unsigned int littleU4(const unsigned char* bytes) {
+	return (unsigned int)bytes[0] | (unsigned int)bytes[1] << 8 | (unsigned int)bytes[2] << 16 | (unsigned int)bytes[3] << 24;
+}
+
+/* Reads length bytes at offset, which must lie inside the archive. */
+@noThrow
+void readJarBytes(const struct Jar* jar, unsigned long long offset, void* destination, size_t length) {
+	if (offset > jar->size || (unsigned long long)length > jar->size - offset) {
+		malformedJar(jar, "a record extends past the end of the archive");
+	}
+	if (length != (size_t)0 && javaReadAt(jar->stream, offset, destination, length) != 0) {
+		failOne("cannot read %s", jar->path);
+	}
+}
+
+@noThrow
+size_t directoryEntrySize(const unsigned char* header) {
+	return (size_t)46 + (size_t)littleU2(header + 28) + (size_t)littleU2(header + 30) + (size_t)littleU2(header + 32);
+}
+
+// Open lazily and walk every central record once before allowing lookups.
+// The end record is the last 22 bytes plus up to 65535 bytes of comment.
+@noThrow
+struct Jar* openJar(const char* path) {
+	struct Jar* jar = (struct Jar*)allocate(sizeof(struct Jar));
+	jar->path = path;
+	jar->stream = javaOpenArchive(path, &jar->size);
+	size_t tail = jar->size < 65557ULL ? (size_t)jar->size : (size_t)65557;
+	if (tail < (size_t)22) { malformedJar(jar, "too short to be a zip archive"); }
+	unsigned char* bytes = (unsigned char*)allocate(tail);
+	unsigned long long start = jar->size - (unsigned long long)tail;
+	readJarBytes(jar, start, bytes, tail);
+	size_t record = tail - (size_t)22;
+	while (littleU4(bytes + record) != 0x06054b50U ||
+		record + (size_t)22 + (size_t)littleU2(bytes + record + 20) != tail) {
+		if (record == (size_t)0) { malformedJar(jar, "no end of central directory record"); }
+		record--;
+	}
+	const unsigned char* trailer = bytes + record;
+	unsigned int entries = littleU2(trailer + 10);
+	unsigned int length = littleU4(trailer + 12);
+	unsigned int offset = littleU4(trailer + 16);
+	if (entries == 0xffffU || length == 0xffffffffU || offset == 0xffffffffU) {
+		malformedJar(jar, "ZIP64 archives are not supported");
+	}
+	if (littleU2(trailer + 4) != 0U || littleU2(trailer + 6) != 0U || littleU2(trailer + 8) != entries) {
+		malformedJar(jar, "multi-disk archives are not supported");
+	}
+	if ((unsigned long long)offset + (unsigned long long)length > start + (unsigned long long)record) {
+		malformedJar(jar, "the central directory overlaps its end record");
+	}
+	free(bytes);
+	jar->directorySize = (size_t)length;
+	jar->entryCount = entries;
+	jar->directory = (unsigned char*)allocate(jar->directorySize);
+	readJarBytes(jar, offset, jar->directory, jar->directorySize);
+	size_t position = 0;
+	for (unsigned int i = 0; i < entries; i++) {
+		const unsigned char* header = jar->directory + position;
+		size_t remaining = jar->directorySize - position;
+		if (remaining < (size_t)46 || littleU4(header) != 0x02014b50U) {
+			malformedJar(jar, "bad central directory record");
+		}
+		size_t span = directoryEntrySize(header);
+		if (span > remaining) { malformedJar(jar, "bad central directory record"); }
+		position += span;
+	}
+	return jar;
+}
+
+@noThrow
+void malformedEntry(const struct Jar* jar, const char* name, const char* problem) {
+	javaError("malformed jar %s: entry %s: %s", jar->path, name, problem);
+}
+
+/* Extracts the entry a central directory record describes. Sizes and the CRC
+   come from the central directory, so entries written with a trailing data
+   descriptor (as the jar tool writes them) read the same as any other. */
+@noThrow
+unsigned char* extractJarEntry(const struct Jar* jar, const unsigned char* header, const char* name, size_t* size) {
+	unsigned int flags = littleU2(header + 8);
+	unsigned int method = littleU2(header + 10);
+	unsigned int crc = littleU4(header + 16);
+	unsigned int compressedSize = littleU4(header + 20);
+	unsigned int inflatedSize = littleU4(header + 24);
+	unsigned int localOffset = littleU4(header + 42);
+	if (flags & 1) malformedEntry(jar, name, "encrypted entries are not supported");
+	if (method != 0 && method != 8) malformedEntry(jar, name, "unsupported compression method");
+	if ((size_t)inflatedSize > maximumClassBytes()) malformedEntry(jar, name, "entry is too large");
+	if (method == 0 && compressedSize != inflatedSize) malformedEntry(jar, name, "stored entry sizes disagree");
+
+	unsigned char local[30];
+	readJarBytes(jar, localOffset, local, sizeof(local));
+	if (littleU4(local) != 0x04034b50u) malformedEntry(jar, name, "bad local header");
+	unsigned long long dataOffset = (unsigned long long)localOffset + (unsigned long long)sizeof(local) + littleU2(local + 26) + littleU2(local + 28);
+	if (dataOffset > jar->size || compressedSize > jar->size - dataOffset) {
+		malformedEntry(jar, name, "entry data extends past the end of the archive");
+	}
+	unsigned char* compressed = (unsigned char*)allocate((size_t)compressedSize);
+	readJarBytes(jar, dataOffset, compressed, (size_t)compressedSize);
+	unsigned char* bytes = compressed;
+	if (method == 8U) {
+		bytes = (unsigned char*)allocate((size_t)inflatedSize);
+		int valid = javaInflate(compressed, compressedSize, bytes, inflatedSize);
+		free(compressed);
+		if (valid == 0) { malformedEntry(jar, name, "corrupt deflate data"); }
+	}
+	if (javaCrc(bytes, inflatedSize) != crc) { malformedEntry(jar, name, "CRC mismatch"); }
+	*size = (size_t)inflatedSize;
+	return bytes;
+}
+
+/* The bytes of the named entry, or null when the archive has none. */
+@noThrow
+unsigned char* readJarEntry(const struct Jar* jar, const char* name, size_t* size) {
+	size_t nameLength = strlen(name);
+	size_t position = 0;
+	for (unsigned int index = 0; index < jar->entryCount; ++index) {
+		const unsigned char* header = jar->directory + position;
+		size_t headerNameLength = littleU2(header + 28);
+		position += directoryEntrySize(header);
+		if (headerNameLength == nameLength && memcmp(header + 46, name, nameLength) == 0) {
+			return extractJarEntry(jar, header, name, size);
+		}
+	}
+	return null;
+}
+
+/* Access flags (JVMS 4.1, 4.5, 4.6). */
+enum ClassAccess {
+	ACC_PUBLIC = 0x0001,
+	ACC_STATIC = 0x0008,
+	ACC_FINAL = 0x0010,
+	ACC_BRIDGE = 0x0040,
+	ACC_NATIVE = 0x0100,
+	ACC_INTERFACE = 0x0200,
+	ACC_ABSTRACT = 0x0400,
+	ACC_SYNTHETIC = 0x1000,
+	ACC_MODULE = 0x8000
+};
+
+/* Constant pool tags (JVMS 4.4). */
+enum ConstantTag {
+	CONSTANT_UTF8 = 1,
+	CONSTANT_INTEGER = 3,
+	CONSTANT_FLOAT = 4,
+	CONSTANT_LONG = 5,
+	CONSTANT_DOUBLE = 6,
+	CONSTANT_CLASS = 7,
+	CONSTANT_STRING = 8,
+	CONSTANT_FIELDREF = 9,
+	CONSTANT_METHODREF = 10,
+	CONSTANT_INTERFACE_METHODREF = 11,
+	CONSTANT_NAME_AND_TYPE = 12,
+	CONSTANT_METHOD_HANDLE = 15,
+	CONSTANT_METHOD_TYPE = 16,
+	CONSTANT_DYNAMIC = 17,
+	CONSTANT_INVOKE_DYNAMIC = 18,
+	CONSTANT_MODULE = 19,
+	CONSTANT_PACKAGE = 20
+};
+
+/* ---- Class files (JVMS 4) ------------------------------------------------ */
+
+struct Constant {
+	unsigned char tag;
+	unsigned int offset; // Payload begins immediately after its tag.
+};
+
+struct Member {
+	unsigned int access;
+	unsigned int name;
+	unsigned int descriptor;
+	size_t attributes; /* offset of its attributes_count */
+};
+
+/* One InnerClasses entry (JVMS 4.7.6), its indices checked: inner is a
+   CONSTANT_Class, outer 0 or a CONSTANT_Class, name 0 or a CONSTANT_Utf8. */
+struct InnerClass {
+	unsigned int inner;
+	unsigned int outer;
+	unsigned int name;
+	unsigned int access;
+};
+
+struct ClassFile {
+	char* binaryName; /* java/io/File */
+	char* source;     /* <classpath entry>!java/io/File.class */
+	unsigned char* bytes;
+	size_t size;
+	unsigned int poolCount;
+	struct Constant* pool;
+	unsigned int access;
+	unsigned int thisClass;
+	unsigned int superClass;
+	unsigned interfaceCount;
+	size_t interfaces; /* offset of the interface index table */
+	unsigned int fieldCount;
+	struct Member* fields;
+	unsigned int methodCount;
+	struct Member* methods;
+	struct InnerClass* innerClasses;
+	unsigned int innerClassCount;
+	/* The InnerClasses entry that describes this class itself, if any: a
+	   member class has an outer class and a name; a local or anonymous class
+	   lacks one of them. */
+	int nested;
+	unsigned int nestedAccess;
+	unsigned int nestedOuter;
+	unsigned int nestedName;
+	int emitted;
+};
+
+@noThrow
+void malformedClass(const struct ClassFile* file, const char* problem) {
+	failTwo("malformed class file %s: %s", file->source, problem);
+}
+
+@noThrow
+unsigned int bigU2(const unsigned char* bytes) {
+	return (unsigned int)bytes[0] << 8 | bytes[1];
+}
+
+/* A bounds-checked reader over one class file, or over one attribute of it:
+   reading past `end` fails, naming `problem`. */
+struct Cursor {
+	const struct ClassFile* file;
+	size_t position;
+	size_t end;
+	const char* problem;
+};
+
+@noThrow
+struct Cursor fileCursor(const struct ClassFile* file, size_t position) {
+	struct Cursor cursor = {};
+	cursor.file = file;
+	cursor.position = position;
+	cursor.end = file->size;
+	cursor.problem = (const char*)"truncated";
+	return cursor;
+}
+
+@noThrow
+const unsigned char* take(struct Cursor* cursor, size_t count) {
+	if (count > cursor->end - cursor->position) malformedClass(cursor->file, cursor->problem);
+	const unsigned char* bytes = cursor->file->bytes + cursor->position;
+	cursor->position += count;
+	return bytes;
+}
+
+@noThrow
+unsigned int readU1(struct Cursor* cursor) {
+	return take(cursor, 1)[0];
+}
+
+@noThrow
+unsigned int readU2(struct Cursor* cursor) {
+	return bigU2(take(cursor, 2));
+}
+
+@noThrow
+unsigned int readU4(struct Cursor* cursor) {
+	const unsigned char* bytes = take(cursor, 4);
+	return (unsigned int)bytes[0] << 24 | (unsigned int)bytes[1] << 16 | (unsigned int)bytes[2] << 8 | bytes[3];
+}
+
+@noThrow
+const struct Constant* poolEntry(const struct ClassFile* file, unsigned int index, unsigned int tag, const char* problem) {
+	if (index == 0 || index >= file->poolCount || file->pool[index].tag != tag) malformedClass(file, problem);
+	return &file->pool[index];
+}
+
+/* The raw modified UTF-8 bytes of a CONSTANT_Utf8 entry. */
+@noThrow
+const unsigned char* utf8Entry(const struct ClassFile* file, unsigned int index, size_t* length, const char* problem) {
+	const unsigned char* payload = file->bytes + poolEntry(file, index, CONSTANT_UTF8, problem)->offset;
+	*length = bigU2(payload);
+	return payload + 2;
+}
+
+/* Whether a CONSTANT_Utf8 entry holds exactly these modified UTF-8 bytes. */
+@noThrow
+bool utf8Equals(const struct ClassFile* file, unsigned int index, const char* text, size_t length) {
+	size_t entryLength;
+	const unsigned char* bytes = utf8Entry(file, index, &entryLength, "bad name index");
+	return entryLength == length && (length == (size_t)0 || memcmp(bytes, text, length) == 0);
+}
+
+/* The code unit of the three-byte sequence at bytes[index], or 0 when none
+   is there (0 is never a well-formed three-byte value). */
+@noThrow
+unsigned int threeByteUnit(const unsigned char* bytes, size_t length, size_t index) {
+	if (length - index < (size_t)3 || (bytes[index] & 0xF0) != 0xE0 || (bytes[index + (size_t)1] & 0xC0) != 0x80
+		|| (bytes[index + (size_t)2] & 0xC0) != 0x80) {
+		return 0;
+	}
+	unsigned int value = (unsigned int)(bytes[index] & 0x0F) << 12 | (unsigned int)(bytes[index + (size_t)1] & 0x3F) << 6
+					 | (unsigned int)(bytes[index + (size_t)2] & 0x3F);
+	return value < 0x800 ? 0 : value;
+}
+
+/* Decodes a name from modified UTF-8 to UTF-8: the two-byte NUL and each
+   surrogate pair get their standard encodings. A name cannot hold NUL or a
+   lone surrogate, so either one is malformed. Decoding never lengthens. */
+@noThrow
+char* decodeName(const struct ClassFile* file, const unsigned char* bytes, size_t length) {
+	char* text = (char*)allocate(length + (size_t)1);
+	size_t out = 0;
+	size_t index = 0;
+	while (index < length) {
+		unsigned int lead = bytes[index];
+		if (lead >= 0x01 && lead <= 0x7F) {
+			text[out] = (char)lead;
+			out++;
+			++index;
+		} else if ((lead & 0xE0) == 0xC0) {
+			if (length - index < (size_t)2 || (bytes[index + (size_t)1] & 0xC0) != 0x80) malformedClass(file, "malformed modified UTF-8");
+			unsigned int value = (unsigned int)(lead & 0x1F) << 6 | (unsigned int)(bytes[index + (size_t)1] & 0x3F);
+			if (value == 0) malformedClass(file, "a name contains NUL");
+			if (value < 0x80) malformedClass(file, "malformed modified UTF-8");
+			text[out] = (char)bytes[index];
+			out++;
+			text[out] = (char)bytes[index + (size_t)1];
+			out++;
+			index += (size_t)2;
+		} else if ((lead & 0xF0) == 0xE0) {
+			unsigned int value = threeByteUnit(bytes, length, index);
+			if (value == 0) malformedClass(file, "malformed modified UTF-8");
+			if (value >= 0xDC00 && value <= 0xDFFF) malformedClass(file, "a name contains an unpaired surrogate");
+			if (value >= 0xD800 && value <= 0xDBFF) {
+				unsigned int low = threeByteUnit(bytes, length, index + (size_t)3);
+				if (low < 0xDC00 || low > 0xDFFF) malformedClass(file, "a name contains an unpaired surrogate");
+				unsigned int point = 0x10000 + ((value - 0xD800) << 10) + (low - 0xDC00);
+				text[out] = (char)(0xF0 | point >> 18);
+				out++;
+				text[out] = (char)(0x80 | (point >> 12 & 0x3F));
+				out++;
+				text[out] = (char)(0x80 | (point >> 6 & 0x3F));
+				out++;
+				text[out] = (char)(0x80 | (point & 0x3F));
+				out++;
+				index += (size_t)6;
+			} else {
+				memcpy(text + out, bytes + index, 3);
+				out += (size_t)3;
+				index += (size_t)3;
+			}
+		} else {
+			malformedClass(file, "malformed modified UTF-8");
+		}
+	}
+	text[out] = '\0';
+	return text;
+}
+
+/* The decoded internal name of a CONSTANT_Class entry, such as java/io/File. */
+@noThrow
+char* className(const struct ClassFile* file, unsigned int index, const char* problem) {
+	const unsigned char* payload = file->bytes + poolEntry(file, index, CONSTANT_CLASS, problem)->offset;
+	size_t length;
+	const unsigned char* bytes = utf8Entry(file, bigU2(payload), &length, problem);
+	char* name = decodeName(file, bytes, length);
+	if (!isBinaryName(name, '/')) malformedClass(file, problem);
+	return name;
+}
+
+/* The raw modified UTF-8 name of a CONSTANT_Class entry, undecoded. */
+@noThrow
+const unsigned char* classNameBytes(const struct ClassFile* file, unsigned int index, size_t* length,
+										   const char* problem) {
+	const unsigned char* payload = file->bytes + poolEntry(file, index, CONSTANT_CLASS, problem)->offset;
+	return utf8Entry(file, bigU2(payload), length, problem);
+}
+
+@noThrow
+void skipAttributes(struct Cursor* cursor) {
+	unsigned int count = readU2(cursor);
+	for (unsigned int index = 0; index < count; ++index) {
+		size_t ignored;
+		utf8Entry(cursor->file, readU2(cursor), &ignored, "bad attribute name index");
+		take(cursor, readU4(cursor));
+	}
+}
+
+@noThrow
+void readMembers(struct Cursor* cursor, struct Member** members, unsigned int* count, const char* problem) {
+	*count = readU2(cursor);
+	*members = (struct Member*)allocate((size_t)(*count) * sizeof(struct Member));
+	for (unsigned int index = 0; index < *count; ++index) {
+		struct Member* member = *members + index;
+		size_t ignored;
+		member->access = readU2(cursor);
+		member->name = readU2(cursor);
+		member->descriptor = readU2(cursor);
+		utf8Entry(cursor->file, member->name, &ignored, problem);
+		utf8Entry(cursor->file, member->descriptor, &ignored, problem);
+		member->attributes = cursor->position;
+		skipAttributes(cursor);
+	}
+}
+
+/* Keeps the InnerClasses entries, which name nested types, and records the
+   one that describes this class itself: a member class's own visibility
+   (protected, private) and static-ness live there, while its access_flags
+   say public or package. A class has at most one InnerClasses attribute. */
+@noThrow
+void readInnerClasses(struct ClassFile* file, size_t start, unsigned int length) {
+ const char* problem = (const char*)"bad InnerClasses attribute";
+	struct Cursor cursor = fileCursor(file, start);
+	cursor.end = start + (size_t)length;
+	cursor.problem = problem;
+	if (file->innerClasses != null || length < 2) malformedClass(file, problem);
+	unsigned int count = readU2(&cursor);
+	if (length != 2 + (unsigned int)count * 8) malformedClass(file, problem);
+	file->innerClasses = (struct InnerClass*)allocate((size_t)count * sizeof(struct InnerClass));
+	file->innerClassCount = count;
+	for (unsigned int index = 0; index < count; ++index) {
+		struct InnerClass* entry = &file->innerClasses[index];
+		entry->inner = readU2(&cursor);
+		entry->outer = readU2(&cursor);
+		entry->name = readU2(&cursor);
+		entry->access = readU2(&cursor);
+		poolEntry(file, entry->inner, CONSTANT_CLASS, problem);
+		if (entry->outer != 0) poolEntry(file, entry->outer, CONSTANT_CLASS, problem);
+		if (entry->name != 0) poolEntry(file, entry->name, CONSTANT_UTF8, problem);
+		if (entry->inner == file->thisClass && !file->nested) {
+			file->nested = 1;
+			file->nestedAccess = entry->access;
+			file->nestedOuter = entry->outer;
+			file->nestedName = entry->name;
+		}
+	}
+}
+
+/* Parses and checks the whole class file. Names and descriptors stay in the
+   constant pool and are compared there; only the ones the document prints
+   are decoded, so an unusual string constant cannot reject a class. */
+@noThrow
+void parseClass(struct ClassFile* file) {
+	struct Cursor cursor = fileCursor(file, 0);
+	if (readU4(&cursor) != 0xCAFEBABEu) malformedClass(file, "bad magic number");
+	readU2(&cursor);
+	if (readU2(&cursor) < 45) malformedClass(file, "unsupported class file version");
+	file->poolCount = readU2(&cursor);
+	if (file->poolCount == 0) malformedClass(file, "empty constant pool");
+	file->pool = (struct Constant*)allocate((size_t)file->poolCount * sizeof(struct Constant));
+	memset(file->pool, 0, (size_t)file->poolCount * sizeof(struct Constant));
+	for (unsigned int index = 1; index < file->poolCount; index++) {
+		unsigned int tag = readU1(&cursor);
+		file->pool[index].tag = (unsigned char)tag;
+		file->pool[index].offset = (unsigned int)cursor.position;
+		if (tag == CONSTANT_UTF8) {
+			take(&cursor, (size_t)readU2(&cursor));
+		} else if (tag == CONSTANT_INTEGER || tag == CONSTANT_FLOAT || tag == CONSTANT_FIELDREF ||
+			tag == CONSTANT_METHODREF || tag == CONSTANT_INTERFACE_METHODREF || tag == CONSTANT_NAME_AND_TYPE ||
+			tag == CONSTANT_DYNAMIC || tag == CONSTANT_INVOKE_DYNAMIC) {
+			take(&cursor, (size_t)4);
+		} else if (tag == CONSTANT_LONG || tag == CONSTANT_DOUBLE) {
+			// A wide constant also reserves the next slot, whose tag stays zero.
+			take(&cursor, (size_t)8);
+			index++;
+			if (index >= file->poolCount) { malformedClass(file, "an eight-byte constant overflows the constant pool"); }
+		} else if (tag == CONSTANT_CLASS || tag == CONSTANT_STRING || tag == CONSTANT_METHOD_TYPE ||
+			tag == CONSTANT_MODULE || tag == CONSTANT_PACKAGE) {
+			take(&cursor, (size_t)2);
+		} else if (tag == CONSTANT_METHOD_HANDLE) {
+			take(&cursor, (size_t)3);
+		} else {
+			malformedClass(file, "unknown constant pool tag");
+		}
+	}
+	file->access = readU2(&cursor);
+	file->thisClass = readU2(&cursor);
+	file->superClass = readU2(&cursor);
+	file->interfaceCount = readU2(&cursor);
+	file->interfaces = cursor.position;
+	take(&cursor, (size_t)file->interfaceCount * (size_t)2);
+	readMembers(&cursor, &file->fields, &file->fieldCount, "bad field name or descriptor index");
+	readMembers(&cursor, &file->methods, &file->methodCount, "bad method name or descriptor index");
+	unsigned int attributes = readU2(&cursor);
+	for (unsigned int index = 0; index < attributes; ++index) {
+		unsigned int name = readU2(&cursor);
+		unsigned int length = readU4(&cursor);
+		size_t start = cursor.position;
+		take(&cursor, length);
+		size_t nameLength;
+		const unsigned char* nameBytes = utf8Entry(file, name, &nameLength, "bad attribute name index");
+		if (nameLength == (size_t)12 && memcmp(nameBytes, "InnerClasses", 12) == 0) readInnerClasses(file, start, length);
+	}
+	if (cursor.position != file->size) malformedClass(file, "trailing bytes after the class attributes");
+}
+
+/* ---- Symbols -------------------------------------------------------------- */
+
+enum SymbolKind { SYMBOL_CLASS, SYMBOL_METHOD, SYMBOL_FIELD };
+
+struct Symbol {
+	const char* text; /* exactly as given */
+	enum SymbolKind kind;
+	bool registration;       /* given by --native: a RegisterNatives target */
+	char* className;  /* java.io.File */
+	char* binaryName; /* java/io/File */
+	char* member;     /* getPath, <init> or MAX_VALUE; members only */
+	char* descriptor; /* ()Ljava/lang/String; or I; members only */
+	char* encodedMember; /* member and descriptor in modified UTF-8 */
+	size_t encodedMemberLength;
+	char* encodedDescriptor;
+	size_t encodedDescriptorLength;
+};
+
+@noThrow
+void invalidSymbol(const char* text, const char* problem) {
+	failTwo("invalid symbol %s: %s", text, problem);
+}
+
+// A method starts at the opening parenthesis, a field at the colon.
+// Split the binary name at its last package separator preceding that marker.
+@noThrow
+void parseSymbol(struct Symbol* symbol, const char* text, bool registration) {
+	memset(symbol, 0, sizeof(struct Symbol));
+	symbol->text = text;
+	symbol->registration = registration;
+	size_t length = strlen(text);
+	if (!isUtf8(text, length)) { invalidSymbol(text, "not UTF-8"); }
+	const char* marker = strchr(text, '(');
+	bool method = marker != null;
+	if (!method) { marker = strchr(text, ':'); }
+	size_t classLength = length;
+	symbol->kind = SYMBOL_CLASS;
+	if (marker != null) {
+		symbol->kind = method ? SYMBOL_METHOD : SYMBOL_FIELD;
+		size_t end = length - strlen(marker);
+		size_t memberStart = end;
+		while (memberStart != (size_t)0 && text[memberStart - (size_t)1] != '.') { memberStart--; }
+		if (memberStart == (size_t)0) { invalidSymbol(text, "a member symbol is <class>.<member> and its descriptor"); }
+		classLength = memberStart - (size_t)1;
+		symbol->member = copyText(text + memberStart, end - memberStart);
+		const char* descriptor = method ? marker : marker + 1;
+		symbol->descriptor = copyText(descriptor, strlen(descriptor));
+	}
+	symbol->className = copyText(text, classLength);
+	if (!isBinaryName(symbol->className, '.')) { invalidSymbol(text, "the class is not a dotted binary name"); }
+	symbol->binaryName = copyText(text, classLength);
+	for (size_t i = 0; i < classLength; i++) {
+		if (symbol->binaryName[i] == '.') { symbol->binaryName[i] = '/'; }
+	}
+	if (registration && (!method || strcmp(symbol->member, "<init>") == 0 || strcmp(symbol->member, "<clinit>") == 0)) {
+		invalidSymbol(text, "--native selects a method other than <init> and <clinit>");
+	}
+	if (marker == null) { return; }
+	if (!isMemberName(symbol->member, method)) {
+		if (method) { invalidSymbol(text, "bad method name"); }
+		else { invalidSymbol(text, "bad field name"); }
+	}
+	if (method && !isMethodDescriptor(symbol->descriptor)) { invalidSymbol(text, "bad method descriptor"); }
+	if (!method && !isFieldDescriptor(symbol->descriptor)) { invalidSymbol(text, "bad field descriptor"); }
+	if (method && strcmp(symbol->member, "<init>") == 0 && symbol->descriptor[returnTypePosition(symbol->descriptor)] != 'V') {
+		invalidSymbol(text, "a constructor returns V");
+	}
+	symbol->encodedMember = toModifiedUtf8(symbol->member, &symbol->encodedMemberLength);
+	symbol->encodedDescriptor = toModifiedUtf8(symbol->descriptor, &symbol->encodedDescriptorLength);
+}
+
+/* ---- Classpath and class loading ----------------------------------------- */
+
+struct ClasspathEntry {
+	const char* path;
+	bool archive;
+	struct Jar* jar; /* opened on first use */
+};
+
+struct Reader {
+	struct ClasspathEntry* entries;
+	size_t entryCount;
+	struct ClassFile** classes;
+	size_t classCount;
+	struct Sha256 digest; /* every class file read, in read order */
+};
+
+@noThrow
+char asciiLower(char c) {
+	return c >= 'A' && c <= 'Z' ? (char)(c - 'A' + 'a') : c;
+}
+
+@noThrow
+bool equalsIgnoringAsciiCase(const char* left, const char* right) {
+	size_t i = 0;
+	while (left[i] != '\0' && asciiLower(left[i]) == asciiLower(right[i])) { i++; }
+	return left[i] == right[i];
+}
+
+@noThrow
+bool hasArchiveSuffix(const char* path, size_t length) {
+	if (length < (size_t)4) { return false; }
+	const char* suffix = path + (length - (size_t)4);
+	return equalsIgnoringAsciiCase(suffix, ".jar") || equalsIgnoringAsciiCase(suffix, ".zip");
+}
+
+// An empty classpath component would implicitly search the working directory.
+@noThrow
+void addClasspath(struct Reader* reader, const char* value) {
+	size_t start = 0;
+	for (size_t i = 0; ; i++) {
+		if (value[i] != ':' && value[i] != '\0') { continue; }
+		size_t length = i - start;
+		if (length == (size_t)0) { failOne("empty classpath entry in --classpath=%s", value); }
+		char* path = copyText(value + start, length);
+		if (!isUtf8(path, length)) { failOne("classpath entry %s is not UTF-8", path); }
+		reader->entries = (struct ClasspathEntry*)reallocate(reader->entries,
+			(reader->entryCount + (size_t)1) * sizeof(struct ClasspathEntry));
+		struct ClasspathEntry* entry = reader->entries + reader->entryCount;
+		entry->path = path;
+		entry->archive = hasArchiveSuffix(path, length);
+		entry->jar = (struct Jar*)0;
+		reader->entryCount++;
+		if (value[i] == '\0') { return; }
+		start = i + (size_t)1;
+	}
+}
+
+@noThrow
+void discardClass(struct ClassFile* file) {
+	free(file->binaryName);
+	free(file->source);
+	free(file->bytes);
+	free(file->pool);
+	free(file->fields);
+	free(file->methods);
+	free(file->innerClasses);
+	free(file);
+}
+
+/* Reads and parses entry's copy of a class, or returns null when the entry
+   has none. A case-insensitive file system answers for another spelling of
+   the name; that copy is not this class, so the search goes on, exactly as
+   on a case-sensitive one. */
+@noThrow
+struct ClassFile* readClass(struct ClasspathEntry* entry, const char* binaryName, const char* entryName) {
+	unsigned char* bytes;
+	size_t size = 0;
+	if (entry->archive) {
+		if (entry->jar == null) entry->jar = openJar(entry->path);
+		bytes = readJarEntry(entry->jar, entryName, &size);
+	} else {
+		struct Buffer path = {};
+		appendText(&path, entry->path);
+		if (entry->path[strlen(entry->path) - (size_t)1] != '/') appendText(&path, "/");
+		appendText(&path, entryName);
+		bytes = javaReadFile(path.data, &size, maximumClassBytes());
+		free(path.data);
+	}
+	if (bytes == null) return null;
+
+	struct ClassFile* file = (struct ClassFile*)allocate(sizeof(struct ClassFile));
+	memset(file, 0, sizeof(struct ClassFile));
+	file->binaryName = copyText(binaryName, strlen(binaryName));
+	file->bytes = bytes;
+	file->size = size;
+	struct Buffer source = {};
+	appendText(&source, entry->path);
+	appendText(&source, "!");
+	appendText(&source, entryName);
+	file->source = source.data;
+	parseClass(file);
+	char* declared = className(file, file->thisClass, "bad this_class index");
+	bool matches = strcmp(declared, binaryName) == 0;
+	if (!matches && !equalsIgnoringAsciiCase(declared, binaryName)) {
+		failTwo("class file %s declares %s", file->source, declared);
+	}
+	free(declared);
+	if (matches) return file;
+	discardClass(file);
+	return null;
+}
+
+/* Loads a class from the first classpath entry that has it, once, adding its
+   bytes to the digest in read order; null when no entry has it. */
+@noThrow
+struct ClassFile* findClass(struct Reader* reader, const char* binaryName) {
+	for (size_t index = 0; index < reader->classCount; ++index) {
+		if (strcmp(reader->classes[index]->binaryName, binaryName) == 0) return reader->classes[index];
+	}
+	struct Buffer entryName = {};
+	appendText(&entryName, binaryName);
+	appendText(&entryName, ".class");
+	struct ClassFile* file = null;
+	for (size_t index = 0; index < reader->entryCount && file == null; ++index) {
+		file = readClass(&reader->entries[index], binaryName, entryName.data);
+	}
+	free(entryName.data);
+	if (file == null) return null;
+	sha256Update(&reader->digest, file->bytes, file->size);
+	reader->classes = (struct ClassFile**)reallocate(reader->classes, (reader->classCount + (size_t)1) * sizeof(struct ClassFile*));
+	reader->classes[reader->classCount] = file;
+	reader->classCount++;
+	return file;
+}
+
+@noThrow
+struct ClassFile* loadClass(struct Reader* reader, const char* binaryName, const char* displayName) {
+	struct ClassFile* file = findClass(reader, binaryName);
+	if (file == null) failOne("unknown class %s", displayName);
+	return file;
+}
+
+/* ---- Visibility and declarations ----------------------------------------- */
+
+/* Why the class itself is hidden, or null; its enclosing classes are checked
+   apart. */
+@noThrow
+const char* hiddenReason(const struct ClassFile* file) {
+	if (file->access & ACC_MODULE) return "a module descriptor";
+	if (!(file->access & ACC_PUBLIC)) return "not public";
+	if (file->access & ACC_SYNTHETIC) return "synthetic";
+	if (file->nested != 0 && (file->nestedOuter == 0 || file->nestedName == 0)) return "a local or anonymous class";
+	if (file->nested != 0 && !(file->nestedAccess & ACC_PUBLIC)) return "a member class that is not public";
+	return null;
+}
+
+/* Requires the class, and each class enclosing it, to be visible. A member
+   class's InnerClasses entry names its enclosing class, which is read from
+   the classpath like any other; entries that enclose each other are
+   malformed. */
+@noThrow
+void requireVisibleClass(struct Reader* reader, const struct ClassFile* file, const char* name) {
+	const char* reason = hiddenReason(file);
+	if (reason != null) failTwo("unknown class %s (%s)", name, reason);
+	size_t hops = 0;
+	for (const struct ClassFile* current = file; current->nested;) {
+		/* Each hop of a chain reaches a class no earlier hop did, so a
+		   chain longer than the classes read so far is a cycle. */
+		hops++;
+		if (hops > reader->classCount) malformedClass(file, "nested classes enclose each other");
+		char* outerName = className(current, current->nestedOuter, "bad InnerClasses attribute");
+		char* outerDotted = dottedName(outerName);
+		const struct ClassFile* outer = findClass(reader, outerName);
+		if (outer == null) failTwo("unknown class %s (its enclosing class %s is not on the classpath)", name, outerDotted);
+		if (hiddenReason(outer) != null) failTwo("unknown class %s (its enclosing class %s is hidden)", name, outerDotted);
+		free(outerDotted);
+		free(outerName);
+		current = outer;
+	}
+}
+
+/* Finds the member a symbol selects by name and exact descriptor, so an
+   overload is never guessed, and requires it to be visible: public, or for
+   --native an ACC_NATIVE method of any access. */
+@noThrow
+const struct Member* findMember(const struct ClassFile* file, const struct Symbol* symbol) {
+	bool method = symbol->kind == SYMBOL_METHOD;
+	const struct Member* members = method ? file->methods : file->fields;
+	unsigned int count = method ? file->methodCount : file->fieldCount;
+	const struct Member* match = null;
+	for (unsigned int index = 0; index < count; ++index) {
+		if (!utf8Equals(file, members[index].name, symbol->encodedMember, symbol->encodedMemberLength)) continue;
+		if (!utf8Equals(file, members[index].descriptor, symbol->encodedDescriptor, symbol->encodedDescriptorLength)) continue;
+		if (match != null) {
+			if (method) { malformedClass(file, "a method is declared twice"); }
+			else { malformedClass(file, "a field is declared twice"); }
+		}
+		match = &members[index];
+	}
+	if (match == null) failOne("unknown member %s", symbol->text);
+	if (!(match->access & ACC_PUBLIC)) {
+		if (!symbol->registration) failOne("unknown member %s (not public)", symbol->text);
+		if (!(match->access & ACC_NATIVE)) failOne("unknown member %s (neither public nor native)", symbol->text);
+	}
+	if (method && (match->access & ACC_BRIDGE) != 0) failOne("unknown member %s (bridge method)", symbol->text);
+	if (match->access & ACC_SYNTHETIC) failOne("unknown member %s (synthetic)", symbol->text);
+	return match;
+}
+
+/* ---- Nullability annotations (JVMS 4.7.16-4.7.20) ------------------------ */
+
+/* The NonNull and Nullable annotations the reader recognizes, by descriptor.
+   androidx and the support library retain theirs in class files only
+   (RuntimeInvisible*); android.jar's stubs mark recently annotated APIs with
+   RecentlyNonNull and RecentlyNullable; javax (JSR-305) and JSpecify retain
+   theirs at run time, and JSpecify's are type annotations; Kotlin emits
+   JetBrains's. JSR-305's Nonnull is decided by its `when` element below. */
+@noThrow
+bool bytesEqual(const unsigned char* bytes, size_t length, const char* text) {
+	return length == strlen(text) && memcmp(bytes, text, length) == 0;
+}
+
+/* JSR-305's @Nonnull(when = ...): ALWAYS, the default, is nonnull; MAYBE and
+   NEVER may be null; UNKNOWN, or a value that is not a When constant, says
+   nothing. */
+@noThrow
+unsigned char javaxWhen(const struct ClassFile* file, unsigned int type, unsigned int constantIndex) {
+	if (type == 0) return 0;
+	size_t typeLength;
+	size_t nameLength;
+	const unsigned char* typeBytes = utf8Entry(file, type, &typeLength, "bad annotation");
+	const unsigned char* name = utf8Entry(file, constantIndex, &nameLength, "bad annotation");
+	if (!bytesEqual(typeBytes, typeLength, "Ljavax/annotation/meta/When;")) return 0;
+	if (bytesEqual(name, nameLength, "ALWAYS")) return MARK_NONNULL;
+	if (bytesEqual(name, nameLength, "MAYBE") || bytesEqual(name, nameLength, "NEVER")) return MARK_NULLABLE;
+	return 0;
+}
+
+@noThrow
+unsigned char annotationMark(const unsigned char* type, size_t length) {
+	if (bytesEqual(type, length, "Landroidx/annotation/NonNull;")) { return (unsigned char)MARK_NONNULL; }
+	if (bytesEqual(type, length, "Landroidx/annotation/Nullable;")) { return (unsigned char)MARK_NULLABLE; }
+	if (bytesEqual(type, length, "Landroidx/annotation/RecentlyNonNull;")) { return (unsigned char)MARK_NONNULL; }
+	if (bytesEqual(type, length, "Landroidx/annotation/RecentlyNullable;")) { return (unsigned char)MARK_NULLABLE; }
+	if (bytesEqual(type, length, "Landroid/annotation/NonNull;")) { return (unsigned char)MARK_NONNULL; }
+	if (bytesEqual(type, length, "Landroid/annotation/Nullable;")) { return (unsigned char)MARK_NULLABLE; }
+	if (bytesEqual(type, length, "Landroid/support/annotation/NonNull;")) { return (unsigned char)MARK_NONNULL; }
+	if (bytesEqual(type, length, "Landroid/support/annotation/Nullable;")) { return (unsigned char)MARK_NULLABLE; }
+	if (bytesEqual(type, length, "Ljavax/annotation/Nullable;")) { return (unsigned char)MARK_NULLABLE; }
+	if (bytesEqual(type, length, "Ljavax/annotation/CheckForNull;")) { return (unsigned char)MARK_NULLABLE; }
+	if (bytesEqual(type, length, "Lorg/jspecify/annotations/NonNull;")) { return (unsigned char)MARK_NONNULL; }
+	if (bytesEqual(type, length, "Lorg/jspecify/annotations/Nullable;")) { return (unsigned char)MARK_NULLABLE; }
+	if (bytesEqual(type, length, "Lorg/jetbrains/annotations/NotNull;")) { return (unsigned char)MARK_NONNULL; }
+	if (bytesEqual(type, length, "Lorg/jetbrains/annotations/Nullable;")) { return (unsigned char)MARK_NULLABLE; }
+	return (unsigned char)0;
+}
+
+// Validation descends through arrays and nested annotations without calling
+// back into the parser. Only the outer element can supply a JSR-305 enum.
+// Each array adds one level. A nested annotation and its value add two.
+struct AnnotationLevel {
+	int depth;
+	unsigned int remaining;
+	bool named;
+};
+
+@noThrow
+void readElementValue(struct Cursor* cursor, unsigned int* enumType, unsigned int* enumName) {
+	const struct ClassFile* file = cursor->file;
+	struct AnnotationLevel levels[64];
+	int top = 0;
+	levels[0].depth = 1;
+	levels[0].remaining = 1U;
+	levels[0].named = false;
+	while (top >= 0) {
+		if (levels[top].remaining == 0U) { top--; continue; }
+		levels[top].remaining--;
+		if (levels[top].named) { poolEntry(file, readU2(cursor), CONSTANT_UTF8, cursor->problem); }
+		unsigned int tag = readU1(cursor);
+		if (tag == '[' || tag == '@') {
+			int depth = levels[top].depth + 1;
+			if (tag == '@') {
+				if (depth > 64) { malformedClass(file, "annotations nest too deeply"); }
+				poolEntry(file, readU2(cursor), CONSTANT_UTF8, cursor->problem);
+				depth++;
+			}
+			unsigned int count = readU2(cursor);
+			if (count == 0U) { continue; }
+			if (depth > 64) { malformedClass(file, "annotations nest too deeply"); }
+			top++;
+			levels[top].depth = depth;
+			levels[top].remaining = count;
+			levels[top].named = tag == '@';
+		} else if (tag == 'e') {
+			unsigned int type = readU2(cursor);
+			unsigned int name = readU2(cursor);
+			poolEntry(file, type, CONSTANT_UTF8, cursor->problem);
+			poolEntry(file, name, CONSTANT_UTF8, cursor->problem);
+			if (top == 0) {
+				*enumType = type;
+				*enumName = name;
+			}
+		} else {
+			unsigned int expected = 0U;
+			if (tag == 'B' || tag == 'C' || tag == 'I' || tag == 'S' || tag == 'Z') { expected = CONSTANT_INTEGER; }
+			else if (tag == 'D') { expected = CONSTANT_DOUBLE; }
+			else if (tag == 'F') { expected = CONSTANT_FLOAT; }
+			else if (tag == 'J') { expected = CONSTANT_LONG; }
+			else if (tag == 's' || tag == 'c') { expected = CONSTANT_UTF8; }
+			else { malformedClass(file, cursor->problem); }
+			poolEntry(file, readU2(cursor), expected, cursor->problem);
+		}
+	}
+}
+
+@noThrow
+unsigned char readAnnotation(struct Cursor* cursor) {
+	const struct ClassFile* file = cursor->file;
+	size_t length;
+	const unsigned char* type = utf8Entry(file, readU2(cursor), &length, cursor->problem);
+	unsigned char mark = annotationMark(type, length);
+	bool javax = bytesEqual(type, length, "Ljavax/annotation/Nonnull;");
+	if (javax) { mark = (unsigned char)MARK_NONNULL; }
+	unsigned int pairs = readU2(cursor);
+	for (unsigned int i = 0; i < pairs; i++) {
+		size_t nameLength;
+		const unsigned char* name = utf8Entry(file, readU2(cursor), &nameLength, cursor->problem);
+		unsigned int enumType = 0U;
+		unsigned int enumName = 0U;
+		readElementValue(cursor, &enumType, &enumName);
+		if (javax && bytesEqual(name, nameLength, "when")) { mark = javaxWhen(file, enumType, enumName); }
+	}
+	return mark;
+}
+
+/* Reads an annotations table, returning the union of its marks. */
+@noThrow
+unsigned char readAnnotations(struct Cursor* cursor) {
+	unsigned int count = readU2(cursor);
+	unsigned char marks = 0;
+	for (unsigned int index = 0; index < count; ++index) marks |= readAnnotation(cursor);
+	return marks;
+}
+
+@noThrow
+void markLevel(struct TypePosition* position, size_t level, unsigned char mark) {
+	if (level > position->depth || (level == position->depth && position->element == null)) return;
+	position->marks[level] |= mark;
+}
+
+/* How many INNER_TYPE steps reach the named type itself in a type path: one
+   per enclosing level that is an inner (non-static) member class, read from
+   this class file's InnerClasses entries (JVMS 4.7.20.2). -1 when they do not
+   settle it: a nested type they do not describe, a local or anonymous class,
+   or entries that enclose each other. */
+@noThrow
+int innerTypeSteps(const struct ClassFile* file, const char* name, size_t length) {
+ const char* problem = (const char*)"bad InnerClasses attribute";
+	const unsigned char* current = (const unsigned char *)name;
+	size_t currentLength = length;
+	int steps = 0;
+	for (unsigned int hops = 0; hops <= file->innerClassCount; ++hops) {
+		const struct InnerClass* entry = null;
+		for (unsigned int index = 0; index < file->innerClassCount && entry == null; ++index) {
+			size_t innerLength;
+			const unsigned char* inner = classNameBytes(file, file->innerClasses[index].inner, &innerLength, problem);
+			if (innerLength == currentLength && memcmp(inner, current, currentLength) == 0) {
+				entry = &file->innerClasses[index];
+			}
+		}
+		/* A name holding '$' may be a nested type this file does not
+		   describe; any other is a top-level class. */
+		if (entry == null) return memchr(current, '$', currentLength) != null ? -1 : steps;
+		if (entry->outer == 0 || entry->name == 0) return -1;
+		if (entry->access & ACC_STATIC) return steps;
+		++steps;
+		current = classNameBytes(file, entry->outer, &currentLength, problem);
+	}
+	return -1;
+}
+
+/* Applies a type annotation's mark where its type path (already checked)
+   leads: leading ARRAY steps select an array level, and on the element the
+   INNER_TYPE steps must reach the named type itself. A path into a type
+   argument, a wildcard bound or an enclosing type is not modelled. */
+@noThrow
+void markTypePath(const struct ClassFile* file, struct TypePosition* position, const unsigned char* path,
+						 unsigned int length, unsigned char mark) {
+	size_t level = 0;
+	unsigned int step = 0;
+	while (step < length && path[2 * step] == 0) {
+		++level;
+		++step;
+	}
+	int inner = 0;
+	for (; step < length; ++step) {
+		if (path[2 * step] != 1) return;
+		++inner;
+	}
+	if (level > position->depth) return;
+	if (level < position->depth) {
+		if (inner == 0) markLevel(position, level, mark);
+		return;
+	}
+	if (position->element == null) return;
+	int steps = innerTypeSteps(file, position->element, position->elementLength);
+	if (steps >= 0 && steps == inner) markLevel(position, level, mark);
+}
+
+/* Reads a RuntimeVisibleTypeAnnotations or RuntimeInvisibleTypeAnnotations
+   table of a field or method (JVMS 4.7.20). `parameterShift` maps a formal
+   parameter index, which counts the declared parameters, to the descriptor. */
+@noThrow
+void readTypeAnnotations(struct Cursor* cursor, struct Nullability* nullability, bool field, size_t parameterShift) {
+	const struct ClassFile* file = cursor->file;
+	unsigned int count = readU2(cursor);
+	for (unsigned int index = 0; index < count; index++) {
+		unsigned int target = readU1(cursor);
+		struct TypePosition* position = (struct TypePosition*)0;
+		if (field) {
+			if (target != 0x13U) { malformedClass(file, cursor->problem); }
+			position = nullability->positions;
+		} else if (target == 0x14U) {
+			position = nullability->positions;
+		} else if (target == 0x16U) {
+			size_t parameter = (size_t)readU1(cursor) + parameterShift;
+			if (parameter >= nullability->count - (size_t)1) { malformedClass(file, cursor->problem); }
+			position = nullability->positions + (size_t)1 + parameter;
+		} else if (target == 0x01U) {
+			take(cursor, (size_t)1);
+		} else if (target == 0x12U || target == 0x17U) {
+			take(cursor, (size_t)2);
+		} else if (target != 0x15U) {
+			malformedClass(file, cursor->problem);
+		}
+		unsigned int length = readU1(cursor);
+		const unsigned char* path = take(cursor, (size_t)2 * (size_t)length);
+		for (unsigned int step = 0; step < length; step++) {
+			unsigned int kind = path[2U * step];
+			if (kind > 3U || (kind != 3U && path[2U * step + 1U] != 0)) {
+				malformedClass(file, cursor->problem);
+			}
+		}
+		unsigned char mark = readAnnotation(cursor);
+		if (position != null && mark != 0) { markTypePath(file, position, path, length, mark); }
+	}
+}
+
+@noThrow
+void describePosition(struct TypePosition* position, const char* encoded, size_t start) {
+	memset(position, 0, sizeof(struct TypePosition));
+	size_t at = start;
+	while (encoded[at] == '[') { at++; }
+	position->depth = at - start;
+	if (encoded[at] == 'L') {
+		position->element = encoded + at + 1;
+		position->elementLength = fieldDescriptorEnd(encoded, at) - at - (size_t)2;
+	}
+}
+
+@noThrow
+struct Nullability positionsOf(const struct Symbol* symbol) {
+	const char* encoded = symbol->encodedDescriptor;
+	struct Nullability result = {};
+	bool method = symbol->kind == SYMBOL_METHOD;
+	result.count = (size_t)1;
+	if (method) {
+		for (size_t at = 1; encoded[at] != ')'; at = fieldDescriptorEnd(encoded, at)) { result.count++; }
+	}
+	result.positions = (struct TypePosition*)allocate(result.count * sizeof(struct TypePosition));
+	describePosition(result.positions, encoded, method ? returnTypePosition(encoded) : (size_t)0);
+	size_t start = 1;
+	for (size_t i = 1; i < result.count; i++) {
+		describePosition(result.positions + i, encoded, start);
+		start = fieldDescriptorEnd(encoded, start);
+	}
+	return result;
+}
+
+enum AnnotationForm { FORM_OTHER, FORM_DECLARATION, FORM_PARAMETERS, FORM_TYPE };
+
+@noThrow
+enum AnnotationForm annotationAttribute(const unsigned char* name, size_t length, const char** problem) {
+	if (bytesEqual(name, length, "RuntimeVisibleAnnotations")) {
+		*problem = (const char*)"bad RuntimeVisibleAnnotations attribute";
+		return FORM_DECLARATION;
+	}
+	if (bytesEqual(name, length, "RuntimeInvisibleAnnotations")) {
+		*problem = (const char*)"bad RuntimeInvisibleAnnotations attribute";
+		return FORM_DECLARATION;
+	}
+	if (bytesEqual(name, length, "RuntimeVisibleParameterAnnotations")) {
+		*problem = (const char*)"bad RuntimeVisibleParameterAnnotations attribute";
+		return FORM_PARAMETERS;
+	}
+	if (bytesEqual(name, length, "RuntimeInvisibleParameterAnnotations")) {
+		*problem = (const char*)"bad RuntimeInvisibleParameterAnnotations attribute";
+		return FORM_PARAMETERS;
+	}
+	if (bytesEqual(name, length, "RuntimeVisibleTypeAnnotations")) {
+		*problem = (const char*)"bad RuntimeVisibleTypeAnnotations attribute";
+		return FORM_TYPE;
+	}
+	if (bytesEqual(name, length, "RuntimeInvisibleTypeAnnotations")) {
+		*problem = (const char*)"bad RuntimeInvisibleTypeAnnotations attribute";
+		return FORM_TYPE;
+	}
+	return FORM_OTHER;
+}
+
+// A nonstatic inner constructor carries a leading enclosing instance in its
+// descriptor, omitted by javac's parameter and type annotation attributes.
+@noThrow
+struct Nullability memberNullability(const struct ClassFile* file, const struct Symbol* symbol,
+	const struct Member* member) {
+	struct Nullability nullability = positionsOf(symbol);
+	bool field = symbol->kind == SYMBOL_FIELD;
+	bool innerConstructor = !field && strcmp(symbol->member, "<init>") == 0 && file->nested != 0 &&
+		file->nestedOuter != 0U && file->nestedName != 0U && (file->nestedAccess & ACC_STATIC) == 0;
+	size_t declared = nullability.count - (size_t)1;
+	struct Cursor cursor = fileCursor(file, member->attributes);
+	unsigned int count = readU2(&cursor);
+	for (unsigned int index = 0; index < count; index++) {
+		unsigned int nameIndex = readU2(&cursor);
+		size_t length = (size_t)readU4(&cursor);
+		struct Cursor body = cursor;
+		take(&cursor, length);
+		body.end = cursor.position;
+		size_t nameLength;
+		const unsigned char* name = utf8Entry(file, nameIndex, &nameLength, "bad attribute name index");
+		enum AnnotationForm form = annotationAttribute(name, nameLength, &body.problem);
+		if (form == FORM_OTHER || (field && form == FORM_PARAMETERS)) { continue; }
+		if (form == FORM_DECLARATION) {
+			markLevel(nullability.positions, (size_t)0, readAnnotations(&body));
+		} else if (form == FORM_PARAMETERS) {
+			size_t parameters = (size_t)readU1(&body);
+			if (parameters > declared) { malformedClass(file, body.problem); }
+			size_t shift = declared - parameters;
+			bool mapped = shift == (size_t)0 || (innerConstructor && shift == (size_t)1);
+			for (size_t parameter = 0; parameter < parameters; parameter++) {
+				unsigned char marks = readAnnotations(&body);
+				if (mapped) { markLevel(nullability.positions + 1 + shift + parameter, (size_t)0, marks); }
+			}
+		} else {
+			readTypeAnnotations(&body, &nullability, field, innerConstructor ? (size_t)1 : (size_t)0);
+		}
+		if (body.position != body.end) { malformedClass(file, body.problem); }
+	}
+	return nullability;
+}
+
+@noThrow
+void appendClassIdentity(struct Buffer* identity, const char* binaryName) {
+	appendText(identity, "L");
+	appendText(identity, binaryName);
+	appendText(identity, ";");
+}
+
+@noThrow
+void appendClass(struct Buffer* buffer, const struct ClassFile* file) {
+	char* name = dottedName(file->binaryName);
+	struct Buffer identity = {};
+	appendClassIdentity(&identity, file->binaryName);
+	appendText(buffer, "{\"kind\":\"java_class\",\"name\":");
+	appendJsonText(buffer, name);
+	appendText(buffer, ",\"identity\":");
+	appendJsonText(buffer, identity.data);
+	appendText(buffer, ",\"binary_name\":");
+	appendJsonText(buffer, file->binaryName);
+	appendText(buffer, ",\"super_name\":");
+	if (file->superClass == 0) {
+		/* Only java.lang.Object has no superclass (module-info is refused). */
+		if (strcmp(file->binaryName, "java/lang/Object") != 0) malformedClass(file, "no superclass");
+		appendText(buffer, "null");
+	} else {
+		char* superName = className(file, file->superClass, "bad super_class index");
+		appendJsonText(buffer, superName);
+		free(superName);
+	}
+	appendText(buffer, ",\"super_interfaces\":[");
+	for (unsigned int index = 0; index < file->interfaceCount; ++index) {
+		if (index) appendText(buffer, ",");
+		char* interfaceName = className(file, bigU2(file->bytes + file->interfaces + 2 * index), "bad interface index");
+		appendJsonText(buffer, interfaceName);
+		free(interfaceName);
+	}
+	appendText(buffer, "],\"interface_class\":");
+	appendJsonBool(buffer, (file->access & ACC_INTERFACE) != 0);
+	appendText(buffer, ",\"abstract_class\":");
+	appendJsonBool(buffer, (file->access & ACC_ABSTRACT) != 0);
+	appendText(buffer, ",\"complete\":true,\"type\":");
+	appendObjectType(buffer, file->binaryName, "nullable");
+	appendText(buffer, ",\"source\":");
+	appendJsonText(buffer, file->source);
+	appendText(buffer, ",\"line\":0,\"column\":0}");
+	free(identity.data);
+	free(name);
+}
+
+/* Appends a java_method or java_field. Its identity is the smali form
+   Ljava/io/File;->getPath()Ljava/lang/String; or Ljava/lang/Integer;->MAX_VALUE:I. */
+@noThrow
+void appendMember(struct Buffer* buffer, const struct ClassFile* file, const struct Symbol* symbol,
+						 const struct Member* member) {
+	bool method = symbol->kind == SYMBOL_METHOD;
+	struct Nullability nullability = memberNullability(file, symbol, member);
+	struct Buffer identity = {};
+	appendClassIdentity(&identity, file->binaryName);
+	appendText(&identity, "->");
+	appendText(&identity, symbol->member);
+	if (!method) appendText(&identity, ":");
+	appendText(&identity, symbol->descriptor);
+	if (method) { appendText(buffer, "{\"kind\":\"java_method\",\"name\":"); }
+	else { appendText(buffer, "{\"kind\":\"java_field\",\"name\":"); }
+	appendJsonText(buffer, symbol->text);
+	appendText(buffer, ",\"identity\":");
+	appendJsonText(buffer, identity.data);
+	appendText(buffer, ",\"owner\":");
+	appendJsonText(buffer, symbol->className);
+	if (method) { appendText(buffer, ",\"method_name\":"); }
+	else { appendText(buffer, ",\"field_name\":"); }
+	appendJsonText(buffer, symbol->member);
+	appendText(buffer, ",\"descriptor\":");
+	appendJsonText(buffer, symbol->descriptor);
+	appendText(buffer, ",\"static_member\":");
+	appendJsonBool(buffer, (member->access & ACC_STATIC) != 0);
+	if (method) {
+		appendText(buffer, ",\"constructor\":");
+		appendJsonBool(buffer, strcmp(symbol->member, "<init>") == 0);
+		appendText(buffer, ",\"native_method\":");
+		appendJsonBool(buffer, (member->access & ACC_NATIVE) != 0);
+		appendText(buffer, ",\"type\":");
+		appendMethodType(buffer, symbol->descriptor, &nullability);
+	} else {
+		appendText(buffer, ",\"read_only\":");
+		appendJsonBool(buffer, (member->access & ACC_FINAL) != 0);
+		appendText(buffer, ",\"type\":");
+		appendDescriptorType(buffer, symbol->descriptor, (size_t)0, nullability.positions);
+	}
+	appendText(buffer, ",\"source\":");
+	appendJsonText(buffer, file->source);
+	appendText(buffer, ",\"line\":0,\"column\":0}");
+	free(nullability.positions);
+	free(identity.data);
+}
+
+/* ---- Entry point ---------------------------------------------------------- */
+
+@noThrow
+const char* optionValue(const char* argument, const char* option) {
+	size_t length = strlen(option);
+	return strncmp(argument, option, length) == 0 ? argument + length : (const char*)0;
+}
+
+// Assemble all declarations privately. In particular, a malformed late
+// symbol must still produce one diagnostic and no partial output.
+@noThrow
+struct Buffer javaDocument(int argc, char** argv) {
+	const char* usageText = (const char*)"usage: JavaClassReader --target=<triple> --classpath=<entry>[:<entry>...] [--symbol=<symbol>...] [--native=<method>...]";
+	const char* target = (const char*)0;
+	struct Reader reader = {};
+	struct Buffer document = {};
+	sha256Start(&reader.digest);
+	struct Symbol* symbols = (struct Symbol*)allocate((size_t)(argc > 0 ? argc : 1) * sizeof(struct Symbol));
+	size_t symbolCount = 0;
+	for (int index = 1; index < argc; index++) {
+		const char* argument = argv[index];
+		if (strcmp(argument, "--help") == 0) {
+			appendText(&document, usageText);
+			appendText(&document, "\n");
+			return document;
+		}
+		const char* value = optionValue(argument, "--target=");
+		if (value != null) {
+			if (target != null) { fail("--target is given more than once"); }
+			if (*value == '\0' || !isUtf8(value, strlen(value))) { fail("--target must be a non-empty UTF-8 triple"); }
+			target = value;
+			continue;
+		}
+		value = optionValue(argument, "--classpath=");
+		if (value != null) { addClasspath(&reader, value); continue; }
+		value = optionValue(argument, "--symbol=");
+		bool registration = value == null;
+		if (registration) { value = optionValue(argument, "--native="); }
+		if (value == null) { failTwo("unknown argument %s; %s", argument, usageText); }
+		parseSymbol(symbols + symbolCount, value, registration);
+		symbolCount++;
+	}
+	if (target == null) { failOne("--target is required; %s", usageText); }
+	if (reader.entryCount == (size_t)0) { failOne("--classpath is required; %s", usageText); }
+	if (symbolCount == (size_t)0) { failOne("at least one --symbol or --native is required; %s", usageText); }
+
+	/* Declarations follow the symbols' order. A class precedes its first
+	   member and appears once; a repeated symbol appears once, and each
+	   repetition is held to its own option's visibility, so a method given
+	   by both --symbol and --native must be public. */
+	struct Buffer declarations = {};
+	for (size_t index = 0; index < symbolCount; ++index) {
+		const struct Symbol* symbol = &symbols[index];
+		bool repeated = false;
+		for (size_t earlier = 0; earlier < index && !repeated; ++earlier) {
+			repeated = strcmp(symbols[earlier].text, symbol->text) == 0;
+		}
+		struct ClassFile* file = loadClass(&reader, symbol->binaryName, symbol->className);
+		requireVisibleClass(&reader, file, symbol->className);
+		if (!file->emitted) {
+			if (declarations.length) appendText(&declarations, ",");
+			appendClass(&declarations, file);
+			file->emitted = 1;
+		}
+		if (symbol->kind == SYMBOL_CLASS) continue;
+		const struct Member* member = findMember(file, symbol);
+		if (repeated) continue;
+		appendText(&declarations, ",");
+		appendMember(&declarations, file, symbol, member);
+	}
+
+	char digest[65];
+	sha256Finish(&reader.digest, digest);
+	appendText(&document, "{\"schema\":\"btrc.native-declarations.v3\",\"target\":");
+	appendJsonText(&document, target);
+	appendText(&document, ",\"clang\":\"btrc-class-reader/2 sha256:");
+	appendText(&document, digest);
+	appendText(&document, "\",\"big_endian\":false,\"character_bits\":8,\"declarations\":[");
+	appendBytes(&document, declarations.data, declarations.length);
+	appendText(&document, "],\"records\":[],\"interfaces\":[]}\n");
+	free(declarations.data);
+	return document;
+}

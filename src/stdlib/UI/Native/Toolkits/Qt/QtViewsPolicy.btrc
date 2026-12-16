@@ -1,0 +1,193 @@
+//! Qt composite views. Qt owns the widgets and model storage. Host frames,
+//! pane widths and visible row requests change independently of repaint.
+
+@noThrow long lround(double value);
+@noThrow double fmax(double first, double second);
+
+struct Pane {
+	int restore;
+	bool collapsed;
+};
+
+struct PaneLimits {
+	int minimum;
+	int maximum;
+	int preferred;
+};
+
+@noThrow
+struct PaneLimits paneLimits(double minimum, double preferred, double maximum, int unlimited) {
+	struct PaneLimits limits;
+	limits.minimum = (int)lround(fmax(0.0, minimum));
+	limits.maximum = maximum > 0.0 ? (int)lround(fmax(minimum, maximum)) : unlimited;
+	limits.preferred = preferred > 0.0 ? (int)lround(preferred) : -1;
+	return limits;
+}
+
+@noThrow
+void splitterMoved(struct BtrcShimControl* view, struct Pane* panes, int count,
+		const int* widths, int available, bool silent, bool sidebarList) {
+	for (int pane = 0; pane < count; pane++) {
+		bool collapsed = pane >= available || widths[pane] == 0;
+		if (panes[pane].collapsed == collapsed) { continue; }
+		panes[pane].collapsed = collapsed;
+		if (!silent) { viewToggle(view, BTRC_SHIM_EVENT_SPLIT_COLLAPSED, pane, collapsed); }
+	}
+	if (sidebarList) { splitResized(view, 0, available > 0 ? widths[0] : 0); }
+}
+
+@noThrow
+bool preferWidth(int* sizes, int count, int pane, int wanted) {
+	if (pane >= count || count <= CONTENT_PANE) { return false; }
+	int total = 0;
+	for (int i = 0; i < count; i++) { total += sizes[i]; }
+	if (total == 0) { return false; }
+	int remaining = sizes[CONTENT_PANE] + sizes[pane] - wanted;
+	sizes[CONTENT_PANE] = remaining > 0 ? remaining : 0;
+	sizes[pane] = wanted;
+	return true;
+}
+
+@noThrow
+bool collapsePane(struct Pane* pane, int index, int* sizes, int count, int minimum, bool collapsed) {
+	if (index == CONTENT_PANE || index >= count || count <= CONTENT_PANE || pane->collapsed == collapsed) { return false; }
+	if (collapsed) {
+		pane->restore = sizes[index];
+		sizes[CONTENT_PANE] += sizes[index];
+		sizes[index] = 0;
+	} else {
+		int width = pane->restore > 0 ? pane->restore : minimum > 200 ? minimum : 200;
+		int remaining = sizes[CONTENT_PANE] - width;
+		sizes[CONTENT_PANE] = remaining > 0 ? remaining : 0;
+		sizes[index] = width;
+	}
+	pane->collapsed = collapsed;
+	return true;
+}
+
+// The bottom pixel can fall below the last row.
+@noThrow
+struct RowSpan viewportRows(int top, int bottom, int rows) {
+	struct RowSpan visible;
+	visible.first = top;
+	visible.count = top < 0 ? 0 : bottom < top ? rows - top : bottom - top + 1;
+	return visible;
+}
+
+struct ChangedRows {
+	int first;
+	int last;
+};
+
+@noThrow
+bool discardCachedRow(struct ChangedRows* changes, int row, struct RowSpan range, bool keepRange) {
+	bool inside = containsRow(range, row);
+	if (keepRange) { return !inside; }
+	if (!inside) { return false; }
+	if (row < changes->first) { changes->first = row; }
+	if (row > changes->last) { changes->last = row; }
+	return true;
+}
+
+struct SelectedRows;
+@noThrow struct RowSpan selectedRange(const struct SelectedRows* selection, int index);
+
+// Qt returns disjoint selection ranges in selection order. Count and
+// search those ranges directly without materializing an index per row.
+@noThrow
+int selectedBefore(const struct SelectedRows* selection, int ranges, int limit) {
+	int count = 0;
+	for (int i = 0; i < ranges; i++) {
+		struct RowSpan range = selectedRange(selection, i);
+		if (range.first < limit) {
+			int length = limit - range.first;
+			count += length < range.count ? length : range.count;
+		}
+	}
+	return count;
+}
+
+@noThrow
+int selectedAt(const struct SelectedRows* selection, int ranges, int rows, int index) {
+	if (index < 0 || ranges == 0) { return -1; }
+	if (ranges == 1) {
+		struct RowSpan range = selectedRange(selection, 0);
+		return index < range.count ? range.first + index : -1;
+	}
+	int low = 0;
+	int high = rows;
+	while (low < high) {
+		int middle = low + (high - low) / 2;
+		if (selectedBefore(selection, ranges, middle + 1) > index) { high = middle; }
+		else { low = middle + 1; }
+	}
+	return low < rows ? low : -1;
+}
+
+enum { OUTLINE_INDENT = 18 };
+
+@noThrow
+int outlinePosition(int origin, int depth, bool label) {
+	long long left = (long long)origin + ((long long)depth + (label ? 1 : 0)) * OUTLINE_INDENT;
+	return left > 2147483647 - OUTLINE_INDENT ? 2147483647 - OUTLINE_INDENT : (int)left;
+}
+
+struct PopupPoint {
+	int x;
+	int y;
+};
+
+@noThrow
+struct PopupPoint placePopup(int x, int y, int width, int height, int popupWidth, int popupHeight,
+		int edge, bool rightToLeft) {
+	struct PopupPoint point;
+	point.x = x;
+	point.y = y;
+	int side = popupSide(edge, rightToLeft);
+	if (side == POPUP_TOP) { point.y -= popupHeight; }
+	else if (side == POPUP_LEFT) { point.x -= popupWidth; }
+	else if (side == POPUP_RIGHT) { point.x += width; }
+	else { point.y += height; }
+	return point;
+}
+
+struct SortIndicator {
+	int section;
+	bool ascending;
+	bool enabled;
+};
+
+@noThrow void showSortIndicator(struct Table* table, int section, bool ascending);
+
+@noThrow
+void enableSorting(struct ViewModel model, struct SortIndicator* sort, bool sortable) {
+	sort->enabled = sort->enabled || sortable;
+	if (!sort->enabled || sort->section >= 0) { return; }
+	bool previous = *model.silent;
+	*model.silent = true;
+	showSortIndicator(model.table, -1, true);
+	*model.silent = previous;
+}
+
+@noThrow
+void sortRequested(struct ViewModel model, struct BtrcShimControl* view, struct SortIndicator* sort, int section, bool ascending) {
+	if (*model.silent || section < 0 || section >= model.columns.count) { return; }
+	if (tableSort(view, &model.columns.data[section], ascending)) {
+		sort->section = section;
+		sort->ascending = ascending;
+	} else {
+		*model.silent = true;
+		showSortIndicator(model.table, sort->section, sort->ascending);
+		*model.silent = false;
+	}
+}
+
+@noThrow void queueVisibleRows(struct Table* table);
+@noThrow bool markWanted(struct Table* table, int row);
+
+@noThrow
+void wantModelRow(struct Table* table, bool* asking, int row) {
+	if (!markWanted(table, row) || *asking) { return; }
+	*asking = true;
+	queueVisibleRows(table);
+}

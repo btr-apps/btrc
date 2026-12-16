@@ -47,13 +47,15 @@ static const void *kBtrcDisplayLinkKey = &kBtrcDisplayLinkKey;
 - (void)refreshScreen;
 @end
 
+static unsigned long long btrcMonotonicNowNs(void);
+#include "AppKitDisplayLinkPolicy.generated.h"
+
 static unsigned long long btrcMonotonicNowNs(void) {
 	struct timespec ts;
 	if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0 || ts.tv_sec < 0) {
-		double sec = CACurrentMediaTime();
-		return sec > 0.0 ? (unsigned long long)(sec * 1000000000.0) : 0ULL;
+		return displayTimeNs(CACurrentMediaTime());
 	}
-	return (unsigned long long)ts.tv_sec * 1000000000ULL + (unsigned long long)ts.tv_nsec;
+	return displayClockNs(ts.tv_sec, ts.tv_nsec);
 }
 
 static long long btrcMonotonicMinusUptimeNs(void) {
@@ -62,17 +64,7 @@ static long long btrcMonotonicMinusUptimeNs(void) {
 	if (clock_gettime(CLOCK_MONOTONIC, &monoTs) != 0 || clock_gettime(CLOCK_UPTIME_RAW, &uptimeTs) != 0) {
 		return 0LL;
 	}
-	long long monoNow = (long long)monoTs.tv_sec * 1000000000LL + (long long)monoTs.tv_nsec;
-	long long uptimeNow = (long long)uptimeTs.tv_sec * 1000000000LL + (long long)uptimeTs.tv_nsec;
-	return monoNow - uptimeNow;
-}
-
-static unsigned long long btrcApplyClockOffsetNs(unsigned long long uptimeNs, long long offsetNs) {
-	if (offsetNs >= 0LL) {
-		return uptimeNs + (unsigned long long)offsetNs;
-	}
-	unsigned long long delta = (unsigned long long)(-offsetNs);
-	return uptimeNs > delta ? (uptimeNs - delta) : 0ULL;
+	return displayClockOffset(monoTs.tv_sec, monoTs.tv_nsec, uptimeTs.tv_sec, uptimeTs.tv_nsec);
 }
 
 /* Core Video runs on its own thread. Signal one persistent main-loop
@@ -104,14 +96,9 @@ static CVReturn btrcCVDisplayLinkCallback(
 	}
 	unsigned long long tsNs = btrcMonotonicNowNs();
 	const CVTimeStamp *stamp = inOutputTime != NULL ? inOutputTime : inNow;
-	double seconds = 0.0;
-	if (stamp != NULL && (stamp->flags & kCVTimeStampVideoRefreshPeriodValid) != 0 &&
-		stamp->videoRefreshPeriod > 0 && stamp->videoTimeScale > 0) {
-		seconds = (double)stamp->videoRefreshPeriod / (double)stamp->videoTimeScale;
-	} else if (inOutputTime != NULL && inNow != NULL && inOutputTime->hostTime > inNow->hostTime) {
-		seconds = (double)(inOutputTime->hostTime - inNow->hostTime) / (double)CVGetHostClockFrequency();
-	}
-	unsigned long long period = seconds > 0.0 && seconds < 1.0 ? (unsigned long long)llround(seconds * 1e9) : 0ULL;
+	bool valid = stamp != NULL && (stamp->flags & kCVTimeStampVideoRefreshPeriodValid) != 0;
+	unsigned long long period = videoRefreshNs(valid, valid ? stamp->videoRefreshPeriod : 0, valid ? stamp->videoTimeScale : 0,
+		inNow != NULL ? inNow->hostTime : 0, inOutputTime != NULL && inNow != NULL ? inOutputTime->hostTime : 0);
 	atomic_store_explicit(&driver->_cvDurationNs, period, memory_order_relaxed);
 	atomic_store_explicit(&driver->_cvTimestampNs, tsNs, memory_order_release);
 	CFRunLoopSourceSignal(driver->_cvSource);
@@ -198,11 +185,8 @@ static CVReturn btrcCVDisplayLinkCallback(
 			link = [[NSScreen mainScreen] displayLinkWithTarget:self selector:@selector(onCADisplayLink:)];
 		}
 		if (link != nil) {
-			int maxMhz = _state.nominalMillihertz;
-			if (maxMhz >= 60000) {
-				float maxHz = (float)maxMhz / 1000.0f;
-				link.preferredFrameRateRange = CAFrameRateRangeMake(fminf(60.0f, maxHz), maxHz, maxHz);
-			}
+			float maxHz = displayPreferredHz(_state.nominalMillihertz);
+			if (maxHz > 0.0f) { link.preferredFrameRateRange = CAFrameRateRangeMake(60.0f, maxHz, maxHz); }
 			[link addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
 			_caLink = BTRC_DL_RETAIN(link);
 			return;
@@ -243,15 +227,17 @@ static CVReturn btrcCVDisplayLinkCallback(
 }
 
 - (void)setDirectActive:(BOOL)active {
-	if (!active) {
+	switch (displayLinkChange(active, _window != nil, _active, _caLink != nil || _cvLink != NULL)) {
+	case DISPLAY_LINK_STOP:
 		_active = NO;
 		[self stopNativeLink];
-		return;
+		break;
+	case DISPLAY_LINK_START:
+		_active = YES;
+		[self startNativeLinkForWindow:_window];
+		break;
+	default: break;
 	}
-	if (_window == nil) { return; }
-	if (_active && (_caLink != nil || _cvLink != NULL)) { return; }
-	_active = YES;
-	[self startNativeLinkForWindow:_window];
 }
 
 - (void)refreshScreen {
@@ -269,17 +255,8 @@ static CVReturn btrcCVDisplayLinkCallback(
 #if defined(__MAC_14_0) && __MAC_OS_X_VERSION_MAX_ALLOWED >= __MAC_14_0
 - (void)onCADisplayLink:(CADisplayLink *)link API_AVAILABLE(macos(14.0)) {
 	if (!_active || _window == nil) { return; }
-	CFTimeInterval ts = link.timestamp;
-	CFTimeInterval targetTs = link.targetTimestamp;
-	if (!(ts > 0.0)) { ts = CACurrentMediaTime(); }
-	if (!(targetTs > ts)) { targetTs = ts + link.duration; }
-	long long clockOffsetNs = btrcMonotonicMinusUptimeNs();
-	unsigned long long tsUptimeNs = ts > 0.0 ? (unsigned long long)(ts * 1000000000.0) : 0ULL;
-	unsigned long long tsNs = tsUptimeNs > 0ULL ? btrcApplyClockOffsetNs(tsUptimeNs, clockOffsetNs) : btrcMonotonicNowNs();
-	unsigned long long targetNs = targetTs > ts
-		? btrcApplyClockOffsetNs((unsigned long long)(targetTs * 1000000000.0), clockOffsetNs)
-		: tsNs;
-	[self publish:tsNs target:targetNs];
+	AppKitFrameTime frame = animationFrameTime(link.timestamp, link.targetTimestamp, link.duration, btrcMonotonicMinusUptimeNs());
+	[self publish:frame.timestamp target:frame.target];
 }
 #endif
 

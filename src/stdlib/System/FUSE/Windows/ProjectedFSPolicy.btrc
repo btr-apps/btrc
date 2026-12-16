@@ -1,0 +1,932 @@
+//! A ProjectedFS callback borrows the host and path until it returns.
+//! Successful lookups hold one reference until the corresponding forget.
+
+struct ProjPath {
+	long node;
+	uint16_t* path;
+	struct ProjPath* next;
+};
+
+struct ProjEntry {
+	uint16_t* name;
+	struct PRJ_FILE_BASIC_INFO info;
+};
+
+struct ProjScan {
+	struct GUID id;
+	struct ProjEntry* entries;
+	size_t count;
+	size_t capacity;
+	size_t position;
+	uint16_t* pattern;
+	struct ProjScan* next;
+};
+
+struct BtrcFSPlatform {
+	void* context;
+	uint32_t alignment;
+	struct SRWLOCK enumerations;
+	struct SRWLOCK paths;
+	struct ProjScan* first;
+	struct ProjPath* known;
+};
+
+struct ProjRequest {
+	const struct PRJ_CALLBACK_DATA* callback;
+	struct BtrcFSPlatform* platform;
+};
+
+struct ProjRoot {
+	void* directory;
+	const uint16_t* path;
+	bool isDirectory;
+	bool reparse;
+	bool projected;
+	bool allowOthers;
+	bool marked;
+	bool existing;
+};
+
+@noThrow void AcquireSRWLockExclusive(struct SRWLOCK* lock);
+@noThrow void ReleaseSRWLockExclusive(struct SRWLOCK* lock);
+@noThrow void AcquireSRWLockShared(struct SRWLOCK* lock);
+@noThrow void ReleaseSRWLockShared(struct SRWLOCK* lock);
+@noThrow void* calloc(size_t count, size_t bytes);
+@noThrow void free(void* address);
+@noThrow void* malloc(size_t bytes);
+@noThrow void* realloc(void* address, size_t bytes);
+@noThrow int memcmp(const void* first, const void* second, size_t size);
+@noThrow void* memcpy(void* target, const void* source, size_t bytes);
+@noThrow void* memchr(const void* data, int value, size_t size);
+@noThrow size_t wcslen(const uint16_t* text);
+@noThrow int MultiByteToWideChar(unsigned int page, unsigned long flags, const char* text, int bytes, uint16_t* out, int units);
+@noThrow int WideCharToMultiByte(unsigned int page, unsigned long flags, const uint16_t* text, int units,
+	char* out, int bytes, const char* fallback, int* used);
+@noThrow int32_t HRESULT_FROM_WIN32(int error);
+@noThrow int proj_compare(const uint16_t* first, const uint16_t* second);
+@noThrow bool proj_match(const uint16_t* name, const uint16_t* pattern);
+@noThrow int32_t proj_fill(void* buffer, const uint16_t* name, struct PRJ_FILE_BASIC_INFO* info);
+@noThrow int32_t proj_placeholder(const struct PRJ_CALLBACK_DATA* callback, const struct PRJ_PLACEHOLDER_INFO* info);
+@noThrow void* proj_alloc(const struct PRJ_CALLBACK_DATA* callback, uint32_t size);
+@noThrow int32_t proj_write(const struct PRJ_CALLBACK_DATA* callback, void* buffer, uint64_t offset, uint32_t size);
+@noThrow void proj_release(void* buffer);
+@noThrow int32_t proj_remove(void* context, const uint16_t* path);
+@noThrow int btrcFSDispatch(struct BtrcFSHostState* host, const struct BtrcFSRequest* request, struct BtrcFSResult* result);
+@noThrow int btrcFSSupported();
+@noThrow void btrcFSStarted(struct BtrcFSHostState* host, int error);
+@noThrow int EqualSid(void* first, void* second);
+@noThrow int IsWellKnownSid(void* sid, int kind);
+@noThrow int GetAce(struct ACL* acl, unsigned long index, void** ace);
+@noThrow unsigned long GetSecurityInfo(void* file, int type, unsigned long fields,
+	void** owner, void** group, struct ACL** acl, struct ACL** audit, void** descriptor);
+@noThrow void* GetCurrentProcess();
+@noThrow int OpenProcessToken(void* process, unsigned long access, void** token);
+@noThrow int GetTokenInformation(void* token, int kind, void* data, unsigned long capacity, unsigned long* bytes);
+@noThrow void* LocalFree(void* data);
+@noThrow unsigned long GetLastError();
+@noThrow void* proj_find(const uint16_t* pattern, struct WIN32_FIND_DATAW* data);
+@noThrow int FindNextFileW(void* search, struct WIN32_FIND_DATAW* data);
+@noThrow int FindClose(void* search);
+@noThrow int proj_state(const uint16_t* root);
+@noThrow void* proj_open_id(const uint16_t* path, bool create);
+@noThrow void proj_log_id(bool create, unsigned long error, bool marked);
+@noThrow int proj_directory(struct ProjRoot* root);
+@noThrow bool proj_read_id(void* file, struct GUID* id);
+@noThrow bool proj_write_id(void* file, const struct GUID* id);
+@noThrow int32_t proj_mark(const uint16_t* root, const struct GUID* id);
+@noThrow void proj_discard_id(void* file);
+@noThrow int32_t proj_start(struct BtrcFSHostState* host, const uint16_t* root, void** context);
+@noThrow void proj_stop(void* context);
+@noThrow int32_t proj_instance(void* context, struct PRJ_VIRTUALIZATION_INSTANCE_INFO* instance);
+@noThrow int32_t CoCreateGuid(struct GUID* id);
+@noThrow int CloseHandle(void* handle);
+@noThrow uint32_t GetFullPathNameW(const uint16_t* path, uint32_t capacity, uint16_t* target, uint16_t** last);
+
+@noThrow
+int32_t status(int error) {
+	if (error == 0) { return 0; }
+	if (error == PROJ_ENOENT) { return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND); }
+	if (error == PROJ_ENOTDIR) { return HRESULT_FROM_WIN32(ERROR_DIRECTORY); }
+	if (error == PROJ_EACCES || error == PROJ_EPERM) { return E_ACCESSDENIED; }
+	if (error == PROJ_ENOMEM) { return E_OUTOFMEMORY; }
+	if (error == PROJ_EINVAL) { return E_INVALIDARG; }
+	if (error == PROJ_ENOTSUP) { return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED); }
+	if (error == PROJ_EOVERFLOW) { return HRESULT_FROM_WIN32(ERROR_ARITHMETIC_OVERFLOW); }
+	if (error == PROJ_ENOTCONN) { return HRESULT_FROM_WIN32(ERROR_OPERATION_ABORTED); }
+	return HRESULT_FROM_WIN32(ERROR_GEN_FAILURE);
+}
+
+@noThrow
+int nativeError(int32_t hr) {
+	if (hr >= 0) { return 0; }
+	int error = (int)((uint32_t)hr & 65535U);
+	if (error == ERROR_ACCESS_DENIED) { return PROJ_EACCES; }
+	if (error == ERROR_ALREADY_EXISTS || error == ERROR_FILE_EXISTS) { return PROJ_EEXIST; }
+	if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) { return PROJ_ENOENT; }
+	if (error == ERROR_SHARING_VIOLATION || error == ERROR_BUSY) { return PROJ_EBUSY; }
+	if (error == ERROR_NOT_SUPPORTED || error == ERROR_INVALID_FUNCTION) { return PROJ_ENOTSUP; }
+	if (error == ERROR_INVALID_PARAMETER) { return PROJ_EINVAL; }
+	if (error == ERROR_DISK_FULL) { return PROJ_ENOSPC; }
+	return PROJ_EIO;
+}
+
+@noThrow
+uint16_t* wide(const char* text) {
+	int units = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, -1, null, 0);
+	if (units <= 0) { return null; }
+	uint16_t* out = (uint16_t*)malloc((size_t)units * sizeof(uint16_t));
+	if (out != null && MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, -1, out, units) != units) {
+		free(out);
+		return null;
+	}
+	return out;
+}
+
+@noThrow
+char* utf8(const uint16_t* text) {
+	int bytes = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text, -1, null, 0, null, null);
+	if (bytes <= 0) { return null; }
+	char* out = (char*)malloc((size_t)bytes);
+	if (out != null && WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text, -1, out, bytes, null, null) != bytes) {
+		free(out);
+		return null;
+	}
+	return out;
+}
+
+@noThrow
+struct ProjRequest projection_request(const struct PRJ_CALLBACK_DATA* callback) {
+	struct BtrcFSHostState* host = (struct BtrcFSHostState*)callback->InstanceContext;
+	struct ProjRequest request = {};
+	request.callback = callback;
+	request.platform = (struct BtrcFSPlatform*)host->platform;
+	return request;
+}
+
+@noThrow
+int proj_request(const struct PRJ_CALLBACK_DATA* callback, int operation, long node, long handle, long offset,
+		int amount, long count, const char* name, struct BtrcFSResult* result) {
+	struct BtrcFSRequest q = {};
+	q.node = node;
+	q.handle = handle;
+	q.offset = offset;
+	q.amount = amount;
+	q.count = count;
+	q.operation = operation;
+	q.user = -1;
+	q.group = -1;
+	q.process = (int)callback->TriggeringProcessId;
+	q.name = name;
+	return btrcFSDispatch((struct BtrcFSHostState*)callback->InstanceContext, &q, result);
+}
+
+// Join native UTF-16 components without converting through a locale or
+// passing untrusted names through Win32 path normalization.
+@noThrow
+uint16_t* projection_join(const uint16_t* base, const uint16_t* suffix, bool separate) {
+	size_t n = wcslen(base);
+	size_t m = suffix == null ? (size_t)0 : wcslen(suffix);
+	size_t limit = (~(size_t)0) >> (size_t)1;
+	if (n > limit - (size_t)2 || m > limit - n - (size_t)2) { return null; }
+	uint16_t* result = (uint16_t*)malloc((n + m + (size_t)2) * sizeof(uint16_t));
+	if (result == null) { return null; }
+	memcpy(result, base, n * sizeof(uint16_t));
+	if (m != (size_t)0) {
+		if (separate && n != (size_t)0) {
+			result[n] = 92;
+			n++;
+		}
+		memcpy(result + n, suffix, m * sizeof(uint16_t));
+	}
+	result[n + m] = 0;
+	return result;
+}
+
+@noThrow
+void projection_free_paths(struct ProjPath* row) {
+	while (row != null) {
+		struct ProjPath* following = row->next;
+		free(row->path);
+		free(row);
+		row = following;
+	}
+}
+
+@noThrow
+struct ProjPath* projection_prepend(struct ProjPath* first, long node, const uint16_t* base, const uint16_t* suffix) {
+	struct ProjPath* row = (struct ProjPath*)malloc(sizeof(struct ProjPath));
+	if (row == null) { return null; }
+	row->path = projection_join(base, suffix, true);
+	if (row->path == null) {
+		free(row);
+		return null;
+	}
+	row->node = node;
+	row->next = first;
+	return row;
+}
+
+@noThrow
+int projection_remember(struct ProjPath** known, long node, const uint16_t* path) {
+	for (struct ProjPath* row = *known; row != null; row = row->next) {
+		if (proj_compare(row->path, path) == 0) {
+			row->node = node;
+			return 0;
+		}
+	}
+	struct ProjPath* head = projection_prepend(*known, node, path, null);
+	if (head == null) { return PROJ_ENOMEM; }
+	*known = head;
+	return 0;
+}
+
+// Snapshot every alias before deleting any placeholders. The caller
+// drops the shared path lock before calling the native provider.
+@noThrow
+struct ProjPath* projection_targets(const struct ProjPath* known, long node, const uint16_t* name, int* error) {
+	struct ProjPath* first = null;
+	for (const struct ProjPath* row = known; row != null; row = row->next) {
+		if (row->node != node || (row->path[0] == 0 && (name == null || name[0] == 0))) { continue; }
+		struct ProjPath* copy = projection_prepend(first, node, row->path, name);
+		if (copy == null) {
+			*error = PROJ_ENOMEM;
+			projection_free_paths(first);
+			return null;
+		}
+		first = copy;
+	}
+	return first;
+}
+
+@noThrow
+int projection_invalidate(void* context, struct ProjPath* targets) {
+	int error = 0;
+	for (struct ProjPath* row = targets; row != null; row = row->next) {
+		error = nativeError(proj_remove(context, row->path));
+		if (error == PROJ_ENOENT) { error = 0; }
+		if (error != 0) { break; }
+	}
+	projection_free_paths(targets);
+	return error;
+}
+
+// Return zero for dot entries, negative for invalid names, positive for a leaf.
+@noThrow
+int projection_leaf(const char* name) {
+	if (name == null || name[0] == 0) { return -1; }
+	if (name[0] == '.' && (name[1] == 0 || (name[1] == '.' && name[2] == 0))) { return 0; }
+	for (const char* p = name; *p != 0; p = p + 1) {
+		if (*p == '/' || *p == ':' || *p == 92) { return -1; }
+	}
+	return 1;
+}
+
+@noThrow
+void projection_forget(const struct ProjRequest* request, long node) {
+	if (node == 1L) { return; }
+	struct BtrcFSResult ignored = {};
+	proj_request(request->callback, BTRC_FS_FORGET, node, 0L, 0L, 0, 1L, null, &ignored);
+	free(ignored.data);
+}
+
+@noThrow
+int projection_resolve(const struct ProjRequest* request, struct BtrcFSResult* result) {
+	char* path = utf8(request->callback->FilePathName);
+	if (path == null) { return PROJ_EINVAL; }
+	long node = 1L;
+	int error = 0;
+	if (path[0] == 0) {
+		error = proj_request(request->callback, BTRC_FS_ATTRIBUTES, node, 0L, 0L, 0, 0L, null, result);
+		result->reply.node = node;
+		free(result->data);
+		result->data = null;
+	}
+	char* part = path;
+	while (*part != 0 && error == 0) {
+		char* tail = part;
+		while (*tail != 0 && *tail != 92) { tail = tail + 1; }
+		bool more = *tail != 0;
+		*tail = 0;
+		if (projection_leaf(part) <= 0) {
+			error = PROJ_EINVAL;
+			break;
+		}
+		error = proj_request(request->callback, BTRC_FS_LOOKUP, node, 0L, 0L, 0, 0L, part, result);
+		free(result->data);
+		result->data = null;
+		if (error != 0) { break; }
+		projection_forget(request, node);
+		node = result->reply.node;
+		if (node == 0L) { error = PROJ_EIO; }
+		if (!more) { break; }
+		part = tail + 1;
+	}
+	free(path);
+	if (error == 0) {
+		AcquireSRWLockExclusive(&request->platform->paths);
+		error = projection_remember(&request->platform->known, node, request->callback->FilePathName);
+		ReleaseSRWLockExclusive(&request->platform->paths);
+	}
+	if (error != 0) { projection_forget(request, node); }
+	return error;
+}
+
+@noThrow
+int64_t projection_timestamp(long seconds, long nanos) {
+	return ((int64_t)seconds + 11644473600LL) * 10000000LL + (int64_t)(nanos / 100L);
+}
+
+@noThrow
+int projection_basic(const struct BtrcFSAttributes* attributes, struct PRJ_FILE_BASIC_INFO* info) {
+	if (attributes->kind != 8 && attributes->kind != 4) { return PROJ_ENOTSUP; }
+	if (attributes->size < 0L) { return PROJ_EINVAL; }
+	bool directory = attributes->kind == 4;
+	info->IsDirectory = directory ? 1 : 0;
+	info->FileSize = directory ? 0L : attributes->size;
+	info->FileAttributes = directory ? PROJ_FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_READONLY;
+	info->ChangeTime.QuadPart = projection_timestamp(attributes->changed, attributes->changedNanos);
+	info->CreationTime.QuadPart = info->ChangeTime.QuadPart;
+	info->LastAccessTime.QuadPart = projection_timestamp(attributes->accessed, attributes->accessedNanos);
+	info->LastWriteTime.QuadPart = projection_timestamp(attributes->modified, attributes->modifiedNanos);
+	return 0;
+}
+
+@noThrow
+int32_t projection_placeholder(const struct PRJ_CALLBACK_DATA* callback) {
+	struct ProjRequest request = projection_request(callback);
+	struct BtrcFSResult file = {};
+	int error = projection_resolve(&request, &file);
+	if (error != 0) { return status(error); }
+	struct PRJ_PLACEHOLDER_INFO placeholder = {};
+	error = projection_basic(&file.reply.attributes, &placeholder.FileBasicInfo);
+	int32_t result = status(error);
+	if (error == 0) {
+		unsigned char* content = placeholder.VersionInfo.ContentID;
+		memcpy(content, &file.reply.node, sizeof(long));
+		memcpy(content + sizeof(long), &file.reply.attributes.modified, sizeof(long));
+		result = proj_placeholder(callback, &placeholder);
+	}
+	projection_forget(&request, file.reply.node);
+	return result;
+}
+
+@noThrow
+int projection_open(const struct ProjRequest* request, long node, bool directory, long* handle) {
+	int op = directory ? BTRC_FS_OPEN_DIR : BTRC_FS_OPEN;
+	struct BtrcFSResult result = {};
+	int error = proj_request(request->callback, op, node, 0L, 0L, 0, 0L, null, &result);
+	free(result.data);
+	*handle = result.reply.handle;
+	return error;
+}
+
+@noThrow
+int projection_close(const struct ProjRequest* request, long node, bool directory, long handle) {
+	int op = directory ? BTRC_FS_CLOSE_DIR : BTRC_FS_CLOSE;
+	struct BtrcFSResult result = {};
+	int error = proj_request(request->callback, op, node, handle, 0L, 0, 0L, null, &result);
+	free(result.data);
+	return error;
+}
+
+@noThrow
+@realtime
+uint32_t projection_piece(uint32_t maximum, uint32_t width) {
+	uint32_t alignment = width;
+	if (alignment == 0) { return maximum; }
+	return maximum / alignment * alignment;
+}
+
+@noThrow
+int32_t projection_hydrate(const struct PRJ_CALLBACK_DATA* callback, uint64_t offset, uint32_t length) {
+	struct ProjRequest view = projection_request(callback);
+	const struct ProjRequest* request = &view;
+	// The host request uses Windows long for both offset and amount.
+	if (offset > (uint64_t)2147483647 || (uint64_t)length > (uint64_t)2147483647 - offset) {
+		return status(PROJ_EOVERFLOW);
+	}
+	struct BtrcFSResult file = {};
+	int error = projection_resolve(request, &file);
+	if (error != 0) { return status(error); }
+	long handle = 0L;
+	error = projection_open(request, file.reply.node, false, &handle);
+	if (error != 0) {
+		projection_forget(request, file.reply.node);
+		return status(error);
+	}
+	uint32_t piece = projection_piece(BtrcFSMaxData, request->platform->alignment);
+	int32_t result = piece == 0u ? status(PROJ_EINVAL) : 0;
+	void* buffer = null;
+	if (result == 0 && length != 0u) {
+		buffer = proj_alloc(request->callback, piece);
+		if (buffer == null) { result = status(PROJ_ENOMEM); }
+	}
+	while (length != 0u && result >= 0) {
+		uint32_t amount = length < piece ? length : piece;
+		struct BtrcFSResult read = {};
+		error = proj_request(request->callback, BTRC_FS_READ, file.reply.node, handle, (long)offset,
+			(int)amount, 0L, null, &read);
+		if (error != 0 || read.size != (int)amount || read.data == null) {
+			result = status(error != 0 ? error : PROJ_EIO);
+		} else {
+			memcpy(buffer, read.data, (size_t)amount);
+			result = proj_write(request->callback, buffer, offset, amount);
+		}
+		free(read.data);
+		offset += (uint64_t)amount;
+		length -= amount;
+	}
+	if (buffer != null) { proj_release(buffer); }
+	error = projection_close(request, file.reply.node, false, handle);
+	projection_forget(request, file.reply.node);
+	return result < 0 ? result : status(error);
+}
+
+@noThrow
+void projection_clear(struct ProjScan* scan) {
+	Span<const struct ProjEntry> entries = Span((const struct ProjEntry*)scan->entries, scan->count);
+	for entry in entries { free(entry.name); }
+	free(scan->pattern);
+	scan->pattern = null;
+	scan->count = 0;
+	scan->position = 0;
+}
+
+@noThrow
+void projection_free_scan(struct ProjScan* scan) {
+	projection_clear(scan);
+	free(scan->entries);
+	free(scan);
+}
+
+@noThrow
+void projection_free_scans(struct ProjScan* scan) {
+	while (scan != null) {
+		struct ProjScan* following = scan->next;
+		projection_free_scan(scan);
+		scan = following;
+	}
+}
+
+@noThrow
+bool projection_begin(struct ProjScan** first, const struct GUID* id) {
+	struct ProjScan* scan = (struct ProjScan*)calloc((size_t)1, sizeof(struct ProjScan));
+	if (scan == null) { return false; }
+	scan->id = *id;
+	scan->next = *first;
+	*first = scan;
+	return true;
+}
+
+@noThrow
+struct ProjScan** projection_link(struct ProjScan** link, const struct GUID* id) {
+	while (*link != null) {
+		struct ProjScan* scan = *link;
+		if (memcmp(&scan->id, id, sizeof(scan->id)) == 0) { break; }
+		link = &scan->next;
+	}
+	return link;
+}
+
+@noThrow
+void projection_end(struct ProjScan** first, const struct GUID* id) {
+	struct ProjScan** link = projection_link(first, id);
+	struct ProjScan* scan = *link;
+	if (scan != null) {
+		*link = scan->next;
+		projection_free_scan(scan);
+	}
+}
+
+@noThrow
+bool projection_grow(struct ProjScan* scan) {
+	if (scan->count < scan->capacity) { return true; }
+	size_t capacity = scan->capacity == (size_t)0 ? (size_t)16 : scan->capacity * (size_t)2;
+	if (capacity <= scan->capacity) { return false; }
+	if (capacity > ~(size_t)0 / sizeof(struct ProjEntry)) { return false; }
+	struct ProjEntry* moved = (struct ProjEntry*)realloc(scan->entries, capacity * sizeof(struct ProjEntry));
+	if (moved == null) { return false; }
+	scan->entries = moved;
+	scan->capacity = capacity;
+	return true;
+}
+
+@noThrow
+int projection_append(struct ProjScan* scan, const struct ProjRequest* request, long parent, const char* name) {
+	int leaf = projection_leaf(name);
+	if (leaf == 0) { return 0; }
+	if (leaf < 0) { return PROJ_EINVAL; }
+	struct BtrcFSResult result = {};
+	int error = proj_request(request->callback, BTRC_FS_LOOKUP, parent, 0L, 0L, 0, 0L, name, &result);
+	free(result.data);
+	if (error != 0) { return error == PROJ_ENOENT ? 0 : error; }
+	struct PRJ_FILE_BASIC_INFO info = {};
+	error = projection_basic(&result.reply.attributes, &info);
+	projection_forget(request, result.reply.node);
+	if (error != 0) { return error == PROJ_ENOTSUP ? 0 : error; }
+	if (!projection_grow(scan)) { return PROJ_ENOMEM; }
+	struct ProjEntry* entry = &scan->entries[scan->count];
+	entry->name = wide(name);
+	if (entry->name == null) { return PROJ_EINVAL; }
+	entry->info = info;
+	scan->count++;
+	return 0;
+}
+
+// The native comparer supplies the filesystem's ordering and case folding.
+// An in-place heap gives a bounded stack even for adversarial directory order.
+@noThrow
+void projection_sift(struct ProjEntry* entries, size_t parent, size_t count) {
+	struct ProjEntry value = entries[parent];
+	while (parent < (count >> (size_t)1)) {
+		size_t child = parent * (size_t)2 + (size_t)1;
+		size_t sibling = child + (size_t)1;
+		if (sibling < count && proj_compare(entries[child].name, entries[sibling].name) < 0) {
+			child = sibling;
+		}
+		if (proj_compare(value.name, entries[child].name) >= 0) { break; }
+		entries[parent] = entries[child];
+		parent = child;
+	}
+	entries[parent] = value;
+}
+
+@noThrow
+bool projection_sort(struct ProjEntry* entries, size_t count) {
+	if (count < (size_t)2) { return true; }
+	size_t parent = count >> (size_t)1;
+	while (parent > (size_t)0) {
+		parent--;
+		projection_sift(entries, parent, count);
+	}
+	while (count > (size_t)1) {
+		count--;
+		struct ProjEntry last = entries[count];
+		entries[count] = entries[0];
+		entries[0] = last;
+		projection_sift(entries, (size_t)0, count);
+		if (proj_compare(entries[0].name, entries[count].name) == 0) { return false; }
+	}
+	return true;
+}
+
+@noThrow
+int projection_rows(struct ProjScan* scan, const struct ProjRequest* request, long node, long* offset,
+		Span<const struct BtrcFSDirEntry> rows) {
+	for row in rows {
+		if (memchr(row.name, 0, sizeof(row.name)) == null) { return PROJ_EINVAL; }
+		*offset = row.next;
+		int error = projection_append(scan, request, node, row.name);
+		if (error != 0) { return error; }
+	}
+	return 0;
+}
+
+@noThrow
+int projection_collect(struct ProjScan* scan, const struct ProjRequest* request, long node, long handle) {
+	long offset = 0L;
+	while (true) {
+		struct BtrcFSResult batch = {};
+		int error = proj_request(request->callback, BTRC_FS_LIST, node, handle, offset, 0, 0L, null, &batch);
+		if (error != 0 || batch.size == 0) {
+			free(batch.data);
+			return error;
+		}
+		if (batch.size < 0 || batch.data == null || (size_t)batch.size % sizeof(struct BtrcFSDirEntry) != (size_t)0) {
+			free(batch.data);
+			return PROJ_EIO;
+		}
+		long previous = offset;
+		error = projection_rows(scan, request, node, &offset, Span((const struct BtrcFSDirEntry*)batch.data,
+			(size_t)batch.size / sizeof(struct BtrcFSDirEntry)));
+		free(batch.data);
+		if (error != 0) { return error; }
+		if (offset == previous) { return PROJ_EIO; }
+	}
+}
+
+@noThrow
+int projection_snapshot(struct ProjScan* scan, const struct ProjRequest* request, const uint16_t* pattern) {
+	projection_clear(scan);
+	struct BtrcFSResult directory = {};
+	int error = projection_resolve(request, &directory);
+	if (error != 0) { return error; }
+	long handle = 0L;
+	error = projection_open(request, directory.reply.node, true, &handle);
+	if (error == 0) {
+		error = projection_collect(scan, request, directory.reply.node, handle);
+		int closed = projection_close(request, directory.reply.node, true, handle);
+		if (error == 0) { error = closed; }
+	}
+	projection_forget(request, directory.reply.node);
+	if (error == 0 && !projection_sort(scan->entries, scan->count)) { error = PROJ_EEXIST; }
+	if (error == 0) {
+		scan->pattern = projection_join(pattern, null, false);
+		if (scan->pattern == null) { error = PROJ_ENOMEM; }
+	}
+	if (error != 0) { projection_clear(scan); }
+	return error;
+}
+
+// Keep the first entry that did not fit for the next buffer. A full buffer
+// is a successful partial reply only after at least one match was emitted.
+@noThrow
+int32_t projection_emit(struct ProjScan** first, const struct GUID* id, const struct ProjRequest* request,
+		const uint16_t* pattern, void* buffer, bool restart, bool single, int32_t fullBuffer) {
+	struct ProjScan* scan = *projection_link(first, id);
+	if (scan == null) { return status(PROJ_EINVAL); }
+	if (scan->pattern == null || restart) {
+		int error = projection_snapshot(scan, request, pattern);
+		if (error != 0) { return status(error); }
+	}
+	bool added = false;
+	int32_t result = 0;
+	while (scan->position < scan->count) {
+		struct ProjEntry* entry = &scan->entries[scan->position];
+		if (proj_match(entry->name, scan->pattern)) {
+			result = proj_fill(buffer, entry->name, &entry->info);
+			if (result < 0) {
+				if (added && result == fullBuffer) { return 0; }
+				return result;
+			}
+			added = true;
+		}
+		scan->position++;
+		if (single && added) { break; }
+	}
+	return result;
+}
+
+@noThrow
+int32_t projection_scan(const struct PRJ_CALLBACK_DATA* callback, const struct GUID* id, bool starting) {
+	struct ProjRequest request = projection_request(callback);
+	struct BtrcFSPlatform* platform = request.platform;
+	AcquireSRWLockExclusive(&platform->enumerations);
+	int32_t result = 0;
+	if (starting) {
+		if (!projection_begin(&platform->first, id)) { result = E_OUTOFMEMORY; }
+	} else {
+		projection_end(&platform->first, id);
+	}
+	ReleaseSRWLockExclusive(&platform->enumerations);
+	return result;
+}
+
+@noThrow
+int32_t projection_enumerate(const struct PRJ_CALLBACK_DATA* callback, const struct GUID* id,
+		const uint16_t* pattern, void* buffer) {
+	struct ProjRequest request = projection_request(callback);
+	struct BtrcFSPlatform* platform = request.platform;
+	uint16_t all[2] = {'*', 0};
+	if (pattern == null) { pattern = all; }
+	bool restart = (callback->Flags & (uint32_t)PRJ_CB_DATA_FLAG_ENUM_RESTART_SCAN) != 0U;
+	bool single = (callback->Flags & (uint32_t)PRJ_CB_DATA_FLAG_ENUM_RETURN_SINGLE_ENTRY) != 0U;
+	AcquireSRWLockExclusive(&platform->enumerations);
+	int32_t result = projection_emit(&platform->first, id, &request, pattern, buffer, restart, single,
+		HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER));
+	ReleaseSRWLockExclusive(&platform->enumerations);
+	return result;
+}
+
+// Once hydrated, a file can be read without a provider callback. Reject
+// unknown ACEs and check every grant, including inheritable grants.
+@noThrow
+bool projection_private(struct ACL* acl, void* owner, void* user) {
+	if (EqualSid(owner, user) == 0) { return false; }
+	for (int i = 0; i < (int)acl->AceCount; i++) {
+		void* raw = null;
+		if (GetAce(acl, (unsigned long)i, &raw) == 0) { return false; }
+		struct ACE_HEADER* ace = (struct ACE_HEADER*)raw;
+		if (ace->AceType == ACCESS_DENIED_ACE_TYPE) { continue; }
+		if (ace->AceType != ACCESS_ALLOWED_ACE_TYPE) { return false; }
+		void* sid = &((struct ACCESS_ALLOWED_ACE*)raw)->SidStart;
+		if (EqualSid(sid, owner) == 0 && IsWellKnownSid(sid, WinLocalSystemSid) == 0 &&
+				IsWellKnownSid(sid, WinBuiltinAdministratorsSid) == 0 && IsWellKnownSid(sid, WinCreatorOwnerSid) == 0) {
+			return false;
+		}
+	}
+	return true;
+}
+
+@noThrow
+int privateRoot(void* directory) {
+	void* owner = null;
+	struct ACL* acl = null;
+	void* descriptor = null;
+	if (GetSecurityInfo(directory, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+			&owner, null, &acl, null, &descriptor) != 0UL) { return PROJ_EACCES; }
+	int error = PROJ_EACCES;
+	void* token = null;
+	if (acl != null && OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token) != 0) {
+		unsigned long bytes = 0;
+		GetTokenInformation(token, TokenUser, null, 0UL, &bytes);
+		if (bytes > 0UL) {
+			struct TOKEN_USER* user = (struct TOKEN_USER*)malloc((size_t)bytes);
+			if (user != null && GetTokenInformation(token, TokenUser, user, bytes, &bytes) != 0 &&
+					projection_private(acl, owner, user->User.Sid)) { error = 0; }
+			free(user);
+		}
+		CloseHandle(token);
+	}
+	LocalFree(descriptor);
+	return error;
+}
+
+@noThrow
+int emptyRoot(const uint16_t* root) {
+	uint16_t all[2] = {'*', 0};
+	uint16_t* pattern = projection_join(root, all, true);
+	if (pattern == null) { return PROJ_ENOMEM; }
+	struct WIN32_FIND_DATAW data = {};
+	void* search = proj_find(pattern, &data);
+	int failure = search == null ? (int)GetLastError() : 0;
+	free(pattern);
+	if (search == null) { return failure == ERROR_FILE_NOT_FOUND ? 0 : PROJ_EACCES; }
+	int error = 0;
+	while (true) {
+		const uint16_t* name = data.cFileName;
+		if (name[0] != '.' || (name[1] != 0 && (name[1] != '.' || name[2] != 0))) {
+			error = PROJ_ENOTEMPTY;
+			break;
+		}
+		if (FindNextFileW(search, &data) == 0) {
+			if ((int)GetLastError() != ERROR_NO_MORE_FILES) { error = PROJ_EIO; }
+			break;
+		}
+	}
+	FindClose(search);
+	return error;
+}
+
+// Never replace an existing identifier. A missing stream permits creation
+// only for an empty directory without an existing projection.
+@noThrow
+int projection_prepare(struct ProjRoot* root, const uint16_t* stream, void** file) {
+	if (!root->isDirectory) { return PROJ_ENOTDIR; }
+	if (root->reparse && !root->projected) { return PROJ_EBUSY; }
+	if (!root->allowOthers) {
+		int error = privateRoot(root->directory);
+		if (error != 0) { return error; }
+	}
+	int mask = PRJ_FILE_STATE_PLACEHOLDER | PRJ_FILE_STATE_HYDRATED_PLACEHOLDER | PRJ_FILE_STATE_DIRTY_PLACEHOLDER;
+	root->marked = root->reparse || (proj_state(root->path) & mask) != 0;
+	uint16_t* path = projection_join(root->path, stream, false);
+	if (path == null) { return PROJ_ENOMEM; }
+	*file = proj_open_id(path, false);
+	root->existing = *file != null;
+	int error = 0;
+	if (!root->existing) {
+		unsigned long reason = GetLastError();
+		if (root->marked || (int)reason != ERROR_FILE_NOT_FOUND) {
+			proj_log_id(false, reason, root->marked);
+			error = nativeError(HRESULT_FROM_WIN32((int)reason));
+		} else {
+			error = emptyRoot(root->path);
+			if (error == 0) {
+				*file = proj_open_id(path, true);
+				if (*file == null) {
+					reason = GetLastError();
+					proj_log_id(true, reason, false);
+					error = nativeError(HRESULT_FROM_WIN32((int)reason));
+				}
+			}
+		}
+	}
+	free(path);
+	return error;
+}
+
+// A newly created stream must be durable before the mark. Discard only
+// this stream on failure, leaving pre-existing identifiers untouched.
+@noThrow
+int projection_identity(struct ProjRoot* root, const uint16_t* stream, struct GUID* id) {
+	void* file = null;
+	int error = projection_prepare(root, stream, &file);
+	if (error != 0) { return error; }
+	if (root->existing) {
+		if (!proj_read_id(file, id)) { error = PROJ_EINVAL; }
+	} else {
+		error = nativeError(CoCreateGuid(id));
+		if (error == 0 && !proj_write_id(file, id)) { error = PROJ_EIO; }
+		if (error == 0) { error = nativeError(proj_mark(root->path, id)); }
+		if (error != 0) { proj_discard_id(file); }
+	}
+	CloseHandle(file);
+	return error;
+}
+
+@noThrow
+int projection_activate(struct BtrcFSHostState* host, struct BtrcFSPlatform* platform, const uint16_t* path,
+		int others, const uint16_t* stream) {
+	struct ProjRoot root = {};
+	root.path = path;
+	root.allowOthers = others != 0;
+	int error = proj_directory(&root);
+	if (error != 0) { return error; }
+	struct GUID id = {};
+	error = projection_identity(&root, stream, &id);
+	CloseHandle(root.directory);
+	if (error != 0) { return error; }
+	error = nativeError(proj_start(host, path, &platform->context));
+	if (error != 0) { return error; }
+	struct PRJ_VIRTUALIZATION_INSTANCE_INFO instance = {};
+	error = nativeError(proj_instance(platform->context, &instance));
+	if (error != 0) { return error; }
+	if (memcmp(&id, &instance.InstanceID, sizeof(struct GUID)) != 0) { return PROJ_EACCES; }
+	platform->alignment = instance.WriteAlignment;
+	return 0;
+}
+
+// A concurrent current-directory change can lengthen the absolute path
+// between calls. Never mount a truncated or uninitialized result.
+@noThrow
+int projection_mount(struct BtrcFSHostState* host, struct BtrcFSPlatform* platform, const char* directory,
+		int others, const uint16_t* stream) {
+	uint16_t* path = wide(directory);
+	if (path == null) { return PROJ_EINVAL; }
+	uint32_t capacity = GetFullPathNameW(path, 0U, null, null);
+	int error = PROJ_EINVAL;
+	if (capacity > 0U) {
+		uint16_t* absolute = (uint16_t*)calloc((size_t)capacity, sizeof(uint16_t));
+		if (absolute != null) {
+			uint32_t used = GetFullPathNameW(path, capacity, absolute, null);
+			if (used > 0U && used < capacity) {
+				error = projection_activate(host, platform, absolute, others, stream);
+			}
+			free(absolute);
+		}
+	}
+	free(path);
+	if (error == 0) {
+		uint16_t empty[1] = {0};
+		AcquireSRWLockExclusive(&platform->paths);
+		error = projection_remember(&platform->known, 1L, empty);
+		ReleaseSRWLockExclusive(&platform->paths);
+	}
+	return error;
+}
+
+@noThrow
+int btrcFSPlatformOpen(struct BtrcFSHostState* host, const char* directory, const char* name, int writable,
+		int links, int xattrs, int others, int permissions, int uid, int gid) {
+	(void)name;
+	(void)writable;
+	(void)links;
+	(void)xattrs;
+	if (btrcFSSupported() == 0 || permissions == 0 || uid != -1 || gid != -1) { return PROJ_ENOTSUP; }
+	struct BtrcFSPlatform* platform = (struct BtrcFSPlatform*)calloc((size_t)1, sizeof(struct BtrcFSPlatform));
+	if (platform == null) { return PROJ_ENOMEM; }
+	host->platform = platform;
+	uint16_t stream[18] = {':','B','t','r','c','P','r','o','j','e','c','t','i','o','n','I','d',0};
+	return projection_mount(host, platform, directory, others, stream);
+}
+
+@noThrow
+int btrcFSBeginUnmount(struct BtrcFSHostState* host) {
+	btrcFSStarted(host, 0);
+	return 0;
+}
+
+@noThrow
+int btrcFSPlatformClose(struct BtrcFSHostState* host) {
+	struct BtrcFSPlatform* platform = (struct BtrcFSPlatform*)host->platform;
+	if (platform == null) { return 0; }
+	if (platform->context != null) { proj_stop(platform->context); }
+	projection_free_scans(platform->first);
+	projection_free_paths(platform->known);
+	free(platform);
+	host->platform = null;
+	return 0;
+}
+
+@noThrow
+int projection_refresh(struct BtrcFSHostState* host, long node, const char* name, bool named) {
+	uint16_t* leaf = null;
+	if (named) {
+		if (projection_leaf(name) <= 0) { return PROJ_EINVAL; }
+		leaf = wide(name);
+		if (leaf == null) { return PROJ_EINVAL; }
+	}
+	int error = 0;
+	struct BtrcFSPlatform* platform = (struct BtrcFSPlatform*)host->platform;
+	if (platform != null && platform->context != null) {
+		AcquireSRWLockShared(&platform->paths);
+		struct ProjPath* targets = projection_targets(platform->known, node, leaf, &error);
+		ReleaseSRWLockShared(&platform->paths);
+		if (error == 0) { error = projection_invalidate(platform->context, targets); }
+	}
+	free(leaf);
+	return error;
+}
+
+@noThrow
+int btrcFSForgetName(struct BtrcFSHostState* host, long parent, const char* name) {
+	return projection_refresh(host, parent, name, true);
+}
+
+@noThrow
+int btrcFSForgetContents(struct BtrcFSHostState* host, long node, long offset, long length) {
+	(void)offset;
+	(void)length;
+	return projection_refresh(host, node, null, false);
+}

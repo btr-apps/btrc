@@ -1,0 +1,445 @@
+//! Drawn views publish one complete accessibility tree at a time. Each
+//! generation owns its node slots, key index and a single UTF-8 text pool.
+//! The backend sees the replaced generation until the next update begins.
+
+@noThrow void* calloc(size_t count, size_t width);
+@noThrow void* realloc(void* memory, size_t bytes);
+@noThrow void free(void* memory);
+@noThrow size_t strlen(const char* text);
+@noThrow void* memcpy(void* dst, const void* src, size_t bytes);
+@noThrow void* memset(void* dst, int value, size_t bytes);
+
+@noThrow void btrcShimAccessibilityPublished(struct BtrcShimWindow* window, struct BtrcShimAccessibleView* view, bool removed);
+@noThrow void btrcShimAccessibilitySpeak(struct BtrcShimWindow* window, const char* text, bool assertive);
+@noThrow bool btrcShimAccessibilityPushAction(struct BtrcShimWindow* window, unsigned int view, long long key, int action);
+@noThrow int btrcShimAccessibilityPlatformCount(struct BtrcShimWindow* window, struct BtrcShimAccessibleView* view);
+@noThrow bool btrcShimAccessibilityPlatformRead(struct BtrcShimWindow* window, struct BtrcShimAccessibleView* view, int index, struct BtrcShimExposed* out);
+@noThrow bool btrcShimAccessibilityPlatformPerform(struct BtrcShimWindow* window, struct BtrcShimAccessibleView* view, int index, int action);
+@noThrow long long btrcShimAccessibilityPlatformKeyAt(struct BtrcShimWindow* window, struct BtrcShimAccessibleView* view, double x, double y);
+
+struct BtrcAccessStore {
+	struct BtrcShimAccessibleView* views;
+	struct BtrcShimAccessibleView* recent;
+	struct BtrcShimExposed reading;
+};
+@noThrow struct BtrcAccessStore* accessStore();
+
+struct BtrcAccessBatch {
+	int* slots;
+	char* text;
+	size_t used;
+	size_t capacity;
+};
+
+// Keep the public record first. Only entries created by Begin carry the
+// private storage. A failed build leaves the committed frame intact.
+struct BtrcAccessEntry {
+	struct BtrcShimAccessibleView view;
+	struct BtrcAccessBatch live;
+	struct BtrcAccessBatch draft;
+	float x;
+	float y;
+	float width;
+	float height;
+	bool building;
+	bool publishing;
+	bool remove;
+	bool discarded;
+};
+
+@noThrow
+struct BtrcShimAccessibleView* btrcShimAccessibleViews(struct BtrcShimWindow* window) {
+	struct BtrcShimAccessibleView* view = accessStore()->views;
+	while (view != (struct BtrcShimAccessibleView*)0 && view->window != window) { view = view->next; }
+	return view;
+}
+
+@noThrow
+struct BtrcShimAccessibleView* btrcShimAccessibleViewOf(struct BtrcShimWindow* window, unsigned int id) {
+	struct BtrcAccessStore* store = accessStore();
+	struct BtrcShimAccessibleView* view = store->recent;
+	if (view != (struct BtrcShimAccessibleView*)0 && view->window == window && view->view == id) { return view; }
+	view = store->views;
+	while (view != (struct BtrcShimAccessibleView*)0) {
+		if (view->window == window && view->view == id) {
+			store->recent = view;
+			return view;
+		}
+		view = view->next;
+	}
+	return view;
+}
+
+@noThrow
+void btrcShimAccessibilityBegin(struct BtrcShimWindow* window, unsigned int id, float x, float y, float width, float height) {
+	struct BtrcAccessEntry* entry = (struct BtrcAccessEntry*)btrcShimAccessibleViewOf(window, id);
+	if (entry == (struct BtrcAccessEntry*)0) {
+		entry = (struct BtrcAccessEntry*)calloc((size_t)1, sizeof(struct BtrcAccessEntry));
+		if (entry == (struct BtrcAccessEntry*)0) { return; }
+		struct BtrcAccessStore* store = accessStore();
+		entry->view.window = window;
+		entry->view.view = id;
+		entry->view.next = store->views;
+		store->views = &entry->view;
+		store->recent = &entry->view;
+	}
+	if (entry->publishing) { return; }
+	if (entry->view.pendingCount > 0) {
+		memset(entry->draft.slots, 0, (size_t)entry->view.pendingCapacity * (size_t)2 * sizeof(int));
+	}
+	entry->view.pendingCount = 0;
+	entry->draft.used = (size_t)0;
+	entry->x = x;
+	entry->y = y;
+	entry->width = width;
+	entry->height = height;
+	entry->building = true;
+}
+
+// Sparse keys can have their varying bits in either half of the word.
+// Slots contain index + 1 so key zero remains a valid root.
+@noThrow
+unsigned int accessSlot(const int* slots, int capacity, const struct BtrcShimAccessible* nodes, long long key) {
+	unsigned long long bits = (unsigned long long)key;
+	unsigned int hash = (unsigned int)(bits ^ (bits >> 32U)) * 2654435761U;
+	unsigned int mask = (unsigned int)capacity * 2U - 1U;
+	unsigned int slot = (hash ^ (hash >> 16U)) & mask;
+	while (slots[slot] != 0 && nodes[slots[slot] - 1].key != key) { slot = (slot + 1U) & mask; }
+	return slot;
+}
+
+@noThrow
+bool accessGrow(struct BtrcAccessEntry* entry) {
+	struct BtrcShimAccessibleView* view = &entry->view;
+	if (view->pendingCapacity > 1073741823) { return false; }
+	int capacity = view->pendingCapacity == 0 ? 16 : view->pendingCapacity * 2;
+	if ((size_t)capacity > ~(size_t)0 / sizeof(struct BtrcShimAccessible)) { return false; }
+	int* slots = (int*)calloc((size_t)capacity * (size_t)2, sizeof(int));
+	if (slots == (int*)0) { return false; }
+	struct BtrcShimAccessible* nodes = (struct BtrcShimAccessible*)realloc(view->pending,
+		(size_t)capacity * sizeof(struct BtrcShimAccessible));
+	if (nodes == (struct BtrcShimAccessible*)0) { free(slots); return false; }
+	for (int i = 0; i < view->pendingCount; i++) {
+		slots[accessSlot(slots, capacity, nodes, nodes[i].key)] = i + 1;
+	}
+	free(entry->draft.slots);
+	entry->draft.slots = slots;
+	view->pending = nodes;
+	view->pendingCapacity = capacity;
+	return true;
+}
+
+@noThrow
+bool accessAppend(struct BtrcAccessBatch* batch, const char* text) {
+	size_t length = text == (const char*)0 ? (size_t)0 : strlen(text);
+	if (length >= ~(size_t)0 - batch->used) { return false; }
+	size_t end = batch->used + length;
+	if (end >= batch->capacity) {
+		size_t capacity = batch->capacity == (size_t)0 ? (size_t)256 : batch->capacity;
+		while (capacity <= end) {
+			if (capacity > (~(size_t)0 >> (size_t)1)) { return false; }
+			capacity = capacity + capacity;
+		}
+		char* buffer = (char*)realloc(batch->text, capacity);
+		if (buffer == (char*)0) { return false; }
+		batch->text = buffer;
+		batch->capacity = capacity;
+	}
+	if (length > (size_t)0) { memcpy(batch->text + batch->used, text, length); }
+	batch->text[end] = (char)0;
+	batch->used = end + (size_t)1;
+	return true;
+}
+
+@noThrow
+void btrcShimAccessibilityAdd(struct BtrcShimWindow* window, unsigned int id, long long key, long long parent, int role,
+	const char* label, const char* value, const char* hint, float x, float y, float width, float height,
+	unsigned int state, double minimum, double maximum, double current) {
+	struct BtrcShimAccessibleView* view = btrcShimAccessibleViewOf(window, id);
+	if (view == (struct BtrcShimAccessibleView*)0) { return; }
+	struct BtrcAccessEntry* entry = (struct BtrcAccessEntry*)view;
+	if (!entry->building) { return; }
+	if (view->pendingCount == view->pendingCapacity && !accessGrow(entry)) {
+		entry->building = false;
+		return;
+	}
+	struct BtrcAccessBatch* batch = &entry->draft;
+	unsigned int slot = accessSlot(batch->slots, view->pendingCapacity, view->pending, key);
+	if (batch->slots[slot] != 0 || !accessAppend(batch, label) || !accessAppend(batch, value) || !accessAppend(batch, hint)) {
+		entry->building = false;
+		return;
+	}
+	int depth = 0;
+	if (parent >= 0LL) {
+		int ancestor = batch->slots[accessSlot(batch->slots, view->pendingCapacity, view->pending, parent)];
+		if (ancestor != 0) { depth = view->pending[ancestor - 1].depth + 1; }
+	}
+	struct BtrcShimAccessible* node = &view->pending[view->pendingCount];
+	node->key = key;
+	node->parent = depth == 0 ? -1LL : parent;
+	node->depth = depth;
+	node->role = role;
+	node->state = state;
+	node->x = entry->x + x;
+	node->y = entry->y + y;
+	node->width = width;
+	node->height = height;
+	node->minimum = minimum;
+	node->maximum = maximum;
+	node->current = current;
+	view->pendingCount++;
+	batch->slots[slot] = view->pendingCount;
+}
+
+// Bind the pointers only after the pool can no longer move. Reusing the
+// two pools avoids a separate allocation for each label, value and hint.
+@noThrow
+void accessSwap(struct BtrcAccessEntry* entry) {
+	struct BtrcShimAccessibleView* view = &entry->view;
+	char* cursor = entry->draft.text;
+	for (int i = 0; i < view->pendingCount; i++) {
+		struct BtrcShimAccessible* node = &view->pending[i];
+		node->label = cursor;
+		node->value = cursor + strlen(cursor) + 1;
+		node->hint = node->value + strlen(node->value) + 1;
+		cursor = node->hint + strlen(node->hint) + 1;
+	}
+	struct BtrcAccessBatch old = entry->live;
+	entry->live = entry->draft;
+	entry->draft = old;
+	struct BtrcShimAccessible* nodes = view->nodes;
+	int count = view->count;
+	int capacity = view->capacity;
+	view->nodes = view->pending;
+	view->count = view->pendingCount;
+	view->capacity = view->pendingCapacity;
+	view->pending = nodes;
+	view->pendingCount = count;
+	view->pendingCapacity = capacity;
+	entry->building = false;
+}
+
+@noThrow
+void accessDispose(struct BtrcAccessEntry* entry) {
+	free(entry->live.slots);
+	free(entry->live.text);
+	free(entry->draft.slots);
+	free(entry->draft.text);
+	free(entry->view.nodes);
+	free(entry->view.pending);
+	free(entry);
+}
+
+@noThrow
+void accessUnlink(struct BtrcAccessEntry* entry) {
+	struct BtrcAccessStore* store = accessStore();
+	store->recent = (struct BtrcShimAccessibleView*)0;
+	struct BtrcShimAccessibleView** link = &store->views;
+	while (*link != (struct BtrcShimAccessibleView*)0 && *link != &entry->view) {
+		link = &(*link)->next;
+	}
+	if (*link != (struct BtrcShimAccessibleView*)0) { *link = entry->view.next; }
+	entry->discarded = true;
+}
+
+// Native notifications can synchronously close a window. Unlink it at
+// once, but keep both snapshots readable until the callback unwinds.
+@noThrow
+void btrcShimAccessibilityForget(struct BtrcShimWindow* window) {
+	struct BtrcAccessStore* store = accessStore();
+	store->recent = (struct BtrcShimAccessibleView*)0;
+	struct BtrcShimAccessibleView** link = &store->views;
+	while (*link != (struct BtrcShimAccessibleView*)0) {
+		struct BtrcAccessEntry* entry = (struct BtrcAccessEntry*)*link;
+		if (entry->view.window != window) {
+			link = &entry->view.next;
+		} else {
+			*link = entry->view.next;
+			entry->discarded = true;
+			if (!entry->publishing) { accessDispose(entry); }
+		}
+	}
+}
+
+@noThrow
+void accessPublish(struct BtrcAccessEntry* entry) {
+	struct BtrcShimAccessibleView* view = &entry->view;
+	entry->publishing = true;
+	if (!entry->remove) { btrcShimAccessibilityPublished(view->window, view, false); }
+	if (entry->remove && !entry->discarded) {
+		view->pendingCount = 0;
+		accessSwap(entry);
+		btrcShimAccessibilityPublished(view->window, view, true);
+		if (!entry->discarded) { accessUnlink(entry); }
+	}
+	entry->publishing = false;
+	if (entry->discarded) { accessDispose(entry); }
+}
+
+@noThrow
+bool btrcShimAccessibilityCommit(struct BtrcShimWindow* window, unsigned int id) {
+	struct BtrcAccessEntry* entry = (struct BtrcAccessEntry*)btrcShimAccessibleViewOf(window, id);
+	if (entry == (struct BtrcAccessEntry*)0 || !entry->building) { return false; }
+	accessSwap(entry);
+	entry->view.x = entry->x;
+	entry->view.y = entry->y;
+	entry->view.width = entry->width;
+	entry->view.height = entry->height;
+	entry->view.revision++;
+	accessPublish(entry);
+	return true;
+}
+
+@noThrow
+void btrcShimAccessibilityRemove(struct BtrcShimWindow* window, unsigned int id) {
+	struct BtrcAccessEntry* entry = (struct BtrcAccessEntry*)btrcShimAccessibleViewOf(window, id);
+	if (entry == (struct BtrcAccessEntry*)0) { return; }
+	entry->remove = true;
+	if (!entry->publishing) { accessPublish(entry); }
+}
+
+@noThrow
+void btrcShimAccessibilityAnnounce(struct BtrcShimWindow* window, const char* text, bool assertive) {
+	if (text != (const char*)0 && *text != (char)0) { btrcShimAccessibilitySpeak(window, text, assertive); }
+}
+
+@noThrow
+struct BtrcShimAccessible* btrcShimAccessibleNode(struct BtrcShimAccessibleView* view, long long key) {
+	if (view == (struct BtrcShimAccessibleView*)0 || view->count == 0) { return (struct BtrcShimAccessible*)0; }
+	// A toolkit can supply a standalone ABI view. Only cast records whose
+	// identity belongs to this store, never memory owned by the toolkit.
+	if (view != btrcShimAccessibleViewOf(view->window, view->view)) {
+		for (int i = 0; i < view->count; i++) {
+			if (view->nodes[i].key == key) { return &view->nodes[i]; }
+		}
+		return (struct BtrcShimAccessible*)0;
+	}
+	struct BtrcAccessEntry* entry = (struct BtrcAccessEntry*)view;
+	unsigned int slot = accessSlot(entry->live.slots, view->capacity, view->nodes, key);
+	int index = entry->live.slots[slot];
+	if (index == 0) { return (struct BtrcShimAccessible*)0; }
+	return &view->nodes[index - 1];
+}
+
+@noThrow
+struct BtrcShimAccessible* btrcShimAccessibleHit(struct BtrcShimAccessibleView* view, double x, double y) {
+	struct BtrcShimAccessible* found = (struct BtrcShimAccessible*)0;
+	if (view == (struct BtrcShimAccessibleView*)0) { return found; }
+	for (int i = 0; i < view->count; i++) {
+		struct BtrcShimAccessible* node = &view->nodes[i];
+		if (x < node->x || y < node->y || x >= node->x + node->width || y >= node->y + node->height) { continue; }
+		if (found == (struct BtrcShimAccessible*)0 || node->depth >= found->depth) { found = node; }
+	}
+	return found;
+}
+
+@noThrow
+bool btrcShimAccessibleTakes(const struct BtrcShimAccessible* node, int action) {
+	if (node == (const struct BtrcShimAccessible*)0 || (node->state & BTRC_SHIM_ACCESSIBLE_DISABLED) != 0U) { return false; }
+	int role = node->role;
+	if (action == BTRC_SHIM_ACCESSIBLE_ACTION_PRESS) {
+		return role == BTRC_SHIM_ACCESSIBLE_BUTTON || role == BTRC_SHIM_ACCESSIBLE_CHECKBOX ||
+			role == BTRC_SHIM_ACCESSIBLE_RADIO || role == BTRC_SHIM_ACCESSIBLE_SWITCH ||
+			role == BTRC_SHIM_ACCESSIBLE_LINK || role == BTRC_SHIM_ACCESSIBLE_LIST_ITEM ||
+			role == BTRC_SHIM_ACCESSIBLE_TAB || role == BTRC_SHIM_ACCESSIBLE_MENU_ITEM;
+	}
+	if (action == BTRC_SHIM_ACCESSIBLE_ACTION_INCREMENT || action == BTRC_SHIM_ACCESSIBLE_ACTION_DECREMENT) {
+		return role == BTRC_SHIM_ACCESSIBLE_SLIDER;
+	}
+	if (action == BTRC_SHIM_ACCESSIBLE_ACTION_CANCEL) {
+		return role == BTRC_SHIM_ACCESSIBLE_DIALOG || role == BTRC_SHIM_ACCESSIBLE_GROUP;
+	}
+	return action == BTRC_SHIM_ACCESSIBLE_ACTION_FOCUS;
+}
+
+@noThrow
+bool btrcShimAccessibilityRequest(struct BtrcShimWindow* window, unsigned int id, long long key, int action) {
+	struct BtrcShimAccessible* node = btrcShimAccessibleNode(btrcShimAccessibleViewOf(window, id), key);
+	return btrcShimAccessibleTakes(node, action) && btrcShimAccessibilityPushAction(window, id, key, action);
+}
+
+@noThrow
+bool accessContinuation(char byte) { return ((unsigned int)(unsigned char)byte & 192U) == 128U; }
+
+@noThrow
+int btrcShimTextBytes(const char* text, int characters) {
+	if (text == (const char*)0) { return 0; }
+	int at = 0;
+	for (int counted = 0; counted < characters && text[at] != (char)0; counted++) {
+		at++;
+		while (accessContinuation(text[at])) { at++; }
+	}
+	return at;
+}
+
+@noThrow
+int btrcShimTextCharacters(const char* text, int bytes) {
+	if (text == (const char*)0) { return 0; }
+	int counted = 0;
+	for (int at = 0; at < bytes && text[at] != (char)0; at++) {
+		if (!accessContinuation(text[at])) { counted++; }
+	}
+	return counted;
+}
+
+@noThrow
+void btrcShimAccessibleCopy(char* target, size_t size, const char* text) {
+	if (size == (size_t)0) { return; }
+	size_t length = (size_t)0;
+	if (text != (const char*)0) {
+		while (length < size && text[length] != (char)0) { length++; }
+		if (length == size) {
+			length--;
+			while (length > (size_t)0 && accessContinuation(text[length])) { length--; }
+		}
+		if (length > (size_t)0) { memcpy(target, text, length); }
+	}
+	target[length] = (char)0;
+}
+
+@noThrow
+int btrcShimAccessibilityExposedCount(struct BtrcShimWindow* window, unsigned int id) {
+	struct BtrcShimAccessibleView* view = btrcShimAccessibleViewOf(window, id);
+	if (view == (struct BtrcShimAccessibleView*)0) { return 0; }
+	return btrcShimAccessibilityPlatformCount(window, view);
+}
+
+@noThrow
+bool btrcShimAccessibilityRead(struct BtrcShimWindow* window, unsigned int id, int index) {
+	struct BtrcShimExposed* reading = &accessStore()->reading;
+	memset(reading, 0, sizeof(struct BtrcShimExposed));
+	struct BtrcShimAccessibleView* view = btrcShimAccessibleViewOf(window, id);
+	if (view == (struct BtrcShimAccessibleView*)0 || index < 0) { return false; }
+	float x = view->x;
+	float y = view->y;
+	if (!btrcShimAccessibilityPlatformRead(window, view, index, reading)) { return false; }
+	reading->x -= x;
+	reading->y -= y;
+	return true;
+}
+
+@noThrow const char* btrcShimAccessibilityReadRole() { return accessStore()->reading.role; }
+@noThrow const char* btrcShimAccessibilityReadSubrole() { return accessStore()->reading.subrole; }
+@noThrow const char* btrcShimAccessibilityReadLabel() { return accessStore()->reading.label; }
+@noThrow const char* btrcShimAccessibilityReadValue() { return accessStore()->reading.value; }
+@noThrow int btrcShimAccessibilityReadDepth() { return accessStore()->reading.depth; }
+@noThrow bool btrcShimAccessibilityReadEnabled() { return accessStore()->reading.enabled; }
+@noThrow bool btrcShimAccessibilityReadFocused() { return accessStore()->reading.focused; }
+@noThrow double btrcShimAccessibilityReadX() { return accessStore()->reading.x; }
+@noThrow double btrcShimAccessibilityReadY() { return accessStore()->reading.y; }
+@noThrow double btrcShimAccessibilityReadWidth() { return accessStore()->reading.width; }
+@noThrow double btrcShimAccessibilityReadHeight() { return accessStore()->reading.height; }
+
+@noThrow
+bool btrcShimAccessibilityPerform(struct BtrcShimWindow* window, unsigned int id, int index, int action) {
+	struct BtrcShimAccessibleView* view = btrcShimAccessibleViewOf(window, id);
+	return view != (struct BtrcShimAccessibleView*)0 && index >= 0 &&
+		btrcShimAccessibilityPlatformPerform(window, view, index, action);
+}
+
+@noThrow
+long long btrcShimAccessibilityKeyAt(struct BtrcShimWindow* window, unsigned int id, double x, double y) {
+	struct BtrcShimAccessibleView* view = btrcShimAccessibleViewOf(window, id);
+	if (view == (struct BtrcShimAccessibleView*)0) { return -1LL; }
+	return btrcShimAccessibilityPlatformKeyAt(window, view, view->x + x, view->y + y);
+}

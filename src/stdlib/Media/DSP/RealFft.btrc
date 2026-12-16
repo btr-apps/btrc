@@ -17,8 +17,8 @@
 //!     float signal[8] = {1.0f, 2.0f, 0.0f, -1.0f, 0.5f, 0.0f, 0.0f, 3.0f};
 //!     float spectrum[10];
 //!     float back[8];
-//!     fft.forward(signal, spectrum);
-//!     fft.inverse(spectrum, back);
+//!     fft.forward(Span(signal), Span(spectrum));
+//!     fft.inverse(Span(spectrum), Span(back));
 //!     if (spectrum[0] != 5.5f || fabsf(back[3] + 1.0f) > 1e-6f) { return 1; }
 
 import Library.Media.DSP.DspSimd;
@@ -50,13 +50,16 @@ struct RealFftState {
 	int half;
 	int stages;
 	float inverseScale;
-	int* reverse;
-	float* twiddleRe;
-	float* twiddleIm;
-	float* postRe;
-	float* postIm;
-	float* re;
-	float* im;
+	// Byte offsets in the owned block. Each call borrows only the
+	// ranges it needs, so the plan never stores interior pointers.
+	size_t blocks;
+	size_t reverse;
+	size_t twiddleRe;
+	size_t twiddleIm;
+	size_t postRe;
+	size_t postIm;
+	size_t re;
+	size_t im;
 };
 
 /// An FFT as realtime code holds it: plain data, copied by value.
@@ -82,10 +85,10 @@ struct RealFftView {
 ///     float wave[16];
 ///     for (int index = 0; index < 16; index++) { wave[index] = cosf(2.0f * 3.14159265f * 2.0f * (float)index / 16.0f); }
 ///     float power[9];
-///     fft.powerSpectrum(wave, power);
+///     fft.powerSpectrum(Span(wave), Span(power));
 ///     if (fabsf(power[2] - 64.0f) > 1e-3f || power[3] > 1e-6f || fft.bins() != 9) { return 1; }
 class RealFft {
-	private OwnedBuffer<uint8_t> _owner;
+	private OwnedBuffer<struct RealFftState> _owner;
 	private struct RealFftView _view;
 
 	private class size_t alignedBytes(size_t bytes) {
@@ -96,10 +99,18 @@ class RealFft {
 		int half = size / 2;
 		plan->half = half;
 		plan->inverseScale = 1.0f / (float)half;
-		plan->reverse[0] = 0;
+		var block = Span(plan, plan->blocks).asBytes();
+		var reverse = block.slice(plan->reverse, (size_t)half * sizeof(int)).reinterpret<int>();
+		size_t stages = (size_t)(half - 1) * sizeof(float);
+		size_t post = (size_t)(half / 2 + 1) * sizeof(float);
+		var twiddleRe = block.slice(plan->twiddleRe, stages).reinterpret<float>();
+		var twiddleIm = block.slice(plan->twiddleIm, stages).reinterpret<float>();
+		var postRe = block.slice(plan->postRe, post).reinterpret<float>();
+		var postIm = block.slice(plan->postIm, post).reinterpret<float>();
+		reverse[0] = 0;
 		// Reuse the shorter reversed prefix to fill the table in one pass.
 		for (int k = 1; k < half; k++) {
-			plan->reverse[k] = (plan->reverse[k >> 1] >> 1) | ((k & 1) * (half >> 1));
+			reverse[k] = (reverse[k >> 1] >> 1) | ((k & 1) * (half >> 1));
 		}
 		// The first two stages use only 1 and -i. Each subsequent stage
 		// starts at h - 1 and applies exp(-i pi k/h) for 0 <= k < h.
@@ -107,16 +118,16 @@ class RealFft {
 		for (int h = 4; h < half; h = h * 2) {
 			for (int k = 0; k < h; k++) {
 				double angle = 3.14159265358979323846 * (double)k / (double)h;
-				plan->twiddleRe[h - 1 + k] = (float)cos(angle);
-				plan->twiddleIm[h - 1 + k] = (float)-sin(angle);
+				twiddleRe[h - 1 + k] = (float)cos(angle);
+				twiddleIm[h - 1 + k] = (float)-sin(angle);
 			}
 			plan->stages++;
 		}
 		// Recover the even and odd transforms from conjugate bin pairs.
 		for (int k = 0; k <= half / 2; k++) {
 			double angle = 6.28318530717958647692 * (double)k / (double)size;
-			plan->postRe[k] = (float)cos(angle);
-			plan->postIm[k] = (float)-sin(angle);
+			postRe[k] = (float)cos(angle);
+			postIm[k] = (float)-sin(angle);
 		}
 	}
 
@@ -184,23 +195,24 @@ class RealFft {
 		size_t post = RealFft.alignedBytes((size_t)(half / 2 + 1) * sizeof(float));
 		size_t work = RealFft.alignedBytes((size_t)half * sizeof(float));
 		size_t bytes = header + indices + (size_t)2 * (stages + post + work);
-		self._owner = new OwnedBuffer<uint8_t>(bytes, (size_t)64);
+		// The first element holds the plan. Use the remaining aligned
+		// space as bytes for the tables and workspace.
+		size_t unit = sizeof(struct RealFftState);
+		size_t blocks = (bytes + unit - (size_t)1) / unit;
+		self._owner = new OwnedBuffer<struct RealFftState>(blocks, (size_t)64);
 		if (!self._owner.opened()) { throw "RealFft: out of memory"; }
 		self._owner.prefault();
-		uint8_t* block = self._owner.borrow();
-		struct RealFftState* plan = (struct RealFftState*)block;
+		var plan = self._owner.borrow();
 		plan->isa = selected;
 		plan->vectors = RealFft.vectors(selected);
-		plan->reverse = (int*)(block + header);
-		uint8_t* plane = block + header + indices;
-		plan->twiddleRe = (float*)plane;
-		plan->twiddleIm = (float*)(plane + stages);
-		plane = plane + (size_t)2 * stages;
-		plan->postRe = (float*)plane;
-		plan->postIm = (float*)(plane + post);
-		plane = plane + (size_t)2 * post;
-		plan->re = (float*)plane;
-		plan->im = (float*)(plane + work);
+		plan->blocks = blocks;
+		plan->reverse = header;
+		plan->twiddleRe = header + indices;
+		plan->twiddleIm = plan->twiddleRe + stages;
+		plan->postRe = plan->twiddleIm + stages;
+		plan->postIm = plan->postRe + post;
+		plan->re = plan->postIm + post;
+		plan->im = plan->re + work;
 		RealFft.prepare(plan, size);
 		self._view.storage = plan;
 		self._view.bins = half + 1;
@@ -219,34 +231,34 @@ class RealFft {
 	/// Transforms `size()` reals into `bins()` complex bins.
 	///
 	/// Unscaled: bin 0 holds the sum of the input. Writes nothing after
-	/// `close`.
+	/// `close` or if either span is too short.
 	///
 	/// @param input `size()` samples
 	/// @param spectrum room for `2 * bins()` floats: each bin's real part, then
 	/// its imaginary part; it may be the same memory as `input` when that has
 	/// the room
 	@realtime
-	public void forward(const float* input, float* spectrum) { RealFfts.forward(self._view, input, spectrum); }
+	public void forward(Span<const float> input, Span<float> spectrum) { RealFfts.forward(self._view, input, spectrum); }
 
 	/// Transforms `bins()` complex bins back into `size()` reals, scaled by
 	/// `1 / size()`.
 	///
 	/// The imaginary parts of the first and last bins are ignored. Writes
-	/// nothing after `close`.
+	/// nothing after `close` or if either span is too short.
 	///
 	/// @param spectrum `2 * bins()` floats, interleaved as `forward` writes them
 	/// @param output room for `size()` samples, which may start at `spectrum`
 	@realtime
-	public void inverse(const float* spectrum, float* output) { RealFfts.inverse(self._view, spectrum, output); }
+	public void inverse(Span<const float> spectrum, Span<float> output) { RealFfts.inverse(self._view, spectrum, output); }
 
 	/// The squared magnitude of each of the `bins()` bins of `size()` reals.
 	///
-	/// Writes nothing after `close`.
+	/// Writes nothing after `close` or if either span is too short.
 	///
 	/// @param input `size()` samples
 	/// @param power room for `bins()` floats, which may start at `input`
 	@realtime
-	public void powerSpectrum(const float* input, float* power) { RealFfts.powerSpectrum(self._view, input, power); }
+	public void powerSpectrum(Span<const float> input, Span<float> power) { RealFfts.powerSpectrum(self._view, input, power); }
 
 	/// The FFT as realtime code holds it.
 	///
@@ -273,7 +285,7 @@ class RealFft {
 /// @example From a realtime function
 ///     import Library.Media.DSP.RealFft;
 ///
-///     @realtime float lowestBin(struct RealFftView fft, const float* block, float* spectrum) {
+///     @realtime float lowestBin(struct RealFftView fft, Span<const float> block, Span<float> spectrum) {
 ///     	RealFfts.forward(fft, block, spectrum);
 ///     	return spectrum[0];
 ///     }
@@ -282,17 +294,14 @@ class RealFft {
 ///     	RealFft fft = RealFft(4);
 ///     	float block[4] = {1.0f, 1.0f, 1.0f, 1.0f};
 ///     	float spectrum[6];
-///     	return lowestBin(fft.view(), block, spectrum) == 4.0f ? 0 : 1;
+///     	return lowestBin(fft.view(), Span(block), Span(spectrum)) == 4.0f ? 0 : 1;
 ///     }
 class RealFfts {
 	// The input is already in bit-reversed order. Combine the two
 	// trivial stages (1 and -i) before dispatching larger butterflies.
 	@realtime
-	private class void butterflies(struct RealFftView fft) {
-		var plan = fft.storage;
+	private class void butterflies(struct RealFftState* plan, Span<unsigned char> block, Span<float> re, Span<float> im) {
 		int half = plan->half;
-		float* re = plan->re;
-		float* im = plan->im;
 		if (half == 2) {
 			float r = re[1];
 			float i = im[1];
@@ -322,14 +331,18 @@ class RealFfts {
 			re[g + 3] = r1 - i3;
 			im[g + 3] = i1 + r3;
 		}
-		int h = 4;
 		int stages = plan->stages;
-		struct DspVectorPlan* vectors = &plan->vectors;
+		if (stages == 0) { return; }
+		int h = 4;
+		size_t bytes = (size_t)(half - 1) * sizeof(float);
+		Span<const float> twiddleRe = block.slice(plan->twiddleRe, bytes).reinterpret<const float>();
+		Span<const float> twiddleIm = block.slice(plan->twiddleIm, bytes).reinterpret<const float>();
 		for (int pass = 0; pass < stages; pass++) {
-			const float* wr = plan->twiddleRe + (h - 1);
-			const float* wi = plan->twiddleIm + (h - 1);
+			size_t first = (size_t)(h - 1);
+			var wr = twiddleRe.slice(first, (size_t)h);
+			var wi = twiddleIm.slice(first, (size_t)h);
 			groups = groups >> 1;
-			vectors->stage(re, im, wr, wi, h, groups);
+			plan->vectors.stage(re, im, wr, wi, h, groups);
 			h *= 2;
 		}
 	}
@@ -338,19 +351,27 @@ class RealFfts {
 	// is touched until all input has been consumed, so callers can reuse
 	// the input plane for either the complex spectrum or its magnitudes.
 	@realtime
-	private class void transform(struct RealFftView fft, const float* input, float* output, bool power) {
+	private class void transform(struct RealFftView fft, Span<const float> input, Span<float> output, bool power) {
 		var plan = fft.storage;
-		if (plan == null || input == null || output == null) { return; }
+		if (plan == null || !input.isValid() || !output.isValid()) { return; }
 		int half = plan->half;
-		float* re = plan->re;
-		float* im = plan->im;
+		int needed = power ? half + 1 : 2 * (half + 1);
+		if (input.length < (size_t)(2 * half) || output.length < (size_t)needed) { return; }
+		var block = Span(plan, plan->blocks).asBytes();
+		Span<const int> reverse = block.slice(plan->reverse, (size_t)half * sizeof(int)).reinterpret<const int>();
+		size_t work = (size_t)half * sizeof(float);
+		var re = block.slice(plan->re, work).reinterpret<float>();
+		var im = block.slice(plan->im, work).reinterpret<float>();
 		for (int k = 0; k < half; k++) {
-			int j = plan->reverse[k];
+			int j = reverse[k];
 			re[k] = input[2 * j];
 			im[k] = input[2 * j + 1];
 		}
-		RealFfts.butterflies(fft);
+		RealFfts.butterflies(plan, block, re, im);
 		int pairs = half / 2;
+		size_t post = (size_t)(pairs + 1) * sizeof(float);
+		Span<const float> postRe = block.slice(plan->postRe, post).reinterpret<const float>();
+		Span<const float> postIm = block.slice(plan->postIm, post).reinterpret<const float>();
 		for (int pair = 0; pair < pairs; pair++) {
 			int k = pair + 1;
 			int j = half - k;
@@ -364,8 +385,8 @@ class RealFfts {
 			float ei = 0.5f * (ai + bi);
 			float oddRe = 0.5f * (ai - bi);
 			float oddIm = -0.5f * (ar - br);
-			float wr = plan->postRe[k];
-			float wi = plan->postIm[k];
+			float wr = postRe[k];
+			float wi = postIm[k];
 			float tr = wr * oddRe - wi * oddIm;
 			float ti = wr * oddIm + wi * oddRe;
 			float xr = er + tr;
@@ -398,15 +419,17 @@ class RealFfts {
 	/// Correlate two transformed, zero-padded windows. Overwrite the
 	/// reference spectrum with conj(reference) * signal and invert into
 	/// output. Either input may alias output, including for autocorrelation.
+	/// A short span leaves the reference and output unchanged.
 	@realtime
-	class void correlate(struct RealFftView fft, float* reference, const float* signal, float* output) {
-		if (fft.storage == null || reference == null || signal == null || output == null) { return; }
-		int bins = fft.bins;
+	class void correlate(struct RealFftView fft, Span<float> reference, Span<const float> signal, Span<float> output) {
+		if (fft.storage == null || !reference.isValid() || !signal.isValid() || !output.isValid()) { return; }
+		int bins = fft.storage->half + 1;
+		size_t length = (size_t)(2 * bins);
+		if (reference.length < length || signal.length < length || output.length < length - (size_t)2) { return; }
 		// All four vector paths accept groups of four interleaved bins.
 		// Loading both inputs first also permits in-place autocorrelation.
-		struct DspVectorPlan* vectors = &fft.storage->vectors;
-		int packed = vectors->width == 0 ? 0 : bins & ~3;
-		if (packed > 0) { vectors->conjugateMultiply(reference, signal, reference, packed); }
+		int packed = fft.storage->vectors.width == 0 ? 0 : bins & ~3;
+		if (packed > 0) { fft.storage->vectors.conjugateMultiply(reference, signal, reference, packed); }
 		for (int k = packed; k < bins; k++) {
 			float ar = reference[2 * k];
 			float ai = reference[2 * k + 1];
@@ -420,29 +443,39 @@ class RealFfts {
 
 	/// Sum squared samples using the prepared instruction set.
 	@realtime
-	class float energy(struct RealFftView fft, const float* samples, int count) {
-		if (fft.storage == null || samples == null || count <= 0) { return 0.0f; }
-		struct DspVectorPlan* vectors = &fft.storage->vectors;
-		int packed = count & ~(vectors->dotWidth - 1);
-		float sum = packed > 0 ? vectors->dot(samples, samples, packed) : 0.0f;
+	class float energy(struct RealFftView fft, Span<const float> samples) {
+		if (fft.storage == null || !samples.isValid() || samples.length > (size_t)2147483647) { return 0.0f; }
+		int count = (int)samples.length;
+		int packed = count & ~(fft.storage->vectors.dotWidth - 1);
+		float sum = packed > 0 ? fft.storage->vectors.dot(samples, samples, packed) : 0.0f;
 		for (int i = packed; i < count; i++) { sum += samples[i] * samples[i]; }
 		return sum;
 	}
 
-	/// Apply one window to a sample block, optionally adding the previous
-	/// window's tail. The tail and output may refer to the same storage.
 	@realtime
-	class void window(struct RealFftView fft, const float* samples, const float* weights, float* output, int count, const float* tail = null) {
-		if (fft.storage == null || samples == null || weights == null || output == null || count <= 0) { return; }
-		struct DspVectorPlan* vectors = &fft.storage->vectors;
-		int packed = count & ~(vectors->width - 1);
-		if (tail == null) {
-			if (packed > 0) { vectors->multiply(samples, weights, output, packed); }
-			for (int i = packed; i < count; i++) { output[i] = samples[i] * weights[i]; }
-		} else {
-			if (packed > 0) { vectors->multiplyAdd(samples, weights, tail, output, packed); }
-			for (int i = packed; i < count; i++) { output[i] = samples[i] * weights[i] + tail[i]; }
-		}
+	private class bool fitsWindow(struct RealFftView fft, Span<const float> samples, Span<const float> weights, Span<float> output) {
+		return fft.storage != null && samples.isValid() && weights.isValid() && output.isValid() &&
+			samples.length <= (size_t)2147483647 && weights.length >= samples.length && output.length >= samples.length;
+	}
+
+	/// Apply a window to up to INT_MAX samples. Short planes leave output unchanged.
+	@realtime
+	class void window(struct RealFftView fft, Span<const float> samples, Span<const float> weights, Span<float> output) {
+		if (!RealFfts.fitsWindow(fft, samples, weights, output)) { return; }
+		int count = (int)samples.length;
+		int packed = count & ~(fft.storage->vectors.width - 1);
+		if (packed > 0) { fft.storage->vectors.multiply(samples, weights, output, packed); }
+		for (int i = packed; i < count; i++) { output[i] = samples[i] * weights[i]; }
+	}
+
+	/// As `window`, adding the previous window's tail. It may alias output.
+	@realtime
+	class void windowAdd(struct RealFftView fft, Span<const float> samples, Span<const float> weights, Span<float> output, Span<const float> tail) {
+		if (!RealFfts.fitsWindow(fft, samples, weights, output) || !tail.isValid() || tail.length < samples.length) { return; }
+		int count = (int)samples.length;
+		int packed = count & ~(fft.storage->vectors.width - 1);
+		if (packed > 0) { fft.storage->vectors.multiplyAdd(samples, weights, tail, output, packed); }
+		for (int i = packed; i < count; i++) { output[i] = samples[i] * weights[i] + tail[i]; }
 	}
 
 	/// `RealFft.forward` through a view.
@@ -451,7 +484,9 @@ class RealFfts {
 	/// @param input `size()` samples
 	/// @param spectrum room for `2 * bins()` floats
 	@realtime
-	class void forward(struct RealFftView fft, const float* input, float* spectrum) { RealFfts.transform(fft, input, spectrum, false); }
+	class void forward(struct RealFftView fft, Span<const float> input, Span<float> spectrum) {
+		RealFfts.transform(fft, input, spectrum, false);
+	}
 
 	/// `RealFft.inverse` through a view.
 	///
@@ -459,17 +494,24 @@ class RealFfts {
 	/// @param spectrum `2 * bins()` floats
 	/// @param output room for `size()` samples
 	@realtime
-	class void inverse(struct RealFftView fft, const float* spectrum, float* output) {
+	class void inverse(struct RealFftView fft, Span<const float> spectrum, Span<float> output) {
 		var plan = fft.storage;
-		if (plan == null || spectrum == null || output == null) { return; }
+		if (plan == null || !spectrum.isValid() || !output.isValid()) { return; }
 		int half = plan->half;
-		float* re = plan->re;
-		float* im = plan->im;
+		if (spectrum.length < (size_t)(2 * (half + 1)) || output.length < (size_t)(2 * half)) { return; }
+		var block = Span(plan, plan->blocks).asBytes();
+		Span<const int> reverse = block.slice(plan->reverse, (size_t)half * sizeof(int)).reinterpret<const int>();
+		size_t work = (size_t)half * sizeof(float);
+		var re = block.slice(plan->re, work).reinterpret<float>();
+		var im = block.slice(plan->im, work).reinterpret<float>();
 		// Reconstruct the conjugate of the packed transform directly
 		// in bit-reversed order. Ignore imaginary DC and Nyquist.
 		re[0] = 0.5f * (spectrum[0] + spectrum[2 * half]);
 		im[0] = -(0.5f * (spectrum[0] - spectrum[2 * half]));
 		int pairs = half / 2;
+		size_t post = (size_t)(pairs + 1) * sizeof(float);
+		Span<const float> postRe = block.slice(plan->postRe, post).reinterpret<const float>();
+		Span<const float> postIm = block.slice(plan->postIm, post).reinterpret<const float>();
 		for (int pair = 0; pair < pairs; pair++) {
 			int k = pair + 1;
 			int j = half - k;
@@ -481,16 +523,16 @@ class RealFfts {
 			float ei = 0.5f * (ai + bi);
 			float dr = ar - br;
 			float di = ai - bi;
-			float wr = plan->postRe[k];
-			float wi = plan->postIm[k];
+			float wr = postRe[k];
+			float wi = postIm[k];
 			float oddRe = 0.5f * (dr * wr + di * wi);
 			float oddIm = 0.5f * (di * wr - dr * wi);
-			re[plan->reverse[k]] = er - oddIm;
-			im[plan->reverse[k]] = -(ei + oddRe);
-			re[plan->reverse[j]] = er + oddIm;
-			im[plan->reverse[j]] = -(oddRe - ei);
+			re[reverse[k]] = er - oddIm;
+			im[reverse[k]] = -(ei + oddRe);
+			re[reverse[j]] = er + oddIm;
+			im[reverse[j]] = -(oddRe - ei);
 		}
-		RealFfts.butterflies(fft);
+		RealFfts.butterflies(plan, block, re, im);
 		float scale = plan->inverseScale;
 		for (int k = 0; k < half; k++) {
 			output[2 * k] = re[k] * scale;
@@ -504,5 +546,7 @@ class RealFfts {
 	/// @param input `size()` samples
 	/// @param power room for `bins()` floats
 	@realtime
-	class void powerSpectrum(struct RealFftView fft, const float* input, float* power) { RealFfts.transform(fft, input, power, true); }
+	class void powerSpectrum(struct RealFftView fft, Span<const float> input, Span<float> power) {
+		RealFfts.transform(fft, input, power, true);
+	}
 }

@@ -41,9 +41,9 @@ struct MidiChaseIndex {
 
 // Each row stores its leaf and one internal node of the range-maximum
 // tree. Unsigned nodes fit twice the positive signed event count.
-@realtime static int btrcMidiChaseMaximum(struct MidiChaseIndex index, uint node) {
-	uint n = (uint)index.count;
-	return node < n ? index.rows[(int)node].maximum : index.rows[(int)(node - n)].stop;
+@realtime static int btrcMidiChaseMaximum(Span<const struct MidiChaseRange> rows, uint node) {
+	uint n = (uint)rows.length;
+	return node < n ? rows[node].maximum : rows[node - n].stop;
 }
 
 // A flat publication has one run preserving its original track numbers.
@@ -155,10 +155,11 @@ class MidiTimelines {
 			state->epoch = c.epoch;
 			if (history != null) {
 				bool all = history->edition == 0LL || history->clock != record->clock;
+				Span<long long> revisions = Span(history->revisions, (size_t)record->length);
 				for (int i = 0; i < record->length; i++) {
 					var track = &record->tracks[i];
-					track->changed = all || i >= history->count || history->revisions[i] != track->revision;
-					history->revisions[i] = track->revision;
+					track->changed = all || i >= history->count || revisions[i] != track->revision;
+					revisions[i] = track->revision;
 				}
 				history->count = record->length;
 				history->clock = record->clock;
@@ -249,11 +250,11 @@ class MidiTimelines {
 	}
 
 	@realtime
-	private class int bound(struct TempoMapView tempo, struct MidiRun* run, long long target, double framesPerTick, bool byFrame, bool after, int low) {
-		int high = run->count;
+	private class int bound(struct TempoMapView tempo, Span<const struct MidiTimelineEvent> items, long long target, double framesPerTick, bool byFrame, bool after, int low) {
+		int high = (int)items.length;
 		for (int bits = 31; bits > 0 && low < high; bits--) {
 			int mid = low + ((high - low) >> 1);
-			var event = run->items[mid];
+			var event = items[mid];
 			long long position = byFrame ? MidiTimelines.eventFrame(tempo, event, framesPerTick) : (long long)event.tick;
 			if (position >= 0LL && (position < target || (after && position == target))) { low = mid + 1; }
 			else { high = mid; }
@@ -261,12 +262,18 @@ class MidiTimelines {
 		return low;
 	}
 
+	@realtime
+	private class struct MidiTimelineEvent eventAt(struct MidiRunCursor* track, int position) {
+		Span<const struct MidiTimelineEvent> events = Span(track->run.items, (size_t)track->run.count);
+		return events[position];
+	}
+
 	// Merge immutable runs by the same order as the flat stable sort.
 	// Ties within a track are already in clip and event author order.
 	@realtime
 	private class bool earlier(struct MidiTimelineBank* bank, int a, int b) {
-		var left = bank->tracks[a].run.items[bank->tracks[a].position];
-		var right = bank->tracks[b].run.items[bank->tracks[b].position];
+		var left = MidiTimelines.eventAt(&bank->tracks[a], bank->tracks[a].position);
+		var right = MidiTimelines.eventAt(&bank->tracks[b], bank->tracks[b].position);
 		if (left.tick != right.tick) { return left.tick < right.tick; }
 		int pa = MidiTimeline.priority(left.word);
 		int pb = MidiTimeline.priority(right.word);
@@ -274,21 +281,21 @@ class MidiTimelines {
 	}
 
 	@realtime
-	private class void sift(struct MidiTimelineBank* bank, int root, int count) {
-		int index = bank->heap[root];
+	private class void sift(struct MidiTimelineBank* bank, Span<int> heap, int root, int count) {
+		int index = heap[root];
 		for (int bits = 31; bits > 0 && root < (count >> 1); bits--) {
 			int child = root * 2 + 1;
-			if (child + 1 < count && MidiTimelines.earlier(bank, bank->heap[child + 1], bank->heap[child])) { child++; }
-			if (!MidiTimelines.earlier(bank, bank->heap[child], index)) { break; }
-			bank->heap[root] = bank->heap[child];
+			if (child + 1 < count && MidiTimelines.earlier(bank, heap[child + 1], heap[child])) { child++; }
+			if (!MidiTimelines.earlier(bank, heap[child], index)) { break; }
+			heap[root] = heap[child];
 			root = child;
 		}
-		bank->heap[root] = index;
+		heap[root] = index;
 	}
 
 	@realtime
 	private class void cacheFrame(struct TempoMapView tempo, struct MidiRunCursor* track) {
-		track->frame = tempo.count > 0 ? MidiTimelines.eventFrame(tempo, track->run.items[track->position], 0.0) : -1LL;
+		track->frame = tempo.count > 0 ? MidiTimelines.eventFrame(tempo, MidiTimelines.eventAt(track, track->position), 0.0) : -1LL;
 	}
 
 	@realtime
@@ -301,43 +308,44 @@ class MidiTimelines {
 		state->chaseTrack = 0;
 		state->chaseRow = 0;
 		state->pendingOff = -1;
+		Span<int> heap = Span(bank->heap, (size_t)bank->length);
 		for (int i = 0; i < bank->length; i++) {
 			var track = &bank->tracks[i];
-			var run = &track->run;
-			int first = target <= 0LL ? 0 : MidiTimelines.bound(c.tempo, run, target, framesPerTick, byFrame, false, 0);
+			Span<const struct MidiTimelineEvent> items = Span(track->run.items, (size_t)track->run.count);
+			int first = target <= 0LL ? 0 : MidiTimelines.bound(c.tempo, items, target, framesPerTick, byFrame, false, 0);
 			track->position = first;
 			track->chase = first > 0 && (!changedOnly || MidiTimelines.trackChanged(c, i));
 			if (track->chase) {
 				// Releases at the seek sample belong to the ordinary queue.
-				track->afterTarget = first < run->count ? MidiTimelines.bound(c.tempo, run, target, framesPerTick, byFrame, true, first) : first;
+				track->afterTarget = first < (int)items.length ? MidiTimelines.bound(c.tempo, items, target, framesPerTick, byFrame, true, first) : first;
 				state->chaseGroup = MIDI_CHASE_CONTROLS;
 			}
-			if (first < run->count) {
+			if (first < (int)items.length) {
 				MidiTimelines.cacheFrame(c.tempo, track);
-				bank->heap[state->active] = i;
+				heap[state->active] = i;
 				state->active++;
 			}
 		}
-		for (int i = state->active >> 1; i > 0; i--) { MidiTimelines.sift(bank, i - 1, state->active); }
+		for (int i = state->active >> 1; i > 0; i--) { MidiTimelines.sift(bank, heap, i - 1, state->active); }
 	}
 
 	// Find the first interval at or beyond the cursor which has not ended.
 	// Search the subtrees of [start, count), then descend only
 	// the first matching subtree. No scan through preceding releases.
 	@realtime
-	private class int activeRange(struct MidiChaseIndex index, int start, int cutoff) {
-		uint n = (uint)index.count;
+	private class int activeRange(Span<const struct MidiChaseRange> rows, int start, int cutoff) {
+		uint n = (uint)rows.length;
 		uint left = n + (uint)start;
 		uint right = n + n;
 		uint found = 0u;
 		for (int bits = 32; bits > 0 && left < right; bits--) {
 			if ((left & 1u) != 0u) {
-				if (btrcMidiChaseMaximum(index, left) >= cutoff) { found = left; break; }
+				if (btrcMidiChaseMaximum(rows, left) >= cutoff) { found = left; break; }
 				left++;
 			}
 			if ((right & 1u) != 0u) {
 				right--;
-				if (btrcMidiChaseMaximum(index, right) >= cutoff) { found = right; }
+				if (btrcMidiChaseMaximum(rows, right) >= cutoff) { found = right; }
 			}
 			left = left >> 1;
 			right = right >> 1;
@@ -345,7 +353,7 @@ class MidiTimelines {
 		if (found == 0u) { return -1; }
 		for (int bits = 31; bits > 0 && found < n; bits--) {
 			found = found << 1;
-			if (btrcMidiChaseMaximum(index, found) < cutoff) { found++; }
+			if (btrcMidiChaseMaximum(rows, found) < cutoff) { found++; }
 		}
 		return (int)(found - n);
 	}
@@ -375,11 +383,15 @@ class MidiTimelines {
 				if (track->chase) {
 					var index = track->run.chase[state->chaseGroup];
 					int cutoff = state->chaseGroup == MIDI_CHASE_CONTROLS ? track->position : track->afterTarget;
-					int row = MidiTimelines.activeRange(index, state->chaseRow, cutoff);
-					if (row >= 0 && index.rows[row].first < track->position) {
-						state->chaseRow = row + 1;
-						if (state->chaseGroup == MIDI_CHASE_SUSTAINED) { state->pendingOff = index.rows[row].first; }
-						return MidiTimelines.message(bank, lane, index.rows[row].onset);
+					Span<const struct MidiChaseRange> rows = Span(index.rows, (size_t)index.count);
+					int row = MidiTimelines.activeRange(rows, state->chaseRow, cutoff);
+					if (row >= 0) {
+						var interval = rows[row];
+						if (interval.first < track->position) {
+							state->chaseRow = row + 1;
+							if (state->chaseGroup == MIDI_CHASE_SUSTAINED) { state->pendingOff = interval.first; }
+							return MidiTimelines.message(bank, lane, interval.onset);
+						}
 					}
 				}
 				state->chaseTrack++;
@@ -394,7 +406,7 @@ class MidiTimelines {
 	@realtime
 	private class struct MidiTimelineEvent message(struct MidiTimelineBank* bank, int lane, int position) {
 		var track = &bank->tracks[lane];
-		var result = track->run.items[position];
+		var result = MidiTimelines.eventAt(track, position);
 		if (bank->history != null) {
 			result.track = lane;
 			if (bank->tempo.count > 0) {
@@ -408,8 +420,9 @@ class MidiTimelines {
 	@realtime
 	class int nextTick(struct MidiTimelineCursor c) {
 		if (!c.ready || c._state->active == 0) { return -1; }
-		var track = &c._record->tracks[c._record->heap[0]];
-		return track->run.items[track->position].tick;
+		Span<const int> heap = Span(c._record->heap, (size_t)c._state->active);
+		var track = &c._record->tracks[heap[0]];
+		return MidiTimelines.eventAt(track, track->position).tick;
 	}
 
 	/// Consume at most one due event. The caller controls its dispatch budget.
@@ -422,16 +435,17 @@ class MidiTimelines {
 		var bank = c._record;
 		state->chaseGroup = MIDI_CHASE_GROUPS;
 		state->pendingOff = -1;
-		int lane = bank->heap[0];
+		Span<int> heap = Span(bank->heap, (size_t)state->active);
+		int lane = heap[0];
 		var track = &bank->tracks[lane];
 		result = MidiTimelines.message(bank, lane, track->position);
 		track->position++;
 		if (track->position < track->run.count) { MidiTimelines.cacheFrame(c.tempo, track); }
 		else {
 			state->active--;
-			if (state->active > 0) { bank->heap[0] = bank->heap[state->active]; }
+			if (state->active > 0) { heap[0] = heap[state->active]; }
 		}
-		if (state->active > 1) { MidiTimelines.sift(bank, 0, state->active); }
+		if (state->active > 1) { MidiTimelines.sift(bank, heap, 0, state->active); }
 		return result;
 	}
 
@@ -450,8 +464,9 @@ class MidiTimelines {
 	class int framesUntilNext(struct MidiTimelineCursor c, long long sourceFrame, double framesPerTick, int limit) {
 		if (limit <= 0) { return 0; }
 		if (!c.ready || c._state->active == 0) { return limit; }
-		var track = &c._record->tracks[c._record->heap[0]];
-		long long frame = c.tempo.count > 0 ? track->frame : MidiTimelines.frameAt(track->run.items[track->position].tick, framesPerTick);
+		Span<const int> heap = Span(c._record->heap, (size_t)c._state->active);
+		var track = &c._record->tracks[heap[0]];
+		long long frame = c.tempo.count > 0 ? track->frame : MidiTimelines.frameAt(MidiTimelines.eventAt(track, track->position).tick, framesPerTick);
 		if (frame < 0LL) { return limit; }
 		if (frame <= sourceFrame) { return 0; }
 		if (sourceFrame <= frame - (long long)limit) { return limit; }
@@ -491,7 +506,7 @@ class MidiEventBlock implements IMidiEventSink {
 		var events = self._events;
 		if (events == null || self._count >= events.stateCount()) { throw "MIDI clip capacity exhausted"; }
 		struct MidiTimelineEvent item = {word, track, tick, -1LL};
-		var items = events.state();
+		var items = events.asSpan();
 		items[self._count] = item;
 		self._count++;
 	}
@@ -518,7 +533,7 @@ class MidiEventBlock implements IMidiEventSink {
 		if (first < 0 || !target.isValid() || (long long)first + (long long)count > (long long)target.length) { throw "Invalid MIDI clip destination"; }
 		var events = self._events;
 		if (events == null) { return; }
-		var items = events.state();
+		var items = events.asSpan();
 		for (int i = 0; i < count; i++) {
 			var event = items[i];
 			event.track = 0;
@@ -581,8 +596,12 @@ class MidiTrackSet {
 		var a = previous.view();
 		var b = tempo.view();
 		if (a.sampleRate != b.sampleRate || a.ticksPerBeat != b.ticksPerBeat || a.count != b.count) { return false; }
+		Span<const struct TempoSegment> left = Span(a._points, (size_t)a.count);
+		Span<const struct TempoSegment> right = Span(b._points, (size_t)b.count);
 		for (int i = 0; i < a.count; i++) {
-			if (a._points[i].beat != b._points[i].beat || a._points[i].bpm != b._points[i].bpm) { return false; }
+			var before = left[i];
+			var after = right[i];
+			if (before.beat != after.beat || before.bpm != after.bpm) { return false; }
 		}
 		return true;
 	}
@@ -673,16 +692,18 @@ class MidiTrackEdition {
 		bank->tracks = self._cursors.state();
 		bank->heap = self._heap.state();
 		bank->count = 0;
+		var cursors = self._cursors.asSpan();
 		struct MidiRunCursor empty = {};
 		for (int i = 0; i < bank->length; i++) {
-			bank->tracks[i] = empty;
+			cursors[i] = empty;
 			var track = self._tracks.get(i);
 			if (track == null) { continue; }
-			var cursor = &bank->tracks[i];
+			var cursor = self._cursors.state(i);
 			track.bind(self._owner, cursor);
 			int count = cursor->run.count;
 			if (count > 2147483647 - bank->count) { throw "MIDI arrangement event count exceeds the timeline range"; }
-			if (count > 0 && bank->tempo.count > 0 && TempoMaps.frameAtTick(bank->tempo, cursor->run.items[count - 1].tick) < 0LL) {
+			Span<const struct MidiTimelineEvent> items = Span(cursor->run.items, (size_t)count);
+			if (count > 0 && bank->tempo.count > 0 && TempoMaps.frameAtTick(bank->tempo, items[count - 1].tick) < 0LL) {
 				throw "MIDI event exceeds the tempo map's frame range";
 			}
 			bank->count += count;
@@ -834,8 +855,9 @@ class MidiTimeline implements IMidiEventSink {
 			self.cancel();
 			throw "MIDI timeline exceeded its reserved event count";
 		}
+		Span<struct MidiTimelineEvent> items = Span(bank->single.run.items, (size_t)self._capacity);
 		if (self._ordered && bank->count > 0) {
-			var previous = bank->single.run.items[bank->count - 1];
+			var previous = items[bank->count - 1];
 			if (tick < previous.tick || (tick == previous.tick && MidiTimeline.priority(word) < MidiTimeline.priority(previous.word))) { self._ordered = false; }
 		}
 		long long frame = -1LL;
@@ -844,7 +866,7 @@ class MidiTimeline implements IMidiEventSink {
 			if (frame < 0LL) { self.cancel(); throw "MIDI event exceeds the tempo map's frame range"; }
 		}
 		struct MidiTimelineEvent item = {word, track, tick, frame};
-		bank->single.run.items[bank->count] = item;
+		items[bank->count] = item;
 		bank->count++;
 	}
 
@@ -872,71 +894,84 @@ class MidiTimeline implements IMidiEventSink {
 		return (item.tick >> shift) & 255;
 	}
 
-	class void order(struct MidiTimelineEvent* items, struct MidiTimelineEvent* scratch, int count) {
-		var source = items;
-		var dest = scratch;
+	private class void sortPass(Span<const struct MidiTimelineEvent> source, Span<struct MidiTimelineEvent> dest, int shift) {
 		int offsets[1024];
-		for (int shift = 0; shift < 32; shift += 8) {
-			int bins = shift == 0 ? 1024 : 256;
-			for (int i = 0; i < bins; i++) { offsets[i] = 0; }
-			for (int i = 0; i < count; i++) { offsets[MidiTimeline.digit(source[i], shift)]++; }
-			int total = 0;
-			for (int i = 0; i < bins; i++) {
-				int n = offsets[i];
-				offsets[i] = total;
-				total += n;
-			}
-			for (int i = 0; i < count; i++) {
-				int key = MidiTimeline.digit(source[i], shift);
-				dest[offsets[key]] = source[i];
-				offsets[key]++;
-			}
-			var prior = source;
-			source = dest;
-			dest = prior;
+		int bins = shift == 0 ? 1024 : 256;
+		for (int i = 0; i < bins; i++) { offsets[i] = 0; }
+		for (size_t i = 0; i < source.length; i++) { offsets[MidiTimeline.digit(source[i], shift)]++; }
+		int total = 0;
+		for (int i = 0; i < bins; i++) {
+			int n = offsets[i];
+			offsets[i] = total;
+			total += n;
+		}
+		for (size_t i = 0; i < source.length; i++) {
+			var event = source[i];
+			int key = MidiTimeline.digit(event, shift);
+			dest[offsets[key]] = event;
+			offsets[key]++;
 		}
 	}
 
-	private class void openRange(struct MidiChaseIndex* index, Map<long long, int> active, long long key, int first, int limit, int onset) {
-		struct MidiChaseRange interval = {first, limit, onset, 0};
-		index->rows[index->count] = interval;
-		active.put(key, index->count);
-		index->count++;
+	class void order(struct MidiTimelineEvent* items, struct MidiTimelineEvent* scratch, int count) {
+		if (count < 2) { return; }
+		Span<struct MidiTimelineEvent> events = Span(items, (size_t)count);
+		Span<struct MidiTimelineEvent> work = Span(scratch, (size_t)count);
+		MidiTimeline.sortPass(events, work, 0);
+		MidiTimeline.sortPass(work, events, 8);
+		MidiTimeline.sortPass(events, work, 16);
+		MidiTimeline.sortPass(work, events, 24);
 	}
 
-	private class int endRange(struct MidiChaseIndex* index, Map<long long, int> active, long long key, int stop) {
+	private class int openRange(Span<struct MidiChaseRange> rows, int next, Map<long long, int> active, long long key, int first, int limit, int onset) {
+		struct MidiChaseRange interval = {first, limit, onset, 0};
+		rows[next] = interval;
+		active.put(key, next);
+		return next + 1;
+	}
+
+	private class int stopAt(Span<struct MidiChaseRange> rows, int row, int stop) {
+		var interval = rows[row];
+		interval.stop = stop;
+		rows[row] = interval;
+		return interval.onset;
+	}
+
+	private class int endRange(Span<struct MidiChaseRange> rows, Map<long long, int> active, long long key, int stop) {
 		int row = active.getOrDefault(key, -1);
 		if (row < 0) { return -1; }
 		active.remove(key);
-		index->rows[row].stop = stop;
-		return index->rows[row].onset;
+		return MidiTimeline.stopAt(rows, row, stop);
 	}
 
-	private class void endChannel(struct MidiChaseIndex* index, Map<long long, int> active, long long channel, int stop, bool keepBank = false) {
+	private class void endChannel(Span<struct MidiChaseRange> rows, Map<long long, int> active, long long channel, int stop, bool keepBank = false) {
 		for (int key = 0; key < 128; key++) {
 			if (keepBank && (key == 0 || key == 32)) { continue; }
-			MidiTimeline.endRange(index, active, channel + (long long)key, stop);
+			MidiTimeline.endRange(rows, active, channel + (long long)key, stop);
 		}
 	}
 
 	// A bank select is pending until the next Program Change. Keep the
 	// selected rows alive as long as that program sounds, even if a new
 	// pending MSB or LSB has arrived. Shared rows are never replayed twice.
-	private class void selectBank(struct MidiChaseIndex* controls, Map<long long, int> latest, Map<long long, int> selected, long long key, int at) {
+	private class void selectBank(Span<struct MidiChaseRange> controls, Map<long long, int> latest, Map<long long, int> selected, long long key, int at) {
 		int row = latest.getOrDefault(key, -1);
 		int previous = selected.getOrDefault(key, -1);
 		if (row == previous) { return; }
-		if (previous >= 0) { controls->rows[previous].stop = at; }
+		if (previous >= 0) { MidiTimeline.stopAt(controls, previous, at); }
 		if (row >= 0) { selected.put(key, row); }
 		else { selected.remove(key); }
 	}
 
 	private class void buildMaxima(struct MidiChaseIndex index) {
+		Span<struct MidiChaseRange> rows = Span(index.rows, (size_t)index.count);
 		for (int node = index.count - 1; node > 0; node--) {
 			uint child = (uint)node << 1;
-			int left = btrcMidiChaseMaximum(index, child);
-			int right = btrcMidiChaseMaximum(index, child + 1u);
-			index.rows[node].maximum = left > right ? left : right;
+			int left = btrcMidiChaseMaximum(rows, child);
+			int right = btrcMidiChaseMaximum(rows, child + 1u);
+			var branch = rows[node];
+			branch.maximum = left > right ? left : right;
+			rows[node] = branch;
 		}
 	}
 
@@ -944,11 +979,12 @@ class MidiTimeline implements IMidiEventSink {
 	// with both tempo maps and a host's changing frames-per-tick ratio.
 	class void indexChase(struct MidiRun* bank, struct MidiChaseRange* ranges) {
 		int count = bank->count;
+		Span<const struct MidiTimelineEvent> items = Span(bank->items, (size_t)count);
 		int controls = 0;
 		int attacks = 0;
 		int pressures = 0;
 		for (int i = 0; i < count; i++) {
-			int priority = MidiTimeline.priority(bank->items[i].word);
+			int priority = MidiTimeline.priority(items[i].word);
 			if (priority == 0) { controls++; }
 			else if (priority == 2) { attacks++; }
 			else if (priority == 3) { pressures++; }
@@ -963,6 +999,12 @@ class MidiTimeline implements IMidiEventSink {
 		pedal->rows = pressure->rows + pressures;
 		for (int group = 0; group < MIDI_CHASE_GROUPS; group++) { bank->chase[group].count = 0; }
 		if (count == 0) { return; }
+		// Each release can extend one held note under the sustain pedal.
+		// Each group writes only its own partition of the reserved rows.
+		Span<struct MidiChaseRange> controlRows = Span(cc->rows, (size_t)controls);
+		Span<struct MidiChaseRange> attackRows = Span(held->rows, (size_t)attacks);
+		Span<struct MidiChaseRange> pressureRows = Span(pressure->rows, (size_t)pressures);
+		Span<struct MidiChaseRange> sustainedRows = Span(pedal->rows, (size_t)(count - controls - attacks - pressures));
 		Map<long long, int> controllers = {};
 		Map<long long, int> selected = {};
 		Map<long long, int> settings = {};
@@ -970,7 +1012,7 @@ class MidiTimeline implements IMidiEventSink {
 		Map<long long, int> touches = {};
 		Map<long long, int> released = {};
 		for (int i = 0; i < count; i++) {
-			var event = bank->items[i];
+			var event = items[i];
 			int word = event.word;
 			int number = (word >> 8) & 127;
 			long long channel = ((long long)event.track * 16LL + (long long)((word >> 16) & 15)) * 128LL;
@@ -978,58 +1020,58 @@ class MidiTimeline implements IMidiEventSink {
 			int kind = word >> 20;
 			if (kind >= 0xc) {
 				if (kind == 0xc) {
-					MidiTimeline.selectBank(cc, controllers, selected, channel, i);
-					MidiTimeline.selectBank(cc, controllers, selected, channel + 32LL, i);
+					MidiTimeline.selectBank(controlRows, controllers, selected, channel, i);
+					MidiTimeline.selectBank(controlRows, controllers, selected, channel + 32LL, i);
 				}
 				// Program, channel pressure and bend each have one value
 				// per channel. Their first data byte is not a controller ID.
 				long long setting = channel + (long long)kind;
-				MidiTimeline.endRange(cc, settings, setting, i);
-				MidiTimeline.openRange(cc, settings, setting, i, count, i);
+				MidiTimeline.endRange(controlRows, settings, setting, i);
+				cc->count = MidiTimeline.openRange(controlRows, cc->count, settings, setting, i, count, i);
 				continue;
 			}
 			if (kind == 0xb) {
 				// Channel commands cancel state. Replaying the commands
 				// themselves would silence keys on an unrelated retrigger.
 				if (number == 120 || number == 123) {
-					MidiTimeline.endChannel(held, keys, channel, i);
-					MidiTimeline.endChannel(pressure, touches, channel, i);
-					MidiTimeline.endChannel(pedal, released, channel, i);
+					MidiTimeline.endChannel(attackRows, keys, channel, i);
+					MidiTimeline.endChannel(pressureRows, touches, channel, i);
+					MidiTimeline.endChannel(sustainedRows, released, channel, i);
 				} else if (number == 121) {
-					MidiTimeline.endChannel(cc, controllers, channel, i, true);
-					MidiTimeline.endRange(cc, settings, channel + 13LL, i);
-					MidiTimeline.endRange(cc, settings, channel + 14LL, i);
-					MidiTimeline.endChannel(pressure, touches, channel, i);
-					MidiTimeline.endChannel(pedal, released, channel, i);
+					MidiTimeline.endChannel(controlRows, controllers, channel, i, true);
+					MidiTimeline.endRange(controlRows, settings, channel + 13LL, i);
+					MidiTimeline.endRange(controlRows, settings, channel + 14LL, i);
+					MidiTimeline.endChannel(pressureRows, touches, channel, i);
+					MidiTimeline.endChannel(sustainedRows, released, channel, i);
 				} else if (number < 120) {
 					int previous = -1;
 					bool bankSelect = number == 0 || number == 32;
 					if (!bankSelect || controllers.getOrDefault(key, -1) != selected.getOrDefault(key, -1)) {
-						previous = MidiTimeline.endRange(cc, controllers, key, i);
+						previous = MidiTimeline.endRange(controlRows, controllers, key, i);
 					}
-					if (number == 64 && (word & 127) < 64 && previous >= 0 && (bank->items[previous].word & 127) >= 64) {
-						MidiTimeline.endChannel(pedal, released, channel, i);
+					if (number == 64 && (word & 127) < 64 && previous >= 0 && (items[previous].word & 127) >= 64) {
+						MidiTimeline.endChannel(sustainedRows, released, channel, i);
 					}
-					MidiTimeline.openRange(cc, controllers, key, i, count, i);
+					cc->count = MidiTimeline.openRange(controlRows, cc->count, controllers, key, i, count, i);
 				}
 				continue;
 			}
 			// Pressure belongs to a specific physical attack. A release or
 			// retrigger retires it even while a sustain pedal is down.
-			MidiTimeline.endRange(pressure, touches, key, i);
+			MidiTimeline.endRange(pressureRows, touches, key, i);
 			if (kind == 0xa) {
-				if (keys.has(key)) { MidiTimeline.openRange(pressure, touches, key, i, count, i); }
+				if (keys.has(key)) { pressure->count = MidiTimeline.openRange(pressureRows, pressure->count, touches, key, i, count, i); }
 				continue;
 			}
-			int onset = MidiTimeline.endRange(held, keys, key, i);
+			int onset = MidiTimeline.endRange(attackRows, keys, key, i);
 			if (MidiTimeline.priority(word) == 2) {
 				// The latest attack owns a track/channel/key until release.
-				MidiTimeline.endRange(pedal, released, key, i);
-				MidiTimeline.openRange(held, keys, key, i, count, i);
+				MidiTimeline.endRange(sustainedRows, released, key, i);
+				held->count = MidiTimeline.openRange(attackRows, held->count, keys, key, i, count, i);
 			} else if (onset >= 0) {
 				int sustain = controllers.getOrDefault(channel + 64LL, -1);
-				if (sustain >= 0 && (bank->items[cc->rows[sustain].first].word & 127) >= 64) {
-					MidiTimeline.openRange(pedal, released, key, i, count, onset);
+				if (sustain >= 0 && (items[controlRows[sustain].first].word & 127) >= 64) {
+					pedal->count = MidiTimeline.openRange(sustainedRows, pedal->count, released, key, i, count, onset);
 				}
 			}
 		}

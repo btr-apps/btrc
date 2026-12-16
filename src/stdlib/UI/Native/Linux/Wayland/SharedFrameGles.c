@@ -40,13 +40,10 @@ typedef unsigned char GLubyte, GLboolean;
 typedef void (*Proc)(void);
 
 enum {
-    EGL_NONE = 0x3038, EGL_EXTENSIONS = 0x3055, EGL_HEIGHT = 0x3056, EGL_WIDTH = 0x3057,
+    EGL_EXTENSIONS = 0x3055,
     EGL_OPENGL_ES_API = 0x30A0, EGL_CONTEXT_CLIENT_VERSION = 0x3098, EGL_DRAW = 0x3059, EGL_READ = 0x305A,
     EGL_PLATFORM_DEVICE_EXT = 0x313F, EGL_DRM_RENDER_NODE_FILE_EXT = 0x3377,
-    EGL_LINUX_DMA_BUF_EXT = 0x3270, EGL_LINUX_DRM_FOURCC_EXT = 0x3271,
-    EGL_YUV_COLOR_SPACE_HINT_EXT = 0x327B, EGL_SAMPLE_RANGE_HINT_EXT = 0x327C,
-    EGL_ITU_REC601_EXT = 0x327F, EGL_ITU_REC709_EXT = 0x3280, EGL_ITU_REC2020_EXT = 0x3281,
-    EGL_YUV_FULL_RANGE_EXT = 0x3282, EGL_YUV_NARROW_RANGE_EXT = 0x3283,
+    EGL_LINUX_DMA_BUF_EXT = 0x3270,
     GL_TEXTURE_EXTERNAL_OES = 0x8D65, GL_TEXTURE_2D = 0x0DE1, GL_TEXTURE0 = 0x84C0,
     GL_TEXTURE_MIN_FILTER = 0x2801, GL_TEXTURE_MAG_FILTER = 0x2800, GL_NEAREST = 0x2600,
     GL_TEXTURE_WRAP_S = 0x2802, GL_TEXTURE_WRAP_T = 0x2803, GL_CLAMP_TO_EDGE = 0x812F,
@@ -57,17 +54,6 @@ enum {
     GL_PACK_ALIGNMENT = 0x0D05, GL_BLEND = 0x0BE2, GL_SCISSOR_TEST = 0x0C11, GL_DITHER = 0x0BD0,
     GL_ARRAY_BUFFER = 0x8892, GL_NO_ERROR = 0
 };
-
-/* DRM fourcc numbers. */
-enum {
-    XRGB8888 = 0x34325258, ARGB8888 = 0x34325241, XBGR8888 = 0x34324258, ABGR8888 = 0x34324241,
-    XRGB2101010 = 0x30335258, ARGB2101010 = 0x30335241, XBGR2101010 = 0x30334258, ABGR2101010 = 0x30334241,
-    NV12 = 0x3231564E, P010 = 0x30313050, R8 = 0x20203852, R16 = 0x20363152
-};
-
-/* EGL devices tried for a frame the open one does not import. */
-enum { DEVICE_LIMIT = 16 };
-static const uint64_t INVALID_MODIFIER = 0x00ffffffffffffffULL;
 
 static struct {
     bool loaded, missing;
@@ -127,19 +113,6 @@ static struct {
     const GLubyte *(*GetString)(GLenum);
     void (*GetIntegerv)(GLenum, GLint *);
 } api;
-
-/* One EGL device with a context that samples external images. */
-typedef struct {
-    EGLDeviceEXT handle;
-    EGLDisplay display;
-    EGLContext context;
-    GLuint program, planes;
-    GLint limit;
-    bool modifiers;
-} Device;
-
-static Device device;
-static bool opened;
 
 static Proc symbol(void *library, const char *name) {
     void *found = library ? dlsym(library, name) : NULL;
@@ -221,23 +194,50 @@ static bool load(void) {
     return !api.missing;
 }
 
-static bool listed(const char *extensions, const char *name) {
-    size_t length = strlen(name);
-    for (const char *at = extensions; at && (at = strstr(at, name)) != NULL; at += length) {
-        if ((at == extensions || at[-1] == ' ') && (at[length] == ' ' || at[length] == '\0')) { return true; }
-    }
-    return false;
+static int queryDevices(void **handles, int capacity) {
+    EGLint count = 0;
+    return api.QueryDevices(capacity, handles, &count) ? count : 0;
 }
 
-/* The thread's context, put back after a read. */
-typedef struct {
-    EGLDisplay display;
-    EGLSurface draw, read;
-    EGLContext context;
-} Previous;
+static void *createImage(void *display, const int32_t *attributes) {
+    return api.CreateImage(display, NULL, EGL_LINUX_DMA_BUF_EXT, NULL, attributes);
+}
 
-static Previous remember(void) {
-    return (Previous){api.GetCurrentDisplay(), api.GetCurrentSurface(EGL_DRAW), api.GetCurrentSurface(EGL_READ), api.GetCurrentContext()};
+static void destroyImage(void *display, void *image) { api.DestroyImage(display, image); }
+
+typedef struct Device Device;
+typedef struct FrameConversion FrameConversion;
+typedef struct Previous Previous;
+static Device *captureDevice(void);
+static void *openDisplay(void *handle);
+static const char *displayExtensions(void *display) { return api.QueryString(display, EGL_EXTENSIONS); }
+static void *openContext(void *display);
+static void closeContext(void *display, void *context) { api.DestroyContext(display, context); }
+static void closeDisplay(void *display) { api.Terminate(display); }
+static bool activate(const Device *device, Previous *previous);
+static void restore(const Previous *previous, EGLDisplay ours);
+static const char *textureExtensions(int *limit);
+static GLuint buildProgram(bool conversion);
+static void useProgram(GLuint program, uint32_t width, uint32_t height, const FrameConversion *conversion);
+static bool draw(EGLImage *images, int count, uint32_t width, uint32_t height, unsigned char *rows);
+
+#include "SharedFrameGlesPolicy.generated.h"
+
+_Static_assert((int)FRAME_BT601 == (int)BTRC_DMABUF_BT601 &&
+               (int)FRAME_BT2020 == (int)BTRC_DMABUF_BT2020 &&
+               (int)FRAME_FULL == (int)BTRC_DMABUF_FULL, "DMA-BUF color codes");
+
+static Device *captureDevice(void) {
+    static Device device;
+    return &device;
+}
+
+static bool activate(const Device *device, Previous *previous) {
+    previous->display = api.GetCurrentDisplay();
+    previous->draw = api.GetCurrentSurface(EGL_DRAW);
+    previous->read = api.GetCurrentSurface(EGL_READ);
+    previous->context = api.GetCurrentContext();
+    return api.MakeCurrent(device->display, NULL, NULL, device->context);
 }
 
 static void restore(const Previous *previous, EGLDisplay ours) {
@@ -312,121 +312,39 @@ static GLuint linkProgram(const char *fragment) {
     return program;
 }
 
-static void closeDevice(Device *closing) {
-    if (closing->context) { api.DestroyContext(closing->display, closing->context); }
-    if (closing->display) { api.Terminate(closing->display); }
-    *closing = (Device){0};
-}
-
-/* A device's display and a GLES 2 context with no surface or config. */
-static bool openDevice(EGLDeviceEXT handle, Device *opening) {
-    *opening = (Device){0};
-    if (!api.QueryDeviceString(handle, EGL_DRM_RENDER_NODE_FILE_EXT)) { return false; }
+static void *openDisplay(void *handle) {
+    if (!api.QueryDeviceString(handle, EGL_DRM_RENDER_NODE_FILE_EXT)) { return NULL; }
     EGLDisplay display = api.GetPlatformDisplay(EGL_PLATFORM_DEVICE_EXT, handle, NULL);
     EGLint major = 0, minor = 0;
-    if (!display || !api.Initialize(display, &major, &minor)) { return false; }
-    opening->handle = handle;
-    opening->display = display;
-    const char *extensions = api.QueryString(display, EGL_EXTENSIONS);
-    if (!listed(extensions, "EGL_EXT_image_dma_buf_import") || !listed(extensions, "EGL_KHR_image_base") ||
-        !listed(extensions, "EGL_KHR_surfaceless_context") || !listed(extensions, "EGL_KHR_no_config_context") ||
-        !api.BindAPI(EGL_OPENGL_ES_API)) {
-        closeDevice(opening);
-        return false;
-    }
-    opening->modifiers = listed(extensions, "EGL_EXT_image_dma_buf_import_modifiers");
+    return display && api.Initialize(display, &major, &minor) ? display : NULL;
+}
+
+static void *openContext(void *display) {
     const EGLint attributes[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
-    opening->context = api.CreateContext(display, NULL, NULL, attributes);
-    Previous previous = remember();
-    bool ready = opening->context && api.MakeCurrent(display, NULL, NULL, opening->context);
-    if (ready) {
-        const char *gl = (const char *)api.GetString(GL_EXTENSIONS);
-        api.GetIntegerv(GL_MAX_TEXTURE_SIZE, &opening->limit);
-        ready = listed(gl, "GL_OES_EGL_image_external") && opening->limit > 0 && (opening->program = linkProgram(SAMPLE)) != 0;
-        if (ready) {
-            api.UseProgram(opening->program);
-            api.Uniform1i(api.GetUniformLocation(opening->program, "image"), 0);
-            /* Without high precision in fragment shaders, the driver converts. */
-            if ((opening->planes = linkProgram(CONVERT)) != 0) {
-                api.UseProgram(opening->planes);
-                api.Uniform1i(api.GetUniformLocation(opening->planes, "luma"), 0);
-                api.Uniform1i(api.GetUniformLocation(opening->planes, "chroma"), 1);
-            }
-        }
-        restore(&previous, display);
+    if (!api.BindAPI(EGL_OPENGL_ES_API)) { return NULL; }
+    return api.CreateContext(display, NULL, NULL, attributes);
+}
+
+static const char *textureExtensions(int *limit) {
+    const char *extensions = (const char *)api.GetString(GL_EXTENSIONS);
+    api.GetIntegerv(GL_MAX_TEXTURE_SIZE, limit);
+    return extensions;
+}
+
+static GLuint buildProgram(bool conversion) {
+    GLuint program = linkProgram(conversion ? CONVERT : SAMPLE);
+    if (program) {
+        api.UseProgram(program);
+        api.Uniform1i(api.GetUniformLocation(program, conversion ? "luma" : "image"), 0);
+        if (conversion) { api.Uniform1i(api.GetUniformLocation(program, "chroma"), 1); }
     }
-    if (!ready) { closeDevice(opening); }
-    return ready;
-}
-
-static EGLint low(uint64_t value) {
-    uint32_t bits = (uint32_t)(value & 0xffffffffu);
-    return bits <= INT32_MAX ? (EGLint)bits : (EGLint)((int64_t)bits - 4294967296LL);
-}
-
-/* An image of `fourcc`, `width` by `height`, in the frame's planes from
- * `first` on, `count` of them; with the frame's YUV hints when `hinted`. */
-static EGLImage importPlanes(const Device *on, const BtrcDmaBufFrame *frame, uint32_t fourcc, uint32_t width, uint32_t height,
-                             uint32_t first, uint32_t count, bool hinted) {
-    static const EGLint planeFd[4] = {0x3272, 0x3275, 0x3278, 0x3440};
-    static const EGLint planeOffset[4] = {0x3273, 0x3276, 0x3279, 0x3441};
-    static const EGLint planePitch[4] = {0x3274, 0x3277, 0x327A, 0x3442};
-    static const EGLint planeModifierLow[4] = {0x3443, 0x3445, 0x3447, 0x3449};
-    static const EGLint planeModifierHigh[4] = {0x3444, 0x3446, 0x3448, 0x344A};
-    const BtrcDmaBufHeader *header = &frame->header;
-    if ((int64_t)width > on->limit || (int64_t)height > on->limit) { return NULL; }
-    bool modifier = header->modifier != INVALID_MODIFIER;
-    if (modifier && header->modifier != 0 && !on->modifiers) { return NULL; }
-    EGLint attributes[64];
-    size_t n = 0;
-    attributes[n++] = EGL_WIDTH; attributes[n++] = (EGLint)width;
-    attributes[n++] = EGL_HEIGHT; attributes[n++] = (EGLint)height;
-    attributes[n++] = EGL_LINUX_DRM_FOURCC_EXT; attributes[n++] = low(fourcc);
-    for (uint32_t i = 0; i < count && first + i < header->planes && i < 4; i++) {
-        uint32_t plane = first + i;
-        attributes[n++] = planeFd[i]; attributes[n++] = frame->fd[plane];
-        attributes[n++] = planeOffset[i]; attributes[n++] = low(header->plane[plane].offset);
-        attributes[n++] = planePitch[i]; attributes[n++] = low(header->plane[plane].stride);
-        if (modifier && on->modifiers) {
-            attributes[n++] = planeModifierLow[i]; attributes[n++] = low(header->modifier);
-            attributes[n++] = planeModifierHigh[i]; attributes[n++] = low(header->modifier >> 32);
-        }
-    }
-    if (hinted) {
-        const BtrcDmaBufExtension *color = &frame->extension;
-        attributes[n++] = EGL_YUV_COLOR_SPACE_HINT_EXT;
-        attributes[n++] = color->encoding == BTRC_DMABUF_BT601 ? EGL_ITU_REC601_EXT
-                        : color->encoding == BTRC_DMABUF_BT2020 ? EGL_ITU_REC2020_EXT : EGL_ITU_REC709_EXT;
-        attributes[n++] = EGL_SAMPLE_RANGE_HINT_EXT;
-        attributes[n++] = color->range == BTRC_DMABUF_FULL ? EGL_YUV_FULL_RANGE_EXT : EGL_YUV_NARROW_RANGE_EXT;
-    }
-    attributes[n++] = EGL_NONE;
-    return api.CreateImage(on->display, NULL, EGL_LINUX_DMA_BUF_EXT, NULL, attributes);
-}
-
-static bool yuv(uint32_t fourcc) { return fourcc == NV12 || fourcc == P010; }
-
-/* The whole frame as one image, which the driver samples and converts. */
-static EGLImage importOn(const Device *on, const BtrcDmaBufFrame *frame) {
-    const BtrcDmaBufHeader *header = &frame->header;
-    return importPlanes(on, frame, header->fourcc, header->width, header->height, 0, header->planes, yuv(header->fourcc));
-}
-
-/* Whether a plane's bytes sit where they would for any format of its width
- * in bytes: a linear layout, or Intel's or NVIDIA's tiling, which lay out
- * bytes and not texels. */
-static bool byteLayout(uint64_t modifier) {
-    uint64_t vendor = modifier >> 56;
-    return modifier != INVALID_MODIFIER && (modifier == 0 || vendor == 0x01 || vendor == 0x03);
+    return program;
 }
 
 /* Draws the images, bound to texture units 0 on, into an RGBA8 framebuffer
  * with the program in use, and reads it. The context is current. */
-static unsigned char *draw(EGLImage *images, int count, uint32_t width, uint32_t height) {
+static bool draw(EGLImage *images, int count, uint32_t width, uint32_t height, unsigned char *rows) {
     static const GLfloat corners[] = {-1.0f, -1.0f, 1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f};
-    size_t size = (size_t)width * height * 4;
-    unsigned char *rows = malloc(size);
-    if (!rows) { return NULL; }
     while (api.GetError() != GL_NO_ERROR) {}
     GLuint textures[3] = {0, 0, 0}, framebuffer = 0, target = 0;
     api.GenTextures(count + 1, textures);
@@ -464,98 +382,16 @@ static unsigned char *draw(EGLImage *images, int count, uint32_t width, uint32_t
     api.DeleteFramebuffers(1, &framebuffer);
     api.DeleteTextures(count + 1, textures);
     api.ActiveTexture(GL_TEXTURE0);
-    if (!ok) { free(rows); rows = NULL; }
-    return rows;
+    return ok;
 }
 
-/* The program's uniforms for the frame's encoding, range and bit depth. */
-static void setConversion(GLuint program, const BtrcDmaBufFrame *frame) {
-    static const GLfloat kr[] = {0.2126f, 0.299f, 0.2627f}, kb[] = {0.0722f, 0.114f, 0.0593f};
-    const BtrcDmaBufHeader *header = &frame->header;
-    bool ten = header->fourcc == P010, full = frame->extension.range == BTRC_DMABUF_FULL;
-    uint32_t encoding = frame->extension.encoding <= BTRC_DMABUF_BT2020 ? frame->extension.encoding : BTRC_DMABUF_BT709;
-    /* An R16 sample of P010 holds 10 bits in its high bits. */
-    GLfloat step = ten ? 4.0f : 1.0f, most = ten ? 1023.0f : 255.0f;
-    api.Uniform1f(api.GetUniformLocation(program, "scale"), ten ? 65535.0f / 64.0f : 255.0f);
-    api.Uniform2f(api.GetUniformLocation(program, "size"), (GLfloat)header->width, (GLfloat)header->height);
-    api.Uniform2f(api.GetUniformLocation(program, "offsets"), full ? 0.0f : 16.0f * step, 128.0f * step);
-    api.Uniform2f(api.GetUniformLocation(program, "ranges"), full ? most : 219.0f * step, full ? most : 224.0f * step);
-    api.Uniform2f(api.GetUniformLocation(program, "weights"), kr[encoding], kb[encoding]);
-}
-
-/* A 4:2:0 frame converted from its planes' samples, or NULL when the device
- * does not import the planes one by one. */
-static unsigned char *readPlanes(const Device *on, const BtrcDmaBufFrame *frame) {
-    const BtrcDmaBufHeader *header = &frame->header;
-    if (!on->planes || header->planes != 2 || !byteLayout(header->modifier)) { return NULL; }
-    uint32_t channel = header->fourcc == P010 ? R16 : R8;
-    EGLImage images[2] = {
-        importPlanes(on, frame, channel, header->width, header->height, 0, 1, false),
-        importPlanes(on, frame, channel, 2 * ((header->width + 1) / 2), (header->height + 1) / 2, 1, 1, false),
-    };
-    unsigned char *rows = NULL;
-    Previous previous = remember();
-    if (images[0] && images[1] && api.MakeCurrent(on->display, NULL, NULL, on->context)) {
-        api.UseProgram(on->planes);
-        setConversion(on->planes, frame);
-        rows = draw(images, 2, header->width, header->height);
-        restore(&previous, on->display);
+static void useProgram(GLuint program, uint32_t width, uint32_t height, const FrameConversion *conversion) {
+    api.UseProgram(program);
+    if (conversion) {
+        api.Uniform1f(api.GetUniformLocation(program, "scale"), conversion->scale);
+        api.Uniform2f(api.GetUniformLocation(program, "size"), (GLfloat)width, (GLfloat)height);
+        api.Uniform2f(api.GetUniformLocation(program, "offsets"), conversion->black, conversion->center);
+        api.Uniform2f(api.GetUniformLocation(program, "ranges"), conversion->luma, conversion->chroma);
+        api.Uniform2f(api.GetUniformLocation(program, "weights"), conversion->kr, conversion->kb);
     }
-    for (int i = 0; i < 2; i++) { if (images[i]) { api.DestroyImage(on->display, images[i]); } }
-    return rows;
-}
-
-static unsigned char *readOn(const Device *on, const BtrcDmaBufFrame *frame, bool *planes) {
-    unsigned char *rows = yuv(frame->header.fourcc) ? readPlanes(on, frame) : NULL;
-    *planes = rows != NULL;
-    if (rows) { return rows; }
-    EGLImage image = importOn(on, frame);
-    if (!image) { return NULL; }
-    Previous previous = remember();
-    if (api.MakeCurrent(on->display, NULL, NULL, on->context)) {
-        api.UseProgram(on->program);
-        rows = draw(&image, 1, frame->header.width, frame->header.height);
-        restore(&previous, on->display);
-    }
-    api.DestroyImage(on->display, image);
-    return rows;
-}
-
-static bool known(uint32_t fourcc) {
-    switch (fourcc) {
-    case XRGB8888: case ARGB8888: case XBGR8888: case ABGR8888:
-    case XRGB2101010: case ARGB2101010: case XBGR2101010: case ABGR2101010:
-    case NV12: case P010:
-        return true;
-    default:
-        return false;
-    }
-}
-
-unsigned char *btrcLinuxFrameReadGles(const BtrcDmaBufFrame *frame, bool *planes) {
-    const BtrcDmaBufHeader *header = &frame->header;
-    *planes = false;
-    if (!known(header->fourcc) || header->planes < 1 || header->planes > 4 || !load()) { return NULL; }
-    if (opened) {
-        unsigned char *rows = readOn(&device, frame, planes);
-        if (rows) { return rows; }
-    }
-    EGLDeviceEXT handles[DEVICE_LIMIT];
-    EGLint count = 0;
-    if (!api.QueryDevices(DEVICE_LIMIT, handles, &count)) { return NULL; }
-    for (EGLint i = 0; i < count; i++) {
-        /* A device's display is one handle: the open device is not opened
-         * again, which would end it when the attempt closes. */
-        Device candidate;
-        if ((opened && handles[i] == device.handle) || !openDevice(handles[i], &candidate)) { continue; }
-        unsigned char *rows = readOn(&candidate, frame, planes);
-        if (rows) {
-            if (opened) { closeDevice(&device); }
-            device = candidate;
-            opened = true;
-            return rows;
-        }
-        closeDevice(&candidate);
-    }
-    return NULL;
 }

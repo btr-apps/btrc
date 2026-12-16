@@ -7,23 +7,86 @@
 #include "../WaylandModes.h"
 #include "../../Shim/ShimInjectUtil.h"
 
-enum { QUEUE_CAPACITY = 16384 };
+static long long clockMicros(void) { return g_get_monotonic_time(); }
+static int runPollers(void) { return btrcGtkRunPollers(); }
+static void turn(void) { btrcGtkTurn(); }
+static int pop(BtrcShimEvent* out);
+static void awaitContext(int milliseconds);
+#include "../ToolkitEvents.generated.h"
+#include "../ToolkitPicture.generated.h"
+
+static BtrcShimLiveResizeFn liveResize;
+static void nativeLiveResize(unsigned int id, int width, int height) {
+	if (liveResize != NULL) { liveResize(id, width, height); }
+}
+static void nativePlaceWindow(BtrcShimWindow* window) { btrcGtkPlaceSurface(window); }
+static void nativeLinkDisplay(BtrcShimWindow* window) { btrcGtkLinkDisplay(window); }
+static bool enqueueWindowEvent(const BtrcShimEvent* event, const char* text) { return btrcGtkPush(event, text); }
+static void nativeFullScreen(BtrcShimWindow* window, bool on) {
+	if (on) { gtk_window_fullscreen(GTK_WINDOW(window->window)); }
+	else { gtk_window_unfullscreen(GTK_WINDOW(window->window)); }
+}
+static void setMomentumClock(BtrcShimWindow* window, bool active);
+static void nativeWaylandRequest(BtrcShimWindow* window, int mode, bool on);
+static BtrcShimWindow* nativeWindowWithId(unsigned int id) { return btrcGtkWindowWithId(id); }
+static bool nativeClickButton(BtrcShimWindow* window, double x, double y);
+static void nativeTextInput(BtrcShimWindow* window, bool enabled);
+static void nativePixelCursor(BtrcShimWindow* window, const unsigned char* rgba, int width, int height, int hotX, int hotY, double scale);
+static unsigned char* nativeCopyPicture(BtrcShimWindow* window, int width, int height);
+static BtrcShimInjectEmitFn windowEmitter(void);
+#include "../ToolkitWindow.generated.h"
+static BtrcShimInjectEmitFn windowEmitter(void) { return injected; }
+
+static int headerHeight(GtkWidget* widget);
+static void probeWindow(GtkWidget* widget, int* width, int* height);
+static void defaultSize(GtkWidget* widget, int width, int height);
+static void nativeSetShortcuts(void* surface, bool on) {
+	if (on) { gdk_toplevel_inhibit_system_shortcuts(GDK_TOPLEVEL(surface), NULL); }
+	else { gdk_toplevel_restore_system_shortcuts(GDK_TOPLEVEL(surface)); }
+}
+struct ClipboardRead;
+static void nativeReadClipboard(GdkDisplay* display, struct ClipboardRead* read);
+#include "GtkWindowPolicy.generated.h"
+
+static const WindowKeys nativeKeys = {
+	.escape = GDK_KEY_Escape,
+	.enter = GDK_KEY_Return,
+	.keypadEnter = GDK_KEY_KP_Enter,
+	.left = GDK_KEY_Left,
+	.right = GDK_KEY_Right,
+	.up = GDK_KEY_Up,
+	.down = GDK_KEY_Down,
+	.tab = GDK_KEY_Tab,
+	.backtab = GDK_KEY_ISO_Left_Tab,
+	.backspace = GDK_KEY_BackSpace,
+	.forwardDelete = GDK_KEY_Delete,
+	.home = GDK_KEY_Home,
+	.end = GDK_KEY_End,
+	.leftShift = GDK_KEY_Shift_L,
+	.rightShift = GDK_KEY_Shift_R,
+	.leftAlt = GDK_KEY_Alt_L,
+	.rightAlt = GDK_KEY_Alt_R,
+	.pageUp = GDK_KEY_Page_Up,
+	.pageDown = GDK_KEY_Page_Down,
+	.f10 = GDK_KEY_F10,
+	.menu = GDK_KEY_Menu,
+	.firstLetter = GDK_KEY_a,
+	.shiftedLeft = GDK_KEY_bracketleft,
+	.shiftedRight = GDK_KEY_bracketright,
+};
 
 static GThread* mainThread;
 static bool ready;
 static char failure[256];
 static GMutex queueLock;
-static BtrcShimEvent queue[QUEUE_CAPACITY];
-static char* queueText[QUEUE_CAPACITY];
-static unsigned int queueHead;
-static unsigned int queueCount;
+static WindowQueue pending;
+static BtrcShimEvent queue[TOOLKIT_EVENT_CAPACITY];
 static char* takenText;
 static unsigned int modifiers;
 static unsigned int nextWindowId = 1;
 static GList* windows;
 /* Counts what the display server delivered: input, focus and close requests. */
 static unsigned long arrivals;
-static BtrcShimLiveResizeFn liveResize;
 
 void btrcGtkFail(const char* reason) { g_strlcpy(failure, reason == NULL ? "" : reason, sizeof failure); }
 
@@ -37,57 +100,37 @@ BtrcShimWindow* btrcGtkWindowWithId(unsigned int id) {
 	return NULL;
 }
 
-/* When the queue is full the newest event is refused, never an older one
- * dropped. */
 bool btrcGtkPush(const BtrcShimEvent* event, const char* text) {
 	char* copy = text == NULL ? NULL : g_strdup(text);
 	g_mutex_lock(&queueLock);
-	bool accepted = queueCount < QUEUE_CAPACITY;
-	if (accepted) {
-		unsigned int slot = (queueHead + queueCount) % QUEUE_CAPACITY;
+	int slot = reserveWindowEvent(&pending, copy);
+	if (slot >= 0) {
 		queue[slot] = *event;
 		queue[slot].text = NULL;
-		queueText[slot] = copy;
-		queueCount++;
 	}
 	g_mutex_unlock(&queueLock);
-	if (!accepted) { g_free(copy); }
+	if (slot < 0) { g_free(copy); }
 	g_main_context_wakeup(NULL);
-	return accepted;
+	return slot >= 0;
 }
 
 static int pop(BtrcShimEvent* out) {
 	g_free(takenText);
-	takenText = NULL;
 	g_mutex_lock(&queueLock);
-	bool available = queueCount > 0;
-	if (available) {
-		*out = queue[queueHead];
-		takenText = queueText[queueHead];
-		queueText[queueHead] = NULL;
-		queueHead = (queueHead + 1) % QUEUE_CAPACITY;
-		queueCount--;
-	}
+	int slot = takeWindowEvent(&pending, &takenText);
+	if (slot >= 0) { *out = queue[slot]; }
 	g_mutex_unlock(&queueLock);
-	if (available) { out->text = takenText; }
-	return available ? 1 : 0;
+	if (slot >= 0) { out->text = takenText; }
+	return slot >= 0;
 }
 
 void btrcGtkPushWindow(BtrcShimWindow* window, unsigned int type) {
-	BtrcShimEvent event = {0};
-	event.type = type;
-	event.window = window->id;
-	event.timestampNs = btrcShimTicksNS();
-	btrcGtkPush(&event, NULL);
+	pushWindow(window, type);
 }
 
 static unsigned int modifiersOf(GdkModifierType state) {
-	unsigned int mask = 0;
-	if (state & GDK_SHIFT_MASK) { mask |= BTRC_SHIM_MOD_SHIFT; }
-	if (state & GDK_CONTROL_MASK) { mask |= BTRC_SHIM_MOD_CTRL; }
-	if (state & GDK_ALT_MASK) { mask |= BTRC_SHIM_MOD_ALT; }
-	if (state & (GDK_SUPER_MASK | GDK_META_MASK)) { mask |= BTRC_SHIM_MOD_GUI; }
-	return mask;
+	return windowModifiers(state & GDK_SHIFT_MASK, state & GDK_CONTROL_MASK,
+		state & GDK_ALT_MASK, state & (GDK_SUPER_MASK | GDK_META_MASK));
 }
 
 static void observeModifiers(GtkEventController* controller) { modifiers = modifiersOf(gtk_event_controller_get_current_event_state(controller)); }
@@ -117,36 +160,15 @@ static void onActive(GObject* object, GParamSpec* property, gpointer data) {
 	arrivals++;
 	BtrcShimWindow* window = data;
 	bool active = gtk_window_is_active(GTK_WINDOW(object));
-	btrcGtkPushWindow(window, active ? BTRC_SHIM_EVENT_WINDOW_FOCUS_GAINED : BTRC_SHIM_EVENT_WINDOW_FOCUS_LOST);
-	if (!active && !toplevelFocused(window)) { btrcWaylandModesFocusLost(window->modes); }
-}
-
-static void pushMode(BtrcShimWindow* window, int mode, bool on, int reason) {
-	BtrcShimEvent event = {0};
-	event.type = BTRC_SHIM_EVENT_WINDOW_MODE_CHANGED;
-	event.window = window->id;
-	event.data1 = mode;
-	event.data2 = reason;
-	event.down = on ? 1 : 0;
-	btrcGtkPush(&event, NULL);
+	windowFocus(window, active, !active && toplevelFocused(window));
 }
 
 static void onToplevelState(GObject* object, GParamSpec* property, gpointer data) {
 	BtrcShimWindow* window = data;
 	(void)property;
 	GdkToplevelState state = gdk_toplevel_get_state(GDK_TOPLEVEL(object));
-	bool minimized = (state & GDK_TOPLEVEL_STATE_MINIMIZED) != 0;
-	if (minimized != window->minimized) {
-		window->minimized = minimized;
-		btrcGtkPushWindow(window, minimized ? BTRC_SHIM_EVENT_WINDOW_MINIMIZED : BTRC_SHIM_EVENT_WINDOW_RESTORED);
-	}
-	if ((state & GDK_TOPLEVEL_STATE_FOCUSED) == 0 && !gtk_window_is_active(GTK_WINDOW(window->window))) { btrcWaylandModesFocusLost(window->modes); }
-	bool fullScreen = (state & GDK_TOPLEVEL_STATE_FULLSCREEN) != 0;
-	if (fullScreen != window->fullScreen) {
-		window->fullScreen = fullScreen;
-		pushMode(window, BTRC_SHIM_WINDOW_MODE_FULL_SCREEN, fullScreen, window->fullScreenAsked ? BTRC_SHIM_WINDOW_MODE_REQUESTED : BTRC_SHIM_WINDOW_MODE_USER);
-		window->fullScreenAsked = false;
-	}
+	windowStateChanged(window, (state & GDK_TOPLEVEL_STATE_MINIMIZED) != 0, (state & GDK_TOPLEVEL_STATE_FULLSCREEN) != 0,
+		(state & GDK_TOPLEVEL_STATE_FOCUSED) == 0 && !gtk_window_is_active(GTK_WINDOW(window->window)));
 }
 
 static void onShortcutsInhibited(GObject* object, GParamSpec* property, gpointer data) {
@@ -154,27 +176,13 @@ static void onShortcutsInhibited(GObject* object, GParamSpec* property, gpointer
 	(void)property;
 	gboolean inhibited = FALSE;
 	g_object_get(object, "shortcuts-inhibited", &inhibited, NULL);
-	if ((bool)inhibited == window->keyboardGrab) { return; }
-	window->keyboardGrab = inhibited;
-	/* The compositor ends an inhibition when the window loses the keyboard. */
-	bool focused = (gdk_toplevel_get_state(GDK_TOPLEVEL(object)) & GDK_TOPLEVEL_STATE_FOCUSED) != 0;
-	int reason = window->keyboardGrabAsked ? BTRC_SHIM_WINDOW_MODE_REQUESTED : (!inhibited && !focused ? BTRC_SHIM_WINDOW_MODE_FOCUS_LOST : BTRC_SHIM_WINDOW_MODE_USER);
-	pushMode(window, BTRC_SHIM_WINDOW_MODE_KEYBOARD_GRAB, inhibited, reason);
-	window->keyboardGrabAsked = false;
+	shortcutsChanged(window, inhibited, (gdk_toplevel_get_state(GDK_TOPLEVEL(object)) & GDK_TOPLEVEL_STATE_FOCUSED) != 0);
 }
 
 static void modeChanged(void* owner, int mode, bool on, int reason) { pushMode(owner, mode, on, reason); }
 
 static void heldPointerMoved(void* owner, double dx, double dy) {
-	BtrcShimWindow* window = owner;
-	BtrcShimEvent event = {0};
-	event.type = BTRC_SHIM_EVENT_POINTER_MOTION_RELATIVE;
-	event.window = window->id;
-	event.x = (float)dx;
-	event.y = (float)dy;
-	event.modifiers = modifiers;
-	event.timestampNs = btrcShimTicksNS();
-	btrcGtkPush(&event, NULL);
+	windowPointer(owner, BTRC_SHIM_EVENT_POINTER_MOTION_RELATIVE, dx, dy, 0, 0, 0);
 }
 
 static bool windowActive(void* owner) {
@@ -210,80 +218,31 @@ static void hidePointer(void* owner, bool hidden) {
 static void onScale(GObject* object, GParamSpec* property, gpointer data) {
 	(void)object;
 	(void)property;
-	btrcGtkPushWindow(data, BTRC_SHIM_EVENT_WINDOW_DISPLAY_SCALE_CHANGED);
-	btrcGtkPushWindow(data, BTRC_SHIM_EVENT_WINDOW_PIXEL_SIZE_CHANGED);
-	btrcGtkPlaceSurface(data);
-	btrcGtkLinkDisplay(data);
-}
-
-static void syncChromeFromAllocation(BtrcShimWindow* window) {
-	int winW = gtk_widget_get_width(window->window);
-	int winH = gtk_widget_get_height(window->window);
-	int contentW = gtk_widget_get_width(window->content);
-	int contentH = gtk_widget_get_height(window->content);
-	if (winW > 0 && winH > 0 && contentW > 0 && contentH > 0) {
-		int cw = winW - contentW;
-		int ch = winH - contentH;
-		window->chromeWidth = cw > 0 ? cw : 0;
-		window->chromeHeight = ch > 0 ? ch : 0;
-		window->chromeMeasured = true;
-	}
+	windowScaleChanged(data);
 }
 
 static void onMap(GtkWidget* content, gpointer data) {
-	BtrcShimWindow* window = data;
 	(void)content;
-	window->mapped = true;
-	syncChromeFromAllocation(window);
-	btrcGtkPlaceSurface(window);
-	btrcGtkPushWindow(window, BTRC_SHIM_EVENT_WINDOW_SHOWN);
-	btrcGtkPushWindow(window, BTRC_SHIM_EVENT_WINDOW_EXPOSED);
+	syncChromeFromAllocation(data);
+	windowShown(data);
 }
 
 static void onUnmap(GtkWidget* content, gpointer data) {
-	BtrcShimWindow* window = data;
 	(void)content;
-	window->mapped = false;
-	btrcGtkPlaceSurface(window);
-	btrcGtkPushWindow(window, BTRC_SHIM_EVENT_WINDOW_HIDDEN);
+	windowHidden(data, NULL);
 }
 
 static void onResize(GtkWidget* content, int width, int height, gpointer data) {
-	BtrcShimWindow* window = data;
 	(void)content;
 	if (width <= 0 || height <= 0) { return; }
-	syncChromeFromAllocation(window);
-	bool changed = width != window->width || height != window->height;
-	window->width = width;
-	window->height = height;
-	btrcGtkPlaceSurface(window);
-	if (!changed) { return; }
-	btrcGtkPushWindow(window, BTRC_SHIM_EVENT_WINDOW_RESIZED);
-	btrcGtkPushWindow(window, BTRC_SHIM_EVENT_WINDOW_PIXEL_SIZE_CHANGED);
-	btrcGtkPushWindow(window, BTRC_SHIM_EVENT_WINDOW_EXPOSED);
-	if (liveResize != NULL) { liveResize(window->id, width, height); }
-}
-
-static void pushPointer(BtrcShimWindow* window, unsigned int type, double x, double y, unsigned int button, int down, unsigned int clicks) {
-	/* A held pointer moves only as relative motion. */
-	if (type == BTRC_SHIM_EVENT_MOUSE_MOTION && btrcWaylandModesActive(window->modes, BTRC_SHIM_WINDOW_MODE_POINTER_LOCK)) { return; }
-	BtrcShimEvent event = {0};
-	event.type = type;
-	event.window = window->id;
-	event.x = (float)x;
-	event.y = (float)y;
-	event.button = button;
-	event.down = down;
-	event.clicks = clicks;
-	event.modifiers = modifiers;
-	event.timestampNs = btrcShimTicksNS();
-	btrcGtkPush(&event, NULL);
+	syncChromeFromAllocation(data);
+	resizeContent(data, width, height);
 }
 
 static void onEnter(GtkEventControllerMotion* controller, double x, double y, gpointer data) {
 	observeModifiers(GTK_EVENT_CONTROLLER(controller));
 	btrcGtkPushWindow(data, BTRC_SHIM_EVENT_WINDOW_MOUSE_ENTER);
-	pushPointer(data, BTRC_SHIM_EVENT_MOUSE_MOTION, x, y, 0, 0, 0);
+	windowPointer(data, BTRC_SHIM_EVENT_MOUSE_MOTION, x, y, 0, 0, 0);
 }
 
 static void onLeave(GtkEventControllerMotion* controller, gpointer data) {
@@ -293,219 +252,108 @@ static void onLeave(GtkEventControllerMotion* controller, gpointer data) {
 
 static void onMotion(GtkEventControllerMotion* controller, double x, double y, gpointer data) {
 	observeModifiers(GTK_EVENT_CONTROLLER(controller));
-	pushPointer(data, BTRC_SHIM_EVENT_MOUSE_MOTION, x, y, 0, 0, 0);
+	windowPointer(data, BTRC_SHIM_EVENT_MOUSE_MOTION, x, y, 0, 0, 0);
 }
 
 static void onPressed(GtkGestureClick* gesture, int presses, double x, double y, gpointer data) {
 	BtrcShimWindow* window = data;
 	observeModifiers(GTK_EVENT_CONTROLLER(gesture));
 	gtk_widget_grab_focus(window->content);
-	pushPointer(window, BTRC_SHIM_EVENT_MOUSE_BUTTON_DOWN, x, y, gtk_gesture_single_get_current_button(GTK_GESTURE_SINGLE(gesture)), 1, (unsigned int)presses);
+	windowPointer(window, BTRC_SHIM_EVENT_MOUSE_BUTTON_DOWN, x, y, gtk_gesture_single_get_current_button(GTK_GESTURE_SINGLE(gesture)), 1, (unsigned int)presses);
 }
 
 static void onReleased(GtkGestureClick* gesture, int presses, double x, double y, gpointer data) {
 	observeModifiers(GTK_EVENT_CONTROLLER(gesture));
-	pushPointer(data, BTRC_SHIM_EVENT_MOUSE_BUTTON_UP, x, y, gtk_gesture_single_get_current_button(GTK_GESTURE_SINGLE(gesture)), 0, (unsigned int)presses);
+	windowPointer(data, BTRC_SHIM_EVENT_MOUSE_BUTTON_UP, x, y, gtk_gesture_single_get_current_button(GTK_GESTURE_SINGLE(gesture)), 0, (unsigned int)presses);
 }
 
-/* GTK scrolls down with a positive dy; the shim's wheel is positive away
- * from the user. A scroll event carries no position: the wheel turns where
- * the pointer was last seen. A touchpad's own scrolling arrives in points,
- * between a begin and an end, and its momentum follows (KineticScroll.h). */
-static void pushScroll(BtrcShimWindow* window, double dx, double dy, bool precise, int phase, int momentum) {
-	BtrcShimEvent event = {0};
-	event.type = BTRC_SHIM_EVENT_MOUSE_WHEEL;
-	event.window = window->id;
-	event.x = (float)window->pointerX;
-	event.y = (float)window->pointerY;
-	event.wheelX = (float)dx;
-	event.wheelY = (float)dy;
-	event.modifiers = modifiers;
-	event.data1 = precise ? 1 : 0;
-	event.data2 = BTRC_SHIM_SCROLL_PHASES(phase, momentum);
-	event.timestampNs = btrcShimTicksNS();
-	btrcGtkPush(&event, NULL);
-}
+static double frameTime(GdkFrameClock* clock) { return (double)gdk_frame_clock_get_frame_time(clock) / 1e6; }
 
-static double seconds(void) { return (double)btrcShimTicksNS() / 1e9; }
-
-/* Momentum stops where new fingers touch down; it owes its end first. */
-static void stopMomentum(BtrcShimWindow* window) {
-	if (window->kineticTick != 0) {
-		gtk_widget_remove_tick_callback(window->content, window->kineticTick);
-		window->kineticTick = 0;
-	}
-	if (btrcKineticStop(&window->kinetic)) { pushScroll(window, 0.0, 0.0, true, BTRC_SHIM_SCROLL_NONE, BTRC_SHIM_SCROLL_ENDED); }
-}
-
-/* One step of momentum a frame, at the frame clock's time. */
 static gboolean onKineticTick(GtkWidget* widget, GdkFrameClock* clock, gpointer data) {
 	BtrcShimWindow* window = data;
 	(void)widget;
-	double dx = 0.0;
-	double dy = 0.0;
-	int phase = btrcKineticStep(&window->kinetic, (double)gdk_frame_clock_get_frame_time(clock) / 1e6, &dx, &dy);
-	if (phase != 0) { pushScroll(window, dx, dy, true, BTRC_SHIM_SCROLL_NONE, phase); }
-	if (btrcKineticActive(&window->kinetic)) { return G_SOURCE_CONTINUE; }
+	if (advanceMomentum(window, &window->kinetic, frameTime(clock))) { return G_SOURCE_CONTINUE; }
 	window->kineticTick = 0;
 	return G_SOURCE_REMOVE;
 }
 
-/* GTK begins and ends a wheel's turns too, after a pause: only a scroll in
- * points, a touchpad's, has phases and momentum. */
+static void setMomentumClock(BtrcShimWindow* window, bool active) {
+	if (active && window->kineticTick == 0) {
+		window->kineticTick = gtk_widget_add_tick_callback(window->content, onKineticTick, window, NULL);
+	} else if (!active && window->kineticTick != 0) {
+		gtk_widget_remove_tick_callback(window->content, window->kineticTick);
+		window->kineticTick = 0;
+	}
+}
+
 static void onScrollBegin(GtkEventControllerScroll* controller, gpointer data) {
 	BtrcShimWindow* window = data;
 	GdkEvent* event = gtk_event_controller_get_current_event(GTK_EVENT_CONTROLLER(controller));
 	observeModifiers(GTK_EVENT_CONTROLLER(controller));
-	stopMomentum(window);
-	if (event == NULL || gdk_event_get_event_type(event) != GDK_SCROLL || gdk_scroll_event_get_unit(event) != GDK_SCROLL_UNIT_SURFACE) { return; }
-	window->scrolling = true;
-	window->lifted = false;
-	btrcKineticBegin(&window->kinetic);
-	pushScroll(window, 0.0, 0.0, true, BTRC_SHIM_SCROLL_BEGAN, BTRC_SHIM_SCROLL_NONE);
+	scrollBegin(window, &window->kinetic, event != NULL && gdk_event_get_event_type(event) == GDK_SCROLL
+		&& gdk_scroll_event_get_unit(event) == GDK_SCROLL_UNIT_SURFACE);
 }
 
 static void onScrollEnd(GtkEventControllerScroll* controller, gpointer data) {
-	BtrcShimWindow* window = data;
 	(void)controller;
-	if (!window->scrolling) { return; }
-	window->scrolling = false;
-	window->lifted = true;
-	pushScroll(window, 0.0, 0.0, true, BTRC_SHIM_SCROLL_ENDED, BTRC_SHIM_SCROLL_NONE);
+	scrollEnd(data);
 }
 
 /* GTK's velocity at the lift, in points a second. */
 static void onDecelerate(GtkEventControllerScroll* controller, double velocityX, double velocityY, gpointer data) {
 	BtrcShimWindow* window = data;
 	(void)controller;
-	if (!window->scrolling && !window->lifted) { return; }
-	window->lifted = false;
-	if (!btrcKineticRelease(&window->kinetic, seconds(), true, velocityX, -velocityY)) { return; }
-	window->kinetic.last = (double)gdk_frame_clock_get_frame_time(gtk_widget_get_frame_clock(window->content)) / 1e6;
-	if (window->kineticTick == 0) { window->kineticTick = gtk_widget_add_tick_callback(window->content, onKineticTick, window, NULL); }
+	GdkFrameClock* clock = gtk_widget_get_frame_clock(window->content);
+	if (clock != NULL) { scrollLift(window, &window->kinetic, frameTime(clock), velocityX, velocityY); }
 }
 
 static gboolean onScroll(GtkEventControllerScroll* controller, double dx, double dy, gpointer data) {
 	BtrcShimWindow* window = data;
 	observeModifiers(GTK_EVENT_CONTROLLER(controller));
 	bool precise = gtk_event_controller_scroll_get_unit(controller) == GDK_SCROLL_UNIT_SURFACE;
-	if (!window->scrolling) { stopMomentum(window); }
-	pushScroll(window, dx, -dy, precise, window->scrolling ? BTRC_SHIM_SCROLL_CHANGED : BTRC_SHIM_SCROLL_NONE, BTRC_SHIM_SCROLL_NONE);
+	scrollChange(window, &window->kinetic, dx, dy, precise);
 	return TRUE;
 }
 
-/* A touchpad's swipe, pinch and hold, as BTRC_SHIM_EVENT_TOUCH_GESTURE
- * reports them: from where the pointer is, with the swipe's travel, the
- * pinch's scale and its rotation counterclockwise, all from the beginning. */
 static gboolean onTouchpad(GtkEventControllerLegacy* controller, GdkEvent* event, gpointer data) {
-	BtrcShimWindow* window = data;
 	(void)controller;
-	GdkEventType type = gdk_event_get_event_type(event);
-	unsigned int kind = type == GDK_TOUCHPAD_SWIPE ? 1u : type == GDK_TOUCHPAD_PINCH ? 2u : type == GDK_TOUCHPAD_HOLD ? 3u : 0u;
-	if (kind == 0u) { return FALSE; }
-	BtrcShimEvent* gesture = &window->gesture;
-	GdkTouchpadGesturePhase phase = gdk_touchpad_event_get_gesture_phase(event);
-	if (phase == GDK_TOUCHPAD_GESTURE_PHASE_BEGIN) {
-		memset(gesture, 0, sizeof *gesture);
-		gesture->type = BTRC_SHIM_EVENT_TOUCH_GESTURE;
-		gesture->window = window->id;
-		gesture->gestureKind = kind;
-		gesture->gestureFingers = gdk_touchpad_event_get_n_fingers(event);
-		gesture->gestureScale = 1.0;
-		gesture->x = (float)window->pointerX;
-		gesture->y = (float)window->pointerY;
-		gesture->touchWidth = window->width;
-		gesture->touchHeight = window->height;
-	} else if (gesture->gestureKind != kind) {
-		return TRUE;
+	unsigned int kind;
+	switch (gdk_event_get_event_type(event)) {
+	case GDK_TOUCHPAD_SWIPE: kind = PAD_SWIPE; break;
+	case GDK_TOUCHPAD_PINCH: kind = PAD_PINCH; break;
+	case GDK_TOUCHPAD_HOLD: kind = PAD_HOLD; break;
+	default: return FALSE;
 	}
-	gesture->gesturePhase = phase == GDK_TOUCHPAD_GESTURE_PHASE_BEGIN ? 1u : phase == GDK_TOUCHPAD_GESTURE_PHASE_UPDATE ? 2u : phase == GDK_TOUCHPAD_GESTURE_PHASE_END ? 3u : 4u;
-	if (kind != 3u && phase == GDK_TOUCHPAD_GESTURE_PHASE_UPDATE) {
-		double dx = 0.0;
-		double dy = 0.0;
-		gdk_touchpad_event_get_deltas(event, &dx, &dy);
-		gesture->gestureX += dx;
-		gesture->gestureY += dy;
+	unsigned int phase;
+	switch (gdk_touchpad_event_get_gesture_phase(event)) {
+	case GDK_TOUCHPAD_GESTURE_PHASE_BEGIN: phase = PAD_GESTURE_BEGIN; break;
+	case GDK_TOUCHPAD_GESTURE_PHASE_UPDATE: phase = PAD_GESTURE_CHANGE; break;
+	case GDK_TOUCHPAD_GESTURE_PHASE_END: phase = PAD_GESTURE_END; break;
+	default: phase = PAD_GESTURE_CANCEL; break;
 	}
-	/* GDK turns clockwise in radians. */
-	if (kind == 2u && phase == GDK_TOUCHPAD_GESTURE_PHASE_UPDATE) {
-		gesture->gestureScale = gdk_touchpad_event_get_pinch_scale(event);
-		gesture->gestureRotation -= gdk_touchpad_event_get_pinch_angle_delta(event);
+	double dx = 0.0, dy = 0.0, scale = 1.0, rotation = 0.0;
+	if (phase == PAD_GESTURE_CHANGE && kind != PAD_HOLD) { gdk_touchpad_event_get_deltas(event, &dx, &dy); }
+	if (phase == PAD_GESTURE_CHANGE && kind == PAD_PINCH) {
+		scale = gdk_touchpad_event_get_pinch_scale(event);
+		rotation = gdk_touchpad_event_get_pinch_angle_delta(event);
 	}
-	gesture->modifiers = modifiersOf(gdk_event_get_modifier_state(event));
-	gesture->touchTime = seconds();
-	gesture->timestampNs = btrcShimTicksNS();
-	btrcGtkPush(gesture, NULL);
-	if (gesture->gesturePhase >= 3u) { gesture->gestureKind = 0u; }
+	touchpadGesture(data, kind, phase, gdk_touchpad_event_get_n_fingers(event),
+		modifiersOf(gdk_event_get_modifier_state(event)), dx, dy, scale, rotation);
 	return TRUE;
 }
 
-static unsigned int keyOf(guint keyval) {
-	switch (keyval) {
-	case GDK_KEY_Escape: return BTRC_SHIM_KEY_ESCAPE;
-	case GDK_KEY_Return: return BTRC_SHIM_KEY_RETURN;
-	case GDK_KEY_KP_Enter: return BTRC_SHIM_KEY_KP_ENTER;
-	case GDK_KEY_space: return BTRC_SHIM_KEY_SPACE;
-	case GDK_KEY_Left: return BTRC_SHIM_KEY_LEFT;
-	case GDK_KEY_Right: return BTRC_SHIM_KEY_RIGHT;
-	case GDK_KEY_Up: return BTRC_SHIM_KEY_UP;
-	case GDK_KEY_Down: return BTRC_SHIM_KEY_DOWN;
-	case GDK_KEY_Tab:
-	case GDK_KEY_ISO_Left_Tab: return BTRC_SHIM_KEY_TAB;
-	case GDK_KEY_BackSpace: return BTRC_SHIM_KEY_BACKSPACE;
-	case GDK_KEY_Delete: return BTRC_SHIM_KEY_DELETE;
-	case GDK_KEY_Home: return BTRC_SHIM_KEY_HOME;
-	case GDK_KEY_End: return BTRC_SHIM_KEY_END;
-	case GDK_KEY_Shift_L: return BTRC_SHIM_KEY_LSHIFT;
-	case GDK_KEY_Shift_R: return BTRC_SHIM_KEY_RSHIFT;
-	case GDK_KEY_Alt_L: return BTRC_SHIM_KEY_LALT;
-	case GDK_KEY_Alt_R: return BTRC_SHIM_KEY_RALT;
-	case GDK_KEY_Page_Up: return BTRC_SHIM_KEY_PAGE_UP;
-	case GDK_KEY_Page_Down: return BTRC_SHIM_KEY_PAGE_DOWN;
-	case GDK_KEY_F10: return BTRC_SHIM_KEY_F10;
-	case GDK_KEY_Menu: return BTRC_SHIM_KEY_MENU;
-	case GDK_KEY_a: return BTRC_SHIM_KEY_A;
-	case GDK_KEY_c: return BTRC_SHIM_KEY_C;
-	case GDK_KEY_v: return BTRC_SHIM_KEY_V;
-	default: return BTRC_SHIM_KEY_UNKNOWN;
-	}
-}
-
-static unsigned int scancodeOf(guint lower) {
-	if ((lower >= GDK_KEY_a && lower <= GDK_KEY_z) || lower == GDK_KEY_bracketleft || lower == GDK_KEY_bracketright) { return lower; }
-	if (lower == GDK_KEY_BackSpace) { return BTRC_SHIM_SCANCODE_BACKSPACE; }
-	if (lower == GDK_KEY_Left) { return BTRC_SHIM_SCANCODE_LEFT; }
-	if (lower == GDK_KEY_End) { return BTRC_SHIM_SCANCODE_END; }
-	return 0;
-}
-
-/* Letters and brackets are named by the key a person pressed, whatever the
- * layout's shift level made of it. */
 static void pushKey(BtrcShimWindow* window, GtkEventController* controller, guint keyval, guint keycode, GdkModifierType state, int down) {
-	BtrcShimEvent event = {0};
-	guint lower = gdk_keyval_to_lower(keyval);
+	guint base = 0;
 	GdkEvent* current = gtk_event_controller_get_current_event(controller);
 	if (current != NULL) {
 		guint unshifted = 0;
 		GdkDisplay* display = gtk_widget_get_display(window->window);
 		if (gdk_display_translate_key(display, keycode, 0, gdk_key_event_get_layout(current), &unshifted, NULL, NULL, NULL)) {
-			guint base = gdk_keyval_to_lower(unshifted);
-			if (scancodeOf(base) != 0) { lower = base; }
+			base = gdk_keyval_to_lower(unshifted);
 		}
 	}
 	modifiers = modifiersOf(state);
-	event.type = down ? BTRC_SHIM_EVENT_KEY_DOWN : BTRC_SHIM_EVENT_KEY_UP;
-	event.window = window->id;
-	event.key = keyOf(lower);
-	event.scancode = scancodeOf(lower);
-	if (keycode != 0) {
-		event.physicalSet = BTRC_SHIM_PHYSICAL_XKB;
-		event.physicalCode = keycode;
-	}
-	event.modifiers = modifiers;
-	event.down = down;
-	event.timestampNs = btrcShimTicksNS();
-	btrcGtkPush(&event, NULL);
+	pushWindowKey(window, &nativeKeys, gdk_keyval_to_lower(keyval), base, keycode, down != 0, false);
 }
 
 /* Every key the controls leave is queued as a key and then offered to the
@@ -522,13 +370,10 @@ static gboolean onKeyPressed(GtkEventControllerKey* controller, guint keyval, gu
 	GdkEvent* event = gtk_event_controller_get_current_event(GTK_EVENT_CONTROLLER(controller));
 	if (event != NULL && !gtk_im_context_filter_keypress(window->input, event)) {
 		gunichar character = gdk_keyval_to_unicode(keyval);
-		if (character >= 0x20u && character != 0x7fu && (state & (GDK_CONTROL_MASK | GDK_ALT_MASK | GDK_SUPER_MASK)) == 0) {
+		if (keyTypesText(character, (state & (GDK_CONTROL_MASK | GDK_ALT_MASK | GDK_SUPER_MASK)) != 0)) {
 			char text[8] = {0};
 			g_unichar_to_utf8(character, text);
-			BtrcShimEvent typed = {0};
-			typed.type = BTRC_SHIM_EVENT_TEXT_INPUT;
-			typed.window = window->id;
-			btrcGtkPush(&typed, text);
+			pushWindowText(window, text, false, 0);
 		}
 	}
 	return TRUE;
@@ -543,25 +388,15 @@ static void onKeyReleased(GtkEventControllerKey* controller, guint keyval, guint
 }
 
 static void onCommit(GtkIMContext* input, const char* text, gpointer data) {
-	BtrcShimWindow* window = data;
-	BtrcShimEvent event = {0};
 	(void)input;
-	event.type = BTRC_SHIM_EVENT_TEXT_INPUT;
-	event.window = window->id;
-	btrcGtkPush(&event, text);
+	pushWindowText(data, text, false, 0);
 }
 
 static void onPreedit(GtkIMContext* input, gpointer data) {
-	BtrcShimWindow* window = data;
-	BtrcShimEvent event = {0};
 	char* text = NULL;
 	int cursor = 0;
 	gtk_im_context_get_preedit_string(input, &text, NULL, &cursor);
-	event.type = BTRC_SHIM_EVENT_TEXT_EDITING;
-	event.window = window->id;
-	event.data1 = cursor;
-	event.data2 = 0;
-	btrcGtkPush(&event, text == NULL ? "" : text);
+	pushWindowText(data, text, true, cursor);
 	g_free(text);
 }
 
@@ -584,12 +419,7 @@ static void observePointer(BtrcShimWindow* window, double x, double y) {
 		window->pointerInside = false;
 		return;
 	}
-	/* GTK's transform works in floats: put the point back on the 1/256 of a
-	 * point that Wayland positions are given in, so that a whole position
-	 * reads back whole. */
-	window->pointerX = round(local.x * 256.0) / 256.0;
-	window->pointerY = round(local.y * 256.0) / 256.0;
-	window->pointerInside = local.x >= 0.0f && local.y >= 0.0f && local.x < (float)gtk_widget_get_width(window->content) && local.y < (float)gtk_widget_get_height(window->content);
+	observeLocalPointer(window, local.x, local.y);
 }
 
 static void onObservedEnter(GtkEventControllerMotion* controller, double x, double y, gpointer data) {
@@ -779,8 +609,6 @@ void btrcShimWindowDestroy(BtrcShimWindow* window) {
 	free(window);
 }
 
-unsigned int btrcShimWindowId(BtrcShimWindow* window) { return window == NULL ? 0u : window->id; }
-
 bool btrcShimWindowShow(BtrcShimWindow* window) {
 	gtk_window_present(GTK_WINDOW(window->window));
 	return true;
@@ -804,69 +632,24 @@ bool btrcShimWindowHide(BtrcShimWindow* window) {
 
 bool btrcShimWindowIsHidden(BtrcShimWindow* window) { return !gtk_widget_get_visible(window->window); }
 
-bool btrcShimWindowIsMinimized(BtrcShimWindow* window) { return window->minimized; }
-
 void btrcShimWindowSetTitle(BtrcShimWindow* window, const char* title) { gtk_window_set_title(GTK_WINDOW(window->window), title); }
 
-static void measureChrome(BtrcShimWindow* window, int width, int height, int* chromeWidth, int* chromeHeight) {
-	bool isMapped = window->mapped || gtk_widget_get_mapped(window->window);
-	if (isMapped) {
-		/* Never mutate gtk_widget_set_size_request on a live mapped surface:
-		 * probing huge sizes on Wayland/AdwWindow blanks the mapped surface. */
-		syncChromeFromAllocation(window);
-		if (!window->chromeMeasured) {
-			int headerMin = 0;
-			int headerNat = 0;
-			gtk_widget_measure(window->header, GTK_ORIENTATION_VERTICAL, -1, &headerMin, &headerNat, NULL, NULL);
-			window->chromeWidth = 0;
-			window->chromeHeight = headerNat > headerMin ? headerNat : headerMin;
-			window->chromeMeasured = true;
-		}
-	} else if (!window->chromeMeasured) {
-		int probeW = width > 512 ? width : 512;
-		int probeH = height > 512 ? height : 512;
-		if (probeW < window->minimumWidth) { probeW = window->minimumWidth; }
-		if (probeH < window->minimumHeight) { probeH = window->minimumHeight; }
-		int probedW = 0;
-		int probedH = 0;
-		gtk_widget_set_size_request(window->content, probeW, probeH);
-		gtk_widget_measure(window->window, GTK_ORIENTATION_HORIZONTAL, -1, &probedW, NULL, NULL, NULL);
-		gtk_widget_measure(window->window, GTK_ORIENTATION_VERTICAL, -1, &probedH, NULL, NULL, NULL);
-		gtk_widget_set_size_request(window->content, window->minimumWidth, window->minimumHeight);
-		int cw = probedW - probeW;
-		int ch = probedH - probeH;
-		window->chromeWidth = cw > 0 ? cw : 0;
-		window->chromeHeight = ch > 0 ? ch : 0;
-		window->chromeMeasured = true;
-	}
-	*chromeWidth = window->chromeWidth;
-	*chromeHeight = window->chromeHeight;
+static int headerHeight(GtkWidget* widget) {
+	int minimum = 0, natural = 0;
+	gtk_widget_measure(widget, GTK_ORIENTATION_VERTICAL, -1, &minimum, &natural, NULL, NULL);
+	return natural > minimum ? natural : minimum;
 }
 
-/* The size asked for is the content's. The window adds its header bar and,
- * where the display does not composite, its drawn border. On a mapped window
- * we compute chrome from the live widget allocation without probing the
- * content's size request, and keep cached dimensions synced to the actual
- * compositor-allocated content size. */
-void btrcShimWindowSetSize(BtrcShimWindow* window, int width, int height) {
-	if (window == NULL || width <= 0 || height <= 0) { return; }
-	int chromeWidth = 0;
-	int chromeHeight = 0;
-	measureChrome(window, width, height, &chromeWidth, &chromeHeight);
-	bool isMapped = window->mapped || gtk_widget_get_mapped(window->window);
-	gtk_window_set_default_size(GTK_WINDOW(window->window), width + chromeWidth, height + chromeHeight);
-	if (isMapped) {
-		int allocW = gtk_widget_get_width(window->content);
-		int allocH = gtk_widget_get_height(window->content);
-		if (allocW > 0 && allocH > 0) {
-			window->width = allocW;
-			window->height = allocH;
-		}
-	} else {
-		window->width = width;
-		window->height = height;
-	}
+static void probeWindow(GtkWidget* widget, int* width, int* height) {
+	gtk_widget_measure(widget, GTK_ORIENTATION_HORIZONTAL, -1, width, NULL, NULL, NULL);
+	gtk_widget_measure(widget, GTK_ORIENTATION_VERTICAL, -1, height, NULL, NULL, NULL);
 }
+
+static void defaultSize(GtkWidget* widget, int width, int height) {
+	gtk_window_set_default_size(GTK_WINDOW(widget), width, height);
+}
+
+void btrcShimWindowSetSize(BtrcShimWindow* window, int width, int height) { sizeWindow(window, width, height); }
 
 void btrcShimWindowSetMinimumSize(BtrcShimWindow* window, int width, int height) {
 	window->minimumWidth = width;
@@ -874,18 +657,10 @@ void btrcShimWindowSetMinimumSize(BtrcShimWindow* window, int width, int height)
 	gtk_widget_set_size_request(window->content, width, height);
 }
 
-int btrcShimWindowWidth(BtrcShimWindow* window) { return window->width; }
-
-int btrcShimWindowHeight(BtrcShimWindow* window) { return window->height; }
-
 double btrcShimWindowPixelDensity(BtrcShimWindow* window) {
 	GdkSurface* surface = gtk_native_get_surface(GTK_NATIVE(window->window));
 	return surface == NULL ? 1.0 : gdk_surface_get_scale(surface);
 }
-
-int btrcShimWindowPixelWidth(BtrcShimWindow* window) { return (int)((double)window->width * btrcShimWindowPixelDensity(window) + 0.5); }
-
-int btrcShimWindowPixelHeight(BtrcShimWindow* window) { return (int)((double)window->height * btrcShimWindowPixelDensity(window) + 0.5); }
 
 static GdkMonitor* monitorOf(BtrcShimWindow* window) {
 	GdkSurface* surface = gtk_native_get_surface(GTK_NATIVE(window->window));
@@ -895,7 +670,7 @@ static GdkMonitor* monitorOf(BtrcShimWindow* window) {
 int btrcShimWindowRefreshRateMillihertz(BtrcShimWindow* window) {
 	GdkMonitor* monitor = monitorOf(window);
 	int rate = monitor == NULL ? 0 : gdk_monitor_get_refresh_rate(monitor);
-	return rate > 0 ? rate : 120000;
+	return displayRate(rate);
 }
 
 /* The monitor's place in the display's list, from one; zero when the
@@ -912,38 +687,14 @@ long long btrcShimWindowDisplayId(BtrcShimWindow* window) {
 	return 0;
 }
 
-void btrcShimWindowSafeAreaInsets(BtrcShimWindow* window, double* top, double* bottom, double* left, double* right) {
-	(void)window;
-	if (top != NULL) { *top = 0.0; }
-	if (bottom != NULL) { *bottom = 0.0; }
-	if (left != NULL) { *left = 0.0; }
-	if (right != NULL) { *right = 0.0; }
-}
-
-int btrcShimInputModality(void) { return 0; }
-
-/* The display link. Once the window has its GPU surface, the frames'
- * thread beats it (../WaylandFrames.h): as the compositor shows each frame
- * while the surface presents, so the program draws the next with a whole
- * refresh to spare, and at the refresh rate while it presents nothing. GTK's
- * main loop does nothing for it. Before then, the window's frame clock
- * ticks at the monitor's rate. */
 void btrcGtkDisplayFrame(BtrcShimWindow* window) {
 	unsigned long long now = btrcShimTicksNS();
 	int rate = __atomic_load_n(&window->frameRate, __ATOMIC_RELAXED);
 	double density = 1.0;
 	__atomic_load(&window->frameDensity, &density, __ATOMIC_RELAXED);
-	BtrcShimEvent event = {0};
-	event.type = BTRC_SHIM_EVENT_DISPLAY_FRAME;
-	event.window = window->id;
-	event.frameTimestampNs = now;
-	event.frameTargetTimestampNs = now + (unsigned long long)(1e12 / (double)rate);
-	event.frameRefreshRateMillihertz = rate;
-	event.frameDisplayScale = density;
-	event.frameSequence = __atomic_add_fetch(&window->frameSequence, 1ULL, __ATOMIC_RELAXED);
-	event.timestampNs = now;
+	unsigned long long sequence = __atomic_add_fetch(&window->frameSequence, 1ULL, __ATOMIC_RELAXED);
 	btrcWaylandFramesWatch(window->frames);
-	btrcGtkPush(&event, NULL);
+	pushDisplayFrame(window, now, rate, density, sequence);
 }
 
 static gboolean onTick(GtkWidget* widget, GdkFrameClock* clock, gpointer data) {
@@ -954,42 +705,19 @@ static gboolean onTick(GtkWidget* widget, GdkFrameClock* clock, gpointer data) {
 }
 
 void btrcGtkLinkDisplay(BtrcShimWindow* window) {
-	int rate = btrcShimWindowRefreshRateMillihertz(window);
-	double density = btrcShimWindowPixelDensity(window);
-	__atomic_store_n(&window->frameRate, rate > 0 ? rate : 120000, __ATOMIC_RELAXED);
-	__atomic_store(&window->frameDensity, &density, __ATOMIC_RELAXED);
-	bool ticking = window->linked && window->frames == NULL;
-	if (ticking && window->tick == 0) { window->tick = gtk_widget_add_tick_callback(window->content, onTick, window, NULL); }
-	if (!ticking && window->tick != 0) {
+	WindowTiming timing = windowTiming(window, window->linked, window->frames != NULL);
+	__atomic_store_n(&window->frameRate, timing.rate, __ATOMIC_RELAXED);
+	__atomic_store(&window->frameDensity, &timing.density, __ATOMIC_RELAXED);
+	if (timing.toolkitClock && window->tick == 0) { window->tick = gtk_widget_add_tick_callback(window->content, onTick, window, NULL); }
+	if (!timing.toolkitClock && window->tick != 0) {
 		gtk_widget_remove_tick_callback(window->content, window->tick);
 		window->tick = 0;
 	}
-	btrcWaylandFramesSetPeriod(window->frames, window->linked ? (unsigned long long)(1e12 / (double)window->frameRate) : 0);
+	btrcWaylandFramesSetPeriod(window->frames, timing.period);
 }
 
 void btrcShimWindowSetDisplayFrameActive(BtrcShimWindow* window, bool active) {
-	if (window == NULL || active == window->linked) { return; }
-	window->linked = active;
-	btrcGtkLinkDisplay(window);
-}
-
-static const char* cursorName(int cursor) {
-	switch (cursor) {
-	case BTRC_SHIM_CURSOR_TEXT: return "text";
-	case BTRC_SHIM_CURSOR_POINTER: return "pointer";
-	case BTRC_SHIM_CURSOR_CROSSHAIR: return "crosshair";
-	case BTRC_SHIM_CURSOR_RESIZE_EW: return "ew-resize";
-	case BTRC_SHIM_CURSOR_RESIZE_NS: return "ns-resize";
-	case BTRC_SHIM_CURSOR_OPEN_HAND: return "grab";
-	case BTRC_SHIM_CURSOR_CLOSED_HAND: return "grabbing";
-	case BTRC_SHIM_CURSOR_RESIZE_NWSE: return "nwse-resize";
-	case BTRC_SHIM_CURSOR_RESIZE_NESW: return "nesw-resize";
-	case BTRC_SHIM_CURSOR_COPY: return "copy";
-	case BTRC_SHIM_CURSOR_MOVE: return "move";
-	case BTRC_SHIM_CURSOR_NOT_ALLOWED: return "not-allowed";
-	case BTRC_SHIM_CURSOR_NONE: return "none";
-	default: return "default";
-	}
+	if (window != NULL) { setDisplayActive(window, &window->linked, active); }
 }
 
 void btrcShimWindowSetCursor(BtrcShimWindow* window, int cursor) {
@@ -1007,20 +735,17 @@ static GdkTexture* cursorAtSize(GdkCursor* cursor, int size, double scale, int* 
 	(void)size;
 	(void)scale;
 	if (window->cursorPicture == NULL) { return NULL; }
-	double points = window->cursorScale > 0.0 ? window->cursorScale : 1.0;
-	*width = (int)ceil((double)gdk_texture_get_width(window->cursorPicture) / points);
-	*height = (int)ceil((double)gdk_texture_get_height(window->cursorPicture) / points);
-	*hotX = (int)((double)window->cursorHotX / points);
-	*hotY = (int)((double)window->cursorHotY / points);
+	CursorMetrics metrics;
+	cursorMetrics(&metrics, gdk_texture_get_width(window->cursorPicture), gdk_texture_get_height(window->cursorPicture),
+		window->cursorHotX, window->cursorHotY, window->cursorScale);
+	*width = metrics.width;
+	*height = metrics.height;
+	*hotX = metrics.hotX;
+	*hotY = metrics.hotY;
 	return g_object_ref(window->cursorPicture);
 }
 
-bool btrcShimWindowSetPixelCursor(BtrcShimWindow* window, const unsigned char* rgba, int width, int height, int hotX, int hotY, double scale) {
-	if (rgba == NULL) {
-		btrcShimWindowSetCursor(window, BTRC_SHIM_CURSOR_DEFAULT);
-		return true;
-	}
-	if (width <= 0 || height <= 0 || width > 1024 || height > 1024) { return false; }
+static void nativePixelCursor(BtrcShimWindow* window, const unsigned char* rgba, int width, int height, int hotX, int hotY, double scale) {
 	GBytes* bytes = g_bytes_new(rgba, (gsize)width * (gsize)height * 4u);
 	GdkTexture* texture = gdk_memory_texture_new(width, height, GDK_MEMORY_R8G8B8A8, bytes, (gsize)width * 4u);
 	g_bytes_unref(bytes);
@@ -1032,7 +757,6 @@ bool btrcShimWindowSetPixelCursor(BtrcShimWindow* window, const unsigned char* r
 	GdkCursor* cursor = gdk_cursor_new_from_callback(cursorAtSize, window, NULL, NULL);
 	showCursor(window, cursor);
 	g_object_unref(cursor);
-	return true;
 }
 
 /* Pointer lock is Wayland's pointer constraints, which GTK does not offer
@@ -1041,9 +765,7 @@ bool btrcShimWindowSetPixelCursor(BtrcShimWindow* window, const unsigned char* r
  * that a grab the compositor never grants is answered as refused; on X11
  * GDK grabs the keyboard. */
 bool btrcShimWindowSupportsMode(BtrcShimWindow* window, int mode) {
-	if (mode == BTRC_SHIM_WINDOW_MODE_FULL_SCREEN) { return true; }
-	if (window->modes != NULL) { return btrcWaylandModesSupports(window->modes, mode); }
-	return mode == BTRC_SHIM_WINDOW_MODE_KEYBOARD_GRAB && !GDK_IS_WAYLAND_DISPLAY(gtk_widget_get_display(window->window));
+	return supportsWindowMode(window, mode, !GDK_IS_WAYLAND_DISPLAY(gtk_widget_get_display(window->window)));
 }
 
 static struct wl_surface* waylandSurface(BtrcShimWindow* window, struct wl_pointer** pointer, struct wl_seat** seat) {
@@ -1062,65 +784,19 @@ static struct wl_surface* waylandSurface(BtrcShimWindow* window, struct wl_point
 #endif
 }
 
+static void nativeWaylandRequest(BtrcShimWindow* window, int mode, bool on) {
+	struct wl_pointer* pointer;
+	struct wl_seat* seat;
+	struct wl_surface* own = waylandSurface(window, &pointer, &seat);
+	btrcWaylandModesRequest(window->modes, mode, on, own, pointer, seat);
+}
+
 void btrcShimWindowRequestMode(BtrcShimWindow* window, int mode, bool on) {
-	GdkSurface* surface = gtk_native_get_surface(GTK_NATIVE(window->window));
-	if (mode == BTRC_SHIM_WINDOW_MODE_FULL_SCREEN) {
-		if (on == window->fullScreen) { return; }
-		window->fullScreenAsked = true;
-		if (on) { gtk_window_fullscreen(GTK_WINDOW(window->window)); }
-		else { gtk_window_unfullscreen(GTK_WINDOW(window->window)); }
-	} else if (window->modes != NULL && btrcWaylandModesSupports(window->modes, mode)) {
-		struct wl_pointer* pointer;
-		struct wl_seat* seat;
-		struct wl_surface* own = waylandSurface(window, &pointer, &seat);
-		btrcWaylandModesRequest(window->modes, mode, on, own, pointer, seat);
-	} else if (mode == BTRC_SHIM_WINDOW_MODE_KEYBOARD_GRAB && surface != NULL && btrcShimWindowSupportsMode(window, mode)) {
-		if (on == window->keyboardGrab) { return; }
-		window->keyboardGrabAsked = true;
-		if (on) { gdk_toplevel_inhibit_system_shortcuts(GDK_TOPLEVEL(surface), NULL); }
-		else { gdk_toplevel_restore_system_shortcuts(GDK_TOPLEVEL(surface)); }
-	} else if (on) {
-		pushMode(window, mode, false, BTRC_SHIM_WINDOW_MODE_REFUSED);
-	}
+	gtkRequestWindowMode(window, mode, on, gtk_native_get_surface(GTK_NATIVE(window->window)));
 }
 
 bool btrcShimWindowModeActive(BtrcShimWindow* window, int mode) {
-	if (mode == BTRC_SHIM_WINDOW_MODE_FULL_SCREEN) { return window->fullScreen; }
-	if (window->modes != NULL) { return btrcWaylandModesActive(window->modes, mode); }
-	if (mode == BTRC_SHIM_WINDOW_MODE_KEYBOARD_GRAB) { return window->keyboardGrab; }
-	return false;
-}
-
-/* GTK lays out and commits a window at its next frame, whatever is batched. */
-void btrcShimWindowBeginBatchUpdates(BtrcShimWindow* window) { (void)window; }
-
-void btrcShimWindowEndBatchUpdates(BtrcShimWindow* window) { (void)window; }
-
-/* GTK 4 presents no wider range than sRGB to its applications. */
-void btrcShimWindowSetExtendedDynamicRange(BtrcShimWindow* window, bool enabled) {
-	(void)window;
-	(void)enabled;
-}
-
-double btrcShimWindowCurrentEdrHeadroom(BtrcShimWindow* window) {
-	(void)window;
-	return 1.0;
-}
-
-double btrcShimWindowPotentialEdrHeadroom(BtrcShimWindow* window) {
-	(void)window;
-	return 1.0;
-}
-
-void btrcShimWindowSetColorSpace(BtrcShimWindow* window, int colorSpace) {
-	(void)window;
-	(void)colorSpace;
-}
-
-/* Native controls and pictures show before any GPU device exists. */
-bool btrcShimWindowSupportsSoftware(BtrcShimWindow* window) {
-	(void)window;
-	return true;
+	return activeWindowMode(window, mode, window->keyboardGrab);
 }
 
 /* Wayland places the GPU surface below the window. X11 cannot, so there
@@ -1135,37 +811,16 @@ bool btrcShimWindowShowsPictures(BtrcShimWindow* window) {
 }
 
 void btrcShimWindowShowPicture(BtrcShimWindow* window, const unsigned char* pixels, int pixelWidth, int pixelHeight) {
-	free(window->picture);
-	window->picture = NULL;
-	window->pictureWidth = 0;
-	window->pictureHeight = 0;
-	if (pixels != NULL && pixelWidth > 0 && pixelHeight > 0) {
-		size_t length = (size_t)pixelWidth * (size_t)pixelHeight * 4u;
-		window->picture = malloc(length);
-		if (window->picture != NULL) {
-			memcpy(window->picture, pixels, length);
-			window->pictureWidth = pixelWidth;
-			window->pictureHeight = pixelHeight;
-		}
-	}
+	pixels = keepWindowPicture(&window->picture, &window->pictureWidth, &window->pictureHeight, pixels, pixelWidth, pixelHeight);
 	btrcGtkCanvasSetPicture(window->content, pixels, pixelWidth, pixelHeight);
 }
 
 /* While text is being entered the input method is told so: it may then
  * compose, and show what it composes beside the text input area. */
-void btrcShimWindowStartTextInput(BtrcShimWindow* window) {
-	if (window->textInput) { return; }
-	window->textInput = true;
-	gtk_im_context_focus_in(window->input);
+static void nativeTextInput(BtrcShimWindow* window, bool enabled) {
+	if (enabled) { gtk_im_context_focus_in(window->input); }
+	else { gtk_im_context_focus_out(window->input); }
 }
-
-void btrcShimWindowStopTextInput(BtrcShimWindow* window) {
-	if (!window->textInput) { return; }
-	window->textInput = false;
-	gtk_im_context_focus_out(window->input);
-}
-
-bool btrcShimWindowTextInputActive(BtrcShimWindow* window) { return window->textInput; }
 
 void btrcShimWindowClearComposition(BtrcShimWindow* window) { gtk_im_context_reset(window->input); }
 
@@ -1178,14 +833,12 @@ unsigned int btrcShimModState(void) { return modifiers; }
 
 /* Touchscreens reach GTK widgets as GTK's own gestures; BTRC's drawn views
  * get a touch as the pointer events GTK makes of it. */
-int btrcShimTouchCapability(void) { return 0; }
-
 const char* btrcShimTouchLimitation(void) { return "the GTK toolkit gives drawn views a touchscreen's touches as pointer events"; }
 
 /* Text is laid out by Pango in the desktop's sans face and drawn through
  * cairo as coverage; the picture is that coverage as white's alpha. */
 unsigned char* btrcShimRasterizeText(const char* text, double pixelSize, bool bold, int lineHeight, int* width, int* height) {
-	if (text == NULL || width == NULL || height == NULL || !(pixelSize > 0.0)) {
+	if (!validTextRun(text, pixelSize, width, height)) {
 		btrcGtkFail("invalid text run");
 		return NULL;
 	}
@@ -1200,37 +853,19 @@ unsigned char* btrcShimRasterizeText(const char* text, double pixelSize, bool bo
 	PangoRectangle ink;
 	PangoRectangle logical;
 	pango_layout_get_pixel_extents(layout, &ink, &logical);
-	/* Wide enough for the advance and for ink that reaches past it; tall
-	 * enough for the line and for ink that reaches past that. */
-	int left = MIN(0, ink.x);
-	int right = MAX(logical.x + logical.width, ink.x + ink.width);
-	int top = MIN(logical.y, ink.y);
-	int bottom = MAX(logical.y + logical.height, ink.y + ink.height);
-	int drawnWidth = MAX(1, right - left);
-	int drawnHeight = MAX(lineHeight, bottom - top);
+	TextBounds bounds;
 	unsigned char* pixels = NULL;
-	if (drawnWidth <= 8192 && drawnHeight <= 8192) {
-		cairo_surface_t* surface = cairo_image_surface_create(CAIRO_FORMAT_A8, drawnWidth, drawnHeight);
+	if (measureTextRun(&bounds, ink.x, (double)ink.x + ink.width, ink.y, (double)ink.y + ink.height,
+	                   (double)logical.x + logical.width, logical.y, (double)logical.y + logical.height, lineHeight, true)) {
+		cairo_surface_t* surface = cairo_image_surface_create(CAIRO_FORMAT_A8, bounds.width, bounds.height);
 		cairo_t* cairo = cairo_create(surface);
-		cairo_move_to(cairo, -left, (drawnHeight - (bottom - top)) / 2 - top);
+		cairo_move_to(cairo, bounds.x, bounds.y);
 		pango_cairo_show_layout(cairo, layout);
 		cairo_destroy(cairo);
 		cairo_surface_flush(surface);
-		pixels = cairo_surface_status(surface) == CAIRO_STATUS_SUCCESS ? malloc((size_t)drawnWidth * (size_t)drawnHeight * 4u) : NULL;
-		if (pixels != NULL) {
-			const unsigned char* coverage = cairo_image_surface_get_data(surface);
-			int stride = cairo_image_surface_get_stride(surface);
-			for (int row = 0; row < drawnHeight; row++) {
-				for (int column = 0; column < drawnWidth; column++) {
-					unsigned char* pixel = pixels + ((size_t)row * (size_t)drawnWidth + (size_t)column) * 4u;
-					pixel[0] = 255u;
-					pixel[1] = 255u;
-					pixel[2] = 255u;
-					pixel[3] = coverage[row * stride + column];
-				}
-			}
-			*width = drawnWidth;
-			*height = drawnHeight;
+		if (cairo_surface_status(surface) == CAIRO_STATUS_SUCCESS) {
+			pixels = textRunMask(&bounds, cairo_image_surface_get_data(surface), NULL,
+			                     (size_t)cairo_image_surface_get_stride(surface), width, height);
 		}
 		cairo_surface_destroy(surface);
 	}
@@ -1240,8 +875,6 @@ unsigned char* btrcShimRasterizeText(const char* text, double pixelSize, bool bo
 	g_object_unref(context);
 	return pixels;
 }
-
-void btrcShimFreePixels(unsigned char* pixels) { free(pixels); }
 
 bool btrcShimSetClipboardText(const char* text) {
 	GdkDisplay* display = gdk_display_get_default();
@@ -1255,48 +888,15 @@ bool btrcShimHasClipboardText(void) {
 	return display != NULL && gdk_content_formats_contain_gtype(gdk_clipboard_get_formats(gdk_display_get_clipboard(display)), G_TYPE_STRING);
 }
 
-typedef struct ClipboardRead {
-	bool done;
-	bool abandoned;
-	char* text;
-} ClipboardRead;
-
 static void onClipboardText(GObject* source, GAsyncResult* result, gpointer data) {
-	ClipboardRead* read = data;
-	char* text = gdk_clipboard_read_text_finish(GDK_CLIPBOARD(source), result, NULL);
-	if (read->abandoned) {
-		g_free(text);
-		free(read);
-		return;
-	}
-	if (text != NULL) {
-		read->text = strdup(text);
-		g_free(text);
-	}
-	read->done = true;
+	finishClipboardRead(data, gdk_clipboard_read_text_finish(GDK_CLIPBOARD(source), result, NULL));
 }
 
-/* Reading the clipboard asks its owner, which may be another process: wait
- * for the answer for at most a second. */
-char* btrcShimGetClipboardText(void) {
-	GdkDisplay* display = gdk_display_get_default();
-	if (display == NULL) { return NULL; }
-	ClipboardRead* read = calloc(1, sizeof *read);
-	if (read == NULL) { return NULL; }
-	gint64 deadline = g_get_monotonic_time() + G_USEC_PER_SEC;
+static void nativeReadClipboard(GdkDisplay* display, ClipboardRead* read) {
 	gdk_clipboard_read_text_async(gdk_display_get_clipboard(display), NULL, onClipboardText, read);
-	while (!read->done && g_get_monotonic_time() < deadline) { btrcGtkTurn(); }
-	if (!read->done) {
-		/* The answer may still come: the callback frees the record then. */
-		read->abandoned = true;
-		return NULL;
-	}
-	char* text = read->text;
-	free(read);
-	return text;
 }
 
-void btrcShimFree(char* text) { free(text); }
+char* btrcShimGetClipboardText(void) { return readClipboardText(gdk_display_get_default()); }
 
 int btrcShimPollEvent(BtrcShimEvent* out) {
 	for (int turn = 0; turn < 64 && g_main_context_pending(NULL); turn++) { g_main_context_iteration(NULL, FALSE); }
@@ -1309,28 +909,11 @@ static gboolean onWaitElapsed(gpointer data) {
 	return G_SOURCE_REMOVE;
 }
 
-int btrcShimWaitEvent(BtrcShimEvent* out, int timeoutMilliseconds) {
-	if (btrcShimPollEvent(out)) { return 1; }
-	if (timeoutMilliseconds == 0) { return 0; }
-	gint64 deadline = timeoutMilliseconds < 0 ? -1 : g_get_monotonic_time() + (gint64)timeoutMilliseconds * 1000;
-	for (;;) {
-		int wait = btrcGtkRunPollers();
-		gint64 now = g_get_monotonic_time();
-		int left = deadline < 0 ? -1 : (int)((deadline - now + 999) / 1000);
-		if (deadline >= 0 && left <= 0) { return pop(out); }
-		if (wait >= 0 && (left < 0 || wait < left)) { left = wait; }
-		bool elapsed = false;
-		guint timer = left >= 0 ? g_timeout_add((guint)left, onWaitElapsed, &elapsed) : 0;
-		g_main_context_iteration(NULL, TRUE);
-		if (timer != 0 && !elapsed) { g_source_remove(timer); }
-		if (pop(out)) { return 1; }
-	}
-}
-
-bool btrcShimPushWake(void) {
-	BtrcShimEvent event = {0};
-	event.type = BTRC_SHIM_EVENT_USER;
-	return btrcGtkPush(&event, NULL);
+static void awaitContext(int milliseconds) {
+	bool elapsed = false;
+	guint timer = milliseconds >= 0 ? g_timeout_add((guint)milliseconds, onWaitElapsed, &elapsed) : 0;
+	g_main_context_iteration(NULL, TRUE);
+	if (timer != 0 && !elapsed) { g_source_remove(timer); }
 }
 
 bool btrcShimApplicationActivate(void) {
@@ -1369,28 +952,7 @@ int btrcShimAutomationDisplay(void) {
 unsigned long btrcShimAutomationSerial(void) { return arrivals; }
 
 int btrcShimAutomationAwait(unsigned long serial, int timeoutMilliseconds) {
-	gint64 deadline = g_get_monotonic_time() + (gint64)timeoutMilliseconds * 1000;
-	while (arrivals == serial && g_get_monotonic_time() < deadline) { btrcGtkTurn(); }
-	if (arrivals == serial) { return 0; }
-	/* One act of input is several events: wait until they stop arriving. */
-	unsigned long seen = arrivals;
-	gint64 quiet = g_get_monotonic_time() + 20000;
-	while (g_get_monotonic_time() < quiet) {
-		btrcGtkTurn();
-		if (arrivals != seen) {
-			seen = arrivals;
-			quiet = g_get_monotonic_time() + 20000;
-		}
-	}
-	return 1;
-}
-
-int btrcShimAutomationPointer(unsigned int window, double* x, double* y) {
-	BtrcShimWindow* candidate = btrcGtkWindowWithId(window);
-	if (candidate == NULL || x == NULL || y == NULL) { return 0; }
-	*x = candidate->pointerX;
-	*y = candidate->pointerY;
-	return candidate->pointerInside ? 1 : 0;
+	return awaitWindowInput(&arrivals, serial, timeoutMilliseconds, false);
 }
 
 int btrcShimAutomationWindows(void) { return (int)g_list_length(windows); }
@@ -1402,71 +964,21 @@ int btrcShimAutomationTextFocused(unsigned int window) {
 	return focus != NULL && (GTK_IS_TEXT(focus) || GTK_IS_TEXT_VIEW(focus) || gtk_widget_get_ancestor(focus, GTK_TYPE_ENTRY) != NULL) ? 1 : 0;
 }
 
-/* Queue input for the views BTRC draws. Native buttons handle their own
- * activation, just as they do when a user presses them. */
-static bool injected(void* context, const BtrcShimEvent* event, const char* text) {
-	(void)context;
-	return btrcGtkPush(event, text);
-}
-
-bool btrcShimInjectClick(unsigned int windowId, double x, double y, int button, int clickCount) {
-	BtrcShimWindow* window = btrcGtkWindowWithId(windowId);
-	if (window == NULL) { return false; }
-	if (btrcShimMapDriverButton(button) == 1u) {
-		btrcGtkCanvasSettle(window->content);
-		GtkWidget* hit = gtk_widget_pick(window->content, x, y, GTK_PICK_INSENSITIVE);
-		for (; hit != NULL && hit != window->content; hit = gtk_widget_get_parent(hit)) {
-			if (GTK_IS_BUTTON(hit)) {
-				if (gtk_widget_is_sensitive(hit)) { gtk_widget_activate(hit); }
-				return true;
-			}
+static bool nativeClickButton(BtrcShimWindow* window, double x, double y) {
+	btrcGtkCanvasSettle(window->content);
+	GtkWidget* hit = gtk_widget_pick(window->content, x, y, GTK_PICK_INSENSITIVE);
+	for (; hit != NULL && hit != window->content; hit = gtk_widget_get_parent(hit)) {
+		if (GTK_IS_BUTTON(hit)) {
+			if (gtk_widget_is_sensitive(hit)) { gtk_widget_activate(hit); }
+			return true;
 		}
 	}
-	return btrcShimEmitClickEvents(injected, NULL, windowId, x, y, button, clickCount);
+	return false;
 }
 
-bool btrcShimInjectDrag(unsigned int windowId, double fromX, double fromY, double toX, double toY, int steps) {
-	return btrcGtkWindowWithId(windowId) != NULL && btrcShimEmitDragEvents(injected, NULL, windowId, fromX, fromY, toX, toY, steps);
-}
-
-bool btrcShimInjectScroll(unsigned int windowId, double x, double y, double dx, double dy, bool momentum) {
-	return btrcGtkWindowWithId(windowId) != NULL && btrcShimEmitScrollEvents(injected, NULL, windowId, x, y, dx, dy, momentum);
-}
-
-bool btrcShimInjectTwoFingerSwipe(unsigned int windowId, double x, double y, double dx, double dy, int steps) {
-	return btrcGtkWindowWithId(windowId) != NULL && btrcShimEmitTwoFingerSwipeEvents(injected, NULL, windowId, x, y, dx, dy, steps, (double)btrcShimTicksNS() / 1e9);
-}
-
-bool btrcShimInjectPinch(unsigned int windowId, double x, double y, double magnification, int steps) {
-	return btrcGtkWindowWithId(windowId) != NULL && btrcShimEmitPinchEvents(injected, NULL, windowId, x, y, magnification, steps, (double)btrcShimTicksNS() / 1e9);
-}
-
-bool btrcShimInjectKey(unsigned int windowId, const char* keyName, const char* text, unsigned int keyModifiers) {
-	return btrcGtkWindowWithId(windowId) != NULL && btrcShimEmitKeyEvents(injected, NULL, windowId, keyName, text, keyModifiers);
-}
-
-/* The last picture BTRC showed, or opaque black, with the controls over it;
- * none for a window whose frames go to its GPU surface. */
-unsigned char* btrcShimCaptureWindowRgba(unsigned int windowId, int* outWidth, int* outHeight) {
-	if (outWidth == NULL || outHeight == NULL) { return NULL; }
-	*outWidth = 0;
-	*outHeight = 0;
-	BtrcShimWindow* window = btrcGtkWindowWithId(windowId);
-	/* What the GPU surface shows is the compositor's; a window that presents
-	 * there is captured by drawing a frame off screen (ShimWindow.render). */
-	if (window == NULL || (window->child != NULL && window->picture == NULL)) { return NULL; }
-	int width = btrcShimWindowPixelWidth(window);
-	int height = btrcShimWindowPixelHeight(window);
-	if (width <= 0 || height <= 0 || (size_t)width > SIZE_MAX / 4u / (size_t)height) { return NULL; }
-	size_t length = (size_t)width * (size_t)height * 4u;
-	unsigned char* rgba = calloc(1, length);
-	if (rgba == NULL) { return NULL; }
-	if (window->picture != NULL && window->pictureWidth == width && window->pictureHeight == height) { memcpy(rgba, window->picture, length); }
-	else {
-		for (size_t index = 3; index < length; index += 4u) { rgba[index] = 255u; }
-	}
-	(void)btrcShimWindowDrawControls(window, rgba, width, height);
-	*outWidth = width;
-	*outHeight = height;
-	return rgba;
+static unsigned char* nativeCopyPicture(BtrcShimWindow* window, int width, int height) {
+#ifdef GDK_WINDOWING_WAYLAND
+	if (window->child != NULL && window->picture == NULL) { return NULL; }
+#endif
+	return copyWindowPicture(window->picture, window->pictureWidth, window->pictureHeight, (size_t)window->pictureWidth * 4u, width, height);
 }

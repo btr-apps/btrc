@@ -228,7 +228,7 @@ int studioBypass(struct StudioReverbState* s, struct RealtimeReverbPlan plan) {
 int dormantTank(struct RealtimeReverbPlan room, struct RealtimeReverbPlan impulse, StudioReverbMotion motion) {
 	float storage[5632 + STUDIO_IR_SAMPLES] = {};
 	struct StudioReverbState s = {};
-	if (!StudioReverb.bind(&s, storage, 5632, 256, 128, 512, motion)) { return 1; }
+	if (!StudioReverb.bind(&s, storage, 5632 + STUDIO_IR_SAMPLES, 256, 128, 512, motion)) { return 1; }
 	s.impulseOffset = 5632;
 	room.diffusion = 0.0f;
 	room.depth = 0.0f;

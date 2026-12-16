@@ -1,0 +1,893 @@
+//! Portable coverage rasterizer for a validated Canvas2D list. Pixel storage
+//! is premultiplied while composing. Public buffers use straight alpha.
+
+@noThrow
+void* calloc(size_t count, size_t width);
+@noThrow
+void* realloc(void* storage, size_t bytes);
+@noThrow
+void free(void* storage);
+@noThrow
+void* memcpy(void* destination, const void* source, size_t bytes);
+@noThrow
+void* memset(void* destination, int value, size_t bytes);
+@noThrow
+bool isfinite(double value);
+@noThrow
+double sqrt(double value);
+@noThrow
+double ceil(double value);
+@noThrow
+double floor(double value);
+@noThrow
+double fmin(double left, double right);
+@noThrow
+double fmax(double left, double right);
+@noThrow
+float fabsf(float value);
+@noThrow
+double fabs(double value);
+@noThrow
+double hypot(double x, double y);
+@noThrow
+double cos(double value);
+@noThrow
+double sin(double value);
+@noThrow
+double acos(double value);
+
+enum RasterShapeKind { CANVAS_RECT, CANVAS_ROUNDED_RECT, CANVAS_PATH };
+enum RasterStep { CANVAS_MOVE, CANVAS_LINE, CANVAS_QUAD, CANVAS_CUBIC, CANVAS_CLOSE };
+enum RasterPaintKind { CANVAS_FILL_COLOR, CANVAS_FILL_LINEAR, CANVAS_FILL_RADIAL };
+
+struct RasterShape {
+	int kind;
+	double x;
+	double y;
+	double width;
+	double height;
+	double radius;
+	const double* steps;
+	int stepCount;
+};
+
+struct RasterStop {
+	double offset;
+	double color[4];
+};
+
+struct Level {
+	// Coordinates in points map to (a x + c y + e, b x + d y + f).
+	double m[6];
+	unsigned char* mask;
+	bool ownsMask;
+};
+
+struct Paint {
+	enum RasterPaintKind kind;
+	double color[4];
+	double geometry[4];
+	struct RasterStop stops[16];
+	int stopCount;
+};
+
+struct Figure {
+	int start;
+	bool closed;
+	bool drawn;
+};
+
+struct Outline {
+	double* points;
+	int count;
+	int capacity;
+	struct Figure* figures;
+	int figureCount;
+	int figureCapacity;
+};
+
+struct Box {
+	int left;
+	int top;
+	int right;
+	int bottom;
+};
+
+struct Raster {
+	unsigned char* pixels;
+	int width;
+	int height;
+	size_t stride;
+	// Signed area each edge adds to its pixel and the one after it.
+	float* area;
+	// The shape's pixel coverage is zero outside the current box.
+	unsigned char* cover;
+	int left;
+	int top;
+	int right;
+	int bottom;
+	struct Level levels[65];
+	int depth;
+	struct Paint fill;
+	double strokeColor[4];
+	double strokeWidth;
+	struct Outline outline;
+	const void* text;
+	bool failed;
+};
+
+/* Anything that is not a number counts as low, so the result is always safe to cast. */
+@noThrow
+double clampTo(double value, double low, double high) { return !(value >= low) ? low : value > high ? high : value; }
+
+@noThrow
+struct Level* level(struct Raster* raster) { return &raster->levels[raster->depth]; }
+
+@noThrow
+void apply(const double* m, double x, double y, double* outX, double* outY) {
+	*outX = m[0] * x + m[2] * y + m[4];
+	*outY = m[1] * x + m[3] * y + m[5];
+}
+
+@noThrow
+bool invert(const double* m, double* inverse) {
+	double determinant = m[0] * m[3] - m[1] * m[2];
+	if (!isfinite(determinant) || determinant == 0.0) { return false; }
+	inverse[0] = m[3] / determinant;
+	inverse[1] = -m[1] / determinant;
+	inverse[2] = -m[2] / determinant;
+	inverse[3] = m[0] / determinant;
+	inverse[4] = -(inverse[0] * m[4] + inverse[2] * m[5]);
+	inverse[5] = -(inverse[1] * m[4] + inverse[3] * m[5]);
+	for (int index = 0; index < 6; ++index) { if (!isfinite(inverse[index])) { return false; } }
+	return true;
+}
+
+/* The most a transform stretches any length. */
+@noThrow
+double stretch(const double* m) { return sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2] + m[3] * m[3]); }
+
+/* One edge of a figure, in pixels, added to the area buffer. */
+@noThrow
+void edge(struct Raster* raster, double x0, double y0, double x1, double y1) {
+	if (y0 == y1) { return; }
+	double direction = 1.0;
+	if (y0 > y1) {
+		double x = x0;
+		double y = y0;
+		x0 = x1; y0 = y1; x1 = x; y1 = y;
+		direction = -1.0;
+	}
+	if (y1 <= 0.0 || y0 >= (double)raster->height) { return; }
+	double slope = (x1 - x0) / (y1 - y0);
+	double x = x0;
+	if (y0 < 0.0) { x -= y0 * slope; y0 = 0.0; }
+	if (y1 > (double)raster->height) { y1 = (double)raster->height; }
+	double limit = (double)raster->width;
+	int last = (int)ceil(y1);
+	for (int y = (int)y0; y < last; ++y) {
+		float* row = raster->area + (size_t)y * raster->stride;
+		double rows = fmin((double)y + 1.0, y1) - fmax((double)y, y0);
+		double next = x + slope * rows;
+		double signedRows = rows * direction;
+		/* An edge beyond a side still decides what is inside the surface. */
+		double low = clampTo(fmin(x, next), 0.0, limit);
+		double high = clampTo(fmax(x, next), 0.0, limit);
+		double lowFloor = floor(low);
+		double highCeil = ceil(high);
+		int first = (int)lowFloor;
+		int end = (int)highCeil;
+		if (end <= first + 1) {
+			double middle = 0.5 * (low + high) - lowFloor;
+			row[first] += (float)(signedRows - signedRows * middle);
+			row[first + 1] += (float)(signedRows * middle);
+		} else {
+			double run = 1.0 / (high - low);
+			double lead = low - lowFloor;
+			double head = 0.5 * run * (1.0 - lead) * (1.0 - lead);
+			double trail = high - highCeil + 1.0;
+			double tail = 0.5 * run * trail * trail;
+			row[first] += (float)(signedRows * head);
+			if (end == first + 2) {
+				row[first + 1] += (float)(signedRows * (1.0 - head - tail));
+			} else {
+				double second = run * (1.5 - lead);
+				row[first + 1] += (float)(signedRows * (second - head));
+				for (int column = first + 2; column < end - 1; ++column) { row[column] += (float)(signedRows * run); }
+				double before = second + (double)(end - first - 3) * run;
+				row[end - 1] += (float)(signedRows * (1.0 - before - tail));
+			}
+			row[end] += (float)(signedRows * tail);
+		}
+		x = next;
+	}
+}
+
+/* The pixel box clipped to the surface. An empty row span has no coverage. */
+@noThrow
+bool boxOf(const struct Raster* raster, const double* points, int count, struct Box* box) {
+	if (count == 0) { return false; }
+	double minX = points[0];
+	double maxX = points[0];
+	double minY = points[1];
+	double maxY = points[1];
+	for (int index = 0; index < count; ++index) {
+		double x = points[index * 2];
+		double y = points[index * 2 + 1];
+		if (!isfinite(x) || !isfinite(y)) { return false; }
+		if (x < minX) { minX = x; }
+		if (x > maxX) { maxX = x; }
+		if (y < minY) { minY = y; }
+		if (y > maxY) { maxY = y; }
+	}
+	box->left = (int)floor(clampTo(minX, 0.0, (double)raster->width));
+	box->right = (int)ceil(clampTo(maxX, 0.0, (double)raster->width));
+	box->top = (int)floor(clampTo(minY, 0.0, (double)raster->height));
+	box->bottom = (int)ceil(clampTo(maxY, 0.0, (double)raster->height));
+	return box->top < box->bottom;
+}
+
+/* Turn the area buffer inside a box into coverage, keep the larger of it and
+ * what the shape already covers, and leave the area buffer clean. */
+@noThrow
+void settle(struct Raster* raster, struct Box box) {
+	size_t clearFrom = (size_t)box.left;
+	size_t clearTo = (size_t)box.right + (size_t)2;
+	for (int y = box.top; y < box.bottom; ++y) {
+		float* row = raster->area + (size_t)y * raster->stride;
+		unsigned char* cover = raster->cover + (size_t)y * (size_t)raster->width;
+		float sum = 0.0f;
+		for (int x = box.left; x < box.right; ++x) {
+			sum += row[x];
+			float inside = fabsf(sum);
+			unsigned char value = (unsigned char)((inside > 1.0f ? 1.0f : inside) * 255.0f + 0.5f);
+			if (value > cover[x]) { cover[x] = value; }
+		}
+		memset(row + clearFrom, 0, (clearTo - clearFrom) * sizeof(float));
+	}
+	if (box.left >= box.right) { return; }
+	if (raster->left >= raster->right) {
+		raster->left = box.left; raster->top = box.top; raster->right = box.right; raster->bottom = box.bottom;
+		return;
+	}
+	if (box.left < raster->left) { raster->left = box.left; }
+	if (box.top < raster->top) { raster->top = box.top; }
+	if (box.right > raster->right) { raster->right = box.right; }
+	if (box.bottom > raster->bottom) { raster->bottom = box.bottom; }
+}
+
+/* Forget the shape's coverage once it has been used. */
+@noThrow
+void wipe(struct Raster* raster) {
+	for (int y = raster->top; y < raster->bottom && raster->left < raster->right; ++y) {
+		memset(raster->cover + (size_t)y * (size_t)raster->width + (size_t)raster->left, 0, (size_t)(raster->right - raster->left));
+	}
+	raster->left = 0;
+	raster->top = 0;
+	raster->right = 0;
+	raster->bottom = 0;
+}
+
+/* Cover one closed figure given in the drawing's coordinates. */
+@noThrow
+void piece(struct Raster* raster, const double* points, int count) {
+	/* Zeroed: GCC at -O2 cannot see that boxOf reads only the `count` points written below. */
+	double pixels[360] = {};
+	if (count < 1 || count > 180) { return; }
+	const double* m = level(raster)->m;
+	for (int index = 0; index < count; ++index) { apply(m, points[index * 2], points[index * 2 + 1], &pixels[index * 2], &pixels[index * 2 + 1]); }
+	struct Box box;
+	if (!boxOf(raster, pixels, count, &box)) { return; }
+	for (int index = 0; index < count; ++index) {
+		int next = index + 1 < count ? index + 1 : 0;
+		edge(raster, pixels[index * 2], pixels[index * 2 + 1], pixels[next * 2], pixels[next * 2 + 1]);
+	}
+	settle(raster, box);
+}
+
+// Grow points and figures independently. A figure owns its flags and start
+// together so an allocation failure cannot leave parallel arrays out of sync.
+@noThrow
+bool addPoint(struct Raster* raster, double x, double y) {
+	struct Outline* outline = &raster->outline;
+	if (outline->count == outline->capacity) {
+		if (outline->capacity > 0x1fffffff) { raster->failed = true; return false; }
+		int capacity = outline->capacity != 0 ? outline->capacity * 2 : 256;
+		unsigned long long bytes = (unsigned long long)capacity * 2ULL * (unsigned long long)sizeof(double);
+		if ((unsigned long long)(size_t)bytes != bytes) { raster->failed = true; return false; }
+		double* grown = (double*)realloc(outline->points, (size_t)bytes);
+		if (grown == null) { raster->failed = true; return false; }
+		outline->points = grown;
+		outline->capacity = capacity;
+	}
+	outline->points[outline->count * 2] = x;
+	outline->points[outline->count * 2 + 1] = y;
+	outline->count++;
+	return true;
+}
+
+@noThrow
+bool addFigure(struct Raster* raster) {
+	struct Outline* outline = &raster->outline;
+	if (outline->figureCount == outline->figureCapacity) {
+		if (outline->figureCapacity > 0x1fffffff) { raster->failed = true; return false; }
+		int capacity = outline->figureCapacity != 0 ? outline->figureCapacity * 2 : 16;
+		unsigned long long bytes = (unsigned long long)capacity * (unsigned long long)sizeof(struct Figure);
+		if ((unsigned long long)(size_t)bytes != bytes) { raster->failed = true; return false; }
+		struct Figure* grown = (struct Figure*)realloc(outline->figures, (size_t)bytes);
+		if (grown == null) { raster->failed = true; return false; }
+		outline->figures = grown;
+		outline->figureCapacity = capacity;
+	}
+	struct Figure* figure = outline->figures + outline->figureCount;
+	figure->start = outline->count;
+	figure->closed = false;
+	figure->drawn = false;
+	outline->figureCount++;
+	return true;
+}
+
+@noThrow
+int pieces(double bend, double tolerance) {
+	double count = ceil(sqrt(bend / tolerance));
+	return count < 1.0 ? 1 : count > (double)512 ? 512 : (int)count;
+}
+
+@noThrow
+void addCubic(struct Raster* raster, const double* from, const double* c, double tolerance) {
+	double bendA = hypot(from[0] - 2.0 * c[0] + c[2], from[1] - 2.0 * c[1] + c[3]);
+	double bendB = hypot(c[0] - 2.0 * c[2] + c[4], c[1] - 2.0 * c[3] + c[5]);
+	int count = pieces(0.75 * fmax(bendA, bendB), tolerance);
+	for (int index = 1; index <= count; ++index) {
+		double t = (double)index / (double)count;
+		double s = 1.0 - t;
+		double w0 = s * s * s;
+		double w1 = 3.0 * s * s * t;
+		double w2 = 3.0 * s * t * t;
+		double w3 = t * t * t;
+		if (!addPoint(raster, w0 * from[0] + w1 * c[0] + w2 * c[2] + w3 * c[4], w0 * from[1] + w1 * c[1] + w2 * c[3] + w3 * c[5])) { return; }
+	}
+}
+
+/* Flatten a shape into figures of straight lines, in the drawing's coordinates. */
+@noThrow
+void trace(struct Raster* raster, const struct RasterShape* shape) {
+	struct Outline* outline = &raster->outline;
+	outline->count = 0;
+	outline->figureCount = 0;
+	// Flatten to one tenth of a pixel in device coordinates.
+	double tolerance = 0.1 / fmax(stretch(level(raster)->m), 1.0e-12);
+	double x = shape->x;
+	double y = shape->y;
+	double w = shape->width;
+	double h = shape->height;
+	double r = shape->radius;
+	if (shape->kind == CANVAS_RECT) {
+		if (!addFigure(raster)) { return; }
+		outline->figures[0].closed = true;
+		outline->figures[0].drawn = true;
+		if (addPoint(raster, x, y) && addPoint(raster, x + w, y) && addPoint(raster, x + w, y + h)) { addPoint(raster, x, y + h); }
+		return;
+	}
+	if (shape->kind == CANVAS_ROUNDED_RECT) {
+		if (!addFigure(raster)) { return; }
+		outline->figures[0].closed = true;
+		outline->figures[0].drawn = true;
+		// Quarter-circle tangent distance.
+		double k = r * 0.5522847498307936;
+		double corners[32] = {
+			x + w - r, y, x + w - r + k, y, x + w, y + r - k, x + w, y + r,
+			x + w, y + h - r, x + w, y + h - r + k, x + w - r + k, y + h, x + w - r, y + h,
+			x + r, y + h, x + r - k, y + h, x, y + h - r + k, x, y + h - r,
+			x, y + r, x, y + r - k, x + r - k, y, x + r, y,
+		};
+		for (int corner = 0; corner < 4; ++corner) {
+			const double* arc = corners + corner * 8;
+			if (!addPoint(raster, arc[0], arc[1])) { return; }
+			addCubic(raster, arc, arc + 2, tolerance);
+			if (raster->failed) { return; }
+		}
+		return;
+	}
+	const double* s = shape->steps;
+	double current[2] = {0.0, 0.0};
+	int figure = 0;
+	for (int at = 0; at < shape->stepCount && !raster->failed;) {
+		int code = (int)s[at];
+		/* A checked path starts with a move, so there is always a figure below. */
+		if (code == CANVAS_MOVE || outline->figures[figure].closed) {
+			if (code == CANVAS_CLOSE) { at += 1; continue; }
+			/* A step after a close carries on from the closed figure's start. */
+			double startX = code == CANVAS_MOVE ? s[at + 1] : outline->points[outline->figures[figure].start * 2];
+			double startY = code == CANVAS_MOVE ? s[at + 2] : outline->points[outline->figures[figure].start * 2 + 1];
+			if (!addFigure(raster) || !addPoint(raster, startX, startY)) { return; }
+			figure = outline->figureCount - 1;
+			current[0] = startX;
+			current[1] = startY;
+			if (code == CANVAS_MOVE) { at += 3; continue; }
+		}
+		if (code == CANVAS_LINE) {
+			addPoint(raster, s[at + 1], s[at + 2]);
+			current[0] = s[at + 1]; current[1] = s[at + 2];
+			at += 3;
+		} else if (code == CANVAS_QUAD) {
+			int count = pieces(hypot(current[0] - 2.0 * s[at + 1] + s[at + 3], current[1] - 2.0 * s[at + 2] + s[at + 4]) / 4.0, tolerance);
+			for (int index = 1; index <= count; ++index) {
+				double t = (double)index / (double)count;
+				double u = 1.0 - t;
+				if (!addPoint(raster, u * u * current[0] + 2.0 * u * t * s[at + 1] + t * t * s[at + 3], u * u * current[1] + 2.0 * u * t * s[at + 2] + t * t * s[at + 4])) { return; }
+			}
+			current[0] = s[at + 3]; current[1] = s[at + 4];
+			at += 5;
+		} else if (code == CANVAS_CUBIC) {
+			addCubic(raster, current, s + at + 1, tolerance);
+			current[0] = s[at + 5]; current[1] = s[at + 6];
+			at += 7;
+		} else {
+			outline->figures[figure].closed = true;
+			at += 1;
+		}
+		outline->figures[figure].drawn = true;
+	}
+}
+
+@noThrow
+int figureEnd(const struct Outline* outline, int figure) { return figure + 1 < outline->figureCount ? outline->figures[figure + 1].start : outline->count; }
+
+/* Cover the inside of the traced outline: every figure closes itself. */
+@noThrow
+void coverFill(struct Raster* raster) {
+	struct Outline* outline = &raster->outline;
+	if (raster->failed || outline->count == 0) { return; }
+	const double* m = level(raster)->m;
+	for (int index = 0; index < outline->count; ++index) {
+		double* point = outline->points + index * 2;
+		apply(m, point[0], point[1], &point[0], &point[1]);
+	}
+	struct Box box;
+	if (!boxOf(raster, outline->points, outline->count, &box)) { return; }
+	for (int figure = 0; figure < outline->figureCount; ++figure) {
+		int start = outline->figures[figure].start;
+		int end = figureEnd(outline, figure);
+		for (int index = start; index < end; ++index) {
+			int next = index + 1 < end ? index + 1 : start;
+			edge(raster, outline->points[index * 2], outline->points[index * 2 + 1], outline->points[next * 2], outline->points[next * 2 + 1]);
+		}
+	}
+	settle(raster, box);
+}
+
+@noThrow
+void disc(struct Raster* raster, double x, double y, double radius, int sides) {
+	double points[360];
+	for (int index = 0; index < sides; ++index) {
+		double angle = 2.0 * 3.14159265358979323846 * (double)index / (double)sides;
+		points[index * 2] = x + radius * cos(angle);
+		points[index * 2 + 1] = y + radius * sin(angle);
+	}
+	piece(raster, points, sides);
+}
+
+/* Cover a stroke of the traced outline: a quadrilateral along each segment
+ * and a disc wherever two meet at an angle or the line ends. */
+@noThrow
+void coverStroke(struct Raster* raster) {
+	struct Outline* outline = &raster->outline;
+	if (raster->failed) { return; }
+	double halfWidth = raster->strokeWidth / 2.0;
+	double pixels = halfWidth * stretch(level(raster)->m);
+	if (!(pixels > 0.0) || !isfinite(pixels)) { return; }
+	int sides = 8;
+	if (pixels > 0.1) {
+		double wanted = ceil(3.14159265358979323846 / acos(1.0 - 0.1 / pixels));
+		sides = wanted < 8.0 ? 8 : wanted > (double)180 ? 180 : (int)wanted;
+	}
+	for (int figure = 0; figure < outline->figureCount; ++figure) {
+		if (!outline->figures[figure].drawn) { continue; }
+		int start = outline->figures[figure].start;
+		int count = figureEnd(outline, figure) - start;
+		const double* points = outline->points + start * 2;
+		bool closed = outline->figures[figure].closed;
+		int segments = closed ? count : count - 1;
+		double lastX = 0.0;
+		double lastY = 0.0;
+		bool hasLast = false;
+		for (int index = 0; index < segments; ++index) {
+			const double* from = points + index * 2;
+			const double* to = points + (index + 1 == count ? 0 : index + 1) * 2;
+			double dx = to[0] - from[0];
+			double dy = to[1] - from[1];
+			double length = hypot(dx, dy);
+			if (!(length > 0.0)) { continue; }
+			dx /= length; dy /= length;
+			double quad[8] = {
+				from[0] - dy * halfWidth, from[1] + dx * halfWidth, to[0] - dy * halfWidth, to[1] + dx * halfWidth,
+				to[0] + dy * halfWidth, to[1] - dx * halfWidth, from[0] + dy * halfWidth, from[1] - dx * halfWidth,
+			};
+			piece(raster, quad, 4);
+			/* A join too slight to leave a gap a pixel could show needs no disc. */
+			bool turns = !hasLast || fabs(lastX * dy - lastY * dx) * pixels > 0.02 || lastX * dx + lastY * dy < 0.0;
+			if (turns) { disc(raster, from[0], from[1], halfWidth, sides); }
+			lastX = dx; lastY = dy;
+			hasLast = true;
+		}
+		/* The far end, and a figure with no length at all: round ends make it a dot. */
+		const double* end = points + (closed ? 0 : (count - 1) * 2);
+		disc(raster, end[0], end[1], halfWidth, sides);
+	}
+}
+
+@noThrow
+void colorAt(const struct Paint* paint, const double* inverse, int x, int y, double* color) {
+	if (paint->kind == CANVAS_FILL_COLOR) { memcpy(color, paint->color, (size_t)4 * sizeof(double)); return; }
+	double px;
+	double py;
+	double t;
+	apply(inverse, (double)x + 0.5, (double)y + 0.5, &px, &py);
+	const double* g = paint->geometry;
+	if (paint->kind == CANVAS_FILL_RADIAL) {
+		t = hypot(px - g[0], py - g[1]) / g[2];
+	} else {
+		double dx = g[2] - g[0];
+		double dy = g[3] - g[1];
+		double squared = dx * dx + dy * dy;
+		t = squared > 0.0 ? ((px - g[0]) * dx + (py - g[1]) * dy) / squared : 1.0;
+	}
+	const struct RasterStop* stops = paint->stops;
+	int last = paint->stopCount - 1;
+	const struct RasterStop* low = stops + last;
+	const struct RasterStop* high = low;
+	double mix = 0.0;
+	if (!(t > stops[0].offset)) { low = stops; high = stops; }
+	else if (t < stops[last].offset) {
+		int index = 0;
+		while (index + 1 < last && stops[index + 1].offset <= t) { ++index; }
+		low = &stops[index];
+		high = &stops[index + 1];
+		mix = high->offset > low->offset ? (t - low->offset) / (high->offset - low->offset) : 1.0;
+	}
+	for (int channel = 0; channel < 4; channel++) {
+		color[channel] = (low->color[channel] + (high->color[channel] - low->color[channel]) * mix) / 255.0;
+	}
+}
+
+/* Source over, into a premultiplied pixel. `amount` is coverage from 0 to 1. */
+@noThrow
+void blend(unsigned char* pixel, const double* color, double amount) {
+	double alpha = color[3] * amount;
+	if (!(alpha > 0.0)) { return; }
+	double remaining = 1.0 - alpha;
+	for (int channel = 0; channel < 3; ++channel) { pixel[channel] = (unsigned char)(color[channel] * alpha * 255.0 + (double)pixel[channel] * remaining + 0.5); }
+	pixel[3] = (unsigned char)(alpha * 255.0 + (double)pixel[3] * remaining + 0.5);
+}
+
+@noThrow
+unsigned int coveredAt(const struct Raster* raster, const unsigned char* mask, size_t index) {
+	unsigned int area = raster->cover[index];
+	return mask == null ? area : (area * (unsigned int)mask[index] + 127U) / 255U;
+}
+
+/* struct Paint the covered pixels and forget the coverage. */
+@noThrow
+void pour(struct Raster* raster, const struct Paint* paint) {
+	double inverse[6] = {};
+	const unsigned char* mask = level(raster)->mask;
+	if (raster->left < raster->right && (paint->kind == CANVAS_FILL_COLOR || invert(level(raster)->m, inverse))) {
+		for (int y = raster->top; y < raster->bottom; ++y) {
+			size_t row = (size_t)y * (size_t)raster->width;
+			for (int x = raster->left; x < raster->right; ++x) {
+				unsigned int covered = coveredAt(raster, mask, row + (size_t)x);
+				if (covered == 0U) { continue; }
+				double color[4];
+				colorAt(paint, inverse, x, y, color);
+				blend(raster->pixels + (row + (size_t)x) * (size_t)4, color, (double)covered / 255.0);
+			}
+		}
+	}
+	wipe(raster);
+}
+
+@noThrow
+void save(void* context) {
+	struct Raster* raster = (struct Raster*)context;
+	raster->levels[raster->depth + 1] = raster->levels[raster->depth];
+	++raster->depth;
+	level(raster)->ownsMask = false;
+}
+
+@noThrow
+void restore(void* context) {
+	struct Raster* raster = (struct Raster*)context;
+	if (level(raster)->ownsMask) { free(level(raster)->mask); }
+	--raster->depth;
+}
+
+@noThrow
+void transform(void* context, const double* t) {
+	double* m = level((struct Raster*)context)->m;
+	double next[6] = {
+		m[0] * t[0] + m[2] * t[1], m[1] * t[0] + m[3] * t[1],
+		m[0] * t[2] + m[2] * t[3], m[1] * t[2] + m[3] * t[3],
+		m[0] * t[4] + m[2] * t[5] + m[4], m[1] * t[4] + m[3] * t[5] + m[5],
+	};
+	memcpy(m, next, sizeof(next));
+}
+
+@noThrow
+void clip(void* context, const struct RasterShape* shape) {
+	struct Raster* raster = (struct Raster*)context;
+	trace(raster, shape);
+	coverFill(raster);
+	if (raster->failed) { wipe(raster); return; }
+	size_t size = (size_t)raster->width * (size_t)raster->height;
+	unsigned char* mask = (unsigned char*)calloc(size, (size_t)1);
+	if (mask == null) { raster->failed = true; wipe(raster); return; }
+	struct Level* current = level(raster);
+	for (int y = raster->top; y < raster->bottom; ++y) {
+		size_t row = (size_t)y * (size_t)raster->width;
+		for (int x = raster->left; x < raster->right; ++x) {
+			mask[row + (size_t)x] = (unsigned char)coveredAt(raster, current->mask, row + (size_t)x);
+		}
+	}
+	if (current->ownsMask) { free(current->mask); }
+	current->mask = mask;
+	current->ownsMask = true;
+	wipe(raster);
+}
+
+@noThrow
+void unit(const double* rgba, double* color) {
+	for (int channel = 0; channel < 4; ++channel) { color[channel] = rgba[channel] / 255.0; }
+}
+
+@noThrow
+void fillColor(void* context, const double* rgba) {
+	struct Raster* raster = (struct Raster*)context;
+	raster->fill.kind = CANVAS_FILL_COLOR;
+	unit(rgba, raster->fill.color);
+}
+
+@noThrow
+void rasterGradient(void* context, bool radial, const double* geometry, const void* stops, int count) {
+	struct Raster* raster = (struct Raster*)context;
+	struct Paint* paint = &raster->fill;
+	paint->kind = radial ? CANVAS_FILL_RADIAL : CANVAS_FILL_LINEAR;
+	memcpy(paint->geometry, geometry, (radial ? (size_t)3 : (size_t)4) * sizeof(double));
+	// The painter ABI checks the five-double layout at compile time.
+	memcpy(paint->stops, stops, (size_t)count * sizeof(struct RasterStop));
+	paint->stopCount = count;
+}
+
+@noThrow
+void strokeColor(void* context, const double* rgba) { unit(rgba, ((struct Raster*)context)->strokeColor); }
+
+@noThrow
+void strokeWidth(void* context, double width) { ((struct Raster*)context)->strokeWidth = width; }
+
+@noThrow
+void fill(void* context, const struct RasterShape* shape) {
+	struct Raster* raster = (struct Raster*)context;
+	trace(raster, shape);
+	coverFill(raster);
+	pour(raster, &raster->fill);
+}
+
+@noThrow
+void stroke(void* context, const struct RasterShape* shape) {
+	struct Raster* raster = (struct Raster*)context;
+	trace(raster, shape);
+	coverStroke(raster);
+	struct Paint paint = {};
+	paint.kind = CANVAS_FILL_COLOR;
+	memcpy(paint.color, raster->strokeColor, sizeof(paint.color));
+	pour(raster, &paint);
+}
+
+/* Cover a rectangle of the drawing's coordinates, for what is then sampled into it. */
+@noThrow
+void coverBox(struct Raster* raster, double x, double y, double width, double height) {
+	double corners[8] = {x, y, x + width, y, x + width, y + height, x, y + height};
+	piece(raster, corners, 4);
+}
+
+struct RasterImage {
+	const unsigned char* pixels;
+	int width;
+	int height;
+	bool color;
+};
+
+struct RasterGlyphs {
+	struct RasterImage image;
+	int left;
+	int top;
+	double ascent;
+	const unsigned char* overlay;
+};
+
+// Bilinear filtering of premultiplied samples. Outside a glyph the coverage
+// is zero. Images clamp to edge pixel centres before sampling.
+@noThrow
+double sampleBitmap(const struct RasterImage* image, double u, double v, double* color) {
+	double left = floor(u);
+	double top = floor(v);
+	double fx = u - left;
+	double fy = v - top;
+	double coverage = 0.0;
+	double sum[3] = {};
+	for (int j = 0; j < 2; j++) {
+		double row = top + (double)j;
+		if (!(row >= 0.0 && row < (double)image->height)) { continue; }
+		for (int i = 0; i < 2; i++) {
+			double column = left + (double)i;
+			if (!(column >= 0.0 && column < (double)image->width)) { continue; }
+			size_t at = (size_t)row * (size_t)image->width + (size_t)column;
+			double weight = (i != 0 ? fx : 1.0 - fx) * (j != 0 ? fy : 1.0 - fy);
+			if (!image->color) {
+				coverage += (double)image->pixels[at] / 255.0 * weight;
+				continue;
+			}
+			const unsigned char* source = image->pixels + at * (size_t)4;
+			double alpha = (double)source[3] / 255.0 * weight;
+			for (int channel = 0; channel < 3; channel++) {
+				sum[channel] += (double)source[channel] / 255.0 * alpha;
+			}
+			coverage += alpha;
+		}
+	}
+	if (image->color && coverage > 0.0) {
+		for (int channel = 0; channel < 3; channel++) { color[channel] = sum[channel] / coverage; }
+	}
+	return coverage;
+}
+
+@noThrow
+void rasterImage(void* context, const struct RasterImage* source, double x, double y, double width, double height) {
+	struct Raster* raster = (struct Raster*)context;
+	double inverse[6];
+	coverBox(raster, x, y, width, height);
+	const unsigned char* mask = level(raster)->mask;
+	if (raster->left < raster->right && invert(level(raster)->m, inverse)) {
+		for (int py = raster->top; py < raster->bottom; ++py) {
+			size_t row = (size_t)py * (size_t)raster->width;
+			for (int px = raster->left; px < raster->right; ++px) {
+				unsigned int covered = coveredAt(raster, mask, row + (size_t)px);
+				if (covered == 0U) { continue; }
+				double ux;
+				double uy;
+				double color[4] = {};
+				apply(inverse, (double)px + 0.5, (double)py + 0.5, &ux, &uy);
+				double u = clampTo((ux - x) / width * (double)source->width - 0.5, 0.0, (double)(source->width - 1));
+				double v = clampTo((uy - y) / height * (double)source->height - 0.5, 0.0, (double)(source->height - 1));
+				color[3] = sampleBitmap(source, u, v, color);
+				blend(raster->pixels + (row + (size_t)px) * (size_t)4, color, (double)covered / 255.0);
+			}
+		}
+	}
+	wipe(raster);
+}
+
+@noThrow
+double rasterTextDensity(void* context, double size) {
+	const double* m = level((struct Raster*)context)->m;
+	/* Rasterize at the size the line has on the surface, so an upright line needs no resampling. */
+	double density = sqrt(fabs(m[0] * m[3] - m[1] * m[2]));
+	if (!(density > 0.0) || !isfinite(density) || size * density > 4096.0) { return 0.0; }
+	return density;
+}
+
+@noThrow
+void drawGlyphs(void* context, double x, double y, double density, const struct RasterGlyphs* glyphs) {
+	struct Raster* raster = (struct Raster*)context;
+	const double* m = level(raster)->m;
+	struct RasterImage layer = glyphs->image;
+	if (layer.pixels == null || layer.width <= 0 || layer.height <= 0) { return; }
+	/* Bitmap pixel (i, j) covers the drawing's square from origin + (i, j) / density. */
+	double originX = x + (double)glyphs->left / density;
+	double originY = y + glyphs->ascent + (double)glyphs->top / density;
+	double toPixels[6] = {m[0] / density, m[1] / density, m[2] / density, m[3] / density, 0.0, 0.0};
+	apply(m, originX, originY, &toPixels[4], &toPixels[5]);
+	bool upright = fabs(toPixels[0] - 1.0) < 1.0e-6 && fabs(toPixels[3] - 1.0) < 1.0e-6 && fabs(toPixels[1]) < 1.0e-6 && fabs(toPixels[2]) < 1.0e-6;
+	if (upright) {
+		/* Keep the engine's own pixels: put the bitmap on the pixel grid. */
+		toPixels[0] = 1.0; toPixels[3] = 1.0;
+		toPixels[1] = 0.0; toPixels[2] = 0.0;
+		toPixels[4] = floor(toPixels[4] + 0.5);
+		toPixels[5] = floor(toPixels[5] + 0.5);
+	}
+	double corners[8];
+	double fromPixels[6];
+	double paintInverse[6] = {};
+	apply(toPixels, -1.0, -1.0, &corners[0], &corners[1]);
+	apply(toPixels, (double)layer.width + 1.0, -1.0, &corners[2], &corners[3]);
+	apply(toPixels, (double)layer.width + 1.0, (double)layer.height + 1.0, &corners[4], &corners[5]);
+	apply(toPixels, -1.0, (double)layer.height + 1.0, &corners[6], &corners[7]);
+	struct Box box;
+	bool solid = raster->fill.kind == CANVAS_FILL_COLOR;
+	if (boxOf(raster, corners, 4, &box) && box.left < box.right && invert(toPixels, fromPixels) && (solid || invert(m, paintInverse))) {
+		const unsigned char* mask = level(raster)->mask;
+		/* A coverage layer, then any color glyphs over it. */
+		for (int pass = 0; pass < 2; ++pass) {
+			if (pass == 1) {
+				if (glyphs->overlay == null || layer.color) { break; }
+				layer.pixels = glyphs->overlay;
+				layer.color = true;
+			}
+			for (int py = box.top; py < box.bottom; ++py) {
+				size_t row = (size_t)py * (size_t)raster->width;
+				for (int px = box.left; px < box.right; ++px) {
+					double u;
+					double v;
+					double color[4];
+					apply(fromPixels, (double)px + 0.5, (double)py + 0.5, &u, &v);
+					colorAt(&raster->fill, paintInverse, px, py, color);
+					double coverage = sampleBitmap(&layer, u - 0.5, v - 0.5, color);
+					if (mask != null) { coverage *= (double)mask[row + (size_t)px] / 255.0; }
+					blend(raster->pixels + (row + (size_t)px) * (size_t)4, color, coverage);
+				}
+			}
+		}
+	}
+}
+
+@noThrow
+struct Raster* rasterBegin(unsigned char* rgba, int width, int height, double scale, const void* source) {
+	if (rgba == null || width <= 0 || height <= 0 || width > 32768 || height > 32768 || !(scale > 0.0) || !isfinite(scale)) {
+		return null;
+	}
+	size_t count = (size_t)width * (size_t)height;
+	unsigned long long bytes = (unsigned long long)count * 4ULL;
+	if ((unsigned long long)(size_t)bytes != bytes) { return null; }
+	memset(rgba, 0, (size_t)bytes);
+	struct Raster* raster = (struct Raster*)calloc((size_t)1, sizeof(struct Raster));
+	if (raster == null) { return null; }
+	raster->pixels = rgba;
+	raster->width = width;
+	raster->height = height;
+	raster->stride = (size_t)width + (size_t)2;
+	raster->area = (float*)calloc(raster->stride * (size_t)height, sizeof(float));
+	raster->cover = (unsigned char*)calloc(count, (size_t)1);
+	raster->text = source;
+	raster->levels[0].m[0] = scale;
+	raster->levels[0].m[3] = scale;
+	raster->fill.kind = CANVAS_FILL_COLOR;
+	raster->fill.color[3] = 1.0;
+	raster->strokeColor[3] = 1.0;
+	raster->strokeWidth = 1.0;
+	raster->failed = raster->area == null || raster->cover == null;
+	return raster;
+}
+
+@noThrow
+bool rasterEnd(struct Raster* raster) {
+	unsigned char* rgba = raster->pixels;
+	size_t count = (size_t)raster->width * (size_t)raster->height;
+	if (raster->levels[0].ownsMask) { free(raster->levels[0].mask); }
+	bool drawn = !raster->failed;
+	free(raster->outline.points);
+	free(raster->outline.figures);
+	free(raster->area);
+	free(raster->cover);
+	free(raster);
+	if (!drawn) { memset(rgba, 0, count * (size_t)4); return false; }
+	/* The surface was composed premultiplied; hand it back straight. */
+	for (size_t index = 0; index < count; ++index) {
+		unsigned char* pixel = rgba + index * (size_t)4;
+		unsigned int alpha = pixel[3];
+		if (alpha == 255U) { continue; }
+		if (alpha == 0U) {
+			pixel[0] = 0;
+			pixel[1] = 0;
+			pixel[2] = 0;
+			continue;
+		}
+		for (int channel = 0; channel < 3; ++channel) {
+			// Numerator is at most 65152 and alpha is 1..254. Truncating
+			// the double quotient gives the exact integer quotient here.
+			unsigned int numerator = (unsigned int)pixel[channel] * 255U + alpha / 2U;
+			unsigned int value = (unsigned int)((double)numerator / (double)alpha);
+			pixel[channel] = (unsigned char)(value > 255u ? 255u : value);
+		}
+	}
+	return true;
+}

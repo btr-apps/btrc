@@ -1,6 +1,6 @@
 //! String operations borrow their inputs. The selected storage provider
 //! returns an owned result with a trailing NUL, including for empty input.
-//! A null input has length zero. No operation inspects allocation headers.
+//! A null input has length zero. The target owns the shard locks and atomics.
 
 @noThrow
 size_t strlen(const char* text);
@@ -11,7 +11,11 @@ void* safe_realloc(void* address, size_t bytes);
 @noThrow
 int string_length(const char* text);
 @noThrow
-char* string_alloc(int length);
+char* string_storage(size_t length);
+@noThrow
+void string_format_double(char* buffer, size_t capacity, double value);
+@noThrow
+void string_format_long_double(char* buffer, size_t capacity, long double value);
 @noThrow
 void* safe_calloc(size_t count, size_t width);
 @noThrow
@@ -26,6 +30,12 @@ bool ascii_space(char value);
 int utf8_charlen(const char* text, int length);
 @noThrow
 int btrcDigits(char* reversed, unsigned long long value, unsigned int base, bool upper);
+
+@noThrow
+char* string_alloc(int length) {
+	if (length < 0) { runtime_fatal("btrc: negative string allocation"); return null; }
+	return string_storage((size_t)length);
+}
 
 // Source and destination must be disjoint. The copied length fits int.
 @noThrow
@@ -468,6 +478,25 @@ char* ulongToString(unsigned long n) { return integer_text((unsigned long long)n
 
 @noThrow
 char* ulongLongToString(unsigned long long n) { return integer_text(n, false); }
+
+// Keep the result below the registry's cached-length threshold. The
+// formatter writes the actual terminator inside the reserved capacity.
+@noThrow
+char* doubleToString(double value) {
+	char* result = string_alloc(63);
+	string_format_double(result, (size_t)64, value);
+	return result;
+}
+
+@noThrow
+char* floatToString(float value) { return doubleToString((double)value); }
+
+@noThrow
+char* longDoubleToString(long double value) {
+	char* result = string_alloc(63);
+	string_format_long_double(result, (size_t)64, value);
+	return result;
+}
 
 @noThrow
 char* charToString(char value) {

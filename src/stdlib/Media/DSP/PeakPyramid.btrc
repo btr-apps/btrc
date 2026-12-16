@@ -146,12 +146,16 @@ class PeakPyramid {
 
 	/// Appends planar samples. Blocks may start or end inside a bucket.
 	public void push(const float* left, const float* right, int frames) {
-		if (self._publishing || self._finished || frames < 0 || (left == null && frames != 0)) { throw "Invalid waveform input"; }
-		for (int i = 0; i < frames; i++) { self.sample(left[i], right == null ? left[i] : right[i]); }
+		if (frames < 0 || (left == null && frames != 0)) { throw "Invalid waveform input"; }
+		self.append(Span(left, (size_t)frames), Span(right == null ? left : right, (size_t)frames));
 	}
 
 	/// Appends equally sized stereo decoder outputs.
 	public void pushStereo(Span<float> left, Span<float> right) {
+		self.append(left, right);
+	}
+
+	private void append(Span<const float> left, Span<const float> right) {
 		if (self._publishing || self._finished || !left.isValid() || !right.isValid() || left.length != right.length) { throw "Invalid waveform input"; }
 		for (size_t i = 0; i < left.length; i++) { self.sample(left[i], right[i]); }
 	}

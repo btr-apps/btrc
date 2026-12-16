@@ -1,0 +1,130 @@
+//! Geometry and numeric controls for Qt Widgets. The adapter supplies
+//! themed pens, paths and device pixels.
+
+struct SymbolCanvas;
+@noThrow long lround(double value);
+@noThrow void drawLine(struct SymbolCanvas* canvas, double x, double y, double endX, double endY, double stroke);
+@noThrow void drawTriangle(struct SymbolCanvas* canvas, double x, double y, double secondX, double secondY, double thirdX, double thirdY);
+@noThrow void drawRectangle(struct SymbolCanvas* canvas, double x, double y, double width, double height, double radius, double stroke);
+@noThrow void drawCircle(struct SymbolCanvas* canvas, double x, double y, double radius, double stroke);
+
+@noThrow
+void drawSymbol(struct SymbolCanvas* canvas, Span<const struct SymbolShape> shapes) {
+	for (size_t index = 0; index < shapes.length; index++) {
+		struct SymbolShape shape = symbolShapeAt(shapes, index);
+		if (shape.kind == SHAPE_LINE) {
+			drawLine(canvas, shape.a, shape.b, shape.c, shape.d, shape.width);
+		} else if (shape.kind == SHAPE_TRIANGLE) {
+			drawTriangle(canvas, shape.a, shape.b, shape.c, shape.d, shape.e, shape.f);
+		} else if (shape.kind == SHAPE_RECTANGLE) {
+			drawRectangle(canvas, shape.a, shape.b, shape.c, shape.d, shape.e, shape.width);
+		} else {
+			drawCircle(canvas, shape.a, shape.b, shape.c, shape.width);
+		}
+	}
+}
+
+// The style's minimum width includes slack. The icon still needs its own space.
+@noThrow
+int buttonWidth(int hint, int title, int icon) {
+	int needed = title + icon + 4;
+	return needed > hint ? needed : hint;
+}
+
+enum { SLIDER_SPAN = 10000, LEVEL_SPAN = 1000, SCROLL_SCALE = 100 };
+
+// Breeze capacity bars use positive, neutral and negative colors.
+@noThrow
+unsigned int levelInk(double value, double warning, double critical) {
+	return value >= critical ? 0xda4453u : value >= warning ? 0xf67400u : 0x27ae60u;
+}
+
+@noThrow
+int levelPosition(double value) {
+	return (int)lround(value * (double)LEVEL_SPAN);
+}
+
+// Cache the position set by the app. Each user action reports its proposed
+// value and leaves the slider at that position until the app responds.
+struct Slider {
+	double minimum;
+	double range;
+	int position;
+	int single;
+	int page;
+};
+
+@noThrow
+void configureSlider(struct Slider* slider, double minimum, double maximum, double step, double value) {
+	double range = maximum - minimum;
+	slider->minimum = minimum;
+	slider->range = range;
+	slider->position = range > 0.0 ? (int)lround(unitValue((value - minimum) / range) * (double)SLIDER_SPAN) : 0;
+	int single = range > 0.0 && step > 0.0 ? (int)lround(step / range * (double)SLIDER_SPAN) : SLIDER_SPAN / 100;
+	slider->single = single > 0 ? single : 1;
+	slider->page = single > SLIDER_SPAN / 10 ? single : SLIDER_SPAN / 10;
+}
+
+@noThrow
+double sliderValue(const struct Slider* slider, int position) {
+	return slider->minimum + slider->range * (double)position / (double)SLIDER_SPAN;
+}
+
+// A scroll bar counts hundredths of a point.
+struct Scrollbar {
+	int maximum;
+	int page;
+	int single;
+	int position;
+};
+
+@noThrow
+void configureScrollbar(struct Scrollbar* bar, double offset, double viewport, double content) {
+	bar->maximum = (int)lround(fmax(0.0, content - viewport) * (double)SCROLL_SCALE);
+	int page = (int)lround(viewport * (double)SCROLL_SCALE);
+	bar->page = page > 0 ? page : 1;
+	bar->single = 20 * SCROLL_SCALE;
+	bar->position = (int)lround(offset * (double)SCROLL_SCALE);
+}
+
+@noThrow
+double scrollOffset(int position) {
+	return (double)position / (double)SCROLL_SCALE;
+}
+
+// Keep the whole control at its assigned position relative to its slot.
+// Round each edge independently so adjacent frames share a pixel boundary.
+struct SlotBounds {
+	int x;
+	int y;
+	int width;
+	int height;
+};
+
+@noThrow
+struct SlotBounds roundedSlot(double left, double top, double right, double bottom) {
+	struct SlotBounds bounds;
+	bounds.x = (int)lround(left);
+	bounds.y = (int)lround(top);
+	bounds.width = (int)lround(right) - bounds.x;
+	bounds.height = (int)lround(bottom) - bounds.y;
+	return bounds;
+}
+
+@noThrow
+struct SlotBounds visibleSlot(double x, double y, double width, double height,
+                             double clipX, double clipY, double clipWidth, double clipHeight) {
+	double left = fmax(x, clipX);
+	double top = fmax(y, clipY);
+	double right = fmin(x + width, clipX + clipWidth);
+	double bottom = fmin(y + height, clipY + clipHeight);
+	if (right <= left || bottom <= top) { return roundedSlot(0.0, 0.0, 0.0, 0.0); }
+	return roundedSlot(left, top, right, bottom);
+}
+
+@noThrow
+struct SlotBounds slotContent(struct SlotBounds area, double x, double y, double width, double height) {
+	double left = x - (double)area.x;
+	double top = y - (double)area.y;
+	return roundedSlot(left, top, left + width, top + height);
+}

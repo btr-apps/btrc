@@ -1,3 +1,5 @@
+import Library.System.Terminal.Console;
+
 import ../parser/Stage.btrc;
 import ../syntax/Identity.btrc;
 import ../frontend/Models.btrc;
@@ -26,20 +28,20 @@ class ParserInspectionCommand {
 		Lexer lexer = Lexer(source, grammar);
 		Vector<Token> tokens = lexer.tokenize();
 		if (lexer.failed) {
-			fprintf(stderr, "error: %s\n", lexer.diagnostic);
+			Console.error("error: " + lexer.diagnostic);
 			return 1;
 		}
 		Parser parser = Parser(tokens, grammar);
 		parser.documentWith(lexer.docComments());
 		Node program = parser.parseProgram();
 		if (parser.failed) {
-			fprintf(stderr, "error: %s\n", parser.diagnostic);
+			Console.error("error: " + parser.diagnostic);
 			return 1;
 		}
 		if (self.output.writeLine(self.astRenderer.render(program))) { return 0; }
-		fprintf(stderr, "parse: error: cannot write standard output\n");
+		Console.error("parse: error: cannot write standard output");
 		return 1;
 	}
 }
 
-int main(Vector<string> arguments) { return ParserInspectionCommand(BtrccOutput(stdout)).run(arguments); }
+int main(Vector<string> arguments) { return ParserInspectionCommand(BtrccOutput()).run(arguments); }

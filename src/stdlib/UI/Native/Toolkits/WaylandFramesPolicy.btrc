@@ -1,0 +1,113 @@
+//! The frame thread owns a private Wayland queue. Native synchronization
+//! protects callback dispatch and the atomic period and stop flag.
+
+struct wl_display;
+struct wl_event_queue;
+struct wl_surface;
+struct wl_proxy;
+struct BtrcWaylandFrames;
+
+enum { FRAME_RETRY, FRAME_WAKE, FRAME_READ, FRAME_STOP };
+
+struct WaylandFrameClock {
+	struct wl_display* display;
+	struct wl_event_queue* queue;
+	struct wl_surface* surface;
+	int wake[2];
+	unsigned long long lastBeat;
+	bool lastHeard;
+};
+
+@noThrow struct wl_event_queue* wl_display_create_queue(struct wl_display* display);
+@noThrow void* wl_proxy_create_wrapper(void* surface);
+@noThrow void wl_proxy_set_queue(struct wl_proxy* proxy, struct wl_event_queue* queue);
+@noThrow void wl_proxy_wrapper_destroy(void* wrapper);
+@noThrow void wl_event_queue_destroy(struct wl_event_queue* queue);
+@noThrow int close(int descriptor);
+@noThrow int wl_display_prepare_read_queue(struct wl_display* display, struct wl_event_queue* queue);
+@noThrow int wl_display_flush(struct wl_display* display);
+@noThrow void wl_display_cancel_read(struct wl_display* display);
+@noThrow int wl_display_read_events(struct wl_display* display);
+@noThrow unsigned long long btrcShimTicksNS();
+@noThrow unsigned long long framePeriod(struct BtrcWaylandFrames* frames);
+@noThrow bool frameStopping(struct BtrcWaylandFrames* frames);
+@noThrow unsigned long long dispatchLocked(struct BtrcWaylandFrames* frames);
+@noThrow void presentBeat(struct BtrcWaylandFrames* frames, unsigned long long at);
+@noThrow int waitForFrames(struct wl_display* display, int wake, int milliseconds);
+@noThrow void drain(int descriptor);
+
+@noThrow
+void releaseFrameClock(struct WaylandFrameClock* clock) {
+	if (clock->surface != null) { wl_proxy_wrapper_destroy(clock->surface); }
+	if (clock->queue != null) { wl_event_queue_destroy(clock->queue); }
+	close(clock->wake[0]);
+	close(clock->wake[1]);
+}
+
+@noThrow
+bool initFrameClock(struct WaylandFrameClock* clock, struct wl_display* display, struct wl_surface* surface) {
+	clock->display = display;
+	clock->queue = wl_display_create_queue(display);
+	clock->surface = (struct wl_surface*)wl_proxy_create_wrapper(surface);
+	if (clock->queue == null || clock->surface == null) {
+		releaseFrameClock(clock);
+		return false;
+	}
+	wl_proxy_set_queue((struct wl_proxy*)clock->surface, clock->queue);
+	return true;
+}
+
+@noThrow
+void dispatchBeat(struct BtrcWaylandFrames* frames, struct WaylandFrameClock* clock) {
+	unsigned long long heard = dispatchLocked(frames);
+	if (heard == 0) { return; }
+	clock->lastBeat = heard;
+	clock->lastHeard = true;
+	presentBeat(frames, heard);
+}
+
+// Allow half a period of slack after a real frame. Otherwise keep the
+// fallback clock at the display's cadence and round the poll timeout up.
+@noThrow
+int clockWait(struct BtrcWaylandFrames* frames, struct WaylandFrameClock* clock) {
+	unsigned long long period = framePeriod(frames);
+	if (period == 0) { return -1; }
+	unsigned long long due = clock->lastBeat + period;
+	if (clock->lastHeard) { due += period >> 1; }
+	unsigned long long now = btrcShimTicksNS();
+	if (clock->lastBeat == 0 || now >= due) {
+		clock->lastBeat = now;
+		clock->lastHeard = false;
+		presentBeat(frames, now);
+		due = now + period;
+	}
+	unsigned long long left = due - now;
+	if (left >= 2147483647000000ULL) { return 2147483647; }
+	return (int)(((double)left + 999999.0) / 1000000.0);
+}
+
+@noThrow
+void runFrameClock(struct BtrcWaylandFrames* frames, struct WaylandFrameClock* clock) {
+	while (!frameStopping(frames)) {
+		// A stopped clock must not hold up another thread's display read.
+		if (framePeriod(frames) == 0) {
+			if (waitForFrames(null, clock->wake[0], -1) == FRAME_STOP) { return; }
+			drain(clock->wake[0]);
+			continue;
+		}
+		while (wl_display_prepare_read_queue(clock->display, clock->queue) != 0) {
+			dispatchBeat(frames, clock);
+		}
+		wl_display_flush(clock->display);
+		int ready = waitForFrames(clock->display, clock->wake[0], clockWait(frames, clock));
+		// A prepared read has exactly one completion, even on timeout or stop.
+		if (ready == FRAME_READ) {
+			if (wl_display_read_events(clock->display) < 0) { return; }
+			dispatchBeat(frames, clock);
+		} else {
+			wl_display_cancel_read(clock->display);
+			if (ready == FRAME_STOP) { return; }
+			if (ready == FRAME_WAKE) { drain(clock->wake[0]); }
+		}
+	}
+}

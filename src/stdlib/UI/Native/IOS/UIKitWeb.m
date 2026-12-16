@@ -9,9 +9,18 @@
 
 #import <WebKit/WebKit.h>
 
-static NSString* const BtrcUIKitWebOrigin = @"app://bundle/";
+#include <stdlib.h>
+#include <string.h>
 
-static NSString* const BtrcUIKitWebBridgeScript = @"window.btrc = { onMessage: null, post: function (value) { window.webkit.messageHandlers.btrc.postMessage(JSON.stringify(value)); } };";
+static void* wkCopy(void* text) { return [(NSString*)text copy]; }
+static void wkRelease(void* text) { [(NSString*)text release]; }
+static void wkSend(void* web, void* json);
+#include "../Apple/WebKitPolicy.generated.h"
+
+static void wkSend(void* web, void* json) {
+	NSString* script = [NSString stringWithFormat:@(wkDelivery()), (NSString*)json];
+	[(WKWebView*)web evaluateJavaScript:script completionHandler:nil];
+}
 
 @class BtrcUIKitWebView;
 
@@ -33,40 +42,13 @@ static NSString* const BtrcUIKitWebBridgeScript = @"window.btrc = { onMessage: n
 	/* The bundle: a directory, or files in memory by their path. */
 	NSString* directory;
 	NSMutableDictionary<NSString*, NSData*>* files;
-	/* Origins beyond the bundle that pages may load from and navigate to. */
-	NSMutableArray<NSString*>* origins;
-	/* Messages for a page that has not finished loading yet. */
-	NSMutableArray<NSString*>* waiting;
-	BOOL loaded;
+	WebKitPage page;
 }
 - (void)serve:(id<WKURLSchemeTask>)task;
 - (int)decide:(WKNavigationAction*)action;
 - (void)loadFinished;
 - (void)closeWeb;
 @end
-
-static NSString* btrcUIKitWebType(NSString* path) {
-	static const struct {
-		NSString* extension;
-		NSString* type;
-	} types[] = {
-		{@".html", @"text/html"}, {@".htm", @"text/html"}, {@".js", @"text/javascript"}, {@".mjs", @"text/javascript"},
-		{@".css", @"text/css"}, {@".json", @"application/json"}, {@".svg", @"image/svg+xml"}, {@".png", @"image/png"},
-		{@".jpg", @"image/jpeg"}, {@".jpeg", @"image/jpeg"}, {@".gif", @"image/gif"}, {@".webp", @"image/webp"},
-		{@".wasm", @"application/wasm"}, {@".txt", @"text/plain"}, {@".woff2", @"font/woff2"},
-	};
-	for (size_t index = 0; index < sizeof types / sizeof types[0]; index++) {
-		if ([path hasSuffix:types[index].extension]) { return types[index].type; }
-	}
-	return @"application/octet-stream";
-}
-
-/* A path from the origin, without the slashes that lead it. */
-static NSString* btrcUIKitWebRelative(NSString* path) {
-	NSUInteger start = 0;
-	while (start < path.length && [path characterAtIndex:start] == '/') { start++; }
-	return [path substringFromIndex:start];
-}
 
 @implementation BtrcUIKitWebBridge
 - (void)webView:(WKWebView*)webView startURLSchemeTask:(id<WKURLSchemeTask>)task {
@@ -112,7 +94,7 @@ static NSString* btrcUIKitWebRelative(NSString* path) {
 - (void)webView:(WKWebView*)webView didStartProvisionalNavigation:(WKNavigation*)navigation {
 	(void)webView;
 	(void)navigation;
-	if (owner != nil) { owner->loaded = NO; }
+	if (owner != nil) { wkBegin(&owner->page, false); }
 }
 
 - (void)webView:(WKWebView*)webView didFinishNavigation:(WKNavigation*)navigation {
@@ -142,8 +124,6 @@ static NSString* btrcUIKitWebRelative(NSString* path) {
 	self = [super initWithFrame:frame];
 	if (self == nil) { return nil; }
 	files = [[NSMutableDictionary alloc] init];
-	origins = [[NSMutableArray alloc] init];
-	waiting = [[NSMutableArray alloc] init];
 	bridge = [[BtrcUIKitWebBridge alloc] init];
 	bridge->owner = self;
 	/* Its own configuration, so that app: means this view's bundle and no
@@ -151,7 +131,7 @@ static NSString* btrcUIKitWebRelative(NSString* path) {
 	WKWebViewConfiguration* configuration = [[WKWebViewConfiguration alloc] init];
 	configuration.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
 	[configuration setURLSchemeHandler:bridge forURLScheme:@"app"];
-	WKUserScript* script = [[WKUserScript alloc] initWithSource:BtrcUIKitWebBridgeScript injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES];
+	WKUserScript* script = [[WKUserScript alloc] initWithSource:@(wkBridge()) injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES];
 	[configuration.userContentController addUserScript:script];
 	[script release];
 	[configuration.userContentController addScriptMessageHandler:bridge name:@"btrc"];
@@ -171,49 +151,30 @@ static NSString* btrcUIKitWebRelative(NSString* path) {
 	[bridge release];
 	[directory release];
 	[files release];
-	[origins release];
-	[waiting release];
 	[super dealloc];
 }
 
-/* The bundle's file at a path from the origin, or nil. A directory bundle
- * serves only what lies inside it: a path that climbs out names nothing. */
 - (NSData*)fileAtPath:(NSString*)path {
-	NSString* relative = btrcUIKitWebRelative(path);
-	if (directory == nil) { return files[relative]; }
-	NSMutableArray<NSString*>* inside = [NSMutableArray array];
-	for (NSString* part in [relative componentsSeparatedByString:@"/"]) {
-		if (part.length == 0u || [part isEqualToString:@"."]) { continue; }
-		if (![part isEqualToString:@".."]) {
-			[inside addObject:part];
-		} else if (inside.count == 0u) {
-			return nil;
-		} else {
-			[inside removeLastObject];
-		}
-	}
-	if (inside.count == 0u) { return nil; }
-	return [NSData dataWithContentsOfFile:[directory stringByAppendingPathComponent:[inside componentsJoinedByString:@"/"]]];
-}
-
-/* What a page of the bundle may load: the bundle, itself, and the origins
- * the program allowed. Everything else the engine refuses. */
-- (NSString*)policy {
-	NSMutableString* policy = [NSMutableString stringWithString:@"default-src app://bundle 'unsafe-inline' 'unsafe-eval' data: blob:"];
-	for (NSString* origin in origins) { [policy appendFormat:@" %@", origin]; }
-	return policy;
+	const char* bytes = path.UTF8String;
+	if (bytes == NULL || strlen(bytes) != [path lengthOfBytesUsingEncoding:NSUTF8StringEncoding]) { return nil; }
+	if (directory == nil) { return files[@(wkRelative(bytes))]; }
+	char* relative = wkDirectoryPath(bytes);
+	if (relative == NULL) { return nil; }
+	NSString* file = [directory stringByAppendingPathComponent:@(relative)];
+	free(relative);
+	return [NSData dataWithContentsOfFile:file];
 }
 
 - (void)serve:(id<WKURLSchemeTask>)task {
 	NSURL* address = task.request.URL;
 	NSString* path = address.path;
-	NSData* file = (path != nil && [address.absoluteString hasPrefix:BtrcUIKitWebOrigin]) ? [self fileAtPath:path] : nil;
+	NSData* file = (path != nil && wkBundle(address.absoluteString.UTF8String)) ? [self fileAtPath:path] : nil;
 	NSHTTPURLResponse* response = nil;
 	if (file != nil) {
 		NSDictionary<NSString*, NSString*>* headers = @{
-			@"Content-Type" : btrcUIKitWebType(path),
+			@"Content-Type" : @(wkMime(path.UTF8String)),
 			@"Content-Length" : [NSString stringWithFormat:@"%lu", (unsigned long)file.length],
-			@"Content-Security-Policy" : [self policy],
+			@"Content-Security-Policy" : @(wkPolicy(&page.origins)),
 			@"Cache-Control" : @"no-store",
 		};
 		response = [[[NSHTTPURLResponse alloc] initWithURL:address statusCode:200 HTTPVersion:@"HTTP/1.1" headerFields:headers] autorelease];
@@ -232,63 +193,34 @@ static NSString* btrcUIKitWebRelative(NSString* path) {
 	}
 }
 
-- (BOOL)reaches:(NSString*)address {
-	if ([address hasPrefix:BtrcUIKitWebOrigin] || [address isEqualToString:@"about:blank"]) { return YES; }
-	for (NSString* origin in origins) {
-		if ([address hasPrefix:origin] && (address.length == origin.length || [address characterAtIndex:origin.length] == '/')) { return YES; }
-	}
-	return NO;
-}
-
-/* Inside the bundle or to an allowed origin a navigation goes ahead. Anywhere
- * else it does not, and neither does one that asks for a new window; a link
- * a person tapped is handed to the system, which opens it in a browser. */
 - (int)decide:(WKNavigationAction*)action {
 	NSURL* address = action.request.URL;
-	NSString* text = address.absoluteString;
-	if (text == nil) { return BTRC_SHIM_WEB_NAVIGATION_REFUSED; }
-	if (action.targetFrame != nil && [self reaches:text]) { return BTRC_SHIM_WEB_NAVIGATION_ALLOWED; }
-	if (action.navigationType == WKNavigationTypeLinkActivated && ([text hasPrefix:@"https://"] || [text hasPrefix:@"http://"])) {
+	int outcome = wkDecide(&page.origins, address.absoluteString.UTF8String, action.targetFrame != nil,
+		action.navigationType == WKNavigationTypeLinkActivated);
+	if (outcome == WK_BUNDLE_EXTERNAL) {
 		[UIApplication.sharedApplication openURL:address options:@{} completionHandler:nil];
-		return BTRC_SHIM_WEB_NAVIGATION_HANDED_TO_SYSTEM;
 	}
-	return BTRC_SHIM_WEB_NAVIGATION_REFUSED;
+	return outcome;
 }
 
-- (void)deliver:(NSString*)json {
-	NSString* script = [NSString stringWithFormat:@"if (window.btrc && typeof window.btrc.onMessage === 'function') { window.btrc.onMessage(%@); }", json];
-	[web evaluateJavaScript:script completionHandler:nil];
-}
-
-- (void)loadFinished {
-	loaded = YES;
-	NSArray<NSString*>* pending = [[waiting copy] autorelease];
-	[waiting removeAllObjects];
-	for (NSString* json in pending) { [self deliver:json]; }
-}
+- (void)loadFinished { wkFinished(&page, web); }
 
 - (void)loadEntryPath:(NSString*)entryPath {
-	NSString* text = [BtrcUIKitWebOrigin stringByAppendingString:btrcUIKitWebRelative(entryPath)];
+	NSString* text = [@(wkOrigin()) stringByAppendingString:@(wkRelative(entryPath.UTF8String))];
 	NSURL* address = [NSURL URLWithString:text];
 	if (address == nil) {
 		NSString* escaped = [text stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLQueryAllowedCharacterSet];
 		address = escaped != nil ? [NSURL URLWithString:escaped] : nil;
 	}
-	loaded = NO;
-	[waiting removeAllObjects];
+	wkBegin(&page, true);
 	if (address != nil) { [web loadRequest:[NSURLRequest requestWithURL:address]]; }
 }
 
-- (void)postMessage:(NSString*)json {
-	if (loaded) {
-		[self deliver:json];
-	} else {
-		[waiting addObject:[[json copy] autorelease]];
-	}
-}
+- (void)postMessage:(NSString*)json { wkPost(&page, web, json); }
 
 - (void)closeWeb {
-	if (web == nil) { return; }
+	if (page.closed) { return; }
+	wkClose(&page);
 	bridge->owner = nil;
 	control = nil;
 	[web stopLoading];
@@ -297,7 +229,6 @@ static NSString* btrcUIKitWebRelative(NSString* path) {
 	[web removeFromSuperview];
 	[web release];
 	web = nil;
-	[waiting removeAllObjects];
 }
 @end
 
@@ -338,14 +269,15 @@ void btrcShimWebServeFiles(BtrcShimControl* handle) {
 
 void btrcShimWebServeFile(BtrcShimControl* handle, const char* path, const unsigned char* bytes, unsigned long long length) {
 	NSString* name = btrcUIKitString(path);
-	btrcUIKitOnMain(^{ btrcUIKitWeb(handle)->files[btrcUIKitWebRelative(name)] = [NSData dataWithBytes:bytes length:(NSUInteger)length]; });
+	btrcUIKitOnMain(^{ btrcUIKitWeb(handle)->files[@(wkRelative(name.UTF8String))] = [NSData dataWithBytes:bytes length:(NSUInteger)length]; });
 	[name release];
 }
 
 void btrcShimWebAllowOrigin(BtrcShimControl* handle, const char* origin) {
-	NSString* allowed = btrcUIKitString(origin);
-	btrcUIKitOnMain(^{ [btrcUIKitWeb(handle)->origins addObject:allowed]; });
-	[allowed release];
+	btrcUIKitOnMain(^{
+		BtrcUIKitWebView* view = btrcUIKitWeb(handle);
+		if (!view->page.closed) { wkAllow(&view->page.origins, origin); }
+	});
 }
 
 void btrcShimWebLoad(BtrcShimControl* handle, const char* entryPath) {

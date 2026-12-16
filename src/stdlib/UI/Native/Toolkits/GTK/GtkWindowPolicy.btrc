@@ -1,0 +1,256 @@
+//! GTK window measurements, touchpad input and clipboard reads.
+
+struct BtrcWaylandModes;
+struct BtrcShimWindow {
+	struct BtrcWaylandModes* modes;
+	unsigned int id;
+	void* window;
+	void* header;
+	void* content;
+	bool mapped;
+	bool scrolling;
+	bool lifted;
+	bool keyboardGrab;
+	bool keyboardGrabAsked;
+	bool pointerInside;
+	double pointerX;
+	double pointerY;
+	int width;
+	int height;
+	int minimumWidth;
+	int minimumHeight;
+	int chromeWidth;
+	int chromeHeight;
+	bool chromeMeasured;
+	struct BtrcShimEvent gesture;
+};
+struct BtrcKineticScroll;
+
+@noThrow double round(double value);
+@noThrow void stopMomentum(struct BtrcShimWindow* window, struct BtrcKineticScroll* kinetic);
+@noThrow void setMomentumClock(struct BtrcShimWindow* window, bool active);
+@noThrow void btrcKineticBegin(struct BtrcKineticScroll* kinetic);
+@noThrow bool btrcKineticRelease(struct BtrcKineticScroll* kinetic, double now, bool known, double velocityX, double velocityY);
+@noThrow void pushMode(struct BtrcShimWindow* window, int mode, bool on, int reason);
+@noThrow void pushScroll(struct BtrcShimWindow* window, double dx, double dy, bool precise, int phase, int momentum);
+@noThrow void pushGesture(struct BtrcShimWindow* window, unsigned int phase, unsigned int modifiers);
+@noThrow void beginGesture(struct BtrcShimWindow* window, unsigned int kind, unsigned int fingers, double x, double y, unsigned int modifiers);
+@noThrow int gtk_widget_get_width(void* widget);
+@noThrow int gtk_widget_get_height(void* widget);
+@noThrow bool gtk_widget_get_mapped(void* widget);
+@noThrow void gtk_widget_set_size_request(void* widget, int width, int height);
+@noThrow int headerHeight(void* widget);
+@noThrow void probeWindow(void* widget, int* width, int* height);
+@noThrow void defaultSize(void* widget, int width, int height);
+
+@noThrow void nativeSetShortcuts(void* surface, bool on);
+@noThrow bool btrcShimWindowSupportsMode(struct BtrcShimWindow* window, int mode);
+@noThrow void requestWindowMode(struct BtrcShimWindow* window, int mode, bool on);
+
+// On X11 the GDK toplevel owns the grab.
+@noThrow
+void gtkRequestWindowMode(struct BtrcShimWindow* window, int mode, bool on, void* surface) {
+	if (mode == BTRC_SHIM_WINDOW_MODE_KEYBOARD_GRAB && window->modes == null && surface != null && btrcShimWindowSupportsMode(window, mode)) {
+		if (on == window->keyboardGrab) { return; }
+		window->keyboardGrabAsked = true;
+		nativeSetShortcuts(surface, on);
+	} else {
+		requestWindowMode(window, mode, on);
+	}
+}
+
+@noThrow
+void shortcutsChanged(struct BtrcShimWindow* window, bool inhibited, bool focused) {
+	if (inhibited == window->keyboardGrab) { return; }
+	window->keyboardGrab = inhibited;
+	int reason = window->keyboardGrabAsked ? BTRC_SHIM_WINDOW_MODE_REQUESTED :
+		(!inhibited && !focused ? BTRC_SHIM_WINDOW_MODE_FOCUS_LOST : BTRC_SHIM_WINDOW_MODE_USER);
+	pushMode(window, BTRC_SHIM_WINDOW_MODE_KEYBOARD_GRAB, inhibited, reason);
+	window->keyboardGrabAsked = false;
+}
+
+// GTK transforms coordinates in floats. Preserve Wayland's 1/256 point grid.
+@noThrow
+void observeLocalPointer(struct BtrcShimWindow* window, double x, double y) {
+	window->pointerX = round(x * 256.0) / 256.0;
+	window->pointerY = round(y * 256.0) / 256.0;
+	window->pointerInside = x >= 0.0 && y >= 0.0 && x < (double)gtk_widget_get_width(window->content) && y < (double)gtk_widget_get_height(window->content);
+}
+
+// GTK also brackets wheel turns. Only point deltas have phases and momentum.
+@noThrow
+void scrollBegin(struct BtrcShimWindow* window, struct BtrcKineticScroll* kinetic, bool precise) {
+	stopMomentum(window, kinetic);
+	if (!precise) { return; }
+	window->scrolling = true;
+	window->lifted = false;
+	btrcKineticBegin(kinetic);
+	pushScroll(window, 0.0, 0.0, true, BTRC_SHIM_SCROLL_BEGAN, BTRC_SHIM_SCROLL_NONE);
+}
+
+@noThrow
+void scrollChange(struct BtrcShimWindow* window, struct BtrcKineticScroll* kinetic, double dx, double dy, bool precise) {
+	if (!window->scrolling) { stopMomentum(window, kinetic); }
+	pushScroll(window, dx, -dy, precise, window->scrolling ? BTRC_SHIM_SCROLL_CHANGED : BTRC_SHIM_SCROLL_NONE, BTRC_SHIM_SCROLL_NONE);
+}
+
+@noThrow
+void scrollEnd(struct BtrcShimWindow* window) {
+	if (!window->scrolling) { return; }
+	window->scrolling = false;
+	window->lifted = true;
+	pushScroll(window, 0.0, 0.0, true, BTRC_SHIM_SCROLL_ENDED, BTRC_SHIM_SCROLL_NONE);
+}
+
+@noThrow
+void scrollLift(struct BtrcShimWindow* window, struct BtrcKineticScroll* kinetic, double frameTime, double velocityX, double velocityY) {
+	if (!window->scrolling && !window->lifted) { return; }
+	window->lifted = false;
+	if (btrcKineticRelease(kinetic, frameTime, true, velocityX, -velocityY)) { setMomentumClock(window, true); }
+}
+
+enum { PAD_SWIPE = 1, PAD_PINCH, PAD_HOLD };
+enum { PAD_GESTURE_BEGIN = 1, PAD_GESTURE_CHANGE, PAD_GESTURE_END, PAD_GESTURE_CANCEL };
+
+@noThrow
+void touchpadGesture(struct BtrcShimWindow* window, unsigned int kind, unsigned int phase,
+		unsigned int fingers, unsigned int modifiers, double dx, double dy, double scale, double rotation) {
+	if (phase == PAD_GESTURE_BEGIN) {
+		beginGesture(window, kind, fingers, window->pointerX, window->pointerY, modifiers);
+		return;
+	}
+	struct BtrcShimEvent* gesture = &window->gesture;
+	if (gesture->gestureKind != kind) { return; }
+	if (phase == PAD_GESTURE_CHANGE) {
+		gesture->gestureX += dx;
+		gesture->gestureY += dy;
+		if (kind == PAD_PINCH) {
+			gesture->gestureScale = scale;
+			gesture->gestureRotation -= rotation;
+		}
+	}
+	pushGesture(window, phase, modifiers);
+}
+
+// Use a probe large enough for native minimums to stop dominating the content.
+@noThrow
+int windowProbeSize(int requested, int minimum) {
+	int extent = requested > minimum ? requested : minimum;
+	return extent > 512 ? extent : 512;
+}
+
+@noThrow
+void windowChrome(int width, int height, int contentWidth, int contentHeight, int* horizontal, int* vertical) {
+	*horizontal = width > contentWidth ? width - contentWidth : 0;
+	*vertical = height > contentHeight ? height - contentHeight : 0;
+}
+
+@noThrow
+void syncChromeFromAllocation(struct BtrcShimWindow* window) {
+	int width = gtk_widget_get_width(window->window);
+	int height = gtk_widget_get_height(window->window);
+	int contentWidth = gtk_widget_get_width(window->content);
+	int contentHeight = gtk_widget_get_height(window->content);
+	if (width <= 0 || height <= 0 || contentWidth <= 0 || contentHeight <= 0) { return; }
+	windowChrome(width, height, contentWidth, contentHeight, &window->chromeWidth, &window->chromeHeight);
+	window->chromeMeasured = true;
+}
+
+// A live Wayland surface can blank if its size request is changed for
+// measurement. Probe only before mapping, then follow the real allocation.
+@noThrow
+void sizeWindow(struct BtrcShimWindow* window, int width, int height) {
+	if (window == null || width <= 0 || height <= 0) { return; }
+	bool mapped = window->mapped || gtk_widget_get_mapped(window->window);
+	if (mapped) {
+		syncChromeFromAllocation(window);
+		if (!window->chromeMeasured) {
+			window->chromeWidth = 0;
+			window->chromeHeight = headerHeight(window->header);
+			window->chromeMeasured = true;
+		}
+	} else if (!window->chromeMeasured) {
+		int probeWidth = windowProbeSize(width, window->minimumWidth);
+		int probeHeight = windowProbeSize(height, window->minimumHeight);
+		int measuredWidth = 0;
+		int measuredHeight = 0;
+		gtk_widget_set_size_request(window->content, probeWidth, probeHeight);
+		probeWindow(window->window, &measuredWidth, &measuredHeight);
+		gtk_widget_set_size_request(window->content, window->minimumWidth, window->minimumHeight);
+		windowChrome(measuredWidth, measuredHeight, probeWidth, probeHeight, &window->chromeWidth, &window->chromeHeight);
+		window->chromeMeasured = true;
+	}
+	defaultSize(window->window, width + window->chromeWidth, height + window->chromeHeight);
+	if (mapped) {
+		width = gtk_widget_get_width(window->content);
+		height = gtk_widget_get_height(window->content);
+		if (width <= 0 || height <= 0) { return; }
+	}
+	window->width = width;
+	window->height = height;
+}
+
+@noThrow
+const char* cursorName(int cursor) {
+	if (cursor == BTRC_SHIM_CURSOR_TEXT) { return "text"; }
+	if (cursor == BTRC_SHIM_CURSOR_POINTER) { return "pointer"; }
+	if (cursor == BTRC_SHIM_CURSOR_CROSSHAIR) { return "crosshair"; }
+	if (cursor == BTRC_SHIM_CURSOR_RESIZE_EW) { return "ew-resize"; }
+	if (cursor == BTRC_SHIM_CURSOR_RESIZE_NS) { return "ns-resize"; }
+	if (cursor == BTRC_SHIM_CURSOR_OPEN_HAND) { return "grab"; }
+	if (cursor == BTRC_SHIM_CURSOR_CLOSED_HAND) { return "grabbing"; }
+	if (cursor == BTRC_SHIM_CURSOR_RESIZE_NWSE) { return "nwse-resize"; }
+	if (cursor == BTRC_SHIM_CURSOR_RESIZE_NESW) { return "nesw-resize"; }
+	if (cursor == BTRC_SHIM_CURSOR_COPY) { return "copy"; }
+	if (cursor == BTRC_SHIM_CURSOR_MOVE) { return "move"; }
+	if (cursor == BTRC_SHIM_CURSOR_NOT_ALLOWED) { return "not-allowed"; }
+	if (cursor == BTRC_SHIM_CURSOR_NONE) { return "none"; }
+	return "default";
+}
+
+// The caller waits up to one second for the clipboard owner. A later
+// completion still owns the result and the request record.
+struct ClipboardRead {
+	bool done;
+	bool abandoned;
+	char* text;
+};
+
+@noThrow void* calloc(size_t count, size_t size);
+@noThrow void free(void* address);
+@noThrow void g_free(void* address);
+@noThrow char* strdup(const char* text);
+@noThrow long long g_get_monotonic_time();
+@noThrow void btrcGtkTurn();
+@noThrow void nativeReadClipboard(void* display, struct ClipboardRead* read);
+
+@noThrow
+void finishClipboardRead(struct ClipboardRead* read, char* text) {
+	if (read->abandoned) {
+		g_free(text);
+		free(read);
+		return;
+	}
+	if (text != null) {
+		read->text = strdup(text);
+		g_free(text);
+	}
+	read->done = true;
+}
+
+@noThrow
+char* readClipboardText(void* display) {
+	if (display == null) { return null; }
+	struct ClipboardRead* read = (struct ClipboardRead*)calloc(1, sizeof(struct ClipboardRead));
+	if (read == null) { return null; }
+	long long deadline = g_get_monotonic_time() + 1000000LL;
+	nativeReadClipboard(display, read);
+	while (!read->done && g_get_monotonic_time() < deadline) { btrcGtkTurn(); }
+	if (!read->done) {
+		read->abandoned = true;
+		return null;
+	}
+	char* text = read->text;
+	free(read);
+	return text;
+}

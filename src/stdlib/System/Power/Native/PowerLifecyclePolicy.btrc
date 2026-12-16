@@ -1,0 +1,129 @@
+//! The backend supplies one typed hold/drop and watch/unwatch pair.
+//! Platform callbacks remain in their own translation unit.
+
+struct BtrcWakeLock;
+struct BtrcPowerMonitor;
+@noThrow void* calloc(size_t count, size_t bytes);
+@noThrow void* malloc(size_t bytes);
+@noThrow void free(void* value);
+@noThrow size_t strlen(const char* text);
+@noThrow void* memcpy(void* destination, const void* source, size_t bytes);
+
+@noThrow
+void powerFail(char** error, const char* text) {
+	if (error == null) { return; }
+	size_t bytes = strlen(text) + (size_t)1;
+	char* copy = (char*)malloc(bytes);
+	if (copy != null) { memcpy(copy, text, bytes); }
+	*error = copy;
+}
+
+@noThrow
+void* powerAllocate(size_t bytes, char** error) {
+	if (error != null) { *error = null; }
+	void* value = calloc((size_t)1, bytes);
+	if (value == null) { powerFail(error, "out of memory"); }
+	return value;
+}
+
+struct BtrcPowerListener;
+struct BtrcPowerRing;
+@noThrow const char* powerLockError(int kind);
+@noThrow bool powerHoldLock(struct BtrcWakeLock* lock, int kind, const char* reason, char** error);
+@noThrow void powerDropLock(struct BtrcWakeLock* lock);
+@noThrow bool powerWatch(struct BtrcPowerMonitor* monitor, char** error);
+@noThrow bool powerUnwatch(struct BtrcPowerMonitor* monitor);
+@noThrow void powerPrepare(struct BtrcPowerMonitor* monitor);
+@noThrow void powerFinish(struct BtrcPowerMonitor* monitor);
+@noThrow struct BtrcPowerRing* powerEnterQueue(struct BtrcPowerMonitor* monitor);
+@noThrow void powerLeaveQueue(struct BtrcPowerMonitor* monitor);
+@noThrow struct BtrcPowerListener* powerListener(struct BtrcPowerMonitor* monitor);
+@noThrow void powerListen(struct BtrcPowerListener** head, struct BtrcPowerListener* entry,
+	struct BtrcPowerMonitor* monitor, struct BtrcPowerRing* ring);
+@noThrow void powerUnlisten(struct BtrcPowerListener** head, struct BtrcPowerListener* entry);
+@noThrow int powerPop(struct BtrcPowerRing* ring, int* kind, int* percent);
+
+@noThrow
+struct BtrcWakeLock* powerAcquire(size_t bytes, int kind, const char* reason, char** error) {
+	const char* unsupported = powerLockError(kind);
+	if (unsupported != null) {
+		powerFail(error, unsupported);
+		return null;
+	}
+	struct BtrcWakeLock* lock = (struct BtrcWakeLock*)powerAllocate(bytes, error);
+	if (lock == null) { return null; }
+	if (powerHoldLock(lock, kind, reason == null ? "" : reason, error)) { return lock; }
+	free(lock);
+	return null;
+}
+
+@noThrow
+void powerRelease(struct BtrcWakeLock* lock) {
+	if (lock == null) { return; }
+	powerDropLock(lock);
+	free(lock);
+}
+
+// Stop receiving callbacks before releasing the queue. UIKit completes
+// retirement on the main thread after removing the observers.
+@noThrow
+void powerRetire(struct BtrcPowerListener** head, struct BtrcPowerMonitor* monitor) {
+	if (head != null) {
+		powerEnterQueue(monitor);
+		powerUnlisten(head, powerListener(monitor));
+		powerLeaveQueue(monitor);
+	}
+	powerFinish(monitor);
+	free(monitor);
+}
+
+// Publish before registering because some systems deliver an initial
+// notification during registration. Never hold the lock across platform calls.
+@noThrow
+struct BtrcPowerMonitor* powerSubscribe(struct BtrcPowerListener** head, size_t bytes, char** error) {
+	struct BtrcPowerMonitor* monitor = (struct BtrcPowerMonitor*)powerAllocate(bytes, error);
+	if (monitor == null) { return null; }
+	powerPrepare(monitor);
+	if (head != null) {
+		struct BtrcPowerRing* queue = powerEnterQueue(monitor);
+		powerListen(head, powerListener(monitor), monitor, queue);
+		powerLeaveQueue(monitor);
+	}
+	if (powerWatch(monitor, error)) { return monitor; }
+	powerRetire(head, monitor);
+	return null;
+}
+
+@noThrow
+void powerUnsubscribe(struct BtrcPowerListener** head, struct BtrcPowerMonitor* monitor) {
+	if (monitor != null && powerUnwatch(monitor)) { powerRetire(head, monitor); }
+}
+
+@noThrow
+int powerNext(struct BtrcPowerMonitor* monitor, int* kind, int* percent) {
+	if (monitor == null) { return 0; }
+	struct BtrcPowerRing* ring = powerEnterQueue(monitor);
+	int found = powerPop(ring, kind, percent);
+	powerLeaveQueue(monitor);
+	return found;
+}
+
+// POWERBROADCAST_SETTING stores a little-endian DWORD in an unaligned
+// byte payload. Zero is meaningful, so report a short payload separately.
+struct BtrcPowerSetting {
+	bool valid;
+	uint32_t value;
+};
+
+@noThrow
+struct BtrcPowerSetting powerSettingValue(const unsigned char* bytes, size_t length) {
+	struct BtrcPowerSetting result = {};
+	if (bytes == null) { return result; }
+	Span<const unsigned char> payload = Span(bytes, length);
+	if (payload.length < sizeof(uint32_t)) { return result; }
+	result.valid = true;
+	for (size_t i = 0; i < sizeof(uint32_t); i++) {
+		result.value |= (uint32_t)payload.getOr(i, (unsigned char)0) << (uint32_t)(i * (size_t)8);
+	}
+	return result;
+}

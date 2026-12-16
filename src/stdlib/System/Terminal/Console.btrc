@@ -19,33 +19,30 @@
 ///
 /// @see Terminal
 class Console {
-	/// Writes a message and a newline to standard output.
-	///
-	/// @param msg the text; null writes an empty line
-	class void log(string msg) { printf("%s\n", __btrc_string_or_empty(msg)); }
+	/// Writes the full byte sequence, including embedded zeros. Returns
+	/// false on a short write or a stream error, including a deferred
+	/// error reported when flushing a redirected output stream.
+	class bool tryWrite(string msg, bool newline = false, bool flushAfter = false) {
+		return __btrc_os_console(msg, 0, newline ? 1 : 0, flushAfter ? 1 : 0) != 0;
+	}
 
-	/// Writes a message and a newline to standard error.
-	///
-	/// @param msg the text; null writes an empty line
-	class void error(string msg) { fprintf(stderr, "%s\n", __btrc_string_or_empty(msg)); }
+	/// Writes a line to standard output.
+	class void log(string msg) { Console.tryWrite(msg, true); }
 
-	/// Writes a message to standard output without a newline.
-	///
-	/// The text may stay in the C library's buffer until `flush`.
-	///
-	/// @param msg the text; null writes nothing
-	class void write(string msg) { printf("%s", __btrc_string_or_empty(msg)); }
+	/// Writes a line to standard error.
+	class void error(string msg) { __btrc_os_console(msg, 1, 1, 0); }
 
-	/// Writes a message to standard error without a newline.
-	///
-	/// @param msg the text; null writes nothing
-	class void writeError(string msg) { fprintf(stderr, "%s", __btrc_string_or_empty(msg)); }
+	/// Writes to standard output without a newline.
+	class void write(string msg) { Console.tryWrite(msg); }
 
-	/// Sends what is buffered for standard output to its file or terminal.
-	class void flush() { fflush(stdout); }
+	/// Writes to standard error without a newline.
+	class void writeError(string msg) { __btrc_os_console(msg, 1, 0, 0); }
 
-	/// Sends what is buffered for standard error to its file or terminal.
-	class void flushError() { fflush(stderr); }
+	/// Sends buffered standard output to its destination.
+	class void flush() { Console.tryWrite("", false, true); }
+
+	/// Sends buffered standard error to its destination.
+	class void flushError() { __btrc_os_console("", 1, 0, 1); }
 
 	/// Whether standard output is a terminal.
 	///

@@ -9,18 +9,36 @@
 #include <stdlib.h>
 #include <string.h>
 
-struct BtrcTlsWinBufferStorage {
-	unsigned char* data;
-	int length;
-	int capacity;
-	int certCount;
+typedef PCCERT_CONTEXT(WINAPI* BtrcCertEnumCertificatesInStoreFn)(HCERTSTORE, PCCERT_CONTEXT);
+typedef BOOL(WINAPI* BtrcCertFreeCertificateContextFn)(PCCERT_CONTEXT);
+struct WinAnchorIterator {
+    HCERTSTORE store;
+    BtrcCertEnumCertificatesInStoreFn next;
+    PCCERT_CONTEXT current;
 };
 
-void btrcTlsWinBufferRelease(BtrcTlsWinBuffer buf) {
-	if (buf == NULL) { return; }
-	free(buf->data);
-	free(buf);
+static int winAnchorNext(void* opaque, const unsigned char** bytes, unsigned int* length) {
+    struct WinAnchorIterator* iterator = opaque;
+    iterator->current = iterator->next(iterator->store, iterator->current);
+    if (!iterator->current) {
+        DWORD reason = GetLastError();
+        return reason == (DWORD)CRYPT_E_NOT_FOUND || reason == ERROR_NO_MORE_FILES ? 0 : -1;
+    }
+    if (iterator->current->dwCertEncodingType & X509_ASN_ENCODING) {
+        *bytes = iterator->current->pbCertEncoded;
+        *length = (unsigned int)iterator->current->cbCertEncoded;
+    }
+    return 1;
 }
+
+static int winAnchorRead(void* file, unsigned char* data, int count) {
+    DWORD read = 0;
+    return ReadFile(file, data, (DWORD)count, &read, NULL) ? (int)read : -1;
+}
+
+#include "TrustStorePolicy.generated.h"
+
+void btrcTlsWinBufferRelease(BtrcTlsWinBuffer buf) { winAnchorRelease(buf); }
 
 int btrcTlsWinBufferLength(BtrcTlsWinBuffer buf) {
 	return buf != NULL ? buf->length : 0;
@@ -43,61 +61,17 @@ static wchar_t* btrcTlsWinToWide(const char* utf8) {
 	return wide;
 }
 
-static int btrcTlsWinBufferAppend(BtrcTlsWinBuffer buf, const unsigned char* bytes, int count) {
-	if (buf == NULL || count < 0 || buf->length > 16777216 - count) { return 0; }
-	if (count == 0) { return 1; }
-	if (buf->length + count > buf->capacity) {
-		int nextCap = buf->capacity > 0 ? buf->capacity : 4096;
-		while (nextCap < buf->length + count) {
-			if (nextCap > 8388608) { nextCap = 16777216; break; }
-			nextCap *= 2;
-		}
-		if (nextCap < buf->length + count) { return 0; }
-		unsigned char* grown = (unsigned char*)realloc(buf->data, (size_t)nextCap);
-		if (grown == NULL) { return 0; }
-		buf->data = grown;
-		buf->capacity = nextCap;
-	}
-	memcpy(buf->data + buf->length, bytes, (size_t)count);
-	buf->length += count;
-	return 1;
-}
-
 BtrcTlsWinBuffer btrcTlsWinReadFile(const char* path) {
 	wchar_t* wide = btrcTlsWinToWide(path);
 	if (wide == NULL) { return NULL; }
 	HANDLE file = CreateFileW(wide, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
 	free(wide);
 	if (file == INVALID_HANDLE_VALUE) { return NULL; }
-	if (GetFileType(file) != FILE_TYPE_DISK) {
-		CloseHandle(file);
-		return NULL;
-	}
 	LARGE_INTEGER size;
-	if (!GetFileSizeEx(file, &size) || size.QuadPart <= 0LL || size.QuadPart > 16777216LL) {
-		CloseHandle(file);
-		return NULL;
-	}
-	int length = (int)size.QuadPart;
-	BtrcTlsWinBuffer buf = (BtrcTlsWinBuffer)calloc(1, sizeof(*buf));
-	if (buf == NULL) { CloseHandle(file); return NULL; }
-	buf->data = (unsigned char*)malloc((size_t)length);
-	if (buf->data == NULL) { CloseHandle(file); free(buf); return NULL; }
-	buf->capacity = length;
-	int at = 0;
-	while (at < length) {
-		DWORD want = (DWORD)(length - at > 65536 ? 65536 : length - at);
-		DWORD got = 0;
-		if (!ReadFile(file, buf->data + at, want, &got, NULL) || got == 0) {
-			CloseHandle(file);
-			btrcTlsWinBufferRelease(buf);
-			return NULL;
-		}
-		at += (int)got;
-	}
+	BtrcTlsWinBuffer result = GetFileType(file) == FILE_TYPE_DISK && GetFileSizeEx(file, &size)
+		? winAnchorFile(file, size.QuadPart) : NULL;
 	CloseHandle(file);
-	buf->length = length;
-	return buf;
+	return result;
 }
 
 int btrcTlsWinIsDirectory(const char* path) {
@@ -124,20 +98,22 @@ BtrcTlsWinBuffer btrcTlsWinSystemAnchors(void) {
 	if (crypt32 == NULL) { return NULL; }
 
 	typedef HCERTSTORE(WINAPI* BtrcCertOpenSystemStoreWFn)(HCRYPTPROV_LEGACY, LPCWSTR);
-	typedef PCCERT_CONTEXT(WINAPI* BtrcCertEnumCertificatesInStoreFn)(HCERTSTORE, PCCERT_CONTEXT);
 	typedef BOOL(WINAPI* BtrcCertCloseStoreFn)(HCERTSTORE, DWORD);
 
 	BtrcCertOpenSystemStoreWFn openStore = NULL;
 	BtrcCertEnumCertificatesInStoreFn enumCerts = NULL;
 	BtrcCertCloseStoreFn closeStore = NULL;
+	BtrcCertFreeCertificateContextFn release = NULL;
 
 	FARPROC pOpen = GetProcAddress(crypt32, "CertOpenSystemStoreW");
 	FARPROC pEnum = GetProcAddress(crypt32, "CertEnumCertificatesInStore");
 	FARPROC pClose = GetProcAddress(crypt32, "CertCloseStore");
-	if (pOpen == NULL || pEnum == NULL || pClose == NULL) {
+	FARPROC pFree = GetProcAddress(crypt32, "CertFreeCertificateContext");
+	if (pOpen == NULL || pEnum == NULL || pClose == NULL || pFree == NULL) {
 		FreeLibrary(crypt32);
 		return NULL;
 	}
+	memcpy(&release, &pFree, sizeof(release));
 	memcpy(&openStore, &pOpen, sizeof(openStore));
 	memcpy(&enumCerts, &pEnum, sizeof(enumCerts));
 	memcpy(&closeStore, &pClose, sizeof(closeStore));
@@ -148,33 +124,10 @@ BtrcTlsWinBuffer btrcTlsWinSystemAnchors(void) {
 		return NULL;
 	}
 
-	BtrcTlsWinBuffer out = (BtrcTlsWinBuffer)calloc(1, sizeof(*out));
-	if (out == NULL) {
-		closeStore(store, 0);
-		FreeLibrary(crypt32);
-		return NULL;
-	}
-
-	PCCERT_CONTEXT ctx = NULL;
-	while ((ctx = enumCerts(store, ctx)) != NULL) {
-		if ((ctx->dwCertEncodingType & X509_ASN_ENCODING) == 0 || ctx->pbCertEncoded == NULL) { continue; }
-		if (ctx->cbCertEncoded == 0u || ctx->cbCertEncoded > 196608u || out->certCount >= 4096) { continue; }
-		unsigned char header[4];
-		header[0] = (unsigned char)((ctx->cbCertEncoded >> 24) & 0xffu);
-		header[1] = (unsigned char)((ctx->cbCertEncoded >> 16) & 0xffu);
-		header[2] = (unsigned char)((ctx->cbCertEncoded >> 8) & 0xffu);
-		header[3] = (unsigned char)(ctx->cbCertEncoded & 0xffu);
-		if (!btrcTlsWinBufferAppend(out, header, 4) ||
-		    !btrcTlsWinBufferAppend(out, ctx->pbCertEncoded, (int)ctx->cbCertEncoded)) {
-			break;
-		}
-		out->certCount++;
-	}
+	struct WinAnchorIterator iterator = {store, enumCerts, NULL};
+	BtrcTlsWinBuffer out = winAnchorCollect(&iterator);
+	if (iterator.current != NULL) { release(iterator.current); }
 	closeStore(store, 0);
 	FreeLibrary(crypt32);
-	if (out->length == 0) {
-		btrcTlsWinBufferRelease(out);
-		return NULL;
-	}
 	return out;
 }

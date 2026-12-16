@@ -1,0 +1,126 @@
+//! A worker owns its argument until it exits. Joining transfers a
+//! successful result to the caller. A discarded or failed result stays
+//! with the handle and is released before the caller sees any error.
+
+struct BtrcThreadOutcome {
+	void* value;
+	int failed;
+	char message[1024];
+};
+
+struct BtrcThreadState {
+	void* argument;
+	void* context;
+	struct BtrcThreadOutcome worker;
+};
+
+@noThrow
+void runtime_fatal(const char* message);
+@noThrow
+void* safe_realloc(void* address, size_t bytes);
+@noThrow
+void storage_free(void* address);
+@noThrow
+void* storage_copy(void* destination, const void* source, size_t count);
+@noThrow
+void copy_error_message(char* destination, size_t capacity, const char* source);
+@noThrow
+void thread_dispose_argument(void* handle);
+@noThrow
+void thread_dispose_value(void* handle);
+@noThrow
+void arc_thread_state_cleanup();
+
+// The native handle starts with the portable state and has maximum
+// fundamental alignment. Its size includes all host fields and padding.
+// A saved descriptor in the tail has the same lifetime as the handle.
+@noThrow
+void* thread_prepare(size_t header, int hasEntry, void* argument, int dropsArgument,
+		const void* context, size_t bytes, int dropsValue, int raisesValue) {
+	if (hasEntry == 0) {
+		runtime_fatal("btrc: cannot spawn a null thread function");
+		return null;
+	}
+	if (dropsArgument != 0 && argument == null) {
+		runtime_fatal("btrc: cannot dispose a null thread argument");
+		return null;
+	}
+	if ((context == null) != (bytes == (size_t)0) || (context != null && dropsValue == 0)) {
+		runtime_fatal("btrc: invalid thread result disposal context");
+		return null;
+	}
+	if (raisesValue != 0 && dropsValue == 0) {
+		runtime_fatal("btrc: invalid thread result raise callback");
+		return null;
+	}
+	if (bytes > ~(size_t)0 - header) {
+		runtime_fatal("btrc: thread result disposal context too large");
+		return null;
+	}
+	void* handle = safe_realloc(null, header + bytes);
+	struct BtrcThreadState* state = (struct BtrcThreadState*)handle;
+	state->argument = argument;
+	state->worker.value = null;
+	state->context = null;
+	state->worker.failed = 0;
+	state->worker.message[0] = (char)0;
+	if (bytes != (size_t)0) {
+		unsigned char* storage = (unsigned char*)handle;
+		state->context = storage_copy(&storage[header], context, bytes);
+	}
+	return handle;
+}
+
+// The guarded entry has already captured the worker's exception. Release
+// its argument before the owning thread drains ARC and announces exit.
+@noThrow
+void thread_complete(void* handle, int failed) {
+	struct BtrcThreadState* state = (struct BtrcThreadState*)handle;
+	state->worker.failed = failed;
+	thread_dispose_argument(handle);
+	state->argument = null;
+}
+
+// Creation failed before the worker could consume its transferred argument.
+@noThrow
+void thread_cancel_start(void* handle) {
+	thread_dispose_argument(handle);
+	storage_free(handle);
+}
+
+// Called only after the native join. Preserve the error before invoking
+// the result disposer. No pointer into the handle survives its release.
+@noThrow
+void thread_take(void* handle, int discard, struct BtrcThreadOutcome* outcome) {
+	struct BtrcThreadState* state = (struct BtrcThreadState*)handle;
+	outcome->failed = state->worker.failed;
+	if (state->worker.failed != 0) {
+		copy_error_message(outcome->message, sizeof(outcome->message), state->worker.message);
+	}
+	if (discard != 0 || state->worker.failed != 0) {
+		outcome->value = null;
+		thread_dispose_value(handle);
+	} else {
+		outcome->value = state->worker.value;
+	}
+	storage_free(handle);
+}
+
+// A nested or managed caller already owns this thread's scopes. Reject it
+// without modifying the result, the ambient exception or the nesting depth.
+@noThrow
+int thread_enter_foreign(int hasAction, int* result, int* depth, int pending) {
+	if (hasAction == 0 || result == null || *depth != 0 || pending != 0) { return 0; }
+	*result = 0;
+	*depth = 1;
+	return 1;
+}
+
+@noThrow
+int thread_leave_foreign(int* depth, int failed, int value, int* result) {
+	arc_thread_state_cleanup();
+	*depth = 0;
+	if (failed != 0) { return 1; }
+	*result = value;
+	return 0;
+}

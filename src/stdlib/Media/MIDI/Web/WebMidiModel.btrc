@@ -1,0 +1,165 @@
+//! Host model of the browser callbacks. The host exercises the same scratch
+//! buffer and event entry point as a page. Each port records sends in a ring.
+
+@noThrow void btrcMidiCopyText(char* target, size_t capacity, const char* source);
+@noThrow void btrcWebMidiDeliverFromJs(int handle, int length, double milliseconds);
+@noThrow int strcmp(const char* left, const char* right);
+@noThrow size_t strlen(const char* text);
+@noThrow void* memset(void* target, int value, size_t bytes);
+@noThrow void* memcpy(void* target, const void* source, size_t bytes);
+
+enum {
+    MODEL_PORTS = 8, MODEL_SENDS = 16, MODEL_MESSAGE = 8192, MODEL_TEXT = 64,
+    MODEL_GRANTED = 2, MODEL_MISSING = 2, MODEL_DENIED = 3, MODEL_UNAVAILABLE = 4,
+    MODEL_CLOSED = 7, MODEL_FAILED = 8
+};
+
+struct ModelSend {
+    unsigned char bytes[8192];
+    int length;
+};
+
+struct ModelPort {
+    char id[64];
+    char name[64];
+    char maker[64];
+    int input;
+    int present;
+    int handle;
+    struct ModelSend sent[16];
+    int first;
+    int count;
+};
+
+struct WebMidiModel {
+    int state;
+    int answer;
+    int sysex;
+    double changes;
+    double now;
+    struct ModelPort ports[8];
+    int snapshot[8];
+    int snapshotCount;
+};
+
+@noThrow struct ModelPort* modelPort(struct WebMidiModel* model, const char* id) {
+    for (int index = 0; index < MODEL_PORTS; index++) {
+        struct ModelPort* port = &model->ports[index];
+        if (port->present != 0 && strcmp(port->id, id) == 0) { return port; }
+    }
+    return null;
+}
+
+@noThrow int modelAdd(struct WebMidiModel* model, const char* id, const char* name, const char* maker, int input) {
+    for (int index = 0; index < MODEL_PORTS; index++) {
+        struct ModelPort* port = &model->ports[index];
+        if (port->present != 0) { continue; }
+        memset(port, 0, sizeof(struct ModelPort));
+        btrcMidiCopyText(port->id, (size_t)MODEL_TEXT, id);
+        btrcMidiCopyText(port->name, (size_t)MODEL_TEXT, name);
+        btrcMidiCopyText(port->maker, (size_t)MODEL_TEXT, maker);
+        port->input = input;
+        port->present = 1;
+        model->changes += 1.0;
+        return 1;
+    }
+    return 0;
+}
+
+@noThrow int modelRemove(struct WebMidiModel* model, const char* id) {
+    struct ModelPort* port = modelPort(model, id);
+    if (port == null) { return 0; }
+    port->present = 0;
+    model->changes += 1.0;
+    return 1;
+}
+
+@noThrow int modelReceive(struct WebMidiModel* model, const char* id, const unsigned char* bytes, int length,
+    double milliseconds, unsigned char* scratch, int capacity) {
+    struct ModelPort* port = modelPort(model, id);
+    if (port == null || port->input == 0 || port->handle == 0) { return 0; }
+    int at = 0;
+    while (at < length) {
+        int piece = length - at < capacity ? length - at : capacity;
+        memcpy(scratch, bytes + at, (size_t)piece);
+        btrcWebMidiDeliverFromJs(port->handle, piece, milliseconds);
+        at += piece;
+    }
+    return 1;
+}
+
+@noThrow int modelSent(struct WebMidiModel* model, const char* id, unsigned char* bytes, int size) {
+    struct ModelPort* port = modelPort(model, id);
+    if (port == null || port->count == 0 || size < 0) { return -1; }
+    struct ModelSend* sent = &port->sent[port->first];
+    int length = sent->length < size ? sent->length : size;
+    if (length > 0) { memcpy(bytes, sent->bytes, (size_t)length); }
+    port->first = (port->first + 1) & (MODEL_SENDS - 1);
+    port->count--;
+    return length;
+}
+
+@noThrow int modelRequest(struct WebMidiModel* model) {
+    if (model->state == 0) {
+        model->state = model->answer;
+        model->changes += 1.0;
+    }
+    return model->state;
+}
+
+@noThrow int modelSnapshot(struct WebMidiModel* model) {
+    model->snapshotCount = 0;
+    if (model->state != MODEL_GRANTED) { return 0; }
+    for (int index = 0; index < MODEL_PORTS; index++) {
+        if (model->ports[index].present == 0) { continue; }
+        model->snapshot[model->snapshotCount] = index;
+        model->snapshotCount++;
+    }
+    return model->snapshotCount;
+}
+
+@noThrow int modelInput(struct WebMidiModel* model, int index) {
+    if (index < 0 || index >= model->snapshotCount) { return 0; }
+    return model->ports[model->snapshot[index]].input;
+}
+
+@noThrow int modelText(struct WebMidiModel* model, int index, int field, char* text, int size) {
+    if (size <= 0) { return 0; }
+    text[0] = (char)0;
+    if (index < 0 || index >= model->snapshotCount) { return 0; }
+    struct ModelPort* port = &model->ports[model->snapshot[index]];
+    const char* value = port->id;
+    if (field != 0) { value = field == 1 ? port->name : port->maker; }
+    btrcMidiCopyText(text, (size_t)size, value);
+    return (int)strlen(text);
+}
+
+@noThrow int modelOpen(struct WebMidiModel* model, const char* id, int input, int handle) {
+    if (model->state != MODEL_GRANTED) { return MODEL_UNAVAILABLE; }
+    struct ModelPort* port = modelPort(model, id);
+    if (port == null || port->input != input) { return MODEL_MISSING; }
+    port->handle = handle;
+    return 0;
+}
+
+@noThrow void modelClose(struct WebMidiModel* model, int handle, int input) {
+    for (int index = 0; index < MODEL_PORTS; index++) {
+        struct ModelPort* port = &model->ports[index];
+        if (port->input == input && port->handle == handle) { port->handle = 0; }
+    }
+}
+
+@noThrow int modelSend(struct WebMidiModel* model, int handle, const unsigned char* bytes, int length) {
+    for (int index = 0; index < MODEL_PORTS; index++) {
+        struct ModelPort* port = &model->ports[index];
+        if (port->present == 0 || port->input != 0 || port->handle != handle) { continue; }
+        if (length > 0 && bytes[0] == 0xF0 && model->sysex == 0) { return MODEL_DENIED; }
+        if (port->count == MODEL_SENDS || length < 0 || length > MODEL_MESSAGE) { return MODEL_FAILED; }
+        struct ModelSend* sent = &port->sent[(port->first + port->count) & (MODEL_SENDS - 1)];
+        if (length > 0) { memcpy(sent->bytes, bytes, (size_t)length); }
+        sent->length = length;
+        port->count++;
+        return 0;
+    }
+    return MODEL_CLOSED;
+}

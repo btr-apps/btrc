@@ -2,16 +2,9 @@
 #import <AudioToolbox/AudioToolbox.h>
 #import <mach/mach_time.h>
 #include "../Native/DevicePrivate.h"
-#include <math.h>
+#include <stdbool.h>
 
 static atomic_flag sessionLease = ATOMIC_FLAG_INIT;
-
-static AVAudioSessionPortDescription *portWithId(NSArray<AVAudioSessionPortDescription *> *ports, NSString *uid) {
-    for (AVAudioSessionPortDescription *port in ports)
-        if ([port.UID isEqualToString:uid])
-            return port;
-    return nil;
-}
 
 /* Notifications can already be delivering when removeObserver returns. The
    observer has its own storage and never borrows the stream or the AudioUnit. */
@@ -25,12 +18,211 @@ static AVAudioSessionPortDescription *portWithId(NSArray<AVAudioSessionPortDescr
 - (void)interrupted:(NSNotification *)note;
 - (void)mediaLost:(NSNotification *)note;
 @end
+static int sessionError(NSError *error) {
+    switch (error.code) {
+    case AVAudioSessionErrorCodeInsufficientPriority:
+    case AVAudioSessionErrorCodeIsBusy:
+        return AudioBusy;
+    case AVAudioSessionErrorCodeCannotStartRecording:
+        return AudioDenied;
+    case AVAudioSessionErrorCodeBadParam:
+        return AudioFormat;
+    default:
+        return AudioUnavailable;
+    }
+}
+
+static int rioRows(BtrcAudioInventory inventory) { return inventory->count; }
+static BtrcAudioDeviceRow *rioRow(BtrcAudioInventory inventory, int index) { return &inventory->rows[index]; }
+static bool rioAcquire(void) { return !atomic_flag_test_and_set(&sessionLease); }
+static void rioRelinquish(void) { atomic_flag_clear(&sessionLease); }
+static bool rioGranted(void) {
+    return AVAudioApplication.sharedInstance.recordPermission == AVAudioApplicationRecordPermissionGranted;
+}
+struct RioSettings;
+static void rioSave(AVAudioSession *, struct RioSettings *);
+static void rioRelease(struct RioSettings *);
+static bool rioRecordCategory(const struct RioSettings *);
+static int rioRestoreCategory(AVAudioSession *, const struct RioSettings *);
+static int rioCategory(AVAudioSession *s, bool record, bool speaker) {
+    NSError *error = nil;
+    AVAudioSessionCategory category = record ? AVAudioSessionCategoryPlayAndRecord : AVAudioSessionCategoryPlayback;
+    AVAudioSessionCategoryOptions options = speaker ? AVAudioSessionCategoryOptionDefaultToSpeaker : 0;
+    return [s setCategory:category mode:AVAudioSessionModeDefault options:options error:&error]
+               ? AudioOK : sessionError(error);
+}
+static int rioPreferRate(AVAudioSession *s, double rate) {
+    NSError *error = nil;
+    return [s setPreferredSampleRate:rate error:&error] ? AudioOK : sessionError(error);
+}
+static int rioPreferDuration(AVAudioSession *s, double duration) {
+    NSError *error = nil;
+    return [s setPreferredIOBufferDuration:duration error:&error] ? AudioOK : sessionError(error);
+}
+static int rioPreferInput(AVAudioSession *s, AVAudioSessionPortDescription *port) {
+    NSError *error = nil;
+    return [s setPreferredInput:port error:&error] ? AudioOK : sessionError(error);
+}
+static int rioActivate(AVAudioSession *s) {
+    NSError *error = nil;
+    return [s setActive:YES error:&error] ? AudioOK : sessionError(error);
+}
+static bool rioDeactivate(AVAudioSession *s) {
+    return [s setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:NULL];
+}
+static void *rioRoute(AVAudioSession *s) { return [[s.currentRoute retain] autorelease]; }
+static void *rioPorts(AVAudioSessionRouteDescription *route, bool input) {
+    return input ? route.inputs : route.outputs;
+}
+static void *rioAvailable(AVAudioSession *s) { return s.availableInputs; }
+static int rioCount(NSArray *ports) { return (int)ports.count; }
+static void *rioPort(NSArray *ports, int index) { return [ports objectAtIndex:(NSUInteger)index]; }
+static void *rioUid(AVAudioSessionPortDescription *port) { return port.UID; }
+static bool rioMatches(AVAudioSessionPortDescription *port, NSString *uid) { return [port.UID isEqualToString:uid]; }
+static bool rioSpeaker(AVAudioSessionPortDescription *port) {
+    return [port.portType isEqualToString:AVAudioSessionPortBuiltInSpeaker];
+}
+static const char *rioText(AVAudioSessionPortDescription *port, bool name) {
+    return name ? port.portName.UTF8String : port.UID.UTF8String;
+}
+static int rioPortChannels(AVAudioSessionPortDescription *port) { return (int)port.channels.count; }
+static int rioChannels(AVAudioSession *s, bool input) {
+    return (int)(input ? s.inputNumberOfChannels : s.outputNumberOfChannels);
+}
+static double rioRate(AVAudioSession *s) { return s.sampleRate; }
+static double rioDuration(AVAudioSession *s) { return s.IOBufferDuration; }
+static double rioLatency(AVAudioSession *s, bool input) { return input ? s.inputLatency : s.outputLatency; }
+static void rioReportTiming(BtrcAudioSession owner, int input, int output, int safety) {
+    owner->inputLatencyFrames = input;
+    owner->outputLatencyFrames = output;
+    owner->safetyOffsetFrames = safety;
+}
+
+static bool rioCreate(void **result) {
+    AudioComponentDescription desc = {kAudioUnitType_Output, kAudioUnitSubType_RemoteIO,
+                                      kAudioUnitManufacturer_Apple, 0, 0};
+    AudioComponent component = AudioComponentFindNext(NULL, &desc);
+    AudioUnit unit = NULL;
+    if (!component || AudioComponentInstanceNew(component, &unit) != noErr) return false;
+    *result = unit;
+    return true;
+}
+static bool rioEnable(AudioUnit unit, bool input) {
+    UInt32 enabled = input;
+    return AudioUnitSetProperty(unit, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Input, 1,
+                                &enabled, sizeof(enabled)) == noErr;
+}
+static bool rioSetFormat(AudioUnit unit, bool input, int rate, int channels) {
+    UInt32 bytes = (UInt32)channels * sizeof(float);
+    AudioStreamBasicDescription format = {
+        rate, kAudioFormatLinearPCM, kAudioFormatFlagsNativeFloatPacked, bytes, 1, bytes, (UInt32)channels, 32, 0};
+    return AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat, input ? kAudioUnitScope_Output : kAudioUnitScope_Input,
+                                input ? 1 : 0, &format, sizeof(format)) == noErr;
+}
+static bool rioMaximum(AudioUnit unit, unsigned *maximum) {
+    UInt32 bytes = sizeof(*maximum);
+    return AudioUnitGetProperty(unit, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitScope_Global,
+                                0, maximum, &bytes) == noErr;
+}
+static bool rioTimebase(uint32_t *numer, uint32_t *denom) {
+    mach_timebase_info_data_t timebase;
+    if (mach_timebase_info(&timebase)) return false;
+    *numer = timebase.numer;
+    *denom = timebase.denom;
+    return true;
+}
+static OSStatus render(void *, AudioUnitRenderActionFlags *, const AudioTimeStamp *, UInt32, UInt32, AudioBufferList *);
+static bool rioInitialize(AudioUnit unit, void *owner) {
+    AURenderCallbackStruct callback = {render, owner};
+    return AudioUnitSetProperty(unit, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0,
+                                &callback, sizeof(callback)) == noErr && AudioUnitInitialize(unit) == noErr;
+}
+static bool rioBegin(AudioUnit unit) { return AudioOutputUnitStart(unit) == noErr; }
+static bool rioEnd(AudioUnit unit) { return AudioOutputUnitStop(unit) == noErr; }
+static bool rioUninitialize(AudioUnit unit) { return AudioUnitUninitialize(unit) == noErr; }
+static bool rioDispose(AudioUnit unit) { return AudioComponentInstanceDispose(unit) == noErr; }
+
+static void *rioObserve(AVAudioSession *session, NSString *input, NSString *output) {
+    BtrcAudioRouteObserver *observer = [BtrcAudioRouteObserver new];
+    if (!observer) return NULL;
+    atomic_init(&observer->fault, 0);
+    observer.input = input;
+    observer.output = output;
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    [center addObserver:observer selector:@selector(routeChanged:) name:AVAudioSessionRouteChangeNotification object:session];
+    [center addObserver:observer selector:@selector(interrupted:) name:AVAudioSessionInterruptionNotification object:session];
+    [center addObserver:observer selector:@selector(mediaLost:) name:AVAudioSessionMediaServicesWereLostNotification object:session];
+    return observer;
+}
+static void rioUnobserve(BtrcAudioRouteObserver *observer) {
+    [NSNotificationCenter.defaultCenter removeObserver:observer];
+    [observer release];
+}
+static int rioFault(BtrcAudioRouteObserver *observer) { return atomic_load(&observer->fault); }
+static void rioFail(BtrcAudioSession owner, int fault) { atomic_store(&owner->fault, fault); }
+
+static unsigned rioBuffers(AudioBufferList *list) { return list->mNumberBuffers; }
+static unsigned rioBufferChannels(AudioBufferList *list) { return list->mBuffers[0].mNumberChannels; }
+static unsigned rioBytes(AudioBufferList *list, unsigned index) { return list->mBuffers[index].mDataByteSize; }
+static void *rioData(AudioBufferList *list, unsigned index) { return list->mBuffers[index].mData; }
+static void rioSilence(AudioUnitRenderActionFlags *flags) { *flags |= kAudioUnitRenderAction_OutputIsSilence; }
+static double rioSample(const AudioTimeStamp *time) {
+    return time && (time->mFlags & kAudioTimeStampSampleTimeValid) ? time->mSampleTime : -1.0;
+}
+static uint64_t rioHost(const AudioTimeStamp *time) {
+    return time && (time->mFlags & kAudioTimeStampHostTimeValid) ? time->mHostTime : mach_absolute_time();
+}
+static bool rioCapture(AudioUnit unit, const AudioTimeStamp *time, unsigned frames, unsigned channels,
+                       float *target, unsigned bytes) {
+    AudioUnitRenderActionFlags action = 0;
+    AudioBufferList input = {1, {{channels, bytes, target}}};
+    return AudioUnitRender(unit, &action, time, 1, frames, &input) == noErr &&
+           input.mBuffers[0].mData == target && input.mBuffers[0].mDataByteSize >= bytes;
+}
+static void rioSubmit(BtrcAudioSession owner, const float *input, float *output, int frames, unsigned gaps,
+                      unsigned long long position, unsigned long long host) {
+    BtrcAudioPeriod period = {input, output, frames, owner->inputs, owner->outputs, gaps, position, position, host};
+    btrcAudioRender(owner, &period);
+}
+
+#include "RemoteIOPolicy.generated.h"
+
+_Static_assert((int)RIO_OK == AudioOK && (int)RIO_MISSING == AudioMissing && (int)RIO_FORMAT == AudioFormat &&
+               (int)RIO_DENIED == AudioDenied && (int)RIO_UNAVAILABLE == AudioUnavailable &&
+               (int)RIO_WRONG_STATE == AudioWrongState && (int)RIO_BUSY == AudioBusy &&
+               (int)RIO_FAILED == AudioFailed && (int)RIO_INDETERMINATE == AudioIndeterminate &&
+               (int)RIO_INPUT_GAP == AudioInputGap && (int)RIO_OUTPUT_GAP == AudioOutputGap, "RemoteIO status ABI");
+
+static void rioSave(AVAudioSession *s, RioSettings *settings) {
+    settings->category = [s.category copy];
+    settings->mode = [s.mode copy];
+    settings->preferredInput = [s.preferredInput retain];
+    settings->options = s.categoryOptions;
+    settings->rate = s.preferredSampleRate;
+    settings->duration = s.preferredIOBufferDuration;
+}
+static void rioRelease(RioSettings *settings) {
+    [(NSString *)settings->category release];
+    [(NSString *)settings->mode release];
+    [(AVAudioSessionPortDescription *)settings->preferredInput release];
+}
+static bool rioRecordCategory(const RioSettings *settings) {
+    NSString *category = settings->category;
+    return [category isEqualToString:AVAudioSessionCategoryPlayAndRecord] ||
+           [category isEqualToString:AVAudioSessionCategoryRecord] ||
+           [category isEqualToString:AVAudioSessionCategoryMultiRoute];
+}
+static int rioRestoreCategory(AVAudioSession *s, const RioSettings *settings) {
+    NSError *error = nil;
+    return [s setCategory:settings->category mode:settings->mode
+                  options:(AVAudioSessionCategoryOptions)settings->options error:&error]
+               ? AudioOK : sessionError(error);
+}
+
 @implementation BtrcAudioRouteObserver
 - (void)routeChanged:(NSNotification *)note {
     AVAudioSession *session = note.object;
-    if (!portWithId(session.currentRoute.outputs, self.output) ||
-        (self.input && !portWithId(session.currentRoute.inputs, self.input)))
-        atomic_store(&fault, AudioMissing);
+    if (rioRouteChanged(session.currentRoute, self.input, self.output)) atomic_store(&fault, AudioMissing);
 }
 - (void)interrupted:(NSNotification *)note {
     if ([note.userInfo[AVAudioSessionInterruptionTypeKey] unsignedIntegerValue] == AVAudioSessionInterruptionTypeBegan)
@@ -47,344 +239,28 @@ static AVAudioSessionPortDescription *portWithId(NSArray<AVAudioSessionPortDescr
 }
 @end
 
-struct BtrcPlatformAudio {
-    AudioUnit unit;
-    float *input;
-    UInt32 maximum;
-    mach_timebase_info_data_t timebase;
-    BtrcAudioRouteObserver *observer;
-    NSString *category, *mode;
-    AVAudioSessionCategoryOptions options;
-    AVAudioSessionPortDescription *preferredInput;
-    double savedRate, savedDuration;
-    int leased, configured, active, initialized, running, havePosition;
-    unsigned long long nextFrame;
-};
-
-static int sessionError(NSError *error) {
-    switch (error.code) {
-    case AVAudioSessionErrorCodeInsufficientPriority:
-    case AVAudioSessionErrorCodeIsBusy:
-        return AudioBusy;
-    case AVAudioSessionErrorCodeCannotStartRecording:
-        return AudioDenied;
-    case AVAudioSessionErrorCodeBadParam:
-        return AudioFormat;
-    default:
-        return AudioUnavailable;
-    }
-}
-
-static int describe(BtrcAudioInventory devices, AVAudioSession *session, AVAudioSessionPortDescription *port, int input,
-                    int isDefault) {
-    const char *uid = port.UID.UTF8String, *name = port.portName.UTF8String;
-    if (!uid || !*uid || !name || !*name || strlen(uid) >= 512 || strlen(name) >= 512)
-        return AudioOK;
-    NSInteger channels = (NSInteger)port.channels.count;
-    if (!channels && isDefault)
-        channels = input ? session.inputNumberOfChannels : session.outputNumberOfChannels;
-    if (!channels && input)
-        channels = 1; /* Every advertised input port has at least one channel. */
-    if (channels <= 0 || channels > 256)
-        return AudioOK;
-    BtrcAudioDeviceRow added = {0}, *row = &added;
-    for (int i = 0; i < devices->count; ++i)
-        if (!strcmp(devices->rows[i].id, uid)) {
-            row = &devices->rows[i];
-            break;
-        }
-    strcpy(row->id, uid);
-    strcpy(row->name, name);
-    if (input) {
-        row->inputs = (int)channels;
-        row->defaultInput = isDefault;
-    } else {
-        row->outputs = (int)channels;
-        row->defaultOutput = isDefault;
-    }
-    double rate = session.sampleRate;
-    int frames = (int)llround(rate * session.IOBufferDuration);
-    if (isDefault && rate >= 8000 && rate <= 768000 && frames >= 1 && frames <= 65536) {
-        row->rateCount = 1;
-        row->rates[0] = row->rate = (int)llround(rate);
-        /* RemoteIO may deliver a larger slice; the client block is subdivided. */
-        row->minimumFrames = 1;
-        row->maximumFrames = frames > 8192 ? frames : 8192;
-        row->currentFrames = frames;
-    }
-    return row == &added ? btrcAudioAppend(devices, row) : AudioOK;
-}
-
-int btrcPlatformAudioEnumerate(BtrcAudioInventory devices) {
-    @autoreleasepool {
-        AVAudioSession *s = AVAudioSession.sharedInstance;
-        if (!s)
-            return AudioUnavailable;
-        NSString *category = [[s.category copy] autorelease], *mode = [[s.mode copy] autorelease];
-        AVAudioSessionCategoryOptions options = s.categoryOptions;
-        NSArray *outputs = [[s.currentRoute.outputs copy] autorelease];
-        NSString *defaultOutput =
-            outputs.firstObject ? [(AVAudioSessionPortDescription *)outputs.firstObject UID] : nil;
-        BOOL temporary = ![category isEqualToString:AVAudioSessionCategoryPlayAndRecord] &&
-                         ![category isEqualToString:AVAudioSessionCategoryRecord] &&
-                         ![category isEqualToString:AVAudioSessionCategoryMultiRoute] &&
-                         atomic_flag_test_and_set(&sessionLease) == 0;
-        NSError *error = nil;
-        if (temporary && ![s setCategory:AVAudioSessionCategoryPlayAndRecord
-                                    mode:AVAudioSessionModeDefault
-                                 options:0
-                                   error:&error]) {
-            atomic_flag_clear(&sessionLease);
-            return sessionError(error);
-        }
-        int status = AudioOK;
-        AVAudioSessionRouteDescription *route = s.currentRoute;
-        NSArray *inputs = s.availableInputs.count ? s.availableInputs : route.inputs;
-        for (AVAudioSessionPortDescription *port in inputs) {
-            status = describe(devices, s, port, 1, [route.inputs.firstObject.UID isEqual:port.UID]);
-            if (status != AudioOK)
-                break;
-        }
-        for (AVAudioSessionPortDescription *port in outputs) {
-            if (status != AudioOK)
-                break;
-            status = describe(devices, s, port, 0, [defaultOutput isEqual:port.UID]);
-        }
-        if (temporary) {
-            if (![s setCategory:category mode:mode options:options error:&error])
-                status = sessionError(error);
-            atomic_flag_clear(&sessionLease);
-        }
-        return status;
-    }
-}
-
 static OSStatus render(void *context, AudioUnitRenderActionFlags *flags, const AudioTimeStamp *time, UInt32 bus,
                        UInt32 frames, AudioBufferList *output) {
     (void)bus;
-    BtrcAudioSession stream = context;
-    struct BtrcPlatformAudio *p = stream->platform;
-    if (!output || output->mNumberBuffers != 1 || !output->mBuffers[0].mData ||
-        output->mBuffers[0].mNumberChannels != (UInt32)stream->outputs || frames > p->maximum ||
-        output->mBuffers[0].mDataByteSize < (size_t)frames * (size_t)stream->outputs * sizeof(float)) {
-        if (flags)
-            *flags |= kAudioUnitRenderAction_OutputIsSilence;
-        if (output)
-            for (UInt32 i = 0; i < output->mNumberBuffers; i++)
-                if (output->mBuffers[i].mData)
-                    memset(output->mBuffers[i].mData, 0, output->mBuffers[i].mDataByteSize);
-        atomic_store(&stream->fault, AudioFormat);
-        return noErr;
-    }
-    int fault = atomic_load(&p->observer->fault);
-    if (fault)
-        atomic_store(&stream->fault, fault);
-    int valid = time && (time->mFlags & kAudioTimeStampSampleTimeValid) && time->mSampleTime >= 0 &&
-                time->mSampleTime < 9007199254740992.0;
-    unsigned long long frame = valid ? (unsigned long long)time->mSampleTime : p->nextFrame;
-    unsigned gaps =
-        p->havePosition && valid && frame == p->nextFrame ? 0 : AudioOutputGap | (stream->inputs ? AudioInputGap : 0);
-    p->havePosition = valid;
-    p->nextFrame = frame + frames;
-    const float *samples = NULL;
-    if (stream->inputs && !fault) {
-        AudioBufferList input = {
-            1, {{(UInt32)stream->inputs, frames * (UInt32)stream->inputs * (UInt32)sizeof(float), p->input}}};
-        AudioUnitRenderActionFlags action = 0;
-        if (time && AudioUnitRender(p->unit, &action, time, 1, frames, &input) == noErr &&
-            input.mBuffers[0].mData == p->input &&
-            input.mBuffers[0].mDataByteSize >= frames * (UInt32)stream->inputs * sizeof(float))
-            samples = p->input;
-        else
-            gaps |= AudioInputGap;
-    }
-    uint64_t host = time && (time->mFlags & kAudioTimeStampHostTimeValid) ? time->mHostTime : mach_absolute_time();
-    uint64_t ns = (host / p->timebase.denom) * p->timebase.numer +
-                  (host % p->timebase.denom) * p->timebase.numer / p->timebase.denom;
-    BtrcAudioPeriod period = {
-        samples, output->mBuffers[0].mData, (int)frames, stream->inputs, stream->outputs, gaps, frame, frame, ns};
-    btrcAudioRender(stream, &period);
+    rioRender(((BtrcAudioSession)context)->platform, flags, time, frames, output);
     return noErr;
 }
-
-static OSStatus setFormat(AudioUnit unit, AudioUnitScope scope, AudioUnitElement bus, int rate, int channels) {
-    UInt32 bytes = (UInt32)channels * sizeof(float);
-    AudioStreamBasicDescription format = {
-        rate, kAudioFormatLinearPCM, kAudioFormatFlagsNativeFloatPacked, bytes, 1, bytes, (UInt32)channels, 32, 0};
-    return AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat, scope, bus, &format, sizeof(format));
+int btrcPlatformAudioEnumerate(BtrcAudioInventory devices) {
+    @autoreleasepool {
+        return rioEnumerate(AVAudioSession.sharedInstance, devices);
+    }
 }
 int btrcPlatformAudioOpen(BtrcAudioSession stream, const char *inputId, const char *outputId, int exclusive) {
     @autoreleasepool {
-        if (exclusive)
-            return AudioFormat;
-        AVAudioSession *s = AVAudioSession.sharedInstance;
-        if (stream->inputs &&
-            AVAudioApplication.sharedInstance.recordPermission != AVAudioApplicationRecordPermissionGranted)
-            return AudioDenied;
-        struct BtrcPlatformAudio *p = stream->platform = calloc(1, sizeof(*p));
-        if (!p)
-            return AudioFailed;
-        if (atomic_flag_test_and_set(&sessionLease))
-            return AudioBusy;
-        p->leased = 1;
-        p->category = [s.category copy];
-        p->mode = [s.mode copy];
-        p->options = s.categoryOptions;
-        p->preferredInput = [s.preferredInput retain];
-        p->savedRate = s.preferredSampleRate;
-        p->savedDuration = s.preferredIOBufferDuration;
-        NSError *error = nil;
-        AVAudioSessionPortDescription *selectedOutput =
-            portWithId(s.currentRoute.outputs, [NSString stringWithUTF8String:outputId]);
-        AVAudioSessionCategoryOptions routeOptions =
-            stream->inputs && [selectedOutput.portType isEqualToString:AVAudioSessionPortBuiltInSpeaker]
-                ? AVAudioSessionCategoryOptionDefaultToSpeaker
-                : 0;
-        if (![s setCategory:(stream->inputs ? AVAudioSessionCategoryPlayAndRecord : AVAudioSessionCategoryPlayback)
-                       mode:AVAudioSessionModeDefault
-                    options:routeOptions
-                      error:&error])
-            return sessionError(error);
-        p->configured = 1;
-        if (![s setPreferredSampleRate:stream->rate error:&error] ||
-            ![s setPreferredIOBufferDuration:(double)stream->frames / stream->rate error:&error] ||
-            ![s setActive:YES error:&error])
-            return sessionError(error);
-        p->active = 1;
-        NSString *input = [NSString stringWithUTF8String:inputId], *output = [NSString stringWithUTF8String:outputId];
-        if (stream->inputs) {
-            AVAudioSessionPortDescription *port = portWithId(s.availableInputs, input);
-            if (!port)
-                return AudioMissing;
-            if (![s setPreferredInput:port error:&error])
-                return sessionError(error);
-            if (!portWithId(s.currentRoute.inputs, input))
-                return AudioUnavailable;
-        }
-        if (!portWithId(s.currentRoute.outputs, output))
-            return AudioMissing;
-        AudioComponentDescription desc = {kAudioUnitType_Output, kAudioUnitSubType_RemoteIO,
-                                          kAudioUnitManufacturer_Apple, 0, 0};
-        AudioComponent component = AudioComponentFindNext(NULL, &desc);
-        if (!component || AudioComponentInstanceNew(component, &p->unit) != noErr)
-            return AudioUnavailable;
-        UInt32 enabled = !!stream->inputs;
-        if (AudioUnitSetProperty(p->unit, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Input, 1, &enabled,
-                                 sizeof(enabled)) ||
-            setFormat(p->unit, kAudioUnitScope_Input, 0, stream->rate, stream->outputs) ||
-            (enabled && setFormat(p->unit, kAudioUnitScope_Output, 1, stream->rate, stream->inputs)))
-            return AudioFormat;
-        UInt32 bytes = sizeof(p->maximum);
-        if (AudioUnitGetProperty(p->unit, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitScope_Global, 0,
-                                 &p->maximum, &bytes) ||
-            !p->maximum || p->maximum > 65536 || mach_timebase_info(&p->timebase) || !p->timebase.denom)
-            return AudioFormat;
-        if (stream->inputs && !(p->input = calloc((size_t)p->maximum * (size_t)stream->inputs, sizeof(float))))
-            return AudioFailed;
-        AURenderCallbackStruct callback = {render, stream};
-        if (AudioUnitSetProperty(p->unit, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0, &callback,
-                                 sizeof(callback)) ||
-            AudioUnitInitialize(p->unit))
-            return AudioUnavailable;
-        p->initialized = 1;
-        p->observer = [BtrcAudioRouteObserver new];
-        if (!p->observer)
-            return AudioFailed;
-        atomic_init(&p->observer->fault, 0);
-        p->observer.input = stream->inputs ? input : nil;
-        p->observer.output = output;
-        NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
-        [center addObserver:p->observer
-                   selector:@selector(routeChanged:)
-                       name:AVAudioSessionRouteChangeNotification
-                     object:s];
-        [center addObserver:p->observer
-                   selector:@selector(interrupted:)
-                       name:AVAudioSessionInterruptionNotification
-                     object:s];
-        [center addObserver:p->observer
-                   selector:@selector(mediaLost:)
-                       name:AVAudioSessionMediaServicesWereLostNotification
-                     object:s];
-        double outputSec = s.outputLatency;
-        if (outputSec > 0.0)
-            stream->outputLatencyFrames = (int)llround(outputSec * (double)stream->rate);
-        if (stream->inputs) {
-            double inputSec = s.inputLatency;
-            if (inputSec > 0.0)
-                stream->inputLatencyFrames = (int)llround(inputSec * (double)stream->rate);
-        }
-        double ioSec = s.IOBufferDuration;
-        if (ioSec > 0.0) {
-            int ioFrames = (int)llround(ioSec * (double)stream->rate);
-            if (ioFrames > stream->frames)
-                stream->safetyOffsetFrames = ioFrames - stream->frames;
-        }
-        return AudioOK;
+        return rioOpen(&stream->platform, stream, AVAudioSession.sharedInstance,
+                       [NSString stringWithUTF8String:inputId], [NSString stringWithUTF8String:outputId],
+                       stream->inputs, stream->outputs, stream->rate, stream->frames, exclusive != 0);
     }
 }
-int btrcPlatformAudioStart(BtrcAudioSession stream) {
-    struct BtrcPlatformAudio *p = stream->platform;
-    if (!p || !p->initialized || p->running)
-        return AudioWrongState;
-    int fault = atomic_load(&p->observer->fault);
-    if (fault)
-        return fault;
-    if (AudioOutputUnitStart(p->unit))
-        return AudioUnavailable;
-    p->running = 1;
-    return AudioOK;
-}
-int btrcPlatformAudioStop(BtrcAudioSession stream) {
-    struct BtrcPlatformAudio *p = stream->platform;
-    if (!p || !p->running)
-        return AudioOK;
-    if (AudioOutputUnitStop(p->unit))
-        return AudioIndeterminate;
-    p->running = 0;
-    int fault = atomic_load(&p->observer->fault);
-    if (fault)
-        atomic_store(&stream->fault, fault);
-    return AudioOK;
-}
+int btrcPlatformAudioStart(BtrcAudioSession stream) { return rioStart(stream->platform); }
+int btrcPlatformAudioStop(BtrcAudioSession stream) { return rioStop(stream->platform); }
 int btrcPlatformAudioClose(BtrcAudioSession stream) {
     @autoreleasepool {
-        struct BtrcPlatformAudio *p = stream->platform;
-        if (!p)
-            return AudioOK;
-        if (btrcPlatformAudioStop(stream) != AudioOK)
-            return AudioIndeterminate;
-        if (p->initialized && AudioUnitUninitialize(p->unit))
-            return AudioIndeterminate;
-        if (p->unit && AudioComponentInstanceDispose(p->unit))
-            return AudioIndeterminate;
-        if (p->observer)
-            [NSNotificationCenter.defaultCenter removeObserver:p->observer];
-        [p->observer release];
-        AVAudioSession *s = AVAudioSession.sharedInstance;
-        BOOL restored = YES;
-        if (p->configured) {
-            if (p->active && ![s setActive:NO
-                                 withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation
-                                       error:NULL])
-                restored = NO;
-            if (![s setCategory:p->category mode:p->mode options:p->options error:NULL])
-                restored = NO;
-            if (p->preferredInput && ![s setPreferredInput:p->preferredInput error:NULL])
-                restored = NO;
-            if (p->savedRate > 0 && ![s setPreferredSampleRate:p->savedRate error:NULL])
-                restored = NO;
-            if (p->savedDuration > 0 && ![s setPreferredIOBufferDuration:p->savedDuration error:NULL])
-                restored = NO;
-        }
-        [p->category release];
-        [p->mode release];
-        [p->preferredInput release];
-        free(p->input);
-        if (p->leased)
-            atomic_flag_clear(&sessionLease);
-        free(p);
-        stream->platform = NULL;
-        return restored ? AudioOK : AudioIndeterminate;
+        return rioClose(AVAudioSession.sharedInstance, &stream->platform);
     }
 }

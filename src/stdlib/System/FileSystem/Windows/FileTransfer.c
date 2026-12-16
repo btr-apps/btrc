@@ -3,7 +3,6 @@
  * MOVEFILE_REPLACE_EXISTING. */
 #include <windows.h>
 #include <winioctl.h>
-#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -45,15 +44,23 @@ typedef struct {
     DWORD flags;
 } BtrcIntegritySet;
 
-enum { BTRC_FILE_TRANSFER_CHUNK = 1048576, BTRC_FILE_TRANSFER_NAMES = 128 };
+#include "FileTransferPolicy.generated.h"
 
-static void transferFail(char **message, const char *format, ...) {
+_Static_assert((int)CLONE_SHARED == BTRC_FILE_CLONE_SHARED && (int)CLONE_COPIED == BTRC_FILE_CLONE_COPIED &&
+    (int)CLONE_FAILED == BTRC_FILE_CLONE_FAILED, "clone result ABI");
+_Static_assert((int)RENAME_DONE == BTRC_FILE_RENAME_DONE && (int)RENAME_EXISTS == BTRC_FILE_RENAME_EXISTS &&
+    (int)RENAME_CROSS_DEVICE == BTRC_FILE_RENAME_CROSS_DEVICE && (int)RENAME_FAILED == BTRC_FILE_RENAME_FAILED,
+    "rename result ABI");
+_Static_assert(WIN_MEMORY == ERROR_NOT_ENOUGH_MEMORY && WIN_DIFFERENT_VOLUME == ERROR_NOT_SAME_DEVICE &&
+    WIN_EXISTS == ERROR_FILE_EXISTS && WIN_ALREADY_EXISTS == ERROR_ALREADY_EXISTS, "Windows file errors");
+
+static void transferFail(char **message, const char *format, const char *first, const char *second, int error) {
     if (message == NULL) return;
     char text[1024];
-    va_list arguments;
-    va_start(arguments, format);
-    int written = vsnprintf(text, sizeof(text), format, arguments);
-    va_end(arguments);
+    int written;
+    if (second) written = snprintf(text, sizeof(text), format, first, second, (unsigned long)(DWORD)error);
+    else if (first) written = snprintf(text, sizeof(text), format, first, (unsigned long)(DWORD)error);
+    else written = snprintf(text, sizeof(text), "%s", format);
     if (written < 0) text[0] = 0;
     size_t length = strlen(text);
     char *copy = (char *)malloc(length + 1u);
@@ -70,34 +77,19 @@ static wchar_t *transferWide(const char *utf8) {
         free(wide);
         return NULL;
     }
-    for (int index = 0; index < count; index++) {
-        if (wide[index] == L'/') wide[index] = L'\\';
-    }
     return wide;
 }
 
-/* "<directory of destination>\.<leaf>.clone.<pid>.<attempt>", malloc'd. */
-static wchar_t *transferCandidate(const wchar_t *destination, int attempt) {
-    const wchar_t *leaf = destination;
-    for (const wchar_t *cursor = destination; *cursor != 0; cursor++) {
-        if (*cursor == L'\\' || *cursor == L':') leaf = cursor + 1;
-    }
-    size_t directory = (size_t)(leaf - destination);
-    size_t capacity = wcslen(destination) + 64u;
-    wchar_t *candidate = (wchar_t *)malloc(capacity * sizeof(wchar_t));
-    if (candidate == NULL) return NULL;
-    int written = _snwprintf(candidate, capacity, L"%.*ls.%ls.clone.%lu.%d", (int)directory, destination, leaf, (unsigned long)GetCurrentProcessId(), attempt);
-    if (written < 0 || (size_t)written >= capacity) {
-        free(candidate);
-        return NULL;
-    }
-    return candidate;
+static int transferCandidate(wchar_t *candidate, size_t capacity, const wchar_t *destination, int directory, int attempt) {
+    int written = _snwprintf(candidate, capacity, L"%.*ls.%ls.clone.%lu.%d", directory, destination,
+        destination + directory, (unsigned long)GetCurrentProcessId(), attempt);
+    return written >= 0 && (size_t)written < capacity;
 }
 
-/* Shares the source's clusters with the target. Both files must be on one
+/* Returns the cluster size once both files are ready. Both files must be on one
  * ReFS volume and agree on integrity streams; any refusal is a plain 0 and
  * the caller copies instead. */
-static int transferDuplicateExtents(HANDLE source, HANDLE target, LONGLONG size) {
+static long long transferPrepareExtents(void *source, void *target, long long size) {
     DWORD flags = 0u;
     DWORD sourceSerial = 0u;
     DWORD targetSerial = 0u;
@@ -124,165 +116,67 @@ static int transferDuplicateExtents(HANDLE source, HANDLE target, LONGLONG size)
     end.QuadPart = size;
     if (!SetFilePointerEx(target, end, NULL, FILE_BEGIN) || !SetEndOfFile(target)) return 0;
 
-    /* Each request covers whole clusters and stays under 4 GiB; the last one
-     * is rounded up to a cluster, which the file system accepts at end of file. */
-    LONGLONG cluster = (LONGLONG)integrity.clusterSizeInBytes;
-    LONGLONG step = ((LONGLONG)1 << 30) - (((LONGLONG)1 << 30) % cluster);
-    if (step <= 0) step = cluster;
-    for (LONGLONG offset = 0; offset < size; offset += step) {
-        LONGLONG count = size - offset < step ? size - offset : step;
-        count = ((count + cluster - 1) / cluster) * cluster;
-        BtrcDuplicateExtents request;
-        request.fileHandle = source;
-        request.sourceFileOffset.QuadPart = offset;
-        request.targetFileOffset.QuadPart = offset;
-        request.byteCount.QuadPart = count;
-        if (!DeviceIoControl(target, FSCTL_DUPLICATE_EXTENTS_TO_FILE, &request, sizeof(request), NULL, 0u, &returned, NULL)) return 0;
-    }
-    return 1;
+    return (long long)integrity.clusterSizeInBytes;
 }
 
-static int transferCopyBytes(HANDLE source, HANDLE target) {
+static int transferExtent(void *source, void *target, long long offset, long long bytes) {
+    BtrcDuplicateExtents request;
+    request.fileHandle = source;
+    request.sourceFileOffset.QuadPart = offset;
+    request.targetFileOffset.QuadPart = offset;
+    request.byteCount.QuadPart = bytes;
+    DWORD returned = 0;
+    return DeviceIoControl(target, FSCTL_DUPLICATE_EXTENTS_TO_FILE, &request, sizeof(request), NULL, 0u, &returned, NULL);
+}
+
+static int transferReset(void *source, void *target) {
     LARGE_INTEGER start;
     start.QuadPart = 0;
-    if (!SetFilePointerEx(source, start, NULL, FILE_BEGIN) || !SetFilePointerEx(target, start, NULL, FILE_BEGIN) || !SetEndOfFile(target)) return 0;
-    char *buffer = (char *)malloc((size_t)BTRC_FILE_TRANSFER_CHUNK);
-    if (buffer == NULL) {
-        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
-        return 0;
-    }
-    int ok = 1;
-    for (;;) {
-        DWORD got = 0u;
-        if (!ReadFile(source, buffer, (DWORD)BTRC_FILE_TRANSFER_CHUNK, &got, NULL)) {
-            ok = 0;
-            break;
-        }
-        if (got == 0u) break;
-        DWORD done = 0u;
-        while (done < got) {
-            DWORD put = 0u;
-            if (!WriteFile(target, buffer + done, got - done, &put, NULL) || put == 0u) {
-                ok = 0;
-                break;
-            }
-            done += put;
-        }
-        if (!ok) break;
-    }
-    DWORD saved = GetLastError();
-    free(buffer);
-    SetLastError(saved);
-    return ok;
+    return SetFilePointerEx(source, start, NULL, FILE_BEGIN) &&
+        SetFilePointerEx(target, start, NULL, FILE_BEGIN) && SetEndOfFile(target);
 }
 
-int btrcFileClone(const char *source, const char *destination, int mode, char **message) {
-    (void)mode;
-    if (message != NULL) *message = NULL;
-    if (source == NULL || destination == NULL || source[0] == 0 || destination[0] == 0) {
-        transferFail(message, "a source and a destination path are required");
-        return BTRC_FILE_CLONE_FAILED;
-    }
-    wchar_t *wideSource = transferWide(source);
-    wchar_t *wideDestination = transferWide(destination);
-    if (wideSource == NULL || wideDestination == NULL) {
-        transferFail(message, "a path is not valid UTF-8");
-        free(wideSource);
-        free(wideDestination);
-        return BTRC_FILE_CLONE_FAILED;
-    }
-    HANDLE sourceHandle = CreateFileW(wideSource, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, NULL);
-    free(wideSource);
-    if (sourceHandle == INVALID_HANDLE_VALUE) {
-        transferFail(message, "cannot open %s: Windows error %lu", source, (unsigned long)GetLastError());
-        free(wideDestination);
-        return BTRC_FILE_CLONE_FAILED;
-    }
-    BY_HANDLE_FILE_INFORMATION information;
+static int transferRead(void *file, char *buffer, int capacity) {
+    DWORD got = 0;
+    return ReadFile(file, buffer, (DWORD)capacity, &got, NULL) ? (int)got : -1;
+}
+
+static int transferWrite(void *file, const char *buffer, int length) {
+    DWORD put = 0;
+    if (!WriteFile(file, buffer, (DWORD)length, &put, NULL)) return -1;
+    if (put == 0) SetLastError(ERROR_WRITE_FAULT);
+    return (int)put;
+}
+
+static void *transferOpen(const wchar_t *path) {
+    HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL,
+        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+    return file == INVALID_HANDLE_VALUE ? NULL : file;
+}
+
+static long long transferSize(void *file) {
+    BY_HANDLE_FILE_INFORMATION info;
     LARGE_INTEGER size;
-    if (!GetFileInformationByHandle(sourceHandle, &information) || (information.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0u || GetFileType(sourceHandle) != FILE_TYPE_DISK || !GetFileSizeEx(sourceHandle, &size)) {
-        transferFail(message, "%s is not a regular file", source);
-        CloseHandle(sourceHandle);
-        free(wideDestination);
-        return BTRC_FILE_CLONE_FAILED;
-    }
-
-    wchar_t *candidate = NULL;
-    HANDLE targetHandle = INVALID_HANDLE_VALUE;
-    DWORD failure = ERROR_FILE_EXISTS;
-    for (int attempt = 0; attempt < BTRC_FILE_TRANSFER_NAMES && targetHandle == INVALID_HANDLE_VALUE; attempt++) {
-        free(candidate);
-        candidate = transferCandidate(wideDestination, attempt);
-        if (candidate == NULL) {
-            failure = ERROR_NOT_ENOUGH_MEMORY;
-            break;
-        }
-        targetHandle = CreateFileW(candidate, GENERIC_READ | GENERIC_WRITE | DELETE, 0u, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
-        if (targetHandle == INVALID_HANDLE_VALUE) {
-            failure = GetLastError();
-            if (failure != ERROR_FILE_EXISTS && failure != ERROR_ALREADY_EXISTS) break;
-        }
-    }
-    if (targetHandle == INVALID_HANDLE_VALUE) {
-        transferFail(message, "cannot create a temporary file beside %s: Windows error %lu", destination, (unsigned long)failure);
-        free(candidate);
-        free(wideDestination);
-        CloseHandle(sourceHandle);
-        return BTRC_FILE_CLONE_FAILED;
-    }
-
-    int outcome = BTRC_FILE_CLONE_FAILED;
-    int ok = 1;
-    if (size.QuadPart > 0 && transferDuplicateExtents(sourceHandle, targetHandle, size.QuadPart)) {
-        outcome = BTRC_FILE_CLONE_SHARED;
-    } else if (transferCopyBytes(sourceHandle, targetHandle)) {
-        outcome = BTRC_FILE_CLONE_COPIED;
-    } else {
-        transferFail(message, "cannot copy %s to %s: Windows error %lu", source, destination, (unsigned long)GetLastError());
-        ok = 0;
-    }
-    if (ok && !FlushFileBuffers(targetHandle)) {
-        transferFail(message, "cannot flush %s: Windows error %lu", destination, (unsigned long)GetLastError());
-        ok = 0;
-    }
-    CloseHandle(targetHandle);
-    CloseHandle(sourceHandle);
-    if (ok && !MoveFileExW(candidate, wideDestination, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        transferFail(message, "cannot publish %s: Windows error %lu", destination, (unsigned long)GetLastError());
-        ok = 0;
-    }
-    if (!ok) {
-        (void)DeleteFileW(candidate);
-        outcome = BTRC_FILE_CLONE_FAILED;
-    }
-    free(candidate);
-    free(wideDestination);
-    return outcome;
+    if (!GetFileInformationByHandle(file, &info) || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+        GetFileType(file) != FILE_TYPE_DISK || !GetFileSizeEx(file, &size)) return -1;
+    return size.QuadPart;
 }
 
-int btrcFileRenameExclusive(const char *source, const char *destination, char **message) {
-    if (message != NULL) *message = NULL;
-    if (source == NULL || destination == NULL || source[0] == 0 || destination[0] == 0) {
-        transferFail(message, "a source and a destination path are required");
-        return BTRC_FILE_RENAME_FAILED;
-    }
-    wchar_t *wideSource = transferWide(source);
-    wchar_t *wideDestination = transferWide(destination);
-    if (wideSource == NULL || wideDestination == NULL) {
-        transferFail(message, "a path is not valid UTF-8");
-        free(wideSource);
-        free(wideDestination);
-        return BTRC_FILE_RENAME_FAILED;
-    }
-    /* No MOVEFILE_REPLACE_EXISTING and no MOVEFILE_COPY_ALLOWED: the move is
-     * one rename inside a volume, and it fails when the name is taken. */
-    BOOL moved = MoveFileExW(wideSource, wideDestination, MOVEFILE_WRITE_THROUGH);
-    DWORD failure = moved ? 0u : GetLastError();
-    free(wideSource);
-    free(wideDestination);
-    if (moved) return BTRC_FILE_RENAME_DONE;
-    if (failure == ERROR_ALREADY_EXISTS || failure == ERROR_FILE_EXISTS) return BTRC_FILE_RENAME_EXISTS;
-    if (failure == ERROR_NOT_SAME_DEVICE) return BTRC_FILE_RENAME_CROSS_DEVICE;
-    transferFail(message, "cannot rename %s to %s without replacing: Windows error %lu", source, destination, (unsigned long)failure);
-    return BTRC_FILE_RENAME_FAILED;
+static void *transferCreate(const wchar_t *path) {
+    HANDLE file = CreateFileW(path, GENERIC_READ | GENERIC_WRITE | DELETE, 0u, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    return file == INVALID_HANDLE_VALUE ? NULL : file;
+}
+
+static int transferFlush(void *file) { return FlushFileBuffers(file); }
+static void transferClose(void *file) { CloseHandle(file); }
+static void transferRemove(const wchar_t *path) { DeleteFileW(path); }
+static int transferError(void) {
+    DWORD code = GetLastError();
+    return code == ERROR_SUCCESS ? ERROR_GEN_FAILURE : (int)code;
+}
+
+/* No MOVEFILE_COPY_ALLOWED. The exclusive form must stay a single rename. */
+static int transferMove(const wchar_t *source, const wchar_t *destination, int replace) {
+    DWORD flags = MOVEFILE_WRITE_THROUGH | (replace ? MOVEFILE_REPLACE_EXISTING : 0u);
+    return MoveFileExW(source, destination, flags) ? 0 : transferError();
 }

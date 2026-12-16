@@ -21,6 +21,7 @@ struct StreamingPass {
 	int pins;
 	bool full;
 	bool marking;
+	bool live;
 };
 
 struct StreamingBlockRange {
@@ -40,6 +41,7 @@ class StreamingReservation {
 	public long long second = 0LL;
 	public long long secondEnd = 0LL;
 	public bool admitted = false;
+	public bool planned = false;
 	public long long validation = 0LL;
 	private AtomicBuffer<uint> _held;
 	private Atomic<long long> _published;
@@ -95,18 +97,18 @@ class StreamingPlanner {
 	}
 
 	// The prefix maximum finds earlier clips that still overlap this frame.
-	private class int firstOverlap(struct StreamWindow* w, long long frame) {
+	private class int firstOverlap(Span<struct StreamSpan> spans, long long frame) {
 		int lo = 0;
-		int hi = w->count;
+		int hi = (int)spans.length;
 		while (lo < hi) {
 			int mid = lo + (hi - lo) / 2;
-			if (w->spans[mid].furthestEnd <= frame) { lo = mid + 1; }
+			if (spans[(size_t)mid].furthestEnd <= frame) { lo = mid + 1; }
 			else { hi = mid; }
 		}
 		return lo;
 	}
 
-	private class long long frameAt(struct StreamSpan* span, long long frame) {
+	private class long long frameAt(const struct StreamSpan* span, long long frame) {
 		long long local = frame - span->start;
 		long long available = span->sourceFrames - span->offset;
 		// Preserve the final sample of a unit-rate block above 2^53.
@@ -115,7 +117,7 @@ class StreamingPlanner {
 		return offset >= (double)available ? span->sourceFrames : span->offset + (long long)offset;
 	}
 
-	private class long long lastTap(struct StreamSpan* span, long long first) {
+	private class long long lastTap(const struct StreamSpan* span, long long first) {
 		long long last = span->sourceFrames - 1LL;
 		if (first >= last) { return last; }
 		return span->ratio == 1.0 ? first : first + 1LL;
@@ -123,7 +125,7 @@ class StreamingPlanner {
 
 	// All callers use the mixer's inclusive block limits, including the
 	// second sample of a fractional read that crosses a block boundary.
-	private class struct StreamingBlockRange blocks(struct StreamSpan* span, long long from, long long to, int frames) {
+	private class struct StreamingBlockRange blocks(const struct StreamSpan* span, long long from, long long to, int frames) {
 		struct StreamingBlockRange result = {0LL, -1LL};
 		if (span->end <= from) { return result; }
 		long long first = StreamingPlanner.frameAt(span, from > span->start ? from : span->start);
@@ -137,12 +139,13 @@ class StreamingPlanner {
 	/// Find the next audible span, excluding gaps and exhausted sources.
 	/// Start with -1. Use the same bounds for readiness and file identity.
 	class int nextSource(struct StreamWindow* w, long long from, long long to, int previous) {
-		if (to <= from) { return -1; }
-		int start = previous < 0 ? StreamingPlanner.firstOverlap(w, from) : previous + 1;
+		if (to <= from || previous >= w->count) { return -1; }
+		var spans = StreamMemory.placements(w);
+		int start = previous < 0 ? StreamingPlanner.firstOverlap(spans, from) : previous + 1;
 		for (int i = start; i < w->count; i++) {
-			struct StreamSpan* span = &w->spans[i];
-			if (span->start >= to) { break; }
-			var range = StreamingPlanner.blocks(span, from, to, w->frames);
+			struct StreamSpan span = spans[(size_t)i];
+			if (span.start >= to) { break; }
+			var range = StreamingPlanner.blocks(&span, from, to, w->frames);
 			if (range.first <= range.last) { return i; }
 		}
 		return -1;
@@ -150,11 +153,12 @@ class StreamingPlanner {
 
 	private class bool containsBlock(struct StreamWindow* w, long long from, long long to, struct StreamSource* source, long long index) {
 		if (to <= from) { return false; }
-		for (int i = StreamingPlanner.firstOverlap(w, from); i < w->count; i++) {
-			struct StreamSpan* span = &w->spans[i];
-			if (span->start >= to) { break; }
-			if (span->source != source || span->end <= from) { continue; }
-			var range = StreamingPlanner.blocks(span, from, to, w->frames);
+		var spans = StreamMemory.placements(w);
+		for (int i = StreamingPlanner.firstOverlap(spans, from); i < w->count; i++) {
+			struct StreamSpan span = spans[(size_t)i];
+			if (span.start >= to) { break; }
+			if (span.source != source || span.end <= from) { continue; }
+			var range = StreamingPlanner.blocks(&span, from, to, w->frames);
 			if (index >= range.first && index <= range.last) { return true; }
 		}
 		return false;
@@ -177,12 +181,13 @@ class StreamingPlanner {
 
 	private class bool ready(struct StreamWindow* w, long long from, long long to) {
 		if (from == to) { return true; }
-		for (int i = StreamingPlanner.firstOverlap(w, from); i < w->count; i++) {
-			struct StreamSpan* span = &w->spans[i];
-			if (span->start >= to) { break; }
-			var range = StreamingPlanner.blocks(span, from, to, w->frames);
+		var spans = StreamMemory.placements(w);
+		for (int i = StreamingPlanner.firstOverlap(spans, from); i < w->count; i++) {
+			struct StreamSpan span = spans[(size_t)i];
+			if (span.start >= to) { break; }
+			var range = StreamingPlanner.blocks(&span, from, to, w->frames);
 			for (long long index = range.first; index <= range.last; index++) {
-				struct StreamLease* block = StreamPool.lookup(span->source, index);
+				struct StreamLease* block = StreamPool.lookup(span.source, index);
 				if (block == null || block->loading != 0) { return false; }
 			}
 		}
@@ -230,7 +235,7 @@ class StreamingPlanner {
 			StreamingPlanner.ready(w, from, to)) { w->hintEnd = from; }
 	}
 
-	private class long long distance(struct StreamWindow* w, struct StreamSpan* span, long long index) {
+	private class long long distance(struct StreamWindow* w, const struct StreamSpan* span, long long index) {
 		long long first = index * w->frames;
 		if (first > 0LL && w->speed >= 0.0 && span->ratio != 1.0) { first--; }
 		double at = (double)(first - span->offset) / span->ratio;
@@ -285,20 +290,27 @@ class StreamingPlanner {
 		return true;
 	}
 
-	private class void visit(struct StreamingPass* pass, struct StreamWindow* w, long long from, long long to, StreamingPriority priority) {
+	private class void visit(struct StreamingPass* pass, struct StreamWindow* w, long long from, long long to, StreamingPriority priority, long long lap = 0LL) {
 		if (to <= from) { return; }
 		bool reverse = w->speed < 0.0;
 		bool urgent = priority == STREAM_SEEK || priority == STREAM_OPENING || (from == w->position && to - from == 1LL);
-		for (int i = StreamingPlanner.firstOverlap(w, from); i < w->count; i++) {
-			struct StreamSpan* span = &w->spans[i];
-			if (span->start >= to) { break; }
-			var range = StreamingPlanner.blocks(span, from, to, w->frames);
+		bool background = pass->live && !w->moving && priority == STREAM_PLAYBACK;
+		var spans = StreamMemory.placements(w);
+		for (int i = StreamingPlanner.firstOverlap(spans, from); i < w->count; i++) {
+			struct StreamSpan span = spans[(size_t)i];
+			if (span.start >= to) { break; }
+			var range = StreamingPlanner.blocks(&span, from, to, w->frames);
 			long long index = reverse ? range.last : range.first;
 			int visited = 0;
 			while (index >= range.first && index <= range.last && visited < pass->state->budget) {
 				long long due = 0LL;
-				if (!pass->marking && !urgent) { due = StreamingPlanner.deadline(w, StreamingPlanner.distance(w, span, index)); }
-				if (!StreamingPlanner.want(pass, w, span->source, index, due, priority)) { break; }
+				if (background) { due = StreamingPlanner.deadline(w, -1LL); }
+				else if (!pass->marking && !urgent) {
+					long long delta = StreamingPlanner.distance(w, &span, index);
+					if (delta < 0LL && lap > 0LL) { delta += lap; }
+					due = StreamingPlanner.deadline(w, delta);
+				}
+				if (!StreamingPlanner.want(pass, w, span.source, index, due, priority)) { break; }
 				index += reverse ? -1LL : 1LL;
 				visited++;
 			}
@@ -308,11 +320,12 @@ class StreamingPlanner {
 	// Visit nearest clip starts first, sharing a single pin budget across groups.
 	private class void seekStarts(struct StreamingPass* pass, struct StreamWindow* w) {
 		if (pass->pins <= 0) { return; }
+		var spans = StreamMemory.placements(w);
 		int lo = 0;
 		int hi = w->count;
 		while (lo < hi) {
 			int mid = lo + (hi - lo) / 2;
-			if (w->spans[mid].start < w->position) { lo = mid + 1; }
+			if (spans[(size_t)mid].start < w->position) { lo = mid + 1; }
 			else { hi = mid; }
 		}
 		int left = lo - 1;
@@ -320,14 +333,14 @@ class StreamingPlanner {
 		long long due = 9223372036854775807LL / 3LL;
 		while (pass->pins > 0 && (left >= 0 || right < w->count)) {
 			bool earlier = right == w->count || (left >= 0 &&
-				w->position - w->spans[left].start <= w->spans[right].start - w->position);
+				w->position - spans[(size_t)left].start <= spans[(size_t)right].start - w->position);
 			int index = earlier ? left : right;
 			if (earlier) { left--; } else { right++; }
-			struct StreamSpan* span = &w->spans[index];
-			long long first = span->offset / w->frames;
-			if (!StreamingPlanner.want(pass, w, span->source, first, due, STREAM_START)) { break; }
-			long long last = StreamingPlanner.lastTap(span, span->offset) / w->frames;
-			if (last != first && pass->pins > 0 && !StreamingPlanner.want(pass, w, span->source, last, due, STREAM_START)) { break; }
+			struct StreamSpan span = spans[(size_t)index];
+			long long first = span.offset / w->frames;
+			if (!StreamingPlanner.want(pass, w, span.source, first, due, STREAM_START)) { break; }
+			long long last = StreamingPlanner.lastTap(&span, span.offset) / w->frames;
+			if (last != first && pass->pins > 0 && !StreamingPlanner.want(pass, w, span.source, last, due, STREAM_START)) { break; }
 		}
 	}
 
@@ -335,8 +348,15 @@ class StreamingPlanner {
 		StreamingPlanner.visit(pass, w, w->hintStart, w->hintEnd, STREAM_SEEK);
 		StreamingPlanner.visit(pass, w, w->prefetchStart, w->prefetchEnd, STREAM_PIN);
 		StreamingPlanner.visit(pass, w, w->pinnedStart, w->pinnedEnd, STREAM_PIN);
-		for (int i = 0; i < w->cueCount; i++) {
-			StreamingPlanner.visit(pass, w, w->cues[i], w->cues[i] + 1LL, STREAM_PIN);
+	}
+
+	private class void starts(struct StreamingPass* pass, struct StreamWindow* w) {
+		Span<const long long> cues = Span((const long long*)w->cues, (size_t)w->cueCount);
+		if (cues.isValid()) {
+			for (size_t i = (size_t)0; i < cues.length; i++) {
+				long long frame = cues[i];
+				StreamingPlanner.visit(pass, w, frame, frame + 1LL, STREAM_PIN);
+			}
 		}
 		StreamingPlanner.seekStarts(pass, w);
 	}
@@ -347,21 +367,22 @@ class StreamingPlanner {
 		int pinned = 0;
 		bool reverse = w->speed < 0.0;
 		long long lead = reverse ? w->position - w->start : w->end - w->position;
-		for (int i = StreamingPlanner.firstOverlap(w, w->start); i < w->count; i++) {
-			struct StreamSpan* span = &w->spans[i];
-			if (span->start >= w->end) { break; }
-			var range = StreamingPlanner.blocks(span, w->start, w->end, w->frames);
+		var spans = StreamMemory.placements(w);
+		for (int i = StreamingPlanner.firstOverlap(spans, w->start); i < w->count; i++) {
+			struct StreamSpan span = spans[(size_t)i];
+			if (span.start >= w->end) { break; }
+			var range = StreamingPlanner.blocks(&span, w->start, w->end, w->frames);
 			if (range.first > range.last) { continue; }
-			bool active = w->position >= span->start && w->position < span->end;
-			long long sample = active ? StreamingPlanner.frameAt(span, w->position) : -1LL;
-			if (sample >= span->sourceFrames) { active = false; }
+			bool active = w->position >= span.start && w->position < span.end;
+			long long sample = active ? StreamingPlanner.frameAt(&span, w->position) : -1LL;
+			if (sample >= span.sourceFrames) { active = false; }
 			long long at = active ? sample / w->frames : -1LL;
-			long long right = active ? StreamingPlanner.lastTap(span, sample) / w->frames : -1LL;
+			long long right = active ? StreamingPlanner.lastTap(&span, sample) / w->frames : -1LL;
 			long long index = reverse ? range.last : range.first;
 			while (index >= range.first && index <= range.last) {
-				struct StreamLease* block = StreamPool.lookup(span->source, index);
+				struct StreamLease* block = StreamPool.lookup(span.source, index);
 				if (block == null || block->loading != 0) {
-					long long delta = index == at || index == right ? 0LL : StreamingPlanner.distance(w, span, index);
+					long long delta = index == at || index == right ? 0LL : StreamingPlanner.distance(w, &span, index);
 					if (delta >= 0LL && delta < lead) { lead = delta; }
 					// Skip a missing tail behind the playhead in one step.
 					if (delta >= 0LL || !active) { break; }
@@ -384,14 +405,51 @@ class StreamingPlanner {
 	// compete for the final page. Protect each stem on both sides of
 	// the current wrap before any group is allowed to evict a page.
 	private class void period(struct StreamingPass* pass, struct StreamWindow* w) {
+		// A mixer can publish a moving playhead without an explicit period.
+		// Its resident taps must survive an earlier group's first allocation.
+		if (pass->marking && w->moving && (w->position < w->periodFirst || w->position >= w->periodEnd)) {
+			StreamingPlanner.visit(pass, w, w->position, w->position + 1LL, STREAM_OPENING);
+		}
 		StreamingPlanner.visit(pass, w, w->periodFirst, w->periodEnd, STREAM_OPENING);
 		StreamingPlanner.visit(pass, w, w->periodWrap, w->periodWrapEnd, STREAM_OPENING);
+	}
+
+	// Give a moving cursor at most one page of timeline beyond its
+	// mandatory samples before idle heads and speculative seek work.
+	// Use the same span and interpolation bounds as the complete horizon.
+	private class void continuation(struct StreamingPass* pass, struct StreamWindow* w) {
+		long long width = w->frames;
+		if (w->speed < 0.0) {
+			long long end = w->position;
+			if (w->periodFirst < end && w->periodEnd > end) { end = w->periodFirst; }
+			if (end <= w->start) { return; }
+			if (width > end - w->start) { width = end - w->start; }
+			StreamingPlanner.visit(pass, w, end - width, end, STREAM_PLAYBACK);
+			return;
+		}
+		long long first = w->position + 1LL;
+		if (w->periodFirst <= w->position && w->periodEnd > first) { first = w->periodEnd; }
+		if (first >= w->end) { return; }
+		long long remaining = w->end - first;
+		long long lap = 0LL;
+		// A lower second arm contains the start of the next lap. An
+		// upper one is pitch-preserving history from the preceding lap.
+		if (w->periodWrap >= 0LL && w->periodWrap < w->position && w->periodWrapEnd > w->periodWrap) {
+			long long consumed = w->periodWrapEnd - w->periodWrap;
+			if (consumed >= remaining || w->periodWrapEnd >= first) { return; }
+			remaining -= consumed;
+			if (remaining > first - w->periodWrapEnd) { remaining = first - w->periodWrapEnd; }
+			lap = first - w->periodWrap;
+			first = w->periodWrapEnd;
+		}
+		if (width > remaining) { width = remaining; }
+		StreamingPlanner.visit(pass, w, first, first + width, STREAM_PLAYBACK, lap);
 	}
 
 	private class void openings(struct StreamingPass* pass, StreamingReservation? requests) {
 		var request = requests;
 		while (request != null) {
-			if (request.held() && (!pass->marking || request.admitted)) {
+			if (request.planned && (!pass->marking || request.admitted)) {
 				StreamingPlanner.visit(pass, request.window, request.first, request.end, STREAM_OPENING);
 				StreamingPlanner.visit(pass, request.window, request.second, request.secondEnd, STREAM_OPENING);
 			}
@@ -404,44 +462,68 @@ class StreamingPlanner {
 	private class void lookahead(struct StreamingPass* pass, StreamingReservation? requests) {
 		var request = requests;
 		while (request != null) {
-			if (request.held() && request.ahead > request.end) {
+			if (request.planned && request.ahead > request.end) {
 				StreamingPlanner.visit(pass, request.window, request.end, request.ahead, STREAM_PLAYBACK);
 			}
 			request = request.next;
 		}
 	}
 
-	/// Protect the previous window before eviction. Every group gets its
-	/// playhead before speculative work, then a short and a full horizon.
+	/// Protect moving playheads and promised openings before eviction.
+	/// Idle groups can fill spare capacity from their current position.
 	class int plan(struct StreamCache* cache, int limit, struct StreamGroup* standby = null, StreamingReservation? requests = null) {
+		// Sample the release words before sampling playheads. A callback
+		// can consume an opening between these reads. Keep either the
+		// reservation or its newly published cursor for this entire pass.
+		var request = requests;
+		while (request != null) {
+			request.planned = request.held();
+			request = request.next;
+		}
 		struct StreamPlan* state = StreamStore.beginPlan(cache, limit);
 		if (state == null) { return 0; }
 		int allowance = (int)(state->budget * state->share);
-		struct StreamingPass mark = {state, allowance, false, true};
-		struct StreamingPass pass = {state, allowance, false, false};
+		struct StreamingPass mark = {state, allowance, false, true, false};
+		struct StreamingPass pass = {state, allowance, false, false, false};
 		struct StreamWindow* warming = null;
 		StreamingPlanner.openings(&mark, requests);
 		for (struct StreamWindow* w = state->groups; w != null; w = w->next) {
 			if (w->group == standby) { warming = w; continue; }
+			if (w->moving) { pass.live = true; }
 			StreamingPlanner.prepare(w);
 			StreamingPlanner.period(&mark, w);
 			StreamingPlanner.visit(&mark, w, w->start, w->end, STREAM_PLAYBACK);
 			StreamingPlanner.pins(&mark, w);
+			StreamingPlanner.starts(&mark, w);
 		}
 		for (struct StreamWindow* w = state->groups; w != null; w = w->next) {
-			if (w == warming) { continue; }
+			if (w == warming || !w->moving) { continue; }
 			StreamingPlanner.visit(&pass, w, w->position, w->position + 1LL, STREAM_PLAYBACK);
 		}
 		for (struct StreamWindow* w = state->groups; w != null; w = w->next) {
 			if (w != warming) { StreamingPlanner.period(&pass, w); }
 		}
 		StreamingPlanner.openings(&pass, requests);
+		// Explicit seek, loop and offline ranges still precede read-ahead.
+		for (struct StreamWindow* w = state->groups; w != null; w = w->next) {
+			if (w != warming) { StreamingPlanner.pins(&pass, w); }
+		}
+		// A lone group already has its own horizon and seek-start share.
+		if (pass.live && (requests != null || state->groups->next != null)) {
+			for (struct StreamWindow* w = state->groups; w != null; w = w->next) {
+				if (w != warming && w->moving) { StreamingPlanner.continuation(&pass, w); }
+			}
+		}
+		StreamingPlanner.lookahead(&pass, requests);
+		for (struct StreamWindow* w = state->groups; w != null; w = w->next) {
+			if (w == warming || w->moving) { continue; }
+			StreamingPlanner.visit(&pass, w, w->position, w->position + 1LL, STREAM_PLAYBACK);
+		}
 		for (struct StreamWindow* w = state->groups; w != null; w = w->next) {
 			state->counted++;
 			w->seekCount = 0;
-			if (w != warming) { StreamingPlanner.pins(&pass, w); }
+			if (w != warming) { StreamingPlanner.starts(&pass, w); }
 		}
-		StreamingPlanner.lookahead(&pass, requests);
 		for (int divisor = 4; divisor >= 1; divisor /= 4) {
 			for (struct StreamWindow* w = state->groups; w != null; w = w->next) {
 				if (w == warming) { continue; }

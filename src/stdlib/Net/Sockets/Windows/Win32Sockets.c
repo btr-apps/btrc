@@ -1,39 +1,6 @@
-/* Winsock primitives behind Library.HTTP's HTTPSocket on windows rows.
- *
- * The package native plan compiles this separate C11 unit for programs that
- * reach HTTPSocket on a Windows row and links it against the SDK's ws2_32.
- * The Windows twin of HTTPSocket (HTTPSocket.btrc, `#if defined(_WIN32)`)
- * decides policy -- deadlines, request framing and limits -- and calls these
- * functions through extern declarations. Each operation does one native step
- * and returns BTRC_WIN_SOCKET_DONE, BTRC_WIN_SOCKET_WOULD_BLOCK or
- * BTRC_WIN_SOCKET_FAILED; a failure captures WSAGetLastError before any
- * cleanup can overwrite it and leaves the matching POSIX value in errno
- * (WSAEADDRINUSE is EADDRINUSE, WSAECONNRESET is ECONNRESET, ...), so a caller
- * reads the same errno and strerror(errno) it reads on the POSIX rows.
- *
- * A SOCKET is pointer-width, so it never crosses into btrc and is never
- * truncated into HTTPSocket's int descriptors. The registry below owns every
- * SOCKET the provider opens and hands out a token: generation * 1024 + slot,
- * always at least 1024 and below 2^30. A closed token never resolves again:
- * a slot's next tenant gets the next generation, and a slot whose last
- * generation has been used is retired rather than wrapped. Admission fails
- * with EMFILE when no slot is free.
- *
- * Each SOCKET is nonblocking, owns its own network event (WSAEventSelect) and a
- * cancel event, and is never inheritable (WSA_FLAG_NO_HANDLE_INHERIT; an
- * accepted socket is checked and cleared). An operation borrows its slot
- * while it uses the SOCKET. Close invalidates the token at once and sets the
- * cancel event, which wakes every wait on it; the SOCKET and both events are
- * closed exactly once, by close itself or by the last borrower to give the
- * slot back, so a waiter that close woke never uses a closed SOCKET. Waits
- * collect what WSAEnumNetworkEvents reports into the slot's pending set, so
- * a wait never discards readiness another wait on the same SOCKET needs;
- * FD_CLOSE stays pending once seen, as POLLHUP does.
- *
- * WSAStartup(2.2) runs when the first SOCKET is admitted and WSACleanup when
- * the last borrower releases the last closed socket. This separate native
- * unit uses the SDK's Winsock declarations; the package plan links ws2_32.
- * The BTRC provider owns the registry root shared by every generated unit. */
+/* Windows ABI for Library.Net.Sockets. The generated btrc provider owns
+ * token publication, borrow lifetimes, deadlines and readiness. Keep the
+ * Winsock and Win32 layouts, error translation and OS calls here. */
 #ifndef BTRC_STDLIB_WIN32_SOCKETS_C
 #define BTRC_STDLIB_WIN32_SOCKETS_C
 
@@ -48,11 +15,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-
-/* What every operation reports. */
-#define BTRC_WIN_SOCKET_DONE 0
-#define BTRC_WIN_SOCKET_WOULD_BLOCK 1
-#define BTRC_WIN_SOCKET_FAILED (-1)
+#include <stdbool.h>
 
 #ifndef TCP_MAXRT
 #define TCP_MAXRT 5
@@ -61,51 +24,94 @@
 #define TCP_KEEPCNT 16
 #endif
 
-/* What a wait is for: HTTPSocket.waitFor's events, the values POLLIN and
- * POLLOUT have on every POSIX row. Readable is a pending accept on a listener. */
-#define BTRC_WIN_SOCKET_READABLE 1
-#define BTRC_WIN_SOCKET_WRITABLE 4
+#ifndef SIO_UDP_CONNRESET
+#define SIO_UDP_CONNRESET _WSAIOW(IOC_VENDOR, 12)
+#endif
 
-/* Tokens. */
-#define BTRC_WIN_SOCKET_SLOT_BITS 10
-#define BTRC_WIN_SOCKET_SLOTS (1 << BTRC_WIN_SOCKET_SLOT_BITS)
-#define BTRC_WIN_SOCKET_LAST_GENERATION ((1 << 20) - 1)
+struct WinRegistry;
+static inline struct WinRegistry* wsRegistry(void** root);
+static inline void wsLock(struct WinRegistry* registry);
+static inline void wsUnlock(struct WinRegistry* registry);
+static inline int wsStartup(void);
+static inline void wsCleanup(void);
+static inline int wsFail(int error);
+static inline int wsError(void);
+static inline bool wsRetry(int error);
+static inline bool wsReset(int error);
+static inline bool wsInProgress(int error);
+static inline bool wsUnsupported(int error);
+static inline uintptr_t wsCreate(bool datagram);
+static inline int wsInherit(uintptr_t socket, bool clear);
+static inline int wsSet(uintptr_t socket, int option, int value);
+static inline int wsTiming(uintptr_t socket, uint32_t idle, uint32_t interval);
+static inline void wsDisableReset(uintptr_t socket);
+static inline int wsAddress(uintptr_t socket, uint32_t host, int port, bool client);
+static inline int wsListen(uintptr_t socket, int backlog);
+static inline void* wsEvent(int* error);
+static inline int wsObserve(uintptr_t socket, void* event, int bits);
+static inline int wsCollect(uintptr_t socket, void* event, int* bits, int* connected);
+static inline void wsSignal(void* event);
+static inline void wsReleaseEvent(void* event);
+static inline void wsReleaseSocket(uintptr_t socket);
+static inline uint64_t wsNow(void);
+static inline int wsWait(void** handles, int count, int timeout, int* signaled);
+static inline int wsSelect(const uintptr_t* sockets, const int* masks, int count, int* ready);
+static inline int wsPoll(uintptr_t socket, int events);
+static inline uintptr_t wsAccept(uintptr_t socket, long long* peer);
+static inline int wsPort(uintptr_t socket, int* port);
+static inline int wsShutdown(uintptr_t socket);
+static inline int wsRead(uintptr_t socket, char* data, int capacity);
+static inline int wsWrite(uintptr_t socket, const char* data, int length);
+static inline int wsReadFrom(uintptr_t socket, char* data, int capacity, long long* peer, int* port);
+static inline int wsWriteTo(uintptr_t socket, const char* data, int length, uint32_t host, int port);
+static inline void* wsResolve(const char* host);
+static inline void* wsAddressNext(void* item, long long* result);
+static inline void wsFreeAddresses(void* items);
+#include "Win32SocketsPolicy.generated.h"
 
-/* Slot states. */
-#define BTRC_WIN_SOCKET_FREE 0
-#define BTRC_WIN_SOCKET_OPEN 1
-#define BTRC_WIN_SOCKET_CLOSING 2
-#define BTRC_WIN_SOCKET_RETIRED 3
+_Static_assert(WNS_ACCEPT == FD_ACCEPT && WNS_CONNECT == FD_CONNECT && WNS_READ == FD_READ &&
+               WNS_WRITE == FD_WRITE && WNS_CLOSE == FD_CLOSE, "Winsock event bits");
+_Static_assert(WNS_MAX_WAIT <= FD_SETSIZE && WNS_MAX_WAIT <= MAXIMUM_WAIT_OBJECTS, "Winsock wait capacity");
 
+/* The published lock and value share the same allocation and lifetime.
+ * The registry lives for the process, including retired generations. */
 typedef struct {
-    SOCKET socket;
-    HANDLE network;
-    HANDLE cancel;
-    /* The token's generation; 0 before the slot's first tenant. */
-    int generation;
-    int state;
-    int listener;
-    /* Operations using `socket` outside the registry lock. */
-    int borrowers;
-    /* FD_ bits WSAEnumNetworkEvents reported that no wait has taken yet. */
-    long pending;
-} BtrcWinSocketSlot;
-
-typedef struct {
+    struct WinRegistry value;
     SRWLOCK lock;
-    /* WSAStartup holds while `live` is positive. */
-    int started;
-    int live;
-    /* Successful WSAStartup calls and their WSACleanup calls, for the tests. */
-    int startups;
-    int cleanups;
-    int cursor;
-    BtrcWinSocketSlot slots[BTRC_WIN_SOCKET_SLOTS];
-} BtrcWinSocketRegistry;
+} WinSocketRoot;
+
+static inline struct WinRegistry* wsRegistry(void** root) {
+    WinSocketRoot* current = InterlockedCompareExchangePointer((PVOID volatile*)root, NULL, NULL);
+    if (current != NULL) { return &current->value; }
+    WinSocketRoot* created = calloc(1, sizeof(*created));
+    if (created == NULL) { return NULL; }
+    InitializeSRWLock(&created->lock);
+    current = InterlockedCompareExchangePointer((PVOID volatile*)root, created, NULL);
+    if (current == NULL) { return &created->value; }
+    free(created);
+    return &current->value;
+}
+
+static inline void wsLock(struct WinRegistry* registry) { AcquireSRWLockExclusive(&((WinSocketRoot*)registry)->lock); }
+static inline void wsUnlock(struct WinRegistry* registry) { ReleaseSRWLockExclusive(&((WinSocketRoot*)registry)->lock); }
+
+static inline int wsStartup(void) {
+    WSADATA data;
+    return WSAStartup(MAKEWORD(2, 2), &data);
+}
+
+static inline void wsCleanup(void) { WSACleanup(); }
 
 /* The POSIX errno a Winsock (or Win32) error means. */
 static inline int btrcWinSocketErrno(int error) {
     switch (error) {
+        case WNS_INVALID: return EINVAL;
+        case WNS_BAD_TOKEN: return EBADF;
+        case WNS_NO_MEMORY: return ENOMEM;
+        case WNS_LIMIT: return EMFILE;
+        case WNS_CANCELLED: return ECANCELED;
+        case WNS_TIMED_OUT: return ETIMEDOUT;
+        case WNS_NOT_CONNECTED: return ENOTCONN;
         case WSAEINTR: return EINTR;
         case WSAEBADF: return EBADF;
         case WSAEACCES: return EACCES;
@@ -153,938 +159,208 @@ static inline int btrcWinSocketErrno(int error) {
     }
 }
 
-static inline int btrcWinSocketFail(int error) {
-    errno = btrcWinSocketErrno(error);
-    return BTRC_WIN_SOCKET_FAILED;
+static inline int wsFail(int error) { errno = btrcWinSocketErrno(error); return WNS_FAILED; }
+static inline int wsError(void) { return WSAGetLastError(); }
+static inline bool wsRetry(int error) { return error == WSAEWOULDBLOCK || error == WSAEINTR; }
+static inline bool wsReset(int error) { return error == WSAECONNRESET; }
+static inline bool wsInProgress(int error) { return error == WSAEINPROGRESS; }
+static inline bool wsUnsupported(int error) { return error == WSAENOPROTOOPT; }
+
+static inline uintptr_t wsCreate(bool datagram) {
+    return WSASocketW(AF_INET, datagram ? SOCK_DGRAM : SOCK_STREAM,
+                     datagram ? IPPROTO_UDP : IPPROTO_TCP, NULL, 0, WSA_FLAG_NO_HANDLE_INHERIT);
 }
 
-/* The registry `root` names, created on first use and kept for the life of
- * the process, so a retired generation is never handed out again. */
-static inline BtrcWinSocketRegistry* btrcWinSocketRegistry(void** root) {
-    BtrcWinSocketRegistry* registry = (BtrcWinSocketRegistry*)InterlockedCompareExchangePointer((PVOID volatile*)root, NULL, NULL);
-    if (registry != NULL) { return registry; }
-    BtrcWinSocketRegistry* created = (BtrcWinSocketRegistry*)calloc(1, sizeof(BtrcWinSocketRegistry));
-    if (created == NULL) { return NULL; }
-    InitializeSRWLock(&created->lock);
-    for (int index = 0; index < BTRC_WIN_SOCKET_SLOTS; index++) { created->slots[index].socket = INVALID_SOCKET; }
-    registry = (BtrcWinSocketRegistry*)InterlockedCompareExchangePointer((PVOID volatile*)root, created, NULL);
-    if (registry != NULL) {
-        free(created);
-        return registry;
+static inline int wsInherit(uintptr_t socket, bool clear) {
+    DWORD flags = 0;
+    if (!GetHandleInformation((HANDLE)socket, &flags)) { return clear ? (int)GetLastError() : -1; }
+    if ((flags & HANDLE_FLAG_INHERIT) == 0) { return 0; }
+    if (!clear) { return 1; }
+    return SetHandleInformation((HANDLE)socket, HANDLE_FLAG_INHERIT, 0) ? 0 : (int)GetLastError();
+}
+
+static inline int wsSet(uintptr_t socket, int option, int value) {
+    int layer = SOL_SOCKET;
+    int name;
+    switch (option) {
+        case WNS_NO_DELAY: layer = IPPROTO_TCP; name = TCP_NODELAY; break;
+        case WNS_KEEP_ALIVE: name = SO_KEEPALIVE; break;
+        case WNS_BROADCAST: name = SO_BROADCAST; break;
+        case WNS_MAX_RETRY: layer = IPPROTO_TCP; name = TCP_MAXRT; break;
+        case WNS_PROBES: layer = IPPROTO_TCP; name = TCP_KEEPCNT; break;
+        case WNS_EXCLUSIVE: name = SO_EXCLUSIVEADDRUSE; break;
+        default: return WSAEINVAL;
     }
-    return created;
+    return setsockopt(socket, layer, name, (const char*)&value, (int)sizeof(value)) == SOCKET_ERROR ? wsError() : 0;
 }
 
-/* Holds WSAStartup for the socket about to be admitted. The caller holds the
- * lock; 0 or the error WSAStartup returned. */
-static inline int btrcWinSocketBegin(BtrcWinSocketRegistry* registry) {
-    if (registry->started) { return 0; }
-    WSADATA data;
-    memset(&data, 0, sizeof(data));
-    int status = WSAStartup(MAKEWORD(2, 2), &data);
-    if (status != 0) { return status; }
-    registry->started = 1;
-    registry->startups++;
+static inline int wsTiming(uintptr_t socket, uint32_t idle, uint32_t interval) {
+    struct { ULONG onoff, keepalivetime, keepaliveinterval; } values = {1, idle, interval};
+    DWORD returned = 0;
+    return WSAIoctl(socket, _WSAIOW(IOC_VENDOR, 4), &values, (DWORD)sizeof(values),
+                    NULL, 0, &returned, NULL, NULL) == SOCKET_ERROR ? wsError() : 0;
+}
+
+static inline void wsDisableReset(uintptr_t socket) {
+    BOOL report = FALSE;
+    DWORD ignored = 0;
+    (void)WSAIoctl(socket, SIO_UDP_CONNRESET, &report, (DWORD)sizeof(report), NULL, 0, &ignored, NULL, NULL);
+}
+
+static inline struct sockaddr_in wsIPv4(uint32_t host, int port) {
+    struct sockaddr_in address = {0};
+    address.sin_family = AF_INET;
+    address.sin_port = htons((unsigned short)port);
+    address.sin_addr.s_addr = htonl(host);
+    return address;
+}
+
+static inline int wsAddress(uintptr_t socket, uint32_t host, int port, bool client) {
+    struct sockaddr_in address = wsIPv4(host, port);
+    const struct sockaddr* target = (const struct sockaddr*)&address;
+    int status = client ? connect(socket, target, (int)sizeof(address)) : bind(socket, target, (int)sizeof(address));
+    return status == SOCKET_ERROR ? wsError() : 0;
+}
+
+static inline int wsListen(uintptr_t socket, int backlog) {
+    return listen(socket, backlog) == SOCKET_ERROR ? wsError() : 0;
+}
+
+static inline void* wsEvent(int* error) {
+    HANDLE event = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (event == NULL) { *error = (int)GetLastError(); }
+    return event;
+}
+
+static inline int wsObserve(uintptr_t socket, void* event, int bits) {
+    return WSAEventSelect(socket, event, bits) == SOCKET_ERROR ? wsError() : 0;
+}
+
+static inline int wsCollect(uintptr_t socket, void* event, int* bits, int* connected) {
+    WSANETWORKEVENTS happened = {0};
+    if (WSAEnumNetworkEvents(socket, event, &happened) == SOCKET_ERROR) { return wsError(); }
+    *bits |= (int)happened.lNetworkEvents;
+    if (connected != NULL) { *connected = happened.iErrorCode[FD_CONNECT_BIT]; }
     return 0;
 }
 
-/* Releases WSAStartup once no socket is left. The caller holds the lock. */
-static inline void btrcWinSocketEnd(BtrcWinSocketRegistry* registry) {
-    if (registry->live == 0 && registry->started) {
-        WSACleanup();
-        registry->started = 0;
-        registry->cleanups++;
+static inline void wsSignal(void* event) { SetEvent(event); }
+static inline void wsReleaseEvent(void* event) { CloseHandle(event); }
+static inline void wsReleaseSocket(uintptr_t socket) { closesocket(socket); }
+static inline uint64_t wsNow(void) { return GetTickCount64(); }
+
+static inline int wsWait(void** handles, int count, int timeout, int* signaled) {
+    DWORD status = WaitForMultipleObjects((DWORD)count, handles, FALSE, (DWORD)timeout);
+    if (status == WAIT_FAILED) { return (int)GetLastError(); }
+    *signaled = status == WAIT_TIMEOUT ? -1 : (int)(status - WAIT_OBJECT_0);
+    return 0;
+}
+
+/* Keep fd_set and WSAPOLLFD in the native ABI. The policy decides when
+ * to fall back to a single-provider poll and merges the edge events. */
+static inline int wsSelect(const uintptr_t* sockets, const int* masks, int count, int* ready) {
+    fd_set reading, writing, exceptions;
+    FD_ZERO(&reading);
+    FD_ZERO(&writing);
+    FD_ZERO(&exceptions);
+    for (int i = 0; i < count; i++) {
+        SOCKET socket = sockets[i];
+        if (socket == INVALID_SOCKET) { continue; }
+        if ((masks[i] & WNS_READABLE) != 0) { FD_SET(socket, &reading); }
+        if ((masks[i] & WNS_WRITABLE) != 0) { FD_SET(socket, &writing); }
+        FD_SET(socket, &exceptions);
     }
-}
-
-/* A SOCKET the caller owns but has not admitted, with its events. */
-static inline void btrcWinSocketDiscard(SOCKET socket, HANDLE network, HANDLE cancel) {
-    if (socket != INVALID_SOCKET) { closesocket(socket); }
-    if (network != NULL) { CloseHandle(network); }
-    if (cancel != NULL) { CloseHandle(cancel); }
-}
-
-/* Gives `socket` a slot and returns its token, or -1 when every slot is
- * taken or retired. The caller holds the lock. */
-static inline int btrcWinSocketAdmit(BtrcWinSocketRegistry* registry, SOCKET socket, HANDLE network, HANDLE cancel, int listener) {
-    for (int step = 0; step < BTRC_WIN_SOCKET_SLOTS; step++) {
-        int index = (registry->cursor + step) % BTRC_WIN_SOCKET_SLOTS;
-        BtrcWinSocketSlot* slot = &registry->slots[index];
-        if (slot->state != BTRC_WIN_SOCKET_FREE) { continue; }
-        registry->cursor = (index + 1) % BTRC_WIN_SOCKET_SLOTS;
-        slot->generation++;
-        slot->socket = socket;
-        slot->network = network;
-        slot->cancel = cancel;
-        slot->state = BTRC_WIN_SOCKET_OPEN;
-        slot->listener = listener;
-        slot->borrowers = 0;
-        slot->pending = 0;
-        registry->live++;
-        return (slot->generation << BTRC_WIN_SOCKET_SLOT_BITS) | index;
+    if (exceptions.fd_count == 0) { return 0; }
+    struct timeval zero = {0, 0};
+    int status = select(0, &reading, &writing, &exceptions, &zero);
+    if (status <= 0) { return status; }
+    for (int i = 0; i < count; i++) {
+        SOCKET socket = sockets[i];
+        ready[i] = 0;
+        if (socket == INVALID_SOCKET) { continue; }
+        if (FD_ISSET(socket, &reading)) { ready[i] |= WNS_READABLE; }
+        if (FD_ISSET(socket, &writing)) { ready[i] |= WNS_WRITABLE; }
+        if (FD_ISSET(socket, &exceptions)) { ready[i] |= WNS_EXCEPTION; }
     }
-    return -1;
+    return status;
 }
 
-/* The open slot `token` names, or NULL. The caller holds the lock. */
-static inline BtrcWinSocketSlot* btrcWinSocketLookup(BtrcWinSocketRegistry* registry, int token) {
-    if (token < BTRC_WIN_SOCKET_SLOTS) { return NULL; }
-    BtrcWinSocketSlot* slot = &registry->slots[token & (BTRC_WIN_SOCKET_SLOTS - 1)];
-    if (slot->state != BTRC_WIN_SOCKET_OPEN || slot->generation != (token >> BTRC_WIN_SOCKET_SLOT_BITS)) { return NULL; }
-    return slot;
+static inline int wsPoll(uintptr_t socket, int events) {
+    WSAPOLLFD probe = {socket, 0, 0};
+    if (events & WNS_READABLE) { probe.events |= POLLRDNORM; }
+    if (events & WNS_WRITABLE) { probe.events |= POLLWRNORM; }
+    if (WSAPoll(&probe, 1, 0) <= 0) { return 0; }
+    int mask = 0;
+    if (probe.revents & (POLLRDNORM | POLLERR | POLLHUP | POLLNVAL)) { mask |= WNS_READABLE; }
+    if (probe.revents & POLLWRNORM) { mask |= WNS_WRITABLE; }
+    return mask;
 }
 
-/* Closes a slot no borrower holds: its SOCKET and events exactly once. The
- * caller holds the lock. */
-static inline void btrcWinSocketFinish(BtrcWinSocketRegistry* registry, BtrcWinSocketSlot* slot) {
-    btrcWinSocketDiscard(slot->socket, slot->network, slot->cancel);
-    slot->socket = INVALID_SOCKET;
-    slot->network = NULL;
-    slot->cancel = NULL;
-    slot->borrowers = 0;
-    slot->pending = 0;
-    slot->state = slot->generation >= BTRC_WIN_SOCKET_LAST_GENERATION ? BTRC_WIN_SOCKET_RETIRED : BTRC_WIN_SOCKET_FREE;
-    registry->live--;
-    btrcWinSocketEnd(registry);
+static inline uintptr_t wsAccept(uintptr_t socket, long long* peer) {
+    if (peer == NULL) { return accept(socket, NULL, NULL); }
+    struct sockaddr_in address = {0};
+    int length = (int)sizeof(address);
+    SOCKET accepted = accept(socket, (struct sockaddr*)&address, &length);
+    if (accepted != INVALID_SOCKET) { *peer = (long long)(uint32_t)ntohl(address.sin_addr.s_addr); }
+    return accepted;
 }
 
-/* Borrows the slot `token` names: its SOCKET stays open until the matching
- * btrcWinSocketGiveBack. NULL (errno EBADF) for a closed or unknown token. */
-static inline BtrcWinSocketSlot* btrcWinSocketBorrow(void** root, int token, BtrcWinSocketRegistry** owner) {
-    BtrcWinSocketRegistry* registry = btrcWinSocketRegistry(root);
-    *owner = registry;
-    if (registry == NULL) {
-        errno = ENOMEM;
+static inline int wsPort(uintptr_t socket, int* port) {
+    struct sockaddr_in address = {0};
+    int length = (int)sizeof(address);
+    if (getsockname(socket, (struct sockaddr*)&address, &length) == SOCKET_ERROR) { return wsError(); }
+    *port = (int)ntohs(address.sin_port);
+    return 0;
+}
+
+static inline int wsShutdown(uintptr_t socket) {
+    return shutdown(socket, SD_SEND) == SOCKET_ERROR ? wsError() : 0;
+}
+
+static inline int wsRead(uintptr_t socket, char* data, int capacity) { return recv(socket, data, capacity, 0); }
+static inline int wsWrite(uintptr_t socket, const char* data, int length) { return send(socket, data, length, 0); }
+
+static inline int wsReadFrom(uintptr_t socket, char* data, int capacity, long long* peer, int* port) {
+    struct sockaddr_in address = {0};
+    int length = (int)sizeof(address);
+    int received = recvfrom(socket, data, capacity, 0, (struct sockaddr*)&address, &length);
+    if (received != SOCKET_ERROR) {
+        if (peer != NULL) { *peer = (long long)(uint32_t)ntohl(address.sin_addr.s_addr); }
+        if (port != NULL) { *port = (int)ntohs(address.sin_port); }
+    }
+    return received;
+}
+
+static inline int wsWriteTo(uintptr_t socket, const char* data, int length, uint32_t host, int port) {
+    struct sockaddr_in target = wsIPv4(host, port);
+    return sendto(socket, data, length, 0, (const struct sockaddr*)&target, (int)sizeof(target));
+}
+
+static inline void* wsResolve(const char* host) {
+    struct addrinfo hints = {0};
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    struct addrinfo* found = NULL;
+    if (getaddrinfo(host, NULL, &hints, &found) != 0) {
+        if (found != NULL) { freeaddrinfo(found); }
         return NULL;
     }
-    AcquireSRWLockExclusive(&registry->lock);
-    BtrcWinSocketSlot* slot = btrcWinSocketLookup(registry, token);
-    if (slot != NULL) { slot->borrowers++; }
-    ReleaseSRWLockExclusive(&registry->lock);
-    if (slot == NULL) { errno = EBADF; }
-    return slot;
+    return found;
 }
 
-static inline void btrcWinSocketGiveBack(BtrcWinSocketRegistry* registry, BtrcWinSocketSlot* slot) {
-    AcquireSRWLockExclusive(&registry->lock);
-    slot->borrowers--;
-    if (slot->state == BTRC_WIN_SOCKET_CLOSING && slot->borrowers == 0) { btrcWinSocketFinish(registry, slot); }
-    ReleaseSRWLockExclusive(&registry->lock);
-}
-
-/* A nonblocking, non-inheritable IPv4 listener on `addressHostOrder` and `port`
- * (0 picks one), with SO_EXCLUSIVEADDRUSE set before bind, so no other socket
- * can take the port while it listens. */
-int btrcWinSocketListenAddress(void** root, long long addressHostOrder, int port, int backlog, int* token) {
-    *token = -1;
-    if (port < 0 || port > 65535 || backlog < 1) {
-        errno = EINVAL;
-        return BTRC_WIN_SOCKET_FAILED;
-    }
-    BtrcWinSocketRegistry* registry = btrcWinSocketRegistry(root);
-    if (registry == NULL) {
-        errno = ENOMEM;
-        return BTRC_WIN_SOCKET_FAILED;
-    }
-    AcquireSRWLockExclusive(&registry->lock);
-    int status = btrcWinSocketBegin(registry);
-    if (status != 0) {
-        ReleaseSRWLockExclusive(&registry->lock);
-        return btrcWinSocketFail(status);
-    }
-    HANDLE network = NULL;
-    HANDLE cancel = NULL;
-    int error = 0;
-    SOCKET socket = WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, NULL, 0, WSA_FLAG_NO_HANDLE_INHERIT);
-    if (socket == INVALID_SOCKET) { error = WSAGetLastError(); }
-    int exclusive = 1;
-    if (error == 0 && setsockopt(socket, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char*)&exclusive, (int)sizeof(exclusive)) == SOCKET_ERROR) {
-        error = WSAGetLastError();
-    }
-    if (error == 0) {
+static inline void* wsAddressNext(void* item, long long* result) {
+    const struct addrinfo* entry = item;
+    if (entry->ai_family == AF_INET && entry->ai_addr != NULL && entry->ai_addrlen >= sizeof(struct sockaddr_in)) {
         struct sockaddr_in address;
-        memset(&address, 0, sizeof(address));
-        address.sin_family = AF_INET;
-        address.sin_port = htons((unsigned short)port);
-        address.sin_addr.s_addr = htonl((uint32_t)(addressHostOrder & 0xFFFFFFFFLL));
-        if (bind(socket, (const struct sockaddr*)&address, (int)sizeof(address)) == SOCKET_ERROR || listen(socket, backlog) == SOCKET_ERROR) {
-            error = WSAGetLastError();
-        }
+        memcpy(&address, entry->ai_addr, sizeof(address));
+        *result = (long long)(uint32_t)ntohl(address.sin_addr.s_addr);
     }
-    if (error == 0) {
-        network = CreateEventW(NULL, TRUE, FALSE, NULL);
-        if (network == NULL) { error = (int)GetLastError(); }
-        if (error == 0) {
-            cancel = CreateEventW(NULL, TRUE, FALSE, NULL);
-            if (cancel == NULL) { error = (int)GetLastError(); }
-        }
-        if (error == 0 && (WSAEventSelect(socket, network, FD_ACCEPT) == SOCKET_ERROR)) {
-            error = WSAGetLastError();
-        }
-    }
-    if (error == 0) {
-        *token = btrcWinSocketAdmit(registry, socket, network, cancel, 1);
-        if (*token < 0) { error = WSAEMFILE; }
-    }
-    if (error != 0) {
-        btrcWinSocketDiscard(socket, network, cancel);
-        btrcWinSocketEnd(registry);
-        ReleaseSRWLockExclusive(&registry->lock);
-        return btrcWinSocketFail(error);
-    }
-    ReleaseSRWLockExclusive(&registry->lock);
-    return BTRC_WIN_SOCKET_DONE;
+    return entry->ai_next;
 }
 
-int btrcWinSocketListen(void** root, int port, int bindAny, int backlog, int* token) {
-    return btrcWinSocketListenAddress(root, bindAny ? 0LL : 0x7F000001LL, port, backlog, token);
-}
+static inline void wsFreeAddresses(void* items) { freeaddrinfo(items); }
 
-/* Always consumes the socket. Accepted sockets inherit the listener's
- * network event and need a new one before the first wait. */
-static int btrcWinSocketRegister(BtrcWinSocketRegistry* registry, SOCKET socket, int listener, int* token) {
-    int error = 0;
-    DWORD flags = 0;
-    if (!GetHandleInformation((HANDLE)socket, &flags)) {
-        error = (int)GetLastError();
-    } else if ((flags & HANDLE_FLAG_INHERIT) != 0 && !SetHandleInformation((HANDLE)socket, HANDLE_FLAG_INHERIT, 0)) {
-        error = (int)GetLastError();
-    }
-    HANDLE network = NULL;
-    HANDLE cancel = NULL;
-    if (error == 0) {
-        network = CreateEventW(NULL, TRUE, FALSE, NULL);
-        if (network == NULL) { error = (int)GetLastError(); }
-        if (error == 0) {
-            cancel = CreateEventW(NULL, TRUE, FALSE, NULL);
-            if (cancel == NULL) { error = (int)GetLastError(); }
-        }
-        if (error == 0 && (WSAEventSelect(socket, network, listener ? FD_ACCEPT | FD_CLOSE : FD_READ | FD_WRITE | FD_CLOSE) == SOCKET_ERROR)) {
-            error = WSAGetLastError();
-        }
-    }
-    AcquireSRWLockExclusive(&registry->lock);
-    if (error == 0) { error = btrcWinSocketBegin(registry); }
-    if (error == 0) {
-        *token = btrcWinSocketAdmit(registry, socket, network, cancel, listener);
-        if (*token < 0) { error = WSAEMFILE; }
-    }
-    if (error != 0) { btrcWinSocketDiscard(socket, network, cancel); btrcWinSocketEnd(registry); }
-    ReleaseSRWLockExclusive(&registry->lock);
-    return error;
-}
-
-/* Native providers hold a Winsock startup reference until adoption. */
-int btrcWinSocketAdoptNative(void** root, uintptr_t handle, int listener) {
-    BtrcWinSocketRegistry* registry = btrcWinSocketRegistry(root);
-    if (registry == NULL) {
-        closesocket((SOCKET)handle);
-        errno = ENOMEM;
-        return -1;
-    }
-    int token = -1;
-    int error = btrcWinSocketRegister(registry, (SOCKET)handle, listener, &token);
-    return error == 0 ? token : btrcWinSocketFail(error);
-}
-
-/* The native provider checks the peer before admitting the new socket. */
-uintptr_t btrcWinSocketAcceptNative(void** root, int listener) {
-    BtrcWinSocketRegistry* registry = NULL;
-    BtrcWinSocketSlot* slot = btrcWinSocketBorrow(root, listener, &registry);
-    if (slot == NULL) { return (uintptr_t)INVALID_SOCKET; }
-    SOCKET socket = slot->listener ? accept(slot->socket, NULL, NULL) : INVALID_SOCKET;
-    btrcWinSocketGiveBack(registry, slot);
-    return (uintptr_t)socket;
-}
-
-/* The next pending connection of `listener` as a token, or WOULD_BLOCK when
- * none is waiting. The new SOCKET leaves the listener's event at once for one
- * of its own (FD_READ, FD_WRITE, FD_CLOSE), before anything can wait on it. */
-int btrcWinSocketAcceptAddress(void** root, int listener, int* token, long long* peerHostOrder) {
-    *token = -1;
-    if (peerHostOrder != NULL) { *peerHostOrder = 0LL; }
-    BtrcWinSocketRegistry* registry = NULL;
-    BtrcWinSocketSlot* slot = btrcWinSocketBorrow(root, listener, &registry);
-    if (slot == NULL) { return BTRC_WIN_SOCKET_FAILED; }
-    if (!slot->listener) {
-        btrcWinSocketGiveBack(registry, slot);
-        errno = EINVAL;
-        return BTRC_WIN_SOCKET_FAILED;
-    }
-    struct sockaddr_in remote;
-    memset(&remote, 0, sizeof(remote));
-    int remoteLength = (int)sizeof(remote);
-    SOCKET socket = accept(slot->socket, (struct sockaddr*)&remote, &remoteLength);
-    if (socket == INVALID_SOCKET) {
-        int error = WSAGetLastError();
-        btrcWinSocketGiveBack(registry, slot);
-        /* WSAECONNRESET: the peer gave up before this accept; take the next. */
-        if (error == WSAEWOULDBLOCK || error == WSAEINTR || error == WSAECONNRESET) { return BTRC_WIN_SOCKET_WOULD_BLOCK; }
-        return btrcWinSocketFail(error);
-    }
-    int error = btrcWinSocketRegister(registry, socket, 0, token);
-    btrcWinSocketGiveBack(registry, slot);
-    if (error == 0 && peerHostOrder != NULL) { *peerHostOrder = (long long)(uint32_t)ntohl(remote.sin_addr.s_addr); }
-    return error == 0 ? BTRC_WIN_SOCKET_DONE : btrcWinSocketFail(error);
-}
-
-int btrcWinSocketAccept(void** root, int listener, int* token) {
-    return btrcWinSocketAcceptAddress(root, listener, token, NULL);
-}
-
-/* Waits up to `milliseconds` for `events` (READABLE, WRITABLE or both) on
- * `token`: 1 when one is ready (FD_CLOSE counts for both), 0 when the time
- * ran out, -1 when the token is closed, or closed during the wait (errno
- * ECANCELED). */
-int btrcWinSocketWait(void** root, int token, int events, int milliseconds) {
-    BtrcWinSocketRegistry* registry = NULL;
-    BtrcWinSocketSlot* slot = btrcWinSocketBorrow(root, token, &registry);
-    if (slot == NULL) { return -1; }
-    long wanted = FD_CLOSE;
-    if ((events & BTRC_WIN_SOCKET_READABLE) != 0) { wanted |= slot->listener ? FD_ACCEPT : FD_READ; }
-    if ((events & BTRC_WIN_SOCKET_WRITABLE) != 0) { wanted |= FD_WRITE; }
-    ULONGLONG deadline = GetTickCount64() + (ULONGLONG)(milliseconds > 0 ? milliseconds : 0);
-    int result = 0;
-    while (1) {
-        AcquireSRWLockExclusive(&registry->lock);
-        long ready = slot->pending & wanted;
-        slot->pending &= ~(ready & ~(long)FD_CLOSE);
-        int closing = slot->state != BTRC_WIN_SOCKET_OPEN;
-        ReleaseSRWLockExclusive(&registry->lock);
-        if (closing) {
-            errno = ECANCELED;
-            result = -1;
-            break;
-        }
-        if (ready != 0) {
-            result = 1;
-            break;
-        }
-        ULONGLONG now = GetTickCount64();
-        if (now >= deadline) { break; }
-        ULONGLONG left = deadline - now;
-        HANDLE handles[2] = { slot->network, slot->cancel };
-        DWORD signaled = WaitForMultipleObjects(2, handles, FALSE, left > (ULONGLONG)0x7fffffff ? (DWORD)0x7fffffff : (DWORD)left);
-        if (signaled == WAIT_TIMEOUT) { continue; }
-        if (signaled == WAIT_OBJECT_0 + 1) { continue; }
-        if (signaled != WAIT_OBJECT_0) {
-            errno = btrcWinSocketErrno((int)GetLastError());
-            result = -1;
-            break;
-        }
-        WSANETWORKEVENTS happened;
-        memset(&happened, 0, sizeof(happened));
-        AcquireSRWLockExclusive(&registry->lock);
-        int status = WSAEnumNetworkEvents(slot->socket, slot->network, &happened);
-        int error = status == SOCKET_ERROR ? WSAGetLastError() : 0;
-        if (status != SOCKET_ERROR) { slot->pending |= happened.lNetworkEvents; }
-        ReleaseSRWLockExclusive(&registry->lock);
-        if (status == SOCKET_ERROR) {
-            errno = btrcWinSocketErrno(error);
-            result = -1;
-            break;
-        }
-    }
-    btrcWinSocketGiveBack(registry, slot);
-    return result;
-}
-
-/* Up to `capacity` bytes into `buffer`; *received 0 means the peer closed. */
-int btrcWinSocketReceive(void** root, int token, char* buffer, int capacity, int* received) {
-    *received = 0;
-    if (buffer == NULL || capacity <= 0) {
-        errno = EINVAL;
-        return BTRC_WIN_SOCKET_FAILED;
-    }
-    BtrcWinSocketRegistry* registry = NULL;
-    BtrcWinSocketSlot* slot = btrcWinSocketBorrow(root, token, &registry);
-    if (slot == NULL) { return BTRC_WIN_SOCKET_FAILED; }
-    int count = slot->listener ? SOCKET_ERROR : recv(slot->socket, buffer, capacity, 0);
-    int error = count == SOCKET_ERROR ? (slot->listener ? WSAENOTCONN : WSAGetLastError()) : 0;
-    btrcWinSocketGiveBack(registry, slot);
-    if (count >= 0) {
-        *received = count;
-        return BTRC_WIN_SOCKET_DONE;
-    }
-    if (error == WSAEWOULDBLOCK || error == WSAEINTR) { return BTRC_WIN_SOCKET_WOULD_BLOCK; }
-    return btrcWinSocketFail(error);
-}
-
-/* Up to `length` bytes of `data`; *sent is how many the transport took. */
-int btrcWinSocketSend(void** root, int token, char* data, int length, int* sent) {
-    *sent = 0;
-    if (data == NULL || length <= 0) {
-        errno = EINVAL;
-        return BTRC_WIN_SOCKET_FAILED;
-    }
-    BtrcWinSocketRegistry* registry = NULL;
-    BtrcWinSocketSlot* slot = btrcWinSocketBorrow(root, token, &registry);
-    if (slot == NULL) { return BTRC_WIN_SOCKET_FAILED; }
-    int count = slot->listener ? SOCKET_ERROR : send(slot->socket, data, length, 0);
-    int error = count == SOCKET_ERROR ? (slot->listener ? WSAENOTCONN : WSAGetLastError()) : 0;
-    btrcWinSocketGiveBack(registry, slot);
-    if (count >= 0) {
-        *sent = count;
-        return BTRC_WIN_SOCKET_DONE;
-    }
-    if (error == WSAEWOULDBLOCK || error == WSAEINTR) { return BTRC_WIN_SOCKET_WOULD_BLOCK; }
-    return btrcWinSocketFail(error);
-}
-
-/* shutdown(SD_SEND): the peer reads EOF after everything already sent. */
-int btrcWinSocketShutdownSend(void** root, int token) {
-    BtrcWinSocketRegistry* registry = NULL;
-    BtrcWinSocketSlot* slot = btrcWinSocketBorrow(root, token, &registry);
-    if (slot == NULL) { return BTRC_WIN_SOCKET_FAILED; }
-    int status = shutdown(slot->socket, SD_SEND);
-    int error = status == SOCKET_ERROR ? WSAGetLastError() : 0;
-    btrcWinSocketGiveBack(registry, slot);
-    return error == 0 ? BTRC_WIN_SOCKET_DONE : btrcWinSocketFail(error);
-}
-
-/* Invalidates `token` and wakes its waiters; the SOCKET closes once no
- * operation holds it. A second close of one token fails with EBADF. */
-int btrcWinSocketClose(void** root, int token) {
-    BtrcWinSocketRegistry* registry = btrcWinSocketRegistry(root);
-    if (registry == NULL) {
-        errno = ENOMEM;
-        return BTRC_WIN_SOCKET_FAILED;
-    }
-    AcquireSRWLockExclusive(&registry->lock);
-    BtrcWinSocketSlot* slot = btrcWinSocketLookup(registry, token);
-    if (slot != NULL) {
-        slot->state = BTRC_WIN_SOCKET_CLOSING;
-        SetEvent(slot->cancel);
-        if (slot->borrowers == 0) { btrcWinSocketFinish(registry, slot); }
-    }
-    ReleaseSRWLockExclusive(&registry->lock);
-    if (slot == NULL) {
-        errno = EBADF;
-        return BTRC_WIN_SOCKET_FAILED;
-    }
-    return BTRC_WIN_SOCKET_DONE;
-}
-
-/* The local port `token` is bound to, or -1. */
-int btrcWinSocketLocalPort(void** root, int token) {
-    BtrcWinSocketRegistry* registry = NULL;
-    BtrcWinSocketSlot* slot = btrcWinSocketBorrow(root, token, &registry);
-    if (slot == NULL) { return -1; }
-    struct sockaddr_in address;
-    memset(&address, 0, sizeof(address));
-    int length = (int)sizeof(address);
-    int status = getsockname(slot->socket, (struct sockaddr*)&address, &length);
-    int error = status == SOCKET_ERROR ? WSAGetLastError() : 0;
-    btrcWinSocketGiveBack(registry, slot);
-    if (error != 0) {
-        btrcWinSocketFail(error);
-        return -1;
-    }
-    return (int)ntohs(address.sin_port);
-}
-
-/* Diagnostics for the tests (WinsockDiagnostics): whether the SOCKET behind
- * `token` would be inherited by a child process (1, 0, or -1 for a closed
- * token); how many sockets are open; and how many times WSAStartup and
- * WSACleanup ran. */
-int btrcWinSocketInheritable(void** root, int token) {
-    BtrcWinSocketRegistry* registry = NULL;
-    BtrcWinSocketSlot* slot = btrcWinSocketBorrow(root, token, &registry);
-    if (slot == NULL) { return -1; }
-    DWORD flags = 0;
-    int known = GetHandleInformation((HANDLE)slot->socket, &flags) != 0;
-    btrcWinSocketGiveBack(registry, slot);
-    if (!known) { return -1; }
-    return (flags & HANDLE_FLAG_INHERIT) != 0 ? 1 : 0;
-}
-
-int btrcWinSocketLive(void** root) {
-    BtrcWinSocketRegistry* registry = btrcWinSocketRegistry(root);
-    if (registry == NULL) { return -1; }
-    AcquireSRWLockExclusive(&registry->lock);
-    int live = registry->live;
-    ReleaseSRWLockExclusive(&registry->lock);
-    return live;
-}
-
-int btrcWinSocketStartups(void** root) {
-    BtrcWinSocketRegistry* registry = btrcWinSocketRegistry(root);
-    if (registry == NULL) { return -1; }
-    AcquireSRWLockExclusive(&registry->lock);
-    int startups = registry->startups;
-    ReleaseSRWLockExclusive(&registry->lock);
-    return startups;
-}
-
-int btrcWinSocketCleanups(void** root) {
-    BtrcWinSocketRegistry* registry = btrcWinSocketRegistry(root);
-    if (registry == NULL) { return -1; }
-    AcquireSRWLockExclusive(&registry->lock);
-    int cleanups = registry->cleanups;
-    ReleaseSRWLockExclusive(&registry->lock);
-    return cleanups;
-}
-
-int btrcWinSocketResolveIPv4(void** root, const char* host, long long* addressHostOrder) {
-    if (addressHostOrder != NULL) { *addressHostOrder = -1LL; }
-    if (host == NULL || host[0] == '\0' || addressHostOrder == NULL) {
-        errno = EINVAL;
-        return BTRC_WIN_SOCKET_FAILED;
-    }
-    BtrcWinSocketRegistry* registry = btrcWinSocketRegistry(root);
-    if (registry == NULL) {
-        errno = ENOMEM;
-        return BTRC_WIN_SOCKET_FAILED;
-    }
-    AcquireSRWLockExclusive(&registry->lock);
-    int status = btrcWinSocketBegin(registry);
-    ReleaseSRWLockExclusive(&registry->lock);
-    if (status != 0) { return btrcWinSocketFail(status); }
-
-    struct addrinfo hints;
-    memset(&hints, 0, sizeof(hints));
-    hints.ai_family = AF_INET;
-    hints.ai_socktype = SOCK_STREAM;
-    struct addrinfo* found = NULL;
-    int resolved = getaddrinfo(host, NULL, &hints, &found);
-    if (resolved == 0 && found != NULL) {
-        for (struct addrinfo* cur = found; cur != NULL; cur = cur->ai_next) {
-            if (cur->ai_family == AF_INET && cur->ai_addr != NULL && cur->ai_addrlen >= sizeof(struct sockaddr_in)) {
-                struct sockaddr_in addr;
-                memcpy(&addr, cur->ai_addr, sizeof(addr));
-                *addressHostOrder = (long long)(uint32_t)ntohl(addr.sin_addr.s_addr);
-                break;
-            }
-        }
-    }
-    if (found != NULL) { freeaddrinfo(found); }
-
-    AcquireSRWLockExclusive(&registry->lock);
-    btrcWinSocketEnd(registry);
-    ReleaseSRWLockExclusive(&registry->lock);
-    if (resolved != 0 || *addressHostOrder < 0LL) {
-        return BTRC_WIN_SOCKET_FAILED;
-    }
-    return BTRC_WIN_SOCKET_DONE;
-}
-
-int btrcWinSocketResolveAllIPv4(void** root, const char* host, long long* addressesHostOrder, int maxAddresses, int* countOut) {
-    if (countOut != NULL) { *countOut = 0; }
-    if (host == NULL || host[0] == '\0' || addressesHostOrder == NULL || maxAddresses <= 0 || countOut == NULL) {
-        errno = EINVAL;
-        return BTRC_WIN_SOCKET_FAILED;
-    }
-    BtrcWinSocketRegistry* registry = btrcWinSocketRegistry(root);
-    if (registry == NULL) {
-        errno = ENOMEM;
-        return BTRC_WIN_SOCKET_FAILED;
-    }
-    AcquireSRWLockExclusive(&registry->lock);
-    int status = btrcWinSocketBegin(registry);
-    ReleaseSRWLockExclusive(&registry->lock);
-    if (status != 0) { return btrcWinSocketFail(status); }
-
-    struct addrinfo hints;
-    memset(&hints, 0, sizeof(hints));
-    hints.ai_family = AF_INET;
-    hints.ai_socktype = SOCK_STREAM;
-    struct addrinfo* found = NULL;
-    int resolved = getaddrinfo(host, NULL, &hints, &found);
-    int count = 0;
-    if (resolved == 0 && found != NULL) {
-        for (struct addrinfo* cur = found; cur != NULL && count < maxAddresses; cur = cur->ai_next) {
-            if (cur->ai_family != AF_INET || cur->ai_addr == NULL || cur->ai_addrlen < sizeof(struct sockaddr_in)) { continue; }
-            struct sockaddr_in addr;
-            memcpy(&addr, cur->ai_addr, sizeof(addr));
-            long long number = (long long)(uint32_t)ntohl(addr.sin_addr.s_addr);
-            int duplicate = 0;
-            for (int index = 0; index < count; index++) {
-                if (addressesHostOrder[index] == number) {
-                    duplicate = 1;
-                    break;
-                }
-            }
-            if (!duplicate) {
-                addressesHostOrder[count] = number;
-                count++;
-            }
-        }
-    }
-    if (found != NULL) { freeaddrinfo(found); }
-
-    AcquireSRWLockExclusive(&registry->lock);
-    btrcWinSocketEnd(registry);
-    ReleaseSRWLockExclusive(&registry->lock);
-    *countOut = count;
-    if (resolved != 0 || count <= 0) {
-        return BTRC_WIN_SOCKET_FAILED;
-    }
-    return BTRC_WIN_SOCKET_DONE;
-}
-
-int btrcWinSocketConnect(void** root, long long addressHostOrder, int port, int milliseconds, int* token) {
-    *token = -1;
-    if (port < 1 || port > 65535) {
-        errno = EINVAL;
-        return BTRC_WIN_SOCKET_FAILED;
-    }
-    BtrcWinSocketRegistry* registry = btrcWinSocketRegistry(root);
-    if (registry == NULL) {
-        errno = ENOMEM;
-        return BTRC_WIN_SOCKET_FAILED;
-    }
-    AcquireSRWLockExclusive(&registry->lock);
-    int status = btrcWinSocketBegin(registry);
-    ReleaseSRWLockExclusive(&registry->lock);
-    if (status != 0) { return btrcWinSocketFail(status); }
-
-    HANDLE network = NULL;
-    HANDLE cancel = NULL;
-    int error = 0;
-    SOCKET socket = WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, NULL, 0, WSA_FLAG_NO_HANDLE_INHERIT);
-    if (socket == INVALID_SOCKET) { error = WSAGetLastError(); }
-    if (error == 0) {
-        network = CreateEventW(NULL, TRUE, FALSE, NULL);
-        if (network == NULL) { error = (int)GetLastError(); }
-        if (error == 0) {
-            cancel = CreateEventW(NULL, TRUE, FALSE, NULL);
-            if (cancel == NULL) { error = (int)GetLastError(); }
-        }
-        if (error == 0 && WSAEventSelect(socket, network, FD_CONNECT | FD_READ | FD_WRITE | FD_CLOSE) == SOCKET_ERROR) {
-            error = WSAGetLastError();
-        }
-    }
-    if (error == 0) {
-        struct sockaddr_in target;
-        memset(&target, 0, sizeof(target));
-        target.sin_family = AF_INET;
-        target.sin_port = htons((unsigned short)port);
-        target.sin_addr.s_addr = htonl((uint32_t)(addressHostOrder & 0xFFFFFFFFLL));
-        if (connect(socket, (const struct sockaddr*)&target, (int)sizeof(target)) == SOCKET_ERROR) {
-            int connectErr = WSAGetLastError();
-            if (connectErr != WSAEWOULDBLOCK && connectErr != WSAEINPROGRESS && connectErr != WSAEINTR) {
-                error = connectErr;
-            } else {
-                ULONGLONG deadline = GetTickCount64() + (ULONGLONG)(milliseconds > 0 ? milliseconds : 0);
-                int connected = 0;
-                while (1) {
-                    ULONGLONG now = GetTickCount64();
-                    DWORD waitMs = now >= deadline ? 0 : (DWORD)((deadline - now) > (ULONGLONG)0x7fffffff ? (ULONGLONG)0x7fffffff : (deadline - now));
-                    DWORD signaled = WaitForSingleObject(network, waitMs);
-                    if (signaled != WAIT_OBJECT_0) {
-                        error = WSAETIMEDOUT;
-                        break;
-                    }
-                    WSANETWORKEVENTS events;
-                    memset(&events, 0, sizeof(events));
-                    if (WSAEnumNetworkEvents(socket, network, &events) == SOCKET_ERROR) {
-                        error = WSAGetLastError();
-                        break;
-                    }
-                    if ((events.lNetworkEvents & FD_CONNECT) != 0) {
-                        error = events.iErrorCode[FD_CONNECT_BIT];
-                        connected = (error == 0);
-                        break;
-                    }
-                }
-                if (error == 0 && !connected) { error = WSAETIMEDOUT; }
-            }
-        }
-    }
-    AcquireSRWLockExclusive(&registry->lock);
-    if (error == 0) {
-        if (WSAEventSelect(socket, network, FD_READ | FD_WRITE | FD_CLOSE) == SOCKET_ERROR) {
-            error = WSAGetLastError();
-        } else {
-            *token = btrcWinSocketAdmit(registry, socket, network, cancel, 0);
-            if (*token < 0) { error = WSAEMFILE; }
-        }
-    }
-    if (error != 0) {
-        btrcWinSocketDiscard(socket, network, cancel);
-        btrcWinSocketEnd(registry);
-    }
-    ReleaseSRWLockExclusive(&registry->lock);
-    return error == 0 ? BTRC_WIN_SOCKET_DONE : btrcWinSocketFail(error);
-}
-
-int btrcWinSocketPair(void** root, int* firstToken, int* secondToken) {
-    *firstToken = -1;
-    *secondToken = -1;
-    int listener = -1;
-    if (btrcWinSocketListenAddress(root, 0x7F000001LL, 0, 1, &listener) != BTRC_WIN_SOCKET_DONE) {
-        return BTRC_WIN_SOCKET_FAILED;
-    }
-    int port = btrcWinSocketLocalPort(root, listener);
-    if (port < 1) {
-        btrcWinSocketClose(root, listener);
-        return BTRC_WIN_SOCKET_FAILED;
-    }
-    int client = -1;
-    if (btrcWinSocketConnect(root, 0x7F000001LL, port, 5000, &client) != BTRC_WIN_SOCKET_DONE) {
-        btrcWinSocketClose(root, listener);
-        return BTRC_WIN_SOCKET_FAILED;
-    }
-    int accepted = -1;
-    for (int attempt = 0; attempt < 10; attempt++) {
-        int status = btrcWinSocketAccept(root, listener, &accepted);
-        if (status == BTRC_WIN_SOCKET_DONE) { break; }
-        if (status != BTRC_WIN_SOCKET_WOULD_BLOCK) { break; }
-        if (btrcWinSocketWait(root, listener, BTRC_WIN_SOCKET_READABLE, 1000) <= 0) { break; }
-    }
-    btrcWinSocketClose(root, listener);
-    if (accepted < 0) {
-        btrcWinSocketClose(root, client);
-        return BTRC_WIN_SOCKET_FAILED;
-    }
-    *firstToken = client;
-    *secondToken = accepted;
-    return BTRC_WIN_SOCKET_DONE;
-}
-
-int btrcWinSocketWaitAny(void** root, const int* tokens, const int* eventMasks, int count, int milliseconds) {
-    return btrcWinSocketWaitReady(root, tokens, eventMasks, count, milliseconds, NULL);
-}
-
-int btrcWinSocketWaitReady(void** root, const int* tokens, const int* eventMasks, int count, int milliseconds, int* observed) {
-    if (count <= 0) { return 0; }
-    if (count > 64 || tokens == NULL || eventMasks == NULL) {
-        errno = EINVAL;
-        return -1;
-    }
-    if (observed != NULL) { memset(observed, 0, (size_t)count * sizeof(*observed)); }
-    BtrcWinSocketRegistry* registries[64];
-    BtrcWinSocketSlot* slots[64];
-    long wanted[64];
-    int borrowed = 0;
-    for (int index = 0; index < count; index++) {
-        registries[index] = NULL;
-        slots[index] = btrcWinSocketBorrow(root, tokens[index], &registries[index]);
-        if (slots[index] == NULL) {
-            int saved = errno;
-            if (observed != NULL) { observed[index] = BTRC_WIN_SOCKET_READABLE; }
-            for (int prev = 0; prev < borrowed; prev++) { btrcWinSocketGiveBack(registries[prev], slots[prev]); }
-            errno = saved;
-            return -1;
-        }
-        borrowed++;
-        long mask = FD_CLOSE;
-        if ((eventMasks[index] & BTRC_WIN_SOCKET_READABLE) != 0) { mask |= slots[index]->listener ? FD_ACCEPT : FD_READ; }
-        if ((eventMasks[index] & BTRC_WIN_SOCKET_WRITABLE) != 0) { mask |= FD_WRITE; }
-        wanted[index] = mask;
-    }
-    int infinite = milliseconds < 0;
-    int nonblocking = milliseconds == 0;
-    ULONGLONG deadline = milliseconds > 0 ? GetTickCount64() + (ULONGLONG)milliseconds : 0ULL;
-    int result = 0;
-    while (1) {
-        fd_set readSet;
-        fd_set writeSet;
-        fd_set exceptSet;
-        FD_ZERO(&readSet);
-        FD_ZERO(&writeSet);
-        FD_ZERO(&exceptSet);
-        int probeCount = 0;
-        int closingFlags[64];
-        long pendingFlags[64];
-        for (int index = 0; index < count; index++) {
-            BtrcWinSocketRegistry* reg = registries[index];
-            BtrcWinSocketSlot* slot = slots[index];
-            WSANETWORKEVENTS happened;
-            memset(&happened, 0, sizeof(happened));
-            AcquireSRWLockExclusive(&reg->lock);
-            int closing = slot->state != BTRC_WIN_SOCKET_OPEN;
-            if (!closing) {
-                if (WSAEnumNetworkEvents(slot->socket, slot->network, &happened) != SOCKET_ERROR) {
-                    slot->pending |= happened.lNetworkEvents;
-                }
-            }
-            pendingFlags[index] = slot->pending & wanted[index];
-            closingFlags[index] = closing;
-            ReleaseSRWLockExclusive(&reg->lock);
-            if (!closing && slot->socket != INVALID_SOCKET) {
-                if ((eventMasks[index] & BTRC_WIN_SOCKET_READABLE) != 0) {
-                    FD_SET(slot->socket, &readSet);
-                    probeCount++;
-                }
-                if ((eventMasks[index] & BTRC_WIN_SOCKET_WRITABLE) != 0) {
-                    FD_SET(slot->socket, &writeSet);
-                    probeCount++;
-                }
-                FD_SET(slot->socket, &exceptSet);
-                probeCount++;
-            }
-        }
-        int selectReady = 0;
-        if (probeCount > 0) {
-            struct timeval zero;
-            zero.tv_sec = 0;
-            zero.tv_usec = 0;
-            selectReady = select(0, &readSet, &writeSet, &exceptSet, &zero);
-        }
-        int ready = 0;
-        for (int index = 0; index < count; index++) {
-            int mask = 0;
-            if (closingFlags[index] || (pendingFlags[index] & (FD_READ | FD_ACCEPT | FD_CLOSE))) { mask |= BTRC_WIN_SOCKET_READABLE; }
-            if (pendingFlags[index] & FD_WRITE) { mask |= BTRC_WIN_SOCKET_WRITABLE; }
-            if (selectReady > 0 && slots[index]->socket != INVALID_SOCKET) {
-                SOCKET sock = slots[index]->socket;
-                if (((eventMasks[index] & BTRC_WIN_SOCKET_READABLE) && FD_ISSET(sock, &readSet)) || FD_ISSET(sock, &exceptSet)) { mask |= BTRC_WIN_SOCKET_READABLE; }
-                if ((eventMasks[index] & BTRC_WIN_SOCKET_WRITABLE) && FD_ISSET(sock, &writeSet)) { mask |= BTRC_WIN_SOCKET_WRITABLE; }
-            } else if (selectReady == SOCKET_ERROR && !closingFlags[index]) {
-                /* A local socket and a TCP wake socket can have different
-                 * Winsock providers. Probe separately when select rejects the set. */
-                WSAPOLLFD probe = {slots[index]->socket, 0, 0};
-                if (eventMasks[index] & BTRC_WIN_SOCKET_READABLE) { probe.events |= POLLRDNORM; }
-                if (eventMasks[index] & BTRC_WIN_SOCKET_WRITABLE) { probe.events |= POLLWRNORM; }
-                if (WSAPoll(&probe, 1, 0) > 0) {
-                    if (probe.revents & (POLLRDNORM | POLLERR | POLLHUP | POLLNVAL)) { mask |= BTRC_WIN_SOCKET_READABLE; }
-                    if (probe.revents & POLLWRNORM) { mask |= BTRC_WIN_SOCKET_WRITABLE; }
-                }
-            }
-            if (observed != NULL) { observed[index] = mask; }
-            if (mask != 0) {
-                ready++;
-                if (pendingFlags[index] != 0) {
-                    AcquireSRWLockExclusive(&registries[index]->lock);
-                    slots[index]->pending &= ~(pendingFlags[index] & ~(long)FD_CLOSE);
-                    ReleaseSRWLockExclusive(&registries[index]->lock);
-                }
-            }
-        }
-        if (ready > 0) {
-            result = ready;
-            break;
-        }
-        if (nonblocking) {
-            result = 0;
-            break;
-        }
-        DWORD waitMs = INFINITE;
-        if (!infinite) {
-            ULONGLONG now = GetTickCount64();
-            if (now >= deadline) {
-                result = 0;
-                break;
-            }
-            ULONGLONG left = deadline - now;
-            waitMs = left > (ULONGLONG)0x7fffffff ? (DWORD)0x7fffffff : (DWORD)left;
-        }
-        HANDLE handles[MAXIMUM_WAIT_OBJECTS];
-        DWORD handleCount = 0;
-        for (int index = 0; index < count && handleCount < MAXIMUM_WAIT_OBJECTS; index++) {
-            HANDLE candidate = slots[index]->network;
-            int seen = 0;
-            for (DWORD j = 0; j < handleCount; j++) {
-                if (handles[j] == candidate) { seen = 1; break; }
-            }
-            if (!seen && candidate != NULL) { handles[handleCount++] = candidate; }
-        }
-        for (int index = 0; index < count && handleCount < MAXIMUM_WAIT_OBJECTS; index++) {
-            HANDLE candidate = slots[index]->cancel;
-            int seen = 0;
-            for (DWORD j = 0; j < handleCount; j++) {
-                if (handles[j] == candidate) { seen = 1; break; }
-            }
-            if (!seen && candidate != NULL) { handles[handleCount++] = candidate; }
-        }
-        if (handleCount == 0) {
-            result = 0;
-            break;
-        }
-        DWORD signaled = WaitForMultipleObjects(handleCount, handles, FALSE, waitMs);
-        if (signaled == WAIT_FAILED) {
-            errno = btrcWinSocketErrno((int)GetLastError());
-            result = -1;
-            break;
-        }
-        if (signaled == WAIT_TIMEOUT && !infinite) {
-            if (GetTickCount64() >= deadline) {
-                result = 0;
-                break;
-            }
-        }
-    }
-    for (int index = 0; index < borrowed; index++) { btrcWinSocketGiveBack(registries[index], slots[index]); }
-    return result;
-}
-
-int btrcWinSocketSetNoDelay(void** root, int token, int enabled) {
-    BtrcWinSocketRegistry* registry = NULL;
-    BtrcWinSocketSlot* slot = btrcWinSocketBorrow(root, token, &registry);
-    if (slot == NULL) { return BTRC_WIN_SOCKET_FAILED; }
-    int value = enabled ? 1 : 0;
-    int status = setsockopt(slot->socket, IPPROTO_TCP, TCP_NODELAY, (const char*)&value, (int)sizeof(value));
-    int error = status == SOCKET_ERROR ? WSAGetLastError() : 0;
-    btrcWinSocketGiveBack(registry, slot);
-    return error == 0 ? BTRC_WIN_SOCKET_DONE : btrcWinSocketFail(error);
-}
-
-int btrcWinSocketSetKeepAlive(void** root, int token, int enabled) {
-    BtrcWinSocketRegistry* registry = NULL;
-    BtrcWinSocketSlot* slot = btrcWinSocketBorrow(root, token, &registry);
-    if (slot == NULL) { return BTRC_WIN_SOCKET_FAILED; }
-    int value = enabled ? 1 : 0;
-    int status = setsockopt(slot->socket, SOL_SOCKET, SO_KEEPALIVE, (const char*)&value, (int)sizeof(value));
-    int error = status == SOCKET_ERROR ? WSAGetLastError() : 0;
-    btrcWinSocketGiveBack(registry, slot);
-    return error == 0 ? BTRC_WIN_SOCKET_DONE : btrcWinSocketFail(error);
-}
-
-int btrcWinSocketSetKeepAliveTiming(void** root, int token, int idleSeconds, int intervalSeconds, int probes) {
-    if (idleSeconds <= 0 || intervalSeconds <= 0 || probes <= 0) {
-        errno = EINVAL;
-        return BTRC_WIN_SOCKET_FAILED;
-    }
-    BtrcWinSocketRegistry* registry = NULL;
-    BtrcWinSocketSlot* slot = btrcWinSocketBorrow(root, token, &registry);
-    if (slot == NULL) { return BTRC_WIN_SOCKET_FAILED; }
-    struct {
-        ULONG onoff;
-        ULONG keepalivetime;
-        ULONG keepaliveinterval;
-    } vals;
-    vals.onoff = 1;
-    vals.keepalivetime = (ULONG)idleSeconds * 1000UL;
-    vals.keepaliveinterval = (ULONG)intervalSeconds * 1000UL;
-    DWORD returned = 0;
-    int status = WSAIoctl(slot->socket, _WSAIOW(IOC_VENDOR, 4), &vals, (DWORD)sizeof(vals), NULL, 0, &returned, NULL, NULL);
-    int error = status == SOCKET_ERROR ? WSAGetLastError() : 0;
-    if (error == 0) {
-        DWORD probeCount = (DWORD)probes;
-        if (setsockopt(slot->socket, IPPROTO_TCP, TCP_KEEPCNT, (const char*)&probeCount, (int)sizeof(probeCount)) == SOCKET_ERROR) {
-            int probeError = WSAGetLastError();
-            if (probeError != WSAENOPROTOOPT) { error = probeError; }
-        }
-    }
-    btrcWinSocketGiveBack(registry, slot);
-    return error == 0 ? BTRC_WIN_SOCKET_DONE : btrcWinSocketFail(error);
-}
-
-int btrcWinSocketSetUnacknowledgedTimeout(void** root, int token, int milliseconds) {
-    if (milliseconds <= 0) {
-        errno = EINVAL;
-        return BTRC_WIN_SOCKET_FAILED;
-    }
-    BtrcWinSocketRegistry* registry = NULL;
-    BtrcWinSocketSlot* slot = btrcWinSocketBorrow(root, token, &registry);
-    if (slot == NULL) { return BTRC_WIN_SOCKET_FAILED; }
-    DWORD seconds = (DWORD)(((long long)milliseconds + 999LL) / 1000LL);
-    if (seconds == 0UL) { seconds = 1UL; }
-    int status = setsockopt(slot->socket, IPPROTO_TCP, TCP_MAXRT, (const char*)&seconds, (int)sizeof(seconds));
-    int error = status == SOCKET_ERROR ? WSAGetLastError() : 0;
-    btrcWinSocketGiveBack(registry, slot);
-    return error == 0 ? BTRC_WIN_SOCKET_DONE : btrcWinSocketFail(error);
-}
-
-int btrcWinSocketIsOpen(void** root, int token) {
-    BtrcWinSocketRegistry* registry = NULL;
-    BtrcWinSocketSlot* slot = btrcWinSocketBorrow(root, token, &registry);
-    if (slot == NULL) { return 0; }
-    btrcWinSocketGiveBack(registry, slot);
-    return 1;
-}
-
+/* CRT errors and the process-wide registry slot. */
 int btrcWinSocketLastErrno(void) { return errno; }
 
 const char* btrcWinSocketErrorText(int code) { return strerror(code); }
@@ -1092,138 +368,6 @@ const char* btrcWinSocketErrorText(int code) { return strerror(code); }
 void** btrcWinSocketDefaultRegistry(void) {
     static void* btrcDefaultRegistryRoot = NULL;
     return &btrcDefaultRegistryRoot;
-}
-
-#ifndef SIO_UDP_CONNRESET
-#define SIO_UDP_CONNRESET _WSAIOW(IOC_VENDOR, 12)
-#endif
-
-/* A nonblocking, non-inheritable IPv4 UDP socket bound to `addressHostOrder:port`
- * (port 0 chooses an ephemeral port). Disables SIO_UDP_CONNRESET so ICMP Port
- * Unreachable notifications do not poison subsequent recvfrom calls. */
-int btrcWinSocketUdpOpen(void** root, long long addressHostOrder, int port, int* token) {
-    *token = -1;
-    if (port < 0 || port > 65535) {
-        errno = EINVAL;
-        return BTRC_WIN_SOCKET_FAILED;
-    }
-    BtrcWinSocketRegistry* registry = btrcWinSocketRegistry(root);
-    if (registry == NULL) {
-        errno = ENOMEM;
-        return BTRC_WIN_SOCKET_FAILED;
-    }
-    AcquireSRWLockExclusive(&registry->lock);
-    int status = btrcWinSocketBegin(registry);
-    if (status != 0) {
-        ReleaseSRWLockExclusive(&registry->lock);
-        return btrcWinSocketFail(status);
-    }
-    HANDLE network = NULL;
-    HANDLE cancel = NULL;
-    int error = 0;
-    SOCKET socket = WSASocketW(AF_INET, SOCK_DGRAM, IPPROTO_UDP, NULL, 0, WSA_FLAG_NO_HANDLE_INHERIT);
-    if (socket == INVALID_SOCKET) { error = WSAGetLastError(); }
-    if (error == 0) {
-        BOOL reportConnReset = FALSE;
-        DWORD ignored = 0;
-        (void)WSAIoctl(socket, SIO_UDP_CONNRESET, &reportConnReset, (DWORD)sizeof(reportConnReset), NULL, 0, &ignored, NULL, NULL);
-        struct sockaddr_in address;
-        memset(&address, 0, sizeof(address));
-        address.sin_family = AF_INET;
-        address.sin_port = htons((unsigned short)port);
-        address.sin_addr.s_addr = htonl((uint32_t)(addressHostOrder & 0xFFFFFFFFLL));
-        if (bind(socket, (const struct sockaddr*)&address, (int)sizeof(address)) == SOCKET_ERROR) {
-            error = WSAGetLastError();
-        }
-    }
-    if (error == 0) {
-        network = CreateEventW(NULL, TRUE, FALSE, NULL);
-        if (network == NULL) { error = (int)GetLastError(); }
-        if (error == 0) {
-            cancel = CreateEventW(NULL, TRUE, FALSE, NULL);
-            if (cancel == NULL) { error = (int)GetLastError(); }
-        }
-        if (error == 0 && (WSAEventSelect(socket, network, FD_READ | FD_WRITE | FD_CLOSE) == SOCKET_ERROR)) {
-            error = WSAGetLastError();
-        }
-    }
-    if (error == 0) {
-        *token = btrcWinSocketAdmit(registry, socket, network, cancel, 0);
-        if (*token < 0) { error = WSAEMFILE; }
-    }
-    if (error != 0) {
-        btrcWinSocketDiscard(socket, network, cancel);
-        btrcWinSocketEnd(registry);
-        ReleaseSRWLockExclusive(&registry->lock);
-        return btrcWinSocketFail(error);
-    }
-    ReleaseSRWLockExclusive(&registry->lock);
-    return BTRC_WIN_SOCKET_DONE;
-}
-
-int btrcWinSocketSetBroadcast(void** root, int token, int enabled) {
-    BtrcWinSocketRegistry* registry = NULL;
-    BtrcWinSocketSlot* slot = btrcWinSocketBorrow(root, token, &registry);
-    if (slot == NULL) { return BTRC_WIN_SOCKET_FAILED; }
-    int value = enabled ? 1 : 0;
-    int status = setsockopt(slot->socket, SOL_SOCKET, SO_BROADCAST, (const char*)&value, (int)sizeof(value));
-    int error = status == SOCKET_ERROR ? WSAGetLastError() : 0;
-    btrcWinSocketGiveBack(registry, slot);
-    return error == 0 ? BTRC_WIN_SOCKET_DONE : btrcWinSocketFail(error);
-}
-
-int btrcWinSocketSendTo(void** root, int token, const char* data, int length, long long addressHostOrder, int port, int* sent) {
-    *sent = 0;
-    if (length < 0 || port < 0 || port > 65535 || (length > 0 && data == NULL)) {
-        errno = EINVAL;
-        return BTRC_WIN_SOCKET_FAILED;
-    }
-    BtrcWinSocketRegistry* registry = NULL;
-    BtrcWinSocketSlot* slot = btrcWinSocketBorrow(root, token, &registry);
-    if (slot == NULL) { return BTRC_WIN_SOCKET_FAILED; }
-    struct sockaddr_in target;
-    memset(&target, 0, sizeof(target));
-    target.sin_family = AF_INET;
-    target.sin_port = htons((unsigned short)port);
-    target.sin_addr.s_addr = htonl((uint32_t)(addressHostOrder & 0xFFFFFFFFLL));
-    char emptyByte = 0;
-    const char* payload = length > 0 ? data : &emptyByte;
-    int count = sendto(slot->socket, payload, length, 0, (const struct sockaddr*)&target, (int)sizeof(target));
-    int error = count == SOCKET_ERROR ? WSAGetLastError() : 0;
-    btrcWinSocketGiveBack(registry, slot);
-    if (count != SOCKET_ERROR) {
-        *sent = count;
-        return BTRC_WIN_SOCKET_DONE;
-    }
-    if (error == WSAEWOULDBLOCK || error == WSAEINTR) { return BTRC_WIN_SOCKET_WOULD_BLOCK; }
-    return btrcWinSocketFail(error);
-}
-
-int btrcWinSocketRecvFrom(void** root, int token, char* buffer, int capacity, int* received, long long* peerHostOrder, int* peerPort) {
-    *received = 0;
-    if (peerHostOrder != NULL) { *peerHostOrder = 0LL; }
-    if (peerPort != NULL) { *peerPort = 0; }
-    if (capacity <= 0 || buffer == NULL) {
-        errno = EINVAL;
-        return BTRC_WIN_SOCKET_FAILED;
-    }
-    BtrcWinSocketRegistry* registry = NULL;
-    BtrcWinSocketSlot* slot = btrcWinSocketBorrow(root, token, &registry);
-    if (slot == NULL) { return BTRC_WIN_SOCKET_FAILED; }
-    struct sockaddr_in remote;
-    memset(&remote, 0, sizeof(remote));
-    int remoteLength = (int)sizeof(remote);
-    int count = recvfrom(slot->socket, buffer, capacity, 0, (struct sockaddr*)&remote, &remoteLength);
-    int error = count == SOCKET_ERROR ? WSAGetLastError() : 0;
-    btrcWinSocketGiveBack(registry, slot);
-    if (count != SOCKET_ERROR) {
-        *received = count;
-        if (peerHostOrder != NULL) { *peerHostOrder = (long long)(uint32_t)ntohl(remote.sin_addr.s_addr); }
-        if (peerPort != NULL) { *peerPort = (int)ntohs(remote.sin_port); }
-        return BTRC_WIN_SOCKET_DONE;
-    }
-    if (error == WSAEWOULDBLOCK || error == WSAEINTR) { return BTRC_WIN_SOCKET_WOULD_BLOCK; }
-    return btrcWinSocketFail(error);
 }
 
 #endif

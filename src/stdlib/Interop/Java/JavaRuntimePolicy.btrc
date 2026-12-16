@@ -1,0 +1,176 @@
+//! Heap-only JNI conversions and VM bookkeeping. These functions have no
+//! btrc thread-local state, so JNI teardown can use them after thread exit.
+
+@noThrow void* malloc(size_t bytes);
+@noThrow void* realloc(void* memory, size_t bytes);
+@noThrow void free(void* memory);
+@noThrow size_t strlen(const char* text);
+@noThrow void javaAbort(const char* message);
+@noThrow void javaClearSlot(void* environment, int kind, void* slot);
+
+enum { JAVA_CLASS_SLOT = 0, JAVA_METHOD_SLOT = 1, JAVA_FIELD_SLOT = 2 };
+
+struct JavaSlots {
+    void** entries;
+    size_t count;
+};
+
+// Lists only append until VM teardown. Their allocated size is the next
+// power of two, so registration needs no extra per-list capacity field.
+@noThrow
+void* javaGrow(void* items, size_t count, size_t bytes) {
+    if (count != (size_t)0 && (count & (count - (size_t)1)) != (size_t)0) { return items; }
+    size_t capacity = count == (size_t)0 ? (size_t)1 : count * (size_t)2;
+    if (capacity <= count || capacity > (size_t)2147483647 || bytes > (size_t)2147483647) {
+        javaAbort("too many Java VM entries");
+        return null;
+    }
+    unsigned long long size = (unsigned long long)capacity * (unsigned long long)bytes;
+    if ((unsigned long long)(size_t)size != size) { javaAbort("too many Java VM entries"); return null; }
+    void* grown = realloc(items, (size_t)size);
+    if (grown == null) { javaAbort("out of memory"); }
+    return grown;
+}
+
+@noThrow
+void javaRemember(struct JavaSlots* slots, void* entry) {
+    slots->entries = (void**)javaGrow(slots->entries, slots->count, sizeof(void*));
+    slots->entries[slots->count] = entry;
+    slots->count++;
+}
+
+@noThrow
+void javaForgetAll(void* env, int kind, struct JavaSlots* slots) {
+    for (size_t i = (size_t)0; i < slots->count; i++) { javaClearSlot(env, kind, slots->entries[i]); }
+    free(slots->entries);
+    slots->entries = null;
+    slots->count = (size_t)0;
+}
+
+@noThrow
+const char* javaReferenceChange(long long* count, bool running, bool weak, bool claim) {
+    if (claim && !running) {
+        if (weak) { return "a Java weak reference outlived its VM"; }
+        return "a Java reference outlived its VM";
+    }
+    if (!claim && *count <= 0) {
+        if (weak) { return "a Java weak reference was released twice"; }
+        return "a Java reference was released twice";
+    }
+    if (claim && *count == 9223372036854775807LL) { return "too many Java references"; }
+    *count = *count + (claim ? 1 : -1);
+    return null;
+}
+
+@noThrow
+char* javaDottedName(const char* binary) {
+    size_t length = strlen(binary);
+    char* name = (char*)malloc(length + (size_t)1);
+    if (name == null) { javaAbort("out of memory"); return null; }
+    for (size_t i = (size_t)0; i < length; i++) {
+        name[i] = binary[i] == '/' ? '.' : binary[i];
+    }
+    name[length] = 0;
+    return name;
+}
+
+// Preserve the JNI bridge's recovery rule. An invalid sequence consumes
+// its lead byte only. A malformed continuation is then decoded on its own.
+@noThrow
+unsigned int javaDecodeScalar(const unsigned char* bytes, size_t remaining, size_t* consumed) {
+    unsigned int first = (unsigned int)bytes[0];
+    *consumed = (size_t)1;
+    if (first < 128U) { return first; }
+    if (first < 0xc2U || first > 0xf4U) { return 0xfffdU; }
+    size_t width = first < 0xe0U ? (size_t)2 : first < 0xf0U ? (size_t)3 : (size_t)4;
+    if (width > remaining) { return 0xfffdU; }
+    unsigned int point = first & (width == (size_t)2 ? 31U : width == (size_t)3 ? 15U : 7U);
+    for (size_t i = (size_t)1; i < width; i++) {
+        unsigned int next = (unsigned int)bytes[i];
+        if ((next & 0xc0U) != 0x80U) { return 0xfffdU; }
+        point = (point << 6) | (next & 0x3fU);
+    }
+    if ((width == (size_t)3 && point < 0x800U) || (width == (size_t)4 && point < 0x10000U) ||
+        (point >= 0xd800U && point <= 0xdfffU) || point > 0x10ffffU) { return 0xfffdU; }
+    *consumed = width;
+    return point;
+}
+
+@noThrow
+unsigned short* javaUtf16(const char* text, int* count) {
+    const unsigned char* bytes = (const unsigned char*)text;
+    size_t length = strlen(text);
+    if (length > (size_t)2147483647) { javaAbort("a string is too long for Java"); return null; }
+    size_t capacity = length == (size_t)0 ? (size_t)1 : length;
+    unsigned short* units = (unsigned short*)malloc(capacity * sizeof(unsigned short));
+    if (units == null) { javaAbort("out of memory"); return null; }
+    size_t index = 0;
+    int used = 0;
+    while (index < length) {
+        size_t width = 0;
+        unsigned int point = javaDecodeScalar(bytes + index, length - index, &width);
+        if (point >= 0x10000U) {
+            point -= 0x10000U;
+            units[used] = (unsigned short)(0xd800U + (point >> 10));
+            used++;
+            point = 0xdc00U + (point & 0x3ffU);
+        }
+        units[used] = (unsigned short)point;
+        used++;
+        index += width;
+    }
+    *count = used;
+    return units;
+}
+
+@noThrow
+unsigned int javaUtf16Scalar(const unsigned short* units, int count, int* index) {
+    unsigned int first = (unsigned int)units[*index];
+    *index = *index + 1;
+    if (first < 0xd800U || first > 0xdfffU) { return first; }
+    if (first > 0xdbffU || *index == count) { return 0xfffdU; }
+    unsigned int second = (unsigned int)units[*index];
+    if (second < 0xdc00U || second > 0xdfffU) { return 0xfffdU; }
+    *index = *index + 1;
+    return 0x10000U + ((first - 0xd800U) << 10) + (second - 0xdc00U);
+}
+
+// The length query and writer use exactly the same scalar walk. A Java
+// exception message replaces embedded nulls. A regular string rejects them.
+@noThrow
+long long javaUtf8(const unsigned short* units, int count, char* text, bool message) {
+    int index = 0;
+    long long length = 0;
+    unsigned char* out = (unsigned char*)text;
+    while (index < count) {
+        unsigned int point = javaUtf16Scalar(units, count, &index);
+        if (point == 0) {
+            if (!message) { return -1; }
+            point = 0xfffdU;
+        }
+        int width = point < 0x80U ? 1 : point < 0x800U ? 2 : point < 0x10000U ? 3 : 4;
+        if (out != null) {
+            for (int i = width - 1; i > 0; i--) {
+                out[i] = (unsigned char)(0x80U | (point & 0x3fU));
+                point = point >> 6;
+            }
+            unsigned int lead = width == 1 ? 0U : width == 2 ? 0xc0U : width == 3 ? 0xe0U : 0xf0U;
+            out[0] = (unsigned char)(lead | point);
+            out = out + width;
+        }
+        length += (long long)width;
+    }
+    return length;
+}
+
+@noThrow
+char* javaCopyUtf8(const unsigned short* units, int count, bool message, long long* length) {
+    long long bytes = javaUtf8(units, count, null, message);
+    *length = bytes;
+    if (bytes < 0 || bytes > 2147483646) { return null; }
+    char* text = (char*)malloc((size_t)bytes + (size_t)1);
+    if (text == null) { javaAbort("out of memory"); return null; }
+    javaUtf8(units, count, text, message);
+    text[bytes] = 0;
+    return text;
+}

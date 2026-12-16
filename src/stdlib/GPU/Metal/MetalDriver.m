@@ -58,13 +58,61 @@
 #endif
 #define BTRC_METAL(type, pointer) ((__bridge type)(pointer))
 
-/* setBytes copies at most this much; a larger uniform block gets a buffer. */
-#define BTRC_METAL_INLINE_UNIFORM_LIMIT 4096u
-/* Metal's buffer argument table has 31 entries; vertex buffers fill it from
- * the top so they never meet a binding slot. */
-#define BTRC_METAL_LAST_BUFFER_INDEX 30u
+struct MetalCopy;
+struct MetalTransfer;
+static void btrcMetalCopyPlane(void* encoder, const BtrcGpuTextureRegion* source, const BtrcGpuTextureRegion* destination,
+	const struct MetalCopy* copy);
+static void btrcMetalTransferPlane(void* encoder, void* buffer, const BtrcGpuTextureRegion* region,
+	const struct MetalTransfer* transfer, bool upload);
+static void btrcMetalUnhold(void* object);
+static void btrcMetalRetire(void* object, uint64_t serial);
+static void btrcMetalDeviceRelease(BtrcGpuDevice* device);
+static bool btrcMetalRecycleBatch(BtrcGpuBatch* batch);
+static void btrcMetalFinishEncoder(void* encoder);
+static void* btrcMetalStartEncoder(void* commands, bool compute);
+static void btrcMetalClearColor(void* pass, uint32_t index);
+static void btrcMetalApplyColor(void* pass, uint32_t index, const BtrcGpuColorAttachment* color, bool preserve);
+static void btrcMetalApplyDepth(void* pass, const BtrcGpuDepthStencilAttachment* depth, bool stencil);
+static bool btrcMetalConstant(void* constants, uint32_t index, uint32_t type, uint64_t bits);
+static uint64_t btrcMetalNow(void);
+static void btrcMetalFail(BtrcGpuError* error, BtrcGpuStatus status, const char* format, ...) __attribute__((format(printf, 3, 4)));
+static bool btrcMetalHasIOSurface(void);
+static void* btrcMetalOpenShared(const BtrcGpuTextureDescriptor* descriptor, uint32_t fourcc, uint32_t bytes, uint64_t stride, uint64_t size);
+static size_t btrcMetalSharedPitch(void* surface, size_t fallback);
+static void* btrcMetalWrapShared(BtrcGpuDevice* device, const BtrcGpuTextureDescriptor* descriptor, void* surface);
+static void btrcMetalSetAttachment(void* attachments, uint32_t index, uint32_t format, const BtrcGpuBlendState* blend);
+static void btrcMetalSetAttribute(void* layout, const BtrcGpuVertexAttribute* attribute, uint32_t slot);
+static void btrcMetalSetStream(void* layout, uint32_t slot, uint32_t stride, bool instance);
+static uint64_t btrcMetalGpuEndLoad(BtrcGpuDevice* device);
+static bool btrcMetalGpuEndAdvance(BtrcGpuDevice* device, uint64_t* expected, uint64_t end);
+static void btrcMetalReportExecution(BtrcGpuDevice* device, uint64_t gpuNs, bool failed);
+static void btrcMetalPublishFence(BtrcGpuFence* fence, int state, uint64_t gpuNs);
+static void btrcMetalFenceRelease(BtrcGpuFence* fence);
+static void btrcMetalCompletePresent(BtrcGpuSurface* surface);
+static void btrcMetalCloseBatch(uint64_t serial);
+static void btrcMetalCompleteDevice(BtrcGpuDevice* device);
+static void btrcMetalSetBuffer(BtrcGpuBatch* batch, int target, void* handle, uint64_t offset, uint32_t index);
+static void btrcMetalSetBytes(BtrcGpuBatch* batch, int target, const void* bytes, uint32_t size, uint32_t index);
+static void btrcMetalSetTexture(BtrcGpuBatch* batch, int target, void* handle, uint32_t index);
+static void btrcMetalSetSampler(BtrcGpuBatch* batch, int target, void* handle, uint32_t index);
+static void* btrcMetalDefaultSampler(BtrcGpuBatch* batch);
+static BtrcGpuPipeline* btrcMetalComputePipelineCreate(BtrcGpuDevice* device, const BtrcGpuShaderDescriptor* shader, BtrcGpuError* error);
 
-enum { BTRC_METAL_COMPUTE = 0, BTRC_METAL_VERTEX = 1, BTRC_METAL_PIXEL = 2, BTRC_METAL_MESH = 3, BTRC_METAL_OBJECT = 4 };
+/* Keep the policy's typed diagnostics visible to Clang's format checker. */
+#define btrcMetalFailPlain(error, status, message) btrcMetalFail(error, status, "%s", message)
+#define btrcMetalFailIndex btrcMetalFail
+#define btrcMetalFailConstant btrcMetalFail
+#define btrcMetalFailSize btrcMetalFail
+#define btrcMetalFailTexture btrcMetalFail
+#define btrcMetalFailGroup(error, status, message, name, count, limit) \
+	btrcMetalFail(error, status, message, name, (unsigned long long)(count), (unsigned long)(limit))
+#include "MetalPolicy.generated.h"
+#undef btrcMetalFailPlain
+#undef btrcMetalFailIndex
+#undef btrcMetalFailConstant
+#undef btrcMetalFailSize
+#undef btrcMetalFailTexture
+#undef btrcMetalFailGroup
 
 struct BtrcGpuDevice {
 	atomic_int references;
@@ -75,8 +123,7 @@ struct BtrcGpuDevice {
 	void* binaryArchive;  /* id<MTLBinaryArchive>, or NULL */
 	char archivePath[1024];
 	pthread_mutex_t archiveLock;
-	uint32_t archiveAdded;
-	bool archiveDirty;
+	MetalArchive archive;
 	BtrcGpuDeviceInfo info;
 	pthread_mutex_t lock;
 	pthread_cond_t idle;
@@ -85,40 +132,17 @@ struct BtrcGpuDevice {
 	atomic_uint_least64_t lastGpuEndBits; /* IEEE-754 bits of latest GPUEndTime */
 };
 
-struct BtrcGpuBuffer {
-	void* buffer; /* id<MTLBuffer> */
-	uint32_t storage;
-};
-
-struct BtrcGpuTexture {
-	void* texture;   /* id<MTLTexture> */
-	void* ioSurface; /* held IOSurfaceRef for shared textures, or NULL */
-	uint32_t format;
-};
-
-struct BtrcGpuSampler {
-	void* sampler; /* id<MTLSamplerState> */
-};
-
 struct BtrcGpuOcclusionPool {
 	void* buffer; /* id<MTLBuffer>, MTLResourceStorageModeShared, 8 bytes/slot */
 	uint32_t count;
 };
 
-typedef struct BtrcMetalOwnedShader {
-	BtrcGpuShaderDescriptor descriptor;
-	char* name;
-	BtrcGpuBindingDescriptor* bindings;
-	char** bindingNames;
-	uint32_t bindingCount;
-} BtrcMetalOwnedShader;
-
 struct BtrcGpuPipeline {
 	void* state;        /* id<MTLComputePipelineState> or id<MTLRenderPipelineState> */
 	void* depthStencil; /* id<MTLDepthStencilState>, render only */
-	const BtrcGpuShaderDescriptor* shaders[3];
-	BtrcMetalOwnedShader* ownedShader; /* heap-allocated descriptor owned by fused pipelines */
+	MetalBindings bindings;
 	MTLSize threadsPerGroup;
+	MTLSize objectThreadsPerGroup;
 	MTLPrimitiveType primitive;
 	MTLCullMode cull;
 	MTLWinding winding;
@@ -136,11 +160,8 @@ struct BtrcGpuFence {
 	atomic_uint_least32_t waiters;    /* threads sleeping in fence_wait */
 	BtrcGpuError error;
 	void* completion;                 /* held block: the command buffer's completed handler */
-	BtrcGpuDevice* device;            /* of the submission in flight */
-	BtrcGpuSurface* presentedSurface; /* retained while the submission runs, or NULL */
-	uint64_t serial;                  /* of the submitted batch */
+	MetalSubmission submission;       /* held while the command buffer runs */
 	atomic_uint_least64_t gpuNs;      /* GPU time or BTRC_GPU_EXECUTION_UNAVAILABLE */
-	struct BtrcGpuFence* nextFree;
 };
 
 struct BtrcGpuSurface {
@@ -157,34 +178,8 @@ struct BtrcGpuSurface {
 	void* presentedHandler; /* held block counting a presented drawable, made once */
 };
 
-struct BtrcGpuBatch {
-	BtrcGpuDevice* device;
-	uint64_t serial; /* this batch's place in gBtrcMetalBegun */
-	void* commands; /* id<MTLCommandBuffer> */
-	void* compute;  /* the open id<MTLComputeCommandEncoder>, or NULL */
-	void* blit;     /* the open id<MTLBlitCommandEncoder>, or NULL */
-	void* render;   /* the open id<MTLRenderCommandEncoder>, or NULL */
-	void* indexBuffer; /* id<MTLBuffer>, borrowed for the pass */
-	MTLIndexType indexType;
-	uint64_t indexOffset;
-	BtrcGpuSurface* presentedSurface; /* retained while batch is uncommitted or executing */
-	void* presentedDrawable;          /* retained id<CAMetalDrawable> until commit/discard */
-	void* passDescriptor;             /* held MTLRenderPassDescriptor, reused by every pass */
-	uint32_t passWidth;
-	uint32_t passHeight;
-	struct BtrcGpuBatch* nextFree;
-};
-
-/* Batch and fence records come back to these lists instead of being freed,
- * up to a bound, so steady frames allocate no record. Process-wide: a record
- * belongs to no device while it is free. */
-#define BTRC_METAL_POOL_LIMIT 32u
-
 static pthread_mutex_t gBtrcMetalPoolLock = PTHREAD_MUTEX_INITIALIZER;
-static BtrcGpuBatch* gBtrcMetalFreeBatches = NULL;
-static uint32_t gBtrcMetalFreeBatchCount = 0u;
-static BtrcGpuFence* gBtrcMetalFreeFences = NULL;
-static uint32_t gBtrcMetalFreeFenceCount = 0u;
+static MetalPool gBtrcMetalPool;
 
 /* ------------------------------------------------------------------ */
 /* Object lifetime, errors and time                                    */
@@ -198,107 +193,31 @@ static void btrcMetalUnhold(void* object) {
 	if (object != NULL) { CFRelease((CFTypeRef)object); }
 }
 
-/* Retirement. Every batch takes the next serial when it begins and stays in
- * the open list until it is discarded or its command buffer completes. A
- * retired object waits with a serial: the last one begun when it was
- * retired, or its own batch's. Once no open batch has a serial at or below
- * that, nothing can use the object and its hold is dropped. Process-wide,
- * so records need not know their device; the lists grow and never shrink,
- * so steady frames allocate nothing here. */
-typedef struct BtrcMetalRetired {
-	void* object;
-	uint64_t serial;
-} BtrcMetalRetired;
-
 static pthread_mutex_t gBtrcMetalRetireLock = PTHREAD_MUTEX_INITIALIZER;
-static uint64_t gBtrcMetalBegun = 0u;
-static uint64_t* gBtrcMetalOpen = NULL;
-static uint32_t gBtrcMetalOpenCount = 0u;
-static uint32_t gBtrcMetalOpenCapacity = 0u;
-static BtrcMetalRetired* gBtrcMetalRetired = NULL;
-static uint32_t gBtrcMetalRetiredCount = 0u;
-static uint32_t gBtrcMetalRetiredCapacity = 0u;
+static MetalLifetime gBtrcMetalLifetime;
 
-static bool btrcMetalGrow(void** items, uint32_t* capacity, size_t size) {
-	uint32_t grown = *capacity == 0u ? 64u : *capacity * 2u;
-	void* larger = realloc(*items, (size_t)grown * size);
-	if (larger == NULL) { return false; }
-	*items = larger;
-	*capacity = grown;
-	return true;
-}
-
-/* Under gBtrcMetalRetireLock: drops every retired object no open batch can
- * still use. */
-static void btrcMetalCollectLocked(void) {
-	uint64_t frontier = gBtrcMetalBegun + 1u;
-	for (uint32_t index = 0; index < gBtrcMetalOpenCount; index++) {
-		if (gBtrcMetalOpen[index] < frontier) { frontier = gBtrcMetalOpen[index]; }
-	}
-	uint32_t kept = 0u;
-	for (uint32_t index = 0; index < gBtrcMetalRetiredCount; index++) {
-		if (gBtrcMetalRetired[index].serial < frontier) {
-			btrcMetalUnhold(gBtrcMetalRetired[index].object);
-		} else {
-			gBtrcMetalRetired[kept++] = gBtrcMetalRetired[index];
-		}
-	}
-	gBtrcMetalRetiredCount = kept;
-}
-
-/* A serial for a batch that is beginning, or 0 when the open list cannot
- * grow. */
 static uint64_t btrcMetalOpenBatch(void) {
 	pthread_mutex_lock(&gBtrcMetalRetireLock);
-	uint64_t serial = 0u;
-	if (gBtrcMetalOpenCount < gBtrcMetalOpenCapacity
-		|| btrcMetalGrow((void**)&gBtrcMetalOpen, &gBtrcMetalOpenCapacity, sizeof *gBtrcMetalOpen)) {
-		serial = ++gBtrcMetalBegun;
-		gBtrcMetalOpen[gBtrcMetalOpenCount++] = serial;
-	}
+	uint64_t serial = metalBegin(&gBtrcMetalLifetime);
 	pthread_mutex_unlock(&gBtrcMetalRetireLock);
 	return serial;
 }
 
-/* The batch with `serial` will use nothing more: it was discarded or its
- * command buffer completed. */
 static void btrcMetalCloseBatch(uint64_t serial) {
 	if (serial == 0u) { return; }
 	pthread_mutex_lock(&gBtrcMetalRetireLock);
-	for (uint32_t index = 0; index < gBtrcMetalOpenCount; index++) {
-		if (gBtrcMetalOpen[index] == serial) {
-			gBtrcMetalOpen[index] = gBtrcMetalOpen[--gBtrcMetalOpenCount];
-			break;
-		}
-	}
-	btrcMetalCollectLocked();
+	metalFinish(&gBtrcMetalLifetime, serial);
 	pthread_mutex_unlock(&gBtrcMetalRetireLock);
 }
 
-/* Drops `object` (a hold) once no batch begun by now, or by the batch with
- * `serial` when it is not 0, can use it. */
 static void btrcMetalRetire(void* object, uint64_t serial) {
 	if (object == NULL) { return; }
 	pthread_mutex_lock(&gBtrcMetalRetireLock);
-	if (gBtrcMetalOpenCount == 0u) {
-		pthread_mutex_unlock(&gBtrcMetalRetireLock);
-		btrcMetalUnhold(object);
-		return;
-	}
-	if (gBtrcMetalRetiredCount == gBtrcMetalRetiredCapacity
-		&& !btrcMetalGrow((void**)&gBtrcMetalRetired, &gBtrcMetalRetiredCapacity, sizeof *gBtrcMetalRetired)) {
-		/* Out of memory: keep the object rather than free it under a batch
-		 * that may use it, or wait on a batch this thread has yet to submit. */
-		pthread_mutex_unlock(&gBtrcMetalRetireLock);
-		return;
-	}
-	gBtrcMetalRetired[gBtrcMetalRetiredCount].object = object;
-	gBtrcMetalRetired[gBtrcMetalRetiredCount].serial = serial != 0u ? serial : gBtrcMetalBegun;
-	gBtrcMetalRetiredCount++;
+	bool release = metalReleaseNow(&gBtrcMetalLifetime, object, serial);
 	pthread_mutex_unlock(&gBtrcMetalRetireLock);
+	if (release) { btrcMetalUnhold(object); }
 }
 
-__attribute__((format(printf, 3, 4)))
 static void btrcMetalFail(BtrcGpuError* error, BtrcGpuStatus status, const char* format, ...) {
 	if (status != BTRC_GPU_OK && status != BTRC_GPU_TIMEOUT) {
 		btrcGpuTelemetryEmitError((int32_t)status);
@@ -390,27 +309,6 @@ static bool btrcMetalHasIOSurface(void) {
 	return gBtrcMetalIOSurfaceCreate != NULL;
 }
 
-static bool btrcMetalSharedFormat(uint32_t format, uint32_t* pixelFormat, uint32_t* bytesPerElement) {
-	switch (format) {
-	case BTRC_GPU_FORMAT_BGRA8_UNORM:
-	case BTRC_GPU_FORMAT_BGRA8_UNORM_SRGB:
-		*pixelFormat = 0x42475241u; /* 'BGRA' (kCVPixelFormatType_32BGRA) */
-		*bytesPerElement = 4u;
-		return true;
-	case BTRC_GPU_FORMAT_RGBA8_UNORM:
-	case BTRC_GPU_FORMAT_RGBA8_UNORM_SRGB:
-		*pixelFormat = 0x52474241u; /* 'RGBA' (kCVPixelFormatType_32RGBA) */
-		*bytesPerElement = 4u;
-		return true;
-	case BTRC_GPU_FORMAT_RGBA16_FLOAT:
-		*pixelFormat = 0x52476841u; /* 'RGhA' (kCVPixelFormatType_64RGBAHalf) */
-		*bytesPerElement = 8u;
-		return true;
-	default:
-		return false;
-	}
-}
-
 /* Waits on a condition whose mutex the caller holds, until it is signalled
  * or `deadline` (monotonic nanoseconds) passes. UINT64_MAX never expires.
  * Returns false once the deadline has passed. */
@@ -426,14 +324,6 @@ static bool btrcMetalWait(pthread_cond_t* condition, pthread_mutex_t* lock, uint
 	pthread_cond_timedwait_relative_np(condition, lock, &relative);
 	return true;
 }
-
-static uint64_t btrcMetalDeadline(uint64_t timeoutNanoseconds) {
-	if (timeoutNanoseconds == UINT64_MAX) { return UINT64_MAX; }
-	uint64_t now = btrcMetalNow();
-	return timeoutNanoseconds > UINT64_MAX - 1u - now ? UINT64_MAX - 1u : now + timeoutNanoseconds;
-}
-
-#define BTRC_METAL_ARCHIVE_MAX_ADDS 512u
 
 static void btrcMetalArchiveOpen(BtrcGpuDevice* record, id<MTLDevice> device) {
 	if (@available(macOS 11.0, iOS 14.0, *)) {
@@ -459,7 +349,7 @@ static void btrcMetalArchiveOpen(BtrcGpuDevice* record, id<MTLDevice> device) {
 		id<MTLBinaryArchive> archive = nil;
 		size_t existingSize = 0u;
 		if (btrc_gpu_cache_file_size(record->archivePath, &existingSize)) {
-			if (existingSize == 0u || existingSize > maxBytes) {
+			if (!metalArchiveFits(existingSize, maxBytes)) {
 				/* Oversized or empty archive: discard and rebuild cleanly instead of mapping into RSS. */
 				btrc_gpu_cache_remove(record->archivePath);
 			} else if (access(record->archivePath, R_OK) == 0) {
@@ -489,7 +379,7 @@ static void btrcMetalArchiveFlush(BtrcGpuDevice* device) {
 		if (maxBytes == 0u) { return; }
 		@autoreleasepool {
 			pthread_mutex_lock(&device->archiveLock);
-			if (device->binaryArchive != NULL && device->archiveDirty && device->archivePath[0] != '\0') {
+			if (device->binaryArchive != NULL && device->archive.dirty && device->archivePath[0] != '\0') {
 				char tmpPath[1280];
 				if (btrc_gpu_cache_temp_path(device->archivePath, tmpPath, sizeof tmpPath)) {
 					NSURL* tmpUrl = [NSURL fileURLWithPath:[NSString stringWithUTF8String:tmpPath]];
@@ -497,9 +387,9 @@ static void btrcMetalArchiveFlush(BtrcGpuDevice* device) {
 					id<MTLBinaryArchive> archive = BTRC_METAL(id<MTLBinaryArchive>, device->binaryArchive);
 					if ([archive serializeToURL:tmpUrl error:&saveError]) {
 						size_t serializedSize = 0u;
-						if (btrc_gpu_cache_file_size(tmpPath, &serializedSize) && serializedSize > 0u && serializedSize <= maxBytes) {
+						if (btrc_gpu_cache_file_size(tmpPath, &serializedSize) && metalArchiveFits(serializedSize, maxBytes)) {
 							if (rename(tmpPath, device->archivePath) == 0) {
-								device->archiveDirty = false;
+								device->archive.dirty = false;
 							} else {
 								unlink(tmpPath);
 							}
@@ -507,7 +397,7 @@ static void btrcMetalArchiveFlush(BtrcGpuDevice* device) {
 							/* Refusing to persist an oversized archive keeps startup RSS bounded. */
 							unlink(tmpPath);
 							btrc_gpu_cache_remove(device->archivePath);
-							device->archiveDirty = false;
+							device->archive.dirty = false;
 						}
 					} else {
 						unlink(tmpPath);
@@ -536,14 +426,9 @@ static void btrcMetalDeviceRelease(BtrcGpuDevice* device) {
 static void btrcMetalFenceRelease(BtrcGpuFence* fence) {
 	if (atomic_fetch_sub(&fence->references, 1) != 1) { return; }
 	pthread_mutex_lock(&gBtrcMetalPoolLock);
-	if (gBtrcMetalFreeFenceCount < BTRC_METAL_POOL_LIMIT) {
-		fence->nextFree = gBtrcMetalFreeFences;
-		gBtrcMetalFreeFences = fence;
-		gBtrcMetalFreeFenceCount++;
-		fence = NULL;
-	}
+	bool kept = metalKeepFence(&gBtrcMetalPool, fence);
 	pthread_mutex_unlock(&gBtrcMetalPoolLock);
-	if (fence == NULL) { return; }
+	if (kept) { return; }
 	btrcMetalUnhold(fence->completion);
 	pthread_cond_destroy(&fence->changed);
 	pthread_mutex_destroy(&fence->lock);
@@ -590,12 +475,6 @@ static MTLPixelFormat btrcMetalPixelFormat(uint32_t format) {
 	default: return MTLPixelFormatInvalid;
 	}
 }
-
-static bool btrcMetalHasDepth(uint32_t format) {
-	return format == BTRC_GPU_FORMAT_DEPTH32_FLOAT || format == BTRC_GPU_FORMAT_DEPTH32_FLOAT_STENCIL8;
-}
-
-static bool btrcMetalHasStencil(uint32_t format) { return format == BTRC_GPU_FORMAT_DEPTH32_FLOAT_STENCIL8; }
 
 static MTLCompareFunction btrcMetalCompare(uint32_t compare) {
 	switch (compare) {
@@ -715,39 +594,23 @@ NS_RETURNS_RETAINED static id<MTLDevice> btrcMetalSelectDevice(const BtrcGpuDevi
 
 static void btrcMetalDescribeDevice(id<MTLDevice> device, BtrcGpuDeviceInfo* info) {
 	memset(info, 0, sizeof *info);
-	info->backend = BTRC_GPU_BACKEND_METAL;
-	uint32_t features = BTRC_GPU_FEATURE_FLOAT16 | BTRC_GPU_FEATURE_INT64 | BTRC_GPU_FEATURE_STORAGE_8BIT |
-		BTRC_GPU_FEATURE_STORAGE_16BIT | BTRC_GPU_FEATURE_FORMATLESS_STORAGE | BTRC_GPU_FEATURE_RENDER |
-		BTRC_GPU_FEATURE_HOST_NO_COPY | BTRC_GPU_FEATURE_INDIRECT | BTRC_GPU_FEATURE_RENDER_PREPARATION;
+	bool msl31 = false, atomicTextures = false, mesh = false;
 	if (@available(macOS 14.0, iOS 17.0, *)) {
-		features |= BTRC_GPU_FEATURE_BFLOAT16;
-		if ([device supportsFamily:MTLGPUFamilyApple6]) { features |= BTRC_GPU_FEATURE_TEXTURE_ATOMIC; }
+		msl31 = true;
+		atomicTextures = [device supportsFamily:MTLGPUFamilyApple6];
 	}
 	if (@available(macOS 13.0, iOS 16.0, *)) {
-		if ([device supportsFamily:MTLGPUFamilyMetal3] || [device supportsFamily:MTLGPUFamilyApple7]) {
-			features |= BTRC_GPU_FEATURE_MESH | BTRC_GPU_FEATURE_MESH_INDIRECT;
-		}
+		mesh = [device supportsFamily:MTLGPUFamilyMetal3] || [device supportsFamily:MTLGPUFamilyApple7];
 	}
-	if (device.hasUnifiedMemory) { features |= BTRC_GPU_FEATURE_UNIFIED_MEMORY; }
-	if (MPSSupportsMTLDevice(device)) { features |= BTRC_GPU_FEATURE_BLAS; }
-	if (btrcMetalHasIOSurface()) { features |= BTRC_GPU_FEATURE_SHARED_TEXTURE; }
-	info->features = features;
 	snprintf(info->name, sizeof info->name, "%s", device.name.UTF8String);
-	info->maxBufferSize = (uint64_t)device.maxBufferLength;
-	info->maxBufferBindingSize = (uint64_t)device.maxBufferLength;
-	/* A block larger than setBytes takes is bound as a buffer of its own. */
-	info->maxUniformBlockSize = (uint64_t)device.maxBufferLength;
-	info->totalMemory = (uint64_t)device.recommendedMaxWorkingSetSize;
-	/* Metal has no limit queries; these are the documented limits of the
-	 * GPU families (Metal Feature Set Tables). */
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 	/* The Mac2 family is how an Intel Mac's GPU answers. */
 	bool large = [device supportsFamily:MTLGPUFamilyApple3] || [device supportsFamily:MTLGPUFamilyMac2];
 #pragma clang diagnostic pop
-	info->maxTextureDimension2D = large ? 16384u : 8192u;
-	info->maxTextureDimension3D = 2048u;
-	info->maxTextureArrayLayers = 2048u;
+	metalDescribeDevice(info, msl31, atomicTextures, mesh, device.hasUnifiedMemory, MPSSupportsMTLDevice(device),
+		btrcMetalHasIOSurface(), large, device.maxBufferLength, device.recommendedMaxWorkingSetSize,
+		(uint32_t)device.maxThreadsPerThreadgroup.width);
 	info->maxSampleCount = 1u;
 	for (uint32_t count = 8u; count > 1u; count /= 2u) {
 		if ([device supportsTextureSampleCount:count]) {
@@ -755,10 +618,6 @@ static void btrcMetalDescribeDevice(id<MTLDevice> device, BtrcGpuDeviceInfo* inf
 			break;
 		}
 	}
-	MTLSize threads = device.maxThreadsPerThreadgroup;
-	info->maxWorkgroupTotal = (uint32_t)threads.width;
-	/* A thread's grid position is a 32-bit word per axis. */
-	info->maxWorkgroupsPerDimension = (uint32_t)(UINT32_MAX / (threads.width == 0 ? 1u : threads.width));
 }
 
 static BtrcGpuDevice* btrcMetalDeviceOpen(const BtrcGpuDeviceDescriptor* descriptor, BtrcGpuError* error) {
@@ -887,16 +746,9 @@ static BtrcGpuBuffer* btrcMetalBufferCreate(BtrcGpuDevice* device, const BtrcGpu
 static BtrcGpuBuffer* btrcMetalBufferWrapHost(BtrcGpuDevice* device, const BtrcGpuBufferDescriptor* descriptor, void* bytes,
 	BtrcGpuHostRelease release, void* context, BtrcGpuError* error) {
 	@autoreleasepool {
-		/* Metal wraps whole pages: the address must be page-aligned and the
-		 * length is rounded up to the page that holds the last byte, which a
-		 * page-aligned allocation or a file mapping always spans. */
-		uint64_t page = (uint64_t)getpagesize();
-		if (((uintptr_t)bytes % page) != 0u) {
-			btrcMetalFail(error, BTRC_GPU_UNSUPPORTED, "Metal: host memory must be page-aligned to be wrapped without a copy");
-			return NULL;
-		}
 		uint64_t size = descriptor->size;
-		uint64_t length = (size + page - 1u) / page * page;
+		uint64_t length = metalWrapLength((uintptr_t)bytes, size, (uint64_t)getpagesize(), error);
+		if (length == 0u) { return NULL; }
 		void (^deallocator)(void*, NSUInteger) = nil;
 		if (release != NULL) {
 			deallocator = ^(void* pointer, NSUInteger wrapped) {
@@ -942,57 +794,41 @@ static void btrcMetalBufferDidModify(BtrcGpuBuffer* buffer, uint64_t offset, uin
 	(void)size;
 }
 
+static MTLTextureType btrcMetalTextureType(uint32_t dimension) {
+	switch (dimension) {
+	case BTRC_GPU_TEXTURE_1D: return MTLTextureType1D;
+	case BTRC_GPU_TEXTURE_1D_ARRAY: return MTLTextureType1DArray;
+	case BTRC_GPU_TEXTURE_2D_ARRAY: return MTLTextureType2DArray;
+	case BTRC_GPU_TEXTURE_3D: return MTLTextureType3D;
+	case BTRC_GPU_TEXTURE_CUBE: return MTLTextureTypeCube;
+	case BTRC_GPU_TEXTURE_CUBE_ARRAY: return MTLTextureTypeCubeArray;
+	case BTRC_GPU_TEXTURE_2D_MS: return MTLTextureType2DMultisample;
+	default: return MTLTextureType2D;
+	}
+}
+
+static MTLTextureUsage btrcMetalTextureUsage(uint32_t flags) {
+	MTLTextureUsage usage = MTLTextureUsageShaderRead;
+	if ((flags & BTRC_GPU_TEXTURE_STORAGE) != 0u) { usage |= MTLTextureUsageShaderWrite; }
+	if ((flags & BTRC_GPU_TEXTURE_RENDER_TARGET) != 0u) { usage |= MTLTextureUsageRenderTarget; }
+	return usage;
+}
+
 static BtrcGpuTexture* btrcMetalTextureCreate(BtrcGpuDevice* device, const BtrcGpuTextureDescriptor* descriptor, BtrcGpuError* error) {
 	@autoreleasepool {
+		MetalTextureLayout layout;
+		if (!metalTextureLayout(descriptor, device->info.features, &layout, error)) { return NULL; }
 		MTLTextureDescriptor* texture = [[MTLTextureDescriptor alloc] init];
 		texture.pixelFormat = btrcMetalPixelFormat(descriptor->format);
+		texture.textureType = btrcMetalTextureType(layout.dimension);
 		texture.width = descriptor->width;
-		texture.height = descriptor->height;
+		texture.height = layout.height;
 		texture.mipmapLevelCount = descriptor->mipLevels;
-		if (descriptor->dimension == BTRC_GPU_TEXTURE_1D) {
-			if (descriptor->mipLevels > 1u) {
-				BTRC_METAL_DROP(texture);
-				btrcMetalFail(error, BTRC_GPU_UNSUPPORTED, "Metal: 1D textures support 1 mip level only");
-				return NULL;
-			}
-			texture.textureType = MTLTextureType1D;
-			texture.height = 1u;
-		} else if (descriptor->dimension == BTRC_GPU_TEXTURE_1D_ARRAY) {
-			if (descriptor->mipLevels > 1u) {
-				BTRC_METAL_DROP(texture);
-				btrcMetalFail(error, BTRC_GPU_UNSUPPORTED, "Metal: 1D array textures support 1 mip level only");
-				return NULL;
-			}
-			texture.textureType = MTLTextureType1DArray;
-			texture.height = 1u;
-			texture.arrayLength = descriptor->depthOrLayers;
-		} else if (descriptor->dimension == BTRC_GPU_TEXTURE_3D) {
-			texture.textureType = MTLTextureType3D;
-			texture.depth = descriptor->depthOrLayers;
-		} else if (descriptor->dimension == BTRC_GPU_TEXTURE_2D_ARRAY) {
-			texture.textureType = MTLTextureType2DArray;
-			texture.arrayLength = descriptor->depthOrLayers;
-		} else if (descriptor->dimension == BTRC_GPU_TEXTURE_CUBE) {
-			texture.textureType = MTLTextureTypeCube;
-			texture.arrayLength = 1u;
-		} else if (descriptor->dimension == BTRC_GPU_TEXTURE_CUBE_ARRAY) {
-			texture.textureType = MTLTextureTypeCubeArray;
-			texture.arrayLength = descriptor->depthOrLayers / 6u;
-		} else if (descriptor->dimension == BTRC_GPU_TEXTURE_2D_MS || descriptor->sampleCount > 1u) {
-			texture.textureType = MTLTextureType2DMultisample;
-			texture.sampleCount = descriptor->sampleCount;
-		} else {
-			texture.textureType = MTLTextureType2D;
-		}
-		MTLTextureUsage usage = MTLTextureUsageShaderRead;
-		if ((descriptor->usage & BTRC_GPU_TEXTURE_STORAGE) != 0u) { usage |= MTLTextureUsageShaderWrite; }
-		if ((descriptor->usage & BTRC_GPU_TEXTURE_RENDER_TARGET) != 0u) { usage |= MTLTextureUsageRenderTarget; }
-		if ((descriptor->usage & BTRC_GPU_TEXTURE_ATOMIC) != 0u) {
-			if ((device->info.features & BTRC_GPU_FEATURE_TEXTURE_ATOMIC) == 0u) {
-				BTRC_METAL_DROP(texture);
-				btrcMetalFail(error, BTRC_GPU_UNSUPPORTED, "Metal: texture atomics require Apple6 and Metal 3.1");
-				return NULL;
-			}
+		texture.depth = layout.depth;
+		texture.arrayLength = layout.layers;
+		texture.sampleCount = layout.samples;
+		MTLTextureUsage usage = btrcMetalTextureUsage(descriptor->usage);
+		if (layout.atomicAccess) {
 			if (@available(macOS 14.0, iOS 17.0, *)) { usage |= MTLTextureUsageShaderAtomic; }
 		}
 		texture.usage = usage;
@@ -1020,85 +856,45 @@ static BtrcGpuTexture* btrcMetalTextureCreate(BtrcGpuDevice* device, const BtrcG
 	}
 }
 
+static void* btrcMetalOpenShared(const BtrcGpuTextureDescriptor* descriptor, uint32_t fourcc,
+	uint32_t bytes, uint64_t stride, uint64_t size) {
+	NSDictionary* properties = @{
+		@"IOSurfaceWidth": @(descriptor->width),
+		@"IOSurfaceHeight": @(descriptor->height),
+		@"IOSurfaceBytesPerElement": @(bytes),
+		@"IOSurfaceBytesPerRow": @(stride),
+		@"IOSurfaceAllocSize": @(size),
+		@"IOSurfacePixelFormat": @(fourcc),
+	};
+	return gBtrcMetalIOSurfaceCreate((__bridge CFDictionaryRef)properties);
+}
+
+static size_t btrcMetalSharedPitch(void* surface, size_t fallback) {
+	return gBtrcMetalIOSurfaceGetBytesPerRow != NULL ? gBtrcMetalIOSurfaceGetBytesPerRow(surface) : fallback;
+}
+
+static void* btrcMetalWrapShared(BtrcGpuDevice* device, const BtrcGpuTextureDescriptor* descriptor, void* surface) {
+	MTLTextureDescriptor* texture = [[MTLTextureDescriptor alloc] init];
+	texture.textureType = MTLTextureType2D;
+	texture.pixelFormat = btrcMetalPixelFormat(descriptor->format);
+	texture.width = descriptor->width;
+	texture.height = descriptor->height;
+	texture.mipmapLevelCount = 1u;
+	texture.usage = btrcMetalTextureUsage(descriptor->usage);
+	texture.storageMode = MTLStorageModeShared;
+	id<MTLTexture> created = [BTRC_METAL(id<MTLDevice>, device->device) newTextureWithDescriptor:texture
+		iosurface:(IOSurfaceRef)surface plane:0];
+	if (created != nil && descriptor->label != NULL) { created.label = [NSString stringWithUTF8String:descriptor->label]; }
+	void* held = btrcMetalHold(created);
+	BTRC_METAL_DROP(created);
+	BTRC_METAL_DROP(texture);
+	return held;
+}
+
 static BtrcGpuTexture* btrcMetalTextureCreateShared(BtrcGpuDevice* device, const BtrcGpuTextureDescriptor* descriptor,
 	BtrcGpuSharedTexture* shared, BtrcGpuError* error) {
 	@autoreleasepool {
-		if ((descriptor->usage & BTRC_GPU_TEXTURE_ATOMIC) != 0u) {
-			btrcMetalFail(error, BTRC_GPU_UNSUPPORTED, "Metal: IOSurface textures cannot be used for atomic operations");
-			return NULL;
-		}
-		if (!btrcMetalHasIOSurface()) {
-			btrcMetalFail(error, BTRC_GPU_UNSUPPORTED, "Metal: IOSurfaceCreate is unavailable in this process");
-			return NULL;
-		}
-		uint32_t pixelFormat = 0u;
-		uint32_t bytesPerElement = 0u;
-		MTLPixelFormat mtlFormat = btrcMetalPixelFormat(descriptor->format);
-		if (mtlFormat == MTLPixelFormatInvalid || !btrcMetalSharedFormat(descriptor->format, &pixelFormat, &bytesPerElement)) {
-			btrcMetalFail(error, BTRC_GPU_UNSUPPORTED, "Metal: shared IOSurface textures do not support format %u", descriptor->format);
-			return NULL;
-		}
-		uint64_t rawRow = (uint64_t)descriptor->width * (uint64_t)bytesPerElement;
-		uint64_t alignedRow = (rawRow + 63ull) & ~63ull;
-		if (alignedRow == 0ull || alignedRow > UINT32_MAX || (uint64_t)descriptor->height > UINT64_MAX / alignedRow) {
-			btrcMetalFail(error, BTRC_GPU_OUT_OF_MEMORY, "Metal: shared IOSurface %ux%u overflows allocation size", descriptor->width, descriptor->height);
-			return NULL;
-		}
-		uint64_t allocSize = alignedRow * (uint64_t)descriptor->height;
-		if (allocSize > (uint64_t)SIZE_MAX) {
-			btrcMetalFail(error, BTRC_GPU_OUT_OF_MEMORY, "Metal: shared IOSurface %ux%u exceeds address space", descriptor->width, descriptor->height);
-			return NULL;
-		}
-		NSDictionary* properties = @{
-			@"IOSurfaceWidth": @(descriptor->width),
-			@"IOSurfaceHeight": @(descriptor->height),
-			@"IOSurfaceBytesPerElement": @(bytesPerElement),
-			@"IOSurfaceBytesPerRow": @(alignedRow),
-			@"IOSurfaceAllocSize": @(allocSize),
-			@"IOSurfacePixelFormat": @(pixelFormat),
-		};
-		void* surface = gBtrcMetalIOSurfaceCreate((__bridge CFDictionaryRef)properties);
-		if (surface == NULL) {
-			btrcMetalFail(error, BTRC_GPU_OUT_OF_MEMORY, "Metal: cannot allocate an IOSurface of %ux%u", descriptor->width, descriptor->height);
-			return NULL;
-		}
-		MTLTextureDescriptor* texture = [[MTLTextureDescriptor alloc] init];
-		texture.textureType = MTLTextureType2D;
-		texture.pixelFormat = mtlFormat;
-		texture.width = descriptor->width;
-		texture.height = descriptor->height;
-		texture.mipmapLevelCount = 1u;
-		MTLTextureUsage usage = MTLTextureUsageShaderRead;
-		if ((descriptor->usage & BTRC_GPU_TEXTURE_STORAGE) != 0u) { usage |= MTLTextureUsageShaderWrite; }
-		if ((descriptor->usage & BTRC_GPU_TEXTURE_RENDER_TARGET) != 0u) { usage |= MTLTextureUsageRenderTarget; }
-		texture.usage = usage;
-		/* IOSurface-backed Metal textures require shared storage mode so GPU,
-		 * host and external compositors share one zero-copy allocation. */
-		texture.storageMode = MTLStorageModeShared;
-		id<MTLTexture> created = [BTRC_METAL(id<MTLDevice>, device->device) newTextureWithDescriptor:texture
-			iosurface:(IOSurfaceRef)surface plane:0];
-		BtrcGpuTexture* record = created == nil ? NULL : calloc(1, sizeof *record);
-		if (record == NULL) {
-			CFRelease((CFTypeRef)surface);
-			btrcMetalFail(error, BTRC_GPU_OUT_OF_MEMORY, "Metal: cannot wrap a %ux%u IOSurface of format %u",
-				descriptor->width, descriptor->height, descriptor->format);
-		} else {
-			if (descriptor->label != NULL) { created.label = [NSString stringWithUTF8String:descriptor->label]; }
-			record->texture = btrcMetalHold(created);
-			record->ioSurface = surface;
-			record->format = descriptor->format;
-			size_t actualStride = gBtrcMetalIOSurfaceGetBytesPerRow != NULL
-				? gBtrcMetalIOSurfaceGetBytesPerRow(surface)
-				: (size_t)alignedRow;
-			shared->ioSurface = surface;
-			shared->dmabufFd = -1;
-			shared->fourcc = pixelFormat;
-			shared->stride = (uint32_t)actualStride;
-			shared->offset = 0u;
-			shared->modifier = 0u;
-		}
-		BTRC_METAL_DROP(created);
-		BTRC_METAL_DROP(texture);
+		BtrcGpuTexture* record = metalCreateShared(device, descriptor, shared, error);
 		if (record != NULL && btrcGpuTelemetryIsActive()) {
 			btrcGpuTelemetryEmitMemory((uint64_t)[BTRC_METAL(id<MTLDevice>, device->device) currentAllocatedSize]);
 		}
@@ -1209,6 +1005,13 @@ static MTLDataType btrcMetalSpecializationType(uint32_t type) {
 	return MTLDataTypeNone;
 }
 
+static bool btrcMetalConstant(void* handle, uint32_t index, uint32_t type, uint64_t bits) {
+	MTLDataType dataType = btrcMetalSpecializationType(type);
+	if (dataType == MTLDataTypeNone) { return false; }
+	[BTRC_METAL(MTLFunctionConstantValues*, handle) setConstantValue:&bits type:dataType atIndex:index];
+	return true;
+}
+
 /* The shader's Metal function, +1, from its metallib payload when it has
  * one and from its MSL source otherwise. */
 NS_RETURNS_RETAINED static id<MTLFunction> btrcMetalFunction(BtrcGpuDevice* device, const BtrcGpuShaderDescriptor* shader, BtrcGpuError* error) {
@@ -1217,27 +1020,20 @@ NS_RETURNS_RETAINED static id<MTLFunction> btrcMetalFunction(BtrcGpuDevice* devi
 		btrcMetalFail(error, BTRC_GPU_UNSUPPORTED, "Metal: shader '%s' needs texture atomics", shader->name);
 		return nil;
 	}
-	const BtrcGpuShaderPayload* source = NULL;
-	const BtrcGpuShaderPayload* compiled = NULL;
-	for (uint32_t index = 0; index < shader->payloadCount; index++) {
-		const BtrcGpuShaderPayload* payload = &shader->payloads[index];
-		if (payload->format == BTRC_GPU_PAYLOAD_METALLIB && compiled == NULL) { compiled = payload; }
-		if (payload->format == BTRC_GPU_PAYLOAD_MSL_SOURCE && source == NULL) { source = payload; }
-	}
-	if (source == NULL && compiled == NULL) {
+	const BtrcGpuShaderPayload* payload = metalPayload(shader, false);
+	if (payload == NULL) {
 		btrcMetalFail(error, BTRC_GPU_SHADER_REJECTED, "Metal: shader '%s' has no MSL or metallib payload", shader->name);
 		return nil;
 	}
 	id<MTLDevice> metal = BTRC_METAL(id<MTLDevice>, device->device);
 	NSError* failure = nil;
 	id<MTLLibrary> library = nil;
-	const BtrcGpuShaderPayload* payload = compiled != NULL ? compiled : source;
-	if (compiled != NULL) {
-		dispatch_data_t data = dispatch_data_create(compiled->data, (size_t)compiled->size, NULL, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+	if (payload->format == BTRC_GPU_PAYLOAD_METALLIB) {
+		dispatch_data_t data = dispatch_data_create(payload->data, (size_t)payload->size, NULL, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
 		library = [metal newLibraryWithData:data error:&failure];
 		BTRC_METAL_DROP(data);
 	} else {
-		NSString* text = [NSString stringWithUTF8String:(const char*)source->data];
+		NSString* text = [NSString stringWithUTF8String:(const char*)payload->data];
 		MTLCompileOptions* options = [[MTLCompileOptions alloc] init];
 		/* Only shaders using bfloat or texture atomics need MSL 3.1. */
 		options.languageVersion = MTLLanguageVersion3_0;
@@ -1280,16 +1076,10 @@ NS_RETURNS_RETAINED static id<MTLFunction> btrcMetalFunction(BtrcGpuDevice* devi
 		}
 	} else {
 		MTLFunctionConstantValues* constants = [[MTLFunctionConstantValues alloc] init];
-		for (uint32_t index = 0; index < shader->specializationCount; index++) {
-			MTLDataType type = btrcMetalSpecializationType(shader->specializationTypes[index]);
-			if (type == MTLDataTypeNone) {
-				btrcMetalFail(error, BTRC_GPU_UNSUPPORTED, "Metal: shader '%s' uses an unsupported function constant type at index %u", shader->name, index);
-				BTRC_METAL_DROP(constants);
-				BTRC_METAL_DROP(library);
-				return nil;
-			}
-			uint64_t bits = shader->specializationValues == NULL ? 0 : shader->specializationValues[index];
-			[constants setConstantValue:&bits type:type atIndex:index];
+		if (!metalSpecialize((__bridge void*)constants, shader, error)) {
+			BTRC_METAL_DROP(constants);
+			BTRC_METAL_DROP(library);
+			return nil;
 		}
 		function = [library newFunctionWithName:name constantValues:constants error:&failure];
 		BTRC_METAL_DROP(constants);
@@ -1299,6 +1089,11 @@ NS_RETURNS_RETAINED static id<MTLFunction> btrcMetalFunction(BtrcGpuDevice* devi
 		btrcMetalFail(error, BTRC_GPU_SHADER_REJECTED, "Metal: shader '%s' has no entry '%s' in its payload: %s", shader->name, payload->entry, btrcMetalReason(failure));
 	}
 	return function;
+}
+
+static MTLSize btrcMetalThreadgroupSize(const BtrcGpuShaderDescriptor* shader) {
+	if (shader == NULL) { return MTLSizeMake(1, 1, 1); }
+	return MTLSizeMake(shader->workgroupSize[0], shader->workgroupSize[1], shader->workgroupSize[2]);
 }
 
 static BtrcGpuPipeline* btrcMetalComputePipelineCreate(BtrcGpuDevice* device, const BtrcGpuShaderDescriptor* shader, BtrcGpuError* error) {
@@ -1326,9 +1121,8 @@ static BtrcGpuPipeline* btrcMetalComputePipelineCreate(BtrcGpuDevice* device, co
 					if (state != nil) {
 						NSError* addError = nil;
 						pthread_mutex_lock(&device->archiveLock);
-						if (device->archiveAdded < BTRC_METAL_ARCHIVE_MAX_ADDS && [archive addComputePipelineFunctionsWithDescriptor:desc error:&addError]) {
-							device->archiveAdded++;
-							device->archiveDirty = true;
+						if (metalArchiveAccepts(&device->archive) && [archive addComputePipelineFunctionsWithDescriptor:desc error:&addError]) {
+							metalArchiveAdded(&device->archive);
 						}
 						pthread_mutex_unlock(&device->archiveLock);
 					}
@@ -1344,17 +1138,17 @@ static BtrcGpuPipeline* btrcMetalComputePipelineCreate(BtrcGpuDevice* device, co
 			btrcMetalFail(error, BTRC_GPU_SHADER_REJECTED, "Metal: no compute pipeline for '%s': %s", shader->name, btrcMetalReason(failure));
 			return NULL;
 		}
-		uint64_t threads = (uint64_t)shader->workgroupSize[0] * shader->workgroupSize[1] * shader->workgroupSize[2];
-		BtrcGpuPipeline* pipeline = NULL;
-		if (threads > (uint64_t)state.maxTotalThreadsPerThreadgroup) {
-			btrcMetalFail(error, BTRC_GPU_UNSUPPORTED, "Metal: '%s' has a workgroup of %llu threads and this kernel allows %lu",
-				shader->name, (unsigned long long)threads, (unsigned long)state.maxTotalThreadsPerThreadgroup);
-		} else if ((pipeline = calloc(1, sizeof *pipeline)) == NULL) {
+		if (!metalGroupFits(shader, state.maxTotalThreadsPerThreadgroup, error)) {
+			BTRC_METAL_DROP(state);
+			return NULL;
+		}
+		BtrcGpuPipeline* pipeline = calloc(1, sizeof *pipeline);
+		if (pipeline == NULL) {
 			btrcMetalFail(error, BTRC_GPU_OUT_OF_MEMORY, "Metal: cannot allocate a pipeline record");
 		} else {
 			pipeline->state = btrcMetalHold(state);
-			pipeline->shaders[0] = shader;
-			pipeline->threadsPerGroup = MTLSizeMake(shader->workgroupSize[0], shader->workgroupSize[1], shader->workgroupSize[2]);
+			pipeline->bindings = metalPipelineBindings(shader, NULL, NULL);
+			pipeline->threadsPerGroup = btrcMetalThreadgroupSize(shader);
 		}
 		BTRC_METAL_DROP(state);
 		return pipeline;
@@ -1401,37 +1195,34 @@ static MTLColorWriteMask btrcMetalColorWriteMask(uint32_t mask) {
 	return out;
 }
 
-static void btrcMetalBlend(MTLRenderPipelineColorAttachmentDescriptor* attachment, const BtrcGpuRenderPipelineDescriptor* descriptor, uint32_t index) {
-	if (descriptor->blendStates != NULL) {
-		const BtrcGpuBlendState* state = &descriptor->blendStates[index];
-		attachment.writeMask = btrcMetalColorWriteMask(state->colorWriteMask);
-		if (state->blendEnable) {
-			attachment.blendingEnabled = YES;
-			attachment.sourceRGBBlendFactor = btrcMetalBlendFactor(state->srcColor);
-			attachment.destinationRGBBlendFactor = btrcMetalBlendFactor(state->dstColor);
-			attachment.rgbBlendOperation = btrcMetalBlendOperation(state->colorOp);
-			attachment.sourceAlphaBlendFactor = btrcMetalBlendFactor(state->srcAlpha);
-			attachment.destinationAlphaBlendFactor = btrcMetalBlendFactor(state->dstAlpha);
-			attachment.alphaBlendOperation = btrcMetalBlendOperation(state->alphaOp);
-		} else {
-			attachment.blendingEnabled = NO;
-		}
-		return;
+static void btrcMetalSetAttachment(void* attachments, uint32_t index, uint32_t format, const BtrcGpuBlendState* blend) {
+	MTLRenderPipelineColorAttachmentDescriptorArray* colors = BTRC_METAL(MTLRenderPipelineColorAttachmentDescriptorArray*, attachments);
+	MTLRenderPipelineColorAttachmentDescriptor* attachment = colors[index];
+	attachment.pixelFormat = btrcMetalPixelFormat(format);
+	attachment.writeMask = btrcMetalColorWriteMask(blend->colorWriteMask);
+	attachment.blendingEnabled = blend->blendEnable;
+	if (blend->blendEnable) {
+		attachment.sourceRGBBlendFactor = btrcMetalBlendFactor(blend->srcColor);
+		attachment.destinationRGBBlendFactor = btrcMetalBlendFactor(blend->dstColor);
+		attachment.rgbBlendOperation = btrcMetalBlendOperation(blend->colorOp);
+		attachment.sourceAlphaBlendFactor = btrcMetalBlendFactor(blend->srcAlpha);
+		attachment.destinationAlphaBlendFactor = btrcMetalBlendFactor(blend->dstAlpha);
+		attachment.alphaBlendOperation = btrcMetalBlendOperation(blend->alphaOp);
 	}
-	uint32_t blend = descriptor->blend[index];
-	attachment.writeMask = MTLColorWriteMaskAll;
-	if (blend == BTRC_GPU_BLEND_ALPHA || blend == BTRC_GPU_BLEND_PREMULTIPLIED || blend == BTRC_GPU_BLEND_ADDITIVE) {
-		attachment.blendingEnabled = YES;
-		attachment.rgbBlendOperation = MTLBlendOperationAdd;
-		attachment.alphaBlendOperation = MTLBlendOperationAdd;
-		attachment.sourceRGBBlendFactor = blend == BTRC_GPU_BLEND_ALPHA ? MTLBlendFactorSourceAlpha : MTLBlendFactorOne;
-		attachment.sourceAlphaBlendFactor = MTLBlendFactorOne;
-		MTLBlendFactor destination = blend == BTRC_GPU_BLEND_ADDITIVE ? MTLBlendFactorOne : MTLBlendFactorOneMinusSourceAlpha;
-		attachment.destinationRGBBlendFactor = destination;
-		attachment.destinationAlphaBlendFactor = destination;
-	} else {
-		attachment.blendingEnabled = NO;
-	}
+}
+
+static void btrcMetalSetAttribute(void* layout, const BtrcGpuVertexAttribute* attribute, uint32_t slot) {
+	MTLVertexAttributeDescriptor* target = BTRC_METAL(MTLVertexDescriptor*, layout).attributes[attribute->location];
+	target.format = btrcMetalVertexFormat(attribute->format);
+	target.offset = attribute->offset;
+	target.bufferIndex = slot;
+}
+
+static void btrcMetalSetStream(void* layout, uint32_t slot, uint32_t stride, bool instance) {
+	MTLVertexBufferLayoutDescriptor* buffer = BTRC_METAL(MTLVertexDescriptor*, layout).layouts[slot];
+	buffer.stride = stride;
+	buffer.stepFunction = instance ? MTLVertexStepFunctionPerInstance : MTLVertexStepFunctionPerVertex;
+	buffer.stepRate = 1;
 }
 
 static void btrcMetalStencilFace(MTLStencilDescriptor* stencil, const BtrcGpuStencilFace* face, uint32_t readMask, uint32_t writeMask) {
@@ -1446,19 +1237,22 @@ static void btrcMetalStencilFace(MTLStencilDescriptor* stencil, const BtrcGpuSte
 /* Both render pipelines use identical depth/stencil state and retirement. */
 static BtrcGpuPipeline* btrcMetalRenderRecord(id<MTLDevice> metal, id<MTLRenderPipelineState> state, NSError* failure,
 	const BtrcGpuRenderPipelineDescriptor* descriptor, const BtrcGpuShaderDescriptor* input,
-	const BtrcGpuShaderDescriptor* object, BtrcGpuError* error) {
+	const BtrcGpuShaderDescriptor* object, const MetalRenderLayout* layout, BtrcGpuError* error) {
+	if (state == nil) {
+		btrcMetalFail(error, BTRC_GPU_SHADER_REJECTED, "Metal: no render pipeline for '%s' and '%s': %s",
+			input->name, descriptor->pixel != NULL ? descriptor->pixel->name : "<none>", btrcMetalReason(failure));
+		return NULL;
+	}
 	MTLDepthStencilDescriptor* depth = [[MTLDepthStencilDescriptor alloc] init];
-	if (btrcMetalHasDepth(descriptor->depthStencilFormat)) {
+	if (layout->depth != BTRC_GPU_FORMAT_UNDEFINED) {
 		depth.depthCompareFunction = btrcMetalCompare(descriptor->depthCompare);
 		depth.depthWriteEnabled = descriptor->depthWrite;
 	}
-	if (descriptor->stencilEnabled && btrcMetalHasStencil(descriptor->depthStencilFormat)) {
+	if (layout->stencilTest) {
 		MTLStencilDescriptor* front = [[MTLStencilDescriptor alloc] init];
 		MTLStencilDescriptor* back = [[MTLStencilDescriptor alloc] init];
-		uint32_t backRead = descriptor->separateStencilMasks ? descriptor->stencilBackReadMask : descriptor->stencilReadMask;
-		uint32_t backWrite = descriptor->separateStencilMasks ? descriptor->stencilBackWriteMask : descriptor->stencilWriteMask;
 		btrcMetalStencilFace(front, &descriptor->stencilFront, descriptor->stencilReadMask, descriptor->stencilWriteMask);
-		btrcMetalStencilFace(back, &descriptor->stencilBack, backRead, backWrite);
+		btrcMetalStencilFace(back, &descriptor->stencilBack, layout->backRead, layout->backWrite);
 		depth.frontFaceStencil = front;
 		depth.backFaceStencil = back;
 		BTRC_METAL_DROP(front);
@@ -1466,18 +1260,17 @@ static BtrcGpuPipeline* btrcMetalRenderRecord(id<MTLDevice> metal, id<MTLRenderP
 	}
 	id<MTLDepthStencilState> depthState = [metal newDepthStencilStateWithDescriptor:depth];
 
-	BtrcGpuPipeline* record = NULL;
-	if (state == nil) {
-		btrcMetalFail(error, BTRC_GPU_SHADER_REJECTED, "Metal: no render pipeline for '%s' and '%s': %s",
-			input->name, descriptor->pixel != NULL ? descriptor->pixel->name : "<none>", btrcMetalReason(failure));
-	} else if (depthState == nil || (record = calloc(1, sizeof *record)) == NULL) {
+	BtrcGpuPipeline* record = depthState == nil ? NULL : calloc(1, sizeof *record);
+	if (record == NULL) {
 		btrcMetalFail(error, BTRC_GPU_OUT_OF_MEMORY, "Metal: cannot allocate a pipeline record");
 	} else {
 		record->state = btrcMetalHold(state);
 		record->depthStencil = btrcMetalHold(depthState);
-		record->shaders[0] = input;
-		record->shaders[2] = object;
-		record->shaders[1] = descriptor->pixel;
+		record->bindings = metalPipelineBindings(input, descriptor->pixel, object);
+		if (input->stage == BTRC_GPU_STAGE_MESH) {
+			record->threadsPerGroup = btrcMetalThreadgroupSize(input);
+			record->objectThreadsPerGroup = btrcMetalThreadgroupSize(object);
+		}
 		record->primitive = btrcMetalPrimitive(descriptor->topology);
 		record->cull = descriptor->cullMode == BTRC_GPU_CULL_FRONT ? MTLCullModeFront
 			: descriptor->cullMode == BTRC_GPU_CULL_BACK ? MTLCullModeBack : MTLCullModeNone;
@@ -1490,26 +1283,11 @@ static BtrcGpuPipeline* btrcMetalRenderRecord(id<MTLDevice> metal, id<MTLRenderP
 	return record;
 }
 
-static bool btrcMetalGroupFits(const BtrcGpuShaderDescriptor* shader, NSUInteger maximum, BtrcGpuError* error) {
-	uint64_t total = (uint64_t)shader->workgroupSize[0] * shader->workgroupSize[1] * shader->workgroupSize[2];
-	if (total <= maximum) { return true; }
-	btrcMetalFail(error, BTRC_GPU_INVALID_ARGUMENT, "Metal: '%s' needs %llu threads per group, the pipeline allows %lu",
-		shader->name, (unsigned long long)total, (unsigned long)maximum);
-	return false;
-}
-
 static BtrcGpuPipeline* btrcMetalRenderStagesCreate(BtrcGpuDevice* device, const BtrcGpuRenderPipelineDescriptor* descriptor,
 	const BtrcGpuRenderStages* stages, BtrcGpuError* error) {
 	if (@available(macOS 13.0, iOS 16.0, *)) {
 		@autoreleasepool {
-			if ((device->info.features & BTRC_GPU_FEATURE_MESH) == 0u || stages->mesh == NULL) {
-				btrcMetalFail(error, BTRC_GPU_UNSUPPORTED, "Metal: this device does not offer the requested render stages");
-				return NULL;
-			}
-			if (descriptor->pixel == NULL) {
-				btrcMetalFail(error, BTRC_GPU_UNSUPPORTED, "Metal: rasterizing a mesh requires a fragment function");
-				return NULL;
-			}
+			if (!metalMeshSupported(device->info.features, descriptor, stages, error)) { return NULL; }
 			id<MTLDevice> metal = BTRC_METAL(id<MTLDevice>, device->device);
 			id<MTLFunction> mesh = btrcMetalFunction(device, stages->mesh, error);
 			if (mesh == nil) { return NULL; }
@@ -1537,26 +1315,19 @@ static BtrcGpuPipeline* btrcMetalRenderStagesCreate(BtrcGpuDevice* device, const
 			pipeline.meshFunction = mesh;
 			pipeline.objectFunction = object;
 			pipeline.fragmentFunction = pixel;
-			pipeline.rasterSampleCount = descriptor->sampleCount;
-			for (uint32_t index = 0; index < descriptor->colorTargetCount; index++) {
-				pipeline.colorAttachments[index].pixelFormat = btrcMetalPixelFormat(descriptor->colorFormats[index]);
-				btrcMetalBlend(pipeline.colorAttachments[index], descriptor, index);
-			}
-			if (btrcMetalHasDepth(descriptor->depthStencilFormat)) {
-				pipeline.depthAttachmentPixelFormat = btrcMetalPixelFormat(descriptor->depthStencilFormat);
-			}
-			if (btrcMetalHasStencil(descriptor->depthStencilFormat)) {
-				pipeline.stencilAttachmentPixelFormat = btrcMetalPixelFormat(descriptor->depthStencilFormat);
-			}
+			MetalRenderLayout targets = metalRenderLayout(descriptor, (__bridge void*)pipeline.colorAttachments);
+			pipeline.rasterSampleCount = targets.samples;
+			pipeline.depthAttachmentPixelFormat = btrcMetalPixelFormat(targets.depth);
+			pipeline.stencilAttachmentPixelFormat = btrcMetalPixelFormat(targets.stencil);
 			NSError* failure = nil;
 			id<MTLRenderPipelineState> state = [metal newRenderPipelineStateWithMeshDescriptor:pipeline
 				options:MTLPipelineOptionNone reflection:nil error:&failure];
 			BtrcGpuPipeline* record = NULL;
-			if (state != nil && (!btrcMetalGroupFits(stages->mesh, state.maxTotalThreadsPerMeshThreadgroup, error)
-				|| (object != nil && !btrcMetalGroupFits(stages->object, state.maxTotalThreadsPerObjectThreadgroup, error)))) {
+			if (state != nil && (!metalGroupFits(stages->mesh, state.maxTotalThreadsPerMeshThreadgroup, error)
+				|| (object != nil && !metalGroupFits(stages->object, state.maxTotalThreadsPerObjectThreadgroup, error)))) {
 				BTRC_METAL_DROP(state);
 			} else {
-				record = btrcMetalRenderRecord(metal, state, failure, descriptor, stages->mesh, stages->object, error);
+				record = btrcMetalRenderRecord(metal, state, failure, descriptor, stages->mesh, stages->object, &targets, error);
 			}
 			BTRC_METAL_DROP(pipeline);
 			BTRC_METAL_DROP(pixel);
@@ -1583,34 +1354,14 @@ static BtrcGpuPipeline* btrcMetalRenderPipelineCreate(BtrcGpuDevice* device, con
 		if (descriptor->label != NULL) { pipeline.label = [NSString stringWithUTF8String:descriptor->label]; }
 		pipeline.vertexFunction = vertex;
 		pipeline.fragmentFunction = pixel;
-		pipeline.rasterSampleCount = descriptor->sampleCount == 0u ? 1u : descriptor->sampleCount;
-		for (uint32_t index = 0; index < descriptor->colorTargetCount; index++) {
-			pipeline.colorAttachments[index].pixelFormat = btrcMetalPixelFormat(descriptor->colorFormats[index]);
-			btrcMetalBlend(pipeline.colorAttachments[index], descriptor, index);
-		}
-		if (btrcMetalHasDepth(descriptor->depthStencilFormat)) {
-			pipeline.depthAttachmentPixelFormat = btrcMetalPixelFormat(descriptor->depthStencilFormat);
-		}
-		if (btrcMetalHasStencil(descriptor->depthStencilFormat)) {
-			pipeline.stencilAttachmentPixelFormat = btrcMetalPixelFormat(descriptor->depthStencilFormat);
-		}
+		MetalRenderLayout targets = metalRenderLayout(descriptor, (__bridge void*)pipeline.colorAttachments);
+		pipeline.rasterSampleCount = targets.samples;
+		pipeline.depthAttachmentPixelFormat = btrcMetalPixelFormat(targets.depth);
+		pipeline.stencilAttachmentPixelFormat = btrcMetalPixelFormat(targets.stencil);
 		const BtrcGpuShaderDescriptor* shader = descriptor->vertex;
 		if (shader->attributeCount > 0u) {
 			MTLVertexDescriptor* layout = [MTLVertexDescriptor vertexDescriptor];
-			for (uint32_t index = 0; index < shader->attributeCount; index++) {
-				const BtrcGpuVertexAttribute* attribute = &shader->attributes[index];
-				layout.attributes[attribute->location].format = btrcMetalVertexFormat(attribute->format);
-				layout.attributes[attribute->location].offset = attribute->offset;
-				layout.attributes[attribute->location].bufferIndex = BTRC_METAL_LAST_BUFFER_INDEX - attribute->buffer;
-			}
-			for (uint32_t index = 0; index < shader->vertexBufferCount; index++) {
-				MTLVertexBufferLayoutDescriptor* buffer = layout.layouts[BTRC_METAL_LAST_BUFFER_INDEX - index];
-				buffer.stride = shader->vertexBuffers[index].stride;
-				buffer.stepFunction = shader->vertexBuffers[index].step == BTRC_GPU_STEP_INSTANCE
-					? MTLVertexStepFunctionPerInstance
-					: MTLVertexStepFunctionPerVertex;
-				buffer.stepRate = 1;
-			}
+			metalVertexLayout(shader, (__bridge void*)layout);
 			pipeline.vertexDescriptor = layout;
 		}
 		NSError* failure = nil;
@@ -1631,9 +1382,8 @@ static BtrcGpuPipeline* btrcMetalRenderPipelineCreate(BtrcGpuDevice* device, con
 					if (state != nil) {
 						NSError* addError = nil;
 						pthread_mutex_lock(&device->archiveLock);
-						if (device->archiveAdded < BTRC_METAL_ARCHIVE_MAX_ADDS && [archive addRenderPipelineFunctionsWithDescriptor:pipeline error:&addError]) {
-							device->archiveAdded++;
-							device->archiveDirty = true;
+						if (metalArchiveAccepts(&device->archive) && [archive addRenderPipelineFunctionsWithDescriptor:pipeline error:&addError]) {
+							metalArchiveAdded(&device->archive);
 						}
 						pthread_mutex_unlock(&device->archiveLock);
 					}
@@ -1644,7 +1394,7 @@ static BtrcGpuPipeline* btrcMetalRenderPipelineCreate(BtrcGpuDevice* device, con
 			state = [metal newRenderPipelineStateWithDescriptor:pipeline error:&failure];
 		}
 
-		BtrcGpuPipeline* record = btrcMetalRenderRecord(metal, state, failure, descriptor, descriptor->vertex, NULL, error);
+		BtrcGpuPipeline* record = btrcMetalRenderRecord(metal, state, failure, descriptor, descriptor->vertex, NULL, &targets, error);
 		BTRC_METAL_DROP(pipeline);
 		BTRC_METAL_DROP(pixel);
 		BTRC_METAL_DROP(vertex);
@@ -1652,81 +1402,8 @@ static BtrcGpuPipeline* btrcMetalRenderPipelineCreate(BtrcGpuDevice* device, con
 	}
 }
 
-static char* btrcMetalCopyString(const char* text) {
-	if (text == NULL) { return NULL; }
-	size_t length = strlen(text) + 1u;
-	char* copy = (char*)malloc(length);
-	if (copy != NULL) { memcpy(copy, text, length); }
-	return copy;
-}
-
-static void btrcMetalOwnedShaderFree(BtrcMetalOwnedShader* owned) {
-	if (owned == NULL) { return; }
-	if (owned->bindingNames != NULL) {
-		for (uint32_t index = 0u; index < owned->bindingCount; index++) {
-			free(owned->bindingNames[index]);
-		}
-		free(owned->bindingNames);
-	}
-	free(owned->bindings);
-	free(owned->name);
-	free(owned);
-}
-
-static BtrcMetalOwnedShader* btrcMetalOwnedShaderClone(const BtrcGpuShaderDescriptor* source) {
-	if (source == NULL) { return NULL; }
-	BtrcMetalOwnedShader* owned = (BtrcMetalOwnedShader*)calloc(1u, sizeof *owned);
-	if (owned == NULL) { return NULL; }
-	owned->descriptor = *source;
-	owned->descriptor.name = NULL;
-	owned->descriptor.payloads = NULL;
-	owned->descriptor.payloadCount = 0u;
-	owned->descriptor.bindings = NULL;
-	owned->descriptor.bindingCount = 0u;
-	owned->descriptor.attributes = NULL;
-	owned->descriptor.attributeCount = 0u;
-	owned->descriptor.vertexBuffers = NULL;
-	owned->descriptor.vertexBufferCount = 0u;
-	owned->descriptor.specializationTypes = NULL;
-	owned->descriptor.specializationValues = NULL;
-	owned->descriptor.specializationCount = 0u;
-	if (source->name != NULL) {
-		owned->name = btrcMetalCopyString(source->name);
-		if (owned->name == NULL) {
-			btrcMetalOwnedShaderFree(owned);
-			return NULL;
-		}
-		owned->descriptor.name = owned->name;
-	}
-	if (source->bindingCount > 0u && source->bindings != NULL) {
-		owned->bindings = (BtrcGpuBindingDescriptor*)calloc(source->bindingCount, sizeof *owned->bindings);
-		owned->bindingNames = (char**)calloc(source->bindingCount, sizeof *owned->bindingNames);
-		if (owned->bindings == NULL || owned->bindingNames == NULL) {
-			btrcMetalOwnedShaderFree(owned);
-			return NULL;
-		}
-		owned->bindingCount = source->bindingCount;
-		for (uint32_t index = 0u; index < source->bindingCount; index++) {
-			owned->bindings[index] = source->bindings[index];
-			owned->bindings[index].name = NULL;
-			if (source->bindings[index].name != NULL) {
-				owned->bindingNames[index] = btrcMetalCopyString(source->bindings[index].name);
-				if (owned->bindingNames[index] == NULL) {
-					btrcMetalOwnedShaderFree(owned);
-					return NULL;
-				}
-				owned->bindings[index].name = owned->bindingNames[index];
-			}
-		}
-		owned->descriptor.bindings = owned->bindings;
-		owned->descriptor.bindingCount = source->bindingCount;
-	}
-	return owned;
-}
-
 static void btrcMetalPipelineDestroy(BtrcGpuPipeline* pipeline) {
 	if (pipeline == NULL) { return; }
-	btrcMetalOwnedShaderFree(pipeline->ownedShader);
 	btrcMetalRetire(pipeline->depthStencil, 0u);
 	btrcMetalRetire(pipeline->state, 0u);
 	free(pipeline);
@@ -1736,62 +1413,38 @@ static void btrcMetalPipelineDestroy(BtrcGpuPipeline* pipeline) {
 /* Batches: encoders                                                   */
 /* ------------------------------------------------------------------ */
 
-static void btrcMetalEndEncoders(BtrcGpuBatch* batch) {
-	if (batch->compute != NULL) {
-		[BTRC_METAL(id<MTLComputeCommandEncoder>, batch->compute) endEncoding];
-		btrcMetalUnhold(batch->compute);
-		batch->compute = NULL;
-	}
-	if (batch->blit != NULL) {
-		[BTRC_METAL(id<MTLBlitCommandEncoder>, batch->blit) endEncoding];
-		btrcMetalUnhold(batch->blit);
-		batch->blit = NULL;
-	}
-	if (batch->render != NULL) {
-		[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->render) endEncoding];
-		btrcMetalUnhold(batch->render);
-		batch->render = NULL;
-		batch->passWidth = 0u;
-		batch->passHeight = 0u;
-	}
+static void btrcMetalFinishEncoder(void* encoder) {
+	[BTRC_METAL(id<MTLCommandEncoder>, encoder) endEncoding];
+	btrcMetalUnhold(encoder);
 }
 
-/* Consecutive dispatches share one compute encoder. */
+static void* btrcMetalStartEncoder(void* handle, bool compute) {
+	id<MTLCommandBuffer> commands = BTRC_METAL(id<MTLCommandBuffer>, handle);
+	if (compute) { return btrcMetalHold([commands computeCommandEncoder]); }
+	return btrcMetalHold([commands blitCommandEncoder]);
+}
+
 static id<MTLComputeCommandEncoder> btrcMetalComputeEncoder(BtrcGpuBatch* batch) {
-	if (batch->compute == NULL) {
-		btrcMetalEndEncoders(batch);
-		batch->compute = btrcMetalHold([BTRC_METAL(id<MTLCommandBuffer>, batch->commands) computeCommandEncoder]);
-	}
-	return BTRC_METAL(id<MTLComputeCommandEncoder>, batch->compute);
+	return BTRC_METAL(id<MTLComputeCommandEncoder>, metalEncoder(batch, METAL_ENCODER_COMPUTE));
 }
 
-/* Consecutive copies share one blit encoder. */
 static id<MTLBlitCommandEncoder> btrcMetalBlitEncoder(BtrcGpuBatch* batch) {
-	if (batch->blit == NULL) {
-		btrcMetalEndEncoders(batch);
-		batch->blit = btrcMetalHold([BTRC_METAL(id<MTLCommandBuffer>, batch->commands) blitCommandEncoder]);
-	}
-	return BTRC_METAL(id<MTLBlitCommandEncoder>, batch->blit);
+	return BTRC_METAL(id<MTLBlitCommandEncoder>, metalEncoder(batch, METAL_ENCODER_BLIT));
 }
 
-/* A cleared batch record, from the free list when it has one. The record
- * keeps its render pass descriptor across uses. */
 static BtrcGpuBatch* btrcMetalBatchTake(void) {
 	pthread_mutex_lock(&gBtrcMetalPoolLock);
-	BtrcGpuBatch* batch = gBtrcMetalFreeBatches;
-	if (batch != NULL) {
-		gBtrcMetalFreeBatches = batch->nextFree;
-		gBtrcMetalFreeBatchCount--;
-	}
+	BtrcGpuBatch* batch = metalTakeBatch(&gBtrcMetalPool);
 	pthread_mutex_unlock(&gBtrcMetalPoolLock);
-	if (batch == NULL) { return calloc(1, sizeof *batch); }
-	void* passDescriptor = batch->passDescriptor;
-	memset(batch, 0, sizeof *batch);
-	batch->passDescriptor = passDescriptor;
-	return batch;
+	return batch == NULL ? calloc(1, sizeof *batch) : batch;
 }
 
-static void btrcMetalBatchFree(BtrcGpuBatch* batch);
+static bool btrcMetalRecycleBatch(BtrcGpuBatch* batch) {
+	pthread_mutex_lock(&gBtrcMetalPoolLock);
+	bool kept = metalKeepBatch(&gBtrcMetalPool, batch);
+	pthread_mutex_unlock(&gBtrcMetalPoolLock);
+	return kept;
+}
 
 static BtrcGpuBatch* btrcMetalBatchBegin(BtrcGpuDevice* device, BtrcGpuError* error) {
 	@autoreleasepool {
@@ -1811,77 +1464,20 @@ static BtrcGpuBatch* btrcMetalBatchBegin(BtrcGpuDevice* device, BtrcGpuError* er
 	}
 }
 
-static void btrcMetalBatchFree(BtrcGpuBatch* batch) {
-	btrcMetalUnhold(batch->presentedDrawable);
-	batch->presentedDrawable = NULL;
-	if (batch->presentedSurface != NULL) {
-		atomic_fetch_sub(&batch->presentedSurface->inFlight, 1);
-		btrcMetalSurfaceRelease(batch->presentedSurface);
-		batch->presentedSurface = NULL;
-	}
-	btrcMetalUnhold(batch->commands);
-	batch->commands = NULL;
-	if (batch->device != NULL) { btrcMetalDeviceRelease(batch->device); }
-	batch->device = NULL;
-	batch->serial = 0u;
-	pthread_mutex_lock(&gBtrcMetalPoolLock);
-	if (gBtrcMetalFreeBatchCount < BTRC_METAL_POOL_LIMIT) {
-		batch->nextFree = gBtrcMetalFreeBatches;
-		gBtrcMetalFreeBatches = batch;
-		gBtrcMetalFreeBatchCount++;
-		batch = NULL;
-	}
-	pthread_mutex_unlock(&gBtrcMetalPoolLock);
-	if (batch == NULL) { return; }
-	btrcMetalUnhold(batch->passDescriptor);
-	free(batch);
-}
-
 static void btrcMetalBatchDiscard(BtrcGpuBatch* batch) {
 	if (batch == NULL) { return; }
-	@autoreleasepool {
-		uint64_t serial = batch->serial;
-		btrcMetalEndEncoders(batch);
-		btrcMetalBatchFree(batch);
-		btrcMetalCloseBatch(serial);
-	}
+	@autoreleasepool { metalCancel(batch); }
 }
 
-/* Advances a monotonic GPUEndTime high-water mark without taking device->lock
- * and returns max(start, previous end) so overlapping batches are counted once. */
-static double btrcMetalAdvanceGpuEnd(atomic_uint_least64_t* cell, double start, double end) {
-	uint64_t oldBits = atomic_load_explicit(cell, memory_order_relaxed);
-	for (;;) {
-		double prev = 0.0;
-		memcpy(&prev, &oldBits, sizeof prev);
-		double begin = start > prev ? start : prev;
-		if (!(end > prev)) { return begin; }
-		uint64_t newBits = 0u;
-		memcpy(&newBits, &end, sizeof newBits);
-		if (atomic_compare_exchange_weak_explicit(cell, &oldBits, newBits, memory_order_relaxed, memory_order_relaxed)) {
-			return begin;
-		}
-	}
+static uint64_t btrcMetalGpuEndLoad(BtrcGpuDevice* device) {
+	return atomic_load_explicit(&device->lastGpuEndBits, memory_order_relaxed);
 }
 
-/* Runs once per finished command buffer, on a Metal thread. */
-static void btrcMetalFenceComplete(BtrcGpuFence* fence, id<MTLCommandBuffer> completed) {
-	BtrcGpuDevice* device = fence->device;
-	BtrcGpuSurface* presentedSurface = fence->presentedSurface;
-	uint64_t serial = fence->serial;
-	bool hadError = completed.status != MTLCommandBufferStatusCompleted;
-	uint64_t gpuNs = BTRC_GPU_EXECUTION_UNAVAILABLE;
-	if (@available(macOS 10.15, iOS 10.3, *)) {
-		/* The GPU runs consecutive command buffers of a queue overlapped
-		 * (one's vertex work beside the last one's pixels), so a buffer's
-		 * own start-to-end span counts the overlap twice. Its time is the
-		 * span after the previous buffer's end: the times then add up to
-		 * how long the GPU was busy. */
-		double start = (double)completed.GPUStartTime;
-		double end = (double)completed.GPUEndTime;
-		double begin = btrcMetalAdvanceGpuEnd(&device->lastGpuEndBits, start, end);
-		if (!hadError && end >= begin && start > 0.0) { gpuNs = (uint64_t)((end - begin) * 1e9); }
-	}
+static bool btrcMetalGpuEndAdvance(BtrcGpuDevice* device, uint64_t* expected, uint64_t end) {
+	return atomic_compare_exchange_weak_explicit(&device->lastGpuEndBits, expected, end, memory_order_relaxed, memory_order_relaxed);
+}
+
+static void btrcMetalReportExecution(BtrcGpuDevice* device, uint64_t gpuNs, bool hadError) {
 	/* Prefer the portable C11 bridge when registered so active dual
 	 * bridges (C11 + legacy ObjC BtrcTelemetryMetalBridge) never double-count. */
 	const BtrcGpuTelemetryHooks* c11Tel = btrcGpuTelemetryGet();
@@ -1892,15 +1488,20 @@ static void btrcMetalFenceComplete(BtrcGpuFence* fence, id<MTLCommandBuffer> com
 			btrcGpuTelemetryEmitExecution(gpuNs, hadError);
 			btrcGpuTelemetryEmitMemory(allocBytes);
 		} else {
-			legacyTel->recordGpuExec(gpuNs == BTRC_GPU_EXECUTION_UNAVAILABLE ? -1.0 : (double)gpuNs / 1e6, hadError ? 1 : 0);
+			legacyTel->recordGpuExec(metalGpuMilliseconds(gpuNs), hadError ? 1 : 0);
 			legacyTel->recordAllocatedBytes(allocBytes);
 		}
 	}
-	BtrcGpuFenceState nextState;
-	if (!hadError) {
-		atomic_store_explicit(&fence->gpuNs, gpuNs, memory_order_relaxed);
-		nextState = BTRC_GPU_FENCE_SIGNALED;
-	} else {
+}
+
+/* Runs once per finished command buffer, on a Metal thread. */
+static void btrcMetalFenceComplete(BtrcGpuFence* fence, id<MTLCommandBuffer> completed) {
+	bool hadError = completed.status != MTLCommandBufferStatusCompleted;
+	uint64_t gpuNs = BTRC_GPU_EXECUTION_UNAVAILABLE;
+	if (@available(macOS 10.15, iOS 10.3, *)) {
+		gpuNs = metalGpuTime(fence->submission.device, completed.GPUStartTime, completed.GPUEndTime, hadError);
+	}
+	if (hadError) {
 		NSError* failure = completed.error;
 		BtrcGpuStatus status = BTRC_GPU_INTERNAL;
 		if (failure != nil && failure.code == MTLCommandBufferErrorOutOfMemory) { status = BTRC_GPU_OUT_OF_MEMORY; }
@@ -1912,22 +1513,26 @@ static void btrcMetalFenceComplete(BtrcGpuFence* fence, id<MTLCommandBuffer> com
 #pragma clang diagnostic pop
 #endif
 		btrcMetalFail(&fence->error, status, "Metal: the batch failed: %s", btrcMetalReason(failure));
-		nextState = BTRC_GPU_FENCE_FAILED;
 	}
-	fence->device = NULL;
-	fence->presentedSurface = NULL;
-	atomic_store_explicit(&fence->state, (int)nextState, memory_order_seq_cst);
+	metalComplete(fence, &fence->submission, hadError, gpuNs);
+}
+
+static void btrcMetalPublishFence(BtrcGpuFence* fence, int state, uint64_t gpuNs) {
+	atomic_store_explicit(&fence->gpuNs, gpuNs, memory_order_relaxed);
+	atomic_store_explicit(&fence->state, state, memory_order_seq_cst);
 	if (atomic_load_explicit(&fence->waiters, memory_order_seq_cst) > 0u) {
 		pthread_mutex_lock(&fence->lock);
 		pthread_cond_broadcast(&fence->changed);
 		pthread_mutex_unlock(&fence->lock);
 	}
-	btrcMetalFenceRelease(fence);
-	if (presentedSurface != NULL) {
-		atomic_fetch_sub(&presentedSurface->inFlight, 1);
-		btrcMetalSurfaceRelease(presentedSurface);
-	}
-	btrcMetalCloseBatch(serial);
+}
+
+static void btrcMetalCompletePresent(BtrcGpuSurface* surface) {
+	atomic_fetch_sub(&surface->inFlight, 1);
+	btrcMetalSurfaceRelease(surface);
+}
+
+static void btrcMetalCompleteDevice(BtrcGpuDevice* device) {
 	uint64_t previous = atomic_fetch_sub_explicit(&device->pending, 1u, memory_order_seq_cst);
 	if (previous == 1u && atomic_load_explicit(&device->idleWaiters, memory_order_seq_cst) > 0u) {
 		pthread_mutex_lock(&device->lock);
@@ -1941,11 +1546,7 @@ static void btrcMetalFenceComplete(BtrcGpuFence* fence, id<MTLCommandBuffer> com
  * completed handler, from the free list when it has one. */
 static BtrcGpuFence* btrcMetalFenceTake(void) {
 	pthread_mutex_lock(&gBtrcMetalPoolLock);
-	BtrcGpuFence* fence = gBtrcMetalFreeFences;
-	if (fence != NULL) {
-		gBtrcMetalFreeFences = fence->nextFree;
-		gBtrcMetalFreeFenceCount--;
-	}
+	BtrcGpuFence* fence = metalTakeFence(&gBtrcMetalPool);
 	pthread_mutex_unlock(&gBtrcMetalPoolLock);
 	if (fence == NULL) {
 		fence = calloc(1, sizeof *fence);
@@ -1970,7 +1571,6 @@ static BtrcGpuFence* btrcMetalFenceTake(void) {
 	atomic_init(&fence->waiters, 0u);
 	memset(&fence->error, 0, sizeof fence->error);
 	atomic_store_explicit(&fence->gpuNs, BTRC_GPU_EXECUTION_UNAVAILABLE, memory_order_relaxed);
-	fence->nextFree = NULL;
 	return fence;
 }
 
@@ -1980,40 +1580,28 @@ static BtrcGpuFence* btrcMetalBatchSubmit(BtrcGpuBatch* batch, BtrcGpuError* err
 		BtrcGpuFence* fence = btrcMetalFenceTake();
 		if (fence == NULL) {
 			btrcMetalFail(error, BTRC_GPU_OUT_OF_MEMORY, "Metal: cannot allocate a fence");
-			uint64_t serial = batch->serial;
-			btrcMetalBatchFree(batch);
-			btrcMetalCloseBatch(serial);
+			metalCancel(batch);
 			return NULL;
 		}
-		BtrcGpuDevice* device = batch->device;
-		BtrcGpuSurface* presentedSurface = batch->presentedSurface;
-		batch->presentedSurface = NULL;
-		void* presentedDrawableRaw = batch->presentedDrawable;
-		batch->presentedDrawable = NULL;
-		atomic_fetch_add(&device->references, 1);
-		atomic_fetch_add_explicit(&device->pending, 1u, memory_order_acq_rel);
+		atomic_fetch_add_explicit(&batch->device->pending, 1u, memory_order_acq_rel);
 		id<MTLCommandBuffer> commands = BTRC_METAL(id<MTLCommandBuffer>, batch->commands);
-		if (presentedSurface != NULL && presentedDrawableRaw != NULL) {
-			/* The iOS simulator's MTLDrawable declares no presented handler, so
-			 * a simulator surface counts no unpresented drawables and is paced
-			 * by its in-flight batches alone. */
 #if !TARGET_OS_SIMULATOR
-			if (@available(macOS 10.15.4, iOS 10.3, *)) {
-				CAMetalLayer* layer = BTRC_METAL(CAMetalLayer*, presentedSurface->layer);
-				if (layer != nil && layer.superlayer != nil && presentedSurface->presentedHandler != NULL) {
-					atomic_fetch_add(&presentedSurface->references, 1);
-					atomic_fetch_add(&presentedSurface->unpresented, 1);
-					atomic_store(&presentedSurface->lastPresentNs, btrcMetalNow());
-					id<CAMetalDrawable> drawable = BTRC_METAL(id<CAMetalDrawable>, presentedDrawableRaw);
-					[drawable addPresentedHandler:BTRC_METAL(MTLDrawablePresentedHandler, presentedSurface->presentedHandler)];
+		/* Simulator drawables do not offer presentation callbacks. */
+		if (@available(macOS 10.15.4, iOS 10.3, *)) {
+			BtrcGpuSurface* surface = batch->presentedSurface;
+			if (surface != NULL && batch->presentedDrawable != NULL && surface->presentedHandler != NULL) {
+				CAMetalLayer* layer = BTRC_METAL(CAMetalLayer*, surface->layer);
+				if (layer.superlayer != nil) {
+					atomic_fetch_add(&surface->references, 1);
+					atomic_fetch_add(&surface->unpresented, 1);
+					atomic_store(&surface->lastPresentNs, btrcMetalNow());
+					id<CAMetalDrawable> drawable = BTRC_METAL(id<CAMetalDrawable>, batch->presentedDrawable);
+					[drawable addPresentedHandler:BTRC_METAL(MTLDrawablePresentedHandler, surface->presentedHandler)];
 				}
 			}
-#endif
-			btrcMetalRetire(presentedDrawableRaw, batch->serial);
 		}
-		fence->device = device;
-		fence->presentedSurface = presentedSurface;
-		fence->serial = batch->serial;
+#endif
+		fence->submission = metalSubmit(batch);
 		[commands addCompletedHandler:BTRC_METAL(MTLCommandBufferHandler, fence->completion)];
 		[commands commit];
 		btrcMetalBatchFree(batch);
@@ -2025,117 +1613,81 @@ static BtrcGpuFence* btrcMetalBatchSubmit(BtrcGpuBatch* batch, BtrcGpuError* err
 /* Batches: binding a typed call's arguments                           */
 /* ------------------------------------------------------------------ */
 
-static void btrcMetalSetBuffer(BtrcGpuBatch* batch, int target, id<MTLBuffer> buffer, uint64_t offset, uint32_t index) {
+static void btrcMetalSetBuffer(BtrcGpuBatch* batch, int target, void* handle, uint64_t offset, uint32_t index) {
+	id<MTLBuffer> buffer = BTRC_METAL(id<MTLBuffer>, handle);
 	if (target == BTRC_METAL_COMPUTE) {
-		[BTRC_METAL(id<MTLComputeCommandEncoder>, batch->compute) setBuffer:buffer offset:(NSUInteger)offset atIndex:index];
+		[BTRC_METAL(id<MTLComputeCommandEncoder>, batch->encoder) setBuffer:buffer offset:(NSUInteger)offset atIndex:index];
 	} else if (target == BTRC_METAL_VERTEX) {
-		[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->render) setVertexBuffer:buffer offset:(NSUInteger)offset atIndex:index];
+		[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->encoder) setVertexBuffer:buffer offset:(NSUInteger)offset atIndex:index];
 	} else if (target == BTRC_METAL_MESH || target == BTRC_METAL_OBJECT) {
 		if (@available(macOS 13.0, iOS 16.0, *)) {
-			id<MTLRenderCommandEncoder> encoder = BTRC_METAL(id<MTLRenderCommandEncoder>, batch->render);
+			id<MTLRenderCommandEncoder> encoder = BTRC_METAL(id<MTLRenderCommandEncoder>, batch->encoder);
 			if (target == BTRC_METAL_MESH) { [encoder setMeshBuffer:buffer offset:(NSUInteger)offset atIndex:index]; }
 			else { [encoder setObjectBuffer:buffer offset:(NSUInteger)offset atIndex:index]; }
 		}
 	} else {
-		[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->render) setFragmentBuffer:buffer offset:(NSUInteger)offset atIndex:index];
+		[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->encoder) setFragmentBuffer:buffer offset:(NSUInteger)offset atIndex:index];
 	}
 }
 
 static void btrcMetalSetBytes(BtrcGpuBatch* batch, int target, const void* bytes, uint32_t size, uint32_t index) {
-	if (size > BTRC_METAL_INLINE_UNIFORM_LIMIT) {
+	if (size > METAL_INLINE_UNIFORM_LIMIT) {
 		id<MTLBuffer> block = [BTRC_METAL(id<MTLDevice>, batch->device->device) newBufferWithBytes:bytes length:size
 			options:MTLResourceStorageModeShared];
-		btrcMetalSetBuffer(batch, target, block, 0u, index);
+		btrcMetalSetBuffer(batch, target, (__bridge void*)block, 0u, index);
 		btrcMetalRetire(btrcMetalHold(block), batch->serial);
 		BTRC_METAL_DROP(block);
 	} else if (target == BTRC_METAL_COMPUTE) {
-		[BTRC_METAL(id<MTLComputeCommandEncoder>, batch->compute) setBytes:bytes length:size atIndex:index];
+		[BTRC_METAL(id<MTLComputeCommandEncoder>, batch->encoder) setBytes:bytes length:size atIndex:index];
 	} else if (target == BTRC_METAL_VERTEX) {
-		[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->render) setVertexBytes:bytes length:size atIndex:index];
+		[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->encoder) setVertexBytes:bytes length:size atIndex:index];
 	} else if (target == BTRC_METAL_MESH || target == BTRC_METAL_OBJECT) {
 		if (@available(macOS 13.0, iOS 16.0, *)) {
-			id<MTLRenderCommandEncoder> encoder = BTRC_METAL(id<MTLRenderCommandEncoder>, batch->render);
+			id<MTLRenderCommandEncoder> encoder = BTRC_METAL(id<MTLRenderCommandEncoder>, batch->encoder);
 			if (target == BTRC_METAL_MESH) { [encoder setMeshBytes:bytes length:size atIndex:index]; }
 			else { [encoder setObjectBytes:bytes length:size atIndex:index]; }
 		}
 	} else {
-		[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->render) setFragmentBytes:bytes length:size atIndex:index];
+		[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->encoder) setFragmentBytes:bytes length:size atIndex:index];
 	}
 }
 
-static void btrcMetalSetTexture(BtrcGpuBatch* batch, int target, id<MTLTexture> texture, uint32_t index) {
+static void btrcMetalSetTexture(BtrcGpuBatch* batch, int target, void* handle, uint32_t index) {
+	id<MTLTexture> texture = BTRC_METAL(id<MTLTexture>, handle);
 	if (target == BTRC_METAL_COMPUTE) {
-		[BTRC_METAL(id<MTLComputeCommandEncoder>, batch->compute) setTexture:texture atIndex:index];
+		[BTRC_METAL(id<MTLComputeCommandEncoder>, batch->encoder) setTexture:texture atIndex:index];
 	} else if (target == BTRC_METAL_VERTEX) {
-		[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->render) setVertexTexture:texture atIndex:index];
+		[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->encoder) setVertexTexture:texture atIndex:index];
 	} else if (target == BTRC_METAL_MESH || target == BTRC_METAL_OBJECT) {
 		if (@available(macOS 13.0, iOS 16.0, *)) {
-			id<MTLRenderCommandEncoder> encoder = BTRC_METAL(id<MTLRenderCommandEncoder>, batch->render);
+			id<MTLRenderCommandEncoder> encoder = BTRC_METAL(id<MTLRenderCommandEncoder>, batch->encoder);
 			if (target == BTRC_METAL_MESH) { [encoder setMeshTexture:texture atIndex:index]; }
 			else { [encoder setObjectTexture:texture atIndex:index]; }
 		}
 	} else {
-		[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->render) setFragmentTexture:texture atIndex:index];
+		[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->encoder) setFragmentTexture:texture atIndex:index];
 	}
 }
 
-static void btrcMetalSetSampler(BtrcGpuBatch* batch, int target, id<MTLSamplerState> sampler, uint32_t index) {
+static void btrcMetalSetSampler(BtrcGpuBatch* batch, int target, void* handle, uint32_t index) {
+	id<MTLSamplerState> sampler = BTRC_METAL(id<MTLSamplerState>, handle);
 	if (target == BTRC_METAL_COMPUTE) {
-		[BTRC_METAL(id<MTLComputeCommandEncoder>, batch->compute) setSamplerState:sampler atIndex:index];
+		[BTRC_METAL(id<MTLComputeCommandEncoder>, batch->encoder) setSamplerState:sampler atIndex:index];
 	} else if (target == BTRC_METAL_VERTEX) {
-		[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->render) setVertexSamplerState:sampler atIndex:index];
+		[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->encoder) setVertexSamplerState:sampler atIndex:index];
 	} else if (target == BTRC_METAL_MESH || target == BTRC_METAL_OBJECT) {
 		if (@available(macOS 13.0, iOS 16.0, *)) {
-			id<MTLRenderCommandEncoder> encoder = BTRC_METAL(id<MTLRenderCommandEncoder>, batch->render);
+			id<MTLRenderCommandEncoder> encoder = BTRC_METAL(id<MTLRenderCommandEncoder>, batch->encoder);
 			if (target == BTRC_METAL_MESH) { [encoder setMeshSamplerState:sampler atIndex:index]; }
 			else { [encoder setObjectSamplerState:sampler atIndex:index]; }
 		}
 	} else {
-		[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->render) setFragmentSamplerState:sampler atIndex:index];
+		[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->encoder) setFragmentSamplerState:sampler atIndex:index];
 	}
 }
 
-static const BtrcGpuBindingDescriptor* btrcMetalBinding(const BtrcGpuShaderDescriptor* shader, const BtrcGpuBoundResource* resource) {
-	const BtrcGpuBindingDescriptor* fallback = NULL;
-	for (uint32_t index = 0; index < shader->bindingCount; index++) {
-		const BtrcGpuBindingDescriptor* binding = &shader->bindings[index];
-		if (binding->slot != resource->slot || binding->kind == BTRC_GPU_BINDING_UNIFORM_BLOCK) { continue; }
-		if (resource->buffer != NULL && binding->kind == BTRC_GPU_BINDING_BUFFER) { return binding; }
-		if (resource->texture != NULL && (binding->kind == BTRC_GPU_BINDING_TEXTURE || binding->kind == BTRC_GPU_BINDING_STORAGE_TEXTURE || binding->kind == BTRC_GPU_BINDING_SAMPLED_TEXTURE)) { return binding; }
-		if (resource->sampler != NULL && resource->texture == NULL && binding->kind == BTRC_GPU_BINDING_SAMPLER) { return binding; }
-		if (fallback == NULL) { fallback = binding; }
-	}
-	return fallback;
-}
-
-/* Binds one stage of a typed call: its uniform block image and every
- * resource the arguments name for that stage. */
-static void btrcMetalBind(BtrcGpuBatch* batch, int target, const BtrcGpuShaderDescriptor* shader, const void* uniforms,
-	const BtrcGpuArguments* arguments) {
-	if (shader->uniformSize > 0u && uniforms != NULL) {
-		for (uint32_t index = 0; index < shader->bindingCount; index++) {
-			if (shader->bindings[index].kind == BTRC_GPU_BINDING_UNIFORM_BLOCK) {
-				btrcMetalSetBytes(batch, target, uniforms, shader->uniformSize, shader->bindings[index].slot);
-			}
-		}
-	}
-	for (uint32_t index = 0; index < arguments->resourceCount; index++) {
-		const BtrcGpuBoundResource* resource = &arguments->resources[index];
-		if (resource->stage != shader->stage) { continue; }
-		const BtrcGpuBindingDescriptor* binding = btrcMetalBinding(shader, resource);
-		if (binding == NULL) { continue; }
-		if (binding->kind == BTRC_GPU_BINDING_BUFFER) {
-			btrcMetalSetBuffer(batch, target, BTRC_METAL(id<MTLBuffer>, resource->buffer->buffer), resource->offset, resource->slot);
-		} else if (binding->kind == BTRC_GPU_BINDING_SAMPLER) {
-			btrcMetalSetSampler(batch, target, BTRC_METAL(id<MTLSamplerState>, resource->sampler->sampler), resource->slot);
-		} else if (binding->kind != BTRC_GPU_BINDING_UNIFORM_BLOCK) {
-			btrcMetalSetTexture(batch, target, BTRC_METAL(id<MTLTexture>, resource->texture->texture), resource->slot);
-			if (binding->kind == BTRC_GPU_BINDING_SAMPLED_TEXTURE) {
-				void* sampler = resource->sampler != NULL ? resource->sampler->sampler : batch->device->defaultSampler;
-				btrcMetalSetSampler(batch, target, BTRC_METAL(id<MTLSamplerState>, sampler), resource->slot + 1u);
-			}
-		}
-	}
+static void* btrcMetalDefaultSampler(BtrcGpuBatch* batch) {
+	return batch->device->defaultSampler;
 }
 
 /* ------------------------------------------------------------------ */
@@ -2148,7 +1700,7 @@ static bool btrcMetalBatchDispatch(BtrcGpuBatch* batch, BtrcGpuPipeline* pipelin
 	@autoreleasepool {
 		id<MTLComputeCommandEncoder> encoder = btrcMetalComputeEncoder(batch);
 		[encoder setComputePipelineState:BTRC_METAL(id<MTLComputePipelineState>, pipeline->state)];
-		btrcMetalBind(batch, BTRC_METAL_COMPUTE, pipeline->shaders[0], arguments->uniforms[0], arguments);
+		btrcMetalBind(batch, &pipeline->bindings, arguments);
 		[encoder dispatchThreadgroups:MTLSizeMake(x, y, z) threadsPerThreadgroup:pipeline->threadsPerGroup];
 		return true;
 	}
@@ -2160,7 +1712,7 @@ static bool btrcMetalBatchDispatchIndirect(BtrcGpuBatch* batch, BtrcGpuPipeline*
 	@autoreleasepool {
 		id<MTLComputeCommandEncoder> encoder = btrcMetalComputeEncoder(batch);
 		[encoder setComputePipelineState:BTRC_METAL(id<MTLComputePipelineState>, pipeline->state)];
-		btrcMetalBind(batch, BTRC_METAL_COMPUTE, pipeline->shaders[0], arguments->uniforms[0], arguments);
+		btrcMetalBind(batch, &pipeline->bindings, arguments);
 		[encoder dispatchThreadgroupsWithIndirectBuffer:BTRC_METAL(id<MTLBuffer>, indirect->buffer)
 			indirectBufferOffset:(NSUInteger)offset threadsPerThreadgroup:pipeline->threadsPerGroup];
 		return true;
@@ -2178,34 +1730,28 @@ static bool btrcMetalBatchCopyBuffer(BtrcGpuBatch* batch, BtrcGpuBuffer* source,
 	}
 }
 
-/* A region's `z` and `depth` count array layers on an array texture and
- * slices on a 3D one. Metal copies one array layer per call. */
 static bool btrcMetalIs3D(id<MTLTexture> texture) { return texture.textureType == MTLTextureType3D; }
+
+static void btrcMetalCopyPlane(void* encoder, const BtrcGpuTextureRegion* source, const BtrcGpuTextureRegion* destination,
+	const MetalCopy* copy) {
+	[BTRC_METAL(id<MTLBlitCommandEncoder>, encoder)
+		copyFromTexture:BTRC_METAL(id<MTLTexture>, source->texture->texture)
+		sourceSlice:copy->fromSlice sourceLevel:source->mipLevel sourceOrigin:MTLOriginMake(source->x, source->y, copy->fromZ)
+		sourceSize:MTLSizeMake(source->width, source->height, copy->depth)
+		toTexture:BTRC_METAL(id<MTLTexture>, destination->texture->texture)
+		destinationSlice:copy->toSlice destinationLevel:destination->mipLevel
+		destinationOrigin:MTLOriginMake(destination->x, destination->y, copy->toZ)];
+}
 
 static bool btrcMetalBatchCopyTexture(BtrcGpuBatch* batch, const BtrcGpuTextureRegion* source, const BtrcGpuTextureRegion* destination,
 	BtrcGpuError* error) {
 	(void)error;
 	@autoreleasepool {
-		id<MTLBlitCommandEncoder> encoder = btrcMetalBlitEncoder(batch);
 		id<MTLTexture> from = BTRC_METAL(id<MTLTexture>, source->texture->texture);
 		id<MTLTexture> to = BTRC_METAL(id<MTLTexture>, destination->texture->texture);
-		bool volume = btrcMetalIs3D(from) && btrcMetalIs3D(to);
-		uint32_t copies = volume ? 1u : source->depth;
-		for (uint32_t index = 0; index < copies; index++) {
-			uint32_t fromSlice = btrcMetalIs3D(from) ? 0u : source->z + index;
-			uint32_t toSlice = btrcMetalIs3D(to) ? 0u : destination->z + index;
-			MTLOrigin fromOrigin = MTLOriginMake(source->x, source->y, btrcMetalIs3D(from) ? source->z + (volume ? 0u : index) : 0u);
-			MTLOrigin toOrigin = MTLOriginMake(destination->x, destination->y, btrcMetalIs3D(to) ? destination->z + (volume ? 0u : index) : 0u);
-			[encoder copyFromTexture:from sourceSlice:fromSlice sourceLevel:source->mipLevel sourceOrigin:fromOrigin
-				sourceSize:MTLSizeMake(source->width, source->height, volume ? source->depth : 1u) toTexture:to
-				destinationSlice:toSlice destinationLevel:destination->mipLevel destinationOrigin:toOrigin];
-		}
+		metalTextureCopy(metalEncoder(batch, METAL_ENCODER_BLIT), source, destination, btrcMetalIs3D(from), btrcMetalIs3D(to));
 		return true;
 	}
-}
-
-static uint64_t btrcMetalBytesPerImage(const BtrcGpuTexelLayout* layout, uint32_t height) {
-	return (uint64_t)layout->bytesPerRow * (layout->rowsPerImage == 0u ? height : layout->rowsPerImage);
 }
 
 static MTLBlitOption btrcMetalBlitOptions(const BtrcGpuTextureRegion* region) {
@@ -2219,52 +1765,46 @@ static bool btrcMetalIs1D(id<MTLTexture> texture) {
 	return texture.textureType == MTLTextureType1D || texture.textureType == MTLTextureType1DArray;
 }
 
+static void btrcMetalTransferPlane(void* handle, void* bufferHandle, const BtrcGpuTextureRegion* region,
+	const MetalTransfer* transfer, bool upload) {
+	id<MTLBlitCommandEncoder> encoder = BTRC_METAL(id<MTLBlitCommandEncoder>, handle);
+	id<MTLBuffer> buffer = BTRC_METAL(id<MTLBuffer>, bufferHandle);
+	id<MTLTexture> texture = BTRC_METAL(id<MTLTexture>, region->texture->texture);
+	MTLSize size = MTLSizeMake(region->width, region->height, transfer->depth);
+	MTLOrigin origin = MTLOriginMake(region->x, region->y, transfer->originZ);
+	if (upload) {
+		[encoder copyFromBuffer:buffer sourceOffset:(NSUInteger)transfer->offset
+			sourceBytesPerRow:transfer->rowBytes sourceBytesPerImage:transfer->imageBytes
+			sourceSize:size toTexture:texture destinationSlice:transfer->slice destinationLevel:region->mipLevel
+			destinationOrigin:origin options:btrcMetalBlitOptions(region)];
+	} else {
+		[encoder copyFromTexture:texture sourceSlice:transfer->slice sourceLevel:region->mipLevel
+			sourceOrigin:origin sourceSize:size toBuffer:buffer destinationOffset:(NSUInteger)transfer->offset
+			destinationBytesPerRow:transfer->rowBytes destinationBytesPerImage:transfer->imageBytes
+			options:btrcMetalBlitOptions(region)];
+	}
+}
+
+static bool btrcMetalTransfer(BtrcGpuBatch* batch, BtrcGpuBuffer* buffer, const BtrcGpuTexelLayout* layout,
+	const BtrcGpuTextureRegion* region, bool upload) {
+	@autoreleasepool {
+		id<MTLTexture> texture = BTRC_METAL(id<MTLTexture>, region->texture->texture);
+		metalTransfer(metalEncoder(batch, METAL_ENCODER_BLIT), buffer->buffer, layout, region,
+			btrcMetalIs3D(texture), btrcMetalIs1D(texture), upload);
+		return true;
+	}
+}
+
 static bool btrcMetalBatchCopyBufferToTexture(BtrcGpuBatch* batch, BtrcGpuBuffer* source, const BtrcGpuTexelLayout* layout,
 	const BtrcGpuTextureRegion* destination, BtrcGpuError* error) {
 	(void)error;
-	@autoreleasepool {
-		id<MTLBlitCommandEncoder> encoder = btrcMetalBlitEncoder(batch);
-		id<MTLTexture> to = BTRC_METAL(id<MTLTexture>, destination->texture->texture);
-		bool volume = btrcMetalIs3D(to);
-		bool is1D = btrcMetalIs1D(to);
-		uint64_t image = btrcMetalBytesPerImage(layout, destination->height);
-		uint32_t copies = volume ? 1u : destination->depth;
-		NSUInteger rowStride = is1D ? 0u : (NSUInteger)layout->bytesPerRow;
-		NSUInteger imageStride = is1D ? 0u : (NSUInteger)image;
-		for (uint32_t index = 0; index < copies; index++) {
-			[encoder copyFromBuffer:BTRC_METAL(id<MTLBuffer>, source->buffer) sourceOffset:(NSUInteger)(layout->offset + image * index)
-				sourceBytesPerRow:rowStride sourceBytesPerImage:imageStride
-				sourceSize:MTLSizeMake(destination->width, destination->height, volume ? destination->depth : 1u) toTexture:to
-				destinationSlice:volume ? 0u : destination->z + index destinationLevel:destination->mipLevel
-				destinationOrigin:MTLOriginMake(destination->x, destination->y, volume ? destination->z : 0u)
-				options:btrcMetalBlitOptions(destination)];
-		}
-		return true;
-	}
+	return btrcMetalTransfer(batch, source, layout, destination, true);
 }
 
 static bool btrcMetalBatchCopyTextureToBuffer(BtrcGpuBatch* batch, const BtrcGpuTextureRegion* source, BtrcGpuBuffer* destination,
 	const BtrcGpuTexelLayout* layout, BtrcGpuError* error) {
 	(void)error;
-	@autoreleasepool {
-		id<MTLBlitCommandEncoder> encoder = btrcMetalBlitEncoder(batch);
-		id<MTLTexture> from = BTRC_METAL(id<MTLTexture>, source->texture->texture);
-		bool volume = btrcMetalIs3D(from);
-		bool is1D = btrcMetalIs1D(from);
-		uint64_t image = btrcMetalBytesPerImage(layout, source->height);
-		uint32_t copies = volume ? 1u : source->depth;
-		NSUInteger rowStride = is1D ? 0u : (NSUInteger)layout->bytesPerRow;
-		NSUInteger imageStride = is1D ? 0u : (NSUInteger)image;
-		for (uint32_t index = 0; index < copies; index++) {
-			[encoder copyFromTexture:from sourceSlice:volume ? 0u : source->z + index sourceLevel:source->mipLevel
-				sourceOrigin:MTLOriginMake(source->x, source->y, volume ? source->z : 0u)
-				sourceSize:MTLSizeMake(source->width, source->height, volume ? source->depth : 1u)
-				toBuffer:BTRC_METAL(id<MTLBuffer>, destination->buffer) destinationOffset:(NSUInteger)(layout->offset + image * index)
-				destinationBytesPerRow:rowStride destinationBytesPerImage:imageStride
-				options:btrcMetalBlitOptions(source)];
-		}
-		return true;
-	}
+	return btrcMetalTransfer(batch, destination, layout, source, false);
 }
 
 static bool btrcMetalBatchGenerateMipmaps(BtrcGpuBatch* batch, BtrcGpuTexture* texture, BtrcGpuError* error) {
@@ -2304,87 +1844,65 @@ static void btrcMetalAttach(MTLRenderPassAttachmentDescriptor* attachment, const
 	}
 }
 
+static void btrcMetalClearColor(void* handle, uint32_t index) {
+	MTLRenderPassColorAttachmentDescriptor* attachment = BTRC_METAL(MTLRenderPassDescriptor*, handle).colorAttachments[index];
+	attachment.texture = nil;
+	attachment.resolveTexture = nil;
+}
+
+static void btrcMetalApplyColor(void* handle, uint32_t index, const BtrcGpuColorAttachment* color, bool preserve) {
+	MTLRenderPassColorAttachmentDescriptor* attachment = BTRC_METAL(MTLRenderPassDescriptor*, handle).colorAttachments[index];
+	btrcMetalAttach(attachment, color->texture, color->layer, color->mipLevel);
+	attachment.loadAction = btrcMetalLoad(color->load);
+	attachment.clearColor = MTLClearColorMake(color->clear[0], color->clear[1], color->clear[2], color->clear[3]);
+	if (color->resolve != NULL) {
+		attachment.resolveTexture = BTRC_METAL(id<MTLTexture>, color->resolve->texture);
+		attachment.storeAction = preserve ? MTLStoreActionStoreAndMultisampleResolve : MTLStoreActionMultisampleResolve;
+	} else {
+		attachment.resolveTexture = nil;
+		attachment.storeAction = preserve ? MTLStoreActionStore : MTLStoreActionDontCare;
+	}
+}
+
+static void btrcMetalApplyDepth(void* handle, const BtrcGpuDepthStencilAttachment* depth, bool stencil) {
+	MTLRenderPassDescriptor* pass = BTRC_METAL(MTLRenderPassDescriptor*, handle);
+	if (depth->texture != NULL) {
+		btrcMetalAttach(pass.depthAttachment, depth->texture, 0u, 0u);
+		pass.depthAttachment.loadAction = btrcMetalLoad(depth->depthLoad);
+		pass.depthAttachment.storeAction = depth->depthStore == BTRC_GPU_STORE_KEEP ? MTLStoreActionStore : MTLStoreActionDontCare;
+		pass.depthAttachment.clearDepth = depth->clearDepth;
+	} else {
+		pass.depthAttachment.texture = nil;
+	}
+	if (stencil) {
+		btrcMetalAttach(pass.stencilAttachment, depth->texture, 0u, 0u);
+		pass.stencilAttachment.loadAction = btrcMetalLoad(depth->stencilLoad);
+		pass.stencilAttachment.storeAction = depth->stencilStore == BTRC_GPU_STORE_KEEP ? MTLStoreActionStore : MTLStoreActionDontCare;
+		pass.stencilAttachment.clearStencil = depth->clearStencil;
+	} else {
+		pass.stencilAttachment.texture = nil;
+	}
+}
+
 static bool btrcMetalBatchRenderBegin(BtrcGpuBatch* batch, const BtrcGpuRenderPassDescriptor* descriptor, BtrcGpuError* error) {
 	@autoreleasepool {
 		btrcMetalEndEncoders(batch);
 		if (batch->passDescriptor == NULL) { batch->passDescriptor = btrcMetalHold([MTLRenderPassDescriptor renderPassDescriptor]); }
 		MTLRenderPassDescriptor* pass = BTRC_METAL(MTLRenderPassDescriptor*, batch->passDescriptor);
-		/* The descriptor is reused: clear what the last pass attached. */
-		for (uint32_t index = 0; index < BTRC_GPU_MAX_COLOR_TARGETS; index++) {
-			MTLRenderPassColorAttachmentDescriptor* stale = pass.colorAttachments[index];
-			if (stale.texture == nil && stale.resolveTexture == nil) { continue; }
-			stale.texture = nil;
-			stale.resolveTexture = nil;
-		}
-		pass.depthAttachment.texture = nil;
-		pass.stencilAttachment.texture = nil;
 		pass.visibilityResultBuffer = descriptor->occlusionPool != NULL
 			? BTRC_METAL(id<MTLBuffer>, descriptor->occlusionPool->buffer)
 			: nil;
-		for (uint32_t index = 0; index < descriptor->colorCount; index++) {
-			const BtrcGpuColorAttachment* color = &descriptor->colors[index];
-			MTLRenderPassColorAttachmentDescriptor* attachment = pass.colorAttachments[index];
-			btrcMetalAttach(attachment, color->texture, color->layer, color->mipLevel);
-			attachment.loadAction = btrcMetalLoad(color->load);
-			attachment.clearColor = MTLClearColorMake(color->clear[0], color->clear[1], color->clear[2], color->clear[3]);
-			bool keep = color->store == BTRC_GPU_STORE_KEEP;
-			attachment.resolveTexture = nil;
-			if (color->resolve != NULL) {
-				attachment.resolveTexture = BTRC_METAL(id<MTLTexture>, color->resolve->texture);
-				attachment.storeAction = keep ? MTLStoreActionStoreAndMultisampleResolve : MTLStoreActionMultisampleResolve;
-			} else {
-				attachment.storeAction = keep ? MTLStoreActionStore : MTLStoreActionDontCare;
-			}
-		}
-		const BtrcGpuDepthStencilAttachment* depth = &descriptor->depthStencil;
-		if (depth->texture != NULL) {
-			btrcMetalAttach(pass.depthAttachment, depth->texture, 0u, 0u);
-			pass.depthAttachment.loadAction = btrcMetalLoad(depth->depthLoad);
-			pass.depthAttachment.storeAction = depth->depthStore == BTRC_GPU_STORE_KEEP ? MTLStoreActionStore : MTLStoreActionDontCare;
-			pass.depthAttachment.clearDepth = depth->clearDepth;
-			if (btrcMetalHasStencil(depth->texture->format)) {
-				btrcMetalAttach(pass.stencilAttachment, depth->texture, 0u, 0u);
-				pass.stencilAttachment.loadAction = btrcMetalLoad(depth->stencilLoad);
-				pass.stencilAttachment.storeAction = depth->stencilStore == BTRC_GPU_STORE_KEEP ? MTLStoreActionStore : MTLStoreActionDontCare;
-				pass.stencilAttachment.clearStencil = depth->clearStencil;
-			}
-		}
+		MetalTarget target = metalConfigurePass(batch, descriptor);
 		id<MTLRenderCommandEncoder> encoder = [BTRC_METAL(id<MTLCommandBuffer>, batch->commands) renderCommandEncoderWithDescriptor:pass];
-		if (encoder == nil) {
-			btrcMetalFail(error, BTRC_GPU_INTERNAL, "Metal: cannot begin the render pass");
-			return false;
-		}
-		batch->render = btrcMetalHold(encoder);
-		batch->indexBuffer = NULL;
-		batch->indexOffset = 0u;
-		batch->indexType = MTLIndexTypeUInt32;
-		uint32_t passWidth = 0u;
-		uint32_t passHeight = 0u;
-		if (descriptor->colorCount > 0u) {
-			id<MTLTexture> target = BTRC_METAL(id<MTLTexture>, descriptor->colors[0].texture->texture);
-			uint32_t level = descriptor->colors[0].mipLevel;
-			passWidth = level >= 32u ? 1u : ((uint32_t)target.width >> level);
-			passHeight = level >= 32u ? 1u : ((uint32_t)target.height >> level);
-		} else if (depth->texture != NULL) {
-			id<MTLTexture> target = BTRC_METAL(id<MTLTexture>, depth->texture->texture);
-			passWidth = (uint32_t)target.width;
-			passHeight = (uint32_t)target.height;
-		}
-		batch->passWidth = passWidth > 0u ? passWidth : 1u;
-		batch->passHeight = passHeight > 0u ? passHeight : 1u;
-		return true;
+		id<MTLTexture> texture = BTRC_METAL(id<MTLTexture>, target.texture);
+		return metalRenderEncoder(batch, btrcMetalHold(encoder), (uint32_t)texture.width, (uint32_t)texture.height, target.level, error);
 	}
 }
 
 static void btrcMetalBatchRenderEnd(BtrcGpuBatch* batch) {
 	@autoreleasepool {
 		btrcMetalEndEncoders(batch);
-		if (batch->passDescriptor != NULL) {
-			BTRC_METAL(MTLRenderPassDescriptor*, batch->passDescriptor).visibilityResultBuffer = nil;
-		}
-		batch->indexBuffer = NULL;
-		batch->passWidth = 0u;
-		batch->passHeight = 0u;
+		BTRC_METAL(MTLRenderPassDescriptor*, batch->passDescriptor).visibilityResultBuffer = nil;
 	}
 }
 
@@ -2401,7 +1919,7 @@ static bool btrcMetalBatchOcclusionReset(BtrcGpuBatch* batch, BtrcGpuOcclusionPo
 static bool btrcMetalBatchOcclusionBegin(BtrcGpuBatch* batch, BtrcGpuOcclusionPool* pool, uint32_t slot, bool precise, BtrcGpuError* error) {
 	(void)pool;
 	(void)error;
-	[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->render)
+	[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->encoder)
 		setVisibilityResultMode:(precise ? MTLVisibilityResultModeCounting : MTLVisibilityResultModeBoolean)
 		offset:(NSUInteger)slot * sizeof(uint64_t)];
 	return true;
@@ -2411,78 +1929,47 @@ static bool btrcMetalBatchOcclusionEnd(BtrcGpuBatch* batch, BtrcGpuOcclusionPool
 	(void)pool;
 	(void)slot;
 	(void)error;
-	[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->render)
+	[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->encoder)
 		setVisibilityResultMode:MTLVisibilityResultModeDisabled
 		offset:0u];
 	return true;
 }
 
 static void btrcMetalBatchSetViewport(BtrcGpuBatch* batch, float x, float y, float width, float height, float minDepth, float maxDepth) {
-	[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->render) setViewport:(MTLViewport){x, y, width, height, minDepth, maxDepth}];
+	[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->encoder) setViewport:(MTLViewport){x, y, width, height, minDepth, maxDepth}];
 }
 
 static void btrcMetalBatchSetScissor(BtrcGpuBatch* batch, uint32_t x, uint32_t y, uint32_t width, uint32_t height) {
-	if (batch->passWidth > 0u && batch->passHeight > 0u) {
-		if (x >= batch->passWidth || y >= batch->passHeight) {
-			x = 0u;
-			y = 0u;
-			width = 0u;
-			height = 0u;
-		} else {
-			uint32_t maxWidth = batch->passWidth - x;
-			uint32_t maxHeight = batch->passHeight - y;
-			if (width > maxWidth) { width = maxWidth; }
-			if (height > maxHeight) { height = maxHeight; }
-		}
-	}
-	[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->render) setScissorRect:(MTLScissorRect){x, y, width, height}];
+	MetalRect rect = metalScissor(batch, (MetalRect){x, y, width, height});
+	[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->encoder) setScissorRect:(MTLScissorRect){rect.x, rect.y, rect.width, rect.height}];
 }
 
 static void btrcMetalBatchSetStencilReference(BtrcGpuBatch* batch, uint32_t reference) {
-	[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->render) setStencilReferenceValue:reference];
+	[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->encoder) setStencilReferenceValue:reference];
 }
 
 static void btrcMetalBatchSetStencilReferenceSeparate(BtrcGpuBatch* batch, uint32_t frontReference, uint32_t backReference) {
-	[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->render) setStencilFrontReferenceValue:frontReference backReferenceValue:backReference];
+	[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->encoder) setStencilFrontReferenceValue:frontReference backReferenceValue:backReference];
 }
 
 static void btrcMetalBatchSetBlendConstants(BtrcGpuBatch* batch, float r, float g, float b, float a) {
-	[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->render) setBlendColorRed:r green:g blue:b alpha:a];
+	[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->encoder) setBlendColorRed:r green:g blue:b alpha:a];
 }
 
 static void btrcMetalBatchSetVertexBuffer(BtrcGpuBatch* batch, uint32_t index, BtrcGpuBuffer* buffer, uint64_t offset) {
-	[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->render) setVertexBuffer:BTRC_METAL(id<MTLBuffer>, buffer->buffer)
-		offset:(NSUInteger)offset atIndex:BTRC_METAL_LAST_BUFFER_INDEX - index];
-}
-
-static void btrcMetalBatchSetIndexBuffer(BtrcGpuBatch* batch, BtrcGpuBuffer* buffer, uint32_t format, uint64_t offset) {
-	batch->indexBuffer = buffer->buffer;
-	batch->indexType = format == BTRC_GPU_INDEX_UINT16 ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32;
-	batch->indexOffset = offset;
+	[BTRC_METAL(id<MTLRenderCommandEncoder>, batch->encoder) setVertexBuffer:BTRC_METAL(id<MTLBuffer>, buffer->buffer)
+		offset:(NSUInteger)offset atIndex:metalVertexSlot(index)];
 }
 
 /* Apply fixed-function state and bind each active stage. */
 static id<MTLRenderCommandEncoder> btrcMetalPrepareDraw(BtrcGpuBatch* batch, BtrcGpuPipeline* pipeline, const BtrcGpuArguments* arguments) {
-	id<MTLRenderCommandEncoder> encoder = BTRC_METAL(id<MTLRenderCommandEncoder>, batch->render);
+	id<MTLRenderCommandEncoder> encoder = BTRC_METAL(id<MTLRenderCommandEncoder>, batch->encoder);
 	[encoder setRenderPipelineState:BTRC_METAL(id<MTLRenderPipelineState>, pipeline->state)];
 	[encoder setDepthStencilState:BTRC_METAL(id<MTLDepthStencilState>, pipeline->depthStencil)];
 	[encoder setCullMode:pipeline->cull];
 	[encoder setFrontFacingWinding:pipeline->winding];
-	int target = pipeline->shaders[0]->stage == BTRC_GPU_STAGE_MESH ? BTRC_METAL_MESH : BTRC_METAL_VERTEX;
-	btrcMetalBind(batch, target, pipeline->shaders[0], arguments->uniforms[0], arguments);
-	if (pipeline->shaders[2] != NULL) {
-		const BtrcGpuRenderStageArguments* extended = (const BtrcGpuRenderStageArguments*)(const void*)arguments;
-		btrcMetalBind(batch, BTRC_METAL_OBJECT, pipeline->shaders[2], extended->uniforms, arguments);
-	}
-	if (pipeline->shaders[1] != NULL) {
-		btrcMetalBind(batch, BTRC_METAL_PIXEL, pipeline->shaders[1], arguments->uniforms[1], arguments);
-	}
+	btrcMetalBind(batch, &pipeline->bindings, arguments);
 	return encoder;
-}
-
-static MTLSize btrcMetalThreadgroupSize(const BtrcGpuShaderDescriptor* shader) {
-	if (shader == NULL) { return MTLSizeMake(1, 1, 1); }
-	return MTLSizeMake(shader->workgroupSize[0], shader->workgroupSize[1], shader->workgroupSize[2]);
 }
 
 static bool btrcMetalBatchDrawMesh(BtrcGpuBatch* batch, BtrcGpuPipeline* pipeline, const BtrcGpuArguments* arguments,
@@ -2491,8 +1978,8 @@ static bool btrcMetalBatchDrawMesh(BtrcGpuBatch* batch, BtrcGpuPipeline* pipelin
 		@autoreleasepool {
 			id<MTLRenderCommandEncoder> encoder = btrcMetalPrepareDraw(batch, pipeline, arguments);
 			[encoder drawMeshThreadgroups:MTLSizeMake(x, y, z)
-				threadsPerObjectThreadgroup:btrcMetalThreadgroupSize(pipeline->shaders[2])
-				threadsPerMeshThreadgroup:btrcMetalThreadgroupSize(pipeline->shaders[0])];
+				threadsPerObjectThreadgroup:pipeline->objectThreadsPerGroup
+				threadsPerMeshThreadgroup:pipeline->threadsPerGroup];
 			return true;
 		}
 	}
@@ -2506,8 +1993,8 @@ static bool btrcMetalBatchDrawMeshIndirect(BtrcGpuBatch* batch, BtrcGpuPipeline*
 		@autoreleasepool {
 			id<MTLRenderCommandEncoder> encoder = btrcMetalPrepareDraw(batch, pipeline, arguments);
 			id<MTLBuffer> records = BTRC_METAL(id<MTLBuffer>, indirect->buffer);
-			MTLSize objectSize = btrcMetalThreadgroupSize(pipeline->shaders[2]);
-			MTLSize meshSize = btrcMetalThreadgroupSize(pipeline->shaders[0]);
+			MTLSize objectSize = pipeline->objectThreadsPerGroup;
+			MTLSize meshSize = pipeline->threadsPerGroup;
 			for (uint32_t i = 0u; i < drawCount; i++) {
 				[encoder drawMeshThreadgroupsWithIndirectBuffer:records
 					indirectBufferOffset:(NSUInteger)(offset + (uint64_t)i * stride)
@@ -2532,19 +2019,18 @@ static bool btrcMetalBatchDraw(BtrcGpuBatch* batch, BtrcGpuPipeline* pipeline, c
 	}
 }
 
-static NSUInteger btrcMetalIndexSize(MTLIndexType type) { return type == MTLIndexTypeUInt16 ? 2u : 4u; }
+static MTLIndexType btrcMetalIndexType(const BtrcGpuBatch* batch) {
+	return batch->indexStride == 2u ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32;
+}
 
 static bool btrcMetalBatchDrawIndexed(BtrcGpuBatch* batch, BtrcGpuPipeline* pipeline, const BtrcGpuArguments* arguments, uint32_t indexCount,
 	uint32_t instanceCount, uint32_t firstIndex, int32_t baseVertex, uint32_t firstInstance, BtrcGpuError* error) {
 	@autoreleasepool {
-		if (batch->indexBuffer == NULL) {
-			btrcMetalFail(error, BTRC_GPU_INVALID_ARGUMENT, "Metal: an indexed draw needs an index buffer");
-			return false;
-		}
+		if (!metalHasIndices(batch, error)) { return false; }
 		id<MTLRenderCommandEncoder> encoder = btrcMetalPrepareDraw(batch, pipeline, arguments);
-		[encoder drawIndexedPrimitives:pipeline->primitive indexCount:indexCount indexType:batch->indexType
+		[encoder drawIndexedPrimitives:pipeline->primitive indexCount:indexCount indexType:btrcMetalIndexType(batch)
 			indexBuffer:BTRC_METAL(id<MTLBuffer>, batch->indexBuffer)
-			indexBufferOffset:(NSUInteger)batch->indexOffset + firstIndex * btrcMetalIndexSize(batch->indexType)
+			indexBufferOffset:(NSUInteger)metalIndexOffset(batch, firstIndex)
 			instanceCount:instanceCount baseVertex:baseVertex baseInstance:firstInstance];
 		return true;
 	}
@@ -2556,16 +2042,13 @@ static bool btrcMetalBatchDrawIndexed(BtrcGpuBatch* batch, BtrcGpuPipeline* pipe
 static bool btrcMetalBatchDrawIndirect(BtrcGpuBatch* batch, BtrcGpuPipeline* pipeline, const BtrcGpuArguments* arguments,
 	BtrcGpuBuffer* indirect, uint64_t offset, uint32_t drawCount, uint32_t stride, bool indexed, BtrcGpuError* error) {
 	@autoreleasepool {
-		if (indexed && batch->indexBuffer == NULL) {
-			btrcMetalFail(error, BTRC_GPU_INVALID_ARGUMENT, "Metal: an indexed draw needs an index buffer");
-			return false;
-		}
+		if (indexed && !metalHasIndices(batch, error)) { return false; }
 		id<MTLRenderCommandEncoder> encoder = btrcMetalPrepareDraw(batch, pipeline, arguments);
 		id<MTLBuffer> records = BTRC_METAL(id<MTLBuffer>, indirect->buffer);
 		for (uint32_t index = 0; index < drawCount; index++) {
 			NSUInteger at = (NSUInteger)(offset + (uint64_t)index * stride);
 			if (indexed) {
-				[encoder drawIndexedPrimitives:pipeline->primitive indexType:batch->indexType
+				[encoder drawIndexedPrimitives:pipeline->primitive indexType:btrcMetalIndexType(batch)
 					indexBuffer:BTRC_METAL(id<MTLBuffer>, batch->indexBuffer) indexBufferOffset:(NSUInteger)batch->indexOffset
 					indirectBuffer:records indirectBufferOffset:at];
 			} else {
@@ -2656,26 +2139,15 @@ static BtrcGpuSurface* btrcMetalSurfaceCreate(BtrcGpuDevice* device, const BtrcG
 	}
 }
 
-/* The swapchain formats a CAMetalLayer takes, among them the 10-bit and
- * 16-bit ones an extended-range display needs. */
-static bool btrcMetalIsLayerFormat(uint32_t format) {
-	return format == BTRC_GPU_FORMAT_BGRA8_UNORM || format == BTRC_GPU_FORMAT_BGRA8_UNORM_SRGB ||
-		format == BTRC_GPU_FORMAT_RGB10A2_UNORM || format == BTRC_GPU_FORMAT_RGBA16_FLOAT;
-}
-
-/* The Core Graphics name of a color space, and the format its frames take
- * when the caller names none. NULL for DEFAULT, which leaves the layer's
- * color space alone, and for a space this platform's layers cannot carry:
- * BT.2020 with the sRGB curve needs a 10-bit SDR layer format, which only
- * macOS has among the driver's formats. */
-static CFStringRef btrcMetalColorSpaceName(uint32_t colorSpace, uint32_t* format) {
+/* Only macOS can present Rec. 2020 with the sRGB curve on a 10-bit SDR layer. */
+static CFStringRef btrcMetalColorSpaceName(uint32_t colorSpace) {
 	switch (colorSpace) {
-	case BTRC_GPU_COLOR_SPACE_SRGB: *format = BTRC_GPU_FORMAT_BGRA8_UNORM; return kCGColorSpaceSRGB;
-	case BTRC_GPU_COLOR_SPACE_DISPLAY_P3: *format = BTRC_GPU_FORMAT_BGRA8_UNORM; return kCGColorSpaceDisplayP3;
+	case BTRC_GPU_COLOR_SPACE_SRGB: return kCGColorSpaceSRGB;
+	case BTRC_GPU_COLOR_SPACE_DISPLAY_P3: return kCGColorSpaceDisplayP3;
 #if TARGET_OS_OSX
-	case BTRC_GPU_COLOR_SPACE_REC2020: *format = BTRC_GPU_FORMAT_RGB10A2_UNORM; return kCGColorSpaceITUR_2020_sRGBGamma;
+	case BTRC_GPU_COLOR_SPACE_REC2020: return kCGColorSpaceITUR_2020_sRGBGamma;
 #endif
-	case BTRC_GPU_COLOR_SPACE_EXTENDED_LINEAR_FLOAT16: *format = BTRC_GPU_FORMAT_RGBA16_FLOAT; return kCGColorSpaceExtendedLinearSRGB;
+	case BTRC_GPU_COLOR_SPACE_EXTENDED_LINEAR_FLOAT16: return kCGColorSpaceExtendedLinearSRGB;
 	default: return NULL;
 	}
 }
@@ -2724,27 +2196,17 @@ static bool btrcMetalSurfaceCapabilities(BtrcGpuSurface* surface, BtrcGpuSurface
 	(void)error;
 	@autoreleasepool {
 		CAMetalLayer* layer = BTRC_METAL(CAMetalLayer*, surface->layer);
-		uint32_t spaces = (1u << BTRC_GPU_COLOR_SPACE_DEFAULT) | (1u << BTRC_GPU_COLOR_SPACE_SRGB);
 #if TARGET_OS_OSX
 		NSScreen* screen = btrcMetalLayerScreen(layer);
-		if (screen != nil) {
-			if ([screen canRepresentDisplayGamut:NSDisplayGamutP3]) {
-				spaces |= (1u << BTRC_GPU_COLOR_SPACE_DISPLAY_P3) | (1u << BTRC_GPU_COLOR_SPACE_REC2020);
-			}
-			if (screen.maximumPotentialExtendedDynamicRangeColorComponentValue > 1.0) {
-				spaces |= 1u << BTRC_GPU_COLOR_SPACE_EXTENDED_LINEAR_FLOAT16;
-			}
-		}
+		bool p3 = [screen canRepresentDisplayGamut:NSDisplayGamutP3];
+		bool extended = screen.maximumPotentialExtendedDynamicRangeColorComponentValue > 1.0;
 #else
 		UIScreen* screen = btrcMetalLayerScreen(layer);
-		if (screen != nil) {
-			if (screen.traitCollection.displayGamut == UIDisplayGamutP3) { spaces |= 1u << BTRC_GPU_COLOR_SPACE_DISPLAY_P3; }
-			if (@available(iOS 16.0, *)) {
-				if (screen.potentialEDRHeadroom > 1.0) { spaces |= 1u << BTRC_GPU_COLOR_SPACE_EXTENDED_LINEAR_FLOAT16; }
-			}
-		}
+		bool p3 = screen.traitCollection.displayGamut == UIDisplayGamutP3;
+		bool extended = false;
+		if (@available(iOS 16.0, *)) { extended = screen.potentialEDRHeadroom > 1.0; }
 #endif
-		capabilities->colorSpaces = spaces;
+		capabilities->colorSpaces = metalColorSpaces(p3, extended, TARGET_OS_OSX);
 		capabilities->transparent = 1u;
 		return true;
 	}
@@ -2752,81 +2214,43 @@ static bool btrcMetalSurfaceCapabilities(BtrcGpuSurface* surface, BtrcGpuSurface
 
 static bool btrcMetalSurfaceConfigure(BtrcGpuSurface* surface, const BtrcGpuSurfaceConfiguration* configuration, BtrcGpuError* error) {
 	@autoreleasepool {
-		uint32_t format = configuration->format;
-		uint32_t colorSpace = configuration->colorSpace;
-		CGColorSpaceRef named = NULL;
-		BOOL extendedSpace = colorSpace == BTRC_GPU_COLOR_SPACE_EXTENDED_LINEAR_FLOAT16;
-		if (colorSpace != BTRC_GPU_COLOR_SPACE_DEFAULT) {
-			uint32_t spaceFormat = BTRC_GPU_FORMAT_UNDEFINED;
-			CFStringRef name = btrcMetalColorSpaceName(colorSpace, &spaceFormat);
-			if (name == NULL) {
-				btrcMetalFail(error, BTRC_GPU_UNSUPPORTED, "Metal: a layer on this platform cannot present color space %u", colorSpace);
-				return false;
-			}
-			if (format == BTRC_GPU_FORMAT_UNDEFINED) { format = spaceFormat; }
-			if (extendedSpace && format != BTRC_GPU_FORMAT_RGBA16_FLOAT) {
-				btrcMetalFail(error, BTRC_GPU_UNSUPPORTED, "Metal: extended linear frames are RGBA16_FLOAT, not format %u", format);
-				return false;
-			}
-			BOOL extendedLayers = NO;
-			if (@available(iOS 16.0, *)) { extendedLayers = YES; }
-			if (extendedSpace && !extendedLayers) {
-				btrcMetalFail(error, BTRC_GPU_UNSUPPORTED, "Metal: extended range layers need iOS 16");
-				return false;
-			}
-			named = CGColorSpaceCreateWithName(name);
-			if (named == NULL) {
-				btrcMetalFail(error, BTRC_GPU_UNSUPPORTED, "Metal: the system has no color space for space %u", colorSpace);
-				return false;
-			}
-		} else if (format == BTRC_GPU_FORMAT_UNDEFINED) {
-			format = configuration->extendedRange ? BTRC_GPU_FORMAT_RGBA16_FLOAT : BTRC_GPU_FORMAT_BGRA8_UNORM;
-		}
-		if (!btrcMetalIsLayerFormat(format)) {
-			if (named != NULL) { CGColorSpaceRelease(named); }
-			btrcMetalFail(error, BTRC_GPU_UNSUPPORTED, "Metal: a layer cannot present format %u", format);
+		CFStringRef name = btrcMetalColorSpaceName(configuration->colorSpace);
+		bool extendedLayers = false;
+		if (@available(iOS 16.0, *)) { extendedLayers = true; }
+		MetalLayerPlan plan;
+		if (!metalLayerPlan(configuration, surface->configured ? &surface->configuration : NULL,
+			name != NULL, extendedLayers, &plan, error)) { return false; }
+
+		CGColorSpaceRef named = name == NULL ? NULL : CGColorSpaceCreateWithName(name);
+		if (name != NULL && named == NULL) {
+			btrcMetalFail(error, BTRC_GPU_UNSUPPORTED, "Metal: the system has no color space for space %u", configuration->colorSpace);
 			return false;
 		}
 		CAMetalLayer* layer = BTRC_METAL(CAMetalLayer*, surface->layer);
-		MTLPixelFormat pixelFormat = btrcMetalPixelFormat(format);
-		CGSize nextSize = CGSizeMake(configuration->width, configuration->height);
-		BOOL fbOnly = !configuration->readable;
-#if TARGET_OS_OSX
-		/* IMMEDIATE and MAILBOX both stop waiting for the display: Core
-		 * Animation composites the newest drawable at each refresh, so a
-		 * windowed layer never tears either way. */
-		BOOL displaySync = configuration->presentMode == BTRC_GPU_PRESENT_VSYNC;
-#endif
-		BOOL wantEDR = configuration->extendedRange && format == BTRC_GPU_FORMAT_RGBA16_FLOAT;
+		MTLPixelFormat pixelFormat = btrcMetalPixelFormat(plan.config.format);
+		CGSize nextSize = CGSizeMake(plan.config.width, plan.config.height);
 		[CATransaction begin];
 		[CATransaction setDisableActions:YES];
 		if (!surface->configured || layer.pixelFormat != pixelFormat) {
 			layer.pixelFormat = pixelFormat;
 		}
-		if (!surface->configured || layer.drawableSize.width != nextSize.width || layer.drawableSize.height != nextSize.height) {
+		if (!surface->configured || !CGSizeEqualToSize(layer.drawableSize, nextSize)) {
 			layer.drawableSize = nextSize;
 		}
-		if (!surface->configured || layer.framebufferOnly != fbOnly) {
-			layer.framebufferOnly = fbOnly;
+		if (!surface->configured || layer.framebufferOnly != plan.framebufferOnly) {
+			layer.framebufferOnly = plan.framebufferOnly;
 		}
 		if (!surface->configured || !layer.allowsNextDrawableTimeout) {
 			layer.allowsNextDrawableTimeout = YES;
 		}
-		/* Three drawables: one the display shows, one queued, one rendering.
-		 * Acquire keeps one free, so the frame-latency limit is two frames. */
-		if (layer.maximumDrawableCount != 3u) { layer.maximumDrawableCount = 3u; }
-		/* Core Animation composites a layer that is not opaque with
-		 * premultiplied alpha. An opaque configuration leaves the layer as
-		 * its owner made it. */
-		if (configuration->transparent && layer.opaque) { layer.opaque = NO; }
+		if (layer.maximumDrawableCount != METAL_DRAWABLE_COUNT) { layer.maximumDrawableCount = METAL_DRAWABLE_COUNT; }
+		if (plan.config.transparent && layer.opaque) { layer.opaque = NO; }
 #if TARGET_OS_OSX
-		if (!surface->configured || layer.displaySyncEnabled != displaySync) {
-			layer.displaySyncEnabled = displaySync;
+		if (!surface->configured || layer.displaySyncEnabled != plan.displaySync) {
+			layer.displaySyncEnabled = plan.displaySync;
 		}
 #endif
-		if (wantEDR && (!surface->configured || !surface->configuration.extendedRange || surface->configuration.format != format || layer.colorspace == NULL)) {
-			/* The extended-range space the UI layer's own EDR switch selects;
-			 * wantsExtendedDynamicRangeContent stays with the UI layer. */
+		if (plan.useExtendedSRGB && (plan.refreshExtendedSRGB || layer.colorspace == NULL)) {
 			CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceExtendedSRGB);
 			if (space != NULL) {
 				layer.colorspace = space;
@@ -2839,17 +2263,15 @@ static bool btrcMetalSurfaceConfigure(BtrcGpuSurface* surface, const BtrcGpuSurf
 			if (layer.colorspace == NULL || !CFEqual(layer.colorspace, named)) { layer.colorspace = named; }
 			CGColorSpaceRelease(named);
 			if (@available(iOS 16.0, *)) {
-				if (layer.wantsExtendedDynamicRangeContent != extendedSpace) { layer.wantsExtendedDynamicRangeContent = extendedSpace; }
+				if (layer.wantsExtendedDynamicRangeContent != plan.extendedSpace) { layer.wantsExtendedDynamicRangeContent = plan.extendedSpace; }
 			}
 		}
 		[CATransaction commit];
-		surface->configuration = *configuration;
-		surface->configuration.format = format;
 #if TARGET_OS_OSX
-		if (layer.displaySyncEnabled) { surface->configuration.presentMode = BTRC_GPU_PRESENT_VSYNC; }
+		metalLayerCommit(&surface->configuration, &plan, layer.displaySyncEnabled);
 #else
-		/* Mobile layers have no switch to disable display synchronization. */
-		surface->configuration.presentMode = BTRC_GPU_PRESENT_VSYNC;
+		/* Mobile layers always synchronize to the display. */
+		metalLayerCommit(&surface->configuration, &plan, true);
 #endif
 		surface->configured = true;
 		return true;
@@ -2879,22 +2301,12 @@ static bool btrcMetalSurfaceAcquire(BtrcGpuSurface* surface, BtrcGpuSurfaceFrame
 		btrcMetalSurfaceDiscard(surface);
 		CAMetalLayer* layer = BTRC_METAL(CAMetalLayer*, surface->layer);
 		NSUInteger maxDrawables = layer.maximumDrawableCount;
-		int cap = maxDrawables > 1u ? (int)(maxDrawables - 1u) : 1;
-		/* Keep at least one drawable free in CAMetalLayer's pool so [layer nextDrawable]
-		 * does not stall the UI thread for up to 1 second while previous frames are still
-		 * executing on the GPU or awaiting WindowServer composition. */
 		int inFlight = atomic_load(&surface->inFlight);
 		int unpresented = atomic_load(&surface->unpresented);
 		uint64_t nowNs = btrcMetalNow();
 		uint64_t lastNs = atomic_load(&surface->lastPresentNs);
 		uint64_t devicePending = atomic_load_explicit(&surface->device->pending, memory_order_acquire);
-		/* When compute work shares the device queue with an already in-flight present,
-		 * avoid acquiring a second drawable that would block in [layer nextDrawable]
-		 * until the compute backlog drains. */
-		int unpresentedCap = maxDrawables > 0u ? (int)maxDrawables : 1;
-		bool computeBackedUp = inFlight >= 1 && devicePending > (uint64_t)inFlight;
-		bool windowServerBusy = unpresented >= unpresentedCap && nowNs >= lastNs && (nowNs - lastNs) < 500000000ULL;
-		if (inFlight >= cap || computeBackedUp || windowServerBusy) {
+		if (metalSurfaceBusy((int)maxDrawables, inFlight, unpresented, devicePending, nowNs, lastNs)) {
 			if (c11Tel != NULL) {
 				btrcGpuTelemetryEmitAcquire(0ull, true);
 			} else if (legacyTel != NULL) {
@@ -2925,14 +2337,7 @@ static bool btrcMetalSurfaceAcquire(BtrcGpuSurface* surface, BtrcGpuSurfaceFrame
 		surface->drawable = btrcMetalHold(drawable);
 		surface->frame.texture = (__bridge void*)drawable.texture;
 		surface->frame.format = surface->configuration.format;
-		frame->texture = &surface->frame;
-		frame->width = (uint32_t)drawable.texture.width;
-		frame->height = (uint32_t)drawable.texture.height;
-		frame->format = surface->configuration.format;
-		frame->colorSpace = surface->configuration.colorSpace;
-		frame->presentMode = (uint8_t)surface->configuration.presentMode;
-		frame->extendedRange = frame->format == BTRC_GPU_FORMAT_RGBA16_FLOAT &&
-			(surface->configuration.extendedRange || frame->colorSpace == BTRC_GPU_COLOR_SPACE_EXTENDED_LINEAR_FLOAT16);
+		metalFrame(frame, &surface->frame, &surface->configuration, (uint32_t)drawable.texture.width, (uint32_t)drawable.texture.height);
 		return true;
 	}
 }
@@ -3012,37 +2417,17 @@ static bool btrcMetalBatchPresent(BtrcGpuBatch* batch, BtrcGpuSurface* surface, 
 /* Vendor GEMM over MetalPerformanceShaders                            */
 /* ------------------------------------------------------------------ */
 
-NS_RETURNS_RETAINED static MPSMatrix* btrcMetalBlasMatrix(const BtrcGpuBlasOperand* operand, MPSDataType type, NSUInteger elementSize, uint32_t batch) {
-	NSUInteger stride = operand->rowStride == 0u ? operand->columns : operand->rowStride;
+NS_RETURNS_RETAINED static MPSMatrix* btrcMetalBlasMatrix(const BtrcGpuBlasOperand* operand, uint32_t batch) {
 	MPSMatrixDescriptor* descriptor = [MPSMatrixDescriptor matrixDescriptorWithRows:operand->rows columns:operand->columns
-		rowBytes:stride * elementSize dataType:type];
+		rowBytes:(NSUInteger)metalRowBytes(operand) dataType:MPSDataTypeFloat32];
 	return [[MPSMatrix alloc] initWithBuffer:BTRC_METAL(id<MTLBuffer>, operand->buffer->buffer)
-		offset:(NSUInteger)(operand->offset + operand->batchStride * batch) descriptor:descriptor];
+		offset:(NSUInteger)metalMatrixOffset(operand, batch) descriptor:descriptor];
 }
 
-/* C = alpha * op(A) * op(B) + beta * C, encoded into the batch like any
- * other command. Only `float` matrices go to MPS. It has no BFloat16
- * product, and its Float16 product does its arithmetic in 16 bits (measured
- * on an M1 Max: errors near 1e-3 of the terms' magnitude at 24 terms), where
- * the language computes in `float` and rounds once on the store. Those, and
- * a transposed result, are refused, and Library.GPU.Blas runs its kernel. */
 static bool btrcMetalBlasGemm(BtrcGpuBatch* batch, const BtrcGpuBlasGemm* gemm, BtrcGpuError* error) {
 	@autoreleasepool {
 		id<MTLDevice> device = BTRC_METAL(id<MTLDevice>, batch->device->device);
-		if ((batch->device->info.features & BTRC_GPU_FEATURE_BLAS) == 0u) {
-			btrcMetalFail(error, BTRC_GPU_UNSUPPORTED, "Metal: MetalPerformanceShaders does not support this device");
-			return false;
-		}
-		if (gemm->type != BTRC_GPU_BLAS_FLOAT) {
-			btrcMetalFail(error, BTRC_GPU_UNSUPPORTED, "Metal: MetalPerformanceShaders multiplies float matrices only");
-			return false;
-		}
-		if (gemm->c.transpose) {
-			btrcMetalFail(error, BTRC_GPU_UNSUPPORTED, "Metal: MetalPerformanceShaders cannot write a transposed result");
-			return false;
-		}
-		MPSDataType type = MPSDataTypeFloat32;
-		NSUInteger elementSize = sizeof(float);
+		if (!metalGemm(batch->device->info.features, gemm, error)) { return false; }
 		/* The shared dimension: the columns of op(A). */
 		NSUInteger interior = gemm->a.transpose ? gemm->a.rows : gemm->a.columns;
 		MPSMatrixMultiplication* kernel = [[MPSMatrixMultiplication alloc] initWithDevice:device transposeLeft:gemm->a.transpose
@@ -3056,9 +2441,9 @@ static bool btrcMetalBlasGemm(BtrcGpuBatch* batch, const BtrcGpuBlasGemm* gemm, 
 		btrcMetalEndEncoders(batch);
 		bool encoded = true;
 		for (uint32_t index = 0; index < gemm->batchCount && encoded; index++) {
-			MPSMatrix* left = btrcMetalBlasMatrix(&gemm->a, type, elementSize, index);
-			MPSMatrix* right = btrcMetalBlasMatrix(&gemm->b, type, elementSize, index);
-			MPSMatrix* result = btrcMetalBlasMatrix(&gemm->c, type, elementSize, index);
+			MPSMatrix* left = btrcMetalBlasMatrix(&gemm->a, index);
+			MPSMatrix* right = btrcMetalBlasMatrix(&gemm->b, index);
+			MPSMatrix* result = btrcMetalBlasMatrix(&gemm->c, index);
 			if (left == nil || right == nil || result == nil) {
 				btrcMetalFail(error, BTRC_GPU_INVALID_ARGUMENT, "Metal: a GEMM operand does not fit its buffer");
 				encoded = false;
@@ -3079,184 +2464,6 @@ static bool btrcMetalBlasGemm(BtrcGpuBatch* batch, const BtrcGpuBlasGemm* gemm, 
 /* ------------------------------------------------------------------ */
 /* The table                                                           */
 /* ------------------------------------------------------------------ */
-
-
-static const BtrcGpuShaderPayload* btrcMetalFindMslPayload(const BtrcGpuShaderDescriptor* shader) {
-	if (shader == NULL || shader->payloads == NULL) { return NULL; }
-	for (uint32_t i = 0u; i < shader->payloadCount; i++) {
-		if (shader->payloads[i].format == BTRC_GPU_PAYLOAD_MSL_SOURCE && shader->payloads[i].data != NULL && shader->payloads[i].size > 0u) {
-			return &shader->payloads[i];
-		}
-	}
-	return NULL;
-}
-
-static BtrcGpuPipeline* btrcMetalFusedPipelineCreate(BtrcGpuDevice* device, const BtrcGpuFusedDescriptor* desc, BtrcGpuError* error) {
-	if (desc == NULL || desc->stageCount == 0u || desc->stageCount > BTRC_GPU_MAX_FUSED_STAGES) {
-		btrcMetalFail(error, BTRC_GPU_INVALID_ARGUMENT, "Metal: invalid fused stage descriptor");
-		return NULL;
-	}
-	@autoreleasepool {
-		NSMutableString* src = [NSMutableString stringWithString:@"#include <metal_stdlib>\nusing namespace metal;\n\n"];
-		BtrcGpuBindingDescriptor bindings[BTRC_GPU_MAX_BINDING_SLOTS];
-		uint32_t bindingCount = 0u;
-		memset(bindings, 0, sizeof bindings);
-		bool isPixels = desc->dispatchShape == BTRC_GPU_DISPATCH_PIXELS;
-
-		/* Slot 0: concatenated uniform block */
-		bindings[bindingCount].name = "uniforms";
-		bindings[bindingCount].slot = 0u;
-		bindings[bindingCount].kind = BTRC_GPU_BINDING_UNIFORM_BLOCK;
-		bindings[bindingCount].access = BTRC_GPU_ACCESS_READ;
-		bindings[bindingCount].lengthOffset = BTRC_GPU_NO_LENGTH;
-		bindings[bindingCount].elementSize = desc->totalUniformSize;
-		bindingCount++;
-
-		/* Slot 1: input texture or buffer */
-		bindings[bindingCount].name = "_src";
-		bindings[bindingCount].slot = 1u;
-		bindings[bindingCount].kind = isPixels ? BTRC_GPU_BINDING_TEXTURE : BTRC_GPU_BINDING_BUFFER;
-		bindings[bindingCount].access = BTRC_GPU_ACCESS_READ;
-		bindings[bindingCount].dimension = isPixels ? BTRC_GPU_TEXTURE_2D : 0u;
-		bindings[bindingCount].sampleType = isPixels ? BTRC_GPU_SAMPLE_FLOAT : 0u;
-		bindings[bindingCount].lengthOffset = BTRC_GPU_NO_LENGTH;
-		bindingCount++;
-
-		/* Slot 2: output texture or buffer */
-		bindings[bindingCount].name = "_dst";
-		bindings[bindingCount].slot = 2u;
-		bindings[bindingCount].kind = isPixels ? BTRC_GPU_BINDING_STORAGE_TEXTURE : BTRC_GPU_BINDING_BUFFER;
-		bindings[bindingCount].access = isPixels ? BTRC_GPU_ACCESS_WRITE : BTRC_GPU_ACCESS_READ_WRITE;
-		bindings[bindingCount].dimension = isPixels ? BTRC_GPU_TEXTURE_2D : 0u;
-		bindings[bindingCount].lengthOffset = BTRC_GPU_NO_LENGTH;
-		bindingCount++;
-
-		NSMutableString* extraParams = [NSMutableString string];
-		NSMutableArray<NSString*>* callArgs = [NSMutableArray arrayWithCapacity:desc->stageCount];
-		const char* entryNames[BTRC_GPU_MAX_FUSED_STAGES];
-		memset(entryNames, 0, sizeof entryNames);
-
-		for (uint32_t i = 0u; i < desc->stageCount; i++) {
-			const BtrcGpuShaderDescriptor* st = desc->stages[i];
-			const BtrcGpuShaderPayload* pl = btrcMetalFindMslPayload(st);
-			if (pl == NULL) {
-				btrcMetalFail(error, BTRC_GPU_UNSUPPORTED, "Metal: stage %u has no MSL payload", (unsigned)i);
-				return NULL;
-			}
-			entryNames[i] = (pl->entry != NULL && pl->entry[0] != '\0') ? pl->entry : st->name;
-			NSString* body = [[NSString alloc] initWithBytes:pl->data length:pl->size encoding:NSUTF8StringEncoding];
-			if (body != nil) {
-				NSArray<NSString*>* lines = [body componentsSeparatedByString:@"\n"];
-				for (NSString* ln in lines) {
-					if ([ln hasPrefix:@"#include "] || [ln hasPrefix:@"using namespace metal;"]) { continue; }
-					[src appendString:ln];
-					[src appendString:@"\n"];
-				}
-				BTRC_METAL_DROP(body);
-			}
-			NSMutableString* stageCallArgs = [NSMutableString string];
-			uint32_t auxIdx = 0u;
-			for (uint32_t b = 0u; b < st->bindingCount; b++) {
-				if (st->bindings[b].kind == BTRC_GPU_BINDING_UNIFORM_BLOCK) { continue; }
-				if (bindingCount >= BTRC_GPU_MAX_BINDING_SLOTS) {
-					btrcMetalFail(error, BTRC_GPU_UNSUPPORTED, "Metal: fused stage chain exceeds binding slots");
-					return NULL;
-				}
-				uint32_t slot = desc->resourceBases[i] + auxIdx;
-				auxIdx++;
-				bindings[bindingCount] = st->bindings[b];
-				bindings[bindingCount].slot = slot;
-				bindingCount++;
-				NSString* pname = [NSString stringWithFormat:@"_aux_%u_%u", (unsigned)i, (unsigned)b];
-				if (st->bindings[b].kind == BTRC_GPU_BINDING_BUFFER) {
-					[extraParams appendFormat:@", const device uint8_t* %@ [[buffer(%u)]]", pname, (unsigned)slot];
-				} else if (st->bindings[b].kind == BTRC_GPU_BINDING_SAMPLER) {
-					[extraParams appendFormat:@", sampler %@ [[sampler(%u)]]", pname, (unsigned)slot];
-				} else if (st->bindings[b].kind == BTRC_GPU_BINDING_SAMPLED_TEXTURE) {
-					NSString* texName = [NSString stringWithFormat:@"%@_t", pname];
-					NSString* smpName = [NSString stringWithFormat:@"%@_s", pname];
-					[extraParams appendFormat:@", texture2d<float, access::sample> %@ [[texture(%u)]], sampler %@ [[sampler(%u)]]", texName, (unsigned)slot, smpName, (unsigned)(slot + 1u)];
-					[stageCallArgs appendFormat:@", %@, %@", texName, smpName];
-					auxIdx++;
-					continue;
-				} else {
-					NSString* dim = @"texture2d";
-					if (st->bindings[b].dimension == BTRC_GPU_TEXTURE_1D) { dim = @"texture1d"; }
-					else if (st->bindings[b].dimension == BTRC_GPU_TEXTURE_1D_ARRAY) { dim = @"texture1d_array"; }
-					else if (st->bindings[b].dimension == BTRC_GPU_TEXTURE_3D) { dim = @"texture3d"; }
-					else if (st->bindings[b].dimension == BTRC_GPU_TEXTURE_2D_ARRAY) { dim = @"texture2d_array"; }
-					else if (st->bindings[b].dimension == BTRC_GPU_TEXTURE_CUBE) { dim = @"texturecube"; }
-					else if (st->bindings[b].dimension == BTRC_GPU_TEXTURE_CUBE_ARRAY) { dim = @"texturecube_array"; }
-					else if (st->bindings[b].dimension == BTRC_GPU_TEXTURE_2D_MS) { dim = @"texture2d_ms"; }
-					NSString* acc = (st->bindings[b].kind == BTRC_GPU_BINDING_TEXTURE) ? @"access::read" : @"access::sample";
-					[extraParams appendFormat:@", %@<float, %@> %@ [[texture(%u)]]", dim, acc, pname, (unsigned)slot];
-				}
-				[stageCallArgs appendFormat:@", %@", pname];
-			}
-			[callArgs addObject:stageCallArgs];
-		}
-
-		if (isPixels) {
-			[src appendFormat:@"kernel void btrc_fused_main(constant uint4* _hdr [[buffer(0)]], texture2d<float, access::read> _src [[texture(1)]], texture2d<float, access::write> _dst [[texture(2)]]%@, uint2 _gid [[thread_position_in_grid]]) {\n", extraParams];
-			[src appendString:@"  if (_gid.x >= _hdr->x || _gid.y >= _hdr->y) { return; }\n"];
-			[src appendString:@"  float4 _val = _src.read(_gid);\n"];
-			for (uint32_t i = 0u; i < desc->stageCount; i++) {
-				[src appendFormat:@"  _val = %s(uint3(_gid.x, _gid.y, 0u), _val, ((constant uint8_t*)_hdr) + %uu%@);\n", entryNames[i], (unsigned)desc->uniformOffsets[i], callArgs[i]];
-			}
-			[src appendString:@"  _dst.write(_val, _gid);\n}\n"];
-		} else {
-			[src appendFormat:@"kernel void btrc_fused_main(constant uint4* _hdr [[buffer(0)]], device const float* _src [[buffer(1)]], device float* _dst [[buffer(2)]]%@, uint _gid [[thread_position_in_grid]]) {\n", extraParams];
-			[src appendString:@"  if (_gid >= _hdr->x) { return; }\n"];
-			[src appendString:@"  float _val = _src[_gid];\n"];
-			for (uint32_t i = 0u; i < desc->stageCount; i++) {
-				[src appendFormat:@"  _val = %s(uint3(_gid, 0u, 0u), _val, ((constant uint8_t*)_hdr) + %uu%@);\n", entryNames[i], (unsigned)desc->uniformOffsets[i], callArgs[i]];
-			}
-			[src appendString:@"  _dst[_gid] = _val;\n}\n"];
-		}
-
-		const char* utf8Str = [src UTF8String];
-		if (utf8Str == NULL) {
-			btrcMetalFail(error, BTRC_GPU_OUT_OF_MEMORY, "Metal: cannot encode fused shader source");
-			return NULL;
-		}
-		BtrcGpuShaderPayload payload = {
-			.format = BTRC_GPU_PAYLOAD_MSL_SOURCE,
-			.data = (const uint8_t*)utf8Str,
-			.size = (uint64_t)strlen(utf8Str) + 1u,
-			.entry = "btrc_fused_main",
-		};
-		BtrcGpuShaderDescriptor synth;
-		memset(&synth, 0, sizeof synth);
-		synth.abi = BTRC_GPU_DRIVER_ABI;
-		synth.stage = BTRC_GPU_STAGE_COMPUTE;
-		synth.name = "btrc_fused_main";
-		synth.payloads = &payload;
-		synth.payloadCount = 1u;
-		synth.bindings = bindings;
-		synth.bindingCount = bindingCount;
-		synth.uniformSize = desc->totalUniformSize;
-		synth.dispatchShape = desc->dispatchShape;
-		synth.workgroupSize[0] = isPixels ? 8u : 64u;
-		synth.workgroupSize[1] = isPixels ? 8u : 1u;
-		synth.workgroupSize[2] = 1u;
-		BtrcMetalOwnedShader* ownedShader = btrcMetalOwnedShaderClone(&synth);
-		if (ownedShader == NULL) {
-			btrcMetalFail(error, BTRC_GPU_OUT_OF_MEMORY, "Metal: cannot allocate a fused shader descriptor");
-			return NULL;
-		}
-		ownedShader->descriptor.payloads = &payload;
-		ownedShader->descriptor.payloadCount = 1u;
-		BtrcGpuPipeline* pipeline = btrcMetalComputePipelineCreate(device, &ownedShader->descriptor, error);
-		ownedShader->descriptor.payloads = NULL;
-		ownedShader->descriptor.payloadCount = 0u;
-		if (pipeline == NULL) {
-			btrcMetalOwnedShaderFree(ownedShader);
-			return NULL;
-		}
-		pipeline->ownedShader = ownedShader;
-		return pipeline;
-	}
-}
 
 const BtrcGpuDriver* btrc_gpu_metal_driver(void) {
 	static const BtrcGpuRenderStageDriver driver = {

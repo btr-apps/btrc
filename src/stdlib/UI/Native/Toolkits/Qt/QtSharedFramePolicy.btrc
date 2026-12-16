@@ -1,0 +1,109 @@
+//! Qt shared frames. Prefer a compositor layer, then an EGL texture,
+//! then a copy of a compatible linear buffer.
+
+@noThrow int strcmp(const char* first, const char* second);
+@noThrow size_t strlen(const char* text);
+@noThrow const char* strstr(const char* text, const char* needle);
+
+enum { FRAME_LAYER, FRAME_TEXTURE, FRAME_COPY };
+
+@noThrow
+int framePreference(const char* choice) {
+	if (choice != null && strcmp(choice, "copy") == 0) { return FRAME_COPY; }
+	if (choice != null && strcmp(choice, "texture") == 0) { return FRAME_TEXTURE; }
+	return FRAME_LAYER;
+}
+
+@noThrow
+bool hasExtensionName(const char* list, const char* name) {
+	if (list == null || name[0] == 0) { return false; }
+	size_t length = strlen(name);
+	const char* at = strstr(list, name);
+	while (at != null) {
+		if ((at == list || at[-1] == ' ') && (at[length] == ' ' || at[length] == 0)) { return true; }
+		at = strstr(at + 1, name);
+	}
+	return false;
+}
+
+@noThrow
+bool importsFrames(const char* extensions) {
+	return hasExtensionName(extensions, "EGL_EXT_image_dma_buf_import") && hasExtensionName(extensions, "EGL_KHR_image_base");
+}
+
+enum {
+	FRAME_ARGB = 0x34325241, FRAME_XRGB = 0x34325258,
+	FRAME_ABGR = 0x34324241, FRAME_XBGR = 0x34324258
+};
+
+@noThrow
+bool frameOpaque(uint32_t code) {
+	return code == FRAME_XRGB || code == FRAME_XBGR;
+}
+
+@noThrow
+size_t copyLength(const struct BtrcDmaBufHeader* header) {
+	if (header->modifier != 0 || header->planes != 1U || header->width == 0U || header->height == 0U) { return (size_t)0; }
+	uint64_t stride = header->plane[0].stride;
+	if (stride < (uint64_t)header->width * (uint64_t)4) { return (size_t)0; }
+	uint64_t bytes = (uint64_t)header->plane[0].offset + stride * (uint64_t)header->height;
+	return (uint64_t)(size_t)bytes == bytes ? (size_t)bytes : (size_t)0;
+}
+
+// Three key/value pairs for the image, five per plane, then EGL_NONE.
+// The modifier extension adds a fourth plane and paired 32-bit modifiers.
+enum {
+	IMPORT_ATTRIBUTES = 47, IMPORT_WIDTH = 0x3057, IMPORT_HEIGHT = 0x3056,
+	IMPORT_FOURCC = 0x3271, IMPORT_PLANE0 = 0x3272, IMPORT_PLANE3 = 0x3440,
+	IMPORT_MODIFIER = 0x3443, IMPORT_END = 0x3038
+};
+
+@noThrow
+bool describeTexture(int32_t* attributes, const struct BtrcDmaBufFrame* frame, bool modifiers) {
+	const struct BtrcDmaBufHeader* header = &frame->header;
+	bool known = header->modifier != 0x00ffffffffffffffULL;
+	if (header->planes < 1U || header->planes > 4U || (known && header->modifier != 0 && !modifiers)) { return false; }
+	int n = 0;
+	attributes[n++] = IMPORT_WIDTH;
+	attributes[n++] = (int32_t)header->width;
+	attributes[n++] = IMPORT_HEIGHT;
+	attributes[n++] = (int32_t)header->height;
+	attributes[n++] = IMPORT_FOURCC;
+	attributes[n++] = (int32_t)header->fourcc;
+	for (uint32_t i = 0U; i < header->planes; i++) {
+		if (frame->fd[i] < 0) { return false; }
+		int base = i == 3U ? IMPORT_PLANE3 : IMPORT_PLANE0 + (int)i * 3;
+		attributes[n++] = base;
+		attributes[n++] = frame->fd[i];
+		attributes[n++] = base + 1;
+		attributes[n++] = (int32_t)header->plane[i].offset;
+		attributes[n++] = base + 2;
+		attributes[n++] = (int32_t)header->plane[i].stride;
+		if (known && modifiers) {
+			int key = IMPORT_MODIFIER + (int)i * 2;
+			attributes[n++] = key;
+			attributes[n++] = (int32_t)(header->modifier & 0xffffffffU);
+			attributes[n++] = key + 1;
+			attributes[n++] = (int32_t)(header->modifier >> 32);
+		}
+	}
+	attributes[n] = IMPORT_END;
+	return true;
+}
+
+// Clip coordinates for a triangle strip. Row zero is the top edge.
+@noThrow
+void frameStrip(float* positions, double left, double top, double right, double bottom, int width, int height) {
+	float x0 = (float)(left / (double)width * 2.0 - 1.0);
+	float x1 = (float)(right / (double)width * 2.0 - 1.0);
+	float y0 = (float)(1.0 - top / (double)height * 2.0);
+	float y1 = (float)(1.0 - bottom / (double)height * 2.0);
+	positions[0] = x0;
+	positions[1] = y0;
+	positions[2] = x1;
+	positions[3] = y0;
+	positions[4] = x0;
+	positions[5] = y1;
+	positions[6] = x1;
+	positions[7] = y1;
+}

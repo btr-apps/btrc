@@ -1449,6 +1449,8 @@ class AspectWeaver {
 
 	private void validateDecoratorList(Vector<Node> decorators, bool allowAspect, bool isGpu = false, bool allowExport = false, bool allowLayout = false) {
 		for dec in decorators {
+			/* Checked on source declarations before weaving changes their bodies. */
+			if (dec.name == "unsafe") { continue; }
 			if (dec.name == "export") {
 				/* ExportValidator checks the symbol and signature once types resolve. */
 				if (!allowExport) { FeDiagnosticSources.fail("@export applies only to top-level functions or immutable data", dec.line, dec.col); }
@@ -1663,15 +1665,13 @@ class AspectWeaver {
 			string callParam = aroundHook.params().length > 0 ? aroundHook.params().get(0).name : "";
 			string proceedLabel = pfx + "proceed";
 			string retVar = pfx + "ret";
-			bool usedProceed = false;
-			Vector<Node> rewrittenCore = self.rewriteReturnsToGoto(core, isVoid, retVar, proceedLabel, &usedProceed);
-			if (usedProceed) {
+			if (self.rewriteReturnsToGoto(core, isVoid, retVar, proceedLabel)) {
 				Node lbl = Node(); lbl.kind = NK_LABEL_STMT; lbl.name = proceedLabel; lbl.line = line; lbl.col = col;
-				rewrittenCore.push(lbl);
+				core.push(lbl);
 			}
 			Node proceedBlock = Node();
 			proceedBlock.kind = NK_BLOCK;
-			proceedBlock.statementsStorage = rewrittenCore;
+			proceedBlock.statementsStorage = core;
 			proceedBlock.line = line; proceedBlock.col = col;
 			Vector<Node> aroundStmts = self.instantiateHookStmts(aroundHook.bodyNode.statements(), callParam, emptyEnv, fieldMap, pfx + "around_", className, methodName, qualifiedName, pfx + "around_end", proceedBlock);
 			if (isVoid) {
@@ -1711,8 +1711,7 @@ class AspectWeaver {
 			if (isRealtime && hasExit && !hasOnThrow) {
 				string exitLabel = pfx + "exit";
 				string retVar = pfx + "ret";
-				bool usedExit = false;
-				Vector<Node> rewrittenCore = self.rewriteReturnsToGoto(core, isVoid, retVar, exitLabel, &usedExit);
+				bool usedExit = self.rewriteReturnsToGoto(core, isVoid, retVar, exitLabel);
 				if (!isVoid) {
 					Node rdecl = Node();
 					rdecl.kind = NK_VAR_DECL_STMT;
@@ -1721,7 +1720,7 @@ class AspectWeaver {
 					rdecl.line = line; rdecl.col = col; rdecl.nameLine = line; rdecl.nameCol = col;
 					wrapped.push(rdecl);
 				}
-				Node innerBlock = Node(); innerBlock.kind = NK_BLOCK; innerBlock.statementsStorage = rewrittenCore; innerBlock.line = line; innerBlock.col = col;
+				Node innerBlock = Node(); innerBlock.kind = NK_BLOCK; innerBlock.statementsStorage = core; innerBlock.line = line; innerBlock.col = col;
 				wrapped.push(innerBlock);
 				if (usedExit) {
 					Node lbl = Node(); lbl.kind = NK_LABEL_STMT; lbl.name = exitLabel; lbl.line = line; lbl.col = col;
@@ -1781,27 +1780,29 @@ class AspectWeaver {
 	private Vector<Node> instantiateHookStmts(Vector<Node> rawStmts, string callParam, Map<string, string> paramMap, Map<string, string> fieldMap, string localPfx, string className, string methodName, string qualifiedName, string endLabel, Node? proceedBlock) {
 		Vector<Node> cloned = [];
 		for s in rawStmts { cloned.push(AspectWeaver.cloneNode(s)); }
-		bool usedEnd = false;
-		Vector<Node> out = self.rewriteStmtList(cloned, callParam, AspectWeaver.copyEnv(paramMap), fieldMap, localPfx, className, methodName, qualifiedName, endLabel, proceedBlock, &usedEnd);
+		bool usedEnd = self.rewriteStmtList(cloned, callParam, paramMap, fieldMap, localPfx, className, methodName, qualifiedName, endLabel, proceedBlock);
 		if (usedEnd && !endLabel.isEmpty()) {
 			Node lbl = Node(); lbl.kind = NK_LABEL_STMT; lbl.name = endLabel;
-			out.push(lbl);
+			cloned.push(lbl);
 		}
-		return out;
+		return cloned;
 	}
 
-	private Vector<Node> rewriteStmtList(Vector<Node> stmts, string callParam, Map<string, string> env, Map<string, string> fieldMap, string localPfx, string className, string methodName, string qualifiedName, string endLabel, Node? proceedBlock, bool* outUsedEnd) {
+	/* Each replacement occupies one slot in the cloned hook. Every nested
+	 * block must be rewritten even after a sibling needs the end label. */
+	private bool rewriteStmtList(Vector<Node> stmts, string callParam, Map<string, string> env, Map<string, string> fieldMap, string localPfx, string className, string methodName, string qualifiedName, string endLabel, Node? proceedBlock) {
 		Map<string, string> localEnv = AspectWeaver.copyEnv(env);
-		Vector<Node> result = [];
-		for stmt in stmts {
+		bool usedEnd = false;
+		for (int i = 0; i < stmts.length; i++) {
+			Node stmt = stmts.get(i);
 			if (proceedBlock != null && stmt.kind == NK_EXPR_STMT && stmt.expr != null && stmt.expr.kind == NK_CALL_EXPR && stmt.expr.callee != null && stmt.expr.callee.kind == NK_FIELD_ACCESS_EXPR && stmt.expr.callee.obj != null && stmt.expr.callee.obj.kind == NK_IDENTIFIER && stmt.expr.callee.obj.name == callParam && stmt.expr.callee.field == "proceed") {
-				result.push(AspectWeaver.cloneNode(proceedBlock));
+				stmts.set(i, AspectWeaver.cloneNode(proceedBlock));
 				continue;
 			}
 			if (stmt.kind == NK_RETURN_STMT && !endLabel.isEmpty()) {
-				*outUsedEnd = true;
+				usedEnd = true;
 				Node g = Node(); g.kind = NK_GOTO_STMT; g.name = endLabel; g.line = stmt.line; g.col = stmt.col;
-				result.push(g);
+				stmts.set(i, g);
 				continue;
 			}
 			if (stmt.kind == NK_VAR_DECL_STMT) {
@@ -1811,35 +1812,31 @@ class AspectWeaver {
 				string newName = localPfx + stmt.name;
 				localEnv.put(stmt.name, newName);
 				stmt.name = newName;
-				result.push(stmt);
 				continue;
 			}
 			if (stmt.kind == NK_BLOCK) {
-				stmt.statementsStorage = self.rewriteStmtList(stmt.statements(), callParam, localEnv, fieldMap, localPfx, className, methodName, qualifiedName, endLabel, proceedBlock, outUsedEnd);
-				result.push(stmt);
+				if (self.rewriteStmtList(stmt.statementsMut(), callParam, localEnv, fieldMap, localPfx, className, methodName, qualifiedName, endLabel, proceedBlock)) { usedEnd = true; }
 				continue;
 			}
 			if (stmt.kind == NK_IF_STMT) {
 				stmt.condition = self.rewriteExpr(stmt.condition, callParam, localEnv, fieldMap, className, methodName, qualifiedName);
-				stmt.thenBlock.statementsStorage = self.rewriteStmtList(stmt.thenBlock.statements(), callParam, localEnv, fieldMap, localPfx, className, methodName, qualifiedName, endLabel, proceedBlock, outUsedEnd);
+				if (self.rewriteStmtList(stmt.thenBlock.statementsMut(), callParam, localEnv, fieldMap, localPfx, className, methodName, qualifiedName, endLabel, proceedBlock)) { usedEnd = true; }
 				Node? eb = stmt.elseBlock;
 				while (eb != null) {
 					if (eb.kind == NK_ELSE_BLOCK) {
-						eb.bodyNode.statementsStorage = self.rewriteStmtList(eb.bodyNode.statements(), callParam, localEnv, fieldMap, localPfx, className, methodName, qualifiedName, endLabel, proceedBlock, outUsedEnd);
+						if (self.rewriteStmtList(eb.bodyNode.statementsMut(), callParam, localEnv, fieldMap, localPfx, className, methodName, qualifiedName, endLabel, proceedBlock)) { usedEnd = true; }
 						break;
 					} else if (eb.kind == NK_ELSE_IF && eb.ifStmt != null) {
 						eb.ifStmt.condition = self.rewriteExpr(eb.ifStmt.condition, callParam, localEnv, fieldMap, className, methodName, qualifiedName);
-						eb.ifStmt.thenBlock.statementsStorage = self.rewriteStmtList(eb.ifStmt.thenBlock.statements(), callParam, localEnv, fieldMap, localPfx, className, methodName, qualifiedName, endLabel, proceedBlock, outUsedEnd);
+						if (self.rewriteStmtList(eb.ifStmt.thenBlock.statementsMut(), callParam, localEnv, fieldMap, localPfx, className, methodName, qualifiedName, endLabel, proceedBlock)) { usedEnd = true; }
 						eb = eb.ifStmt.elseBlock;
 					} else { break; }
 				}
-				result.push(stmt);
 				continue;
 			}
 			if (stmt.kind == NK_WHILE_STMT || stmt.kind == NK_DO_WHILE_STMT) {
 				stmt.condition = self.rewriteExpr(stmt.condition, callParam, localEnv, fieldMap, className, methodName, qualifiedName);
-				stmt.bodyNode.statementsStorage = self.rewriteStmtList(stmt.bodyNode.statements(), callParam, localEnv, fieldMap, localPfx, className, methodName, qualifiedName, endLabel, proceedBlock, outUsedEnd);
-				result.push(stmt);
+				if (self.rewriteStmtList(stmt.bodyNode.statementsMut(), callParam, localEnv, fieldMap, localPfx, className, methodName, qualifiedName, endLabel, proceedBlock)) { usedEnd = true; }
 				continue;
 			}
 			if (stmt.kind == NK_C_FOR_STMT) {
@@ -1858,8 +1855,7 @@ class AspectWeaver {
 				}
 				if (stmt.condition != null) { stmt.condition = self.rewriteExpr(stmt.condition, callParam, loopEnv, fieldMap, className, methodName, qualifiedName); }
 				if (stmt.update != null) { stmt.update = self.rewriteExpr(stmt.update, callParam, loopEnv, fieldMap, className, methodName, qualifiedName); }
-				stmt.bodyNode.statementsStorage = self.rewriteStmtList(stmt.bodyNode.statements(), callParam, loopEnv, fieldMap, localPfx, className, methodName, qualifiedName, endLabel, proceedBlock, outUsedEnd);
-				result.push(stmt);
+				if (self.rewriteStmtList(stmt.bodyNode.statementsMut(), callParam, loopEnv, fieldMap, localPfx, className, methodName, qualifiedName, endLabel, proceedBlock)) { usedEnd = true; }
 				continue;
 			}
 			if (stmt.kind == NK_FOR_IN_STMT || stmt.kind == NK_PARALLEL_FOR_STMT) {
@@ -1874,12 +1870,11 @@ class AspectWeaver {
 					loopEnv.put(v2, nv2);
 					stmt.varName2 = nv2;
 				}
-				stmt.bodyNode.statementsStorage = self.rewriteStmtList(stmt.bodyNode.statements(), callParam, loopEnv, fieldMap, localPfx, className, methodName, qualifiedName, endLabel, proceedBlock, outUsedEnd);
-				result.push(stmt);
+				if (self.rewriteStmtList(stmt.bodyNode.statementsMut(), callParam, loopEnv, fieldMap, localPfx, className, methodName, qualifiedName, endLabel, proceedBlock)) { usedEnd = true; }
 				continue;
 			}
 			if (stmt.kind == NK_TRY_CATCH_STMT) {
-				stmt.tryBlock.statementsStorage = self.rewriteStmtList(stmt.tryBlock.statements(), callParam, localEnv, fieldMap, localPfx, className, methodName, qualifiedName, endLabel, proceedBlock, outUsedEnd);
+				if (self.rewriteStmtList(stmt.tryBlock.statementsMut(), callParam, localEnv, fieldMap, localPfx, className, methodName, qualifiedName, endLabel, proceedBlock)) { usedEnd = true; }
 				if (stmt.catchBlock != null) {
 					Map<string, string> catchEnv = AspectWeaver.copyEnv(localEnv);
 					if (!stmt.catchVar.isEmpty()) {
@@ -1887,26 +1882,23 @@ class AspectWeaver {
 						catchEnv.put(stmt.catchVar, ncv);
 						stmt.catchVar = ncv;
 					}
-					stmt.catchBlock.statementsStorage = self.rewriteStmtList(stmt.catchBlock.statements(), callParam, catchEnv, fieldMap, localPfx, className, methodName, qualifiedName, endLabel, proceedBlock, outUsedEnd);
+					if (self.rewriteStmtList(stmt.catchBlock.statementsMut(), callParam, catchEnv, fieldMap, localPfx, className, methodName, qualifiedName, endLabel, proceedBlock)) { usedEnd = true; }
 				}
 				if (stmt.finallyBlock != null) {
-					stmt.finallyBlock.statementsStorage = self.rewriteStmtList(stmt.finallyBlock.statements(), callParam, localEnv, fieldMap, localPfx, className, methodName, qualifiedName, endLabel, proceedBlock, outUsedEnd);
+					if (self.rewriteStmtList(stmt.finallyBlock.statementsMut(), callParam, localEnv, fieldMap, localPfx, className, methodName, qualifiedName, endLabel, proceedBlock)) { usedEnd = true; }
 				}
-				result.push(stmt);
 				continue;
 			}
 			if (stmt.kind == NK_SWITCH_STMT) {
 				stmt.valueNode = self.rewriteExpr(stmt.valueNode, callParam, localEnv, fieldMap, className, methodName, qualifiedName);
 				for c in stmt.cases() {
 					if (c.valueNode != null) { c.valueNode = self.rewriteExpr(c.valueNode, callParam, localEnv, fieldMap, className, methodName, qualifiedName); }
-					c.bodyNodeListStorage = self.rewriteStmtList(c.bodyNodeList(), callParam, localEnv, fieldMap, localPfx, className, methodName, qualifiedName, endLabel, proceedBlock, outUsedEnd);
+					if (self.rewriteStmtList(c.bodyNodeListMut(), callParam, localEnv, fieldMap, localPfx, className, methodName, qualifiedName, endLabel, proceedBlock)) { usedEnd = true; }
 				}
-				result.push(stmt);
 				continue;
 			}
 			if (stmt.kind == NK_EXPR_STMT || stmt.kind == NK_THROW_STMT) {
 				if (stmt.expr != null) { stmt.expr = self.rewriteExpr(stmt.expr, callParam, localEnv, fieldMap, className, methodName, qualifiedName); }
-				result.push(stmt);
 				continue;
 			}
 			if (stmt.kind == NK_RETURN_STMT && stmt.valueNode != null) {
@@ -1914,9 +1906,8 @@ class AspectWeaver {
 			} else if (stmt.kind == NK_GOTO_STMT || stmt.kind == NK_LABEL_STMT) {
 				stmt.name = localPfx + stmt.name;
 			}
-			result.push(stmt);
 		}
-		return result;
+		return usedEnd;
 	}
 
 	private Node rewriteExpr(Node node, string callParam, Map<string, string> env, Map<string, string> fieldMap, string className, string methodName, string qualifiedName) {
@@ -1962,8 +1953,7 @@ class AspectWeaver {
 				if (node.bodyNode.kind == NK_LAMBDA_EXPR_BODY && node.bodyNode.expression != null) {
 					node.bodyNode.expression = self.rewriteExpr(node.bodyNode.expression, callParam, innerEnv, fieldMap, className, methodName, qualifiedName);
 				} else if (node.bodyNode.kind == NK_LAMBDA_BLOCK && node.bodyNode.bodyNode != null) {
-					bool ignored = false;
-					node.bodyNode.bodyNode.statementsStorage = self.rewriteStmtList(node.bodyNode.bodyNode.statements(), callParam, innerEnv, fieldMap, "_aspl_", className, methodName, qualifiedName, "", null, &ignored);
+					self.rewriteStmtList(node.bodyNode.bodyNode.statementsMut(), callParam, innerEnv, fieldMap, "_aspl_", className, methodName, qualifiedName, "", null);
 				}
 			}
 			return node;
@@ -2009,58 +1999,56 @@ class AspectWeaver {
 		return node;
 	}
 
-	private Vector<Node> rewriteReturnsToGoto(Vector<Node> stmts, bool isVoid, string retVar, string label, bool* outUsed) {
-		Vector<Node> out = [];
-		for stmt in stmts {
+	private bool rewriteReturnsToGoto(Vector<Node> stmts, bool isVoid, string retVar, string label) {
+		bool used = false;
+		for (int i = 0; i < stmts.length; i++) {
+			Node stmt = stmts.get(i);
 			if (stmt.kind == NK_RETURN_STMT) {
-				*outUsed = true;
+				used = true;
 				if (isVoid || stmt.valueNode == null) {
 					Node g = Node(); g.kind = NK_GOTO_STMT; g.name = label; g.line = stmt.line; g.col = stmt.col;
-					out.push(g);
+					stmts.set(i, g);
 				} else {
 					Node id = Node(); id.kind = NK_IDENTIFIER; id.name = retVar; id.line = stmt.line; id.col = stmt.col;
 					Node asg = Node(); asg.kind = NK_ASSIGN_EXPR; asg.target = id; asg.op = "="; asg.valueNode = stmt.valueNode; asg.line = stmt.line; asg.col = stmt.col;
 					Node es = Node(); es.kind = NK_EXPR_STMT; es.expr = asg; es.line = stmt.line; es.col = stmt.col;
 					Node g = Node(); g.kind = NK_GOTO_STMT; g.name = label; g.line = stmt.line; g.col = stmt.col;
 					Node blk = Node(); blk.kind = NK_BLOCK; blk.statementsMut().push(es); blk.statementsMut().push(g); blk.line = stmt.line; blk.col = stmt.col;
-					out.push(blk);
+					stmts.set(i, blk);
 				}
 				continue;
 			}
 			if (stmt.kind == NK_BLOCK) {
-				stmt.statementsStorage = self.rewriteReturnsToGoto(stmt.statements(), isVoid, retVar, label, outUsed);
+				if (self.rewriteReturnsToGoto(stmt.statementsMut(), isVoid, retVar, label)) { used = true; }
 			} else if (stmt.kind == NK_IF_STMT) {
-				stmt.thenBlock.statementsStorage = self.rewriteReturnsToGoto(stmt.thenBlock.statements(), isVoid, retVar, label, outUsed);
+				if (self.rewriteReturnsToGoto(stmt.thenBlock.statementsMut(), isVoid, retVar, label)) { used = true; }
 				Node? eb = stmt.elseBlock;
 				while (eb != null) {
 					if (eb.kind == NK_ELSE_BLOCK) {
-						eb.bodyNode.statementsStorage = self.rewriteReturnsToGoto(eb.bodyNode.statements(), isVoid, retVar, label, outUsed);
+						if (self.rewriteReturnsToGoto(eb.bodyNode.statementsMut(), isVoid, retVar, label)) { used = true; }
 						break;
 					} else if (eb.kind == NK_ELSE_IF && eb.ifStmt != null) {
-						eb.ifStmt.thenBlock.statementsStorage = self.rewriteReturnsToGoto(eb.ifStmt.thenBlock.statements(), isVoid, retVar, label, outUsed);
+						if (self.rewriteReturnsToGoto(eb.ifStmt.thenBlock.statementsMut(), isVoid, retVar, label)) { used = true; }
 						eb = eb.ifStmt.elseBlock;
 					} else { break; }
 				}
 			} else if (stmt.kind == NK_WHILE_STMT || stmt.kind == NK_DO_WHILE_STMT || stmt.kind == NK_C_FOR_STMT || stmt.kind == NK_FOR_IN_STMT || stmt.kind == NK_PARALLEL_FOR_STMT) {
-				stmt.bodyNode.statementsStorage = self.rewriteReturnsToGoto(stmt.bodyNode.statements(), isVoid, retVar, label, outUsed);
+				if (self.rewriteReturnsToGoto(stmt.bodyNode.statementsMut(), isVoid, retVar, label)) { used = true; }
 			} else if (stmt.kind == NK_TRY_CATCH_STMT) {
-				stmt.tryBlock.statementsStorage = self.rewriteReturnsToGoto(stmt.tryBlock.statements(), isVoid, retVar, label, outUsed);
+				if (self.rewriteReturnsToGoto(stmt.tryBlock.statementsMut(), isVoid, retVar, label)) { used = true; }
 				if (stmt.catchBlock != null) {
-					stmt.catchBlock.statementsStorage = self.rewriteReturnsToGoto(stmt.catchBlock.statements(), isVoid, retVar, label, outUsed);
+					if (self.rewriteReturnsToGoto(stmt.catchBlock.statementsMut(), isVoid, retVar, label)) { used = true; }
 				}
 				if (stmt.finallyBlock != null) {
-					stmt.finallyBlock.statementsStorage = self.rewriteReturnsToGoto(stmt.finallyBlock.statements(), isVoid, retVar, label, outUsed);
+					if (self.rewriteReturnsToGoto(stmt.finallyBlock.statementsMut(), isVoid, retVar, label)) { used = true; }
 				}
 			} else if (stmt.kind == NK_SWITCH_STMT) {
 				for c in stmt.cases() {
-					c.bodyNodeListStorage = self.rewriteReturnsToGoto(c.bodyNodeList(), isVoid, retVar, label, outUsed);
+					if (self.rewriteReturnsToGoto(c.bodyNodeListMut(), isVoid, retVar, label)) { used = true; }
 				}
-			} else if (stmt.kind == NK_GOTO_STMT || stmt.kind == NK_LABEL_STMT) {
-				/* Existing jumps and labels remain untouched when rewriting returns. */
 			}
-			out.push(stmt);
 		}
-		return out;
+		return used;
 	}
 
 	private class Vector<Node>? cloneNodeList(Vector<Node>? src) {
@@ -2222,6 +2210,11 @@ class AspectWeaver {
 		return c;
 	}
 }
+
+struct BodyLoweringNeeds {
+	bool state;
+	bool lambdas;
+};
 
 /// Lowers `@state` reactive declarations and target-typed/SAM arrow lambdas in Stage 3.
 class StateAndLambdaLowerer {
@@ -2488,161 +2481,105 @@ class StateAndLambdaLowerer {
 		}
 	}
 
-	private void scanNodeNeeds(Node? node, bool* outNeedState, bool* outNeedLambda) {
-		if (node == null || (*outNeedState && *outNeedLambda)) { return; }
-		int k = node.kind;
-		if (k == NK_IDENTIFIER || k == NK_INT_LITERAL || k == NK_FLOAT_LITERAL || k == NK_STRING_LITERAL || k == NK_STRING_CONCAT || k == NK_CHAR_LITERAL || k == NK_BOOL_LITERAL || k == NK_NULL_LITERAL || k == NK_SELF_EXPR || k == NK_SUPER_EXPR || k == NK_BREAK_STMT || k == NK_CONTINUE_STMT || k == NK_F_STRING_TEXT || k == NK_TYPE_EXPR || k == NK_DOC_COMMENT || k == NK_GOTO_STMT || k == NK_LABEL_STMT) { return; }
-		if (k == NK_LAMBDA_EXPR) {
-			*outNeedLambda = true;
-			if (*outNeedState) { return; }
-		} else if (k == NK_VAR_DECL_STMT && node.isState) {
-			*outNeedState = true;
-			if (*outNeedLambda) { return; }
-		}
-		if (k == NK_BINARY_EXPR) {
-			if (node.left != null) { self.scanNodeNeeds(node.left, outNeedState, outNeedLambda); }
-			if (node.right != null) { self.scanNodeNeeds(node.right, outNeedState, outNeedLambda); }
-			return;
-		}
-		if (k == NK_FIELD_ACCESS_EXPR) {
-			if (node.obj != null) { self.scanNodeNeeds(node.obj, outNeedState, outNeedLambda); }
-			return;
-		}
-		if (k == NK_CALL_EXPR) {
-			if (node.callee != null) { self.scanNodeNeeds(node.callee, outNeedState, outNeedLambda); }
-			if (node.argsStorage != null) {
-				for a in node.argsStorage {
-					self.scanNodeNeeds(a, outNeedState, outNeedLambda);
-					if (*outNeedState && *outNeedLambda) { return; }
-				}
-			}
-			return;
-		}
-		if (k == NK_UNARY_EXPR) {
-			if (node.operand != null) { self.scanNodeNeeds(node.operand, outNeedState, outNeedLambda); }
-			return;
-		}
-		if (k == NK_ASSIGN_EXPR) {
-			if (node.target != null) { self.scanNodeNeeds(node.target, outNeedState, outNeedLambda); }
-			if (node.valueNode != null) { self.scanNodeNeeds(node.valueNode, outNeedState, outNeedLambda); }
-			return;
-		}
-		if (k == NK_EXPR_STMT) {
-			if (node.expr != null) { self.scanNodeNeeds(node.expr, outNeedState, outNeedLambda); }
-			return;
-		}
-		if (k == NK_RETURN_STMT || k == NK_THROW_STMT) {
-			if (node.valueNode != null) { self.scanNodeNeeds(node.valueNode, outNeedState, outNeedLambda); }
-			return;
-		}
-		if (k == NK_VAR_DECL_STMT) {
-			if (node.initializer != null) { self.scanNodeNeeds(node.initializer, outNeedState, outNeedLambda); }
-			return;
-		}
-		if (k == NK_BLOCK) {
-			if (node.statementsStorage != null) {
-				for st in node.statementsStorage {
-					self.scanNodeNeeds(st, outNeedState, outNeedLambda);
-					if (*outNeedState && *outNeedLambda) { return; }
-				}
-			}
-			return;
-		}
-		if (k == NK_IF_STMT) {
-			if (node.condition != null) { self.scanNodeNeeds(node.condition, outNeedState, outNeedLambda); }
-			if (node.thenBlock != null) { self.scanNodeNeeds(node.thenBlock, outNeedState, outNeedLambda); }
-			if (node.elseBlock != null) { self.scanNodeNeeds(node.elseBlock, outNeedState, outNeedLambda); }
-			return;
-		}
-		if (node.bodyNode != null) { self.scanNodeNeeds(node.bodyNode, outNeedState, outNeedLambda); }
-		if (node.initializer != null) { self.scanNodeNeeds(node.initializer, outNeedState, outNeedLambda); }
-		if (node.expr != null) { self.scanNodeNeeds(node.expr, outNeedState, outNeedLambda); }
-		if (node.expression != null) { self.scanNodeNeeds(node.expression, outNeedState, outNeedLambda); }
-		if (node.valueNode != null) { self.scanNodeNeeds(node.valueNode, outNeedState, outNeedLambda); }
-		if (node.condition != null) { self.scanNodeNeeds(node.condition, outNeedState, outNeedLambda); }
-		if (node.thenBlock != null) { self.scanNodeNeeds(node.thenBlock, outNeedState, outNeedLambda); }
-		if (node.elseBlock != null) { self.scanNodeNeeds(node.elseBlock, outNeedState, outNeedLambda); }
-		if (node.ifStmt != null) { self.scanNodeNeeds(node.ifStmt, outNeedState, outNeedLambda); }
-		if (node.init != null) {
-			if (node.init.kind == NK_FOR_INIT_VAR && node.init.declarationsStorage != null) {
-				for vd in node.init.declarationsStorage { self.scanNodeNeeds(vd, outNeedState, outNeedLambda); }
-			} else if (node.init.kind == NK_FOR_INIT_EXPR && node.init.expression != null) {
-				self.scanNodeNeeds(node.init.expression, outNeedState, outNeedLambda);
+	private struct BodyLoweringNeeds scanListNeeds(Vector<Node>? nodes, struct BodyLoweringNeeds needs) {
+		if (nodes != null) {
+			for node in nodes {
+				if (needs.state && needs.lambdas) { break; }
+				needs = self.scanNodeNeeds(node, needs);
 			}
 		}
-		if (node.update != null) { self.scanNodeNeeds(node.update, outNeedState, outNeedLambda); }
-		if (node.iterable != null) { self.scanNodeNeeds(node.iterable, outNeedState, outNeedLambda); }
-		if (node.tryBlock != null) { self.scanNodeNeeds(node.tryBlock, outNeedState, outNeedLambda); }
-		if (node.catchBlock != null) { self.scanNodeNeeds(node.catchBlock, outNeedState, outNeedLambda); }
-		if (node.finallyBlock != null) { self.scanNodeNeeds(node.finallyBlock, outNeedState, outNeedLambda); }
-		if (node.left != null) { self.scanNodeNeeds(node.left, outNeedState, outNeedLambda); }
-		if (node.right != null) { self.scanNodeNeeds(node.right, outNeedState, outNeedLambda); }
-		if (node.operand != null) { self.scanNodeNeeds(node.operand, outNeedState, outNeedLambda); }
-		if (node.callee != null) { self.scanNodeNeeds(node.callee, outNeedState, outNeedLambda); }
-		if (node.obj != null) { self.scanNodeNeeds(node.obj, outNeedState, outNeedLambda); }
-		if (node.index != null) { self.scanNodeNeeds(node.index, outNeedState, outNeedLambda); }
-		if (node.trueExpr != null) { self.scanNodeNeeds(node.trueExpr, outNeedState, outNeedLambda); }
-		if (node.falseExpr != null) { self.scanNodeNeeds(node.falseExpr, outNeedState, outNeedLambda); }
-		if (node.target != null) { self.scanNodeNeeds(node.target, outNeedState, outNeedLambda); }
-		if (node.fn != null) { self.scanNodeNeeds(node.fn, outNeedState, outNeedLambda); }
-		if (node.key != null) { self.scanNodeNeeds(node.key, outNeedState, outNeedLambda); }
-		if (node.statementsStorage != null) {
-			for st in node.statementsStorage {
-				self.scanNodeNeeds(st, outNeedState, outNeedLambda);
-				if (*outNeedState && *outNeedLambda) { return; }
-			}
-		}
-		if (node.argsStorage != null) {
-			for a in node.argsStorage {
-				self.scanNodeNeeds(a, outNeedState, outNeedLambda);
-				if (*outNeedState && *outNeedLambda) { return; }
-			}
-		}
-		if (node.elementsStorage != null) {
-			for e in node.elementsStorage {
-				self.scanNodeNeeds(e, outNeedState, outNeedLambda);
-				if (*outNeedState && *outNeedLambda) { return; }
-			}
-		}
-		if (node.entriesStorage != null) {
-			for ent in node.entriesStorage {
-				self.scanNodeNeeds(ent, outNeedState, outNeedLambda);
-				if (*outNeedState && *outNeedLambda) { return; }
-			}
-		}
-		if (node.partsStorage != null) {
-			for p in node.partsStorage {
-				self.scanNodeNeeds(p, outNeedState, outNeedLambda);
-				if (*outNeedState && *outNeedLambda) { return; }
-			}
-		}
-		if (node.casesStorage != null) {
-			for c in node.casesStorage {
-				if (c.valueNode != null) { self.scanNodeNeeds(c.valueNode, outNeedState, outNeedLambda); }
-				if (c.bodyNodeListStorage != null) {
-					for bs in c.bodyNodeListStorage { self.scanNodeNeeds(bs, outNeedState, outNeedLambda); }
-				}
-				if (*outNeedState && *outNeedLambda) { return; }
-			}
-		}
+		return needs;
 	}
 
-	private void scanBodyNeeds(Node body, bool alreadyHasState, bool* outNeedState, bool* outNeedLambda) {
-		*outNeedState = alreadyHasState;
-		*outNeedLambda = false;
-		if (body.statementsStorage == null) { return; }
-		for s in body.statementsStorage {
-			self.scanNodeNeeds(s, outNeedState, outNeedLambda);
-			if (*outNeedState && *outNeedLambda) { return; }
+	private struct BodyLoweringNeeds scanNodeNeeds(Node? node, struct BodyLoweringNeeds needs) {
+		if (node == null || (needs.state && needs.lambdas)) { return needs; }
+		int k = node.kind;
+		if (k == NK_IDENTIFIER || k == NK_INT_LITERAL || k == NK_FLOAT_LITERAL || k == NK_STRING_LITERAL || k == NK_STRING_CONCAT || k == NK_CHAR_LITERAL || k == NK_BOOL_LITERAL || k == NK_NULL_LITERAL || k == NK_SELF_EXPR || k == NK_SUPER_EXPR || k == NK_BREAK_STMT || k == NK_CONTINUE_STMT || k == NK_F_STRING_TEXT || k == NK_TYPE_EXPR || k == NK_DOC_COMMENT || k == NK_GOTO_STMT || k == NK_LABEL_STMT) { return needs; }
+		if (k == NK_LAMBDA_EXPR) {
+			needs.lambdas = true;
+			if (needs.state) { return needs; }
+		} else if (k == NK_VAR_DECL_STMT && node.isState) {
+			needs.state = true;
+			if (needs.lambdas) { return needs; }
 		}
+		if (k == NK_BINARY_EXPR) {
+			needs = self.scanNodeNeeds(node.left, needs);
+			return self.scanNodeNeeds(node.right, needs);
+		}
+		if (k == NK_FIELD_ACCESS_EXPR) { return self.scanNodeNeeds(node.obj, needs); }
+		if (k == NK_CALL_EXPR) {
+			needs = self.scanNodeNeeds(node.callee, needs);
+			return self.scanListNeeds(node.argsStorage, needs);
+		}
+		if (k == NK_UNARY_EXPR) { return self.scanNodeNeeds(node.operand, needs); }
+		if (k == NK_ASSIGN_EXPR) {
+			needs = self.scanNodeNeeds(node.target, needs);
+			return self.scanNodeNeeds(node.valueNode, needs);
+		}
+		if (k == NK_EXPR_STMT) { return self.scanNodeNeeds(node.expr, needs); }
+		if (k == NK_RETURN_STMT || k == NK_THROW_STMT) { return self.scanNodeNeeds(node.valueNode, needs); }
+		if (k == NK_VAR_DECL_STMT) { return self.scanNodeNeeds(node.initializer, needs); }
+		if (k == NK_BLOCK) { return self.scanListNeeds(node.statementsStorage, needs); }
+		if (k == NK_IF_STMT) {
+			needs = self.scanNodeNeeds(node.condition, needs);
+			needs = self.scanNodeNeeds(node.thenBlock, needs);
+			return self.scanNodeNeeds(node.elseBlock, needs);
+		}
+		if (node.bodyNode != null) { needs = self.scanNodeNeeds(node.bodyNode, needs); }
+		if (node.initializer != null) { needs = self.scanNodeNeeds(node.initializer, needs); }
+		if (node.expr != null) { needs = self.scanNodeNeeds(node.expr, needs); }
+		if (node.expression != null) { needs = self.scanNodeNeeds(node.expression, needs); }
+		if (node.valueNode != null) { needs = self.scanNodeNeeds(node.valueNode, needs); }
+		if (node.condition != null) { needs = self.scanNodeNeeds(node.condition, needs); }
+		if (node.thenBlock != null) { needs = self.scanNodeNeeds(node.thenBlock, needs); }
+		if (node.elseBlock != null) { needs = self.scanNodeNeeds(node.elseBlock, needs); }
+		if (node.ifStmt != null) { needs = self.scanNodeNeeds(node.ifStmt, needs); }
+		if (node.init != null) {
+			if (node.init.kind == NK_FOR_INIT_VAR && node.init.declarationsStorage != null) {
+				needs = self.scanListNeeds(node.init.declarationsStorage, needs);
+			} else if (node.init.kind == NK_FOR_INIT_EXPR && node.init.expression != null) {
+				needs = self.scanNodeNeeds(node.init.expression, needs);
+			}
+		}
+		if (node.update != null) { needs = self.scanNodeNeeds(node.update, needs); }
+		if (node.iterable != null) { needs = self.scanNodeNeeds(node.iterable, needs); }
+		if (node.tryBlock != null) { needs = self.scanNodeNeeds(node.tryBlock, needs); }
+		if (node.catchBlock != null) { needs = self.scanNodeNeeds(node.catchBlock, needs); }
+		if (node.finallyBlock != null) { needs = self.scanNodeNeeds(node.finallyBlock, needs); }
+		if (node.left != null) { needs = self.scanNodeNeeds(node.left, needs); }
+		if (node.right != null) { needs = self.scanNodeNeeds(node.right, needs); }
+		if (node.operand != null) { needs = self.scanNodeNeeds(node.operand, needs); }
+		if (node.callee != null) { needs = self.scanNodeNeeds(node.callee, needs); }
+		if (node.obj != null) { needs = self.scanNodeNeeds(node.obj, needs); }
+		if (node.index != null) { needs = self.scanNodeNeeds(node.index, needs); }
+		if (node.trueExpr != null) { needs = self.scanNodeNeeds(node.trueExpr, needs); }
+		if (node.falseExpr != null) { needs = self.scanNodeNeeds(node.falseExpr, needs); }
+		if (node.target != null) { needs = self.scanNodeNeeds(node.target, needs); }
+		if (node.fn != null) { needs = self.scanNodeNeeds(node.fn, needs); }
+		if (node.key != null) { needs = self.scanNodeNeeds(node.key, needs); }
+		if (node.statementsStorage != null) { needs = self.scanListNeeds(node.statementsStorage, needs); }
+		if (node.argsStorage != null) { needs = self.scanListNeeds(node.argsStorage, needs); }
+		if (node.elementsStorage != null) { needs = self.scanListNeeds(node.elementsStorage, needs); }
+		if (node.entriesStorage != null) { needs = self.scanListNeeds(node.entriesStorage, needs); }
+		if (node.partsStorage != null) { needs = self.scanListNeeds(node.partsStorage, needs); }
+		if (node.casesStorage != null) {
+			for c in node.casesStorage {
+				if (needs.state && needs.lambdas) { break; }
+				needs = self.scanNodeNeeds(c.valueNode, needs);
+				needs = self.scanListNeeds(c.bodyNodeListStorage, needs);
+			}
+		}
+		return needs;
+	}
+
+	private struct BodyLoweringNeeds scanBodyNeeds(Node body) {
+		struct BodyLoweringNeeds needs = {self.stateFields.length > 0 || self.stateGlobalGetters.length > 0, false};
+		return self.scanListNeeds(body.statementsStorage, needs);
 	}
 
 	private void lowerCallableBody(Node callable, Node? owner) {
-		bool needState = false;
-		bool needLambda = false;
-		bool hasStateDecls = self.stateFields.length > 0 || self.stateGlobalGetters.length > 0;
-		self.scanBodyNeeds(callable.bodyNode, hasStateDecls, &needState, &needLambda);
-		if (!needState && !needLambda) { return; }
+		struct BodyLoweringNeeds needs = self.scanBodyNeeds(callable.bodyNode);
+		if (!needs.state && !needs.lambdas) { return; }
 		Map<string, Node> scopeTypes = {};
 		Map<string, bool> localNames = {};
 		for p in callable.params() {
@@ -2657,11 +2594,11 @@ class StateAndLambdaLowerer {
 			scopeTypes.put("self", ownerType);
 			localNames.put("self", true);
 		}
-		if (needState) {
+		if (needs.state) {
 			Map<string, Node> stateVars = {};
 			callable.bodyNode.statementsStorage = self.rewriteStateStmts(callable.bodyNode.statements(), stateVars, StateAndLambdaLowerer.copyTypeMap(scopeTypes), owner, callable.returnType);
 		}
-		if (needLambda) {
+		if (needs.lambdas) {
 			if (owner == null) {
 				self.beginSamBody(f"function:{callable.name}");
 			} else {
@@ -2686,11 +2623,8 @@ class StateAndLambdaLowerer {
 	private void lowerPropertyBody(Node prop, Node owner, bool isSetter) {
 		Node? body = isSetter ? prop.setterBody : prop.getterBody;
 		if (body == null) { return; }
-		bool needState = false;
-		bool needLambda = false;
-		bool hasStateDecls = self.stateFields.length > 0 || self.stateGlobalGetters.length > 0;
-		self.scanBodyNeeds(body, hasStateDecls, &needState, &needLambda);
-		if (!needState && !needLambda) { return; }
+		struct BodyLoweringNeeds needs = self.scanBodyNeeds(body);
+		if (!needs.state && !needs.lambdas) { return; }
 		Map<string, Node> scopeTypes = {};
 		Map<string, bool> localNames = {};
 		bool isInstance = prop.access != "class";
@@ -2703,11 +2637,11 @@ class StateAndLambdaLowerer {
 			localNames.put("value", true);
 		}
 		Node retType = isSetter ? SemanticTypeSystem.primitive("void") : prop.type;
-		if (needState) {
+		if (needs.state) {
 			Map<string, Node> stateVars = {};
 			body.statementsStorage = self.rewriteStateStmts(body.statements(), stateVars, StateAndLambdaLowerer.copyTypeMap(scopeTypes), owner, retType);
 		}
-		if (needLambda) {
+		if (needs.lambdas) {
 			string kind = isSetter ? "setter" : "getter";
 			self.beginSamBody(f"{kind}:{owner.name}:{prop.name}");
 			Vector<string> enclosingGparams = [];
@@ -2997,8 +2931,7 @@ class StateAndLambdaLowerer {
 		return null;
 	}
 
-	private Node? samMethodOf(Node? expected, string* outIfaceName) {
-		Node? resolved = self.resolveTypedef(expected);
+	private Node? samMethodOf(Node? resolved) {
 		if (resolved == null || resolved.isArray) { return null; }
 		int maxPtr = resolved.isNullable ? 1 : 0;
 		if (resolved.pointerDepth > maxPtr) { return null; }
@@ -3017,7 +2950,6 @@ class StateAndLambdaLowerer {
 			cur = idecl.parent != null ? idecl.parent : "";
 		}
 		if (methods.length != 1) { return null; }
-		*outIfaceName = resolved.base;
 		return methods.get(methods.keys().get(0));
 	}
 
@@ -3554,8 +3486,6 @@ class StateAndLambdaLowerer {
 
 	private Node convertLambda(Node lam, Node? expected, Map<string, Node> scopeTypes, Map<string, bool> localNames, Node? owner, bool isInstance, Vector<string> enclosingGparams) {
 		Node? resolved = self.resolveTypedef(expected);
-		string ifaceName = "";
-		Node? samSig = self.samMethodOf(resolved, &ifaceName);
 		if (resolved != null && StateAndLambdaLowerer.isFnPtrBase(resolved.base) && resolved.genericArgs().length > 0) {
 			int expParamCount = resolved.genericArgs().length - 1;
 			if (lam.params().length == expParamCount) {
@@ -3570,7 +3500,9 @@ class StateAndLambdaLowerer {
 			self.checkUnresolvedLambdaParams(lam);
 			return lam;
 		}
-		if (samSig != null) {
+		Node? samSig = self.samMethodOf(resolved);
+		if (resolved != null && samSig != null) {
+			string ifaceName = resolved.base;
 			if (lam.params().length != samSig.params().length) {
 				FeDiagnosticSources.fail(f"Lambda has {lam.params().length} parameter(s), but '{ifaceName}.{samSig.name}' expects {samSig.params().length}", lam.line, lam.col);
 				return lam;

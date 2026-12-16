@@ -1,0 +1,92 @@
+@noThrow void free(void* address);
+@noThrow void* calloc(size_t count, size_t size);
+@noThrow int segmentGraphemes(const char* text, size_t bytes, uint32_t** offsets, size_t* count);
+@noThrow int segmentLines(const char* text, size_t bytes, uint32_t** offsets, bool** mandatory, size_t* count);
+
+@noThrow
+int graphemeBoundaries(const char* text, size_t bytes, struct BtrcGraphemes* out) {
+	if (!out) { return BTRC_GRAPHEME_INVALID; }
+	out->byteOffsets = null;
+	out->count = 0;
+	if (bytes > (size_t)0xffffffffU) { return BTRC_GRAPHEME_TOO_LARGE; }
+	if (!text && bytes != (size_t)0) { return BTRC_GRAPHEME_INVALID; }
+	if (!text) { text = ""; }
+	return segmentGraphemes(text, bytes, &out->byteOffsets, &out->count);
+}
+
+@noThrow
+void btrcGraphemeDestroy(struct BtrcGraphemes* clusters) {
+	if (!clusters) { return; }
+	free(clusters->byteOffsets);
+	clusters->byteOffsets = null;
+	clusters->count = 0;
+}
+
+/* Inclusive lower and upper boundaries use the same lower-bound search. */
+@noThrow
+uint32_t boundary(const struct BtrcGraphemes* clusters, size_t offset, bool upper) {
+	if (!clusters || !clusters->byteOffsets) { return 0; }
+	uint32_t end = clusters->byteOffsets[clusters->count];
+	if (offset >= (size_t)end) { return end; }
+	size_t low = 0;
+	size_t high = clusters->count;
+	while (low < high) {
+		size_t mid = low + ((high - low) >> (size_t)1);
+		if ((size_t)clusters->byteOffsets[mid] < offset) { low = mid + (size_t)1; }
+		else { high = mid; }
+	}
+	if (!upper && low != (size_t)0 && (size_t)clusters->byteOffsets[low] > offset) { low--; }
+	return clusters->byteOffsets[low];
+}
+
+@noThrow
+uint32_t btrcGraphemeFloor(const struct BtrcGraphemes* clusters, size_t byteOffset) {
+	return boundary(clusters, byteOffset, false);
+}
+
+@noThrow
+uint32_t btrcGraphemeCeil(const struct BtrcGraphemes* clusters, size_t byteOffset) {
+	return boundary(clusters, byteOffset, true);
+}
+
+@noThrow
+bool lineOpportunities(const uint32_t* offsets, const bool* mandatory, size_t count, struct BtrcLineBreaks* out) {
+	size_t size = count > (size_t)0 ? count : (size_t)1;
+	struct BtrcLineOpportunity* items = (struct BtrcLineOpportunity*)calloc(size, sizeof(struct BtrcLineOpportunity));
+	if (!items) { return false; }
+	for (size_t i = 0; i < count; i++) {
+		items[i].byteOffset = offsets[i];
+		items[i].mandatory = mandatory[i];
+	}
+	out->items = items;
+	out->count = count;
+	return true;
+}
+
+@noThrow
+int lineBreaks(const char* text, size_t bytes, struct BtrcLineBreaks* out) {
+	if (!out) { return BTRC_LINE_BREAK_INVALID; }
+	out->items = null;
+	out->count = 0;
+	if (bytes > (size_t)0xffffffffU) { return BTRC_LINE_BREAK_TOO_LARGE; }
+	if (!text && bytes != (size_t)0) { return BTRC_LINE_BREAK_INVALID; }
+	if (!text) { text = ""; }
+	uint32_t* offsets = null;
+	bool* mandatory = null;
+	size_t count = 0;
+	int status = segmentLines(text, bytes, &offsets, &mandatory, &count);
+	if (status == BTRC_LINE_BREAK_OK && !lineOpportunities(offsets, mandatory, count, out)) {
+		status = BTRC_LINE_BREAK_NO_MEMORY;
+	}
+	free(offsets);
+	free(mandatory);
+	return status;
+}
+
+@noThrow
+void btrcLineBreakDestroy(struct BtrcLineBreaks* out) {
+	if (!out) { return; }
+	free(out->items);
+	out->items = null;
+	out->count = 0;
+}

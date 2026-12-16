@@ -41,7 +41,7 @@ typedef HRESULT(STDMETHODCALLTYPE* BtrcCapturePoolFn)(void* self, void* device, 
 typedef HRESULT(STDMETHODCALLTYPE* BtrcCaptureSessionFn)(void* self, void* item, void** session);
 
 /* DirectXPixelFormat.B8G8R8A8UIntNormalized. */
-enum { CAPTURE_BGRA = 87, CAPTURE_MILLISECONDS = 2000 };
+enum { CAPTURE_BGRA = 87 };
 
 /* The device every capture reads back through, made by the first. */
 static struct {
@@ -58,44 +58,40 @@ static bool fail(const char* what, HRESULT result) {
 	return false;
 }
 
-static bool start(void) {
-	if (reader.tried) { return reader.direct3d != NULL || fail("no Direct3D 11 device for Windows.Graphics.Capture", E_FAIL); }
-	reader.tried = true;
-	char reason[256] = "";
-	if (!btrcRtResolve("Windows.Graphics.Capture.", reason, sizeof reason)) {
-		char message[320];
-		(void)snprintf(message, sizeof message, "Cannot capture the WinUI controls: %s", reason);
-		btrcWinFail(message);
-		return false;
-	}
-	HRESULT made = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, D3D11_CREATE_DEVICE_BGRA_SUPPORT, NULL, 0u, D3D11_SDK_VERSION, &reader.device, NULL, &reader.context);
-	if (FAILED(made)) { made = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_WARP, NULL, D3D11_CREATE_DEVICE_BGRA_SUPPORT, NULL, 0u, D3D11_SDK_VERSION, &reader.device, NULL, &reader.context); }
-	if (FAILED(made)) { return fail("D3D11CreateDevice", made); }
+struct BtrcXamlFrame;
+static HRESULT createReadbackDevice(bool software);
+static HRESULT wrapReadbackDevice(void);
+static HRESULT createCaptureSession(HWND window, struct BtrcXamlFrame* frame);
+static HRESULT mapCaptureSurface(void* surface, struct BtrcXamlFrame* frame);
+static void releaseStaging(void* staging, bool mapped);
+static bool copyIslands(BtrcShimWindow* window, struct BtrcXamlFrame* frame);
+#include "WinUICapturePolicy.generated.h"
+
+static HRESULT createReadbackDevice(bool software) {
+	return D3D11CreateDevice(NULL, software ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE, NULL,
+		D3D11_CREATE_DEVICE_BGRA_SUPPORT, NULL, 0u, D3D11_SDK_VERSION, &reader.device, NULL, &reader.context);
+}
+
+static HRESULT wrapReadbackDevice(void) {
 	HMODULE library = GetModuleHandleW(L"d3d11.dll");
 	FARPROC address = library == NULL ? NULL : GetProcAddress(library, "CreateDirect3D11DeviceFromDXGIDevice");
 	BtrcCreateDirect3DDeviceFn wrap = NULL;
 	if (address != NULL) { memcpy(&wrap, &address, sizeof wrap); }
 	IDXGIDevice* dxgi = NULL;
-	made = wrap == NULL ? E_NOTIMPL : ID3D11Device_QueryInterface(reader.device, &IID_IDXGIDevice, (void**)&dxgi);
+	HRESULT made = wrap == NULL ? E_NOTIMPL : ID3D11Device_QueryInterface(reader.device, &IID_IDXGIDevice, (void**)&dxgi);
 	IInspectable* direct3d = NULL;
 	if (SUCCEEDED(made)) { made = wrap(dxgi, &direct3d); }
 	if (dxgi != NULL) { IDXGIDevice_Release(dxgi); }
-	if (FAILED(made)) { return fail("CreateDirect3D11DeviceFromDXGIDevice", made); }
-	reader.direct3d = direct3d;
-	return true;
+	if (SUCCEEDED(made)) {
+		reader.direct3d = direct3d;
+	} else {
+		ID3D11DeviceContext_Release(reader.context);
+		ID3D11Device_Release(reader.device);
+		reader.context = NULL;
+		reader.device = NULL;
+	}
+	return made;
 }
-
-/* One composed frame of a window, mapped, and where its client area starts
- * in it. */
-typedef struct BtrcXamlFrame {
-	ID3D11Texture2D* staging;
-	const unsigned char* bits;
-	size_t pitch;
-	int width;
-	int height;
-	int originX;
-	int originY;
-} BtrcXamlFrame;
 
 /* Where the client area is in a frame of `size`: the frame is the window's
  * visible bounds, without the resize borders the system leaves invisible,
@@ -114,38 +110,28 @@ static bool origin(HWND window, int width, int height, BtrcXamlFrame* frame) {
 	return true;
 }
 
-static HRESULT capture(HWND window, BtrcXamlFrame* frame) {
-	void* interop = btrcRtFactoryAs(L"Windows.Graphics.Capture.GraphicsCaptureItem", &captureItemInterop);
-	void* statics = btrcRtFactory(L"Windows.Graphics.Capture.Direct3D11CaptureFramePool", BTRC_RT_CaptureFramePoolStatics2);
-	void* item = NULL;
-	void* pool = NULL;
-	void* session = NULL;
-	void* shot = NULL;
-	void* surface = NULL;
+static HRESULT createCaptureSession(HWND window, BtrcXamlFrame* frame) {
+	frame->interop = btrcRtFactoryAs(L"Windows.Graphics.Capture.GraphicsCaptureItem", &captureItemInterop);
+	frame->statics = btrcRtFactory(L"Windows.Graphics.Capture.Direct3D11CaptureFramePool", BTRC_RT_CaptureFramePoolStatics2);
+	if (frame->interop == NULL || frame->statics == NULL) { return REGDB_E_CLASSNOTREG; }
+	BtrcRtSizeInt32 size = {0, 0};
+	HRESULT result = (*(BtrcCaptureItemInteropVtbl**)frame->interop)->CreateForWindow(frame->interop, window, btrcRtIid(BTRC_RT_GraphicsCaptureItem), &frame->item);
+	if (SUCCEEDED(result)) { result = ((BtrcCaptureSizeFn)btrcRtMethod(frame->item, BTRC_RT_M_GraphicsCaptureItem_get_Size))(frame->item, &size); }
+	if (FAILED(result)) { return result; }
+	if (size.width <= 0 || size.height <= 0) { return E_UNEXPECTED; }
+	if (!origin(window, size.width, size.height, frame)) { return E_HANDLE; }
+	frame->width = size.width;
+	frame->height = size.height;
+	result = ((BtrcCapturePoolFn)btrcRtMethod(frame->statics, BTRC_RT_M_CaptureFramePoolStatics2_CreateFreeThreaded))(frame->statics, reader.direct3d, CAPTURE_BGRA, 1, size, &frame->pool);
+	if (SUCCEEDED(result)) { result = ((BtrcCaptureSessionFn)btrcRtMethod(frame->pool, BTRC_RT_M_CaptureFramePool_CreateCaptureSession))(frame->pool, frame->item, &frame->session); }
+	return result;
+}
+
+static HRESULT mapCaptureSurface(void* surface, BtrcXamlFrame* frame) {
 	void* access = NULL;
 	ID3D11Texture2D* texture = NULL;
-	BtrcRtSizeInt32 size = {0, 0};
-	HRESULT result = interop == NULL || statics == NULL ? REGDB_E_CLASSNOTREG : S_OK;
-	if (SUCCEEDED(result)) { result = (*(BtrcCaptureItemInteropVtbl**)interop)->CreateForWindow(interop, window, btrcRtIid(BTRC_RT_GraphicsCaptureItem), &item); }
-	if (SUCCEEDED(result)) { result = ((BtrcCaptureSizeFn)btrcRtMethod(item, BTRC_RT_M_GraphicsCaptureItem_get_Size))(item, &size); }
-	if (SUCCEEDED(result) && (size.width <= 0 || size.height <= 0)) { result = E_UNEXPECTED; }
-	if (SUCCEEDED(result) && !origin(window, size.width, size.height, frame)) { result = E_HANDLE; }
-	if (SUCCEEDED(result)) { result = ((BtrcCapturePoolFn)btrcRtMethod(statics, BTRC_RT_M_CaptureFramePoolStatics2_CreateFreeThreaded))(statics, reader.direct3d, CAPTURE_BGRA, 1, size, &pool); }
-	if (SUCCEEDED(result)) { result = ((BtrcCaptureSessionFn)btrcRtMethod(pool, BTRC_RT_M_CaptureFramePool_CreateCaptureSession))(pool, item, &session); }
-	/* A system before IGraphicsCaptureSession2 shows the pointer it is over. */
-	if (SUCCEEDED(result)) { (void)btrcRtSetBool(session, BTRC_RT_M_CaptureSession2_put_IsCursorCaptureEnabled, false); }
-	if (SUCCEEDED(result)) { result = btrcRtCall(session, BTRC_RT_M_CaptureSession_StartCapture); }
-	/* The pool is free-threaded: frames arrive without this thread's loop. */
-	ULONGLONG deadline = GetTickCount64() + CAPTURE_MILLISECONDS;
-	while (SUCCEEDED(result) && shot == NULL) {
-		result = btrcRtGetObject(pool, BTRC_RT_M_CaptureFramePool_TryGetNextFrame, &shot);
-		if (SUCCEEDED(result) && shot == NULL) {
-			if (GetTickCount64() >= deadline) { result = HRESULT_FROM_WIN32(ERROR_TIMEOUT); }
-			else { Sleep(1u); }
-		}
-	}
-	if (SUCCEEDED(result)) { result = btrcRtGetObject(shot, BTRC_RT_M_CaptureFrame_get_Surface, &surface); }
-	if (SUCCEEDED(result)) { result = (*(BtrcDxgiInterfaceAccessVtbl**)surface)->QueryInterface(surface, &dxgiInterfaceAccess, &access); }
+	ID3D11Texture2D* staging = NULL;
+	HRESULT result = (*(BtrcDxgiInterfaceAccessVtbl**)surface)->QueryInterface(surface, &dxgiInterfaceAccess, &access);
 	if (SUCCEEDED(result)) { result = (*(BtrcDxgiInterfaceAccessVtbl**)access)->GetInterface(access, &IID_ID3D11Texture2D, (void**)&texture); }
 	if (SUCCEEDED(result)) {
 		D3D11_TEXTURE2D_DESC description;
@@ -156,89 +142,44 @@ static HRESULT capture(HWND window, BtrcXamlFrame* frame) {
 		description.MiscFlags = 0u;
 		description.MipLevels = 1u;
 		description.ArraySize = 1u;
-		result = ID3D11Device_CreateTexture2D(reader.device, &description, NULL, &frame->staging);
+		result = ID3D11Device_CreateTexture2D(reader.device, &description, NULL, &staging);
 		if (SUCCEEDED(result)) {
-			ID3D11DeviceContext_CopyResource(reader.context, (ID3D11Resource*)frame->staging, (ID3D11Resource*)texture);
+			ID3D11DeviceContext_CopyResource(reader.context, (ID3D11Resource*)staging, (ID3D11Resource*)texture);
 			D3D11_MAPPED_SUBRESOURCE mapped;
-			result = ID3D11DeviceContext_Map(reader.context, (ID3D11Resource*)frame->staging, 0u, D3D11_MAP_READ, 0u, &mapped);
+			result = ID3D11DeviceContext_Map(reader.context, (ID3D11Resource*)staging, 0u, D3D11_MAP_READ, 0u, &mapped);
 			if (SUCCEEDED(result)) {
 				frame->bits = mapped.pData;
 				frame->pitch = mapped.RowPitch;
-				frame->width = (int)description.Width < size.width ? (int)description.Width : size.width;
-				frame->height = (int)description.Height < size.height ? (int)description.Height : size.height;
+				frame->width = (int)description.Width < frame->width ? (int)description.Width : frame->width;
+				frame->height = (int)description.Height < frame->height ? (int)description.Height : frame->height;
 			}
 		}
 	}
 	if (texture != NULL) { ID3D11Texture2D_Release(texture); }
 	btrcRtRelease(access);
-	btrcRtRelease(surface);
-	if (shot != NULL) { (void)btrcRtCall(shot, BTRC_RT_M_Closable_Close); }
-	btrcRtRelease(shot);
-	if (session != NULL) { (void)btrcRtCall(session, BTRC_RT_M_Closable_Close); }
-	btrcRtRelease(session);
-	if (pool != NULL) { (void)btrcRtCall(pool, BTRC_RT_M_Closable_Close); }
-	btrcRtRelease(pool);
-	btrcRtRelease(item);
-	btrcRtRelease(statics);
-	btrcRtRelease(interop);
+	frame->staging = staging;
 	return result;
 }
 
-typedef struct BtrcXamlCopy {
-	const BtrcXamlFrame* frame;
-	unsigned char* pixels;
-	int width;
-	int height;
-} BtrcXamlCopy;
+static void releaseStaging(void* staging, bool mapped) {
+	ID3D11Texture2D* texture = staging;
+	if (mapped) { ID3D11DeviceContext_Unmap(reader.context, (ID3D11Resource*)texture, 0u); }
+	ID3D11Texture2D_Release(texture);
+}
 
-/* A control's visible pixels, from the frame into the capture's RGBA. */
 static bool copy(void* context, HWND handle, const RECT* placed, const RECT* visible, HRGN region) {
 	(void)handle;
-	const BtrcXamlCopy* into = context;
-	const BtrcXamlFrame* frame = into->frame;
-	for (int y = visible->top; y < visible->bottom; y++) {
-		int sourceY = frame->originY + y;
-		if (y < 0 || y >= into->height || sourceY < 0 || sourceY >= frame->height) { continue; }
-		const unsigned char* row = frame->bits + (size_t)sourceY * frame->pitch;
-		for (int x = visible->left; x < visible->right; x++) {
-			int sourceX = frame->originX + x;
-			if (x < 0 || x >= into->width || sourceX < 0 || sourceX >= frame->width) { continue; }
-			if (region != NULL && !PtInRegion(region, x - placed->left, y - placed->top)) { continue; }
-			const unsigned char* source = row + (size_t)sourceX * 4u;
-			unsigned char* target = into->pixels + ((size_t)y * (size_t)into->width + (size_t)x) * 4u;
-			target[0] = source[2];
-			target[1] = source[1];
-			target[2] = source[0];
-			target[3] = 255u;
-		}
-	}
+	copyVisibleIsland(context, placed->left, placed->top, visible->left, visible->top, visible->right, visible->bottom, region);
 	return true;
+}
+
+static bool copyIslands(BtrcShimWindow* window, BtrcXamlFrame* frame) {
+	return btrcWinEachPlacedControl(window, copy, frame);
 }
 
 bool btrcXamlWindowDrawControls(BtrcShimWindow* window, unsigned char* pixels, int pixelWidth, int pixelHeight) {
 	if (window == NULL || pixels == NULL || pixelWidth <= 0 || pixelHeight <= 0) { return false; }
 	if (window->placement.placedCount <= 0 && window->split == NULL && window->toolbar == NULL) { return true; }
-	if (!IsWindowVisible(window->handle) || IsIconic(window->handle)) {
-		btrcWinFail("Cannot capture the WinUI controls of a window that is not on the screen");
-		return false;
-	}
-	if (!start()) { return false; }
-	HRESULT layout = btrcXamlLayoutForCapture(window->handle);
-	if (FAILED(layout)) { return fail("XAML could not lay out the window's controls", layout); }
-	/* This synchronous snapshot needs the newly placed controls in the
-	 * compositor's frame. Ordinary presentation never waits here. */
-	HRESULT flushed = DwmFlush();
-	if (FAILED(flushed)) { return fail("the compositor could not present the controls", flushed); }
-	BtrcXamlFrame frame;
-	memset(&frame, 0, sizeof frame);
-	HRESULT captured = capture(window->handle, &frame);
-	if (FAILED(captured)) {
-		if (frame.staging != NULL) { ID3D11Texture2D_Release(frame.staging); }
-		return fail("Windows.Graphics.Capture gave no frame of the window", captured);
-	}
-	BtrcXamlCopy into = {&frame, pixels, pixelWidth, pixelHeight};
-	bool copied = btrcWinEachPlacedControl(window, copy, &into);
-	ID3D11DeviceContext_Unmap(reader.context, (ID3D11Resource*)frame.staging, 0u);
-	ID3D11Texture2D_Release(frame.staging);
-	return copied;
+	return drawCapturedControls(window, window->handle, pixels, pixelWidth, pixelHeight,
+		&reader.tried, reader.direct3d != NULL, E_FAIL, HRESULT_FROM_WIN32(ERROR_TIMEOUT));
 }

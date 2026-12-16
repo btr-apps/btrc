@@ -1,0 +1,94 @@
+//! Use the same Unicode conversion, quoting and environment ordering as
+//! foreground and piped processes.
+
+@noThrow void* calloc(size_t count, size_t bytes);
+@noThrow void* malloc(size_t bytes);
+@noThrow void free(void* memory);
+@noThrow int wos_widen(const char* text, unsigned short** output);
+@noThrow int wos_quote(char** arguments, size_t count, unsigned short* output, size_t capacity, size_t* required, size_t limit);
+@noThrow int detachedArgumentError(int memory);
+@noThrow int detachedFail(int stage, int error);
+@noThrow int detachedStreamError();
+@noThrow int detachedNoMemory();
+@noThrow bool detachedJobDenied(int error);
+@noThrow unsigned short* GetEnvironmentStringsW();
+@noThrow int FreeEnvironmentStringsW(unsigned short* inherited);
+@noThrow int detachedBuildEnvironment(unsigned short* inherited, struct DetachedLaunch* launch);
+@noThrow int detachedCheckDirectory(const unsigned short* directory);
+@noThrow size_t detachedAttributeBytes();
+@noThrow bool detachedInitialize(void* attributes, size_t bytes);
+@noThrow bool detachedAttach(void* attributes, uintptr_t* streams, size_t count);
+@noThrow void detachedDelete(void* attributes);
+@noThrow bool detachedCreate(struct DetachedLaunch* launch, void* attributes, bool breakaway, int* pid);
+
+@noThrow
+bool detachedTrim(char* message, size_t length) {
+	Span<char> text = Span(message, length);
+	size_t end = text.length;
+	while (end > (size_t)0) {
+		char last = text.getOr(end - (size_t)1, (char)0);
+		if (last != '\n' && last != '\r' && last != '.') { break; }
+		end--;
+	}
+	if (end < text.length) { text.trySet(end, (char)0); }
+	return end != (size_t)0;
+}
+
+@noThrow
+int detachedPrepare(struct DetachedLaunch* launch) {
+	size_t units = 0;
+	if (wos_widen(launch->path, &launch->image) != 0 ||
+		(*launch->directory != 0 && wos_widen(launch->directory, &launch->workingDirectory) != 0) ||
+		wos_quote(launch->arguments, launch->argumentCount, null, (size_t)0, &units, (size_t)32767) != 0) {
+		return detachedArgumentError(0);
+	}
+	launch->command = (unsigned short*)calloc(units, sizeof(unsigned short));
+	if (launch->command == null) { return detachedArgumentError(1); }
+	if (wos_quote(launch->arguments, launch->argumentCount, launch->command, units, &units, (size_t)32767) != 0) {
+		return detachedArgumentError(0);
+	}
+	unsigned short* inherited = GetEnvironmentStringsW();
+	if (inherited == null) { return detachedFail(DETACHED_ARGUMENTS, detachedStreamError()); }
+	int reason = detachedBuildEnvironment(inherited, launch);
+	FreeEnvironmentStringsW(inherited);
+	if (reason != 0) { return detachedArgumentError(reason < 0 ? 1 : 0); }
+	if (launch->workingDirectory != null) {
+		int error = detachedCheckDirectory(launch->workingDirectory);
+		if (error != 0) { return detachedFail(DETACHED_DIRECTORY, error); }
+	}
+	return 1;
+}
+
+// The allow-list remains live until the attribute list is deleted. A
+// shared log file contributes exactly one inheritable handle.
+@noThrow
+int detachedStart(struct DetachedLaunch* launch) {
+	uintptr_t streams[3];
+	streams[0] = launch->input;
+	streams[1] = launch->output;
+	streams[2] = launch->error;
+	size_t count = launch->error == launch->output ? (size_t)2 : (size_t)3;
+	size_t bytes = detachedAttributeBytes();
+	void* attributes = malloc(bytes);
+	if (attributes == null) { return detachedFail(DETACHED_START, detachedNoMemory()); }
+	if (!detachedInitialize(attributes, bytes)) {
+		int error = detachedStreamError();
+		free(attributes);
+		return detachedFail(DETACHED_START, error);
+	}
+	int pid = 0;
+	if (!detachedAttach(attributes, streams, count)) {
+		detachedFail(DETACHED_START, detachedStreamError());
+	} else {
+		// Leave the parent's job when allowed so its close cannot kill
+		// the program. Only an access denial permits a retry inside it.
+		bool started = detachedCreate(launch, attributes, true, &pid);
+		if (!started && detachedJobDenied(detachedStreamError())) {
+			started = detachedCreate(launch, attributes, false, &pid);
+		}
+		if (!started) { detachedFail(DETACHED_EXECUTE, detachedStreamError()); }
+	}
+	detachedDelete(attributes);
+	free(attributes);
+	return pid;
+}

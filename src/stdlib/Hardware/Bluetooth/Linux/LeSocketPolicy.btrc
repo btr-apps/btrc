@@ -1,0 +1,138 @@
+//! Linux exposes LE credit-based channels as sequenced packets. A narrow
+//! caller read must keep the rest of that SDU for the next stream read.
+struct LeSocket {
+	int fd;
+	unsigned char* packet;
+	int offset;
+	int length;
+};
+
+@noThrow void* calloc(size_t count, size_t bytes);
+@noThrow void* malloc(size_t bytes);
+@noThrow void free(void* memory);
+@noThrow void* memcpy(void* dest, const void* source, size_t bytes);
+@noThrow int strncmp(const char* text, const char* prefix, size_t bytes);
+@noThrow bool btParseAddress(const char* text, unsigned char* address);
+@noThrow void btFormatAddress(const unsigned char* address, char* text);
+@noThrow int close(int fd);
+@noThrow int leWait(int fd, bool writing, int timeout);
+@noThrow int leReceive(int fd, unsigned char* data, int length);
+@noThrow int leSend(int fd, const unsigned char* data, int length);
+@noThrow int btrcL2CAPSocket();
+@noThrow int btrcL2CAPError(int fd);
+@noThrow bool leBind(int fd, int security);
+@noThrow int leConnectPeer(int fd, const unsigned char* address, int kind, int psm);
+@noThrow int lePublish(int fd, int backlog);
+@noThrow int leAcceptPeer(int fd);
+@noThrow int leGetPeer(int fd, unsigned char* address);
+@noThrow int leMtu(int fd);
+
+@noThrow
+struct LeSocket* leAdopt(int fd) {
+	if (fd < 0) { return null; }
+	struct LeSocket* stream = (struct LeSocket*)calloc((size_t)1, sizeof(struct LeSocket));
+	if (stream == null) { close(fd); return null; }
+	stream->fd = fd;
+	return stream;
+}
+
+@noThrow
+void leClose(struct LeSocket* stream) {
+	close(stream->fd);
+	free(stream->packet);
+	free(stream);
+}
+
+@noThrow
+int leBound(bool encrypted) {
+	int fd = btrcL2CAPSocket();
+	if (fd >= 0 && !leBind(fd, encrypted ? 2 : 1)) { close(fd); return -1; }
+	return fd;
+}
+
+@noThrow
+bool leAvailable() {
+	int fd = leBound(false);
+	if (fd < 0) { return false; }
+	close(fd);
+	return true;
+}
+
+@noThrow
+int leConnect(const char* peer, int psm, bool encrypted, int timeout) {
+	if (peer == null) { return -1; }
+	int kind = 1;
+	if (strncmp(peer, "random/", (size_t)7) == 0) { kind = 2; }
+	else if (strncmp(peer, "public/", (size_t)7) != 0) { return -1; }
+	unsigned char address[6];
+	if (!btParseAddress(peer + 7, address)) { return -1; }
+	int fd = leBound(encrypted);
+	if (fd < 0) { return -1; }
+	int status = leConnectPeer(fd, address, kind, psm);
+	if (status < 0 || (status > 0 && (leWait(fd, true, timeout) <= 0 || btrcL2CAPError(fd) != 0))) {
+		close(fd);
+		return -1;
+	}
+	return fd;
+}
+
+@noThrow
+int leListen(bool encrypted, int* assigned) {
+	int fd = leBound(encrypted);
+	if (fd < 0) { return -1; }
+	int psm = lePublish(fd, 4);
+	if (psm < 0) { close(fd); return -1; }
+	*assigned = psm;
+	return fd;
+}
+
+@noThrow
+int leAccept(struct LeSocket* listener, int timeout) {
+	if (leWait(listener->fd, false, timeout) <= 0) { return -1; }
+	return leAcceptPeer(listener->fd);
+}
+
+@noThrow
+char* lePeer(struct LeSocket* stream) {
+	unsigned char address[6];
+	int kind = leGetPeer(stream->fd, address);
+	if (kind < 0) { return null; }
+	char* name = (char*)malloc((size_t)25);
+	if (name != null) {
+		if (kind == 2) { memcpy(name, "random/", (size_t)7); }
+		else { memcpy(name, "public/", (size_t)7); }
+		btFormatAddress(address, name + 7);
+	}
+	return name;
+}
+
+@noThrow
+int leRead(struct LeSocket* stream, unsigned char* data, int capacity, int timeout) {
+	if (capacity < 0) { return -2; }
+	if (stream->offset == stream->length) {
+		int ready = leWait(stream->fd, false, timeout);
+		if (ready <= 0) { return ready == 0 ? -1 : -2; }
+		if (stream->packet == null) {
+			stream->packet = (unsigned char*)malloc((size_t)65535);
+			if (stream->packet == null) { return -2; }
+		}
+		int length = leReceive(stream->fd, stream->packet, 65535);
+		if (length <= 0) { return length; }
+		stream->length = length;
+		stream->offset = 0;
+	}
+	int count = stream->length - stream->offset;
+	if (count > capacity) { count = capacity; }
+	if (count > 0) { memcpy(data, stream->packet + stream->offset, (size_t)count); }
+	stream->offset += count;
+	return count;
+}
+
+@noThrow
+int leWrite(struct LeSocket* stream, const unsigned char* data, int length, int timeout) {
+	if (length < 0) { return -2; }
+	int ready = leWait(stream->fd, true, timeout);
+	if (ready <= 0) { return ready == 0 ? -1 : -2; }
+	int mtu = leMtu(stream->fd);
+	return leSend(stream->fd, data, mtu > 0 && length > mtu ? mtu : length);
+}

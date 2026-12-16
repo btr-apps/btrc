@@ -2,6 +2,7 @@
  * macOS, Windows, iOS and iPadOS, Android and the browser. */
 
 import Library.Core.Text.Strings;
+import Library.System.Power.PowerEventData;
 
 class NativeWakeLockState {
 	public BtrcWakeLock* lock;
@@ -49,13 +50,12 @@ class PowerProvider {
 		return NativePowerMonitorState(monitor);
 	}
 
-	/* The oldest queued event as kind + 256 * (batteryPercent + 1), or -1 when none is waiting. */
-	class int nextEvent(NativePowerMonitorState state) {
-		if (state.monitor == NULL) { return -1; }
-		int kind = 0;
-		int batteryPercent = -1;
-		if (btrcPowerMonitorNext(state.monitor, &kind, &batteryPercent) == 0) { return -1; }
-		return kind + 256 * (batteryPercent + 1);
+	class struct NativePowerEvent nextEvent(NativePowerMonitorState state) {
+		struct NativePowerEvent event = {};
+		if (state.monitor != NULL) {
+			event.available = btrcPowerMonitorNext(state.monitor, &event.kind, &event.batteryPercent) != 0;
+		}
+		return event;
 	}
 
 	class void stopMonitor(NativePowerMonitorState state) {

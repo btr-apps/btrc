@@ -1,0 +1,111 @@
+/* Check source spellings before aspect, state and DSP lowering introduce
+ * compiler-owned storage or rewrite a callable's body. */
+
+import ../frontend/Models.btrc;
+import ../frontend/SourceIo.btrc;
+import ../generated/ast/Node.btrc;
+import ../syntax/Identity.btrc;
+import ./HostedAbi.btrc;
+import ./Models.btrc;
+import ./Types.btrc;
+
+class UnsafeSource {
+	private Analyzed analyzed;
+	private HostedAbiRepository hostedAbi;
+	private string sdkDirectory;
+	private int stdlibLineCount;
+	private Vector<FeLine> userLines;
+	private FeSourcePathPolicy? paths = null;
+
+	public UnsafeSource(Analyzed analyzed, HostedAbiRepository hostedAbi, string sdkDirectory, int stdlibLineCount, Vector<FeLine> userLines) {
+		self.analyzed = analyzed;
+		self.hostedAbi = hostedAbi;
+		self.sdkDirectory = sdkDirectory;
+		self.stdlibLineCount = stdlibLineCount;
+		self.userLines = userLines;
+	}
+
+	private bool inStandardLibrary(Node owner) {
+		if (self.hostedAbi.compilerStdlibNode(owner)) { return true; }
+		if (owner.line <= 0) { return false; }
+		if (owner.line <= self.stdlibLineCount) { return true; }
+		/* The hosted marker deliberately excludes the entry file. A direct
+		 * compile of an SDK module must still enforce the library rule. */
+		int index = owner.line - self.stdlibLineCount - 1;
+		if (self.sdkDirectory.isEmpty() || index >= self.userLines.length) { return false; }
+		string file = self.userLines.get(index).sourceFile;
+		if (file.isEmpty()) { return false; }
+		FeSourcePathPolicy? paths = self.paths;
+		if (paths == null) { paths = FeSourcePathPolicy(); self.paths = paths; }
+		return FeSourcePathPolicy.rootOwns(paths.identity(file), paths.identity(self.sdkDirectory));
+	}
+
+	private class bool allowedTarget(Node owner, Node target) {
+		if (target.bodyNode == null) { return false; }
+		if (target.kind == NK_FUNCTION_DECL) { return true; }
+		if (target.kind != NK_METHOD_DECL || target.isAbstract || target.isConstructor || owner.isAspect) { return false; }
+		/* These methods can run without an explicit call at the use site. */
+		string name = target.name;
+		if (name == "toString" || (name.startsWith("__") && name.endsWith("__"))) { return false; }
+		int suffix = name.indexOf("__");
+		if (suffix >= 0) { name = name.substring(0, suffix); }
+		return name != "op_neg" && name != "op_add" && name != "op_sub" && name != "op_mul" && name != "op_div";
+	}
+
+	private bool checkDecorators(Node owner, Node target) {
+		bool marked = false;
+		for dec in target.decorators() {
+			if (dec.name != "unsafe") { continue; }
+			if (self.inStandardLibrary(owner)) { FeDiagnosticSources.fail("@unsafe is forbidden in the standard library", dec.line, dec.col); }
+			if (!UnsafeSource.allowedTarget(owner, target)) {
+				FeDiagnosticSources.fail("@unsafe applies only to functions and methods", dec.line, dec.col);
+			}
+			if (dec.args().length != 0) { FeDiagnosticSources.fail("@unsafe takes no arguments", dec.line, dec.col); }
+			if (marked) { FeDiagnosticSources.fail("Duplicate @unsafe annotation", dec.line, dec.col); }
+			marked = true;
+		}
+		return marked;
+	}
+
+	private bool rawSpelling(Node typeExpr, Node owner, Node? method) {
+		/* The parser also uses one pointer level to represent T?. */
+		if (typeExpr.pointerDepth > (typeExpr.isNullable ? 1 : 0) || typeExpr.arrayPointerDepth > 0) { return true; }
+		if (!self.analyzed.typedefTable.has(typeExpr.base) || owner.genericParams().contains(typeExpr.base) ||
+			(method != null && method.genericParams().contains(typeExpr.base))) { return false; }
+		Node? resolved = SemanticTypeSystem.resolveOuterTypedefType(typeExpr, self.analyzed.typedefTable);
+		return SemanticTypeSystem.rawPointerValue(resolved, self.analyzed);
+	}
+
+	public void validate(Node program) {
+		Vector<Node> pending = [];
+		for owner in program.declarations() {
+			if (self.analyzed.bindingOwner(owner)) { continue; }
+			if (owner.name == "unsafe" && (owner.kind == NK_ANNOTATION_DECL || (owner.kind == NK_CLASS_DECL && owner.isAspect))) {
+				FeDiagnosticSources.fail("Cannot redeclare built-in annotation @unsafe", owner.line, owner.col);
+			}
+			/* Each scope lasts until the worklist returns to its sibling.
+			 * Escaping lambdas never inherit an enclosing permission. */
+			int rawScope = -1;
+			int lambdaScope = -1;
+			int methodScope = -1;
+			Node? method = null;
+			pending.push(owner);
+			while (pending.length > 0) {
+				Node node = pending.pop();
+				if (pending.length < rawScope) { rawScope = -1; }
+				if (pending.length < lambdaScope) { lambdaScope = -1; }
+				if (pending.length < methodScope) { methodScope = -1; method = null; }
+				if (node.kind == NK_METHOD_DECL) { methodScope = pending.length; method = node; }
+				if (node.decoratorsStorage != null && self.checkDecorators(owner, node)) { rawScope = pending.length; }
+				if (node.kind == NK_LAMBDA_EXPR && lambdaScope < 0) { lambdaScope = pending.length; }
+				if (rawScope < 0 || lambdaScope >= 0) {
+					if ((node.kind == NK_TYPE_EXPR && self.rawSpelling(node, owner, method)) ||
+						(node.kind == NK_UNARY_EXPR && (node.op == "*" || node.op == "&"))) {
+						FeDiagnosticSources.fail("Raw pointer use requires @unsafe", node.line, node.col);
+					}
+				}
+				AstStructure.pushChildrenInReverse(node, pending);
+			}
+		}
+	}
+}

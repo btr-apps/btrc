@@ -106,25 +106,19 @@ class Sidechains {
 		return ((long long)high << 32) | (long long)low;
 	}
 
-	@realtime
-	private class float* samples(struct SidechainBusView bus, int lane) {
-		if (lane < 0 || lane >= bus._lanes) { return null; }
-		float* data = (float*)OwnedBuffers.borrow(&bus._samples, sizeof(float));
-		return data == null ? null : data + (size_t)lane * (size_t)bus._stride;
-	}
-
 	/// Publish a complete interleaved stereo slice. Duplicate or older
 	/// sequences are rejected before any sample can be overwritten.
 	@realtime
 	class bool publish(struct SidechainBusView bus, int lane, long long sequence, Span<float> stereo) {
 		if (sequence <= 0 || !stereo.isValid() || stereo.length == 0 || stereo.length > (size_t)bus._stride || (stereo.length & (size_t)1) != 0) { return false; }
-		float* target = Sidechains.samples(bus, lane);
-		if (target == null) { return false; }
+		if (lane < 0 || lane >= bus._lanes || bus._stride <= 0) { return false; }
+		var data = OwnedBuffer<float>.span(&bus._samples);
+		var target = data.sliceOrEmpty((size_t)lane * (size_t)bus._stride, stereo.length);
+		if (target.length != stereo.length) { return false; }
 		int base = lane * 3;
 		if (sequence <= Sidechains.published(bus, base)) { return false; }
-		int count = (int)stereo.length;
-		for (int i = 0; i < count; i++) { target[i] = RealtimeSamples.at(stereo, i); }
-		RealtimeControls.store(bus._stamps, base + 2, count);
+		if (!target.copyFrom(stereo)) { return false; }
+		RealtimeControls.store(bus._stamps, base + 2, (int)stereo.length);
 		RealtimeControls.storeRelease(bus._stamps, base, (int)(uint)sequence);
 		RealtimeControls.storeRelease(bus._stamps, base + 1, (int)(sequence >> 32));
 		return true;
@@ -153,22 +147,23 @@ class Sidechains {
 		var state = Sidechains.borrow(delay);
 		if (state == null) { return false; }
 		int count = (int)stereo.length;
-		float* source = null;
 		if (sequence > 0 && lane >= 0 && lane < bus._lanes && count <= bus._stride && first <= ((bus._stride - count) >> 1)) {
 			int base = lane * 3;
 			if (Sidechains.published(bus, base) == sequence) {
 				int available = RealtimeControls.load(bus._stamps, base + 2);
 				if (exact ? available == count : available >= 2 * first + count) {
-					source = Sidechains.samples(bus, lane);
+					var data = OwnedBuffer<float>.constSpan(&bus._samples);
+					size_t offset = (size_t)lane * (size_t)bus._stride + (size_t)first * (size_t)2;
+					var source = data.sliceOrEmpty(offset, stereo.length);
+					if (source.length == stereo.length) {
+						Sidechains.delaySlice(state, source, stereo, false);
+						return true;
+					}
 				}
 			}
 		}
-		if (source == null) {
-			Sidechains.delaySlice(state, stereo, stereo, true);
-			return false;
-		}
-		Sidechains.delaySlice(state, Span(source + first * 2, (size_t)count), stereo, false);
-		return true;
+		Sidechains.delaySlice(state, stereo, stereo, true);
+		return false;
 	}
 
 	/// Align one mixer path by its exact prepared delay. Input and output
@@ -184,14 +179,14 @@ class Sidechains {
 	}
 
 	@realtime
-	private class void delaySlice(struct SidechainDelayState* state, Span<float> input, Span<float> stereo, bool silence) {
+	private class void delaySlice(struct SidechainDelayState* state, Span<const float> input, Span<float> stereo, bool silence) {
 		int count = (int)stereo.length;
-		int size = RealtimeSamples.frames(state->ring);
-		float* ring = state->ring._values;
+		var ring = RealtimeSamples.span(state->ring);
+		int size = (int)ring.length;
 		int cursor = state->cursor;
 		int written = state->written;
 		for (int i = 0; i < count; i++) {
-			float sample = silence ? 0.0f : RealtimeSamples.at(input, i);
+			float sample = silence ? 0.0f : input[i];
 			float output = sample;
 			if (size > 0) {
 				output = written < size ? 0.0f : ring[cursor];
@@ -200,7 +195,7 @@ class Sidechains {
 				if (cursor == size) { cursor = 0; }
 				if (written < size) { written++; }
 			}
-			stereo.trySet((size_t)i, output);
+			stereo[i] = output;
 		}
 		state->cursor = cursor;
 		state->written = written;

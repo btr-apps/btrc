@@ -113,6 +113,7 @@ class JPEGWriter implements IImageRowWriter {
 	// A restart interval counts blocks across all bands. Rows are padded
 	// by replicating the final sample only at the bottom of the image.
 	private void stripe(Image image, int y, int limit) {
+		var pixels = image.asConstSpan();
 		int planes = self._grayscale ? 1 : 3;
 		for (int x = 0; x < image.width; x += 8) {
 			if (self.restartInterval > 0 && self._written == self.restartInterval) {
@@ -129,9 +130,9 @@ class JPEGWriter implements IImageRowWriter {
 					var sx = x + i % 8;
 					var sy = y + i / 8;
 					var offset = ((sy < limit ? sy : limit - 1) * image.width + (sx < image.width ? sx : image.width - 1)) * 4;
-					double r = image.data[offset];
-					double g = image.data[offset + 1];
-					double b = image.data[offset + 2];
+					double r = pixels[offset];
+					double g = pixels[offset + 1];
+					double b = pixels[offset + 2];
 					double sample = self._grayscale ? r - 128.0 : plane == 0 ? 0.299*r + 0.587*g + 0.114*b - 128.0 : plane == 1 ? -0.168736*r - 0.331264*g + 0.5*b : 0.5*r - 0.418688*g - 0.081312*b;
 					self.transform.block.set(i, sample);
 				}

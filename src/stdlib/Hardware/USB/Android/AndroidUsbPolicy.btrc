@@ -1,0 +1,24 @@
+//! UsbDeviceConnection has one length for the Java array and one count for
+//! the completed transfer. Publish only the returned input prefix.
+@noThrow void* usbBytes(void* env, int length);
+@noThrow bool usbCopyOut(void* env, void* buffer, const unsigned char* data, int length);
+@noThrow bool usbCopyIn(void* env, void* buffer, unsigned char* data, int count);
+@noThrow int usbDeviceRequest(void* env, void* device, int type, int request, int value, int index, void* buffer, int timeout);
+@noThrow int usbEndpointRequest(void* env, void* device, int endpoint, void* buffer, int timeout);
+@noThrow bool usbException(void* env);
+@noThrow int usbFailure();
+
+@noThrow
+int usbExchange(void* env, void* device, bool control, int type, int request, int value, int index,
+	unsigned char* data, int length, int timeout) {
+	if (length < 0 || (length > 0 && data == null)) { return usbFailure(); }
+	void* buffer = usbBytes(env, length);
+	if (buffer == null) { return usbFailure(); }
+	bool input = (type & 128) != 0;
+	if (!input && length > 0 && !usbCopyOut(env, buffer, data, length)) { return usbFailure(); }
+	int count = control ? usbDeviceRequest(env, device, type, request, value, index, buffer, timeout)
+		: usbEndpointRequest(env, device, type, buffer, timeout);
+	if (usbException(env) || count > length || count == -1) { return usbFailure(); }
+	if (input && count > 0 && !usbCopyIn(env, buffer, data, count)) { return usbFailure(); }
+	return count;
+}

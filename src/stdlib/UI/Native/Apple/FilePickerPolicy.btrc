@@ -1,0 +1,44 @@
+//! Translate the picker contract for NSOpenPanel, NSSavePanel and
+//! UIDocumentPicker. Only the desktop panels accept mixed or save requests.
+
+@noThrow void appleAddExtension(void* types, void* seen, const char* text, size_t length);
+
+struct ApplePickerMode {
+	bool supported;
+	bool files;
+	bool folders;
+	bool multiple;
+	bool save;
+};
+
+@noThrow
+struct ApplePickerMode applePickerMode(int mode, bool desktop) {
+	struct ApplePickerMode options = {};
+	options.supported = mode >= 1 && mode <= (desktop ? 6 : 4);
+	options.files = mode == 1 || mode == 2 || mode == 5;
+	options.folders = mode == 3 || mode == 4 || mode == 5;
+	options.multiple = mode == 2 || mode == 4 || mode == 5;
+	options.save = mode == 6;
+	return options;
+}
+
+// Each filter line has a label, a tab, then comma-separated extensions.
+// The host folds case with NSString and resolves each distinct UTType.
+@noThrow
+void appleExtensions(void* types, void* seen, const char* cursor) {
+	if (cursor == null) { return; }
+	while (*cursor != 0) {
+		while (*cursor != 0 && *cursor != '\n' && *cursor != '\t') { cursor++; }
+		if (*cursor == '\t') {
+			cursor++;
+			while (*cursor != 0 && *cursor != '\n') {
+				size_t length = (size_t)0;
+				while (cursor[length] != 0 && cursor[length] != '\n' && cursor[length] != ',') { length++; }
+				if (length != (size_t)0) { appleAddExtension(types, seen, cursor, length); }
+				cursor = cursor + length;
+				if (*cursor == ',') { cursor++; }
+			}
+		}
+		if (*cursor == '\n') { cursor++; }
+	}
+}

@@ -128,17 +128,27 @@ class PcmPagePins {
 	@realtime
 	class void changed(struct PcmPageView view) { view._cells[PCM_REVISION].fetchAdd(1u, MemoryOrder.RELEASE); }
 
+	// Each configured lane owns exactly one ring. The lane pin protects its
+	// extent. Read a row only after entering its corresponding slot pin.
+	@realtime
+	class Span<struct PcmPageSlot> slots(struct PcmPageView view, struct PcmPageLane* lane) {
+		return Span(lane->slots, lane->slots == null ? (size_t)0 : (size_t)view._ring);
+	}
+
 	// The caller owns a view pin. Keep the returned slot pinned until
 	// after the last sample read. Loop seams can alias the direct slot.
 	@realtime
 	class int find(struct PcmPageView view, struct PcmPageLane* lane, long long page) {
-		if (lane->slots == null || page < 0LL) { return -1; }
-		int ring = view._ring;
+		if (page < 0LL) { return -1; }
+		Span<const struct PcmPageSlot> slots = PcmPagePins.slots(view, lane);
+		int ring = (int)slots.length;
+		if (ring == 0) { return -1; }
 		int direct = (int)((uint)page & (uint)(ring - 1));
 		for (int probe = 0; probe < ring; probe++) {
 			int i = (direct + probe) & (ring - 1);
 			if (!PcmPagePins.enter(&lane->pins[i])) { continue; }
-			if (lane->slots[i].status != PCM_PAGE_EMPTY && lane->slots[i].number == page) { return i; }
+			var slot = slots[(size_t)i];
+			if (slot.status != PCM_PAGE_EMPTY && slot.number == page) { return i; }
 			PcmPagePins.leave(&lane->pins[i]);
 		}
 		return -1;
@@ -235,7 +245,8 @@ class PcmPages {
 		struct PcmPageLane* track = &view._lanes[lane];
 		int slot = PcmPagePins.find(view, track, frame >> view._shift);
 		if (slot < 0) { return 0; }
-		PcmPageResult status = track->slots[slot].status;
+		Span<const struct PcmPageSlot> pages = PcmPagePins.slots(view, track);
+		PcmPageResult status = pages[(size_t)slot].status;
 		PcmPagePins.leave(&track->pins[slot]);
 		if (status != PCM_PAGE_DATA && status != PCM_PAGE_SILENT) { return 0; }
 		return view._frames - (int)(frame & (long long)(view._frames - 1));
@@ -248,26 +259,34 @@ class PcmPages {
 		if ((unsigned long long)index + (unsigned long long)frames > ((unsigned long long)stereo.length >> 1) || frame > 9223372036854775807LL - (long long)(frames - 1)) { return false; }
 		struct PcmPageLane* track = &view._lanes[lane];
 		int copied = 0;
-		int ring = view._ring;
+		Span<const struct PcmPageSlot> pages = PcmPagePins.slots(view, track);
+		int ring = (int)pages.length;
 		for (int p = 0; p < ring; p++) {
 			long long source = frame + (long long)copied;
 			int slot = PcmPagePins.find(view, track, source >> view._shift);
 			if (slot < 0) { return false; }
-			struct PcmPageSlot* page = &track->slots[slot];
-			bool data = page->status == PCM_PAGE_DATA;
-			if (!data && page->status != PCM_PAGE_SILENT) {
+			var page = pages[(size_t)slot];
+			bool data = page.status == PCM_PAGE_DATA;
+			if (!data && page.status != PCM_PAGE_SILENT) {
 				PcmPagePins.leave(&track->pins[slot]);
 				return false;
 			}
 			int offset = (int)(source & (long long)(view._frames - 1));
 			int take = view._frames - offset;
 			if (take > frames - copied) { take = frames - copied; }
-			int samples = take * 2;
+			size_t samples = (size_t)take * (size_t)2;
 			size_t start = ((size_t)index + (size_t)copied) * (size_t)2;
-			for (int i = 0; i < samples; i++) {
-				stereo.trySet(start + (size_t)i, data ? page->samples[offset * 2 + i] : 0.0f);
+			Span<float> target = stereo.sliceOrEmpty(start, samples);
+			bool complete = target.length == samples;
+			if (complete && data) {
+				Span<const float> pageSamples = Span(page.samples, (size_t)view._frames * (size_t)2);
+				Span<const float> input = pageSamples.sliceOrEmpty((size_t)offset * (size_t)2, samples);
+				complete = input.length == samples && target.copyFrom(input);
+			} else if (complete) {
+				target.fill(0.0f);
 			}
 			PcmPagePins.leave(&track->pins[slot]);
+			if (!complete) { return false; }
 			copied += take;
 			if (copied == frames) { return true; }
 		}
@@ -299,12 +318,13 @@ class PcmPages {
 			struct PcmPageLane* track = &view._lanes[n];
 			if (track->count < track->segments && track->installed < track->count) { ready = 0; }
 			uint stamp = view._cells[PCM_STAMPS + n].load(MemoryOrder.ACQUIRE);
+			Span<const struct PcmPageSlot> pages = PcmPagePins.slots(view, track);
 			for (int i = 0; i < ready; i++) {
-				long long page = -1LL;
-				wanted.tryGet((size_t)i, &page);
+				long long page = wanted[(size_t)i];
 				int slot = PcmPagePins.find(view, track, page);
 				if (slot < 0) { ready = i; break; }
-				bool stale = track->slots[slot].status == PCM_PAGE_MISSING && track->slots[slot].stream != stamp;
+				var row = pages[(size_t)slot];
+				bool stale = row.status == PCM_PAGE_MISSING && row.stream != stamp;
 				PcmPagePins.leave(&track->pins[slot]);
 				if (stale) { ready = i; break; }
 			}
@@ -461,10 +481,12 @@ class PcmLaneStorage {
 		self._pins = new AtomicBuffer<uint>((size_t)pages);
 		if (!self._pins.opened()) { throw "Cannot allocate PCM reader counters"; }
 		var pins = self._pins.borrow();
+		Span<struct PcmPageSlot> slots = self._ring.asSpan();
 		for (int i = 0; i < pages; i++) {
 			pins[i].init(0u);
-			var slot = self._ring.state(i);
-			slot->samples = self._ring.plane(i);
+			struct PcmPageSlot slot = {};
+			slot.samples = self._ring.plane(i);
+			slots[(size_t)i] = slot;
 		}
 	}
 
@@ -502,11 +524,8 @@ class PcmLanePlan {
 			self._valid = false;
 			return false;
 		}
-		var key = table.state(self._used);
-		if (key == null) { self._valid = false; return false; }
-		key->segment = segment;
-		key->hi = hi;
-		key->lo = lo;
+		struct PcmPageKey key = {hi, lo, segment};
+		if (!table.asSpan().trySet((size_t)self._used, key)) { self._valid = false; return false; }
 		self._last = segment;
 		self._used++;
 		return true;
@@ -568,8 +587,8 @@ class PcmPageTurn {
 		int count = (int)wanted.length;
 		bool same = incremental && self.revision == revision && self.count == count;
 		for (int i = 0; i < count; i++) {
-			long long number = -1LL;
-			if (!wanted.tryGet((size_t)i, &number) || number < 0LL) {
+			long long number = wanted.getOr((size_t)i, -1LL);
+			if (number < 0LL) {
 				self.revision = -1LL;
 				return false;
 			}
@@ -794,26 +813,31 @@ class PcmPageCache {
 		long long segment = page >> self._segmentPagesShift;
 		struct PcmPageKey missing = {};
 		if (segment < 0LL || segment >= (long long)lane->segments) { return missing; }
-		if (lane->segments == lane->count) { return lane->keys[(int)segment]; }
+		Span<const struct PcmPageKey> keys = Span(lane->keys, (size_t)lane->count);
+		if (lane->segments == lane->count) { return keys[(size_t)segment]; }
 		int first = 0;
 		int last = lane->installed;
 		while (first < last) {
 			int mid = first + ((last - first) >> 1);
-			if (lane->keys[mid].segment < segment) { first = mid + 1; }
+			if (keys[(size_t)mid].segment < segment) { first = mid + 1; }
 			else { last = mid; }
 		}
-		if (first < lane->installed && lane->keys[first].segment == segment) { return lane->keys[first]; }
+		if (first < lane->installed && keys[(size_t)first].segment == segment) { return keys[(size_t)first]; }
 		return lane->gap;
 	}
 
 	// A rebuild can insert or remove keys anywhere. Compare only the
 	// resident pages once per publication, never the whole timeline.
 	private void revalidate(struct PcmPageLane* lane) {
-		for (int i = 0; i < self._view._ring; i++) {
-			struct PcmPageSlot* slot = &lane->slots[i];
-			if (slot->status == PCM_PAGE_EMPTY) { continue; }
-			var key = self.lookup(lane, slot->number);
-			if (key.hi != slot->key.hi || key.lo != slot->key.lo) { slot->status = PCM_PAGE_EMPTY; }
+		Span<struct PcmPageSlot> pages = PcmPagePins.slots(self._view, lane);
+		for (size_t i = 0; i < pages.length; i++) {
+			var slot = pages[i];
+			if (slot.status == PCM_PAGE_EMPTY) { continue; }
+			var key = self.lookup(lane, slot.number);
+			if (key.hi != slot.key.hi || key.lo != slot.key.lo) {
+				slot.status = PCM_PAGE_EMPTY;
+				pages[i] = slot;
+			}
 		}
 	}
 
@@ -866,13 +890,12 @@ class PcmPageCache {
 			if (segment >= track->segments || track->keys == null) { return false; }
 			bool sparse = track->count < track->segments;
 			int index = sparse ? track->installed : segment;
-			if (sparse && (index >= track->count || (index > 0 && track->keys[index - 1].segment >= segment))) { return false; }
-			struct PcmPageKey* key = &track->keys[index];
-			if (!sparse && key->hi == hi && key->lo == lo) { return true; }
+			Span<struct PcmPageKey> keys = Span(track->keys, (size_t)track->count);
+			if ((size_t)index >= keys.length || (sparse && index > 0 && keys[(size_t)(index - 1)].segment >= segment)) { return false; }
+			if (!sparse && keys[(size_t)index].hi == hi && keys[(size_t)index].lo == lo) { return true; }
 			self.cancelLane(lane);
-			key->segment = segment;
-			key->hi = hi;
-			key->lo = lo;
+			struct PcmPageKey key = {hi, lo, segment};
+			keys[(size_t)index] = key;
 			if (sparse) { track->installed++; }
 			self._keysChanged = true;
 			return true;
@@ -882,29 +905,27 @@ class PcmPageCache {
 	// A second scheduler turn may be publishing another page of the same
 	// lane. Inspect a slot only under its own pin. Keep every other page
 	// in the requested window, including colliding pages at a loop seam.
-	private bool replaceable(struct PcmPageSlot* slot, long long number, Span<long long> wanted) {
-		if (slot->status == PCM_PAGE_EMPTY || slot->number == number) { return true; }
+	private bool replaceable(struct PcmPageSlot slot, long long number, Span<long long> wanted) {
+		if (slot.status == PCM_PAGE_EMPTY || slot.number == number) { return true; }
 		for (size_t i = 0; i < wanted.length; i++) {
-			long long page = -1LL;
-			wanted.tryGet(i, &page);
-			if (slot->number == page) { return false; }
+			if (slot.number == wanted.getOr(i, -1LL)) { return false; }
 		}
 		return true;
 	}
 
 	private int reserveTarget(struct PcmPageLane* track, long long number, int prior, Span<long long> wanted) {
-		int ring = self._view._ring;
+		Span<const struct PcmPageSlot> pages = PcmPagePins.slots(self._view, track);
+		int ring = (int)pages.length;
 		int direct = prior >= 0 ? prior : (int)((uint)number & (uint)(ring - 1));
 		int limit = prior >= 0 ? 1 : ring;
 		for (int probe = 0; probe < limit; probe++) {
 			int i = (direct + probe) & (ring - 1);
-			struct PcmPageSlot* slot = &track->slots[i];
 			if (!PcmPagePins.enter(&track->pins[i])) { continue; }
-			bool usable = self.replaceable(slot, number, wanted);
+			bool usable = self.replaceable(pages[(size_t)i], number, wanted);
 			PcmPagePins.leave(&track->pins[i]);
 			if (!usable || !PcmPagePins.reserve(&track->pins[i])) { continue; }
 			// Another fill may have finished between the two claims.
-			if (self.replaceable(slot, number, wanted)) { return i; }
+			if (self.replaceable(pages[(size_t)i], number, wanted)) { return i; }
 			PcmPagePins.publish(&track->pins[i]);
 		}
 		return -1;
@@ -923,8 +944,9 @@ class PcmPageCache {
 			stamp = view._cells[PCM_STAMPS + lane].load(MemoryOrder.ACQUIRE);
 			prior = PcmPagePins.find(view, track, number);
 			if (prior >= 0) {
-				struct PcmPageSlot* slot = &track->slots[prior];
-				bool ready = slot->status != PCM_PAGE_MISSING || (stamp == slot->stream && slot->key.hi == 0LL && slot->key.lo == 0LL);
+				Span<const struct PcmPageSlot> pages = PcmPagePins.slots(view, track);
+				var slot = pages[(size_t)prior];
+				bool ready = slot.status != PCM_PAGE_MISSING || (stamp == slot.stream && slot.key.hi == 0LL && slot.key.lo == 0LL);
 				PcmPagePins.leave(&track->pins[prior]);
 				if (ready) { return false; }
 			}
@@ -950,16 +972,22 @@ class PcmPageCache {
 			int index = self.reserveTarget(track, number, prior, wanted);
 			if (index < 0) { return true; }
 			try {
-				struct PcmPageSlot* slot = &track->slots[index];
+				Span<struct PcmPageSlot> pages = PcmPagePins.slots(view, track);
+				var slot = pages[(size_t)index];
 				if (status == PCM_PAGE_DATA) {
-					slot->status = PCM_PAGE_EMPTY;
-					for (int i = 0; i < view._frames * 2; i++) { slot->samples[i] = scratch.get(i); }
+					slot.status = PCM_PAGE_EMPTY;
+					pages[(size_t)index] = slot;
+					Span<float> samples = Span(slot.samples, (size_t)view._frames * (size_t)2);
+					Span<const float> input = Span(scratch);
+					Span<const float> sourcePage = input.sliceOrEmpty((size_t)0, samples.length);
+					if (sourcePage.length != samples.length || !samples.copyFrom(sourcePage)) { return false; }
 				}
 				if (revision != PcmPages.windowRevision(view)) { return false; }
-				slot->number = number;
-				slot->key = key;
-				slot->stream = stamp;
-				slot->status = status;
+				slot.number = number;
+				slot.key = key;
+				slot.stream = stamp;
+				slot.status = status;
+				pages[(size_t)index] = slot;
 				return keyed && status == PCM_PAGE_MISSING;
 			} finally { PcmPagePins.publish(&track->pins[index]); }
 		} finally { PcmPagePins.releaseLane(view, lane); }

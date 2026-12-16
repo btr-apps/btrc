@@ -1,0 +1,625 @@
+//! Button state, symbol coverage, switch and segmented control painting.
+
+enum { LINE, TRIANGLE, RECTANGLE, CIRCLE };
+
+struct BtrcShape {
+    int kind;
+    double x;
+    double y;
+    double a;
+    double b;
+    double c;
+    double d;
+    double stroke;
+};
+
+struct BtrcWaylandSegment {
+    struct BtrcWaylandControlText label;
+    bool hasSymbol;
+    bool enabled;
+};
+
+struct BtrcWaylandButton {
+    struct BtrcWaylandControlText title;
+    double fontSize;
+    double side;
+    bool bold;
+    struct BtrcShape* shapes;
+    size_t count;
+    size_t capacity;
+    bool centered;
+    bool bordered;
+    bool selected;
+    bool transparent;
+    bool isSwitch;
+    bool isSegmented;
+    int role;
+    struct BtrcWaylandSegment* segments;
+    size_t segmentCount;
+    size_t segmentCapacity;
+    int selectedSegment;
+};
+
+@noThrow void* realloc(void* ptr, size_t size);
+@noThrow void* calloc(size_t count, size_t size);
+@noThrow void free(void* ptr);
+@noThrow void* memset(void* dest, int value, size_t size);
+@noThrow double fmax(double x, double y);
+@noThrow double fmin(double x, double y);
+@noThrow double ceil(double x);
+@noThrow double floor(double x);
+@noThrow double fabs(double x);
+@noThrow double hypot(double x, double y);
+@noThrow bool isfinite(double x);
+@noThrow bool btrcWaylandSetControlText(struct BtrcWaylandControlText* text, const char* value);
+@noThrow void btrcWaylandFreeControlText(struct BtrcWaylandControlText* text);
+@noThrow void* btrcWaylandLayoutControlText(struct BtrcWaylandControlText* text, double size, bool bold, double scale, double width, int overflow);
+@noThrow void btrcWaylandPaintTextRun(const struct BtrcWaylandControlCanvas* canvas, void* run, double x, double baseline, const unsigned char* color);
+@noThrow void btrcWaylandPaintPixel(const struct BtrcWaylandControlCanvas* canvas, int x, int y, const unsigned char* color);
+@noThrow double btrcSystemTextAdvance(void* run);
+@noThrow double btrcSystemTextAscent(void* run);
+@noThrow double btrcSystemTextDescent(void* run);
+@noThrow double btrcSystemTextLineHeight(void* run);
+@noThrow void btrcWaylandControlChanged(struct BtrcShimControl* control);
+@noThrow void btrcWaylandControlDamaged(struct BtrcShimControl* control);
+@noThrow struct BtrcShimControl* adoptButton(unsigned int id, struct BtrcWaylandButton* button);
+@noThrow struct BtrcWaylandButton* btrcWaylandButtonState(struct BtrcShimControl* control);
+
+@noThrow
+void freeSegments(struct BtrcWaylandButton* button) {
+    for (size_t i = 0; i < button->segmentCount; i++) {
+        btrcWaylandFreeControlText(&button->segments[i].label);
+    }
+    free(button->segments);
+    button->segments = null;
+    button->segmentCount = 0;
+    button->segmentCapacity = 0;
+    button->selectedSegment = -1;
+}
+
+@noThrow
+void destroy(struct BtrcWaylandButton* button) {
+    btrcWaylandFreeControlText(&button->title);
+    free(button->shapes);
+    freeSegments(button);
+    free(button);
+}
+
+/* The GTK box reserves ten points at each horizontal end, five vertically.
+ * Removing the frame preserves that content allocation. */
+@noThrow
+int measureButton(struct BtrcWaylandButton* button, bool horizontal) {
+    if (button->isSwitch) { return horizontal ? 40 : 24; }
+    if (button->isSegmented) {
+        if (button->segmentCount == (size_t)0) { return horizontal ? 64 : 34; }
+        double totalWidth = 4.0;
+        double maxHeight = 0.0;
+        for (size_t i = 0; i < button->segmentCount; i++) {
+            void* run = btrcWaylandLayoutControlText(&button->segments[i].label, button->fontSize, button->bold, 1, 0,
+                                                                 BTRC_TEXT_UNBOUNDED);
+            double w = run != null ? btrcSystemTextAdvance(run) : 0.0;
+            double h = run != null ? btrcSystemTextLineHeight(run) : 0.0;
+            if (button->segments[i].hasSymbol) { w += 16.0; }
+            totalWidth += fmax(44.0, ceil(w) + 24.0);
+            if (h > maxHeight) { maxHeight = h; }
+        }
+        double natural = horizontal ? totalWidth : fmax(34.0, ceil(maxHeight) + 12.0);
+        return natural < 2147483647 ? (int)natural : 2147483647;
+    }
+    void* run = btrcWaylandLayoutControlText(&button->title, button->fontSize, button->bold, 1, 0,
+                                                         BTRC_TEXT_UNBOUNDED);
+    double width = button->side;
+    double height = button->side;
+    if (run != null) {
+        width += btrcSystemTextAdvance(run) + (button->side > 0 ? 6.0 : 0.0);
+        height = fmax(height, btrcSystemTextLineHeight(run));
+    }
+    double natural = horizontal ? fmax(36, ceil(width) + 20) : fmax(34, ceil(height) + 10);
+    return natural < 2147483647 ? (int)natural : 2147483647;
+}
+
+@noThrow
+double rectangleDistance(double x, double y, double w, double h, double radius) {
+    double r = fmin(radius, fmin(w, h) / 2);
+    double dx = fabs(x - w/2) - (w/2 - r);
+    double dy = fabs(y - h/2) - (h/2 - r);
+    if (dx <= 0 || dy <= 0) { return fmax(dx, dy) - r; }
+    return hypot(dx, dy) - r;
+}
+
+@noThrow
+bool covered(const struct BtrcShape* s, double x, double y) {
+    double dx = x - s->x;
+    double dy = y - s->y;
+    if (s->kind == LINE) {
+        double vx = s->a - s->x;
+        double vy = s->b - s->y;
+        double square = vx*vx + vy*vy;
+        double t = square != 0.0 ? fmax(0, fmin(1, (dx*vx + dy*vy) / square)) : 0;
+        return hypot(dx - t*vx, dy - t*vy) <= s->stroke/2;
+    }
+    if (s->kind == TRIANGLE) {
+        double a = (s->a - s->x)*dy - (s->b - s->y)*dx;
+        double b = (s->c - s->a)*(y - s->b) - (s->d - s->b)*(x - s->a);
+        double c = (s->x - s->c)*(y - s->d) - (s->y - s->d)*(x - s->c);
+        return (a >= 0 && b >= 0 && c >= 0) || (a <= 0 && b <= 0 && c <= 0);
+    }
+    double d = s->kind == CIRCLE ? hypot(dx, dy) - s->a : rectangleDistance(dx, dy, s->a, s->b, s->c);
+    return s->stroke > 0 ? fabs(d) <= s->stroke/2 : d <= 0;
+}
+
+@noThrow
+struct BtrcWaylandRect bounds(const struct BtrcShape* s, double x, double y) {
+    double x0;
+    double y0;
+    double x1;
+    double y1;
+    if (s->kind == RECTANGLE) {
+        x0 = s->x; y0 = s->y; x1 = x0 + s->a; y1 = y0 + s->b;
+    } else if (s->kind == CIRCLE) {
+        x0 = s->x - s->a; x1 = s->x + s->a; y0 = s->y - s->a; y1 = s->y + s->a;
+    } else {
+        x0 = fmin(s->x, s->a); y0 = fmin(s->y, s->b); x1 = fmax(s->x, s->a); y1 = fmax(s->y, s->b);
+        if (s->kind == TRIANGLE) {
+            x0 = fmin(x0, s->c); y0 = fmin(y0, s->d); x1 = fmax(x1, s->c); y1 = fmax(y1, s->d);
+        }
+    }
+    struct BtrcWaylandRect rect = {x+x0-s->stroke/2, y+y0-s->stroke/2, x1-x0+s->stroke, y1-y0+s->stroke};
+    return rect;
+}
+
+@noThrow
+int bound(double value, int size) {
+    return value > 0 ? (value < size ? (int)value : size) : 0;
+}
+
+/* Draw one clipped primitive. Sample its coverage in logical coordinates,
+ * keeping the same radius and stroke width on integer and fractional scales. */
+@noThrow
+void paintShape(const struct BtrcWaylandControlCanvas* canvas, const struct BtrcShape* shape,
+                       struct BtrcWaylandRect area, double originX, double originY, const unsigned char* color) {
+    struct BtrcWaylandRect clip = canvas->clip;
+    struct BtrcWaylandRect extent = bounds(shape, originX, originY);
+    double right = fmin(area.x + area.width, extent.x + extent.width);
+    double bottom = fmin(area.y + area.height, extent.y + extent.height);
+    area.x = fmax(area.x, extent.x);
+    area.y = fmax(area.y, extent.y);
+    area.width = right - area.x;
+    area.height = bottom - area.y;
+    double scale = canvas->scale;
+    int x0 = bound(floor(fmax(area.x, clip.x)*scale), canvas->width);
+    int y0 = bound(floor(fmax(area.y, clip.y)*scale), canvas->height);
+    int x1 = bound(ceil(fmin(area.x+area.width, clip.x+clip.width)*scale), canvas->width);
+    int y1 = bound(ceil(fmin(area.y+area.height, clip.y+clip.height)*scale), canvas->height);
+    for (int y=y0; y<y1; y++) {
+        for (int x=x0; x<x1; x++) {
+            unsigned int count = 0;
+            /* Most pixels of a large button are wholly inside its background or
+             * outside its outline. Only rasterize individual samples at edges. */
+            bool full = x/scale >= area.x && (x+1)/scale <= right && y/scale >= area.y && (y+1)/scale <= bottom;
+            if (full && shape->kind == RECTANGLE) {
+                double distance = rectangleDistance((x+0.5)/scale-originX-shape->x, (y+0.5)/scale-originY-shape->y,
+                                                    shape->a, shape->b, shape->c);
+                if (shape->stroke > 0) { distance = fabs(distance) - shape->stroke/2; }
+                if (distance >= 0.71/scale) { continue; }
+                if (distance <= -0.71/scale) {
+                    btrcWaylandPaintPixel(canvas, x, y, color);
+                    continue;
+                }
+            }
+            for (int j=0; j<4; j++) {
+                for (int i=0; i<4; i++) {
+                    double px = (x + (i+0.5)/4)/scale;
+                    double py = (y + (j+0.5)/4)/scale;
+                    if (px >= area.x && px < area.x+area.width && py >= area.y && py < area.y+area.height &&
+                        covered(shape, px-originX, py-originY)) { count++; }
+                }
+            }
+            if (count != 0U) {
+                unsigned char shade[4] = {color[0], color[1], color[2], (unsigned char)((color[3]*count+8)/16)};
+                btrcWaylandPaintPixel(canvas, x, y, shade);
+            }
+        }
+    }
+}
+
+@noThrow
+void paintSwitch(struct BtrcWaylandButton* button, const struct BtrcWaylandControlCanvas* canvas,
+                  struct BtrcWaylandRect frame) {
+    double trackH = fmin(22.0, frame.height - 2.0);
+    double trackW = fmin(38.0, frame.width - 2.0);
+    if (trackH < 10.0) { trackH = frame.height; }
+    if (trackW < trackH) { trackW = trackH; }
+    double tx = (frame.width - trackW) * 0.5;
+    double ty = (frame.height - trackH) * 0.5;
+    double radius = trackH * 0.5;
+    unsigned char track[4];
+    if (button->selected) {
+        track[0] = canvas->pressed ? 40 : 52;
+        track[1] = canvas->pressed ? 168 : 199;
+        track[2] = canvas->pressed ? 74 : 89;
+        track[3] = canvas->enabled ? 255 : 130;
+    } else {
+        unsigned char base = canvas->dark ? (canvas->hovered ? 92 : 76) : (canvas->hovered ? 182 : 196);
+        track[0] = base; track[1] = base; track[2] = base; track[3] = canvas->enabled ? 255 : 130;
+    }
+    struct BtrcShape pill = {RECTANGLE, tx, ty, trackW, trackH, radius, 0, 0};
+    paintShape(canvas, &pill, frame, frame.x, frame.y, track);
+    if (canvas->focused && canvas->enabled) {
+        const unsigned char focus[4] = {53, 132, 228, 255};
+        struct BtrcShape ring = {RECTANGLE, tx - 1.5, ty - 1.5, trackW + 3.0, trackH + 3.0, radius + 1.5, 0, 2.0};
+        paintShape(canvas, &ring, frame, frame.x, frame.y, focus);
+    }
+    double pad = 2.0;
+    double knobR = fmax(3.0, radius - pad);
+    double knobCx = button->selected ? (tx + trackW - pad - knobR) : (tx + pad + knobR);
+    double knobCy = ty + radius;
+    unsigned char knob[4] = {255, 255, 255, canvas->enabled ? 255 : 185};
+    struct BtrcShape circle = {CIRCLE, knobCx, knobCy, knobR, 0, 0, 0, 0};
+    paintShape(canvas, &circle, frame, frame.x, frame.y, knob);
+}
+
+@noThrow
+void paintSegments(struct BtrcWaylandButton* button, const struct BtrcWaylandControlCanvas* canvas,
+                  struct BtrcWaylandRect frame) {
+    unsigned char trackTone = canvas->dark ? 44 : 226;
+    unsigned char track[4] = {trackTone, trackTone, trackTone, canvas->enabled ? 255 : 145};
+    struct BtrcShape outer = {RECTANGLE, 0.5, 0.5, fmax(0.0, frame.width - 1.0), fmax(0.0, frame.height - 1.0), 6.0, 0, 0};
+    paintShape(canvas, &outer, frame, frame.x, frame.y, track);
+    unsigned char borderInk = canvas->dark ? 245 : 42;
+    unsigned char borderColor[4] = {borderInk, borderInk, borderInk, canvas->enabled ? 48 : 28};
+    outer.stroke = 1.0;
+    paintShape(canvas, &outer, frame, frame.x, frame.y, borderColor);
+    if (canvas->focused && canvas->enabled && frame.width > 6.0 && frame.height > 6.0) {
+        const unsigned char focus[4] = {53, 132, 228, 255};
+        struct BtrcShape ring = {RECTANGLE, 1.5, 1.5, frame.width - 3.0, frame.height - 3.0, 5.0, 0, 2.0};
+        paintShape(canvas, &ring, frame, frame.x, frame.y, focus);
+    }
+    if (button->segmentCount > (size_t)0) {
+        double segW = frame.width / (double)button->segmentCount;
+        for (size_t i = 0; i < button->segmentCount; i++) {
+            double sx = (double)i * segW;
+            bool active = (int)i == button->selectedSegment;
+            bool segEnabled = canvas->enabled && button->segments[i].enabled;
+            if (active) {
+                unsigned char pill[4];
+                if (canvas->dark) {
+                    pill[0] = 84; pill[1] = 84; pill[2] = 90;
+                } else {
+                    pill[0] = 255; pill[1] = 255; pill[2] = 255;
+                }
+                pill[3] = segEnabled ? 255 : 155;
+                struct BtrcShape pillBox = {RECTANGLE, sx + 2.0, 2.0, fmax(0.0, segW - 4.0), fmax(0.0, frame.height - 4.0), 4.5, 0, 0};
+                paintShape(canvas, &pillBox, frame, frame.x, frame.y, pill);
+            } else if (i > (size_t)0 && (int)(i - (size_t)1) != button->selectedSegment) {
+                unsigned char div[4] = {borderInk, borderInk, borderInk, canvas->enabled ? 42 : 24};
+                struct BtrcShape line = {LINE, sx, 6.0, sx, fmax(6.0, frame.height - 6.0), 0, 0, 1.0};
+                paintShape(canvas, &line, frame, frame.x, frame.y, div);
+            }
+            void* run = btrcWaylandLayoutControlText(&button->segments[i].label, button->fontSize, button->bold,
+                                                                 canvas->scale, 0, BTRC_TEXT_UNBOUNDED);
+            if (run != null) {
+                unsigned char textInk = canvas->dark ? 245 : 32;
+                unsigned char textColor[4] = {textInk, textInk, textInk, segEnabled ? 255 : 110};
+                double adv = btrcSystemTextAdvance(run);
+                double tx = frame.x + sx + (segW - adv) * 0.5;
+                double baseline = frame.y + (frame.height + btrcSystemTextAscent(run) - btrcSystemTextDescent(run)) * 0.5;
+                btrcWaylandPaintTextRun(canvas, run, tx, baseline, textColor);
+            }
+        }
+    }
+}
+
+@noThrow
+void paint(struct BtrcWaylandButton* button, const struct BtrcWaylandControlCanvas* canvas) {
+    struct BtrcWaylandRect frame = canvas->frame;
+    if (button->transparent || frame.width <= 0 || frame.height <= 0) { return; }
+    if (button->isSwitch) { paintSwitch(button, canvas, frame); return; }
+    if (button->isSegmented) { paintSegments(button, canvas, frame); return; }
+    unsigned char ink = canvas->dark ? 245 : 42;
+    unsigned char color[4] = {ink, ink, ink, canvas->enabled ? 255 : 115};
+    bool drawBackground = button->role == 1 || button->role == 2 ||
+        (button->role == 3 ? (button->selected || canvas->pressed || canvas->hovered)
+                           : (button->bordered || button->selected || canvas->pressed || canvas->hovered));
+    if (drawBackground) {
+        unsigned char fill[4];
+        if (button->role == 1) {
+            unsigned char r = canvas->pressed ? 36 : (canvas->hovered ? 70 : 53);
+            unsigned char g = canvas->pressed ? 105 : (canvas->hovered ? 148 : 132);
+            unsigned char b = canvas->pressed ? 196 : (canvas->hovered ? 240 : 228);
+            fill[0] = r; fill[1] = g; fill[2] = b; fill[3] = canvas->enabled ? 255 : 145;
+            color[0] = 255; color[1] = 255; color[2] = 255;
+        } else if (button->role == 2) {
+            unsigned char r = canvas->pressed ? 185 : (canvas->hovered ? 235 : 215);
+            unsigned char g = canvas->pressed ? 42 : (canvas->hovered ? 72 : 58);
+            unsigned char b = canvas->pressed ? 38 : (canvas->hovered ? 66 : 52);
+            fill[0] = r; fill[1] = g; fill[2] = b; fill[3] = canvas->enabled ? 255 : 145;
+            color[0] = 255; color[1] = 255; color[2] = 255;
+        } else {
+            unsigned char tone = canvas->dark ? 58 : 242;
+            if (canvas->hovered) { tone = canvas->dark ? 68 : 249; }
+            if (canvas->pressed || button->selected) { tone = canvas->dark ? 80 : 210; }
+            fill[0] = tone; fill[1] = tone; fill[2] = tone; fill[3] = canvas->enabled ? 255 : 145;
+        }
+        struct BtrcShape box = {RECTANGLE, 0.5, 0.5, fmax(0,frame.width-1), fmax(0,frame.height-1), 5, 0, 0};
+        paintShape(canvas, &box, frame, frame.x, frame.y, fill);
+        if (button->bordered && button->role == 0) {
+            unsigned char stroke[4] = {ink, ink, ink, canvas->enabled ? 65 : 35};
+            box.stroke = 1;
+            paintShape(canvas, &box, frame, frame.x, frame.y, stroke);
+        }
+    }
+    if (canvas->focused && canvas->enabled && frame.width > 6 && frame.height > 6) {
+        const unsigned char focus[4] = {53, 132, 228, 255};
+        struct BtrcShape ring = {RECTANGLE, 2, 2, frame.width-4, frame.height-4, 4, 0, 2};
+        paintShape(canvas, &ring, frame, frame.x, frame.y, focus);
+    }
+    void* title = btrcWaylandLayoutControlText(&button->title, button->fontSize, button->bold,
+                                                           canvas->scale, 0, BTRC_TEXT_UNBOUNDED);
+    double gap = title != null && button->side > 0 ? 6.0 : 0.0;
+    double contentWidth = button->side + gap + (title != null ? btrcSystemTextAdvance(title) : 0);
+    double x = frame.x + (button->centered ? (frame.width-contentWidth)/2 : 10);
+    double y = frame.y + (frame.height-button->side)/2;
+    double left = fmax(x,frame.x);
+    double top = fmax(y,frame.y);
+    struct BtrcWaylandRect region = {left, top, fmin(x+button->side,frame.x+frame.width)-left,
+                                         fmin(y+button->side,frame.y+frame.height)-top};
+    for (size_t i=0; i<button->count; i++) {
+        paintShape(canvas, &button->shapes[i], region, x, y, color);
+    }
+    if (title != null) {
+        /* GtkLabel in a button uses a single line and clips, without
+         * inserting an ellipsis. Center the line's typographic extents. */
+        double baseline = frame.y + (frame.height + btrcSystemTextAscent(title) - btrcSystemTextDescent(title)) / 2;
+        btrcWaylandPaintTextRun(canvas, title, x + button->side + gap, baseline, color);
+    }
+}
+
+/* Keep the existing vector geometry usable when the host changes the font
+ * before ShimButton publishes a fresh symbol in the same turn. */
+@noThrow
+void setFont(struct BtrcWaylandButton* button, double size, bool bold) {
+    if (!(size > 0 && size <= 512)) { return; }
+    button->fontSize = size;
+    button->bold = bold;
+    if (!(button->side > 0)) { return; }
+    double side = ceil(size * 1.15);
+    double ratio = side / button->side;
+    for (size_t i = 0; i < button->count; i++) {
+        struct BtrcShape* shape = &button->shapes[i];
+        shape->x *= ratio;
+        shape->y *= ratio;
+        shape->a *= ratio;
+        shape->b *= ratio;
+        shape->c *= ratio;
+        shape->d *= ratio;
+        shape->stroke *= ratio;
+    }
+    button->side = side;
+}
+
+/* Any UTF-8 title is accepted. One the system text provider cannot lay
+ * out now (no usable desktop font) measures and draws empty. */
+@noThrow
+struct BtrcShimControl* btrcShimButtonCreate(unsigned int id, const char* title) {
+    if (title == null) { return null; }
+    struct BtrcWaylandButton* button = (struct BtrcWaylandButton*)calloc(1, sizeof(struct BtrcWaylandButton));
+    if (button == null) { return null; }
+    button->centered = true;
+    button->bordered = true;
+    button->fontSize = 13;
+    if (!btrcWaylandSetControlText(&button->title, title)) {
+        destroy(button);
+        return null;
+    }
+    if (title[0] != 0) { btrcWaylandLayoutControlText(&button->title, button->fontSize, false, 1, 0, BTRC_TEXT_UNBOUNDED); }
+    return adoptButton(id, button);
+}
+
+@noThrow
+void btrcShimButtonSetTitle(struct BtrcShimControl* control, const char* value) {
+    struct BtrcWaylandButton* button = btrcWaylandButtonState(control);
+    if (button != null && btrcWaylandSetControlText(&button->title, value)) { btrcWaylandControlChanged(control); }
+}
+
+@noThrow
+void btrcShimButtonBeginSymbol(struct BtrcShimControl* control, double side) {
+    struct BtrcWaylandButton* button = btrcWaylandButtonState(control);
+    if (button == null || !isfinite(side) || side < 0 || side > 1024) { return; }
+    button->count = 0;
+    button->side = side;
+    btrcWaylandControlChanged(control);
+}
+
+@noThrow
+void append(struct BtrcShimControl* control, struct BtrcShape shape) {
+    struct BtrcWaylandButton* button = btrcWaylandButtonState(control);
+    if (button == null || !isfinite(shape.x) || !isfinite(shape.y) || !isfinite(shape.a) || !isfinite(shape.b) ||
+        !isfinite(shape.c) || !isfinite(shape.d) || !isfinite(shape.stroke)) { return; }
+    if (button->count == button->capacity) {
+        if (button->capacity > (~(size_t)0) / sizeof(struct BtrcShape) >> (size_t)1) { return; }
+        size_t capacity = button->capacity != (size_t)0 ? button->capacity * (size_t)2 : (size_t)8;
+        struct BtrcShape* next = (struct BtrcShape*)realloc(button->shapes, capacity * sizeof(struct BtrcShape));
+        if (next == null) { return; }
+        button->shapes = next;
+        button->capacity = capacity;
+    }
+    button->shapes[button->count] = shape;
+    button->count++;
+    btrcWaylandControlChanged(control);
+}
+
+@noThrow
+void btrcShimButtonSymbolLine(struct BtrcShimControl* c, double x, double y, double x2, double y2, double width) {
+    if (width > 0) {
+        struct BtrcShape primitive = {LINE, x, y, x2, y2, 0, 0, width};
+        append(c, primitive);
+    }
+}
+@noThrow
+void btrcShimButtonSymbolTriangle(struct BtrcShimControl* c, double x, double y, double x2, double y2, double x3, double y3) {
+    if ((x2-x)*(y3-y) != (y2-y)*(x3-x)) {
+        struct BtrcShape primitive = {TRIANGLE, x, y, x2, y2, x3, y3, 0};
+        append(c, primitive);
+    }
+}
+@noThrow
+void btrcShimButtonSymbolRectangle(struct BtrcShimControl* c, double x, double y, double width, double height, double radius, double stroke) {
+    if (width > 0 && height > 0 && radius >= 0 && stroke >= 0) {
+        struct BtrcShape primitive = {RECTANGLE, x, y, width, height, radius, 0, stroke};
+        append(c, primitive);
+    }
+}
+@noThrow
+void btrcShimButtonSymbolCircle(struct BtrcShimControl* c, double x, double y, double radius, double stroke) {
+    if (radius > 0 && stroke >= 0) {
+        struct BtrcShape primitive = {CIRCLE, x, y, radius, 0, 0, 0, stroke};
+        append(c, primitive);
+    }
+}
+
+@noThrow
+void btrcShimButtonSetCentered(struct BtrcShimControl* c, bool value) {
+    struct BtrcWaylandButton* b = btrcWaylandButtonState(c);
+    if (b != null && b->centered != value) { b->centered = value; btrcWaylandControlChanged(c); }
+}
+@noThrow
+void btrcShimButtonSetBordered(struct BtrcShimControl* c, bool value) {
+    struct BtrcWaylandButton* b = btrcWaylandButtonState(c);
+    if (b != null && b->bordered != value) { b->bordered = value; btrcWaylandControlChanged(c); }
+}
+@noThrow
+void btrcShimButtonSetSelected(struct BtrcShimControl* c, bool value) {
+    struct BtrcWaylandButton* b = btrcWaylandButtonState(c);
+    if (b != null && b->selected != value) { b->selected = value; btrcWaylandControlChanged(c); }
+}
+@noThrow
+void btrcShimButtonSetTransparent(struct BtrcShimControl* c, bool value) {
+    struct BtrcWaylandButton* b = btrcWaylandButtonState(c);
+    if (b != null && b->transparent != value) { b->transparent = value; btrcWaylandControlChanged(c); }
+}
+@noThrow
+void btrcShimButtonSetRole(struct BtrcShimControl* c, int role) {
+    struct BtrcWaylandButton* b = btrcWaylandButtonState(c);
+    int clamped = role >= 0 && role <= 3 ? role : 0;
+    if (b != null && b->role != clamped) { b->role = clamped; btrcWaylandControlChanged(c); }
+}
+
+@noThrow
+const char* btrcWaylandButtonAccessibleName(struct BtrcWaylandButton* item) { return item->title.value; }
+
+@noThrow
+int switchActivate(struct BtrcWaylandButton* button) {
+    button->selected = !button->selected;
+    return button->selected ? 1 : 0;
+}
+
+@noThrow
+struct BtrcShimControl* btrcShimSwitchCreate(unsigned int id, bool on) {
+    struct BtrcWaylandButton* button = (struct BtrcWaylandButton*)calloc(1, sizeof(struct BtrcWaylandButton));
+    if (button == null) { return null; }
+    button->isSwitch = true;
+    button->selected = on;
+    button->fontSize = 13;
+    return adoptButton(id, button);
+}
+
+@noThrow
+void btrcShimSwitchSet(struct BtrcShimControl* control, bool on) {
+    btrcShimButtonSetSelected(control, on);
+}
+
+@noThrow
+int segmentedActivateAt(struct BtrcWaylandButton* button, double localX, double frameWidth) {
+    if (button == null || button->segmentCount == (size_t)0 || !(frameWidth > 0.0)) { return -1; }
+    double segW = frameWidth / (double)button->segmentCount;
+    int idx = bound(floor(localX / segW), (int)button->segmentCount - 1);
+    if (!button->segments[idx].enabled) { return -1; }
+    button->selectedSegment = idx;
+    return idx;
+}
+
+@noThrow
+int segmentedStepKey(struct BtrcWaylandButton* button, int delta) {
+    if (button == null || button->segmentCount == (size_t)0 || delta == 0) { return -1; }
+    int count = (int)button->segmentCount;
+    int start = button->selectedSegment;
+    int idx = start < 0 ? (delta > 0 ? 0 : count - 1) : start + delta;
+    while (idx >= 0 && idx < count) {
+        if (button->segments[idx].enabled) {
+            button->selectedSegment = idx;
+            return idx;
+        }
+        idx += delta;
+    }
+    return -1;
+}
+
+@noThrow
+struct BtrcShimControl* btrcShimSegmentedCreate(unsigned int id) {
+    struct BtrcWaylandButton* button = (struct BtrcWaylandButton*)calloc(1, sizeof(struct BtrcWaylandButton));
+    if (button == null) { return null; }
+    button->isSegmented = true;
+    button->selectedSegment = -1;
+    button->fontSize = 13;
+    return adoptButton(id, button);
+}
+
+@noThrow
+void btrcShimSegmentedClear(struct BtrcShimControl* control) {
+    struct BtrcWaylandButton* button = btrcWaylandButtonState(control);
+    if (button == null || !button->isSegmented) { return; }
+    freeSegments(button);
+    btrcWaylandControlChanged(control);
+}
+
+@noThrow
+void btrcShimSegmentedAppend(struct BtrcShimControl* control, const char* label, const char* symbol, bool enabled) {
+    struct BtrcWaylandButton* button = btrcWaylandButtonState(control);
+    if (button == null || !button->isSegmented) { return; }
+    if (button->segmentCount >= (size_t)2147483647) { return; }
+    if (button->segmentCount == button->segmentCapacity) {
+        if (button->segmentCapacity > (~(size_t)0) / sizeof(struct BtrcWaylandSegment) >> (size_t)1) { return; }
+        size_t nextCap = button->segmentCapacity != (size_t)0 ? button->segmentCapacity * (size_t)2 : (size_t)4;
+        struct BtrcWaylandSegment* next = (struct BtrcWaylandSegment*)realloc(button->segments, nextCap * sizeof(struct BtrcWaylandSegment));
+        if (next == null) { return; }
+        button->segments = next;
+        button->segmentCapacity = nextCap;
+    }
+    struct BtrcWaylandSegment* seg = &button->segments[button->segmentCount];
+    memset(seg, 0, sizeof(struct BtrcWaylandSegment));
+    if (!btrcWaylandSetControlText(&seg->label, label != null ? label : "")) { return; }
+    seg->hasSymbol = symbol != null && symbol[0] != 0;
+    seg->enabled = enabled;
+    button->segmentCount++;
+    btrcWaylandControlChanged(control);
+}
+
+@noThrow
+void btrcShimSegmentedSetSelected(struct BtrcShimControl* control, int index) {
+    struct BtrcWaylandButton* button = btrcWaylandButtonState(control);
+    if (button == null || !button->isSegmented) { return; }
+    int clamped = (index >= 0 && (size_t)index < button->segmentCount) ? index : -1;
+    if (button->selectedSegment != clamped) {
+        button->selectedSegment = clamped;
+        btrcWaylandControlDamaged(control);
+    }
+}
+
+@noThrow
+void btrcShimSegmentedSetSegmentIcon(struct BtrcShimControl* control, int index, const char* symbol) {
+    struct BtrcWaylandButton* button = btrcWaylandButtonState(control);
+    if (button == null || !button->isSegmented || index < 0 || (size_t)index >= button->segmentCount) { return; }
+    button->segments[index].hasSymbol = symbol != null && symbol[0] != 0;
+    btrcWaylandControlChanged(control);
+}
+
+@noThrow
+void btrcShimSegmentedSetSegmentEnabled(struct BtrcShimControl* control, int index, bool enabled) {
+    struct BtrcWaylandButton* button = btrcWaylandButtonState(control);
+    if (button == null || !button->isSegmented || index < 0 || (size_t)index >= button->segmentCount) { return; }
+    if (button->segments[index].enabled != enabled) {
+        button->segments[index].enabled = enabled;
+        btrcWaylandControlDamaged(control);
+    }
+}

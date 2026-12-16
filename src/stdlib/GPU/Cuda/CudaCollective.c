@@ -32,29 +32,86 @@
 #include <pthread.h>
 #include <time.h>
 
-struct BtrcCudaCollective {
-    int capacity;
-    int count;
-    bool connected;
-    BtrcGpuDevice** devices;
-    BtrcGpuBuffer** buffers;
-    ncclComm_t* communicators;
-    CUstream* streams;
-    CUdeviceptr* addresses;
-    BtrcGpuFence** fences;
-    char message[256];
-};
-
-static pthread_mutex_t collectiveLoadMutex = PTHREAD_MUTEX_INITIALIZER;
-static bool collectiveLoadAttempted;
+static pthread_once_t collectiveLoad = PTHREAD_ONCE_INIT;
 static bool collectiveUsable;
 static int collectiveVersion;
 static BtrcNcclApi nccl;
 
-typedef struct CollectiveSymbol {
-    const char* name;
-    size_t offset;
-} CollectiveSymbol;
+static void collectiveLoadLibrary(void);
+static void* collectiveOpen(void) { return dlopen("libnccl.so.2", RTLD_NOW | RTLD_LOCAL); }
+
+static bool collectiveResolve(void* library, const char* name, size_t offset) {
+    void* symbol = dlsym(library, name);
+    if (symbol == NULL) { return false; }
+    memcpy((char*)&nccl + offset, &symbol, sizeof symbol);
+    return true;
+}
+
+static bool collectiveEnsureLibrary(void) {
+    return pthread_once(&collectiveLoad, collectiveLoadLibrary) == 0 && collectiveUsable;
+}
+
+static int collectiveLibraryVersion(void) { return collectiveVersion; }
+
+static uint64_t collectiveNow(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (uint64_t)now.tv_sec * 1000000000u + (uint64_t)now.tv_nsec;
+}
+
+static ncclDataType_t collectiveType(int type) {
+    if (type == BTRC_GPU_BLAS_FLOAT16) { return ncclFloat16; }
+    if (type == BTRC_GPU_BLAS_BFLOAT16) { return ncclBfloat16; }
+    return ncclFloat32;
+}
+
+static int collectiveAllReduce(CUdeviceptr address, size_t count, int type, ncclComm_t comm, CUstream stream) {
+    void* data = (void*)(uintptr_t)address;
+    return (int)nccl.ncclAllReduce(data, data, count, collectiveType(type), ncclSum, comm, stream);
+}
+
+static int collectiveBroadcast(CUdeviceptr address, size_t count, int type, int root, ncclComm_t comm, CUstream stream) {
+    void* data = (void*)(uintptr_t)address;
+    return (int)nccl.ncclBroadcast(data, data, count, collectiveType(type), root, comm, stream);
+}
+
+static int collectiveWait(BtrcGpuFence* fence, uint64_t timeout, BtrcGpuError* error) {
+    return (int)btrc_gpu_cuda_driver()->fence_wait(fence, timeout, error);
+}
+
+static void collectiveRelease(BtrcGpuFence* fence) { btrc_gpu_cuda_driver()->fence_destroy(fence); }
+
+#define collectiveMessage snprintf
+#define collectiveIndex snprintf
+#define collectiveError snprintf
+#define collectiveSize snprintf
+#define collectiveGetVersion nccl.ncclGetVersion
+#define collectiveConnect nccl.ncclCommInitAll
+#define collectiveDestroy nccl.ncclCommDestroy
+#define collectiveErrorString nccl.ncclGetErrorString
+#define collectiveGroupStart nccl.ncclGroupStart
+#define collectiveGroupEnd nccl.ncclGroupEnd
+#define collectiveIsDevice btrc_gpu_cuda_is_device
+#define collectiveOwnsBuffer btrc_gpu_cuda_owns_buffer
+#define collectiveOrdinal btrc_gpu_cuda_device_ordinal
+#define collectiveBegin btrc_gpu_cuda_external_begin
+#define collectiveEnd btrc_gpu_cuda_external_end
+#include "CollectivePolicy.generated.h"
+#undef collectiveIsDevice
+#undef collectiveOwnsBuffer
+#undef collectiveOrdinal
+#undef collectiveBegin
+#undef collectiveEnd
+#undef collectiveMessage
+#undef collectiveIndex
+#undef collectiveError
+#undef collectiveSize
+#undef collectiveGetVersion
+#undef collectiveConnect
+#undef collectiveDestroy
+#undef collectiveErrorString
+#undef collectiveGroupStart
+#undef collectiveGroupEnd
 
 static const CollectiveSymbol collectiveSymbols[] = {
     {"ncclGetVersion", offsetof(BtrcNcclApi, ncclGetVersion)},
@@ -67,232 +124,14 @@ static const CollectiveSymbol collectiveSymbols[] = {
     {"ncclBroadcast", offsetof(BtrcNcclApi, ncclBroadcast)},
 };
 
-static bool collectiveEnsureLibrary(void) {
-    pthread_mutex_lock(&collectiveLoadMutex);
-    if (!collectiveLoadAttempted) {
-        collectiveLoadAttempted = true;
-        void* library = dlopen("libnccl.so.2", RTLD_NOW | RTLD_LOCAL);
-        bool resolved = library != NULL;
-        for (size_t index = 0; resolved && index < sizeof collectiveSymbols / sizeof collectiveSymbols[0]; index++) {
-            /* ISO C has no conversion from an object pointer to a function
-             * pointer, so the address is copied into the pointer's storage. */
-            void* symbol = dlsym(library, collectiveSymbols[index].name);
-            resolved = symbol != NULL;
-            if (resolved) { memcpy((char*)&nccl + collectiveSymbols[index].offset, &symbol, sizeof symbol); }
-        }
-        collectiveUsable = resolved && nccl.ncclGetVersion(&collectiveVersion) == ncclSuccess;
-    }
-    bool usable = collectiveUsable;
-    pthread_mutex_unlock(&collectiveLoadMutex);
-    return usable;
+static void collectiveLoadLibrary(void) {
+    collectiveUsable = collectiveLoadSymbols(collectiveSymbols, sizeof collectiveSymbols / sizeof collectiveSymbols[0],
+                                              &collectiveVersion);
 }
 
-static uint64_t collectiveNow(void) {
-    struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    return (uint64_t)now.tv_sec * 1000000000u + (uint64_t)now.tv_nsec;
-}
-
-/* From the handles Library.GPU holds to the backend's objects.
- *
- * Today these are the same objects. If the driver front comes to wrap what a
- * backend returns, these two functions are where the front's unwrap is
- * called; nothing else in this file reads a handle. A handle that is not a
- * CUDA object is refused by address comparison, never dereferenced. */
-static BtrcGpuDevice* collectiveBackendDevice(BtrcGpuDevice* handle) { return btrc_gpu_cuda_is_device(handle) ? handle : NULL; }
-
-static BtrcGpuBuffer* collectiveBackendBuffer(BtrcGpuDevice* device, BtrcGpuBuffer* handle) {
-    return btrc_gpu_cuda_owns_buffer(device, handle) ? handle : NULL;
-}
-
-BtrcCudaCollective* btrcCudaCollectiveCreate(int deviceCount) {
-    if (deviceCount <= 0 || !collectiveEnsureLibrary()) { return NULL; }
-    BtrcCudaCollective* collective = (BtrcCudaCollective*)calloc(1u, sizeof *collective);
-    if (collective == NULL) { return NULL; }
-    size_t count = (size_t)deviceCount;
-    collective->capacity = deviceCount;
-    collective->devices = (BtrcGpuDevice**)calloc(count, sizeof *collective->devices);
-    collective->buffers = (BtrcGpuBuffer**)calloc(count, sizeof *collective->buffers);
-    collective->communicators = (ncclComm_t*)calloc(count, sizeof *collective->communicators);
-    collective->streams = (CUstream*)calloc(count, sizeof *collective->streams);
-    collective->addresses = (CUdeviceptr*)calloc(count, sizeof *collective->addresses);
-    collective->fences = (BtrcGpuFence**)calloc(count, sizeof *collective->fences);
-    if (collective->devices == NULL || collective->buffers == NULL || collective->communicators == NULL || collective->streams == NULL ||
-        collective->addresses == NULL || collective->fences == NULL) {
-        btrcCudaCollectiveClose(collective);
-        return NULL;
-    }
-    return collective;
-}
-
-void btrcCudaCollectiveClose(BtrcCudaCollective* collective) {
-    if (collective == NULL) { return; }
-    if (collective->connected) {
-        for (int index = 0; index < collective->count; index++) { nccl.ncclCommDestroy(collective->communicators[index]); }
-    }
-    free(collective->devices);
-    free(collective->buffers);
-    free(collective->communicators);
-    free(collective->streams);
-    free(collective->addresses);
-    free(collective->fences);
-    free(collective);
-}
-
-bool btrcCudaCollectiveAddDevice(BtrcCudaCollective* collective, BtrcGpuDevice* device) {
-    BtrcGpuDevice* backend = collectiveBackendDevice(device);
-    if (backend == NULL || collective->connected || collective->count == collective->capacity) { return false; }
-    for (int index = 0; index < collective->count; index++) {
-        if (collective->devices[index] == backend) { return false; }
-    }
-    collective->devices[collective->count++] = backend;
-    return true;
-}
-
-bool btrcCudaCollectiveConnect(BtrcCudaCollective* collective) {
-    if (collective->connected || collective->count != collective->capacity) { return false; }
-    int* ordinals = (int*)calloc((size_t)collective->count, sizeof *ordinals);
-    if (ordinals == NULL) { return false; }
-    for (int index = 0; index < collective->count; index++) { ordinals[index] = btrc_gpu_cuda_device_ordinal(collective->devices[index]); }
-    ncclResult_t result = nccl.ncclCommInitAll(collective->communicators, collective->count, ordinals);
-    free(ordinals);
-    if (result != ncclSuccess) {
-        snprintf(collective->message, sizeof collective->message, "ncclCommInitAll: %s", nccl.ncclGetErrorString(result));
-        return false;
-    }
-    collective->connected = true;
-    return true;
-}
-
-int btrcCudaCollectiveDeviceCount(BtrcCudaCollective* collective) { return collective->count; }
-
-bool btrcCudaCollectiveSetBuffer(BtrcCudaCollective* collective, int index, BtrcGpuBuffer* buffer) {
-    if (index < 0 || index >= collective->count) { return false; }
-    BtrcGpuBuffer* backend = collectiveBackendBuffer(collective->devices[index], buffer);
-    if (backend == NULL) { return false; }
-    collective->buffers[index] = backend;
-    return true;
-}
-
-/* `rootDevice` is negative for an all-reduce. */
-static int collectiveRun(BtrcCudaCollective* collective, int type, long long elementCount, int rootDevice, long long timeoutNanoseconds) {
-    collective->message[0] = '\0';
-    ncclDataType_t dataType = ncclFloat32;
-    uint64_t elementSize = 4u;
-    if (type == BTRC_GPU_BLAS_FLOAT16) {
-        dataType = ncclFloat16;
-        elementSize = 2u;
-    } else if (type == BTRC_GPU_BLAS_BFLOAT16) {
-        dataType = ncclBfloat16;
-        elementSize = 2u;
-        if (collectiveVersion < 21000) {
-            snprintf(collective->message, sizeof collective->message, "this NCCL has no BFloat16 type; version 2.10 added it");
-            return BTRC_CUDA_COLLECTIVE_FAILED;
-        }
-    } else if (type != BTRC_GPU_BLAS_FLOAT) {
-        snprintf(collective->message, sizeof collective->message, "unknown element type %d", type);
-        return BTRC_CUDA_COLLECTIVE_FAILED;
-    }
-    if (!collective->connected || elementCount <= 0 || rootDevice >= collective->count) {
-        snprintf(collective->message, sizeof collective->message, "the collective is not connected, or the count or root device is out of range");
-        return BTRC_CUDA_COLLECTIVE_FAILED;
-    }
-    for (int index = 0; index < collective->count; index++) {
-        if (collective->buffers[index] == NULL) {
-            snprintf(collective->message, sizeof collective->message, "device %d has no buffer for this operation", index);
-            return BTRC_CUDA_COLLECTIVE_FAILED;
-        }
-    }
-    uint64_t byteCount = (uint64_t)elementCount * elementSize;
-    uint64_t start = collectiveNow();
-    BtrcGpuError error;
-    error.message[0] = '\0';
-
-    /* Lock every device, in the order they were added, and learn where its
-     * buffer lives. */
-    int begun = 0;
-    bool issued = true;
-    for (int index = 0; issued && index < collective->count; index++) {
-        uint64_t size = 0u;
-        if (!btrc_gpu_cuda_external_begin(collective->devices[index], collective->buffers[index], &collective->streams[index],
-                                          &collective->addresses[index], &size, &error)) {
-            snprintf(collective->message, sizeof collective->message, "device %d: %.200s", index, error.message);
-            issued = false;
-            break;
-        }
-        begun++;
-        if (byteCount > size) {
-            snprintf(collective->message, sizeof collective->message, "device %d: %lld elements do not fit its buffer", index, elementCount);
-            issued = false;
-        }
-    }
-    if (issued) {
-        ncclResult_t result = nccl.ncclGroupStart();
-        for (int index = 0; result == ncclSuccess && index < collective->count; index++) {
-            void* address = (void*)(uintptr_t)collective->addresses[index];
-            if (rootDevice < 0) {
-                result = nccl.ncclAllReduce(address, address, (size_t)elementCount, dataType, ncclSum, collective->communicators[index],
-                                            collective->streams[index]);
-            } else {
-                result = nccl.ncclBroadcast(address, address, (size_t)elementCount, dataType, rootDevice, collective->communicators[index],
-                                            collective->streams[index]);
-            }
-        }
-        ncclResult_t ended = nccl.ncclGroupEnd();
-        if (result == ncclSuccess) { result = ended; }
-        if (result != ncclSuccess) {
-            snprintf(collective->message, sizeof collective->message, "NCCL: %s", nccl.ncclGetErrorString(result));
-            issued = false;
-        }
-    }
-    /* Unlock every device that was locked, with a fence after the work. */
-    for (int index = 0; index < begun; index++) {
-        collective->fences[index] = btrc_gpu_cuda_external_end(collective->devices[index], collective->buffers[index], issued, byteCount, &error);
-        if (collective->fences[index] == NULL && issued) {
-            snprintf(collective->message, sizeof collective->message, "device %d: %.200s", index, error.message);
-            issued = false;
-        }
-    }
-
-    const BtrcGpuDriver* driver = btrc_gpu_cuda_driver();
-    int outcome = issued ? BTRC_CUDA_COLLECTIVE_DONE : BTRC_CUDA_COLLECTIVE_FAILED;
-    for (int index = 0; index < begun; index++) {
-        BtrcGpuFence* fence = collective->fences[index];
-        collective->fences[index] = NULL;
-        if (fence == NULL) { continue; }
-        if (outcome == BTRC_CUDA_COLLECTIVE_DONE) {
-            uint64_t remaining = UINT64_MAX;
-            if (timeoutNanoseconds >= 0) {
-                uint64_t elapsed = collectiveNow() - start;
-                remaining = elapsed >= (uint64_t)timeoutNanoseconds ? 0u : (uint64_t)timeoutNanoseconds - elapsed;
-            }
-            BtrcGpuFenceState state = driver->fence_wait(fence, remaining, &error);
-            if (state == BTRC_GPU_FENCE_PENDING) {
-                outcome = BTRC_CUDA_COLLECTIVE_TIMED_OUT;
-            } else if (state == BTRC_GPU_FENCE_FAILED) {
-                snprintf(collective->message, sizeof collective->message, "device %d: %.200s", index, error.message);
-                outcome = BTRC_CUDA_COLLECTIVE_FAILED;
-            }
-        }
-        driver->fence_destroy(fence);
-    }
-    for (int index = 0; index < collective->count; index++) { collective->buffers[index] = NULL; }
-    return outcome;
-}
-
-int btrcCudaCollectiveAllReduceSum(BtrcCudaCollective* collective, int type, long long elementCount, long long timeoutNanoseconds) {
-    return collectiveRun(collective, type, elementCount, -1, timeoutNanoseconds);
-}
-
-int btrcCudaCollectiveBroadcast(BtrcCudaCollective* collective, int type, long long elementCount, int rootDevice, long long timeoutNanoseconds) {
-    if (rootDevice < 0) {
-        snprintf(collective->message, sizeof collective->message, "the root device is out of range");
-        return BTRC_CUDA_COLLECTIVE_FAILED;
-    }
-    return collectiveRun(collective, type, elementCount, rootDevice, timeoutNanoseconds);
-}
-
-const char* btrcCudaCollectiveError(BtrcCudaCollective* collective) { return collective->message; }
+_Static_assert(COLLECTIVE_DONE == BTRC_CUDA_COLLECTIVE_DONE, "collective completion ABI");
+_Static_assert(COLLECTIVE_TIMED_OUT == BTRC_CUDA_COLLECTIVE_TIMED_OUT, "collective timeout ABI");
+_Static_assert(COLLECTIVE_FAILED == BTRC_CUDA_COLLECTIVE_FAILED, "collective failure ABI");
 
 #else /* no NCCL on this target */
 

@@ -1,0 +1,234 @@
+@noThrow void free(void* address);
+@noThrow void* memcpy(void* target, const void* source, size_t size);
+@noThrow int memcmp(const void* a, const void* b, size_t size);
+@noThrow void* memchr(const void* text, int value, size_t bytes);
+@noThrow int strcmp(const char* a, const char* b);
+@noThrow size_t strlen(const char* text);
+@noThrow void* calloc(size_t count, size_t size);
+@noThrow bool textRequest(struct BtrcWaylandWire* wire, uint32_t object, unsigned int opcode);
+@noThrow bool textSurrounding(struct BtrcWaylandWire* wire, uint32_t object, const struct BtrcEditContext* context);
+@noThrow bool textRectangle(struct BtrcWaylandWire* wire, uint32_t object, const int* rect);
+@noThrow bool textContext(struct BtrcWaylandWindow* window, struct BtrcEditContext* context);
+@noThrow bool textDelete(struct BtrcWaylandWindow* window, unsigned int before, unsigned int after);
+@noThrow uint32_t textObject(struct BtrcWaylandTextInput* input, struct BtrcWaylandDisplay* display, uint32_t seat);
+@noThrow bool btrcWaylandQueueEvent(struct BtrcWaylandDisplay* display, struct BtrcShimEvent event);
+@noThrow const void* btrcWaylandArray(struct BtrcWaylandEvent* event, uint32_t* size);
+@noThrow struct BtrcWaylandWindow* btrcWaylandSurfaceWindow(struct BtrcWaylandDisplay* display, uint32_t surface);
+@noThrow uint32_t btrcWaylandUint(struct BtrcWaylandEvent* event);
+@noThrow int32_t btrcWaylandInt(struct BtrcWaylandEvent* event);
+@noThrow void btrcWaylandRetire(struct BtrcWaylandWire* wire, uint32_t object);
+
+/* A Wayland message has a 16-bit byte length. Reserve space for both
+ * strings when binding, so updates need only copy their live bytes. */
+enum { TEXT_MESSAGE_CAPACITY = 65536 };
+
+@noThrow
+void clearPending(struct BtrcWaylandTextInput* input) {
+	if (input->commit) { input->commit[0] = 0; }
+	if (input->preedit) { input->preedit[0] = 0; }
+	input->before = 0;
+	input->after = 0;
+}
+
+@noThrow
+bool edit(struct BtrcWaylandTextInput* input, const char* text, int cursor, int selection) {
+	struct BtrcShimEvent event = {};
+	event.type = BTRC_SHIM_EVENT_TEXT_EDITING;
+	event.window = input->focus->id;
+	event.text = text;
+	event.data1 = cursor;
+	event.data2 = selection;
+	return btrcWaylandQueueEvent(input->display, event);
+}
+
+@noThrow
+bool clearComposition(struct BtrcWaylandTextInput* input) {
+	clearPending(input);
+	if (!input->composing) { return true; }
+	input->composing = false;
+	return edit(input, "", 0, 0);
+}
+
+@noThrow
+bool commitState(struct BtrcWaylandTextInput* input) {
+	if (!textRequest(input->display->wire, input->object, 7)) { return false; }
+	++input->serial;
+	return true;
+}
+
+@noThrow
+bool btrcWaylandTextUpdate(struct BtrcWaylandTextInput* input, bool reset) {
+	struct BtrcWaylandWindow* w = input->focus;
+	if (!w || !input->object || input->applying) { return true; }
+	struct BtrcWaylandWire* wire = input->display->wire;
+	struct BtrcEditContext context = {};
+	bool hasContext = w->textInput && textContext(w, &context);
+	/* Disabling removes previously advertised surrounding text when the
+	 * focused component loses editing support or a selection exceeds 4000 bytes. */
+	if (input->enabled && (reset || !w->textInput || (input->hasContext && !hasContext))) {
+		if (!textRequest(wire, input->object, 2) || !commitState(input)) { return false; }
+		input->enabled = false;
+		input->hasContext = false;
+		input->applying = true;
+		bool cleared = clearComposition(input);
+		input->applying = false;
+		if (!cleared) { return false; }
+	}
+	if (!w->textInput) { return true; }
+	bool fresh = !input->enabled;
+	bool changed = fresh;
+	if (fresh && !textRequest(wire, input->object, 1)) { return false; }
+	input->enabled = true;
+	if (hasContext && (!input->hasContext || context.cursor != input->context.cursor ||
+			context.anchor != input->context.anchor || strcmp(context.text, input->context.text) != 0)) {
+		if (!textSurrounding(wire, input->object, &context)) { return false; }
+		input->context = context;
+		input->hasContext = true;
+		changed = true;
+	}
+	int rect[4];
+	rect[0] = w->textX;
+	rect[1] = w->textY + w->barHeight;
+	rect[2] = w->textWidth;
+	rect[3] = w->textHeight;
+	if (fresh || memcmp(rect, input->rect, sizeof(rect)) != 0) {
+		if (!textRectangle(wire, input->object, rect)) { return false; }
+		memcpy(input->rect, rect, sizeof(rect));
+		changed = true;
+	}
+	return !changed || commitState(input);
+}
+
+@noThrow
+bool takeText(struct BtrcWaylandEvent* event, char* pending, uint32_t* length) {
+	uint32_t size;
+	const char* value = (const char*)btrcWaylandArray(event, &size);
+	if (!event->valid || size > TEXT_MESSAGE_CAPACITY) { return false; }
+	uint32_t bytes = size == 0 ? 0U : size - 1U;
+	if (size != 0 && (value[bytes] != 0 || memchr(value, 0, (size_t)bytes) != null)) { return false; }
+	if (bytes != 0) { memcpy(pending, value, (size_t)bytes); }
+	pending[bytes] = 0;
+	if (length) { *length = bytes; }
+	return true;
+}
+
+/* Wayland counts UTF-8 bytes. The GUI editor counts code points.
+ * Validate both boundaries, then count the prefix and selection once. */
+@noThrow
+bool preeditRange(struct BtrcWaylandTextInput* input, uint32_t length, int start, int end) {
+	if (start == -1 && end == -1) {
+		input->cursor = -1;
+		input->selection = 0;
+		return true;
+	}
+	int left = start < end ? start : end;
+	int right = start < end ? end : start;
+	if (left < 0 || (uint32_t)right > length) { return false; }
+	const unsigned char* text = (const unsigned char*)input->preedit;
+	if ((text[left] & 0xc0) == 0x80 || (text[right] & 0xc0) == 0x80) { return false; }
+	int prefix = 0;
+	int selected = 0;
+	for (int i = 0; i < left; ++i) { if ((text[i] & 0xc0) != 0x80) { ++prefix; } }
+	for (int i = left; i < right; ++i) { if ((text[i] & 0xc0) != 0x80) { ++selected; } }
+	input->cursor = prefix;
+	input->selection = selected;
+	return true;
+}
+
+@noThrow
+bool textEvent(void* owner, uint32_t id, unsigned int opcode, struct BtrcWaylandEvent* event) {
+	(void)id;
+	struct BtrcWaylandTextInput* input = (struct BtrcWaylandTextInput*)owner;
+	if (opcode == 0) {
+		input->focus = btrcWaylandSurfaceWindow(input->display, btrcWaylandUint(event));
+		return btrcWaylandTextUpdate(input, false);
+	}
+	if (opcode == 1) {
+		btrcWaylandUint(event);
+		if (input->focus != null && !clearComposition(input)) { return false; }
+		input->enabled = false;
+		input->hasContext = false;
+		input->focus = null;
+		return true;
+	}
+	if (opcode == 2) {
+		uint32_t length;
+		if (!takeText(event, input->preedit, &length)) { return false; }
+		int start = btrcWaylandInt(event);
+		int end = btrcWaylandInt(event);
+		return event->valid && preeditRange(input, length, start, end);
+	}
+	if (opcode == 3) { return takeText(event, input->commit, null); }
+	if (opcode == 4) {
+		input->before = btrcWaylandUint(event);
+		input->after = btrcWaylandUint(event);
+		return true;
+	}
+	if (opcode == 5) {
+		uint32_t serial = btrcWaylandUint(event);
+		if (input->focus != null && input->enabled) {
+			input->applying = true;
+			if (input->composing) {
+				if (!edit(input, "", 0, 0)) { return false; }
+				input->composing = false;
+			}
+			int left = input->context.cursor < input->context.anchor ? input->context.cursor : input->context.anchor;
+			int right = input->context.cursor > input->context.anchor ? input->context.cursor : input->context.anchor;
+			if ((input->before != 0 || input->after != 0) && input->hasContext &&
+				input->before <= (unsigned int)left && (size_t)input->after <= strlen(input->context.text) - (size_t)right &&
+				!textDelete(input->focus, input->before, input->after)) { return false; }
+			if (input->commit != null && *input->commit != 0) {
+				struct BtrcShimEvent committed = {};
+				committed.type = BTRC_SHIM_EVENT_TEXT_INPUT;
+				committed.window = input->focus->id;
+				committed.text = input->commit;
+				if (!btrcWaylandQueueEvent(input->display, committed)) { return false; }
+			}
+			if (input->preedit != null && *input->preedit != 0) {
+				if (!edit(input, input->preedit, input->cursor, input->selection)) { return false; }
+				input->composing = true;
+			}
+		}
+		clearPending(input);
+		input->applying = false;
+		return serial != input->serial || btrcWaylandTextUpdate(input, false);
+	}
+	return false;
+}
+
+@noThrow
+bool btrcWaylandTextBind(struct BtrcWaylandTextInput* input, struct BtrcWaylandDisplay* d, uint32_t seat) {
+	if (!d->textManager || input->object != 0) { return true; }
+	char* storage = (char*)calloc(2, TEXT_MESSAGE_CAPACITY);
+	if (!storage) { return false; }
+	input->display = d;
+	input->object = textObject(input, d, seat);
+	if (!input->object) { free(storage); return false; }
+	input->preedit = storage;
+	input->commit = storage + TEXT_MESSAGE_CAPACITY;
+	return true;
+}
+
+@noThrow
+void btrcWaylandTextForget(struct BtrcWaylandTextInput* input, struct BtrcWaylandWindow* window) {
+	if (input->focus == window) {
+		clearPending(input);
+		input->focus = null;
+		input->enabled = false;
+		input->composing = false;
+		input->hasContext = false;
+	}
+}
+
+@noThrow
+void btrcWaylandTextClose(struct BtrcWaylandTextInput* input) {
+	if (input->object) {
+		textRequest(input->display->wire, input->object, 0);
+		btrcWaylandRetire(input->display->wire, input->object);
+	}
+	clearPending(input);
+	free(input->preedit);
+	input->preedit = null;
+	input->commit = null;
+	input->object = 0;
+}

@@ -98,9 +98,11 @@ struct StreamingMixView {
 
 /// Realtime helper fetching one channel sample from a stem's buffered streaming window.
 @realtime static float btrcStreamingFetch(struct StreamingStemView* stem, long long frame, int channel, bool* missed) {
+	var left = Span(stem->left);
+	var right = Span(stem->right);
 	if (stem->count == 0 || frame < stem->first || frame - stem->first >= (long long)stem->count) {
 		long long remaining = stem->frames - frame;
-		int count = remaining > 128LL ? 128 : (int)remaining;
+		int count = remaining > (long long)left.length ? (int)left.length : (int)remaining;
 		// A speculative read into the next page would charge a miss to
 		// this period even when all requested audio is resident.
 		int page = stem->reader.blockFrames;
@@ -110,16 +112,19 @@ struct StreamingMixView {
 		/* Keep the silent suffix for this period too. Retrying the same
 		 * missing block for each sample would multiply the callback cost. */
 		stem->count = count;
-		stem->resident = StreamingReaders.read(stem->reader, frame, stem->left, stem->right, count);
+		var l = left.sliceOrEmpty((size_t)0, (size_t)count);
+		var r = right.sliceOrEmpty((size_t)0, (size_t)count);
+		stem->resident = l.length == (size_t)count && r.length == (size_t)count ?
+			StreamingReaders.readInto(stem->reader, frame, l, r) : 0;
 	}
 	int index = (int)(frame - stem->first);
 	if (index >= stem->resident) {
 		*missed = true;
 		return 0.0f;
 	}
-	if (channel == 0) { return stem->left[index]; }
-	if (channel == 1) { return stem->right[index]; }
-	return (stem->left[index] + stem->right[index]) * 0.5f;
+	if (channel == 0) { return left.getOr((size_t)index, 0.0f); }
+	if (channel == 1) { return right.getOr((size_t)index, 0.0f); }
+	return (left.getOr((size_t)index, 0.0f) + right.getOr((size_t)index, 0.0f)) * 0.5f;
 }
 
 /// Realtime sample callback summing all active streaming stems at `frame` and `channel`.
@@ -211,7 +216,8 @@ class StreamingClip implements IRealtimeClipStream {
 			self._sources.push(source);
 			var reader = self._group.reader(source);
 			self._readers.push(reader);
-			struct StreamingStemView* stem = &mix->stems[i];
+			struct StreamingStemView* stem = null;
+			if (!self._stems.tryPointerAt((size_t)i, &stem)) { throw "Missing streaming stem storage"; }
 			stem->reader = reader.view();
 			stem->rate = source.format().sampleRate();
 			stem->start = entry.start;
@@ -279,7 +285,12 @@ class StreamingClip implements IRealtimeClipStream {
 		mix->deviceRate = format.sampleRate();
 		int count = mix->count;
 		for (int i = 0; i < count; i++) {
-			mix->stems[i].deviceStart = StreamingReaders.scale(mix->stems[i].start, mix->timelineRate, mix->deviceRate, true);
+			struct StreamingStemView* stem = null;
+			if (!self._stems.tryPointerAt((size_t)i, &stem)) {
+				self._cache.returnPlayback();
+				return false;
+			}
+			stem->deviceStart = StreamingReaders.scale(stem->start, mix->timelineRate, mix->deviceRate, true);
 		}
 		self._openingFrames = output->openingFrames;
 		output->context = (void*)mix;

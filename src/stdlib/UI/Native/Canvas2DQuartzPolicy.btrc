@@ -1,0 +1,155 @@
+//! Quartz replay of a checked canvas. The caller lends the context and
+//! colour space for one drawing. Decoded images live with the list.
+
+struct Quartz {
+	void* canvas;
+	void* context;
+	void* space;
+	void* gradient;
+	bool radial;
+	double geometry[4];
+};
+
+@noThrow void CGContextBeginPath(void* context);
+@noThrow void quartzAddBox(void* context, const struct BtrcCanvasShape* shape);
+@noThrow void CGContextMoveToPoint(void* context, double x, double y);
+@noThrow void CGContextAddLineToPoint(void* context, double x, double y);
+@noThrow void CGContextAddQuadCurveToPoint(void* context, double cx, double cy, double x, double y);
+@noThrow void CGContextAddCurveToPoint(void* context, double ax, double ay, double bx, double by, double x, double y);
+@noThrow void CGContextClosePath(void* context);
+@noThrow bool CGContextIsPathEmpty(void* context);
+@noThrow void CGContextClip(void* context);
+@noThrow void quartzClipEmpty(void* context);
+@noThrow void CGGradientRelease(void* gradient);
+@noThrow void* CGGradientCreateWithColorComponents(void* space, const double* components, const double* locations, size_t count);
+@noThrow void CGContextSetFillColorSpace(void* context, void* space);
+@noThrow void CGContextSetFillColor(void* context, const double* components);
+@noThrow void CGContextSetStrokeColorSpace(void* context, void* space);
+@noThrow void CGContextSetStrokeColor(void* context, const double* components);
+@noThrow void CGContextFillPath(void* context);
+@noThrow void CGContextSaveGState(void* context);
+@noThrow void CGContextRestoreGState(void* context);
+@noThrow void CGContextStrokePath(void* context);
+@noThrow void quartzPaintGradient(void* context, void* gradient, bool radial, const double* geometry);
+@noThrow void* quartzImageAt(void* canvas, int index);
+@noThrow void quartzSetImage(void* canvas, int index, void* image);
+@noThrow void* quartzCreateImage(void* space, const struct BtrcCanvasImage* image, size_t stride, size_t length);
+@noThrow void CGImageRelease(void* image);
+@noThrow void quartzPaintImage(void* context, void* image, double x, double bottom, double width, double height);
+
+@noThrow
+bool quartzTrace(void* context, const struct BtrcCanvasShape* shape) {
+	CGContextBeginPath(context);
+	if (shape->kind != BTRC_CANVAS_PATH) {
+		quartzAddBox(context, shape);
+		return true;
+	}
+	const double* s = shape->steps;
+	int at = 0;
+	while (at < shape->stepCount) {
+		switch ((int)s[at]) {
+		case BTRC_CANVAS_MOVE: CGContextMoveToPoint(context, s[at + 1], s[at + 2]); at += 3; break;
+		case BTRC_CANVAS_LINE: CGContextAddLineToPoint(context, s[at + 1], s[at + 2]); at += 3; break;
+		case BTRC_CANVAS_QUAD: CGContextAddQuadCurveToPoint(context, s[at + 1], s[at + 2], s[at + 3], s[at + 4]); at += 5; break;
+		case BTRC_CANVAS_CUBIC: CGContextAddCurveToPoint(context, s[at + 1], s[at + 2], s[at + 3], s[at + 4], s[at + 5], s[at + 6]); at += 7; break;
+		default: CGContextClosePath(context); at++; break;
+		}
+	}
+	return !CGContextIsPathEmpty(context);
+}
+
+// Core Graphics ignores a clip to an empty path. The canvas hides everything.
+@noThrow
+void quartzClip(struct Quartz* quartz, const struct BtrcCanvasShape* shape) {
+	if (quartzTrace(quartz->context, shape)) { CGContextClip(quartz->context); }
+	else { quartzClipEmpty(quartz->context); }
+}
+
+@noThrow
+void quartzDropGradient(struct Quartz* quartz) {
+	if (quartz->gradient != null) {
+		CGGradientRelease(quartz->gradient);
+		quartz->gradient = null;
+	}
+}
+
+@noThrow
+void quartzColor(struct Quartz* quartz, const double* rgba, bool stroke) {
+	double components[4];
+	for (int i = 0; i < 4; i++) { components[i] = rgba[i] / 255.0; }
+	if (stroke) {
+		CGContextSetStrokeColorSpace(quartz->context, quartz->space);
+		CGContextSetStrokeColor(quartz->context, components);
+	} else {
+		quartzDropGradient(quartz);
+		CGContextSetFillColorSpace(quartz->context, quartz->space);
+		CGContextSetFillColor(quartz->context, components);
+	}
+}
+
+@noThrow
+void quartzGradient(struct Quartz* quartz, bool radial, const double* geometry, const struct BtrcCanvasStop* stops, int count) {
+	quartzDropGradient(quartz);
+	double components[BTRC_CANVAS_STOP_LIMIT * 4];
+	double locations[BTRC_CANVAS_STOP_LIMIT];
+	for (int i = 0; i < count; i++) {
+		locations[i] = stops[i].offset;
+		components[i * 4] = stops[i].red / 255.0;
+		components[i * 4 + 1] = stops[i].green / 255.0;
+		components[i * 4 + 2] = stops[i].blue / 255.0;
+		components[i * 4 + 3] = stops[i].alpha / 255.0;
+	}
+	quartz->gradient = CGGradientCreateWithColorComponents(quartz->space, components, locations, (size_t)count);
+	quartz->radial = radial;
+	for (int i = 0; i < (radial ? 3 : 4); i++) { quartz->geometry[i] = geometry[i]; }
+}
+
+@noThrow
+void quartzFill(struct Quartz* quartz, const struct BtrcCanvasShape* shape) {
+	if (!quartzTrace(quartz->context, shape)) { return; }
+	if (quartz->gradient == null) { CGContextFillPath(quartz->context); return; }
+	CGContextSaveGState(quartz->context);
+	CGContextClip(quartz->context);
+	quartzPaintGradient(quartz->context, quartz->gradient, quartz->radial, quartz->geometry);
+	CGContextRestoreGState(quartz->context);
+}
+
+@noThrow
+void quartzStroke(struct Quartz* quartz, const struct BtrcCanvasShape* shape) {
+	if (quartzTrace(quartz->context, shape)) { CGContextStrokePath(quartz->context); }
+}
+
+@noThrow
+double quartzFontWeight(int weight) {
+	if (weight == 400) { return 0.0; }
+	if (weight == 500) { return 0.23; }
+	if (weight == 600) { return 0.3; }
+	return 0.4;
+}
+
+// The list owns the pixels, so release its decoded images before clearing it.
+@noThrow
+void quartzResetImages(void* canvas) {
+	for (int index = 0; index < BTRC_CANVAS_IMAGE_LIMIT; index++) {
+		void* decoded = quartzImageAt(canvas, index);
+		if (decoded != null) {
+			CGImageRelease(decoded);
+			quartzSetImage(canvas, index, null);
+		}
+	}
+}
+
+@noThrow
+void quartzImage(struct Quartz* quartz, int index, const struct BtrcCanvasImage* image, double x, double y, double width, double height) {
+	void* decoded = quartzImageAt(quartz->canvas, index);
+	if (decoded == null) {
+		size_t stride = (size_t)image->width * (size_t)4;
+		decoded = quartzCreateImage(quartz->space, image, stride, stride * (size_t)image->height);
+		if (decoded == null) { return; }
+		quartzSetImage(quartz->canvas, index, decoded);
+	}
+	// Core Graphics puts the first row at the bottom. Flip around that edge.
+	CGContextSaveGState(quartz->context);
+	quartzPaintImage(quartz->context, decoded, x, y + height, width, height);
+	CGContextRestoreGState(quartz->context);
+}

@@ -1,0 +1,21 @@
+//! Convert straight-alpha RGBA into the premultiplied BGRA expected by
+//! both Direct2D render targets. The caller releases the upload buffer.
+
+@noThrow void* malloc(size_t bytes);
+
+@noThrow
+unsigned char* winPremultipliedRows(const unsigned char* rgba, int width, int height) {
+	if (rgba == null || width <= 0 || height <= 0) { return null; }
+	size_t bytes = (size_t)width * (size_t)height * (size_t)4;
+	unsigned char* rows = (unsigned char*)malloc(bytes);
+	if (rows == null) { return null; }
+	for (size_t i = 0; i < bytes; i += (size_t)4) {
+		const unsigned char* pixel = rgba + i;
+		unsigned int alpha = (unsigned int)pixel[3];
+		rows[i] = (unsigned char)((pixel[2] * alpha + 127U) / 255U);
+		rows[i + (size_t)1] = (unsigned char)((pixel[1] * alpha + 127U) / 255U);
+		rows[i + (size_t)2] = (unsigned char)((pixel[0] * alpha + 127U) / 255U);
+		rows[i + (size_t)3] = (unsigned char)alpha;
+	}
+	return rows;
+}

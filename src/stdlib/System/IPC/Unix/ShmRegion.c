@@ -48,52 +48,60 @@
 #include <android/sharedmem.h>
 #endif
 
-/* ---- names ---- */
-
-#if defined(__APPLE__) && TARGET_OS_IPHONE && !TARGET_OS_SIMULATOR
-/* A sandboxed iOS process may only name shared memory inside one of its
- * application groups: "<group id>/<name>", passed to shm_open as it is and
- * within the same 31 bytes. */
-static int groupName(const char *name) {
-	size_t length = strlen(name);
-	const char *slash = strchr(name, '/');
-	if (slash == NULL || slash == name || slash[1] == '\0' || strchr(slash + 1, '/') != NULL || length > BTRC_SHM_NAME_LIMIT + 1) { return 0; }
-	for (size_t i = 0; i < length; i++) {
-		char c = name[i];
-		int ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' || c == '/';
-		if (!ok) { return 0; }
-	}
-	return 1;
-}
-#else
-static int groupName(const char *name) {
-	(void)name;
-	return 0;
-}
-#endif
-
-int btrcShmPlatformNameValid(const char *name) { return name != NULL && (btrcShmPortableName(name) || groupName(name)); }
-
-#if !defined(__ANDROID__)
-static void objectName(const char *name, char path[BTRC_SHM_NAME_LIMIT + 4]) {
-	snprintf(path, BTRC_SHM_NAME_LIMIT + 4, "%s%s", strchr(name, '/') == NULL ? "/" : "", name);
-}
-#endif
-
 /* ---- regions ---- */
 
-static int mapDescriptor(int descriptor, size_t bytes, BtrcShmMapping *mapping, int *systemError) {
-	void *base = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, descriptor, 0);
-	if (base == MAP_FAILED) {
-		*systemError = errno;
-		close(descriptor);
-		return BTRC_SHM_RING_ERROR_SYSTEM;
-	}
-	mapping->base = base;
-	mapping->bytes = bytes;
-	mapping->descriptor = descriptor;
-	mapping->system = NULL;
-	return BTRC_SHM_RING_ERROR_NONE;
+static int regionStyle(void);
+static int regionSize(int descriptor, size_t bytes, int *systemError);
+static int regionAcquire(const char *path, int create, size_t bytes, int *descriptor, int *systemError);
+static int regionRemove(const char *path, int *systemError);
+static int descriptorBytes(int descriptor, size_t *bytes, int *systemError);
+static int regionDuplicate(int descriptor, int *systemError);
+static int regionMap(int descriptor, size_t bytes, void **base, int *systemError);
+static int regionDoorbell(int *ends, int *systemError);
+static int regionNonblocking(int descriptor, int *systemError);
+static int kernelWait(void);
+
+#include "ShmRegionPolicy.generated.h"
+
+_Static_assert(REGION_NAME_LIMIT == BTRC_SHM_NAME_LIMIT, "shared memory name limit");
+_Static_assert(REGION_PATH_BYTES == BTRC_SHM_NAME_LIMIT + 4, "shared memory path capacity");
+#define REGION_CHECK(name) _Static_assert((int)REGION_##name == (int)BTRC_SHM_RING_##name, "shared memory ABI: " #name)
+REGION_CHECK(ERROR_NONE);
+REGION_CHECK(ERROR_EXISTS);
+REGION_CHECK(ERROR_ABSENT);
+REGION_CHECK(ERROR_UNSUPPORTED);
+REGION_CHECK(ERROR_SYSTEM);
+REGION_CHECK(ERROR_FORMAT);
+REGION_CHECK(CAN_NAME);
+REGION_CHECK(CAN_CROSS_PROCESS);
+REGION_CHECK(CAN_DESCRIPTOR);
+REGION_CHECK(CAN_BLOCK);
+REGION_CHECK(CAN_DETECT_CRASH);
+REGION_CHECK(CAN_PERSIST);
+REGION_CHECK(CAN_KERNEL_WAIT);
+#undef REGION_CHECK
+
+static int regionStyle(void) {
+#if defined(__ANDROID__)
+	return REGION_DESCRIPTOR_ONLY;
+#elif defined(__APPLE__) && TARGET_OS_IPHONE && !TARGET_OS_SIMULATOR
+	return REGION_GROUPS;
+#else
+	return REGION_NAMED;
+#endif
+}
+
+static int regionDuplicate(int descriptor, int *systemError) {
+	int own = fcntl(descriptor, F_DUPFD_CLOEXEC, 0);
+	if (own < 0) { *systemError = errno; }
+	return own;
+}
+
+static int regionMap(int descriptor, size_t bytes, void **base, int *systemError) {
+	*base = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, descriptor, 0);
+	if (*base != MAP_FAILED) { return 1; }
+	*systemError = errno;
+	return 0;
 }
 
 static int descriptorBytes(int descriptor, size_t *bytes, int *systemError) {
@@ -113,151 +121,69 @@ static int descriptorBytes(int descriptor, size_t *bytes, int *systemError) {
 	return 1;
 }
 
+static int regionAcquire(const char *path, int create, size_t bytes, int *descriptor, int *systemError) {
 #if defined(__ANDROID__)
-
-int btrcShmPlatformCreate(const char *name, size_t bytes, BtrcShmMapping *mapping, int *systemError) {
-	(void)name;
-	(void)bytes;
-	(void)mapping;
-	(void)systemError;
-	return BTRC_SHM_RING_ERROR_UNSUPPORTED;
-}
-
-int btrcShmPlatformOpen(const char *name, BtrcShmMapping *mapping, int *systemError) {
-	(void)name;
-	(void)mapping;
-	(void)systemError;
-	return BTRC_SHM_RING_ERROR_UNSUPPORTED;
-}
-
-int btrcShmPlatformRemove(const char *name, int *systemError) {
-	(void)name;
-	(void)systemError;
-	return BTRC_SHM_RING_ERROR_UNSUPPORTED;
-}
-
-int btrcShmPlatformCreateAnonymous(size_t bytes, BtrcShmMapping *mapping, int *systemError) {
-	int descriptor = ASharedMemory_create("btrc-shm-ring", bytes);
-	if (descriptor < 0) {
+	(void)path;
+	(void)create;
+	*descriptor = ASharedMemory_create("btrc-shm-ring", bytes);
+	if (*descriptor < 0) {
 		*systemError = errno;
 		return BTRC_SHM_RING_ERROR_SYSTEM;
 	}
-	fcntl(descriptor, F_SETFD, FD_CLOEXEC);
-	return mapDescriptor(descriptor, bytes, mapping, systemError);
+#else
+	(void)bytes;
+	/* Anonymous objects lose their name immediately. Only the descriptor
+	 * can be used to attach another process. */
+	char temporary[REGION_PATH_BYTES];
+	if (path == NULL) {
+		static _Atomic unsigned counter;
+		struct timespec now;
+		clock_gettime(CLOCK_MONOTONIC, &now);
+		snprintf(temporary, sizeof temporary, "/btrc-%x-%x-%05x", (unsigned)getpid(),
+			atomic_fetch_add(&counter, 1u) & 0xffffu, (unsigned)(now.tv_nsec & 0xfffff));
+	}
+	const char *name = path != NULL ? path : temporary;
+	*descriptor = shm_open(name, create ? O_CREAT | O_EXCL | O_RDWR : O_RDWR, create ? 0600 : 0);
+	if (*descriptor < 0) {
+		*systemError = errno;
+		if (create && *systemError == EEXIST) { return BTRC_SHM_RING_ERROR_EXISTS; }
+		if (!create && *systemError == ENOENT) { return BTRC_SHM_RING_ERROR_ABSENT; }
+		return BTRC_SHM_RING_ERROR_SYSTEM;
+	}
+	if (path == NULL) { shm_unlink(name); }
+#endif
+	fcntl(*descriptor, F_SETFD, FD_CLOEXEC);
+	return BTRC_SHM_RING_ERROR_NONE;
 }
 
-#else
-
-static int createObject(const char *path, size_t bytes, int unlinkAtOnce, BtrcShmMapping *mapping, int *systemError) {
-	int descriptor = shm_open(path, O_CREAT | O_EXCL | O_RDWR, 0600);
-	if (descriptor < 0) {
-		*systemError = errno;
-		return errno == EEXIST ? BTRC_SHM_RING_ERROR_EXISTS : BTRC_SHM_RING_ERROR_SYSTEM;
-	}
-	if (unlinkAtOnce) { shm_unlink(path); }
-	fcntl(descriptor, F_SETFD, FD_CLOEXEC);
-	/* macOS sizes a shared-memory object once; this is that one call. */
+static int regionSize(int descriptor, size_t bytes, int *systemError) {
+	/* macOS sizes a shared-memory object exactly once. */
 	if (ftruncate(descriptor, (off_t)bytes) != 0) {
 		*systemError = errno;
-		close(descriptor);
-		if (!unlinkAtOnce) { shm_unlink(path); }
-		return BTRC_SHM_RING_ERROR_SYSTEM;
+		return 0;
 	}
-#if defined(__linux__)
-	/* tmpfs hands out pages on first touch and kills the toucher with SIGBUS
-	 * when /dev/shm is full; reserving them here turns that into an error. */
+#if defined(__linux__) && !defined(__ANDROID__)
+	/* Reserve tmpfs pages now so a full /dev/shm reports an error instead
+	 * of raising SIGBUS on the first write. */
 	int reserved = posix_fallocate(descriptor, 0, (off_t)bytes);
 	if (reserved == ENOSPC || reserved == EFBIG) {
 		*systemError = reserved;
-		close(descriptor);
-		if (!unlinkAtOnce) { shm_unlink(path); }
-		return BTRC_SHM_RING_ERROR_SYSTEM;
+		return 0;
 	}
 #endif
-	int error = mapDescriptor(descriptor, bytes, mapping, systemError);
-	if (error != BTRC_SHM_RING_ERROR_NONE && !unlinkAtOnce) { shm_unlink(path); }
-	return error;
+	return 1;
 }
 
-int btrcShmPlatformCreate(const char *name, size_t bytes, BtrcShmMapping *mapping, int *systemError) {
-	char path[BTRC_SHM_NAME_LIMIT + 4];
-	objectName(name, path);
-	return createObject(path, bytes, 0, mapping, systemError);
-}
-
-int btrcShmPlatformOpen(const char *name, BtrcShmMapping *mapping, int *systemError) {
-	char path[BTRC_SHM_NAME_LIMIT + 4];
-	objectName(name, path);
-	int descriptor = shm_open(path, O_RDWR, 0);
-	if (descriptor < 0) {
-		*systemError = errno;
-		return errno == ENOENT ? BTRC_SHM_RING_ERROR_ABSENT : BTRC_SHM_RING_ERROR_SYSTEM;
-	}
-	fcntl(descriptor, F_SETFD, FD_CLOEXEC);
-	size_t bytes = 0;
-	if (!descriptorBytes(descriptor, &bytes, systemError)) {
-		close(descriptor);
-		return BTRC_SHM_RING_ERROR_SYSTEM;
-	}
-	if (bytes == 0) { /* created a moment ago and not yet sized */
-		close(descriptor);
-		return BTRC_SHM_RING_ERROR_ABSENT;
-	}
-	return mapDescriptor(descriptor, bytes, mapping, systemError);
-}
-
-int btrcShmPlatformRemove(const char *name, int *systemError) {
-	char path[BTRC_SHM_NAME_LIMIT + 4];
-	objectName(name, path);
+static int regionRemove(const char *path, int *systemError) {
+#if defined(__ANDROID__)
+	(void)path;
+	(void)systemError;
+	return BTRC_SHM_RING_ERROR_UNSUPPORTED;
+#else
 	if (shm_unlink(path) == 0) { return BTRC_SHM_RING_ERROR_NONE; }
 	*systemError = errno;
-	return errno == ENOENT ? BTRC_SHM_RING_ERROR_ABSENT : BTRC_SHM_RING_ERROR_SYSTEM;
-}
-
-int btrcShmPlatformCreateAnonymous(size_t bytes, BtrcShmMapping *mapping, int *systemError) {
-	/* An object that is unlinked as soon as it exists: only its descriptor
-	 * leads to it. */
-	static _Atomic unsigned counter;
-	for (int attempt = 0; attempt < 16; attempt++) {
-		struct timespec now;
-		clock_gettime(CLOCK_MONOTONIC, &now);
-		char path[BTRC_SHM_NAME_LIMIT + 4];
-		snprintf(path, sizeof path, "/btrc-%x-%x-%05x", (unsigned)getpid(), atomic_fetch_add(&counter, 1u) & 0xffffu, (unsigned)(now.tv_nsec & 0xfffff));
-		int error = createObject(path, bytes, 1, mapping, systemError);
-		if (error != BTRC_SHM_RING_ERROR_EXISTS) { return error; }
-	}
-	return BTRC_SHM_RING_ERROR_SYSTEM;
-}
-
+	return *systemError == ENOENT ? BTRC_SHM_RING_ERROR_ABSENT : BTRC_SHM_RING_ERROR_SYSTEM;
 #endif
-
-int btrcShmPlatformOpenDescriptor(int descriptor, BtrcShmMapping *mapping, int *systemError) {
-	int own = fcntl(descriptor, F_DUPFD_CLOEXEC, 0);
-	if (own < 0) {
-		*systemError = errno;
-		return BTRC_SHM_RING_ERROR_SYSTEM;
-	}
-	size_t bytes = 0;
-	if (!descriptorBytes(own, &bytes, systemError)) {
-		close(own);
-		return BTRC_SHM_RING_ERROR_SYSTEM;
-	}
-	if (bytes == 0) {
-		close(own);
-		return BTRC_SHM_RING_ERROR_FORMAT;
-	}
-	return mapDescriptor(own, bytes, mapping, systemError);
-}
-
-int btrcShmPlatformCreateShared(size_t bytes, BtrcShmMapping *mapping, int *systemError) { return btrcShmPlatformCreateAnonymous(bytes, mapping, systemError); }
-
-int btrcShmPlatformOpenShared(int handle, BtrcShmMapping *mapping, int *systemError) { return btrcShmPlatformOpenDescriptor(handle, mapping, systemError); }
-
-void btrcShmPlatformUnmap(BtrcShmMapping *mapping) {
-	if (mapping->base != NULL) { munmap(mapping->base, mapping->bytes); }
-	if (mapping->descriptor >= 0) { close(mapping->descriptor); }
-	mapping->base = NULL;
-	mapping->descriptor = -1;
 }
 
 /* ---- processes ---- */
@@ -276,9 +202,6 @@ uint64_t btrcShmPlatformProcessToken(uint32_t processId) {
 	if (entry.kp_proc.p_stat == SZOMB) { return 0; }
 	return (uint64_t)entry.kp_proc.p_starttime.tv_sec * UINT64_C(1000000) + (uint64_t)entry.kp_proc.p_starttime.tv_usec + 2u;
 #else
-	/* /proc/<pid>/stat: "pid (name) state ..." with the start time, in clock
-	 * ticks since boot, as the 22nd field. The name may hold spaces and
-	 * parentheses, so the fields are counted from the last ')'. */
 	char path[40];
 	char text[1024];
 	snprintf(path, sizeof path, "/proc/%u/stat", (unsigned)processId);
@@ -288,16 +211,7 @@ uint64_t btrcShmPlatformProcessToken(uint32_t processId) {
 	close(descriptor);
 	if (count <= 0) { return 1; }
 	text[count] = '\0';
-	const char *field = strrchr(text, ')');
-	if (field == NULL || field[1] != ' ') { return 1; }
-	field += 2;
-	if (*field == 'Z' || *field == 'X') { return 0; }
-	for (int skipped = 0; skipped < 19; skipped++) {
-		field = strchr(field, ' ');
-		if (field == NULL) { return 1; }
-		field++;
-	}
-	return strtoull(field, NULL, 10) + 2u;
+	return regionStatToken(text);
 #endif
 }
 
@@ -339,15 +253,6 @@ static int kernelWait(void) {
 static int kernelWait(void) { return 1; }
 #endif
 
-int btrcShmPlatformCapabilities(void) {
-	int capabilities = BTRC_SHM_RING_CAN_CROSS_PROCESS | BTRC_SHM_RING_CAN_DESCRIPTOR | BTRC_SHM_RING_CAN_BLOCK | BTRC_SHM_RING_CAN_DETECT_CRASH;
-#if !defined(__ANDROID__)
-	capabilities |= BTRC_SHM_RING_CAN_NAME | BTRC_SHM_RING_CAN_PERSIST;
-#endif
-	if (kernelWait()) { capabilities |= BTRC_SHM_RING_CAN_KERNEL_WAIT; }
-	return capabilities;
-}
-
 void btrcShmPlatformWait(BtrcShmMapping *mapping, int which, _Atomic uint32_t *word, uint32_t expected, int milliseconds) {
 	(void)mapping;
 	(void)which;
@@ -387,59 +292,30 @@ void btrcShmPlatformWake(BtrcShmMapping *mapping, int which, _Atomic uint32_t *w
 
 /* ---- doorbells ---- */
 
-static int nonblockingCloseOnExec(int descriptor) {
+static int regionNonblocking(int descriptor, int *systemError) {
 	int flags = fcntl(descriptor, F_GETFL);
-	return flags >= 0 && fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) == 0 && fcntl(descriptor, F_SETFD, FD_CLOEXEC) == 0;
+	if (flags >= 0 && fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) == 0
+		&& fcntl(descriptor, F_SETFD, FD_CLOEXEC) == 0) { return 1; }
+	*systemError = errno;
+	return 0;
 }
 
-int btrcShmPlatformDoorbellOpen(int *consumerEnd, int *producerEnd, int *systemError) {
+static int regionDoorbell(int *ends, int *systemError) {
 #if defined(__linux__)
-	int bell = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
-	int other = bell < 0 ? -1 : fcntl(bell, F_DUPFD_CLOEXEC, 0);
-	if (bell < 0 || other < 0) {
+	ends[0] = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+	if (ends[0] < 0) {
 		*systemError = errno;
-		if (bell >= 0) { close(bell); }
-		return BTRC_SHM_RING_ERROR_SYSTEM;
+		return 0;
 	}
-	*consumerEnd = bell;
-	*producerEnd = other;
-	return BTRC_SHM_RING_ERROR_NONE;
+	ends[1] = regionDuplicate(ends[0], systemError);
+	return ends[1] >= 0;
 #else
-	int ends[2];
 	if (pipe(ends) != 0) {
 		*systemError = errno;
-		return BTRC_SHM_RING_ERROR_SYSTEM;
+		return 0;
 	}
-	if (!nonblockingCloseOnExec(ends[0]) || !nonblockingCloseOnExec(ends[1])) {
-		*systemError = errno;
-		close(ends[0]);
-		close(ends[1]);
-		return BTRC_SHM_RING_ERROR_SYSTEM;
-	}
-	*consumerEnd = ends[0];
-	*producerEnd = ends[1];
-	return BTRC_SHM_RING_ERROR_NONE;
+	return regionNonblocking(ends[0], systemError) && regionNonblocking(ends[1], systemError);
 #endif
-}
-
-int btrcShmPlatformDoorbellAdopt(int producerEnd, int *systemError) {
-	int own = fcntl(producerEnd, F_DUPFD_CLOEXEC, 0);
-	if (own < 0) {
-		*systemError = errno;
-		return -1;
-	}
-	/* O_NONBLOCK belongs to the open file, which the giver already set; set
-	 * it again for a descriptor that came from elsewhere. */
-	if (!nonblockingCloseOnExec(own)) {
-		*systemError = errno;
-		close(own);
-		return -1;
-	}
-	return own;
-}
-
-void btrcShmPlatformDoorbellClose(int end) {
-	if (end >= 0) { close(end); }
 }
 
 int btrcShmPlatformDoorbellWait(int consumerEnd, int milliseconds) {

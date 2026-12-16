@@ -30,21 +30,50 @@
 #include <QtWidgets/QVBoxLayout>
 #include <math.h>
 
-namespace {
+#include "../ToolkitPicture.generated.h"
 
-enum Shape { SHAPE_LINE, SHAPE_TRIANGLE, SHAPE_RECTANGLE, SHAPE_CIRCLE };
+struct SymbolCanvas {
+	QPainter& painter;
+	QColor ink;
 
-struct SymbolShape {
-	int kind;
-	double a, b, c, d, e, f, width;
+	void paint(const QPainterPath& path, double stroke) const {
+		if (stroke > 0.0) { painter.strokePath(path, QPen(ink, stroke, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin)); }
+		else { painter.fillPath(path, ink); }
+	}
 };
 
-/* A slider's and a scroll bar's values are whole numbers to Qt: a slider
- * spans this many steps, and a scroll bar counts hundredths of a point. */
-constexpr int sliderSpan = 10000;
-constexpr double scrollScale = 100.0;
+static void drawLine(SymbolCanvas* canvas, double x, double y, double endX, double endY, double stroke) {
+	QPainterPath path;
+	path.moveTo(x, y);
+	path.lineTo(endX, endY);
+	canvas->paint(path, stroke);
+}
 
-} // namespace
+static void drawTriangle(SymbolCanvas* canvas, double x, double y, double secondX, double secondY, double thirdX, double thirdY) {
+	QPainterPath path;
+	path.moveTo(x, y);
+	path.lineTo(secondX, secondY);
+	path.lineTo(thirdX, thirdY);
+	path.closeSubpath();
+	canvas->paint(path, 0.0);
+}
+
+static void drawRectangle(SymbolCanvas* canvas, double x, double y, double width, double height, double radius, double stroke) {
+	QPainterPath path;
+	path.addRoundedRect(QRectF(x, y, width, height), radius, radius);
+	canvas->paint(path, stroke);
+}
+
+static void drawCircle(SymbolCanvas* canvas, double x, double y, double radius, double stroke) {
+	QPainterPath path;
+	path.addEllipse(QPointF(x, y), radius, radius);
+	canvas->paint(path, stroke);
+}
+
+struct SymbolShape;
+static void appendControlShape(BtrcShimControl* button, const SymbolShape* shape);
+
+#include "QtControlsPolicy.generated.h"
 
 struct BtrcShimControl {
 	unsigned int id = 0;
@@ -55,7 +84,7 @@ struct BtrcShimControl {
 	BtrcShimWindow* window = nullptr;
 	void (*release)(void* state) = nullptr;
 	void* state = nullptr;
-	bool enabled = true;
+	int disabled = 0;
 	bool wantsFocus = false;
 	/* A button. */
 	bool selected = false;
@@ -65,24 +94,15 @@ struct BtrcShimControl {
 	/* A select. */
 	QString shown;
 	int marked = -1;
-	bool available = true;
-	bool open = false;
-	bool chose = false;
-	bool escaped = false;
+	int popupState = SELECT_CLOSED;
 	/* A slider. */
-	double minimum = 0.0;
-	double maximum = 1.0;
-	double value = 0.0;
+	Slider slider = {0.0, 1.0, 0, 0, 0};
 	/* A level. */
 	double warning = 1.0;
 	double critical = 1.0;
 	/* A picture and a fill. */
 	QImage picture;
-	bool cropActive = false;
-	double cropX = 0.0;
-	double cropY = 0.0;
-	double cropW = 1.0;
-	double cropH = 1.0;
+	PictureCrop crop = {};
 	QColor fill;
 	QColor border;
 	double radius = 0.0;
@@ -101,6 +121,9 @@ class Slot : public QWidget {
 public:
 	explicit Slot(BtrcShimControl* owner) : control(owner) { setAttribute(Qt::WA_NoSystemBackground); }
 	BtrcShimControl* control;
+	/* Membership in the current pass avoids searching the new list for
+	 * every slot in the previous one when stacking order changes. */
+	const BtrcQtPlacement* pending = nullptr;
 };
 
 /* Some widgets size themselves when their content changes (a combo box
@@ -135,16 +158,11 @@ public:
 protected:
 	bool eventFilter(QObject* object, QEvent* event) override {
 		(void)object;
-		/* A popup (a select's list, a menu) takes the keyboard for a while
-		 * without the control losing it: it has it again when the popup goes. */
-		if (focus && event->type() == QEvent::FocusIn && !focused) {
-			focused = true;
-			push(control, BTRC_SHIM_EVENT_CONTROL_FOCUS_GAINED);
-		} else if (focus && event->type() == QEvent::FocusOut && focused && QApplication::activePopupWidget() == nullptr) {
-			focused = false;
-			push(control, BTRC_SHIM_EVENT_CONTROL_FOCUS_LOST);
-		}
-		else if (event->type() == QEvent::KeyPress && escape != nullptr && static_cast<QKeyEvent*>(event)->key() == Qt::Key_Escape) {
+		if (focus && (event->type() == QEvent::FocusIn || event->type() == QEvent::FocusOut)) {
+			bool entered = event->type() == QEvent::FocusIn;
+			unsigned int type = focusTransition(&focused, entered, !entered && QApplication::activePopupWidget() != nullptr);
+			if (type != 0) { push(control, type); }
+		} else if (event->type() == QEvent::KeyPress && escape != nullptr && static_cast<QKeyEvent*>(event)->key() == Qt::Key_Escape) {
 			escape(control);
 			return true;
 		}
@@ -158,7 +176,7 @@ Watcher* watch(BtrcShimControl* control) {
 	return watcher;
 }
 
-QColor colorOf(int red, int green, int blue, int alpha) { return QColor(qBound(0, red, 255), qBound(0, green, 255), qBound(0, blue, 255), qBound(0, alpha, 255)); }
+QColor colorOf(int red, int green, int blue, int alpha) { return QColor(colorChannel(red), colorChannel(green), colorChannel(blue), colorChannel(alpha)); }
 
 /* Recolour one role of a widget's palette, or give the role back to the style. */
 void recolor(QWidget* widget, QPalette::ColorRole role, bool custom, QColor color) {
@@ -168,7 +186,7 @@ void recolor(QWidget* widget, QPalette::ColorRole role, bool custom, QColor colo
 	widget->setPalette(palette);
 }
 
-QRect rounded(QRectF rect) { return QRect(QPoint((int)lround(rect.left()), (int)lround(rect.top())), QPoint((int)lround(rect.right()) - 1, (int)lround(rect.bottom()) - 1)); }
+QRect slotRect(SlotBounds area) { return QRect(area.x, area.y, area.width, area.height); }
 
 /* A button that draws nothing while it is transparent, and keeps the state
  * BTRC gives it however it is clicked. */
@@ -188,7 +206,7 @@ public:
 		option.icon = QIcon();
 		option.iconSize = QSize();
 		QSize title = style()->sizeFromContents(QStyle::CT_PushButton, &option, fontMetrics().size(Qt::TextShowMnemonic, text()), this);
-		return QSize(qMax(hint.width(), title.width() + iconSize().width() + 4), hint.height());
+		return QSize(buttonWidth(hint.width(), title.width(), iconSize().width()), hint.height());
 	}
 
 protected:
@@ -209,36 +227,20 @@ public:
 			return;
 		}
 		double scale = devicePixelRatioF();
-		int side = (int)ceil(control->symbolSize * scale);
+		int side = symbolPixels(control->symbolSize, scale);
 		QPixmap pixmap(side, side);
 		pixmap.fill(Qt::transparent);
 		{
 			QPainter painter(&pixmap);
 			painter.setRenderHint(QPainter::Antialiasing);
 			painter.scale(scale, scale);
-			QColor ink = palette().color(QPalette::ButtonText);
-			for (const SymbolShape& shape : control->shapes) {
-				QPainterPath path;
-				if (shape.kind == SHAPE_LINE) {
-					path.moveTo(shape.a, shape.b);
-					path.lineTo(shape.c, shape.d);
-				} else if (shape.kind == SHAPE_TRIANGLE) {
-					path.moveTo(shape.a, shape.b);
-					path.lineTo(shape.c, shape.d);
-					path.lineTo(shape.e, shape.f);
-					path.closeSubpath();
-				} else if (shape.kind == SHAPE_RECTANGLE) {
-					path.addRoundedRect(QRectF(shape.a, shape.b, shape.c, shape.d), shape.e, shape.e);
-				} else {
-					path.addEllipse(QPointF(shape.a, shape.b), shape.c, shape.c);
-				}
-				if (shape.width > 0.0) { painter.strokePath(path, QPen(ink, shape.width, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin)); }
-				else { painter.fillPath(path, ink); }
-			}
+			SymbolCanvas canvas{painter, palette().color(QPalette::ButtonText)};
+			drawSymbol(&canvas, {control->shapes.constData(), (size_t)control->shapes.size()});
 		}
 		pixmap.setDevicePixelRatio(scale);
 		setIcon(QIcon(pixmap));
-		setIconSize(QSize((int)ceil(control->symbolSize), (int)ceil(control->symbolSize)));
+		int points = symbolPixels(control->symbolSize, 1.0);
+		setIconSize(QSize(points, points));
 	}
 };
 
@@ -251,9 +253,7 @@ public:
 	bool pressed = false;
 
 	void showPopup() override {
-		control->open = true;
-		control->chose = false;
-		control->escaped = false;
+		control->popupState = SELECT_OPEN;
 		push(control, BTRC_SHIM_EVENT_CONTROL_SELECT_OPENED);
 		QComboBox::showPopup();
 	}
@@ -262,11 +262,11 @@ public:
 	 * for the loop's next turn, so a choice comes first. */
 	void hidePopup() override {
 		QComboBox::hidePopup();
-		if (!control->open) { return; }
-		control->open = false;
+		int escaped = dismissSelection(&control->popupState);
+		if (escaped < 0) { return; }
 		QPointer<Select> self(this);
-		QTimer::singleShot(0, this, [self] {
-			if (self != nullptr) { push(self->control, BTRC_SHIM_EVENT_CONTROL_SELECT_DISMISSED, self->control->escaped ? 1 : 0); }
+		QTimer::singleShot(0, this, [self, escaped] {
+			if (self != nullptr) { push(self->control, BTRC_SHIM_EVENT_CONTROL_SELECT_DISMISSED, escaped); }
 		});
 	}
 
@@ -353,14 +353,10 @@ public:
 protected:
 	void paintEvent(QPaintEvent* event) override {
 		(void)event;
-		if (control->picture.isNull() || width() <= 0 || height() <= 0) { return; }
-		QRectF src = control->cropActive
-			? QRectF(control->cropX * (double)control->picture.width(), control->cropY * (double)control->picture.height(),
-					 control->cropW * (double)control->picture.width(), control->cropH * (double)control->picture.height())
-			: QRectF(0.0, 0.0, (double)control->picture.width(), (double)control->picture.height());
-		if (!(src.width() > 0.0) || !(src.height() > 0.0)) { return; }
-		QSizeF size = src.size().scaled(QSizeF(this->size()), Qt::KeepAspectRatio);
-		QRectF target(QPointF((width() - size.width()) / 2.0, (height() - size.height()) / 2.0), size);
+		PictureFit fit;
+		if (!fitPicture(&fit, &control->crop, control->picture.width(), control->picture.height(), width(), height())) { return; }
+		QRectF src(fit.sourceX, fit.sourceY, fit.sourceWidth, fit.sourceHeight);
+		QRectF target(fit.x, fit.y, fit.width, fit.height);
 		QPainter painter(this);
 		painter.setRenderHint(QPainter::SmoothPixmapTransform);
 		painter.drawImage(target, control->picture, src);
@@ -379,31 +375,22 @@ protected:
 		QPainter painter(this);
 		painter.setRenderHint(QPainter::Antialiasing, control->radius > 0.0 || control->borderWidth > 0.0);
 		QRectF frame(rect());
-		double radius = qMin(control->radius, qMin(frame.width(), frame.height()) / 2.0);
+		FillGeometry border;
+		fitBorder(&border, frame.width(), frame.height(), control->radius, control->borderWidth);
 		QPainterPath shape;
-		shape.addRoundedRect(frame, radius, radius);
+		shape.addRoundedRect(frame, border.radius, border.radius);
 		painter.fillPath(shape, control->fill);
 		if (control->borderWidth > 0.0 && control->border.alpha() > 0) {
-			double inset = control->borderWidth / 2.0;
+			double inset = border.inset;
 			QPainterPath edge;
-			edge.addRoundedRect(frame.adjusted(inset, inset, -inset, -inset), qMax(0.0, radius - inset), qMax(0.0, radius - inset));
+			edge.addRoundedRect(frame.adjusted(inset, inset, -inset, -inset), border.innerRadius, border.innerRadius);
 			painter.strokePath(edge, QPen(control->border, control->borderWidth));
 		}
 	}
 };
 
-int sliderPosition(BtrcShimControl* control, double value) {
-	double range = control->maximum - control->minimum;
-	if (!(range > 0.0)) { return 0; }
-	return (int)lround(qBound(0.0, (value - control->minimum) / range, 1.0) * sliderSpan);
-}
-
-double sliderValue(BtrcShimControl* control, int position) { return control->minimum + (control->maximum - control->minimum) * (double)position / sliderSpan; }
-
 void levelColor(BtrcShimControl* control, double value) {
-	/* Breeze's positive, neutral and negative colours: what KDE's own
-	 * capacity bars show. */
-	QColor color = value >= control->critical ? QColor(0xda, 0x44, 0x53) : value >= control->warning ? QColor(0xf6, 0x74, 0x00) : QColor(0x27, 0xae, 0x60);
+	QColor color = QColor::fromRgb(levelInk(value, control->warning, control->critical));
 	recolor(control->widget, QPalette::Highlight, true, color);
 }
 
@@ -439,10 +426,8 @@ unsigned int btrcQtControlId(BtrcShimControl* control) { return control->id; }
 void btrcQtControlSetWindow(BtrcShimControl* control, BtrcShimWindow* window) { control->window = window; }
 
 void btrcQtControlPushEvent(BtrcShimControl* control, BtrcShimEvent& event, const char* text) {
-	if (control == nullptr || control->widget == nullptr) { return; }
-	event.window = control->window == nullptr ? 0u : control->window->id;
-	event.control = control->id;
-	event.timestampNs = btrcShimTicksNS();
+	if (btrcQtControlClosed(control)) { return; }
+	addressControlEvent(&event, control->id, control->window == nullptr ? 0u : control->window->id);
 	btrcQtPush(event, text);
 }
 
@@ -454,13 +439,8 @@ bool btrcQtControlClosed(BtrcShimControl* control) { return control == nullptr |
 
 void btrcQtControlPush(BtrcShimControl* control, unsigned int type, int data, const char* text, double value) {
 	BtrcShimEvent event = {};
-	event.type = type;
-	event.window = control->window == nullptr ? 0u : control->window->id;
-	event.control = control->id;
-	event.data1 = data;
-	event.value = value;
-	event.timestampNs = btrcShimTicksNS();
-	btrcQtPush(event, text);
+	controlEvent(&event, type, data, value);
+	btrcQtControlPushEvent(control, event, text);
 }
 
 void btrcQtControlOnDestroy(BtrcShimControl* control, void (*release)(void* state), void* state) {
@@ -471,6 +451,7 @@ void btrcQtControlOnDestroy(BtrcShimControl* control, void (*release)(void* stat
 void* btrcQtControlState(BtrcShimControl* control) { return control == nullptr ? nullptr : control->state; }
 
 QImage btrcQtImage(const unsigned char* rgba, int width, int height) {
+	if (!validPicture(rgba, width, height)) { return QImage(); }
 	QImage straight(rgba, width, height, width * 4, QImage::Format_RGBA8888);
 	return straight.convertToFormat(QImage::Format_RGBA8888_Premultiplied);
 }
@@ -487,14 +468,13 @@ void btrcShimControlDestroy(BtrcShimControl* control) {
 }
 
 void btrcShimControlSetEnabled(BtrcShimControl* control, bool enabled) {
-	control->enabled = enabled;
-	control->widget->setEnabled(enabled && control->available);
+	control->widget->setEnabled(enableControl(&control->disabled, CONTROL_DISABLED, enabled));
 }
 
-void btrcShimControlSetToolTip(BtrcShimControl* control, const char* text) { control->widget->setToolTip(QString::fromUtf8(text == nullptr ? "" : text)); }
+void btrcShimControlSetToolTip(BtrcShimControl* control, const char* text) { control->widget->setToolTip(QString::fromUtf8(controlText(text))); }
 
 /* Qt's accessibility bridge speaks the accessible name over AT-SPI. */
-void btrcShimControlSetAccessibilityLabel(BtrcShimControl* control, const char* label) { control->widget->setAccessibleName(QString::fromUtf8(label == nullptr ? "" : label)); }
+void btrcShimControlSetAccessibilityLabel(BtrcShimControl* control, const char* label) { control->widget->setAccessibleName(QString::fromUtf8(controlText(label))); }
 
 void btrcShimControlFocus(BtrcShimControl* control) {
 	if (control->window == nullptr || !control->widget->isVisible()) {
@@ -538,24 +518,23 @@ void btrcQtPlacementBegin(BtrcQtPlacement& placement) {
 
 void btrcQtPlacementPlace(BtrcQtPlacement& placement, QWidget* container, BtrcShimWindow* window, BtrcShimControl* control, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
 	if (control == nullptr || control->slot == nullptr || control->part) { return; }
-	QRectF frame(x, y, width, height);
-	QRectF visible = frame.intersected(QRectF(clipX, clipY, clipWidth, clipHeight));
-	QWidget* slot = control->slot;
+	SlotBounds area = visibleSlot(x, y, width, height, clipX, clipY, clipWidth, clipHeight);
+	auto* slot = static_cast<Slot*>(control->slot);
+	slot->pending = &placement;
 	qsizetype index = placement.placing.size();
 	if (slot->parentWidget() != container || index >= placement.placed.size() || placement.placed[index].data() != slot) { placement.restack = true; }
 	if (slot->parentWidget() != container) { slot->setParent(container); }
 	control->window = window;
-	QRect area = visible.isEmpty() ? QRect() : rounded(visible);
-	slot->setGeometry(area);
-	control->frame = rounded(frame.translated(-area.topLeft()));
+	slot->setGeometry(slotRect(area));
+	control->frame = slotRect(slotContent(area, x, y, width, height));
 	control->widget->setGeometry(control->frame);
 	control->widget->show();
 	placement.placing.append(slot);
 }
 
 void btrcQtPlacementHole(BtrcQtPlacement& placement, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
-	QRectF hole = QRectF(x, y, width, height).intersected(QRectF(clipX, clipY, clipWidth, clipHeight));
-	if (!hole.isEmpty()) { placement.holes.append({(int)placement.placing.size(), rounded(hole)}); }
+	QRect hole = slotRect(visibleSlot(x, y, width, height, clipX, clipY, clipWidth, clipHeight));
+	if (!hole.isEmpty()) { placement.holes.append({(int)placement.placing.size(), hole}); }
 }
 
 /* Controls the placement did not name leave the container, unless another
@@ -566,9 +545,8 @@ void btrcQtPlacementEnd(BtrcQtPlacement& placement, QWidget* container, BtrcShim
 	 * nothing moved. Only a change of parent or order needs a restack. */
 	if (placement.restack || placement.placed.size() != placement.placing.size()) {
 		for (const QPointer<QWidget>& was : placement.placed) {
-			if (was == nullptr || placement.placing.contains(was.data())) { continue; }
 			auto* slot = static_cast<Slot*>(was.data());
-			if (slot->parentWidget() != container) { continue; }
+			if (slot == nullptr || slot->pending == &placement || slot->parentWidget() != container) { continue; }
 			slot->hide();
 			slot->setParent(nullptr);
 			if (slot->control->window == window) { slot->control->window = nullptr; }
@@ -581,6 +559,7 @@ void btrcQtPlacementEnd(BtrcQtPlacement& placement, QWidget* container, BtrcShim
 	}
 	for (qsizetype index = 0; index < placement.placing.size(); index++) {
 		auto* slot = static_cast<Slot*>(placement.placing[index]);
+		slot->pending = nullptr;
 		QRegion cut;
 		for (const auto& hole : placement.holes) {
 			if (hole.first > index && hole.second.intersects(slot->geometry())) { cut += hole.second.translated(-slot->pos()); }
@@ -618,7 +597,7 @@ void btrcShimWindowEndPlacement(BtrcShimWindow* window) {
 /* The controls alone, as Qt draws them, each with the holes above it cut
  * out, over a picture of the content in straight RGBA. */
 bool btrcShimWindowDrawControls(BtrcShimWindow* window, unsigned char* pixels, int pixelWidth, int pixelHeight) {
-	if (pixels == nullptr || pixelWidth <= 0 || pixelHeight <= 0 || window->width <= 0) { return false; }
+	if (!validPicture(pixels, pixelWidth, pixelHeight) || window->width <= 0) { return false; }
 	QImage target(pixels, pixelWidth, pixelHeight, pixelWidth * 4, QImage::Format_RGBA8888);
 	target.setDevicePixelRatio((double)pixelWidth / (double)window->width);
 	QPainter painter(&target);
@@ -635,7 +614,7 @@ bool btrcShimWindowDrawControls(BtrcShimWindow* window, unsigned char* pixels, i
 
 BtrcShimControl* btrcShimButtonCreate(unsigned int id, const char* title) {
 	auto* button = new Button(nullptr);
-	button->setText(QString::fromUtf8(title == nullptr ? "" : title));
+	button->setText(QString::fromUtf8(controlText(title)));
 	button->setAutoDefault(false);
 	BtrcShimControl* control = btrcQtControlNew(id, button);
 	button->control = control;
@@ -649,7 +628,7 @@ BtrcShimControl* btrcShimButtonCreate(unsigned int id, const char* title) {
 	return control;
 }
 
-void btrcShimButtonSetTitle(BtrcShimControl* button, const char* title) { static_cast<QPushButton*>(button->widget)->setText(QString::fromUtf8(title == nullptr ? "" : title)); }
+void btrcShimButtonSetTitle(BtrcShimControl* button, const char* title) { static_cast<QPushButton*>(button->widget)->setText(QString::fromUtf8(controlText(title))); }
 
 /* Qt's styles centre a push button's title; one that leads is a style's
  * own choice, which the toolkit leaves to it. */
@@ -664,18 +643,10 @@ void btrcShimButtonBeginSymbol(BtrcShimControl* button, double size) {
 	static_cast<Button*>(button->widget)->refreshSymbol();
 }
 
-static void addShape(BtrcShimControl* button, int kind, double a, double b, double c, double d, double e, double f, double width) {
-	button->shapes.append({kind, a, b, c, d, e, f, width});
+static void appendControlShape(BtrcShimControl* button, const SymbolShape* shape) {
+	button->shapes.append(*shape);
 	static_cast<Button*>(button->widget)->refreshSymbol();
 }
-
-void btrcShimButtonSymbolLine(BtrcShimControl* button, double x0, double y0, double x1, double y1, double width) { addShape(button, SHAPE_LINE, x0, y0, x1, y1, 0.0, 0.0, width); }
-
-void btrcShimButtonSymbolTriangle(BtrcShimControl* button, double x0, double y0, double x1, double y1, double x2, double y2) { addShape(button, SHAPE_TRIANGLE, x0, y0, x1, y1, x2, y2, 0.0); }
-
-void btrcShimButtonSymbolRectangle(BtrcShimControl* button, double x, double y, double width, double height, double radius, double stroke) { addShape(button, SHAPE_RECTANGLE, x, y, width, height, radius, 0.0, stroke); }
-
-void btrcShimButtonSymbolCircle(BtrcShimControl* button, double centerX, double centerY, double radius, double stroke) { addShape(button, SHAPE_CIRCLE, centerX, centerY, radius, 0.0, 0.0, 0.0, stroke); }
 
 void btrcShimButtonSetBordered(BtrcShimControl* button, bool bordered) { static_cast<QPushButton*>(button->widget)->setFlat(!bordered); }
 
@@ -699,11 +670,11 @@ void btrcShimButtonSetTransparent(BtrcShimControl* button, bool transparent) {
  * through the palette rather than a style sheet. */
 void btrcShimButtonSetRole(BtrcShimControl* button, int role) {
 	auto* widget = static_cast<QPushButton*>(button->widget);
-	widget->setDefault(role == 1);
-	widget->setFlat(role == 3);
+	widget->setDefault(role == BUTTON_PRIMARY);
+	widget->setFlat(role == BUTTON_SUBTLE);
 	/* A palette with no colour set takes the window's again. */
 	QPalette palette;
-	if (role == 2) {
+	if (role == BUTTON_DESTRUCTIVE) {
 		const QColor negative(0xda, 0x44, 0x53);
 		for (QPalette::ColorGroup group : {QPalette::Active, QPalette::Inactive}) { palette.setColor(group, QPalette::ButtonText, negative); }
 	}
@@ -713,19 +684,19 @@ void btrcShimButtonSetRole(BtrcShimControl* button, int role) {
 /* Text. */
 
 BtrcShimControl* btrcShimLabelCreate(unsigned int id, const char* text) {
-	auto* label = new Label(QString::fromUtf8(text == nullptr ? "" : text));
+	auto* label = new Label(QString::fromUtf8(controlText(text)));
 	label->setAttribute(Qt::WA_TransparentForMouseEvents);
 	label->setTextFormat(Qt::PlainText);
 	label->setAlignment(Qt::AlignLeading | Qt::AlignVCenter);
 	return btrcQtControlNew(id, label);
 }
 
-void btrcShimLabelSetText(BtrcShimControl* label, const char* text) { static_cast<QLabel*>(label->widget)->setText(QString::fromUtf8(text == nullptr ? "" : text)); }
+void btrcShimLabelSetText(BtrcShimControl* label, const char* text) { static_cast<QLabel*>(label->widget)->setText(QString::fromUtf8(controlText(text))); }
 
 /* Secondary text takes the palette's dimmer text. */
 void btrcShimLabelSetSecondary(BtrcShimControl* label, bool secondary) { label->widget->setForegroundRole(secondary ? QPalette::PlaceholderText : QPalette::WindowText); }
 
-void btrcShimLabelSetCentered(BtrcShimControl* label, bool centered) { btrcShimLabelSetAlignment(label, centered ? 1 : 0); }
+void btrcShimLabelSetCentered(BtrcShimControl* label, bool centered) { btrcShimLabelSetAlignment(label, centered ? CONTROL_CENTER : CONTROL_LEADING); }
 
 void btrcShimLabelSetWrapping(BtrcShimControl* label, bool wrapping) {
 	auto* widget = static_cast<QLabel*>(label->widget);
@@ -745,8 +716,13 @@ void btrcShimLabelSetColor(BtrcShimControl* label, bool custom, int red, int gre
 	recolor(label->widget, QPalette::PlaceholderText, custom, colorOf(red, green, blue, alpha));
 }
 
+static Qt::Alignment horizontalAlignment(int alignment) {
+	static constexpr Qt::AlignmentFlag flags[] = {Qt::AlignLeading, Qt::AlignHCenter, Qt::AlignTrailing};
+	return flags[controlAlignment(alignment)];
+}
+
 void btrcShimLabelSetAlignment(BtrcShimControl* label, int alignment) {
-	Qt::Alignment horizontal = alignment == 1 ? Qt::AlignHCenter : alignment == 2 ? Qt::AlignTrailing : Qt::AlignLeading;
+	Qt::Alignment horizontal = horizontalAlignment(alignment);
 	auto* widget = static_cast<QLabel*>(label->widget);
 	widget->setAlignment(horizontal | (widget->wordWrap() ? Qt::AlignTop : Qt::AlignVCenter));
 }
@@ -785,7 +761,7 @@ void btrcShimSpinnerSetColor(BtrcShimControl* spinner, bool custom, int red, int
 BtrcShimControl* btrcShimLevelCreate(unsigned int id, double warning, double critical) {
 	auto* bar = new QProgressBar;
 	bar->setAttribute(Qt::WA_TransparentForMouseEvents);
-	bar->setRange(0, 1000);
+	bar->setRange(0, LEVEL_SPAN);
 	bar->setTextVisible(false);
 	BtrcShimControl* control = btrcQtControlNew(id, bar);
 	control->warning = warning;
@@ -795,8 +771,8 @@ BtrcShimControl* btrcShimLevelCreate(unsigned int id, double warning, double cri
 }
 
 void btrcShimLevelSetValue(BtrcShimControl* level, double value) {
-	double clamped = qBound(0.0, value, 1.0);
-	static_cast<QProgressBar*>(level->widget)->setValue((int)lround(clamped * 1000.0));
+	double clamped = unitValue(value);
+	static_cast<QProgressBar*>(level->widget)->setValue(levelPosition(clamped));
 	levelColor(level, clamped);
 }
 
@@ -804,24 +780,19 @@ void btrcShimLevelSetValue(BtrcShimControl* level, double value) {
  * is reported, and the slider stays where BTRC put it until BTRC moves it. */
 BtrcShimControl* btrcShimSliderCreate(unsigned int id) {
 	auto* slider = new QSlider(Qt::Horizontal);
-	slider->setRange(0, sliderSpan);
+	slider->setRange(0, SLIDER_SPAN);
 	BtrcShimControl* control = btrcQtControlNew(id, slider);
 	watch(control)->escape = sliderEscape;
 	QObject::connect(slider, &QSlider::sliderPressed, slider, [control] { push(control, BTRC_SHIM_EVENT_CONTROL_SLIDER_PRESSED); });
 	QObject::connect(slider, &QSlider::sliderReleased, slider, [control] { push(control, BTRC_SHIM_EVENT_CONTROL_SLIDER_RELEASED); });
 	QObject::connect(slider, &QAbstractSlider::actionTriggered, slider, [control, slider](int action) {
-		int change = BTRC_SHIM_SLIDER_JUMP;
-		switch (action) {
-		case QAbstractSlider::SliderSingleStepAdd: change = BTRC_SHIM_SLIDER_STEP_FORWARD; break;
-		case QAbstractSlider::SliderSingleStepSub: change = BTRC_SHIM_SLIDER_STEP_BACKWARD; break;
-		case QAbstractSlider::SliderPageStepAdd: change = BTRC_SHIM_SLIDER_PAGE_FORWARD; break;
-		case QAbstractSlider::SliderPageStepSub: change = BTRC_SHIM_SLIDER_PAGE_BACKWARD; break;
-		case QAbstractSlider::SliderToMinimum: change = BTRC_SHIM_SLIDER_START; break;
-		case QAbstractSlider::SliderToMaximum: change = BTRC_SHIM_SLIDER_END; break;
-		default: break;
-		}
-		double asked = sliderValue(control, slider->sliderPosition());
-		slider->setSliderPosition(sliderPosition(control, control->value));
+		static constexpr SliderSteps steps = {
+			QAbstractSlider::SliderSingleStepSub, QAbstractSlider::SliderSingleStepAdd,
+			QAbstractSlider::SliderPageStepSub, QAbstractSlider::SliderPageStepAdd
+		};
+		int change = sliderAction(action, QAbstractSlider::SliderToMinimum, QAbstractSlider::SliderToMaximum, {&steps, 1});
+		double asked = sliderValue(&control->slider, slider->sliderPosition());
+		slider->setSliderPosition(control->slider.position);
 		btrcQtControlPush(control, BTRC_SHIM_EVENT_CONTROL_SLIDER_CHANGED, change, nullptr, asked);
 	});
 	return control;
@@ -829,15 +800,11 @@ BtrcShimControl* btrcShimSliderCreate(unsigned int id) {
 
 void btrcShimSliderSet(BtrcShimControl* slider, double minimum, double maximum, double step, double value) {
 	auto* widget = static_cast<QSlider*>(slider->widget);
-	slider->minimum = minimum;
-	slider->maximum = maximum;
-	slider->value = value;
-	double range = maximum - minimum;
-	int single = range > 0.0 && step > 0.0 ? qMax(1, (int)lround(step / range * sliderSpan)) : sliderSpan / 100;
-	widget->setSingleStep(single);
-	widget->setPageStep(qMax(single, sliderSpan / 10));
+	configureSlider(&slider->slider, minimum, maximum, step, value);
+	widget->setSingleStep(slider->slider.single);
+	widget->setPageStep(slider->slider.page);
 	QSignalBlocker quiet(widget);
-	widget->setValue(sliderPosition(slider, value));
+	widget->setValue(slider->slider.position);
 }
 
 void btrcShimSliderSetAccentColor(BtrcShimControl* slider, bool custom, int red, int green, int blue, int alpha) { recolor(slider->widget, QPalette::Highlight, custom, colorOf(red, green, blue, alpha)); }
@@ -856,7 +823,7 @@ void btrcShimSliderSetTrackColor(BtrcShimControl* slider, bool custom, int red, 
 /* A select: Qt's combo box with the list it pops up. */
 
 static void selectEscape(BtrcShimControl* control) {
-	control->escaped = true;
+	escapeSelection(&control->popupState);
 	static_cast<QComboBox*>(control->widget)->hidePopup();
 }
 
@@ -869,9 +836,10 @@ BtrcShimControl* btrcShimSelectCreate(unsigned int id) {
 	auto* escape = new Watcher(control, select->view(), false);
 	escape->escape = selectEscape;
 	select->view()->installEventFilter(escape);
-	QObject::connect(select, &QComboBox::highlighted, select, [control](int index) { push(control, BTRC_SHIM_EVENT_CONTROL_SELECT_CANDIDATE, index); });
+	QObject::connect(select, &QComboBox::highlighted, select, [control](int index) {
+		if (previewCandidate(control->popupState, index)) { push(control, BTRC_SHIM_EVENT_CONTROL_SELECT_CANDIDATE, index); }
+	});
 	QObject::connect(select, &QComboBox::activated, select, [control, select](int index) {
-		control->chose = true;
 		QSignalBlocker quiet(select);
 		select->setCurrentIndex(control->marked);
 		push(control, BTRC_SHIM_EVENT_CONTROL_SELECT_CHOSEN, index);
@@ -887,18 +855,17 @@ void btrcShimSelectClear(BtrcShimControl* select) {
 void btrcShimSelectAppend(BtrcShimControl* select, const char* title, bool enabled) {
 	auto* combo = static_cast<QComboBox*>(select->widget);
 	QSignalBlocker quiet(combo);
-	combo->addItem(QString::fromUtf8(title == nullptr ? "" : title));
+	combo->addItem(QString::fromUtf8(controlText(title)));
 	if (auto* model = qobject_cast<QStandardItemModel*>(combo->model())) { model->item(combo->count() - 1)->setEnabled(enabled); }
 }
 
 void btrcShimSelectShow(BtrcShimControl* select, int selected, const char* shown, bool available) {
 	auto* combo = static_cast<QComboBox*>(select->widget);
 	select->marked = selected;
-	select->shown = QString::fromUtf8(shown == nullptr ? "" : shown);
-	select->available = available;
+	select->shown = QString::fromUtf8(controlText(shown));
 	QSignalBlocker quiet(combo);
 	combo->setCurrentIndex(selected);
-	combo->setEnabled(select->enabled && available);
+	combo->setEnabled(enableControl(&select->disabled, SELECT_UNAVAILABLE, available));
 	combo->update();
 }
 
@@ -910,8 +877,8 @@ int btrcShimSelectNaturalWidth(BtrcShimControl* select) { return btrcShimControl
 
 BtrcShimControl* btrcShimTextCreate(unsigned int id, const char* text, const char* placeholder) {
 	auto* field = new Field(nullptr);
-	field->setText(QString::fromUtf8(text == nullptr ? "" : text));
-	field->setPlaceholderText(QString::fromUtf8(placeholder == nullptr ? "" : placeholder));
+	field->setText(QString::fromUtf8(controlText(text)));
+	field->setPlaceholderText(QString::fromUtf8(controlText(placeholder)));
 	BtrcShimControl* control = btrcQtControlNew(id, field);
 	field->control = control;
 	watch(control);
@@ -922,14 +889,14 @@ BtrcShimControl* btrcShimTextCreate(unsigned int id, const char* text, const cha
 
 void btrcShimTextSet(BtrcShimControl* field, const char* text) {
 	auto* edit = static_cast<QLineEdit*>(field->widget);
-	QString wanted = QString::fromUtf8(text == nullptr ? "" : text);
+	QString wanted = QString::fromUtf8(controlText(text));
 	if (edit->text() != wanted) { edit->setText(wanted); }
 }
 
-void btrcShimTextSetPlaceholder(BtrcShimControl* field, const char* placeholder) { static_cast<QLineEdit*>(field->widget)->setPlaceholderText(QString::fromUtf8(placeholder == nullptr ? "" : placeholder)); }
+void btrcShimTextSetPlaceholder(BtrcShimControl* field, const char* placeholder) { static_cast<QLineEdit*>(field->widget)->setPlaceholderText(QString::fromUtf8(controlText(placeholder))); }
 
 void btrcShimTextSetAlignment(BtrcShimControl* field, int alignment) {
-	Qt::Alignment horizontal = alignment == 1 ? Qt::AlignHCenter : alignment == 2 ? Qt::AlignTrailing : Qt::AlignLeading;
+	Qt::Alignment horizontal = horizontalAlignment(alignment);
 	static_cast<QLineEdit*>(field->widget)->setAlignment(horizontal | Qt::AlignVCenter);
 }
 
@@ -946,29 +913,13 @@ BtrcShimControl* btrcShimPictureCreate(unsigned int id) {
 }
 
 void btrcShimPictureSet(BtrcShimControl* picture, const unsigned char* pixels, int width, int height) {
-	picture->picture = pixels == nullptr || width <= 0 || height <= 0 ? QImage() : btrcQtImage(pixels, width, height);
+	picture->picture = btrcQtImage(pixels, width, height);
 	picture->widget->update();
 }
 
 void btrcShimPictureSetSourceRect(BtrcShimControl* picture, bool active, double x, double y, double width, double height) {
-	if (picture == nullptr || picture->widget == nullptr) { return; }
-	if (!active) {
-		if (!picture->cropActive) { return; }
-		picture->cropActive = false;
-		picture->cropX = 0.0;
-		picture->cropY = 0.0;
-		picture->cropW = 1.0;
-		picture->cropH = 1.0;
-		picture->widget->update();
-		return;
-	}
-	if (picture->cropActive && picture->cropX == x && picture->cropY == y && picture->cropW == width && picture->cropH == height) { return; }
-	picture->cropActive = true;
-	picture->cropX = x;
-	picture->cropY = y;
-	picture->cropW = width;
-	picture->cropH = height;
-	picture->widget->update();
+	if (btrcQtControlClosed(picture)) { return; }
+	if (updatePictureCrop(&picture->crop, active, x, y, width, height)) { picture->widget->update(); }
 }
 
 /* A fill. */
@@ -1001,7 +952,7 @@ BtrcShimControl* btrcShimScrollbarCreate(unsigned int id, bool vertical) {
 	control->vertical = vertical;
 	QObject::connect(bar, &QAbstractSlider::actionTriggered, bar, [control, bar](int action) {
 		(void)action;
-		btrcQtControlPush(control, BTRC_SHIM_EVENT_CONTROL_SCROLLBAR_CHANGED, control->vertical ? 1 : 0, nullptr, bar->sliderPosition() / scrollScale);
+		btrcQtControlPush(control, BTRC_SHIM_EVENT_CONTROL_SCROLLBAR_CHANGED, control->vertical ? 1 : 0, nullptr, scrollOffset(bar->sliderPosition()));
 	});
 	return control;
 }
@@ -1009,10 +960,12 @@ BtrcShimControl* btrcShimScrollbarCreate(unsigned int id, bool vertical) {
 void btrcShimScrollbarSet(BtrcShimControl* bar, double offset, double viewport, double content) {
 	auto* widget = static_cast<QScrollBar*>(bar->widget);
 	QSignalBlocker quiet(widget);
-	widget->setRange(0, (int)lround(qMax(0.0, content - viewport) * scrollScale));
-	widget->setPageStep(qMax(1, (int)lround(viewport * scrollScale)));
-	widget->setSingleStep(qMax(1, (int)lround(20.0 * scrollScale)));
-	widget->setValue((int)lround(offset * scrollScale));
+	Scrollbar range;
+	configureScrollbar(&range, offset, viewport, content);
+	widget->setRange(0, range.maximum);
+	widget->setPageStep(range.page);
+	widget->setSingleStep(range.single);
+	widget->setValue(range.position);
 }
 
 /* Native switch-role toggle control (ShimControls.h). */
@@ -1028,7 +981,7 @@ BtrcShimControl* btrcShimSwitchCreate(unsigned int id, bool on) {
 }
 
 void btrcShimSwitchSet(BtrcShimControl* control, bool on) {
-	if (control == nullptr || control->widget == nullptr) { return; }
+	if (btrcQtControlClosed(control)) { return; }
 	auto* box = static_cast<QCheckBox*>(control->widget);
 	QSignalBlocker quiet(box);
 	box->setChecked(on);
@@ -1051,24 +1004,20 @@ BtrcShimControl* btrcShimSegmentedCreate(unsigned int id) {
 	auto* layout = new QHBoxLayout(container);
 	layout->setContentsMargins(0, 0, 0, 0);
 	layout->setSpacing(0);
-	container->setMinimumHeight(34);
+	container->setMinimumHeight(SEGMENT_HEIGHT);
 	auto* group = new QButtonGroup(container);
 	group->setExclusive(false);
 	BtrcShimControl* control = btrcQtControlNew(id, container);
 	control->segmentedGroup = group;
-	QObject::connect(group, &QButtonGroup::idClicked, container, [control, group](int chosen) {
-		const auto buttons = group->buttons();
-		for (QAbstractButton* btn : buttons) {
-			QSignalBlocker quiet(btn);
-			btn->setChecked(group->id(btn) == chosen);
-		}
+	QObject::connect(group, &QButtonGroup::idClicked, container, [control](int chosen) {
+		btrcShimSegmentedSetSelected(control, chosen);
 		btrcQtControlPush(control, BTRC_SHIM_EVENT_CONTROL_ACTIVATED, chosen);
 	});
 	return control;
 }
 
 void btrcShimSegmentedClear(BtrcShimControl* control) {
-	if (control == nullptr || control->widget == nullptr || control->segmentedGroup == nullptr) { return; }
+	if (btrcQtControlClosed(control) || control->segmentedGroup == nullptr) { return; }
 	auto* layout = static_cast<QHBoxLayout*>(control->widget->layout());
 	const auto buttons = control->segmentedGroup->buttons();
 	for (QAbstractButton* btn : buttons) {
@@ -1079,14 +1028,14 @@ void btrcShimSegmentedClear(BtrcShimControl* control) {
 }
 
 void btrcShimSegmentedAppend(BtrcShimControl* control, const char* label, const char* symbol, bool enabled) {
-	if (control == nullptr || control->widget == nullptr || control->segmentedGroup == nullptr) { return; }
+	if (btrcQtControlClosed(control) || control->segmentedGroup == nullptr) { return; }
 	auto* layout = static_cast<QHBoxLayout*>(control->widget->layout());
 	int index = static_cast<int>(control->segmentedGroup->buttons().size());
-	auto* btn = new QPushButton(QString::fromUtf8(label != nullptr ? label : ""), control->widget);
+	auto* btn = new QPushButton(QString::fromUtf8(controlText(label)), control->widget);
 	btn->setCheckable(true);
 	btn->setEnabled(enabled);
-	btn->setMinimumHeight(34);
-	if (symbol != nullptr && symbol[0] != '\0') {
+	btn->setMinimumHeight(SEGMENT_HEIGHT);
+	if (textPresent(symbol)) {
 		btn->setIcon(QIcon::fromTheme(QString::fromUtf8(symbol)));
 	}
 	control->segmentedGroup->addButton(btn, index);
@@ -1106,7 +1055,7 @@ void btrcShimSegmentedSetSegmentIcon(BtrcShimControl* control, int index, const 
 	if (control == nullptr || control->segmentedGroup == nullptr) { return; }
 	QAbstractButton* btn = control->segmentedGroup->button(index);
 	if (btn == nullptr) { return; }
-	if (symbol != nullptr && symbol[0] != '\0') {
+	if (textPresent(symbol)) {
 		btn->setIcon(QIcon::fromTheme(QString::fromUtf8(symbol)));
 	} else {
 		btn->setIcon(QIcon());

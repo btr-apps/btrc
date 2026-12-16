@@ -1,0 +1,43 @@
+//! Copy the resulting path or localized description while the objects
+//! borrowed from Foundation are still in the caller's autorelease pool.
+
+@noThrow void* malloc(size_t bytes);
+@noThrow size_t strlen(const char* text);
+@noThrow void* memcpy(void* destination, const void* source, size_t bytes);
+@noThrow int foundationBind(void* runtime);
+@noThrow void* foundationName(void* runtime, const char* path);
+@noThrow void* foundationUrl(void* runtime, void* name);
+@noThrow void* foundationManager(void* runtime);
+@noThrow bool foundationRecycle(void* runtime, void* manager, void* url, void** destination, void** error);
+@noThrow const char* foundationPath(void* runtime, void* destination);
+@noThrow const char* foundationError(void* runtime, void* error);
+
+@noThrow
+char* foundationCopy(const char* value) {
+	if (value == null) { return (char*)0; }
+	size_t bytes = strlen(value) + (size_t)1;
+	char* owned = (char*)malloc(bytes);
+	if (owned != null) { memcpy(owned, value, bytes); }
+	return owned;
+}
+
+@noThrow
+const char* foundationMove(void* runtime, const char* path, char** destination, char** message) {
+	if (path == null) { return "Invalid UTF-8 path"; }
+	int status = foundationBind(runtime);
+	if (status == 1) { return "Foundation runtime is unavailable"; }
+	if (status == 2) { return "Objective-C runtime symbols are unavailable"; }
+	if (status != 0) { return "Foundation classes are unavailable"; }
+	void* name = foundationName(runtime, path);
+	if (name == null) { return "Invalid UTF-8 path"; }
+	void* url = foundationUrl(runtime, name);
+	void* manager = foundationManager(runtime);
+	void* moved = null;
+	void* error = null;
+	if (url != null && manager != null && foundationRecycle(runtime, manager, url, &moved, &error)) {
+		if (moved != null) { *destination = foundationCopy(foundationPath(runtime, moved)); }
+		return (const char*)0;
+	}
+	if (error != null) { *message = foundationCopy(foundationError(runtime, error)); }
+	return "NSFileManager could not move the item to Trash";
+}

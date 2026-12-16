@@ -1,0 +1,372 @@
+//! RemoteIO route policy. Enumeration and stream setup share the process
+//! session lease. The callback touches only prepared PCM, the AudioUnit
+//! and the observer's separately owned atomic fault.
+
+enum {
+	RIO_OK = 0,
+	RIO_MISSING = 3,
+	RIO_FORMAT = 4,
+	RIO_DENIED = 5,
+	RIO_UNAVAILABLE = 6,
+	RIO_WRONG_STATE = 7,
+	RIO_BUSY = 8,
+	RIO_FAILED = 9,
+	RIO_INDETERMINATE = 10,
+	RIO_INPUT_GAP = 1,
+	RIO_OUTPUT_GAP = 2
+};
+
+struct RioSettings {
+	void* category;
+	void* mode;
+	void* preferredInput;
+	uint64_t options;
+	double rate;
+	double duration;
+};
+
+struct BtrcPlatformAudio {
+	void* owner;
+	void* unit;
+	void* observer;
+	struct RioSettings saved;
+	float* input;
+	unsigned int inputs;
+	unsigned int outputs;
+	unsigned int maximum;
+	uint32_t numer;
+	uint32_t denom;
+	bool leased;
+	bool configured;
+	bool active;
+	bool initialized;
+	bool running;
+	bool havePosition;
+	unsigned long long nextFrame;
+};
+
+@noThrow size_t strlen(const char* text);
+@noThrow int strcmp(const char* left, const char* right);
+@noThrow int btrcAudioAppend(void* devices, const struct BtrcAudioDeviceRow* row);
+@noThrow int rioRows(void* devices);
+@noThrow struct BtrcAudioDeviceRow* rioRow(void* devices, int index);
+@noThrow bool rioAcquire();
+@noThrow void rioRelinquish();
+@noThrow bool rioGranted();
+@noThrow void rioSave(void* session, struct RioSettings* settings);
+@noThrow void rioRelease(struct RioSettings* settings);
+@noThrow bool rioRecordCategory(const struct RioSettings* settings);
+@noThrow int rioCategory(void* session, bool record, bool speaker);
+@noThrow int rioRestoreCategory(void* session, const struct RioSettings* settings);
+@noThrow int rioPreferRate(void* session, double rate);
+@noThrow int rioPreferDuration(void* session, double duration);
+@noThrow int rioPreferInput(void* session, void* port);
+@noThrow int rioActivate(void* session);
+@noThrow bool rioDeactivate(void* session);
+@noThrow void* rioRoute(void* session);
+@noThrow void* rioPorts(void* route, bool input);
+@noThrow void* rioAvailable(void* session);
+@noThrow int rioCount(void* ports);
+@noThrow void* rioPort(void* ports, int index);
+@noThrow void* rioUid(void* port);
+@noThrow bool rioMatches(void* port, void* uid);
+@noThrow bool rioSpeaker(void* port);
+@noThrow const char* rioText(void* port, bool name);
+@noThrow int rioPortChannels(void* port);
+@noThrow int rioChannels(void* session, bool input);
+@noThrow double rioRate(void* session);
+@noThrow double rioDuration(void* session);
+@noThrow double rioLatency(void* session, bool input);
+@noThrow void rioReportTiming(void* owner, int input, int output, int safety);
+@noThrow bool rioCreate(void** unit);
+@noThrow bool rioEnable(void* unit, bool input);
+@noThrow bool rioSetFormat(void* unit, bool input, int rate, int channels);
+@noThrow bool rioMaximum(void* unit, unsigned int* maximum);
+@noThrow bool rioTimebase(uint32_t* numer, uint32_t* denom);
+@noThrow bool rioInitialize(void* unit, void* owner);
+@noThrow bool rioBegin(void* unit);
+@noThrow bool rioEnd(void* unit);
+@noThrow bool rioUninitialize(void* unit);
+@noThrow bool rioDispose(void* unit);
+@noThrow void* rioObserve(void* session, void* input, void* output);
+@noThrow void rioUnobserve(void* observer);
+@noThrow int rioFault(void* observer);
+@noThrow void rioFail(void* owner, int fault);
+@noThrow unsigned int rioBuffers(void* buffers);
+@noThrow unsigned int rioBufferChannels(void* buffers);
+@noThrow unsigned int rioBytes(void* buffers, unsigned int index);
+@noThrow void* rioData(void* buffers, unsigned int index);
+@noThrow void rioSilence(void* flags);
+@noThrow double rioSample(const void* time);
+@noThrow uint64_t rioHost(const void* time);
+@noThrow bool rioCapture(void* unit, const void* time, unsigned int frames, unsigned int channels,
+	float* target, unsigned int bytes);
+@noThrow void rioSubmit(void* owner, const float* input, float* output, int frames, unsigned int gaps,
+	unsigned long long position, unsigned long long host);
+
+@noThrow
+void* rioFind(void* ports, void* uid) {
+	int count = rioCount(ports);
+	for (int i = 0; i < count; i++) {
+		void* port = rioPort(ports, i);
+		if (rioMatches(port, uid)) { return port; }
+	}
+	return null;
+}
+
+@noThrow
+bool rioRouteChanged(void* route, void* input, void* output) {
+	return rioFind(rioPorts(route, false), output) == null ||
+		(input != null && rioFind(rioPorts(route, true), input) == null);
+}
+
+@noThrow
+int rioFrames(double seconds, double rate) {
+	double count = seconds * rate + 0.5;
+	if (!(count >= 1.0 && count < 2147483648.0)) { return 0; }
+	return (int)count;
+}
+
+@noThrow
+int rioDescribe(void* devices, void* session, void* port, bool input, bool primary) {
+	const char* uid = rioText(port, false);
+	const char* name = rioText(port, true);
+	if (uid == null || name == null || uid[0] == 0 || name[0] == 0) { return RIO_OK; }
+	size_t keyLength = strlen(uid);
+	size_t nameLength = strlen(name);
+	if (keyLength >= (size_t)512 || nameLength >= (size_t)512) { return RIO_OK; }
+	int channels = rioPortChannels(port);
+	if (channels == 0 && primary) { channels = rioChannels(session, input); }
+	if (channels == 0 && input) { channels = 1; }
+	if (!duplexChannels(channels)) { return RIO_OK; }
+	struct BtrcAudioDeviceRow added = {};
+	struct BtrcAudioDeviceRow* row = &added;
+	int count = rioRows(devices);
+	for (int i = 0; i < count; i++) {
+		struct BtrcAudioDeviceRow* existing = rioRow(devices, i);
+		if (strcmp(existing->id, uid) == 0) { row = existing; break; }
+	}
+	memcpy(row->id, uid, keyLength + (size_t)1);
+	memcpy(row->name, name, nameLength + (size_t)1);
+	if (input) {
+		row->inputs = channels;
+		row->defaultInput = primary ? 1 : 0;
+	} else {
+		row->outputs = channels;
+		row->defaultOutput = primary ? 1 : 0;
+	}
+	if (primary) {
+		double rate = rioRate(session);
+		int frames = rioFrames(rioDuration(session), rate);
+		if (rate >= 8000.0 && rate <= 768000.0 && frames > 0 && frames <= 65536) {
+			row->rate = (int)(rate + 0.5);
+			row->rates[0] = row->rate;
+			row->rateCount = 1;
+			row->minimumFrames = 1;
+			row->maximumFrames = frames > 8192 ? frames : 8192;
+			row->currentFrames = frames;
+		}
+	}
+	if (row == &added) { return btrcAudioAppend(devices, row); }
+	return RIO_OK;
+}
+
+@noThrow
+void* rioDefault(void* ports) {
+	if (rioCount(ports) == 0) { return null; }
+	return rioUid(rioPort(ports, 0));
+}
+
+@noThrow
+int rioDescribeList(void* devices, void* session, void* ports, bool input, void* preferred) {
+	int count = rioCount(ports);
+	for (int i = 0; i < count; i++) {
+		void* port = rioPort(ports, i);
+		int status = rioDescribe(devices, session, port, input, rioMatches(port, preferred));
+		if (status != RIO_OK) { return status; }
+	}
+	return RIO_OK;
+}
+
+// Retain the pre-switch output list while making input ports visible.
+@noThrow
+int rioEnumerate(void* session, void* devices) {
+	if (session == null) { return RIO_UNAVAILABLE; }
+	struct RioSettings saved = {};
+	rioSave(session, &saved);
+	void* original = rioRoute(session);
+	void* outputs = rioPorts(original, false);
+	bool temporary = !rioRecordCategory(&saved) && rioAcquire();
+	int status = RIO_OK;
+	if (temporary) { status = rioCategory(session, true, false); }
+	if (status == RIO_OK) {
+		void* current = rioPorts(rioRoute(session), true);
+		void* inputs = rioAvailable(session);
+		if (rioCount(inputs) == 0) { inputs = current; }
+		status = rioDescribeList(devices, session, inputs, true, rioDefault(current));
+		if (status == RIO_OK) {
+			status = rioDescribeList(devices, session, outputs, false, rioDefault(outputs));
+		}
+		if (temporary) {
+			int restored = rioRestoreCategory(session, &saved);
+			if (restored != RIO_OK) { status = restored; }
+		}
+	}
+	if (temporary) { rioRelinquish(); }
+	rioRelease(&saved);
+	return status;
+}
+
+@noThrow
+int rioConfigure(void* session, struct BtrcPlatformAudio* stream, void* input, void* output, int rate, int frames) {
+	bool capture = stream->inputs > 0U;
+	bool speaker = capture && rioSpeaker(rioFind(rioPorts(rioRoute(session), false), output));
+	int status = rioCategory(session, capture, speaker);
+	if (status != RIO_OK) { return status; }
+	stream->configured = true;
+	status = rioPreferRate(session, (double)rate);
+	if (status != RIO_OK) { return status; }
+	status = rioPreferDuration(session, (double)frames / (double)rate);
+	if (status != RIO_OK) { return status; }
+	status = rioActivate(session);
+	if (status != RIO_OK) { return status; }
+	stream->active = true;
+	if (capture) {
+		void* port = rioFind(rioAvailable(session), input);
+		if (port == null) { return RIO_MISSING; }
+		status = rioPreferInput(session, port);
+		if (status != RIO_OK) { return status; }
+		if (rioFind(rioPorts(rioRoute(session), true), input) == null) { return RIO_UNAVAILABLE; }
+	}
+	if (rioFind(rioPorts(rioRoute(session), false), output) == null) { return RIO_MISSING; }
+	return RIO_OK;
+}
+
+@noThrow
+int rioOpen(struct BtrcPlatformAudio** target, void* owner, void* session, void* input, void* output,
+	int inputs, int outputs, int rate, int frames, bool exclusive) {
+	if (exclusive) { return RIO_FORMAT; }
+	if (inputs > 0 && !rioGranted()) { return RIO_DENIED; }
+	struct BtrcPlatformAudio* stream = (struct BtrcPlatformAudio*)calloc((size_t)1, sizeof(struct BtrcPlatformAudio));
+	*target = stream;
+	if (stream == null) { return RIO_FAILED; }
+	if (!rioAcquire()) { return RIO_BUSY; }
+	stream->leased = true;
+	stream->owner = owner;
+	stream->inputs = (unsigned int)inputs;
+	stream->outputs = (unsigned int)outputs;
+	rioSave(session, &stream->saved);
+	int status = rioConfigure(session, stream, input, output, rate, frames);
+	if (status != RIO_OK) { return status; }
+	if (!rioCreate(&stream->unit)) { return RIO_UNAVAILABLE; }
+	if (!rioEnable(stream->unit, inputs > 0) || !rioSetFormat(stream->unit, false, rate, outputs) ||
+		(inputs > 0 && !rioSetFormat(stream->unit, true, rate, inputs))) { return RIO_FORMAT; }
+	if (!rioMaximum(stream->unit, &stream->maximum) || stream->maximum == 0U || stream->maximum > 65536U ||
+		!rioTimebase(&stream->numer, &stream->denom) || stream->denom == (uint32_t)0) { return RIO_FORMAT; }
+	if (inputs > 0) {
+		stream->input = (float*)calloc((size_t)stream->maximum * (size_t)inputs, sizeof(float));
+		if (stream->input == null) { return RIO_FAILED; }
+	}
+	if (!rioInitialize(stream->unit, owner)) { return RIO_UNAVAILABLE; }
+	stream->initialized = true;
+	if (inputs == 0) { input = null; }
+	stream->observer = rioObserve(session, input, output);
+	if (stream->observer == null) { return RIO_FAILED; }
+	int outputDelay = rioFrames(rioLatency(session, false), (double)rate);
+	int inputDelay = inputs > 0 ? rioFrames(rioLatency(session, true), (double)rate) : 0;
+	int ioFrames = rioFrames(rioDuration(session), (double)rate);
+	rioReportTiming(owner, inputDelay, outputDelay, duplexExtraFrames(ioFrames, frames, 0));
+	return RIO_OK;
+}
+
+@noThrow
+int rioStart(struct BtrcPlatformAudio* stream) {
+	if (stream == null || !stream->initialized || stream->running) { return RIO_WRONG_STATE; }
+	int fault = rioFault(stream->observer);
+	if (fault != RIO_OK) { return fault; }
+	if (!rioBegin(stream->unit)) { return RIO_UNAVAILABLE; }
+	stream->running = true;
+	return RIO_OK;
+}
+
+@noThrow
+int rioStop(struct BtrcPlatformAudio* stream) {
+	if (stream == null || !stream->running) { return RIO_OK; }
+	if (!rioEnd(stream->unit)) { return RIO_INDETERMINATE; }
+	stream->running = false;
+	int fault = rioFault(stream->observer);
+	if (fault != RIO_OK) { rioFail(stream->owner, fault); }
+	return RIO_OK;
+}
+
+// Restoration attempts every saved setting even if an earlier call failed.
+// An uncertain callback barrier retains the entire stream for its owner.
+@noThrow
+int rioClose(void* session, struct BtrcPlatformAudio** target) {
+	struct BtrcPlatformAudio* stream = *target;
+	if (stream == null) { return RIO_OK; }
+	if (rioStop(stream) != RIO_OK) { return RIO_INDETERMINATE; }
+	if (stream->initialized) {
+		if (!rioUninitialize(stream->unit)) { return RIO_INDETERMINATE; }
+		stream->initialized = false;
+	}
+	if (stream->unit != null && !rioDispose(stream->unit)) { return RIO_INDETERMINATE; }
+	if (stream->observer != null) { rioUnobserve(stream->observer); }
+	bool restored = true;
+	struct RioSettings* saved = &stream->saved;
+	if (stream->configured) {
+		if (stream->active && !rioDeactivate(session)) { restored = false; }
+		if (rioRestoreCategory(session, saved) != RIO_OK) { restored = false; }
+		if (saved->preferredInput != null && rioPreferInput(session, saved->preferredInput) != RIO_OK) { restored = false; }
+		if (saved->rate > 0.0 && rioPreferRate(session, saved->rate) != RIO_OK) { restored = false; }
+		if (saved->duration > 0.0 && rioPreferDuration(session, saved->duration) != RIO_OK) { restored = false; }
+	}
+	rioRelease(saved);
+	free(stream->input);
+	if (stream->leased) { rioRelinquish(); }
+	free(stream);
+	*target = null;
+	return restored ? RIO_OK : RIO_INDETERMINATE;
+}
+
+@noThrow
+void rioInvalidOutput(void* owner, void* buffers, unsigned int count, void* flags) {
+	if (flags != null) { rioSilence(flags); }
+	for (unsigned int i = 0U; i < count; i++) {
+		void* data = rioData(buffers, i);
+		if (data != null) { memset(data, 0, (size_t)rioBytes(buffers, i)); }
+	}
+	rioFail(owner, RIO_FORMAT);
+}
+
+@noThrow
+void rioRender(struct BtrcPlatformAudio* stream, void* flags, const void* time,
+	unsigned int frames, void* output) {
+	unsigned int count = output != null ? rioBuffers(output) : 0U;
+	if (count != 1U || rioData(output, 0U) == null || rioBufferChannels(output) != stream->outputs ||
+		frames > stream->maximum || rioBytes(output, 0U) < frames * stream->outputs * (unsigned int)sizeof(float)) {
+		rioInvalidOutput(stream->owner, output, count, flags);
+		return;
+	}
+	int fault = rioFault(stream->observer);
+	if (fault != RIO_OK) { rioFail(stream->owner, fault); }
+	double sample = rioSample(time);
+	bool valid = sample >= 0.0 && sample < 9007199254740992.0;
+	unsigned long long frame = valid ? (unsigned long long)sample : stream->nextFrame;
+	unsigned int gaps = 0U;
+	if (!valid || !stream->havePosition || frame != stream->nextFrame) {
+		gaps = (unsigned int)RIO_OUTPUT_GAP;
+		if (stream->inputs > 0U) { gaps |= (unsigned int)RIO_INPUT_GAP; }
+	}
+	stream->havePosition = valid;
+	stream->nextFrame = frame + (unsigned long long)frames;
+	const float* samples = null;
+	if (stream->inputs > 0U && fault == RIO_OK) {
+		unsigned int bytes = frames * stream->inputs * (unsigned int)sizeof(float);
+		if (time != null && rioCapture(stream->unit, time, frames, stream->inputs, stream->input, bytes)) {
+			samples = stream->input;
+		} else { gaps |= (unsigned int)RIO_INPUT_GAP; }
+	}
+	uint64_t host = duplexScaleTime(rioHost(time), (uint64_t)stream->denom, (uint64_t)stream->numer);
+	rioSubmit(stream->owner, samples, (float*)rioData(output, 0U), (int)frames, gaps, frame, (unsigned long long)host);
+}

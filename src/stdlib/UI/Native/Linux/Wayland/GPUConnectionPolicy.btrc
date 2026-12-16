@@ -1,0 +1,348 @@
+//! Transfer a live software connection to the native GPU display without
+//! changing object IDs or dropping clipboard offers.
+@noThrow void* memcpy(void* destination, const void* source, size_t count);
+@noThrow void* reallocarray(void* memory, size_t count, size_t width);
+@noThrow void* memset(void* destination, int value, size_t count);
+@noThrow void free(void* memory);
+@noThrow int close(int fd);
+@noThrow bool btrcWaylandRoundtrip(struct BtrcWaylandWire* wire, int timeout);
+@noThrow long long btrcWaylandMilliseconds();
+@noThrow int btrcWaylandPoll(struct BtrcWaylandWire* wire, int timeout);
+@noThrow void* calloc(size_t count, size_t width);
+@noThrow size_t strlen(const char* text);
+@noThrow int dlclose(void* library);
+@noThrow void* proxyLibrary();
+@noThrow bool loadAPI(struct BtrcWaylandGPUWire* gpu);
+@noThrow bool proxyPair(int* pair);
+@noThrow bool proxyReplace(int original, int copy);
+@noThrow int proxyDuplicate(int fd);
+@noThrow bool proxyConnect(struct BtrcWaylandGPUWire* gpu, int fd);
+@noThrow void proxyDisconnect(struct BtrcWaylandGPUWire* gpu);
+@noThrow const void* typeNamed(struct BtrcWaylandGPUWire* gpu, const char* name);
+@noThrow void* proxyCreate(struct BtrcWaylandGPUWire* gpu, const void* type);
+@noThrow void proxyDestroy(struct BtrcWaylandGPUWire* gpu, void* handle);
+@noThrow uint32_t proxyId(struct BtrcWaylandGPUWire* gpu, void* handle);
+@noThrow bool proxyListen(struct BtrcWaylandGPUWire* gpu, void* handle);
+@noThrow int proxyFlush(struct BtrcWaylandGPUWire* gpu);
+@noThrow int pollWire(struct BtrcWaylandWire* wire, int timeout, bool writing, bool* readable);
+@noThrow int proxyRead(struct BtrcWaylandGPUWire* gpu);
+@noThrow void proxyCancel(struct BtrcWaylandGPUWire* gpu);
+@noThrow bool sendOffer(int peer, const uint32_t* message, size_t size);
+@noThrow int dispatchOffer(struct BtrcWaylandGPUWire* gpu);
+@noThrow uint32_t argumentWord(const void* values, unsigned int index);
+@noThrow int argumentFd(const void* values, unsigned int index);
+@noThrow void* argumentObject(const void* values, unsigned int index);
+@noThrow const void* argumentType(const void* message, unsigned int index);
+@noThrow const void* argumentBytes(const void* values, unsigned int index, size_t* length);
+@noThrow const char* argumentText(const void* values, unsigned int index);
+@noThrow bool btrcWaylandDispatchObject(struct BtrcWaylandWire* wire, uint32_t id, unsigned int opcode, const unsigned char* bytes, size_t size);
+@noThrow bool btrcWaylandWireFail(struct BtrcWaylandWire* wire, const char* message);
+@noThrow const char* proxyName(const struct Object* object);
+@noThrow int proxyDispatch(struct BtrcWaylandGPUWire* gpu);
+@noThrow int proxyPrepare(struct BtrcWaylandGPUWire* gpu);
+@noThrow bool proxyWake(int fd);
+
+@noThrow
+struct Proxy* proxySlot(struct BtrcWaylandGPUWire* gpu, uint32_t id, bool grow) {
+	bool offer = id >= 0xff000000U;
+	size_t index = offer ? (size_t)(id - 0xff000000U) : (size_t)id;
+	if (offer && index >= (size_t)WIRE_OFFER_LIMIT) { return (struct Proxy*)0; }
+	struct Proxy* items = offer ? gpu->offers : gpu->objects;
+	size_t capacity = offer ? gpu->offerCapacity : gpu->capacity;
+	if (index >= capacity) {
+		if (!grow) { return (struct Proxy*)0; }
+		size_t count = capacity == (size_t)0 ? (size_t)32 : capacity;
+		while (count <= index) {
+			if (count > ((size_t)((unsigned long long)(~(size_t)0) >> 1))) { return (struct Proxy*)0; }
+			count *= (size_t)2;
+		}
+		items = (struct Proxy*)reallocarray(items, count, sizeof(struct Proxy));
+		if (items == (struct Proxy*)0) { return items; }
+		memset(items + capacity, 0, (count - capacity) * sizeof(struct Proxy));
+		if (offer) { gpu->offers = items; gpu->offerCapacity = count; }
+		else { gpu->objects = items; gpu->capacity = count; }
+	}
+	return &items[index];
+}
+
+@noThrow
+void* btrcWaylandGPUDisplay(struct BtrcWaylandGPUWire* gpu) {
+	return gpu->display;
+}
+
+@noThrow
+void* btrcWaylandGPUProxy(struct BtrcWaylandGPUWire* gpu, uint32_t id) {
+	struct Proxy* slot = proxySlot(gpu, id, false);
+	return slot != null ? slot->handle : null;
+}
+
+@noThrow
+uint32_t remember(struct BtrcWaylandGPUWire* gpu, void* handle, const void* type) {
+	if (!handle || !type) { return 0U; }
+	uint32_t id = proxyId(gpu, handle);
+	if (id == 0U) { return 0U; }
+	struct Proxy* slot = proxySlot(gpu, id, true);
+	if (!slot || slot->handle != null || (id > 1U && !proxyListen(gpu, handle))) { return 0U; }
+	slot->handle = handle;
+	slot->type = type;
+	return id;
+}
+
+@noThrow
+uint32_t btrcWaylandGPUObject(struct BtrcWaylandGPUWire* gpu, const char* name) {
+	const void* type = typeNamed(gpu, name);
+	if (!type) { return 0U; }
+	void* proxy = proxyCreate(gpu, type);
+	if (!proxy) { return 0U; }
+	uint32_t id = remember(gpu, proxy, type);
+	if (!id) { proxyDestroy(gpu, proxy); }
+	return id;
+}
+
+@noThrow
+void btrcWaylandGPURetire(struct BtrcWaylandGPUWire* gpu, uint32_t id) {
+	if (id <= 1U) { return; }
+	struct Proxy* slot = proxySlot(gpu, id, false);
+	if (!slot || !slot->handle) { return; }
+	proxyDestroy(gpu, slot->handle);
+	slot->handle = null;
+	slot->type = null;
+}
+
+@noThrow
+void proxyCloseAll(struct BtrcWaylandGPUWire* gpu) {
+	for (size_t id = (size_t)2; id < gpu->capacity; id++) { btrcWaylandGPURetire(gpu, (uint32_t)id); }
+	for (size_t i = (size_t)0; i < gpu->offerCapacity; i++) { btrcWaylandGPURetire(gpu, 0xff000000U + (uint32_t)i); }
+	free(gpu->objects);
+	free(gpu->offers);
+}
+
+// Finish in-flight requests and drain the software decoder before switching.
+@noThrow
+bool proxyDrain(struct BtrcWaylandWire* wire) {
+	if (!btrcWaylandRoundtrip(wire, 5000)) { return false; }
+	long long deadline = btrcWaylandMilliseconds() + 5000;
+	while (wire->length != (size_t)0 || wire->fdCount != (size_t)0 || wire->first != (struct Request*)0) {
+		long long left = deadline - btrcWaylandMilliseconds();
+		if (left <= 0 || btrcWaylandPoll(wire, (int)left) < 0) { return false; }
+	}
+	return true;
+}
+
+@noThrow
+bool proxyLive(const struct Object* slot) {
+	return slot->allocated && !slot->retired;
+}
+
+@noThrow
+size_t proxyOfferCount(const struct BtrcWaylandWire* wire) {
+	size_t count = wire->offerCapacity;
+	while (count != (size_t)0 && !proxyLive(&wire->offers[count - (size_t)1])) { count--; }
+	return count;
+}
+
+@noThrow
+bool replayOffer(struct BtrcWaylandGPUWire* gpu, int peer, uint32_t device, uint32_t id) {
+	uint32_t message[3];
+	message[0] = device;
+	message[1] = 12U << 16;
+	message[2] = id;
+	return sendOffer(peer, message, sizeof(message)) && dispatchOffer(gpu) >= 0 && btrcWaylandGPUProxy(gpu, id) != null;
+}
+
+// Reserve holes, too. Every proxy must get the same ID before ownership
+// of the connection passes to the library.
+@noThrow
+bool proxyRestore(struct BtrcWaylandGPUWire* gpu, int peer, size_t count) {
+	struct BtrcWaylandWire* wire = gpu->wire;
+	for (uint32_t id = 2U; id < wire->used; id++) {
+		struct Object* slot = &wire->objects[id];
+		const char* name = proxyName(slot);
+		if (btrcWaylandGPUObject(gpu, name == (const char*)0 ? "wl_callback" : name) != id) { return false; }
+		if (!proxyLive(slot)) { btrcWaylandGPURetire(gpu, id); }
+	}
+	if (count == (size_t)0) { return true; }
+	// Only a decoded data_offer event creates a server-owned proxy. Replay
+	// the announcements locally, using a live device for holes in the list.
+	uint32_t device = wire->offers[count - (size_t)1].offerDevice;
+	gpu->restoringOffers = true;
+	for (size_t i = (size_t)0; i < count; i++) {
+		struct Object* slot = &wire->offers[i];
+		bool live = proxyLive(slot);
+		uint32_t id = 0xff000000U + (uint32_t)i;
+		if (!replayOffer(gpu, peer, live ? slot->offerDevice : device, id)) { return false; }
+		if (!live) { btrcWaylandGPURetire(gpu, id); }
+	}
+	gpu->restoringOffers = false;
+	return true;
+}
+
+@noThrow
+bool proxyAppend(struct BtrcWaylandWire* wire, size_t* size, const void* data, size_t length) {
+	if (length > (size_t)WIRE_MESSAGE_LIMIT) { return false; }
+	size_t padded = (length + (size_t)3) & ~(size_t)3;
+	if (padded > (size_t)WIRE_MESSAGE_LIMIT - *size) { return false; }
+	if (length != (size_t)0) { memcpy(wire->input + *size, data, length); }
+	*size += padded;
+	return true;
+}
+
+@noThrow
+bool proxyArray(struct BtrcWaylandWire* wire, size_t* size, const void* data, size_t length) {
+	uint32_t word = (uint32_t)length;
+	return length <= (size_t)WIRE_MESSAGE_LIMIT && proxyAppend(wire, size, &word, (size_t)4) && proxyAppend(wire, size, data, length);
+}
+
+@noThrow
+bool proxyDescriptor(struct BtrcWaylandWire* wire, int fd) {
+	if (wire->fdCount == (size_t)WIRE_FD_LIMIT) { close(fd); return false; }
+	wire->fds[wire->fdCount++] = fd;
+	return true;
+}
+
+@noThrow
+int proxyForward(struct BtrcWaylandGPUWire* gpu, uint32_t id, uint32_t opcode, size_t size, bool valid) {
+	if (gpu->restoringOffers) { return valid ? 0 : -1; }
+	struct BtrcWaylandWire* wire = gpu->wire;
+	if (!valid || !btrcWaylandDispatchObject(wire, id, opcode, wire->input, size)) {
+		btrcWaylandWireFail(wire, "cannot dispatch native Wayland GPU display event");
+		return -1;
+	}
+	return 0;
+}
+
+@noThrow
+bool proxyModifier(char kind) {
+	return kind == '?' || (kind >= '0' && kind <= '9');
+}
+
+// Object IDs are unsigned words. Fixed-point values are signed 24.8 words.
+@noThrow
+bool proxyArgument(char kind, char given) {
+	if (kind == 'n' || kind == 'o') { return given == 'u'; }
+	if (kind == 'f') { return given == 'i'; }
+	return kind == given && (kind == 'u' || kind == 'i' || kind == 's' || kind == 'h');
+}
+
+// A successful prepare must be paired with read or cancel, even if
+// flushing fails or another thread wakes the loop before any data arrives.
+@noThrow
+int proxyWait(struct BtrcWaylandGPUWire* gpu, int timeout) {
+	int flushed = proxyFlush(gpu);
+	if (flushed < 0) { proxyCancel(gpu); return -1; }
+	bool readable = false;
+	int result = pollWire(gpu->wire, timeout, flushed == 0, &readable);
+	if (!readable) { proxyCancel(gpu); }
+	else if (proxyRead(gpu) < 0) { return -1; }
+	return result;
+}
+
+@noThrow
+bool btrcWaylandGPUFlush(struct BtrcWaylandGPUWire* gpu) {
+	return proxyFlush(gpu) >= 0 || btrcWaylandWireFail(gpu->wire, "cannot flush native Wayland display");
+}
+
+@noThrow
+int btrcWaylandGPUPoll(struct BtrcWaylandGPUWire* gpu, int timeout) {
+	struct BtrcWaylandWire* wire = gpu->wire;
+	int dispatched = proxyDispatch(gpu);
+	if (dispatched < 0 || wire->error[0] != 0) { return -1; }
+	if (dispatched > 0) { return 1; }
+	int prepared = proxyPrepare(gpu);
+	if (prepared != 0) { return prepared; }
+	int ready = proxyWait(gpu, timeout);
+	if (ready <= 0) { return ready; }
+	if (proxyDispatch(gpu) < 0 || wire->error[0] != 0 || !btrcWaylandGPUFlush(gpu)) { return -1; }
+	if (ready == 2 && !proxyWake(wire->wake)) { return -1; }
+	return ready;
+}
+
+@noThrow
+void btrcWaylandGPUWireClose(struct BtrcWaylandGPUWire* gpu) {
+	if (!gpu) { return; }
+	proxyCloseAll(gpu);
+	proxyDisconnect(gpu);
+	if (gpu->library) { dlclose(gpu->library); }
+	free(gpu);
+}
+
+// Replay server-created offers over a local socket. Only replace the
+// socket after every proxy has its original ID on the new connection.
+@noThrow
+bool transferWire(struct BtrcWaylandGPUWire* gpu, int copy, int peer, size_t offers) {
+	if (copy < 0 || !proxyConnect(gpu, copy)) { return false; }
+	if (remember(gpu, gpu->display, typeNamed(gpu, "wl_display")) != 1U) { return false; }
+	if (!proxyRestore(gpu, peer, offers)) { return false; }
+	return offers == (size_t)0 || proxyReplace(gpu->wire->socket, copy);
+}
+
+@noThrow
+bool btrcWaylandEnableGPUWire(struct BtrcWaylandWire* wire) {
+	if (wire->gpu) { return true; }
+	struct BtrcWaylandGPUWire* gpu = (struct BtrcWaylandGPUWire*)calloc(1, sizeof(struct BtrcWaylandGPUWire));
+	if (!gpu) { return false; }
+	gpu->wire = wire;
+	gpu->library = proxyLibrary();
+	bool ok = gpu->library != null && loadAPI(gpu) && proxyDrain(wire);
+	if (ok) {
+		size_t offers = proxyOfferCount(wire);
+		if (offers == (size_t)0) {
+			ok = transferWire(gpu, proxyDuplicate(wire->socket), -1, offers);
+		} else {
+			int pair[2];
+			ok = proxyPair(pair);
+			if (ok) {
+				ok = transferWire(gpu, pair[0], pair[1], offers);
+				close(pair[1]);
+			}
+		}
+	}
+	if (!ok) { btrcWaylandGPUWireClose(gpu); return false; }
+	wire->gpu = gpu;
+	return true;
+}
+
+// libwayland has already decoded the union values. Reuse the software
+// decoder by rebuilding its aligned words, arrays and descriptor queue.
+// Continue accepting descriptors after malformed data so none leak.
+@noThrow
+int proxyEvent(struct BtrcWaylandGPUWire* gpu, void* target, uint32_t opcode, const char* signature,
+	const void* message, const void* values) {
+	struct BtrcWaylandWire* wire = gpu->wire;
+	size_t size = 0;
+	unsigned int index = 0;
+	bool valid = true;
+	for (const char* s = signature; *s; s++) {
+		char kind = *s;
+		if (proxyModifier(kind)) { continue; }
+		unsigned int i = index++;
+		if (kind == 'h') {
+			if (!proxyDescriptor(wire, argumentFd(values, i))) { valid = false; }
+			continue;
+		}
+		if (kind == 'a' || kind == 's') {
+			size_t length = 0;
+			const void* bytes = null;
+			if (kind == 'a') { bytes = argumentBytes(values, i, &length); }
+			else {
+				const char* text = argumentText(values, i);
+				if (text) { length = strlen(text) + (size_t)1; }
+				bytes = text;
+			}
+			valid = valid && proxyArray(wire, &size, bytes, length);
+			continue;
+		}
+		uint32_t word = 0U;
+		if (kind == 'n') {
+			word = remember(gpu, argumentObject(values, i), argumentType(message, i));
+			if (!word) { valid = false; }
+		} else if (kind == 'o') {
+			void* handle = argumentObject(values, i);
+			if (handle) { word = proxyId(gpu, handle); }
+		} else if (kind == 'u' || kind == 'i' || kind == 'f') {
+			word = argumentWord(values, i);
+		} else { valid = false; }
+		valid = valid && proxyAppend(wire, &size, &word, sizeof(word));
+	}
+	return proxyForward(gpu, proxyId(gpu, target), opcode, size, valid);
+}

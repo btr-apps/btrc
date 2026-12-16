@@ -1,0 +1,513 @@
+//! Interleaved capture and playback shared by WASAPI and AAudio.
+//! The devices publish their own cursors and invoke the client. All storage
+//! is reserved at open. Counts passed across the callback boundary are frames.
+
+@noThrow void* calloc(size_t count, size_t bytes);
+@noThrow void free(void* block);
+@noThrow void* memcpy(void* dst, const void* src, size_t bytes);
+@noThrow void* memset(void* dst, int value, size_t bytes);
+
+struct BtrcDuplexInput {
+	unsigned int channels;
+	unsigned int capacity;
+	float* ring;
+	float* selected;
+
+	// AAudio publishes producer and consumer cursors independently.
+	// Positions follow client frames, including those dropped on overflow.
+	unsigned long long* positions;
+	float* previous;
+	double phase;
+	unsigned long long nextWrite;
+	unsigned long long nextRead;
+
+	// Paired endpoints have one worker, so they can drop the oldest
+	// frames and keep a single starting position for a contiguous packet.
+	unsigned int head;
+	unsigned int used;
+	bool positioned;
+	bool gap;
+};
+
+struct BtrcDuplexOutput {
+	unsigned int channels;
+	unsigned int block;
+	unsigned int physical;
+	int rate;
+	int deviceRate;
+	int width;
+	int validBits;
+	bool symmetric;
+	unsigned long long frame;
+	float* samples;
+	double phase;
+	unsigned int cursor;
+	bool primed;
+	bool first;
+};
+
+@noThrow
+bool duplexPrepareInput(struct BtrcDuplexInput* input, unsigned int channels, unsigned int frames,
+	unsigned int capacity, bool independent) {
+	input->channels = channels;
+	input->capacity = capacity;
+	input->ring = (float*)calloc((size_t)(capacity * channels), sizeof(float));
+	input->selected = (float*)calloc((size_t)(frames * channels), sizeof(float));
+	if (independent) {
+		input->positions = (unsigned long long*)calloc((size_t)capacity, sizeof(unsigned long long));
+		input->previous = (float*)calloc((size_t)channels, sizeof(float));
+		if (input->positions == (unsigned long long*)0 || input->previous == (float*)0) { return false; }
+	}
+	return input->ring != (float*)0 && input->selected != (float*)0;
+}
+
+@noThrow
+bool duplexPrepareOutput(struct BtrcDuplexOutput* output, unsigned int channels, unsigned int frames,
+	unsigned int physical, int rate, int deviceRate, int width, int validBits, bool symmetric) {
+	output->channels = channels;
+	output->block = frames;
+	output->first = true;
+	output->physical = physical;
+	output->rate = rate;
+	output->deviceRate = deviceRate;
+	output->width = width;
+	output->validBits = validBits;
+	output->symmetric = symmetric;
+	if (width == 0 && rate == deviceRate && channels == physical) { return true; }
+	// Reserve one frame before the block for interpolation across refills.
+	output->samples = (float*)calloc((size_t)((frames + 1U) * channels), sizeof(float));
+	return output->samples != (float*)0;
+}
+
+@noThrow
+void duplexRelease(struct BtrcDuplexInput* input, struct BtrcDuplexOutput* output) {
+	free(input->ring);
+	free(input->selected);
+	free(input->positions);
+	free(input->previous);
+	free(output->samples);
+}
+
+@noThrow
+bool duplexRate(int rate) { return rate >= 8000 && rate <= 768000; }
+
+@noThrow
+bool duplexChannels(int channels) { return channels > 0 && channels <= 256; }
+
+@noThrow
+int duplexExtraFrames(int capacity, int frames, int fallback) {
+	if (capacity > frames) { return capacity - frames; }
+	return fallback > 0 ? fallback : 0;
+}
+
+@realtime
+@noThrow
+uint64_t duplexScaleTime(uint64_t time, uint64_t ticks, uint64_t rate) {
+	uint64_t frequency = ticks;
+	if (frequency == (uint64_t)0) { return (uint64_t)0; }
+	return time / frequency * rate + (time % frequency) * rate / frequency;
+}
+
+@noThrow
+unsigned int duplexAdvance(unsigned int slot, unsigned int frames, unsigned int capacity) {
+	unsigned int next = slot + frames;
+	return next < capacity ? next : next - capacity;
+}
+
+// A read crosses the ring boundary at most once. Neither the audio copy
+// nor the silence fill needs a modulo or a function call for each frame.
+@noThrow
+void duplexRead(const struct BtrcDuplexInput* input, unsigned int slot, unsigned int count, unsigned int frames) {
+	unsigned int tail = input->capacity - slot;
+	unsigned int first = count < tail ? count : tail;
+	unsigned int channels = input->channels;
+	if (first > 0U) {
+		memcpy(input->selected, input->ring + slot * channels, (size_t)(first * channels) * sizeof(float));
+	}
+	if (count > first) {
+		memcpy(input->selected + first * channels, input->ring, (size_t)((count - first) * channels) * sizeof(float));
+	}
+	if (count < frames) {
+		memset(input->selected + count * channels, 0, (size_t)((frames - count) * channels) * sizeof(float));
+	}
+}
+
+@noThrow
+float duplexDecode(const unsigned char* src, int width) {
+	if (width == 1) { return ((float)*src - 128.0f) / 128.0f; }
+	unsigned int bits = 0U;
+	for (int i = 0; i < width; i++) { bits = bits | ((unsigned int)src[i] << (i * 8)); }
+	bits = bits << ((4 - width) * 8);
+	int sample;
+	memcpy(&sample, &bits, sizeof(int));
+	return (float)((double)sample / 2147483648.0);
+}
+
+@noThrow
+float duplexSample(const void* source, unsigned int channels, int width, unsigned int frame, unsigned int channel) {
+	if (channel >= channels) { return 0.0f; }
+	size_t index = (size_t)frame * (size_t)channels + (size_t)channel;
+	if (width == 0) { return ((const float*)source)[index]; }
+	return duplexDecode((const unsigned char*)source + index * (size_t)width, width);
+}
+
+// A zero width denotes native float. The native adapter maps a silent
+// packet to a null source, regardless of the reported sample format.
+@noThrow
+void duplexCopyInput(const void* source, unsigned int channelCount, int width, float* dst,
+	unsigned int channels, unsigned int frames) {
+	unsigned int count = frames * channels;
+	if (source == (const void*)0) {
+		memset(dst, 0, (size_t)count * sizeof(float));
+	} else if (width == 0 && channels == channelCount) {
+		memcpy(dst, source, (size_t)count * sizeof(float));
+	} else {
+		for (unsigned int frame = 0U; frame < frames; frame++) {
+			for (unsigned int c = 0U; c < channels; c++) {
+				dst[frame * channels + c] = duplexSample(source, channelCount, width, frame, c);
+			}
+		}
+	}
+}
+
+@noThrow
+void duplexStore(const struct BtrcDuplexInput* input, unsigned int slot, const void* source,
+	unsigned int channels, int width, unsigned int frames) {
+	if (frames == 0U) { return; }
+	unsigned int tail = input->capacity - slot;
+	unsigned int first = frames < tail ? frames : tail;
+	duplexCopyInput(source, channels, width, input->ring + slot * input->channels, input->channels, first);
+	if (frames > first) {
+		if (source != (const void*)0) {
+			unsigned int stride = width == 0 ? 4U : (unsigned int)width;
+			source = (const unsigned char*)source + first * channels * stride;
+		}
+		duplexCopyInput(source, channels, width, input->ring, input->channels, frames - first);
+	}
+}
+
+// Paired client. Discontinuities discard unconsumed samples. Overflow
+// drops the oldest frames so monitoring does not accumulate extra delay.
+@noThrow
+bool duplexCapturePacket(struct BtrcDuplexInput* input, const void* source, int width,
+	unsigned int frames, unsigned long long position, bool discontinuity) {
+	if (frames > input->capacity) { return false; }
+	if (discontinuity || (input->positioned && position != input->nextWrite)) {
+		input->used = 0U;
+		input->gap = true;
+	}
+	input->positioned = true;
+	input->nextWrite = position + frames;
+	if (input->used + frames > input->capacity) {
+		unsigned int drop = input->used + frames - input->capacity;
+		input->head = duplexAdvance(input->head, drop, input->capacity);
+		input->used -= drop;
+		input->nextRead += drop;
+		input->gap = true;
+	}
+	if (input->used == 0U) { input->nextRead = position; }
+	unsigned int slot = duplexAdvance(input->head, input->used, input->capacity);
+	duplexStore(input, slot, source, input->channels, width, frames);
+	input->used += frames;
+	return true;
+}
+
+struct BtrcDuplexSelection {
+	unsigned long long position;
+	unsigned int count;
+	bool gap;
+};
+
+// The native owner publishes the consumer cursor only after this copy.
+// AAudio can drop middle frames, so its position tags determine the next
+// expected position even when a gap is entirely inside this block.
+@noThrow
+struct BtrcDuplexSelection duplexSelect(struct BtrcDuplexInput* input, unsigned int frames, bool first,
+	unsigned int read, unsigned int available) {
+	struct BtrcDuplexSelection selected;
+	selected.position = input->nextRead;
+	selected.count = 0U;
+	selected.gap = false;
+	if (input->channels == 0U) { return selected; }
+	bool independent = input->positions != (unsigned long long*)0;
+	unsigned int slot = independent ? read & (input->capacity - 1U) : input->head;
+	if (!independent) { available = input->used; }
+	unsigned int count = frames < available ? frames : available;
+	selected.count = count;
+	selected.gap = first || input->gap || count < frames;
+	duplexRead(input, slot, count, frames);
+	if (independent) {
+		if (count > 0U) {
+			selected.position = input->positions[slot];
+			unsigned int last = (read + count - 1U) & (input->capacity - 1U);
+			unsigned long long next = input->positions[last] + 1ULL;
+			// Tags increase by at least one, even when excess input is
+			// discarded. Checking both ends detects every interior skip.
+			if (selected.position != input->nextRead || next != selected.position + count) { selected.gap = true; }
+			input->nextRead = next;
+		}
+	} else {
+		input->head = duplexAdvance(slot, count, input->capacity);
+		input->used -= count;
+		input->gap = count < frames;
+		input->nextRead += count;
+	}
+	return selected;
+}
+
+// AAudio has distinct capture and render callbacks. Its power-of-two
+// capacity keeps slot addressing correct when the published cursors wrap.
+@noThrow
+unsigned int duplexCaptureCapacity(unsigned int frames) {
+	unsigned int capacity = 1U;
+	while (capacity < 8U * frames) { capacity = capacity << 1U; }
+	return capacity;
+}
+
+@noThrow
+unsigned int duplexReceive(struct BtrcDuplexInput* input, const void* audio, unsigned int frames,
+	unsigned int channels, int width, int deviceRate, int rate, unsigned int write, unsigned int read) {
+	unsigned int room = input->capacity - (write - read);
+	unsigned int mask = input->capacity - 1U;
+	if (deviceRate == rate) {
+		unsigned int take = frames < room ? frames : room;
+		duplexStore(input, write & mask, audio, channels, width, take);
+		for (unsigned int i = 0U; i < take; i++) {
+			input->positions[(write + i) & mask] = input->nextWrite + i;
+		}
+		input->nextWrite += frames;
+		return write + take;
+	}
+	double step = (double)deviceRate / (double)rate;
+	unsigned int produced = 0U;
+	while (input->phase <= (double)(frames - 1U)) {
+		if (produced < room) {
+			unsigned int slot = (write + produced) & mask;
+			float* dst = input->ring + slot * input->channels;
+			bool carry = input->phase < 0.0;
+			unsigned int left = carry ? 0U : (unsigned int)input->phase;
+			unsigned int right = carry ? 0U : (left + 1U < frames ? left + 1U : left);
+			float fraction = (float)(input->phase - (carry ? -1.0 : (double)left));
+			for (unsigned int c = 0U; c < input->channels; c++) {
+				float before = carry ? input->previous[c] : duplexSample(audio, channels, width, left, c);
+				float after = duplexSample(audio, channels, width, right, c);
+				dst[c] = before + (after - before) * fraction;
+			}
+			input->positions[slot] = input->nextWrite;
+			produced++;
+		}
+		input->nextWrite++;
+		input->phase += step;
+	}
+	for (unsigned int c = 0U; c < input->channels; c++) {
+		input->previous[c] = duplexSample(audio, channels, width, frames - 1U, c);
+	}
+	input->phase -= (double)frames;
+	return write + produced;
+}
+
+// Packed integer PCM uses the high bits of its container. AAudio's
+// signed-short output uses symmetric full scale; WASAPI uses both rails.
+@noThrow
+void duplexEncode(unsigned char* dst, float sample, int width, int valid) {
+	double scale = (double)(1ULL << (valid - 1));
+	double value = sample != sample ? 0.0 : (double)sample * scale;
+	long long code = value <= -scale ? -(long long)scale :
+		(value >= scale - 1.0 ? (long long)scale - 1LL : (long long)value);
+	if (width == 1) {
+		dst[0] = (unsigned char)(code + 128LL);
+		return;
+	}
+	unsigned int shifted = (unsigned int)code << (width * 8 - valid);
+	for (int i = 0; i < width; i++) { dst[i] = (unsigned char)(shifted >> (i * 8)); }
+}
+
+@noThrow
+void duplexWriteSample(const struct BtrcDuplexOutput* output, void* dest, size_t index, float sample) {
+	if (output->width == 0) {
+		((float*)dest)[index] = sample;
+	} else if (output->symmetric) {
+		float clipped = sample > 1.0f ? 1.0f : (sample < -1.0f ? -1.0f : sample);
+		((short*)dest)[index] = sample == sample ? (short)(clipped * 32767.0f) : (short)0;
+	} else {
+		duplexEncode((unsigned char*)dest + index * (size_t)output->width, sample, output->width, output->validBits);
+	}
+}
+
+@noThrow
+void duplexSilence(const struct BtrcDuplexOutput* output, void* audio, unsigned int frames) {
+	size_t width = output->width == 0 ? sizeof(float) : (size_t)output->width;
+	memset(audio, 0, (size_t)frames * (size_t)output->physical * width);
+}
+
+@realtime
+@noThrow
+bool duplexXRun(int* previous, int current) {
+	if (current < 0 || current == *previous) { return false; }
+	*previous = current;
+	return true;
+}
+
+@realtime
+@noThrow
+bool duplexAdvanceClock(struct BtrcDuplexOutput* output, uint64_t clock, uint64_t frequency, unsigned int padding) {
+	unsigned long long played = (unsigned long long)duplexScaleTime(clock, frequency, (uint64_t)output->rate);
+	if (played <= output->frame) { return false; }
+	output->frame = played + padding;
+	return true;
+}
+
+struct BtrcDuplexBlock {
+	float* data;
+	unsigned int frames;
+	unsigned long long host;
+};
+
+// A zero frame count means the previous callback left a partially consumed
+// block. Never advance the client clock or consume input a second time.
+@noThrow
+struct BtrcDuplexBlock duplexBegin(struct BtrcDuplexOutput* output, void* audio,
+	unsigned int offset, unsigned int remaining, unsigned long long host) {
+	struct BtrcDuplexBlock block;
+	block.frames = remaining < output->block ? remaining : output->block;
+	block.data = (float*)0;
+	block.host = host;
+	if (output->rate != output->deviceRate) {
+		if (output->primed) {
+			if (output->cursor < output->block) {
+				block.frames = 0U;
+				return block;
+			}
+			memcpy(output->samples, output->samples + output->block * output->channels,
+				(size_t)output->channels * sizeof(float));
+			output->cursor -= output->block;
+		}
+		output->primed = true;
+		block.frames = output->block;
+	}
+	if (output->samples == (float*)0) {
+		block.data = (float*)audio + (size_t)offset * (size_t)output->channels;
+	} else {
+		block.data = output->samples + output->channels;
+	}
+	if (offset > 0U) {
+		block.host += (unsigned long long)duplexScaleTime((uint64_t)offset, (uint64_t)output->deviceRate, (uint64_t)1000000000);
+	}
+	return block;
+}
+
+// Consume one client block or the remainder of it. A large downsampling
+// step can skip an entire block; request another one at the same host time.
+@realtime
+@noThrow
+unsigned int duplexFinish(struct BtrcDuplexOutput* output, void* audio,
+	unsigned int offset, unsigned int remaining, unsigned int rendered) {
+	output->frame += rendered;
+	output->first = false;
+	if (output->samples == (float*)0) { return rendered; }
+	unsigned int physical = output->physical;
+	unsigned int channels = output->channels;
+	size_t base = (size_t)offset * (size_t)physical;
+	if (output->rate == output->deviceRate) {
+		const float* src = output->samples + channels;
+		for (unsigned int frame = 0U; frame < rendered; frame++) {
+			for (unsigned int c = 0U; c < physical; c++) {
+				float sample = c < channels ? src[c] : 0.0f;
+				duplexWriteSample(output, audio, base + (size_t)c, sample);
+			}
+			base += (size_t)physical;
+			src = src + channels;
+		}
+		return rendered;
+	}
+	double step = (double)output->rate / (double)output->deviceRate;
+	unsigned int written = 0U;
+	for (unsigned int i = 0U; i < remaining; i++) {
+		if (output->cursor >= output->block) { break; }
+		const float* before = output->samples + output->cursor * channels;
+		const float* after = before + channels;
+		float fraction = (float)output->phase;
+		for (unsigned int c = 0U; c < physical; c++) {
+			float sample = c < channels ? before[c] + (after[c] - before[c]) * fraction : 0.0f;
+			duplexWriteSample(output, audio, base + (size_t)c, sample);
+		}
+		written++;
+		base += (size_t)physical;
+		output->phase += step;
+		unsigned int advance = (unsigned int)output->phase;
+		output->phase -= (double)advance;
+		output->cursor += advance;
+	}
+	return written;
+}
+
+// Hardware periods expressed in hundred-nanosecond ticks.
+@realtime
+@noThrow
+long long duplexPeriodTicks(unsigned int frames, int rate) {
+	int divisor = rate;
+	if (divisor <= 0) { return 0LL; }
+	return ((long long)frames * 10000000LL + (long long)(divisor / 2)) / divisor;
+}
+
+@realtime
+@noThrow
+int duplexPeriodFrames(long long ticks, int rate) {
+	if (ticks <= 0LL) { return 0; }
+	int divisor = rate;
+	if (divisor <= 0) { return 0; }
+	if (ticks > (2147483647LL * 10000000LL) / divisor) { return 0; }
+	long long frames = (ticks * (long long)rate + 5000000LL) / 10000 / 1000;
+	return frames <= 2147483647LL ? (int)frames : 0;
+}
+
+@realtime
+@noThrow
+uint32_t duplexSharedPeriod(uint32_t frames, uint32_t step, uint32_t low, uint32_t high) {
+	uint32_t quantum = step;
+	if (quantum == (uint32_t)0) { return (uint32_t)0; }
+	if (low > high) { return (uint32_t)0; }
+	if (frames <= low) { return low; }
+	uint32_t rounded = low + (frames - low) / quantum * quantum;
+	return rounded < high ? rounded : high;
+}
+
+@noThrow
+int duplexIncludeRate(int* rates, int count, int current) {
+	int index = 0;
+	while (index < count && rates[index] < current) { index++; }
+	if (index < count && rates[index] == current) { return count; }
+	for (int i = count; i > index; i--) { rates[i] = rates[i - 1]; }
+	rates[index] = current;
+	return count + 1;
+}
+
+// Try float and signed short at each level. A shared stream can first
+// relax its period, then latency, sample rate, and finally channel count.
+// An exclusive stream must match the original request.
+struct BtrcDuplexAttempt {
+	bool integerPcm;
+	bool lowLatency;
+	bool specifyRate;
+	bool specifyChannels;
+	int frames;
+};
+
+@noThrow
+bool duplexAttempt(struct BtrcDuplexAttempt* attempt, int index, bool exclusive, int frames) {
+	if (index >= (exclusive ? 2 : 10)) { return false; }
+	attempt->integerPcm = (index & 1) != 0;
+	attempt->lowLatency = index < 4;
+	attempt->frames = index < 2 ? frames : 0;
+	attempt->specifyRate = index < 6;
+	attempt->specifyChannels = index < 8;
+	return true;
+}
+
+@noThrow
+bool duplexMatches(const struct BtrcDuplexAttempt* attempt, int requestedRate, int requestedChannels,
+	int rate, int channels) {
+	return duplexRate(rate) && duplexChannels(channels) &&
+		(!attempt->specifyRate || rate == requestedRate) &&
+		(!attempt->specifyChannels || channels == requestedChannels);
+}

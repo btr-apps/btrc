@@ -497,7 +497,7 @@ def helpers() -> list[tuple[str, list[Value], Value, bool]]:
         if match is None:
             continue
         name = match.group("name")
-        if name != definition.name or name in ("__btrc_gpu_index_check", "__btrc_gpu_require_element_size"):
+        if name != definition.name or name in ("__btrc_gpu_index_check", "__btrc_gpu_require_element_size", "__btrc_gpu_discarded"):
             continue
         returns = match.group("returns").strip()
         pointer = returns.endswith("*")
@@ -585,6 +585,7 @@ def test_every_cpu_value_helper_is_covered() -> None:
             "__btrc_gpu_index_check",
             "__btrc_gpu_require_element_size",
             "__btrc_gpu_value_types",
+            "__btrc_gpu_discarded",
             "__btrc_GpuValues_types",
         )
     }

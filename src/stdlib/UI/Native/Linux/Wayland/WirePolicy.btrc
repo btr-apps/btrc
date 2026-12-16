@@ -1,0 +1,382 @@
+//! Decode compositor events, track object lifetimes and queue requests.
+//! Only the transport owns the socket and the caller's variadic arguments.
+@noThrow void* memcpy(void* destination, const void* source, size_t count);
+@noThrow void* memmove(void* destination, const void* source, size_t count);
+@noThrow void* memset(void* destination, int value, size_t count);
+@noThrow void* memchr(const void* source, int value, size_t count);
+@noThrow void* reallocarray(void* memory, size_t count, size_t width);
+@noThrow void* calloc(size_t count, size_t width);
+@noThrow void free(void* memory);
+@noThrow int close(int fd);
+@noThrow size_t strnlen(const char* text, size_t limit);
+@noThrow size_t strlen(const char* text);
+@noThrow bool btrcWaylandWireFail(struct BtrcWaylandWire* wire, const char* message);
+@noThrow void btrcWaylandGPUWireClose(struct BtrcWaylandGPUWire* gpu);
+@noThrow uint32_t btrcWaylandGPUObject(struct BtrcWaylandGPUWire* gpu, const char* name);
+@noThrow void btrcWaylandGPURetire(struct BtrcWaylandGPUWire* gpu, uint32_t id);
+@noThrow bool btrcWaylandGPUFlush(struct BtrcWaylandGPUWire* gpu);
+@noThrow int btrcWaylandGPUPoll(struct BtrcWaylandGPUWire* gpu, int timeout);
+@noThrow long long btrcWaylandMilliseconds();
+@noThrow void wireReportError(struct BtrcWaylandWire* wire, uint32_t code, uint32_t failed, const char* description);
+@noThrow const char* wireNextText(void* args);
+@noThrow uint32_t wireNextWord(void* args, char kind);
+@noThrow int wireNextDescriptor(void* args);
+@noThrow long wireWrite(int socket, struct Request* request);
+@noThrow bool wireDispatch(const struct Object* target, uint32_t id, unsigned int opcode, struct BtrcWaylandEvent* event);
+@noThrow int wireWait(struct BtrcWaylandWire* wire, int timeout);
+@noThrow bool receiveFrames(struct BtrcWaylandWire* wire);
+@noThrow void wireDrainWake(int fd);
+@noThrow uint32_t wireSync(struct BtrcWaylandWire* wire, bool* done);
+
+enum {
+	WIRE_READ = 1, WIRE_WRITE = 2, WIRE_WAKE = 4, WIRE_READY = 8
+};
+
+@noThrow
+uint32_t btrcWaylandUint(struct BtrcWaylandEvent* event) {
+	uint32_t result = 0U;
+	if (event->left < (size_t)4) { event->valid = false; return 0U; }
+	memcpy(&result, event->data, (size_t)4);
+	event->data = event->data + 4;
+	event->left -= (size_t)4;
+	return result;
+}
+
+@noThrow
+int32_t btrcWaylandInt(struct BtrcWaylandEvent* event) {
+	return (int32_t)btrcWaylandUint(event);
+}
+
+@noThrow
+size_t wireAligned(size_t length) {
+	return (length + (size_t)3) & ~(size_t)3;
+}
+
+@noThrow
+const void* btrcWaylandArray(struct BtrcWaylandEvent* event, uint32_t* size) {
+	*size = btrcWaylandUint(event);
+	size_t padded = wireAligned((size_t)(*size));
+	if (*size > (uint32_t)WIRE_MESSAGE_LIMIT || padded > event->left) {
+		event->valid = false;
+		return (const void*)0;
+	}
+	const unsigned char* data = event->data;
+	event->data = event->data + padded;
+	event->left -= padded;
+	return data;
+}
+
+@noThrow
+const char* btrcWaylandString(struct BtrcWaylandEvent* event) {
+	uint32_t size = 0U;
+	const char* text = (const char*)btrcWaylandArray(event, &size);
+	if (text == (const char*)0 || size == 0U || text[size - 1U] != 0 ||
+		memchr(text, 0, (size_t)(size - 1U)) != (void*)0) {
+		event->valid = false;
+		return "";
+	}
+	return text;
+}
+
+@noThrow
+int btrcWaylandFd(struct BtrcWaylandEvent* event) {
+	struct BtrcWaylandWire* wire = event->wire;
+	if (wire->fdCount == (size_t)0) { event->valid = false; return -1; }
+	int fd = wire->fds[0];
+	wire->fdCount--;
+	memmove(wire->fds, wire->fds + 1, wire->fdCount * sizeof(int));
+	return fd;
+}
+
+// A retired object may still receive queued events until delete_id arrives.
+@noThrow
+bool wireDisplayEvent(struct BtrcWaylandWire* wire, unsigned int opcode, struct BtrcWaylandEvent* event) {
+	if (opcode == 0U) {
+		uint32_t failed = btrcWaylandUint(event);
+		uint32_t code = btrcWaylandUint(event);
+		wireReportError(wire, code, failed, btrcWaylandString(event));
+		return false;
+	}
+	if (opcode != 1U) { return false; }
+	uint32_t id = btrcWaylandUint(event);
+	if (id < 2U || id >= wire->used || !wire->objects[id].retired) { return false; }
+	memset(&wire->objects[id], 0, sizeof(struct Object));
+	wire->objects[id].nextFree = wire->freeObject;
+	wire->freeObject = id;
+	return true;
+}
+
+@noThrow
+void btrcWaylandDisconnect(struct BtrcWaylandWire* wire) {
+	if (wire == (struct BtrcWaylandWire*)0) { return; }
+	if (wire->gpu != (struct BtrcWaylandGPUWire*)0) { btrcWaylandGPUWireClose(wire->gpu); }
+	if (wire->socket >= 0) { close(wire->socket); }
+	if (wire->wake >= 0) { close(wire->wake); }
+	if (wire->auxiliary >= 0) { close(wire->auxiliary); }
+	for (size_t i = (size_t)0; i < wire->fdCount; i++) { close(wire->fds[i]); }
+	while (wire->first != (struct Request*)0) {
+		struct Request* request = wire->first;
+		wire->first = request->next;
+		if (request->fd >= 0) { close(request->fd); }
+		free(request);
+	}
+	free(wire->offers);
+	free(wire->objects);
+	free(wire);
+}
+
+@noThrow
+struct Object* wireGrow(struct Object* items, size_t oldCount, size_t count) {
+	struct Object* grown = (struct Object*)reallocarray(items, count, sizeof(struct Object));
+	if (grown != (struct Object*)0) {
+		memset(grown + oldCount, 0, (count - oldCount) * sizeof(struct Object));
+	}
+	return grown;
+}
+
+@noThrow
+uint32_t wireAllocate(struct BtrcWaylandWire* wire, const char* name) {
+	if (wire->error[0] != 0) { return 0U; }
+	uint32_t id = wire->used;
+	if (wire->gpu != (struct BtrcWaylandGPUWire*)0) {
+		id = btrcWaylandGPUObject(wire->gpu, name);
+		if (id == 0U) { btrcWaylandWireFail(wire, "cannot allocate native Wayland proxy"); return 0U; }
+	} else if (wire->freeObject != 0U) {
+		id = wire->freeObject;
+		wire->freeObject = wire->objects[id].nextFree;
+	}
+	if (id >= wire->capacity) {
+		uint32_t count = wire->capacity;
+		while (count <= id) {
+			if (count > 0x7f000000U) { btrcWaylandWireFail(wire, "Wayland object ID space exhausted"); return 0U; }
+			count *= 2U;
+		}
+		struct Object* grown = wireGrow(wire->objects, (size_t)wire->capacity, (size_t)count);
+		if (grown == (struct Object*)0) { btrcWaylandWireFail(wire, "cannot grow Wayland object table"); return 0U; }
+		wire->objects = grown;
+		wire->capacity = count;
+	}
+	if (id >= wire->used) { wire->used = id + 1U; }
+	return id;
+}
+
+@noThrow
+struct Object* wireLookup(struct BtrcWaylandWire* wire, uint32_t id) {
+	if (id >= 0xff000000U) {
+		uint32_t index = id - 0xff000000U;
+		if ((size_t)index < wire->offerCapacity && wire->offers[index].allocated) { return &wire->offers[index]; }
+	} else if (id != 0U && id < wire->used && wire->objects[id].allocated) { return &wire->objects[id]; }
+	return (struct Object*)0;
+}
+
+@noThrow
+struct Object* wireOffer(struct BtrcWaylandWire* wire, uint32_t id) {
+	if (id < 0xff000000U || id - 0xff000000U >= (uint32_t)WIRE_OFFER_LIMIT) { return (struct Object*)0; }
+	size_t index = (size_t)(id - 0xff000000U);
+	if (index >= wire->offerCapacity) {
+		size_t count = wire->offerCapacity == (size_t)0 ? (size_t)8 : wire->offerCapacity;
+		while (count <= index) { count *= (size_t)2; }
+		struct Object* grown = wireGrow(wire->offers, wire->offerCapacity, count);
+		if (grown == (struct Object*)0) { return (struct Object*)0; }
+		wire->offers = grown;
+		wire->offerCapacity = count;
+	}
+	struct Object* slot = &wire->offers[index];
+	if (slot->allocated && !slot->retired) { return (struct Object*)0; }
+	return slot;
+}
+
+@noThrow
+void btrcWaylandRetire(struct BtrcWaylandWire* wire, uint32_t id) {
+	struct Object* slot = wireLookup(wire, id);
+	if (id <= 1U || slot == (struct Object*)0) { return; }
+	if (wire->gpu != (struct BtrcWaylandGPUWire*)0) { btrcWaylandGPURetire(wire->gpu, id); }
+	slot->retired = true;
+	slot->owner = (void*)0;
+}
+
+@noThrow
+bool wireCanSend(struct BtrcWaylandWire* wire, uint32_t id, unsigned int opcode) {
+	if (wire->error[0] != 0) { return false; }
+	struct Object* slot = wireLookup(wire, id);
+	if (slot == (struct Object*)0 || slot->retired || opcode > 65535U) {
+		return btrcWaylandWireFail(wire, "invalid Wayland request object");
+	}
+	return true;
+}
+
+// Measure first so the header, words and strings share one allocation.
+@noThrow
+struct Request* wireRequest(struct BtrcWaylandWire* wire, uint32_t id, unsigned int opcode, const char* signature, void* args) {
+	size_t size = (size_t)8;
+	for (int i = 0; signature[i] != 0; i++) {
+		char kind = signature[i];
+		size_t extra = (size_t)4;
+		if (kind == 's') {
+			size_t length = strnlen(wireNextText(args), (size_t)WIRE_MESSAGE_LIMIT);
+			extra += wireAligned(length + (size_t)1);
+		} else if (kind == 'u' || kind == 'i' || kind == 'h') {
+			wireNextWord(args, kind);
+			if (kind == 'h') { extra = (size_t)0; }
+		} else {
+			btrcWaylandWireFail(wire, "unknown Wayland argument");
+			return (struct Request*)0;
+		}
+		if (extra > (size_t)WIRE_MESSAGE_LIMIT - size) {
+			btrcWaylandWireFail(wire, "Wayland request exceeds wire size");
+			return (struct Request*)0;
+		}
+		size += extra;
+	}
+	if (wire->queued + size > (size_t)WIRE_QUEUE_LIMIT) {
+		btrcWaylandWireFail(wire, "Wayland output queue is full");
+		return (struct Request*)0;
+	}
+	struct Request* request = (struct Request*)calloc((size_t)1, sizeof(struct Request) + size);
+	if (request == (struct Request*)0) {
+		btrcWaylandWireFail(wire, "cannot allocate Wayland request");
+		return request;
+	}
+	request->size = size;
+	request->fd = -1;
+	uint32_t header = ((uint32_t)size << 16) | opcode;
+	memcpy(request->data, &id, (size_t)4);
+	memcpy(request->data + 4, &header, (size_t)4);
+	return request;
+}
+
+@noThrow
+bool btrcWaylandFlush(struct BtrcWaylandWire* wire) {
+	if (wire->error[0] != 0) { return false; }
+	if (wire->gpu != (struct BtrcWaylandGPUWire*)0) { return btrcWaylandGPUFlush(wire->gpu); }
+	while (wire->first != (struct Request*)0) {
+		struct Request* request = wire->first;
+		long written = wireWrite(wire->socket, request);
+		if (written == 0) { return true; }
+		if (written < 0) { return btrcWaylandWireFail(wire, "Wayland compositor closed while sending"); }
+		// A short write still transfers the descriptor exactly once.
+		if (request->fd >= 0) { close(request->fd); request->fd = -1; }
+		request->sent += (size_t)written;
+		wire->queued -= (size_t)written;
+		if (request->sent == request->size) {
+			wire->first = request->next;
+			if (wire->first == (struct Request*)0) { wire->last = (struct Request*)0; }
+			free(request);
+		}
+	}
+	return true;
+}
+
+@noThrow
+bool wireQueue(struct BtrcWaylandWire* wire, struct Request* request, const char* signature, void* args) {
+	size_t at = (size_t)8;
+	for (int i = 0; signature[i] != 0; i++) {
+		char kind = signature[i];
+		if (kind == 'h') {
+			if (request->fd >= 0) { close(request->fd); request->fd = -1; }
+			else { request->fd = wireNextDescriptor(args); }
+			if (request->fd < 0) {
+				free(request);
+				return btrcWaylandWireFail(wire, "cannot queue Wayland descriptor");
+			}
+		} else if (kind == 's') {
+			const char* text = wireNextText(args);
+			uint32_t length = (uint32_t)strlen(text) + 1U;
+			memcpy(request->data + at, &length, (size_t)4);
+			memcpy(request->data + at + 4, text, (size_t)length);
+			at += (size_t)4 + wireAligned((size_t)length);
+		} else {
+			uint32_t word = wireNextWord(args, kind);
+			memcpy(request->data + at, &word, (size_t)4);
+			at += (size_t)4;
+		}
+	}
+	if (wire->last != (struct Request*)0) { wire->last->next = request; }
+	else { wire->first = request; }
+	wire->last = request;
+	wire->queued += request->size;
+	return btrcWaylandFlush(wire);
+}
+
+@noThrow
+bool wireNeedsFd(const struct Object* target, unsigned int opcode) {
+	return opcode < 32U && (target->fdEvents & (1U << opcode)) != 0U;
+}
+
+@noThrow
+bool btrcWaylandDispatchObject(struct BtrcWaylandWire* wire, uint32_t id, unsigned int opcode, const unsigned char* bytes, size_t size) {
+	struct Object* target = wireLookup(wire, id);
+	if (target == (struct Object*)0) { return btrcWaylandWireFail(wire, "unknown Wayland event object"); }
+	bool withFd = wireNeedsFd(target, opcode);
+	if (withFd && wire->fdCount == (size_t)0) { return btrcWaylandWireFail(wire, "Wayland event has no descriptor"); }
+	struct BtrcWaylandEvent event;
+	event.wire = wire;
+	event.data = bytes;
+	event.left = size;
+	event.valid = true;
+	size_t expected = wire->fdCount - (size_t)withFd;
+	if (target->retired) {
+		if (withFd) { close(btrcWaylandFd(&event)); }
+		return true;
+	}
+	// Dispatch may grow the table, invalidating target.
+	if (!wireDispatch(target, id, opcode, &event) || !event.valid || event.left != (size_t)0 || wire->fdCount != expected) {
+		return btrcWaylandWireFail(wire, "malformed Wayland event");
+	}
+	return true;
+}
+
+@noThrow
+bool dispatchFrames(struct BtrcWaylandWire* wire) {
+	size_t at = (size_t)0;
+	while (wire->length - at >= (size_t)8) {
+		uint32_t header[2];
+		memcpy(header, wire->input + at, (size_t)8);
+		uint32_t id = header[0];
+		unsigned int opcode = header[1] & 0xffffU;
+		size_t size = (size_t)(header[1] >> 16);
+		struct Object* target = wireLookup(wire, id);
+		if (size < (size_t)8 || (size & (size_t)3) != (size_t)0 || target == (struct Object*)0) {
+			return btrcWaylandWireFail(wire, "malformed Wayland event header");
+		}
+		if (size > wire->length - at || (wireNeedsFd(target, opcode) && wire->fdCount == (size_t)0)) { break; }
+		if (!btrcWaylandDispatchObject(wire, id, opcode, wire->input + at + 8, size - (size_t)8)) { return false; }
+		at += size;
+	}
+	if (at != (size_t)0) {
+		wire->length -= at;
+		memmove(wire->input, wire->input + at, wire->length);
+	}
+	return true;
+}
+
+@noThrow
+int btrcWaylandPoll(struct BtrcWaylandWire* wire, int timeout) {
+	if (wire->gpu != (struct BtrcWaylandGPUWire*)0) {
+		return wire->error[0] != 0 ? -1 : btrcWaylandGPUPoll(wire->gpu, timeout);
+	}
+	if (!btrcWaylandFlush(wire)) { return -1; }
+	int ready = wireWait(wire, timeout);
+	if (ready < 0) { btrcWaylandWireFail(wire, "Wayland poll failed"); return -1; }
+	if (ready == 0) { return 0; }
+	if ((ready & WIRE_READ) != 0 && !receiveFrames(wire)) { return -1; }
+	if ((ready & WIRE_WRITE) != 0 && !btrcWaylandFlush(wire)) { return -1; }
+	if ((ready & WIRE_WAKE) != 0) { wireDrainWake(wire->wake); return 2; }
+	return 1;
+}
+
+@noThrow
+bool btrcWaylandRoundtrip(struct BtrcWaylandWire* wire, int timeout) {
+	bool done = false;
+	uint32_t callback = wireSync(wire, &done);
+	if (callback == 0U) { return false; }
+	long long deadline = btrcWaylandMilliseconds() + timeout;
+	while (!done) {
+		long long remaining = deadline - btrcWaylandMilliseconds();
+		if (remaining <= 0 || btrcWaylandPoll(wire, (int)remaining) < 0) {
+			btrcWaylandRetire(wire, callback);
+			return false;
+		}
+	}
+	return true;
+}

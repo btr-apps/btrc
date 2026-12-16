@@ -41,12 +41,10 @@ import Library.Media.Image;
 
 /// One persistently-mapped upload slab owned by a `GPUStagingPool`.
 class GPUStagingSlab {
-	/// Underlying driver upload buffer handle.
-	public BtrcGpuBuffer* buffer = null;
-	/// Host-mapped base pointer for sub-allocated writes.
-	public unsigned char* mapped = null;
+	/// Persistent mapping that owns the slab's bytes.
+	public GPUStagingBuffer storage;
 	/// Total slab capacity in bytes.
-	public unsigned long long size = 0ULL;
+	public unsigned long long size { get { return self.storage.capacity(); } }
 	/// Next 256-byte-aligned write cursor inside the slab.
 	public unsigned long long cursor = 0ULL;
 	/// Number of in-flight submitted batches referencing this slab.
@@ -56,31 +54,13 @@ class GPUStagingSlab {
 
 	/// Allocates and maps a `byteCount`-byte upload slab on `device`.
 	public GPUStagingSlab(BtrcGpuDevice* device, unsigned long long byteCount) {
-		BtrcGpuBufferDescriptor descriptor;
-		memset(&descriptor, 0, sizeof(BtrcGpuBufferDescriptor));
-		descriptor.size = byteCount;
-		descriptor.usage = (uint32_t)BTRC_GPU_BUFFER_COPY_SOURCE | (uint32_t)BTRC_GPU_BUFFER_COPY_DESTINATION;
-		descriptor.storage = (uint32_t)BTRC_GPU_STORAGE_UPLOAD;
-		descriptor.label = "Library.GPU staging pool slab";
-		BtrcGpuError error = GPUDriver.noError();
-		self.buffer = btrc_gpu_buffer_create(device, &descriptor, &error);
-		if (self.buffer == null) { throw GPUDriver.describe(error); }
-		self.mapped = (unsigned char*)btrc_gpu_buffer_contents(self.buffer);
-		if (self.mapped == null) {
-			btrc_gpu_buffer_destroy(self.buffer);
-			self.buffer = null;
-			throw "GPU staging pool slab has no host address";
-		}
-		self.size = byteCount;
+		self.storage = GPUStagingBuffer.upload(device, byteCount);
 	}
 
 	/// Releases the driver upload buffer and resets slab tracking state.
 	@noThrow
 	public void close() {
-		self.mapped = null;
-		if (self.buffer == null) { return; }
-		btrc_gpu_buffer_destroy(self.buffer);
-		self.buffer = null;
+		self.storage.close();
 		self.cursor = 0ULL;
 		self.activeSubmissions = 0;
 		self.usedInOpenBatch = false;
@@ -152,6 +132,7 @@ class GPUStagingPool {
 			throw f"GPUStagingPool slab of {alignedSlab} bytes exceeds the device limit of {device.maxBufferSize()} bytes";
 		}
 		unsigned long long effectiveMax = maxBytes < alignedSlab ? alignedSlab : maxBytes;
+		if ((unsigned long long)initialSlabs > 0xFFFFFFFFFFFFFFFFULL / alignedSlab) { throw "GPUStagingPool initial capacity overflow"; }
 		unsigned long long initialTotal = alignedSlab * (unsigned long long)initialSlabs;
 		if (initialTotal > effectiveMax) {
 			effectiveMax = initialTotal;
@@ -221,7 +202,7 @@ class GPUStagingPool {
 				return candidate;
 			}
 		}
-		if (self._capacityBytes + self._slabBytes <= self._maxBytes) {
+		if (self._slabBytes <= self._maxBytes - self._capacityBytes) {
 			var slab = GPUStagingSlab(self._device.driverDevice(), self._slabBytes);
 			self._slabs.push(slab);
 			self._capacityBytes += self._slabBytes;
@@ -229,48 +210,6 @@ class GPUStagingPool {
 			return slab;
 		}
 		return null;
-	}
-
-	private bool stageRawBuffer(GPUCommandBatch batch, IGPUBuffer destination, long destinationByteOffset, const unsigned char* source, unsigned long long byteCount) {
-		self.requireOpen();
-		if (batch == null || destination == null) { throw "GPUStagingPool stage requires a batch and destination buffer"; }
-		self.requireDeviceMatch(batch.device(), "batch");
-		self.requireDeviceMatch(destination.device(), "destination buffer");
-		GPUBufferRanges.requireByteRoom("stageBuffer", destination.byteCount(), destinationByteOffset, byteCount);
-		if (byteCount == 0ULL) { return true; }
-		if (source == null) { throw "GPUStagingPool source pointer is null"; }
-
-		self.reclaim();
-		unsigned long long aligned = GPUStagingPool.align256(byteCount);
-		if (self._inFlightBytes + aligned > self._maxBytes) { return false; }
-
-		BtrcGpuBuffer* srcDriver = null;
-		unsigned long long srcOffset = 0ULL;
-		if (aligned <= self._slabBytes) {
-			GPUStagingSlab? slab = self.acquireSlabFor(aligned);
-			if (slab == null) { return false; }
-			srcOffset = slab.cursor;
-			memcpy(slab.mapped + (size_t)srcOffset, source, (size_t)byteCount);
-			btrc_gpu_buffer_did_modify(slab.buffer, srcOffset, byteCount);
-			slab.cursor += aligned;
-			self.trackOpenSlab(slab);
-			srcDriver = slab.buffer;
-		} else {
-			var overflow = GPUStagingBuffer.upload(self._device.driverDevice(), byteCount);
-			memcpy(overflow.bytes(), source, (size_t)byteCount);
-			btrc_gpu_buffer_did_modify(overflow.driverBuffer(), 0ULL, byteCount);
-			self._openOverflows.push(overflow);
-			srcDriver = overflow.driverBuffer();
-			srcOffset = 0ULL;
-		}
-
-		BtrcGpuError error = GPUDriver.noError();
-		if (!btrc_gpu_batch_copy_buffer(batch.driverBatch(), srcDriver, srcOffset, destination.driverBuffer(), (unsigned long long)destinationByteOffset, byteCount, &error)) {
-			throw GPUDriver.describe(error);
-		}
-		self._openBytes += aligned;
-		self._inFlightBytes += aligned;
-		return true;
 	}
 
 	/// Encodes a host-to-GPU buffer copy from a `Span<const unsigned char>` into `batch`.
@@ -288,31 +227,22 @@ class GPUStagingPool {
 
 		self.reclaim();
 		unsigned long long aligned = GPUStagingPool.align256(byteCount);
-		if (self._inFlightBytes + aligned > self._maxBytes) { return false; }
+		if (aligned > self._maxBytes - self._inFlightBytes) { return false; }
 
 		BtrcGpuBuffer* srcDriver = null;
 		unsigned long long srcOffset = 0ULL;
-		unsigned char* dstPtr = null;
 		if (aligned <= self._slabBytes) {
 			GPUStagingSlab? slab = self.acquireSlabFor(aligned);
 			if (slab == null) { return false; }
 			srcOffset = slab.cursor;
-			dstPtr = slab.mapped + (size_t)srcOffset;
-			size_t i = (size_t)0;
-			for octet in data {
-				dstPtr[i++] = octet;
-			}
-			btrc_gpu_buffer_did_modify(slab.buffer, srcOffset, byteCount);
+			slab.storage.asSpan().slice((size_t)srcOffset, data.length).copyFrom(data);
+			srcDriver = slab.storage.driverBuffer();
+			btrc_gpu_buffer_did_modify(srcDriver, srcOffset, byteCount);
 			slab.cursor += aligned;
 			self.trackOpenSlab(slab);
-			srcDriver = slab.buffer;
 		} else {
 			var overflow = GPUStagingBuffer.upload(self._device.driverDevice(), byteCount);
-			dstPtr = overflow.bytes();
-			size_t i = (size_t)0;
-			for octet in data {
-				dstPtr[i++] = octet;
-			}
+			overflow.asSpan().copyFrom(data);
 			btrc_gpu_buffer_did_modify(overflow.driverBuffer(), 0ULL, byteCount);
 			self._openOverflows.push(overflow);
 			srcDriver = overflow.driverBuffer();
@@ -334,8 +264,7 @@ class GPUStagingPool {
 	public bool tryStageBytes(GPUCommandBatch batch, IGPUBuffer destination, long destinationByteOffset, Bytes source, long sourceByteOffset = 0L, long byteCount = -1L) {
 		if (source == null) { throw "GPUStagingPool source Bytes is null"; }
 		unsigned long long resolved = GPUBufferRanges.resolveBytes("stageBytes", (unsigned long long)source.length, sourceByteOffset, byteCount);
-		if (resolved == 0ULL) { return true; }
-		return self.stageRawBuffer(batch, destination, destinationByteOffset, (const unsigned char*)source.rawPointer() + (size_t)sourceByteOffset, resolved);
+		return self.tryStageBuffer(batch, destination, destinationByteOffset, source.asConstSpan().slice((size_t)sourceByteOffset, (size_t)resolved));
 	}
 
 	private bool stageImageIntoTexture(GPUCommandBatch batch, BtrcGpuTexture* texture, GPUTextureFormat format, int texWidth, int texHeight, int layer, Image pixels, int x, int y, int sx = 0, int sy = 0, int width = 0, int height = 0) {
@@ -357,40 +286,37 @@ class GPUStagingPool {
 		unsigned long long rowBytes = (unsigned long long)width * 4ULL;
 		unsigned long long byteCount = rowBytes * (unsigned long long)height;
 		unsigned long long aligned = GPUStagingPool.align256(byteCount);
-		if (self._inFlightBytes + aligned > self._maxBytes) { return false; }
+		if (aligned > self._maxBytes - self._inFlightBytes) { return false; }
 
-		BtrcGpuBuffer* srcDriver = null;
 		unsigned long long srcOffset = 0ULL;
-		unsigned char* dstPtr = null;
-		bool useSlab = aligned <= self._slabBytes;
 		GPUStagingSlab? chosenSlab = null;
-		if (useSlab) {
+		GPUStagingBuffer storage;
+		if (aligned <= self._slabBytes) {
 			chosenSlab = self.acquireSlabFor(aligned);
 			if (chosenSlab == null) { return false; }
 			srcOffset = chosenSlab.cursor;
-			dstPtr = chosenSlab.mapped + (size_t)srcOffset;
-			srcDriver = chosenSlab.buffer;
+			storage = chosenSlab.storage;
 		} else {
-			var overflow = GPUStagingBuffer.upload(self._device.driverDevice(), byteCount);
-			dstPtr = overflow.bytes();
-			srcDriver = overflow.driverBuffer();
-			srcOffset = 0ULL;
-			self._openOverflows.push(overflow);
+			storage = GPUStagingBuffer.upload(self._device.driverDevice(), byteCount);
+			self._openOverflows.push(storage);
 		}
 
-		bool swizzle = GPUTextureFormats.isBGRA(format);
-		size_t stride = (size_t)pixels.width * 4u;
-		const unsigned char* start = pixels.data + (size_t)sy * stride + (size_t)sx * 4u;
-		if (width == pixels.width) {
-			if (swizzle) { btrc_gpu_swizzle_rb_u8(dstPtr, start, (size_t)width * (size_t)height); }
-			else { memcpy(dstPtr, start, (size_t)byteCount); }
-		} else {
-			for (int row = 0; row < height; row++) {
-				unsigned char* dst = dstPtr + (size_t)row * (size_t)rowBytes;
-				const unsigned char* src = start + (size_t)row * stride;
-				if (swizzle) { btrc_gpu_swizzle_rb_u8(dst, src, (size_t)width); }
-				else { memcpy(dst, src, (size_t)rowBytes); }
+		BtrcGpuBuffer* srcDriver = storage.driverBuffer();
+		size_t stride = (size_t)pixels.width * (size_t)4;
+		size_t start = (size_t)sy * stride + (size_t)sx * (size_t)4;
+		var target = storage.asSpan().slice((size_t)srcOffset, (size_t)byteCount);
+		if (GPUTextureFormats.isBGRA(format)) {
+			unsigned char* mapped = (unsigned char*)btrc_gpu_buffer_contents(srcDriver);
+			if (mapped == null) { throw "GPU staging buffer has no host address"; }
+			if (width == pixels.width) {
+				btrc_gpu_swizzle_rb_u8(mapped + (size_t)srcOffset, pixels.data + start, target.length / (size_t)4);
+			} else {
+				for (int row = 0; row < height; row++) {
+					btrc_gpu_swizzle_rb_u8(mapped + (size_t)srcOffset + (size_t)row * (size_t)rowBytes, pixels.data + start + (size_t)row * stride, (size_t)width);
+				}
 			}
+		} else {
+			GPUDriver.copyRows(target, (size_t)rowBytes, pixels.asConstSpan().sliceFrom(start), stride, (size_t)rowBytes, height);
 		}
 
 		btrc_gpu_buffer_did_modify(srcDriver, srcOffset, byteCount);

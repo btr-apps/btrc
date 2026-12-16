@@ -242,36 +242,44 @@ class RealtimeDrive {
 	}
 
 	@realtime
-	private class void copyWeights(struct RealtimeDriveParams* p, const float* input, const float* bias, const float* output) {
+	private class void copyWeights(struct RealtimeDriveParams* p, struct DriveWeights weights) {
 		for (int i = 0; i < 8; i++) {
-			p->wIn[i] = input[i];
-			p->bias[i] = bias[i];
-			p->wOut[i] = output[i];
+			p->wIn[i] = weights.input[i];
+			p->bias[i] = weights.bias[i];
+			p->wOut[i] = weights.output[i];
 		}
 	}
 
 	@realtime
 	private class void modelWeights(struct RealtimeDriveParams* p) {
 		if (p->model == 3) {
-			float input[8] = {1.05f, -0.85f, 0.72f, -0.58f, 0.52f, -0.45f, 0.38f, -0.32f};
-			float bias[8] = {0.02f, -0.02f, 0.01f, -0.01f, 0.02f, -0.01f, 0.01f, 0.00f};
-			float output[8] = {0.38f, -0.28f, 0.18f, -0.14f, 0.12f, -0.10f, 0.08f, -0.06f};
-			RealtimeDrive.copyWeights(p, input, bias, output);
+			struct DriveWeights weights = {
+				{1.05f, -0.85f, 0.72f, -0.58f, 0.52f, -0.45f, 0.38f, -0.32f},
+				{0.02f, -0.02f, 0.01f, -0.01f, 0.02f, -0.01f, 0.01f, 0.00f},
+				{0.38f, -0.28f, 0.18f, -0.14f, 0.12f, -0.10f, 0.08f, -0.06f}
+			};
+			RealtimeDrive.copyWeights(p, weights);
 		} else if (p->model == 5) {
-			float input[8] = {2.60f, -2.10f, 3.10f, -1.75f, 2.25f, 2.85f, -2.40f, 1.45f};
-			float bias[8] = {0.22f, -0.18f, 0.34f, 0.12f, -0.24f, 0.08f, -0.30f, 0.16f};
-			float output[8] = {0.32f, -0.24f, 0.21f, -0.17f, 0.19f, 0.16f, -0.18f, 0.14f};
-			RealtimeDrive.copyWeights(p, input, bias, output);
+			struct DriveWeights weights = {
+				{2.60f, -2.10f, 3.10f, -1.75f, 2.25f, 2.85f, -2.40f, 1.45f},
+				{0.22f, -0.18f, 0.34f, 0.12f, -0.24f, 0.08f, -0.30f, 0.16f},
+				{0.32f, -0.24f, 0.21f, -0.17f, 0.19f, 0.16f, -0.18f, 0.14f}
+			};
+			RealtimeDrive.copyWeights(p, weights);
 		} else if (p->model == 6) {
-			float input[8] = {1.35f, -1.05f, 1.45f, -0.80f, 0.95f, -0.75f, 0.70f, -0.55f};
-			float bias[8] = {0.08f, -0.05f, 0.10f, -0.04f, 0.06f, -0.06f, 0.04f, -0.03f};
-			float output[8] = {0.40f, -0.26f, 0.20f, -0.12f, 0.14f, -0.11f, 0.09f, -0.07f};
-			RealtimeDrive.copyWeights(p, input, bias, output);
+			struct DriveWeights weights = {
+				{1.35f, -1.05f, 1.45f, -0.80f, 0.95f, -0.75f, 0.70f, -0.55f},
+				{0.08f, -0.05f, 0.10f, -0.04f, 0.06f, -0.06f, 0.04f, -0.03f},
+				{0.40f, -0.26f, 0.20f, -0.12f, 0.14f, -0.11f, 0.09f, -0.07f}
+			};
+			RealtimeDrive.copyWeights(p, weights);
 		} else {
-			float input[8] = {1.65f, -1.25f, 2.35f, -0.95f, 1.15f, 1.95f, -1.60f, 0.80f};
-			float bias[8] = {0.14f, -0.10f, 0.26f, 0.06f, -0.16f, 0.05f, -0.21f, 0.11f};
-			float output[8] = {0.34f, -0.22f, 0.19f, -0.15f, 0.18f, 0.14f, -0.16f, 0.11f};
-			RealtimeDrive.copyWeights(p, input, bias, output);
+			struct DriveWeights weights = {
+				{1.65f, -1.25f, 2.35f, -0.95f, 1.15f, 1.95f, -1.60f, 0.80f},
+				{0.14f, -0.10f, 0.26f, 0.06f, -0.16f, 0.05f, -0.21f, 0.11f},
+				{0.34f, -0.22f, 0.19f, -0.15f, 0.18f, 0.14f, -0.16f, 0.11f}
+			};
+			RealtimeDrive.copyWeights(p, weights);
 		}
 	}
 
@@ -339,7 +347,7 @@ class RealtimeDrive {
 	}
 
 	@realtime
-	private class float network(struct RealtimeDriveParams* p, float driven) {
+	private class float network(const struct RealtimeDriveParams* p, float driven) {
 		float sum = 0.0f;
 		for (int h = 0; h < 8; h++) {
 			// Reference presets round the product before adding the bias.
@@ -352,7 +360,7 @@ class RealtimeDrive {
 	}
 
 	@realtime
-	private class float zeroResponse(struct RealtimeDriveParams* p) {
+	private class float zeroResponse(const struct RealtimeDriveParams* p) {
 		return !p->guitar && p->model >= 3 ? RealtimeDrive.network(p, 0.0f) : 0.0f;
 	}
 
@@ -366,9 +374,9 @@ class RealtimeDrive {
 
 	@realtime
 	private class float shape(struct DrivePath* lane, float x) {
-		struct RealtimeDriveParams* p = &lane->params;
-		if (p->guitar) { return dspDriveShape(x, lane->drive, p->model); }
-		if (p->model < 3) { return RealtimeDrive.ampShape(x, lane->drive, p->model, p->fast); }
+		int model = lane->params.model;
+		if (lane->params.guitar) { return dspDriveShape(x, lane->drive, model); }
+		if (model < 3) { return RealtimeDrive.ampShape(x, lane->drive, model, lane->params.fast); }
 		return RealtimeDrive.neuralShape(lane, x * lane->drive, 1.15f);
 	}
 
@@ -376,18 +384,20 @@ class RealtimeDrive {
 	 * recall. The fast path rounds at each multiply. The reference path rounds
 	 * the three final coefficients once. */
 	@realtime
-	private class void coefficients(struct DriveFilter* filter, float g, float k, bool fast) {
+	private class struct DriveFilter coefficients(float g, float k, bool fast, float m0, float m1, float m2) {
+		struct DriveFilter filter = {0.0f, 0.0f, 0.0f, m0, m1, m2};
 		if (fast) {
-			filter->a1 = 1.0f / (1.0f + g * (g + k));
-			filter->a2 = g * filter->a1;
-			filter->a3 = g * filter->a2;
+			filter.a1 = 1.0f / (1.0f + g * (g + k));
+			filter.a2 = g * filter.a1;
+			filter.a3 = g * filter.a2;
 		} else {
 			double gd = (double)g;
 			double a1 = 1.0 / (1.0 + gd * (gd + (double)k));
-			filter->a1 = (float)a1;
-			filter->a2 = (float)(gd * a1);
-			filter->a3 = (float)(gd * gd * a1);
+			filter.a1 = (float)a1;
+			filter.a2 = (float)(gd * a1);
+			filter.a3 = (float)(gd * gd * a1);
 		}
+		return filter;
 	}
 
 	/* The live cabinet uses a short sine polynomial on [0, pi/2]. */
@@ -407,7 +417,7 @@ class RealtimeDrive {
 	}
 
 	@realtime
-	private class void cabStage(struct DriveFilter* stage, double rate, int kind, float hz, float q, float db, bool fast) {
+	private class struct DriveFilter cabStage(double rate, int kind, float hz, float q, float db, bool fast) {
 		double ceiling = rate * (fast || kind == 3 ? 0.46 : 0.47);
 		double cutoff = (double)hz < ceiling ? (double)hz : ceiling;
 		double x = 3.14159265358979323846 * cutoff / rate;
@@ -417,18 +427,18 @@ class RealtimeDrive {
 			g = (double)(float)(RealtimeDrive.sine(xf) / RealtimeDrive.sine(1.57079632679489661923 - xf));
 		}
 		float k = 1.0f / q;
-		stage->m0 = kind == 2 ? 0.0f : 1.0f;
-		stage->m1 = kind == 1 ? -k : 0.0f;
-		stage->m2 = kind == 1 ? -1.0f : (kind == 2 ? 1.0f : 0.0f);
+		float m0 = kind == 2 ? 0.0f : 1.0f;
+		float m1 = kind == 1 ? -k : 0.0f;
+		float m2 = kind == 1 ? -1.0f : (kind == 2 ? 1.0f : 0.0f);
 		if (kind == 3) {
 			double a = RealtimeDrive.bellGain(db, fast);
 			double adjust = x * (1.0 + g * g) / g;
 			adjust = adjust < 1.0 ? 1.0 : (adjust > 2.5 ? 2.5 : adjust);
 			double kd = adjust / ((double)q * a);
 			k = (float)kd;
-			stage->m1 = (float)(kd * (a * a - 1.0));
+			m1 = (float)(kd * (a * a - 1.0));
 		}
-		RealtimeDrive.coefficients(stage, (float)g, k, fast);
+		return RealtimeDrive.coefficients((float)g, k, fast, m0, m1, m2);
 	}
 
 	@realtime
@@ -437,51 +447,53 @@ class RealtimeDrive {
 		bool fast = lane->params.fast;
 		int cab = lane->params.cab;
 		if (cab == 1) {
-			RealtimeDrive.cabStage(&lane->cabinet[0], rate, 1, 96.0f, 0.92f, 0.0f, fast);
-			RealtimeDrive.cabStage(&lane->cabinet[1], rate, 3, 740.0f, 1.25f, -3.0f, fast);
-			RealtimeDrive.cabStage(&lane->cabinet[2], rate, 3, 2150.0f, 1.30f, 3.2f, fast);
-			RealtimeDrive.cabStage(&lane->cabinet[3], rate, 2, 5400.0f, 0.85f, 0.0f, fast);
-			RealtimeDrive.cabStage(&lane->cabinet[4], rate, 2, 6200.0f, 0.7071f, 0.0f, fast);
+			lane->cabinet[0] = RealtimeDrive.cabStage(rate, 1, 96.0f, 0.92f, 0.0f, fast);
+			lane->cabinet[1] = RealtimeDrive.cabStage(rate, 3, 740.0f, 1.25f, -3.0f, fast);
+			lane->cabinet[2] = RealtimeDrive.cabStage(rate, 3, 2150.0f, 1.30f, 3.2f, fast);
+			lane->cabinet[3] = RealtimeDrive.cabStage(rate, 2, 5400.0f, 0.85f, 0.0f, fast);
+			lane->cabinet[4] = RealtimeDrive.cabStage(rate, 2, 6200.0f, 0.7071f, 0.0f, fast);
 		} else if (cab == 2) {
-			RealtimeDrive.cabStage(&lane->cabinet[0], rate, 1, 78.0f, 1.15f, 0.0f, fast);
-			RealtimeDrive.cabStage(&lane->cabinet[1], rate, 3, 880.0f, 1.30f, -4.2f, fast);
-			RealtimeDrive.cabStage(&lane->cabinet[2], rate, 3, 2350.0f, 1.40f, 3.8f, fast);
-			RealtimeDrive.cabStage(&lane->cabinet[3], rate, 2, 4600.0f, 0.92f, 0.0f, fast);
-			RealtimeDrive.cabStage(&lane->cabinet[4], rate, 2, 5200.0f, 0.7071f, 0.0f, fast);
+			lane->cabinet[0] = RealtimeDrive.cabStage(rate, 1, 78.0f, 1.15f, 0.0f, fast);
+			lane->cabinet[1] = RealtimeDrive.cabStage(rate, 3, 880.0f, 1.30f, -4.2f, fast);
+			lane->cabinet[2] = RealtimeDrive.cabStage(rate, 3, 2350.0f, 1.40f, 3.8f, fast);
+			lane->cabinet[3] = RealtimeDrive.cabStage(rate, 2, 4600.0f, 0.92f, 0.0f, fast);
+			lane->cabinet[4] = RealtimeDrive.cabStage(rate, 2, 5200.0f, 0.7071f, 0.0f, fast);
 		} else if (cab == 3) {
-			RealtimeDrive.cabStage(&lane->cabinet[0], rate, 1, 42.0f, 1.05f, 0.0f, fast);
-			RealtimeDrive.cabStage(&lane->cabinet[1], rate, 3, 165.0f, 1.10f, 3.0f, fast);
-			RealtimeDrive.cabStage(&lane->cabinet[2], rate, 3, 720.0f, 1.20f, -3.5f, fast);
-			RealtimeDrive.cabStage(&lane->cabinet[3], rate, 2, 3100.0f, 0.82f, 0.0f, fast);
-			RealtimeDrive.cabStage(&lane->cabinet[4], rate, 2, 3800.0f, 0.7071f, 0.0f, fast);
+			lane->cabinet[0] = RealtimeDrive.cabStage(rate, 1, 42.0f, 1.05f, 0.0f, fast);
+			lane->cabinet[1] = RealtimeDrive.cabStage(rate, 3, 165.0f, 1.10f, 3.0f, fast);
+			lane->cabinet[2] = RealtimeDrive.cabStage(rate, 3, 720.0f, 1.20f, -3.5f, fast);
+			lane->cabinet[3] = RealtimeDrive.cabStage(rate, 2, 3100.0f, 0.82f, 0.0f, fast);
+			lane->cabinet[4] = RealtimeDrive.cabStage(rate, 2, 3800.0f, 0.7071f, 0.0f, fast);
 		}
 	}
 
 	@realtime
-	private class float filter(struct DriveFilter* stage, float* memory, float x) {
-		float v3 = x - memory[1];
-		float v1 = stage->a1 * memory[0] + stage->a2 * v3;
-		float v2 = memory[1] + stage->a2 * memory[0] + stage->a3 * v3;
-		memory[0] = RealtimeDrive.flush(2.0f * v1 - memory[0]);
-		memory[1] = RealtimeDrive.flush(2.0f * v2 - memory[1]);
-		return stage->m0 * x + stage->m1 * v1 + stage->m2 * v2;
+	private class float filter(struct DriveFilter stage, Span<float> memory, int offset, float x) {
+		float first = RealtimeEffectMath.sample(memory, (size_t)offset);
+		float second = RealtimeEffectMath.sample(memory, (size_t)(offset + 1));
+		float v3 = x - second;
+		float v1 = stage.a1 * first + stage.a2 * v3;
+		float v2 = second + stage.a2 * first + stage.a3 * v3;
+		memory.trySet((size_t)offset, RealtimeDrive.flush(2.0f * v1 - first));
+		memory.trySet((size_t)(offset + 1), RealtimeDrive.flush(2.0f * v2 - second));
+		return stage.m0 * x + stage.m1 * v1 + stage.m2 * v2;
 	}
 
 	@realtime
-	private class float pedalPair(float* memory, float first, float second, float x) {
-		float mid = first * x + memory[0];
-		memory[0] = x - first * mid;
-		float y = second * mid + memory[1];
-		memory[1] = mid - second * y;
+	private class float pedalPair(Span<float> memory, int offset, float first, float second, float x) {
+		float mid = first * x + RealtimeEffectMath.sample(memory, (size_t)offset);
+		memory.trySet((size_t)offset, x - first * mid);
+		float y = second * mid + RealtimeEffectMath.sample(memory, (size_t)(offset + 1));
+		memory.trySet((size_t)(offset + 1), mid - second * y);
 		return y;
 	}
 
 	@realtime
-	private class float pedalInner(float* memory, float x, float drive, int model) {
-		float a = RealtimeDrive.pedalPair(&memory[4], 0.041893991998f, 0.453855956052f, x);
-		float b = RealtimeDrive.pedalPair(&memory[6], 0.193091670549f, 0.779355682703f, x);
-		float even = RealtimeDrive.pedalPair(&memory[8], 0.193091670549f, 0.779355682703f, dspDriveShape(a, drive, model));
-		float odd = RealtimeDrive.pedalPair(&memory[10], 0.041893991998f, 0.453855956052f, dspDriveShape(b, drive, model));
+	private class float pedalInner(Span<float> memory, float x, float drive, int model) {
+		float a = RealtimeDrive.pedalPair(memory, 4, 0.041893991998f, 0.453855956052f, x);
+		float b = RealtimeDrive.pedalPair(memory, 6, 0.193091670549f, 0.779355682703f, x);
+		float even = RealtimeDrive.pedalPair(memory, 8, 0.193091670549f, 0.779355682703f, dspDriveShape(a, drive, model));
+		float odd = RealtimeDrive.pedalPair(memory, 10, 0.041893991998f, 0.453855956052f, dspDriveShape(b, drive, model));
 		return 0.5f * (even + odd);
 	}
 
@@ -506,13 +518,13 @@ class RealtimeDrive {
 		}
 		float shaped = 0.0f;
 		if (oversample) {
-			float* memory = &state->allpass[0];
-			float a = RealtimeDrive.pedalPair(memory, 0.079866426236f, 0.545353651071f, x);
-			float b = RealtimeDrive.pedalPair(&memory[2], 0.283829344874f, 0.834411891481f, x);
+			var memory = Span(state->allpass);
+			float a = RealtimeDrive.pedalPair(memory, 0, 0.079866426236f, 0.545353651071f, x);
+			float b = RealtimeDrive.pedalPair(memory, 2, 0.283829344874f, 0.834411891481f, x);
 			float even = RealtimeDrive.pedalInner(memory, a, drive, model);
 			float odd = RealtimeDrive.pedalInner(memory, b, drive, model);
-			even = RealtimeDrive.pedalPair(&memory[12], 0.283829344874f, 0.834411891481f, even);
-			odd = RealtimeDrive.pedalPair(&memory[14], 0.079866426236f, 0.545353651071f, odd);
+			even = RealtimeDrive.pedalPair(memory, 12, 0.283829344874f, 0.834411891481f, even);
+			odd = RealtimeDrive.pedalPair(memory, 14, 0.079866426236f, 0.545353651071f, odd);
 			shaped = 0.5f * (even + odd);
 		} else {
 			shaped = dspDriveShape(x, drive, model);
@@ -523,43 +535,45 @@ class RealtimeDrive {
 	}
 
 	@realtime
-	private class float allpass(float* memory, float a, float x) {
-		float y = RealtimeDrive.flush(a * (x - memory[1]) + memory[0]);
-		memory[0] = x;
-		memory[1] = y;
+	private class float allpass(Span<float> memory, int offset, float a, float x) {
+		float input = RealtimeEffectMath.sample(memory, (size_t)offset);
+		float output = RealtimeEffectMath.sample(memory, (size_t)(offset + 1));
+		float y = RealtimeDrive.flush(a * (x - output) + input);
+		memory.trySet((size_t)offset, x);
+		memory.trySet((size_t)(offset + 1), y);
 		return y;
 	}
 
 	@realtime
-	private class float ampOuter(float* memory, bool odd, float x) {
-		float y = RealtimeDrive.allpass(memory, odd ? 0.19679797f : 0.05421753f, x);
-		y = RealtimeDrive.allpass(&memory[2], odd ? 0.57313641f : 0.38308733f, y);
-		return RealtimeDrive.allpass(&memory[4], odd ? 0.91429371f : 0.74872094f, y);
+	private class float ampOuter(Span<float> memory, int offset, bool odd, float x) {
+		float y = RealtimeDrive.allpass(memory, offset, odd ? 0.19679797f : 0.05421753f, x);
+		y = RealtimeDrive.allpass(memory, offset + 2, odd ? 0.57313641f : 0.38308733f, y);
+		return RealtimeDrive.allpass(memory, offset + 4, odd ? 0.91429371f : 0.74872094f, y);
 	}
 
 	@realtime
-	private class float ampInner(float* memory, bool odd, float x) {
-		float y = RealtimeDrive.allpass(memory, odd ? 0.17073985f : 0.04245471f, x);
-		return RealtimeDrive.allpass(&memory[2], odd ? 0.74571359f : 0.39331989f, y);
+	private class float ampInner(Span<float> memory, int offset, bool odd, float x) {
+		float y = RealtimeDrive.allpass(memory, offset, odd ? 0.17073985f : 0.04245471f, x);
+		return RealtimeDrive.allpass(memory, offset + 2, odd ? 0.74571359f : 0.39331989f, y);
 	}
 
 	@realtime
 	class struct DrivePhases upsample4x(struct DriveChannel* state, float x) {
-		float* memory = &state->allpass[0];
-		float a = RealtimeDrive.ampOuter(memory, false, x);
-		float b = RealtimeDrive.ampOuter(&memory[6], true, x);
+		var memory = Span(state->allpass);
+		float a = RealtimeDrive.ampOuter(memory, 0, false, x);
+		float b = RealtimeDrive.ampOuter(memory, 6, true, x);
 		struct DrivePhases phases = {};
-		phases.values[0] = RealtimeDrive.ampInner(&memory[12], false, a);
-		phases.values[1] = RealtimeDrive.ampInner(&memory[16], true, a);
-		phases.values[2] = RealtimeDrive.ampInner(&memory[12], false, b);
-		phases.values[3] = RealtimeDrive.ampInner(&memory[16], true, b);
+		phases.values[0] = RealtimeDrive.ampInner(memory, 12, false, a);
+		phases.values[1] = RealtimeDrive.ampInner(memory, 16, true, a);
+		phases.values[2] = RealtimeDrive.ampInner(memory, 12, false, b);
+		phases.values[3] = RealtimeDrive.ampInner(memory, 16, true, b);
 		return phases;
 	}
 
 	@realtime
-	private class float downPair(float* memory, float s0, float s1) {
-		float even = RealtimeDrive.ampInner(&memory[20], false, RealtimeDrive.clean(s1));
-		float odd = RealtimeDrive.ampInner(&memory[24], true, RealtimeDrive.clean(s0));
+	private class float downPair(Span<float> memory, float s0, float s1) {
+		float even = RealtimeDrive.ampInner(memory, 20, false, RealtimeDrive.clean(s1));
+		float odd = RealtimeDrive.ampInner(memory, 24, true, RealtimeDrive.clean(s0));
 		return 0.5f * (even + odd);
 	}
 
@@ -567,11 +581,11 @@ class RealtimeDrive {
 	/// reject the DC introduced by asymmetric saturation at the host rate.
 	@realtime
 	class float downsample4x(struct DriveChannel* state, struct DrivePhases phases, float dcPole) {
-		float* memory = &state->allpass[0];
+		var memory = Span(state->allpass);
 		float even = RealtimeDrive.downPair(memory, phases.values[0], phases.values[1]);
 		float odd = RealtimeDrive.downPair(memory, phases.values[2], phases.values[3]);
-		float downA = RealtimeDrive.ampOuter(&memory[28], false, odd);
-		float downB = RealtimeDrive.ampOuter(&memory[34], true, even);
+		float downA = RealtimeDrive.ampOuter(memory, 28, false, odd);
+		float downB = RealtimeDrive.ampOuter(memory, 34, true, even);
 		return RealtimeDrive.dc(state, RealtimeDrive.flush(0.5f * (downA + downB)), dcPole, true);
 	}
 
@@ -582,7 +596,7 @@ class RealtimeDrive {
 		lane->params.sampleRate = sampleRate;
 		lane->params.fast = true;
 		lane->params.cab = cab;
-		RealtimeDrive.copyWeights(&lane->params, weights.input, weights.bias, weights.output);
+		RealtimeDrive.copyWeights(&lane->params, weights);
 		lane->center = RealtimeDrive.network(&lane->params, 0.0f);
 		RealtimeDrive.cabinet(lane);
 	}
@@ -591,9 +605,10 @@ class RealtimeDrive {
 	class float cabinetSample(struct DrivePath* lane, struct DriveChannel* state, float sample) {
 		if (lane->params.cab <= 0) { return sample; }
 		float y = sample;
+		var memory = Span(state->integrators);
 		for (int i = 0; i < 5; i++) {
 			if (!lane->params.fast || i == 0) { y = RealtimeDrive.clean(y); }
-			y = RealtimeDrive.filter(&lane->cabinet[i], &state->integrators[2 + i * 2], y);
+			y = RealtimeDrive.filter(lane->cabinet[i], memory, 2 + i * 2, y);
 		}
 		return RealtimeDrive.clean(y);
 	}
@@ -608,14 +623,16 @@ class RealtimeDrive {
 		} else {
 			y = RealtimeDrive.dc(state, RealtimeDrive.shape(lane, dry), lane->params.dcPole, true);
 		}
-		y = RealtimeDrive.filter(&lane->lowPass, &state->integrators[0], y);
+		y = RealtimeDrive.filter(lane->lowPass, Span(state->integrators), 0, y);
 		return RealtimeDrive.cabinetSample(lane, state, y) * lane->gain;
 	}
 
 	@realtime
 	private class float channel(struct DrivePath* lane, struct DriveChannel* state, float dry) {
-		struct RealtimeDriveParams* p = &lane->params;
-		float wet = p->guitar ? RealtimeDrive.processGuitarChannel(state, dry, p->model, lane->drive, lane->gain, lane->tone, p->dcPole, p->tightenAlpha, p->oversample) : RealtimeDrive.ampChannel(lane, state, dry);
+		float wet = lane->params.guitar ?
+			RealtimeDrive.processGuitarChannel(state, dry, lane->params.model, lane->drive, lane->gain,
+				lane->tone, lane->params.dcPole, lane->params.tightenAlpha, lane->params.oversample) :
+			RealtimeDrive.ampChannel(lane, state, dry);
 		return RealtimeDrive.clean(dry * (1.0f - lane->mix) + wet * lane->mix);
 	}
 
@@ -630,20 +647,19 @@ class RealtimeDrive {
 		lane->mix = p.mix;
 		lane->center = RealtimeDrive.zeroResponse(&lane->params);
 		if (!p.guitar) {
-			lane->lowPass.m2 = 1.0f;
-			RealtimeDrive.coefficients(&lane->lowPass, p.toneG, 1.41421356f, p.fast);
+			lane->lowPass = RealtimeDrive.coefficients(p.toneG, 1.41421356f, p.fast, 0.0f, 0.0f, 1.0f);
 			RealtimeDrive.cabinet(lane);
 		}
 	}
 
 	@realtime
 	private class struct EffectStereoFrame render(struct DrivePath* lane, float left, float right) {
-		struct RealtimeDriveParams* p = &lane->params;
-		lane->drive = EffectControls.smooth(lane->drive, p->drive, p->smoothingPole);
-		lane->gain = EffectControls.smooth(lane->gain, p->outputGain, p->smoothingPole);
-		lane->mix = EffectControls.smooth(lane->mix, p->mix, p->smoothingPole);
-		float tone = EffectControls.smooth(lane->tone, p->toneG, p->smoothingPole);
-		if (tone != lane->tone && !p->guitar) { RealtimeDrive.coefficients(&lane->lowPass, tone, 1.41421356f, p->fast); }
+		float pole = lane->params.smoothingPole;
+		lane->drive = EffectControls.smooth(lane->drive, lane->params.drive, pole);
+		lane->gain = EffectControls.smooth(lane->gain, lane->params.outputGain, pole);
+		lane->mix = EffectControls.smooth(lane->mix, lane->params.mix, pole);
+		float tone = EffectControls.smooth(lane->tone, lane->params.toneG, pole);
+		if (tone != lane->tone && !lane->params.guitar) { lane->lowPass = RealtimeDrive.coefficients(tone, 1.41421356f, lane->params.fast, 0.0f, 0.0f, 1.0f); }
 		lane->tone = tone;
 		struct EffectStereoFrame frame = {};
 		frame.left = RealtimeDrive.channel(lane, &lane->left, left);
@@ -801,14 +817,11 @@ class RealtimeDrive {
 	/// returns false without changing the buffer or state.
 	@realtime
 	class bool processBlock(struct RealtimeDriveState* state, Span<float> interleaved, int channels, int frames) {
-		if (state == null || (channels != 1 && channels != 2) || frames < 0 || (size_t)frames * (size_t)channels > interleaved.length()) { return false; }
+		if (state == null || (channels != 1 && channels != 2) || !RealtimeEffectMath.fitsBlock(interleaved, channels, frames)) { return false; }
 		for (int i = 0; i < frames; i++) {
 			size_t index = (size_t)i * (size_t)channels;
-			float left = 0.0f;
-			float right = 0.0f;
-			interleaved.tryGet(index, &left);
-			if (channels == 2) { interleaved.tryGet(index + (size_t)1, &right); }
-			else { right = left; }
+			float left = RealtimeEffectMath.sample(interleaved, index);
+			float right = channels == 2 ? RealtimeEffectMath.sample(interleaved, index + (size_t)1) : left;
 			struct EffectStereoFrame frame = RealtimeDrive.processFrame(state, left, right);
 			interleaved.trySet(index, frame.left);
 			if (channels == 2) { interleaved.trySet(index + (size_t)1, frame.right); }
@@ -875,7 +888,7 @@ class RealtimeTape {
 	/// Mono/stereo, in place or between separate buffers. Additional
 	/// shared channels use the right path for legacy multichannel presets.
 	@realtime
-	class bool processInto(struct RealtimeTapeState* state, Span<float> input, int inputChannels, Span<float> output, int outputChannels, int frames) {
+	class bool processInto(struct RealtimeTapeState* state, Span<const float> input, int inputChannels, Span<float> output, int outputChannels, int frames) {
 		if (state == null || !RealtimeEffectMath.fitsBlock(input, inputChannels, frames) || !RealtimeEffectMath.fitsBlock(output, outputChannels, frames)) { return false; }
 		int width = inputChannels < outputChannels ? inputChannels : outputChannels;
 		for (int i = 0; i < frames; i++) {
@@ -886,8 +899,7 @@ class RealtimeTape {
 			size_t dest = (size_t)i * (size_t)outputChannels;
 			for (int c = 0; c < width; c++) {
 				struct DriveChannel* channel = c == 0 ? &state->left : &state->right;
-				float x = 0.0f;
-				input.tryGet(source + (size_t)c, &x);
+				float x = RealtimeEffectMath.sample(input, source + (size_t)c);
 				var phases = RealtimeDrive.upsample4x(channel, RealtimeEffectMath.studioSample(x, true));
 				for (int k = 0; k < 4; k++) {
 					float d = phases.values[k] * state->saturation;

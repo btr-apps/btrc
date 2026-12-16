@@ -21,6 +21,7 @@
 //! ```
 
 import Library.Core.Bytes;
+import Library.Core.Collections.Array;
 import Library.Core.Collections.Vector;
 import Library.Core.Collections.Map;
 import Library.Core.Text.Strings;
@@ -35,8 +36,8 @@ class UIFontSet implements IUITextMeasure {
 	private Vector<string> _names = [];
 	private Vector<Bytes> _files = [];
 	private Map<long long, Font> _faces = {};
-	private float* _advances = null;
-	private unsigned long long* _keys = null;
+	private Array<float> _advances;
+	private Array<unsigned long long> _keys;
 	private int _slots = 0;
 	private int _used = 0;
 	private float _scale = 1.0f;
@@ -64,8 +65,8 @@ class UIFontSet implements IUITextMeasure {
 			self.addBytes(system, SystemFontProvider.path() ?? "system-ui");
 		}
 		self._slots = 4096;
-		self._advances = (float*)__btrc_safe_calloc((size_t)self._slots, sizeof(float));
-		self._keys = (unsigned long long*)__btrc_safe_calloc((size_t)self._slots, sizeof(unsigned long long));
+		self._advances = new Array<float>(self._slots);
+		self._keys = new Array<unsigned long long>(self._slots);
 	}
 
 	/// A set whose font 0 is a font's bytes, for a program that has no file
@@ -165,7 +166,8 @@ class UIFontSet implements IUITextMeasure {
 	}
 
 	private void clearAdvances() {
-		memset(self._keys, 0, (size_t)self._slots * sizeof(unsigned long long));
+		var keys = self._keys;
+		Span(keys).fill(0ULL);
 		self._used = 0;
 	}
 
@@ -211,8 +213,12 @@ class UIFontSet implements IUITextMeasure {
 		key = key == 0ULL ? 1ULL : key;
 		int mask = self._slots - 1;
 		int slot = (int)((key * 11400714819323198485ULL) >> 52u) & mask;
-		while (self._keys[slot] != 0ULL) {
-			if (self._keys[slot] == key) { return self._advances[slot]; }
+		var keyStorage = self._keys;
+		var keys = Span(keyStorage);
+		var advanceStorage = self._advances;
+		var advances = Span(advanceStorage);
+		while (keys[slot] != 0ULL) {
+			if (keys[slot] == key) { return advances[slot]; }
 			slot = (slot + 1) & mask;
 		}
 		float measured = 0.0f;
@@ -222,8 +228,8 @@ class UIFontSet implements IUITextMeasure {
 			self.clearAdvances();
 			slot = (int)((key * 11400714819323198485ULL) >> 52u) & mask;
 		}
-		self._keys[slot] = key;
-		self._advances[slot] = measured;
+		keys[slot] = key;
+		advances[slot] = measured;
 		self._used++;
 		return measured;
 	}
@@ -243,9 +249,10 @@ class UIFontSet implements IUITextMeasure {
 		float total = 0.0f;
 		bool estimate = self.isPending;
 		while (position < end) {
-			int codepoint = UTF8.decode(text, end, &position);
-			if (codepoint < 0) { break; }
-			total += estimate ? (float)pixels * 0.6f : self.advance(font, pixels, codepoint);
+			var scalar = UTF8.scalarAt(text, end, position);
+			if (scalar.codePoint < 0) { break; }
+			position += scalar.width > 0 ? scalar.width : 1;
+			total += estimate ? (float)pixels * 0.6f : self.advance(font, pixels, scalar.codePoint);
 		}
 		return total / self._scale;
 	}
@@ -270,13 +277,5 @@ class UIFontSet implements IUITextMeasure {
 		if (self.isPending) { return size * 0.9f; }
 		var metrics = self.face(font, self.pixelSize(size)).metrics();
 		return (float)metrics.ascenderFixed() / 64.0f / self._scale;
-	}
-
-	/// Frees the advance cache.
-	public void __del__() {
-		free(self._advances);
-		free(self._keys);
-		self._advances = null;
-		self._keys = null;
 	}
 }

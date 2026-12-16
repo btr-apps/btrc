@@ -7,7 +7,6 @@
 /* Call the out-of-line dispatch_once so clang 21 arm64 UBSan does not abort on
  * the SDK macro's __builtin_assume(*predicate == ~0l). */
 #undef dispatch_once
-#include <ctype.h>
 #include <dirent.h>
 #include <fcntl.h>
 #include <stdlib.h>
@@ -16,6 +15,45 @@
 #include <unistd.h>
 #include "URLSessionTransport.h"
 
+/* A directory descriptor anchors metadata queries. Nonblocking opens keep
+ * a FIFO or device from stalling directory traversal. */
+static void *certOpen(const char *path) {
+    int fd = open(path, O_RDONLY | O_DIRECTORY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return NULL;
+    DIR *directory = fdopendir(fd);
+    if (!directory) close(fd);
+    return directory;
+}
+
+static const char *certNext(void *directory) {
+    struct dirent *entry = readdir((DIR *)directory);
+    return entry ? entry->d_name : NULL;
+}
+
+static int64_t certInfo(void *directory, const char *name, uint64_t *device, uint64_t *inode) {
+    struct stat st;
+    if (fstatat(dirfd((DIR *)directory), name, &st, 0) != 0 || !S_ISREG(st.st_mode)) return -1;
+    *device = (uint64_t)st.st_dev;
+    *inode = (uint64_t)st.st_ino;
+    return st.st_size;
+}
+
+static void certClose(void *directory) { closedir((DIR *)directory); }
+
+static void *anchorCreate(void) {
+    return CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
+}
+
+static int anchorCount(void *array) { return (int)CFArrayGetCount((CFArrayRef)array); }
+
+static void anchorAppend(void *target, void *source, int count) {
+    CFArrayAppendArray((CFMutableArrayRef)target, (CFArrayRef)source, CFRangeMake(0, count));
+}
+
+static void anchorRelease(void *array) { CFRelease(array); }
+
+#include "URLSessionPolicy.generated.h"
+
 /* Each request owns a serial delegate queue. Only that queue writes the result
  * until completion signals the waiting caller. NSURLSession retains its
  * delegate until invalidation finishes, including when the caller times out. */
@@ -23,12 +61,7 @@
 @public
     dispatch_semaphore_t finished;
     CFArrayRef trustAnchors;
-    int status;
-    int error;
-    int limit;
-    size_t length;
-    size_t capacity;
-    char *bytes;
+    URLResponseBody responseBody;
 }
 @end
 
@@ -39,7 +72,7 @@
     return self;
 }
 - (void)dealloc {
-    free(bytes);
+    free(responseBody.bytes);
     if (trustAnchors) CFRelease(trustAnchors);
 #if !__has_feature(objc_arc)
     dispatch_release(finished);
@@ -69,37 +102,16 @@ didReceiveResponse:(NSURLResponse *)response completionHandler:(void (^)(NSURLSe
     (void)session;
     (void)task;
     if (![response isKindOfClass:[NSHTTPURLResponse class]]) {
-        error = -4;
+        responseBody.error = -4;
         completion(NSURLSessionResponseCancel);
         return;
     }
-    status = (int)((NSHTTPURLResponse *)response).statusCode;
+    responseBody.status = (int)((NSHTTPURLResponse *)response).statusCode;
     completion(NSURLSessionResponseAllow);
 }
 - (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveData:(NSData *)data {
     (void)session;
-    if (error) return;
-    if (data.length > (size_t)limit - length) {
-        error = -2;
-        [task cancel];
-        return;
-    }
-    size_t needed = length + data.length;
-    if (needed > capacity) {
-        size_t larger = capacity ? 2 * capacity : 4096;
-        if (larger < needed) larger = needed;
-        if (larger > (size_t)limit) larger = (size_t)limit;
-        char *grown = realloc(bytes, larger);
-        if (!grown) {
-            error = -3;
-            [task cancel];
-            return;
-        }
-        bytes = grown;
-        capacity = larger;
-    }
-    if (data.length) memcpy(bytes + length, data.bytes, data.length);
-    length = needed;
+    if (!responseAppend(&responseBody, data.bytes, data.length)) [task cancel];
 }
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
 willPerformHTTPRedirection:(NSHTTPURLResponse *)response newRequest:(NSURLRequest *)redirect
@@ -113,164 +125,12 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response newRequest:(NSURLReques
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)problem {
     (void)session;
     (void)task;
-    if (!error && problem) error = [problem.domain isEqualToString:NSURLErrorDomain] && problem.code == NSURLErrorTimedOut ? -1 : -4;
+    if (!responseBody.error && problem) {
+        responseBody.error = [problem.domain isEqualToString:NSURLErrorDomain] && problem.code == NSURLErrorTimedOut ? -1 : -4;
+    }
     dispatch_semaphore_signal(finished);
 }
 @end
-
-static int isHashedCertName(const char *name) {
-    /* OpenSSL c_rehash names: 8 hex digits + '.' + one or more digits. */
-    for (int i = 0; i < 8; i++) {
-        if (!isxdigit((unsigned char)name[i])) return 0;
-    }
-    if (name[8] != '.' || !isdigit((unsigned char)name[9])) return 0;
-    for (const char *p = name + 10; *p; p++) {
-        if (!isdigit((unsigned char)*p)) return 0;
-    }
-    return 1;
-}
-
-static int equalsAsciiLower(const char *a, const char *lower) {
-    while (*a && *lower) {
-        if (tolower((unsigned char)*a) != (unsigned char)*lower) return 0;
-        a++;
-        lower++;
-    }
-    return *a == '\0' && *lower == '\0';
-}
-
-static int isCertDirectoryCandidate(const char *name) {
-    if (!name || !name[0] || name[0] == '.') return 0;
-    if (isHashedCertName(name)) return 1;
-    const char *dot = strrchr(name, '.');
-    if (!dot) return 0;
-    return equalsAsciiLower(dot, ".pem") || equalsAsciiLower(dot, ".crt") || equalsAsciiLower(dot, ".cer");
-}
-
-typedef struct BtrcSeenFile {
-    dev_t dev;
-    ino_t ino;
-} BtrcSeenFile;
-
-static int appendAnchorArray(CFMutableArrayRef target, CFArrayRef source) {
-    if (!source) return 0;
-    CFIndex count = CFArrayGetCount(source);
-    for (CFIndex i = 0; i < count; i++) {
-        if (CFArrayGetCount(target) >= 4096) return 0;
-        CFArrayAppendValue(target, CFArrayGetValueAtIndex(source, i));
-    }
-    return 1;
-}
-
-/* Read PEM anchors from a colon-separated SSL_CERT_DIR list without blocking on
- * FIFOs or loading duplicate symlink targets (such as c_rehash links). */
-static void loadCertDirs(CFMutableArrayRef combined, const char *certDirList) {
-    BtrcSeenFile *seen = NULL;
-    size_t seenCount = 0;
-    size_t seenCap = 0;
-    size_t totalBytes = 0;
-    const size_t maxTotalBytes = 32 * 1024 * 1024;
-    const char *cursor = certDirList;
-
-    while (cursor && *cursor && CFArrayGetCount(combined) < 4096) {
-        const char *sep = strchr(cursor, ':');
-        size_t segLen = sep ? (size_t)(sep - cursor) : strlen(cursor);
-        const char *next = sep ? sep + 1 : NULL;
-        if (segLen == 0 || segLen >= 4096) {
-            cursor = next;
-            continue;
-        }
-        char dirBuf[4096];
-        memcpy(dirBuf, cursor, segLen);
-        dirBuf[segLen] = '\0';
-        cursor = next;
-
-        int dirfd = open(dirBuf, O_RDONLY | O_DIRECTORY | O_NONBLOCK | O_CLOEXEC);
-        if (dirfd < 0) continue;
-        DIR *dir = fdopendir(dirfd);
-        if (!dir) {
-            close(dirfd);
-            continue;
-        }
-        struct dirent *entry = NULL;
-        size_t scanned = 0;
-        while ((entry = readdir(dir)) != NULL && scanned < 8192 && CFArrayGetCount(combined) < 4096) {
-            scanned++;
-            if (!isCertDirectoryCandidate(entry->d_name)) continue;
-            struct stat st;
-            if (fstatat(dirfd, entry->d_name, &st, 0) != 0 || !S_ISREG(st.st_mode)) continue;
-            if (st.st_size <= 0 || st.st_size > 16 * 1024 * 1024) continue;
-            if ((size_t)st.st_size > maxTotalBytes - totalBytes) continue;
-            int duplicate = 0;
-            for (size_t i = 0; i < seenCount; i++) {
-                if (seen[i].dev == st.st_dev && seen[i].ino == st.st_ino) {
-                    duplicate = 1;
-                    break;
-                }
-            }
-            if (duplicate) continue;
-            if (seenCount >= 4096) break;
-            if (seenCount == seenCap) {
-                size_t nextCap = seenCap ? seenCap * 2 : 64;
-                if (nextCap > 4096) nextCap = 4096;
-                BtrcSeenFile *grown = realloc(seen, nextCap * sizeof(*seen));
-                if (!grown) break;
-                seen = grown;
-                seenCap = nextCap;
-            }
-            seen[seenCount].dev = st.st_dev;
-            seen[seenCount].ino = st.st_ino;
-            seenCount++;
-            totalBytes += (size_t)st.st_size;
-
-            size_t nameLen = strlen(entry->d_name);
-            if (segLen + 1 + nameLen >= 4096) continue;
-            char filePath[4096];
-            memcpy(filePath, dirBuf, segLen);
-            size_t pos = segLen;
-            if (pos > 0 && filePath[pos - 1] != '/') filePath[pos++] = '/';
-            memcpy(filePath + pos, entry->d_name, nameLen + 1);
-
-            CFArrayRef anchors = (CFArrayRef)btrcURLSessionReadAnchors(filePath);
-            if (anchors) {
-                appendAnchorArray(combined, anchors);
-                CFRelease(anchors);
-            }
-        }
-        closedir(dir);
-    }
-    free(seen);
-}
-
-static CFArrayRef readTrustStoreSync(const char *bundlePath, const char *certDirPath) {
-    int hasBundle = bundlePath && *bundlePath;
-    int hasDir = certDirPath && *certDirPath;
-    if (!hasBundle && !hasDir) return NULL;
-    if (hasBundle && !hasDir) {
-        return (CFArrayRef)btrcURLSessionReadAnchors(bundlePath);
-    }
-    CFMutableArrayRef combined = CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
-    if (!combined) return NULL;
-    if (hasBundle) {
-        CFArrayRef fileAnchors = (CFArrayRef)btrcURLSessionReadAnchors(bundlePath);
-        if (!fileAnchors) {
-            CFRelease(combined);
-            return NULL;
-        }
-        int ok = appendAnchorArray(combined, fileAnchors);
-        CFRelease(fileAnchors);
-        if (!ok) {
-            CFRelease(combined);
-            return NULL;
-        }
-    }
-    loadCertDirs(combined, certDirPath);
-    if (CFArrayGetCount(combined) == 0) {
-        CFRelease(combined);
-        return NULL;
-    }
-    return combined;
-}
 
 @interface BTRCTrustLoadBox : NSObject {
 @public
@@ -390,7 +250,7 @@ int btrcURLSessionRequestWithTrust(const char *method, const char *url, const ch
         config.URLCredentialStorage = nil;
         config.HTTPCookieStorage = nil;
         BTRCURLSessionResponse *result = [[BTRCURLSessionResponse alloc] init];
-        result->limit = limit;
+        result->responseBody.limit = limit;
         if ((bundle && *bundle) || (certDir && *certDir)) {
             void *anchors = NULL;
             int status = btrcAppleLoadTrustStore(bundle, certDir, totalMs, &anchors);
@@ -410,12 +270,7 @@ int btrcURLSessionRequestWithTrust(const char *method, const char *url, const ch
             status = -1;
             [session invalidateAndCancel];
         } else {
-            status = result->error ? result->error : result->status;
-            if (status > 0) {
-                *received = result->bytes;
-                *receivedLength = (int)result->length;
-                result->bytes = NULL;
-            }
+            status = responseTake(&result->responseBody, received, receivedLength);
             [session finishTasksAndInvalidate];
         }
 #if !__has_feature(objc_arc)
@@ -461,19 +316,10 @@ int btrcAppleSystemProxy(const char *url, char **proxyOut, int *proxyLength) {
             if (hostRef == NULL || portRef == NULL) { continue; }
             NSString *hostStr = (__bridge NSString *)hostRef;
             int portVal = 0;
-            if (!CFNumberGetValue(portRef, kCFNumberIntType, &portVal) || portVal <= 0 || portVal > 65535) { continue; }
-            NSString *formatted = [hostStr containsString:@":"]
-                ? [NSString stringWithFormat:@"%s://[%@]:%d", scheme, hostStr, portVal]
-                : [NSString stringWithFormat:@"%s://%@:%d", scheme, hostStr, portVal];
-            const char *utf8 = formatted.UTF8String;
-            if (utf8 == NULL) { continue; }
-            size_t len = strlen(utf8);
-            char *copy = (char *)malloc(len + 1u);
-            if (copy == NULL) { break; }
-            memcpy(copy, utf8, len + 1u);
-            *proxyOut = copy;
-            *proxyLength = (int)len;
-            found = 1;
+            if (!CFNumberGetValue(portRef, kCFNumberIntType, &portVal)) { continue; }
+            int status = proxyAddress(scheme, hostStr.UTF8String, portVal, proxyOut, proxyLength);
+            if (status == 0) { continue; }
+            found = status > 0;
             break;
         }
         CFRelease(proxies);

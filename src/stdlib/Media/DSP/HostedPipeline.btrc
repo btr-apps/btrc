@@ -78,7 +78,8 @@ class HostedPipelines {
 		if (view.orders == null || bank < 0 || bank > 1) { return; }
 		struct HostedOrder* order = &view.orders[bank];
 		int frames = RealtimeControls.acquire(view.config, 0);
-		for (int i = 0; i < order->count; i++) {
+		int count = order->count;
+		for (int i = 0; i < count; i++) {
 			AudioPipelines.reset(order->routes[i].worker, frames);
 		}
 	}
@@ -87,11 +88,12 @@ class HostedPipelines {
 	// their own chain, regardless of the size of the rest of the session.
 	@realtime
 	class int lane(struct HostedOrder* order, int node) {
-		int cell = node & order->mask;
-		for (int i = 0; i <= order->mask; i++) {
+		int mask = order->mask;
+		int cell = node & mask;
+		for (int remaining = mask; remaining >= 0; remaining--) {
 			int first = order->lanes[cell].first;
 			if (first == 0 || order->routes[first - 1].node == node) { return cell; }
-			cell = (cell + 1) & order->mask;
+			cell = (cell + 1) & mask;
 		}
 		return -1;
 	}
@@ -101,21 +103,21 @@ class HostedPipelines {
 	// tempo change rounded to the nearest frame inside a host slice.
 	@realtime
 	private class bool processMapped(struct HostedPipelineView view, struct HostedRoute* route, int width,
-		Span<float> samples, int frames, struct EffectLanePacket packet) {
+		Span<float> samples, int frames, Span<const int> indices, Span<const float> values, unsigned long long signature) {
 		int first = 0;
 		for (int part = 0; part < frames; part++) {
 			if (first >= frames) { break; }
 			int room = AudioPipelines.framesUntilSubmit(route->worker, width);
 			int count = frames - first;
 			if (room > 0 && room < count) { count = room; }
-			bool valid = false;
-			Span<float> slice = samples.trySlice((size_t)first * (size_t)2, (size_t)count * (size_t)2, &valid);
-			if (!valid || view._first > 9223372036854775807LL - (long long)first) { return false; }
+			size_t length = (size_t)count * (size_t)2;
+			var slice = samples.sliceOrEmpty((size_t)first * (size_t)2, length);
+			if (slice.length != length || view._first > 9223372036854775807LL - (long long)first) { return false; }
 			long long frame = view._first + (long long)first;
 			var segment = TempoMaps.tempoAtFrame(view._map, frame);
 			double beat = TempoMaps.beatInSegment(segment, frame);
 			if (!AudioPipelines.process(route->worker, width, route->node, route->position,
-				view.sampleRate, segment.bpm, beat, true, slice, packet.indices, packet.values, packet.count, packet.signature)) { return false; }
+				view.sampleRate, segment.bpm, beat, true, slice, indices, values, signature)) { return false; }
 			first += count;
 		}
 		return first == frames;
@@ -145,15 +147,17 @@ class HostedPipelines {
 			if (route->position > position) { return cursor; }
 			if (route->position < position) { index = route->next; continue; }
 			if (route->bypassed) { return cursor; }
-			bool valid = false;
-			Span<float> samples = stereo.trySlice((size_t)0, (size_t)frames * (size_t)2, &valid);
-			if (!valid) { return cursor; }
+			size_t length = (size_t)frames * (size_t)2;
+			var samples = stereo.sliceOrEmpty((size_t)0, length);
+			if (samples.length != length) { return cursor; }
+			Span<const int> indices = Span(packet.indices, (size_t)packet.count);
+			Span<const float> values = Span(packet.values, (size_t)packet.count);
 			int width = RealtimeControls.acquire(view.config, 0);
 			if (view.playing && view._map.count > 0) {
-				return HostedPipelines.processMapped(view, route, width, samples, frames, packet) ? index : cursor;
+				return HostedPipelines.processMapped(view, route, width, samples, frames, indices, values, packet.signature) ? index : cursor;
 			}
 			if (!AudioPipelines.process(route->worker, width, node, position,
-				view.sampleRate, view.tempo, beat, view.playing, samples, packet.indices, packet.values, packet.count, packet.signature)) { return cursor; }
+				view.sampleRate, view.tempo, beat, view.playing, samples, indices, values, packet.signature)) { return cursor; }
 			return index;
 		}
 		return cursor;
@@ -259,16 +263,20 @@ class HostedBank {
 		self.clear(order);
 		if (expected == 0) { return; }
 		self.mappings.reserve(expected);
-		if (self._routes == null || self._routes.stateCount() < expected) {
-			self._routes = new RealtimeVoice<struct HostedRoute>(expected);
+		var routes = self._routes;
+		if (routes == null || routes.stateCount() < expected) {
+			routes = new RealtimeVoice<struct HostedRoute>(expected);
 		}
 		int size = 2;
 		while (size / 2 < expected) { size *= 2; }
-		if (self._lanes == null || self._lanes.stateCount() < size) {
-			self._lanes = new RealtimeVoice<struct HostedLane>(size);
+		var lanes = self._lanes;
+		if (lanes == null || lanes.stateCount() < size) {
+			lanes = new RealtimeVoice<struct HostedLane>(size);
 		}
-		order->routes = self._routes.state();
-		order->lanes = self._lanes.state();
+		self._routes = routes;
+		self._lanes = lanes;
+		order->routes = routes.state();
+		order->lanes = lanes.state();
 		order->mask = size - 1;
 		for (int i = 0; i < size; i++) {
 			order->lanes[i].first = 0;
@@ -368,7 +376,10 @@ class HostedChange {
 			self._order.count >= self._expected || next.mappings.index(name) >= 0) { return false; }
 		var processor = self._source.mappings.resolve(name, bypassed, self._prior, false);
 		if (processor == null) { return false; }
-		return next.append(&self._order, name, processor, node, position, bypassed);
+		struct HostedOrder order = self._order;
+		if (!next.append(&order, name, processor, node, position, bypassed)) { return false; }
+		self._order = order;
+		return true;
 	}
 
 	public void seal() {

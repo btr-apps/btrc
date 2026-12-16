@@ -22,6 +22,7 @@
 
 #include "windows_file_identity.h"
 #include "windows_security.h"
+#include <stdbool.h>
 #include <stddef.h>
 #include <winternl.h>
 #include <winioctl.h>
@@ -90,247 +91,115 @@ static inline ACCESS_MASK btrcWinAccess(int purpose) {
 
 static inline void btrcWinFree(void* pointer) { free(pointer); }
 
-/* UTF-8 to a newly allocated, NUL-terminated UTF-16 string; invalid UTF-8 is
- * refused, never replaced. */
-static inline int btrcWinWide(const char* text, wchar_t** wide) {
-    *wide = NULL;
-    if (text == NULL) { return BTRC_WIN_STATUS_INVALID; }
-    int units = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, -1, NULL, 0);
-    if (units <= 0) { return BTRC_WIN_STATUS_INVALID; }
-    wchar_t* buffer = (wchar_t*)malloc((size_t)units * sizeof(wchar_t));
-    if (buffer == NULL) { return ERROR_NOT_ENOUGH_MEMORY; }
-    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, -1, buffer, units) != units) {
-        free(buffer);
-        return BTRC_WIN_STATUS_INVALID;
-    }
-    *wide = buffer;
+/* The generated policy owns path validation, allocation, traversal and
+ * retries. These adapters expose the native records and access masks. */
+static inline int btrcWinOpenPath(const char* path, int purpose, int disposition, void* descriptor, void** handle);
+
+static inline int fsWide(const char* text, unsigned short* target, int capacity) {
+    return MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, -1, target, capacity);
+}
+
+static inline int fsNarrow(const unsigned short* text, int units, char* target, int capacity) {
+    return WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text, units, target, capacity, NULL, NULL);
+}
+
+static inline bool fsSame(const unsigned short* left, const unsigned short* right) {
+    return CompareStringOrdinal(left, -1, right, -1, TRUE) == CSTR_EQUAL;
+}
+
+static inline unsigned int fsAbsolute(const unsigned short* path, unsigned short* target, unsigned int capacity) {
+    return GetFullPathNameW(path, capacity, target, NULL);
+}
+
+static inline unsigned int fsFinal(void* handle, unsigned short* target, unsigned int capacity) {
+    return GetFinalPathNameByHandleW(handle, target, capacity, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+}
+
+static inline int fsOpenRoot(const char* path, bool privateAccess, void** handle) {
+    return btrcWinOpenPath(path, privateAccess ? BTRC_WIN_PURPOSE_PRIVATE_DIRECTORY : BTRC_WIN_PURPOSE_LIST,
+        0, NULL, handle);
+}
+
+static inline int fsInspect(const char* path, void** handle) {
+    return btrcWinOpenPath(path, BTRC_WIN_PURPOSE_INSPECT, 0, NULL, handle);
+}
+
+/* FileIdExtdDirectoryInfo supplies all 128 bits of the ID, including ReFS. */
+static inline int fsDirectoryPage(void* directory, bool restart, unsigned char* data, unsigned int capacity) {
+    FILE_INFO_BY_HANDLE_CLASS kind = restart ? FileIdExtdDirectoryRestartInfo : FileIdExtdDirectoryInfo;
+    if (GetFileInformationByHandleEx(directory, kind, data, capacity)) return 0;
+    return (int)GetLastError();
+}
+
+static inline void fsDirectoryRecord(const unsigned char* data, unsigned int* next, unsigned int* bytes,
+        const unsigned short** name, const unsigned char** id) {
+    const FILE_ID_EXTD_DIR_INFO* entry = (const FILE_ID_EXTD_DIR_INFO*)(const void*)data;
+    *next = entry->NextEntryOffset;
+    *bytes = entry->FileNameLength;
+    *name = entry->FileName;
+    *id = entry->FileId.Identifier;
+}
+
+static inline int fsWrite(void* handle, const char* data, int count, int* written) {
+    DWORD step = 0;
+    if (!WriteFile(handle, data, (DWORD)count, &step, NULL)) return (int)GetLastError();
+    *written = (int)step;
     return 0;
 }
 
-/* UTF-16 (`units` code units, or NUL-terminated when units < 0) to a newly
- * allocated UTF-8 string; an unpaired surrogate is refused. */
-static inline int btrcWinNarrow(const wchar_t* text, int units, char** narrow) {
-    *narrow = NULL;
-    if (units == 0) {
-        char* empty = (char*)malloc(1);
-        if (empty == NULL) { return ERROR_NOT_ENOUGH_MEMORY; }
-        empty[0] = '\0';
-        *narrow = empty;
-        return 0;
-    }
-    int bytes = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text, units, NULL, 0, NULL, NULL);
-    if (bytes <= 0) { return ERROR_NO_UNICODE_TRANSLATION; }
-    char* buffer = (char*)malloc((size_t)bytes + 1);
-    if (buffer == NULL) { return ERROR_NOT_ENOUGH_MEMORY; }
-    if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text, units, buffer, bytes, NULL, NULL) != bytes) {
-        free(buffer);
-        return ERROR_NO_UNICODE_TRANSLATION;
-    }
-    buffer[bytes] = '\0';
-    *narrow = buffer;
+/* This counter supplies candidate name variation. CreateDirectoryW, with
+ * a private descriptor and no replace operation, reserves the directory. */
+static inline unsigned long long fsSeed(void) {
+    LARGE_INTEGER counter;
+    QueryPerformanceCounter(&counter);
+    return (unsigned long long)counter.QuadPart ^ ((unsigned long long)GetCurrentProcessId() << 32);
+}
+
+static inline int fsCreateDirectory(const unsigned short* path, void* descriptor) {
+    SECURITY_ATTRIBUTES attributes = { sizeof(attributes), descriptor, FALSE };
+    return CreateDirectoryW(path, &attributes) ? 0 : (int)GetLastError();
+}
+
+static inline bool fsIsDirectory(const unsigned short* path) {
+    DWORD attributes = GetFileAttributesW(path);
+    return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+}
+
+static inline int fsCreateLink(const unsigned short* path, const unsigned short* target, bool directory,
+        bool unprivileged) {
+    DWORD flags = unprivileged ? SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE : 0;
+    if (directory) flags |= SYMBOLIC_LINK_FLAG_DIRECTORY;
+    return CreateSymbolicLinkW(path, target, flags) ? 0 : (int)GetLastError();
+}
+
+static inline int fsReadLink(void* handle, unsigned char* data, unsigned int capacity,
+        unsigned int* received, unsigned int* names) {
+    DWORD returned = 0;
+    if (!DeviceIoControl(handle, FSCTL_GET_REPARSE_POINT, NULL, 0, data, capacity, &returned, NULL))
+        return (int)GetLastError();
+    ULONG tag;
+    if (returned < sizeof(tag) || returned > capacity) return ERROR_INVALID_REPARSE_DATA;
+    memcpy(&tag, data, sizeof(tag));
+    *received = returned;
+    *names = tag == IO_REPARSE_TAG_SYMLINK ? BTRC_WIN_REPARSE_SYMLINK_PATH
+        : tag == IO_REPARSE_TAG_MOUNT_POINT ? BTRC_WIN_REPARSE_MOUNT_POINT_PATH : 0;
     return 0;
 }
 
-static inline int btrcWinSeparator(wchar_t value) { return value == L'\\' || value == L'/'; }
+static inline int btrcWinDeletePosix(void* handle, int ignoreReadOnly);
+static inline int fsClearReadOnly(void* handle);
+static inline int fsLegacyDelete(void* handle);
+static inline int fsRenameNative(void* handle, void* directory, void* record, unsigned int bytes,
+    unsigned int size, bool replace);
 
-static inline int btrcWinDriveLetter(wchar_t value) { return (value >= L'A' && value <= L'Z') || (value >= L'a' && value <= L'z'); }
+#include "WindowsFilesystemPolicy.generated.h"
 
-/* An absolute path in the form Win32 never limits to MAX_PATH: a drive path
- * becomes \\?\C:\..., a UNC path \\?\UNC\server\share\.... A relative path is
- * resolved against the current directory, as Win32 resolves it; a
- * drive-relative path (C:name) and the device namespace (\\.\) are refused. A
- * path already in \\?\ form is taken literally, as Win32 takes it. */
-static inline int btrcWinLongPath(const char* path, wchar_t** result) {
-    *result = NULL;
-    wchar_t* wide = NULL;
-    int status = btrcWinWide(path, &wide);
-    if (status != 0) { return status; }
-    size_t length = wcslen(wide);
-    if (length == 0) {
-        free(wide);
-        return BTRC_WIN_STATUS_INVALID;
-    }
-    if (length >= 4 && wide[0] == L'\\' && wide[1] == L'\\' && wide[2] == L'?' && wide[3] == L'\\') {
-        int drive = length >= 7 && btrcWinDriveLetter(wide[4]) && wide[5] == L':' && wide[6] == L'\\';
-        int unc = length >= 8 && (wide[4] == L'U' || wide[4] == L'u') && (wide[5] == L'N' || wide[5] == L'n') && (wide[6] == L'C' || wide[6] == L'c') && wide[7] == L'\\';
-        if (!drive && !unc) {
-            free(wide);
-            return BTRC_WIN_STATUS_INVALID;
-        }
-        *result = wide;
-        return 0;
-    }
-    if (length >= 2 && btrcWinSeparator(wide[0]) && btrcWinSeparator(wide[1])) {
-        /* \\.\ and \\?\ with forward slashes are the device namespace. */
-        if (length >= 3 && (wide[2] == L'.' || wide[2] == L'?')) {
-            free(wide);
-            return BTRC_WIN_STATUS_INVALID;
-        }
-    }
-    if (length >= 2 && btrcWinDriveLetter(wide[0]) && wide[1] == L':' && (length == 2 || !btrcWinSeparator(wide[2]))) {
-        free(wide);
-        return BTRC_WIN_STATUS_INVALID;
-    }
-    DWORD needed = GetFullPathNameW(wide, 0, NULL, NULL);
-    if (needed == 0) {
-        DWORD error = GetLastError();
-        free(wide);
-        return (int)error;
-    }
-    wchar_t* full = (wchar_t*)malloc(((size_t)needed + 1) * sizeof(wchar_t));
-    if (full == NULL) {
-        free(wide);
-        return ERROR_NOT_ENOUGH_MEMORY;
-    }
-    DWORD written = GetFullPathNameW(wide, needed + 1, full, NULL);
-    free(wide);
-    if (written == 0 || written > needed) {
-        DWORD error = written == 0 ? GetLastError() : ERROR_INSUFFICIENT_BUFFER;
-        free(full);
-        return (int)error;
-    }
-    int isUnc = written >= 2 && full[0] == L'\\' && full[1] == L'\\';
-    const wchar_t* prefix = isUnc ? L"\\\\?\\UNC" : L"\\\\?\\";
-    size_t prefixLength = wcslen(prefix);
-    /* A UNC path keeps one of its two leading separators after \\?\UNC. */
-    const wchar_t* tail = isUnc ? full + 1 : full;
-    size_t tailLength = wcslen(tail);
-    wchar_t* combined = (wchar_t*)malloc((prefixLength + tailLength + 1) * sizeof(wchar_t));
-    if (combined == NULL) {
-        free(full);
-        return ERROR_NOT_ENOUGH_MEMORY;
-    }
-    memcpy(combined, prefix, prefixLength * sizeof(wchar_t));
-    memcpy(combined + prefixLength, tail, (tailLength + 1) * sizeof(wchar_t));
-    free(full);
-    *result = combined;
-    return 0;
-}
-
-/* A relative, root-relative or drive-relative `path` made absolute against
- * the process's current directory (GetFullPathNameW), as UTF-8 in *full. The
- * current directory is read in UTF-16, so a non-ASCII one survives, which the
- * CRT's narrow getcwd does not promise. */
-static inline int btrcWinFullPath(const char* path, char** full) {
-    *full = NULL;
-    wchar_t* wide = NULL;
-    int status = btrcWinWide(path, &wide);
-    if (status != 0) { return status; }
-    if (wide[0] == L'\0') {
-        free(wide);
-        return BTRC_WIN_STATUS_INVALID;
-    }
-    DWORD needed = GetFullPathNameW(wide, 0, NULL, NULL);
-    if (needed == 0) {
-        DWORD error = GetLastError();
-        free(wide);
-        return (int)error;
-    }
-    wchar_t* resolved = (wchar_t*)malloc(((size_t)needed + 1) * sizeof(wchar_t));
-    if (resolved == NULL) {
-        free(wide);
-        return ERROR_NOT_ENOUGH_MEMORY;
-    }
-    DWORD written = GetFullPathNameW(wide, needed + 1, resolved, NULL);
-    free(wide);
-    if (written == 0 || written > needed) {
-        DWORD error = written == 0 ? GetLastError() : ERROR_INSUFFICIENT_BUFFER;
-        free(resolved);
-        return (int)error;
-    }
-    status = btrcWinNarrow(resolved, (int)written, full);
-    free(resolved);
-    return status;
-}
-
-/* The bytes of `path` that name its volume root: "C:\" (3), "\\server\share\"
- * or the same in \\?\ form; 0 when the path is not absolute. */
-static inline int btrcWinRootLength(const char* path) {
-    if (path == NULL) { return 0; }
-    size_t length = strlen(path);
-    size_t start = 0;
-    int unc = 0;
-    if (length >= 4 && path[0] == '\\' && path[1] == '\\' && path[2] == '?' && path[3] == '\\') {
-        start = 4;
-        if (length >= 8 && (path[4] == 'U' || path[4] == 'u') && (path[5] == 'N' || path[5] == 'n') && (path[6] == 'C' || path[6] == 'c') && path[7] == '\\') {
-            start = 8;
-            unc = 1;
-        }
-    } else if (length >= 2 && (path[0] == '\\' || path[0] == '/') && (path[1] == '\\' || path[1] == '/')) {
-        if (length >= 3 && (path[2] == '.' || path[2] == '?')) { return 0; }
-        start = 2;
-        unc = 1;
-    }
-    if (!unc) {
-        if (length < start + 3) { return 0; }
-        char drive = path[start];
-        int letter = (drive >= 'A' && drive <= 'Z') || (drive >= 'a' && drive <= 'z');
-        if (!letter || path[start + 1] != ':' || (path[start + 2] != '\\' && path[start + 2] != '/')) { return 0; }
-        return (int)(start + 3);
-    }
-    size_t index = start;
-    for (int part = 0; part < 2; part++) {
-        size_t begin = index;
-        while (index < length && path[index] != '\\' && path[index] != '/') { index++; }
-        if (index == begin) { return 0; }
-        if (index < length) { index++; }
-    }
-    if (index > (size_t)0x7fffffff) { return 0; }
-    return (int)index;
-}
-
-/* A single name a caller may create or open below a held directory: never
- * empty, "." or "..", a separator, a stream (":"), a control character, one
- * of <>"|?*, a trailing dot or space, or a reserved device name such as CON,
- * NUL or COM1 (with or without an extension). */
-static inline int btrcWinValidComponent(const char* name) {
-    if (name == NULL || name[0] == '\0') { return 0; }
-    size_t length = strlen(name);
-    if (length > 255 * 4) { return 0; }
-    if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) { return 0; }
-    for (size_t index = 0; index < length; index++) {
-        unsigned char value = (unsigned char)name[index];
-        if (value < 0x20 || value == 0x7f || strchr("<>:\"/\\|?*", (int)value) != NULL) { return 0; }
-    }
-    if (name[length - 1] == '.' || name[length - 1] == ' ') { return 0; }
-    static const char* const reserved[] = { "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9" };
-    size_t stem = 0;
-    while (stem < length && name[stem] != '.') { stem++; }
-    for (size_t entry = 0; entry < sizeof(reserved) / sizeof(reserved[0]); entry++) {
-        size_t size = strlen(reserved[entry]);
-        if (size != stem) { continue; }
-        int same = 1;
-        for (size_t index = 0; index < size; index++) {
-            char left = name[index];
-            if (left >= 'a' && left <= 'z') { left = (char)(left - 'a' + 'A'); }
-            if (left != reserved[entry][index]) {
-                same = 0;
-                break;
-            }
-        }
-        if (same) { return 0; }
-    }
-    wchar_t* wide = NULL;
-    if (btrcWinWide(name, &wide) != 0) { return 0; }
-    free(wide);
-    return 1;
-}
-
-/* Whether two names name one entry on Windows: an ordinal comparison that
- * ignores case, as NTFS and the object manager compare names. */
-static inline int btrcWinSameName(const char* left, const char* right) {
-    wchar_t* leftWide = NULL;
-    wchar_t* rightWide = NULL;
-    if (btrcWinWide(left, &leftWide) != 0) { return 0; }
-    if (btrcWinWide(right, &rightWide) != 0) {
-        free(leftWide);
-        return 0;
-    }
-    int same = CompareStringOrdinal(leftWide, -1, rightWide, -1, TRUE) == CSTR_EQUAL;
-    free(leftWide);
-    free(rightWide);
-    return same;
-}
+_Static_assert(WF_INVALID == BTRC_WIN_STATUS_INVALID && WF_WRONG_TYPE == BTRC_WIN_STATUS_WRONG_TYPE &&
+    WF_FUNCTION == ERROR_INVALID_FUNCTION && WF_END == ERROR_NO_MORE_FILES && WF_UNSUPPORTED == ERROR_NOT_SUPPORTED &&
+    WF_DENIED == ERROR_ACCESS_DENIED && WF_HANDLE == ERROR_INVALID_HANDLE && WF_MEMORY == ERROR_NOT_ENOUGH_MEMORY &&
+    WF_LENGTH == ERROR_BAD_LENGTH && WF_WRITE == ERROR_WRITE_FAULT && WF_PARAMETER == ERROR_INVALID_PARAMETER &&
+    WF_SMALL == ERROR_INSUFFICIENT_BUFFER && WF_NAME == ERROR_INVALID_NAME && WF_EXISTS == ERROR_ALREADY_EXISTS &&
+    WF_UNICODE == ERROR_NO_UNICODE_TRANSLATION && WF_REPARSE == ERROR_INVALID_REPARSE_DATA, "Win32 status ABI");
 
 typedef NTSTATUS(NTAPI* BtrcWinNtCreateFile)(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES, PIO_STATUS_BLOCK, PLARGE_INTEGER, ULONG, ULONG, ULONG, ULONG, PVOID, ULONG);
 typedef ULONG(NTAPI* BtrcWinRtlNtStatusToDosError)(NTSTATUS);
@@ -454,129 +323,15 @@ static inline int btrcWinOpenAt(void* parent, const char* name, int purpose, int
     return btrcWinOpenAtOptions(parent, name, &policy, handle, NULL);
 }
 
-/* The volume root directory of an absolute path, opened for listing and
- * relative opens; *consumed is the root's byte length in `path`. */
-static inline int btrcWinOpenRoot(const char* path, void** handle, int* consumed) {
-    *handle = NULL;
-    *consumed = 0;
-    int length = btrcWinRootLength(path);
-    if (length <= 0) { return BTRC_WIN_STATUS_INVALID; }
-    char* root = (char*)malloc((size_t)length + 1);
-    if (root == NULL) { return ERROR_NOT_ENOUGH_MEMORY; }
-    memcpy(root, path, (size_t)length);
-    root[length] = '\0';
-    int status = btrcWinOpenPath(root, BTRC_WIN_PURPOSE_PRIVATE_DIRECTORY, 0, NULL, handle);
-    if (status == ERROR_ACCESS_DENIED) {
-        /* A share root may refuse the add-entry rights; listing suffices to walk it. */
-        status = btrcWinOpenPath(root, BTRC_WIN_PURPOSE_LIST, 0, NULL, handle);
-    }
-    free(root);
-    if (status == 0) { *consumed = length; }
-    return status;
-}
-
-/* Held-directory enumeration with full file IDs, including ReFS's high half.
- * https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_id_extd_dir_info */
-typedef struct BtrcWinDirectoryCursor {
-    HANDLE directory;
-    unsigned char* buffer;
-    DWORD capacity;
-    DWORD offset;
-    int loaded;
-    int started;
-    int finished;
-} BtrcWinDirectoryCursor;
-
+/* The page starts directly after its cursor in one allocation. */
 #define BTRC_WIN_DIRECTORY_BUFFER 65536
+_Static_assert(sizeof(BtrcWinDirectoryCursor) % _Alignof(FILE_ID_EXTD_DIR_INFO) == 0,
+    "directory page alignment");
 
 static inline void* btrcWinDirectoryOpen(void* directory) {
-    if (directory == NULL || directory == INVALID_HANDLE_VALUE) { return NULL; }
-    BtrcWinDirectoryCursor* cursor = (BtrcWinDirectoryCursor*)calloc(1, sizeof(BtrcWinDirectoryCursor));
-    if (cursor == NULL) { return NULL; }
-    cursor->buffer = (unsigned char*)malloc(BTRC_WIN_DIRECTORY_BUFFER);
-    if (cursor->buffer == NULL) {
-        free(cursor);
-        return NULL;
-    }
-    cursor->directory = directory;
-    cursor->capacity = BTRC_WIN_DIRECTORY_BUFFER;
-    return cursor;
-}
-
-static inline void btrcWinDirectoryClose(void* cursor) {
-    BtrcWinDirectoryCursor* owned = (BtrcWinDirectoryCursor*)cursor;
-    if (owned == NULL) { return; }
-    free(owned->buffer);
-    free(owned);
-}
-
-static inline void btrcWinDirectoryRestart(void* cursor) {
-    BtrcWinDirectoryCursor* state = (BtrcWinDirectoryCursor*)cursor;
-    if (state == NULL) { return; }
-    state->offset = 0;
-    state->loaded = 0;
-    state->started = 0;
-    state->finished = 0;
-}
-
-/* The next entry's name, skipping "." and ".."; *name stays NULL at the end.
- * A requested ID is copied only with a complete name. The cursor never opens
- * an entry: callers reopen relative to the directory and compare identities. */
-static inline int btrcWinDirectoryNextIdentified(void* cursor, char** name, unsigned char* fileId) {
-    *name = NULL;
-    if (fileId != NULL) { memset(fileId, 0, 16); }
-    BtrcWinDirectoryCursor* state = (BtrcWinDirectoryCursor*)cursor;
-    if (state == NULL) { return ERROR_INVALID_HANDLE; }
-    for (;;) {
-        if (state->finished) { return 0; }
-        if (!state->loaded) {
-            FILE_INFO_BY_HANDLE_CLASS kind = state->started ? FileIdExtdDirectoryInfo : FileIdExtdDirectoryRestartInfo;
-            memset(state->buffer, 0, state->capacity);
-            if (!GetFileInformationByHandleEx(state->directory, kind, state->buffer, state->capacity)) {
-                DWORD error = GetLastError();
-                if (error == ERROR_NO_MORE_FILES) {
-                    state->finished = 1;
-                    return 0;
-                }
-                return (int)error;
-            }
-            state->started = 1;
-            state->loaded = 1;
-            state->offset = 0;
-        }
-        size_t header = offsetof(FILE_ID_EXTD_DIR_INFO, FileName);
-        if (state->offset > state->capacity || state->capacity - state->offset < header
-                || state->offset % _Alignof(FILE_ID_EXTD_DIR_INFO) != 0) { return ERROR_BAD_LENGTH; }
-        FILE_ID_EXTD_DIR_INFO* entry = (FILE_ID_EXTD_DIR_INFO*)(void*)(state->buffer + state->offset);
-        size_t remaining = state->capacity - state->offset;
-        if (entry->FileNameLength == 0 || entry->FileNameLength % sizeof(WCHAR) != 0
-                || entry->FileNameLength > remaining - header
-                || (entry->NextEntryOffset != 0 && (entry->NextEntryOffset < header + entry->FileNameLength
-                    || entry->NextEntryOffset > remaining - header
-                    || entry->NextEntryOffset % _Alignof(FILE_ID_EXTD_DIR_INFO) != 0))) { return ERROR_BAD_LENGTH; }
-        int units = (int)(entry->FileNameLength / sizeof(WCHAR));
-        for (int index = 0; index < units; index++) {
-            if (entry->FileName[index] == 0) { return ERROR_INVALID_NAME; }
-        }
-        int dot = (units == 1 && entry->FileName[0] == L'.')
-            || (units == 2 && entry->FileName[0] == L'.' && entry->FileName[1] == L'.');
-        if (!dot) {
-            int status = btrcWinNarrow(entry->FileName, units, name);
-            if (status != 0) { return status; }
-            if (fileId != NULL) { memcpy(fileId, entry->FileId.Identifier, 16); }
-        }
-        if (entry->NextEntryOffset == 0) {
-            state->loaded = 0;
-        } else {
-            state->offset += entry->NextEntryOffset;
-        }
-        if (dot) { continue; }
-        return 0;
-    }
-}
-
-static inline int btrcWinDirectoryNext(void* cursor, char** name) {
-    return btrcWinDirectoryNextIdentified(cursor, name, NULL);
+    if (directory == NULL || directory == INVALID_HANDLE_VALUE) return NULL;
+    return fsNewCursor(directory, BTRC_WIN_DIRECTORY_BUFFER, offsetof(FILE_ID_EXTD_DIR_INFO, FileName),
+        _Alignof(FILE_ID_EXTD_DIR_INFO) - 1);
 }
 
 /* Read up to `count` bytes at `offset`; *received is 0 at end of file. The
@@ -613,17 +368,6 @@ static inline int btrcWinWriteAt(void* handle, long long offset, const char* buf
     DWORD error = ok ? 0 : GetLastError();
     *transferred = (int)written;
     return (int)error;
-}
-
-static inline int btrcWinWriteAll(void* handle, const char* data, int count) {
-    int written = 0;
-    while (written < count) {
-        DWORD step = 0;
-        if (!WriteFile(handle, data + written, (DWORD)(count - written), &step, NULL)) { return (int)GetLastError(); }
-        if (step == 0) { return ERROR_WRITE_FAULT; }
-        written += (int)step;
-    }
-    return 0;
 }
 
 static inline int btrcWinFlush(void* handle) { return FlushFileBuffers(handle) ? 0 : (int)GetLastError(); }
@@ -667,56 +411,41 @@ static inline int btrcWinDeletePosix(void* handle, int ignoreReadOnly) {
     return (int)GetLastError();
 }
 
-static inline int btrcWinDelete(void* handle, int ignoreReadOnly) {
-    int error = btrcWinDeletePosix(handle, ignoreReadOnly);
-    if (error == 0) { return 0; }
-    if (error != ERROR_INVALID_PARAMETER && error != ERROR_NOT_SUPPORTED && error != ERROR_INVALID_FUNCTION) { return (int)error; }
-    /* A volume without the extended class (FAT, older redirectors). */
-    if (ignoreReadOnly) {
-        FILE_BASIC_INFO basic;
-        if (GetFileInformationByHandleEx(handle, FileBasicInfo, &basic, (DWORD)sizeof(basic)) && (basic.FileAttributes & FILE_ATTRIBUTE_READONLY) != 0) {
-            basic.FileAttributes &= ~(DWORD)FILE_ATTRIBUTE_READONLY;
-            if (basic.FileAttributes == 0) { basic.FileAttributes = FILE_ATTRIBUTE_NORMAL; }
-            if (!SetFileInformationByHandle(handle, FileBasicInfo, &basic, (DWORD)sizeof(basic))) { return (int)GetLastError(); }
-        }
+static inline int fsClearReadOnly(void* handle) {
+    FILE_BASIC_INFO basic;
+    if (GetFileInformationByHandleEx(handle, FileBasicInfo, &basic, (DWORD)sizeof(basic)) &&
+            (basic.FileAttributes & FILE_ATTRIBUTE_READONLY) != 0) {
+        basic.FileAttributes &= ~(DWORD)FILE_ATTRIBUTE_READONLY;
+        if (basic.FileAttributes == 0) basic.FileAttributes = FILE_ATTRIBUTE_NORMAL;
+        if (!SetFileInformationByHandle(handle, FileBasicInfo, &basic, (DWORD)sizeof(basic))) return (int)GetLastError();
     }
-    FILE_DISPOSITION_INFO disposition;
-    disposition.DeleteFile = TRUE;
-    if (SetFileInformationByHandle(handle, FileDispositionInfo, &disposition, (DWORD)sizeof(disposition))) { return 0; }
-    return (int)GetLastError();
+    return 0;
 }
 
-/* Rename the object a handle holds (opened with DELETE) to `name` inside the
- * held directory `directory`, replacing an existing entry when `replace`
- * is set. The rename names no path: it is relative to the directory handle,
- * atomic, and with POSIX semantics replaces a target others hold open. */
+static inline int fsLegacyDelete(void* handle) {
+    FILE_DISPOSITION_INFO disposition;
+    disposition.DeleteFile = TRUE;
+    return SetFileInformationByHandle(handle, FileDispositionInfo, &disposition, (DWORD)sizeof(disposition))
+        ? 0 : (int)GetLastError();
+}
+
 static inline int btrcWinRenameAt(void* handle, void* directory, const char* name, int replace) {
-    if (!btrcWinValidComponent(name)) { return BTRC_WIN_STATUS_INVALID; }
-    wchar_t* wide = NULL;
-    int status = btrcWinWide(name, &wide);
-    if (status != 0) { return status; }
-    size_t bytes = wcslen(wide) * sizeof(wchar_t);
-    size_t size = offsetof(FILE_RENAME_INFO, FileName) + bytes + sizeof(wchar_t);
-    FILE_RENAME_INFO* info = (FILE_RENAME_INFO*)calloc(1, size);
-    if (info == NULL) {
-        free(wide);
-        return ERROR_NOT_ENOUGH_MEMORY;
-    }
+    return fsRenameAt(handle, directory, name, replace, offsetof(FILE_RENAME_INFO, FileName));
+}
+
+static inline int fsRenameNative(void* handle, void* directory, void* record, unsigned int bytes,
+        unsigned int size, bool replace) {
+    FILE_RENAME_INFO* info = record;
     info->Flags = FILE_RENAME_FLAG_POSIX_SEMANTICS | (replace ? FILE_RENAME_FLAG_REPLACE_IF_EXISTS : 0);
     info->RootDirectory = directory;
-    info->FileNameLength = (DWORD)bytes;
-    memcpy(info->FileName, wide, bytes);
-    free(wide);
+    info->FileNameLength = bytes;
     /* SetFileInformationByHandle refuses a name relative to RootDirectory
      * (ERROR_INVALID_PARAMETER on windows-latest and windows-11-arm), so the
      * rename goes to NtSetInformationFile, which resolves it against the held
      * directory. FILE_RENAME_INFO has FILE_RENAME_INFORMATION's layout, and
      * its leading union is FILE_RENAME_INFORMATION_EX's Flags. */
     BtrcWinNtSetInformationFile set = (BtrcWinNtSetInformationFile)btrcWinNtdll("NtSetInformationFile");
-    if (set == NULL) {
-        free(info);
-        return BTRC_WIN_STATUS_UNSUPPORTED;
-    }
+    if (set == NULL) return BTRC_WIN_STATUS_UNSUPPORTED;
     IO_STATUS_BLOCK io;
     memset(&io, 0, sizeof(io));
     NTSTATUS result = set(handle, &io, info, (ULONG)size, (FILE_INFORMATION_CLASS)BTRC_WIN_FILE_RENAME_INFORMATION_EX);
@@ -727,7 +456,6 @@ static inline int btrcWinRenameAt(void* handle, void* directory, const char* nam
         memset(&io, 0, sizeof(io));
         result = set(handle, &io, info, (ULONG)size, FileRenameInformation);
     }
-    free(info);
     return NT_SUCCESS(result) ? 0 : btrcWinNtError(result);
 }
 
@@ -747,244 +475,17 @@ static inline int btrcWinUnlock(void* handle) {
     return UnlockFileEx(handle, 0, MAXDWORD, MAXDWORD, &range) ? 0 : (int)GetLastError();
 }
 
-/* The final path of an open object in Win32 form, without the \\?\ prefix
- * (\\?\UNC\server becomes \\server). */
-static inline int btrcWinFinalPath(void* handle, char** path) {
-    *path = NULL;
-    DWORD capacity = 512;
-    wchar_t* buffer = NULL;
-    for (;;) {
-        wchar_t* grown = (wchar_t*)realloc(buffer, (size_t)capacity * sizeof(wchar_t));
-        if (grown == NULL) {
-            free(buffer);
-            return ERROR_NOT_ENOUGH_MEMORY;
-        }
-        buffer = grown;
-        DWORD length = GetFinalPathNameByHandleW(handle, buffer, capacity, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
-        if (length == 0) {
-            DWORD error = GetLastError();
-            free(buffer);
-            return (int)error;
-        }
-        if (length < capacity) { break; }
-        capacity = length + 1;
-    }
-    wchar_t* start = buffer;
-    size_t length = wcslen(buffer);
-    if (length >= 8 && wcsncmp(buffer, L"\\\\?\\UNC\\", 8) == 0) {
-        start = buffer + 6;
-        start[0] = L'\\';
-    } else if (length >= 6 && wcsncmp(buffer, L"\\\\?\\", 4) == 0 && buffer[5] == L':') {
-        start = buffer + 4;
-    }
-    int status = btrcWinNarrow(start, -1, path);
-    free(buffer);
-    return status;
-}
-
-/* The user's temporary directory (TMP, TEMP or the profile's), with 8.3
- * short names expanded and no trailing separator. */
 static inline int btrcWinTemporaryRoot(char** path) {
     *path = NULL;
     wchar_t buffer[MAX_PATH + 2];
     DWORD length = GetTempPathW(MAX_PATH + 1, buffer);
-    if (length == 0 || length > MAX_PATH + 1) { return length == 0 ? (int)GetLastError() : ERROR_FILENAME_EXCED_RANGE; }
-    DWORD needed = GetLongPathNameW(buffer, NULL, 0);
-    wchar_t* expanded = NULL;
-    if (needed != 0) {
-        expanded = (wchar_t*)malloc((size_t)needed * sizeof(wchar_t));
-        if (expanded != NULL && GetLongPathNameW(buffer, expanded, needed) == 0) {
-            free(expanded);
-            expanded = NULL;
-        }
-    }
-    wchar_t* chosen = expanded != NULL ? expanded : buffer;
-    size_t size = wcslen(chosen);
-    while (size > 3 && btrcWinSeparator(chosen[size - 1])) { chosen[--size] = L'\0'; }
-    int status = btrcWinNarrow(chosen, -1, path);
-    free(expanded);
-    return status;
+    if (length == 0) return (int)GetLastError();
+    if (length > MAX_PATH + 1) return ERROR_FILENAME_EXCED_RANGE;
+    return fsTemporaryRoot(buffer, path);
 }
 
-/* A new private directory named `template` with its trailing XXXXXX replaced,
- * as mkdtemp makes one; *path is its canonical final path. */
-static inline int btrcWinReserveTemporaryDirectory(const char* template, char** path) {
-    *path = NULL;
-    size_t length = template == NULL ? 0 : strlen(template);
-    if (length < 6 || strcmp(template + length - 6, "XXXXXX") != 0) { return BTRC_WIN_STATUS_INVALID; }
-    const char* leaf = template;
-    for (size_t index = 0; index < length; index++) {
-        if (template[index] == '/' || template[index] == '\\') { leaf = template + index + 1; }
-    }
-    if (!btrcWinValidComponent(leaf)) { return BTRC_WIN_STATUS_INVALID; }
-    void* descriptor = NULL;
-    int status = btrcWinPrivateDescriptor(1, &descriptor);
-    if (status != 0) { return status; }
-    char* candidate = (char*)malloc(length + 1);
-    if (candidate == NULL) {
-        free(descriptor);
-        return ERROR_NOT_ENOUGH_MEMORY;
-    }
-    static const char alphabet[] = "abcdefghijklmnopqrstuvwxyz0123456789";
-    LARGE_INTEGER counter;
-    QueryPerformanceCounter(&counter);
-    unsigned long long seed = (unsigned long long)counter.QuadPart ^ ((unsigned long long)GetCurrentProcessId() << 32) ^ (unsigned long long)(uintptr_t)candidate;
-    status = ERROR_ALREADY_EXISTS;
-    for (int attempt = 0; attempt < 128 && status == ERROR_ALREADY_EXISTS; attempt++) {
-        memcpy(candidate, template, length + 1);
-        for (size_t index = length - 6; index < length; index++) {
-            seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
-            candidate[index] = alphabet[(seed >> 33) % (sizeof(alphabet) - 1)];
-        }
-        wchar_t* wide = NULL;
-        status = btrcWinLongPath(candidate, &wide);
-        if (status != 0) { break; }
-        SECURITY_ATTRIBUTES attributes;
-        attributes.nLength = (DWORD)sizeof(attributes);
-        attributes.lpSecurityDescriptor = descriptor;
-        attributes.bInheritHandle = FALSE;
-        status = CreateDirectoryW(wide, &attributes) ? 0 : (int)GetLastError();
-        free(wide);
-    }
-    free(descriptor);
-    if (status != 0) {
-        free(candidate);
-        return status;
-    }
-    void* opened = NULL;
-    status = btrcWinOpenPath(candidate, BTRC_WIN_PURPOSE_INSPECT, 0, NULL, &opened);
-    if (status == 0) {
-        status = btrcWinFinalPath(opened, path);
-        CloseHandle(opened);
-    }
-    if (status != 0) {
-        wchar_t* wide = NULL;
-        if (btrcWinLongPath(candidate, &wide) == 0) {
-            RemoveDirectoryW(wide);
-            free(wide);
-        }
-    }
-    free(candidate);
-    return status;
-}
-
-/* A symbolic link at `link` whose text is `target`, as POSIX symlink stores
- * it. Windows records whether a link names a directory, so a target that
- * resolves (beside the link, when relative) to a directory makes a directory
- * link. Separators in the target are stored as backslashes, which Windows
- * requires to resolve a relative target. */
-static inline int btrcWinCreateSymlink(const char* target, const char* link) {
-    wchar_t* text = NULL;
-    int status = btrcWinWide(target, &text);
-    if (status != 0) { return status; }
-    if (text[0] == L'\0') {
-        free(text);
-        return BTRC_WIN_STATUS_INVALID;
-    }
-    for (wchar_t* cursor = text; *cursor != L'\0'; cursor++) {
-        if (*cursor == L'/') { *cursor = L'\\'; }
-    }
-    wchar_t* name = NULL;
-    status = btrcWinLongPath(link, &name);
-    if (status != 0) {
-        free(text);
-        return status;
-    }
-    /* Resolve the target beside the link to learn whether it is a directory. */
-    int absolute = (btrcWinDriveLetter(text[0]) && text[1] == L':' && btrcWinSeparator(text[2])) || (btrcWinSeparator(text[0]) && btrcWinSeparator(text[1]));
-    DWORD attributes = INVALID_FILE_ATTRIBUTES;
-    if (absolute || btrcWinSeparator(text[0])) {
-        attributes = GetFileAttributesW(text);
-    } else {
-        size_t nameLength = wcslen(name);
-        size_t parent = nameLength;
-        while (parent > 0 && !btrcWinSeparator(name[parent - 1])) { parent--; }
-        size_t textLength = wcslen(text);
-        wchar_t* resolved = (wchar_t*)malloc((parent + textLength + 1) * sizeof(wchar_t));
-        if (resolved != NULL) {
-            memcpy(resolved, name, parent * sizeof(wchar_t));
-            memcpy(resolved + parent, text, (textLength + 1) * sizeof(wchar_t));
-            attributes = GetFileAttributesW(resolved);
-            free(resolved);
-        }
-    }
-    DWORD flags = SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE;
-    if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) { flags |= SYMBOLIC_LINK_FLAG_DIRECTORY; }
-    BOOLEAN created = CreateSymbolicLinkW(name, text, flags);
-    DWORD error = created ? 0 : GetLastError();
-    if (!created && error == ERROR_INVALID_PARAMETER) {
-        /* Before Windows 10 1703 the unprivileged flag is unknown. */
-        created = CreateSymbolicLinkW(name, text, flags & ~(DWORD)SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE);
-        error = created ? 0 : GetLastError();
-    }
-    free(name);
-    free(text);
-    return (int)error;
-}
-
-/* The text a symbolic link or junction stores (its print name, else its
- * substitute name without the \??\ prefix). */
 static inline int btrcWinReadLink(const char* path, char** target) {
-    *target = NULL;
-    void* handle = NULL;
-    int status = btrcWinOpenPath(path, BTRC_WIN_PURPOSE_INSPECT, 0, NULL, &handle);
-    if (status != 0) { return status; }
-    unsigned char* buffer = (unsigned char*)malloc(MAXIMUM_REPARSE_DATA_BUFFER_SIZE);
-    if (buffer == NULL) {
-        CloseHandle(handle);
-        return ERROR_NOT_ENOUGH_MEMORY;
-    }
-    DWORD returned = 0;
-    BOOL read = DeviceIoControl(handle, FSCTL_GET_REPARSE_POINT, NULL, 0, buffer, MAXIMUM_REPARSE_DATA_BUFFER_SIZE, &returned, NULL);
-    DWORD error = read ? 0 : GetLastError();
-    CloseHandle(handle);
-    if (!read) {
-        free(buffer);
-        return (int)error;
-    }
-    /* The four USHORT name offsets and lengths follow the tag and data length;
-     * the BTRC_WIN_REPARSE_* offsets name where each kind's names start. */
-    ULONG tag = 0;
-    USHORT offsets[4] = { 0, 0, 0, 0 };
-    memcpy(&tag, buffer, sizeof(tag));
-    memcpy(offsets, buffer + BTRC_WIN_REPARSE_NAME_FIELDS, sizeof(offsets));
-    size_t names = 0;
-    if (tag == IO_REPARSE_TAG_SYMLINK) {
-        names = BTRC_WIN_REPARSE_SYMLINK_PATH;
-    } else if (tag == IO_REPARSE_TAG_MOUNT_POINT) {
-        names = BTRC_WIN_REPARSE_MOUNT_POINT_PATH;
-    } else {
-        free(buffer);
-        return BTRC_WIN_STATUS_WRONG_TYPE;
-    }
-    USHORT offset = offsets[2];
-    USHORT length = offsets[3];
-    int substitute = length == 0;
-    if (substitute) {
-        offset = offsets[0];
-        length = offsets[1];
-    }
-    if (names + (size_t)offset + (size_t)length > (size_t)returned || length % sizeof(WCHAR) != 0) {
-        free(buffer);
-        return ERROR_INVALID_REPARSE_DATA;
-    }
-    int units = (int)(length / sizeof(WCHAR));
-    WCHAR* text = (WCHAR*)malloc(((size_t)units + 1) * sizeof(WCHAR));
-    if (text == NULL) {
-        free(buffer);
-        return ERROR_NOT_ENOUGH_MEMORY;
-    }
-    memcpy(text, buffer + names + offset, length);
-    text[units] = L'\0';
-    free(buffer);
-    WCHAR* start = text;
-    if (substitute && units >= 4 && text[0] == L'\\' && text[1] == L'?' && text[2] == L'?' && text[3] == L'\\') {
-        start += 4;
-        units -= 4;
-    }
-    status = btrcWinNarrow(start, units, target);
-    free(text);
-    return status;
+    return fsReadTarget(path, target, MAXIMUM_REPARSE_DATA_BUFFER_SIZE, BTRC_WIN_REPARSE_NAME_FIELDS);
 }
 
 /* The known folders ApplicationDirectories resolves. */
@@ -1028,16 +529,8 @@ static inline int btrcWinKnownFolder(int which, char** path) {
 static inline char* btrcWinMessage(int code) {
     wchar_t* text = NULL;
     DWORD length = FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, (DWORD)code, 0, (LPWSTR)(void*)&text, 0, NULL);
-    char* message = NULL;
-    if (length != 0 && text != NULL) {
-        while (length > 0 && (text[length - 1] == L'\r' || text[length - 1] == L'\n' || text[length - 1] == L' ' || text[length - 1] == L'.')) { length--; }
-        if (btrcWinNarrow(text, (int)length, &message) != 0) { message = NULL; }
-    }
-    if (text != NULL) { LocalFree(text); }
-    if (message == NULL) {
-        message = (char*)malloc(32);
-        if (message != NULL) { snprintf(message, 32, "Windows error %d", code); }
-    }
+    char* message = fsMessage(code, text, length);
+    if (text != NULL) LocalFree(text);
     return message;
 }
 

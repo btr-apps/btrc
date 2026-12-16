@@ -1,0 +1,324 @@
+@noThrow void* announcementQueue();
+@noThrow void accessibleValue(char* target, size_t size, double value);
+@noThrow void free(void* address);
+@noThrow char* strdup(const char* text);
+@noThrow bool btrcShimAccessibleTakes(const struct BtrcShimAccessible* node, int action);
+@noThrow struct BtrcShimWindow* btrcWaylandPlatformWindows();
+@noThrow unsigned int btrcShimWindowId(struct BtrcShimWindow* window);
+@noThrow struct BtrcShimAccessibleView* btrcShimAccessibleViews(struct BtrcShimWindow* window);
+@noThrow bool btrcShimAccessibilityRequest(struct BtrcShimWindow* window, unsigned int view, long long key, int action);
+@noThrow void btrcWaylandAccessibilityChanged();
+@noThrow bool btrcWaylandQueueEvent(struct BtrcWaylandDisplay* display, struct BtrcShimEvent event);
+@noThrow void btrcShimAccessibleCopy(char* target, size_t size, const char* text);
+@noThrow struct BtrcShimAccessible* btrcShimAccessibleHit(struct BtrcShimAccessibleView* view, double x, double y);
+@noThrow bool btrcWaylandDeliverKey(struct BtrcWaylandWindow* window, uint32_t code);
+
+/* AtspiRole numbers for AccessibleRole. */
+@noThrow
+unsigned int atspiRole(int role) {
+	if (role == BTRC_SHIM_ACCESSIBLE_GROUP) { return 39U; }
+	if (role == BTRC_SHIM_ACCESSIBLE_BUTTON) { return 43U; }
+	if (role == BTRC_SHIM_ACCESSIBLE_CHECKBOX) { return 7U; }
+	if (role == BTRC_SHIM_ACCESSIBLE_RADIO) { return 44U; }
+	if (role == BTRC_SHIM_ACCESSIBLE_SWITCH) { return 130U; }
+	if (role == BTRC_SHIM_ACCESSIBLE_SLIDER) { return 51U; }
+	if (role == BTRC_SHIM_ACCESSIBLE_TEXT_FIELD) { return 79U; }
+	if (role == BTRC_SHIM_ACCESSIBLE_LINK) { return 88U; }
+	if (role == BTRC_SHIM_ACCESSIBLE_IMAGE) { return 27U; }
+	if (role == BTRC_SHIM_ACCESSIBLE_LIST) { return 31U; }
+	if (role == BTRC_SHIM_ACCESSIBLE_LIST_ITEM) { return 32U; }
+	if (role == BTRC_SHIM_ACCESSIBLE_HEADING) { return 83U; }
+	if (role == BTRC_SHIM_ACCESSIBLE_TAB) { return 37U; }
+	if (role == BTRC_SHIM_ACCESSIBLE_TAB_LIST) { return 38U; }
+	if (role == BTRC_SHIM_ACCESSIBLE_MENU_ITEM) { return 35U; }
+	if (role == BTRC_SHIM_ACCESSIBLE_SCROLL_AREA) { return 49U; }
+	if (role == BTRC_SHIM_ACCESSIBLE_PROGRESS) { return 42U; }
+	if (role == BTRC_SHIM_ACCESSIBLE_DIALOG) { return 16U; }
+	return 29U;
+}
+
+@noThrow
+const char* btrcWaylandAccessibleRoleName(unsigned int role) {
+	if (role == 39U) { return "panel"; }
+	if (role == 43U) { return "push button"; }
+	if (role == 7U) { return "check box"; }
+	if (role == 44U) { return "radio button"; }
+	if (role == 130U) { return "switch"; }
+	if (role == 51U) { return "slider"; }
+	if (role == 79U) { return "entry"; }
+	if (role == 88U) { return "link"; }
+	if (role == 27U) { return "image"; }
+	if (role == 31U) { return "list"; }
+	if (role == 32U) { return "list item"; }
+	if (role == 83U) { return "heading"; }
+	if (role == 37U) { return "page tab"; }
+	if (role == 38U) { return "page tab list"; }
+	if (role == 35U) { return "menu item"; }
+	if (role == 49U) { return "scroll pane"; }
+	if (role == 42U) { return "progress bar"; }
+	if (role == 16U) { return "dialog"; }
+	return "label";
+}
+
+@noThrow
+bool interactive(int role) {
+	return role == BTRC_SHIM_ACCESSIBLE_BUTTON || role == BTRC_SHIM_ACCESSIBLE_CHECKBOX || role == BTRC_SHIM_ACCESSIBLE_RADIO ||
+		role == BTRC_SHIM_ACCESSIBLE_SWITCH || role == BTRC_SHIM_ACCESSIBLE_SLIDER || role == BTRC_SHIM_ACCESSIBLE_TEXT_FIELD ||
+		role == BTRC_SHIM_ACCESSIBLE_LINK || role == BTRC_SHIM_ACCESSIBLE_LIST_ITEM || role == BTRC_SHIM_ACCESSIBLE_TAB ||
+		role == BTRC_SHIM_ACCESSIBLE_MENU_ITEM;
+}
+
+/* AtspiStateType bits, low word and high word. */
+@noThrow
+void atspiStates(const struct BtrcShimAccessible* node, unsigned int* low, unsigned int* high) {
+	bool enabled = (node->state & BTRC_SHIM_ACCESSIBLE_DISABLED) == 0;
+	unsigned int state = (1u << 25) | (1u << 30); /* showing, visible */
+	unsigned int upper = 0;
+	if (enabled) { state |= (1u << 8) | (1u << 24); } /* enabled, sensitive */
+	if (enabled && interactive(node->role)) { state |= 1u << 11; } /* focusable */
+	if (node->state & BTRC_SHIM_ACCESSIBLE_FOCUSED) { state |= 1u << 12; }
+	if (node->state & BTRC_SHIM_ACCESSIBLE_SELECTED) { state |= (1u << 23) | (1u << 22); }
+	if (node->state & BTRC_SHIM_ACCESSIBLE_CHECKED) {
+		state |= 1u << 4;
+		if (node->role == BTRC_SHIM_ACCESSIBLE_BUTTON || node->role == BTRC_SHIM_ACCESSIBLE_SWITCH) { state |= 1u << 20; }
+	}
+	if (node->state & BTRC_SHIM_ACCESSIBLE_MIXED) { upper |= 1u; } /* indeterminate */
+	if (node->state & BTRC_SHIM_ACCESSIBLE_EXPANDED) { state |= (1u << 10) | (1u << 9); }
+	if (node->state & BTRC_SHIM_ACCESSIBLE_COLLAPSED) { state |= (1u << 5) | (1u << 9); }
+	if (node->role == BTRC_SHIM_ACCESSIBLE_CHECKBOX || node->role == BTRC_SHIM_ACCESSIBLE_RADIO || node->role == BTRC_SHIM_ACCESSIBLE_SWITCH) { upper |= 1u << (41 - 32); } /* checkable */
+	if (node->role == BTRC_SHIM_ACCESSIBLE_SLIDER || node->role == BTRC_SHIM_ACCESSIBLE_PROGRESS) { state |= 1u << 14; } /* horizontal */
+	if (node->role == BTRC_SHIM_ACCESSIBLE_PROGRESS) { upper |= 1u << (43 - 32); } /* read only */
+	if (node->role == BTRC_SHIM_ACCESSIBLE_TEXT_FIELD) { state |= 1u << 26; if (enabled) { state |= 1u << 7; } } /* single line, editable */
+	if (node->role == BTRC_SHIM_ACCESSIBLE_DIALOG) { state |= 1u << 16; } /* modal */
+	*low = state;
+	*high = upper;
+}
+
+@noThrow
+int actionsOf(const struct BtrcShimAccessible* node) {
+	int bits = 0;
+	for (int action = BTRC_SHIM_ACCESSIBLE_ACTION_PRESS; action <= BTRC_SHIM_ACCESSIBLE_ACTION_CANCEL; action++) {
+		if (action != BTRC_SHIM_ACCESSIBLE_ACTION_FOCUS && btrcShimAccessibleTakes(node, action)) { bits |= 1 << action; }
+	}
+	return bits;
+}
+
+@noThrow
+struct BtrcShimWindow* windowWithId(unsigned int window) {
+	for (struct BtrcShimWindow* w = btrcWaylandPlatformWindows(); w; w = w->next) {
+		if (btrcShimWindowId(w) == window && w->native->visible) { return w; }
+	}
+	return null;
+}
+
+@noThrow
+void project(unsigned int window, struct BtrcShimAccessibleView* view, int index, struct BtrcWaylandDrawn* out) {
+	const struct BtrcShimAccessible* node = &view->nodes[index];
+	bool plain = node->role == BTRC_SHIM_ACCESSIBLE_TEXT || node->role == BTRC_SHIM_ACCESSIBLE_HEADING || node->role == BTRC_SHIM_ACCESSIBLE_LINK;
+	out->window = window;
+	out->view = view->view;
+	out->key = node->key;
+	out->parent = node->parent;
+	out->role = atspiRole(node->role);
+	out->kind = node->role;
+	atspiStates(node, &out->state, &out->stateHigh);
+	out->minimum = node->minimum;
+	out->maximum = node->maximum;
+	out->current = node->current;
+	out->name = node->label;
+	out->description = node->hint;
+	out->value = node->value;
+	out->text = null;
+	if (node->role == BTRC_SHIM_ACCESSIBLE_TEXT_FIELD) { out->text = node->value; }
+	if (plain) { out->text = *node->value != 0 ? node->value : node->label; }
+	out->x = (int)node->x;
+	out->y = (int)node->y;
+	out->width = (int)node->width;
+	out->height = (int)node->height;
+	out->actions = actionsOf(node);
+}
+
+@noThrow
+bool btrcWaylandDrawnChild(unsigned int window, int index, struct BtrcWaylandDrawn* out) {
+	struct BtrcShimWindow* w = windowWithId(window);
+	if (!w || index < 0 || !out) { return false; }
+	for (struct BtrcShimAccessibleView* view = btrcShimAccessibleViews(w); view; view = view->next) {
+		if (view->window != w) { continue; }
+		if (index >= view->count) { index -= view->count; continue; }
+		project(window, view, index, out);
+		return true;
+	}
+	return false;
+}
+
+@noThrow
+bool btrcWaylandDrawnAction(unsigned int window, unsigned int view, long long key, int action) {
+	struct BtrcShimWindow* w = windowWithId(window);
+	return w != null && btrcShimAccessibilityRequest(w, view, key, action);
+}
+
+/* The returned text stays live until the service asks for the next one. */
+struct Announcement {
+	char* text;
+	bool assertive;
+	unsigned int window;
+};
+
+struct AnnouncementQueue {
+	struct Announcement entries[16];
+	int head;
+	int count;
+	char* previous;
+};
+
+@noThrow
+bool btrcWaylandDrawnAnnouncement(struct BtrcWaylandAnnouncement* out) {
+	struct AnnouncementQueue* queue = (struct AnnouncementQueue*)announcementQueue();
+	free(queue->previous);
+	queue->previous = null;
+	if (!queue->count || !out) { return false; }
+	struct Announcement* next = &queue->entries[queue->head];
+	queue->previous = next->text;
+	out->window = next->window;
+	out->text = next->text;
+	out->assertive = next->assertive;
+	queue->head = (queue->head + 1) & 15;
+	--queue->count;
+	return true;
+}
+
+@noThrow
+void btrcShimAccessibilityPublished(struct BtrcShimWindow* window, struct BtrcShimAccessibleView* view, bool removed) {
+	(void)window;
+	(void)view;
+	(void)removed;
+	btrcWaylandAccessibilityChanged();
+}
+
+@noThrow
+void btrcShimAccessibilitySpeak(struct BtrcShimWindow* window, const char* text, bool assertive) {
+	char* copy = strdup(text);
+	if (!copy) { return; }
+	struct AnnouncementQueue* queue = (struct AnnouncementQueue*)announcementQueue();
+	if (queue->count == 16) {
+		free(queue->entries[queue->head].text);
+		queue->head = (queue->head + 1) & 15;
+		--queue->count;
+	}
+	struct Announcement* next = &queue->entries[(queue->head + queue->count) & 15];
+	next->text = copy;
+	next->assertive = assertive;
+	next->window = btrcShimWindowId(window);
+	++queue->count;
+	btrcWaylandAccessibilityChanged();
+}
+
+@noThrow
+bool btrcShimAccessibilityPushAction(struct BtrcShimWindow* window, unsigned int view, long long key, int action) {
+	unsigned long long bits = (unsigned long long)key;
+	struct BtrcShimEvent event = {};
+	event.type = BTRC_SHIM_EVENT_ACCESSIBILITY_ACTION;
+	event.window = btrcShimWindowId(window);
+	event.control = view;
+	event.data1 = (int)(unsigned int)bits;
+	event.data2 = (int)(unsigned int)(bits >> 32);
+	event.button = (unsigned int)action;
+	return btrcWaylandQueueEvent(window->native->display, event);
+}
+
+@noThrow
+const char* btrcShimAccessibilityPlatformName() { return "AT-SPI2"; }
+
+@noThrow
+int btrcShimAccessibilityPlatformCount(struct BtrcShimWindow* window, struct BtrcShimAccessibleView* view) {
+	(void)window;
+	return view->count;
+}
+
+/* What the accessibility service publishes for the element: the AT-SPI role
+ * name, the name, the Value or Text, the states and the Component extents. */
+@noThrow
+bool btrcShimAccessibilityPlatformRead(struct BtrcShimWindow* window, struct BtrcShimAccessibleView* view, int index, struct BtrcShimExposed* out) {
+	if (index < 0 || index >= view->count) { return false; }
+	struct BtrcWaylandDrawn drawn;
+	if (view->window != window || !window->native->visible) { return false; }
+	project(btrcShimWindowId(window), view, index, &drawn);
+	btrcShimAccessibleCopy(out->role, sizeof(out->role), btrcWaylandAccessibleRoleName(drawn.role));
+	btrcShimAccessibleCopy(out->label, sizeof(out->label), drawn.name);
+	if (drawn.kind == BTRC_SHIM_ACCESSIBLE_SLIDER || drawn.kind == BTRC_SHIM_ACCESSIBLE_PROGRESS) {
+		accessibleValue(out->value, sizeof(out->value), drawn.current);
+	} else if (*drawn.value == 0 && (drawn.stateHigh & (1u << (41 - 32))) != 0) {
+		out->value[0] = (char)((drawn.state & (1u << 4)) != 0 ? 49 : 48);
+		out->value[1] = 0;
+	} else {
+		btrcShimAccessibleCopy(out->value, sizeof(out->value), drawn.value);
+	}
+	out->depth = view->nodes[index].depth;
+	out->enabled = (drawn.state & (1u << 8)) != 0;
+	out->focused = (drawn.state & (1u << 12)) != 0;
+	out->x = drawn.x;
+	out->y = drawn.y;
+	out->width = drawn.width;
+	out->height = drawn.height;
+	return true;
+}
+
+@noThrow
+bool btrcShimAccessibilityPlatformPerform(struct BtrcShimWindow* window, struct BtrcShimAccessibleView* view, int index, int action) {
+	if (index < 0 || index >= view->count) { return false; }
+	return btrcWaylandDrawnAction(btrcShimWindowId(window), view->view, view->nodes[index].key, action);
+}
+
+@noThrow
+long long btrcShimAccessibilityPlatformKeyAt(struct BtrcShimWindow* window, struct BtrcShimAccessibleView* view, double x, double y) {
+	(void)window;
+	struct BtrcShimAccessible* hit = btrcShimAccessibleHit(view, x, y);
+	return hit ? hit->key : -1;
+}
+
+/* Text input. The deliver calls queue what the text-input-v3 client queues
+ * for a done event (TextInputPolicy.btrc) or what the seat's keymap gives a key. */
+@noThrow
+const char* btrcShimTextInputPlatformName() { return "text-input-v3"; }
+
+@noThrow
+bool queueText(struct BtrcShimWindow* window, unsigned int type, const char* text, int start, int length) {
+	if (!window || !window->native->textInput) { return false; }
+	struct BtrcShimEvent event = {};
+	event.type = type;
+	event.text = text;
+	event.data1 = start;
+	event.data2 = length;
+	event.window = btrcShimWindowId(window);
+	return btrcWaylandQueueEvent(window->native->display, event);
+}
+
+@noThrow
+bool btrcShimWindowDeliverText(struct BtrcShimWindow* window, const char* text) {
+	return queueText(window, BTRC_SHIM_EVENT_TEXT_INPUT, text, 0, 0);
+}
+
+@noThrow
+bool btrcShimWindowDeliverComposition(struct BtrcShimWindow* window, const char* text, int start, int length) {
+	return queueText(window, BTRC_SHIM_EVENT_TEXT_EDITING, text, start, length);
+}
+
+@noThrow
+bool btrcShimWindowDeliverCommand(struct BtrcShimWindow* window, const char* name) {
+	return queueText(window, BTRC_SHIM_EVENT_TEXT_COMMAND, name, 0, 0);
+}
+
+@noThrow
+bool btrcShimWindowDeliverKey(struct BtrcShimWindow* window, const char* characters, int keyCode) {
+	(void)characters;
+	return window != null && keyCode >= 0 && btrcWaylandDeliverKey(window->native, (uint32_t)keyCode);
+}
+
+@noThrow
+double btrcShimWindowTextInputCaret(struct BtrcShimWindow* window, int component) {
+	struct BtrcWaylandWindow* n = window->native;
+	if (component == 0) { return (double)n->textX; }
+	if (component == 1) { return (double)(n->textY + n->barHeight); }
+	if (component == 2) { return (double)n->textWidth; }
+	return (double)n->textHeight;
+}

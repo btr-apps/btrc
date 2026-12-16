@@ -456,6 +456,8 @@ class ControlFlowValidator {
 	private void prepareLambdaBody(Node expression, Map<string, Node> variables) {
 		Node body = expression.bodyNode;
 		if (body == null) { return; }
+		bool previousUnsafe = self.state.allowUnsafe;
+		self.state.allowUnsafe = false;
 		for parameter in expression.params() { self.prepareArrayBound(parameter.type, variables); }
 		LambdaValidationPlan plan = self.expressions.planLambda(expression, variables);
 		Node? previousReturn = self.state.returnType;
@@ -512,6 +514,7 @@ class ControlFlowValidator {
 		self.state.borrowerTargets = previousBorrowerTargets;
 		self.state.bindingOrders = previousBindingOrders;
 		self.state.initializingVar = previousInitializingVar;
+		self.state.allowUnsafe = previousUnsafe;
 	}
 
 	/* A bound is validated as an expression, so its lambdas are prepared
@@ -812,6 +815,7 @@ class ControlFlowValidator {
 			TypeValidator.fail("Type '" + self.types.formatType(iterableType) + "' does not satisfy the for-in protocol: instance " + methodName + "() must take " + Strings.fromInt(arity) + " argument(s)", site);
 		}
 		Node method = found;
+		self.state.useCallable(method, site, true);
 		return method;
 	}
 
@@ -1218,79 +1222,72 @@ class ControlFlowValidator {
 		if (expression.kind == NK_TERNARY_EXPR) {
 			return self.spanHasTemporaryManagedReceiver(expression.trueExpr, vars) || self.spanHasTemporaryManagedReceiver(expression.falseExpr, vars);
 		}
-		if (expression.kind == NK_CALL_EXPR && expression.callee != null && expression.callee.kind == NK_FIELD_ACCESS_EXPR && expression.callee.obj != null) {
-			if (expression.callee.obj.kind == NK_GENERIC_TYPE_REF && expression.callee.obj.type != null && expression.callee.obj.type.base == "Span" && (expression.callee.field == "reinterpret" || expression.callee.field == "tryReinterpret") && expression.args().length > 0) {
-				return self.spanHasTemporaryManagedReceiver(expression.args().get(0), vars);
-			}
-			Node? callType = self.types.resolveAliases(self.types.inferType(expression, vars));
-			if (callType != null && callType.base == "Span" && callType.pointerDepth == 0) {
-				Node receiver = expression.callee.obj;
-				Node? receiverType = self.types.resolveAliases(self.types.inferType(receiver, vars));
-				if (receiverType != null && receiverType.base == "Span") {
-					return self.spanHasTemporaryManagedReceiver(receiver, vars);
-				}
-				if ((receiver.kind == NK_CALL_EXPR || receiver.kind == NK_NEW_EXPR) && self.ownership.managedResultType(receiverType)) {
-					return true;
-				}
-				return self.storage.hasTemporaryManagedOwner(receiver, vars);
+		if (expression.kind == NK_CALL_EXPR && expression.callee != null) {
+			SpanBorrowInputs inputs = self.types.spanInputs(expression, vars);
+			for source in inputs.sources {
+				if ((source.kind == NK_CALL_EXPR || source.kind == NK_NEW_EXPR) && self.ownership.managedResultType(self.types.resolveAliases(self.types.inferType(source, vars)))) { return true; }
+				if (self.storage.hasTemporaryManagedOwner(source, vars) || self.spanHasTemporaryManagedReceiver(source, vars)) { return true; }
 			}
 		}
 		return false;
 	}
 
+	/* A local alias of an existing owner is safe only while both the alias
+	 * and its source remain stable. A new owner would die at method exit. */
+	private bool stableOwnerAlias(string name) {
+		Node? callable = self.state.callable;
+		if (callable == null || callable.bodyNode == null) { return false; }
+		Vector<Node> pending = [callable.bodyNode];
+		Vector<string> changed = [];
+		string source = "";
+		while (pending.length > 0) {
+			Node node = pending.pop();
+			if (node.kind == NK_VAR_DECL_STMT && node.name == name) {
+				if (!source.isEmpty()) { return false; }
+				source = TypeValidator.accessPath(node.initializer);
+				int dot = source.indexOf(".");
+				string root = dot < 0 ? source : source.substring(0, dot);
+				if (!source.startsWith("self.") && !self.types.spanParameter(root)) { return false; }
+			}
+			if (node.kind == NK_VAR_DECL_STMT && node.name != name) { changed.push(node.name); }
+			Node? target = null;
+			if (node.kind == NK_CALL_EXPR && node.callee != null) {
+				Node callee = node.callee;
+				if (callee.kind == NK_FIELD_ACCESS_EXPR && (callee.field == "free" || callee.field == "close")) { target = callee.obj; }
+				if (callee.kind == NK_IDENTIFIER && callee.name == "free" && node.args().length == 1) { target = node.args().get(0); }
+			}
+			if (node.kind == NK_ASSIGN_EXPR) { target = node.target; }
+			if (node.kind == NK_UNARY_EXPR && (node.op == "&" || node.op == "++" || node.op == "--")) { target = node.operand; }
+			if (node.kind == NK_DELETE_STMT || node.kind == NK_RELEASE_STMT) { target = node.expr; }
+			if (target != null) {
+				while (target != null && target.kind == NK_CAST_EXPR) { target = target.expr; }
+				string path = TypeValidator.accessPath(target);
+				if (path == name) { return false; }
+				if (!path.isEmpty()) { changed.push(path); }
+			}
+			AstStructure.children(node, pending);
+		}
+		for path in changed {
+			if (source == path || source.startsWith(path + ".")) { return false; }
+		}
+		return !source.isEmpty();
+	}
+
 	private bool spanBorrowsLocalStack(Node? expression, Map<string, Node> vars) {
 		if (expression == null) { return false; }
-		if (expression.kind == NK_CAST_EXPR) {
-			return self.spanBorrowsLocalStack(expression.expr, vars);
-		}
-		if (expression.kind == NK_TERNARY_EXPR) {
-			return self.spanBorrowsLocalStack(expression.trueExpr, vars) || self.spanBorrowsLocalStack(expression.falseExpr, vars);
-		}
-		if (expression.kind == NK_UNARY_EXPR && expression.op == "&") {
-			Node? operand = expression.operand;
-			while (operand != null && (operand.kind == NK_FIELD_ACCESS_EXPR || operand.kind == NK_INDEX_EXPR)) {
-				if (operand.kind == NK_FIELD_ACCESS_EXPR && operand.arrow) { return false; }
-				operand = operand.obj;
-			}
-			if (operand != null && operand.kind == NK_IDENTIFIER) {
-				return self.state.localBindings.has(operand.name);
-			}
-			return false;
-		}
-		if (expression.kind == NK_IDENTIFIER) {
-			if (self.state.localBindings.has(expression.name)) {
-				Node? symType = vars.has(expression.name) ? self.types.resolveAliases(vars.get(expression.name)) : null;
-				if (symType != null && symType.isArray && !self.state.parameterNames.has(expression.name)) {
-					return true;
-				}
-				if (self.state.borrowerTargets.has(expression.name)) {
-					for target in self.state.borrowerTargets.get(expression.name) {
-						int dot = target.indexOf(".");
-						string root = dot < 0 ? target : target.substring(0, dot);
-						if (self.state.localBindings.has(root) && !self.state.parameterNames.has(root)) {
-							Node? targetType = vars.has(root) ? self.types.resolveAliases(vars.get(root)) : null;
-							if (targetType != null && (targetType.isArray || targetType.pointerDepth == 0) && !self.state.analyzed.isClass(targetType.base) && !self.state.analyzed.isGenericClass(targetType.base)) {
-								return true;
-							}
-						}
-					}
-				}
-			}
-			return false;
-		}
-		if (expression.kind == NK_CALL_EXPR && expression.callee != null) {
-			if (expression.callee.kind == NK_IDENTIFIER && expression.callee.name == "Span") {
-				return expression.args().length > 0 && self.spanBorrowsLocalStack(expression.args().get(0), vars);
-			}
-			if (expression.callee.kind == NK_FIELD_ACCESS_EXPR && expression.callee.obj != null) {
-				if (expression.callee.obj.kind == NK_GENERIC_TYPE_REF && expression.callee.obj.type != null && expression.callee.obj.type.base == "Span" && (expression.callee.field == "reinterpret" || expression.callee.field == "tryReinterpret")) {
-					return expression.args().length > 0 && self.spanBorrowsLocalStack(expression.args().get(0), vars);
-				}
-				Node? receiverType = self.types.resolveAliases(self.types.inferType(expression.callee.obj, vars));
-				if (receiverType != null && receiverType.base == "Span") {
-					return self.spanBorrowsLocalStack(expression.callee.obj, vars);
-				}
-			}
+		if (self.spanHasTemporaryManagedReceiver(expression, vars)) { return true; }
+		for path in self.types.borrowedOwnersInExpression(expression, true, vars) {
+			if (path == "<temporary>") { return true; }
+			int dot = path.indexOf(".");
+			string root = dot < 0 ? path : path.substring(0, dot);
+			if (root == "self" || !self.state.localBindings.has(root) || self.types.spanParameter(root)) { continue; }
+			Node? owner = vars.has(root) ? self.types.resolveAliases(vars.get(root)) : null;
+			if (owner == null || owner.isArray) { return true; }
+			// A Span stores no elements. Its own backing paths were inherited.
+			if (owner.base == "Span" && owner.pointerDepth == 0) { continue; }
+			if (self.types.spanManagedOwner(owner)) {
+				if (!self.stableOwnerAlias(root)) { return true; }
+			} else if (owner.pointerDepth == 0) { return true; }
 		}
 		return false;
 	}

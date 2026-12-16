@@ -1,6 +1,7 @@
 /* Directive scanning, import resolution, and frontend composition. */
 
 import Library.System.FileSystem;
+import Library.System.Terminal.Console;
 import Library.Core.Text.Strings;
 
 import ../generated/hosted_abi/Tables.btrc;
@@ -108,7 +109,7 @@ class FeDirectiveScanner {
 		try {
 			return self.scanOrThrow(source);
 		} catch (string error) {
-			fprintf(stderr, "%s\n", error);
+			Console.error(error);
 			exit(1);
 		}
 		Vector<FeDirective> empty = [];
@@ -2190,7 +2191,7 @@ class FeImportResolver {
 			string root = PathTools.isAbsolute(base) ? base : self.sourcePaths.join(sourceDir, base);
 			if (!FileSystem.isDir(root)) {
 				if (!exitOnError) { return paths; }
-				fprintf(stderr, "error: import directory '%s' not found\n  searched: %s\n", spec, root);
+				Console.error(f"error: import directory '{spec}' not found\n  searched: {root}");
 				exit(1);
 			}
 			if (recursive) {
@@ -2218,7 +2219,7 @@ class FeImportResolver {
 			return paths;
 		}
 		if (!exitOnError) { return paths; }
-		fprintf(stderr, "error: include file '%s' not found\n  searched: %s\n  searched: %s\n", spec, sourceDir, self.stdlib.directory());
+		Console.error(f"error: include file '{spec}' not found\n  searched: {sourceDir}\n  searched: {self.stdlib.directory()}");
 		exit(1);
 		return paths;
 	}
@@ -2274,7 +2275,7 @@ class FeImportResolver {
 	}
 
 	private void rejectInvalidSpec(string spec) {
-		fprintf(stderr, "error: invalid import specification: %s\n", spec);
+		Console.error(f"error: invalid import specification: {spec}");
 		exit(1);
 	}
 
@@ -2324,7 +2325,7 @@ class FeImportResolver {
 				FeStdlibLookup lookup = self.stdlib.requiredModuleForCompilation(names.get(index), self.stdlibSnapshot);
 				if (!lookup.found) {
 					if (!exitOnError) { return empty; }
-					fprintf(stderr, "error: %s\n", lookup.diagnostic);
+					Console.error(f"error: {lookup.diagnostic}");
 					exit(1);
 				}
 				paths.push(lookup.path);
@@ -2339,16 +2340,16 @@ class FeImportResolver {
 			FeResolvedPackages? packages = self.packages;
 			if (packages == null) {
 				if (!exitOnError) { return empty; }
-				fprintf(stderr, "error: package import '%s' is unsupported by btrcc without a version-1 btrc.toml; use an explicit local path beginning with './'\n", spec);
+				Console.error(f"error: package import '{spec}' is unsupported by btrcc without a version-1 btrc.toml; use an explicit local path beginning with './'");
 				exit(1);
 			}
 			Vector<string> packagePaths = packages.pathsForImport(spec, sourceDir);
 			if (packagePaths.length > 0) { return packagePaths; }
 			if (!exitOnError) { return empty; }
 			if (!packages.versioned) {
-				fprintf(stderr, "error: package import '%s' is unsupported by btrcc without a version-1 btrc.toml; use an explicit local path beginning with './'\n", spec);
+				Console.error(f"error: package import '{spec}' is unsupported by btrcc without a version-1 btrc.toml; use an explicit local path beginning with './'");
 			} else {
-				fprintf(stderr, "error: package import '%s' is not declared by the owning btrc.toml; use an explicit local path beginning with './' for local files\n", spec);
+				Console.error(f"error: package import '{spec}' is not declared by the owning btrc.toml; use an explicit local path beginning with './' for local files");
 			}
 			exit(1);
 		}
@@ -2366,11 +2367,11 @@ class FeImportResolver {
 		while (index < path.length) {
 			int code = (int)(byte)path[index];
 			if (path[index] == '"' || code < 32 || code == 127) {
-				fprintf(stderr, "error: cannot import C file with a quote or control character in its path: %s\n", path);
+				Console.error(f"error: cannot import C file with a quote or control character in its path: {path}");
 				exit(1);
 			}
 			if (index + 2 < path.length && path[index] == '?' && path[index + 1] == '?' && self.cTrigraphSuffix(path[index + 2])) {
-				fprintf(stderr, "error: cannot import C file whose path contains a C trigraph: %s\n", path);
+				Console.error(f"error: cannot import C file whose path contains a C trigraph: {path}");
 				exit(1);
 			}
 			index++;
@@ -2594,7 +2595,7 @@ class FeFrontendResolver {
 		FeConditionedSource result = self.conditionedResult(source, absPath);
 		FeConditionalFailure? failure = result.failure;
 		if (failure != null) {
-			fprintf(stderr, "%s\n", failure.render());
+			Console.error(failure.render());
 			exit(1);
 		}
 		if (record) {
@@ -2616,7 +2617,7 @@ class FeFrontendResolver {
 		if (directive.kind == "btrc_include") {
 			string resolved = self.importResolver.resolveIncludePath(directive.payload, frame.sourceDir);
 			if (resolved.length == 0) {
-				fprintf(stderr, "error: include file '%s' not found\n  searched: %s\n  searched: %s\n", directive.payload, frame.sourceDir, self.stdlib.directory());
+				Console.error(f"error: include file '{directive.payload}' not found\n  searched: {frame.sourceDir}\n  searched: {self.stdlib.directory()}");
 				exit(1);
 			}
 			self.dependencies.addInclude(frame.absPath, resolved);
@@ -2629,7 +2630,7 @@ class FeFrontendResolver {
 			if (!dspPkg.isEmpty()) {
 				string payload = directive.payload.trim();
 				if (payload == "Library.UI" || payload.startsWith("Library.UI.") || payload == "Library.System.FileSystem" || payload.startsWith("Library.System.FileSystem.") || payload == "Library.System.Process" || payload.startsWith("Library.System.Process.") || payload == "Library.Net" || payload.startsWith("Library.Net.") || payload == "Library.Hardware" || payload.startsWith("Library.Hardware.")) {
-					fprintf(stderr, "error: E_DSP_PACKAGE_IMPORT: dsp_only package '%s' cannot import forbidden module '%s'\n", dspPkg, payload);
+					Console.error(f"error: E_DSP_PACKAGE_IMPORT: dsp_only package '{dspPkg}' cannot import forbidden module '{payload}'");
 					exit(1);
 				}
 			}
@@ -2648,7 +2649,7 @@ class FeFrontendResolver {
 		string dspPkg = packages.dspOnlyPackageFor(importerPath);
 		if (dspPkg.isEmpty()) { return; }
 		if (targetPath.endsWith(".c")) {
-			fprintf(stderr, "error: E_DSP_PACKAGE_NATIVE: dsp_only package '%s' cannot import raw C source '%s'\n", dspPkg, targetPath);
+			Console.error(f"error: E_DSP_PACKAGE_NATIVE: dsp_only package '{dspPkg}' cannot import raw C source '{targetPath}'");
 			exit(1);
 		}
 		string stdlibRoot = FeCanonicalPath.absolute(self.stdlib.directory());
@@ -2658,7 +2659,7 @@ class FeFrontendResolver {
 			string rel = targetReal.substring(stdlibPrefix.length, targetReal.length - stdlibPrefix.length).replace("\\", "/");
 			if (rel.startsWith("UI/") || rel.startsWith("System/FileSystem/") || rel == "System/FileSystem.btrc" || rel.startsWith("System/Process/") || rel == "System/Process.btrc" || rel.startsWith("Net/") || rel.startsWith("Hardware/")) {
 				string moduleName = rel.endsWith(".btrc") ? "Library." + rel.substring(0, rel.length - 5).replace("/", ".") : rel;
-				fprintf(stderr, "error: E_DSP_PACKAGE_IMPORT: dsp_only package '%s' cannot import forbidden module '%s'\n", dspPkg, moduleName);
+				Console.error(f"error: E_DSP_PACKAGE_IMPORT: dsp_only package '{dspPkg}' cannot import forbidden module '{moduleName}'");
 				exit(1);
 			}
 		}
@@ -2714,7 +2715,7 @@ class FeFrontendResolver {
 		string text = self.conditioned(source, path);
 		Vector<FeDirective> directives = self.directiveScanner.scan(text);
 		if (directives.length > 0) {
-			fprintf(stderr, "error: %s requires one source without imports or native providers\n", profile);
+			Console.error(f"error: {profile} requires one source without imports or native providers");
 			exit(1);
 		}
 		Vector<FeLine> lines = [];
@@ -3007,7 +3008,7 @@ class FeFrontendResolver {
 			}
 			if (!readFailure.isEmpty()) {
 				if (scans != null) { scans.finish(); }
-				fprintf(stderr, "%s\n", readFailure);
+				Console.error(readFailure);
 				exit(1);
 			}
 		}

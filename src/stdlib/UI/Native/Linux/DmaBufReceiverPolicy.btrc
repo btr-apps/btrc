@@ -1,0 +1,506 @@
+//! A datagram owns its plane descriptors and any acquire and release points.
+//! Keep that ownership through validation, hold and delivery. A skipped frame
+//! invalidates the next incremental damage list.
+@noThrow void* memset(void* destination, int value, size_t count);
+@noThrow void* calloc(size_t count, size_t width);
+@noThrow void free(void* memory);
+@noThrow int close(int fd);
+@noThrow uint32_t dmaHost32(uint32_t word);
+@noThrow uint64_t dmaHost64(uint64_t word);
+@noThrow int dmaOpenNode(int index);
+@noThrow bool dmaHasTimeline(int drm);
+@noThrow void dmaDestroy(int drm, uint32_t handle);
+@noThrow uint32_t dmaImport(int drm, int fd);
+@noThrow int dmaExportFence(int fd, bool includeReaders);
+@noThrow int dmaMergeFences(int first, int second);
+@noThrow int dmaPollFence(int fd);
+@noThrow uint32_t dmaCreateSyncobj(int drm);
+@noThrow bool dmaTransferFence(int drm, uint32_t source, int fence, uint32_t handle, uint64_t point);
+@noThrow bool dmaSignal(int drm, uint32_t handle, uint64_t point);
+@noThrow bool dmaBufferInode(int fd, uint64_t* inode);
+@noThrow int dmaDuplicate(int fd);
+@noThrow long long dmaLength(int fd);
+@noThrow int64_t dmaNowNs();
+@noThrow long long milliseconds();
+@noThrow int reached(int drm, uint32_t handle, uint64_t point, int64_t timeout);
+@noThrow bool dmaWatch(int watch, int fd);
+@noThrow void dmaUnwatch(int watch, int fd);
+@noThrow int dmaEvent();
+@noThrow bool dmaNotify(int drm, uint32_t handle, uint64_t point, int event);
+@noThrow uint32_t dmaUser();
+@noThrow bool dmaOpenEndpoint(struct BtrcDmaBufReceiver* receiver);
+@noThrow void dmaRemoveEndpoint(struct BtrcDmaBufReceiver* receiver);
+@noThrow int dmaReadMessage(struct BtrcDmaBufReceiver* receiver, struct BtrcDmaBufFrame* frame);
+@noThrow void dmaWaitKind(struct BtrcDmaBufFrame* frame, int kind);
+@noThrow struct BtrcDmaBufStatistics* dmaStatistics();
+
+enum {
+	DMA_IMPLICIT, DMA_SIGNALED, DMA_EVENTFD, DMA_BLOCKING
+};
+enum {
+	DMA_ACQUIRE = 1, DMA_RELEASE = 2, DMA_MAX_DAMAGE = 16,
+	// Four planes followed by acquire and release sync objects.
+	DMA_DESCRIPTOR_LIMIT = 6,
+	DMA_ACQUIRE_MS = 5000, DMA_BLOCKING_MS = 250
+};
+
+struct BtrcDmaBufLease {
+	unsigned int holders;
+	uint32_t handle;
+	uint64_t point;
+	int buffers[4];
+	unsigned int bufferCount;
+};
+
+struct DmaMessage {
+	size_t bytes;
+	size_t count;
+	int pid;
+	uint32_t uid;
+	bool truncated;
+};
+
+// Streams and outstanding release points share a render node. A syncobj
+// created on another DRM device can be imported on this one.
+struct DmaDevice {
+	int fd;
+	unsigned int users;
+};
+
+@noThrow struct DmaDevice* dmaDevice();
+
+@noThrow
+void useSyncDevice() {
+	var device = dmaDevice();
+	device->users++;
+	for (int index = 128; device->fd < 0 && index < 192; index++) {
+		int fd = dmaOpenNode(index);
+		if (fd < 0) { continue; }
+		if (dmaHasTimeline(fd)) { device->fd = fd; }
+		else { close(fd); }
+	}
+}
+
+@noThrow
+void stopUsingSyncDevice() {
+	var device = dmaDevice();
+	if (device->users == 0U) { return; }
+	device->users--;
+	if (device->users == 0U && device->fd >= 0) {
+		close(device->fd);
+		device->fd = -1;
+	}
+}
+
+@noThrow
+void destroySyncobj(uint32_t handle) {
+	int drm = dmaDevice()->fd;
+	if (handle != 0U && drm >= 0) { dmaDestroy(drm, handle); }
+}
+
+@noThrow
+uint32_t importSyncobj(int fd) {
+	int drm = dmaDevice()->fd;
+	uint32_t handle = drm >= 0 ? dmaImport(drm, fd) : 0U;
+	close(fd);
+	return handle;
+}
+
+@noThrow
+void btrcDmaBufStatistics(struct BtrcDmaBufStatistics* out) {
+	*out = *dmaStatistics();
+	out->syncDeviceOpen = dmaDevice()->fd >= 0;
+}
+
+@noThrow
+void emptyFrame(struct BtrcDmaBufFrame* frame) {
+	memset(frame, 0, sizeof(struct BtrcDmaBufFrame));
+	for (int i = 0; i < 4; i++) { frame->fd[i] = -1; }
+}
+
+@noThrow
+void streamSyncobjs(struct BtrcDmaBufReceiver* receiver, bool sending) {
+	if (sending == receiver->explicitStream) { return; }
+	receiver->explicitStream = sending;
+	if (sending) { useSyncDevice(); }
+	else { stopUsingSyncDevice(); }
+}
+
+// Include reads and writes on every distinct buffer. Errors discard the
+// entire fence so a partial merge cannot stand in for all readers.
+@noThrow
+int outstanding(const struct BtrcDmaBufLease* lease) {
+	int fence = -1;
+	for (unsigned int i = 0U; i < lease->bufferCount; i++) {
+		int next = dmaExportFence(lease->buffers[i], true);
+		if (next < 0) {
+			if (fence >= 0) { close(fence); }
+			return -1;
+		}
+		if (fence < 0) { fence = next; continue; }
+		int merged = dmaMergeFences(fence, next);
+		close(next);
+		close(fence);
+		if (merged < 0) { return -1; }
+		fence = merged;
+	}
+	return fence;
+}
+
+@noThrow
+bool signalRelease(const struct BtrcDmaBufLease* lease) {
+	int drm = dmaDevice()->fd;
+	if (drm < 0) { return false; }
+	int fence = outstanding(lease);
+	if (fence >= 0) {
+		bool fenced = false;
+		if (dmaPollFence(fence) == 0) {
+			uint32_t temporary = dmaCreateSyncobj(drm);
+			if (temporary != 0U) {
+				fenced = dmaTransferFence(drm, temporary, fence, lease->handle, lease->point);
+				dmaDestroy(drm, temporary);
+			}
+		}
+		close(fence);
+		if (fenced) { dmaStatistics()->fenced++; return true; }
+	}
+	// No reads remain, or the kernel could not provide the fence.
+	return dmaSignal(drm, lease->handle, lease->point);
+}
+
+// Decline buffers the producer is still writing without waiting on its GPU.
+@noThrow
+bool completedBuffer(int fd) {
+	int fence = dmaExportFence(fd, false);
+	if (fence < 0) { return false; }
+	bool ready = dmaPollFence(fence) == 1;
+	close(fence);
+	return ready;
+}
+
+@noThrow
+void signalAndEnd(struct BtrcDmaBufLease* lease) {
+	if (signalRelease(lease)) { dmaStatistics()->released++; }
+	destroySyncobj(lease->handle);
+	for (unsigned int i = 0U; i < lease->bufferCount; i++) { close(lease->buffers[i]); }
+	stopUsingSyncDevice();
+}
+
+// Keep one descriptor per distinct DMA-BUF for the final read fence.
+// The release point still needs a signal when allocating the lease fails.
+@noThrow
+struct BtrcDmaBufLease* dmaLease(const struct BtrcDmaBufFrame* frame, uint32_t handle) {
+	var lease = (struct BtrcDmaBufLease*)calloc((size_t)1, sizeof(struct BtrcDmaBufLease));
+	useSyncDevice();
+	if (lease == null) {
+		struct BtrcDmaBufLease bare;
+		memset(&bare, 0, sizeof(struct BtrcDmaBufLease));
+		bare.handle = handle;
+		bare.point = frame->extension.releasePoint;
+		signalAndEnd(&bare);
+		return lease;
+	}
+	lease->holders = 1U;
+	lease->handle = handle;
+	lease->point = frame->extension.releasePoint;
+	uint64_t seen[4];
+	for (uint32_t i = 0U; i < frame->header.planes; i++) {
+		uint64_t inode = 0;
+		if (!dmaBufferInode(frame->fd[i], &inode)) { continue; }
+		bool repeated = false;
+		for (unsigned int j = 0U; j < lease->bufferCount; j++) {
+			if (seen[j] == inode) { repeated = true; break; }
+		}
+		if (repeated) { continue; }
+		int duplicate = dmaDuplicate(frame->fd[i]);
+		if (duplicate < 0) { continue; }
+		seen[lease->bufferCount] = inode;
+		lease->buffers[lease->bufferCount++] = duplicate;
+	}
+	return lease;
+}
+
+@noThrow
+struct BtrcDmaBufLease* btrcDmaBufHold(const struct BtrcDmaBufFrame* frame) {
+	var lease = frame->lease;
+	if (lease != null) { lease->holders++; }
+	return lease;
+}
+
+@noThrow
+void btrcDmaBufLetGo(struct BtrcDmaBufLease* lease) {
+	if (lease == null) { return; }
+	lease->holders--;
+	if (lease->holders == 0U) {
+		signalAndEnd(lease);
+		free(lease);
+	}
+}
+
+@noThrow
+void btrcDmaBufRelease(struct BtrcDmaBufFrame* frame) {
+	for (int i = 0; i < 4; i++) {
+		if (frame->fd[i] >= 0) { close(frame->fd[i]); frame->fd[i] = -1; }
+	}
+	struct BtrcDmaBufLease* held = frame->lease;
+	frame->lease = null;
+	btrcDmaBufLetGo(held);
+}
+
+@noThrow
+void unhold(struct BtrcDmaBufReceiver* receiver) {
+	if (receiver->heldEvent >= 0) {
+		dmaUnwatch(receiver->watch, receiver->heldEvent);
+		close(receiver->heldEvent);
+		receiver->heldEvent = -1;
+	}
+	destroySyncobj(receiver->heldSyncobj);
+	receiver->heldSyncobj = 0U;
+	receiver->holding = false;
+	dmaWatch(receiver->watch, receiver->socket);
+}
+
+@noThrow
+int watchAcquire(struct BtrcDmaBufReceiver* receiver, uint32_t handle, uint64_t point) {
+	int event = dmaEvent();
+	if (event < 0) { return -1; }
+	if (!dmaNotify(dmaDevice()->fd, handle, point, event) || !dmaWatch(receiver->watch, event)) {
+		close(event);
+		return -1;
+	}
+	dmaUnwatch(receiver->watch, receiver->socket);
+	return event;
+}
+
+// While holding a frame, watch the acquire point in place of the socket.
+// Kernels before 6.6 lack syncobj eventfd and need a bounded wait.
+@noThrow
+int dmaAwait(struct BtrcDmaBufReceiver* receiver, struct BtrcDmaBufFrame* frame, uint32_t handle) {
+	uint64_t point = frame->extension.acquirePoint;
+	int already = reached(dmaDevice()->fd, handle, point, (int64_t)0);
+	if (already != 0) {
+		destroySyncobj(handle);
+		dmaWaitKind(frame, DMA_SIGNALED);
+		return already;
+	}
+	int event = watchAcquire(receiver, handle, point);
+	if (event >= 0) {
+		dmaWaitKind(frame, DMA_EVENTFD);
+		receiver->holding = true;
+		receiver->held = *frame;
+		receiver->heldSyncobj = handle;
+		receiver->heldEvent = event;
+		receiver->heldDeadline = milliseconds() + DMA_ACQUIRE_MS;
+		emptyFrame(frame);
+		return 0;
+	}
+	int done = reached(dmaDevice()->fd, handle, point, dmaNowNs() + (int64_t)DMA_BLOCKING_MS * 1000000);
+	destroySyncobj(handle);
+	dmaWaitKind(frame, DMA_BLOCKING);
+	return done == 1 ? 1 : -1;
+}
+
+@noThrow
+int dmaDeliver(struct BtrcDmaBufReceiver* receiver, struct BtrcDmaBufFrame* frame, bool valid, bool acquired) {
+	struct BtrcDmaBufStatistics* stats = dmaStatistics();
+	if (valid && acquired) {
+		for (uint32_t i = 0U; i < frame->header.planes; i++) {
+			if (!completedBuffer(frame->fd[i])) { valid = false; break; }
+		}
+	}
+	if (!valid || !acquired) {
+		if (!acquired) { stats->unacquired++; }
+		btrcDmaBufRelease(frame);
+		receiver->skipped = true;
+		return -1;
+	}
+	if (receiver->skipped) { frame->header.damageCount = 0U; }
+	receiver->skipped = false;
+	if ((int)frame->wait == DMA_IMPLICIT) { stats->implicit++; }
+	else if ((int)frame->wait == DMA_SIGNALED) { stats->signaled++; }
+	else if ((int)frame->wait == DMA_EVENTFD) { stats->eventfd++; }
+	else if ((int)frame->wait == DMA_BLOCKING) { stats->blocking++; }
+	stats->lastWait = frame->wait;
+	return 1;
+}
+
+@noThrow
+int takeHeld(struct BtrcDmaBufReceiver* receiver, struct BtrcDmaBufFrame* frame) {
+	int state = reached(dmaDevice()->fd, receiver->heldSyncobj, receiver->held.extension.acquirePoint, (int64_t)0);
+	if (state == 0 && milliseconds() < receiver->heldDeadline) { return 0; }
+	*frame = receiver->held;
+	unhold(receiver);
+	return dmaDeliver(receiver, frame, true, state == 1);
+}
+
+// The first three versions carry no damage. BTF2 predates release points.
+// BTF4 requires an all-zero extension followed by pixel rectangles.
+@noThrow
+bool dmaPacket(struct BtrcDmaBufFrame* frame, size_t bytes, size_t descriptors) {
+	struct BtrcDmaBufHeader* header = &frame->header;
+	struct BtrcDmaBufExtension* ext = &frame->extension;
+	uint32_t magic = dmaHost32(header->magic);
+	if ((magic & 0x00ffffffU) != 0x00465442U) { return false; }
+	uint32_t version = magic >> 24;
+	if (version < '1' || version > '4') { return false; }
+	size_t extended = sizeof(struct BtrcDmaBufExtension);
+	uint32_t syncBits = 0U;
+	if (version == '1') {
+		extended = (size_t)0;
+		memset(ext, 0, sizeof(struct BtrcDmaBufExtension));
+	} else if (version == '2') {
+		extended -= sizeof(uint64_t);
+		syncBits = (uint32_t)DMA_ACQUIRE;
+		ext->releasePoint = 0ULL;
+	} else if (version == '3') {
+		syncBits = (uint32_t)(DMA_ACQUIRE | DMA_RELEASE);
+	}
+	header->width = dmaHost32(header->width);
+	header->height = dmaHost32(header->height);
+	header->fourcc = dmaHost32(header->fourcc);
+	header->modifier = dmaHost64(header->modifier);
+	header->planes = dmaHost32(header->planes);
+	header->damageCount = dmaHost32(header->damageCount);
+	ext->encoding = dmaHost32(ext->encoding);
+	ext->range = dmaHost32(ext->range);
+	ext->sync = dmaHost32(ext->sync);
+	ext->reserved = dmaHost32(ext->reserved);
+	ext->acquirePoint = dmaHost64(ext->acquirePoint);
+	ext->releasePoint = dmaHost64(ext->releasePoint);
+	if (version == '4') {
+		if (header->damageCount == 0U || header->damageCount > (uint32_t)DMA_MAX_DAMAGE ||
+			ext->encoding != 0U || ext->range != 0U || ext->acquirePoint != 0ULL) { return false; }
+	} else if (header->damageCount != 0U) { return false; }
+	size_t expected = sizeof(struct BtrcDmaBufHeader) + extended + (size_t)header->damageCount * sizeof(struct BtrcDmaBufRect);
+	if (bytes != expected || header->fourcc == 0U || header->width == 0U || header->width > 32768U ||
+		header->height == 0U || header->height > 32768U || header->planes == 0U || header->planes > 4U ||
+		ext->encoding > 2U || ext->range > 1U || (ext->sync & ~syncBits) != 0U || ext->reserved != 0U) { return false; }
+	bool acquires = (ext->sync & (uint32_t)DMA_ACQUIRE) != 0U;
+	bool releases = (ext->sync & (uint32_t)DMA_RELEASE) != 0U;
+	if (releases != (ext->releasePoint != 0ULL) || descriptors != (size_t)header->planes + (size_t)acquires + (size_t)releases) { return false; }
+	for (uint32_t i = 0U; i < header->damageCount; i++) {
+		struct BtrcDmaBufRect* rect = &frame->damage[i];
+		rect->x = dmaHost32(rect->x);
+		rect->y = dmaHost32(rect->y);
+		rect->width = dmaHost32(rect->width);
+		rect->height = dmaHost32(rect->height);
+		if (rect->x >= header->width || rect->y >= header->height || rect->width == 0U || rect->height == 0U ||
+			rect->width > header->width - rect->x || rect->height > header->height - rect->y) { return false; }
+	}
+	return true;
+}
+
+// Out-of-bounds planes disconnect the entire client. For linear NV12 and
+// P010, the second plane contains one chroma row per two image rows.
+@noThrow
+bool dmaPlanes(struct BtrcDmaBufFrame* frame) {
+	struct BtrcDmaBufHeader* header = &frame->header;
+	bool halved = header->fourcc == 0x3231564eU || header->fourcc == 0x30313050U;
+	for (uint32_t i = 0U; i < header->planes; i++) {
+		uint32_t stride = dmaHost32(header->plane[i].stride);
+		uint32_t offset = dmaHost32(header->plane[i].offset);
+		header->plane[i].stride = stride;
+		header->plane[i].offset = offset;
+		long long length = dmaLength(frame->fd[i]);
+		uint32_t rows = 1U;
+		if (header->modifier == 0ULL) {
+			if (i == 0U) { rows = header->height; }
+			else if (i == 1U && halved) { rows = (header->height + 1U) >> 1; }
+		}
+		unsigned long long end = (unsigned long long)offset + (unsigned long long)rows * stride;
+		if (length <= 0 || stride == 0U || end > (unsigned long long)length) { return false; }
+	}
+	return true;
+}
+
+// Consume every SCM_RIGHTS entry, including those on refused datagrams.
+@noThrow
+void dmaCollect(struct DmaMessage* message, Span<int> descriptors, int fd) {
+	if (descriptors.trySet(message->count, fd)) { message->count++; }
+	else { close(fd); message->truncated = true; }
+}
+
+// A descriptor leaves the datagram once, either for a frame, a syncobj
+// import or immediate close. Invalidate the slot at the transfer.
+@noThrow
+int takeDescriptor(Span<int> descriptors, size_t index) {
+	int fd = descriptors.getOr(index, -1);
+	descriptors.trySet(index, -1);
+	return fd;
+}
+
+@noThrow
+int dmaAccept(struct BtrcDmaBufReceiver* receiver, struct BtrcDmaBufFrame* frame,
+		const struct DmaMessage* message, Span<int> descriptors) {
+	if (message->truncated || message->pid != receiver->producer || message->uid != dmaUser() ||
+		!dmaPacket(frame, message->bytes, message->count)) {
+		for (size_t i = 0; i < message->count; i++) { close(takeDescriptor(descriptors, i)); }
+		receiver->skipped = true;
+		return -1;
+	}
+	uint32_t planes = frame->header.planes;
+	for (uint32_t i = 0U; i < planes; i++) { frame->fd[i] = takeDescriptor(descriptors, i); }
+	bool acquires = (frame->extension.sync & (uint32_t)DMA_ACQUIRE) != 0U;
+	bool releases = (frame->extension.sync & (uint32_t)DMA_RELEASE) != 0U;
+	if (acquires || releases) { useSyncDevice(); }
+	uint32_t acquire = acquires ? importSyncobj(takeDescriptor(descriptors, planes)) : 0U;
+	uint32_t releaseHandle = releases ? importSyncobj(takeDescriptor(descriptors, planes + (uint32_t)acquires)) : 0U;
+	if (releaseHandle != 0U) { frame->lease = dmaLease(frame, releaseHandle); }
+	streamSyncobjs(receiver, acquire != 0U || releaseHandle != 0U);
+	if (acquires || releases) { stopUsingSyncDevice(); }
+	if (acquires != (acquire != 0U) || releases != (releaseHandle != 0U) || !dmaPlanes(frame)) {
+		destroySyncobj(acquire);
+		return dmaDeliver(receiver, frame, false, true);
+	}
+	if (acquire == 0U) { return dmaDeliver(receiver, frame, true, true); }
+	int acquired = dmaAwait(receiver, frame, acquire);
+	if (acquired == 0) { return 0; }
+	return dmaDeliver(receiver, frame, true, acquired == 1);
+}
+
+@noThrow
+void btrcDmaBufDisconnect(struct BtrcDmaBufReceiver* receiver) {
+	if (receiver == null) { return; }
+	if (receiver->holding) {
+		unhold(receiver);
+		btrcDmaBufRelease(&receiver->held);
+	}
+	streamSyncobjs(receiver, false);
+	if (receiver->watch >= 0) { close(receiver->watch); }
+	if (receiver->socket >= 0) { close(receiver->socket); }
+	dmaRemoveEndpoint(receiver);
+	free(receiver);
+}
+
+@noThrow
+struct BtrcDmaBufReceiver* btrcDmaBufListen(int producerPid) {
+	if (producerPid <= 0) { return null; }
+	var receiver = (struct BtrcDmaBufReceiver*)calloc((size_t)1, sizeof(struct BtrcDmaBufReceiver));
+	if (receiver == null) { return null; }
+	receiver->producer = producerPid;
+	receiver->socket = -1;
+	receiver->watch = -1;
+	receiver->heldEvent = -1;
+	if (!dmaOpenEndpoint(receiver) || !dmaWatch(receiver->watch, receiver->socket)) {
+		btrcDmaBufDisconnect(receiver);
+		return null;
+	}
+	return receiver;
+}
+
+@noThrow
+int btrcDmaBufDescriptor(struct BtrcDmaBufReceiver* receiver) {
+	return receiver->watch;
+}
+
+@noThrow
+int btrcDmaBufTake(struct BtrcDmaBufReceiver* receiver, struct BtrcDmaBufFrame* frame) {
+	emptyFrame(frame);
+	if (receiver->holding) { return takeHeld(receiver, frame); }
+	return dmaReadMessage(receiver, frame);
+}
+
+@noThrow
+bool btrcDmaBufReceive(struct BtrcDmaBufReceiver* receiver, struct BtrcDmaBufFrame* frame) {
+	return btrcDmaBufTake(receiver, frame) == 1;
+}

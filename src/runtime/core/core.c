@@ -24,6 +24,9 @@ static inline _Noreturn void __btrc_runtime_fatal(const char* message) {
 /* btrc-runtime-helper:begin __btrc_storage_realloc */
 #define __btrc_storage_realloc realloc
 /* btrc-runtime-helper:end __btrc_storage_realloc */
+/* btrc-runtime-helper:begin __btrc_storage_copy */
+#define __btrc_storage_copy __btrc_memcpy
+/* btrc-runtime-helper:end __btrc_storage_copy */
 /* btrc-runtime-helper:begin __btrc_storage_calloc */
 #define __btrc_storage_calloc calloc
 /* btrc-runtime-helper:end __btrc_storage_calloc */

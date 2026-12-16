@@ -67,13 +67,13 @@ class Compiler {
 		string identity = self.artifactIdentity(source, input, options);
 		string summaryIdentity = "";
 		if (!options.summariesDir.isEmpty()) {
-			if (!options.strictImports || getenv("BTRC_CHECK_SUMMARIES") != null) { return self.pipeline.compileResolved(input, options); }
+			if (!options.strictImports || Environment.find("BTRC_CHECK_SUMMARIES") != null) { return self.pipeline.compileResolved(input, options); }
 			identity = BtrccFastDigest.digest("summary-generation-v1:" + identity);
 			summaryIdentity = BtrccFastDigest.digest("summary-files-v1:" + identity);
 		}
 		BtrccPhaseTimer.mark("h-identity");
 		/* Forced modular analysis runs the modular DAG path instead of taking a stored generation. */
-		var cached = getenv("BTRC_MODULAR_ANALYSIS_ALWAYS") == null ? cache.load(identity) : null;
+		var cached = Environment.find("BTRC_MODULAR_ANALYSIS_ALWAYS") == null ? cache.load(identity) : null;
 		BtrccPhaseTimer.mark("h-load");
 		if (cached != null && cached.success) {
 			var restored = input.packages.linkPlan.withCachedArtifacts(cached.linkPlan, cached.units.length, options.unitsPrefix, cached.units, cached.unitDigests);

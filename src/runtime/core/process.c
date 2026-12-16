@@ -1,25 +1,24 @@
-/* btrc-runtime-helper:begin __btrc_descriptor_close_bound */
+/* btrc-runtime-helper:begin __btrc_process_native_limit */
 #if defined(__APPLE__)
 #include <sys/sysctl.h>
 #endif
-static int __btrc_descriptor_close_bound(void) {
+static unsigned long long __btrc_process_native_limit(int maximum, int unavailable, int invalid) {
     struct rlimit limit;
-    if (getrlimit(RLIMIT_NOFILE, &limit) != 0) return -1;
-    uintmax_t bound = (uintmax_t)limit.rlim_max;
+    if (getrlimit(RLIMIT_NOFILE, &limit) != 0) return (unsigned long long)unavailable;
 #if defined(__APPLE__)
-    if (bound == (uintmax_t)RLIM_INFINITY || bound > (uintmax_t)1048576) {
-        int system_bound = 0;
-        size_t size = sizeof(system_bound);
-        if (sysctlbyname("kern.maxfilesperproc", &system_bound, &size,
-                NULL, (size_t)0) != 0
-                || size != sizeof(system_bound) || system_bound < 3)
-            return -1;
-        bound = (uintmax_t)system_bound;
+    if (limit.rlim_max == RLIM_INFINITY || limit.rlim_max > (rlim_t)maximum) {
+        int bound = 0;
+        size_t size = sizeof(bound);
+        if (sysctlbyname("kern.maxfilesperproc", &bound, &size, NULL, (size_t)0) != 0
+                || size != sizeof(bound) || bound < 3) return (unsigned long long)invalid;
+        return (unsigned long long)bound;
     }
+#else
+    (void)maximum; (void)invalid;
 #endif
-    return __btrc_process_finite_bound(bound, RLIM_INFINITY, 1048576);
+    return limit.rlim_max == RLIM_INFINITY ? ~0ULL : (unsigned long long)limit.rlim_max;
 }
-/* btrc-runtime-helper:end __btrc_descriptor_close_bound */
+/* btrc-runtime-helper:end __btrc_process_native_limit */
 /* btrc-runtime-helper:begin __btrc_process_close_native */
 #if defined(__linux__)
 #include <sys/syscall.h>
@@ -86,6 +85,7 @@ static int __btrc_process_restore_error(int error) {
 #endif
 static int __btrc_process_fd_action(void* destination, int source, int target) {
 #if defined(__APPLE__) && defined(POSIX_SPAWN_CLOEXEC_DEFAULT)
+    if (destination == NULL) return dup2(source, target) < 0 ? -1 : 0;
     posix_spawn_file_actions_t* actions = (posix_spawn_file_actions_t*)destination;
     if (target < 0) return posix_spawn_file_actions_addclose(actions, source);
     if (source < 0) return posix_spawn_file_actions_addinherit_np(actions, target);
@@ -113,138 +113,143 @@ static int __btrc_process_signal_default(int number) {
     return 0;
 }
 /* btrc-runtime-helper:end __btrc_process_signal_default */
-/* btrc-runtime-helper:begin __btrc_posix_spawn_cloexec */
-#if defined(__APPLE__) || defined(__linux__)
-static int __btrc_spawn_pipe(int* descriptors) {
-    if (pipe(descriptors) != 0) return -1;
-    if (__btrc_process_prepare_pipe(descriptors) == 0) return 0;
-    int saved = errno;
-    if (descriptors[0] >= 0) (void)close(descriptors[0]);
-    if (descriptors[1] >= 0) (void)close(descriptors[1]);
-    errno = saved;
-    return -1;
-}
+/* btrc-runtime-helper:begin __btrc_process_watch_register */
+#if defined(__APPLE__)
+#include <sys/event.h>
 #endif
+static int __btrc_process_watch_register(int queue, int process) {
+#if defined(__APPLE__)
+    struct kevent event;
+    EV_SET(&event, (uintptr_t)process, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT, 0, NULL);
+    return kevent(queue, &event, 1, NULL, 0, NULL);
+#else
+    (void)queue; (void)process;
+    return -1;
+#endif
+}
+/* btrc-runtime-helper:end __btrc_process_watch_register */
+/* btrc-runtime-helper:begin __btrc_process_watch_event */
+#if defined(__APPLE__)
+#include <sys/event.h>
+#endif
+static int __btrc_process_watch_event(int queue, int grace_ns) {
+#if defined(__APPLE__)
+    struct timespec grace = {0, grace_ns};
+    struct kevent event;
+    int status = kevent(queue, NULL, 0, &event, 1, grace_ns < 0 ? NULL : &grace);
+    if (status < 0) return errno == EINTR ? -2 : -1;
+    return status == 0 ? 0 : (int)event.ident;
+#else
+    (void)queue; (void)grace_ns;
+    return -1;
+#endif
+}
+/* btrc-runtime-helper:end __btrc_process_watch_event */
+/* btrc-runtime-helper:begin __btrc_process_watch_signal */
+static int __btrc_process_watch_signal(int process, int force) {
+    return kill((pid_t)process, force ? SIGKILL : SIGTERM) != 0 && errno == ESRCH;
+}
+/* btrc-runtime-helper:end __btrc_process_watch_signal */
+/* btrc-runtime-helper:begin __btrc_process_watch_ack */
+static void __btrc_process_watch_ack(int descriptor) {
+    unsigned char ack = 1u;
+    ssize_t written = write(descriptor, &ack, sizeof(ack));
+    (void)written;
+}
+/* btrc-runtime-helper:end __btrc_process_watch_ack */
+/* btrc-runtime-helper:begin __btrc_process_wait_native */
+static int __btrc_process_wait_native(int child) {
+    return waitpid((pid_t)child, NULL, 0) < (pid_t)0 && errno == EINTR;
+}
+/* btrc-runtime-helper:end __btrc_process_wait_native */
+/* btrc-runtime-helper:begin __btrc_process_read_native */
+static int __btrc_process_read_native(int descriptor, void* output, int count) {
+    ssize_t got = read(descriptor, output, (size_t)count);
+    return got < 0 && errno == EINTR ? -2 : (int)got;
+}
+/* btrc-runtime-helper:end __btrc_process_read_native */
+/* btrc-runtime-helper:begin __btrc_process_spawn_directory */
+static int __btrc_process_spawn_directory(void* actions, const char* directory) {
+#if defined(__APPLE__) && defined(POSIX_SPAWN_CLOEXEC_DEFAULT)
+#if defined(__MAC_OS_X_VERSION_MIN_REQUIRED) && defined(__MAC_26_0) \
+        && __MAC_OS_X_VERSION_MIN_REQUIRED >= __MAC_26_0
+    return posix_spawn_file_actions_addchdir((posix_spawn_file_actions_t*)actions, directory);
+#else
+    return posix_spawn_file_actions_addchdir_np((posix_spawn_file_actions_t*)actions, directory);
+#endif
+#else
+    (void)actions;
+    return chdir(directory);
+#endif
+}
+/* btrc-runtime-helper:end __btrc_process_spawn_directory */
+/* btrc-runtime-helper:begin __btrc_process_actions_init */
+#define __btrc_process_actions_init posix_spawn_file_actions_init
+/* btrc-runtime-helper:end __btrc_process_actions_init */
+/* btrc-runtime-helper:begin __btrc_process_attributes_init */
+#define __btrc_process_attributes_init posix_spawnattr_init
+/* btrc-runtime-helper:end __btrc_process_attributes_init */
+/* btrc-runtime-helper:begin __btrc_process_actions_destroy */
+#define __btrc_process_actions_destroy posix_spawn_file_actions_destroy
+/* btrc-runtime-helper:end __btrc_process_actions_destroy */
+/* btrc-runtime-helper:begin __btrc_process_attributes_destroy */
+#define __btrc_process_attributes_destroy posix_spawnattr_destroy
+/* btrc-runtime-helper:end __btrc_process_attributes_destroy */
+/* btrc-runtime-helper:begin __btrc_process_apple_start */
+static int __btrc_process_apple_start(const BtrcProcessLaunch* launch,
+        void* files, void* options, int* child) {
+#if defined(POSIX_SPAWN_CLOEXEC_DEFAULT)
+    posix_spawn_file_actions_t* actions = (posix_spawn_file_actions_t*)files;
+    posix_spawnattr_t* attributes = (posix_spawnattr_t*)options;
+    int error = posix_spawnattr_setpgroup(attributes, (pid_t)0);
+    sigset_t defaults;
+    if (error == 0 && sigfillset(&defaults) != 0) error = errno;
+    if (error == 0) error = posix_spawnattr_setsigdefault(attributes, &defaults);
+    if (error == 0) error = posix_spawnattr_setflags(attributes,
+        (short)(POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF));
+    if (error != 0) return error;
+    return posix_spawn(child, launch->executable, actions, attributes, launch->argv, launch->envp);
+#else
+    (void)launch; (void)files; (void)options; (void)child;
+    return ENOTSUP;
+#endif
+}
+/* btrc-runtime-helper:end __btrc_process_apple_start */
+/* btrc-runtime-helper:begin __btrc_process_current_pid */
+#define __btrc_process_current_pid getpid
+/* btrc-runtime-helper:end __btrc_process_current_pid */
+/* btrc-runtime-helper:begin __btrc_process_fork */
+#define __btrc_process_fork fork
+/* btrc-runtime-helper:end __btrc_process_fork */
+/* btrc-runtime-helper:begin __btrc_process_child_exit */
+#define __btrc_process_child_exit _exit
+/* btrc-runtime-helper:end __btrc_process_child_exit */
+/* btrc-runtime-helper:begin __btrc_process_monitor_sink */
+static int __btrc_process_monitor_sink(void) {
+    (void)setsid();
+    return open("/dev/null", O_RDWR);
+}
+/* btrc-runtime-helper:end __btrc_process_monitor_sink */
+/* btrc-runtime-helper:begin __btrc_process_monitor_queue */
+#define __btrc_process_monitor_queue kqueue
+/* btrc-runtime-helper:end __btrc_process_monitor_queue */
+/* btrc-runtime-helper:begin __btrc_process_pipe */
+#define __btrc_process_pipe pipe
+/* btrc-runtime-helper:end __btrc_process_pipe */
+/* btrc-runtime-helper:begin __btrc_process_set_group */
+static int __btrc_process_set_group(int process) {
+    return setpgid((pid_t)process, (pid_t)process);
+}
+/* btrc-runtime-helper:end __btrc_process_set_group */
+/* btrc-runtime-helper:begin __btrc_process_exec_image */
+static int __btrc_process_exec_image(const BtrcProcessLaunch* launch, const void* previous) {
+    if (sigprocmask(SIG_SETMASK, (const sigset_t*)previous, NULL) != 0) return -1;
+    return execve(launch->executable, launch->argv, launch->envp);
+}
+/* btrc-runtime-helper:end __btrc_process_exec_image */
+/* btrc-runtime-helper:begin __btrc_posix_spawn_cloexec */
 #if defined(__APPLE__)
 #include <spawn.h>
-#include <sys/event.h>
-#include <sys/sysctl.h>
-static int __btrc_spawn_open_max_bound(void) {
-    struct rlimit limit;
-    uintmax_t bound = (uintmax_t)1024;
-    if (getrlimit(RLIMIT_NOFILE, &limit) == 0) {
-        bound = (uintmax_t)limit.rlim_max;
-        if (bound == (uintmax_t)RLIM_INFINITY || bound > (uintmax_t)65536) {
-            int system_bound = 0;
-            size_t size = sizeof(system_bound);
-            if (sysctlbyname("kern.maxfilesperproc", &system_bound, &size,
-                    NULL, (size_t)0) == 0
-                    && size == sizeof(system_bound) && system_bound >= 3)
-                bound = (uintmax_t)system_bound;
-            else
-                bound = (uintmax_t)4096;
-        }
-    }
-    return __btrc_process_scan_bound(bound, RLIM_INFINITY, 65536);
-}
-static void __btrc_spawn_terminate_group(int kq, pid_t child_pid) {
-    if (kill(-child_pid, SIGTERM) != 0 && errno == ESRCH)
-        (void)kill(child_pid, SIGTERM);
-    struct kevent fired;
-    struct timespec grace;
-    grace.tv_sec = 0;
-    grace.tv_nsec = 200000000L;
-    int waited = kevent(kq, NULL, 0, &fired, 1, &grace);
-    if (waited <= 0 || fired.ident != (uintptr_t)child_pid) {
-        if (kill(-child_pid, SIGKILL) != 0 && errno == ESRCH)
-            (void)kill(child_pid, SIGKILL);
-    }
-}
-/* Attaches an independent kqueue EVFILT_PROC(NOTE_EXIT) parent-death monitor
- * on macOS so `child_pid` (and its process group) terminates promptly if the
- * spawning parent dies by SIGKILL or crash, without leaking any caller FDs. */
-static void __btrc_spawn_attach_parent_death_watcher(
-        pid_t parent_pid, pid_t child_pid) {
-    int ready_pipe[2];
-    if (__btrc_spawn_pipe(ready_pipe) != 0) return;
-    int close_bound = __btrc_spawn_open_max_bound();
-    pid_t mid = fork();
-    if (mid < (pid_t)0) {
-        (void)close(ready_pipe[0]);
-        (void)close(ready_pipe[1]);
-        return;
-    }
-    if (mid == (pid_t)0) {
-        (void)close(ready_pipe[0]);
-        pid_t watcher = fork();
-        if (watcher != (pid_t)0) {
-            (void)close(ready_pipe[1]);
-            _exit(0);
-        }
-        (void)setsid();
-        int devnull = open("/dev/null", O_RDWR);
-        if (devnull >= 0) {
-            (void)dup2(devnull, STDIN_FILENO);
-            (void)dup2(devnull, STDOUT_FILENO);
-            (void)dup2(devnull, STDERR_FILENO);
-            if (devnull > STDERR_FILENO && devnull != ready_pipe[1])
-                (void)close(devnull);
-        }
-        __btrc_process_watcher_close(close_bound, ready_pipe[1]);
-        int kq = kqueue();
-        if (kq < 0) {
-            (void)close(ready_pipe[1]);
-            _exit(1);
-        }
-        struct kevent watch_child;
-        EV_SET(&watch_child, (uintptr_t)child_pid, EVFILT_PROC,
-            EV_ADD | EV_ONESHOT, NOTE_EXIT, 0, NULL);
-        if (kevent(kq, &watch_child, 1, NULL, 0, NULL) < 0) {
-            unsigned char ack = 1u;
-            ssize_t written = write(ready_pipe[1], &ack, (size_t)1);
-            (void)written;
-            (void)close(ready_pipe[1]);
-            (void)close(kq);
-            _exit(0);
-        }
-        struct kevent watch_parent;
-        EV_SET(&watch_parent, (uintptr_t)parent_pid, EVFILT_PROC,
-            EV_ADD | EV_ONESHOT, NOTE_EXIT, 0, NULL);
-        if (kevent(kq, &watch_parent, 1, NULL, 0, NULL) < 0) {
-            (void)close(ready_pipe[1]);
-            __btrc_spawn_terminate_group(kq, child_pid);
-            (void)close(kq);
-            _exit(0);
-        }
-        unsigned char ack = 1u;
-        ssize_t written = write(ready_pipe[1], &ack, (size_t)1);
-        (void)written;
-        (void)close(ready_pipe[1]);
-        for (;;) {
-            struct kevent fired;
-            int n = kevent(kq, NULL, 0, &fired, 1, NULL);
-            if (n < 0) {
-                if (errno == EINTR) continue;
-                break;
-            }
-            if (n == 0) continue;
-            if (fired.ident == (uintptr_t)child_pid) break;
-            if (fired.ident == (uintptr_t)parent_pid) {
-                __btrc_spawn_terminate_group(kq, child_pid);
-                break;
-            }
-        }
-        (void)close(kq);
-        _exit(0);
-    }
-    (void)close(ready_pipe[1]);
-    while (waitpid(mid, NULL, 0) < (pid_t)0 && errno == EINTR) {}
-    unsigned char ack = 0u;
-    ssize_t got = read(ready_pipe[0], &ack, (size_t)1);
-    while (got < (ssize_t)0 && errno == EINTR)
-        got = read(ready_pipe[0], &ack, (size_t)1);
-    (void)close(ready_pipe[0]);
-}
 #elif defined(__linux__)
 #include <sys/prctl.h>
 #endif
@@ -253,126 +258,36 @@ static pid_t __btrc_posix_spawn_cloexec(
         const char* cwd, int stdout_source, int stderr_source,
         int stdin_source, int combine_stderr, int inherit_stdin,
         int inherit_stdout, int inherit_stderr) {
-    int combine = (combine_stderr & 1) != 0;
-    int kill_on_parent_death = (combine_stderr & 2) != 0;
+    BtrcProcessLaunch launch = {executable, argv, envp, cwd, stdout_source,
+        stderr_source, stdin_source, combine_stderr, inherit_stdin, inherit_stdout, inherit_stderr};
 #if defined(__APPLE__) && defined(POSIX_SPAWN_CLOEXEC_DEFAULT)
     posix_spawn_file_actions_t actions;
     posix_spawnattr_t attributes;
-    int error = posix_spawn_file_actions_init(&actions);
-    if (error != 0) { errno = error; return (pid_t)-1; }
-    error = posix_spawnattr_init(&attributes);
-    if (error != 0) {
-        (void)posix_spawn_file_actions_destroy(&actions);
-        errno = error;
-        return (pid_t)-1;
-    }
-    error = __btrc_process_redirect(&actions, stdout_source, stderr_source, stdin_source,
-        combine, inherit_stdin, inherit_stdout, inherit_stderr);
-    if (error == 0 && cwd != NULL && cwd[0] != '\0') {
-        /* macOS 26 replaced the _np spelling with the plain POSIX one and
-         * deprecated the old name. Picking the spelling the deployment target
-         * actually declares leaves both branches warning-free, so no compiler
-         * diagnostic has to be silenced to keep -Werror builds green. */
-#if defined(__MAC_OS_X_VERSION_MIN_REQUIRED) && defined(__MAC_26_0) \
-        && __MAC_OS_X_VERSION_MIN_REQUIRED >= __MAC_26_0
-        error = posix_spawn_file_actions_addchdir(&actions, cwd);
-#else
-        error = posix_spawn_file_actions_addchdir_np(&actions, cwd);
-#endif
-    }
-    if (error == 0)
-        error = posix_spawnattr_setpgroup(&attributes, (pid_t)0);
-    /* Every signal starts at its default action in the child, including
-     * those this process ignores: a parent started as a background job
-     * ignores SIGINT and SIGQUIT, and a child that kept that would ignore an
-     * interrupt request. */
-    sigset_t defaults;
-    if (error == 0 && sigfillset(&defaults) != 0) error = errno;
-    if (error == 0)
-        error = posix_spawnattr_setsigdefault(&attributes, &defaults);
-    if (error == 0)
-        error = posix_spawnattr_setflags(
-            &attributes, (short)(POSIX_SPAWN_CLOEXEC_DEFAULT
-                | POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF));
-    pid_t child = (pid_t)-1;
-    if (error == 0)
-        error = posix_spawn(
-            &child, executable, &actions, &attributes, argv, envp);
-    (void)posix_spawnattr_destroy(&attributes);
-    (void)posix_spawn_file_actions_destroy(&actions);
-    if (error != 0) { errno = error; return (pid_t)-1; }
-    if (kill_on_parent_death && child > (pid_t)0)
-        __btrc_spawn_attach_parent_death_watcher(getpid(), child);
-    return child;
+    return (pid_t)__btrc_process_spawn_apple(&launch, &actions, &attributes, &errno);
 #elif defined(__linux__)
-    (void)inherit_stdin; (void)inherit_stdout; (void)inherit_stderr;
-    if (!kill_on_parent_death) return (pid_t)-2;
-    int close_bound = __btrc_descriptor_close_bound();
-    if (close_bound < 3) close_bound = 1024;
-    int err_pipe[2];
-    if (__btrc_spawn_pipe(err_pipe) != 0) return (pid_t)-1;
-    sigset_t blocked;
-    sigset_t previous_mask;
-    if (sigfillset(&blocked) != 0
-            || pthread_sigmask(SIG_BLOCK, &blocked, &previous_mask) != 0) {
-        int saved = errno;
-        (void)close(err_pipe[0]);
-        (void)close(err_pipe[1]);
-        errno = saved;
-        return (pid_t)-1;
-    }
-    pid_t parent_pid = getpid();
+    int bound;
+    int channel[2];
+    sigset_t previous;
+    int status = __btrc_process_linux_prepare(&launch, &bound, channel, &previous, &errno);
+    if (status != 0) return (pid_t)status;
+    pid_t parent = getpid();
     pid_t child = fork();
     if (child == (pid_t)0) {
-        (void)close(err_pipe[0]);
-        if (prctl(PR_SET_PDEATHSIG, SIGTERM) != 0) {
-            int fail = errno != 0 ? errno : EPERM;
-            ssize_t written = write(err_pipe[1], &fail, sizeof(fail));
-            (void)written;
-            _exit(127);
+        (void)close(channel[0]);
+        int fallback = EPERM;
+        if (prctl(PR_SET_PDEATHSIG, SIGTERM) == 0) {
+            if (getppid() != parent) _exit(143);
+            (void)__btrc_process_linux_exec(&launch, bound, channel[1], NSIG, &previous);
+            fallback = ENOEXEC;
         }
-        if (getppid() != parent_pid) _exit(143);
-        (void)setpgid((pid_t)0, (pid_t)0);
-        int ok = __btrc_process_redirect(NULL, stdout_source, stderr_source, stdin_source,
-            combine, 0, 0, 0) == 0;
-        if (ok && cwd != NULL && cwd[0] != '\0' && chdir(cwd) != 0) ok = 0;
-        if (ok && __btrc_close_descriptors_except(close_bound, err_pipe[1]) != 0) ok = 0;
-        if (ok) {
-            (void)__btrc_process_reset_signals(NSIG, 0);
-            if (sigprocmask(SIG_SETMASK, &previous_mask, NULL) != 0) ok = 0;
-        }
-        if (ok) (void)execve(executable, argv, envp);
-        int fail = errno != 0 ? errno : ENOEXEC;
-        ssize_t written = write(err_pipe[1], &fail, sizeof(fail));
+        int fail = errno != 0 ? errno : fallback;
+        ssize_t written = write(channel[1], &fail, sizeof(fail));
         (void)written;
         _exit(127);
     }
-    int saved = errno;
-    (void)close(err_pipe[1]);
-    (void)pthread_sigmask(SIG_SETMASK, &previous_mask, NULL);
-    if (child < (pid_t)0) {
-        (void)close(err_pipe[0]);
-        errno = saved;
-        return (pid_t)-1;
-    }
-    int exec_err = 0;
-    ssize_t got = read(err_pipe[0], &exec_err, sizeof(exec_err));
-    while (got < (ssize_t)0 && errno == EINTR)
-        got = read(err_pipe[0], &exec_err, sizeof(exec_err));
-    (void)close(err_pipe[0]);
-    if (got > (ssize_t)0) {
-        int raw = 0;
-        while (waitpid(child, &raw, 0) < (pid_t)0 && errno == EINTR) {}
-        errno = exec_err != 0 ? exec_err : ENOEXEC;
-        return (pid_t)-1;
-    }
-    (void)setpgid(child, child);
-    return child;
+    return (pid_t)__btrc_process_linux_finish(child, channel, &previous, errno, ENOEXEC);
 #else
-    (void)executable; (void)argv; (void)envp; (void)cwd;
-    (void)stdout_source; (void)stderr_source; (void)stdin_source;
-    (void)combine; (void)kill_on_parent_death; (void)inherit_stdin;
-    (void)inherit_stdout; (void)inherit_stderr;
+    (void)launch;
     return (pid_t)-2;
 #endif
 }
@@ -469,20 +384,12 @@ static int __btrc_exec_executable_descriptor(
 #endif
 }
 /* btrc-runtime-helper:end __btrc_exec_executable_descriptor */
-/* btrc-runtime-helper:begin __btrc_controlling_terminal_descriptor */
-static int __btrc_controlling_terminal_descriptor(void) {
-    int candidates[3];
-    candidates[0] = STDIN_FILENO;
-    candidates[1] = STDOUT_FILENO;
-    candidates[2] = STDERR_FILENO;
-    for (size_t i = (size_t)0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
-        if (tcgetpgrp(candidates[i]) >= (pid_t)0)
-            return candidates[i];
-    }
+/* btrc-runtime-helper:begin __btrc_process_terminal_absent */
+static int __btrc_process_terminal_absent(void) {
     errno = ENOTTY;
     return -1;
 }
-/* btrc-runtime-helper:end __btrc_controlling_terminal_descriptor */
+/* btrc-runtime-helper:end __btrc_process_terminal_absent */
 /* btrc-runtime-helper:begin __btrc_terminal_foreground_group */
 static pid_t __btrc_terminal_foreground_group(int descriptor) {
     if (descriptor < 0) { errno = EBADF; return (pid_t)-1; }
@@ -511,22 +418,27 @@ static int __btrc_terminal_adopt_foreground(int descriptor, pid_t group) {
     return result;
 }
 /* btrc-runtime-helper:end __btrc_terminal_adopt_foreground */
+/* btrc-runtime-helper:begin __btrc_process_thread_entry */
+static int __btrc_process_thread_entry(void* tasks) {
+#if defined(__linux__) || defined(__ANDROID__)
+    errno = 0;
+    struct dirent* entry = readdir((DIR*)tasks);
+    if (entry == NULL) return errno == 0 ? 0 : -1;
+    return (unsigned char)entry->d_name[0];
+#else
+    (void)tasks;
+    return -1;
+#endif
+}
+/* btrc-runtime-helper:end __btrc_process_thread_entry */
 /* btrc-runtime-helper:begin __btrc_linux_process_thread_count */
 static int __btrc_linux_process_thread_count(void) {
 #if defined(__linux__) || defined(__ANDROID__)
     DIR* tasks = opendir("/proc/self/task");
     if (tasks == NULL) return -1;
-    int count = 0;
-    errno = 0;
-    struct dirent* entry = readdir(tasks);
-    while (entry != NULL) {
-        if (entry->d_name[0] != '.') count = count + 1;
-        errno = 0;
-        entry = readdir(tasks);
-    }
-    int read_error = errno;
-    closedir(tasks);
-    return read_error == 0 ? count : -1;
+    int count = __btrc_process_count_threads(tasks);
+    (void)closedir(tasks);
+    return count;
 #else
     return -1;
 #endif

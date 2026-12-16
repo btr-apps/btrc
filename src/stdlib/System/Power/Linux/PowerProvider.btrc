@@ -35,11 +35,11 @@
  * reportsEvent answers. If the bus closes the connection the monitor delivers
  * nothing more. */
 
-import Library.Core.Collections.Vector;
 import Library.Core.Text.Strings;
 import Library.Interop.DBus.DBusConnection;
 import Library.Interop.DBus.DBusMessage;
 import Library.System.Platform;
+import Library.System.Power.PowerEventData;
 
 class NativeWakeLockState {
 	public DBusMessage? inhibitor = null;  /* logind's reply, which owns the inhibitor's descriptor */
@@ -48,6 +48,15 @@ class NativeWakeLockState {
 
 	public NativeWakeLockState() {}
 }
+
+// Each subscription retains the newest 64 notifications without moving
+// the other entries when dispatch takes the oldest one.
+enum { LINUX_POWER_CAPACITY = 64 };
+struct LinuxPowerQueue {
+	struct NativePowerEvent events[LINUX_POWER_CAPACITY];
+	int first;
+	int count;
+};
 
 class NativePowerMonitorState {
 	public DBusConnection? bus = null;
@@ -58,7 +67,7 @@ class NativePowerMonitorState {
 	public int source = 0;
 	public int percent = -1;
 	public int lidClosed = -1;  /* -1 unknown */
-	public Vector<int> pending = [];
+	public struct LinuxPowerQueue pending;
 
 	public NativePowerMonitorState() {}
 }
@@ -333,9 +342,17 @@ class PowerProvider {
 	}
 
 	class void queue(NativePowerMonitorState state, int kind) {
-		/* The newest 64 wait, as in the other backends. */
-		if (state.pending.length >= 64) { state.pending.remove(0); }
-		state.pending.push(kind + 256 * (state.percent + 1));
+		int slot = (state.pending.first + state.pending.count) % LINUX_POWER_CAPACITY;
+		struct NativePowerEvent event = {};
+		event.available = true;
+		event.kind = kind;
+		event.batteryPercent = state.percent;
+		state.pending.events[slot] = event;
+		if (state.pending.count == LINUX_POWER_CAPACITY) {
+			state.pending.first = (state.pending.first + 1) % LINUX_POWER_CAPACITY;
+		} else {
+			state.pending.count++;
+		}
 	}
 
 	class void lidMoved(NativePowerMonitorState state, bool closed) {
@@ -420,10 +437,9 @@ class PowerProvider {
 		}
 	}
 
-	/* The oldest queued event as kind + 256 * (batteryPercent + 1), or -1 when none is waiting. */
-	class int nextEvent(NativePowerMonitorState state) {
+	class struct NativePowerEvent nextEvent(NativePowerMonitorState state) {
 		DBusConnection? listening = state.bus;
-		if (state.pending.length == 0 && listening != null) {
+		if (state.pending.count == 0 && listening != null) {
 			DBusConnection bus = listening;
 			/* A wait of zero reads what has arrived and returns. */
 			bus.readWrite(0);
@@ -434,16 +450,18 @@ class PowerProvider {
 				arrived = bus.popMessage();
 			}
 		}
-		if (state.pending.length == 0) { return -1; }
-		int first = state.pending.get(0);
-		state.pending.remove(0);
-		return first;
+		struct NativePowerEvent event = {};
+		if (state.pending.count == 0) { return event; }
+		event = state.pending.events[state.pending.first];
+		state.pending.first = (state.pending.first + 1) % LINUX_POWER_CAPACITY;
+		state.pending.count--;
+		return event;
 	}
 
 	class void stopMonitor(NativePowerMonitorState state) {
 		DBusConnection? listening = state.bus;
 		state.bus = null;
-		state.pending.clear();
+		state.pending.count = 0;
 		if (listening != null) {
 			DBusConnection bus = listening;
 			bus.close();

@@ -37,6 +37,7 @@
 
 import Library.Media.Realtime.MPSC;
 import Library.Media.Realtime.OwnedBuffer;
+import Library.Media.Realtime.RealtimeVoice;
 
 /// The outcome of opening a pool.
 ///
@@ -148,9 +149,12 @@ class AudioBlockPools {
 		pool->blockCount = blockCount;
 		pool->channelCount = channelCount;
 		pool->blockFrames = blockFrames;
+		uint slot[1];
+		Span<uint> entry = Span(slot);
 		for (uint index = 0u; index < blockCount; index++) {
 			pool->held[index].init(0u);
-			MPSCQueues.tryPushBorrowed(freeList, &index);
+			entry[0] = index;
+			MPSCQueues.tryPushSpanStatus(freeList, entry.asBytes());
 		}
 		*output = pool;
 		return AUDIO_BLOCK_POOL_OPENED;
@@ -168,12 +172,21 @@ class AudioBlockPools {
 	@realtime
 	class bool tryAcquire(struct AudioBlockPoolStorage* pool, struct PooledAudioBlock* output) {
 		if (pool == null || output == null) { return false; }
-		uint index = 0u;
-		if (!MPSCQueues.tryPopBorrowed(pool->freeList, &index)) { return false; }
+		return AudioBlockPools.tryAcquireSpan(pool, Span(output, (size_t)1));
+	}
+
+	/// Acquire into the first slot only. An empty destination leaves the
+	/// free list untouched.
+	@realtime
+	class bool tryAcquireSpan(struct AudioBlockPoolStorage* pool, Span<struct PooledAudioBlock> output) {
+		if (pool == null || !output.isValid() || output.length == (size_t)0) { return false; }
+		uint slot[1];
+		Span<uint> entry = Span(slot);
+		if (!MPSCQueues.tryPopSpan(pool->freeList, entry.asBytes())) { return false; }
+		uint index = entry[0];
 		pool->held[index].store(1u, MemoryOrder.RELEASE);
-		output->index = index;
-		output->frameCount = 0u;
-		output->position = 0ULL;
+		struct PooledAudioBlock block = {index, 0u, 0ULL};
+		output[0] = block;
 		return true;
 	}
 
@@ -194,11 +207,12 @@ class AudioBlockPools {
 		if (pool == null || block.index >= pool->blockCount) { return false; }
 		uint held = 1u;
 		if (!pool->held[block.index].compareExchangeStrong(&held, 0u, MemoryOrder.ACQ_REL, MemoryOrder.ACQUIRE)) { return false; }
-		uint index = block.index;
+		uint slot[1] = {block.index};
+		Span<const uint> entry = Span(slot);
 		/* The free list has a slot for every block, so a push fails only
 		 * while other releasing threads keep winning the cursor. */
 		for (int attempt = 0; attempt < 16; attempt++) {
-			MPSCQueuePushKind pushed = MPSCQueues.tryPushBorrowedStatus(pool->freeList, &index);
+			MPSCQueuePushKind pushed = MPSCQueues.tryPushSpanStatus(pool->freeList, entry.asBytes());
 			if (pushed == MPSC_PUSH_OK) { return true; }
 			if (pushed != MPSC_PUSH_CONTENDED) { break; }
 		}
@@ -218,9 +232,31 @@ class AudioBlockPools {
 	/// pool does not have, or a channel past the last
 	@realtime
 	class float* channel(struct AudioBlockPoolStorage* pool, struct PooledAudioBlock block, uint channel) {
-		if (pool == null || block.index >= pool->blockCount || channel >= pool->channelCount) { return null; }
-		size_t offset = ((size_t)block.index * (size_t)pool->channelCount + (size_t)channel) * (size_t)pool->blockFrames;
-		return pool->base + offset;
+		return AudioBlockPools.channelView(pool, block, channel)._values;
+	}
+
+	/// Borrow one channel until the block is released. Invalid indices
+	/// give an empty plane.
+	@realtime
+	class struct SamplePlane channelView(struct AudioBlockPoolStorage* pool, struct PooledAudioBlock block, uint channel) {
+		struct SamplePlane empty = {};
+		if (pool == null || block.index >= pool->blockCount || channel >= pool->channelCount) { return empty; }
+		size_t width = (size_t)pool->blockFrames;
+		size_t plane = (size_t)block.index * (size_t)pool->channelCount + (size_t)channel;
+		return RealtimeSamples.region(RealtimeSamples.view(pool->samples), plane * width, width);
+	}
+
+	/// Borrow exactly one channel of the acquired block for this callback.
+	@realtime
+	class Span<float> channelSpan(struct AudioBlockPoolStorage* pool, struct PooledAudioBlock block, uint channel) {
+		if (pool == null || block.index >= pool->blockCount || channel >= pool->channelCount ||
+			pool->base == null || pool->samples == null || pool->samples->valueSize != sizeof(float)) {
+			return Span((float*)null, (size_t)0);
+		}
+		Span<float> samples = Span(pool->base, pool->samples->count);
+		size_t width = (size_t)pool->blockFrames;
+		size_t plane = (size_t)block.index * (size_t)pool->channelCount + (size_t)channel;
+		return samples.sliceOrEmpty(plane * width, width);
 	}
 
 	/// How many blocks are free.
@@ -268,10 +304,10 @@ class AudioBlockPools {
 ///
 ///     AudioBlockPool pool = AudioBlockPool(2u, 2u, 16u);
 ///     if (pool.blockCount() != 2u || pool.channelCount() != 2u || pool.blockFrames() != 16u || pool.freeBlocks() != 2u) { return 1; }
-///     struct PooledAudioBlock block;
-///     if (!pool.tryAcquire(&block) || pool.freeBlocks() != 1u) { return 1; }
-///     pool.channel(block, 1u)[15] = 1.0f;
-///     if (!pool.tryRelease(block) || pool.freeBlocks() != 2u) { return 1; }
+///     struct PooledAudioBlock block[1];
+///     if (!pool.tryAcquireSpan(Span(block)) || pool.freeBlocks() != 1u) { return 1; }
+///     if (!pool.asSpan(block[0], 1u).trySet((size_t)15, 1.0f)) { return 1; }
+///     if (!pool.tryRelease(block[0]) || pool.freeBlocks() != 2u) { return 1; }
 ///     bool threw = false;
 ///     try { AudioBlockPool none = AudioBlockPool(0u, 2u, 16u); } catch (string message) { threw = message.startsWith("AudioBlockPool construction failed"); }
 ///     if (!threw) { return 1; }
@@ -320,6 +356,9 @@ class AudioBlockPool {
 	/// @returns false when every block is on loan
 	public bool tryAcquire(struct PooledAudioBlock* output) { return AudioBlockPools.tryAcquire(self._pool, output); }
 
+	/// Acquire one block into the first element of a borrowed destination.
+	public bool tryAcquireSpan(Span<struct PooledAudioBlock> output) { return AudioBlockPools.tryAcquireSpan(self._pool, output); }
+
 	/// Puts a block back, from any thread.
 	///
 	/// @param block a block `tryAcquire` handed out
@@ -343,9 +382,7 @@ class AudioBlockPool {
 	/// @param channel the channel, from 0
 	/// @returns a mutable span of `blockFrames` samples, or an empty span for an invalid block or channel
 	public Span<float> asSpan(struct PooledAudioBlock block, uint channel) {
-		float* samples = AudioBlockPools.channel(self._pool, block, channel);
-		if (samples == null) { return Span((float*)null, (size_t)0); }
-		return Span(samples, (size_t)self._pool->blockFrames);
+		return AudioBlockPools.channelSpan(self._pool, block, channel);
 	}
 
 	/// Returns a read-only zero-copy view of one channel's samples in a block.
@@ -357,9 +394,7 @@ class AudioBlockPool {
 	/// @param channel the channel, from 0
 	/// @returns a read-only span of `blockFrames` samples, or an empty span for an invalid block or channel
 	public Span<const float> asConstSpan(struct PooledAudioBlock block, uint channel) {
-		float* samples = AudioBlockPools.channel(self._pool, block, channel);
-		if (samples == null) { return Span((const float*)null, (size_t)0); }
-		return Span((const float*)samples, (size_t)self._pool->blockFrames);
+		return AudioBlockPools.channelSpan(self._pool, block, channel);
 	}
 
 	/// Frees the pool; later calls do nothing.

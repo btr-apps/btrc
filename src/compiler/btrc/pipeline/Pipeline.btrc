@@ -289,7 +289,7 @@ class StdlibArchiveAdapter {
 	/// Returns the runtime helper names belonging to mutable-state `group`.
 	class Vector<string> helperGroup(string group) {
 		if (group == "error_state") { return ["__btrc_tls_state"]; }
-		if (group == "arc_runtime") { return ["__btrc_arc_lock_state", "__btrc_arc_shutdown_state", "__btrc_arc_snapshot_state", "__btrc_arc_snapshot_gate_state", "__btrc_arc_topology_state", "__btrc_suspect_state", "__btrc_suspect_capacity", "__btrc_arc_reverse_state", "__btrc_cycle_collector_state", "__btrc_weak_state", "__btrc_ui_destroy_state"]; }
+		if (group == "arc_runtime") { return ["__btrc_arc_lock_state", "__btrc_arc_shutdown_state", "__btrc_arc_snapshot_state", "__btrc_arc_snapshot_gate_state", "__btrc_arc_topology_state", "__btrc_suspect_state", "__btrc_arc_reverse_state", "__btrc_cycle_collector_state", "__btrc_weak_state", "__btrc_ui_destroy_state"]; }
 		if (group == "allocation_counter") { return ["__btrc_allocation_state"]; }
 		return ["__btrc_string_registry", "__btrc_string_registry_lock_state", "__btrc_string_registry_lock", "__btrc_string_batch_state", "__btrc_string_live_count"];
 	}
@@ -1571,6 +1571,7 @@ class CompilerPipeline {
 
 			declarations = [];
 			Vector<FeNativeImportedDeclaration> nativeDeclarations = [];
+			Map<Node, bool> generatedBindingOwners = {};
 			Map<Node, bool> stdlibNativeNodes = {};
 			Map<Node, bool> stdlibNativeHeaders = {};
 			for imported in resolved.nativeDeclarations {
@@ -1581,6 +1582,7 @@ class CompilerPipeline {
 					if (!imported.generatedInput) { stdlibNativeHeaders.put(imported.declaration, true); }
 				}
 				if (!imported.generatedInput) { nativeDeclarations.push(imported); }
+				else { generatedBindingOwners.put(imported.declaration, true); }
 			}
 			for declaration in sourceDeclarations { declarations.push(declaration); }
 			program.declarationsStorage = declarations;
@@ -1606,8 +1608,9 @@ class CompilerPipeline {
 			SourceRuntimeSymbols sourceRuntimeSymbols = SourceRuntimeSymbols(runtimeData.rows, runtimeData.intrinsicEffects);
 			RuntimeHelperCatalog runtimeHelpers = RuntimeHelperCatalog(runtimeData.rows, runtimeData.intrinsicEffects);
 			SemanticAnalyzer analyzer = SemanticAnalyzer(sourceRuntimeSymbols, self.macroRules(), packages.linkPlan.target.row());
+			analyzer.configureSdkDirectory(self.stdlib.directory());
 			if (options.bootstrapRuntime) { analyzer.useBootstrapRuntimeImports(options.runtimeImports); }
-			analyzer.configureNativeDeclarations(nativeDeclarations);
+			analyzer.configureNativeDeclarations(nativeDeclarations, generatedBindingOwners);
 			analyzer.configureVisibleTypeParameters(visibleTypeParameters);
 			analyzer.configureUnmodeledIncludes(program, resolved.stdlibLineCount, resolved.userLines);
 			BtrccPhaseTimer.mark("catalog");
@@ -1936,7 +1939,7 @@ class CompilerPipeline {
 		if (pools != null && options.moduleJobs != 1) { emitter.useFunctionRenderer(ParallelCFunctions(pools, options.moduleJobs)); }
 		if (options.unitsPrefix.isEmpty()) { emitted = emitter.emit(module); }
 		else {
-			char* configuredUnitLines = getenv("BTRC_UNIT_LINES");
+			string? configuredUnitLines = Environment.find("BTRC_UNIT_LINES");
 			string unitsPrefix = FeNativeLinkPlan.outputPrefix(options.unitsPrefix);
 			units = emitter.emitUnits(module, configuredUnitLines == null ? 40000 : atoi(configuredUnitLines), unitsPrefix);
 			emitted = units.get(0);

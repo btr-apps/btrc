@@ -1,3 +1,4 @@
+import Library.Core.Bytes;
 import Library.Core.Memory.Arena;
 import Library.System.Concurrency.Parallel;
 import Library.System.Concurrency.ParallelWork;
@@ -7,46 +8,40 @@ import Library.System.Concurrency.Cancellation;
 import ./Huffman.btrc;
 import ./Transform.btrc;
 
-/* One coefficient or sample plane. The planes grow with the image, so a
- * failed allocation throws "Could not allocate ...", which the decoder
- * reports as ENCODED_IMAGE_DECODE_OUT_OF_MEMORY, instead of ending the
- * process as a collection's allocation would. */
+// Prefer the decoder's arena. A plane that does not fit there gets its
+// own fallible allocation, so an oversized decode reports out of memory.
 class JPEGPlane<T> {
-	private T* data = null;
-	private int count = 0;
-	private bool ownsData = true;
+	private ArenaSlice<T>? _scratch;
+	private Bytes? _owned;
 
-	public JPEGPlane(int count, string contents, T* borrowed = null) {
-		if (count < 0 || (size_t)count > (size_t)(-1) / sizeof(T)) { throw f"Could not allocate {contents}"; }
-		if (borrowed != null) {
-			self.data = borrowed;
-			self.count = count;
-			self.ownsData = false;
-			return;
+	public JPEGPlane(int count, string contents, Arena? arena = null, int arenaLimit = 0) {
+		if (count < 0 || count > 2147483646 / (int)sizeof(T)) { throw f"Could not allocate {contents}"; }
+		if (arena != null && count > 0 && count <= arenaLimit) {
+			try {
+				self._scratch = new ArenaSlice<T>(arena, count);
+				return;
+			} catch (string ignored) {}
 		}
-		if (count > 0) {
-			self.data = (T*)calloc((size_t)count, sizeof(T));
-			if (self.data == null) { throw f"Could not allocate {contents}"; }
-		}
-		self.count = count;
-		self.ownsData = true;
+		self._owned = Bytes.tryZeros(count * (int)sizeof(T));
+		if (self._owned == null) { throw f"Could not allocate {contents}"; }
+	}
+
+	public Span<T> asSpan() {
+		if (self._scratch != null) { return self._scratch.asSpan(); }
+		if (self._owned == null) { throw "Missing JPEG plane"; }
+		return self._owned.asSpan().reinterpret<T>();
 	}
 
 	public T get(int index) {
-		if (index < 0 || index >= self.count) { throw f"JPEG plane index out of bounds: {index}"; }
-		return self.data[index];
+		var samples = self.asSpan();
+		if (index < 0 || (size_t)index >= samples.length) { throw f"JPEG plane index out of bounds: {index}"; }
+		return samples[index];
 	}
 
 	public void set(int index, T value) {
-		if (index < 0 || index >= self.count) { throw f"JPEG plane index out of bounds: {index}"; }
-		self.data[index] = value;
-	}
-
-	public void __del__() {
-		if (self.ownsData) { free(self.data); }
-		self.data = null;
-		self.count = 0;
-		self.ownsData = false;
+		var samples = self.asSpan();
+		if (index < 0 || (size_t)index >= samples.length) { throw f"JPEG plane index out of bounds: {index}"; }
+		samples[index] = value;
 	}
 }
 
@@ -196,39 +191,22 @@ class JPEGComponent {
 	}
 
 	class JPEGPlane<int> coefficientStore(int count, Arena? scratch = null) {
-		if (scratch != null && count > 0 && count <= 16777216) {
-			int bytes = count * (int)sizeof(int);
-			try {
-				struct ArenaBytes slice = scratch.allocBytes(bytes, 16);
-				memset(slice.data, 0, (size_t)bytes);
-				JPEGPlane<int> arenaStore = JPEGPlane(count, "JPEG coefficients", (int*)(void*)slice.data);
-				return arenaStore;
-			} catch (string ignored) {}
-		}
-		JPEGPlane<int> store = JPEGPlane(count, "JPEG coefficients");
+		JPEGPlane<int> store = JPEGPlane(count, "JPEG coefficients", scratch, 16777216);
 		return store;
 	}
 
 	class JPEGPlane<unsigned char> sampleStore(int count, Arena? scratch = null) {
-		if (scratch != null && count > 0 && count <= 33554432) {
-			try {
-				struct ArenaBytes slice = scratch.allocBytes(count, 16);
-				memset(slice.data, 0, (size_t)count);
-				JPEGPlane<unsigned char> arenaStore = JPEGPlane(count, "JPEG samples", slice.data);
-				return arenaStore;
-			} catch (string ignored) {}
-		}
-		JPEGPlane<unsigned char> store = JPEGPlane(count, "JPEG samples");
+		JPEGPlane<unsigned char> store = JPEGPlane(count, "JPEG samples", scratch, 33554432);
 		return store;
 	}
 
 	public Array<unsigned int> packCoefficients() {
 		int count = self.columns * self.rows * 32;
 		Array<unsigned int> packed = Array(count);
-		var coeffs = self.coefficients;
+		Span<const int> coeffs = self.coefficients.asSpan();
 		for (int i = 0; i < count; i++) {
-			int low = coeffs.get(i * 2);
-			int high = coeffs.get(i * 2 + 1);
+			int low = coeffs[i * 2];
+			int high = coeffs[i * 2 + 1];
 			if (low < -32768 || low > 32767 || high < -32768 || high > 32767) { throw "JPEG DCT coefficient out of range"; }
 			packed.set(i, ((uint)low & 0xffffu) | ((uint)high << 16));
 		}
@@ -249,7 +227,7 @@ class JPEGComponent {
 				self.reconstructBlocks(transform, scaleDiv, first, end < blocks ? end : blocks);
 			}
 		} else if (threaded && chunks > 1) {
-			Parallel.forRange(chunks, ParallelBudget.all(), JPEGReconstructWork(self, transform, scaleDiv));
+			Parallel.forRange(chunks, ParallelBudget.all(), JPEGReconstructWork(self, transform, scaleDiv, blocks));
 		} else {
 			self.reconstructBlocks(transform, scaleDiv, 0, blocks);
 		}
@@ -259,27 +237,26 @@ class JPEGComponent {
 	/* Blocks first to end - 1: each writes only its own samples. */
 	public void reconstructBlocks(JPEGTransform transform, int scaleDiv, int first, int end) {
 		int samplesPerBlock = self.sampleBlockEdge * self.sampleBlockEdge;
-		int qsteps[64];
-		for (int i = 0; i < 64; i++) { qsteps[i] = self.quant.get(i); }
-		int blockCoef[64];
-		unsigned char blockOut[64];
+		var quant = self.quant;
+		Span<const int> steps = Span(quant);
+		Span<const int> coefficients = self.coefficients.asSpan();
+		var samples = self.samples.asSpan();
 		for (int block = first; block < end; block++) {
 			var base = self._dcOnly ? block : block * 64;
+			var output = samples.slice((size_t)(block * samplesPerBlock), (size_t)samplesPerBlock);
 			int last = scaleDiv == 8 ? 0 : 63;
-			while (last > 0 && self.coefficients.get(base + last) == 0) { last--; }
+			while (last > 0 && coefficients[base + last] == 0) { last--; }
 			if (last == 0) {
-				// Only the DC term: every sample is the value both passes of
-				// the transform would give it.
-				var flat = ((long long)self.coefficients.get(base) * qsteps[0] + 4LL) >> 3;
+				// Both transform passes produce this constant for a DC-only block.
+				var flat = ((long long)coefficients[base] * steps[0] + 4LL) >> 3;
 				int clamped = flat < -128 ? 0 : flat > 127 ? 255 : (int)flat + 128;
-				for (int i = 0; i < samplesPerBlock; i++) { self.samples.set(block * samplesPerBlock + i, (unsigned char)clamped); }
+				output.fill((unsigned char)clamped);
 				continue;
 			}
-			for (int i = 0; i < 64; i++) { blockCoef[i] = self.coefficients.get(base + i); }
-			if (scaleDiv == 4) { transform.inverseBlock2x2(blockOut, 2, blockCoef, qsteps); }
-			else if (scaleDiv == 2) { transform.inverseBlock4x4(blockOut, 4, blockCoef, qsteps); }
-			else { transform.inverseBlock(blockOut, blockCoef, qsteps); }
-			for (int i = 0; i < samplesPerBlock; i++) { self.samples.set(block * samplesPerBlock + i, blockOut[i]); }
+			var input = coefficients.slice((size_t)base, (size_t)64);
+			if (scaleDiv == 4) { transform.inverseBlock2x2(output, 2, input, steps); }
+			else if (scaleDiv == 2) { transform.inverseBlock4x4(output, 4, input, steps); }
+			else { transform.inverseBlock(output, input, steps); }
 		}
 	}
 
@@ -315,8 +292,10 @@ class JPEGReconstructWork implements IParallelWork {
 	private JPEGComponent _plane;
 	private JPEGTransform _transform;
 	private int _scaleDiv;
+	private int _blocks;
 
-	public JPEGReconstructWork(JPEGComponent plane, JPEGTransform transform, int scaleDiv) {
+	public JPEGReconstructWork(JPEGComponent plane, JPEGTransform transform, int scaleDiv, int blocks) {
+		self._blocks = blocks;
 		self._plane = plane;
 		self._transform = transform;
 		self._scaleDiv = scaleDiv;
@@ -324,7 +303,7 @@ class JPEGReconstructWork implements IParallelWork {
 
 	public void run(int index) {
 		var plane = self._plane;
-		int blocks = plane.columns * plane.rows;
+		int blocks = self._blocks;
 		int first = index * JPEG_RECONSTRUCT_CHUNK;
 		int end = first + JPEG_RECONSTRUCT_CHUNK < blocks ? first + JPEG_RECONSTRUCT_CHUNK : blocks;
 		plane.reconstructBlocks(self._transform, self._scaleDiv, first, end);

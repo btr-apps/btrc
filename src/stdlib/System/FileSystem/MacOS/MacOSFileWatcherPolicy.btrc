@@ -1,0 +1,94 @@
+//! The FSEvents callback and poller share a bounded FIFO. Paths occupy a
+//! second ring in the same order, so neither side allocates per event.
+//! The path ring reserves PATH_MAX bytes per slot but only touches live
+//! bytes. Draining the queue puts the next burst back on the same pages.
+
+@noThrow size_t strlen(const char* text);
+@noThrow void* memcpy(void* destination, const void* source, size_t count);
+
+enum {
+	WATCH_CREATED = 0, WATCH_MODIFIED = 1, WATCH_REMOVED = 2, WATCH_RENAMED = 3, WATCH_RESCAN = 4,
+	WATCH_SLOTS = 65536, WATCH_BYTES = 67108864
+};
+
+struct WatchEvent {
+	int kind;
+	int isDir;
+	int length;
+};
+
+struct WatchQueue {
+	int head;
+	int count;
+	int start;
+	int used;
+	struct WatchEvent events[WATCH_SLOTS];
+	char paths[WATCH_BYTES];
+};
+
+@noThrow
+double watchLatency(int milliseconds) {
+	return (milliseconds < 10 ? 10.0 : (double)milliseconds) / 1000.0;
+}
+
+@noThrow
+int watchKind(bool dropped, bool removed, bool renamed, bool created, bool modified) {
+	if (dropped) { return WATCH_RESCAN; }
+	if (removed) { return WATCH_REMOVED; }
+	if (renamed) { return WATCH_RENAMED; }
+	if (created) { return WATCH_CREATED; }
+	if (modified) { return WATCH_MODIFIED; }
+	return -1;
+}
+
+@noThrow
+bool watchPush(struct WatchQueue* queue, int kind, int isDir, const char* path) {
+	if (kind < 0 || path == null) { return false; }
+	size_t bytes = strlen(path);
+	if (queue->count == WATCH_SLOTS || bytes > (size_t)(WATCH_BYTES - queue->used)) {
+		queue->count = 0;
+		queue->head = 0;
+		queue->start = 0;
+		queue->used = 0;
+		kind = WATCH_RESCAN;
+		isDir = 1;
+		if (bytes > (size_t)WATCH_BYTES) { bytes = (size_t)0; }
+	}
+	int tail = (queue->head + queue->count) & (WATCH_SLOTS - 1);
+	int offset = (queue->start + queue->used) & (WATCH_BYTES - 1);
+	int length = (int)bytes;
+	int first = length < WATCH_BYTES - offset ? length : WATCH_BYTES - offset;
+	memcpy(queue->paths + offset, path, (size_t)first);
+	if (length > first) { memcpy(queue->paths, path + first, (size_t)(length - first)); }
+	queue->events[tail].kind = kind;
+	queue->events[tail].isDir = isDir;
+	queue->events[tail].length = length;
+	queue->count++;
+	queue->used += length;
+	return true;
+}
+
+@noThrow
+int watchPop(struct WatchQueue* queue, int* kind, int* isDir, char* path, size_t capacity, size_t* length) {
+	if (queue->count == 0 || kind == null || isDir == null || length == null) { return 0; }
+	struct WatchEvent* event = &queue->events[queue->head];
+	*kind = event->kind;
+	*isDir = event->isDir;
+	*length = (size_t)event->length;
+	if (path != null && capacity != (size_t)0) {
+		int bytes = *length < capacity ? event->length : (int)(capacity - (size_t)1);
+		int first = bytes < WATCH_BYTES - queue->start ? bytes : WATCH_BYTES - queue->start;
+		memcpy(path, queue->paths + queue->start, (size_t)first);
+		if (bytes > first) { memcpy(path + first, queue->paths, (size_t)(bytes - first)); }
+		path[bytes] = 0;
+	}
+	queue->start = (queue->start + event->length) & (WATCH_BYTES - 1);
+	queue->used -= event->length;
+	queue->head = (queue->head + 1) & (WATCH_SLOTS - 1);
+	queue->count--;
+	if (queue->count == 0) {
+		queue->head = 0;
+		queue->start = 0;
+	}
+	return 1;
+}

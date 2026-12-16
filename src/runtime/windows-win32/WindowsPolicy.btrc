@@ -1,0 +1,658 @@
+//! Windows launch policy. The native boundary owns the Win32 handles,
+//! error records and ABI entry points. All lengths here count UTF-16
+//! units unless explicitly named bytes.
+
+@noThrow
+size_t windows_utf8_next(const unsigned char* text, size_t available, unsigned int* value);
+@noThrow
+size_t strlen(const char* text);
+@noThrow
+void* calloc(size_t count, size_t width);
+@noThrow
+void free(void* address);
+// Win32 ordinal ordering. -1, 0 and 1 denote ordered results, 2 a failure.
+@noThrow
+int wos_ordinal(const unsigned short* left, size_t leftLength, const unsigned short* right,
+	size_t rightLength, int ignoreCase);
+
+// Bootstrap accepts only the quoted image followed by two distinct,
+// nonzero decimal handles. Never publish a partly parsed invocation.
+@noThrow
+int wos_bootstrap(const unsigned short* command, size_t units, size_t* imageUnits,
+	uintptr_t* request, uintptr_t* reply, size_t limit, const char* suffix) {
+	if (imageUnits != null) { *imageUnits = (size_t)0; }
+	if (request != null) { *request = (uintptr_t)0; }
+	if (reply != null) { *reply = (uintptr_t)0; }
+	if (command == null || imageUnits == null || request == null || reply == null ||
+		request == reply || units >= limit || units < (size_t)4 || command[0] != '"') { return -1; }
+	size_t offset = 1;
+	while (offset < units && command[offset] != '"') {
+		if (command[offset] == 0 || command[offset] == '\r' || command[offset] == '\n') { return -1; }
+		offset++;
+	}
+	if (offset == (size_t)1 || offset == units) { return -1; }
+	size_t image = offset - (size_t)1;
+	for (size_t i = 0; suffix[i] != '\0'; i++) {
+		if (offset == units || command[offset] != (unsigned short)suffix[i]) { return -1; }
+		offset++;
+	}
+	uintptr_t handles[2];
+	for (int i = 0; i < 2; i++) {
+		if (offset == units || command[offset] < '1' || command[offset] > '9') { return -1; }
+		uintptr_t value = 0;
+		while (offset < units && command[offset] >= '0' && command[offset] <= '9') {
+			uintptr_t digit = (uintptr_t)(command[offset] - '0');
+			if ((unsigned long long)value > (unsigned long long)(~(uintptr_t)0 - digit) / 10ULL) { return -1; }
+			value = value * (uintptr_t)10 + digit;
+			offset++;
+		}
+		if (value == ~(uintptr_t)0) { return -1; }
+		handles[i] = value;
+		if (i == 0) {
+			if (offset == units || command[offset] != ' ') { return -1; }
+			offset++;
+		}
+	}
+	if (offset != units || handles[0] == handles[1]) { return -1; }
+	*imageUnits = image;
+	*request = handles[0];
+	*reply = handles[1];
+	return 0;
+}
+
+struct BtrcWindowsUnits {
+	unsigned short* data;
+	size_t count;
+};
+
+@noThrow
+void wos_put(struct BtrcWindowsUnits* units, unsigned int scalar) {
+	if (scalar >= 65536U) {
+		scalar -= 65536U;
+		if (units->data != null) { units->data[units->count] = (unsigned short)(55296U + (scalar >> 10)); }
+		units->count++;
+		scalar = 56320U + (scalar & 1023U);
+	}
+	if (units->data != null) { units->data[units->count] = (unsigned short)scalar; }
+	units->count++;
+}
+
+// The program name has no escape syntax. For later quoted arguments,
+// double a backslash run only before a quote, including the closing one.
+// The first pass validates and sizes the entire line before any write.
+@noThrow
+int wos_text(struct BtrcWindowsUnits* units, const char* text, bool program, bool quoted) {
+	const unsigned char* input = (const unsigned char*)text;
+	size_t bytes = strlen(text);
+	size_t slashes = 0;
+	if (quoted) { wos_put(units, 34U); }
+	size_t offset = 0;
+	while (offset < bytes) {
+		unsigned int value = 0U;
+		size_t consumed = windows_utf8_next(input + offset, bytes - offset, &value);
+		if (consumed == (size_t)0) { return 2; }
+		offset += consumed;
+		if (program && value == 34U) { return 3; }
+		if (quoted && !program) {
+			if (value == 92U) { slashes++; continue; }
+			if (value == 34U) { slashes = slashes * (size_t)2 + (size_t)1; }
+			while (slashes > (size_t)0) { wos_put(units, 92U); slashes--; }
+		}
+		wos_put(units, value);
+	}
+	if (quoted) {
+		while (slashes > (size_t)0) { wos_put(units, 92U); wos_put(units, 92U); slashes--; }
+		wos_put(units, 34U);
+	}
+	return 0;
+}
+
+@noThrow
+bool wos_needs_quotes(const char* argument) {
+	if (*argument == '\0') { return true; }
+	for (size_t i = 0; argument[i] != '\0'; i++) {
+		char c = argument[i];
+		if (c == ' ' || c == '\t' || c == '\n' || c == (char)11 || c == '"') { return true; }
+	}
+	return false;
+}
+
+// Positive values are the validation reasons in windows_os.h. A negative
+// result reports only a capacity miss, with the required size including NUL.
+@noThrow
+int wos_quote(char** arguments, size_t count, unsigned short* output, size_t capacity, size_t* required, size_t limit) {
+	if (required != null) { *required = (size_t)0; }
+	if (arguments == null || count == (size_t)0 || required == null || (output == null && capacity != (size_t)0)) { return 1; }
+	struct BtrcWindowsUnits units = {};
+	for (int pass = 0; pass < 2; pass++) {
+		units.count = (size_t)0;
+		for (size_t i = 0; i < count; i++) {
+			const char* argument = arguments[i];
+			if (argument == null) { return 1; }
+			bool program = i == (size_t)0;
+			if (!program) { wos_put(&units, 32U); }
+			int reason = wos_text(&units, argument, program, program || wos_needs_quotes(argument));
+			if (reason != 0) { return reason; }
+			if (units.count > limit) { return 4; }
+		}
+		if (units.count >= limit) { return 4; }
+		if (pass == 0) {
+			*required = units.count + (size_t)1;
+			if (output == null) { return 0; }
+			if (capacity < *required) { return -1; }
+			units.data = output;
+		}
+	}
+	output[units.count] = (unsigned short)0;
+	return 0;
+}
+
+@noThrow
+int wos_widen(const char* text, unsigned short** output) {
+	struct BtrcWindowsUnits units = {};
+	if (wos_text(&units, text, false, false) != 0) { return 2; }
+	units.data = (unsigned short*)calloc(units.count + (size_t)1, sizeof(unsigned short));
+	if (units.data == null) { return -1; }
+	units.count = (size_t)0;
+	wos_text(&units, text, false, false);
+	*output = units.data;
+	return 0;
+}
+
+// Launch options share their reason codes with argument quoting. Overrides
+// require a nonempty name and an '=' delimiter. Unsets are names only.
+@noThrow
+int wos_validate_options(const char* executable, char** arguments, size_t count,
+	unsigned int inputMode, unsigned int outputMode, unsigned int errorMode,
+	const unsigned char* input, size_t inputBytes, char** overrides, size_t overrideCount,
+	char** unsets, size_t unsetCount) {
+	if (executable == null || *executable == '\0' || arguments == null || count == (size_t)0) { return 1; }
+	if (inputMode > 1U || outputMode > 3U || outputMode == 2U ||
+		errorMode > 3U || (errorMode == 2U && outputMode != 0U) ||
+		(inputBytes != (size_t)0 && (inputMode != 0U || input == null))) { return 5; }
+	for (int group = 0; group < 2; group++) {
+		char** entries = group == 0 ? overrides : unsets;
+		size_t length = group == 0 ? overrideCount : unsetCount;
+		if (length != (size_t)0 && entries == null) { return 6; }
+		for (size_t i = 0; i < length; i++) {
+			const char* entry = entries[i];
+			if (entry == null || *entry == '\0' || *entry == '=') { return 6; }
+			size_t j = 1;
+			while (entry[j] != '\0' && entry[j] != '=') { j++; }
+			if ((group == 0) != (entry[j] == '=')) { return 6; }
+		}
+	}
+	return 0;
+}
+
+// Inherited drive entries such as "=C:=C:\dir" have the name "=C:".
+@noThrow
+size_t wos_name_length(const unsigned short* entry, size_t length) {
+	for (size_t i = 1; i < length; i++) {
+		if (entry[i] == '=') { return i; }
+	}
+	return length;
+}
+
+@noThrow
+bool wos_separator(unsigned short value) {
+	return value == '\\' || value == '/';
+}
+
+@noThrow
+bool wos_drive(const unsigned short* path, size_t length) {
+	return length >= (size_t)2 && path[1] == ':' &&
+		((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z'));
+}
+
+// A child cwd cannot represent the per-drive current directory used by C:x.
+@noThrow
+bool wos_drive_relative(const unsigned short* path, size_t length) {
+	return wos_drive(path, length) && (length == (size_t)2 || !wos_separator(path[2]));
+}
+
+@noThrow
+bool wos_absolute(const unsigned short* path, size_t length) {
+	return (length >= (size_t)3 && wos_drive(path, length) && wos_separator(path[2])) ||
+		(length >= (size_t)2 && wos_separator(path[0]) && wos_separator(path[1]));
+}
+
+@noThrow
+bool wos_explicit(const unsigned short* path) {
+	for (size_t i = 0; path[i] != 0; i++) {
+		if (wos_separator(path[i]) || path[i] == ':') { return true; }
+	}
+	return false;
+}
+
+@noThrow
+const unsigned short* wos_extension(const unsigned short* path) {
+	const unsigned short* dot = (const unsigned short*)0;
+	for (size_t i = 0; path[i] != 0; i++) {
+		if (wos_separator(path[i]) || path[i] == ':') { dot = (const unsigned short*)0; }
+		else if (path[i] == '.') { dot = path + i; }
+	}
+	return dot;
+}
+
+// A root-relative executable keeps its child's drive, extended drive or share.
+@noThrow
+size_t wos_root_length(const unsigned short* base, size_t length) {
+	if (wos_drive(base, length)) { return (size_t)2; }
+	if (length >= (size_t)6 && base[0] == '\\' && base[1] == '\\' && base[2] == '?' &&
+		base[3] == '\\' && wos_drive(base + 4, length - (size_t)4)) { return (size_t)6; }
+	int separators = 0;
+	for (size_t i = 0; i < length; i++) {
+		if (wos_separator(base[i])) {
+			separators++;
+			if (separators == 4) { return i; }
+		}
+	}
+	return length;
+}
+
+// Assemble borrowed slices in one allocation. Leave room for two separator
+// units, an optional ".exe" or ".com" probe and the final NUL.
+@noThrow
+unsigned short* wos_candidate(const unsigned short* base, size_t prefix,
+	const unsigned short* directory, size_t length, const unsigned short* name, size_t units) {
+	size_t limit = ((~(size_t)0) >> (size_t)1) - (size_t)7;
+	if (prefix > limit || length > limit - prefix || units > limit - prefix - length) {
+		return (unsigned short*)0;
+	}
+	size_t capacity = prefix + length + units + (size_t)7;
+	unsigned short* path = (unsigned short*)calloc(capacity, sizeof(unsigned short));
+	if (path == null) { return (unsigned short*)0; }
+	size_t used = prefix;
+	if (!Span(path, capacity).copyFrom(Span(base, prefix))) {
+		free(path);
+		return (unsigned short*)0;
+	}
+	if (length != (size_t)0) {
+		if (used != (size_t)0 && !wos_separator(path[used - (size_t)1])) { path[used++] = (unsigned short)'\\'; }
+		if (!Span(path + used, capacity - used).copyFrom(Span(directory, length))) {
+			free(path);
+			return (unsigned short*)0;
+		}
+		used += length;
+	}
+	if (used != (size_t)0 && !wos_separator(path[used - (size_t)1])) { path[used++] = (unsigned short)'\\'; }
+	if (!Span(path + used, capacity - used).copyFrom(Span(name, units))) {
+		free(path);
+		return (unsigned short*)0;
+	}
+	return path;
+}
+
+// A qualified executable has one location. A bare name visits only nonempty
+// PATH entries. Relative entries are based on the child's directory. Return
+// false at exhaustion and true with a null result on allocation failure.
+@noThrow
+bool wos_next_candidate(const unsigned short* name, size_t units, const unsigned short* base,
+	size_t baseLength, const unsigned short* search, size_t* cursor, unsigned short** result) {
+	if (*cursor == ~(size_t)0) { return false; }
+	if (*cursor == (size_t)0 && wos_explicit(name)) {
+		*cursor = ~(size_t)0;
+		size_t prefix = baseLength;
+		size_t start = 0;
+		if (wos_absolute(name, units)) { prefix = (size_t)0; }
+		else if (wos_separator(name[0])) {
+			prefix = wos_root_length(base, baseLength);
+			start = (size_t)1;
+		}
+		*result = wos_candidate(base, prefix, (const unsigned short*)0, (size_t)0, name + start, units - start);
+		return true;
+	}
+	if (search == null) { return false; }
+	while (search[*cursor] != 0) {
+		size_t start = *cursor;
+		size_t end = start;
+		while (search[end] != 0 && search[end] != ';') { end++; }
+		*cursor = search[end] == 0 ? end : end + (size_t)1;
+		if (end - start >= (size_t)2 && search[start] == '"' && search[end - (size_t)1] == '"') {
+			start++;
+			end--;
+		}
+		const unsigned short* directory = search + start;
+		size_t length = end - start;
+		if (length == (size_t)0 || wos_drive_relative(directory, length)) { continue; }
+		size_t prefix = wos_absolute(directory, length) ? (size_t)0 : baseLength;
+		*result = wos_candidate(base, prefix, directory, length, name, units);
+		return true;
+	}
+	return false;
+}
+
+// Reuse the candidate buffer between probes. An explicit extension is final.
+@noThrow
+bool wos_probe_suffix(unsigned short* path, size_t length, int attempt) {
+	if (attempt == 0 && wos_extension(path) != null) { return true; }
+	if (attempt >= 2 || (attempt == 1 && path[length] == 0)) { return false; }
+	unsigned short* suffix = path + length;
+	suffix[0] = (unsigned short)'.';
+	suffix[1] = (unsigned short)(attempt == 0 ? 'e' : 'c');
+	suffix[2] = (unsigned short)(attempt == 0 ? 'x' : 'o');
+	suffix[3] = (unsigned short)(attempt == 0 ? 'e' : 'm');
+	return true;
+}
+
+@noThrow
+size_t wos_wide_length(const unsigned short* text) {
+	size_t length = 0;
+	while (text[length] != 0) { length++; }
+	return length;
+}
+
+@noThrow
+bool wos_batch(const unsigned short* path, const unsigned short* bat, const unsigned short* cmd) {
+	const unsigned short* extension = wos_extension(path);
+	if (extension == null) { return false; }
+	size_t length = wos_wide_length(extension);
+	return wos_ordinal(extension, length, bat, (size_t)4, 1) == 0 ||
+		wos_ordinal(extension, length, cmd, (size_t)4, 1) == 0;
+}
+
+@noThrow
+unsigned short* wos_put_digits(unsigned short* cursor, unsigned long long value) {
+	unsigned short digits[20];
+	int count = 0;
+	while (count == 0 || value != 0ULL) {
+		unsigned long long quotient = value / 10ULL;
+		digits[count++] = (unsigned short)(48ULL + (value - quotient * 10ULL));
+		value = quotient;
+	}
+	int used = 0;
+	while (count > 0) {
+		count--;
+		cursor[used++] = digits[count];
+	}
+	return cursor + used;
+}
+
+@noThrow
+unsigned short* wos_put_number(unsigned short* cursor, unsigned long long value) {
+	cursor[0] = (unsigned short)'-';
+	return wos_put_digits(cursor + 1, value);
+}
+
+// Assemble the same invocation the supervisor admits. Rebuild on each
+// attempt because CreateProcessW can mutate the command buffer.
+@noThrow
+bool wos_bootstrap_command(unsigned short* command, size_t capacity, const unsigned short* image,
+	const char* suffix, uintptr_t request, uintptr_t reply) {
+	size_t units = wos_wide_length(image);
+	size_t tail = strlen(suffix);
+	// Opening quote, two unsigned decimal handles, separator and NUL.
+	if (units >= capacity || tail >= capacity - units || capacity - units - tail < (size_t)43) { return false; }
+	command[0] = (unsigned short)'"';
+	if (!Span(command + 1, capacity - (size_t)1).copyFrom(Span(image, units))) { return false; }
+	unsigned short* cursor = command + units + 1;
+	for (size_t i = 0; i < tail; i++) { cursor[i] = (unsigned short)suffix[i]; }
+	cursor = wos_put_digits(cursor + tail, (unsigned long long)request);
+	cursor[0] = (unsigned short)' ';
+	cursor = wos_put_digits(cursor + 1, (unsigned long long)reply);
+	cursor[0] = (unsigned short)0;
+	return true;
+}
+
+// A timeout must define a strictly future, representable tick. Subordinate
+// deadlines can only shorten it. Win32 reserves 0xffffffff for infinite waits.
+@noThrow
+unsigned long long wos_deadline(unsigned long long now, unsigned long long timeout) {
+	if (timeout == 0ULL || timeout > ~0ULL - now) { return 0ULL; }
+	return now + timeout;
+}
+
+@noThrow
+unsigned long long wos_remaining(unsigned long long now, unsigned long long deadline, unsigned long long ceiling) {
+	if (now >= deadline) { return 0ULL; }
+	unsigned long long remaining = deadline - now;
+	return remaining < ceiling ? remaining : ceiling;
+}
+
+@noThrow
+unsigned int wos_wait_ms(unsigned long long now, unsigned long long deadline) {
+	return (unsigned int)wos_remaining(now, deadline, 0xfffffffeULL);
+}
+
+// The file owner reads the DOS prefix (64 bytes) and the PE signature,
+// COFF header and optional-header magic (26 bytes). Check the second
+// read's complete range before issuing it.
+@noThrow
+unsigned int wos_pe_offset(const unsigned char* dos, unsigned long long bytes) {
+	if (bytes < 64ULL || dos[0] != 'M' || dos[1] != 'Z') { return 0U; }
+	unsigned int offset = (unsigned int)dos[60] | ((unsigned int)dos[61] << 8) |
+		((unsigned int)dos[62] << 16) | ((unsigned int)dos[63] << 24);
+	if (offset < 4U || offset > 0x100000U || (unsigned long long)offset + 26ULL > bytes) { return 0U; }
+	return offset;
+}
+
+@noThrow
+unsigned int wos_word(const unsigned char* header, int offset) {
+	return (unsigned int)header[offset] | ((unsigned int)header[offset + 1] << 8);
+}
+
+// Return the refusal reason, negated for an unsupported host. A compatible
+// PE header is only a preflight. CreateProcessW remains the final loader.
+@noThrow
+int wos_image_reason(const unsigned char* header, unsigned long long available, unsigned int host) {
+	if (available < 26ULL || header[0] != 'P' || header[1] != 'E' || header[2] != 0 || header[3] != 0) { return 9; }
+	unsigned int machine = wos_word(header, 4);
+	unsigned int optional = wos_word(header, 20);
+	unsigned int flags = wos_word(header, 22);
+	unsigned int magic = wos_word(header, 24);
+	bool pe32 = magic == 0x010BU && optional >= 96U;
+	bool pe64 = magic == 0x020BU && optional >= 112U;
+	if ((unsigned long long)optional + 24ULL > available || (flags & 0x2002U) != 0x0002U || (!pe32 && !pe64)) {
+		return 9;
+	}
+	unsigned int amd64 = 0x8664U;
+	unsigned int arm64 = 0xaa64U;
+	if (host != amd64 && host != arm64) { return -10; }
+	if (pe32 && machine == 0x014cU) { return 0; }
+	if (pe64 && machine == amd64) { return 0; }
+	// ARM64 also runs ARM64EC and ARM64X images.
+	if (host == arm64 && pe64 && (machine == arm64 || machine == 0xa641U || machine == 0xa64eU)) { return 0; }
+	return 10;
+}
+
+// Inherited and snapshot entries borrow their text. Overridden and unset
+// entries own converted strings, even when masked. Sorting moves only headers.
+struct BtrcWindowsVariable {
+	unsigned short* text;
+	size_t length;
+	size_t name;
+	int kind;
+	bool masked;
+};
+
+struct BtrcWindowsEnvironment {
+	unsigned short* block;
+	const unsigned short* path;
+	size_t units;
+	size_t count;
+};
+
+@noThrow
+void wos_variable(struct BtrcWindowsVariable* item, unsigned short* text, int kind) {
+	item->text = text;
+	item->length = wos_wide_length(text);
+	item->name = wos_name_length(text, item->length);
+	item->kind = kind;
+}
+
+@noThrow
+int wos_variable_order(const struct BtrcWindowsVariable* left, const struct BtrcWindowsVariable* right) {
+	int names = wos_ordinal(left->text, left->name, right->text, right->name, 1);
+	if (names != 0) { return names; }
+	return wos_ordinal(left->text, left->length, right->text, right->length, 0);
+}
+
+// A max heap orders the single table in place. Keep every owner in the
+// table even if CompareStringOrdinal fails midway through the sort.
+@noThrow
+bool wos_order_variables(struct BtrcWindowsVariable* items, size_t count) {
+	size_t parent = count >> (size_t)1;
+	size_t end = count;
+	while (end > (size_t)1) {
+		if (parent != (size_t)0) { parent--; }
+		else {
+			end--;
+			struct BtrcWindowsVariable maximum = items[0];
+			items[0] = items[end];
+			items[end] = maximum;
+		}
+		size_t node = parent;
+		while (node < (end >> (size_t)1)) {
+			size_t child = node * (size_t)2 + (size_t)1;
+			if (child + (size_t)1 < end) {
+				int order = wos_variable_order(items + child, items + child + (size_t)1);
+				if (order == 2) { return false; }
+				if (order < 0) { child++; }
+			}
+			int comparison = wos_variable_order(items + node, items + child);
+			if (comparison == 2) { return false; }
+			if (comparison >= 0) { break; }
+			struct BtrcWindowsVariable swap = items[node];
+			items[node] = items[child];
+			items[child] = swap;
+			node = child;
+		}
+	}
+	return true;
+}
+
+// Adjacent names now form a group. Repeated unsets are harmless, but
+// conflicting sets or a set paired with an unset cannot be resolved.
+@noThrow
+bool wos_merge_variables(struct BtrcWindowsVariable* items, size_t count) {
+	if (!wos_order_variables(items, count)) { return false; }
+	size_t first = 0;
+	while (first < count) {
+		size_t end = first;
+		bool assigned = false;
+		bool removed = false;
+		while (end < count) {
+			if (end != first) {
+				int order = wos_ordinal(items[first].text, items[first].name, items[end].text, items[end].name, 1);
+				if (order == 2) { return false; }
+				if (order != 0) { break; }
+			}
+			if (items[end].kind == 1) {
+				if (assigned) { return false; }
+				assigned = true;
+			}
+			if (items[end].kind == 2) { removed = true; }
+			end++;
+		}
+		if (assigned && removed) { return false; }
+		if (assigned || removed) {
+			for (size_t i = first; i < end; i++) { items[i].masked = items[i].kind != 1; }
+		}
+		first = end;
+	}
+	return true;
+}
+
+// The PATH view points into the packed double-NUL-terminated block. Publish
+// the block only after sizing and validating all entries, including PATH.
+@noThrow
+int wos_pack_environment(struct BtrcWindowsVariable* items, size_t count, const unsigned short* pathKey,
+	struct BtrcWindowsEnvironment* output) {
+	size_t units = 1;
+	size_t visible = 0;
+	size_t path = 0;
+	size_t limit = (~(size_t)0) >> (size_t)1;
+	for (size_t i = 0; i < count; i++) {
+		if (items[i].masked) { continue; }
+		size_t length = items[i].length;
+		if (length > (size_t)2147483647 || length >= limit - units) { return 6; }
+		if (path == (size_t)0 && items[i].name < length) {
+			int order = wos_ordinal(items[i].text, items[i].name, pathKey, (size_t)4, 1);
+			if (order == 2) { return 6; }
+			if (order == 0) { path = units + items[i].name; }
+		}
+		units += length + (size_t)1;
+		visible++;
+	}
+	if (visible == (size_t)0) { units = (size_t)2; }
+	unsigned short* block = (unsigned short*)calloc(units, sizeof(unsigned short));
+	if (block == null) { return -1; }
+	size_t cursor = 0;
+	for (size_t i = 0; i < count; i++) {
+		if (items[i].masked) { continue; }
+		if (!Span(block + cursor, units - cursor).copyFrom(Span(items[i].text, items[i].length))) {
+			free(block);
+			return 6;
+		}
+		cursor += items[i].length + (size_t)1;
+	}
+	output->block = block;
+	output->path = path == (size_t)0 ? (const unsigned short*)0 : block + path;
+	output->units = units;
+	output->count = visible;
+	return 0;
+}
+
+@noThrow
+int wos_build_environment(unsigned short* inherited, char** overrides, size_t overrideCount,
+	char** unsets, size_t unsetCount, const unsigned short* pathKey, struct BtrcWindowsEnvironment* output) {
+	size_t inheritedCount = 0;
+	unsigned short* entry = inherited;
+	while (*entry != 0) {
+		inheritedCount++;
+		entry = entry + wos_wide_length(entry) + (size_t)1;
+	}
+	if (overrideCount > ~(size_t)0 - inheritedCount || unsetCount > ~(size_t)0 - inheritedCount - overrideCount) {
+		return -1;
+	}
+	size_t count = inheritedCount + overrideCount + unsetCount;
+	struct BtrcWindowsVariable* items = (struct BtrcWindowsVariable*)calloc(count == (size_t)0 ? (size_t)1 : count,
+		sizeof(struct BtrcWindowsVariable));
+	if (items == null) { return -1; }
+	entry = inherited;
+	for (size_t i = 0; i < inheritedCount; i++) {
+		wos_variable(items + i, entry, 0);
+		entry = entry + items[i].length + (size_t)1;
+	}
+	int reason = 0;
+	for (size_t i = inheritedCount; i < count; i++) {
+		size_t index = i - inheritedCount;
+		bool assigned = index < overrideCount;
+		const char* text = assigned ? overrides[index] : unsets[index - overrideCount];
+		unsigned short* wide = (unsigned short*)0;
+		reason = wos_widen(text, &wide);
+		if (reason != 0) { break; }
+		wos_variable(items + i, wide, assigned ? 1 : 2);
+	}
+	if (reason == 0 && !wos_merge_variables(items, count)) { reason = 6; }
+	if (reason == 0) { reason = wos_pack_environment(items, count, pathKey, output); }
+	for (size_t i = 0; i < count; i++) {
+		if (items[i].kind != 0) { free(items[i].text); }
+	}
+	free(items);
+	return reason;
+}
+
+// Supervisor INIT is an already sorted complete snapshot. Never repair or
+// merge it with this process's environment, even when a name is missing.
+@noThrow
+int wos_snapshot_environment(unsigned short** entries, size_t count, const unsigned short* pathKey,
+	struct BtrcWindowsEnvironment* output) {
+	struct BtrcWindowsVariable* items = (struct BtrcWindowsVariable*)calloc(count == (size_t)0 ? (size_t)1 : count,
+		sizeof(struct BtrcWindowsVariable));
+	if (items == null) { return -1; }
+	int reason = 0;
+	for (size_t i = 0; i < count; i++) {
+		wos_variable(items + i, entries[i], 0);
+		size_t name = items[i].name;
+		if (name == (size_t)0 || name == items[i].length || (entries[i][0] == '=' && name == (size_t)1) ||
+			(i != (size_t)0 && wos_ordinal(entries[i - (size_t)1], items[i - (size_t)1].name, entries[i], name, 1) != -1)) {
+			reason = 6;
+			break;
+		}
+	}
+	if (reason == 0) { reason = wos_pack_environment(items, count, pathKey, output); }
+	free(items);
+	return reason;
+}

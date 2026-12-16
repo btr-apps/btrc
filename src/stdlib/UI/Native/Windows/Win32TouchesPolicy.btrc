@@ -1,0 +1,255 @@
+//! Windows touch input. A precision touchpad can split a scan across HID
+//! reports. Keep both generations of contacts until the entire scan arrives.
+
+@noThrow void* calloc(size_t count, size_t width);
+@noThrow void free(void* memory);
+@noThrow unsigned long long btrcShimTicksNS();
+@noThrow unsigned int btrcShimModState();
+@noThrow void btrcWinPushTouchFrame(const struct BtrcShimEvent* events, unsigned int count);
+
+struct BtrcShimWindow {
+	unsigned int id;
+	int width;
+	int height;
+	bool pointerPadActive;
+	void* lastPointerDevice;
+	unsigned int lastPointerFrame;
+};
+
+@noThrow
+int winTouchCapability(bool indirect) {
+	return BTRC_SHIM_TOUCH_SUPPORTS_DIRECT | (indirect ? BTRC_SHIM_TOUCH_SUPPORTS_INDIRECT : 0);
+}
+
+@noThrow
+const char* winTouchLimitation(bool indirect) {
+	if (indirect) { return ""; }
+	return "Neither precision touchpad pointer frames nor digitizer raw input is available";
+}
+
+// HID stores a signed, four-bit decimal exponent. Convert inches and
+// centimetres to points, falling back to logical units on unknown devices.
+@noThrow
+double winPadDimension(double physical, double logical, unsigned int units, unsigned int power) {
+	unsigned int unit = units & 0xffU;
+	if (physical <= 0.0 || (unit != 0x11U && unit != 0x13U)) { return logical; }
+	int exponent = (int)(power & 15U);
+	if (exponent >= 8) { exponent -= 16; }
+	while (exponent < 0) { physical /= 10.0; exponent++; }
+	while (exponent > 0) { physical *= 10.0; exponent--; }
+	return physical * (unit == 0x13U ? 96.0 : 96.0 / 2.54);
+}
+
+@noThrow
+double winPadCoordinate(unsigned int raw, int minimum, int maximum, int bits) {
+	double value = (double)raw;
+	if (minimum < 0 && bits > 0 && bits <= 32 && ((uint64_t)raw & ((uint64_t)1 << (bits - 1))) != 0) {
+		value -= (double)((uint64_t)1 << bits);
+	}
+	return (value - (double)minimum) / ((double)maximum - (double)minimum);
+}
+
+// The HID contact count is one byte. If every contact has changed identity,
+// a frame can report both the current and the previous scan in full.
+enum { WIN_PAD_CONTACTS = 255, WIN_PAD_EVENTS = 2 * WIN_PAD_CONTACTS };
+
+struct WinPadContact {
+	unsigned int id;
+	bool down;
+	double x;
+	double y;
+};
+
+struct WinPadScan {
+	struct WinPadContact contacts[WIN_PAD_CONTACTS];
+	unsigned int count;
+};
+
+struct WinPadState {
+	unsigned int serial;
+	double width;
+	double height;
+	bool delivered;
+	unsigned int scan;
+	unsigned int wanted;
+	int pending;
+	struct WinPadScan scans[2];
+};
+
+// The event filter may reenter message dispatch. Lend the shared storage
+// only once, and keep it alive even if the filter removes the device.
+struct WinTouchPool {
+	struct BtrcShimEvent events[WIN_PAD_EVENTS];
+	bool busy;
+};
+
+@noThrow
+struct BtrcShimEvent* winBorrowEvents(struct WinTouchPool* pool, unsigned int count) {
+	if (!pool->busy && count <= WIN_PAD_EVENTS) {
+		pool->busy = true;
+		return pool->events;
+	}
+	return (struct BtrcShimEvent*)calloc((size_t)count, sizeof(struct BtrcShimEvent));
+}
+
+@noThrow
+void winPublishEvents(struct WinTouchPool* pool, struct BtrcShimEvent* events, unsigned int count) {
+	btrcWinPushTouchFrame(events, count);
+	if (events == pool->events) { pool->busy = false; }
+	else { free(events); }
+}
+
+@noThrow
+bool winPadBegin(struct WinPadState* pad, unsigned int count, unsigned int scan) {
+	if (count > WIN_PAD_CONTACTS) { return false; }
+	if (count != 0 || scan != pad->scan) {
+		pad->scans[pad->pending].count = 0;
+		pad->wanted = count;
+		pad->scan = scan;
+	}
+	return pad->wanted != 0;
+}
+
+@noThrow
+bool winPadTip(const unsigned short* usages, unsigned int count, unsigned short tip) {
+	for (unsigned int i = 0; i < count; i++) {
+		if (usages[i] == tip) { return true; }
+	}
+	return false;
+}
+
+@noThrow
+bool winPadAdd(struct WinPadState* pad, unsigned int id, bool down, double x, double y) {
+	struct WinPadScan* scan = &pad->scans[pad->pending];
+	struct WinPadContact* contact = &scan->contacts[scan->count];
+	contact->id = id;
+	contact->down = down;
+	contact->x = x;
+	contact->y = y;
+	scan->count++;
+	return scan->count == pad->wanted;
+}
+
+@noThrow
+const struct WinPadContact* winPadFind(const struct WinPadScan* scan, unsigned int id) {
+	for (unsigned int i = 0; i < scan->count; i++) {
+		if (scan->contacts[i].id == id) { return &scan->contacts[i]; }
+	}
+	return null;
+}
+
+@noThrow
+unsigned int winPadPhase(const struct WinPadContact* contact, const struct WinPadScan* previous, bool departed, bool cancel) {
+	if (cancel) { return BTRC_SHIM_TOUCH_CANCELLED; }
+	if (departed || !contact->down) { return BTRC_SHIM_TOUCH_ENDED; }
+	const struct WinPadContact* old = winPadFind(previous, contact->id);
+	if (old == null || !old->down) { return BTRC_SHIM_TOUCH_BEGAN; }
+	return old->x == contact->x && old->y == contact->y ? BTRC_SHIM_TOUCH_STATIONARY : BTRC_SHIM_TOUCH_MOVED;
+}
+
+@noThrow
+void winPadEmit(struct WinTouchPool* pool, struct WinPadState* pad, unsigned int window, bool cancel) {
+	struct WinPadScan* current = &pad->scans[pad->pending];
+	struct WinPadScan* previous = &pad->scans[1 - pad->pending];
+	if (cancel) { current->count = 0; }
+	struct BtrcShimEvent* events = winBorrowEvents(pool, current->count + previous->count);
+	if (events == null) { pad->wanted = 0; return; }
+	unsigned int used = 0;
+	double now = (double)btrcShimTicksNS() / 1000000000.0;
+	for (unsigned int i = 0; i < current->count + previous->count; i++) {
+		bool departed = i >= current->count;
+		const struct WinPadContact* contact = departed ? &previous->contacts[i - current->count] : &current->contacts[i];
+		if (departed && (!contact->down || winPadFind(current, contact->id) != null)) { continue; }
+		struct BtrcShimEvent event = {};
+		event.type = BTRC_SHIM_EVENT_TOUCH;
+		event.window = window;
+		event.modifiers = btrcShimModState();
+		event.touchKind = BTRC_SHIM_TOUCH_INDIRECT;
+		event.touchPhase = winPadPhase(contact, previous, departed, cancel);
+		event.touchId = (long long)(((uint64_t)pad->serial << 32) | (uint64_t)contact->id);
+		event.touchX = contact->x;
+		event.touchY = contact->y;
+		event.touchWidth = pad->width;
+		event.touchHeight = pad->height;
+		event.touchTime = now;
+		events[used] = event;
+		used++;
+	}
+	for (unsigned int i = 0; i < used; i++) { events[i].touchRemaining = used - i - 1U; }
+	pad->pending = 1 - pad->pending;
+	pad->wanted = 0;
+	if (used != 0) { pad->delivered = true; }
+	winPublishEvents(pool, events, used);
+}
+
+struct WinPointerFrame {
+	struct BtrcShimEvent* events;
+	unsigned int count;
+	unsigned int active;
+	unsigned long long now;
+	double scale;
+	bool indirect;
+	int left;
+	int top;
+	int width;
+	int height;
+};
+
+@noThrow
+bool winPointerAccept(const struct BtrcShimWindow* window, void* device, unsigned int frame) {
+	return window->lastPointerDevice != device || window->lastPointerFrame != frame;
+}
+
+@noThrow
+void winPointerBegin(struct WinPointerFrame* frame, struct BtrcShimWindow* window, void* device, unsigned int id,
+		struct BtrcShimEvent* events, unsigned int count, unsigned long long now, double scale, bool indirect,
+		int left, int top, int width, int height) {
+	window->lastPointerDevice = device;
+	window->lastPointerFrame = id;
+	frame->events = events;
+	frame->count = count;
+	frame->active = 0;
+	frame->now = now;
+	frame->scale = scale;
+	frame->indirect = indirect;
+	frame->left = left;
+	frame->top = top;
+	frame->width = width;
+	frame->height = height;
+}
+
+@noThrow
+void winPointerContact(struct WinPointerFrame* frame, const struct BtrcShimWindow* window, unsigned int index,
+		unsigned int id, unsigned int time, bool cancel, bool up, bool down, int x, int y, int metricX, int metricY) {
+	struct BtrcShimEvent event = {};
+	event.type = BTRC_SHIM_EVENT_TOUCH;
+	event.window = window->id;
+	event.modifiers = btrcShimModState();
+	event.touchKind = frame->indirect ? BTRC_SHIM_TOUCH_INDIRECT : BTRC_SHIM_TOUCH_DIRECT;
+	event.touchPhase = cancel ? BTRC_SHIM_TOUCH_CANCELLED : up ? BTRC_SHIM_TOUCH_ENDED :
+		down ? BTRC_SHIM_TOUCH_BEGAN : BTRC_SHIM_TOUCH_MOVED;
+	if (!cancel && !up) { frame->active++; }
+	event.touchId = (long long)id;
+	event.x = (float)((double)x / frame->scale);
+	event.y = (float)((double)y / frame->scale);
+	// Reconstruct the full timestamp across the 32-bit message clock wrap.
+	unsigned int age = (unsigned int)frame->now - time;
+	event.touchTime = (double)(frame->now - (unsigned long long)age) / 1000.0;
+	event.touchRemaining = frame->count - index - 1U;
+	if (frame->indirect) {
+		event.touchX = ((double)metricX - frame->left) / (double)frame->width;
+		event.touchY = ((double)metricY - frame->top) / (double)frame->height;
+		event.touchWidth = (double)frame->width * (96.0 / 2540.0);
+		event.touchHeight = (double)frame->height * (96.0 / 2540.0);
+	} else {
+		event.touchWidth = (double)window->width;
+		event.touchHeight = (double)window->height;
+	}
+	frame->events[index] = event;
+}
+
+@noThrow
+void winPointerFinish(struct WinTouchPool* pool, const struct WinPointerFrame* frame, struct BtrcShimWindow* window) {
+	winPublishEvents(pool, frame->events, frame->count);
+	if (frame->indirect) { window->pointerPadActive = frame->active != 0; }
+}

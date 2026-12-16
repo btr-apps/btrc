@@ -1,8 +1,9 @@
+#include <stdio.h>
 #define COBJMACROS
 #include <windows.h>
 #include <shobjidl.h>
 #include <stdint.h>
-#include <stdio.h>
+#include <stdbool.h>
 #include <string.h>
 #include "../Trash.h"
 
@@ -88,13 +89,7 @@ static HRESULT STDMETHODCALLTYPE beforeDelete(IFileOperationProgressSink *s, DWO
     return (flags & TSF_DELETE_RECYCLE_IF_POSSIBLE) ? S_OK : E_ABORT;
 }
 
-static char *utf8(LPCWSTR value) {
-    int bytes = WideCharToMultiByte(CP_UTF8, 0, value, -1, NULL, 0, NULL, NULL);
-    if (bytes <= 0) return NULL;
-    char *text = malloc((size_t)bytes);
-    if (text && !WideCharToMultiByte(CP_UTF8, 0, value, -1, text, bytes, NULL, NULL)) { free(text); return NULL; }
-    return text;
-}
+static inline char *shellDestination(const unsigned short *path);
 
 static HRESULT STDMETHODCALLTYPE afterDelete(IFileOperationProgressSink *s, DWORD flags, IShellItem *item, HRESULT hr, IShellItem *newItem) {
     (void)flags; (void)item;
@@ -103,7 +98,7 @@ static HRESULT STDMETHODCALLTYPE afterDelete(IFileOperationProgressSink *s, DWOR
     if (SUCCEEDED(hr) && newItem) {
         PWSTR path = NULL;
         if (SUCCEEDED(IShellItem_GetDisplayName(newItem, SIGDN_FILESYSPATH, &path))) {
-            sink->result->destination = utf8(path);
+            sink->result->destination = shellDestination(path);
             if (sink->coTaskMemFree) sink->coTaskMemFree(path);
         }
     }
@@ -115,6 +110,98 @@ static IFileOperationProgressSinkVtbl sinkMethods = {
     beforeTransfer, afterTransfer, beforeDelete, afterDelete, beforeName, afterNew, progress, idle, idle, idle
 };
 
+typedef struct {
+    HMODULE ole32, shell32;
+    BtrcCoInitializeExFn initialize;
+    BtrcCoCreateInstanceFn create;
+    BtrcCoUninitializeFn uninitialize;
+    BtrcSHCreateItemFromParsingNameFn parse;
+    bool initialized;
+    IFileOperation *operation;
+    IShellItem *item;
+    TrashSink sink;
+} ShellHost;
+
+static int shellBind(void *raw) {
+    ShellHost *host = raw;
+    host->ole32 = LoadLibraryExW(L"ole32.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    host->shell32 = LoadLibraryExW(L"shell32.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!host->ole32 || !host->shell32) return 1;
+    FARPROC init = GetProcAddress(host->ole32, "CoInitializeEx");
+    FARPROC create = GetProcAddress(host->ole32, "CoCreateInstance");
+    FARPROC uninit = GetProcAddress(host->ole32, "CoUninitialize");
+    FARPROC releaseMemory = GetProcAddress(host->ole32, "CoTaskMemFree");
+    FARPROC parse = GetProcAddress(host->shell32, "SHCreateItemFromParsingName");
+    if (!init || !create || !uninit || !releaseMemory || !parse) return 2;
+    memcpy(&host->initialize, &init, sizeof(host->initialize));
+    memcpy(&host->create, &create, sizeof(host->create));
+    memcpy(&host->uninitialize, &uninit, sizeof(host->uninitialize));
+    memcpy(&host->sink.coTaskMemFree, &releaseMemory, sizeof(host->sink.coTaskMemFree));
+    memcpy(&host->parse, &parse, sizeof(host->parse));
+    return 0;
+}
+
+static int shellInitialize(void *raw) {
+    ShellHost *host = raw;
+    HRESULT hr = host->initialize(NULL, COINIT_APARTMENTTHREADED);
+    host->initialized = SUCCEEDED(hr);
+    return (int)hr;
+}
+
+static int shellCreate(void *raw) {
+    ShellHost *host = raw;
+    return (int)host->create(&btrcClsidFileOperation, NULL, CLSCTX_INPROC_SERVER,
+        &btrcIidIFileOperation, (void **)&host->operation);
+}
+
+static int shellItem(void *raw, const unsigned short *path) {
+    ShellHost *host = raw;
+    return (int)host->parse(path, NULL, &btrcIidIShellItem, (void **)&host->item);
+}
+
+static int shellOptions(void *raw) {
+    ShellHost *host = raw;
+    return (int)IFileOperation_SetOperationFlags(host->operation, FOFX_RECYCLEONDELETE | FOFX_ADDUNDORECORD |
+        FOFX_EARLYFAILURE | FOF_NOERRORUI | FOF_SILENT | FOF_NOCONFIRMATION);
+}
+
+static int shellSchedule(void *raw) {
+    ShellHost *host = raw;
+    return (int)IFileOperation_DeleteItem(host->operation, host->item, &host->sink.api);
+}
+
+static int shellPerform(void *raw) {
+    return (int)IFileOperation_PerformOperations(((ShellHost *)raw)->operation);
+}
+
+static int shellCompletion(void *raw, bool *stopped, int *status) {
+    ShellHost *host = raw;
+    BOOL aborted = FALSE;
+    HRESULT hr = IFileOperation_GetAnyOperationsAborted(host->operation, &aborted);
+    *stopped = aborted != FALSE;
+    *status = (int)host->sink.status;
+    return (int)hr;
+}
+
+static int shellWide(const char *text, unsigned short *output, int capacity) {
+    return MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, -1, output, capacity);
+}
+
+static int shellUtf8(const unsigned short *text, char *output, int capacity) {
+    return WideCharToMultiByte(CP_UTF8, 0, text, -1, output, capacity, NULL, NULL);
+}
+
+static unsigned int shellFull(const unsigned short *name, unsigned short *output, unsigned int capacity) {
+    return GetFullPathNameW(name, capacity, output, NULL);
+}
+
+static int shellMessage(char *text, size_t capacity, unsigned int code) {
+    return snprintf(text, capacity, "IFileOperation failed (HRESULT 0x%08x)", code);
+}
+
+static bool shellDispatch(const unsigned short *path, void *result);
+#include "ShellTrashPolicy.generated.h"
+
 struct RecycleOperation {
     const wchar_t *path;
     BtrcTrashResult result;
@@ -123,92 +210,31 @@ struct RecycleOperation {
 /* Shell operations run on an STA even when the caller uses a multithreaded COM apartment. */
 static DWORD WINAPI recycle(void *context) {
     struct RecycleOperation *request = context;
-    BtrcTrashResult result = request->result;
-    HMODULE ole32 = LoadLibraryExW(L"ole32.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
-    HMODULE shell32 = LoadLibraryExW(L"shell32.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
-    if (!ole32 || !shell32) {
-        if (shell32) FreeLibrary(shell32);
-        if (ole32) FreeLibrary(ole32);
-        result->fallback = "The Windows shell libraries are unavailable";
-        return 0;
-    }
-
-    BtrcCoInitializeExFn coInitializeEx = NULL;
-    BtrcCoCreateInstanceFn coCreateInstance = NULL;
-    BtrcCoUninitializeFn coUninitialize = NULL;
-    BtrcCoTaskMemFreeFn coTaskMemFree = NULL;
-    BtrcSHCreateItemFromParsingNameFn shCreateItem = NULL;
-
-    FARPROC symInit = GetProcAddress(ole32, "CoInitializeEx");
-    FARPROC symCreate = GetProcAddress(ole32, "CoCreateInstance");
-    FARPROC symUninit = GetProcAddress(ole32, "CoUninitialize");
-    FARPROC symFree = GetProcAddress(ole32, "CoTaskMemFree");
-    FARPROC symItem = GetProcAddress(shell32, "SHCreateItemFromParsingName");
-    if (!symInit || !symCreate || !symUninit || !symFree || !symItem) {
-        FreeLibrary(shell32);
-        FreeLibrary(ole32);
-        result->fallback = "The Windows shell recycle APIs are unavailable";
-        return 0;
-    }
-    memcpy(&coInitializeEx, &symInit, sizeof(coInitializeEx));
-    memcpy(&coCreateInstance, &symCreate, sizeof(coCreateInstance));
-    memcpy(&coUninitialize, &symUninit, sizeof(coUninitialize));
-    memcpy(&coTaskMemFree, &symFree, sizeof(coTaskMemFree));
-    memcpy(&shCreateItem, &symItem, sizeof(shCreateItem));
-
-    HRESULT initialized = coInitializeEx(NULL, COINIT_APARTMENTTHREADED);
-    HRESULT hr = initialized;
-    IFileOperation *op = NULL;
-    IShellItem *item = NULL;
-    TrashSink sink = {{&sinkMethods}, 1, E_ABORT, result, coTaskMemFree};
-    if (SUCCEEDED(hr)) hr = coCreateInstance(&btrcClsidFileOperation, NULL, CLSCTX_INPROC_SERVER, &btrcIidIFileOperation, (void **)&op);
-    if (SUCCEEDED(hr)) hr = shCreateItem(request->path, NULL, &btrcIidIShellItem, (void **)&item);
-    if (SUCCEEDED(hr)) hr = IFileOperation_SetOperationFlags(op, FOFX_RECYCLEONDELETE | FOFX_ADDUNDORECORD |
-            FOFX_EARLYFAILURE | FOF_NOERRORUI | FOF_SILENT | FOF_NOCONFIRMATION);
-    if (SUCCEEDED(hr)) hr = IFileOperation_DeleteItem(op, item, &sink.api);
-    if (SUCCEEDED(hr)) hr = IFileOperation_PerformOperations(op);
-    if (SUCCEEDED(hr)) {
-        BOOL stopped = FALSE;
-        hr = IFileOperation_GetAnyOperationsAborted(op, &stopped);
-        if (SUCCEEDED(hr)) hr = stopped || sink.status != S_OK ? (FAILED(sink.status) ? sink.status : E_ABORT) : S_OK;
-    }
-    if (FAILED(hr)) {
-        result->fallback = "The shell could not recycle the item";
-        result->message = malloc(64);
-        if (result->message) snprintf(result->message, 64, "IFileOperation failed (HRESULT 0x%08lx)", (unsigned long)hr);
-    }
-    if (item) IShellItem_Release(item);
-    if (op) IFileOperation_Release(op);
-    if (SUCCEEDED(initialized)) coUninitialize();
-    FreeLibrary(shell32);
-    FreeLibrary(ole32);
+    ShellHost host = {0};
+    host.sink = (TrashSink){{&sinkMethods}, 1, E_ABORT, request->result, NULL};
+    request->result->fallback = shellRecycle(&host, request->path, &request->result->message, (int)E_ABORT);
+    if (host.item) IShellItem_Release(host.item);
+    if (host.operation) IFileOperation_Release(host.operation);
+    if (host.initialized) host.uninitialize();
+    if (host.shell32) FreeLibrary(host.shell32);
+    if (host.ole32) FreeLibrary(host.ole32);
     return 0;
 }
 
-BtrcTrashResult btrcMoveToTrash(const char *path) {
-    BtrcTrashResult result = calloc(1, sizeof *result);
-    if (!result) return NULL;
-    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
-    wchar_t *wide = n > 0 ? calloc((size_t)n, sizeof *wide) : NULL;
-    if (!wide || !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, n)) {
-        free(wide);
-        result->fallback = "Invalid UTF-8 path or out of memory";
-        return result;
-    }
-    DWORD size = GetFullPathNameW(wide, 0, NULL, NULL);
-    wchar_t *full = size ? calloc((size_t)size, sizeof *full) : NULL;
-    DWORD length = full ? GetFullPathNameW(wide, size, full, NULL) : 0;
-    free(wide);
-    if (!length || length >= size) { free(full); result->fallback = "Could not resolve the Windows path"; return result; }
-
-    struct RecycleOperation request = {full, result};
+static bool shellDispatch(const unsigned short *path, void *result) {
+    struct RecycleOperation request = {path, result};
     HANDLE worker = CreateThread(NULL, 0, recycle, &request, 0, NULL);
-    if (worker) {
-        WaitForSingleObject(worker, INFINITE);
-        CloseHandle(worker);
-    } else {
-        result->fallback = "Could not start the shell recycle operation";
+    if (!worker) return false;
+    WaitForSingleObject(worker, INFINITE);
+    CloseHandle(worker);
+    return true;
+}
+
+BtrcTrashResult btrcMoveToTrash(const char *path) {
+    BtrcTrashResult result = calloc(1, sizeof(*result));
+    if (result) {
+        const char *failure = shellMove(path, result);
+        if (failure) result->fallback = failure;
     }
-    free(full);
     return result;
 }

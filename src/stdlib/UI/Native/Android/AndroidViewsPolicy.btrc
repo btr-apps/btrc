@@ -1,0 +1,758 @@
+//! Hosts belong to their composite. Table cells and outlines are batched
+//! together until the next event, a read, or a full batch.
+
+@noThrow void* calloc(size_t count, size_t size);
+@noThrow void* realloc(void* ptr, size_t bytes);
+@noThrow void free(void* ptr);
+@noThrow size_t strlen(const char* text);
+@noThrow void* memcpy(void* dst, const void* src, size_t count);
+@noThrow void androidAttachRelease(struct BtrcShimControl* control, bool host);
+@noThrow bool androidHasRelease(struct BtrcShimControl* control, bool host);
+@noThrow bool androidMenuLabel(void* context, void* labels, int index, const char* text);
+@noThrow void btrcAndroidSettle(struct BtrcShimControl* control);
+@noThrow void btrcAndroidPlaceRect(int** handles, float** rectangles, int* placed, int* capacity, int handle,
+		double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight);
+
+enum { BTRC_VIEWS_HOST = 15, BTRC_VIEWS_TOOLBAR, BTRC_VIEWS_SPLIT, BTRC_VIEWS_TABLE, BTRC_VIEWS_POPOVER, BTRC_VIEWS_DIALOG, BTRC_VIEWS_TABS };
+// Toolbar item kinds and operations in ShimViews.java.
+enum { BTRC_VIEWS_ITEM_BUTTON = 0, BTRC_VIEWS_ITEM_TOGGLE, BTRC_VIEWS_ITEM_MENU, BTRC_VIEWS_ITEM_SEARCH, BTRC_VIEWS_ITEM_SPACE, BTRC_VIEWS_ITEM_SEPARATOR };
+enum { BTRC_VIEWS_SET_ENABLED = 0, BTRC_VIEWS_SET_CHECKED, BTRC_VIEWS_SET_LABEL, BTRC_VIEWS_SET_SEARCH, BTRC_VIEWS_FOCUS_SEARCH };
+
+enum { ANDROID_VIEW_BATCH = 4096 };
+
+struct BtrcViewsHost {
+	int* handles;
+	float* rectangles;
+	int placed;
+	int capacity;
+};
+
+struct AndroidHostEntry {
+	int key;
+	int handle;
+	struct BtrcShimControl* control;
+};
+
+struct BtrcViewsComposite {
+	int handle;
+	struct BtrcViewsHost placement;
+	struct AndroidHostEntry* hosts;
+	int hostCount;
+	int hostCapacity;
+	// The cell coordinates and text offsets are pairs. Each outline holds
+	// a row, depth, expandable flag and expanded flag.
+	int* cells;
+	int* ends;
+	unsigned char* checked;
+	int cellCount;
+	int cellCapacity;
+	char* text;
+	size_t textLength;
+	size_t textCapacity;
+	int* outlines;
+	int outlineCount;
+	int outlineCapacity;
+	bool dirty;
+	struct BtrcViewsComposite* nextDirty;
+};
+
+@noThrow struct BtrcViewsComposite** androidDirtyTables();
+
+@noThrow
+void androidFreePlacement(void* extension) {
+	struct BtrcViewsHost* host = (struct BtrcViewsHost*)extension;
+	if (host == null) { return; }
+	free(host->handles);
+	free(host->rectangles);
+	free(host);
+}
+
+// A host owns a placement. A composite can in turn own several hosts.
+@noThrow
+struct BtrcShimControl* androidViewControl(int handle, int kind, unsigned int id, void* extension) {
+	if (extension == null) { return null; }
+	struct BtrcShimControl* control = (struct BtrcShimControl*)calloc((size_t)1, sizeof(struct BtrcShimControl));
+	if (control == null) { free(extension); return null; }
+	control->handle = handle;
+	control->kind = kind;
+	control->id = id;
+	control->extension = extension;
+	androidAttachRelease(control, kind == BTRC_VIEWS_HOST);
+	return control;
+}
+
+@noThrow
+struct BtrcShimControl* btrcViewsControl(int handle, int kind, unsigned int id) {
+	if (handle == 0) { return null; }
+	struct BtrcViewsComposite* view = (struct BtrcViewsComposite*)calloc((size_t)1, sizeof(struct BtrcViewsComposite));
+	if (view == null) { return null; }
+	view->handle = handle;
+	return androidViewControl(handle, kind, id, view);
+}
+
+@noThrow
+void androidFreeHostControl(struct BtrcShimControl* host) {
+	androidFreePlacement(host->extension);
+	free(host);
+}
+
+@noThrow
+struct BtrcViewsComposite* btrcViewsOf(struct BtrcShimControl* control, int kind) {
+	if (control == null || control->kind != kind || !androidHasRelease(control, false)) { return null; }
+	return (struct BtrcViewsComposite*)control->extension;
+}
+
+// Tab keys are stable across reorder. The Java handle distinguishes a
+// replacement view until the original is removed.
+@noThrow
+struct BtrcShimControl* btrcViewsHost(struct BtrcShimControl* owner, int key, int handle) {
+	if (owner == null || !androidHasRelease(owner, false)) { return null; }
+	struct BtrcViewsComposite* view = (struct BtrcViewsComposite*)owner->extension;
+	if (view == null || handle == 0) { return null; }
+	for (int i = 0; i < view->hostCount; i++) {
+		struct AndroidHostEntry* entry = view->hosts + i;
+		if (entry->key == key && entry->handle == handle) { return entry->control; }
+	}
+	if (view->hostCount == view->hostCapacity) {
+		if ((unsigned long long)view->hostCount * 2ULL * (unsigned long long)sizeof(struct AndroidHostEntry) > 2147483647ULL) { return null; }
+		int capacity = view->hostCapacity == 0 ? 4 : view->hostCapacity * 2;
+		struct AndroidHostEntry* hosts = (struct AndroidHostEntry*)realloc(view->hosts, (size_t)capacity * sizeof(struct AndroidHostEntry));
+		if (hosts == null) { return null; }
+		view->hosts = hosts;
+		view->hostCapacity = capacity;
+	}
+	void* placement = calloc((size_t)1, sizeof(struct BtrcViewsHost));
+	struct BtrcShimControl* control = androidViewControl(handle, BTRC_VIEWS_HOST, owner->id, placement);
+	if (control == null) { return null; }
+	struct AndroidHostEntry* slot = view->hosts + view->hostCount;
+	slot->key = key;
+	slot->handle = handle;
+	slot->control = control;
+	view->hostCount++;
+	return control;
+}
+
+@noThrow
+void androidDropHost(struct BtrcViewsComposite* view, int key) {
+	for (int i = 0; i < view->hostCount; i++) {
+		if (view->hosts[i].key == key) {
+			androidFreeHostControl(view->hosts[i].control);
+			view->hostCount--;
+			view->hosts[i] = view->hosts[view->hostCount];
+			return;
+		}
+	}
+}
+
+@noThrow
+struct BtrcViewsHost* btrcViewsPlacement(struct BtrcShimControl* host) {
+	if (host != null && host->kind == BTRC_VIEWS_HOST && androidHasRelease(host, true)) {
+		return (struct BtrcViewsHost*)host->extension;
+	}
+	struct BtrcViewsComposite* popover = btrcViewsOf(host, BTRC_VIEWS_POPOVER);
+	if (popover == null) { return null; }
+	return &popover->placement;
+}
+
+@noThrow
+void btrcShimHostBeginPlacement(struct BtrcShimControl* host) {
+	struct BtrcViewsHost* placement = btrcViewsPlacement(host);
+	if (placement != null) { placement->placed = 0; }
+}
+
+@noThrow
+void btrcViewsPlace(struct BtrcShimControl* host, struct BtrcShimControl* control, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
+	struct BtrcViewsHost* placement = btrcViewsPlacement(host);
+	if (placement == null) { return; }
+	if (control != null) { btrcAndroidSettle(control); }
+	btrcAndroidPlaceRect(&placement->handles, &placement->rectangles, &placement->placed, &placement->capacity,
+		control == null ? 0 : control->handle, x, y, width, height, clipX, clipY, clipWidth, clipHeight);
+}
+
+@noThrow
+void btrcShimHostPlace(struct BtrcShimControl* host, struct BtrcShimControl* control, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
+	if (control == null) { return; }
+	btrcViewsPlace(host, control, x, y, width, height, clipX, clipY, clipWidth, clipHeight);
+}
+
+@noThrow
+void btrcShimHostPlaceHole(struct BtrcShimControl* host, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
+	btrcViewsPlace(host, null, x, y, width, height, clipX, clipY, clipWidth, clipHeight);
+}
+
+@noThrow
+void androidMarkTable(struct BtrcViewsComposite** dirty, struct BtrcViewsComposite* table) {
+	if (table->dirty) { return; }
+	table->dirty = true;
+	table->nextDirty = *dirty;
+	*dirty = table;
+}
+
+@noThrow
+void androidUnlistTable(struct BtrcViewsComposite** dirty, struct BtrcViewsComposite* table) {
+	struct BtrcViewsComposite** link = dirty;
+	while (*link != null && *link != table) { link = &(*link)->nextDirty; }
+	if (*link == table) { *link = table->nextDirty; }
+	table->dirty = false;
+	table->nextDirty = null;
+}
+
+@noThrow
+void androidFreeComposite(struct BtrcViewsComposite** dirty, void* extension) {
+	struct BtrcViewsComposite* view = (struct BtrcViewsComposite*)extension;
+	if (view == null) { return; }
+	if (view->dirty) { androidUnlistTable(dirty, view); }
+	for (int i = 0; i < view->hostCount; i++) { androidFreeHostControl(view->hosts[i].control); }
+	free(view->placement.handles);
+	free(view->placement.rectangles);
+	free(view->hosts);
+	free(view->cells);
+	free(view->ends);
+	free(view->checked);
+	free(view->text);
+	free(view->outlines);
+	free(view);
+}
+
+@noThrow bool androidSendTableBatch(const struct BtrcViewsComposite* table);
+@noThrow void* androidInts(void* env, const int* values, int count);
+@noThrow void* androidTextBytes(void* env, const char* values, int count);
+@noThrow void* androidFlags(void* env, const unsigned char* values, int count);
+@noThrow bool androidTableUpdate(void* env, void* method, int handle, void* cells, void* text, void* ends, void* checked, void* outlines);
+
+// All arrays belong to the same JNI frame. Do not publish a partial update.
+@noThrow
+bool androidUploadTable(void* env, void* method, const struct BtrcViewsComposite* table) {
+	int count = table->cellCount;
+	int pairs = count * 2;
+	void* cells = androidInts(env, table->cells, pairs);
+	if (cells == null) { return false; }
+	void* text = androidTextBytes(env, table->text, (int)table->textLength);
+	if (text == null) { return false; }
+	void* ends = androidInts(env, table->ends, pairs);
+	if (ends == null) { return false; }
+	void* checked = androidFlags(env, table->checked, count);
+	if (checked == null) { return false; }
+	void* outlines = androidInts(env, table->outlines, table->outlineCount * 4);
+	if (outlines == null) { return false; }
+	return androidTableUpdate(env, method, table->handle, cells, text, ends, checked, outlines);
+}
+
+@noThrow
+bool androidFlushTable(struct BtrcViewsComposite** dirty, struct BtrcViewsComposite* table) {
+	if (table == null) { return false; }
+	if (!table->dirty) { return true; }
+	if (!androidSendTableBatch(table)) { return false; }
+	androidUnlistTable(dirty, table);
+	table->cellCount = 0;
+	table->outlineCount = 0;
+	table->textLength = (size_t)0;
+	return true;
+}
+
+// A failed transfer keeps the table queued. Try each remaining table once.
+@noThrow
+void btrcAndroidViewsFlush() {
+	struct BtrcViewsComposite** link = androidDirtyTables();
+	while (*link != null) {
+		if (!androidFlushTable(link, *link)) { link = &(*link)->nextDirty; }
+	}
+}
+
+@noThrow
+struct BtrcViewsComposite* btrcViewsTable(struct BtrcShimControl* control) {
+	struct BtrcViewsComposite* table = btrcViewsOf(control, BTRC_VIEWS_TABLE);
+	if (!androidFlushTable(androidDirtyTables(), table)) { return null; }
+	return table;
+}
+
+@noThrow
+bool androidReserveCell(struct BtrcViewsComposite* table) {
+	if (table->cellCount < table->cellCapacity) { return true; }
+	int capacity = table->cellCapacity == 0 ? 256 : table->cellCapacity * 2;
+	size_t bytes = (size_t)(capacity * 2) * sizeof(int);
+	int* cells = (int*)realloc(table->cells, bytes);
+	if (cells == null) { return false; }
+	table->cells = cells;
+	int* ends = (int*)realloc(table->ends, bytes);
+	if (ends == null) { return false; }
+	table->ends = ends;
+	unsigned char* flags = (unsigned char*)realloc(table->checked, (size_t)capacity);
+	if (flags == null) { return false; }
+	table->checked = flags;
+	table->cellCapacity = capacity;
+	return true;
+}
+
+// Reserve the text and symbol together. Neither range is published when
+// a Java byte array cannot represent the combined length.
+@noThrow
+bool androidReserveText(struct BtrcViewsComposite* table, size_t length) {
+	if (length <= table->textCapacity) { return true; }
+	size_t capacity = table->textCapacity == (size_t)0 ? (size_t)4096 : table->textCapacity;
+	while (capacity < length) { capacity *= (size_t)2; }
+	char* grown = (char*)realloc(table->text, capacity);
+	if (grown == null) { return false; }
+	table->text = grown;
+	table->textCapacity = capacity;
+	return true;
+}
+
+@noThrow
+void btrcShimTableSetCell(struct BtrcShimControl* control, int row, int column, const char* text, const char* symbol, bool checked) {
+	struct BtrcViewsComposite* table = btrcViewsOf(control, BTRC_VIEWS_TABLE);
+	if (table == null || row < 0) { return; }
+	struct BtrcViewsComposite** dirty = androidDirtyTables();
+	size_t textBytes = text == null ? (size_t)0 : strlen(text);
+	size_t symbolBytes = symbol == null ? (size_t)0 : strlen(symbol);
+	size_t limit = (size_t)2147483647;
+	if (textBytes > limit || symbolBytes > limit - textBytes) { return; }
+	size_t bytes = textBytes + symbolBytes;
+	if (table->cellCount == ANDROID_VIEW_BATCH || table->textLength > limit - bytes) {
+		if (!androidFlushTable(dirty, table)) { return; }
+	}
+	size_t separator = table->textLength + textBytes;
+	size_t end = separator + symbolBytes;
+	if (!androidReserveCell(table) || !androidReserveText(table, end)) { return; }
+	if (textBytes > (size_t)0) { memcpy(table->text + table->textLength, text, textBytes); }
+	if (symbolBytes > (size_t)0) { memcpy(table->text + separator, symbol, symbolBytes); }
+	Span<int> cells = Span(table->cells, (size_t)table->cellCapacity * (size_t)2);
+	Span<int> ends = Span(table->ends, cells.length);
+	Span<unsigned char> flags = Span(table->checked, (size_t)table->cellCapacity);
+	size_t at = (size_t)table->cellCount;
+	cells.trySet(at * (size_t)2, row);
+	cells.trySet(at * (size_t)2 + (size_t)1, column);
+	ends.trySet(at * (size_t)2, (int)separator);
+	ends.trySet(at * (size_t)2 + (size_t)1, (int)end);
+	flags.trySet(at, (unsigned char)(checked ? 1 : 0));
+	table->textLength = end;
+	table->cellCount++;
+	androidMarkTable(dirty, table);
+}
+
+@noThrow
+void btrcShimTableSetOutline(struct BtrcShimControl* control, int row, int depth, bool expandable, bool expanded) {
+	struct BtrcViewsComposite* table = btrcViewsOf(control, BTRC_VIEWS_TABLE);
+	if (table == null || row < 0) { return; }
+	struct BtrcViewsComposite** dirty = androidDirtyTables();
+	if (table->outlineCount == ANDROID_VIEW_BATCH && !androidFlushTable(dirty, table)) { return; }
+	if (table->outlineCount == table->outlineCapacity) {
+		int capacity = table->outlineCapacity == 0 ? 256 : table->outlineCapacity * 2;
+		int* outlines = (int*)realloc(table->outlines, (size_t)(capacity * 4) * sizeof(int));
+		if (outlines == null) { return; }
+		table->outlines = outlines;
+		table->outlineCapacity = capacity;
+	}
+	Span<int> entries = Span(table->outlines, (size_t)table->outlineCapacity * (size_t)4);
+	size_t at = (size_t)table->outlineCount * (size_t)4;
+	entries.trySet(at, row);
+	entries.trySet(at + (size_t)1, depth < 0 ? 0 : depth);
+	entries.trySet(at + (size_t)2, expandable ? 1 : 0);
+	entries.trySet(at + (size_t)3, expanded ? 1 : 0);
+	table->outlineCount++;
+	androidMarkTable(dirty, table);
+}
+
+// Every Android menu uses ShimMenus.java's depth-first wire format.
+// Fill the numeric array in one pass. JNI only converts and stores strings.
+enum { ANDROID_MENU_FIELDS = 6, ANDROID_MENU_LABELS = 3 };
+
+@noThrow
+bool androidMenuValid(struct BtrcShimMenu* menu) {
+	return menu->count >= 0 && (unsigned long long)menu->count * (unsigned long long)ANDROID_MENU_FIELDS <= 2147483647ULL &&
+		(menu->count == 0 || menu->items != null);
+}
+
+@noThrow
+bool androidMenuEncode(struct BtrcShimMenu* menu, int* fields, void* env, void* labels) {
+	Span<int> rows = Span(fields, (size_t)menu->count * (size_t)ANDROID_MENU_FIELDS);
+	Span<struct BtrcShimMenuItem> items = Span(menu->items, (size_t)menu->count);
+	struct BtrcShimMenuItem empty = {};
+	for (size_t i = 0; i < items.length; i++) {
+		struct BtrcShimMenuItem item = items.getOr(i, empty);
+		size_t at = i * (size_t)ANDROID_MENU_FIELDS;
+		rows.trySet(at, item.parent);
+		rows.trySet(at + (size_t)1, item.kind);
+		rows.trySet(at + (size_t)2, item.id);
+		rows.trySet(at + (size_t)3, item.enabled ? 1 : 0);
+		rows.trySet(at + (size_t)4, item.checked ? 1 : 0);
+		rows.trySet(at + (size_t)5, (int)item.modifiers);
+		int base = (int)i * ANDROID_MENU_LABELS;
+		if (!androidMenuLabel(env, labels, base, item.title) ||
+			!androidMenuLabel(env, labels, base + 1, item.key) ||
+			!androidMenuLabel(env, labels, base + 2, item.shortcut)) { return false; }
+	}
+	return true;
+}
+
+@noThrow void androidHostPlace(int handle, const struct BtrcViewsHost* placement);
+
+@noThrow
+void btrcShimHostEndPlacement(struct BtrcShimControl* host) {
+	struct BtrcViewsHost* placement = btrcViewsPlacement(host);
+	if (placement != null) { androidHostPlace(host->handle, placement); }
+}
+
+@noThrow double androidHostSize(int handle, int which);
+
+@noThrow
+double btrcViewsHostSize(struct BtrcShimControl* host, int which) {
+	if (btrcViewsPlacement(host) == null) { return 0.0; }
+	return androidHostSize(host->handle, which);
+}
+
+@noThrow
+double btrcShimHostWidth(struct BtrcShimControl* host) { return btrcViewsHostSize(host, 0); }
+
+@noThrow
+double btrcShimHostHeight(struct BtrcShimControl* host) { return btrcViewsHostSize(host, 1); }
+
+@noThrow int androidToolbarCreate(int windowId, unsigned int id);
+
+@noThrow
+struct BtrcShimControl* btrcShimToolbarCreate(struct BtrcShimWindow* window, unsigned int id) {
+	if (window == null) { return null; }
+	int handle = androidToolbarCreate((int)window->id, id);
+	return btrcViewsControl(handle, BTRC_VIEWS_TOOLBAR, id);
+}
+
+@noThrow void androidToolbarAdd(int toolbarId, int kind, int item, const char* label, const char* symbol, const char* extra, bool flag, struct BtrcShimMenu* menu);
+
+@noThrow
+void btrcViewsToolbarAdd(struct BtrcShimControl* toolbar, int kind, int item, const char* label, const char* symbol, const char* extra, bool flag, struct BtrcShimMenu* menu) {
+	if (btrcViewsOf(toolbar, BTRC_VIEWS_TOOLBAR) == null) { return; }
+	androidToolbarAdd(toolbar->handle, kind, item, label, symbol, extra, flag, menu);
+}
+
+@noThrow
+void btrcShimToolbarAddButton(struct BtrcShimControl* toolbar, int item, const char* label, const char* symbol, const char* toolTip) {
+	btrcViewsToolbarAdd(toolbar, BTRC_VIEWS_ITEM_BUTTON, item, label, symbol, toolTip, false, null);
+}
+
+@noThrow
+void btrcShimToolbarAddToggle(struct BtrcShimControl* toolbar, int item, const char* label, const char* symbol, bool checked) {
+	btrcViewsToolbarAdd(toolbar, BTRC_VIEWS_ITEM_TOGGLE, item, label, symbol, null, checked, null);
+}
+
+@noThrow
+void btrcShimToolbarAddMenu(struct BtrcShimControl* toolbar, int item, const char* label, const char* symbol, struct BtrcShimMenu* menu) {
+	btrcViewsToolbarAdd(toolbar, BTRC_VIEWS_ITEM_MENU, item, label, symbol, null, false, menu);
+}
+
+@noThrow
+void btrcShimToolbarAddSearch(struct BtrcShimControl* toolbar, int item, const char* placeholder) {
+	btrcViewsToolbarAdd(toolbar, BTRC_VIEWS_ITEM_SEARCH, item, placeholder, "search", placeholder, false, null);
+}
+
+@noThrow
+void btrcShimToolbarAddSpace(struct BtrcShimControl* toolbar, bool flexible) {
+	btrcViewsToolbarAdd(toolbar, BTRC_VIEWS_ITEM_SPACE, -1, "", null, null, flexible, null);
+}
+
+@noThrow
+void btrcShimToolbarAddSeparator(struct BtrcShimControl* toolbar) {
+	btrcViewsToolbarAdd(toolbar, BTRC_VIEWS_ITEM_SEPARATOR, -1, "", null, null, false, null);
+}
+
+@noThrow void androidToolbarSet(int toolbarId, int item, int what, bool flag, const char* label);
+
+@noThrow
+void btrcViewsToolbarSet(struct BtrcShimControl* toolbar, int item, int what, bool flag, const char* label) {
+	if (btrcViewsOf(toolbar, BTRC_VIEWS_TOOLBAR) == null) { return; }
+	androidToolbarSet(toolbar->handle, item, what, flag, label);
+}
+
+@noThrow
+void btrcShimToolbarSetItemEnabled(struct BtrcShimControl* toolbar, int item, bool enabled) { btrcViewsToolbarSet(toolbar, item, BTRC_VIEWS_SET_ENABLED, enabled, null); }
+
+@noThrow
+void btrcShimToolbarSetItemChecked(struct BtrcShimControl* toolbar, int item, bool checked) { btrcViewsToolbarSet(toolbar, item, BTRC_VIEWS_SET_CHECKED, checked, null); }
+
+@noThrow
+void btrcShimToolbarFocusSearch(struct BtrcShimControl* toolbar, int item) { btrcViewsToolbarSet(toolbar, item, BTRC_VIEWS_FOCUS_SEARCH, false, null); }
+
+@noThrow
+void btrcShimToolbarSetSearchText(struct BtrcShimControl* toolbar, int item, const char* text) { btrcViewsToolbarSet(toolbar, item, BTRC_VIEWS_SET_SEARCH, false, text); }
+
+@noThrow
+void btrcShimToolbarSetItemLabel(struct BtrcShimControl* toolbar, int item, const char* label) { btrcViewsToolbarSet(toolbar, item, BTRC_VIEWS_SET_LABEL, false, label); }
+
+@noThrow double androidToolbarContentInset(int toolbarId);
+
+@noThrow
+double btrcShimToolbarContentInset(struct BtrcShimControl* toolbar) {
+	if (btrcViewsOf(toolbar, BTRC_VIEWS_TOOLBAR) == null) { return 0.0; }
+	return androidToolbarContentInset(toolbar->handle);
+}
+
+@noThrow int androidSplitCreate(int windowId, unsigned int id, int panes);
+
+@noThrow
+struct BtrcShimControl* btrcShimSplitCreate(struct BtrcShimWindow* window, unsigned int id, int panes) {
+	if (window == null || panes < 2 || panes > 3) { return null; }
+	int handle = androidSplitCreate((int)window->id, id, panes);
+	return btrcViewsControl(handle, BTRC_VIEWS_SPLIT, id);
+}
+
+@noThrow int androidSplitPane(int splitId, int pane);
+
+@noThrow
+struct BtrcShimControl* btrcShimSplitPane(struct BtrcShimControl* split, int pane) {
+	if (btrcViewsOf(split, BTRC_VIEWS_SPLIT) == null) { return null; }
+	int handle = androidSplitPane(split->handle, pane);
+	return btrcViewsHost(split, pane, handle);
+}
+
+@noThrow void androidSplitSetWidths(int splitId, int pane, double minimum, double preferred, double maximum);
+
+@noThrow
+void btrcShimSplitSetWidths(struct BtrcShimControl* split, int pane, double minimum, double preferred, double maximum) {
+	if (btrcViewsOf(split, BTRC_VIEWS_SPLIT) == null) { return; }
+	androidSplitSetWidths(split->handle, pane, minimum, preferred, maximum);
+}
+
+@noThrow void androidSplitSetCollapsed(int splitId, int pane, bool collapsed);
+
+@noThrow
+void btrcShimSplitSetCollapsed(struct BtrcShimControl* split, int pane, bool collapsed) {
+	if (btrcViewsOf(split, BTRC_VIEWS_SPLIT) == null) { return; }
+	androidSplitSetCollapsed(split->handle, pane, collapsed);
+}
+
+@noThrow bool androidSplitCollapsed(int splitId, int pane);
+
+@noThrow
+bool btrcShimSplitCollapsed(struct BtrcShimControl* split, int pane) {
+	if (btrcViewsOf(split, BTRC_VIEWS_SPLIT) == null) { return false; }
+	return androidSplitCollapsed(split->handle, pane);
+}
+
+@noThrow double androidSplitWidth(int splitId, int pane);
+
+@noThrow
+double btrcShimSplitWidth(struct BtrcShimControl* split, int pane) {
+	if (btrcViewsOf(split, BTRC_VIEWS_SPLIT) == null) { return 0.0; }
+	return androidSplitWidth(split->handle, pane);
+}
+
+@noThrow void androidSplitAddItem(int splitId, int item, int parent, const char* label, const char* symbol);
+
+@noThrow
+void btrcShimSplitAddItem(struct BtrcShimControl* split, int item, int parent, const char* label, const char* symbol) {
+	if (btrcViewsOf(split, BTRC_VIEWS_SPLIT) == null) { return; }
+	androidSplitAddItem(split->handle, item, parent, label, symbol);
+}
+
+@noThrow void androidSplitSelectItem(int splitId, int item);
+
+@noThrow
+void btrcShimSplitSelectItem(struct BtrcShimControl* split, int item) {
+	if (btrcViewsOf(split, BTRC_VIEWS_SPLIT) == null) { return; }
+	androidSplitSelectItem(split->handle, item);
+}
+
+@noThrow int androidTableCreate(unsigned int id, bool outline);
+
+@noThrow
+struct BtrcShimControl* btrcShimTableCreate(unsigned int id, bool outline) {
+	int handle = androidTableCreate(id, outline);
+	return btrcViewsControl(handle, BTRC_VIEWS_TABLE, id);
+}
+
+@noThrow void androidTableAddColumn(int tableId, int column, const char* title, double width, unsigned int flags);
+
+@noThrow
+void btrcShimTableAddColumn(struct BtrcShimControl* table, int column, const char* title, double width, unsigned int flags) {
+	if (btrcViewsTable(table) == null) { return; }
+	androidTableAddColumn(table->handle, column, title, width, flags);
+}
+
+enum { TABLE_SET_COUNT, TABLE_RELOAD, TABLE_SELECT, TABLE_SCROLL, TABLE_SORT, TABLE_OPERATIONS };
+@noThrow void androidTableChange(int operation, int handle, int first, int count, bool flag);
+
+@noThrow
+void btrcShimTableSetRowCount(struct BtrcShimControl* table, int rows) {
+	if (btrcViewsTable(table) == null) { return; }
+	androidTableChange(TABLE_SET_COUNT, table->handle, rows < 0 ? 0 : rows, 0, false);
+}
+
+@noThrow
+void btrcShimTableReloadRows(struct BtrcShimControl* table, int first, int count) {
+	if (btrcViewsTable(table) == null) { return; }
+	androidTableChange(TABLE_RELOAD, table->handle, first, count, false);
+}
+
+@noThrow
+void btrcShimTableSetSelection(struct BtrcShimControl* table, int first, int count, bool extend) {
+	if (btrcViewsTable(table) == null) { return; }
+	androidTableChange(TABLE_SELECT, table->handle, first, count, extend);
+}
+
+@noThrow
+void btrcShimTableScrollToRow(struct BtrcShimControl* table, int row) {
+	if (btrcViewsTable(table) == null) { return; }
+	androidTableChange(TABLE_SCROLL, table->handle, row, 0, false);
+}
+
+@noThrow
+void btrcShimTableSetSort(struct BtrcShimControl* table, int column, bool ascending) {
+	if (btrcViewsTable(table) == null) { return; }
+	androidTableChange(TABLE_SORT, table->handle, column, 0, ascending);
+}
+
+@noThrow int androidTableSelectedCount(int tableId);
+
+@noThrow
+int btrcShimTableSelectedCount(struct BtrcShimControl* table) {
+	if (btrcViewsTable(table) == null) { return 0; }
+	return androidTableSelectedCount(table->handle);
+}
+
+@noThrow int androidTableSelected(int tableId, int index);
+
+@noThrow
+int btrcShimTableSelected(struct BtrcShimControl* table, int index) {
+	if (btrcViewsTable(table) == null || index < 0) { return -1; }
+	return androidTableSelected(table->handle, index);
+}
+
+@noThrow int androidPopoverCreate(unsigned int id);
+
+@noThrow
+struct BtrcShimControl* btrcShimPopoverCreate(unsigned int id) {
+	int handle = androidPopoverCreate(id);
+	return btrcViewsControl(handle, BTRC_VIEWS_POPOVER, id);
+}
+
+@noThrow void androidPopoverSetSize(int popoverId, double width, double height);
+
+@noThrow
+void btrcShimPopoverSetSize(struct BtrcShimControl* popover, double width, double height) {
+	if (btrcViewsOf(popover, BTRC_VIEWS_POPOVER) == null) { return; }
+	androidPopoverSetSize(popover->handle, width, height);
+}
+
+@noThrow bool androidPopoverShow(int popoverId, int anchorId, int windowId, double x, double y, double width, double height, int edge);
+
+@noThrow
+bool btrcShimPopoverShow(struct BtrcShimControl* popover, struct BtrcShimControl* anchor, struct BtrcShimWindow* window, double x, double y, double width, double height, int edge) {
+	if (btrcViewsOf(popover, BTRC_VIEWS_POPOVER) == null || (anchor == null && window == null)) { return false; }
+	if (edge < BTRC_SHIM_EDGE_BOTTOM || edge > BTRC_SHIM_EDGE_TRAILING) { edge = BTRC_SHIM_EDGE_BOTTOM; }
+	return androidPopoverShow(popover->handle, (anchor == null ? 0 : anchor->handle), (int)(window == null ? 0U : window->id), x, y, width, height, edge);
+}
+
+@noThrow void androidPopoverClose(int popoverId);
+
+@noThrow
+void btrcShimPopoverClose(struct BtrcShimControl* popover) {
+	if (btrcViewsOf(popover, BTRC_VIEWS_POPOVER) == null) { return; }
+	androidPopoverClose(popover->handle);
+}
+
+@noThrow int androidDialogCreate(int windowId, unsigned int id, const char* title);
+
+@noThrow
+struct BtrcShimControl* btrcShimDialogCreate(struct BtrcShimWindow* window, unsigned int id, const char* title) {
+	if (window == null) { return null; }
+	int handle = androidDialogCreate((int)window->id, id, title);
+	return btrcViewsControl(handle, BTRC_VIEWS_DIALOG, id);
+}
+
+@noThrow void androidDialogSetButtons(int dialogId, const char* primary, const char* secondary, const char* close, int defaultButton);
+
+@noThrow
+void btrcShimDialogSetButtons(struct BtrcShimControl* dialog, const char* primary, const char* secondary, const char* close, int defaultButton) {
+	if (btrcViewsOf(dialog, BTRC_VIEWS_DIALOG) == null) { return; }
+	androidDialogSetButtons(dialog->handle, primary, secondary, close, defaultButton);
+}
+
+@noThrow int androidDialogContent(int dialogId);
+
+@noThrow
+struct BtrcShimControl* btrcShimDialogContent(struct BtrcShimControl* dialog) {
+	if (btrcViewsOf(dialog, BTRC_VIEWS_DIALOG) == null) { return null; }
+	int handle = androidDialogContent(dialog->handle);
+	return btrcViewsHost(dialog, 0, handle);
+}
+
+@noThrow bool androidDialogShow(int dialogId);
+
+@noThrow
+bool btrcShimDialogShow(struct BtrcShimControl* dialog) {
+	if (btrcViewsOf(dialog, BTRC_VIEWS_DIALOG) == null) { return false; }
+	return androidDialogShow(dialog->handle);
+}
+
+@noThrow void androidDialogClose(int dialogId);
+
+@noThrow
+void btrcShimDialogClose(struct BtrcShimControl* dialog) {
+	if (btrcViewsOf(dialog, BTRC_VIEWS_DIALOG) == null) { return; }
+	androidDialogClose(dialog->handle);
+}
+
+@noThrow int androidTabsCreate(unsigned int id, int style);
+
+@noThrow
+struct BtrcShimControl* btrcShimTabsCreate(unsigned int id, int style) {
+	if (style != BTRC_SHIM_TABS_DOCUMENTS && style != BTRC_SHIM_TABS_PAGES) { style = BTRC_SHIM_TABS_DOCUMENTS; }
+	int handle = androidTabsCreate(id, style);
+	return btrcViewsControl(handle, BTRC_VIEWS_TABS, id);
+}
+
+@noThrow int androidTabsInsert(int tabsId, int index, int tab, const char* label, const char* symbol, bool closable);
+
+@noThrow
+struct BtrcShimControl* btrcShimTabsInsert(struct BtrcShimControl* tabs, int index, int tab, const char* label, const char* symbol, bool closable) {
+	if (btrcViewsOf(tabs, BTRC_VIEWS_TABS) == null) { return null; }
+	int handle = androidTabsInsert(tabs->handle, index, tab, label, symbol, closable);
+	return btrcViewsHost(tabs, tab, handle);
+}
+
+@noThrow bool androidTabsRemove(int tabsId, int tab);
+
+@noThrow
+void btrcShimTabsRemove(struct BtrcShimControl* tabs, int tab) {
+	if (btrcViewsOf(tabs, BTRC_VIEWS_TABS) == null) { return; }
+	if (androidTabsRemove(tabs->handle, tab)) { androidDropHost((struct BtrcViewsComposite*)tabs->extension, tab); }
+}
+
+@noThrow void androidTabsSelect(int tabsId, int tab);
+
+@noThrow
+void btrcShimTabsSelect(struct BtrcShimControl* tabs, int tab) {
+	if (btrcViewsOf(tabs, BTRC_VIEWS_TABS) == null) { return; }
+	androidTabsSelect(tabs->handle, tab);
+}
+
+@noThrow void androidTabsSetLabel(int tabsId, int tab, const char* label);
+
+@noThrow
+void btrcShimTabsSetLabel(struct BtrcShimControl* tabs, int tab, const char* label) {
+	if (btrcViewsOf(tabs, BTRC_VIEWS_TABS) == null) { return; }
+	androidTabsSetLabel(tabs->handle, tab, label);
+}
+
+@noThrow void androidTabsSetAddButton(int tabsId, bool shown);
+
+@noThrow
+void btrcShimTabsSetAddButton(struct BtrcShimControl* tabs, bool shown) {
+	if (btrcViewsOf(tabs, BTRC_VIEWS_TABS) == null) { return; }
+	androidTabsSetAddButton(tabs->handle, shown);
+}
+
+@noThrow void androidSetLimitation(const char* text);
+@noThrow bool androidWindowBackdrop(int windowId, int kind);
+@noThrow void androidReadLimitation(const char* fallback);
+
+@noThrow
+bool btrcShimWindowSetBackdrop(struct BtrcShimWindow* window, int kind) {
+	if (window == null) {
+		androidSetLimitation("no window");
+		return false;
+	}
+	androidSetLimitation("");
+	if (androidWindowBackdrop((int)window->id, kind)) { return true; }
+	androidReadLimitation("the backdrop is not available");
+	return false;
+}

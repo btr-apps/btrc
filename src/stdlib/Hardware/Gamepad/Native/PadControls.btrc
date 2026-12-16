@@ -1,0 +1,25 @@
+//! Shared GamepadHost slot limits, axis and button numbers, and input thresholds.
+
+enum {
+    PAD_CAPACITY = 16, PAD_AXES = 10, PAD_NAME_BYTES = 128,
+    PAD_GUIDE = 10, PAD_STICK_LEFT = 11, PAD_STICK_RIGHT = 12,
+    PAD_LEFT_TRIGGER = 6, PAD_RIGHT_TRIGGER = 7,
+    PAD_UP = 13, PAD_DOWN = 14, PAD_LEFT = 15, PAD_RIGHT = 16, PAD_MISC = 17,
+    PAD_LEFT_X = 0, PAD_LEFT_Y = 1, PAD_RIGHT_X = 2, PAD_RIGHT_Y = 3,
+    PAD_LEFT_TRAVEL = 4, PAD_RIGHT_TRAVEL = 5
+};
+
+@noThrow float padUnit(float value) {
+    if (!(value > 0.0f)) { return 0.0f; }
+    return value > 1.0f ? 1.0f : value;
+}
+
+@noThrow unsigned long long padButton(int button, bool held) {
+    return held ? 1ULL << button : 0ULL;
+}
+
+// Trigger switches close at half travel, independent of the native
+// framework's threshold for reporting a digital press.
+@noThrow unsigned long long padTrigger(int button, float travel) {
+    return padButton(button, travel >= 0.5f);
+}

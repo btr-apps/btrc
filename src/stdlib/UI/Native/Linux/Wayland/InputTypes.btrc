@@ -1,0 +1,233 @@
+//! Borrowed fields from the Wayland client and shim headers. The C host
+//! owns the record definitions. The provider owns each seat and its modes.
+
+struct BtrcWaylandGPUView;
+struct BtrcGpuSurfaceSource;
+struct BtrcShimChildSurface;
+struct BtrcWaylandContact;
+struct BtrcWaylandWire;
+struct BtrcWaylandSeat;
+struct BtrcWaylandDisplay;
+struct BtrcWaylandWindow;
+struct BtrcWaylandKeymap;
+struct BtrcWaylandCursor {
+	uint32_t surface;
+	uint32_t shapeDevice;
+	uint32_t viewport;
+	int scale;
+	bool stretched;
+	uint32_t text;
+	uint32_t arrow;
+};
+
+struct BtrcWaylandEvent {
+	struct BtrcWaylandWire* wire;
+	bool valid;
+};
+
+struct BtrcClipboardOffer;
+struct BtrcClipboardSource;
+struct BtrcClipboardText {
+	size_t size;
+	// Inline storage extends to the end of the host allocation.
+	char bytes[1];
+};
+
+struct BtrcWaylandClipboard {
+	struct BtrcWaylandDisplay* display;
+	long long revision;
+	uint32_t device;
+	uint32_t serial;
+	struct BtrcClipboardOffer* offers;
+	struct BtrcClipboardOffer* selection;
+	struct BtrcClipboardOffer* drag;
+	struct BtrcClipboardSource* sources;
+	struct BtrcClipboardSource* owner;
+	struct BtrcClipboardText* pending;
+	bool lostFocus;
+	bool hasSerial;
+};
+
+struct BtrcEditContext {
+	char text[4001];
+	int cursor;
+	int anchor;
+};
+
+struct BtrcWaylandTextInput {
+	struct BtrcWaylandDisplay* display;
+	struct BtrcWaylandWindow* focus;
+	uint32_t object;
+	char* preedit;
+	char* commit;
+	int cursor;
+	int selection;
+	bool enabled;
+	bool composing;
+	bool applying;
+	bool hasContext;
+	struct BtrcEditContext context;
+	int rect[4];
+	uint32_t before;
+	uint32_t after;
+	uint32_t serial;
+};
+
+struct BtrcWaylandCursorSource {
+	unsigned char* rgba;
+	int width;
+	int height;
+	int hotX;
+	int hotY;
+	double scale;
+};
+
+struct BtrcWaylandCursorImage {
+	uint32_t buffer;
+	int width;
+	int height;
+	int hotX;
+	int hotY;
+	int scale;
+	bool stretched;
+	bool resampled;
+};
+
+struct BtrcWaylandDisplay {
+	struct BtrcWaylandWire* wire;
+	struct BtrcWaylandSeat* seats;
+	struct BtrcWaylandWindow* windows;
+	uint32_t registry;
+	uint32_t compositorVersion;
+	uint32_t viewporter;
+	uint32_t shm;
+	uint32_t cursorManager;
+	uint32_t textManager;
+	uint32_t gestures;
+	uint32_t gestureVersion;
+	uint32_t dataManager;
+	uint32_t dataVersion;
+	uint32_t pointerConstraints;
+	uint32_t relativePointerManager;
+	uint32_t shortcutsInhibitManager;
+	uint32_t modifiers;
+	bool failed;
+};
+
+struct BtrcWaylandWindow {
+	struct BtrcWaylandDisplay* display;
+	struct BtrcWaylandWindow* next;
+	uint32_t id;
+	uint32_t surface;
+	uint32_t activationSeat;
+	uint32_t activationSerial;
+	int barHeight;
+	int width;
+	int height;
+	int textX;
+	int textY;
+	int textWidth;
+	int textHeight;
+	bool visible;
+	int scale;
+	bool activated;
+	bool mapped;
+	bool textInput;
+	bool customCursor;
+	int cursor;
+	struct BtrcWaylandCursorSource customCursorSource;
+	struct BtrcWaylandCursorImage customCursorImage;
+};
+
+struct BtrcWaylandKey {
+	unsigned int key;
+	unsigned int scancode;
+	bool repeats;
+	char text[5];
+};
+
+struct BtrcShimEvent {
+	unsigned int type;
+	unsigned int window;
+	float x;
+	float y;
+	float wheelX;
+	float wheelY;
+	unsigned int button;
+	unsigned int control;
+	unsigned int pointerDirectTouch;
+	long long touchId;
+	unsigned int touchPhase;
+	unsigned int touchKind;
+	double touchWidth;
+	double touchHeight;
+	double touchTime;
+	unsigned int touchRemaining;
+	unsigned int gestureKind;
+	unsigned int gesturePhase;
+	unsigned int gestureFingers;
+	double gestureX;
+	double gestureY;
+	double gestureScale;
+	double gestureRotation;
+	unsigned int clicks;
+	unsigned int scancode;
+	unsigned int physicalSet;
+	unsigned int physicalCode;
+	unsigned int key;
+	unsigned int modifiers;
+	int data1;
+	int data2;
+	int down;
+	int repeat;
+	const char* text;
+};
+
+struct BtrcWaylandTouchInput {
+	struct BtrcWaylandDisplay* display;
+	struct BtrcWaylandContact* contacts;
+	uint32_t seat;
+	uint32_t name;
+	uint32_t touch;
+	uint32_t gestures[3];
+	uint32_t lastTime;
+	uint64_t elapsed;
+	struct BtrcWaylandWindow* gestureWindow;
+	struct BtrcShimEvent gesture;
+};
+
+struct BtrcShimWindow {
+	struct BtrcWaylandWindow* native;
+	struct BtrcShimWindow* next;
+	struct BtrcWaylandGPUView* gpu;
+	void* childSurfaces;
+};
+
+struct BtrcWaylandDrawn {
+	unsigned int window;
+	unsigned int view;
+	long long key;
+	long long parent;
+	unsigned int role;
+	unsigned int state;
+	unsigned int stateHigh;
+	int kind;
+	double minimum;
+	double maximum;
+	double current;
+	const char* name;
+	const char* description;
+	const char* value;
+	const char* text;
+	int x;
+	int y;
+	int width;
+	int height;
+	int actions;
+};
+
+struct BtrcWaylandAnnouncement {
+	unsigned int window;
+	const char* text;
+	bool assertive;
+};

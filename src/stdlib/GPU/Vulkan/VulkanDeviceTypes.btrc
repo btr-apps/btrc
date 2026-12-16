@@ -1,0 +1,289 @@
+//! Fields accessed by the device provider. C owns the actual records,
+//! including Vulkan handles, atomics and platform locks.
+
+struct BvkObject {
+	uint32_t kind;
+	uint32_t uses;
+	uint64_t id;
+	bool destroyed;
+};
+
+struct BvkFormat {
+	uint32_t format;
+	uint32_t texelSize;
+	uint32_t aspect;
+	uint32_t numeric;
+};
+
+struct BvkCapabilities {
+	bool geometry;
+	bool arithmetic16;
+	bool floating16;
+	bool storage16;
+	bool arithmetic8;
+	bool storage8;
+	bool arithmetic64;
+	bool formatless;
+	bool hostImport;
+	bool unified;
+	bool sharedImages;
+};
+
+struct BvkExtensions {
+	const char* names[16];
+	uint32_t count;
+	bool vulkan12;
+	bool swapchains;
+	bool incrementalPresent;
+	bool hostPointers;
+	bool pushDescriptors;
+	bool timeline;
+	bool floatControls;
+	bool dmabufExport;
+	bool drmModifiers;
+	bool foreignQueue;
+};
+
+struct BvkBufferPlan {
+	bool local;
+	bool mirror;
+	uint32_t required;
+	uint32_t preferred;
+};
+
+struct BvkImagePlan {
+	uint32_t usage;
+	uint32_t features;
+	uint32_t layers;
+};
+
+struct BvkViewKey {
+	uint32_t layer;
+	uint32_t mip;
+};
+
+struct BvkView {
+	struct BvkViewKey key;
+};
+
+struct BvkFramebuffer {
+	uint32_t viewCount;
+};
+
+struct BvkPassKey {
+	uint32_t colorCount;
+	uint32_t depth;
+};
+
+struct BvkPass {
+	struct BvkPassKey key;
+};
+
+struct BvkSync {
+	uint64_t value;
+	bool submitted;
+	struct BvkSync* nextFree;
+};
+
+struct BvkChunk {
+	struct BvkChunk* next;
+};
+
+struct BvkDescriptorEntry {
+	bool used;
+	uint64_t layoutId;
+};
+
+struct BvkImageUse {
+	uint32_t layout;
+};
+
+struct VkPhysicalDeviceLimits {
+	uint32_t maxComputeWorkGroupCount[3];
+	uint32_t maxDescriptorSetStorageBuffersDynamic;
+	uint32_t maxComputeWorkGroupInvocations;
+	uint32_t maxImageArrayLayers;
+	uint32_t maxImageDimension2D;
+	uint32_t maxImageDimension3D;
+	uint32_t framebufferColorSampleCounts;
+	uint32_t framebufferDepthSampleCounts;
+	uint32_t maxStorageBufferRange;
+	float timestampPeriod;
+};
+
+struct BvkDeviceChoice {
+	void* physical;
+	uint32_t queueFamily;
+	uint32_t apiVersion;
+	uint32_t timestampBits;
+};
+
+struct VkExtensionProperties {
+	char extensionName[256];
+	uint32_t specVersion;
+};
+
+struct VkPhysicalDeviceProperties {
+	uint32_t apiVersion;
+	uint32_t vendorID;
+	uint32_t deviceID;
+	uint32_t driverVersion;
+	uint32_t deviceType;
+	uint8_t pipelineCacheUUID[16];
+	char deviceName[256];
+};
+
+struct VkPhysicalDeviceFeatures {
+	uint32_t independentBlend;
+	uint32_t geometryShader;
+	uint32_t multiDrawIndirect;
+	uint32_t drawIndirectFirstInstance;
+	uint32_t fullDrawIndexUint32;
+	uint32_t samplerAnisotropy;
+	uint32_t occlusionQueryPrecise;
+	uint32_t imageCubeArray;
+	uint32_t vertexPipelineStoresAndAtomics;
+	uint32_t fragmentStoresAndAtomics;
+	uint32_t shaderStorageImageExtendedFormats;
+	uint32_t shaderStorageImageWriteWithoutFormat;
+	uint32_t shaderInt64;
+	uint32_t shaderInt16;
+};
+
+// Only test function pointers for presence. Native calls stay in the host.
+struct BvkDeviceApi {
+	void* WaitSemaphores;
+	void* GetSemaphoreCounterValue;
+	void* GetMemoryFdPropertiesKHR;
+	void* GetImageMemoryRequirements2;
+	void* BindImageMemory2;
+	void* GetImageDrmFormatModifierPropertiesEXT;
+	void* GetMemoryFdKHR;
+	void* CmdPushDescriptorSetKHR;
+	void* GetMemoryHostPointerPropertiesEXT;
+};
+
+struct BtrcGpuDevice {
+	struct BvkDeviceApi vk;
+	void* physical;
+	void* device;
+	uint32_t queueFamily;
+	struct BtrcGpuDeviceInfo info;
+	struct VkPhysicalDeviceLimits limits;
+	bool mirrorShared;
+	bool multiDrawIndirect;
+	bool independentBlend;
+	bool anisotropy;
+	bool occlusionQueryPrecise;
+	bool cubeArray;
+	bool swapchains;
+	bool incrementalPresent;
+	bool dmabuf;
+	bool dmabufExport;
+	bool foreignQueue;
+	bool drmModifiers;
+	bool pushDescriptors;
+	bool isVulkan12;
+	bool preserveFloat32;
+	uint32_t hideConstDivStages;
+	bool hasTimeline;
+	bool closing;
+	uint64_t nextObjectId;
+	uint64_t hostPointerAlignment;
+	char pipelineCachePath[1024];
+	bool fenceLockReady;
+	struct BvkSync* lastSync;
+	struct BvkSync* freeSyncs;
+	uint32_t freeSyncCount;
+	struct BvkFramebuffer* framebuffers;
+	uint32_t framebufferCount;
+	struct BvkPass* passes;
+	uint32_t passCount;
+	uint32_t passCapacity;
+	struct BvkChunk* freeChunks;
+	struct BvkDescriptorEntry* descriptorCache;
+	void* freeDescriptorPools;
+	void* freeCommandSets;
+	double timestampPeriod;
+	uint64_t timestampMask;
+	struct BtrcGpuBatch* pendingHead;
+};
+
+struct BtrcGpuBuffer {
+	struct BvkObject object;
+	struct BtrcGpuDevice* device;
+	uint64_t size;
+	uint32_t storage;
+	void* contents;
+	uint64_t dirtyBegin;
+	uint64_t dirtyEnd;
+	uint64_t readbackLimit;
+	uint64_t writtenBegin;
+};
+
+struct BtrcGpuSampler {
+	struct BvkObject object;
+	struct BtrcGpuDevice* device;
+};
+
+struct BtrcGpuOcclusionPool {
+	struct BvkObject object;
+	struct BtrcGpuDevice* device;
+	uint32_t count;
+	uint8_t* dirtyReset;
+	uint8_t* written;
+};
+
+struct BtrcGpuTexture {
+	struct BvkObject object;
+	struct BtrcGpuDevice* device;
+	struct BtrcGpuSurface* surface;
+	struct BtrcGpuTextureDescriptor descriptor;
+	uint32_t format;
+	uint32_t aspect;
+	uint32_t layers;
+	uint32_t mips;
+	struct BvkView* views;
+	uint32_t viewCount;
+	uint32_t viewCapacity;
+	struct BvkImageUse* uses;
+	bool foreignOwned;
+	bool exported;
+	bool hasExportedFd;
+	int exportedFd;
+};
+
+struct VkDescriptorSetLayoutBinding {
+	uint32_t binding;
+	uint32_t descriptorType;
+	uint32_t descriptorCount;
+	uint32_t stageFlags;
+};
+
+struct VkSpecializationInfo {
+	uint32_t mapEntryCount;
+	const struct VkSpecializationMapEntry* pMapEntries;
+	size_t dataSize;
+	const void* pData;
+};
+
+struct BvkVariant {
+	uint32_t resolveMask;
+};
+
+struct BtrcGpuPipeline {
+	struct BvkObject object;
+	struct BtrcGpuDevice* device;
+	uint32_t bindPoint;
+	uint32_t stageCount;
+	const struct BtrcGpuShaderDescriptor* shaders[3];
+	bool pushStage[3];
+	bool dynamicUniform[3];
+	struct VkSpecializationInfo specializations[3];
+	struct BtrcGpuShaderDescriptor* ownedShader;
+	struct BtrcGpuRenderPipelineDescriptor render;
+	struct VkPipelineColorBlendAttachmentState blends[BTRC_GPU_MAX_COLOR_TARGETS];
+	struct BvkVariant* variants;
+	uint32_t variantCount;
+	uint32_t variantCapacity;
+};

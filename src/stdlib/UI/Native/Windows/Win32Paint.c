@@ -5,6 +5,8 @@
 #include "../Shim/ShimBuiltinNames.h"
 #include "Win32ShimPrivate.h"
 #include "Direct2DInterfaces.h"
+#include "Win32PixelsPolicy.generated.h"
+#include "Win32PaintPolicy.generated.h"
 
 static const GUID btrcWinPaintFactoryId = {0x06152247, 0x6f50, 0x465a, {0x92, 0x45, 0x11, 0x8b, 0xfd, 0x3b, 0x60, 0x07}};
 
@@ -32,7 +34,7 @@ static bool btrcWinPaintReady(void) {
 }
 
 static BtrcD2DColor btrcWinPaintColour(COLORREF colour, int alpha) {
-	BtrcD2DColor result = {(FLOAT)GetRValue(colour) / 255.0f, (FLOAT)GetGValue(colour) / 255.0f, (FLOAT)GetBValue(colour) / 255.0f, (FLOAT)(alpha < 0 ? 0 : alpha > 255 ? 255 : alpha) / 255.0f};
+	BtrcD2DColor result = {(FLOAT)GetRValue(colour) / 255.0f, (FLOAT)GetGValue(colour) / 255.0f, (FLOAT)GetBValue(colour) / 255.0f, winPaintAlpha(alpha)};
 	return result;
 }
 
@@ -69,9 +71,8 @@ void btrcWinPaintRectangle(double x, double y, double width, double height, doub
 	BtrcD2DBrush* brush = btrcWinPaintBrush(colour, alpha);
 	if (brush == NULL) { return; }
 	BtrcD2DPoint origin = btrcWinPaintAt(x, y);
-	/* A stroke is centred on the edge: inset by half so it stays inside. */
-	FLOAT inset = stroke > 0.0 ? (FLOAT)(stroke / 2.0) : 0.0f;
-	BtrcD2DRoundedRect shape = {{origin.x + inset, origin.y + inset, origin.x + (FLOAT)width - inset, origin.y + (FLOAT)height - inset}, (FLOAT)radius, (FLOAT)radius};
+	WinPaintRect rect = winPaintRect(origin.x, origin.y, width, height, stroke);
+	BtrcD2DRoundedRect shape = {{rect.left, rect.top, rect.right, rect.bottom}, (FLOAT)radius, (FLOAT)radius};
 	if (stroke > 0.0) { btrcWinPaintTarget->lpVtbl->DrawRoundedRectangle(btrcWinPaintTarget, &shape, brush, (FLOAT)stroke, NULL); }
 	else if (radius > 0.0) { btrcWinPaintTarget->lpVtbl->FillRoundedRectangle(btrcWinPaintTarget, &shape, brush); }
 	else { btrcWinPaintTarget->lpVtbl->FillRectangle(btrcWinPaintTarget, &shape.rect, brush); }
@@ -82,7 +83,7 @@ void btrcWinPaintLine(double x0, double y0, double x1, double y1, double width, 
 	if (!btrcWinPainting) { return; }
 	BtrcD2DBrush* brush = btrcWinPaintBrush(colour, 255);
 	if (brush == NULL) { return; }
-	btrcWinPaintTarget->lpVtbl->DrawLine(btrcWinPaintTarget, btrcWinPaintAt(x0, y0), btrcWinPaintAt(x1, y1), brush, (FLOAT)(width < 1.0 ? 1.0 : width), btrcWinPaintRound);
+	btrcWinPaintTarget->lpVtbl->DrawLine(btrcWinPaintTarget, btrcWinPaintAt(x0, y0), btrcWinPaintAt(x1, y1), brush, winPaintLineWidth(width), btrcWinPaintRound);
 	btrcWinPaintRelease(brush);
 }
 
@@ -124,25 +125,16 @@ void btrcWinPaintPicture(const unsigned char* rgba, int width, int height, const
 
 void btrcWinPaintPictureRect(const unsigned char* rgba, int width, int height, const RECT* into, bool cropActive, double cropX, double cropY, double cropW, double cropH) {
 	if (!btrcWinPainting || rgba == NULL || width <= 0 || height <= 0 || into == NULL || into->right <= into->left) { return; }
-	size_t count = (size_t)width * (size_t)height;
-	unsigned char* rows = malloc(count * 4u);
+	unsigned char* rows = winPremultipliedRows(rgba, width, height);
 	if (rows == NULL) { return; }
-	/* Direct2D takes premultiplied BGRA. */
-	for (size_t index = 0; index < count; index++) {
-		const unsigned char* pixel = rgba + index * 4u;
-		unsigned int alpha = pixel[3];
-		rows[index * 4u] = (unsigned char)((pixel[2] * alpha + 127u) / 255u);
-		rows[index * 4u + 1u] = (unsigned char)((pixel[1] * alpha + 127u) / 255u);
-		rows[index * 4u + 2u] = (unsigned char)((pixel[0] * alpha + 127u) / 255u);
-		rows[index * 4u + 3u] = (unsigned char)alpha;
-	}
 	BtrcD2DSize size = {(UINT32)width, (UINT32)height};
 	BtrcD2DBitmapProperties properties = {{BTRC_DXGI_FORMAT_B8G8R8A8_UNORM, BTRC_D2D_ALPHA_PREMULTIPLIED}, 96.0f, 96.0f};
 	BtrcD2DBitmap* bitmap = NULL;
 	if (SUCCEEDED(btrcWinPaintTarget->lpVtbl->CreateBitmap(btrcWinPaintTarget, size, rows, (UINT32)width * 4u, &properties, &bitmap))) {
 		BtrcD2DPoint corner = btrcWinPaintAt((double)into->left, (double)into->top);
 		BtrcD2DRect target = {corner.x, corner.y, corner.x + (FLOAT)(into->right - into->left), corner.y + (FLOAT)(into->bottom - into->top)};
-		BtrcD2DRect source = {(FLOAT)(cropX * (double)width), (FLOAT)(cropY * (double)height), (FLOAT)((cropX + cropW) * (double)width), (FLOAT)((cropY + cropH) * (double)height)};
+		WinPaintRect crop = winCropRect(width, height, cropX, cropY, cropW, cropH);
+		BtrcD2DRect source = {crop.left, crop.top, crop.right, crop.bottom};
 		btrcWinPaintTarget->lpVtbl->DrawBitmap(btrcWinPaintTarget, bitmap, &target, 1.0f, BTRC_D2D_BITMAP_LINEAR, cropActive ? &source : NULL);
 		((IUnknown*)(void*)bitmap)->lpVtbl->Release((IUnknown*)(void*)bitmap);
 	}

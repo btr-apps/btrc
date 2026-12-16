@@ -22,15 +22,19 @@ import Library.Media.Realtime.OwnedBuffer;
 extern void dspBeginAllocationCount();
 extern int dspEndAllocationCount();
 
-@realtime void transformBoth(struct RealFftView fft, const float* input, float* spectrum, float* back, float* power) {
+@realtime void transformBoth(struct RealFftView fft, Span<const float> input, Span<float> spectrum, Span<float> back, Span<float> power) {
 	RealFfts.forward(fft, input, spectrum);
 	RealFfts.inverse(fft, spectrum, back);
 	RealFfts.powerSpectrum(fft, input, power);
 }
 
-@realtime PitchEstimate detectFrom(struct PitchDetectorView detector, const float* samples, int count) { return PitchDetectors.detect(detector, samples, count); }
+@realtime PitchEstimate detectFrom(struct PitchDetectorView detector, Span<const float> samples) {
+	return PitchDetectors.detect(detector, samples);
+}
 
-@realtime int stretchBlock(struct TimeStretcherView stretcher, const float* input, int inputFrames, float* output, int outputFrames, double speed) { return TimeStretchers.process(stretcher, input, inputFrames, output, outputFrames, speed); }
+@realtime int stretchBlock(struct TimeStretcherView stretcher, Span<const float> input, Span<float> output, double speed) {
+	return TimeStretchers.process(stretcher, input, output, speed);
+}
 
 /* A deterministic sample in [-0.5, 0.5). */
 float noise(int index) {
@@ -42,8 +46,8 @@ float noise(int index) {
 
 double centsBetween(double hz, double reference) { return 1200.0 * log2(hz / reference); }
 
-bool alignedPlane(const void* address) {
-	return address != null && ((uintptr_t)address & (uintptr_t)63) == (uintptr_t)0;
+bool alignedPlane(size_t offset) {
+	return offset != (size_t)0 && (offset & (size_t)63) == (size_t)0;
 }
 
 // Exercise every remainder of the widest two-accumulator reduction.
@@ -60,9 +64,12 @@ bool alignedPlane(const void* address) {
 			tail[i] = -0.25f;
 			if (i > 0 && i <= count) { expected += samples[i] * samples[i]; }
 		}
-		if (RealFfts.energy(view, &samples[1], count) != expected) { return 1; }
-		RealFfts.window(view, &samples[1], &weights[1], &tail[1], count, &tail[1]);
-		RealFfts.window(view, &samples[1], &weights[1], &samples[1], count);
+		var signal = Span(samples).slice((size_t)1, (size_t)count);
+		var window = Span(weights).slice((size_t)1, (size_t)count);
+		var overlap = Span(tail).slice((size_t)1, (size_t)count);
+		if (RealFfts.energy(view, signal) != expected) { return 1; }
+		RealFfts.windowAdd(view, signal, window, overlap, overlap);
+		RealFfts.window(view, signal, window, signal);
 		for (int i = 0; i < 36; i++) {
 			float input = (float)(i - 12) * 0.03125f;
 			bool used = i > 0 && i <= count;
@@ -86,7 +93,7 @@ bool alignedPlane(const void* address) {
 		weights[i] = 0.99999988079071044921875f;
 		mixed[i] = -1.0f;
 	}
-	RealFfts.window(view, input, weights, mixed, 16, mixed);
+	RealFfts.windowAdd(view, Span(input), Span(weights), Span(mixed), Span(mixed));
 	bool fused = isa == DSP_INSTRUCTION_SET_AVX2 || isa == DSP_INSTRUCTION_SET_NEON;
 	float expected = fused ? -1.4210854715202004e-14f : 0.0f;
 	for (int i = 0; i < 16; i++) {
@@ -97,16 +104,16 @@ bool alignedPlane(const void* address) {
 	input[1] = 1.0f;
 	input[3] = 1.0f;
 	bool x86 = isa == DSP_INSTRUCTION_SET_SSE2 || isa == DSP_INSTRUCTION_SET_AVX2;
-	if (RealFfts.energy(view, input, 16) != (x86 ? 16777218.0f : 16777216.0f)) { return 1; }
+	if (RealFfts.energy(view, Span(input)) != (x86 ? 16777218.0f : 16777216.0f)) { return 1; }
 	input[1] = 0.0f;
 	input[2] = 1.0f;
-	if (RealFfts.energy(view, input, 16) != (isa == DSP_INSTRUCTION_SET_NEON ? 16777218.0f : 16777216.0f)) { return 1; }
+	if (RealFfts.energy(view, Span(input)) != (isa == DSP_INSTRUCTION_SET_NEON ? 16777218.0f : 16777216.0f)) { return 1; }
 	return 0;
 }
 
 // Autocorrelation alone cannot detect a reversed conjugate or a lost
 // imaginary lane. Two impulses give one negative peak at positive lag.
-@realtime int shiftedCorrelation(struct RealFftView view, int size, float* a, float* b) {
+@realtime int shiftedCorrelation(struct RealFftView view, int size, Span<float> a, Span<float> b) {
 	if (size < 8) { return 0; }
 	for (int i = 0; i < size; i++) {
 		a[i] = i == 2 ? 0.5f : 0.0f;
@@ -124,12 +131,13 @@ bool alignedPlane(const void* address) {
 
 // Each available instruction set must agree with a direct double DFT
 // and with scalar, even when input and output share storage.
-int fftAgreement(int size, float* input) {
+int fftAgreement(int size, Span<const float> input) {
 	int bins = size / 2 + 1;
 	var angles = new OwnedBuffer<double>((size_t)(2 * size + 2 * bins));
-	double* cosines = angles.borrow();
-	double* sines = cosines + size;
-	double* dft = sines + size;
+	var table = angles.asSpan();
+	var cosines = table.slice((size_t)0, (size_t)size);
+	var sines = table.slice((size_t)size, (size_t)size);
+	var dft = table.sliceFrom((size_t)(2 * size));
 	double energy = 0.0;
 	for (int i = 0; i < size; i++) {
 		double angle = 6.28318530717958647692 * (double)i / (double)size;
@@ -151,11 +159,13 @@ int fftAgreement(int size, float* input) {
 		largest = fmax(largest, sqrt(re * re + im * im));
 	}
 	var storage = new OwnedBuffer<float>((size_t)(size + 7 * bins));
-	float* scalar = storage.borrow();
-	float* spectrum = scalar + 2 * bins;
-	float* inPlace = spectrum + 2 * bins;
-	float* power = inPlace + 2 * bins;
-	float* back = power + bins;
+	var samples = storage.asSpan();
+	size_t width = (size_t)(2 * bins);
+	var scalar = samples.slice((size_t)0, width);
+	var spectrum = samples.slice(width, width);
+	var inPlace = samples.slice((size_t)2 * width, width);
+	var power = samples.slice((size_t)3 * width, (size_t)bins);
+	var back = samples.sliceFrom((size_t)(7 * bins));
 	var reference = RealFft(size, DSP_INSTRUCTION_SET_SCALAR);
 	reference.forward(input, scalar);
 	for (int code = 0; code <= (int)DSP_INSTRUCTION_SET_WASM_SIMD; code++) {
@@ -164,7 +174,7 @@ int fftAgreement(int size, float* input) {
 		var fft = RealFft(size, isa);
 		var view = fft.view();
 		var plan = view.storage;
-		if (fft.instructionSet() != isa || !alignedPlane(plan) || !alignedPlane(plan->reverse) ||
+		if (fft.instructionSet() != isa || plan == null || ((uintptr_t)plan & (uintptr_t)63) != (uintptr_t)0 || !alignedPlane(plan->reverse) ||
 			!alignedPlane(plan->twiddleRe) || !alignedPlane(plan->twiddleIm) || !alignedPlane(plan->postRe) ||
 			!alignedPlane(plan->postIm) || !alignedPlane(plan->re) || !alignedPlane(plan->im)) { return 1; }
 		for (int i = 0; i < size; i++) { inPlace[i] = input[i]; }
@@ -213,9 +223,9 @@ int fftAgreement(int size, float* input) {
 		fft.forward(input, inPlace);
 		fft.inverse(spectrum, inPlace);
 		fft.powerSpectrum(input, inPlace);
-		RealFfts.window(fft.view(), input, input, inPlace, size);
+		RealFfts.window(fft.view(), input, input, inPlace);
 		RealFfts.correlate(fft.view(), inPlace, inPlace, inPlace);
-		if (RealFfts.energy(fft.view(), input, size) != 0.0f) { return 1; }
+		if (RealFfts.energy(fft.view(), input) != 0.0f) { return 1; }
 		if (inPlace[0] != 99.0f) { return 1; }
 	}
 	return 0;
@@ -230,10 +240,10 @@ int checkFft() {
 		OwnedBuffer<float> spectrum = OwnedBuffer((size_t)(size + 2));
 		OwnedBuffer<float> back = OwnedBuffer((size_t)(size));
 		OwnedBuffer<float> power = OwnedBuffer((size_t)(size / 2 + 1));
-		float* x = input.borrow();
-		float* s = spectrum.borrow();
-		float* y = back.borrow();
-		float* p = power.borrow();
+		var x = input.asSpan();
+		var s = spectrum.asSpan();
+		var y = back.asSpan();
+		var p = power.asSpan();
 		for (int index = 0; index < size; index++) { x[index] = noise(index + size); }
 		failures += fftAgreement(size, x);
 		transformBoth(fft.view(), x, s, y, p);
@@ -304,6 +314,7 @@ int checkFft() {
 int detectorAgreement(PitchDetectorOptions options) {
 	int failures = 0;
 	float samples[2049];
+	var block = Span(samples).slice((size_t)0, (size_t)2048);
 	samples[2048] = uintBitsToFloat(0x7fc00001u);
 	var scalar = PitchDetector(options, DSP_INSTRUCTION_SET_SCALAR);
 	int rate = options.sampleRate;
@@ -320,9 +331,9 @@ int detectorAgreement(PitchDetectorOptions options) {
 			}
 			unsigned long long before = RuntimeCounters.allocations();
 			dspBeginAllocationCount();
-			var heard = detectFrom(view, samples, 2048);
+			var heard = detectFrom(view, block);
 			if (dspEndAllocationCount() != 0 || RuntimeCounters.allocationsSince(before) != 0ULL) { failures++; }
-			var expected = scalar.detect(samples, 2048);
+			var expected = scalar.detect(block);
 			double note = 69.0 + 12.0 * log2(hz / 440.0);
 			bool boundary = fabs(note - floor(note) - 0.5) < 0.01;
 			if (!heard.voiced || !expected.voiced || heard.clarity < 0.9f || fabs(centsBetween((double)heard.hz, hz)) > 2.0 ||
@@ -337,29 +348,29 @@ int detectorAgreement(PitchDetectorOptions options) {
 			double phase = 2.0 * 3.14159265358979323846 * 110.0 * (double)i / (double)rate;
 			samples[i] = (float)(0.15 * sin(phase) + 0.5 * sin(2.0 * phase + 0.7) + 0.4 * sin(3.0 * phase + 1.9));
 		}
-		var harmonic = detectFrom(view, samples, 2048);
+		var harmonic = detectFrom(view, block);
 		if (!harmonic.voiced || harmonic.midiNote != 45 || fabs(centsBetween((double)harmonic.hz, 110.0)) > 2.0) { failures++; }
 		for (int i = 0; i < 2048; i++) { samples[i] = noise(i + code * 2048); }
-		var random = detectFrom(view, samples, 2048);
+		var random = detectFrom(view, block);
 		if (random.voiced || random.clarity >= 0.5f) { failures++; }
 		for (int i = 0; i < 2048; i++) { samples[i] = 0.0f; }
-		var quiet = detectFrom(view, samples, 2048);
+		var quiet = detectFrom(view, block);
 		if (quiet.voiced || quiet.hz != 0.0f || quiet.level != 0.0f) { failures++; }
 		for (int i = 0; i < 2048; i++) { samples[i] = (float)(0.5 * sin(2.0 * 3.14159265358979323846 * 440.0 * (double)i / (double)rate)); }
-		var shortBlock = detectFrom(view, samples, 60);
+		var shortBlock = detectFrom(view, block.slice((size_t)0, (size_t)60));
 		if (shortBlock.voiced || shortBlock.hz != 0.0f || shortBlock.level <= 0.2f) { failures++; }
 		// Reuse the planes at a different length. The previous padded tail
 		// must never leak into the next FFT or the neighbour of its last lag.
-		var partial = detectFrom(view, samples, 1537);
+		var partial = detectFrom(view, block.slice((size_t)0, (size_t)1537));
 		if (!partial.voiced || partial.midiNote != 69) { failures++; }
-		var full = detectFrom(view, samples, 2048);
-		if (detectFrom(view, samples, 2049).hz != full.hz) { failures++; }
+		var full = detectFrom(view, block);
+		if (detectFrom(view, Span(samples)).hz != full.hz) { failures++; }
 		samples[27] = uintBitsToFloat(0x7fc00001u);
-		var invalid = detectFrom(view, samples, 2048);
+		var invalid = detectFrom(view, block);
 		if (invalid.voiced || invalid.level != 0.0f) { failures++; }
 		detector.close();
 		detector.close();
-		if (detector.window() != 0 || detector.detect(samples, 2048).hz != 0.0f || detectFrom(detector.view(), samples, 60).level != 0.0f) { failures++; }
+		if (detector.window() != 0 || detector.detect(block).hz != 0.0f || detectFrom(detector.view(), block.slice((size_t)0, (size_t)60)).level != 0.0f) { failures++; }
 	}
 	return failures;
 }
@@ -380,7 +391,7 @@ int checkPitch() {
 				double hz = 440.0 * pow(2.0, ((double)note - 69.0) / 12.0);
 				if (hz < 60.0 || hz > 1400.0) { continue; }
 				for (int index = 0; index < 2048; index++) { samples[index] = (float)(0.25 * sin(2.0 * 3.14159265358979323846 * hz * (double)index / (double)rate + 0.1 * (double)note)); }
-				PitchEstimate estimate = detectFrom(detector.view(), samples, 2048);
+				PitchEstimate estimate = detectFrom(detector.view(), Span(samples));
 				if (!estimate.voiced || estimate.midiNote != note || fabs((double)estimate.cents) > 2.0 || fabs(centsBetween((double)estimate.hz, hz)) > 2.0 || estimate.clarity < 0.9f || fabs((double)estimate.level - 0.25 / sqrt(2.0)) > 0.01) {
 					printf("FAIL: method %d at %d: note %d (%.2f Hz) read as %.3f Hz, note %d, voiced %d\n", methodIndex, rate, note, hz, (double)estimate.hz, estimate.midiNote, estimate.voiced ? 1 : 0);
 					failures++;
@@ -392,18 +403,18 @@ int checkPitch() {
 				double time = (double)index / (double)rate;
 				samples[index] = (float)(0.15 * sin(2.0 * 3.14159265358979323846 * 98.0 * time) + 0.5 * sin(2.0 * 3.14159265358979323846 * 196.0 * time + 0.7) + 0.4 * sin(2.0 * 3.14159265358979323846 * 294.0 * time + 1.9));
 			}
-			PitchEstimate harmonic = detector.detect(samples, 2048);
+			PitchEstimate harmonic = detector.detect(Span(samples));
 			if (!harmonic.voiced || harmonic.midiNote != 43 || fabs(centsBetween((double)harmonic.hz, 98.0)) > 2.0) {
 				printf("FAIL: method %d: a 98 Hz tone with strong harmonics read as %.3f Hz\n", methodIndex, (double)harmonic.hz);
 				failures++;
 			}
 			for (int index = 0; index < 2048; index++) { samples[index] = noise(index * 7 + rate); }
-			if (detector.detect(samples, 2048).voiced) {
+			if (detector.detect(Span(samples)).voiced) {
 				printf("FAIL: method %d: noise is voiced\n", methodIndex);
 				failures++;
 			}
 			for (int index = 0; index < 2048; index++) { samples[index] = 0.0f; }
-			PitchEstimate silence = detector.detect(samples, 2048);
+			PitchEstimate silence = detector.detect(Span(samples));
 			if (silence.voiced || silence.hz != 0.0f || silence.level != 0.0f || silence.clarity != 0.0f) { failures++; }
 		}
 	}
@@ -439,8 +450,8 @@ int stretchPitch(DspInstructionSet isa, double speed, bool inverted) {
 	var reference = scalar.view();
 	var source = new OwnedBuffer<float>((size_t)(2 * stretch.capacityFrames()));
 	var rendered = new OwnedBuffer<float>((size_t)(128 * 600));
-	float* input = source.borrow();
-	float* left = rendered.borrow();
+	var input = source.asSpan();
+	var left = rendered.asSpan();
 	float output[256];
 	float expected[256];
 	int read = 0;
@@ -455,10 +466,11 @@ int stretchPitch(DspInstructionSet isa, double speed, bool inverted) {
 			input[2 * i + 1] = inverted ? -sample : sample;
 		}
 		read += needed;
+		var incoming = input.slice((size_t)0, (size_t)(2 * needed));
 		dspBeginAllocationCount();
-		int written = stretchBlock(view, input, needed, output, 128, speed);
+		int written = stretchBlock(view, incoming, Span(output), speed);
 		if (dspEndAllocationCount() != 0) { return 1; }
-		if (written != 128 || stretchBlock(reference, input, needed, expected, 128, speed) != 128) { return 1; }
+		if (written != 128 || stretchBlock(reference, incoming, Span(expected), speed) != 128) { return 1; }
 		for (int i = 0; i < written; i++) {
 			int frame = produced + i;
 			left[frame] = output[2 * i];
@@ -475,7 +487,7 @@ int stretchPitch(DspInstructionSet isa, double speed, bool inverted) {
 	if (stretch.position() != speed * (double)produced || stretch.grains() != (long long)((produced + hop - 1) / hop)) { return 1; }
 	if (stretch.lateSearchSteps() != 0LL || stretch.mostSearchStepsPerCall() > 1 || stretch.droppedInputFrames() != 0LL) { return 1; }
 	for (int start = 4096; start + 2048 <= produced; start += 7919) {
-		var heard = detector.detect(left + start, 2048);
+		var heard = detector.detect(left.slice((size_t)start, (size_t)2048));
 		if (!heard.voiced || fabs(centsBetween((double)heard.hz, 440.0)) > 5.0) {
 			printf("FAIL: ISA %d at speed %.2f read %.3f Hz\n", (int)isa, speed, (double)heard.hz);
 			return 1;
@@ -488,7 +500,7 @@ int variableStretch(DspInstructionSet isa) {
 	var stretch = TimeStretcher(TimeStretchOptions(44100, 3, 512), isa);
 	int capacity = stretch.capacityFrames();
 	var source = new OwnedBuffer<float>((size_t)(6 * capacity));
-	float* input = source.borrow();
+	var input = source.asSpan();
 	float output[1536];
 	var view = stretch.view();
 	double expected = 0.0;
@@ -502,7 +514,7 @@ int variableStretch(DspInstructionSet isa) {
 		for (int i = 0; i < needed * 3; i++) { input[i] = noise(sample + i); }
 		sample += needed * 3;
 		dspBeginAllocationCount();
-		int written = stretchBlock(view, input, needed, output, frames, speed);
+		int written = stretchBlock(view, input.slice((size_t)0, (size_t)(3 * needed)), Span(output).slice((size_t)0, (size_t)(3 * frames)), speed);
 		if (dspEndAllocationCount() != 0 || written != frames) { return 1; }
 		expected += speed * (double)frames;
 		if (fabs(TimeStretchers.position(view) - expected) > 1e-6 * expected) { return 1; }
@@ -512,15 +524,15 @@ int variableStretch(DspInstructionSet isa) {
 	long long grains = stretch.grains();
 	stretch.reset();
 	if (stretch.position() != 0.0 || stretch.grains() != grains) { return 1; }
-	if (stretchBlock(view, input, 100, output, 512, 1.0) != 0) { return 1; }
+	if (stretchBlock(view, input.slice((size_t)0, (size_t)300), Span(output), 1.0) != 0) { return 1; }
 	int needed = stretch.inputFramesNeeded(512, 1.0);
-	if (stretchBlock(view, input + 300, needed, output, 512, 1.0) != 512) { return 1; }
+	if (stretchBlock(view, input.slice((size_t)300, (size_t)(3 * needed)), Span(output), 1.0) != 512) { return 1; }
 	for (int i = 0; i < 1536; i++) { if (output[i] != input[i]) { return 1; } }
-	stretchBlock(view, input, 2 * capacity, null, 0, 1.0);
+	stretchBlock(view, input, Span(output).slice((size_t)0, (size_t)0), 1.0);
 	if (stretch.droppedInputFrames() < (long long)capacity) { return 1; }
 	stretch.close();
 	stretch.close();
-	return stretch.process(input, 100, output, 512, 1.0) == 0 && stretch.capacityFrames() == 0 ? 0 : 1;
+	return stretch.process(input.slice((size_t)0, (size_t)300), Span(output), 1.0) == 0 && stretch.capacityFrames() == 0 ? 0 : 1;
 }
 
 // Compare the same non-binary speed with and without subdivisions,
@@ -529,7 +541,7 @@ int splitStretch(DspInstructionSet isa) {
 	var full = TimeStretcher(TimeStretchOptions(8000, 1, 127), isa);
 	var split = TimeStretcher(TimeStretchOptions(8000, 1, 127), isa);
 	var source = new OwnedBuffer<float>((size_t)full.capacityFrames());
-	float* input = source.borrow();
+	var input = source.asSpan();
 	float whole[127];
 	float pieces[127];
 	int widths[3] = {1, 31, 95};
@@ -541,14 +553,14 @@ int splitStretch(DspInstructionSet isa) {
 		int needed = full.inputFramesNeeded(127, speed);
 		for (int i = 0; i < needed; i++) { input[i] = noise(read + i); }
 		read += needed;
-		if (full.process(input, needed, whole, 127, speed) != 127) { return 1; }
+		if (full.process(input.slice((size_t)0, (size_t)needed), Span(whole), speed) != 127) { return 1; }
 		int at = 0;
 		for (int part = 0; part < 3; part++) {
 			int width = widths[part];
 			int pull = split.inputFramesNeeded(width, speed);
 			for (int i = 0; i < pull; i++) { input[i] = noise(splitRead + i); }
 			splitRead += pull;
-			if (split.process(input, pull, pieces + at, width, speed) != width) { return 1; }
+			if (split.process(input.slice((size_t)0, (size_t)pull), Span(pieces).slice((size_t)at, (size_t)width), speed) != width) { return 1; }
 			at += width;
 		}
 		if (splitRead != read || full.position() != split.position()) { return 1; }
@@ -562,7 +574,7 @@ int checkStretch() {
 	double speeds[6] = {0.5, 0.75, 1.0, 1.25, 1.5, 2.0};
 	PitchDetector detector = PitchDetector(PitchDetectorOptions(48000, 2048));
 	OwnedBuffer<float> outputOwner = OwnedBuffer((size_t)(2 * 256 * 400));
-	float* output = outputOwner.borrow();
+	var output = outputOwner.asSpan();
 	float mono[2048];
 	for (int speedIndex = 0; speedIndex < 6; speedIndex++) {
 		double speed = speeds[speedIndex];
@@ -578,7 +590,7 @@ int checkStretch() {
 		}
 		TimeStretcher stretch = TimeStretcher(TimeStretchOptions(48000, 2, 256));
 		OwnedBuffer<float> inputOwner = OwnedBuffer((size_t)(2 * stretch.capacityFrames()));
-		float* input = inputOwner.borrow();
+		var input = inputOwner.asSpan();
 		long long read = 0LL;
 		int written = 0;
 		for (int callback = 0; callback < 400; callback++) {
@@ -589,7 +601,9 @@ int checkStretch() {
 				input[2 * frame + 1] = sample * 0.5f;
 			}
 			read = read + (long long)needed;
-			written = written + stretchBlock(stretch.view(), input, needed, output + 2 * written, 256, speed);
+			var incoming = input.slice((size_t)0, (size_t)(2 * needed));
+			var block = output.slice((size_t)(2 * written), (size_t)(2 * 256));
+			written += stretchBlock(stretch.view(), incoming, block, speed);
 		}
 		if (written != 256 * 400 || stretch.position() != speed * 256.0 * 400.0 || stretch.droppedInputFrames() != 0LL || stretch.lateSearchSteps() != 0LL) {
 			printf("FAIL: speed %.2f wrote %d frames to position %.1f\n", speed, written, stretch.position());
@@ -598,7 +612,7 @@ int checkStretch() {
 		double worst = 0.0;
 		for (int start = 8000; start + 2048 <= written; start = start + 20000) {
 			for (int index = 0; index < 2048; index++) { mono[index] = output[2 * (start + index)]; }
-			PitchEstimate estimate = detector.detect(mono, 2048);
+			PitchEstimate estimate = detector.detect(Span(mono));
 			worst = fmax(worst, fabs(centsBetween((double)estimate.hz, 440.0)));
 			if (!estimate.voiced) { failures++; }
 		}

@@ -1,0 +1,131 @@
+//! The control providers use these fields of the native Wayland ABI.
+//! The host headers supply the actual layouts and constants.
+
+struct BtrcShimControl;
+struct BtrcWaylandMenuLevel;
+struct BtrcWaylandSelect;
+struct BtrcWaylandDisplay;
+struct BtrcWaylandLabel;
+struct BtrcWaylandTextField;
+struct BtrcEditContext;
+
+struct BtrcWaylandWindow {
+    struct BtrcWaylandDisplay* display;
+    unsigned int id;
+    int width;
+    int height;
+    int scale;
+    bool textInput;
+};
+
+struct BtrcShimWindow {
+    struct BtrcWaylandWindow* native;
+    struct BtrcShimWindow* next;
+    struct BtrcShimControl* focused;
+    bool placementFailed;
+    struct BtrcWaylandSelect* menu;
+    struct BtrcWaylandMenuLevel* applicationMenu;
+    struct BtrcShimControl* tooltipTarget;
+    long long tooltipAt;
+};
+
+struct BtrcWaylandRect {
+    double x;
+    double y;
+    double width;
+    double height;
+};
+
+struct BtrcWaylandControlCanvas {
+    unsigned char* rgba;
+    int width;
+    int height;
+    double scale;
+    struct BtrcWaylandRect frame;
+    struct BtrcWaylandRect clip;
+    bool dark;
+    bool enabled;
+    bool focused;
+    bool pressed;
+    bool hovered;
+};
+
+struct BtrcWaylandControlText {
+    char* value;
+};
+
+struct BtrcShimEvent {
+    unsigned int type;
+    unsigned int window;
+    unsigned int control;
+    float x;
+    float y;
+    float wheelX;
+    float wheelY;
+    unsigned int button;
+    unsigned int scancode;
+    unsigned int key;
+    unsigned int modifiers;
+    int data1;
+    int data2;
+    int down;
+    int repeat;
+    const char* text;
+    unsigned int touchPhase;
+};
+
+struct BtrcShimMenuItem {
+    int parent;
+    int kind;
+    int id;
+    bool enabled;
+    bool checked;
+    char* title;
+    char* key;
+    char* shortcut;
+    unsigned int modifiers;
+};
+
+struct BtrcShimMenu {
+    int token;
+    int count;
+    bool bar;
+    struct BtrcShimMenuItem* items;
+    void* platform;
+};
+
+struct BtrcGraphemes {
+    uint32_t* byteOffsets;
+    size_t count;
+};
+
+struct BtrcEditBuffer {
+    char* text;
+    struct BtrcGraphemes clusters;
+    size_t anchor;
+    size_t caret;
+};
+
+struct BtrcLineOpportunity {
+    uint32_t byteOffset;
+    bool mandatory;
+};
+
+struct BtrcLineBreaks {
+    struct BtrcLineOpportunity* items;
+    size_t count;
+};
+
+enum { BTRC_TEXT_UNBOUNDED, BTRC_TEXT_ELLIPSIZE_END };
+enum { BTRC_MENU_ACTION, BTRC_MENU_SEPARATOR, BTRC_MENU_SUBMENU, BTRC_MENU_STANDARD_EDIT };
+enum { KEY_PAGEUP = 104, KEY_PAGEDOWN = 109 };
+enum { BTRC_LINE_BREAK_OK = 0 };
+
+struct BtrcWaylandTextLine;
+struct BtrcWaylandTextLines {
+    struct BtrcWaylandTextLine** rows;
+    size_t count;
+    size_t capacity;
+    double width;
+    double height;
+};

@@ -140,8 +140,8 @@ class RealtimeAudioFormat {
 	public int channels() { return self._channels; }
 
 	public bool __eq__(RealtimeAudioFormat? other) {
-		if ((void*)self == (void*)other) { return true; }
-		if ((void*)self == null || other == null) { return false; }
+		if (self == null) { return other == null; }
+		if (other == null) { return false; }
 		return self._sampleRate == other._sampleRate && self._channels == other._channels;
 	}
 
@@ -228,8 +228,7 @@ class RealtimeAudioSamples {
 	/// Writes 0 to every sample of `samples`.
 	@realtime
 	class void silence(Span<float> samples) {
-		size_t count = samples.length;
-		for (size_t index = 0u; index < count; index++) { samples.trySet(index, 0.0f); }
+		samples.fill(0.0f);
 	}
 
 	/* Copies the physical channels named by `channels` into a dense block of
@@ -247,16 +246,21 @@ class RealtimeAudioSamples {
 	/// @param selected receives `frames * channels.length` samples
 	@realtime
 	class void gather(Span<const float> physical, int physicalChannels, Span<const int> channels, Span<float> selected, int frames) {
-		size_t selectedChannels = channels.length;
-		if (physicalChannels <= 0 || frames <= 0) { return; }
+		if (physicalChannels <= 0 || frames <= 0 || channels.length == (size_t)0 ||
+			!channels.isValid() || !physical.isValid() || !selected.isValid()) { return; }
 		size_t stride = (size_t)physicalChannels;
-		size_t frameCount = (size_t)frames;
-		for (size_t frame = 0u; frame < frameCount; frame++) {
-			for (size_t channel = 0u; channel < selectedChannels; channel++) {
-				int source = 0;
-				float sample = 0.0f;
-				if (!channels.tryGet(channel, &source) || source < 0 || source >= physicalChannels || !physical.tryGet(frame * stride + (size_t)source, &sample) || !selected.trySet(frame * selectedChannels + channel, sample)) { return; }
+		size_t base = 0;
+		size_t dense = 0;
+		for (int frame = 0; frame < frames; frame++) {
+			size_t remaining = physical.length - base;
+			for (size_t channel = 0; channel < channels.length; channel++) {
+				int device = channels[channel];
+				if ((uint)device >= (uint)physicalChannels || (size_t)device >= remaining || dense >= selected.length) { return; }
+				selected[dense] = physical[base + (size_t)device];
+				dense++;
 			}
+			if (remaining <= stride) { return; }
+			base += stride;
 		}
 	}
 
@@ -275,16 +279,21 @@ class RealtimeAudioSamples {
 	/// @param physicalChannels the device block's channel count
 	@realtime
 	class void scatter(Span<const float> selected, Span<const int> channels, Span<float> physical, int physicalChannels, int frames) {
-		size_t selectedChannels = channels.length;
-		if (physicalChannels <= 0 || frames <= 0) { return; }
+		if (physicalChannels <= 0 || frames <= 0 || channels.length == (size_t)0 ||
+			!channels.isValid() || !physical.isValid() || !selected.isValid()) { return; }
 		size_t stride = (size_t)physicalChannels;
-		size_t frameCount = (size_t)frames;
-		for (size_t frame = 0u; frame < frameCount; frame++) {
-			for (size_t channel = 0u; channel < selectedChannels; channel++) {
-				int destination = 0;
-				float sample = 0.0f;
-				if (!channels.tryGet(channel, &destination) || destination < 0 || destination >= physicalChannels || !selected.tryGet(frame * selectedChannels + channel, &sample) || !physical.trySet(frame * stride + (size_t)destination, sample)) { return; }
+		size_t base = 0;
+		size_t dense = 0;
+		for (int frame = 0; frame < frames; frame++) {
+			size_t remaining = physical.length - base;
+			for (size_t channel = 0; channel < channels.length; channel++) {
+				int device = channels[channel];
+				if ((uint)device >= (uint)physicalChannels || (size_t)device >= remaining || dense >= selected.length) { return; }
+				physical[base + (size_t)device] = selected[dense];
+				dense++;
 			}
+			if (remaining <= stride) { return; }
+			base += stride;
 		}
 	}
 }
@@ -469,7 +478,8 @@ class AudioSnapshots {
 		if (peakL >= 1.0f || peakR >= 1.0f) { state->clips[track].store(1, MemoryOrder.RELEASE); }
 		if (state->staging >= 0 && state->meterSeq < 9223372036854775807LL) {
 			struct AudioMeterTrack report = {state->meterSeq + 1LL, peakL, peakR, rmsL, rmsR};
-			state->values[state->staging * state->capacity + track] = report;
+			Span<struct AudioMeterTrack> values = Span(state->values, (size_t)state->capacity * (size_t)4);
+			return values.trySet((size_t)(state->staging * state->capacity + track), report);
 		}
 		return true;
 	}
@@ -509,11 +519,13 @@ class AudioSnapshots {
 
 	private void copyTracks(int bank, int first, int n, int stride, Array<float> out) {
 		var state = self._state.borrow();
+		var values = self._values.asConstSpan();
 		for (int i = 0; i < n; i++) {
 			struct AudioMeterTrack value = {};
 			if (bank >= 0 && first + i < state->summary[bank].tracks) {
 				int index = bank * state->capacity + first + i;
-				if (state->values[index].seq == state->summary[bank].seq) { value = state->values[index]; }
+				var report = values[index];
+				if (report.seq == state->summary[bank].seq) { value = report; }
 			}
 			out.set(i * stride, value.peakL);
 			out.set(i * stride + 1, value.peakR);

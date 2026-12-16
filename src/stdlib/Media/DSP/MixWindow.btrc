@@ -117,33 +117,26 @@ class MixCuts {
 /// Ordered reductions for prepared spans. The worker array adapter and
 /// the live PCM bank both call these kernels. No sample storage is owned.
 class MixSamples {
-	@realtime
-	private class float at(Span<float> samples, size_t i) {
-		float value = 0.0f;
-		samples.tryGet(i, &value);
-		return value;
-	}
-
 	/// One aligned input, already balanced. The first one seeds the
 	/// accumulator. Only weighted sums scale each input by weight.
 	@realtime
-	class void add(Span<float> output, Span<float> input, DspAggregationMode mode, int prior, float weight) {
+	class void add(Span<float> output, Span<const float> input, DspAggregationMode mode, int prior, float weight) {
 		if (!input.isValid() || !output.isValid() || output.length != input.length) { return; }
 		float scale = mode == DSP_AGG_WEIGHTED_SUM ? weight : 1.0f;
 		size_t samples = output.length;
 		if (prior == 0) {
-			for (size_t i = 0u; i < samples; i++) { output.trySet(i, MixSamples.at(input, i) * scale); }
+			for (size_t i = 0u; i < samples; i++) { output.trySet(i, input.getOr(i, 0.0f) * scale); }
 		} else if (mode == DSP_AGG_RING_MOD) {
-			for (size_t i = 0u; i < samples; i++) { output.trySet(i, MixSamples.at(output, i) * MixSamples.at(input, i)); }
+			for (size_t i = 0u; i < samples; i++) { output.trySet(i, output.getOr(i, 0.0f) * input.getOr(i, 0.0f)); }
 		} else {
-			for (size_t i = 0u; i < samples; i++) { output.trySet(i, MixSamples.at(output, i) + MixSamples.at(input, i) * scale); }
+			for (size_t i = 0u; i < samples; i++) { output.trySet(i, output.getOr(i, 0.0f) + input.getOr(i, 0.0f) * scale); }
 		}
 	}
 
 	/// Crossfade aligned planes or interleaved blocks. Read both sources
 	/// before each write so the destination can alias either one.
 	@realtime
-	class void fade(Span<float> a, Span<float> b, Span<float> output, int channels, int frames, int startFrame, int fadeFrames,
+	class void fade(Span<const float> a, Span<const float> b, Span<float> output, int channels, int frames, int startFrame, int fadeFrames,
 			bool equalPower = true, bool aliasesA = false, bool aliasesB = false) {
 		if (channels < 1 || frames <= 0 || !a.isValid() || !b.isValid() || !output.isValid() ||
 			output.length != a.length || output.length != b.length || (long long)frames * (long long)channels != (long long)output.length) { return; }
@@ -152,19 +145,19 @@ class MixSamples {
 		int after = stop < 0LL ? 0 : (stop > (long long)frames ? frames : (int)stop);
 		size_t index = (size_t)first * (size_t)channels;
 		if (!aliasesA) {
-			for (size_t j = 0u; j < index; j++) { output.trySet(j, MixSamples.at(a, j)); }
+			for (size_t j = 0u; j < index; j++) { output.trySet(j, a.getOr(j, 0.0f)); }
 		}
 		for (int f = first; f < after; f++) {
 			float t = fadeFrames > 1 ? (float)(f - startFrame) / (float)(fadeFrames - 1) : 0.5f;
 			float gainA = equalPower ? dspEqualPowerFadeA(t) : 1.0f - t;
 			float gainB = equalPower ? dspEqualPowerFadeB(t) : t;
 			for (int c = 0; c < channels; c++) {
-				output.trySet(index, MixSamples.at(a, index) * gainA + MixSamples.at(b, index) * gainB);
+				output.trySet(index, a.getOr(index, 0.0f) * gainA + b.getOr(index, 0.0f) * gainB);
 				index++;
 			}
 		}
 		if (!aliasesB) {
-			for (size_t j = index; j < output.length; j++) { output.trySet(j, MixSamples.at(b, j)); }
+			for (size_t j = index; j < output.length; j++) { output.trySet(j, b.getOr(j, 0.0f)); }
 		}
 	}
 
@@ -180,22 +173,22 @@ class MixSamples {
 		}
 		if (mode == DSP_AGG_AVERAGE) {
 			float scale = 1.0f / (float)count;
-			for (size_t i = 0u; i < samples; i++) { output.trySet(i, MixSamples.at(output, i) * scale); }
+			for (size_t i = 0u; i < samples; i++) { output.trySet(i, output.getOr(i, 0.0f) * scale); }
 		} else if (mode == DSP_AGG_SUM_SOFT_CLIP) {
-			for (size_t i = 0u; i < samples; i++) { output.trySet(i, dspSoftClip(MixSamples.at(output, i), ceiling)); }
+			for (size_t i = 0u; i < samples; i++) { output.trySet(i, dspSoftClip(output.getOr(i, 0.0f), ceiling)); }
 		} else if (mode == DSP_AGG_MID_SIDE && channels >= 2) {
 			size_t stride = planar ? (size_t)1 : (size_t)channels;
 			size_t right = planar ? (size_t)frames : (size_t)1;
 			for (int f = 0; f < frames; f++) {
 				size_t i = (size_t)f * stride;
-				float l = MixSamples.at(output, i);
-				float r = MixSamples.at(output, i + right);
+				float l = output.getOr(i, 0.0f);
+				float r = output.getOr(i + right, 0.0f);
 				output.trySet(i, DSP_SQRT_HALF * (l + r));
 				output.trySet(i + right, DSP_SQRT_HALF * (l - r));
 			}
 		}
 		if (gain != 1.0f) {
-			for (size_t i = 0u; i < samples; i++) { output.trySet(i, MixSamples.at(output, i) * gain); }
+			for (size_t i = 0u; i < samples; i++) { output.trySet(i, output.getOr(i, 0.0f) * gain); }
 		}
 	}
 }

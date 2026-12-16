@@ -4,8 +4,8 @@
  * wl_buffer, and a view keeps BUFFER_LIMIT of them. This imports more
  * distinct frames than that into one view, as place() does: take the
  * buffer, attach it, and let the compositor release the one shown before.
- * Built with AddressSanitizer, a buffer that the cache frees before it is
- * attached fails the run.
+ * Check slot identity as well as lifetime. A reused address must never
+ * hide that the cache evicted a buffer before its attachment.
  *
  * The source is included so its static helpers can be driven; the Wayland
  * wire and event loop are stubbed below. The DMA-BUF receiver comes
@@ -16,6 +16,7 @@
 #include <stdarg.h>
 
 enum { OBJECT_LIMIT = 4096, FRAMES = 24 };
+enum { XRGB8888 = 0x34325258, ARGB8888 = 0x34325241 };
 
 static struct {
     void *owner;
@@ -131,7 +132,7 @@ static void checkDamage(void) {
     imports.searched = true;
     imports.display = &display;
     imports.name = imports.global = 1;
-    addPair(&imports.offered, XRGB8888, 1);
+    frameOffer(&imports.offered, XRGB8888, 1);
     int fd = memfd_create("shared-frame-damage", MFD_CLOEXEC);
     assert(fd >= 0);
     BtrcDmaBufReceiver receiver = {.frame = {
@@ -177,6 +178,7 @@ static void checkDamage(void) {
     /* Exhaust the cache without releasing any earlier frames. Keep the
      * attached buffer visible until one release lets the newest through. */
     Buffer *first = view.attached;
+    uint32_t firstObject = first->object;
     int pressure[BUFFER_LIMIT + 1];
     for (int i = 0; i <= BUFFER_LIMIT; ++i) {
         pressure[i] = memfd_create("shared-frame-pressure", MFD_CLOEXEC);
@@ -189,14 +191,18 @@ static void checkDamage(void) {
         if (i < BUFFER_LIMIT - 1) {
             assert(commits == previous + 1 && damageCount == 2);
         } else {
-            assert(view.fresh && view.placed && view.attached == shown && commits == previous && !damageCount);
+            assert(view.fresh && view.placement.placed && view.attached == shown && commits == previous && !damageCount);
         }
     }
     assert(bufferEvent(first, first->object, 0, NULL));
     place(&view);
     assert(btrcLinuxFrameDirect(&view) && damageCount == 1 && !memcmp(rectangles[0], full, sizeof full));
+    /* The first slot was released and reused for the waiting frame. A
+     * delayed callback for its old object cannot release the new lease. */
+    assert(view.attached == first && first->object != firstObject && first->busy);
+    assert(bufferEvent(first, firstObject, 0, NULL) && first->busy);
     struct stat latest;
-    assert(!fstat(pressure[BUFFER_LIMIT], &latest) && view.attached->inode[0] == latest.st_ino);
+    assert(!fstat(pressure[BUFFER_LIMIT], &latest) && view.attached->key.plane[0].inode == latest.st_ino);
     leaveDirect(&view);
     dropChild(&view, true);
     for (int i = 0; i <= BUFFER_LIMIT; ++i) { close(pressure[i]); }
@@ -234,6 +240,9 @@ int main(void) {
          * releases the one it showed before. */
         if (!buffer->object) { fprintf(stderr, "frame %d has no wl_buffer\n", index); return 1; }
         Buffer *previous = view.attached;
+        struct stat identity;
+        assert(!fstat(planes[index], &identity));
+        assert(buffer != previous && buffer->key.plane[0].inode == identity.st_ino);
         buffer->busy = true;
         buffer->used = ++view.clock;
         view.attached = buffer;
@@ -244,15 +253,17 @@ int main(void) {
     }
     size_t kept = 0;
     bool newestKept = false;
-    for (Buffer *buffer = view.buffers; buffer; buffer = buffer->next) {
+    for (int i = 0; i < BUFFER_LIMIT; i++) {
+        Buffer *buffer = &view.slots[i];
+        if (!buffer->key.planes) { continue; }
         kept++;
         if (buffer == view.attached) { newestKept = true; }
     }
-    if (kept > BUFFER_LIMIT || !newestKept) {
+    if (kept != BUFFER_LIMIT || !newestKept) {
         fprintf(stderr, "the view keeps %zu buffers%s\n", kept, newestKept ? "" : " and lost the attached one");
         return 1;
     }
-    while (view.buffers) { freeBuffer(&view, view.buffers, true); }
+    for (int i = 0; i < BUFFER_LIMIT; i++) { freeBuffer(&view, &view.slots[i], true); }
     refuseImport = true;
     for (int index = 0; index < FRAMES; index++) {
         BtrcDmaBufFrame frame = {.header = {.width = 64, .height = 64, .fourcc = XRGB8888, .planes = 1, .plane = {{256, 0}}},
@@ -262,13 +273,15 @@ int main(void) {
         uint32_t afterRefusal = nextObject;
         assert(!bufferFor(&view, &frame, &waiting) && !waiting && afterRefusal == nextObject);
         size_t refused = 0;
-        for (Buffer *buffer = view.buffers; buffer; buffer = buffer->next) {
+        for (int i = 0; i < BUFFER_LIMIT; i++) {
+            Buffer *buffer = &view.slots[i];
+            if (!buffer->key.planes) { continue; }
             assert(buffer->refused && !buffer->object && buffer->descriptor >= 0);
             ++refused;
         }
-        assert(refused && refused <= BUFFER_LIMIT);
+        assert(refused == (size_t)(index < BUFFER_LIMIT ? index + 1 : BUFFER_LIMIT));
     }
-    while (view.buffers) { freeBuffer(&view, view.buffers, true); }
+    for (int i = 0; i < BUFFER_LIMIT; i++) { freeBuffer(&view, &view.slots[i], true); }
     for (int index = 0; index < FRAMES; index++) { close(planes[index]); }
     printf("imported %d frames, kept %zu\n", FRAMES, kept);
     return 0;

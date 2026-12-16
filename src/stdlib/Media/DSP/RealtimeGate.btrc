@@ -316,18 +316,13 @@ class RealtimeGate {
 	/// new peak reduction interval. Invalid spans leave all history intact.
 	@realtime
 	class bool processBlock(struct RealtimeGateState* s, Span<float> interleaved, int channels, int frames) {
-		if (s == null || (channels != 1 && channels != 2) || frames < 0) { return false; }
-		if (!interleaved.isValid() || (size_t)frames * (size_t)channels > interleaved.length()) { return false; }
+		if (s == null || !EffectFrames.fits(interleaved, channels, frames)) { return false; }
 		RealtimeGate.beginBlock(s);
 		for (int i = 0; i < frames; i++) {
 			size_t offset = (size_t)i * (size_t)channels;
-			float left = 0.0f;
-			float right = 0.0f;
-			interleaved.tryGet(offset, &left);
-			if (channels == 2) { interleaved.tryGet(offset + (size_t)1, &right); }
-			struct EffectStereoFrame y = RealtimeGate.processFrame(s, left, channels == 2 ? right : left);
-			interleaved.trySet(offset, y.left);
-			if (channels == 2) { interleaved.trySet(offset + (size_t)1, y.right); }
+			var input = EffectFrames.read(interleaved, offset, channels);
+			var output = RealtimeGate.processFrame(s, input.left, input.right);
+			EffectFrames.write(interleaved, offset, channels, output);
 		}
 		return true;
 	}

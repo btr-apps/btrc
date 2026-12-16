@@ -1,0 +1,67 @@
+//! Manager setup, accept, and stream readiness share one absolute deadline
+//! per operation. A wake need not mean the requested direction is ready.
+@noThrow int btrcLEAvailable();
+@noThrow long long btWaitNanos(int timeout);
+@noThrow uint64_t appleDeadline(long long nanos);
+@noThrow void* appleBegin(const char* peer, int psm, bool encrypted, bool listen);
+@noThrow void appleEnd(void* host, bool stop);
+@noThrow bool appleTake(void* host, int* assigned, long long* result);
+@noThrow bool appleWait(void* owner, bool host, uint64_t deadline);
+@noThrow int appleExchange(void* port, unsigned char* data, int size, bool writing);
+
+// Negative reports a terminal controller state, zero waits, positive
+// sends the one initial request when the controller becomes ready.
+@noThrow
+int leRequest(bool stopped, bool requested, bool initializing, bool powered) {
+	if (stopped || initializing) { return 0; }
+	if (!powered) { return -1; }
+	return requested ? 0 : 1;
+}
+
+@noThrow
+long long leAwait(void* host, int* assigned, uint64_t until) {
+	long long result = -1LL;
+	while (!appleTake(host, assigned, &result)) {
+		if (!appleWait(host, true, until)) { return -1LL; }
+	}
+	return result;
+}
+
+@noThrow
+long long leEstablish(const char* peer, int psm, bool encrypted, int timeout, int* assigned) {
+	bool listen = assigned != null;
+	if ((!listen && (encrypted || peer == null)) || btrcLEAvailable() == 0) { return -1LL; }
+	uint64_t until = appleDeadline(btWaitNanos(timeout));
+	void* host = appleBegin(peer, psm, encrypted, listen);
+	if (host == null) { return -1LL; }
+	long long result = leAwait(host, assigned, until);
+	appleEnd(host, result < 0LL);
+	return result;
+}
+
+@noThrow
+long long leAcceptChannel(void* host, int timeout) {
+	return leAwait(host, null, appleDeadline(btWaitNanos(timeout)));
+}
+
+@noThrow
+int leStreamState(bool failed, bool closed, bool writing) {
+	if (failed) { return -2; }
+	if (closed) { return writing ? -2 : 0; }
+	return -1;
+}
+
+@noThrow
+int leStreamCount(long long count, int size) {
+	return count < 0LL || count > (long long)size ? -2 : (int)count;
+}
+
+@noThrow
+int leStreamTransfer(void* port, unsigned char* data, int size, int timeout, bool writing) {
+	uint64_t until = appleDeadline(btWaitNanos(timeout));
+	while (true) {
+		int count = appleExchange(port, data, size, writing);
+		if (count != -1) { return count; }
+		if (!appleWait(port, false, until)) { return -1; }
+	}
+}

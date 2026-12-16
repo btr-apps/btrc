@@ -7,6 +7,7 @@
 //! command and before disposing the processor. Only the creator unlinks
 //! the shared region.
 
+import Library.Core.Bytes.BitPattern;
 import Library.Core.Time.Timer;
 import Library.Media.Realtime.AudioPipeline;
 import Library.Media.Realtime.AudioPipelineProtocol;
@@ -185,7 +186,7 @@ class AudioExchangeService implements INativeWorkerBody {
 		if (self._rate == null) { return false; }
 		Atomic<uint>* cell = (Atomic<uint>*)&self._rate->phase;
 		uint expected = AUDIO_RATE_PREPARE;
-		return cell[0].compareExchangeStrong(&expected, phase, MemoryOrder.ACQ_REL, MemoryOrder.ACQUIRE);
+		return cell->compareExchangeStrong(&expected, phase, MemoryOrder.ACQ_REL, MemoryOrder.ACQUIRE);
 	}
 
 	// Command admission is held for installation. No processor reference
@@ -236,9 +237,9 @@ class AudioExchangeService implements INativeWorkerBody {
 	// a successful response from another slot.
 	private void fail() {
 		Atomic<uint>* status = (Atomic<uint>*)&self._mapping->status;
-		uint expected = status[0].load(MemoryOrder.ACQUIRE);
+		uint expected = status->load(MemoryOrder.ACQUIRE);
 		if (expected < AUDIO_PIPELINE_ERROR) {
-			status[0].compareExchangeStrong(&expected, AUDIO_PIPELINE_ERROR, MemoryOrder.ACQ_REL, MemoryOrder.ACQUIRE);
+			status->compareExchangeStrong(&expected, AUDIO_PIPELINE_ERROR, MemoryOrder.ACQ_REL, MemoryOrder.ACQUIRE);
 		}
 	}
 
@@ -301,48 +302,44 @@ class AudioExchangeService implements INativeWorkerBody {
 		}
 		if (position != limit) { self.fail(); return -1; }
 		Atomic<uint>* latest = (Atomic<uint>*)&mapping->latestDirty;
-		if (latest[0].load(MemoryOrder.ACQUIRE) == 0u) { return applied; }
+		if (latest->load(MemoryOrder.ACQUIRE) == 0u) { return applied; }
 		// A second burst could already have filled the ring and overflowed.
 		// Finish those cells before consuming its coalesced values.
 		if (AudioPipelines.acquire(&mapping->controlEnqueue) != position) { return -1; }
-		if (latest[0].exchange(0u, MemoryOrder.ACQ_REL) == 0u) { return applied; }
+		if (latest->exchange(0u, MemoryOrder.ACQ_REL) == 0u) { return applied; }
 		for (uint i = 0u; i < AUDIO_PIPELINE_LATEST_SLOTS; i++) {
 			var cell = &mapping->latest[i];
 			Atomic<uint>* dirty = (Atomic<uint>*)&cell->dirty;
-			if (dirty[0].exchange(0u, MemoryOrder.ACQ_REL) == 0u) { continue; }
+			if (dirty->exchange(0u, MemoryOrder.ACQ_REL) == 0u) { continue; }
 			uint key = AudioPipelines.acquire(&cell->key);
 			Atomic<long long>* source = (Atomic<long long>*)&cell->valueBits;
-			long long bits = source[0].load(MemoryOrder.RELAXED);
-			double value = 0.0;
-			memcpy(&value, &bits, sizeof(double));
+			long long bits = source->load(MemoryOrder.RELAXED);
+			double value = BitPattern64.floatingPoint(BitPattern64.fromSignedInteger(bits));
 			if (key == 0u || !self.applyControl(key - 1u, value)) { self.fail(); return -1; }
 			applied++;
 		}
 		return applied;
 	}
 
-	private bool validate(struct AudioExchangeRequest* block) {
-		if (block->frames <= 0 || block->frames > AUDIO_PIPELINE_MAX_FRAMES || block->rate <= 0 ||
-			!isfinite(block->tempo) || !isfinite(block->beats) || !isfinite(block->seconds) ||
-			block->eventCount > (uint)AUDIO_PIPELINE_MAX_EVENTS || block->pointCount > AUDIO_PIPELINE_POINTS) { return false; }
+	private bool validate(int frames, Span<const struct AudioPipelineMidiEvent> events, Span<const struct AudioPipelinePoint> points) {
 		var state = self._state;
 		uint last = 0u;
-		for (uint i = 0u; i < block->eventCount; i++) {
-			var event = &block->events[i];
-			if (event->sampleOffset < last || event->sampleOffset >= (uint)block->frames || event->kind > 3u) { return false; }
-			last = event->sampleOffset;
-			if (event->kind == 3u) {
-				int index = self.lookup(event->paramId);
-				if (index < 0 || !isfinite(event->paramValue)) { return false; }
+		for (size_t i = 0; i < events.length; i++) {
+			var event = events[i];
+			if (event.sampleOffset < last || event.sampleOffset >= (uint)frames || event.kind > 3u) { return false; }
+			last = event.sampleOffset;
+			if (event.kind == 3u) {
+				int index = self.lookup(event.paramId);
+				if (index < 0 || !isfinite(event.paramValue)) { return false; }
 				state->eventIndices[i] = index;
 			}
 		}
 		last = 0u;
 		int group = 0;
-		for (uint i = 0u; i < block->pointCount; i++) {
-			var point = &block->points[i];
-			uint offset = (uint)point->offset;
-			if (offset < last || offset >= (uint)block->frames || (int)point->index >= state->count || !isfinite(point->value)) { return false; }
+		for (size_t i = 0; i < points.length; i++) {
+			var point = points[i];
+			uint offset = (uint)point.offset;
+			if (offset < last || offset >= (uint)frames || (int)point.index >= state->count || !isfinite(point.value)) { return false; }
 			group = offset == last ? group + 1 : 1;
 			if (group > AUDIO_PIPELINE_MAX_PARAMS) { return false; }
 			last = offset;
@@ -350,13 +347,12 @@ class AudioExchangeService implements INativeWorkerBody {
 		return true;
 	}
 
-	private bool eventAt(IAudioExchangeProcessor processor, struct AudioExchangeRequest* block, uint index, int start) {
-		var event = &block->events[index];
-		int offset = (int)event->sampleOffset - start;
-		if (event->kind == 3u) {
-			return processor.applyParameter(self._state->eventIndices[index], event->paramValue, offset, true);
+	private bool eventAt(IAudioExchangeProcessor processor, struct AudioPipelineMidiEvent event, size_t index, int start) {
+		int offset = (int)event.sampleOffset - start;
+		if (event.kind == 3u) {
+			return processor.applyParameter(self._state->eventIndices[index], event.paramValue, offset, true);
 		}
-		return processor.midi(offset, (int)event->kind, (int)event->chOrFlags & 15, (int)event->data1 & 127, (int)event->data2 & 127);
+		return processor.midi(offset, (int)event.kind, (int)event.chOrFlags & 15, (int)event.data1 & 127, (int)event.data2 & 127);
 	}
 
 	private bool slice(IAudioExchangeProcessor processor, struct AudioExchangeRequest* block, int start, int end) {
@@ -369,9 +365,15 @@ class AudioExchangeService implements INativeWorkerBody {
 		}
 		processor.transport(block->tempo, beat, seconds, playing, (block->flags & AUDIO_PIPELINE_RECORDING) != 0u,
 			(block->flags & AUDIO_PIPELINE_CYCLE) != 0u, block->numerator, block->denominator);
+		size_t length = (size_t)block->frames;
+		size_t offset = (size_t)start;
 		size_t frames = (size_t)(end - start);
-		return processor.render(end - start, block->rate, Span(block->inL + start, frames), Span(block->inR + start, frames),
-			Span(block->outL + start, frames), Span(block->outR + start, frames));
+		Span<float> leftIn = Span(block->inL, length).sliceOrEmpty(offset, frames);
+		Span<float> rightIn = Span(block->inR, length).sliceOrEmpty(offset, frames);
+		Span<float> leftOut = Span(block->outL, length).sliceOrEmpty(offset, frames);
+		Span<float> rightOut = Span(block->outR, length).sliceOrEmpty(offset, frames);
+		if (leftIn.length != frames || rightIn.length != frames || leftOut.length != frames || rightOut.length != frames) { return false; }
+		return processor.render(end - start, block->rate, leftIn, rightIn, leftOut, rightOut);
 	}
 
 	private bool restore(IAudioExchangeProcessor processor, int index) {
@@ -382,62 +384,72 @@ class AudioExchangeService implements INativeWorkerBody {
 	// Each group is an entire temporary snapshot. Read every baseline
 	// first, including repeated indices, because some providers implement
 	// a transient by writing their persistent parameter until restoration.
-	private bool processRange(IAudioExchangeProcessor processor, struct AudioExchangeRequest* block, int start, int end, uint first, uint next, uint event, uint eventEnd) {
-		while (event < eventEnd && block->events[event].sampleOffset == (uint)start) {
-			if (!self.eventAt(processor, block, event, start)) { return false; }
+	private bool processRange(IAudioExchangeProcessor processor, struct AudioExchangeRequest* block, int start, int end,
+		Span<const struct AudioPipelinePoint> points, Span<const struct AudioPipelineMidiEvent> events, size_t firstEvent) {
+		size_t event = 0;
+		while (event < events.length && events[event].sampleOffset == (uint)start) {
+			if (!self.eventAt(processor, events[event], firstEvent + event, start)) { return false; }
 			event++;
 		}
 		var state = self._state;
-		for (uint i = first; i < next; i++) {
-			int index = (int)block->points[i].index;
+		for (size_t i = 0; i < points.length; i++) {
+			int index = (int)points[i].index;
 			double saved = processor.parameterValue(index);
 			if (!isfinite(saved)) { return false; }
 			state->baseline[index] = saved;
 		}
 		bool ok = true;
-		uint applied = first;
+		size_t applied = 0;
 		try {
-			while (applied < next) {
-				var point = &block->points[applied];
+			while (applied < points.length) {
+				var point = points[applied];
 				applied++;
-				if (!processor.applyParameter((int)point->index, (double)point->value, 0, false)) {
+				if (!processor.applyParameter((int)point.index, (double)point.value, 0, false)) {
 					ok = false;
 					break;
 				}
 			}
-			while (ok && event < eventEnd) {
-				ok = self.eventAt(processor, block, event, start);
+			while (ok && event < events.length) {
+				var message = events[event];
+				ok = self.eventAt(processor, message, firstEvent + event, start);
 				// A later persistent event supersedes the original baseline.
-				if (ok && first < next && block->events[event].kind == 3u) {
-					int index = state->eventIndices[event];
+				if (ok && points.length > (size_t)0 && message.kind == 3u) {
+					int index = state->eventIndices[firstEvent + event];
 					state->baseline[index] = processor.parameterValue(index);
 				}
 				event++;
 			}
 			if (ok) { ok = self.slice(processor, block, start, end); }
 		} finally {
-			for (uint i = first; i < applied; i++) {
-				if (!self.restore(processor, (int)block->points[i].index)) { ok = false; }
+			for (size_t i = 0; i < applied; i++) {
+				if (!self.restore(processor, (int)points[i].index)) { ok = false; }
 			}
 		}
 		return ok;
 	}
 
 	private bool render(IAudioExchangeProcessor processor, struct AudioExchangeRequest* block) {
-		if (!self.validate(block)) { return false; }
+		if (block->frames <= 0 || block->frames > AUDIO_PIPELINE_MAX_FRAMES || block->rate <= 0 ||
+			!isfinite(block->tempo) || !isfinite(block->beats) || !isfinite(block->seconds) ||
+			block->eventCount > (uint)AUDIO_PIPELINE_MAX_EVENTS || block->pointCount > AUDIO_PIPELINE_POINTS) { return false; }
+		Span<const struct AudioPipelineMidiEvent> events = Span(block->events, (size_t)block->eventCount);
+		Span<const struct AudioPipelinePoint> points = Span(block->points, (size_t)block->pointCount);
+		if (!self.validate(block->frames, events, points)) { return false; }
 		self._numerator = block->numerator;
 		self._denominator = block->denominator;
 		if ((block->flags & AUDIO_PIPELINE_RESET_PIPE) != 0u) { processor.reset(); }
-		uint point = 0u;
-		uint event = 0u;
+		size_t point = 0;
+		size_t event = 0;
 		int start = 0;
 		while (start < block->frames) {
-			uint first = point;
-			while (point < block->pointCount && (int)block->points[point].offset == start) { point++; }
-			int end = point < block->pointCount ? (int)block->points[point].offset : block->frames;
-			uint firstEvent = event;
-			while (event < block->eventCount && block->events[event].sampleOffset < (uint)end) { event++; }
-			if (!self.processRange(processor, block, start, end, first, point, firstEvent, event)) { return false; }
+			size_t first = point;
+			while (point < points.length && (int)points[point].offset == start) { point++; }
+			int end = point < points.length ? (int)points[point].offset : block->frames;
+			if (end <= start || end > block->frames) { return false; }
+			size_t firstEvent = event;
+			while (event < events.length && events[event].sampleOffset < (uint)end) { event++; }
+			if (!self.processRange(processor, block, start, end, points.slice(first, point - first),
+				events.slice(firstEvent, event - firstEvent), firstEvent)) { return false; }
 			start = end;
 		}
 		return true;
@@ -488,12 +500,12 @@ class AudioExchangeService implements INativeWorkerBody {
 		block.denominator = mapping->timeSigDen > 0u && mapping->timeSigDen <= 2147483647u ? (int)mapping->timeSigDen : 4;
 		block.eventCount = mapping->eventCount;
 		block.pointCount = mapping->pointCount;
-		block.events = &mapping->events[0];
-		block.points = &mapping->points[0];
-		block.inL = &mapping->inL[0];
-		block.inR = &mapping->inR[0];
-		block.outL = &mapping->outL[0];
-		block.outR = &mapping->outR[0];
+		block.events = mapping->events;
+		block.points = mapping->points;
+		block.inL = mapping->inL;
+		block.inR = mapping->inR;
+		block.outL = mapping->outL;
+		block.outR = mapping->outR;
 		bool ok = false;
 		if (block.pointCount <= (uint)AUDIO_PIPELINE_MAX_PARAMS) { ok = self.execute(&block); }
 		else { self.fail(); }
@@ -517,11 +529,11 @@ class AudioExchangeService implements INativeWorkerBody {
 		block.numerator = self._numerator;
 		block.denominator = self._denominator;
 		block.pointCount = slot->pointCount;
-		block.points = &slot->points[0];
-		block.inL = &slot->inL[0];
-		block.inR = &slot->inR[0];
-		block.outL = &slot->outL[0];
-		block.outR = &slot->outR[0];
+		block.points = slot->points;
+		block.inL = slot->inL;
+		block.inR = slot->inR;
+		block.outL = slot->outL;
+		block.outR = slot->outR;
 		bool ok = self.execute(&block);
 		AudioPipelines.publish(&slot->status, ok ? AUDIO_PIPELINE_OK : AUDIO_PIPELINE_ERROR);
 		AudioPipelines.publish(&slot->respSeq, sequence);

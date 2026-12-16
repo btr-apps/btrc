@@ -32,11 +32,6 @@ struct BtrcStringShard {
 	struct BtrcStringEntry* inline_buckets[8];
 };
 
-@noThrow
-struct BtrcStringShard* string_acquire_shard(const char* value, int inserting);
-@noThrow
-void string_unlock_shard(struct BtrcStringShard* shard, int changed, const char* inserted);
-
 struct BtrcStringSlabs {
 	uintptr_t* bases;
 	size_t capacity;
@@ -487,6 +482,60 @@ int string_batch_length(struct BtrcStringBatch* batch, const char* value) {
 @noThrow
 size_t string_shard_index(const char* value, size_t shards) {
 	return (string_address_hash(value) >> (size_t)6) & (shards - (size_t)1);
+}
+
+@noThrow
+size_t string_shard_count();
+@noThrow
+size_t string_shard_population(size_t index);
+@noThrow
+uintptr_t string_read_bound(size_t index);
+@noThrow
+struct BtrcStringShard* string_lock_shard(size_t index);
+@noThrow
+void string_publish_bound(size_t index, uintptr_t address);
+@noThrow
+void string_publish_count(struct BtrcStringShard* shard);
+@noThrow
+void string_release_shard(struct BtrcStringShard* shard);
+
+// Bounds and population can rule out an address. A surviving candidate
+// still needs a locked lookup, since it may not belong to the registry.
+@noThrow
+struct BtrcStringShard* string_acquire_shard(const char* value, int inserting) {
+	if (value == null) { return null; }
+	if (inserting == 0) {
+		uintptr_t address = (uintptr_t)(const void*)value;
+		if (address > string_read_bound(0) || ~address > string_read_bound(1)) { return null; }
+	}
+	size_t index = string_shard_index(value, string_shard_count());
+	if (inserting == 0 && string_shard_population(index) == (size_t)0) { return null; }
+	return string_lock_shard(index);
+}
+
+// Publish the upper address and the complement of the lower address.
+// Both can only grow. Publish counts before releasing the shard lock.
+@noThrow
+void string_unlock_shard(struct BtrcStringShard* shard, int changed, const char* inserted) {
+	if (changed != 0) {
+		if (inserted != null) {
+			uintptr_t address = (uintptr_t)(const void*)inserted;
+			string_publish_bound(0, address);
+			string_publish_bound(1, ~address);
+		}
+		string_publish_count(shard);
+	}
+	string_release_shard(shard);
+}
+
+@noThrow
+size_t string_standard_live_count() {
+	size_t total = 0;
+	size_t shards = string_shard_count();
+	for (size_t index = 0; index < shards; index++) {
+		total += string_shard_population(index);
+	}
+	return total;
 }
 
 @noThrow

@@ -337,7 +337,7 @@ class CEmitter:
             if item.c_export
         )
 
-    def emit(self, module: IRModule, *, validated: bool = False) -> str:
+    def emit(self, module: IRModule, *, validated: bool = False, header_guards: bool = False) -> str:
         """Emit the entire IR module as C source text.
 
         ``validated`` says the caller ran the complete IR verification on this
@@ -346,7 +346,7 @@ class CEmitter:
         if not validated:
             self._prepare_module(module)
         self._line_filenames = {}
-        return self._emit_unit(module, -1, 0, len(module.function_defs))
+        return self._emit_unit(module, -1, 0, len(module.function_defs), header_guards=header_guards)
 
     @staticmethod
     def is_structural_type_name(name: str) -> bool:

@@ -1,0 +1,459 @@
+//! A daemon file keeps its directory chain until close. Revalidate both
+//! the chain and the leaf on each operation. A failed native release leaves
+//! the owner poisoned and held, even when opening the leaf failed.
+
+@noThrow void* malloc(size_t bytes);
+@noThrow void* calloc(size_t count, size_t width);
+@noThrow void free(void* address);
+@noThrow int memcmp(const void* a, const void* b, size_t count);
+@noThrow size_t strlen(const char* text);
+@noThrow int CloseHandle(void* handle);
+@noThrow int btrcWinRootLength(const char* path);
+@noThrow int btrcWinValidComponent(const char* name);
+@noThrow int btrcWinDescribeHandle(void* handle, long long* fields);
+@noThrow int btrcWinCheckPrivate(void* handle, int protectedOnly);
+@noThrow int btrcWinFinalPath(void* handle, char** result);
+@noThrow void* btrcWinDirectoryOpen(void* handle);
+@noThrow void btrcWinDirectoryClose(void* cursor);
+@noThrow void btrcWinDirectoryRestart(void* cursor);
+@noThrow int btrcWinDirectoryNextIdentified(void* cursor, char** name, unsigned char* fileId);
+@noThrow int btrcWinReadAt(void* handle, long long offset, char* buffer, int count, int* transferred);
+@noThrow int btrcWinWriteAt(void* handle, long long offset, const char* buffer, int count, int* transferred);
+@noThrow int btrcWinFlush(void* handle);
+@noThrow int btrcWinPosixUnlinkSupported(void* handle, int* supported);
+@noThrow int btrcWinDeletePosix(void* handle, int ignoreReadOnly);
+@noThrow int storageError(void* error, int reason, int status, uint32_t ownership);
+@noThrow void storageOwnership(void* error, uint32_t ownership);
+@noThrow bool storageDeleteRefused(int status);
+@noThrow bool storageSurrogate(long long tag);
+@noThrow int storagePathHandle(void* parent, const char* name, int mode, void** output, void* error);
+@noThrow int storageCloneHandle(void* source, void** output, void* error);
+@noThrow int storageNativeIdentity(void* handle, uint64_t* volume, unsigned char* id, void* error);
+
+// The layout and mode numbers below are checked against the provider ABI.
+enum {
+	WS_KIND = 0, WS_VOLUME = 2, WS_ID = 3, WS_ATTRIBUTES = 9, WS_TAG = 10,
+	WS_LINKS = 11, WS_HIGH = 12, WS_PENDING = 13, WS_FIELDS = 14
+};
+enum { WS_READ, WS_CREATE, WS_REMOVE, WS_LOG, WS_DIRECTORY, WS_MKDIR, WS_ANCESTOR, WS_PROBE };
+enum {
+	WS_NATIVE, WS_LAST_ERROR, WS_NO_MEMORY, WS_ALLOCATION, WS_INVALID, WS_POISONED, WS_CLOSED,
+	WS_DISPOSED, WS_INACCESSIBLE, WS_CHANGED, WS_MISMATCH, WS_DELETED, WS_SMALL, WS_DENIED, WS_UNSUPPORTED
+};
+
+struct WosAncestor {
+	void* handle;
+	long long identity[WS_FIELDS];
+};
+
+struct WosStorage {
+	void* handle;
+	struct WosAncestor* directories;
+	size_t count;
+	long long identity[WS_FIELDS];
+	uint32_t access;
+	uint32_t disposition;
+	char* path;
+	void* cursor;
+	char* pendingName;
+	unsigned char pendingId[16];
+	void* probe;
+	bool poisoned;
+};
+
+struct WosEntry {
+	uint32_t present;
+	uint32_t kind;
+	uint64_t volume;
+	unsigned char id[16];
+};
+
+@noThrow
+uint32_t storageClaim(const struct WosStorage* file) {
+	if (file == null) { return 0U; }
+	return file->poisoned ? 2U : 1U;
+}
+
+@noThrow
+int storageReject(const struct WosStorage* file, void* error, int reason) {
+	return storageError(error, reason, 0, storageClaim(file));
+}
+
+@noThrow
+int storageRelease(struct WosStorage* file, void* error) {
+	if (file == null) { return 0; }
+	if (file->poisoned) { return storageReject(file, error, WS_POISONED); }
+	// Close the leaf first, then each parent up to the root.
+	for (size_t count = file->count + (size_t)1; count > (size_t)0; count--) {
+		size_t index = count - (size_t)1;
+		void** slot = index == file->count ? &file->handle : &file->directories[index].handle;
+		if (*slot != null && CloseHandle(*slot) == 0) {
+			file->poisoned = true;
+			return storageReject(file, error, WS_LAST_ERROR);
+		}
+		*slot = null;
+	}
+	free(file->path);
+	btrcWinDirectoryClose(file->cursor);
+	free(file->pendingName);
+	free(file->directories);
+	free(file);
+	return 0;
+}
+
+@noThrow
+bool storageSameIdentity(const long long* a, const long long* b) {
+	return a[WS_VOLUME] == b[WS_VOLUME] && a[WS_ID] == b[WS_ID] &&
+		a[WS_HIGH] == b[WS_HIGH] && a[WS_TAG] == b[WS_TAG];
+}
+
+@noThrow
+int storageInspect(void* handle, long long* fields, bool directory, bool leaf, void* error) {
+	int status = btrcWinDescribeHandle(handle, fields);
+	if (status == 0 && leaf) { status = btrcWinCheckPrivate(handle, 1); }
+	if (status != 0) { return storageError(error, WS_NATIVE, status, 0U); }
+	if (fields[WS_KIND] != (directory ? 1LL : 0LL) || fields[WS_PENDING] != 0LL ||
+		(directory ? storageSurrogate(fields[WS_TAG]) : fields[WS_TAG] != 0LL || fields[WS_LINKS] != 1LL)) {
+		return storageError(error, WS_INACCESSIBLE, 0, 0U);
+	}
+	return 0;
+}
+
+@noThrow
+int storageCheck(struct WosStorage* file, void* error) {
+	if (file == null) { return storageReject(file, error, WS_INVALID); }
+	if (file->disposition != 0U) { return storageReject(file, error, WS_DISPOSED); }
+	if (file->poisoned || file->handle == null) { return storageReject(file, error, WS_CLOSED); }
+	bool directory = file->access >= WS_DIRECTORY;
+	long long current[WS_FIELDS];
+	if (storageInspect(file->handle, current, directory, true, error) != 0) {
+		storageOwnership(error, 1U);
+		return -1;
+	}
+	if (!storageSameIdentity(current, file->identity)) { return storageReject(file, error, WS_CHANGED); }
+	long long fields[WS_FIELDS];
+	for (size_t index = 0; index < file->count; index++) {
+		struct WosAncestor* held = &file->directories[index];
+		if (storageInspect(held->handle, fields, true, false, error) != 0) {
+			storageOwnership(error, 1U);
+			return -1;
+		}
+		if (!storageSameIdentity(fields, held->identity)) { return storageReject(file, error, WS_CHANGED); }
+	}
+	if (!directory) {
+		int status = btrcWinCheckPrivate(file->directories[file->count - (size_t)1].handle, 1);
+		if (status != 0) { return storageError(error, WS_NATIVE, status, 1U); }
+	}
+	Span(file->identity).copyFrom(Span(current));
+	return 0;
+}
+
+@noThrow
+bool storageSeparator(char value) {
+	return value == '/' || value == '\\';
+}
+
+// Validate every component before opening anything, including the server
+// and share names of a UNC root. Drive prefixes are not components.
+@noThrow
+int storageRoot(char* path, size_t size) {
+	int root = btrcWinRootLength(path);
+	if (root <= 0 || (size_t)root >= size) { return -1; }
+	size_t component = (size_t)root;
+	if (storageSeparator(path[0])) {
+		component = size >= (size_t)8 && path[2] == '?' ? (size_t)8 : (size_t)2;
+		if (size >= (size_t)7 && path[2] == '?' && path[5] == ':') { component = (size_t)root; }
+	}
+	for (size_t index = component; index <= size; index++) {
+		if (index != size && !storageSeparator(path[index])) { continue; }
+		char saved = path[index];
+		path[index] = '\0';
+		int valid = btrcWinValidComponent(path + component);
+		path[index] = saved;
+		if (valid == 0) { return -1; }
+		component = index + (size_t)1;
+	}
+	return root;
+}
+
+@noThrow
+int storageWalk(struct WosStorage* file, char* path, size_t size, void* error) {
+	size_t capacity = 1;
+	for (size_t index = 0; index < size; index++) {
+		if (storageSeparator(path[index])) { capacity++; }
+	}
+	file->directories = (struct WosAncestor*)calloc(capacity, sizeof(struct WosAncestor));
+	if (file->directories == null) { return storageError(error, WS_NO_MEMORY, 0, 0U); }
+	int root = storageRoot(path, size);
+	if (root < 0) { return storageError(error, WS_INVALID, 0, 0U); }
+	void* parent = null;
+	size_t component = 0;
+	size_t split = (size_t)root;
+	while (split < size) {
+		struct WosAncestor* held = &file->directories[file->count];
+		char saved = path[split];
+		path[split] = '\0';
+		int opened = storagePathHandle(parent, path + component, WS_ANCESTOR, &held->handle, error);
+		path[split] = saved;
+		if (opened != 0) { return -1; }
+		file->count++;
+		if (storageInspect(held->handle, held->identity, true, false, error) != 0) { return -1; }
+		component = parent == null ? split : split + (size_t)1;
+		parent = held->handle;
+		split = component;
+		while (split < size && !storageSeparator(path[split])) { split++; }
+	}
+	return (int)component;
+}
+
+// Relative opens retain the exact directory chain independently of the
+// enumerator. Publish the count after each acquisition for reverse cleanup.
+@noThrow
+int storageInherit(struct WosStorage* file, const struct WosStorage* directory, char* name, void* error) {
+	if (btrcWinValidComponent(name) == 0) { return storageError(error, WS_INVALID, 0, 0U); }
+	size_t capacity = directory->count + (size_t)1;
+	file->directories = (struct WosAncestor*)calloc(capacity, sizeof(struct WosAncestor));
+	if (file->directories == null) { return storageError(error, WS_NO_MEMORY, 0, 0U); }
+	for (size_t index = 0; index < capacity; index++) {
+		void* source = directory->handle;
+		const long long* identity = directory->identity;
+		if (index < directory->count) {
+			source = directory->directories[index].handle;
+			identity = directory->directories[index].identity;
+		}
+		struct WosAncestor* held = &file->directories[index];
+		if (storageCloneHandle(source, &held->handle, error) != 0) { return -1; }
+		file->count++;
+		Span(held->identity).copyFrom(Span(identity, (size_t)WS_FIELDS));
+	}
+	return 0;
+}
+
+@noThrow
+int storageMatch(void* handle, uint64_t expectedVolume, const unsigned char* expectedId, void* error) {
+	uint64_t volume = 0ULL;
+	unsigned char id[16];
+	if (storageNativeIdentity(handle, &volume, id, error) != 0) { return -1; }
+	if (volume != expectedVolume || memcmp(id, expectedId, sizeof(id)) != 0) {
+		return storageError(error, WS_MISMATCH, 0, 0U);
+	}
+	return 0;
+}
+
+@noThrow
+int storageLeaf(struct WosStorage* file, const char* name, const struct WosEntry* expected, void* error) {
+	void* parent = file->directories[file->count - (size_t)1].handle;
+	bool directory = file->access >= WS_DIRECTORY;
+	if (!directory) {
+		int secure = btrcWinCheckPrivate(parent, 1);
+		if (secure != 0) { return storageError(error, WS_NATIVE, secure, 0U); }
+	}
+	if (storagePathHandle(parent, name, (int)file->access, &file->handle, error) != 0) { return -1; }
+	int status = btrcWinDescribeHandle(file->handle, file->identity);
+	if (status != 0) { return storageError(error, WS_NATIVE, status, 0U); }
+	if (storageCheck(file, error) != 0) { return -1; }
+	if (directory) {
+		status = btrcWinFinalPath(file->handle, &file->path);
+		if (status != 0) { return storageError(error, WS_NATIVE, status, 0U); }
+	}
+	if (expected != null) { return storageMatch(file->handle, expected->volume, expected->id, error); }
+	return 0;
+}
+
+@noThrow
+int storageOpen(struct WosStorage* directory, const unsigned char* name, size_t size,
+	uint32_t access, const struct WosEntry* expected, struct WosStorage** result, void* error) {
+	if (directory != null) {
+		if (storageCheck(directory, error) != 0) { return -1; }
+		if (directory->access < WS_DIRECTORY) { return storageError(error, WS_INVALID, 0, 0U); }
+	}
+	char* path = (char*)malloc(size + (size_t)1);
+	struct WosStorage* file = (struct WosStorage*)calloc((size_t)1, sizeof(struct WosStorage));
+	if (path == null || file == null) {
+		free(path);
+		free(file);
+		return storageError(error, directory == null ? WS_ALLOCATION : WS_NO_MEMORY, 0, 0U);
+	}
+	if (!Span((unsigned char*)path, size).copyFrom(Span(name, size))) {
+		free(path);
+		free(file);
+		return storageError(error, WS_INVALID, 0, 0U);
+	}
+	path[size] = '\0';
+	file->access = access;
+	int component = directory == null ? storageWalk(file, path, size, error) : storageInherit(file, directory, path, error);
+	int status = -1;
+	if (component >= 0) { status = storageLeaf(file, path + component, expected, error); }
+	free(path);
+	if (status != 0) {
+		if (storageRelease(file, (void*)0) == 0) { file = null; }
+		storageOwnership(error, storageClaim(file));
+	}
+	*result = file;
+	return status;
+}
+
+@noThrow
+int storagePath(struct WosStorage* directory, unsigned char* buffer, size_t capacity, size_t* required, void* error) {
+	if (required != null) { *required = (size_t)0; }
+	if (required == null || (buffer == null && capacity != (size_t)0)) {
+		return storageReject(directory, error, WS_INVALID);
+	}
+	if (storageCheck(directory, error) != 0) { return -1; }
+	if (directory->access < WS_DIRECTORY || directory->path == null) {
+		return storageReject(directory, error, WS_INVALID);
+	}
+	*required = strlen(directory->path) + (size_t)1;
+	if (buffer == null) { return 0; }
+	if (!Span(buffer, capacity).copyFrom(Span((const unsigned char*)directory->path, *required))) {
+		return storageReject(directory, error, WS_SMALL);
+	}
+	return 0;
+}
+
+@noThrow
+int storageIdentity(struct WosStorage* file, struct WosEntry* entry, void* error) {
+	if (entry == null) { return storageReject(file, error, WS_INVALID); }
+	if (storageCheck(file, error) != 0) { return -1; }
+	if (storageNativeIdentity(file->handle, &entry->volume, entry->id, error) != 0) {
+		storageOwnership(error, 1U);
+		return -1;
+	}
+	entry->kind = (uint32_t)file->identity[WS_KIND];
+	entry->present = 1U;
+	return 0;
+}
+
+@noThrow
+int storagePending(struct WosStorage* directory, bool restart, void* error) {
+	if (directory->access < WS_DIRECTORY) { return storageReject(directory, error, WS_INVALID); }
+	if (directory->cursor == null) {
+		directory->cursor = btrcWinDirectoryOpen(directory->handle);
+		if (directory->cursor == null) { return storageReject(directory, error, WS_NO_MEMORY); }
+	}
+	if (restart) {
+		free(directory->pendingName);
+		directory->pendingName = null;
+		btrcWinDirectoryRestart(directory->cursor);
+	}
+	if (directory->pendingName == null) {
+		int status = btrcWinDirectoryNextIdentified(directory->cursor, &directory->pendingName, directory->pendingId);
+		if (status != 0) { return storageError(error, WS_NATIVE, status, 1U); }
+		if (directory->pendingName == null) { return 0; }
+	}
+	if (btrcWinValidComponent(directory->pendingName) == 0) { return storageReject(directory, error, WS_INVALID); }
+	return 1;
+}
+
+@noThrow
+bool storageCloseProbe(struct WosStorage* directory) {
+	if (directory->probe == null) { return true; }
+	if (CloseHandle(directory->probe) == 0) {
+		directory->poisoned = true;
+		return false;
+	}
+	directory->probe = null;
+	return true;
+}
+
+// The name and its identity form one pending result. Sizing and short
+// buffers leave it pending. Release the probe before publishing any output.
+@noThrow
+int storageProbe(struct WosStorage* directory, unsigned char* buffer, size_t capacity,
+	size_t* required, struct WosEntry* entry, void* error) {
+	if (storagePathHandle(directory->handle, directory->pendingName, WS_PROBE, &directory->probe, error) != 0) { return -1; }
+	uint64_t volume = (uint64_t)directory->identity[WS_VOLUME];
+	if (storageMatch(directory->probe, volume, directory->pendingId, error) != 0) { return -1; }
+	long long fields[WS_FIELDS];
+	int status = btrcWinDescribeHandle(directory->probe, fields);
+	if (status != 0) { return storageError(error, WS_NATIVE, status, 1U); }
+	if (fields[WS_PENDING] != 0LL) { return storageReject(directory, error, WS_DELETED); }
+	*required = strlen(directory->pendingName) + (size_t)1;
+	if (buffer != null && capacity < *required) { return storageReject(directory, error, WS_SMALL); }
+	if (!storageCloseProbe(directory)) { return storageReject(directory, error, WS_LAST_ERROR); }
+	entry->present = 1U;
+	entry->kind = (uint32_t)fields[WS_KIND];
+	entry->volume = volume;
+	Span(entry->id).copyFrom(Span(directory->pendingId));
+	if (buffer != null) {
+		Span(buffer, capacity).copyFrom(Span((const unsigned char*)directory->pendingName, *required));
+		free(directory->pendingName);
+		directory->pendingName = null;
+	}
+	return 0;
+}
+
+@noThrow
+int storageNext(struct WosStorage* directory, uint32_t restart, unsigned char* buffer, size_t capacity,
+	size_t* required, struct WosEntry* entry, void* error) {
+	if (required != null) { *required = (size_t)0; }
+	if (required == null || entry == null || restart > 1U || (buffer == null && capacity != (size_t)0)) {
+		return storageReject(directory, error, WS_INVALID);
+	}
+	if (storageCheck(directory, error) != 0) { return -1; }
+	int pending = storagePending(directory, restart != 0U, error);
+	if (pending <= 0) { return pending; }
+	int status = storageProbe(directory, buffer, capacity, required, entry, error);
+	if (status != 0) {
+		if (!directory->poisoned) { storageCloseProbe(directory); }
+		storageOwnership(error, storageClaim(directory));
+	}
+	return status;
+}
+
+@noThrow
+int storageTransfer(struct WosStorage* file, uint64_t offset, unsigned char* destination,
+	const unsigned char* source, size_t size, size_t* transferred, bool writing, void* error) {
+	if (transferred != null) { *transferred = (size_t)0; }
+	uint64_t limit = ~0ULL >> 1ULL;
+	if (transferred == null || (destination == null && source == null && size != (size_t)0) ||
+		size > (size_t)(~0U >> 1U) || offset > limit || (uint64_t)size > limit - offset) {
+		return storageReject(file, error, WS_INVALID);
+	}
+	if (storageCheck(file, error) != 0) { return -1; }
+	if ((writing && file->access != WS_CREATE) || file->access >= WS_LOG) {
+		return storageReject(file, error, WS_DENIED);
+	}
+	if (size == (size_t)0) { return 0; }
+	int count = 0;
+	int status = writing ? btrcWinWriteAt(file->handle, (long long)offset, (const char*)source, (int)size, &count)
+		: btrcWinReadAt(file->handle, (long long)offset, (char*)destination, (int)size, &count);
+	*transferred = (size_t)count;
+	if (status != 0) { return storageError(error, WS_NATIVE, status, 1U); }
+	return 0;
+}
+
+@noThrow
+int storageFlush(struct WosStorage* file, void* error) {
+	if (storageCheck(file, error) != 0) { return -1; }
+	if (file->access != WS_CREATE && file->access != WS_LOG) { return storageReject(file, error, WS_DENIED); }
+	int status = btrcWinFlush(file->handle);
+	if (status != 0) { return storageError(error, WS_NATIVE, status, 1U); }
+	return 0;
+}
+
+@noThrow
+int storageDispose(struct WosStorage* file, uint32_t* state, unsigned int readOnly, void* error) {
+	if (state == null) { return storageReject(file, error, WS_INVALID); }
+	*state = file == null ? 0U : file->disposition;
+	if (storageCheck(file, error) != 0) { return -1; }
+	if ((file->access != WS_CREATE && file->access != WS_REMOVE) ||
+		((unsigned int)file->identity[WS_ATTRIBUTES] & readOnly) != 0U) {
+		return storageReject(file, error, WS_DENIED);
+	}
+	int supported = 0;
+	int status = btrcWinPosixUnlinkSupported(file->handle, &supported);
+	if (status != 0) { return storageError(error, WS_NATIVE, status, 1U); }
+	if (supported == 0) { return storageReject(file, error, WS_UNSUPPORTED); }
+	status = btrcWinDeletePosix(file->handle, 0);
+	if (status == 0) {
+		file->disposition = 1U;
+		*state = 1U;
+		return 0;
+	}
+	if (!storageDeleteRefused(status)) {
+		file->disposition = 2U;
+		*state = 2U;
+	}
+	return storageError(error, WS_NATIVE, status, 1U);
+}

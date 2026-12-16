@@ -418,6 +418,16 @@ class Analyzed {
 
 	public bool isNativeDeclaration(Node site) { return self.nativeByDeclaration.has(AstIdentity.key(site)); }
 
+	/* Generated input classes participate in ordinary lowering, so they
+	 * aren't native declarations. Keep their origin by node identity for
+	 * the raw storage boundary, independent of a module's path or name. */
+	public Map<Node, bool> generatedBindingOwners = {};
+
+	public bool bindingOwner(Node declaration) {
+		return self.generatedBindingOwners.has(declaration) ||
+			(self.nativeByDeclaration.length > 0 && self.isNativeDeclaration(declaration));
+	}
+
 	public bool isNativeTypedef(string name) { return self.nativeTypedefAliases.has(name); }
 
 	public bool nativeRecordHasPrivateFields(Node declaration) {
@@ -1333,6 +1343,16 @@ class Analyzed {
 /* The effect annotations a base or interface method declares for every
  * override: a dispatched call sees only the declaration it resolves. */
 class DeclaredEffects {
+	/* Keep the effect on the declaration so interface and generic copies
+	 * retain it without a second name-based registry. */
+	class bool requiresUnsafe(Node? declaration) {
+		if (declaration == null || declaration.decoratorsStorage == null) { return false; }
+		for decorator in declaration.decoratorsStorage {
+			if (decorator.name == "unsafe") { return true; }
+		}
+		return false;
+	}
+
 	class Vector<string> blockingCategories(string uiEffect) {
 		Vector<string> categories = [];
 		if (uiEffect.isEmpty()) { return categories; }
@@ -1377,6 +1397,9 @@ class DeclaredEffects {
 	 * base class method's inferred effect is known. */
 	class Vector<string> mismatches(Node implementation, string implementationLabel, Node base, string baseLabel) {
 		Vector<string> messages = [];
+		if (DeclaredEffects.requiresUnsafe(implementation) && !DeclaredEffects.requiresUnsafe(base)) {
+			messages.push("Use of an @unsafe callable requires @unsafe");
+		}
 		if (base.isNothrow && !implementation.isNothrow) { messages.push(DeclaredEffects.missing(implementationLabel, "@nothrow", baseLabel)); }
 		if (base.isNoalloc && !implementation.isNoalloc) { messages.push(DeclaredEffects.missing(implementationLabel, "@noalloc", baseLabel)); }
 		if (base.isAllocArena && !implementation.isAllocArena && !implementation.isNoalloc) { messages.push(DeclaredEffects.missing(implementationLabel, "@alloc(arena)", baseLabel)); }

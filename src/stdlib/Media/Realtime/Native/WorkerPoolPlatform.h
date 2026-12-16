@@ -15,6 +15,13 @@ typedef struct BtrcRealtimePlatform BtrcRealtimePlatform;
 BtrcRealtimePlatform *btrcRealtimePlatformOpen(int workers, long long periodNanoseconds);
 void btrcRealtimePlatformClose(BtrcRealtimePlatform *platform);
 
+/* Synchronous handoff. The OS must have copied the arguments, or the
+ * adapter must hold its own per-slot copy, before Start returns. */
+struct WorkerThreadStart {
+    void *(*entry)(void *);
+    void *argument;
+};
+
 /* Control thread: starts worker `index` (1 to workers) running `entry(argument)`;
  * returns 0 when the thread started. Join waits for it to return. */
 int btrcRealtimePlatformStart(BtrcRealtimePlatform *platform, int index, void *(*entry)(void *), void *argument);

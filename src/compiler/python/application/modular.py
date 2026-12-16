@@ -417,7 +417,7 @@ class _GenerationRows:
 
 @dataclass(frozen=True)
 class ModularPackageOwner:
-    """Checked package inputs for a scoped edit. Stdlib dependencies carry only their receipt."""
+    """Checked package inputs for a scoped edit. Live suppliers carry only their receipt."""
 
     receipt: str
     # Only direct types have a "struct T" entry. "struct T.field=U"
@@ -3227,16 +3227,18 @@ class PrebuiltStdlib:
 
     @staticmethod
     def _native_context(scan: ModularGroupScan, identity: str) -> str:
-        # A native owner cannot be elided. An unrelated owner may coexist
-        # only under the same reader, bindings and conditioned native sources.
+        # Generated declarations coalesce across the program, so keep the
+        # complete reader, binding responses and group assignment here.
+        # Wrapper source enters only its own package or SDK receipt and
+        # propagates through imports. Native owners are always analyzed.
         if not identity or not scan.native_digests.keys() <= scan.source_digests.keys():
             return ""
         stamp = ModularTextWriter()
+        stamp.write_str("package-bindings-v2")
         stamp.write_str(identity)
         for group, digest in sorted(scan.native_digests.items()):
             stamp.write_str(group)
             stamp.write_str(digest)
-            stamp.write_str(scan.source_digests[group])
         return ModularTextWriter.sha256_text(stamp.finish())
 
     @classmethod
@@ -3845,6 +3847,7 @@ class PrebuiltStdlib:
         previous: Mapping[str, ModularGroupRecord],
         records: Mapping[str, ModularGroupRecord],
         changed: Mapping[str, tuple[str, ...]],
+        wrappers: set[str],
     ) -> dict[str, ModularPackageOwner]:
         """Rebind checked owners only while the original declaration inventory still holds."""
         owners = generation.package_owners
@@ -3877,12 +3880,13 @@ class PrebuiltStdlib:
                 or before.symbol_names != record.symbol_names
                 or before.preproc_texts
                 or record.preproc_texts
-                or group in owners
+                or (group in owners and group not in wrappers)
             ):
                 owners.clear()
                 return {}
-            unchecked.add(group)
-        if not changed:
+            if group not in wrappers:
+                unchecked.add(group)
+        if not changed and not wrappers:
             return {}
         prior = {group: owner.receipt for group, owner in owners.items()}
         current = prior.copy()
@@ -3893,13 +3897,17 @@ class PrebuiltStdlib:
         pending: dict[str, ModularPackageOwner] = {}
         for group in scan.topo_order:
             owner = owners.get(group)
-            if owner is None or not owner.available:
+            wrapper = group in wrappers
+            if owner is None or not (owner.available or wrapper):
                 continue
             before, record = previous[group], records.get(group)
             old_key = cls.package_key(scan, context, group, before.source_digest)
             if (
                 record is None
-                or not cls._shareable(record, package=True)
+                or record.source_digest != scan.source_digests[group]
+                or record.native_digest != before.native_digest
+                or (wrapper and (owner.available or not record.native_digest))
+                or (not wrapper and not cls._shareable(record, package=True))
                 or record.entry_shape != before.entry_shape
                 or cls._package_receipt(scan, group, old_key, exports, prior, native_context) != owner.receipt
             ):
@@ -3911,7 +3919,12 @@ class PrebuiltStdlib:
             receipt = cls._package_receipt(scan, group, key, exports, current, native_context)
             if receipt != owner.receipt:
                 current[group] = receipt
-                pending[group] = ModularPackageOwner(receipt, owner.available, changed.get(group, owner.mentions))
+                if wrapper:
+                    # Only the dependency receipt moves. The live supplier
+                    # never publishes a replayable semantic record.
+                    owners[group] = ModularPackageOwner(receipt)
+                else:
+                    pending[group] = ModularPackageOwner(receipt, owner.available, changed.get(group, owner.mentions))
         owners.update(pending)
         return pending
 
@@ -5413,6 +5426,7 @@ class ModularCompiler:
                     snapshots.bindings.add(group)
         pending_packages: dict[str, bytes] = {}
         package_mentions: dict[str, tuple[str, ...]] = {}
+        checked_wrappers: set[str] = set()
         remaining = ProgramInterface.MAX_SNAPSHOT_BYTES
 
         def cached_declarations(group: str, *, imported: bool = False) -> list[Any] | None:
@@ -5806,6 +5820,12 @@ class ModularCompiler:
                             names = PrebuiltStdlib.package_mentions(declarations, owner.available)
                             if names is not None:
                                 package_mentions[member] = names
+                        elif (
+                            owner
+                            and member in snapshots.bindings
+                            and PrebuiltStdlib._mixed_owner(declarations, bound=True)
+                        ):
+                            checked_wrappers.add(member)
             try:
                 analyzed = self._analyze(
                     sub_program,
@@ -6005,7 +6025,14 @@ class ModularCompiler:
         if prior_gen is None:
             return miss
         pending_owners = PrebuiltStdlib.refresh_owners(
-            prior_gen, scan, context, source.exported_package_files, prior_group_records, records, package_mentions
+            prior_gen,
+            scan,
+            context,
+            source.exported_package_files,
+            prior_group_records,
+            records,
+            package_mentions,
+            checked_wrappers,
         )
         scoped = self._try_scoped_lowering(
             store,

@@ -56,9 +56,6 @@ static const int methodOwners[BTRC_RT_METHOD_COUNT] = {BTRC_XAML_METHODS(BTRC_RT
 #undef BTRC_RT_METHOD_OWNER
 
 static IID iids[BTRC_RT_INTERFACE_COUNT];
-static bool resolved[BTRC_RT_INTERFACE_COUNT];
-/* Each method's slot; 0 is unresolved, since slots 0 to 5 are IInspectable's. */
-static int slots[BTRC_RT_METHOD_COUNT];
 
 /* Metadata files opened from the runtime's own directory, for runtimes
  * whose types RoGetMetaDataFile does not find. */
@@ -158,32 +155,48 @@ char* btrcRtNarrow(HSTRING string) {
 
 /* Metadata. */
 
-static bool parseGuid(const void* blob, ULONG size, IID* iid) {
-	const BYTE* data = blob;
-	/* Prolog 0x0001, Data1 to Data4, no named arguments. */
-	if (data == NULL || size < 20u || data[0] != 1u || data[1] != 0u) { return false; }
-	memcpy(&iid->Data1, data + 2, 4u);
-	memcpy(&iid->Data2, data + 6, 2u);
-	memcpy(&iid->Data3, data + 8, 2u);
-	memcpy(iid->Data4, data + 10, 8u);
-	return true;
+/* A stack cursor borrows the native tokens for one batch at a time. */
+typedef struct BtrcRtScan {
+	wchar_t name[256];
+	IMetaDataImport* scope;
+	mdTypeDef type;
+	HCORENUM cursor;
+	mdMethodDef methods[64];
+} BtrcRtScan;
+
+static int systemType(BtrcRtScan* scan, const char* full);
+static bool installedType(BtrcRtScan* scan, int index);
+static bool readIdentifier(BtrcRtScan* scan, int index);
+static uint32_t nextMethods(BtrcRtScan* scan);
+static void methodName(BtrcRtScan* scan, uint32_t at, char* name, size_t size);
+static void closeType(BtrcRtScan* scan);
+
+static void missingMethod(int index, int method, char* reason, size_t size) {
+	char detail[256];
+	(void)snprintf(detail, sizeof detail, "%s has no method %s", interfaceNames[index], methodNames[method]);
+	say(reason, size, "the installed ", detail, 0);
 }
 
+_Static_assert(sizeof(IID) == 16, "WinRT metadata stores a 16-byte IID");
+#define interfaceName(index) interfaceNames[index]
+#define requiredMethod(index) methodNames[index]
+#include "WinRTPolicy.generated.h"
+#undef interfaceName
+#undef requiredMethod
+
+static RtMetadata metadata;
+_Static_assert(sizeof metadata.first / sizeof metadata.first[0] == BTRC_RT_INTERFACE_COUNT, "WinRT interface table mismatch");
+_Static_assert(sizeof metadata.slots / sizeof metadata.slots[0] == BTRC_RT_METHOD_COUNT, "WinRT method table mismatch");
+
 /* The ABI name of a method: its Overload attribute's, else its own. */
-static void methodName(IMetaDataImport* import, mdMethodDef method, char* name, size_t size) {
+static void methodName(BtrcRtScan* scan, uint32_t at, char* name, size_t size) {
+	IMetaDataImport* import = scan->scope;
+	mdMethodDef method = scan->methods[at];
 	name[0] = '\0';
 	const void* blob = NULL;
 	ULONG blobSize = 0u;
-	if (import->lpVtbl->GetCustomAttributeByName(import, method, L"Windows.Foundation.Metadata.OverloadAttribute", &blob, &blobSize) == S_OK && blob != NULL && blobSize > 3u) {
-		const BYTE* data = blob;
-		/* Prolog, then a SerString whose length fits one byte for any name. */
-		ULONG length = data[2];
-		if (data[0] == 1u && (length & 0x80u) == 0u && 3u + length <= blobSize && length < size) {
-			memcpy(name, data + 3, length);
-			name[length] = '\0';
-			return;
-		}
-	}
+	if (import->lpVtbl->GetCustomAttributeByName(import, method, L"Windows.Foundation.Metadata.OverloadAttribute", &blob, &blobSize) == S_OK &&
+	    overloadName(blob, blobSize, name, size)) { return; }
 	wchar_t wide[256];
 	ULONG length = 0u;
 	if (FAILED(import->lpVtbl->GetMethodProps(import, method, NULL, wide, 256u, &length, NULL, NULL, NULL, NULL, NULL))) { return; }
@@ -221,69 +234,48 @@ static void openScopesBeside(HMODULE module) {
 	dispenser->lpVtbl->Release(dispenser);
 }
 
-/* The metadata that defines a type, retained, and its token. */
-static IMetaDataImport* findType(const char* full, mdTypeDef* type) {
-	wchar_t wide[256];
-	if (MultiByteToWideChar(CP_UTF8, 0, full, -1, wide, 256) <= 0) { return NULL; }
-	HSTRING name = btrcRtWide(wide);
-	IMetaDataImport* import = NULL;
-	HRESULT found = name == NULL ? E_OUTOFMEMORY : rt.metadataFile(name, NULL, NULL, &import, type);
+static int systemType(BtrcRtScan* scan, const char* full) {
+	scan->cursor = NULL;
+	scan->scope = NULL;
+	scan->type = 0u;
+	if (MultiByteToWideChar(CP_UTF8, 0, full, -1, scan->name, 256) <= 0) { return RT_INVALID_NAME; }
+	HSTRING name = btrcRtWide(scan->name);
+	HRESULT found = name == NULL ? E_OUTOFMEMORY : rt.metadataFile(name, NULL, NULL, &scan->scope, &scan->type);
 	btrcRtDrop(name);
-	if (SUCCEEDED(found) && import != NULL) { return import; }
-	for (int index = 0; index < scopeCount; index++) {
-		if (scopes[index]->lpVtbl->FindTypeDefByName(scopes[index], wide, 0u, type) == S_OK) {
-			scopes[index]->lpVtbl->AddRef(scopes[index]);
-			return scopes[index];
-		}
-	}
-	return NULL;
+	return SUCCEEDED(found) && scan->scope != NULL ? RT_TYPE_FOUND : RT_SEARCH_INSTALLED;
 }
 
-static bool resolveInterface(int index, char* reason, size_t size) {
-	if (resolved[index]) { return true; }
-	mdTypeDef type = 0u;
-	IMetaDataImport* import = findType(interfaceNames[index], &type);
-	if (import == NULL) { say(reason, size, "no installed metadata defines ", interfaceNames[index], 0); return false; }
-	const void* blob = NULL;
-	ULONG blobSize = 0u;
-	bool ok = import->lpVtbl->GetCustomAttributeByName(import, type, L"Windows.Foundation.Metadata.GuidAttribute", &blob, &blobSize) == S_OK && parseGuid(blob, blobSize, &iids[index]);
-	if (!ok) { say(reason, size, "the metadata gives no interface identifier for ", interfaceNames[index], 0); }
-	HCORENUM cursor = NULL;
-	mdMethodDef methods[64];
-	ULONG count = 0u;
-	int position = 0;
-	while (ok && SUCCEEDED(import->lpVtbl->EnumMethods(import, &cursor, type, methods, 64u, &count)) && count > 0u) {
-		for (ULONG at = 0u; at < count; at++, position++) {
-			char name[128];
-			methodName(import, methods[at], name, sizeof name);
-			for (int method = 0; method < BTRC_RT_METHOD_COUNT; method++) {
-				if (methodOwners[method] == index && strcmp(methodNames[method], name) == 0) { slots[method] = 6 + position; }
-			}
-		}
-	}
-	if (cursor != NULL) { import->lpVtbl->CloseEnum(import, cursor); }
-	import->lpVtbl->Release(import);
-	if (!ok) { return false; }
-	for (int method = 0; method < BTRC_RT_METHOD_COUNT; method++) {
-		if (methodOwners[method] == index && slots[method] == 0) {
-			char detail[256];
-			(void)snprintf(detail, sizeof detail, "%s has no method %s", interfaceNames[index], methodNames[method]);
-			say(reason, size, "the installed ", detail, 0);
-			return false;
-		}
-	}
-	resolved[index] = true;
+static bool installedType(BtrcRtScan* scan, int index) {
+	IMetaDataImport* scope = scopes[index];
+	if (scope->lpVtbl->FindTypeDefByName(scope, scan->name, 0u, &scan->type) != S_OK) { return false; }
+	scope->lpVtbl->AddRef(scope);
+	scan->scope = scope;
 	return true;
+}
+
+static bool readIdentifier(BtrcRtScan* scan, int index) {
+	const void* blob = NULL;
+	ULONG length = 0u;
+	return scan->scope->lpVtbl->GetCustomAttributeByName(scan->scope, scan->type, L"Windows.Foundation.Metadata.GuidAttribute", &blob, &length) == S_OK &&
+	       parseGuid(blob, length, &iids[index]);
+}
+
+static uint32_t nextMethods(BtrcRtScan* scan) {
+	ULONG count = 0u;
+	HRESULT hr = scan->scope->lpVtbl->EnumMethods(scan->scope, &scan->cursor, scan->type, scan->methods, (ULONG)(sizeof scan->methods / sizeof scan->methods[0]), &count);
+	return SUCCEEDED(hr) ? count : 0u;
+}
+
+static void closeType(BtrcRtScan* scan) {
+	if (scan->cursor != NULL) { scan->scope->lpVtbl->CloseEnum(scan->scope, scan->cursor); }
+	scan->scope->lpVtbl->Release(scan->scope);
 }
 
 bool btrcRtResolve(const char* prefix, char* reason, size_t size) {
 	if (!rt.started) { say(reason, size, "the Windows Runtime is not started", "", 0); return false; }
 	openScopesBeside(GetModuleHandleW(L"Microsoft.UI.Xaml.dll"));
-	for (int index = 0; index < BTRC_RT_INTERFACE_COUNT; index++) {
-		if (strncmp(interfaceNames[index], prefix, strlen(prefix)) != 0) { continue; }
-		if (!resolveInterface(index, reason, size)) { return false; }
-	}
-	return true;
+	BtrcRtScan scan;
+	return resolveMetadata(&metadata, &scan, scopeCount, prefix, reason, size);
 }
 
 /* Objects. */
@@ -306,22 +298,22 @@ void btrcRtRetain(void* object) {
 
 void* btrcRtAs(void* object, int interfaceIndex) {
 	void* result = NULL;
-	if (object == NULL || interfaceIndex < 0 || interfaceIndex >= BTRC_RT_INTERFACE_COUNT || !resolved[interfaceIndex]) { return NULL; }
+	if (object == NULL || interfaceIndex < 0 || interfaceIndex >= BTRC_RT_INTERFACE_COUNT || !metadata.resolved[interfaceIndex]) { return NULL; }
 	if (FAILED(unknownOf(object)->QueryInterface(object, &iids[interfaceIndex], &result))) { return NULL; }
 	return result;
 }
 
-const IID* btrcRtIid(int interfaceIndex) { return resolved[interfaceIndex] ? &iids[interfaceIndex] : NULL; }
+const IID* btrcRtIid(int interfaceIndex) { return metadata.resolved[interfaceIndex] ? &iids[interfaceIndex] : NULL; }
 
 int btrcRtInterfaceOf(int method) { return methodOwners[method]; }
 
-bool btrcRtHas(int method) { return slots[method] != 0; }
+bool btrcRtHas(int method) { return metadata.slots[method] != 0; }
 
-int btrcRtSlotOf(int method) { return slots[method]; }
+int btrcRtSlotOf(int method) { return metadata.slots[method]; }
 
 BtrcRtSlot btrcRtMethod(void* object, int method) {
 	BtrcRtSlot const* const* table = (BtrcRtSlot const* const*)object;
-	return (*table)[slots[method]];
+	return (*table)[metadata.slots[method]];
 }
 
 void btrcRtLastError(HRESULT failure, char* text, size_t size) {
@@ -365,7 +357,7 @@ void* btrcRtFactoryAs(const wchar_t* className, const IID* iid) {
 	return SUCCEEDED(got) ? factory : NULL;
 }
 
-void* btrcRtFactory(const wchar_t* className, int interfaceIndex) { return resolved[interfaceIndex] ? btrcRtFactoryAs(className, &iids[interfaceIndex]) : NULL; }
+void* btrcRtFactory(const wchar_t* className, int interfaceIndex) { return metadata.resolved[interfaceIndex] ? btrcRtFactoryAs(className, &iids[interfaceIndex]) : NULL; }
 
 typedef HRESULT(STDMETHODCALLTYPE* BtrcRtComposeFn)(void* self, void* outer, void** inner, void** instance);
 
@@ -499,111 +491,13 @@ void* btrcRtBoxDouble(double value) {
 	return boxed;
 }
 
-/* Parameterized type identifiers: the version 5 UUID (SHA-1) of the type's
- * signature in the namespace 11f47ad5-7b73-42c0-abae-878b1e16adee. */
-
-typedef struct BtrcRtSha1 {
-	uint32_t state[5];
-	uint64_t length;
-	uint8_t block[64];
-	size_t used;
-} BtrcRtSha1;
-
-static uint32_t rotate(uint32_t value, int bits) { return (value << bits) | (value >> (32 - bits)); }
-
-static void sha1Block(BtrcRtSha1* sha, const uint8_t* block) {
-	uint32_t words[80];
-	for (int index = 0; index < 16; index++) {
-		words[index] = (uint32_t)block[index * 4] << 24 | (uint32_t)block[index * 4 + 1] << 16 | (uint32_t)block[index * 4 + 2] << 8 | (uint32_t)block[index * 4 + 3];
-	}
-	for (int index = 16; index < 80; index++) { words[index] = rotate(words[index - 3] ^ words[index - 8] ^ words[index - 14] ^ words[index - 16], 1); }
-	uint32_t a = sha->state[0], b = sha->state[1], c = sha->state[2], d = sha->state[3], e = sha->state[4];
-	for (int index = 0; index < 80; index++) {
-		uint32_t mix;
-		uint32_t constant;
-		if (index < 20) { mix = (b & c) | (~b & d); constant = 0x5a827999u; }
-		else if (index < 40) { mix = b ^ c ^ d; constant = 0x6ed9eba1u; }
-		else if (index < 60) { mix = (b & c) | (b & d) | (c & d); constant = 0x8f1bbcdcu; }
-		else { mix = b ^ c ^ d; constant = 0xca62c1d6u; }
-		uint32_t next = rotate(a, 5) + mix + e + constant + words[index];
-		e = d;
-		d = c;
-		c = rotate(b, 30);
-		b = a;
-		a = next;
-	}
-	sha->state[0] += a;
-	sha->state[1] += b;
-	sha->state[2] += c;
-	sha->state[3] += d;
-	sha->state[4] += e;
-}
-
-static void sha1Add(BtrcRtSha1* sha, const uint8_t* bytes, size_t count) {
-	for (size_t index = 0u; index < count; index++) {
-		sha->block[sha->used++] = bytes[index];
-		if (sha->used == 64u) {
-			sha1Block(sha, sha->block);
-			sha->used = 0u;
-		}
-	}
-	sha->length += (uint64_t)count * 8u;
-}
-
-static void sha1End(BtrcRtSha1* sha, uint8_t digest[20]) {
-	uint64_t length = sha->length;
-	uint8_t pad = 0x80u;
-	sha1Add(sha, &pad, 1u);
-	pad = 0u;
-	while (sha->used != 56u) { sha1Add(sha, &pad, 1u); }
-	uint8_t bits[8];
-	for (int index = 0; index < 8; index++) { bits[index] = (uint8_t)(length >> (56 - index * 8)); }
-	sha1Add(sha, bits, 8u);
-	for (int index = 0; index < 20; index++) { digest[index] = (uint8_t)(sha->state[index / 4] >> (24 - (index % 4) * 8)); }
-}
-
-static void signatureIid(const char* signature, IID* type) {
-	static const uint8_t space[16] = {0x11, 0xf4, 0x7a, 0xd5, 0x7b, 0x73, 0x42, 0xc0, 0xab, 0xae, 0x87, 0x8b, 0x1e, 0x16, 0xad, 0xee};
-	BtrcRtSha1 sha = {{0x67452301u, 0xefcdab89u, 0x98badcfeu, 0x10325476u, 0xc3d2e1f0u}, 0u, {0}, 0u};
-	uint8_t digest[20];
-	sha1Add(&sha, space, sizeof space);
-	sha1Add(&sha, (const uint8_t*)signature, strlen(signature));
-	sha1End(&sha, digest);
-	digest[6] = (uint8_t)((digest[6] & 0x0fu) | 0x50u);
-	digest[8] = (uint8_t)((digest[8] & 0x3fu) | 0x80u);
-	type->Data1 = (uint32_t)digest[0] << 24 | (uint32_t)digest[1] << 16 | (uint32_t)digest[2] << 8 | digest[3];
-	type->Data2 = (uint16_t)(digest[4] << 8 | digest[5]);
-	type->Data3 = (uint16_t)(digest[6] << 8 | digest[7]);
-	memcpy(type->Data4, digest + 8, 8u);
-}
-
 bool btrcRtTypedObjectHandler(const char* argsClass, int argsInterface, IID* type) {
 	const IID* args = btrcRtIid(argsInterface);
-	if (args == NULL) { return false; }
-	char signature[256];
-	int written = snprintf(signature, sizeof signature,
-	                       "pinterface({9de1c534-6ae1-11e0-84e1-18a905bcc53f};cinterface(IInspectable);rc(%s;{%08lx-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x}))", argsClass,
-	                       (unsigned long)args->Data1, args->Data2, args->Data3, args->Data4[0], args->Data4[1], args->Data4[2], args->Data4[3], args->Data4[4], args->Data4[5],
-	                       args->Data4[6], args->Data4[7]);
-	if (written < 0 || (size_t)written >= sizeof signature) { return false; }
-	signatureIid(signature, type);
-	return true;
+	return args != NULL && typedObjectHandler(argsClass, args, type);
 }
 
 bool btrcRtSelfTest(char* reason, size_t size) {
-	IID derived;
-	signatureIid("pinterface({9de1c535-6ae1-11e0-84e1-18a905bcc53f};cinterface(IInspectable))", &derived);
-	if (!IsEqualIID(&derived, &btrcRtObjectEventHandler)) { say(reason, size, "a parameterized type's identifier is not derived from its signature as Windows derives it", "", 0); return false; }
-	if (!btrcRtResolve("Windows.Foundation.", reason, size)) { return false; }
-	void* boxed = btrcRtBoxText("btrc");
-	if (boxed == NULL) { say(reason, size, "Windows.Foundation.PropertyValue does not box a string through its resolved slot", "", 0); return false; }
-	char* back = NULL;
-	HRESULT read = btrcRtGetText(boxed, BTRC_RT_M_PropertyValue_GetString, &back);
-	btrcRtRelease(boxed);
-	bool same = SUCCEEDED(read) && back != NULL && strcmp(back, "btrc") == 0;
-	free(back);
-	if (!same) { say(reason, size, "a string boxed by Windows.Foundation.PropertyValue does not read back", "", (long)read); }
-	return same;
+	return checkRuntime(&btrcRtObjectEventHandler, reason, size);
 }
 
 /* IVector<T>: GetAt, get_Size, GetView, IndexOf, SetAt, InsertAt, RemoveAt,

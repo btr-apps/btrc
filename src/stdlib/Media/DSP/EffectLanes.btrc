@@ -120,6 +120,7 @@ class EffectLaneBank {
 		if (self._sealed || index <= self._previous || index >= self._controls) { throw "Invalid effect lane index"; }
 		if (!Math.isFiniteFloat(current) || !Math.isFiniteFloat(minimum) || !Math.isFiniteFloat(maximum) || minimum > maximum) { throw "Invalid effect lane range"; }
 		var state = self._state.state();
+		var values = RealtimeSamples.span(self._view.values);
 		if (curve != null) {
 			int position = state->targets.count;
 			if (position >= self._capacity) { throw "Too many effect lanes"; }
@@ -136,15 +137,18 @@ class EffectLaneBank {
 				if (lane.local < 0 || lane.local >= PEDAL_STAGE_CONTROLS) { throw "Invalid pedal lane control"; }
 			}
 			self._curves.push(curve);
-			if (state->targets.indices != null) {
-				state->targets.indices[position] = index;
-				state->targets.values[position] = current;
+			var indices = self._indices;
+			if (indices != null) {
+				var slots = indices.asSpan();
+				slots[position] = index;
+				values[position] = current;
 				lane.index = position;
 			}
-			state->lanes[position] = lane;
+			var lanes = self._lanes.asSpan();
+			lanes[position] = lane;
 			state->targets.count = position + 1;
 		}
-		if (state->targets.indices == null) { state->targets.values[index] = current; }
+		if (state->targets.indices == null) { values[index] = current; }
 		self._previous = index;
 	}
 
@@ -170,7 +174,7 @@ class EffectLanes {
 		bool first = !state->sampled;
 		bool changed = false;
 		int count = state->targets.count;
-		float* values = state->targets.values;
+		var values = RealtimeSamples.span(view.values);
 		int stage = -1;
 		struct PedalChanges changes = {};
 		for (int i = 0; i < count; i++) {

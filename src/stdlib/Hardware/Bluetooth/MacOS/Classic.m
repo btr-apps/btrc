@@ -8,6 +8,21 @@
 #include "Classic.h"
 
 #import "../Apple/RunLoop.h"
+#include <string.h>
+#include "../Native/AddressPolicy.generated.h"
+#include "../Apple/ChannelQueuePolicy.generated.h"
+
+static int classicPair(int *pair) { return socketpair(AF_UNIX, SOCK_DGRAM, 0, pair); }
+static bool classicConfigure(int fd, int size) {
+    if (fcntl(fd, F_SETFL, O_NONBLOCK) < 0 || fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) return false;
+    setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &size, sizeof(size));
+    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &size, sizeof(size));
+    return true;
+}
+static uint64_t classicDeadline(long long nanos) { return dispatch_time(DISPATCH_TIME_NOW, nanos); }
+static int classicProbe(int fd, void **owner);
+static bool classicWait(void *owner, uint64_t deadline);
+#include "ClassicPolicy.generated.h"
 
 /* IOBluetooth delivers delegate messages on a run loop. The app-facing socket
  * preserves each incoming SDU as one datagram and is readable by PollSet. */
@@ -15,12 +30,14 @@
 static NSMutableDictionary<NSNumber *, BTRCClassicEndpoint *> *endpoints;
 static atomic_bool started;
 
-@interface BTRCClassicEndpoint : NSObject <IOBluetoothL2CAPChannelDelegate>
+@interface BTRCClassicEndpoint : NSObject <IOBluetoothL2CAPChannelDelegate> {
+  @public
+    BtChannelQueue pending;
+}
 @property(nonatomic) int fd, writer, psm, security, error, queued;
 @property(nonatomic, strong) IOBluetoothL2CAPChannel *channel;
 @property(nonatomic, strong) IOBluetoothUserNotification *notice;
 @property(nonatomic, strong) IOBluetoothSDPServiceRecord *record;
-@property(nonatomic, strong) NSMutableArray<NSNumber *> *pending;
 @property(nonatomic, strong) dispatch_semaphore_t opened, room;
 @property(nonatomic, strong) dispatch_queue_t writes;
 - (void)close;
@@ -29,21 +46,12 @@ static atomic_bool started;
 static BTRCClassicEndpoint *endpoint(int psm) {
     if (!endpoints) { endpoints = [[NSMutableDictionary alloc] init]; atomic_store(&started, true); }
     int pair[2];
-    if (socketpair(AF_UNIX, SOCK_DGRAM, 0, pair) < 0) return nil;
-    int size = 256 * 1024;
-    for (int n = 0; n < 2; ++n) {
-        if (fcntl(pair[n], F_SETFL, O_NONBLOCK) < 0 || fcntl(pair[n], F_SETFD, FD_CLOEXEC) < 0) {
-            close(pair[0]); close(pair[1]); return nil;
-        }
-        setsockopt(pair[n], SOL_SOCKET, SO_SNDBUF, &size, sizeof(size));
-        setsockopt(pair[n], SOL_SOCKET, SO_RCVBUF, &size, sizeof(size));
-    }
+    if (!classicSockets(pair)) return nil;
     BTRCClassicEndpoint *entry = BTRC_BT_AUTORELEASE([[BTRCClassicEndpoint alloc] init]);
     entry.fd = pair[0];
     entry.writer = pair[1];
     entry.security = 1;
     entry.psm = psm;
-    entry.pending = [NSMutableArray array];
     dispatch_semaphore_t opened = dispatch_semaphore_create(0), room = dispatch_semaphore_create(0);
     dispatch_queue_t writes = dispatch_queue_create("dev.btrc.bluetooth.l2cap.write", DISPATCH_QUEUE_SERIAL);
     entry.opened = opened; entry.room = room; entry.writes = writes;
@@ -53,11 +61,7 @@ static BTRCClassicEndpoint *endpoint(int psm) {
 }
 
 static BOOL secureLink(IOBluetoothL2CAPChannel *channel, int level) {
-    if (level == 1) return YES;
-    /* Values 1 (E0) and 2 (AES-CCM) are the HCI encrypted modes. The
-     * controller does not expose a Classic link key's MITM property here. */
-    BluetoothHCIEncryptionMode mode = [channel.device getEncryptionMode];
-    return level == 2 && (mode == 1 || mode == 2);
+    return classicLink(level, level == 1 ? 0 : [channel.device getEncryptionMode]);
 }
 
 @implementation BTRCClassicEndpoint
@@ -67,7 +71,7 @@ static BOOL secureLink(IOBluetoothL2CAPChannel *channel, int level) {
     [_record removeServiceRecord];
     [_channel setDelegate:nil];
     [_channel closeChannel];
-    for (NSNumber *fd in _pending) [endpoints[fd] close];
+    while (pending.count) [endpoints[@((int)btPop(&pending))] close];
     int fd = _fd;
     _fd = -1;
     close(fd);
@@ -103,18 +107,18 @@ static BOOL secureLink(IOBluetoothL2CAPChannel *channel, int level) {
 }
 - (void)incoming:(IOBluetoothUserNotification *)notice channel:(IOBluetoothL2CAPChannel *)channel {
     (void)notice;
-    if (_fd < 0 || _pending.count >= 4 || !secureLink(channel, _security)) { [channel closeChannel]; return; }
+    if (!btMayAccept(&pending, _fd < 0) || !secureLink(channel, _security)) { [channel closeChannel]; return; }
     BTRCClassicEndpoint *child = endpoint(0);
     if (!child) { [channel closeChannel]; return; }
     child.channel = channel;
     if ([channel setDelegate:child] != kIOReturnSuccess) { [child close]; return; }
     char signal = 1;
     if (send(_writer, &signal, 1, 0) != 1) { [child close]; return; }
-    [_pending addObject:@(child.fd)];
+    btEnqueue(&pending, child.fd);
 }
 #if !__has_feature(objc_arc)
 - (void)dealloc {
-    [_channel release]; [_notice release]; [_record release]; [_pending release];
+    [_channel release]; [_notice release]; [_record release];
     [_opened release]; [_room release]; [_writes release];
     [super dealloc];
 }
@@ -131,8 +135,8 @@ int btrcMacClassicBound(unsigned char *local, int psm, int *error) {
         IOBluetoothHostController *controller = [IOBluetoothHostController defaultController];
         if (!controller) { *error = ENODEV; return; }
         BluetoothDeviceAddress addr;
-        for (int n = 0; n < 6; ++n) addr.data[n] = local[5 - n];
-        if (memcmp(local, (unsigned char[6]){0}, 6)) {
+        btReverse(local, addr.data);
+        if (btNumber(local) != 0ULL) {
             BluetoothDeviceAddress own;
             if (IOBluetoothNSStringToDeviceAddress(controller.addressAsString, &own) || memcmp(&own, &addr, sizeof(addr))) {
                 *error = EADDRNOTAVAIL; return;
@@ -171,16 +175,16 @@ int btrcMacClassicAccept(int fd, unsigned char *remote) {
     btrcBluetoothOnRunLoop(^{
         BTRCClassicEndpoint *entry = endpoints[@(fd)];
         if (!entry || entry.error) { accepted = -2; return; }
-        NSNumber *number = entry.pending.firstObject;
-        if (!number) return;
-        BTRCClassicEndpoint *child = endpoints[number];
+        int childFd = (int)btFront(&entry->pending);
+        if (childFd < 0) return;
+        BTRCClassicEndpoint *child = endpoints[@(childFd)];
         char byte;
         if (recv(fd, &byte, 1, 0) != 1) { accepted = -2; return; }
-        [entry.pending removeObjectAtIndex:0];
+        btPop(&entry->pending);
         const BluetoothDeviceAddress *address = [child.channel.device getAddress];
         if (!address || child.error || !secureLink(child.channel, entry.security)) { [child close]; return; }
-        for (int n = 0; n < 6; ++n) remote[n] = address->data[5 - n];
-        accepted = number.intValue;
+        btReverse(address->data, remote);
+        accepted = childFd;
     });
     return accepted;
 }
@@ -191,7 +195,7 @@ int btrcMacClassicConnect(int fd, unsigned char *remote, int psm, int timeout, i
         BTRCClassicEndpoint *entry = endpoints[@(fd)];
         if (!entry) { *error = EBADF; return; }
         BluetoothDeviceAddress address;
-        for (int i = 0; i < 6; ++i) address.data[i] = remote[5 - i];
+        btReverse(remote, address.data);
         IOBluetoothDevice *device = [IOBluetoothDevice deviceWithAddress:&address];
         IOBluetoothL2CAPChannel *channel = nil;
         entry.error = EINPROGRESS;
@@ -202,14 +206,14 @@ int btrcMacClassicConnect(int fd, unsigned char *remote, int psm, int timeout, i
         opened = entry.opened;
     });
     if (!opened) return -1;
-    dispatch_time_t end = dispatch_time(DISPATCH_TIME_NOW, (int64_t)MAX(0, MIN(timeout, 86400000)) * NSEC_PER_MSEC);
+    dispatch_time_t end = classicDeadline(btWaitNanos(timeout));
     if (dispatch_semaphore_wait(opened, end)) { *error = ETIMEDOUT; return -1; }
     btrcBluetoothOnRunLoop(^{ BTRCClassicEndpoint *entry = endpoints[@(fd)]; *error = entry ? entry.error : EBADF; });
     return *error ? -1 : 0;
 }
 
 int btrcMacClassicSecure(int fd, int level, int *error) {
-    if (level != 1 && level != 2) { *error = ENOTSUP; return 0; }
+    if (!classicLevel(level)) { *error = ENOTSUP; return 0; }
     __block BOOL ok = NO;
     btrcBluetoothOnRunLoop(^{ BTRCClassicEndpoint *entry = endpoints[@(fd)]; if (entry) { entry.security = level; ok = YES; } });
     if (!ok) *error = EBADF;
@@ -246,8 +250,8 @@ int btrcMacClassicWrite(int fd, const unsigned char *data, int length) {
         BTRCClassicEndpoint *entry = endpoints[@(fd)];
         if (!entry) return;
         IOBluetoothL2CAPChannel *channel = entry.channel;
-        if (entry.error || !channel || length < 0 || length > channel.outgoingMTU) { result = -1; return; }
-        if (entry.queued >= 8192) { result = 0; return; }
+        result = classicWriteStatus(entry.error || !channel, entry.queued, length, channel.outgoingMTU);
+        if (result <= 0) return;
         NSData *packet = [NSData dataWithBytes:data length:length];
         entry.queued += length;
         dispatch_async(entry.writes, ^{
@@ -260,26 +264,29 @@ int btrcMacClassicWrite(int fd, const unsigned char *data, int length) {
                 });
             }
         });
-        result = 1;
     });
     return result;
 }
 
+static int classicProbe(int fd, void **owner) {
+    __block int ready = -3;
+    btrcBluetoothOnRunLoop(^{
+        BTRCClassicEndpoint *entry = endpoints[@(fd)];
+        if (!entry) return;
+        ready = entry.error || classicRoom(entry.queued);
+        if (!ready) *owner = (void *)CFRetain((__bridge CFTypeRef)entry);
+    });
+    return ready;
+}
+static bool classicWait(void *owner, uint64_t deadline) {
+    BTRCClassicEndpoint *entry = (__bridge BTRCClassicEndpoint *)owner;
+    bool signaled = dispatch_semaphore_wait(entry.room, deadline) == 0;
+    CFRelease(owner);
+    return signaled;
+}
+
 int btrcMacClassicWriteReady(int fd, int timeout) {
-    if (!atomic_load(&started)) return -3;
-    dispatch_time_t end = dispatch_time(DISPATCH_TIME_NOW, (int64_t)MAX(timeout, 0) * NSEC_PER_MSEC);
-    for (;;) {
-        __block int ready = -3;
-        __block dispatch_semaphore_t room = NULL;
-        btrcBluetoothOnRunLoop(^{
-            BTRCClassicEndpoint *entry = endpoints[@(fd)];
-            if (!entry) return;
-            ready = entry.error || entry.queued < 8192;
-            room = entry.room;
-        });
-        if (ready != 0) return ready;
-        if (dispatch_semaphore_wait(room, end)) return 0;
-    }
+    return atomic_load(&started) ? classicReady(fd, timeout) : -3;
 }
 
 int btrcMacClassicClose(int fd) {

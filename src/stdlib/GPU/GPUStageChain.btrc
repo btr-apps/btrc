@@ -6,6 +6,7 @@ import Library.GPU.GPUBuffer;
 import Library.GPU.GPUCommandBatch;
 import Library.GPU.GPUDevice;
 import Library.GPU.GPUTexture;
+import Library.Media.Realtime.OwnedBuffer;
 
 /// Classifies a recorded step inside a `GPUStageChain`.
 enum GPUStageStepKind {
@@ -24,14 +25,10 @@ class GPUStageStep {
 	/// Shader descriptor for this step.
 	public const BtrcGpuShaderDescriptor* shader;
 	private BtrcGpuArguments _savedArgs;
-	/// Heap-copied uniform payload bytes, or null when the shader has no uniforms.
-	public unsigned char* uniformData = null;
-	/// Size in bytes of `uniformData`.
+	private OwnedBuffer<unsigned char>? _uniforms = null;
+	private OwnedBuffer<BtrcGpuBoundResource>? _resources = null;
+	/// Size of the stored uniform block in bytes.
 	public uint32_t uniformSize = 0u;
-	/// Heap-copied auxiliary resource bindings, or null when none are bound.
-	public BtrcGpuBoundResource* resources = null;
-	/// Number of entries in `resources`.
-	public uint32_t resourceCount = 0u;
 	/// Number of auxiliary descriptor slots consumed during fusion partitioning.
 	public uint32_t auxSlotCount = 0u;
 
@@ -40,31 +37,29 @@ class GPUStageStep {
 		self.kind = kind;
 		self.shader = shader;
 		memset(&self._savedArgs, 0, sizeof(BtrcGpuArguments));
-		if (args != null) { memcpy(&self._savedArgs, args, sizeof(BtrcGpuArguments)); }
+		if (args != null) { self._savedArgs = *args; }
 		if (shader != null && shader->uniformSize > 0u) {
 			self.uniformSize = shader->uniformSize;
-			self.uniformData = (unsigned char*)malloc((size_t)self.uniformSize);
-			if (self.uniformData != null) {
-				if (args != null && args->uniforms[0] != null) {
-					memcpy(self.uniformData, args->uniforms[0], (size_t)self.uniformSize);
-				} else {
-					memset(self.uniformData, 0, (size_t)self.uniformSize);
-				}
+			var uniforms = new OwnedBuffer<unsigned char>((size_t)self.uniformSize);
+			if (!uniforms.opened()) { throw "Cannot allocate GPU uniform snapshot"; }
+			if (args != null && args->uniforms[0] != null) {
+				var block = Span((const unsigned char*)args->uniforms[0], uniforms.length);
+				uniforms.asSpan().copyFrom(block);
 			}
+			self._uniforms = uniforms;
 		}
 		if (args != null && args->resourceCount > 0u && args->resources != null) {
-			self.resourceCount = args->resourceCount;
-			size_t bytes = (size_t)self.resourceCount * sizeof(BtrcGpuBoundResource);
-			self.resources = (BtrcGpuBoundResource*)malloc(bytes);
-			if (self.resources != null) {
-				memcpy(self.resources, args->resources, bytes);
-			}
+			var resources = new OwnedBuffer<BtrcGpuBoundResource>((size_t)args->resourceCount);
+			if (!resources.opened()) { throw "Cannot allocate GPU resource snapshot"; }
+			resources.asSpan().copyFrom(Span(args->resources, resources.length));
+			self._resources = resources;
 		}
 		if (shader != null && shader->bindings != null) {
 			uint32_t aux = 0u;
-			for (uint32_t i = 0u; i < shader->bindingCount; i++) {
-				if (shader->bindings[i].kind != BTRC_GPU_BINDING_UNIFORM_BLOCK) {
-					aux += shader->bindings[i].kind == BTRC_GPU_BINDING_SAMPLED_TEXTURE ? 2u : 1u;
+			var bindings = Span(shader->bindings, (size_t)shader->bindingCount);
+			for binding in bindings {
+				if (binding.kind != BTRC_GPU_BINDING_UNIFORM_BLOCK) {
+					aux += binding.kind == BTRC_GPU_BINDING_SAMPLED_TEXTURE ? 2u : 1u;
 				}
 			}
 			self.auxSlotCount = aux;
@@ -74,27 +69,20 @@ class GPUStageStep {
 	/// Rebuilds a driver `BtrcGpuArguments` value pointing at the snapshotted buffers.
 	public BtrcGpuArguments toArguments() {
 		BtrcGpuArguments out = self._savedArgs;
-		out.uniforms[0] = self.uniformData;
-		out.resources = self.resources;
-		out.resourceCount = self.resourceCount;
+		var uniforms = self._uniforms;
+		var resources = self._resources;
+		out.uniforms[0] = uniforms != null ? uniforms.borrow() : null;
+		out.resources = resources != null ? resources.borrow() : null;
+		out.resourceCount = resources != null ? (uint32_t)resources.length : 0u;
 		return out;
 	}
 
-	/// Releases heap-owned uniform and resource snapshots held by this step.
+	/// Releases uniform and resource snapshots held by this step.
 	public void dispose() {
-		if (self.uniformData != null) {
-			free(self.uniformData);
-			self.uniformData = null;
-		}
-		if (self.resources != null) {
-			free(self.resources);
-			self.resources = null;
-		}
-		self.resourceCount = 0u;
+		self._uniforms = null;
+		self._resources = null;
 		self.uniformSize = 0u;
 	}
-
-	public void __del__() { self.dispose(); }
 }
 
 /// Runtime builder that fuses consecutive @gpu(stage) steps into single kernel
@@ -117,6 +105,8 @@ class GPUStageChain {
 	private GPUBuffer<unsigned char>? _pingBuf = null;
 	private GPUBuffer<unsigned char>? _pongBuf = null;
 	private int _poolBytes = 0;
+	private OwnedBuffer<float>? _cpuInput = null;
+	private OwnedBuffer<float>? _cpuOutput = null;
 
 	private GPUStageChain(GPUDevice? device, bool isImage, GPUTextureFormat intermediateFormat, int elementBytes) {
 		self._device = device;
@@ -349,40 +339,7 @@ class GPUStageChain {
 		if (srcPixels.length < needed || dstPixels.length < needed) {
 			throw f"GPUStageChain.executeCpuFloat requires at least {needed} floats in source and destination";
 		}
-		if (self._steps.length == 0) {
-			for (int i = 0; i < needed; i++) { dstPixels.set(i, srcPixels.get(i)); }
-			return;
-		}
-		if (self._steps.length > (int)BTRC_GPU_MAX_FUSED_STAGES) {
-			throw "GPUStageChain.executeCpuFloat exceeded maximum stage count";
-		}
-		BtrcGpuShaderDescriptor* stages[16];
-		BtrcGpuArguments args[16];
-		for (int i = 0; i < self._steps.length; i++) {
-			GPUStageStep st = self._steps.get(i);
-			if (st.kind != GPU_STEP_STAGE) {
-				throw "GPUStageChain.executeCpuFloat only supports pure @gpu(stage) chains";
-			}
-			stages[i] = (BtrcGpuShaderDescriptor*)st.shader;
-			args[i] = st.toArguments();
-		}
-		size_t byteCount = (size_t)neededU64 * sizeof(float);
-		float* inBuf = (float*)malloc(byteCount);
-		float* outBuf = (float*)malloc(byteCount);
-		if (inBuf == null || outBuf == null) {
-			if (inBuf != null) { free(inBuf); }
-			if (outBuf != null) { free(outBuf); }
-			throw "Out of memory in GPUStageChain.executeCpuFloat";
-		}
-		for (int i = 0; i < needed; i++) { inBuf[i] = srcPixels.get(i); }
-		BtrcGpuError err = GPUDriver.noError();
-		bool ok = btrc_gpu_stage_chain_execute_cpu_float4((uint32_t)self._steps.length, (const BtrcGpuShaderDescriptor**)stages, args, inBuf, outBuf, (uint32_t)width, (uint32_t)height, &err);
-		if (ok) {
-			for (int i = 0; i < needed; i++) { dstPixels.set(i, outBuf[i]); }
-		}
-		free(inBuf);
-		free(outBuf);
-		if (!ok) { throw GPUDriver.describe(err); }
+		self.executeCpu(Span(srcPixels).slice((size_t)0, (size_t)needed), Span(dstPixels).slice((size_t)0, (size_t)needed), width, height);
 	}
 
 	/// Executes a pure @gpu(stage) 1D float element chain directly on CPU without opening a GPU driver.
@@ -392,42 +349,45 @@ class GPUStageChain {
 		if (count <= 0 || dstElements.length < count) {
 			throw "GPUStageChain.executeCpuFloats requires non-empty arrays with matching destination length";
 		}
+		self.executeCpu(Span(srcElements), Span(dstElements).slice((size_t)0, (size_t)count), count, 1);
+	}
+
+	private OwnedBuffer<float> cpuStorage(OwnedBuffer<float>? previous, size_t count) {
+		if (previous != null && previous.length >= count) { return previous; }
+		var storage = new OwnedBuffer<float>(count);
+		if (!storage.opened()) { throw "Cannot allocate GPU stage chain CPU workspace"; }
+		return storage;
+	}
+
+	// Keep results separate until the native chain succeeds. Input and
+	// output may alias, including when the caller runs a chain in place.
+	private void executeCpu(Span<const float> source, Span<float> destination, int width, int height) {
 		if (self._steps.length == 0) {
-			for (int i = 0; i < count; i++) { dstElements.set(i, srcElements.get(i)); }
+			destination.copyFrom(source);
 			return;
 		}
-		if (self._steps.length > (int)BTRC_GPU_MAX_FUSED_STAGES) {
-			throw "GPUStageChain.executeCpuFloats exceeded maximum stage count";
-		}
+		if (self._steps.length > (int)BTRC_GPU_MAX_FUSED_STAGES) { throw "GPUStageChain exceeded maximum stage count"; }
 		BtrcGpuShaderDescriptor* stages[16];
 		BtrcGpuArguments args[16];
 		for (int i = 0; i < self._steps.length; i++) {
-			GPUStageStep st = self._steps.get(i);
-			if (st.kind != GPU_STEP_STAGE) {
-				throw "GPUStageChain.executeCpuFloats only supports pure @gpu(stage) chains";
-			}
-			stages[i] = (BtrcGpuShaderDescriptor*)st.shader;
-			args[i] = st.toArguments();
+			GPUStageStep step = self._steps.get(i);
+			if (step.kind != GPU_STEP_STAGE) { throw "CPU execution requires a pure @gpu(stage) chain"; }
+			stages[i] = (BtrcGpuShaderDescriptor*)step.shader;
+			args[i] = step.toArguments();
 		}
-		if ((unsigned long long)count > (unsigned long long)(SIZE_MAX / sizeof(float))) {
-			throw "GPUStageChain.executeCpuFloats element count overflows byte size";
+		var input = self.cpuStorage(self._cpuInput, source.length);
+		var output = self.cpuStorage(self._cpuOutput, destination.length);
+		self._cpuInput = input;
+		self._cpuOutput = output;
+		input.asSpan().slice((size_t)0, source.length).copyFrom(source);
+		BtrcGpuError error = GPUDriver.noError();
+		bool ok = false;
+		if (self._isImage) {
+			ok = btrc_gpu_stage_chain_execute_cpu_float4((uint32_t)self._steps.length, (const BtrcGpuShaderDescriptor**)stages, args, input.borrow(), output.borrow(), (uint32_t)width, (uint32_t)height, &error);
+		} else {
+			ok = btrc_gpu_stage_chain_execute_cpu_elements((uint32_t)self._steps.length, (const BtrcGpuShaderDescriptor**)stages, args, input.borrow(), output.borrow(), (uint32_t)width, 4u, &error);
 		}
-		size_t byteCount = (size_t)count * sizeof(float);
-		float* inBuf = (float*)malloc(byteCount);
-		float* outBuf = (float*)malloc(byteCount);
-		if (inBuf == null || outBuf == null) {
-			if (inBuf != null) { free(inBuf); }
-			if (outBuf != null) { free(outBuf); }
-			throw "Out of memory in GPUStageChain.executeCpuFloats";
-		}
-		for (int i = 0; i < count; i++) { inBuf[i] = srcElements.get(i); }
-		BtrcGpuError err = GPUDriver.noError();
-		bool ok = btrc_gpu_stage_chain_execute_cpu_elements((uint32_t)self._steps.length, (const BtrcGpuShaderDescriptor**)stages, args, inBuf, outBuf, (uint32_t)count, 4u, &err);
-		if (ok) {
-			for (int i = 0; i < count; i++) { dstElements.set(i, outBuf[i]); }
-		}
-		free(inBuf);
-		free(outBuf);
-		if (!ok) { throw GPUDriver.describe(err); }
+		if (!ok) { throw GPUDriver.describe(error); }
+		destination.copyFrom(output.asConstSpan().slice((size_t)0, destination.length));
 	}
 }

@@ -1,0 +1,300 @@
+//! Modal alerts and prompts share a window, placement and event loop.
+
+enum { ALERT_BACKGROUND = 1, ALERT_TITLE, ALERT_DETAIL, ALERT_INPUT, ALERT_BUTTON_BASE = 100 };
+enum { ALERT_MAX_BUTTONS = 8 };
+
+struct BtrcAlert {
+    struct BtrcShimWindow* window;
+    struct BtrcShimWindow* parent;
+    struct BtrcShimControl* background;
+    struct BtrcShimControl* title;
+    struct BtrcShimControl* detail;
+    struct BtrcShimControl* input;
+    struct BtrcShimControl* buttons[ALERT_MAX_BUTTONS];
+    int buttonCount;
+    int chosen;
+    double scroll;
+    double limit;
+    double page;
+    double horizontal;
+    double horizontalLimit;
+    bool done;
+    bool relayout;
+    bool hasTitle;
+    bool hasMessage;
+};
+
+@noThrow void* malloc(size_t size);
+@noThrow void free(void* ptr);
+@noThrow size_t strlen(const char* text);
+@noThrow void* memcpy(void* dest, const void* src, size_t size);
+@noThrow double fmax(double x, double y);
+@noThrow double fmin(double x, double y);
+@noThrow unsigned int btrcShimWindowId(struct BtrcShimWindow* window);
+@noThrow int btrcWaylandWindowWidth(const struct BtrcWaylandWindow* window);
+@noThrow int btrcWaylandWindowHeight(const struct BtrcWaylandWindow* window);
+@noThrow bool btrcWaylandSceneDark();
+@noThrow int btrcShimControlNaturalWidth(struct BtrcShimControl* control);
+@noThrow int btrcShimControlNaturalHeightFor(struct BtrcShimControl* control, int width);
+@noThrow bool btrcWaylandWindowResize(struct BtrcWaylandWindow* window, int width, int height);
+@noThrow struct BtrcWaylandLabel* btrcWaylandLabelState(struct BtrcShimControl* control);
+@noThrow int btrcWaylandLabelMeasure(struct BtrcWaylandLabel* label, bool horizontal, int width);
+@noThrow void btrcShimWindowBeginPlacement(struct BtrcShimWindow* window);
+@noThrow void btrcShimWindowPlace(struct BtrcShimWindow* window, struct BtrcShimControl* control, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight);
+@noThrow void btrcShimWindowEndPlacement(struct BtrcShimWindow* window);
+@noThrow bool btrcWaylandSceneInput(struct BtrcWaylandDisplay* display, const struct BtrcShimEvent* event, bool* handled);
+@noThrow struct BtrcShimControl* btrcShimFillCreate(unsigned int id);
+@noThrow struct BtrcShimControl* btrcShimLabelCreate(unsigned int id, const char* title);
+@noThrow void btrcShimFillSet(struct BtrcShimControl* control, int red, int green, int blue, int alpha, double radius);
+@noThrow void btrcShimControlSetFont(struct BtrcShimControl* control, double size, bool bold);
+@noThrow void btrcShimLabelSetWrapping(struct BtrcShimControl* control, bool wrap);
+@noThrow struct BtrcShimControl* btrcShimButtonCreate(unsigned int id, const char* title);
+@noThrow struct BtrcShimWindow* btrcShimWindowCreate(const char* title, int width, int height);
+@noThrow bool btrcWaylandWindowMakeDialog(struct BtrcWaylandWindow* window, struct BtrcWaylandWindow* parent);
+@noThrow bool btrcWaylandWindowMinimum(struct BtrcWaylandWindow* window, int width, int height);
+@noThrow bool btrcShimWindowShow(struct BtrcShimWindow* window);
+@noThrow int btrcWaylandDisplayPoll(struct BtrcWaylandDisplay* display, int timeout);
+@noThrow int btrcWaylandSceneAdvance(int timeout);
+@noThrow void btrcShimWindowDestroy(struct BtrcShimWindow* window);
+@noThrow void btrcShimControlDestroy(struct BtrcShimControl* control);
+@noThrow struct BtrcShimControl* btrcShimTextCreate(unsigned int id, const char* text, const char* placeholder);
+@noThrow struct BtrcWaylandTextField* btrcWaylandFieldState(struct BtrcShimControl* control);
+@noThrow const struct BtrcEditBuffer* btrcWaylandFieldBuffer(const struct BtrcWaylandTextField* field);
+@noThrow void setModal(struct BtrcWaylandDisplay* display, struct BtrcWaylandWindow* window, void* alert);
+@noThrow bool hasModal(struct BtrcWaylandDisplay* display);
+
+@noThrow
+bool layout(struct BtrcAlert* a, bool fit) {
+    int width = btrcWaylandWindowWidth(a->window->native);
+    int height = btrcWaylandWindowHeight(a->window->native);
+    int textWidth = (int)fmax(1, width - 40);
+    int title = btrcShimControlNaturalHeightFor(a->title, textWidth);
+    int body = btrcShimControlNaturalHeightFor(a->detail, textWidth);
+    if ((a->hasTitle && title == 0) || (a->hasMessage && body == 0)) {
+        return false;
+    }
+    double inputReserve = a->input != null ? 44.0 : 0.0;
+    double content = (double)title + 8 + body;
+    if (fit) {
+        /* An alert stops growing at 460; a prompt gets room for its field. */
+        height = (int)fmin(a->input != null ? 500 : 460, fmax(138 + inputReserve, content + 88 + inputReserve));
+        if (!btrcWaylandWindowResize(a->window->native, width, height)) {
+            return false;
+        }
+    }
+    a->page = fmax(1, height - 84 - inputReserve);
+    a->limit = fmax(0, content - a->page);
+    a->scroll = fmax(0, fmin(a->limit, a->scroll));
+    int titleWidth = btrcWaylandLabelMeasure(btrcWaylandLabelState(a->title), true, textWidth);
+    int bodyWidth = btrcWaylandLabelMeasure(btrcWaylandLabelState(a->detail), true, textWidth);
+    a->horizontalLimit = fmax(0, fmax(titleWidth, bodyWidth) - textWidth);
+    a->horizontal = fmax(0, fmin(a->horizontalLimit, a->horizontal));
+    double left = 20 - a->horizontal;
+    double top = 18 - a->scroll;
+    btrcShimWindowBeginPlacement(a->window);
+    btrcShimWindowPlace(a->window, a->background, 0, 0, width, height, 0, 0, width, height);
+    btrcShimWindowPlace(a->window, a->title, left, top, textWidth, title, 20, 18, textWidth, a->page);
+    btrcShimWindowPlace(a->window, a->detail, left, top + title + 8, textWidth, body, 20, 18, textWidth, a->page);
+    if (a->input != null) {
+        btrcShimWindowPlace(a->window, a->input, 20, height - 92, textWidth, 32, 0, 0, width, height);
+    }
+    double cursorX = (double)(width - 20);
+    for (int i = a->buttonCount - 1; i >= 0; i--) {
+        double bw = fmax(84.0, btrcShimControlNaturalWidth(a->buttons[i]) + 24.0);
+        cursorX -= bw;
+        btrcShimWindowPlace(a->window, a->buttons[i], cursorX, height - 48, bw, 32, 0, 0, width, height);
+        cursorX -= 10.0;
+    }
+    btrcShimWindowEndPlacement(a->window);
+    return !a->window->placementFailed;
+}
+
+@noThrow
+bool complete(struct BtrcAlert* a, int choice) {
+    a->chosen = choice;
+    a->done = true;
+    return true;
+}
+
+@noThrow
+bool filter(void* context, const struct BtrcShimEvent* e, bool* consumed) {
+    struct BtrcAlert* a = (struct BtrcAlert*)context;
+    if (e->window != btrcShimWindowId(a->window)) {
+        *consumed = e->type == BTRC_SHIM_EVENT_WINDOW_MOUSE_ENTER ||
+                    (e->type >= BTRC_SHIM_EVENT_KEY_DOWN && e->type <= BTRC_SHIM_EVENT_MOUSE_WHEEL);
+        if (e->window == btrcShimWindowId(a->parent) && e->type == BTRC_SHIM_EVENT_WINDOW_CLOSE_REQUESTED) {
+            return complete(a, -1);
+        }
+        return true;
+    }
+    *consumed = true;
+    if (e->type == BTRC_SHIM_EVENT_WINDOW_CLOSE_REQUESTED) { return complete(a, -1); }
+    if (a->input != null && e->control == ALERT_INPUT) {
+        if (e->type == BTRC_SHIM_EVENT_CONTROL_TEXT_ACTIVATED) { return complete(a, 0); }
+        if (e->type == BTRC_SHIM_EVENT_CONTROL_TEXT_ESCAPED) { return complete(a, -1); }
+    }
+    if (e->type == BTRC_SHIM_EVENT_CONTROL_ACTIVATED && e->control >= ALERT_BUTTON_BASE &&
+        e->control < (unsigned int)(ALERT_BUTTON_BASE + a->buttonCount)) {
+        return complete(a, (int)e->control - ALERT_BUTTON_BASE);
+    }
+    if (e->type == BTRC_SHIM_EVENT_WINDOW_RESIZED || e->type == BTRC_SHIM_EVENT_WINDOW_DISPLAY_SCALE_CHANGED) {
+        a->relayout = true;
+        return true;
+    }
+    if (e->type == BTRC_SHIM_EVENT_MOUSE_WHEEL) {
+        double factor = e->data1 != 0 ? 1.0 : 32.0;
+        a->scroll -= e->wheelY * factor;
+        a->horizontal += e->wheelX * factor;
+        a->relayout = true;
+        return true;
+    }
+    if (e->type == BTRC_SHIM_EVENT_KEY_DOWN) {
+        if (e->key == BTRC_SHIM_KEY_RETURN || e->key == BTRC_SHIM_KEY_KP_ENTER) {
+            return e->repeat != 0 || complete(a, a->buttonCount > 0 ? 0 : -1);
+        }
+        if (e->key == BTRC_SHIM_KEY_ESCAPE) { return e->repeat != 0 || complete(a, -1); }
+        // A prompt sends cursor movement to the edit buffer.
+        if (a->input == null) {
+            bool scrolled = true;
+            if (e->key == BTRC_SHIM_KEY_HOME) { a->scroll = 0; }
+            else if (e->key == BTRC_SHIM_KEY_END) { a->scroll = a->limit; }
+            else if (e->key == BTRC_SHIM_KEY_LEFT) { a->horizontal -= 32; }
+            else if (e->key == BTRC_SHIM_KEY_RIGHT) { a->horizontal += 32; }
+            else if (e->key == BTRC_SHIM_KEY_UP) { a->scroll -= 32; }
+            else if (e->key == BTRC_SHIM_KEY_DOWN) { a->scroll += 32; }
+            else if (e->data1 == KEY_PAGEUP) { a->scroll -= a->page; }
+            else if (e->data1 == KEY_PAGEDOWN) { a->scroll += a->page; }
+            else { scrolled = false; }
+            if (scrolled) { a->relayout = true; return true; }
+        }
+    }
+    if (e->type >= BTRC_SHIM_EVENT_CONTROL_ACTIVATED) { return true; }
+    bool handled = false;
+    return btrcWaylandSceneInput(a->window->native->display, e, &handled);
+}
+
+@noThrow
+bool setup(struct BtrcAlert* a, struct BtrcShimWindow* parent, const char* title, const char* message) {
+    a->parent = parent;
+    a->chosen = -1;
+    a->hasTitle = title[0] != 0;
+    a->hasMessage = message[0] != 0;
+    a->background = btrcShimFillCreate(ALERT_BACKGROUND);
+    a->title = btrcShimLabelCreate(ALERT_TITLE, title);
+    a->detail = btrcShimLabelCreate(ALERT_DETAIL, message);
+    if (a->background == null || a->title == null || a->detail == null) { return false; }
+    int shade = btrcWaylandSceneDark() ? 43 : 248;
+    btrcShimFillSet(a->background, shade, shade, shade, 255, 0);
+    btrcShimControlSetFont(a->title, 16, true);
+    btrcShimLabelSetWrapping(a->title, true);
+    btrcShimLabelSetWrapping(a->detail, true);
+    return true;
+}
+
+@noThrow
+bool addButton(struct BtrcAlert* a, const char* label) {
+    int index = a->buttonCount;
+    a->buttons[index] = btrcShimButtonCreate((unsigned int)(ALERT_BUTTON_BASE + index), label);
+    if (a->buttons[index] == null) { return false; }
+    a->buttonCount++;
+    return true;
+}
+
+@noThrow
+bool addButtons(struct BtrcAlert* a, const char* packed, int count) {
+    if (count <= 0 || packed == null) { return addButton(a, "Close"); }
+    size_t bytes = strlen(packed) + (size_t)1;
+    char* labels = (char*)malloc(bytes);
+    if (labels == null) { return false; }
+    memcpy(labels, packed, bytes);
+    size_t start = 0;
+    bool ok = true;
+    for (size_t i = 0; i < bytes; i++) {
+        if (labels[i] != 0 && labels[i] != 31) { continue; }
+        labels[i] = 0;
+        ok = addButton(a, labels + start);
+        if (!ok || a->buttonCount >= count || a->buttonCount >= ALERT_MAX_BUTTONS) { break; }
+        start = i + (size_t)1;
+    }
+    free(labels);
+    return ok;
+}
+
+@noThrow
+bool runDialog(struct BtrcAlert* a, const char* title) {
+    bool prompt = a->input != null;
+    double buttonsTotal = 40.0;
+    for (int i = 0; i < a->buttonCount; i++) {
+        buttonsTotal += fmax(84.0, btrcShimControlNaturalWidth(a->buttons[i]) + 24.0) + 10.0;
+    }
+    double textWidth = fmax(btrcShimControlNaturalWidth(a->title), btrcShimControlNaturalWidth(a->detail));
+    int width = (int)fmax(prompt ? 340 : 300, fmin(600, fmax(textWidth, buttonsTotal) + 40.0));
+    a->window = btrcShimWindowCreate(title, width, prompt ? 190 : 150);
+    if (a->window == null || !btrcWaylandWindowMakeDialog(a->window->native, a->parent->native)) { return false; }
+    struct BtrcWaylandDisplay* display = a->parent->native->display;
+    setModal(display, a->window->native, a);
+    if (!btrcWaylandWindowMinimum(a->window->native, prompt ? 260 : 220, prompt ? 140 : 100) ||
+        !layout(a, true)) { return false; }
+    a->window->focused = prompt ? a->input : a->buttons[0];
+    if (!btrcShimWindowShow(a->window)) { return false; }
+    while (!a->done) {
+        if (a->relayout) {
+            a->relayout = false;
+            if (!layout(a, false)) { return false; }
+        }
+        if (btrcWaylandDisplayPoll(display, btrcWaylandSceneAdvance(-1)) < 0) { return false; }
+    }
+    return true;
+}
+
+@noThrow
+void finish(struct BtrcAlert* a) {
+    struct BtrcWaylandDisplay* display = a->parent->native->display;
+    if (a->window != null) { btrcShimWindowDestroy(a->window); }
+    setModal(display, null, null);
+    if (a->background != null) { btrcShimControlDestroy(a->background); }
+    if (a->title != null) { btrcShimControlDestroy(a->title); }
+    if (a->detail != null) { btrcShimControlDestroy(a->detail); }
+    if (a->input != null) { btrcShimControlDestroy(a->input); }
+    for (int i = 0; i < a->buttonCount; i++) { btrcShimControlDestroy(a->buttons[i]); }
+}
+
+@noThrow
+int btrcWaylandShowConfirm(struct BtrcShimWindow* parent, const char* title, const char* message,
+                           const char* packedButtons, int count) {
+    if (parent == null || title == null || message == null || hasModal(parent->native->display)) { return -1; }
+    struct BtrcAlert a = {};
+    bool ok = setup(&a, parent, title, message) && addButtons(&a, packedButtons, count) && runDialog(&a, title);
+    finish(&a);
+    return ok ? a.chosen : -1;
+}
+
+@noThrow
+int btrcWaylandShowAlert(struct BtrcShimWindow* parent, const char* title, const char* message) {
+    btrcWaylandShowConfirm(parent, title, message, "Close", 1);
+    return 1;
+}
+
+@noThrow
+char* btrcWaylandShowPrompt(struct BtrcShimWindow* parent, const char* title, const char* message,
+                            const char* defaultValue, const char* placeholder,
+                            const char* confirmLabel, const char* cancelLabel) {
+    if (parent == null || title == null || message == null || hasModal(parent->native->display)) { return null; }
+    struct BtrcAlert a = {};
+    char* result = null;
+    if (setup(&a, parent, title, message)) {
+        a.input = btrcShimTextCreate(ALERT_INPUT, defaultValue != null ? defaultValue : "",
+                                    placeholder != null ? placeholder : "");
+        const char* accept = confirmLabel != null && confirmLabel[0] != 0 ? confirmLabel : "OK";
+        const char* cancel = cancelLabel != null && cancelLabel[0] != 0 ? cancelLabel : "Cancel";
+        if (a.input != null && addButton(&a, accept) && addButton(&a, cancel) && runDialog(&a, title) && a.chosen == 0) {
+            const struct BtrcEditBuffer* buf = btrcWaylandFieldBuffer(btrcWaylandFieldState(a.input));
+            const char* text = buf != null && buf->text != null ? buf->text : "";
+            size_t bytes = strlen(text) + (size_t)1;
+            result = (char*)malloc(bytes);
+            if (result != null) { memcpy(result, text, bytes); }
+        }
+    }
+    finish(&a);
+    return result;
+}

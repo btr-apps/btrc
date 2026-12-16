@@ -68,7 +68,7 @@ int main(void) {
     int status = archive_grow_shared_state();
     if (status != 0) return status;
     if (!__btrc_tls.error_pending || strcmp(__btrc_tls.error_msg, "archive error") != 0) return 5;
-    if (__btrc_suspect_index.count != 1 || __btrc_suspect_cap < 1) return 8;
+    if (__btrc_suspect_index.count != 1 || __btrc_suspects.capacity < 1) return 8;
     __btrc_error_caught();
     if (__btrc_tls.error_pending || __btrc_suspect_index.count != 0) return 9;
     __btrc_suspect(&suspect_node, no_children, noop_destroy);

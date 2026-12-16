@@ -294,26 +294,23 @@ class Platform {
 ///     if (!Environment.unset("BTRC_DOC_EXAMPLE")) { return 1; }
 ///     if (Environment.has("BTRC_DOC_EXAMPLE")) { return 1; }
 class Environment {
-	/// Reads a variable.
-	///
-	/// @param name the variable to read
-	/// @param fallback what to return when the variable is unset or empty
-	/// @returns the variable's value, or `fallback`
-	class string get(string name, string fallback) {
-		if (name == null) { return fallback; }
-		char* value = getenv(name);
-		if (value == NULL || value[0] == '\0') { return fallback; }
-		return Strings.copy(value);
+	/// Reads a snapshot. An unset variable returns null. An empty one
+	/// returns the empty string, so an explicit override stays visible.
+	class string? find(string name) {
+		if (name == null) { return null; }
+		return __btrc_os_environment(name);
 	}
 
-	/// Whether a variable is set to a non-empty value.
-	///
-	/// @param name the variable to look for
-	/// @returns false when the variable is unset or empty
+	/// Returns the fallback when the variable is unset or empty.
+	class string get(string name, string fallback) {
+		string? value = Environment.find(name);
+		return value == null || value.isEmpty() ? fallback : value;
+	}
+
+	/// Whether a variable has a nonempty value.
 	class bool has(string name) {
-		if (name == null) { return false; }
-		char* value = getenv(name);
-		return value != NULL && value[0] != '\0';
+		string? value = Environment.find(name);
+		return value != null && !value.isEmpty();
 	}
 
 	/// Sets a variable.

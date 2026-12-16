@@ -1,0 +1,277 @@
+//! Freedesktop trash selection and publication. Keep the source leaf separate
+//! from its canonical parent so moving a symlink never touches its target.
+
+enum { TRASH_INVALID = 22, TRASH_MEMORY = 12, TRASH_EXISTS = 17, TRASH_NAME = 255 };
+
+struct TrashMove {
+	char* source;
+	char* top;
+	char* bin;
+	char* destination;
+	int parent;
+	int trash;
+	int files;
+	int info;
+	bool home;
+};
+
+@noThrow void* malloc(size_t bytes);
+@noThrow void free(void* address);
+@noThrow char* strdup(const char* text);
+@noThrow size_t strlen(const char* text);
+@noThrow char* strrchr(const char* text, int ch);
+@noThrow int strcmp(const char* first, const char* second);
+@noThrow int strncmp(const char* first, const char* second, size_t length);
+@noThrow char* getenv(const char* name);
+@noThrow char* realpath(const char* name, char* buffer);
+@noThrow int close(int descriptor);
+@noThrow int dup(int descriptor);
+@noThrow int trashError();
+@noThrow void trashFinish(void* result, char* destination, int error);
+@noThrow char* trashJoin(const char* parent, const char* leaf);
+@noThrow int trashMake(const char* path);
+@noThrow int trashOpen(const char* path);
+@noThrow int trashItem(int parent, const char* leaf);
+@noThrow int trashPrivate(int parent, const char* name);
+@noThrow int trashSameMount(int left, int right);
+@noThrow int trashParent(int directory);
+@noThrow int trashShared(int directory);
+@noThrow void trashUserName(char* name, const char* prefix);
+@noThrow int trashCandidate(char* name, char* record, const char* stem, int index);
+@noThrow int trashInfo(int directory, const char* record, const char* escaped, int* created);
+@noThrow int trashRename(int parent, const char* leaf, int files, const char* name);
+@noThrow int trashRemove(int directory, const char* name);
+
+@noThrow
+void trashPop(char* path) {
+	char* slash = strrchr(path, '/');
+	if (slash != null) { slash[slash == path ? 1 : 0] = 0; }
+}
+
+@noThrow
+int trashSource(struct TrashMove* move, const char* input) {
+	char* copy = strdup(input);
+	if (copy == null) { return TRASH_MEMORY; }
+	size_t length = strlen(copy);
+	while (length > (size_t)0 && copy[length - (size_t)1] == '/') {
+		length--;
+		copy[length] = 0;
+	}
+	char* slash = strrchr(copy, '/');
+	const char* leaf = slash == null ? copy : slash + 1;
+	if (*leaf == 0 || strcmp(leaf, ".") == 0 || strcmp(leaf, "..") == 0) {
+		free(copy);
+		return TRASH_INVALID;
+	}
+	if (slash != null) { *slash = 0; }
+	char* parent = null;
+	if (slash == null) { parent = realpath(".", null); }
+	else if (slash == copy) { parent = realpath("/", null); }
+	else { parent = realpath(copy, null); }
+	int error = 0;
+	if (parent == null) {
+		error = trashError();
+	} else {
+		move->source = trashJoin(parent, leaf);
+		if (move->source == null) { error = TRASH_MEMORY; }
+	}
+	free(copy);
+	free(parent);
+	return error;
+}
+
+@noThrow
+int trashEnsureDataHome(char* path) {
+	char* cursor = path + 1;
+	while (true) {
+		if (*cursor == 0 || *cursor == '/') {
+			char saved = *cursor;
+			*cursor = 0;
+			int result = trashMake(path);
+			*cursor = saved;
+			if (result != 0) { return -1; }
+			if (saved == 0) { return trashOpen(path); }
+		}
+		cursor++;
+	}
+}
+
+// Use the shared sticky directory when available. Otherwise the per-user
+// directory is a sibling of .Trash, directly under the mount point.
+@noThrow
+int trashVolumeBin(struct TrashMove* move, int mount) {
+	char name[80];
+	int shared = trashShared(mount);
+	if (shared >= 0) {
+		trashUserName(name, "");
+		move->trash = trashPrivate(shared, name);
+		close(shared);
+		if (move->trash >= 0) {
+			trashUserName(name, ".Trash/");
+			move->bin = trashJoin(move->top, name);
+			return move->bin == null ? TRASH_MEMORY : 0;
+		}
+	}
+	trashUserName(name, ".Trash-");
+	move->trash = trashPrivate(mount, name);
+	if (move->trash < 0) { return trashError(); }
+	move->bin = trashJoin(move->top, name);
+	return move->bin == null ? TRASH_MEMORY : 0;
+}
+
+@noThrow
+int trashVolume(struct TrashMove* move) {
+	int mount = dup(move->parent);
+	if (mount < 0) { return trashError(); }
+	int error = 0;
+	while (strcmp(move->top, "/") != 0) {
+		int up = trashParent(mount);
+		if (up < 0) { error = trashError(); break; }
+		int same = trashSameMount(mount, up);
+		if (same <= 0) {
+			if (same < 0) { error = trashError(); }
+			close(up);
+			break;
+		}
+		close(mount);
+		mount = up;
+		trashPop(move->top);
+	}
+	if (error == 0) { error = trashVolumeBin(move, mount); }
+	close(mount);
+	return error;
+}
+
+@noThrow
+int trashChoose(struct TrashMove* move) {
+	const char* xdg = getenv("XDG_DATA_HOME");
+	const char* home = getenv("HOME");
+	char* path = null;
+	if (xdg != null && *xdg == '/') { path = strdup(xdg); }
+	else if (home != null && *home == '/') { path = trashJoin(home, ".local/share"); }
+	if (path != null) {
+		int directory = trashEnsureDataHome(path);
+		if (directory >= 0) {
+			if (trashSameMount(move->parent, directory) > 0) {
+				move->home = true;
+				move->bin = trashJoin(path, "Trash");
+				int error = TRASH_MEMORY;
+				if (move->bin != null) {
+					move->trash = trashPrivate(directory, "Trash");
+					error = move->trash < 0 ? trashError() : 0;
+				}
+				close(directory);
+				free(path);
+				return error;
+			}
+			close(directory);
+		}
+		free(path);
+	}
+	return trashVolume(move);
+}
+
+@noThrow
+char* trashEscape(const char* path) {
+	const char* hex = (const char*)"0123456789ABCDEF";
+	size_t length = strlen(path);
+	if (length > ((~(size_t)0) >> (size_t)2)) { return null; }
+	char* encoded = (char*)malloc(length * (size_t)3 + (size_t)1);
+	if (encoded == null) { return null; }
+	size_t used = 0;
+	for (size_t i = 0; i < length; i++) {
+		int c = (int)(unsigned char)path[i];
+		if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+			c == '-' || c == '_' || c == '.' || c == '~' || c == '/') {
+			encoded[used++] = (char)c;
+		} else {
+			encoded[used++] = '%';
+			encoded[used++] = hex[c >> 4];
+			encoded[used++] = hex[c & 15];
+		}
+	}
+	encoded[used] = 0;
+	return encoded;
+}
+
+// Reserve the metadata name first. Only remove a record we created, and
+// only publish a destination after the no-replace rename succeeds.
+@noThrow
+int trashTransfer(struct TrashMove* move, const char* leaf, const char* files, const char* escaped) {
+	const char* stem = strlen(leaf) > (size_t)(TRASH_NAME - 32) ? (const char*)"item" : leaf;
+	char name[256];
+	char record[256];
+	for (int index = 0; index < 1000000; index++) {
+		int error = trashCandidate(name, record, stem, index);
+		if (error != 0) { return error; }
+		int created = 0;
+		error = trashInfo(move->info, record, escaped, &created);
+		if (error == 0) {
+			move->destination = trashJoin(files, name);
+			if (move->destination == null) { error = TRASH_MEMORY; }
+			else { error = trashRename(move->parent, leaf, move->files, name); }
+			if (error == 0) { return 0; }
+			free(move->destination);
+			move->destination = (char*)0;
+		}
+		if (created != 0 && trashRemove(move->info, record) != 0) { return trashError(); }
+		if (error != TRASH_EXISTS) { return error; }
+	}
+	return TRASH_EXISTS;
+}
+
+@noThrow
+int trashMove(struct TrashMove* move, const char* input) {
+	int error = trashSource(move, input);
+	if (error != 0) { return error; }
+	move->top = strdup(move->source);
+	if (move->top == null) { return TRASH_MEMORY; }
+	trashPop(move->top);
+	move->parent = trashOpen(move->top);
+	if (move->parent < 0) { return trashError(); }
+	const char* leaf = strrchr(move->source, '/') + 1;
+	if (trashItem(move->parent, leaf) != 0) { return trashError(); }
+	error = trashChoose(move);
+	if (error != 0) { return error; }
+	char* canonical = realpath(move->bin, null);
+	if (canonical == null) { return trashError(); }
+	free(move->bin);
+	move->bin = canonical;
+	size_t length = strlen(canonical);
+	if (strncmp(move->source, canonical, length) == 0 &&
+		(move->source[length] == '/' || move->source[length] == 0)) { return TRASH_INVALID; }
+	move->files = trashPrivate(move->trash, "files");
+	if (move->files < 0) { return trashError(); }
+	move->info = trashPrivate(move->trash, "info");
+	if (move->info < 0) { return trashError(); }
+	const char* original = move->source;
+	if (!move->home) {
+		original = original + strlen(move->top);
+		while (*original == '/') { original++; }
+	}
+	char* escaped = trashEscape(original);
+	char* files = trashJoin(canonical, "files");
+	if (files == null || escaped == null) { error = TRASH_MEMORY; }
+	else { error = trashTransfer(move, leaf, files, escaped); }
+	free(files);
+	free(escaped);
+	return error;
+}
+
+@noThrow
+void trashExecute(const char* input, void* result) {
+	struct TrashMove move = {};
+	move.parent = -1;
+	move.trash = -1;
+	move.files = -1;
+	move.info = -1;
+	int error = trashMove(&move, input);
+	trashFinish(result, move.destination, error);
+	if (move.info >= 0) { close(move.info); }
+	if (move.files >= 0) { close(move.files); }
+	if (move.trash >= 0) { close(move.trash); }
+	if (move.parent >= 0) { close(move.parent); }
+	free(move.bin);
+	free(move.top);
+	free(move.source);
+}

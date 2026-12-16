@@ -1,0 +1,90 @@
+//! A GameController profile exposes current values. Clear its transient
+//! capabilities on each sample because optional elements can disappear.
+
+@noThrow void gcRetain(int index, void* controller);
+@noThrow const char* gcName(int index);
+@noThrow void gcCapture(int index, struct BtrcGamepadSlot* slot);
+@noThrow void* gcHaptics(int index);
+@noThrow void gcQuiet(int index);
+@noThrow int gcDual(void* haptics);
+@noThrow int gcPlay(int index, void* haptics, int motor, int separate, float strength, int milliseconds);
+
+@noThrow void gcAttach(struct PadRoster* roster, void* controller) {
+    padLock();
+    int index = padClaim(roster, (uintptr_t)controller, false);
+    if (index >= 0) { gcRetain(index, controller); }
+    padUnlock();
+}
+
+@noThrow void gcDigital(struct BtrcGamepadSlot* slot, int number, int pressed) {
+    slot->controls = slot->controls | (1ULL << number);
+    slot->buttons = slot->buttons | padButton(number, pressed != 0);
+}
+
+@noThrow void gcTrigger(struct BtrcGamepadSlot* slot, int number, int axis, float travel) {
+    slot->controls = slot->controls | (1ULL << number);
+    slot->buttons = slot->buttons | padTrigger(number, travel);
+    slot->axes = slot->axes | (1 << axis);
+    slot->axis[axis] = padUnit(travel);
+}
+
+@noThrow void gcStick(struct BtrcGamepadSlot* slot, int x, int y, float horizontal, float vertical) {
+    slot->axes = slot->axes | (1 << x) | (1 << y);
+    slot->axis[x] = horizontal;
+    slot->axis[y] = vertical;
+}
+
+@noThrow void gcBattery(struct BtrcGamepadSlot* slot, float level, int status) {
+    slot->batteryLevel = (int)(padUnit(level) * 100.0f + 0.5f);
+    slot->batteryStatus = status;
+}
+
+@noThrow void gcRefresh(struct PadRoster* roster) {
+    padLock();
+    for (int index = 0; index < PAD_CAPACITY; index++) {
+        struct BtrcGamepadSlot* slot = btrcGamepadSlot(index);
+        long long serial = roster->connections[index].serial;
+        if (serial != slot->serial) {
+            btrcGamepadSlotClear(slot);
+            if (serial != 0LL) {
+                slot->serial = serial;
+                const char* name = gcName(index);
+                btrcGamepadSlotName(slot, name != null ? name : "Controller");
+            }
+        }
+        if (serial == 0LL) { continue; }
+        slot->controls = 0ULL;
+        slot->buttons = 0ULL;
+        slot->axes = 0;
+        for (int axis = 0; axis < PAD_AXES; axis++) { slot->axis[axis] = 0.0f; }
+        slot->batteryLevel = -1;
+        slot->batteryStatus = 0;
+        slot->rumble = gcHaptics(index) != null ? 1 : 0;
+        gcCapture(index, slot);
+    }
+    padUnlock();
+}
+
+@noThrow int gcRumble(int index, void* haptics, float low, float high, int milliseconds) {
+    if (haptics == null) { return 0; }
+    gcQuiet(index);
+    low = padUnit(low);
+    high = padUnit(high);
+    if (milliseconds <= 0 || (low == 0.0f && high == 0.0f)) { return 1; }
+    if (gcDual(haptics) == 0) {
+        return gcPlay(index, haptics, 0, 0, low > high ? low : high, milliseconds);
+    }
+    int left = low == 0.0f ? 1 : gcPlay(index, haptics, 0, 1, low, milliseconds);
+    int right = high == 0.0f ? 1 : gcPlay(index, haptics, 1, 1, high, milliseconds);
+    return left != 0 && right != 0 ? 1 : 0;
+}
+
+@noThrow int gcRequest(struct PadRoster* roster, int index, float low, float high, int milliseconds) {
+    padLock();
+    int played = 0;
+    if (padCurrent(roster, index)) {
+        played = gcRumble(index, gcHaptics(index), low, high, milliseconds);
+    }
+    padUnlock();
+    return played;
+}

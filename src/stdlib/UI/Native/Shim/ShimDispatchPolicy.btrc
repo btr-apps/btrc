@@ -1,0 +1,205 @@
+//! Choose one toolkit per process. A call before selection may use the
+//! linked-in toolkit without committing the application to that choice.
+
+struct BtrcShimToolkit;
+struct BtrcShimWebFamily;
+
+// Keep validation order independent of the order in which the ABI grew.
+enum {
+	DISPATCH_CORE, DISPATCH_CONTROLS, DISPATCH_SURFACE,
+	DISPATCH_CANVAS, DISPATCH_MATERIAL, DISPATCH_SHARED_FRAME,
+	DISPATCH_ACCESSIBILITY, DISPATCH_EXTERNAL, DISPATCH_PORTAL,
+	DISPATCH_HOST, DISPATCH_TOOLBAR, DISPATCH_TOOLBAR_SEARCH, DISPATCH_TOOLBAR_FOCUS,
+	DISPATCH_SPLIT, DISPATCH_TABLE, DISPATCH_POPOVER, DISPATCH_DIALOG, DISPATCH_TABS,
+	DISPATCH_BACKDROP, DISPATCH_ACCESSIBILITY_HOOKS, DISPATCH_WEB, DISPATCH_COLOR,
+	DISPATCH_LIST, DISPATCH_CHILD_SURFACE, DISPATCH_SWITCH, DISPATCH_PICTURE_CROP,
+	DISPATCH_SEGMENTED, DISPATCH_COUNT
+};
+
+@noThrow int strcmp(const char* left, const char* right);
+@noThrow size_t strlen(const char* text);
+@noThrow void* memcpy(void* destination, const void* source, size_t length);
+@noThrow const char* getenv(const char* variable);
+@noThrow int dispatchFormat(char* destination, size_t length, const char* format, const char* first, const char* second);
+@noThrow char* dispatchError();
+@noThrow size_t dispatchErrorCapacity();
+@noThrow const struct BtrcShimToolkit* dispatchChosen();
+@noThrow const struct BtrcShimToolkit* dispatchBuiltin();
+@noThrow void dispatchChoose(const struct BtrcShimToolkit* toolkit);
+@noThrow const char* dispatchName(const struct BtrcShimToolkit* toolkit);
+@noThrow const struct BtrcShimWebFamily* dispatchWeb(const struct BtrcShimToolkit* toolkit);
+@noThrow bool dispatchProbe(const struct BtrcShimToolkit* toolkit, char* reason, unsigned int length);
+@noThrow bool dispatchWindows();
+@noThrow bool executableDirectory(char* directory, size_t size);
+@noThrow const struct BtrcShimToolkit* dispatchLoad(const char* path, bool* tried);
+@noThrow unsigned int dispatchVersion(const struct BtrcShimToolkit* toolkit);
+@noThrow unsigned int dispatchAbi();
+@noThrow unsigned int dispatchSize(const struct BtrcShimToolkit* toolkit);
+@noThrow unsigned int dispatchMinimumSize();
+@noThrow const struct BtrcShimToolkit* dispatchAdopt(const struct BtrcShimToolkit* toolkit);
+@noThrow const char* dispatchFamilyName(int index);
+@noThrow bool dispatchPresent(const struct BtrcShimToolkit* toolkit, int index);
+@noThrow size_t dispatchFamilySize(const struct BtrcShimToolkit* toolkit, int index, size_t* required);
+@noThrow const char* dispatchMissing(const struct BtrcShimToolkit* toolkit, int index);
+
+@noThrow bool dispatchFail(const char* format, const char* first, const char* second) {
+	dispatchFormat(dispatchError(), dispatchErrorCapacity(), format, first, second);
+	return false;
+}
+
+@noThrow const struct BtrcShimToolkit* dispatchActive() {
+	const struct BtrcShimToolkit* chosen = dispatchChosen();
+	if (chosen != null) { return chosen; }
+	return dispatchBuiltin();
+}
+
+// Never pass controls between the module and the built-in web engine.
+@noThrow const struct BtrcShimWebFamily* dispatchSelectedWeb(const struct BtrcShimWebFamily* builtin) {
+	const struct BtrcShimToolkit* toolkit = dispatchActive();
+	if (toolkit == dispatchBuiltin()) { return builtin; }
+	return dispatchWeb(toolkit);
+}
+
+@noThrow bool dispatchValidName(const char* name) {
+	if (name == null || name[0] == '\0') { return false; }
+	for (int i = 0; name[i] != '\0'; i++) {
+		char c = name[i];
+		if (i == 32 || !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))) { return false; }
+	}
+	return true;
+}
+
+// Check a family's extent before reading any of its function pointers.
+@noThrow bool dispatchValidTable(const struct BtrcShimToolkit* toolkit, const char* name) {
+	if (dispatchVersion(toolkit) != dispatchAbi()) {
+		return dispatchFail("the %s table has another ABI version%s", name, "");
+	}
+	const char* actual = dispatchName(toolkit);
+	if (actual == null) { return dispatchFail("the module for %s names itself %s", name, "nothing"); }
+	if (strcmp(actual, name) != 0) { return dispatchFail("the module for %s names itself %s", name, actual); }
+	for (int i = DISPATCH_CORE; i < DISPATCH_CANVAS; i++) {
+		if (!dispatchPresent(toolkit, i)) { return dispatchFail("the %s table lacks a required family%s", name, ""); }
+	}
+	bool needsHost = false;
+	for (int i = DISPATCH_CORE; i < DISPATCH_COUNT; i++) {
+		if (!dispatchPresent(toolkit, i)) { continue; }
+		const char* family = dispatchFamilyName(i);
+		size_t required = 0;
+		size_t size = dispatchFamilySize(toolkit, i, &required);
+		if (size < required) { return dispatchFail("%s is older than this program's ABI%s", family, ""); }
+		const char* missing = dispatchMissing(toolkit, i);
+		if (missing != null) { return dispatchFail("%s.%s is not set", family, missing); }
+		if (i == DISPATCH_SPLIT || i == DISPATCH_POPOVER || i == DISPATCH_DIALOG || i == DISPATCH_TABS) {
+			needsHost = true;
+		}
+	}
+	if (needsHost && !dispatchPresent(toolkit, DISPATCH_HOST)) {
+		return dispatchFail("the %s table has views with hosts but no host family%s", name, "");
+	}
+	return true;
+}
+
+// A missing file permits the search to continue. A broken module is a
+// configuration error, so its diagnostic must survive the search.
+@noThrow const struct BtrcShimToolkit* dispatchModuleIn(const char* directory, const char* name, bool* tried) {
+	char path[4096];
+	int count = 0;
+	if (dispatchWindows()) {
+		count = dispatchFormat(path, sizeof(path), "%s\\btrc-toolkit-%s.dll", directory, name);
+	} else {
+		count = dispatchFormat(path, sizeof(path), "%s/libbtrc-toolkit-%s.so", directory, name);
+	}
+	if (count < 0 || (size_t)count >= sizeof(path)) { return (const struct BtrcShimToolkit*)0; }
+	const struct BtrcShimToolkit* toolkit = dispatchLoad(path, tried);
+	if (toolkit == null) { return (const struct BtrcShimToolkit*)0; }
+	if (dispatchSize(toolkit) < dispatchMinimumSize()) {
+		dispatchFail("the %s table is older than this program's ABI%s", name, "");
+		return (const struct BtrcShimToolkit*)0;
+	}
+	const struct BtrcShimToolkit* adopted = dispatchAdopt(toolkit);
+	if (!dispatchValidTable(adopted, name)) { return (const struct BtrcShimToolkit*)0; }
+	return adopted;
+}
+
+@noThrow const char* dispatchSiblingDirectory() {
+	if (dispatchWindows()) { return "\\..\\lib\\btrc"; }
+	return "/../lib/btrc";
+}
+
+@noThrow const struct BtrcShimToolkit* dispatchFindModule(const char* name) {
+	char directory[4000];
+	bool tried = false;
+	char separator = dispatchWindows() ? ';' : ':';
+	const char* start = getenv("BTRC_UI_TOOLKIT_PATH");
+	while (start != null && *start != '\0') {
+		size_t length = 0;
+		while (start[length] != '\0' && start[length] != separator) { length++; }
+		if (length > (size_t)0 && length < sizeof(directory)) {
+			memcpy(directory, start, length);
+			directory[length] = '\0';
+			const struct BtrcShimToolkit* found = dispatchModuleIn(directory, name, &tried);
+			if (tried) { return found; }
+		}
+		if (start[length] == '\0') { break; }
+		start = start + length + (size_t)1;
+	}
+	if (executableDirectory(directory, sizeof(directory))) {
+		const struct BtrcShimToolkit* found = dispatchModuleIn(directory, name, &tried);
+		if (tried) { return found; }
+		size_t length = strlen(directory);
+		const char* suffix = dispatchSiblingDirectory();
+		size_t bytes = strlen(suffix) + (size_t)1;
+		if (bytes <= sizeof(directory) - length) {
+			memcpy(directory + length, suffix, bytes);
+			found = dispatchModuleIn(directory, name, &tried);
+			if (tried) { return found; }
+		}
+	}
+	dispatchFail("no %s toolkit is linked in and no module for it was found%s", name, "");
+	return (const struct BtrcShimToolkit*)0;
+}
+
+@noThrow bool btrcShimToolkitUse(const char* name) {
+	char* error = dispatchError();
+	error[0] = '\0';
+	const struct BtrcShimToolkit* chosen = dispatchChosen();
+	if (chosen != null) { return dispatchFail("the %s toolkit is already chosen%s", dispatchName(chosen), ""); }
+	if (name == null) { return dispatchFail("'%s' is not a toolkit name%s", "", ""); }
+	if (!dispatchValidName(name)) { return dispatchFail("'%s' is not a toolkit name%s", name, ""); }
+	const struct BtrcShimToolkit* toolkit = dispatchBuiltin();
+	if (strcmp(name, dispatchName(toolkit)) != 0) {
+		toolkit = dispatchFindModule(name);
+		if (toolkit == null) { return false; }
+	}
+	char reason[384] = {0};
+	if (!dispatchProbe(toolkit, reason, (unsigned int)sizeof(reason))) {
+		reason[sizeof(reason) - (size_t)1] = '\0';
+		if (reason[0] == '\0') { return dispatchFail("%s cannot start here: %s", name, "no reason given"); }
+		return dispatchFail("%s cannot start here: %s", name, reason);
+	}
+	dispatchChoose(toolkit);
+	return true;
+}
+
+@noThrow const char* btrcShimToolkitName() {
+	const struct BtrcShimToolkit* chosen = dispatchChosen();
+	if (chosen == null) { return ""; }
+	return dispatchName(chosen);
+}
+
+@noThrow const char* btrcShimToolkitBuiltin() { return dispatchName(dispatchBuiltin()); }
+@noThrow const char* btrcShimToolkitError() { return dispatchError(); }
+
+@noThrow bool btrcShimToolkitHas(const char* family) {
+	const struct BtrcShimToolkit* chosen = dispatchChosen();
+	if (chosen == null || family == null) { return false; }
+	for (int i = DISPATCH_CANVAS; i < DISPATCH_COUNT; i++) {
+		if (strcmp(family, dispatchFamilyName(i)) == 0) { return dispatchPresent(chosen, i); }
+	}
+	return false;
+}
+
+@noThrow const char* dispatchLimitation(char* text, size_t capacity, const char* feature) {
+	dispatchFormat(text, capacity, "the %s toolkit has no %s", dispatchName(dispatchActive()), feature);
+	return text;
+}

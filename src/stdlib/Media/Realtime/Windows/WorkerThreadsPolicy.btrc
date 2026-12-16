@@ -1,0 +1,125 @@
+//! Windows audio thread admission and accounting. Only a pool worker's
+//! startup can wait for its peers. The caller owns a separate registration.
+
+struct WinCore {
+    unsigned int size;
+    int efficiency;
+};
+
+struct WinEnrollment {
+    void* handle;
+    uint32_t task;
+    int promoted;
+};
+
+@noThrow void* malloc(size_t bytes);
+@noThrow void free(void* data);
+@noThrow int wtOnline();
+@noThrow unsigned int wtTopology(unsigned char* records, unsigned int capacity);
+@noThrow struct WinCore wtCore(const unsigned char* records, unsigned int offset, unsigned int remaining);
+@noThrow struct WinEnrollment wtRegister(uint32_t task);
+@noThrow int wtRevert(void* handle);
+@noThrow struct WorkerPriority wtPriority();
+@noThrow int wtCritical();
+@noThrow int wtRestore(int priority);
+@noThrow uint32_t wtTask(struct BtrcRealtimePlatform* platform);
+@noThrow void wtPublish(struct BtrcRealtimePlatform* platform, uint32_t task);
+@noThrow void wtSleep(unsigned int milliseconds);
+
+struct WinThreadState {
+    void* registration;
+    int previous;
+    bool changed;
+};
+
+@noThrow uint64_t winFileTime(uint32_t high, uint32_t low) {
+    return ((uint64_t)high << (uint64_t)32) | (uint64_t)low;
+}
+
+@noThrow long long winCpuTime(uint32_t kernelHigh, uint32_t kernelLow, uint32_t userHigh, uint32_t userLow) {
+    uint64_t total = winFileTime(kernelHigh, kernelLow) + winFileTime(userHigh, userLow);
+    return (long long)(total * (uint64_t)100);
+}
+
+// Round positive sub-millisecond waits up. The all-ones value means INFINITE.
+@noThrow unsigned int winMilliseconds(struct WorkerSleep duration) {
+    long long ticks = duration.seconds * 1000LL + (duration.nanoseconds + 999999) / 1000 / 1000;
+    return (unsigned int)(ticks > 4294967294LL ? 4294967294LL : ticks);
+}
+
+@noThrow int winCores() {
+    unsigned int capacity = wtTopology(null, 0U);
+    if (capacity == 0U) {
+        int processors = wtOnline();
+        return processors > 0 ? processors : 1;
+    }
+    unsigned char* records = (unsigned char*)malloc((size_t)capacity);
+    if (records == null) { return 1; }
+    unsigned int bytes = wtTopology(records, capacity);
+    int best = -1;
+    int count = 0;
+    unsigned int at = 0U;
+    while (at < bytes && bytes <= capacity) {
+        struct WinCore core = wtCore(records, at, bytes - at);
+        if (core.size == 0U || core.size > bytes - at) { break; }
+        if (core.efficiency > best) {
+            best = core.efficiency;
+            count = 1;
+        } else if (core.efficiency == best) {
+            count++;
+        }
+        at += core.size;
+    }
+    free(records);
+    return count > 0 ? count : 1;
+}
+
+@noThrow int winPromote(struct WinThreadState* driver) {
+    if (driver->registration != null || driver->changed) { return 1; }
+    struct WinEnrollment enrollment = wtRegister(0U);
+    driver->registration = enrollment.handle;
+    if (driver->registration != null) { return 1; }
+    struct WorkerPriority previous = wtPriority();
+    if (!previous.valid || wtCritical() == 0) { return 0; }
+    driver->previous = previous.value;
+    driver->changed = true;
+    return 1;
+}
+
+@noThrow int winDemote(struct WinThreadState* driver) {
+    if (driver->registration != null) {
+        if (wtRevert(driver->registration) == 0) { return 0; }
+        driver->registration = null;
+    } else if (driver->changed) {
+        if (wtRestore(driver->previous) == 0) { return 0; }
+        driver->changed = false;
+    }
+    return 1;
+}
+
+// Worker one creates the MMCSS task. If it cannot get a task ID, each
+// subsequent worker asks for an individual registration immediately.
+@noThrow struct WinEnrollment winEnroll(struct BtrcRealtimePlatform* platform, int index) {
+    uint32_t unavailable = ~(uint32_t)0;
+    uint32_t task = 0U;
+    if (index > 1) {
+        task = wtTask(platform);
+        for (int elapsed = 0; elapsed < 2000 && task == 0U; elapsed++) {
+            wtSleep(1U);
+            task = wtTask(platform);
+        }
+        if (task == unavailable) { task = 0U; }
+    }
+    struct WinEnrollment enrollment = wtRegister(task);
+    if (enrollment.handle == null && task != 0U) { enrollment = wtRegister(0U); }
+    if (index == 1) {
+        bool usable = enrollment.handle != null && enrollment.task != 0U;
+        wtPublish(platform, usable ? enrollment.task : unavailable);
+    }
+    if (enrollment.handle == null) { enrollment.promoted = wtCritical(); }
+    return enrollment;
+}
+
+@noThrow void winLeave(void* registration) {
+    if (registration != null) { wtRevert(registration); }
+}

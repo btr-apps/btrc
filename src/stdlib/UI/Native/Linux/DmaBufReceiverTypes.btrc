@@ -1,0 +1,61 @@
+//! Host fields used by the receiver. The same ABI is included in C and Qt.
+struct BtrcDmaBufPlane {
+	uint32_t stride;
+	uint32_t offset;
+};
+struct BtrcDmaBufHeader {
+	uint32_t magic;
+	uint32_t width;
+	uint32_t height;
+	uint32_t fourcc;
+	uint64_t modifier;
+	uint32_t planes;
+	uint32_t damageCount;
+	struct BtrcDmaBufPlane plane[4];
+};
+struct BtrcDmaBufExtension {
+	uint32_t encoding;
+	uint32_t range;
+	uint32_t sync;
+	uint32_t reserved;
+	uint64_t acquirePoint;
+	uint64_t releasePoint;
+};
+struct BtrcDmaBufRect {
+	uint32_t x;
+	uint32_t y;
+	uint32_t width;
+	uint32_t height;
+};
+struct BtrcDmaBufLease;
+struct BtrcDmaBufFrame {
+	struct BtrcDmaBufHeader header;
+	struct BtrcDmaBufExtension extension;
+	int fd[4];
+	int wait;
+	struct BtrcDmaBufLease* lease;
+	struct BtrcDmaBufRect damage[16];
+};
+struct BtrcDmaBufReceiver {
+	int socket;
+	int watch;
+	bool explicitStream;
+	int producer;
+	bool holding;
+	bool skipped;
+	struct BtrcDmaBufFrame held;
+	uint32_t heldSyncobj;
+	int heldEvent;
+	long long heldDeadline;
+};
+struct BtrcDmaBufStatistics {
+	uint64_t implicit;
+	uint64_t signaled;
+	uint64_t eventfd;
+	uint64_t blocking;
+	uint64_t unacquired;
+	uint64_t released;
+	uint64_t fenced;
+	int lastWait;
+	bool syncDeviceOpen;
+};

@@ -1,0 +1,680 @@
+//! Window, keyboard and pointer events shared by GTK and Qt. Each host
+//! supplies native key constants, a queue and its surface callbacks.
+
+struct BtrcShimInjectEmitFn;
+struct BtrcWaylandModes;
+struct BtrcKineticScroll;
+struct BtrcShimWindow {
+	unsigned int id;
+	int width;
+	int height;
+	bool mapped;
+	bool textInput;
+	bool pointerInside;
+	bool minimized;
+	bool fullScreen;
+	bool fullScreenAsked;
+	double pointerX;
+	double pointerY;
+	struct BtrcWaylandModes* modes;
+	struct BtrcShimEvent gesture;
+};
+
+@noThrow struct BtrcShimWindow* nativeWindowWithId(unsigned int id);
+@noThrow void nativeTextInput(struct BtrcShimWindow* window, bool enabled);
+@noThrow void nativePixelCursor(struct BtrcShimWindow* window, const unsigned char* pixels, int width, int height, int hotX, int hotY, double scale);
+@noThrow unsigned char* nativeCopyPicture(struct BtrcShimWindow* window, int width, int height);
+@noThrow void* malloc(size_t bytes);
+@noThrow void free(void* address);
+@noThrow double floor(double value);
+@noThrow long lround(double value);
+@noThrow size_t windowRgbaBytes(int width, int height);
+@noThrow int btrcShimWindowRefreshRateMillihertz(struct BtrcShimWindow* window);
+@noThrow double btrcShimWindowPixelDensity(struct BtrcShimWindow* window);
+@noThrow void btrcShimWindowSetCursor(struct BtrcShimWindow* window, int cursor);
+@noThrow bool btrcShimWindowDrawControls(struct BtrcShimWindow* window, unsigned char* pixels, int width, int height);
+@noThrow int btrcShimPollEvent(struct BtrcShimEvent* out);
+@noThrow int waitWindowEvent(void* out, int milliseconds);
+@noThrow void* memset(void* storage, int value, size_t bytes);
+@noThrow double ceil(double value);
+@noThrow unsigned long long btrcShimTicksNS();
+@noThrow unsigned int btrcShimModState();
+@noThrow bool enqueueWindowEvent(const struct BtrcShimEvent* event, const char* text);
+@noThrow void nativePlaceWindow(struct BtrcShimWindow* window);
+@noThrow void nativeLinkDisplay(struct BtrcShimWindow* window);
+@noThrow void nativeLiveResize(unsigned int id, int width, int height);
+@noThrow void nativeFullScreen(struct BtrcShimWindow* window, bool on);
+@noThrow bool btrcWaylandModesSupports(const struct BtrcWaylandModes* modes, int mode);
+@noThrow void nativeWaylandRequest(struct BtrcShimWindow* window, int mode, bool on);
+@noThrow bool btrcWaylandModesActive(const struct BtrcWaylandModes* modes, int mode);
+@noThrow void btrcWaylandModesFocusLost(struct BtrcWaylandModes* modes);
+@noThrow bool btrcKineticStop(struct BtrcKineticScroll* kinetic);
+@noThrow int btrcKineticStep(struct BtrcKineticScroll* kinetic, double now, double* dx, double* dy);
+@noThrow bool btrcKineticActive(const struct BtrcKineticScroll* kinetic);
+@noThrow void setMomentumClock(struct BtrcShimWindow* window, bool active);
+
+@noThrow
+void initWindowEvent(struct BtrcShimEvent* event, const struct BtrcShimWindow* window, unsigned int type) {
+	memset(event, 0, sizeof(struct BtrcShimEvent));
+	event->type = type;
+	event->window = window->id;
+}
+
+@noThrow
+void pushWindow(struct BtrcShimWindow* window, unsigned int type) {
+	struct BtrcShimEvent event;
+	initWindowEvent(&event, window, type);
+	event.timestampNs = btrcShimTicksNS();
+	enqueueWindowEvent(&event, null);
+}
+
+@noThrow
+void windowScaleChanged(struct BtrcShimWindow* window) {
+	pushWindow(window, BTRC_SHIM_EVENT_WINDOW_DISPLAY_SCALE_CHANGED);
+	pushWindow(window, BTRC_SHIM_EVENT_WINDOW_PIXEL_SIZE_CHANGED);
+	nativePlaceWindow(window);
+	nativeLinkDisplay(window);
+}
+
+@noThrow
+void resizeContent(struct BtrcShimWindow* window, int width, int height) {
+	bool changed = width > 0 && height > 0 && (width != window->width || height != window->height);
+	if (changed) {
+		window->width = width;
+		window->height = height;
+	}
+	nativePlaceWindow(window);
+	if (!changed) { return; }
+	pushWindow(window, BTRC_SHIM_EVENT_WINDOW_RESIZED);
+	pushWindow(window, BTRC_SHIM_EVENT_WINDOW_PIXEL_SIZE_CHANGED);
+	pushWindow(window, BTRC_SHIM_EVENT_WINDOW_EXPOSED);
+	nativeLiveResize(window->id, width, height);
+}
+
+@noThrow
+void windowShown(struct BtrcShimWindow* window) {
+	window->mapped = true;
+	nativePlaceWindow(window);
+	pushWindow(window, BTRC_SHIM_EVENT_WINDOW_SHOWN);
+	pushWindow(window, BTRC_SHIM_EVENT_WINDOW_EXPOSED);
+}
+
+@noThrow
+void windowFocus(struct BtrcShimWindow* window, bool active, bool compositorFocused) {
+	pushWindow(window, active ? BTRC_SHIM_EVENT_WINDOW_FOCUS_GAINED : BTRC_SHIM_EVENT_WINDOW_FOCUS_LOST);
+	if (!active && !compositorFocused) { btrcWaylandModesFocusLost(window->modes); }
+}
+
+@noThrow
+void windowHidden(struct BtrcShimWindow* window, bool* focused) {
+	window->mapped = false;
+	nativePlaceWindow(window);
+	// Qt can hide a window without a separate keyboard focus change.
+	if (focused != null && *focused) {
+		*focused = false;
+		windowFocus(window, false, false);
+	}
+	pushWindow(window, BTRC_SHIM_EVENT_WINDOW_HIDDEN);
+}
+
+@noThrow
+void pushMode(struct BtrcShimWindow* window, int mode, bool on, int reason) {
+	struct BtrcShimEvent event;
+	initWindowEvent(&event, window, BTRC_SHIM_EVENT_WINDOW_MODE_CHANGED);
+	event.data1 = mode;
+	event.data2 = reason;
+	event.down = on ? 1 : 0;
+	enqueueWindowEvent(&event, null);
+}
+
+@noThrow
+bool supportsWindowMode(struct BtrcShimWindow* window, int mode, bool nativeGrab) {
+	if (mode == BTRC_SHIM_WINDOW_MODE_FULL_SCREEN) { return true; }
+	if (window->modes != null) { return btrcWaylandModesSupports(window->modes, mode); }
+	return mode == BTRC_SHIM_WINDOW_MODE_KEYBOARD_GRAB && nativeGrab;
+}
+
+@noThrow
+bool activeWindowMode(struct BtrcShimWindow* window, int mode, bool nativeGrab) {
+	if (mode == BTRC_SHIM_WINDOW_MODE_FULL_SCREEN) { return window->fullScreen; }
+	if (window->modes != null) { return btrcWaylandModesActive(window->modes, mode); }
+	return mode == BTRC_SHIM_WINDOW_MODE_KEYBOARD_GRAB && nativeGrab;
+}
+
+@noThrow
+void requestWindowMode(struct BtrcShimWindow* window, int mode, bool on) {
+	if (mode == BTRC_SHIM_WINDOW_MODE_FULL_SCREEN) {
+		if (window->fullScreen == on) { return; }
+		window->fullScreenAsked = true;
+		nativeFullScreen(window, on);
+	} else if (btrcWaylandModesSupports(window->modes, mode)) {
+		nativeWaylandRequest(window, mode, on);
+	} else if (on) {
+		pushMode(window, mode, false, BTRC_SHIM_WINDOW_MODE_REFUSED);
+	}
+}
+
+@noThrow
+void windowStateChanged(struct BtrcShimWindow* window, bool minimized, bool fullScreen, bool lostFocus) {
+	if (minimized != window->minimized) {
+		window->minimized = minimized;
+		pushWindow(window, minimized ? BTRC_SHIM_EVENT_WINDOW_MINIMIZED : BTRC_SHIM_EVENT_WINDOW_RESTORED);
+	}
+	if (lostFocus) { btrcWaylandModesFocusLost(window->modes); }
+	if (fullScreen != window->fullScreen) {
+		window->fullScreen = fullScreen;
+		pushMode(window, BTRC_SHIM_WINDOW_MODE_FULL_SCREEN, fullScreen,
+			window->fullScreenAsked ? BTRC_SHIM_WINDOW_MODE_REQUESTED : BTRC_SHIM_WINDOW_MODE_USER);
+		window->fullScreenAsked = false;
+	}
+}
+
+@noThrow
+void setDisplayActive(struct BtrcShimWindow* window, bool* linked, bool active) {
+	if (*linked == active) { return; }
+	*linked = active;
+	nativeLinkDisplay(window);
+}
+
+// No monitor is attached while a window is being created. Use the
+// existing fallback until its display supplies a real refresh rate.
+@noThrow
+int displayRate(int millihertz) { return millihertz > 0 ? millihertz : 120000; }
+
+@noThrow
+unsigned long long frameNanoseconds(int rate) {
+	return (unsigned long long)(1000000000000.0 / (double)displayRate(rate));
+}
+
+struct WindowTiming {
+	int rate;
+	double density;
+	bool toolkitClock;
+	unsigned long long period;
+};
+
+// Before the GPU surface exists the toolkit supplies frame ticks. Once
+// it presents, the compositor drives the link with the same period.
+@noThrow
+struct WindowTiming windowTiming(struct BtrcShimWindow* window, bool active, bool presenting) {
+	struct WindowTiming timing;
+	timing.rate = btrcShimWindowRefreshRateMillihertz(window);
+	timing.density = btrcShimWindowPixelDensity(window);
+	timing.toolkitClock = active && !presenting;
+	timing.period = active ? frameNanoseconds(timing.rate) : 0ULL;
+	return timing;
+}
+
+@noThrow
+void pushDisplayFrame(struct BtrcShimWindow* window, unsigned long long now, int rate, double density, unsigned long long sequence) {
+	struct BtrcShimEvent event;
+	initWindowEvent(&event, window, BTRC_SHIM_EVENT_DISPLAY_FRAME);
+	event.frameTimestampNs = now;
+	event.frameTargetTimestampNs = now + frameNanoseconds(rate);
+	event.frameRefreshRateMillihertz = rate;
+	event.frameDisplayScale = density;
+	event.frameSequence = sequence;
+	event.timestampNs = now;
+	enqueueWindowEvent(&event, null);
+}
+
+struct WindowKeys {
+	unsigned int escape;
+	unsigned int enter;
+	unsigned int keypadEnter;
+	unsigned int left;
+	unsigned int right;
+	unsigned int up;
+	unsigned int down;
+	unsigned int tab;
+	unsigned int backtab;
+	unsigned int backspace;
+	unsigned int forwardDelete;
+	unsigned int home;
+	unsigned int end;
+	unsigned int leftShift;
+	unsigned int rightShift;
+	unsigned int leftAlt;
+	unsigned int rightAlt;
+	unsigned int pageUp;
+	unsigned int pageDown;
+	unsigned int f10;
+	unsigned int menu;
+	unsigned int firstLetter;
+	unsigned int shiftedLeft;
+	unsigned int shiftedRight;
+};
+
+@noThrow
+unsigned int windowModifiers(bool shift, bool control, bool alt, bool meta) {
+	unsigned int mask = 0u;
+	if (shift) { mask |= BTRC_SHIM_MOD_SHIFT; }
+	if (control) { mask |= BTRC_SHIM_MOD_CTRL; }
+	if (alt) { mask |= BTRC_SHIM_MOD_ALT; }
+	if (meta) { mask |= BTRC_SHIM_MOD_GUI; }
+	return mask;
+}
+
+// Qt names letters in capitals. GDK supplies the lower-case keyval.
+// Both name the physical key by the character on its unshifted level.
+@noThrow
+unsigned int windowScancode(const struct WindowKeys* keys, unsigned int key) {
+	if (key >= keys->firstLetter && key - keys->firstLetter < 26u) { return key - keys->firstLetter + BTRC_SHIM_SCANCODE_A; }
+	if (key == BTRC_SHIM_SCANCODE_LEFTBRACKET || key == keys->shiftedLeft) { return BTRC_SHIM_SCANCODE_LEFTBRACKET; }
+	if (key == BTRC_SHIM_SCANCODE_RIGHTBRACKET || key == keys->shiftedRight) { return BTRC_SHIM_SCANCODE_RIGHTBRACKET; }
+	if (key == keys->backspace) { return BTRC_SHIM_SCANCODE_BACKSPACE; }
+	if (key == keys->left) { return BTRC_SHIM_SCANCODE_LEFT; }
+	if (key == keys->end) { return BTRC_SHIM_SCANCODE_END; }
+	return 0u;
+}
+
+@noThrow
+unsigned int windowKey(const struct WindowKeys* keys, unsigned int key) {
+	if (key == keys->escape) { return BTRC_SHIM_KEY_ESCAPE; }
+	if (key == keys->enter) { return BTRC_SHIM_KEY_RETURN; }
+	if (key == keys->keypadEnter) { return BTRC_SHIM_KEY_KP_ENTER; }
+	if (key == 32u) { return BTRC_SHIM_KEY_SPACE; }
+	if (key == keys->left) { return BTRC_SHIM_KEY_LEFT; }
+	if (key == keys->right) { return BTRC_SHIM_KEY_RIGHT; }
+	if (key == keys->up) { return BTRC_SHIM_KEY_UP; }
+	if (key == keys->down) { return BTRC_SHIM_KEY_DOWN; }
+	if (key == keys->tab || key == keys->backtab) { return BTRC_SHIM_KEY_TAB; }
+	if (key == keys->backspace) { return BTRC_SHIM_KEY_BACKSPACE; }
+	if (key == keys->forwardDelete) { return BTRC_SHIM_KEY_DELETE; }
+	if (key == keys->home) { return BTRC_SHIM_KEY_HOME; }
+	if (key == keys->end) { return BTRC_SHIM_KEY_END; }
+	if (key == keys->leftShift) { return BTRC_SHIM_KEY_LSHIFT; }
+	if (key == keys->rightShift) { return BTRC_SHIM_KEY_RSHIFT; }
+	if (key == keys->leftAlt) { return BTRC_SHIM_KEY_LALT; }
+	if (key == keys->rightAlt) { return BTRC_SHIM_KEY_RALT; }
+	if (key == keys->pageUp) { return BTRC_SHIM_KEY_PAGE_UP; }
+	if (key == keys->pageDown) { return BTRC_SHIM_KEY_PAGE_DOWN; }
+	if (key == keys->f10) { return BTRC_SHIM_KEY_F10; }
+	if (key == keys->menu) { return BTRC_SHIM_KEY_MENU; }
+	if (key == keys->firstLetter) { return BTRC_SHIM_KEY_A; }
+	if (key == keys->firstLetter + (BTRC_SHIM_SCANCODE_C - BTRC_SHIM_SCANCODE_A)) { return BTRC_SHIM_KEY_C; }
+	if (key == keys->firstLetter + (BTRC_SHIM_SCANCODE_V - BTRC_SHIM_SCANCODE_A)) { return BTRC_SHIM_KEY_V; }
+	return BTRC_SHIM_KEY_UNKNOWN;
+}
+
+@noThrow
+void pushWindowKey(struct BtrcShimWindow* window, const struct WindowKeys* keys, unsigned int key,
+		unsigned int base, unsigned int physical, bool down, bool repeat) {
+	if (base != 0u && windowScancode(keys, base) != 0u) { key = base; }
+	struct BtrcShimEvent event;
+	initWindowEvent(&event, window, down ? BTRC_SHIM_EVENT_KEY_DOWN : BTRC_SHIM_EVENT_KEY_UP);
+	event.key = windowKey(keys, key);
+	event.scancode = windowScancode(keys, key);
+	if (physical != 0u) {
+		event.physicalSet = BTRC_SHIM_PHYSICAL_XKB;
+		event.physicalCode = physical;
+	}
+	event.modifiers = btrcShimModState();
+	event.down = down ? 1 : 0;
+	event.repeat = repeat ? 1 : 0;
+	event.timestampNs = btrcShimTicksNS();
+	enqueueWindowEvent(&event, null);
+}
+
+@noThrow
+bool keyTypesText(unsigned int character, bool chord) {
+	return !chord && character >= 0x20u && character != 0x7fu;
+}
+
+@noThrow
+void pushWindowText(struct BtrcShimWindow* window, const char* text, bool editing, int cursor) {
+	struct BtrcShimEvent event;
+	initWindowEvent(&event, window, editing ? BTRC_SHIM_EVENT_TEXT_EDITING : BTRC_SHIM_EVENT_TEXT_INPUT);
+	event.data1 = cursor;
+	enqueueWindowEvent(&event, text == null ? "" : text);
+}
+
+@noThrow
+void windowPointer(struct BtrcShimWindow* window, unsigned int type, double x, double y, unsigned int button, int down, unsigned int clicks) {
+	if (type == BTRC_SHIM_EVENT_MOUSE_MOTION && btrcWaylandModesActive(window->modes, BTRC_SHIM_WINDOW_MODE_POINTER_LOCK)) { return; }
+	struct BtrcShimEvent event;
+	initWindowEvent(&event, window, type);
+	event.x = (float)x;
+	event.y = (float)y;
+	event.button = button;
+	event.down = down;
+	event.clicks = clicks;
+	event.modifiers = btrcShimModState();
+	event.timestampNs = btrcShimTicksNS();
+	enqueueWindowEvent(&event, null);
+}
+
+@noThrow
+void pushScroll(struct BtrcShimWindow* window, double dx, double dy, bool precise, int phase, int momentum) {
+	struct BtrcShimEvent event;
+	initWindowEvent(&event, window, BTRC_SHIM_EVENT_MOUSE_WHEEL);
+	event.x = (float)window->pointerX;
+	event.y = (float)window->pointerY;
+	event.wheelX = (float)dx;
+	event.wheelY = (float)dy;
+	event.modifiers = btrcShimModState();
+	event.data1 = precise ? 1 : 0;
+	event.data2 = phase | (momentum << 8);
+	event.timestampNs = btrcShimTicksNS();
+	enqueueWindowEvent(&event, null);
+}
+
+@noThrow
+void stopMomentum(struct BtrcShimWindow* window, struct BtrcKineticScroll* kinetic) {
+	setMomentumClock(window, false);
+	if (btrcKineticStop(kinetic)) { pushScroll(window, 0.0, 0.0, true, BTRC_SHIM_SCROLL_NONE, BTRC_SHIM_SCROLL_ENDED); }
+}
+
+@noThrow
+bool advanceMomentum(struct BtrcShimWindow* window, struct BtrcKineticScroll* kinetic, double now) {
+	double dx = 0.0;
+	double dy = 0.0;
+	int phase = btrcKineticStep(kinetic, now, &dx, &dy);
+	if (phase != BTRC_SHIM_SCROLL_NONE) { pushScroll(window, dx, dy, true, BTRC_SHIM_SCROLL_NONE, phase); }
+	return btrcKineticActive(kinetic);
+}
+
+@noThrow
+void pushGesture(struct BtrcShimWindow* window, unsigned int phase, unsigned int modifiers) {
+	struct BtrcShimEvent* gesture = &window->gesture;
+	gesture->gesturePhase = phase;
+	gesture->modifiers = modifiers;
+	gesture->timestampNs = btrcShimTicksNS();
+	gesture->touchTime = (double)gesture->timestampNs / 1000000000.0;
+	enqueueWindowEvent(gesture, null);
+	if (phase >= 3u) { gesture->gestureKind = 0u; }
+}
+
+@noThrow
+void beginGesture(struct BtrcShimWindow* window, unsigned int kind, unsigned int fingers, double x, double y, unsigned int modifiers) {
+	struct BtrcShimEvent* gesture = &window->gesture;
+	initWindowEvent(gesture, window, BTRC_SHIM_EVENT_TOUCH_GESTURE);
+	gesture->gestureKind = kind;
+	gesture->gestureFingers = fingers;
+	gesture->gestureScale = 1.0;
+	gesture->x = (float)x;
+	gesture->y = (float)y;
+	gesture->touchWidth = window->width;
+	gesture->touchHeight = window->height;
+	pushGesture(window, 1u, modifiers);
+}
+
+@noThrow
+bool validCursor(int width, int height) {
+	return width > 0 && height > 0 && width <= 1024 && height <= 1024;
+}
+
+struct CursorMetrics {
+	double scale;
+	int width;
+	int height;
+	int hotX;
+	int hotY;
+};
+
+@noThrow
+void cursorMetrics(struct CursorMetrics* cursor, int width, int height, int hotX, int hotY, double scale) {
+	cursor->scale = scale > 0.0 ? scale : 1.0;
+	cursor->width = (int)ceil((double)width / cursor->scale);
+	cursor->height = (int)ceil((double)height / cursor->scale);
+	cursor->hotX = (int)((double)hotX / cursor->scale);
+	cursor->hotY = (int)((double)hotY / cursor->scale);
+}
+
+@noThrow
+unsigned int btrcShimWindowId(struct BtrcShimWindow* window) { return window == null ? 0u : window->id; }
+
+@noThrow
+bool btrcShimWindowIsMinimized(struct BtrcShimWindow* window) { return window->minimized; }
+
+@noThrow
+int btrcShimWindowWidth(struct BtrcShimWindow* window) { return window->width; }
+
+@noThrow
+int btrcShimWindowHeight(struct BtrcShimWindow* window) { return window->height; }
+
+@noThrow
+int btrcShimWindowPixelWidth(struct BtrcShimWindow* window) {
+	return (int)lround((double)window->width * btrcShimWindowPixelDensity(window));
+}
+
+@noThrow
+int btrcShimWindowPixelHeight(struct BtrcShimWindow* window) {
+	return (int)lround((double)window->height * btrcShimWindowPixelDensity(window));
+}
+
+@noThrow
+void btrcShimWindowSafeAreaInsets(struct BtrcShimWindow* window, double* top, double* bottom, double* left, double* right) {
+	(void)window;
+	if (top != null) { *top = 0.0; }
+	if (bottom != null) { *bottom = 0.0; }
+	if (left != null) { *left = 0.0; }
+	if (right != null) { *right = 0.0; }
+}
+
+// Desktop toolkits deliver touch on a drawn surface through pointer events.
+@noThrow
+int btrcShimInputModality() { return 0; }
+
+@noThrow
+int btrcShimTouchCapability() { return 0; }
+
+// Both toolkits batch changes until their next paint and present in sRGB.
+@noThrow
+void btrcShimWindowBeginBatchUpdates(struct BtrcShimWindow* window) { (void)window; }
+
+@noThrow
+void btrcShimWindowEndBatchUpdates(struct BtrcShimWindow* window) { (void)window; }
+
+@noThrow
+void btrcShimWindowSetExtendedDynamicRange(struct BtrcShimWindow* window, bool enabled) {
+	(void)window;
+	(void)enabled;
+}
+
+@noThrow
+double btrcShimWindowCurrentEdrHeadroom(struct BtrcShimWindow* window) { (void)window; return 1.0; }
+
+@noThrow
+double btrcShimWindowPotentialEdrHeadroom(struct BtrcShimWindow* window) { (void)window; return 1.0; }
+
+@noThrow
+void btrcShimWindowSetColorSpace(struct BtrcShimWindow* window, int colorSpace) {
+	(void)window;
+	(void)colorSpace;
+}
+
+@noThrow
+bool btrcShimWindowSupportsSoftware(struct BtrcShimWindow* window) { (void)window; return true; }
+
+@noThrow
+bool btrcShimWindowSetPixelCursor(struct BtrcShimWindow* window, const unsigned char* rgba, int width, int height,
+                                 int hotX, int hotY, double scale) {
+	if (rgba == null) {
+		btrcShimWindowSetCursor(window, BTRC_SHIM_CURSOR_DEFAULT);
+		return true;
+	}
+	if (!validCursor(width, height)) { return false; }
+	nativePixelCursor(window, rgba, width, height, hotX, hotY, scale);
+	return true;
+}
+
+@noThrow
+void btrcShimWindowStartTextInput(struct BtrcShimWindow* window) {
+	if (window->textInput) { return; }
+	window->textInput = true;
+	nativeTextInput(window, true);
+}
+
+@noThrow
+void btrcShimWindowStopTextInput(struct BtrcShimWindow* window) {
+	if (!window->textInput) { return; }
+	window->textInput = false;
+	nativeTextInput(window, false);
+}
+
+@noThrow
+bool btrcShimWindowTextInputActive(struct BtrcShimWindow* window) { return window->textInput; }
+
+@noThrow
+void btrcShimFreePixels(unsigned char* pixels) { free(pixels); }
+
+@noThrow
+void btrcShimFree(char* text) { free(text); }
+
+@noThrow
+int btrcShimWaitEvent(struct BtrcShimEvent* out, int timeoutMilliseconds) {
+	return btrcShimPollEvent(out) != 0 ? 1 : waitWindowEvent(out, timeoutMilliseconds);
+}
+
+@noThrow
+bool btrcShimPushWake() {
+	struct BtrcShimEvent event;
+	memset(&event, 0, sizeof(struct BtrcShimEvent));
+	event.type = BTRC_SHIM_EVENT_USER;
+	return enqueueWindowEvent(&event, null);
+}
+
+@noThrow
+int btrcShimAutomationPointer(unsigned int id, double* x, double* y) {
+	struct BtrcShimWindow* window = nativeWindowWithId(id);
+	if (window == null || x == null || y == null) { return 0; }
+	*x = window->pointerX;
+	*y = window->pointerY;
+	return window->pointerInside ? 1 : 0;
+}
+
+// The compositor owns GPU-only frames. Native capture supplies the last
+// software picture or a black background, then draws the controls over it.
+@noThrow
+unsigned char* btrcShimCaptureWindowRgba(unsigned int id, int* outWidth, int* outHeight) {
+	if (outWidth == null || outHeight == null) { return null; }
+	*outWidth = 0;
+	*outHeight = 0;
+	struct BtrcShimWindow* window = nativeWindowWithId(id);
+	if (window == null) { return null; }
+	int width = btrcShimWindowPixelWidth(window);
+	int height = btrcShimWindowPixelHeight(window);
+	if (windowRgbaBytes(width, height) == (size_t)0) { return null; }
+	unsigned char* pixels = nativeCopyPicture(window, width, height);
+	if (pixels == null) { return null; }
+	btrcShimWindowDrawControls(window, pixels, width, height);
+	*outWidth = width;
+	*outHeight = height;
+	return pixels;
+}
+
+@noThrow struct BtrcShimInjectEmitFn windowEmitter();
+@noThrow bool nativeClickButton(struct BtrcShimWindow* window, double x, double y);
+@noThrow unsigned int btrcShimMapDriverButton(int button);
+@noThrow bool btrcShimEmitClickEvents(struct BtrcShimInjectEmitFn emit, void* context, unsigned int id,
+		double x, double y, int button, int clicks);
+@noThrow bool btrcShimEmitDragEvents(struct BtrcShimInjectEmitFn emit, void* context, unsigned int id,
+		double fromX, double fromY, double toX, double toY, int steps);
+@noThrow bool btrcShimEmitScrollEvents(struct BtrcShimInjectEmitFn emit, void* context, unsigned int id,
+		double x, double y, double dx, double dy, bool momentum);
+@noThrow bool btrcShimEmitTwoFingerSwipeEvents(struct BtrcShimInjectEmitFn emit, void* context, unsigned int id,
+		double x, double y, double dx, double dy, int steps, double now);
+@noThrow bool btrcShimEmitPinchEvents(struct BtrcShimInjectEmitFn emit, void* context, unsigned int id,
+		double x, double y, double magnification, int steps, double now);
+@noThrow bool btrcShimEmitKeyEvents(struct BtrcShimInjectEmitFn emit, void* context, unsigned int id,
+		const char* keyName, const char* text, unsigned int modifiers);
+
+@noThrow
+bool injected(void* context, const struct BtrcShimEvent* event, const char* text) {
+	(void)context;
+	return enqueueWindowEvent(event, text);
+}
+
+// Native buttons own primary activation. All remaining input enters the
+// same queue as a real event, and a missing window refuses the entire act.
+@noThrow
+bool btrcShimInjectClick(unsigned int id, double x, double y, int button, int clicks) {
+	struct BtrcShimWindow* window = nativeWindowWithId(id);
+	if (window == null) { return false; }
+	if (btrcShimMapDriverButton(button) == 1u && nativeClickButton(window, x, y)) { return true; }
+	return btrcShimEmitClickEvents(windowEmitter(), null, id, x, y, button, clicks);
+}
+
+@noThrow
+bool btrcShimInjectDrag(unsigned int id, double fromX, double fromY, double toX, double toY, int steps) {
+	return nativeWindowWithId(id) != null && btrcShimEmitDragEvents(windowEmitter(), null, id, fromX, fromY, toX, toY, steps);
+}
+
+@noThrow
+bool btrcShimInjectScroll(unsigned int id, double x, double y, double dx, double dy, bool momentum) {
+	return nativeWindowWithId(id) != null && btrcShimEmitScrollEvents(windowEmitter(), null, id, x, y, dx, dy, momentum);
+}
+
+@noThrow
+bool btrcShimInjectTwoFingerSwipe(unsigned int id, double x, double y, double dx, double dy, int steps) {
+	return nativeWindowWithId(id) != null && btrcShimEmitTwoFingerSwipeEvents(windowEmitter(), null, id, x, y, dx, dy, steps, (double)btrcShimTicksNS() / 1e9);
+}
+
+@noThrow
+bool btrcShimInjectPinch(unsigned int id, double x, double y, double magnification, int steps) {
+	return nativeWindowWithId(id) != null && btrcShimEmitPinchEvents(windowEmitter(), null, id, x, y, magnification, steps, (double)btrcShimTicksNS() / 1e9);
+}
+
+@noThrow
+bool btrcShimInjectKey(unsigned int id, const char* keyName, const char* text, unsigned int modifiers) {
+	return nativeWindowWithId(id) != null && btrcShimEmitKeyEvents(windowEmitter(), null, id, keyName, text, modifiers);
+}
+
+struct TextBounds {
+	int width;
+	int height;
+	double x;
+	double y;
+};
+
+@noThrow
+bool validTextRun(const char* text, double size, int* width, int* height) {
+	return text != null && width != null && height != null && size > 0.0;
+}
+
+// Fit both the ink and the advance. Pango reports whole pixel bounds.
+// Qt uses fractional coordinates relative to the baseline.
+@noThrow
+bool measureTextRun(struct TextBounds* bounds, double inkLeft, double inkRight, double inkTop, double inkBottom,
+                    double advance, double logicalTop, double logicalBottom, int lineHeight, bool wholePixels) {
+	double left = inkLeft < 0.0 ? inkLeft : 0.0;
+	double right = inkRight > advance ? inkRight : advance;
+	double top = inkTop < logicalTop ? inkTop : logicalTop;
+	double bottom = inkBottom > logicalBottom ? inkBottom : logicalBottom;
+	double width = ceil(right - left);
+	double height = ceil(bottom - top);
+	if (!(width <= 8192.0) || !(height <= 8192.0) || lineHeight > 8192) { return false; }
+	bounds->width = width > 1.0 ? (int)width : 1;
+	bounds->height = height > (double)lineHeight ? (int)height : lineHeight;
+	double padding = ((double)bounds->height - (bottom - top)) * 0.5;
+	bounds->x = -left;
+	bounds->y = (wholePixels ? floor(padding) : padding) - top;
+	return bounds->height > 0;
+}
+
+// Cairo supplies A8 coverage, Qt supplies native ARGB32. Stride counts
+// elements of the supplied plane. Publish dimensions only with a mask.
+@noThrow
+unsigned char* textRunMask(const struct TextBounds* bounds, const unsigned char* coverage, const uint32_t* argb,
+                           size_t stride, int* width, int* height) {
+	size_t bytes = windowRgbaBytes(bounds->width, bounds->height);
+	if (bytes == (size_t)0 || (coverage == null && argb == null) || stride < (size_t)bounds->width) { return null; }
+	unsigned char* pixels = (unsigned char*)malloc(bytes);
+	if (pixels == null) { return null; }
+	size_t at = 0;
+	for (int row = 0; row < bounds->height; row++) {
+		size_t start = (size_t)row * stride;
+		for (int column = 0; column < bounds->width; column++) {
+			size_t index = start + (size_t)column;
+			pixels[at] = 255u;
+			pixels[at + (size_t)1] = 255u;
+			pixels[at + (size_t)2] = 255u;
+			pixels[at + (size_t)3] = coverage != null ? coverage[index] : (unsigned char)(argb[index] >> 24);
+			at += (size_t)4;
+		}
+	}
+	*width = bounds->width;
+	*height = bounds->height;
+	return pixels;
+}

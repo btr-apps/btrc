@@ -1,52 +1,22 @@
+/* btrc-runtime-helper:begin __btrc_os_open_wide */
+static inline void* __btrc_os_open_wide(const unsigned short* path, const unsigned short* mode) {
+    return _wfopen((const wchar_t*)path, (const wchar_t*)mode);
+}
+/* btrc-runtime-helper:end __btrc_os_open_wide */
 /* btrc-runtime-helper:begin __btrc_fopen_utf8 */
 static FILE* __btrc_fopen_utf8(const char* path, const char* mode) {
     if (path == NULL || mode == NULL) return NULL;
 #if defined(_WIN32)
-    wchar_t* wpath = (wchar_t*)__btrc_utf8_to_wide_strict(path);
-    wchar_t* wmode = (wchar_t*)__btrc_utf8_to_wide_strict(mode);
-    FILE* handle = NULL;
-    if (wpath != NULL && wmode != NULL) handle = _wfopen(wpath, wmode);
-    free(wpath);
-    free(wmode);
-    return handle;
+    return (FILE*)__btrc_os_open_utf8(path, mode);
 #else
     return fopen(path, mode);
 #endif
 }
 /* btrc-runtime-helper:end __btrc_fopen_utf8 */
 /* btrc-runtime-helper:begin __btrc_trash_move */
-struct BtrcTrashResultStorage {
-    char* destination;
-    char* message;
-    const char* fallback;
-};
 extern struct BtrcTrashResultStorage* btrcMoveToTrash(const char* path);
 static int __btrc_trash_move(const char* path, char** destination_out, char** error_out) {
-    if (destination_out != NULL) *destination_out = NULL;
-    if (error_out != NULL) *error_out = NULL;
-    struct BtrcTrashResultStorage* result = btrcMoveToTrash(path);
-    if (result == NULL) return -1;
-    const char* error = result->message != NULL ? result->message : result->fallback;
-    if (error != NULL) {
-        if (error_out != NULL) {
-            size_t len = strlen(error);
-            char* copy = (char*)malloc(len + 1u);
-            if (copy != NULL) memcpy(copy, error, len + 1u);
-            *error_out = copy;
-        }
-        free(result->destination);
-        free(result->message);
-        free(result);
-        return 1;
-    }
-    if (destination_out != NULL) {
-        *destination_out = result->destination;
-    } else {
-        free(result->destination);
-    }
-    free(result->message);
-    free(result);
-    return 0;
+    return __btrc_os_finish_trash(btrcMoveToTrash(path), destination_out, error_out);
 }
 /* btrc-runtime-helper:end __btrc_trash_move */
 /* btrc-runtime-helper:begin __btrc_posix_descriptor_cloexec */
@@ -72,54 +42,57 @@ static int __btrc_posix_descriptor_nonblocking(int descriptor) {
 }
 /* btrc-runtime-helper:end __btrc_posix_descriptor_nonblocking */
 /* btrc-runtime-helper:begin __btrc_posix_path_exists */
-static int __btrc_posix_path_exists(const char* path) {
+static inline int __btrc_posix_path_exists(const char* path) {
     if (path == NULL) return 0;
     struct stat st;
     return stat(path, &st) == 0 ? 1 : 0;
 }
 /* btrc-runtime-helper:end __btrc_posix_path_exists */
 /* btrc-runtime-helper:begin __btrc_posix_fill_snapshot_fields */
-static void __btrc_posix_fill_snapshot_fields(
-        const struct stat* status,
-        int* kind_out,
-        long long* size_out,
-        unsigned long long* dev_out,
-        unsigned long long* ino_out,
-        unsigned long long* mode_out,
-        unsigned long long* mtime_sec_out,
-        unsigned long long* mtime_nsec_out,
-        unsigned long long* ctime_sec_out,
-        unsigned long long* ctime_nsec_out) {
+static inline void __btrc_posix_fill_snapshot_fields(const struct stat* status, struct BtrcFileObservation* info) {
 #if defined(_WIN32)
     (void)status;
-    *kind_out = 3;
-    *size_out = 0LL;
-    *dev_out = 0ULL;
-    *ino_out = 0ULL;
-    *mode_out = 0ULL;
-    *mtime_sec_out = 0ULL;
-    *mtime_nsec_out = 0ULL;
-    *ctime_sec_out = 0ULL;
-    *ctime_nsec_out = 0ULL;
+    *info = (struct BtrcFileObservation){0};
 #else
-    int kind = 3;
-    if (S_ISREG(status->st_mode)) kind = 0;
-    else if (S_ISDIR(status->st_mode)) kind = 1;
-    else if (S_ISLNK(status->st_mode)) kind = 2;
-    const struct timespec* modified = (const struct timespec*)&status->st_mtime;
-    const struct timespec* changed = (const struct timespec*)&status->st_ctime;
-    *kind_out = kind;
-    *size_out = (long long)status->st_size;
-    *dev_out = (unsigned long long)status->st_dev;
-    *ino_out = (unsigned long long)status->st_ino;
-    *mode_out = (unsigned long long)status->st_mode;
-    *mtime_sec_out = (unsigned long long)modified->tv_sec;
-    *mtime_nsec_out = (unsigned long long)modified->tv_nsec;
-    *ctime_sec_out = (unsigned long long)changed->tv_sec;
-    *ctime_nsec_out = (unsigned long long)changed->tv_nsec;
+    info->regular = S_ISREG(status->st_mode);
+    info->directory = S_ISDIR(status->st_mode);
+    info->link = S_ISLNK(status->st_mode);
+    info->bytes = (long long)status->st_size;
+    info->device = (unsigned long long)status->st_dev;
+    info->inode = (unsigned long long)status->st_ino;
+    info->mode = (unsigned long long)status->st_mode;
+#if defined(__APPLE__)
+    const struct timespec* modified = &status->st_mtimespec;
+    const struct timespec* changed = &status->st_ctimespec;
+#else
+    const struct timespec* modified = &status->st_mtim;
+    const struct timespec* changed = &status->st_ctim;
+#endif
+    info->modified = (unsigned long long)modified->tv_sec;
+    info->modifiedNanos = (unsigned long long)modified->tv_nsec;
+    info->changed = (unsigned long long)changed->tv_sec;
+    info->changedNanos = (unsigned long long)changed->tv_nsec;
 #endif
 }
 /* btrc-runtime-helper:end __btrc_posix_fill_snapshot_fields */
+/* btrc-runtime-helper:begin __btrc_os_stream_observe */
+static inline int __btrc_os_stream_observe(void* stream, struct BtrcFileObservation* info, int* native_error) {
+#if defined(_WIN32)
+    (void)stream; (void)info;
+    *native_error = ENOSYS;
+    return 0;
+#else
+    struct stat status;
+    errno = 0;
+    if (fstat(fileno((FILE*)stream), &status) != 0) {
+        *native_error = errno;
+        return 0;
+    }
+    __btrc_posix_fill_snapshot_fields(&status, info);
+    return 1;
+#endif
+}
+/* btrc-runtime-helper:end __btrc_os_stream_observe */
 /* btrc-runtime-helper:begin __btrc_posix_describe_stream */
 static int __btrc_posix_describe_stream(
         FILE* stream,
@@ -133,23 +106,8 @@ static int __btrc_posix_describe_stream(
         unsigned long long* mtime_nsec_out,
         unsigned long long* ctime_sec_out,
         unsigned long long* ctime_nsec_out) {
-#if defined(_WIN32)
-    (void)stream; (void)kind_out; (void)size_out; (void)dev_out; (void)ino_out;
-    (void)mode_out; (void)mtime_sec_out; (void)mtime_nsec_out; (void)ctime_sec_out; (void)ctime_nsec_out;
-    *native_err = ENOSYS;
-    return 1;
-#else
-    struct stat status;
-    errno = 0;
-    if (fstat(fileno(stream), &status) != 0) {
-        *native_err = errno;
-        return 1;
-    }
-    __btrc_posix_fill_snapshot_fields(
-        &status, kind_out, size_out, dev_out, ino_out, mode_out,
-        mtime_sec_out, mtime_nsec_out, ctime_sec_out, ctime_nsec_out);
-    return 0;
-#endif
+    return __btrc_os_stream_fields(stream, native_err, kind_out, size_out, dev_out, ino_out,
+        mode_out, mtime_sec_out, mtime_nsec_out, ctime_sec_out, ctime_nsec_out);
 }
 /* btrc-runtime-helper:end __btrc_posix_describe_stream */
 /* btrc-runtime-helper:begin __btrc_posix_protected_stage_source */
@@ -227,61 +185,36 @@ static int __btrc_posix_search_access_flag(void) {
 /* btrc-runtime-helper:end __btrc_posix_search_access_flag */
 /* btrc-runtime-helper:begin __btrc_posix_snapshot_from_stat */
 static void __btrc_posix_snapshot_from_stat(const struct stat* status, long long* fields) {
-    int kind = 3;
-    long long size = 0LL;
-    unsigned long long dev = 0ULL;
-    unsigned long long ino = 0ULL;
-    unsigned long long mode = 0ULL;
-    unsigned long long mtime_sec = 0ULL;
-    unsigned long long mtime_nsec = 0ULL;
-    unsigned long long ctime_sec = 0ULL;
-    unsigned long long ctime_nsec = 0ULL;
-    __btrc_posix_fill_snapshot_fields(
-        status, &kind, &size, &dev, &ino, &mode,
-        &mtime_sec, &mtime_nsec, &ctime_sec, &ctime_nsec);
-    __btrc_os_snapshot_words(fields, kind, size, dev, ino, mode,
-        mtime_sec, mtime_nsec, ctime_sec, ctime_nsec);
+    struct BtrcFileObservation info;
+    __btrc_posix_fill_snapshot_fields(status, &info);
+    __btrc_os_snapshot_words(fields, &info);
 }
 /* btrc-runtime-helper:end __btrc_posix_snapshot_from_stat */
-/* btrc-runtime-helper:begin __btrc_posix_stat_pair */
-static int __btrc_posix_stat_pair(
-        const char* path,
-        int* found_out,
-        int* mode_out,
-        long long* size_out,
-        int* uid_out,
-        int* gid_out,
-        long long* mtime_out,
-        int* err_out,
-        int* link_found_out,
-        int* link_mode_out,
-        int* link_err_out) {
+/* btrc-runtime-helper:begin __btrc_os_stat_probe */
+static int __btrc_os_stat_probe(const char* path, int follow, int* native_error,
+        int* mode, long long* bytes, int* uid, int* gid, long long* mtime) {
 #if defined(_WIN32)
-    (void)path;
-    *found_out = 0; *mode_out = 0; *size_out = 0LL; *uid_out = 0; *gid_out = 0;
-    *mtime_out = 0LL; *err_out = ENOSYS; *link_found_out = 0; *link_mode_out = 0; *link_err_out = ENOSYS;
+    (void)path; (void)follow; (void)mode; (void)bytes; (void)uid; (void)gid; (void)mtime;
+    *native_error = ENOSYS;
     return 0;
 #else
     struct stat st;
     errno = 0;
-    int ok = stat(path, &st) == 0 ? 1 : 0;
-    *found_out = ok;
-    *err_out = ok ? 0 : errno;
-    *mode_out = ok ? (int)st.st_mode : 0;
-    *size_out = ok ? (long long)st.st_size : 0LL;
-    *uid_out = ok ? (int)st.st_uid : 0;
-    *gid_out = ok ? (int)st.st_gid : 0;
-    *mtime_out = ok ? (long long)st.st_mtime : 0LL;
-    struct stat lst;
-    errno = 0;
-    int lok = lstat(path, &lst) == 0 ? 1 : 0;
-    *link_found_out = lok;
-    *link_err_out = lok ? 0 : errno;
-    *link_mode_out = lok ? (int)lst.st_mode : 0;
-    return ok;
+    if ((follow ? stat(path, &st) : lstat(path, &st)) != 0) {
+        *native_error = errno;
+        return 0;
+    }
+    *mode = (int)st.st_mode;
+    if (follow) {
+        *bytes = (long long)st.st_size;
+        *uid = (int)st.st_uid;
+        *gid = (int)st.st_gid;
+        *mtime = (long long)st.st_mtime;
+    }
+    return 1;
 #endif
 }
-/* btrc-runtime-helper:end __btrc_posix_stat_pair */
+/* btrc-runtime-helper:end __btrc_os_stat_probe */
 /* btrc-runtime-helper:begin __btrc_posix_stat_is_link */
 static int __btrc_posix_stat_is_link(const struct stat* status) {
 #if defined(_WIN32)
@@ -383,25 +316,36 @@ static int __btrc_posix_disable_core_dumps(void) {
 #endif
 }
 /* btrc-runtime-helper:end __btrc_posix_disable_core_dumps */
-/* btrc-runtime-helper:begin __btrc_posix_hostname */
-static int __btrc_posix_hostname(char* buffer, int capacity) {
+/* btrc-runtime-helper:begin __btrc_os_hostname_read */
+static int __btrc_os_hostname_read(char* buffer, size_t count) {
 #if defined(_WIN32)
-    (void)buffer; (void)capacity;
+    (void)buffer; (void)count;
     return -1;
 #else
-    if (buffer == NULL || capacity <= 1) return -1;
-    if (gethostname(buffer, (size_t)(capacity - 1)) != 0) return -1;
-    buffer[capacity - 1] = '\0';
-    return 0;
+    return gethostname(buffer, count);
 #endif
 }
-/* btrc-runtime-helper:end __btrc_posix_hostname */
+/* btrc-runtime-helper:end __btrc_os_hostname_read */
 /* btrc-runtime-helper:begin __btrc_os_getcwd_result */
 static int __btrc_os_getcwd_result(char* buffer, int capacity) {
     if (getcwd(buffer, (size_t)capacity) != NULL) return 0;
     return errno == ERANGE ? 1 : -1;
 }
 /* btrc-runtime-helper:end __btrc_os_getcwd_result */
+/* btrc-runtime-helper:begin __btrc_os_open_readonly */
+static inline int __btrc_os_open_readonly(const char* path) {
+#if !defined(__linux__)
+    (void)path;
+    return -1;
+#elif defined(O_CLOEXEC)
+    return open(path, O_RDONLY | O_CLOEXEC);
+#else
+    int fd = open(path, O_RDONLY);
+    if (fd >= 0) (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
+    return fd;
+#endif
+}
+/* btrc-runtime-helper:end __btrc_os_open_readonly */
 /* btrc-runtime-helper:begin __btrc_os_program_read */
 static inline int __btrc_os_program_read(int descriptor, char* buffer, int available) {
 #if defined(__linux__)
@@ -415,40 +359,31 @@ static inline int __btrc_os_program_read(int descriptor, char* buffer, int avail
 #endif
 }
 /* btrc-runtime-helper:end __btrc_os_program_read */
+/* btrc-runtime-helper:begin __btrc_os_apple_executable */
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
+static inline int __btrc_os_apple_executable(char* path, unsigned int* length) {
+#if defined(__APPLE__)
+    return _NSGetExecutablePath(path, length);
+#else
+    (void)path; (void)length;
+    return -1;
+#endif
+}
+/* btrc-runtime-helper:end __btrc_os_apple_executable */
 /* btrc-runtime-helper:begin __btrc_os_program_name */
 #if defined(__APPLE__)
 #include <crt_externs.h>
-#include <mach-o/dyld.h>
 #endif
 static char* __btrc_os_program_name(void) {
 #if defined(_WIN32)
     return btrcWinProgramName();
 #elif defined(__linux__)
-    int open_flags = O_RDONLY;
-#ifdef O_CLOEXEC
-    open_flags |= O_CLOEXEC;
-#endif
-    int fd = open("/proc/self/cmdline", open_flags);
-#ifndef O_CLOEXEC
-    if (fd >= 0) (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
-#endif
-    char* name = __btrc_os_linux_name(fd);
-    if (fd >= 0) (void)close(fd);
-    return name;
+    return __btrc_os_linux_name();
 #elif defined(__APPLE__)
     char** arguments = *_NSGetArgv();
-    if (arguments != NULL && arguments[0] != NULL)
-        return __btrc_os_copy_argument(arguments[0]);
-    uint32_t size = 0;
-    (void)_NSGetExecutablePath(NULL, &size);
-    if (size == 0 || size > 1048576u) return NULL;
-    char* buffer = (char*)malloc((size_t)size);
-    if (buffer == NULL) return NULL;
-    if (_NSGetExecutablePath(buffer, &size) != 0) {
-        free(buffer);
-        return NULL;
-    }
-    return buffer;
+    return __btrc_os_copy_argument(arguments != NULL ? arguments[0] : NULL);
 #else
     return NULL;
 #endif
@@ -464,56 +399,61 @@ static int __btrc_os_unset_env(const char* name) {
     return unsetenv(name) == 0 ? 1 : 0;
 }
 /* btrc-runtime-helper:end __btrc_os_unset_env */
-/* btrc-runtime-helper:begin __btrc_apple_preferred_languages */
-#if defined(__APPLE__)
+/* btrc-runtime-helper:begin __btrc_os_language_tag */
+struct BtrcLanguageSource {
+    const void* languages;
+    void (*dispose)(const void*);
+    const void* (*value)(const void*, long);
+    unsigned char (*convert)(const void*, char*, long, uint32_t);
+};
+static inline int __btrc_os_language_tag(void* source, long long index, char* tag, int capacity) {
+    struct BtrcLanguageSource* cf = source;
+    const void* item = cf->value(cf->languages, (long)index);
+    return item != NULL && cf->convert(item, tag, (long)capacity, 0x08000100u);
+}
+/* btrc-runtime-helper:end __btrc_os_language_tag */
+/* btrc-runtime-helper:begin __btrc_os_load_library */
 #include <dlfcn.h>
-#endif
+static inline void* __btrc_os_load_library(const char* path) {
+    return dlopen(path, RTLD_LAZY | RTLD_LOCAL);
+}
+/* btrc-runtime-helper:end __btrc_os_load_library */
+/* btrc-runtime-helper:begin __btrc_os_load_symbol */
+static inline void* __btrc_os_load_symbol(void* library, const char* name) {
+    return dlsym(library, name);
+}
+/* btrc-runtime-helper:end __btrc_os_load_symbol */
+/* btrc-runtime-helper:begin __btrc_os_close_library */
+static inline void __btrc_os_close_library(void* library) { dlclose(library); }
+/* btrc-runtime-helper:end __btrc_os_close_library */
+/* btrc-runtime-helper:begin __btrc_os_language_bind */
+static inline long long __btrc_os_language_bind(void* opaque, void* copy, void* count,
+        void* value, void* convert, void* dispose) {
+    struct BtrcLanguageSource* source = opaque;
+    const void* (*preferred)(void);
+    long (*length)(const void*);
+    memcpy(&preferred, &copy, sizeof(preferred));
+    memcpy(&length, &count, sizeof(length));
+    memcpy(&source->value, &value, sizeof(source->value));
+    memcpy(&source->convert, &convert, sizeof(source->convert));
+    memcpy(&source->dispose, &dispose, sizeof(source->dispose));
+    source->languages = preferred();
+    return source->languages ? (long long)length(source->languages) : -1LL;
+}
+/* btrc-runtime-helper:end __btrc_os_language_bind */
+/* btrc-runtime-helper:begin __btrc_os_language_finish */
+static inline void __btrc_os_language_finish(void* opaque) {
+    struct BtrcLanguageSource* source = opaque;
+    source->dispose(source->languages);
+}
+/* btrc-runtime-helper:end __btrc_os_language_finish */
+/* btrc-runtime-helper:begin __btrc_apple_preferred_languages */
 static size_t __btrc_apple_preferred_languages(char* buf, size_t cap) {
-    if (buf == NULL || cap == 0u) return 0u;
-    buf[0] = '\0';
 #if defined(__APPLE__)
-    void* cf = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", RTLD_LAZY | RTLD_LOCAL);
-    if (cf == NULL) return 0u;
-
-    typedef const void* (*__btrc_cf_copy_preferred_fn)(void);
-    typedef long (*__btrc_cf_array_count_fn)(const void*);
-    typedef const void* (*__btrc_cf_array_value_fn)(const void*, long);
-    typedef unsigned char (*__btrc_cf_string_cstr_fn)(const void*, char*, long, uint32_t);
-    typedef void (*__btrc_cf_release_fn)(const void*);
-
-    __btrc_cf_copy_preferred_fn copy_preferred = NULL;
-    __btrc_cf_array_count_fn array_count = NULL;
-    __btrc_cf_array_value_fn array_value = NULL;
-    __btrc_cf_string_cstr_fn string_cstr = NULL;
-    __btrc_cf_release_fn cf_release = NULL;
-
-    void* sym_copy = dlsym(cf, "CFLocaleCopyPreferredLanguages");
-    void* sym_count = dlsym(cf, "CFArrayGetCount");
-    void* sym_value = dlsym(cf, "CFArrayGetValueAtIndex");
-    void* sym_cstr = dlsym(cf, "CFStringGetCString");
-    void* sym_release = dlsym(cf, "CFRelease");
-    if (sym_copy == NULL || sym_count == NULL || sym_value == NULL || sym_cstr == NULL || sym_release == NULL)
-        return 0u;
-    memcpy(&copy_preferred, &sym_copy, sizeof(copy_preferred));
-    memcpy(&array_count, &sym_count, sizeof(array_count));
-    memcpy(&array_value, &sym_value, sizeof(array_value));
-    memcpy(&string_cstr, &sym_cstr, sizeof(string_cstr));
-    memcpy(&cf_release, &sym_release, sizeof(cf_release));
-
-    const void* langs = copy_preferred();
-    if (langs == NULL) return 0u;
-    long count = array_count(langs);
-    size_t used = 0u;
-    for (long i = 0; i < count; i++) {
-        const void* item = array_value(langs, i);
-        if (item == NULL) continue;
-        char tag[128];
-        if (!string_cstr(item, tag, (long)sizeof(tag), 0x08000100u)) continue;
-        if (!__btrc_os_append_language(buf, cap, &used, tag)) break;
-    }
-    cf_release(langs);
-    return used;
+    struct BtrcLanguageSource source;
+    return __btrc_os_preferred_languages(&source, buf, cap);
 #else
+    if (buf != NULL && cap != 0u) buf[0] = '\0';
     return 0u;
 #endif
 }
@@ -568,10 +508,7 @@ static unsigned long long __btrc_posix_total_memory_bytes(void) {
 #elif defined(_SC_PHYS_PAGES) && defined(_SC_PAGE_SIZE)
     long pages = sysconf(_SC_PHYS_PAGES);
     long page_size = sysconf(_SC_PAGE_SIZE);
-    if (pages > 0L && page_size > 0L) {
-        return (unsigned long long)pages * (unsigned long long)page_size;
-    }
-    return 0ULL;
+    return __btrc_os_memory_bytes(pages, page_size);
 #else
     return 0ULL;
 #endif
@@ -626,13 +563,9 @@ static inline int __btrc_os_bus_recv(int fd, unsigned char* bytes, size_t count)
 #endif
 }
 /* btrc-runtime-helper:end __btrc_os_bus_recv */
-/* btrc-runtime-helper:begin __btrc_posix_desktop_open */
-#if defined(__APPLE__)
-#include <TargetConditionals.h>
-#include <dlfcn.h>
-#endif
+/* btrc-runtime-helper:begin __btrc_os_bus_connect */
+static inline int __btrc_os_bus_connect(void) {
 #if defined(__linux__) && !defined(__ANDROID__)
-static int __btrc_dbus_connect_session(void) {
     struct sockaddr_un sa;
     memset(&sa, 0, sizeof(sa));
     sa.sun_family = AF_UNIX;
@@ -649,104 +582,112 @@ static int __btrc_dbus_connect_session(void) {
 #endif
     if (connect(fd, (struct sockaddr*)&sa, sizeof(sa)) != 0) { close(fd); return -1; }
     return fd;
+#else
+    return -1;
+#endif
 }
+/* btrc-runtime-helper:end __btrc_os_bus_connect */
+/* btrc-runtime-helper:begin __btrc_os_workspace_class */
+struct BtrcWorkspace {
+    void* (*lookup)(const char*);
+    void* (*selector)(const char*);
+    void* (*id0)(void*, void*);
+    void* (*id1)(void*, void*, void*);
+    void* (*string)(void*, void*, const char*);
+    signed char (*bool0)(void*, void*);
+    signed char (*bool1)(void*, void*, void*);
+    void (*send0)(void*, void*);
+    void (*send1)(void*, void*, void*);
+};
+static inline void* __btrc_os_workspace_class(void* bridge, const char* name) {
+    return ((struct BtrcWorkspace*)bridge)->lookup(name);
+}
+/* btrc-runtime-helper:end __btrc_os_workspace_class */
+/* btrc-runtime-helper:begin __btrc_os_workspace_string */
+static inline void* __btrc_os_workspace_string(void* bridge, void* text_class, const char* text) {
+    struct BtrcWorkspace* api = bridge;
+    return api->string(text_class, api->selector("stringWithUTF8String:"), text);
+}
+/* btrc-runtime-helper:end __btrc_os_workspace_string */
+/* btrc-runtime-helper:begin __btrc_os_workspace_id */
+static inline void* __btrc_os_workspace_id(void* bridge, void* receiver, const char* selector, void* argument) {
+    struct BtrcWorkspace* api = bridge;
+    void* sel = api->selector(selector);
+    return argument ? api->id1(receiver, sel, argument) : api->id0(receiver, sel);
+}
+/* btrc-runtime-helper:end __btrc_os_workspace_id */
+/* btrc-runtime-helper:begin __btrc_os_workspace_bool */
+static inline int __btrc_os_workspace_bool(void* bridge, void* receiver, const char* selector, void* argument) {
+    struct BtrcWorkspace* api = bridge;
+    void* sel = api->selector(selector);
+    return (argument ? api->bool1(receiver, sel, argument) : api->bool0(receiver, sel)) != 0;
+}
+/* btrc-runtime-helper:end __btrc_os_workspace_bool */
+/* btrc-runtime-helper:begin __btrc_os_workspace_send */
+static inline void __btrc_os_workspace_send(void* bridge, void* receiver, const char* selector, void* argument) {
+    struct BtrcWorkspace* api = bridge;
+    void* sel = api->selector(selector);
+    if (argument) api->send1(receiver, sel, argument);
+    else api->send0(receiver, sel);
+}
+/* btrc-runtime-helper:end __btrc_os_workspace_send */
+/* btrc-runtime-helper:begin __btrc_os_workspace_bind */
+static inline void __btrc_os_workspace_bind(void* bridge, void* lookup, void* selector, void* send) {
+    struct BtrcWorkspace* api = bridge;
+    memcpy(&api->lookup, &lookup, sizeof(api->lookup));
+    memcpy(&api->selector, &selector, sizeof(api->selector));
+    memcpy(&api->id0, &send, sizeof(api->id0));
+    memcpy(&api->id1, &send, sizeof(api->id1));
+    memcpy(&api->string, &send, sizeof(api->string));
+    memcpy(&api->bool0, &send, sizeof(api->bool0));
+    memcpy(&api->bool1, &send, sizeof(api->bool1));
+    memcpy(&api->send0, &send, sizeof(api->send0));
+    memcpy(&api->send1, &send, sizeof(api->send1));
+}
+/* btrc-runtime-helper:end __btrc_os_workspace_bind */
+/* btrc-runtime-helper:begin __btrc_os_resolve_path */
+static inline int __btrc_os_resolve_path(const char* path, char* resolved) {
+#if defined(__APPLE__) || (defined(__linux__) && !defined(__ANDROID__))
+    return realpath(path, resolved) != NULL;
+#else
+    (void)path; (void)resolved;
+    return 0;
+#endif
+}
+/* btrc-runtime-helper:end __btrc_os_resolve_path */
+/* btrc-runtime-helper:begin __btrc_posix_desktop_open */
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
 #endif
 static int __btrc_posix_desktop_open(const char* path, int reveal) {
-    if (path == NULL || path[0] == '\0') return 0;
-#if defined(__APPLE__) && !TARGET_OS_IPHONE
-    char resolved[4096];
-    if (realpath(path, resolved) == NULL) return 0;
-    struct stat st;
-    if (stat(resolved, &st) != 0) return 0;
-    void* objc_lib = dlopen("/usr/lib/libobjc.A.dylib", RTLD_LAZY | RTLD_LOCAL);
-    void* foundation_lib = dlopen("/System/Library/Frameworks/Foundation.framework/Foundation", RTLD_LAZY | RTLD_LOCAL);
-    if (objc_lib == NULL || foundation_lib == NULL) return 0;
-    void* get_class_sym = dlsym(objc_lib, "objc_getClass");
-    void* sel_reg_sym = dlsym(objc_lib, "sel_registerName");
-    void* msg_send_sym = dlsym(objc_lib, "objc_msgSend");
-    if (get_class_sym == NULL || sel_reg_sym == NULL || msg_send_sym == NULL) return 0;
-    typedef void* (*__btrc_objc_get_class_fn)(const char*);
-    typedef void* (*__btrc_sel_reg_fn)(const char*);
-    typedef void* (*__btrc_msg_id0_fn)(void*, void*);
-    typedef void* (*__btrc_msg_id1_fn)(void*, void*, void*);
-    typedef void* (*__btrc_msg_idcstr_fn)(void*, void*, const char*);
-    typedef signed char (*__btrc_msg_bool0_fn)(void*, void*);
-    typedef signed char (*__btrc_msg_bool1_fn)(void*, void*, void*);
-    typedef void (*__btrc_msg_void0_fn)(void*, void*);
-    typedef void (*__btrc_msg_void1_fn)(void*, void*, void*);
-    __btrc_objc_get_class_fn get_class_fn = NULL;
-    __btrc_sel_reg_fn sel_reg_fn = NULL;
-    __btrc_msg_id0_fn msg_id0 = NULL;
-    __btrc_msg_id1_fn msg_id1 = NULL;
-    __btrc_msg_idcstr_fn msg_idcstr = NULL;
-    __btrc_msg_bool0_fn msg_bool0 = NULL;
-    __btrc_msg_bool1_fn msg_bool1 = NULL;
-    __btrc_msg_void0_fn msg_void0 = NULL;
-    __btrc_msg_void1_fn msg_void1 = NULL;
-    memcpy(&get_class_fn, &get_class_sym, sizeof(get_class_fn));
-    memcpy(&sel_reg_fn, &sel_reg_sym, sizeof(sel_reg_fn));
-    memcpy(&msg_id0, &msg_send_sym, sizeof(msg_id0));
-    memcpy(&msg_id1, &msg_send_sym, sizeof(msg_id1));
-    memcpy(&msg_idcstr, &msg_send_sym, sizeof(msg_idcstr));
-    memcpy(&msg_bool0, &msg_send_sym, sizeof(msg_bool0));
-    memcpy(&msg_bool1, &msg_send_sym, sizeof(msg_bool1));
-    memcpy(&msg_void0, &msg_send_sym, sizeof(msg_void0));
-    memcpy(&msg_void1, &msg_send_sym, sizeof(msg_void1));
-    void* pool_cls = get_class_fn("NSAutoreleasePool");
-    void* str_cls = get_class_fn("NSString");
-    void* url_cls = get_class_fn("NSURL");
-    void* arr_cls = get_class_fn("NSArray");
-    void* bundle_cls = get_class_fn("NSBundle");
-    if (pool_cls == NULL || str_cls == NULL || url_cls == NULL || arr_cls == NULL || bundle_cls == NULL) return 0;
-    void* pool = msg_id0(msg_id0(pool_cls, sel_reg_fn("alloc")), sel_reg_fn("init"));
-    int ok = 0;
-    void* ws_cls = get_class_fn("NSWorkspace");
-    if (ws_cls == NULL) {
-        void* appkit_path = msg_idcstr(str_cls, sel_reg_fn("stringWithUTF8String:"), "/System/Library/Frameworks/AppKit.framework");
-        void* bundle = appkit_path != NULL ? msg_id1(bundle_cls, sel_reg_fn("bundleWithPath:"), appkit_path) : NULL;
-        if (bundle != NULL && msg_bool0(bundle, sel_reg_fn("load")) != 0) ws_cls = get_class_fn("NSWorkspace");
-    }
-    if (ws_cls != NULL) {
-        void* workspace = msg_id0(ws_cls, sel_reg_fn("sharedWorkspace"));
-        void* path_str = msg_idcstr(str_cls, sel_reg_fn("stringWithUTF8String:"), resolved);
-        void* file_url = path_str != NULL ? msg_id1(url_cls, sel_reg_fn("fileURLWithPath:"), path_str) : NULL;
-        if (workspace != NULL && file_url != NULL) {
-            if (reveal) {
-                void* urls = msg_id1(arr_cls, sel_reg_fn("arrayWithObject:"), file_url);
-                if (urls != NULL) {
-                    msg_void1(workspace, sel_reg_fn("activateFileViewerSelectingURLs:"), urls);
-                    ok = 1;
-                }
-            } else {
-                ok = msg_bool1(workspace, sel_reg_fn("openURL:"), file_url) != 0 ? 1 : 0;
-            }
-        }
-    }
-    if (pool != NULL) msg_void0(pool, sel_reg_fn("drain"));
-    return ok;
-#elif defined(__linux__) && !defined(__ANDROID__)
-    char resolved[4096];
-    if (realpath(path, resolved) == NULL) return 0;
-    int file_fd = -1;
-    if (!reveal) {
-        int flags = O_RDONLY;
-#ifdef O_CLOEXEC
-        flags |= O_CLOEXEC;
-#endif
-        file_fd = open(resolved, flags);
-        if (file_fd < 0) return 0;
-#ifndef O_CLOEXEC
-        (void)fcntl(file_fd, F_SETFD, FD_CLOEXEC);
-#endif
-    }
-    int bus_fd = __btrc_dbus_connect_session();
-    int ok = bus_fd >= 0 && __btrc_os_bus_exchange(bus_fd, (unsigned int)geteuid(), file_fd, resolved);
-    if (file_fd >= 0) close(file_fd);
-    if (bus_fd >= 0) close(bus_fd);
-    return ok;
+#if (defined(__APPLE__) && !TARGET_OS_IPHONE) || (defined(__linux__) && !defined(__ANDROID__))
+    char resolved[PATH_MAX];
+    if (!__btrc_os_desktop_path(path, resolved)) return 0;
+#if defined(__APPLE__)
+    struct BtrcWorkspace api;
+    return __btrc_os_apple_desktop(&api, resolved, reveal);
 #else
-    (void)reveal;
+    return __btrc_os_linux_desktop(resolved, reveal, (unsigned int)geteuid());
+#endif
+#else
+    (void)path; (void)reveal;
     return 0;
 #endif
 }
 /* btrc-runtime-helper:end __btrc_posix_desktop_open */
+
+/* btrc-runtime-helper:begin __btrc_os_getenv */
+#define __btrc_os_getenv getenv
+/* btrc-runtime-helper:end __btrc_os_getenv */
+
+/* btrc-runtime-helper:begin __btrc_os_console_write */
+#define __btrc_os_console_write(text, count, error) fwrite((text), 1, (count), (error) ? stderr : stdout)
+/* btrc-runtime-helper:end __btrc_os_console_write */
+
+/* btrc-runtime-helper:begin __btrc_os_console_flush */
+#define __btrc_os_console_flush(error) fflush((error) ? stderr : stdout)
+/* btrc-runtime-helper:end __btrc_os_console_flush */
+
+/* btrc-runtime-helper:begin __btrc_os_console_error */
+#define __btrc_os_console_error(error) ferror((error) ? stderr : stdout)
+/* btrc-runtime-helper:end __btrc_os_console_error */

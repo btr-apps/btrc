@@ -298,6 +298,10 @@ def test_recursive_scc_has_the_same_closing_path(
     (
         "for (;;) {}",
         "for (int index = 0; ready; index++) {}",
+        "for (int i = 0; i < count || ready; i++) {}",
+        "for (int i = 0; i <= count && ready; i++) {}",
+        "for (int i = 0; i < count && --i < count; i++) {}",
+        "for (int i = 0; i < count && ++count > 0; i++) {}",
         "for (int index = 0; index <= count; index++) {}",
         "for (int i = -1; i >= count; i--) {}",
         "for (int i = 0; i <= 2147483647; ++i) {}",
@@ -346,9 +350,10 @@ def test_signed_inclusive_realtime_loops_emit_identical_c(semantic_btrcc: Path, 
             for (int i = 0; -1 <= i; --i) { count++; }
             for (signed char i = -127; i > -128; --i) { count++; }
             for (unsigned i = 1; i >= 1u; --i) { count++; }
+            for (int bits = 31; bits > 0 && count < 18 && count > 0; bits--) { count++; }
             return count;
         }
-        int main() { return audio() == 15 ? 0 : 1; }
+        int main() { return audio() == 18 ? 0 : 1; }
         """
     )
     output = tmp_path / "inclusive.c"

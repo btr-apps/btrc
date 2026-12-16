@@ -1,0 +1,62 @@
+//! Browser persistence prefers writable origin-private storage. A refused
+//! request falls back to IndexedDB. Save never opens storage on its own.
+
+@noThrow void btrcJsStoreInstallCore();
+@noThrow void btrcJsStoreInstallOpfs();
+@noThrow void btrcJsStoreInstallIndexedDb();
+@noThrow void btrcJsStoreInstallSync();
+@noThrow int btrcJsStoreBackendCode();
+@noThrow int btrcJsStoreOpenOpfs();
+@noThrow int btrcJsStoreOpenIndexedDb();
+@noThrow void btrcJsStoreUnavailable();
+@noThrow int btrcJsStoreRestore(const char* root, int directoryMode, int fileMode);
+@noThrow int btrcJsStoreKind(int descriptor);
+@noThrow int btrcJsStoreSave(int descriptor, int directory);
+
+enum {
+	STORE_UNOPENED = 0, STORE_OPFS = 1, STORE_INDEXED_DB = 2, STORE_UNAVAILABLE = 3,
+	STORE_IGNORE = 0, STORE_FILE = 1, STORE_DIRECTORY = 2
+};
+
+@noThrow
+bool openStore() {
+	int backend = btrcJsStoreBackendCode();
+	if (backend != STORE_UNOPENED) { return backend != STORE_UNAVAILABLE; }
+	btrcJsStoreInstallCore();
+	if (btrcJsStoreOpenOpfs() != 0) {
+		btrcJsStoreInstallOpfs();
+	} else if (btrcJsStoreOpenIndexedDb() != 0) {
+		btrcJsStoreInstallIndexedDb();
+	} else {
+		btrcJsStoreUnavailable();
+		return false;
+	}
+	btrcJsStoreInstallSync();
+	return true;
+}
+
+@noThrow
+int btrcWebStoreRestore(const char* root) {
+	if (root == null || root[0] != '/' || !openStore()) { return -1; }
+	return btrcJsStoreRestore(root, 0o700, 0o600);
+}
+
+@noThrow
+bool btrcWebStoreSave(int descriptor) {
+	int backend = btrcJsStoreBackendCode();
+	if (backend == STORE_UNOPENED || backend == STORE_UNAVAILABLE) { return true; }
+	int kind = btrcJsStoreKind(descriptor);
+	if (kind == STORE_IGNORE) { return true; }
+	if (kind != STORE_DIRECTORY && kind != STORE_FILE) { return false; }
+	return btrcJsStoreSave(descriptor, kind == STORE_DIRECTORY ? 1 : 0) != 0;
+}
+
+@noThrow
+const char* btrcWebStoreBackend() {
+	switch (btrcJsStoreBackendCode()) {
+	case STORE_OPFS: return "opfs";
+	case STORE_INDEXED_DB: return "indexeddb";
+	case STORE_UNAVAILABLE: return "none";
+	default: return "";
+	}
+}

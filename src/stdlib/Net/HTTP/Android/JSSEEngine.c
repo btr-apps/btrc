@@ -3,10 +3,15 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { ERROR = -2, TIMEOUT = -1 };
-/* RFC 8446 limits ciphertext records to 2^14 + 256 bytes. TLS 1.2
- * permits 2^14 + 2048, plus the five-byte header. */
-enum { RECORD = 32768 };
+#include <stdbool.h>
+
+static int jsseHandshakeStatus(void *state);
+static int jsseTask(void *state);
+static int jsseTransform(void *state, bool encrypt, char *from, int count, char *to, int space, int *consumed, int *produced);
+static int jsseWireRead(void *state, char *data, int size);
+static int jsseWireWrite(void *state, char *data, int size);
+static int jsseWireRemaining(void *state);
+#include "JSSEEnginePolicy.generated.h"
 
 int btrcJSSEPeerParameters(JNIEnv *env, jobject peer, jclass type) {
     jclass parameters = (*env)->FindClass(env, "javax/net/ssl/SSLParameters");
@@ -45,47 +50,34 @@ struct BtrcJSSEEngine {
     jobject engine;
     jmethodID handshake, task, runTask, wrap, unwrap, status, consumed, produced, enumName;
     struct BtrcJSSEWire wire;
-    /* Preserve an incomplete record and decrypted bytes not yet requested.
-     * No Java buffer escapes a call into the platform engine. */
-    char incoming[RECORD], outgoing[RECORD], plain[RECORD];
-    int received, available, end;
+    EngineBuffers buffers;
 };
 
-enum Mode { NEGOTIATE, RECEIVE, SEND };
-enum State { READY, WRAP, UNWRAP, UNWRAP_AGAIN, TASK, OK, UNDERFLOW, CLOSED, UNKNOWN };
-
-static enum State stateOf(struct BtrcJSSEEngine *e, jobject value) {
+static int stateOf(struct BtrcJSSEEngine *e, jobject value) {
     JNIEnv *env = e->env;
     jstring name = (*env)->CallObjectMethod(env, value, e->enumName);
     if ((*env)->ExceptionCheck(env) || !name) return UNKNOWN;
     const char *text = (*env)->GetStringUTFChars(env, name, NULL);
     if (!text) return UNKNOWN;
-    static const struct { const char *name; enum State state; } states[] = {
-        {"NOT_HANDSHAKING", READY}, {"FINISHED", READY}, {"NEED_WRAP", WRAP},
-        {"NEED_UNWRAP", UNWRAP}, {"NEED_UNWRAP_AGAIN", UNWRAP_AGAIN}, {"NEED_TASK", TASK},
-        {"OK", OK}, {"BUFFER_UNDERFLOW", UNDERFLOW}, {"CLOSED", CLOSED}
-    };
-    enum State result = UNKNOWN;
-    for (size_t i = 0; i < sizeof states / sizeof *states; i++)
-        if (!strcmp(text, states[i].name)) { result = states[i].state; break; }
+    int result = jsseState(text);
     (*env)->ReleaseStringUTFChars(env, name, text);
     (*env)->DeleteLocalRef(env, name);
     return result;
 }
 
-static enum State handshakeState(struct BtrcJSSEEngine *e) {
+static int jsseHandshakeStatus(void *opaque) {
+    struct BtrcJSSEEngine *e = opaque;
     JNIEnv *env = e->env;
     jobject value = (*env)->CallObjectMethod(env, e->engine, e->handshake);
     if ((*env)->ExceptionCheck(env) || !value) return UNKNOWN;
-    enum State state = stateOf(e, value);
+    int state = stateOf(e, value);
     (*env)->DeleteLocalRef(env, value);
     return state;
 }
 
-struct Step { int consumed, produced; enum State status; };
-
-static struct Step transform(struct BtrcJSSEEngine *e, int encrypt, char *from, int count, char *to, int space) {
-    struct Step result = {0, 0, UNKNOWN};
+static int jsseTransform(void *opaque, bool encrypt, char *from, int count, char *to, int space, int *consumed, int *produced) {
+    struct BtrcJSSEEngine *e = opaque;
+    int result = UNKNOWN;
     JNIEnv *env = e->env;
     if ((*env)->PushLocalFrame(env, 12) != JNI_OK) return result;
     jobject input = (*env)->NewDirectByteBuffer(env, from, count);
@@ -94,19 +86,20 @@ static struct Step transform(struct BtrcJSSEEngine *e, int encrypt, char *from, 
     if (!output) goto finish;
     jobject step = (*env)->CallObjectMethod(env, e->engine, encrypt ? e->wrap : e->unwrap, input, output);
     if ((*env)->ExceptionCheck(env) || !step) goto finish;
-    result.consumed = (*env)->CallIntMethod(env, step, e->consumed);
-    if ((*env)->ExceptionCheck(env) || result.consumed < 0 || result.consumed > count) goto finish;
-    result.produced = (*env)->CallIntMethod(env, step, e->produced);
-    if ((*env)->ExceptionCheck(env) || result.produced < 0 || result.produced > space) goto finish;
+    *consumed = (*env)->CallIntMethod(env, step, e->consumed);
+    if ((*env)->ExceptionCheck(env)) goto finish;
+    *produced = (*env)->CallIntMethod(env, step, e->produced);
+    if ((*env)->ExceptionCheck(env)) goto finish;
     jobject status = (*env)->CallObjectMethod(env, step, e->status);
     if ((*env)->ExceptionCheck(env) || !status) goto finish;
-    result.status = stateOf(e, status);
+    result = stateOf(e, status);
 finish:
     (*env)->PopLocalFrame(env, NULL);
     return result;
 }
 
-static int delegate(struct BtrcJSSEEngine *e) {
+static int jsseTask(void *opaque) {
+    struct BtrcJSSEEngine *e = opaque;
     JNIEnv *env = e->env;
     jobject task = (*env)->CallObjectMethod(env, e->engine, e->task);
     if ((*env)->ExceptionCheck(env) || !task) return ERROR;
@@ -116,64 +109,19 @@ static int delegate(struct BtrcJSSEEngine *e) {
     return failed ? ERROR : 0;
 }
 
-static int fill(struct BtrcJSSEEngine *e) {
-    int space = RECORD - e->received;
-    if (!space) return ERROR;
-    int n = e->wire.read(e->wire.state, e->incoming + e->received, space);
-    /* A TCP EOF inside either TLS envelope is not an authenticated
-     * close_notify from the HTTP origin. */
-    if (n <= 0 || n > space) return n == TIMEOUT ? TIMEOUT : ERROR;
-    e->received += n;
-    return 0;
+static int jsseWireRead(void *state, char *data, int size) {
+    struct BtrcJSSEEngine *e = state;
+    return e->wire.read(e->wire.state, data, size);
 }
 
-static int drive(struct BtrcJSSEEngine *e, enum Mode mode, char *data, int count) {
-    int sent = 0;
-    while (e->wire.remaining(e->wire.state) > 0) {
-        if (mode == RECEIVE && e->available) {
-            int n = e->available < count ? e->available : count;
-            memcpy(data, e->plain, (size_t)n);
-            e->available -= n;
-            memmove(e->plain, e->plain + n, (size_t)e->available);
-            return n;
-        }
-        if (e->end) return mode == RECEIVE ? 0 : ERROR;
-        enum State state = handshakeState(e);
-        if (state == TASK) {
-            if (delegate(e)) return ERROR;
-            continue;
-        }
-        if (state == READY && mode == NEGOTIATE) return 0;
-        if (state == READY && mode == SEND && sent == count) return count;
-        if (state == WRAP || (state == READY && mode == SEND)) {
-            int n = state == READY ? count - sent : 0;
-            char *source = n ? data + sent : e->incoming;
-            struct Step step = transform(e, 1, source, n, e->outgoing, RECORD);
-            if (step.status != OK) return ERROR;
-            if (step.produced && e->wire.write(e->wire.state, e->outgoing, step.produced) != step.produced) return ERROR;
-            sent += step.consumed;
-            if (!step.consumed && !step.produced && handshakeState(e) == state) return ERROR;
-            continue;
-        }
-        if (state != UNWRAP && state != UNWRAP_AGAIN && !(state == READY && mode == RECEIVE)) return ERROR;
-        if (!e->received && state != UNWRAP_AGAIN) {
-            int result = fill(e);
-            if (result) return result;
-        }
-        struct Step step = transform(e, 0, e->incoming, e->received, e->plain + e->available, RECORD - e->available);
-        if (step.status != OK && step.status != UNDERFLOW && step.status != CLOSED) return ERROR;
-        e->received -= step.consumed;
-        memmove(e->incoming, e->incoming + step.consumed, (size_t)e->received);
-        e->available += step.produced;
-        if (step.status == CLOSED) e->end = 1;
-        if (step.status == UNDERFLOW) {
-            int result = fill(e);
-            if (result) return result;
-        } else if (step.status == OK && !step.consumed && !step.produced && handshakeState(e) == state) {
-            return ERROR;
-        }
-    }
-    return TIMEOUT;
+static int jsseWireWrite(void *state, char *data, int size) {
+    struct BtrcJSSEEngine *e = state;
+    return e->wire.write(e->wire.state, data, size);
+}
+
+static int jsseWireRemaining(void *state) {
+    struct BtrcJSSEEngine *e = state;
+    return e->wire.remaining(e->wire.state);
 }
 
 int btrcJSSEEngineOpen(JNIEnv *env, jobject context, const char *host, int port, struct BtrcJSSEWire wire, struct BtrcJSSEEngine **out) {
@@ -217,9 +165,9 @@ int btrcJSSEEngineOpen(JNIEnv *env, jobject context, const char *host, int port,
     if (!begin) return ERROR;
     (*env)->CallVoidMethod(env, e->engine, begin);
     if ((*env)->ExceptionCheck(env)) return ERROR;
-    return drive(e, NEGOTIATE, NULL, 0);
+    return jsseDrive(e, &e->buffers, NEGOTIATE, NULL, 0);
 }
 
-int btrcJSSEEngineRead(struct BtrcJSSEEngine *engine, char *data, int count) { return drive(engine, RECEIVE, data, count); }
-int btrcJSSEEngineWrite(struct BtrcJSSEEngine *engine, char *data, int count) { return drive(engine, SEND, data, count); }
+int btrcJSSEEngineRead(struct BtrcJSSEEngine *engine, char *data, int count) { return jsseDrive(engine, &engine->buffers, RECEIVE, data, count); }
+int btrcJSSEEngineWrite(struct BtrcJSSEEngine *engine, char *data, int count) { return jsseDrive(engine, &engine->buffers, SEND, data, count); }
 void btrcJSSEEngineFree(struct BtrcJSSEEngine *engine) { free(engine); }

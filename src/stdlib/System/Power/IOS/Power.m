@@ -24,14 +24,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-static void powerFail(char **error, const char *text) {
-	if (error == NULL) return;
-	size_t length = strlen(text);
-	char *copy = (char *)malloc(length + 1u);
-	if (copy != NULL) memcpy(copy, text, length + 1u);
-	*error = copy;
-}
-
 /* --- The main thread --- */
 
 enum { POWER_MAIN_WAIT_SECONDS = 5 };
@@ -93,15 +85,24 @@ static void powerOnMainLater(void (^work)(void)) {
 	dispatch_async(dispatch_get_main_queue(), work);
 }
 
-/* --- WakeLock --- */
-
 struct BtrcWakeLock {
 	int kind;
 };
 
+struct BtrcPowerMonitor {
+	BtrcPowerQueue queue;
+	id levelObserver; /* main thread, like the rest */
+	id stateObserver;
+	BtrcPowerReading reading;
+};
+
+#define BTRC_POWER_PRIVATE_QUEUE
+#include "../PowerBackend.h"
+
+/* --- WakeLock --- */
+
 /* Main thread: how many display locks are held, and the idle timer's setting before the first. */
-static int powerDisplayHolders;
-static BOOL powerIdleTimerWasDisabled;
+static BtrcPowerHolders powerDisplay;
 
 int btrcWakeLockSupported(int kind) {
 	if (kind != BTRC_WAKE_LOCK_DISPLAY) return 0;
@@ -112,107 +113,73 @@ int btrcWakeLockSupported(int kind) {
 	return running;
 }
 
-BtrcWakeLock *btrcWakeLockAcquire(int kind, const char *reason, char **error) {
-	(void)reason; /* iOS shows no list of who holds the display on */
-	if (error != NULL) *error = NULL;
-	if (kind != BTRC_WAKE_LOCK_DISPLAY) {
-		powerFail(error, "iOS has no such kind of wake lock");
-		return NULL;
-	}
-	BtrcWakeLock *lock = (BtrcWakeLock *)calloc(1u, sizeof(*lock));
-	if (lock == NULL) {
-		powerFail(error, "out of memory");
-		return NULL;
-	}
+static const char *powerLockError(int kind) {
+	return kind == BTRC_WAKE_LOCK_DISPLAY ? NULL : "iOS has no such kind of wake lock";
+}
+
+static bool powerHoldLock(BtrcWakeLock *lock, int kind, const char *reason, char **error) {
+	(void)reason;
 	lock->kind = kind;
 	__block int held = 0;
 	int ran = powerOnMain(^{
 		UIApplication *application = UIApplication.sharedApplication;
 		if (application == nil) return;
-		if (powerDisplayHolders == 0) powerIdleTimerWasDisabled = application.idleTimerDisabled;
-		powerDisplayHolders++;
+		(void)powerHold(&powerDisplay, application.idleTimerDisabled);
 		application.idleTimerDisabled = YES;
 		held = 1;
 	});
 	if (!held) {
 		powerFail(error, ran ? "the process has no UIApplication" : "the main thread did not answer");
-		free(lock);
-		return NULL;
+		return false;
 	}
-	return lock;
+	return true;
 }
 
-void btrcWakeLockRelease(BtrcWakeLock *lock) {
-	if (lock == NULL) return;
-	free(lock);
+static void powerDropLock(BtrcWakeLock *lock) {
+	(void)lock;
 	powerOnMainLater(^{
-		if (powerDisplayHolders <= 0) return;
-		powerDisplayHolders--;
-		if (powerDisplayHolders == 0) UIApplication.sharedApplication.idleTimerDisabled = powerIdleTimerWasDisabled;
+		if (powerDrop(&powerDisplay)) UIApplication.sharedApplication.idleTimerDisabled = powerDisplay.original;
 	});
 }
 
 /* --- Battery --- */
 
 /* Main thread: how many readers need battery monitoring on, and its setting before the first. */
-static int powerBatteryHolders;
-static BOOL powerBatteryWasMonitored;
+static BtrcPowerHolders powerBattery;
 
-/* Main thread. */
 static void powerBatteryBegin(void) {
 	UIDevice *device = UIDevice.currentDevice;
-	if (powerBatteryHolders == 0) {
-		powerBatteryWasMonitored = device.batteryMonitoringEnabled;
+	if (powerHold(&powerBattery, device.batteryMonitoringEnabled)) {
 		device.batteryMonitoringEnabled = YES;
 	}
-	powerBatteryHolders++;
 }
 
-/* Main thread. */
 static void powerBatteryEnd(void) {
-	if (powerBatteryHolders <= 0) return;
-	powerBatteryHolders--;
-	if (powerBatteryHolders == 0) UIDevice.currentDevice.batteryMonitoringEnabled = powerBatteryWasMonitored;
+	if (powerDrop(&powerBattery)) UIDevice.currentDevice.batteryMonitoringEnabled = powerBattery.original;
 }
 
 /* Main thread, with battery monitoring on. */
-static void powerRead(int *source, int *percent) {
+static BtrcPowerReading powerRead(void) {
 	UIDevice *device = UIDevice.currentDevice;
 	UIDeviceBatteryState state = device.batteryState;
-	*source = BTRC_POWER_SOURCE_UNKNOWN;
-	if (state == UIDeviceBatteryStateUnplugged) *source = BTRC_POWER_SOURCE_BATTERY;
-	if (state == UIDeviceBatteryStateCharging || state == UIDeviceBatteryStateFull) *source = BTRC_POWER_SOURCE_EXTERNAL;
-	/* The level is 0 to 1, or -1 when the device does not tell. */
-	float level = device.batteryLevel;
-	int value = level < 0.0f ? -1 : (int)(level * 100.0f + 0.5f);
-	*percent = value > 100 ? 100 : value;
+	return powerReading(state == UIDeviceBatteryStateUnplugged,
+		state == UIDeviceBatteryStateCharging || state == UIDeviceBatteryStateFull,
+		powerDevicePercent(device.batteryLevel));
 }
 
-static void powerReadNow(int *source, int *percent) {
-	__block int readSource = BTRC_POWER_SOURCE_UNKNOWN;
-	__block int readPercent = -1;
+static BtrcPowerReading powerReadNow(void) {
+	__block BtrcPowerReading reading = powerUnknown();
 	(void)powerOnMain(^{
 		powerBatteryBegin();
-		powerRead(&readSource, &readPercent);
+		reading = powerRead();
 		powerBatteryEnd();
 	});
-	*source = readSource;
-	*percent = readPercent;
+	return reading;
 }
 
-int btrcPowerSourceNow(void) {
-	int source = 0;
-	int percent = 0;
-	powerReadNow(&source, &percent);
-	return source;
-}
+int btrcPowerSourceNow(void) { return powerReadNow().source; }
 
-int btrcPowerBatteryPercentNow(void) {
-	int source = 0;
-	int percent = 0;
-	powerReadNow(&source, &percent);
-	return percent;
-}
+int btrcPowerBatteryPercentNow(void) { return powerReadNow().percent; }
 
 /* --- Monitor --- */
 
@@ -220,45 +187,19 @@ int btrcPowerBatteryPercentNow(void) {
  * Simulator tells nothing: its state is "unknown" and it posts no
  * notification. */
 int btrcPowerMonitorReports(int kind) {
-	if (kind != BTRC_POWER_EVENT_ON_BATTERY && kind != BTRC_POWER_EVENT_ON_EXTERNAL_POWER && kind != BTRC_POWER_EVENT_BATTERY_LEVEL) return 0;
-	int source = 0;
-	int percent = 0;
-	powerReadNow(&source, &percent);
-	return source != BTRC_POWER_SOURCE_UNKNOWN;
+	if (!powerBatteryEvent(kind)) return 0;
+	return btrcPowerSourceNow() != BTRC_POWER_SOURCE_UNKNOWN;
 }
-
-struct BtrcPowerMonitor {
-	BtrcPowerQueue queue;
-	id levelObserver; /* main thread, like the rest */
-	id stateObserver;
-	int source;
-	int percent;
-};
 
 /* Main thread: UIKit posts both battery notifications there. */
 static void powerBatteryChanged(BtrcPowerMonitor *monitor) {
-	int source = 0;
-	int percent = 0;
-	powerRead(&source, &percent);
-	int sourceChanged = source != monitor->source && source != BTRC_POWER_SOURCE_UNKNOWN;
-	int percentChanged = percent != monitor->percent && percent >= 0;
-	monitor->source = source;
-	monitor->percent = percent;
-	if (sourceChanged) btrcPowerQueuePush(&monitor->queue, source == BTRC_POWER_SOURCE_BATTERY ? BTRC_POWER_EVENT_ON_BATTERY : BTRC_POWER_EVENT_ON_EXTERNAL_POWER, percent);
-	if (percentChanged) btrcPowerQueuePush(&monitor->queue, BTRC_POWER_EVENT_BATTERY_LEVEL, percent);
+	powerUpdateReading(&monitor->queue, &monitor->reading, powerRead());
 }
 
-BtrcPowerMonitor *btrcPowerMonitorStart(char **error) {
-	if (error != NULL) *error = NULL;
-	BtrcPowerMonitor *monitor = (BtrcPowerMonitor *)calloc(1u, sizeof(*monitor));
-	if (monitor == NULL) {
-		powerFail(error, "out of memory");
-		return NULL;
-	}
-	btrcPowerQueueInit(&monitor->queue);
+static bool powerWatch(BtrcPowerMonitor *monitor, char **error) {
 	int ran = powerOnMain(^{
 		powerBatteryBegin();
-		powerRead(&monitor->source, &monitor->percent);
+		monitor->reading = powerRead();
 		NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
 		UIDevice *device = UIDevice.currentDevice;
 		/* With no queue named, a block runs on the thread that posts, which is the main thread. */
@@ -271,23 +212,12 @@ BtrcPowerMonitor *btrcPowerMonitorStart(char **error) {
 			powerBatteryChanged(monitor);
 		}] retain];
 	});
-	if (!ran) {
-		powerFail(error, "the main thread did not answer");
-		btrcPowerQueueDestroy(&monitor->queue);
-		free(monitor);
-		return NULL;
-	}
-	return monitor;
-}
-
-int btrcPowerMonitorNext(BtrcPowerMonitor *monitor, int *kind, int *batteryPercent) {
-	if (monitor == NULL) return 0;
-	return btrcPowerQueuePop(&monitor->queue, kind, batteryPercent);
+	if (!ran) powerFail(error, "the main thread did not answer");
+	return ran != 0;
 }
 
 /* The observers are removed where their blocks run, so none is running when the monitor is freed. */
-void btrcPowerMonitorStop(BtrcPowerMonitor *monitor) {
-	if (monitor == NULL) return;
+static bool powerUnwatch(BtrcPowerMonitor *monitor) {
 	powerOnMainLater(^{
 		NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
 		[center removeObserver:monitor->levelObserver];
@@ -295,7 +225,7 @@ void btrcPowerMonitorStop(BtrcPowerMonitor *monitor) {
 		[monitor->levelObserver release];
 		[monitor->stateObserver release];
 		powerBatteryEnd();
-		btrcPowerQueueDestroy(&monitor->queue);
-		free(monitor);
+		powerRetire(NULL, monitor);
 	});
+	return false;
 }

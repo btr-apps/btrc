@@ -14,14 +14,33 @@ def _errors(source: str) -> list[str]:
     return SemanticAnalyzer().analyze(program).errors
 
 
+def test_raw_pointers_and_calls_require_a_marked_caller() -> None:
+    function = "int read(int* p) { return *p; }"
+    assert any("Raw pointer use requires @unsafe" in e for e in _errors(function + " int main() { return 0; }"))
+    caller = "int main() { int value = 42; return read(&value); }"
+    assert _errors("@unsafe " + function + " @unsafe " + caller) == []
+    errors = _errors("@unsafe int load() { return 42; } int main() { return load(); }")
+    assert any("Use of an @unsafe callable requires @unsafe" in e for e in errors)
+
+
+def test_standard_library_cannot_mark_a_function_unsafe(tmp_path) -> None:
+    path = str(tmp_path / "Pointer.btrc")
+    source = "@unsafe int load() { return 42; } int main() { return 0; }"
+    program = Parser(Lexer(source, path).tokenize()).parse()
+    for decl in program.declarations:
+        decl.source_file = path
+    errors = SemanticAnalyzer().analyze(program, stdlib_root=str(tmp_path)).errors
+    assert any("@unsafe is forbidden in the standard library" in e for e in errors)
+
+
 def test_valid_atomic_and_span_surface_is_accepted() -> None:
     errors = _errors(
         """
         void inspect(Span<int> values) {
-            int output = -1;
             assert(values.length() == (size_t)4);
-            assert(values.tryGet(2, &output));
-            assert(output == 5);
+            Span<int> middle = values.sliceOrEmpty(1, 2);
+            assert(middle.getOr(1, -1) == 5);
+            assert(middle.sliceFromOrEmpty(3).isEmpty());
         }
         int main() {
             int values[4] = {2, 3, 5, 7};
@@ -36,6 +55,33 @@ def test_valid_atomic_and_span_surface_is_accepted() -> None:
     assert errors == []
 
 
+def test_span_can_borrow_a_plain_record_with_gpu_values() -> None:
+    source = """
+        struct Vertex { Float4 color; Float2 uv; };
+        void submit(Span<const struct Vertex> vertices) {}
+        int main() { return 0; }
+    """
+    assert _errors(source) == []
+
+
+def test_projected_slice_preserves_the_lifetime_of_the_argument() -> None:
+    source = """
+        class Views {
+            class Span<int> tail(Span<int> input) {
+                return input.sliceFromOrEmpty(1);
+            }
+            public Span<int> forward(Span<int> input) {
+                BODY
+            }
+        }
+        int main() { return 0; }
+    """
+    assert _errors(source.replace("BODY", "return Views.tail(input);")) == []
+    escaping = "int scratch[4]; var result = Views.tail(Span(scratch)); return result;"
+    errors = _errors(source.replace("BODY", escaping))
+    assert any("Cannot return Span<T> borrowing local stack storage" in error for error in errors)
+
+
 def test_class_span_projects_only_an_external_record_buffer() -> None:
     template = """
         struct Samples { FIELD size_t count; };
@@ -48,7 +94,11 @@ def test_class_span_projects_only_an_external_record_buffer() -> None:
     """
     body = "return Span(plane.values, plane.count);"
     pointer = template.replace("FIELD", "float* values;")
-    assert _errors(pointer.replace("BODY", body)) == []
+    # A projected borrow cannot make a raw field safe for ordinary code.
+    assert any("Raw pointer use requires @unsafe" in error for error in _errors(pointer.replace("BODY", body)))
+    projection = pointer.replace("BODY", body)
+    program = Parser(Lexer(projection, "<abi-record>").tokenize()).parse()
+    assert SemanticAnalyzer().analyze(program, provider_abi=True).errors == []
     for invalid in (
         template.replace("FIELD", "float values[4];").replace("BODY", body),
         pointer.replace("BODY", "float local[4]; return Span(local, 4);"),
@@ -78,15 +128,15 @@ def test_cfunction_may_borrow_span_parameters_without_storing_them() -> None:
 def test_atomic_owner_can_be_used_through_an_explicit_pointer() -> None:
     errors = _errors(
         """
-        uint readAtomic(Atomic<uint>* value) {
+        @unsafe uint readAtomic(Atomic<uint>* value) {
             return value->load(MemoryOrder.ACQUIRE);
         }
-        bool advanceAtomic(Atomic<uint>* value) {
+        @unsafe bool advanceAtomic(Atomic<uint>* value) {
             uint expected = 1u;
             return value->compareExchangeStrong(
                 &expected, 2u, MemoryOrder.ACQ_REL, MemoryOrder.ACQUIRE);
         }
-        int main() {
+        @unsafe int main() {
             Atomic<uint> value = Atomic(1u);
             return readAtomic(&value) == 1u && advanceAtomic(&value) ? 0 : 1;
         }
@@ -99,7 +149,7 @@ def test_atomic_raw_pointer_payload_may_point_to_const_data() -> None:
     assert (
         _errors(
             """
-            int main() {
+            @unsafe int main() {
                 int value = 7;
                 Atomic<const int*> pointer = Atomic((const int*)&value);
                 pointer.store((const int*)&value, MemoryOrder.RELEASE);
@@ -140,7 +190,7 @@ def test_atomic_pointer_inside_generic_storage_is_not_an_owner_copy() -> None:
                 public T value;
                 public Box(T value) { self.value = value; }
             }
-            int main() {
+            @unsafe int main() {
                 Atomic<int> value = Atomic(0);
                 Box<Atomic<int>*> box = new Box<Atomic<int>*>(&value);
                 return box.value->load(MemoryOrder.RELAXED);

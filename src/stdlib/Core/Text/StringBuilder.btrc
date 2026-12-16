@@ -16,6 +16,8 @@
 //!     line.clear();
 //!     if (!line.isEmpty()) { return 1; }
 
+import Library.Core.Text.Strings;
+
 /// Accumulates text in a private buffer and copies it out on request.
 ///
 /// `toString` returns an independent string, so the builder can be cleared,
@@ -32,6 +34,12 @@ class StringBuilder {
 		self.data = null;
 		self.len = 0;
 		self.cap = 0;
+	}
+
+	// Return only the reserved tail. Publish its length after the write.
+	private Span<char> tail(int count) {
+		self.reserveAdditional(count);
+		return Span(self.data, (size_t)self.cap).slice((size_t)self.len, (size_t)count);
 	}
 
 	private void reserveAdditional(int count) {
@@ -61,8 +69,15 @@ class StringBuilder {
 		if (text == null) { return; }
 		int count = __btrc_string_length(text);
 		if (count <= 0) { return; }
-		self.reserveAdditional(count);
-		memcpy(self.data + self.len, text, (size_t)count);
+		self.appendSpan(Span((const unsigned char*)text, (size_t)count));
+	}
+
+	/// Appends the bytes verbatim. A NUL ends the result of `toString`.
+	public void appendSpan(Span<const unsigned char> source) {
+		if (source.length == (size_t)0) { return; }
+		if (source.length > (size_t)2147483646) { throw "StringBuilder length overflow"; }
+		int count = (int)source.length;
+		self.tail(count).asBytes().copyFrom(source);
 		self.len += count;
 	}
 
@@ -74,8 +89,8 @@ class StringBuilder {
 	/// @param value the byte to add
 	/// @throws a string when the contents would grow past 2147483646 bytes
 	public void appendChar(char value) {
-		self.reserveAdditional(1);
-		self.data[self.len] = value;
+		var slot = self.tail(1);
+		slot[0] = value;
 		self.len++;
 	}
 
@@ -86,8 +101,7 @@ class StringBuilder {
 	/// @throws a string when the contents would grow past 2147483646 bytes
 	public void appendRepeat(char value, int count) {
 		if (count <= 0) { return; }
-		self.reserveAdditional(count);
-		memset(self.data + self.len, (unsigned char)value, (size_t)count);
+		self.tail(count).fill(value);
 		self.len += count;
 	}
 
@@ -107,12 +121,7 @@ class StringBuilder {
 	///
 	/// @returns an independent string the caller owns; "" when empty
 	public string toString() {
-		char* result = (char*)__btrc_safe_realloc(null, (size_t)self.len + (size_t)1);
-		if (self.len > 0) {
-			memcpy(result, self.data, (size_t)self.len);
-		}
-		result[self.len] = '\0';
-		return __btrc_string_adopt(result);
+		return Strings.fromSpan(Span(self.data, (size_t)self.len).asBytes());
 	}
 
 	public void __del__() {

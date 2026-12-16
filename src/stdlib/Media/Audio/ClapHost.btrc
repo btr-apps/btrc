@@ -234,7 +234,10 @@ class ClapInstance implements IHostedAudioPlugin {
 		if (!self._requests.opened()) { throw "Cannot allocate CLAP request flags"; }
 		self._requests.borrow()[0].init(0u);
 		var state = self._voice.state();
-		state->planes = self._voice.plane();
+		state->inputLeft = self._voice.planeView(0);
+		state->inputRight = self._voice.planeView(1);
+		state->outputLeft = self._voice.planeView(2);
+		state->outputRight = self._voice.planeView(3);
 		state->rate = rate;
 		state->capacity = capacity;
 		ClapRendering.prepare(state);
@@ -590,7 +593,7 @@ class ClapInstance implements IHostedAudioPlugin {
 		if (state->count == 0) { return true; }
 		if (state->params == null || state->params->flush == null) { return false; }
 		for (int i = 0; i < state->count; i++) {
-			if (state->events[state->order[i].slot].control == null) { return false; }
+			if (state->order[i].controlRef == 0) { return false; }
 		}
 		state->ready = state->count;
 		struct ClapInputEvents incoming = {state, clapQueueSize, clapQueueEvent};

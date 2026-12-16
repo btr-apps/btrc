@@ -1,0 +1,366 @@
+//! The Linux kernel sequencer supplies the event codes and union layout.
+//! The policy converts between sequencer events and MIDI 1.0 byte streams,
+//! including split 14-bit controllers and registered parameter changes.
+
+struct AlsaCodes {
+    int noteOn;
+    int noteOff;
+    int keyPress;
+    int controller;
+    int program;
+    int pressure;
+    int bend;
+    int control14;
+    int nonRegistered;
+    int registered;
+    int songPosition;
+    int songSelect;
+    int quarterFrame;
+    int tune;
+    int clock;
+    int start;
+    int resume;
+    int stop;
+    int sensing;
+    int reset;
+    int sysex;
+    int clientStart;
+    int portChange;
+};
+
+struct AlsaMessage {
+    int kind;
+    int channel;
+    unsigned int parameter;
+    int value;
+};
+
+struct AlsaOutput {
+    int port;
+    int client;
+    int destination;
+};
+
+struct AlsaPacket {
+    struct AlsaMessage message;
+    int destination;
+    size_t payload;
+};
+
+@noThrow const struct AlsaCodes* alsaCodes();
+@noThrow void alsaChanged();
+@noThrow void* alsaAcquire(int port);
+@noThrow void alsaRelease(int port);
+@noThrow void alsaDecode(const unsigned char* data, struct AlsaPacket* packet);
+@noThrow int alsaEncode(void* output, const struct AlsaMessage* message, const unsigned char* bytes, unsigned int length);
+@noThrow int alsaWrite(const unsigned char* wire, size_t length);
+@noThrow void alsaWaitWritable();
+@noThrow int alsaLookup(int client, int port, struct BtrcMidiDeviceRow* row);
+@noThrow int alsaCreate(const char* name, int input, int shared);
+@noThrow void alsaDrop(int port);
+@noThrow void alsaBind(int port, void* input);
+@noThrow int alsaSubscribe(int client, int source, int port);
+@noThrow int alsaOpenClient();
+@noThrow void alsaCloseClient();
+@noThrow int alsaStartReader(int port);
+@noThrow int alsaOwnClient();
+@noThrow int alsaSubscribers();
+
+@noThrow int alsaClient(void* cursor);
+@noThrow int alsaPort(void* cursor, struct BtrcMidiDeviceRow* row);
+@noThrow int alsaRead(unsigned char* buffer, size_t capacity);
+@noThrow unsigned long long btrcPlatformMidiNow();
+
+enum { ALSA_INTERRUPTED = -1, ALSA_WOULD_BLOCK = -2 };
+
+// The announce subscription uses the same private input path as a
+// device. Closing the client also removes any partially created port.
+@noThrow int alsaStart(int system, int announce) {
+    int status = alsaOpenClient();
+    if (status == PORT_OK) {
+        int port = alsaCreate("announcements", 1, 0);
+        if (port >= 0 && alsaSubscribe(system, announce, port) == PORT_OK && alsaStartReader(port) == 0) {
+            return PORT_OK;
+        }
+        status = PORT_FAILED;
+    }
+    alsaCloseClient();
+    return status;
+}
+
+@noThrow bool alsaNoteEvent(int kind) {
+    const struct AlsaCodes* codes = alsaCodes();
+    return kind == codes->noteOn || kind == codes->noteOff || kind == codes->keyPress;
+}
+
+// The top two bits of a variable-length event are flags. The kernel
+// pads its payload to whole records, even when the last one is partial.
+@noThrow @realtime
+size_t alsaPadded(size_t bytes, size_t header) {
+    size_t width = header;
+    if (width == (size_t)0) { return (size_t)0; }
+    return (bytes + width - (size_t)1) / width * width;
+}
+
+@noThrow int alsaController(unsigned char* bytes, int channel, unsigned int number, int value) {
+    bytes[0] = (unsigned char)(0xB0 | channel);
+    bytes[1] = (unsigned char)(number & 127U);
+    bytes[2] = (unsigned char)(value & 127);
+    return 3;
+}
+
+@noThrow int alsaEventBytes(const struct AlsaMessage* message, unsigned char* bytes) {
+    const struct AlsaCodes* codes = alsaCodes();
+    int kind = message->kind;
+    int channel = message->channel & 15;
+    int value = message->value;
+    unsigned int parameter = message->parameter;
+    if (alsaNoteEvent(kind)) {
+        int status = kind == codes->noteOn ? 0x90 : (kind == codes->noteOff ? 0x80 : 0xA0);
+        bytes[0] = (unsigned char)(status | channel);
+        bytes[1] = (unsigned char)(parameter & 127U);
+        bytes[2] = (unsigned char)(value & 127);
+        return 3;
+    }
+    if (kind == codes->controller) { return alsaController(bytes, channel, parameter, value); }
+    if (kind == codes->program || kind == codes->pressure) {
+        bytes[0] = (unsigned char)((kind == codes->program ? 0xC0 : 0xD0) | channel);
+        bytes[1] = (unsigned char)(value & 127);
+        return 2;
+    }
+    if (kind == codes->bend || kind == codes->songPosition) {
+        int word = value;
+        if (kind == codes->bend) {
+            // Clamp the signed value first, before adding the 14-bit centre.
+            word = value < -8192 ? 0 : (value > 8191 ? 16383 : value + 8192);
+        }
+        bytes[0] = (unsigned char)(kind == codes->bend ? 0xE0 | channel : 0xF2);
+        bytes[1] = (unsigned char)(word & 127);
+        bytes[2] = (unsigned char)((word >> 7) & 127);
+        return 3;
+    }
+    if (kind == codes->control14) {
+        if (parameter >= 32U) { return alsaController(bytes, channel, parameter, value); }
+        alsaController(bytes, channel, parameter, value >> 7);
+        return 3 + alsaController(bytes + 3, channel, parameter + 32U, value);
+    }
+    if (kind == codes->nonRegistered || kind == codes->registered) {
+        unsigned int high = kind == codes->nonRegistered ? 99U : 101U;
+        alsaController(bytes, channel, high, (int)(parameter >> 7));
+        alsaController(bytes + 3, channel, high - 1U, (int)(parameter & 127U));
+        alsaController(bytes + 6, channel, 6U, value >> 7);
+        return 9 + alsaController(bytes + 9, channel, 38U, value);
+    }
+    if (kind == codes->songSelect || kind == codes->quarterFrame) {
+        bytes[0] = (unsigned char)(kind == codes->songSelect ? 0xF3 : 0xF1);
+        bytes[1] = (unsigned char)(value & 127);
+        return 2;
+    }
+    if (kind == codes->tune) { bytes[0] = 0xF6; }
+    else if (kind == codes->clock) { bytes[0] = 0xF8; }
+    else if (kind == codes->start) { bytes[0] = 0xFA; }
+    else if (kind == codes->resume) { bytes[0] = 0xFB; }
+    else if (kind == codes->stop) { bytes[0] = 0xFC; }
+    else if (kind == codes->sensing) { bytes[0] = 0xFE; }
+    else if (kind == codes->reset) { bytes[0] = 0xFF; }
+    else { return 0; }
+    return 1;
+}
+
+@noThrow void alsaReceive(const unsigned char* buffer, size_t count, size_t header,
+    int announce, unsigned long long stamp) {
+    const struct AlsaCodes* codes = alsaCodes();
+    if (header == (size_t)0) { return; }
+    size_t at = 0;
+    while (count - at >= header) {
+        struct AlsaPacket packet;
+        alsaDecode(buffer + at, &packet);
+        at = at + header;
+        packet.payload = packet.payload & (size_t)0x3FFFFFFFU;
+        size_t padded = packet.payload == (size_t)0 ? (size_t)0 : alsaPadded(packet.payload, header);
+        if (padded < packet.payload || padded > count - at) { break; }
+        const unsigned char* payload = buffer + at;
+        at = at + padded;
+        int kind = packet.message.kind;
+        if (packet.destination == announce) {
+            if (kind >= codes->clientStart && kind <= codes->portChange) { alsaChanged(); }
+            continue;
+        }
+        unsigned char bytes[12];
+        size_t length = packet.payload;
+        if (kind != codes->sysex) {
+            length = (size_t)alsaEventBytes(&packet.message, bytes);
+            payload = bytes;
+        }
+        if (length == (size_t)0) { continue; }
+        // The sole reader publishes its borrow before observing the port.
+        // Close retires the binding before it waits for that borrow to end.
+        void* input = alsaAcquire(packet.destination);
+        if (input != null) { btrcMidiDeliverBytes(input, payload, length, stamp); }
+        alsaRelease(packet.destination);
+    }
+}
+
+@noThrow void alsaReader(unsigned char* buffer, size_t capacity, size_t header, int announce) {
+    while (true) {
+        int got = alsaRead(buffer, capacity);
+        if (got < 0) { return; }
+        if (got > 0) { alsaReceive(buffer, (size_t)got, header, announce, btrcPlatformMidiNow()); }
+    }
+}
+
+@noThrow int midiPortEmit(void* output, const struct BtrcMidiRecord* record) {
+    if (record == null || record->length == 0U) { return PORT_OK; }
+    const struct AlsaCodes* codes = alsaCodes();
+    struct AlsaMessage event = {};
+    if ((record->flags & PORT_SYSEX) != 0) {
+        event.kind = codes->sysex;
+        return alsaEncode(output, &event, record->bytes, record->length);
+    }
+    int status = (int)record->bytes[0];
+    int first = (int)record->bytes[1];
+    int second = (int)record->bytes[2];
+    if (status < 0xF0) {
+        event.channel = status & 15;
+        int operation = status & 0xF0;
+        if (operation == 0x80 || operation == 0x90 || operation == 0xA0 || operation == 0xB0) {
+            if (operation == 0x80) { event.kind = codes->noteOff; }
+            else if (operation == 0x90) { event.kind = codes->noteOn; }
+            else if (operation == 0xA0) { event.kind = codes->keyPress; }
+            else { event.kind = codes->controller; }
+            event.parameter = (unsigned int)first;
+            event.value = second;
+        } else if (operation == 0xC0 || operation == 0xD0) {
+            event.kind = operation == 0xC0 ? codes->program : codes->pressure;
+            event.value = first;
+        } else if (operation == 0xE0) {
+            event.kind = codes->bend;
+            event.value = ((second << 7) | first) - 8192;
+        } else { return PORT_OK; }
+    } else if (status == 0xF1 || status == 0xF3) {
+        event.kind = status == 0xF1 ? codes->quarterFrame : codes->songSelect;
+        event.value = first;
+    } else if (status == 0xF2) {
+        event.kind = codes->songPosition;
+        event.value = (second << 7) | first;
+    } else if (status == 0xF6) { event.kind = codes->tune; }
+    else if (status == 0xF8) { event.kind = codes->clock; }
+    else if (status == 0xFA) { event.kind = codes->start; }
+    else if (status == 0xFB) { event.kind = codes->resume; }
+    else if (status == 0xFC) { event.kind = codes->stop; }
+    else if (status == 0xFE) { event.kind = codes->sensing; }
+    else if (status == 0xFF) { event.kind = codes->reset; }
+    else { return PORT_OK; }
+    return alsaEncode(output, &event, null, 0U);
+}
+
+// Called on the sending thread. The reader never retries writes.
+@noThrow int alsaSendWire(const unsigned char* bytes, size_t length) {
+    for (int attempt = 0; attempt < 2000; attempt++) {
+        int status = alsaWrite(bytes, length);
+        if (status == ALSA_INTERRUPTED) { continue; }
+        if (status != ALSA_WOULD_BLOCK) { return status; }
+        alsaWaitWritable();
+    }
+    return PORT_BUSY;
+}
+
+// A program's port already has its public display name. A kernel port
+// usually includes its card name. Prepend the card only if missing.
+@noThrow void alsaDescribe(struct BtrcMidiDeviceRow* row, int client, int port, int input, int output,
+    int isVirtual, const char* clientName, const char* portName) {
+    struct BtrcMidiDeviceRow value = {};
+    int at = midiPortText(value.id, 0, "alsa:", PORT_TEXT);
+    at = midiPortDecimal(value.id, at, (unsigned int)client);
+    at = midiPortText(value.id, at, ":", 1);
+    midiPortDecimal(value.id, at, (unsigned int)port);
+    if (clientName == null) {
+        btrcMidiCopyText(value.name, (size_t)PORT_TEXT, portName);
+    } else if (isVirtual != 0) {
+        midiPortText(value.name, 0, portName, 64);
+    } else {
+        // Both kernel name fields have 64 bytes. Neither needs to have
+        // a terminator for the prefix check or the bounded copy.
+        int prefix = 0;
+        while (prefix < 64 && clientName[prefix] != 0 && clientName[prefix] == portName[prefix]) { prefix++; }
+        int start = 0;
+        if (prefix < 64 && clientName[prefix] != 0) {
+            start = midiPortText(value.name, 0, clientName, 64);
+            start = midiPortText(value.name, start, " ", 1);
+        }
+        midiPortText(value.name, start, portName, 64);
+    }
+    value.input = input;
+    value.output = output;
+    value.isVirtual = isVirtual;
+    *row = value;
+}
+
+@noThrow int alsaList(void* inventory, void* cursor, int systemClient) {
+    while (true) {
+        int client = alsaClient(cursor);
+        if (client < 0) { return PORT_OK; }
+        if (client == systemClient) { continue; }
+        while (true) {
+            struct BtrcMidiDeviceRow row;
+            int visible = alsaPort(cursor, &row);
+            if (visible < 0) { break; }
+            if (visible == 0 || (row.input == 0 && row.output == 0)) { continue; }
+            if (midiPortAppend(inventory, &row) != PORT_OK) { return PORT_FAILED; }
+        }
+    }
+}
+
+@noThrow int midiPortConnect(struct MidiPortRequest* request) {
+    const char* id = request->id;
+    int input = request->input;
+    struct BtrcMidiDeviceRow* row = request->row;
+    int client = -1;
+    int remote = -1;
+    int port = -1;
+    if (id != null) {
+        int at = 0;
+        if (!midiPortPrefix(id, &at, "alsa:")) { return PORT_MISSING; }
+        client = midiPortNumber(id, &at, 255);
+        if (client < 0 || id[at] != ':') { return PORT_MISSING; }
+        at++;
+        remote = midiPortNumber(id, &at, 255);
+        if (remote < 0 || id[at] != 0) { return PORT_MISSING; }
+        int status = alsaLookup(client, remote, row);
+        if (status != PORT_OK) { return status; }
+        if ((input != 0 ? row->input : row->output) == 0) { return PORT_MISSING; }
+        port = input != 0 ? alsaCreate("input", input, 0) : alsaCreate("output", input, 0);
+    } else {
+        port = alsaCreate(row->name, input, 1);
+    }
+    if (port < 0) { return PORT_FAILED; }
+    if (input != 0) {
+        // Make the reader's destination visible before subscribing.
+        request->handle = (void*)(uintptr_t)(port + 1);
+        alsaBind(port, request->owner);
+        if (id != null) { return alsaSubscribe(client, remote, port); }
+    } else {
+        if (!midiPortAllocate(request)) {
+            alsaDrop(port);
+            return PORT_FAILED;
+        }
+        struct AlsaOutput* target = (struct AlsaOutput*)request->handle;
+        target->port = port;
+        target->client = client < 0 ? alsaSubscribers() : client;
+        target->destination = remote < 0 ? 0 : remote;
+    }
+    if (id == null) { alsaDescribe(row, alsaOwnClient(), port, input, 1 - input, 1, null, row->name); }
+    return PORT_OK;
+}
+
+@noThrow void midiPortDispose(void* handle, int input) {
+    if (input != 0) {
+        int port = (int)(uintptr_t)handle - 1;
+        alsaBind(port, null);
+        alsaDrop(port);
+    } else {
+        struct AlsaOutput* target = (struct AlsaOutput*)handle;
+        alsaDrop(target->port);
+        free(target);
+    }
+}

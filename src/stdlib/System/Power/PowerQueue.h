@@ -5,6 +5,8 @@
  * and btrcPowerMonitorNext drains. It holds the newest BTRC_POWER_QUEUE_SIZE
  * events: when the program does not drain it, the oldest are dropped. */
 
+#include "PowerNative.h"
+#include <stdlib.h>
 #include <string.h>
 
 #if defined(_WIN32)
@@ -23,18 +25,9 @@ static inline void btrcPowerQueueLockTake(BtrcPowerQueueLock *lock) { (void)pthr
 static inline void btrcPowerQueueLockGive(BtrcPowerQueueLock *lock) { (void)pthread_mutex_unlock(lock); }
 #endif
 
-enum { BTRC_POWER_QUEUE_SIZE = 64 };
-
-typedef struct {
-	int kind;
-	int batteryPercent;
-} BtrcPowerQueued;
-
 typedef struct {
 	BtrcPowerQueueLock lock;
-	BtrcPowerQueued events[BTRC_POWER_QUEUE_SIZE];
-	int first;
-	int count;
+	BtrcPowerRing ring;
 } BtrcPowerQueue;
 
 static inline void btrcPowerQueueInit(BtrcPowerQueue *queue) {
@@ -46,30 +39,21 @@ static inline void btrcPowerQueueDestroy(BtrcPowerQueue *queue) { btrcPowerQueue
 
 static inline void btrcPowerQueuePush(BtrcPowerQueue *queue, int kind, int batteryPercent) {
 	btrcPowerQueueLockTake(&queue->lock);
-	if (queue->count == BTRC_POWER_QUEUE_SIZE) {
-		queue->first = (queue->first + 1) % BTRC_POWER_QUEUE_SIZE;
-		queue->count--;
-	}
-	BtrcPowerQueued *slot = &queue->events[(queue->first + queue->count) % BTRC_POWER_QUEUE_SIZE];
-	slot->kind = kind;
-	slot->batteryPercent = batteryPercent;
-	queue->count++;
+	powerPush(&queue->ring, kind, batteryPercent);
 	btrcPowerQueueLockGive(&queue->lock);
 }
 
 static inline int btrcPowerQueuePop(BtrcPowerQueue *queue, int *kind, int *batteryPercent) {
-	int found = 0;
 	btrcPowerQueueLockTake(&queue->lock);
-	if (queue->count > 0) {
-		BtrcPowerQueued *slot = &queue->events[queue->first];
-		if (kind != NULL) *kind = slot->kind;
-		if (batteryPercent != NULL) *batteryPercent = slot->batteryPercent;
-		queue->first = (queue->first + 1) % BTRC_POWER_QUEUE_SIZE;
-		queue->count--;
-		found = 1;
-	}
+	int found = powerPop(&queue->ring, kind, batteryPercent);
 	btrcPowerQueueLockGive(&queue->lock);
 	return found;
+}
+
+static inline void powerUpdateReading(BtrcPowerQueue *queue, BtrcPowerReading *reading, BtrcPowerReading next) {
+	btrcPowerQueueLockTake(&queue->lock);
+	powerReadingChanged(&queue->ring, reading, next.source, next.percent);
+	btrcPowerQueueLockGive(&queue->lock);
 }
 
 #endif

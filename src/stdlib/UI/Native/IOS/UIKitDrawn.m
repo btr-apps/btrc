@@ -16,6 +16,15 @@
  * document is only the composition: the drawn field owns its text. */
 #include "UIKitShimPrivate.h"
 #include "../Shim/ShimAccessibility.h"
+#include <string.h>
+
+struct UIKitElementDescription;
+static bool uikitPublishElement(void* context, unsigned int view, const BtrcShimAccessible* node, const struct UIKitElementDescription* description);
+static bool uikitElementContains(void* context, BtrcShimAccessibleView* view, int index, double x, double y);
+static unsigned int uikitTextUnit(void* text, size_t index) {
+	return [(NSString*)text characterAtIndex:index];
+}
+#include "UIKitDrawnPolicy.generated.h"
 
 @interface BtrcUIKitDrawnElement : UIAccessibilityElement {
 @public
@@ -71,42 +80,77 @@ static NSMutableDictionary<NSValue*, NSArray<BtrcUIKitDrawnElement*>*>* btrcUIKi
 
 static NSValue* btrcUIKitDrawnKey(BtrcUIKitWindow* window) { return [NSValue valueWithPointer:window]; }
 
-static UIAccessibilityTraits btrcUIKitDrawnTraits(const BtrcShimAccessible* node) {
-	UIAccessibilityTraits traits = UIAccessibilityTraitNone;
-	switch (node->role) {
-	case BTRC_SHIM_ACCESSIBLE_BUTTON:
-	case BTRC_SHIM_ACCESSIBLE_RADIO:
-	case BTRC_SHIM_ACCESSIBLE_LIST_ITEM:
-	case BTRC_SHIM_ACCESSIBLE_TAB:
-	case BTRC_SHIM_ACCESSIBLE_MENU_ITEM: traits |= UIAccessibilityTraitButton; break;
-	case BTRC_SHIM_ACCESSIBLE_CHECKBOX:
-	case BTRC_SHIM_ACCESSIBLE_SWITCH:
-		traits |= UIAccessibilityTraitButton;
-		if (@available(iOS 17.0, *)) { traits |= UIAccessibilityTraitToggleButton; }
-		break;
-	case BTRC_SHIM_ACCESSIBLE_SLIDER: traits |= UIAccessibilityTraitAdjustable; break;
-	case BTRC_SHIM_ACCESSIBLE_TEXT: traits |= UIAccessibilityTraitStaticText; break;
-	case BTRC_SHIM_ACCESSIBLE_LINK: traits |= UIAccessibilityTraitLink; break;
-	case BTRC_SHIM_ACCESSIBLE_IMAGE: traits |= UIAccessibilityTraitImage; break;
-	case BTRC_SHIM_ACCESSIBLE_HEADING: traits |= UIAccessibilityTraitHeader; break;
-	case BTRC_SHIM_ACCESSIBLE_TAB_LIST: traits |= UIAccessibilityTraitTabBar; break;
-	case BTRC_SHIM_ACCESSIBLE_PROGRESS: traits |= UIAccessibilityTraitUpdatesFrequently | UIAccessibilityTraitStaticText; break;
-	default: break;
-	}
-	if (node->state & BTRC_SHIM_ACCESSIBLE_DISABLED) { traits |= UIAccessibilityTraitNotEnabled; }
-	if (node->state & (BTRC_SHIM_ACCESSIBLE_SELECTED | BTRC_SHIM_ACCESSIBLE_CHECKED)) { traits |= UIAccessibilityTraitSelected; }
+static UIKitTraits uikitTraits(void) {
+	UIKitTraits traits = {
+		.button = UIAccessibilityTraitButton,
+		.adjustable = UIAccessibilityTraitAdjustable,
+		.text = UIAccessibilityTraitStaticText,
+		.link = UIAccessibilityTraitLink,
+		.image = UIAccessibilityTraitImage,
+		.header = UIAccessibilityTraitHeader,
+		.tabs = UIAccessibilityTraitTabBar,
+		.updates = UIAccessibilityTraitUpdatesFrequently,
+		.disabled = UIAccessibilityTraitNotEnabled,
+		.selected = UIAccessibilityTraitSelected
+	};
+	if (@available(iOS 17.0, *)) { traits.toggle = UIAccessibilityTraitToggleButton; }
 	return traits;
 }
 
-static NSString* btrcUIKitDrawnValue(const BtrcShimAccessible* node) {
-	if (node->role == BTRC_SHIM_ACCESSIBLE_SLIDER || node->role == BTRC_SHIM_ACCESSIBLE_PROGRESS) {
-		if (node->value[0] != '\0') { return btrcUIKitString(node->value); }
-		return [[NSString alloc] initWithFormat:@"%g", node->current];
+typedef struct {
+	BtrcUIKitWindow* window;
+	NSDictionary<NSString*, BtrcUIKitDrawnElement*>* before;
+	NSMutableDictionary<NSString*, BtrcUIKitDrawnElement*>* now;
+	NSMutableArray<BtrcUIKitDrawnElement*>* order;
+	NSMutableArray* tops;
+	NSMutableDictionary<NSString*, NSMutableArray*>* children;
+	BtrcUIKitDrawnElement* focused;
+} UIKitPublication;
+
+static bool uikitPublishElement(void* context, unsigned int view, const BtrcShimAccessible* node, const UIKitElementDescription* description) {
+	UIKitPublication* publication = context;
+	NSString* name = [[NSString alloc] initWithFormat:@"%u:%lld", view, node->key];
+	BtrcUIKitDrawnElement* element = [publication->before[name] retain];
+	bool created = element == nil;
+	if (created) { element = [[BtrcUIKitDrawnElement alloc] initWithAccessibilityContainer:publication->window->content]; }
+	element->owner = publication->window;
+	element->view = view;
+	element->key = node->key;
+	element->role = node->role;
+	element->state = node->state;
+	if (description->focused && !element->appFocused) { publication->focused = element; }
+	element->appFocused = description->focused;
+	NSString* label = btrcUIKitString(node->label);
+	NSString* value = description->value == NULL ? [[NSString alloc] initWithFormat:@"%g", node->current] : btrcUIKitString(description->value);
+	NSString* hint = btrcUIKitString(node->hint);
+	element.accessibilityLabel = label;
+	element.accessibilityValue = value.length > 0 ? value : nil;
+	element.accessibilityHint = hint.length > 0 ? hint : nil;
+	element.accessibilityTraits = description->traits;
+	element.accessibilityIdentifier = name;
+	element->local = CGRectMake(node->x, node->y, node->width, node->height);
+	element.accessibilityViewIsModal = description->modal;
+	[label release];
+	[value release];
+	[hint release];
+	publication->now[name] = element;
+	[publication->order addObject:element];
+	if (description->child) {
+		NSString* parent = [[NSString alloc] initWithFormat:@"%u:%lld", view, node->parent];
+		NSMutableArray* list = publication->children[parent];
+		if (list == nil) {
+			list = [[NSMutableArray alloc] init];
+			publication->children[parent] = list;
+			[list release];
+		}
+		[list addObject:element];
+		[parent release];
+	} else {
+		[publication->tops addObject:element];
 	}
-	if (node->role == BTRC_SHIM_ACCESSIBLE_CHECKBOX || node->role == BTRC_SHIM_ACCESSIBLE_SWITCH) {
-		return [[NSString alloc] initWithString:(node->state & BTRC_SHIM_ACCESSIBLE_MIXED) ? @"2" : (node->state & BTRC_SHIM_ACCESSIBLE_CHECKED) ? @"1" : @"0"];
-	}
-	return btrcUIKitString(node->value);
+	[name release];
+	[element release];
+	return created;
 }
 
 /* Main thread. */
@@ -122,58 +166,9 @@ static void btrcUIKitDrawnRebuild(BtrcUIKitWindow* window) {
 	NSMutableArray<BtrcUIKitDrawnElement*>* order = [[NSMutableArray alloc] init];
 	NSMutableArray* tops = [[NSMutableArray alloc] init];
 	NSMutableDictionary<NSString*, NSMutableArray*>* children = [[NSMutableDictionary alloc] init];
-	BOOL structure = before == nil || before.count == 0;
-	BtrcUIKitDrawnElement* focused = nil;
-	for (BtrcShimAccessibleView* view = btrcShimAccessibleViews(handle); view != NULL; view = view->next) {
-		if (view->window != handle) { continue; }
-		for (int index = 0; index < view->count; index++) {
-			const BtrcShimAccessible* node = &view->nodes[index];
-			NSString* name = [[NSString alloc] initWithFormat:@"%u:%lld", view->view, node->key];
-			BtrcUIKitDrawnElement* element = [before[name] retain];
-			if (element == nil) {
-				element = [[BtrcUIKitDrawnElement alloc] initWithAccessibilityContainer:window->content];
-				structure = YES;
-			}
-			element->owner = window;
-			element->view = view->view;
-			element->key = node->key;
-			element->role = node->role;
-			element->state = node->state;
-			BOOL wasFocused = element->appFocused;
-			element->appFocused = (node->state & BTRC_SHIM_ACCESSIBLE_FOCUSED) != 0;
-			if (element->appFocused && !wasFocused) { focused = element; }
-			NSString* label = btrcUIKitString(node->label);
-			NSString* value = btrcUIKitDrawnValue(node);
-			NSString* hint = btrcUIKitString(node->hint);
-			element.accessibilityLabel = label;
-			element.accessibilityValue = value.length > 0 ? value : nil;
-			element.accessibilityHint = hint.length > 0 ? hint : nil;
-			element.accessibilityTraits = btrcUIKitDrawnTraits(node);
-			element.accessibilityIdentifier = name;
-			element->local = CGRectMake(node->x, node->y, node->width, node->height);
-			element.accessibilityViewIsModal = node->role == BTRC_SHIM_ACCESSIBLE_DIALOG;
-			[label release];
-			[value release];
-			[hint release];
-			now[name] = element;
-			[order addObject:element];
-			NSString* parent = [[NSString alloc] initWithFormat:@"%u:%lld", view->view, node->parent];
-			if (node->parent >= 0 && btrcShimAccessibleNode(view, node->parent) != NULL) {
-				NSMutableArray* list = children[parent];
-				if (list == nil) {
-					list = [[NSMutableArray alloc] init];
-					children[parent] = list;
-					[list release];
-				}
-				[list addObject:element];
-			} else {
-				[tops addObject:element];
-			}
-			[parent release];
-			[name release];
-			[element release];
-		}
-	}
+	UIKitPublication publication = {window, before, now, order, tops, children, nil};
+	UIKitTraits traits = uikitTraits();
+	bool structure = publishElements(&publication, handle, btrcShimAccessibleViews(handle), &traits, before.count);
 	/* An element with children is a group of them: VoiceOver moves into it. */
 	for (BtrcUIKitDrawnElement* element in order) {
 		NSArray* inside = children[element.accessibilityIdentifier];
@@ -188,7 +183,6 @@ static void btrcUIKitDrawnRebuild(BtrcUIKitWindow* window) {
 		}
 	}
 	for (BtrcUIKitDrawnElement* element in tops) { element.accessibilityContainer = window->content; }
-	if (before.count != now.count) { structure = YES; }
 	btrcUIKitDrawnSets[windowKey] = now;
 	btrcUIKitDrawnOrder[windowKey] = order;
 	window->content.accessibilityElements = tops.count > 0 ? tops : nil;
@@ -197,7 +191,7 @@ static void btrcUIKitDrawnRebuild(BtrcUIKitWindow* window) {
 	[tops release];
 	[children release];
 	if (structure) { UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, nil); }
-	UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, focused);
+	UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, publication.focused);
 }
 
 void btrcShimAccessibilityPublished(BtrcShimWindow* handle, BtrcShimAccessibleView* view, bool removed) {
@@ -257,16 +251,9 @@ static BtrcUIKitDrawnElement* btrcUIKitDrawnAt(BtrcUIKitWindow* window, BtrcShim
 }
 
 static const char* btrcUIKitDrawnRole(id element) {
-	UIAccessibilityTraits traits = [element accessibilityTraits];
-	if (![element isAccessibilityElement] && [element accessibilityContainerType] == UIAccessibilityContainerTypeSemanticGroup) { return "group"; }
-	if (traits & UIAccessibilityTraitAdjustable) { return "adjustable"; }
-	if (traits & UIAccessibilityTraitButton) { return "button"; }
-	if (traits & UIAccessibilityTraitLink) { return "link"; }
-	if (traits & UIAccessibilityTraitImage) { return "image"; }
-	if (traits & UIAccessibilityTraitHeader) { return "header"; }
-	if (traits & UIAccessibilityTraitTabBar) { return "tabBar"; }
-	if (traits & UIAccessibilityTraitStaticText) { return "staticText"; }
-	return "element";
+	UIKitTraits traits = uikitTraits();
+	BOOL group = ![element isAccessibilityElement] && [element accessibilityContainerType] == UIAccessibilityContainerTypeSemanticGroup;
+	return exposedRole(&traits, [element accessibilityTraits], group);
 }
 
 /* A frame VoiceOver sees, back in the content view's points. UIKit has no
@@ -325,22 +312,16 @@ bool btrcShimAccessibilityPlatformPerform(BtrcShimWindow* handle, BtrcShimAccess
 	return done;
 }
 
-/* Hit testing over the frames UIKit reports, innermost first. */
+static bool uikitElementContains(void* context, BtrcShimAccessibleView* view, int index, double x, double y) {
+	BtrcUIKitWindow* window = context;
+	BtrcUIKitDrawnElement* element = btrcUIKitDrawnAt(window, view, index);
+	return element != nil && CGRectContainsPoint(btrcUIKitDrawnLocal(window->content, element.accessibilityFrame), CGPointMake(x, y));
+}
+
 long long btrcShimAccessibilityPlatformKeyAt(BtrcShimWindow* handle, BtrcShimAccessibleView* view, double x, double y) {
 	BtrcUIKitWindow* window = btrcUIKitWindow(handle);
 	__block long long key = -1;
-	btrcUIKitOnMain(^{
-		CGPoint point = CGPointMake(x, y);
-		int bestDepth = -1;
-		for (int index = 0; index < view->count; index++) {
-			BtrcUIKitDrawnElement* element = btrcUIKitDrawnAt(window, view, index);
-			if (element == nil || !CGRectContainsPoint(btrcUIKitDrawnLocal(window->content, element.accessibilityFrame), point)) { continue; }
-			if (view->nodes[index].depth >= bestDepth) {
-				bestDepth = view->nodes[index].depth;
-				key = element->key;
-			}
-		}
-	});
+	btrcUIKitOnMain(^{ key = elementKeyAt(window, view, x, y); });
 	return key;
 }
 
@@ -402,11 +383,8 @@ static void btrcUIKitTextPush(BtrcUIKitWindow* window, unsigned int type, NSStri
 	btrcUIKitPush(&event, text.UTF8String);
 }
 
-/* Characters (code points) in the first `units` UTF-16 units: the shim's
- * TEXT_EDITING offsets. */
-static int btrcUIKitCharacters(NSString* text, NSUInteger units) {
-	units = MIN(units, text.length);
-	return (int)([[text substringToIndex:units] lengthOfBytesUsingEncoding:NSUTF32LittleEndianStringEncoding] / 4);
+static NSRange uikitRange(UIKitSelection selected) {
+	return NSMakeRange(selected.start, selected.length);
 }
 
 @implementation BtrcUIKitTextInputView
@@ -437,8 +415,8 @@ static int btrcUIKitCharacters(NSString* text, NSUInteger units) {
 - (UITextAutocorrectionType)autocorrectionType { return UITextAutocorrectionTypeNo; }
 
 - (void)composition {
-	btrcUIKitTextPush(owner, BTRC_SHIM_EVENT_TEXT_EDITING, marked, btrcUIKitCharacters(marked, selection.location),
-		btrcUIKitCharacters(marked, selection.location + selection.length) - btrcUIKitCharacters(marked, selection.location));
+	UIKitSelection characters = compositionCharacters(marked, marked.length, selection.location, selection.length);
+	btrcUIKitTextPush(owner, BTRC_SHIM_EVENT_TEXT_EDITING, marked, (int)characters.start, (int)characters.length);
 }
 
 - (void)commit:(NSString*)text {
@@ -449,11 +427,12 @@ static int btrcUIKitCharacters(NSString* text, NSUInteger units) {
 	}
 	/* A hardware key's Return, Tab and Delete reach the window as keys,
 	 * which ShimWindow turns into the same commands. */
-	BOOL hardware = btrcUIKitHardwareKeyHeld(owner);
-	if (hardware && ([text isEqualToString:@"\n"] || [text isEqualToString:@"\t"])) { return; }
-	if ([text isEqualToString:@"\n"]) { btrcUIKitTextPush(owner, BTRC_SHIM_EVENT_TEXT_COMMAND, @"insertNewline:", 0, 0); }
-	else if ([text isEqualToString:@"\t"]) { btrcUIKitTextPush(owner, BTRC_SHIM_EVENT_TEXT_COMMAND, @"insertTab:", 0, 0); }
-	else if (text.length > 0) { btrcUIKitTextPush(owner, BTRC_SHIM_EVENT_TEXT_INPUT, text, 0, 0); }
+	switch (committedText(text, text.length, btrcUIKitHardwareKeyHeld(owner))) {
+	case UIKIT_NEWLINE: btrcUIKitTextPush(owner, BTRC_SHIM_EVENT_TEXT_COMMAND, @"insertNewline:", 0, 0); break;
+	case UIKIT_TAB: btrcUIKitTextPush(owner, BTRC_SHIM_EVENT_TEXT_COMMAND, @"insertTab:", 0, 0); break;
+	case UIKIT_INSERT: btrcUIKitTextPush(owner, BTRC_SHIM_EVENT_TEXT_INPUT, text, 0, 0); break;
+	default: break;
+	}
 }
 
 - (BOOL)hasText { return marked.length > 0; }
@@ -472,7 +451,7 @@ static int btrcUIKitCharacters(NSString* text, NSUInteger units) {
 
 - (void)setMarkedText:(NSString*)text selectedRange:(NSRange)range {
 	[marked setString:text == nil ? @"" : text];
-	selection = NSMakeRange(MIN(range.location, marked.length), MIN(range.length, marked.length - MIN(range.location, marked.length)));
+	selection = uikitRange(boundedSelection(range.location, range.length, marked.length));
 	[self composition];
 }
 
@@ -490,8 +469,7 @@ static int btrcUIKitCharacters(NSString* text, NSUInteger units) {
 
 - (NSString*)textInRange:(UITextRange*)range {
 	BtrcUIKitTextRange* r = (BtrcUIKitTextRange*)range;
-	NSInteger from = MAX(0, MIN(r->from, (NSInteger)marked.length)), to = MAX(from, MIN(r->to, (NSInteger)marked.length));
-	return [marked substringWithRange:NSMakeRange((NSUInteger)from, (NSUInteger)(to - from))];
+	return [marked substringWithRange:uikitRange(markedRange(r->from, r->to, marked.length))];
 }
 
 - (void)replaceRange:(UITextRange*)range withText:(NSString*)text {
@@ -503,8 +481,7 @@ static int btrcUIKitCharacters(NSString* text, NSUInteger units) {
 
 - (void)setSelectedTextRange:(UITextRange*)range {
 	BtrcUIKitTextRange* r = (BtrcUIKitTextRange*)range;
-	NSInteger from = MAX(0, MIN(r->from, (NSInteger)marked.length)), to = MAX(from, MIN(r->to, (NSInteger)marked.length));
-	selection = NSMakeRange((NSUInteger)from, (NSUInteger)(to - from));
+	selection = uikitRange(markedRange(r->from, r->to, marked.length));
 }
 
 - (UITextRange*)markedTextRange { return marked.length == 0 ? nil : [BtrcUIKitTextRange from:0 to:(NSInteger)marked.length]; }
@@ -516,8 +493,8 @@ static int btrcUIKitCharacters(NSString* text, NSUInteger units) {
 }
 
 - (UITextPosition*)positionFromPosition:(UITextPosition*)position offset:(NSInteger)offset {
-	NSInteger at = ((BtrcUIKitTextPosition*)position)->offset + offset;
-	return at < 0 || at > (NSInteger)marked.length ? nil : [BtrcUIKitTextPosition at:at];
+	NSInteger at = movedPosition(((BtrcUIKitTextPosition*)position)->offset, offset, (NSInteger)marked.length);
+	return at < 0 ? nil : [BtrcUIKitTextPosition at:at];
 }
 
 - (UITextPosition*)positionFromPosition:(UITextPosition*)position inDirection:(UITextLayoutDirection)direction offset:(NSInteger)offset {
@@ -684,35 +661,28 @@ bool btrcShimWindowDeliverText(BtrcShimWindow* window, const char* text) {
 	return done;
 }
 
-/* UTF-16 units of `text` in its first `characters` code points. */
-static NSUInteger btrcUIKitUnits(NSString* text, int characters) {
-	NSUInteger unit = 0;
-	for (int counted = 0; unit < text.length && counted < characters; counted++) {
-		unit += CFStringIsSurrogateHighCharacter([text characterAtIndex:unit]) && unit + 1 < text.length ? 2 : 1;
-	}
-	return unit;
-}
-
 /* start and length count characters (code points). */
 bool btrcShimWindowDeliverComposition(BtrcShimWindow* window, const char* text, int start, int length) {
 	NSString* value = btrcUIKitString(text);
-	NSUInteger from = btrcUIKitUnits(value, start);
-	NSUInteger to = btrcUIKitUnits(value, start + length);
+	NSRange selection = uikitRange(compositionUnits(value, value.length, start, length));
 	bool done = btrcUIKitDeliver(window, ^(BtrcUIKitTextInputView* view) {
 		if (value.length == 0) { [view drop]; }
-		else { [view setMarkedText:value selectedRange:NSMakeRange(from, to - from)]; }
+		else { [view setMarkedText:value selectedRange:selection]; }
 	});
 	[value release];
 	return done;
 }
 
 bool btrcShimWindowDeliverCommand(BtrcShimWindow* window, const char* name) {
-	NSString* value = btrcUIKitString(name);
+	int command = textCommand(name);
+	NSString* value = command == UIKIT_COMMAND ? btrcUIKitString(name) : nil;
 	bool done = btrcUIKitDeliver(window, ^(BtrcUIKitTextInputView* view) {
-		if ([value isEqualToString:@"deleteBackward:"]) { [view deleteBackward]; }
-		else if ([value isEqualToString:@"insertNewline:"]) { [view insertText:@"\n"]; }
-		else if ([value isEqualToString:@"insertTab:"]) { [view insertText:@"\t"]; }
-		else { btrcUIKitTextPush(view->owner, BTRC_SHIM_EVENT_TEXT_COMMAND, value, 0, 0); }
+		switch (command) {
+		case UIKIT_DELETE: [view deleteBackward]; break;
+		case UIKIT_NEWLINE: [view insertText:@"\n"]; break;
+		case UIKIT_TAB: [view insertText:@"\t"]; break;
+		default: btrcUIKitTextPush(view->owner, BTRC_SHIM_EVENT_TEXT_COMMAND, value, 0, 0); break;
+		}
 	});
 	[value release];
 	return done;

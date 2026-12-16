@@ -1,0 +1,91 @@
+//! Android's bridge returns groups of five strings. Opening a known port
+//! looks up its row in place without building another full inventory.
+
+@noThrow int amElement(void* env, void* list, int index, char* target, size_t bytes);
+@noThrow int amRows(void* inventory, const char* id, struct BtrcMidiDeviceRow* found);
+@noThrow int amDevice(int device, void* port);
+@noThrow int amReader(void* port, void* owner);
+@noThrow void amRelease(void* port);
+@noThrow int amStopping(void* port);
+@noThrow int amRead(void* port, unsigned char* bytes, size_t capacity, size_t* count, int64_t* stamp);
+@noThrow void amIdle();
+@noThrow unsigned long long btrcPlatformMidiNow();
+@noThrow int amSend(void* port, const unsigned char* bytes, size_t length);
+
+@noThrow int amConnect(void* port, int number, int input);
+@noThrow void amStop(void* port);
+
+@noThrow int androidMidiRows(void* env, void* list, int count, void* inventory,
+    const char* id, struct BtrcMidiDeviceRow* found) {
+    for (int index = 0; index <= count - 5; index += 5) {
+        struct BtrcMidiDeviceRow row = {};
+        if (amElement(env, list, index, row.id, PORT_TEXT) == 0) { return PORT_FAILED; }
+        if (id != null && strcmp(id, row.id) != 0) { continue; }
+        char direction[8];
+        char virtualFlag[8];
+        if (amElement(env, list, index + 1, row.name, PORT_TEXT) == 0 ||
+            amElement(env, list, index + 2, row.manufacturer, PORT_TEXT) == 0 ||
+            amElement(env, list, index + 3, direction, 8) == 0 ||
+            amElement(env, list, index + 4, virtualFlag, 8) == 0) { return PORT_FAILED; }
+        row.input = strcmp(direction, "in") == 0 ? 1 : 0;
+        row.output = 1 - row.input;
+        row.isVirtual = virtualFlag[0] == '1' ? 1 : 0;
+        if (id != null) {
+            *found = row;
+            return PORT_OK;
+        }
+        if (midiPortAppend(inventory, &row) != PORT_OK) { return PORT_FAILED; }
+    }
+    return id == null ? PORT_OK : PORT_MISSING;
+}
+
+@noThrow int midiPortConnect(struct MidiPortRequest* request) {
+    const char* id = request->id;
+    int input = request->input;
+    if (id == null) { return PORT_UNSUPPORTED; }
+    int at = 0;
+    if (!midiPortPrefix(id, &at, "android:")) { return PORT_MISSING; }
+    int device = midiPortNumber(id, &at, 2147483647);
+    if (device < 0) { return PORT_MISSING; }
+    bool direction = input != 0 ? midiPortPrefix(id, &at, ":in:") : midiPortPrefix(id, &at, ":out:");
+    if (!direction) { return PORT_MISSING; }
+    int number = midiPortNumber(id, &at, 2147483647);
+    if (number < 0 || id[at] != 0) { return PORT_MISSING; }
+    int status = amRows(null, id, request->row);
+    if (status != PORT_OK) { return status; }
+    if (request->row->input != input) { return PORT_MISSING; }
+    if (!midiPortAllocate(request)) { return PORT_FAILED; }
+    status = amDevice(device, request->handle);
+    if (status != PORT_OK) { return status; }
+    // A device's input port admits one writer at a time.
+    if (amConnect(request->handle, number, input) == 0) { return input != 0 ? PORT_FAILED : PORT_BUSY; }
+    if (input != 0 && amReader(request->handle, request->owner) != 0) { return PORT_FAILED; }
+    return PORT_OK;
+}
+
+@noThrow void midiPortDispose(void* port, int input) {
+    if (input != 0) { amStop(port); }
+    amRelease(port);
+    free(port);
+}
+
+// Only the dedicated AMidi reader sleeps. Its timestamp comes from the
+// framework, even if the packet was waiting when the thread woke up.
+@noThrow void androidMidiRead(void* port, void* owner) {
+    unsigned char bytes[1024];
+    while (amStopping(port) == 0) {
+        size_t count = 0;
+        int64_t stamp = 0;
+        if (amRead(port, bytes, (size_t)1024, &count, &stamp) == 0) {
+            amIdle();
+        } else if (count > (size_t)0 && count <= (size_t)1024) {
+            unsigned long long time = stamp > (int64_t)0 ? (unsigned long long)stamp : btrcPlatformMidiNow();
+            btrcMidiDeliverBytes(owner, bytes, count, time);
+        }
+    }
+}
+
+@noThrow int midiPortEmit(void* output, const struct BtrcMidiRecord* record) {
+    if (record == null || record->length == 0U) { return PORT_OK; }
+    return amSend(output, record->bytes, (size_t)record->length) < 0 ? PORT_FAILED : PORT_OK;
+}

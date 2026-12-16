@@ -8,6 +8,8 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include "../Native/AddressPolicy.generated.h"
+
 typedef struct { jobject object; int fd; } Endpoint;
 static HardwareBinding le = {.lock = PTHREAD_MUTEX_INITIALIZER};
 
@@ -49,7 +51,8 @@ int btrcLEAvailable(void) {
 }
 
 long long btrcLEConnect(const char *peer, int psm, int encryption, int timeout) {
-    if (strlen(peer) != 17 || strspn(peer, "0123456789abcdefABCDEF:") != 17) return -1;
+    unsigned char address[6];
+    if (!btParseAddress(peer, address)) return -1;
     HardwareCall call = {0}; JNIEnv *env = hardwareEnter(&le, &call);
     if (!env) return -1;
     jmethodID method = (*env)->GetStaticMethodID(env, le.type, "connect", "(Ljava/lang/String;IZI)Ldev/btrc/hardware/BluetoothLE;");
@@ -95,19 +98,11 @@ char *btrcLEPeer(long long handle) {
 }
 
 int btrcLERead(long long handle, unsigned char *data, int capacity, int timeout) {
-    int fd = ((Endpoint *)(intptr_t)handle)->fd;
-    int ready = leWait(fd, POLLIN, timeout);
-    if (ready <= 0) return ready == 0 ? -1 : -2;
-    ssize_t n = recv(fd, data, (size_t)capacity, 0);
-    return n >= 0 ? (int)n : errno == EINTR || errno == EAGAIN ? -1 : -2;
+    return leTransfer(((Endpoint *)(intptr_t)handle)->fd, false, data, capacity, timeout);
 }
 
 int btrcLEWrite(long long handle, unsigned char *data, int length, int timeout) {
-    int fd = ((Endpoint *)(intptr_t)handle)->fd;
-    int ready = leWait(fd, POLLOUT, timeout);
-    if (ready <= 0) return ready == 0 ? -1 : -2;
-    ssize_t n = send(fd, data, (size_t)length, MSG_NOSIGNAL);
-    return n >= 0 ? (int)n : errno == EINTR || errno == EAGAIN ? -1 : -2;
+    return leTransfer(((Endpoint *)(intptr_t)handle)->fd, true, data, length, timeout);
 }
 
 void btrcLEClose(long long handle) {

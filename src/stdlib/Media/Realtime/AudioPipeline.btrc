@@ -75,10 +75,18 @@ class AudioPipeline {
 
 	class long long exchangeSize() { return AudioPipeline.byteSize() + (long long)sizeof(struct AudioPipelineRate); }
 
-	class struct AudioPipelineRate* rateControl(void* bytes, long long size) {
+	/// The optional rate control follows the fixed v5 mapping. Use the
+	/// region's extent both when creating it and when attaching a reader.
+	class struct AudioPipelineRate* rateStorage(void* bytes, long long size) {
 		if (bytes == null || size < AudioPipeline.exchangeSize()) { return null; }
-		var rate = (struct AudioPipelineRate*)((unsigned char*)bytes + AudioPipeline.byteSize());
-		return rate->tag == AUDIO_RATE_TAG ? rate : null;
+		struct OwnedBufferStorage region = {(unsigned char*)bytes, (size_t)AudioPipeline.exchangeSize(), (size_t)1};
+		return (struct AudioPipelineRate*)OwnedBuffers.rangeAddress(region, (size_t)1,
+			(size_t)AudioPipeline.byteSize(), sizeof(struct AudioPipelineRate));
+	}
+
+	class struct AudioPipelineRate* rateControl(void* bytes, long long size) {
+		var rate = AudioPipeline.rateStorage(bytes, size);
+		return rate != null && rate->tag == AUDIO_RATE_TAG ? rate : null;
 	}
 
 	/// Check both sides of the v5 layout before initializing a new
@@ -156,12 +164,14 @@ class AudioPipeline {
 		if (state == null) { return; }
 		var mapping = state->mapping;
 		if (AudioPipelines.acquire(&mapping->status) >= AUDIO_PIPELINE_ERROR) { return; }
-		char uid[AUDIO_PIPELINE_DEVICE_UID_CAP] = {};
+		uint storage[AUDIO_PIPELINE_DEVICE_UID_CAP / 4u] = {};
+		Span<uint> words = Span(storage);
+		Span<unsigned char> uid = words.asBytes();
 		int length = deviceUid.length;
-		if (length < (int)AUDIO_PIPELINE_DEVICE_UID_CAP) {
+		if ((size_t)length < uid.length) {
 			for (int i = 0; i < length; i++) {
-				if (deviceUid[i] == 0) { uid[0] = 0; break; }
-				uid[i] = (char)deviceUid[i];
+				if (deviceUid[i] == 0) { uid[0] = (unsigned char)0; break; }
+				uid[i] = (unsigned char)deviceUid[i];
 			}
 		}
 		// The v5 UID occupies 32 aligned words. Use atomics on both sides
@@ -169,10 +179,8 @@ class AudioPipeline {
 		uint revision = AudioPipelines.acquire(&mapping->rtConfigSeq) & 0x7fffffffu;
 		AudioPipelines.publish(&mapping->rtConfigSeq, revision | AUDIO_PIPE_CONFIG_WRITING);
 		if (periodUs > 0) { AudioPipelines.publish(&mapping->periodUs, (uint)periodUs); }
-		for (int i = 0; i < (int)AUDIO_PIPELINE_DEVICE_UID_CAP; i += 4) {
-			uint word = 0u;
-			memcpy(&word, &uid[i], sizeof(uint));
-			AudioPipelines.publish((AudioPipelineAtomic32*)&mapping->workgroupDeviceUid[i], word);
+		for (size_t i = 0; i < words.length; i++) {
+			AudioPipelines.publish((AudioPipelineAtomic32*)&mapping->workgroupDeviceUid[i * sizeof(uint)], words[i]);
 		}
 		AudioPipelines.publish(&mapping->rtConfigSeq, (revision + 1u) & 0x7fffffffu);
 	}
@@ -210,13 +218,16 @@ class AudioPipelines {
 		struct AudioPipelineConfiguration snapshot = {};
 		snapshot.revision = revision;
 		snapshot.periodUs = AudioPipelines.acquire(&mapping->periodUs);
-		for (int i = 0; i < (int)AUDIO_PIPELINE_DEVICE_UID_CAP; i += 4) {
-			uint word = AudioPipelines.acquire((AudioPipelineAtomic32*)&mapping->workgroupDeviceUid[i]);
-			memcpy(&snapshot.deviceUid[i], &word, sizeof(uint));
+		uint storage[AUDIO_PIPELINE_DEVICE_UID_CAP / 4u] = {};
+		Span<uint> words = Span(storage);
+		for (size_t i = 0; i < words.length; i++) {
+			words[i] = AudioPipelines.acquire((AudioPipelineAtomic32*)&mapping->workgroupDeviceUid[i * sizeof(uint)]);
 		}
 		if (revision != AudioPipelines.acquire(&mapping->rtConfigSeq) ||
 			AudioPipelines.acquire(&mapping->status) >= AUDIO_PIPELINE_ERROR) { return false; }
-		if (snapshot.deviceUid[AUDIO_PIPELINE_DEVICE_UID_CAP - 1u] != 0) { snapshot.deviceUid[0] = 0; }
+		Span<char> uid = Span(snapshot.deviceUid);
+		if (!uid.asBytes().copyFrom(words.asBytes())) { return false; }
+		if (uid[uid.length - (size_t)1] != 0) { uid[0] = (char)0; }
 		result[0] = snapshot;
 		return true;
 	}
@@ -334,27 +345,24 @@ class AudioPipelines {
 	// Store one full, ordered parameter snapshot at each change. Adjacent
 	// pieces of the same automation quantum must not split worker processing.
 	@realtime
-	private class bool append(struct AudioPipelineState* state, int offset, int* indices, float* values, int count) {
+	private class bool append(struct AudioPipelineState* state, int offset, Span<const int> indices,
+		Span<const float> values, Span<struct AudioPipelinePoint> points) {
+		int count = (int)indices.length;
 		if (count == 0) { return true; }
-		if (count < 0 || count > AUDIO_PIPELINE_MAX_PARAMS || indices == null || values == null) { return false; }
-		struct AudioPipelinePoint* points = &state->points[0];
-		if (state->input != null) { points = &state->input->points[0]; }
 		bool same = state->pointCount - state->lastGroup == count;
 		for (int i = 0; i < count; i++) {
 			if ((uint)indices[i] >= (uint)AUDIO_PIPELINE_MAX_PARAMS || (floatBitsToUint(values[i]) & 0x7fffffffu) >= 0x7f800000u) { return false; }
 			if (same) {
-				var previous = &points[state->lastGroup + i];
-				same = (int)previous->index == indices[i] && previous->value == values[i];
+				var previous = points[state->lastGroup + i];
+				same = (int)previous.index == indices[i] && previous.value == values[i];
 			}
 		}
 		if (same) { return true; }
-		if (count > (int)AUDIO_PIPELINE_POINTS - state->pointCount) { return false; }
+		if (count > (int)points.length - state->pointCount) { return false; }
 		state->lastGroup = state->pointCount;
 		for (int i = 0; i < count; i++) {
-			var point = &points[state->pointCount + i];
-			point->offset = (unsigned short)offset;
-			point->index = (unsigned short)indices[i];
-			point->value = values[i];
+			struct AudioPipelinePoint point = {(unsigned short)offset, (unsigned short)indices[i], values[i]};
+			points[state->pointCount + i] = point;
 		}
 		state->pointCount += count;
 		return true;
@@ -377,17 +385,25 @@ class AudioPipelines {
 			return true;
 		}
 		slot->sampleRate = (uint)state->rate;
-		slot->frameCount = (uint)state->width;
+		int width = state->width;
+		slot->frameCount = (uint)width;
 		slot->transportFlags = (state->playing ? AUDIO_PIPELINE_PLAYING : 0u) | (state->resetWorker ? AUDIO_PIPELINE_RESET_PIPE : 0u);
 		slot->tempoBpm = state->tempo;
 		slot->songPosBeats = state->beat;
-		slot->pointCount = (uint)state->pointCount;
+		int points = state->pointCount;
+		slot->pointCount = (uint)points;
 		if (state->input == null) {
-			for (int i = 0; i < state->pointCount; i++) { slot->points[i] = state->points[i]; }
-			for (int i = 0; i < state->width; i++) {
-				slot->inL[i] = state->left[i];
-				slot->inR[i] = state->right[i];
-			}
+			Span<struct AudioPipelinePoint> events = Span(slot->points);
+			Span<float> inL = Span(slot->inL);
+			Span<float> inR = Span(slot->inR);
+			Span<const struct AudioPipelinePoint> snapshots = Span(state->points);
+			Span<const float> left = Span(state->left);
+			Span<const float> right = Span(state->right);
+			Span<const struct AudioPipelinePoint> changes = snapshots.sliceOrEmpty((size_t)0, (size_t)points);
+			Span<const float> inputL = left.sliceOrEmpty((size_t)0, (size_t)width);
+			Span<const float> inputR = right.sliceOrEmpty((size_t)0, (size_t)width);
+			if (changes.length != (size_t)points || inputL.length != (size_t)width || inputR.length != (size_t)width ||
+				!events.copyFrom(changes) || !inL.copyFrom(inputL) || !inR.copyFrom(inputR)) { return AudioPipelines.fail(state); }
 		}
 		state->resetWorker = false;
 		state->lastRequest = sequence;
@@ -398,28 +414,25 @@ class AudioPipelines {
 	}
 
 	@realtime
-	private class void transfer(struct AudioPipelineState* state, Span<float> stereo, int first, int offset, int frames) {
+	private class void transfer(struct AudioPipelineState* state, Span<float> stereo, int first, int offset, int frames,
+		Span<float> inL, Span<float> inR) {
 		var output = state->output;
-		float* inL = &state->left[0];
-		float* inR = &state->right[0];
-		if (state->input != null) {
-			inL = &state->input->inL[0];
-			inR = &state->input->inR[0];
-		}
+		Span<const float> outL = output == null ? inL.sliceOrEmpty((size_t)0, (size_t)0) : Span(output->outL);
+		Span<const float> outR = output == null ? inR.sliceOrEmpty((size_t)0, (size_t)0) : Span(output->outR);
 		for (int i = 0; i < frames; i++) {
 			int source = (first + i) * 2;
 			int position = offset + i;
-			inL[position] = RealtimeSamples.at(stereo, source);
-			inR[position] = RealtimeSamples.at(stereo, source + 1);
+			inL[position] = stereo[source];
+			inR[position] = stereo[source + 1];
 			if (output == null && !state->priming) { continue; }
-			float left = output == null ? 0.0f : output->outL[position];
-			float right = output == null ? 0.0f : output->outR[position];
+			float left = outL.getOr((size_t)position, 0.0f);
+			float right = outR.getOr((size_t)position, 0.0f);
 			if ((floatBitsToUint(left) & 0x7fffffffu) >= 0x7f800000u || (floatBitsToUint(right) & 0x7fffffffu) >= 0x7f800000u) {
 				left = 0.0f;
 				right = 0.0f;
 			}
-			stereo.trySet((size_t)source, left);
-			stereo.trySet((size_t)(source + 1), right);
+			stereo[source] = left;
+			stereo[source + 1] = right;
 		}
 	}
 
@@ -431,8 +444,10 @@ class AudioPipelines {
 	/// invalid slice, an inactive worker or a terminal fault.
 	@realtime
 	class bool process(struct AudioPipelineView view, int pipeFrames, int node, int insert, int sampleRate,
-		double tempoBpm, double beat, bool playing, Span<float> stereo, int* indices, float* values, int count,
+		double tempoBpm, double beat, bool playing, Span<float> stereo, Span<const int> indices, Span<const float> values,
 		unsigned long long signature) {
+		bool validParameters = indices.isValid() && values.isValid() && indices.length == values.length &&
+			indices.length <= (size_t)AUDIO_PIPELINE_MAX_PARAMS;
 		var state = view._state;
 		if (state == null || !stereo.isValid() || stereo.length == (size_t)0 ||
 			stereo.length > (size_t)2147483647 || ((int)stereo.length & 1) != 0) { return false; }
@@ -463,8 +478,9 @@ class AudioPipelines {
 		}
 		int offset = (int)state->cells[AUDIO_PIPE_OFFSET].load(MemoryOrder.RELAXED);
 		int frames = (int)stereo.length >> 1;
-		int step = 0;
-		for (int first = 0; first < frames; first += step) {
+		if (offset < 0 || offset >= width) { return AudioPipelines.fail(state); }
+		int first = 0;
+		for (int part = 0; part < frames && first < frames; part++) {
 			if (offset == 0) {
 				if (!AudioPipelines.collect(state)) { return false; }
 				var target = AudioPipelines.slot(mapping, AudioPipelines.nextSequence(state->lastRequest));
@@ -476,10 +492,18 @@ class AudioPipelines {
 				state->tempo = tempo;
 				state->playing = playing;
 			}
-			if (!AudioPipelines.append(state, offset, indices, values, count)) { return AudioPipelines.fail(state); }
-			step = frames - first;
+			if (!validParameters) { return AudioPipelines.fail(state); }
+			int step = frames - first;
 			if (step > width - offset) { step = width - offset; }
-			AudioPipelines.transfer(state, stereo, first, offset, step);
+			var input = state->input;
+			if (input == null) {
+				if (!AudioPipelines.append(state, offset, indices, values, Span(state->points))) { return AudioPipelines.fail(state); }
+				AudioPipelines.transfer(state, stereo, first, offset, step, Span(state->left), Span(state->right));
+			} else {
+				if (!AudioPipelines.append(state, offset, indices, values, Span(input->points))) { return AudioPipelines.fail(state); }
+				AudioPipelines.transfer(state, stereo, first, offset, step, Span(input->inL), Span(input->inR));
+			}
+			first += step;
 			offset += step;
 			if (offset == width) {
 				if (!AudioPipelines.submit(state)) { return false; }

@@ -17,10 +17,10 @@
 //!
 //!     AudioRing ring = AudioRing(2u, 4u);
 //!     float period[6] = {0.1f, -0.1f, 0.2f, -0.2f, 0.3f, -0.3f};
-//!     if (ring.write(period, 3u) != 3u || ring.readableFrames() != 3u || ring.writableFrames() != 1u) { return 1; }
-//!     if (ring.write(period, 3u) != 1u) { return 1; }
+//!     if (ring.writeSpan(Span(period), 3u) != 3u || ring.readableFrames() != 3u || ring.writableFrames() != 1u) { return 1; }
+//!     if (ring.writeSpan(Span(period), 3u) != 1u) { return 1; }
 //!     float taken[8];
-//!     if (ring.read(taken, 4u) != 4u || taken[2] != 0.2f || taken[6] != 0.1f) { return 1; }
+//!     if (ring.readSpan(Span(taken), 4u) != 4u || taken[2] != 0.2f || taken[6] != 0.1f) { return 1; }
 
 import Library.Media.Realtime.SPSC;
 
@@ -47,9 +47,9 @@ struct AudioRingStorage {
 ///     struct AudioRingStorage* captured = null;
 ///     if (AudioRings.tryOpen(1u, 8u, &captured) != SPSC_QUEUE_OPENED) { return 1; }
 ///     float block[3] = {1.0f, 2.0f, 3.0f};
-///     bool ok = AudioRings.write(captured, block, 3u) == 3u && AudioRings.readableFrames(captured) == 3u;
+///     bool ok = AudioRings.writeSpan(captured, Span(block), 3u) == 3u && AudioRings.readableFrames(captured) == 3u;
 ///     float first[2];
-///     ok = ok && AudioRings.read(captured, first, 2u) == 2u && first[1] == 2.0f;
+///     ok = ok && AudioRings.readSpan(captured, Span(first), 2u) == 2u && first[1] == 2.0f;
 ///     AudioRings.close(&captured);
 ///     if (!ok || captured != null) { return 1; }
 class AudioRings {
@@ -118,88 +118,22 @@ class AudioRings {
 		return SPSCQueues.popManyBorrowed(ring->frames, interleaved, maximumFrames);
 	}
 
-	/// Copies interleaved frames from a `Span<const float>` into the ring without
-	/// requiring raw pointers at call sites. Never blocks, locks, or allocates
-	/// (supports up to 512 channels per frame).
-	///
-	/// @param ring the owner token
-	/// @param interleaved borrowed interleaved samples (`>= frameCount * channelCount`)
-	/// @param frameCount requested number of frames to write
-	/// @returns how many frames were written, from 0 to `frameCount`
+	/// Publish complete frames directly from the sample span. A short
+	/// input or a full queue limits the number published.
 	@realtime
 	class uint writeSpan(struct AudioRingStorage* ring, Span<const float> interleaved, uint frameCount) {
-		if (ring == null || ring->channelCount == 0u || ring->channelCount > 512u || frameCount == 0u || !interleaved.isValid()) { return 0u; }
-		uint writable = AudioRings.writableFrames(ring);
-		uint limit = frameCount < writable ? frameCount : writable;
-		if (limit == 0u) { return 0u; }
-		uint ch = ring->channelCount;
-		size_t avail = interleaved.length;
-		float chunk[512];
-		uint writtenTotal = 0u;
-		size_t baseSample = 0u;
-		for (uint iter = 0u; iter < limit; iter++) {
-			if (writtenTotal >= limit) { break; }
-			uint batch = 0u;
-			uint sampleCount = 0u;
-			for (uint step = 0u; step < 512u; step++) {
-				if (writtenTotal + batch >= limit || sampleCount + ch > 512u || baseSample + (size_t)sampleCount + (size_t)ch > avail) { break; }
-				batch++;
-				sampleCount += ch;
-			}
-			if (batch == 0u) { break; }
-			for (uint i = 0u; i < sampleCount; i++) {
-				float sample = 0.0f;
-				interleaved.tryGet(baseSample + (size_t)i, &sample);
-				chunk[i] = sample;
-			}
-			uint pushed = AudioRings.write(ring, chunk, batch);
-			writtenTotal += pushed;
-			baseSample += (size_t)pushed * (size_t)ch;
-			if (pushed < batch) { break; }
-		}
-		return writtenTotal;
+		if (ring == null || frameCount == 0u || !interleaved.isValid() ||
+			interleaved.length > (size_t)(-1) / sizeof(float)) { return 0u; }
+		return SPSCQueues.pushSpan(ring->frames, interleaved.asBytes(), frameCount);
 	}
 
-	/// Copies the oldest frames out of the ring into a `Span<float>` without
-	/// requiring raw pointers at call sites. Never blocks, locks, or allocates
-	/// (supports up to 512 channels per frame).
-	///
-	/// @param ring the owner token
-	/// @param interleaved borrowed destination (`>= maximumFrames * channelCount`)
-	/// @param maximumFrames maximum number of frames to take
-	/// @returns how many frames were read, from 0 to `maximumFrames`
+	/// Copy complete frames into the destination with one cursor update.
+	/// An incomplete trailing frame stays untouched.
 	@realtime
 	class uint readSpan(struct AudioRingStorage* ring, Span<float> interleaved, uint maximumFrames) {
-		if (ring == null || ring->channelCount == 0u || ring->channelCount > 512u || maximumFrames == 0u || !interleaved.isValid()) { return 0u; }
-		uint readable = AudioRings.readableFrames(ring);
-		uint limit = maximumFrames < readable ? maximumFrames : readable;
-		if (limit == 0u) { return 0u; }
-		uint ch = ring->channelCount;
-		size_t avail = interleaved.length;
-		float chunk[512];
-		uint readTotal = 0u;
-		size_t baseSample = 0u;
-		for (uint iter = 0u; iter < limit; iter++) {
-			if (readTotal >= limit) { break; }
-			uint batch = 0u;
-			uint sampleCount = 0u;
-			for (uint step = 0u; step < 512u; step++) {
-				if (readTotal + batch >= limit || sampleCount + ch > 512u || baseSample + (size_t)sampleCount + (size_t)ch > avail) { break; }
-				batch++;
-				sampleCount += ch;
-			}
-			if (batch == 0u) { break; }
-			uint popped = AudioRings.read(ring, chunk, batch);
-			if (popped == 0u) { break; }
-			uint poppedSamples = popped * ch;
-			for (uint i = 0u; i < poppedSamples; i++) {
-				interleaved.trySet(baseSample + (size_t)i, chunk[i]);
-			}
-			readTotal += popped;
-			baseSample += (size_t)poppedSamples;
-			if (popped < batch) { break; }
-		}
-		return readTotal;
+		if (ring == null || maximumFrames == 0u || !interleaved.isValid() ||
+			interleaved.length > (size_t)(-1) / sizeof(float)) { return 0u; }
+		return SPSCQueues.popSpan(ring->frames, interleaved.asBytes(), maximumFrames);
 	}
 
 	/// The number of frames waiting to be read.

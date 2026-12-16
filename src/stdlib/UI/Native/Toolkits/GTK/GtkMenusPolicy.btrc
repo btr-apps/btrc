@@ -1,0 +1,280 @@
+//! GTK menu models, accelerators and popup lifetime. Each window has a
+//! private action group, even when the application shares one menu tree.
+
+enum { BTRC_MENU_ACTION, BTRC_MENU_SEPARATOR, BTRC_MENU_SUBMENU, BTRC_MENU_STANDARD_EDIT };
+
+struct BtrcShimMenuItem {
+	int parent;
+	int kind;
+	int id;
+	bool enabled;
+	bool checked;
+	char* title;
+	char* key;
+	char* shortcut;
+	unsigned int modifiers;
+};
+
+struct BtrcShimMenu {
+	int token;
+	int count;
+	bool bar;
+	struct BtrcShimMenuItem* items;
+	void* platform;
+};
+
+struct BtrcShimWindow {
+	unsigned int id;
+	void* window;
+	void* content;
+	void* header;
+	void* primaryMenu;
+	void* shortcuts;
+	void* popup;
+	struct BtrcShimMenu* popupMenu;
+	unsigned long popupClosed;
+};
+
+struct Choice {
+	unsigned int window;
+	int token;
+	int id;
+	int kind;
+};
+
+struct Popup {
+	unsigned int windowId;
+	int token;
+	void* popover;
+};
+
+struct MenuLevel {
+	void* menu;
+	void* section;
+};
+
+@noThrow bool btrcGtkPush(const struct BtrcShimEvent* event, const char* text);
+@noThrow struct BtrcShimWindow* btrcGtkWindowWithId(unsigned int id);
+@noThrow void* GTK_WINDOW(void* widget);
+@noThrow void* ADW_HEADER_BAR(void* widget);
+@noThrow void* gtk_window_get_focus(void* window);
+@noThrow int gtk_widget_activate_action(void* focus, const char* name, const char* format);
+@noThrow unsigned int gdk_keyval_to_lower(unsigned int key);
+@noThrow unsigned int gdk_unicode_to_keyval(unsigned int character);
+@noThrow int g_ascii_strcasecmp(const char* lhs, const char* rhs);
+@noThrow unsigned int namedKey(const char* name);
+@noThrow void* g_malloc0_n(size_t count, size_t bytes);
+@noThrow void g_free(void* memory);
+@noThrow void* g_menu_new();
+@noThrow void g_menu_append_submenu(void* section, const char* title, void* model);
+@noThrow void g_menu_append_section(void* menu, const char* title, void* section);
+@noThrow void* g_simple_action_group_new();
+@noThrow void g_object_unref(void* object);
+@noThrow void gtk_widget_insert_action_group(void* widget, const char* prefix, void* group);
+@noThrow void appendAction(void* section, const struct BtrcShimMenuItem* row, int index, unsigned int window, int token, const char* prefix, void* group, void* shortcuts, unsigned int keyval);
+@noThrow void adw_header_bar_remove(void* header, void* button);
+@noThrow void gtk_widget_remove_controller(void* widget, void* controller);
+@noThrow void* menuShortcuts();
+@noThrow void gtk_widget_add_controller(void* widget, void* controller);
+@noThrow void* gtk_menu_button_new();
+@noThrow void gtk_menu_button_set_icon_name(void* button, const char* name);
+@noThrow void gtk_menu_button_set_primary(void* button, int primary);
+@noThrow void gtk_widget_set_tooltip_text(void* widget, const char* text);
+@noThrow void gtk_menu_button_set_menu_model(void* button, void* model);
+@noThrow void adw_header_bar_pack_end(void* header, void* button);
+@noThrow void g_signal_handler_disconnect(void* widget, unsigned long handler);
+@noThrow void gtk_popover_popdown(void* popup);
+@noThrow void gtk_widget_unparent(void* popup);
+@noThrow void refreshMenuBars();
+@noThrow bool isfinite(double value);
+@noThrow void* gtk_popover_menu_new_from_model(void* model);
+@noThrow unsigned long connectPopup(struct BtrcShimWindow* window, void* popover, int token, int x, int y);
+@noThrow void gtk_popover_popup(void* popover);
+
+@noThrow
+void pushMenu(unsigned int window, int token, int id, bool chosen) {
+	struct BtrcShimEvent event = {};
+	event.type = chosen ? BTRC_SHIM_EVENT_MENU_CHOSEN : BTRC_SHIM_EVENT_MENU_DISMISSED;
+	event.window = window;
+	event.data1 = token;
+	event.data2 = id;
+	btrcGtkPush(&event, null);
+}
+
+@noThrow
+void chooseMenuItem(const struct Choice* choice) {
+	if (choice->kind != BTRC_MENU_STANDARD_EDIT) {
+		pushMenu(choice->window, choice->token, choice->id, true);
+		return;
+	}
+	struct BtrcShimWindow* window = btrcGtkWindowWithId(choice->window);
+	if (window == null) { return; }
+	void* focus = gtk_window_get_focus(GTK_WINDOW(window->window));
+	if (focus == null) { return; }
+	switch (choice->id) {
+	case 1: gtk_widget_activate_action(focus, "clipboard.cut", null); break;
+	case 2: gtk_widget_activate_action(focus, "clipboard.copy", null); break;
+	case 3: gtk_widget_activate_action(focus, "clipboard.paste", null); break;
+	case 4: gtk_widget_activate_action(focus, "selection.select-all", null); break;
+	}
+}
+
+// KeyChord names are case insensitive. Preserve GDK's own names as a fallback.
+@noThrow
+unsigned int keyvalOf(const char* key) {
+	if (key == null || key[0] == 0) { return 0; }
+	if (key[1] == 0) { return gdk_keyval_to_lower(gdk_unicode_to_keyval((unsigned int)(unsigned char)key[0])); }
+	if (g_ascii_strcasecmp(key, "PageDown") == 0) { return namedKey("Page_Down"); }
+	if (g_ascii_strcasecmp(key, "PageUp") == 0) { return namedKey("Page_Up"); }
+	if (g_ascii_strcasecmp(key, "Enter") == 0) { return namedKey("Return"); }
+	if (g_ascii_strcasecmp(key, "Return") == 0) { return namedKey("Return"); }
+	if (g_ascii_strcasecmp(key, "Escape") == 0) { return namedKey("Escape"); }
+	if (g_ascii_strcasecmp(key, "Delete") == 0) { return namedKey("Delete"); }
+	if (g_ascii_strcasecmp(key, "Backspace") == 0) { return namedKey("BackSpace"); }
+	if (g_ascii_strcasecmp(key, "Tab") == 0) { return namedKey("Tab"); }
+	if (g_ascii_strcasecmp(key, "Space") == 0) { return namedKey("space"); }
+	if (g_ascii_strcasecmp(key, "Left") == 0) { return namedKey("Left"); }
+	if (g_ascii_strcasecmp(key, "Right") == 0) { return namedKey("Right"); }
+	if (g_ascii_strcasecmp(key, "Up") == 0) { return namedKey("Up"); }
+	if (g_ascii_strcasecmp(key, "Down") == 0) { return namedKey("Down"); }
+	if (g_ascii_strcasecmp(key, "Home") == 0) { return namedKey("Home"); }
+	if (g_ascii_strcasecmp(key, "End") == 0) { return namedKey("End"); }
+	if (g_ascii_strcasecmp(key, "Plus") == 0) { return namedKey("plus"); }
+	if (g_ascii_strcasecmp(key, "Minus") == 0) { return namedKey("minus"); }
+	if (g_ascii_strcasecmp(key, "Comma") == 0) { return namedKey("comma"); }
+	if (g_ascii_strcasecmp(key, "Period") == 0) { return namedKey("period"); }
+	if (g_ascii_strcasecmp(key, "Slash") == 0) { return namedKey("slash"); }
+	if (g_ascii_strcasecmp(key, "Equal") == 0) { return namedKey("equal"); }
+	return namedKey(key);
+}
+
+// MenuAdd guarantees each parent precedes its children. Keep one open
+// section per parent so consecutive separators never create empty groups.
+// GMenu retains each linked model. The level table only borrows them.
+@noThrow
+void* installMenu(const struct BtrcShimMenu* tree, unsigned int window, void* target, const char* prefix, void* shortcuts) {
+	void* group = g_simple_action_group_new();
+	struct MenuLevel* levels = (struct MenuLevel*)g_malloc0_n((size_t)tree->count + (size_t)1, sizeof(struct MenuLevel));
+	void* root = g_menu_new();
+	levels[0].menu = root;
+	for (int index = 0; index < tree->count; index++) {
+		const struct BtrcShimMenuItem* row = &tree->items[index];
+		struct MenuLevel* level = &levels[row->parent];
+		if (row->kind == BTRC_MENU_SEPARATOR) {
+			level->section = null;
+			continue;
+		}
+		if (level->section == null) {
+			level->section = g_menu_new();
+			g_menu_append_section(level->menu, null, level->section);
+			g_object_unref(level->section);
+		}
+		if (row->kind == BTRC_MENU_SUBMENU) {
+			void* submenu = g_menu_new();
+			levels[index + 1].menu = submenu;
+			g_menu_append_submenu(level->section, row->title, submenu);
+			g_object_unref(submenu);
+		} else {
+			appendAction(level->section, row, index, window, tree->token, prefix, group, shortcuts, keyvalOf(row->key));
+		}
+	}
+	g_free(levels);
+	gtk_widget_insert_action_group(target, prefix, group);
+	g_object_unref(group);
+	return root;
+}
+
+@noThrow
+void attachMenuBar(struct BtrcShimWindow* window, struct BtrcShimMenu* bar) {
+	if (window->primaryMenu != null) {
+		adw_header_bar_remove(ADW_HEADER_BAR(window->header), window->primaryMenu);
+		window->primaryMenu = null;
+	}
+	if (window->shortcuts != null) {
+		gtk_widget_remove_controller(window->window, window->shortcuts);
+		window->shortcuts = null;
+	}
+	gtk_widget_insert_action_group(window->window, "btrcbar", null);
+	if (bar == null) { return; }
+	void* shortcuts = menuShortcuts();
+	void* model = installMenu(bar, window->id, window->window, "btrcbar", shortcuts);
+	gtk_widget_add_controller(window->window, shortcuts);
+	window->shortcuts = shortcuts;
+	void* button = gtk_menu_button_new();
+	gtk_menu_button_set_icon_name(button, "open-menu-symbolic");
+	gtk_menu_button_set_primary(button, 1);
+	gtk_widget_set_tooltip_text(button, "Main Menu");
+	gtk_menu_button_set_menu_model(button, model);
+	g_object_unref(model);
+	adw_header_bar_pack_end(ADW_HEADER_BAR(window->header), button);
+	window->primaryMenu = button;
+}
+
+@noThrow
+void btrcGtkForgetWindowMenus(struct BtrcShimWindow* window) {
+	void* popover = window->popup;
+	if (popover == null) { return; }
+	window->popup = null;
+	if (window->popupMenu != null) {
+		window->popupMenu->platform = null;
+		window->popupMenu = null;
+	}
+	g_signal_handler_disconnect(popover, window->popupClosed);
+	gtk_popover_popdown(popover);
+	gtk_widget_unparent(popover);
+	gtk_widget_insert_action_group(window->content, "btrcpopup", null);
+}
+
+// The idle callback can outlive the window or its popup. Dismiss only
+// the popup which scheduled it, after any queued activation.
+@noThrow
+void closeMenuPopup(struct Popup* popup) {
+	struct BtrcShimWindow* window = btrcGtkWindowWithId(popup->windowId);
+	if (window != null && window->popup == popup->popover) {
+		btrcGtkForgetWindowMenus(window);
+		pushMenu(popup->windowId, popup->token, 0, false);
+	}
+	g_object_unref(popup->popover);
+	g_free(popup);
+}
+
+@noThrow
+void dismissMenu(struct BtrcShimMenu* tree, struct BtrcShimMenu** bar) {
+	if (tree == null) { return; }
+	if (tree == *bar) {
+		*bar = null;
+		refreshMenuBars();
+		return;
+	}
+	struct BtrcShimWindow* window = (struct BtrcShimWindow*)tree->platform;
+	if (window != null && window->popupMenu == tree) { btrcGtkForgetWindowMenus(window); }
+	tree->platform = null;
+}
+
+@noThrow
+int menuPoint(double value) {
+	if (value <= 0.0) { return 0; }
+	return value > 2147483647.0 ? 2147483647 : (int)value;
+}
+
+@noThrow
+bool presentMenu(struct BtrcShimMenu* tree, struct BtrcShimMenu** bar, struct BtrcShimWindow* window, double x, double y) {
+	if (tree == null) { return false; }
+	if (tree->bar) {
+		if (*bar != tree) { dismissMenu(*bar, bar); }
+		*bar = tree;
+		refreshMenuBars();
+		return true;
+	}
+	if (window == null || !isfinite(x) || !isfinite(y)) { return false; }
+	btrcGtkForgetWindowMenus(window);
+	void* model = installMenu(tree, window->id, window->content, "btrcpopup", null);
+	void* popover = gtk_popover_menu_new_from_model(model);
+	g_object_unref(model);
+	window->popupClosed = connectPopup(window, popover, tree->token, menuPoint(x), menuPoint(y));
+	window->popup = popover;
+	window->popupMenu = tree;
+	tree->platform = window;
+	gtk_popover_popup(popover);
+	return true;
+}

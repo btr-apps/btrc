@@ -5,6 +5,7 @@
 import Library.Media.Audio.AudioExchangePeer;
 import Library.Media.Audio.ClapAbi;
 import Library.Media.Realtime.AudioPipelineProtocol;
+import Library.Media.Realtime.RealtimeVoice;
 
 const int CLAP_EVENT_CAPACITY = AUDIO_PIPELINE_MAX_EVENTS + AUDIO_PIPELINE_MAX_PARAMS;
 
@@ -15,20 +16,21 @@ struct ClapControl {
 	double maximum;
 	double value;
 	bool transientAtStart;
-	struct ClapEventParamValue* atStart;
+	// One-based slot and control references leave zero for no link.
+	int startRef;
 };
 
 // Keep event payloads stationary. Only the small index moves when an
 // out-of-order note arrives. The ABI can borrow a pointer until return.
-struct ClapPending {
+union ClapPending {
 	struct ClapEventNote note;
 	struct ClapEventMidi midi;
 	struct ClapEventParamValue param;
-	struct ClapControl* control;
 };
 
 struct ClapEventRef {
 	int slot;
+	int controlRef;
 	struct ClapEventHeader* header;
 };
 
@@ -74,8 +76,11 @@ struct ClapRenderState {
 	int capacity;
 	int64_t steady;
 	struct ClapEventTransport clock;
-	float* planes;
-	struct ClapPending events[CLAP_EVENT_CAPACITY];
+	struct SamplePlane inputLeft;
+	struct SamplePlane inputRight;
+	struct SamplePlane outputLeft;
+	struct SamplePlane outputRight;
+	union ClapPending events[CLAP_EVENT_CAPACITY];
 	struct ClapEventRef order[CLAP_EVENT_CAPACITY];
 	int freeSlots[CLAP_EVENT_CAPACITY];
 	int ready;
@@ -179,11 +184,10 @@ class ClapRendering {
 		int remaining = state->count - consumed;
 		for (int i = 0; i < consumed; i++) {
 			int slot = state->order[i].slot;
-			var cell = state->events[slot].control;
-			if (cell != null) {
-				cell->atStart = null;
-				cell->transientAtStart = false;
-				state->events[slot].control = null;
+			int control = state->order[i].controlRef;
+			if (control != 0) {
+				state->controls[control - 1].startRef = 0;
+				state->controls[control - 1].transientAtStart = false;
 			}
 			state->freeSlots[remaining + i] = slot;
 		}
@@ -195,7 +199,7 @@ class ClapRendering {
 		state->ready = 0;
 	}
 
-	private class void append(struct ClapRenderState* state, struct ClapEventHeader* header, uint size, uint type, int offset) {
+	private class void append(struct ClapRenderState* state, struct ClapEventHeader* header, uint size, uint type, int offset, int controlRef = 0) {
 		header->size = size;
 		header->space_id = (uint16_t)CLAP_CORE_EVENT_SPACE_ID;
 		header->flags = 0u;
@@ -203,9 +207,12 @@ class ClapRendering {
 		header->time = (uint32_t)offset;
 		int position = ClapRendering.before(state, header->time + 1u);
 		if (position < state->count) {
-			memmove(&state->order[position + 1], &state->order[position], (size_t)(state->count - position) * sizeof(struct ClapEventRef));
+			Span<struct ClapEventRef> order = Span(state->order);
+			size_t moved = (size_t)(state->count - position);
+			order.slice((size_t)(position + 1), moved).copyFrom(order.slice((size_t)position, moved));
 		}
 		state->order[position].slot = state->freeSlots[state->count];
+		state->order[position].controlRef = controlRef;
 		state->order[position].header = header;
 		state->count++;
 	}
@@ -216,18 +223,16 @@ class ClapRendering {
 		if (state == null || index < 0 || index >= state->controlCount || offset < 0 || offset >= state->capacity || !isfinite(value)) { return false; }
 		var cell = &state->controls[index];
 		double clamped = value < cell->minimum ? cell->minimum : value > cell->maximum ? cell->maximum : value;
-		if (offset == 0 && cell->atStart != null) {
-			cell->atStart->value = clamped;
+		if (offset == 0 && cell->startRef != 0) {
+			state->events[cell->startRef - 1].param.value = clamped;
 		} else {
 			if (state->count >= CLAP_EVENT_CAPACITY) { return false; }
-			var slot = &state->events[state->freeSlots[state->count]];
-			var event = &slot->param;
+			int slot = state->freeSlots[state->count];
+			var event = &state->events[slot].param;
 			ClapRendering.fillControl(event, cell->id, cell->cookie, clamped);
-			if (offset == 0) {
-				slot->control = cell;
-				cell->atStart = event;
-			}
-			ClapRendering.append(state, &event->header, (uint)sizeof(struct ClapEventParamValue), CLAP_EVENT_PARAM_VALUE, offset);
+			if (offset == 0) { cell->startRef = slot + 1; }
+			ClapRendering.append(state, &event->header, (uint)sizeof(struct ClapEventParamValue), CLAP_EVENT_PARAM_VALUE,
+				offset, offset == 0 ? index + 1 : 0);
 		}
 		if (offset == 0) { cell->transientAtStart = !persistent; }
 		if (persistent) { cell->value = clamped; }
@@ -292,20 +297,22 @@ class ClapRendering {
 	// inputs before writing either output, including for in-place spans.
 	class bool render(struct ClapRenderState* state, int frames, int rate, Span<float> inL, Span<float> inR, Span<float> outL, Span<float> outR) {
 		if (state == null || frames < 1 || frames > state->capacity || rate != state->rate ||
+			!inL.isValid() || !inR.isValid() || !outL.isValid() || !outR.isValid() ||
 			inL.length < (size_t)frames || inR.length < (size_t)frames || outL.length < (size_t)frames || outR.length < (size_t)frames) { return false; }
-		state->ready = ClapRendering.before(state, (uint)frames);
-		float* inputs[2];
-		float* outputs[2];
-		inputs[0] = state->planes;
-		inputs[1] = inputs[0] + state->capacity;
-		outputs[0] = inputs[1] + state->capacity;
-		outputs[1] = outputs[0] + state->capacity;
-		for (int i = 0; i < frames; i++) {
-			inL.tryGet((size_t)i, &inputs[0][i]);
-			inR.tryGet((size_t)i, &inputs[1][i]);
-			outputs[0][i] = 0.0f;
-			outputs[1][i] = 0.0f;
+		size_t count = (size_t)frames;
+		if (state->inputPorts != 0) {
+			if (!RealtimeSamples.span(state->inputLeft).copyFrom(inL.slice((size_t)0, count)) ||
+				!RealtimeSamples.span(state->inputRight).copyFrom(inR.slice((size_t)0, count))) { return false; }
 		}
+		var outputLeft = RealtimeSamples.span(state->outputLeft).slice((size_t)0, count);
+		var outputRight = RealtimeSamples.span(state->outputRight).slice((size_t)0, count);
+		outputLeft.fill(0.0f);
+		outputRight.fill(0.0f);
+		state->ready = ClapRendering.before(state, (uint)frames);
+		// Only the ABI needs a table of pointers. Keep the borrowed
+		// planes independent of any changes a plug-in makes to the table.
+		float* inputs[2] = {state->inputLeft._values, state->inputRight._values};
+		float* outputs[2] = {state->outputLeft._values, state->outputRight._values};
 		struct ClapAudioBuffer source = {};
 		source.data32 = inputs;
 		source.channel_count = 2u;
@@ -332,11 +339,6 @@ class ClapRendering {
 		ClapRendering.advance(state, frames);
 		bool accepted = status >= CLAP_PROCESS_CONTINUE && status <= CLAP_PROCESS_SLEEP;
 		ClapRendering.finishFeedback(state, accepted);
-		if (!accepted) { return false; }
-		for (int i = 0; i < frames; i++) {
-			outL.trySet((size_t)i, outputs[0][i]);
-			outR.trySet((size_t)i, outputs[1][i]);
-		}
-		return true;
+		return accepted && outL.copyFrom(outputLeft) && outR.copyFrom(outputRight);
 	}
 }

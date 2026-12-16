@@ -3,7 +3,10 @@
 //! only the functions an application reaches.
 
 @noThrow
-const char* string_or_empty(const char* text) { return text == (const char*)0 ? "" : text; }
+const char* string_or_empty(const char* text) {
+	if (text == null) { return ""; }
+	return text;
+}
 
 @noThrow
 char ascii_upper(char value) {

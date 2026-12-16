@@ -477,25 +477,23 @@ class CallTargetResolver {
 			}
 			Node constSpan = SemanticTypeSystem.primitive("Span");
 			constSpan.genericArgsMut().push(constElement);
-			if (callee.field == "tryGet" || callee.field == "trySet") {
+			if (callee.field == "getOr" || callee.field == "tryGet" || callee.field == "trySet") {
 				signature.parameters.push(self.syntheticParameter("index", SemanticTypeSystem.primitive("size_t")));
-				if (callee.field == "tryGet") {
+				if (callee.field == "getOr") {
+					signature.parameters.push(self.syntheticParameter("fallback", SemanticTypeSystem.spanValueType(element, self.analyzed.typedefTable)));
+				} else if (callee.field == "tryGet") {
 					signature.parameters.push(self.syntheticParameter("output", TypeShape.withOuterPointer(outputElement)));
 				} else {
 					signature.parameters.push(self.syntheticParameter("value", element));
 				}
-			} else if (callee.field == "slice") {
+			} else if (SemanticTypeSystem.isSpanSlice(callee.field)) {
 				signature.parameters.push(self.syntheticParameter("offset", SemanticTypeSystem.primitive("size_t")));
-				signature.parameters.push(self.syntheticParameter("count", SemanticTypeSystem.primitive("size_t")));
-			} else if (callee.field == "sliceFrom") {
-				signature.parameters.push(self.syntheticParameter("offset", SemanticTypeSystem.primitive("size_t")));
-			} else if (callee.field == "trySlice") {
-				signature.parameters.push(self.syntheticParameter("offset", SemanticTypeSystem.primitive("size_t")));
-				signature.parameters.push(self.syntheticParameter("count", SemanticTypeSystem.primitive("size_t")));
-				signature.parameters.push(self.syntheticParameter("ok", TypeShape.withOuterPointer(SemanticTypeSystem.primitive("bool"))));
-			} else if (callee.field == "trySliceFrom") {
-				signature.parameters.push(self.syntheticParameter("offset", SemanticTypeSystem.primitive("size_t")));
-				signature.parameters.push(self.syntheticParameter("ok", TypeShape.withOuterPointer(SemanticTypeSystem.primitive("bool"))));
+				if (SemanticTypeSystem.spanSliceHasCount(callee.field)) {
+					signature.parameters.push(self.syntheticParameter("count", SemanticTypeSystem.primitive("size_t")));
+				}
+				if (SemanticTypeSystem.spanSliceHasStatus(callee.field)) {
+					signature.parameters.push(self.syntheticParameter("ok", TypeShape.withOuterPointer(SemanticTypeSystem.primitive("bool"))));
+				}
 			} else if (callee.field == "copyFrom") {
 				signature.parameters.push(self.syntheticParameter("source", constSpan));
 			} else if (callee.field == "fill") {

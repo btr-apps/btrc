@@ -1,4 +1,4 @@
-btrc-symbols 1 233572f2-10601226-634
+btrc-symbols 1 e3a9c134-10628408-634
 ACCESSIBLE_ACTION_CANCEL	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_DECREMENT	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_FOCUS	UI/Native/AccessibilityTree.btrc
@@ -398,6 +398,7 @@ AudioStreamRequest	Media/Audio/AudioDevice.btrc
 AudioTap	Media/Realtime/AudioTap.btrc
 AudioTapCursor	Media/Realtime/AudioTap.btrc
 AudioTapOpenKind	Media/Realtime/AudioTap.btrc
+AudioTapSnapshot	Media/Realtime/AudioTap.btrc
 AudioTapStorage	Media/Realtime/AudioTap.btrc
 AudioTaps	Media/Realtime/AudioTap.btrc
 AudioTransportSnapshot	Media/Audio/RealtimeAudio.btrc
@@ -1171,6 +1172,7 @@ EffectCurveCursor	Media/DSP/EffectCurve.btrc
 EffectCurveShape	Media/DSP/EffectCurve.btrc
 EffectCurveView	Media/DSP/EffectCurve.btrc
 EffectDescriptor	Media/DSP/EffectCatalog.btrc
+EffectFrames	Media/DSP/EffectControls.btrc
 EffectKnot	Media/DSP/EffectCurve.btrc
 EffectLane	Media/DSP/EffectLanes.btrc
 EffectLaneBank	Media/DSP/EffectLanes.btrc
@@ -2295,6 +2297,7 @@ InputModality	UI/Native/ViewportMetrics.btrc
 InspectorPrefab	UI/Prefabs/InspectorPrefab.btrc
 InstalledFontCatalog	UI/Fonts/Linux/Fonts/InstalledFontCatalog.btrc
 InstalledFontFiles	UI/Fonts/Linux/Fonts/InstalledFontCatalog.btrc
+InstrumentPeriod	Media/DSP/InstrumentTuner.btrc
 InstrumentPitch	Media/DSP/InstrumentTuner.btrc
 InstrumentTuner	Media/DSP/InstrumentTuner.btrc
 InstrumentTunerState	Media/DSP/InstrumentTuner.btrc
@@ -4441,6 +4444,7 @@ UIControlEnabledEffect	UI/Declarative/UIBindings.btrc
 UICrossAlignment	UI/Canvas/Typography.btrc
 UIDrawBatch	UI/Render/UIGPURenderer.btrc
 UIDrawFrame	UI/Render/UIRenderShaders.btrc
+UIDrawImage	UI/Render/UIGPURenderer.btrc
 UIDrawInstance	UI/Render/UIRenderShaders.btrc
 UIDrawKind	UI/Render/UIRenderShaders.btrc
 UIDrawVaryings	UI/Render/UIRenderShaders.btrc
@@ -4476,6 +4480,7 @@ UIGalleryTransformHook	UI/Declarative/AdaptivePresets.btrc
 UIGestureDriver	UI/Native/UIMonkey.btrc
 UIGlyph	UI/Render/UIGlyphAtlas.btrc
 UIGlyphAtlas	UI/Render/UIGlyphAtlas.btrc
+UIGlyphPlacement	UI/Render/UIGlyphAtlas.btrc
 UIGrid	UI/Declarative/AdaptivePresets.btrc
 UIGridItem	UI/Declarative/AdaptivePresets.btrc
 UIId	UI/Layout/UIId.btrc
@@ -4492,6 +4497,8 @@ UILayoutBox	UI/Canvas/Render.btrc
 UILayoutChange	UI/Layout/UILayoutArena.btrc
 UILayoutDirection	UI/Layout/UILayoutStyle.btrc
 UILayoutElement	UI/Layout/UILayoutArena.btrc
+UILayoutFrame	UI/Layout/UILayoutArena.btrc
+UILayoutIndex	UI/Layout/UILayoutArena.btrc
 UILayoutStyle	UI/Layout/UILayoutStyle.btrc
 UILayoutTextLine	UI/Layout/UILayoutArena.btrc
 UILinearGradient	UI/Canvas/Render.btrc
@@ -4881,6 +4888,7 @@ USERSPACE_TOO_SMALL	System/FUSE/UserspaceRequest.btrc
 USERSPACE_UNAVAILABLE	System/FUSE/UserspaceRequest.btrc
 USERSPACE_UNSUPPORTED	System/FUSE/UserspaceRequest.btrc
 UTF8	Core/Text/Strings.btrc
+UTF8Scalar	Core/Text/Strings.btrc
 UnavailableContentDialog	UI/Native/Unavailable/Views.btrc
 UnavailablePopoverView	UI/Native/Unavailable/Views.btrc
 UnavailableSplitLayout	UI/Native/Unavailable/Views.btrc

@@ -553,14 +553,17 @@ class MacOSHostedUnit implements IHostedAudioPlugin {
 		if (!self._initialized || frames < 1 || frames > state->capacity || sampleRate != state->rate ||
 			inL.length < (size_t)frames || inR.length < (size_t)frames || outL.length < (size_t)frames ||
 			outR.length < (size_t)frames || !self.dispatch(frames)) { return false; }
-		for (int i = 0; i < frames; i++) {
-			if (!self._instrument) {
-				inL.tryGet((size_t)i, &state->input[0][i]);
-				inR.tryGet((size_t)i, &state->input[1][i]);
-			}
-			state->output[0][i] = 0.0f;
-			state->output[1][i] = 0.0f;
+		size_t count = (size_t)frames;
+		if (!self._instrument) {
+			Span<float> inputLeft = Span(state->input[0], count);
+			Span<float> inputRight = Span(state->input[1], count);
+			if (inL.isValid()) { inputLeft.copyFrom(inL.slice((size_t)0, count)); }
+			if (inR.isValid()) { inputRight.copyFrom(inR.slice((size_t)0, count)); }
 		}
+		Span<float> outputLeft = Span(state->output[0], count);
+		Span<float> outputRight = Span(state->output[1], count);
+		outputLeft.fill(0.0f);
+		outputRight.fill(0.0f);
 		UInt32 bytes = (UInt32)frames * (UInt32)sizeof(float);
 		var channels = &state->buffers.mBuffers[0];
 		state->buffers.mNumberBuffers = 2u;

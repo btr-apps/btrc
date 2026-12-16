@@ -10,20 +10,34 @@
 #include <stdlib.h>
 #include <time.h>
 
-struct HttpLookup {
-    char host[256];
-    char service[16];
-    struct addrinfo *addresses;
-    int completed;
-    int abandoned;
-};
+#include <stdbool.h>
+static void resolverEnter(void);
+static void resolverLeave(void);
+static void resolverNotify(void);
+static int resolverWait(long long deadline);
+static bool resolverStart(void *lookup);
+static long long resolverNow(void);
+static int resolverNumeric(const char *host, char *output);
+static int resolverAddress(void **cursor, char *output);
+static int resolverBegin(void **cursor, int *descriptor);
+static int resolverPoll(int descriptor, int milliseconds);
+#include "ClientResolverPolicy.generated.h"
 
 static pthread_mutex_t resolverLock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_once_t resolverOnce = PTHREAD_ONCE_INIT;
 static pthread_cond_t resolverChanged;
 static int resolverInitError;
 static unsigned int activeLookups;
-enum { maxLookups = 32 };
+
+static void resolverEnter(void) { pthread_mutex_lock(&resolverLock); }
+static void resolverLeave(void) { pthread_mutex_unlock(&resolverLock); }
+static void resolverNotify(void) { pthread_cond_broadcast(&resolverChanged); }
+
+static long long resolverNow(void) {
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now)) return LLONG_MAX;
+    return (long long)now.tv_sec * 1000LL + now.tv_nsec / 1000000L;
+}
 
 static void initResolver(void) {
 #if defined(__APPLE__)
@@ -61,63 +75,30 @@ static void *resolveHost(void *context) {
     hints.ai_socktype = SOCK_STREAM;
     hints.ai_flags = AI_NUMERICSERV;
     int status = getaddrinfo(lookup->host, lookup->service, &hints, &addresses);
-    pthread_mutex_lock(&resolverLock);
-    activeLookups--;
-    if (lookup->abandoned) {
-        if (status == 0) { freeaddrinfo(addresses); }
-        free(lookup);
-    } else {
-        lookup->addresses = status == 0 ? addresses : NULL;
-        lookup->completed = 1;
-    }
-    pthread_cond_broadcast(&resolverChanged);
-    pthread_mutex_unlock(&resolverLock);
+    resolverFinish(lookup, status == 0 ? addresses : NULL, &activeLookups);
     return NULL;
 }
 
-int btrcHttpResolve(const char *host, const char *service, long long deadlineMs, void **result) {
-    *result = NULL;
-    if (deadlineMs <= 0) { return -1; }
-    const struct timespec deadline = {(time_t)(deadlineMs / 1000), (long)(deadlineMs % 1000) * 1000000L};
-    struct HttpLookup *lookup = calloc(1, sizeof(*lookup));
-    if (lookup == NULL) { return -2; }
-    if (strlen(host) >= sizeof(lookup->host) || strlen(service) >= sizeof(lookup->service)) {
-        free(lookup);
-        return -2;
-    }
-    strcpy(lookup->host, host);
-    strcpy(lookup->service, service);
-    pthread_once(&resolverOnce, initResolver);
-    if (resolverInitError != 0) { free(lookup); return -2; }
-    pthread_mutex_lock(&resolverLock);
-    int status = 0;
-    while (activeLookups >= maxLookups && status == 0) { status = waitUntil(&deadline); }
+static int resolverWait(long long deadline) {
+    struct timespec until = {(time_t)(deadline / 1000), (long)(deadline % 1000) * 1000000L};
+    int status = waitUntil(&until);
+    return status == 0 ? 0 : status == ETIMEDOUT ? -1 : -2;
+}
+
+static bool resolverStart(void *lookup) {
     pthread_attr_t attributes;
-    if (status == 0) {
-        status = pthread_attr_init(&attributes);
-        if (status == 0) {
-            pthread_t worker;
-            status = pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
-            if (status == 0) { status = pthread_create(&worker, &attributes, resolveHost, lookup); }
-            pthread_attr_destroy(&attributes);
-        }
-    }
-    if (status != 0) {
-        pthread_mutex_unlock(&resolverLock);
-        free(lookup);
-        return status == ETIMEDOUT ? -1 : -2;
-    }
-    activeLookups++;
-    while (!lookup->completed && status == 0) { status = waitUntil(&deadline); }
-    if (!lookup->completed) {
-        lookup->abandoned = 1;
-        pthread_mutex_unlock(&resolverLock);
-        return status == ETIMEDOUT ? -1 : -2;
-    }
-    *result = lookup->addresses;
-    pthread_mutex_unlock(&resolverLock);
-    free(lookup);
-    return *result == NULL ? -2 : 0;
+    if (pthread_attr_init(&attributes)) return false;
+    pthread_t worker;
+    bool started = pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED) == 0 &&
+        pthread_create(&worker, &attributes, resolveHost, lookup) == 0;
+    pthread_attr_destroy(&attributes);
+    return started;
+}
+
+int btrcHttpResolve(const char *host, const char *service, long long deadlineMs, void **result) {
+    pthread_once(&resolverOnce, initResolver);
+    if (resolverInitError) { *result = NULL; return -2; }
+    return resolverLookup(host, service, deadlineMs, result, &activeLookups);
 }
 
 /* Advance even when socket creation fails so the caller can try the next
@@ -134,30 +115,27 @@ void btrcHttpFreeAddresses(void *addresses) {
     freeaddrinfo(addresses);
 }
 
-/* SOCKS4 requires IPv4. SOCKS5h forwards an unresolved hostname verbatim.
- * The local modes share the normal transport's bounded resolver worker. */
-int btrcHttpSocksAddress(const char *host, int local, int onlyIPv4, long long deadline, char *output) {
+static int resolverNumeric(const char *host, char *output) {
     if (inet_pton(AF_INET, host, output) == 1) return 4;
-    if (inet_pton(AF_INET6, host, output) == 1) return onlyIPv4 ? -2 : 16;
-    if (!local) return 0;
-    void *found = NULL;
-    int status = btrcHttpResolve(host, "0", deadline, &found);
-    if (status != 0) return status;
-    int size = -2;
-    for (struct addrinfo *p = found; p; p = p->ai_next) {
-        if (p->ai_family == AF_INET) {
-            memcpy(output, &((struct sockaddr_in *)p->ai_addr)->sin_addr, 4);
-            size = 4;
-            break;
-        }
-        if (!onlyIPv4 && p->ai_family == AF_INET6) {
-            memcpy(output, &((struct sockaddr_in6 *)p->ai_addr)->sin6_addr, 16);
-            size = 16;
-            break;
-        }
+    return inet_pton(AF_INET6, host, output) == 1 ? 16 : 0;
+}
+
+static int resolverAddress(void **cursor, char *output) {
+    struct addrinfo *p = *cursor;
+    *cursor = p->ai_next;
+    if (p->ai_family == AF_INET) {
+        memcpy(output, &((struct sockaddr_in *)p->ai_addr)->sin_addr, 4);
+        return 4;
     }
-    btrcHttpFreeAddresses(found);
-    return size;
+    if (p->ai_family == AF_INET6) {
+        memcpy(output, &((struct sockaddr_in6 *)p->ai_addr)->sin6_addr, 16);
+        return 16;
+    }
+    return 0;
+}
+
+int btrcHttpSocksAddress(const char *host, int local, int onlyIPv4, long long deadline, char *output) {
+    return resolverSocks(host, local != 0, onlyIPv4 != 0, deadline, output);
 }
 
 static int btrcHttpConfigureSocket(int fd) {
@@ -168,56 +146,26 @@ static int btrcHttpConfigureSocket(int fd) {
     return 1;
 }
 
-static long long btrcHttpRemainingMs(long long deadlineMs) {
-    struct timespec now;
-    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) { return 0LL; }
-    return deadlineMs - ((long long)now.tv_sec * 1000LL + (long long)(now.tv_nsec / 1000000L));
+static int resolverBegin(void **cursor, int *descriptor) {
+    struct sockaddr *address = NULL;
+    socklen_t length = 0;
+    int fd = btrcHttpAddressSocket(cursor, &address, &length);
+    *descriptor = fd;
+    if (fd < 0 || !btrcHttpConfigureSocket(fd)) return -1;
+    if (connect(fd, address, length) == 0) return 1;
+    return errno == EINPROGRESS || errno == EINTR ? 0 : -1;
+}
+
+static int resolverPoll(int descriptor, int milliseconds) {
+    struct pollfd pending = {descriptor, POLLOUT, 0};
+    int ready = poll(&pending, (nfds_t)1, milliseconds);
+    if (ready < 0 && errno == EINTR) return 0;
+    if (ready <= 0 || !(pending.revents & POLLOUT)) return -1;
+    int failure = 0;
+    socklen_t length = sizeof failure;
+    return getsockopt(descriptor, SOL_SOCKET, SO_ERROR, &failure, &length) == 0 && failure == 0 ? 1 : -1;
 }
 
 int btrcHttpConnectHost(const char *host, int port, long long deadlineMs) {
-    if (host == NULL || host[0] == '\0' || strlen(host) > 255 || port < 1 || port > 65535) { return -2; }
-    char name[256];
-    char service[16];
-    snprintf(name, sizeof(name), "%s", host);
-    snprintf(service, sizeof(service), "%d", port);
-    void *found = NULL;
-    int status = btrcHttpResolve(name, service, deadlineMs, &found);
-    if (status != 0) { return status; }
-    int connected = -1;
-    void *entry = found;
-    while (entry != NULL && connected < 0 && btrcHttpRemainingMs(deadlineMs) > 0LL) {
-        struct sockaddr *address = NULL;
-        socklen_t addressLength = 0;
-        int descriptor = btrcHttpAddressSocket(&entry, &address, &addressLength);
-        if (descriptor >= 0 && !btrcHttpConfigureSocket(descriptor)) {
-            close(descriptor);
-            descriptor = -1;
-        }
-        if (descriptor >= 0) {
-            int failure = 0;
-            if (connect(descriptor, address, addressLength) != 0) {
-                failure = errno;
-                if (failure == EINPROGRESS || failure == EINTR) {
-                    failure = ETIMEDOUT;
-                    for (;;) {
-                        long long remaining = btrcHttpRemainingMs(deadlineMs);
-                        if (remaining <= 0LL) { break; }
-                        struct pollfd pending = {descriptor, POLLOUT, 0};
-                        int waitMillis = remaining > (long long)INT_MAX ? INT_MAX : (int)remaining;
-                        int ready = poll(&pending, (nfds_t)1, waitMillis);
-                        if (ready < 0 && errno == EINTR) { continue; }
-                        if (ready > 0 && (pending.revents & POLLOUT) != 0) {
-                            socklen_t length = (socklen_t)sizeof(failure);
-                            if (getsockopt(descriptor, (int)SOL_SOCKET, (int)SO_ERROR, &failure, &length) != 0) { failure = errno; }
-                        }
-                        break;
-                    }
-                }
-            }
-            if (failure == 0) { connected = descriptor; }
-            else { close(descriptor); }
-        }
-    }
-    btrcHttpFreeAddresses(found);
-    return connected;
+    return resolverConnect(host, port, deadlineMs);
 }

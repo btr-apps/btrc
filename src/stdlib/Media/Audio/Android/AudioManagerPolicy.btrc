@@ -1,0 +1,231 @@
+//! Android audio inventory. Only the application context outlives its JNI frame.
+//! Device objects and their arrays stay in a nested frame for one row.
+
+enum { AM_OK = 0, AM_INVALID = 1, AM_UNAVAILABLE = 6, AM_FAILED = 9 };
+enum { AM_ALL_DEVICES = 3, AM_NAME_BYTES = 512 };
+
+struct ManagerFrame {
+	void* env;
+	void* devices;
+	void* id;
+	void* product;
+	void* input;
+	void* output;
+	void* channels;
+	void* rates;
+	void* toString;
+	void* bytes;
+};
+
+@noThrow void* vmForControl();
+@noThrow void* managerAttach(void* vm, bool* ours);
+@noThrow void managerDetach(void* vm);
+@noThrow bool managerPush(void* env, int slots);
+@noThrow void managerPop(void* env);
+@noThrow bool clearException(void* env);
+@noThrow bool retainApplication(void* vm, void* env, void* context);
+@noThrow void* applicationContext();
+@noThrow void* managerClass(void* env, const char* name);
+@noThrow void* managerClassOf(void* env, void* object);
+@noThrow void* managerMethod(void* env, void* cls, const char* name, const char* signature);
+@noThrow void* managerString(void* env, const char* text);
+@noThrow void* managerObject(void* env, void* object, void* method);
+@noThrow void* managerObjectWithString(void* env, void* object, void* method, void* text);
+@noThrow void* managerDevices(void* env, void* manager, void* method, int filter);
+@noThrow int managerPermission(void* env, void* method, void* name);
+@noThrow void* managerElement(void* env, void* list, int index);
+@noThrow int managerLength(void* env, void* list);
+@noThrow int managerId(void* env, void* device, void* method);
+@noThrow bool managerDirection(void* env, void* device, void* method);
+@noThrow void managerBytes(void* env, void* bytes, int count, char* name);
+@noThrow int managerValue(void* env, void* list, int index);
+@noThrow int btrcAAudioAvailable();
+@noThrow int btrcAAudioInventory(void* rows, int count, void* devices, bool record);
+
+@noThrow
+int installApplication(void* vm, void* env, void* context) {
+	void* cls = managerClass(env, "android/content/Context");
+	if (cls == null) { return AM_UNAVAILABLE; }
+	void* method = managerMethod(env, cls, "getApplicationContext", "()Landroid/content/Context;");
+	if (method == null) { return AM_UNAVAILABLE; }
+	void* app = managerObject(env, context, method);
+	if (app == null || clearException(env)) { return AM_UNAVAILABLE; }
+	return retainApplication(vm, env, app) ? AM_OK : AM_FAILED;
+}
+
+@noThrow
+bool canRecord(void* env) {
+	void* cls = managerClass(env, "android/content/Context");
+	if (cls == null) { return false; }
+	void* method = managerMethod(env, cls, "checkSelfPermission", "(Ljava/lang/String;)I");
+	if (method == null) { return false; }
+	void* name = managerString(env, "android.permission.RECORD_AUDIO");
+	if (name == null) { return false; }
+	int result = managerPermission(env, method, name);
+	return !clearException(env) && result == 0;
+}
+
+@noThrow
+bool btrcAAudioPush(void* rows) {
+	struct ManagerFrame* frame = (struct ManagerFrame*)rows;
+	return managerPush(frame->env, 12);
+}
+
+@noThrow
+void btrcAAudioPop(void* rows) {
+	struct ManagerFrame* frame = (struct ManagerFrame*)rows;
+	managerPop(frame->env);
+}
+
+@noThrow
+void* btrcAAudioDevice(void* rows, int index, int* id, bool* input, bool* output) {
+	struct ManagerFrame* frame = (struct ManagerFrame*)rows;
+	void* env = frame->env;
+	void* device = managerElement(env, frame->devices, index);
+	if (device == null || clearException(env)) { return null; }
+	*id = managerId(env, device, frame->id);
+	if (clearException(env)) { return null; }
+	*input = managerDirection(env, device, frame->input);
+	if (clearException(env)) { return null; }
+	*output = managerDirection(env, device, frame->output);
+	return clearException(env) ? null : device;
+}
+
+// String.getBytes uses standard UTF-8. JNI's modified UTF-8 would encode
+// supplementary characters as pairs of surrogate code points.
+@noThrow
+bool copyProduct(struct ManagerFrame* frame, void* device, char* name) {
+	void* env = frame->env;
+	void* title = managerObject(env, device, frame->product);
+	if (title == null || clearException(env)) { return false; }
+	void* text = managerObject(env, title, frame->toString);
+	if (text == null || clearException(env)) { return false; }
+	void* utf8 = managerString(env, "UTF-8");
+	if (utf8 == null) { return false; }
+	void* bytes = managerObjectWithString(env, text, frame->bytes, utf8);
+	if (bytes == null || clearException(env)) { return false; }
+	int count = managerLength(env, bytes);
+	if (count <= 0 || count >= AM_NAME_BYTES || clearException(env)) { return false; }
+	managerBytes(env, bytes, count, name);
+	if (clearException(env)) { return false; }
+	name[count] = 0;
+	for (int i = 0; i < count; i++) {
+		if (name[i] == 0) { return false; }
+	}
+	return true;
+}
+
+@noThrow
+bool btrcAAudioTitle(void* rows, void* device, char* name) {
+	struct ManagerFrame* frame = (struct ManagerFrame*)rows;
+	if (copyProduct(frame, device, name)) { return true; }
+	clearException(frame->env);
+	return false;
+}
+
+@noThrow
+void* btrcAAudioList(void* rows, void* device, bool rates, int* count) {
+	struct ManagerFrame* frame = (struct ManagerFrame*)rows;
+	void* env = frame->env;
+	void* list = managerObject(env, device, rates ? frame->rates : frame->channels);
+	if (list == null || clearException(env)) { return null; }
+	*count = managerLength(env, list);
+	return clearException(env) ? null : list;
+}
+
+@noThrow
+bool btrcAAudioValue(void* rows, void* list, int index, int* value) {
+	struct ManagerFrame* frame = (struct ManagerFrame*)rows;
+	*value = managerValue(frame->env, list, index);
+	return !clearException(frame->env);
+}
+
+@noThrow
+bool resolveDeviceMethods(struct ManagerFrame* frame) {
+	void* env = frame->env;
+	void* info = managerClass(env, "android/media/AudioDeviceInfo");
+	if (info == null) { return false; }
+	void* sequence = managerClass(env, "java/lang/CharSequence");
+	if (sequence == null) { return false; }
+	void* text = managerClass(env, "java/lang/String");
+	if (text == null) { return false; }
+	frame->id = managerMethod(env, info, "getId", "()I");
+	if (frame->id == null) { return false; }
+	frame->input = managerMethod(env, info, "isSource", "()Z");
+	if (frame->input == null) { return false; }
+	frame->output = managerMethod(env, info, "isSink", "()Z");
+	if (frame->output == null) { return false; }
+	frame->product = managerMethod(env, info, "getProductName", "()Ljava/lang/CharSequence;");
+	if (frame->product == null) { return false; }
+	frame->channels = managerMethod(env, info, "getChannelCounts", "()[I");
+	if (frame->channels == null) { return false; }
+	frame->rates = managerMethod(env, info, "getSampleRates", "()[I");
+	if (frame->rates == null) { return false; }
+	frame->toString = managerMethod(env, sequence, "toString", "()Ljava/lang/String;");
+	if (frame->toString == null) { return false; }
+	frame->bytes = managerMethod(env, text, "getBytes", "(Ljava/lang/String;)[B");
+	return frame->bytes != null;
+}
+
+@noThrow
+int inventory(void* env, void* devices) {
+	void* context = managerClass(env, "android/content/Context");
+	if (context == null) { return AM_UNAVAILABLE; }
+	void* service = managerMethod(env, context, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;");
+	if (service == null) { return AM_UNAVAILABLE; }
+	void* audio = managerString(env, "audio");
+	if (audio == null) { return AM_FAILED; }
+	void* manager = managerObjectWithString(env, applicationContext(), service, audio);
+	if (manager == null || clearException(env)) { return AM_UNAVAILABLE; }
+	void* cls = managerClassOf(env, manager);
+	if (cls == null) { return AM_UNAVAILABLE; }
+	void* method = managerMethod(env, cls, "getDevices", "(I)[Landroid/media/AudioDeviceInfo;");
+	if (method == null) { return AM_UNAVAILABLE; }
+	struct ManagerFrame frame = {};
+	frame.env = env;
+	frame.devices = managerDevices(env, manager, method, AM_ALL_DEVICES);
+	if (frame.devices == null || clearException(env) || !resolveDeviceMethods(&frame)) { return AM_UNAVAILABLE; }
+	int count = managerLength(env, frame.devices);
+	if (clearException(env)) { return AM_UNAVAILABLE; }
+	return btrcAAudioInventory(&frame, count, devices, canRecord(env));
+}
+
+enum { AM_INSTALL, AM_PERMISSION, AM_INVENTORY };
+
+// The control thread may already be attached by Java. Detach only when
+// this operation attached it, including when frame allocation failed.
+@noThrow
+int managerCall(void* vm, int operation, void* argument) {
+	if (vm == null) { return AM_UNAVAILABLE; }
+	bool ours = false;
+	void* env = managerAttach(vm, &ours);
+	if (env == null) { return AM_UNAVAILABLE; }
+	int status = operation == AM_INVENTORY ? AM_FAILED : AM_UNAVAILABLE;
+	if (managerPush(env, operation == AM_INVENTORY ? 24 : 4)) {
+		if (operation == AM_INSTALL) { status = installApplication(vm, env, argument); }
+		else if (operation == AM_PERMISSION) { status = canRecord(env) ? AM_OK : AM_UNAVAILABLE; }
+		else { status = inventory(env, argument); }
+		managerPop(env);
+	}
+	if (clearException(env) && operation == AM_INVENTORY) { status = AM_UNAVAILABLE; }
+	if (ours) { managerDetach(vm); }
+	return status;
+}
+
+@noThrow
+int managerInstall(void* vm, void* context) {
+	if (vm == null || context == null) { return AM_INVALID; }
+	return managerCall(vm, AM_INSTALL, context);
+}
+
+@noThrow
+int btrcAudioAndroidCanRecord() {
+	return managerCall(vmForControl(), AM_PERMISSION, null) == AM_OK ? 1 : 0;
+}
+
+@noThrow
+int managerEnumerate(void* devices) {
+	int status = btrcAAudioAvailable();
+	if (status != AM_OK) { return status; }
+	return managerCall(vmForControl(), AM_INVENTORY, devices);
+}

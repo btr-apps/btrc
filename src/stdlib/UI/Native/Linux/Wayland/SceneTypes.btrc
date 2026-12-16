@@ -1,0 +1,224 @@
+//! Fields used by the scene policy. The native headers and Scene.c own
+//! their layouts. Callback tables stay opaque to the compositor.
+struct BtrcEditContext;
+struct BtrcWaylandButton;
+struct BtrcWaylandLabel;
+struct BtrcWaylandTextField;
+struct BtrcWaylandSelect;
+struct BtrcShimWindow;
+struct BtrcWaylandWindow;
+
+struct BtrcWaylandRect {
+	double x;
+	double y;
+	double width;
+	double height;
+};
+
+struct BtrcWaylandPixelRect {
+	int left;
+	int top;
+	int right;
+	int bottom;
+};
+
+struct BtrcWaylandDamage {
+	struct BtrcWaylandPixelRect rects[16];
+	int count;
+};
+
+struct BtrcWaylandSlider {
+	double minimum;
+	double maximum;
+	double step;
+	double value;
+	bool hasAccent;
+	unsigned char accent[4];
+	bool hasTrack;
+	unsigned char track[4];
+};
+
+struct BtrcShimControl {
+	int type;
+	unsigned int id;
+	unsigned int refs;
+	bool closed;
+	bool enabled;
+	char* tooltip;
+	char* accessibleLabel;
+	struct BtrcWaylandButton* button;
+	struct BtrcWaylandLabel* label;
+	struct BtrcWaylandTextField* field;
+	struct BtrcWaylandSelect* select;
+	unsigned char color[4];
+	double radius;
+	unsigned char borderColor[4];
+	double borderWidth;
+	double warning;
+	double critical;
+	double value;
+	struct BtrcWaylandSlider slider;
+	bool running;
+	bool vertical;
+	bool hasSpinnerColor;
+	unsigned char spinnerColor[4];
+	double viewport;
+	double content;
+	unsigned char* image;
+	size_t stride;
+	int layout;
+	int width;
+	int height;
+	bool cropActive;
+	double cropX;
+	double cropY;
+	double cropW;
+	double cropH;
+	struct BtrcShimWindow* externalWindow;
+	int externalX;
+	int externalY;
+	int externalWidth;
+	int externalHeight;
+	double externalScale;
+	bool externalVisible;
+};
+
+struct BtrcWaylandPlacement {
+	struct BtrcShimControl* control;
+	struct BtrcWaylandRect frame;
+	struct BtrcWaylandRect clip;
+};
+
+struct BtrcWaylandPlacements {
+	struct BtrcWaylandPlacement* items;
+	unsigned char* matches;
+	size_t count;
+	size_t capacity;
+};
+
+struct BtrcWaylandDisplay {
+	bool accessibilityValuePending;
+	struct BtrcWaylandWindow* modalWindow;
+};
+
+struct BtrcWaylandWindow {
+	struct BtrcWaylandDisplay* display;
+	char* title;
+	bool visible;
+	bool activated;
+	bool textInput;
+	int batchDepth;
+	bool batchScenePending;
+	uint32_t* pixels;
+	unsigned int pixelsSerial;
+	unsigned long long barSerial;
+};
+
+struct BtrcShimWindow {
+	struct BtrcWaylandWindow* native;
+	struct BtrcShimWindow* next;
+	struct BtrcWaylandPlacements visible;
+	struct BtrcWaylandPlacements pending;
+	bool placementFailed;
+	bool sceneDirty;
+	uint32_t* frame;
+	unsigned int frameSerial;
+	unsigned char* layer;
+	size_t layerCapacity;
+	int frameWidth;
+	int frameHeight;
+	double frameScale;
+	bool frameDark;
+	bool damageAll;
+	struct BtrcWaylandDamage damage;
+	struct BtrcWaylandDamage moved;
+	struct BtrcShimControl* paintedFocused;
+	struct BtrcShimControl* paintedHovered;
+	struct BtrcShimControl* paintedPressed;
+	unsigned int paintedPressKey;
+	long long presentedAt;
+	unsigned char* background;
+	size_t backgroundCapacity;
+	int backgroundWidth;
+	int backgroundHeight;
+	bool backgroundUniform;
+	unsigned char backgroundColor[4];
+	int paintedBackground;
+	unsigned char paintedColor[4];
+	long long animationAt;
+	struct BtrcWaylandSelect* menu;
+	struct BtrcShimControl* tooltipTarget;
+	long long tooltipAt;
+	double tooltipX;
+	double tooltipY;
+	struct BtrcShimControl* focused;
+	struct BtrcShimControl* hovered;
+	struct BtrcShimControl* pressed;
+	unsigned int pressKey;
+	struct BtrcShimControl* rangeDrag;
+	double rangeAnchor;
+	bool hasCustomAppearance;
+	bool darkAppearance;
+};
+
+struct BtrcShimEvent {
+	unsigned int type;
+	unsigned int window;
+	unsigned int control;
+	float x;
+	float y;
+	float wheelX;
+	float wheelY;
+	unsigned int button;
+	unsigned int clicks;
+	unsigned int scancode;
+	unsigned int key;
+	unsigned int modifiers;
+	int data1;
+	int data2;
+	int down;
+	int repeat;
+	double value;
+	const char* text;
+};
+
+struct BtrcWaylandAccessible {
+	unsigned int window;
+	unsigned int control;
+	unsigned int role;
+	unsigned int state;
+	unsigned int stateHigh;
+	double minimum;
+	double maximum;
+	double increment;
+	double value;
+	const char* name;
+	const char* description;
+	int x;
+	int y;
+	int width;
+	int height;
+};
+
+struct BtrcWaylandControlCanvas {
+	unsigned char* rgba;
+	int width;
+	int height;
+	double scale;
+	struct BtrcWaylandRect frame;
+	struct BtrcWaylandRect clip;
+	bool dark;
+	bool enabled;
+	bool focused;
+	bool pressed;
+	bool hovered;
+};
+
+struct BtrcWaylandCapturedPicture {
+	unsigned char* pixels;
+	size_t stride;
+	int width;
+	int height;
+	int layout;
+	unsigned long long stacking;
+};

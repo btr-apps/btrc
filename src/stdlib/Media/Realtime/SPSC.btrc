@@ -121,8 +121,11 @@ class SPSCQueues {
 	/// @param count how many bytes
 	@realtime
 	class void copyBytes(unsigned char* destination, const unsigned char* source, size_t count) {
-		for (size_t index = 0; index < count; index++) {
-			destination[index] = source[index];
+		Span<unsigned char> target = Span(destination, count);
+		Span<const unsigned char> input = Span(source, count);
+		if (!target.isValid() || !input.isValid()) { return; }
+		for (size_t index = 0; index < input.length; index++) {
+			target[index] = input[index];
 		}
 	}
 
@@ -180,13 +183,8 @@ class SPSCQueues {
 	@realtime
 	class bool tryPushBorrowed(struct SPSCQueueStorage* queue, const void* value) {
 		if (queue == null || value == null) { return false; }
-		uint write = queue->cursors[SPSC_QUEUE_WRITE_CURSOR].load(MemoryOrder.RELAXED);
-		uint nextWrite = SPSCQueues.nextCursor(write, queue->slotCount);
-		uint read = queue->cursors[SPSC_QUEUE_READ_CURSOR].load(MemoryOrder.ACQUIRE);
-		if (nextWrite == read) { return false; }
-		SPSCQueues.copyBytes(queue->values + (size_t)write * queue->valueSize, (const unsigned char*)value, queue->valueSize);
-		queue->cursors[SPSC_QUEUE_WRITE_CURSOR].store(nextWrite, MemoryOrder.RELEASE);
-		return true;
+		Span<const unsigned char> item = Span((const unsigned char*)value, queue->valueSize);
+		return SPSCQueues.pushSpan(queue, item, 1u) == 1u;
 	}
 
 	/// Copies the oldest value out of the queue, from the consumer thread.
@@ -200,12 +198,8 @@ class SPSCQueues {
 	@realtime
 	class bool tryPopBorrowed(struct SPSCQueueStorage* queue, void* output) {
 		if (queue == null || output == null) { return false; }
-		uint read = queue->cursors[SPSC_QUEUE_READ_CURSOR].load(MemoryOrder.RELAXED);
-		uint write = queue->cursors[SPSC_QUEUE_WRITE_CURSOR].load(MemoryOrder.ACQUIRE);
-		if (read == write) { return false; }
-		SPSCQueues.copyBytes((unsigned char*)output, queue->values + (size_t)read * queue->valueSize, queue->valueSize);
-		queue->cursors[SPSC_QUEUE_READ_CURSOR].store(SPSCQueues.nextCursor(read, queue->slotCount), MemoryOrder.RELEASE);
-		return true;
+		Span<unsigned char> item = Span((unsigned char*)output, queue->valueSize);
+		return SPSCQueues.popSpan(queue, item, 1u) == 1u;
 	}
 
 	/// The number of values waiting, read from either thread.
@@ -240,20 +234,42 @@ class SPSCQueues {
 	@realtime
 	class uint pushManyBorrowed(struct SPSCQueueStorage* queue, const void* values, uint count) {
 		if (queue == null || values == null || count == 0u) { return 0u; }
+		uint limit = count < queue->slotCount ? count : queue->slotCount - 1u;
+		Span<const unsigned char> source = Span((const unsigned char*)values, (size_t)limit * queue->valueSize);
+		return SPSCQueues.pushSpan(queue, source, limit);
+	}
+
+	/// Copy at most two contiguous ranges. Both sides must cover the
+	/// complete transfer before the producer or consumer moves a cursor.
+	@realtime
+	private class bool copyRange(Span<unsigned char> output, size_t target, Span<const unsigned char> input, size_t start, size_t bytes) {
+		if (bytes == (size_t)0) { return true; }
+		Span<const unsigned char> source = input.sliceOrEmpty(start, bytes);
+		Span<unsigned char> destination = output.sliceOrEmpty(target, bytes);
+		return source.length == bytes && destination.length == bytes && destination.copyFrom(source);
+	}
+
+	/// Publish the complete values that fit in both the byte span and the queue.
+	@realtime
+	class uint pushSpan(struct SPSCQueueStorage* queue, Span<const unsigned char> source, uint count) {
+		if (queue == null || count == 0u || !source.isValid()) { return 0u; }
+		size_t width = queue->valueSize;
+		if (width == (size_t)0) { return 0u; }
 		uint slotCount = queue->slotCount;
 		uint write = queue->cursors[SPSC_QUEUE_WRITE_CURSOR].load(MemoryOrder.RELAXED);
 		uint read = queue->cursors[SPSC_QUEUE_READ_CURSOR].load(MemoryOrder.ACQUIRE);
 		uint used = write >= read ? write - read : slotCount - (read - write);
 		uint room = slotCount - 1u - used;
 		uint accepted = count < room ? count : room;
+		if ((size_t)accepted * width > source.length) { accepted = (uint)(source.length / width); }
 		if (accepted == 0u) { return 0u; }
 		uint first = slotCount - write;
 		if (first > accepted) { first = accepted; }
-		const unsigned char* source = (const unsigned char*)values;
-		SPSCQueues.copyBytes(queue->values + (size_t)write * queue->valueSize, source, (size_t)first * queue->valueSize);
-		SPSCQueues.copyBytes(queue->values, source + (size_t)first * queue->valueSize, (size_t)(accepted - first) * queue->valueSize);
-		uint next = write + accepted;
-		if (next >= slotCount) { next -= slotCount; }
+		Span<unsigned char> ring = Span(queue->values, (size_t)slotCount * width);
+		size_t leading = (size_t)first * width;
+		if (!SPSCQueues.copyRange(ring, (size_t)write * width, source, (size_t)0, leading) ||
+			!SPSCQueues.copyRange(ring, (size_t)0, source, leading, (size_t)(accepted - first) * width)) { return 0u; }
+		uint next = write + first == slotCount ? accepted - first : write + first;
 		queue->cursors[SPSC_QUEUE_WRITE_CURSOR].store(next, MemoryOrder.RELEASE);
 		return accepted;
 	}
@@ -271,19 +287,31 @@ class SPSCQueues {
 	@realtime
 	class uint popManyBorrowed(struct SPSCQueueStorage* queue, void* output, uint maximum) {
 		if (queue == null || output == null || maximum == 0u) { return 0u; }
+		uint limit = maximum < queue->slotCount ? maximum : queue->slotCount - 1u;
+		Span<unsigned char> destination = Span((unsigned char*)output, (size_t)limit * queue->valueSize);
+		return SPSCQueues.popSpan(queue, destination, limit);
+	}
+
+	/// Consume only whole values that fit in the destination byte span.
+	@realtime
+	class uint popSpan(struct SPSCQueueStorage* queue, Span<unsigned char> destination, uint maximum) {
+		if (queue == null || maximum == 0u || !destination.isValid()) { return 0u; }
+		size_t width = queue->valueSize;
+		if (width == (size_t)0) { return 0u; }
 		uint slotCount = queue->slotCount;
 		uint read = queue->cursors[SPSC_QUEUE_READ_CURSOR].load(MemoryOrder.RELAXED);
 		uint write = queue->cursors[SPSC_QUEUE_WRITE_CURSOR].load(MemoryOrder.ACQUIRE);
 		uint waiting = write >= read ? write - read : slotCount - (read - write);
 		uint taken = maximum < waiting ? maximum : waiting;
+		if ((size_t)taken * width > destination.length) { taken = (uint)(destination.length / width); }
 		if (taken == 0u) { return 0u; }
 		uint first = slotCount - read;
 		if (first > taken) { first = taken; }
-		unsigned char* destination = (unsigned char*)output;
-		SPSCQueues.copyBytes(destination, queue->values + (size_t)read * queue->valueSize, (size_t)first * queue->valueSize);
-		SPSCQueues.copyBytes(destination + (size_t)first * queue->valueSize, queue->values, (size_t)(taken - first) * queue->valueSize);
-		uint next = read + taken;
-		if (next >= slotCount) { next -= slotCount; }
+		Span<const unsigned char> ring = Span((const unsigned char*)queue->values, (size_t)slotCount * width);
+		size_t leading = (size_t)first * width;
+		if (!SPSCQueues.copyRange(destination, (size_t)0, ring, (size_t)read * width, leading) ||
+			!SPSCQueues.copyRange(destination, leading, ring, (size_t)0, (size_t)(taken - first) * width)) { return 0u; }
+		uint next = read + first == slotCount ? taken - first : read + first;
 		queue->cursors[SPSC_QUEUE_READ_CURSOR].store(next, MemoryOrder.RELEASE);
 		return taken;
 	}
@@ -348,13 +376,7 @@ class SPSCQueue<T> {
 	/// While the other thread is working the count may already be out of
 	/// date when it is returned. It is 0 after `close`.
 	public uint length {
-		get {
-			if (self.queue == null || self.queue->slotCount <= 1u) { return 0u; }
-			uint write = self.queue->cursors[SPSC_QUEUE_WRITE_CURSOR].load(MemoryOrder.ACQUIRE);
-			uint read = self.queue->cursors[SPSC_QUEUE_READ_CURSOR].load(MemoryOrder.ACQUIRE);
-			if (write >= read) { return write - read; }
-			return self.queue->slotCount - (read - write);
-		}
+		get { return SPSCQueues.lengthBorrowed(self.queue); }
 	}
 
 	/// The most values the queue holds.
@@ -405,6 +427,16 @@ class SPSCQueue<T> {
 	/// @param maximum the most values to take
 	/// @returns how many were taken, in order, from 0 to `maximum`
 	public uint popMany(T* output, uint maximum) { return SPSCQueues.popManyBorrowed(self.queue, output, maximum); }
+
+	/// Enqueue a borrowed batch and return the number published.
+	public uint pushSpan(Span<const T> values) {
+		return SPSCQueues.pushSpan(self.queue, values.asBytes(), UINT_MAX);
+	}
+
+	/// Read a borrowed batch and return the number consumed.
+	public uint popSpan(Span<T> output) {
+		return SPSCQueues.popSpan(self.queue, output.asBytes(), UINT_MAX);
+	}
 
 	/// The raw queue, for a realtime callback that keeps only plain data.
 	///

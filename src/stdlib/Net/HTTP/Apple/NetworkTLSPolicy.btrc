@@ -1,0 +1,146 @@
+//! Decode a proxy handshake without buffering the tunneled stream. CONNECT
+//! needs only the status prefix and a rolling four-byte delimiter. SOCKS
+//! replies are length delimited and use at most four bytes for decisions.
+
+@noThrow int memcmp(const void* left, const void* right, size_t size);
+@noThrow void* memcpy(void* target, const void* source, size_t size);
+
+enum {
+    TUNNEL_HTTP = 1, TUNNEL_SOCKS4 = 2, TUNNEL_SOCKS5 = 3,
+    TUNNEL_MORE = 0, TUNNEL_AUTH = 1, TUNNEL_CONNECT = 2, TUNNEL_READY = 3,
+    TUNNEL_INVALID = -1, TUNNEL_DENIED = -2, TUNNEL_PROTOCOL = -3,
+    TUNNEL_RESET = -4, TUNNEL_REFUSED = -5,
+    SOCKS_METHOD = 0, SOCKS_AUTH = 1, SOCKS_REPLY = 2, SOCKS_DOMAIN = 3, SOCKS_ADDRESS = 4
+};
+
+struct TunnelInput {
+    int kind;
+    int stage;
+    int action;
+    bool credentials;
+    size_t need;
+    size_t used;
+    uint32_t suffix;
+    uint8_t prefix[13];
+};
+
+@noThrow void tunnelBegin(struct TunnelInput* input, int kind, bool credentials) {
+    input->kind = kind;
+    input->credentials = credentials;
+    input->used = 0;
+    input->suffix = 0u;
+    input->stage = SOCKS_METHOD;
+    input->action = TUNNEL_MORE;
+    input->need = kind == TUNNEL_SOCKS4 ? 8 : 2;
+    if (kind < TUNNEL_HTTP || kind > TUNNEL_SOCKS5) { input->action = TUNNEL_INVALID; }
+}
+
+@noThrow bool tunnelSuccess(const uint8_t* bytes) {
+    return memcmp(bytes, "HTTP/1.", 7) == 0 &&
+        bytes[7] >= '0' && bytes[7] <= '9' && bytes[8] == ' ' &&
+        bytes[9] == '2' && bytes[10] >= '0' && bytes[10] <= '9' &&
+        bytes[11] >= '0' && bytes[11] <= '9' && (bytes[12] == ' ' || bytes[12] == '\r');
+}
+
+@noThrow size_t tunnelHttpInput(struct TunnelInput* input, const uint8_t* data, size_t length, bool complete) {
+    for (size_t i = 0; i < length; i++) {
+        uint8_t byte = data[i];
+        if (input->used < (size_t)13) { input->prefix[input->used] = byte; }
+        input->used++;
+        input->suffix = (input->suffix << 8) | (uint32_t)byte;
+        if (input->suffix == 0x0d0a0d0au) {
+            input->action = input->used >= (size_t)13 && tunnelSuccess(input->prefix) ? TUNNEL_READY : TUNNEL_DENIED;
+            return i + (size_t)1;
+        }
+        if (input->used > (size_t)65536) {
+            input->action = TUNNEL_REFUSED;
+            return i + (size_t)1;
+        }
+    }
+    if (complete) { input->action = TUNNEL_REFUSED; }
+    return length;
+}
+
+@noThrow int tunnelNext(struct TunnelInput* input, int stage, size_t need, int action) {
+    input->stage = stage;
+    input->need = need;
+    input->used = 0;
+    return action;
+}
+
+@noThrow int tunnelSocksReply(struct TunnelInput* input) {
+    const uint8_t* p = input->prefix;
+    if (input->kind == TUNNEL_SOCKS4) {
+        return p[0] == 0 && p[1] == 90 ? TUNNEL_READY : TUNNEL_REFUSED;
+    }
+    switch (input->stage) {
+        case SOCKS_METHOD:
+            if (p[0] != 5) { return TUNNEL_PROTOCOL; }
+            if (p[1] == 0) { return tunnelNext(input, SOCKS_REPLY, 4, TUNNEL_CONNECT); }
+            if (p[1] == 2 && input->credentials) { return tunnelNext(input, SOCKS_AUTH, 2, TUNNEL_AUTH); }
+            return TUNNEL_DENIED;
+        case SOCKS_AUTH:
+            if (p[0] != 1 || p[1] != 0) { return TUNNEL_DENIED; }
+            return tunnelNext(input, SOCKS_REPLY, 4, TUNNEL_CONNECT);
+        case SOCKS_REPLY:
+            if (p[0] != 5 || p[1] != 0 || p[2] != 0) { return TUNNEL_REFUSED; }
+            if (p[3] == 1) { return tunnelNext(input, SOCKS_ADDRESS, 6, TUNNEL_MORE); }
+            if (p[3] == 4) { return tunnelNext(input, SOCKS_ADDRESS, 18, TUNNEL_MORE); }
+            if (p[3] == 3) { return tunnelNext(input, SOCKS_DOMAIN, 1, TUNNEL_MORE); }
+            return TUNNEL_PROTOCOL;
+        case SOCKS_DOMAIN:
+            if (p[0] == 0) { return TUNNEL_PROTOCOL; }
+            return tunnelNext(input, SOCKS_ADDRESS, (size_t)p[0] + (size_t)2, TUNNEL_MORE);
+        case SOCKS_ADDRESS:
+            return TUNNEL_READY;
+        default:
+            return TUNNEL_PROTOCOL;
+    }
+}
+
+@noThrow size_t tunnelRemaining(const struct TunnelInput* input) {
+    if (input->kind == TUNNEL_HTTP || input->action != TUNNEL_MORE) { return 0; }
+    return input->need - input->used;
+}
+
+@noThrow size_t tunnelConsume(struct TunnelInput* input, const uint8_t* data, size_t length, bool complete) {
+    if (data == null) { length = 0; }
+    if (input->kind == TUNNEL_HTTP) { return tunnelHttpInput(input, data, length, complete); }
+    size_t want = tunnelRemaining(input);
+    size_t take = length < want ? length : want;
+    if (take > (size_t)0 && input->stage != SOCKS_ADDRESS) {
+        memcpy(input->prefix + input->used, data, take);
+    }
+    input->used += take;
+    if (input->used == input->need) { input->action = tunnelSocksReply(input); }
+    else if (complete) { input->action = TUNNEL_RESET; }
+    return take;
+}
+
+struct TlsReadState {
+    int eof;
+    int failed;
+};
+
+// A final chunk can carry EOF or an error. Deliver the bytes now and
+// remember the terminal state for the next receive.
+@noThrow int tlsReadResult(struct TlsReadState* state, int complete, int error, int copied) {
+    if (copied > 0) {
+        state->eof = complete;
+        state->failed = error;
+        return copied;
+    }
+    if (complete != 0 && error == 0) {
+        state->eof = 1;
+        return 0;
+    }
+    state->failed = 1;
+    return -2;
+}
+
+@noThrow int tlsCopyInput(char* target, int maximum, const void* source, size_t length) {
+    if (source == null) { return 0; }
+    size_t count = length < (size_t)maximum ? length : (size_t)maximum;
+    if (count > (size_t)0) { memcpy(target, source, count); }
+    return (int)count;
+}

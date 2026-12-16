@@ -446,7 +446,7 @@ class NameValidator {
 		return false;
 	}
 
-	public bool namedTopLevel(Node declaration) { return declaration.kind == NK_CLASS_DECL || declaration.kind == NK_INTERFACE_DECL || declaration.kind == NK_FUNCTION_DECL || declaration.kind == NK_STRUCT_DECL || declaration.kind == NK_ENUM_DECL || declaration.kind == NK_RICH_ENUM_DECL || declaration.kind == NK_TYPEDEF_DECL || declaration.kind == NK_VAR_DECL_STMT; }
+	public bool namedTopLevel(Node declaration) { return declaration.kind == NK_CLASS_DECL || declaration.kind == NK_INTERFACE_DECL || declaration.kind == NK_FUNCTION_DECL || declaration.kind == NK_STRUCT_DECL || (declaration.kind == NK_ENUM_DECL && declaration.name != "") || declaration.kind == NK_RICH_ENUM_DECL || declaration.kind == NK_TYPEDEF_DECL || declaration.kind == NK_VAR_DECL_STMT; }
 
 	public string topLevelName(Node declaration) {
 		if (declaration.kind == NK_TYPEDEF_DECL) { return declaration.alias; }

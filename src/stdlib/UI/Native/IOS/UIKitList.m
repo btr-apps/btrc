@@ -13,6 +13,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+static void uikitReplacedRow(void* paths, int row) {
+	[(NSMutableArray*)paths addObject:[NSIndexPath indexPathForItem:row inSection:0]];
+}
+
+#include "UIKitListPolicy.generated.h"
+
 @class BtrcUIKitList;
 
 /* A cell, numbered from 1 for the list's life; it shows rows of one kind. */
@@ -33,18 +39,7 @@
 @public
 	/* The control around the list; nil once it is destroyed. */
 	BtrcUIKitControl* owner;
-	/* The rows, on the main thread: each one's kind, its height (not
-	 * positive to measure), and its measured height (0 until measured). */
-	NSInteger count;
-	NSInteger capacity;
-	int* kinds;
-	double* heights;
-	double* measured;
-	/* Staged rows, on the program's thread. */
-	NSInteger stagedCount;
-	NSInteger stagedCapacity;
-	int* stagedKinds;
-	double* stagedHeights;
+	struct UIKitListState model;
 	/* A cell's placement, on the program's thread. */
 	NSInteger placingCell;
 	double placingHeight;
@@ -52,8 +47,6 @@
 	NSMutableData* placingFrames;
 	NSMutableArray<UICollectionViewCellRegistration*>* registrations;
 	NSMutableArray<BtrcUIKitListCell*>* cells;
-	unsigned int generation;
-	BOOL layoutPending;
 }
 - (double)heightOfRow:(NSInteger)row;
 @end
@@ -75,25 +68,6 @@
 }
 @end
 
-static BOOL btrcUIKitListGrow(int** kinds, double** heights, double** measured, NSInteger* capacity, NSInteger needed) {
-	if (needed <= *capacity) { return YES; }
-	NSInteger grown = *capacity < 64 ? 64 : *capacity;
-	while (grown < needed) { grown *= 2; }
-	int* newKinds = realloc(*kinds, (size_t)grown * sizeof **kinds);
-	if (newKinds == NULL) { return NO; }
-	*kinds = newKinds;
-	double* newHeights = realloc(*heights, (size_t)grown * sizeof **heights);
-	if (newHeights == NULL) { return NO; }
-	*heights = newHeights;
-	if (measured != NULL) {
-		double* newMeasured = realloc(*measured, (size_t)grown * sizeof **measured);
-		if (newMeasured == NULL) { return NO; }
-		*measured = newMeasured;
-	}
-	*capacity = grown;
-	return YES;
-}
-
 @implementation BtrcUIKitList
 - (instancetype)initList {
 	UICollectionLayoutListConfiguration* configuration = [[[UICollectionLayoutListConfiguration alloc] initWithAppearance:UICollectionLayoutListAppearancePlain] autorelease];
@@ -101,6 +75,7 @@ static BOOL btrcUIKitListGrow(int** kinds, double** heights, double** measured, 
 	UICollectionViewCompositionalLayout* layout = [UICollectionViewCompositionalLayout layoutWithListConfiguration:configuration];
 	self = [super initWithFrame:CGRectZero collectionViewLayout:layout];
 	if (self == nil) { return nil; }
+	model.lastKind = -1;
 	registrations = [[NSMutableArray alloc] init];
 	cells = [[NSMutableArray alloc] init];
 	placing = [[NSMutableArray alloc] init];
@@ -118,18 +93,13 @@ static BOOL btrcUIKitListGrow(int** kinds, double** heights, double** measured, 
 	[registrations release];
 	[placing release];
 	[placingFrames release];
-	free(kinds);
-	free(heights);
-	free(measured);
-	free(stagedKinds);
-	free(stagedHeights);
+	releaseRows(&model.rows);
+	releaseRows(&model.staged);
 	[super dealloc];
 }
 
 - (double)heightOfRow:(NSInteger)row {
-	if (row < 0 || row >= count) { return 44.0; }
-	if (heights[row] > 0.0) { return heights[row]; }
-	return measured[row] > 0.0 ? measured[row] : 44.0;
+	return heightOfRow(&model.rows, row);
 }
 
 /* Tells the program about a cell, under the current generation. */
@@ -144,7 +114,7 @@ static BOOL btrcUIKitListGrow(int** kinds, double** heights, double** measured, 
 	event.data2 = (int)row;
 	event.x = (float)cell.bounds.size.width;
 	event.y = (float)cell.bounds.size.height;
-	event.clicks = generation;
+	event.clicks = model.generation;
 	btrcUIKitPush(&event, NULL);
 }
 
@@ -164,35 +134,33 @@ static BOOL btrcUIKitListGrow(int** kinds, double** heights, double** measured, 
 /* A registration for every kind of the rows; UIKit wants them made before
  * any cell is asked for. */
 - (void)registerKinds {
-	for (NSInteger row = 0; row < count; row++) {
-		while ((NSInteger)registrations.count <= kinds[row]) {
-			NSInteger kind = (NSInteger)registrations.count;
-			BtrcUIKitList* list = self;
-			UICollectionViewCellRegistration* registration = [UICollectionViewCellRegistration registrationWithCellClass:BtrcUIKitListCell.class configurationHandler:^(__kindof UICollectionViewCell* made, NSIndexPath* path, id item) {
-				(void)path;
-				(void)item;
-				BtrcUIKitListCell* cell = (BtrcUIKitListCell*)made;
-				if (cell->number != 0) { return; }
-				[list->cells addObject:cell];
-				cell->number = (NSInteger)list->cells.count;
-				cell->kind = kind;
-				cell->row = -1;
-				cell->list = list;
-				cell->slots = [[NSMutableArray alloc] init];
-			}];
-			[registrations addObject:registration];
-		}
+	while ((NSInteger)registrations.count <= model.lastKind) {
+		NSInteger kind = (NSInteger)registrations.count;
+		BtrcUIKitList* list = self;
+		UICollectionViewCellRegistration* registration = [UICollectionViewCellRegistration registrationWithCellClass:BtrcUIKitListCell.class configurationHandler:^(__kindof UICollectionViewCell* made, NSIndexPath* path, id item) {
+			(void)path;
+			(void)item;
+			BtrcUIKitListCell* cell = (BtrcUIKitListCell*)made;
+			if (cell->number != 0) { return; }
+			[list->cells addObject:cell];
+			cell->number = (NSInteger)list->cells.count;
+			cell->kind = kind;
+			cell->row = -1;
+			cell->list = list;
+			cell->slots = [[NSMutableArray alloc] init];
+		}];
+		[registrations addObject:registration];
 	}
 }
 
 - (NSInteger)collectionView:(UICollectionView*)view numberOfItemsInSection:(NSInteger)section {
 	(void)view;
 	(void)section;
-	return count;
+	return model.rows.count;
 }
 
 - (UICollectionViewCell*)collectionView:(UICollectionView*)view cellForItemAtIndexPath:(NSIndexPath*)path {
-	NSInteger kind = path.item < count ? kinds[path.item] : 0;
+	NSInteger kind = hasRow(&model.rows, path.item) ? model.rows.kinds[path.item] : 0;
 	if (kind >= (NSInteger)registrations.count) { kind = 0; }
 	return [view dequeueConfiguredReusableCellWithRegistration:registrations[(NSUInteger)kind] forIndexPath:path item:@(path.item)];
 }
@@ -224,9 +192,7 @@ static BOOL btrcUIKitListGrow(int** kinds, double** heights, double** measured, 
 			[self unbindCell:cell];
 			continue;
 		}
-		if (cell->row >= 0 && cell->row != path.item) { [self unbindCell:cell]; }
-		cell->row = path.item;
-		[self push:BTRC_SHIM_EVENT_LIST_BIND cell:cell row:path.item];
+		[self bindCell:cell row:path.item];
 	}
 }
 
@@ -239,32 +205,32 @@ static BOOL btrcUIKitListGrow(int** kinds, double** heights, double** measured, 
 }
 
 /* The row at the top and how far into it the top is; -1 at the very top. */
-- (NSInteger)anchorInto:(double*)into {
-	*into = 0.0;
+- (struct UIKitAnchor)anchor {
+	struct UIKitAnchor anchor = {.row = -1};
 	double top = self.contentOffset.y + self.adjustedContentInset.top;
-	if (top <= 0.0) { return -1; }
+	if (top <= 0.0) { return anchor; }
 	NSInteger row = [self firstShown];
-	if (row < 0) { return -1; }
+	if (row < 0) { return anchor; }
 	UICollectionViewLayoutAttributes* attributes = [self.collectionViewLayout layoutAttributesForItemAtIndexPath:[NSIndexPath indexPathForItem:row inSection:0]];
-	if (attributes == nil) { return -1; }
-	*into = self.contentOffset.y - attributes.frame.origin.y;
-	return row;
+	if (attributes == nil) { return anchor; }
+	anchor.row = (int)row;
+	anchor.into = self.contentOffset.y - attributes.frame.origin.y;
+	return anchor;
 }
 
-- (void)keepAnchor:(NSInteger)row into:(double)into {
-	if (row < 0 || row >= count) { return; }
+- (void)keepAnchor:(struct UIKitAnchor)anchor {
+	NSInteger row = anchor.row;
+	if (!hasRow(&model.rows, row)) { return; }
 	[self layoutIfNeeded];
 	UICollectionViewLayoutAttributes* attributes = [self.collectionViewLayout layoutAttributesForItemAtIndexPath:[NSIndexPath indexPathForItem:row inSection:0]];
 	if (attributes == nil) { return; }
-	double limit = self.contentSize.height + self.adjustedContentInset.bottom - self.bounds.size.height;
-	double offset = attributes.frame.origin.y + into;
-	if (offset > limit) { offset = limit; }
-	if (offset < -self.adjustedContentInset.top) { offset = -self.adjustedContentInset.top; }
+	UIEdgeInsets inset = self.adjustedContentInset;
+	double offset = anchoredOffset(&anchor, attributes.frame.origin.y, self.contentSize.height, self.bounds.size.height, inset.top, inset.bottom);
 	self.contentOffset = CGPointMake(self.contentOffset.x, offset);
 }
 
 - (void)invalidateHeights {
-	layoutPending = NO;
+	model.layoutPending = false;
 	if (owner == nil) { return; }
 	[self.collectionViewLayout invalidateLayout];
 }
@@ -302,34 +268,7 @@ BtrcShimControl* btrcShimListCreate(unsigned int id) {
 }
 
 void btrcShimListStage(BtrcShimControl* handle, int kind, double height) {
-	if (handle == NULL || kind < 0) { return; }
-	BtrcUIKitList* list = btrcUIKitList(handle);
-	if (!btrcUIKitListGrow(&list->stagedKinds, &list->stagedHeights, NULL, &list->stagedCapacity, list->stagedCount + 1)) { return; }
-	list->stagedKinds[list->stagedCount] = kind;
-	list->stagedHeights[list->stagedCount] = height;
-	list->stagedCount++;
-}
-
-/* Takes `count` staged rows into rows [index, index + count), opening a gap
- * first when `insert`. Main thread. */
-static BOOL btrcUIKitListTake(BtrcUIKitList* list, NSInteger index, NSInteger count, BOOL insert) {
-	if (list->stagedCount < count) { return NO; }
-	NSInteger total = insert ? list->count + count : list->count;
-	if (!btrcUIKitListGrow(&list->kinds, &list->heights, &list->measured, &list->capacity, total)) { return NO; }
-	if (insert && index < list->count) {
-		size_t moved = (size_t)(list->count - index);
-		memmove(list->kinds + index + count, list->kinds + index, moved * sizeof *list->kinds);
-		memmove(list->heights + index + count, list->heights + index, moved * sizeof *list->heights);
-		memmove(list->measured + index + count, list->measured + index, moved * sizeof *list->measured);
-	}
-	for (NSInteger at = 0; at < count; at++) {
-		list->kinds[index + at] = list->stagedKinds[at];
-		list->heights[index + at] = list->stagedHeights[at];
-		list->measured[index + at] = 0.0;
-	}
-	list->count = total;
-	[list registerKinds];
-	return YES;
+	if (handle != NULL) { stageRow(&btrcUIKitList(handle)->model.staged, kind, height); }
 }
 
 static NSArray<NSIndexPath*>* btrcUIKitListPaths(NSInteger first, NSInteger count) {
@@ -342,75 +281,50 @@ void btrcShimListReload(BtrcShimControl* handle, int count) {
 	if (handle == NULL || count < 0) { return; }
 	BtrcUIKitList* list = btrcUIKitList(handle);
 	btrcUIKitOnMain(^{
-		list->count = 0;
-		if (!btrcUIKitListTake(list, 0, count, YES)) { list->count = 0; }
-		list->generation++;
+		reloadRows(&list->model, count);
+		[list registerKinds];
 		[list reloadData];
 		[list announce];
 	});
-	list->stagedCount = 0;
+	list->model.staged.count = 0;
 }
 
 void btrcShimListReloadRows(BtrcShimControl* handle, int first, int count) {
 	if (handle == NULL) { return; }
 	BtrcUIKitList* list = btrcUIKitList(handle);
 	btrcUIKitOnMain(^{
-		if (first < 0 || count <= 0 || first + count > list->count) { return; }
 		NSMutableArray<NSIndexPath*>* replaced = [NSMutableArray array];
-		for (NSInteger at = 0; at < count && at < list->stagedCount; at++) {
-			NSInteger row = first + at;
-			if (list->kinds[row] != list->stagedKinds[at]) { [replaced addObject:[NSIndexPath indexPathForItem:row inSection:0]]; }
-		}
-		if (!btrcUIKitListTake(list, first, count, NO)) { return; }
-		list->generation++;
+		if (!takeRows(&list->model, first, count, false, replaced)) { return; }
+		[list registerKinds];
 		if (replaced.count > 0) { [list reloadItemsAtIndexPaths:replaced]; }
 		[list.collectionViewLayout invalidateLayout];
 		[list announce];
 	});
-	list->stagedCount = 0;
+	list->model.staged.count = 0;
 }
 
 void btrcShimListInsert(BtrcShimControl* handle, int index, int count) {
 	if (handle == NULL) { return; }
 	BtrcUIKitList* list = btrcUIKitList(handle);
 	btrcUIKitOnMain(^{
-		if (index < 0 || index > list->count || count <= 0) { return; }
-		double into = 0.0;
-		NSInteger anchor = [list anchorInto:&into];
-		if (!btrcUIKitListTake(list, index, count, YES)) { return; }
-		list->generation++;
+		struct UIKitAnchor anchor = [list anchor];
+		if (!insertRows(&list->model, index, count, &anchor)) { return; }
+		[list registerKinds];
 		[list performBatchUpdates:^{ [list insertItemsAtIndexPaths:btrcUIKitListPaths(index, count)]; } completion:nil];
-		if (anchor >= 0) { [list keepAnchor:anchor >= index ? anchor + count : anchor into:into]; }
+		[list keepAnchor:anchor];
 		[list announce];
 	});
-	list->stagedCount = 0;
+	list->model.staged.count = 0;
 }
 
 void btrcShimListRemove(BtrcShimControl* handle, int index, int count) {
 	if (handle == NULL) { return; }
 	BtrcUIKitList* list = btrcUIKitList(handle);
 	btrcUIKitOnMain(^{
-		if (index < 0 || count <= 0 || index + count > list->count) { return; }
-		double into = 0.0;
-		NSInteger anchor = [list anchorInto:&into];
-		size_t moved = (size_t)(list->count - index - count);
-		memmove(list->kinds + index, list->kinds + index + count, moved * sizeof *list->kinds);
-		memmove(list->heights + index, list->heights + index + count, moved * sizeof *list->heights);
-		memmove(list->measured + index, list->measured + index + count, moved * sizeof *list->measured);
-		list->count -= count;
-		list->generation++;
+		struct UIKitAnchor anchor = [list anchor];
+		if (!removeRows(&list->model, index, count, &anchor)) { return; }
 		[list performBatchUpdates:^{ [list deleteItemsAtIndexPaths:btrcUIKitListPaths(index, count)]; } completion:nil];
-		if (anchor >= 0) {
-			NSInteger kept = anchor;
-			if (anchor >= index + count) {
-				kept = anchor - count;
-			} else if (anchor >= index) {
-				kept = index;
-				into = 0.0;
-			}
-			if (kept >= list->count) { kept = list->count - 1; }
-			[list keepAnchor:kept into:into];
-		}
+		[list keepAnchor:anchor];
 		[list announce];
 	});
 }
@@ -419,34 +333,10 @@ void btrcShimListMove(BtrcShimControl* handle, int from, int to) {
 	if (handle == NULL) { return; }
 	BtrcUIKitList* list = btrcUIKitList(handle);
 	btrcUIKitOnMain(^{
-		if (from < 0 || from >= list->count || to < 0 || to >= list->count || from == to) { return; }
-		double into = 0.0;
-		NSInteger anchor = [list anchorInto:&into];
-		int kind = list->kinds[from];
-		double height = list->heights[from];
-		double measured = list->measured[from];
-		NSInteger step = from < to ? 1 : -1;
-		for (NSInteger row = from; row != to; row += step) {
-			list->kinds[row] = list->kinds[row + step];
-			list->heights[row] = list->heights[row + step];
-			list->measured[row] = list->measured[row + step];
-		}
-		list->kinds[to] = kind;
-		list->heights[to] = height;
-		list->measured[to] = measured;
-		list->generation++;
+		struct UIKitAnchor anchor = [list anchor];
+		if (!moveRow(&list->model, from, to, &anchor)) { return; }
 		[list performBatchUpdates:^{ [list moveItemAtIndexPath:[NSIndexPath indexPathForItem:from inSection:0] toIndexPath:[NSIndexPath indexPathForItem:to inSection:0]]; } completion:nil];
-		if (anchor >= 0) {
-			NSInteger kept = anchor;
-			if (anchor == from) {
-				kept = to;
-			} else if (from < to && anchor > from && anchor <= to) {
-				kept = anchor - 1;
-			} else if (from > to && anchor >= to && anchor < from) {
-				kept = anchor + 1;
-			}
-			[list keepAnchor:kept into:into];
-		}
+		[list keepAnchor:anchor];
 		[list announce];
 	});
 }
@@ -455,7 +345,7 @@ void btrcShimListScrollToRow(BtrcShimControl* handle, int row, int alignment) {
 	if (handle == NULL) { return; }
 	BtrcUIKitList* list = btrcUIKitList(handle);
 	btrcUIKitOnMain(^{
-		if (row < 0 || row >= list->count) { return; }
+		if (!hasRow(&list->model.rows, row)) { return; }
 		NSIndexPath* path = [NSIndexPath indexPathForItem:row inSection:0];
 		UICollectionViewScrollPosition position = UICollectionViewScrollPositionTop;
 		if (alignment == BTRC_SHIM_LIST_CENTER) {
@@ -553,13 +443,8 @@ void btrcShimListEndPlacement(BtrcShimControl* handle, int number) {
 		}
 		[cell->slots setArray:now];
 		[CATransaction commit];
-		NSInteger row = cell->row;
-		if (row >= 0 && row < list->count && list->heights[row] <= 0.0 && list->measured[row] != height) {
-			list->measured[row] = height;
-			if (!list->layoutPending) {
-				list->layoutPending = YES;
-				[list performSelector:@selector(invalidateHeights) withObject:nil afterDelay:0.0];
-			}
+		if (measureRow(&list->model, cell->row, height)) {
+			[list performSelector:@selector(invalidateHeights) withObject:nil afterDelay:0.0];
 		}
 	});
 }

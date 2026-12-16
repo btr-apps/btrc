@@ -1,0 +1,171 @@
+//! A fixed-record endpoint. RecordRing.h supplies the standalone atomic
+//! ring also available to foreign processes. The endpoint owns its
+//! scratch record and the local ends of its doorbell.
+
+@noThrow int btrcRecordRingFormat(void* base, uint32_t recordBytes, uint32_t capacity, uint32_t mode);
+@noThrow int btrcRecordRingView(void* base, size_t bytes, void* view);
+@noThrow void btrcRecordRingDetach(void* view);
+@noThrow uint64_t btrcRecordRingPending(void* view);
+@noThrow int btrcRecordRingTryWrite(void* view, const void* record);
+@noThrow void btrcRecordRingRingDoorbell(long long doorbell);
+@noThrow int btrcRecordRingPark(void* view);
+@noThrow void btrcRecordRingUnpark(void* view);
+@noThrow int btrcShmPlatformDoorbellOpen(int* consumer, int* producer, int* systemError);
+@noThrow int btrcShmPlatformDoorbellAdopt(int end, int* systemError);
+@noThrow void btrcShmPlatformDoorbellClose(int end);
+@noThrow int btrcShmPlatformDoorbellWait(int end, int milliseconds);
+@noThrow void btrcShmPlatformDoorbellDrain(int end);
+@noThrow uint64_t btrcShmPlatformNowMilliseconds();
+@noThrow int shmAttachRole(void* view, int consumer, int doorbell);
+@noThrow int shmRecordAbsent(void* base, size_t bytes);
+@noThrow uint32_t shmRecordBytes(void* view);
+@noThrow int shmReadRecord(void* view, char* record);
+@noThrow int shmSlotKind(void* view, int index);
+@noThrow int shmClaimWake(void* view);
+@noThrow void* calloc(size_t count, size_t width);
+@noThrow void free(void* address);
+@noThrow void* memcpy(void* destination, const void* source, size_t bytes);
+@noThrow void* memset(void* destination, int value, size_t bytes);
+
+enum {
+	RECORD_ABSENT = 4, RECORD_SYSTEM = 6, RECORD_FORMAT = 7, RECORD_TAKEN = 8, RECORD_MEMORY = 9,
+	RECORD_TIMEOUT = 1, RECORD_CLOSED = 2, RECORD_GONE = 3, RECORD_NO_WAIT = -2,
+	RECORD_TOO_LARGE = -5, RECORD_WRONG_ROLE = -6,
+	RECORD_SINGLE = 1, RECORD_MULTI = 2, RECORD_WAKE = 2,
+	RECORD_FREE = 0, RECORD_ALIVE = 1, RECORD_ATTACHING = 4,
+	RECORD_SLOT_COUNT = 64, RECORD_WAIT_SLICE = 100
+};
+
+struct ShmRecordEndpoint {
+	void* view;
+	int consumer;
+	int consumerBell;
+	int producerBell;
+	char* scratch;
+};
+
+@noThrow
+void recordDispose(struct ShmRecordEndpoint* endpoint) {
+	btrcShmPlatformDoorbellClose(endpoint->consumerBell);
+	btrcShmPlatformDoorbellClose(endpoint->producerBell);
+	free(endpoint->scratch);
+}
+
+@noThrow
+int recordBind(struct ShmRecordEndpoint* endpoint, void* base, size_t bytes, uint32_t recordBytes,
+	uint32_t capacity, int multiProducer, int doorbell, int* systemError) {
+	if (recordBytes != 0U) {
+		uint32_t mode = multiProducer != 0 ? RECORD_MULTI : RECORD_SINGLE;
+		if (btrcRecordRingFormat(base, recordBytes, capacity, mode) == 0) { return RECORD_FORMAT; }
+		endpoint->consumer = 1;
+	}
+	if (btrcRecordRingView(base, bytes, endpoint->view) == 0) {
+		return shmRecordAbsent(base, bytes) ? RECORD_ABSENT : RECORD_FORMAT;
+	}
+	if (endpoint->consumer == 0) {
+		endpoint->scratch = (char*)calloc((size_t)1, (size_t)shmRecordBytes(endpoint->view));
+		if (endpoint->scratch == null) { return RECORD_MEMORY; }
+		if (doorbell != -1) {
+			endpoint->producerBell = btrcShmPlatformDoorbellAdopt(doorbell, systemError);
+			if (endpoint->producerBell == -1) { return RECORD_SYSTEM; }
+		}
+	}
+	if (shmAttachRole(endpoint->view, endpoint->consumer, endpoint->producerBell) == 0) { return RECORD_TAKEN; }
+	if (endpoint->consumer != 0 && doorbell != 0) {
+		int error = btrcShmPlatformDoorbellOpen(&endpoint->consumerBell, &endpoint->producerBell, systemError);
+		if (error != 0) { btrcRecordRingDetach(endpoint->view); }
+		return error;
+	}
+	return 0;
+}
+
+@noThrow
+void recordDetach(struct ShmRecordEndpoint* endpoint) {
+	btrcRecordRingDetach(endpoint->view);
+	if (endpoint->consumer == 0 && shmClaimWake(endpoint->view) != 0) {
+		btrcRecordRingRingDoorbell((long long)endpoint->producerBell);
+	}
+}
+
+@noThrow
+int recordPending(void* view, uint64_t capacity) {
+	uint64_t pending = btrcRecordRingPending(view);
+	return pending > capacity ? (int)capacity : (int)pending;
+}
+
+// The native probe marks a dead process gone. An attaching owner can
+// replace that slot between the probe and the state load.
+@noThrow
+int recordPeer(struct ShmRecordEndpoint* endpoint) {
+	int first = endpoint->consumer ? 0 : -1;
+	int limit = endpoint->consumer ? RECORD_SLOT_COUNT : 0;
+	int state = RECORD_FREE;
+	for (int i = first; i < limit; i++) {
+		int kind = shmSlotKind(endpoint->view, i);
+		if (kind == RECORD_ALIVE || kind == RECORD_ATTACHING) { return RECORD_ALIVE; }
+		if (kind == RECORD_CLOSED && state == RECORD_FREE) { state = RECORD_CLOSED; }
+		if (kind != RECORD_FREE && kind != RECORD_CLOSED) { state = RECORD_GONE; }
+	}
+	return state;
+}
+
+@noThrow
+int recordWrite(struct ShmRecordEndpoint* endpoint, const char* record, int length) {
+	if (endpoint->consumer) { return RECORD_WRONG_ROLE; }
+	uint32_t bytes = shmRecordBytes(endpoint->view);
+	if (length < 0 || (uint32_t)length > bytes) { return RECORD_TOO_LARGE; }
+	const char* whole = record;
+	if ((uint32_t)length < bytes) {
+		if (length != 0) { memcpy(endpoint->scratch, record, (size_t)length); }
+		memset(endpoint->scratch + length, 0, (size_t)(bytes - (uint32_t)length));
+		whole = endpoint->scratch;
+	}
+	int written = btrcRecordRingTryWrite(endpoint->view, whole);
+	if (written == RECORD_WAKE) { btrcRecordRingRingDoorbell((long long)endpoint->producerBell); }
+	return written > 0 ? 1 : written;
+}
+
+@noThrow
+int recordTryRead(struct ShmRecordEndpoint* endpoint, char* record) {
+	return endpoint->consumer ? shmReadRecord(endpoint->view, record) : RECORD_WRONG_ROLE;
+}
+
+@noThrow
+int recordPrepareWait(struct ShmRecordEndpoint* endpoint) {
+	if (endpoint->consumer == 0 || endpoint->consumerBell == -1) { return 0; }
+	return btrcRecordRingPark(endpoint->view);
+}
+
+@noThrow
+void recordAcknowledge(struct ShmRecordEndpoint* endpoint) {
+	if (endpoint->consumer == 0 || endpoint->consumerBell == -1) { return; }
+	btrcShmPlatformDoorbellDrain(endpoint->consumerBell);
+	btrcRecordRingUnpark(endpoint->view);
+}
+
+@noThrow
+int recordRead(struct ShmRecordEndpoint* endpoint, char* record, int timeoutMilliseconds) {
+	if (endpoint->consumer == 0) { return RECORD_WRONG_ROLE; }
+	uint64_t deadline = 0;
+	if (timeoutMilliseconds > 0) { deadline = btrcShmPlatformNowMilliseconds() + (uint64_t)timeoutMilliseconds; }
+	while (true) {
+		if (shmReadRecord(endpoint->view, record) == 1) { return 0; }
+		int peer = recordPeer(endpoint);
+		if (peer == RECORD_CLOSED || peer == RECORD_GONE) {
+			// Drain the final commit that raced the peer check.
+			return shmReadRecord(endpoint->view, record) == 1 ? 0 : peer;
+		}
+		if (timeoutMilliseconds == 0) { return RECORD_TIMEOUT; }
+		if (endpoint->consumerBell == -1) { return RECORD_NO_WAIT; }
+		int slice = RECORD_WAIT_SLICE;
+		if (timeoutMilliseconds > 0) {
+			uint64_t now = btrcShmPlatformNowMilliseconds();
+			if (now >= deadline) { return RECORD_TIMEOUT; }
+			if (deadline - now < (uint64_t)slice) { slice = (int)(deadline - now); }
+		}
+		if (btrcRecordRingPark(endpoint->view) != 0 && btrcShmPlatformDoorbellWait(endpoint->consumerBell, slice) != 0) {
+			btrcShmPlatformDoorbellDrain(endpoint->consumerBell);
+		}
+		btrcRecordRingUnpark(endpoint->view);
+	}
+}

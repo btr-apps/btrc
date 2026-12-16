@@ -187,21 +187,20 @@ class CallValidator {
 		if (method == "tryGet") {
 			expected.push(SemanticTypeSystem.primitive("size_t"));
 			expected.push(TypeShape.withOuterPointer(outputElement));
+		} else if (method == "getOr") {
+			expected.push(SemanticTypeSystem.primitive("size_t"));
+			expected.push(SemanticTypeSystem.spanValueType(element, self.state.analyzed.typedefTable));
 		} else if (method == "trySet") {
 			expected.push(SemanticTypeSystem.primitive("size_t"));
 			expected.push(element);
-		} else if (method == "slice") {
+		} else if (SemanticTypeSystem.isSpanSlice(method)) {
 			expected.push(SemanticTypeSystem.primitive("size_t"));
-			expected.push(SemanticTypeSystem.primitive("size_t"));
-		} else if (method == "sliceFrom") {
-			expected.push(SemanticTypeSystem.primitive("size_t"));
-		} else if (method == "trySlice") {
-			expected.push(SemanticTypeSystem.primitive("size_t"));
-			expected.push(SemanticTypeSystem.primitive("size_t"));
-			expected.push(TypeShape.withOuterPointer(SemanticTypeSystem.primitive("bool")));
-		} else if (method == "trySliceFrom") {
-			expected.push(SemanticTypeSystem.primitive("size_t"));
-			expected.push(TypeShape.withOuterPointer(SemanticTypeSystem.primitive("bool")));
+			if (SemanticTypeSystem.spanSliceHasCount(method)) {
+				expected.push(SemanticTypeSystem.primitive("size_t"));
+			}
+			if (SemanticTypeSystem.spanSliceHasStatus(method)) {
+				expected.push(TypeShape.withOuterPointer(SemanticTypeSystem.primitive("bool")));
+			}
 		} else if (method == "copyFrom" || method == "compare" || method == "equals") {
 			expected.push(constSpan);
 		} else if (method == "fill") {
@@ -246,6 +245,7 @@ class CallValidator {
 	}
 
 	private void validateMethodAccess(string className, Node method, Node site) {
+		self.state.useCallable(method, site.callee != null ? site.callee : site, true);
 		if (method.access != "private" && !method.isPrivateStatic) { return; }
 		if (!self.types.canAccessPrivate(className)) {
 			TypeValidator.fail("Cannot access private method '" + method.name + "' of class '" + className + "'", site);
@@ -313,9 +313,19 @@ class CallValidator {
 				Node? inferred = self.types.inferType(argument, vars);
 				argumentTypes.push(inferred == null ? SemanticTypeSystem.primitive("unknown") : inferred);
 			}
-			string signature = self.gpuValues.cpuMismatch(name, argumentTypes, call.args());
+			bool integerOffset = false;
+			if (GpuValueSemantics.cpuSpanAccess(name, argumentTypes.length)) {
+				Node? offset = self.gpuValues.plain(argumentTypes.get(1));
+				integerOffset = offset != null && offset.arrayPointerDepth == 0 && offset.base != "bool" &&
+					(NumericSemantics.isIntegralBase(offset.base) || NumericSemantics.isStandardTypedef(offset.base));
+			}
+			string signature = self.gpuValues.cpuMismatch(name, argumentTypes, call.args(), integerOffset);
 			if (signature != "") {
 				TypeValidator.fail("'" + name + "()' expects " + signature, call);
+			}
+			if (((name == "loadFloat4" || name == "loadFloat8") && argumentTypes.length == 1) ||
+				((name == "storeFloat4" || name == "storeFloat8") && argumentTypes.length == 2)) {
+				self.state.requireUnsafe(call);
 			}
 			self.state.analyzed.recordGpuValueCall(call);
 			return;
@@ -392,6 +402,7 @@ class CallValidator {
 		self.validateSourceMacroCall(call,  vars);
 		if (self.ownership.rawLifetimeCall(call, vars)) {
 			self.ownership.validateRawLifetimeCall(call,  vars);
+			self.state.requireUnsafe(call);
 		}
 		int threadArgumentIndex = 0;
 		while (threadArgumentIndex < call.args().length) {
@@ -408,7 +419,11 @@ class CallValidator {
 		if (callee.kind == NK_IDENTIFIER) {
 			string name = callee.name;
 			if (!vars.has(name) && name == GpuCallTypes.ARGUMENTS && !self.state.analyzed.funcTable.has(name)) { TypeValidator.fail(GpuTypedCalls.CONSTRUCTION, call); }
-			if (!vars.has(name) && self.state.analyzed.funcTable.has(name)) { self.rejectGpuEntryCall(self.state.analyzed.funcTable.get(name), name, call); }
+			if (!vars.has(name) && self.state.analyzed.funcTable.has(name)) {
+				Node target = self.state.analyzed.funcTable.get(name);
+				self.state.useCallable(target, callee, true);
+				self.rejectGpuEntryCall(target, name, call);
+			}
 			string gpuForm = self.types.gpuCallForm(call, vars);
 			if (!gpuForm.isEmpty()) {
 				self.validateGpuValueCall(call, gpuForm, vars);
@@ -474,6 +489,7 @@ class CallValidator {
 					TypeValidator.fail("Span() backing must be a fixed array, a raw pointer, or an Array<T>", call);
 				}
 				Node concreteBacking = backing;
+				if (!concreteBacking.isArray && concreteBacking.pointerDepth > 0) { self.state.requireUnsafe(call); }
 				if (call.args().length == 1 && !concreteBacking.isArray) {
 					TypeValidator.fail("Span(pointer) requires an explicit element count", call);
 				}
@@ -861,6 +877,10 @@ class CallValidator {
 			Node argument = call.args().get(index);
 			self.storage.validateReferenceQualifiers(expected, argument, "Argument " + Strings.fromInt(index + 1) + " to hosted function '" + name + "()'", vars);
 			Node? actual = self.types.inferType(argument,  vars);
+			if (SemanticTypeSystem.rawPointerValue(expected, self.state.analyzed) && !(expected.base == "char" && expected.pointerDepth == 1 &&
+				expected.isConst && SemanticTypeSystem.isString(actual))) {
+				self.state.requireUnsafe(call);
+			}
 			if (actual != null && !self.hostedArgumentTypeDeferred(expected, actual) && !self.cCallbackAcceptsNull(expected, actual) && (!self.types.assignmentCompatible(expected, actual) || !self.types.argumentConstLayersMatch(expected, argument, vars))) {
 				TypeValidator.fail("Argument " + Strings.fromInt(index + 1) + " to hosted function '" + name + "()' expects '" + self.types.formatType(expected) + "' but got '" + self.types.formatType(actual) + "'" + self.types.functionObjectPointerHint(expected, actual), argument);
 			}
@@ -1041,6 +1061,7 @@ class CallValidator {
 			string argumentLabel = (positionalNames ? ("Argument " + parameter.name) : (parameter.name.isEmpty() ? ("Argument " + Strings.fromInt(parameterIndex + 1)) : ("Argument '" + parameter.name + "'"))) + " to '" + label + "()'";
 			Node argument = call.args().get(argumentIndex);
 			Node? aggregate = self.types.resolveAliases(expected);
+			self.state.checkPointerValue(aggregate, argument);
 			bool acceptedAggregate = false;
 			if (aggregate != null && !aggregate.isArray) {
 				bool vectorParam = aggregate.pointerDepth <= 1 && aggregate.base == "Vector" && aggregate.genericArgs().length == 1;

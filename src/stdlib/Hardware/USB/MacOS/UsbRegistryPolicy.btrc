@@ -1,0 +1,72 @@
+//! IOKit identity stays in exact registry-entry units. Device order is
+//! independent of the order in which matching services are returned.
+@noThrow char* malloc(size_t bytes);
+@noThrow unsigned int macMatches(int vendor, int product);
+@noThrow unsigned int macChildren(void* device);
+@noThrow unsigned int macNext(unsigned int iterator);
+@noThrow void macRelease(unsigned int service);
+@noThrow unsigned long long macEntry(unsigned int service);
+@noThrow unsigned int macMatch(unsigned long long entry);
+@noThrow void* macDevice(unsigned int service);
+@noThrow int macNumber(unsigned int service);
+@noThrow void* macInterface(unsigned int service);
+
+@noThrow
+char* macUsbFind(int vendor, int product) {
+	if (vendor < 0 || vendor > 65535 || product < 0 || product > 65535) { return null; }
+	unsigned int iterator = macMatches(vendor, product);
+	if (iterator == 0U) { return null; }
+	unsigned long long first = 18446744073709551615ULL;
+	unsigned int service = macNext(iterator);
+	while (service != 0U) {
+		unsigned long long entry = macEntry(service);
+		if (entry < first) { first = entry; }
+		macRelease(service);
+		service = macNext(iterator);
+	}
+	macRelease(iterator);
+	if (first == 18446744073709551615ULL) { return null; }
+	char* path = malloc((size_t)17);
+	if (path == null) { return null; }
+	path[16] = 0;
+	for (int i = 15; i >= 0; i--) {
+		int digit = (int)(first & 15ULL);
+		path[i] = (char)(digit < 10 ? digit + 48 : digit + 87);
+		first = first >> 4ULL;
+	}
+	return path;
+}
+
+@noThrow
+void* macUsbOpen(const char* path) {
+	if (path == null) { return null; }
+	unsigned long long entry = 0ULL;
+	for (int i = 0; i < 16; i++) {
+		int code = (int)path[i];
+		if (code >= 48 && code <= 57) { code -= 48; }
+		else if (code >= 97 && code <= 102) { code -= 87; }
+		else { return null; }
+		entry = (entry << 4ULL) | (unsigned long long)code;
+	}
+	if (path[16] != 0) { return null; }
+	unsigned int service = macMatch(entry);
+	if (service == 0U) { return null; }
+	void* device = macDevice(service);
+	macRelease(service);
+	return device;
+}
+
+@noThrow
+void* usbGetInterface(void* device, int number) {
+	unsigned int iterator = macChildren(device);
+	if (iterator == 0U) { return null; }
+	void* claim = null;
+	while (claim == null) {
+		unsigned int service = macNext(iterator);
+		if (service == 0U) { break; }
+		if (macNumber(service) == number) { claim = macInterface(service); }
+		macRelease(service);
+	}
+	macRelease(iterator);
+	return claim;
+}

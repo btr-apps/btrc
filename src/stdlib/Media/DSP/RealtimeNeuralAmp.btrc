@@ -136,7 +136,7 @@ class RealtimeNeuralAmp {
 	/// original stereo plugin, channels beyond the first pair continue the
 	/// right path. Use separate voices for independent pairs.
 	@realtime
-	class bool processInto(struct RealtimeNeuralAmpState* state, Span<float> input, int inputChannels, Span<float> output, int outputChannels, int frames) {
+	class bool processInto(struct RealtimeNeuralAmpState* state, Span<const float> input, int inputChannels, Span<float> output, int outputChannels, int frames) {
 		if (state == null || !RealtimeEffectMath.fitsBlock(input, inputChannels, frames) || !RealtimeEffectMath.fitsBlock(output, outputChannels, frames)) { return false; }
 		int width = inputChannels < outputChannels ? inputChannels : outputChannels;
 		struct RealtimeNeuralAmpParams* p = &state->target;
@@ -150,8 +150,7 @@ class RealtimeNeuralAmp {
 			size_t source = (size_t)i * (size_t)inputChannels;
 			size_t dest = (size_t)i * (size_t)outputChannels;
 			for (int c = 0; c < width; c++) {
-				float x = 0.0f;
-				input.tryGet(source + (size_t)c, &x);
+				float x = input.getOr(source + (size_t)c, 0.0f);
 				output.trySet(dest + (size_t)c, RealtimeNeuralAmp.channel(state, c == 0 ? 0 : 1, x));
 			}
 		}

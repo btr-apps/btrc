@@ -1,0 +1,851 @@
+//! Android activity, input and window policy. JNI owns its Java arrays.
+//! The host borrows their contents only for the duration of a call.
+
+@noThrow void* malloc(size_t bytes);
+@noThrow void* calloc(size_t count, size_t width);
+@noThrow void* realloc(void* ptr, size_t bytes);
+@noThrow void free(void* ptr);
+@noThrow char* strdup(const char* text);
+@noThrow char* androidReadPath(void* env, void* method, int id, int index);
+
+@noThrow int strcmp(const char* left, const char* right);
+@noThrow int setenv(const char* name, const char* value, int overwrite);
+@noThrow char* androidReadArgument(void* env, void* arguments, int index);
+@noThrow int androidRunMain(int argc, char** argv);
+@noThrow unsigned long long androidWallTime();
+@noThrow bool androidWaitUntil(unsigned long long deadline);
+@noThrow bool btrcAndroidPublish(const struct BtrcShimEvent* events, unsigned int count, const char* text, bool touch);
+@noThrow bool btrcAndroidPush(const struct BtrcShimEvent* event, const char* text);
+@noThrow void btrcAndroidFail(const char* message);
+@noThrow void btrcAndroidFlushPlacement(struct BtrcShimWindow* window);
+@noThrow int androidCreateControl(int kind, unsigned int id, const char* text, const char* more, bool flag);
+@noThrow void androidDestroyControl(struct BtrcShimControl* control);
+@noThrow bool androidSendSymbol(struct BtrcShimControl* control);
+@noThrow bool androidSendItems(struct BtrcShimControl* control);
+@noThrow struct BtrcShimWindow** androidWindows();
+@noThrow void androidReadPixelSize(struct BtrcShimWindow* window, int* size);
+@noThrow bool btrcShimWindowDrawControls(struct BtrcShimWindow* window, unsigned char* pixels, int width, int height);
+@noThrow double btrcAndroidDensity();
+
+enum { ANDROID_MAX_CONTACTS = 32 };
+
+@noThrow
+const char* androidLabel(const char* label, const char* fallback) {
+	if (label == null || label[0] == 0) { return fallback; }
+	return label;
+}
+
+@noThrow
+unsigned long long androidFrameCounter(long long value) {
+	return value > 0 ? (unsigned long long)value : 0ULL;
+}
+
+@noThrow
+void androidDisplayFrame(int window, long long timestamp, long long target, int refresh, double scale, long long sequence) {
+	struct BtrcShimEvent event = {};
+	event.type = BTRC_SHIM_EVENT_DISPLAY_FRAME;
+	event.window = (unsigned int)window;
+	event.frameTimestampNs = androidFrameCounter(timestamp);
+	event.frameTargetTimestampNs = androidFrameCounter(target);
+	event.frameRefreshRateMillihertz = refresh;
+	event.frameDisplayScale = scale;
+	event.frameSequence = androidFrameCounter(sequence);
+	btrcAndroidPush(&event, null);
+}
+
+@noThrow
+bool btrcShimPushWake() {
+	struct BtrcShimEvent event = {};
+	event.type = BTRC_SHIM_EVENT_USER;
+	return btrcAndroidPush(&event, null);
+}
+
+@noThrow
+void androidInput(int type, int window, int control, float x, float y, float wheelX, float wheelY,
+		int button, int clicks, int scancode, int key, int modifiers, int data1, int data2, int down, double value, const char* text) {
+	struct BtrcShimEvent event = {};
+	event.type = (unsigned int)type;
+	event.window = (unsigned int)window;
+	event.control = (unsigned int)control;
+	event.x = x;
+	event.y = y;
+	event.wheelX = wheelX;
+	event.wheelY = wheelY;
+	event.button = (unsigned int)button;
+	event.clicks = (unsigned int)clicks;
+	event.scancode = (unsigned int)scancode;
+	event.key = (unsigned int)key;
+	event.modifiers = (unsigned int)modifiers;
+	event.data1 = data1;
+	event.data2 = data2;
+	event.down = down;
+	event.value = value;
+	if (type == BTRC_SHIM_EVENT_KEY_DOWN || type == BTRC_SHIM_EVENT_KEY_UP) {
+		if (data1 > 0) {
+			event.physicalCode = (unsigned int)data1;
+			event.physicalSet = BTRC_SHIM_PHYSICAL_EVDEV;
+		}
+		event.repeat = down != 0 && data2 > 0 ? 1 : 0;
+	} else if (type >= BTRC_SHIM_EVENT_MOUSE_MOTION && type <= BTRC_SHIM_EVENT_MOUSE_BUTTON_UP) {
+		event.pointerDirectTouch = data2 != 0 ? 1U : 0U;
+	}
+	btrcAndroidPush(&event, text);
+}
+
+@noThrow
+int androidContactCount(int fields, int coordinates, float width, float height) {
+	if (fields <= 0 || fields > ANDROID_MAX_CONTACTS * 3 || !(width > 0.0) || !(height > 0.0)) { return 0; }
+	int count = fields / 3;
+	return fields == count * 3 && coordinates == count * 2 ? count : 0;
+}
+
+@noThrow
+void androidTouchFrame(int window, const int* ids, const float* positions, int count, float width, float height,
+		int modifiers, double timestamp, bool indirect) {
+	struct BtrcShimEvent events[ANDROID_MAX_CONTACTS];
+	for (int i = 0; i < count; i++) {
+		struct BtrcShimEvent event = {};
+		unsigned long long high = (unsigned long long)(unsigned int)ids[3 * i];
+		event.type = BTRC_SHIM_EVENT_TOUCH;
+		event.window = (unsigned int)window;
+		event.modifiers = (unsigned int)modifiers;
+		event.touchId = (long long)((high << 32) | (unsigned long long)(unsigned int)ids[3 * i + 1]);
+		event.touchKind = indirect ? BTRC_SHIM_TOUCH_INDIRECT : BTRC_SHIM_TOUCH_DIRECT;
+		event.touchPhase = (unsigned int)ids[3 * i + 2];
+		event.x = positions[i * 2];
+		event.y = positions[i * 2 + 1];
+		event.touchX = event.x / width;
+		event.touchY = event.y / height;
+		event.touchWidth = width;
+		event.touchHeight = height;
+		event.touchTime = timestamp;
+		event.touchRemaining = (unsigned int)(count - i - 1);
+		events[i] = event;
+	}
+	btrcAndroidPublish(events, (unsigned int)count, null, true);
+}
+
+@noThrow int androidPixelBytes(int width, int height);
+
+@noThrow
+int androidCursorBytes(int width, int height, double scale) {
+	if (width > 256 || height > 256 || !(scale > 0.0)) { return 0; }
+	return androidPixelBytes(width, height);
+}
+
+@noThrow
+int androidReadDimension(const unsigned char* bytes) {
+	return (int)(((unsigned int)bytes[0] << 24) | ((unsigned int)bytes[1] << 16) |
+		((unsigned int)bytes[2] << 8) | (unsigned int)bytes[3]);
+}
+
+// Shim.rasterizeText returns two big-endian integers and one coverage byte per pixel.
+@noThrow
+unsigned char* androidTextMask(const unsigned char* raw, int length, int* width, int* height) {
+	if (length < 8) { return null; }
+	int w = androidReadDimension(raw);
+	int h = androidReadDimension(raw + 4);
+	int bytes = androidPixelBytes(w, h);
+	if (bytes == 0 || bytes / 4 > length - 8) { return null; }
+	unsigned char* pixels = (unsigned char*)malloc((size_t)bytes);
+	if (pixels == null) { return null; }
+	for (int i = 0; i < bytes; i += 4) {
+		pixels[i] = 255;
+		pixels[i + 1] = 255;
+		pixels[i + 2] = 255;
+		pixels[i + 3] = raw[8 + i / 4];
+	}
+	*width = w;
+	*height = h;
+	return pixels;
+}
+
+@noThrow
+unsigned char* androidBlackFrame(int width, int height) {
+	int bytes = androidPixelBytes(width, height);
+	if (bytes == 0) { return null; }
+	unsigned char* pixels = (unsigned char*)calloc((size_t)1, (size_t)bytes);
+	if (pixels == null) { return null; }
+	for (int i = 0; i < bytes; i += 4) { pixels[i + 3] = 255; }
+	return pixels;
+}
+
+@noThrow
+void androidComposite(unsigned char* pixels, const unsigned char* over, int length) {
+	for (int i = 0; i < length; i += 4) {
+		unsigned int uncovered = 255U - (unsigned int)over[i + 3];
+		for (int channel = i; channel < i + 4; channel++) {
+			unsigned int value = ((unsigned int)pixels[channel] * uncovered + 127U) / 255U;
+			pixels[channel] = (unsigned char)((unsigned int)over[channel] + value);
+		}
+	}
+}
+
+struct BtrcShimFileDialog {
+	int id;
+	char** paths;
+	int pathCount;
+	bool pathsLoaded;
+};
+
+@noThrow
+void androidFreeStrings(char** items, int count) {
+	for (int i = 0; i < count; i++) { free(items[i]); }
+}
+
+@noThrow
+struct BtrcShimFileDialog* androidCreateDialog(int id) {
+	struct BtrcShimFileDialog* dialog = (struct BtrcShimFileDialog*)calloc((size_t)1, sizeof(struct BtrcShimFileDialog));
+	if (dialog != null) { dialog->id = id; }
+	return dialog;
+}
+
+@noThrow
+void androidLoadPaths(struct BtrcShimFileDialog* dialog, void* env, void* method, int count) {
+	if (dialog->pathsLoaded || count < 0) { return; }
+	if (count > 0) {
+		dialog->paths = (char**)calloc((size_t)count, sizeof(char*));
+		if (dialog->paths == null) { return; }
+		for (int i = 0; i < count; i++) {
+			char* path = androidReadPath(env, method, dialog->id, i);
+			if (path != null) {
+				dialog->paths[dialog->pathCount] = path;
+				dialog->pathCount++;
+			}
+		}
+	}
+	dialog->pathsLoaded = true;
+}
+
+@noThrow
+const char* androidDialogPath(const struct BtrcShimFileDialog* dialog, int index) {
+	if (dialog == null || index < 0 || index >= dialog->pathCount) { return ""; }
+	return dialog->paths[index];
+}
+
+@noThrow
+void androidFreeDialog(struct BtrcShimFileDialog* dialog) {
+	androidFreeStrings(dialog->paths, dialog->pathCount);
+	free(dialog->paths);
+	free(dialog);
+}
+
+enum { BTRC_ANDROID_BUTTON = 1, BTRC_ANDROID_LABEL, BTRC_ANDROID_SPINNER, BTRC_ANDROID_LEVEL, BTRC_ANDROID_SLIDER, BTRC_ANDROID_SELECT, BTRC_ANDROID_TEXT, BTRC_ANDROID_PICTURE, BTRC_ANDROID_FILL, BTRC_ANDROID_SCROLLBAR, BTRC_ANDROID_SWITCH = 15, BTRC_ANDROID_SEGMENTED = 16 };
+
+@noThrow
+struct BtrcShimControl* btrcAndroidControlNew(int kind, unsigned int id, const char* text, const char* more, bool flag) {
+	struct BtrcShimControl* control = (struct BtrcShimControl*)calloc((size_t)1, sizeof(struct BtrcShimControl));
+	if (control == null) { return null; }
+	control->handle = androidCreateControl(kind, id, text, more, flag);
+	if (control->handle == 0) { free(control); return null; }
+	control->id = id;
+	control->kind = kind;
+	return control;
+}
+
+@noThrow
+int btrcAndroidControlHandle(struct BtrcShimControl* control) { return control->handle; }
+
+@noThrow
+void btrcShimControlDestroy(struct BtrcShimControl* control) {
+	if (control == null) { return; }
+	androidDestroyControl(control);
+	androidFreeStrings(control->items, control->itemCount);
+	free(control->items);
+	free(control->itemEnabled);
+	free(control->shapes);
+	free(control);
+}
+
+@noThrow
+struct BtrcShimControl* btrcShimButtonCreate(unsigned int id, const char* title) { return btrcAndroidControlNew(BTRC_ANDROID_BUTTON, id, title, "", false); }
+
+@noThrow
+struct BtrcShimControl* btrcShimLabelCreate(unsigned int id, const char* text) { return btrcAndroidControlNew(BTRC_ANDROID_LABEL, id, text, "", false); }
+
+@noThrow
+struct BtrcShimControl* btrcShimSpinnerCreate(unsigned int id) { return btrcAndroidControlNew(BTRC_ANDROID_SPINNER, id, "", "", false); }
+
+@noThrow
+struct BtrcShimControl* btrcShimLevelCreate(unsigned int id, double warning, double critical) {
+	struct BtrcShimControl* control = btrcAndroidControlNew(BTRC_ANDROID_LEVEL, id, "", "", false);
+	if (control != null) { control->warning = warning; control->critical = critical; }
+	return control;
+}
+
+@noThrow
+struct BtrcShimControl* btrcShimSliderCreate(unsigned int id) { return btrcAndroidControlNew(BTRC_ANDROID_SLIDER, id, "", "", false); }
+
+@noThrow
+struct BtrcShimControl* btrcShimSelectCreate(unsigned int id) { return btrcAndroidControlNew(BTRC_ANDROID_SELECT, id, "", "", false); }
+
+@noThrow
+struct BtrcShimControl* btrcShimTextCreate(unsigned int id, const char* text, const char* placeholder) { return btrcAndroidControlNew(BTRC_ANDROID_TEXT, id, text, placeholder, false); }
+
+@noThrow
+struct BtrcShimControl* btrcShimPictureCreate(unsigned int id) { return btrcAndroidControlNew(BTRC_ANDROID_PICTURE, id, "", "", false); }
+
+@noThrow
+struct BtrcShimControl* btrcShimFillCreate(unsigned int id) { return btrcAndroidControlNew(BTRC_ANDROID_FILL, id, "", "", false); }
+
+@noThrow
+struct BtrcShimControl* btrcShimScrollbarCreate(unsigned int id, bool vertical) { return btrcAndroidControlNew(BTRC_ANDROID_SCROLLBAR, id, "", "", vertical); }
+
+@noThrow
+struct BtrcShimControl* btrcShimSwitchCreate(unsigned int id, bool on) { return btrcAndroidControlNew(BTRC_ANDROID_SWITCH, id, "", "", on); }
+
+@noThrow
+struct BtrcShimControl* btrcShimSegmentedCreate(unsigned int id) { return btrcAndroidControlNew(BTRC_ANDROID_SEGMENTED, id, "", "", false); }
+
+// Controls cross the JNI boundary once, only after all edits have arrived.
+// Leave an unsuccessful upload pending for the next layout or measurement.
+@noThrow
+void btrcAndroidSettle(struct BtrcShimControl* control) {
+	if (control->shapesChanged && androidSendSymbol(control)) { control->shapesChanged = false; }
+	if (control->itemsChanged && androidSendItems(control)) { control->itemsChanged = false; }
+}
+
+// Reserve before publishing the new count. If a second allocation fails,
+// the first buffer remains usable at the old capacity.
+@noThrow
+void btrcAndroidPlaceRect(int** handles, float** rectangles, int* placed, int* capacity, int handle,
+		double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
+	int index = *placed;
+	if (index == *capacity) {
+		if ((unsigned long long)index * 16ULL * (unsigned long long)sizeof(float) > 2147483647ULL) { return; }
+		int next = index == 0 ? 32 : index * 2;
+		int* ids = (int*)realloc(*handles, (size_t)next * sizeof(int));
+		if (ids == null) { return; }
+		*handles = ids;
+		float* data = (float*)realloc(*rectangles, (size_t)(next * 8) * sizeof(float));
+		if (data == null) { return; }
+		*rectangles = data;
+		*capacity = next;
+	}
+	(*handles)[index] = handle;
+	float* rect = *rectangles + index * 8;
+	rect[0] = (float)x;
+	rect[1] = (float)y;
+	rect[2] = (float)width;
+	rect[3] = (float)height;
+	rect[4] = (float)clipX;
+	rect[5] = (float)clipY;
+	rect[6] = (float)clipWidth;
+	rect[7] = (float)clipHeight;
+	*placed = index + 1;
+}
+
+@noThrow
+void btrcShimWindowBeginPlacement(struct BtrcShimWindow* window) { window->placed = 0; }
+
+@noThrow
+void btrcShimWindowPlace(struct BtrcShimWindow* window, struct BtrcShimControl* control, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
+	if (control != null) { btrcAndroidSettle(control); }
+	btrcAndroidPlaceRect(&window->handles, &window->rectangles, &window->placed, &window->capacity,
+		control == null ? 0 : control->handle, x, y, width, height, clipX, clipY, clipWidth, clipHeight);
+}
+
+@noThrow
+void btrcShimWindowPlaceHole(struct BtrcShimWindow* window, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
+	btrcShimWindowPlace(window, null, x, y, width, height, clipX, clipY, clipWidth, clipHeight);
+}
+
+@noThrow
+void btrcShimWindowEndPlacement(struct BtrcShimWindow* window) {
+	window->batchPlacementPending = window->batchDepth > 0;
+	if (!window->batchPlacementPending) { btrcAndroidFlushPlacement(window); }
+}
+
+@noThrow
+void btrcShimWindowBeginBatchUpdates(struct BtrcShimWindow* window) {
+	if (window != null && window->batchDepth < 2147483647) { window->batchDepth++; }
+}
+
+@noThrow
+void btrcShimWindowEndBatchUpdates(struct BtrcShimWindow* window) {
+	if (window == null || window->batchDepth <= 0) { return; }
+	window->batchDepth--;
+	if (window->batchDepth == 0 && window->batchPlacementPending) { btrcShimWindowEndPlacement(window); }
+}
+
+// Shape and select buffers are reused across clears. The first eight slots
+// stay allocated, then grow geometrically at power-of-two boundaries.
+@noThrow
+int androidBufferGrowth(int count, bool empty) {
+	if (count == 0) { return empty ? 8 : 0; }
+	if (count < 8 || (count & (count - 1)) != 0) { return 0; }
+	return count * 2;
+}
+
+@noThrow
+void androidAddShape(struct BtrcShimControl* button,
+		double kind, double a, double b, double c, double d, double e, double f) {
+	int index = button->shapeCount;
+	if ((unsigned long long)index * 14ULL * (unsigned long long)sizeof(double) > 2147483647ULL) { return; }
+	int capacity = androidBufferGrowth(index, button->shapes == null);
+	if (capacity > 0) {
+		double* data = (double*)realloc(button->shapes, (size_t)(capacity * 7) * sizeof(double));
+		if (data == null) { return; }
+		button->shapes = data;
+	}
+	double* shape = button->shapes + index * 7;
+	shape[0] = kind;
+	shape[1] = a;
+	shape[2] = b;
+	shape[3] = c;
+	shape[4] = d;
+	shape[5] = e;
+	shape[6] = f;
+	button->shapeCount = index + 1;
+	button->shapesChanged = true;
+}
+
+@noThrow
+void btrcShimButtonBeginSymbol(struct BtrcShimControl* button, double size) {
+	button->symbolSize = size;
+	button->shapeCount = 0;
+	button->shapesChanged = true;
+}
+
+@noThrow
+void btrcShimButtonSymbolLine(struct BtrcShimControl* button, double x0, double y0, double x1, double y1, double width) { androidAddShape(button, 1.0, x0, y0, x1, y1, width, 0.0); }
+
+@noThrow
+void btrcShimButtonSymbolTriangle(struct BtrcShimControl* button, double x0, double y0, double x1, double y1, double x2, double y2) { androidAddShape(button, 2.0, x0, y0, x1, y1, x2, y2); }
+
+@noThrow
+void btrcShimButtonSymbolRectangle(struct BtrcShimControl* button, double x, double y, double width, double height, double radius, double stroke) { androidAddShape(button, 3.0, x, y, width, height, radius, stroke); }
+
+@noThrow
+void btrcShimButtonSymbolCircle(struct BtrcShimControl* button, double centerX, double centerY, double radius, double stroke) { androidAddShape(button, 4.0, centerX, centerY, radius, stroke, 0.0, 0.0); }
+
+@noThrow
+void btrcShimSelectClear(struct BtrcShimControl* select) {
+	androidFreeStrings(select->items, select->itemCount);
+	select->itemCount = 0;
+	select->itemsChanged = true;
+}
+
+@noThrow
+void btrcShimSelectAppend(struct BtrcShimControl* select, const char* title, bool enabled) {
+	int index = select->itemCount;
+	if ((unsigned long long)index * 2ULL * (unsigned long long)sizeof(char*) > 2147483647ULL) { return; }
+	int capacity = androidBufferGrowth(index, select->items == null || select->itemEnabled == null);
+	if (capacity > 0) {
+		char** names = (char**)realloc(select->items, (size_t)capacity * sizeof(char*));
+		if (names == null) { return; }
+		select->items = names;
+		bool* allowed = (bool*)realloc(select->itemEnabled, (size_t)capacity * sizeof(bool));
+		if (allowed == null) { return; }
+		select->itemEnabled = allowed;
+	}
+	char* copy = strdup(androidLabel(title, ""));
+	if (copy == null) { return; }
+	select->items[index] = copy;
+	select->itemEnabled[index] = enabled;
+	select->itemCount = index + 1;
+	select->itemsChanged = true;
+}
+
+// Android's launcher passes environment assignments before the first
+// positional argument. An explicit "--" ends the assignments immediately.
+@noThrow
+bool androidApplyAssignment(char* argument) {
+	for (size_t i = (size_t)0; argument[i] != 0; i++) {
+		if (argument[i] == '=') {
+			argument[i] = 0;
+			setenv(argument, argument + i + (size_t)1, 1);
+			return true;
+		}
+	}
+	return false;
+}
+
+@noThrow
+int androidStartProgram(void* env, void* arguments, int given) {
+	if (given < 0 || given == 2147483647) { return 127; }
+	// main may reorder argv. Keep a separate list of the buffers to release.
+	size_t slots = (size_t)given + (size_t)2;
+	char** argv = (char**)calloc(slots, sizeof(char*) * (size_t)2);
+	if (argv == null) { return 127; }
+	char** owned = argv + slots;
+	owned[0] = strdup("program");
+	if (owned[0] == null) { free(argv); return 127; }
+	argv[0] = owned[0];
+	int count = 1;
+	bool environment = true;
+	for (int i = 0; i < given; i++) {
+		char* text = androidReadArgument(env, arguments, i);
+		if (text == null) { continue; }
+		if (environment && strcmp(text, "--") == 0) {
+			environment = false;
+			free(text);
+		} else if (environment && androidApplyAssignment(text)) {
+			free(text);
+		} else {
+			environment = false;
+			owned[count] = text;
+			argv[count] = text;
+			count++;
+		}
+	}
+	int result = androidRunMain(count, argv);
+	androidFreeStrings(owned, count);
+	free(argv);
+	return result;
+}
+
+// The caller holds the queue mutex. A wake is only a hint. Recheck the
+// predicate after unrelated notifications and spurious wakes.
+@noThrow
+void androidWaitForEvent(const unsigned int* count, int milliseconds) {
+	if (*count != 0 || milliseconds == 0) { return; }
+	unsigned long long deadline = 0ULL;
+	if (milliseconds > 0) { deadline = androidWallTime() + (unsigned long long)milliseconds * 1000000ULL; }
+	while (*count == 0 && androidWaitUntil(deadline)) {}
+}
+
+// Wait for the first arrival, then coalesce notifications until the activity
+// has been quiet for 20 ms or the original deadline expires.
+@noThrow
+int androidAwaitInput(const unsigned long* arrivals, unsigned long serial, int milliseconds) {
+	if (milliseconds <= 0) { return *arrivals == serial ? 0 : 1; }
+	unsigned long long deadline = androidWallTime() + (unsigned long long)milliseconds * 1000000ULL;
+	while (*arrivals == serial && androidWaitUntil(deadline)) {}
+	if (*arrivals == serial) { return 0; }
+	unsigned long seen = *arrivals;
+	unsigned long long quiet = androidWallTime() + 20000000ULL;
+	while (androidWaitUntil(quiet < deadline ? quiet : deadline)) {
+		if (seen != *arrivals) {
+			seen = *arrivals;
+			quiet = androidWallTime() + 20000000ULL;
+		}
+	}
+	return 1;
+}
+
+// A requested size is meaningful only before the activity's first layout.
+@noThrow
+void btrcShimWindowSetSize(struct BtrcShimWindow* window, int width, int height) {
+	window->askedWidth = width;
+	window->askedHeight = height;
+}
+
+@noThrow
+unsigned int btrcShimWindowId(struct BtrcShimWindow* window) { return window->id; }
+
+@noThrow
+bool androidSetTitle(struct BtrcShimWindow* window, const char* title) {
+	char* copy = strdup(androidLabel(title, ""));
+	if (copy == null) { btrcAndroidFail("out of memory"); return false; }
+	free(window->title);
+	window->title = copy;
+	return true;
+}
+
+@noThrow
+struct BtrcShimWindow* androidNewWindow(const char* title, int width, int height) {
+	struct BtrcShimWindow* window = (struct BtrcShimWindow*)calloc((size_t)1, sizeof(struct BtrcShimWindow));
+	if (window == null) { btrcAndroidFail("out of memory"); return null; }
+	if (!androidSetTitle(window, title)) { free(window); return null; }
+	btrcShimWindowSetSize(window, width, height);
+	return window;
+}
+
+@noThrow
+void androidFreeWindow(struct BtrcShimWindow* window) {
+	free(window->title);
+	free(window->handles);
+	free(window->rectangles);
+	free(window);
+}
+
+@noThrow
+struct BtrcShimWindow* androidRegisterWindow(struct BtrcShimWindow** head, struct BtrcShimWindow* window, unsigned int id) {
+	if (id == 0) {
+		androidFreeWindow(window);
+		btrcAndroidFail("the activity has no frame for a window");
+		return null;
+	}
+	window->id = id;
+	window->next = *head;
+	*head = window;
+	return window;
+}
+
+@noThrow
+void androidRemoveWindow(struct BtrcShimWindow** head, struct BtrcShimWindow* target) {
+	struct BtrcShimWindow** link = head;
+	while (*link != null && *link != target) { link = &(*link)->next; }
+	if (*link == target) { *link = target->next; }
+}
+
+@noThrow
+struct BtrcShimWindow* androidFindWindow(struct BtrcShimWindow* head, unsigned int id) {
+	for (struct BtrcShimWindow* window = head; window != null; window = window->next) {
+		if (window->id == id) { return window; }
+	}
+	return null;
+}
+
+@noThrow
+unsigned int androidNamedWindow(struct BtrcShimWindow* head, const char* title) {
+	if (title == null) { return 0; }
+	for (struct BtrcShimWindow* window = head; window != null; window = window->next) {
+		if (strcmp(window->title, title) == 0) { return window->id; }
+	}
+	return 0;
+}
+
+@noThrow
+int androidWindowCount(struct BtrcShimWindow* head) {
+	int count = 0;
+	for (struct BtrcShimWindow* window = head; window != null; window = window->next) { count++; }
+	return count;
+}
+
+// Android supports immersive display and pointer capture, but no keyboard grab.
+@noThrow
+bool btrcShimWindowSupportsMode(struct BtrcShimWindow* window, int mode) {
+	return window != null && (mode == BTRC_SHIM_WINDOW_MODE_FULL_SCREEN || mode == BTRC_SHIM_WINDOW_MODE_POINTER_LOCK);
+}
+
+@noThrow
+bool androidShouldRequestMode(struct BtrcShimWindow* window, int mode, bool on) {
+	if (btrcShimWindowSupportsMode(window, mode)) { return true; }
+	if (on && window != null) {
+		struct BtrcShimEvent event = {};
+		event.type = BTRC_SHIM_EVENT_WINDOW_MODE_CHANGED;
+		event.window = window->id;
+		event.data1 = mode;
+		event.data2 = BTRC_SHIM_WINDOW_MODE_REFUSED;
+		btrcAndroidPush(&event, null);
+	}
+	return false;
+}
+
+// Before the first layout we only know the requested points. After layout,
+// report the session's pixel dimensions, rounding only on conversion.
+@noThrow
+int androidExtent(int measured, int requested, bool pixels) {
+	if (measured <= 0 && !pixels) { return requested; }
+	if (measured > 0 && pixels) { return measured; }
+	double density = btrcAndroidDensity();
+	double extent = measured > 0 ? (double)measured / density : (double)requested * density;
+	if (extent >= 2147483647.0) { return 2147483647; }
+	if (extent <= 0.0) { return 0; }
+	return (int)(extent + 0.5);
+}
+
+@noThrow
+void androidPixelSize(struct BtrcShimWindow* window, int* size) {
+	size[0] = 0;
+	size[1] = 0;
+	if (window->sized) { androidReadPixelSize(window, size); }
+}
+
+@noThrow
+int androidWindowExtent(struct BtrcShimWindow* window, int axis, bool pixels) {
+	int size[2];
+	androidPixelSize(window, size);
+	return androidExtent(size[axis], axis == 0 ? window->askedWidth : window->askedHeight, pixels);
+}
+
+@noThrow
+int btrcShimWindowWidth(struct BtrcShimWindow* window) { return androidWindowExtent(window, 0, false); }
+
+@noThrow
+int btrcShimWindowHeight(struct BtrcShimWindow* window) { return androidWindowExtent(window, 1, false); }
+
+@noThrow
+int btrcShimWindowPixelWidth(struct BtrcShimWindow* window) { return androidWindowExtent(window, 0, true); }
+
+@noThrow
+int btrcShimWindowPixelHeight(struct BtrcShimWindow* window) { return androidWindowExtent(window, 1, true); }
+
+@noThrow
+unsigned char* btrcShimCaptureWindowRgba(unsigned int windowId, int* outWidth, int* outHeight) {
+	if (outWidth == null || outHeight == null) { return null; }
+	*outWidth = 0;
+	*outHeight = 0;
+	struct BtrcShimWindow* window = androidFindWindow(*androidWindows(), windowId);
+	if (window == null) { return null; }
+	int size[2];
+	androidPixelSize(window, size);
+	int pw = androidExtent(size[0], window->askedWidth, true);
+	int ph = androidExtent(size[1], window->askedHeight, true);
+	unsigned char* rgba = androidBlackFrame(pw, ph);
+	if (rgba == null) { return null; }
+	btrcShimWindowDrawControls(window, rgba, pw, ph);
+	*outWidth = pw;
+	*outHeight = ph;
+	return rgba;
+}
+
+@noThrow
+int androidRefreshRate(int measured) {
+	return measured > 0 ? measured : 120000;
+}
+
+@noThrow
+double androidHeadroom(double measured) {
+	return measured >= 1.0 ? measured : 1.0;
+}
+
+@noThrow
+void androidInsets(const float* raw, double* top, double* bottom, double* left, double* right) {
+	if (top != null) { *top = raw == null ? 0.0 : (double)raw[0]; }
+	if (bottom != null) { *bottom = raw == null ? 0.0 : (double)raw[1]; }
+	if (left != null) { *left = raw == null ? 0.0 : (double)raw[2]; }
+	if (right != null) { *right = raw == null ? 0.0 : (double)raw[3]; }
+}
+
+@noThrow bool androidAttached();
+@noThrow int androidWindowCreate(const char* title);
+@noThrow void androidWindowDestroy(int id);
+@noThrow void btrcAndroidReleaseNativeWindow(struct BtrcShimWindow* window);
+@noThrow void btrcShimAccessibilityForget(struct BtrcShimWindow* window);
+@noThrow void androidWindowShow(int id);
+@noThrow void androidWindowHide(int id);
+@noThrow bool androidWindowShown(int id);
+@noThrow void androidPresentSheet(int id, int parent, int width, int height);
+@noThrow void androidTitle(int id, const char* title);
+@noThrow void androidAppearance(int id, int appearance);
+
+@noThrow
+struct BtrcShimWindow* btrcShimWindowCreate(const char* title, int width, int height) {
+	struct BtrcShimWindow* window = androidNewWindow(title, width, height);
+	if (window == null) { return null; }
+	int id = androidWindowCreate(window->title);
+	return androidRegisterWindow(androidWindows(), window, (unsigned int)id);
+}
+
+@noThrow
+void btrcShimWindowDestroy(struct BtrcShimWindow* window) {
+	if (window == null) { return; }
+	androidRemoveWindow(androidWindows(), window);
+	btrcAndroidReleaseNativeWindow(window);
+	btrcShimAccessibilityForget(window);
+	androidWindowDestroy((int)window->id);
+	androidFreeWindow(window);
+}
+
+@noThrow
+unsigned int btrcShimWindowNamed(const char* title) {
+	return androidNamedWindow(*androidWindows(), title);
+}
+
+@noThrow
+int btrcShimAutomationWindows() { return androidWindowCount(*androidWindows()); }
+
+@noThrow
+bool btrcShimWindowShow(struct BtrcShimWindow* window) {
+	window->sized = true;
+	androidWindowShow((int)window->id);
+	return true;
+}
+
+@noThrow
+bool btrcShimWindowPresentSheet(struct BtrcShimWindow* window, struct BtrcShimWindow* parent) {
+	if (window == null || parent == null || window == parent) { return false; }
+	window->sized = true;
+	androidPresentSheet((int)window->id, (int)parent->id, window->askedWidth, window->askedHeight);
+	return true;
+}
+
+@noThrow
+bool btrcShimWindowHide(struct BtrcShimWindow* window) {
+	androidWindowHide((int)window->id);
+	return true;
+}
+
+@noThrow
+bool btrcShimWindowIsHidden(struct BtrcShimWindow* window) {
+	return !androidWindowShown((int)window->id);
+}
+
+@noThrow
+void btrcShimWindowSetTitle(struct BtrcShimWindow* window, const char* title) {
+	if (androidSetTitle(window, title)) { androidTitle((int)window->id, window->title); }
+}
+
+enum { APPEARANCE_INHERIT, APPEARANCE_LIGHT, APPEARANCE_DARK };
+
+@noThrow
+void btrcShimWindowSetDarkAppearance(struct BtrcShimWindow* window, bool dark) {
+	if (window != null) { androidAppearance((int)window->id, dark ? APPEARANCE_DARK : APPEARANCE_LIGHT); }
+}
+
+@noThrow
+void btrcShimWindowInheritAppearance(struct BtrcShimWindow* window) {
+	if (window != null) { androidAppearance((int)window->id, APPEARANCE_INHERIT); }
+}
+
+@noThrow int androidDisplayRate(int id);
+@noThrow long long androidDisplayId(int id);
+@noThrow double androidCurrentHeadroom(int id);
+@noThrow double androidPotentialHeadroom(int id);
+@noThrow void androidSetDynamicRange(int id, bool enabled);
+@noThrow void androidSetColorSpace(int id, int colorSpace);
+@noThrow void androidDisplayFrameActive(int id, bool active);
+@noThrow void androidSetCursor(int id, int cursor);
+@noThrow void androidRequestMode(int id, int mode, bool on);
+@noThrow bool androidModeActive(int id, int mode);
+
+// Display queries use the default display until the first window exists.
+@noThrow
+int androidDisplayWindow(struct BtrcShimWindow* window) {
+	return window == null ? 0 : (int)window->id;
+}
+
+@noThrow
+int btrcShimWindowRefreshRateMillihertz(struct BtrcShimWindow* window) {
+	return androidRefreshRate(androidDisplayRate(androidDisplayWindow(window)));
+}
+
+@noThrow
+long long btrcShimWindowDisplayId(struct BtrcShimWindow* window) {
+	return androidDisplayId(androidDisplayWindow(window));
+}
+
+@noThrow
+double btrcShimWindowCurrentEdrHeadroom(struct BtrcShimWindow* window) {
+	return androidHeadroom(androidCurrentHeadroom(androidDisplayWindow(window)));
+}
+
+@noThrow
+double btrcShimWindowPotentialEdrHeadroom(struct BtrcShimWindow* window) {
+	return androidHeadroom(androidPotentialHeadroom(androidDisplayWindow(window)));
+}
+
+@noThrow
+void btrcShimWindowSetExtendedDynamicRange(struct BtrcShimWindow* window, bool enabled) {
+	androidSetDynamicRange(androidDisplayWindow(window), enabled);
+}
+
+@noThrow
+void btrcShimWindowSetColorSpace(struct BtrcShimWindow* window, int colorSpace) {
+	androidSetColorSpace(androidDisplayWindow(window), colorSpace);
+}
+
+@noThrow
+void btrcShimWindowSetDisplayFrameActive(struct BtrcShimWindow* window, bool active) {
+	if (window != null) { androidDisplayFrameActive((int)window->id, active); }
+}
+
+@noThrow
+void btrcShimWindowSetCursor(struct BtrcShimWindow* window, int cursor) {
+	if (window != null) { androidSetCursor((int)window->id, cursor); }
+}
+
+@noThrow
+void btrcShimWindowRequestMode(struct BtrcShimWindow* window, int mode, bool on) {
+	if (androidAttached() && androidShouldRequestMode(window, mode, on)) {
+		androidRequestMode((int)window->id, mode, on);
+	}
+}
+
+@noThrow
+bool btrcShimWindowModeActive(struct BtrcShimWindow* window, int mode) {
+	return btrcShimWindowSupportsMode(window, mode) && androidModeActive((int)window->id, mode);
+}

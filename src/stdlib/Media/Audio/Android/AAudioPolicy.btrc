@@ -1,0 +1,499 @@
+//! AAudio stream selection, AudioManager inventory and independent input
+//! and output callbacks. The two callbacks exchange only published cursors.
+//! Neither callback enters the control thread's device discovery lock.
+
+enum {
+	AA_OK = 0,
+	AA_INVALID = 1,
+	AA_STALE = 2,
+	AA_MISSING = 3,
+	AA_FORMAT = 4,
+	AA_DENIED = 5,
+	AA_UNAVAILABLE = 6,
+	AA_BUSY = 8,
+	AA_FAILED = 9,
+	AA_INDETERMINATE = 10,
+	AA_INPUT_GAP = 1,
+	AA_OUTPUT_GAP = 2
+};
+
+// AAudio.h supplies these SDK constants at the native boundary.
+enum {
+	AAUDIO_OK, AAUDIO_ERROR_DISCONNECTED, AAUDIO_ERROR_INVALID_FORMAT,
+	AAUDIO_ERROR_INVALID_RATE, AAUDIO_ERROR_OUT_OF_RANGE, AAUDIO_ERROR_NO_MEMORY,
+	AAUDIO_ERROR_TIMEOUT, AAUDIO_ERROR_ILLEGAL_ARGUMENT, AAUDIO_ERROR_INVALID_STATE,
+	AAUDIO_STREAM_STATE_STOPPED, AAUDIO_STREAM_STATE_DISCONNECTED, AAUDIO_STREAM_STATE_CLOSED,
+	AAUDIO_FORMAT_PCM_FLOAT, AAUDIO_FORMAT_PCM_I16, AAUDIO_SHARING_MODE_EXCLUSIVE,
+	AAUDIO_SHARING_MODE_SHARED, AAUDIO_DIRECTION_INPUT, AAUDIO_DIRECTION_OUTPUT,
+	AAUDIO_PERFORMANCE_MODE_LOW_LATENCY, AAUDIO_PERFORMANCE_MODE_NONE
+};
+
+struct AndroidRoute {
+	int id;
+	int channels;
+	int rate;
+	int burst;
+};
+
+struct AndroidObservation {
+	bool input;
+	int id;
+	struct AndroidRoute route;
+};
+
+struct AndroidCache {
+	unsigned int streams;
+	int count;
+	// Native inventory capacity in each direction, plus the two defaults.
+	struct AndroidObservation entries[514];
+};
+
+struct AndroidEndpoint {
+	void* device;
+	int channels;
+	int rate;
+	int width;
+	int xruns;
+	bool started;
+};
+
+struct AndroidStream {
+	void* owner;
+	struct AndroidEndpoint input;
+	struct AndroidEndpoint output;
+	struct BtrcDuplexInput capture;
+	struct BtrcDuplexOutput playback;
+	unsigned int pendingGaps;
+};
+
+@noThrow int strncmp(const char* a, const char* b, size_t count);
+@noThrow int btrcAudioAppend(void* devices, const struct BtrcAudioDeviceRow* row);
+@noThrow int btrcAAudioAvailable();
+@noThrow int btrcAudioAndroidCanRecord();
+@noThrow bool btrcAAudioPush(void* rows);
+@noThrow void btrcAAudioPop(void* rows);
+@noThrow void* btrcAAudioDevice(void* rows, int index, int* id, bool* input, bool* output);
+@noThrow bool btrcAAudioTitle(void* rows, void* device, char* name);
+@noThrow void* btrcAAudioList(void* rows, void* device, bool rates, int* count);
+@noThrow bool btrcAAudioValue(void* rows, void* list, int index, int* value);
+@noThrow void aaLock();
+@noThrow void aaUnlock();
+@noThrow int aaCreateBuilder(void** builder);
+@noThrow void aaDirection(void* builder, int direction);
+@noThrow void aaDevice(void* builder, int id);
+@noThrow void aaPerformance(void* builder, int mode);
+@noThrow void aaRequestFormat(void* builder, int format);
+@noThrow void aaSharing(void* builder, int mode);
+@noThrow void aaRequestRate(void* builder, int rate);
+@noThrow void aaRequestChannels(void* builder, int count);
+@noThrow void aaRequestPeriod(void* builder, int frames);
+@noThrow void aaCallbacks(void* builder, void* owner, bool input);
+@noThrow int aaOpenStream(void* builder, void** device);
+@noThrow void aaDeleteBuilder(void* builder);
+@noThrow int aaId(void* device);
+@noThrow int aaRate(void* device);
+@noThrow int aaChannels(void* device);
+@noThrow int aaBurst(void* device);
+@noThrow int aaBuffer(void* device);
+@noThrow int aaFormat(void* device);
+@noThrow int aaSharingMode(void* device);
+@noThrow struct AndroidStream* aaAllocate(void* owner);
+@noThrow void aaLatency(void* owner, bool input, int frames);
+@noThrow int aaFault(void* owner);
+@noThrow unsigned int aaRead(void* owner, bool peer);
+@noThrow unsigned int aaWrite(void* owner, bool peer);
+@noThrow void aaPublishRead(void* owner, unsigned int cursor);
+@noThrow void aaPublishWrite(void* owner, unsigned int cursor);
+@noThrow int aaXRuns(void* device);
+@noThrow uint64_t aaClock();
+@noThrow void aaRender(void* owner, const float* input, float* output, int frames, unsigned int gaps,
+	unsigned long long inFrame, unsigned long long outFrame, unsigned long long host);
+@noThrow int aaStartDevice(void* device);
+@noThrow int aaRequestStop(void* device);
+@noThrow int aaState(void* device);
+@noThrow int aaWait(void* device, int state, uint64_t timeout);
+@noThrow int aaCloseDevice(void* device);
+
+@noThrow
+int audioStatus(int result) {
+	if (result == AAUDIO_OK) { return AA_OK; }
+	if (result == AAUDIO_ERROR_DISCONNECTED) { return AA_MISSING; }
+	if (result == AAUDIO_ERROR_INVALID_FORMAT || result == AAUDIO_ERROR_INVALID_RATE ||
+		result == AAUDIO_ERROR_OUT_OF_RANGE) { return AA_FORMAT; }
+	if (result == AAUDIO_ERROR_NO_MEMORY) { return AA_FAILED; }
+	if (result == AAUDIO_ERROR_TIMEOUT) { return AA_BUSY; }
+	if (result == AAUDIO_ERROR_ILLEGAL_ARGUMENT) { return AA_INVALID; }
+	return AA_UNAVAILABLE;
+}
+
+@noThrow
+int aaBuilder(void** builder, bool input, int id, bool low) {
+	int result = aaCreateBuilder(builder);
+	if (result != AAUDIO_OK) { return audioStatus(result); }
+	aaDirection(*builder, input ? AAUDIO_DIRECTION_INPUT : AAUDIO_DIRECTION_OUTPUT);
+	aaDevice(*builder, id);
+	aaPerformance(*builder, low ? AAUDIO_PERFORMANCE_MODE_LOW_LATENCY : AAUDIO_PERFORMANCE_MODE_NONE);
+	return AA_OK;
+}
+
+@noThrow
+int aaBuild(void* builder, void** device) {
+	int result = aaOpenStream(builder, device);
+	aaDeleteBuilder(builder);
+	return audioStatus(result);
+}
+
+// Zero denotes the direct float path. A positive width selects PCM conversion.
+@noThrow
+int aaWidth(int format) {
+	if (format == AAUDIO_FORMAT_PCM_FLOAT) { return 0; }
+	return format == AAUDIO_FORMAT_PCM_I16 ? 2 : -1;
+}
+
+@noThrow
+struct AndroidRoute aaProbeIdle(bool input, int id) {
+	struct AndroidRoute route = {};
+	for (int i = 0; i < 3; i++) {
+		void* builder = null;
+		if (aaBuilder(&builder, input, id, i == 0) != AA_OK) { break; }
+		if (i == 2) { aaRequestFormat(builder, AAUDIO_FORMAT_PCM_I16); }
+		void* device = null;
+		if (aaBuild(builder, &device) == AA_OK) {
+			route.id = aaId(device);
+			route.channels = aaChannels(device);
+			route.rate = aaRate(device);
+			route.burst = aaBurst(device);
+			aaCloseDevice(device);
+			break;
+		}
+	}
+	return route;
+}
+
+// Opening a probe can displace an exclusive stream. AudioManager still
+// supplies current device IDs while cached measurements remain in use.
+@noThrow
+struct AndroidRoute aaProbe(struct AndroidCache* cache, bool input, int id) {
+	aaLock();
+	int i = 0;
+	while (i < cache->count && (cache->entries[i].id != id || cache->entries[i].input != input)) { i++; }
+	struct AndroidRoute route = {};
+	if (cache->streams == 0U) {
+		route = aaProbeIdle(input, id);
+		if (i < 514) {
+			cache->entries[i].input = input;
+			cache->entries[i].id = id;
+			cache->entries[i].route = route;
+			if (i == cache->count) { cache->count++; }
+		}
+	} else if (i < cache->count) {
+		route = cache->entries[i].route;
+	}
+	aaUnlock();
+	return route;
+}
+
+@noThrow
+void aaDeviceId(int id, char* text) {
+	memcpy(text, "aaudio:", (size_t)7);
+	int end = 7;
+	int value = id;
+	while (value > 0) { end++; value = value / 10; }
+	text[end] = 0;
+	while (id > 0) {
+		end--;
+		text[end] = (char)(48 + id % 10);
+		id = id / 10;
+	}
+}
+
+@noThrow
+int aaParseId(const char* text) {
+	if (text == null || strncmp(text, "aaudio:", (size_t)7) != 0) { return 0; }
+	int id = 0;
+	for (int i = 7; text[i] != 0; i++) {
+		int digit = (int)text[i] - 48;
+		if (digit < 0 || digit > 9 || id > (2147483647 - digit) / 10) { return 0; }
+		id = id * 10 + digit;
+	}
+	return id;
+}
+
+@noThrow
+int aaRates(void* rows, void* device, struct BtrcAudioDeviceRow* row) {
+	int count = 0;
+	void* list = btrcAAudioList(rows, device, true, &count);
+	if (list == null) { return AA_UNAVAILABLE; }
+	// AudioDeviceInfo uses an empty array for arbitrary rates.
+	const int standard[10] = {8000, 11025, 16000, 22050, 24000, 32000, 44100, 48000, 88200, 96000};
+	int total = count == 0 ? 10 : count;
+	for (int i = 0; i < total && row->rateCount < 64; i++) {
+		int rate = 0;
+		if (count == 0) { rate = standard[i]; }
+		else if (!btrcAAudioValue(rows, list, i, &rate)) { return AA_UNAVAILABLE; }
+		if (duplexRate(rate)) { row->rateCount = duplexIncludeRate(row->rates, row->rateCount, rate); }
+	}
+	return AA_OK;
+}
+
+@noThrow
+int aaDescribe(struct AndroidCache* cache, void* rows, int index, void* devices, bool record,
+	struct AndroidRoute preferredInput, struct AndroidRoute preferredOutput) {
+	int id = 0;
+	bool input = false;
+	bool output = false;
+	void* device = btrcAAudioDevice(rows, index, &id, &input, &output);
+	if (device == null || id <= 0) { return AA_UNAVAILABLE; }
+	if (!input && !output) { return AA_OK; }
+	struct BtrcAudioDeviceRow row = {};
+	aaDeviceId(id, row.id);
+	if (!btrcAAudioTitle(rows, device, row.name)) { memcpy(row.name, row.id, (size_t)512); }
+	row.defaultInput = input && preferredInput.id == id ? 1 : 0;
+	row.defaultOutput = output && preferredOutput.id == id ? 1 : 0;
+	struct AndroidRoute route = {};
+	if (row.defaultOutput != 0) { route = preferredOutput; }
+	else if (row.defaultInput != 0) { route = preferredInput; }
+	else if (output || record) { route = aaProbe(cache, !output, id); }
+	int channels = route.id == id ? route.channels : 0;
+	if (!duplexChannels(channels)) {
+		int count = 0;
+		void* list = btrcAAudioList(rows, device, false, &count);
+		if (list == null) { return AA_UNAVAILABLE; }
+		channels = 0;
+		for (int i = 0; i < count; i++) {
+			int value = 0;
+			if (!btrcAAudioValue(rows, list, i, &value)) { return AA_UNAVAILABLE; }
+			if (value > channels && duplexChannels(value)) { channels = value; }
+		}
+		if (channels == 0) { channels = output ? 2 : 1; }
+	}
+	row.inputs = input ? channels : 0;
+	row.outputs = output ? channels : 0;
+	if (route.id == id && duplexRate(route.rate) && route.burst > 0 && route.burst <= 65536) {
+		row.rate = route.rate;
+		row.currentFrames = route.burst;
+		row.minimumFrames = 1;
+		row.maximumFrames = route.burst > 8192 ? route.burst : 8192;
+		row.rates[0] = route.rate;
+		row.rateCount = 1;
+		int status = aaRates(rows, device, &row);
+		if (status != AA_OK) { return status; }
+	}
+	return btrcAudioAppend(devices, &row);
+}
+
+@noThrow
+int aaInventory(struct AndroidCache* cache, void* rows, int count, void* devices, bool record) {
+	struct AndroidRoute output = aaProbe(cache, false, 0);
+	struct AndroidRoute input = {};
+	if (record) { input = aaProbe(cache, true, 0); }
+	for (int i = 0; i < count; i++) {
+		if (!btrcAAudioPush(rows)) { return AA_FAILED; }
+		int status = aaDescribe(cache, rows, i, devices, record, input, output);
+		btrcAAudioPop(rows);
+		if (status != AA_OK) { return status; }
+	}
+	return AA_OK;
+}
+
+@noThrow
+int aaTry(struct AndroidStream* stream, struct AndroidEndpoint* endpoint, bool input, int id,
+	int rate, int channels, bool exclusive, const struct BtrcDuplexAttempt* attempt) {
+	void* builder = null;
+	int status = aaBuilder(&builder, input, id, attempt->lowLatency);
+	if (status != AA_OK) { return status; }
+	aaRequestFormat(builder, attempt->integerPcm ? AAUDIO_FORMAT_PCM_I16 : AAUDIO_FORMAT_PCM_FLOAT);
+	if (attempt->specifyRate) { aaRequestRate(builder, rate); }
+	if (attempt->specifyChannels) { aaRequestChannels(builder, channels); }
+	if (attempt->frames != 0) { aaRequestPeriod(builder, attempt->frames); }
+	aaSharing(builder, exclusive ? AAUDIO_SHARING_MODE_EXCLUSIVE : AAUDIO_SHARING_MODE_SHARED);
+	aaCallbacks(builder, stream->owner, input);
+	void* candidate = null;
+	status = aaBuild(builder, &candidate);
+	if (status != AA_OK) { return status; }
+	int actual = aaId(candidate);
+	int width = aaWidth(aaFormat(candidate));
+	int actualRate = aaRate(candidate);
+	int actualChannels = aaChannels(candidate);
+	if (actual != id) { status = actual == 0 ? AA_UNAVAILABLE : AA_STALE; }
+	else if (width < 0 || !duplexMatches(attempt, rate, channels, actualRate, actualChannels)) { status = AA_FORMAT; }
+	else if (exclusive && aaSharingMode(candidate) != AAUDIO_SHARING_MODE_EXCLUSIVE) { status = AA_BUSY; }
+	if (status != AA_OK) {
+		aaCloseDevice(candidate);
+		return status;
+	}
+	endpoint->device = candidate;
+	endpoint->width = width;
+	endpoint->channels = actualChannels;
+	endpoint->rate = actualRate;
+	return AA_OK;
+}
+
+@noThrow
+int aaOpenDevice(struct AndroidStream* stream, struct AndroidEndpoint* endpoint, const char* name,
+	bool input, int rate, int channels, int frames, bool exclusive) {
+	int id = aaParseId(name);
+	if (id == 0) { return AA_MISSING; }
+	struct BtrcDuplexAttempt attempt;
+	for (int i = 0; duplexAttempt(&attempt, i, exclusive, frames); i++) {
+		int status = aaTry(stream, endpoint, input, id, rate, channels, exclusive, &attempt);
+		if (status == AA_FORMAT) { continue; }
+		if (status == AA_OK) {
+			int capacity = aaBuffer(endpoint->device);
+			int burst = aaBurst(endpoint->device);
+			aaLatency(stream->owner, input, duplexExtraFrames(capacity, frames, burst));
+		}
+		return status;
+	}
+	return AA_FORMAT;
+}
+
+@noThrow
+int aaOpen(struct AndroidCache* cache, void* owner, const char* inputId, const char* outputId,
+	int inputs, int outputs, int rate, int frames, bool exclusive) {
+	int status = btrcAAudioAvailable();
+	if (status != AA_OK) { return status; }
+	if (inputs > 0 && btrcAudioAndroidCanRecord() == 0) { return AA_DENIED; }
+	struct AndroidStream* stream = aaAllocate(owner);
+	if (stream == null) { return AA_FAILED; }
+	stream->owner = owner;
+	aaLock();
+	cache->streams++;
+	aaUnlock();
+	// From here an unsuccessful open is still owned by the session.
+	if (inputs > 0) {
+		if (!duplexPrepareInput(&stream->capture, (unsigned int)inputs, (unsigned int)frames,
+			duplexCaptureCapacity((unsigned int)frames), true)) { return AA_FAILED; }
+		status = aaOpenDevice(stream, &stream->input, inputId, true, rate, inputs, frames, exclusive);
+		if (status != AA_OK) { return status; }
+	}
+	struct AndroidEndpoint* output = &stream->output;
+	status = aaOpenDevice(stream, output, outputId, false, rate, outputs, frames, exclusive);
+	if (status != AA_OK) { return status; }
+	if (!duplexPrepareOutput(&stream->playback, (unsigned int)outputs, (unsigned int)frames,
+		(unsigned int)output->channels, rate, output->rate, output->width, output->width == 2 ? 16 : 32, true)) {
+		return AA_FAILED;
+	}
+	return AA_OK;
+}
+
+@noThrow
+bool aaReceive(struct AndroidStream* stream, const void* audio, int frames) {
+	if (frames <= 0) { return true; }
+	if (aaFault(stream->owner) != AA_OK) { return false; }
+	unsigned int write = aaWrite(stream->owner, false);
+	unsigned int read = aaRead(stream->owner, true);
+	unsigned int next = duplexReceive(&stream->capture, audio, (unsigned int)frames,
+		(unsigned int)stream->input.channels, stream->input.width, stream->input.rate, stream->playback.rate, write, read);
+	aaPublishWrite(stream->owner, next);
+	return true;
+}
+
+@noThrow
+void aaClientBlock(struct AndroidStream* stream, struct BtrcDuplexBlock block) {
+	unsigned long long position = 0ULL;
+	if (stream->input.device != null) {
+		unsigned int read = aaRead(stream->owner, false);
+		unsigned int write = aaWrite(stream->owner, true);
+		struct BtrcDuplexSelection input = duplexSelect(&stream->capture, block.frames,
+			stream->playback.first, read, write - read);
+		aaPublishRead(stream->owner, read + input.count);
+		position = input.position;
+		if (input.gap) { stream->pendingGaps |= (unsigned int)AA_INPUT_GAP; }
+	}
+	aaRender(stream->owner, stream->capture.selected, block.data, (int)block.frames, stream->pendingGaps,
+		position, stream->playback.frame, block.host);
+	stream->pendingGaps = 0U;
+}
+
+@noThrow
+bool aaPlayback(struct AndroidStream* stream, void* audio, int frames) {
+	if (frames <= 0) { return true; }
+	if (aaFault(stream->owner) != AA_OK) {
+		duplexSilence(&stream->playback, audio, (unsigned int)frames);
+		return false;
+	}
+	uint64_t host = aaClock();
+	if (duplexXRun(&stream->output.xruns, aaXRuns(stream->output.device)) || stream->playback.first) {
+		stream->pendingGaps |= (unsigned int)AA_OUTPUT_GAP;
+	}
+	if (stream->input.device != null && duplexXRun(&stream->input.xruns, aaXRuns(stream->input.device))) {
+		stream->pendingGaps |= (unsigned int)AA_INPUT_GAP;
+	}
+	unsigned int offset = 0U;
+	while (offset < (unsigned int)frames) {
+		unsigned int remaining = (unsigned int)frames - offset;
+		struct BtrcDuplexBlock block = duplexBegin(&stream->playback, audio, offset, remaining, host);
+		if (block.frames != 0U) { aaClientBlock(stream, block); }
+		offset += duplexFinish(&stream->playback, audio, offset, remaining, block.frames);
+	}
+	return true;
+}
+
+@noThrow
+int aaStart(struct AndroidStream* stream) {
+	int status = aaFault(stream->owner);
+	if (status != AA_OK) { return status; }
+	if (stream->input.device != null && !stream->input.started) {
+		status = audioStatus(aaStartDevice(stream->input.device));
+		if (status != AA_OK) { return status; }
+		stream->input.started = true;
+	}
+	status = audioStatus(aaStartDevice(stream->output.device));
+	if (status == AA_OK) { stream->output.started = true; }
+	return status;
+}
+
+// AAudio callbacks may still hold the session after requestStop. Wait on
+// the control thread only, and keep ownership when the deadline expires.
+@noThrow
+int aaStopDevice(struct AndroidEndpoint* endpoint) {
+	if (endpoint->device == null || !endpoint->started) { return AA_OK; }
+	int request = aaRequestStop(endpoint->device);
+	if (request != AAUDIO_OK && request != AAUDIO_ERROR_DISCONNECTED &&
+		request != AAUDIO_ERROR_INVALID_STATE) { return AA_INDETERMINATE; }
+	uint64_t deadline = aaClock() + (uint64_t)5000000000ULL;
+	while (true) {
+		int state = aaState(endpoint->device);
+		if (state == AAUDIO_STREAM_STATE_STOPPED || state == AAUDIO_STREAM_STATE_DISCONNECTED ||
+			state == AAUDIO_STREAM_STATE_CLOSED) {
+			endpoint->started = false;
+			return AA_OK;
+		}
+		uint64_t now = aaClock();
+		if (now >= deadline) { return AA_INDETERMINATE; }
+		int result = aaWait(endpoint->device, state, deadline - now);
+		if (result != AAUDIO_OK && result != AAUDIO_ERROR_DISCONNECTED) { return AA_INDETERMINATE; }
+	}
+}
+
+@noThrow
+int aaStop(struct AndroidStream* stream) {
+	if (stream == null) { return AA_OK; }
+	int output = aaStopDevice(&stream->output);
+	int input = aaStopDevice(&stream->input);
+	return output != AA_OK ? output : input;
+}
+
+@noThrow
+bool aaDispose(struct AndroidEndpoint* endpoint) {
+	if (endpoint->device == null) { return true; }
+	if (aaCloseDevice(endpoint->device) != AAUDIO_OK) { return false; }
+	endpoint->device = null;
+	return true;
+}
+
+@noThrow
+int aaClose(struct AndroidCache* cache, struct AndroidStream* stream) {
+	if (stream == null) { return AA_OK; }
+	if (aaStop(stream) != AA_OK) { return AA_INDETERMINATE; }
+	bool output = aaDispose(&stream->output);
+	bool input = aaDispose(&stream->input);
+	if (!output || !input) { return AA_INDETERMINATE; }
+	duplexRelease(&stream->capture, &stream->playback);
+	free(stream);
+	aaLock();
+	cache->streams--;
+	aaUnlock();
+	return AA_OK;
+}

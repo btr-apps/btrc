@@ -330,17 +330,17 @@ class StreamingVocalScore {
 			if (self._ordered) { runs = self._notes; }
 			else { self.resolve(runs); }
 			var storage = new RealtimeVoice<struct VocalScoreSegment>(runs.length);
-			var items = storage.state();
+			var items = storage.asSpan();
 			for (int i = 0; i < runs.length; i++) {
 				var item = runs.get(i).segment;
-				if (i == 0 || items[i - 1].target.end != item.target.first) { item.halfGlide = 0; }
+				if (i == 0 || items[(size_t)(i - 1)].target.end != item.target.first) { item.halfGlide = 0; }
 				else if (item.halfGlide > 0) {
-					long long left = (item.target.first - items[i - 1].target.first) / 3LL;
+					long long left = (item.target.first - items[(size_t)(i - 1)].target.first) / 3LL;
 					long long right = (item.target.end - item.target.first) / 3LL;
 					if ((long long)item.halfGlide > left) { item.halfGlide = (int)left; }
 					if ((long long)item.halfGlide > right) { item.halfGlide = (int)right; }
 				}
-				items[i] = item;
+				items[(size_t)i] = item;
 			}
 			self._storage = storage;
 			self._count = runs.length;
@@ -396,10 +396,10 @@ class StreamingVocalCandidates {
 		int count = self._scores.length;
 		if (!self._sealed && count > 0) {
 			var storage = new RealtimeVoice<struct StreamingVocalScoreView>(count);
-			var slots = storage.state();
+			var slots = storage.asSpan();
 			for (int i = 0; i < count; i++) {
 				var score = self._scores.get(i);
-				if (score != null) { slots[i] = score.view(); }
+				if (score != null) { slots[(size_t)i] = score.view(); }
 			}
 			self._views = storage;
 		}
@@ -462,10 +462,12 @@ class StreamingChordTimeline {
 		struct StreamingChord chord = {root, chordMask, diatonicMask, leadingMask, isMinor, dominant, self._ordinal};
 		var storage = self._changes;
 		if (storage != null && self._count > 0) {
-			var last = storage.state(self._count - 1);
-			if (first < last->first) { throw "Chord changes must be in frame order"; }
-			if (first == last->first) {
-				last->chord = chord;
+			var changes = storage.asSpan();
+			var last = changes[(size_t)(self._count - 1)];
+			if (first < last.first) { throw "Chord changes must be in frame order"; }
+			if (first == last.first) {
+				last.chord = chord;
+				changes[(size_t)(self._count - 1)] = last;
 				self._ordinal++;
 				return;
 			}
@@ -474,17 +476,16 @@ class StreamingChordTimeline {
 			int capacity = self._count == 0 ? 4 : (self._count > 1073741823 ? 2147483647 : self._count * 2);
 			var grown = new RealtimeVoice<struct StreamingChordChange>(capacity);
 			if (storage != null) {
-				var previous = storage.state();
-				var replacement = grown.state();
-				for (int i = 0; i < self._count; i++) { replacement[i] = previous[i]; }
+				var replacement = grown.asSpan().slice((size_t)0, (size_t)self._count);
+				if (!replacement.copyFrom(storage.asSpan())) { throw "Cannot copy chord changes"; }
 			}
 			self._changes = grown;
 			storage = grown;
 		}
 		if (storage == null) { throw "Missing chord timeline storage"; }
-		var next = storage.state(self._count);
-		next->first = first;
-		next->chord = chord;
+		var entries = storage.asSpan();
+		struct StreamingChordChange next = {first, chord};
+		entries[(size_t)self._count] = next;
 		self._count++;
 		self._ordinal++;
 	}
@@ -514,12 +515,13 @@ class StreamingVocalScores {
 		if (frame < 0LL) { return empty; }
 		int low = 0;
 		int high = chords.count;
+		var changes = Span(chords._changes, (size_t)chords.count);
 		for (int bits = 31; bits > 0 && low < high; bits--) {
 			int mid = low + ((high - low) >> 1);
-			if (chords._changes[mid].first <= frame) { low = mid + 1; }
+			if (changes[mid].first <= frame) { low = mid + 1; }
 			else { high = mid; }
 		}
-		return chords._changes[low > 0 ? low - 1 : 0].chord;
+		return changes[low > 0 ? low - 1 : 0].chord;
 	}
 
 	/// Select the same clamped candidate as the owner-side at(index).
@@ -528,7 +530,8 @@ class StreamingVocalScores {
 		struct StreamingVocalScoreView result = {};
 		if (candidates._scores == null || candidates.count <= 0) { return result; }
 		int slot = index < 0 ? 0 : (index >= candidates.count ? candidates.count - 1 : index);
-		result = candidates._scores[slot];
+		var scores = Span(candidates._scores, (size_t)candidates.count);
+		result = scores[slot];
 		result._candidate = slot + 1;
 		return result;
 	}
@@ -553,25 +556,28 @@ class StreamingVocalScores {
 		if (frame < 0LL) { return empty; }
 		int low = 0;
 		int high = score.count;
+		var segments = Span(score._segments, (size_t)score.count);
 		for (int bits = 31; bits > 0 && low < high; bits--) {
 			int mid = low + ((high - low) >> 1);
-			if (score._segments[mid].target.end <= frame) { low = mid + 1; }
+			if (segments[mid].target.end <= frame) { low = mid + 1; }
 			else { high = mid; }
 		}
-		if (low == score.count || frame < score._segments[low].target.first) { return empty; }
-		var result = score._segments[low].target;
+		if (low >= score.count) { return empty; }
+		var current = segments[low];
+		if (frame < current.target.first) { return empty; }
+		var result = current.target;
 		result.candidate = score._candidate;
 		int right = low;
-		if (frame - result.first >= (long long)score._segments[low].halfGlide) { right++; }
+		if (frame - result.first >= (long long)current.halfGlide) { right++; }
 		if (right <= 0 || right >= score.count) { return result; }
-		var incoming = &score._segments[right];
-		long long half = (long long)incoming->halfGlide;
-		long long offset = frame - incoming->target.first;
+		var incoming = segments[right];
+		long long half = (long long)incoming.halfGlide;
+		long long offset = frame - incoming.target.first;
 		if (half == 0LL || offset < -half || offset >= half) { return result; }
 		float u = (float)(offset + half) / (float)(2LL * half);
-		float w = StreamingVocalScores.glideWeight(u, incoming->curve);
-		var a = score._segments[right - 1].target;
-		var b = incoming->target;
+		float w = StreamingVocalScores.glideWeight(u, incoming.curve);
+		var a = segments[right - 1].target;
+		var b = incoming.target;
 		result.targetMidi = a.targetMidi + w * (b.targetMidi - a.targetMidi);
 		result.vibratoPercent = a.vibratoPercent + w * (b.vibratoPercent - a.vibratoPercent);
 		result.formantSemitones = a.formantSemitones + w * (b.formantSemitones - a.formantSemitones);
@@ -1068,10 +1074,32 @@ class StreamingVocalTuners {
 		return bestNote;
 	}
 
+	// Only active harmonics belong to a hop. The unused tail still holds
+	// samples from earlier hops and must never take part in synthesis.
+	@realtime
+	private class Span<float> active(Span<float> samples, int count) {
+		return samples.slice((size_t)0, (size_t)count);
+	}
+
+	// A mono hop still supplies both histories. The next hop may be
+	// stereo after a seek or a change of source.
+	@realtime
+	private class void remember(Span<float> previousL, Span<float> previousR, Span<const float> currentL,
+			Span<const float> currentR, int count, bool stereo) {
+		if (count <= 0) { return; }
+		size_t length = (size_t)count;
+		var left = currentL.slice((size_t)0, length);
+		previousL.slice((size_t)0, length).copyFrom(left);
+		previousR.slice((size_t)0, length).copyFrom(stereo ? currentR.slice((size_t)0, length) : left);
+	}
+
+	@realtime
+	private class float amplitudeFloor(float value) { return value > 1e-6f ? value : 1e-6f; }
+
 	/// Cubic interpolation with zero padding outside the current recording.
 	/// Only the four taps straddling a boundary need individual bounds.
 	@realtime
-	private class float readRingCubic(const float* ring, double absPos, long long first, long long last) {
+	private class float readRingCubic(Span<const float> ring, double absPos, long long first, long long last) {
 		long long iBase = (long long)floor(absPos);
 		if (iBase + 2LL < first || iBase - 1LL > last) { return 0.0f; }
 		float frac = (float)(absPos - (double)iBase);
@@ -1098,7 +1126,7 @@ class StreamingVocalTuners {
 
 	/// Evaluates a 257-bin linear frequency table at `hz`.
 	@realtime
-	private class float evalEnvBin(const float* table, float hz, float sr) {
+	private class float evalEnvBin(Span<const float> table, float hz, float sr) {
 		float pos = hz * (512.0f / sr);
 		if (pos <= 0.0f) { return table[0]; }
 		if (pos >= 256.0f) { return table[256]; }
@@ -1110,7 +1138,8 @@ class StreamingVocalTuners {
 
 	/// Evaluates the per-harmonic Wiener mask at target frequency `hz`.
 	@realtime
-	private class float evalMaskAtHz(const float* mask, int kCount, float srcHz, float hz) {
+	private class float evalMaskAtHz(Span<const float> mask, float srcHz, float hz) {
+		int kCount = (int)mask.length;
 		if (kCount <= 0 || srcHz < 20.0f) { return 0.0f; }
 		float fIdx = (hz / srcHz) - 1.0f;
 		if (fIdx <= 0.0f) { return mask[0]; }
@@ -1124,7 +1153,7 @@ class StreamingVocalTuners {
 
 	/// Peak magnitude within one FFT bin of the requested partial.
 	@realtime
-	private class float partialMagnitude(const float* spec, float bin) {
+	private class float partialMagnitude(Span<const float> spec, float bin) {
 		int b = (int)(bin + 0.5f);
 		if (b < 1 || b >= 1022) { return 0.0f; }
 		float peak = 0.0f;
@@ -1140,7 +1169,7 @@ class StreamingVocalTuners {
 
 	/// Compare the first six harmonics with the odd harmonics one octave below.
 	@realtime
-	private class float harmonicCombScore(const float* spec, float hz, float sr, bool lowerOctave) {
+	private class float harmonicCombScore(Span<const float> spec, float hz, float sr, bool lowerOctave) {
 		float binScale = 2048.0f / sr;
 		float sum = 0.0f;
 		int count = lowerOctave ? 4 : 6;
@@ -1154,7 +1183,7 @@ class StreamingVocalTuners {
 
 	/// Measure energy outside the multiples of a candidate's second, third or fourth harmonic.
 	@realtime
-	private class float subharmonicNonMultipleFrac(const float* spec, float subHz, int div, float sr) {
+	private class float subharmonicNonMultipleFrac(Span<const float> spec, float subHz, int div, float sr) {
 		float binScale = 2048.0f / sr;
 		float nonMultSum = 0.0f;
 		float multSum = 0.0f;
@@ -1307,7 +1336,8 @@ class StreamingVocalTuners {
 
 	/// Extracts 2-period pitch-synchronous harmonics and Wiener masks on one channel.
 	@realtime
-	private class int extractHarmonics(struct StreamingVocalTunerState* st, const float* ringCh, double t1, float f0Hz, float* outAmp, float* outPhi, bool updateMask) {
+	private class int extractHarmonics(struct StreamingVocalTunerState* st, Span<const float> ringCh, double t1,
+			float f0Hz, Span<float> outAmp, Span<float> outPhi, bool updateMask) {
 		float sr = (float)st->sampleRate;
 		double period = (double)sr / (double)f0Hz;
 		double maxRight = (double)(st->writePos - 2LL);
@@ -1330,7 +1360,7 @@ class StreamingVocalTuners {
 			st->psWave[j] = StreamingVocalTuners.readRingCubic(ringCh, p, first, st->writePos) * st->hann1024[j];
 		}
 
-		RealFfts.forward(st->fftPs, st->psWave, st->psSpec);
+		RealFfts.forward(st->fftPs, Span(st->psWave), Span(st->psSpec));
 		int kCount = (int)floorf((0.465f * sr) / f0Hz);
 		if (kCount < 1) { kCount = 1; }
 		if (kCount > 112) { kCount = 112; }
@@ -1395,11 +1425,13 @@ class StreamingVocalTuners {
 
 	/// Computes unbiased CheapTrick / gentle Röbel True Envelope and causal minimum phase via 512-pt SIMD FFT.
 	@realtime
-	private class void estimateTrueEnvelope(struct StreamingVocalTunerState* st, const float* amp, int kCount, float f0Hz) {
+	private class void estimateTrueEnvelope(struct StreamingVocalTunerState* st, Span<const float> amp, float f0Hz) {
+		int kCount = (int)amp.length;
 		float sr = (float)st->sampleRate;
 		float peakAmp = 1e-6f;
 		for (int k = 0; k < kCount; k++) {
-			if (amp[k] > peakAmp) { peakAmp = amp[k]; }
+			float current = amp[k];
+			if (current > peakAmp) { peakAmp = current; }
 		}
 		float dynFloor = logf(peakAmp) - 8.0590478f;
 		float df = sr * (1.0f / 512.0f);
@@ -1410,10 +1442,10 @@ class StreamingVocalTuners {
 			float hPos = freq / (f0Hz > 30.0f ? f0Hz : 30.0f);
 			float lv;
 			if (hPos <= 1.0f || kCount <= 1) {
-				float a0 = amp[0] > 1e-6f ? amp[0] : 1e-6f;
+				float a0 = kCount > 0 ? StreamingVocalTuners.amplitudeFloor(amp[0]) : 1e-6f;
 				lv = logf(a0);
 			} else if (hPos >= (float)kCount) {
-				float aLast = amp[kCount - 1] > 1e-6f ? amp[kCount - 1] : 1e-6f;
+				float aLast = StreamingVocalTuners.amplitudeFloor(amp[kCount - 1]);
 				float roll = (hPos - (float)kCount) * 0.25f;
 				if (roll > 6.0f) { roll = 6.0f; }
 				lv = logf(aLast) - roll;
@@ -1422,8 +1454,8 @@ class StreamingVocalTuners {
 				if (k0 < 1) { k0 = 1; }
 				if (k0 >= kCount) { k0 = kCount - 1; }
 				float frac = hPos - (float)k0;
-				float a0 = amp[k0 - 1] > 1e-6f ? amp[k0 - 1] : 1e-6f;
-				float a1 = amp[k0] > 1e-6f ? amp[k0] : 1e-6f;
+				float a0 = StreamingVocalTuners.amplitudeFloor(amp[k0 - 1]);
+				float a1 = StreamingVocalTuners.amplitudeFloor(amp[k0]);
 				float l0 = logf(a0);
 				float l1 = logf(a1);
 				if (l0 < dynFloor) { l0 = dynFloor; }
@@ -1452,7 +1484,7 @@ class StreamingVocalTuners {
 			st->envSpec[2 * b] = st->envWork[b];
 			st->envSpec[2 * b + 1] = 0.0f;
 		}
-		RealFfts.inverse(st->fftEnv, st->envSpec, st->envCep);
+		RealFfts.inverse(st->fftEnv, Span(st->envSpec), Span(st->envCep));
 		for (int q = 1; q < 512; q++) {
 			if (q <= qTaper) {
 				st->envCep[q] = 2.0f * st->envCep[q];
@@ -1464,7 +1496,7 @@ class StreamingVocalTuners {
 				st->envCep[q] = 0.0f;
 			}
 		}
-		RealFfts.forward(st->fftEnv, st->envCep, st->envSpec);
+		RealFfts.forward(st->fftEnv, Span(st->envCep), Span(st->envSpec));
 		for (int b = 0; b < 257; b++) {
 			st->envLog[b] = st->envSpec[2 * b];
 			float mp = st->envSpec[2 * b + 1];
@@ -1488,7 +1520,10 @@ class StreamingVocalTuners {
 
 	/// Builds formant-matched, pure-sine-safe target harmonics for one channel.
 	@realtime
-	private class int buildTargetHarmonics(struct StreamingVocalTunerState* st, const float* origAmp, const float* origPhi, int origCount, float srcHz, float tgtHz, float effFmtSt, float onsetPhase, float* outTgtAmp, float* outTgtPhi, int mode) {
+	private class int buildTargetHarmonics(struct StreamingVocalTunerState* st, Span<const float> origAmp, Span<const float> origPhi,
+			float srcHz, float tgtHz, float effFmtSt, float onsetPhase, Span<float> outTgtAmp, Span<float> outTgtPhi, int mode) {
+		int origCount = (int)origAmp.length;
+		var mask = StreamingVocalTuners.active(Span(st->currMask), origCount);
 		float sr = (float)st->sampleRate;
 		float pitchRatio = tgtHz / (srcHz > 30.0f ? srcHz : 30.0f);
 		float alphaFmt = expf(effFmtSt * 0.057762265046662105f);
@@ -1502,7 +1537,7 @@ class StreamingVocalTuners {
 		float srcUpperPow = 0.0f;
 		float srcPeakAmp = 0.0f;
 		for (int k = 0; k < origCount; k++) {
-			float ma = origAmp[k] * st->currMask[k];
+			float ma = origAmp[k] * mask[k];
 			srcHarmPow += ma * ma;
 			if (k >= 1) { srcUpperPow += ma * ma; }
 			if (ma > srcPeakAmp) { srcPeakAmp = ma; }
@@ -1510,7 +1545,7 @@ class StreamingVocalTuners {
 		int maxActiveK = 1;
 		float activeFloor = srcPeakAmp * 1e-3f;
 		for (int k = 0; k < origCount; k++) {
-			float ma = origAmp[k] * st->currMask[k];
+			float ma = origAmp[k] * mask[k];
 			if (ma >= activeFloor) { maxActiveK = k + 1; }
 		}
 		float richness = StreamingVocalTuners.harmonicRichness(srcUpperPow, srcHarmPow);
@@ -1534,12 +1569,12 @@ class StreamingVocalTuners {
 		for (int k = 0; k < kMax; k++) {
 			float fk = (float)(k + 1) * tgtHz;
 			float fWarp = fk / alphaFmt;
-			float aDirect = k < origCount ? (origAmp[k] * st->currMask[k]) : 0.0f;
+			float aDirect = k < origCount ? (origAmp[k] * mask[k]) : 0.0f;
 			float amp;
 			if (richness <= 1e-5f) {
 				amp = k == 0 ? aDirect : 0.0f;
 			} else {
-				float logE = StreamingVocalTuners.evalEnvBin(st->envLog, fWarp, sr);
+				float logE = StreamingVocalTuners.evalEnvBin(Span(st->envLog), fWarp, sr);
 				float envAmp = expf(logE);
 				if (applyBwCeiling) {
 					float bwEdge = maxActiveHz + 0.35f * srcHz;
@@ -1549,8 +1584,8 @@ class StreamingVocalTuners {
 						envAmp *= bwFade;
 					}
 				}
-				float mAtFk = StreamingVocalTuners.evalMaskAtHz(st->currMask, origCount, srcHz, fk);
-				float mExact = k < origCount ? st->currMask[k] : 0.0f;
+				float mAtFk = StreamingVocalTuners.evalMaskAtHz(mask, srcHz, fk);
+				float mExact = k < origCount ? mask[k] : 0.0f;
 				float maskEff = mExact * wFine + mAtFk * (1.0f - wFine);
 				if (k > 0 && fk > 4000.0f) {
 					float ceiling = StreamingVocalTuners.smoothstepF(5000.0f, 4000.0f, fk);
@@ -1560,7 +1595,7 @@ class StreamingVocalTuners {
 				float exRatio = 1.0f;
 				if (wFine > 1e-3f && k < origCount) {
 					float fkSrc = (float)(k + 1) * srcHz;
-					float envSrc = expf(StreamingVocalTuners.evalEnvBin(st->envLog, fkSrc, sr));
+					float envSrc = expf(StreamingVocalTuners.evalEnvBin(Span(st->envLog), fkSrc, sr));
 					if (envSrc > 1e-6f) {
 						exRatio = StreamingVocalTuners.clampF(origAmp[k] / envSrc, 0.0f, 3.0f);
 					}
@@ -1578,9 +1613,9 @@ class StreamingVocalTuners {
 
 			// Use the same envelope weight when anchoring H1 and rendering it.
 			// Otherwise a lone fundamental starts with an unrelated phase offset.
-			float mp = StreamingVocalTuners.evalEnvBin(st->envMinPhaseSmooth, fWarp, sr) * richness;
+			float mp = StreamingVocalTuners.evalEnvBin(Span(st->envMinPhaseSmooth), fWarp, sr) * richness;
 			if (formantOnly && k < origCount) {
-				float mpSrc = StreamingVocalTuners.evalEnvBin(st->envMinPhaseSmooth, fk, sr) * richness;
+				float mpSrc = StreamingVocalTuners.evalEnvBin(Span(st->envMinPhaseSmooth), fk, sr) * richness;
 				outTgtPhi[k] = StreamingVocalTuners.wrapPiF(origPhi[k] + (mp - mpSrc));
 			} else {
 				float hfOver = fk > 2200.0f ? ((fk - 2200.0f) * 0.00028f) : 0.0f;
@@ -1609,7 +1644,12 @@ class StreamingVocalTuners {
 
 	/// Accumulates one sinusoidal partial bank across `hopSize` samples via 4-subblock phasor recurrence.
 	@realtime
-	private class void renderPartialBank(float* outBuf, int hopSize, const float* amp0, const float* phi0, int count0, float hz0, const float* amp1, const float* phi1, int count1, float hz1, float sr, float signScale, bool splitOnJump) {
+	private class void renderPartialBank(Span<float> outBuf, Span<const float> amp0, Span<const float> phi0, float hz0,
+			Span<const float> amp1, Span<const float> phi1, float hz1, float sr, float signScale, bool splitOnJump) {
+		int hopSize = (int)outBuf.length;
+		if (hopSize < 4) { return; }
+		int count0 = (int)amp0.length;
+		int count1 = (int)amp1.length;
 		int kMax = count0 > count1 ? count0 : count1;
 		if (kMax > 112) { kMax = 112; }
 		if (kMax <= 0) { return; }
@@ -1727,7 +1767,7 @@ class StreamingVocalTuners {
 	/// f is replayed at f * ratio, so its gain is E(f * ratio / formant) / E(f).
 	@realtime
 	private class void updateVocalFilter(struct StreamingVocalTunerState* st, double t1, float pitch, float ratio) {
-		int count = StreamingVocalTuners.extractHarmonics(st, st->ringMono, t1, pitch, st->currOrigAmpL, st->currOrigPhiL, true);
+		int count = StreamingVocalTuners.extractHarmonics(st, Span(st->ringMono), t1, pitch, Span(st->currOrigAmpL), Span(st->currOrigPhiL), true);
 		float fundamental = st->currOrigAmpL[0] * st->currMask[0];
 		float upperPower = 0.0f;
 		for (int k = 1; k < count; k++) {
@@ -1743,20 +1783,20 @@ class StreamingVocalTuners {
 			}
 			return;
 		}
-		StreamingVocalTuners.estimateTrueEnvelope(st, st->currOrigAmpL, count, pitch);
+		StreamingVocalTuners.estimateTrueEnvelope(st, StreamingVocalTuners.active(Span(st->currOrigAmpL), count), pitch);
 		float sr = (float)st->sampleRate;
 		for (int i = 0; i < 257; i++) {
 			float f = (float)i * sr / 512.0f;
 			float gain = 0.0f;
 			if (f < 5000.0f) {
-				float e = StreamingVocalTuners.evalEnvBin(st->envLog, f * ratio, sr) - st->envLog[i];
+				float e = StreamingVocalTuners.evalEnvBin(Span(st->envLog), f * ratio, sr) - st->envLog[i];
 				gain = expf(StreamingVocalTuners.clampF(e, -0.69f, 0.69f)) - 1.0f;
 				gain *= richness * StreamingVocalTuners.smoothstepF(5000.0f, 3500.0f, f);
 			}
 			st->envSpec[2 * i] = gain;
 			st->envSpec[2 * i + 1] = 0.0f;
 		}
-		RealFfts.inverse(st->fftEnv, st->envSpec, st->envCep);
+		RealFfts.inverse(st->fftEnv, Span(st->envSpec), Span(st->envCep));
 		for (int j = 0; j < 25; j++) {
 			float h = st->envCep[j] * (0.5f + 0.5f * cosf(3.14159265359f * (float)j / 25.0f));
 			st->tractFilter[j] += 0.2f * (h - st->tractFilter[j]);
@@ -1804,13 +1844,13 @@ class StreamingVocalTuners {
 			float mix = StreamingVocalTuners.smoothstepF(upper - width, upper, delay);
 			int rIdx = (int)((t0 + (long long)s) & 4095LL);
 			double pos = (double)t0 + (double)s + (double)delay;
-			float a = StreamingVocalTuners.readRingCubic(st->donorL, pos, first, last);
-			float b = StreamingVocalTuners.readRingCubic(st->donorL, pos - (double)period, first, last);
+			float a = StreamingVocalTuners.readRingCubic(Span(st->donorL), pos, first, last);
+			float b = StreamingVocalTuners.readRingCubic(Span(st->donorL), pos - (double)period, first, last);
 			float wet = a + mix * (b - a);
 			st->hopL[s] = st->ringL[rIdx] + blend * (wet - st->bandL[rIdx]);
 			if (isTrueStereo) {
-				a = StreamingVocalTuners.readRingCubic(st->donorR, pos, first, last);
-				b = StreamingVocalTuners.readRingCubic(st->donorR, pos - (double)period, first, last);
+				a = StreamingVocalTuners.readRingCubic(Span(st->donorR), pos, first, last);
+				b = StreamingVocalTuners.readRingCubic(Span(st->donorR), pos - (double)period, first, last);
 				wet = a + mix * (b - a);
 				st->hopR[s] = st->ringR[rIdx] + blend * (wet - st->bandR[rIdx]);
 			} else {
@@ -1945,11 +1985,11 @@ class StreamingVocalTuners {
 		float bestDip = 1.0f;
 
 		if (minLag <= maxLag && highOnly < 1.0f && levelConf > 0.005f && sumLpSq > 1e-12f) {
-			RealFfts.forward(st->fftYin, st->yinFull, st->yinSpecFull);
-			RealFfts.forward(st->fftYin, st->yinHead, st->yinSpecHead);
+			RealFfts.forward(st->fftYin, Span(st->yinFull), Span(st->yinSpecFull));
+			RealFfts.forward(st->fftYin, Span(st->yinHead), Span(st->yinSpecHead));
 
 			// Cross-correlation `F * conj(H)` -> `acf[tau] = sum_j yinHead[j] * yinFull[j + tau]`.
-			RealFfts.correlate(st->fftYin, st->yinSpecHead, st->yinSpecFull, st->yinHead);
+			RealFfts.correlate(st->fftYin, Span(st->yinSpecHead), Span(st->yinSpecFull), Span(st->yinHead));
 
 			float e0 = sumLpSq;
 			float eTau = sumLpSq;
@@ -2053,8 +2093,8 @@ class StreamingVocalTuners {
 				// Check 1: Is `cHz[q]` an octave-up lock (strong odd subharmonics + competitive 2*tau dip)?
 				int dblLag = (int)(2.0f * cTau[q] + 0.5f);
 				if (dblLag < lagLimit - 1) {
-					float hScore = StreamingVocalTuners.harmonicCombScore(st->yinSpecFull, cHz[q], sr, false);
-					float sScore = StreamingVocalTuners.harmonicCombScore(st->yinSpecFull, cHz[q], sr, true);
+					float hScore = StreamingVocalTuners.harmonicCombScore(Span(st->yinSpecFull), cHz[q], sr, false);
+					float sScore = StreamingVocalTuners.harmonicCombScore(Span(st->yinSpecFull), cHz[q], sr, true);
 					float subRatio = hScore > 1e-9f ? (sScore / hScore) : 0.0f;
 					if (subRatio > 0.34f && st->yinCmndf[dblLag] < cDip[q] + 0.10f) {
 						cost += 0.16f * StreamingVocalTuners.clampF((subRatio - 0.30f) * 2.5f, 0.0f, 1.5f);
@@ -2069,7 +2109,7 @@ class StreamingVocalTuners {
 						if (subLag > minLag && st->yinCmndf[subLag - 1] < subDip) { subDip = st->yinCmndf[subLag - 1]; }
 						if (subLag + 1 < lagLimit - 1 && st->yinCmndf[subLag + 1] < subDip) { subDip = st->yinCmndf[subLag + 1]; }
 						if (subDip < cDip[q] + 0.16f && subDip < 0.32f) {
-							float nonMult = StreamingVocalTuners.subharmonicNonMultipleFrac(st->yinSpecFull, cHz[q], div, sr);
+							float nonMult = StreamingVocalTuners.subharmonicNonMultipleFrac(Span(st->yinSpecFull), cHz[q], div, sr);
 							if (nonMult < 0.38f) {
 								cost += 0.40f * (1.0f - nonMult * 2.0f);
 							}
@@ -2355,12 +2395,12 @@ class StreamingVocalTuners {
 
 		if (isVoiced && trackedHz > 30.0f && currBlend > 1e-6f) {
 			// Measure the shared mask, envelope and onset phase before splitting stereo.
-			currOrigCount = StreamingVocalTuners.extractHarmonics(st, st->ringMono, (double)t1, trackedHz, st->currOrigAmpL, st->currOrigPhiL, true);
+			currOrigCount = StreamingVocalTuners.extractHarmonics(st, Span(st->ringMono), (double)t1, trackedHz, Span(st->currOrigAmpL), Span(st->currOrigPhiL), true);
 			float onsetPhase = st->currOrigPhiL[0];
-			StreamingVocalTuners.estimateTrueEnvelope(st, st->currOrigAmpL, currOrigCount, trackedHz);
+			StreamingVocalTuners.estimateTrueEnvelope(st, StreamingVocalTuners.active(Span(st->currOrigAmpL), currOrigCount), trackedHz);
 			if (isTrueStereo) {
-				StreamingVocalTuners.extractHarmonics(st, st->ringL, (double)t1, trackedHz, st->currOrigAmpL, st->currOrigPhiL, false);
-				StreamingVocalTuners.extractHarmonics(st, st->ringR, (double)t1, trackedHz, st->currOrigAmpR, st->currOrigPhiR, false);
+				StreamingVocalTuners.extractHarmonics(st, Span(st->ringL), (double)t1, trackedHz, Span(st->currOrigAmpL), Span(st->currOrigPhiL), false);
+				StreamingVocalTuners.extractHarmonics(st, Span(st->ringR), (double)t1, trackedHz, Span(st->currOrigAmpR), Span(st->currOrigPhiR), false);
 			}
 
 			if (st->synPhaseActive != 0) {
@@ -2368,9 +2408,13 @@ class StreamingVocalTuners {
 				st->synFundPhase = StreamingVocalTuners.wrapPiD(st->synFundPhase + wAvg * (double)hop);
 			}
 
-			currTgtCount = StreamingVocalTuners.buildTargetHarmonics(st, st->currOrigAmpL, st->currOrigPhiL, currOrigCount, trackedHz, targetHz, effFmtSt, onsetPhase, st->currTgtAmpL, st->currTgtPhiL, mode);
+			currTgtCount = StreamingVocalTuners.buildTargetHarmonics(st,
+				StreamingVocalTuners.active(Span(st->currOrigAmpL), currOrigCount), StreamingVocalTuners.active(Span(st->currOrigPhiL), currOrigCount),
+				trackedHz, targetHz, effFmtSt, onsetPhase, Span(st->currTgtAmpL), Span(st->currTgtPhiL), mode);
 			if (isTrueStereo) {
-				StreamingVocalTuners.buildTargetHarmonics(st, st->currOrigAmpR, st->currOrigPhiR, currOrigCount, trackedHz, targetHz, effFmtSt, onsetPhase, st->currTgtAmpR, st->currTgtPhiR, mode);
+				StreamingVocalTuners.buildTargetHarmonics(st,
+					StreamingVocalTuners.active(Span(st->currOrigAmpR), currOrigCount), StreamingVocalTuners.active(Span(st->currOrigPhiR), currOrigCount),
+					trackedHz, targetHz, effFmtSt, onsetPhase, Span(st->currTgtAmpR), Span(st->currTgtPhiR), mode);
 			}
 		} else {
 			st->synPhaseActive = 0;
@@ -2385,19 +2429,31 @@ class StreamingVocalTuners {
 		}
 
 		// 6. Synthesize residual-delta `hTarget - hOrig` over `[t0 .. t1 - 1]`.
-		for (int s = 0; s < hop; s++) {
-			st->hopL[s] = 0.0f;
-			st->hopR[s] = 0.0f;
-		}
+		var leftHop = StreamingVocalTuners.active(Span(st->hopL), hop);
+		var rightHop = StreamingVocalTuners.active(Span(st->hopR), hop);
+		leftHop.fill(0.0f);
+		if (isTrueStereo) { rightHop.fill(0.0f); }
 
 		bool origJump = st->prevSrcHz > 30.0f && trackedHz > 30.0f && (trackedHz > st->prevSrcHz * 1.06f || st->prevSrcHz > trackedHz * 1.06f);
 		bool tgtJump = st->prevTgtHz > 30.0f && targetHz > 30.0f && (targetHz > st->prevTgtHz * 1.06f || st->prevTgtHz > targetHz * 1.06f);
-		StreamingVocalTuners.renderPartialBank(st->hopL, hop, st->prevOrigAmpL, st->prevOrigPhiL, st->prevOrigCount, st->prevSrcHz, st->currOrigAmpL, st->currOrigPhiL, currOrigCount, trackedHz, sr, -1.0f, origJump);
-		StreamingVocalTuners.renderPartialBank(st->hopL, hop, st->prevTgtAmpL, st->prevTgtPhiL, st->prevTgtCount, st->prevTgtHz, st->currTgtAmpL, st->currTgtPhiL, currTgtCount, targetHz, sr, 1.0f, tgtJump);
+		StreamingVocalTuners.renderPartialBank(leftHop,
+			StreamingVocalTuners.active(Span(st->prevOrigAmpL), st->prevOrigCount), StreamingVocalTuners.active(Span(st->prevOrigPhiL), st->prevOrigCount), st->prevSrcHz,
+			StreamingVocalTuners.active(Span(st->currOrigAmpL), currOrigCount), StreamingVocalTuners.active(Span(st->currOrigPhiL), currOrigCount), trackedHz,
+			sr, -1.0f, origJump);
+		StreamingVocalTuners.renderPartialBank(leftHop,
+			StreamingVocalTuners.active(Span(st->prevTgtAmpL), st->prevTgtCount), StreamingVocalTuners.active(Span(st->prevTgtPhiL), st->prevTgtCount), st->prevTgtHz,
+			StreamingVocalTuners.active(Span(st->currTgtAmpL), currTgtCount), StreamingVocalTuners.active(Span(st->currTgtPhiL), currTgtCount), targetHz,
+			sr, 1.0f, tgtJump);
 
 		if (isTrueStereo) {
-			StreamingVocalTuners.renderPartialBank(st->hopR, hop, st->prevOrigAmpR, st->prevOrigPhiR, st->prevOrigCount, st->prevSrcHz, st->currOrigAmpR, st->currOrigPhiR, currOrigCount, trackedHz, sr, -1.0f, origJump);
-			StreamingVocalTuners.renderPartialBank(st->hopR, hop, st->prevTgtAmpR, st->prevTgtPhiR, st->prevTgtCount, st->prevTgtHz, st->currTgtAmpR, st->currTgtPhiR, currTgtCount, targetHz, sr, 1.0f, tgtJump);
+			StreamingVocalTuners.renderPartialBank(rightHop,
+				StreamingVocalTuners.active(Span(st->prevOrigAmpR), st->prevOrigCount), StreamingVocalTuners.active(Span(st->prevOrigPhiR), st->prevOrigCount), st->prevSrcHz,
+				StreamingVocalTuners.active(Span(st->currOrigAmpR), currOrigCount), StreamingVocalTuners.active(Span(st->currOrigPhiR), currOrigCount), trackedHz,
+				sr, -1.0f, origJump);
+			StreamingVocalTuners.renderPartialBank(rightHop,
+				StreamingVocalTuners.active(Span(st->prevTgtAmpR), st->prevTgtCount), StreamingVocalTuners.active(Span(st->prevTgtPhiR), st->prevTgtCount), st->prevTgtHz,
+				StreamingVocalTuners.active(Span(st->currTgtAmpR), currTgtCount), StreamingVocalTuners.active(Span(st->currTgtPhiR), currTgtCount), targetHz,
+				sr, 1.0f, tgtJump);
 		}
 
 		float invH = 1.0f / (float)hop;
@@ -2410,20 +2466,14 @@ class StreamingVocalTuners {
 			blend += dBlend;
 		}
 
-		// A mono hop feeds both outputs. Preserve both histories in case
-		// the next hop becomes stereo after a seek or a change of source.
-		for (int k = 0; k < currOrigCount; k++) {
-			st->prevOrigAmpL[k] = st->currOrigAmpL[k];
-			st->prevOrigPhiL[k] = st->currOrigPhiL[k];
-			st->prevOrigAmpR[k] = isTrueStereo ? st->currOrigAmpR[k] : st->currOrigAmpL[k];
-			st->prevOrigPhiR[k] = isTrueStereo ? st->currOrigPhiR[k] : st->currOrigPhiL[k];
-		}
-		for (int k = 0; k < currTgtCount; k++) {
-			st->prevTgtAmpL[k] = st->currTgtAmpL[k];
-			st->prevTgtPhiL[k] = st->currTgtPhiL[k];
-			st->prevTgtAmpR[k] = isTrueStereo ? st->currTgtAmpR[k] : st->currTgtAmpL[k];
-			st->prevTgtPhiR[k] = isTrueStereo ? st->currTgtPhiR[k] : st->currTgtPhiL[k];
-		}
+		StreamingVocalTuners.remember(Span(st->prevOrigAmpL), Span(st->prevOrigAmpR),
+			Span(st->currOrigAmpL), Span(st->currOrigAmpR), currOrigCount, isTrueStereo);
+		StreamingVocalTuners.remember(Span(st->prevOrigPhiL), Span(st->prevOrigPhiR),
+			Span(st->currOrigPhiL), Span(st->currOrigPhiR), currOrigCount, isTrueStereo);
+		StreamingVocalTuners.remember(Span(st->prevTgtAmpL), Span(st->prevTgtAmpR),
+			Span(st->currTgtAmpL), Span(st->currTgtAmpR), currTgtCount, isTrueStereo);
+		StreamingVocalTuners.remember(Span(st->prevTgtPhiL), Span(st->prevTgtPhiR),
+			Span(st->currTgtPhiL), Span(st->currTgtPhiR), currTgtCount, isTrueStereo);
 		st->prevBlend = currBlend;
 		st->prevVoiced = isVoiced ? 1 : 0;
 		st->prevSrcHz = isVoiced ? trackedHz : 0.0f;
@@ -2561,19 +2611,15 @@ class StreamingVocalTuners {
 	@realtime
 	class int processScoredInterleaved(struct StreamingVocalTunerView view, Span<float> samples, int frameCount,
 			struct StreamingVocalScoreView score, long long sourceFrame) {
-		if (view.state == null || frameCount <= 0) { return 0; }
-		size_t available = samples.length() >> (size_t)1;
+		if (view.state == null || frameCount <= 0 || !samples.isValid()) { return 0; }
+		size_t available = samples.length >> (size_t)1;
 		int count = (size_t)frameCount < available ? frameCount : (int)available;
 		if (count > 0 && sourceFrame > 9223372036854775807LL - (long long)(count - 1)) { return 0; }
 		for (int i = 0; i < count; i++) {
 			size_t index = (size_t)i << (size_t)1;
-			float left = 0.0f;
-			float right = 0.0f;
-			samples.tryGet(index, &left);
-			samples.tryGet(index + (size_t)1, &right);
-			struct StreamingVocalFrame frame = StreamingVocalTuners.processScoredFrame(view, left, right, score, sourceFrame + (long long)i);
-			samples.trySet(index, frame.left);
-			samples.trySet(index + (size_t)1, frame.right);
+			var frame = StreamingVocalTuners.processScoredFrame(view, samples[index], samples[index + (size_t)1], score, sourceFrame + (long long)i);
+			samples[index] = frame.left;
+			samples[index + (size_t)1] = frame.right;
 		}
 		return count;
 	}
@@ -2588,12 +2634,8 @@ class StreamingVocalTuners {
 	/// @param frameCount number of samples to process
 	@realtime
 	class void processMono(struct StreamingVocalTunerView view, const float* input, float* output, int frameCount) {
-		struct StreamingVocalTunerState* st = view.state;
-		if (st == null || input == null || output == null || frameCount <= 0) { return; }
-		for (int i = 0; i < frameCount; i++) {
-			float x = input[i];
-			output[i] = StreamingVocalTuners.processFrame(view, x, x).left;
-		}
+		if (input == null || output == null || frameCount <= 0) { return; }
+		StreamingVocalTuners.processMonoSpan(view, Span(input, (size_t)frameCount), Span(output, (size_t)frameCount));
 	}
 
 	/// Processes `frameCount` planar stereo samples with phase-coherent pitch tracking.
@@ -2609,13 +2651,9 @@ class StreamingVocalTuners {
 	/// @param frameCount number of frames to process
 	@realtime
 	class void processStereo(struct StreamingVocalTunerView view, const float* inL, const float* inR, float* outL, float* outR, int frameCount) {
-		struct StreamingVocalTunerState* st = view.state;
-		if (st == null || inL == null || inR == null || outL == null || outR == null || frameCount <= 0) { return; }
-		for (int i = 0; i < frameCount; i++) {
-			struct StreamingVocalFrame frame = StreamingVocalTuners.processFrame(view, inL[i], inR[i]);
-			outL[i] = frame.left;
-			outR[i] = frame.right;
-		}
+		if (inL == null || inR == null || outL == null || outR == null || frameCount <= 0) { return; }
+		size_t count = (size_t)frameCount;
+		StreamingVocalTuners.processStereoSpan(view, Span(inL, count), Span(inR, count), Span(outL, count), Span(outR, count));
 	}
 
 	/// Processes mono audio through borrowed `Span` buffers in a realtime callback.
@@ -2623,19 +2661,33 @@ class StreamingVocalTuners {
 	/// @param view plain-data tuner view
 	/// @param input borrowed read-only input span
 	/// @param output borrowed writable output span
-	/// @returns number of frames processed (`min(input.length(), output.length())`)
+	/// @returns number of frames processed (`min(input.length, output.length)`)
 	@realtime
 	class int processMonoSpan(struct StreamingVocalTunerView view, Span<const float> input, Span<float> output) {
-		struct StreamingVocalTunerState* st = view.state;
-		if (st == null) { return 0; }
-		size_t inLen = input.length();
-		size_t outLen = output.length();
-		size_t countSz = inLen < outLen ? inLen : outLen;
-		int count = (int)countSz;
+		if (view.state == null || !input.isValid() || !output.isValid()) { return 0; }
+		size_t available = input.length < output.length ? input.length : output.length;
+		int count = available > (size_t)2147483647 ? 2147483647 : (int)available;
 		for (int i = 0; i < count; i++) {
-			float x = 0.0f;
-			input.tryGet((size_t)i, &x);
-			output.trySet((size_t)i, StreamingVocalTuners.processFrame(view, x, x).left);
+			float x = input[i];
+			output[i] = StreamingVocalTuners.processFrame(view, x, x).left;
+		}
+		return count;
+	}
+
+	/// Process the common prefix of both input and output planes. Read
+	/// both inputs before writing either output so each may alias its input.
+	@realtime
+	class int processStereoSpan(struct StreamingVocalTunerView view, Span<const float> inL, Span<const float> inR,
+			Span<float> outL, Span<float> outR) {
+		if (view.state == null || !inL.isValid() || !inR.isValid() || !outL.isValid() || !outR.isValid()) { return 0; }
+		size_t available = inL.length < inR.length ? inL.length : inR.length;
+		if (available > outL.length) { available = outL.length; }
+		if (available > outR.length) { available = outR.length; }
+		int count = available > (size_t)2147483647 ? 2147483647 : (int)available;
+		for (int i = 0; i < count; i++) {
+			var frame = StreamingVocalTuners.processFrame(view, inL[i], inR[i]);
+			outL[i] = frame.left;
+			outR[i] = frame.right;
 		}
 		return count;
 	}
@@ -2831,7 +2883,14 @@ class StreamingVocalTuner {
 		return StreamingVocalTuners.processMonoSpan(v, input, output);
 	}
 
-	/// Convenience managed helper processing `Array<float>` mono buffers in fixed chunks.
+	/// Process borrowed stereo planes up to the shortest plane length.
+	@realtime
+	public int processStereoSpan(Span<const float> inL, Span<const float> inR, Span<float> outL, Span<float> outR) {
+		struct StreamingVocalTunerView v = {self._state};
+		return StreamingVocalTuners.processStereoSpan(v, inL, inR, outL, outR);
+	}
+
+	/// Process mono arrays directly, including in-place buffers.
 	///
 	/// @param input input mono array
 	/// @param output output mono array (may alias `input`)
@@ -2841,18 +2900,7 @@ class StreamingVocalTuner {
 		int n = frameCount;
 		if (n > input.length) { n = input.length; }
 		if (n > output.length) { n = output.length; }
-		float inChunk[256];
-		float outChunk[256];
-		struct StreamingVocalTunerView v = {self._state};
-		int pos = 0;
-		while (pos < n) {
-			int take = n - pos;
-			if (take > 256) { take = 256; }
-			for (int i = 0; i < take; i++) { inChunk[i] = input.get(pos + i); }
-			StreamingVocalTuners.processMono(v, inChunk, outChunk, take);
-			for (int i = 0; i < take; i++) { output.set(pos + i, outChunk[i]); }
-			pos += take;
-		}
+		self.processMonoSpan(Span(input).slice((size_t)0, (size_t)n), Span(output).slice((size_t)0, (size_t)n));
 	}
 
 	/// Convenience managed helper processing planar stereo `Array<float>` buffers.
@@ -2869,26 +2917,8 @@ class StreamingVocalTuner {
 		if (n > inR.length) { n = inR.length; }
 		if (n > outL.length) { n = outL.length; }
 		if (n > outR.length) { n = outR.length; }
-		float cInL[256];
-		float cInR[256];
-		float cOutL[256];
-		float cOutR[256];
-		struct StreamingVocalTunerView v = {self._state};
-		int pos = 0;
-		while (pos < n) {
-			int take = n - pos;
-			if (take > 256) { take = 256; }
-			for (int i = 0; i < take; i++) {
-				cInL[i] = inL.get(pos + i);
-				cInR[i] = inR.get(pos + i);
-			}
-			StreamingVocalTuners.processStereo(v, cInL, cInR, cOutL, cOutR, take);
-			for (int i = 0; i < take; i++) {
-				outL.set(pos + i, cOutL[i]);
-				outR.set(pos + i, cOutR[i]);
-			}
-			pos += take;
-		}
+		self.processStereoSpan(Span(inL).slice((size_t)0, (size_t)n), Span(inR).slice((size_t)0, (size_t)n),
+			Span(outL).slice((size_t)0, (size_t)n), Span(outR).slice((size_t)0, (size_t)n));
 	}
 
 	/// Release the FFT and prefaulted state after realtime processing stops.

@@ -8,7 +8,6 @@
 #include "../../Shim/ShimInjectUtil.h"
 #include <QtCore/QAbstractEventDispatcher>
 #include <QtCore/QCoreApplication>
-#include <QtCore/QDeadlineTimer>
 #include <QtCore/QElapsedTimer>
 #include <QtCore/QMutex>
 #include <QtCore/QThread>
@@ -37,57 +36,115 @@
 #include <atomic>
 #include <math.h>
 
+#include "../ToolkitPicture.generated.h"
+
 namespace {
 
-constexpr unsigned int queueCapacity = 16384;
+long long clockMicros() { return (long long)(btrcShimTicksNS() / 1000ULL); }
+int runPollers() { return btrcQtRunPollers(); }
+void turn() { btrcQtTurn(); }
+int pop(void* data);
+void awaitContext(int milliseconds) {
+	static QTimer* waking;
+	if (waking == nullptr) {
+		waking = new QTimer;
+		waking->setSingleShot(true);
+		waking->setTimerType(Qt::PreciseTimer);
+	}
+	if (milliseconds >= 0) { waking->start(milliseconds); }
+	QCoreApplication::processEvents(QEventLoop::WaitForMoreEvents);
+	waking->stop();
+	QCoreApplication::sendPostedEvents();
+}
+#include "../ToolkitEvents.generated.h"
+
+} // namespace
+
+static BtrcShimLiveResizeFn liveResize;
+static void nativeLiveResize(unsigned int id, int width, int height) {
+	if (liveResize != nullptr) { liveResize(id, width, height); }
+}
+static void nativePlaceWindow(BtrcShimWindow* window) { btrcQtPlaceSurface(window); }
+static void nativeLinkDisplay(BtrcShimWindow* window) { btrcQtLinkDisplay(window); }
+static bool enqueueWindowEvent(const BtrcShimEvent* event, const char* text) { return btrcQtPush(*event, text); }
+static void nativeFullScreen(BtrcShimWindow* window, bool on) {
+	if (on) { window->window->setWindowState(window->window->windowState() | Qt::WindowFullScreen); }
+	else { window->window->setWindowState(window->window->windowState() & ~Qt::WindowFullScreen); }
+}
+static void setMomentumClock(BtrcShimWindow* window, bool active);
+static void nativeWaylandRequest(BtrcShimWindow* window, int mode, bool on) { btrcQtModesRequest(window, mode, on); }
+static BtrcShimWindow* nativeWindowWithId(unsigned int id) { return btrcQtWindowWithId(id); }
+static bool nativeClickButton(BtrcShimWindow* window, double x, double y);
+static void nativeTextInput(BtrcShimWindow* window, bool enabled);
+static void nativePixelCursor(BtrcShimWindow* window, const unsigned char* rgba, int width, int height, int hotX, int hotY, double scale);
+static unsigned char* nativeCopyPicture(BtrcShimWindow* window, int width, int height);
+static BtrcShimInjectEmitFn windowEmitter(void);
+#include "../ToolkitWindow.generated.h"
+static BtrcShimInjectEmitFn windowEmitter(void) { return injected; }
+
+static double seconds() { return (double)btrcShimTicksNS() / 1e9; }
+#include "QtWindowPolicy.generated.h"
+
+static const WindowKeys nativeKeys = {
+	.escape = Qt::Key_Escape,
+	.enter = Qt::Key_Return,
+	.keypadEnter = Qt::Key_Enter,
+	.left = Qt::Key_Left,
+	.right = Qt::Key_Right,
+	.up = Qt::Key_Up,
+	.down = Qt::Key_Down,
+	.tab = Qt::Key_Tab,
+	.backtab = Qt::Key_Backtab,
+	.backspace = Qt::Key_Backspace,
+	.forwardDelete = Qt::Key_Delete,
+	.home = Qt::Key_Home,
+	.end = Qt::Key_End,
+	.leftShift = Qt::Key_Shift,
+	.rightShift = Qt::Key_Shift,
+	.leftAlt = Qt::Key_Alt,
+	.rightAlt = Qt::Key_AltGr,
+	.pageUp = Qt::Key_PageUp,
+	.pageDown = Qt::Key_PageDown,
+	.f10 = Qt::Key_F10,
+	.menu = Qt::Key_Menu,
+	.firstLetter = Qt::Key_A,
+	.shiftedLeft = Qt::Key_BraceLeft,
+	.shiftedRight = Qt::Key_BraceRight,
+};
+
+namespace {
 
 QApplication* application;
 QThread* mainThread;
 std::atomic<QAbstractEventDispatcher*> dispatcher{nullptr};
 char failure[256];
 QMutex queueLock;
-BtrcShimEvent queue[queueCapacity];
-char* queueText[queueCapacity];
-unsigned int queueHead;
-unsigned int queueCount;
+WindowQueue pending;
+BtrcShimEvent queue[TOOLKIT_EVENT_CAPACITY];
 char* takenText;
 unsigned int modifiers;
 unsigned int nextWindowId = 1;
 QList<BtrcShimWindow*> windows;
 /* Counts what the display server delivered: input, focus and close requests. */
 unsigned long arrivals;
-BtrcShimLiveResizeFn liveResize;
 /* Qt keeps the arguments it was started with for the life of the application. */
 int argumentCount = 1;
 char programName[] = "btrc";
 char* arguments[] = {programName, nullptr};
 
-int pop(BtrcShimEvent* out) {
+int pop(void* data) {
+	auto* out = static_cast<BtrcShimEvent*>(data);
 	free(takenText);
-	takenText = nullptr;
 	QMutexLocker locker(&queueLock);
-	if (queueCount == 0) { return 0; }
-	*out = queue[queueHead];
-	takenText = queueText[queueHead];
-	queueText[queueHead] = nullptr;
-	queueHead = (queueHead + 1) % queueCapacity;
-	queueCount--;
+	int slot = takeWindowEvent(&pending, &takenText);
+	if (slot < 0) { return 0; }
+	*out = queue[slot];
 	out->text = takenText;
 	return 1;
 }
 
 void pushPointer(BtrcShimWindow* window, unsigned int type, QPointF at, unsigned int button, int down, unsigned int clicks) {
-	BtrcShimEvent event = {};
-	event.type = type;
-	event.window = window->id;
-	event.x = (float)at.x();
-	event.y = (float)at.y();
-	event.button = button;
-	event.down = down;
-	event.clicks = clicks;
-	event.modifiers = modifiers;
-	event.timestampNs = btrcShimTicksNS();
-	btrcQtPush(event);
+	windowPointer(window, type, at.x(), at.y(), button, down, clicks);
 }
 
 /* Qt's buttons as the shim numbers them: X11's and GDK's numbers. */
@@ -102,34 +159,9 @@ unsigned int buttonOf(Qt::MouseButton button) {
 	}
 }
 
-void pushMode(BtrcShimWindow* window, int mode, bool on, int reason) {
-	BtrcShimEvent event = {};
-	event.type = BTRC_SHIM_EVENT_WINDOW_MODE_CHANGED;
-	event.window = window->id;
-	event.data1 = mode;
-	event.data2 = reason;
-	event.down = on ? 1 : 0;
-	btrcQtPush(event);
-}
-
-/* Letters and brackets name the key a person pressed, whatever the shift
- * level made of it. */
 void pushKey(BtrcShimWindow* window, QKeyEvent* key, int down) {
-	BtrcShimEvent event = {};
 	modifiers = btrcQtModifiers(key->modifiers());
-	event.type = down ? BTRC_SHIM_EVENT_KEY_DOWN : BTRC_SHIM_EVENT_KEY_UP;
-	event.window = window->id;
-	event.key = btrcQtKey(key->key());
-	event.scancode = btrcQtScancode(key->key());
-	if (key->nativeScanCode() != 0) {
-		event.physicalSet = BTRC_SHIM_PHYSICAL_XKB;
-		event.physicalCode = key->nativeScanCode();
-	}
-	event.modifiers = modifiers;
-	event.down = down;
-	event.repeat = key->isAutoRepeat() ? 1 : 0;
-	event.timestampNs = btrcShimTicksNS();
-	btrcQtPush(event);
+	pushWindowKey(window, &nativeKeys, key->key(), 0u, key->nativeScanCode(), down != 0, key->isAutoRepeat());
 }
 
 BtrcShimWindow* ownerOf(QWidget* widget) {
@@ -184,25 +216,14 @@ protected:
 
 Observer* observer;
 
-/* Click counting: Qt reports a second press as a double click and none
- * after it. */
-struct Clicks {
-	unsigned int count = 0;
-	unsigned int button = 0;
-	QPointF at;
-	QElapsedTimer since;
-};
-
 Clicks clicks;
+QElapsedTimer sinceClick;
 
 unsigned int countClick(unsigned int button, QPointF at) {
-	int distance = QGuiApplication::styleHints()->startDragDistance();
-	bool again = clicks.count > 0 && clicks.button == button && clicks.since.isValid() && clicks.since.elapsed() <= QGuiApplication::styleHints()->mouseDoubleClickInterval() && (at - clicks.at).manhattanLength() <= distance;
-	clicks.count = again ? clicks.count + 1 : 1;
-	clicks.button = button;
-	clicks.at = at;
-	clicks.since.start();
-	return clicks.count;
+	auto* hints = QGuiApplication::styleHints();
+	long long elapsed = sinceClick.isValid() ? sinceClick.elapsed() : -1;
+	sinceClick.start();
+	return nextClick(&clicks, button, at.x(), at.y(), elapsed, hints->mouseDoubleClickInterval(), hints->startDragDistance());
 }
 
 } // namespace
@@ -222,81 +243,32 @@ BtrcShimWindow* btrcQtWindowWithId(unsigned int id) {
  * dropped. */
 bool btrcQtPush(const BtrcShimEvent& event, const char* text) {
 	char* copy = text == nullptr ? nullptr : strdup(text);
-	bool accepted = false;
+	int slot;
 	{
 		QMutexLocker locker(&queueLock);
-		accepted = queueCount < queueCapacity;
-		if (accepted) {
-			unsigned int slot = (queueHead + queueCount) % queueCapacity;
+		slot = reserveWindowEvent(&pending, copy);
+		if (slot >= 0) {
 			queue[slot] = event;
 			queue[slot].text = nullptr;
-			queueText[slot] = copy;
-			queueCount++;
 		}
 	}
-	if (!accepted) { free(copy); }
+	if (slot < 0) { free(copy); }
 	if (QAbstractEventDispatcher* waiting = dispatcher.load()) { waiting->wakeUp(); }
-	return accepted;
+	return slot >= 0;
 }
 
 void btrcQtPushWindow(BtrcShimWindow* window, unsigned int type) {
-	BtrcShimEvent event = {};
-	event.type = type;
-	event.window = window->id;
-	event.timestampNs = btrcShimTicksNS();
-	btrcQtPush(event);
+	pushWindow(window, type);
 }
 
 unsigned int btrcQtModifiers(Qt::KeyboardModifiers state) {
-	unsigned int mask = 0;
-	if (state & Qt::ShiftModifier) { mask |= BTRC_SHIM_MOD_SHIFT; }
-	if (state & Qt::ControlModifier) { mask |= BTRC_SHIM_MOD_CTRL; }
-	if (state & Qt::AltModifier) { mask |= BTRC_SHIM_MOD_ALT; }
-	if (state & Qt::MetaModifier) { mask |= BTRC_SHIM_MOD_GUI; }
-	return mask;
+	return windowModifiers(state.testFlag(Qt::ShiftModifier), state.testFlag(Qt::ControlModifier),
+		state.testFlag(Qt::AltModifier), state.testFlag(Qt::MetaModifier));
 }
 
-unsigned int btrcQtKey(int key) {
-	switch (key) {
-	case Qt::Key_Escape: return BTRC_SHIM_KEY_ESCAPE;
-	case Qt::Key_Return: return BTRC_SHIM_KEY_RETURN;
-	case Qt::Key_Enter: return BTRC_SHIM_KEY_KP_ENTER;
-	case Qt::Key_Space: return BTRC_SHIM_KEY_SPACE;
-	case Qt::Key_Left: return BTRC_SHIM_KEY_LEFT;
-	case Qt::Key_Right: return BTRC_SHIM_KEY_RIGHT;
-	case Qt::Key_Up: return BTRC_SHIM_KEY_UP;
-	case Qt::Key_Down: return BTRC_SHIM_KEY_DOWN;
-	case Qt::Key_Tab:
-	case Qt::Key_Backtab: return BTRC_SHIM_KEY_TAB;
-	case Qt::Key_Backspace: return BTRC_SHIM_KEY_BACKSPACE;
-	case Qt::Key_Delete: return BTRC_SHIM_KEY_DELETE;
-	case Qt::Key_Home: return BTRC_SHIM_KEY_HOME;
-	case Qt::Key_End: return BTRC_SHIM_KEY_END;
-	case Qt::Key_Shift: return BTRC_SHIM_KEY_LSHIFT;
-	case Qt::Key_Alt: return BTRC_SHIM_KEY_LALT;
-	case Qt::Key_AltGr: return BTRC_SHIM_KEY_RALT;
-	case Qt::Key_PageUp: return BTRC_SHIM_KEY_PAGE_UP;
-	case Qt::Key_PageDown: return BTRC_SHIM_KEY_PAGE_DOWN;
-	case Qt::Key_F10: return BTRC_SHIM_KEY_F10;
-	case Qt::Key_Menu: return BTRC_SHIM_KEY_MENU;
-	case Qt::Key_A: return BTRC_SHIM_KEY_A;
-	case Qt::Key_C: return BTRC_SHIM_KEY_C;
-	case Qt::Key_V: return BTRC_SHIM_KEY_V;
-	default: return BTRC_SHIM_KEY_UNKNOWN;
-	}
-}
+unsigned int btrcQtKey(int key) { return windowKey(&nativeKeys, (unsigned int)key); }
 
-/* Qt names a letter's key by its capital whatever the shift level, and a
- * shifted bracket by the brace it types. */
-unsigned int btrcQtScancode(int key) {
-	if (key >= Qt::Key_A && key <= Qt::Key_Z) { return (unsigned int)(key - Qt::Key_A + 'a'); }
-	if (key == Qt::Key_BracketLeft || key == Qt::Key_BraceLeft) { return '['; }
-	if (key == Qt::Key_BracketRight || key == Qt::Key_BraceRight) { return ']'; }
-	if (key == Qt::Key_Backspace) { return BTRC_SHIM_SCANCODE_BACKSPACE; }
-	if (key == Qt::Key_Left) { return BTRC_SHIM_SCANCODE_LEFT; }
-	if (key == Qt::Key_End) { return BTRC_SHIM_SCANCODE_END; }
-	return 0;
-}
+unsigned int btrcQtScancode(int key) { return windowScancode(&nativeKeys, (unsigned int)key); }
 
 void btrcQtTurn() {
 	QCoreApplication::sendPostedEvents();
@@ -326,17 +298,8 @@ void BtrcQtCanvas::paintEvent(QPaintEvent* event) {
 
 void BtrcQtCanvas::resizeEvent(QResizeEvent* event) {
 	QWidget::resizeEvent(event);
-	int width = this->width();
-	int height = this->height();
 	if (base != nullptr) { base->setGeometry(rect()); }
-	btrcQtPlaceSurface(owner);
-	if (width <= 0 || height <= 0 || (width == owner->width && height == owner->height)) { return; }
-	owner->width = width;
-	owner->height = height;
-	btrcQtPushWindow(owner, BTRC_SHIM_EVENT_WINDOW_RESIZED);
-	btrcQtPushWindow(owner, BTRC_SHIM_EVENT_WINDOW_PIXEL_SIZE_CHANGED);
-	btrcQtPushWindow(owner, BTRC_SHIM_EVENT_WINDOW_EXPOSED);
-	if (liveResize != nullptr) { liveResize(owner->id, width, height); }
+	resizeContent(owner, width(), height());
 }
 
 void BtrcQtCanvas::moveEvent(QMoveEvent* event) {
@@ -346,8 +309,6 @@ void BtrcQtCanvas::moveEvent(QMoveEvent* event) {
 
 void BtrcQtCanvas::mouseMoveEvent(QMouseEvent* event) {
 	modifiers = btrcQtModifiers(event->modifiers());
-	/* A held pointer moves only as relative motion. */
-	if (btrcWaylandModesActive(owner->modes, BTRC_SHIM_WINDOW_MODE_POINTER_LOCK)) { return; }
 	pushPointer(owner, BTRC_SHIM_EVENT_MOUSE_MOTION, event->position(), 0, 0, 0);
 }
 
@@ -365,93 +326,34 @@ void BtrcQtCanvas::mouseReleaseEvent(QMouseEvent* event) {
 	pushPointer(owner, BTRC_SHIM_EVENT_MOUSE_BUTTON_UP, event->position(), buttonOf(event->button()), 0, clicks.count);
 }
 
-static void pushScroll(BtrcShimWindow* window, double dx, double dy, bool precise, int phase, int momentum) {
-	BtrcShimEvent wheel = {};
-	wheel.type = BTRC_SHIM_EVENT_MOUSE_WHEEL;
-	wheel.window = window->id;
-	wheel.x = (float)window->pointerX;
-	wheel.y = (float)window->pointerY;
-	wheel.wheelX = (float)dx;
-	wheel.wheelY = (float)dy;
-	wheel.data1 = precise ? 1 : 0;
-	wheel.data2 = BTRC_SHIM_SCROLL_PHASES(phase, momentum);
-	wheel.modifiers = modifiers;
-	wheel.timestampNs = btrcShimTicksNS();
-	btrcQtPush(wheel);
+static void setMomentumClock(BtrcShimWindow* window, bool active) {
+	if (!active) {
+		if (window->kineticClock != nullptr) { window->kineticClock->stop(); }
+		return;
+	}
+	if (window->kineticClock == nullptr) {
+		window->kineticClock = new QTimer(window->window);
+		window->kineticClock->setTimerType(Qt::PreciseTimer);
+		QObject::connect(window->kineticClock, &QTimer::timeout, window->window, [window] { stepMomentum(window, &window->kinetic); });
+	}
+	window->kineticClock->start(frameMilliseconds(btrcShimWindowRefreshRateMillihertz(window)));
 }
 
-static double seconds() { return (double)btrcShimTicksNS() / 1e9; }
-
-/* Momentum stops where new fingers touch down; it owes its end first. */
-static void stopMomentum(BtrcShimWindow* window) {
-	if (window->kineticClock != nullptr) { window->kineticClock->stop(); }
-	if (btrcKineticStop(&window->kinetic)) { pushScroll(window, 0.0, 0.0, true, BTRC_SHIM_SCROLL_NONE, BTRC_SHIM_SCROLL_ENDED); }
-}
-
-/* One step of momentum a frame. */
-static void stepMomentum(BtrcShimWindow* window) {
-	double dx = 0.0;
-	double dy = 0.0;
-	int phase = btrcKineticStep(&window->kinetic, seconds(), &dx, &dy);
-	if (phase != 0) { pushScroll(window, dx, dy, true, BTRC_SHIM_SCROLL_NONE, phase); }
-	if (!btrcKineticActive(&window->kinetic)) { window->kineticClock->stop(); }
-}
-
-/* A wheel turns in eighths of a degree, 120 to a notch; a touchpad's own
- * scrolling arrives in points, between a begin and an end. Qt's deltas are
- * positive up and left, the shim's wheel away from the user and right.
- * Where Qt sends no momentum after the fingers lift (Wayland sends none),
- * it is made here from their last motion (KineticScroll.h). */
 void BtrcQtCanvas::wheelEvent(QWheelEvent* event) {
 	modifiers = btrcQtModifiers(event->modifiers());
 	owner->pointerX = event->position().x();
 	owner->pointerY = event->position().y();
-	bool precise = !event->pixelDelta().isNull();
-	double dx = precise ? -event->pixelDelta().x() : -event->angleDelta().x() / 120.0;
-	double dy = precise ? event->pixelDelta().y() : event->angleDelta().y() / 120.0;
+	int phase = SCROLL_NONE;
 	switch (event->phase()) {
-	case Qt::ScrollBegin:
-		/* Qt on Wayland may begin a scroll twice. */
-		if (owner->scrolling) {
-			if (dx != 0.0 || dy != 0.0) {
-				pushScroll(owner, dx, dy, true, BTRC_SHIM_SCROLL_CHANGED, BTRC_SHIM_SCROLL_NONE);
-				btrcKineticNote(&owner->kinetic, seconds(), dx, dy);
-			}
-			break;
-		}
-		stopMomentum(owner);
-		owner->scrolling = true;
-		btrcKineticBegin(&owner->kinetic);
-		pushScroll(owner, dx, dy, true, BTRC_SHIM_SCROLL_BEGAN, BTRC_SHIM_SCROLL_NONE);
-		btrcKineticNote(&owner->kinetic, seconds(), dx, dy);
-		break;
-	case Qt::ScrollUpdate:
-		pushScroll(owner, dx, dy, true, owner->scrolling ? BTRC_SHIM_SCROLL_CHANGED : BTRC_SHIM_SCROLL_NONE, BTRC_SHIM_SCROLL_NONE);
-		btrcKineticNote(&owner->kinetic, seconds(), dx, dy);
-		break;
-	case Qt::ScrollEnd:
-		if (!owner->scrolling) { break; }
-		owner->scrolling = false;
-		pushScroll(owner, dx, dy, true, BTRC_SHIM_SCROLL_ENDED, BTRC_SHIM_SCROLL_NONE);
-		if (btrcKineticRelease(&owner->kinetic, seconds(), false, 0.0, 0.0)) {
-			if (owner->kineticClock == nullptr) {
-				BtrcShimWindow* window = owner;
-				window->kineticClock = new QTimer(window->window);
-				window->kineticClock->setTimerType(Qt::PreciseTimer);
-				QObject::connect(window->kineticClock, &QTimer::timeout, window->window, [window] { stepMomentum(window); });
-			}
-			owner->kineticClock->start(qMax(1, (int)lround(1000000.0 / (double)btrcShimWindowRefreshRateMillihertz(owner))));
-		}
-		break;
-	case Qt::ScrollMomentum:
-		stopMomentum(owner);
-		pushScroll(owner, dx, dy, true, BTRC_SHIM_SCROLL_NONE, BTRC_SHIM_SCROLL_CHANGED);
-		break;
-	default:
-		stopMomentum(owner);
-		pushScroll(owner, dx, dy, precise, BTRC_SHIM_SCROLL_NONE, BTRC_SHIM_SCROLL_NONE);
-		break;
+	case Qt::ScrollBegin: phase = SCROLL_BEGAN; break;
+	case Qt::ScrollUpdate: phase = SCROLL_CHANGED; break;
+	case Qt::ScrollEnd: phase = SCROLL_ENDED; break;
+	case Qt::ScrollMomentum: phase = SCROLL_MOMENTUM; break;
+	default: break;
 	}
+	QPoint pixels = event->pixelDelta();
+	QPoint angles = event->angleDelta();
+	scrollWindow(owner, &owner->kinetic, phase, pixels.x(), pixels.y(), angles.x(), angles.y());
 	event->accept();
 }
 
@@ -468,19 +370,14 @@ void BtrcQtCanvas::leaveEvent(QEvent* event) {
 /* What the input method composes arrives as editing, and what it commits
  * as text. */
 void BtrcQtCanvas::inputMethodEvent(QInputMethodEvent* event) {
-	BtrcShimEvent text = {};
-	text.window = owner->id;
 	if (!event->commitString().isEmpty()) {
-		text.type = BTRC_SHIM_EVENT_TEXT_INPUT;
-		btrcQtPush(text, event->commitString().toUtf8().constData());
+		pushWindowText(owner, event->commitString().toUtf8().constData(), false, 0);
 	}
 	int cursor = (int)event->preeditString().size();
 	for (const QInputMethodEvent::Attribute& attribute : event->attributes()) {
 		if (attribute.type == QInputMethodEvent::Cursor) { cursor = attribute.start; }
 	}
-	text.type = BTRC_SHIM_EVENT_TEXT_EDITING;
-	text.data1 = (int)event->preeditString().left(cursor).toUtf8().size();
-	btrcQtPush(text, event->preeditString().toUtf8().constData());
+	pushWindowText(owner, event->preeditString().toUtf8().constData(), true, (int)event->preeditString().left(cursor).toUtf8().size());
 	event->accept();
 }
 
@@ -493,70 +390,21 @@ QVariant BtrcQtCanvas::inputMethodQuery(Qt::InputMethodQuery query) const {
 	}
 }
 
-/* A touchpad's pinch and swipe, as BTRC_SHIM_EVENT_TOUCH_GESTURE reports
- * them: the swipe's travel, the pinch's scale and its rotation
- * counterclockwise in radians, all from the beginning. Qt's native gesture
- * events do not say which gesture began: libinput swipes with three or
- * more fingers and pinches with two or more, so two fingers begin a pinch,
- * more begin a swipe, and a swipe that then scales or turns ends cancelled
- * as the pinch it was begins. */
-static void pushGesture(BtrcShimWindow* window, unsigned int phase) {
-	BtrcShimEvent* gesture = &window->gesture;
-	gesture->gesturePhase = phase;
-	gesture->modifiers = modifiers;
-	gesture->touchTime = seconds();
-	gesture->timestampNs = btrcShimTicksNS();
-	btrcQtPush(*gesture);
-}
-
-static void beginGesture(BtrcShimWindow* window, unsigned int kind, unsigned int fingers, QPointF position) {
-	BtrcShimEvent* gesture = &window->gesture;
-	*gesture = BtrcShimEvent{};
-	gesture->type = BTRC_SHIM_EVENT_TOUCH_GESTURE;
-	gesture->window = window->id;
-	gesture->gestureKind = kind;
-	gesture->gestureFingers = fingers;
-	gesture->gestureScale = 1.0;
-	gesture->x = (float)position.x();
-	gesture->y = (float)position.y();
-	gesture->touchWidth = window->width;
-	gesture->touchHeight = window->height;
-	pushGesture(window, 1u);
-}
-
 static void nativeGesture(BtrcShimWindow* window, QNativeGestureEvent* event) {
-	BtrcShimEvent* gesture = &window->gesture;
 	modifiers = btrcQtModifiers(event->modifiers());
 	switch (event->gestureType()) {
-	case Qt::BeginNativeGesture: {
-		if (gesture->gestureKind != 0u) { pushGesture(window, 4u); }
-		int fingers = event->fingerCount();
-		beginGesture(window, fingers >= 3 ? 1u : 2u, (unsigned int)(fingers > 0 ? fingers : 2), event->position());
+	case Qt::BeginNativeGesture:
+		startGesture(window, event->fingerCount(), event->position().x(), event->position().y());
 		break;
-	}
 	case Qt::PanNativeGesture:
-		if (gesture->gestureKind == 0u) { break; }
-		gesture->gestureX += event->delta().x();
-		gesture->gestureY += event->delta().y();
-		pushGesture(window, 2u);
+		panGesture(window, event->delta().x(), event->delta().y());
 		break;
 	case Qt::ZoomNativeGesture:
 	case Qt::RotateNativeGesture:
-		if (gesture->gestureKind == 0u) { break; }
-		if (gesture->gestureKind == 1u) {
-			BtrcShimEvent swipe = *gesture;
-			pushGesture(window, 4u);
-			beginGesture(window, 2u, swipe.gestureFingers, QPointF(swipe.x, swipe.y));
-		}
-		/* A zoom is the change in scale; Qt turns clockwise in degrees. */
-		if (event->gestureType() == Qt::ZoomNativeGesture) { gesture->gestureScale += event->value(); }
-		else { gesture->gestureRotation -= event->value() * (3.14159265358979323846 / 180.0); }
-		pushGesture(window, 2u);
+		transformGesture(window, event->gestureType() == Qt::ZoomNativeGesture, event->value());
 		break;
 	case Qt::EndNativeGesture:
-		if (gesture->gestureKind == 0u) { break; }
-		pushGesture(window, 3u);
-		gesture->gestureKind = 0u;
+		endGesture(window);
 		break;
 	default: break;
 	}
@@ -569,10 +417,7 @@ bool BtrcQtCanvas::event(QEvent* event) {
 		return true;
 	}
 	if (event->type() == QEvent::DevicePixelRatioChange) {
-		btrcQtPushWindow(owner, BTRC_SHIM_EVENT_WINDOW_DISPLAY_SCALE_CHANGED);
-		btrcQtPushWindow(owner, BTRC_SHIM_EVENT_WINDOW_PIXEL_SIZE_CHANGED);
-		btrcQtPlaceSurface(owner);
-		btrcQtLinkDisplay(owner);
+		windowScaleChanged(owner);
 	}
 	return QWidget::event(event);
 }
@@ -602,11 +447,8 @@ void BtrcQtWindow::keyPressEvent(QKeyEvent* event) {
 	pushKey(owner, event, 1);
 	QString text = event->text();
 	bool chord = (event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) != 0;
-	if (!text.isEmpty() && !chord && text.at(0).unicode() >= 0x20u && text.at(0).unicode() != 0x7fu) {
-		BtrcShimEvent typed = {};
-		typed.type = BTRC_SHIM_EVENT_TEXT_INPUT;
-		typed.window = owner->id;
-		btrcQtPush(typed, text.toUtf8().constData());
+	if (!text.isEmpty() && keyTypesText(text.at(0).unicode(), chord)) {
+		pushWindowText(owner, text.toUtf8().constData(), false, 0);
 	}
 	event->accept();
 }
@@ -619,49 +461,20 @@ void BtrcQtWindow::keyReleaseEvent(QKeyEvent* event) {
 void BtrcQtWindow::changeEvent(QEvent* event) {
 	QMainWindow::changeEvent(event);
 	if (event->type() == QEvent::ActivationChange) {
-		bool active = isActiveWindow() && isVisible();
-		if (active != owner->focused) {
-			owner->focused = active;
-			btrcQtPushWindow(owner, active ? BTRC_SHIM_EVENT_WINDOW_FOCUS_GAINED : BTRC_SHIM_EVENT_WINDOW_FOCUS_LOST);
-			if (!active) { btrcWaylandModesFocusLost(owner->modes); }
-		}
+		qtActivation(owner, isActiveWindow(), isVisible());
 	} else if (event->type() == QEvent::WindowStateChange) {
-		bool minimized = (windowState() & Qt::WindowMinimized) != 0;
-		if (minimized != owner->minimized) {
-			owner->minimized = minimized;
-			btrcQtPushWindow(owner, minimized ? BTRC_SHIM_EVENT_WINDOW_MINIMIZED : BTRC_SHIM_EVENT_WINDOW_RESTORED);
-		}
-		bool fullScreen = (windowState() & Qt::WindowFullScreen) != 0;
-		if (fullScreen != owner->fullScreen) {
-			owner->fullScreen = fullScreen;
-			pushMode(owner, BTRC_SHIM_WINDOW_MODE_FULL_SCREEN, fullScreen, owner->fullScreenAsked ? BTRC_SHIM_WINDOW_MODE_REQUESTED : BTRC_SHIM_WINDOW_MODE_USER);
-			owner->fullScreenAsked = false;
-		}
+		windowStateChanged(owner, windowState().testFlag(Qt::WindowMinimized), windowState().testFlag(Qt::WindowFullScreen), false);
 	}
 }
 
 void BtrcQtWindow::showEvent(QShowEvent* event) {
 	QMainWindow::showEvent(event);
-	if (event->spontaneous() && owner->mapped) { return; }
-	owner->mapped = true;
-	btrcQtPlaceSurface(owner);
-	btrcQtPushWindow(owner, BTRC_SHIM_EVENT_WINDOW_SHOWN);
-	btrcQtPushWindow(owner, BTRC_SHIM_EVENT_WINDOW_EXPOSED);
+	qtVisibility(owner, true, event->spontaneous());
 }
 
 void BtrcQtWindow::hideEvent(QHideEvent* event) {
 	QMainWindow::hideEvent(event);
-	if (event->spontaneous()) { return; }
-	owner->mapped = false;
-	/* Forget the old parent even if Qt next reuses its address. */
-	btrcQtPlaceSurface(owner);
-	/* Qt does not always hear that a window it hides loses the keyboard. */
-	if (owner->focused) {
-		owner->focused = false;
-		btrcQtPushWindow(owner, BTRC_SHIM_EVENT_WINDOW_FOCUS_LOST);
-		btrcWaylandModesFocusLost(owner->modes);
-	}
-	btrcQtPushWindow(owner, BTRC_SHIM_EVENT_WINDOW_HIDDEN);
+	qtVisibility(owner, false, event->spontaneous());
 }
 
 /* A window that comes back from hiding has a new surface of its own on
@@ -809,8 +622,6 @@ void btrcShimWindowDestroy(BtrcShimWindow* window) {
 	delete window;
 }
 
-unsigned int btrcShimWindowId(BtrcShimWindow* window) { return window == nullptr ? 0u : window->id; }
-
 bool btrcShimWindowShow(BtrcShimWindow* window) {
 	window->window->show();
 	window->window->raise();
@@ -834,8 +645,6 @@ bool btrcShimWindowHide(BtrcShimWindow* window) {
 
 bool btrcShimWindowIsHidden(BtrcShimWindow* window) { return !window->window->isVisible(); }
 
-bool btrcShimWindowIsMinimized(BtrcShimWindow* window) { return window->minimized; }
-
 void btrcShimWindowSetTitle(BtrcShimWindow* window, const char* title) { window->window->setWindowTitle(QString::fromUtf8(title)); }
 
 /* The size asked for is the content's; the window adds its menu bar. */
@@ -850,20 +659,12 @@ void btrcShimWindowSetSize(BtrcShimWindow* window, int width, int height) {
 
 void btrcShimWindowSetMinimumSize(BtrcShimWindow* window, int width, int height) { window->content->setMinimumSize(qMax(0, width), qMax(0, height)); }
 
-int btrcShimWindowWidth(BtrcShimWindow* window) { return window->width; }
-
-int btrcShimWindowHeight(BtrcShimWindow* window) { return window->height; }
-
 double btrcShimWindowPixelDensity(BtrcShimWindow* window) { return window->window->devicePixelRatioF(); }
-
-int btrcShimWindowPixelWidth(BtrcShimWindow* window) { return (int)lround((double)window->width * btrcShimWindowPixelDensity(window)); }
-
-int btrcShimWindowPixelHeight(BtrcShimWindow* window) { return (int)lround((double)window->height * btrcShimWindowPixelDensity(window)); }
 
 int btrcShimWindowRefreshRateMillihertz(BtrcShimWindow* window) {
 	QScreen* screen = window->window->screen();
 	double rate = screen == nullptr ? 0.0 : screen->refreshRate();
-	return rate > 1.0 ? (int)lround(rate * 1000.0) : 120000;
+	return refreshMillihertz(rate);
 }
 
 /* The screen's place in the application's list, from one. */
@@ -873,36 +674,17 @@ long long btrcShimWindowDisplayId(BtrcShimWindow* window) {
 	return index < 0 ? 0 : (long long)index + 1;
 }
 
-void btrcShimWindowSafeAreaInsets(BtrcShimWindow* window, double* top, double* bottom, double* left, double* right) {
-	(void)window;
-	if (top != nullptr) { *top = 0.0; }
-	if (bottom != nullptr) { *bottom = 0.0; }
-	if (left != nullptr) { *left = 0.0; }
-	if (right != nullptr) { *right = 0.0; }
-}
-
-int btrcShimInputModality(void) { return 0; }
-
-/* The display link. Once the window has its GPU surface, the frames'
- * thread beats it (../WaylandFrames.h): as the compositor shows each frame
- * while the surface presents, so the program draws the next with a whole
- * refresh to spare, and at the refresh rate while it presents nothing. Qt's
- * main loop does nothing for it. Before then, a precise timer ticks at the
- * screen's rate. */
 void btrcQtLinkDisplay(BtrcShimWindow* window) {
-	int rate = btrcShimWindowRefreshRateMillihertz(window);
-	double density = btrcShimWindowPixelDensity(window);
-	__atomic_store_n(&window->frameRate, rate > 0 ? rate : 120000, __ATOMIC_RELAXED);
-	__atomic_store(&window->frameDensity, &density, __ATOMIC_RELAXED);
-	if (window->frames && window->presents == nullptr) { window->frameClock->start(qMax(1, (int)lround(1000000.0 / (double)window->frameRate))); }
+	WindowTiming timing = windowTiming(window, window->frames, window->presents != nullptr);
+	__atomic_store_n(&window->frameRate, timing.rate, __ATOMIC_RELAXED);
+	__atomic_store(&window->frameDensity, &timing.density, __ATOMIC_RELAXED);
+	if (timing.toolkitClock) { window->frameClock->start(frameMilliseconds(timing.rate)); }
 	else { window->frameClock->stop(); }
-	btrcWaylandFramesSetPeriod(window->presents, window->frames ? (unsigned long long)(1e12 / (double)window->frameRate) : 0);
+	btrcWaylandFramesSetPeriod(window->presents, timing.period);
 }
 
 void btrcShimWindowSetDisplayFrameActive(BtrcShimWindow* window, bool active) {
-	if (window == nullptr || active == window->frames) { return; }
-	window->frames = active;
-	btrcQtLinkDisplay(window);
+	if (window != nullptr) { setDisplayActive(window, &window->frames, active); }
 }
 
 static Qt::CursorShape cursorShape(int cursor) {
@@ -934,73 +716,27 @@ void btrcShimWindowSetCursor(BtrcShimWindow* window, int cursor) { showCursor(wi
 
 /* A picture cursor is drawn at its size in points: its pixmap carries the
  * image's pixels per point, and its hot spot is in points. */
-bool btrcShimWindowSetPixelCursor(BtrcShimWindow* window, const unsigned char* rgba, int width, int height, int hotX, int hotY, double scale) {
-	if (rgba == nullptr) {
-		btrcShimWindowSetCursor(window, BTRC_SHIM_CURSOR_DEFAULT);
-		return true;
-	}
-	if (width <= 0 || height <= 0 || width > 1024 || height > 1024) { return false; }
-	double points = scale > 0.0 ? scale : 1.0;
+static void nativePixelCursor(BtrcShimWindow* window, const unsigned char* rgba, int width, int height, int hotX, int hotY, double scale) {
+	CursorMetrics metrics;
+	cursorMetrics(&metrics, width, height, hotX, hotY, scale);
 	QPixmap pixmap = QPixmap::fromImage(btrcQtImage(rgba, width, height));
-	pixmap.setDevicePixelRatio(points);
-	showCursor(window, QCursor(pixmap, (int)(hotX / points), (int)(hotY / points)));
-	return true;
+	pixmap.setDevicePixelRatio(metrics.scale);
+	showCursor(window, QCursor(pixmap, metrics.hotX, metrics.hotY));
 }
 
 /* Qt Widgets offers neither a pointer lock nor the Wayland keyboard
  * shortcuts inhibitor to its applications: on Wayland the window asks the
  * compositor itself, on Qt's connection (Wayland.cpp). */
 bool btrcShimWindowSupportsMode(BtrcShimWindow* window, int mode) {
-	return mode == BTRC_SHIM_WINDOW_MODE_FULL_SCREEN || btrcWaylandModesSupports(window->modes, mode);
+	return supportsWindowMode(window, mode, false);
 }
 
 void btrcShimWindowRequestMode(BtrcShimWindow* window, int mode, bool on) {
-	if (mode == BTRC_SHIM_WINDOW_MODE_FULL_SCREEN) {
-		if (on == window->fullScreen) { return; }
-		window->fullScreenAsked = true;
-		if (on) { window->window->setWindowState(window->window->windowState() | Qt::WindowFullScreen); }
-		else { window->window->setWindowState(window->window->windowState() & ~Qt::WindowFullScreen); }
-	} else if (btrcWaylandModesSupports(window->modes, mode)) {
-		btrcQtModesRequest(window, mode, on);
-	} else if (on) {
-		pushMode(window, mode, false, BTRC_SHIM_WINDOW_MODE_REFUSED);
-	}
+	requestWindowMode(window, mode, on);
 }
 
 bool btrcShimWindowModeActive(BtrcShimWindow* window, int mode) {
-	if (mode == BTRC_SHIM_WINDOW_MODE_FULL_SCREEN) { return window->fullScreen; }
-	return btrcWaylandModesActive(window->modes, mode);
-}
-
-/* Qt lays out and paints a window at its next update, whatever is batched. */
-void btrcShimWindowBeginBatchUpdates(BtrcShimWindow* window) { (void)window; }
-
-void btrcShimWindowEndBatchUpdates(BtrcShimWindow* window) { (void)window; }
-
-/* Qt Widgets presents no wider range than sRGB. */
-void btrcShimWindowSetExtendedDynamicRange(BtrcShimWindow* window, bool enabled) {
-	(void)window;
-	(void)enabled;
-}
-
-double btrcShimWindowCurrentEdrHeadroom(BtrcShimWindow* window) {
-	(void)window;
-	return 1.0;
-}
-
-double btrcShimWindowPotentialEdrHeadroom(BtrcShimWindow* window) {
-	(void)window;
-	return 1.0;
-}
-
-void btrcShimWindowSetColorSpace(BtrcShimWindow* window, int colorSpace) {
-	(void)window;
-	(void)colorSpace;
-}
-
-bool btrcShimWindowSupportsSoftware(BtrcShimWindow* window) {
-	(void)window;
-	return true;
+	return activeWindowMode(window, mode, false);
 }
 
 /* Wayland places the GPU surface below the window. X11 cannot, so there the
@@ -1011,28 +747,20 @@ bool btrcShimWindowShowsPictures(BtrcShimWindow* window) {
 }
 
 void btrcShimWindowShowPicture(BtrcShimWindow* window, const unsigned char* pixels, int pixelWidth, int pixelHeight) {
-	if (pixels == nullptr || pixelWidth <= 0 || pixelHeight <= 0) { window->picture = QImage(); }
-	else { window->picture = btrcQtImage(pixels, pixelWidth, pixelHeight); }
+	window->picture = btrcQtImage(pixels, pixelWidth, pixelHeight);
 	window->content->update();
 }
 
 /* While text is being entered the input method is told so: it may then
  * compose, and show what it composes beside the text input area. */
-void btrcShimWindowStartTextInput(BtrcShimWindow* window) {
-	if (window->textInput) { return; }
-	window->textInput = true;
-	window->content->setAttribute(Qt::WA_InputMethodEnabled, true);
-	if (window->content->hasFocus()) { QGuiApplication::inputMethod()->update(Qt::ImEnabled | Qt::ImCursorRectangle); }
+static void nativeTextInput(BtrcShimWindow* window, bool enabled) {
+	window->content->setAttribute(Qt::WA_InputMethodEnabled, enabled);
+	if (window->content->hasFocus()) {
+		Qt::InputMethodQueries queries = Qt::ImEnabled;
+		if (enabled) { queries |= Qt::ImCursorRectangle; }
+		QGuiApplication::inputMethod()->update(queries);
+	}
 }
-
-void btrcShimWindowStopTextInput(BtrcShimWindow* window) {
-	if (!window->textInput) { return; }
-	window->textInput = false;
-	window->content->setAttribute(Qt::WA_InputMethodEnabled, false);
-	if (window->content->hasFocus()) { QGuiApplication::inputMethod()->update(Qt::ImEnabled); }
-}
-
-bool btrcShimWindowTextInputActive(BtrcShimWindow* window) { return window->textInput; }
 
 void btrcShimWindowClearComposition(BtrcShimWindow* window) {
 	if (window->content->hasFocus()) { QGuiApplication::inputMethod()->reset(); }
@@ -1047,15 +775,13 @@ unsigned int btrcShimModState(void) { return modifiers; }
 
 /* Touchscreens reach Qt's widgets as Qt's own gestures; BTRC's drawn views
  * get a touch as the pointer events Qt makes of it. */
-int btrcShimTouchCapability(void) { return 0; }
-
 const char* btrcShimTouchLimitation(void) { return "the Qt toolkit gives drawn views a touchscreen's touches as pointer events"; }
 
 /* Text is laid out by Qt in the desktop's font and drawn as coverage; the
  * picture is that coverage as white's alpha. A 72 dpi image makes a point
  * one pixel. */
 unsigned char* btrcShimRasterizeText(const char* text, double pixelSize, bool bold, int lineHeight, int* width, int* height) {
-	if (text == nullptr || width == nullptr || height == nullptr || !(pixelSize > 0.0)) {
+	if (!validTextRun(text, pixelSize, width, height)) {
 		btrcQtFail("invalid text run");
 		return nullptr;
 	}
@@ -1068,18 +794,13 @@ unsigned char* btrcShimRasterizeText(const char* text, double pixelSize, bool bo
 	QString run = QString::fromUtf8(text);
 	QFontMetricsF metrics(font, &probe);
 	QRectF ink = metrics.boundingRect(run);
-	double advance = metrics.horizontalAdvance(run);
-	double left = qMin(0.0, ink.left());
-	double right = qMax(advance, ink.right());
-	double top = qMin(-metrics.ascent(), ink.top());
-	double bottom = qMax(metrics.descent(), ink.bottom());
-	int drawnWidth = qMax(1, (int)ceil(right - left));
-	int drawnHeight = qMax(lineHeight, (int)ceil(bottom - top));
-	if (drawnWidth > 8192 || drawnHeight > 8192) {
+	TextBounds bounds;
+	if (!measureTextRun(&bounds, ink.left(), ink.right(), ink.top(), ink.bottom(), metrics.horizontalAdvance(run), -metrics.ascent(), metrics.descent(), lineHeight, false)) {
 		btrcQtFail("the text run cannot be drawn");
 		return nullptr;
 	}
-	QImage image(drawnWidth, drawnHeight, QImage::Format_ARGB32_Premultiplied);
+	QImage image(bounds.width, bounds.height, QImage::Format_ARGB32_Premultiplied);
+	if (image.isNull()) { return nullptr; }
 	image.setDotsPerMeterX(2835);
 	image.setDotsPerMeterY(2835);
 	image.fill(Qt::transparent);
@@ -1087,27 +808,11 @@ unsigned char* btrcShimRasterizeText(const char* text, double pixelSize, bool bo
 		QPainter painter(&image);
 		painter.setFont(font);
 		painter.setPen(Qt::white);
-		double baseline = (drawnHeight - (bottom - top)) / 2.0 - top;
-		painter.drawText(QPointF(-left, baseline), run);
+		painter.drawText(QPointF(bounds.x, bounds.y), run);
 	}
-	auto* pixels = (unsigned char*)malloc((size_t)drawnWidth * (size_t)drawnHeight * 4u);
-	if (pixels == nullptr) { return nullptr; }
-	for (int row = 0; row < drawnHeight; row++) {
-		const QRgb* line = reinterpret_cast<const QRgb*>(image.constScanLine(row));
-		for (int column = 0; column < drawnWidth; column++) {
-			unsigned char* pixel = pixels + ((size_t)row * (size_t)drawnWidth + (size_t)column) * 4u;
-			pixel[0] = 255u;
-			pixel[1] = 255u;
-			pixel[2] = 255u;
-			pixel[3] = (unsigned char)qAlpha(line[column]);
-		}
-	}
-	*width = drawnWidth;
-	*height = drawnHeight;
-	return pixels;
+	return textRunMask(&bounds, nullptr, reinterpret_cast<const uint32_t*>(image.constBits()),
+	                   (size_t)image.bytesPerLine() / sizeof(uint32_t), width, height);
 }
-
-void btrcShimFreePixels(unsigned char* pixels) { free(pixels); }
 
 bool btrcShimSetClipboardText(const char* text) {
 	if (application == nullptr || text == nullptr) { return false; }
@@ -1123,42 +828,11 @@ char* btrcShimGetClipboardText(void) {
 	return text.isNull() ? nullptr : strdup(text.toUtf8().constData());
 }
 
-void btrcShimFree(char* text) { free(text); }
-
 int btrcShimPollEvent(BtrcShimEvent* out) {
 	QCoreApplication::sendPostedEvents();
 	QCoreApplication::processEvents(QEventLoop::AllEvents);
 	(void)btrcQtRunPollers();
 	return pop(out);
-}
-
-int btrcShimWaitEvent(BtrcShimEvent* out, int timeoutMilliseconds) {
-	if (btrcShimPollEvent(out)) { return 1; }
-	if (timeoutMilliseconds == 0) { return 0; }
-	QDeadlineTimer deadline = timeoutMilliseconds < 0 ? QDeadlineTimer(QDeadlineTimer::Forever) : QDeadlineTimer(timeoutMilliseconds);
-	static QTimer* waking;
-	if (waking == nullptr) {
-		waking = new QTimer;
-		waking->setSingleShot(true);
-		waking->setTimerType(Qt::PreciseTimer);
-	}
-	for (;;) {
-		int wait = btrcQtRunPollers();
-		long long left = deadline.isForever() ? -1 : deadline.remainingTime();
-		if (!deadline.isForever() && left <= 0) { return pop(out); }
-		if (wait >= 0 && (left < 0 || wait < left)) { left = wait; }
-		if (left >= 0) { waking->start((int)left); }
-		QCoreApplication::processEvents(QEventLoop::WaitForMoreEvents);
-		waking->stop();
-		QCoreApplication::sendPostedEvents();
-		if (pop(out)) { return 1; }
-	}
-}
-
-bool btrcShimPushWake(void) {
-	BtrcShimEvent event = {};
-	event.type = BTRC_SHIM_EVENT_USER;
-	return btrcQtPush(event);
 }
 
 bool btrcShimApplicationActivate(void) {
@@ -1192,28 +866,7 @@ int btrcShimAutomationDisplay(void) {
 unsigned long btrcShimAutomationSerial(void) { return arrivals; }
 
 int btrcShimAutomationAwait(unsigned long serial, int timeoutMilliseconds) {
-	QDeadlineTimer deadline(timeoutMilliseconds);
-	while (arrivals == serial && !deadline.hasExpired()) { btrcQtTurn(); }
-	if (arrivals == serial) { return 0; }
-	/* One act of input is several events: wait until they stop arriving. */
-	unsigned long seen = arrivals;
-	QDeadlineTimer quiet(20);
-	while (!quiet.hasExpired()) {
-		btrcQtTurn();
-		if (arrivals != seen) {
-			seen = arrivals;
-			quiet = QDeadlineTimer(20);
-		}
-	}
-	return 1;
-}
-
-int btrcShimAutomationPointer(unsigned int window, double* x, double* y) {
-	BtrcShimWindow* candidate = btrcQtWindowWithId(window);
-	if (candidate == nullptr || x == nullptr || y == nullptr) { return 0; }
-	*x = candidate->pointerX;
-	*y = candidate->pointerY;
-	return candidate->pointerInside ? 1 : 0;
+	return awaitWindowInput(&arrivals, serial, timeoutMilliseconds, timeoutMilliseconds == -1);
 }
 
 int btrcShimAutomationWindows(void) { return (int)windows.size(); }
@@ -1225,74 +878,22 @@ int btrcShimAutomationTextFocused(unsigned int window) {
 	return qobject_cast<QLineEdit*>(focus) != nullptr || qobject_cast<QTextEdit*>(focus) != nullptr || qobject_cast<QPlainTextEdit*>(focus) != nullptr || qobject_cast<QAbstractSpinBox*>(focus) != nullptr ? 1 : 0;
 }
 
-/* Queue input for the views BTRC draws. Native buttons handle their own
- * activation, just as they do when a user presses them. */
-static bool injected(void* context, const BtrcShimEvent* event, const char* text) {
-	(void)context;
-	return btrcQtPush(*event, text);
-}
-
-bool btrcShimInjectClick(unsigned int windowId, double x, double y, int button, int clickCount) {
-	BtrcShimWindow* window = btrcQtWindowWithId(windowId);
-	if (window == nullptr) { return false; }
-	if (btrcShimMapDriverButton(button) == 1u && QRectF(window->content->rect()).contains(x, y)) {
-		QWidget* hit = window->content->childAt((int)x, (int)y);
-		for (; hit != nullptr && hit != window->content; hit = hit->parentWidget()) {
-			if (auto* target = qobject_cast<QAbstractButton*>(hit)) {
-				target->click();
-				return true;
-			}
+static bool nativeClickButton(BtrcShimWindow* window, double x, double y) {
+	if (!QRectF(window->content->rect()).contains(x, y)) { return false; }
+	QWidget* hit = window->content->childAt((int)x, (int)y);
+	for (; hit != nullptr && hit != window->content; hit = hit->parentWidget()) {
+		if (auto* target = qobject_cast<QAbstractButton*>(hit)) {
+			target->click();
+			return true;
 		}
 	}
-	return btrcShimEmitClickEvents(injected, nullptr, windowId, x, y, button, clickCount);
+	return false;
 }
 
-bool btrcShimInjectDrag(unsigned int windowId, double fromX, double fromY, double toX, double toY, int steps) {
-	return btrcQtWindowWithId(windowId) != nullptr && btrcShimEmitDragEvents(injected, nullptr, windowId, fromX, fromY, toX, toY, steps);
-}
-
-bool btrcShimInjectScroll(unsigned int windowId, double x, double y, double dx, double dy, bool momentum) {
-	return btrcQtWindowWithId(windowId) != nullptr && btrcShimEmitScrollEvents(injected, nullptr, windowId, x, y, dx, dy, momentum);
-}
-
-bool btrcShimInjectTwoFingerSwipe(unsigned int windowId, double x, double y, double dx, double dy, int steps) {
-	return btrcQtWindowWithId(windowId) != nullptr && btrcShimEmitTwoFingerSwipeEvents(injected, nullptr, windowId, x, y, dx, dy, steps, (double)btrcShimTicksNS() / 1e9);
-}
-
-bool btrcShimInjectPinch(unsigned int windowId, double x, double y, double magnification, int steps) {
-	return btrcQtWindowWithId(windowId) != nullptr && btrcShimEmitPinchEvents(injected, nullptr, windowId, x, y, magnification, steps, (double)btrcShimTicksNS() / 1e9);
-}
-
-bool btrcShimInjectKey(unsigned int windowId, const char* keyName, const char* text, unsigned int keyModifiers) {
-	return btrcQtWindowWithId(windowId) != nullptr && btrcShimEmitKeyEvents(injected, nullptr, windowId, keyName, text, keyModifiers);
-}
-
-/* The last picture BTRC showed, or opaque black, with the controls over it;
- * none for a window whose frames go to its GPU surface. */
-unsigned char* btrcShimCaptureWindowRgba(unsigned int windowId, int* outWidth, int* outHeight) {
-	if (outWidth == nullptr || outHeight == nullptr) { return nullptr; }
-	*outWidth = 0;
-	*outHeight = 0;
-	BtrcShimWindow* window = btrcQtWindowWithId(windowId);
-	/* What the GPU surface shows is the compositor's; a window that presents
-	 * there is captured by drawing a frame off screen (ShimWindow.render). */
-	if (window == nullptr || (window->child != nullptr && window->picture.isNull())) { return nullptr; }
-	int width = btrcShimWindowPixelWidth(window);
-	int height = btrcShimWindowPixelHeight(window);
-	if (width <= 0 || height <= 0 || (size_t)width > SIZE_MAX / 4u / (size_t)height) { return nullptr; }
-	size_t length = (size_t)width * (size_t)height * 4u;
-	auto* rgba = (unsigned char*)calloc(1, length);
-	if (rgba == nullptr) { return nullptr; }
+static unsigned char* nativeCopyPicture(BtrcShimWindow* window, int width, int height) {
+	if (window->child != nullptr && window->picture.isNull()) { return nullptr; }
 	QImage shown = window->picture.convertToFormat(QImage::Format_RGBA8888);
-	if (!shown.isNull() && shown.width() == width && shown.height() == height) {
-		for (int row = 0; row < height; row++) { memcpy(rgba + (size_t)row * (size_t)width * 4u, shown.constScanLine(row), (size_t)width * 4u); }
-	} else {
-		for (size_t index = 3; index < length; index += 4u) { rgba[index] = 255u; }
-	}
-	(void)btrcShimWindowDrawControls(window, rgba, width, height);
-	*outWidth = width;
-	*outHeight = height;
-	return rgba;
+	return copyWindowPicture(shown.constBits(), shown.width(), shown.height(), (size_t)shown.bytesPerLine(), width, height);
 }
 
 void btrcQtDisplayFrame(BtrcShimWindow* window) {
@@ -1300,15 +901,7 @@ void btrcQtDisplayFrame(BtrcShimWindow* window) {
 	int rate = __atomic_load_n(&window->frameRate, __ATOMIC_RELAXED);
 	double density = 1.0;
 	__atomic_load(&window->frameDensity, &density, __ATOMIC_RELAXED);
-	BtrcShimEvent event = {};
-	event.type = BTRC_SHIM_EVENT_DISPLAY_FRAME;
-	event.window = window->id;
-	event.frameTimestampNs = now;
-	event.frameTargetTimestampNs = now + (unsigned long long)(1e12 / (double)rate);
-	event.frameRefreshRateMillihertz = rate;
-	event.frameDisplayScale = density;
-	event.frameSequence = __atomic_add_fetch(&window->frameSequence, 1ULL, __ATOMIC_RELAXED);
-	event.timestampNs = now;
+	unsigned long long sequence = __atomic_add_fetch(&window->frameSequence, 1ULL, __ATOMIC_RELAXED);
 	btrcWaylandFramesWatch(window->presents);
-	btrcQtPush(event);
+	pushDisplayFrame(window, now, rate, density, sequence);
 }

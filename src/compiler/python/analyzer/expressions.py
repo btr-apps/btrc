@@ -9,14 +9,17 @@ from typing import TYPE_CHECKING
 from src.compiler.python.analyzer.aggregates import InitializerPlan
 from src.compiler.python.analyzer.ownership import MutexDestroyReceiverPlan
 from src.compiler.python.analyzer.program import STRING_CONSTANT_NODES, DeclarationIndex, Occurrence
+from src.compiler.python.analyzer.span_returns import TEMPORARY_OWNER, pointer_fields
 from src.compiler.python.analyzer.types import (
     _RUNTIME_AGGREGATE_BASES,
     NONESCAPING_RICH_ENUM_REASON,
     NONESCAPING_STRUCT_REASON,
+    SPAN_METHODS,
     THREAD_AGGREGATE_RESULT_MESSAGE,
     OperatorTypeError,
     TypeIdentity,
 )
+from src.compiler.python.analyzer.unsafe import check_call, raw_value, require_raw
 from src.compiler.python.frontend.native.models import NativeHeaderSource
 from src.compiler.python.lexer.lexer import LiteralDecoder
 from src.compiler.python.syntax.ast.generated import (
@@ -314,6 +317,7 @@ class ExpressionAnalyzer:
         return True
 
     def _validate_indexed_method_access(self, protocol, method, line, col) -> None:
+        check_call(self.session, method, line, col)
         if method is None or method.access != "private":
             return
         owner = protocol.class_info.method_owners.get(method.name, protocol.class_info.name)
@@ -833,6 +837,73 @@ class ExpressionAnalyzer:
             if prefix != "self" and prefix not in collected:
                 collected.append(prefix)
 
+    def _span_inputs(self, call: CallExpr):
+        """Yield backing expressions and the type of any projected raw argument.
+
+        Builtin offsets, lengths and status outputs never own storage. For a
+        user projection we conservatively borrow all possible backing inputs,
+        including when the body came from a separate compilation unit.
+        """
+        if self._is_span_constructor(call):
+            if call.args:
+                yield call.args[0], None
+            return
+        target = call.callee
+        if not isinstance(target, FieldAccessExpr):
+            return
+        receiver = target.obj
+        if (
+            isinstance(receiver, GenericTypeRef)
+            and receiver.type.base == "Span"
+            and target.field in {"reinterpret", "tryReinterpret"}
+        ):
+            if call.args:
+                yield call.args[0], None
+            return
+        result = self.types.canonical_type(self.infer_type(call))
+        if result is None or result.base != "Span" or result.pointer_depth:
+            return
+        yield receiver, None
+        receiver_type = self.types.canonical_type(self.infer_type(receiver))
+        if receiver_type is not None and receiver_type.base == "Span":
+            return
+        for argument in call.args:
+            if self._is_span_constructor(argument):
+                yield argument, None
+                continue
+            value = self.types.canonical_type(self.infer_type(argument))
+            if value is None:
+                continue
+            if (
+                (value.base == "Span" and not value.pointer_depth)
+                or value.base == "Array"
+                or value.base in self.index.class_table
+                or value.base in self.index.interface_table
+            ):
+                yield argument, None
+            elif value.is_array or value.pointer_depth or self.types.record_tag_name(value.base) in self.index.struct_table:
+                yield argument, value
+
+    def _caller_storage(self, expression) -> bool:
+        """Whether an external buffer argument is rooted outside this frame."""
+        while isinstance(expression, (CastExpr, FieldAccessExpr, IndexExpr, UnaryExpr)):
+            if isinstance(expression, CastExpr):
+                expression = expression.expr
+            elif isinstance(expression, UnaryExpr):
+                if expression.op not in {"&", "*"}:
+                    return False
+                expression = expression.operand
+            else:
+                expression = expression.obj
+        if isinstance(expression, TernaryExpr):
+            return self._caller_storage(expression.true_expr) and self._caller_storage(expression.false_expr)
+        if isinstance(expression, Identifier):
+            symbol = self.session.scope.lookup(expression.name)
+            return symbol is not None and (
+                symbol.kind == "param" or symbol is self.session.global_scope.lookup(expression.name)
+            )
+        return isinstance(expression, (SelfExpr, NullLiteral))
+
     def _collect_borrowed_owners(self, expression, *, is_span: bool, collected: list[str]) -> None:
         if expression is None:
             return
@@ -857,11 +928,29 @@ class ExpressionAnalyzer:
                         collected.append(inherited)
                 if is_span or self.types.type_borrows_managed_reference(self.infer_type(expression)):
                     self._append_borrowed_path(path, collected)
+            elif is_span:
+                self._collect_borrowed_owners(expression.obj, is_span=True, collected=collected)
             return
         if isinstance(expression, CastExpr):
             self._collect_borrowed_owners(expression.expr, is_span=is_span, collected=collected)
             return
         if isinstance(expression, UnaryExpr) and expression.op in {"&", "*"}:
+            if is_span and expression.op == "&":
+                # Even a by-value parameter has a frame-local address.
+                operand = expression.operand
+                while isinstance(operand, (FieldAccessExpr, IndexExpr)):
+                    if isinstance(operand, FieldAccessExpr) and operand.arrow:
+                        break
+                    operand = operand.obj
+                if isinstance(operand, Identifier):
+                    symbol = self.session.scope.lookup(operand.name)
+                    if (
+                        symbol is not None
+                        and symbol.kind != "function"
+                        and symbol is not self.session.global_scope.lookup(operand.name)
+                        and TEMPORARY_OWNER not in collected
+                    ):
+                        collected.append(TEMPORARY_OWNER)
             self._collect_borrowed_owners(expression.operand, is_span=is_span, collected=collected)
             return
         if isinstance(expression, BinaryExpr):
@@ -877,22 +966,20 @@ class ExpressionAnalyzer:
             self._collect_borrowed_owners(expression.false_expr, is_span=is_span, collected=collected)
             return
         if isinstance(expression, CallExpr):
-            if is_span and isinstance(expression.callee, Identifier) and expression.callee.name == "Span":
-                if expression.args:
-                    self._collect_borrowed_owners(expression.args[0], is_span=True, collected=collected)
-            elif (
-                is_span
-                and isinstance(expression.callee, FieldAccessExpr)
-                and isinstance(expression.callee.obj, GenericTypeRef)
-                and expression.callee.obj.type.base == "Span"
-                and expression.callee.field in {"reinterpret", "tryReinterpret"}
-                and expression.args
-            ):
-                self._collect_borrowed_owners(expression.args[0], is_span=True, collected=collected)
-            elif is_span and isinstance(expression.callee, FieldAccessExpr):
-                call_type = self.types.canonical_type(self.infer_type(expression))
-                if call_type is not None and call_type.base == "Span" and call_type.pointer_depth == 0:
-                    self._collect_borrowed_owners(expression.callee.obj, is_span=True, collected=collected)
+            if is_span:
+                for source, external in self._span_inputs(expression):
+                    self._collect_borrowed_owners(source, is_span=True, collected=collected)
+                    if external is not None:
+                        if not self._caller_storage(source) and TEMPORARY_OWNER not in collected:
+                            collected.append(TEMPORARY_OWNER)
+                        # A record projection borrows its pointer field too.
+                        # Elided bodies do not identify which field was used.
+                        while isinstance(source, CastExpr) or isinstance(source, UnaryExpr) and source.op in {"&", "*"}:
+                            source = source.expr if isinstance(source, CastExpr) else source.operand
+                        path = self._access_path(source)
+                        if path:
+                            for field in pointer_fields(self.types, external):
+                                self._append_borrowed_path(f"{path}.{field}", collected)
             elif (
                 isinstance(expression.callee, FieldAccessExpr)
                 and isinstance(expression.callee.obj, Identifier)
@@ -932,23 +1019,14 @@ class ExpressionAnalyzer:
             return self._span_has_temporary_managed_receiver(
                 expression.true_expr
             ) or self._span_has_temporary_managed_receiver(expression.false_expr)
-        if isinstance(expression, CallExpr) and isinstance(expression.callee, FieldAccessExpr):
-            if (
-                isinstance(expression.callee.obj, GenericTypeRef)
-                and expression.callee.obj.type.base == "Span"
-                and expression.callee.field in {"reinterpret", "tryReinterpret"}
-                and expression.args
-            ):
-                return self._span_has_temporary_managed_receiver(expression.args[0])
-            call_type = self.types.canonical_type(self.infer_type(expression))
-            if call_type is not None and call_type.base == "Span" and call_type.pointer_depth == 0:
-                receiver = expression.callee.obj
-                receiver_type = self.types.canonical_type(self.infer_type(receiver))
-                if receiver_type is not None and receiver_type.base == "Span":
-                    return self._span_has_temporary_managed_receiver(receiver)
-                if isinstance(receiver, (CallExpr, NewExpr)) and self.ownership.is_managed_result_type(receiver_type):
+        if isinstance(expression, CallExpr):
+            for source, _ in self._span_inputs(expression):
+                if isinstance(source, (CallExpr, NewExpr)) and self.ownership.is_managed_result_type(
+                    self.infer_type(source)
+                ):
                     return True
-                return self.has_temporary_managed_owner(receiver)
+                if self.has_temporary_managed_owner(source) or self._span_has_temporary_managed_receiver(source):
+                    return True
         return False
 
     def record_local_borrow(self, name: str, type_expr, initializer) -> None:
@@ -975,7 +1053,7 @@ class ExpressionAnalyzer:
             if path == name:
                 continue
             recorded.append(path)
-            if path not in self.session.active_borrows:
+            if path != TEMPORARY_OWNER and path not in self.session.active_borrows:
                 self.session.active_borrows[path] = name
         if recorded:
             self.session.borrower_targets[name] = recorded
@@ -1081,6 +1159,8 @@ class ExpressionAnalyzer:
             return
         target = self.infer_type(expression.target)
         canonical_target = self.types.canonical_type(target)
+        if expression.op in ("+=", "-=") and self.storage.is_raw_pointer_value(canonical_target):
+            require_raw(self.session, expression)
         if canonical_target is not None and canonical_target.base == "Atomic" and canonical_target.pointer_depth == 0:
             self.session.error(
                 "Atomic<T> owner cannot be assigned or copied; use Atomic.init/store on stable storage",
@@ -1245,6 +1325,8 @@ class ExpressionAnalyzer:
         if expression.op == "*":
             valid = value_type.pointer_depth > 0 or value_type.is_array
         elif expression.op in ("++", "--"):
+            if self.storage.is_raw_pointer_value(value_type):
+                require_raw(self.session, expression)
             valid = self.is_lvalue(expression.operand) and (
                 self.types.is_numeric_value(value_type) or value_type.pointer_depth > 0
             )
@@ -1399,7 +1481,12 @@ class ExpressionAnalyzer:
         name = expression.name
         if (direct_callee and name in {"Atomic", "Span"}) or (qualification_receiver and name == "MemoryOrder"):
             return
-        if self.session.scope.lookup(name) is not None:
+        binding = self.session.scope.lookup(name)
+        if binding is None or binding.kind == "function":
+            target = self.index.function_table.get(name)
+            if target is not None:
+                check_call(self.session, target, expression.line, expression.col, direct=direct_callee)
+        if binding is not None:
             return
         if self.ownership.validate_raw_lifetime_value(expression, direct_callee):
             return
@@ -1644,7 +1731,7 @@ class ExpressionAnalyzer:
                 expression.col,
             )
             return
-        if self._nonportable_pointer_integer_cast(source, target, expression.expr):
+        if self._nonportable_pointer_integer_cast(source, target, expression):
             self.session.error("Pointer/integer casts require intptr_t or uintptr_t", expression.line, expression.col)
             return
         if self.types.is_void_value(source):
@@ -1696,7 +1783,7 @@ class ExpressionAnalyzer:
             return False
         return not (source_callable and target.base == "bool" and (target.pointer_depth == 0))
 
-    def _nonportable_pointer_integer_cast(self, source, target, value) -> bool:
+    def _nonportable_pointer_integer_cast(self, source, target, expression) -> bool:
         source_pointer = bool(
             source.is_array or source.pointer_depth > 0 or self.ownership.is_managed_result_type(source)
         )
@@ -1705,10 +1792,11 @@ class ExpressionAnalyzer:
         )
         if source_pointer == target_pointer:
             return False
-        if target_pointer and (not source_pointer) and self.is_known_numeric_zero(value):
+        if target_pointer and (not source_pointer) and self.is_known_numeric_zero(expression.expr):
             return False
         scalar = target if source_pointer else source
         if scalar.base in {"intptr_t", "uintptr_t"}:
+            require_raw(self.session, expression)
             return False
         return bool(
             scalar.pointer_depth == 0
@@ -2902,6 +2990,8 @@ class ExpressionAnalyzer:
                 and self.storage.is_raw_pointer_value(right)
                 and (self.types.types_compatible(left, right) or self.types.types_compatible(right, left))
             )
+            if pointer_offset or pointer_difference:
+                require_raw(self.session, expression)
             valid = numeric or pointer_offset or pointer_difference
         elif operator in ("*", "/", "%"):
             valid = self.types.is_numeric_value(left) and self.types.is_numeric_value(right)
@@ -3366,6 +3456,12 @@ class ExpressionAnalyzer:
         inferred = self._infer_type(expr)
         if inferred:
             self.session.record_node_type(expr, inferred)
+            if (
+                (inferred.pointer_depth or inferred.base in self.index.typedef_table)
+                and isinstance(expr, (Identifier, CallExpr, FieldAccessExpr, IndexExpr, CastExpr, TernaryExpr, AssignExpr))
+                and raw_value(self.types.canonical_type(inferred), self.index)
+            ):
+                require_raw(self.session, expr)
         self._reject_nonescaping_construction(expr, inferred)
 
     def _analyze_designator_indexes(self, initializer: BraceInitializer) -> None:
@@ -3462,6 +3558,7 @@ class ExpressionAnalyzer:
         object_type = self.types.canonical_type(self._infer_type(expression.obj))
         index_type = self._infer_type(expression.index)
         if object_type is None:
+            require_raw(self.session, expression)
             return
         if object_type.base == "Tuple" and not object_type.is_array and object_type.pointer_depth == 0:
             self.session.error(
@@ -3474,6 +3571,12 @@ class ExpressionAnalyzer:
                     "Index expression must have an integral type", expression.index.line, expression.index.col
                 )
             return
+        if (
+            not object_type.is_array
+            and object_type.base not in {"string", "Span"}
+            and self.storage.is_raw_pointer_value(object_type)
+        ):
+            require_raw(self.session, expression)
         expected_index = None
         # An array of collections indexes its storage, not a collection.
         collection = not object_type.is_array
@@ -3626,6 +3729,12 @@ class ExpressionAnalyzer:
             self._analyze_expr(expr.obj)
         obj_type = self._infer_type(expr.obj)
         canonical = self.types.canonical_type(obj_type)
+        if expr.arrow and not expr.optional and (
+            canonical is None
+            or canonical.pointer_depth > 1
+            or (canonical.base not in self.index.class_table and canonical.base not in self.index.interface_table)
+        ):
+            require_raw(self.session, expr)
         structure = (
             self.index.struct_table.get(self.types.record_tag_name(canonical.base))
             if (canonical and not self.types.is_active_type_parameter(canonical))
@@ -3764,23 +3873,8 @@ class ExpressionAnalyzer:
                     expr.col,
                 )
             return
-        if obj_type and obj_type.base == "Span":
-            if expr.field not in {
-                "length",
-                "isEmpty",
-                "isValid",
-                "tryGet",
-                "trySet",
-                "slice",
-                "sliceFrom",
-                "trySlice",
-                "trySliceFrom",
-                "copyFrom",
-                "fill",
-                "compare",
-                "equals",
-                "asBytes",
-            }:
+        if canonical_obj and canonical_obj.base == "Span":
+            if expr.field not in SPAN_METHODS:
                 self.session.error(f"Span<T> has no method '{expr.field}'", expr.line, expr.col)
             elif not call_target and expr.field != "length":
                 self.session.error(
@@ -3844,6 +3938,7 @@ class ExpressionAnalyzer:
                 return
             if call_target and expr.field in cls.methods and not cls.methods[expr.field].is_constructor:
                 method = cls.methods[expr.field]
+                check_call(self.session, method, expr.line, expr.col)
                 if method.access == "class":
                     self.session.error(
                         f"Class method '{expr.field}' must be accessed on '{cls.name}', not on an instance",
@@ -3866,6 +3961,7 @@ class ExpressionAnalyzer:
                         )
             elif expr.field in cls.methods and not cls.methods[expr.field].is_constructor:
                 method = cls.methods[expr.field]
+                check_call(self.session, method, expr.line, expr.col, direct=False)
                 if method.access == "class":
                     self.session.error(
                         f"Class method '{expr.field}' must be accessed on '{cls.name}', not on an instance",
@@ -3957,6 +4053,7 @@ class ExpressionAnalyzer:
             return
         method = class_info.methods.get(name)
         if method is not None and not method.is_constructor:
+            check_call(self.session, method, expression.line, expression.col, direct=call_target)
             if method.access != "class":
                 self.session.error(
                     f"Method '{name}' is not a class method, cannot access it statically",

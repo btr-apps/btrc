@@ -1047,6 +1047,8 @@ struct JNINativeInterface_ {
     jdoubleArray (*NewDoubleArray)(JNIEnv*, jsize);
     jbyte* (*GetByteArrayElements)(JNIEnv*, jbyteArray, jboolean*);
     void (*ReleaseByteArrayElements)(JNIEnv*, jbyteArray, jbyte*, jint);
+    jint* (*GetIntArrayElements)(JNIEnv*, jintArray, jboolean*);
+    void (*ReleaseIntArrayElements)(JNIEnv*, jintArray, jint*, jint);
     void (*GetIntArrayRegion)(JNIEnv*, jintArray, jsize, jsize, jint*);
     void (*GetFloatArrayRegion)(JNIEnv*, jfloatArray, jsize, jsize, jfloat*);
     void (*GetDoubleArrayRegion)(JNIEnv*, jdoubleArray, jsize, jsize, jdouble*);
@@ -1128,7 +1130,8 @@ def test_shim_clipboard_and_manifest_parity_across_all_platforms() -> None:
     assert '"clipboardHasText"' in android_c
     assert "static boolean clipboardHasText()" in android_java
     assert "hasPrimaryClip()" in android_java and "getPrimaryClipDescription()" in android_java
-    assert "btrcShimInjectClick" in android_c and "btrcShimCaptureWindowRgba" in android_c
+    android_policy = (UI_NATIVE / "Android/AndroidShimPolicy.btrc").read_text(encoding="utf-8")
+    assert "btrcShimInjectClick" in android_c and "btrcShimCaptureWindowRgba" in android_policy
 
     # 5. btrc.toml 6-platform telemetry & driver manifest bindings
     manifest, _ = PackageManifestReader().read_document(str(UI_NATIVE / "btrc.toml"))

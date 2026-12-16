@@ -184,33 +184,4 @@ static bool bdx_ready(void) {
 /* Whether `window` names a live window; true when user32 is missing. */
 static bool bdx_is_window(HWND window) { return window != NULL && (bdx.IsWindow == NULL || bdx.IsWindow(window)); }
 
-/* ------------------------------------------------------------------ */
-/* HRESULTs                                                            */
-/* ------------------------------------------------------------------ */
-
-static const char* bdx_result_name(HRESULT result) {
-    switch ((uint32_t)result) {
-        case 0x80070057u: return "E_INVALIDARG";
-        case 0x8007000Eu: return "E_OUTOFMEMORY";
-        case 0x80004005u: return "E_FAIL";
-        case 0x80004001u: return "E_NOTIMPL";
-        case 0x80004002u: return "E_NOINTERFACE";
-        case 0x887A0001u: return "DXGI_ERROR_INVALID_CALL";
-        case 0x887A0002u: return "DXGI_ERROR_NOT_FOUND";
-        case 0x887A0004u: return "DXGI_ERROR_UNSUPPORTED";
-        case 0x887A0005u: return "DXGI_ERROR_DEVICE_REMOVED";
-        case 0x887A0006u: return "DXGI_ERROR_DEVICE_HUNG";
-        case 0x887A0007u: return "DXGI_ERROR_DEVICE_RESET";
-        case 0x887A000Au: return "DXGI_ERROR_WAS_STILL_DRAWING";
-        case 0x887A0020u: return "DXGI_ERROR_DRIVER_INTERNAL_ERROR";
-        case 0x887E0001u: return "D3D12_ERROR_ADAPTER_NOT_FOUND";
-        case 0x887E0002u: return "D3D12_ERROR_DRIVER_VERSION_MISMATCH";
-        default: return "an unnamed HRESULT";
-    }
-}
-
-static bool bdx_removed(HRESULT result) {
-    return result == DXGI_ERROR_DEVICE_REMOVED || result == DXGI_ERROR_DEVICE_HUNG || result == DXGI_ERROR_DEVICE_RESET || result == DXGI_ERROR_DRIVER_INTERNAL_ERROR;
-}
-
 #endif /* BTRC_GPU_D3D12_API_H */

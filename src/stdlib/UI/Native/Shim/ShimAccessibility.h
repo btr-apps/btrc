@@ -4,7 +4,7 @@
  * (AccessibilityBridge and TextInputBridge on the shim platforms).
  *
  * A drawn view hands its elements over as a whole: begin, one add per
- * element, commit. The shared part (ShimAccessibility.c) keeps the committed
+ * element, commit. ShimAccessibilityPolicy.btrc keeps the committed
  * elements per window and view, in window points; each backend publishes
  * them to its platform API when they change and reads them back through that
  * API for the exposed* calls. An assistive action comes back as a
@@ -82,7 +82,10 @@ typedef struct BtrcShimAccessible {
 } BtrcShimAccessible;
 
 /* The elements one view committed, in the order they were added (parents
- * before children). */
+ * before children). During Published, pending and pendingCount describe
+ * the previous commit, including its text. The next Begin reuses those
+ * slots. Both generations live until the callback returns, even when a
+ * notification synchronously closes the window. */
 typedef struct BtrcShimAccessibleView {
 	BtrcShimWindow* window;
 	unsigned int view;

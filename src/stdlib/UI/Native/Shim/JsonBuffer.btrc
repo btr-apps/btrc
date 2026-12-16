@@ -1,0 +1,130 @@
+//! JSON output for native driver and telemetry snapshots. The receiver owns
+//! the returned storage, including disposal on failure. Length excludes NUL.
+
+@noThrow
+void* realloc(void* memory, size_t bytes);
+@noThrow
+void* memcpy(void* destination, const void* source, size_t bytes);
+@noThrow
+size_t strlen(const char* text);
+
+struct BtrcJsonBuf {
+	char* data;
+	size_t len;
+	size_t cap;
+	size_t limit;
+	bool failed;
+};
+
+@noThrow
+void btrcJsonInitLimited(struct BtrcJsonBuf* buf, size_t initial, size_t limit) {
+	size_t capacity = initial > (size_t)64 ? initial : (size_t)64;
+	buf->data = (char*)0;
+	buf->len = (size_t)0;
+	buf->cap = capacity;
+	buf->limit = limit;
+	if (capacity <= limit) { buf->data = (char*)realloc((void*)0, capacity); }
+	buf->failed = buf->data == (char*)0;
+	if (!buf->failed) { buf->data[0] = '\0'; }
+}
+
+@noThrow
+void btrcJsonInit(struct BtrcJsonBuf* buf, size_t initial) {
+	btrcJsonInitLimited(buf, initial, (size_t)536870912);
+}
+
+@noThrow
+void btrcWebJsonInit(struct BtrcJsonBuf* buf, size_t initial) {
+	btrcJsonInitLimited(buf, initial, (size_t)134217728);
+}
+
+// Check free space before adding the terminator. Failed writes leave the
+// previous allocation valid and the caller discards the whole snapshot.
+@noThrow
+bool btrcJsonReserve(struct BtrcJsonBuf* buf, size_t extra) {
+	if (buf->failed) { return false; }
+	if (extra < buf->cap - buf->len) { return true; }
+	if (extra >= buf->limit - buf->len) {
+		buf->failed = true;
+		return false;
+	}
+	size_t required = buf->len + extra + (size_t)1;
+	size_t capacity = buf->cap;
+	while (capacity < required) {
+		capacity = capacity > buf->limit - capacity ? buf->limit : capacity + capacity;
+	}
+	char* next = (char*)realloc(buf->data, capacity);
+	if (next == (char*)0) {
+		buf->failed = true;
+		return false;
+	}
+	buf->data = next;
+	buf->cap = capacity;
+	return true;
+}
+
+@noThrow
+void btrcJsonAppendRaw(struct BtrcJsonBuf* buf, const char* text, size_t count) {
+	if (count == (size_t)0 || !btrcJsonReserve(buf, count)) { return; }
+	memcpy(buf->data + buf->len, text, count);
+	buf->len += count;
+	buf->data[buf->len] = '\0';
+}
+
+@noThrow
+void btrcJsonAppendStr(struct BtrcJsonBuf* buf, const char* text) {
+	if (!buf->failed && text != (const char*)0) { btrcJsonAppendRaw(buf, text, strlen(text)); }
+}
+
+@noThrow
+char btrcJsonHex(unsigned int digit) {
+	return (char)(digit < 10U ? (int)digit + '0' : (int)digit - 10 + 'a');
+}
+
+@noThrow
+void btrcJsonEscape(struct BtrcJsonBuf* buf, unsigned int code) {
+	char escaped[6];
+	escaped[0] = '\\';
+	if (code == 34U || code == 92U) { escaped[1] = (char)code; }
+	else if (code == 8U) { escaped[1] = 'b'; }
+	else if (code == 9U) { escaped[1] = 't'; }
+	else if (code == 10U) { escaped[1] = 'n'; }
+	else if (code == 12U) { escaped[1] = 'f'; }
+	else if (code == 13U) { escaped[1] = 'r'; }
+	else {
+		escaped[1] = 'u';
+		escaped[2] = '0';
+		escaped[3] = '0';
+		escaped[4] = btrcJsonHex(code >> 4U);
+		escaped[5] = btrcJsonHex(code & 15U);
+		btrcJsonAppendRaw(buf, escaped, (size_t)6);
+		return;
+	}
+	btrcJsonAppendRaw(buf, escaped, (size_t)2);
+}
+
+// Copy ordinary UTF-8 in runs. Explicit lengths preserve embedded NULs
+// supplied by native strings instead of truncating the rest of a label.
+@noThrow
+void btrcJsonAppendEscapedBytes(struct BtrcJsonBuf* buf, const char* text, size_t length) {
+	btrcJsonAppendRaw(buf, "\"", (size_t)1);
+	if (text != (const char*)0) {
+		size_t start = (size_t)0;
+		for (size_t i = (size_t)0; i < length; i++) {
+			unsigned int code = (unsigned int)(unsigned char)text[i];
+			if (code >= 32U && code != 34U && code != 92U) { continue; }
+			btrcJsonAppendRaw(buf, text + start, i - start);
+			btrcJsonEscape(buf, code);
+			if (buf->failed) { return; }
+			start = i + (size_t)1;
+		}
+		btrcJsonAppendRaw(buf, text + start, length - start);
+	}
+	btrcJsonAppendRaw(buf, "\"", (size_t)1);
+}
+
+@noThrow
+void btrcJsonAppendEscaped(struct BtrcJsonBuf* buf, const char* text) {
+	if (buf->failed) { return; }
+	btrcJsonAppendEscapedBytes(buf, text, text == (const char*)0 ? (size_t)0 : strlen(text));
+}

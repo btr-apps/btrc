@@ -347,9 +347,11 @@ struct BtrcRealtimeAudioRouterContext {
 // queued command or be the pending target of a multi-block fade.
 @realtime static bool btrcRealtimeAudioRouterAvailable(struct BtrcRealtimeAudioRouterContext* context, int slot, unsigned long long generation) {
 	if (slot < 0) { return true; }
+	if (slot >= context->capacity) { return false; }
 	Atomic<uint>* gate = btrcRealtimeAudioRouterSlotGate(context, slot);
 	if (!callbackGateTryEnter(gate)) { return false; }
-	bool valid = context->slots[slot].generation == generation && !btrcRealtimeAudioRouterRetiring(context, slot);
+	Span<const struct BtrcRealtimeAudioRouteSlot> slots = Span(context->slots, (size_t)context->capacity);
+	bool valid = slots[slot].generation == generation && !btrcRealtimeAudioRouterRetiring(context, slot);
 	callbackGateLeave(gate);
 	return valid;
 }
@@ -402,15 +404,16 @@ struct BtrcRealtimeAudioRouterContext {
 	int slotIndex = context->currentSlot;
 	Atomic<uint>* gate = btrcRealtimeAudioRouterSlotGate(context, slotIndex);
 	if (!callbackGateTryEnter(gate)) { return false; }
-	struct BtrcRealtimeAudioRouteSlot* slot = &context->slots[slotIndex];
-	bool valid = slot->occupied != 0 && slot->generation == context->currentAttachmentGeneration;
+	Span<const struct BtrcRealtimeAudioRouteSlot> slots = Span(context->slots, (size_t)context->capacity);
+	var slot = slots[slotIndex];
+	bool valid = slot.occupied != 0 && slot.generation == context->currentAttachmentGeneration;
 	if (valid) {
 		struct AudioBlockView routedBlock = block;
 		if (context->routeDiscontinuity != 0) {
 			routedBlock.flags = routedBlock.flags | (uint)(AUDIO_BLOCK_INPUT_DISCONTINUITY | AUDIO_BLOCK_OUTPUT_DISCONTINUITY);
 			context->routeDiscontinuity = 0;
 		}
-		slot->process(slot->context, routedBlock, inputs, outputs);
+		slot.process(slot.context, routedBlock, inputs, outputs);
 	}
 	callbackGateLeave(gate);
 	return valid;
@@ -426,12 +429,13 @@ struct BtrcRealtimeAudioRouterContext {
 	float step = context->gainStep;
 	int frameCount = block.frameCount;
 	int channelCount = block.outputChannelCount;
+	size_t available = outputs.isValid() ? outputs.length : (size_t)0;
+	size_t sampleIndex = 0;
 	for (int frame = 0; frame < frameCount; frame++) {
 		float gain = position >= duration ? 1.0f : (float)position * step;
-		for (int channel = 0; channel < channelCount; channel++) {
-			size_t sampleIndex = (size_t)frame * (size_t)channelCount + (size_t)channel;
-			float sample = 0.0f;
-			if (outputs.tryGet(sampleIndex, &sample)) { outputs.trySet(sampleIndex, sample * gain); }
+		for (int channel = 0; channel < channelCount && sampleIndex < available; channel++) {
+			outputs[sampleIndex] = outputs[sampleIndex] * gain;
+			sampleIndex++;
 		}
 		position += context->transitionDirection;
 		if (position < 0) { position = 0; }
@@ -625,11 +629,9 @@ class RealtimeAudioRouter {
 		return generation;
 	}
 
-	private struct BtrcRealtimeAudioRouteSlot* matchingSlot(RealtimeAudioRouteAttachment? attachment) {
-		if (self._closed || attachment == null || attachment.slot() < 0 || attachment.slot() >= self._capacity) { return null; }
-		int slotIndex = attachment.slot();
-		struct BtrcRealtimeAudioRouteSlot* slot = &self._context->slots[slotIndex];
-		return self._attachments.get(slotIndex) == attachment ? slot : null;
+	private bool matches(RealtimeAudioRouteAttachment attachment) {
+		int index = attachment.slot();
+		return index >= 0 && index < self._capacity && self._attachments.get(index) == attachment;
 	}
 
 	/// How many programs can be attached at once.
@@ -668,14 +670,12 @@ class RealtimeAudioRouter {
 	public RealtimeAudioRouteAttachResult attach(RealtimeAudioProgram? program) {
 		if (self._closed) { return RealtimeAudioRouteAttachResult.Failed(REALTIME_AUDIO_ROUTE_CLOSED); }
 		if (program == null) { return RealtimeAudioRouteAttachResult.Failed(REALTIME_AUDIO_ROUTE_INVALID_ARGUMENT); }
+		var slots = self._slotsOwner.asSpan();
 		for (int slotIndex = 0; slotIndex < self._capacity; slotIndex++) {
-			struct BtrcRealtimeAudioRouteSlot* slot = &self._context->slots[slotIndex];
-			if (slot->occupied == 0) {
+			if (slots[slotIndex].occupied == 0) {
 				unsigned long long generation = self.nextAttachmentGeneration();
-				slot->process = program.invokePointer();
-				slot->context = program.context();
-				slot->generation = generation;
-				slot->occupied = 1;
+				struct BtrcRealtimeAudioRouteSlot slot = {program.invokePointer(), program.context(), generation, 1};
+				slots[slotIndex] = slot;
 				var attached = RealtimeAudioRouteAttachment(slotIndex, generation);
 				self._attachments.set(slotIndex, attached);
 				return RealtimeAudioRouteAttachResult.Attached(attached);
@@ -693,15 +693,17 @@ class RealtimeAudioRouter {
 	public RealtimeAudioRouteActivateResult activate(RealtimeAudioRouteAttachment? attachment) {
 		if (self._closed) { return RealtimeAudioRouteActivateResult.Failed(REALTIME_AUDIO_ROUTE_CLOSED); }
 		if (attachment == null) { return RealtimeAudioRouteActivateResult.Failed(REALTIME_AUDIO_ROUTE_INVALID_ARGUMENT); }
-		struct BtrcRealtimeAudioRouteSlot* slot = self.matchingSlot(attachment);
-		if (slot == null || btrcRealtimeAudioRouterRetiring(self._context, attachment.slot())) { return RealtimeAudioRouteActivateResult.Failed(REALTIME_AUDIO_ROUTE_STALE_ATTACHMENT); }
+		if (!self.matches(attachment) || btrcRealtimeAudioRouterRetiring(self._context, attachment.slot())) { return RealtimeAudioRouteActivateResult.Failed(REALTIME_AUDIO_ROUTE_STALE_ATTACHMENT); }
 		Atomic<uint>* gate = btrcRealtimeAudioRouterSlotGate(self._context, attachment.slot());
-		if (slot->occupied == 1) {
+		var slots = self._slotsOwner.asSpan();
+		var slot = slots[attachment.slot()];
+		if (slot.occupied == 1) {
 			// This is the only producer. A free queue position cannot be
 			// consumed by anyone else. Keep the gate closed on refusal so
 			// even a stale request for this index cannot delay rollback.
 			if (SPSCQueues.lengthBorrowed(self._commands) >= 64u) { return RealtimeAudioRouteActivateResult.Failed(REALTIME_AUDIO_ROUTE_BUSY); }
-			slot->occupied = 2;
+			slot.occupied = 2;
+			slots[attachment.slot()] = slot;
 			gate->store(0u, MemoryOrder.RELEASE);
 		} else if (callbackGateIsClosed(gate)) {
 			return RealtimeAudioRouteActivateResult.Failed(REALTIME_AUDIO_ROUTE_STALE_ATTACHMENT);
@@ -750,7 +752,7 @@ class RealtimeAudioRouter {
 	public RealtimeAudioRouteStatus retireAsync(RealtimeAudioRouteAttachment? attachment, CallbackScope scope, IRealtimeAudioRouteOwner owner, bool finishFade = true) {
 		if (self._closed) { return REALTIME_AUDIO_ROUTE_CLOSED; }
 		if (attachment == null || scope == null || owner == null) { return REALTIME_AUDIO_ROUTE_INVALID_ARGUMENT; }
-		if (self.matchingSlot(attachment) == null || btrcRealtimeAudioRouterRetiring(self._context, attachment.slot())) { return REALTIME_AUDIO_ROUTE_STALE_ATTACHMENT; }
+		if (!self.matches(attachment) || btrcRealtimeAudioRouterRetiring(self._context, attachment.slot())) { return REALTIME_AUDIO_ROUTE_STALE_ATTACHMENT; }
 		scope.track(BtrcRealtimeAudioRouteRetirement(self, attachment, owner, finishFade));
 		int slot = attachment.slot();
 		self._context->atomics[BTRC_REALTIME_AUDIO_ROUTER_RETIRING].fetchOr(1u << (uint)slot, MemoryOrder.RELEASE);
@@ -803,8 +805,7 @@ class RealtimeAudioRouter {
 	private RealtimeAudioRouteStatus releaseRoute(RealtimeAudioRouteAttachment? attachment, bool finishFade) {
 		if (self._closed) { return REALTIME_AUDIO_ROUTE_CLOSED; }
 		if (attachment == null) { return REALTIME_AUDIO_ROUTE_INVALID_ARGUMENT; }
-		struct BtrcRealtimeAudioRouteSlot* slot = self.matchingSlot(attachment);
-		if (slot == null) { return REALTIME_AUDIO_ROUTE_STALE_ATTACHMENT; }
+		if (!self.matches(attachment)) { return REALTIME_AUDIO_ROUTE_STALE_ATTACHMENT; }
 		Atomic<uint>* gate = btrcRealtimeAudioRouterSlotGate(self._context, attachment.slot());
 		if (finishFade && !callbackGateIsClosed(gate) && btrcRealtimeAudioRouterClaims(self._context, attachment.slot())->load(MemoryOrder.ACQUIRE) != 0u) {
 			return REALTIME_AUDIO_ROUTE_BUSY;
@@ -813,8 +814,8 @@ class RealtimeAudioRouter {
 		var latest = self._latest;
 		if (latest != null && latest.slot() == attachment.slot()) { self._latest = null; }
 		if (!callbackGateIsDrained(gate)) { return REALTIME_AUDIO_ROUTE_BUSY; }
-		slot->occupied = 0;
-		slot->context = null;
+		struct BtrcRealtimeAudioRouteSlot empty = {};
+		self._slotsOwner.set((size_t)attachment.slot(), empty);
 		self._context->atomics[BTRC_REALTIME_AUDIO_ROUTER_RETIRING].fetchAnd(~(1u << (uint)attachment.slot()), MemoryOrder.RELEASE);
 		self._attachments.set(attachment.slot(), null);
 		return REALTIME_AUDIO_ROUTE_OK;
@@ -838,8 +839,6 @@ class RealtimeAudioRouter {
 			Atomic<uint>* slotGate = btrcRealtimeAudioRouterSlotGate(self._context, slotIndex);
 			callbackGateCloseAdmission(slotGate);
 			callbackGateDrain(slotGate);
-			self._context->slots[slotIndex].occupied = 0;
-			self._context->slots[slotIndex].context = null;
 		}
 		self._latest = null;
 		self._attachments.fill(null);

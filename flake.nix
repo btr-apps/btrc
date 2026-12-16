@@ -408,7 +408,10 @@
             "src/runtime/gpu/"
             "src/stdlib/GPU/"
           ];
-          files = [ "src/stdlib/Media/Image/ImageDecode.h" ];
+          files = [
+            "src/stdlib/Media/Image/ImageDecode.h"
+            "src/stdlib/Media/Image/ImageDecodePolicy.generated.h"
+          ];
           excludedPrefixes = [ ];
         };
         # Exactly the import closure of src/runtime/link_plan/native_plan.py,
@@ -605,8 +608,16 @@
               "$out/lib/pkgconfig" \
               "$licenseRoot/third-party/vulkan-headers"
             install -m 0644 src/runtime/gpu/btrc_gpu_driver.h "$out/include/"
-            install -m 0644 src/stdlib/GPU/AssetResidency.h "$out/include/"
-            install -m 0644 src/stdlib/Media/Image/ImageDecode.h "$out/include/"
+            # Keep the public, runtime-free headers individually relocatable.
+            for stem in src/stdlib/GPU/AssetResidency src/stdlib/Media/Image/ImageDecode; do
+              name=$(basename "$stem")
+              policy="$stem"Policy.generated.h
+              test -s "$policy"
+              sed "/^#include .*Policy[.]generated[.]h/ {
+                r $policy
+                d
+              }" "$stem.h" > "$out/include/$name.h"
+            done
             install -m 0644 libbtrc_gpu.a "$out/lib/"
             install -m 0644 ${./LICENSE} "$licenseRoot/LICENSE"
             install -m 0644 src/stdlib/GPU/Vulkan/khronos/KHRONOS-LICENSE.txt \
@@ -713,8 +724,13 @@
         nativeHeaderReader = pkgs.llvmPackages_21.stdenv.mkDerivation {
           pname = "btrc-native-header";
           version = "0";
-          src = ./src/compiler/native_readers/NativeHeaderReader.cpp;
-          dontUnpack = true;
+          src = lib.fileset.toSource {
+            root = ./src/compiler/native_readers;
+            fileset = lib.fileset.unions [
+              ./src/compiler/native_readers/NativeHeaderReader.cpp
+              ./src/compiler/native_readers/NativeHeaderReaderPolicy.generated.h
+            ];
+          };
           nativeBuildInputs = [ pkgs.makeWrapper ];
           buildInputs = with pkgs.llvmPackages_21; [ libclang llvm ];
           buildPhase = ''
@@ -724,7 +740,7 @@
               -DBTRC_NATIVE_CLANGXX_DRIVER='"${pkgs.llvmPackages_21.stdenv.cc}/bin/clang++"' \
               -DBTRC_NATIVE_CLANG_COMPILER='"${pkgs.llvmPackages_21.stdenv.cc.cc}/bin/clang"' \
               -DBTRC_NATIVE_CLANGXX_COMPILER='"${pkgs.llvmPackages_21.stdenv.cc.cc}/bin/clang++"' \
-              "$src" -lclang-cpp -lLLVM -o btrc-native-header
+              NativeHeaderReader.cpp -lclang-cpp -lLLVM -o btrc-native-header
             runHook postBuild
           '';
           installPhase = ''
@@ -740,12 +756,17 @@
         javaClassReader = pkgs.stdenv.mkDerivation {
           pname = "btrc-java-class-reader";
           version = "0";
-          src = ./src/compiler/native_readers/JavaClassReader.c;
-          dontUnpack = true;
+          src = lib.fileset.toSource {
+            root = ./src/compiler/native_readers;
+            fileset = lib.fileset.unions [
+              ./src/compiler/native_readers/JavaClassReader.c
+              ./src/compiler/native_readers/JavaClassPolicy.generated.h
+            ];
+          };
           buildInputs = [ pkgs.zlib ];
           buildPhase = ''
             runHook preBuild
-            $CC -std=c11 -pedantic-errors -Wall -Wextra -Werror -O2 "$src" -lz -o btrc-java-class-reader
+            $CC -std=c11 -pedantic-errors -Wall -Wextra -Werror -O2 JavaClassReader.c -lz -o btrc-java-class-reader
             runHook postBuild
           '';
           installPhase = ''
@@ -1187,6 +1208,7 @@
             fileset = lib.fileset.unions [
               ./src/runtime/core/errors.c
               ./src/runtime/windows-win32/windows_utf.h
+              ./src/runtime/core/Utf8.generated.h
               ./tests/proofs/cbmc/errors_proof.c
               ./tests/proofs/cbmc/utf8_harness.c
             ];

@@ -1,0 +1,940 @@
+//! Each seat owns its click sequence, pending axis frame and repeat clock.
+//! Native callbacks read each wire field once and deliver the resulting action.
+
+struct SeatPointer {
+	float x;
+	float y;
+	float axis[2];
+	int discrete[2];
+	uint32_t source;
+	uint32_t clickTime;
+	uint32_t clickWindow;
+	uint32_t clickButton;
+	uint32_t clicks;
+	float clickX;
+	float clickY;
+};
+
+struct SeatWheel {
+	float x;
+	float y;
+	bool smooth;
+};
+
+@noThrow
+float seatCoordinate(int fixed) { return (float)fixed / 256.0f; }
+
+@noThrow
+void seatPosition(struct SeatPointer* pointer, int x, int y, int barHeight) {
+	pointer->x = seatCoordinate(x);
+	pointer->y = seatCoordinate(y) - (float)barHeight;
+}
+
+@noThrow
+void seatClick(struct SeatPointer* pointer, uint32_t time, uint32_t window, uint32_t button, uint32_t interval) {
+	float dx = pointer->x - pointer->clickX;
+	float dy = pointer->y - pointer->clickY;
+	// Wayland timestamps wrap. Subtract as unsigned milliseconds.
+	bool consecutive = pointer->clickButton == button && pointer->clickWindow == window &&
+		time - pointer->clickTime < interval && dx * dx + dy * dy <= 25.0f;
+	pointer->clicks = consecutive ? pointer->clicks + 1U : 1U;
+	pointer->clickTime = time;
+	pointer->clickWindow = window;
+	pointer->clickButton = button;
+	pointer->clickX = pointer->x;
+	pointer->clickY = pointer->y;
+}
+
+@noThrow
+void seatAxis(struct SeatPointer* pointer, uint32_t axis, int value, bool discrete) {
+	if (axis >= 2U) { return; }
+	if (discrete) { pointer->discrete[axis] = value; }
+	else { pointer->axis[axis] += seatCoordinate(value); }
+}
+
+@noThrow
+float seatTakeAxis(struct SeatPointer* pointer, int axis, bool smooth) {
+	int steps = pointer->discrete[axis];
+	float value = !smooth && steps != 0 ? (float)steps : pointer->axis[axis];
+	pointer->discrete[axis] = 0;
+	pointer->axis[axis] = 0.0f;
+	return value;
+}
+
+@noThrow
+struct SeatWheel seatTakeWheel(struct SeatPointer* pointer) {
+	struct SeatWheel wheel;
+	wheel.smooth = pointer->source == 1U || pointer->source == 2U;
+	wheel.x = seatTakeAxis(pointer, 1, wheel.smooth);
+	wheel.y = -seatTakeAxis(pointer, 0, wheel.smooth);
+	pointer->source = 0U;
+	return wheel;
+}
+
+struct SeatRepeat {
+	int interval;
+	int delay;
+	uint32_t code;
+	long long next;
+};
+
+@noThrow
+bool seatRepeatSettings(struct SeatRepeat* repeat, int rate, int delay) {
+	repeat->next = 0;
+	if (rate < 0 || delay < 0) { return false; }
+	repeat->interval = rate == 0 ? 0 : rate > 1000 ? 1 : (int)(1000.0 / rate);
+	repeat->delay = delay;
+	return true;
+}
+
+@noThrow
+int seatTimeout(const struct SeatRepeat* repeat, long long now, int timeout) {
+	if (repeat->next == 0) { return timeout; }
+	long long left = repeat->next - now;
+	if (left <= 0) { return 0; }
+	if (left > 2147483647LL || (timeout >= 0 && left >= timeout)) { return timeout; }
+	return (int)left;
+}
+
+@noThrow
+bool seatArmRepeat(struct SeatRepeat* repeat, uint32_t code, bool down, bool repeats) {
+	if (!down && code == repeat->code) { repeat->next = 0; }
+	if (!down || !repeats || repeat->interval == 0) { return false; }
+	repeat->code = code;
+	return true;
+}
+
+@noThrow
+void seatAdvanceRepeat(struct SeatRepeat* repeat, long long now) {
+	// Start from now so a suspended application never replays missed keys.
+	repeat->next = now + repeat->interval;
+}
+
+// The compositor cannot distinguish pointer unlock from a loss of focus.
+// Wait for a sync after the final event unless focus has already left.
+enum { MODE_KEEP, MODE_START, MODE_REFUSE, MODE_SYNC, MODE_DROP, MODE_END, MODE_REPLACE };
+
+@noThrow
+int seatModeEvent(bool on, bool activate) {
+	if (activate) { return on ? MODE_KEEP : MODE_START; }
+	return on ? MODE_SYNC : MODE_REFUSE;
+}
+
+@noThrow
+int seatModeRequest(bool on, bool ending, bool requested) {
+	if (ending) { return requested ? MODE_REPLACE : MODE_KEEP; }
+	if (requested) { return MODE_KEEP; }
+	return on ? MODE_END : MODE_DROP;
+}
+
+// A pointer lock prefers the seat with the pointer over this window.
+// A grab follows keyboard focus. Keyboardless seats follow activation.
+@noThrow
+int seatModeRank(bool lock, bool available, bool active, bool hovered) {
+	if (!available || !active) { return 0; }
+	return lock && hovered ? 2 : 1;
+}
+
+enum { SEAT_HIDDEN, SEAT_DEFAULT, SEAT_IMAGE, SEAT_SHAPE };
+
+@noThrow
+int seatCursorKind(bool locked, bool content, bool custom, bool hidden) {
+	if (locked) { return SEAT_HIDDEN; }
+	if (!content) { return SEAT_DEFAULT; }
+	if (custom) { return SEAT_IMAGE; }
+	return hidden ? SEAT_HIDDEN : SEAT_SHAPE;
+}
+
+@noThrow
+uint32_t seatModifiers(uint32_t active) {
+	return ((active & 1U) != 0 ? BTRC_SHIM_MOD_SHIFT : 0) |
+		((active & 4U) != 0 ? BTRC_SHIM_MOD_CTRL : 0) |
+		((active & 8U) != 0 ? BTRC_SHIM_MOD_ALT : 0) |
+		((active & 64U) != 0 ? BTRC_SHIM_MOD_GUI : 0);
+}
+
+@noThrow void* calloc(size_t count, size_t size);
+@noThrow void* malloc(size_t size);
+@noThrow void* memcpy(void* target, const void* source, size_t size);
+@noThrow void free(void* address);
+@noThrow int close(int fd);
+@noThrow bool btrcWaylandCursorHide(struct BtrcWaylandDisplay* display, uint32_t pointer, uint32_t serial);
+@noThrow bool btrcWaylandCursorApplyImage(struct BtrcWaylandDisplay* display, struct BtrcWaylandCursor* cursor, uint32_t pointer, uint32_t serial, const struct BtrcWaylandCursorImage* image);
+@noThrow bool btrcWaylandCursorApply(struct BtrcWaylandDisplay* display, struct BtrcWaylandCursor* cursor, uint32_t pointer, uint32_t serial, int kind);
+@noThrow void btrcWaylandRetire(struct BtrcWaylandWire* wire, uint32_t object);
+@noThrow bool btrcWaylandWindowModeChanged(struct BtrcWaylandWindow* window, int mode, bool on, int reason);
+@noThrow uint32_t btrcWaylandUint(struct BtrcWaylandEvent* event);
+@noThrow int btrcWaylandInt(struct BtrcWaylandEvent* event);
+@noThrow bool btrcWaylandQueueEvent(struct BtrcWaylandDisplay* display, struct BtrcShimEvent event);
+@noThrow bool btrcWaylandMenuPointer(struct BtrcWaylandWindow* window, uint32_t surface, const struct BtrcShimEvent* event);
+@noThrow struct BtrcWaylandWindow* btrcWaylandSurfaceWindow(struct BtrcWaylandDisplay* display, uint32_t surface);
+@noThrow bool btrcWaylandClipboardSerial(struct BtrcWaylandClipboard* clip, uint32_t serial);
+@noThrow struct BtrcWaylandKey btrcWaylandKey(struct BtrcWaylandKeymap* map, uint32_t evdev, uint32_t modifiers, uint32_t group);
+@noThrow long long btrcWaylandMilliseconds();
+@noThrow int btrcWaylandFd(struct BtrcWaylandEvent* event);
+@noThrow void btrcWaylandKeymapFree(struct BtrcWaylandKeymap* map);
+@noThrow struct BtrcWaylandKeymap* btrcWaylandKeymapRead(int fd, size_t size);
+@noThrow const void* btrcWaylandArray(struct BtrcWaylandEvent* event, uint32_t* size);
+@noThrow const char* btrcWaylandString(struct BtrcWaylandEvent* event);
+@noThrow void btrcWaylandCursorClose(struct BtrcWaylandDisplay* display, struct BtrcWaylandCursor* cursor);
+@noThrow bool btrcWaylandTouchDevices(struct BtrcWaylandTouchInput* input, bool touchscreen, uint32_t pointer, uint32_t seatVersion);
+@noThrow bool btrcWaylandTextBind(struct BtrcWaylandTextInput* input, struct BtrcWaylandDisplay* display, uint32_t seat);
+@noThrow bool btrcWaylandClipboardBind(struct BtrcWaylandClipboard* clip, struct BtrcWaylandDisplay* display, uint32_t seat);
+@noThrow void btrcWaylandTouchForget(struct BtrcWaylandTouchInput* input, struct BtrcWaylandWindow* window);
+@noThrow void btrcWaylandTextClose(struct BtrcWaylandTextInput* input);
+@noThrow void btrcWaylandClipboardClose(struct BtrcWaylandClipboard* clip);
+@noThrow bool btrcWaylandTextUpdate(struct BtrcWaylandTextInput* input, bool reset);
+@noThrow void btrcWaylandCursorDestroyBuffer(struct BtrcWaylandDisplay* display, uint32_t buffer);
+@noThrow bool btrcWaylandCursorBuildImage(struct BtrcWaylandDisplay* display, const struct BtrcWaylandCursorSource* source, int outputScale, struct BtrcWaylandCursorImage* image);
+@noThrow void btrcWaylandTextForget(struct BtrcWaylandTextInput* input, struct BtrcWaylandWindow* window);
+@noThrow uint32_t doubleClickInterval();
+@noThrow uint32_t seatButton(uint32_t code);
+@noThrow uint32_t seatObject(struct BtrcWaylandWire* wire, struct BtrcWaylandSeat* seat, int kind);
+@noThrow bool seatRelease(struct BtrcWaylandWire* wire, uint32_t object, unsigned int opcode);
+@noThrow bool seatSendId(struct BtrcWaylandWire* wire, uint32_t object, unsigned int opcode, uint32_t id);
+@noThrow bool seatBindObject(struct BtrcWaylandDisplay* d, uint32_t name, uint32_t version, uint32_t id);
+@noThrow bool seatLockPointer(struct BtrcWaylandDisplay* d, uint32_t id, uint32_t surface, uint32_t pointer);
+@noThrow bool seatRelative(struct BtrcWaylandDisplay* d, uint32_t id, uint32_t pointer);
+@noThrow bool seatInhibit(struct BtrcWaylandDisplay* d, uint32_t id, uint32_t surface, uint32_t seat);
+@noThrow bool seatRouteInput(struct BtrcWaylandDisplay* d, const struct BtrcShimEvent* event);
+
+enum {
+	SEAT_WL_CALLBACK,
+	SEAT_ZWP_LOCKED_POINTER_V1,
+	SEAT_ZWP_RELATIVE_POINTER_V1,
+	SEAT_ZWP_KEYBOARD_SHORTCUTS_INHIBITOR_V1,
+	SEAT_WL_POINTER,
+	SEAT_WL_KEYBOARD,
+	SEAT_WL_SEAT
+};
+
+/* A mode one seat holds for one window: the pointer lock
+ * (zwp_locked_pointer_v1, with the one-shot lifetime) or the keyboard grab
+ * (zwp_keyboard_shortcuts_inhibitor_v1). It is asked for while `object`
+ * waits for the compositor, on once the compositor said locked or active,
+ * and ending while `ended` waits.
+ *
+ * Neither protocol says why the compositor took a mode away, so the reason
+ * is worked out: on unlocked or inactive the object is destroyed and a
+ * wl_display.sync is sent, and when it is done the mode is reported off with
+ * FOCUS_LOST if the seat's keyboard has left the window by then, else USER.
+ * A keyboard leave that arrives first ends the mode with FOCUS_LOST at once.
+ * A destroyed object cannot turn on again, which makes the grab one shot as
+ * the lock is. */
+struct SeatMode {
+	struct BtrcWaylandWindow* window;
+	uint32_t object;
+	uint32_t ended;
+	bool on;
+};
+
+struct BtrcWaylandSeat {
+	struct BtrcWaylandDisplay* display;
+	struct BtrcWaylandSeat* next;
+	uint32_t name;
+	uint32_t object;
+	uint32_t version;
+	uint32_t pointer;
+	uint32_t pointerSerial;
+	uint32_t pointerSurface;
+	struct BtrcWaylandCursor cursor;
+	/* Whether the cursor now shown is the one for the window's content. */
+	bool cursorOnContent;
+	struct SeatMode lock;
+	/* zwp_relative_pointer_v1, alive as long as the lock's object. */
+	uint32_t relative;
+	struct SeatMode grab;
+	struct BtrcWaylandClipboard clipboard;
+	struct BtrcWaylandTextInput text;
+	struct BtrcWaylandTouchInput touches;
+	uint32_t keyboard;
+	uint32_t modifiers;
+	uint32_t active;
+	uint32_t group;
+	struct SeatRepeat repeat;
+	struct BtrcWaylandKeymap* keymap;
+	struct BtrcWaylandWindow* pointerFocus;
+	struct BtrcWaylandWindow* keyboardFocus;
+	struct SeatPointer position;
+	uint32_t doubleClickMs;
+};
+
+@noThrow
+bool overContent(const struct BtrcWaylandSeat* s) {
+	const struct BtrcWaylandWindow* w = s->pointerFocus;
+	return w != null && s->pointerSurface == w->surface && s->position.y >= 0;
+}
+
+/* Show the cursor the window under the pointer asks for. The pointer image
+ * is undefined when a pointer enters a surface, so this runs at every enter
+ * as well as at every change. Nothing is drawn while the seat's lock is on
+ * or the window asked for BTRC_SHIM_CURSOR_NONE; a menu and the menu bar are
+ * not content and keep the default arrow. */
+@noThrow
+bool seatCursor(struct BtrcWaylandSeat* s) {
+	struct BtrcWaylandWindow* w = s->pointerFocus;
+	if (!w || !s->pointer) { return true; }
+	struct BtrcWaylandDisplay* d = s->display;
+	s->cursorOnContent = overContent(s);
+	int kind = seatCursorKind(s->lock.on && s->lock.window == w, s->cursorOnContent,
+		w->customCursor, w->cursor == BTRC_SHIM_CURSOR_NONE);
+	if (kind == SEAT_HIDDEN) { return btrcWaylandCursorHide(d, s->pointer, s->pointerSerial); }
+	if (kind == SEAT_IMAGE) { return btrcWaylandCursorApplyImage(d, &s->cursor, s->pointer, s->pointerSerial, &w->customCursorImage); }
+	return btrcWaylandCursorApply(d, &s->cursor, s->pointer, s->pointerSerial,
+		kind == SEAT_DEFAULT ? BTRC_SHIM_CURSOR_DEFAULT : w->cursor);
+}
+
+/* A seat with a keyboard is at the window it has entered. One without takes
+ * the toplevel's activated state. */
+@noThrow
+bool seatActive(const struct BtrcWaylandSeat* s, const struct BtrcWaylandWindow* w) {
+	return s->keyboard ? s->keyboardFocus == w : w->activated;
+}
+
+@noThrow
+void dropObject(struct BtrcWaylandWire* wire, uint32_t* object) {
+	if (!*object) { return; }
+	seatRelease(wire, *object, 0); /* destroy, in each of the three interfaces */
+	btrcWaylandRetire(wire, *object);
+	*object = 0;
+}
+
+/* Destroy what a mode holds and say nothing. */
+@noThrow
+void dropMode(struct BtrcWaylandSeat* s, struct SeatMode* m) {
+	struct BtrcWaylandWire* wire = s->display->wire;
+	dropObject(wire, &m->object);
+	if (m == &s->lock) { dropObject(wire, &s->relative); }
+	if (m->ended) { btrcWaylandRetire(wire, m->ended); }
+	struct SeatMode empty = {};
+	*m = empty;
+}
+
+/* End a mode and report it off. One the compositor never turned on was only
+ * a request, and its end answers that request as refused. */
+@noThrow
+bool endMode(struct BtrcWaylandSeat* s, struct SeatMode* m, int reason) {
+	struct BtrcWaylandWindow* w = m->window;
+	if (!w) { return true; }
+	bool told = m->on || m->ended != 0;
+	bool lock = m == &s->lock;
+	dropMode(s, m);
+	return (!lock || seatCursor(s)) &&
+		btrcWaylandWindowModeChanged(w, lock ? BTRC_SHIM_WINDOW_MODE_POINTER_LOCK : BTRC_SHIM_WINDOW_MODE_KEYBOARD_GRAB,
+			false, told ? reason : BTRC_SHIM_WINDOW_MODE_REFUSED);
+}
+
+/* The window stopped being the seat's active window. A lock ends, asked for
+ * or on. A grab ends only once the window was told it is on: a compositor
+ * may take the keyboard to ask the person about a grab still waiting. */
+@noThrow
+bool seatUnfocused(struct BtrcWaylandSeat* s, struct BtrcWaylandWindow* w) {
+	if (s->lock.window == w && !endMode(s, &s->lock, BTRC_SHIM_WINDOW_MODE_FOCUS_LOST)) { return false; }
+	return s->grab.window != w || !(s->grab.on || s->grab.ended != 0) || endMode(s, &s->grab, BTRC_SHIM_WINDOW_MODE_FOCUS_LOST);
+}
+
+@noThrow
+bool modeEnded(void* owner, uint32_t id, unsigned int opcode, struct BtrcWaylandEvent* e) {
+	struct BtrcWaylandSeat* s = (struct BtrcWaylandSeat*)owner;
+	if (opcode) { return false; }
+	btrcWaylandUint(e);
+	struct SeatMode* m = id == s->lock.ended ? &s->lock : id == s->grab.ended ? &s->grab : null;
+	if (!m) { btrcWaylandRetire(e->wire, id); return true; }
+	return endMode(s, m, seatActive(s, m->window) ? BTRC_SHIM_WINDOW_MODE_USER : BTRC_SHIM_WINDOW_MODE_FOCUS_LOST);
+}
+
+/* zwp_locked_pointer_v1 sends locked and unlocked; the shortcuts inhibitor
+ * sends active and inactive. Both pairs are opcodes 0 and 1. */
+@noThrow
+bool modeEvent(void* owner, uint32_t object, unsigned int opcode, struct BtrcWaylandEvent* e) {
+	(void)e;
+	struct BtrcWaylandSeat* s = (struct BtrcWaylandSeat*)owner;
+	if (opcode > 1) { return false; }
+	struct SeatMode* m = object == s->lock.object ? &s->lock : object == s->grab.object ? &s->grab : null;
+	if (!m) { return true; }
+	bool lock = m == &s->lock;
+	int action = seatModeEvent(m->on, opcode == 0);
+	if (action == MODE_KEEP) { return true; }
+	if (action == MODE_START) {
+		m->on = true;
+		return (!lock || seatCursor(s)) &&
+			btrcWaylandWindowModeChanged(m->window, lock ? BTRC_SHIM_WINDOW_MODE_POINTER_LOCK : BTRC_SHIM_WINDOW_MODE_KEYBOARD_GRAB,
+				true, BTRC_SHIM_WINDOW_MODE_REQUESTED);
+	}
+	if (action == MODE_REFUSE) { return endMode(s, m, BTRC_SHIM_WINDOW_MODE_REFUSED); }
+	struct BtrcWaylandWire* wire = s->display->wire;
+	m->on = false;
+	dropObject(wire, &m->object);
+	if (lock) { dropObject(wire, &s->relative); }
+	m->ended = seatObject(wire, s, SEAT_WL_CALLBACK);
+	return m->ended != 0 && seatSendId(wire, 1, 0, m->ended) && (!lock || seatCursor(s));
+}
+
+/* zwp_relative_pointer_v1.relative_motion: a time in microseconds from a
+ * base the protocol leaves open, the accelerated distance, then the
+ * unaccelerated one, which is what a held pointer reports. The event is
+ * stamped when it is queued, as pointer motion is. */
+@noThrow
+bool relativeEvent(void* owner, uint32_t object, unsigned int opcode, struct BtrcWaylandEvent* e) {
+	struct BtrcWaylandSeat* s = (struct BtrcWaylandSeat*)owner;
+	if (opcode) { return false; }
+	for (int i = 0; i < 4; i++) { btrcWaylandUint(e); }
+	float dx = seatCoordinate(btrcWaylandInt(e));
+	float dy = seatCoordinate(btrcWaylandInt(e));
+	if (object != s->relative || !s->lock.on || (dx == 0 && dy == 0)) { return true; }
+	struct BtrcShimEvent event = {};
+	event.type = BTRC_SHIM_EVENT_POINTER_MOTION_RELATIVE;
+	event.window = s->lock.window->id;
+	event.x = dx;
+	event.y = dy;
+	event.modifiers = s->modifiers;
+	return btrcWaylandQueueEvent(s->display, event);
+}
+
+@noThrow
+void btrcWaylandSeatRequestMode(struct BtrcWaylandWindow* w, int mode, bool on) {
+	struct BtrcWaylandDisplay* d = w->display;
+	bool lock = mode == BTRC_SHIM_WINDOW_MODE_POINTER_LOCK;
+	struct BtrcWaylandSeat* holder = null;
+	struct BtrcWaylandSeat* taker = null;
+	int best = 0;
+	for (struct BtrcWaylandSeat* s = d->seats; s; s = s->next) {
+		if ((lock ? s->lock.window : s->grab.window) == w) { holder = s; }
+		int rank = seatModeRank(lock, (lock ? s->pointer : s->keyboard) != 0, seatActive(s, w), s->pointerFocus == w);
+		if (rank > best) { taker = s; best = rank; }
+	}
+	if (holder) {
+		struct SeatMode* held = lock ? &holder->lock : &holder->grab;
+		int action = seatModeRequest(held->on, held->ended != 0, on);
+		if (action == MODE_KEEP) { return; }
+		if (action == MODE_DROP) { dropMode(holder, held); return; }
+		if (action == MODE_END) {
+			if (!endMode(holder, held, BTRC_SHIM_WINDOW_MODE_REQUESTED)) { d->failed = true; }
+			return;
+		}
+		/* Report the previous end before starting a replacement. */
+		if (!endMode(holder, held, seatActive(holder, w) ? BTRC_SHIM_WINDOW_MODE_USER : BTRC_SHIM_WINDOW_MODE_FOCUS_LOST)) {
+			d->failed = true;
+			return;
+		}
+	}
+	if (!on) { return; }
+	/* Only a mapped window that a seat is at can take either mode. */
+	bool available = lock ? d->pointerConstraints != 0 && d->relativePointerManager != 0 : d->shortcutsInhibitManager != 0;
+	if (!available || !taker || !w->mapped) {
+		if (!btrcWaylandWindowModeChanged(w, mode, false, BTRC_SHIM_WINDOW_MODE_REFUSED)) { d->failed = true; }
+		return;
+	}
+	struct SeatMode* m = lock ? &taker->lock : &taker->grab;
+	if (!endMode(taker, m, BTRC_SHIM_WINDOW_MODE_FOCUS_LOST)) { d->failed = true; return; }
+	struct BtrcWaylandWire* wire = d->wire;
+	bool sent;
+	m->window = w;
+	if (lock) {
+		m->object = seatObject(wire, taker, SEAT_ZWP_LOCKED_POINTER_V1);
+		taker->relative = seatObject(wire, taker, SEAT_ZWP_RELATIVE_POINTER_V1);
+		/* lock_pointer(id, surface, pointer, no region, lifetime oneshot). */
+		sent = m->object != 0 && taker->relative != 0 &&
+			seatLockPointer(d, m->object, w->surface, taker->pointer) &&
+			seatRelative(d, taker->relative, taker->pointer);
+	} else {
+		m->object = seatObject(wire, taker, SEAT_ZWP_KEYBOARD_SHORTCUTS_INHIBITOR_V1);
+		sent = m->object != 0 && seatInhibit(d, m->object, w->surface, taker->object);
+	}
+	if (!sent) { d->failed = true; }
+}
+
+@noThrow
+bool btrcWaylandSeatsDeactivated(struct BtrcWaylandDisplay* d, struct BtrcWaylandWindow* w) {
+	for (struct BtrcWaylandSeat* s = d->seats; s; s = s->next) {
+		if (!s->keyboard && !seatUnfocused(s, w)) { return false; }
+	}
+	return true;
+}
+
+@noThrow
+bool routePointer(struct BtrcWaylandSeat* s, struct BtrcShimEvent event) {
+	if (!s->pointerFocus) { return true; }
+	event.window = s->pointerFocus->id;
+	event.x = s->position.x;
+	event.y = s->position.y;
+	event.modifiers = s->modifiers;
+	if (s->pointerSurface != s->pointerFocus->surface) { return btrcWaylandMenuPointer(s->pointerFocus, s->pointerSurface, &event); }
+	return btrcWaylandQueueEvent(s->display, event);
+}
+
+@noThrow
+bool pointerMessage(struct BtrcWaylandSeat* s, unsigned int type, unsigned int button, unsigned int clicks, bool down) {
+	struct BtrcShimEvent event = {};
+	event.type = type;
+	event.button = button;
+	event.clicks = clicks;
+	event.down = down ? 1 : 0;
+	return routePointer(s, event);
+}
+
+@noThrow
+bool emitAxis(struct BtrcWaylandSeat* s) {
+	struct SeatWheel wheel = seatTakeWheel(&s->position);
+	if (wheel.x == 0 && wheel.y == 0) { return true; }
+	struct BtrcShimEvent event = {};
+	event.type = BTRC_SHIM_EVENT_MOUSE_WHEEL;
+	event.wheelX = wheel.x;
+	event.wheelY = wheel.y;
+	event.data1 = wheel.smooth ? 1 : 0;
+	return routePointer(s, event);
+}
+
+@noThrow
+bool readPosition(struct BtrcWaylandSeat* s, struct BtrcWaylandEvent* e, bool motion) {
+	int x = btrcWaylandInt(e);
+	int y = btrcWaylandInt(e);
+	/* Locked buttons and scrolling stay anchored at the original position. */
+	if (motion && s->lock.on && s->lock.window == s->pointerFocus) { return false; }
+	struct BtrcWaylandWindow* w = s->pointerFocus;
+	seatPosition(&s->position, x, y, w != null && s->pointerSurface == w->surface ? w->barHeight : 0);
+	return true;
+}
+
+@noThrow
+bool pointerEvent(void* owner, uint32_t object, unsigned int opcode, struct BtrcWaylandEvent* e) {
+	(void)object;
+	struct BtrcWaylandSeat* s = (struct BtrcWaylandSeat*)owner;
+	if (opcode == 0) {
+		s->pointerSerial = btrcWaylandUint(e);
+		s->pointerSurface = btrcWaylandUint(e);
+		s->pointerFocus = btrcWaylandSurfaceWindow(s->display, s->pointerSurface);
+		readPosition(s, e, false);
+		return seatCursor(s) && pointerMessage(s, BTRC_SHIM_EVENT_WINDOW_MOUSE_ENTER, 0, 0, false);
+	}
+	if (opcode == 1) {
+		btrcWaylandUint(e);
+		btrcWaylandUint(e);
+		if (!pointerMessage(s, BTRC_SHIM_EVENT_WINDOW_MOUSE_LEAVE, 0, 0, false)) { return false; }
+		s->pointerFocus = null;
+		return true;
+	}
+	if (opcode == 2) {
+		btrcWaylandUint(e);
+		if (!readPosition(s, e, true)) { return true; }
+		if (s->pointerFocus != null && overContent(s) != s->cursorOnContent && !seatCursor(s)) { return false; }
+		return pointerMessage(s, BTRC_SHIM_EVENT_MOUSE_MOTION, 0, 0, false);
+	}
+	if (opcode == 3) {
+		uint32_t serial = btrcWaylandUint(e);
+		if (!btrcWaylandClipboardSerial(&s->clipboard, serial)) { return false; }
+		uint32_t time = btrcWaylandUint(e);
+		unsigned int code = btrcWaylandUint(e);
+		bool down = btrcWaylandUint(e) != 0;
+		unsigned int button = seatButton(code);
+		if (down && s->pointerFocus != null) {
+			s->pointerFocus->activationSeat = s->object;
+			s->pointerFocus->activationSerial = serial;
+			seatClick(&s->position, time, s->pointerFocus->id, button, s->doubleClickMs);
+		}
+		return pointerMessage(s, down ? BTRC_SHIM_EVENT_MOUSE_BUTTON_DOWN : BTRC_SHIM_EVENT_MOUSE_BUTTON_UP, button, s->position.clicks, down);
+	}
+	if (opcode == 4) {
+		btrcWaylandUint(e);
+		unsigned int axis = btrcWaylandUint(e);
+		seatAxis(&s->position, axis, btrcWaylandInt(e), false);
+		return s->version >= 5 || emitAxis(s);
+	}
+	if (opcode == 5) {
+		return emitAxis(s);
+	}
+	if (opcode == 6) {
+		s->position.source = btrcWaylandUint(e);
+		return true;
+	}
+	if (opcode == 7) {
+		btrcWaylandUint(e);
+		btrcWaylandUint(e);
+		return true;
+	}
+	if (opcode == 8) {
+		unsigned int axis = btrcWaylandUint(e);
+		seatAxis(&s->position, axis, btrcWaylandInt(e), true);
+		return true;
+	}
+	return false;
+}
+
+@noThrow
+bool focus(struct BtrcWaylandSeat* s, struct BtrcWaylandWindow* window) {
+	if (s->keyboardFocus == window) { return true; }
+	struct BtrcWaylandWindow* left = s->keyboardFocus;
+	if (left != null) {
+		struct BtrcShimEvent lost = {};
+		lost.type = BTRC_SHIM_EVENT_WINDOW_FOCUS_LOST;
+		lost.window = left->id;
+		if (!btrcWaylandQueueEvent(s->display, lost)) { return false; }
+	}
+	s->repeat.next = 0;
+	s->keyboardFocus = window;
+	if (left != null && !seatUnfocused(s, left)) { return false; }
+	if (window == null) { return true; }
+	struct BtrcShimEvent gained = {};
+	gained.type = BTRC_SHIM_EVENT_WINDOW_FOCUS_GAINED;
+	gained.window = window->id;
+	return btrcWaylandQueueEvent(s->display, gained);
+}
+
+@noThrow
+bool sendKey(struct BtrcWaylandSeat* s, uint32_t code, struct BtrcWaylandKey key, bool down, bool repeat) {
+	unsigned int id = s->keyboardFocus->id;
+	struct BtrcShimEvent event = {};
+	event.key = key.key;
+	event.scancode = key.scancode;
+	event.physicalSet = BTRC_SHIM_PHYSICAL_XKB;
+	event.physicalCode = code + 8u;
+	event.type = down ? BTRC_SHIM_EVENT_KEY_DOWN : BTRC_SHIM_EVENT_KEY_UP;
+	event.window = id;
+	event.down = down ? 1 : 0;
+	event.repeat = repeat ? 1 : 0;
+	event.data1 = (int)code;
+	event.modifiers = s->modifiers;
+	if (!btrcWaylandQueueEvent(s->display, event)) { return false; }
+	if (!down || !key.text[0]) { return true; }
+	struct BtrcShimEvent text = {};
+	text.type = BTRC_SHIM_EVENT_TEXT_INPUT;
+	text.window = id;
+	text.text = key.text;
+	if (s->keyboardFocus->textInput) { return btrcWaylandQueueEvent(s->display, text); }
+	/* A pointer press can focus an editor in this very dispatch batch. The
+	 * public event loop enables window text input after it sees the focus
+	 * event. Give the focused native editor these intervening keystrokes. */
+	return seatRouteInput(s->display, &text);
+}
+
+/* Runs evdev key `code` through the first seat's keymap as a press and a
+ * release on `window`, as the keyboard events of that seat would. */
+@noThrow
+bool btrcWaylandDeliverKey(struct BtrcWaylandWindow* window, uint32_t code) {
+	struct BtrcWaylandSeat* s = window->display->seats;
+	while (s != null && !s->keymap) { s = s->next; }
+	if (!s) { return false; }
+	struct BtrcWaylandWindow* focused = s->keyboardFocus;
+	s->keyboardFocus = window;
+	struct BtrcWaylandKey key = btrcWaylandKey(s->keymap, code, s->active, s->group);
+	bool sent = sendKey(s, code, key, true, false) && sendKey(s, code, key, false, false);
+	s->keyboardFocus = focused;
+	return sent;
+}
+
+@noThrow
+int btrcWaylandRepeatTimeout(struct BtrcWaylandDisplay* d, int timeout) {
+	long long now = btrcWaylandMilliseconds();
+	for (struct BtrcWaylandSeat* s = d->seats; s; s = s->next) {
+		timeout = seatTimeout(&s->repeat, now, timeout);
+		if (!timeout) { break; }
+	}
+	return timeout;
+}
+
+@noThrow
+int btrcWaylandSendRepeats(struct BtrcWaylandDisplay* d) {
+	int sent = 0;
+	long long now = btrcWaylandMilliseconds();
+	for (struct BtrcWaylandSeat* s = d->seats; s; s = s->next) {
+		if (!s->keyboardFocus || !s->repeat.next || s->repeat.next > now) { continue; }
+		struct BtrcWaylandKey key = btrcWaylandKey(s->keymap, s->repeat.code, s->active, s->group);
+		if (!sendKey(s, s->repeat.code, key, true, true)) { return -1; }
+		seatAdvanceRepeat(&s->repeat, now);
+		sent = 1;
+	}
+	return sent;
+}
+
+@noThrow
+bool keyboardEvent(void* owner, uint32_t object, unsigned int opcode, struct BtrcWaylandEvent* e) {
+	(void)object;
+	struct BtrcWaylandSeat* s = (struct BtrcWaylandSeat*)owner;
+	if (opcode == 0) {
+		uint32_t format = btrcWaylandUint(e);
+		int fd = btrcWaylandFd(e);
+		uint32_t size = btrcWaylandUint(e);
+		if (fd < 0) { return false; }
+		s->repeat.next = 0;
+		btrcWaylandKeymapFree(s->keymap);
+		s->keymap = format == 1 ? btrcWaylandKeymapRead(fd, size) : null;
+		close(fd);
+		return true;
+	}
+	if (opcode == 1) {
+		s->clipboard.lostFocus = false;
+		if (!btrcWaylandClipboardSerial(&s->clipboard, btrcWaylandUint(e))) { return false; }
+		uint32_t surface = btrcWaylandUint(e);
+		uint32_t length;
+		btrcWaylandArray(e, &length);
+		return !(length & 3u) && focus(s, btrcWaylandSurfaceWindow(s->display, surface));
+	}
+	if (opcode == 2) {
+		btrcWaylandUint(e);
+		btrcWaylandUint(e);
+		s->clipboard.hasSerial = false;
+		s->clipboard.lostFocus = true;
+		return focus(s, null);
+	}
+	if (opcode == 3) {
+		uint32_t serial = btrcWaylandUint(e);
+		if (!btrcWaylandClipboardSerial(&s->clipboard, serial)) { return false; }
+		btrcWaylandUint(e);
+		unsigned int keycode = btrcWaylandUint(e);
+		bool down = btrcWaylandUint(e) != 0;
+		if (!s->keyboardFocus) { return true; }
+		if (down) { s->keyboardFocus->activationSeat = s->object; s->keyboardFocus->activationSerial = serial; }
+		struct BtrcWaylandKey key = btrcWaylandKey(s->keymap, keycode, s->active, s->group);
+		if (seatArmRepeat(&s->repeat, keycode, down, key.repeats)) {
+			s->repeat.next = btrcWaylandMilliseconds() + s->repeat.delay;
+		}
+		return sendKey(s, keycode, key, down, false);
+	}
+	if (opcode == 4) {
+		btrcWaylandUint(e);
+		uint32_t active = btrcWaylandUint(e);
+		active |= btrcWaylandUint(e);
+		active |= btrcWaylandUint(e);
+		s->active = active;
+		s->group = btrcWaylandUint(e);
+		s->modifiers = seatModifiers(active);
+		s->display->modifiers = s->modifiers;
+		return true;
+	}
+	if (opcode == 5) {
+		int rate = btrcWaylandInt(e);
+		int delay = btrcWaylandInt(e);
+		return seatRepeatSettings(&s->repeat, rate, delay);
+	}
+	return false;
+}
+
+@noThrow
+void dropDevice(struct BtrcWaylandSeat* s, uint32_t* device, unsigned int opcode) {
+	if (*device) {
+		if (s->version >= 3) { seatRelease(s->display->wire, *device, opcode); }
+		btrcWaylandRetire(s->display->wire, *device);
+		*device = 0;
+	}
+}
+
+@noThrow
+bool seatEvent(void* owner, uint32_t id, unsigned int opcode, struct BtrcWaylandEvent* event) {
+	struct BtrcWaylandSeat* s = (struct BtrcWaylandSeat*)owner;
+	if (opcode == 1) { btrcWaylandString(event); return true; }
+	if (opcode) { return false; }
+	uint32_t capabilities = btrcWaylandUint(event);
+	if ((capabilities & 1) != 0 && !s->pointer) {
+		s->pointer = seatObject(event->wire, s, SEAT_WL_POINTER);
+		if (!s->pointer || !seatSendId(event->wire, id, 0, s->pointer)) { return false; }
+	} else if (!(capabilities & 1)) {
+		/* The device that was held is gone. */
+		if (!endMode(s, &s->lock, BTRC_SHIM_WINDOW_MODE_USER)) { return false; }
+		btrcWaylandCursorClose(s->display, &s->cursor);
+		dropDevice(s, &s->pointer, 1);
+		s->pointerFocus = null;
+	}
+	if (!btrcWaylandTouchDevices(&s->touches, (capabilities & 4) != 0, s->pointer, s->version)) { return false; }
+	if ((capabilities & 2) != 0 && !s->keyboard) {
+		s->keyboard = seatObject(event->wire, s, SEAT_WL_KEYBOARD);
+		if (!s->keyboard || !seatSendId(event->wire, id, 1, s->keyboard)) { return false; }
+	} else if (!(capabilities & 2)) {
+		if (!endMode(s, &s->grab, BTRC_SHIM_WINDOW_MODE_USER)) { return false; }
+		dropDevice(s, &s->keyboard, 0);
+		return focus(s, null);
+	}
+	return true;
+}
+
+@noThrow
+bool btrcWaylandSeatBind(struct BtrcWaylandDisplay* d, uint32_t name, uint32_t version) {
+	struct BtrcWaylandSeat* s = (struct BtrcWaylandSeat*)calloc(1, sizeof(struct BtrcWaylandSeat));
+	if (!s) { return false; }
+	s->display = d;
+	s->name = name;
+	s->doubleClickMs = doubleClickInterval();
+	seatRepeatSettings(&s->repeat, 25, 600);
+	s->version = version < 7U ? version : 7U;
+	s->object = seatObject(d->wire, s, SEAT_WL_SEAT);
+	s->touches.display = d;
+	s->touches.seat = s->object;
+	s->touches.name = name;
+	s->next = d->seats;
+	d->seats = s;
+	return s->object != 0 && seatBindObject(d, name, s->version, s->object) &&
+		btrcWaylandTextBind(&s->text, d, s->object) && btrcWaylandClipboardBind(&s->clipboard, d, s->object);
+}
+
+@noThrow
+void btrcWaylandSeatRemove(struct BtrcWaylandDisplay* d, uint32_t name) {
+	struct BtrcWaylandSeat** where = &d->seats;
+	while (*where != null && (*where)->name != name) { where = &(*where)->next; }
+	if (!*where) { return; }
+	struct BtrcWaylandSeat* s = *where;
+	*where = s->next;
+	for (struct BtrcWaylandWindow* w = d->windows; w; w = w->next) {
+		if (w->activationSeat == s->object) { w->activationSeat = 0; w->activationSerial = 0; }
+	}
+	/* The seat is gone, and what it held with it. */
+	if (!endMode(s, &s->lock, BTRC_SHIM_WINDOW_MODE_USER) || !endMode(s, &s->grab, BTRC_SHIM_WINDOW_MODE_USER)) { d->failed = true; }
+	btrcWaylandTouchDevices(&s->touches, false, 0, s->version);
+	btrcWaylandTouchForget(&s->touches, null);
+	btrcWaylandTextClose(&s->text);
+	btrcWaylandClipboardClose(&s->clipboard);
+	btrcWaylandCursorClose(s->display, &s->cursor);
+	dropDevice(s, &s->pointer, 1);
+	dropDevice(s, &s->keyboard, 0);
+	if (s->version >= 5) { seatRelease(d->wire, s->object, 3); }
+	btrcWaylandRetire(d->wire, s->object);
+	btrcWaylandKeymapFree(s->keymap);
+	free(s);
+}
+
+@noThrow
+bool btrcWaylandBindGestures(struct BtrcWaylandDisplay* d) {
+	for (struct BtrcWaylandSeat* s = d->seats; s; s = s->next) {
+		if (!btrcWaylandTouchDevices(&s->touches, s->touches.touch != 0, s->pointer, s->version)) { return false; }
+	}
+	return true;
+}
+
+@noThrow
+bool btrcWaylandBindClipboards(struct BtrcWaylandDisplay* d) {
+	for (struct BtrcWaylandSeat* s = d->seats; s; s = s->next) {
+		if (!btrcWaylandClipboardBind(&s->clipboard, d, s->object)) { return false; }
+	}
+	return true;
+}
+
+@noThrow
+struct BtrcWaylandClipboard* btrcWaylandActiveClipboard(struct BtrcWaylandDisplay* d) {
+	if (!d || !d->seats) { return null; }
+	for (struct BtrcWaylandSeat* s = d->seats; s; s = s->next) { if (s->keyboardFocus) { return &s->clipboard; } }
+	return &d->seats->clipboard;
+}
+
+@noThrow
+bool btrcWaylandBindTextInputs(struct BtrcWaylandDisplay* d) {
+	for (struct BtrcWaylandSeat* s = d->seats; s; s = s->next) {
+		if (!btrcWaylandTextBind(&s->text, d, s->object)) { return false; }
+	}
+	return true;
+}
+
+@noThrow
+void btrcWaylandUpdateTextInputs(struct BtrcWaylandWindow* w, bool reset) {
+	for (struct BtrcWaylandSeat* s = w->display->seats; s; s = s->next) {
+		if (s->text.focus == w && !btrcWaylandTextUpdate(&s->text, reset)) { w->display->failed = true; }
+	}
+}
+
+@noThrow
+void showWindowCursor(struct BtrcWaylandWindow* w) {
+	for (struct BtrcWaylandSeat* s = w->display->seats; s; s = s->next) {
+		if (s->pointerFocus == w && !seatCursor(s)) { w->display->failed = true; }
+	}
+}
+
+/* Put a pixel cursor, or none, in the window, show it, and only then let go
+ * of the buffer the cursor surface was showing. */
+@noThrow
+void replacePixelCursor(struct BtrcWaylandWindow* w, const struct BtrcWaylandCursorSource* source, const struct BtrcWaylandCursorImage* image) {
+	struct BtrcWaylandCursorSource oldSource = w->customCursorSource;
+	struct BtrcWaylandCursorImage oldImage = w->customCursorImage;
+	w->customCursor = image != null;
+	struct BtrcWaylandCursorSource emptySource = {};
+	w->customCursorSource = source != null ? *source : emptySource;
+	struct BtrcWaylandCursorImage emptyImage = {};
+	w->customCursorImage = image != null ? *image : emptyImage;
+	showWindowCursor(w);
+	btrcWaylandCursorDestroyBuffer(w->display, oldImage.buffer);
+	if (oldSource.rgba != w->customCursorSource.rgba) { free(oldSource.rgba); }
+}
+
+@noThrow
+void btrcWaylandWindowCursor(struct BtrcWaylandWindow* w, int kind) {
+	if (!w->customCursor && kind == w->cursor) { return; }
+	w->cursor = kind;
+	replacePixelCursor(w, null, null);
+}
+
+@noThrow
+bool btrcWaylandWindowPixelCursor(struct BtrcWaylandWindow* w, const unsigned char* rgba, int width, int height, int hotX, int hotY, double scale) {
+	if (!w) { return false; }
+	if (!rgba || width <= 0 || height <= 0) {
+		if (w->customCursor) { replacePixelCursor(w, null, null); }
+		return true;
+	}
+	if (width > 256 || height > 256) { return false; }
+	size_t bytes = (size_t)width * (size_t)height * (size_t)4;
+	struct BtrcWaylandCursorSource source = {};
+	source.rgba = (unsigned char*)malloc(bytes);
+	source.width = width;
+	source.height = height;
+	source.hotX = hotX;
+	source.hotY = hotY;
+	source.scale = scale;
+	struct BtrcWaylandCursorImage image;
+	if (!source.rgba) { return false; }
+	memcpy(source.rgba, rgba, bytes);
+	if (!btrcWaylandCursorBuildImage(w->display, &source, w->scale, &image)) {
+		free(source.rgba);
+		return false;
+	}
+	replacePixelCursor(w, &source, &image);
+	return true;
+}
+
+@noThrow
+bool btrcWaylandWindowCursorRescale(struct BtrcWaylandWindow* w) {
+	struct BtrcWaylandCursorSource source = w->customCursorSource;
+	struct BtrcWaylandCursorImage image;
+	if (!w->customCursor || !w->customCursorImage.resampled) { return true; }
+	if (!btrcWaylandCursorBuildImage(w->display, &source, w->scale, &image)) { return false; }
+	replacePixelCursor(w, &source, &image);
+	return true;
+}
+
+@noThrow
+bool btrcWaylandPointerPosition(struct BtrcWaylandDisplay* d, uint32_t window, double* x, double* y) {
+	for (struct BtrcWaylandSeat* s = d->seats; s; s = s->next) {
+		if (s->pointerFocus != null && s->pointerFocus->id == window) {
+			*x = s->position.x;
+			*y = s->position.y;
+			return true;
+		}
+	}
+	return false;
+}
+
+@noThrow
+int btrcWaylandInputModality(struct BtrcWaylandDisplay* d) {
+	if (!d) { return 0; }
+	bool hasPointer = false;
+	bool hasTouch = false;
+	for (struct BtrcWaylandSeat* s = d->seats; s; s = s->next) {
+		if (s->pointer != 0u) { hasPointer = true; }
+		if (s->touches.touch != 0u) { hasTouch = true; }
+	}
+	if (hasTouch && hasPointer) { return 2; }
+	if (hasTouch) { return 1; }
+	return 0;
+}
+
+@noThrow
+void btrcWaylandSeatForget(struct BtrcWaylandDisplay* d, struct BtrcWaylandWindow* w) {
+	for (struct BtrcWaylandSeat* s = d->seats; s; s = s->next) {
+		if (s->pointerFocus == w) { s->pointerFocus = null; }
+		/* A destroyed window's modes end without events. */
+		if (s->lock.window == w) { dropMode(s, &s->lock); }
+		if (s->grab.window == w) { dropMode(s, &s->grab); }
+		btrcWaylandTouchForget(&s->touches, w);
+		btrcWaylandTextForget(&s->text, w);
+		if (s->keyboardFocus == w) { s->keyboardFocus = null; s->repeat.next = 0; }
+	}
+}
+
+@noThrow
+void btrcWaylandSeatsClose(struct BtrcWaylandDisplay* d) {
+	while (d->seats) { btrcWaylandSeatRemove(d, d->seats->name); }
+}

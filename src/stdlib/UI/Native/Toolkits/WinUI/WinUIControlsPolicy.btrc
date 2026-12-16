@@ -1,0 +1,1292 @@
+//! WinUI control state, sizing, gestures and event delivery.
+//! Detached elements can be measured before the window adopts their host.
+
+struct BtrcShimControl;
+struct BtrcShimWindow;
+struct BtrcXamlIsland {
+	void* host;
+	void* source;
+	void* bridge;
+};
+
+struct XamlSegment {
+	void* button;
+	bool enabled;
+};
+
+enum { XAML_BUTTON, XAML_LABEL, XAML_SPINNER, XAML_LEVEL, XAML_SLIDER, XAML_SELECT, XAML_TEXT, XAML_PICTURE, XAML_FILL, XAML_SCROLLBAR, XAML_SWITCH, XAML_SEGMENTED };
+
+struct BtrcXamlControl {
+	struct BtrcShimControl* control;
+	int kind;
+	/* The element the island shows, and the island. */
+	void* element;
+	struct BtrcXamlIsland island;
+	/* Above zero while the program changes the element. */
+	int quiet;
+	/* The text the program last set on a text field: its change is not a
+	 * person's edit. */
+	char* programText;
+	/* A button: its title, symbol and look. */
+	char* title;
+	void* stack;
+	void* symbol;
+	void* titleBlock;
+	bool bordered;
+	bool selected;
+	bool transparent;
+	int role;
+	/* A select: whether the open list ended in a choice. */
+	bool chose;
+	int shown;
+	/* A slider: a person is dragging it, or dragged it until Escape put the
+	 * value back and has not let go yet. */
+	bool dragging;
+	bool cancelled;
+	/* A level. */
+	double warning;
+	double critical;
+	/* A scroll bar. */
+	bool vertical;
+	/* A picture: child Image element and optional normalized crop rect. */
+	void* pictureImage;
+	int pictureWidth;
+	int pictureHeight;
+	bool cropActive;
+	double cropX;
+	double cropY;
+	double cropW;
+	double cropH;
+	/* A segmented control: horizontal StackPanel holding linked Button children. */
+	struct XamlSegment* segments;
+	int segCapacity;
+	int segCount;
+	int segSelected;
+	bool controlEnabled;
+};
+
+enum {
+	XAML_FOCUS_GAINED,
+	XAML_FOCUS_LOST,
+	XAML_CLICK,
+	XAML_SLIDER_PRESSED,
+	XAML_SLIDER_RELEASED,
+	XAML_SLIDER_CHANGED,
+	XAML_SLIDER_KEY,
+	XAML_SELECT_OPENED,
+	XAML_SELECT_CHANGED,
+	XAML_SELECT_CLOSED,
+	XAML_TEXT_CHANGED,
+	XAML_TEXT_KEY,
+	XAML_SCROLL,
+	XAML_SWITCH_TOGGLED,
+	XAML_SEGMENTED_CLICK
+};
+
+@noThrow void* calloc(size_t count, size_t size);
+@noThrow void* realloc(void* storage, size_t size);
+@noThrow void free(void* memory);
+@noThrow int strcmp(const char* first, const char* second);
+@noThrow char* copyText(const char* text);
+@noThrow double fmin(double left, double right);
+
+@noThrow void btrcRtRelease(void* object);
+@noThrow void* btrcRtAs(void* object, int index);
+@noThrow int btrcRtCall(void* object, int method);
+@noThrow int btrcRtSetObject(void* object, int method, void* value);
+@noThrow int btrcRtSetText(void* object, int method, const char* value);
+@noThrow int btrcRtSetDouble(void* object, int method, double value);
+@noThrow int btrcRtSetInt(void* object, int method, int value);
+@noThrow int btrcRtSetBool(void* object, int method, bool value);
+@noThrow int btrcRtGetObject(void* object, int method, void** value);
+@noThrow int btrcRtGetText(void* object, int method, char** value);
+@noThrow int btrcRtGetDouble(void* object, int method, double* value);
+@noThrow int btrcRtGetInt(void* object, int method, int* value);
+@noThrow int btrcRtGetBool(void* object, int method, bool* value);
+@noThrow void* btrcRtBoxText(const char* text);
+@noThrow void* btrcRtObjectVector(void* collection);
+@noThrow int btrcRtVectorAppend(void* collection, void* element);
+@noThrow int btrcRtVectorClear(void* collection);
+@noThrow bool btrcXamlIslandOpen(struct BtrcXamlIsland* island, void* host, void* content);
+@noThrow void btrcXamlIslandClose(struct BtrcXamlIsland* island);
+@noThrow void btrcXamlSetStyle(void* element, const char* key);
+@noThrow void btrcXamlApplyTheme(void* element);
+@noThrow void* btrcXamlBrush(int red, int green, int blue, int alpha);
+
+@noThrow bool btrcWinIsDark();
+@noThrow void* btrcWinControlHandle(struct BtrcShimControl* control);
+@noThrow void* btrcWinControlExtension(struct BtrcShimControl* control);
+@noThrow void* SetFocus(void* window);
+@noThrow void btrcShimControlFocus(struct BtrcShimControl* control);
+@noThrow void btrcShimControlSetAccessibilityLabel(struct BtrcShimControl* control, const char* label);
+@noThrow void btrcWinControlPushEvent(struct BtrcShimControl* control, unsigned int type, int data, double value, const char* text);
+@noThrow void btrcShimControlSetEnabled(struct BtrcShimControl* control, bool enabled);
+@noThrow void btrcShimControlSetToolTip(struct BtrcShimControl* control, const char* text);
+@noThrow void btrcShimControlSetFont(struct BtrcShimControl* control, double size, bool bold);
+@noThrow int btrcShimControlNaturalWidth(struct BtrcShimControl* control);
+@noThrow int btrcShimControlNaturalHeight(struct BtrcShimControl* control);
+@noThrow int btrcShimControlNaturalHeightFor(struct BtrcShimControl* control, int width);
+
+@noThrow struct BtrcXamlControl* xamlOf(struct BtrcShimControl* control);
+@noThrow bool registerHost();
+@noThrow struct BtrcShimControl* hostControl(unsigned int id, struct BtrcXamlControl* xaml);
+@noThrow void hostAdopt(struct BtrcShimControl* control);
+@noThrow void* xamlActivate(const char* name);
+@noThrow void* xamlCompose(const char* name, int factory, int method);
+@noThrow void* xamlFactory(const char* name, int index);
+@noThrow void* eventHandler(struct BtrcXamlControl* xaml, int type, int callback);
+@noThrow int btrcRtListen(void* object, int method, void* handler, int64_t* token);
+@noThrow void* boxedPointerHandler(struct BtrcXamlControl* xaml, int callback);
+@noThrow void addHandled(void* element, void* event, void* handler);
+@noThrow void setAutomationName(void* element, const char* label);
+@noThrow void focusElement(void* element);
+@noThrow bool escapeDown();
+@noThrow void setWeight(void* element, int method, int weight);
+@noThrow void setThickness(void* element, int method, double width);
+@noThrow void setCorners(void* element, double radius);
+@noThrow void setTooltip(void* element, void* text);
+@noThrow void setNumerals(void* element, int alignment);
+@noThrow void setPosition(void* element, double left, double top);
+@noThrow void appendPoint(void* points, double x, double y);
+@noThrow int measureElement(struct BtrcXamlControl* xaml, int width, bool height);
+@noThrow double clientPixels(struct BtrcShimControl* control, int* width, int* height);
+@noThrow void* newBitmap(int width, int height);
+@noThrow unsigned char* bufferBytes(void* buffer, void** access);
+@noThrow bool sameXamlObject(void* first, void* second);
+
+@noThrow
+void push(struct BtrcXamlControl* xaml, int type, int data, double value, const char* text) {
+	if (xaml->quiet == 0) { btrcWinControlPushEvent(xaml->control, (unsigned int)type, data, value, text); }
+}
+
+/* The text colour of the appearance now, for symbols and labels. */
+@noThrow
+void* textBrush() { return btrcWinIsDark() ? btrcXamlBrush(255, 255, 255, 255) : btrcXamlBrush(0, 0, 0, 228); }
+
+@noThrow
+void setBrush(void* element, int method, void* brush) {
+	void* plain = btrcRtAs(brush, BTRC_RT_Brush);
+	btrcRtSetObject(element, method, plain);
+	btrcRtRelease(plain);
+	btrcRtRelease(brush);
+}
+
+/* Appends an element to a panel's children. */
+@noThrow
+void adopt(void* panel, void* child) {
+	void* children = null;
+	void* element = btrcRtAs(child, BTRC_RT_UIElement);
+	if (element != null && btrcRtGetObject(panel, BTRC_RT_M_Panel_get_Children, &children) >= 0) { btrcRtVectorAppend(children, element); }
+	btrcRtRelease(children);
+	btrcRtRelease(element);
+}
+
+@noThrow
+void clearChildren(void* panel) {
+	void* children = null;
+	if (btrcRtGetObject(panel, BTRC_RT_M_Panel_get_Children, &children) >= 0) { btrcRtVectorClear(children); }
+	btrcRtRelease(children);
+}
+
+/* Events. */
+
+@noThrow
+void listenXaml(void* element, struct BtrcXamlControl* xaml, int method, int type, int callback) {
+	void* handler = eventHandler(xaml, type, callback);
+	if (handler == null) { return; }
+	int64_t token = 0;
+	btrcRtListen(element, method, handler, &token);
+	btrcRtRelease(handler);
+}
+
+// A slider thumb consumes the presses that drag it. Subscribe to routed
+// pointer events even when a child has already handled them.
+@noThrow
+void listenHandled(struct BtrcXamlControl* xaml, int getter, int callback) {
+	void* statics = xamlFactory("Microsoft.UI.Xaml.UIElement", BTRC_RT_UIElementStatics);
+	if (statics == null) { return; }
+	void* event = null;
+	btrcRtGetObject(statics, getter, &event);
+	btrcRtRelease(statics);
+	if (event == null) { return; }
+	void* handler = boxedPointerHandler(xaml, callback);
+	void* element = handler == null ? null : btrcRtAs(xaml->element, BTRC_RT_UIElement);
+	if (element != null) { addHandled(element, event, handler); }
+	btrcRtRelease(element);
+	btrcRtRelease(handler);
+	btrcRtRelease(event);
+}
+
+@noThrow
+void onFocusGained(void* context, void* sender, void* args) {
+	(void)sender;
+	(void)args;
+	push((struct BtrcXamlControl*)context, BTRC_SHIM_EVENT_CONTROL_FOCUS_GAINED, 0, 0.0, null);
+}
+
+@noThrow
+void onFocusLost(void* context, void* sender, void* args) {
+	(void)sender;
+	(void)args;
+	push((struct BtrcXamlControl*)context, BTRC_SHIM_EVENT_CONTROL_FOCUS_LOST, 0, 0.0, null);
+}
+
+@noThrow
+void releaseSegButtons(struct BtrcXamlControl* xaml) {
+	if (xaml == null) { return; }
+	for (int i = 0; i < xaml->segCount; i++) {
+		btrcRtRelease(xaml->segments[i].button);
+	}
+	xaml->segCount = 0;
+	xaml->segSelected = -1;
+}
+
+@noThrow
+void forget(void* extension) {
+	struct BtrcXamlControl* xaml = (struct BtrcXamlControl*)extension;
+	btrcXamlIslandClose(&xaml->island);
+	releaseSegButtons(xaml);
+	free(xaml->segments);
+	btrcRtRelease(xaml->pictureImage);
+	btrcRtRelease(xaml->titleBlock);
+	btrcRtRelease(xaml->symbol);
+	btrcRtRelease(xaml->stack);
+	btrcRtRelease(xaml->element);
+	free(xaml->programText);
+	free(xaml->title);
+	free(xaml);
+}
+
+@noThrow
+const char* defaultStyle(int kind) {
+	if (kind == XAML_BUTTON) { return "DefaultButtonStyle"; }
+	if (kind == XAML_LEVEL) { return "DefaultProgressBarStyle"; }
+	if (kind == XAML_SLIDER) { return "DefaultSliderStyle"; }
+	if (kind == XAML_SELECT) { return "DefaultComboBoxStyle"; }
+	if (kind == XAML_TEXT) { return "DefaultTextBoxStyle"; }
+	if (kind == XAML_SCROLLBAR) { return "DefaultScrollBarStyle"; }
+	if (kind == XAML_SWITCH) { return "DefaultToggleSwitchStyle"; }
+	return null;
+}
+
+/* A control showing `element` (retained here), or null. */
+@noThrow
+struct BtrcShimControl* make(unsigned int id, int kind, void* element) {
+	struct BtrcXamlControl* xaml = element == null || !registerHost() ? null : (struct BtrcXamlControl*)calloc((size_t)1, sizeof(struct BtrcXamlControl));
+	if (xaml == null) { btrcRtRelease(element); return null; }
+	const char* style = defaultStyle(kind);
+	if (style != null) { btrcXamlSetStyle(element, style); }
+	xaml->kind = kind;
+	xaml->element = element;
+	xaml->bordered = true;
+	xaml->shown = -1;
+	xaml->segSelected = -1;
+	xaml->controlEnabled = true;
+	xaml->control = hostControl(id, xaml);
+	if (xaml->control == null) { forget(xaml); return null; }
+	btrcRtSetInt(element, BTRC_RT_M_FrameworkElement_put_HorizontalAlignment, BTRC_XAML_ALIGN_STRETCH);
+	btrcRtSetInt(element, BTRC_RT_M_FrameworkElement_put_VerticalAlignment, BTRC_XAML_ALIGN_STRETCH);
+	btrcXamlApplyTheme(element);
+	/* The detached element can already be measured. A DesktopWindowXamlSource
+	 * created here would belong to the nursery after the host moves. */
+	hostAdopt(xaml->control);
+	if (kind == XAML_BUTTON || kind == XAML_SLIDER || kind == XAML_SELECT || kind == XAML_TEXT || kind == XAML_SCROLLBAR || kind == XAML_SWITCH || kind == XAML_SEGMENTED) {
+		listenXaml(xaml->element, xaml, BTRC_RT_M_UIElement_add_GotFocus, BTRC_RT_RoutedEventHandler, XAML_FOCUS_GAINED);
+		listenXaml(xaml->element, xaml, BTRC_RT_M_UIElement_add_LostFocus, BTRC_RT_RoutedEventHandler, XAML_FOCUS_LOST);
+	} else {
+		btrcRtSetBool(element, BTRC_RT_M_UIElement_put_IsHitTestVisible, false);
+	}
+	return xaml->control;
+}
+
+/* What every control does. */
+
+@noThrow
+void mount(struct BtrcShimControl* control, struct BtrcShimWindow* window) {
+	struct BtrcXamlControl* xaml = (struct BtrcXamlControl*)btrcWinControlExtension(control);
+	if (window == null) {
+		btrcXamlIslandClose(&xaml->island);
+	} else if (xaml->island.source == null) {
+		btrcXamlIslandOpen(&xaml->island, btrcWinControlHandle(control), xaml->element);
+	}
+}
+
+@noThrow
+void btrcXamlControlSetAccessibilityLabel(struct BtrcShimControl* control, const char* label) {
+	struct BtrcXamlControl* xaml = xamlOf(control);
+	if (xaml == null) { btrcShimControlSetAccessibilityLabel(control, label); return; }
+	setAutomationName(xaml->element, label);
+}
+
+@noThrow
+void btrcXamlControlFocus(struct BtrcShimControl* control) {
+	struct BtrcXamlControl* xaml = xamlOf(control);
+	if (xaml == null) { btrcShimControlFocus(control); return; }
+	SetFocus(btrcWinControlHandle(control));
+	void* element = btrcRtAs(xaml->element, BTRC_RT_UIElement);
+	if (element != null) { focusElement(element); }
+	btrcRtRelease(element);
+}
+
+@noThrow
+void btrcXamlControlSetEnabled(struct BtrcShimControl* control, bool enabled) {
+	struct BtrcXamlControl* xaml = xamlOf(control);
+	if (xaml != null) {
+		xaml->controlEnabled = enabled;
+		if (xaml->kind == XAML_SEGMENTED) {
+			for (int i = 0; i < xaml->segCount; i++) {
+				bool allow = enabled && xaml->segments[i].enabled;
+				btrcRtSetBool(xaml->segments[i].button, BTRC_RT_M_Control_put_IsEnabled, allow);
+			}
+		} else {
+			btrcRtSetBool(xaml->element, BTRC_RT_M_Control_put_IsEnabled, enabled);
+		}
+	}
+	btrcShimControlSetEnabled(control, enabled);
+}
+
+@noThrow
+void btrcXamlControlSetToolTip(struct BtrcShimControl* control, const char* text) {
+	struct BtrcXamlControl* xaml = xamlOf(control);
+	if (xaml == null) { btrcShimControlSetToolTip(control, text); return; }
+	void* boxed = text == null || text[0] == '\0' ? null : btrcRtBoxText(text);
+	setTooltip(xaml->element, boxed);
+	btrcRtRelease(boxed);
+}
+
+@noThrow
+void btrcXamlControlSetFont(struct BtrcShimControl* control, double size, bool bold) {
+	struct BtrcXamlControl* xaml = xamlOf(control);
+	if (xaml == null) { btrcShimControlSetFont(control, size, bold); return; }
+	double points = size > 0.0 ? size : 14.0;
+	int weight = bold ? 600 : 400;
+	if (xaml->kind == XAML_LABEL) {
+		btrcRtSetDouble(xaml->element, BTRC_RT_M_TextBlock_put_FontSize, points);
+		setWeight(xaml->element, BTRC_RT_M_TextBlock_put_FontWeight, weight);
+	} else {
+		btrcRtSetDouble(xaml->element, BTRC_RT_M_Control_put_FontSize, points);
+		setWeight(xaml->element, BTRC_RT_M_Control_put_FontWeight, weight);
+	}
+}
+
+@noThrow
+int btrcXamlControlNaturalWidth(struct BtrcShimControl* control) {
+	struct BtrcXamlControl* xaml = xamlOf(control);
+	return xaml == null ? btrcShimControlNaturalWidth(control) : measureElement(xaml, 0, false);
+}
+
+@noThrow
+int btrcXamlControlNaturalHeight(struct BtrcShimControl* control) {
+	struct BtrcXamlControl* xaml = xamlOf(control);
+	if (xaml == null) { return btrcShimControlNaturalHeight(control); }
+	int measured = measureElement(xaml, 0, true);
+	if (xaml->kind == XAML_SEGMENTED && measured < 40) { return 40; }
+	return measured;
+}
+
+@noThrow
+int btrcXamlControlNaturalHeightFor(struct BtrcShimControl* control, int width) {
+	struct BtrcXamlControl* xaml = xamlOf(control);
+	return xaml == null ? btrcShimControlNaturalHeightFor(control, width) : measureElement(xaml, width, true);
+}
+
+/* Buttons. */
+
+@noThrow
+void onClick(void* context, void* sender, void* args) {
+	(void)sender;
+	(void)args;
+	push((struct BtrcXamlControl*)context, BTRC_SHIM_EVENT_CONTROL_ACTIVATED, 0, 0.0, null);
+}
+
+/* The button's background, border and text for its look and role. */
+@noThrow
+void restyleButton(struct BtrcXamlControl* xaml) {
+	bool plain = !xaml->bordered || xaml->role == 3;
+	void* background = null;
+	if (xaml->role == 1) {
+		background = btrcXamlBrush(0, 120, 212, 255);
+	} else if (xaml->selected) {
+		background = btrcXamlBrush(0, 120, 212, 64);
+	} else if (plain) {
+		background = btrcXamlBrush(0, 0, 0, 0);
+	}
+	if (background != null) { setBrush(xaml->element, BTRC_RT_M_Control_put_Background, background); }
+	setThickness(xaml->element, BTRC_RT_M_Control_put_BorderThickness, plain || xaml->role == 1 ? 0.0 : 1.0);
+	if (xaml->role == 1) {
+		setBrush(xaml->element, BTRC_RT_M_Control_put_Foreground, btrcXamlBrush(255, 255, 255, 255));
+	} else if (xaml->role == 2) {
+		setBrush(xaml->element, BTRC_RT_M_Control_put_Foreground, btrcXamlBrush(196, 43, 28, 255));
+	}
+	btrcRtSetDouble(xaml->element, BTRC_RT_M_UIElement_put_Opacity, xaml->transparent ? 0.0 : 1.0);
+}
+
+@noThrow
+struct BtrcShimControl* btrcXamlButtonCreate(unsigned int id, const char* title) {
+	void* button = xamlCompose("Microsoft.UI.Xaml.Controls.Button", BTRC_RT_ButtonFactory, BTRC_RT_M_ButtonFactory_CreateInstance);
+	struct BtrcShimControl* control = make(id, XAML_BUTTON, button);
+	struct BtrcXamlControl* xaml = xamlOf(control);
+	if (xaml == null) { return control; }
+	listenXaml(xaml->element, xaml, BTRC_RT_M_ButtonBase_add_Click, BTRC_RT_RoutedEventHandler, XAML_CLICK);
+	btrcXamlButtonSetTitle(control, title);
+	return control;
+}
+
+@noThrow
+void btrcXamlButtonSetTitle(struct BtrcShimControl* button, const char* title) {
+	struct BtrcXamlControl* xaml = xamlOf(button);
+	if (xaml == null) { return; }
+	free(xaml->title);
+	xaml->title = copyText(title == null ? "" : title);
+	if (xaml->titleBlock != null) {
+		btrcRtSetText(xaml->titleBlock, BTRC_RT_M_TextBlock_put_Text, xaml->title);
+		return;
+	}
+	/* A TextBlock as the content rather than the string: XAML makes a
+	 * string's TextBlock in a layout pass, and a program measures a button
+	 * it has just titled. */
+	xaml->titleBlock = xamlActivate("Microsoft.UI.Xaml.Controls.TextBlock");
+	if (xaml->titleBlock == null) { return; }
+	btrcRtSetText(xaml->titleBlock, BTRC_RT_M_TextBlock_put_Text, xaml->title);
+	btrcRtSetObject(xaml->element, BTRC_RT_M_ContentControl_put_Content, xaml->titleBlock);
+}
+
+@noThrow
+void btrcXamlButtonSetCentered(struct BtrcShimControl* button, bool centered) {
+	struct BtrcXamlControl* xaml = xamlOf(button);
+	if (xaml != null) { btrcRtSetInt(xaml->element, BTRC_RT_M_Control_put_HorizontalContentAlignment, centered ? BTRC_XAML_ALIGN_CENTER : BTRC_XAML_ALIGN_LEFT); }
+}
+
+@noThrow
+void btrcXamlButtonBeginSymbol(struct BtrcShimControl* button, double size) {
+	struct BtrcXamlControl* xaml = xamlOf(button);
+	if (xaml == null) { return; }
+	if (xaml->stack == null) {
+		xaml->stack = xamlCompose("Microsoft.UI.Xaml.Controls.StackPanel", BTRC_RT_StackPanelFactory, BTRC_RT_M_StackPanelFactory_CreateInstance);
+		xaml->symbol = xamlCompose("Microsoft.UI.Xaml.Controls.Canvas", BTRC_RT_CanvasFactory, BTRC_RT_M_CanvasFactory_CreateInstance);
+		if (xaml->titleBlock == null) {
+			xaml->titleBlock = xamlActivate("Microsoft.UI.Xaml.Controls.TextBlock");
+			btrcRtSetText(xaml->titleBlock, BTRC_RT_M_TextBlock_put_Text, xaml->title);
+		}
+		if (xaml->stack == null || xaml->symbol == null || xaml->titleBlock == null) { return; }
+		btrcRtSetInt(xaml->stack, BTRC_RT_M_StackPanel_put_Orientation, BTRC_XAML_ORIENTATION_HORIZONTAL);
+		btrcRtSetInt(xaml->titleBlock, BTRC_RT_M_FrameworkElement_put_VerticalAlignment, BTRC_XAML_ALIGN_CENTER);
+		/* The title leaves the button before it joins the stack: an element
+		 * has one parent. */
+		btrcRtSetObject(xaml->element, BTRC_RT_M_ContentControl_put_Content, null);
+		adopt(xaml->stack, xaml->symbol);
+		adopt(xaml->stack, xaml->titleBlock);
+		btrcRtSetObject(xaml->element, BTRC_RT_M_ContentControl_put_Content, xaml->stack);
+	}
+	clearChildren(xaml->symbol);
+	btrcRtSetDouble(xaml->stack, BTRC_RT_M_StackPanel_put_Spacing, size > 0.0 ? 8.0 : 0.0);
+	btrcRtSetDouble(xaml->symbol, BTRC_RT_M_FrameworkElement_put_Width, size);
+	btrcRtSetDouble(xaml->symbol, BTRC_RT_M_FrameworkElement_put_Height, size);
+}
+
+/* Adds a shape to the button's symbol, filled or stroked in the text colour,
+ * with its top left at (x, y). */
+@noThrow
+void addShape(struct BtrcXamlControl* xaml, void* shape, double x, double y, double stroke) {
+	if (xaml->symbol == null || shape == null) { btrcRtRelease(shape); return; }
+	if (stroke > 0.0) {
+		setBrush(shape, BTRC_RT_M_Shape_put_Stroke, textBrush());
+		btrcRtSetDouble(shape, BTRC_RT_M_Shape_put_StrokeThickness, stroke);
+		btrcRtSetInt(shape, BTRC_RT_M_Shape_put_StrokeStartLineCap, BTRC_XAML_CAP_ROUND);
+		btrcRtSetInt(shape, BTRC_RT_M_Shape_put_StrokeEndLineCap, BTRC_XAML_CAP_ROUND);
+	} else {
+		setBrush(shape, BTRC_RT_M_Shape_put_Fill, textBrush());
+	}
+	setPosition(shape, x, y);
+	adopt(xaml->symbol, shape);
+	btrcRtRelease(shape);
+}
+
+@noThrow
+void btrcXamlButtonSymbolLine(struct BtrcShimControl* button, double x0, double y0, double x1, double y1, double width) {
+	struct BtrcXamlControl* xaml = xamlOf(button);
+	if (xaml == null) { return; }
+	void* line = xamlActivate("Microsoft.UI.Xaml.Shapes.Line");
+	btrcRtSetDouble(line, BTRC_RT_M_Line_put_X1, x0);
+	btrcRtSetDouble(line, BTRC_RT_M_Line_put_Y1, y0);
+	btrcRtSetDouble(line, BTRC_RT_M_Line_put_X2, x1);
+	btrcRtSetDouble(line, BTRC_RT_M_Line_put_Y2, y1);
+	addShape(xaml, line, 0.0, 0.0, width > 0.0 ? width : 1.0);
+}
+
+@noThrow
+void btrcXamlButtonSymbolTriangle(struct BtrcShimControl* button, double x0, double y0, double x1, double y1, double x2, double y2) {
+	struct BtrcXamlControl* xaml = xamlOf(button);
+	if (xaml == null) { return; }
+	void* polygon = xamlActivate("Microsoft.UI.Xaml.Shapes.Polygon");
+	void* points = null;
+	if (polygon != null && btrcRtGetObject(polygon, BTRC_RT_M_Polygon_get_Points, &points) >= 0 && points != null) {
+		appendPoint(points, x0, y0);
+		appendPoint(points, x1, y1);
+		appendPoint(points, x2, y2);
+	}
+	btrcRtRelease(points);
+	addShape(xaml, polygon, 0.0, 0.0, 0.0);
+}
+
+@noThrow
+void addRectangle(struct BtrcXamlControl* xaml, double x, double y, double width, double height, double radius, double stroke) {
+	void* rectangle = xamlActivate("Microsoft.UI.Xaml.Shapes.Rectangle");
+	btrcRtSetDouble(rectangle, BTRC_RT_M_FrameworkElement_put_Width, width);
+	btrcRtSetDouble(rectangle, BTRC_RT_M_FrameworkElement_put_Height, height);
+	btrcRtSetDouble(rectangle, BTRC_RT_M_Rectangle_put_RadiusX, radius);
+	btrcRtSetDouble(rectangle, BTRC_RT_M_Rectangle_put_RadiusY, radius);
+	addShape(xaml, rectangle, x, y, stroke);
+}
+
+@noThrow
+void btrcXamlButtonSymbolRectangle(struct BtrcShimControl* button, double x, double y, double width, double height, double radius, double stroke) {
+	struct BtrcXamlControl* xaml = xamlOf(button);
+	if (xaml != null) { addRectangle(xaml, x, y, width, height, radius, stroke); }
+}
+
+@noThrow
+void btrcXamlButtonSymbolCircle(struct BtrcShimControl* button, double centerX, double centerY, double radius, double stroke) {
+	struct BtrcXamlControl* xaml = xamlOf(button);
+	if (xaml != null) { addRectangle(xaml, centerX - radius, centerY - radius, radius * 2.0, radius * 2.0, radius, stroke); }
+}
+
+@noThrow
+void btrcXamlButtonSetBordered(struct BtrcShimControl* button, bool bordered) {
+	struct BtrcXamlControl* xaml = xamlOf(button);
+	if (xaml != null) { xaml->bordered = bordered; restyleButton(xaml); }
+}
+
+@noThrow
+void btrcXamlButtonSetSelected(struct BtrcShimControl* button, bool selected) {
+	struct BtrcXamlControl* xaml = xamlOf(button);
+	if (xaml != null) { xaml->selected = selected; restyleButton(xaml); }
+}
+
+@noThrow
+void btrcXamlButtonSetTransparent(struct BtrcShimControl* button, bool transparent) {
+	struct BtrcXamlControl* xaml = xamlOf(button);
+	if (xaml != null) { xaml->transparent = transparent; restyleButton(xaml); }
+}
+
+@noThrow
+void btrcXamlButtonSetRole(struct BtrcShimControl* button, int role) {
+	struct BtrcXamlControl* xaml = xamlOf(button);
+	if (xaml != null) { xaml->role = role; restyleButton(xaml); }
+}
+
+/* Labels. */
+
+@noThrow
+struct BtrcShimControl* btrcXamlLabelCreate(unsigned int id, const char* text) {
+	struct BtrcShimControl* control = make(id, XAML_LABEL, xamlActivate("Microsoft.UI.Xaml.Controls.TextBlock"));
+	struct BtrcXamlControl* xaml = xamlOf(control);
+	if (xaml != null) {
+		btrcRtSetInt(xaml->element, BTRC_RT_M_TextBlock_put_TextWrapping, BTRC_XAML_NO_WRAP);
+		btrcRtSetInt(xaml->element, BTRC_RT_M_FrameworkElement_put_VerticalAlignment, BTRC_XAML_ALIGN_CENTER);
+		btrcXamlLabelSetText(control, text);
+	}
+	return control;
+}
+
+@noThrow
+void btrcXamlLabelSetText(struct BtrcShimControl* label, const char* text) {
+	struct BtrcXamlControl* xaml = xamlOf(label);
+	if (xaml != null) { btrcRtSetText(xaml->element, BTRC_RT_M_TextBlock_put_Text, text); }
+}
+
+@noThrow
+void btrcXamlLabelSetSecondary(struct BtrcShimControl* label, bool secondary) {
+	struct BtrcXamlControl* xaml = xamlOf(label);
+	if (xaml != null) { btrcRtSetDouble(xaml->element, BTRC_RT_M_UIElement_put_Opacity, secondary ? 0.62 : 1.0); }
+}
+
+@noThrow
+int textAlignment(int alignment) {
+	if (alignment == 1) { return BTRC_XAML_TEXT_CENTER; }
+	return alignment == 2 ? BTRC_XAML_TEXT_RIGHT : BTRC_XAML_TEXT_LEFT;
+}
+
+@noThrow
+void btrcXamlLabelSetAlignment(struct BtrcShimControl* label, int alignment) {
+	struct BtrcXamlControl* xaml = xamlOf(label);
+	if (xaml != null && alignment >= 0 && alignment <= 2) { btrcRtSetInt(xaml->element, BTRC_RT_M_TextBlock_put_TextAlignment, textAlignment(alignment)); }
+}
+
+@noThrow
+void btrcXamlLabelSetCentered(struct BtrcShimControl* label, bool centered) { btrcXamlLabelSetAlignment(label, centered ? 1 : 0); }
+
+@noThrow
+void btrcXamlLabelSetWrapping(struct BtrcShimControl* label, bool wrapping) {
+	struct BtrcXamlControl* xaml = xamlOf(label);
+	if (xaml != null) { btrcRtSetInt(xaml->element, BTRC_RT_M_TextBlock_put_TextWrapping, wrapping ? BTRC_XAML_WRAP : BTRC_XAML_NO_WRAP); }
+}
+
+@noThrow
+void btrcXamlLabelSetMonospacedDigits(struct BtrcShimControl* label, bool enabled) {
+	struct BtrcXamlControl* xaml = xamlOf(label);
+	if (xaml != null) {
+		setNumerals(xaml->element, enabled ? BTRC_XAML_NUMERALS_TABULAR : 0);
+	}
+}
+
+@noThrow
+void btrcXamlLabelSetColor(struct BtrcShimControl* label, bool custom, int red, int green, int blue, int alpha) {
+	struct BtrcXamlControl* xaml = xamlOf(label);
+	if (xaml != null) { setBrush(xaml->element, BTRC_RT_M_TextBlock_put_Foreground, custom ? btrcXamlBrush(red, green, blue, alpha) : textBrush()); }
+}
+
+/* Spinners and levels. */
+
+/* A new ring or bar has no size of its own until XAML styles it in a live
+ * tree: the ring's style has no name to set it by, and the bar's sizes are
+ * theme resources, which resolve only there. Each is given a minimum, the
+ * bar the size of the win32 level indicator. */
+@noThrow
+void* sized(void* element, double width, double height) {
+	btrcRtSetDouble(element, BTRC_RT_M_FrameworkElement_put_MinWidth, width);
+	btrcRtSetDouble(element, BTRC_RT_M_FrameworkElement_put_MinHeight, height);
+	return element;
+}
+
+@noThrow
+struct BtrcShimControl* btrcXamlSpinnerCreate(unsigned int id) {
+	return make(id, XAML_SPINNER, sized(xamlCompose("Microsoft.UI.Xaml.Controls.ProgressRing", BTRC_RT_ProgressRingFactory, BTRC_RT_M_ProgressRingFactory_CreateInstance), 32.0, 32.0));
+}
+
+@noThrow
+void btrcXamlSpinnerSetRunning(struct BtrcShimControl* spinner, bool running) {
+	struct BtrcXamlControl* xaml = xamlOf(spinner);
+	if (xaml != null) { btrcRtSetBool(xaml->element, BTRC_RT_M_ProgressRing_put_IsActive, running); }
+}
+
+@noThrow
+void btrcXamlSpinnerSetColor(struct BtrcShimControl* spinner, bool custom, int red, int green, int blue, int alpha) {
+	struct BtrcXamlControl* xaml = xamlOf(spinner);
+	if (xaml != null && custom) { setBrush(xaml->element, BTRC_RT_M_Control_put_Foreground, btrcXamlBrush(red, green, blue, alpha)); }
+}
+
+@noThrow
+struct BtrcShimControl* btrcXamlLevelCreate(unsigned int id, double warning, double critical) {
+	struct BtrcShimControl* control = make(id, XAML_LEVEL, sized(xamlCompose("Microsoft.UI.Xaml.Controls.ProgressBar", BTRC_RT_ProgressBarFactory, BTRC_RT_M_ProgressBarFactory_CreateInstance), 100.0, 16.0));
+	struct BtrcXamlControl* xaml = xamlOf(control);
+	if (xaml != null) {
+		xaml->warning = warning;
+		xaml->critical = critical;
+		btrcRtSetDouble(xaml->element, BTRC_RT_M_RangeBase_put_Minimum, 0.0);
+		btrcRtSetDouble(xaml->element, BTRC_RT_M_RangeBase_put_Maximum, 1.0);
+		btrcXamlLevelSetValue(control, 0.0);
+	}
+	return control;
+}
+
+/* Green below the warning, the paused (amber) state from it, the error
+ * (red) state from the critical level. */
+@noThrow
+void btrcXamlLevelSetValue(struct BtrcShimControl* level, double value) {
+	struct BtrcXamlControl* xaml = xamlOf(level);
+	if (xaml == null) { return; }
+	bool critical = value >= xaml->critical;
+	bool warning = !critical && value >= xaml->warning;
+	btrcRtSetDouble(xaml->element, BTRC_RT_M_RangeBase_put_Value, value);
+	btrcRtSetBool(xaml->element, BTRC_RT_M_ProgressBar_put_ShowError, critical);
+	btrcRtSetBool(xaml->element, BTRC_RT_M_ProgressBar_put_ShowPaused, warning);
+	if (!critical && !warning) { setBrush(xaml->element, BTRC_RT_M_Control_put_Foreground, btrcXamlBrush(16, 124, 16, 255)); }
+}
+
+/* Sliders. */
+
+/* A press on the slider starts a drag, and its release or the loss of the
+ * pointer ends it. XAML's slider moves itself while it is dragged, and
+ * reports each value through ValueChanged. */
+@noThrow
+void onSliderPressed(void* context, void* sender, void* args) {
+	(void)sender;
+	(void)args;
+	struct BtrcXamlControl* xaml = (struct BtrcXamlControl*)context;
+	if (xaml->dragging) { return; }
+	xaml->dragging = true;
+	xaml->cancelled = false;
+	push(xaml, BTRC_SHIM_EVENT_CONTROL_SLIDER_PRESSED, 0, 0.0, null);
+}
+
+@noThrow
+void onSliderReleased(void* context, void* sender, void* args) {
+	(void)sender;
+	(void)args;
+	struct BtrcXamlControl* xaml = (struct BtrcXamlControl*)context;
+	xaml->cancelled = false;
+	if (!xaml->dragging) { return; }
+	xaml->dragging = false;
+	push(xaml, BTRC_SHIM_EVENT_CONTROL_SLIDER_RELEASED, 0, 0.0, null);
+}
+
+/* What XAML's slider does after Escape, until it is let go, is not a value. */
+@noThrow
+void onSliderChanged(void* context, void* sender, void* args) {
+	(void)sender;
+	struct BtrcXamlControl* xaml = (struct BtrcXamlControl*)context;
+	double value = 0.0;
+	if (!xaml->cancelled && btrcRtGetDouble(args, BTRC_RT_M_RangeBaseValueChangedEventArgs_get_NewValue, &value) >= 0) { push(xaml, BTRC_SHIM_EVENT_CONTROL_SLIDER_CHANGED, BTRC_SHIM_SLIDER_JUMP, value, null); }
+}
+
+/* Escape during a drag cancels it, as Win32's trackbar does: the program
+ * puts the value back. */
+@noThrow
+void onSliderKey(void* context, void* sender, void* args) {
+	(void)sender;
+	struct BtrcXamlControl* xaml = (struct BtrcXamlControl*)context;
+	int key = 0;
+	if (!xaml->dragging || btrcRtGetInt(args, BTRC_RT_M_KeyRoutedEventArgs_get_Key, &key) < 0 || key != BTRC_XAML_KEY_ESCAPE) { return; }
+	xaml->dragging = false;
+	xaml->cancelled = true;
+	push(xaml, BTRC_SHIM_EVENT_CONTROL_SLIDER_CANCELLED, 0, 0.0, null);
+	btrcRtSetBool(args, BTRC_RT_M_KeyRoutedEventArgs_put_Handled, true);
+}
+
+@noThrow
+struct BtrcShimControl* btrcXamlSliderCreate(unsigned int id) {
+	struct BtrcShimControl* control = make(id, XAML_SLIDER, xamlCompose("Microsoft.UI.Xaml.Controls.Slider", BTRC_RT_SliderFactory, BTRC_RT_M_SliderFactory_CreateInstance));
+	struct BtrcXamlControl* xaml = xamlOf(control);
+	if (xaml != null) {
+		listenXaml(xaml->element, xaml, BTRC_RT_M_RangeBase_add_ValueChanged, BTRC_RT_RangeBaseValueChangedEventHandler, XAML_SLIDER_CHANGED);
+		listenHandled(xaml, BTRC_RT_M_UIElementStatics_get_PointerPressedEvent, XAML_SLIDER_PRESSED);
+		listenHandled(xaml, BTRC_RT_M_UIElementStatics_get_PointerReleasedEvent, XAML_SLIDER_RELEASED);
+		listenHandled(xaml, BTRC_RT_M_UIElementStatics_get_PointerCaptureLostEvent, XAML_SLIDER_RELEASED);
+		listenXaml(xaml->element, xaml, BTRC_RT_M_UIElement_add_KeyDown, BTRC_RT_KeyEventHandler, XAML_SLIDER_KEY);
+	}
+	return control;
+}
+
+@noThrow
+void btrcXamlSliderSet(struct BtrcShimControl* slider, double minimum, double maximum, double step, double value) {
+	struct BtrcXamlControl* xaml = xamlOf(slider);
+	if (xaml == null) { return; }
+	xaml->quiet++;
+	btrcRtSetDouble(xaml->element, BTRC_RT_M_RangeBase_put_Minimum, minimum);
+	btrcRtSetDouble(xaml->element, BTRC_RT_M_RangeBase_put_Maximum, maximum);
+	btrcRtSetDouble(xaml->element, BTRC_RT_M_Slider_put_StepFrequency, step > 0.0 ? step : (maximum - minimum) / 100.0);
+	btrcRtSetDouble(xaml->element, BTRC_RT_M_RangeBase_put_Value, value);
+	xaml->quiet--;
+}
+
+@noThrow
+void btrcXamlSliderSetAccentColor(struct BtrcShimControl* slider, bool custom, int red, int green, int blue, int alpha) {
+	struct BtrcXamlControl* xaml = xamlOf(slider);
+	if (xaml != null && custom) { setBrush(xaml->element, BTRC_RT_M_Control_put_Foreground, btrcXamlBrush(red, green, blue, alpha)); }
+}
+
+@noThrow
+void btrcXamlSliderSetTrackColor(struct BtrcShimControl* slider, bool custom, int red, int green, int blue, int alpha) {
+	struct BtrcXamlControl* xaml = xamlOf(slider);
+	if (xaml != null && custom) { setBrush(xaml->element, BTRC_RT_M_Control_put_Background, btrcXamlBrush(red, green, blue, alpha)); }
+}
+
+/* Selects. The list never keeps a person's choice: it reports it and shows
+ * what the program says. */
+
+@noThrow
+void onSelectOpened(void* context, void* sender, void* args) {
+	(void)sender;
+	(void)args;
+	struct BtrcXamlControl* xaml = (struct BtrcXamlControl*)context;
+	xaml->chose = false;
+	push(xaml, BTRC_SHIM_EVENT_CONTROL_SELECT_OPENED, 0, 0.0, null);
+}
+
+@noThrow
+void onSelectChanged(void* context, void* sender, void* args) {
+	(void)sender;
+	(void)args;
+	struct BtrcXamlControl* xaml = (struct BtrcXamlControl*)context;
+	if (xaml->quiet > 0) { return; }
+	int index = -1;
+	btrcRtGetInt(xaml->element, BTRC_RT_M_Selector_get_SelectedIndex, &index);
+	if (index < 0 || index == xaml->shown) { return; }
+	xaml->chose = true;
+	push(xaml, BTRC_SHIM_EVENT_CONTROL_SELECT_CHOSEN, index, 0.0, null);
+	xaml->quiet++;
+	btrcRtSetInt(xaml->element, BTRC_RT_M_Selector_put_SelectedIndex, xaml->shown);
+	xaml->quiet--;
+}
+
+@noThrow
+void onSelectClosed(void* context, void* sender, void* args) {
+	(void)sender;
+	(void)args;
+	struct BtrcXamlControl* xaml = (struct BtrcXamlControl*)context;
+	if (!xaml->chose) { push(xaml, BTRC_SHIM_EVENT_CONTROL_SELECT_DISMISSED, escapeDown() ? 1 : 0, 0.0, null); }
+	xaml->chose = false;
+}
+
+@noThrow
+struct BtrcShimControl* btrcXamlSelectCreate(unsigned int id) {
+	struct BtrcShimControl* control = make(id, XAML_SELECT, xamlCompose("Microsoft.UI.Xaml.Controls.ComboBox", BTRC_RT_ComboBoxFactory, BTRC_RT_M_ComboBoxFactory_CreateInstance));
+	struct BtrcXamlControl* xaml = xamlOf(control);
+	if (xaml != null) {
+		listenXaml(xaml->element, xaml, BTRC_RT_M_ComboBox_add_DropDownOpened, -1, XAML_SELECT_OPENED);
+		listenXaml(xaml->element, xaml, BTRC_RT_M_ComboBox_add_DropDownClosed, -1, XAML_SELECT_CLOSED);
+		listenXaml(xaml->element, xaml, BTRC_RT_M_Selector_add_SelectionChanged, BTRC_RT_SelectionChangedEventHandler, XAML_SELECT_CHANGED);
+	}
+	return control;
+}
+
+@noThrow
+void* selectItems(struct BtrcXamlControl* xaml) {
+	void* collection = null;
+	if (btrcRtGetObject(xaml->element, BTRC_RT_M_ItemsControl_get_Items, &collection) < 0) { return null; }
+	void* items = btrcRtObjectVector(collection);
+	btrcRtRelease(collection);
+	return items;
+}
+
+@noThrow
+void btrcXamlSelectClear(struct BtrcShimControl* select) {
+	struct BtrcXamlControl* xaml = xamlOf(select);
+	void* items = xaml == null ? null : selectItems(xaml);
+	if (items == null) { return; }
+	xaml->quiet++;
+	btrcRtVectorClear(items);
+	xaml->shown = -1;
+	xaml->quiet--;
+	btrcRtRelease(items);
+}
+
+@noThrow
+void btrcXamlSelectAppend(struct BtrcShimControl* select, const char* title, bool enabled) {
+	struct BtrcXamlControl* xaml = xamlOf(select);
+	void* items = xaml == null ? null : selectItems(xaml);
+	void* item = items == null ? null : xamlCompose("Microsoft.UI.Xaml.Controls.ComboBoxItem", BTRC_RT_ComboBoxItemFactory, BTRC_RT_M_ComboBoxItemFactory_CreateInstance);
+	if (item != null) {
+		void* boxed = btrcRtBoxText(title);
+		btrcRtSetObject(item, BTRC_RT_M_ContentControl_put_Content, boxed);
+		btrcRtSetBool(item, BTRC_RT_M_Control_put_IsEnabled, enabled);
+		btrcRtRelease(boxed);
+		xaml->quiet++;
+		btrcRtVectorAppend(items, item);
+		xaml->quiet--;
+	}
+	btrcRtRelease(item);
+	btrcRtRelease(items);
+}
+
+@noThrow
+void btrcXamlSelectShow(struct BtrcShimControl* select, int selected, const char* shown, bool available) {
+	struct BtrcXamlControl* xaml = xamlOf(select);
+	if (xaml == null) { return; }
+	xaml->quiet++;
+	xaml->shown = selected;
+	btrcRtSetInt(xaml->element, BTRC_RT_M_Selector_put_SelectedIndex, selected);
+	btrcRtSetText(xaml->element, BTRC_RT_M_ComboBox_put_PlaceholderText, shown);
+	btrcRtSetBool(xaml->element, BTRC_RT_M_Control_put_IsEnabled, available);
+	xaml->quiet--;
+}
+
+@noThrow
+void btrcXamlSelectDismiss(struct BtrcShimControl* select) {
+	struct BtrcXamlControl* xaml = xamlOf(select);
+	if (xaml != null) { btrcRtSetBool(xaml->element, BTRC_RT_M_ComboBox_put_IsDropDownOpen, false); }
+}
+
+@noThrow
+int btrcXamlSelectNaturalWidth(struct BtrcShimControl* select) {
+	struct BtrcXamlControl* xaml = xamlOf(select);
+	return xaml == null ? 0 : measureElement(xaml, 0, false);
+}
+
+/* Text fields. */
+
+@noThrow
+void onTextChanged(void* context, void* sender, void* args) {
+	(void)sender;
+	(void)args;
+	struct BtrcXamlControl* xaml = (struct BtrcXamlControl*)context;
+	char* text = null;
+	if (btrcRtGetText(xaml->element, BTRC_RT_M_TextBox_get_Text, &text) < 0 || text == null) { return; }
+	/* TextChanged comes after the change, even the program's own. */
+	if (xaml->programText != null && strcmp(text, xaml->programText) == 0) {
+		free(xaml->programText);
+		xaml->programText = null;
+	} else {
+		push(xaml, BTRC_SHIM_EVENT_CONTROL_TEXT_CHANGED, 0, 0.0, text);
+	}
+	free(text);
+}
+
+@noThrow
+void onTextKey(void* context, void* sender, void* args) {
+	(void)sender;
+	int key = 0;
+	if (btrcRtGetInt(args, BTRC_RT_M_KeyRoutedEventArgs_get_Key, &key) < 0) { return; }
+	if (key == BTRC_XAML_KEY_ENTER || key == BTRC_XAML_KEY_ESCAPE) {
+		push((struct BtrcXamlControl*)context, key == BTRC_XAML_KEY_ENTER ? BTRC_SHIM_EVENT_CONTROL_TEXT_ACTIVATED : BTRC_SHIM_EVENT_CONTROL_TEXT_ESCAPED, 0, 0.0, null);
+		btrcRtSetBool(args, BTRC_RT_M_KeyRoutedEventArgs_put_Handled, true);
+	}
+}
+
+@noThrow
+struct BtrcShimControl* btrcXamlTextCreate(unsigned int id, const char* text, const char* placeholder) {
+	struct BtrcShimControl* control = make(id, XAML_TEXT, xamlCompose("Microsoft.UI.Xaml.Controls.TextBox", BTRC_RT_TextBoxFactory, BTRC_RT_M_TextBoxFactory_CreateInstance));
+	struct BtrcXamlControl* xaml = xamlOf(control);
+	if (xaml == null) { return control; }
+	btrcXamlTextSet(control, text);
+	btrcXamlTextSetPlaceholder(control, placeholder);
+	listenXaml(xaml->element, xaml, BTRC_RT_M_TextBox_add_TextChanged, BTRC_RT_TextChangedEventHandler, XAML_TEXT_CHANGED);
+	listenXaml(xaml->element, xaml, BTRC_RT_M_UIElement_add_KeyDown, BTRC_RT_KeyEventHandler, XAML_TEXT_KEY);
+	return control;
+}
+
+@noThrow
+void btrcXamlTextSet(struct BtrcShimControl* field, const char* text) {
+	struct BtrcXamlControl* xaml = xamlOf(field);
+	if (xaml == null) { return; }
+	char* current = null;
+	btrcRtGetText(xaml->element, BTRC_RT_M_TextBox_get_Text, &current);
+	bool same = current != null && strcmp(current, text == null ? "" : text) == 0;
+	free(current);
+	if (same) { return; }
+	free(xaml->programText);
+	xaml->programText = copyText(text == null ? "" : text);
+	btrcRtSetText(xaml->element, BTRC_RT_M_TextBox_put_Text, text);
+}
+
+@noThrow
+void btrcXamlTextSetPlaceholder(struct BtrcShimControl* field, const char* placeholder) {
+	struct BtrcXamlControl* xaml = xamlOf(field);
+	if (xaml != null) { btrcRtSetText(xaml->element, BTRC_RT_M_TextBox_put_PlaceholderText, placeholder); }
+}
+
+@noThrow
+void btrcXamlTextSetAlignment(struct BtrcShimControl* field, int alignment) {
+	struct BtrcXamlControl* xaml = xamlOf(field);
+	if (xaml != null && alignment >= 0 && alignment <= 2) { btrcRtSetInt(xaml->element, BTRC_RT_M_TextBox_put_TextAlignment, textAlignment(alignment)); }
+}
+
+@noThrow
+void btrcXamlTextSetBorderless(struct BtrcShimControl* field, bool borderless) {
+	struct BtrcXamlControl* xaml = xamlOf(field);
+	if (xaml == null) { return; }
+	setThickness(xaml->element, BTRC_RT_M_Control_put_BorderThickness, borderless ? 0.0 : 1.0);
+	if (borderless) { setBrush(xaml->element, BTRC_RT_M_Control_put_Background, btrcXamlBrush(0, 0, 0, 0)); }
+}
+
+/* Pictures and fills. */
+
+@noThrow
+void syncPictureCrop(struct BtrcXamlControl* xaml) {
+	if (xaml == null || xaml->kind != XAML_PICTURE || xaml->pictureImage == null) { return; }
+	int width = 0;
+	int height = 0;
+	double scale = clientPixels(xaml->control, &width, &height);
+	if (!(scale > 0.0)) { scale = 1.0; }
+	double vw = (double)width / scale;
+	double vh = (double)height / scale;
+	if (!xaml->cropActive || xaml->pictureWidth <= 0 || xaml->pictureHeight <= 0 || !(vw > 0.0) || !(vh > 0.0)) {
+		btrcRtSetInt(xaml->pictureImage, BTRC_RT_M_Image_put_Stretch, BTRC_XAML_STRETCH_UNIFORM);
+		setPosition(xaml->pictureImage, 0.0, 0.0);
+		if (vw > 0.0 && vh > 0.0) {
+			btrcRtSetDouble(xaml->pictureImage, BTRC_RT_M_FrameworkElement_put_Width, vw);
+			btrcRtSetDouble(xaml->pictureImage, BTRC_RT_M_FrameworkElement_put_Height, vh);
+		}
+		return;
+	}
+	double iw = (double)xaml->pictureWidth;
+	double ih = (double)xaml->pictureHeight;
+	double sw = iw * xaml->cropW;
+	double sh = ih * xaml->cropH;
+	if (!(sw > 0.0) || !(sh > 0.0)) { return; }
+	double fit = fmin(vw / sw, vh / sh);
+	double tw = sw * fit;
+	double th = sh * fit;
+	double tx = (vw - tw) * 0.5;
+	double ty = (vh - th) * 0.5;
+	btrcRtSetInt(xaml->pictureImage, BTRC_RT_M_Image_put_Stretch, BTRC_XAML_STRETCH_FILL);
+	btrcRtSetDouble(xaml->pictureImage, BTRC_RT_M_FrameworkElement_put_Width, iw * fit);
+	btrcRtSetDouble(xaml->pictureImage, BTRC_RT_M_FrameworkElement_put_Height, ih * fit);
+	setPosition(xaml->pictureImage, tx - xaml->cropX * iw * fit, ty - xaml->cropY * ih * fit);
+}
+
+@noThrow
+struct BtrcShimControl* btrcXamlPictureCreate(unsigned int id) {
+	void* canvas = xamlCompose("Microsoft.UI.Xaml.Controls.Canvas", BTRC_RT_CanvasFactory, BTRC_RT_M_CanvasFactory_CreateInstance);
+	void* image = xamlActivate("Microsoft.UI.Xaml.Controls.Image");
+	if (canvas == null || image == null) {
+		btrcRtRelease(image);
+		btrcRtRelease(canvas);
+		return null;
+	}
+	btrcRtSetInt(image, BTRC_RT_M_Image_put_Stretch, BTRC_XAML_STRETCH_UNIFORM);
+	adopt(canvas, image);
+	struct BtrcShimControl* control = make(id, XAML_PICTURE, canvas);
+	struct BtrcXamlControl* xaml = xamlOf(control);
+	if (xaml != null) {
+		xaml->pictureImage = image;
+		xaml->cropW = 1.0;
+		xaml->cropH = 1.0;
+	} else {
+		btrcRtRelease(image);
+	}
+	return control;
+}
+
+// The writeable bitmap stores premultiplied BGRA.
+@noThrow
+void writeBitmap(Span<const unsigned char> rgba, Span<unsigned char> bgra) {
+	for (size_t i = 0; i < rgba.length; i += (size_t)4) {
+		unsigned int red = (unsigned int)rgba.getOr(i, (unsigned char)0);
+		unsigned int green = (unsigned int)rgba.getOr(i + (size_t)1, (unsigned char)0);
+		unsigned int blue = (unsigned int)rgba.getOr(i + (size_t)2, (unsigned char)0);
+		unsigned int alpha = (unsigned int)rgba.getOr(i + (size_t)3, (unsigned char)0);
+		bgra.trySet(i, (unsigned char)((blue * alpha + 127u) / 255u));
+		bgra.trySet(i + (size_t)1, (unsigned char)((green * alpha + 127u) / 255u));
+		bgra.trySet(i + (size_t)2, (unsigned char)((red * alpha + 127u) / 255u));
+		bgra.trySet(i + (size_t)3, (unsigned char)alpha);
+	}
+}
+
+@noThrow
+void btrcXamlPictureSet(struct BtrcShimControl* picture, const unsigned char* pixels, int width, int height) {
+	struct BtrcXamlControl* xaml = xamlOf(picture);
+	if (xaml == null || xaml->pictureImage == null) { return; }
+	if (pixels == null || width <= 0 || height <= 0) {
+		xaml->pictureWidth = 0;
+		xaml->pictureHeight = 0;
+		btrcRtSetObject(xaml->pictureImage, BTRC_RT_M_Image_put_Source, null);
+		return;
+	}
+	void* bitmap = newBitmap(width, height);
+	void* buffer = null;
+	void* access = null;
+	unsigned char* bytes = null;
+	if (bitmap != null && btrcRtGetObject(bitmap, BTRC_RT_M_WriteableBitmap_get_PixelBuffer, &buffer) >= 0 && buffer != null) {
+		bytes = bufferBytes(buffer, &access);
+	}
+	if (bytes != null) {
+		size_t length = (size_t)width * (size_t)height * (size_t)4;
+		writeBitmap(Span(pixels, length), Span(bytes, length));
+		btrcRtCall(bitmap, BTRC_RT_M_WriteableBitmap_Invalidate);
+		void* source = btrcRtAs(bitmap, BTRC_RT_ImageSource);
+		btrcRtSetObject(xaml->pictureImage, BTRC_RT_M_Image_put_Source, source);
+		btrcRtRelease(source);
+		xaml->pictureWidth = width;
+		xaml->pictureHeight = height;
+		syncPictureCrop(xaml);
+	}
+	btrcRtRelease(access);
+	btrcRtRelease(buffer);
+	btrcRtRelease(bitmap);
+}
+
+@noThrow
+void btrcXamlPictureSetSourceRect(struct BtrcShimControl* picture, bool active, double x, double y, double width, double height) {
+	struct BtrcXamlControl* xaml = xamlOf(picture);
+	if (xaml == null || xaml->kind != XAML_PICTURE) { return; }
+	if (!active) {
+		if (!xaml->cropActive) { return; }
+		xaml->cropActive = false;
+		xaml->cropX = 0.0;
+		xaml->cropY = 0.0;
+		xaml->cropW = 1.0;
+		xaml->cropH = 1.0;
+		syncPictureCrop(xaml);
+		return;
+	}
+	if (xaml->cropActive && xaml->cropX == x && xaml->cropY == y && xaml->cropW == width && xaml->cropH == height) { return; }
+	xaml->cropActive = true;
+	xaml->cropX = x;
+	xaml->cropY = y;
+	xaml->cropW = width;
+	xaml->cropH = height;
+	syncPictureCrop(xaml);
+}
+
+@noThrow
+struct BtrcShimControl* btrcXamlFillCreate(unsigned int id) { return make(id, XAML_FILL, xamlActivate("Microsoft.UI.Xaml.Controls.Border")); }
+
+@noThrow
+void btrcXamlFillSet(struct BtrcShimControl* fill, int red, int green, int blue, int alpha, double radius) {
+	struct BtrcXamlControl* xaml = xamlOf(fill);
+	if (xaml == null) { return; }
+	setBrush(xaml->element, BTRC_RT_M_Border_put_Background, btrcXamlBrush(red, green, blue, alpha));
+	setCorners(xaml->element, radius);
+}
+
+@noThrow
+void btrcXamlFillSetBorder(struct BtrcShimControl* fill, int red, int green, int blue, int alpha, double width) {
+	struct BtrcXamlControl* xaml = xamlOf(fill);
+	if (xaml == null) { return; }
+	setBrush(xaml->element, BTRC_RT_M_Border_put_BorderBrush, btrcXamlBrush(red, green, blue, alpha));
+	setThickness(xaml->element, BTRC_RT_M_Border_put_BorderThickness, width);
+}
+
+/* Scroll bars. */
+
+@noThrow
+void onScroll(void* context, void* sender, void* args) {
+	(void)sender;
+	struct BtrcXamlControl* xaml = (struct BtrcXamlControl*)context;
+	double value = 0.0;
+	if (btrcRtGetDouble(args, BTRC_RT_M_ScrollEventArgs_get_NewValue, &value) >= 0) { push(xaml, BTRC_SHIM_EVENT_CONTROL_SCROLLBAR_CHANGED, xaml->vertical ? 1 : 0, value, null); }
+}
+
+@noThrow
+struct BtrcShimControl* btrcXamlScrollbarCreate(unsigned int id, bool vertical) {
+	struct BtrcShimControl* control = make(id, XAML_SCROLLBAR, xamlActivate("Microsoft.UI.Xaml.Controls.Primitives.ScrollBar"));
+	struct BtrcXamlControl* xaml = xamlOf(control);
+	if (xaml == null) { return control; }
+	xaml->vertical = vertical;
+	btrcRtSetInt(xaml->element, BTRC_RT_M_ScrollBar_put_Orientation, vertical ? BTRC_XAML_ORIENTATION_VERTICAL : BTRC_XAML_ORIENTATION_HORIZONTAL);
+	btrcRtSetInt(xaml->element, BTRC_RT_M_ScrollBar_put_IndicatorMode, BTRC_XAML_SCROLL_MOUSE_INDICATOR);
+	listenXaml(xaml->element, xaml, BTRC_RT_M_ScrollBar_add_Scroll, BTRC_RT_ScrollEventHandler, XAML_SCROLL);
+	return control;
+}
+
+@noThrow
+void btrcXamlScrollbarSet(struct BtrcShimControl* bar, double offset, double viewport, double content) {
+	struct BtrcXamlControl* xaml = xamlOf(bar);
+	if (xaml == null) { return; }
+	double range = content > viewport ? content - viewport : 0.0;
+	xaml->quiet++;
+	btrcRtSetDouble(xaml->element, BTRC_RT_M_RangeBase_put_Minimum, 0.0);
+	btrcRtSetDouble(xaml->element, BTRC_RT_M_RangeBase_put_Maximum, range);
+	btrcRtSetDouble(xaml->element, BTRC_RT_M_ScrollBar_put_ViewportSize, viewport);
+	btrcRtSetDouble(xaml->element, BTRC_RT_M_RangeBase_put_Value, offset < 0.0 ? 0.0 : (offset > range ? range : offset));
+	xaml->quiet--;
+}
+
+/* Native WinUI 3 ToggleSwitch. */
+@noThrow
+void onSwitchToggled(void* context, void* sender, void* args) {
+	(void)sender;
+	(void)args;
+	struct BtrcXamlControl* xaml = (struct BtrcXamlControl*)context;
+	bool on = false;
+	if (btrcRtGetBool(xaml->element, BTRC_RT_M_ToggleSwitch_get_IsOn, &on) >= 0) {
+		push(xaml, BTRC_SHIM_EVENT_CONTROL_ACTIVATED, on ? 1 : 0, 0.0, null);
+	}
+}
+
+@noThrow
+struct BtrcShimControl* btrcXamlSwitchCreate(unsigned int id, bool on) {
+	struct BtrcShimControl* control = make(id, XAML_SWITCH, xamlActivate("Microsoft.UI.Xaml.Controls.ToggleSwitch"));
+	struct BtrcXamlControl* xaml = xamlOf(control);
+	if (xaml == null) { return control; }
+	xaml->quiet++;
+	btrcRtSetObject(xaml->element, BTRC_RT_M_ToggleSwitch_put_OnContent, null);
+	btrcRtSetObject(xaml->element, BTRC_RT_M_ToggleSwitch_put_OffContent, null);
+	btrcRtSetBool(xaml->element, BTRC_RT_M_ToggleSwitch_put_IsOn, on);
+	xaml->quiet--;
+	listenXaml(xaml->element, xaml, BTRC_RT_M_ToggleSwitch_add_Toggled, BTRC_RT_RoutedEventHandler, XAML_SWITCH_TOGGLED);
+	return control;
+}
+
+@noThrow
+void btrcXamlSwitchSet(struct BtrcShimControl* control, bool on) {
+	struct BtrcXamlControl* xaml = xamlOf(control);
+	if (xaml == null) { return; }
+	xaml->quiet++;
+	btrcRtSetBool(xaml->element, BTRC_RT_M_ToggleSwitch_put_IsOn, on);
+	xaml->quiet--;
+}
+
+// Appended segments start in the default style. Only the old and new
+// selection need a style change, even when a click repeats a selection.
+@noThrow
+void selectSegment(struct BtrcXamlControl* xaml, int index) {
+	int previous = xaml->segSelected;
+	if (previous == index) { return; }
+	xaml->segSelected = index;
+	if (previous >= 0) { btrcXamlSetStyle(xaml->segments[previous].button, "DefaultButtonStyle"); }
+	if (index >= 0) { btrcXamlSetStyle(xaml->segments[index].button, "AccentButtonStyle"); }
+}
+
+@noThrow
+void onSegmentedClick(void* context, void* sender, void* args) {
+	(void)args;
+	struct BtrcXamlControl* xaml = (struct BtrcXamlControl*)context;
+	if (xaml == null || xaml->quiet > 0 || !xaml->controlEnabled) { return; }
+	for (int i = 0; i < xaml->segCount; i++) {
+		if (sameXamlObject(sender, xaml->segments[i].button)) {
+			if (xaml->segments[i].enabled) {
+				selectSegment(xaml, i);
+				push(xaml, BTRC_SHIM_EVENT_CONTROL_ACTIVATED, i, 0.0, null);
+			}
+			return;
+		}
+	}
+}
+
+@noThrow
+struct BtrcShimControl* btrcXamlSegmentedCreate(unsigned int id) {
+	void* stack = xamlCompose("Microsoft.UI.Xaml.Controls.StackPanel", BTRC_RT_StackPanelFactory, BTRC_RT_M_StackPanelFactory_CreateInstance);
+	if (stack != null) {
+		btrcRtSetInt(stack, BTRC_RT_M_StackPanel_put_Orientation, BTRC_XAML_ORIENTATION_HORIZONTAL);
+		btrcRtSetDouble(stack, BTRC_RT_M_StackPanel_put_Spacing, 2.0);
+		btrcRtSetDouble(stack, BTRC_RT_M_FrameworkElement_put_MinHeight, 40.0);
+	}
+	return make(id, XAML_SEGMENTED, stack);
+}
+
+@noThrow
+void btrcXamlSegmentedClear(struct BtrcShimControl* control) {
+	struct BtrcXamlControl* xaml = xamlOf(control);
+	if (xaml == null || xaml->kind != XAML_SEGMENTED) { return; }
+	xaml->quiet++;
+	clearChildren(xaml->element);
+	releaseSegButtons(xaml);
+	xaml->quiet--;
+}
+
+@noThrow
+void btrcXamlSegmentedAppend(struct BtrcShimControl* control, const char* label, const char* symbol, bool enabled) {
+	(void)symbol;
+	struct BtrcXamlControl* xaml = xamlOf(control);
+	if (xaml == null || xaml->kind != XAML_SEGMENTED) { return; }
+	void* btn = xamlCompose("Microsoft.UI.Xaml.Controls.Button", BTRC_RT_ButtonFactory, BTRC_RT_M_ButtonFactory_CreateInstance);
+	if (btn == null) { return; }
+	if (xaml->segCount == xaml->segCapacity) {
+		if (xaml->segCount > 0x3fffffff) { btrcRtRelease(btn); return; }
+		int capacity = xaml->segCount == 0 ? 4 : 2 * xaml->segCount;
+		if ((size_t)capacity > (~(size_t)0) / sizeof(struct XamlSegment)) { btrcRtRelease(btn); return; }
+		struct XamlSegment* segments = (struct XamlSegment*)realloc(xaml->segments, (size_t)capacity * sizeof(struct XamlSegment));
+		if (segments == null) { btrcRtRelease(btn); return; }
+		xaml->segments = segments;
+		xaml->segCapacity = capacity;
+	}
+	btrcXamlSetStyle(btn, "DefaultButtonStyle");
+	btrcRtSetDouble(btn, BTRC_RT_M_FrameworkElement_put_MinHeight, 40.0);
+	void* boxed = btrcRtBoxText(label != null ? label : "");
+	btrcRtSetObject(btn, BTRC_RT_M_ContentControl_put_Content, boxed);
+	btrcRtRelease(boxed);
+	btrcRtSetBool(btn, BTRC_RT_M_Control_put_IsEnabled, xaml->controlEnabled && enabled);
+	listenXaml(btn, xaml, BTRC_RT_M_ButtonBase_add_Click, BTRC_RT_RoutedEventHandler, XAML_SEGMENTED_CLICK);
+	adopt(xaml->element, btn);
+	xaml->segments[xaml->segCount].button = btn;
+	xaml->segments[xaml->segCount].enabled = enabled;
+	xaml->segCount++;
+}
+
+@noThrow
+void btrcXamlSegmentedSetSelected(struct BtrcShimControl* control, int index) {
+	struct BtrcXamlControl* xaml = xamlOf(control);
+	if (xaml == null || xaml->kind != XAML_SEGMENTED) { return; }
+	int clamped = (index >= 0 && index < xaml->segCount) ? index : -1;
+	selectSegment(xaml, clamped);
+}
+
+@noThrow
+void btrcXamlSegmentedSetSegmentIcon(struct BtrcShimControl* control, int index, const char* symbol) {
+	(void)control;
+	(void)index;
+	(void)symbol;
+}
+
+@noThrow
+void btrcXamlSegmentedSetSegmentEnabled(struct BtrcShimControl* control, int index, bool enabled) {
+	struct BtrcXamlControl* xaml = xamlOf(control);
+	if (xaml == null || xaml->kind != XAML_SEGMENTED || index < 0 || index >= xaml->segCount) { return; }
+	xaml->segments[index].enabled = enabled;
+	if (xaml->segments[index].button != null) {
+		btrcRtSetBool(xaml->segments[index].button, BTRC_RT_M_Control_put_IsEnabled, xaml->controlEnabled && enabled);
+	}
+}

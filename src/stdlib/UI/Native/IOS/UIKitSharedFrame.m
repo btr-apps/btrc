@@ -12,30 +12,38 @@
  * The exported function has the same once-only semantics without it. */
 #undef dispatch_once
 
-/* Frames held for a handler that has been told about them and not shown yet. */
-enum { BTRC_ANNOUNCED_FRAME_LIMIT = 2 };
-
-/* One endpoint. Asked, it keeps the newest frame in `pending`. Announcing, it
- * keeps frames in arrival order in `held`, refuses the producer when that is
- * full, and counts each one it took. */
-@interface BTRCFrameSession : NSObject
-@property(nonatomic) pid_t producer;
-@property(nonatomic, retain) IOSurface *pending;
-@property(nonatomic, retain) NSMutableArray<IOSurface *> *held;
-@property(nonatomic) BOOL announcing;
-@property(nonatomic) unsigned int announcements;
-@property(nonatomic) unsigned int window;
-@property(nonatomic) unsigned int control;
+/* Each occupied slot owns one retain. A successful take passes it to the
+ * presenter. The session releases anything still queued at disconnect. */
+@interface BTRCFrameSession : NSObject {
+@public
+	SharedFrameQueue queue;
+	pid_t producer;
+	unsigned int control;
+@private
+	IOSurface *_slots[FRAME_SLOT_COUNT];
+}
+- (BOOL)offer:(IOSurface *)surface;
+- (IOSurface *)takeRetained;
 @end
 
 @implementation BTRCFrameSession
-- (instancetype)init {
-	if ((self = [super init])) { _held = [NSMutableArray new]; }
-	return self;
+- (BOOL)offer:(IOSurface *)surface {
+	int slot = frameOfferSlot(&queue);
+	if (slot < 0) { return NO; }
+	[surface retain];
+	[_slots[slot] release];
+	_slots[slot] = surface;
+	return YES;
+}
+- (IOSurface *)takeRetained {
+	int slot = frameTakeSlot(&queue);
+	if (slot < 0) { return nil; }
+	IOSurface *surface = _slots[slot];
+	_slots[slot] = nil;
+	return surface;
 }
 - (void)dealloc {
-	[_pending release];
-	[_held release];
+	for (int slot = 0; slot < FRAME_SLOT_COUNT; slot++) { [_slots[slot] release]; }
 	[super dealloc];
 }
 @end
@@ -66,19 +74,11 @@ static NSMutableDictionary<NSString *, BTRCFrameSession *> *sessions(void) {
 	if (caller && address && surface) {
 		@synchronized (sessions()) {
 			BTRCFrameSession *session = [sessions() objectForKey:address];
-			if (session && session.producer == caller.processIdentifier) {
-				if (btrcSharedFrameIOSurface((__bridge IOSurfaceRef)surface)) {
-					if (!session.announcing) {
-						session.pending = surface;
-						accepted = YES;
-					} else if (session.held.count < BTRC_ANNOUNCED_FRAME_LIMIT) {
-						[session.held addObject:surface];
-						session.announcements++;
-						window = session.window;
-						control = session.control;
-						accepted = YES;
-					}
-				}
+			if (session && session->producer == caller.processIdentifier &&
+				btrcSharedFrameIOSurface((__bridge IOSurfaceRef)surface) && [session offer:surface]) {
+				accepted = YES;
+				window = session->queue.window;
+				control = session->control;
 			}
 		}
 	}
@@ -108,10 +108,10 @@ static NSMutableDictionary<NSString *, BTRCFrameSession *> *sessions(void) {
 	NSString *address = NSUUID.UUID.UUIDString;
 	if (![address getCString:_endpoint maxLength:sizeof(_endpoint) encoding:NSASCIIStringEncoding]) { return NULL; }
 	BTRCFrameSession *session = [[BTRCFrameSession new] autorelease];
-	session.producer = producerPid;
-	session.announcing = _announcing;
-	session.window = _window;
-	session.control = _identifier;
+	if (!session) { return NULL; }
+	session->producer = producerPid;
+	session->control = _identifier;
+	frameAnnouncements(&session->queue, _announcing, _window);
 	self.address = address;
 	@synchronized (sessions()) { [sessions() setObject:session forKey:address]; }
 	return _endpoint;
@@ -165,13 +165,7 @@ bool btrcShimFramePresent(BtrcShimControl *control) {
 		IOSurface *surface;
 		@synchronized (sessions()) {
 			BTRCFrameSession *session = [sessions() objectForKey:view.address];
-			if (session.held.count) {
-				surface = [session.held[0] retain];
-				[session.held removeObjectAtIndex:0];
-			} else {
-				surface = [session.pending retain];
-				session.pending = nil;
-			}
+			surface = [session takeRetained];
 		}
 		if (surface) {
 			CIImage *image = [CIImage imageWithIOSurface:(IOSurfaceRef)surface];
@@ -196,10 +190,10 @@ void btrcShimFrameAnnounce(BtrcShimControl *control, bool announcing, unsigned i
 		unsigned int waiting = 0;
 		@synchronized (sessions()) {
 			BTRCFrameSession *session = [sessions() objectForKey:view.address];
-			session.announcing = announcing;
-			session.window = view.window;
-			if (!announcing) { session.announcements = 0; }
-			waiting = session.announcements;
+			if (session) {
+				frameAnnouncements(&session->queue, announcing, window);
+				waiting = session->queue.announcements;
+			}
 		}
 		if (waiting && view.window) { pushFrameWake(view.window, view.identifier); }
 	});
@@ -212,7 +206,7 @@ bool btrcShimFrameTakeAnnouncement(BtrcShimControl *control) {
 		if (!view.address) { return; }
 		@synchronized (sessions()) {
 			BTRCFrameSession *session = [sessions() objectForKey:view.address];
-			if (session.announcements) { session.announcements--; taken = true; }
+			taken = session && frameTakeAnnouncement(&session->queue);
 		}
 	});
 	return taken;

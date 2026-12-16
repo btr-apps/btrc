@@ -1,0 +1,563 @@
+//! WebKitGTK host state. The native control, registered scheme and each
+//! outstanding snapshot hold independent references on the GTK thread.
+
+struct WebStrings {
+	char** items;
+	unsigned int count;
+	unsigned int capacity;
+};
+
+struct BtrcGtkWeb {
+	int refs;
+	bool destroyed;
+	void* control;
+	void* window;
+	void* view;
+	void* manager;
+	void* snapshotCancel;
+	bool snapshotPending;
+	bool snapshotAgain;
+	unsigned char* pixels;
+	int pixelWidth;
+	int pixelHeight;
+	int placedWidth;
+	int placedHeight;
+	char* directory;
+	void* files;
+	struct WebStrings origins;
+	struct WebStrings waiting;
+	bool loaded;
+	bool visible;
+	unsigned int pressedButton;
+};
+
+@noThrow void* malloc(size_t bytes);
+@noThrow void free(void* memory);
+@noThrow void* memcpy(void* destination, const void* source, size_t bytes);
+@noThrow int strcmp(const char* a, const char* b);
+@noThrow size_t strlen(const char* text);
+@noThrow void* g_realloc_n(void* memory, size_t count, size_t bytes);
+@noThrow void g_free(void* memory);
+@noThrow char* g_strdup(const char* text);
+@noThrow void g_object_unref(void* object);
+@noThrow int g_main_context_iteration(void* context, bool block);
+@noThrow void g_hash_table_unref(void* table);
+@noThrow int g_hash_table_insert(void* table, void* key, void* value);
+@noThrow void* g_hash_table_lookup(void* table, const void* key);
+@noThrow void g_hash_table_remove_all(void* table);
+@noThrow void* g_bytes_ref(void* bytes);
+@noThrow void* g_bytes_new(const void* data, size_t length);
+@noThrow void* g_bytes_new_take(void* data, size_t length);
+@noThrow int g_str_has_suffix(const char* text, const char* suffix);
+@noThrow int g_str_has_prefix(const char* text, const char* prefix);
+@noThrow char* g_canonicalize_filename(const char* name, const char* root);
+@noThrow int g_file_get_contents(const char* filename, char** data, size_t* length, void* error);
+@noThrow void* g_string_new(const char* text);
+@noThrow void* g_string_append(void* buffer, const char* text);
+@noThrow void* g_string_append_len(void* buffer, const char* text, long length);
+@noThrow char* g_string_free(void* buffer, bool freeText);
+@noThrow char* g_ascii_dtostr(char* buffer, int size, double value);
+@noThrow int gdk_texture_get_width(void* texture);
+@noThrow int gdk_texture_get_height(void* texture);
+@noThrow void gdk_texture_download(void* texture, unsigned char* data, size_t stride);
+@noThrow void gtk_widget_set_size_request(void* widget, int width, int height);
+@noThrow void gtk_window_set_default_size(void* widget, int width, int height);
+@noThrow void gtk_widget_queue_draw(void* widget);
+@noThrow void g_cancellable_cancel(void* cancel);
+@noThrow void btrcShimExternalMarkDirty(void* control);
+@noThrow void btrcGtkWebClearInputRegion(void* window);
+@noThrow void startWebSnapshot(struct BtrcGtkWeb* web);
+@noThrow void webkit_web_view_load_uri(void* view, const char* uri);
+@noThrow void webkit_web_view_evaluate_javascript(void* view, const char* script, long length, const char* world, const char* uri, void* cancel, void* callback, void* data);
+
+@noThrow
+int pollWeb(int active) {
+	if (active <= 0) { return -1; }
+	int iterations = 0;
+	while (iterations < 64 && g_main_context_iteration(null, false) != 0) { iterations++; }
+	return iterations > 0 ? 0 : 10;
+}
+
+@noThrow
+void clearWebStrings(struct WebStrings* list) {
+	for (unsigned int i = 0; i < list->count; i++) { g_free(list->items[i]); }
+	list->count = 0;
+}
+
+@noThrow
+void appendWebString(struct WebStrings* list, const char* text) {
+	if (list->count == list->capacity) {
+		list->capacity = list->count == 0u ? 4u : list->count * 2u;
+		list->items = (char**)g_realloc_n(list->items, (size_t)list->capacity, sizeof(char*));
+	}
+	list->items[list->count] = g_strdup(text);
+	list->count++;
+}
+
+@noThrow
+void btrcGtkWebUnref(void* state) {
+	struct BtrcGtkWeb* web = (struct BtrcGtkWeb*)state;
+	if (web == null) { return; }
+	web->refs--;
+	if (web->refs > 0) { return; }
+	free(web->pixels);
+	if (web->snapshotCancel != null) { g_object_unref(web->snapshotCancel); }
+	if (web->manager != null) { g_object_unref(web->manager); }
+	g_free(web->directory);
+	g_hash_table_unref(web->files);
+	clearWebStrings(&web->origins);
+	clearWebStrings(&web->waiting);
+	g_free(web->origins.items);
+	g_free(web->waiting.items);
+	g_free(web);
+}
+
+@noThrow
+bool stopWeb(struct BtrcGtkWeb* web, int* active) {
+	if (web == null || web->destroyed) { return false; }
+	web->destroyed = true;
+	web->visible = false;
+	if (*active > 0) { (*active)--; }
+	if (web->snapshotCancel != null) { g_cancellable_cancel(web->snapshotCancel); }
+	return true;
+}
+
+// There is at most one request in flight. Further updates collapse into the
+// next request. A cancelled callback still drops its original reference.
+@noThrow
+void requestWebSnapshot(struct BtrcGtkWeb* web) {
+	if (web == null || web->destroyed || !web->visible || web->view == null) { return; }
+	if (web->snapshotPending) {
+		web->snapshotAgain = true;
+		return;
+	}
+	web->snapshotPending = true;
+	web->refs++;
+	startWebSnapshot(web);
+}
+
+@noThrow
+unsigned int straightChannel(unsigned int channel, unsigned int alpha) {
+	unsigned int scaled = (unsigned int)((double)(channel * 255u + alpha / 2u) / (double)alpha);
+	return scaled > 255u ? 255u : scaled;
+}
+
+// GDK downloads native-endian premultiplied ARGB. The external-control
+// contract uses straight RGBA. Reuse the backing store at a fixed size.
+@noThrow
+void publishWebTexture(struct BtrcGtkWeb* web, void* texture) {
+	int width = gdk_texture_get_width(texture);
+	int height = gdk_texture_get_height(texture);
+	long long count = (long long)width * height;
+	if (width <= 0 || height <= 0 || count > 2147483647 / 4) { return; }
+	if (web->pixelWidth != width || web->pixelHeight != height) {
+		unsigned char* raw = (unsigned char*)malloc((size_t)count * (size_t)4);
+		if (raw == null) { return; }
+		free(web->pixels);
+		web->pixels = raw;
+		web->pixelWidth = width;
+		web->pixelHeight = height;
+	}
+	gdk_texture_download(texture, web->pixels, (size_t)width * (size_t)4);
+	unsigned char* pixel = web->pixels;
+	for (int index = 0; index < (int)count; index++) {
+		uint32_t word;
+		memcpy(&word, pixel, sizeof(uint32_t));
+		unsigned int value = (unsigned int)word;
+		unsigned int alpha = value >> 24;
+		unsigned int red = (value >> 16) & 255u;
+		unsigned int green = (value >> 8) & 255u;
+		unsigned int blue = value & 255u;
+		if (alpha > 0u && alpha < 255u) {
+			red = straightChannel(red, alpha);
+			green = straightChannel(green, alpha);
+			blue = straightChannel(blue, alpha);
+		}
+		pixel[0] = (unsigned char)red;
+		pixel[1] = (unsigned char)green;
+		pixel[2] = (unsigned char)blue;
+		pixel[3] = (unsigned char)alpha;
+		pixel = pixel + 4;
+	}
+	btrcShimExternalMarkDirty(web->control);
+}
+
+@noThrow
+void finishWebSnapshot(struct BtrcGtkWeb* web, void* texture) {
+	web->snapshotPending = false;
+	if (texture != null) {
+		if (!web->destroyed) { publishWebTexture(web, texture); }
+		g_object_unref(texture);
+	}
+	bool again = web->snapshotAgain;
+	web->snapshotAgain = false;
+	if (again) { requestWebSnapshot(web); }
+	btrcGtkWebUnref(web);
+}
+
+@noThrow
+void placeWeb(struct BtrcGtkWeb* web, int width, int height, bool visible) {
+	if (web == null || web->destroyed) { return; }
+	bool becameVisible = visible && !web->visible;
+	web->visible = visible;
+	if (!visible || width <= 0 || height <= 0) { return; }
+	if (width != web->placedWidth || height != web->placedHeight) {
+		web->placedWidth = width;
+		web->placedHeight = height;
+		gtk_widget_set_size_request(web->view, width, height);
+		if (web->window != null) {
+			gtk_window_set_default_size(web->window, width, height);
+			btrcGtkWebClearInputRegion(web->window);
+		}
+	}
+	if (becameVisible) { gtk_widget_queue_draw(web->view); }
+	if (web->loaded) { requestWebSnapshot(web); }
+}
+
+@noThrow
+const unsigned char* btrcGtkWebBorrow(void* state, int* width, int* height) {
+	struct BtrcGtkWeb* web = (struct BtrcGtkWeb*)state;
+	if (web == null || web->destroyed || web->pixels == null) { return null; }
+	*width = web->pixelWidth;
+	*height = web->pixelHeight;
+	return web->pixels;
+}
+
+// Integer remainder stepping is equivalent to floor(i * source / target)
+// but requires no division inside the pixel loop.
+@noThrow
+bool btrcGtkWebHostPaint(void* state, unsigned char* rgba, size_t stride, int width, int height) {
+	struct BtrcGtkWeb* web = (struct BtrcGtkWeb*)state;
+	if (web == null || web->destroyed || web->pixels == null || rgba == null || width <= 0 || height <= 0) { return false; }
+	if ((uint64_t)stride < (uint64_t)width * (uint64_t)4) { return false; }
+	size_t sourceStride = (size_t)web->pixelWidth * (size_t)4;
+	if (web->pixelWidth == width && web->pixelHeight == height && stride == sourceStride) {
+		memcpy(rgba, web->pixels, sourceStride * (size_t)height);
+		return true;
+	}
+	int xStep = (int)((double)web->pixelWidth / (double)width);
+	int yStep = (int)((double)web->pixelHeight / (double)height);
+	int dx = web->pixelWidth - xStep * width;
+	int dy = web->pixelHeight - yStep * height;
+	int sy = 0;
+	long long ry = 0;
+	for (int y = 0; y < height; y++) {
+		unsigned char* destination = rgba + (size_t)y * stride;
+		const unsigned char* source = web->pixels + (size_t)sy * sourceStride;
+		if (web->pixelWidth == width) {
+			memcpy(destination, source, sourceStride);
+		} else {
+			int sx = 0;
+			long long rx = 0;
+			for (int x = 0; x < width; x++) {
+				memcpy(destination + (size_t)x * (size_t)4, source + (size_t)sx * (size_t)4, (size_t)4);
+				sx += xStep;
+				rx += dx;
+				if (rx >= width) { sx++; rx -= width; }
+			}
+		}
+		sy += yStep;
+		ry += dy;
+		if (ry >= height) { sy++; ry -= height; }
+	}
+	return true;
+}
+
+// A directory and an in-memory bundle expose the same root-relative paths.
+@noThrow
+const char* webRelativePath(const char* path) {
+	while (*path == '/') { path = path + 1; }
+	return path;
+}
+
+@noThrow
+void serveWebRoot(struct BtrcGtkWeb* web, const char* directory) {
+	if (web == null) { return; }
+	char* root = directory == null ? null : g_canonicalize_filename(directory, null);
+	g_hash_table_remove_all(web->files);
+	g_free(web->directory);
+	web->directory = root;
+}
+
+@noThrow
+void serveWebFile(struct BtrcGtkWeb* web, const char* path, const unsigned char* bytes, unsigned long long length) {
+	if (web == null || path == null || (unsigned long long)(size_t)length != length) { return; }
+	g_hash_table_insert(web->files, g_strdup(webRelativePath(path)), g_bytes_new(bytes, (size_t)length));
+}
+
+@noThrow
+void* webFile(struct BtrcGtkWeb* web, const char* uri, const char* path) {
+	if (path == null || g_str_has_prefix(uri, "app://bundle/") == 0) { return null; }
+	const char* relative = webRelativePath(path);
+	if (web->directory == null) {
+		void* bytes = g_hash_table_lookup(web->files, relative);
+		return bytes == null ? null : g_bytes_ref(bytes);
+	}
+	char* file = g_canonicalize_filename(relative, web->directory);
+	void* bytes = null;
+	if (g_str_has_prefix(file, web->directory) != 0 && file[strlen(web->directory)] == '/') {
+		char* contents = null;
+		size_t length = 0;
+		if (g_file_get_contents(file, &contents, &length, null) != 0) {
+			bytes = g_bytes_new_take(contents, length);
+		}
+	}
+	g_free(file);
+	return bytes;
+}
+
+@noThrow
+const char* btrcGtkWebType(const char* path) {
+	if (g_str_has_suffix(path, ".html") != 0 || g_str_has_suffix(path, ".htm") != 0) { return "text/html"; }
+	if (g_str_has_suffix(path, ".js") != 0 || g_str_has_suffix(path, ".mjs") != 0) { return "text/javascript"; }
+	if (g_str_has_suffix(path, ".css") != 0) { return "text/css"; }
+	if (g_str_has_suffix(path, ".json") != 0) { return "application/json"; }
+	if (g_str_has_suffix(path, ".svg") != 0) { return "image/svg+xml"; }
+	if (g_str_has_suffix(path, ".png") != 0) { return "image/png"; }
+	if (g_str_has_suffix(path, ".jpg") != 0 || g_str_has_suffix(path, ".jpeg") != 0) { return "image/jpeg"; }
+	if (g_str_has_suffix(path, ".gif") != 0) { return "image/gif"; }
+	if (g_str_has_suffix(path, ".webp") != 0) { return "image/webp"; }
+	if (g_str_has_suffix(path, ".wasm") != 0) { return "application/wasm"; }
+	if (g_str_has_suffix(path, ".txt") != 0) { return "text/plain"; }
+	if (g_str_has_suffix(path, ".woff2") != 0) { return "font/woff2"; }
+	return "application/octet-stream";
+}
+
+@noThrow
+char* btrcGtkWebPolicy(const struct BtrcGtkWeb* web) {
+	void* policy = g_string_new("default-src app://bundle 'unsafe-inline' 'unsafe-eval' data: blob:");
+	for (unsigned int index = 0; index < web->origins.count; index++) {
+		g_string_append(policy, " ");
+		g_string_append(policy, web->origins.items[index]);
+	}
+	return g_string_free(policy, false);
+}
+
+@noThrow
+bool btrcGtkWebReaches(const struct BtrcGtkWeb* web, const char* uri) {
+	if (g_str_has_prefix(uri, "app://bundle/") != 0 || strcmp(uri, "about:blank") == 0) { return true; }
+	for (unsigned int index = 0; index < web->origins.count; index++) {
+		const char* origin = web->origins.items[index];
+		if (g_str_has_prefix(uri, origin) == 0) { continue; }
+		char delimiter = uri[strlen(origin)];
+		if (delimiter == '/' || delimiter == 0) { return true; }
+	}
+	return false;
+}
+
+@noThrow
+bool webExternalLink(const char* uri, bool clicked, bool gesture) {
+	return clicked && gesture && (g_str_has_prefix(uri, "https://") != 0 || g_str_has_prefix(uri, "http://") != 0);
+}
+
+@noThrow
+void loadWeb(struct BtrcGtkWeb* web, const char* entry) {
+	if (web == null || entry == null) { return; }
+	void* address = g_string_new("app://bundle/");
+	g_string_append(address, webRelativePath(entry));
+	char* uri = g_string_free(address, false);
+	web->loaded = false;
+	clearWebStrings(&web->waiting);
+	webkit_web_view_load_uri(web->view, uri);
+	g_free(uri);
+}
+
+@noThrow
+void runWebScript(struct BtrcGtkWeb* web, void* buffer, bool snapshot) {
+	char* script = g_string_free(buffer, false);
+	webkit_web_view_evaluate_javascript(web->view, script, -1, null, null, null, null, null);
+	g_free(script);
+	if (snapshot) { requestWebSnapshot(web); }
+}
+
+@noThrow
+void postWebMessage(struct BtrcGtkWeb* web, const char* json) {
+	if (web == null || web->destroyed || web->view == null) { return; }
+	if (!web->loaded) {
+		appendWebString(&web->waiting, json);
+		return;
+	}
+	void* script = g_string_new("if (window.btrc && typeof window.btrc.onMessage === 'function') { window.btrc.onMessage(");
+	g_string_append(script, json);
+	g_string_append(script, "); }");
+	runWebScript(web, script, true);
+}
+
+@noThrow
+void finishWebLoad(struct BtrcGtkWeb* web) {
+	web->loaded = true;
+	for (unsigned int index = 0; index < web->waiting.count; index++) {
+		postWebMessage(web, web->waiting.items[index]);
+	}
+	clearWebStrings(&web->waiting);
+	gtk_widget_queue_draw(web->view);
+	requestWebSnapshot(web);
+}
+
+// Pointer, scroll and key events all use the same modifier ordering.
+struct WebModifiers {
+	bool shift;
+	bool control;
+	bool alt;
+	bool meta;
+};
+
+@noThrow
+void appendWebBool(void* script, bool value) {
+	if (value) { g_string_append(script, "true"); }
+	else { g_string_append(script, "false"); }
+}
+
+@noThrow
+void appendWebModifiers(void* script, const struct WebModifiers* keys) {
+	g_string_append(script, ",");
+	appendWebBool(script, keys->shift);
+	g_string_append(script, ",");
+	appendWebBool(script, keys->control);
+	g_string_append(script, ",");
+	appendWebBool(script, keys->alt);
+	g_string_append(script, ",");
+	appendWebBool(script, keys->meta);
+}
+
+@noThrow
+void appendWebNumber(void* script, double value) {
+	char number[64];
+	g_ascii_dtostr(number, 64, value);
+	g_string_append(script, number);
+}
+
+@noThrow
+char webHexDigit(unsigned int value) {
+	return (char)(value < 10u ? 48u + value : 87u + value);
+}
+
+// Quote one UTF-8 DOM string. Preserve multibyte runs and escape the
+// delimiter, backslashes and controls with JavaScript Unicode escapes.
+@noThrow
+void appendWebText(void* script, const char* value) {
+	char escaped[6];
+	escaped[0] = 92;
+	escaped[1] = 'u';
+	escaped[2] = '0';
+	escaped[3] = '0';
+	g_string_append(script, "'");
+	size_t start = 0;
+	size_t index = 0;
+	while (value[index] != 0) {
+		unsigned int byte = (unsigned int)(unsigned char)value[index];
+		if (byte < 32u || byte == 39u || byte == 92u) {
+			if (index > start) { g_string_append_len(script, value + start, (long)(index - start)); }
+			escaped[4] = webHexDigit(byte >> 4);
+			escaped[5] = webHexDigit(byte & 15u);
+			g_string_append_len(script, escaped, 6);
+			start = index + (size_t)1;
+		}
+		index++;
+	}
+	g_string_append(script, value + start);
+	g_string_append(script, "'");
+}
+
+@noThrow
+void webPointer(struct BtrcGtkWeb* web, bool down, bool up, bool motion, double x, double y,
+		unsigned int button, const struct WebModifiers* modifiers) {
+	if (web == null || web->destroyed || web->view == null) { return; }
+	bool click = false;
+	if (down) {
+		web->pressedButton = button;
+	} else if (up) {
+		click = web->pressedButton == button && button == 1u;
+		web->pressedButton = 0u;
+	} else if (!motion || web->pressedButton == 0u) {
+		return;
+	}
+	void* script = g_string_new(
+		"(function(x,y,btn,sh,ct,al,me,kind,doClick){"
+		"var el=document.elementFromPoint(x,y)||document.body||document.documentElement;"
+		"if(!el){return;}"
+		"if(kind==='mousedown'&&btn===0&&typeof el.focus==='function'){el.focus();}"
+		"var o={bubbles:true,cancelable:true,view:window,clientX:x,clientY:y,button:btn,shiftKey:sh,ctrlKey:ct,altKey:al,metaKey:me};"
+		"el.dispatchEvent(new MouseEvent(kind,o));"
+		"if(doClick){el.dispatchEvent(new MouseEvent('click',o));}"
+		"})(");
+	appendWebNumber(script, x);
+	g_string_append(script, ",");
+	appendWebNumber(script, y);
+	if (button == 2u) { g_string_append(script, ",1"); }
+	else if (button == 3u) { g_string_append(script, ",2"); }
+	else { g_string_append(script, ",0"); }
+	appendWebModifiers(script, modifiers);
+	g_string_append(script, ",");
+	if (down) { g_string_append(script, "'mousedown'"); }
+	else if (up) { g_string_append(script, "'mouseup'"); }
+	else { g_string_append(script, "'mousemove'"); }
+	g_string_append(script, ",");
+	appendWebBool(script, click);
+	g_string_append(script, ");");
+	runWebScript(web, script, up);
+}
+
+@noThrow
+void webScroll(struct BtrcGtkWeb* web, double x, double y, double dx, double dy, bool precise, const struct WebModifiers* modifiers) {
+	if (web == null || web->destroyed || web->view == null) { return; }
+	double factor = precise ? 1.0 : 48.0;
+	void* script = g_string_new(
+		"(function(x,y,dx,dy,sh,ct,al,me){"
+		"var el=document.elementFromPoint(x,y)||document.body||document.documentElement;"
+		"if(el){el.dispatchEvent(new WheelEvent('wheel',{bubbles:true,cancelable:true,clientX:x,clientY:y,deltaX:dx,deltaY:dy,shiftKey:sh,ctrlKey:ct,altKey:al,metaKey:me}));}"
+		"window.scrollBy(dx,dy);"
+		"})(");
+	appendWebNumber(script, x);
+	g_string_append(script, ",");
+	appendWebNumber(script, y);
+	g_string_append(script, ",");
+	appendWebNumber(script, dx * factor);
+	g_string_append(script, ",");
+	appendWebNumber(script, -dy * factor);
+	appendWebModifiers(script, modifiers);
+	g_string_append(script, ");");
+	runWebScript(web, script, true);
+}
+
+@noThrow
+void webKey(struct BtrcGtkWeb* web, bool down, const char* name, unsigned int scancode,
+		const struct WebModifiers* modifiers, bool repeat) {
+	if (web == null || web->destroyed || web->view == null) { return; }
+	char fallback[2];
+	if (name == null) {
+		if (scancode < 32u || scancode >= 127u) { return; }
+		fallback[0] = (char)scancode;
+		fallback[1] = 0;
+		name = fallback;
+	}
+	void* script = g_string_new(
+		"(function(kind,k,sh,ct,al,me,rep){"
+		"var el=document.activeElement||document.body||document.documentElement;"
+		"if(el){el.dispatchEvent(new KeyboardEvent(kind,{bubbles:true,cancelable:true,key:k,shiftKey:sh,ctrlKey:ct,altKey:al,metaKey:me,repeat:rep}));}"
+		"})(");
+	if (down) { g_string_append(script, "'keydown',"); }
+	else { g_string_append(script, "'keyup',"); }
+	appendWebText(script, name);
+	appendWebModifiers(script, modifiers);
+	g_string_append(script, ",");
+	appendWebBool(script, repeat);
+	g_string_append(script, ");");
+	runWebScript(web, script, true);
+}
+
+@noThrow
+void btrcGtkWebHostText(void* state, const char* utf8) {
+	struct BtrcGtkWeb* web = (struct BtrcGtkWeb*)state;
+	if (web == null || web->destroyed || web->view == null || utf8 == null || *utf8 == 0) { return; }
+	void* script = g_string_new("document.execCommand('insertText',false,");
+	appendWebText(script, utf8);
+	g_string_append(script, ");");
+	runWebScript(web, script, true);
+}
+
+@noThrow
+void btrcGtkWebHostFocus(void* state, bool focused) {
+	struct BtrcGtkWeb* web = (struct BtrcGtkWeb*)state;
+	if (web != null && focused && web->loaded) { requestWebSnapshot(web); }
+}

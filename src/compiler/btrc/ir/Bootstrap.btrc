@@ -9,11 +9,14 @@ class BootstrapFunction implements IIRNodeVisitor {
 	public Map<string, bool> references = {};
 	public Map<string, bool> targets = {};
 	public bool valid = true;
+	public bool hasBoundTrap = false;
 
 	public void visit(IRNode node) {
 		if (node.kind == IRK_CALL) {
 			var call = (IRCallPayload)node.payload;
 			if (node.expr != null || !call.helperRef.isEmpty()) { self.valid = false; }
+			// A failed realtime span bound ends in a compiler instruction.
+			if (self.hasBoundTrap && call.callee == "__builtin_trap" && call.neverReturns && node.args().length == 0) { return; }
 			self.targets.put(call.callee, true);
 		} else if (node.kind == IRK_FUNCTION_REF) {
 			self.valid = false;
@@ -46,13 +49,18 @@ class BootstrapProvider {
 			if (!required.has(name)) { return mismatch; }
 			required.remove(name);
 		}
+		Map<string, bool> constants = {};
+		for definition in module.enumDefs {
+			for item in definition.values { constants.put(item.name, true); }
+		}
 		for fn in module.functions {
 			BootstrapFunction facts = BootstrapFunction();
+			facts.hasBoundTrap = module.realtimeSafeExternals.has("__builtin_trap");
 			for parameter in fn.params { facts.locals.put(parameter.name, true); }
 			fn.body.walkPreorder(facts);
 			if (!facts.valid) { return dependency; }
 			for name in facts.references.keys() {
-				if (!facts.locals.has(name)) { return dependency; }
+				if (!facts.locals.has(name) && !constants.has(name)) { return dependency; }
 			}
 			Vector<string> targets = facts.targets.keys();
 			for name in targets {

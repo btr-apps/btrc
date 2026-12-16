@@ -7,6 +7,7 @@
 #include "../Radio.h"
 #include <stdint.h>
 #include <string.h>
+#include "../Native/AddressPolicy.generated.h"
 
 #if !TARGET_OS_OSX
 @interface BTRCRadioState : NSObject <CBCentralManagerDelegate>
@@ -41,7 +42,7 @@ int btrcBluetoothRadioAvailable(void) {
 }
 
 long long btrcBluetoothRadioOpen(const char *name) {
-    if (strcmp(name, "default") && strcmp(name, "hci0")) return -1;
+    if (btRadioIndex(name, false) < 0) return -1;
     @autoreleasepool {
 #if TARGET_OS_OSX
         IOBluetoothHostController *controller = [IOBluetoothHostController defaultController];
@@ -85,18 +86,18 @@ char *btrcBluetoothRadioText(long long radio, const char *property) {
 #if TARGET_OS_OSX
         IOBluetoothHostController *controller = (__bridge IOBluetoothHostController *)(void *)(intptr_t)radio;
         NSString *text = nil;
-        if (!strcmp(property, "Alias")) text = controller.nameAsString;
-        if (!strcmp(property, "Address")) text = [controller.addressAsString stringByReplacingOccurrencesOfString:@"-" withString:@":"];
+        if (btProperty(property) == BT_PROP_ALIAS) text = controller.nameAsString;
+        if (btProperty(property) == BT_PROP_ADDRESS) text = [controller.addressAsString stringByReplacingOccurrencesOfString:@"-" withString:@":"];
         return text ? strdup(text.UTF8String) : NULL;
 #else
         (void)radio;
-        return !strcmp(property, "Address") ? strdup("00:00:00:00:00:00") : NULL;
+        return btProperty(property) == BT_PROP_ADDRESS ? strdup("00:00:00:00:00:00") : NULL;
 #endif
     }
 }
 
 int btrcBluetoothRadioFlag(long long radio, const char *property) {
-    if (strcmp(property, "Powered")) return 0;
+    if (btProperty(property) != BT_PROP_POWERED) return 0;
 #if TARGET_OS_OSX
     IOBluetoothHostController *controller = (__bridge IOBluetoothHostController *)(void *)(intptr_t)radio;
     return controller.powerState == kBluetoothHCIPowerStateON;
@@ -111,8 +112,8 @@ int btrcBluetoothRadioDeviceFlag(long long radio, const char *address, const cha
 #if TARGET_OS_OSX
     @autoreleasepool {
         IOBluetoothDevice *device = [IOBluetoothDevice deviceWithAddressString:[NSString stringWithUTF8String:address]];
-        if (!strcmp(property, "Bonded")) return device.isPaired;
-        if (!strcmp(property, "Connected")) return device.isConnected;
+        if (btProperty(property) == BT_PROP_BONDED) return device.isPaired;
+        if (btProperty(property) == BT_PROP_CONNECTED) return device.isConnected;
     }
 #else
     (void)address;

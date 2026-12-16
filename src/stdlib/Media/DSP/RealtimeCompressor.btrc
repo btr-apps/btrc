@@ -469,40 +469,40 @@ class RealtimeCompressor {
 		return RealtimeCompressor.clean(dry * (1.0f - mix) + wet * mix, s->params.fast);
 	}
 
+	/// Apply a linked mono or stereo key to one frame. Pass zero key
+	/// channels at the end of a shorter detector. That advances the gain
+	/// envelope without feeding fabricated samples to the high-pass filter.
+	@realtime
+	class struct EffectStereoFrame processKeyedFrame(struct RealtimeCompressorState* s,
+			struct EffectStereoFrame input, int channels, struct EffectStereoFrame detector, int detectorChannels) {
+		struct CompressorKey key = {};
+		if (detectorChannels > 0) { RealtimeCompressor.addKey(s, &key, detector.left); }
+		if (detectorChannels == 2) { RealtimeCompressor.addKey(s, &key, detector.right); }
+		RealtimeCompressor.advance(s, key);
+		struct EffectStereoFrame output = {};
+		output.left = RealtimeCompressor.applyChannel(s, 0, input.left);
+		if (channels == 2) { output.right = RealtimeCompressor.applyChannel(s, 1, input.right); }
+		return output;
+	}
+
 	/// Process a stereo frame with its own linked key.
 	@realtime
 	class struct EffectStereoFrame processFrame(struct RealtimeCompressorState* s, float left, float right) {
-		struct CompressorKey key = {};
-		RealtimeCompressor.addKey(s, &key, left);
-		RealtimeCompressor.addKey(s, &key, right);
-		RealtimeCompressor.advance(s, key);
-		struct EffectStereoFrame y = {RealtimeCompressor.applyChannel(s, 0, left), RealtimeCompressor.applyChannel(s, 1, right)};
-		return y;
+		struct EffectStereoFrame input = {left, right};
+		return RealtimeCompressor.processKeyedFrame(s, input, 2, input, 2);
 	}
 
 	/// Process interleaved mono or stereo audio in place. Invalid spans
 	/// leave the meter, detector and output intact.
 	@realtime
 	class bool processBlock(struct RealtimeCompressorState* s, Span<float> interleaved, int channels, int frames) {
-		if (s == null || (channels != 1 && channels != 2) || frames < 0) { return false; }
-		if (!interleaved.isValid() || (size_t)frames * (size_t)channels > interleaved.length()) { return false; }
+		if (s == null || !EffectFrames.fits(interleaved, channels, frames)) { return false; }
 		RealtimeCompressor.beginBlock(s);
 		for (int i = 0; i < frames; i++) {
 			size_t offset = (size_t)i * (size_t)channels;
-			float left = 0.0f;
-			interleaved.tryGet(offset, &left);
-			if (channels == 1) {
-				struct CompressorKey key = {};
-				RealtimeCompressor.addKey(s, &key, left);
-				RealtimeCompressor.advance(s, key);
-				interleaved.trySet(offset, RealtimeCompressor.applyChannel(s, 0, left));
-			} else {
-				float right = 0.0f;
-				interleaved.tryGet(offset + (size_t)1, &right);
-				struct EffectStereoFrame y = RealtimeCompressor.processFrame(s, left, right);
-				interleaved.trySet(offset, y.left);
-				interleaved.trySet(offset + (size_t)1, y.right);
-			}
+			var input = EffectFrames.read(interleaved, offset, channels);
+			var output = RealtimeCompressor.processKeyedFrame(s, input, channels, input, channels);
+			EffectFrames.write(interleaved, offset, channels, output);
 		}
 		return true;
 	}

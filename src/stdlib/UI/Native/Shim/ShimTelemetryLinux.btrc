@@ -1,0 +1,343 @@
+//! Private Linux and Android stack sampling and symbol lookup. The signal
+//! handler only captures registers and a fixed trace. Normal watchdog code
+//! handles the bounded wait, loader lookup, file reads and symbol cache.
+
+@noThrow void* malloc(size_t bytes);
+@noThrow void free(void* data);
+@noThrow void* memset(void* data, int value, size_t bytes);
+@noThrow void* memcpy(void* destination, const void* source, size_t bytes);
+@noThrow size_t strlen(const char* text);
+@noThrow int strcmp(const char* left, const char* right);
+@noThrow const char* getenv(const char* name);
+@noThrow void telemetryLocation(char* text, size_t capacity, const char* symbol, uintptr_t offset, const char* path);
+
+enum { SAMPLE_IDLE, SAMPLE_ARMED, SAMPLE_WRITING, SAMPLE_READY };
+
+@noThrow int telLinuxSampleState();
+@noThrow void telLinuxSetSample(int state);
+@noThrow int telLinuxDisarm();
+@noThrow bool telLinuxSignal(const void* thread);
+@noThrow void telLinuxSleepMs();
+@noThrow void telLinuxCopyTrace(void* trace);
+
+// Only the watchdog arms a request. Cancel an unclaimed request on timeout
+// but leave a signal handler that has already claimed it free to finish.
+// A stale ready trace is discarded when arming the next request.
+@noThrow
+void sampleLinuxThread(const void* thread, void* trace, unsigned int waitMs) {
+	int state = telLinuxSampleState();
+	if (state == SAMPLE_WRITING || state == SAMPLE_ARMED) { return; }
+	telLinuxSetSample(SAMPLE_ARMED);
+	if (telLinuxSignal(thread)) {
+		while (waitMs > 0U && telLinuxSampleState() != SAMPLE_READY) {
+			telLinuxSleepMs();
+			waitMs--;
+		}
+	}
+	if (telLinuxDisarm() == SAMPLE_READY) {
+		telLinuxCopyTrace(trace);
+		telLinuxSetSample(SAMPLE_IDLE);
+	}
+}
+
+// A loader may report an empty image name for the main executable. Never
+// cache a truncated name since it can point to a different file.
+struct BtrcTelemetryImage {
+	uintptr_t pc;
+	uintptr_t bias;
+	char path[512];
+};
+
+@noThrow
+bool telemetrySelectImage(struct BtrcTelemetryImage* image, const char* path,
+	uintptr_t bias, uintptr_t address, uintptr_t size) {
+	if (image->pc < bias || image->pc - bias < address || image->pc - bias - address >= size) { return false; }
+	if (path == (const char*)0 || *path == (char)0) { path = "/proc/self/exe"; }
+	size_t length = strlen(path);
+	if (length >= sizeof(image->path)) { return false; }
+	memcpy(image->path, path, length + (size_t)1);
+	image->bias = bias;
+	return true;
+}
+
+// Resolve a stripped module's symbols one path at a time. The loader supplies
+// the build ID, debug link and Nix roots. Never open a truncated candidate.
+struct BtrcDebugSearch {
+	const char* roots;
+	bool triedSystem;
+	unsigned int linkIndex;
+	char path[768];
+};
+
+@noThrow
+bool telemetryDebugRoot(struct BtrcDebugSearch* search, const char* id) {
+	size_t digits = strlen(id);
+	if (digits < (size_t)4 || digits > (size_t)128) { return false; }
+	const char* prefix = (const char*)"/.build-id/";
+	size_t prefixSize = strlen(prefix);
+	size_t tail = prefixSize + digits + (size_t)8; // slash, ".debug" and NUL
+	while (!search->triedSystem) {
+		const char* root = search->roots;
+		size_t length = (size_t)0;
+		if (root == (const char*)0 || *root == (char)0) {
+			root = "/usr/lib/debug";
+			length = strlen(root);
+			search->triedSystem = true;
+		} else {
+			while (root[length] != (char)0 && root[length] != ':') { length++; }
+			search->roots = root + length;
+			if (root[length] == ':') { search->roots = search->roots + 1; }
+		}
+		if (length == (size_t)0 || length > sizeof(search->path) - tail) { continue; }
+		memcpy(search->path, root, length);
+		memcpy(search->path + length, prefix, prefixSize);
+		char* suffix = search->path + length + prefixSize;
+		memcpy(suffix, id, (size_t)2);
+		suffix[2] = '/';
+		memcpy(suffix + 3, id + 2, digits - (size_t)2);
+		memcpy(suffix + digits + 1, ".debug", (size_t)7);
+		return true;
+	}
+	return false;
+}
+
+@noThrow
+bool telemetryDebugLink(struct BtrcDebugSearch* search, const char* binary, const char* link) {
+	if (search->linkIndex >= 2U || link == (const char*)0 || *link == (char)0) { return false; }
+	size_t length = (size_t)0;
+	while (link[length] != (char)0) {
+		if (link[length] == '/' || length >= sizeof(search->path)) { return false; }
+		length++;
+	}
+	size_t directory = strlen(binary);
+	while (directory != (size_t)0 && binary[directory - (size_t)1] != '/') { directory--; }
+	size_t nested = search->linkIndex == 0U ? (size_t)0 : (size_t)7;
+	if (directory == (size_t)0 || directory + nested + length >= sizeof(search->path)) { return false; }
+	memcpy(search->path, binary, directory);
+	if (nested != (size_t)0) { memcpy(search->path + directory, ".debug/", nested); }
+	memcpy(search->path + directory + nested, link, length + (size_t)1);
+	search->linkIndex++;
+	return true;
+}
+
+// The adapter projects native ElfW records. Keep file offsets and byte
+// sizes wide until the section passes the allocation and range checks.
+struct BtrcShimElfFile {
+	int fd;
+	unsigned int count;
+	unsigned int namesIndex;
+	uint64_t offset;
+	size_t stride;
+	void* sections;
+	char* sectionNames;
+	size_t nameBytes;
+};
+
+struct BtrcElfSection {
+	uint64_t offset;
+	uint64_t size;
+	unsigned int name;
+	unsigned int type;
+	unsigned int link;
+	bool symbolLayout;
+	size_t symbolCount;
+};
+
+@noThrow int telLinuxOpen(const char* path);
+@noThrow void telLinuxClose(int fd);
+@noThrow int telLinuxRead(int fd, uint64_t offset, void* out, size_t bytes);
+@noThrow bool telLinuxHeader(struct BtrcShimElfFile* file);
+@noThrow struct BtrcElfSection telLinuxSection(const void* sections, unsigned int index);
+@noThrow int telLinuxSymbol(const void* table, size_t index, struct BtrcShimElfSymbol* symbol);
+@noThrow void telLinuxSort(struct BtrcShimElfSymbol* symbols, size_t count);
+@noThrow int telLinuxReadLink(const char* path, char* exe, size_t capacity);
+@noThrow bool telLinuxFindImage(struct BtrcTelemetryImage* image);
+@noThrow struct BtrcShimElfCache* telLinuxLockCache();
+@noThrow void telLinuxUnlockCache();
+
+enum {
+	ELF_LOCAL_SYMBOLS = 2,
+	ELF_DYNAMIC_SYMBOLS = 11,
+	ELF_FUNCTION = 2,
+	ELF_INDIRECT_FUNCTION = 10,
+	ELF_MAX_TABLE_BYTES = 268435456
+};
+
+// A negative result means the system call was interrupted. All other
+// failed or short reads terminate the transaction without exposing data.
+@noThrow
+bool btrcShimElfRead(int fd, uint64_t offset, void* out, size_t size) {
+	if (offset > (uint64_t)9223372036854775807ULL - (uint64_t)size) { return false; }
+	size_t done = (size_t)0;
+	while (done < size) {
+		int n = telLinuxRead(fd, offset + (uint64_t)done, (char*)out + done, size - done);
+		if (n < 0) { continue; }
+		if (n == 0) { return false; }
+		done += (size_t)n;
+	}
+	return true;
+}
+
+@noThrow
+char* telemetryElfBytes(int fd, uint64_t offset, uint64_t length) {
+	if (length == (uint64_t)0 || length > (uint64_t)ELF_MAX_TABLE_BYTES) { return (char*)0; }
+	size_t size = (size_t)length;
+	char* data = (char*)malloc(size + (size_t)1);
+	if (data == (char*)0) { return data; }
+	if (!btrcShimElfRead(fd, offset, data, size)) {
+		free(data);
+		return (char*)0;
+	}
+	// Terminate even malformed string tables and debug links inside the allocation.
+	data[size] = (char)0;
+	return data;
+}
+
+@noThrow
+void btrcShimElfClose(struct BtrcShimElfFile* file) {
+	if (file->fd >= 0) { telLinuxClose(file->fd); }
+	free(file->sections);
+	free(file->sectionNames);
+	memset(file, 0, sizeof(struct BtrcShimElfFile));
+	file->fd = -1;
+}
+
+@noThrow
+bool btrcShimElfOpen(const char* path, struct BtrcShimElfFile* file) {
+	memset(file, 0, sizeof(struct BtrcShimElfFile));
+	file->fd = telLinuxOpen(path);
+	if (file->fd < 0) { return false; }
+	if (telLinuxHeader(file) && file->namesIndex < file->count) {
+		uint64_t bytes = (uint64_t)file->count * (uint64_t)file->stride;
+		file->sections = telemetryElfBytes(file->fd, file->offset, bytes);
+		if (file->sections != (void*)0) {
+			struct BtrcElfSection names = telLinuxSection(file->sections, file->namesIndex);
+			file->sectionNames = telemetryElfBytes(file->fd, names.offset, names.size);
+			if (file->sectionNames != (char*)0) {
+				file->nameBytes = (size_t)names.size;
+				return true;
+			}
+		}
+	}
+	btrcShimElfClose(file);
+	return false;
+}
+
+@noThrow
+char* telemetryElfNamedBytes(const struct BtrcShimElfFile* file, const char* name, size_t* length) {
+	*length = (size_t)0;
+	for (unsigned int i = 0U; i < file->count; i++) {
+		struct BtrcElfSection section = telLinuxSection(file->sections, i);
+		if ((size_t)section.name >= file->nameBytes || strcmp(file->sectionNames + section.name, name) != 0) { continue; }
+		char* data = telemetryElfBytes(file->fd, section.offset, section.size);
+		if (data != (char*)0) { *length = (size_t)section.size; }
+		return data;
+	}
+	return (char*)0;
+}
+
+// Keep only defined, named functions. Never retain the original ELF table
+// or any pointer into a temporary section once the module is published.
+@noThrow
+bool btrcShimElfLoadTable(const struct BtrcShimElfFile* file, unsigned int type, struct BtrcShimElfModule* module) {
+	for (unsigned int i = 0U; i < file->count; i++) {
+		struct BtrcElfSection table = telLinuxSection(file->sections, i);
+		if (table.type != type || !table.symbolLayout || table.link >= file->count || table.symbolCount == (size_t)0) { continue; }
+		char* raw = telemetryElfBytes(file->fd, table.offset, table.size);
+		if (raw == (char*)0) { return false; }
+		struct BtrcElfSection strings = telLinuxSection(file->sections, table.link);
+		char* names = telemetryElfBytes(file->fd, strings.offset, strings.size);
+		if (names == (char*)0) { free(raw); return false; }
+		// The native symbol record is no larger than one validated ELF entry.
+		struct BtrcShimElfSymbol* symbols = (struct BtrcShimElfSymbol*)malloc(table.symbolCount * sizeof(struct BtrcShimElfSymbol));
+		if (symbols == (struct BtrcShimElfSymbol*)0) { free(names); free(raw); return false; }
+		size_t count = (size_t)0;
+		for (size_t s = (size_t)0; s < table.symbolCount; s++) {
+			struct BtrcShimElfSymbol* symbol = &symbols[count];
+			int kind = telLinuxSymbol(raw, s, symbol);
+			if ((kind == ELF_FUNCTION || kind == ELF_INDIRECT_FUNCTION) && symbol->start != (uintptr_t)0 &&
+				symbol->name != 0U && (uint64_t)symbol->name < strings.size) { count++; }
+		}
+		free(raw);
+		if (count == (size_t)0) { free(names); free(symbols); continue; }
+		telLinuxSort(symbols, count);
+		module->symbols = symbols;
+		module->symbolCount = count;
+		module->names = names;
+		return true;
+	}
+	return false;
+}
+
+@noThrow
+bool btrcShimElfTryDebug(const char* path, struct BtrcShimElfModule* module) {
+	struct BtrcShimElfFile debug;
+	if (!btrcShimElfOpen(path, &debug)) { return false; }
+	bool loaded = btrcShimElfLoadTable(&debug, (unsigned int)ELF_LOCAL_SYMBOLS, module);
+	btrcShimElfClose(&debug);
+	return loaded;
+}
+
+@noThrow
+const char* btrcShimElfPath(const char* path, char* exe, size_t capacity) {
+	if (strcmp(path, "/proc/self/exe") != 0) { return path; }
+	int length = telLinuxReadLink(path, exe, capacity);
+	exe[length > 0 && (size_t)length < capacity ? (size_t)length : (size_t)0] = (char)0;
+	return exe;
+}
+
+@noThrow
+bool btrcShimElfLoadDebugFile(const struct BtrcShimElfFile* file, struct BtrcShimElfModule* module) {
+	struct BtrcDebugSearch search;
+	memset(&search, 0, sizeof(struct BtrcDebugSearch));
+	size_t length;
+	char* note = telemetryElfNamedBytes(file, ".note.gnu.build-id", &length);
+	char hex[129];
+	bool identified = btrcShimBuildId((unsigned char*)note, length, hex, sizeof(hex));
+	free(note);
+	if (identified) {
+		search.roots = getenv("NIX_DEBUG_INFO_DIRS");
+		while (telemetryDebugRoot(&search, hex)) {
+			if (btrcShimElfTryDebug(search.path, module)) { return true; }
+		}
+	}
+	char* name = telemetryElfNamedBytes(file, ".gnu_debuglink", &length);
+	if (name == (char*)0) { return false; }
+	char exe[512];
+	const char* binary = btrcShimElfPath(module->path, exe, sizeof(exe));
+	bool loaded = false;
+	while (!loaded && telemetryDebugLink(&search, binary, name)) {
+		loaded = btrcShimElfTryDebug(search.path, module);
+	}
+	free(name);
+	return loaded;
+}
+
+@noThrow
+void btrcShimElfLoadModule(struct BtrcShimElfModule* module) {
+	struct BtrcShimElfFile file;
+	if (!btrcShimElfOpen(module->path, &file)) { return; }
+	if (!btrcShimElfLoadTable(&file, (unsigned int)ELF_LOCAL_SYMBOLS, module) && !btrcShimElfLoadDebugFile(&file, module)) {
+		btrcShimElfLoadTable(&file, (unsigned int)ELF_DYNAMIC_SYMBOLS, module);
+	}
+	btrcShimElfClose(&file);
+}
+
+@noThrow
+bool btrcShimElfSymbolize(uintptr_t pc, char* out, size_t capacity) {
+	struct BtrcTelemetryImage image;
+	image.pc = pc;
+	if (!telLinuxFindImage(&image)) { return false; }
+	bool added;
+	struct BtrcShimElfModule* module = btrcShimFindSymbols(telLinuxLockCache(), image.path, image.bias, &added);
+	if (added) { btrcShimElfLoadModule(module); }
+	uintptr_t offset = (uintptr_t)0;
+	const char* symbol = btrcShimResolveSymbol(module, pc, &offset);
+	if (symbol != (const char*)0) {
+		char exe[512];
+		const char* path = btrcShimElfPath(module->path, exe, sizeof(exe));
+		telemetryLocation(out, capacity, symbol, offset, path);
+	}
+	telLinuxUnlockCache();
+	return symbol != (const char*)0;
+}

@@ -310,196 +310,93 @@ static bool loadAPI(BtrcWaylandGPUWire *gpu) {
 #undef LOAD
 }
 
-static bool append(BtrcWaylandWire *w, size_t *size, const void *data, size_t length) {
-    size_t padded = (length + 3) & ~(size_t)3;
-    if (length > MAX_MESSAGE || padded > MAX_MESSAGE - *size) { return false; }
-    if (length) { memcpy(w->input + *size, data, length); }
-    *size += padded;
-    return true;
+static const char *proxyName(const Object *object) { return object->interface; }
+static int proxyDispatch(BtrcWaylandGPUWire *gpu) { return gpu->dispatch(gpu->display, gpu->queue); }
+static int proxyPrepare(BtrcWaylandGPUWire *gpu) {
+    if (gpu->prepare(gpu->display, gpu->queue) == 0) { return 0; }
+    return gpu->error(gpu->display) ? -1 : 1;
 }
 
-static bool remember(BtrcWaylandGPUWire *gpu, struct wl_proxy *proxy, const struct wl_interface *type);
+static void *proxyLibrary(void) { return dlopen("libwayland-client.so.0", RTLD_NOW | RTLD_LOCAL); }
+static bool proxyPair(int *pair) { return socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) == 0; }
+static bool proxyReplace(int original, int copy) { return dup3(original, copy, O_CLOEXEC) == copy; }
+static int proxyDuplicate(int fd) { return fcntl(fd, F_DUPFD_CLOEXEC, 0); }
 
-static int forwardEvent(const void *context, void *target, uint32_t opcode, const struct wl_message *message, union wl_argument *values) {
-    BtrcWaylandGPUWire *gpu = (BtrcWaylandGPUWire *)context;
-    BtrcWaylandWire *w = gpu->wire;
-    size_t size = 0;
-    unsigned index = 0;
-    bool valid = true;
-    for (const char *s = message->signature; *s; s++) {
-        if (*s == '?' || (*s >= '0' && *s <= '9')) { continue; }
-        union wl_argument arg = values[index++];
-        uint32_t word;
-        switch (*s) {
-        case 'h':
-            if (w->fdCount == MAX_QUEUED_FDS) { close(arg.h); valid = false; }
-            else { w->fds[w->fdCount++] = arg.h; }
-            break;
-        case 'a':
-        case 's': {
-            size_t length = *s == 'a' ? arg.a->size : arg.s ? strlen(arg.s) + 1 : 0;
-            const void *bytes = *s == 'a' ? arg.a->data : (const void *)arg.s;
-            word = (uint32_t)length;
-            valid = valid && length <= MAX_MESSAGE && append(w, &size, &word, 4) && append(w, &size, bytes, length);
-            break;
-        }
-        case 'n':
-            if (!arg.o || !message->types || !message->types[index-1] ||
-                !remember(gpu, arg.o, message->types[index-1])) { valid = false; break; }
-            word = gpu->id(arg.o);
-            valid = valid && append(w, &size, &word, 4);
-            break;
-        case 'o':
-        case 'u':
-        case 'i':
-        case 'f':
-            word = *s == 'o' ? (arg.o ? gpu->id(arg.o) : 0) : arg.u;
-            valid = valid && append(w, &size, &word, 4);
-            break;
-        default: valid = false; break;
-        }
-    }
-    if (gpu->restoringOffers) { return valid ? 0 : -1; }
-    if (!valid || !btrcWaylandDispatchObject(w, gpu->id(target), opcode, w->input, size)) {
-        btrcWaylandWireFail(w, "cannot dispatch native Wayland GPU display event");
-        return -1;
-    }
-    return 0;
+static bool proxyConnect(BtrcWaylandGPUWire *gpu, int fd) {
+    gpu->display = gpu->connect(fd);
+    if (gpu->display) { gpu->queue = gpu->createQueue(gpu->display); }
+    return gpu->queue != NULL;
 }
 
-static Proxy *proxySlot(BtrcWaylandGPUWire *gpu, uint32_t id, bool grow) {
-    bool offer = id >= SERVER_ID_BASE;
-    size_t index = offer ? id - SERVER_ID_BASE : id;
-    if (offer && index >= MAX_OFFERS) { return NULL; }
-    Proxy **items = offer ? &gpu->offers : &gpu->objects;
-    size_t *capacity = offer ? &gpu->offerCapacity : &gpu->capacity;
-    if (index >= *capacity) {
-        if (!grow) { return NULL; }
-        size_t count = *capacity ? *capacity : 32;
-        while (count <= index) { count *= 2; }
-        Proxy *fresh = reallocarray(*items, count, sizeof(*fresh));
-        if (!fresh) { return NULL; }
-        memset(fresh + *capacity, 0, (count - *capacity) * sizeof(*fresh));
-        *capacity = count;
-        *items = fresh;
-    }
-    return &(*items)[index];
-}
-
-static bool remember(BtrcWaylandGPUWire *gpu, struct wl_proxy *proxy, const struct wl_interface *type) {
-    uint32_t id = gpu->id(proxy);
-    Proxy *slot = proxySlot(gpu, id, true);
-    if (!slot || slot->handle) { return false; }
-    if (id > 1) {
-        gpu->setQueue(proxy, gpu->queue);
-        if (gpu->listen(proxy, forwardEvent, gpu, NULL) < 0) { return false; }
-    }
-    *slot = (Proxy){proxy, type};
-    return true;
-}
-
-uint32_t btrcWaylandGPUObject(BtrcWaylandGPUWire *gpu, const char *interface) {
-    const struct wl_interface *type = typeNamed(gpu, interface);
-    struct wl_proxy *proxy = type ? gpu->create((struct wl_proxy *)gpu->display, type) : NULL;
-    if (!proxy) { return 0; }
-    if (!remember(gpu, proxy, type)) { gpu->destroy(proxy); return 0; }
-    return gpu->id(proxy);
-}
-
-void btrcWaylandGPURetire(BtrcWaylandGPUWire *gpu, uint32_t id) {
-    Proxy *slot = proxySlot(gpu, id, false);
-    if (id > 1 && slot && slot->handle) {
-        gpu->destroy(slot->handle);
-        *slot = (Proxy){0};
-    }
-}
-
-void btrcWaylandGPUWireClose(BtrcWaylandGPUWire *gpu) {
-    if (!gpu) { return; }
-    for (size_t id = 2; id < gpu->capacity; id++) { btrcWaylandGPURetire(gpu, (uint32_t)id); }
-    for (size_t i = 0; i < gpu->offerCapacity; i++) { btrcWaylandGPURetire(gpu, SERVER_ID_BASE + (uint32_t)i); }
-    free(gpu->objects);
-    free(gpu->offers);
+static void proxyDisconnect(BtrcWaylandGPUWire *gpu) {
     if (gpu->queue) { gpu->destroyQueue(gpu->queue); }
     if (gpu->display) { gpu->disconnect(gpu->display); }
-    if (gpu->library) { dlclose(gpu->library); }
-    free(gpu);
 }
 
-/* Only the library's event decoder can create a proxy with a server-owned ID.
- * Replay the already-delivered data_offer announcements on a private socket
- * before attaching the library to the real compositor. This retains lazy
- * clipboard sources, including on compositors that announce selection only
- * when focus changes. No requests or replay events go to the compositor. */
-static bool restoreOffers(BtrcWaylandGPUWire *gpu, int peer, size_t count, uint32_t device) {
-    BtrcWaylandWire *w = gpu->wire;
-    gpu->restoringOffers = true;
-    for (size_t i = 0; i < count; i++) {
-        Object *offer = &w->offers[i];
-        bool live = offer->allocated && !offer->retired;
-        uint32_t object = SERVER_ID_BASE + (uint32_t)i;
-        uint32_t message[] = {live ? offer->offerDevice : device, 12u << 16, object};
-        ssize_t sent;
-        do { sent = send(peer, message, sizeof(message), MSG_NOSIGNAL); } while (sent < 0 && errno == EINTR);
-        if (sent != sizeof(message) || gpu->dispatchBlocking(gpu->display, gpu->queue) < 0 ||
-            !btrcWaylandGPUProxy(gpu, object)) { return false; }
-        if (!live) { btrcWaylandGPURetire(gpu, object); }
-    }
-    gpu->restoringOffers = false;
-    return true;
+static void *proxyCreate(BtrcWaylandGPUWire *gpu, const void *type) {
+    return gpu->create((struct wl_proxy *)gpu->display, type);
 }
 
-bool btrcWaylandEnableGPUWire(BtrcWaylandWire *w) {
-    if (w->gpu) { return true; }
-    BtrcWaylandGPUWire *gpu = calloc(1, sizeof(*gpu));
-    if (!gpu) { return false; }
-    gpu->wire = w;
-    gpu->library = dlopen("libwayland-client.so.0", RTLD_NOW | RTLD_LOCAL);
-    bool ok = gpu->library && loadAPI(gpu) && btrcWaylandRoundtrip(w, 5000);
-    long long until = btrcWaylandMilliseconds() + 5000;
-    while (ok && (w->length || w->fdCount || w->first)) {
-        long long left = until - btrcWaylandMilliseconds();
-        ok = left > 0 && btrcWaylandPoll(w, (int)left) >= 0;
-    }
-    int staging[2] = {-1, -1};
-    size_t offerCount = 0;
-    uint32_t device = 0;
-    for (size_t i = 0; i < w->offerCapacity; i++) {
-        if (w->offers[i].allocated && !w->offers[i].retired) { offerCount = i + 1; device = w->offers[i].offerDevice; }
-    }
-    if (ok && offerCount) { ok = socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, staging) == 0; }
-    if (ok) {
-        int copy = offerCount ? staging[0] : fcntl(w->socket, F_DUPFD_CLOEXEC, 0);
-        gpu->display = copy < 0 ? NULL : gpu->connect(copy);
-        if (gpu->display) { gpu->queue = gpu->createQueue(gpu->display); }
-        const struct wl_interface *displayType = typeNamed(gpu, "wl_display");
-        ok = gpu->queue && displayType && remember(gpu, (struct wl_proxy *)gpu->display, displayType);
-    }
-    /* Construct genuine local proxies for the objects that already exist on
-     * this connection. No requests go to the server during this step. Verify
-     * every assigned ID before transferring ownership of reads and writes,
-     * leaving the software transport usable if adoption ever fails. Holes
-     * stay reserved in the library until the connection is closed. */
-    for (uint32_t id = 2; ok && id < w->used; id++) {
-        Object object = w->objects[id];
-        uint32_t assigned = btrcWaylandGPUObject(gpu, object.interface ? object.interface : "wl_callback");
-        ok = assigned == id;
-        if (ok && (!object.allocated || object.retired)) { btrcWaylandGPURetire(gpu, id); }
-    }
-    if (ok && offerCount) {
-        ok = restoreOffers(gpu, staging[1], offerCount, device) && dup3(w->socket, staging[0], O_CLOEXEC) == staging[0];
-    }
-    if (staging[1] >= 0) { close(staging[1]); }
-    if (!ok) { btrcWaylandGPUWireClose(gpu); return false; }
-    w->gpu = gpu;
-    return true;
+static void proxyDestroy(BtrcWaylandGPUWire *gpu, void *handle) { gpu->destroy(handle); }
+static uint32_t proxyId(BtrcWaylandGPUWire *gpu, void *handle) { return gpu->id(handle); }
+static int dispatchOffer(BtrcWaylandGPUWire *gpu) { return gpu->dispatchBlocking(gpu->display, gpu->queue); }
+
+static bool sendOffer(int peer, const uint32_t *message, size_t size) {
+    ssize_t sent;
+    do { sent = send(peer, message, size, MSG_NOSIGNAL); } while (sent < 0 && errno == EINTR);
+    return sent >= 0 && (size_t)sent == size;
 }
 
-void *btrcWaylandGPUDisplay(BtrcWaylandGPUWire *gpu) { return gpu->display; }
+static int forwardEvent(const void *, void *, uint32_t, const struct wl_message *, union wl_argument *);
 
-void *btrcWaylandGPUProxy(BtrcWaylandGPUWire *gpu, uint32_t id) {
-    Proxy *slot = proxySlot(gpu, id, false);
-    return slot ? slot->handle : NULL;
+static bool proxyListen(BtrcWaylandGPUWire *gpu, void *handle) {
+    gpu->setQueue(handle, gpu->queue);
+    return gpu->listen(handle, forwardEvent, gpu, NULL) >= 0;
+}
+
+static uint32_t argumentWord(const void *values, unsigned i) { return ((const union wl_argument *)values)[i].u; }
+static int argumentFd(const void *values, unsigned i) { return ((const union wl_argument *)values)[i].h; }
+static void *argumentObject(const void *values, unsigned i) { return ((const union wl_argument *)values)[i].o; }
+static const char *argumentText(const void *values, unsigned i) { return ((const union wl_argument *)values)[i].s; }
+
+static const void *argumentType(const void *message, unsigned i) {
+    const struct wl_message *m = message;
+    return m->types ? m->types[i] : NULL;
+}
+
+static const void *argumentBytes(const void *values, unsigned i, size_t *length) {
+    const struct wl_array *a = ((const union wl_argument *)values)[i].a;
+    *length = a->size;
+    return a->data;
+}
+
+static int proxyFlush(BtrcWaylandGPUWire *gpu) {
+    return gpu->flush(gpu->display) >= 0 ? 1 : errno == EAGAIN ? 0 : -1;
+}
+
+static int proxyRead(BtrcWaylandGPUWire *gpu) { return gpu->read(gpu->display); }
+static void proxyCancel(BtrcWaylandGPUWire *gpu) { gpu->cancel(gpu->display); }
+
+static int pollWire(BtrcWaylandWire *w, int timeout, bool writing, bool *readable) {
+    struct pollfd fds[] = {{w->socket, POLLIN | (writing ? POLLOUT : 0), 0}, {w->wake, POLLIN, 0},
+                           {w->auxiliary, POLLIN, 0}, {w->accessibility, POLLIN, 0}};
+    int ready = poll(fds, 4, timeout);
+    if (ready <= 0) { return ready < 0 && errno != EINTR ? -1 : 0; }
+    *readable = (fds[0].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) != 0;
+    return (fds[1].revents & POLLIN) ? 2 : 1;
+}
+
+static bool proxyWake(int fd) {
+    uint64_t count;
+    ssize_t n;
+    do { n = read(fd, &count, sizeof(count)); } while (n < 0 && errno == EINTR);
+    return n == sizeof(count);
+}
+
+#include "GPUConnectionPolicy.generated.h"
+
+static int forwardEvent(const void *context, void *target, uint32_t opcode, const struct wl_message *message, union wl_argument *values) {
+    return proxyEvent((BtrcWaylandGPUWire *)context, target, opcode, message->signature, message, values);
 }
 
 bool btrcWaylandGPUSend(BtrcWaylandGPUWire *gpu, uint32_t id, unsigned opcode, const char *signature, va_list args) {
@@ -510,54 +407,25 @@ bool btrcWaylandGPUSend(BtrcWaylandGPUWire *gpu, uint32_t id, unsigned opcode, c
     union wl_argument values[16] = {0};
     unsigned count = 0;
     for (const char *s = spec; *s; s++) {
-        if (*s == '?' || (*s >= '0' && *s <= '9')) { continue; }
-        if (count == sizeof(values) / sizeof(values[0]) || !*signature) { return false; }
+        if (proxyModifier(*s)) { continue; }
+        if (count == sizeof(values) / sizeof(values[0]) || !proxyArgument(*s, signature[count])) { return false; }
         union wl_argument *arg = &values[count++];
-        char type = *signature++;
-        if ((*s == 'n' || *s == 'o') && type == 'u') {
+        switch (*s) {
+        case 'n':
+        case 'o': {
             uint32_t object = va_arg(args, uint32_t);
             arg->o = btrcWaylandGPUProxy(gpu, object);
             if (object && !arg->o) { return false; }
-        } else if (*s == 'f' && type == 'i') { arg->f = va_arg(args, int32_t); } /* 24.8 fixed point */
-        else if (type != *s) { return false; }
-        else if (type == 'i') { arg->i = va_arg(args, int32_t); }
-        else if (type == 'u') { arg->u = va_arg(args, uint32_t); }
-        else if (type == 'h') { arg->h = va_arg(args, int); }
-        else if (type == 's') { arg->s = va_arg(args, const char *); }
-        else { return false; }
+            break;
+        }
+        case 'i': arg->i = va_arg(args, int32_t); break;
+        case 'f': arg->f = va_arg(args, int32_t); break;
+        case 'u': arg->u = va_arg(args, uint32_t); break;
+        case 'h': arg->h = va_arg(args, int); break;
+        case 's': arg->s = va_arg(args, const char *); break;
+        }
     }
-    if (*signature) { return false; }
+    if (signature[count]) { return false; }
     gpu->marshal(proxy.handle, opcode, NULL, 0, 0, values);
     return !gpu->error(gpu->display) && btrcWaylandGPUFlush(gpu);
-}
-
-bool btrcWaylandGPUFlush(BtrcWaylandGPUWire *gpu) {
-    return gpu->flush(gpu->display) >= 0 || errno == EAGAIN || btrcWaylandWireFail(gpu->wire, "cannot flush native Wayland display");
-}
-
-int btrcWaylandGPUPoll(BtrcWaylandGPUWire *gpu, int timeout) {
-    BtrcWaylandWire *w = gpu->wire;
-    int dispatched = gpu->dispatch(gpu->display, gpu->queue);
-    if (dispatched < 0 || w->error[0]) { return -1; }
-    if (dispatched > 0) { return 1; }
-    /* A driver thread can read concurrently and queue application events.
-     * Prepare the read before polling and end it on every exit path. */
-    if (gpu->prepare(gpu->display, gpu->queue) < 0) { return gpu->error(gpu->display) ? -1 : 1; }
-    int flushed = gpu->flush(gpu->display);
-    if (flushed < 0 && errno != EAGAIN) { gpu->cancel(gpu->display); return -1; }
-    struct pollfd fds[] = {{w->socket, POLLIN | (flushed < 0 ? POLLOUT : 0), 0}, {w->wake, POLLIN, 0}, {w->auxiliary, POLLIN, 0}, {w->accessibility, POLLIN, 0}};
-    int ready = poll(fds, 4, timeout);
-    int saved = errno;
-    if (ready > 0 && (fds[0].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL))) {
-        if (gpu->read(gpu->display) < 0) { return -1; }
-    } else { gpu->cancel(gpu->display); }
-    if (ready <= 0) { return ready < 0 && saved != EINTR ? -1 : 0; }
-    if (gpu->dispatch(gpu->display, gpu->queue) < 0 || w->error[0] || !btrcWaylandGPUFlush(gpu)) { return -1; }
-    if (fds[1].revents & POLLIN) {
-        uint64_t count;
-        ssize_t n;
-        do { n = read(w->wake, &count, sizeof(count)); } while (n < 0 && errno == EINTR);
-        return n == sizeof(count) ? 2 : -1;
-    }
-    return 1;
 }

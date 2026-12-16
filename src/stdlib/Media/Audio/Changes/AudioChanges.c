@@ -1,5 +1,4 @@
-/* The report count and the wait on it. The platform files register the
- * listeners that call btrcAudioChangesReport. */
+/* Platform waits and the report counter used by AudioChangesPolicy. */
 #if !defined(_WIN32) && !defined(__APPLE__) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
 #endif
@@ -8,37 +7,18 @@
 
 static atomic_ullong reports;
 
+static inline unsigned long long audioChangesCount(void) { return atomic_load(&reports); }
+
 #if defined(__EMSCRIPTEN__)
-
-/* One thread: a wait would only stall the page, so it checks and returns. */
-static int watchers, started;
-
-int btrcAudioChangesWatch(unsigned long long *seen) {
-    if (seen) *seen = atomic_load(&reports);
-    if (watchers++ == 0) started = btrcPlatformAudioChangesStart();
-    return started;
-}
-
-void btrcAudioChangesUnwatch(void) {
-    if (watchers > 0 && --watchers == 0 && started) {
-        btrcPlatformAudioChangesStop();
-        started = 0;
-    }
-}
-
-void btrcAudioChangesReport(void) { atomic_fetch_add(&reports, 1); }
-
-int btrcAudioChangesAwait(unsigned long long *seen, int timeoutMillis) {
-    (void)timeoutMillis;
-    if (!seen) return 0;
-    unsigned long long now = atomic_load(&reports);
-    if (now == *seen) return 0;
-    *seen = now;
-    return 1;
-}
-
+/* A single-threaded page can poll but must never wait. */
+static inline void watchEnter(void) {}
+static inline void watchLeave(void) {}
+static inline void enter(void) {}
+static inline void leave(void) {}
+static inline void wake(void) {}
+static inline void sleepOn(long long milliseconds) { (void)milliseconds; }
+static inline long long nowMillis(void) { return -1; }
 #else
-
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -76,19 +56,14 @@ static void enter(void) {
     pthread_mutex_lock(&lock);
 }
 static void leave(void) { pthread_mutex_unlock(&lock); }
-static void wake(void) {
-    pthread_once(&once, prepare);
-    pthread_mutex_lock(&lock);
-    pthread_cond_broadcast(&moved);
-    pthread_mutex_unlock(&lock);
-}
+static void wake(void) { pthread_cond_broadcast(&moved); }
 static void sleepOn(long long remainingMillis) {
     struct timespec span = {(time_t)(remainingMillis / 1000), (long)(remainingMillis % 1000) * 1000000L};
 #if defined(__APPLE__)
     pthread_cond_timedwait_relative_np(&moved, &lock, &span);
 #else
     struct timespec until;
-    clock_gettime(CLOCK_MONOTONIC, &until);
+    if (clock_gettime(CLOCK_MONOTONIC, &until) != 0) return;
     until.tv_sec += span.tv_sec;
     until.tv_nsec += span.tv_nsec;
     if (until.tv_nsec >= 1000000000L) {
@@ -100,67 +75,36 @@ static void sleepOn(long long remainingMillis) {
 }
 static long long nowMillis(void) {
     struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return -1;
     return (long long)now.tv_sec * 1000LL + now.tv_nsec / 1000000L;
 }
 #endif
+#endif
 
-/* Watching has its own lock: a listener may report while the platform
- * registers or removes it, and a report takes only the wait's lock. */
-static int watchers, started;
+#include "AudioChangesPolicy.generated.h"
+
+static AudioChangeSubscription feed;
 
 int btrcAudioChangesWatch(unsigned long long *seen) {
     watchEnter();
-    if (seen) *seen = atomic_load(&reports);
-    if (watchers++ == 0) started = btrcPlatformAudioChangesStart();
-    int result = started;
+    int result = audioChangeWatch(&feed, seen);
     watchLeave();
     return result;
 }
 
 void btrcAudioChangesUnwatch(void) {
     watchEnter();
-    if (watchers > 0 && --watchers == 0 && started) {
-        btrcPlatformAudioChangesStop();
-        started = 0;
-    }
+    audioChangeUnwatch(&feed);
     watchLeave();
 }
 
-#if defined(_WIN32)
 void btrcAudioChangesReport(void) {
     atomic_fetch_add(&reports, 1);
     enter();
     wake();
     leave();
 }
-#else
-void btrcAudioChangesReport(void) {
-    atomic_fetch_add(&reports, 1);
-    wake();
-}
-#endif
 
 int btrcAudioChangesAwait(unsigned long long *seen, int timeoutMillis) {
-    if (!seen) return 0;
-    unsigned long long now = atomic_load(&reports);
-    if (now != *seen || timeoutMillis <= 0) {
-        if (now == *seen) return 0;
-        *seen = now;
-        return 1;
-    }
-    long long deadline = nowMillis() + timeoutMillis;
-    enter();
-    for (;;) {
-        now = atomic_load(&reports);
-        long long remaining = deadline - nowMillis();
-        if (now != *seen || remaining <= 0) break;
-        sleepOn(remaining);
-    }
-    leave();
-    if (now == *seen) return 0;
-    *seen = now;
-    return 1;
+    return audioChangeAwait(seen, timeoutMillis);
 }
-
-#endif

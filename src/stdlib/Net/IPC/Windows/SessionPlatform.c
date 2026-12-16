@@ -13,6 +13,7 @@
 #include "../SessionPlatform.h"
 
 #include <stdatomic.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,15 +25,6 @@ struct BtrcIpcLock {
 	HANDLE gate;
 };
 
-struct BtrcIpcListener {
-	SOCKET socket;
-	wchar_t *path;
-};
-
-struct BtrcIpcWaitSet {
-	int wake[2];
-};
-
 static void startWinsock(void) {
 	static _Atomic int started;
 	if (atomic_load(&started)) { return; }
@@ -40,11 +32,10 @@ static void startWinsock(void) {
 	if (WSAStartup(MAKEWORD(2, 2), &data) == 0) { atomic_store(&started, 1); }
 }
 
-static int pathFits(const char *path) {
-	SOCKADDR_UN sample;
-	size_t length = path == NULL ? 0 : strlen(path);
-	return length >= 2 && length < sizeof sample.sun_path;
-}
+static size_t pathCapacity(void) { return sizeof(((SOCKADDR_UN *)0)->sun_path); }
+static size_t pathUnit(void) { return sizeof(wchar_t); }
+static bool privateDirectoryRequired(void) { return false; }
+static int memoryError(void) { return ERROR_NOT_ENOUGH_MEMORY; }
 
 static void fillAddress(const char *path, SOCKADDR_UN *address) {
 	memset(address, 0, sizeof *address);
@@ -52,29 +43,40 @@ static void fillAddress(const char *path, SOCKADDR_UN *address) {
 	memcpy(address->sun_path, path, strlen(path) + 1);
 }
 
-static wchar_t *widen(const char *text) {
-	int count = MultiByteToWideChar(CP_UTF8, 0, text, -1, NULL, 0);
-	if (count <= 0) { return NULL; }
-	wchar_t *wide = (wchar_t *)calloc((size_t)count, sizeof(wchar_t));
-	if (wide != NULL) { MultiByteToWideChar(CP_UTF8, 0, text, -1, wide, count); }
-	return wide;
+static void configure(SOCKET peer) {
+	u_long on = 1;
+	ioctlsocket(peer, FIONBIO, &on);
+	SetHandleInformation((HANDLE)peer, HANDLE_FLAG_INHERIT, 0);
 }
 
 static SOCKET newSocket(void) {
 	startWinsock();
 	SOCKET socketHandle = socket(AF_UNIX, SOCK_STREAM, 0);
-	if (socketHandle == INVALID_SOCKET) { return INVALID_SOCKET; }
-	u_long on = 1;
-	ioctlsocket(socketHandle, FIONBIO, &on);
-	SetHandleInformation((HANDLE)socketHandle, HANDLE_FLAG_INHERIT, 0);
+	if (socketHandle != INVALID_SOCKET) { configure(socketHandle); }
 	return socketHandle;
 }
 
 /* ---- endpoints ---- */
 
-static int answers(const char *path) {
+static int checkPath(const char *path, size_t parentLength, int listening, int *systemError) {
+	(void)parentLength;
+	(void)path;
+	(void)listening;
+	(void)systemError;
+	/* Winsock checks access on connect. The peer SID is checked on both ends. */
+	return BTRC_IPC_ENDPOINT_OK;
+}
+
+static int nativePath(BtrcIpcListener *listener, const char *path, size_t size, int *systemError);
+static int listenerInspect(BtrcIpcListener *listener, int *systemError);
+static int listenerRemove(BtrcIpcListener *listener, int *systemError);
+
+static int listenerProbe(const char *path, int *systemError) {
 	SOCKET probe = newSocket();
-	if (probe == INVALID_SOCKET) { return 0; }
+	if (probe == INVALID_SOCKET) {
+		*systemError = WSAGetLastError();
+		return -1;
+	}
 	SOCKADDR_UN address;
 	fillAddress(path, &address);
 	int connected = connect(probe, (struct sockaddr *)&address, (int)sizeof address) == 0;
@@ -86,191 +88,76 @@ static int answers(const char *path) {
 	return connected;
 }
 
-BtrcIpcListener *btrcIpcListen(const char *path, int backlog, int *errorKind, int *systemError) {
-	*errorKind = BTRC_IPC_ENDPOINT_OK;
-	*systemError = 0;
-	if (!pathFits(path)) {
-		*errorKind = BTRC_IPC_ENDPOINT_INVALID;
-		return NULL;
-	}
-	wchar_t *wide = widen(path);
-	if (wide == NULL) {
-		*errorKind = BTRC_IPC_ENDPOINT_SYSTEM;
-		*systemError = ERROR_NOT_ENOUGH_MEMORY;
-		return NULL;
-	}
-	DWORD attributes = GetFileAttributesW(wide);
-	if (attributes != INVALID_FILE_ATTRIBUTES) {
-		/* A socket file stays behind a server that is gone. */
-		if ((attributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0 || (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
-			*errorKind = BTRC_IPC_ENDPOINT_CONFLICT;
-			free(wide);
-			return NULL;
-		}
-		if (answers(path)) {
-			*errorKind = BTRC_IPC_ENDPOINT_RUNNING;
-			free(wide);
-			return NULL;
-		}
-		if (!DeleteFileW(wide)) {
-			*errorKind = BTRC_IPC_ENDPOINT_CONFLICT;
-			*systemError = (int)GetLastError();
-			free(wide);
-			return NULL;
-		}
-	}
-	SOCKET socketHandle = newSocket();
+static int listenerBind(BtrcIpcListener *listener, int64_t socketId, const char *path, int backlog, int *systemError) {
 	SOCKADDR_UN address;
 	fillAddress(path, &address);
-	if (socketHandle == INVALID_SOCKET || bind(socketHandle, (struct sockaddr *)&address, (int)sizeof address) != 0 || listen(socketHandle, backlog) != 0) {
-		*errorKind = BTRC_IPC_ENDPOINT_SYSTEM;
-		*systemError = WSAGetLastError();
-		if (socketHandle != INVALID_SOCKET) { closesocket(socketHandle); }
-		free(wide);
-		return NULL;
-	}
-	BtrcIpcListener *listener = (BtrcIpcListener *)calloc(1, sizeof *listener);
-	if (listener == NULL) {
-		closesocket(socketHandle);
-		DeleteFileW(wide);
-		free(wide);
-		*errorKind = BTRC_IPC_ENDPOINT_SYSTEM;
-		*systemError = ERROR_NOT_ENOUGH_MEMORY;
-		return NULL;
-	}
-	listener->socket = socketHandle;
-	listener->path = wide;
-	return listener;
-}
-
-void btrcIpcListenerClose(BtrcIpcListener *listener) {
-	if (listener == NULL) { return; }
-	closesocket(listener->socket);
-	DeleteFileW(listener->path);
-	free(listener->path);
-	free(listener);
-}
-
-int btrcIpcListenerDescriptor(const BtrcIpcListener *listener) { return (int)listener->socket; }
-
-int btrcIpcListenerAccept(BtrcIpcListener *listener, int *errorKind, int *systemError) {
-	*errorKind = BTRC_IPC_ENDPOINT_OK;
-	*systemError = 0;
-	SOCKET peer = accept(listener->socket, NULL, NULL);
-	if (peer == INVALID_SOCKET) {
-		int code = WSAGetLastError();
-		if (code != WSAEWOULDBLOCK && code != WSAEINTR) {
-			*errorKind = BTRC_IPC_ENDPOINT_SYSTEM;
-			*systemError = code;
-		}
-		return -1;
-	}
-	u_long on = 1;
-	ioctlsocket(peer, FIONBIO, &on);
-	SetHandleInformation((HANDLE)peer, HANDLE_FLAG_INHERIT, 0);
-	int foreign = 0;
-	HANDLE process = btrcIpcPeerProcess(peer, PROCESS_DUP_HANDLE, &foreign);
-	if (process == NULL) {
-		*errorKind = foreign ? BTRC_IPC_ENDPOINT_FOREIGN_PEER : BTRC_IPC_ENDPOINT_SYSTEM;
-		*systemError = foreign ? 0 : (int)GetLastError();
-		closesocket(peer);
-		return -1;
-	}
-	CloseHandle(process);
-	return (int)peer;
-}
-
-int btrcIpcConnect(const char *path, int timeoutMilliseconds, int *errorKind, int *systemError) {
-	*errorKind = BTRC_IPC_ENDPOINT_OK;
-	*systemError = 0;
-	if (!pathFits(path)) {
-		*errorKind = BTRC_IPC_ENDPOINT_INVALID;
-		return -1;
-	}
-	SOCKET socketHandle = newSocket();
-	if (socketHandle == INVALID_SOCKET) {
-		*errorKind = BTRC_IPC_ENDPOINT_SYSTEM;
+	if (bind((SOCKET)socketId, (struct sockaddr *)&address, (int)sizeof address) != 0) {
 		*systemError = WSAGetLastError();
 		return -1;
 	}
-	SOCKADDR_UN address;
-	fillAddress(path, &address);
-	if (connect(socketHandle, (struct sockaddr *)&address, (int)sizeof address) != 0) {
-		int code = WSAGetLastError();
-		int ready = 0;
-		if (code == WSAEWOULDBLOCK) {
-			ready = btrcIpcPlatformWait((int)socketHandle, 1, timeoutMilliseconds, systemError);
-			int failure = 0;
-			int length = (int)sizeof failure;
-			if (ready == 1 && (getsockopt(socketHandle, SOL_SOCKET, SO_ERROR, (char *)&failure, &length) != 0 || failure != 0)) {
-				code = failure;
-				ready = -1;
-			}
-		}
-		if (ready != 1) {
-			*systemError = code;
-			*errorKind = ready == 0 ? BTRC_IPC_ENDPOINT_TIMED_OUT : (code == WSAECONNREFUSED || code == WSAENETDOWN || code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND || code == WSAEWOULDBLOCK ? BTRC_IPC_ENDPOINT_ABSENT : BTRC_IPC_ENDPOINT_SYSTEM);
-			closesocket(socketHandle);
-			return -1;
-		}
-	}
-	int foreign = 0;
-	HANDLE process = btrcIpcPeerProcess(socketHandle, PROCESS_DUP_HANDLE, &foreign);
-	if (process == NULL) {
-		*errorKind = foreign ? BTRC_IPC_ENDPOINT_FOREIGN_PEER : BTRC_IPC_ENDPOINT_SYSTEM;
-		*systemError = foreign ? 0 : (int)GetLastError();
-		closesocket(socketHandle);
-		return -1;
-	}
-	CloseHandle(process);
-	return (int)socketHandle;
-}
-
-/* Windows has no socketpair: a listener at a fresh temporary path, one
- * connection to it, and the path removed at once. */
-int btrcIpcSessionPairDescriptors(int *first, int *second, int *systemError) {
-	static _Atomic unsigned int counter;
-	char directory[MAX_PATH];
-	DWORD length = GetTempPathA((DWORD)sizeof directory, directory);
-	if (length == 0 || length > 60) {
-		*systemError = (int)GetLastError();
-		return -1;
-	}
-	char path[108];
-	snprintf(path, sizeof path, "%sbtrc-%lu-%u-%lu.sock", directory, (unsigned long)GetCurrentProcessId(), atomic_fetch_add(&counter, 1u), (unsigned long)GetTickCount());
-	SOCKET listener = newSocket();
-	SOCKADDR_UN address;
-	fillAddress(path, &address);
-	if (listener == INVALID_SOCKET || bind(listener, (struct sockaddr *)&address, (int)sizeof address) != 0 || listen(listener, 1) != 0) {
+	if (listen((SOCKET)socketId, backlog) != 0) {
 		*systemError = WSAGetLastError();
-		if (listener != INVALID_SOCKET) { closesocket(listener); }
-		DeleteFileA(path);
+		if (listener == NULL) { DeleteFileA(path); }
 		return -1;
 	}
-	SOCKET client = newSocket();
-	int started = client != INVALID_SOCKET && (connect(client, (struct sockaddr *)&address, (int)sizeof address) == 0 || WSAGetLastError() == WSAEWOULDBLOCK);
-	SOCKET server = INVALID_SOCKET;
-	if (started) {
-		WSAPOLLFD entry = {listener, POLLRDNORM, 0};
-		if (WSAPoll(&entry, 1, 5000) == 1) { server = accept(listener, NULL, NULL); }
-	}
-	closesocket(listener);
-	DeleteFileA(path);
-	if (server == INVALID_SOCKET) {
-		*systemError = WSAGetLastError();
-		if (client != INVALID_SOCKET) { closesocket(client); }
-		return -1;
-	}
-	u_long on = 1;
-	ioctlsocket(server, FIONBIO, &on);
-	SetHandleInformation((HANDLE)server, HANDLE_FLAG_INHERIT, 0);
-	*first = (int)client;
-	*second = (int)server;
 	return 0;
 }
 
-void btrcIpcDescriptorClose(int descriptor) {
-	if (descriptor >= 0) { closesocket((SOCKET)descriptor); }
+static int64_t acceptSocket(int64_t listener, int *systemError) {
+	SOCKET peer = accept((SOCKET)listener, NULL, NULL);
+	if (peer == INVALID_SOCKET) {
+		int code = WSAGetLastError();
+		if (code != WSAEWOULDBLOCK && code != WSAEINTR) { *systemError = code; }
+		return -1;
+	}
+	configure(peer);
+	return (int64_t)peer;
+}
+
+static int64_t openSocket(int *systemError) {
+	SOCKET peer = newSocket();
+	if (peer == INVALID_SOCKET) {
+		*systemError = WSAGetLastError();
+		return -1;
+	}
+	return (int64_t)peer;
+}
+
+static void closeSocket(int64_t socketId) { closesocket((SOCKET)socketId); }
+
+static int startConnection(int64_t socketId, const char *path, int *systemError) {
+	SOCKADDR_UN address;
+	fillAddress(path, &address);
+	if (connect((SOCKET)socketId, (struct sockaddr *)&address, (int)sizeof address) == 0) { return 1; }
+	*systemError = WSAGetLastError();
+	return *systemError == WSAEWOULDBLOCK ? 0 : -2;
+}
+
+static int finishConnection(int64_t socketId, int *systemError) {
+	int failure = 0;
+	int length = (int)sizeof failure;
+	if (getsockopt((SOCKET)socketId, SOL_SOCKET, SO_ERROR, (char *)&failure, &length) != 0 || failure != 0) {
+		*systemError = failure;
+		return -1;
+	}
+	*systemError = 0;
+	return 0;
+}
+
+static int endpointAbsent(int code) {
+	return code == WSAECONNREFUSED || code == WSAENETDOWN || code == ERROR_FILE_NOT_FOUND ||
+		code == ERROR_PATH_NOT_FOUND || code == WSAEWOULDBLOCK;
+}
+
+static int checkPeer(int64_t socketId, int *systemError) {
+	int foreign = 0;
+	HANDLE process = btrcIpcPeerProcess((SOCKET)socketId, PROCESS_DUP_HANDLE, &foreign);
+	if (process == NULL) {
+		*systemError = foreign ? 0 : (int)GetLastError();
+		return foreign ? BTRC_IPC_ENDPOINT_FOREIGN_PEER : BTRC_IPC_ENDPOINT_SYSTEM;
+	}
+	CloseHandle(process);
+	return BTRC_IPC_ENDPOINT_OK;
 }
 
 /* ---- the connected socket ---- */
@@ -295,28 +182,30 @@ void btrcIpcPlatformPeerClose(void *peer) {
 	if (peer != NULL) { CloseHandle((HANDLE)peer); }
 }
 
-int btrcIpcPlatformShareHandles(void *peer, const long long *handles, int count, uint64_t *wire, int *systemError) {
-	if (peer == NULL) {
-		*systemError = ERROR_ACCESS_DENIED;
+static int shareDenied(void) { return ERROR_ACCESS_DENIED; }
+
+static int shareHandle(void *peer, long long handle, uint64_t *wire, int *systemError) {
+	HANDLE remote = NULL;
+	if (!DuplicateHandle(GetCurrentProcess(), (HANDLE)(intptr_t)handle, (HANDLE)peer, &remote, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
+		*systemError = (int)GetLastError();
 		return -1;
 	}
-	for (int i = 0; i < count; i++) {
-		HANDLE remote = NULL;
-		if (!DuplicateHandle(GetCurrentProcess(), (HANDLE)(intptr_t)handles[i], (HANDLE)peer, &remote, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
-			*systemError = (int)GetLastError();
-			btrcIpcPlatformUnshareHandles(peer, wire, i);
-			return -1;
-		}
-		wire[i] = (uint64_t)(uintptr_t)remote;
-	}
+	*wire = (uint64_t)(uintptr_t)remote;
 	return 0;
 }
 
-void btrcIpcPlatformUnshareHandles(void *peer, const uint64_t *wire, int count) {
-	for (int i = 0; i < count; i++) { DuplicateHandle((HANDLE)peer, (HANDLE)(uintptr_t)wire[i], NULL, NULL, 0, FALSE, DUPLICATE_CLOSE_SOURCE); }
+static void unshareHandle(void *peer, uint64_t remote) {
+	DuplicateHandle((HANDLE)peer, (HANDLE)(uintptr_t)remote, NULL, NULL, 0, FALSE, DUPLICATE_CLOSE_SOURCE);
 }
 
-int btrcIpcPlatformSend(int descriptor, const char *first, int firstLength, const char *second, int secondLength, const long long *handles, int handleCount, int *systemError) {
+static int transferError(void) { return WSAGetLastError(); }
+static bool transferInterrupted(int error) { (void)error; return false; }
+static bool transferBlocked(int error) { return error == WSAEWOULDBLOCK || error == WSAEINTR; }
+static bool transferEnded(int error) {
+	return error == WSAECONNRESET || error == WSAESHUTDOWN || error == WSAECONNABORTED;
+}
+
+static int socketSend(int descriptor, const char *first, int firstLength, const char *second, int secondLength, const long long *handles, int handleCount) {
 	(void)handles;
 	(void)handleCount;
 	WSABUF pieces[2];
@@ -326,48 +215,17 @@ int btrcIpcPlatformSend(int descriptor, const char *first, int firstLength, cons
 	pieces[1].len = (ULONG)secondLength;
 	DWORD sent = 0;
 	if (WSASend((SOCKET)descriptor, pieces, secondLength > 0 ? 2u : 1u, &sent, 0, NULL, NULL) == 0) { return (int)sent; }
-	int code = WSAGetLastError();
-	if (code == WSAEWOULDBLOCK || code == WSAEINTR) { return -2; }
-	*systemError = code;
 	return -1;
 }
 
-int btrcIpcPlatformReceive(int descriptor, char *buffer, int capacity, long long *handles, int handleRoom, int *handleCount, int *systemError) {
+static int socketReceive(int descriptor, char *buffer, int capacity, long long *handles, int handleRoom, int *handleCount) {
 	(void)handles;
 	(void)handleRoom;
-	*handleCount = 0;
-	int count = recv((SOCKET)descriptor, buffer, capacity, 0);
-	if (count >= 0) { return count; }
-	int code = WSAGetLastError();
-	if (code == WSAEWOULDBLOCK || code == WSAEINTR) { return -2; }
-	if (code == WSAECONNRESET || code == WSAESHUTDOWN || code == WSAECONNABORTED) { return 0; }
-	*systemError = code;
-	return -1;
-}
-
-int btrcIpcPlatformWait(int descriptor, int writing, int timeoutMilliseconds, int *systemError) {
-	WSAPOLLFD entry;
-	entry.fd = (SOCKET)descriptor;
-	entry.events = writing ? POLLWRNORM : POLLRDNORM;
-	entry.revents = 0;
-	int ready = WSAPoll(&entry, 1, timeoutMilliseconds < 0 ? -1 : timeoutMilliseconds);
-	if (ready > 0) {
-		if ((entry.revents & POLLNVAL) != 0) {
-			*systemError = WSAENOTSOCK;
-			return -1;
-		}
-		return 1;
-	}
-	if (ready == 0) { return 0; }
-	*systemError = WSAGetLastError();
-	return -1;
+	(void)handleCount;
+	return recv((SOCKET)descriptor, buffer, capacity, 0);
 }
 
 void btrcIpcPlatformShutdown(int descriptor) { shutdown((SOCKET)descriptor, SD_BOTH); }
-
-void btrcIpcPlatformClose(int descriptor) {
-	if (descriptor >= 0) { closesocket((SOCKET)descriptor); }
-}
 
 void btrcIpcPlatformHandleClose(long long handle) {
 	if (handle != -1 && handle != 0) { CloseHandle((HANDLE)(intptr_t)handle); }
@@ -379,22 +237,14 @@ long long btrcIpcPlatformHandleDuplicate(long long handle) {
 	return (long long)(intptr_t)copy;
 }
 
-BtrcIpcLock *btrcIpcPlatformLockOpen(void) {
-	BtrcIpcLock *lock = (BtrcIpcLock *)malloc(sizeof *lock);
-	if (lock == NULL) { return NULL; }
+static size_t lockBytes(void) { return sizeof(BtrcIpcLock); }
+
+static int lockInit(BtrcIpcLock *lock) {
 	lock->gate = CreateSemaphoreW(NULL, 1, 1, NULL);
-	if (lock->gate == NULL) {
-		free(lock);
-		return NULL;
-	}
-	return lock;
+	return lock->gate == NULL ? -1 : 0;
 }
 
-void btrcIpcPlatformLockClose(BtrcIpcLock *lock) {
-	if (lock == NULL) { return; }
-	CloseHandle(lock->gate);
-	free(lock);
-}
+static void lockDestroy(BtrcIpcLock *lock) { CloseHandle(lock->gate); }
 
 int btrcIpcPlatformLock(BtrcIpcLock *lock, int timeoutMilliseconds) {
 	DWORD timeout = timeoutMilliseconds < 0 ? INFINITE : (DWORD)timeoutMilliseconds;
@@ -405,58 +255,95 @@ void btrcIpcPlatformUnlock(BtrcIpcLock *lock) { ReleaseSemaphore(lock->gate, 1, 
 
 uint64_t btrcIpcPlatformNowMilliseconds(void) { return (uint64_t)GetTickCount64(); }
 
-/* ---- waiting on several ---- */
+/* ---- wake sockets and WSAPoll ABI ---- */
 
-BtrcIpcWaitSet *btrcIpcWaitSetOpen(void) {
-	BtrcIpcWaitSet *set = (BtrcIpcWaitSet *)malloc(sizeof *set);
+static int openWake(int *reader, int *writer) {
 	int error = 0;
-	if (set != NULL && btrcIpcSessionPairDescriptors(&set->wake[0], &set->wake[1], &error) != 0) {
-		free(set);
-		return NULL;
-	}
-	return set;
+	return btrcIpcSessionPairDescriptors(writer, reader, &error);
 }
 
-void btrcIpcWaitSetClose(BtrcIpcWaitSet *set) {
-	if (set == NULL) { return; }
-	closesocket((SOCKET)set->wake[0]);
-	closesocket((SOCKET)set->wake[1]);
-	free(set);
+static void signalWake(int writer) {
+	char one = 1;
+	send((SOCKET)writer, &one, 1, 0);
 }
 
-int btrcIpcWaitSetWait(BtrcIpcWaitSet *set, const int *descriptors, int count, int timeoutMilliseconds) {
-	return btrcIpcWaitSetReady(set, descriptors, count, 0, timeoutMilliseconds);
+static int readWake(int reader, char *buffer, int length) { return recv((SOCKET)reader, buffer, length, 0); }
+
+static void pollEntry(void *entries, int index, int64_t descriptor, bool reading, bool writing) {
+	WSAPOLLFD *entry = (WSAPOLLFD *)entries + index;
+	entry->fd = (SOCKET)descriptor;
+	entry->events = (short)((reading ? POLLRDNORM : 0) | (writing ? POLLWRNORM : 0));
+	entry->revents = 0;
 }
 
-int btrcIpcWaitSetReady(BtrcIpcWaitSet *set, const int *descriptors, int count, unsigned long long writable, int timeoutMilliseconds) {
-	if (count < 0 || count > 63) { return -3; }
-	WSAPOLLFD entries[64];
-	for (int i = 0; i < count; i++) {
-		entries[i].fd = (SOCKET)descriptors[i];
-		entries[i].events = POLLRDNORM;
-		if (writable & (1ULL << i)) { entries[i].events |= POLLWRNORM; }
-		entries[i].revents = 0;
-	}
-	entries[count].fd = (SOCKET)set->wake[1];
-	entries[count].events = POLLRDNORM;
-	entries[count].revents = 0;
-	int ready = WSAPoll(entries, (ULONG)count + 1u, timeoutMilliseconds < 0 ? -1 : timeoutMilliseconds);
-	if (ready < 0) { return -3; }
-	if (ready == 0) { return -1; }
-	if (entries[count].revents != 0) {
-		char drained[64];
-		while (recv((SOCKET)set->wake[1], drained, (int)sizeof drained, 0) > 0) {}
-		return -2;
-	}
-	for (int i = 0; i < count; i++) {
-		if (entries[i].revents & (POLLERR | POLLHUP | POLLNVAL)) { return i; }
-		if (entries[i].revents & POLLWRNORM) { return 64 + i; }
-		if (entries[i].revents != 0) { return i; }
-	}
+static int pollRun(void *entries, int count, int timeoutMilliseconds, int *systemError) {
+	int ready = WSAPoll(entries, (ULONG)count, timeoutMilliseconds);
+	if (ready >= 0) { return ready; }
+	*systemError = WSAGetLastError();
 	return -1;
 }
 
-void btrcIpcWaitSetWake(BtrcIpcWaitSet *set) {
-	char one = 1;
-	send((SOCKET)set->wake[0], &one, 1, 0);
+static int pollInvalid(void *entry, int *systemError) {
+	if ((((WSAPOLLFD *)entry)->revents & POLLNVAL) == 0) { return 0; }
+	*systemError = WSAENOTSOCK;
+	return 1;
+}
+
+static int pollEvents(void *entries, int index) { return ((WSAPOLLFD *)entries)[index].revents; }
+static int pollErrors(void) { return POLLERR | POLLHUP | POLLNVAL; }
+static int pollWritable(void) { return POLLWRNORM; }
+
+#include "../SessionPlatformPolicy.generated.h"
+
+static int nativePath(BtrcIpcListener *listener, const char *path, size_t size, int *systemError) {
+	if (MultiByteToWideChar(CP_UTF8, 0, path, -1, listener->path, (int)size) > 0) { return 0; }
+	*systemError = (int)GetLastError();
+	return -1;
+}
+
+static int listenerInspect(BtrcIpcListener *listener, int *systemError) {
+	(void)systemError;
+	DWORD attributes = GetFileAttributesW(listener->path);
+	if (attributes == INVALID_FILE_ATTRIBUTES) { return 0; }
+	return (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 && (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0 ? 1 : -1;
+}
+
+static int listenerRemove(BtrcIpcListener *listener, int *systemError) {
+	if (DeleteFileW(listener->path)) { return 0; }
+	*systemError = (int)GetLastError();
+	return -1;
+}
+
+/* Windows has no socketpair: a listener at a fresh temporary path, one
+ * connection to it, and the path removed at once. */
+int btrcIpcSessionPairDescriptors(int *first, int *second, int *systemError) {
+	static _Atomic unsigned int counter;
+	char directory[MAX_PATH];
+	DWORD length = GetTempPathA((DWORD)sizeof directory, directory);
+	if (length == 0 || length > 60) {
+		*systemError = (int)GetLastError();
+		return -1;
+	}
+	char path[sizeof(((SOCKADDR_UN *)0)->sun_path)];
+	int size = snprintf(path, sizeof path, "%sbtrc-%lu-%u-%lu.sock", directory, (unsigned long)GetCurrentProcessId(),
+						atomic_fetch_add(&counter, 1u), (unsigned long)GetTickCount());
+	if (size < 0 || (size_t)size >= sizeof path) {
+		*systemError = ERROR_FILENAME_EXCED_RANGE;
+		return -1;
+	}
+	WSAPOLLFD entry;
+	int bound = 0;
+	int result = temporaryPair(&entry, path, first, second, &bound, systemError);
+	if (bound) { DeleteFileA(path); }
+	return result;
+}
+
+int btrcIpcPlatformWait(int descriptor, int writing, int timeoutMilliseconds, int *systemError) {
+	WSAPOLLFD entry;
+	return waitOnSocket(&entry, descriptor, writing, timeoutMilliseconds, systemError);
+}
+
+int btrcIpcWaitSetReady(BtrcIpcWaitSet *set, const int *descriptors, int count, unsigned long long writable, int timeoutMilliseconds) {
+	WSAPOLLFD entries[WAIT_SLOTS];
+	return waitOnSet(entries, set, descriptors, count, writable, timeoutMilliseconds);
 }

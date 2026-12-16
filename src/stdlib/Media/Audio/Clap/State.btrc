@@ -4,15 +4,17 @@
 
 import Library.Core.Bytes;
 import Library.Media.Audio.ClapAbi;
+import Library.Media.Realtime.OwnedBuffer;
 
 const uint CLAP_STATE_TAG = 0x54534c43u;
 const int CLAP_STATE_BYTES = 16777216;
 
+// The command thread owns both buffers. The plug-in only sees a
+// bounded stream for the duration of save or load.
 struct ClapStateCursor {
-	char* data;
-	int length;
-	int capacity;
-	int offset;
+	unsigned char* data;
+	size_t length;
+	size_t offset;
 	bool failed;
 };
 
@@ -20,23 +22,18 @@ struct ClapStateCursor {
 int64_t clapStateWrite(const struct ClapOStream* stream, const void* buffer, uint64_t size) {
 	if (stream == null || stream->ctx == null) { return -1LL; }
 	var sink = (struct ClapStateCursor*)stream->ctx;
-	if (sink->failed || size > (uint64_t)(CLAP_STATE_BYTES - sink->length) || (size != 0u && buffer == null)) {
+	if (sink->failed || size > (uint64_t)(sink->length - sink->offset) || (size != 0u && buffer == null)) {
 		sink->failed = true;
 		return -1LL;
 	}
 	if (size == 0u) { return 0LL; }
-	int end = sink->length + (int)size;
-	if (end > sink->capacity) {
-		int capacity = sink->capacity == 0 ? 1024 : sink->capacity;
-		while (capacity < end) { capacity *= 2; }
-		char* grown = (char*)realloc(sink->data, (size_t)capacity);
-		if (grown == null) { sink->failed = true; return -1LL; }
-		sink->data = grown;
-		sink->capacity = capacity;
-	}
-	memcpy(sink->data + sink->length, buffer, (size_t)size);
-	sink->length = end;
-	return (int64_t)size;
+	size_t count = (size_t)size;
+	Span<unsigned char> payload = Span(sink->data, sink->length);
+	Span<const unsigned char> source = Span((const unsigned char*)buffer, count);
+	var part = payload.sliceOrEmpty(sink->offset, count);
+	if (part.length != count || !part.copyFrom(source)) { sink->failed = true; return -1LL; }
+	sink->offset += count;
+	return (int64_t)count;
 }
 
 @noThrow
@@ -44,37 +41,43 @@ int64_t clapStateRead(const struct ClapIStream* stream, void* buffer, uint64_t s
 	if (stream == null || stream->ctx == null) { return -1LL; }
 	var source = (struct ClapStateCursor*)stream->ctx;
 	if (source->failed || (size != 0u && buffer == null)) { source->failed = true; return -1LL; }
-	int count = source->length - source->offset;
-	if (size < (uint64_t)count) { count = (int)size; }
+	size_t count = source->length - source->offset;
+	if (size < (uint64_t)count) { count = (size_t)size; }
 	if (count == 0) { return 0LL; }
-	memcpy(buffer, source->data + source->offset, (size_t)count);
+	Span<const unsigned char> payload = Span((const unsigned char*)source->data, source->length);
+	Span<unsigned char> target = Span((unsigned char*)buffer, count);
+	var part = payload.sliceOrEmpty(source->offset, count);
+	if (part.length != count || !target.copyFrom(part)) { source->failed = true; return -1LL; }
 	source->offset += count;
 	return (int64_t)count;
 }
 
 class ClapStateStreams {
 	class Bytes? save(const struct ClapPlugin* plugin, const struct ClapPluginState* extension) {
+		// Reserve room for the tag. The temporary budget lasts one save,
+		// and the returned state keeps only the bytes the plug-in wrote.
+		var payload = new OwnedBuffer<unsigned char>((size_t)(CLAP_STATE_BYTES - 4));
+		if (!payload.opened()) { return null; }
 		struct ClapStateCursor sink = {};
+		sink.data = payload.borrow();
+		sink.length = payload.length;
 		struct ClapOStream output = {&sink, clapStateWrite};
 		try {
-			// Reserve four bytes in the protocol budget even when an
-			// extension writes nothing. Store the tag explicitly in LE.
-			sink.length = 4;
 			if (!extension->save(plugin, &output) || sink.failed) { return null; }
 			var result = Bytes();
-			result.reserve(sink.length);
+			result.reserve(4 + (int)sink.offset);
 			result.appendU32LE(CLAP_STATE_TAG);
-			if (sink.length > 4) { result.appendRaw(sink.data + 4, sink.length - 4); }
+			result.appendSpan(payload.asConstSpan().slice((size_t)0, sink.offset));
 			return result;
-		} finally { free(sink.data); }
+		} finally { payload.close(); }
 	}
 
 	class bool load(const struct ClapPlugin* plugin, const struct ClapPluginState* extension, Bytes data) {
 		if (data.length < 4 || data.length > CLAP_STATE_BYTES || data.readU32LE(0) != CLAP_STATE_TAG) { return false; }
 		struct ClapStateCursor source = {};
-		source.data = data.rawPointer();
-		source.length = data.length;
-		source.offset = 4;
+		source.data = (unsigned char*)data.rawPointer();
+		source.length = (size_t)data.length;
+		source.offset = (size_t)4;
 		struct ClapIStream input = {&source, clapStateRead};
 		return extension->load(plugin, &input) && !source.failed;
 	}

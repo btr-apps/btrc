@@ -1,0 +1,869 @@
+//! GTK composite view state. Native code owns widgets and signal handlers.
+//! Table cells live only as long as a row is bound. Outline state may outlive it.
+
+@noThrow void* g_realloc_n(void* memory, size_t count, size_t bytes);
+@noThrow void g_free(void* memory);
+@noThrow char* g_strdup(const char* text);
+@noThrow int strcmp(const char* first, const char* second);
+
+@noThrow void* g_malloc(size_t bytes);
+@noThrow void* g_malloc0(size_t bytes);
+@noThrow size_t strlen(const char* text);
+@noThrow void* memcpy(void* destination, const void* source, size_t bytes);
+@noThrow void* memmove(void* destination, const void* source, size_t bytes);
+@noThrow const char* btrcToolkitSymbolNames(const char* symbol);
+@noThrow void* gdk_display_get_default();
+@noThrow void* gtk_icon_theme_get_for_display(void* display);
+@noThrow int gtk_icon_theme_has_icon(void* theme, const char* name);
+@noThrow void* btrcGtkControlState(void* control);
+@noThrow void btrcShimControlDestroy(void* control);
+@noThrow void* gtk_widget_get_first_child(void* widget);
+@noThrow void* gtk_widget_get_next_sibling(void* widget);
+@noThrow void* g_object_get_data(void* object, const char* key);
+@noThrow bool btrcGtkSlotPlaced(void* slot);
+@noThrow void btrcGtkControlSetWindow(void* control, void* window);
+@noThrow void btrcGtkCanvasEnd(void* canvas);
+@noThrow double fmax(double a, double b);
+@noThrow double fmin(double a, double b);
+@noThrow void* g_hash_table_lookup(void* table, const void* key);
+@noThrow int g_hash_table_insert(void* table, void* key, void* value);
+@noThrow int g_hash_table_remove(void* table, const void* key);
+@noThrow void g_hash_table_unref(void* table);
+@noThrow void* gtk_bitset_new_empty();
+@noThrow int gtk_bitset_is_empty(const void* bits);
+@noThrow int gtk_bitset_contains(const void* bits, unsigned int row);
+@noThrow int gtk_bitset_add(void* bits, unsigned int row);
+@noThrow int gtk_bitset_remove(void* bits, unsigned int row);
+@noThrow unsigned int gtk_bitset_get_minimum(const void* bits);
+@noThrow void gtk_bitset_remove_range(void* bits, unsigned int first, unsigned int count);
+@noThrow void gtk_bitset_add_range(void* bits, unsigned int first, unsigned int count);
+@noThrow void gtk_bitset_unref(void* bits);
+@noThrow void gtk_widget_set_margin_start(void* widget, int margin);
+@noThrow void gtk_widget_set_opacity(void* widget, double opacity);
+@noThrow void gtk_widget_set_sensitive(void* widget, bool sensitive);
+@noThrow void gtk_widget_set_visible(void* widget, bool visible);
+@noThrow void gtk_button_set_icon_name(void* button, const char* name);
+@noThrow void gtk_image_set_from_icon_name(void* image, const char* name);
+@noThrow void gtk_check_button_set_active(void* check, bool checked);
+@noThrow void gtk_editable_set_text(void* editable, const char* text);
+@noThrow void gtk_label_set_text(void* label, const char* text);
+@noThrow int gtk_selection_model_unselect_all(void* selection);
+@noThrow int gtk_selection_model_select_range(void* selection, unsigned int first, unsigned int count, bool replace);
+@noThrow void* gtk_selection_model_get_selection(void* selection);
+@noThrow uint64_t gtk_bitset_get_size(const void* bits);
+@noThrow unsigned int gtk_bitset_get_nth(const void* bits, unsigned int index);
+@noThrow int adw_alert_dialog_has_response(void* dialog, const char* id);
+@noThrow void adw_alert_dialog_add_response(void* dialog, const char* id, const char* label);
+@noThrow void adw_alert_dialog_remove_response(void* dialog, const char* id);
+@noThrow const char* adw_alert_dialog_get_response_label(void* dialog, const char* id);
+@noThrow int adw_alert_dialog_get_response_appearance(void* dialog, const char* id);
+@noThrow void adw_alert_dialog_set_response_appearance(void* dialog, const char* id, int appearance);
+@noThrow const char* adw_alert_dialog_get_default_response(void* dialog);
+@noThrow void adw_alert_dialog_set_default_response(void* dialog, const char* id);
+@noThrow void* g_object_ref(void* object);
+@noThrow void g_object_unref(void* object);
+@noThrow void* g_themed_icon_new(const char* name);
+@noThrow void* adw_view_stack_add_titled(void* stack, void* child, const char* name, const char* title);
+@noThrow void adw_view_stack_page_set_icon_name(void* page, const char* icon);
+@noThrow void adw_view_stack_page_set_title(void* page, const char* title);
+@noThrow void adw_view_stack_remove(void* stack, void* child);
+@noThrow void* adw_view_stack_get_page(void* stack, void* child);
+@noThrow void* adw_view_stack_get_visible_child(void* stack);
+@noThrow void adw_view_stack_set_visible_child(void* stack, void* child);
+@noThrow void* adw_tab_view_insert(void* view, void* child, int position);
+@noThrow void* adw_tab_view_get_page(void* view, void* child);
+@noThrow void* adw_tab_view_get_selected_page(void* view);
+@noThrow void adw_tab_view_set_selected_page(void* view, void* page);
+@noThrow void adw_tab_view_close_page(void* view, void* page);
+@noThrow void* adw_tab_page_get_child(void* page);
+@noThrow void adw_tab_page_set_title(void* page, const char* title);
+@noThrow void adw_tab_page_set_icon(void* page, void* icon);
+
+@noThrow
+const char* textOf(const char* text) {
+	return text == null ? "" : text;
+}
+
+@noThrow
+void* recordOf(void* control, int kind) {
+	if (control == null) { return null; }
+	int* record = (int*)btrcGtkControlState(control);
+	return record != null && *record == kind ? (void*)record : null;
+}
+
+// Try each freedesktop name in priority order, symbolic before regular.
+// Reuse the same owned buffer for all candidates, including the winning name.
+@noThrow
+char* iconName(const char* symbol) {
+	const char* names = btrcToolkitSymbolNames(symbol);
+	if (names == null || names[0] == 0) { return null; }
+	void* theme = gtk_icon_theme_get_for_display(gdk_display_get_default());
+	char* candidate = (char*)g_malloc(strlen(names) + (size_t)10);
+	while (*names != 0) {
+		if (*names == ' ') {
+			names = names + 1;
+			continue;
+		}
+		size_t length = 0;
+		while (names[length] != 0 && names[length] != ' ') { length++; }
+		memcpy(candidate, names, length);
+		memcpy(candidate + length, "-symbolic", (size_t)10);
+		if (gtk_icon_theme_has_icon(theme, candidate) != 0) { return candidate; }
+		candidate[length] = 0;
+		if (gtk_icon_theme_has_icon(theme, candidate) != 0) { return candidate; }
+		names = names + length;
+	}
+	g_free(candidate);
+	return null;
+}
+
+struct Host {
+	int kind;
+	void* control;
+	void* canvas;
+	void* view;
+	int index;
+	struct ViewFrame frame;
+};
+
+@noThrow struct Host* hostNew(void* view, int index);
+@noThrow void reportHostFrame(struct Host* host);
+
+@noThrow
+void hostFree(struct Host* host) {
+	if (host != null) { btrcShimControlDestroy(host->control); }
+}
+
+// An omitted slot stops belonging to the host's window before it is detached.
+@noThrow
+void viewEndPlacement(struct Host* host) {
+	void* slot = gtk_widget_get_first_child(host->canvas);
+	while (slot != null) {
+		void* child = g_object_get_data(slot, "btrc-control");
+		if (child != null && !btrcGtkSlotPlaced(slot)) { btrcGtkControlSetWindow(child, null); }
+		slot = gtk_widget_get_next_sibling(slot);
+	}
+	btrcGtkCanvasEnd(host->canvas);
+	reportHostFrame(host);
+}
+
+struct SidebarWidths {
+	double minimum;
+	double maximum;
+	double fraction;
+};
+
+@noThrow
+struct SidebarWidths viewSidebarWidths(double whole, double minimum, double preferred, double maximum) {
+	struct SidebarWidths sizes = {};
+	sizes.minimum = fmax(0.0, minimum);
+	sizes.maximum = fmax(sizes.minimum, maximum);
+	sizes.fraction = whole > 0.0 && preferred > 0.0 ? fmin(1.0, preferred / whole) : 0.0;
+	return sizes;
+}
+
+@noThrow
+void reportSplitHosts(struct Host** hosts, int panes, struct Host* exceptHost) {
+	for (int pane = 0; pane < panes; pane++) {
+		if (hosts[pane] != null && hosts[pane] != exceptHost) { reportHostFrame(hosts[pane]); }
+	}
+}
+
+@noThrow void setAccessibleLabel(void* widget, const char* label);
+@noThrow void gtk_menu_button_set_icon_name(void* widget, const char* name);
+@noThrow void gtk_menu_button_set_label(void* widget, const char* label);
+@noThrow void gtk_button_set_label(void* widget, const char* label);
+@noThrow void gtk_widget_set_tooltip_text(void* widget, const char* text);
+@noThrow void gtk_search_entry_set_placeholder_text(void* widget, const char* text);
+@noThrow const char* gtk_editable_get_text(void* widget);
+@noThrow void gtk_toggle_button_set_active(void* widget, bool active);
+@noThrow int gtk_widget_is_sensitive(void* widget);
+@noThrow int gtk_widget_grab_focus(void* widget);
+
+// A missing symbol leaves the command name visible. An icon keeps its
+// accessible name, even when the tooltip describes a different shortcut.
+@noThrow
+bool labelButton(void* button, int kind, const char* label, const char* symbol, const char* hint) {
+	char* icon = iconName(symbol);
+	bool symbolic = icon != null;
+	if (symbolic) {
+		if (kind == VIEW_MENU) { gtk_menu_button_set_icon_name(button, icon); }
+		else { gtk_button_set_icon_name(button, icon); }
+		setAccessibleLabel(button, textOf(label));
+	} else if (kind == VIEW_MENU) {
+		gtk_menu_button_set_label(button, textOf(label));
+	} else {
+		gtk_button_set_label(button, textOf(label));
+	}
+	gtk_widget_set_tooltip_text(button, viewToolTip(label, hint, symbolic));
+	g_free(icon);
+	return symbolic;
+}
+
+@noThrow
+void labelTool(struct ToolItem* item, const char* label) {
+	if (item == null) { return; }
+	const char* text = textOf(label);
+	if (item->kind == VIEW_SEARCH) {
+		gtk_search_entry_set_placeholder_text(item->widget, text);
+		setAccessibleLabel(item->widget, text);
+	} else if (item->symbol) {
+		gtk_widget_set_tooltip_text(item->widget, text);
+		setAccessibleLabel(item->widget, text);
+	} else if (item->kind == VIEW_MENU) {
+		gtk_menu_button_set_label(item->widget, text);
+	} else {
+		gtk_button_set_label(item->widget, text);
+	}
+}
+
+@noThrow
+void nativeToolCheck(struct ToolItem* item, bool checked) {
+	gtk_toggle_button_set_active(item->widget, checked);
+}
+
+@noThrow
+void nativeSearchFocus(struct ToolItem* item) {
+	if (gtk_widget_is_sensitive(item->widget) != 0) { gtk_widget_grab_focus(item->widget); }
+}
+
+@noThrow
+void nativeSearchText(struct ToolItem* item, const char* text) {
+	const char* value = textOf(text);
+	if (strcmp(textOf(gtk_editable_get_text(item->widget)), value) != 0) { gtk_editable_set_text(item->widget, value); }
+}
+
+struct SplitItem {
+	int item;
+	int depth;
+	void* row;
+	int position;
+};
+
+@noThrow
+struct SplitItem* viewSplitItem(struct SplitItem* items, int count, int item) {
+	for (int i = 0; i < count; i++) {
+		if (items[i].item == item) { return &items[i]; }
+	}
+	return null;
+}
+
+// Records stay in creation order for ID lookup. Insert a child immediately
+// before the first later sibling or ancestor, without querying widget rows.
+@noThrow
+void viewSplitInsert(struct SplitItem* items, int count, int parent, struct SplitItem* entry) {
+	entry->position = count;
+	entry->depth = 0;
+	if (parent < 0) { return; }
+	struct SplitItem* above = viewSplitItem(items, count, parent);
+	if (above == null) { return; }
+	entry->depth = above->depth + 1;
+	for (int i = 0; i < count; i++) {
+		if (items[i].position > above->position && items[i].position < entry->position
+				&& items[i].depth <= above->depth) {
+			entry->position = items[i].position;
+		}
+	}
+	if (entry->position == count) { return; }
+	for (int i = 0; i < count; i++) {
+		if (items[i].position >= entry->position) { items[i].position++; }
+	}
+}
+
+struct Cell {
+	char* text;
+	char* symbol;
+	bool checked;
+};
+
+struct RowCells {
+	struct Cell* cells;
+	int count;
+	struct Outline outline;
+	bool filled;
+};
+
+@noThrow
+void clearCells(struct RowCells* row) {
+	for (int i = 0; i < row->count; i++) {
+		g_free(row->cells[i].text);
+		g_free(row->cells[i].symbol);
+	}
+	g_free(row->cells);
+	row->cells = null;
+	row->count = 0;
+	row->filled = false;
+}
+
+@noThrow
+void freeRowCells(void* data) {
+	clearCells((struct RowCells*)data);
+	g_free(data);
+}
+
+@noThrow
+bool viewKeepOutline(struct RowCells* row) {
+	if (row == null || !hasOutline(row->outline)) { return false; }
+	clearCells(row);
+	return true;
+}
+
+@noThrow
+void viewSetCell(struct RowCells* row, int count, int at, const char* text, const char* symbol, bool checked) {
+	if (row->count < count) {
+		row->cells = (struct Cell*)g_realloc_n(row->cells, (size_t)count, sizeof(struct Cell));
+		memset(row->cells + row->count, 0, (size_t)(count - row->count) * sizeof(struct Cell));
+		row->count = count;
+	}
+	struct Cell* cell = &row->cells[at];
+	char* replacement = g_strdup(textOf(text));
+	char* icon = symbol == null || symbol[0] == 0 ? null : g_strdup(symbol);
+	g_free(cell->text);
+	g_free(cell->symbol);
+	cell->text = replacement;
+	cell->symbol = icon;
+	cell->checked = checked;
+	row->filled = true;
+}
+
+@noThrow
+const struct Cell* viewCell(const struct RowCells* row, int at) {
+	if (row == null || !row->filled || at < 0 || at >= row->count) { return null; }
+	return &row->cells[at];
+}
+
+@noThrow
+bool viewCellEdited(const struct RowCells* row, int at, const char* text) {
+	const struct Cell* cell = viewCell(row, at);
+	return strcmp(text, cell == null ? "" : textOf(cell->text)) != 0;
+}
+
+// The cell views form a circular list per bound row. Binding and unbinding
+// only splice GTK's existing widgets, even when a focused cell stays behind.
+struct CellView {
+	struct Table* table;
+	int column;
+	int at;
+	int row;
+	void* box;
+	void* expander;
+	void* image;
+	void* text;
+	void* check;
+	bool editable;
+	bool binding;
+	struct CellView* next;
+	struct CellView* previous;
+};
+
+struct TableRows {
+	void* cells;
+	void* bound;
+	void* wanted;
+	void* asked;
+	unsigned int asking;
+};
+
+@noThrow
+void initTableRows(struct TableRows* rows, void* cells, void* bound) {
+	rows->cells = cells;
+	rows->bound = bound;
+	rows->wanted = gtk_bitset_new_empty();
+	rows->asked = gtk_bitset_new_empty();
+}
+
+@noThrow
+void freeTableRows(struct TableRows* rows) {
+	g_hash_table_unref(rows->cells);
+	g_hash_table_unref(rows->bound);
+	gtk_bitset_unref(rows->wanted);
+	gtk_bitset_unref(rows->asked);
+}
+
+@noThrow
+struct RowCells* rowCells(struct TableRows* rows, int row, bool create) {
+	void* key = (void*)(uintptr_t)row;
+	struct RowCells* cells = (struct RowCells*)g_hash_table_lookup(rows->cells, key);
+	if (cells == null && create) {
+		cells = (struct RowCells*)g_malloc0(sizeof(struct RowCells));
+		g_hash_table_insert(rows->cells, key, cells);
+	}
+	return cells;
+}
+
+@noThrow
+void forgetRows(struct TableRows* rows, unsigned int first, unsigned int count) {
+	gtk_bitset_remove_range(rows->wanted, first, count);
+	gtk_bitset_remove_range(rows->asked, first, count);
+}
+
+@noThrow struct TableRows* tableCache(struct Table* table);
+
+@noThrow
+int pendingRow(struct Table* table) {
+	struct TableRows* cache = tableCache(table);
+	return gtk_bitset_is_empty(cache->wanted) != 0 ? -1 : (int)gtk_bitset_get_minimum(cache->wanted);
+}
+
+@noThrow
+bool pendingContains(struct Table* table, int row) {
+	return gtk_bitset_contains(tableCache(table)->wanted, (unsigned int)row) != 0;
+}
+
+@noThrow
+void consumePending(struct Table* table, int first, int count) {
+	struct TableRows* cache = tableCache(table);
+	gtk_bitset_remove_range(cache->wanted, (unsigned int)first, (unsigned int)count);
+	gtk_bitset_add_range(cache->asked, (unsigned int)first, (unsigned int)count);
+}
+
+@noThrow unsigned int queueVisibleRows(struct Table* table);
+
+@noThrow
+void wantRow(struct Table* table, struct TableRows* rows, int row) {
+	if (gtk_bitset_contains(rows->asked, (unsigned int)row) != 0) { return; }
+	gtk_bitset_add(rows->wanted, (unsigned int)row);
+	if (rows->asking == 0u) { rows->asking = queueVisibleRows(table); }
+}
+
+@noThrow
+void showCell(struct CellView* view, const struct RowCells* row) {
+	const struct Cell* cell = viewCell(row, view->at);
+	view->binding = true;
+	if (view->expander != null) {
+		bool expandable = row != null && row->outline.expandable;
+		gtk_widget_set_margin_start(view->box, row == null ? 0 : 16 * row->outline.depth);
+		gtk_widget_set_opacity(view->expander, expandable ? 1.0 : 0.0);
+		gtk_widget_set_sensitive(view->expander, expandable);
+		if (row != null && row->outline.expanded) { gtk_button_set_icon_name(view->expander, "pan-down-symbolic"); }
+		else { gtk_button_set_icon_name(view->expander, "pan-end-symbolic"); }
+	}
+	char* icon = cell == null ? null : iconName(cell->symbol);
+	gtk_widget_set_visible(view->image, icon != null);
+	if (icon != null) { gtk_image_set_from_icon_name(view->image, icon); }
+	g_free(icon);
+	const char* text = cell == null ? "" : textOf(cell->text);
+	if (view->check != null) {
+		gtk_check_button_set_active(view->check, cell != null && cell->checked);
+		gtk_widget_set_visible(view->text, text[0] != 0);
+	}
+	if (view->editable) { gtk_editable_set_text(view->text, text); }
+	else { gtk_label_set_text(view->text, text); }
+	view->binding = false;
+}
+
+@noThrow
+struct CellView* boundCells(struct TableRows* rows, int row) {
+	return (struct CellView*)g_hash_table_lookup(rows->bound, (void*)(uintptr_t)row);
+}
+
+@noThrow
+void bindViewCell(struct CellView* view, int row) {
+	struct TableRows* rows = tableCache(view->table);
+	view->row = row;
+	struct CellView* first = boundCells(rows, row);
+	if (first == null) {
+		view->next = view;
+		view->previous = view;
+		g_hash_table_insert(rows->bound, (void*)(uintptr_t)row, view);
+	} else {
+		view->previous = first->previous;
+		view->next = first;
+		first->previous->next = view;
+		first->previous = view;
+	}
+	struct RowCells* cells = rowCells(rows, row, false);
+	if (cells == null || !cells->filled) { wantRow(view->table, rows, row); }
+	showCell(view, cells);
+}
+
+@noThrow
+void unbindViewCell(struct TableRows* rows, struct CellView* view) {
+	if (view->row < 0) { return; }
+	int row = view->row;
+	void* key = (void*)(uintptr_t)row;
+	if (view->next == view) {
+		g_hash_table_remove(rows->bound, key);
+		forgetRows(rows, (unsigned int)row, 1u);
+		if (!viewKeepOutline(rowCells(rows, row, false))) { g_hash_table_remove(rows->cells, key); }
+	} else {
+		view->previous->next = view->next;
+		view->next->previous = view->previous;
+		if (boundCells(rows, row) == view) { g_hash_table_insert(rows->bound, key, view->next); }
+	}
+	view->next = null;
+	view->previous = null;
+	view->row = -1;
+}
+
+@noThrow
+void refreshRow(struct CellView* first, const struct RowCells* cells, int columnIndex) {
+	if (first == null) { return; }
+	struct CellView* view = first;
+	while (true) {
+		if (columnIndex < 0 || view->at == columnIndex) { showCell(view, cells); }
+		view = view->next;
+		if (view == first || view == null) { return; }
+	}
+}
+
+// Discard late deliveries to a row whose last widget has already been recycled.
+@noThrow
+void setBoundCell(struct TableRows* rows, int row, int count, int at, const char* text, const char* symbol, bool checked) {
+	struct CellView* first = boundCells(rows, row);
+	if (first == null) { return; }
+	struct RowCells* cells = rowCells(rows, row, true);
+	viewSetCell(cells, count, at, text, symbol, checked);
+	forgetRows(rows, (unsigned int)row, 1u);
+	refreshRow(first, cells, at);
+}
+
+@noThrow
+void reloadBoundRow(struct Table* table, int row, struct RowSpan range) {
+	if (!containsRow(range, row)) { return; }
+	struct TableRows* rows = tableCache(table);
+	struct RowCells* cells = rowCells(rows, row, false);
+	if (cells != null && cells->filled) {
+		clearCells(cells);
+		refreshRow(boundCells(rows, row), cells, -1);
+	}
+	gtk_bitset_remove(rows->asked, (unsigned int)row);
+	wantRow(table, rows, row);
+}
+
+@noThrow
+void setBoundOutline(struct TableRows* rows, int row, int depth, bool expandable, bool expanded) {
+	struct Outline outline = rowOutline(depth, expandable, expanded);
+	struct CellView* bound = boundCells(rows, row);
+	if (bound == null && !hasOutline(outline)) {
+		g_hash_table_remove(rows->cells, (void*)(uintptr_t)row);
+		return;
+	}
+	struct RowCells* cells = rowCells(rows, row, true);
+	cells->outline = outline;
+	refreshRow(bound, cells, -1);
+}
+
+@noThrow
+const struct Column* sortedColumn(struct ColumnSpan columns, void* primary) {
+	if (primary == null) { return null; }
+	for (int i = 0; i < columns.count; i++) {
+		if (columns.data[i].view == primary) { return &columns.data[i]; }
+	}
+	return null;
+}
+
+@noThrow
+void setTableSelection(void* model, struct TableSelection selection) {
+	if (selection.clear) { gtk_selection_model_unselect_all(model); }
+	else if (selection.count > 0) {
+		gtk_selection_model_select_range(model, (unsigned int)selection.first, (unsigned int)selection.count, !selection.extend);
+	}
+}
+
+@noThrow
+int selectedRowCount(void* selection) {
+	void* selected = gtk_selection_model_get_selection(selection);
+	int count = (int)gtk_bitset_get_size(selected);
+	gtk_bitset_unref(selected);
+	return count;
+}
+
+@noThrow
+int selectedRow(void* selection, int index) {
+	if (index < 0) { return -1; }
+	void* selected = gtk_selection_model_get_selection(selection);
+	int row = (uint64_t)index < gtk_bitset_get_size(selected) ? (int)gtk_bitset_get_nth(selected, (unsigned int)index) : -1;
+	gtk_bitset_unref(selected);
+	return row;
+}
+
+struct Popover {
+	int kind;
+	void* control;
+	void* popover;
+	struct Host* host;
+	bool closing;
+};
+
+@noThrow void gtk_popover_popdown(void* popover);
+@noThrow void* gtk_widget_get_parent(void* widget);
+@noThrow void gtk_widget_unparent(void* widget);
+@noThrow void gtk_widget_set_parent(void* widget, void* parent);
+
+// A programmatic dismissal must not report the person's close gesture.
+@noThrow
+void closePopover(struct Popover* popover) {
+	if (popover == null) { return; }
+	popover->closing = true;
+	gtk_popover_popdown(popover->popover);
+	popover->closing = false;
+}
+
+@noThrow
+void movePopover(struct Popover* popover, void* owner, void* content) {
+	closePopover(popover);
+	void* parent = gtk_widget_get_parent(popover->popover);
+	if (parent != content) {
+		if (parent != null) { gtk_widget_unparent(popover->popover); }
+		gtk_widget_set_parent(popover->popover, content);
+	}
+	btrcGtkControlSetWindow(popover->control, owner);
+}
+
+@noThrow
+void freePopover(struct Popover* popover) {
+	closePopover(popover);
+	if (gtk_widget_get_parent(popover->popover) != null) { gtk_widget_unparent(popover->popover); }
+	hostFree(popover->host);
+	g_free(popover);
+}
+
+// Keep response order stable across a forced close and replacement alert.
+@noThrow
+const char* dialogResponse(int position) {
+	if (position == 0) { return "close"; }
+	if (position == 1) { return "secondary"; }
+	return "primary";
+}
+
+@noThrow
+void copyDialogResponses(void* old, void* replacement) {
+	for (int index = 0; index < 3; index++) {
+		const char* id = dialogResponse(index);
+		if (adw_alert_dialog_has_response(old, id) == 0) { continue; }
+		adw_alert_dialog_add_response(replacement, id, adw_alert_dialog_get_response_label(old, id));
+		adw_alert_dialog_set_response_appearance(replacement, id, adw_alert_dialog_get_response_appearance(old, id));
+	}
+	adw_alert_dialog_set_default_response(replacement, adw_alert_dialog_get_default_response(old));
+}
+
+@noThrow
+void setDialogResponses(void* alert, const char* primary, const char* secondary, const char* close, const char* chosen, int suggested) {
+	for (int index = 0; index < 3; index++) {
+		const char* id = dialogResponse(index);
+		if (adw_alert_dialog_has_response(alert, id) != 0) { adw_alert_dialog_remove_response(alert, id); }
+	}
+	if (close != null) { adw_alert_dialog_add_response(alert, "close", close); }
+	if (secondary != null) { adw_alert_dialog_add_response(alert, "secondary", secondary); }
+	if (primary != null) {
+		adw_alert_dialog_add_response(alert, "primary", primary);
+		adw_alert_dialog_set_response_appearance(alert, "primary", suggested);
+	}
+	adw_alert_dialog_set_default_response(alert, chosen != null && adw_alert_dialog_has_response(alert, chosen) != 0 ? chosen : null);
+}
+
+// The tab order belongs to the view. Keep host identities stable when GTK
+// reorders documents, or when inserting into an append-only page stack.
+struct Tab {
+	int tab;
+	struct Host* host;
+	char* title;
+	char* icon;
+	bool closable;
+};
+
+struct Tabs {
+	int kind;
+	void* control;
+	bool documents;
+	void* box;
+	void* view;
+	void* bar;
+	void* add;
+	struct Tab** entries;
+	int count;
+	unsigned int capacity;
+	bool silent;
+	bool removing;
+};
+
+@noThrow
+void reportTabs(struct Tabs* tabs, struct Host* exceptHost) {
+	if (tabs == null) { return; }
+	for (int index = 0; index < tabs->count; index++) {
+		struct Host* host = tabs->entries[index]->host;
+		if (host != exceptHost) { reportHostFrame(host); }
+	}
+}
+
+@noThrow
+void* selectedCanvas(struct Tabs* tabs) {
+	if (!tabs->documents) { return adw_view_stack_get_visible_child(tabs->view); }
+	void* page = adw_tab_view_get_selected_page(tabs->view);
+	return page == null ? null : adw_tab_page_get_child(page);
+}
+
+@noThrow
+int tabIndex(struct Tabs* tabs, int number) {
+	if (tabs == null) { return -1; }
+	for (int index = 0; index < tabs->count; index++) {
+		if (tabs->entries[index]->tab == number) { return index; }
+	}
+	return -1;
+}
+
+@noThrow
+struct Tab* tabOfHost(struct Tabs* tabs, void* canvas) {
+	if (tabs == null || canvas == null) { return null; }
+	for (int index = 0; index < tabs->count; index++) {
+		struct Tab* tab = tabs->entries[index];
+		if (tab->host->canvas == canvas) { return tab; }
+	}
+	return null;
+}
+
+@noThrow
+void freeTab(struct Tab* tab) {
+	hostFree(tab->host);
+	g_free(tab->title);
+	g_free(tab->icon);
+	g_free(tab);
+}
+
+@noThrow
+void freeTabs(struct Tabs* tabs) {
+	tabs->removing = true;
+	for (int index = 0; index < tabs->count; index++) { freeTab(tabs->entries[index]); }
+	g_free(tabs->entries);
+	g_free(tabs);
+}
+
+@noThrow
+struct Tab* moveTab(struct Tabs* tabs, void* canvas, int position) {
+	if (tabs == null || position < 0 || position >= tabs->count) { return null; }
+	for (int at = 0; at < tabs->count; at++) {
+		struct Tab* tab = tabs->entries[at];
+		if (tab->host->canvas != canvas) { continue; }
+		if (at < position) {
+			memmove(tabs->entries + at, tabs->entries + at + 1, (size_t)(position - at) * sizeof(struct Tab*));
+		} else if (at > position) {
+			memmove(tabs->entries + position + 1, tabs->entries + position, (size_t)(at - position) * sizeof(struct Tab*));
+		}
+		tabs->entries[position] = tab;
+		return tab;
+	}
+	return null;
+}
+
+@noThrow
+void addPage(struct Tabs* tabs, struct Tab* tab) {
+	void* page = adw_view_stack_add_titled(tabs->view, tab->host->canvas, null, tab->title);
+	if (tab->icon != null) { adw_view_stack_page_set_icon_name(page, tab->icon); }
+}
+
+@noThrow
+void insertPage(struct Tabs* tabs, struct Tab* tab, int position) {
+	// Every detached canvas must stay alive until its page has been recreated.
+	for (int at = position; at < tabs->count; at++) {
+		void* child = tabs->entries[at]->host->canvas;
+		g_object_ref(child);
+		adw_view_stack_remove(tabs->view, child);
+	}
+	addPage(tabs, tab);
+	for (int at = position; at < tabs->count; at++) {
+		struct Tab* later = tabs->entries[at];
+		addPage(tabs, later);
+		g_object_unref(later->host->canvas);
+	}
+}
+
+@noThrow
+void insertDocument(struct Tabs* tabs, struct Tab* tab, int position) {
+	void* page = adw_tab_view_insert(tabs->view, tab->host->canvas, position);
+	adw_tab_page_set_title(page, tab->title);
+	if (tab->icon != null) {
+		void* icon = g_themed_icon_new(tab->icon);
+		adw_tab_page_set_icon(page, icon);
+		g_object_unref(icon);
+	}
+}
+
+@noThrow
+void* insertTab(struct Tabs* tabs, int index, int number, const char* label, const char* symbol, bool closable) {
+	if (tabs == null || tabs->count == 2147483647 || tabIndex(tabs, number) >= 0) { return null; }
+	struct Host* host = hostNew(tabs->control, number);
+	if (host == null) { return null; }
+	struct Tab* tab = (struct Tab*)g_malloc0(sizeof(struct Tab));
+	tab->tab = number;
+	tab->title = g_strdup(textOf(label));
+	tab->icon = iconName(symbol);
+	tab->closable = closable;
+	tab->host = host;
+	int position = tabPosition(index, tabs->count);
+	tabs->silent = true;
+	if (tabs->documents) { insertDocument(tabs, tab, position); }
+	else { insertPage(tabs, tab, position); }
+	if ((unsigned int)tabs->count == tabs->capacity) {
+		tabs->capacity = tabs->capacity == 0u ? 4u : tabs->capacity * 2u;
+		tabs->entries = (struct Tab**)g_realloc_n(tabs->entries, (size_t)tabs->capacity, sizeof(struct Tab*));
+	}
+	if (position < tabs->count) {
+		memmove(tabs->entries + position + 1, tabs->entries + position, (size_t)(tabs->count - position) * sizeof(struct Tab*));
+	}
+	tabs->entries[position] = tab;
+	tabs->count++;
+	tabs->silent = false;
+	reportTabs(tabs, null);
+	return host->control;
+}
+
+@noThrow
+bool removeTab(struct Tabs* tabs, int number) {
+	int at = tabIndex(tabs, number);
+	if (at < 0) { return false; }
+	struct Tab* tab = tabs->entries[at];
+	tabs->silent = true;
+	if (tabs->documents) {
+		void* page = adw_tab_view_get_page(tabs->view, tab->host->canvas);
+		tabs->removing = true;
+		adw_tab_view_close_page(tabs->view, page);
+		tabs->removing = false;
+	} else {
+		adw_view_stack_remove(tabs->view, tab->host->canvas);
+	}
+	tabs->count--;
+	if (at < tabs->count) {
+		memmove(tabs->entries + at, tabs->entries + at + 1, (size_t)(tabs->count - at) * sizeof(struct Tab*));
+	}
+	tabs->entries[tabs->count] = null;
+	freeTab(tab);
+	tabs->silent = false;
+	reportTabs(tabs, null);
+	return true;
+}
+
+@noThrow
+bool selectTab(struct Tabs* tabs, int number) {
+	int at = tabIndex(tabs, number);
+	if (at < 0) { return false; }
+	void* child = tabs->entries[at]->host->canvas;
+	tabs->silent = true;
+	if (tabs->documents) { adw_tab_view_set_selected_page(tabs->view, adw_tab_view_get_page(tabs->view, child)); }
+	else { adw_view_stack_set_visible_child(tabs->view, child); }
+	tabs->silent = false;
+	return true;
+}
+
+@noThrow
+void labelTab(struct Tabs* tabs, int number, const char* label) {
+	int at = tabIndex(tabs, number);
+	if (at < 0) { return; }
+	struct Tab* tab = tabs->entries[at];
+	char* replacement = g_strdup(textOf(label));
+	g_free(tab->title);
+	tab->title = replacement;
+	void* child = tab->host->canvas;
+	if (tabs->documents) { adw_tab_page_set_title(adw_tab_view_get_page(tabs->view, child), replacement); }
+	else { adw_view_stack_page_set_title(adw_view_stack_get_page(tabs->view, child), replacement); }
+}
+
+@noThrow
+void answerDialog(struct BtrcShimControl* view, bool* shown, const char* response) {
+	if (!*shown) { return; }
+	*shown = false;
+	int button = BTRC_SHIM_DIALOG_CLOSE;
+	if (strcmp(response, "primary") == 0) { button = BTRC_SHIM_DIALOG_PRIMARY; }
+	else if (strcmp(response, "secondary") == 0) { button = BTRC_SHIM_DIALOG_SECONDARY; }
+	viewAction(view, BTRC_SHIM_EVENT_DIALOG_CLOSED, button);
+}

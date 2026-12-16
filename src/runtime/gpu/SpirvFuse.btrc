@@ -1,0 +1,507 @@
+//! Stitch SPIR-V 1.5 compute stages in descriptor order. All stages share
+//! one ID space, one GLSL import and one GlobalInvocationId input. The driver
+//! lends each stage's words and takes ownership of the finished binary.
+
+@noThrow void* calloc(size_t count, size_t width);
+@noThrow void* realloc(void* address, size_t bytes);
+@noThrow void free(void* address);
+@noThrow void* memcpy(void* destination, const void* source, size_t bytes);
+@noThrow size_t strlen(const char* text);
+
+struct BtrcSpvBuf {
+	uint32_t* words;
+	size_t count;
+	size_t capacity;
+	bool failed;
+};
+
+struct BtrcSpvCall {
+	uint32_t functionId;
+	uint32_t returnType;
+};
+
+// The driver zeroes this record once. Offsets refer to words in types,
+// never addresses into a growable buffer.
+struct BtrcSpvModule {
+	struct BtrcSpvBuf capabilities;
+	struct BtrcSpvBuf decorations;
+	struct BtrcSpvBuf types;
+	struct BtrcSpvBuf functions;
+	struct BtrcSpvBuf interfaces;
+	struct BtrcSpvBuf output;
+	size_t* typeOffsets;
+	size_t typeCount;
+	size_t typeCapacity;
+	uint32_t nextId;
+	uint32_t glslId;
+	uint32_t voidId;
+	uint32_t mainType;
+	uint32_t invocationId;
+	const char* fault;
+};
+
+struct BtrcSpvStage {
+	const uint32_t* words;
+	size_t count;
+	uint32_t bound;
+	uint32_t* ids;
+	uint32_t wrapperId;
+	uint32_t inputId;
+	uint32_t functionId;
+	uint32_t returnType;
+};
+
+@noThrow
+bool spv_reserve(struct BtrcSpvBuf* buf, size_t extra) {
+	if (buf->failed) { return false; }
+	if (extra <= buf->capacity - buf->count) { return true; }
+	size_t maximum = (~(size_t)0) >> (size_t)2;
+	if (extra > maximum - buf->count) {
+		buf->failed = true;
+		return false;
+	}
+	size_t needed = buf->count + extra;
+	size_t next = buf->capacity == (size_t)0 ? (size_t)256 : buf->capacity * (size_t)2;
+	if (next < needed || next > maximum) { next = needed; }
+	uint32_t* grown = (uint32_t*)realloc(buf->words, next * sizeof(uint32_t));
+	if (grown == null) {
+		buf->failed = true;
+		return false;
+	}
+	buf->words = grown;
+	buf->capacity = next;
+	return true;
+}
+
+@noThrow
+void spv_push(struct BtrcSpvBuf* buf, uint32_t word) {
+	if (!spv_reserve(buf, 1)) { return; }
+	buf->words[buf->count] = word;
+	buf->count++;
+}
+
+@noThrow
+void spv_append(struct BtrcSpvBuf* buf, const uint32_t* words, size_t count) {
+	if (count == (size_t)0 || !spv_reserve(buf, count)) { return; }
+	memcpy(buf->words + buf->count, words, count * sizeof(uint32_t));
+	buf->count += count;
+}
+
+@noThrow
+void spv_insert(struct BtrcSpvBuf* buf, uint32_t value) {
+	for (size_t i = 0; i < buf->count; i++) {
+		if (buf->words[i] == value) { return; }
+	}
+	spv_push(buf, value);
+}
+
+@noThrow
+uint32_t spv_header(uint32_t opcode, uint32_t words) {
+	return (words << 16) | opcode;
+}
+
+@noThrow
+void spv_inst(struct BtrcSpvBuf* buf, uint32_t opcode, const uint32_t* operands, uint32_t count) {
+	spv_push(buf, spv_header(opcode, count + 1U));
+	spv_append(buf, operands, (size_t)count);
+}
+
+// Include the terminating zero and pad to a complete little-endian word.
+@noThrow
+void spv_string(struct BtrcSpvBuf* buf, const char* text, size_t length) {
+	uint32_t word = 0U;
+	for (size_t i = 0; i < length; i++) {
+		uint32_t shift = ((uint32_t)i & 3U) << 3;
+		word |= (uint32_t)(unsigned char)text[i] << shift;
+		if (shift == 24U) {
+			spv_push(buf, word);
+			word = 0U;
+		}
+	}
+	spv_push(buf, word);
+}
+
+@noThrow
+uint32_t spv_id(struct BtrcSpvModule* module) {
+	uint32_t id = module->nextId;
+	module->nextId++;
+	return id;
+}
+
+@noThrow
+uint32_t spv_map(struct BtrcSpvModule* module, struct BtrcSpvStage* stage, uint32_t oldId) {
+	if (oldId == 0U || oldId >= stage->bound) { return oldId; }
+	if (stage->ids[oldId] == 0U) { stage->ids[oldId] = spv_id(module); }
+	return stage->ids[oldId];
+}
+
+// OpTypeVoid through OpTypeRuntimeArray, OpTypePointer and OpTypeFunction.
+// Structs have member decorations that cannot be compared by operands alone.
+@noThrow
+bool spv_shared_type(uint32_t op) {
+	return (op >= 19U && op <= 29U) || op == 32U || op == 33U;
+}
+
+@noThrow
+uint32_t spv_intern(struct BtrcSpvModule* module, uint32_t op, const uint32_t* operands, uint32_t count) {
+	struct BtrcSpvBuf* types = &module->types;
+	if (types->failed) { return 0U; }
+	uint32_t header = spv_header(op, count + 2U);
+	for (size_t i = 0; i < module->typeCount; i++) {
+		const uint32_t* prior = types->words + module->typeOffsets[i];
+		if (prior[0] != header) { continue; }
+		uint32_t k = 0U;
+		while (k < count && prior[k + 2U] == operands[k]) { k++; }
+		if (k == count) { return prior[1]; }
+	}
+	if (module->typeCount == module->typeCapacity) {
+		size_t next = module->typeCapacity == (size_t)0 ? (size_t)64 : module->typeCapacity * (size_t)2;
+		// Every indexed instruction occupies at least two 32-bit words.
+		if (next > ((~(size_t)0) >> (size_t)3)) {
+			types->failed = true;
+			return 0U;
+		}
+		size_t* grown = (size_t*)realloc(module->typeOffsets, next * sizeof(size_t));
+		if (grown == null) {
+			types->failed = true;
+			return 0U;
+		}
+		module->typeOffsets = grown;
+		module->typeCapacity = next;
+	}
+	if (!spv_reserve(types, (size_t)count + (size_t)2)) { return 0U; }
+	module->typeOffsets[module->typeCount] = types->count;
+	module->typeCount++;
+	uint32_t id = spv_id(module);
+	spv_push(types, header);
+	spv_push(types, id);
+	spv_append(types, operands, (size_t)count);
+	return id;
+}
+
+// Operand positions count from one, immediately after the instruction word.
+// Distinguish IDs from literal widths, storage classes, masks and indices.
+@noThrow
+bool spv_id_operand(uint32_t op, uint32_t k) {
+	if (op == 0U || op == 14U || op == 17U || op == 56U || op == 253U) { return false; }
+	// Names, import, execution mode, decorations, scalar types and selection merge.
+	if (op == 5U || op == 6U || op == 11U || op == 16U || op == 71U || op == 72U ||
+		(op >= 19U && op <= 22U) || op == 26U || op == 247U) { return k == 1U; }
+	if (op == 15U) { return k == 2U; }
+	// Vector, matrix, image, sampled image, runtime array, constants, store and loop merge.
+	if ((op >= 23U && op <= 25U) || op == 27U || op == 29U || (op >= 41U && op <= 43U) ||
+		op == 46U || op == 62U || op == 246U) { return k <= 2U; }
+	if (op == 28U || op == 61U || op == 81U || op == 99U) { return k <= 3U; }
+	if (op == 32U) { return k == 1U || k == 3U; } // OpTypePointer
+	if (op == 59U || op == 54U) { return k <= 2U || k == 4U; } // OpVariable, OpFunction
+	if (op == 12U) { return k != 4U; } // OpExtInst
+	if (op == 79U || op == 82U) { return k <= 4U; } // OpVectorShuffle, OpCompositeInsert
+	if (op == 87U || op == 88U || op == 95U || op == 98U) { return k != 5U; }
+	return true;
+}
+
+@noThrow
+uint32_t spv_result_index(uint32_t op) {
+	if (spv_shared_type(op) || op == 30U || op == 248U) { return 1U; }
+	// Declarations, stores, barriers and control flow without a result ID.
+	if (op == 5U || op == 6U || (op >= 14U && op <= 17U) || op == 56U || op == 62U ||
+		op == 71U || op == 72U || op == 98U || op == 224U || op == 246U || op == 247U ||
+		(op >= 249U && op <= 255U)) { return 0U; }
+	return 2U;
+}
+
+@noThrow
+void spv_begin(struct BtrcSpvModule* module) {
+	module->nextId = 1U;
+	module->glslId = spv_id(module);
+	spv_push(&module->capabilities, 1U); // Shader
+	uint32_t ops[3];
+	module->voidId = spv_intern(module, 19U, null, 0U);
+	ops[0] = module->voidId;
+	module->mainType = spv_intern(module, 33U, ops, 1U);
+	ops[0] = 32U;
+	ops[1] = 0U;
+	uint32_t u32 = spv_intern(module, 21U, ops, 2U);
+	ops[0] = u32;
+	ops[1] = 3U;
+	uint32_t vec3 = spv_intern(module, 23U, ops, 2U);
+	ops[0] = 1U; // Input storage class
+	ops[1] = vec3;
+	uint32_t pointer = spv_intern(module, 32U, ops, 2U);
+	module->invocationId = spv_id(module);
+	ops[0] = pointer;
+	ops[1] = module->invocationId;
+	ops[2] = 1U;
+	spv_inst(&module->types, 59U, ops, 3U); // OpVariable
+	ops[0] = module->invocationId;
+	ops[1] = 11U; // BuiltIn
+	ops[2] = 28U; // GlobalInvocationId
+	spv_inst(&module->decorations, 71U, ops, 3U);
+	spv_push(&module->interfaces, module->invocationId);
+}
+
+// Validate all instruction boundaries before any pass follows a word count.
+@noThrow
+bool spv_discover(struct BtrcSpvModule* module, struct BtrcSpvStage* stage) {
+	uint32_t glsl = 0U;
+	stage->wrapperId = 0U;
+	stage->inputId = 0U;
+	size_t pos = 5;
+	while (pos < stage->count) {
+		const uint32_t* inst = stage->words + pos;
+		uint32_t wc = inst[0] >> 16;
+		uint32_t op = inst[0] & 0xFFFFU;
+		if (wc == 0U || (size_t)wc > stage->count - pos || ((op == 71U || op == 72U) && wc < 2U)) {
+			module->fault = (const char*)"has truncated SPIR-V instruction";
+			return false;
+		}
+		if (op == 11U && wc >= 3U) { glsl = inst[1]; }
+		if (op == 15U && wc >= 4U) { stage->wrapperId = inst[2]; }
+		if (op == 71U && wc == 4U && inst[2] == 11U && inst[3] == 28U) { stage->inputId = inst[1]; }
+		pos += (size_t)wc;
+	}
+	if (glsl != 0U && glsl < stage->bound) { stage->ids[glsl] = module->glslId; }
+	if (stage->inputId != 0U && stage->inputId < stage->bound) {
+		stage->ids[stage->inputId] = module->invocationId;
+	}
+
+	// A generated entry point calls the actual stage. A standalone entry
+	// with no call remains a void function in the fused module.
+	bool inside = false;
+	stage->functionId = 0U;
+	stage->returnType = 0U;
+	pos = 5;
+	while (pos < stage->count) {
+		const uint32_t* inst = stage->words + pos;
+		uint32_t wc = inst[0] >> 16;
+		uint32_t op = inst[0] & 0xFFFFU;
+		if (op == 54U && wc >= 5U) { inside = inst[2] == stage->wrapperId; }
+		else if (op == 56U) { inside = false; }
+		else if (inside && op == 57U && wc >= 4U) {
+			stage->returnType = inst[1];
+			stage->functionId = inst[3];
+		}
+		pos += (size_t)wc;
+	}
+	return true;
+}
+
+@noThrow
+void spv_copy_stage(struct BtrcSpvModule* module, struct BtrcSpvStage* stage) {
+	bool inside = false;
+	bool skip = false;
+	size_t pos = 5;
+	while (pos < stage->count) {
+		const uint32_t* inst = stage->words + pos;
+		uint32_t wc = inst[0] >> 16;
+		uint32_t op = inst[0] & 0xFFFFU;
+		pos += (size_t)wc;
+		if (op == 17U && wc == 2U) {
+			spv_insert(&module->capabilities, inst[1]);
+			continue;
+		}
+		// The fused entry point owns these declarations. Decorations
+		// follow in a separate pass once all result IDs have been mapped.
+		if (op == 5U || op == 6U || op == 11U || op == 14U || op == 15U ||
+			op == 16U || op == 71U || op == 72U) { continue; }
+		if (!inside && spv_shared_type(op) && wc >= 2U && wc <= 18U) {
+			uint32_t operands[16];
+			for (uint32_t i = 2U; i < wc; i++) {
+				uint32_t value = inst[i];
+				if (spv_id_operand(op, i)) { value = spv_map(module, stage, value); }
+				operands[i - 2U] = value;
+			}
+			if (inst[1] < stage->bound) {
+				stage->ids[inst[1]] = spv_intern(module, op, operands, wc - 2U);
+			}
+			continue;
+		}
+		// The fused input replaces the stage's GlobalInvocationId variable.
+		if (!inside && op == 59U && wc >= 4U && inst[2] == stage->inputId) { continue; }
+		if (op == 54U && wc >= 5U) {
+			inside = true;
+			skip = stage->functionId != 0U && inst[2] == stage->wrapperId;
+		}
+		if (!skip) {
+			// Reserve the result before walking operands, including forward
+			// references, so every stage receives deterministic ID numbers.
+			uint32_t resultIndex = spv_result_index(op);
+			if (resultIndex != 0U && resultIndex < wc) {
+				uint32_t mapped = spv_map(module, stage, inst[resultIndex]);
+				if (!inside && op == 59U) { spv_insert(&module->interfaces, mapped); }
+			}
+			struct BtrcSpvBuf* target = inside ? &module->functions : &module->types;
+			if (!spv_reserve(target, (size_t)wc)) { return; }
+			target->words[target->count] = inst[0];
+			for (uint32_t i = 1U; i < wc; i++) {
+				uint32_t value = inst[i];
+				if (spv_id_operand(op, i)) { value = spv_map(module, stage, value); }
+				target->words[target->count + (size_t)i] = value;
+			}
+			target->count += (size_t)wc;
+		}
+		if (op == 56U) {
+			inside = false;
+			skip = false;
+		}
+	}
+}
+
+@noThrow
+void spv_decorate(struct BtrcSpvModule* module, struct BtrcSpvStage* stage, uint32_t ordinal, uint32_t base) {
+	size_t pos = 5;
+	while (pos < stage->count) {
+		const uint32_t* inst = stage->words + pos;
+		uint32_t wc = inst[0] >> 16;
+		uint32_t op = inst[0] & 0xFFFFU;
+		pos += (size_t)wc;
+		if ((op != 71U && op != 72U) || inst[1] == stage->inputId) { continue; }
+		spv_push(&module->decorations, inst[0]);
+		spv_push(&module->decorations, spv_map(module, stage, inst[1]));
+		if (op == 71U && wc == 4U && inst[2] == 33U) {
+			// Binding zero is the per-stage uniform. Other slots are local
+			// to the contiguous resource range assigned by the descriptor.
+			spv_push(&module->decorations, inst[2]);
+			spv_push(&module->decorations, inst[3] == 0U ? 3U + ordinal : base + (inst[3] - 1U));
+		} else {
+			spv_append(&module->decorations, inst + 2, (size_t)(wc - 2U));
+		}
+	}
+}
+
+@noThrow
+bool spv_stage(struct BtrcSpvModule* module, const uint32_t* words, size_t count,
+		uint32_t ordinal, uint32_t base, struct BtrcSpvCall* call) {
+	if (count < (size_t)5 || words[0] != 0x07230203U) {
+		module->fault = (const char*)"has invalid SPIR-V header magic";
+		return false;
+	}
+	if (words[3] == 0U || words[3] > 1048576U) {
+		module->fault = (const char*)"has invalid SPIR-V ID bound";
+		return false;
+	}
+	struct BtrcSpvStage stage;
+	stage.words = words;
+	stage.count = count;
+	stage.bound = words[3];
+	stage.ids = (uint32_t*)calloc((size_t)stage.bound, sizeof(uint32_t));
+	if (stage.ids == null) { return false; }
+	bool valid = spv_discover(module, &stage);
+	if (valid) {
+		spv_copy_stage(module, &stage);
+		spv_decorate(module, &stage, ordinal, base);
+		call->functionId = 0U;
+		call->returnType = 0U;
+		if (stage.functionId != 0U && stage.functionId < stage.bound) {
+			call->functionId = stage.ids[stage.functionId];
+			if (stage.returnType < stage.bound) { call->returnType = stage.ids[stage.returnType]; }
+		} else if (stage.wrapperId != 0U && stage.wrapperId < stage.bound) {
+			call->functionId = stage.ids[stage.wrapperId];
+			call->returnType = module->voidId;
+		}
+	}
+	free(stage.ids);
+	return valid;
+}
+
+// Emit the chain after all stage functions. The first non-void input is
+// OpConstantNull. Each typed call passes its result to the following stage.
+@noThrow
+uint32_t spv_chain(struct BtrcSpvModule* module, const struct BtrcSpvCall* calls, uint32_t count) {
+	uint32_t mainId = spv_id(module);
+	uint32_t labelId = spv_id(module);
+	uint32_t current = 0U;
+	uint32_t ops[4];
+	if (calls[0].returnType != 0U && calls[0].returnType != module->voidId) {
+		current = spv_id(module);
+		ops[0] = calls[0].returnType;
+		ops[1] = current;
+		spv_inst(&module->types, 46U, ops, 2U); // OpConstantNull
+	}
+	struct BtrcSpvBuf* body = &module->functions;
+	ops[0] = module->voidId;
+	ops[1] = mainId;
+	ops[2] = 0U;
+	ops[3] = module->mainType;
+	spv_inst(body, 54U, ops, 4U); // OpFunction
+	spv_inst(body, 248U, &labelId, 1U); // OpLabel
+	for (uint32_t i = 0U; i < count; i++) {
+		if (calls[i].functionId == 0U) { continue; }
+		ops[1] = spv_id(module);
+		ops[2] = calls[i].functionId;
+		if (calls[i].returnType != 0U && calls[i].returnType != module->voidId && current != 0U) {
+			ops[0] = calls[i].returnType;
+			ops[3] = current;
+			spv_inst(body, 57U, ops, 4U); // OpFunctionCall
+			current = ops[1];
+		} else {
+			ops[0] = module->voidId;
+			spv_inst(body, 57U, ops, 3U);
+		}
+	}
+	spv_push(body, spv_header(253U, 1U)); // OpReturn
+	spv_push(body, spv_header(56U, 1U)); // OpFunctionEnd
+	return mainId;
+}
+
+@noThrow
+bool spv_finish(struct BtrcSpvModule* module, const struct BtrcSpvCall* calls,
+		uint32_t count, bool pixels, uint32_t** words, size_t* wordCount) {
+	uint32_t mainId = spv_chain(module, calls, count);
+	if (module->capabilities.failed || module->interfaces.failed || module->types.failed ||
+		module->functions.failed || module->decorations.failed) { return false; }
+	struct BtrcSpvBuf* result = &module->output;
+	spv_push(result, 0x07230203U);
+	spv_push(result, 0x00010500U);
+	spv_push(result, 0U);
+	spv_push(result, module->nextId);
+	spv_push(result, 0U);
+	for (size_t i = 0; i < module->capabilities.count; i++) {
+		spv_inst(result, 17U, &module->capabilities.words[i], 1U); // OpCapability
+	}
+
+	const char* glsl = (const char*)"GLSL.std.450";
+	size_t length = strlen(glsl);
+	spv_push(result, spv_header(11U, 3U + (uint32_t)(length >> (size_t)2))); // OpExtInstImport
+	spv_push(result, module->glslId);
+	spv_string(result, glsl, length);
+	uint32_t ops[5];
+	ops[0] = 0U;
+	ops[1] = 1U;
+	spv_inst(result, 14U, ops, 2U); // OpMemoryModel Logical GLSL450
+
+	const char* entry = (const char*)"btrc_fused_main";
+	length = strlen(entry);
+	uint32_t entryWords = 4U + (uint32_t)(length >> (size_t)2) + (uint32_t)module->interfaces.count;
+	spv_push(result, spv_header(15U, entryWords)); // OpEntryPoint
+	spv_push(result, 5U); // GLCompute
+	spv_push(result, mainId);
+	spv_string(result, entry, length);
+	spv_append(result, module->interfaces.words, module->interfaces.count);
+	ops[0] = mainId;
+	ops[1] = 17U; // LocalSize
+	ops[2] = pixels ? 8U : 64U;
+	ops[3] = pixels ? 8U : 1U;
+	ops[4] = 1U;
+	spv_inst(result, 16U, ops, 5U); // OpExecutionMode
+
+	spv_append(result, module->decorations.words, module->decorations.count);
+	spv_append(result, module->types.words, module->types.count);
+	spv_append(result, module->functions.words, module->functions.count);
+	if (result->failed) { return false; }
+	*words = result->words;
+	*wordCount = result->count;
+	result->words = (uint32_t*)0;
+	return true;
+}
+
+@noThrow
+void spv_dispose(struct BtrcSpvModule* module) {
+	free(module->capabilities.words);
+	free(module->decorations.words);
+	free(module->types.words);
+	free(module->functions.words);
+	free(module->interfaces.words);
+	free(module->typeOffsets);
+	free(module->output.words);
+}

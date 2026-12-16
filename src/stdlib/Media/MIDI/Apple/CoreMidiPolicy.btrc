@@ -1,0 +1,167 @@
+//! CoreMIDI exposes MIDI 1.0 in Universal MIDI Packets. Resolve endpoints
+//! on the control thread. The read block borrows one packet's words at a time.
+
+@noThrow size_t coreCount(int input);
+@noThrow unsigned int coreEndpoint(int input, size_t index);
+@noThrow int coreIdentity(unsigned int endpoint, int* unique);
+@noThrow void coreText(unsigned int endpoint, int field, char* target);
+@noThrow int coreVirtual(unsigned int endpoint);
+@noThrow unsigned int coreFind(int uniqueId, int input);
+@noThrow int coreConnect(void* owner, int input, unsigned int* endpoint, const char* name, void* device);
+@noThrow void coreDispose(void* platform, int input);
+@noThrow int coreAdd(void* events, const unsigned int* words, unsigned int count);
+@noThrow int coreFlush(void* events);
+@noThrow long strtol(const char* text, char** end, int base);
+@noThrow void* memcpy(void* target, const void* source, size_t size);
+
+enum {
+    CORE_DISPLAY_NAME = 0, CORE_NAME = 1, CORE_MAKER = 2
+};
+
+struct CoreMidiBatch {
+    void* events;
+    int* sysexOpen;
+};
+
+@noThrow bool coreMidiDescribe(unsigned int endpoint, int input, struct BtrcMidiDeviceRow* row) {
+    struct BtrcMidiDeviceRow value = {};
+    int unique = 0;
+    if (endpoint == 0U || coreIdentity(endpoint, &unique) == 0) { return false; }
+    int at = midiPortText(value.id, 0, "coremidi:", PORT_TEXT);
+    if (unique < 0) { at = midiPortText(value.id, at, "-", 1); }
+    unsigned int magnitude = unique < 0 ? (unsigned int)(-(long long)unique) : (unsigned int)unique;
+    midiPortDecimal(value.id, at, magnitude);
+    coreText(endpoint, CORE_DISPLAY_NAME, value.name);
+    if (value.name[0] == 0) { coreText(endpoint, CORE_NAME, value.name); }
+    coreText(endpoint, CORE_MAKER, value.manufacturer);
+    value.isVirtual = coreVirtual(endpoint);
+    value.input = input;
+    value.output = 1 - input;
+    *row = value;
+    return true;
+}
+
+@noThrow int coreMidiList(void* inventory) {
+    for (int input = 1; input >= 0; input--) {
+        size_t count = coreCount(input);
+        for (size_t index = 0; index < count; index++) {
+            struct BtrcMidiDeviceRow row;
+            if (!coreMidiDescribe(coreEndpoint(input, index), input, &row)) { continue; }
+            if (midiPortAppend(inventory, &row) != PORT_OK) { return PORT_FAILED; }
+        }
+    }
+    return PORT_OK;
+}
+
+// CoreMIDI unique IDs are signed, including IDs assigned to virtual endpoints.
+@noThrow unsigned int coreMidiLookup(const char* id, int input) {
+    int at = 0;
+    if (!midiPortPrefix(id, &at, "coremidi:")) { return 0U; }
+    char* end = null;
+    long value = strtol(id + at, &end, 10);
+    if (end == id + at || *end != 0 || value < -2147483648LL || value > 2147483647LL) { return 0U; }
+    return coreFind((int)value, input);
+}
+
+@noThrow int midiPortConnect(struct MidiPortRequest* request) {
+    unsigned int endpoint = 0U;
+    if (request->id != null) {
+        endpoint = coreMidiLookup(request->id, request->input);
+        if (endpoint == 0U) { return PORT_MISSING; }
+    }
+    if (!midiPortAllocate(request)) { return PORT_FAILED; }
+    int status = coreConnect(request->owner, request->input, &endpoint, request->row->name, request->handle);
+    if (status != PORT_OK) { return status; }
+    // A virtual input appears to other clients as a destination. Report
+    // the direction from the perspective of the opening program.
+    if (coreMidiDescribe(endpoint, request->input, request->row)) { return PORT_OK; }
+    return request->id == null ? PORT_FAILED : PORT_MISSING;
+}
+
+@noThrow void midiPortDispose(void* device, int input) {
+    coreDispose(device, input);
+    free(device);
+}
+
+@noThrow void coreMidiReceive(void* port, const unsigned int* words, unsigned int count, unsigned long long stamp) {
+    unsigned char widths[16] = {1, 1, 1, 2, 2, 4, 1, 1, 2, 2, 2, 3, 3, 4, 4, 4};
+    unsigned int at = 0U;
+    while (at < count) {
+        unsigned int word = words[at];
+        unsigned int kind = word >> 28;
+        unsigned int width = (unsigned int)widths[kind];
+        if (width > count - at) { break; }
+        unsigned char bytes[8];
+        int length = 0;
+        unsigned char status = (unsigned char)(word >> 16);
+        if ((kind == 2U && status >= 0x80 && status < 0xF0) ||
+            (kind == 1U && status >= 0xF1 && status != 0xF7)) {
+            bytes[0] = status;
+            bytes[1] = (unsigned char)((word >> 8) & 127U);
+            bytes[2] = (unsigned char)(word & 127U);
+            length = midiPortShortLength((int)status);
+        } else if (kind == 3U) {
+            unsigned int form = (word >> 20) & 15U;
+            unsigned int size = (word >> 16) & 15U;
+            if (size <= 6U && form <= 3U) {
+                unsigned int second = words[at + 1U];
+                if (form == 0U || form == 1U) { bytes[length++] = 0xF0; }
+                for (unsigned int index = 0U; index < size; index++) {
+                    unsigned int byte = index < 2U ? word >> ((1U - index) * 8U) : second >> ((5U - index) * 8U);
+                    bytes[length++] = (unsigned char)(byte & 127U);
+                }
+                if (form == 0U || form == 3U) { bytes[length++] = 0xF7; }
+            }
+        }
+        if (length != 0) { btrcMidiDeliverBytes(port, bytes, (size_t)length, stamp); }
+        at += width;
+    }
+}
+
+@noThrow int coreMidiAdd(void* events, const unsigned int* words, unsigned int count) {
+    if (coreAdd(events, words, count) != 0) { return PORT_OK; }
+    if (coreFlush(events) != PORT_OK) { return PORT_FAILED; }
+    return coreAdd(events, words, count) != 0 ? PORT_OK : PORT_FAILED;
+}
+
+// Each SysEx7 packet carries up to six data bytes. The form encodes the
+// F0 and F7 delimiters, so neither delimiter goes in the payload.
+@noThrow int coreMidiSysex(struct CoreMidiBatch* batch, const unsigned char* bytes, unsigned int count, bool last) {
+    unsigned int form = last ? (*batch->sysexOpen != 0 ? 3U : 0U) : (*batch->sysexOpen != 0 ? 2U : 1U);
+    unsigned char payload[6] = {0};
+    memcpy(payload, bytes, (size_t)count);
+    unsigned int words[2];
+    words[0] = 0x30000000U | (form << 20) | (count << 16) | ((unsigned int)payload[0] << 8) | (unsigned int)payload[1];
+    words[1] = ((unsigned int)payload[2] << 24) | ((unsigned int)payload[3] << 16) |
+        ((unsigned int)payload[4] << 8) | (unsigned int)payload[5];
+    int status = coreMidiAdd(batch->events, words, 2U);
+    if (status == PORT_OK) { *batch->sysexOpen = last ? 0 : 1; }
+    return status;
+}
+
+@noThrow int midiPortEmit(void* output, const struct BtrcMidiRecord* record) {
+    struct CoreMidiBatch* batch = (struct CoreMidiBatch*)output;
+    if (record == null) { return coreFlush(batch->events); }
+    if ((record->flags & PORT_SYSEX) == 0) {
+        unsigned int status = (unsigned int)record->bytes[0];
+        unsigned int kind = status >= 0xF0U ? 0x10000000U : 0x20000000U;
+        unsigned int word = kind | (status << 16) | ((unsigned int)record->bytes[1] << 8) | (unsigned int)record->bytes[2];
+        return coreMidiAdd(batch->events, &word, 1U);
+    }
+    const unsigned char* bytes = record->bytes;
+    unsigned int length = record->length;
+    bool ends = (record->flags & PORT_END) != 0;
+    if ((record->flags & PORT_START) != 0 && length > 0U) {
+        bytes = bytes + 1;
+        length--;
+    }
+    if (ends && (record->flags & PORT_ABORTED) == 0 && length > 0U) { length--; }
+    while (length > 6U || (length > 0U && !ends)) {
+        unsigned int taken = length > 6U ? 6U : length;
+        int status = coreMidiSysex(batch, bytes, taken, false);
+        if (status != PORT_OK) { return status; }
+        bytes = bytes + taken;
+        length -= taken;
+    }
+    return ends ? coreMidiSysex(batch, bytes, length, true) : PORT_OK;
+}

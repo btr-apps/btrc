@@ -1,0 +1,94 @@
+//! Shared image limits and delivery policy. The transport owns the native
+//! buffers. The queue only names their slots, so taking a frame transfers
+//! its reference without copying pixels or moving the other buffers.
+
+// Accept UHD and DCI 8K in either orientation. Bound padding separately.
+enum { BTRC_SHARED_FRAME_MAX_BYTES = 268435456 };
+
+@noThrow
+bool btrcSharedFrameDimensions(uint64_t width, uint64_t height) {
+	return width > 0ULL && height > 0ULL && width <= 16384ULL && height <= 16384ULL &&
+		width * height <= 8192ULL * 4320ULL;
+}
+
+@noThrow
+bool btrcSharedFrameStorage(uint64_t width, uint64_t height, uint64_t strideBytes, uint64_t allocationBytes) {
+	// Bound both factors before multiplying, including on a 32-bit host.
+	return btrcSharedFrameDimensions(width, height) && allocationBytes <= (uint64_t)BTRC_SHARED_FRAME_MAX_BYTES &&
+		strideBytes >= width * 4ULL && strideBytes <= allocationBytes && strideBytes * height <= allocationBytes;
+}
+
+@noThrow
+bool sharedFramePackedBGRA(bool bgra, size_t planes, size_t bytes, size_t elementWidth, size_t elementHeight) {
+	return bgra && planes == (size_t)0 && bytes == (size_t)4 && elementWidth == (size_t)1 && elementHeight == (size_t)1;
+}
+
+// HardwareBuffer reports stride in pixels. A zero stride means the
+// allocation's row layout is opaque to the consumer.
+@noThrow
+bool sharedFrameSampledRGBA(uint32_t width, uint32_t height, uint32_t stride, uint32_t layers, bool rgba, bool sampled, bool protectedContent) {
+	if (layers != 1u || !rgba || !sampled || protectedContent) { return false; }
+	if (stride == 0u) { return btrcSharedFrameDimensions(width, height); }
+	return btrcSharedFrameStorage(width, height, (uint64_t)stride * 4ULL, (uint64_t)BTRC_SHARED_FRAME_MAX_BYTES);
+}
+
+// Acknowledging an announcement and presenting its frame are independent.
+// Turning announcements off clears the count but preserves held frames.
+// A push-only endpoint uses one extra slot to replace unannounced frames.
+enum { FRAME_HELD_LIMIT = 2, FRAME_LATEST = 2, FRAME_SLOT_COUNT = 3 };
+
+struct SharedFrameQueue {
+	int head;
+	int held;
+	bool latest;
+	bool announcing;
+	unsigned int announcements;
+	unsigned int window;
+};
+
+@noThrow
+bool frameAnnouncements(struct SharedFrameQueue* queue, bool enabled, unsigned int window) {
+	bool changed = queue->announcing != enabled;
+	queue->announcing = enabled;
+	queue->window = enabled ? window : 0u;
+	if (!enabled) { queue->announcements = 0u; }
+	return changed;
+}
+
+@noThrow
+bool frameTakeAnnouncement(struct SharedFrameQueue* queue) {
+	if (queue->announcements == 0u) { return false; }
+	queue->announcements--;
+	return true;
+}
+
+@noThrow
+bool frameQueueFull(const struct SharedFrameQueue* queue) {
+	return queue->held == FRAME_HELD_LIMIT;
+}
+
+@noThrow
+int frameOfferSlot(struct SharedFrameQueue* queue) {
+	if (!queue->announcing) {
+		queue->latest = true;
+		return FRAME_LATEST;
+	}
+	if (frameQueueFull(queue)) { return -1; }
+	int tail = queue->head + queue->held;
+	queue->held++;
+	queue->announcements++;
+	return tail >= FRAME_HELD_LIMIT ? tail - FRAME_HELD_LIMIT : tail;
+}
+
+@noThrow
+int frameTakeSlot(struct SharedFrameQueue* queue) {
+	if (queue->held > 0) {
+		int slot = queue->head;
+		queue->held--;
+		queue->head = slot + 1 == FRAME_HELD_LIMIT ? 0 : slot + 1;
+		return slot;
+	}
+	if (!queue->latest) { return -1; }
+	queue->latest = false;
+	return FRAME_LATEST;
+}

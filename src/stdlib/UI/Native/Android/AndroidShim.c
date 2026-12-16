@@ -19,10 +19,16 @@
 #include <time.h>
 #include <unistd.h>
 
+static bool btrcAndroidPublish(const BtrcShimEvent* events, unsigned int count, const char* text, bool touch);
+static void btrcAndroidFlushPlacement(BtrcShimWindow* window);
+static double btrcAndroidDensity(void);
+#include "AndroidPixels.generated.h"
+#include "AndroidShimPolicy.generated.h"
+
 /* The values Shim.java pushes are this header's. */
 _Static_assert(BTRC_SHIM_EVENT_WINDOW_SHOWN == 3 && BTRC_SHIM_EVENT_WINDOW_RESIZED == 6 && BTRC_SHIM_EVENT_WINDOW_PIXEL_SIZE_CHANGED == 7, "Shim.java's window events");
 _Static_assert(BTRC_SHIM_EVENT_WINDOW_MOUSE_ENTER == 11 && BTRC_SHIM_EVENT_WINDOW_FOCUS_GAINED == 13 && BTRC_SHIM_EVENT_WINDOW_CLOSE_REQUESTED == 15, "Shim.java's window events");
-_Static_assert(BTRC_SHIM_EVENT_KEY_DOWN == 16 && BTRC_SHIM_EVENT_TEXT_INPUT == 19 && BTRC_SHIM_EVENT_MOUSE_MOTION == 20 && BTRC_SHIM_EVENT_MOUSE_WHEEL == 23, "Shim.java's input events");
+_Static_assert(BTRC_SHIM_EVENT_KEY_DOWN == 16 && BTRC_SHIM_EVENT_KEY_UP == 17 && BTRC_SHIM_EVENT_TEXT_INPUT == 19 && BTRC_SHIM_EVENT_MOUSE_MOTION == 20 && BTRC_SHIM_EVENT_MOUSE_BUTTON_DOWN == 21 && BTRC_SHIM_EVENT_MOUSE_BUTTON_UP == 22 && BTRC_SHIM_EVENT_MOUSE_WHEEL == 23, "Shim.java's input events");
 _Static_assert(BTRC_SHIM_EVENT_CONTROL_ACTIVATED == 24 && BTRC_SHIM_EVENT_CONTROL_SLIDER_PRESSED == 27 && BTRC_SHIM_EVENT_CONTROL_SELECT_OPENED == 31, "Shim.java's control events");
 _Static_assert(BTRC_SHIM_EVENT_CONTROL_TEXT_CHANGED == 35 && BTRC_SHIM_EVENT_CONTROL_SCROLLBAR_CHANGED == 38 && BTRC_SHIM_EVENT_CONTROL_WEB_NAVIGATION == 40, "Shim.java's control events");
 _Static_assert(BTRC_SHIM_EVENT_DISPLAY_FRAME == 46, "Shim.java's display-frame event");
@@ -39,24 +45,20 @@ _Static_assert(BTRC_SHIM_EVENT_WINDOW_MODE_CHANGED == 49 && BTRC_SHIM_EVENT_POIN
 _Static_assert(BTRC_SHIM_WINDOW_MODE_FULL_SCREEN == 0 && BTRC_SHIM_WINDOW_MODE_POINTER_LOCK == 1, "ShimModes.java's modes");
 _Static_assert(BTRC_SHIM_WINDOW_MODE_REQUESTED == 0 && BTRC_SHIM_WINDOW_MODE_USER == 1 && BTRC_SHIM_WINDOW_MODE_FOCUS_LOST == 2 && BTRC_SHIM_WINDOW_MODE_REFUSED == 3, "ShimModes.java's reasons");
 
-enum { BTRC_ANDROID_QUEUE = 16384 };
-
-struct BtrcShimFileDialog {
-	int id;
-	char** paths;
-	int pathCount;
-	bool pathsLoaded;
-};
+static bool shimEventAllowed(const void* source, unsigned int index);
+static void shimWriteEvent(unsigned int slot, const void* source, unsigned int index, bool stamp);
+static void shimReadEvent(unsigned int slot, void* output, const char* text);
+static unsigned int shimEventType(unsigned int slot);
+static unsigned int shimEventWindow(unsigned int slot);
+static void shimShiftEvent(unsigned int from, unsigned int to);
+#include "../Shim/ShimEventQueuePolicy.generated.h"
 
 static struct {
-	BtrcShimEvent events[BTRC_ANDROID_QUEUE];
-	char* texts[BTRC_ANDROID_QUEUE];
-	unsigned int head;
-	unsigned int count;
+	BtrcShimEvent events[SHIM_QUEUE_CAPACITY];
+	ShimEventQueue queue;
 	pthread_mutex_t lock;
 	pthread_cond_t arrived;
 	bool (*accept)(const BtrcShimEvent* event);
-	char* handed;
 	unsigned long serial;
 } btrcAndroidQueue = {.lock = PTHREAD_MUTEX_INITIALIZER, .arrived = PTHREAD_COND_INITIALIZER};
 
@@ -66,7 +68,10 @@ static jclass btrcAndroidDrawn;
 static jclass btrcAndroidViews;
 static pthread_t btrcAndroidThread;
 static bool btrcAndroidStarted;
-static BtrcShimWindow* btrcAndroidWindows;
+static BtrcShimWindow** androidWindows(void) {
+	static BtrcShimWindow* windows;
+	return &windows;
+}
 static char btrcAndroidFailure[160];
 static BtrcShimLiveResizeFn btrcAndroidLiveResize;
 
@@ -147,45 +152,52 @@ jint JNI_OnLoad(JavaVM* machine, void* reserved) {
 	return JNI_VERSION_1_6;
 }
 
-bool btrcAndroidPush(const BtrcShimEvent* event, const char* text) {
-	bool queued = false;
+static bool shimEventAllowed(const void* source, unsigned int index) {
+	return !btrcAndroidQueue.accept || btrcAndroidQueue.accept((const BtrcShimEvent*)source + index);
+}
+
+static void shimWriteEvent(unsigned int slot, const void* source, unsigned int index, bool stamp) {
+	BtrcShimEvent* event = &btrcAndroidQueue.events[slot];
+	*event = ((const BtrcShimEvent*)source)[index];
+	if (stamp && !event->timestampNs) { event->timestampNs = btrcShimTicksNS(); }
+	event->text = NULL;
+}
+
+static void shimReadEvent(unsigned int slot, void* output, const char* text) {
+	BtrcShimEvent* event = output;
+	*event = btrcAndroidQueue.events[slot];
+	event->text = text;
+}
+
+static unsigned int shimEventType(unsigned int slot) { return btrcAndroidQueue.events[slot].type; }
+static unsigned int shimEventWindow(unsigned int slot) { return btrcAndroidQueue.events[slot].window; }
+static void shimShiftEvent(unsigned int from, unsigned int to) { btrcAndroidQueue.events[to] = btrcAndroidQueue.events[from]; }
+
+static bool btrcAndroidPublish(const BtrcShimEvent* events, unsigned int count, const char* text, bool touch) {
 	pthread_mutex_lock(&btrcAndroidQueue.lock);
-	bool (*accept)(const BtrcShimEvent*) = btrcAndroidQueue.accept;
-	if ((accept == NULL || accept(event)) && btrcAndroidQueue.count < BTRC_ANDROID_QUEUE) {
-		unsigned int slot = (btrcAndroidQueue.head + btrcAndroidQueue.count) % BTRC_ANDROID_QUEUE;
-		btrcAndroidQueue.events[slot] = *event;
-		if (btrcAndroidQueue.events[slot].timestampNs == 0ULL) { btrcAndroidQueue.events[slot].timestampNs = btrcShimTicksNS(); }
-		btrcAndroidQueue.events[slot].text = NULL;
-		btrcAndroidQueue.texts[slot] = text == NULL ? NULL : strdup(text);
-		btrcAndroidQueue.count++;
-		queued = true;
+	bool queued = shimEnqueue(&btrcAndroidQueue.queue, events, count, text, touch);
+	if (queued || !touch) {
+		btrcAndroidQueue.serial++;
+		pthread_cond_broadcast(&btrcAndroidQueue.arrived);
 	}
-	btrcAndroidQueue.serial++;
-	pthread_cond_broadcast(&btrcAndroidQueue.arrived);
 	pthread_mutex_unlock(&btrcAndroidQueue.lock);
 	return queued;
 }
 
+bool btrcAndroidPush(const BtrcShimEvent* event, const char* text) {
+	return btrcAndroidPublish(event, 1u, text, false);
+}
+
 int btrcAndroidQueued(unsigned int firstType, unsigned int lastType) {
-	int found = 0;
 	pthread_mutex_lock(&btrcAndroidQueue.lock);
-	for (unsigned int index = 0; index < btrcAndroidQueue.count; index++) {
-		unsigned int type = btrcAndroidQueue.events[(btrcAndroidQueue.head + index) % BTRC_ANDROID_QUEUE].type;
-		if (type >= firstType && type <= lastType) { found++; }
-	}
+	int found = shimQueued(&btrcAndroidQueue.queue, firstType, lastType);
 	pthread_mutex_unlock(&btrcAndroidQueue.lock);
 	return found;
 }
 
 void btrcAndroidQueueFlush(void) {
 	pthread_mutex_lock(&btrcAndroidQueue.lock);
-	for (unsigned int index = 0; index < btrcAndroidQueue.count; index++) {
-		unsigned int slot = (btrcAndroidQueue.head + index) % BTRC_ANDROID_QUEUE;
-		free(btrcAndroidQueue.texts[slot]);
-		btrcAndroidQueue.texts[slot] = NULL;
-	}
-	btrcAndroidQueue.head = 0u;
-	btrcAndroidQueue.count = 0u;
+	shimDiscard(&btrcAndroidQueue.queue, true, 0u, BTRC_SHIM_EVENT_USER);
 	pthread_mutex_unlock(&btrcAndroidQueue.lock);
 }
 
@@ -200,16 +212,7 @@ JNIEXPORT void JNICALL Java_dev_btrc_shim_Shim_pushDisplayFrame(JNIEnv* env, jcl
         jlong timestampNs, jlong targetTimestampNs, jint refreshRateMillihertz, jdouble displayScale, jlong sequence) {
     (void)env;
     (void)type;
-    BtrcShimEvent event;
-    memset(&event, 0, sizeof event);
-    event.type = BTRC_SHIM_EVENT_DISPLAY_FRAME;
-    event.window = (unsigned int)window;
-    event.frameTimestampNs = timestampNs > 0 ? (unsigned long long)timestampNs : 0ULL;
-    event.frameTargetTimestampNs = targetTimestampNs > 0 ? (unsigned long long)targetTimestampNs : 0ULL;
-    event.frameRefreshRateMillihertz = (int)refreshRateMillihertz;
-    event.frameDisplayScale = (double)displayScale;
-    event.frameSequence = sequence > 0 ? (unsigned long long)sequence : 0ULL;
-    (void)btrcAndroidPush(&event, NULL);
+    androidDisplayFrame(window, timestampNs, targetTimestampNs, refreshRateMillihertz, displayScale, sequence);
 }
 
 /* Keep every contact of one native frame together. MotionEvent pointer ids span 0..31. */
@@ -217,71 +220,23 @@ JNIEXPORT void JNICALL Java_dev_btrc_shim_Shim_pushTouches(JNIEnv* env, jclass t
         jintArray contacts, jfloatArray positions, jfloat width, jfloat height,
         jint modifiers, jdouble timestamp, jboolean indirect) {
     (void)type;
-    enum { MAX_CONTACTS = 32 };
     jsize fields = (*env)->GetArrayLength(env, contacts);
-    jsize count = fields / 3;
-    if (!count || count > MAX_CONTACTS || fields != count * 3 ||
-        (*env)->GetArrayLength(env, positions) != count * 2 || width <= 0 || height <= 0) return;
-    jint ids[MAX_CONTACTS * 3];
-    jfloat xy[MAX_CONTACTS * 2];
+    int count = androidContactCount(fields, (*env)->GetArrayLength(env, positions), width, height);
+    if (!count) return;
+    jint ids[ANDROID_MAX_CONTACTS * 3];
+    jfloat xy[ANDROID_MAX_CONTACTS * 2];
     (*env)->GetIntArrayRegion(env, contacts, 0, fields, ids);
     (*env)->GetFloatArrayRegion(env, positions, 0, count * 2, xy);
     if ((*env)->ExceptionCheck(env)) return;
-    BtrcShimEvent events[MAX_CONTACTS];
-    for (int i = 0; i < count; i++) {
-        events[i] = (BtrcShimEvent){
-            .type = BTRC_SHIM_EVENT_TOUCH, .window = (unsigned int)window, .modifiers = (unsigned int)modifiers,
-            .x = xy[2*i], .y = xy[2*i+1],
-            .touchId = (long long)((unsigned long long)(unsigned int)ids[3*i] << 32 | (unsigned int)ids[3*i+1]),
-            .touchKind = indirect ? BTRC_SHIM_TOUCH_INDIRECT : BTRC_SHIM_TOUCH_DIRECT, .touchPhase = (unsigned int)ids[3*i+2],
-            .touchX = xy[2*i] / width, .touchY = xy[2*i+1] / height,
-            .touchWidth = width, .touchHeight = height, .touchTime = timestamp, .touchRemaining = (unsigned int)(count - i - 1)
-        };
-    }
-    pthread_mutex_lock(&btrcAndroidQueue.lock);
-    bool accept = (unsigned int)count <= BTRC_ANDROID_QUEUE - btrcAndroidQueue.count;
-    for (int i = 0; accept && btrcAndroidQueue.accept && i < count; i++) accept = btrcAndroidQueue.accept(&events[i]);
-    if (accept) {
-        for (int i = 0; i < count; i++) {
-            unsigned slot = (btrcAndroidQueue.head + btrcAndroidQueue.count++) % BTRC_ANDROID_QUEUE;
-            btrcAndroidQueue.events[slot] = events[i];
-            btrcAndroidQueue.texts[slot] = NULL;
-        }
-        btrcAndroidQueue.serial++;
-        pthread_cond_broadcast(&btrcAndroidQueue.arrived);
-    }
-    pthread_mutex_unlock(&btrcAndroidQueue.lock);
+    androidTouchFrame(window, ids, xy, count, width, height, modifiers, timestamp, indirect != JNI_FALSE);
 }
 
 /* Shim.push: what a person did, from the UI thread or the web engine's. */
 JNIEXPORT void JNICALL Java_dev_btrc_shim_Shim_push(JNIEnv* env, jclass class, jint type, jint window, jint control, jfloat x, jfloat y, jfloat wheelX, jfloat wheelY, jint button, jint clicks, jint scancode, jint key, jint modifiers, jint data1, jint data2, jint down, jdouble value, jstring text) {
 	(void)class;
-	BtrcShimEvent event;
-	memset(&event, 0, sizeof event);
-	event.type = (unsigned int)type;
-	event.window = (unsigned int)window;
-	event.control = (unsigned int)control;
-	event.x = x;
-	event.y = y;
-	event.wheelX = wheelX;
-	event.wheelY = wheelY;
-	event.button = (unsigned int)button;
-	event.clicks = (unsigned int)clicks;
-	event.scancode = (unsigned int)scancode;
-	event.key = (unsigned int)key;
-	event.modifiers = (unsigned int)modifiers;
-	event.data1 = data1;
-	event.data2 = data2;
-	event.down = down;
-	if (type == BTRC_SHIM_EVENT_KEY_DOWN || type == BTRC_SHIM_EVENT_KEY_UP) {
-		if (data1 > 0) { event.physicalSet = BTRC_SHIM_PHYSICAL_EVDEV; event.physicalCode = (unsigned int)data1; }
-		event.repeat = down && data2 > 0;
-	} else if (type == BTRC_SHIM_EVENT_MOUSE_MOTION || type == BTRC_SHIM_EVENT_MOUSE_BUTTON_DOWN || type == BTRC_SHIM_EVENT_MOUSE_BUTTON_UP) {
-		event.pointerDirectTouch = data2 != 0 ? 1u : 0u;
-	}
-	event.value = value;
 	char* characters = btrcAndroidText(env, text);
-	btrcAndroidPush(&event, characters);
+	androidInput(type, window, control, x, y, wheelX, wheelY, button, clicks, scancode,
+		key, modifiers, data1, data2, down, value, characters);
 	free(characters);
 }
 
@@ -304,46 +259,39 @@ static bool btrcAndroidRedirect(FILE* stream, int descriptor, const char* path) 
  * test host reads them, with its result beside them when it ends. */
 extern int main(int count, char** arguments);
 
+static int androidRunMain(int argc, char** argv) { return main(argc, argv); }
+
+static char* androidReadArgument(void* opaque, void* arguments, int index) {
+	JNIEnv* env = opaque;
+	jstring item = (*env)->GetObjectArrayElement(env, (jobjectArray)arguments, (jsize)index);
+	char* text = btrcAndroidText(env, item);
+	(*env)->DeleteLocalRef(env, item);
+	return text;
+}
+
 extern int btrcAudioAndroidInstall(JavaVM*, jobject) __attribute__((weak));
 
 JNIEXPORT jint JNICALL Java_dev_btrc_shim_ShimActivity_nativeMain(JNIEnv* env, jobject activity, jstring directory, jobjectArray arguments) {
-    if (btrcAudioAndroidInstall && btrcAudioAndroidInstall(btrcAndroidMachine, activity) != 0) { return 127; }
+	if (btrcAudioAndroidInstall && btrcAudioAndroidInstall(btrcAndroidMachine, activity) != 0) { return 127; }
 	char* home = btrcAndroidText(env, directory);
-	char path[1024];
-	if (home == NULL || chdir(home) != 0) { return 127; }
-	setenv("HOME", home, 1);
-	setenv("TMPDIR", home, 0);
-	snprintf(path, sizeof path, "%s/stdout.txt", home);
-	if (!btrcAndroidRedirect(stdout, STDOUT_FILENO, path)) { return 127; }
-	snprintf(path, sizeof path, "%s/stderr.txt", home);
-	if (!btrcAndroidRedirect(stderr, STDERR_FILENO, path)) { return 127; }
-	/* Arguments of the form NAME=VALUE before a "--" are the environment. */
-	jsize given = (*env)->GetArrayLength(env, arguments);
-	char** values = calloc((size_t)given + 2u, sizeof *values);
-	int count = 0;
-	bool environment = true;
-	values[count++] = strdup("program");
-	for (jsize index = 0; index < given; index++) {
-		jstring item = (*env)->GetObjectArrayElement(env, arguments, index);
-		char* text = btrcAndroidText(env, item);
-		if (text == NULL) { (*env)->DeleteLocalRef(env, item); continue; }
-		const char* equals = strchr(text, '=');
-		if (environment && strcmp(text, "--") == 0) { environment = false; }
-		else if (environment && equals != NULL) {
-			char* name = strndup(text, (size_t)(equals - text));
-			setenv(name, equals + 1, 1);
-			free(name);
-		} else { environment = false; values[count++] = strdup(text); }
-		free(text);
-		(*env)->DeleteLocalRef(env, item);
+	if (home == NULL) { return 127; }
+	if (chdir(home) != 0 || setenv("HOME", home, 1) != 0 || setenv("TMPDIR", home, 0) != 0 ||
+			!btrcAndroidRedirect(stdout, STDOUT_FILENO, "stdout.txt") ||
+			!btrcAndroidRedirect(stderr, STDERR_FILENO, "stderr.txt")) {
+		free(home);
+		return 127;
 	}
-	int result = main(count, values);
+	/* The program can change directory before it returns. */
+	int directoryFd = open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	free(home);
+	int result = androidStartProgram(env, arguments, (*env)->GetArrayLength(env, arguments));
 	fflush(stdout);
 	fflush(stderr);
-	snprintf(path, sizeof path, "%s/exit.txt", home);
-	FILE* status = fopen(path, "w");
-	if (status != NULL) { fprintf(status, "%d\n", result); fclose(status); }
-	free(home);
+	if (directoryFd >= 0) {
+		int status = openat(directoryFd, "exit.txt", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+		if (status >= 0) { dprintf(status, "%d\n", result); close(status); }
+		close(directoryFd);
+	}
 	return result;
 }
 
@@ -385,18 +333,26 @@ void btrcShimSetDarkAppearance(bool dark) {
 	BTRC_ANDROID_DONE(env);
 }
 
-void btrcShimWindowSetDarkAppearance(BtrcShimWindow* window, bool dark) {
-	if (window == NULL || btrcAndroidEnv() == NULL || btrcAndroidShim == NULL) { return; }
-	BTRC_ANDROID_CALL(env, "windowSetAppearance", "(II)V");
-	(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)window->id, (jint)(dark ? 2 : 1));
-	BTRC_ANDROID_DONE(env);
-}
+static bool androidAttached(void) { return btrcAndroidShim != NULL; }
 
-void btrcShimWindowInheritAppearance(BtrcShimWindow* window) {
-	if (window == NULL || btrcAndroidEnv() == NULL || btrcAndroidShim == NULL) { return; }
-	BTRC_ANDROID_CALL(env, "windowSetAppearance", "(II)V");
-	(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)window->id, (jint)0);
-	BTRC_ANDROID_DONE(env);
+/* A typed JNI adapter owns the cached method for one static Java call. */
+#define BTRC_ANDROID_VOID(name, signature, ...) \
+	if (!btrcAndroidShim) { return; } \
+	BTRC_ANDROID_CALL(env, name, signature); \
+	(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, __VA_ARGS__); \
+	BTRC_ANDROID_DONE(env)
+
+#define BTRC_ANDROID_RESULT(type, call, name, signature, ...) \
+	if (!btrcAndroidShim) { return 0; } \
+	BTRC_ANDROID_CALL(env, name, signature); \
+	type result = (*env)->call(env, btrcAndroidShim, method, __VA_ARGS__); \
+	if (btrcAndroidFailed(env)) { result = 0; } \
+	(*env)->PopLocalFrame(env, NULL); \
+	return result
+
+static void androidAppearance(int id, int appearance) {
+	if (!btrcAndroidEnv()) { return; }
+	BTRC_ANDROID_VOID("windowSetAppearance", "(II)V", (jint)id, (jint)appearance);
 }
 
 static double btrcAndroidDensity(void) {
@@ -405,92 +361,39 @@ static double btrcAndroidDensity(void) {
 		BTRC_ANDROID_CALL(env, "windowDensity", "()F");
 		density = (double)(*env)->CallStaticFloatMethod(env, btrcAndroidShim, method);
 		BTRC_ANDROID_DONE(env);
-		if (density <= 0.0) { density = 1.0; }
+		if (!(density > 0.0)) { density = 1.0; }
 	}
 	return density;
 }
 
-BtrcShimWindow* btrcShimWindowCreate(const char* title, int width, int height) {
-	BtrcShimWindow* window = calloc(1, sizeof *window);
-	if (window == NULL) { btrcAndroidFail("out of memory"); return NULL; }
-	BTRC_ANDROID_CALL(env, "windowCreate", "(Ljava/lang/String;)I");
-	window->id = (unsigned int)(*env)->CallStaticIntMethod(env, btrcAndroidShim, method, btrcAndroidString(env, title));
-	BTRC_ANDROID_DONE(env);
-	if (window->id == 0u) { free(window); btrcAndroidFail("the activity has no frame for a window"); return NULL; }
-	window->title = strdup(title == NULL ? "" : title);
-	window->askedWidth = width;
-	window->askedHeight = height;
-	window->next = btrcAndroidWindows;
-	btrcAndroidWindows = window;
-	return window;
+static int androidWindowCreate(const char* title) {
+	BTRC_ANDROID_RESULT(jint, CallStaticIntMethod, "windowCreate", "(Ljava/lang/String;)I", btrcAndroidString(env, title));
 }
 
-void btrcShimWindowDestroy(BtrcShimWindow* window) {
-	if (window == NULL) { return; }
-	for (BtrcShimWindow** link = &btrcAndroidWindows; *link != NULL; link = &(*link)->next) {
-		if (*link == window) { *link = window->next; break; }
-	}
-	btrcAndroidReleaseNativeWindow(window);
-	btrcShimAccessibilityForget(window);
-	{
-		BTRC_ANDROID_CALL(env, "windowDestroy", "(I)V");
-		(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)window->id);
-		BTRC_ANDROID_DONE(env);
-	}
-	free(window->title);
-	free(window->handles);
-	free(window->rectangles);
-	free(window);
+static void androidWindowDestroy(int id) {
+	BTRC_ANDROID_VOID("windowDestroy", "(I)V", (jint)id);
 }
 
-unsigned int btrcShimWindowId(BtrcShimWindow* window) { return window->id; }
-
-bool btrcShimWindowShow(BtrcShimWindow* window) {
-	window->sized = true;
-	BTRC_ANDROID_CALL(env, "windowShow", "(I)V");
-	(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)window->id);
-	BTRC_ANDROID_DONE(env);
-	return true;
+static void androidWindowShow(int id) {
+	BTRC_ANDROID_VOID("windowShow", "(I)V", (jint)id);
 }
 
-bool btrcShimWindowPresentSheet(BtrcShimWindow* window, BtrcShimWindow* parent) {
-	if (window == NULL || parent == NULL || window == parent) { return false; }
-	window->sized = true;
-	BTRC_ANDROID_CALL(env, "windowPresentSheet", "(IIII)V");
-	(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)window->id, (jint)parent->id, (jint)window->askedWidth, (jint)window->askedHeight);
-	BTRC_ANDROID_DONE(env);
-	return true;
+static void androidPresentSheet(int id, int parent, int width, int height) {
+	BTRC_ANDROID_VOID("windowPresentSheet", "(IIII)V", (jint)id, (jint)parent, (jint)width, (jint)height);
 }
 
-bool btrcShimWindowHide(BtrcShimWindow* window) {
-	BTRC_ANDROID_CALL(env, "windowHide", "(I)V");
-	(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)window->id);
-	BTRC_ANDROID_DONE(env);
-	return true;
+static void androidWindowHide(int id) {
+	BTRC_ANDROID_VOID("windowHide", "(I)V", (jint)id);
 }
 
-bool btrcShimWindowIsHidden(BtrcShimWindow* window) {
-	BTRC_ANDROID_CALL(env, "windowIsShown", "(I)Z");
-	bool shown = (*env)->CallStaticBooleanMethod(env, btrcAndroidShim, method, (jint)window->id) != JNI_FALSE;
-	BTRC_ANDROID_DONE(env);
-	return !shown;
+static bool androidWindowShown(int id) {
+	BTRC_ANDROID_RESULT(jboolean, CallStaticBooleanMethod, "windowIsShown", "(I)Z", (jint)id);
 }
 
 bool btrcShimWindowIsMinimized(BtrcShimWindow* window) { (void)window; return false; }
 
-void btrcShimWindowSetTitle(BtrcShimWindow* window, const char* title) {
-	free(window->title);
-	window->title = strdup(title == NULL ? "" : title);
-	BTRC_ANDROID_CALL(env, "windowSetTitle", "(ILjava/lang/String;)V");
-	(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)window->id, btrcAndroidString(env, title));
-	BTRC_ANDROID_DONE(env);
-}
-
-/* The session gives every window the whole screen: a size asked for is the
- * window's until it is first shown, and no more. */
-void btrcShimWindowSetSize(BtrcShimWindow* window, int width, int height) {
-	window->askedWidth = width;
-	window->askedHeight = height;
+static void androidTitle(int id, const char* title) {
+	BTRC_ANDROID_VOID("windowSetTitle", "(ILjava/lang/String;)V", (jint)id, btrcAndroidString(env, title));
 }
 
 void btrcShimWindowSetMinimumSize(BtrcShimWindow* window, int width, int height) {
@@ -499,86 +402,36 @@ void btrcShimWindowSetMinimumSize(BtrcShimWindow* window, int width, int height)
 	(void)height;
 }
 
-static void btrcAndroidPixelSize(BtrcShimWindow* window, int* width, int* height) {
-	*width = 0;
-	*height = 0;
-	if (!window->sized) { return; }
+static void androidReadPixelSize(BtrcShimWindow* window, int* size) {
 	BTRC_ANDROID_CALL(env, "windowPixelSize", "(I)[I");
-	jintArray size = (*env)->CallStaticObjectMethod(env, btrcAndroidShim, method, (jint)window->id);
-	jint values[2] = {0, 0};
-	if (!btrcAndroidFailed(env) && size != NULL) { (*env)->GetIntArrayRegion(env, size, 0, 2, values); }
+	jintArray values = (*env)->CallStaticObjectMethod(env, btrcAndroidShim, method, (jint)window->id);
+	if (!btrcAndroidFailed(env) && values != NULL) { (*env)->GetIntArrayRegion(env, values, 0, 2, size); }
 	BTRC_ANDROID_DONE(env);
-	*width = values[0];
-	*height = values[1];
-}
-
-int btrcShimWindowWidth(BtrcShimWindow* window) {
-	int width = 0;
-	int height = 0;
-	btrcAndroidPixelSize(window, &width, &height);
-	return width > 0 ? (int)((double)width / btrcAndroidDensity() + 0.5) : window->askedWidth;
-}
-
-int btrcShimWindowHeight(BtrcShimWindow* window) {
-	int width = 0;
-	int height = 0;
-	btrcAndroidPixelSize(window, &width, &height);
-	return height > 0 ? (int)((double)height / btrcAndroidDensity() + 0.5) : window->askedHeight;
-}
-
-int btrcShimWindowPixelWidth(BtrcShimWindow* window) {
-	int width = 0;
-	int height = 0;
-	btrcAndroidPixelSize(window, &width, &height);
-	return width > 0 ? width : (int)((double)window->askedWidth * btrcAndroidDensity() + 0.5);
-}
-
-int btrcShimWindowPixelHeight(BtrcShimWindow* window) {
-	int width = 0;
-	int height = 0;
-	btrcAndroidPixelSize(window, &width, &height);
-	return height > 0 ? height : (int)((double)window->askedHeight * btrcAndroidDensity() + 0.5);
 }
 
 double btrcShimWindowPixelDensity(BtrcShimWindow* window) { (void)window; return btrcAndroidDensity(); }
 
-int btrcShimWindowRefreshRateMillihertz(BtrcShimWindow* window) {
-	if (!btrcAndroidShim) { return 120000; }
-	BTRC_ANDROID_CALL(env, "windowRefreshRateMillihertz", "(I)I");
-	jint mhz = (*env)->CallStaticIntMethod(env, btrcAndroidShim, method, (jint)(window ? window->id : 0u));
-	BTRC_ANDROID_DONE(env);
-	return mhz > 0 ? (int)mhz : 120000;
+static int androidDisplayRate(int id) {
+	BTRC_ANDROID_RESULT(jint, CallStaticIntMethod, "windowRefreshRateMillihertz", "(I)I", (jint)id);
 }
 
-long long btrcShimWindowDisplayId(BtrcShimWindow* window) {
-	if (!btrcAndroidShim) { return 0; }
-	BTRC_ANDROID_CALL(env, "windowDisplayId", "(I)J");
-	jlong did = (*env)->CallStaticLongMethod(env, btrcAndroidShim, method, (jint)(window ? window->id : 0u));
-	BTRC_ANDROID_DONE(env);
-	return (long long)did;
+static long long androidDisplayId(int id) {
+	BTRC_ANDROID_RESULT(jlong, CallStaticLongMethod, "windowDisplayId", "(I)J", (jint)id);
 }
 
 void btrcShimWindowSafeAreaInsets(BtrcShimWindow* window, double* top, double* bottom, double* left, double* right) {
-	double vals[4] = {0.0, 0.0, 0.0, 0.0};
+	jfloat raw[4];
+	bool valid = false;
 	if (btrcAndroidShim && window) {
 		BTRC_ANDROID_CALL(env, "windowSafeAreaInsets", "(I)[F");
 		jfloatArray arr = (*env)->CallStaticObjectMethod(env, btrcAndroidShim, method, (jint)window->id);
 		if (!btrcAndroidFailed(env) && arr != NULL) {
-			jfloat raw[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 			(*env)->GetFloatArrayRegion(env, arr, 0, 4, raw);
-			if (!btrcAndroidFailed(env)) {
-				vals[0] = (double)raw[0];
-				vals[1] = (double)raw[1];
-				vals[2] = (double)raw[2];
-				vals[3] = (double)raw[3];
-			}
+			valid = !btrcAndroidFailed(env);
 		}
 		BTRC_ANDROID_DONE(env);
 	}
-	if (top != NULL) { *top = vals[0]; }
-	if (bottom != NULL) { *bottom = vals[1]; }
-	if (left != NULL) { *left = vals[2]; }
-	if (right != NULL) { *right = vals[3]; }
+	androidInsets(valid ? raw : NULL, top, bottom, left, right);
 }
 
 int btrcShimInputModality(void) {
@@ -589,30 +442,24 @@ int btrcShimInputModality(void) {
 	return (int)mode;
 }
 
-void btrcShimWindowSetDisplayFrameActive(BtrcShimWindow* window, bool active) {
-	if (!btrcAndroidShim || !window) { return; }
-	BTRC_ANDROID_CALL(env, "windowSetDisplayFrameActive", "(IZ)V");
-	(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)window->id, active ? JNI_TRUE : JNI_FALSE);
-	BTRC_ANDROID_DONE(env);
+static void androidDisplayFrameActive(int id, bool active) {
+	BTRC_ANDROID_VOID("windowSetDisplayFrameActive", "(IZ)V", (jint)id, (jboolean)active);
 }
 
-void btrcShimWindowSetCursor(BtrcShimWindow* window, int cursor) {
-	if (!btrcAndroidShim || !window) { return; }
-	BTRC_ANDROID_CALL(env, "windowSetCursor", "(II)V");
-	(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)window->id, (jint)cursor);
-	BTRC_ANDROID_DONE(env);
+static void androidSetCursor(int id, int cursor) {
+	BTRC_ANDROID_VOID("windowSetCursor", "(II)V", (jint)id, (jint)cursor);
 }
 
 /* The Java side resamples the picture to the display's density. A picture
  * it cannot take leaves the cursor as it was. */
 bool btrcShimWindowSetPixelCursor(BtrcShimWindow* window, const unsigned char* rgba, int width, int height, int hotX, int hotY, double scale) {
 	if (!btrcAndroidShim || !window) { return false; }
-	if (rgba != NULL && (width <= 0 || height <= 0 || width > 256 || height > 256 || !(scale > 0.0))) { return false; }
+	jsize bytes = androidCursorBytes(width, height, scale);
+	if (rgba != NULL && !bytes) { return false; }
 	BTRC_ANDROID_CALL(env, "windowSetPixelCursor", "(I[BIIIID)Z");
 	jbyteArray pixels = NULL;
 	bool set = false;
 	if (rgba != NULL) {
-		jsize bytes = (jsize)((size_t)width * (size_t)height * 4u);
 		pixels = (*env)->NewByteArray(env, bytes);
 		if (pixels != NULL) { (*env)->SetByteArrayRegion(env, pixels, 0, bytes, (const jbyte*)rgba); }
 	}
@@ -623,39 +470,12 @@ bool btrcShimWindowSetPixelCursor(BtrcShimWindow* window, const unsigned char* r
 	return set;
 }
 
-/* Full screen hides the system bars and pointer lock is the view system's
- * pointer capture (Java/ShimModes.java). Android has no call that hands an
- * application the system's own key combinations, so it has no keyboard grab. */
-bool btrcShimWindowSupportsMode(BtrcShimWindow* window, int mode) {
-	return window != NULL && (mode == BTRC_SHIM_WINDOW_MODE_FULL_SCREEN || mode == BTRC_SHIM_WINDOW_MODE_POINTER_LOCK);
+static void androidRequestMode(int id, int mode, bool on) {
+	BTRC_ANDROID_VOID("windowRequestMode", "(IIZ)V", (jint)id, (jint)mode, (jboolean)on);
 }
 
-void btrcShimWindowRequestMode(BtrcShimWindow* window, int mode, bool on) {
-	if (!btrcAndroidShim || window == NULL) { return; }
-	if (!btrcShimWindowSupportsMode(window, mode)) {
-		/* A mode this system lacks is always off: turning it on is declined. */
-		if (on) {
-			BtrcShimEvent event;
-			memset(&event, 0, sizeof event);
-			event.type = BTRC_SHIM_EVENT_WINDOW_MODE_CHANGED;
-			event.window = window->id;
-			event.data1 = mode;
-			event.data2 = BTRC_SHIM_WINDOW_MODE_REFUSED;
-			btrcAndroidPush(&event, NULL);
-		}
-		return;
-	}
-	BTRC_ANDROID_CALL(env, "windowRequestMode", "(IIZ)V");
-	(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)window->id, (jint)mode, (jboolean)on);
-	BTRC_ANDROID_DONE(env);
-}
-
-bool btrcShimWindowModeActive(BtrcShimWindow* window, int mode) {
-	if (!btrcAndroidShim || !btrcShimWindowSupportsMode(window, mode)) { return false; }
-	BTRC_ANDROID_CALL(env, "windowModeActive", "(II)Z");
-	bool active = (*env)->CallStaticBooleanMethod(env, btrcAndroidShim, method, (jint)window->id, (jint)mode) != JNI_FALSE;
-	BTRC_ANDROID_DONE(env);
-	return active;
+static bool androidModeActive(int id, int mode) {
+	BTRC_ANDROID_RESULT(jboolean, CallStaticBooleanMethod, "windowModeActive", "(II)Z", (jint)id, (jint)mode);
 }
 
 int btrcShimWindowConfirm(BtrcShimWindow* window, const char* title, const char* message, const char* packedButtons, int count) {
@@ -676,12 +496,12 @@ char* btrcShimWindowPrompt(BtrcShimWindow* window, const char* title, const char
 	BTRC_ANDROID_CALL(env, "windowPrompt", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
 	jstring entered = (jstring)(*env)->CallStaticObjectMethod(
 		env, btrcAndroidShim, method,
-		btrcAndroidString(env, title ? title : ""),
-		btrcAndroidString(env, message ? message : ""),
-		btrcAndroidString(env, defaultValue ? defaultValue : ""),
-		btrcAndroidString(env, placeholder ? placeholder : ""),
-		btrcAndroidString(env, (confirmLabel && confirmLabel[0] != '\0') ? confirmLabel : "OK"),
-		btrcAndroidString(env, (cancelLabel && cancelLabel[0] != '\0') ? cancelLabel : "Cancel")
+		btrcAndroidString(env, title),
+		btrcAndroidString(env, message),
+		btrcAndroidString(env, defaultValue),
+		btrcAndroidString(env, placeholder),
+		btrcAndroidString(env, androidLabel(confirmLabel, "OK")),
+		btrcAndroidString(env, androidLabel(cancelLabel, "Cancel"))
 	);
 	if (!btrcAndroidFailed(env) && entered != NULL) {
 		result = btrcAndroidText(env, entered);
@@ -690,41 +510,25 @@ char* btrcShimWindowPrompt(BtrcShimWindow* window, const char* title, const char
 	return result;
 }
 
-void btrcShimWindowSetExtendedDynamicRange(BtrcShimWindow* window, bool enabled) {
-	if (!btrcAndroidShim) { return; }
-	BTRC_ANDROID_CALL(env, "windowSetExtendedDynamicRange", "(IZ)V");
-	(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)(window ? window->id : 0u), enabled ? JNI_TRUE : JNI_FALSE);
-	BTRC_ANDROID_DONE(env);
+static void androidSetDynamicRange(int id, bool enabled) {
+	BTRC_ANDROID_VOID("windowSetExtendedDynamicRange", "(IZ)V", (jint)id, (jboolean)enabled);
 }
 
-void btrcShimWindowSetColorSpace(BtrcShimWindow* window, int colorSpace) {
-	if (!btrcAndroidShim) { return; }
-	BTRC_ANDROID_CALL(env, "windowSetColorSpace", "(II)V");
-	(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)(window ? window->id : 0u), (jint)colorSpace);
-	BTRC_ANDROID_DONE(env);
+static void androidSetColorSpace(int id, int colorSpace) {
+	BTRC_ANDROID_VOID("windowSetColorSpace", "(II)V", (jint)id, (jint)colorSpace);
 }
 
-double btrcShimWindowCurrentEdrHeadroom(BtrcShimWindow* window) {
-	if (!btrcAndroidShim) { return 1.0; }
-	BTRC_ANDROID_CALL(env, "windowCurrentEdrHeadroom", "(I)D");
-	jdouble v = (*env)->CallStaticDoubleMethod(env, btrcAndroidShim, method, (jint)(window ? window->id : 0u));
-	BTRC_ANDROID_DONE(env);
-	return v >= 1.0 ? (double)v : 1.0;
+static double androidCurrentHeadroom(int id) {
+	BTRC_ANDROID_RESULT(jdouble, CallStaticDoubleMethod, "windowCurrentEdrHeadroom", "(I)D", (jint)id);
 }
 
-double btrcShimWindowPotentialEdrHeadroom(BtrcShimWindow* window) {
-	if (!btrcAndroidShim) { return 1.0; }
-	BTRC_ANDROID_CALL(env, "windowPotentialEdrHeadroom", "(I)D");
-	jdouble v = (*env)->CallStaticDoubleMethod(env, btrcAndroidShim, method, (jint)(window ? window->id : 0u));
-	BTRC_ANDROID_DONE(env);
-	return v >= 1.0 ? (double)v : 1.0;
+static double androidPotentialHeadroom(int id) {
+	BTRC_ANDROID_RESULT(jdouble, CallStaticDoubleMethod, "windowPotentialEdrHeadroom", "(I)D", (jint)id);
 }
 
 void btrcShimWindowShowMessage(BtrcShimWindow* window, const char* title, const char* message) {
 	(void)window;
-	BTRC_ANDROID_CALL(env, "windowShowMessage", "(Ljava/lang/String;Ljava/lang/String;)V");
-	(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, btrcAndroidString(env, title), btrcAndroidString(env, message));
-	BTRC_ANDROID_DONE(env);
+	BTRC_ANDROID_VOID("windowShowMessage", "(Ljava/lang/String;Ljava/lang/String;)V", btrcAndroidString(env, title), btrcAndroidString(env, message));
 }
 
 /* Frames are presented on the window's surface, never as pictures. */
@@ -784,23 +588,10 @@ unsigned char* btrcShimRasterizeText(const char* text, double pixelSize, bool bo
 	if (!btrcAndroidFailed(env) && drawn != NULL) {
 		jsize length = (*env)->GetArrayLength(env, drawn);
 		jbyte* bytes = (*env)->GetByteArrayElements(env, drawn, NULL);
-		if (bytes != NULL && length >= 8) {
-			const unsigned char* raw = (const unsigned char*)bytes;
-			int drawnWidth = (int)((unsigned int)raw[0] << 24 | (unsigned int)raw[1] << 16 | (unsigned int)raw[2] << 8 | raw[3]);
-			int drawnHeight = (int)((unsigned int)raw[4] << 24 | (unsigned int)raw[5] << 16 | (unsigned int)raw[6] << 8 | raw[7]);
-			if (drawnWidth > 0 && drawnHeight > 0 && (jsize)(8 + drawnWidth * drawnHeight) <= length) {
-				pixels = malloc((size_t)drawnWidth * (size_t)drawnHeight * 4u);
-				for (size_t index = 0; pixels != NULL && index < (size_t)drawnWidth * (size_t)drawnHeight; index++) {
-					pixels[index * 4u] = 255u;
-					pixels[index * 4u + 1u] = 255u;
-					pixels[index * 4u + 2u] = 255u;
-					pixels[index * 4u + 3u] = raw[8u + index];
-				}
-				*width = drawnWidth;
-				*height = drawnHeight;
-			}
+		if (bytes != NULL) {
+			pixels = androidTextMask((const unsigned char*)bytes, length, width, height);
+			(*env)->ReleaseByteArrayElements(env, drawn, bytes, JNI_ABORT);
 		}
-		if (bytes != NULL) { (*env)->ReleaseByteArrayElements(env, drawn, bytes, JNI_ABORT); }
 	}
 	BTRC_ANDROID_DONE(env);
 	if (pixels == NULL) { btrcAndroidFail("the text run cannot be drawn"); }
@@ -809,62 +600,28 @@ unsigned char* btrcShimRasterizeText(const char* text, double pixelSize, bool bo
 
 void btrcShimFreePixels(unsigned char* pixels) { free(pixels); }
 
-static int btrcAndroidPop(BtrcShimEvent* out) {
-	int popped = 0;
-	free(btrcAndroidQueue.handed);
-	btrcAndroidQueue.handed = NULL;
-	if (btrcAndroidQueue.count > 0u) {
-		unsigned int slot = btrcAndroidQueue.head;
-		*out = btrcAndroidQueue.events[slot];
-		btrcAndroidQueue.handed = btrcAndroidQueue.texts[slot];
-		btrcAndroidQueue.texts[slot] = NULL;
-		out->text = btrcAndroidQueue.handed;
-		btrcAndroidQueue.head = (btrcAndroidQueue.head + 1u) % BTRC_ANDROID_QUEUE;
-		btrcAndroidQueue.count--;
-		popped = 1;
-	}
-	return popped;
+static unsigned long long androidWallTime(void) {
+	struct timespec now;
+	clock_gettime(CLOCK_REALTIME, &now);
+	return (unsigned long long)now.tv_sec * 1000000000ULL + (unsigned long long)now.tv_nsec;
 }
 
-/* The UI thread runs by itself: there is nothing to let run before looking. */
-int btrcShimPollEvent(BtrcShimEvent* out) {
-	btrcAndroidViewsFlush();
-	pthread_mutex_lock(&btrcAndroidQueue.lock);
-	int popped = btrcAndroidPop(out);
-	pthread_mutex_unlock(&btrcAndroidQueue.lock);
-	return popped;
-}
-
-static struct timespec btrcAndroidDeadline(int milliseconds) {
-	struct timespec deadline;
-	clock_gettime(CLOCK_REALTIME, &deadline);
-	deadline.tv_sec += milliseconds / 1000;
-	deadline.tv_nsec += (long)(milliseconds % 1000) * 1000000L;
-	if (deadline.tv_nsec >= 1000000000L) { deadline.tv_sec++; deadline.tv_nsec -= 1000000000L; }
-	return deadline;
+static bool androidWaitUntil(unsigned long long deadline) {
+	if (!deadline) { return pthread_cond_wait(&btrcAndroidQueue.arrived, &btrcAndroidQueue.lock) == 0; }
+	struct timespec until = {(time_t)(deadline / 1000000000ULL), (long)(deadline % 1000000000ULL)};
+	return pthread_cond_timedwait(&btrcAndroidQueue.arrived, &btrcAndroidQueue.lock, &until) == 0;
 }
 
 int btrcShimWaitEvent(BtrcShimEvent* out, int timeoutMilliseconds) {
 	btrcAndroidViewsFlush();
 	pthread_mutex_lock(&btrcAndroidQueue.lock);
-	if (btrcAndroidQueue.count == 0u) {
-		if (timeoutMilliseconds < 0) { pthread_cond_wait(&btrcAndroidQueue.arrived, &btrcAndroidQueue.lock); }
-		else if (timeoutMilliseconds > 0) {
-			struct timespec deadline = btrcAndroidDeadline(timeoutMilliseconds);
-			pthread_cond_timedwait(&btrcAndroidQueue.arrived, &btrcAndroidQueue.lock, &deadline);
-		}
-	}
-	int popped = btrcAndroidPop(out);
+	androidWaitForEvent(&btrcAndroidQueue.queue.count, timeoutMilliseconds);
+	int popped = shimDequeue(&btrcAndroidQueue.queue, out);
 	pthread_mutex_unlock(&btrcAndroidQueue.lock);
 	return popped;
 }
 
-bool btrcShimPushWake(void) {
-	BtrcShimEvent event;
-	memset(&event, 0, sizeof event);
-	event.type = BTRC_SHIM_EVENT_USER;
-	return btrcAndroidPush(&event, NULL);
-}
+int btrcShimPollEvent(BtrcShimEvent* out) { return btrcShimWaitEvent(out, 0); }
 
 /* Android brings an activity forward only at the person's request. */
 bool btrcShimApplicationActivate(void) { return false; }
@@ -889,10 +646,7 @@ BtrcShimFileDialog* btrcShimFileDialogOpen(BtrcShimWindow* window, int mode, con
 		btrcAndroidFail("Android file picker failed to open");
 		return NULL;
 	}
-	BtrcShimFileDialog* dialog = calloc(1, sizeof *dialog);
-	if (dialog == NULL) { return NULL; }
-	dialog->id = (int)id;
-	return dialog;
+	return androidCreateDialog(id);
 }
 
 static void btrcAndroidCopyFileDialogError(JNIEnv* env, int id) {
@@ -906,24 +660,22 @@ static void btrcAndroidCopyFileDialogError(JNIEnv* env, int id) {
 	}
 }
 
-static void btrcAndroidLoadFileDialogPaths(BtrcShimFileDialog* dialog) {
-	if (dialog == NULL || dialog->pathsLoaded) { return; }
-	dialog->pathsLoaded = true;
-	JNIEnv* env = btrcAndroidEnv();
-	if (env == NULL || btrcAndroidShim == NULL) { return; }
+static char* androidReadPath(void* opaque, void* method, int id, int index) {
+	JNIEnv* env = opaque;
+	jstring value = (*env)->CallStaticObjectMethod(env, btrcAndroidShim, (jmethodID)method, (jint)id, (jint)index);
+	if (btrcAndroidFailed(env) || value == NULL) { return NULL; }
+	char* utf = btrcAndroidText(env, value);
+	(*env)->DeleteLocalRef(env, value);
+	return utf;
+}
+
+static void btrcAndroidLoadFileDialogPaths(JNIEnv* env, BtrcShimFileDialog* dialog) {
+	if (dialog->pathsLoaded) { return; }
 	jmethodID countMethod = btrcAndroidMethod(env, btrcAndroidShim, "fileDialogPathCount", "(I)I");
 	jint count = (*env)->CallStaticIntMethod(env, btrcAndroidShim, countMethod, (jint)dialog->id);
-	if (btrcAndroidFailed(env) || count <= 0) { return; }
-	dialog->paths = calloc((size_t)count, sizeof(char*));
-	if (dialog->paths == NULL) { return; }
+	if (btrcAndroidFailed(env)) { return; }
 	jmethodID atMethod = btrcAndroidMethod(env, btrcAndroidShim, "fileDialogPathAt", "(II)Ljava/lang/String;");
-	for (jint i = 0; i < count; i++) {
-		jstring value = (jstring)(*env)->CallStaticObjectMethod(env, btrcAndroidShim, atMethod, (jint)dialog->id, i);
-		if (btrcAndroidFailed(env) || value == NULL) { continue; }
-		char* utf = btrcAndroidText(env, value);
-		if (utf != NULL) { dialog->paths[dialog->pathCount++] = utf; }
-		(*env)->DeleteLocalRef(env, value);
-	}
+	if (atMethod != NULL) { androidLoadPaths(dialog, env, atMethod, count); }
 }
 
 int btrcShimFileDialogState(BtrcShimFileDialog* dialog) {
@@ -933,7 +685,7 @@ int btrcShimFileDialogState(BtrcShimFileDialog* dialog) {
 	jmethodID method = btrcAndroidMethod(env, btrcAndroidShim, "fileDialogState", "(I)I");
 	jint state = (*env)->CallStaticIntMethod(env, btrcAndroidShim, method, (jint)dialog->id);
 	if (btrcAndroidFailed(env)) { return 3; }
-	if (state == 1) { btrcAndroidLoadFileDialogPaths(dialog); }
+	if (state == 1) { btrcAndroidLoadFileDialogPaths(env, dialog); }
 	else if (state == 3 || state == 4) { btrcAndroidCopyFileDialogError(env, dialog->id); }
 	return (int)state;
 }
@@ -941,8 +693,7 @@ int btrcShimFileDialogState(BtrcShimFileDialog* dialog) {
 int btrcShimFileDialogPathCount(const BtrcShimFileDialog* dialog) { return dialog == NULL ? 0 : dialog->pathCount; }
 
 const char* btrcShimFileDialogPathAt(const BtrcShimFileDialog* dialog, int index) {
-	if (dialog == NULL || index < 0 || index >= dialog->pathCount || dialog->paths[index] == NULL) { return ""; }
-	return dialog->paths[index];
+	return androidDialogPath(dialog, index);
 }
 
 void btrcShimFileDialogRelease(BtrcShimFileDialog* dialog) {
@@ -953,22 +704,13 @@ void btrcShimFileDialogRelease(BtrcShimFileDialog* dialog) {
 		(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)dialog->id);
 		btrcAndroidFailed(env);
 	}
-	for (int i = 0; i < dialog->pathCount; i++) { free(dialog->paths[i]); }
-	free(dialog->paths);
-	free(dialog);
+	androidFreeDialog(dialog);
 }
 
 int btrcShimAutomationDisplay(void) { return BTRC_SHIM_DISPLAY_ANDROID; }
 
 int btrcShimTouchCapability(void) { return BTRC_SHIM_TOUCH_SUPPORTS_DIRECT | BTRC_SHIM_TOUCH_SUPPORTS_INDIRECT; }
 const char* btrcShimTouchLimitation(void) { return ""; }
-
-unsigned int btrcShimWindowNamed(const char* title) {
-	for (BtrcShimWindow* window = btrcAndroidWindows; window != NULL; window = window->next) {
-		if (strcmp(window->title, title) == 0) { return window->id; }
-	}
-	return 0u;
-}
 
 unsigned long btrcShimAutomationSerial(void) {
 	pthread_mutex_lock(&btrcAndroidQueue.lock);
@@ -979,21 +721,8 @@ unsigned long btrcShimAutomationSerial(void) {
 
 /* Wait until something arrives after `serial` and arrivals then pause, or the timeout passes. */
 int btrcShimAutomationAwait(unsigned long serial, int timeoutMilliseconds) {
-	struct timespec deadline = btrcAndroidDeadline(timeoutMilliseconds < 0 ? 0 : timeoutMilliseconds);
-	int arrived = 0;
 	pthread_mutex_lock(&btrcAndroidQueue.lock);
-	while (btrcAndroidQueue.serial == serial) {
-		if (pthread_cond_timedwait(&btrcAndroidQueue.arrived, &btrcAndroidQueue.lock, &deadline) != 0) { break; }
-	}
-	if (btrcAndroidQueue.serial != serial) {
-		arrived = 1;
-		for (;;) {
-			unsigned long seen = btrcAndroidQueue.serial;
-			struct timespec pause = btrcAndroidDeadline(20);
-			pthread_cond_timedwait(&btrcAndroidQueue.arrived, &btrcAndroidQueue.lock, &pause);
-			if (btrcAndroidQueue.serial == seen) { break; }
-		}
-	}
+	int arrived = androidAwaitInput(&btrcAndroidQueue.serial, serial, timeoutMilliseconds);
 	pthread_mutex_unlock(&btrcAndroidQueue.lock);
 	return arrived;
 }
@@ -1013,12 +742,6 @@ int btrcShimAutomationPointer(unsigned int window, double* x, double* y) {
 	return inside;
 }
 
-int btrcShimAutomationWindows(void) {
-	int count = 0;
-	for (BtrcShimWindow* window = btrcAndroidWindows; window != NULL; window = window->next) { count++; }
-	return count;
-}
-
 int btrcShimAutomationTextFocused(unsigned int window) {
 	BTRC_ANDROID_CALL(env, "windowTextFocused", "(I)Z");
 	int focused = (*env)->CallStaticBooleanMethod(env, btrcAndroidShim, method, (jint)window) != JNI_FALSE ? 1 : 0;
@@ -1028,212 +751,21 @@ int btrcShimAutomationTextFocused(unsigned int window) {
 
 /* Controls (ShimControls.h). */
 
-enum { BTRC_ANDROID_BUTTON = 1, BTRC_ANDROID_LABEL, BTRC_ANDROID_SPINNER, BTRC_ANDROID_LEVEL, BTRC_ANDROID_SLIDER, BTRC_ANDROID_SELECT, BTRC_ANDROID_TEXT, BTRC_ANDROID_PICTURE, BTRC_ANDROID_FILL, BTRC_ANDROID_SCROLLBAR, BTRC_ANDROID_SWITCH = 15, BTRC_ANDROID_SEGMENTED = 16 };
-
-BtrcShimControl* btrcAndroidControlNew(int kind, unsigned int id, const char* text, const char* more, bool flag) {
-	BtrcShimControl* control = calloc(1, sizeof *control);
-	if (control == NULL) { return NULL; }
+static int androidCreateControl(int kind, unsigned int id, const char* text, const char* more, bool flag) {
 	BTRC_ANDROID_CALL(env, "controlCreate", "(IILjava/lang/String;Ljava/lang/String;Z)I");
-	control->handle = (*env)->CallStaticIntMethod(env, btrcAndroidShim, method, (jint)kind, (jint)id, btrcAndroidString(env, text), btrcAndroidString(env, more), (jboolean)flag);
+	jint handle = (*env)->CallStaticIntMethod(env, btrcAndroidShim, method, (jint)kind, (jint)id, btrcAndroidString(env, text), btrcAndroidString(env, more), (jboolean)flag);
+	if (btrcAndroidFailed(env)) { handle = 0; }
 	BTRC_ANDROID_DONE(env);
-	if (control->handle == 0) { free(control); return NULL; }
-	control->id = id;
-	control->kind = kind;
-	return control;
+	return handle;
 }
 
-int btrcAndroidControlHandle(BtrcShimControl* control) { return control->handle; }
-
-void btrcShimControlDestroy(BtrcShimControl* control) {
-	if (control == NULL) { return; }
-	BTRC_ANDROID_CALL(env, "controlDestroy", "(I)V");
-	(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)control->handle);
-	BTRC_ANDROID_DONE(env);
-	for (int index = 0; index < control->itemCount; index++) { free(control->items[index]); }
-	free(control->items);
-	free(control->itemEnabled);
-	free(control->shapes);
+static void androidDestroyControl(BtrcShimControl* control) {
+	if (btrcAndroidShim) {
+		BTRC_ANDROID_CALL(env, "controlDestroy", "(I)V");
+		(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)control->handle);
+		BTRC_ANDROID_DONE(env);
+	}
 	if (control->release) { control->release(control->extension); }
-	free(control);
-}
-
-void btrcShimControlSetEnabled(BtrcShimControl* control, bool enabled) {
-	BTRC_ANDROID_CALL(env, "controlSetEnabled", "(IZ)V");
-	(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)control->handle, (jboolean)enabled);
-	BTRC_ANDROID_DONE(env);
-}
-
-void btrcShimControlSetToolTip(BtrcShimControl* control, const char* text) {
-	BTRC_ANDROID_CALL(env, "controlSetToolTip", "(ILjava/lang/String;)V");
-	(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)control->handle, btrcAndroidString(env, text));
-	BTRC_ANDROID_DONE(env);
-}
-
-void btrcShimControlSetAccessibilityLabel(BtrcShimControl* control, const char* label) {
-	BTRC_ANDROID_CALL(env, "controlSetAccessibilityLabel", "(ILjava/lang/String;)V");
-	(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)control->handle, btrcAndroidString(env, label));
-	BTRC_ANDROID_DONE(env);
-}
-
-void btrcShimControlFocus(BtrcShimControl* control) {
-	BTRC_ANDROID_CALL(env, "controlFocus", "(I)V");
-	(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)control->handle);
-	BTRC_ANDROID_DONE(env);
-}
-
-void btrcShimControlSetFont(BtrcShimControl* control, double size, bool bold) {
-	BTRC_ANDROID_CALL(env, "controlSetFont", "(IDZ)V");
-	(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)control->handle, (jdouble)size, (jboolean)bold);
-	BTRC_ANDROID_DONE(env);
-}
-
-/* A button's symbol and a select's items are given piece by piece; the
- * views take them whole, the next time something depends on them. */
-void btrcAndroidSettle(BtrcShimControl* control) {
-	if (control->shapesChanged) {
-		control->shapesChanged = false;
-		BTRC_ANDROID_CALL(env, "buttonSetSymbol", "(ID[D)V");
-		jdoubleArray shapes = (*env)->NewDoubleArray(env, control->shapeCount * 7);
-		if (shapes != NULL && control->shapeCount > 0) { (*env)->SetDoubleArrayRegion(env, shapes, 0, control->shapeCount * 7, control->shapes); }
-		(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)control->handle, (jdouble)control->symbolSize, shapes);
-		BTRC_ANDROID_DONE(env);
-	}
-	if (control->itemsChanged) {
-		control->itemsChanged = false;
-		BTRC_ANDROID_CALL(env, "selectSetItems", "(I[Ljava/lang/String;[Z)V");
-		jobjectArray titles = (*env)->NewObjectArray(env, control->itemCount, (*env)->FindClass(env, "java/lang/String"), NULL);
-		jbooleanArray enabled = (*env)->NewBooleanArray(env, control->itemCount);
-		for (int index = 0; titles != NULL && enabled != NULL && index < control->itemCount; index++) {
-			jstring title = btrcAndroidString(env, control->items[index]);
-			jboolean allowed = control->itemEnabled[index] ? JNI_TRUE : JNI_FALSE;
-			(*env)->SetObjectArrayElement(env, titles, index, title);
-			(*env)->DeleteLocalRef(env, title);
-			(*env)->SetBooleanArrayRegion(env, enabled, index, 1, &allowed);
-		}
-		(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)control->handle, titles, enabled);
-		BTRC_ANDROID_DONE(env);
-	}
-}
-
-static void btrcAndroidNatural(BtrcShimControl* control, int forWidth, int* width, int* height) {
-	btrcAndroidSettle(control);
-	BTRC_ANDROID_CALL(env, "controlNatural", "(II)[I");
-	jintArray size = (*env)->CallStaticObjectMethod(env, btrcAndroidShim, method, (jint)control->handle, (jint)forWidth);
-	jint values[2] = {0, 0};
-	if (!btrcAndroidFailed(env) && size != NULL) { (*env)->GetIntArrayRegion(env, size, 0, 2, values); }
-	BTRC_ANDROID_DONE(env);
-	*width = values[0];
-	*height = values[1];
-}
-
-int btrcShimControlNaturalWidth(BtrcShimControl* control) {
-	int width = 0;
-	int height = 0;
-	btrcAndroidNatural(control, 0, &width, &height);
-	return width;
-}
-
-int btrcShimControlNaturalHeight(BtrcShimControl* control) {
-	int width = 0;
-	int height = 0;
-	btrcAndroidNatural(control, 0, &width, &height);
-	return height;
-}
-
-int btrcShimControlNaturalHeightFor(BtrcShimControl* control, int forWidth) {
-	int width = 0;
-	int height = 0;
-	btrcAndroidNatural(control, forWidth, &width, &height);
-	return height;
-}
-
-void btrcShimWindowBeginPlacement(BtrcShimWindow* window) { window->placed = 0; }
-
-static void btrcAndroidPlace(BtrcShimWindow* window, BtrcShimControl* control, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
-	if (window->placed == window->capacity) {
-		int capacity = window->capacity == 0 ? 32 : window->capacity * 2;
-		jint* handles = realloc(window->handles, (size_t)capacity * sizeof *handles);
-		if (handles == NULL) { return; }
-		window->handles = handles;
-		jfloat* rectangles = realloc(window->rectangles, (size_t)capacity * 8u * sizeof *rectangles);
-		if (rectangles == NULL) { return; }
-		window->rectangles = rectangles;
-		window->capacity = capacity;
-	}
-	if (control != NULL) { btrcAndroidSettle(control); }
-	window->handles[window->placed] = control == NULL ? 0 : control->handle;
-	jfloat* rectangle = window->rectangles + (size_t)window->placed * 8u;
-	rectangle[0] = (jfloat)x; rectangle[1] = (jfloat)y; rectangle[2] = (jfloat)width; rectangle[3] = (jfloat)height;
-	rectangle[4] = (jfloat)clipX; rectangle[5] = (jfloat)clipY; rectangle[6] = (jfloat)clipWidth; rectangle[7] = (jfloat)clipHeight;
-	window->placed++;
-}
-
-void btrcShimWindowPlace(BtrcShimWindow* window, BtrcShimControl* control, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
-	btrcAndroidPlace(window, control, x, y, width, height, clipX, clipY, clipWidth, clipHeight);
-}
-
-void btrcShimWindowPlaceHole(BtrcShimWindow* window, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
-	btrcAndroidPlace(window, NULL, x, y, width, height, clipX, clipY, clipWidth, clipHeight);
-}
-
-/* The whole placement crosses to the UI thread at once. */
-static void btrcAndroidFlushPlacement(BtrcShimWindow* window) {
-	BTRC_ANDROID_CALL(env, "windowPlace", "(I[I[F)V");
-	jintArray handles = (*env)->NewIntArray(env, window->placed);
-	jfloatArray rectangles = (*env)->NewFloatArray(env, window->placed * 8);
-	if (handles != NULL && rectangles != NULL) {
-		if (window->placed > 0) {
-			(*env)->SetIntArrayRegion(env, handles, 0, window->placed, window->handles);
-			(*env)->SetFloatArrayRegion(env, rectangles, 0, window->placed * 8, window->rectangles);
-		}
-		(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)window->id, handles, rectangles);
-	}
-	BTRC_ANDROID_DONE(env);
-}
-
-void btrcShimWindowEndPlacement(BtrcShimWindow* window) {
-	if (window->batchDepth > 0) {
-		window->batchPlacementPending = true;
-		return;
-	}
-	btrcAndroidFlushPlacement(window);
-}
-
-void btrcShimWindowBeginBatchUpdates(BtrcShimWindow* window) {
-	if (window == NULL) { return; }
-	window->batchDepth++;
-}
-
-void btrcShimWindowEndBatchUpdates(BtrcShimWindow* window) {
-	if (window == NULL || window->batchDepth <= 0) { return; }
-	window->batchDepth--;
-	if (window->batchDepth == 0 && window->batchPlacementPending) {
-		window->batchPlacementPending = false;
-		btrcAndroidFlushPlacement(window);
-	}
-}
-
-/* The controls as the system draws them, laid over a picture of the content. */
-bool btrcShimWindowDrawControls(BtrcShimWindow* window, unsigned char* pixels, int pixelWidth, int pixelHeight) {
-	if (pixels == NULL || pixelWidth <= 0 || pixelHeight <= 0) { return false; }
-	bool drawn = false;
-	BTRC_ANDROID_CALL(env, "windowDrawControls", "(III)[B");
-	jbyteArray picture = (*env)->CallStaticObjectMethod(env, btrcAndroidShim, method, (jint)window->id, (jint)pixelWidth, (jint)pixelHeight);
-	if (!btrcAndroidFailed(env) && picture != NULL && (*env)->GetArrayLength(env, picture) == (jsize)(pixelWidth * pixelHeight * 4)) {
-		jbyte* bytes = (*env)->GetByteArrayElements(env, picture, NULL);
-		if (bytes != NULL) {
-			const unsigned char* over = (const unsigned char*)bytes;
-			for (size_t index = 0; index < (size_t)pixelWidth * (size_t)pixelHeight * 4u; index += 4u) {
-				unsigned int covered = 255u - over[index + 3u];
-				for (size_t channel = 0; channel < 3u; channel++) { pixels[index + channel] = (unsigned char)(over[index + channel] + (pixels[index + channel] * covered + 127u) / 255u); }
-				pixels[index + 3u] = (unsigned char)(over[index + 3u] + (pixels[index + 3u] * covered + 127u) / 255u);
-			}
-			(*env)->ReleaseByteArrayElements(env, picture, bytes, JNI_ABORT);
-			drawn = true;
-		}
-	}
-	BTRC_ANDROID_DONE(env);
-	return drawn;
 }
 
 /* One call of the shape (handle, text), (handle, flag) or (handle, numbers). */
@@ -1253,35 +785,128 @@ static void btrcAndroidSetFlag(const char* name, jmethodID* method, BtrcShimCont
 	BTRC_ANDROID_DONE(env);
 }
 
-BtrcShimControl* btrcShimButtonCreate(unsigned int id, const char* title) { return btrcAndroidControlNew(BTRC_ANDROID_BUTTON, id, title, "", false); }
+static void btrcAndroidSetColor(const char* name, jmethodID* method, BtrcShimControl* control, bool custom, int red, int green, int blue, int alpha) {
+	JNIEnv* env = btrcAndroidEnv();
+	if (*method == NULL) { *method = btrcAndroidMethod(env, btrcAndroidShim, name, "(IZIIII)V"); }
+	(*env)->CallStaticVoidMethod(env, btrcAndroidShim, *method, (jint)control->handle, (jboolean)custom, (jint)red, (jint)green, (jint)blue, (jint)alpha);
+	btrcAndroidFailed(env);
+}
+
+void btrcShimControlSetEnabled(BtrcShimControl* control, bool enabled) { static jmethodID method; btrcAndroidSetFlag("controlSetEnabled", &method, control, enabled); }
+
+void btrcShimControlSetToolTip(BtrcShimControl* control, const char* text) { static jmethodID method; btrcAndroidSetText("controlSetToolTip", &method, control, text); }
+
+void btrcShimControlSetAccessibilityLabel(BtrcShimControl* control, const char* label) { static jmethodID method; btrcAndroidSetText("controlSetAccessibilityLabel", &method, control, label); }
+
+void btrcShimControlFocus(BtrcShimControl* control) {
+	BTRC_ANDROID_VOID("controlFocus", "(I)V", (jint)control->handle);
+}
+
+void btrcShimControlSetFont(BtrcShimControl* control, double size, bool bold) {
+	BTRC_ANDROID_VOID("controlSetFont", "(IDZ)V", (jint)control->handle, (jdouble)size, (jboolean)bold);
+}
+
+static bool androidSendSymbol(BtrcShimControl* control) {
+	bool sent = false;
+	BTRC_ANDROID_CALL(env, "buttonSetSymbol", "(ID[D)V");
+	jdoubleArray shapes = (*env)->NewDoubleArray(env, control->shapeCount * 7);
+	if (shapes != NULL) {
+		if (control->shapeCount > 0) { (*env)->SetDoubleArrayRegion(env, shapes, 0, control->shapeCount * 7, control->shapes); }
+		if (!btrcAndroidFailed(env)) {
+			(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)control->handle, (jdouble)control->symbolSize, shapes);
+			sent = !btrcAndroidFailed(env);
+		}
+	}
+	BTRC_ANDROID_DONE(env);
+	return sent;
+}
+
+static bool androidSendItems(BtrcShimControl* control) {
+	bool sent = false;
+	BTRC_ANDROID_CALL(env, "selectSetItems", "(I[Ljava/lang/String;[Z)V");
+	jclass strings = (*env)->FindClass(env, "java/lang/String");
+	jobjectArray titles = strings == NULL ? NULL : (*env)->NewObjectArray(env, control->itemCount, strings, NULL);
+	jbooleanArray enabled = titles == NULL ? NULL : (*env)->NewBooleanArray(env, control->itemCount);
+	bool ready = enabled != NULL;
+	for (int index = 0; ready && index < control->itemCount; index++) {
+		jstring title = btrcAndroidString(env, control->items[index]);
+		if (title == NULL) { ready = false; break; }
+		(*env)->SetObjectArrayElement(env, titles, index, title);
+		(*env)->DeleteLocalRef(env, title);
+		ready = !btrcAndroidFailed(env);
+	}
+	if (ready && control->itemCount > 0) {
+		_Static_assert(sizeof(bool) == sizeof(jboolean), "Android boolean array layout");
+		(*env)->SetBooleanArrayRegion(env, enabled, 0, control->itemCount, (const jboolean*)control->itemEnabled);
+		ready = !btrcAndroidFailed(env);
+	}
+	if (ready) {
+		(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)control->handle, titles, enabled);
+		sent = !btrcAndroidFailed(env);
+	}
+	BTRC_ANDROID_DONE(env);
+	return sent;
+}
+
+static int btrcAndroidNatural(BtrcShimControl* control, int forWidth, int axis) {
+	btrcAndroidSettle(control);
+	BTRC_ANDROID_CALL(env, "controlNatural", "(II)[I");
+	jintArray size = (*env)->CallStaticObjectMethod(env, btrcAndroidShim, method, (jint)control->handle, (jint)forWidth);
+	jint values[2] = {0, 0};
+	if (!btrcAndroidFailed(env) && size != NULL) { (*env)->GetIntArrayRegion(env, size, 0, 2, values); }
+	BTRC_ANDROID_DONE(env);
+	return values[axis];
+}
+
+int btrcShimControlNaturalWidth(BtrcShimControl* control) { return btrcAndroidNatural(control, 0, 0); }
+int btrcShimControlNaturalHeight(BtrcShimControl* control) { return btrcAndroidNatural(control, 0, 1); }
+int btrcShimControlNaturalHeightFor(BtrcShimControl* control, int forWidth) { return btrcAndroidNatural(control, forWidth, 1); }
+
+/* A window and an embedded host transfer the same packed rectangles. */
+void btrcAndroidSendPlacement(JNIEnv* env, jclass target, jmethodID method, jint id,
+		int count, const int* controls, const float* bounds) {
+	jintArray handles = (*env)->NewIntArray(env, count);
+	if (handles == NULL) { return; }
+	jfloatArray rectangles = (*env)->NewFloatArray(env, count * 8);
+	if (rectangles == NULL) { return; }
+	if (count > 0) {
+		(*env)->SetIntArrayRegion(env, handles, 0, count, controls);
+		if ((*env)->ExceptionCheck(env)) { return; }
+		(*env)->SetFloatArrayRegion(env, rectangles, 0, count * 8, bounds);
+		if ((*env)->ExceptionCheck(env)) { return; }
+	}
+	(*env)->CallStaticVoidMethod(env, target, method, id, handles, rectangles);
+}
+
+static void btrcAndroidFlushPlacement(BtrcShimWindow* window) {
+	BTRC_ANDROID_CALL(env, "windowPlace", "(I[I[F)V");
+	btrcAndroidSendPlacement(env, btrcAndroidShim, method, (jint)window->id,
+		window->placed, window->handles, window->rectangles);
+	BTRC_ANDROID_DONE(env);
+}
+
+/* The controls as the system draws them, laid over a picture of the content. */
+bool btrcShimWindowDrawControls(BtrcShimWindow* window, unsigned char* pixels, int pixelWidth, int pixelHeight) {
+	jsize length = androidPixelBytes(pixelWidth, pixelHeight);
+	if (pixels == NULL || !length) { return false; }
+	bool drawn = false;
+	BTRC_ANDROID_CALL(env, "windowDrawControls", "(III)[B");
+	jbyteArray picture = (*env)->CallStaticObjectMethod(env, btrcAndroidShim, method, (jint)window->id, (jint)pixelWidth, (jint)pixelHeight);
+	if (!btrcAndroidFailed(env) && picture != NULL && (*env)->GetArrayLength(env, picture) == length) {
+		jbyte* bytes = (*env)->GetByteArrayElements(env, picture, NULL);
+		if (bytes != NULL) {
+			androidComposite(pixels, (const unsigned char*)bytes, length);
+			(*env)->ReleaseByteArrayElements(env, picture, bytes, JNI_ABORT);
+			drawn = true;
+		}
+	}
+	BTRC_ANDROID_DONE(env);
+	return drawn;
+}
 
 void btrcShimButtonSetTitle(BtrcShimControl* button, const char* title) { static jmethodID method; btrcAndroidSetText("buttonSetTitle", &method, button, title); }
 
 void btrcShimButtonSetCentered(BtrcShimControl* button, bool centered) { static jmethodID method; btrcAndroidSetFlag("buttonSetCentered", &method, button, centered); }
-
-void btrcShimButtonBeginSymbol(BtrcShimControl* button, double size) {
-	button->symbolSize = size;
-	button->shapeCount = 0;
-	button->shapesChanged = true;
-}
-
-static void btrcAndroidShape(BtrcShimControl* button, double kind, double a, double b, double c, double d, double e, double f) {
-	jdouble* shapes = realloc(button->shapes, ((size_t)button->shapeCount + 1u) * 7u * sizeof *shapes);
-	if (shapes == NULL) { return; }
-	button->shapes = shapes;
-	jdouble* shape = shapes + (size_t)button->shapeCount * 7u;
-	shape[0] = kind; shape[1] = a; shape[2] = b; shape[3] = c; shape[4] = d; shape[5] = e; shape[6] = f;
-	button->shapeCount++;
-	button->shapesChanged = true;
-}
-
-void btrcShimButtonSymbolLine(BtrcShimControl* button, double x0, double y0, double x1, double y1, double width) { btrcAndroidShape(button, 1.0, x0, y0, x1, y1, width, 0.0); }
-
-void btrcShimButtonSymbolTriangle(BtrcShimControl* button, double x0, double y0, double x1, double y1, double x2, double y2) { btrcAndroidShape(button, 2.0, x0, y0, x1, y1, x2, y2); }
-
-void btrcShimButtonSymbolRectangle(BtrcShimControl* button, double x, double y, double width, double height, double radius, double stroke) { btrcAndroidShape(button, 3.0, x, y, width, height, radius, stroke); }
-
-void btrcShimButtonSymbolCircle(BtrcShimControl* button, double centerX, double centerY, double radius, double stroke) { btrcAndroidShape(button, 4.0, centerX, centerY, radius, stroke, 0.0, 0.0); }
 
 void btrcShimButtonSetBordered(BtrcShimControl* button, bool bordered) { static jmethodID method; btrcAndroidSetFlag("buttonSetBordered", &method, button, bordered); }
 
@@ -1290,12 +915,8 @@ void btrcShimButtonSetSelected(BtrcShimControl* button, bool selected) { static 
 void btrcShimButtonSetTransparent(BtrcShimControl* button, bool transparent) { static jmethodID method; btrcAndroidSetFlag("buttonSetTransparent", &method, button, transparent); }
 
 void btrcShimButtonSetRole(BtrcShimControl* button, int role) {
-	BTRC_ANDROID_CALL(env, "buttonSetRole", "(II)V");
-	(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)button->handle, (jint)role);
-	BTRC_ANDROID_DONE(env);
+	BTRC_ANDROID_VOID("buttonSetRole", "(II)V", (jint)button->handle, (jint)role);
 }
-
-BtrcShimControl* btrcShimLabelCreate(unsigned int id, const char* text) { return btrcAndroidControlNew(BTRC_ANDROID_LABEL, id, text, "", false); }
 
 void btrcShimLabelSetText(BtrcShimControl* label, const char* text) { static jmethodID method; btrcAndroidSetText("labelSetText", &method, label, text); }
 
@@ -1308,201 +929,113 @@ void btrcShimLabelSetWrapping(BtrcShimControl* label, bool wrapping) { static jm
 void btrcShimLabelSetMonospacedDigits(BtrcShimControl* label, bool enabled) { static jmethodID method; btrcAndroidSetFlag("labelSetMonospacedDigits", &method, label, enabled); }
 
 void btrcShimLabelSetColor(BtrcShimControl* label, bool custom, int red, int green, int blue, int alpha) {
-	BTRC_ANDROID_CALL(env, "labelSetColor", "(IZIIII)V");
-	(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)label->handle, (jboolean)custom, (jint)red, (jint)green, (jint)blue, (jint)alpha);
-	BTRC_ANDROID_DONE(env);
+	static jmethodID method;
+	btrcAndroidSetColor("labelSetColor", &method, label, custom, red, green, blue, alpha);
 }
 
 void btrcShimLabelSetAlignment(BtrcShimControl* label, int alignment) {
-	BTRC_ANDROID_CALL(env, "labelSetAlignment", "(II)V");
-	(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)label->handle, (jint)alignment);
-	BTRC_ANDROID_DONE(env);
+	BTRC_ANDROID_VOID("labelSetAlignment", "(II)V", (jint)label->handle, (jint)alignment);
 }
-
-BtrcShimControl* btrcShimSpinnerCreate(unsigned int id) { return btrcAndroidControlNew(BTRC_ANDROID_SPINNER, id, "", "", false); }
 
 void btrcShimSpinnerSetRunning(BtrcShimControl* spinner, bool running) { static jmethodID method; btrcAndroidSetFlag("spinnerSetRunning", &method, spinner, running); }
 
 void btrcShimSpinnerSetColor(BtrcShimControl* spinner, bool custom, int red, int green, int blue, int alpha) {
-	BTRC_ANDROID_CALL(env, "spinnerSetColor", "(IZIIII)V");
-	(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)spinner->handle, (jboolean)custom, (jint)red, (jint)green, (jint)blue, (jint)alpha);
-	BTRC_ANDROID_DONE(env);
-}
-
-BtrcShimControl* btrcShimLevelCreate(unsigned int id, double warning, double critical) {
-	BtrcShimControl* control = btrcAndroidControlNew(BTRC_ANDROID_LEVEL, id, "", "", false);
-	if (control != NULL) { control->warning = warning; control->critical = critical; }
-	return control;
+	static jmethodID method;
+	btrcAndroidSetColor("spinnerSetColor", &method, spinner, custom, red, green, blue, alpha);
 }
 
 void btrcShimLevelSetValue(BtrcShimControl* level, double value) {
-	BTRC_ANDROID_CALL(env, "levelSet", "(IDDD)V");
-	(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)level->handle, (jdouble)level->warning, (jdouble)level->critical, (jdouble)value);
-	BTRC_ANDROID_DONE(env);
+	BTRC_ANDROID_VOID("levelSet", "(IDDD)V", (jint)level->handle, (jdouble)level->warning, (jdouble)level->critical, (jdouble)value);
 }
-
-BtrcShimControl* btrcShimSliderCreate(unsigned int id) { return btrcAndroidControlNew(BTRC_ANDROID_SLIDER, id, "", "", false); }
 
 void btrcShimSliderSet(BtrcShimControl* slider, double minimum, double maximum, double step, double value) {
 	(void)step;
-	BTRC_ANDROID_CALL(env, "sliderSet", "(IDDD)V");
-	(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)slider->handle, (jdouble)minimum, (jdouble)maximum, (jdouble)value);
-	BTRC_ANDROID_DONE(env);
+	BTRC_ANDROID_VOID("sliderSet", "(IDDD)V", (jint)slider->handle, (jdouble)minimum, (jdouble)maximum, (jdouble)value);
 }
 
 void btrcShimSliderSetAccentColor(BtrcShimControl* slider, bool custom, int red, int green, int blue, int alpha) {
-	BTRC_ANDROID_CALL(env, "sliderSetAccentColor", "(IZIIII)V");
-	(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)slider->handle, (jboolean)custom, (jint)red, (jint)green, (jint)blue, (jint)alpha);
-	BTRC_ANDROID_DONE(env);
+	static jmethodID method;
+	btrcAndroidSetColor("sliderSetAccentColor", &method, slider, custom, red, green, blue, alpha);
 }
 
 void btrcShimSliderSetTrackColor(BtrcShimControl* slider, bool custom, int red, int green, int blue, int alpha) {
-	BTRC_ANDROID_CALL(env, "sliderSetTrackColor", "(IZIIII)V");
-	(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)slider->handle, (jboolean)custom, (jint)red, (jint)green, (jint)blue, (jint)alpha);
-	BTRC_ANDROID_DONE(env);
-}
-
-BtrcShimControl* btrcShimSelectCreate(unsigned int id) { return btrcAndroidControlNew(BTRC_ANDROID_SELECT, id, "", "", false); }
-
-void btrcShimSelectClear(BtrcShimControl* select) {
-	for (int index = 0; index < select->itemCount; index++) { free(select->items[index]); }
-	select->itemCount = 0;
-	select->itemsChanged = true;
-}
-
-void btrcShimSelectAppend(BtrcShimControl* select, const char* title, bool enabled) {
-	char** items = realloc(select->items, ((size_t)select->itemCount + 1u) * sizeof *items);
-	if (items == NULL) { return; }
-	select->items = items;
-	bool* allowed = realloc(select->itemEnabled, ((size_t)select->itemCount + 1u) * sizeof *allowed);
-	if (allowed == NULL) { return; }
-	select->itemEnabled = allowed;
-	items[select->itemCount] = strdup(title == NULL ? "" : title);
-	allowed[select->itemCount] = enabled;
-	select->itemCount++;
-	select->itemsChanged = true;
+	static jmethodID method;
+	btrcAndroidSetColor("sliderSetTrackColor", &method, slider, custom, red, green, blue, alpha);
 }
 
 void btrcShimSelectShow(BtrcShimControl* select, int selected, const char* shown, bool available) {
 	btrcAndroidSettle(select);
-	BTRC_ANDROID_CALL(env, "selectShow", "(IILjava/lang/String;Z)V");
-	(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)select->handle, (jint)selected, btrcAndroidString(env, shown), (jboolean)available);
-	BTRC_ANDROID_DONE(env);
+	BTRC_ANDROID_VOID("selectShow", "(IILjava/lang/String;Z)V", (jint)select->handle, (jint)selected, btrcAndroidString(env, shown), (jboolean)available);
 }
 
 void btrcShimSelectDismiss(BtrcShimControl* select) {
-	BTRC_ANDROID_CALL(env, "selectDismiss", "(I)V");
-	(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)select->handle);
-	BTRC_ANDROID_DONE(env);
+	BTRC_ANDROID_VOID("selectDismiss", "(I)V", (jint)select->handle);
 }
 
 int btrcShimSelectNaturalWidth(BtrcShimControl* select) { return btrcShimControlNaturalWidth(select); }
-
-BtrcShimControl* btrcShimTextCreate(unsigned int id, const char* text, const char* placeholder) { return btrcAndroidControlNew(BTRC_ANDROID_TEXT, id, text, placeholder, false); }
 
 void btrcShimTextSet(BtrcShimControl* field, const char* text) { static jmethodID method; btrcAndroidSetText("textSet", &method, field, text); }
 
 void btrcShimTextSetPlaceholder(BtrcShimControl* field, const char* placeholder) { static jmethodID method; btrcAndroidSetText("textSetPlaceholder", &method, field, placeholder); }
 
 void btrcShimTextSetAlignment(BtrcShimControl* field, int alignment) {
-	BTRC_ANDROID_CALL(env, "textSetAlignment", "(II)V");
-	(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)field->handle, (jint)alignment);
-	BTRC_ANDROID_DONE(env);
+	BTRC_ANDROID_VOID("textSetAlignment", "(II)V", (jint)field->handle, (jint)alignment);
 }
 
 void btrcShimTextSetBorderless(BtrcShimControl* field, bool borderless) { static jmethodID method; btrcAndroidSetFlag("textSetBorderless", &method, field, borderless); }
 
-BtrcShimControl* btrcShimPictureCreate(unsigned int id) { return btrcAndroidControlNew(BTRC_ANDROID_PICTURE, id, "", "", false); }
-
 void btrcShimPictureSet(BtrcShimControl* picture, const unsigned char* pixels, int width, int height) {
 	BTRC_ANDROID_CALL(env, "pictureSet", "(I[BII)V");
 	jbyteArray bytes = NULL;
-	if (pixels != NULL && width > 0 && height > 0) {
-		unsigned long long uw = (unsigned long long)width;
-		unsigned long long uh = (unsigned long long)height;
-		unsigned long long maxJsize = 2147483647ULL;
-		unsigned long long maxSize = (unsigned long long)(size_t)-1;
-		unsigned long long limit = maxJsize < maxSize ? maxJsize : maxSize;
-		if (uw <= limit / 4ULL && uh <= (limit / 4ULL) / uw) {
-			size_t byteCount = (size_t)(uw * uh * 4ULL);
-			jsize length = (jsize)byteCount;
-			bytes = (*env)->NewByteArray(env, length);
-			if (bytes != NULL) { (*env)->SetByteArrayRegion(env, bytes, 0, length, (const jbyte*)pixels); }
-		}
+	jsize length = androidPixelBytes(width, height);
+	if (pixels != NULL && length > 0) {
+		bytes = (*env)->NewByteArray(env, length);
+		if (bytes != NULL) { (*env)->SetByteArrayRegion(env, bytes, 0, length, (const jbyte*)pixels); }
 	}
 	(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)picture->handle, bytes, (jint)width, (jint)height);
 	BTRC_ANDROID_DONE(env);
 }
 
 void btrcShimPictureSetSourceRect(BtrcShimControl* picture, bool active, double x, double y, double width, double height) {
-	BTRC_ANDROID_CALL(env, "pictureSetSourceRect", "(IZDDDD)V");
-	(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)picture->handle, (jboolean)(active ? JNI_TRUE : JNI_FALSE), (jdouble)x, (jdouble)y, (jdouble)width, (jdouble)height);
-	BTRC_ANDROID_DONE(env);
+	BTRC_ANDROID_VOID("pictureSetSourceRect", "(IZDDDD)V", (jint)picture->handle, (jboolean)(active ? JNI_TRUE : JNI_FALSE), (jdouble)x, (jdouble)y, (jdouble)width, (jdouble)height);
 }
 
-BtrcShimControl* btrcShimFillCreate(unsigned int id) { return btrcAndroidControlNew(BTRC_ANDROID_FILL, id, "", "", false); }
-
 void btrcShimFillSet(BtrcShimControl* fill, int red, int green, int blue, int alpha, double radius) {
-	BTRC_ANDROID_CALL(env, "fillSet", "(IIIIID)V");
-	(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)fill->handle, (jint)red, (jint)green, (jint)blue, (jint)alpha, (jdouble)radius);
-	BTRC_ANDROID_DONE(env);
+	BTRC_ANDROID_VOID("fillSet", "(IIIIID)V", (jint)fill->handle, (jint)red, (jint)green, (jint)blue, (jint)alpha, (jdouble)radius);
 }
 
 void btrcShimFillSetBorder(BtrcShimControl* fill, int red, int green, int blue, int alpha, double width) {
-	BTRC_ANDROID_CALL(env, "fillSetBorder", "(IIIIID)V");
-	(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)fill->handle, (jint)red, (jint)green, (jint)blue, (jint)alpha, (jdouble)width);
-	BTRC_ANDROID_DONE(env);
+	BTRC_ANDROID_VOID("fillSetBorder", "(IIIIID)V", (jint)fill->handle, (jint)red, (jint)green, (jint)blue, (jint)alpha, (jdouble)width);
 }
-
-BtrcShimControl* btrcShimScrollbarCreate(unsigned int id, bool vertical) { return btrcAndroidControlNew(BTRC_ANDROID_SCROLLBAR, id, "", "", vertical); }
 
 void btrcShimScrollbarSet(BtrcShimControl* bar, double offset, double viewport, double content) {
-	BTRC_ANDROID_CALL(env, "scrollbarSet", "(IDDD)V");
-	(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)bar->handle, (jdouble)offset, (jdouble)viewport, (jdouble)content);
-	BTRC_ANDROID_DONE(env);
+	BTRC_ANDROID_VOID("scrollbarSet", "(IDDD)V", (jint)bar->handle, (jdouble)offset, (jdouble)viewport, (jdouble)content);
 }
-
-BtrcShimControl* btrcShimSwitchCreate(unsigned int id, bool on) { return btrcAndroidControlNew(BTRC_ANDROID_SWITCH, id, "", "", on); }
 
 void btrcShimSwitchSet(BtrcShimControl* control, bool on) { static jmethodID method; btrcAndroidSetFlag("switchSetOn", &method, control, on); }
 
-BtrcShimControl* btrcShimSegmentedCreate(unsigned int id) { return btrcAndroidControlNew(BTRC_ANDROID_SEGMENTED, id, "", "", false); }
-
 void btrcShimSegmentedClear(BtrcShimControl* control) {
-	BTRC_ANDROID_CALL(env, "segmentedClear", "(I)V");
-	(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)control->handle);
-	BTRC_ANDROID_DONE(env);
+	BTRC_ANDROID_VOID("segmentedClear", "(I)V", (jint)control->handle);
 }
 
 void btrcShimSegmentedAppend(BtrcShimControl* control, const char* label, const char* symbol, bool enabled) {
-	BTRC_ANDROID_CALL(env, "segmentedAppend", "(ILjava/lang/String;Ljava/lang/String;Z)V");
-	(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)control->handle, btrcAndroidString(env, label), btrcAndroidString(env, symbol), (jboolean)(enabled ? JNI_TRUE : JNI_FALSE));
-	BTRC_ANDROID_DONE(env);
+	BTRC_ANDROID_VOID("segmentedAppend", "(ILjava/lang/String;Ljava/lang/String;Z)V", (jint)control->handle, btrcAndroidString(env, label), btrcAndroidString(env, symbol), (jboolean)(enabled ? JNI_TRUE : JNI_FALSE));
 }
 
 void btrcShimSegmentedSetSelected(BtrcShimControl* control, int index) {
-	BTRC_ANDROID_CALL(env, "segmentedSetSelected", "(II)V");
-	(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)control->handle, (jint)index);
-	BTRC_ANDROID_DONE(env);
+	BTRC_ANDROID_VOID("segmentedSetSelected", "(II)V", (jint)control->handle, (jint)index);
 }
 
 void btrcShimSegmentedSetSegmentIcon(BtrcShimControl* control, int index, const char* symbol) {
-	BTRC_ANDROID_CALL(env, "segmentedSetSegmentIcon", "(IILjava/lang/String;)V");
-	(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)control->handle, (jint)index, btrcAndroidString(env, symbol));
-	BTRC_ANDROID_DONE(env);
+	BTRC_ANDROID_VOID("segmentedSetSegmentIcon", "(IILjava/lang/String;)V", (jint)control->handle, (jint)index, btrcAndroidString(env, symbol));
 }
 
 void btrcShimSegmentedSetSegmentEnabled(BtrcShimControl* control, int index, bool enabled) {
-	BTRC_ANDROID_CALL(env, "segmentedSetSegmentEnabled", "(IIZ)V");
-	(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)control->handle, (jint)index, (jboolean)(enabled ? JNI_TRUE : JNI_FALSE));
-	BTRC_ANDROID_DONE(env);
+	BTRC_ANDROID_VOID("segmentedSetSegmentEnabled", "(IIZ)V", (jint)control->handle, (jint)index, (jboolean)(enabled ? JNI_TRUE : JNI_FALSE));
 }
 
 static BtrcShimWindow* btrcAndroidWindowById(unsigned int windowId) {
-	for (BtrcShimWindow* window = btrcAndroidWindows; window != NULL; window = window->next) {
-		if (window->id == windowId) { return window; }
-	}
-	return NULL;
+	return androidFindWindow(*androidWindows(), windowId);
 }
 
 static bool btrcAndroidInjectEmit(void* ctx, const BtrcShimEvent* event, const char* text) {
@@ -1540,26 +1073,4 @@ bool btrcShimInjectPinch(unsigned int windowId, double x, double y, double magni
 bool btrcShimInjectKey(unsigned int windowId, const char* keyName, const char* text, unsigned int modifiers) {
 	if (btrcAndroidWindowById(windowId) == NULL) { return false; }
 	return btrcShimEmitKeyEvents(btrcAndroidInjectEmit, NULL, windowId, keyName, text, modifiers);
-}
-
-unsigned char* btrcShimCaptureWindowRgba(unsigned int windowId, int* outWidth, int* outHeight) {
-	if (outWidth == NULL || outHeight == NULL) { return NULL; }
-	*outWidth = 0;
-	*outHeight = 0;
-	BtrcShimWindow* window = btrcAndroidWindowById(windowId);
-	if (window == NULL) { return NULL; }
-	int pw = btrcShimWindowPixelWidth(window);
-	int ph = btrcShimWindowPixelHeight(window);
-	if (pw <= 0 || ph <= 0) { return NULL; }
-	if ((size_t)pw > SIZE_MAX / 4u || (size_t)ph > (SIZE_MAX / 4u) / (size_t)pw) { return NULL; }
-	size_t byteCount = (size_t)pw * (size_t)ph * 4u;
-	unsigned char* rgba = (unsigned char*)calloc(1u, byteCount);
-	if (rgba == NULL) { return NULL; }
-	for (size_t i = 0u; i < byteCount; i += 4u) {
-		rgba[i + 3u] = 255u;
-	}
-	(void)btrcShimWindowDrawControls(window, rgba, pw, ph);
-	*outWidth = pw;
-	*outHeight = ph;
-	return rgba;
 }

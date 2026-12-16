@@ -1,0 +1,7 @@
+// An empty queue returns a zeroed value. A real event can have kind zero
+// (sleep) and an unknown charge, so neither field is an empty marker.
+struct NativePowerEvent {
+	bool available;
+	int kind;
+	int batteryPercent;
+};

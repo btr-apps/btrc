@@ -1,0 +1,561 @@
+//! Select model, visible popup rows and keyboard and pointer navigation.
+
+struct BtrcOption {
+    char* title;
+    bool enabled;
+};
+
+struct BtrcOptions {
+    struct BtrcOption* items;
+    size_t count;
+    size_t capacity;
+};
+
+struct BtrcWaylandSelect {
+    unsigned int id;
+    struct BtrcOptions rows;
+    struct BtrcOptions pending;
+    bool failed;
+    bool available;
+    bool bold;
+    bool dark;
+    int selected;
+    int highlight;
+    int first;
+    int rowHeight;
+    int width;
+    int height;
+    int visible;
+    int pressed;
+    double size;
+    double scale;
+    void* normal;
+    void* display;
+    struct BtrcWaylandControlText title;
+    int widest;
+    int popupScale;
+    struct BtrcShimWindow* host;
+    struct BtrcWaylandRect frame;
+};
+
+@noThrow void* malloc(size_t size);
+@noThrow void* realloc(void* ptr, size_t size);
+@noThrow void* calloc(size_t count, size_t size);
+@noThrow void free(void* ptr);
+@noThrow size_t strlen(const char* text);
+@noThrow void* memcpy(void* dest, const void* src, size_t size);
+@noThrow double fmax(double x, double y);
+@noThrow double fmin(double x, double y);
+@noThrow double ceil(double x);
+@noThrow double floor(double x);
+@noThrow bool btrcWaylandSetControlText(struct BtrcWaylandControlText* text, const char* value);
+@noThrow void btrcWaylandFreeControlText(struct BtrcWaylandControlText* text);
+@noThrow void* btrcWaylandLayoutControlText(struct BtrcWaylandControlText* text, double size, bool bold, double scale, double width, int overflow);
+@noThrow void btrcWaylandPaintTextRun(const struct BtrcWaylandControlCanvas* canvas, void* run, double x, double baseline, const unsigned char* color);
+@noThrow void btrcWaylandPaintPixel(const struct BtrcWaylandControlCanvas* canvas, int x, int y, const unsigned char* color);
+@noThrow void* btrcSystemTextOpenDefaultFont(double size, double scale, bool bold);
+@noThrow void btrcSystemTextCloseFont(void* font);
+@noThrow void* btrcSystemTextShapeLine(void* font, const char* text, double width, int overflow);
+@noThrow void btrcSystemTextCloseRun(void* run);
+@noThrow double btrcSystemTextAdvance(void* run);
+@noThrow double btrcSystemTextAscent(void* run);
+@noThrow double btrcSystemTextDescent(void* run);
+@noThrow double btrcSystemTextLineHeight(void* run);
+@noThrow void btrcWaylandControlChanged(struct BtrcShimControl* control);
+@noThrow bool btrcWaylandQueueEvent(struct BtrcWaylandDisplay* display, struct BtrcShimEvent event);
+@noThrow unsigned int btrcShimWindowId(struct BtrcShimWindow* window);
+@noThrow void btrcWaylandSceneDamageControl(struct BtrcShimWindow* window, unsigned int id);
+@noThrow int btrcWaylandWindowWidth(const struct BtrcWaylandWindow* window);
+@noThrow int btrcWaylandWindowHeight(const struct BtrcWaylandWindow* window);
+@noThrow int btrcWaylandWindowScale(const struct BtrcWaylandWindow* window);
+@noThrow void btrcWaylandWindowClosePopup(struct BtrcWaylandWindow* window);
+@noThrow struct BtrcShimControl* btrcWaylandAdoptSelect(unsigned int id, struct BtrcWaylandSelect* state);
+@noThrow struct BtrcWaylandSelect* btrcWaylandSelectState(struct BtrcShimControl* control);
+@noThrow bool openSelectMenu(struct BtrcWaylandWindow* window, int x, int y, int w, int h, int width, int height, uint32_t* pixels, size_t count, struct BtrcWaylandSelect* state);
+@noThrow bool btrcWaylandWindowUpdateMenu(struct BtrcWaylandWindow* window, const uint32_t* pixels, size_t count);
+
+@noThrow
+void clear(struct BtrcOptions* rows) {
+    for (size_t i = 0; i < rows->count; i++) {
+        free(rows->items[i].title);
+    }
+    free(rows->items);
+    struct BtrcOptions empty = {};
+    *rows = empty;
+}
+
+@noThrow
+void* font(struct BtrcWaylandSelect* s, double scale) {
+    if (scale == 1) {
+        if (s->normal == null) {
+            s->normal = btrcSystemTextOpenDefaultFont(s->size, 1, s->bold);
+        }
+        return s->normal;
+    }
+    if (s->scale != scale) {
+        btrcSystemTextCloseFont(s->display);
+        s->scale = scale;
+        s->display = btrcSystemTextOpenDefaultFont(s->size, scale, s->bold);
+    }
+    return s->display;
+}
+
+@noThrow
+bool event(struct BtrcWaylandSelect* s, unsigned int type, int data) {
+    if (s->host == null) { return true; }
+    struct BtrcShimEvent notification = {};
+    notification.type = type;
+    notification.window = btrcShimWindowId(s->host);
+    notification.control = s->id;
+    notification.data1 = data;
+    return btrcWaylandQueueEvent(s->host->native->display, notification);
+}
+
+@noThrow
+bool btrcWaylandSelectClose(struct BtrcWaylandSelect* s, bool notify, bool escaped) {
+    if (s == null || s->host == null) {
+        return true;
+    }
+    struct BtrcShimWindow* w = s->host;
+    bool ok = !notify || event(s, BTRC_SHIM_EVENT_CONTROL_SELECT_DISMISSED, escaped ? 1 : 0);
+    s->host = null;
+    w->menu = null;
+    s->pressed = -1;
+    btrcWaylandWindowClosePopup(w->native);
+    btrcWaylandSceneDamageControl(w, s->id);
+    return ok;
+}
+
+@noThrow
+void btrcWaylandSelectDestroy(struct BtrcWaylandSelect* s) {
+    btrcWaylandSelectClose(s, false, false);
+    clear(&s->rows);
+    clear(&s->pending);
+    btrcWaylandFreeControlText(&s->title);
+    btrcSystemTextCloseFont(s->normal);
+    btrcSystemTextCloseFont(s->display);
+    free(s);
+}
+
+@noThrow
+struct BtrcShimControl* btrcShimSelectCreate(unsigned int id) {
+    struct BtrcWaylandSelect* s = (struct BtrcWaylandSelect*)calloc(1, sizeof(struct BtrcWaylandSelect));
+    if (s == null) {
+        return null;
+    }
+    s->id = id;
+    s->size = 13;
+    s->selected = -1;
+    s->highlight = -1;
+    s->pressed = -1;
+    s->widest = -1;
+    return btrcWaylandAdoptSelect(id, s);
+}
+
+@noThrow
+void btrcShimSelectClear(struct BtrcShimControl* control) {
+    struct BtrcWaylandSelect* s = btrcWaylandSelectState(control);
+    if (s == null) {
+        return;
+    }
+    clear(&s->pending);
+    s->failed = false;
+}
+
+@noThrow
+void btrcShimSelectAppend(struct BtrcShimControl* control, const char* title, bool enabled) {
+    struct BtrcWaylandSelect* s = btrcWaylandSelectState(control);
+    if (s == null || s->failed) {
+        return;
+    }
+    struct BtrcOptions* rows = &s->pending;
+    if (title == null || rows->count >= (size_t)2147483647) {
+        s->failed = true;
+        return;
+    }
+    if (rows->count == rows->capacity) {
+        if (rows->capacity > (~(size_t)0) / sizeof(struct BtrcOption) >> (size_t)1) {
+            s->failed = true;
+            return;
+        }
+        size_t capacity = rows->capacity != (size_t)0 ? rows->capacity * (size_t)2 : (size_t)8;
+        struct BtrcOption* items = (struct BtrcOption*)realloc(rows->items, capacity * sizeof(struct BtrcOption));
+        if (items == null) {
+            s->failed = true;
+            return;
+        }
+        rows->items = items;
+        rows->capacity = capacity;
+    }
+    size_t length = strlen(title) + (size_t)1;
+    char* copy = (char*)malloc(length);
+    if (copy == null) {
+        s->failed = true;
+        return;
+    }
+    memcpy(copy, title, length);
+    struct BtrcOption option = {copy, enabled};
+    rows->items[rows->count] = option;
+    rows->count++;
+}
+
+@noThrow
+void revealHighlight(struct BtrcWaylandSelect* s) {
+    if (s->highlight < 0) { return; }
+    if (s->highlight < s->first) { s->first = s->highlight; }
+    if (s->highlight >= s->first + s->visible) { s->first = s->highlight - s->visible + 1; }
+}
+
+@noThrow
+void btrcShimSelectShow(struct BtrcShimControl* control, int selected, const char* shown, bool available) {
+    struct BtrcWaylandSelect* s = btrcWaylandSelectState(control);
+    if (s == null || s->failed || !btrcWaylandSetControlText(&s->title, shown)) {
+        return;
+    }
+    clear(&s->rows);
+    s->rows = s->pending;
+    struct BtrcOptions empty = {};
+    s->pending = empty;
+    s->selected = selected >= 0 && (size_t)selected < s->rows.count ? selected : -1;
+    s->available = available && s->rows.count > (size_t)0;
+    s->widest = -1;
+    if (s->host != null) {
+        /* The keyed model can reorder or shrink while preserving the current
+         * interaction. Keep the grab and original viewport; repaint its rows. */
+        s->pressed = -1;
+        s->highlight = s->selected;
+        s->visible = (int)fmin((s->height - 8) / (double)s->rowHeight, s->rows.count);
+        s->first = (int)fmax(0, fmin(s->first, (int)s->rows.count - s->visible));
+        revealHighlight(s);
+        if (!s->available || !renderPopup(s, false)) {
+            btrcWaylandSelectClose(s, true, false);
+        }
+    }
+    btrcWaylandControlChanged(control);
+}
+
+@noThrow
+void btrcShimSelectDismiss(struct BtrcShimControl* control) {
+    btrcWaylandSelectClose(btrcWaylandSelectState(control), false, false);
+}
+
+@noThrow
+bool btrcWaylandSelectAvailable(const struct BtrcWaylandSelect* s) {
+    return s != null && s->available;
+}
+
+@noThrow
+void btrcWaylandSelectFont(struct BtrcWaylandSelect* s, double size, bool bold) {
+    if (!(size > 0 && size <= 20) || (size == s->size && bold == s->bold)) {
+        return;
+    }
+    btrcSystemTextCloseFont(s->normal);
+    btrcSystemTextCloseFont(s->display);
+    s->normal = null;
+    s->display = null;
+    s->scale = 0;
+    s->widest = -1;
+    s->size = size;
+    s->bold = bold;
+}
+
+@noThrow
+int naturalWidth(struct BtrcWaylandSelect* s) {
+    if (s->widest >= 0) {
+        return s->widest;
+    }
+    void* f = font(s, 1);
+    double widest = 0;
+    for (size_t i = 0; i <= s->rows.count; i++) {
+        const char* text = i < s->rows.count ? s->rows.items[i].title : s->title.value;
+        if (text == null || text[0] == 0) {
+            continue;
+        }
+        void* run = btrcSystemTextShapeLine(f, text, 0, BTRC_TEXT_UNBOUNDED);
+        if (run == null) {
+            return 0;
+        }
+        widest = fmax(widest, btrcSystemTextAdvance(run));
+        btrcSystemTextCloseRun(run);
+    }
+    s->widest = widest < 2147483647 - 42 ? 42 + (int)ceil(widest) : 2147483647;
+    return s->widest;
+}
+
+@noThrow
+int btrcShimSelectNaturalWidth(struct BtrcShimControl* control) {
+    struct BtrcWaylandSelect* s = btrcWaylandSelectState(control);
+    return s != null ? naturalWidth(s) : 0;
+}
+
+@noThrow
+int btrcWaylandSelectHeight(struct BtrcWaylandSelect* s) {
+    void* f = font(s, 1);
+    void* run = f != null ? btrcSystemTextShapeLine(f, "", 0, BTRC_TEXT_UNBOUNDED) : null;
+    double height = run != null ? btrcSystemTextLineHeight(run) : 0;
+    btrcSystemTextCloseRun(run);
+    return (int)fmax(34, ceil(height) + 10);
+}
+
+@noThrow
+void rectangle(const struct BtrcWaylandControlCanvas* canvas, double x, double y, double w, double h,
+                      const unsigned char* color) {
+    double scale = canvas->scale;
+    int left = (int)fmax(0, fmin(canvas->width, ceil(x * scale - 0.5)));
+    int right = (int)fmax(0, fmin(canvas->width, ceil((x + w) * scale - 0.5)));
+    int top = (int)fmax(0, fmin(canvas->height, ceil(y * scale - 0.5)));
+    int bottom = (int)fmax(0, fmin(canvas->height, ceil((y + h) * scale - 0.5)));
+    for (int py = top; py < bottom; py++) {
+        for (int px = left; px < right; px++) {
+            btrcWaylandPaintPixel(canvas, px, py, color);
+        }
+    }
+}
+
+@noThrow
+void textAt(const struct BtrcWaylandControlCanvas* canvas, void* run, double x, double top,
+                   double height, const unsigned char* color) {
+    if (run != null) {
+        btrcWaylandPaintTextRun(canvas, run, x,
+                                top + (height + btrcSystemTextAscent(run) - btrcSystemTextDescent(run)) / 2, color);
+    }
+}
+
+@noThrow
+void btrcWaylandSelectPaint(struct BtrcWaylandSelect* s, const struct BtrcWaylandControlCanvas* canvas) {
+    struct BtrcWaylandRect r = canvas->frame;
+    unsigned char ink = canvas->dark ? 245 : 42;
+    unsigned char tone = canvas->dark ? 58 : 242;
+    unsigned char border[4] = {ink, ink, ink, 80};
+    unsigned char fill[4] = {tone, tone, tone, 255};
+    unsigned char color[4] = {ink, ink, ink, (s->available && canvas->enabled) ? 255 : 115};
+    rectangle(canvas, r.x, r.y, r.width, r.height, border);
+    rectangle(canvas, r.x + 1, r.y + 1, r.width - 2, r.height - 2, fill);
+    if (canvas->focused && canvas->enabled) {
+        const unsigned char focus[4] = {53, 132, 228, 255};
+        rectangle(canvas, r.x + 2, r.y + 2, r.width - 4, 1, focus);
+        rectangle(canvas, r.x + 2, r.y + r.height - 3, r.width - 4, 1, focus);
+        rectangle(canvas, r.x + 2, r.y + 2, 1, r.height - 4, focus);
+        rectangle(canvas, r.x + r.width - 3, r.y + 2, 1, r.height - 4, focus);
+    }
+    void* run = btrcWaylandLayoutControlText(&s->title, s->size, s->bold, canvas->scale,
+                                                          fmax(0, r.width - 42), BTRC_TEXT_ELLIPSIZE_END);
+    textAt(canvas, run, r.x + 10, r.y, r.height, color);
+    double cx = r.x + r.width - 18;
+    double cy = r.y + r.height / 2;
+    for (int row = 0; row < 5; row++) {
+        rectangle(canvas, cx - 5 + row, cy - 2 + row, 10 - 2 * row, 1, color);
+    }
+}
+
+@noThrow
+bool renderPopup(struct BtrcWaylandSelect* s, bool opening) {
+    struct BtrcShimWindow* w = s->host;
+    int scale = s->popupScale;
+    if (scale < 1 || s->width <= 0 || s->height <= 0 || (long long)s->width * scale > 2147483647LL || (long long)s->height * scale > 2147483647LL) {
+        return false;
+    }
+    int width = s->width * scale;
+    int height = s->height * scale;
+    if ((long long)width * height > 2147483647LL / 4LL) {
+        return false;
+    }
+    size_t count = (size_t)width * (size_t)height;
+    uint32_t* pixels = (uint32_t*)malloc(count * (size_t)4);
+    if (pixels == null) {
+        return false;
+    }
+    struct BtrcWaylandRect rect = {0, 0, s->width, s->height};
+    struct BtrcWaylandControlCanvas canvas = {};
+    canvas.rgba = (unsigned char*)pixels;
+    canvas.width = width;
+    canvas.height = height;
+    canvas.scale = scale;
+    canvas.frame = rect;
+    canvas.clip = rect;
+    unsigned char base = s->dark ? 43 : 250;
+    unsigned char ink = s->dark ? 245 : 42;
+    for (size_t i = 0; i < count; i++) {
+        unsigned char* p = canvas.rgba + i * (size_t)4;
+        p[0] = base;
+        p[1] = base;
+        p[2] = base;
+        p[3] = 255;
+    }
+    void* f = font(s, scale);
+    for (int i = 0; i < s->visible; i++) {
+        int index = s->first + i;
+        int top = 4 + i * s->rowHeight;
+        struct BtrcOption* item = &s->rows.items[index];
+        bool chosen = index == s->highlight;
+        if (chosen) {
+            const unsigned char selected[4] = {53, 110, 190, 255};
+            rectangle(&canvas, 3, top, s->width - 6, s->rowHeight, selected);
+        }
+        void* run =
+            btrcSystemTextShapeLine(f, item->title, fmax(0, s->width - 20), BTRC_TEXT_ELLIPSIZE_END);
+        if (run == null) {
+            free(pixels);
+            return false;
+        }
+        unsigned char c = chosen ? 255 : ink;
+        unsigned char fg[4] = {c, c, c, item->enabled ? 255 : 110};
+        textAt(&canvas, run, 10, top, s->rowHeight, fg);
+        btrcSystemTextCloseRun(run);
+    }
+    /* Scene compositing stores straight RGBA; wl_shm ARGB8888 is a native word. The menu is opaque. */
+    for (size_t i = 0; i < count; i++) {
+        unsigned char* p = (unsigned char *)pixels + i * (size_t)4;
+        pixels[i] = 0xff000000u | ((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | p[2];
+    }
+    bool ok = opening
+                  ? openSelectMenu(w->native, (int)floor(s->frame.x), (int)floor(s->frame.y),
+                                          (int)fmax(1, ceil(s->frame.width)), (int)fmax(1, ceil(s->frame.height)),
+                                          s->width, s->height, pixels, count, s)
+                  : btrcWaylandWindowUpdateMenu(w->native, pixels, count);
+    free(pixels);
+    return ok;
+}
+
+@noThrow
+bool candidate(struct BtrcWaylandSelect* s, int index) {
+    if (index < 0 || (size_t)index >= s->rows.count || !s->rows.items[index].enabled || index == s->highlight) {
+        return true;
+    }
+    s->highlight = index;
+    revealHighlight(s);
+    return renderPopup(s, false) && event(s, BTRC_SHIM_EVENT_CONTROL_SELECT_CANDIDATE, index);
+}
+
+@noThrow
+bool choose(struct BtrcWaylandSelect* s, int index) {
+    if (index < 0 || (size_t)index >= s->rows.count || !s->rows.items[index].enabled) {
+        return true;
+    }
+    return candidate(s, index) && event(s, BTRC_SHIM_EVENT_CONTROL_SELECT_CHOSEN, index) &&
+           btrcWaylandSelectClose(s, true, false);
+}
+
+@noThrow
+bool popupInput(void* owner, const struct BtrcShimEvent* e) {
+    struct BtrcWaylandSelect* s = (struct BtrcWaylandSelect*)owner;
+    if (s->host == null) {
+        return true;
+    }
+    if (e->type == BTRC_SHIM_EVENT_MOUSE_WHEEL) {
+        if (e->wheelY == 0) {
+            return true;
+        }
+        int next = s->first + (e->wheelY > 0 ? -1 : 1);
+        if (next < 0 || next > (int)s->rows.count - s->visible) {
+            return true;
+        }
+        s->first = next;
+        return renderPopup(s, false);
+    }
+    if (e->x < 3 || e->x >= s->width - 3 || e->y < 4 || e->y >= s->height - 4) {
+        s->pressed = -1;
+        return true;
+    }
+    int row = (int)((e->y - 4) / (double)s->rowHeight);
+    if (row >= s->visible) {
+        s->pressed = -1;
+        return true;
+    }
+    int index = s->first + row;
+    if (!s->rows.items[index].enabled) {
+        s->pressed = -1;
+        return true;
+    }
+    if (e->type == BTRC_SHIM_EVENT_MOUSE_MOTION || e->type == BTRC_SHIM_EVENT_WINDOW_MOUSE_ENTER) {
+        return candidate(s, index);
+    }
+    if (e->button != 1) {
+        return true;
+    }
+    if (e->type == BTRC_SHIM_EVENT_MOUSE_BUTTON_DOWN) {
+        s->pressed = index;
+        return candidate(s, index);
+    }
+    if (e->type == BTRC_SHIM_EVENT_MOUSE_BUTTON_UP) {
+        int pressed = s->pressed;
+        s->pressed = -1;
+        return pressed != index || choose(s, index);
+    }
+    return true;
+}
+
+@noThrow
+bool btrcWaylandSelectOpen(struct BtrcWaylandSelect* s, struct BtrcShimWindow* w, struct BtrcWaylandRect frame, bool dark) {
+    if (s->host != null || !s->available) {
+        return true;
+    }
+    if (!(frame.x >= (-2147483647 - 1) && frame.x <= 2147483647 && frame.y >= (-2147483647 - 1) && frame.y <= 2147483647 &&
+          frame.width >= 0 && frame.width <= 2147483647 && frame.height >= 0 && frame.height <= 2147483647)) {
+        return false;
+    }
+    if (w->menu != null && !btrcWaylandSelectClose(w->menu, true, false)) {
+        return false;
+    }
+    s->host = w;
+    w->menu = s;
+    s->frame = frame;
+    s->popupScale = btrcWaylandWindowScale(w->native);
+    s->dark = dark;
+    s->highlight = s->selected;
+    s->pressed = -1;
+    s->rowHeight = btrcWaylandSelectHeight(s) - 8;
+    s->visible =
+        (int)fmin((double)s->rows.count, fmax(3, fmin(12, btrcWaylandWindowHeight(w->native) / (double)s->rowHeight)));
+    s->height = 8 + s->visible * s->rowHeight;
+    s->width = (int)fmax(
+        42, fmin(fmax(frame.width, naturalWidth(s)), fmax(frame.width, btrcWaylandWindowWidth(w->native))));
+    s->first = (int)fmax(0, s->highlight - s->visible + 1);
+    if (!renderPopup(s, true)) {
+        btrcWaylandSelectClose(s, false, false);
+        return false;
+    }
+    btrcWaylandSceneDamageControl(w, s->id);
+    return event(s, BTRC_SHIM_EVENT_CONTROL_SELECT_OPENED, 0);
+}
+
+@noThrow
+bool btrcWaylandSelectKey(struct BtrcWaylandSelect* s, const struct BtrcShimEvent* e) {
+    if (e->down == 0 || s->host == null) {
+        return true;
+    }
+    if (e->key == BTRC_SHIM_KEY_ESCAPE || e->key == BTRC_SHIM_KEY_TAB) {
+        return btrcWaylandSelectClose(s, true, e->key == BTRC_SHIM_KEY_ESCAPE);
+    }
+    if (e->key == BTRC_SHIM_KEY_RETURN || e->key == BTRC_SHIM_KEY_KP_ENTER || e->key == BTRC_SHIM_KEY_SPACE) {
+        return choose(s, s->highlight);
+    }
+    int step = 0;
+    int from = s->highlight;
+    if (e->key == BTRC_SHIM_KEY_HOME) {
+        step = 1;
+        from = -1;
+    } else if (e->key == BTRC_SHIM_KEY_END) {
+        step = -1;
+        from = (int)s->rows.count;
+    } else if (e->key == BTRC_SHIM_KEY_UP || e->key == BTRC_SHIM_KEY_DOWN) {
+        step = e->key == BTRC_SHIM_KEY_UP ? -1 : 1;
+    } else if (e->data1 == KEY_PAGEUP || e->data1 == KEY_PAGEDOWN) {
+        step = e->data1 == KEY_PAGEUP ? -1 : 1;
+        int target = (int)fmax(0, fmin((double)s->rows.count - 1, (double)s->highlight + step * s->visible));
+        while (target != s->highlight && !s->rows.items[target].enabled) {
+            if (target == 0 && step > 0) { return true; }
+            target -= step;
+            if (target >= (int)s->rows.count) { return true; }
+        }
+        return candidate(s, target);
+    } else {
+        return true;
+    }
+    for (int i = from + step; i >= 0 && (size_t)i < s->rows.count; i += step) {
+        if (s->rows.items[i].enabled) {
+            return candidate(s, i);
+        }
+    }
+    return true;
+}

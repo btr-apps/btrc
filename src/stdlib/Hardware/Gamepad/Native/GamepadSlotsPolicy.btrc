@@ -1,0 +1,107 @@
+//! Providers publish complete snapshots here. Empty slots consistently
+//! report no buttons, zero travel and no battery.
+
+@noThrow struct BtrcGamepadSlot* padStorage();
+@noThrow long long* padSerialCounter();
+@noThrow size_t strlen(const char* text);
+@noThrow void* malloc(size_t size);
+@noThrow void* memcpy(void* target, const void* source, size_t bytes);
+
+@noThrow int btrcGamepadSlots() { return PAD_CAPACITY; }
+
+@noThrow struct BtrcGamepadSlot* btrcGamepadSlot(int index) {
+    if (index < 0 || index >= PAD_CAPACITY) { return null; }
+    return padStorage() + index;
+}
+
+@noThrow void btrcGamepadSlotClear(struct BtrcGamepadSlot* slot) {
+    struct BtrcGamepadSlot empty = {};
+    empty.batteryLevel = -1;
+    *slot = empty;
+}
+
+@noThrow void btrcGamepadSlotName(struct BtrcGamepadSlot* slot, const char* name) {
+    size_t length = name == null ? (size_t)0 : strlen(name);
+    if (length >= (size_t)PAD_NAME_BYTES) {
+        length = (size_t)(PAD_NAME_BYTES - 1);
+        while (length > (size_t)0 && ((unsigned char)name[length] & 0xC0) == 0x80) { length--; }
+    }
+    if (length > (size_t)0) { memcpy(slot->name, name, length); }
+    slot->name[length] = (char)0;
+}
+
+@noThrow char* btrcGamepadText(const char* text) {
+    size_t size = strlen(text) + (size_t)1;
+    char* copy = (char*)malloc(size);
+    if (copy != null) { memcpy(copy, text, size); }
+    return copy;
+}
+
+@noThrow long long btrcGamepadNextSerial() {
+    long long* serial = padSerialCounter();
+    *serial = *serial + 1LL;
+    return *serial;
+}
+
+@noThrow struct BtrcGamepadSlot* padConnected(int index) {
+    struct BtrcGamepadSlot* slot = btrcGamepadSlot(index);
+    if (slot == null || slot->serial == 0LL) { return null; }
+    return slot;
+}
+
+@noThrow long long btrcGamepadSerial(int index) {
+    struct BtrcGamepadSlot* slot = btrcGamepadSlot(index);
+    return slot == null ? 0LL : slot->serial;
+}
+
+@noThrow char* btrcGamepadName(int index) {
+    struct BtrcGamepadSlot* slot = padConnected(index);
+    if (slot == null) { return null; }
+    return btrcGamepadText(slot->name);
+}
+
+@noThrow int btrcGamepadVendor(int index) {
+    struct BtrcGamepadSlot* slot = padConnected(index);
+    return slot == null ? 0 : slot->vendor;
+}
+
+@noThrow int btrcGamepadProduct(int index) {
+    struct BtrcGamepadSlot* slot = padConnected(index);
+    return slot == null ? 0 : slot->product;
+}
+
+@noThrow unsigned long long btrcGamepadControls(int index) {
+    struct BtrcGamepadSlot* slot = padConnected(index);
+    return slot == null ? 0ULL : slot->controls;
+}
+
+@noThrow int btrcGamepadAxes(int index) {
+    struct BtrcGamepadSlot* slot = padConnected(index);
+    return slot == null ? 0 : slot->axes;
+}
+
+@noThrow unsigned long long btrcGamepadButtons(int index) {
+    struct BtrcGamepadSlot* slot = padConnected(index);
+    return slot == null ? 0ULL : slot->buttons;
+}
+
+@noThrow float btrcGamepadAxis(int index, int axis) {
+    struct BtrcGamepadSlot* slot = padConnected(index);
+    if (slot == null || axis < 0 || axis >= PAD_AXES) { return 0.0f; }
+    return slot->axis[axis];
+}
+
+@noThrow int btrcGamepadCanRumble(int index) {
+    struct BtrcGamepadSlot* slot = padConnected(index);
+    return slot == null ? 0 : slot->rumble;
+}
+
+@noThrow int btrcGamepadBatteryLevel(int index) {
+    struct BtrcGamepadSlot* slot = padConnected(index);
+    return slot == null ? -1 : slot->batteryLevel;
+}
+
+@noThrow int btrcGamepadBatteryStatus(int index) {
+    struct BtrcGamepadSlot* slot = padConnected(index);
+    return slot == null ? 0 : slot->batteryStatus;
+}

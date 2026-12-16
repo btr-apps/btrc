@@ -1,6 +1,8 @@
 /* The GTK toolkit's native controls: GTK and libadwaita widgets as the
  * theme draws them, placed at BTRC's frames. ShimControls.h is the contract. */
 #include "Gtk.h"
+#include "../ToolkitPicture.generated.h"
+#include "GtkControlsPolicy.generated.h"
 
 struct BtrcShimControl {
 	unsigned int id;
@@ -14,6 +16,7 @@ struct BtrcShimControl {
 	 * has told it otherwise), and this record lives exactly as long as the
 	 * widget, so a signal that still arrives finds it and is dropped. */
 	bool destroyed;
+	int disabled;
 	/* What another source keeps with the control, and how it lets go. */
 	void (*release)(void* state);
 	void* state;
@@ -26,7 +29,8 @@ struct BtrcShimControl {
 	/* A select's list, the popover that shows it, and whether Escape closed it. */
 	GtkWidget* popover;
 	GtkWidget* list;
-	bool escaped;
+	int popupState;
+	bool focused;
 	/* The text's look: its font, digits and colour. */
 	double fontSize;
 	bool fontBold;
@@ -51,22 +55,8 @@ struct BtrcShimControl {
 	cairo_surface_t* pictureSurface;
 	int pictureWidth;
 	int pictureHeight;
-	bool cropActive;
-	double cropX;
-	double cropY;
-	double cropW;
-	double cropH;
+	PictureCrop crop;
 };
-
-/* One shape of a symbol, in points from the symbol's top left. A width of
- * zero fills the shape; any other strokes it that wide. */
-typedef struct Shape {
-	int kind;
-	double a, b, c, d, e, f;
-	double width;
-} Shape;
-
-enum { SHAPE_LINE, SHAPE_TRIANGLE, SHAPE_RECTANGLE, SHAPE_CIRCLE };
 
 /* Colours BTRC gives one control are rules for that control's own class
  * in one style sheet for the display: per-widget style providers are gone
@@ -93,34 +83,61 @@ static void restyle(BtrcShimControl* control, char* rule) {
 
 static char* className(BtrcShimControl* control) { return g_strdup_printf("btrc-control-%p", (void*)control); }
 
+static void releaseState(BtrcShimControl* control) {
+	if (control->release != NULL) {
+		void (*release)(void*) = control->release;
+		control->release = NULL;
+		release(control->state);
+	}
+}
+
+static void removeRule(BtrcShimControl* control) {
+	if (colorRules != NULL && g_hash_table_contains(colorRules, control)) { restyle(control, NULL); }
+}
+
+static void restyleLabel(GtkWidget* label, const BtrcShimControl* control);
+static void restyleEntry(GtkWidget* widget, double size, bool bold);
+static GtkWidget* rowLabel(GtkWidget* row);
+static int naturalWidth(GtkWidget* widget);
+static GdkTexture* renderWidgets(GskRenderer* renderer, GskRenderNode* node, int width, int height);
+static void downloadWidgets(GdkTexture* texture, unsigned char* destination, size_t stride);
+static void wrapMode(GtkWidget* label, bool wrapping);
+static void justifyLabel(GtkWidget* label, int alignment);
+static GtkWidget* newLevel(void);
+static void addSliderMark(GtkWidget* scale, double value);
+static char* composeText(GtkWidget* widget, const char* text, const char* preedit);
+static cairo_surface_t* pictureSurface(int width, int height);
+static GtkWidget* newSegment(BtrcShimControl* control, const char* label, const char* symbol);
+static void applyGtkSegmentContent(GtkWidget* button, const char* label, const char* symbol);
+
+struct SymbolShape;
+static void appendControlShape(BtrcShimControl* button, const struct SymbolShape* shape);
+
+#include "GtkWidgetPolicy.generated.h"
+
+static void appendControlShape(BtrcShimControl* button, const SymbolShape* shape) {
+	g_array_append_vals(button->shapes, shape, 1);
+	gtk_widget_queue_draw(button->symbol);
+}
+
 static GdkRGBA rgbaOf(int red, int green, int blue, int alpha) {
-	GdkRGBA color = {(float)red / 255.0f, (float)green / 255.0f, (float)blue / 255.0f, (float)alpha / 255.0f};
+	GdkRGBA color = {(float)colorChannel(red) / 255.0f, (float)colorChannel(green) / 255.0f,
+	                 (float)colorChannel(blue) / 255.0f, (float)colorChannel(alpha) / 255.0f};
 	return color;
 }
 
-void btrcGtkControlPushText(BtrcShimControl* control, unsigned int type, int data, const char* text) {
-	BtrcShimEvent event = {0};
-	if (control->destroyed) { return; }
-	event.type = type;
-	event.window = control->window == NULL ? 0u : control->window->id;
-	event.control = control->id;
-	event.data1 = data;
-	event.timestampNs = btrcShimTicksNS();
-	btrcGtkPush(&event, text);
-}
-
-static void pushData(BtrcShimControl* control, unsigned int type, int data) { btrcGtkControlPushText(control, type, data, NULL); }
-
-static void push(BtrcShimControl* control, unsigned int type) { pushData(control, type, 0); }
-
 static void onFocusEnter(GtkEventControllerFocus* controller, gpointer data) {
 	(void)controller;
-	push(data, BTRC_SHIM_EVENT_CONTROL_FOCUS_GAINED);
+	BtrcShimControl* control = data;
+	unsigned int event = focusTransition(&control->focused, true, false);
+	if (event != 0) { push(control, event); }
 }
 
 static void onFocusLeave(GtkEventControllerFocus* controller, gpointer data) {
 	(void)controller;
-	push(data, BTRC_SHIM_EVENT_CONTROL_FOCUS_LOST);
+	BtrcShimControl* control = data;
+	unsigned int event = focusTransition(&control->focused, false, false);
+	if (event != 0) { push(control, event); }
 }
 
 /* A control a person can give the keyboard to says when it has it. */
@@ -143,14 +160,10 @@ GtkWidget* btrcGtkControlWidget(BtrcShimControl* control) { return control->widg
 
 BtrcShimWindow* btrcGtkControlWindow(BtrcShimControl* control) { return control->window; }
 
-bool btrcGtkControlClosed(BtrcShimControl* control) { return control == NULL || control->destroyed; }
-
 void btrcGtkControlOnDestroy(BtrcShimControl* control, void (*release)(void* state), void* state) {
 	control->release = release;
 	control->state = state;
 }
-
-void* btrcGtkControlState(BtrcShimControl* control) { return control == NULL || control->destroyed ? NULL : control->state; }
 
 BtrcShimControl* btrcGtkControlNew(unsigned int id, GtkWidget* widget) {
 	BtrcShimControl* control = calloc(1, sizeof *control);
@@ -182,19 +195,7 @@ BtrcShimControl* btrcGtkControlNewPart(unsigned int id, GtkWidget* widget) {
 	return control;
 }
 
-unsigned int btrcGtkControlId(BtrcShimControl* control) { return control->id; }
-
 GtkWidget* btrcGtkControlSlot(BtrcShimControl* control) { return control->slot; }
-
-void btrcGtkControlSetWindow(BtrcShimControl* control, BtrcShimWindow* window) { control->window = window; }
-
-void btrcGtkControlPushEvent(BtrcShimControl* control, BtrcShimEvent* event, const char* text) {
-	if (control == NULL || control->destroyed) { return; }
-	event->window = control->window == NULL ? 0u : control->window->id;
-	event->control = control->id;
-	event->timestampNs = btrcShimTicksNS();
-	btrcGtkPush(event, text);
-}
 
 /* The record moves to the new widget, which lives as long as it now. */
 void btrcGtkControlReplaceWidget(BtrcShimControl* control, GtkWidget* widget) {
@@ -210,40 +211,10 @@ void btrcGtkControlReplaceWidget(BtrcShimControl* control, GtkWidget* widget) {
 	g_object_unref(old);
 }
 
-/* BTRC lets go of the control. Its record goes when its widget does. */
-void btrcShimControlDestroy(BtrcShimControl* control) {
-	if (control == NULL || control->destroyed) { return; }
-	if (control->release != NULL) {
-		void (*release)(void*) = control->release;
-		control->release = NULL;
-		release(control->state);
-	}
-	control->destroyed = true;
-	control->state = NULL;
-	control->window = NULL;
-	if (colorRules != NULL && g_hash_table_contains(colorRules, control)) { restyle(control, NULL); }
-	GtkWidget* slot = control->slot;
-	if (slot == NULL) {
-		/* A part: the view has taken its widget out of wherever it was. */
-		g_object_unref(control->widget);
-		return;
-	}
-	if (gtk_widget_get_parent(slot) != NULL) { gtk_widget_unparent(slot); }
-	g_object_unref(slot);
-}
-
-void btrcShimControlSetEnabled(BtrcShimControl* control, bool enabled) { gtk_widget_set_sensitive(control->widget, enabled); }
-
-void btrcShimControlSetToolTip(BtrcShimControl* control, const char* text) { gtk_widget_set_tooltip_text(control->widget, text == NULL || text[0] == '\0' ? NULL : text); }
-
 /* GTK's accessibility tree is the desktop's: AT-SPI reads the label. */
 void btrcShimControlSetAccessibilityLabel(BtrcShimControl* control, const char* label) {
-	if (label == NULL || label[0] == '\0') { gtk_accessible_reset_property(GTK_ACCESSIBLE(control->widget), GTK_ACCESSIBLE_PROPERTY_LABEL); }
+	if (!textPresent(label)) { gtk_accessible_reset_property(GTK_ACCESSIBLE(control->widget), GTK_ACCESSIBLE_PROPERTY_LABEL); }
 	else { gtk_accessible_update_property(GTK_ACCESSIBLE(control->widget), GTK_ACCESSIBLE_PROPERTY_LABEL, label, -1); }
-}
-
-void btrcShimControlFocus(BtrcShimControl* control) {
-	if (control->window != NULL) { gtk_widget_grab_focus(control->widget); }
 }
 
 /* A label's look is attributes of its own text, the size in logical
@@ -263,30 +234,27 @@ static void restyleLabel(GtkWidget* label, const BtrcShimControl* control) {
 
 static GtkWidget* rowLabel(GtkWidget* row) { return gtk_list_box_row_get_child(GTK_LIST_BOX_ROW(row)); }
 
-void btrcShimControlSetFont(BtrcShimControl* control, double size, bool bold) {
-	control->fontSize = size;
-	control->fontBold = bold;
-	if (control->title != NULL) { restyleLabel(control->title, control); }
-	if (GTK_IS_ENTRY(control->widget)) {
+static void restyleEntry(GtkWidget* widget, double size, bool bold) {
+	if (GTK_IS_ENTRY(widget)) {
 		PangoAttrList* attributes = pango_attr_list_new();
 		pango_attr_list_insert(attributes, pango_attr_size_new_absolute((int)(size * (double)PANGO_SCALE + 0.5)));
 		if (bold) { pango_attr_list_insert(attributes, pango_attr_weight_new(PANGO_WEIGHT_BOLD)); }
-		gtk_entry_set_attributes(GTK_ENTRY(control->widget), attributes);
+		gtk_entry_set_attributes(GTK_ENTRY(widget), attributes);
 		pango_attr_list_unref(attributes);
 	}
-	if (control->list == NULL) { return; }
-	for (GtkWidget* row = gtk_widget_get_first_child(control->list); row != NULL; row = gtk_widget_get_next_sibling(row)) { restyleLabel(rowLabel(row), control); }
 }
 
-static int natural(BtrcShimControl* control, GtkOrientation orientation) {
+static int natural(GtkWidget* widget, GtkOrientation orientation) {
 	int size = 0;
-	gtk_widget_measure(control->widget, orientation, -1, NULL, &size, NULL, NULL);
+	gtk_widget_measure(widget, orientation, -1, NULL, &size, NULL, NULL);
 	return size;
 }
 
-int btrcShimControlNaturalWidth(BtrcShimControl* control) { return natural(control, GTK_ORIENTATION_HORIZONTAL); }
+static int naturalWidth(GtkWidget* widget) { return natural(widget, GTK_ORIENTATION_HORIZONTAL); }
 
-int btrcShimControlNaturalHeight(BtrcShimControl* control) { return natural(control, GTK_ORIENTATION_VERTICAL); }
+int btrcShimControlNaturalWidth(BtrcShimControl* control) { return natural(control->widget, GTK_ORIENTATION_HORIZONTAL); }
+
+int btrcShimControlNaturalHeight(BtrcShimControl* control) { return natural(control->widget, GTK_ORIENTATION_VERTICAL); }
 
 int btrcShimControlNaturalHeightFor(BtrcShimControl* control, int width) {
 	int size = 0;
@@ -296,90 +264,21 @@ int btrcShimControlNaturalHeightFor(BtrcShimControl* control, int width) {
 	return size;
 }
 
-void btrcShimWindowBeginPlacement(BtrcShimWindow* window) { btrcGtkCanvasBegin(window->content); }
-
-void btrcShimWindowPlace(BtrcShimWindow* window, BtrcShimControl* control, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
-	if (control == NULL || control->destroyed || control->slot == NULL) { return; }
-	control->window = window;
-	btrcGtkCanvasPlace(window->content, control->slot, x, y, width, height, clipX, clipY, clipWidth, clipHeight);
+static GdkTexture* renderWidgets(GskRenderer* renderer, GskRenderNode* node, int width, int height) {
+	graphene_rect_t bounds = GRAPHENE_RECT_INIT(0.0f, 0.0f, (float)width, (float)height);
+	return gsk_renderer_render_texture(renderer, node, &bounds);
 }
 
-void btrcShimWindowPlaceHole(BtrcShimWindow* window, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
-	btrcGtkCanvasPlaceHole(window->content, x, y, width, height, clipX, clipY, clipWidth, clipHeight);
-}
-
-/* A control the placement left out no longer belongs to this window. */
-void btrcShimWindowEndPlacement(BtrcShimWindow* window) {
-	for (GtkWidget* slot = gtk_widget_get_first_child(window->content); slot != NULL; slot = gtk_widget_get_next_sibling(slot)) {
-		BtrcShimControl* control = g_object_get_data(G_OBJECT(slot), "btrc-control");
-		if (control != NULL && !btrcGtkSlotPlaced(slot)) { control->window = NULL; }
-	}
-	btrcGtkCanvasEnd(window->content);
-}
-
-/* The controls, as GTK draws them, over `pixels`. The capture renders in
- * software, so it is the same picture on every machine. */
-bool btrcShimWindowDrawControls(BtrcShimWindow* window, unsigned char* pixels, int pixelWidth, int pixelHeight) {
-	GtkWidget* canvas = window->content;
-	btrcGtkCanvasAwaitLayout(canvas);
-	int width = gtk_widget_get_width(canvas);
-	int height = gtk_widget_get_height(canvas);
-	if (pixels == NULL || pixelWidth <= 0 || pixelHeight <= 0) { return false; }
-	if (width <= 0) { width = window->width; }
-	if (height <= 0) { height = window->height; }
-	if (width <= 0 || height <= 0 || gtk_widget_get_first_child(canvas) == NULL) { return true; }
-	/* A capture may follow a placement at once: give the controls their frames first. */
-	btrcGtkCanvasSettle(canvas);
-	GtkSnapshot* snapshot = gtk_snapshot_new();
-	gtk_snapshot_scale(snapshot, (float)pixelWidth / (float)width, (float)pixelHeight / (float)height);
-	btrcGtkCanvasSnapshotControls(canvas, snapshot);
-	GskRenderNode* node = gtk_snapshot_free_to_node(snapshot);
-	if (node == NULL) { return true; }
-	GskRenderer* renderer = gsk_cairo_renderer_new();
-	bool drawn = gsk_renderer_realize_for_display(renderer, gtk_widget_get_display(canvas), NULL);
-	if (drawn) {
-		graphene_rect_t bounds = GRAPHENE_RECT_INIT(0.0f, 0.0f, (float)pixelWidth, (float)pixelHeight);
-		GdkTexture* texture = gsk_renderer_render_texture(renderer, node, &bounds);
-		size_t stride = (size_t)pixelWidth * 4u;
-		unsigned char* over = malloc(stride * (size_t)pixelHeight);
-		drawn = over != NULL;
-		if (drawn) {
-			GdkTextureDownloader* downloader = gdk_texture_downloader_new(texture);
-			gdk_texture_downloader_set_format(downloader, GDK_MEMORY_R8G8B8A8_PREMULTIPLIED);
-			gdk_texture_downloader_download_into(downloader, over, stride);
-			gdk_texture_downloader_free(downloader);
-			for (size_t index = 0; index < stride * (size_t)pixelHeight; index += 4u) {
-				unsigned int covered = 255u - over[index + 3u];
-				for (size_t channel = 0; channel < 3u; channel++) { pixels[index + channel] = (unsigned char)(over[index + channel] + (pixels[index + channel] * covered + 127u) / 255u); }
-				pixels[index + 3u] = (unsigned char)(over[index + 3u] + (pixels[index + 3u] * covered + 127u) / 255u);
-			}
-			free(over);
-		}
-		g_object_unref(texture);
-		gsk_renderer_unrealize(renderer);
-	}
-	g_object_unref(renderer);
-	gsk_render_node_unref(node);
-	return drawn;
+static void downloadWidgets(GdkTexture* texture, unsigned char* destination, size_t stride) {
+	GdkTextureDownloader* downloader = gdk_texture_downloader_new(texture);
+	gdk_texture_downloader_set_format(downloader, GDK_MEMORY_R8G8B8A8_PREMULTIPLIED);
+	gdk_texture_downloader_download_into(downloader, destination, stride);
+	gdk_texture_downloader_free(downloader);
 }
 
 static void onButtonClicked(GtkButton* button, gpointer data) {
 	(void)button;
 	push(data, BTRC_SHIM_EVENT_CONTROL_ACTIVATED);
-}
-
-static void roundedRectangle(cairo_t* context, double x, double y, double width, double height, double radius) {
-	radius = fmin(radius, fmin(width, height) * 0.5);
-	if (radius <= 0.0) {
-		cairo_rectangle(context, x, y, width, height);
-		return;
-	}
-	cairo_new_sub_path(context);
-	cairo_arc(context, x + width - radius, y + radius, radius, -G_PI_2, 0.0);
-	cairo_arc(context, x + width - radius, y + height - radius, radius, 0.0, G_PI_2);
-	cairo_arc(context, x + radius, y + height - radius, radius, G_PI_2, G_PI);
-	cairo_arc(context, x + radius, y + radius, radius, G_PI, 3.0 * G_PI_2);
-	cairo_close_path(context);
 }
 
 /* A symbol is drawn in the colour of the text beside it, whatever the theme
@@ -393,29 +292,7 @@ static void onSymbolDraw(GtkDrawingArea* area, cairo_t* context, int width, int 
 	gdk_cairo_set_source_rgba(context, &color);
 	cairo_set_line_cap(context, CAIRO_LINE_CAP_ROUND);
 	cairo_set_line_join(context, CAIRO_LINE_JOIN_ROUND);
-	for (guint index = 0; index < control->shapes->len; index++) {
-		const Shape* shape = &g_array_index(control->shapes, Shape, index);
-		cairo_new_path(context);
-		if (shape->kind == SHAPE_LINE) {
-			cairo_move_to(context, shape->a, shape->b);
-			cairo_line_to(context, shape->c, shape->d);
-		} else if (shape->kind == SHAPE_TRIANGLE) {
-			cairo_move_to(context, shape->a, shape->b);
-			cairo_line_to(context, shape->c, shape->d);
-			cairo_line_to(context, shape->e, shape->f);
-			cairo_close_path(context);
-		} else if (shape->kind == SHAPE_RECTANGLE) {
-			roundedRectangle(context, shape->a, shape->b, shape->c, shape->d, shape->e);
-		} else {
-			cairo_arc(context, shape->a, shape->b, shape->c, 0.0, 2.0 * G_PI);
-		}
-		if (shape->width > 0.0) {
-			cairo_set_line_width(context, shape->width);
-			cairo_stroke(context);
-		} else {
-			cairo_fill(context);
-		}
-	}
+	drawControlSymbol(context, (const SymbolShape*)(const void*)control->shapes->data, control->shapes->len);
 }
 
 BtrcShimControl* btrcShimButtonCreate(unsigned int id, const char* title) {
@@ -423,15 +300,15 @@ BtrcShimControl* btrcShimButtonCreate(unsigned int id, const char* title) {
 	BtrcShimControl* control = btrcGtkControlNew(id, button);
 	if (control == NULL) { return NULL; }
 	GtkWidget* content = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-	control->shapes = g_array_new(FALSE, FALSE, sizeof(Shape));
+	control->shapes = g_array_new(FALSE, FALSE, sizeof(SymbolShape));
 	control->symbol = gtk_drawing_area_new();
 	gtk_widget_set_valign(control->symbol, GTK_ALIGN_CENTER);
 	gtk_widget_set_visible(control->symbol, FALSE);
 	gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(control->symbol), onSymbolDraw, control, NULL);
-	control->title = gtk_label_new(title);
+	control->title = gtk_label_new(controlText(title));
 	gtk_label_set_single_line_mode(GTK_LABEL(control->title), TRUE);
 	gtk_label_set_ellipsize(GTK_LABEL(control->title), PANGO_ELLIPSIZE_END);
-	gtk_widget_set_visible(control->title, title[0] != '\0');
+	gtk_widget_set_visible(control->title, textPresent(title));
 	gtk_box_append(GTK_BOX(content), control->symbol);
 	gtk_box_append(GTK_BOX(content), control->title);
 	gtk_widget_set_halign(content, GTK_ALIGN_CENTER);
@@ -442,61 +319,17 @@ BtrcShimControl* btrcShimButtonCreate(unsigned int id, const char* title) {
 }
 
 void btrcShimButtonSetTitle(BtrcShimControl* button, const char* title) {
-	gtk_label_set_text(GTK_LABEL(button->title), title);
-	gtk_widget_set_visible(button->title, title[0] != '\0');
-	gtk_accessible_update_property(GTK_ACCESSIBLE(button->widget), GTK_ACCESSIBLE_PROPERTY_LABEL, title, -1);
+	gtk_label_set_text(GTK_LABEL(button->title), controlText(title));
+	gtk_widget_set_visible(button->title, textPresent(title));
+	btrcShimControlSetAccessibilityLabel(button, title);
 }
 
 void btrcShimButtonSetCentered(BtrcShimControl* button, bool centered) { gtk_widget_set_halign(gtk_button_get_child(GTK_BUTTON(button->widget)), centered ? GTK_ALIGN_CENTER : GTK_ALIGN_START); }
-
-void btrcShimButtonBeginSymbol(BtrcShimControl* button, double size) {
-	int side = (int)ceil(size);
-	g_array_set_size(button->shapes, 0);
-	gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(button->symbol), side);
-	gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(button->symbol), side);
-	gtk_widget_set_visible(button->symbol, side > 0);
-	gtk_widget_queue_draw(button->symbol);
-}
-
-static void addShape(BtrcShimControl* button, int kind, double a, double b, double c, double d, double e, double f, double width) {
-	Shape shape = {kind, a, b, c, d, e, f, width};
-	g_array_append_val(button->shapes, shape);
-	gtk_widget_queue_draw(button->symbol);
-}
-
-void btrcShimButtonSymbolLine(BtrcShimControl* button, double x0, double y0, double x1, double y1, double width) { addShape(button, SHAPE_LINE, x0, y0, x1, y1, 0.0, 0.0, width); }
-
-void btrcShimButtonSymbolTriangle(BtrcShimControl* button, double x0, double y0, double x1, double y1, double x2, double y2) { addShape(button, SHAPE_TRIANGLE, x0, y0, x1, y1, x2, y2, 0.0); }
-
-void btrcShimButtonSymbolRectangle(BtrcShimControl* button, double x, double y, double width, double height, double radius, double stroke) { addShape(button, SHAPE_RECTANGLE, x, y, width, height, radius, 0.0, stroke); }
-
-void btrcShimButtonSymbolCircle(BtrcShimControl* button, double centerX, double centerY, double radius, double stroke) { addShape(button, SHAPE_CIRCLE, centerX, centerY, radius, 0.0, 0.0, 0.0, stroke); }
-
-void btrcShimButtonSetBordered(BtrcShimControl* button, bool bordered) { gtk_button_set_has_frame(GTK_BUTTON(button->widget), bordered); }
 
 void btrcShimButtonSetSelected(BtrcShimControl* button, bool selected) {
 	if (selected) { gtk_widget_set_state_flags(button->widget, GTK_STATE_FLAG_CHECKED, FALSE); }
 	else { gtk_widget_unset_state_flags(button->widget, GTK_STATE_FLAG_CHECKED); }
 	gtk_accessible_update_state(GTK_ACCESSIBLE(button->widget), GTK_ACCESSIBLE_STATE_PRESSED, selected ? GTK_ACCESSIBLE_TRISTATE_TRUE : GTK_ACCESSIBLE_TRISTATE_FALSE, -1);
-}
-
-/* A transparent button draws nothing and still takes clicks: GTK does not
- * pick a widget whose opacity is zero, so it is the theme's drawing that
- * goes. */
-void btrcShimButtonSetTransparent(BtrcShimControl* button, bool transparent) {
-	if (transparent) { gtk_widget_add_css_class(button->widget, "btrc-transparent"); }
-	else { gtk_widget_remove_css_class(button->widget, "btrc-transparent"); }
-	gtk_widget_set_child_visible(gtk_button_get_child(GTK_BUTTON(button->widget)), !transparent);
-}
-
-/* libadwaita's style classes: the suggested action, a destructive one, and
- * a flat button. */
-void btrcShimButtonSetRole(BtrcShimControl* button, int role) {
-	static const char* const classes[] = {NULL, "suggested-action", "destructive-action", "flat"};
-	if (role == button->role) { return; }
-	if (button->role > 0 && button->role < 4) { gtk_widget_remove_css_class(button->widget, classes[button->role]); }
-	button->role = role >= 0 && role < 4 ? role : 0;
-	if (button->role > 0) { gtk_widget_add_css_class(button->widget, classes[button->role]); }
 }
 
 /* Text a person reads and does not touch: the pointer passes through it to
@@ -514,42 +347,20 @@ BtrcShimControl* btrcShimLabelCreate(unsigned int id, const char* text) {
 	return control;
 }
 
-void btrcShimLabelSetText(BtrcShimControl* label, const char* text) { gtk_label_set_text(GTK_LABEL(label->widget), text); }
-
-void btrcShimLabelSetSecondary(BtrcShimControl* label, bool secondary) {
-	if (secondary) { gtk_widget_add_css_class(label->widget, "dim-label"); }
-	else { gtk_widget_remove_css_class(label->widget, "dim-label"); }
+static void wrapMode(GtkWidget* label, bool wrapping) {
+	gtk_label_set_ellipsize(GTK_LABEL(label), wrapping ? PANGO_ELLIPSIZE_NONE : PANGO_ELLIPSIZE_END);
+	gtk_label_set_wrap_mode(GTK_LABEL(label), PANGO_WRAP_WORD_CHAR);
 }
 
-void btrcShimLabelSetCentered(BtrcShimControl* label, bool centered) { btrcShimLabelSetAlignment(label, centered ? 1 : 0); }
-
-/* Wrapped text starts at the top of its frame; one line sits in the middle of it. */
-void btrcShimLabelSetWrapping(BtrcShimControl* label, bool wrapping) {
-	gtk_label_set_wrap(GTK_LABEL(label->widget), wrapping);
-	gtk_label_set_ellipsize(GTK_LABEL(label->widget), wrapping ? PANGO_ELLIPSIZE_NONE : PANGO_ELLIPSIZE_END);
-	gtk_label_set_wrap_mode(GTK_LABEL(label->widget), PANGO_WRAP_WORD_CHAR);
-	gtk_label_set_yalign(GTK_LABEL(label->widget), wrapping ? 0.0f : 0.5f);
-}
-
-void btrcShimLabelSetMonospacedDigits(BtrcShimControl* label, bool enabled) {
-	label->tabularDigits = enabled;
-	restyleLabel(label->widget, label);
+static void justifyLabel(GtkWidget* label, int alignment) {
+	static const GtkJustification justifications[] = {GTK_JUSTIFY_LEFT, GTK_JUSTIFY_CENTER, GTK_JUSTIFY_RIGHT};
+	gtk_label_set_justify(GTK_LABEL(label), justifications[alignment]);
 }
 
 void btrcShimLabelSetColor(BtrcShimControl* label, bool custom, int red, int green, int blue, int alpha) {
 	label->colored = custom;
 	label->color = rgbaOf(red, green, blue, alpha);
 	restyleLabel(label->widget, label);
-}
-
-/* Leading, centre or trailing: GTK turns leading and trailing over for a
- * right-to-left language itself. */
-void btrcShimLabelSetAlignment(BtrcShimControl* label, int alignment) {
-	static const float positions[] = {0.0f, 0.5f, 1.0f};
-	static const GtkJustification justifications[] = {GTK_JUSTIFY_LEFT, GTK_JUSTIFY_CENTER, GTK_JUSTIFY_RIGHT};
-	int index = alignment >= 0 && alignment < 3 ? alignment : 0;
-	gtk_label_set_xalign(GTK_LABEL(label->widget), positions[index]);
-	gtk_label_set_justify(GTK_LABEL(label->widget), justifications[index]);
 }
 
 /* libadwaita's spinner, which spins while it is shown. */
@@ -562,66 +373,37 @@ BtrcShimControl* btrcShimSpinnerCreate(unsigned int id) {
 	return control;
 }
 
-void btrcShimSpinnerSetRunning(BtrcShimControl* spinner, bool running) { gtk_widget_set_opacity(spinner->widget, running ? 1.0 : 0.0); }
-
 void btrcShimSpinnerSetColor(BtrcShimControl* spinner, bool custom, int red, int green, int blue, int alpha) {
 	char* name = className(spinner);
 	gtk_widget_add_css_class(spinner->widget, name);
-	restyle(spinner, custom ? g_strdup_printf(".%s { color: rgba(%d, %d, %d, %.4f); }", name, red, green, blue, (double)alpha / 255.0) : NULL);
+	restyle(spinner, custom ? g_strdup_printf(".%s { color: rgba(%d, %d, %d, %.4f); }", name, colorChannel(red), colorChannel(green), colorChannel(blue), (double)colorChannel(alpha) / 255.0) : NULL);
 	g_free(name);
 }
 
-/* A capacity from zero to one. GTK names the part of the bar a value falls
- * in after the first mark at or above it, so each mark sits a hair below
- * the level it begins at: a value at the warning level is already a warning. */
-BtrcShimControl* btrcShimLevelCreate(unsigned int id, double warning, double critical) {
-	const double hair = 1e-9;
+static GtkWidget* newLevel(void) {
 	GtkWidget* level = gtk_level_bar_new_for_interval(0.0, 1.0);
-	BtrcShimControl* control = btrcGtkControlNew(id, level);
-	if (control == NULL) { return NULL; }
 	gtk_level_bar_remove_offset_value(GTK_LEVEL_BAR(level), GTK_LEVEL_BAR_OFFSET_LOW);
 	gtk_level_bar_remove_offset_value(GTK_LEVEL_BAR(level), GTK_LEVEL_BAR_OFFSET_HIGH);
 	gtk_level_bar_remove_offset_value(GTK_LEVEL_BAR(level), GTK_LEVEL_BAR_OFFSET_FULL);
-	if (warning > hair) { gtk_level_bar_add_offset_value(GTK_LEVEL_BAR(level), "btrc-normal", warning - hair); }
-	if (critical > warning && critical > hair) { gtk_level_bar_add_offset_value(GTK_LEVEL_BAR(level), "btrc-warning", critical - hair); }
-	gtk_level_bar_add_offset_value(GTK_LEVEL_BAR(level), "btrc-critical", 1.0);
 	gtk_widget_set_valign(level, GTK_ALIGN_CENTER);
 	gtk_widget_set_can_target(level, FALSE);
-	return control;
+	return level;
 }
 
-void btrcShimLevelSetValue(BtrcShimControl* level, double value) { gtk_level_bar_set_value(GTK_LEVEL_BAR(level->widget), value); }
+static void addSliderMark(GtkWidget* scale, double value) {
+	gtk_scale_add_mark(GTK_SCALE(scale), value, GTK_POS_BOTTOM, NULL);
+}
 
 /* A slider shows the value it is given and never changes it itself: what a
  * person asks of it is queued, and BTRC's own model answers. */
 static gboolean onSliderChange(GtkRange* range, GtkScrollType scroll, double value, gpointer data) {
-	BtrcShimControl* control = data;
-	BtrcShimEvent event = {0};
+	static const SliderSteps steps[] = {
+		{ GTK_SCROLL_STEP_BACKWARD, GTK_SCROLL_STEP_FORWARD, GTK_SCROLL_PAGE_BACKWARD, GTK_SCROLL_PAGE_FORWARD },
+		{ GTK_SCROLL_STEP_UP, GTK_SCROLL_STEP_DOWN, GTK_SCROLL_PAGE_UP, GTK_SCROLL_PAGE_DOWN },
+		{ GTK_SCROLL_STEP_LEFT, GTK_SCROLL_STEP_RIGHT, GTK_SCROLL_PAGE_LEFT, GTK_SCROLL_PAGE_RIGHT }
+	};
 	(void)range;
-	if (control->destroyed) { return TRUE; }
-	event.type = BTRC_SHIM_EVENT_CONTROL_SLIDER_CHANGED;
-	event.window = control->window == NULL ? 0u : control->window->id;
-	event.control = control->id;
-	event.value = value;
-	switch (scroll) {
-	case GTK_SCROLL_STEP_BACKWARD:
-	case GTK_SCROLL_STEP_UP:
-	case GTK_SCROLL_STEP_LEFT: event.data1 = BTRC_SHIM_SLIDER_STEP_BACKWARD; break;
-	case GTK_SCROLL_STEP_FORWARD:
-	case GTK_SCROLL_STEP_DOWN:
-	case GTK_SCROLL_STEP_RIGHT: event.data1 = BTRC_SHIM_SLIDER_STEP_FORWARD; break;
-	case GTK_SCROLL_PAGE_BACKWARD:
-	case GTK_SCROLL_PAGE_UP:
-	case GTK_SCROLL_PAGE_LEFT: event.data1 = BTRC_SHIM_SLIDER_PAGE_BACKWARD; break;
-	case GTK_SCROLL_PAGE_FORWARD:
-	case GTK_SCROLL_PAGE_DOWN:
-	case GTK_SCROLL_PAGE_RIGHT: event.data1 = BTRC_SHIM_SLIDER_PAGE_FORWARD; break;
-	case GTK_SCROLL_START: event.data1 = BTRC_SHIM_SLIDER_START; break;
-	case GTK_SCROLL_END: event.data1 = BTRC_SHIM_SLIDER_END; break;
-	default: event.data1 = BTRC_SHIM_SLIDER_JUMP; break;
-	}
-	event.timestampNs = btrcShimTicksNS();
-	btrcGtkPush(&event, NULL);
+	sliderChanged(data, scroll, GTK_SCROLL_START, GTK_SCROLL_END, steps, G_N_ELEMENTS(steps), value);
 	return TRUE;
 }
 
@@ -662,23 +444,6 @@ BtrcShimControl* btrcShimSliderCreate(unsigned int id) {
 	return control;
 }
 
-/* A step that divides the range into few enough parts is marked on the track. */
-void btrcShimSliderSet(BtrcShimControl* slider, double minimum, double maximum, double step, double value) {
-	GtkRange* range = GTK_RANGE(slider->widget);
-	GtkAdjustment* adjustment = gtk_range_get_adjustment(range);
-	double span = maximum - minimum;
-	bool changed = gtk_adjustment_get_lower(adjustment) != minimum || gtk_adjustment_get_upper(adjustment) != maximum || gtk_adjustment_get_step_increment(adjustment) != step;
-	if (changed) {
-		gtk_adjustment_configure(adjustment, value, minimum, maximum, step, step > 0.0 ? step : span / 10.0, 0.0);
-		gtk_scale_clear_marks(GTK_SCALE(slider->widget));
-		if (span > 0.0 && step > 0.0 && span / step <= 64.0) {
-			for (int mark = 0; mark <= (int)floor(span / step); mark++) { gtk_scale_add_mark(GTK_SCALE(slider->widget), minimum + (double)mark * step, GTK_POS_BOTTOM, NULL); }
-		}
-	} else if (gtk_adjustment_get_value(adjustment) != value) {
-		gtk_adjustment_set_value(adjustment, value);
-	}
-}
-
 static void restyleSlider(BtrcShimControl* slider) {
 	char* name = className(slider);
 	gtk_widget_add_css_class(slider->widget, name);
@@ -716,19 +481,15 @@ void btrcShimSliderSetTrackColor(BtrcShimControl* slider, bool custom, int red, 
  * It never changes its own choice: opening, moving through the list,
  * choosing and closing are queued, and BTRC answers. */
 static void onSelectShown(GtkWidget* popover, gpointer data) {
-	BtrcShimControl* control = data;
 	(void)popover;
-	control->escaped = false;
-	gtk_widget_set_size_request(control->list, gtk_widget_get_width(control->widget), -1);
-	GtkListBoxRow* chosen = gtk_list_box_get_selected_row(GTK_LIST_BOX(control->list));
-	if (chosen != NULL) { gtk_widget_grab_focus(GTK_WIDGET(chosen)); }
-	push(control, BTRC_SHIM_EVENT_CONTROL_SELECT_OPENED);
+	showSelection(data);
 }
 
 static void onSelectClosed(GtkPopover* popover, gpointer data) {
 	BtrcShimControl* control = data;
 	(void)popover;
-	pushData(control, BTRC_SHIM_EVENT_CONTROL_SELECT_DISMISSED, control->escaped ? 1 : 0);
+	int escaped = dismissSelection(&control->popupState);
+	if (escaped >= 0) { pushData(control, BTRC_SHIM_EVENT_CONTROL_SELECT_DISMISSED, escaped); }
 }
 
 static gboolean onSelectKey(GtkEventControllerKey* controller, guint keyval, guint keycode, GdkModifierType state, gpointer data) {
@@ -736,21 +497,18 @@ static gboolean onSelectKey(GtkEventControllerKey* controller, guint keyval, gui
 	(void)controller;
 	(void)keycode;
 	(void)state;
-	if (keyval == GDK_KEY_Escape) { control->escaped = true; }
+	if (keyval == GDK_KEY_Escape) { escapeSelection(&control->popupState); }
 	return FALSE;
 }
 
 static void onSelectRowSelected(GtkListBox* list, GtkListBoxRow* row, gpointer data) {
-	BtrcShimControl* control = data;
 	(void)list;
-	if (row != NULL && gtk_widget_get_visible(control->popover)) { pushData(control, BTRC_SHIM_EVENT_CONTROL_SELECT_CANDIDATE, gtk_list_box_row_get_index(row)); }
+	previewSelection(data, row);
 }
 
 static void onSelectRowActivated(GtkListBox* list, GtkListBoxRow* row, gpointer data) {
-	BtrcShimControl* control = data;
 	(void)list;
-	pushData(control, BTRC_SHIM_EVENT_CONTROL_SELECT_CHOSEN, gtk_list_box_row_get_index(row));
-	gtk_popover_popdown(GTK_POPOVER(control->popover));
+	chooseSelection(data, row);
 }
 
 /* The item under the pointer is the one a click would choose. */
@@ -793,10 +551,8 @@ BtrcShimControl* btrcShimSelectCreate(unsigned int id) {
 	return control;
 }
 
-void btrcShimSelectClear(BtrcShimControl* select) { gtk_list_box_remove_all(GTK_LIST_BOX(select->list)); }
-
 void btrcShimSelectAppend(BtrcShimControl* select, const char* title, bool enabled) {
-	GtkWidget* label = gtk_label_new(title);
+	GtkWidget* label = gtk_label_new(controlText(title));
 	gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
 	restyleLabel(label, select);
 	GtkWidget* row = gtk_list_box_row_new();
@@ -810,46 +566,9 @@ void btrcShimSelectAppend(BtrcShimControl* select, const char* title, bool enabl
 	gtk_list_box_append(GTK_LIST_BOX(select->list), row);
 }
 
-void btrcShimSelectShow(BtrcShimControl* select, int selected, const char* shown, bool available) {
-	gtk_label_set_text(GTK_LABEL(select->title), shown);
-	GtkListBoxRow* row = selected < 0 ? NULL : gtk_list_box_get_row_at_index(GTK_LIST_BOX(select->list), selected);
-	if (row != NULL) { gtk_list_box_select_row(GTK_LIST_BOX(select->list), row); }
-	else { gtk_list_box_unselect_all(GTK_LIST_BOX(select->list)); }
-	gtk_widget_set_sensitive(select->widget, available);
-}
-
-void btrcShimSelectDismiss(BtrcShimControl* select) { gtk_popover_popdown(GTK_POPOVER(select->popover)); }
-
-/* Wide enough for the longest item, not only the one shown. */
-int btrcShimSelectNaturalWidth(BtrcShimControl* select) {
-	int button = 0;
-	int shown = 0;
-	int widest = 0;
-	gtk_widget_measure(select->widget, GTK_ORIENTATION_HORIZONTAL, -1, NULL, &button, NULL, NULL);
-	gtk_widget_measure(select->title, GTK_ORIENTATION_HORIZONTAL, -1, NULL, &shown, NULL, NULL);
-	for (GtkWidget* row = gtk_widget_get_first_child(select->list); row != NULL; row = gtk_widget_get_next_sibling(row)) {
-		int width = 0;
-		gtk_widget_measure(rowLabel(row), GTK_ORIENTATION_HORIZONTAL, -1, NULL, &width, NULL, NULL);
-		if (width > widest) { widest = width; }
-	}
-	return button - shown + (widest > shown ? widest : shown);
-}
-
-/* A text field: GTK owns the editing, the selection, the composition, the
- * clipboard and undo. What is reported is the text as it now reads, with a
- * composition in progress shown where it will go. */
-static bool composing(const BtrcShimControl* control) { return control->preedit != NULL && control->preedit[0] != '\0'; }
-
-static void reportText(BtrcShimControl* control) {
-	if (control->destroyed) { return; }
-	const char* text = gtk_editable_get_text(GTK_EDITABLE(control->widget));
-	char* draft = NULL;
-	if (composing(control)) {
-		const char* caret = g_utf8_offset_to_pointer(text, gtk_editable_get_position(GTK_EDITABLE(control->widget)));
-		draft = g_strdup_printf("%.*s%s%s", (int)(caret - text), text, control->preedit, caret);
-	}
-	btrcGtkControlPushText(control, BTRC_SHIM_EVENT_CONTROL_TEXT_CHANGED, composing(control) ? 1 : 0, draft == NULL ? text : draft);
-	g_free(draft);
+static char* composeText(GtkWidget* widget, const char* text, const char* preedit) {
+	const char* caret = g_utf8_offset_to_pointer(text, gtk_editable_get_position(GTK_EDITABLE(widget)));
+	return g_strdup_printf("%.*s%s%s", (int)(caret - text), text, preedit, caret);
 }
 
 static void onTextChanged(GtkEditable* editable, gpointer data) {
@@ -859,11 +578,8 @@ static void onTextChanged(GtkEditable* editable, gpointer data) {
 }
 
 static void onTextPreedit(GtkText* text, const char* preedit, gpointer data) {
-	BtrcShimControl* control = data;
 	(void)text;
-	g_free(control->preedit);
-	control->preedit = g_strdup(preedit);
-	reportText(control);
+	updatePreedit(data, preedit);
 }
 
 static void onTextActivate(GtkEntry* entry, gpointer data) {
@@ -899,45 +615,18 @@ BtrcShimControl* btrcShimTextCreate(unsigned int id, const char* text, const cha
 	return control;
 }
 
-/* The program's own text: not an edit, so not reported. The caret goes to its end. */
-void btrcShimTextSet(BtrcShimControl* field, const char* text) {
-	if (strcmp(gtk_editable_get_text(GTK_EDITABLE(field->widget)), text) == 0) { return; }
-	field->silent = true;
-	gtk_editable_set_text(GTK_EDITABLE(field->widget), text);
-	gtk_editable_set_position(GTK_EDITABLE(field->widget), -1);
-	field->silent = false;
-}
-
-void btrcShimTextSetPlaceholder(BtrcShimControl* field, const char* placeholder) { gtk_entry_set_placeholder_text(GTK_ENTRY(field->widget), placeholder); }
-
-void btrcShimTextSetAlignment(BtrcShimControl* field, int alignment) {
-	static const float positions[] = {0.0f, 0.5f, 1.0f};
-	gtk_editable_set_alignment(GTK_EDITABLE(field->widget), positions[alignment >= 0 && alignment < 3 ? alignment : 0]);
-}
-
-void btrcShimTextSetBorderless(BtrcShimControl* field, bool borderless) { gtk_entry_set_has_frame(GTK_ENTRY(field->widget), !borderless); }
-
 /* A picture, shown whole or cropped to a normalized sub-rectangle, undistorted. */
 static void onPictureDraw(GtkDrawingArea* area, cairo_t* context, int width, int height, gpointer data) {
 	BtrcShimControl* control = data;
 	(void)area;
-	if (control->pictureSurface == NULL || control->pictureWidth <= 0 || control->pictureHeight <= 0 || width <= 0 || height <= 0) { return; }
-	double sx = control->cropActive ? control->cropX * (double)control->pictureWidth : 0.0;
-	double sy = control->cropActive ? control->cropY * (double)control->pictureHeight : 0.0;
-	double sw = control->cropActive ? control->cropW * (double)control->pictureWidth : (double)control->pictureWidth;
-	double sh = control->cropActive ? control->cropH * (double)control->pictureHeight : (double)control->pictureHeight;
-	if (!(sw > 0.0) || !(sh > 0.0)) { return; }
-	double fit = fmin((double)width / sw, (double)height / sh);
-	double dw = sw * fit;
-	double dh = sh * fit;
-	double dx = ((double)width - dw) * 0.5;
-	double dy = ((double)height - dh) * 0.5;
+	PictureFit fit;
+	if (control->pictureSurface == NULL || !fitPicture(&fit, &control->crop, control->pictureWidth, control->pictureHeight, width, height)) { return; }
 	cairo_save(context);
-	cairo_rectangle(context, dx, dy, dw, dh);
+	cairo_rectangle(context, fit.x, fit.y, fit.width, fit.height);
 	cairo_clip(context);
-	cairo_translate(context, dx, dy);
-	cairo_scale(context, dw / sw, dh / sh);
-	cairo_set_source_surface(context, control->pictureSurface, -sx, -sy);
+	cairo_translate(context, fit.x, fit.y);
+	cairo_scale(context, fit.scaleX, fit.scaleY);
+	cairo_set_source_surface(context, control->pictureSurface, -fit.sourceX, -fit.sourceY);
 	cairo_pattern_set_filter(cairo_get_source(context), CAIRO_FILTER_BILINEAR);
 	cairo_paint(context);
 	cairo_restore(context);
@@ -947,66 +636,18 @@ BtrcShimControl* btrcShimPictureCreate(unsigned int id) {
 	GtkWidget* area = g_object_new(GTK_TYPE_DRAWING_AREA, "accessible-role", GTK_ACCESSIBLE_ROLE_IMG, NULL);
 	BtrcShimControl* control = btrcGtkControlNew(id, area);
 	if (control == NULL) { return NULL; }
-	control->cropW = 1.0;
-	control->cropH = 1.0;
 	gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(area), onPictureDraw, control, NULL);
 	gtk_widget_set_can_target(area, FALSE);
 	return control;
 }
 
-void btrcShimPictureSet(BtrcShimControl* picture, const unsigned char* pixels, int width, int height) {
-	if (picture->pictureSurface != NULL) {
-		cairo_surface_destroy(picture->pictureSurface);
-		picture->pictureSurface = NULL;
-	}
-	picture->pictureWidth = 0;
-	picture->pictureHeight = 0;
-	if (pixels != NULL && width > 0 && height > 0) {
-		cairo_surface_t* surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
-		if (cairo_surface_status(surface) == CAIRO_STATUS_SUCCESS) {
-			unsigned char* dstBase = cairo_image_surface_get_data(surface);
-			int stride = cairo_image_surface_get_stride(surface);
-			for (int row = 0; row < height; row++) {
-				guint32* dst = (guint32*)(void*)(dstBase + (size_t)row * (size_t)stride);
-				const unsigned char* src = pixels + (size_t)row * (size_t)width * 4u;
-				for (int col = 0; col < width; col++, src += 4) {
-					unsigned int a = src[3];
-					unsigned int r = (src[0] * a + 127u) / 255u;
-					unsigned int g = (src[1] * a + 127u) / 255u;
-					unsigned int b = (src[2] * a + 127u) / 255u;
-					dst[col] = (guint32)((a << 24) | (r << 16) | (g << 8) | b);
-				}
-			}
-			cairo_surface_mark_dirty(surface);
-			picture->pictureSurface = surface;
-			picture->pictureWidth = width;
-			picture->pictureHeight = height;
-		} else {
-			cairo_surface_destroy(surface);
-		}
-	}
-	gtk_widget_queue_draw(picture->widget);
+static cairo_surface_t* pictureSurface(int width, int height) {
+	return cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
 }
 
 void btrcShimPictureSetSourceRect(BtrcShimControl* picture, bool active, double x, double y, double width, double height) {
-	if (picture == NULL || picture->destroyed) { return; }
-	if (!active) {
-		if (!picture->cropActive) { return; }
-		picture->cropActive = false;
-		picture->cropX = 0.0;
-		picture->cropY = 0.0;
-		picture->cropW = 1.0;
-		picture->cropH = 1.0;
-		gtk_widget_queue_draw(picture->widget);
-		return;
-	}
-	if (picture->cropActive && picture->cropX == x && picture->cropY == y && picture->cropW == width && picture->cropH == height) { return; }
-	picture->cropActive = true;
-	picture->cropX = x;
-	picture->cropY = y;
-	picture->cropW = width;
-	picture->cropH = height;
-	gtk_widget_queue_draw(picture->widget);
+	if (btrcGtkControlClosed(picture)) { return; }
+	if (updatePictureCrop(&picture->crop, active, x, y, width, height)) { gtk_widget_queue_draw(picture->widget); }
 }
 
 /* A fill: one colour in a rectangle with rounded corners, and a border
@@ -1014,16 +655,7 @@ void btrcShimPictureSetSourceRect(BtrcShimControl* picture, bool active, double 
 static void onFillDraw(GtkDrawingArea* area, cairo_t* context, int width, int height, gpointer data) {
 	BtrcShimControl* control = data;
 	(void)area;
-	gdk_cairo_set_source_rgba(context, &control->fill);
-	roundedRectangle(context, 0.0, 0.0, (double)width, (double)height, control->radius);
-	cairo_fill(context);
-	if (control->borderWidth > 0.0 && control->border.alpha > 0.0f) {
-		double inset = control->borderWidth / 2.0;
-		gdk_cairo_set_source_rgba(context, &control->border);
-		cairo_set_line_width(context, control->borderWidth);
-		roundedRectangle(context, inset, inset, (double)width - control->borderWidth, (double)height - control->borderWidth, fmax(0.0, control->radius - inset));
-		cairo_stroke(context);
-	}
+	drawControlFill(context, width, height, &control->fill, control->radius, &control->border, control->borderWidth, control->border.alpha);
 }
 
 BtrcShimControl* btrcShimFillCreate(unsigned int id) {
@@ -1051,14 +683,7 @@ void btrcShimFillSetBorder(BtrcShimControl* fill, int red, int green, int blue, 
  * is in its document and reports where a person moves it to. */
 static void onScrollbarChanged(GtkAdjustment* adjustment, gpointer data) {
 	BtrcShimControl* control = data;
-	BtrcShimEvent event = {0};
-	if (control->destroyed || control->silent) { return; }
-	event.type = BTRC_SHIM_EVENT_CONTROL_SCROLLBAR_CHANGED;
-	event.window = control->window == NULL ? 0u : control->window->id;
-	event.control = control->id;
-	event.value = gtk_adjustment_get_value(adjustment);
-	event.data1 = gtk_orientable_get_orientation(GTK_ORIENTABLE(control->widget)) == GTK_ORIENTATION_VERTICAL ? 1 : 0;
-	btrcGtkPush(&event, NULL);
+	scrollbarChanged(control, adjustment, gtk_orientable_get_orientation(GTK_ORIENTABLE(control->widget)) == GTK_ORIENTATION_VERTICAL);
 }
 
 BtrcShimControl* btrcShimScrollbarCreate(unsigned int id, bool vertical) {
@@ -1068,17 +693,6 @@ BtrcShimControl* btrcShimScrollbarCreate(unsigned int id, bool vertical) {
 	if (control == NULL) { return NULL; }
 	g_signal_connect(adjustment, "value-changed", G_CALLBACK(onScrollbarChanged), control);
 	return control;
-}
-
-/* Where the view is: `offset` into a document `content` long, of which
- * `viewport` shows. The program's own position is not reported back. */
-void btrcShimScrollbarSet(BtrcShimControl* bar, double offset, double viewport, double content) {
-	GtkAdjustment* adjustment = gtk_scrollbar_get_adjustment(GTK_SCROLLBAR(bar->widget));
-	/* A document shorter than the view fills it: there is nowhere to scroll to. */
-	double page = viewport < content ? viewport : content;
-	bar->silent = true;
-	gtk_adjustment_configure(adjustment, offset, 0.0, content, 48.0, page > 48.0 ? page - 48.0 : page, page);
-	bar->silent = false;
 }
 
 /* Native GtkSwitch (ShimControls.h). */
@@ -1102,13 +716,6 @@ BtrcShimControl* btrcShimSwitchCreate(unsigned int id, bool on) {
 	return control;
 }
 
-void btrcShimSwitchSet(BtrcShimControl* control, bool on) {
-	if (control == NULL || control->destroyed) { return; }
-	control->silent = true;
-	gtk_switch_set_active(GTK_SWITCH(control->widget), on ? TRUE : FALSE);
-	control->silent = false;
-}
-
 const BtrcShimSwitchFamily btrcGtkSwitchFamily = {
 	.size = sizeof(BtrcShimSwitchFamily),
 	.switchCreate = btrcShimSwitchCreate,
@@ -1122,14 +729,13 @@ const BtrcShimPictureCropFamily btrcGtkPictureCropFamily = {
 
 /* Native linked GtkToggleButton group (ShimControls.h). */
 static void applyGtkSegmentContent(GtkWidget* button, const char* label, const char* symbol) {
-	const char* text = label != NULL ? label : "";
-	g_object_set_data_full(G_OBJECT(button), "btrc-seg-label", g_strdup(text), g_free);
-	if (symbol != NULL && symbol[0] != '\0') {
+	const char* text = controlText(label);
+	if (textPresent(symbol)) {
 		GtkWidget* row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
 		gtk_widget_set_halign(row, GTK_ALIGN_CENTER);
 		GtkWidget* icon = gtk_image_new_from_icon_name(symbol);
 		gtk_box_append(GTK_BOX(row), icon);
-		if (text[0] != '\0') {
+		if (textPresent(text)) {
 			GtkWidget* lbl = gtk_label_new(text);
 			gtk_box_append(GTK_BOX(row), lbl);
 		}
@@ -1139,97 +745,29 @@ static void applyGtkSegmentContent(GtkWidget* button, const char* label, const c
 	}
 }
 
-static GtkWidget* gtkSegmentAt(BtrcShimControl* control, int index) {
-	if (control == NULL || control->destroyed || index < 0) { return NULL; }
-	int pos = 0;
-	for (GtkWidget* child = gtk_widget_get_first_child(control->widget); child != NULL; child = gtk_widget_get_next_sibling(child), pos++) {
-		if (pos == index) { return child; }
-	}
-	return NULL;
+static void onSegmentedToggled(GtkToggleButton* toggled, gpointer data) {
+	segmentToggled(data, toggled);
 }
 
-static void onSegmentedToggled(GtkToggleButton* toggled, gpointer data) {
-	BtrcShimControl* control = data;
-	if (control->destroyed || control->silent) { return; }
-	int pos = 0;
-	int chosen = -1;
-	for (GtkWidget* child = gtk_widget_get_first_child(control->widget); child != NULL; child = gtk_widget_get_next_sibling(child), pos++) {
-		if (child == GTK_WIDGET(toggled)) { chosen = pos; break; }
-	}
-	if (chosen < 0) { return; }
-	control->silent = true;
-	if (!gtk_toggle_button_get_active(toggled)) {
-		gtk_toggle_button_set_active(toggled, TRUE);
-		control->silent = false;
-		return;
-	}
-	for (GtkWidget* child = gtk_widget_get_first_child(control->widget); child != NULL; child = gtk_widget_get_next_sibling(child)) {
-		if (child != GTK_WIDGET(toggled) && GTK_IS_TOGGLE_BUTTON(child)) {
-			gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(child), FALSE);
-		}
-	}
-	control->silent = false;
-	btrcGtkControlPushText(control, BTRC_SHIM_EVENT_CONTROL_ACTIVATED, chosen, NULL);
+static GtkWidget* newSegment(BtrcShimControl* control, const char* label, const char* symbol) {
+	GtkWidget* button = gtk_toggle_button_new();
+	/* Changing the icon borrows this label for the duration of the update. */
+	g_object_set_data_full(G_OBJECT(button), "btrc-seg-label", g_strdup(controlText(label)), g_free);
+	applyGtkSegmentContent(button, label, symbol);
+	gtk_widget_set_size_request(button, -1, SEGMENT_HEIGHT);
+	g_signal_connect(button, "toggled", G_CALLBACK(onSegmentedToggled), control);
+	return button;
 }
 
 BtrcShimControl* btrcShimSegmentedCreate(unsigned int id) {
 	GtkWidget* box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
 	gtk_widget_add_css_class(box, "linked");
 	gtk_box_set_homogeneous(GTK_BOX(box), TRUE);
-	gtk_widget_set_size_request(box, -1, 34);
+	gtk_widget_set_size_request(box, -1, SEGMENT_HEIGHT);
 	BtrcShimControl* control = btrcGtkControlNew(id, box);
 	if (control == NULL) { return NULL; }
 	reportFocus(control);
 	return control;
-}
-
-void btrcShimSegmentedClear(BtrcShimControl* control) {
-	if (control == NULL || control->destroyed) { return; }
-	control->silent = true;
-	GtkWidget* child = gtk_widget_get_first_child(control->widget);
-	while (child != NULL) {
-		GtkWidget* next = gtk_widget_get_next_sibling(child);
-		gtk_box_remove(GTK_BOX(control->widget), child);
-		child = next;
-	}
-	control->silent = false;
-}
-
-void btrcShimSegmentedAppend(BtrcShimControl* control, const char* label, const char* symbol, bool enabled) {
-	if (control == NULL || control->destroyed) { return; }
-	control->silent = true;
-	GtkWidget* button = gtk_toggle_button_new();
-	applyGtkSegmentContent(button, label, symbol);
-	gtk_widget_set_sensitive(button, enabled ? TRUE : FALSE);
-	gtk_widget_set_size_request(button, -1, 34);
-	g_signal_connect(button, "toggled", G_CALLBACK(onSegmentedToggled), control);
-	gtk_box_append(GTK_BOX(control->widget), button);
-	control->silent = false;
-}
-
-void btrcShimSegmentedSetSelected(BtrcShimControl* control, int index) {
-	if (control == NULL || control->destroyed) { return; }
-	control->silent = true;
-	int pos = 0;
-	for (GtkWidget* child = gtk_widget_get_first_child(control->widget); child != NULL; child = gtk_widget_get_next_sibling(child), pos++) {
-		if (GTK_IS_TOGGLE_BUTTON(child)) {
-			gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(child), pos == index ? TRUE : FALSE);
-		}
-	}
-	control->silent = false;
-}
-
-void btrcShimSegmentedSetSegmentIcon(BtrcShimControl* control, int index, const char* symbol) {
-	GtkWidget* child = gtkSegmentAt(control, index);
-	if (child == NULL) { return; }
-	const char* label = g_object_get_data(G_OBJECT(child), "btrc-seg-label");
-	applyGtkSegmentContent(child, label, symbol);
-}
-
-void btrcShimSegmentedSetSegmentEnabled(BtrcShimControl* control, int index, bool enabled) {
-	GtkWidget* child = gtkSegmentAt(control, index);
-	if (child == NULL) { return; }
-	gtk_widget_set_sensitive(child, enabled ? TRUE : FALSE);
 }
 
 const BtrcShimSegmentedFamily btrcGtkSegmentedFamily = {

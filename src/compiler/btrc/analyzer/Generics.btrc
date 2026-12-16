@@ -5,6 +5,7 @@ import Library.Core.Text.Strings;
 import ../generated/ast/Node.btrc;
 import ../frontend/Models.btrc;
 import ../frontend/Timing.btrc;
+import ../ir/gpu/Catalog.btrc;
 import ../syntax/Identity.btrc;
 import ../syntax/Types.btrc;
 import ./Declarations.btrc;
@@ -136,6 +137,7 @@ class RealtimePayloadRules {
 		if (canonical.base == "bool" || NumericSemantics.isType(canonical, analyzed) || analyzed.isEnum(canonical.base)) {
 			return true;
 		}
+		if (GpuCatalog.shared().isCpuValueName(canonical.base)) { return true; }
 		string name = SemanticTypeSystem.recordTagName(canonical.base);
 		if (visiting.has(name) || !analyzed.structTable.has(name)) {
 			return false;

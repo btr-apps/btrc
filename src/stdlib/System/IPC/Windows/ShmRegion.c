@@ -15,232 +15,73 @@
 #include <stdlib.h>
 #include <windows.h>
 
-typedef struct ShmRegionEvents {
-	HANDLE mapping;
-	HANDLE wake[2];
-} ShmRegionEvents;
+#include <stdbool.h>
 
-#define OBJECT_NAME_UNITS (BTRC_SHM_NAME_LIMIT + 32)
-
-/* "Local\btrc-shm-<name><suffix>" in UTF-16; the name is ASCII by rule. */
-static void objectName(const char *name, const char *suffix, WCHAR out[OBJECT_NAME_UNITS]) {
-	static const char prefix[] = "Local\\btrc-shm-";
-	size_t length = 0;
-	for (const char *c = prefix; *c != '\0'; c++) { out[length++] = (WCHAR)*c; }
-	for (const char *c = name; *c != '\0'; c++) { out[length++] = (WCHAR)*c; }
-	for (const char *c = suffix; *c != '\0'; c++) { out[length++] = (WCHAR)*c; }
-	out[length] = 0;
-}
-
-int btrcShmPlatformNameValid(const char *name) { return btrcShmPortableName(name); }
-
-static int mapObject(const char *name, HANDLE object, BtrcShmMapping *mapping, int *systemError) {
-	ShmRegionEvents *events = (ShmRegionEvents *)calloc(1, sizeof *events);
-	void *base = events == NULL ? NULL : MapViewOfFile(object, FILE_MAP_ALL_ACCESS, 0, 0, 0);
-	MEMORY_BASIC_INFORMATION information;
-	if (base != NULL && VirtualQuery(base, &information, sizeof information) != 0) {
-		WCHAR eventName[OBJECT_NAME_UNITS];
-		objectName(name, "-data", eventName);
-		events->wake[BTRC_SHM_WAIT_DATA] = CreateEventW(NULL, FALSE, FALSE, eventName);
-		objectName(name, "-space", eventName);
-		events->wake[BTRC_SHM_WAIT_SPACE] = CreateEventW(NULL, FALSE, FALSE, eventName);
-		if (events->wake[BTRC_SHM_WAIT_DATA] != NULL && events->wake[BTRC_SHM_WAIT_SPACE] != NULL) {
-			events->mapping = object;
-			mapping->base = base;
-			mapping->bytes = information.RegionSize;
-			mapping->descriptor = -1;
-			mapping->system = events;
-			return BTRC_SHM_RING_ERROR_NONE;
-		}
-	}
-	*systemError = (int)GetLastError();
-	if (events != NULL) {
-		if (events->wake[BTRC_SHM_WAIT_DATA] != NULL) { CloseHandle(events->wake[BTRC_SHM_WAIT_DATA]); }
-		if (events->wake[BTRC_SHM_WAIT_SPACE] != NULL) { CloseHandle(events->wake[BTRC_SHM_WAIT_SPACE]); }
-	}
-	if (base != NULL) { UnmapViewOfFile(base); }
-	CloseHandle(object);
-	free(events);
-	return events == NULL ? BTRC_SHM_RING_ERROR_MEMORY : BTRC_SHM_RING_ERROR_SYSTEM;
-}
-
-int btrcShmPlatformCreate(const char *name, size_t bytes, BtrcShmMapping *mapping, int *systemError) {
-	WCHAR objectPath[OBJECT_NAME_UNITS];
-	objectName(name, "", objectPath);
-	uint64_t size = bytes;
-	HANDLE object = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, (DWORD)(size >> 32), (DWORD)size, objectPath);
-	DWORD error = GetLastError();
-	if (object == NULL) {
-		*systemError = (int)error;
-		return BTRC_SHM_RING_ERROR_SYSTEM;
-	}
-	if (error == ERROR_ALREADY_EXISTS) {
-		CloseHandle(object);
-		*systemError = (int)error;
-		return BTRC_SHM_RING_ERROR_EXISTS;
-	}
-	return mapObject(name, object, mapping, systemError);
-}
-
-int btrcShmPlatformOpen(const char *name, BtrcShmMapping *mapping, int *systemError) {
-	WCHAR objectPath[OBJECT_NAME_UNITS];
-	objectName(name, "", objectPath);
-	HANDLE object = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, objectPath);
-	if (object == NULL) {
-		*systemError = (int)GetLastError();
-		return *systemError == ERROR_FILE_NOT_FOUND ? BTRC_SHM_RING_ERROR_ABSENT : BTRC_SHM_RING_ERROR_SYSTEM;
-	}
-	return mapObject(name, object, mapping, systemError);
-}
-
-int btrcShmPlatformCreateAnonymous(size_t bytes, BtrcShmMapping *mapping, int *systemError) {
-	(void)bytes;
-	(void)mapping;
-	(void)systemError;
-	return BTRC_SHM_RING_ERROR_UNSUPPORTED;
-}
-
-int btrcShmPlatformOpenDescriptor(int descriptor, BtrcShmMapping *mapping, int *systemError) {
-	(void)descriptor;
-	(void)mapping;
-	(void)systemError;
-	return BTRC_SHM_RING_ERROR_UNSUPPORTED;
-}
-
-int btrcShmPlatformCreateShared(size_t bytes, BtrcShmMapping *mapping, int *systemError) {
-	uint64_t size = bytes;
+static HANDLE winRegionCreate(const uint16_t *name, uint64_t bytes) {
 	SECURITY_ATTRIBUTES attributes = {sizeof attributes, NULL, FALSE};
-	HANDLE object = CreateFileMappingW(INVALID_HANDLE_VALUE, &attributes, PAGE_READWRITE, (DWORD)(size >> 32), (DWORD)size, NULL);
-	if (object == NULL) {
-		*systemError = (int)GetLastError();
-		return BTRC_SHM_RING_ERROR_SYSTEM;
-	}
-	void *base = MapViewOfFile(object, FILE_MAP_ALL_ACCESS, 0, 0, 0);
-	if (base == NULL) {
-		*systemError = (int)GetLastError();
-		CloseHandle(object);
-		return BTRC_SHM_RING_ERROR_SYSTEM;
-	}
-	mapping->base = base;
-	mapping->bytes = bytes;
-	mapping->descriptor = (int)(intptr_t)object;
-	mapping->system = NULL;
-	return BTRC_SHM_RING_ERROR_NONE;
+	return CreateFileMappingW(INVALID_HANDLE_VALUE, name ? NULL : &attributes, PAGE_READWRITE,
+	                          (DWORD)(bytes >> 32), (DWORD)bytes, name);
 }
 
-int btrcShmPlatformOpenShared(int handle, BtrcShmMapping *mapping, int *systemError) {
-	HANDLE own = NULL;
-	HANDLE process = GetCurrentProcess();
-	if (!DuplicateHandle(process, (HANDLE)(intptr_t)handle, process, &own, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
-		*systemError = (int)GetLastError();
-		return BTRC_SHM_RING_ERROR_SYSTEM;
-	}
-	void *base = MapViewOfFile(own, FILE_MAP_ALL_ACCESS, 0, 0, 0);
-	MEMORY_BASIC_INFORMATION information;
-	if (base == NULL || VirtualQuery(base, &information, sizeof information) == 0) {
-		*systemError = (int)GetLastError();
-		if (base != NULL) { UnmapViewOfFile(base); }
-		CloseHandle(own);
-		return BTRC_SHM_RING_ERROR_SYSTEM;
-	}
-	mapping->base = base;
-	mapping->bytes = information.RegionSize;
-	mapping->descriptor = (int)(intptr_t)own;
-	mapping->system = NULL;
-	return BTRC_SHM_RING_ERROR_NONE;
+static HANDLE winRegionOpen(const uint16_t *name) { return OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, name); }
+static void *winRegionMap(HANDLE object) { return MapViewOfFile(object, FILE_MAP_ALL_ACCESS, 0, 0, 0); }
+
+static size_t winRegionBytes(void *base) {
+	MEMORY_BASIC_INFORMATION info;
+	return VirtualQuery(base, &info, sizeof info) ? info.RegionSize : 0;
 }
 
-int btrcShmPlatformRemove(const char *name, int *systemError) {
-	(void)name;
-	(void)systemError;
-	return BTRC_SHM_RING_ERROR_UNSUPPORTED;
+static HANDLE winRegionDuplicate(HANDLE object) {
+	HANDLE process = GetCurrentProcess(), own = NULL;
+	return DuplicateHandle(process, object, process, &own, 0, FALSE, DUPLICATE_SAME_ACCESS) ? own : NULL;
 }
 
-void btrcShmPlatformUnmap(BtrcShmMapping *mapping) {
-	ShmRegionEvents *events = (ShmRegionEvents *)mapping->system;
-	if (mapping->base != NULL) { UnmapViewOfFile(mapping->base); }
-	if (events != NULL) {
-		CloseHandle(events->wake[BTRC_SHM_WAIT_DATA]);
-		CloseHandle(events->wake[BTRC_SHM_WAIT_SPACE]);
-		CloseHandle(events->mapping);
-		free(events);
-	} else if (mapping->descriptor != -1) {
-		CloseHandle((HANDLE)(intptr_t)mapping->descriptor); /* an unnamed section's handle */
-	}
-	mapping->base = NULL;
-	mapping->descriptor = -1;
-	mapping->system = NULL;
+static HANDLE winRegionEvent(const uint16_t *name) { return CreateEventW(NULL, FALSE, FALSE, name); }
+static HANDLE winRegionHandle(int descriptor) { return (HANDLE)(intptr_t)descriptor; }
+static int winRegionDescriptor(HANDLE object) { return (int)(intptr_t)object; }
+
+static HANDLE winRegionProcess(uint32_t pid) {
+	return OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
 }
 
-int btrcShmPlatformCapabilities(void) {
-	return BTRC_SHM_RING_CAN_NAME | BTRC_SHM_RING_CAN_CROSS_PROCESS | BTRC_SHM_RING_CAN_BLOCK | BTRC_SHM_RING_CAN_DETECT_CRASH | BTRC_SHM_RING_CAN_KERNEL_WAIT;
+static bool winRegionCreated(HANDLE process, uint64_t *birth) {
+	FILETIME created, exited, kernel, user;
+	if (!GetProcessTimes(process, &created, &exited, &kernel, &user)) return false;
+	*birth = ((uint64_t)created.dwHighDateTime << 32) | created.dwLowDateTime;
+	return true;
 }
 
-uint32_t btrcShmPlatformProcessId(void) { return (uint32_t)GetCurrentProcessId(); }
+#include "WinShmRegionPolicy.generated.h"
 
-uint64_t btrcShmPlatformProcessToken(uint32_t processId) {
-	HANDLE process = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)processId);
-	if (process == NULL) { return GetLastError() == ERROR_ACCESS_DENIED ? 1 : 0; }
-	uint64_t token = 0;
-	if (WaitForSingleObject(process, 0) == WAIT_TIMEOUT) {
-		FILETIME created;
-		FILETIME exited;
-		FILETIME kernel;
-		FILETIME user;
-		token = 1;
-		if (GetProcessTimes(process, &created, &exited, &kernel, &user)) { token = (((uint64_t)created.dwHighDateTime << 32) | created.dwLowDateTime) + 2u; }
-	}
-	CloseHandle(process);
-	return token;
-}
-
-uint64_t btrcShmPlatformNowMilliseconds(void) { return (uint64_t)GetTickCount64(); }
+_Static_assert(sizeof(WCHAR) == sizeof(uint16_t), "Windows region names require UTF-16");
+_Static_assert(WIN_REGION_UNITS == BTRC_SHM_NAME_LIMIT + 32, "Windows region name limit");
+_Static_assert((int)WIN_WAIT_DATA == (int)BTRC_SHM_WAIT_DATA && (int)WIN_WAIT_SPACE == (int)BTRC_SHM_WAIT_SPACE,
+               "Windows region event order");
+_Static_assert(WIN_FILE_NOT_FOUND == ERROR_FILE_NOT_FOUND && WIN_ACCESS_DENIED == ERROR_ACCESS_DENIED &&
+               WIN_ALREADY_EXISTS == ERROR_ALREADY_EXISTS && WIN_WAIT_TIMEOUT == WAIT_TIMEOUT, "Windows region codes");
+#define REGION_CHECK(local, abi) _Static_assert((int)WIN_##local == (int)BTRC_SHM_RING_##abi, "Windows region " #local)
+REGION_CHECK(REGION_OK, ERROR_NONE);
+REGION_CHECK(REGION_NAME, ERROR_NAME);
+REGION_CHECK(REGION_EXISTS, ERROR_EXISTS);
+REGION_CHECK(REGION_ABSENT, ERROR_ABSENT);
+REGION_CHECK(REGION_UNSUPPORTED, ERROR_UNSUPPORTED);
+REGION_CHECK(REGION_SYSTEM, ERROR_SYSTEM);
+REGION_CHECK(REGION_MEMORY, ERROR_MEMORY);
+REGION_CHECK(CAN_NAME, CAN_NAME);
+REGION_CHECK(CAN_CROSS_PROCESS, CAN_CROSS_PROCESS);
+REGION_CHECK(CAN_BLOCK, CAN_BLOCK);
+REGION_CHECK(CAN_DETECT_CRASH, CAN_DETECT_CRASH);
+REGION_CHECK(CAN_KERNEL_WAIT, CAN_KERNEL_WAIT);
+#undef REGION_CHECK
 
 void btrcShmPlatformWait(BtrcShmMapping *mapping, int which, _Atomic uint32_t *word, uint32_t expected, int milliseconds) {
-	ShmRegionEvents *events = (ShmRegionEvents *)mapping->system;
+	WinRegionEvents *events = (WinRegionEvents *)mapping->system;
 	if (atomic_load(word) != expected) { return; }
 	WaitForSingleObject(events->wake[which], (DWORD)milliseconds);
 }
 
 void btrcShmPlatformWake(BtrcShmMapping *mapping, int which, _Atomic uint32_t *word) {
-	ShmRegionEvents *events = (ShmRegionEvents *)mapping->system;
+	WinRegionEvents *events = (WinRegionEvents *)mapping->system;
 	(void)word;
 	SetEvent(events->wake[which]);
 }
-
-/* ---- doorbells ---- */
-
-int btrcShmPlatformDoorbellOpen(int *consumerEnd, int *producerEnd, int *systemError) {
-	HANDLE event = CreateEventW(NULL, FALSE, FALSE, NULL);
-	HANDLE other = NULL;
-	HANDLE process = GetCurrentProcess();
-	if (event == NULL || !DuplicateHandle(process, event, process, &other, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
-		*systemError = (int)GetLastError();
-		if (event != NULL) { CloseHandle(event); }
-		return BTRC_SHM_RING_ERROR_SYSTEM;
-	}
-	*consumerEnd = (int)(intptr_t)event;
-	*producerEnd = (int)(intptr_t)other;
-	return BTRC_SHM_RING_ERROR_NONE;
-}
-
-int btrcShmPlatformDoorbellAdopt(int producerEnd, int *systemError) {
-	HANDLE own = NULL;
-	HANDLE process = GetCurrentProcess();
-	if (!DuplicateHandle(process, (HANDLE)(intptr_t)producerEnd, process, &own, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
-		*systemError = (int)GetLastError();
-		return -1;
-	}
-	return (int)(intptr_t)own;
-}
-
-void btrcShmPlatformDoorbellClose(int end) {
-	if (end != -1) { CloseHandle((HANDLE)(intptr_t)end); }
-}
-
-int btrcShmPlatformDoorbellWait(int consumerEnd, int milliseconds) {
-	return WaitForSingleObject((HANDLE)(intptr_t)consumerEnd, milliseconds < 0 ? INFINITE : (DWORD)milliseconds) == WAIT_OBJECT_0;
-}
-
-/* An auto-reset event resets as the wait returns. */
-void btrcShmPlatformDoorbellDrain(int consumerEnd) { (void)consumerEnd; }

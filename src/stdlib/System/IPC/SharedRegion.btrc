@@ -26,13 +26,15 @@ class SharedRegion {
 	private SharedRegion(string name, long long capacity) {
 		SharedRegion.requireName(name);
 		int error = 0;
+		BtrcShmMapping mapping = {};
 		int result = 0;
 		if (capacity == 0LL) {
-			result = btrcShmPlatformOpen(name, &self._mapping, &error);
+			result = btrcShmPlatformOpen(name, &mapping, &error);
 		} else {
-			result = btrcShmPlatformCreate(name, (size_t)capacity, &self._mapping, &error);
+			result = btrcShmPlatformCreate(name, (size_t)capacity, &mapping, &error);
 		}
 		if (result != 0) { throw f"Cannot map shared memory (status {result}, system error {error})"; }
+		self._mapping = mapping;
 		self._open = true;
 	}
 
@@ -63,8 +65,11 @@ class SharedRegion {
 
 	public void close() {
 		if (!self._open) { return; }
+		BtrcShmMapping mapping = self._mapping;
+		BtrcShmMapping empty = {};
 		self._open = false;
-		btrcShmPlatformUnmap(&self._mapping);
+		self._mapping = empty;
+		btrcShmPlatformUnmap(&mapping);
 	}
 
 	public void __del__() { self.close(); }

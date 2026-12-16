@@ -1,0 +1,2685 @@
+//! Interaction state, virtual rows and pixel geometry for the Windows
+//! composite controls. Window messages and drawing handles belong to the host.
+
+@noThrow int strcmp(const char* a, const char* b);
+@noThrow void* realloc(void* old, size_t bytes);
+@noThrow void* calloc(size_t count, size_t size);
+@noThrow void free(void* old);
+@noThrow void* memmove(void* dest, const void* source, size_t bytes);
+@noThrow void* memcpy(void* dest, const void* source, size_t bytes);
+@noThrow int winGlyphAppend(void* list, unsigned int code, int side);
+@noThrow int winToolWidth(void* bar, int index);
+@noThrow void winSetToolWidth(void* bar, int index, int width);
+@noThrow int winNextSelected(void* list, int from);
+@noThrow void winSelectRow(void* list, int row, bool focus);
+
+struct WinRect {
+	int left;
+	int top;
+	int right;
+	int bottom;
+};
+
+struct WinBox {
+	int x;
+	int y;
+	int width;
+	int height;
+};
+
+struct BtrcShimWindow;
+struct BtrcShimControl;
+struct BtrcShimMenu;
+
+// Native placement records.
+
+struct BtrcShimWindow {
+	unsigned int id;
+	void* handle;
+	void* content;
+	struct BtrcWinPlacement placement;
+	struct BtrcShimControl* toolbar;
+	struct BtrcShimControl* split;
+};
+
+enum { VIEW_HOST = 1, VIEW_TOOLBAR, VIEW_SPLIT, VIEW_TABLE, VIEW_DIALOG, VIEW_TABS };
+
+// Every view starts with this header, found through VIEW_PROPERTY.
+struct View {
+	int kind;
+	struct BtrcShimControl* control;
+};
+
+@noThrow bool btrcWinPush(const struct BtrcShimEvent* event, const char* text);
+@noThrow struct BtrcShimWindow* btrcWinControlWindow(struct BtrcShimControl* control);
+@noThrow unsigned int btrcWinControlId(struct BtrcShimControl* control);
+@noThrow double btrcWinScale(void* handle);
+@noThrow void* SetCapture(void* handle);
+@noThrow int ReleaseCapture();
+@noThrow int GetWindowTextLengthW(void* handle);
+@noThrow int GetWindowTextW(void* handle, void* text, int capacity);
+@noThrow char* btrcWinNarrow(const void* text);
+
+@noThrow
+void push(struct BtrcShimWindow* window, unsigned int control, unsigned int type, int first, int second, double x, double y, int down, const char* text) {
+	struct BtrcShimEvent event = {};
+	event.type = type;
+	event.window = window == null ? 0U : window->id;
+	event.control = control;
+	event.data1 = first;
+	event.data2 = second;
+	event.x = (float)x;
+	event.y = (float)y;
+	event.down = down;
+	btrcWinPush(&event, text);
+}
+
+@noThrow
+void winViewEvent(struct View* view, unsigned int type, int first, int second, int down) {
+	struct BtrcShimWindow* window = btrcWinControlWindow(view->control);
+	unsigned int id = btrcWinControlId(view->control);
+	push(window, id, type, first, second, 0.0, 0.0, down, null);
+}
+
+@noThrow
+void pushFrame(struct BtrcShimWindow* window, unsigned int control, int part, int exposed, double width, double height, double originX, double originY) {
+	struct BtrcShimEvent event = {};
+	event.type = BTRC_SHIM_EVENT_HOST_RESIZED;
+	event.window = window == null ? 0U : window->id;
+	event.control = control;
+	event.data1 = part;
+	event.data2 = exposed;
+	event.x = (float)width;
+	event.y = (float)height;
+	event.wheelX = (float)originX;
+	event.wheelY = (float)originY;
+	btrcWinPush(&event, null);
+}
+
+@noThrow
+void pushEditorText(void* editor, struct BtrcShimWindow* window, unsigned int id, unsigned int type, int first, int second) {
+	int length = GetWindowTextLengthW(editor);
+	if (length < 0 || length == 2147483647) { return; }
+	void* wide = calloc((size_t)length + (size_t)1, sizeof(unsigned short));
+	if (wide == null) { return; }
+	GetWindowTextW(editor, wide, length + 1);
+	char* text = btrcWinNarrow(wide);
+	push(window, id, type, first, second, 0.0, 0.0, 0, text);
+	free(text);
+	free(wide);
+}
+
+@noThrow
+int viewPixels(double scale, double points) {
+	double value = scale * points + 0.5;
+	if (value != value) { return 0; }
+	if (value <= -2147483648.0) { return -2147483647 - 1; }
+	return value < 2147483647.0 ? (int)value : 2147483647;
+}
+
+// Return the original pointer when no growth is needed. Capacity changes
+// only after a successful allocation.
+@noThrow
+void* viewReserve(void* records, int count, int* capacity, size_t stride) {
+	if (count < *capacity) { return records; }
+	if (count > 0x3fffffff) { return null; }
+	int next = count == 0 ? 8 : count * 2;
+	unsigned long long bytes = (unsigned long long)next * (unsigned long long)stride;
+	if ((unsigned long long)(size_t)bytes != bytes) { return null; }
+	void* grown = realloc(records, (size_t)bytes);
+	if (grown != null) { *capacity = next; }
+	return grown;
+}
+
+struct WinSymbol {
+	const char* name;
+	unsigned int code;
+};
+
+enum { GLYPH_CHECKBOX = 0xE739, GLYPH_CHECKED = 0xE73A, GLYPH_COLLAPSED = 0xE76C, GLYPH_EXPANDED = 0xE70D, GLYPH_CLOSE = 0xE711 };
+
+@noThrow
+unsigned int winSymbol(const struct WinSymbol* symbols, int count, const char* symbol) {
+	if (symbol == null || symbol[0] == '\0') { return 0U; }
+	int first = 0;
+	while (first < count) {
+		int middle = first + (count - first) / 2;
+		int order = strcmp(symbols[middle].name, symbol);
+		if (order == 0) { return symbols[middle].code; }
+		if (order < 0) { first = middle + 1; }
+		else { count = middle; }
+	}
+	return 0U;
+}
+
+// A white GDI glyph on black contains the mask in its brightest channel.
+// The image list expects premultiplied BGRA.
+@noThrow @realtime
+void winTintMask(Span<unsigned char> pixels, unsigned int red, unsigned int green, unsigned int blue) {
+	size_t count = pixels.length >> (size_t)2;
+	for (size_t index = 0; index < count; index++) {
+		size_t i = index << (size_t)2;
+		unsigned int cover = pixels[i];
+		unsigned int g = pixels[i + (size_t)1];
+		unsigned int r = pixels[i + (size_t)2];
+		if (g > cover) { cover = g; }
+		if (r > cover) { cover = r; }
+		pixels[i] = (unsigned char)(blue * cover / 255U);
+		pixels[i + (size_t)1] = (unsigned char)(green * cover / 255U);
+		pixels[i + (size_t)2] = (unsigned char)(red * cover / 255U);
+		pixels[i + (size_t)3] = (unsigned char)cover;
+	}
+}
+
+@noThrow
+void winTintGlyph(unsigned char* pixels, int side, unsigned int red, unsigned int green, unsigned int blue) {
+	winTintMask(Span(pixels, (size_t)side * (size_t)side * (size_t)4), red, green, blue);
+}
+
+struct Glyphs {
+	void* list;
+	int side;
+	int count;
+	unsigned int codes[96];
+};
+
+@noThrow
+int glyphAdd(struct Glyphs* glyphs, unsigned int code) {
+	if (code == 0U || glyphs->list == null) { return -1; }
+	for (int index = 0; index < glyphs->count; index++) {
+		if (glyphs->codes[index] == code) { return index; }
+	}
+	if (glyphs->count == (int)(sizeof(glyphs->codes) / sizeof(unsigned int))) { return -1; }
+	int index = winGlyphAppend(glyphs->list, code, glyphs->side);
+	if (index != glyphs->count) { return -1; }
+	glyphs->codes[index] = code;
+	glyphs->count++;
+	return index;
+}
+
+@noThrow
+void winRebuildGlyphs(struct Glyphs* glyphs) {
+	int count = glyphs->count;
+	glyphs->count = 0;
+	for (int index = 0; index < count; index++) {
+		if (winGlyphAppend(glyphs->list, glyphs->codes[index], glyphs->side) != index) { break; }
+		glyphs->count++;
+	}
+}
+
+struct WinFrame {
+	double width;
+	double height;
+	double x;
+	double y;
+	int exposed;
+	bool reported;
+};
+
+@noThrow
+int winExposure(bool active, bool visible, bool attached, int width, int height) {
+	return active && visible && attached && width > 0 && height > 0 ? 1 : -1;
+}
+
+@noThrow
+bool winFrameChanged(struct WinFrame* last, int across, int down, int left, int top, int exposed, double scale) {
+	if (!(scale > 0.0)) { scale = 1.0; }
+	double width = (double)across / scale;
+	double height = (double)down / scale;
+	double x = (double)left / scale;
+	double y = (double)top / scale;
+	if (last->reported && last->width == width && last->height == height && last->x == x && last->y == y && last->exposed == exposed) {
+		return false;
+	}
+	last->reported = true;
+	last->width = width;
+	last->height = height;
+	last->x = x;
+	last->y = y;
+	last->exposed = exposed;
+	return true;
+}
+
+@noThrow
+unsigned int winHoleShape(Span<struct BtrcWinHole> holes) {
+	unsigned int shape = 2166136261U ^ (unsigned int)holes.length;
+	struct BtrcWinHole empty = {};
+	for (size_t index = 0; index < holes.length; index++) {
+		struct BtrcWinHole hole = holes.getOr(index, empty);
+		shape = (shape ^ (unsigned int)hole.area.left) * 16777619U;
+		shape = (shape ^ (unsigned int)hole.area.top) * 16777619U;
+		shape = (shape ^ (unsigned int)hole.area.right) * 16777619U;
+		shape = (shape ^ (unsigned int)hole.area.bottom) * 16777619U;
+	}
+	return shape;
+}
+
+enum { ITEM_BUTTON, ITEM_TOGGLE, ITEM_MENU, ITEM_SEARCH, ITEM_SPACE, ITEM_SEPARATOR };
+enum { TOOLBAR_FIRST_COMMAND = 100 };
+
+struct ToolItem {
+	int item;
+	int kind;
+	void* label;
+	void* tip;
+	struct BtrcShimMenu* menu;
+	bool flexible;
+	void* search;
+};
+
+struct WinTools {
+	struct ToolItem* items;
+	int count;
+	int capacity;
+	int silent;
+	int height;
+};
+
+@noThrow
+struct ToolItem* winPrepareTool(struct WinTools* tools, int item, int kind) {
+	// WM_COMMAND carries the identifier in its low 16 bits.
+	if (tools->count > 65535 - TOOLBAR_FIRST_COMMAND) { return null; }
+	struct ToolItem* items = (struct ToolItem*)viewReserve(tools->items, tools->count, &tools->capacity, sizeof(struct ToolItem));
+	if (items == null) { return null; }
+	tools->items = items;
+	struct ToolItem entry = {};
+	entry.item = item;
+	entry.kind = kind;
+	items[tools->count] = entry;
+	return items + tools->count;
+}
+
+@noThrow
+struct ToolItem* winToolCommand(const struct WinTools* tools, int command) {
+	if (command < TOOLBAR_FIRST_COMMAND) { return null; }
+	int index = command - TOOLBAR_FIRST_COMMAND;
+	return index < tools->count ? tools->items + index : null;
+}
+
+struct Toolbar {
+	struct View head;
+	struct BtrcShimWindow* window;
+	void* bar;
+	struct Glyphs glyphs;
+	struct WinTools tools;
+};
+
+@noThrow bool winToolChecked(void* bar, int command);
+@noThrow void winToolAnchor(void* bar, void* owner, int command, int* x, int* y);
+@noThrow bool btrcShimMenuPresent(struct BtrcShimMenu* menu, struct BtrcShimWindow* window, double x, double y);
+
+@noThrow
+bool winToolAction(struct Toolbar* toolbar, int command, void* sender, bool changed) {
+	struct ToolItem* tool = winToolCommand(&toolbar->tools, command);
+	if (tool == null) { return false; }
+	unsigned int id = btrcWinControlId(toolbar->head.control);
+	if (sender == toolbar->bar) {
+		if (tool->kind == ITEM_TOGGLE) {
+			bool checked = winToolChecked(toolbar->bar, command);
+			push(toolbar->window, id, BTRC_SHIM_EVENT_TOOLBAR_TOGGLE, tool->item, checked ? 1 : 0, 0.0, 0.0, 0, null);
+		} else if (tool->kind == ITEM_BUTTON) {
+			push(toolbar->window, id, BTRC_SHIM_EVENT_TOOLBAR_ITEM, tool->item, 0, 0.0, 0.0, 0, null);
+		}
+		return true;
+	}
+	if (!changed || sender == null || tool->search != sender) { return false; }
+	if (toolbar->tools.silent == 0) { pushEditorText(sender, toolbar->window, id, BTRC_SHIM_EVENT_TOOLBAR_SEARCH, tool->item, 0); }
+	return true;
+}
+
+@noThrow
+void winOpenToolMenu(struct Toolbar* toolbar, int command) {
+	struct ToolItem* tool = winToolCommand(&toolbar->tools, command);
+	if (tool == null || tool->menu == null || toolbar->window == null) { return; }
+	int x = 0;
+	int y = 0;
+	winToolAnchor(toolbar->bar, toolbar->window->handle, command, &x, &y);
+	double scale = btrcWinScale(toolbar->window->handle);
+	btrcShimMenuPresent(tool->menu, toolbar->window, (double)x / scale, (double)y / scale);
+}
+
+@noThrow
+void* winToolTip(const struct WinTools* tools, int command, void* fallback) {
+	struct ToolItem* item = winToolCommand(tools, command);
+	if (item == null) { return fallback; }
+	return item->tip != null ? item->tip : item->label;
+}
+
+@noThrow
+int toolbarIndex(const struct WinTools* tools, int item) {
+	Span<struct ToolItem> entries = Span(tools->items, (size_t)tools->count);
+	struct ToolItem empty = {};
+	for (size_t i = 0; i < entries.length; i++) {
+		struct ToolItem entry = entries.getOr(i, empty);
+		if (entry.item == item && entry.kind != ITEM_SPACE && entry.kind != ITEM_SEPARATOR) { return (int)i; }
+	}
+	return -1;
+}
+
+@noThrow
+void winFreeTools(struct WinTools* tools) {
+	for (int index = 0; index < tools->count; index++) {
+		free(tools->items[index].label);
+		free(tools->items[index].tip);
+	}
+	free(tools->items);
+}
+
+struct WinBarLayout {
+	int pad;
+	int width;
+	int height;
+	int barY;
+	int fieldY;
+	int fieldHeight;
+	bool resized;
+};
+
+@noThrow
+struct WinBarLayout winArrangeBar(struct WinTools* tools, void* bar, int width, int barHeight, double scale) {
+	int pad = viewPixels(scale, 4.0);
+	int inside = width > pad * 2 ? width - pad * 2 : 0;
+	int remaining = inside;
+	int flexible = 0;
+	for (int index = 0; index < tools->count; index++) {
+		if (tools->items[index].flexible) { flexible++; }
+		else {
+			int used = winToolWidth(bar, index);
+			remaining = used < remaining ? remaining - used : 0;
+		}
+	}
+	if (flexible > 0) {
+		int share = (int)((double)remaining / (double)flexible);
+		for (int index = 0; index < tools->count; index++) {
+			if (tools->items[index].flexible) { winSetToolWidth(bar, index, share); }
+		}
+	}
+	int field = viewPixels(scale, 30.0);
+	int height = (barHeight > field ? barHeight : field) + 2 * pad;
+	struct WinBarLayout layout = {pad, inside, height, (height - barHeight) / 2, (height - field) / 2, field, height != tools->height};
+	tools->height = height;
+	return layout;
+}
+
+/* Split panes */
+
+struct Pane {
+	struct BtrcShimControl* host;
+	double minimum;
+	double preferred;
+	double maximum;
+	double width;
+	bool collapsed;
+};
+
+struct SplitItem {
+	int item;
+	void* node;
+};
+
+struct WinSplit {
+	int panes;
+	struct Pane pane[3];
+	struct SplitItem* items;
+	int itemCount;
+	int itemCapacity;
+	int dragging;
+	int divider[3];
+};
+
+struct WinPaneLayout {
+	int x[3];
+	int width[3];
+	bool shown[3];
+};
+
+@noThrow
+double clampWidth(const struct Pane* pane, double width) {
+	if (width > pane->maximum) { width = pane->maximum; }
+	if (width < pane->minimum) { width = pane->minimum; }
+	return width;
+}
+
+@noThrow
+struct Pane* winPane(struct WinSplit* split, int pane) {
+	if (split == null || pane < 0 || pane >= split->panes) { return null; }
+	return &split->pane[pane];
+}
+
+@noThrow
+bool winPaneCollapse(struct WinSplit* split, int pane, bool collapsed) {
+	// The content pane always shows.
+	struct Pane* changed = winPane(split, pane);
+	if (changed == null || pane == 1 || changed->collapsed == collapsed) { return false; }
+	changed->collapsed = collapsed;
+	return true;
+}
+
+@noThrow
+bool winPaneWidths(struct WinSplit* split, int pane, double minimum, double preferred, double maximum) {
+	struct Pane* changed = winPane(split, pane);
+	if (changed == null) { return false; }
+	changed->minimum = minimum > 0.0 ? minimum : 0.0;
+	changed->maximum = maximum >= changed->minimum ? maximum : changed->minimum;
+	changed->preferred = preferred;
+	changed->width = clampWidth(changed, preferred);
+	return true;
+}
+
+@noThrow
+void winSplitInit(struct WinSplit* split, int panes) {
+	split->panes = panes;
+	split->dragging = -1;
+	for (int pane = 0; pane < panes; pane++) {
+		split->divider[pane] = -1;
+		winPaneWidths(split, pane, 160.0, 240.0, 400.0);
+	}
+}
+
+@noThrow
+struct WinPaneLayout winPaneLayout(struct WinSplit* split, int width, double scale, int gap, bool navigation) {
+	int sidebar = split->pane[0].collapsed ? 0 : viewPixels(scale, split->pane[0].width);
+	int inspector = split->panes < 3 || split->pane[2].collapsed ? 0 : viewPixels(scale, split->pane[2].width);
+	int sidebarGap = sidebar > 0 ? gap : 0;
+	int inspectorGap = inspector > 0 ? gap : 0;
+	// After the content runs out of space shrink the inspector first.
+	int available = width - sidebarGap - inspectorGap;
+	if (available < 0) { available = 0; }
+	if (sidebar > available) { sidebar = available; }
+	if (inspector > available - sidebar) { inspector = available - sidebar; }
+	split->divider[0] = sidebar > 0 ? sidebar : -1;
+	split->divider[2] = inspector > 0 ? width - inspector - gap : -1;
+	struct WinPaneLayout layout = {};
+	layout.x[1] = sidebar + sidebarGap;
+	layout.x[2] = width - inspector;
+	layout.width[0] = sidebar;
+	layout.width[1] = available - sidebar - inspector;
+	layout.width[2] = inspector;
+	layout.shown[0] = sidebar > 0 && !navigation;
+	layout.shown[1] = layout.width[1] > 0;
+	layout.shown[2] = inspector > 0;
+	return layout;
+}
+
+// Tree nodes live until the split is released. Use the empty node as
+// the sentinel so every signed item number remains a valid key.
+@noThrow
+struct SplitItem* winSplitSlot(struct SplitItem* items, int capacity, int item) {
+	unsigned int hash = (unsigned int)item * 2654435761U;
+	int mask = capacity - 1;
+	int slot = (int)((hash ^ (hash >> 16)) & (unsigned int)mask);
+	while (items[slot].node != null && items[slot].item != item) { slot = (slot + 1) & mask; }
+	return items + slot;
+}
+
+@noThrow
+void* winTreeNode(const struct WinSplit* split, int item) {
+	if (split->itemCount == 0) { return null; }
+	return winSplitSlot(split->items, split->itemCapacity, item)->node;
+}
+
+@noThrow
+bool winPrepareTreeNode(struct WinSplit* split, int item) {
+	if (winTreeNode(split, item) != null) { return false; }
+	if (split->itemCount < split->itemCapacity / 2) { return true; }
+	if (split->itemCapacity > 0x3fffffff) { return false; }
+	int capacity = split->itemCapacity == 0 ? 16 : split->itemCapacity * 2;
+	struct SplitItem* items = (struct SplitItem*)calloc((size_t)capacity, sizeof(struct SplitItem));
+	if (items == null) { return false; }
+	for (int i = 0; i < split->itemCapacity; i++) {
+		struct SplitItem* old = split->items + i;
+		if (old->node == null) { continue; }
+		struct SplitItem* dest = winSplitSlot(items, capacity, old->item);
+		*dest = *old;
+	}
+	free(split->items);
+	split->items = items;
+	split->itemCapacity = capacity;
+	return true;
+}
+
+@noThrow
+void winInsertTreeNode(struct WinSplit* split, int item, void* node) {
+	struct SplitItem* slot = winSplitSlot(split->items, split->itemCapacity, item);
+	slot->item = item;
+	slot->node = node;
+	split->itemCount++;
+}
+
+struct Split {
+	struct View head;
+	struct BtrcShimWindow* window;
+	struct WinSplit model;
+	void* list;
+	struct Glyphs glyphs;
+};
+
+@noThrow int winClientWidth(void* handle);
+
+@noThrow
+int winDividerWidth(double scale) { return viewPixels(scale, 5.0); }
+
+@noThrow
+int winDividerAt(const struct WinSplit* split, int x, int gap) {
+	for (int pane = 0; pane < 3; pane += 2) {
+		if (split->divider[pane] >= 0 && x >= split->divider[pane] && x < split->divider[pane] + gap) { return pane; }
+	}
+	return -1;
+}
+
+@noThrow
+bool winGrabDivider(struct WinSplit* split, void* handle, int x, int gap) {
+	int pane = winDividerAt(split, x, gap);
+	if (pane < 0) { return false; }
+	split->dragging = pane;
+	SetCapture(handle);
+	return true;
+}
+
+@noThrow
+bool winReleaseDivider(struct WinSplit* split, bool mouseUp) {
+	if (split->dragging < 0) { return false; }
+	split->dragging = -1;
+	if (mouseUp) { ReleaseCapture(); }
+	return true;
+}
+
+@noThrow
+bool winDragPane(struct Split* split, void* handle, int x) {
+	int index = split->model.dragging;
+	if (index < 0 || index >= split->model.panes) { return false; }
+	double scale = btrcWinScale(handle);
+	if (!(scale > 0.0)) { return true; }
+	struct Pane* pane = &split->model.pane[index];
+	double wanted = (double)x / scale;
+	if (index != 0) {
+		int width = winClientWidth(handle);
+		int gap = winDividerWidth(scale);
+		wanted = ((double)width - (double)x - (double)gap) / scale;
+	}
+	unsigned int id = btrcWinControlId(split->head.control);
+	if (wanted < pane->minimum / 2.0) {
+		pane->collapsed = true;
+		winReleaseDivider(&split->model, true);
+		splitLayout(split);
+		push(split->window, id, BTRC_SHIM_EVENT_SPLIT_COLLAPSED, index, 1, 0.0, 0.0, 0, null);
+	} else {
+		double next = clampWidth(pane, wanted);
+		if (next == pane->width) { return true; }
+		pane->width = next;
+		splitLayout(split);
+		push(split->window, id, BTRC_SHIM_EVENT_SPLIT_RESIZED, index, 0, next, 0.0, 0, null);
+	}
+	return true;
+}
+
+@noThrow
+void winTreeSelection(struct Split* split, bool userAction, void* node, int item) {
+	if (userAction && node != null) {
+		unsigned int id = btrcWinControlId(split->head.control);
+		push(split->window, id, BTRC_SHIM_EVENT_SPLIT_ITEM, item, 0, 0.0, 0.0, 0, null);
+	}
+}
+
+/* Native list view supplies its viewport and owns the selection. Cache
+ * only the visible rows plus the margin filled by ShimTableView.answer.
+ * Slot identities reject late offscreen answers after a scroll. */
+
+enum { WIN_RESIZABLE = 1, WIN_SORTABLE = 2, WIN_EDITABLE = 4, WIN_CHECK_BOX = 8 };
+enum { WIN_OVERSCAN = 8 };
+
+struct Cell {
+	void* text;
+	int image;
+	bool checked;
+};
+
+struct Row {
+	int number;
+	bool stale;
+	struct Cell* cells;
+};
+
+// Outline facts come from setOutline, independently of the cell source.
+// Keep them across slot reuse, with storage only for pages the caller sets.
+struct WinOutline {
+	int depth;
+	bool expandable;
+	bool expanded;
+};
+
+struct WinOutlinePage {
+	struct WinOutline entries[256];
+};
+
+struct Column {
+	int column;
+	unsigned int flags;
+};
+
+struct WinRange {
+	int first;
+	int count;
+};
+
+struct WinRows {
+	bool outline;
+	struct WinOutlinePage** pages;
+	int pageCount;
+	struct Column* columns;
+	int columnCount;
+	int capacity;
+	struct Row* rows;
+	struct Cell* cells;
+	int slots;
+	int stride;
+	int rowCount;
+	struct WinRange viewport;
+	int silent;
+	bool selectionPosted;
+	bool editing;
+	int sortIndex;
+	bool ascending;
+	int selectedIndex;
+	int selectedRow;
+};
+
+@noThrow
+void winRowsInit(struct WinRows* table, bool outline) {
+	table->outline = outline;
+	table->sortIndex = -1;
+}
+
+@noThrow
+struct WinRange winRange(int first, int count, int limit) {
+	struct WinRange result = {};
+	if (count <= 0 || first >= limit) { return result; }
+	result.first = first < 0 ? 0 : first;
+	int available = limit - result.first;
+	result.count = count > available ? available : count;
+	return result;
+}
+
+@noThrow
+void winClearRow(struct Row* row, int columns) {
+	if (row->number < 0) { return; }
+	for (int i = 0; i < columns; i++) {
+		struct Cell* cell = row->cells + i;
+		free(cell->text);
+		cell->text = null;
+		cell->image = -1;
+		cell->checked = false;
+	}
+	row->number = -1;
+	row->stale = false;
+}
+
+@noThrow
+void winTrimOutline(struct WinRows* table, int limit) {
+	int pages = limit / 256 + (limit % 256 == 0 ? 0 : 1);
+	if (pages > table->pageCount) { return; }
+	for (int index = pages; index < table->pageCount; index++) { free(table->pages[index]); }
+	table->pageCount = pages;
+	if (limit % 256 == 0) { return; }
+	struct WinOutlinePage* last = table->pages[pages - 1];
+	if (last == null) { return; }
+	struct WinOutline empty = {};
+	for (int i = limit % 256; i < 256; i++) { last->entries[i] = empty; }
+}
+
+@noThrow
+void winFreeRows(struct WinRows* table) {
+	for (int i = 0; i < table->slots; i++) { winClearRow(table->rows + i, table->columnCount); }
+	free(table->cells);
+	free(table->rows);
+	free(table->columns);
+	winTrimOutline(table, 0);
+	free(table->pages);
+}
+
+// Grow in powers of two. Distinct live rows cannot alias when rehashed
+// into a larger ring. Transfer the text pointers only after both allocations.
+@noThrow
+bool winReserveRows(struct WinRows* table, int visible, int columns) {
+	if (visible > 0x40000000 - 2 * WIN_OVERSCAN || columns > 0x40000000) { return false; }
+	int slots = table->slots > 0 ? table->slots : 1;
+	while (slots < visible + 2 * WIN_OVERSCAN) { slots *= 2; }
+	int stride = table->stride > 0 ? table->stride : 1;
+	while (stride < columns) { stride *= 2; }
+	if (slots == table->slots && stride == table->stride) { return true; }
+	unsigned long long count = (unsigned long long)slots * (unsigned long long)stride;
+	if ((unsigned long long)(size_t)count != count) { return false; }
+	struct Row* rows = (struct Row*)calloc((size_t)slots, sizeof(struct Row));
+	if (rows == null) { return false; }
+	struct Cell* cells = (struct Cell*)calloc((size_t)count, sizeof(struct Cell));
+	if (cells == null) { free(rows); return false; }
+	for (int i = 0; i < slots; i++) {
+		rows[i].number = -1;
+		rows[i].cells = cells + (size_t)i * (size_t)stride;
+		for (int c = 0; c < stride; c++) { rows[i].cells[c].image = -1; }
+	}
+	for (int i = 0; i < table->slots; i++) {
+		struct Row* old = table->rows + i;
+		if (old->number < 0) { continue; }
+		struct Row* next = rows + (old->number & (slots - 1));
+		struct Cell* dest = next->cells;
+		*next = *old;
+		next->cells = dest;
+		memcpy(dest, old->cells, (size_t)table->columnCount * sizeof(struct Cell));
+	}
+	free(table->cells);
+	free(table->rows);
+	table->rows = rows;
+	table->cells = cells;
+	table->slots = slots;
+	table->stride = stride;
+	return true;
+}
+
+@noThrow
+int columnIndex(const struct WinRows* table, int column) {
+	Span<struct Column> entries = Span(table->columns, (size_t)table->columnCount);
+	struct Column empty = {};
+	for (size_t i = 0; i < entries.length; i++) {
+		struct Column entry = entries.getOr(i, empty);
+		if (entry.column == column) { return (int)i; }
+	}
+	return -1;
+}
+
+@noThrow
+bool winPrepareColumn(struct WinRows* table, int column, unsigned int flags) {
+	if (columnIndex(table, column) >= 0) { return false; }
+	struct Column* columns = (struct Column*)viewReserve(table->columns, table->columnCount, &table->capacity, sizeof(struct Column));
+	if (columns == null) { return false; }
+	table->columns = columns;
+	if (table->slots > 0 && !winReserveRows(table, table->viewport.count, table->columnCount + 1)) { return false; }
+	columns[table->columnCount].column = column;
+	columns[table->columnCount].flags = flags;
+	return true;
+}
+
+@noThrow
+void winRowCount(struct WinRows* table, int count) {
+	if (count < table->rowCount) {
+		winTrimOutline(table, count);
+		for (int i = 0; i < table->slots; i++) {
+			if (table->rows[i].number >= count) { winClearRow(table->rows + i, table->columnCount); }
+		}
+	}
+	table->rowCount = count;
+	table->viewport.count = 0;
+	table->selectedIndex = 0;
+}
+
+@noThrow
+bool winShowRows(struct WinRows* table, int first, int count) {
+	struct WinRange shown = winRange(first, count, table->rowCount);
+	if (shown.count == 0 || (shown.first == table->viewport.first && shown.count == table->viewport.count)) { return false; }
+	if (!winReserveRows(table, shown.count, table->columnCount)) { return false; }
+	table->viewport = shown;
+	return true;
+}
+
+@noThrow
+struct Row* winRow(const struct WinRows* table, int number) {
+	if (number < 0 || number >= table->rowCount || table->slots == 0) { return null; }
+	struct Row* row = table->rows + (number & (table->slots - 1));
+	return row->number == number ? row : null;
+}
+
+@noThrow
+struct Row* winClaimRow(struct WinRows* table, int number) {
+	if (number < 0 || number >= table->rowCount) { return null; }
+	int first = table->viewport.count > 0 ? table->viewport.first : 0;
+	int visible = table->viewport.count > 0 ? table->viewport.count : 1;
+	int distance = number - first;
+	if (distance < -WIN_OVERSCAN || distance >= visible + WIN_OVERSCAN) { return null; }
+	if (!winReserveRows(table, visible, table->columnCount)) { return null; }
+	struct Row* row = table->rows + (number & (table->slots - 1));
+	// A new answer to an invalidation starts a fresh row. Old siblings
+	// cannot become visible when only the first cell has arrived.
+	if (row->number != number || row->stale) {
+		winClearRow(row, table->columnCount);
+		row->number = number;
+	}
+	return row;
+}
+
+@noThrow
+struct WinRange winInvalidateRows(struct WinRows* table, struct WinRange range) {
+	int end = range.first + range.count;
+	if (range.count >= table->slots) {
+		for (int i = 0; i < table->slots; i++) {
+			struct Row* row = table->rows + i;
+			if (row->number >= range.first && row->number < end) { row->stale = true; }
+		}
+	} else {
+		for (int i = range.first; i < end; i++) {
+			struct Row* row = winRow(table, i);
+			if (row != null) { row->stale = true; }
+		}
+	}
+	// Preserve disjoint invalidations. Ask for exactly the touched part of
+	// the screen and leave the other live rows intact.
+	int first = range.first > table->viewport.first ? range.first : table->viewport.first;
+	int bottom = table->viewport.first + table->viewport.count;
+	if (end > bottom) { end = bottom; }
+	struct WinRange refresh = {first, end > first ? end - first : 0};
+	return refresh;
+}
+
+@noThrow
+bool winOutline(struct WinRows* table, int number, int depth, bool expandable, bool expanded) {
+	if (!table->outline || number < 0 || number >= table->rowCount) { return false; }
+	int page = number / 256;
+	if (page >= table->pageCount) {
+		int count = table->pageCount > 0 ? table->pageCount : 1;
+		while (count <= page) { count *= 2; }
+		struct WinOutlinePage** pages = (struct WinOutlinePage**)realloc(table->pages, (size_t)count * sizeof(struct WinOutlinePage*));
+		if (pages == null) { return false; }
+		for (int i = table->pageCount; i < count; i++) { pages[i] = null; }
+		table->pages = pages;
+		table->pageCount = count;
+	}
+	if (table->pages[page] == null) {
+		table->pages[page] = (struct WinOutlinePage*)calloc((size_t)1, sizeof(struct WinOutlinePage));
+		if (table->pages[page] == null) { return false; }
+	}
+	struct WinOutline facts = {depth > 0 ? depth : 0, expandable, expanded};
+	table->pages[page]->entries[number % 256] = facts;
+	return true;
+}
+
+@noThrow
+struct WinOutline winOutlineAt(const struct WinRows* table, int number) {
+	struct WinOutline empty = {};
+	if (number < 0 || number >= table->rowCount) { return empty; }
+	int page = number / 256;
+	if (page >= table->pageCount || table->pages[page] == null) { return empty; }
+	return table->pages[page]->entries[number % 256];
+}
+
+struct Table {
+	struct View head;
+	void* list;
+	struct WinRows model;
+	struct Glyphs glyphs;
+	void* editor;
+	int editRow;
+	int editColumn;
+};
+
+@noThrow
+struct Cell* winCell(const struct WinRows* table, const struct Row* row, int index) {
+	if (row == null || row->stale || index < 0 || index >= table->columnCount) { return null; }
+	return row->cells + index;
+}
+
+@noThrow
+void winStoreCell(struct Row* row, int index, void* text, int image, bool checked) {
+	struct Cell* cell = row->cells + index;
+	free(cell->text);
+	cell->text = text;
+	cell->image = image;
+	cell->checked = checked;
+	row->stale = false;
+}
+
+@noThrow
+int winRowImage(const struct WinRows* table, struct WinOutline outline, const struct Cell* cell, int index, struct Glyphs* glyphs, int noImage) {
+	if (index == 0 && outline.expandable) {
+		return glyphAdd(glyphs, outline.expanded ? GLYPH_EXPANDED : GLYPH_COLLAPSED);
+	}
+	if (index >= 0 && index < table->columnCount && (table->columns[index].flags & WIN_CHECK_BOX) != 0U) {
+		return glyphAdd(glyphs, cell != null && cell->checked ? GLYPH_CHECKED : GLYPH_CHECKBOX);
+	}
+	return cell != null && cell->image >= 0 ? cell->image : noImage;
+}
+
+@noThrow bool winViewport(void* list, int* first, int* count);
+@noThrow bool winPostSelection(struct BtrcShimControl* control);
+@noThrow void tableEditBegin(struct Table* table, int row, int index, int column);
+@noThrow void winClearSelection(void* list);
+@noThrow int DestroyWindow(void* handle);
+@noThrow void* SetFocus(void* handle);
+
+@noThrow
+void tableRequest(struct Table* table, struct WinRange range) {
+	if (range.count > 0) { winViewEvent(&table->head, BTRC_SHIM_EVENT_TABLE_VISIBLE, range.first, range.count, 0); }
+}
+
+// Cache hints can cover the whole data set. Ask for the actual viewport,
+// including the partially visible row after the last complete one.
+@noThrow
+void tableAskShown(struct Table* table) {
+	int first = 0;
+	int count = 0;
+	if (!winViewport(table->list, &first, &count)) { return; }
+	if (count < 2147483647) { count++; }
+	if (winShowRows(&table->model, first, count)) { tableRequest(table, table->model.viewport); }
+}
+
+struct WinCellDisplay {
+	void* text;
+	int image;
+	int indent;
+};
+
+@noThrow
+struct WinCellDisplay winDisplayCell(struct Table* table, int number, int index, bool image, bool indent, int noImage) {
+	struct WinRows* rows = &table->model;
+	struct Row* row = winRow(rows, number);
+	if (row == null || row->stale) {
+		tableAskShown(table);
+		// The viewport change may have grown the ring.
+		row = winRow(rows, number);
+	}
+	struct Cell* cell = winCell(rows, row, index);
+	struct WinCellDisplay display = {};
+	if (cell != null) { display.text = cell->text; }
+	if (image || indent) {
+		struct WinOutline outline = winOutlineAt(rows, number);
+		display.indent = outline.depth;
+		if (image) { display.image = winRowImage(rows, outline, cell, index, &table->glyphs, noImage); }
+	}
+	return display;
+}
+
+@noThrow
+void tableEditEnd(struct Table* table, bool save) {
+	void* editor = table->editor;
+	if (editor == null) { return; }
+	// Clearing the handle first invalidates any queued focus-loss message.
+	table->editor = null;
+	if (save) {
+		struct BtrcShimWindow* window = btrcWinControlWindow(table->head.control);
+		unsigned int id = btrcWinControlId(table->head.control);
+		pushEditorText(editor, window, id, BTRC_SHIM_EVENT_TABLE_EDITED, table->editRow, table->editColumn);
+	}
+	DestroyWindow(editor);
+	SetFocus(table->list);
+}
+
+@noThrow
+void tableToggleExpanded(struct Table* table, int number, int direction) {
+	struct WinOutline facts = winOutlineAt(&table->model, number);
+	if (!facts.expandable || (direction < 0 && !facts.expanded) || (direction > 0 && facts.expanded)) { return; }
+	winViewEvent(&table->head, BTRC_SHIM_EVENT_TABLE_EXPANDED, number, facts.expanded ? 0 : 1, 0);
+}
+
+@noThrow
+bool winClick(struct Table* table, int number, int index, bool twice, bool icon) {
+	struct WinRows* rows = &table->model;
+	rows->editing = false;
+	if (number < 0 || number >= rows->rowCount || index < 0 || index >= rows->columnCount) { return false; }
+	unsigned int flags = rows->columns[index].flags;
+	int column = rows->columns[index].column;
+	if (!twice && (flags & WIN_CHECK_BOX) != 0U) {
+		struct Cell* cell = winCell(rows, winRow(rows, number), index);
+		bool checked = cell == null || !cell->checked;
+		winViewEvent(&table->head, BTRC_SHIM_EVENT_TABLE_TOGGLED, number, column, checked ? 1 : 0);
+	} else if (!twice && index == 0 && rows->outline && icon) {
+		tableToggleExpanded(table, number, 0);
+	} else if (twice && (flags & WIN_EDITABLE) != 0U) {
+		rows->editing = true;
+		tableEditBegin(table, number, index, column);
+	}
+	return true;
+}
+
+@noThrow
+void winActivateRow(struct Table* table, int row) {
+	bool activate = !table->model.editing && row >= 0 && row < table->model.rowCount;
+	table->model.editing = false;
+	if (activate) { winViewEvent(&table->head, BTRC_SHIM_EVENT_TABLE_ACTIVATED, row, 0, 0); }
+}
+
+@noThrow
+bool winFixedColumn(const struct WinRows* table, int index) {
+	return index >= 0 && index < table->columnCount && (table->columns[index].flags & WIN_RESIZABLE) == 0U;
+}
+
+// Coalesce a gesture spanning many rows into one selection event.
+@noThrow
+void winSelectChanged(struct Table* table) {
+	struct WinRows* rows = &table->model;
+	rows->selectedIndex = 0;
+	if (rows->silent != 0 || rows->selectionPosted) { return; }
+	rows->selectionPosted = winPostSelection(table->head.control);
+}
+
+@noThrow
+void winSelectionPosted(struct Table* table) {
+	table->model.selectionPosted = false;
+	winViewEvent(&table->head, BTRC_SHIM_EVENT_TABLE_SELECTION, 0, 0, 0);
+}
+
+@noThrow
+void winSelectRange(struct Table* table, int first, int count, bool extend) {
+	struct WinRows* rows = &table->model;
+	rows->silent++;
+	if (!extend) { winClearSelection(table->list); }
+	struct WinRange range = winRange(first, count, rows->rowCount);
+	rows->selectedIndex = 0;
+	for (int i = 0; i < range.count; i++) { winSelectRow(table->list, range.first + i, i == 0); }
+	rows->silent--;
+}
+
+// selectedRows reads ascending indices. Resume from the preceding result
+// until a selection notification invalidates the cursor.
+@noThrow
+int winSelected(struct WinRows* table, void* list, int index) {
+	if (index < 0 || index >= table->rowCount) { return -1; }
+	if (index < table->selectedIndex) { table->selectedIndex = 0; }
+	int row = table->selectedIndex == 0 ? -1 : table->selectedRow;
+	while (table->selectedIndex <= index) {
+		row = winNextSelected(list, row);
+		if (row < 0) { return -1; }
+		table->selectedIndex++;
+		table->selectedRow = row;
+	}
+	return row;
+}
+
+// Columns are appended. Only the previous and current indicators can
+// change, even in a wide table.
+struct WinSortChange {
+	int clearIndex;
+	int markIndex;
+};
+
+@noThrow
+struct WinSortChange winSortColumn(struct WinRows* table, int column, bool ascending) {
+	int index = columnIndex(table, column);
+	int previous = table->sortIndex;
+	struct WinSortChange change = {-1, -1};
+	if (index != previous) { change.clearIndex = previous; }
+	if (index != previous || table->ascending != ascending) { change.markIndex = index; }
+	table->sortIndex = index;
+	table->ascending = ascending;
+	return change;
+}
+
+@noThrow
+bool winSortRequest(struct Table* table, int index) {
+	struct WinRows* rows = &table->model;
+	if (index < 0 || index >= rows->columnCount || (rows->columns[index].flags & WIN_SORTABLE) == 0U) { return false; }
+	int order = rows->sortIndex == index && rows->ascending ? 0 : 1;
+	winViewEvent(&table->head, BTRC_SHIM_EVENT_TABLE_SORT, rows->columns[index].column, order, 0);
+	return true;
+}
+
+/* Popovers and dialogs */
+
+enum { WIN_BOTTOM, WIN_TOP, WIN_LEADING, WIN_TRAILING };
+enum { WIN_CLOSE, WIN_PRIMARY, WIN_SECONDARY, WIN_DIALOG_COUNT };
+
+struct WinPopover {
+	double width;
+	double height;
+	bool shown;
+	bool closing;
+};
+
+@noThrow
+bool winPopoverSize(struct WinPopover* popup, double width, double height) {
+	popup->width = width > 1.0 ? width : 1.0;
+	popup->height = height > 1.0 ? height : 1.0;
+	return popup->shown;
+}
+
+@noThrow
+void winPopoverInit(struct WinPopover* popup) {
+	winPopoverSize(popup, 320.0, 240.0);
+}
+
+@noThrow void* GetForegroundWindow();
+@noThrow int SetForegroundWindow(void* handle);
+@noThrow int EnableWindow(void* handle, int enabled);
+@noThrow void winHideFrame(void* frame);
+
+@noThrow
+void winHidePopover(struct WinPopover* popup, void* frame, struct BtrcShimWindow* owner, struct BtrcShimControl* control, bool dismissed, bool report) {
+	// Hiding the frame can deliver another deactivation synchronously.
+	if (!popup->shown || popup->closing) { return; }
+	popup->closing = true;
+	popup->shown = false;
+	bool active = GetForegroundWindow() == frame;
+	winHideFrame(frame);
+	if (active && owner != null) { SetForegroundWindow(owner->handle); }
+	if (report) {
+		unsigned int id = btrcWinControlId(control);
+		push(owner, id, BTRC_SHIM_EVENT_POPOVER_CLOSED, dismissed ? 1 : 0, 0, 0.0, 0.0, 0, null);
+	}
+	popup->closing = false;
+}
+
+@noThrow
+struct WinRect winAnchorRect(double scale, double x, double y, double width, double height) {
+	struct WinRect anchor = {viewPixels(scale, x), viewPixels(scale, y), viewPixels(scale, x + width), viewPixels(scale, y + height)};
+	return anchor;
+}
+
+@noThrow
+struct WinBox winPopover(const struct WinPopover* popup, struct WinRect target, struct WinRect work, int edge, double scale) {
+	int across = viewPixels(scale, popup->width);
+	int down = viewPixels(scale, popup->height);
+	int gap = viewPixels(scale, 4.0);
+	long long centerX = ((long long)target.left + target.right) / 2LL - across / 2;
+	long long centerY = ((long long)target.top + target.bottom) / 2LL - down / 2;
+	long long left = centerX;
+	long long top = (long long)target.bottom + gap;
+	/* The preferred edge, or the opposite one where the screen ends. */
+	switch (edge) {
+	case WIN_TOP:
+		top = (long long)target.top - gap - down;
+		if (top < work.top) { top = (long long)target.bottom + gap; }
+		break;
+	case WIN_LEADING:
+		left = (long long)target.left - gap - across;
+		top = centerY;
+		if (left < work.left) { left = (long long)target.right + gap; }
+		break;
+	case WIN_TRAILING:
+		left = (long long)target.right + gap;
+		top = centerY;
+		if (left + across > work.right) { left = (long long)target.left - gap - across; }
+		break;
+	default:
+		if (top + down > work.bottom) { top = (long long)target.top - gap - down; }
+		break;
+	}
+	if (left + across > work.right) { left = (long long)work.right - across; }
+	if (left < work.left) { left = work.left; }
+	if (top + down > work.bottom) { top = (long long)work.bottom - down; }
+	if (top < work.top) { top = work.top; }
+	struct WinBox box = {(int)left, (int)top, across, down};
+	return box;
+}
+
+struct WinDialog {
+	void* buttons[3];
+	int preferred;
+	int count;
+	bool shown;
+};
+
+@noThrow
+struct WinRect winDialogInit(struct WinDialog* dialog, double scale) {
+	dialog->preferred = -1;
+	return winAnchorRect(scale, 0.0, 0.0, 448.0, 200.0);
+}
+
+@noThrow
+int winDialogRow(double scale) {
+	return viewPixels(scale, 32.0) + 2 * viewPixels(scale, 24.0);
+}
+
+// Commit only buttons that the platform successfully created. Preserve
+// the content height when the first button appears or the last disappears.
+@noThrow
+int winDialogButtons(struct WinDialog* dialog, int preferred, double scale) {
+	bool hadButtons = dialog->count > 0;
+	dialog->count = 0;
+	dialog->preferred = -1;
+	for (int button = 0; button < WIN_DIALOG_COUNT; button++) {
+		if (dialog->buttons[button] == null) { continue; }
+		dialog->count++;
+		if (button == preferred) { dialog->preferred = button; }
+	}
+	bool hasButtons = dialog->count > 0;
+	if (hasButtons == hadButtons) { return 0; }
+	return hasButtons ? winDialogRow(scale) : -winDialogRow(scale);
+}
+
+enum { DIALOG_FIRST_COMMAND = 200 };
+
+struct Dialog {
+	struct View head;
+	struct BtrcShimWindow* window;
+	void* frame;
+	struct BtrcShimControl* content;
+	struct WinDialog model;
+};
+
+@noThrow
+void dialogFinish(struct Dialog* dialog, int button, bool report) {
+	if (!dialog->model.shown) { return; }
+	dialog->model.shown = false;
+	// Enable the owner before hiding the frame so activation returns to it.
+	if (dialog->window != null) { EnableWindow(dialog->window->handle, 1); }
+	winHideFrame(dialog->frame);
+	if (dialog->window != null) { SetForegroundWindow(dialog->window->handle); }
+	if (report) {
+		unsigned int id = btrcWinControlId(dialog->head.control);
+		push(dialog->window, id, BTRC_SHIM_EVENT_DIALOG_CLOSED, button, 0, 0.0, 0.0, 0, null);
+	}
+}
+
+@noThrow
+bool winDialogAction(struct Dialog* dialog, void* target, bool controlTakesReturn) {
+	for (int button = 0; button < WIN_DIALOG_COUNT; button++) {
+		if (dialog->model.buttons[button] != null && dialog->model.buttons[button] == target) {
+			dialogFinish(dialog, button, true);
+			return true;
+		}
+	}
+	if (controlTakesReturn || dialog->model.preferred < 0) { return false; }
+	dialogFinish(dialog, dialog->model.preferred, true);
+	return true;
+}
+
+@noThrow
+bool winDialogCommand(struct Dialog* dialog, int command, bool cancel, bool clicked) {
+	int button = command - DIALOG_FIRST_COMMAND;
+	if (cancel) { button = WIN_CLOSE; }
+	else if (!clicked || button < 0 || button >= WIN_DIALOG_COUNT || dialog->model.buttons[button] == null) { return false; }
+	dialogFinish(dialog, button, true);
+	return true;
+}
+
+struct WinDialogLayout {
+	int contentHeight;
+	struct WinBox buttons[3];
+};
+
+@noThrow
+struct WinDialogLayout winDialogLayout(const struct WinDialog* dialog, int width, int height, double scale) {
+	int margin = viewPixels(scale, 24.0);
+	int gap = viewPixels(scale, 8.0);
+	int buttonHeight = viewPixels(scale, 32.0);
+	int count = dialog->count;
+	struct WinDialogLayout layout = {};
+	layout.contentHeight = height;
+	if (count == 0) { return layout; }
+	int row = winDialogRow(scale);
+	layout.contentHeight = height > row ? height - row : 0;
+	int room = width - 2 * margin - (count - 1) * gap;
+	int each = room > 0 ? (int)((double)room / (double)count) : 0;
+	int order[3] = {WIN_PRIMARY, WIN_SECONDARY, WIN_CLOSE};
+	int x = margin;
+	for (int i = 0; i < WIN_DIALOG_COUNT; i++) {
+		int button = order[i];
+		if (dialog->buttons[button] == null) { continue; }
+		struct WinBox box = {x, height - margin - buttonHeight, each, buttonHeight};
+		layout.buttons[button] = box;
+		x += each + gap;
+	}
+	return layout;
+}
+
+@noThrow
+struct WinBox winDialogPosition(struct WinRect owner, struct WinRect frame) {
+	int width = frame.right - frame.left;
+	int height = frame.bottom - frame.top;
+	struct WinBox box = {owner.left + (owner.right - owner.left - width) / 2, owner.top + (owner.bottom - owner.top - height) / 2, width, height};
+	return box;
+}
+
+/* Document tabs and fixed pages */
+
+struct Tab {
+	int tab;
+	struct BtrcShimControl* host;
+	void* label;
+	int image;
+	bool closable;
+	int titleLength;
+};
+
+struct WinTabs {
+	int style;
+	struct Tab* tabs;
+	int count;
+	int capacity;
+	int selected;
+	bool addShown;
+	int dragIndex;
+	int closeSize;
+};
+
+enum { WIN_TAB_DOCUMENTS = 0 };
+
+@noThrow
+void winTabsInit(struct WinTabs* tabs, int style) {
+	tabs->style = style;
+	tabs->selected = -1;
+	tabs->dragIndex = -1;
+}
+
+@noThrow
+struct BtrcShimControl* winActivePage(const struct WinTabs* tabs) {
+	if (tabs->selected < 0 || tabs->selected >= tabs->count) { return null; }
+	return tabs->tabs[tabs->selected].host;
+}
+
+// Changing the selection affects two hosts. The other pages keep their
+// hidden frame and need no native show, hide or coordinate queries.
+struct WinTabSwitch {
+	struct BtrcShimControl* previous;
+	struct BtrcShimControl* current;
+	int tab;
+};
+
+@noThrow
+struct WinTabSwitch winSelectPage(struct WinTabs* tabs, int index) {
+	struct WinTabSwitch change = {};
+	if (index < 0 || index >= tabs->count || index == tabs->selected) { return change; }
+	change.previous = winActivePage(tabs);
+	tabs->selected = index;
+	change.current = tabs->tabs[index].host;
+	change.tab = tabs->tabs[index].tab;
+	return change;
+}
+
+struct Tabs {
+	struct View head;
+	void* strip;
+	void* add;
+	void* closeFont;
+	struct WinTabs model;
+	struct Glyphs glyphs;
+};
+
+@noThrow void* GetCapture();
+@noThrow void tabsSetText(struct Tabs* tabs, int index);
+@noThrow void winMarkTab(void* strip, int index);
+@noThrow int winTabHit(void* strip, int x, int y);
+@noThrow bool winCloseHit(struct Tabs* tabs, int index, int x, int y);
+@noThrow void btrcWinReshapeAbove(void* handle);
+@noThrow void* btrcWinControlHandle(struct BtrcShimControl* control);
+
+@noThrow
+bool winSwitchTab(struct Tabs* tabs, int index, bool userAction) {
+	struct WinTabSwitch change = winSelectPage(&tabs->model, index);
+	if (change.current == null) { return false; }
+	if (!userAction) { winMarkTab(tabs->strip, index); }
+	tabsShowPage(tabs, change.previous, change.current);
+	if (userAction) { winViewEvent(&tabs->head, BTRC_SHIM_EVENT_TAB_SELECTED, change.tab, 0, 0); }
+	return true;
+}
+
+@noThrow
+bool winTabPress(struct Tabs* tabs, int x, int y, bool middle) {
+	int index = winTabHit(tabs->strip, x, y);
+	if (index < 0 || index >= tabs->model.count) { return false; }
+	struct Tab* tab = &tabs->model.tabs[index];
+	if (tab->closable && (middle || winCloseHit(tabs, index, x, y))) {
+		winViewEvent(&tabs->head, BTRC_SHIM_EVENT_TAB_CLOSE_REQUESTED, tab->tab, 0, 0);
+		return true;
+	}
+	if (!middle && tabs->model.style == WIN_TAB_DOCUMENTS) {
+		tabs->model.dragIndex = index;
+		SetCapture(tabs->strip);
+	}
+	// Let the native strip perform selection on a press, even during drag.
+	return false;
+}
+
+@noThrow
+void winTabRelease(struct WinTabs* tabs, bool mouseUp) {
+	if (tabs->dragIndex < 0) { return; }
+	tabs->dragIndex = -1;
+	if (mouseUp) { ReleaseCapture(); }
+}
+
+struct WinTabLayout {
+	int strip;
+	int addX;
+	int addWidth;
+	int row;
+	int body;
+	bool refreshFont;
+};
+
+@noThrow
+int winTabHeight(double scale) {
+	return viewPixels(scale, 34.0) - viewPixels(scale, 4.0);
+}
+
+@noThrow
+struct WinTabLayout winTabLayout(struct WinTabs* tabs, int width, int height, double scale) {
+	int row = viewPixels(scale, 34.0);
+	int add = tabs->addShown ? row : 0;
+	int size = viewPixels(scale, 10.0);
+	struct WinTabLayout layout = {width > add ? width - add : 0, width - add, add, row, height > row ? height - row : 0, size != tabs->closeSize};
+	tabs->closeSize = size;
+	return layout;
+}
+
+@noThrow
+struct WinRect winCloseRect(struct WinRect item, double scale) {
+	int side = viewPixels(scale, 16.0);
+	int inset = viewPixels(scale, 6.0);
+	struct WinRect box = {item.right - inset - side, (item.top + item.bottom - side) / 2, item.right - inset, (item.top + item.bottom + side) / 2};
+	return box;
+}
+
+struct WinTabDrawing {
+	struct WinRect text;
+	int iconX;
+	int iconY;
+};
+
+@noThrow
+struct WinTabDrawing winTabDrawing(const struct Tab* tab, struct WinRect rect, int side, double scale) {
+	struct WinTabDrawing drawing = {};
+	drawing.text = rect;
+	drawing.text.left += viewPixels(scale, 10.0);
+	if (tab->image >= 0) {
+		drawing.iconX = drawing.text.left;
+		drawing.iconY = (rect.top + rect.bottom - side) / 2;
+		drawing.text.left += side + viewPixels(scale, 6.0);
+	}
+	if (tab->closable) {
+		struct WinRect close = winCloseRect(rect, scale);
+		drawing.text.right = close.left;
+	}
+	if (drawing.text.right < drawing.text.left) { drawing.text.right = drawing.text.left; }
+	return drawing;
+}
+
+// One owned UTF-16 buffer serves both TCM_SETITEM and the owner draw.
+// Pad only on assignment. Reordering can reuse the native title verbatim.
+@noThrow
+void winTabTitle(struct Tab* tab, void* label, size_t length) {
+	free(tab->label);
+	tab->label = label;
+	tab->titleLength = length <= (size_t)2147483647 ? (int)length : -1;
+	if (!tab->closable || length > (size_t)2147483640) { return; }
+	unsigned short* text = (unsigned short*)realloc(label, (length + (size_t)7) * sizeof(unsigned short));
+	if (text == null) { return; }
+	for (int i = 0; i < 6; i++) { text[length + (size_t)i] = (unsigned short)32; }
+	text[length + (size_t)6] = (unsigned short)0;
+	tab->label = text;
+}
+
+@noThrow
+void winFreeTabs(struct WinTabs* tabs) {
+	for (int index = 0; index < tabs->count; index++) { free(tabs->tabs[index].label); }
+	free(tabs->tabs);
+}
+
+@noThrow
+int tabIndex(const struct WinTabs* tabs, int tab) {
+	Span<struct Tab> entries = Span(tabs->tabs, (size_t)tabs->count);
+	struct Tab empty = {};
+	for (size_t i = 0; i < entries.length; i++) {
+		struct Tab entry = entries.getOr(i, empty);
+		if (entry.tab == tab) { return (int)i; }
+	}
+	return -1;
+}
+
+@noThrow
+int winPrepareTab(struct WinTabs* tabs, int tab, int index) {
+	if (tabIndex(tabs, tab) >= 0) { return -1; }
+	struct Tab* grown = (struct Tab*)viewReserve(tabs->tabs, tabs->count, &tabs->capacity, sizeof(struct Tab));
+	if (grown == null) { return -1; }
+	tabs->tabs = grown;
+	return index < 0 || index > tabs->count ? tabs->count : index;
+}
+
+@noThrow
+void winInsertTab(struct WinTabs* tabs, int index, int tab, struct BtrcShimControl* host, void* label, size_t length, int image, bool closable) {
+	memmove(tabs->tabs + index + 1, tabs->tabs + index, (size_t)(tabs->count - index) * sizeof(struct Tab));
+	struct Tab added = {tab, host, null, image, closable, 0};
+	winTabTitle(&added, label, length);
+	tabs->tabs[index] = added;
+	tabs->count++;
+	if (tabs->selected < 0) { tabs->selected = 0; }
+	else if (index <= tabs->selected) { tabs->selected++; }
+	if (index <= tabs->dragIndex) { tabs->dragIndex++; }
+}
+
+@noThrow
+bool winRemoveTab(struct WinTabs* tabs, int index) {
+	free(tabs->tabs[index].label);
+	memmove(tabs->tabs + index, tabs->tabs + index + 1, (size_t)(tabs->count - index - 1) * sizeof(struct Tab));
+	tabs->count--;
+	bool wasSelected = index == tabs->selected;
+	if (index < tabs->selected) { tabs->selected--; }
+	else if (wasSelected) { tabs->selected = index < tabs->count ? index : tabs->count - 1; }
+	if (index == tabs->dragIndex) { tabs->dragIndex = -1; }
+	else if (index < tabs->dragIndex) { tabs->dragIndex--; }
+	return wasSelected && tabs->selected >= 0;
+}
+
+@noThrow
+struct WinRange winMoveTab(struct WinTabs* tabs, int target) {
+	struct WinRange changed = {};
+	int from = tabs->dragIndex;
+	if (from < 0 || from >= tabs->count || target < 0 || target >= tabs->count || target == from) { return changed; }
+	struct Tab moved = tabs->tabs[from];
+	if (target > from) {
+		memmove(tabs->tabs + from, tabs->tabs + from + 1, (size_t)(target - from) * sizeof(struct Tab));
+	} else {
+		memmove(tabs->tabs + target + 1, tabs->tabs + target, (size_t)(from - target) * sizeof(struct Tab));
+	}
+	tabs->tabs[target] = moved;
+	int low = from < target ? from : target;
+	int high = from < target ? target : from;
+	if (tabs->selected == from) { tabs->selected = target; }
+	else if (tabs->selected >= low && tabs->selected <= high) { tabs->selected += from < target ? -1 : 1; }
+	tabs->dragIndex = target;
+	changed.first = low;
+	changed.count = high - low + 1;
+	return changed;
+}
+
+@noThrow
+bool winTabDrag(struct Tabs* tabs, int x, int y) {
+	if (tabs->model.dragIndex < 0) { return false; }
+	int target = winTabHit(tabs->strip, x, y);
+	struct WinRange changed = winMoveTab(&tabs->model, target);
+	if (changed.count == 0) { return false; }
+	for (int i = 0; i < changed.count; i++) { tabsSetText(tabs, changed.first + i); }
+	winMarkTab(tabs->strip, tabs->model.selected);
+	winViewEvent(&tabs->head, BTRC_SHIM_EVENT_TAB_MOVED, tabs->model.tabs[target].tab, target, 0);
+	return true;
+}
+
+@noThrow
+void winTabRemoved(struct Tabs* tabs, int index) {
+	bool endsDrag = tabs->model.dragIndex == index;
+	bool notify = winRemoveTab(&tabs->model, index);
+	if (endsDrag && GetCapture() == tabs->strip) { ReleaseCapture(); }
+	if (tabs->model.selected >= 0) { winMarkTab(tabs->strip, tabs->model.selected); }
+	if (notify) {
+		tabsShowPage(tabs, null, winActivePage(&tabs->model));
+		int selected = tabs->model.tabs[tabs->model.selected].tab;
+		winViewEvent(&tabs->head, BTRC_SHIM_EVENT_TAB_SELECTED, selected, 0, 0);
+	} else {
+		btrcWinReshapeAbove(btrcWinControlHandle(tabs->head.control));
+	}
+}
+
+// DWMSBT_NONE, MAINWINDOW, TABBEDWINDOW, TRANSIENTWINDOW.
+@noThrow
+int winBackdropType(int kind) {
+	int materials[4] = {1, 2, 4, 3};
+	return kind >= 0 && kind < 4 ? materials[kind] : 0;
+}
+
+struct Host {
+	struct View head;
+	struct BtrcWinPlacement placement;
+	unsigned int view;
+	int part;
+	struct WinFrame last;
+	unsigned int holes;
+	void* frame;
+	struct WinPopover popup;
+	struct BtrcShimWindow* owner;
+};
+
+@noThrow void btrcWinPlacementBegin(struct BtrcWinPlacement* placement);
+@noThrow void btrcWinPlacementEnd(struct BtrcWinPlacement* placement);
+@noThrow void btrcWinPlacementPlace(struct BtrcWinPlacement* placement, struct BtrcShimControl* placed, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight);
+@noThrow void btrcWinPlacementHole(struct BtrcWinPlacement* placement, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight);
+@noThrow void btrcWinPlacementAdopt(struct BtrcWinPlacement* placement, struct BtrcShimWindow* window);
+@noThrow void btrcWinControlAdopt(struct BtrcShimControl* control, struct BtrcShimWindow* window);
+@noThrow void btrcShimControlDestroy(struct BtrcShimControl* control);
+@noThrow void* SetParent(void* handle, void* parent);
+@noThrow void* GetParent(void* handle);
+@noThrow void* btrcWinWide(const char* text);
+@noThrow size_t wcslen(const void* text);
+@noThrow int IsWindowEnabled(void* handle);
+@noThrow int SetWindowTextW(void* handle, const void* text);
+@noThrow struct View* viewOf(void* handle);
+
+@noThrow
+void* copyWide(const char* text) { return btrcWinWide(text == null ? "" : text); }
+
+@noThrow
+void* controlHandle(struct BtrcShimControl* control) { return control == null ? null : btrcWinControlHandle(control); }
+
+@noThrow
+int pixels(void* handle, double points) { return viewPixels(btrcWinScale(handle), points); }
+
+@noThrow
+void* viewOfControl(struct BtrcShimControl* control, int kind) {
+	if (control == null) { return null; }
+	struct View* view = viewOf(btrcWinControlHandle(control));
+	return view != null && view->kind == kind ? (void*)view : null;
+}
+
+@noThrow
+struct Host* hostOf(struct BtrcShimControl* control) { return (struct Host*)viewOfControl(control, VIEW_HOST); }
+
+@noThrow
+struct Table* tableOf(struct BtrcShimControl* control) { return (struct Table*)viewOfControl(control, VIEW_TABLE); }
+
+@noThrow
+struct Tabs* tabsOf(struct BtrcShimControl* control) { return (struct Tabs*)viewOfControl(control, VIEW_TABS); }
+
+@noThrow
+struct Dialog* dialogOf(struct BtrcShimControl* control) { return (struct Dialog*)viewOfControl(control, VIEW_DIALOG); }
+
+@noThrow
+struct Toolbar* toolbarOf(struct BtrcShimControl* control) { return (struct Toolbar*)viewOfControl(control, VIEW_TOOLBAR); }
+
+@noThrow
+struct Split* splitOf(struct BtrcShimControl* control) { return (struct Split*)viewOfControl(control, VIEW_SPLIT); }
+
+@noThrow
+void btrcShimHostBeginPlacement(struct BtrcShimControl* control) {
+	struct Host* host = hostOf(control);
+	if (host != null) { btrcWinPlacementBegin(&host->placement); }
+}
+
+@noThrow
+void btrcShimHostPlace(struct BtrcShimControl* control, struct BtrcShimControl* placed, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
+	struct Host* host = hostOf(control);
+	if (host == null || placed == null || placed == control) { return; }
+	btrcWinPlacementPlace(&host->placement, placed, x, y, width, height, clipX, clipY, clipWidth, clipHeight);
+}
+
+@noThrow
+void btrcShimHostPlaceHole(struct BtrcShimControl* control, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
+	struct Host* host = hostOf(control);
+	if (host != null) { btrcWinPlacementHole(&host->placement, x, y, width, height, clipX, clipY, clipWidth, clipHeight); }
+}
+
+@noThrow
+void btrcShimHostEndPlacement(struct BtrcShimControl* control) {
+	struct Host* host = hostOf(control);
+	if (host == null) { return; }
+	btrcWinPlacementEnd(&host->placement);
+	unsigned int shape = winHoleShape(Span(host->placement.holes, (size_t)host->placement.holeCount));
+	if (shape != host->holes) {
+		host->holes = shape;
+		btrcWinReshapeAbove(host->placement.parent);
+	}
+}
+
+@noThrow bool winClientSize(void* handle, int* width, int* height);
+
+@noThrow
+double winHostSize(struct BtrcShimControl* control, bool vertical) {
+	struct Host* host = hostOf(control);
+	if (host == null) { return 0.0; }
+	int width = 0;
+	int height = 0;
+	if (!winClientSize(host->placement.parent, &width, &height)) { return 0.0; }
+	return (double)(vertical ? height : width) / btrcWinScale(host->placement.parent);
+}
+
+@noThrow
+double btrcShimHostWidth(struct BtrcShimControl* control) { return winHostSize(control, false); }
+
+@noThrow
+double btrcShimHostHeight(struct BtrcShimControl* control) { return winHostSize(control, true); }
+
+@noThrow
+void hostAdopt(struct BtrcShimControl* control, struct BtrcShimWindow* window) {
+	struct Host* host = hostOf(control);
+	if (host == null) { return; }
+	btrcWinPlacementAdopt(&host->placement, window);
+	if (window == null) { host->last.reported = false; return; }
+	hostReportFrame(host);
+}
+
+@noThrow int glyphIndex(struct Glyphs* glyphs, const char* symbol);
+@noThrow bool winInsertColumn(void* list, int index, void* title, int width);
+@noThrow void winSetRowCount(void* list, int count);
+@noThrow void winRedrawRows(void* list, int first, int last);
+@noThrow int winCountSelected(void* list);
+@noThrow void winEnsureRow(void* list, int row);
+@noThrow void winHeaderSort(void* list, int clearIndex, int markIndex, bool ascending);
+@noThrow bool winAddPage(void* strip, int index);
+@noThrow bool winDeletePage(void* strip, int index);
+@noThrow void* winDialogButton(void* frame, int command, void* text, bool preferred);
+@noThrow void winDialogResize(void* handle, int change);
+@noThrow void winDialogCenter(struct Dialog* dialog);
+@noThrow void winShowDialog(void* handle);
+
+@noThrow int InvalidateRect(void* handle, const void* area, int erase);
+
+@noThrow
+void btrcShimTableAddColumn(struct BtrcShimControl* control, int column, const char* title, double width, unsigned int flags) {
+	struct Table* table = tableOf(control);
+	if (table == null || !winPrepareColumn(&table->model, column, flags)) { return; }
+	void* text = copyWide(title);
+	if (text == null) { return; }
+	int size = pixels(table->list, width > 0.0 ? width : 120.0);
+	bool inserted = winInsertColumn(table->list, table->model.columnCount, text, size);
+	free(text);
+	if (!inserted) { return; }
+	table->model.columnCount++;
+	if ((flags & WIN_CHECK_BOX) != 0U) {
+		glyphAdd(&table->glyphs, GLYPH_CHECKBOX);
+		glyphAdd(&table->glyphs, GLYPH_CHECKED);
+	}
+}
+
+@noThrow
+void btrcShimTableSetRowCount(struct BtrcShimControl* control, int rows) {
+	struct Table* table = tableOf(control);
+	if (table == null || rows < 0) { return; }
+	winRowCount(&table->model, rows);
+	table->model.silent++;
+	winSetRowCount(table->list, rows);
+	table->model.silent--;
+	tableAskShown(table);
+	InvalidateRect(table->list, null, 0);
+}
+
+@noThrow
+void btrcShimTableSetCell(struct BtrcShimControl* control, int row, int column, const char* text, const char* symbol, bool checked) {
+	struct Table* table = tableOf(control);
+	int index = table == null ? -1 : columnIndex(&table->model, column);
+	struct Row* line = index < 0 ? null : winClaimRow(&table->model, row);
+	if (line == null) { return; }
+	int image = glyphIndex(&table->glyphs, symbol);
+	winStoreCell(line, index, copyWide(text), image, checked);
+	winRedrawRows(table->list, row, row);
+}
+
+@noThrow
+void btrcShimTableReloadRows(struct BtrcShimControl* control, int first, int count) {
+	struct Table* table = tableOf(control);
+	if (table == null) { return; }
+	struct WinRange range = winRange(first, count, table->model.rowCount);
+	if (range.count == 0) { return; }
+	tableRequest(table, winInvalidateRows(&table->model, range));
+	winRedrawRows(table->list, range.first, range.first + range.count - 1);
+}
+
+@noThrow
+void btrcShimTableSetOutline(struct BtrcShimControl* control, int row, int depth, bool expandable, bool expanded) {
+	struct Table* table = tableOf(control);
+	if (table == null || !winOutline(&table->model, row, depth, expandable, expanded)) { return; }
+	if (expandable) {
+		glyphAdd(&table->glyphs, GLYPH_COLLAPSED);
+		glyphAdd(&table->glyphs, GLYPH_EXPANDED);
+	}
+	winRedrawRows(table->list, row, row);
+}
+
+@noThrow
+void btrcShimTableSetSelection(struct BtrcShimControl* control, int first, int count, bool extend) {
+	struct Table* table = tableOf(control);
+	if (table != null) { winSelectRange(table, first, count, extend); }
+}
+
+@noThrow
+int btrcShimTableSelectedCount(struct BtrcShimControl* control) {
+	struct Table* table = tableOf(control);
+	return table == null ? 0 : winCountSelected(table->list);
+}
+
+@noThrow
+int btrcShimTableSelected(struct BtrcShimControl* control, int index) {
+	struct Table* table = tableOf(control);
+	return table == null ? -1 : winSelected(&table->model, table->list, index);
+}
+
+@noThrow
+void btrcShimTableScrollToRow(struct BtrcShimControl* control, int row) {
+	struct Table* table = tableOf(control);
+	if (table != null && row >= 0 && row < table->model.rowCount) {
+		winEnsureRow(table->list, row);
+		tableAskShown(table);
+	}
+}
+
+@noThrow
+void btrcShimTableSetSort(struct BtrcShimControl* control, int column, bool ascending) {
+	struct Table* table = tableOf(control);
+	if (table == null) { return; }
+	struct WinSortChange change = winSortColumn(&table->model, column, ascending);
+	if (change.clearIndex < 0 && change.markIndex < 0) { return; }
+	winHeaderSort(table->list, change.clearIndex, change.markIndex, ascending);
+}
+
+@noThrow
+struct BtrcShimControl* btrcShimTabsInsert(struct BtrcShimControl* control, int index, int tab, const char* label, const char* symbol, bool closable) {
+	struct Tabs* tabs = tabsOf(control);
+	if (tabs == null) { return null; }
+	index = winPrepareTab(&tabs->model, tab, index);
+	if (index < 0) { return null; }
+	unsigned int id = btrcWinControlId(control);
+	struct BtrcShimControl* host = hostNew(id, id, tab);
+	void* text = copyWide(label);
+	if (host == null || text == null) {
+		btrcShimControlDestroy(host);
+		free(text);
+		return null;
+	}
+	void* container = btrcWinControlHandle(control);
+	SetParent(btrcWinControlHandle(host), container);
+	btrcWinControlAdopt(host, btrcWinControlWindow(control));
+	if (!winAddPage(tabs->strip, index)) {
+		btrcShimControlDestroy(host);
+		free(text);
+		return null;
+	}
+	winInsertTab(&tabs->model, index, tab, host, text, wcslen(text), glyphIndex(&tabs->glyphs, symbol), closable);
+	tabsSetText(tabs, index);
+	winMarkTab(tabs->strip, tabs->model.selected);
+	tabsLayout(tabs, host);
+	return host;
+}
+
+@noThrow
+void btrcShimTabsRemove(struct BtrcShimControl* control, int tab) {
+	struct Tabs* tabs = tabsOf(control);
+	int index = tabs == null ? -1 : tabIndex(&tabs->model, tab);
+	if (index < 0) { return; }
+	if (!winDeletePage(tabs->strip, index)) { return; }
+	btrcShimControlDestroy(tabs->model.tabs[index].host);
+	winTabRemoved(tabs, index);
+}
+
+@noThrow
+void btrcShimTabsSelect(struct BtrcShimControl* control, int tab) {
+	struct Tabs* tabs = tabsOf(control);
+	int index = tabs == null ? -1 : tabIndex(&tabs->model, tab);
+	if (index < 0) { return; }
+	winSwitchTab(tabs, index, false);
+}
+
+@noThrow
+void btrcShimTabsSetLabel(struct BtrcShimControl* control, int tab, const char* label) {
+	struct Tabs* tabs = tabsOf(control);
+	int index = tabs == null ? -1 : tabIndex(&tabs->model, tab);
+	void* text = index < 0 ? null : copyWide(label);
+	if (text == null) { return; }
+	winTabTitle(&tabs->model.tabs[index], text, wcslen(text));
+	tabsSetText(tabs, index);
+}
+
+@noThrow
+void btrcShimTabsSetAddButton(struct BtrcShimControl* control, bool shown) {
+	struct Tabs* tabs = tabsOf(control);
+	if (tabs == null || tabs->model.addShown == shown) { return; }
+	tabs->model.addShown = shown;
+	tabsLayout(tabs, null);
+}
+
+@noThrow
+void btrcShimDialogSetButtons(struct BtrcShimControl* control, const char* primary, const char* secondary, const char* close, int defaultButton) {
+	struct Dialog* dialog = dialogOf(control);
+	if (dialog == null) { return; }
+	const char* labels[3] = {close, primary, secondary};
+	for (int button = 0; button < WIN_DIALOG_COUNT; button++) {
+		if (dialog->model.buttons[button] != null) { DestroyWindow(dialog->model.buttons[button]); }
+		dialog->model.buttons[button] = null;
+		if (labels[button] == null) { continue; }
+		void* text = copyWide(labels[button]);
+		dialog->model.buttons[button] = winDialogButton(dialog->frame, DIALOG_FIRST_COMMAND + button, text, button == defaultButton);
+		free(text);
+	}
+	int change = winDialogButtons(&dialog->model, defaultButton, btrcWinScale(dialog->frame));
+	if (change != 0) { winDialogResize(dialog->frame, change); }
+	dialogLayout(dialog);
+}
+
+@noThrow
+struct BtrcShimControl* btrcShimDialogContent(struct BtrcShimControl* control) {
+	struct Dialog* dialog = dialogOf(control);
+	return dialog == null ? null : dialog->content;
+}
+
+@noThrow
+bool btrcShimDialogShow(struct BtrcShimControl* control) {
+	struct Dialog* dialog = dialogOf(control);
+	if (dialog == null || dialog->window == null) { return false; }
+	if (dialog->model.shown) { return true; }
+	winDialogCenter(dialog);
+	dialog->model.shown = true;
+	EnableWindow(dialog->window->handle, 0);
+	winShowDialog(dialog->frame);
+	SetForegroundWindow(dialog->frame);
+	if (dialog->model.preferred >= 0) { SetFocus(dialog->model.buttons[dialog->model.preferred]); }
+	return true;
+}
+
+@noThrow
+void btrcShimDialogClose(struct BtrcShimControl* control) {
+	struct Dialog* dialog = dialogOf(control);
+	if (dialog != null) { dialogFinish(dialog, WIN_CLOSE, false); }
+}
+
+@noThrow bool winAddTool(void* bar, const struct ToolItem* item, int command, bool checked, int width, int image);
+@noThrow void* winAddSearch(void* container, int command);
+@noThrow void winSearchHint(void* search, void* text);
+@noThrow void winToolState(void* bar, int command, bool toggle, bool enabled);
+@noThrow void winToolLabel(void* bar, int index, void* text);
+@noThrow int winBarHeight(void* bar);
+@noThrow void winBarPlace(struct Toolbar* toolbar, void* container, const struct WinBarLayout* layout, int width, int height);
+@noThrow void winSearchPlace(struct Toolbar* toolbar, int index, void* container, const struct WinBarLayout* layout);
+
+@noThrow
+void toolbarLayout(struct Toolbar* toolbar) {
+	void* container = controlHandle(toolbar->head.control);
+	if (toolbar->window == null || container == null) { return; }
+	int width = winClientWidth(toolbar->window->handle);
+	int height = winBarHeight(toolbar->bar);
+	double scale = btrcWinScale(container);
+	struct WinBarLayout layout = winArrangeBar(&toolbar->tools, toolbar->bar, width, height, scale);
+	winBarPlace(toolbar, container, &layout, width, height);
+	Span<struct ToolItem> items = Span(toolbar->tools.items, (size_t)toolbar->tools.count);
+	struct ToolItem empty = {};
+	for (size_t i = 0; i < items.length; i++) {
+		struct ToolItem item = items.getOr(i, empty);
+		if (item.search != null) { winSearchPlace(toolbar, (int)i, container, &layout); }
+	}
+	if (layout.resized && toolbar->window->split != null) {
+		struct Split* split = splitOf(toolbar->window->split);
+		if (split != null) { splitLayout(split); }
+	}
+}
+
+@noThrow
+void winSearchLabel(void* search, const char* label) {
+	void* text = copyWide(label);
+	if (text == null) { return; }
+	winSearchHint(search, text);
+	free(text);
+}
+
+// Commit the slot only after Windows accepts the item. An empty disabled
+// button reserves the search field's width underneath the native editor.
+@noThrow
+struct ToolItem* toolbarAdd(struct Toolbar* toolbar, int item, int kind, const char* label, const char* symbol, bool checked, bool flexible) {
+	struct ToolItem* added = winPrepareTool(&toolbar->tools, item, kind);
+	if (added == null) { return null; }
+	void* container = controlHandle(toolbar->head.control);
+	int width = 0;
+	if (kind == ITEM_SEARCH) { width = pixels(container, 220.0); }
+	if (kind == ITEM_SPACE) { width = pixels(container, 12.0); }
+	if (kind != ITEM_SEARCH && label != null) { added->label = copyWide(label); }
+	int image = glyphIndex(&toolbar->glyphs, symbol);
+	int index = toolbar->tools.count;
+	int command = TOOLBAR_FIRST_COMMAND + index;
+	if (!winAddTool(toolbar->bar, added, command, checked, width, image)) {
+		free(added->label);
+		return null;
+	}
+	toolbar->tools.count++;
+	added->flexible = flexible;
+	if (width > 0) { winSetToolWidth(toolbar->bar, index, width); }
+	if (kind == ITEM_SEARCH) {
+		added->search = winAddSearch(container, command);
+		if (added->search != null) { winSearchLabel(added->search, label); }
+	}
+	toolbarLayout(toolbar);
+	return added;
+}
+
+@noThrow
+void btrcShimToolbarAddButton(struct BtrcShimControl* control, int item, const char* label, const char* symbol, const char* toolTip) {
+	struct Toolbar* toolbar = toolbarOf(control);
+	if (toolbar == null) { return; }
+	struct ToolItem* added = toolbarAdd(toolbar, item, ITEM_BUTTON, label, symbol, false, false);
+	if (added != null && toolTip != null && toolTip[0] != '\0') { added->tip = copyWide(toolTip); }
+}
+
+@noThrow
+void btrcShimToolbarAddToggle(struct BtrcShimControl* control, int item, const char* label, const char* symbol, bool checked) {
+	struct Toolbar* toolbar = toolbarOf(control);
+	if (toolbar != null) { toolbarAdd(toolbar, item, ITEM_TOGGLE, label, symbol, checked, false); }
+}
+
+@noThrow
+void btrcShimToolbarAddMenu(struct BtrcShimControl* control, int item, const char* label, const char* symbol, struct BtrcShimMenu* menu) {
+	struct Toolbar* toolbar = toolbarOf(control);
+	if (toolbar == null) { return; }
+	struct ToolItem* added = toolbarAdd(toolbar, item, ITEM_MENU, label, symbol, false, false);
+	if (added != null) { added->menu = menu; }
+}
+
+@noThrow
+void btrcShimToolbarAddSearch(struct BtrcShimControl* control, int item, const char* placeholder) {
+	struct Toolbar* toolbar = toolbarOf(control);
+	if (toolbar != null) { toolbarAdd(toolbar, item, ITEM_SEARCH, placeholder, null, false, false); }
+}
+
+@noThrow
+void btrcShimToolbarAddSpace(struct BtrcShimControl* control, bool flexible) {
+	struct Toolbar* toolbar = toolbarOf(control);
+	if (toolbar != null) { toolbarAdd(toolbar, 0, ITEM_SPACE, null, null, false, flexible); }
+}
+
+@noThrow
+void btrcShimToolbarAddSeparator(struct BtrcShimControl* control) {
+	struct Toolbar* toolbar = toolbarOf(control);
+	if (toolbar != null) { toolbarAdd(toolbar, 0, ITEM_SEPARATOR, null, null, false, false); }
+}
+
+@noThrow
+void btrcShimToolbarSetItemEnabled(struct BtrcShimControl* control, int item, bool enabled) {
+	struct Toolbar* toolbar = toolbarOf(control);
+	int index = toolbar == null ? -1 : toolbarIndex(&toolbar->tools, item);
+	if (index < 0) { return; }
+	if (toolbar->tools.items[index].search != null) {
+		EnableWindow(toolbar->tools.items[index].search, enabled ? 1 : 0);
+		return;
+	}
+	winToolState(toolbar->bar, TOOLBAR_FIRST_COMMAND + index, false, enabled);
+}
+
+@noThrow
+void btrcShimToolbarSetItemChecked(struct BtrcShimControl* control, int item, bool checked) {
+	struct Toolbar* toolbar = toolbarOf(control);
+	int index = toolbar == null ? -1 : toolbarIndex(&toolbar->tools, item);
+	if (index >= 0 && toolbar->tools.items[index].kind == ITEM_TOGGLE) { winToolState(toolbar->bar, TOOLBAR_FIRST_COMMAND + index, true, checked); }
+}
+
+@noThrow
+void btrcShimToolbarFocusSearch(struct BtrcShimControl* control, int item) {
+	struct Toolbar* toolbar = toolbarOf(control);
+	int index = toolbar == null ? -1 : toolbarIndex(&toolbar->tools, item);
+	void* search = index < 0 ? null : toolbar->tools.items[index].search;
+	if (search != null && IsWindowEnabled(search) != 0) { SetFocus(search); }
+}
+
+@noThrow
+void btrcShimToolbarSetSearchText(struct BtrcShimControl* control, int item, const char* text) {
+	struct Toolbar* toolbar = toolbarOf(control);
+	int index = toolbar == null ? -1 : toolbarIndex(&toolbar->tools, item);
+	if (index < 0 || toolbar->tools.items[index].search == null) { return; }
+	void* value = copyWide(text);
+	if (value == null) { return; }
+	toolbar->tools.silent++;
+	SetWindowTextW(toolbar->tools.items[index].search, value);
+	toolbar->tools.silent--;
+	free(value);
+}
+
+@noThrow
+void btrcShimToolbarSetItemLabel(struct BtrcShimControl* control, int item, const char* label) {
+	struct Toolbar* toolbar = toolbarOf(control);
+	int index = toolbar == null ? -1 : toolbarIndex(&toolbar->tools, item);
+	if (index < 0) { return; }
+	struct ToolItem* changed = &toolbar->tools.items[index];
+	if (changed->search != null) {
+		winSearchLabel(changed->search, label);
+		return;
+	}
+	void* text = copyWide(label);
+	if (text == null) { return; }
+	winToolLabel(toolbar->bar, index, text);
+	free(changed->label);
+	changed->label = text;
+	toolbarLayout(toolbar);
+}
+
+@noThrow
+double btrcShimToolbarContentInset(struct BtrcShimControl* control) {
+	struct Toolbar* toolbar = toolbarOf(control);
+	if (toolbar == null || toolbar->window == null) { return 0.0; }
+	return (double)toolbar->tools.height / btrcWinScale(toolbar->window->handle);
+}
+
+@noThrow void winPlaceSplit(void* handle, int top, int width, int height);
+@noThrow void winPlacePage(void* handle, int x, int y, int width, int height, bool shown);
+@noThrow bool winTreeCreate(struct Split* split, void* container);
+@noThrow void* winTreeAdd(void* list, void* parent, int item, void* text, int image);
+@noThrow void winTreeExpand(void* list, void* node);
+@noThrow void winTreeSelect(void* list, void* node);
+@noThrow void winStackSplit(void* handle, void* content);
+
+@noThrow
+void splitLayout(struct Split* split) {
+	void* container = controlHandle(split->head.control);
+	if (split->window == null || container == null) { return; }
+	int width = 0;
+	int clientHeight = 0;
+	if (!winClientSize(split->window->handle, &width, &clientHeight)) { return; }
+	int top = 0;
+	if (split->window->toolbar != null) {
+		struct Toolbar* toolbar = toolbarOf(split->window->toolbar);
+		if (toolbar != null) { top = toolbar->tools.height; }
+	}
+	int height = clientHeight > top ? clientHeight - top : 0;
+	winPlaceSplit(container, top, width, height);
+	double scale = btrcWinScale(container);
+	int gap = winDividerWidth(scale);
+	struct WinPaneLayout layout = winPaneLayout(&split->model, width, scale, gap, split->list != null);
+	for (int pane = 0; pane < split->model.panes; pane++) {
+		void* host = controlHandle(split->model.pane[pane].host);
+		bool shown = layout.shown[pane];
+		if (host != null) {
+			winPlacePage(host, layout.x[pane], 0, layout.width[pane], height, shown);
+		}
+	}
+	if (split->list != null) { winPlacePage(split->list, 0, 0, layout.width[0], height, layout.width[0] > 0); }
+	for (int pane = 0; pane < split->model.panes; pane++) {
+		void* host = controlHandle(split->model.pane[pane].host);
+		if (host != null) { btrcWinReshapeAbove(host); }
+		hostReportFrame(hostOf(split->model.pane[pane].host));
+	}
+	InvalidateRect(container, null, 1);
+}
+
+@noThrow
+void splitAdopt(struct BtrcShimControl* control, struct BtrcShimWindow* window) {
+	struct Split* split = splitOf(control);
+	if (split == null) { return; }
+	for (int pane = 0; pane < split->model.panes; pane++) {
+		if (split->model.pane[pane].host != null) { btrcWinControlAdopt(split->model.pane[pane].host, window); }
+	}
+}
+
+@noThrow
+void tabsAdopt(struct BtrcShimControl* control, struct BtrcShimWindow* window) {
+	struct Tabs* tabs = tabsOf(control);
+	if (tabs == null) { return; }
+	for (int index = 0; index < tabs->model.count; index++) { btrcWinControlAdopt(tabs->model.tabs[index].host, window); }
+}
+
+@noThrow
+void dialogAdopt(struct BtrcShimControl* control, struct BtrcShimWindow* window) {
+	struct Dialog* dialog = dialogOf(control);
+	/* A dialog stays with the window it was made for. */
+	if (dialog != null && dialog->content != null) { btrcWinControlAdopt(dialog->content, window != null ? window : dialog->window); }
+}
+
+@noThrow
+struct BtrcShimControl* btrcShimSplitPane(struct BtrcShimControl* control, int pane) {
+	struct Split* split = splitOf(control);
+	struct Pane* part = split == null ? null : winPane(&split->model, pane);
+	return part == null ? null : part->host;
+}
+
+@noThrow
+void btrcShimSplitSetWidths(struct BtrcShimControl* control, int pane, double minimum, double preferred, double maximum) {
+	struct Split* split = splitOf(control);
+	if (split != null && winPaneWidths(&split->model, pane, minimum, preferred, maximum)) { splitLayout(split); }
+}
+
+@noThrow
+void btrcShimSplitSetCollapsed(struct BtrcShimControl* control, int pane, bool collapsed) {
+	struct Split* split = splitOf(control);
+	if (split != null && winPaneCollapse(&split->model, pane, collapsed)) { splitLayout(split); }
+}
+
+@noThrow
+bool btrcShimSplitCollapsed(struct BtrcShimControl* control, int pane) {
+	struct Split* split = splitOf(control);
+	struct Pane* part = split == null ? null : winPane(&split->model, pane);
+	return part != null && part->collapsed;
+}
+
+@noThrow
+double btrcShimSplitWidth(struct BtrcShimControl* control, int pane) {
+	struct Split* split = splitOf(control);
+	struct Pane* part = split == null ? null : winPane(&split->model, pane);
+	if (part == null || part->collapsed) { return 0.0; }
+	void* host = pane == 0 && split->list != null ? split->list : controlHandle(part->host);
+	if (host == null) { return 0.0; }
+	int width = winClientWidth(host);
+	return (double)width / btrcWinScale(host);
+}
+
+@noThrow
+void btrcShimSplitAddItem(struct BtrcShimControl* control, int item, int parent, const char* label, const char* symbol) {
+	struct Split* split = splitOf(control);
+	if (split == null || !winPrepareTreeNode(&split->model, item)) { return; }
+	void* container = btrcWinControlHandle(control);
+	if (split->list == null) {
+		if (!winTreeCreate(split, container)) { return; }
+		splitLayout(split);
+	}
+	void* parentNode = parent < 0 ? null : winTreeNode(&split->model, parent);
+	void* text = copyWide(label);
+	if (text == null) { return; }
+	int image = glyphIndex(&split->glyphs, symbol);
+	void* node = winTreeAdd(split->list, parentNode, item, text, image);
+	free(text);
+	if (node == null) { return; }
+	winInsertTreeNode(&split->model, item, node);
+	if (parentNode != null) { winTreeExpand(split->list, parentNode); }
+}
+
+@noThrow
+void btrcShimSplitSelectItem(struct BtrcShimControl* control, int item) {
+	struct Split* split = splitOf(control);
+	void* chosen = split == null ? null : winTreeNode(&split->model, item);
+	/* Chosen by the program, the selection reports nothing (TVC_UNKNOWN). */
+	if (chosen != null) { winTreeSelect(split->list, chosen); }
+}
+
+@noThrow bool winVisible(void* handle);
+@noThrow void winOrigin(void* handle, void* reference, int* x, int* y);
+
+@noThrow
+void hostReportFrame(struct Host* host) {
+	if (host == null || host->placement.window == null) { return; }
+	void* handle = host->placement.parent;
+	int width = 0;
+	int height = 0;
+	if (!winClientSize(handle, &width, &height)) { return; }
+	void* reference = null;
+	int exposed = 0;
+	struct View* owner = viewOf(GetParent(handle));
+	if (owner != null && owner->kind == VIEW_SPLIT) {
+		struct Split* split = (struct Split*)(void*)owner;
+		reference = split->window == null ? null : split->window->handle;
+		bool active = host->part != 0 || split->list == null;
+		exposed = winExposure(active, winVisible(handle), reference != null, width, height);
+	} else if (owner != null && owner->kind == VIEW_TABS) {
+		struct Tabs* tabs = (struct Tabs*)(void*)owner;
+		reference = controlHandle(tabs->head.control);
+		bool current = winActivePage(&tabs->model) == host->head.control;
+		exposed = winExposure(current, winVisible(handle), reference != null, width, height);
+	}
+	int x = 0;
+	int y = 0;
+	if (exposed == 1) { winOrigin(handle, reference, &x, &y); }
+	struct WinFrame* frame = &host->last;
+	double scale = btrcWinScale(handle);
+	if (winFrameChanged(frame, width, height, x, y, exposed, scale)) {
+		pushFrame(host->placement.window, host->view, host->part, exposed, frame->width, frame->height, frame->x, frame->y);
+	}
+}
+
+@noThrow struct BtrcShimControl* winRegisterView(unsigned int id, struct View* view);
+@noThrow void winDetachView(void* handle);
+@noThrow void winDetachHost(void* handle);
+@noThrow void winRemoveEditor(void* handle);
+@noThrow void winRemoveStrip(void* handle);
+@noThrow void glyphsFree(struct Glyphs* glyphs);
+@noThrow bool winCreateToolbar(struct Toolbar* toolbar, void* container);
+@noThrow bool winCreateTable(struct Table* table, void* container);
+@noThrow bool winCreateTabs(struct Tabs* tabs, void* container);
+@noThrow void* winCreateDialogFrame(void* owner, void* caption);
+@noThrow void winRootFrame(void* frame, struct View* view);
+@noThrow void winAttachContent(void* frame, void* handle);
+@noThrow void winSizeDialog(struct Dialog* dialog, const struct WinRect* initial);
+@noThrow bool winPopoverFrame(struct Host* host);
+@noThrow void winFrameSize(void* frame, int width, int height);
+
+@noThrow void* btrcWinNurseryWindow();
+@noThrow int DeleteObject(void* object);
+@noThrow void btrcWinViewsResized(struct BtrcShimWindow* window);
+
+@noThrow
+void hostRelease(void* extension) {
+	struct Host* host = (struct Host*)extension;
+	void* handle = host->placement.parent;
+	/* Its controls go back to the nursery before its window goes. */
+	btrcWinPlacementBegin(&host->placement);
+	btrcWinPlacementEnd(&host->placement);
+	free(host->placement.holes);
+	winDetachView(handle);
+	winDetachHost(handle);
+	if (host->frame != null) {
+		SetParent(handle, btrcWinNurseryWindow());
+		winDetachView(host->frame);
+		DestroyWindow(host->frame);
+	}
+	free(host);
+}
+
+@noThrow
+void toolbarRelease(void* extension) {
+	struct Toolbar* toolbar = (struct Toolbar*)extension;
+	if (toolbar->window != null && toolbar->window->toolbar == toolbar->head.control) { toolbar->window->toolbar = null; }
+	winFreeTools(&toolbar->tools);
+	glyphsFree(&toolbar->glyphs);
+	winDetachView(controlHandle(toolbar->head.control));
+	free(toolbar);
+}
+
+@noThrow
+void tableRelease(void* extension) {
+	struct Table* table = (struct Table*)extension;
+	if (table->editor != null) { winRemoveEditor(table->editor); }
+	winFreeRows(&table->model);
+	glyphsFree(&table->glyphs);
+	winDetachView(controlHandle(table->head.control));
+	free(table);
+}
+
+@noThrow
+void dialogRelease(void* extension) {
+	struct Dialog* dialog = (struct Dialog*)extension;
+	dialogFinish(dialog, WIN_CLOSE, false);
+	btrcShimControlDestroy(dialog->content);
+	winDetachView(dialog->frame);
+	DestroyWindow(dialog->frame);
+	winDetachView(controlHandle(dialog->head.control));
+	free(dialog);
+}
+
+@noThrow
+void splitRelease(void* extension) {
+	struct Split* split = (struct Split*)extension;
+	if (split->window != null && split->window->split == split->head.control) {
+		split->window->split = null;
+		split->window->placement.bottom = split->window->content;
+	}
+	for (int pane = 0; pane < split->model.panes; pane++) { btrcShimControlDestroy(split->model.pane[pane].host); }
+	glyphsFree(&split->glyphs);
+	free(split->model.items);
+	winDetachView(controlHandle(split->head.control));
+	free(split);
+}
+
+@noThrow
+void tabsRelease(void* extension) {
+	struct Tabs* tabs = (struct Tabs*)extension;
+	if (tabs->strip != null) { winRemoveStrip(tabs->strip); }
+	for (int index = 0; index < tabs->model.count; index++) { btrcShimControlDestroy(tabs->model.tabs[index].host); }
+	winFreeTabs(&tabs->model);
+	if (tabs->closeFont != null) { DeleteObject(tabs->closeFont); }
+	glyphsFree(&tabs->glyphs);
+	winDetachView(controlHandle(tabs->head.control));
+	free(tabs);
+}
+
+@noThrow
+struct BtrcShimControl* hostNew(unsigned int id, unsigned int view, int part) {
+	struct Host* host = (struct Host*)calloc((size_t)1, sizeof(struct Host));
+	if (host == null) { return null; }
+	host->head.kind = VIEW_HOST;
+	host->view = view;
+	host->part = part;
+	struct BtrcShimControl* control = winRegisterView(id, &host->head);
+	if (control == null) {
+		free(host);
+		return null;
+	}
+	return control;
+}
+
+@noThrow
+struct BtrcShimControl* btrcShimToolbarCreate(struct BtrcShimWindow* window, unsigned int id) {
+	if (window == null || window->toolbar != null) { return null; }
+	struct Toolbar* toolbar = (struct Toolbar*)calloc((size_t)1, sizeof(struct Toolbar));
+	if (toolbar == null) { return null; }
+	toolbar->head.kind = VIEW_TOOLBAR;
+	struct BtrcShimControl* control = winRegisterView(id, &toolbar->head);
+	if (control == null) {
+		free(toolbar);
+		return null;
+	}
+	toolbar->window = window;
+	void* container = btrcWinControlHandle(control);
+	SetParent(container, window->handle);
+	btrcWinControlAdopt(control, window);
+	if (!winCreateToolbar(toolbar, container)) {
+		btrcShimControlDestroy(control);
+		return null;
+	}
+	window->toolbar = control;
+	btrcWinViewsResized(window);
+	return control;
+}
+
+@noThrow
+struct BtrcShimControl* btrcShimTableCreate(unsigned int id, bool outline) {
+	struct Table* table = (struct Table*)calloc((size_t)1, sizeof(struct Table));
+	if (table == null) { return null; }
+	table->head.kind = VIEW_TABLE;
+	winRowsInit(&table->model, outline);
+	struct BtrcShimControl* control = winRegisterView(id, &table->head);
+	if (control == null) {
+		free(table);
+		return null;
+	}
+	void* container = btrcWinControlHandle(control);
+	if (!winCreateTable(table, container)) {
+		btrcShimControlDestroy(control);
+		return null;
+	}
+	return control;
+}
+
+@noThrow
+struct BtrcShimControl* btrcShimTabsCreate(unsigned int id, int style) {
+	struct Tabs* tabs = (struct Tabs*)calloc((size_t)1, sizeof(struct Tabs));
+	if (tabs == null) { return null; }
+	tabs->head.kind = VIEW_TABS;
+	winTabsInit(&tabs->model, style);
+	struct BtrcShimControl* control = winRegisterView(id, &tabs->head);
+	if (control == null) {
+		free(tabs);
+		return null;
+	}
+	void* container = btrcWinControlHandle(control);
+	if (!winCreateTabs(tabs, container)) {
+		btrcShimControlDestroy(control);
+		return null;
+	}
+	return control;
+}
+
+@noThrow
+struct BtrcShimControl* btrcShimSplitCreate(struct BtrcShimWindow* window, unsigned int id, int panes) {
+	if (window == null || window->split != null || panes < 2 || panes > 3) { return null; }
+	struct Split* split = (struct Split*)calloc((size_t)1, sizeof(struct Split));
+	if (split == null) { return null; }
+	split->head.kind = VIEW_SPLIT;
+	winSplitInit(&split->model, panes);
+	struct BtrcShimControl* control = winRegisterView(id, &split->head);
+	if (control == null) {
+		free(split);
+		return null;
+	}
+	split->window = window;
+	void* container = btrcWinControlHandle(control);
+	SetParent(container, window->handle);
+	for (int pane = 0; pane < panes; pane++) {
+		split->model.pane[pane].host = hostNew(id, id, pane);
+		if (split->model.pane[pane].host == null) {
+			btrcShimControlDestroy(control);
+			return null;
+		}
+		SetParent(btrcWinControlHandle(split->model.pane[pane].host), container);
+	}
+	btrcWinControlAdopt(control, window);
+	// Placed controls stack above the split, which sits above drawn content.
+	winStackSplit(container, window->content);
+	window->split = control;
+	window->placement.bottom = container;
+	splitLayout(split);
+	return control;
+}
+
+@noThrow
+struct BtrcShimControl* btrcShimDialogCreate(struct BtrcShimWindow* window, unsigned int id, const char* title) {
+	if (window == null) { return null; }
+	struct Dialog* dialog = (struct Dialog*)calloc((size_t)1, sizeof(struct Dialog));
+	if (dialog == null) { return null; }
+	dialog->head.kind = VIEW_DIALOG;
+	dialog->window = window;
+	struct WinRect initial = winDialogInit(&dialog->model, btrcWinScale(window->handle));
+	void* caption = copyWide(title);
+	dialog->frame = winCreateDialogFrame(window->handle, caption);
+	free(caption);
+	if (dialog->frame == null) {
+		free(dialog);
+		return null;
+	}
+	struct BtrcShimControl* control = winRegisterView(id, &dialog->head);
+	if (control == null) {
+		DestroyWindow(dialog->frame);
+		free(dialog);
+		return null;
+	}
+	winRootFrame(dialog->frame, &dialog->head);
+	dialog->content = hostNew(id, id, 0);
+	if (dialog->content == null) {
+		btrcShimControlDestroy(control);
+		return null;
+	}
+	winAttachContent(dialog->frame, btrcWinControlHandle(dialog->content));
+	btrcWinControlAdopt(control, window);
+	winSizeDialog(dialog, &initial);
+	dialogLayout(dialog);
+	return control;
+}
+
+@noThrow
+void popoverHide(struct Host* host, bool dismissed, bool report) {
+	winHidePopover(&host->popup, host->frame, host->owner, host->head.control, dismissed, report);
+}
+
+@noThrow
+struct BtrcShimControl* btrcShimPopoverCreate(unsigned int id) {
+	struct BtrcShimControl* control = hostNew(id, id, 0);
+	struct Host* host = hostOf(control);
+	if (host == null) { return null; }
+	if (!winPopoverFrame(host)) {
+		btrcShimControlDestroy(control);
+		return null;
+	}
+	winPopoverInit(&host->popup);
+	return control;
+}
+
+@noThrow
+void btrcShimPopoverSetSize(struct BtrcShimControl* control, double width, double height) {
+	struct Host* host = hostOf(control);
+	if (host == null || host->frame == null) { return; }
+	if (winPopoverSize(&host->popup, width, height)) {
+		double scale = btrcWinScale(host->frame);
+		winFrameSize(host->frame, viewPixels(scale, host->popup.width), viewPixels(scale, host->popup.height));
+	}
+}
+
+@noThrow
+void btrcShimPopoverClose(struct BtrcShimControl* control) {
+	struct Host* host = hostOf(control);
+	if (host != null && host->frame != null) { popoverHide(host, false, false); }
+}
+
+@noThrow bool winAnchorBounds(void* handle, struct WinRect* box);
+@noThrow bool winWorkArea(void* relative, struct WinRect* target, struct WinRect* work);
+@noThrow void winSetOwner(void* frame, void* owner);
+@noThrow void winShowPopover(void* frame, const struct WinBox* box);
+@noThrow void winPlaceBox(void* handle, const struct WinBox* box);
+@noThrow void winShowPage(void* handle);
+
+@noThrow int IsWindowVisible(void* handle);
+
+@noThrow
+bool btrcShimPopoverShow(struct BtrcShimControl* control, struct BtrcShimControl* anchor, struct BtrcShimWindow* window,
+		double x, double y, double width, double height, int edge) {
+	struct Host* host = hostOf(control);
+	if (host == null || host->frame == null) { return false; }
+	struct WinRect target = {};
+	void* relative = null;
+	if (anchor != null) {
+		if (!winAnchorBounds(btrcWinControlHandle(anchor), &target)) { return false; }
+		if (window == null) { window = btrcWinControlWindow(anchor); }
+	} else {
+		if (window == null) { return false; }
+		relative = window->handle;
+		double scale = btrcWinScale(relative);
+		target = winAnchorRect(scale, x, y, width, height);
+	}
+	if (window == null || IsWindowVisible(window->handle) == 0) { return false; }
+	struct WinRect work = {};
+	if (!winWorkArea(relative, &target, &work)) { return false; }
+	double ownerScale = btrcWinScale(window->handle);
+	struct WinBox box = winPopover(&host->popup, target, work, edge, ownerScale);
+	winSetOwner(host->frame, window->handle);
+	host->owner = window;
+	btrcWinControlAdopt(control, window);
+	host->popup.shown = true;
+	winShowPopover(host->frame, &box);
+	SetForegroundWindow(host->frame);
+	SetFocus(host->frame);
+	return true;
+}
+
+@noThrow
+void dialogLayout(struct Dialog* dialog) {
+	int width = 0;
+	int height = 0;
+	if (!winClientSize(dialog->frame, &width, &height)) { return; }
+	double scale = btrcWinScale(dialog->frame);
+	struct WinDialogLayout layout = winDialogLayout(&dialog->model, width, height, scale);
+	void* content = controlHandle(dialog->content);
+	if (content != null) {
+		struct WinBox body = {0, 0, width, layout.contentHeight};
+		winPlaceBox(content, &body);
+	}
+	for (int i = 0; i < WIN_DIALOG_COUNT; i++) {
+		if (dialog->model.buttons[i] != null) { winPlaceBox(dialog->model.buttons[i], &layout.buttons[i]); }
+	}
+}
+
+@noThrow
+void winReleaseFrame(struct View* view) {
+	if (view->kind == VIEW_HOST) {
+		struct Host* host = (struct Host*)(void*)view;
+		popoverHide(host, false, true);
+		host->owner = null;
+		btrcWinControlAdopt(view->control, null);
+	} else if (view->kind == VIEW_DIALOG) {
+		struct Dialog* dialog = (struct Dialog*)(void*)view;
+		dialogFinish(dialog, WIN_CLOSE, true);
+		dialog->window = null;
+		btrcWinControlAdopt(view->control, null);
+		if (dialog->content != null) { btrcWinControlAdopt(dialog->content, null); }
+	}
+}
+
+@noThrow
+void winRetireControl(struct BtrcShimControl* control, void* nursery) {
+	void* handle = btrcWinControlHandle(control);
+	winHideFrame(handle);
+	btrcWinControlAdopt(control, null);
+	SetParent(handle, nursery);
+}
+
+@noThrow
+void winRetireViews(struct BtrcShimWindow* window) {
+	void* nursery = btrcWinNurseryWindow();
+	if (window->toolbar != null) {
+		struct Toolbar* toolbar = toolbarOf(window->toolbar);
+		winRetireControl(window->toolbar, nursery);
+		if (toolbar != null) { toolbar->window = null; }
+		window->toolbar = null;
+	}
+	if (window->split != null) {
+		struct Split* split = splitOf(window->split);
+		winRetireControl(window->split, nursery);
+		if (split != null) { split->window = null; }
+		window->split = null;
+		window->placement.bottom = window->content;
+	}
+}
+
+@noThrow
+void tabsShowPage(struct Tabs* tabs, struct BtrcShimControl* previous, struct BtrcShimControl* current) {
+	if (previous != null) { winHideFrame(controlHandle(previous)); }
+	if (current != null) { winShowPage(controlHandle(current)); }
+	if (previous != null) { hostReportFrame(hostOf(previous)); }
+	if (current != null) { hostReportFrame(hostOf(current)); }
+	btrcWinReshapeAbove(controlHandle(tabs->head.control));
+}
+
+@noThrow void winArrangeStrip(struct Tabs* tabs, const struct WinTabLayout* layout);
+
+@noThrow
+void tabsLayout(struct Tabs* tabs, struct BtrcShimControl* inserted) {
+	void* container = controlHandle(tabs->head.control);
+	int width = 0;
+	int height = 0;
+	if (!winClientSize(container, &width, &height)) { return; }
+	struct WinTabLayout layout = winTabLayout(&tabs->model, width, height, btrcWinScale(tabs->strip));
+	winArrangeStrip(tabs, &layout);
+	struct BtrcShimControl* active = winActivePage(&tabs->model);
+	Span<struct Tab> entries = Span(tabs->model.tabs, (size_t)tabs->model.count);
+	size_t count = inserted == null ? entries.length : (size_t)1;
+	struct Tab empty = {};
+	for (size_t i = 0; i < count; i++) {
+		struct BtrcShimControl* page = inserted;
+		if (page == null) {
+			struct Tab entry = entries.getOr(i, empty);
+			page = entry.host;
+		}
+		winPlacePage(controlHandle(page), 0, layout.row, width, layout.body, page == active);
+		hostReportFrame(hostOf(page));
+	}
+	btrcWinReshapeAbove(container);
+}

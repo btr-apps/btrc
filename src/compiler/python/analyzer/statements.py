@@ -16,7 +16,9 @@ from src.compiler.python.analyzer.program import (
     LambdaBodyFacts,
     SymbolInfo,
 )
+from src.compiler.python.analyzer.span_returns import TEMPORARY_OWNER, SpanProjection
 from src.compiler.python.analyzer.types import NONESCAPING_RICH_ENUM_REASON, NONESCAPING_STRUCT_REASON
+from src.compiler.python.analyzer.unsafe import check_call
 from src.compiler.python.frontend.native.models import NativeHeaderSource
 from src.compiler.python.syntax.ast.generated import (
     AssignExpr,
@@ -152,68 +154,69 @@ class StatementAnalyzer:
         return self.types.add_outer_pointer(canonical, clear_array=True)
 
     def _span_borrows_local_stack(self, expression) -> bool:
-        """Whether a returned Span expression directly references a local stack variable or array."""
-        if expression is None:
-            return False
-        if isinstance(expression, CastExpr):
-            return self._span_borrows_local_stack(expression.expr)
-        if isinstance(expression, BinaryExpr) and expression.op in {"+", "-"}:
-            return self._span_borrows_local_stack(expression.left) or self._span_borrows_local_stack(expression.right)
-        if isinstance(expression, TernaryExpr):
-            return self._span_borrows_local_stack(expression.true_expr) or self._span_borrows_local_stack(
-                expression.false_expr
-            )
-        if isinstance(expression, UnaryExpr) and expression.op == "&":
-            operand = expression.operand
-            while isinstance(operand, (FieldAccessExpr, IndexExpr)):
-                if isinstance(operand, FieldAccessExpr) and operand.arrow:
-                    return False
-                operand = operand.obj
-            if isinstance(operand, Identifier):
-                symbol = self.session.scope.lookup(operand.name)
-                return (
-                    symbol is not None
-                    and symbol.kind != "function"
-                    and symbol is not self.session.global_scope.lookup(operand.name)
-                )
-            return False
-        if isinstance(expression, Identifier):
-            symbol = self.session.scope.lookup(expression.name)
+        """A projected view inherits the lifetimes of all its possible owners."""
+        if self.expressions._span_has_temporary_managed_receiver(expression):
+            return True
+        owners: list[str] = []
+        self.expressions._collect_borrowed_owners(expression, is_span=True, collected=owners)
+        for owner in owners:
+            if owner == TEMPORARY_OWNER:
+                return True
+            name = owner.partition(".")[0]
+            symbol = self.session.scope.lookup(name)
             if (
-                symbol is not None
-                and symbol.kind != "function"
-                and symbol is not self.session.global_scope.lookup(expression.name)
+                symbol is None
+                or symbol.kind in {"function", "param"}
+                or symbol is self.session.global_scope.lookup(name)
             ):
-                sym_type = self.types.canonical_type(symbol.type)
-                if sym_type is not None and sym_type.is_array and symbol.kind != "param":
+                continue
+            storage = self.types.canonical_type(symbol.type)
+            if storage is None or storage.is_array:
+                return True
+            # Local views have already contributed their backing owners above.
+            if storage.base == "Span" and not storage.pointer_depth:
+                continue
+            if self.ownership.is_managed_result_type(storage) or storage.base == "Array":
+                if not self._immutable_owner_alias(name):
                     return True
-                for target in self.session.borrower_targets.get(expression.name, ()):
-                    root = target.partition(".")[0]
-                    target_sym = self.session.scope.lookup(root)
-                    if (
-                        target_sym is not None
-                        and target_sym.kind not in {"function", "param"}
-                        and target_sym is not self.session.global_scope.lookup(root)
-                    ):
-                        target_type = self.types.canonical_type(target_sym.type)
-                        if target_type is not None and (target_type.is_array or target_type.pointer_depth == 0):
-                            if target_type.base not in self.index.class_table:
-                                return True
-            return False
-        if isinstance(expression, CallExpr):
-            if isinstance(expression.callee, Identifier) and expression.callee.name == "Span":
-                return bool(expression.args) and self._span_borrows_local_stack(expression.args[0])
-            if isinstance(expression.callee, FieldAccessExpr):
-                if (
-                    isinstance(expression.callee.obj, GenericTypeRef)
-                    and expression.callee.obj.type.base == "Span"
-                    and expression.callee.field in {"reinterpret", "tryReinterpret"}
-                ):
-                    return bool(expression.args) and self._span_borrows_local_stack(expression.args[0])
-                receiver_type = self.types.canonical_type(self.expressions.infer_type(expression.callee.obj))
-                if receiver_type is not None and receiver_type.base == "Span":
-                    return self._span_borrows_local_stack(expression.callee.obj)
+            elif storage.pointer_depth == 0:
+                return True
         return False
+
+    def _immutable_owner_alias(self, name: str) -> bool:
+        """Prove a named managed owner is still held by the receiver or a parameter."""
+        method = self.session.current_method
+        if method is None:
+            return False
+        source = ""
+        writes: set[str] = set()
+        for node in self.flow._walk_effect_nodes(method.body):
+            if isinstance(node, VarDeclStmt):
+                if node.name != name:
+                    # In particular, a local must not shadow a parameter root.
+                    writes.add(node.name)
+                    continue
+                if source:
+                    return False
+                source = self.expressions._access_path(node.initializer)
+                root = source.partition(".")[0]
+                if not source.startswith("self.") and not any(p.name == root for p in method.params):
+                    return False
+            elif isinstance(node, AssignExpr):
+                writes.add(self.expressions._access_path(node.target))
+            elif isinstance(node, UnaryExpr) and node.op in {"++", "--", "&"}:
+                writes.add(self.expressions._access_path(node.operand))
+            elif isinstance(node, (DeleteStmt, ReleaseStmt)):
+                writes.add(self.expressions._access_path(node.expr))
+            elif isinstance(node, CallExpr):
+                target = node.callee
+                if isinstance(target, FieldAccessExpr) and target.field in {"free", "close"} and not node.args:
+                    writes.add(self.expressions._access_path(target.obj))
+                elif isinstance(target, Identifier) and target.name == "free" and node.args:
+                    writes.add(self.expressions._access_path(node.args[0]))
+        return bool(source) and name not in writes and not any(
+            path == source or source.startswith(path + ".") for path in writes
+        )
 
     def _validate_enum_declaration(self, declaration) -> None:
         owner = declaration.name or ""
@@ -1527,6 +1530,10 @@ class StatementAnalyzer:
             self.session.error(message, expression.line, expression.col)
         return True
 
+    def _record_iteration_call(self, stmt, class_info, iter_type, method):
+        check_call(self.session, class_info.methods[method], stmt.line, stmt.col)
+        self.generics.record_class_method_use(iter_type, method)
+
     def _analyze_parallel_for(self, stmt):
         if self.flow.is_range_call(stmt.iterable):
             for argument in stmt.iterable.args:
@@ -1545,8 +1552,8 @@ class StatementAnalyzer:
             elem_type = self.types.element_type(iter_type, stmt.line, stmt.col)
             class_info = self.index.class_table.get(iter_type.base) if iter_type else None
             if class_info and "iterLen" in class_info.methods and "iterGet" in class_info.methods:
-                self.generics.record_class_method_use(iter_type, "iterLen")
-                self.generics.record_class_method_use(iter_type, "iterGet")
+                self._record_iteration_call(stmt, class_info, iter_type, "iterLen")
+                self._record_iteration_call(stmt, class_info, iter_type, "iterGet")
         if self.types.contains_thread_storage(elem_type):
             self.session.error("parallel-for variables cannot own a Thread handle", stmt.line, stmt.col)
         self.session.loop_depth += 1
@@ -1658,10 +1665,10 @@ class StatementAnalyzer:
         owned_second = bool(owned_first and "iterValueAt" in class_info.methods)
         direct_stdlib_for_in = self._is_direct_stdlib_for_in(iter_type)
         if owned_first and not direct_stdlib_for_in:
-            self.generics.record_class_method_use(iter_type, "iterLen")
-            self.generics.record_class_method_use(iter_type, "iterGet")
+            self._record_iteration_call(stmt, class_info, iter_type, "iterLen")
+            self._record_iteration_call(stmt, class_info, iter_type, "iterGet")
         if stmt.var_name2 and owned_second and not direct_stdlib_for_in:
-            self.generics.record_class_method_use(iter_type, "iterValueAt")
+            self._record_iteration_call(stmt, class_info, iter_type, "iterValueAt")
         with self.session.scope_frame():
             if elem_type and self._claim_local_binding(stmt.var_name, "loop variable", stmt.line, stmt.col):
                 self.session.scope.define(
@@ -2010,31 +2017,12 @@ class StatementAnalyzer:
                         self.declarations.validate_class_shape(declaration, member)
 
     def _projects_span(self, member: MethodDecl, result: TypeExpr) -> bool:
-        """A pointer field borrows the caller's buffer, never the record copy."""
-        if result.base != "Span" or member.body is None or len(member.body.statements) != 1:
-            return False
-        statement = member.body.statements[0]
-        call = statement.value if isinstance(statement, ReturnStmt) else None
-        if not (isinstance(call, CallExpr) and isinstance(call.callee, Identifier)
-                and call.callee.name == "Span" and len(call.args) == 2):
-            return False
-        source = call.args[0]
-        if not isinstance(source, FieldAccessExpr) or source.arrow or not isinstance(source.obj, Identifier):
-            return False
-        for param in member.params:
-            if param.name != source.obj.name:
-                continue
-            record = self.types.canonical_type(param.type)
-            if record is None or record.pointer_depth or not self.types.is_realtime_pod(record):
-                return False
-            declaration = self.index.struct_table.get(self.types.record_tag_name(record.base))
-            if declaration is None or declaration.is_union:
-                return False
-            for field in self.types.record_fields(declaration):
-                if field.name == source.field:
-                    backing = self.types.canonical_type(field.type)
-                    return backing is not None and backing.pointer_depth == 1 and not backing.is_array
-        return False
+        """Only checked interface stubs may omit a class method's borrow proof."""
+        return (
+            result.base == "Span"
+            and member.body is not None
+            and (self.session.is_elided_body(member.body) or SpanProjection(self.types, member).proves(member.body))
+        )
 
     @staticmethod
     def _declared_callable_return_type(declaration: ClassDecl, member: MethodDecl) -> TypeExpr:

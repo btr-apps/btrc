@@ -1,0 +1,506 @@
+//! A fixed pool shared by the render thread and decode workers. A ticket
+//! stays with each request through every state change so a late claim
+//! cannot take a new job that reused the same slot.
+
+enum { BTRC_ASSET_RESIDENCY_INVALID_SLOT = -1 };
+
+@noThrow void* memset(void* destination, int value, size_t length);
+@noThrow size_t btrcAssetQuotient_(size_t bytes, size_t stride);
+@noThrow void btrcAssetInitQueue_(struct BtrcAssetResidencyQueue* queue);
+@noThrow void btrcAssetInitLane_(struct BtrcAssetResidencyQueue* queue, uint32_t lane);
+@noThrow void btrcAssetInitSlot_(struct BtrcAssetResidencySlot* slot, uint64_t word);
+@noThrow uint64_t btrcAssetWord_(const struct BtrcAssetResidencySlot* slot);
+@noThrow uint64_t btrcAssetGeneration_(const struct BtrcAssetResidencyQueue* queue);
+@noThrow uint64_t btrcAssetAdvance_(struct BtrcAssetResidencyQueue* queue);
+@noThrow uint32_t btrcAssetPending_(const struct BtrcAssetResidencyQueue* queue, uint32_t lane);
+@noThrow uint32_t btrcAssetLane_(const struct BtrcAssetResidencySlot* slot);
+@noThrow uint64_t btrcAssetWanted_(const struct BtrcAssetResidencySlot* slot);
+@noThrow void btrcAssetRefresh_(struct BtrcAssetResidencySlot* slot, uint64_t generation);
+@noThrow uint64_t btrcAssetNextTicket_(struct BtrcAssetResidencyQueue* queue);
+@noThrow uint64_t btrcAssetNextSequence_(struct BtrcAssetResidencyQueue* queue);
+@noThrow void btrcAssetPrepare_(struct BtrcAssetResidencySlot* slot, uint64_t generation, uint64_t sequence, uint32_t lane, int32_t priority);
+@noThrow void btrcAssetStarted_(struct BtrcAssetResidencyQueue* queue, uint32_t lane);
+@noThrow void btrcAssetFinished_(struct BtrcAssetResidencyQueue* queue, uint32_t lane);
+@noThrow void btrcAssetEnqueue_(struct BtrcAssetResidencySlot* slot, uint64_t word);
+@noThrow uint32_t btrcAssetParked_(const struct BtrcAssetResidencyQueue* queue);
+@noThrow void btrcAssetPark_(struct BtrcAssetResidencyQueue* queue);
+@noThrow void btrcAssetUnpark_(struct BtrcAssetResidencyQueue* queue);
+@noThrow void btrcAssetPublish_(struct BtrcAssetResidencySlot* slot, uint64_t word);
+@noThrow bool btrcAssetChange_(struct BtrcAssetResidencySlot* slot, uint64_t* expected, uint64_t next);
+@noThrow void btrcAssetRequestCancel_(struct BtrcAssetResidencySlot* slot);
+@noThrow void btrcAssetClearCancel_(struct BtrcAssetResidencySlot* slot);
+@noThrow uint32_t btrcAssetCancelled_(const struct BtrcAssetResidencySlot* slot);
+@noThrow int32_t btrcAssetPriority_(const struct BtrcAssetResidencySlot* slot);
+@noThrow uint64_t btrcAssetSequence_(const struct BtrcAssetResidencySlot* slot);
+
+@noThrow uint64_t btrcAssetResidencyPack_(uint64_t ticket, uint32_t state) {
+	return (ticket << 8) | ((uint64_t)state & (uint64_t)255);
+}
+
+@noThrow uint32_t btrcAssetResidencyUnpackState_(uint64_t word) {
+	return (uint32_t)(word & (uint64_t)255);
+}
+
+@noThrow uint64_t btrcAssetResidencyUnpackTicket_(uint64_t word) {
+	return word >> 8;
+}
+
+@noThrow bool btrcAssetResidencyValidSlot_(const struct BtrcAssetResidencyQueue* queue, int32_t slotIndex) {
+	return queue != null && queue->slots != null && slotIndex >= 0 && (uint32_t)slotIndex < queue->capacity;
+}
+
+/* Initializes `queue` over caller-provided `slots[0..capacity)`. Zeroes all
+ * slots and starts at generation 1. Returns false on invalid arguments. */
+@noThrow bool btrcAssetResidencyInit(struct BtrcAssetResidencyQueue* queue, struct BtrcAssetResidencySlot* slots, uint32_t capacity) {
+	if (queue == null || slots == null || capacity == 0u || capacity > BTRC_ASSET_RESIDENCY_MAX_SLOTS) { return false; }
+	memset(queue, 0, sizeof(struct BtrcAssetResidencyQueue));
+	memset(slots, 0, (size_t)capacity * sizeof(struct BtrcAssetResidencySlot));
+	queue->slots = slots;
+	queue->capacity = capacity;
+	queue->frame = 0u;
+	btrcAssetInitQueue_(queue);
+	for (uint32_t lane = 0u; lane < BTRC_ASSET_RESIDENCY_MAX_LANES; lane++) { btrcAssetInitLane_(queue, lane); }
+	for (uint32_t index = 0u; index < capacity; index++) {
+		btrcAssetInitSlot_(&slots[index], btrcAssetResidencyPack_(0u, BTRC_ASSET_SLOT_FREE));
+	}
+	return true;
+}
+
+/* Current active generation (one acquire load). */
+@noThrow uint64_t btrcAssetResidencyGeneration(const struct BtrcAssetResidencyQueue* queue) {
+	if (queue == null) { return 0u; }
+	return btrcAssetGeneration_(queue);
+}
+
+/* Advances the active generation. Any queued or running request whose
+ * generation is older will be dropped or aborted by workers unless refreshed by
+ * btrcAssetResidencyFindKey. Returns the new generation. */
+@noThrow uint64_t btrcAssetResidencyAdvanceGeneration(struct BtrcAssetResidencyQueue* queue) {
+	if (queue == null) { return 0u; }
+	return btrcAssetAdvance_(queue) + 1u;
+}
+
+/* Advances the render-thread frame counter for LRU residency tracking. */
+@noThrow uint64_t btrcAssetResidencyBeginFrame(struct BtrcAssetResidencyQueue* queue) {
+	if (queue == null) { return 0u; }
+	queue->frame++;
+	return queue->frame;
+}
+
+/* Current state of `slotIndex` (one acquire load), or FREE when out of range. */
+@noThrow uint32_t btrcAssetResidencyState(const struct BtrcAssetResidencyQueue* queue, int32_t slotIndex) {
+	if (!btrcAssetResidencyValidSlot_(queue, slotIndex)) { return BTRC_ASSET_SLOT_FREE; }
+	return btrcAssetResidencyUnpackState_(btrcAssetWord_(&queue->slots[slotIndex]));
+}
+
+/* Current monotonic submission ticket of `slotIndex`, or 0 when out of range. */
+@noThrow uint64_t btrcAssetResidencyTicket(const struct BtrcAssetResidencyQueue* queue, int32_t slotIndex) {
+	if (!btrcAssetResidencyValidSlot_(queue, slotIndex)) { return 0u; }
+	return btrcAssetResidencyUnpackTicket_(btrcAssetWord_(&queue->slots[slotIndex]));
+}
+
+/* Number of QUEUED + RUNNING jobs in `lane`. */
+@noThrow uint32_t btrcAssetResidencyLanePending(const struct BtrcAssetResidencyQueue* queue, uint32_t lane) {
+	if (queue == null || lane >= BTRC_ASSET_RESIDENCY_MAX_LANES) { return 0u; }
+	return btrcAssetPending_(queue, lane);
+}
+
+/* Counts slots currently in `state` matching `laneMask` (0 = all lanes). */
+@noThrow uint32_t btrcAssetResidencyCountState(const struct BtrcAssetResidencyQueue* queue, uint32_t state, uint32_t laneMask) {
+	if (queue == null || queue->slots == null) { return 0u; }
+	uint32_t count = 0u;
+	for (uint32_t index = 0u; index < queue->capacity; index++) {
+		uint64_t sw = btrcAssetWord_(&queue->slots[index]);
+		if (btrcAssetResidencyUnpackState_(sw) != state) { continue; }
+		if (laneMask != 0u) {
+			uint32_t lane = btrcAssetLane_(&queue->slots[index]);
+			if (lane >= BTRC_ASSET_RESIDENCY_MAX_LANES || (laneMask & (1u << lane)) == 0u) { continue; }
+		}
+		count++;
+	}
+	return count;
+}
+
+/* Number of current-generation slots still QUEUED, RUNNING, READY, or UPLOADING. */
+@noThrow uint32_t btrcAssetResidencyPendingCount(const struct BtrcAssetResidencyQueue* queue) {
+	if (queue == null || queue->slots == null) { return 0u; }
+	uint64_t current = btrcAssetGeneration_(queue);
+	uint32_t count = 0u;
+	for (uint32_t index = 0u; index < queue->capacity; index++) {
+		uint32_t state = btrcAssetResidencyUnpackState_(btrcAssetWord_(&queue->slots[index]));
+		if (state != BTRC_ASSET_SLOT_QUEUED && state != BTRC_ASSET_SLOT_RUNNING
+			&& state != BTRC_ASSET_SLOT_READY && state != BTRC_ASSET_SLOT_UPLOADING) {
+			continue;
+		}
+		if (btrcAssetWanted_(&queue->slots[index]) >= current) { count++; }
+	}
+	return count;
+}
+
+/* Render thread: locates a live (non-FREE, non-FAILED, non-CANCELLED) slot for
+ * `(key, kind)`, touches its LRU stamp, and optionally refreshes its generation
+ * to the current generation so it survives advanceGeneration. Returns the slot
+ * index, or BTRC_ASSET_RESIDENCY_INVALID_SLOT when absent. */
+@noThrow int32_t btrcAssetResidencyFindKey(struct BtrcAssetResidencyQueue* queue, uint64_t key, uint32_t kind, bool refreshGeneration) {
+	if (queue == null || queue->slots == null) { return BTRC_ASSET_RESIDENCY_INVALID_SLOT; }
+	uint64_t current = btrcAssetGeneration_(queue);
+	for (uint32_t index = 0u; index < queue->capacity; index++) {
+		struct BtrcAssetResidencySlot* slot = &queue->slots[index];
+		uint32_t state = btrcAssetResidencyUnpackState_(btrcAssetWord_(slot));
+		if (state == BTRC_ASSET_SLOT_FREE || state == BTRC_ASSET_SLOT_FAILED || state == BTRC_ASSET_SLOT_CANCELLED) { continue; }
+		if (slot->request.key == key && slot->request.kind == kind) {
+			slot->lastFrame = queue->frame;
+			if (refreshGeneration) {
+				btrcAssetRefresh_(slot, current);
+			}
+			return (int32_t)index;
+		}
+	}
+	return BTRC_ASSET_RESIDENCY_INVALID_SLOT;
+}
+
+/* Render thread: finds the least-recently-used RESIDENT slot that was not
+ * touched on the current frame (strictly lastFrame < queue->frame when
+ * queue->frame > 0). Pass useKindFilter=true to restrict to one kind. Returns
+ * the victim slot index, or BTRC_ASSET_RESIDENCY_INVALID_SLOT when none. */
+@noThrow int32_t btrcAssetResidencyEvictCandidate(const struct BtrcAssetResidencyQueue* queue, uint32_t kindFilter, bool useKindFilter) {
+	if (queue == null || queue->slots == null) { return BTRC_ASSET_RESIDENCY_INVALID_SLOT; }
+	int32_t victim = BTRC_ASSET_RESIDENCY_INVALID_SLOT;
+	uint64_t oldestFrame = (~(uint64_t)0);
+	for (uint32_t index = 0u; index < queue->capacity; index++) {
+		const struct BtrcAssetResidencySlot* slot = &queue->slots[index];
+		uint32_t state = btrcAssetResidencyUnpackState_(btrcAssetWord_(slot));
+		if (state != BTRC_ASSET_SLOT_RESIDENT) { continue; }
+		if (useKindFilter && slot->request.kind != kindFilter) { continue; }
+		if (queue->frame > 0u && slot->lastFrame >= queue->frame) { continue; }
+		if (victim == BTRC_ASSET_RESIDENCY_INVALID_SLOT || slot->lastFrame < oldestFrame) {
+			victim = (int32_t)index;
+			oldestFrame = slot->lastFrame;
+		}
+	}
+	return victim;
+}
+
+/* Render thread: claims a FREE slot and queues `request` at the current
+ * generation. Zero allocations and zero locks. Returns the claimed slot index
+ * (or BTRC_ASSET_RESIDENCY_INVALID_SLOT when full/invalid) and writes the
+ * submit status and monotonic ticket when the out pointers are present. */
+@noThrow int32_t btrcAssetResidencySubmit(struct BtrcAssetResidencyQueue* queue, const struct BtrcAssetRequest* request, uint64_t* outTicket, int* outStatus) {
+	if (queue == null || queue->slots == null || request == null || request->lane >= BTRC_ASSET_RESIDENCY_MAX_LANES) {
+		if (outTicket != null) { *outTicket = 0u; }
+		if (outStatus != null) { *outStatus = BTRC_ASSET_SUBMIT_INVALID; }
+		return BTRC_ASSET_RESIDENCY_INVALID_SLOT;
+	}
+	for (uint32_t index = 0u; index < queue->capacity; index++) {
+		struct BtrcAssetResidencySlot* slot = &queue->slots[index];
+		uint64_t sw = btrcAssetWord_(slot);
+		if (btrcAssetResidencyUnpackState_(sw) != BTRC_ASSET_SLOT_FREE) { continue; }
+		uint64_t ticket = btrcAssetNextTicket_(queue);
+		uint64_t sequence = btrcAssetNextSequence_(queue);
+		uint64_t generation = btrcAssetGeneration_(queue);
+		slot->request = *request;
+		memset(&slot->result, 0, sizeof(struct BtrcAssetResult));
+		slot->lastFrame = queue->frame;
+		slot->uploadedRows = 0u;
+		btrcAssetPrepare_(slot, generation, sequence, request->lane, request->priority);
+		btrcAssetStarted_(queue, request->lane);
+		// Pair the submission and parking operations so a worker cannot
+		// sleep past a submission that observed no parked workers.
+		btrcAssetEnqueue_(slot, btrcAssetResidencyPack_(ticket, BTRC_ASSET_SLOT_QUEUED));
+		bool wake = btrcAssetParked_(queue) != 0u;
+		if (outTicket != null) { *outTicket = ticket; }
+		if (outStatus != null) { *outStatus = wake ? BTRC_ASSET_SUBMIT_QUEUED_WAKE : BTRC_ASSET_SUBMIT_QUEUED; }
+		return (int32_t)index;
+	}
+	if (outTicket != null) { *outTicket = 0u; }
+	if (outStatus != null) { *outStatus = BTRC_ASSET_SUBMIT_FULL; }
+	return BTRC_ASSET_RESIDENCY_INVALID_SLOT;
+}
+
+/* Render thread: non-blocking poll of `slotIndex` (one acquire load). Returns
+ * true when a worker has finished (READY, FAILED, or CANCELLED), false while
+ * still active or already free/uploading/resident. Copies state, staleness,
+ * and result when the corresponding out pointers are present. */
+@noThrow bool btrcAssetResidencyPoll(const struct BtrcAssetResidencyQueue* queue, int32_t slotIndex, uint32_t* outState, bool* outStale, struct BtrcAssetResult* outResult) {
+	if (!btrcAssetResidencyValidSlot_(queue, slotIndex)) {
+		if (outState != null) { *outState = BTRC_ASSET_SLOT_FREE; }
+		if (outStale != null) { *outStale = false; }
+		return false;
+	}
+	const struct BtrcAssetResidencySlot* slot = &queue->slots[slotIndex];
+	uint32_t state = btrcAssetResidencyUnpackState_(btrcAssetWord_(slot));
+	if (outState != null) { *outState = state; }
+	if (outStale != null) {
+		uint64_t current = btrcAssetGeneration_(queue);
+		*outStale = btrcAssetWanted_(slot) < current;
+	}
+	if (outResult != null && (state == BTRC_ASSET_SLOT_READY || state == BTRC_ASSET_SLOT_UPLOADING
+			|| state == BTRC_ASSET_SLOT_RESIDENT || state == BTRC_ASSET_SLOT_FAILED)) {
+		*outResult = slot->result;
+	}
+	return state == BTRC_ASSET_SLOT_READY || state == BTRC_ASSET_SLOT_FAILED || state == BTRC_ASSET_SLOT_CANCELLED;
+}
+
+/* Render thread: moves a READY slot into UPLOADING and resets the row cursor. */
+@noThrow bool btrcAssetResidencyBeginUpload(struct BtrcAssetResidencyQueue* queue, int32_t slotIndex) {
+	if (!btrcAssetResidencyValidSlot_(queue, slotIndex)) { return false; }
+	struct BtrcAssetResidencySlot* slot = &queue->slots[slotIndex];
+	uint64_t sw = btrcAssetWord_(slot);
+	if (btrcAssetResidencyUnpackState_(sw) != BTRC_ASSET_SLOT_READY) { return false; }
+	slot->uploadedRows = 0u;
+	btrcAssetPublish_(slot, btrcAssetResidencyPack_(btrcAssetResidencyUnpackTicket_(sw), BTRC_ASSET_SLOT_UPLOADING));
+	return true;
+}
+
+/* Render thread: slices the next contiguous band of rows fitting within
+ * `budgetBytes` (always at least 1 row so progress is guaranteed). Advances
+ * slot->uploadedRows and returns false once every row has been emitted. */
+@noThrow bool btrcAssetResidencyNextBand(struct BtrcAssetResidencyQueue* queue, int32_t slotIndex, size_t budgetBytes, struct BtrcAssetBand* outBand) {
+	if (!btrcAssetResidencyValidSlot_(queue, slotIndex) || outBand == null) { return false; }
+	struct BtrcAssetResidencySlot* slot = &queue->slots[slotIndex];
+	uint32_t state = btrcAssetResidencyUnpackState_(btrcAssetWord_(slot));
+	if (state != BTRC_ASSET_SLOT_UPLOADING && state != BTRC_ASSET_SLOT_READY) { return false; }
+	uint32_t height = slot->result.height;
+	uint32_t width = slot->result.width;
+	if (width == 0u || height == 0u || slot->uploadedRows >= height) { return false; }
+	uint32_t bpp = slot->result.bytesPerPixel != 0u ? slot->result.bytesPerPixel : 4u;
+	uint32_t stride = slot->result.stride;
+	if (stride == 0u) {
+		uint64_t size = (uint64_t)width * (uint64_t)bpp;
+		if (size > (uint64_t)(~(uint32_t)0)) { return false; }
+		stride = (uint32_t)size;
+	}
+	uint32_t remaining = height - slot->uploadedRows;
+	size_t limit = btrcAssetQuotient_(budgetBytes, (size_t)stride);
+	uint32_t rows = limit >= (size_t)remaining ? remaining : (uint32_t)limit;
+	if (rows == 0u) { rows = 1u; }
+	outBand->mipLevel = 0u;
+	outBand->y = slot->uploadedRows;
+	outBand->rows = rows;
+	outBand->width = width;
+	outBand->stride = stride;
+	outBand->byteOffset = (size_t)slot->uploadedRows * (size_t)stride;
+	outBand->byteCount = (size_t)rows * (size_t)stride;
+	slot->uploadedRows += rows;
+	outBand->isLast = (slot->uploadedRows >= height);
+	return true;
+}
+
+/* Render thread: transitions READY or UPLOADING into RESIDENT after the GPU
+ * asset is complete. Callers should free CPU pixels before calling this. */
+@noThrow bool btrcAssetResidencyMarkResident(struct BtrcAssetResidencyQueue* queue, int32_t slotIndex, uint64_t gpuHandle) {
+	if (!btrcAssetResidencyValidSlot_(queue, slotIndex)) { return false; }
+	struct BtrcAssetResidencySlot* slot = &queue->slots[slotIndex];
+	uint64_t sw = btrcAssetWord_(slot);
+	uint32_t state = btrcAssetResidencyUnpackState_(sw);
+	if (state != BTRC_ASSET_SLOT_READY && state != BTRC_ASSET_SLOT_UPLOADING) { return false; }
+	if (gpuHandle != 0u) { slot->result.gpuHandle = gpuHandle; }
+	slot->result.pixels = null;
+	slot->lastFrame = queue->frame;
+	btrcAssetPublish_(slot, btrcAssetResidencyPack_(btrcAssetResidencyUnpackTicket_(sw), BTRC_ASSET_SLOT_RESIDENT));
+	return true;
+}
+
+// Both paths may race a worker claiming or discarding a queued slot.
+// On failure the compare-exchange returns the word that won the race.
+@noThrow bool btrcAssetReclaim_(struct BtrcAssetResidencyQueue* queue, int32_t slotIndex, bool releasePayload) {
+	if (!btrcAssetResidencyValidSlot_(queue, slotIndex)) { return releasePayload; }
+	struct BtrcAssetResidencySlot* slot = &queue->slots[slotIndex];
+	uint64_t word = btrcAssetWord_(slot);
+	uint32_t state = btrcAssetResidencyUnpackState_(word);
+	if (state == BTRC_ASSET_SLOT_QUEUED) {
+		uint64_t ticket = btrcAssetResidencyUnpackTicket_(word);
+		uint32_t lane = slot->request.lane;
+		if (btrcAssetChange_(slot, &word, btrcAssetResidencyPack_(ticket, BTRC_ASSET_SLOT_FREE))) {
+			btrcAssetFinished_(queue, lane);
+			return true;
+		}
+		state = btrcAssetResidencyUnpackState_(word);
+	}
+	if (state == BTRC_ASSET_SLOT_RUNNING) {
+		btrcAssetRequestCancel_(slot);
+		return false;
+	}
+	if (!releasePayload || state == BTRC_ASSET_SLOT_FREE) { return releasePayload; }
+	memset(&slot->result, 0, sizeof(struct BtrcAssetResult));
+	slot->uploadedRows = 0u;
+	btrcAssetClearCancel_(slot);
+	btrcAssetPublish_(slot, btrcAssetResidencyPack_(btrcAssetResidencyUnpackTicket_(word), BTRC_ASSET_SLOT_FREE));
+	return true;
+}
+
+// True only for a queued slot reclaimed immediately.
+@noThrow bool btrcAssetResidencyCancel(struct BtrcAssetResidencyQueue* queue, int32_t slotIndex) {
+	return btrcAssetReclaim_(queue, slotIndex, false);
+}
+
+// The caller has freed or adopted any worker payload. Retry if still running.
+@noThrow bool btrcAssetResidencyRelease(struct BtrcAssetResidencyQueue* queue, int32_t slotIndex) {
+	return btrcAssetReclaim_(queue, slotIndex, true);
+}
+
+/* Worker thread: marks this worker parked/unparked around a sleep primitive so
+ * submit returns BTRC_ASSET_SUBMIT_QUEUED_WAKE only when a wakeup is needed. */
+@noThrow void btrcAssetResidencyWorkerPark(struct BtrcAssetResidencyQueue* queue) {
+	if (queue == null) { return; }
+	btrcAssetPark_(queue);
+}
+
+@noThrow void btrcAssetResidencyWorkerUnpark(struct BtrcAssetResidencyQueue* queue) {
+	if (queue == null) { return; }
+	btrcAssetUnpark_(queue);
+}
+
+/* Worker thread: claims the highest-priority (lowest priority number, FIFO
+ * tie-break) live QUEUED slot whose lane is in `laneMask` (0 = any lane).
+ * Stale QUEUED slots (generation < current or cancelRequested) are auto-dropped
+ * to CANCELLED without running the decoder. When `maxReadyWaiting > 0` and at
+ * least that many READY slots already wait in `laneMask`, returns INVALID_SLOT
+ * for memory backpressure. */
+@noThrow int32_t btrcAssetResidencyClaim(struct BtrcAssetResidencyQueue* queue, uint32_t laneMask, uint32_t maxReadyWaiting, struct BtrcAssetRequest* outRequest, uint64_t* outGeneration) {
+	if (queue == null || queue->slots == null) { return BTRC_ASSET_RESIDENCY_INVALID_SLOT; }
+	if (maxReadyWaiting > 0u && btrcAssetResidencyCountState(queue, BTRC_ASSET_SLOT_READY, laneMask) >= maxReadyWaiting) {
+		return BTRC_ASSET_RESIDENCY_INVALID_SLOT;
+	}
+	while (true) {
+		uint64_t current = btrcAssetGeneration_(queue);
+		int32_t best = BTRC_ASSET_RESIDENCY_INVALID_SLOT;
+		uint64_t bestWord = 0u;
+		int32_t bestPriority = 0;
+		uint64_t bestSequence = (~(uint64_t)0);
+		for (uint32_t index = 0u; index < queue->capacity; index++) {
+			struct BtrcAssetResidencySlot* slot = &queue->slots[index];
+			uint64_t sw = btrcAssetWord_(slot);
+			if (btrcAssetResidencyUnpackState_(sw) != BTRC_ASSET_SLOT_QUEUED) { continue; }
+			uint32_t lane = btrcAssetLane_(slot);
+			if (lane >= BTRC_ASSET_RESIDENCY_MAX_LANES) { continue; }
+			if (laneMask != 0u && (laneMask & (1u << lane)) == 0u) { continue; }
+			uint64_t gen = btrcAssetWanted_(slot);
+			uint32_t cancel = btrcAssetCancelled_(slot);
+			if (gen < current || cancel != 0u) {
+				uint64_t ticket = btrcAssetResidencyUnpackTicket_(sw);
+				if (btrcAssetChange_(slot, &sw, btrcAssetResidencyPack_(ticket, BTRC_ASSET_SLOT_CANCELLED))) {
+					btrcAssetFinished_(queue, lane);
+				}
+				continue;
+			}
+			int32_t priority = btrcAssetPriority_(slot);
+			uint64_t sequence = btrcAssetSequence_(slot);
+			if (best == BTRC_ASSET_RESIDENCY_INVALID_SLOT || priority < bestPriority || (priority == bestPriority && sequence < bestSequence)) {
+				best = (int32_t)index;
+				bestWord = sw;
+				bestPriority = priority;
+				bestSequence = sequence;
+			}
+		}
+		if (best == BTRC_ASSET_RESIDENCY_INVALID_SLOT) { return BTRC_ASSET_RESIDENCY_INVALID_SLOT; }
+		struct BtrcAssetResidencySlot* slot = &queue->slots[best];
+		uint64_t ticket = btrcAssetResidencyUnpackTicket_(bestWord);
+		if (btrcAssetChange_(slot, &bestWord, btrcAssetResidencyPack_(ticket, BTRC_ASSET_SLOT_RUNNING))) {
+			if (outRequest != null) { *outRequest = slot->request; }
+			if (outGeneration != null) { *outGeneration = btrcAssetWanted_(slot); }
+			return best;
+		}
+	}
+}
+
+/* Worker thread: true when the active RUNNING job was superseded by a newer
+ * generation or explicitly cancelled, so the worker can skip remaining work
+ * and finish with btrcAssetResidencyAbort. */
+@noThrow bool btrcAssetResidencyShouldAbort(const struct BtrcAssetResidencyQueue* queue, int32_t slotIndex) {
+	if (!btrcAssetResidencyValidSlot_(queue, slotIndex)) { return true; }
+	const struct BtrcAssetResidencySlot* slot = &queue->slots[slotIndex];
+	if (btrcAssetCancelled_(slot) != 0u) { return true; }
+	return btrcAssetWanted_(slot) < btrcAssetGeneration_(queue);
+}
+
+// The worker owns the payload until publishing its terminal state.
+// A release store lets the render thread poll with a single acquire.
+@noThrow void btrcAssetFinish_(struct BtrcAssetResidencyQueue* queue, int32_t slotIndex, uint32_t outcome,
+		const struct BtrcAssetResult* result, int32_t errorCode, double elapsedMs) {
+	if (!btrcAssetResidencyValidSlot_(queue, slotIndex)) { return; }
+	struct BtrcAssetResidencySlot* slot = &queue->slots[slotIndex];
+	uint64_t word = btrcAssetWord_(slot);
+	if (btrcAssetResidencyUnpackState_(word) != BTRC_ASSET_SLOT_RUNNING) { return; }
+	if (result != null) { slot->result = *result; }
+	else { memset(&slot->result, 0, sizeof(struct BtrcAssetResult)); }
+	if (outcome == BTRC_ASSET_SLOT_READY) {
+		if (slot->result.bytesPerPixel == 0u) { slot->result.bytesPerPixel = 4u; }
+		if (slot->result.stride == 0u) {
+			uint64_t stride = (uint64_t)slot->result.width * (uint64_t)slot->result.bytesPerPixel;
+			if (stride <= (uint64_t)(~(uint32_t)0)) { slot->result.stride = (uint32_t)stride; }
+		}
+		if (slot->result.mipLevels == 0u) { slot->result.mipLevels = 1u; }
+	} else if (outcome == BTRC_ASSET_SLOT_FAILED) {
+		slot->result.errorCode = errorCode != 0 ? errorCode : -1;
+		slot->result.elapsedMs = elapsedMs;
+	}
+	btrcAssetFinished_(queue, slot->request.lane);
+	btrcAssetPublish_(slot, btrcAssetResidencyPack_(btrcAssetResidencyUnpackTicket_(word), outcome));
+}
+
+@noThrow void btrcAssetResidencyComplete(struct BtrcAssetResidencyQueue* queue, int32_t slotIndex, const struct BtrcAssetResult* result) {
+	btrcAssetFinish_(queue, slotIndex, BTRC_ASSET_SLOT_READY, result, 0, 0.0);
+}
+
+@noThrow void btrcAssetResidencyFail(struct BtrcAssetResidencyQueue* queue, int32_t slotIndex, int32_t errorCode, double elapsedMs) {
+	btrcAssetFinish_(queue, slotIndex, BTRC_ASSET_SLOT_FAILED, (const struct BtrcAssetResult*)0, errorCode, elapsedMs);
+}
+
+@noThrow void btrcAssetResidencyAbort(struct BtrcAssetResidencyQueue* queue, int32_t slotIndex) {
+	btrcAssetFinish_(queue, slotIndex, BTRC_ASSET_SLOT_CANCELLED, (const struct BtrcAssetResult*)0, 0, 0.0);
+}
+
+/* Mipmap sizing and RGBA8 box filtering */
+
+@noThrow uint32_t btrcAssetResidencyMipLevels(uint32_t width, uint32_t height) {
+	if (width == 0u || height == 0u) { return 0u; }
+	uint32_t levels = 1u;
+	uint32_t edge = width > height ? width : height;
+	while (edge > 1u) {
+		edge = edge >> 1u;
+		levels++;
+	}
+	return levels;
+}
+
+@noThrow size_t btrcAssetResidencyMipChainBytes(uint32_t width, uint32_t height, uint32_t bytesPerPixel) {
+	if (width == 0u || height == 0u || bytesPerPixel == 0u) { return 0u; }
+	size_t total = 0u;
+	size_t maxPixels = btrcAssetQuotient_(~(size_t)0, (size_t)bytesPerPixel);
+	while (true) {
+		uint64_t pixels = (uint64_t)width * (uint64_t)height;
+		if (pixels > (uint64_t)maxPixels) { return 0u; }
+		size_t levelBytes = (size_t)pixels * (size_t)bytesPerPixel;
+		if (levelBytes > (~(size_t)0) - total) { return 0u; }
+		total += levelBytes;
+		if (width == 1u && height == 1u) { break; }
+		width = width > 1u ? width >> 1u : 1u;
+		height = height > 1u ? height >> 1u : 1u;
+	}
+	return total;
+}
+
+/* Downsamples one RGBA8 level to the next with a 2x2 box filter (clamping the
+ * last row/column for odd extents). */
+@noThrow void btrcAssetResidencyHalveRGBA8(const uint8_t* above, uint32_t width, uint32_t height, uint8_t* below, uint32_t belowWidth, uint32_t belowHeight) {
+	if (above == null || below == null || width == 0u || height == 0u || belowWidth == 0u || belowHeight == 0u) { return; }
+	if (belowWidth > (width >> 1u) + (width & 1u) || belowHeight > (height >> 1u) + (height & 1u)) { return; }
+	size_t stride = (size_t)width * (size_t)4;
+	for (uint32_t row = 0u; row < belowHeight; row++) {
+		uint32_t top = row * 2u;
+		const uint8_t* first = above + (size_t)top * stride;
+		const uint8_t* second = top + 1u < height ? first + stride : first;
+		uint8_t* destination = below + (size_t)row * (size_t)belowWidth * (size_t)4;
+		for (uint32_t col = 0u; col < belowWidth; col++) {
+			size_t left = (size_t)col * (size_t)8;
+			size_t right = col * 2u + 1u < width ? left + (size_t)4 : left;
+			uint8_t* out = destination + (size_t)col * (size_t)4;
+			for (size_t ch = 0; ch < (size_t)4; ch++) {
+				uint32_t sum = (uint32_t)first[left + ch] + (uint32_t)first[right + ch] +
+					(uint32_t)second[left + ch] + (uint32_t)second[right + ch];
+				out[ch] = (uint8_t)((sum + 2u) >> 2u);
+			}
+		}
+	}
+}

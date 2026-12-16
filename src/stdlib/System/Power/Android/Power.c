@@ -29,14 +29,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-static void powerFail(char **error, const char *text) {
-	if (error == NULL) return;
-	size_t length = strlen(text);
-	char *copy = (char *)malloc(length + 1u);
-	if (copy != NULL) memcpy(copy, text, length + 1u);
-	*error = copy;
-}
-
 /* --- SystemPower.java --- */
 
 /* The static methods of SystemPower this file calls. */
@@ -63,10 +55,9 @@ typedef struct {
 	jmethodID methods[POWER_METHOD_COUNT];
 } PowerJava;
 
-/* Guards powerJava and powerLive. It is never held across a call into Java. */
+/* Guards powerJava. It is never held across a call into Java. */
 static pthread_mutex_t powerLock = PTHREAD_MUTEX_INITIALIZER;
 static PowerJava powerJava;
-static BtrcPowerMonitor *powerLive;
 
 JNIEXPORT void JNICALL Java_dev_btrc_power_SystemPower_nativeInstall(JNIEnv *env, jclass type);
 JNIEXPORT void JNICALL Java_dev_btrc_power_SystemPower_nativeEvent(JNIEnv *env, jclass type, jint kind, jint percent);
@@ -151,12 +142,20 @@ static void powerTell(int method) {
 	(void)powerLeave(&call);
 }
 
-/* --- WakeLock --- */
-
 struct BtrcWakeLock {
 	int kind;
 	jobject held; /* the PowerManager.WakeLock of a system lock, a global reference */
 };
+
+struct BtrcPowerMonitor {
+	BtrcPowerRing ring;
+	BtrcPowerListener listener;
+	int watching;           /* SystemPower.watch() answered true */
+};
+
+#include "../PowerBackend.h"
+
+/* --- WakeLock --- */
 
 int btrcWakeLockSupported(int kind) {
 	if (kind == BTRC_WAKE_LOCK_DISPLAY) return powerAsk(POWER_CAN_HOLD_SCREEN);
@@ -206,36 +205,22 @@ static jobject powerHoldSystem(const char *reason, char **error) {
 	return held;
 }
 
-BtrcWakeLock *btrcWakeLockAcquire(int kind, const char *reason, char **error) {
-	if (error != NULL) *error = NULL;
-	if (kind != BTRC_WAKE_LOCK_DISPLAY && kind != BTRC_WAKE_LOCK_SYSTEM) {
-		powerFail(error, "no such kind of wake lock");
-		return NULL;
-	}
-	BtrcWakeLock *lock = (BtrcWakeLock *)calloc(1u, sizeof(*lock));
-	if (lock == NULL) {
-		powerFail(error, "out of memory");
-		return NULL;
-	}
-	lock->kind = kind;
-	if (kind == BTRC_WAKE_LOCK_DISPLAY) {
-		if (!powerAsk(POWER_HOLD_SCREEN)) {
-			powerFail(error, "the app has no activity to keep the screen on for, or has not installed dev.btrc.power.SystemPower");
-			free(lock);
-			return NULL;
-		}
-		return lock;
-	}
-	lock->held = powerHoldSystem(reason != NULL ? reason : "", error);
-	if (lock->held == NULL) {
-		free(lock);
-		return NULL;
-	}
-	return lock;
+static const char *powerLockError(int kind) {
+	return powerLockKind(kind) ? NULL : "no such kind of wake lock";
 }
 
-void btrcWakeLockRelease(BtrcWakeLock *lock) {
-	if (lock == NULL) return;
+static bool powerHoldLock(BtrcWakeLock *lock, int kind, const char *reason, char **error) {
+	lock->kind = kind;
+	if (kind == BTRC_WAKE_LOCK_SYSTEM) {
+		lock->held = powerHoldSystem(reason, error);
+		return lock->held != NULL;
+	}
+	if (powerAsk(POWER_HOLD_SCREEN)) return true;
+	powerFail(error, "the app has no activity to keep the screen on for, or has not installed dev.btrc.power.SystemPower");
+	return false;
+}
+
+static void powerDropLock(BtrcWakeLock *lock) {
 	if (lock->kind == BTRC_WAKE_LOCK_DISPLAY) {
 		powerTell(POWER_DROP_SCREEN);
 	} else {
@@ -247,86 +232,41 @@ void btrcWakeLockRelease(BtrcWakeLock *lock) {
 			(void)powerLeave(&call);
 		}
 	}
-	free(lock);
 }
 
 /* --- Power source --- */
 
 int btrcPowerSourceNow(void) {
-	int source = powerNumber(POWER_SOURCE, BTRC_POWER_SOURCE_UNKNOWN);
-	return source == BTRC_POWER_SOURCE_EXTERNAL || source == BTRC_POWER_SOURCE_BATTERY ? source : BTRC_POWER_SOURCE_UNKNOWN;
+	return powerKnownSource(powerNumber(POWER_SOURCE, BTRC_POWER_SOURCE_UNKNOWN));
 }
 
 int btrcPowerBatteryPercentNow(void) {
-	int percent = powerNumber(POWER_PERCENT, -1);
-	return percent < 0 || percent > 100 ? -1 : percent;
+	return powerKnownPercent(powerNumber(POWER_PERCENT, -1));
 }
 
 /* --- Monitor --- */
 
 int btrcPowerMonitorReports(int kind) {
-	switch (kind) {
-	case BTRC_POWER_EVENT_DISPLAY_OFF:
-	case BTRC_POWER_EVENT_DISPLAY_ON:
-	case BTRC_POWER_EVENT_ON_BATTERY:
-	case BTRC_POWER_EVENT_ON_EXTERNAL_POWER:
-	case BTRC_POWER_EVENT_BATTERY_LEVEL:
-		return powerAsk(POWER_INSTALLED);
-	default:
-		return 0;
-	}
+	return (powerDisplayEvent(kind) || powerBatteryEvent(kind)) && powerAsk(POWER_INSTALLED);
 }
-
-struct BtrcPowerMonitor {
-	BtrcPowerQueue queue;
-	BtrcPowerMonitor *next; /* in powerLive */
-	int watching;           /* SystemPower.watch() answered true */
-};
 
 /* The receiver's report, on the main thread. A broadcast that was on its way
  * when the last monitor stopped finds no monitor to tell. */
 JNIEXPORT void JNICALL Java_dev_btrc_power_SystemPower_nativeEvent(JNIEnv *env, jclass type, jint kind, jint percent) {
 	(void)env;
 	(void)type;
-	if (kind < 0 || kind >= BTRC_POWER_EVENT_COUNT) return;
-	int charge = percent < 0 || percent > 100 ? -1 : (int)percent;
-	pthread_mutex_lock(&powerLock);
-	for (BtrcPowerMonitor *monitor = powerLive; monitor != NULL; monitor = monitor->next) btrcPowerQueuePush(&monitor->queue, (int)kind, charge);
-	pthread_mutex_unlock(&powerLock);
+	pthread_mutex_lock(&powerLiveLock);
+	powerBroadcast(powerLive, kind, percent);
+	pthread_mutex_unlock(&powerLiveLock);
 }
 
-BtrcPowerMonitor *btrcPowerMonitorStart(char **error) {
-	if (error != NULL) *error = NULL;
-	BtrcPowerMonitor *monitor = (BtrcPowerMonitor *)calloc(1u, sizeof(*monitor));
-	if (monitor == NULL) {
-		powerFail(error, "out of memory");
-		return NULL;
-	}
-	btrcPowerQueueInit(&monitor->queue);
-	pthread_mutex_lock(&powerLock);
-	monitor->next = powerLive;
-	powerLive = monitor;
-	pthread_mutex_unlock(&powerLock);
+static bool powerWatch(BtrcPowerMonitor *monitor, char **error) {
+	(void)error;
 	monitor->watching = powerAsk(POWER_WATCH);
-	return monitor;
+	return true;
 }
 
-int btrcPowerMonitorNext(BtrcPowerMonitor *monitor, int *kind, int *batteryPercent) {
-	if (monitor == NULL) return 0;
-	return btrcPowerQueuePop(&monitor->queue, kind, batteryPercent);
-}
-
-void btrcPowerMonitorStop(BtrcPowerMonitor *monitor) {
-	if (monitor == NULL) return;
+static bool powerUnwatch(BtrcPowerMonitor *monitor) {
 	if (monitor->watching) powerTell(POWER_UNWATCH);
-	pthread_mutex_lock(&powerLock);
-	for (BtrcPowerMonitor **link = &powerLive; *link != NULL; link = &(*link)->next) {
-		if (*link == monitor) {
-			*link = monitor->next;
-			break;
-		}
-	}
-	pthread_mutex_unlock(&powerLock);
-	btrcPowerQueueDestroy(&monitor->queue);
-	free(monitor);
+	return true;
 }

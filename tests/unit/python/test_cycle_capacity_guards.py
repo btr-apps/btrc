@@ -70,7 +70,7 @@ def test_cycle_allocations_compute_checked_bytes_before_use() -> None:
     for helper_name in (
         "__btrc_cycle_grow_vertices", "__btrc_cycle_grow_edges",
         "__btrc_cycle_defer_exit", "__btrc_cycle_grow_index",
-        "__btrc_cycle_reverse_add", "__btrc_suspect_locked",
+        "__btrc_cycle_reverse_add", "__btrc_cycle_add_suspect",
     ):
         helper = CYCLES[helper_name]
         assert "__btrc_cycle_capacity_bytes" in helper.c_source

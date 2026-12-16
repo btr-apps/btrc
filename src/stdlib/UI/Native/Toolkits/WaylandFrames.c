@@ -21,18 +21,19 @@
 #include <unistd.h>
 #include <wayland-client.h>
 
+static unsigned long long framePeriod(BtrcWaylandFrames* frames);
+static bool frameStopping(BtrcWaylandFrames* frames);
+static unsigned long long dispatchLocked(BtrcWaylandFrames* frames);
+static void presentBeat(BtrcWaylandFrames* frames, unsigned long long at);
+static int waitForFrames(struct wl_display* display, int wake, int milliseconds);
+static void drain(int descriptor);
+#include "WaylandFramesPolicy.generated.h"
+
 struct BtrcWaylandFrames {
-	struct wl_display* display;
-	struct wl_event_queue* queue;
-	struct wl_surface* surface;
+	WaylandFrameClock clock;
 	pthread_t thread;
 	pthread_mutex_t lock;
-	/* Written to stop the thread or to start its clock. */
-	int wake[2];
 	unsigned long long period;
-	/* The last beat, and whether the compositor gave it. */
-	unsigned long long lastBeat;
-	bool lastHeard;
 	bool stopping;
 	struct wl_callback* pending;
 	/* Heard during the dispatch in progress, for the beat function. */
@@ -51,35 +52,20 @@ static void onDone(void* data, struct wl_callback* callback, uint32_t time) {
 
 static const struct wl_callback_listener doneListener = {onDone};
 
-static void beat(BtrcWaylandFrames* frames, unsigned long long at, bool heard) {
-	frames->lastBeat = at;
-	frames->lastHeard = heard;
-	frames->presented(frames->owner, at);
-}
+static unsigned long long framePeriod(BtrcWaylandFrames* frames) { return __atomic_load_n(&frames->period, __ATOMIC_ACQUIRE); }
 
-/* Dispatches what has arrived, then beats outside the lock. */
-static void dispatch(BtrcWaylandFrames* frames) {
+static bool frameStopping(BtrcWaylandFrames* frames) { return __atomic_load_n(&frames->stopping, __ATOMIC_ACQUIRE); }
+
+static void presentBeat(BtrcWaylandFrames* frames, unsigned long long at) { frames->presented(frames->owner, at); }
+
+/* Only dispatch holds the lock. The owner's callback can ask for another frame. */
+static unsigned long long dispatchLocked(BtrcWaylandFrames* frames) {
 	pthread_mutex_lock(&frames->lock);
 	frames->heard = 0;
-	wl_display_dispatch_queue_pending(frames->display, frames->queue);
-	unsigned long long heard = frames->heard;
-	bool beating = !frames->stopping && __atomic_load_n(&frames->period, __ATOMIC_ACQUIRE) != 0;
+	wl_display_dispatch_queue_pending(frames->clock.display, frames->clock.queue);
+	unsigned long long heard = frames->stopping || framePeriod(frames) == 0 ? 0 : frames->heard;
 	pthread_mutex_unlock(&frames->lock);
-	if (heard != 0 && beating) { beat(frames, heard, true); }
-}
-
-/* Milliseconds until the clock beats, -1 when it is stopped; beats when
- * it is due. */
-static int clockWait(BtrcWaylandFrames* frames) {
-	unsigned long long period = __atomic_load_n(&frames->period, __ATOMIC_ACQUIRE);
-	if (period == 0) { return -1; }
-	unsigned long long due = frames->lastBeat + (frames->lastHeard ? period + period / 2 : period);
-	unsigned long long now = btrcShimTicksNS();
-	if (frames->lastBeat == 0 || now >= due) {
-		beat(frames, now, false);
-		due = now + period;
-	}
-	return (int)((due - now + 999999ULL) / 1000000ULL);
+	return heard;
 }
 
 static void drain(int descriptor) {
@@ -87,82 +73,44 @@ static void drain(int descriptor) {
 	while (read(descriptor, bytes, sizeof bytes) > 0) {}
 }
 
-/* Waits on the wake pipe alone; true unless the thread is to stop. */
-static bool idle(BtrcWaylandFrames* frames) {
-	struct pollfd wakeFd = {frames->wake[0], POLLIN, 0};
-	if (poll(&wakeFd, 1, -1) < 0 && errno != EINTR) { return false; }
-	drain(frames->wake[0]);
-	return !__atomic_load_n(&frames->stopping, __ATOMIC_ACQUIRE);
+static int waitForFrames(struct wl_display* display, int wake, int milliseconds) {
+	struct pollfd fds[2] = {{wake, POLLIN, 0}, {display == NULL ? -1 : wl_display_get_fd(display), POLLIN, 0}};
+	int ready = poll(fds, display == NULL ? 1 : 2, milliseconds);
+	if (ready < 0) { return errno == EINTR ? FRAME_RETRY : FRAME_STOP; }
+	if (ready == 0) { return FRAME_RETRY; }
+	if (fds[0].revents != 0) { return FRAME_WAKE; }
+	if (fds[1].revents & POLLIN) { return FRAME_READ; }
+	return (fds[1].revents & (POLLERR | POLLHUP | POLLNVAL)) != 0 ? FRAME_STOP : FRAME_RETRY;
 }
 
 static void* run(void* data) {
 	BtrcWaylandFrames* frames = (BtrcWaylandFrames*)data;
-	for (;;) {
-		/* With the beat stopped nothing here is wanted: the thread is no reader of the display, so
-		 * it neither wakes for others' events nor holds their reads up. */
-		if (__atomic_load_n(&frames->period, __ATOMIC_ACQUIRE) == 0) {
-			if (!idle(frames)) { break; }
-			continue;
-		}
-		while (wl_display_prepare_read_queue(frames->display, frames->queue) != 0) { dispatch(frames); }
-		wl_display_flush(frames->display);
-		struct pollfd fds[2] = {{wl_display_get_fd(frames->display), POLLIN, 0}, {frames->wake[0], POLLIN, 0}};
-		int ready = poll(fds, 2, clockWait(frames));
-		if (ready <= 0) {
-			wl_display_cancel_read(frames->display);
-			if (ready == 0 || errno == EINTR) { continue; }
-			break;
-		}
-		if (fds[1].revents != 0) {
-			wl_display_cancel_read(frames->display);
-			drain(frames->wake[0]);
-			if (__atomic_load_n(&frames->stopping, __ATOMIC_ACQUIRE)) { break; }
-			continue;
-		}
-		if ((fds[0].revents & POLLIN) == 0) {
-			wl_display_cancel_read(frames->display);
-			if ((fds[0].revents & (POLLERR | POLLHUP)) != 0) { break; }
-			continue;
-		}
-		if (wl_display_read_events(frames->display) < 0) { break; }
-		dispatch(frames);
-	}
+	runFrameClock(frames, &frames->clock);
 	return NULL;
 }
 
 static void wake(BtrcWaylandFrames* frames) {
 	char byte = 1;
-	while (write(frames->wake[1], &byte, 1) < 0 && errno == EINTR) {}
+	while (write(frames->clock.wake[1], &byte, 1) < 0 && errno == EINTR) {}
 }
 
 BtrcWaylandFrames* btrcWaylandFramesNew(struct wl_display* display, struct wl_surface* surface, BtrcWaylandPresentedFn presented, void* owner) {
 	BtrcWaylandFrames* frames = (BtrcWaylandFrames*)calloc(1, sizeof *frames);
 	if (frames == NULL) { return NULL; }
-	frames->display = display;
 	frames->presented = presented;
 	frames->owner = owner;
-	if (pipe2(frames->wake, O_CLOEXEC | O_NONBLOCK) != 0) {
+	if (pipe2(frames->clock.wake, O_CLOEXEC | O_NONBLOCK) != 0) {
 		free(frames);
 		return NULL;
 	}
-	frames->queue = wl_display_create_queue(display);
-	frames->surface = (struct wl_surface*)wl_proxy_create_wrapper(surface);
-	if (frames->queue == NULL || frames->surface == NULL) {
-		if (frames->surface != NULL) { wl_proxy_wrapper_destroy(frames->surface); }
-		if (frames->queue != NULL) { wl_event_queue_destroy(frames->queue); }
-		close(frames->wake[0]);
-		close(frames->wake[1]);
+	if (!initFrameClock(&frames->clock, display, surface)) {
 		free(frames);
 		return NULL;
 	}
-	wl_proxy_set_queue((struct wl_proxy*)frames->surface, frames->queue);
-	pthread_mutex_init(&frames->lock, NULL);
-	if (pthread_create(&frames->thread, NULL, run, frames) != 0) {
-		pthread_mutex_destroy(&frames->lock);
-		wl_proxy_wrapper_destroy(frames->surface);
-		wl_event_queue_destroy(frames->queue);
-		close(frames->wake[0]);
-		close(frames->wake[1]);
+	int initialized = pthread_mutex_init(&frames->lock, NULL);
+	if (initialized != 0 || pthread_create(&frames->thread, NULL, run, frames) != 0) {
+		if (initialized == 0) { pthread_mutex_destroy(&frames->lock); }
+		releaseFrameClock(&frames->clock);
 		free(frames);
 		return NULL;
 	}
@@ -174,8 +122,8 @@ void btrcWaylandFramesWatch(BtrcWaylandFrames* frames) {
 	if (frames == NULL) { return; }
 	pthread_mutex_lock(&frames->lock);
 	if (frames->pending == NULL && !frames->stopping) {
-		frames->pending = wl_surface_frame(frames->surface);
-		wl_callback_add_listener(frames->pending, &doneListener, frames);
+		frames->pending = wl_surface_frame(frames->clock.surface);
+		if (frames->pending != NULL) { wl_callback_add_listener(frames->pending, &doneListener, frames); }
 	}
 	pthread_mutex_unlock(&frames->lock);
 }
@@ -198,9 +146,6 @@ void btrcWaylandFramesFree(BtrcWaylandFrames* frames) {
 	wake(frames);
 	pthread_join(frames->thread, NULL);
 	pthread_mutex_destroy(&frames->lock);
-	wl_proxy_wrapper_destroy(frames->surface);
-	wl_event_queue_destroy(frames->queue);
-	close(frames->wake[0]);
-	close(frames->wake[1]);
+	releaseFrameClock(&frames->clock);
 	free(frames);
 }

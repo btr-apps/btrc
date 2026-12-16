@@ -68,22 +68,20 @@ class GPUFrameStream<T> {
 		return buffer;
 	}
 
-	/// For renderers that write a frame's elements in place, with no copy:
-	/// grows the buffer no earlier frame still reads to hold `count`
-	/// elements and returns its host address. Write at most `count`
-	/// elements, then call `driverCommit`.
+	/// Reserves room for the next frame. Keep the buffer alive while using
+	/// its span and call `driverCommit` before the next reservation.
 	///
 	/// @param count the most elements the frame writes
-	/// @returns where element 0 goes
+	/// @returns the stream-owned buffer for this frame. The stream closes it.
 	/// @throws when the stream is closed or `count` is negative
-	public T* driverReserve(int count) {
+	public GPUBuffer<T> reserve(int count) {
 		if (self._closed) { throw "GPU frame stream is closed"; }
 		if (count < 0) { throw "GPU frame stream reservation is negative"; }
-		return self.bufferFor(count).driverHostElements();
+		return self.bufferFor(count);
 	}
 
 	/// For renderers that keep a frame's elements: the buffer the next
-	/// `driverReserve` or `driverCommitUnchanged` hands out, from 0 to
+	/// `reserve` or `driverCommitUnchanged` hands out, from 0 to
 	/// GPU_FRAME_STREAM_DEPTH - 1. Each buffer keeps what was written to it
 	/// until it is written again.
 	public int driverSlot {
@@ -102,7 +100,7 @@ class GPUFrameStream<T> {
 		return buffer;
 	}
 
-	/// Completes `driverReserve`: the frame wrote `count` elements.
+	/// Completes `reserve`: the frame wrote `count` elements.
 	///
 	/// @param count how many elements the frame wrote
 	/// @returns the buffer this frame's draws read

@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "NetworkTLSTransport.h"
+#include "NetworkTLSPolicy.generated.h"
 #include "URLSessionTransport.h"
 
 /* Retained wrapper around a CFArrayRef of SecCertificateRef anchors so
@@ -82,33 +83,18 @@
 
 @interface BTRCTunnelState : NSObject {
 @public
-    NSMutableData *buf;
-    int stage;
-    size_t need;
-    int finished;
+    TunnelInput input;
 }
 @end
 
 @implementation BTRCTunnelState
-- (instancetype)init {
-    self = [super init];
-    if (self) buf = [[NSMutableData alloc] init];
-    return self;
-}
-- (void)dealloc {
-#if !__has_feature(objc_arc)
-    [buf release];
-    [super dealloc];
-#endif
-}
 @end
 
 @interface BTRCAppleTLSStream : NSObject {
 @public
     nw_connection_t conn;
     dispatch_queue_t queue;
-    int eof;
-    int failed;
+    TlsReadState readState;
 }
 @end
 
@@ -172,194 +158,43 @@ static int isIpLiteral(const char *host) {
     return inet_pton(AF_INET, host, buf) == 1 || inet_pton(AF_INET6, host, buf) == 1;
 }
 
-static int connectStatusOk(const uint8_t *bytes, size_t length) {
-    if (length < 12) return 0;
-    if (memcmp(bytes, "HTTP/1.", 7) != 0) return 0;
-    if (bytes[7] < '0' || bytes[7] > '9' || bytes[8] != ' ') return 0;
-    if (bytes[9] != '2' || bytes[10] < '0' || bytes[10] > '9' || bytes[11] < '0' || bytes[11] > '9') return 0;
-    if (length > 12 && bytes[12] != ' ' && bytes[12] != '\r') return 0;
-    return 1;
+static int tunnelError(int action) {
+    switch (action) {
+        case TUNNEL_DENIED: return EACCES;
+        case TUNNEL_PROTOCOL: return EPROTO;
+        case TUNNEL_RESET: return ECONNRESET;
+        case TUNNEL_REFUSED: return ECONNREFUSED;
+        default: return EINVAL;
+    }
 }
 
-static void failTunnel(nw_framer_t framer, BTRCTunnelSpec *spec, BTRCTunnelState *state, int posixErr) {
-    state->finished = 1;
-    atomic_store(&spec->openBox->framerFailed, 1);
-    nw_framer_mark_failed_with_error(framer, posixErr);
-}
-
-static void finishTunnel(nw_framer_t framer, BTRCTunnelState *state) {
-    state->finished = 1;
-    nw_framer_pass_through_input(framer);
-    nw_framer_pass_through_output(framer);
-    nw_framer_mark_ready(framer);
-}
-
-static size_t handleConnectInput(nw_framer_t framer, BTRCTunnelSpec *spec, BTRCTunnelState *state) {
-    __block int foundEnd = 0;
-    __block int failed = 0;
-    while (!foundEnd && !failed) {
+static size_t handleTunnelInput(nw_framer_t framer, BTRCTunnelSpec *spec, TunnelInput *input) {
+    if (input->action == TUNNEL_READY || input->action < 0) return 0;
+    for (;;) {
+        size_t want = input->kind == TUNNEL_HTTP ? 4096 : tunnelRemaining(input);
         __block size_t consumed = 0;
-        bool ok = nw_framer_parse_input(framer, 1, 4096, NULL, ^size_t(uint8_t *buffer, size_t bufferLength, bool isComplete) {
-            if (!buffer || bufferLength == 0) {
-                if (isComplete) failed = 1;
-                return 0;
-            }
-            for (size_t i = 0; i < bufferLength; i++) {
-                uint8_t byte = buffer[i];
-                [state->buf appendBytes:&byte length:1];
-                consumed = i + 1;
-                size_t cur = state->buf.length;
-                if (cur >= 4) {
-                    const uint8_t *p = (const uint8_t *)state->buf.bytes;
-                    if (p[cur - 4] == '\r' && p[cur - 3] == '\n' && p[cur - 2] == '\r' && p[cur - 1] == '\n') {
-                        foundEnd = 1;
-                        return consumed;
-                    }
-                }
-                if (cur > 65536) {
-                    failed = 1;
-                    return consumed;
-                }
-            }
-            if (isComplete && !foundEnd) failed = 1;
+        bool ok = nw_framer_parse_input(framer, 1, want, NULL, ^size_t(uint8_t *buffer, size_t length, bool complete) {
+            consumed = tunnelConsume(input, buffer, length, complete);
             return consumed;
         });
-        if (!ok || consumed == 0) break;
-    }
-    if (failed) {
-        failTunnel(framer, spec, state, ECONNREFUSED);
-        return 0;
-    }
-    if (foundEnd) {
-        if (connectStatusOk((const uint8_t *)state->buf.bytes, state->buf.length)) {
-            finishTunnel(framer, state);
-        } else {
-            failTunnel(framer, spec, state, EACCES);
-        }
-    }
-    return 0;
-}
-
-static int readExactIntoState(nw_framer_t framer, BTRCTunnelState *state, int *eofFailed) {
-    while (state->buf.length < state->need) {
-        size_t want = state->need - state->buf.length;
-        __block size_t consumed = 0;
-        __block int closed = 0;
-        bool ok = nw_framer_parse_input(framer, 1, want, NULL, ^size_t(uint8_t *buffer, size_t bufferLength, bool isComplete) {
-            if (!buffer || bufferLength == 0) {
-                if (isComplete) closed = 1;
-                return 0;
-            }
-            size_t take = bufferLength < want ? bufferLength : want;
-            [state->buf appendBytes:buffer length:take];
-            consumed = take;
-            if (isComplete && state->buf.length < state->need) closed = 1;
-            return take;
-        });
-        if (closed) {
-            *eofFailed = 1;
+        if (input->action == TUNNEL_READY) {
+            nw_framer_pass_through_input(framer);
+            nw_framer_pass_through_output(framer);
+            nw_framer_mark_ready(framer);
             return 0;
         }
-        if (!ok || consumed == 0) return 0;
-    }
-    return 1;
-}
-
-static size_t handleSocks4Input(nw_framer_t framer, BTRCTunnelSpec *spec, BTRCTunnelState *state) {
-    int eofFailed = 0;
-    if (!readExactIntoState(framer, state, &eofFailed)) {
-        if (eofFailed) {
-            failTunnel(framer, spec, state, ECONNRESET);
+        if (input->action < 0) {
+            atomic_store(&spec->openBox->framerFailed, 1);
+            nw_framer_mark_failed_with_error(framer, tunnelError(input->action));
             return 0;
         }
-        return state->need - state->buf.length;
-    }
-    const uint8_t *p = (const uint8_t *)state->buf.bytes;
-    if (p[0] == 0 && p[1] == 90) {
-        finishTunnel(framer, state);
-    } else {
-        failTunnel(framer, spec, state, ECONNREFUSED);
-    }
-    return 0;
-}
-
-static size_t handleSocks5Input(nw_framer_t framer, BTRCTunnelSpec *spec, BTRCTunnelState *state) {
-    while (!state->finished) {
-        int eofFailed = 0;
-        if (!readExactIntoState(framer, state, &eofFailed)) {
-            if (eofFailed) {
-                failTunnel(framer, spec, state, ECONNRESET);
-                return 0;
-            }
-            return state->need - state->buf.length;
+        if (input->action == TUNNEL_AUTH || input->action == TUNNEL_CONNECT) {
+            NSData *step = input->action == TUNNEL_AUTH ? spec->step2 : spec->step3;
+            input->action = TUNNEL_MORE;
+            nw_framer_write_output(framer, step.bytes, step.length);
         }
-        const uint8_t *p = (const uint8_t *)state->buf.bytes;
-        if (state->stage == 0) {
-            /* Method selection reply: [0x05, method]. */
-            if (p[0] != 5) {
-                failTunnel(framer, spec, state, EPROTO);
-                return 0;
-            }
-            uint8_t method = p[1];
-            [state->buf setLength:0];
-            if (method == 0) {
-                nw_framer_write_output(framer, (const uint8_t *)spec->step3.bytes, spec->step3.length);
-                state->stage = 2;
-                state->need = 4;
-            } else if (method == 2 && spec->step2.length > 0) {
-                nw_framer_write_output(framer, (const uint8_t *)spec->step2.bytes, spec->step2.length);
-                state->stage = 1;
-                state->need = 2;
-            } else {
-                failTunnel(framer, spec, state, EACCES);
-                return 0;
-            }
-        } else if (state->stage == 1) {
-            /* Username/password auth reply: [0x01, 0x00]. */
-            if (p[0] != 1 || p[1] != 0) {
-                failTunnel(framer, spec, state, EACCES);
-                return 0;
-            }
-            [state->buf setLength:0];
-            nw_framer_write_output(framer, (const uint8_t *)spec->step3.bytes, spec->step3.length);
-            state->stage = 2;
-            state->need = 4;
-        } else if (state->stage == 2) {
-            /* CONNECT reply header: [0x05, 0x00, 0x00, atyp]. */
-            if (p[0] != 5 || p[1] != 0 || p[2] != 0) {
-                failTunnel(framer, spec, state, ECONNREFUSED);
-                return 0;
-            }
-            uint8_t atyp = p[3];
-            [state->buf setLength:0];
-            if (atyp == 1) {
-                state->stage = 4;
-                state->need = 6;
-            } else if (atyp == 4) {
-                state->stage = 4;
-                state->need = 18;
-            } else if (atyp == 3) {
-                state->stage = 3;
-                state->need = 1;
-            } else {
-                failTunnel(framer, spec, state, EPROTO);
-                return 0;
-            }
-        } else if (state->stage == 3) {
-            uint8_t domLen = p[0];
-            if (domLen == 0) {
-                failTunnel(framer, spec, state, EPROTO);
-                return 0;
-            }
-            [state->buf setLength:0];
-            state->stage = 4;
-            state->need = (size_t)domLen + 2;
-        } else {
-            finishTunnel(framer, state);
-            return 0;
-        }
+        if (!ok || consumed == 0) return tunnelRemaining(input);
     }
-    return 0;
 }
 
 static nw_protocol_definition_t tunnelFramerDefinition(void) {
@@ -382,16 +217,14 @@ static nw_protocol_definition_t tunnelFramerDefinition(void) {
 #if !__has_feature(objc_arc)
                 [state autorelease];
 #endif
-                if (spec->kind == 2) state->need = 8;
-                else if (spec->kind == 3) state->need = 2;
-
+                tunnelBegin(&state->input, spec->kind, spec->step2.length > 0);
+                if (state->input.action < 0) {
+                    atomic_store(&spec->openBox->framerFailed, 1);
+                    nw_framer_mark_failed_with_error(framer, tunnelError(state->input.action));
+                    return nw_framer_start_result_will_mark_ready;
+                }
                 nw_framer_set_input_handler(framer, ^size_t(nw_framer_t f) {
-                    if (state->finished) return 0;
-                    if (spec->kind == 1) return handleConnectInput(f, spec, state);
-                    if (spec->kind == 2) return handleSocks4Input(f, spec, state);
-                    if (spec->kind == 3) return handleSocks5Input(f, spec, state);
-                    failTunnel(f, spec, state, EINVAL);
-                    return 0;
+                    return handleTunnelInput(f, spec, &state->input);
                 });
                 nw_framer_set_output_handler(framer, ^(nw_framer_t f, nw_framer_message_t msg, size_t len, bool isComplete) {
                     (void)msg;
@@ -622,8 +455,8 @@ int btrcAppleTLSReceive(void *rawStream, char *buffer, int maximum, long long re
     if (!rawStream || !buffer || maximum <= 0) return -2;
     @autoreleasepool {
         BTRCAppleTLSStream *stream = (__bridge BTRCAppleTLSStream *)rawStream;
-        if (stream->eof) return 0;
-        if (stream->failed) return -2;
+        if (stream->readState.eof) return 0;
+        if (stream->readState.failed) return -2;
         if (remainingMs <= 0) return -1;
         dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW, remainingMs * NSEC_PER_MSEC);
         BTRCAppleReceiveBox *box = [[BTRCAppleReceiveBox alloc] init];
@@ -642,26 +475,21 @@ int btrcAppleTLSReceive(void *rawStream, char *buffer, int maximum, long long re
         int status;
         if (dispatch_semaphore_wait(box->done, deadline) != 0) {
             nw_connection_cancel(stream->conn);
-            stream->failed = 1;
+            stream->readState.failed = 1;
             status = -1;
-        } else if (box->content && dispatch_data_get_size(box->content) > 0) {
-            const void *mapped = NULL;
-            size_t mappedLen = 0;
-            dispatch_data_t contiguous = dispatch_data_create_map(box->content, &mapped, &mappedLen);
-            size_t copyLen = mappedLen > (size_t)maximum ? (size_t)maximum : mappedLen;
-            if (copyLen > 0 && mapped) memcpy(buffer, mapped, copyLen);
-#if !__has_feature(objc_arc)
-            if (contiguous) dispatch_release(contiguous);
-#endif
-            if (box->isComplete) stream->eof = 1;
-            if (box->error) stream->failed = 1;
-            status = (int)copyLen;
-        } else if (box->isComplete && !box->error) {
-            stream->eof = 1;
-            status = 0;
         } else {
-            stream->failed = 1;
-            status = -2;
+            /* Copy directly from each region into the caller's buffer.
+             * A fragmented dispatch_data_t needs no contiguous temporary. */
+            __block int copied = 0;
+            if (box->content) {
+                dispatch_data_apply(box->content, ^bool(dispatch_data_t region, size_t offset, const void *bytes, size_t size) {
+                    (void)region;
+                    (void)offset;
+                    copied += tlsCopyInput(buffer + copied, maximum - copied, bytes, size);
+                    return copied < maximum;
+                });
+            }
+            status = tlsReadResult(&stream->readState, box->isComplete, box->error, copied);
         }
 #if !__has_feature(objc_arc)
         [box release];

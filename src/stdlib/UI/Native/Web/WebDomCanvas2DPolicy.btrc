@@ -1,0 +1,135 @@
+//! Each canvas owns one list in a fixed pool. The page keeps its own copy
+//! after drawing. The host retains the checked list for inspection.
+
+enum { CANVAS_VIEW_LIMIT = 256 };
+
+struct CanvasView {
+	int element;
+	struct BtrcCanvasList list;
+	int shown;
+};
+
+struct CanvasStore {
+	struct CanvasView views[CANVAS_VIEW_LIMIT];
+	struct CanvasView* current;
+};
+
+@noThrow struct CanvasStore* canvasStore();
+@noThrow int webCreateImage();
+@noThrow bool webHasPage();
+@noThrow int btrcJsCanvas2DInstall();
+@noThrow void btrcJsCanvas2DOpen(int elementId);
+@noThrow void btrcJsCanvas2DClose(int elementId);
+@noThrow void btrcJsCanvas2DSetNumbers(int elementId, const double* numbers, int count);
+@noThrow int btrcJsCanvas2DAddImage(int elementId, const unsigned char* pixels, int width, int height);
+@noThrow void btrcJsCanvas2DDraw(int elementId);
+@noThrow void btrcCanvasListReset(struct BtrcCanvasList* list);
+@noThrow void btrcCanvasListNumber(struct BtrcCanvasList* list, double value);
+@noThrow void btrcCanvasListImage(struct BtrcCanvasList* list, const unsigned char* rgba, int width, int height);
+@noThrow bool btrcCanvasListCheck(struct BtrcCanvasList* list);
+
+// A drawing usually sends all its operands to the same element.
+@noThrow
+struct CanvasView* canvasView(int elementId) {
+	if (elementId <= 0) { return null; }
+	struct CanvasStore* store = canvasStore();
+	if (store->current != null && store->current->element == elementId) { return store->current; }
+	for (int index = 0; index < CANVAS_VIEW_LIMIT; index++) {
+		if (store->views[index].element == elementId) {
+			store->current = &store->views[index];
+			return store->current;
+		}
+	}
+	return null;
+}
+
+@noThrow
+int btrcWebDomCanvas2DCreate() {
+	struct CanvasStore* store = canvasStore();
+	struct CanvasView* slot = null;
+	for (int index = 0; index < CANVAS_VIEW_LIMIT; index++) {
+		if (store->views[index].element == 0) {
+			slot = &store->views[index];
+			break;
+		}
+	}
+	if (slot == null || btrcJsCanvas2DInstall() == 0) { return 0; }
+	int elementId = webCreateImage();
+	if (elementId <= 0) { return 0; }
+	// Element IDs restart when the application reopens.
+	struct CanvasView* stale = canvasView(elementId);
+	if (stale != null) {
+		btrcCanvasListReset(&stale->list);
+		slot = stale;
+	}
+	slot->element = elementId;
+	slot->shown = 0;
+	store->current = slot;
+	btrcJsCanvas2DOpen(elementId);
+	return elementId;
+}
+
+@noThrow
+void btrcWebDomCanvas2DRelease(int elementId) {
+	struct CanvasView* view = canvasView(elementId);
+	if (view == null) { return; }
+	btrcJsCanvas2DClose(elementId);
+	btrcCanvasListReset(&view->list);
+	view->element = 0;
+}
+
+@noThrow
+void btrcWebDomCanvas2DBegin(int elementId) {
+	struct CanvasView* view = canvasView(elementId);
+	if (view != null) { btrcCanvasListReset(&view->list); }
+}
+
+@noThrow
+void btrcWebDomCanvas2DNumber(int elementId, double value) {
+	struct CanvasView* view = canvasView(elementId);
+	if (view != null) { btrcCanvasListNumber(&view->list, value); }
+}
+
+@noThrow
+void btrcWebDomCanvas2DImage(int elementId, const unsigned char* rgba, int width, int height) {
+	struct CanvasView* view = canvasView(elementId);
+	if (view != null) { btrcCanvasListImage(&view->list, rgba, width, height); }
+}
+
+@noThrow
+bool btrcWebDomCanvas2DEnd(int elementId) {
+	struct CanvasView* view = canvasView(elementId);
+	if (view == null) { return false; }
+	struct BtrcCanvasList* list = &view->list;
+	bool accepted = btrcCanvasListCheck(list);
+	// A refused list comes back empty. Show that empty drawing on both hosts.
+	if (!accepted) { btrcCanvasListCheck(list); }
+	view->shown++;
+	if (!webHasPage()) { return accepted; }
+	btrcJsCanvas2DSetNumbers(elementId, list->numbers, list->count);
+	for (int index = 0; index < list->imageCount; index++) {
+		struct BtrcCanvasImage* image = &list->images[index];
+		if (btrcJsCanvas2DAddImage(elementId, image->pixels, image->width, image->height) == 0) {
+			btrcJsCanvas2DSetNumbers(elementId, null, 0);
+			accepted = false;
+			break;
+		}
+	}
+	btrcJsCanvas2DDraw(elementId);
+	btrcCanvasListReset(list);
+	return accepted;
+}
+
+@noThrow
+struct BtrcCanvasList* checkedList(int elementId) {
+	struct CanvasView* view = canvasView(elementId);
+	if (view == null || !view->list.checked) { return null; }
+	return &view->list;
+}
+
+@noThrow
+double canvasNumber(int elementId, int index) {
+	struct BtrcCanvasList* list = checkedList(elementId);
+	if (list == null || index < 0 || index >= list->count) { return 0.0; }
+	return list->numbers[index];
+}

@@ -1,0 +1,86 @@
+//! Borrowed fields from the Wayland text and canvas headers. The native
+//! declarations provide the layout, including the retained canvas list.
+
+struct BtrcShimControl;
+struct BtrcWaylandLabel;
+struct BtrcEditHistory;
+
+struct BtrcWaylandRect {
+	double x;
+	double y;
+	double width;
+	double height;
+};
+struct BtrcWaylandControlCanvas {
+	int width;
+	int height;
+	double scale;
+	struct BtrcWaylandRect frame;
+	struct BtrcWaylandRect clip;
+	bool dark;
+	bool enabled;
+};
+struct BtrcWaylandTextLayout {
+	void* font;
+	void* run;
+	double size;
+	double scale;
+	double width;
+	int overflow;
+	bool bold;
+	bool tried;
+};
+struct BtrcWaylandControlText {
+	char* value;
+	struct BtrcWaylandTextLayout natural;
+	struct BtrcWaylandTextLayout display;
+};
+struct BtrcWaylandTextLines {
+	double width;
+	double height;
+};
+struct BtrcGraphemes {
+	uint32_t* byteOffsets;
+	size_t count;
+};
+struct BtrcLineOpportunity {
+	uint32_t byteOffset;
+	bool mandatory;
+};
+struct BtrcLineBreaks {
+	struct BtrcLineOpportunity* items;
+	size_t count;
+};
+struct BtrcEditBuffer {
+	char* text;
+	struct BtrcGraphemes clusters;
+	size_t anchor;
+	size_t caret;
+	struct BtrcEditHistory* undo;
+	struct BtrcEditHistory* redo;
+};
+struct BtrcEditContext {
+	char text[4001];
+	int cursor;
+	int anchor;
+};
+struct BtrcCanvasList {
+	int count;
+	bool checked;
+};
+struct BtrcCanvasGlyphs {
+	const unsigned char* pixels;
+	int width;
+	int height;
+	int left;
+	int top;
+	bool color;
+	const unsigned char* overlay;
+	double ascent;
+	void* owner;
+};
+
+enum { BTRC_TEXT_UNBOUNDED = 0 };
+enum { BTRC_TEXT_MASK8 = 1, BTRC_TEXT_STRAIGHT_RGBA8 = 2, BTRC_TEXT_MASK8_RGBA8 = 3 };
+enum { BTRC_GRAPHEME_OK = 0, BTRC_GRAPHEME_INVALID = 1, BTRC_GRAPHEME_TOO_LARGE = 2 };
+enum { BTRC_LINE_BREAK_OK = 0, BTRC_LINE_BREAK_INVALID = 1, BTRC_LINE_BREAK_TOO_LARGE = 2, BTRC_LINE_BREAK_NO_MEMORY = 3 };

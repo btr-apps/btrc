@@ -124,10 +124,13 @@ INTRINSIC_TYPE_MEMBERS = MappingProxyType(
             ("length", "size_t", "method", ()),
             ("isEmpty", "bool", "method", ()),
             ("isValid", "bool", "method", ()),
+            ("getOr", "T", "method", (("size_t", "index"), ("T", "fallback"))),
             ("tryGet", "bool", "method", (("size_t", "index"), ("T*", "output"))),
             ("trySet", "bool", "method", (("size_t", "index"), ("T", "value"))),
             ("slice", "Span<T>", "method", (("size_t", "offset"), ("size_t", "count"))),
             ("sliceFrom", "Span<T>", "method", (("size_t", "offset"),)),
+            ("sliceOrEmpty", "Span<T>", "method", (("size_t", "offset"), ("size_t", "count"))),
+            ("sliceFromOrEmpty", "Span<T>", "method", (("size_t", "offset"),)),
             (
                 "trySlice",
                 "Span<T>",

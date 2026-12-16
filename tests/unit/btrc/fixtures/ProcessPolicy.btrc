@@ -38,6 +38,106 @@ int process_fd_action(void* actions, int source, int target) {
 @noThrow
 int process_signal_default(int number) { return number == 4 ? -1 : 0; }
 
+// Watch events simulate a dropped notification, a parent exit and a
+// child that either exits within the grace period or needs escalation.
+int events = 0;
+int acknowledged = 0;
+int terminated = 0;
+int forced = 0;
+
+@noThrow
+int process_watch_register(int queue, int process) { return queue == process ? -1 : 0; }
+@noThrow
+void process_watch_ack(int descriptor) { acknowledged = descriptor; }
+@noThrow
+int process_watch_event(int queue, int graceNanoseconds) {
+	if (graceNanoseconds >= 0) { return queue == 1 ? 42 : -1; }
+	events++;
+	return events == 1 ? -2 : 41;
+}
+@noThrow
+int process_watch_signal(int process, int force) {
+	if (force == 0) { terminated = process; }
+	else { forced = process; }
+	return 0;
+}
+
+int waits = 0;
+int reads = 0;
+@noThrow
+int process_wait_native(int child) {
+	waits++;
+	return waits == 1 ? 1 : 0;
+}
+@noThrow
+int process_read_native(int descriptor, void* output, int count) {
+	reads++;
+	if (reads == 1) { return -2; }
+	if (descriptor < 0) { return -1; }
+	if (count == (int)sizeof(int)) {
+		int* status = (int*)output;
+		*status = 13;
+	}
+	return count;
+}
+
+@noThrow
+int process_terminal_absent() { return -1; }
+@noThrow
+int terminal_foreground_group(int descriptor) { return descriptor == 0 ? -1 : 42; }
+@noThrow
+int process_thread_entry(void* tasks) {
+	int* entries = (int*)tasks;
+	entries[0]++;
+	return entries[entries[0]];
+}
+
+// These launchers use synthetic descriptors and process IDs. The fork
+// stand-in selects the parent path and never creates another process.
+@noThrow
+unsigned long long process_native_limit(int maximum, int unavailable, int invalid) {
+	return maximum >= 12 ? 12ULL : (unsigned long long)invalid;
+}
+@noThrow
+int process_spawn_directory(void* actions, const char* directory) { return directory == null ? 2 : 0; }
+@noThrow
+int process_actions_init(void* actions) { return actions == null ? 3 : 0; }
+@noThrow
+int process_attributes_init(void* attributes) { return attributes == null ? 4 : 0; }
+@noThrow
+int process_actions_destroy(void* actions) { return 0; }
+@noThrow
+int process_attributes_destroy(void* attributes) { return 0; }
+@noThrow
+int process_apple_start(const struct BtrcProcessLaunch* launch, void* actions, void* attributes, int* child) {
+	*child = 42;
+	return 0;
+}
+@noThrow
+int process_current_pid() { return 41; }
+@noThrow
+int process_fork() { return 43; }
+@noThrow
+void process_child_exit(int status) {}
+@noThrow
+int process_monitor_sink() { return 8; }
+@noThrow
+int process_monitor_queue() { return 9; }
+@noThrow
+int process_pipe(int* descriptors) {
+	descriptors[0] = 6;
+	descriptors[1] = 7;
+	return 0;
+}
+@noThrow
+int exec_signal_guard_begin(void* previous) { return previous == null ? -1 : 0; }
+@noThrow
+int exec_signal_guard_parent_end(const void* previous) { return previous == null ? -1 : 0; }
+@noThrow
+int process_set_group(int process) { return process < 0 ? -1 : 0; }
+@noThrow
+int process_exec_image(const struct BtrcProcessLaunch* launch, const void* previous) { return -1; }
+
 int main() {
 	if (process_finite_bound(9ULL, 10ULL, 8) != -1 || process_scan_bound(9ULL, 10ULL, 8) != 8) { return 1; }
 	if (process_finite_bound(10ULL, 10ULL, 12) != -1 || process_scan_bound(10ULL, 10ULL, 12) != 12) { return 2; }
@@ -63,10 +163,33 @@ int main() {
 	if (actions[1] != 72 || actions[2] != 23 || actions[3] != 1 || actions[4] != 70) { return 14; }
 	if (process_redirect(null, 6, 6, 7, 0, 0, 0, 0) != 0) { return 15; }
 	int channel[2] = {0, 7};
-	if (process_prepare_pipe(channel) != 0 || channel[0] != 4 || channel[1] != 7) { return 16; }
+	int errorSlot = 13;
+	if (process_prepare_pipe(channel, &errorSlot) != 0 || channel[0] != 4 || channel[1] != 7) { return 16; }
 	channel[1] = 10;
-	if (process_prepare_pipe(channel) == 0) { return 17; }
+	if (process_prepare_pipe(channel, &errorSlot) != -13) { return 17; }
 	channel[0] = 2;
 	if (move_descriptor_outside_stdio(channel) != -7 || channel[0] != -1) { return 18; }
+
+	process_watch_parent(1, 41, 42, 8);
+	if (acknowledged != 8 || events != 2 || terminated != -42 || forced != 0) { return 19; }
+	acknowledged = 0;
+	terminated = 0;
+	process_watch_parent(41, 41, 42, 9);
+	if (acknowledged != 0 || terminated != -42 || forced != -42) { return 20; }
+	terminated = 0;
+	process_watch_parent(42, 41, 42, 9);
+	if (acknowledged != 9 || terminated != 0 || events != 2) { return 21; }
+	process_reap(42);
+	if (waits != 2) { return 22; }
+	int status = 0;
+	int bytes = (int)sizeof(int);
+	if (process_read_status(8, &status, bytes) != bytes || reads != 2 || status != 13) { return 23; }
+	if (process_read_status(8, &status, 0) != 0 || process_read_status(-1, &status, 0) != -1) { return 24; }
+	if (controlling_terminal_descriptor() != 1) { return 25; }
+	int tasks[5] = {0, '.', '1', '2', 0};
+	if (process_count_threads(tasks) != 2) { return 26; }
+	tasks[0] = 0;
+	tasks[4] = -1;
+	if (process_count_threads(tasks) != -1) { return 27; }
 	return 0;
 }

@@ -33,6 +33,29 @@ int exercise_failure_batch() {
 	batch.count = 1;
 	if (cycle_defer_root(&batch, &objects[0]) == (const char*)0) { return 30; }
 	struct BtrcCycleIndex visited = {};
+	// All suspect planes must grow together. Duplicate publication must
+	// leave even a full table untouched. Unbiased hosts need no links.
+	for (int mode = 0; mode < 2; mode++) {
+		struct BtrcCycleSuspects rows = {};
+		size_t linkWidth = mode == 0 ? (size_t)0 : sizeof(int);
+		for (int i = 0; i < 300; i++) {
+			if (cycle_add_suspect(&rows, &visited, &objects[i], sizeof(int), linkWidth) != i) { return 41; }
+			((int*)rows.callbacks)[i] = i;
+			if (mode != 0) { ((int*)rows.links)[i] = i + 1; }
+			int cap = rows.capacity;
+			if (cycle_add_suspect(&rows, &visited, &objects[i], sizeof(int), linkWidth) != -1
+					|| rows.capacity != cap || visited.count != i + 1) { return 42; }
+		}
+		if (mode == 0 && rows.links != (void*)0) { return 43; }
+		for (int i = 0; i < 300; i++) {
+			if (rows.objects[i] != &objects[i] || ((int*)rows.callbacks)[i] != i) { return 44; }
+			if (mode != 0 && ((int*)rows.links)[i] != i + 1) { return 45; }
+		}
+		safe_realloc(rows.objects, (size_t)0);
+		safe_realloc(rows.callbacks, (size_t)0);
+		safe_realloc(rows.links, (size_t)0);
+		cycle_release_index(&visited);
+	}
 	struct BtrcCyclePath path = {};
 	for (int i = 0; i < 300; i++) {
 		if (cycle_reverse_add(&path, &visited, &objects[i], i - 1) == 0

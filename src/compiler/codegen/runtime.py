@@ -465,11 +465,14 @@ class RuntimeManifest:
         "GpuScalar.btrc",
         "GpuValues.btrc",
         "ProcessPolicy.btrc",
+        "Utf8.btrc",
         "OsPolicy.btrc",
         "ArcWeak.btrc",
         "ErrorPolicy.btrc",
         "ValueHash.btrc",
         "CycleOwners.btrc",
+        "ThreadPolicy.btrc",
+        "MutexPolicy.btrc",
         "CyclePolicy.btrc",
         "CycleGraph.btrc",
         "threads.c",
@@ -624,14 +627,18 @@ class RuntimeManifest:
                 raise RuntimeManifestError(
                     f"helper {name} declares asset {asset}, but its marker is in {source_entry[0]}"
                 )
-            # Restricted providers are compiled as one module. Select their
-            # individual leaves using the same variant folding as ABI assets.
+            # Select complete helpers here. Conditional branches within a
+            # native helper still use the same variant resolver.
             if "variant" in raw_helper:
                 variant = cls._FIELDS.string(raw_helper, "variant", context)
-                if not asset.endswith(".btrc") or variant not in ("batch", "standard"):
-                    raise RuntimeManifestError(f"{context}.variant requires a batch or standard btrc provider")
-                directive = "ifdef" if variant == "batch" else "ifndef"
-                source_entry = (asset, f"#{directive} BTRC_BATCH_FAST_RUNTIME\n{source_entry[1]}\n#endif")
+                guard = {
+                    "batch": "#ifdef BTRC_BATCH_FAST_RUNTIME",
+                    "standard": "#ifndef BTRC_BATCH_FAST_RUNTIME",
+                    "biased": "#ifdef __BTRC_ARC_BIASED",
+                }.get(variant)
+                if guard is None:
+                    raise RuntimeManifestError(f"{context}.variant requires batch, standard or biased")
+                source_entry = (asset, f"{guard}\n{source_entry[1]}\n#endif")
             if "platform" in raw_helper:
                 platform = cls._FIELDS.string(raw_helper, "platform", context)
                 guard = cls._PLATFORM_GUARDS.get(platform)
@@ -956,15 +963,21 @@ class RuntimeManifest:
                 worklist.extend(deps_map[dep])
             return seen
 
-        dep_symbols = {
-            helper.name: {helper.name, *helper.provided_types, *helper.provided_objects}
-            | {
+        def exported_symbols(helper: RuntimeHelperSpec) -> set[str]:
+            symbols = {helper.name, *helper.provided_types, *helper.provided_objects}
+            # Hosted btrc sections each define one function or an explicit
+            # set of types. A call to a shared dependency (e.g. runtime_fatal)
+            # does not make that dependency a symbol of the caller.
+            if helper.asset.endswith(".btrc") and helper.asset != "Bootstrap.btrc":
+                return symbols
+            # Native sections may also contain private macros and functions.
+            return symbols | {
                 token
                 for token in tokens_of(helper.source)
                 if token.startswith(("__btrc_", "btrc_", "__BTRC_", "BTRC_"))
             }
-            for helper in helpers
-        }
+
+        dep_symbols = {helper.name: exported_symbols(helper) for helper in helpers}
         threaded_tokens = {helper.name: tokens_of(helper.threaded_source) for helper in helpers}
         single_tokens = {
             helper.name: tokens_of(helper.single_threaded_source) | tokens_of(helper.batch_source) for helper in helpers
@@ -1177,7 +1190,7 @@ def _compile_provider(source: str, filename: str, imports: tuple[str, ...] = ())
     result = Compiler().compile(
         source,
         filename,
-        CompilerOptions(bootstrap_runtime=True, runtime_imports=imports),
+        CompilerOptions(bootstrap_runtime=True, runtime_imports=imports, _provider_abi=True),
     )
     if not result.successful or not result.c_source:
         details = "\n".join(f"{d.line}:{d.col}: {d.message}" for d in result.diagnostics)
@@ -1230,8 +1243,10 @@ def _hosted_sections(
         unit.function_defs = [replace(fn, name=name)]
         emitted = CEmitter().emit(unit, validated=True)
         if not emitted.startswith(declarations):
-            raise GeneratedSourceError(f"{filename}: inconsistent declarations for {name}")
-        body = "static inline " + emitted[len(declarations):].strip()
+            raise GeneratedSourceError(
+                f"{filename}: inconsistent declarations for {name}"
+            )
+        body = "static inline " + emitted[len(declarations) :].strip()
         sections.append(RuntimeSourceSection(name, body, tuple(used.values())))
     return tuple(sections)
 

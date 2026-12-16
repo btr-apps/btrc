@@ -20,10 +20,10 @@
  * RLIMIT_RTTIME: Linux kills a realtime thread that uses more CPU time than
  * the hard limit without blocking, and sends SIGXCPU at the soft limit first.
  * RealtimeKit requires a finite limit. A worker therefore blocks for a moment
- * whenever it has run BLOCK_EVERY_NANOSECONDS without sleeping, however busy
+ * whenever it has run 10 ms without sleeping, however busy
  * the pool is. Opening a pool installs a SIGXCPU handler when the signal still
  * has its default action, and sets a finite soft limit (half the hard one, or
- * DEFAULT_SOFT_RTTIME when the hard one is infinite). The handler moves the
+ * 200 ms when the hard one is infinite). The handler moves the
  * thread that overran to SCHED_OTHER instead of letting the process die, and
  * the pool then counts that worker as no longer realtime. */
 
@@ -53,15 +53,33 @@
 #else
 #include "../Linux/RealtimeKit.h"
 #endif
+#include <stdbool.h>
 
-#define WORKER_PRIORITY 75
-#define ANDROID_URGENT_AUDIO (-19)
-/* A worker that has run this long without blocking blocks for NAP_NANOSECONDS,
- * far inside any RLIMIT_RTTIME a system sets (RealtimeKit's default is 200 ms). */
-#define BLOCK_EVERY_NANOSECONDS 10000000LL
-#define NAP_NANOSECONDS 50000LL
-/* The soft RLIMIT_RTTIME, in microseconds, when the hard limit is infinite. */
-#define DEFAULT_SOFT_RTTIME 200000L
+static inline int pxSetFifo(int priority);
+static inline int pxAllowed(void);
+struct WorkerPriority;
+static inline struct WorkerPriority pxGetNice(int tid);
+static inline int pxSetNice(int tid, int priority);
+static inline int pxGrant(int* ids, int count, int priority, int* promoted);
+static inline long long pxFrequency(int cpu);
+static inline int pxNap(int nanoseconds);
+static inline int pxRealtime(void);
+
+struct WorkerSleep;
+static inline struct WorkerSleep wtNap(struct WorkerSleep duration);
+static inline int wtCreate(BtrcRealtimePlatform *platform, int slot, struct WorkerThreadStart *start);
+static inline void wtJoin(BtrcRealtimePlatform *platform, int slot);
+static inline void wtWake(BtrcRealtimePlatform *platform, void *word, int count);
+
+#include "WorkerThreadsPolicy.generated.h"
+
+_Static_assert(WORKER_THREADS == BTRC_REALTIME_MAX_WORKERS, "worker slot capacity");
+
+#if defined(__ANDROID__)
+#define BTRC_WORKER_ANDROID true
+#else
+#define BTRC_WORKER_ANDROID false
+#endif
 
 #if defined(__ANDROID__)
 typedef void *(*HintManagerGet)(void);
@@ -71,20 +89,18 @@ typedef void (*HintSessionClose)(void *session);
 #endif
 
 struct BtrcRealtimePlatform {
-    int workers;
-    long long periodNanoseconds;
-    pthread_t *threads;
-    int *started;
-    /* Written by each worker before the pool sees it begin. */
-    int *threadIds;
+    WorkerThreads roster;
+    /* Published with each startup flag. RealtimeKit and ADPF take a dense array. */
+    int threadIds[WORKER_THREADS];
 #if defined(__ANDROID__)
     void *hintLibrary;
-    void *hintSession;
+    _Atomic(void *) hintSession;
     HintSessionReport report;
     HintSessionClose closeSession;
     long long periodStart;
     _Atomic long long unreported;
 #endif
+    pthread_t threads[];
 };
 
 static long long readClock(clockid_t clockId) {
@@ -99,11 +115,15 @@ long long btrcRealtimeCpuNanoseconds(int process) {
     return readClock(process ? CLOCK_PROCESS_CPUTIME_ID : CLOCK_THREAD_CPUTIME_ID);
 }
 
-void btrcRealtimePlatformSleep(long long nanoseconds) {
-    if (nanoseconds <= 0) { return; }
-    struct timespec nap = {(time_t)(nanoseconds / 1000000000LL), (long)(nanoseconds % 1000000000LL)};
-    while (nanosleep(&nap, &nap) != 0 && errno == EINTR) {}
+static inline WorkerSleep wtNap(WorkerSleep duration) {
+    struct timespec nap = {(time_t)duration.seconds, (long)duration.nanoseconds};
+    if (nanosleep(&nap, &nap) != 0 && errno == EINTR) {
+        return (WorkerSleep){(long long)nap.tv_sec, (int)nap.tv_nsec};
+    }
+    return (WorkerSleep){0};
 }
+
+void btrcRealtimePlatformSleep(long long nanoseconds) { workerThreadSleep(nanoseconds); }
 
 static int currentThreadId(void) { return (int)syscall(SYS_gettid); }
 
@@ -158,8 +178,8 @@ static void guardCpuLimit(void) {
     if (!cpuLimitHandlerInstalled) { return; }
     struct rlimit limit;
     if (getrlimit(RLIMIT_RTTIME, &limit) != 0) { return; }
-    rlim_t soft = limit.rlim_max == RLIM_INFINITY ? (rlim_t)DEFAULT_SOFT_RTTIME : limit.rlim_max / 2u;
-    if (limit.rlim_cur == RLIM_INFINITY || limit.rlim_cur > soft) {
+    rlim_t soft = (rlim_t)posixLimit((uint64_t)limit.rlim_cur, (uint64_t)limit.rlim_max, (uint64_t)RLIM_INFINITY);
+    if (soft != limit.rlim_cur) {
         limit.rlim_cur = soft;
         if (setrlimit(RLIMIT_RTTIME, &limit) != 0) { return; }
     }
@@ -167,41 +187,52 @@ static void guardCpuLimit(void) {
 }
 #endif
 
-static int promoteThreadFifo(void) {
-    int minimum = sched_get_priority_min(SCHED_FIFO);
-    int maximum = sched_get_priority_max(SCHED_FIFO);
-    if (minimum < 0 || maximum < minimum) { return 0; }
-    int desired = WORKER_PRIORITY;
-    if (desired > maximum) { desired = maximum; }
-    if (desired < minimum) { desired = minimum; }
-    struct sched_param parameters;
-    memset(&parameters, 0, sizeof parameters);
-    parameters.sched_priority = desired;
-    if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &parameters) == 0) { return 1; }
+static inline int pxSetFifo(int priority) {
+    struct sched_param parameters = {0};
+    parameters.sched_priority = priority;
+    return pthread_setschedparam(pthread_self(), SCHED_FIFO, &parameters) == 0;
+}
+
+static inline int pxAllowed(void) {
 #if defined(RLIMIT_RTPRIO)
     struct rlimit limit;
-    if (getrlimit(RLIMIT_RTPRIO, &limit) == 0 && limit.rlim_cur != RLIM_INFINITY && limit.rlim_cur > (rlim_t)0) {
-        int allowed = limit.rlim_cur < (rlim_t)desired ? (int)limit.rlim_cur : desired;
-        if (allowed >= minimum && allowed < desired) {
-            parameters.sched_priority = allowed;
-            if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &parameters) == 0) { return 1; }
-        }
+    if (getrlimit(RLIMIT_RTPRIO, &limit) == 0 && limit.rlim_cur != RLIM_INFINITY && limit.rlim_cur <= (rlim_t)INT_MAX) {
+        return (int)limit.rlim_cur;
     }
 #endif
     return 0;
 }
 
+static inline WorkerPriority pxGetNice(int tid) {
+    errno = 0;
+    int priority = getpriority(PRIO_PROCESS, (id_t)tid);
+    return (WorkerPriority){priority, errno == 0};
+}
+
+static inline int pxSetNice(int tid, int priority) {
+    return setpriority(PRIO_PROCESS, (id_t)tid, priority) == 0;
+}
+
+static inline int pxGrant(int *ids, int count, int priority, int *promoted) {
 #if defined(__ANDROID__)
-static _Thread_local int originalNice;
-static _Thread_local int changedNice;
+    (void)ids;
+    (void)count;
+    (void)priority;
+    (void)promoted;
+    return 0;
+#else
+    guardCpuLimit();
+    int granted = btrcRealtimeKitPromote(ids, count, priority, promoted);
+    guardCpuLimit();
+    return granted;
 #endif
+}
+
+static _Thread_local PosixDriver driver;
 
 int btrcRealtimeDemoteCurrentThread(void) {
 #if defined(__ANDROID__)
-    if (changedNice) {
-        if (setpriority(PRIO_PROCESS, (id_t)currentThreadId(), originalNice) != 0) return 0;
-        changedNice = 0;
-    }
+    if (!posixRestore(&driver, currentThreadId())) { return 0; }
 #endif
     struct sched_param normal = {0};
     return pthread_setschedparam(pthread_self(), SCHED_OTHER, &normal) == 0;
@@ -209,98 +240,64 @@ int btrcRealtimeDemoteCurrentThread(void) {
 
 int btrcRealtimePlatformPromoteCurrent(long long periodNanoseconds) {
     (void)periodNanoseconds;
-    if (promoteThreadFifo()) { return 1; }
-#if defined(__ANDROID__)
-    if (changedNice) return 1;
-    id_t tid = (id_t)currentThreadId();
-    errno = 0;
-    originalNice = getpriority(PRIO_PROCESS, tid);
-    if (errno || setpriority(PRIO_PROCESS, tid, ANDROID_URGENT_AUDIO) != 0) return 0;
-    changedNice = 1;
-    return 1;
-#else
-    guardCpuLimit();
-    int threadId = currentThreadId();
-    int promoted = 0;
-    int granted = btrcRealtimeKitPromote(&threadId, 1, WORKER_PRIORITY, &promoted) == 1 ? 1 : 0;
-    guardCpuLimit();
-    return granted;
-#endif
+    return posixPromote(&driver, currentThreadId(), BTRC_WORKER_ANDROID,
+                        sched_get_priority_min(SCHED_FIFO), sched_get_priority_max(SCHED_FIFO));
 }
 
-/* The CPUs with the highest maximum clock: the big cores of a big.LITTLE or
- * hybrid processor, every online CPU otherwise. */
+static inline long long pxFrequency(int cpu) {
+    char path[96];
+    snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", cpu);
+    FILE *file = fopen(path, "r");
+    if (file == NULL) { return 0; }
+    long frequency = 0;
+    int readCount = fscanf(file, "%ld", &frequency);
+    fclose(file);
+    return readCount == 1 ? (long long)frequency : 0;
+}
+
 int btrcRealtimePlatformPerformanceCores(void) {
-    long online = sysconf(_SC_NPROCESSORS_ONLN);
-    if (online <= 0) { return 1; }
-    long fastest = 0;
-    int fast = 0;
-    for (long cpu = 0; cpu < online && cpu < 4096; cpu++) {
-        char path[96];
-        snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%ld/cpufreq/cpuinfo_max_freq", cpu);
-        FILE *file = fopen(path, "r");
-        if (file == NULL) { return (int)online; }
-        long frequency = 0;
-        int read = fscanf(file, "%ld", &frequency);
-        fclose(file);
-        if (read != 1 || frequency <= 0) { return (int)online; }
-        if (frequency > fastest) {
-            fastest = frequency;
-            fast = 1;
-        } else if (frequency == fastest) {
-            fast++;
-        }
-    }
-    return fast > 0 ? fast : (int)online;
+    return posixCores((int)sysconf(_SC_NPROCESSORS_ONLN));
 }
-
-/* When this thread last blocked, for the RLIMIT_RTTIME guard. */
 
 BtrcRealtimePlatform *btrcRealtimePlatformOpen(int workers, long long periodNanoseconds) {
 #if !defined(__ANDROID__)
     guardCpuLimit();
 #endif
-    BtrcRealtimePlatform *platform = calloc(1, sizeof *platform);
+    BtrcRealtimePlatform *platform = workerThreadStorage(workers, sizeof *platform, sizeof(pthread_t));
     if (platform == NULL) { return NULL; }
-    size_t slots = workers > 0 ? (size_t)workers : 1u;
-    platform->threads = calloc(slots, sizeof(pthread_t));
-    platform->started = calloc(slots, sizeof(int));
-    platform->threadIds = calloc(slots, sizeof(int));
-    if (platform->threads == NULL || platform->started == NULL || platform->threadIds == NULL) {
-        btrcRealtimePlatformClose(platform);
-        return NULL;
-    }
-    platform->workers = workers;
-    platform->periodNanoseconds = periodNanoseconds;
 #if defined(__ANDROID__)
+    atomic_init(&platform->hintSession, NULL);
     atomic_init(&platform->unreported, 0LL);
 #endif
+    platform->roster = workerThreads(workers, periodNanoseconds);
     return platform;
 }
 
 void btrcRealtimePlatformClose(BtrcRealtimePlatform *platform) {
     if (platform == NULL) { return; }
 #if defined(__ANDROID__)
-    if (platform->hintSession != NULL && platform->closeSession != NULL) { platform->closeSession(platform->hintSession); }
+    void *session = atomic_load_explicit(&platform->hintSession, memory_order_acquire);
+    if (session != NULL) { platform->closeSession(session); }
     if (platform->hintLibrary != NULL) { dlclose(platform->hintLibrary); }
 #endif
-    free(platform->threads);
-    free(platform->started);
-    free(platform->threadIds);
     free(platform);
 }
 
+static inline int wtCreate(BtrcRealtimePlatform *platform, int slot, struct WorkerThreadStart *start) {
+    return pthread_create(&platform->threads[slot], NULL, start->entry, start->argument);
+}
+
+static inline void wtJoin(BtrcRealtimePlatform *platform, int slot) {
+    pthread_join(platform->threads[slot], NULL);
+}
+
 int btrcRealtimePlatformStart(BtrcRealtimePlatform *platform, int index, void *(*entry)(void *), void *argument) {
-    if (index < 1 || index > platform->workers) { return -1; }
-    if (pthread_create(&platform->threads[index - 1], NULL, entry, argument) != 0) { return -1; }
-    platform->started[index - 1] = 1;
-    return 0;
+    struct WorkerThreadStart start = {entry, argument};
+    return workerThreadStart(&platform->roster, platform, index, &start);
 }
 
 void btrcRealtimePlatformJoin(BtrcRealtimePlatform *platform, int index) {
-    if (index < 1 || index > platform->workers || !platform->started[index - 1]) { return; }
-    pthread_join(platform->threads[index - 1], NULL);
-    platform->started[index - 1] = 0;
+    workerThreadJoin(&platform->roster, platform, index);
 }
 
 int btrcRealtimePlatformWorkerBegin(BtrcRealtimePlatform *platform, int index) {
@@ -308,12 +305,8 @@ int btrcRealtimePlatformWorkerBegin(BtrcRealtimePlatform *platform, int index) {
     snprintf(name, sizeof name, "btrc-rt-%d", index);
     pthread_setname_np(pthread_self(), name);
     platform->threadIds[index - 1] = currentThreadId();
-    if (promoteThreadFifo()) { return 1; }
-#if defined(__ANDROID__)
-    return setpriority(PRIO_PROCESS, (id_t)platform->threadIds[index - 1], ANDROID_URGENT_AUDIO) == 0 ? 1 : 0;
-#else
-    return 0;
-#endif
+    return posixPromote(NULL, platform->threadIds[index - 1], BTRC_WORKER_ANDROID,
+                        sched_get_priority_min(SCHED_FIFO), sched_get_priority_max(SCHED_FIFO));
 }
 
 void btrcRealtimePlatformWorkerEnd(BtrcRealtimePlatform *platform, int index) {
@@ -322,10 +315,9 @@ void btrcRealtimePlatformWorkerEnd(BtrcRealtimePlatform *platform, int index) {
 }
 
 void btrcRealtimePlatformAfterStart(BtrcRealtimePlatform *platform, int workers, int *promoted) {
-    if (workers <= 0) { return; }
 #if defined(__ANDROID__)
     (void)promoted;
-    if (platform->periodNanoseconds <= 0) { return; }
+    if (!posixHintEnabled(workers, platform->roster.period)) { return; }
     platform->hintLibrary = dlopen("libandroid.so", RTLD_NOW | RTLD_LOCAL);
     if (platform->hintLibrary == NULL) { return; }
     /* dlsym returns an object pointer; ISO C has no cast from it to a function
@@ -344,49 +336,54 @@ void btrcRealtimePlatformAfterStart(BtrcRealtimePlatform *platform, int workers,
     memcpy(&platform->report, &symbols[2], sizeof platform->report);
     memcpy(&platform->closeSession, &symbols[3], sizeof platform->closeSession);
     void *manager = getManager();
-    int32_t threadIds[BTRC_REALTIME_MAX_WORKERS];
-    for (int i = 0; i < workers; i++) { threadIds[i] = platform->threadIds[i]; }
     if (manager != NULL) {
-        platform->hintSession = createSession(manager, threadIds, (size_t)workers, (int64_t)platform->periodNanoseconds);
+        void *session = createSession(manager, platform->threadIds, (size_t)workers, (int64_t)platform->roster.period);
+        /* Worker one may already be idle. Publish the report function with the session. */
+        atomic_store_explicit(&platform->hintSession, session, memory_order_release);
     }
 #else
-    btrcRealtimeKitPromote(platform->threadIds, workers, WORKER_PRIORITY, promoted);
-    guardCpuLimit();
+    posixGrant(platform->threadIds, workers, promoted);
 #endif
 }
 
 void btrcRealtimePlatformWorkerIdle(BtrcRealtimePlatform *platform, int index) {
 #if defined(__ANDROID__)
-    if (index != 1 || platform->hintSession == NULL) { return; }
+    if (index != 1) { return; }
+    void *session = atomic_load_explicit(&platform->hintSession, memory_order_acquire);
+    if (session == NULL) { return; }
     long long duration = atomic_exchange_explicit(&platform->unreported, 0LL, memory_order_acquire);
-    if (duration > 0) { platform->report(platform->hintSession, (int64_t)duration); }
+    if (duration > 0) { platform->report(session, (int64_t)duration); }
 #else
     (void)platform;
     (void)index;
 #endif
 }
 
+/* EAGAIN means the word had changed and the thread never slept. */
+static inline int waitWord(void *word, uint32_t expected, long long nanoseconds) {
+    WorkerSleep duration = workerSleepTime(nanoseconds);
+    struct timespec timeout = {(time_t)duration.seconds, duration.nanoseconds};
+    return syscall(SYS_futex, word, FUTEX_WAIT_PRIVATE, expected, &timeout, NULL, 0) == 0 || errno == ETIMEDOUT;
+}
+
+static inline int pxNap(int nanoseconds) {
+    uint32_t never = 0u;
+    return waitWord(&never, 0u, nanoseconds);
+}
+
 void btrcRealtimePlatformWait(BtrcRealtimePlatform *platform, _Atomic uint32_t *word, uint32_t expected, long long timeoutNanoseconds) {
     (void)platform;
-    struct timespec limit = {(time_t)(timeoutNanoseconds / 1000000000LL), (long)(timeoutNanoseconds % 1000000000LL)};
-    /* EAGAIN means the word had already changed and the thread never slept. */
-    if (syscall(SYS_futex, (void *)word, FUTEX_WAIT_PRIVATE, expected, &limit, NULL, 0) == 0 || errno == ETIMEDOUT) {
-        lastBlocked = btrcRealtimePlatformNow();
-    }
+    if (waitWord(word, expected, timeoutNanoseconds)) { lastBlocked = btrcRealtimePlatformNow(); }
 }
 
 void btrcRealtimePlatformWorkerYield(BtrcRealtimePlatform *platform, long long now) {
     (void)platform;
-    if (lastBlocked == 0) {
-        lastBlocked = now;
-        return;
-    }
-    if (now - lastBlocked < BLOCK_EVERY_NANOSECONDS) { return; }
-    /* A futex wait on a word nobody changes always sleeps for the timeout. */
-    uint32_t never = 0u;
-    struct timespec nap = {0, (long)NAP_NANOSECONDS};
-    syscall(SYS_futex, (void *)&never, FUTEX_WAIT_PRIVATE, 0u, &nap, NULL, 0);
-    lastBlocked = btrcRealtimePlatformNow();
+    lastBlocked = posixYield(lastBlocked, now);
+}
+
+static inline int pxRealtime(void) {
+    int policy = sched_getscheduler(0);
+    return policy == SCHED_FIFO || policy == SCHED_RR;
 }
 
 int btrcRealtimePlatformWorkerRealtime(BtrcRealtimePlatform *platform) {
@@ -396,16 +393,19 @@ int btrcRealtimePlatformWorkerRealtime(BtrcRealtimePlatform *platform) {
 #else
     static _Thread_local long long seenDemotions;
     long long demotions = atomic_load_explicit(&cpuLimitDemotions, memory_order_relaxed);
-    if (demotions == seenDemotions) { return 1; }
+    int realtime = posixCheck(seenDemotions, demotions);
     seenDemotions = demotions;
-    int policy = sched_getscheduler(0);
-    return policy == SCHED_FIFO || policy == SCHED_RR;
+    return realtime;
 #endif
 }
 
-void btrcRealtimePlatformWake(BtrcRealtimePlatform *platform, _Atomic uint32_t *word, int count) {
+static inline void wtWake(BtrcRealtimePlatform *platform, void *word, int count) {
     (void)platform;
-    syscall(SYS_futex, (void *)word, FUTEX_WAKE_PRIVATE, count, NULL, NULL, 0);
+    syscall(SYS_futex, word, FUTEX_WAKE_PRIVATE, count, NULL, NULL, 0);
+}
+
+void btrcRealtimePlatformWake(BtrcRealtimePlatform *platform, _Atomic uint32_t *word, int count) {
+    workerThreadWake(platform, word, count, platform->roster.capacity, WORKER_FUTEX);
 }
 
 int btrcRealtimePlatformUseDevice(BtrcRealtimePlatform *platform, const char *deviceId) {
@@ -437,8 +437,9 @@ void btrcRealtimePlatformPeriodBegin(BtrcRealtimePlatform *platform, long long n
 
 void btrcRealtimePlatformPeriodEnd(BtrcRealtimePlatform *platform, long long now) {
 #if defined(__ANDROID__)
-    if (platform->hintSession != NULL && platform->periodStart > 0) {
-        atomic_store_explicit(&platform->unreported, now - platform->periodStart, memory_order_release);
+    if (atomic_load_explicit(&platform->hintSession, memory_order_acquire) != NULL) {
+        long long duration = posixDuration(platform->periodStart, now);
+        if (duration > 0) { atomic_store_explicit(&platform->unreported, duration, memory_order_release); }
     }
 #else
     (void)platform;

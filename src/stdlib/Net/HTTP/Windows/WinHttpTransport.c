@@ -9,6 +9,7 @@
 #include <windows.h>
 #include <winhttp.h>
 #include <stdlib.h>
+#include <limits.h>
 #include <string.h>
 
 #include "WinHttpTransport.h"
@@ -66,16 +67,7 @@ static int btrcWinHttpWhy(DWORD code) {
 	}
 }
 
-/* What is left of the deadline, at least one millisecond while any is. */
-static int btrcWinHttpLeft(ULONGLONG deadline) {
-	ULONGLONG now = GetTickCount64();
-	if (now >= deadline) { return 0; }
-	ULONGLONG left = deadline - now;
-	return left > 0x7fffffffULL ? 0x7fffffff : (int)left;
-}
-
-/* Adds one `Name: value` line, replacing a field of the same name. */
-static BOOL btrcWinHttpField(HINTERNET request, const char* line, int length) {
+static int winHttpField(void* request, const char* line, int length) {
 	wchar_t* wide = btrcWinHttpWide(line, length);
 	if (wide == NULL) { return FALSE; }
 	BOOL added = WinHttpAddRequestHeaders(request, wide, (DWORD)-1, WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE);
@@ -83,13 +75,51 @@ static BOOL btrcWinHttpField(HINTERNET request, const char* line, int length) {
 	return added;
 }
 
+static int winHttpTimeout(void* request, int ms) {
+	return WinHttpSetTimeouts(request, ms, ms, ms, ms);
+}
+
+static int winHttpSend(void* request, const char* body, int size) {
+	LPVOID data = size > 0 ? (LPVOID)body : WINHTTP_NO_REQUEST_DATA;
+	if (WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0, data, (DWORD)size, (DWORD)size, 0)) { return 0; }
+	return btrcWinHttpWhy(GetLastError());
+}
+
+static int winHttpReceive(void* request) {
+	if (!WinHttpReceiveResponse(request, NULL)) { return -btrcWinHttpWhy(GetLastError()); }
+	DWORD status = 0;
+	DWORD size = sizeof(status);
+	if (!WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+			WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX) || status > INT_MAX) {
+		return -BTRC_WIN_HTTP_INVALID_RESPONSE;
+	}
+	return (int)status;
+}
+
+static long long winHttpAvailable(void* request) {
+	DWORD available = 0;
+	if (!WinHttpQueryDataAvailable(request, &available)) { return -btrcWinHttpWhy(GetLastError()); }
+	return available;
+}
+
+static int winHttpRead(void* request, char* bytes, int size) {
+	DWORD read = 0;
+	if (!WinHttpReadData(request, bytes, (DWORD)size, &read)) { return -btrcWinHttpWhy(GetLastError()); }
+	return (int)read;
+}
+
+#include "WinHttpTransportPolicy.generated.h"
+_Static_assert(HTTP_DEADLINE == BTRC_WIN_HTTP_TIMED_OUT && HTTP_BAD_RESPONSE == BTRC_WIN_HTTP_INVALID_RESPONSE &&
+	HTTP_BAD_FIELD == BTRC_WIN_HTTP_INVALID_HEADER && HTTP_OVERSIZE == BTRC_WIN_HTTP_TOO_LARGE &&
+	HTTP_NO_MEMORY == BTRC_WIN_HTTP_OUT_OF_MEMORY, "WinHTTP failure ABI");
+
 int btrcWinHttpRequest(const char* method, const char* url, const char* headers, const char* requestBody, int requestLength, int timeoutMilliseconds, int maxResponseBytes, char** body, int* bodyLength, int* failure) {
 	BtrcWinHttp state;
 	memset(&state, 0, sizeof(state));
 	*body = NULL;
 	*bodyLength = 0;
 	*failure = 0;
-	ULONGLONG deadline = GetTickCount64() + (ULONGLONG)(timeoutMilliseconds > 0 ? timeoutMilliseconds : 1);
+	ULONGLONG deadline = winHttpDeadline(timeoutMilliseconds);
 	state.url = btrcWinHttpWide(url, (int)strlen(url));
 	state.method = btrcWinHttpWide(method, (int)strlen(method));
 	if (state.url == NULL || state.method == NULL) { return btrcWinHttpFinish(&state, 0, BTRC_WIN_HTTP_INVALID_URL, failure); }
@@ -103,16 +133,9 @@ int btrcWinHttpRequest(const char* method, const char* url, const char* headers,
 	if (!WinHttpCrackUrl(state.url, 0, 0, &parts) || parts.dwHostNameLength == 0) { return btrcWinHttpFinish(&state, 0, BTRC_WIN_HTTP_INVALID_URL, failure); }
 	if (parts.nScheme != INTERNET_SCHEME_HTTP && parts.nScheme != INTERNET_SCHEME_HTTPS) { return btrcWinHttpFinish(&state, 0, BTRC_WIN_HTTP_INVALID_URL, failure); }
 	state.host = (wchar_t*)calloc((size_t)parts.dwHostNameLength + 1, sizeof(wchar_t));
-	/* The path and the query; a fragment never leaves the client. */
-	size_t extra = 0;
-	while (extra < parts.dwExtraInfoLength && parts.lpszExtraInfo[extra] != L'#') { extra++; }
-	state.target = (wchar_t*)calloc((size_t)parts.dwUrlPathLength + extra + 2, sizeof(wchar_t));
+	state.target = winHttpTarget(parts.lpszUrlPath, parts.dwUrlPathLength, parts.lpszExtraInfo, parts.dwExtraInfoLength);
 	if (state.host == NULL || state.target == NULL) { return btrcWinHttpFinish(&state, 0, BTRC_WIN_HTTP_OUT_OF_MEMORY, failure); }
 	memcpy(state.host, parts.lpszHostName, parts.dwHostNameLength * sizeof(wchar_t));
-	size_t written = 0;
-	if (parts.dwUrlPathLength == 0) { state.target[written++] = L'/'; }
-	else { memcpy(state.target, parts.lpszUrlPath, parts.dwUrlPathLength * sizeof(wchar_t)); written = parts.dwUrlPathLength; }
-	memcpy(state.target + written, parts.lpszExtraInfo, extra * sizeof(wchar_t));
 
 	state.session = WinHttpOpen(L"btrc", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
 	if (state.session == NULL) { return btrcWinHttpFinish(&state, 0, btrcWinHttpWhy(GetLastError()), failure); }
@@ -124,55 +147,10 @@ int btrcWinHttpRequest(const char* method, const char* url, const char* headers,
 	DWORD disabled = WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION;
 	if (!WinHttpSetOption(state.request, WINHTTP_OPTION_DISABLE_FEATURE, &disabled, sizeof(disabled))) { return btrcWinHttpFinish(&state, 0, btrcWinHttpWhy(GetLastError()), failure); }
 
-	const char* line = headers;
-	while (line != NULL && *line != '\0') {
-		const char* end = strstr(line, "\r\n");
-		int length = end == NULL ? (int)strlen(line) : (int)(end - line);
-		if (length > 0 && !btrcWinHttpField(state.request, line, length)) { return btrcWinHttpFinish(&state, 0, BTRC_WIN_HTTP_INVALID_HEADER, failure); }
-		line = end == NULL ? NULL : end + 2;
-	}
-
-	int left = btrcWinHttpLeft(deadline);
-	if (left == 0 || !WinHttpSetTimeouts(state.request, left, left, left, left)) { return btrcWinHttpFinish(&state, 0, BTRC_WIN_HTTP_TIMED_OUT, failure); }
-	LPVOID payload = requestLength > 0 ? (LPVOID)requestBody : WINHTTP_NO_REQUEST_DATA;
-	if (!WinHttpSendRequest(state.request, WINHTTP_NO_ADDITIONAL_HEADERS, 0, payload, (DWORD)requestLength, (DWORD)requestLength, 0)) { return btrcWinHttpFinish(&state, 0, btrcWinHttpWhy(GetLastError()), failure); }
-	left = btrcWinHttpLeft(deadline);
-	if (left == 0) { return btrcWinHttpFinish(&state, 0, BTRC_WIN_HTTP_TIMED_OUT, failure); }
-	WinHttpSetTimeouts(state.request, left, left, left, left);
-	if (!WinHttpReceiveResponse(state.request, NULL)) { return btrcWinHttpFinish(&state, 0, btrcWinHttpWhy(GetLastError()), failure); }
-	DWORD status = 0;
-	DWORD size = sizeof(status);
-	if (!WinHttpQueryHeaders(state.request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX) || status < 100 || status > 599) {
-		return btrcWinHttpFinish(&state, 0, BTRC_WIN_HTTP_INVALID_RESPONSE, failure);
-	}
-
-	int capacity = 0;
-	int held = 0;
-	while (1) {
-		left = btrcWinHttpLeft(deadline);
-		if (left == 0) { return btrcWinHttpFinish(&state, 0, BTRC_WIN_HTTP_TIMED_OUT, failure); }
-		WinHttpSetTimeouts(state.request, left, left, left, left);
-		DWORD available = 0;
-		if (!WinHttpQueryDataAvailable(state.request, &available)) { return btrcWinHttpFinish(&state, 0, btrcWinHttpWhy(GetLastError()), failure); }
-		if (available == 0) { break; }
-		if (available > (DWORD)(maxResponseBytes - held)) { return btrcWinHttpFinish(&state, 0, BTRC_WIN_HTTP_TOO_LARGE, failure); }
-		if ((int)available > capacity - held) {
-			int wanted = held + (int)available;
-			int grown = capacity < 4096 ? 4096 : capacity;
-			while (grown < wanted) { grown = grown > 0x3fffffff ? wanted : grown * 2; }
-			char* larger = (char*)realloc(state.body, (size_t)grown);
-			if (larger == NULL) { return btrcWinHttpFinish(&state, 0, BTRC_WIN_HTTP_OUT_OF_MEMORY, failure); }
-			state.body = larger;
-			capacity = grown;
-		}
-		DWORD read = 0;
-		if (!WinHttpReadData(state.request, state.body + held, available, &read)) { return btrcWinHttpFinish(&state, 0, btrcWinHttpWhy(GetLastError()), failure); }
-		if (read == 0) { break; }
-		held += (int)read;
-	}
+	int result = winHttpExchange(state.request, headers, requestBody, requestLength, deadline, maxResponseBytes, &state.body, bodyLength);
+	if (result <= 0) { return btrcWinHttpFinish(&state, 0, -result, failure); }
 	*body = state.body;
-	*bodyLength = held;
-	return btrcWinHttpFinish(&state, (int)status, 0, failure);
+	return btrcWinHttpFinish(&state, result, 0, failure);
 }
 
 void btrcWinHttpRelease(char* body) { free(body); }

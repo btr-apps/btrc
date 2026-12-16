@@ -13,6 +13,7 @@
 //! so sudden Unicode bursts stream across frames without stalling a display
 //! tick.
 
+import Library.Core.Collections.Array;
 import Library.Core.Collections.Vector;
 import Library.Core.Text.Strings;
 import Library.GPU.GPUDevice;
@@ -44,14 +45,20 @@ struct UIGlyph {
 	int page;
 };
 
+struct UIGlyphPlacement {
+	int x;
+	int y;
+	int page;
+};
+
 /// The glyph, icon and image texture of one renderer. UI thread.
 class UIGlyphAtlas {
 	private GPUDevice _device;
 	private UIFontSet _fonts;
 	private GPUTexture2D _texture;
 	private int _size;
-	private UIGlyph* _glyphs = null;
-	private UIGlyph* _rehash = null;
+	private Array<UIGlyph> _glyphs;
+	private Array<UIGlyph> _rehash;
 	private int _slots = 0;
 	private int _glyphCount = 0;
 	private int _imageShelfX = 0;
@@ -93,8 +100,8 @@ class UIGlyphAtlas {
 		self._size = size;
 		self._texture = GPUTexture2D.create(device, size, size, GPU_FORMAT_RGBA8_UNORM, GPU_TEXTURE_USE_SAMPLED, true);
 		self._slots = 8192;
-		self._glyphs = (UIGlyph*)__btrc_safe_calloc((size_t)self._slots, sizeof(UIGlyph));
-		self._rehash = (UIGlyph*)__btrc_safe_calloc((size_t)self._slots, sizeof(UIGlyph));
+		self._glyphs = new Array<UIGlyph>(self._slots);
+		self._rehash = new Array<UIGlyph>(self._slots);
 		self._imageBandEnd = size >= 128 ? size / 4 : size / 3;
 		if (self._imageBandEnd < 16) { self._imageBandEnd = 16; }
 		self.initPages();
@@ -190,8 +197,14 @@ class UIGlyphAtlas {
 		return self._imageShelfY + height + 1 <= self._imageBandEnd;
 	}
 
+	private void clearGlyphs() {
+		var owner = self._glyphs;
+		UIGlyph empty = {};
+		Span(owner).fill(empty);
+	}
+
 	private void reset() {
-		memset(self._glyphs, 0, (size_t)self._slots * sizeof(UIGlyph));
+		self.clearGlyphs();
 		self._glyphCount = 0;
 		self._imageShelfX = 0;
 		self._imageShelfY = 0;
@@ -209,7 +222,7 @@ class UIGlyphAtlas {
 			if (grown > self._size - 32) { grown = self._size - 32; }
 			if (grown > self._imageBandEnd) {
 				self._imageBandEnd = grown;
-				memset(self._glyphs, 0, (size_t)self._slots * sizeof(UIGlyph));
+				self.clearGlyphs();
 				self._glyphCount = 0;
 				self.initPages();
 				self.resets++;
@@ -273,28 +286,29 @@ class UIGlyphAtlas {
 		self.generation++;
 		if (sameFrame) { self.resets++; }
 
-		/* Rehash surviving glyphs in place using the preallocated scratch array. */
+		// Reinsert survivors directly into the spare table, then exchange owners.
+		var active = self._glyphs;
+		var spare = self._rehash;
+		var source = Span(active);
+		var target = Span(spare);
+		UIGlyph empty = {};
+		target.fill(empty);
 		int kept = 0;
-		for (int i = 0; i < self._slots; i++) {
-			UIGlyph g = self._glyphs[i];
-			if (g.key != 0ULL && g.page != victim) {
-				self._rehash[kept] = g;
-				kept++;
-			}
-		}
-		memset(self._glyphs, 0, (size_t)self._slots * sizeof(UIGlyph));
 		int mask = self._slots - 1;
-		for (int i = 0; i < kept; i++) {
-			UIGlyph g = self._rehash[i];
-			int slot = (int)((g.key * 11400714819323198485ULL) >> 51u) & mask;
-			while (self._glyphs[slot].key != 0ULL) { slot = (slot + 1) & mask; }
-			self._glyphs[slot] = g;
+		for glyph in source {
+			if (glyph.key == 0ULL || glyph.page == victim) { continue; }
+			int slot = (int)((glyph.key * 11400714819323198485ULL) >> 51u) & mask;
+			while (target[slot].key != 0ULL) { slot = (slot + 1) & mask; }
+			target[slot] = glyph;
+			kept++;
 		}
+		self._glyphs = spare;
+		self._rehash = active;
 		self._glyphCount = kept;
 		return victim;
 	}
 
-	private int packGlyph(Image pixels, int* outX, int* outY) {
+	private UIGlyphPlacement packGlyph(Image pixels) {
 		int width = pixels.width;
 		int height = pixels.height;
 		int page = -1;
@@ -324,7 +338,7 @@ class UIGlyphAtlas {
 				self._pageLastUsed[0] = self._frameTick;
 				self._pageGlyphCount[0] = 0;
 				self._activePage = 0;
-				memset(self._glyphs, 0, (size_t)self._slots * sizeof(UIGlyph));
+				self.clearGlyphs();
 				self._glyphCount = 0;
 				self.pageEvictions++;
 				self.generation++;
@@ -342,9 +356,8 @@ class UIGlyphAtlas {
 		if (height + 1 > self._pageShelfHeight[page]) { self._pageShelfHeight[page] = height + 1; }
 		self._pageLastUsed[page] = self._frameTick;
 		self._pageGlyphCount[page]++;
-		*outX = x;
-		*outY = y;
-		return page;
+		UIGlyphPlacement placement = {x, y, page};
+		return placement;
 	}
 
 	/// Adds an RGBA image, kept for the atlas's lifetime. Images larger than
@@ -408,9 +421,10 @@ class UIGlyphAtlas {
 			int length = text.length();
 			int pos = 0;
 			while (pos < length) {
-				int cp = UTF8.decode(text, length, &pos);
-				if (cp < 0) { break; }
-				self.glyph(font, pixelSize, cp);
+				var scalar = UTF8.scalarAt(text, length, pos);
+				if (scalar.codePoint < 0) { break; }
+				pos += scalar.width > 0 ? scalar.width : 1;
+				self.glyph(font, pixelSize, scalar.codePoint);
 			}
 		} finally {
 			self._perFrameBudget = savedBudget;
@@ -430,11 +444,13 @@ class UIGlyphAtlas {
 		key = key == 0ULL ? 1ULL : key;
 		int mask = self._slots - 1;
 		int slot = (int)((key * 11400714819323198485ULL) >> 51u) & mask;
-		while (self._glyphs[slot].key != 0ULL) {
-			if (self._glyphs[slot].key == key) {
-				int p = self._glyphs[slot].page;
+		var storage = self._glyphs;
+		var glyphs = Span(storage);
+		while (glyphs[slot].key != 0ULL) {
+			if (glyphs[slot].key == key) {
+				int p = glyphs[slot].page;
 				if (p >= 0 && p < self._pageCount) { self._pageLastUsed[p] = self._frameTick; }
-				return self._glyphs[slot];
+				return glyphs[slot];
 			}
 			slot = (slot + 1) & mask;
 		}
@@ -447,8 +463,7 @@ class UIGlyphAtlas {
 
 	@ui(allowBlocking)
 	private UIGlyph deferredPlaceholder(uint64_t key, int font, int pixelSize, int codepoint) {
-		UIGlyph glyph;
-		memset(&glyph, 0, sizeof(UIGlyph));
+		UIGlyph glyph = {};
 		glyph.key = key;
 		glyph.page = -1;
 		var measured = self._fonts.face(font, pixelSize).glyph(codepoint, false);
@@ -461,8 +476,7 @@ class UIGlyphAtlas {
 	 * texture upload. */
 	@ui(allowBlocking)
 	private UIGlyph rasterize(uint64_t key, int font, int pixelSize, int codepoint) {
-		UIGlyph glyph;
-		memset(&glyph, 0, sizeof(UIGlyph));
+		UIGlyph glyph = {};
 		glyph.key = key;
 		glyph.page = -1;
 		var rendered = self._fonts.face(font, pixelSize).glyph(codepoint, true);
@@ -478,20 +492,20 @@ class UIGlyphAtlas {
 					for (int column = 0; column < width; column++) { pixels.setRGBA(column, row, 255, 255, 255, rendered.coverage(row, column)); }
 				}
 				if ((self._glyphCount + 1) * 2 > self._slots) { self.evictLRUPage(); }
-				int px = 0;
-				int py = 0;
-				int page = self.packGlyph(pixels, &px, &py);
-				glyph.x = px;
-				glyph.y = py;
+				var placement = self.packGlyph(pixels);
+				glyph.x = placement.x;
+				glyph.y = placement.y;
 				glyph.width = width;
 				glyph.height = height;
-				glyph.page = page;
+				glyph.page = placement.page;
 			}
 		}
 		int mask = self._slots - 1;
 		int slot = (int)((key * 11400714819323198485ULL) >> 51u) & mask;
-		while (self._glyphs[slot].key != 0ULL) { slot = (slot + 1) & mask; }
-		self._glyphs[slot] = glyph;
+		var storage = self._glyphs;
+		var glyphs = Span(storage);
+		while (glyphs[slot].key != 0ULL) { slot = (slot + 1) & mask; }
+		glyphs[slot] = glyph;
 		self._glyphCount++;
 		self._frameRasterized++;
 		self.rasterized++;
@@ -501,17 +515,7 @@ class UIGlyphAtlas {
 	/// Releases the texture and the glyph tables.
 	public void close() {
 		self._texture.close();
-		free(self._glyphs);
-		free(self._rehash);
-		self._glyphs = null;
-		self._rehash = null;
-	}
-
-	/// Frees the glyph tables. The texture closes in its own destructor.
-	public void __del__() {
-		free(self._glyphs);
-		free(self._rehash);
-		self._glyphs = null;
-		self._rehash = null;
+		self._glyphs.free();
+		self._rehash.free();
 	}
 }

@@ -19,6 +19,7 @@
 //!     if (clusters.floor(2) != 0 || clusters.ceil(2) != 3) { return 1; }
 
 import Library.Core.Bytes;
+import Library.Core.Text.Strings;
 import Library.Core.Collections.Vector;
 
 /// The grapheme cluster boundaries of one string, computed once and queried
@@ -30,35 +31,6 @@ class Grapheme {
 	private Vector<int> _offsets;
 
 	private Grapheme(Vector<int> offsets) { self._offsets = offsets; }
-
-	private class int byteAt(string? text, Bytes? data, int index) {
-		if (text != null) { return (int)(unsigned char)text[index]; }
-		if (data != null) { return data.get(index); }
-		return 0;
-	}
-
-	/* Returns byte width (1..4) of one UTF-8 scalar at offset, or 0 if invalid. */
-	private class int decodeUtf8(string? text, Bytes? data, int offset, int length, int* outCodePoint) {
-		if (offset >= length) { return 0; }
-		int a = Grapheme.byteAt(text, data, offset);
-		if (a < 0x80) {
-			*outCodePoint = a;
-			return 1;
-		}
-		int count = a < 0xc2 ? 0 : a < 0xe0 ? 2 : a < 0xf0 ? 3 : a < 0xf5 ? 4 : 0;
-		if (count == 0 || offset + count > length) { return 0; }
-		int cp = a & (0x7f >> count);
-		for (int i = 1; i < count; i++) {
-			int b = Grapheme.byteAt(text, data, offset + i);
-			if ((b & 0xc0) != 0x80) { return 0; }
-			cp = (cp << 6) | (b & 63);
-		}
-		if ((count == 3 && cp < 0x800) || (count == 4 && cp < 0x10000) || (cp >= 0xd800 && cp <= 0xdfff) || cp > 0x10ffff) {
-			return 0;
-		}
-		*outCodePoint = cp;
-		return count;
-	}
 
 	/* Unicode 17.0.0 property lookup: each entry packs (firstCodePoint << 8) | properties. */
 	private class int properties(int cp) {
@@ -218,10 +190,9 @@ class Grapheme {
 		bool linked = false;
 		int offset = 0;
 		while (offset < bytes) {
-			int cp = 0;
-			int width = Grapheme.decodeUtf8(text, data, offset, bytes, &cp);
-			if (width == 0) { throw "Failed to compute grapheme boundaries"; }
-			int prop = Grapheme.properties(cp);
+			var scalar = data != null ? UTF8.scalarIn(data.asConstSpan(), offset) : UTF8.scalarAt(text, bytes, offset);
+			if (scalar.width == 0) { throw "Failed to compute grapheme boundaries"; }
+			int prop = Grapheme.properties(scalar.codePoint);
 			int now = prop & 15;
 			int indic = (prop >> 4) & 3;
 			bool pictographic = (prop & 64) != 0;
@@ -241,7 +212,7 @@ class Grapheme {
 				linked = false;
 			}
 			prev = now;
-			offset = offset + width;
+			offset += scalar.width;
 		}
 		offsets.push(bytes);
 		return Grapheme(offsets);

@@ -34,12 +34,14 @@ class PeakTileUpload {
 	public void stage(Array<short> data, int offset, int buckets) {
 		if (self._target.isOpen || data == null || buckets < 1 || buckets > 1024 || offset < 0 || offset > data.length - buckets * 4) { throw "Invalid waveform upload"; }
 		int height = (buckets + 31) / 32;
-		unsigned char* bytes = self._scratch.driverBytes();
+		size_t stride = (size_t)self._scratch.edge * (size_t)4;
+		var bytes = self._scratch.asSpan();
+		var samples = Span(data).slice((size_t)offset, (size_t)buckets * (size_t)4);
 		for (int row = 0; row < height; row++) {
-			unsigned char* line = bytes + (size_t)row * (size_t)self._pool.tileSize * (size_t)4;
+			var line = bytes.slice((size_t)row * stride, (size_t)256);
 			for (int i = 0; i < 128; i++) {
 				int index = row * 128 + i;
-				uint value = index < buckets * 4 ? (uint)(unsigned short)data[offset + index] : 0u;
+				uint value = (uint)(unsigned short)samples.getOr((size_t)index, (short)0);
 				line[i * 2] = (unsigned char)(value & 255u);
 				line[i * 2 + 1] = (unsigned char)(value >> 8);
 			}

@@ -1,0 +1,456 @@
+//! One reader owns the receive buffer. Writers hold the send lock for a
+//! whole frame. The host keeps atomics next to this state in one allocation.
+
+struct BtrcIpcLock;
+
+enum { FRAME_HEADER = 16, PENDING_LIMIT = 256, INITIAL_BUFFER = 4096 };
+
+struct BtrcIpcSession {
+	int descriptor;
+	void* peer;
+	struct BtrcIpcLock* sendLock;
+	int maximumMessage;
+	int maximumHandles;
+	int handleBytes;
+	int systemError;
+	int sendError;
+
+	// Unread bytes span [start, end). On Unix, descriptors arrive with the
+	// first byte of a frame, sometimes in the same read as earlier frames.
+	char* buffer;
+	int capacity;
+	int limit;
+	int start;
+	int end;
+	long long pending[PENDING_LIMIT];
+	int pendingCount;
+
+	int current;
+	int currentSize;
+	long long handles[BTRC_IPC_SESSION_HANDLE_LIMIT];
+	int handleCount;
+};
+
+@noThrow struct BtrcIpcSession* sessionAllocate();
+@noThrow int sessionShut(const struct BtrcIpcSession* session);
+@noThrow void sessionMarkShut(struct BtrcIpcSession* session);
+@noThrow int sessionBroken(const struct BtrcIpcSession* session);
+@noThrow void sessionMarkBroken(struct BtrcIpcSession* session);
+@noThrow unsigned int sessionIncrementId(struct BtrcIpcSession* session);
+@noThrow int sessionSendError(const struct BtrcIpcSession* session);
+@noThrow void sessionPublishError(struct BtrcIpcSession* session, int error);
+@noThrow void* malloc(size_t bytes);
+@noThrow void* realloc(void* block, size_t bytes);
+@noThrow void free(void* block);
+@noThrow void* memcpy(void* dst, const void* src, size_t bytes);
+@noThrow void* memmove(void* dst, const void* src, size_t bytes);
+@noThrow int btrcIpcPlatformHandleBytes();
+@noThrow void* btrcIpcPlatformPeerOpen(int descriptor, int* failed, int* systemError);
+@noThrow void btrcIpcPlatformPeerClose(void* peer);
+@noThrow int btrcIpcPlatformShareHandles(void* peer, const long long* handles, int count, uint64_t* wire, int* systemError);
+@noThrow void btrcIpcPlatformUnshareHandles(void* peer, const uint64_t* wire, int count);
+@noThrow int btrcIpcPlatformSend(int descriptor, const char* first, int firstLength, const char* second, int secondLength, const long long* handles, int handleCount, int* systemError);
+@noThrow int btrcIpcPlatformReceive(int descriptor, char* buffer, int capacity, long long* handles, int handleRoom, int* handleCount, int* systemError);
+@noThrow int btrcIpcPlatformWait(int descriptor, int writing, int timeoutMilliseconds, int* systemError);
+@noThrow void btrcIpcPlatformShutdown(int descriptor);
+@noThrow void btrcIpcPlatformClose(int descriptor);
+@noThrow void btrcIpcPlatformHandleClose(long long handle);
+@noThrow long long btrcIpcPlatformHandleDuplicate(long long handle);
+@noThrow struct BtrcIpcLock* btrcIpcPlatformLockOpen();
+@noThrow void btrcIpcPlatformLockClose(struct BtrcIpcLock* lock);
+@noThrow int btrcIpcPlatformLock(struct BtrcIpcLock* lock, int timeoutMilliseconds);
+@noThrow void btrcIpcPlatformUnlock(struct BtrcIpcLock* lock);
+@noThrow uint64_t btrcIpcPlatformNowMilliseconds();
+
+// The wire uses little-endian words, including on unaligned reads.
+
+@noThrow void putU32(unsigned char* at, uint32_t value) {
+	at[0] = (unsigned char)value;
+	at[1] = (unsigned char)(value >> 8);
+	at[2] = (unsigned char)(value >> 16);
+	at[3] = (unsigned char)(value >> 24);
+}
+
+@noThrow uint32_t getU32(const unsigned char* at) { return (uint32_t)at[0] | ((uint32_t)at[1] << 8) | ((uint32_t)at[2] << 16) | ((uint32_t)at[3] << 24); }
+
+@noThrow uint64_t getU64(const unsigned char* at) { return (uint64_t)getU32(at) | ((uint64_t)getU32(at + 4) << 32); }
+
+@noThrow void putU64(unsigned char* at, uint64_t value) {
+	putU32(at, (uint32_t)value);
+	putU32(at + 4, (uint32_t)(value >> 32));
+}
+
+/* The whole size of the frame at `offset`, 0 while its header is incomplete,
+ * -1 when the header is malformed. */
+@noThrow int frameSize(const struct BtrcIpcSession* session, int offset) {
+	if (session->end - offset < FRAME_HEADER) { return 0; }
+	const unsigned char* header = (const unsigned char*)session->buffer + offset;
+	uint32_t length = getU32(header);
+	int kind = header[12];
+	int handles = header[13];
+	if (length > (uint32_t)session->maximumMessage || handles > session->maximumHandles) { return -1; }
+	if (kind < BTRC_IPC_SESSION_REQUEST || kind > BTRC_IPC_SESSION_NOTICE) { return -1; }
+	if (header[14] != 0 || header[15] != 0) { return -1; }
+	return FRAME_HEADER + handles * session->handleBytes + (int)length;
+}
+
+// Session lifetime
+
+@noThrow struct BtrcIpcSession* btrcIpcSessionOpen(int descriptor, int maximumMessageBytes, int maximumHandles) {
+	if (descriptor < 0 || maximumMessageBytes < 0 || maximumMessageBytes > (1 << 28) || maximumHandles < 0 || maximumHandles > BTRC_IPC_SESSION_HANDLE_LIMIT) {
+		btrcIpcPlatformClose(descriptor);
+		return null;
+	}
+	struct BtrcIpcSession* session = sessionAllocate();
+	if (session == null) {
+		btrcIpcPlatformClose(descriptor);
+		return null;
+	}
+	session->descriptor = descriptor;
+	session->maximumMessage = maximumMessageBytes;
+	session->maximumHandles = maximumHandles;
+	session->handleBytes = btrcIpcPlatformHandleBytes();
+	int frameLimit = FRAME_HEADER + maximumHandles * session->handleBytes + maximumMessageBytes;
+	/* Room for the largest frame plus as much again of frames that arrive
+	 * while a call waits for its reply. */
+	session->limit = frameLimit * 2 + INITIAL_BUFFER;
+	session->capacity = frameLimit < INITIAL_BUFFER ? frameLimit : INITIAL_BUFFER;
+	session->buffer = (char*)malloc((size_t)session->capacity);
+	session->sendLock = btrcIpcPlatformLockOpen();
+	session->current = -1;
+	int failed = 0;
+	if (session->buffer != null && session->sendLock != null) { session->peer = btrcIpcPlatformPeerOpen(descriptor, &failed, &session->systemError); }
+	if (session->buffer == null || session->sendLock == null || failed != 0) {
+		btrcIpcPlatformClose(descriptor);
+		if (session->sendLock != null) { btrcIpcPlatformLockClose(session->sendLock); }
+		free(session->buffer);
+		free(session);
+		return null;
+	}
+	return session;
+}
+
+@noThrow void closeHandles(long long* handles, int count) {
+	for (int i = 0; i < count; i++) {
+		if (handles[i] != -1) { btrcIpcPlatformHandleClose(handles[i]); }
+		handles[i] = -1;
+	}
+}
+
+@noThrow void btrcIpcSessionClose(struct BtrcIpcSession* session) {
+	if (session == null) { return; }
+	if (session->descriptor >= 0) { btrcIpcPlatformClose(session->descriptor); }
+	closeHandles(session->handles, session->handleCount);
+	closeHandles(session->pending, session->pendingCount);
+	/* Handles inside frames still in the buffer (Windows) were duplicated
+	 * into this process; close them too. */
+	if (session->handleBytes != 0) {
+		int offset = session->start;
+		while (offset < session->end) {
+			int size = frameSize(session, offset);
+			if (size <= 0 || size > session->end - offset) { break; }
+			if (offset == session->current) {
+				offset += size;
+				continue;
+			}
+			const unsigned char* header = (const unsigned char*)session->buffer + offset;
+			for (int i = 0; i < header[13]; i++) { btrcIpcPlatformHandleClose((long long)getU64(header + FRAME_HEADER + i * 8)); }
+			offset += size;
+		}
+	}
+	btrcIpcPlatformPeerClose(session->peer);
+	btrcIpcPlatformLockClose(session->sendLock);
+	free(session->buffer);
+	free(session);
+}
+
+@noThrow void btrcIpcSessionShutdown(struct BtrcIpcSession* session) {
+	if (session == null) { return; }
+	sessionMarkShut(session);
+	btrcIpcPlatformShutdown(session->descriptor);
+}
+
+@noThrow int btrcIpcSessionDescriptor(const struct BtrcIpcSession* session) { return session->descriptor; }
+
+@noThrow int btrcIpcSessionDetach(struct BtrcIpcSession* session) {
+	int descriptor = session->descriptor;
+	session->descriptor = -1;
+	sessionMarkBroken(session);
+	return descriptor;
+}
+@noThrow int btrcIpcSessionMaximumMessage(const struct BtrcIpcSession* session) { return session->maximumMessage; }
+@noThrow int btrcIpcSessionMaximumHandles(const struct BtrcIpcSession* session) { return session->maximumHandles; }
+@noThrow int btrcIpcSessionSystemError(const struct BtrcIpcSession* session) {
+	int sent = sessionSendError(session);
+	return session->systemError != 0 ? session->systemError : sent;
+}
+
+@noThrow unsigned int btrcIpcSessionNextId(struct BtrcIpcSession* session) {
+	while (true) {
+		unsigned int id = sessionIncrementId(session);
+		if (id != 0u) { return id; }
+	}
+}
+
+// Sending
+
+@noThrow uint64_t sessionDeadline(int timeoutMilliseconds) {
+	return timeoutMilliseconds > 0 ? btrcIpcPlatformNowMilliseconds() + (uint64_t)timeoutMilliseconds : (uint64_t)0;
+}
+
+@noThrow int remaining(int timeoutMilliseconds, uint64_t deadline) {
+	if (timeoutMilliseconds <= 0) { return timeoutMilliseconds == 0 ? 0 : -1; }
+	uint64_t now = btrcIpcPlatformNowMilliseconds();
+	return now >= deadline ? 0 : (int)(deadline - now);
+}
+
+@noThrow int btrcIpcSessionSend(struct BtrcIpcSession* session, int kind, unsigned int type, unsigned int id, const char* payload, int length, const long long* handles, int handleCount, int timeoutMilliseconds) {
+	if (kind < BTRC_IPC_SESSION_REQUEST || kind > BTRC_IPC_SESSION_NOTICE) { return BTRC_IPC_SESSION_FAILED; }
+	if (length < 0 || length > session->maximumMessage || (length > 0 && payload == null)) { return BTRC_IPC_SESSION_FAILED; }
+	if (handleCount < 0 || handleCount > session->maximumHandles || (handleCount > 0 && handles == null)) { return BTRC_IPC_SESSION_FAILED; }
+	unsigned char header[FRAME_HEADER + BTRC_IPC_SESSION_HANDLE_LIMIT * 8];
+	putU32(header, (uint32_t)length);
+	putU32(header + 4, type);
+	putU32(header + 8, id);
+	header[12] = (unsigned char)kind;
+	header[13] = (unsigned char)handleCount;
+	header[14] = 0;
+	header[15] = 0;
+	int headerLength = FRAME_HEADER + handleCount * session->handleBytes;
+	uint64_t deadline = sessionDeadline(timeoutMilliseconds);
+	if (!btrcIpcPlatformLock(session->sendLock, timeoutMilliseconds)) { return BTRC_IPC_SESSION_TIMED_OUT; }
+	if (sessionBroken(session) != 0 || sessionShut(session) != 0) {
+		btrcIpcPlatformUnlock(session->sendLock);
+		return BTRC_IPC_SESSION_CLOSED;
+	}
+	if (timeoutMilliseconds > 0 && remaining(timeoutMilliseconds, deadline) == 0) {
+		btrcIpcPlatformUnlock(session->sendLock);
+		return BTRC_IPC_SESSION_TIMED_OUT;
+	}
+	uint64_t wire[BTRC_IPC_SESSION_HANDLE_LIMIT];
+	if (session->handleBytes != 0 && handleCount > 0) {
+		if (btrcIpcPlatformShareHandles(session->peer, handles, handleCount, wire, &session->sendError) != 0) {
+			sessionPublishError(session, session->sendError);
+			btrcIpcPlatformUnlock(session->sendLock);
+			return BTRC_IPC_SESSION_FAILED;
+		}
+		for (int i = 0; i < handleCount; i++) { putU64(header + FRAME_HEADER + i * 8, wire[i]); }
+	}
+	int total = headerLength + length;
+	int sent = 0;
+	int status = BTRC_IPC_SESSION_OK;
+	while (sent < total) {
+		if (sent > 0 && timeoutMilliseconds > 0 && remaining(timeoutMilliseconds, deadline) == 0) {
+			status = BTRC_IPC_SESSION_TIMED_OUT;
+			break;
+		}
+		const char* first = sent < headerLength ? (const char*)header + sent : payload + (sent - headerLength);
+		int firstLength = sent < headerLength ? headerLength - sent : total - sent;
+		const char* second = sent < headerLength ? payload : null;
+		int secondLength = sent < headerLength ? length : 0;
+		int attach = sent == 0 && session->handleBytes == 0 ? handleCount : 0;
+		int count = btrcIpcPlatformSend(session->descriptor, first, firstLength, second, secondLength, handles, attach, &session->sendError);
+		if (count > 0) {
+			sent += count;
+			continue;
+		}
+		if (count == -1) {
+			status = BTRC_IPC_SESSION_CLOSED;
+			break;
+		}
+		int wait = remaining(timeoutMilliseconds, deadline);
+		int ready = wait == 0 ? 0 : btrcIpcPlatformWait(session->descriptor, 1, wait, &session->sendError);
+		if (ready == 1) { continue; }
+		status = ready == 0 ? BTRC_IPC_SESSION_TIMED_OUT : BTRC_IPC_SESSION_CLOSED;
+		break;
+	}
+	if (status != BTRC_IPC_SESSION_OK && sent == 0 && session->handleBytes != 0 && handleCount > 0) { btrcIpcPlatformUnshareHandles(session->peer, wire, handleCount); }
+	if (status != BTRC_IPC_SESSION_OK && sent > 0) {
+		/* Half a frame is on the wire; nothing after it could be read. */
+		sessionMarkBroken(session);
+		btrcIpcPlatformShutdown(session->descriptor);
+		status = BTRC_IPC_SESSION_CLOSED;
+	}
+	if (status != BTRC_IPC_SESSION_OK) { sessionPublishError(session, session->sendError); }
+	btrcIpcPlatformUnlock(session->sendLock);
+	return status;
+}
+
+// Receiving
+
+/* Makes room for at least `need` more bytes after `end`, moving the unread
+ * bytes to the front when nothing points into the buffer. 0 when the buffer
+ * cannot hold them. */
+@noThrow int reserve(struct BtrcIpcSession* session, int need) {
+	if (session->capacity - session->end >= need) { return 1; }
+	if (session->start > 0 && session->current < 0) {
+		memmove(session->buffer, session->buffer + session->start, (size_t)(session->end - session->start));
+		session->end -= session->start;
+		session->start = 0;
+		if (session->capacity - session->end >= need) { return 1; }
+	}
+	int wanted = session->end + need;
+	if (wanted > session->limit) { return 0; }
+	int grown = session->capacity;
+	while (grown < wanted) { grown = grown > session->limit / 2 ? session->limit : grown * 2; }
+	char* buffer = (char*)realloc(session->buffer, (size_t)grown);
+	if (buffer == null) { return 0; }
+	session->buffer = buffer;
+	session->capacity = grown;
+	return 1;
+}
+
+/* One read of what has arrived. OK when bytes came, TIMED_OUT when none did
+ * before the deadline, CLOSED at the end of the stream, FAILED otherwise. */
+@noThrow int fill(struct BtrcIpcSession* session, int need, int timeoutMilliseconds, uint64_t deadline) {
+	if (!reserve(session, need)) { return BTRC_IPC_SESSION_OVERFLOW; }
+	while (true) {
+		int arrived = 0;
+		int room = PENDING_LIMIT - session->pendingCount;
+		int count = btrcIpcPlatformReceive(session->descriptor, session->buffer + session->end, session->capacity - session->end, session->pending + session->pendingCount, room, &arrived, &session->systemError);
+		session->pendingCount += arrived;
+		if (count > 0) {
+			session->end += count;
+			return BTRC_IPC_SESSION_OK;
+		}
+		if (count == 0) { return BTRC_IPC_SESSION_CLOSED; }
+		if (count == -1) {
+			sessionMarkBroken(session);
+			return BTRC_IPC_SESSION_FAILED;
+		}
+		if (sessionShut(session)) { return BTRC_IPC_SESSION_CLOSED; }
+		int wait = remaining(timeoutMilliseconds, deadline);
+		if (wait == 0) { return BTRC_IPC_SESSION_TIMED_OUT; }
+		int ready = btrcIpcPlatformWait(session->descriptor, 0, wait, &session->systemError);
+		if (ready == 0) { return BTRC_IPC_SESSION_TIMED_OUT; }
+		if (ready < 0) {
+			sessionMarkBroken(session);
+			return BTRC_IPC_SESSION_FAILED;
+		}
+	}
+}
+
+/* Makes the complete frame at `offset` current; `pendingBase` is the index
+ * of its first descriptor in `pending` (Unix). FAILED when it names more
+ * descriptors than arrived. */
+@noThrow int makeCurrent(struct BtrcIpcSession* session, int offset, int size, int pendingBase) {
+	const unsigned char* header = (const unsigned char*)session->buffer + offset;
+	int count = header[13];
+	session->current = offset;
+	session->currentSize = size;
+	session->handleCount = count;
+	if (session->handleBytes != 0) {
+		for (int i = 0; i < count; i++) { session->handles[i] = (long long)getU64(header + FRAME_HEADER + i * 8); }
+		return BTRC_IPC_SESSION_OK;
+	}
+	if (pendingBase + count > session->pendingCount) {
+		session->handleCount = 0;
+		session->current = -1;
+		sessionMarkBroken(session);
+		return BTRC_IPC_SESSION_FAILED;
+	}
+	if (count == 0) { return BTRC_IPC_SESSION_OK; }
+	memcpy(session->handles, session->pending + pendingBase, sizeof(long long) * (size_t)count);
+	memmove(session->pending + pendingBase, session->pending + pendingBase + count, sizeof(long long) * (size_t)(session->pendingCount - pendingBase - count));
+	session->pendingCount -= count;
+	return BTRC_IPC_SESSION_OK;
+}
+
+// Replies can be preceded by queued requests and notices. Keep the scan
+// relative to start so compaction during a read needs no offset repair.
+@noThrow int receiveFrame(struct BtrcIpcSession* session, bool matchReply, unsigned int id, int timeoutMilliseconds) {
+	btrcIpcSessionRelease(session);
+	uint64_t deadline = sessionDeadline(timeoutMilliseconds);
+	int skipped = 0;
+	int pendingBase = 0;
+	while (true) {
+		int offset = session->start + skipped;
+		int size = frameSize(session, offset);
+		int available = session->end - offset;
+		if (size < 0) {
+			sessionMarkBroken(session);
+			return BTRC_IPC_SESSION_FAILED;
+		}
+		if (size > 0 && available >= size) {
+			const unsigned char* header = (const unsigned char*)session->buffer + offset;
+			if (!matchReply || (header[12] == BTRC_IPC_SESSION_REPLY && getU32(header + 8) == id)) {
+				return makeCurrent(session, offset, size, pendingBase);
+			}
+			if (session->handleBytes == 0) { pendingBase += header[13]; }
+			skipped += size;
+			continue;
+		}
+		if (sessionBroken(session)) { return BTRC_IPC_SESSION_FAILED; }
+		if (timeoutMilliseconds > 0 && remaining(timeoutMilliseconds, deadline) == 0) { return BTRC_IPC_SESSION_TIMED_OUT; }
+		int need = (size > 0 ? size : FRAME_HEADER) - available;
+		int filled = fill(session, need, timeoutMilliseconds, deadline);
+		if (filled == BTRC_IPC_SESSION_OK) { continue; }
+		// A caller waiting for a reply can drain the queue and retry.
+		// A reader unable to fit its first frame cannot make progress.
+		if (filled == BTRC_IPC_SESSION_OVERFLOW && !matchReply) {
+			sessionMarkBroken(session);
+			return BTRC_IPC_SESSION_FAILED;
+		}
+		if (filled == BTRC_IPC_SESSION_CLOSED && sessionBroken(session) != 0) { return BTRC_IPC_SESSION_FAILED; }
+		return filled;
+	}
+}
+
+@noThrow int btrcIpcSessionReceive(struct BtrcIpcSession* session, int timeoutMilliseconds) {
+	return receiveFrame(session, false, 0u, timeoutMilliseconds);
+}
+
+@noThrow int btrcIpcSessionAwaitReply(struct BtrcIpcSession* session, unsigned int id, int timeoutMilliseconds) {
+	return receiveFrame(session, true, id, timeoutMilliseconds);
+}
+
+@noThrow int btrcIpcSessionBuffered(const struct BtrcIpcSession* session) {
+	int size = frameSize(session, session->start);
+	return size < 0 || (size > 0 && session->end - session->start >= size) ? 1 : 0;
+}
+
+@noThrow const unsigned char* currentHeader(const struct BtrcIpcSession* session) { return (const unsigned char*)session->buffer + session->current; }
+
+@noThrow int btrcIpcSessionMessageKind(const struct BtrcIpcSession* session) { return session->current < 0 ? 0 : currentHeader(session)[12]; }
+@noThrow unsigned int btrcIpcSessionMessageType(const struct BtrcIpcSession* session) { return session->current < 0 ? 0u : getU32(currentHeader(session) + 4); }
+@noThrow unsigned int btrcIpcSessionMessageId(const struct BtrcIpcSession* session) { return session->current < 0 ? 0u : getU32(currentHeader(session) + 8); }
+@noThrow int btrcIpcSessionMessageLength(const struct BtrcIpcSession* session) { return session->current < 0 ? 0 : (int)getU32(currentHeader(session)); }
+
+@noThrow char* btrcIpcSessionMessagePayload(const struct BtrcIpcSession* session) {
+	if (session->current < 0) { return null; }
+	return session->buffer + session->current + FRAME_HEADER + session->handleCount * session->handleBytes;
+}
+
+@noThrow int btrcIpcSessionMessageHandleCount(const struct BtrcIpcSession* session) { return session->current < 0 ? 0 : session->handleCount; }
+
+@noThrow long long btrcIpcSessionTakeHandle(struct BtrcIpcSession* session, int index) {
+	if (session->current < 0 || index < 0 || index >= session->handleCount) { return -1; }
+	long long handle = session->handles[index];
+	session->handles[index] = -1;
+	return handle;
+}
+
+@noThrow void btrcIpcSessionRelease(struct BtrcIpcSession* session) {
+	if (session->current < 0) { return; }
+	closeHandles(session->handles, session->handleCount);
+	session->handleCount = 0;
+	int offset = session->current;
+	int size = session->currentSize;
+	session->current = -1;
+	if (offset == session->start) {
+		session->start += size;
+	} else {
+		memmove(session->buffer + offset, session->buffer + offset + size, (size_t)(session->end - offset - size));
+		session->end -= size;
+	}
+	if (session->start == session->end) {
+		session->start = 0;
+		session->end = 0;
+	}
+}
+
+@noThrow void btrcIpcHandleClose(long long handle) {
+	if (handle != -1) { btrcIpcPlatformHandleClose(handle); }
+}
+
+@noThrow long long btrcIpcHandleDuplicate(long long handle) { return handle == -1 ? -1 : btrcIpcPlatformHandleDuplicate(handle); }

@@ -6,6 +6,7 @@
 #include "Win32ShimPrivate.h"
 
 #include <dwmapi.h>
+#include "Win32LookPolicy.generated.h"
 
 /* The values the Windows SDK names in dwmapi.h, spelled out here for SDKs
  * that predate them. */
@@ -62,17 +63,17 @@ static bool btrcWinHasFace(const wchar_t* face) {
 
 /* Windows 11's UI font comes in optical sizes: Small below 12 pixels, Display
  * from 20, Text between. Earlier Windows has the message font's face. */
-static const wchar_t* btrcWinVariableFace(double pixels) {
+static const wchar_t* btrcWinVariableFace(int face) {
 	static int variable = -1;
 	if (variable < 0) { variable = btrcWinHasFace(L"Segoe UI Variable Text") ? 1 : 0; }
 	if (variable == 0) { return NULL; }
-	if (pixels < 12.0) { return L"Segoe UI Variable Small"; }
-	if (pixels >= 20.0) { return L"Segoe UI Variable Display"; }
+	if (face == WIN_FACE_SMALL) { return L"Segoe UI Variable Small"; }
+	if (face == WIN_FACE_DISPLAY) { return L"Segoe UI Variable Display"; }
 	return L"Segoe UI Variable Text";
 }
 
 HFONT btrcWinLookFont(double size, bool bold, UINT dpi) {
-	if (dpi == 0u) { dpi = 96u; }
+	dpi = winFontDpi(dpi);
 	NONCLIENTMETRICSW metrics;
 	memset(&metrics, 0, sizeof metrics);
 	metrics.cbSize = sizeof metrics;
@@ -83,9 +84,8 @@ HFONT btrcWinLookFont(double size, bool bold, UINT dpi) {
 		lstrcpynW(font.lfFaceName, L"Segoe UI", LF_FACESIZE);
 		font.lfHeight = -MulDiv(12, (int)dpi, 96);
 	}
-	if (size > 0.0) { font.lfHeight = -(LONG)(size * (double)dpi / 96.0 + 0.5); }
-	double logical = (double)(font.lfHeight < 0 ? -font.lfHeight : font.lfHeight) * 96.0 / (double)dpi;
-	const wchar_t* face = btrcWinVariableFace(logical);
+	font.lfHeight = winFontHeight(size, dpi, font.lfHeight);
+	const wchar_t* face = btrcWinVariableFace(winFontFace(font.lfHeight, dpi));
 	if (face != NULL) { lstrcpynW(font.lfFaceName, face, LF_FACESIZE); }
 	font.lfWeight = bold ? FW_SEMIBOLD : FW_NORMAL;
 	font.lfQuality = CLEARTYPE_NATURAL_QUALITY;
@@ -94,19 +94,8 @@ HFONT btrcWinLookFont(double size, bool bold, UINT dpi) {
 
 /* One default font per DPI the program has met; they live as long as it. */
 HFONT btrcWinLookDefaultFont(UINT dpi) {
-	static struct { UINT dpi; HFONT font; } fonts[16];
-	static int count;
-	if (dpi == 0u) { dpi = 96u; }
-	for (int index = 0; index < count; index++) {
-		if (fonts[index].dpi == dpi) { return fonts[index].font; }
-	}
-	HFONT font = btrcWinLookFont(0.0, false, dpi);
-	if (font != NULL && count < (int)(sizeof fonts / sizeof fonts[0])) {
-		fonts[count].dpi = dpi;
-		fonts[count].font = font;
-		count++;
-	}
-	return font;
+	static WinFonts fonts;
+	return winDefaultFont(&fonts, dpi);
 }
 
 static void btrcWinTheme(HWND handle, LPCWSTR name) {
@@ -124,13 +113,12 @@ static void btrcWinTheme(HWND handle, LPCWSTR name) {
 void btrcWinLookWindow(HWND handle, bool dark) {
 	if (handle == NULL) { return; }
 	DWORD build = btrcWinBuild();
-	/* Builds 17763 to 18984 read the same request under attribute 19. */
+	UINT attribute = winDarkAttribute(build, BTRC_WIN_DWM_DARK_MODE);
 	BOOL value = dark ? TRUE : FALSE;
-	if (build >= 18985u) { DwmSetWindowAttribute(handle, BTRC_WIN_DWM_DARK_MODE, &value, sizeof value); }
-	else if (build >= 17763u) { DwmSetWindowAttribute(handle, BTRC_WIN_DWM_DARK_MODE - 1, &value, sizeof value); }
+	if (attribute) { DwmSetWindowAttribute(handle, attribute, &value, sizeof value); }
 	/* Mica behind the title bar, or the backdrop the program chose
 	 * (Win32Views.c): the client area is the program's. */
-	if (build >= 22621u) {
+	if (winHasBackdrop(build)) {
 		HANDLE chosen = GetPropW(handle, L"BtrcWinBackdrop");
 		int backdrop = chosen != NULL ? (int)(INT_PTR)chosen : BTRC_WIN_DWM_BACKDROP_MICA;
 		DwmSetWindowAttribute(handle, BTRC_WIN_DWM_BACKDROP_TYPE, &backdrop, sizeof backdrop);
@@ -141,7 +129,7 @@ void btrcWinLookControl(HWND handle, int theme, bool dark) {
 	if (handle == NULL || theme == BTRC_WIN_THEME_NONE) { return; }
 	/* Windows 10 1809 added dark variants of the Explorer and common file
 	 * dialog themes; earlier builds keep the light ones. */
-	if (btrcWinBuild() < 17763u) { return; }
+	if (!winDarkControls(btrcWinBuild())) { return; }
 	if (theme == BTRC_WIN_THEME_FIELD) { btrcWinTheme(handle, dark ? L"DarkMode_CFD" : L"CFD"); }
 	else { btrcWinTheme(handle, dark ? L"DarkMode_Explorer" : L"Explorer"); }
 }
@@ -156,9 +144,7 @@ HBRUSH btrcWinLookFieldBrush(bool dark) {
 }
 
 double btrcWinWheelNotch(bool horizontal) {
-	UINT lines = 3u;
-	if (!SystemParametersInfoW(horizontal ? SPI_GETWHEELSCROLLCHARS : SPI_GETWHEELSCROLLLINES, 0u, &lines, 0u)) { lines = 3u; }
-	/* "One screen at a time" scrolls as ten notches do. */
-	if (lines == WHEEL_PAGESCROLL) { lines = 30u; }
-	return (double)lines / 3.0;
+	UINT lines = 0;
+	bool known = SystemParametersInfoW(horizontal ? SPI_GETWHEELSCROLLCHARS : SPI_GETWHEELSCROLLLINES, 0u, &lines, 0u) != 0;
+	return winWheelNotch(known, lines, lines == WHEEL_PAGESCROLL);
 }

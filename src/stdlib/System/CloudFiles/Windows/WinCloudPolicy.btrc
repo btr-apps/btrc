@@ -1,0 +1,137 @@
+//! Resolve cloud files through their opened handles. A sync root must match
+//! its own file ID. A snapshot must still match the version the caller saw.
+
+enum { SNAPSHOT, DIRECTORY_ONLY, METADATA };
+enum { WIN_CLOUD_PATH = 4096, WIN_CLOUD_IDENTITY = 4096, WIN_CLOUD_PROVIDER = 256 };
+
+struct WinCloudTag {
+	bool directory;
+	bool reparse;
+	bool offline;
+	uint32_t tag;
+	uint32_t attributes;
+};
+
+struct WinCloudFile {
+	uint64_t id;
+	uint64_t size;
+	long long modified;
+	uint32_t links;
+	bool directory;
+	bool reparse;
+};
+
+@noThrow void* winCloudOpen(const uint16_t* path, bool snapshot);
+@noThrow bool winCloudTag(void* handle, struct WinCloudTag* tag);
+@noThrow bool winCloudFile(void* handle, struct WinCloudFile* file);
+@noThrow int winCloudResolved(void* handle, uint16_t* path, int capacity);
+@noThrow bool winCloudLocal(uint32_t attributes, uint32_t tag);
+@noThrow int winCloudCreate(const uint16_t* parent, const uint16_t* name, void* item);
+@noThrow int winCloudDirty(const uint16_t* path, int* directory, long long* modified);
+@noThrow int cloudWide(const char* source, uint16_t* dest, int capacity);
+@noThrow int cloudPrefix(const uint16_t* text, const uint16_t* prefix, size_t length);
+@noThrow int cloudSameSnapshot(uint64_t actualId, uint64_t actualSize, long long actualTime, long long fileId,
+	long long size, long long modifiedTicks);
+@noThrow int CloseHandle(void* handle);
+@noThrow size_t wcslen(const uint16_t* path);
+@noThrow int wcsncmp(const uint16_t* first, const uint16_t* second, size_t length);
+@noThrow int memcmp(const void* first, const void* second, size_t bytes);
+@noThrow void* memcpy(void* target, const void* source, size_t bytes);
+
+// GetFinalPathNameByHandleW adds the four-unit DOS device prefix. Compare
+// the entire remaining path with Windows' ordinal case folding.
+@noThrow
+bool winCloudMatches(void* handle, const uint16_t* path, int mode) {
+	struct WinCloudTag tag = {};
+	if (!winCloudTag(handle, &tag)) { return false; }
+	if (mode != METADATA && tag.directory != (mode == DIRECTORY_ONLY)) { return false; }
+	// Ignore the variant bits of IO_REPARSE_TAG_CLOUD. Reject junctions and aliases.
+	if (tag.reparse && (tag.tag & ~0xf000U) != 0x9000001aU) { return false; }
+	uint16_t resolved[WIN_CLOUD_PATH + 4];
+	int count = winCloudResolved(handle, resolved, WIN_CLOUD_PATH + 4);
+	if (count < 4 || count >= WIN_CLOUD_PATH + 4 || (size_t)(count - 4) != wcslen(path)) { return false; }
+	if (resolved[0] != 92 || resolved[1] != 92 || resolved[2] != '?' || resolved[3] != 92) { return false; }
+	return cloudPrefix(resolved + 4, path, (size_t)(count - 4)) != 0;
+}
+
+@noThrow
+void* openChecked(const uint16_t* path, int mode) {
+	void* handle = winCloudOpen(path, mode == SNAPSHOT);
+	if (handle != null && !winCloudMatches(handle, path, mode)) {
+		CloseHandle(handle);
+		return null;
+	}
+	return handle;
+}
+
+// CfGetSyncRootInfoByHandle also succeeds on descendants.
+@noThrow
+bool winCloudRootMatches(void* handle, uint64_t rootId, const uint16_t* name, const void* value,
+		uint32_t bytes, uint32_t available, const char* identity, int length, const uint16_t* provider) {
+	struct WinCloudFile file = {};
+	if (!winCloudFile(handle, &file) || file.id != rootId) { return false; }
+	if (length <= 0 || length > 65536 || (uint32_t)length != bytes || bytes > available) { return false; }
+	if (memcmp(value, identity, (size_t)length) != 0) { return false; }
+	return provider == null || wcsncmp(name, provider, (size_t)WIN_CLOUD_PROVIDER) == 0;
+}
+
+// Keep the parent open without delete sharing until the placeholder call
+// returns so another process cannot rename it underneath us.
+@noThrow
+int winCloudPlaceholder(const uint16_t* root, const uint16_t* path, void* item, int invalid) {
+	uint16_t parent[WIN_CLOUD_PATH];
+	size_t length = wcslen(root);
+	if (length >= (size_t)WIN_CLOUD_PATH) { return invalid; }
+	memcpy(parent, root, length * sizeof(uint16_t));
+	int leaf = 0;
+	for (int i = 0; path[i] != 0; i++) {
+		if (path[i] == 92) { leaf = i + 1; }
+	}
+	if (leaf > 0) {
+		if ((size_t)leaf >= (size_t)WIN_CLOUD_PATH - length) { return invalid; }
+		parent[length] = 92;
+		memcpy(parent + length + 1, path, (size_t)(leaf - 1) * sizeof(uint16_t));
+		length += (size_t)leaf;
+	}
+	parent[length] = 0;
+	void* handle = openChecked(parent, DIRECTORY_ONLY);
+	if (handle == null) { return invalid; }
+	int status = winCloudCreate(parent, path + leaf, item);
+	CloseHandle(handle);
+	return status;
+}
+
+@noThrow
+int winCloudChanged(const uint16_t* root, const char* path, int* directory, long long* modified) {
+	uint16_t full[WIN_CLOUD_PATH];
+	size_t length = wcslen(root);
+	if (length >= (size_t)WIN_CLOUD_PATH - (size_t)2) { return 1; }
+	memcpy(full, root, length * sizeof(uint16_t));
+	full[length] = 92;
+	int start = (int)length + 1;
+	if (cloudWide(path, full + start, WIN_CLOUD_PATH - start) == 0) { return 1; }
+	for (int i = start; full[i] != 0; i++) {
+		if (full[i] == '/') { full[i] = 92; }
+	}
+	return winCloudDirty(full, directory, modified);
+}
+
+@noThrow
+bool winCloudIdentity(const struct WinCloudFile* file, uint64_t id, uint32_t length, uint32_t available) {
+	return id == file->id && length <= WIN_CLOUD_IDENTITY && length <= available;
+}
+
+@noThrow
+void* winCloudSnapshot(const uint16_t* path, long long fileId, long long size, long long modified) {
+	void* handle = openChecked(path, SNAPSHOT);
+	if (handle == null) { return null; }
+	struct WinCloudFile file = {};
+	struct WinCloudTag tag = {};
+	if (winCloudFile(handle, &file) && file.links == 1U &&
+			cloudSameSnapshot(file.id, file.size, file.modified, fileId, size, modified) != 0 &&
+			winCloudTag(handle, &tag) && !tag.offline && winCloudLocal(tag.attributes, tag.tag)) {
+		return handle;
+	}
+	CloseHandle(handle);
+	return null;
+}

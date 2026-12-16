@@ -19,6 +19,144 @@ import ./Ownership.btrc;
 import ./Storage.btrc;
 import ./Types.btrc;
 
+/* A class method has no receiver to keep a borrow alive. Prove that all
+ * nonempty returns share one parameter, including through local subviews.
+ * Empty views have no owner. The ordinary unsafe and type checks still run. */
+class SpanProjection {
+	private TypeValidator types;
+	private StorageValidator storage;
+	private Map<string, string> roots = {};
+	private string returned = "";
+
+	public SpanProjection(TypeValidator types, StorageValidator storage) {
+		self.types = types;
+		self.storage = storage;
+	}
+
+	/* The only record storage that outlives a by-value parameter is external
+	 * storage named by one of its pointers. Never borrow inline array fields. */
+	private void parameter(Node param) {
+		Node? type = self.types.resolveAliases(param.type);
+		self.roots.put(param.name, "");
+		if (type == null || type.isArray) { return; }
+		if (type.base == "Span" && type.pointerDepth == 0) {
+			self.roots.put(param.name, param.name);
+			return;
+		}
+		if (type.pointerDepth > 1 || (type.pointerDepth == 0 && !self.types.realtimePod(type))) { return; }
+		for field in self.types.spanPointerFields(type) {
+			self.roots.put(param.name + (type.pointerDepth == 1 ? "->" : ".") + field, param.name);
+		}
+	}
+
+	private class string merge(string left, string right) {
+		if (left == "empty:") { return right; }
+		if (right == "empty:" || left == right) { return left; }
+		return "";
+	}
+
+	private string backing(Node source, Node count) {
+		while (source.kind == NK_CAST_EXPR) {
+			Node? castType = self.types.resolveAliases(source.targetType);
+			if (castType == null || castType.pointerDepth != 1 || castType.isArray) { return ""; }
+			source = source.expr;
+		}
+		if (source.kind == NK_NULL_LITERAL) {
+			while (count.kind == NK_CAST_EXPR) { count = count.expr; }
+			return count.kind == NK_INT_LITERAL && self.storage.knownNumericZero(count) ? "empty:" : "";
+		}
+		if (source.kind != NK_FIELD_ACCESS_EXPR || source.optional || source.obj == null || source.obj.kind != NK_IDENTIFIER) { return ""; }
+		string path = source.obj.name + (source.arrow ? "->" : ".") + source.field;
+		return self.roots.has(path) ? self.roots.get(path) : "";
+	}
+
+	private string origin(Node? value) {
+		if (value == null) { return ""; }
+		if (value.kind == NK_IDENTIFIER) { return self.roots.has(value.name) ? self.roots.get(value.name) : ""; }
+		if (value.kind == NK_TERNARY_EXPR) {
+			return SpanProjection.merge(self.origin(value.trueExpr), self.origin(value.falseExpr));
+		}
+		if (value.kind != NK_CALL_EXPR || value.callee == null) { return ""; }
+		Node callee = value.callee;
+		if (callee.kind == NK_IDENTIFIER && callee.name == "Span" && value.args().length == 2) {
+			return self.backing(value.args().get(0), value.args().get(1));
+		}
+		if (callee.kind != NK_FIELD_ACCESS_EXPR || callee.obj == null) { return ""; }
+		if (SemanticTypeSystem.spanSliceHasStatus(callee.field) || callee.field == "tryReinterpret") {
+			if (value.args().length == 0) { return ""; }
+			if (value.args().get(value.args().length - 1).kind != NK_NULL_LITERAL) { return ""; }
+		}
+		if (callee.obj.kind == NK_GENERIC_TYPE_REF && callee.obj.type != null && callee.obj.type.base == "Span" &&
+			(callee.field == "reinterpret" || callee.field == "tryReinterpret") && value.args().length > 0) {
+			return self.origin(value.args().get(0));
+		}
+		if (SemanticTypeSystem.isSpanSlice(callee.field) || callee.field == "asBytes") {
+			return self.origin(callee.obj);
+		}
+		return "";
+	}
+
+	/* The count and every guard must leave the proof intact. An unrelated
+	 * call, assignment or escaped address could replace a pointer field. */
+	private bool stable(Node? expression) {
+		if (expression == null) { return false; }
+		Vector<Node> work = [expression];
+		while (work.length > 0) {
+			Node node = work.pop();
+			int kind = node.kind;
+			if (kind == NK_IDENTIFIER || kind == NK_INT_LITERAL || kind == NK_BOOL_LITERAL || kind == NK_NULL_LITERAL || kind == NK_SIZEOF_EXPR) { continue; }
+			if (kind == NK_UNARY_EXPR && (node.op == "!" || node.op == "~" || node.op == "-" || node.op == "+")) {
+				work.push(node.operand);
+			} else if (kind == NK_BINARY_EXPR || kind == NK_TERNARY_EXPR || kind == NK_FIELD_ACCESS_EXPR || kind == NK_INDEX_EXPR) {
+				AstStructure.children(node, work);
+			} else if (kind == NK_CAST_EXPR) {
+				work.push(node.expr);
+			} else if (kind == NK_CALL_EXPR) {
+				Node callee = node.callee;
+				if (callee.kind == NK_FIELD_ACCESS_EXPR && (callee.field == "length" || callee.field == "isEmpty" || callee.field == "isValid")) {
+					if (self.origin(callee.obj).isEmpty()) { return false; }
+				} else if (self.origin(node).isEmpty()) { return false; }
+				if (callee.kind == NK_FIELD_ACCESS_EXPR && callee.obj.kind != NK_GENERIC_TYPE_REF) { work.push(callee.obj); }
+				for arg in node.args() { work.push(arg); }
+			} else { return false; }
+		}
+		return true;
+	}
+
+	private bool statement(Node? node) {
+		if (node == null) { return true; }
+		if (node.kind == NK_BLOCK) {
+			Vector<string> aliases = [];
+			for child in node.statements() {
+				if (child.kind == NK_VAR_DECL_STMT) {
+					if (self.roots.has(child.name) || !self.stable(child.initializer)) { return false; }
+					string root = self.origin(child.initializer);
+					if (!root.isEmpty()) {
+						self.roots.put(child.name, root);
+						aliases.push(child.name);
+					}
+				} else if (!self.statement(child)) { return false; }
+			}
+			for alias in aliases { self.roots.remove(alias); }
+			return true;
+		}
+		if (node.kind == NK_ELSE_BLOCK) { return self.statement(node.bodyNode); }
+		if (node.kind == NK_ELSE_IF) { return self.statement(node.ifStmt); }
+		if (node.kind == NK_IF_STMT) {
+			return self.stable(node.condition) && self.statement(node.thenBlock) && self.statement(node.elseBlock);
+		}
+		if (node.kind != NK_RETURN_STMT || !self.stable(node.valueNode)) { return false; }
+		string root = self.origin(node.valueNode);
+		self.returned = self.returned.isEmpty() ? root : SpanProjection.merge(self.returned, root);
+		return !self.returned.isEmpty();
+	}
+
+	public bool proves(Node callable) {
+		for param in callable.params() { self.parameter(param); }
+		return self.statement(callable.bodyNode) && !self.returned.isEmpty();
+	}
+}
+
 class DeclarationValidator {
 	private SemanticValidationState state;
 	private HostedAbiRepository hostedAbi;
@@ -912,6 +1050,8 @@ class DeclarationValidator {
 	public void validateClassBodies(Node declaration) { self.validateClassBodiesRange(declaration, 0, declaration.members().length, true); }
 
 	public void validateClassBodiesRange(Node declaration, int startIndex, int endIndex, bool validateParent) {
+		bool previousUnsafe = self.state.allowUnsafe;
+		self.state.allowUnsafe = self.state.analyzed.bindingOwner(declaration);
 		Map<string, Node> fieldVars = self.state.beginGlobalVarScope();
 		self.state.bindVar(fieldVars, "self", self.selfType(declaration));
 		Map<string, bool> previousConstGenericParams = self.types.cloneFlags(self.state.constGenericParams);
@@ -1020,6 +1160,7 @@ class DeclarationValidator {
 			index = index + 1;
 		}
 		self.state.leaveVarScope(fieldVars);
+		self.state.allowUnsafe = previousUnsafe;
 		self.state.typeParams = previousParams;
 		self.state.constGenericParams = previousConstGenericParams;
 		self.controlFlow.flow.ownerClass = previousFlowOwner;
@@ -1075,32 +1216,10 @@ class DeclarationValidator {
 		return selfType;
 	}
 
-	// A direct projection returns the caller's buffer. An array field would
-	// borrow the callee's copy of the record, so only pointer fields qualify.
 	private bool projectsSpan(Node callable, Node result) {
-		if (result.base != "Span" || callable.bodyNode == null || callable.bodyNode.statements().length != 1) { return false; }
-		Node statement = callable.bodyNode.statements().get(0);
-		if (statement.kind != NK_RETURN_STMT || statement.valueNode == null) { return false; }
-		Node call = statement.valueNode;
-		if (call.kind != NK_CALL_EXPR || call.callee == null || call.callee.kind != NK_IDENTIFIER || call.callee.name != "Span" || call.args().length != 2) { return false; }
-		Node source = call.args().get(0);
-		if (source.kind != NK_FIELD_ACCESS_EXPR || source.arrow || source.obj == null || source.obj.kind != NK_IDENTIFIER) { return false; }
-		for param in callable.params() {
-			if (param.name != source.obj.name) { continue; }
-			Node? record = self.types.resolveAliases(param.type);
-			if (record == null || record.pointerDepth != 0 || !self.types.realtimePod(record)) { return false; }
-			string tag = SemanticTypeSystem.recordTagName(record.base);
-			if (!self.state.analyzed.structTable.has(tag)) { return false; }
-			Node declaration = self.state.analyzed.structTable.get(tag);
-			if (declaration.isUnion) { return false; }
-			for field in SemanticTypeSystem.recordFields(declaration) {
-				if (field.name == source.field) {
-					Node? backing = self.types.resolveAliases(field.type);
-					return backing != null && backing.pointerDepth == 1 && !backing.isArray;
-				}
-			}
-		}
-		return false;
+		if (result.base != "Span" || callable.bodyNode == null) { return false; }
+		if (self.state.analyzed.isElidedBody(callable.bodyNode)) { return true; }
+		return SpanProjection(self.types, self.storage).proves(callable);
 	}
 
 	private Node declaredCallableReturnType(Node? classDeclaration, Node callable) {
@@ -1242,6 +1361,9 @@ class DeclarationValidator {
 		self.state.loopDepth = 0;
 		self.state.breakDepth = 0;
 		Map<string, bool> parameterNames = self.names.parameterNames(callable.params(), "callable '" + self.state.owner + "'", callable);
+		bool previousUnsafe = self.state.allowUnsafe;
+		self.state.allowUnsafe = previousUnsafe || DeclaredEffects.requiresUnsafe(callable) ||
+			(classDeclaration == null && self.state.analyzed.bindingOwner(callable));
 		self.state.callable = callable;
 		self.state.parameterNames = self.types.cloneFlags(parameterNames);
 		self.state.borrowedBindings = self.types.cloneFlags(parameterNames);
@@ -1282,6 +1404,7 @@ class DeclarationValidator {
 		self.state.constGenericParams = previousConstGenericParams;
 		self.state.loopDepth = previousLoop;
 		self.state.breakDepth = previousBreak;
+		self.state.allowUnsafe = previousUnsafe;
 		self.state.callable = previousCallable;
 		self.state.parameterNames = previousParameterNames;
 		self.state.borrowedBindings = previousBorrowedBindings;

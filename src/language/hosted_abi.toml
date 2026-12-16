@@ -45,7 +45,9 @@ functions = [
   "__btrc_linux_process_thread_count",
   "__btrc_move_descriptor_outside_stdio",
   "__btrc_native_thread_invoke",
+  "__btrc_os_console",
   "__btrc_os_current_directory",
+  "__btrc_os_environment",
   "__btrc_os_pid",
   "__btrc_os_program_name",
   "__btrc_os_set_env",
@@ -7799,12 +7801,35 @@ parameters = [
 ]
 
 [[functions]]
+name = "__btrc_os_console"
+origin = "runtime"
+result = { base = "int", pointer_depth = 0, is_const = false }
+parameters = [
+  { base = "char", pointer_depth = 1, is_const = true, effect = "read" },
+  { base = "int", pointer_depth = 0, is_const = false, effect = "value" },
+  { base = "int", pointer_depth = 0, is_const = false, effect = "value" },
+  { base = "int", pointer_depth = 0, is_const = false, effect = "value" },
+]
+realtime_effect = "io"
+
+[[functions]]
 name = "__btrc_os_current_directory"
 origin = "runtime"
 result = { base = "char", pointer_depth = 1, is_const = false }
 parameters = []
 return_effect = "fresh"
 return_deallocator = "free"
+realtime_effect = "io"
+
+[[functions]]
+name = "__btrc_os_environment"
+origin = "runtime"
+result = { base = "char", pointer_depth = 1, is_const = false }
+parameters = [
+  { base = "char", pointer_depth = 1, is_const = true, effect = "read" },
+]
+semantic_result = { base = "string", pointer_depth = 0, is_const = false }
+return_effect = "fresh"
 realtime_effect = "io"
 
 [[functions]]

@@ -1,6 +1,8 @@
 #include <llvm/ADT/ScopeExit.h>
 #include <llvm/ADT/StringExtras.h>
 #include <cctype>
+#include <string.h>
+#include <clang/Basic/TokenKinds.h>
 #include <chrono>
 #include <clang/Tooling/CompilationDatabase.h>
 #include <fstream>
@@ -57,7 +59,6 @@
 #include <llvm/Support/FileUtilities.h>
 #include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/Program.h>
-#include <llvm/Support/Regex.h>
 #include <llvm/Support/StringSaver.h>
 #include <llvm/Support/raw_ostream.h>
 
@@ -68,6 +69,17 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+
+static const char* nativeMacroOperator(void* reader);
+static void* nativeMacroUnary(void* reader);
+static void* nativeMacroReduce(void* reader, size_t token, int operation, void* left, void* right);
+#include "NativeHeaderReaderPolicy.generated.h"
+
+static std::string nativeHex(const unsigned char* bytes, size_t count) {
+	std::string result(count * 2, '\0');
+	nativeHexBytes(bytes, count, result.data());
+	return result;
+}
 
 // One read-only index for a translation unit. The union filters indexing work;
 // it grants no semantic authority to an individual native request.
@@ -409,31 +421,12 @@ class NativeMacroConstant {
 		return operand ? checked(sema.CreateBuiltinUnaryOp(token->getLocation(), found->second, operand), "unary expression") : nullptr;
 	}
 
-	clang::Expr* binary(int minimum) {
-		static const std::map<clang::tok::TokenKind, std::pair<int, clang::BinaryOperatorKind>> operators{
-			{clang::tok::star, {10, clang::BO_Mul}}, {clang::tok::slash, {10, clang::BO_Div}}, {clang::tok::percent, {10, clang::BO_Rem}},
-			{clang::tok::plus, {9, clang::BO_Add}}, {clang::tok::minus, {9, clang::BO_Sub}},
-			{clang::tok::lessless, {8, clang::BO_Shl}}, {clang::tok::greatergreater, {8, clang::BO_Shr}},
-			{clang::tok::less, {7, clang::BO_LT}}, {clang::tok::greater, {7, clang::BO_GT}},
-			{clang::tok::lessequal, {7, clang::BO_LE}}, {clang::tok::greaterequal, {7, clang::BO_GE}},
-			{clang::tok::equalequal, {6, clang::BO_EQ}}, {clang::tok::exclaimequal, {6, clang::BO_NE}},
-			{clang::tok::amp, {5, clang::BO_And}}, {clang::tok::caret, {4, clang::BO_Xor}}, {clang::tok::pipe, {3, clang::BO_Or}},
-			{clang::tok::ampamp, {2, clang::BO_LAnd}}, {clang::tok::pipepipe, {1, clang::BO_LOr}}};
-		auto* left = unary();
-		while (left) {
-			const auto* token = peek();
-			auto found = token ? operators.find(token->getKind()) : operators.end();
-			if (found == operators.end() || found->second.first < minimum) { break; }
-			++position;
-			auto* right = binary(found->second.first + 1);
-			if (!right) { return nullptr; }
-			left = checked(sema.CreateBuiltinBinOp(token->getLocation(), found->second.second, left, right), "binary expression");
-		}
-		return left;
-	}
+	friend const char* nativeMacroOperator(void*);
+	friend void* nativeMacroUnary(void*);
+	friend void* nativeMacroReduce(void*, size_t, int, void*, void*);
 
 	clang::Expr* conditional() {
-		auto* condition = binary(1);
+		auto* condition = static_cast<clang::Expr*>(nativeBinaryExpression(this, &position));
 		if (!condition || !at(clang::tok::question)) { return condition; }
 		auto question = location();
 		++position;
@@ -525,6 +518,25 @@ public:
 		return std::nullopt;
 	}
 };
+
+static const char* nativeMacroOperator(void* reader) {
+	const auto* token = static_cast<NativeMacroConstant*>(reader)->peek();
+	return token ? clang::tok::getPunctuatorSpelling(token->getKind()) : nullptr;
+}
+
+static void* nativeMacroUnary(void* reader) { return static_cast<NativeMacroConstant*>(reader)->unary(); }
+
+static void* nativeMacroReduce(void* reader, size_t token, int operation, void* left, void* right) {
+	static constexpr clang::BinaryOperatorKind kinds[] = {
+		clang::BO_LOr, clang::BO_LAnd, clang::BO_Or, clang::BO_Xor, clang::BO_And, clang::BO_EQ, clang::BO_NE,
+		clang::BO_LT, clang::BO_GT, clang::BO_LE, clang::BO_GE, clang::BO_Shl, clang::BO_Shr, clang::BO_Add,
+		clang::BO_Sub, clang::BO_Mul, clang::BO_Div, clang::BO_Rem
+	};
+	static_assert(sizeof(kinds) / sizeof(kinds[0]) == NH_REM + 1);
+	auto& macro = *static_cast<NativeMacroConstant*>(reader);
+	return macro.checked(macro.sema.CreateBuiltinBinOp(macro.tokens[token].getLocation(), kinds[operation],
+		static_cast<clang::Expr*>(left), static_cast<clang::Expr*>(right)), "binary expression");
+}
 
 // Build-time semantic reader for C ABI declarations and Objective-C methods.
 // Unsupported declarations fail rather than losing type/lifetime information.
@@ -1244,13 +1256,7 @@ public:
 class NativeRuntimeInputs {
 public:
 	static bool immutableStorePath(llvm::StringRef path) {
-		if (!path.starts_with("/nix/store/")) { return false; }
-		auto tail = path.drop_front(11);
-		auto name = tail.take_until([](char value) { return value == '/'; });
-		if (name.size() < 34 || name[32] != '-') { return false; }
-		for (auto value : name.take_front(32)) {
-			if (llvm::StringRef("0123456789abcdfghijklmnpqrsvwxyz").find(value) == llvm::StringRef::npos) { return false; }
-		}
+		if (!nativeStoreObject(path.data(), path.size(), false)) { return false; }
 		llvm::sys::fs::file_status status;
 		if (llvm::sys::fs::status(path, status) || !llvm::sys::fs::is_regular_file(status) || status.getUser() != 0 || (status.permissions() & llvm::sys::fs::all_write) != llvm::sys::fs::no_perms) { return false; }
 		llvm::SmallString<256> parent(path); llvm::sys::path::remove_filename(parent);
@@ -1275,9 +1281,7 @@ public:
 			if (command->cmd == LC_UUID) {
 				if (command->cmdsize < sizeof(uuid_command)) { return ""; }
 				const auto* uuid = reinterpret_cast<const uuid_command*>(command);
-				static const char alphabet[] = "0123456789abcdef"; std::string result;
-				for (auto byte : uuid->uuid) { result.push_back(alphabet[byte >> 4]); result.push_back(alphabet[byte & 15]); }
-				return result;
+				return nativeHex(uuid->uuid, sizeof uuid->uuid);
 			}
 			cursor += command->cmdsize;
 		}
@@ -1331,22 +1335,7 @@ public:
 // compiler apply the same policy (NativeToolEnvironment).
 class NativeToolEnvironment {
 public:
-	static bool relevant(llvm::StringRef name) {
-		// Per-shell scratch locations: where tools write, never what they produce.
-		if (name == "TMPDIR" || name == "TMP" || name == "TEMP" || name == "TEMPDIR" || name == "NIX_BUILD_TOP") { return false; }
-		for (llvm::StringRef prefix : {"NIX_", "CLANG_", "LLVM_", "CC_", "CCC_", "LD_", "DYLD_", "RC_", "GCC_", "BASH_FUNC_"}) {
-			if (name.starts_with(prefix)) { return true; }
-		}
-		for (llvm::StringRef suffix : {"_DEPLOYMENT_TARGET", "_INCLUDE_PATH"}) {
-			if (name.ends_with(suffix)) { return true; }
-		}
-		for (llvm::StringRef exact : {"CPATH", "LIBRARY_PATH", "COMPILER_PATH", "SDKROOT", "DEVELOPER_DIR", "SOURCE_DATE_EPOCH",
-			"ZERO_AR_DATE", "AS_SECURE_LOG_FILE", "BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "BASH_XTRACEFD", "BASH_COMPAT",
-			"POSIXLY_CORRECT", "GLOBIGNORE", "CDPATH"}) {
-			if (name == exact) { return true; }
-		}
-		return false;
-	}
+	static bool relevant(llvm::StringRef name) { return nativeToolRelevant(name.data(), name.size()); }
 };
 
 // Effective compiler inputs; filesystem, runtime and storage admission are
@@ -1362,10 +1351,7 @@ class NativeHeaderInputs {
 
 	static std::string digest(llvm::StringRef value) {
 		llvm::SHA256 hash; hash.update(value); auto bytes = hash.final();
-		static const char alphabet[] = "0123456789abcdef";
-		std::string result;
-		for (auto byte : bytes) { result.push_back(alphabet[byte >> 4]); result.push_back(alphabet[byte & 15]); }
-		return result;
+		return nativeHex(bytes.data(), bytes.size());
 	}
 	// The reader never changes its environment, so one digest serves every
 	// request of a session: first, whether any name is ambiguous; then the
@@ -1591,10 +1577,7 @@ public:
 #else
 		llvm::SHA256 hash; hash.update(bytes); auto value = hash.final();
 #endif
-		static const char alphabet[] = "0123456789abcdef";
-		std::string hex;
-		for (uint8_t byte : value) { hex.push_back(alphabet[byte >> 4]); hex.push_back(alphabet[byte & 15]); }
-		return hex;
+		return nativeHex(value.data(), value.size());
 	}
 	bool write(llvm::StringRef path) {
 		std::error_code ec; llvm::raw_fd_ostream file(path, ec);
@@ -1790,13 +1773,9 @@ class NativeTraceVerifier {
 	// images are trusted. Storing checks every observation.
 	std::map<std::string, bool> immutableObjects;
 	bool insideImmutableObject(llvm::StringRef path) {
-		if (!path.starts_with("/nix/store/")) { return false; }
-		auto name = path.drop_front(11).take_until([](char value) { return value == '/'; });
-		if (name.size() < 34 || name[32] != '-' || name.contains("..")) { return false; }
-		for (auto value : name.take_front(32)) {
-			if (llvm::StringRef("0123456789abcdfghijklmnpqrsvwxyz").find(value) == llvm::StringRef::npos) { return false; }
-		}
-		std::string object = "/nix/store/" + name.str();
+		auto end = nativeStoreObject(path.data(), path.size(), true);
+		if (!end) { return false; }
+		std::string object = path.take_front(end).str();
 		auto found = immutableObjects.find(object);
 		if (found != immutableObjects.end()) { return found->second; }
 		struct stat store, entry;
@@ -2026,8 +2005,7 @@ public:
 		for (char** entry = *_NSGetEnviron(); *entry; ++entry) {
 			llvm::StringRef value(*entry); auto name = value.take_until([](char c) { return c == '='; });
 			if (name.empty() || !value.contains('=') || !names.insert(name.str()).second) { rejection = "ambiguous-environment"; return; }
-			if (name.starts_with("DYLD_") || name.starts_with("BASH_FUNC_") || name == "BASH_ENV" || name == "ENV" ||
-				name == "SHELLOPTS" || name == "BASHOPTS" || name == "BASH_XTRACEFD") { rejection = "dynamic-tool-environment"; return; }
+			if (nativeDynamicTool(name.data(), name.size())) { rejection = "dynamic-tool-environment"; return; }
 			environment.push_back(value.str());
 		}
 		std::sort(environment.begin(), environment.end());
@@ -2098,35 +2076,34 @@ public:
 			expected.insert(std::move(fields));
 		}
 		if (!clangImage || !llvmImage) { return refused("unavailable-clang-runtime"); }
-		llvm::Regex linePattern("^dyld\\[([0-9]+)\\]: <([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})> (/.+)$");
-		llvm::Regex transitionPattern("^dyld\\[([0-9]+)\\]: move (loaded to delayed|delayed to loaded): (.+)$");
 		llvm::SmallVector<llvm::StringRef> lines; trace.split(lines, '\n', -1, false);
 		std::map<std::string, std::vector<std::string>> allImages;
 		std::set<std::string> active;
 		std::string process, compilerUuid;
 		for (auto line : lines) {
-			llvm::SmallVector<llvm::StringRef> matches;
-			if (!linePattern.match(line, &matches)) {
-				// dyld's diagnostic stream includes mapped images subsequently
-				// deferred. _dyld_image_count reports only active images. Replay
-				// these explicit transitions; unknown/ambiguous events refuse.
-				if (!transitionPattern.match(line, &matches) || process.empty() || matches[1] != process) { return refused("unexpected-runtime-output"); }
+			NativeImageRecord imageRecord{};
+			int action = nativeImageLine(line.data(), line.size(), &imageRecord);
+			if (action == NH_INVALID_IMAGE) { return refused("unexpected-runtime-output"); }
+			auto pid = line.substr(5, imageRecord.processLength);
+			auto imagePath = line.drop_front(imageRecord.pathOffset);
+			if (action != NH_IMAGE) {
+				if (process.empty() || pid != process) { return refused("unexpected-runtime-output"); }
 				std::string path;
 				for (const auto& image : allImages) {
-					if (llvm::sys::path::filename(image.first) == matches[3]) {
+					if (llvm::sys::path::filename(image.first) == imagePath) {
 						if (!path.empty()) { return refused("ambiguous-runtime-transition"); } path = image.first;
 					}
 				}
 				if (path.empty()) { return refused("unknown-runtime-transition"); }
-				if (matches[2] == "loaded to delayed") {
+				if (action == NH_DELAY_IMAGE) {
 					if (!active.erase(path)) { return refused("invalid-runtime-transition"); }
 				} else if (!active.insert(path).second) { return refused("invalid-runtime-transition"); }
 				continue;
 			}
-			if (process.empty()) { process = matches[1].str(); }
-			if (matches[1] != process) { return refused("multiple-runtime-processes"); }
-			std::string uuid; for (char c : matches[2]) { if (c != '-') { uuid.push_back(llvm::toLower(c)); } }
-			std::string path = matches[3].str(), kind;
+			if (process.empty()) { process = pid.str(); }
+			if (pid != process) { return refused("multiple-runtime-processes"); }
+			std::string uuid(imageRecord.uuid, sizeof imageRecord.uuid);
+			std::string path = imagePath.str(), kind;
 			if (llvm::StringRef(path).starts_with("/nix/store/")) {
 				path = canonical(path); if (path.empty() || !NativeRuntimeInputs::immutableStorePath(path)) { return refused("unqualified-compiler-image"); }
 				kind = "immutable-nix-store";
@@ -2191,9 +2168,7 @@ class NativeHeaderCache {
 		int get() const { return value; }
 		void reset(int descriptor) { if (value >= 0) { ::close(value); } value = descriptor; }
 	};
-	static bool hex(llvm::StringRef text) {
-		return text.size() == 64 && std::all_of(text.begin(), text.end(), [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
-	}
+	static bool hex(llvm::StringRef text) { return nativeDigestValid(text.data(), text.size()); }
 	// The shared directory lock covers creation/cleanup gaps. Each worker's
 	// inherited lease outlives a killed parent, so collection cannot race a
 	// still-running child. Only this private namespace is garbage-collected;
@@ -2382,7 +2357,7 @@ class NativeHeaderCache {
 		auto flush = [&] {
 			if (!rows) { return true; }
 			bytes += "]";
-			if (bytes.size() > receiptLimit - expandedBytes) { return false; }
+			if (!nativeTraceFits(expandedBytes, bytes.size(), 0, receiptLimit)) { return false; }
 			expandedBytes += bytes.size();
 			std::string digest = NativeFileTrace::digest(bytes);
 			if (!publishFragment(digest, bytes)) { return false; }
@@ -2390,14 +2365,11 @@ class NativeHeaderCache {
 		};
 		for (const auto& row : *operations) {
 			std::string encoded = llvm::formatv("{0}", row).str();
-			if (encoded.size() + bytes.size() + 2 > receiptLimit) { return false; }
+			if (!nativeTraceFits(bytes.size(), encoded.size(), 2, receiptLimit)) { return false; }
 			if (rows++) { bytes += ","; }
 			bytes += encoded;
 			const std::string digest = NativeFileTrace::digest(encoded);
-			// A boundary at six zero low bits of the first digest byte gives a
-			// nominal 64-row interval, independent of earlier insertions/removals.
-			bool boundary = digest[1] == '0' && (digest[0] == '0' || digest[0] == '4' || digest[0] == '8' || digest[0] == 'c');
-			if ((boundary || rows == 256) && !flush()) { return false; }
+			if (nativeTraceBoundary(digest.data(), rows) && !flush()) { return false; }
 		}
 		// Make all fragment names durable before publishing a referring receipt.
 		if (!flush() || ::fsync(root) != 0) { return false; }
@@ -2422,7 +2394,7 @@ class NativeHeaderCache {
 			if (provenFragments.count(digest->str())) { continue; }
 			auto found = traceFragments.find(digest->str());
 			if (found != traceFragments.end()) {
-				if (found->second.bytes > limit - expanded) { return false; }
+				if (!nativeTraceFits(expanded, found->second.bytes, 0, limit)) { return false; }
 				expanded += found->second.bytes;
 				arrays.push_back(found->second.rows.getAsArray());
 				if (found->second.contextFree) { proving.push_back(digest->str()); }
@@ -2438,7 +2410,7 @@ class NativeHeaderCache {
 			if (free) { proving.push_back(digest->str()); }
 			// Retain verified immutable data only within this cache invocation.
 			// This shares parsing, not the proof of current filesystem answers.
-			if (bytes.size() <= receiptLimit - fragmentBytes) {
+			if (nativeTraceFits(fragmentBytes, bytes.size(), 0, receiptLimit)) {
 				fragmentBytes += bytes.size();
 				auto inserted = traceFragments.emplace(digest->str(), TraceFragment{bytes.size(), std::move(*parsed), free});
 				arrays.push_back(inserted.first->second.rows.getAsArray());
@@ -2626,7 +2598,7 @@ private:
 		llvm::json::Object receipt{{"schema","btrc.native-header-cache.v2"},{"inputs",std::move(inputs)},
 			{"filesystem",std::move(trace)},{"stdout",std::move(output)},{"stderr",std::move(errors)}};
 		std::string bytes = llvm::formatv("{0}", llvm::json::Value(std::move(receipt))).str();
-		if (bytes.size() + 65 > receiptLimit || expandedBytes > receiptLimit - bytes.size() - 65 || !publish(key + ".receipt", NativeFileTrace::digest(bytes) + "\n" + bytes)) { return false; }
+		if (!nativeTraceFits(expandedBytes, bytes.size(), 65, receiptLimit) || !publish(key + ".receipt", NativeFileTrace::digest(bytes) + "\n" + bytes)) { return false; }
 		if (published) {
 			if (!verifyBlob(*streams.getObject("stdout"), outputLimit) || !verifyBlob(*streams.getObject("stderr"), diagnosticLimit)) { return false; }
 			*published = std::move(streams);
@@ -2745,31 +2717,29 @@ class NativeHeaderSession {
 		if (!encoded) { return result; }
 		std::vector<std::string> arguments, symbols, paths, values, packages, flags;
 		std::string source;
-		bool compilerFlags = false, batch = false;
+		NativeHeaderArguments options{};
 		for (const auto& value : *encoded) {
 			auto text = value.getAsString();
 			if (!text || text->contains('\0')) { return result; }
 			arguments.push_back(text->str());
-			if (compilerFlags) { flags.push_back(text->str()); continue; }
-			if (*text == "--") { compilerFlags = true; continue; }
-			if (*text == "--batch=-") { if (batch) { return result; } batch = true; }
-			else if (text->starts_with("--symbol=")) { symbols.push_back(text->drop_front(9).str()); }
-			else if (text->starts_with("--record-path=")) { paths.push_back(text->drop_front(14).str()); }
-			else if (text->starts_with("--record-value=")) { values.push_back(text->drop_front(15).str()); }
-			else if (text->starts_with("--pkg-config=")) { packages.push_back(text->drop_front(13).str()); }
-			else if (text->empty() || text->starts_with("-") || !source.empty()) { return result; }
-			else { source = text->str(); }
-		}
-		if (!compilerFlags || source.empty()) { return result; }
-		NativeHeaderRequests requests;
-		if (batch) {
-			auto input = group.getString("input");
-			if (!symbols.empty() || !paths.empty() || !values.empty() || !input || !requests.loadText(*input)) { return result; }
-		} else {
-			if (symbols.empty() || (group.get("input") && *group.get("input") != llvm::json::Value(nullptr))) { return result; }
-			for (const auto* selections : {&symbols, &paths, &values}) {
-				for (const auto& selection : *selections) { if (selection.empty()) { return result; } }
+			switch (nativeHeaderArgument(&options, text->data(), text->size())) {
+			case NH_FLAG: flags.push_back(text->str()); break;
+			case NH_SOURCE: source = text->str(); break;
+			case NH_SYMBOL: symbols.push_back(text->drop_front(options.offset).str()); break;
+			case NH_RECORD_PATH: paths.push_back(text->drop_front(options.offset).str()); break;
+			case NH_RECORD_VALUE: values.push_back(text->drop_front(options.offset).str()); break;
+			case NH_PACKAGE: packages.push_back(text->drop_front(options.offset).str()); break;
+			case NH_BATCH: case NH_SEPARATOR: break;
+			default: return result;
 			}
+		}
+		auto input = group.getString("input");
+		const auto* payload = group.get("input");
+		if (!nativeHeaderComplete(&options, input.has_value(), !payload || *payload == llvm::json::Value(nullptr))) { return result; }
+		NativeHeaderRequests requests;
+		if (options.batch) {
+			if (!requests.loadText(*input)) { return result; }
+		} else {
 			requests.add("", symbols, paths, values);
 		}
 		DependencyFlags dependencies;
@@ -2943,13 +2913,10 @@ class NativeHeaderCommand {
 
 	static int extract(int argc, const char** argv, const std::string* batchInput = nullptr) {
 	std::vector<std::string> requestArguments;
-	bool readerOptions = true;
+	bool compilerFlags = false;
 	for (int i = 1; i < argc; ++i) {
 		llvm::StringRef argument(argv[i]);
-		if (argument == "--") { readerOptions = false; }
-		if (!readerOptions || (!argument.starts_with("--input-report=") && !argument.starts_with("--trace-files="))) {
-			requestArguments.push_back(argument.str());
-		}
+		if (nativeRequestArgument(argument.data(), argument.size(), &compilerFlags, false)) { requestArguments.push_back(argument.str()); }
 	}
 	llvm::cl::OptionCategory category("BTRC native header reader");
 	llvm::cl::opt<std::string> inputReport("input-report", llvm::cl::desc("Write the effective native input contract for cache publication"), llvm::cl::cat(category));
@@ -3008,8 +2975,7 @@ class NativeHeaderCommand {
 		bool compilerFlags = false;
 		for (const auto& value : *encoded) {
 			auto argument = value.getAsString(); if (!argument || argument->contains('\0')) { return 1; }
-			if (*argument == "--") { compilerFlags = true; }
-			if (!compilerFlags && (argument->starts_with("--input-report") || argument->starts_with("--trace-files") || argument->contains("native-session") || argument->starts_with("--cached-native-read"))) { return 1; }
+			if (!nativeRequestArgument(argument->data(), argument->size(), &compilerFlags, true)) { return 1; }
 			arguments.push_back(argument->str());
 		}
 		if (!compilerFlags) { return 1; }

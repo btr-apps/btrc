@@ -21,7 +21,11 @@ void copy_error_message(char* destination, size_t capacity, const char* source) 
 @noThrow
 void error_keep(int* pending, char* buffer, size_t capacity, const char* message) {
 	if (*pending != 0) { return; }
-	copy_error_message(buffer, capacity, message == (const char*)0 ? "Unknown exception" : message);
+	if (message == null) {
+		copy_error_message(buffer, capacity, "Unknown exception");
+	} else {
+		copy_error_message(buffer, capacity, message);
+	}
 	*pending = 1;
 }
 
