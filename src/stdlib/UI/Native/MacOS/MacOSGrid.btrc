@@ -93,8 +93,11 @@ class MacOSGridLayout implements IMacOSContainerLayout {
 		var grid = self.control();
 		var cell = grid.cellForView(child);
 		if (cell == null || cell.contentView() != child) { return placement; }
-		long column = grid.indexOfColumn(cell.column());
-		long row = grid.indexOfRow(cell.row());
+		var ownerColumn = cell.column();
+		var ownerRow = cell.row();
+		if (ownerColumn == null || ownerRow == null) { return placement; }
+		long column = grid.indexOfColumn(ownerColumn);
+		long row = grid.indexOfRow(ownerRow);
 		if (column >= 0L && column < (long)self._columns && row >= 0L && row < (long)self._rows) {
 			placement.present = true;
 			placement.column = (int)column;
