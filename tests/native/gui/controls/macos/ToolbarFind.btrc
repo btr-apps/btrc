@@ -421,10 +421,15 @@ class FindJourney implements IApplicationWork, IToolbarHandler, IMenuHandler, IW
 			self._bar.setItemEnabled("sort", true);
 			Expect.isTrue(self._bar.setItemMenu("sort", Menu().add(11, "Datum").add(12, "Name")));
 			Expect.isTrue(ToolbarProbe.verifySort(2) && ToolbarProbe.searchFocused(), "new sort choices keep the toolbar and editor");
-			// A translation must preserve the valid pending choice.
-			Expect.isTrue(self._bar.setItemMenu("sort", Menu().add(11, "Date").add(12, "Name", true, true)));
+			// Disabling or rebinding a different command must not drop Name.
+			Expect.isTrue(self._bar.setItemMenu("sort", Menu().add(11, "Date", false).add(12, "Name", true, true)));
+			Expect.isTrue(self._bar.setItemMenu("sort", Menu().add(13, "Size").add(12, "Name", true, true)));
 			self._window.setContentSize(360.0, 300.0);
 		} else if (self._step == 9) {
+			Expect.isTrue(self._sort == 12, "a sibling changing identity preserves the chosen command");
+			Expect.isTrue(ToolbarProbe.verifySort(2), "queue a second selection before rebinding its target");
+			Expect.isTrue(self._bar.setItemMenu("sort", Menu().add(13, "Size").add(12, "Name", false)));
+			Expect.isTrue(self._bar.setItemMenu("sort", Menu().add(13, "Size").add(12, "Name")));
 			self.verifyNavigation();
 			Expect.isTrue(self.findItem().isVisible() && ToolbarProbe.searchFocused(), "navigation and an active editor share the compact toolbar");
 			var search = (NSSearchToolbarItem?)self.findItem();
@@ -445,7 +450,7 @@ class FindJourney implements IApplicationWork, IToolbarHandler, IMenuHandler, IW
 		} else if (self._step == 10) {
 			Expect.isTrue(self.findItem().isVisible() && ToolbarProbe.searchFocused() && self._changes == 0, "narrowing preserves the silent query");
 			Expect.isTrue(self._toggles == 0, "restoring selection in overflow does not dispatch a user command");
-			Expect.isTrue(self._sort == 12, "the original registration delivers the new choice once");
+			Expect.isTrue(self._sort == 12, "re-enabling a choice cannot revive its queued delivery");
 			var editor = self.editor();
 			var all = editor.selectedRange();
 			all.location = 0UL; all.length = editor.string().length();

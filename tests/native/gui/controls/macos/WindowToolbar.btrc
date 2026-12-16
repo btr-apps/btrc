@@ -185,10 +185,18 @@ class ToolbarJourney implements IApplicationWork, IToolbarHandler, IMenuHandler 
 			Expect.isTrue(search.kind == TOOLBAR_SEARCH_CHANGED && search.itemId == "find" && search.text == "Queued draft");
 			self._menus.cancel();
 			Expect.isTrue(ToolbarProbe.verifyCancelled(), "the menu scope removes its target");
+			self._toolbar.setSearchText("find", "Accepted");
+			self._toolbar.focusSearch("find");
+			var searchItem = (NSSearchToolbarItem?)self.item(6UL);
+			if (searchItem == null) { throw "Missing active search"; }
+			var field = searchItem.searchField();
+			Expect.isTrue(field.currentEditor() != null && ToolbarProbe.queueDraft(), "close during active search");
 			Expect.isTrue(ToolbarProbe.press());
 			self._scope.cancel();
 			Expect.isTrue(self._commands.observerCount == 0 && !self._bindings.isOpen());
 			Expect.isTrue(self._toolbar.close() == CALLBACK_CANCELLATION_COMPLETE);
+			Expect.isTrue(field.currentEditor() == null && !self._toolbar.hasItem("find"), "the old toolbar releases its editor and registrations");
+			Expect.isTrue(self._toolbar.close() == CALLBACK_CANCELLATION_COMPLETE, "closing the old toolbar is idempotent");
 			self._toolbar = GUI.createToolbar(self._window);
 			self._toolbar.addButton("late", "Later", "unknown.symbol", "");
 		} else {

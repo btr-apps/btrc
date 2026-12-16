@@ -1068,7 +1068,7 @@ class ModularHeaderIndex {
 		return self.sortGroupsByRank(foundGroups.keys());
 	}
 
-	private class bool hasPlainPrologue(Node decl) {
+	class bool hasPlainPrologue(Node decl) {
 		if (decl.kind == NK_IMPORT_DECL) { return true; }
 		if (decl.kind == NK_STRUCT_DECL || decl.kind == NK_ENUM_DECL) { return decl.decorators().length == 0; }
 		if (decl.kind == NK_FUNCTION_DECL) { return decl.bodyNode != null && decl.decorators().length == 0 && decl.gpu == null && decl.dspMode.isEmpty() && !decl.isUi; }
@@ -2651,6 +2651,8 @@ class ShardFactTable {
 	public Map<string, Vector<string>> reachByTemplate = {};
 	public Map<string, Vector<Node>> templates = {};
 	public Map<string, ModuleTemplateScope> templateScopes = {};
+	public Map<string, bool> activeTemplates = {};
+	public Map<string, string> importedContracts = {};
 	public string qualification = "";
 	public Map<string, bool> hasBase = {};
 	public Map<string, Vector<GenericClassLoweringPlan>> shardClassPlans = {};
@@ -3400,10 +3402,12 @@ class ModuleUnitCompiler {
 		while (offset < header.length) {
 			int colon = offset;
 			while (colon < header.length && header[colon] != ':') { colon++; }
-			if (colon == header.length) { break; }
+			if (colon == header.length) { result.clear(); return result; }
 			int size = ModuleUnitRecord.decimal(header.substring(offset, colon - offset));
 			offset = colon + 1;
-			if (size <= 0 || size > header.length - offset) { break; }
+			if (size <= 0 || size > header.length - offset) { result.clear(); return result; }
+			int endOffset = offset + size;
+			if (endOffset < header.length && ((unsigned char)header[endOffset] & 0xC0) == 0x80) { result.clear(); return result; }
 			string entry = header.substring(offset, size);
 			offset += size;
 			string name = "";
@@ -3742,6 +3746,7 @@ class ModuleUnitCompiler {
 
 		for instance in input.analyzed.classCallableInstances {
 			if (!input.analyzed.genericClassTable.has(instance.receiver.base)) { continue; }
+			table.activeTemplates.put(instance.receiver.base, true);
 			string sym = TypeIdentity.mangleGenericType(instance.receiver.base, instance.receiver.genericArgs());
 			if (!table.classCallablesBySymbol.has(sym)) { table.classCallablesBySymbol.put(sym, []); }
 			Vector<string> values = [instance.receiver.base, instance.kind, instance.name];
@@ -3752,6 +3757,7 @@ class ModuleUnitCompiler {
 
 		Vector<GenericClassLoweringPlan> allClassPlans = self.facts.genericPlansComputed ? self.facts.classPlans : GenericLowerer(input.analyzed).classPlans();
 		for plan in allClassPlans {
+			table.activeTemplates.put(plan.instance.base, true);
 			string owner = self.groupOfLine(plan.declaration.line);
 			if (owner.isEmpty()) { continue; }
 			int shards = self.groupShards.has(owner) ? self.groupShards.get(owner) : 1;
@@ -3770,6 +3776,7 @@ class ModuleUnitCompiler {
 
 		Vector<GenericMethodLoweringPlan> allMethodPlans = self.facts.genericPlansComputed ? self.facts.methodPlans : GenericLowerer(input.analyzed).methodPlans();
 		for plan in allMethodPlans {
+			table.activeTemplates.put(plan.instance.classBase, true);
 			string owner = self.groupOfLine(plan.method.line);
 			if (owner.isEmpty()) { continue; }
 			int shards = self.groupShards.has(owner) ? self.groupShards.get(owner) : 1;
@@ -4384,16 +4391,60 @@ class ModuleUnitCompiler {
 	 * header binds the complete selected template. Only exact sibling matches
 	 * can be replaced by contracts, layouts and default initializers. */
 	private ModuleTemplateScope templateScope(string owner, Map<string, bool> visible, string scope, ShardFactTable table) {
-		ModuleTemplateScope result = ModuleTemplateScope(scope);
-		if (!table.templates.has(owner) || !visible.has(owner)) { return result; }
+		if (!visible.has(owner)) { return ModuleTemplateScope(scope); }
+		var result = self.templateProjection(owner, table, false);
+		if (result.sources.length == 0) { return ModuleTemplateScope(scope); }
+		Map<string, string> contracts = {};
+		if (!result.digest.isEmpty()) { contracts.put(owner, result.digest); }
+		for dep in visible.keys() {
+			if (dep == owner || !table.templates.has(dep)) { continue; }
+			/* Decode a shared provider only once for all its importers. An
+			 * empty digest means that the original interface must be used. */
+			if (!table.importedContracts.has(dep)) {
+				table.importedContracts.put(dep, self.templateProjection(dep, table, true).digest);
+			}
+			string contract = table.importedContracts.get(dep);
+			if (!contract.isEmpty()) { contracts.put(dep, contract); }
+		}
+		result.digest = scope;
+		if (contracts.length > 0) {
+			result.digest = ModuleUnitInterfaces.scopedInterface(visible, self.input.interfaceDigests, self.input.nativeDigests, self.input.unownedNativesDigest, self.input.othersDigest, contracts);
+		}
+		return result;
+	}
+
+	private class bool inactiveTemplate(Node decl, Map<string, bool> active) {
+		if (decl.genericParams().length == 0 || active.has(decl.name) || decl.interfaces().length > 0 ||
+			decl.isAbstract || !ModularHeaderIndex.hasPlainPrologue(decl)) { return false; }
+		for member in decl.members() {
+			if (member.kind == NK_FIELD_DECL && member.decorators().length == 0) { continue; }
+			if (member.kind != NK_METHOD_DECL || member.bodyNode == null || member.isNothrow ||
+				member.isNoalloc || member.isAllocArena || member.isRealtime) { return false; }
+		}
+		return true;
+	}
+
+	/* Only replace byte-matched declarations. Imported specializations
+	 * with any live lowering plan retain their complete implementation. */
+	private ModuleTemplateScope templateProjection(string owner, ShardFactTable table, bool imported) {
+		ModuleTemplateScope result = ModuleTemplateScope("");
+		if (!table.templates.has(owner)) { return result; }
+		Vector<Node> declarations = table.templates.get(owner);
+		if (imported) {
+			Vector<Node> inactive = [];
+			for decl in declarations {
+				if (ModuleUnitCompiler.inactiveTemplate(decl, table.activeTemplates)) { inactive.push(decl); }
+			}
+			if (inactive.length == 0) { return result; }
+			declarations = inactive;
+		}
 		string header = self.interfaceHeader(owner);
 		string group = "group:" + owner;
 		if (!self.input.interfaceDigests.has(group) || header == ModuleUnitInterfaces.headerPrefix() || header.contains("__LINE__") || header.contains("__FILE__")) { return result; }
 		string captured = self.input.interfaceDigests.get(group);
-		Vector<Node> declarations = table.templates.get(owner);
 		/* A lone class template without independent method fragments
 		 * already has its complete body in the owner interface. */
-		if (declarations.length == 1) {
+		if (!imported && declarations.length == 1) {
 			Node only = declarations.get(0);
 			bool separate = false;
 			for member in only.members() {
@@ -4423,6 +4474,7 @@ class ModuleUnitCompiler {
 			}
 			if (ambiguous || BtrccFastDigest.digest(full.render(declaration)) != body) { continue; }
 			projections.put(body, BtrccFastDigest.digest(contracts.render(declaration)));
+			if (imported) { continue; }
 			if (methods.length > 0) {
 				/* Class lowering emits ordinary members. Generic methods have
 				 * independent fragments and bind their own bodies. */
@@ -4443,7 +4495,7 @@ class ModuleUnitCompiler {
 		if (projections.length > 0) {
 			StringBuilder projected = StringBuilder();
 			for entry in ordered { projected.append(projections.has(entry) ? projections.get(entry) : entry); }
-			result.digest = ModuleUnitInterfaces.scopedInterface(visible, self.input.interfaceDigests, self.input.nativeDigests, self.input.unownedNativesDigest, self.input.othersDigest, owner, BtrccFastDigest.digest(projected.toString()));
+			result.digest = BtrccFastDigest.digest(projected.toString());
 		}
 		return result;
 	}
@@ -6926,13 +6978,13 @@ class ModuleUnitInterfaces {
 	}
 
 	/// Combines the declarations visible to a group's import closure.
-	class string scopedInterface(Map<string, bool> dependencies, Map<string, string> interfaceDigests, Map<string, string> nativeDigests, string unownedNativesDigest, string othersDigest, string localOwner = "", string localDigest = "") {
+	class string scopedInterface(Map<string, bool> dependencies, Map<string, string> interfaceDigests, Map<string, string> nativeDigests, string unownedNativesDigest, string othersDigest, Map<string, string>? contracts = null) {
 		Map<string, string> selected = {};
 		Map<string, string> natives = {};
 		if (interfaceDigests.has("<stdlib>")) { selected.put("<stdlib>", interfaceDigests.get("<stdlib>")); }
 		for owner in dependencies.keys() {
 			string name = "group:" + owner;
-			if (interfaceDigests.has(name)) { selected.put(name, !localDigest.isEmpty() && owner == localOwner ? localDigest : interfaceDigests.get(name)); }
+			if (interfaceDigests.has(name)) { selected.put(name, contracts != null && contracts.has(owner) ? contracts.get(owner) : interfaceDigests.get(name)); }
 			if (nativeDigests.has(owner)) { natives.put(owner, nativeDigests.get(owner)); }
 		}
 		return ModuleUnitInterfaces.compose(selected, ModuleUnitInterfaces.composeNatives(natives, unownedNativesDigest), othersDigest);

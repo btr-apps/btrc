@@ -11,7 +11,7 @@ import Library.UI.Native.MacOS.AppKitText;
  * NSMenuItem callbacks to the newest MacOSMenuSession without rebuilding the
  * NSMenu hierarchy or calling NSApplication.setMainMenu:. */
 class MacOSMenuDispatchSlot {
-	public MacOSMenuSession? session;
+	public weak MacOSMenuSession? session;
 	public MacOSMenuDispatchSlot(MacOSMenuSession? session) { self.session = session; }
 }
 
@@ -20,12 +20,17 @@ class MacOSMenuDispatchSlot {
 class MacOSMenuItemTarget implements IAppKitMenuItemAction {
 	private MacOSMenuDispatchSlot _slot;
 	public int id;
+	public long long revision = 0LL;
 
 	public MacOSMenuItemTarget(MacOSMenuDispatchSlot slot, int id) { self._slot = slot; self.id = id; }
 
 	public void invoke() {
 		var session = self._slot.session;
-		if (session != null) { session.chosen(self.id); }
+		if (session != null) { session.chosen(self); }
+	}
+
+	public bool current(MacOSMenuSession session, long long revision) {
+		return self._slot.session == session && self.revision == revision;
 	}
 }
 
@@ -76,10 +81,9 @@ class MacOSInstalledMenu {
 		return true;
 	}
 
-	// Report whether a queued selection may no longer name an enabled
-	// command. Changes to wording or checkmarks keep the selection valid.
-	public bool sync(Menu source) {
-		bool retired = false;
+	// Invalidate only the affected choices. A sibling changing state,
+	// translation or checkmark cannot revoke a valid pending selection.
+	public void sync(Menu source, bool ancestorDisabled = false) {
 		string nextTitle = source.title == null ? "" : source.title;
 		if (self.title != nextTitle) {
 			self.title = nextTitle;
@@ -97,15 +101,15 @@ class MacOSInstalledMenu {
 				installed.title = itemTitle;
 				installed.nativeItem.setTitle(AppKitText.nativeValue(itemTitle));
 			}
+			bool disabled = ancestorDisabled || (installed.enabled && !candidate.enabled);
 			if (installed.enabled != candidate.enabled) {
 				installed.enabled = candidate.enabled;
-				if (!candidate.enabled) { retired = true; }
 				installed.nativeItem.setEnabled(candidate.enabled);
 			}
 			if (installed.kind == MENU_ITEM_SUBMENU) {
 				var subInstalled = installed.submenu;
 				var subCandidate = candidate.submenu;
-				if (subInstalled != null && subCandidate != null && subInstalled.sync(subCandidate)) { retired = true; }
+				if (subInstalled != null && subCandidate != null) { subInstalled.sync(subCandidate, disabled); }
 				continue;
 			}
 			if (installed.kind == MENU_ITEM_ACTION) {
@@ -114,7 +118,10 @@ class MacOSInstalledMenu {
 					installed.nativeItem.setState(candidate.checked ? NSControlStateValueOn : NSControlStateValueOff);
 				}
 				var target = installed.target;
-				if (target != null && target.id != candidate.id) { target.id = candidate.id; retired = true; }
+				if (target != null && (disabled || target.id != candidate.id)) {
+					target.id = candidate.id;
+					target.revision++;
+				}
 			}
 			string nextKey = "";
 			unsigned long nextMask = 0UL;
@@ -132,7 +139,6 @@ class MacOSInstalledMenu {
 				installed.nativeItem.setKeyEquivalentModifierMask(nextMask);
 			}
 		}
-		return retired;
 	}
 }
 
@@ -198,16 +204,20 @@ class MacOSInstalledBar {
 /* One chosen id, delivered on the UI executor. */
 class MacOSMenuDelivery implements IApplicationWork {
 	private MacOSMenuSession _session;
-	private int _id;
+	private MacOSMenuItemTarget _target;
+	private long long _revision;
 	private long long _generation;
 
-	public MacOSMenuDelivery(MacOSMenuSession session, int id, long long generation) {
+	public MacOSMenuDelivery(MacOSMenuSession session, MacOSMenuItemTarget target, long long generation) {
 		self._session = session;
-		self._id = id;
+		self._target = target;
+		self._revision = target.revision;
 		self._generation = generation;
 	}
 
-	public void run() { self._session.deliver(self._id, self._generation); }
+	public void run() {
+		if (self._target.current(self._session, self._revision)) { self._session.deliver(self._target.id, self._generation); }
+	}
 }
 
 /* The native menus built from one Menu or MenuBar, with the item targets
@@ -238,9 +248,9 @@ class MacOSMenuSession implements ICallbackRegistration {
 		self._enabled = enabled;
 	}
 
-	public void chosen(int id) {
+	public void chosen(MacOSMenuItemTarget target) {
 		if (!self._open || !self._enabled) { return; }
-		self._deliveries.track(self._application.postAfter(0.0, MacOSMenuDelivery(self, id, self._generation)));
+		self.post(MacOSMenuDelivery(self, target, self._generation));
 	}
 
 	@Watchdog("IMenuHandler.menuItemChosen")
@@ -252,7 +262,10 @@ class MacOSMenuSession implements ICallbackRegistration {
 	}
 
 	/* Queue work for the next executor turn under this session's cancellation. */
-	public void post(IApplicationWork work) { self._deliveries.track(self._application.postAfter(0.0, work)); }
+	public void post(IApplicationWork work) {
+		self._deliveries.pollCompletion();
+		self._deliveries.track(self._application.postAfter(0.0, work));
+	}
 
 	public NSMenu build(Menu source, bool updatable = false) {
 		var installed = self.buildTracked(source, MacOSMenuDispatchSlot(self), self._targets);
@@ -267,13 +280,15 @@ class MacOSMenuSession implements ICallbackRegistration {
 		var installed = self._installed;
 		if (installed == null || !self.isOpen()) { throw "The native menu is closed"; }
 		if (installed.matches(source)) {
-			if (installed.sync(source)) { self._generation++; }
+			installed.sync(source);
 			return null;
 		}
 		var next = CallbackScope();
 		try {
 			var replacement = self.buildTracked(source, MacOSMenuDispatchSlot(self), next);
-			self._targets.cancel();
+			// A target may still be unwinding AppKit tracking. Keep ownership
+			// until its registration has actually finished cancelling.
+			if (self._targets.cancel() != CALLBACK_CANCELLATION_COMPLETE) { self._deliveries.track(self._targets); }
 			self._targets = next;
 			self._generation++;
 			self._installed = replacement;
@@ -480,8 +495,8 @@ class MacOSMenuBar implements ICallbackRegistration {
 		var prevBar = MacOSMenuBar.activeBar;
 		var prevTree = prevBar != null ? prevBar._tree : null;
 		if (prevBar != null && prevBar._installed != null && prevTree != null && app.mainMenu() == prevBar._installed && prevTree.matches(bar, name)) {
-			prevTree.slot.session = self._session;
 			prevTree.sync(bar);
+			prevTree.slot.session = self._session;
 			self._previous = prevBar._previous;
 			self._installed = prevBar._installed;
 			self._tree = prevTree;
@@ -496,6 +511,8 @@ class MacOSMenuBar implements ICallbackRegistration {
 		var slot = MacOSMenuDispatchSlot(self._session);
 		var targets = CallbackScope();
 		var tree = MacOSInstalledBar(main, slot, targets, name, bar.settingsId > 0);
+		// install() cancels the entire partial tree if any native item fails.
+		self._tree = tree;
 		var appMenu = Menu(name);
 		if (bar.settingsId > 0) {
 			appMenu.add(bar.settingsId, "Settings…", true, false, KeyChord(APP_KEY_COMMA, AppKeyModifiers(false, false, false, true)));
@@ -545,7 +562,6 @@ class MacOSMenuBar implements ICallbackRegistration {
 		app.setWindowsMenu(window);
 		if (primaryHelp != null) { app.setHelpMenu(primaryHelp); }
 		self._installed = main;
-		self._tree = tree;
 		MacOSMenuBar.activeBar = self;
 	}
 

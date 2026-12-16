@@ -679,6 +679,123 @@ int main() {
     assert {key: restored["records"][key] for key in fresh} == fresh
 
 
+def test_imported_template_projection_requires_complete_unambiguous_evidence():
+    from src.compiler.python.syntax.ast.generated import Block, ClassDecl, IntLiteral, MethodDecl, ReturnStmt
+
+    value = IntLiteral(value=7)
+    method = MethodDecl(
+        access="public",
+        name="code",
+        return_type=TypeExpr(base="int"),
+        body=Block(statements=[ReturnStmt(value=value)]),
+    )
+    peer = ClassDecl(name="Peer", generic_params=["T"], members=[method])
+    interfaces = ProgramInterface()
+    facts = {"templates": {"Utility": [peer]}, "active_templates": set()}
+
+    def capture(*declarations):
+        header = interfaces.header(declarations)
+        interfaces.group_headers = {"group:Utility": header}
+        interfaces.group_digests = {"group:Utility": interfaces.header_digest(header)}
+
+    def projection():
+        return ModuleUnitCompiler._template_projection("Utility", facts, interfaces, imported=True).interface
+
+    capture(peer)
+    initial = projection()
+    assert initial
+    value.value = 8
+    assert not projection()  # The analyzed declaration no longer matches the captured body.
+    capture(peer)
+    assert projection() == initial
+    interfaces.group_headers["group:Utility"] += "20:truncated"
+    assert not projection()
+    capture(peer, peer)
+    assert not projection()
+    capture(peer)
+    facts["active_templates"].add("Peer")
+    assert not projection()
+    facts["active_templates"].clear()
+    method.is_noalloc = True
+    capture(peer)
+    assert not projection()
+
+
+def test_instance_keys_project_inactive_templates_through_imports(tmp_path, module_record_driver):
+    root = tmp_path.resolve()
+    supplier = root / "Supplier.btrc"
+    original = """int offset(int n = 2) { return n + 1; }
+class Peer<T> {
+    public T value;
+    public Peer(T value) { self.value = value; }
+    public int code() { return 7; }
+}
+"""
+    supplier.write_text(original)
+    (root / "Bridge.btrc").write_text('import "./Supplier.btrc";\nint readOffset() { return offset(); }\n')
+    (root / "Library.btrc").write_text("""import "./Bridge.btrc";
+class Cell<T> {
+    public T value;
+    public Cell(T value) { self.value = value; }
+    public int cost() { return readOffset(); }
+    public U echo<U>(U value) { return value; }
+}
+""")
+    first, second = root / "First.btrc", root / "Second.btrc"
+    main = """import "./Library.btrc";
+int main() {
+    Cell<int> cell = Cell(1);
+    return cell.echo(cell.cost()) - 3;
+}
+"""
+    first.write_text(main)
+    second.write_text(main)
+    rows = _selfhost(module_record_driver, first, root / "first")["records"]
+
+    def cell_keys(records):
+        instances = _specializations(records)
+        (cell,) = (key for key, row in instances.items() if "#inst:class:btrc_Cell_" in row[0])
+        (echo,) = (key for key, row in instances.items() if "#inst:method:" in row[0])
+        return {cell, echo}
+
+    keys = cell_keys(rows)
+    # An assembled unit hit would hide the instance lookup.
+    fragments = {key: row for key, row in rows.items() if row[0] == "unit-header-v1" or key in keys}
+
+    def compare(label, text, prior, entry=second):
+        supplier.write_text(text)
+        warm, stored = _reference(entry, root / label, prior)
+        fresh = _selfhost(module_record_driver, entry, root / f"{label}-clean")
+        assert warm.c_source == fresh["output"]
+        assert list(warm.c_units) == fresh["units"]
+        assert dict(zip(warm.c_header_names, warm.c_headers, strict=True)) == fresh["headers"]
+        expected = _specializations(fresh["records"])
+        assert {key: stored[key] for key in expected} == expected
+        return stored, cell_keys(expected)
+
+    edited = original.replace("return 7", "return 8")
+    restored, hits = compare("private", edited, fragments)
+    assert hits == keys and all(restored[key] is rows[key] for key in keys)
+    _, hits = compare("layout", edited.replace("public T value;", "public int stamp; public T value;"), fragments)
+    assert keys.isdisjoint(hits)
+    _, hits = compare("default", edited.replace("n = 2", "n = 5"), fragments)
+    assert keys.isdisjoint(hits)
+    _, hits = compare("reverted", original, fragments)
+    assert hits == keys
+
+    # A third entry point creates a specialization of the imported template.
+    # Its implementation is now a required input, even behind the bridge.
+    third = root / "Third.btrc"
+    third.write_text(
+        'import "./Supplier.btrc";\n'
+        + main.replace("return cell.", "Peer<int> p = Peer(1); return p.code() + cell.")
+    )
+    active, live = compare("active", original, fragments, third)
+    assert keys.isdisjoint(live)
+    _, changed = compare("active-edit", edited, active, third)
+    assert live.isdisjoint(changed)
+
+
 def test_mixed_template_and_nongeneric_file_caches_base_and_instances_independently(tmp_path, immutable_btrcc):
     root = tmp_path.resolve()
     mixed = root / "Mixed.btrc"

@@ -184,6 +184,11 @@ class MacOSToolbarSearch implements IAppKitNotificationObserver {
 		return retire;
 	}
 
+	private void resizeEditor(NSView frame, double width) {
+		if (self._item.preferredWidthForSearchField() != width) { self._item.setPreferredWidthForSearchField(width); }
+		frame.layoutSubtreeIfNeeded();
+	}
+
 	// A symbol, a translated text button and a segmented control do not
 	// reserve the same width. Let AppKit place them before shortening Find.
 	private void fitEditor(MacOSToolbar owner, NSView content, bool expand) {
@@ -191,33 +196,31 @@ class MacOSToolbarSearch implements IAppKitNotificationObserver {
 		if (frame == null) { return; }
 		NSToolbarItem item = self._item;
 		double viewport = content.bounds().size.width;
-		double available = Math.maxDouble(self._edge, viewport - 2.0 * self._edge);
-		double minimum = Math.minDouble(available, ControlMetrics.searchWidth(self._edge));
-		// Once a narrower layout has displaced a command, do not inflate
-		// the editor again on every shrinking live-resize notification.
-		if (expand && viewport > self._fittedAt) {
-			double width = Math.maxDouble(minimum, Math.minDouble(self._preferredWidth, available));
-			if (self._item.preferredWidthForSearchField() != width) { self._item.setPreferredWidthForSearchField(width); }
-		}
-		self._fittedAt = viewport;
-		frame.layoutSubtreeIfNeeded();
-		if (self._item.preferredWidthForSearchField() > minimum && (!item.isVisible() || owner.priorityItemClipped())) {
-			self._item.setPreferredWidthForSearchField(minimum);
-			frame.layoutSubtreeIfNeeded();
-		}
-		// A normal search field can still split Back and Forward after
-		// AppKit has moved ordinary commands into More. Keep room for the
-		// magnifier, insertion point and clear button. Only accept this
-		// tighter fit when the whole navigation group comes back.
+		if (viewport <= 0.0) { return; }
+		// Even at the narrowest width, leave room for an insertion point
+		// between the magnifier and clear button.
 		double compact = 3.0 * self._edge;
-		double previous = self._item.preferredWidthForSearchField();
-		if (previous <= compact || !owner.priorityItemClipped(true)) { return; }
-		self._item.setPreferredWidthForSearchField(compact);
-		frame.layoutSubtreeIfNeeded();
-		if (!item.isVisible() || owner.priorityItemClipped(true)) {
-			self._item.setPreferredWidthForSearchField(previous);
-			frame.layoutSubtreeIfNeeded();
+		double available = Math.maxDouble(compact, viewport - 2.0 * self._edge);
+		double minimum = Math.minDouble(available, ControlMetrics.searchWidth(self._edge));
+		double width = self._item.preferredWidthForSearchField();
+		// A shrinking viewport must still cap the previous fit. Only try to
+		// reclaim width when the viewport grows or placement has changed.
+		if (expand && viewport > self._fittedAt) { width = Math.maxDouble(minimum, self._preferredWidth); }
+		width = Math.maxDouble(compact, Math.minDouble(width, available));
+		self._fittedAt = viewport;
+		self.resizeEditor(frame, width);
+		if (width > minimum && (!item.isVisible() || owner.priorityItemClipped())) {
+			width = minimum;
+			self.resizeEditor(frame, width);
 		}
+		// If Find itself overflowed, recovering the editor takes precedence
+		// even when the navigation pair cannot fit beside it. Otherwise only
+		// shrink below the normal minimum to keep the whole pair together.
+		if (width <= compact) { return; }
+		bool visible = item.isVisible();
+		if (visible && !owner.priorityItemClipped(true)) { return; }
+		self.resizeEditor(frame, compact);
+		if (visible && (!item.isVisible() || owner.priorityItemClipped(true))) { self.resizeEditor(frame, width); }
 	}
 
 	public void invoke(NSNotification note) {
@@ -261,22 +264,29 @@ class MacOSToolbarSearch implements IAppKitNotificationObserver {
 		if (!item.isEnabled()) { self.releaseSearch(); return; }
 		bool focused = self.hasFocus(window);
 		var toolbar = item.toolbar();
-		if (!requestFocus && !focused) { self.releaseSearch(); return; }
-		if (requestFocus && focused && self._editing && toolbar != null && toolbar.isVisible() && item.isVisible()) { return; }
+		if (toolbar == null || (!requestFocus && (!focused || !toolbar.isVisible()))) { self.releaseSearch(); return; }
+		if (requestFocus && focused && self._editing && toolbar.isVisible() && item.isVisible()) { return; }
 		if (!focused) { self._returnFocus = self.destination(window, MacOSViewInput.documentResponder(window)); }
 
 		// Each layout and beginSearchInteraction can synchronously emit
 		// resize or editing notifications. Only the outer request owns focus.
 		self._promoting = true;
 		try {
-			if (requestFocus && toolbar != null && !toolbar.isVisible()) { toolbar.setVisible(true); }
+			if (requestFocus && !toolbar.isVisible()) { toolbar.setVisible(true); }
 			if (!self._editing) {
 				self._editing = true;
 				item.setVisibilityPriority(NSToolbarItemVisibilityPriorityUser - 1);
 			}
 			var content = window.contentView();
 			if (content != null) { self.fitEditor(owner, content, true); }
-			if (!requestFocus || self.hasFocus(window)) { return; }
+			if (self.hasFocus(window)) { return; }
+			if (!requestFocus) {
+				// A layout pass can temporarily remove the search field. Only
+				// recover an editor we owned, and never displace a new responder.
+				NSResponder host = window;
+				var current = window.firstResponder();
+				if (!focused || !toolbar.isVisible() || !item.isVisible() || (current != null && current != host)) { return; }
+			}
 			self.restoreIdleText();
 			var previous = (NSTextView?)window.firstResponder();
 			self._item.beginSearchInteraction();
@@ -787,19 +797,28 @@ class MacOSToolbar implements IToolbar, ICallbackRegistration, IControlEventTarg
 	public CallbackCancellation close() {
 		if (!NSThread.isMainThread()) { throw "AppKit toolbars require the main thread"; }
 		var window = self._window;
-		if (window != null) {
-			self._window = null;
-			self._bar.detachFromWindow(window);
-			if (self._ownsSearchRow && window.toolbarStyle() == NSWindowToolbarStyleExpanded) {
-				window.setToolbarStyle(NSWindowToolbarStyleAutomatic);
+		if (window == null) { return self._scope.cancel(); }
+		// Stop admission before ending a field editor. AppKit can send a
+		// final action or a resize synchronously while removing the bar.
+		self._window = null;
+		try {
+			for search in self._searches { search.deactivate(); }
+		} finally {
+			try {
+				self._bar.detachFromWindow(window);
+				if (self._ownsSearchRow && window.toolbarStyle() == NSWindowToolbarStyleExpanded) {
+					window.setToolbarStyle(NSWindowToolbarStyleAutomatic);
+				}
+			} finally {
+				self._subscriptions.clear();
+				self._commands.clear();
+				self._searches.clear();
+				self._items.clear();
+				self._current.clear();
+				self._scope.cancel();
 			}
-			self._subscriptions.clear();
-			self._commands.clear();
-			self._searches.clear();
-			self._items.clear();
-			self._current.clear();
 		}
-		return self._scope.cancel();
+		return self._scope.pollCompletion();
 	}
 
 	public CallbackCancellation pollClose() { return self._scope.pollCompletion(); }

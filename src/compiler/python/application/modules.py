@@ -1937,8 +1937,7 @@ class ProgramInterface:
         unowned_natives_digest: str,
         others_digest: str,
         *,
-        local_owner: str = "",
-        local_digest: str = "",
+        contracts: Mapping[str, str] | None = None,
     ) -> str:
         """Compose just the declarations visible to a group's import closure."""
         selected = {}
@@ -1948,7 +1947,7 @@ class ProgramInterface:
         for owner in dependencies:
             name = "group:" + owner
             if name in interface_digests:
-                selected[name] = local_digest if local_digest and owner == local_owner else interface_digests[name]
+                selected[name] = contracts[owner] if contracts and owner in contracts else interface_digests[name]
             if owner in native_digests:
                 natives[owner] = native_digests[owner]
         return cls.compose(selected, cls.compose_natives(natives, unowned_natives_digest), others_digest)
@@ -3267,6 +3266,8 @@ class _ShardFacts(TypedDict):
     reach_by_template: dict[tuple[str, str], list[str]]
     templates: dict[str, list[ClassDecl]]
     template_scopes: dict[str, _TemplateScope]
+    active_templates: set[str]
+    imported_contracts: dict[str, str]
     qualification: str
     has_base: dict[str, bool]
     shard_class_views: dict[tuple[str, int], list]
@@ -3649,17 +3650,20 @@ class ModuleUnitCompiler:
         while offset < total:
             colon = content.find(b":", offset)
             if colon < 0:
-                break
+                return {}
             raw = content[offset:colon]
-            if not raw or not raw.isdigit():
-                break
+            if not raw or len(raw) > 10 or raw.startswith(b"0") or not raw.isdigit():
+                return {}
             size = int(raw)
             offset = colon + 1
             if size > total - offset:
-                break
+                return {}
             entry_bytes = content[offset : offset + size]
             offset += size
-            entry = entry_bytes.decode("utf-8")
+            try:
+                entry = entry_bytes.decode("utf-8")
+            except UnicodeDecodeError:
+                return {}
             name = ""
             for prefix in (
                 '(ClassDecl\n  name="',
@@ -4073,11 +4077,16 @@ class ModuleUnitCompiler:
                     cycles.setdefault(owner, []).append("@visitor:" + name)
 
         class_callables_by_symbol: dict[str, list[str]] = {}
+        active_templates: set[str] = set()
+        if facts.class_views is None or facts.method_views is None:
+            # A partial plan cannot establish that any template is inactive.
+            active_templates.update(decl.name for decls in templates.values() for decl in decls)
         for key, instances in analyzed.generic_class_callable_instances.items():
             template = classes.get(key.owner)
             if template is None or not template.generic_params:
                 continue
             for instance in instances:
+                active_templates.add(key.owner)
                 sym = identity.specialization_symbol(key.owner, instance)
                 class_callables_by_symbol.setdefault(sym, []).append(
                     cls._fact_row([key.owner, key.kind, key.name, *arguments(instance)])
@@ -4092,6 +4101,7 @@ class ModuleUnitCompiler:
         weak_detach_by_base: dict[str, bool] = {}
 
         for view in facts.class_views or ():
+            active_templates.add(view.base_name)
             owner = group_of(view.declaration)
             if not owner:
                 continue
@@ -4109,6 +4119,7 @@ class ModuleUnitCompiler:
                 weak_detach_by_base[view.base_name] = cls._class_needs_weak_detach(analyzed, view.base_name)
 
         for view in facts.method_views or ():
+            active_templates.add(view.owner_name)
             owner = group_of(method_owners.get(id(view.declaration)))
             if not owner:
                 continue
@@ -4220,6 +4231,8 @@ class ModuleUnitCompiler:
             "reach_by_template": reach_by_template,
             "templates": templates,
             "template_scopes": {},
+            "active_templates": active_templates,
+            "imported_contracts": {},
             "qualification": hashlib.sha256(source.qualified_names.encode("utf-8")).hexdigest() if templates else "",
             "has_base": has_base,
             "shard_class_views": shard_class_views,
@@ -5182,15 +5195,66 @@ class ModuleUnitCompiler:
         facts: _ShardFacts,
         interfaces: ProgramInterface,
     ) -> _TemplateScope:
-        """Project only on a shard miss, once for all instances of this owner.
+        """Bind this template's body and the exact contracts visible at its definition."""
+        if owner not in visible:
+            return _TemplateScope(scope)
+        result = cls._template_projection(owner, facts, interfaces, imported=False)
+        if not result.sources:
+            return _TemplateScope(scope)
+        contracts = {owner: result.interface} if result.interface else {}
+        imported = facts["imported_contracts"]
+        for dep in visible:
+            if dep == owner or dep not in facts["templates"]:
+                continue
+            # Cache misses too. A shared supplier's header is decoded at most
+            # once for all its importers, even across a diamond.
+            if dep not in imported:
+                imported[dep] = cls._template_projection(dep, facts, interfaces, imported=True).interface
+            if imported[dep]:
+                contracts[dep] = imported[dep]
+        result.interface = scope
+        if contracts:
+            result.interface = ProgramInterface.scoped_interface(
+                visible,
+                interfaces.group_digests,
+                interfaces.group_natives,
+                interfaces.unowned_natives_digest,
+                interfaces.others_digest,
+                contracts=contracts,
+            )
+        return result
 
-        The pre-analysis interface already holds complete template bodies.
-        For siblings with an exact declaration match retain only their call
-        contracts, layouts and initializers. Keep every other entry verbatim.
-        """
-        result = _TemplateScope(scope)
+    @staticmethod
+    def _inactive_template(decl: ClassDecl, active: set[str]) -> bool:
+        """Exclude templates with live lowering plans or foreign-body checks."""
+        if (
+            not decl.generic_params
+            or decl.name in active
+            or decl.interfaces
+            or decl.is_abstract
+            or not ModularHeaderIndex._has_plain_prologue(decl)
+        ):
+            return False
+        return all(
+            (isinstance(member, FieldDecl) and not member.decorators)
+            or (
+                isinstance(member, MethodDecl)
+                and member.body is not None
+                and not (member.is_nothrow or member.is_noalloc or member.is_alloc_arena or member.is_realtime)
+            )
+            for member in decl.members
+        )
+
+    @classmethod
+    def _template_projection(
+        cls, owner: str, facts: _ShardFacts, interfaces: ProgramInterface, *, imported: bool
+    ) -> _TemplateScope:
+        """Replace only byte-matched declarations. Keep all other interface entries verbatim."""
+        result = _TemplateScope("")
         declarations = facts["templates"].get(owner, ())
-        if not declarations or owner not in visible:
+        if imported:
+            declarations = [d for d in declarations if cls._inactive_template(d, facts["active_templates"])]
+        if not declarations:
             return result
         header = interfaces.group_header(owner)
         captured = interfaces.group_digests.get("group:" + owner)
@@ -5198,7 +5262,7 @@ class ModuleUnitCompiler:
             return result
         # A single class template with no independently emitted methods is
         # already covered in full by the owner interface. Skip rendering it.
-        if len(declarations) == 1 and not any(
+        if not imported and len(declarations) == 1 and not any(
             isinstance(member, MethodDecl) and member.generic_params for member in declarations[0].members
         ):
             result.sources[declarations[0].name] = cls._fact_row(("template-v1", facts["qualification"], captured))
@@ -5226,6 +5290,8 @@ class ModuleUnitCompiler:
             if len({method.name for method in methods}) != len(methods):
                 continue
             projections[body] = hashlib.sha256(contracts.render(declaration).encode("utf-8")).hexdigest()
+            if imported:
+                continue
             if methods:
                 # Class lowering emits the ordinary members. Generic methods
                 # have independent fragments and bind their own bodies.
@@ -5241,15 +5307,7 @@ class ModuleUnitCompiler:
             result.sources[declaration.name] = cls._fact_row(("template-v1", facts["qualification"], body))
         if projections:
             projected = "".join(projections.get(entry, entry) for entry in ordered)
-            result.interface = ProgramInterface.scoped_interface(
-                visible,
-                interfaces.group_digests,
-                interfaces.group_natives,
-                interfaces.unowned_natives_digest,
-                interfaces.others_digest,
-                local_owner=owner,
-                local_digest=hashlib.sha256(projected.encode("ascii")).hexdigest(),
-            )
+            result.interface = hashlib.sha256(projected.encode("ascii")).hexdigest()
         return result
 
     def _expand_shard(
