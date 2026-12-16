@@ -5,6 +5,7 @@ import Library.Core.Text.Strings;
 import ../../generated/ast/Node.btrc;
 import ../../syntax/Identity.btrc;
 import ../../syntax/Literals.btrc;
+import ../../syntax/Types.btrc;
 import ../Expressions.btrc;
 import ../HostedAbi.btrc;
 import ../Models.btrc;
@@ -19,6 +20,7 @@ class RawBorrowProof {
 	public Node declaration;
 	public int parameter;
 	public string key;
+	public bool writable;
 	/* Tarjan visit order and the lowest order reachable on the stack. */
 	public int order;
 	public int lowlink;
@@ -29,10 +31,11 @@ class RawBorrowProof {
 	public Vector<Node> calleeDeclarations;
 	public Vector<int> calleeParameters;
 
-	public RawBorrowProof(Node declaration, int parameter, string key, int order) {
+	public RawBorrowProof(Node declaration, int parameter, string key, int order, bool writable) {
 		self.declaration = declaration;
 		self.parameter = parameter;
 		self.key = key;
+		self.writable = writable;
 		self.order = order;
 		self.lowlink = order;
 		self.onStack = true;
@@ -466,6 +469,78 @@ class BorrowValidator {
 
 	public bool rawUnresolvedCallBorrowOnly(Node callee, int argumentIndex) { return callee != null && callee.kind == NK_IDENTIFIER && self.hostedAbi.parameterReadOnlyBorrow(callee.name, argumentIndex); }
 
+	/* Only numeric storage, inline records and fixed arrays. No pointer
+	 * hops or unions. */
+	private bool inlineRecord(string name, Map<string, bool> visiting) {
+		Analyzed analyzed = self.state.analyzed;
+		if (!analyzed.structTable.has(name) || visiting.has(name)) { return false; }
+		Node record = analyzed.structTable.get(name);
+		if (record.isForward || record.isUnion) { return false; }
+		Map<string, bool> nested = self.types.cloneFlags(visiting);
+		nested.put(name, true);
+		for field in SemanticTypeSystem.recordFields(record) {
+			Node? resolved = self.types.resolveAliases(field.type);
+			if (resolved == null || resolved.pointerDepth != 0 || resolved.isNullable || resolved.isConst || resolved.genericArgs().length > 0) { return false; }
+			Node item = resolved;
+			if (item.isArray) {
+				if (item.arraySize == null) { return false; }
+				item = TypeShape.withoutOuterArray(item);
+			}
+			if (item.base != "bool" && !NumericSemantics.isType(item, analyzed) && !self.inlineRecord(SemanticTypeSystem.recordTagName(item.base), nested)) { return false; }
+		}
+		return true;
+	}
+
+	/* The first step must select a field of the one borrowed record.
+	 * From there an index can only select an element of an inline array. */
+	private bool recordProjection(Node expression, string name) {
+		Node current = expression;
+		while (current.kind == NK_FIELD_ACCESS_EXPR || current.kind == NK_INDEX_EXPR) {
+			if (current.kind == NK_FIELD_ACCESS_EXPR) {
+				if (current.optional) { return false; }
+				if (current.obj.kind == NK_IDENTIFIER) { return current.obj.name == name; }
+			} else if (self.rawExpressionMentionsParam(current.index, name)) { return false; }
+			current = current.obj;
+		}
+		return false;
+	}
+
+	private class bool recordPointer(Node pointer) {
+		return pointer.pointerDepth == 1 && !pointer.isArray && !pointer.isConst && !pointer.isNullable;
+	}
+
+	/* A real field address, or the same borrow forwarded unchanged. */
+	private bool recordArgument(Node declaration, int index, Node argument, string name, Map<string, Node> vars) {
+		if (index < 0 || index >= declaration.params().length) { return false; }
+		if (declaration.kind == NK_METHOD_DECL && declaration.access != "class") { return false; }
+		if (argument.kind == NK_UNARY_EXPR && argument.op == "&") {
+			Node slot = argument.operand;
+			Node? storage = self.types.inferType(slot, vars);
+			if (storage == null || storage.isArray || storage.pointerDepth != 0 || storage.isConst) { return false; }
+			if (!name.isEmpty()) {
+				if (!self.recordProjection(slot, name)) { return false; }
+			} else {
+				if (slot.kind != NK_FIELD_ACCESS_EXPR || slot.optional || (slot.obj.kind != NK_SELF_EXPR && slot.obj.kind != NK_IDENTIFIER)) { return false; }
+				Node? owner = self.types.inferType(slot.obj, vars);
+				if (owner == null || owner.isConst || !self.state.analyzed.isClass(owner.base) || self.state.analyzed.isGenericClass(owner.base)) { return false; }
+				Node? member = self.state.analyzed.classMember(owner.base, slot.field);
+				if (member == null || member.kind != NK_FIELD_DECL || member.access == "class") { return false; }
+			}
+		} else if (name.isEmpty() || argument.kind != NK_IDENTIFIER || argument.name != name) { return false; }
+		Node? actual = self.types.inferType(argument, vars);
+		Node? expected = self.types.resolveAliases(declaration.params().get(index).type);
+		if (actual == null || expected == null || !BorrowValidator.recordPointer(actual) || !BorrowValidator.recordPointer(expected)) { return false; }
+		string record = SemanticTypeSystem.recordTagName(expected.base);
+		Map<string, bool> visiting = {};
+		return record == SemanticTypeSystem.recordTagName(actual.base) && self.inlineRecord(record, visiting);
+	}
+
+	private bool rawWriteSafe(Node target, string name) {
+		if (!self.rawExpressionMentionsParam(target, name)) { return true; }
+		RawBorrowProof? proof = self.rawBorrowProving;
+		return proof != null && proof.writable && self.recordProjection(target, name);
+	}
+
 	public bool rawParamCallSafe(Node call, string parameterName, string owner, Map<string, bool> locals, Map<string, Node> vars) {
 		Node callee = call.callee;
 		if (self.rawExpressionMentionsParam(callee, parameterName)) {
@@ -502,6 +577,11 @@ class BorrowValidator {
 				if (!(unresolved && self.rawUnresolvedCallBorrowOnly(callee, argumentIndex))) {
 					if (target == null) { return false; }
 					int targetIndex = self.rawBorrowArgumentParameter(target, call, argumentIndex);
+					RawBorrowProof? proving = self.rawBorrowProving;
+					if (proving != null && proving.writable) {
+						if (callee.kind == NK_FIELD_ACCESS_EXPR && callee.obj.kind == NK_IDENTIFIER && locals.has(callee.obj.name)) { return false; }
+						if (!self.recordArgument(target, targetIndex, argument, parameterName, vars)) { return false; }
+					}
 					if (targetIndex < 0 || !self.rawCalleeBorrowOnly(target, targetIndex)) { return false; }
 				}
 			}
@@ -510,7 +590,7 @@ class BorrowValidator {
 		return true;
 	}
 
-	/* Whether `node` keeps the raw parameter a read-only borrow: a rule for
+	/* Whether `node` respects the parameter's borrow: a rule for
 	 * each kind that can let the value escape, then every structural child,
 	 * as btrcpy's generic walk does. A lambda or spawn that does not name the
 	 * parameter is a separate scope, so the walk stops there. */
@@ -519,8 +599,8 @@ class BorrowValidator {
 		int kind = node.kind;
 		if (kind == NK_VAR_DECL_STMT && self.rawExpressionCarriesParam(node.initializer, parameterName, vars)) { return false; }
 		if (kind == NK_RETURN_STMT && self.rawExpressionCarriesParam(node.valueNode, parameterName, vars)) { return false; }
-		if (kind == NK_ASSIGN_EXPR && (self.rawExpressionMentionsParam(node.target, parameterName) || self.rawExpressionCarriesParam(node.valueNode, parameterName, vars))) { return false; }
-		if (kind == NK_UNARY_EXPR && (node.op == "++" || node.op == "--") && self.rawExpressionMentionsParam(node.operand, parameterName)) { return false; }
+		if (kind == NK_ASSIGN_EXPR && (!self.rawWriteSafe(node.target, parameterName) || self.rawExpressionCarriesParam(node.valueNode, parameterName, vars))) { return false; }
+		if (kind == NK_UNARY_EXPR && (node.op == "++" || node.op == "--") && !self.rawWriteSafe(node.operand, parameterName)) { return false; }
 		if ((kind == NK_DELETE_STMT || kind == NK_RELEASE_STMT || kind == NK_KEEP_STMT || kind == NK_THROW_STMT) && self.rawExpressionMentionsParam(node.expr, parameterName)) { return false; }
 		if (kind == NK_LAMBDA_EXPR || kind == NK_SPAWN_EXPR) { return !self.rawExpressionMentionsParam(node, parameterName); }
 		if (kind == NK_NEW_EXPR && self.rawExpressionMentionsParam(node, parameterName)) { return false; }
@@ -533,15 +613,15 @@ class BorrowValidator {
 		return true;
 	}
 
-	private string rawBorrowKey(Node declaration, int parameterIndex) {
+	private string rawBorrowKey(Node declaration, int parameterIndex, bool writable) {
 		string provenance = declaration.sourceFile == null ? "none" : declaration.sourceFile;
-		return AstIdentity.key(declaration) + "#" + Strings.fromInt(parameterIndex) + "#" + provenance;
+		return AstIdentity.key(declaration) + (writable ? "#write#" : "#") + Strings.fromInt(parameterIndex) + "#" + provenance;
 	}
 
 	/* The answer for a parameter that needs no proof of its own (1 or 0): a
 	 * native contract, no body, no such parameter, or an already settled
 	 * proof. -1 when its body must be proven. */
-	private int rawBorrowSettled(Node declaration, int parameterIndex) {
+	private int rawBorrowSettled(Node declaration, int parameterIndex, bool writable) {
 		var nativeContract = self.state.analyzed.nativeCallContract(declaration);
 		if (nativeContract != null) { return parameterIndex >= 0 && parameterIndex < nativeContract.readOnlyBorrows.length && nativeContract.readOnlyBorrows.get(parameterIndex) ? 1 : 0; }
 		if (declaration.bodyNode == null || parameterIndex < 0 || parameterIndex >= declaration.params().length) { return 0; }
@@ -551,32 +631,34 @@ class BorrowValidator {
 			if (!self.state.analyzed.externalBorrowOnly.has(label)) { return 0; }
 			return self.state.analyzed.externalBorrowOnly.get(label).contains(parameterIndex) ? 1 : 0;
 		}
-		string key = self.rawBorrowKey(declaration, parameterIndex);
+		string key = self.rawBorrowKey(declaration, parameterIndex, writable);
 		if (self.state.rawBorrowEffectKnown.has(key)) { return self.state.rawBorrowEffects.has(key) ? 1 : 0; }
 		return -1;
 	}
 
-	/* Whether a raw parameter stays a read-only borrow in its callable. The
+	/* Read-only unless the caller proved an exact writable record address.
+	 * The two proofs never share a cached verdict. Only read-only verdicts
+	 * are published in module summaries. The
 	 * proofs form a graph: a parameter forwarded to a source callee holds only
 	 * if that callee's parameter does. Each strongly connected component of
 	 * the demanded graph settles as a greatest fixed point, so a call cycle
 	 * whose members only read the parameter is accepted, and the answer does
 	 * not depend on which member is asked first. */
-	public bool rawParameterBorrowOnly(Node declaration, int parameterIndex) {
-		int settled = self.rawBorrowSettled(declaration, parameterIndex);
+	public bool rawParameterBorrowOnly(Node declaration, int parameterIndex, bool writable = false) {
+		int settled = self.rawBorrowSettled(declaration, parameterIndex, writable);
 		if (settled >= 0) { return settled == 1; }
 		RawBorrowSolve solve = RawBorrowSolve();
-		self.rawBorrowConnect(solve, declaration, parameterIndex);
-		return self.state.rawBorrowEffects.has(self.rawBorrowKey(declaration, parameterIndex));
+		self.rawBorrowConnect(solve, declaration, parameterIndex, writable);
+		return self.state.rawBorrowEffects.has(self.rawBorrowKey(declaration, parameterIndex, writable));
 	}
 
 	/* A callee's answer while a body is walked: settled answers directly; an
 	 * unsettled source callee becomes an edge of the proof being walked and is
 	 * assumed borrow-only until its component settles. */
 	private bool rawCalleeBorrowOnly(Node declaration, int parameterIndex) {
-		int settled = self.rawBorrowSettled(declaration, parameterIndex);
-		if (settled >= 0) { return settled == 1; }
 		RawBorrowProof? proving = self.rawBorrowProving;
+		int settled = self.rawBorrowSettled(declaration, parameterIndex, proving != null && proving.writable);
+		if (settled >= 0) { return settled == 1; }
 		if (proving == null) { return self.rawParameterBorrowOnly(declaration, parameterIndex); }
 		proving.calleeDeclarations.push(declaration);
 		proving.calleeParameters.push(parameterIndex);
@@ -586,9 +668,9 @@ class BorrowValidator {
 	/* Tarjan's algorithm over the proofs reached from one demand. A member
 	 * whose own body escapes the parameter is refuted without following its
 	 * edges: nothing they answer can rescue it. */
-	private RawBorrowProof rawBorrowConnect(RawBorrowSolve solve, Node declaration, int parameterIndex) {
-		string key = self.rawBorrowKey(declaration, parameterIndex);
-		RawBorrowProof proof = RawBorrowProof(declaration, parameterIndex, key, solve.proofs.length);
+	private RawBorrowProof rawBorrowConnect(RawBorrowSolve solve, Node declaration, int parameterIndex, bool writable) {
+		string key = self.rawBorrowKey(declaration, parameterIndex, writable);
+		RawBorrowProof proof = RawBorrowProof(declaration, parameterIndex, key, solve.proofs.length, writable);
 		solve.proofs.put(key, proof);
 		solve.stack.push(proof);
 		proof.safe = self.rawBorrowLocalVerdict(proof);
@@ -597,10 +679,10 @@ class BorrowValidator {
 			while (edge < proof.calleeDeclarations.length) {
 				Node callee = proof.calleeDeclarations.get(edge);
 				int calleeParameter = proof.calleeParameters.get(edge);
-				string calleeKey = self.rawBorrowKey(callee, calleeParameter);
+				string calleeKey = self.rawBorrowKey(callee, calleeParameter, writable);
 				if (!self.state.rawBorrowEffectKnown.has(calleeKey)) {
 					if (!solve.proofs.has(calleeKey)) {
-						RawBorrowProof next = self.rawBorrowConnect(solve, callee, calleeParameter);
+						RawBorrowProof next = self.rawBorrowConnect(solve, callee, calleeParameter, writable);
 						if (next.lowlink < proof.lowlink) { proof.lowlink = next.lowlink; }
 					} else {
 						RawBorrowProof seen = solve.proofs.get(calleeKey);
@@ -648,7 +730,7 @@ class BorrowValidator {
 	private bool rawBorrowEdgesHold(RawBorrowSolve solve, RawBorrowProof proof) {
 		int edge = 0;
 		while (edge < proof.calleeDeclarations.length) {
-			string key = self.rawBorrowKey(proof.calleeDeclarations.get(edge), proof.calleeParameters.get(edge));
+			string key = self.rawBorrowKey(proof.calleeDeclarations.get(edge), proof.calleeParameters.get(edge), proof.writable);
 			if (self.state.rawBorrowEffectKnown.has(key)) {
 				if (!self.state.rawBorrowEffects.has(key)) { return false; }
 			} else if (!solve.proofs.get(key).safe) {
@@ -701,9 +783,10 @@ class BorrowValidator {
 		bool hostedBorrow = bodylessFfi && (self.hostedAbi.parameterReadOnlyBorrow(label, parameterIndex) || (self.explicitOpaqueStorageAddress(argument) && self.hostedAbi.parameterNonescaping(label, parameterIndex)));
 		if (hostedBorrow) { return; }
 		if (declaration != null) {
-			if (self.rawParameterBorrowOnly(declaration, parameterIndex)) {
-				/* The proof reads the callee's body, which a record cannot
-				 * pin, so a replay re-proves it. */
+			if (self.rawParameterBorrowOnly(declaration, parameterIndex) ||
+				(self.recordArgument(declaration, parameterIndex, argument, "", vars) && self.rawParameterBorrowOnly(declaration, parameterIndex, true))) {
+				/* Replay first asks for the stronger read-only proof. A mutable
+				 * borrow requires live revalidation of the original argument. */
 				ValidationFact? fact = self.state.analyzed.journalFact(VALIDATION_RAW_BORROW, declaration, null);
 				if (fact != null) { fact.parameter = parameterIndex; }
 				return;

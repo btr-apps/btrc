@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, fields, is_dataclass
 from functools import partial
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from src.compiler.python.abi.declarations import ALIAS_EXACT, RETURN_ALIAS
 from src.compiler.python.abi.hosted import HOSTED_ABI
@@ -278,7 +278,13 @@ _MANAGED_RUNTIME_BASES = frozenset({"string", "Mutex", "Thread", "Vector", "List
 _NON_CARRYING_BINARY_OPS = frozenset({"==", "!=", "<", "<=", ">", ">=", "&&", "||"})
 _CONDITIONAL_STORAGE_ERROR = "Conditional raw projection call arguments require branch-local backing storage"
 RawProjectionCarrier = RawProjectionLeaf | RawProjectionChoice
-RawBorrowKey = tuple[int, int, object]
+
+
+class RawBorrowKey(NamedTuple):
+    declaration_id: int
+    parameter: int
+    source_file: object
+    writable: bool
 
 
 class RawBorrowProof:
@@ -1452,6 +1458,79 @@ class OwnershipAnalyzer:
                 fields.extend((parameter.type, nested) for parameter in variant.params)
         return tuple(fields)
 
+    def _inline_record(self, name, visiting=frozenset()) -> bool:
+        """Only numeric storage, inline records and fixed arrays. No pointer hops or unions."""
+        record = self.index.struct_table.get(name)
+        if not record or record.is_forward or record.is_union or name in visiting:
+            return False
+        for field in self.types.record_fields(record):
+            item = self.types.canonical_type(field.type)
+            if not item or item.pointer_depth or item.is_nullable or item.is_const or item.generic_args:
+                return False
+            if item.is_array:
+                if item.array_size is None:
+                    return False
+                item = self.types.strip_outer_storage(item, array=True)
+            if item.base != "bool" and not self.types.is_numeric_type(item, self.index.enum_table):
+                if not self._inline_record(self.types.record_tag_name(item.base), visiting | {name}):
+                    return False
+        return True
+
+    def _record_projection(self, expression, name) -> bool:
+        # The first step must select a field of the one borrowed record.
+        # From there an index can only select an element of an inline array.
+        while isinstance(expression, (FieldAccessExpr, IndexExpr)):
+            if isinstance(expression, FieldAccessExpr):
+                if expression.optional:
+                    return False
+                if isinstance(expression.obj, Identifier):
+                    return expression.obj.name == name
+            elif self.raw_expression_mentions_parameter(expression.index, name):
+                return False
+            expression = expression.obj
+        return False
+
+    def _record_argument(self, declaration, index, argument, name=None) -> bool:
+        """A real field address, or that same loan forwarded without a representation change."""
+        if not 0 <= index < len(declaration.params):
+            return False
+        if isinstance(declaration, MethodDecl) and declaration.access != "class":
+            return False
+        if isinstance(argument, UnaryExpr) and argument.op == "&":
+            slot = argument.operand
+            storage = self.types.canonical_type(self.type_of(slot))
+            if storage is None or storage.is_array or storage.pointer_depth or storage.is_const:
+                return False
+            if name is not None:
+                if not self._record_projection(slot, name):
+                    return False
+            else:
+                if (
+                    not isinstance(slot, FieldAccessExpr)
+                    or slot.optional
+                    or not isinstance(slot.obj, (SelfExpr, Identifier))
+                ):
+                    return False
+                owner = self.types.canonical_type(self.type_of(slot.obj))
+                info = self.index.class_table.get(owner.base) if owner else None
+                if not info or info.generic_params or owner.is_const or slot.field not in info.fields:
+                    return False
+        elif name is None or not isinstance(argument, Identifier) or argument.name != name:
+            return False
+        actual = self.types.canonical_type(self.type_of(argument))
+        expected = self.types.canonical_type(declaration.params[index].type)
+        for pointer in (actual, expected):
+            if not pointer or pointer.pointer_depth != 1 or pointer.is_array or pointer.is_const or pointer.is_nullable:
+                return False
+        record = self.types.record_tag_name(expected.base)
+        return record == self.types.record_tag_name(actual.base) and self._inline_record(record)
+
+    def _raw_write_is_safe(self, target, name) -> bool:
+        if not self.raw_expression_mentions_parameter(target, name):
+            return True
+        proof = self._raw_borrow_proving
+        return bool(proof and proof.key.writable and self._record_projection(target, name))
+
     def _raw_parameter_call_is_safe(self, call, name, owner, local_names) -> bool:
         if self.raw_expression_mentions_parameter(call.callee, name):
             return False
@@ -1466,6 +1545,16 @@ class OwnershipAnalyzer:
             if declaration is None:
                 return False
             parameter_index = self._raw_bound_parameter_index(declaration, call, argument_index)
+            proving = self._raw_borrow_proving
+            if proving and proving.key.writable:
+                if (
+                    isinstance(call.callee, FieldAccessExpr)
+                    and isinstance(call.callee.obj, Identifier)
+                    and call.callee.obj.name in local_names
+                ):
+                    return False
+                if not self._record_argument(declaration, parameter_index, argument, name):
+                    return False
             if parameter_index < 0 or not self._raw_callee_is_borrow_only(declaration, parameter_index):
                 return False
         return True
@@ -1619,10 +1708,10 @@ class OwnershipAnalyzer:
         return frozenset(names)
 
     @staticmethod
-    def _raw_borrow_key(declaration, index) -> RawBorrowKey:
-        return (id(declaration), index, getattr(declaration, "source_file", None))
+    def _raw_borrow_key(declaration, index, writable) -> RawBorrowKey:
+        return RawBorrowKey(id(declaration), index, getattr(declaration, "source_file", None), writable)
 
-    def _raw_borrow_settled(self, declaration, index) -> bool | None:
+    def _raw_borrow_settled(self, declaration, index, writable) -> bool | None:
         """The answer for a parameter that needs no proof of its own, if any.
 
         A native contract, no body, no such parameter, or an already settled
@@ -1645,10 +1734,13 @@ class OwnershipAnalyzer:
         if self.session.is_elided_body(body):
             label = f"{owner.name}.{declaration.name}" if owner is not None else getattr(declaration, "name", "")
             return index in self.session.external_borrow_only.get(label, ())
-        return self._raw_borrow_effect_cache.get(self._raw_borrow_key(declaration, index))
+        return self._raw_borrow_effect_cache.get(self._raw_borrow_key(declaration, index, writable))
 
-    def _raw_parameter_is_borrow_only(self, declaration, index) -> bool:
-        """Whether a raw parameter stays a read-only borrow in its callable.
+    def _raw_parameter_is_borrow_only(self, declaration, index, *, writable=False) -> bool:
+        """Read-only unless the caller proved an exact writable record address.
+
+        The two proofs never share a cached verdict. Only read-only verdicts
+        are published in module summaries.
 
         The proofs form a graph: a parameter forwarded to a source callee holds
         only if that callee's parameter does. Each strongly connected component
@@ -1656,11 +1748,11 @@ class OwnershipAnalyzer:
         whose members only read the parameter is accepted, and the answer does
         not depend on which member is asked first.
         """
-        settled = self._raw_borrow_settled(declaration, index)
+        settled = self._raw_borrow_settled(declaration, index, writable)
         if settled is not None:
             return settled
-        self._raw_borrow_connect({}, [], declaration, index)
-        return self._raw_borrow_effect_cache[self._raw_borrow_key(declaration, index)]
+        self._raw_borrow_connect({}, [], declaration, index, writable)
+        return self._raw_borrow_effect_cache[self._raw_borrow_key(declaration, index, writable)]
 
     def _raw_callee_is_borrow_only(self, declaration, index) -> bool:
         """A callee's answer while a body is walked.
@@ -1669,35 +1761,35 @@ class OwnershipAnalyzer:
         edge of the proof being walked and is assumed borrow-only until its
         component settles.
         """
-        settled = self._raw_borrow_settled(declaration, index)
+        proving = self._raw_borrow_proving
+        settled = self._raw_borrow_settled(declaration, index, bool(proving and proving.key.writable))
         if settled is not None:
             return settled
-        proving = self._raw_borrow_proving
         if proving is None:
             return self._raw_parameter_is_borrow_only(declaration, index)
         proving.callees.append((declaration, index))
         return True
 
-    def _raw_borrow_connect(self, proofs, stack, declaration, index) -> RawBorrowProof:
+    def _raw_borrow_connect(self, proofs, stack, declaration, index, writable) -> RawBorrowProof:
         """Tarjan's algorithm over the proofs reached from one demand.
 
         A member whose own body escapes the parameter is refuted without
         following its edges: nothing they answer can rescue it.
         """
         cache = self._raw_borrow_effect_cache
-        key = self._raw_borrow_key(declaration, index)
+        key = self._raw_borrow_key(declaration, index, writable)
         proof = RawBorrowProof(declaration, index, key, len(proofs))
         proofs[key] = proof
         stack.append(proof)
         proof.safe = self._raw_borrow_local_verdict(proof)
         if proof.safe:
             for callee, callee_index in proof.callees:
-                callee_key = self._raw_borrow_key(callee, callee_index)
+                callee_key = self._raw_borrow_key(callee, callee_index, proof.key.writable)
                 if callee_key in cache:
                     continue
                 seen = proofs.get(callee_key)
                 if seen is None:
-                    seen = self._raw_borrow_connect(proofs, stack, callee, callee_index)
+                    seen = self._raw_borrow_connect(proofs, stack, callee, callee_index, writable)
                     proof.lowlink = min(proof.lowlink, seen.lowlink)
                 elif seen.on_stack:
                     proof.lowlink = min(proof.lowlink, seen.order)
@@ -1725,7 +1817,7 @@ class OwnershipAnalyzer:
             # An edge reads a settled answer or a member of this component:
             # every other proof the walk reached has settled already.
             for callee, callee_index in proof.callees:
-                callee_key = self._raw_borrow_key(callee, callee_index)
+                callee_key = self._raw_borrow_key(callee, callee_index, proof.key.writable)
                 if not (cache[callee_key] if callee_key in cache else proofs[callee_key].safe):
                     return False
             return True
@@ -1780,7 +1872,7 @@ class OwnershipAnalyzer:
             if self._raw_expression_carries_parameter(node.initializer, name):
                 return False
         elif isinstance(node, AssignExpr):
-            if self.raw_expression_mentions_parameter(node.target, name) or self._raw_expression_carries_parameter(
+            if not self._raw_write_is_safe(node.target, name) or self._raw_expression_carries_parameter(
                 node.value, name
             ):
                 return False
@@ -1794,7 +1886,7 @@ class OwnershipAnalyzer:
             if self.raw_expression_mentions_parameter(node, name):
                 return False
         elif isinstance(node, UnaryExpr) and node.op in {"++", "--"}:
-            if self.raw_expression_mentions_parameter(node.operand, name):
+            if not self._raw_write_is_safe(node.operand, name):
                 return False
         elif self.raw_statement_consumes_parameter(node, name):
             return False
@@ -2098,7 +2190,7 @@ class OwnershipAnalyzer:
         try:
             for group, callables in sorted(members.items(), key=lambda item: item[0]):
                 self._raw_borrow_effect_cache = {
-                    key: value for key, value in saved.items() if group_of(key[2]) != group
+                    key: value for key, value in saved.items() if group_of(key.source_file) != group
                 }
                 self._summary_check_group = (group, group_of)
                 for callable_ in callables:
@@ -2149,6 +2241,10 @@ class OwnershipAnalyzer:
         obligations, self._raw_borrow_obligations = self._raw_borrow_obligations, []
         for declaration, parameter_index, label, argument, source_file in obligations:
             if self._raw_parameter_is_borrow_only(declaration, parameter_index):
+                continue
+            if self._record_argument(declaration, parameter_index, argument) and self._raw_parameter_is_borrow_only(
+                declaration, parameter_index, writable=True
+            ):
                 continue
             with self.session.source(source_file):
                 self._report_unproven_borrow(label, argument, declaration, parameter_index)
