@@ -59,6 +59,35 @@ class OptimizerEscapeWorker implements IWorkerRequestHandler {
 	}
 }
 
+/* Only the current live frontier crosses the worker boundary. Each body
+ * reports the distinct ordinal slots of its function and global targets. */
+class OptimizerReferenceWorker implements IWorkerRequestHandler {
+	private IROptimizer optimizer;
+	private IRReferenceIndex graph;
+	private Vector<int> ready;
+	private int stride;
+
+	public OptimizerReferenceWorker(IROptimizer optimizer, IRReferenceIndex graph, Vector<int> ready, int stride) {
+		self.optimizer = optimizer;
+		self.graph = graph;
+		self.ready = ready;
+		self.stride = stride;
+	}
+
+	public string handle(string request) {
+		ModularTextWriter writer = ModularTextWriter();
+		for (int i = Strings.toInt(request); i < self.ready.length; i += self.stride) {
+			int index = self.ready.get(i);
+			Vector<int> refs = self.optimizer.functionReferences(self.graph, index);
+			refs.sort();
+			writer.writeInt(index);
+			writer.writeInt(refs.length);
+			for slot in refs { writer.writeInt(slot); }
+		}
+		return writer.finish();
+	}
+}
+
 class OptimizerUseWorker implements IWorkerRequestHandler {
 	private Vector<IRFunction> functions;
 	private Map<string, bool> members;
@@ -103,7 +132,7 @@ class OptimizerUseWorker implements IWorkerRequestHandler {
 /* One strided request per worker, like ForkedFunctionMap. Each phase ends
  * before the next IR mutation. A failed or incomplete batch is discarded
  * and the original pass determines the first diagnostic in function order. */
-class OptimizerWorkers implements IGuardVerification, IArcEscapeAnalysis, IFunctionUseAnalysis {
+class OptimizerWorkers implements IGuardVerification, IArcEscapeAnalysis, IFunctionUseAnalysis, IFunctionReferenceAnalysis {
 	private IWorkerPoolFactory factory;
 	private int jobs;
 
@@ -118,6 +147,7 @@ class OptimizerWorkers implements IGuardVerification, IArcEscapeAnalysis, IFunct
 		optimizer.guardVerification = runner;
 		optimizer.escapeAnalysis = runner;
 		optimizer.functionUseAnalysis = runner;
+		optimizer.referenceAnalysis = runner;
 	}
 
 	private int workerCount(int functions) {
@@ -126,8 +156,8 @@ class OptimizerWorkers implements IGuardVerification, IArcEscapeAnalysis, IFunct
 		return batches < self.jobs ? batches : self.jobs;
 	}
 
-	private Vector<string>? collect(int count, IWorkerRequestHandler handler) {
-		IWorkerPool? workers = ModuleUnitDispatch.interfacePool(self.factory, count, count, handler, "opt-function");
+	private Vector<string>? collect(int count, IWorkerRequestHandler handler, string phase = "opt-function") {
+		IWorkerPool? workers = ModuleUnitDispatch.interfacePool(self.factory, count, count, handler, phase);
 		if (workers == null) { return null; }
 		Vector<string> replies = [];
 		try {
@@ -140,6 +170,34 @@ class OptimizerWorkers implements IGuardVerification, IArcEscapeAnalysis, IFunct
 		}
 		if (!workers.close()) { return null; }
 		return replies;
+	}
+
+	public Vector<Vector<int>>? functionReferences(IROptimizer optimizer, IRReferenceIndex graph, Vector<int> ready) {
+		int count = self.workerCount(ready.length);
+		if (count < 2) { return null; }
+		Vector<string>? replies = self.collect(count, OptimizerReferenceWorker(optimizer, graph, ready, count), "opt-reference");
+		if (replies == null) { return null; }
+		Vector<ModularTextReader> readers = [];
+		for reply in replies { readers.push(ModularTextReader(reply)); }
+		int slots = graph.functions.length + graph.globals.length;
+		Vector<Vector<int>> rows = [];
+		for (int i = 0; i < ready.length; i++) {
+			ModularTextReader reader = readers.get(i % count);
+			if (reader.readInt() != ready.get(i)) { return null; }
+			int n = reader.readInt();
+			if (!reader.ok || n < 0 || n > slots) { return null; }
+			Vector<int> edges = [];
+			int previous = -1;
+			for (int j = 0; j < n; j++) {
+				int slot = reader.readInt();
+				if (!reader.ok || slot <= previous || slot >= slots) { return null; }
+				edges.push(slot);
+				previous = slot;
+			}
+			rows.push(edges);
+		}
+		for reader in readers { if (!reader.atEnd() || !reader.canonical) { return null; } }
+		return rows;
 	}
 
 	/* Each stride reports only functions with work to publish. Merge the

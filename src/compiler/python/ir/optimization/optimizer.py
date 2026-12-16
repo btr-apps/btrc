@@ -822,17 +822,7 @@ class IROptimizer:
         )
         for declaration in self._module.objective_c_classes:
             self._collect_program_references(declaration, live_functions, live_globals)
-        worklist = [("function", name) for name in live_functions]
-        worklist.extend(("global", name) for name in live_globals)
-        while worklist:
-            kind, name = worklist.pop()
-            function_references: set[str] = set()
-            global_references: set[str] = set()
-            roots = [self._functions[name].body] if kind == "function" else self._globals_by_name[name]
-            for root in roots:
-                self._collect_program_references(root, function_references, global_references)
-            self._extend_worklist(worklist, "function", function_references, live_functions)
-            self._extend_worklist(worklist, "global", global_references, live_globals)
+        self._close_program_references(live_functions, live_globals)
         removed_functions = self._function_names - live_functions
         self._module.function_defs = [
             function for function in self._module.function_defs if function.name in live_functions
@@ -991,16 +981,50 @@ class IROptimizer:
                 return True
         return False
 
-    @staticmethod
-    def _extend_worklist(
-        worklist: list[tuple[str, str]],
-        kind: str,
-        references: set[str],
-        live: set[str],
-    ) -> None:
-        for reference in references - live:
-            live.add(reference)
-            worklist.append((kind, reference))
+    def _close_program_references(self, live_functions: set[str], live_globals: set[str]) -> None:
+        """Only schedule bodies reached by this snapshot. Keep one frontier of sparse edges."""
+        functions = tuple(self._functions)
+        globals_ = tuple(self._globals_by_name)
+        function_index = {name: i for i, name in enumerate(functions)}
+        global_index = {name: i for i, name in enumerate(globals_)}
+        pending_functions = set(live_functions)
+        pending_globals = set(live_globals)
+
+        def inspect(function: IRFunctionDef) -> tuple[tuple[int, ...], tuple[int, ...]]:
+            calls: set[str] = set()
+            reads: set[str] = set()
+            self._collect_program_references(function.body, calls, reads)
+            # A process reply never has to carry a symbol spelling or IR node.
+            return (
+                tuple(sorted(function_index[name] for name in calls)),
+                tuple(sorted(global_index[name] for name in reads)),
+            )
+
+        while pending_functions or pending_globals:
+            # Initializers can root each other and callbacks. Drain these
+            # small owner-side inputs before distributing live functions.
+            calls: set[str] = set()
+            reads: set[str] = set()
+            if pending_globals:
+                roots = sorted(pending_globals, key=global_index.__getitem__)
+                pending_globals.clear()
+                for name in roots:
+                    for declaration in self._globals_by_name[name]:
+                        self._collect_program_references(declaration, calls, reads)
+            else:
+                ready = [self._functions[name] for name in sorted(pending_functions, key=function_index.__getitem__)]
+                pending_functions.clear()
+                if self._function_map and len(ready) > 1:
+                    for targets, objects in self._function_map(ready, inspect):
+                        calls.update(functions[index] for index in targets)
+                        reads.update(globals_[index] for index in objects)
+                else:
+                    for function in ready:
+                        self._collect_program_references(function.body, calls, reads)
+            pending_functions.update(calls - live_functions)
+            pending_globals.update(reads - live_globals)
+            live_functions.update(calls)
+            live_globals.update(reads)
 
     def _materialize_runtime_support(self, candidates: list[IRHelperDecl] | None) -> None:
         """Step 6: the catalog helpers the surviving module references, and no others.

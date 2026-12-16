@@ -1336,7 +1336,7 @@ def test_stack_promotion_and_thread_local_arc_dual_compiler_parity(
 
 
 def test_optimizer_batches_keep_parameter_escape_chains_and_serial_bytes(tmp_path: Path, immutable_btrcc: Path):
-    """Every strided batch has local proofs that depend on proofs in another batch."""
+    """Wide DCE frontiers and narrow ARC chains must agree across workers and compilers."""
     from src.compiler.python.application.modules import ForkedFunctionMap
 
     source = tmp_path / "ParameterEdges.btrc"
@@ -1351,12 +1351,21 @@ def test_optimizer_batches_keep_parameter_escape_chains_and_serial_bytes(tmp_pat
         # Alternate declaration order so both chains cross worker boundaries.
         for name in (("save", "read") if i % 2 else ("read", "save")):
             edges.append(f"int {name}{i}(Parcel p) {{ return {name}{i - 1}(p); }}")
+    # One caller exposes enough independent bodies to fill both DCE workers.
+    # All read the same global, and an unreferenced sibling must remain dead.
+    width = 2 * depth
+    edges.append("int sharedValue = 0;")
+    edges.append("int unusedReader() { return sharedValue; }")
+    edges.extend(f"int reader{i}() {{ return sharedValue + {i}; }}" for i in range(width))
+    edges.append("int gather() { int result = 0;")
+    edges.extend(f"result += reader{i}();" for i in reversed(range(width)))
+    edges.append(f"return result - {sum(range(width))}; }}")
     edges.extend(
         [
             # Adjacent functions force sparse discard rows on both worker strides.
             f"int useLocal(int ignored) {{ Parcel p = new Parcel(3); return read{depth}(p); }}",
             f"int useShared(int first, int last) {{ Parcel p = new Parcel(4); return save{depth}(p); }}",
-            "int main() { int sum = useLocal(1) + useShared(2, 3); if (saved == null) { return 1; } return sum - 7; }",
+            "int main() { int sum = useLocal(1) + useShared(2, 3); if (saved == null) { return 1; } return sum - 7 + gather(); }",
         ]
     )
     source.write_text("\n".join(edges) + "\n")
@@ -1376,13 +1385,18 @@ def test_optimizer_batches_keep_parameter_escape_chains_and_serial_bytes(tmp_pat
             assert result.returncode == 0, result.stderr
             if jobs == 1:
                 assert "opt-function-workers=" not in result.stderr
+                assert "opt-reference-workers=" not in result.stderr
             elif hasattr(os, "fork"):
                 assert "opt-function-workers=2" in result.stderr
+                if command[0] == str(immutable_btrcc):
+                    assert "opt-reference-workers=2" in result.stderr
             emitted = output.read_bytes()
             if expected is None:
                 expected = emitted
                 assert "Parcel_init(" in _extract_c_function(emitted.decode(), "int useLocal(")
                 assert "Parcel_new(" in _extract_c_function(emitted.decode(), "int useShared(")
+                assert b"unusedReader(" not in emitted
+                assert b"sharedValue" in emitted
             assert emitted == expected
 
 

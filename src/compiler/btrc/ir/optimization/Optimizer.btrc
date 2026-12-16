@@ -377,6 +377,42 @@ interface IFunctionUseAnalysis {
 	@blocking(io, spawn, threadWait) IRFunctionUsePlan? functionUses(Vector<IRFunction> functions, Map<string, bool> members, Map<string, bool> generated, bool normalize);
 }
 
+/* Local to one reachability snapshot. Function slots come first, then
+ * global slots. Store their names separately because global pruning moves
+ * the declarations before the ARC descriptor closure runs. */
+class IRReferenceIndex {
+	public Vector<IRFunction> functions;
+	public Map<string, int> functionIndex = {};
+	public Map<string, int> globalIndex = {};
+	public Map<string, bool> knownFunctions = {};
+	public Map<string, bool> knownGlobals = {};
+	public Vector<string> globals = [];
+	/* Empty is a valid answer. Only this shared, never-written vector
+	 * marks an unvisited slot. */
+	public Vector<int> unvisited = [];
+	public Vector<Vector<int>> rows = [];
+
+	public IRReferenceIndex(IRModule module) {
+		self.functions = module.functions;
+		for (int i = 0; i < self.functions.length; i++) {
+			string name = self.functions.get(i).name;
+			self.functionIndex.put(name, i);
+			self.knownFunctions.put(name, true);
+			self.rows.push(self.unvisited);
+		}
+		for global in module.globalDecls {
+			if (self.knownGlobals.has(global.name)) { continue; }
+			self.knownGlobals.put(global.name, true);
+			self.globalIndex.put(global.name, self.functions.length + self.globals.length);
+			self.globals.push(global.name);
+		}
+	}
+}
+
+interface IFunctionReferenceAnalysis {
+	@blocking(io, spawn, threadWait) Vector<Vector<int>>? functionReferences(IROptimizer optimizer, IRReferenceIndex graph, Vector<int> ready);
+}
+
 class IROptimizer {
 	private RuntimeHelperCatalog runtimeHelpers;
 	private ErrorEffectAnalysis errorEffects;
@@ -463,6 +499,7 @@ class IROptimizer {
 	public IGuardVerification? guardVerification = null;
 	public IArcEscapeAnalysis? escapeAnalysis = null;
 	public IFunctionUseAnalysis? functionUseAnalysis = null;
+	public IFunctionReferenceAnalysis? referenceAnalysis = null;
 	private Vector<string> adapterFamilies = ["__btrc_arc_slot_access_", "__btrc_mutex_value_access_", "__btrc_store_"];
 
 	/* Solve error effects and remove the guards no error can reach. */
@@ -616,7 +653,7 @@ class IROptimizer {
 		if (eliminateDeadCode) {
 			self.eliminateUnreachable(module, true);
 		} else if (self.forArchive) {
-			self.eliminateDeadFunctions(module);
+			self.eliminateDeadFunctions(module, IRReferenceIndex(module));
 		}
 		GpuModuleVerifier.validate(module.gpuModule);
 		self.applyErrorEffects(module);
@@ -931,8 +968,9 @@ class IROptimizer {
 
 	/* Step 2: unreachable globals, functions and GPU kernels. */
 	private void eliminateUnreachable(IRModule module, bool gpuEntries = false) {
-		self.eliminateDeadGlobals(module);
-		self.eliminateDeadFunctions(module);
+		IRReferenceIndex graph = IRReferenceIndex(module);
+		self.eliminateDeadGlobals(module, graph);
+		self.eliminateDeadFunctions(module, graph);
 		if (gpuEntries) { self.pruneGpuEntries(module); }
 	}
 
@@ -1296,36 +1334,83 @@ class IROptimizer {
 		}
 	}
 
-	private void eliminateDeadGlobals(IRModule module) {
+	/* Each body is read only once per snapshot, even when it is reachable
+	 * from both ordinary globals and ARC descriptors. */
+	public Vector<int> functionReferences(IRReferenceIndex graph, int index) {
+		Map<string, bool> calls = {};
+		Map<string, bool> reads = {};
+		self.collectFuncAndGlobalRefs(graph.functions.get(index).body, graph.knownFunctions, graph.knownGlobals, calls, reads);
+		Vector<int> edges = [];
+		for name in calls.keys() { edges.push(graph.functionIndex.get(name)); }
+		for name in reads.keys() { edges.push(graph.globalIndex.get(name)); }
+		return edges;
+	}
+
+	private void followFunctions(IRReferenceIndex graph, Vector<string> pending, Map<string, bool> live, Map<string, bool> allowedGlobals, Vector<string> globalWork, Map<string, bool> queuedGlobals, bool retainRows) {
+		if (pending.length == 0) { return; }
+		Vector<int> ready = [];
+		Vector<int> missing = [];
+		for name in pending {
+			int index = graph.functionIndex.get(name);
+			ready.push(index);
+		}
+		pending.clear();
+		ready.sort();
+		IFunctionReferenceAnalysis? runner = self.referenceAnalysis;
+		if (runner != null && ready.length > 1) {
+			for index in ready { if (graph.rows.get(index) == graph.unvisited) { missing.push(index); } }
+			if (missing.length > 1) {
+				Vector<Vector<int>>? rows = runner.functionReferences(self, graph, missing);
+				if (rows != null && rows.length == missing.length) {
+					for (int i = 0; i < rows.length; i++) { graph.rows.set(missing.get(i), rows.get(i)); }
+				}
+			}
+		}
+		for index in ready {
+			Vector<int> edges = graph.rows.get(index);
+			if (edges == graph.unvisited) {
+				edges = self.functionReferences(graph, index);
+				if (retainRows) { graph.rows.set(index, edges); }
+			}
+			for edge in edges {
+				if (edge < graph.functions.length) {
+					string name = graph.functions.get(edge).name;
+					if (!live.has(name)) { live.put(name, true); pending.push(name); }
+				} else {
+					string name = graph.globals.get(edge - graph.functions.length);
+					if (allowedGlobals.has(name) && !queuedGlobals.has(name)) {
+						queuedGlobals.put(name, true);
+						globalWork.push(name);
+					}
+				}
+			}
+			if (!retainRows) { graph.rows.set(index, graph.unvisited); }
+		}
+	}
+
+	private void eliminateDeadGlobals(IRModule module, IRReferenceIndex graph) {
 		if (module.globalDecls.length == 0) { return; }
 
-		Vector<string> functionNames = [];
-		Map<string, bool> knownFunctions = {};
-		Map<string, int> functionByName = {};
+		Map<string, bool> knownFunctions = graph.knownFunctions;
 		Map<string, bool> liveFunctions = {};
 		Vector<string> functionWorklist = [];
 		int functionIndex = 0;
 		while (functionIndex < module.functions.length) {
 			IRFunction fn = module.functions.get(functionIndex);
-			functionNames.push(fn.name);
-			knownFunctions.put(fn.name, true);
-			functionByName.put(fn.name, functionIndex);
 			if (fn.name == "main" || fn.name == "btrc_main" || fn.cExport || (self.moduleUnit && !fn.isStatic && !self.droppedInvalid.has(fn.name) && !self.unneededInstances.has(fn.name))) {
-				liveFunctions.put(fn.name, true);
-				functionWorklist.push(fn.name);
+				if (!liveFunctions.has(fn.name)) { liveFunctions.put(fn.name, true); functionWorklist.push(fn.name); }
 			}
 			functionIndex = functionIndex + 1;
 		}
 
-		Map<string, bool> knownGlobals = {};
+		Map<string, bool> knownGlobals = graph.knownGlobals;
 		Map<string, Vector<int>> globalsByName = {};
 		Map<string, bool> liveGlobals = {};
 		Vector<string> globalWorklist = [];
 		int globalIndex = 0;
 		while (globalIndex < module.globalDecls.length) {
 			IRGlobalDecl global = module.globalDecls.get(globalIndex);
-			if (!knownGlobals.has(global.name)) {
-				knownGlobals.put(global.name, true);
+			if (!globalsByName.has(global.name)) {
 				Vector<int> slots = [];
 				globalsByName.put(global.name, slots);
 			}
@@ -1366,24 +1451,20 @@ class IROptimizer {
 			self.enqueueGlobalFunctionRefs(globalRoots, liveGlobals, globalWorklist);
 		}
 		while (functionWorklist.length > 0 || globalWorklist.length > 0) {
-			Map<string, bool> functionRefs = {};
-			Map<string, bool> globalRefs = {};
-			if (functionWorklist.length > 0) {
-				string functionName = functionWorklist.pop();
-				IRFunction fn = module.functions.get(functionByName.get(functionName));
-				self.collectFuncAndGlobalRefs(fn.body, knownFunctions, knownGlobals, functionRefs, globalRefs);
-			} else {
+			/* Drain initializer chains before distributing the functions they root. */
+			while (globalWorklist.length > 0) {
 				string globalName = globalWorklist.pop();
-				if (globalsByName.has(globalName)) {
-					for declarationIndex in globalsByName.get(globalName) {
-						IRGlobalDecl global = module.globalDecls.get(declarationIndex);
-						self.collectFuncAndGlobalRefs(global.init, knownFunctions, knownGlobals, functionRefs, globalRefs);
-						self.collectFuncAndGlobalRefs(global.arraySize, knownFunctions, knownGlobals, functionRefs, globalRefs);
-					}
+				Map<string, bool> functionRefs = {};
+				Map<string, bool> globalRefs = {};
+				for declarationIndex in globalsByName.get(globalName) {
+					IRGlobalDecl global = module.globalDecls.get(declarationIndex);
+					self.collectFuncAndGlobalRefs(global.init, knownFunctions, knownGlobals, functionRefs, globalRefs);
+					self.collectFuncAndGlobalRefs(global.arraySize, knownFunctions, knownGlobals, functionRefs, globalRefs);
 				}
+				self.enqueueGlobalFunctionRefs(functionRefs, liveFunctions, functionWorklist);
+				self.enqueueGlobalFunctionRefs(globalRefs, liveGlobals, globalWorklist);
 			}
-			self.enqueueGlobalFunctionRefs(functionRefs, liveFunctions, functionWorklist);
-			self.enqueueGlobalFunctionRefs(globalRefs, liveGlobals, globalWorklist);
+			self.followFunctions(graph, functionWorklist, liveFunctions, knownGlobals, globalWorklist, liveGlobals, true);
 		}
 
 		Vector<IRGlobalDecl> kept = [];
@@ -1503,20 +1584,11 @@ class IROptimizer {
 		}
 	}
 
-	private void eliminateDeadFunctions(IRModule m) {
+	private void eliminateDeadFunctions(IRModule m, IRReferenceIndex graph) {
 		if (m.functions.length == 0) { return; }
-		Vector<string> names = [];
-		Map<string, bool> knownNames = {};
-		Map<string, int> byName = {};
+		Map<string, bool> knownNames = graph.knownFunctions;
 		Map<string, bool> keepSet = {};
 		Vector<string> worklist = [];
-		int i = 0;
-		while (i < m.functions.length) {
-			names.push(m.functions.get(i).name);
-			knownNames.put(m.functions.get(i).name, true);
-			byName.put(m.functions.get(i).name, i);
-			i = i + 1;
-		}
 		Vector<string> descriptorNames = [];
 		Map<string, bool> knownDescriptorNames = {};
 		Map<string, int> descriptorByName = {};
@@ -1532,9 +1604,9 @@ class IROptimizer {
 		}
 		/* Roots: the entry points main / btrc_main and the @export functions. */
 		int r = 0;
-		while (r < names.length) {
-			string nm = names.get(r);
+		while (r < m.functions.length) {
 			var fn = m.functions.get(r);
+			string nm = fn.name;
 			bool keepRoot = nm == "main" || nm == "btrc_main" || fn.cExport;
 			if (self.moduleUnit && !fn.isStatic && !self.droppedInvalid.has(nm) && !self.unneededInstances.has(nm)) { keepRoot = true; }
 			if (self.forArchive && (!fn.isStatic || nm.startsWith("btrc_") || fn.archiveExport) && !self.droppedInvalid.has(nm) && !self.unneededInstances.has(nm)) { keepRoot = true; }
@@ -1586,41 +1658,17 @@ class IROptimizer {
 		Vector<string> descriptorWorklist = descriptorRootRefs.keys();
 		/* Transitive reachability. */
 		while (worklist.length > 0 || descriptorWorklist.length > 0) {
-			Map<string, bool> refs = {};
-			if (descriptorWorklist.length > 0) {
+			while (descriptorWorklist.length > 0) {
 				string descriptorName = descriptorWorklist.pop();
 				if (keptDescriptors.has(descriptorName)) { continue; }
 				keptDescriptors.put(descriptorName, true);
 				IRGlobalDecl descriptor = m.globalDecls.get(descriptorByName.get(descriptorName));
+				Map<string, bool> refs = {};
 				self.collectFuncRefs(descriptor.init, knownNames, refs);
 				self.collectFuncRefs(descriptor.arraySize, knownNames, refs);
-			} else {
-				string cur = worklist.pop();
-				bool hasFn = byName.has(cur);
-				if (hasFn) {
-					IRFunction fn = m.functions.get(byName.get(cur));
-					if (fn.body != null) {
-						Map<string, bool> foundDescriptors = {};
-						self.collectFuncAndGlobalRefs(fn.body, knownNames, knownDescriptorNames, refs, foundDescriptors);
-						Vector<string> foundNames = foundDescriptors.keys();
-						int foundIndex = 0;
-						while (foundIndex < foundNames.length) {
-							string foundName = foundNames.get(foundIndex);
-							if (!keptDescriptors.has(foundName)) {
-								descriptorWorklist.push(foundName);
-							}
-							foundIndex = foundIndex + 1;
-						}
-					}
-				}
+				self.enqueueGlobalFunctionRefs(refs, keepSet, worklist);
 			}
-			Vector<string> rk = refs.keys();
-			int k = 0;
-			while (k < rk.length) {
-				string rn = rk.get(k);
-				if (!keepSet.has(rn)) { keepSet.put(rn, true); worklist.push(rn); }
-				k = k + 1;
-			}
+			self.followFunctions(graph, worklist, keepSet, knownDescriptorNames, descriptorWorklist, descriptorRootRefs, false);
 		}
 		if (descriptorNames.length > keptDescriptors.length) {
 			Vector<IRGlobalDecl> keptGlobals = [];

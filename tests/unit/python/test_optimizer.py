@@ -317,6 +317,44 @@ def test_externally_visible_global_initializer_roots_referenced_function():
     }
 
 
+def test_dce_gathers_only_live_frontiers_and_rebuilds_after_body_mutation():
+    main = _fn("main", [IRExprStmt(IRCall("right")), IRExprStmt(IRCall("left"))])
+    left = _fn("left", [IRExprStmt(IRCall("relay")), IRExprStmt(IRFunctionRef("relay"))])
+    right = _fn("right", [IRExprStmt(IRVar("descriptor"))])
+    callback = _fn("callback", [IRExprStmt(IRCall("left"))])
+    relay = _fn("relay", [IRExprStmt(IRCall("main"))])
+    dead = _fn("dead", [IRExprStmt(IRVar("unreachable"))])
+    module = IRModule(
+        function_defs=[main, left, right, callback, relay, dead],
+        global_decls=[
+            IRGlobalDecl(CType("const __btrc_arc_type"), "descriptor", IRVar("slot"), is_static=False),
+            IRGlobalDecl(CType("Callback"), "slot", IRFunctionRef("callback")),
+            IRGlobalDecl(CType("Callback"), "unreachable", IRFunctionRef("dead")),
+        ],
+    )
+    batches = []
+
+    def reverse_completion(functions, inspect):
+        batches.append([function.name for function in functions])
+        assert dead not in functions
+        replies = [inspect(function) for function in reversed(functions)]
+        assert all(isinstance(slot, int) for row in replies for section in row for slot in section)
+        return replies[::-1]
+
+    optimizer = IROptimizer(module, function_map=reverse_completion)
+    optimizer._prune_program_reachability()
+    assert batches == [["left", "right"], ["callback", "relay"]]
+    assert module.function_defs == [main, left, right, callback, relay]
+    assert [decl.name for decl in module.global_decls] == ["descriptor", "slot"]
+    # Error pruning and ARC rewrite bodies between the two DCE passes.
+    right.body.stmts.clear()
+    batches.clear()
+    optimizer._prune_program_reachability()
+    assert batches == [["left", "right"]]
+    assert module.function_defs == [main, left, right, relay]
+    assert not module.global_decls
+
+
 def test_typed_global_keeps_its_struct_definition():
     module = IRModule(
         function_defs=[_fn("main")],
