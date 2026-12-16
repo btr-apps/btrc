@@ -1282,7 +1282,7 @@ def test_pipeline_exposes_the_six_stage_ir_boundary_explicitly() -> None:
         "self.eliminateDeadDeclarations(module)",
         "self.normalizeUnusedParameters(module)",
         "self.orderPrototypes(module)",
-        "self.renumberAdapters(module)",
+        "self.renumberAdapters(module, adapters)",
         "self.renumberTemporaries(module)",
         "materializeInto(",
     )

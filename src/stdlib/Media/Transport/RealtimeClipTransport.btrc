@@ -1275,10 +1275,11 @@ interface IRealtimeClipTransport {
 	///
 	/// @returns the event, an empty poll, or a failure
 	RealtimeClipEventPoll pollEvent();
-	/// Reads the current clip's playhead.
+	/// Reads the current playhead and the frame reaching the output.
 	///
+	/// @param outputDelayFrames nonnegative latency in device frames
 	/// @returns the clock, or why it could not be read
-	RealtimeClipClockResult clock(RealtimeClipToken token);
+	RealtimeClipClockResult clock(RealtimeClipToken token, long long outputDelayFrames = 0LL);
 	/// Reads the transport's counters.
 	///
 	/// @returns the counters, or why they could not be read
@@ -1992,7 +1993,7 @@ class RealtimeClipTransport implements IRealtimeClipTransport {
 	/// The read retries while the callback publishes and gives up after 16 tries.
 	///
 	/// @returns the clock; `REALTIME_CLIP_TRANSPORT_WRONG_STATE` after `close`;
-	/// `REALTIME_CLIP_TRANSPORT_INVALID_ARGUMENT` for null;
+	/// `REALTIME_CLIP_TRANSPORT_INVALID_ARGUMENT` for a null token or negative delay;
 	/// `REALTIME_CLIP_TRANSPORT_NOT_FOUND` when the token is unknown, not yet
 	/// activated, or not the clip the last rendered block played (as before the
 	/// first block after `activate`); `REALTIME_CLIP_TRANSPORT_FAILED` when every

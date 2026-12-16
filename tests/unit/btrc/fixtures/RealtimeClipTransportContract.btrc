@@ -141,7 +141,8 @@ class DeterministicClipTransportContractFake implements IRealtimeClipTransport {
 
 	public RealtimeClipEventPoll pollEvent() { return self._lifecycle == REALTIME_CLIP_TRANSPORT_CLOSED ? RealtimeClipEventPoll.failed(REALTIME_CLIP_TRANSPORT_WRONG_STATE) : RealtimeClipEventPoll.empty(); }
 
-	public RealtimeClipClockResult clock(RealtimeClipToken token) {
+	public RealtimeClipClockResult clock(RealtimeClipToken token, long long outputDelayFrames = 0LL) {
+		if (token == null || outputDelayFrames < 0LL) { return RealtimeClipClockResult.Failed(REALTIME_CLIP_TRANSPORT_INVALID_ARGUMENT); }
 		if (!self.hasActive(token)) { return RealtimeClipClockResult.Failed(REALTIME_CLIP_TRANSPORT_NOT_FOUND); }
 		return RealtimeClipClockResult.Available(RealtimeClipClock(token, self._state, self._frame, 0LL, self._generation, self._activeFrames, self._speed, self._volume, self._loop, held=self._held));
 	}

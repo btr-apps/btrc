@@ -419,7 +419,7 @@ struct StreamingChord {
 	int chordMask;
 	int diatonicMask;
 	int leadingMask;
-	bool minor;
+	bool isMinor;
 	bool dominant;
 	/// Zero-based authoring order before coalescing equal starts.
 	/// Read only when a chord is present.
@@ -453,13 +453,13 @@ class StreamingChordTimeline {
 	}
 
 	/// Later declarations at the same position replace earlier ones.
-	public void add(long long first, int root, int chordMask, int diatonicMask, int leadingMask, bool minor, bool dominant) {
+	public void add(long long first, int root, int chordMask, int diatonicMask, int leadingMask, bool isMinor, bool dominant) {
 		if (self._sealed) { throw "Cannot edit a published chord timeline"; }
 		if (first < 0LL || root < 0 || root > 11 || ((chordMask | diatonicMask | leadingMask) & ~4095) != 0) {
 			throw "Invalid chord position, root or pitch-class mask";
 		}
 		if (self._ordinal == 2147483647) { throw "Too many chord changes"; }
-		struct StreamingChord chord = {root, chordMask, diatonicMask, leadingMask, minor, dominant, self._ordinal};
+		struct StreamingChord chord = {root, chordMask, diatonicMask, leadingMask, isMinor, dominant, self._ordinal};
 		var storage = self._changes;
 		if (storage != null && self._count > 0) {
 			var last = storage.state(self._count - 1);

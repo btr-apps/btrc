@@ -36,7 +36,7 @@ class LinearResample {
 
 	// The 255 half-code boundaries are exact for nearest-byte encoding.
 	// Compare in linear light so no pixel needs a power function.
-	private class unsigned char encode(const double* limits, double value) {
+	private class unsigned char encode(Span<const double> limits, double value) {
 		int code = 0;
 		for (int bit = 128; bit > 0; bit >>= 1) {
 			int candidate = code + bit;
@@ -45,21 +45,21 @@ class LinearResample {
 		return (unsigned char)code;
 	}
 
-	private class void store(unsigned char* dst, const double* limits, const double* m, double r, double g, double b, unsigned char alpha) {
+	private class void store(unsigned char* dst, Span<const double> limits, Span<const double> m, double r, double g, double b, unsigned char alpha) {
 		dst[0] = LinearResample.encode(limits, m[0] * r + m[1] * g + m[2] * b);
 		dst[1] = LinearResample.encode(limits, m[3] * r + m[4] * g + m[5] * b);
 		dst[2] = LinearResample.encode(limits, m[6] * r + m[7] * g + m[8] * b);
 		dst[3] = alpha;
 	}
 
-	private class void storeLinear(Array<float> out, int off, const double* m, double r, double g, double b, double alpha) {
+	private class void storeLinear(Array<float> out, int off, Span<const double> m, double r, double g, double b, double alpha) {
 		out.set(off, (float)(m[0] * r + m[1] * g + m[2] * b));
 		out.set(off + 1, (float)(m[3] * r + m[4] * g + m[5] * b));
 		out.set(off + 2, (float)(m[6] * r + m[7] * g + m[8] * b));
 		out.set(off + 3, (float)alpha);
 	}
 
-	class bool prepare(double* m, double* lr, double* lg, double* lb, double* limits,
+	class bool prepare(Span<double> m, Span<double> lr, Span<double> lg, Span<double> lb, Span<double> limits,
 			Array<float>? red, Array<float>? green, Array<float>? blue, Array<float>? matrix, ILinearRGBTransform? transform) {
 		if (transform != null && (red != null || green != null || blue != null || matrix != null)) { return false; }
 		if (matrix != null && matrix.length != 9) { return false; }
@@ -90,7 +90,7 @@ class LinearResample {
 	// Each sample covers dw units horizontally and dh vertically. A pass
 	// may supply only every nth column, as in an Adam7 scanline.
 	class void contribute(struct LinearCoverage* sum, const unsigned char* row, int x, int sw, int dw,
-			long long wy, const double* lr, const double* lg, const double* lb, int start = 0, int step = 1, ILinearRGBTransform? transform = null) {
+			long long wy, Span<const double> lr, Span<const double> lg, Span<const double> lb, int start = 0, int step = 1, ILinearRGBTransform? transform = null) {
 		long long left = (long long)x * sw;
 		long long right = left + sw;
 		int first = (int)(left / dw);
@@ -117,7 +117,7 @@ class LinearResample {
 		}
 	}
 
-	class void finishPixel(struct LinearCoverage* sum, unsigned char* dst, const double* limits, const double* m, long long area) {
+	class void finishPixel(struct LinearCoverage* sum, unsigned char* dst, Span<const double> limits, Span<const double> m, long long area) {
 		double norm = sum->alpha > 0LL ? 1.0 / (double)sum->alpha : 0.0;
 		LinearResample.store(dst, limits, m, sum->red * norm, sum->green * norm, sum->blue * norm,
 			(unsigned char)((sum->alpha + area / 2LL) / area));
@@ -128,11 +128,16 @@ class LinearResample {
 			ILinearRGBTransform? transform = null, ICancellationToken? cancel = null, Array<float>? linear = null) {
 		if (src == null || dw <= 0 || dh <= 0 || sw < dw || sh < dh || sw > (2147483647 / 4) / sh) { return false; }
 		if (linear != null ? (dst != null || linear.length != dw * dh * 4) : dst == null) { return false; }
-		double m[9];
-		double lr[256];
-		double lg[256];
-		double lb[256];
-		double limits[255];
+		double mStorage[9];
+		Span<double> m = Span(mStorage);
+		double lrStorage[256];
+		Span<double> lr = Span(lrStorage);
+		double lgStorage[256];
+		Span<double> lg = Span(lgStorage);
+		double lbStorage[256];
+		Span<double> lb = Span(lbStorage);
+		double limitsStorage[255];
+		Span<double> limits = Span(limitsStorage);
 		if (!LinearResample.prepare(m, lr, lg, lb, limits, red, green, blue, matrix, transform)) { return false; }
 		if (sw == dw && sh == dh) {
 			// Read all four channels before writing, including the hidden
@@ -209,7 +214,7 @@ class LinearRowReducer {
 	public LinearRowReducer(int sw, int sh, int dw, int dh, bool interlaced,
 			Array<float>? red, Array<float>? green, Array<float>? blue, Array<float>? matrix, ILinearRGBTransform? transform = null) {
 		if (dw <= 0 || dh <= 0 || dw > sw || dh > sh || sw > (2147483647 / 4) / sh) { throw "Invalid reduction dimensions"; }
-		if (!LinearResample.prepare(self._m, self._r, self._g, self._b, self._limits, red, green, blue, matrix, transform)) {
+		if (!LinearResample.prepare(Span(self._m), Span(self._r), Span(self._g), Span(self._b), Span(self._limits), red, green, blue, matrix, transform)) {
 			throw "Invalid preview color transform";
 		}
 		self._sw = sw;
@@ -227,7 +232,7 @@ class LinearRowReducer {
 		unsigned char* out = destination + y * self._dw * 4;
 		long long area = (long long)self._sw * self._sh;
 		for (int x = 0; x < self._dw; x++) {
-			LinearResample.finishPixel(sums + x, out + x * 4, self._limits, self._m, area);
+			LinearResample.finishPixel(sums + x, out + x * 4, Span(self._limits), Span(self._m), area);
 		}
 	}
 
@@ -242,7 +247,7 @@ class LinearRowReducer {
 			long long wy = (y1 < bottom ? y1 : bottom) - (y0 > top ? y0 : top);
 			struct LinearCoverage* sums = self._sums + (self._interlaced ? y * self._dw : 0);
 			for (int x = 0; x < self._dw; x++) {
-				LinearResample.contribute(sums + x, row, x, self._sw, self._dw, wy, self._r, self._g, self._b, start, step, self._transform);
+				LinearResample.contribute(sums + x, row, x, self._sw, self._dw, wy, Span(self._r), Span(self._g), Span(self._b), start, step, self._transform);
 			}
 			if (!self._interlaced && bottom >= y1) {
 				self.writeRow(sums, destination, y);

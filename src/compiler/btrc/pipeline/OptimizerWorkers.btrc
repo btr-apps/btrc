@@ -59,10 +59,39 @@ class OptimizerEscapeWorker implements IWorkerRequestHandler {
 	}
 }
 
+class OptimizerUseWorker implements IWorkerRequestHandler {
+	private Vector<IRFunction> functions;
+	private Map<string, bool> members;
+	private bool normalize;
+	private int stride;
+
+	public OptimizerUseWorker(Vector<IRFunction> functions, Map<string, bool> members, bool normalize, int stride) {
+		self.functions = functions;
+		self.members = members;
+		self.normalize = normalize;
+		self.stride = stride;
+	}
+
+	public string handle(string request) {
+		ModularTextWriter writer = ModularTextWriter();
+		IRFunctionUseScan scan = IRFunctionUseScan(self.members);
+		for (int i = Strings.toInt(request); i < self.functions.length; i += self.stride) {
+			scan.inspect(self.functions.get(i), self.normalize);
+			if (scan.unused.length == 0 && scan.adapters.length == 0) { continue; }
+			writer.writeInt(i);
+			writer.writeInt(scan.unused.length);
+			for index in scan.unused { writer.writeInt(index); }
+			writer.writeStrings(scan.adapters);
+		}
+		writer.writeInt(self.functions.length);
+		return writer.finish();
+	}
+}
+
 /* One strided request per worker, like ForkedFunctionMap. Each phase ends
  * before the next IR mutation. A failed or incomplete batch is discarded
  * and the original pass determines the first diagnostic in function order. */
-class OptimizerWorkers implements IGuardVerification, IArcEscapeAnalysis {
+class OptimizerWorkers implements IGuardVerification, IArcEscapeAnalysis, IFunctionUseAnalysis {
 	private IWorkerPoolFactory factory;
 	private int jobs;
 
@@ -76,6 +105,7 @@ class OptimizerWorkers implements IGuardVerification, IArcEscapeAnalysis {
 		var runner = OptimizerWorkers(factory, jobs);
 		optimizer.guardVerification = runner;
 		optimizer.escapeAnalysis = runner;
+		optimizer.functionUseAnalysis = runner;
 	}
 
 	private int workerCount(int functions) {
@@ -98,6 +128,53 @@ class OptimizerWorkers implements IGuardVerification, IArcEscapeAnalysis {
 		}
 		if (!workers.close()) { return null; }
 		return replies;
+	}
+
+	/* Each stride reports only functions with work to publish. Merge the
+	 * sorted streams before touching any IR, so a failed batch can replay. */
+	public IRFunctionUsePlan? functionUses(Vector<IRFunction> functions, Map<string, bool> members, bool normalize) {
+		int count = self.workerCount(functions.length);
+		if (count < 2) { return null; }
+		Vector<string>? replies = self.collect(count, OptimizerUseWorker(functions, members, normalize, count));
+		if (replies == null) { return null; }
+		Vector<ModularTextReader> readers = [];
+		Vector<int> nextRow = [];
+		for reply in replies {
+			ModularTextReader reader = ModularTextReader(reply);
+			readers.push(reader);
+			nextRow.push(reader.readInt());
+		}
+		IRFunctionUsePlan plan = IRFunctionUsePlan();
+		Vector<string> names = [];
+		for (int i = 0; i < functions.length; i++) {
+			int worker = i % count;
+			if (nextRow.get(worker) != i) { continue; }
+			IRFunction fn = functions.get(i);
+			ModularTextReader reader = readers.get(worker);
+			int n = reader.readInt();
+			if (!reader.ok || fn.body == null || n < 0 || n > fn.params.length || (!normalize && n != 0)) { return null; }
+			if (n > 0) {
+				Vector<int> unused = [];
+				int previous = -1;
+				for (int j = 0; j < n; j++) {
+					int index = reader.readInt();
+					if (index <= previous || index >= fn.params.length) { return null; }
+					unused.push(index);
+					previous = index;
+				}
+				plan.discardFunctions.push(i);
+				plan.discards.push(unused);
+			}
+			names.clear();
+			if (!reader.readStrings(names) || (names.length > 0 && members.has(fn.name))) { return null; }
+			for name in names { if (!members.has(name)) { return null; } }
+			plan.recordAdapters(names);
+			nextRow.set(worker, reader.readInt());
+		}
+		for (int i = 0; i < count; i++) {
+			if (nextRow.get(i) != functions.length || !readers.get(i).atEnd() || !readers.get(i).canonical) { return null; }
+		}
+		return plan;
 	}
 
 	public bool verifyGuards(ErrorGuardPruner pruner, Vector<IRFunction> functions) {

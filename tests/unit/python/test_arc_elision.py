@@ -1353,9 +1353,10 @@ def test_optimizer_batches_keep_parameter_escape_chains_and_serial_bytes(tmp_pat
             edges.append(f"int {name}{i}(Parcel p) {{ return {name}{i - 1}(p); }}")
     edges.extend(
         [
-            f"int useLocal() {{ Parcel p = new Parcel(3); return read{depth}(p); }}",
-            f"int useShared() {{ Parcel p = new Parcel(4); return save{depth}(p); }}",
-            "int main() { int sum = useLocal() + useShared(); if (saved == null) { return 1; } return sum - 7; }",
+            # Adjacent functions force sparse discard rows on both worker strides.
+            f"int useLocal(int ignored) {{ Parcel p = new Parcel(3); return read{depth}(p); }}",
+            f"int useShared(int first, int last) {{ Parcel p = new Parcel(4); return save{depth}(p); }}",
+            "int main() { int sum = useLocal(1) + useShared(2, 3); if (saved == null) { return 1; } return sum - 7; }",
         ]
     )
     source.write_text("\n".join(edges) + "\n")

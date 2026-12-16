@@ -103,6 +103,7 @@ TypeDeclaration = IREnumDef | IRFunctionPointerTypedef | IRTypedefDef | IRTagged
 # their declarations, parameters, and labels with the gotos that name them.
 _RENUMBERED_NAME_NODES = (IRVar, IRVarDecl, IRParam, IRLabel, IRGoto)
 DeclarationKey = tuple[str, int]
+AdapterOrder = tuple[dict[str, list[int]], dict[str, int]]
 
 
 class HostedAvailabilityError(CodegenError):
@@ -136,7 +137,7 @@ class IROptimizer:
         function_map: FunctionMap | None = None,
     ) -> None:
         self._module = module
-        # Where ARC elision runs its read-only per-function analyses.
+        # Read-only function batches share the monolithic compiler's job budget.
         self._function_map = function_map
         self._dce = dce
         self._preserve_error_guards = preserve_error_guards
@@ -205,9 +206,9 @@ class IROptimizer:
         if self._dce:
             helpers = self._live_helpers(self._rematerialized_helpers())
             self._prune_declarations(helpers)
-        self._normalize_unused_parameters()
+        adapters = self._normalize_unused_parameters()
         self._order_prototypes()
-        self._renumber_adapters()
+        self._renumber_adapters(adapters)
         self._renumber_temporaries()
         self._hoist_arc_descriptors()
         self._materialize_runtime_support(helpers)
@@ -358,7 +359,7 @@ class IROptimizer:
         self._prune_program_reachability()
         helpers = self._live_helpers(self._module.helper_decls)
         self._prune_declarations(helpers)
-        self._renumber_adapters()
+        self._renumber_adapters(self._function_uses(normalize=False))
         self._module.helper_decls = self._live_helpers(helpers)
 
     def refuse_unavailable_hosted(self, target: str) -> None:
@@ -1241,7 +1242,7 @@ class IROptimizer:
     ) -> set[DeclarationKey]:
         return {key for name in names for key in providers.get(name, ())}
 
-    def _renumber_adapters(self) -> None:
+    def _renumber_adapters(self, adapters: AdapterOrder) -> None:
         """Order and number each generated adapter family by first use.
 
         Adapters are created when lowering first needs them, so creation
@@ -1254,25 +1255,9 @@ class IROptimizer:
         applies the same rule.
         """
         definitions = self._module.function_defs
-        families = {
-            prefix: [
-                index
-                for index, function in enumerate(definitions)
-                if function.name.startswith(prefix) and function.name[len(prefix) :].isdigit()
-            ]
-            for prefix in _ADAPTER_FAMILIES
-        }
-        members = {definitions[index].name for indexes in families.values() for index in indexes}
-        if not members:
+        families, first_use = adapters
+        if not any(families.values()):
             return
-        first_use: dict[str, int] = {}
-        for function in definitions:
-            if function.name in members:
-                continue
-            for node in IRNode.walk_value(function):
-                for name in IROptimizer._adapter_references(node):
-                    if name in members:
-                        first_use.setdefault(name, len(first_use))
         placeholders: dict[str, str] = {}
         finals: dict[str, str] = {}
         ordered: list[int] = []
@@ -1295,16 +1280,6 @@ class IROptimizer:
         nodes = tuple(IRNode.walk_value(self._module))
         self._rename_symbols(nodes, placeholders)
         self._rename_symbols(nodes, finals)
-
-    @staticmethod
-    def _adapter_references(node) -> tuple[str, ...]:
-        """Symbols one IR node names that could be a generated adapter."""
-        names: list[str] = []
-        if isinstance(node, IRFunctionRef):
-            names.append(node.name)
-        elif isinstance(node, IRCall) and isinstance(node.callee, str):
-            names.append(node.callee)
-        return tuple(names)
 
     @staticmethod
     def _rename_symbols(nodes: tuple[object, ...], renamed: dict[str, str]) -> None:
@@ -1469,25 +1444,67 @@ class IROptimizer:
                     _visit(method.body)
         self._module.global_decls.extend(added)
 
-    def _normalize_unused_parameters(self) -> None:
-        for function in self._module.function_defs:
-            if function.body is None or not function.params:
-                continue
-            nodes = tuple(IRNode.walk_value(function.body))
-            references = {node.name for node in nodes if isinstance(node, IRVar)}
-            declarations = {node.name for node in nodes if isinstance(node, IRVarDecl)}
+    def _normalize_unused_parameters(self) -> AdapterOrder:
+        return self._function_uses(normalize=True)
+
+    def _function_uses(self, *, normalize: bool) -> AdapterOrder:
+        """Read surviving bodies once. Only the owner inserts discards and assigns ranks."""
+        definitions = self._module.function_defs
+        families = {
+            prefix: [
+                index
+                for index, function in enumerate(definitions)
+                if function.name.startswith(prefix) and function.name[len(prefix) :].isdigit()
+            ]
+            for prefix in _ADAPTER_FAMILIES
+        }
+        members = {definitions[index].name for indexes in families.values() for index in indexes}
+        if not normalize and not members:
+            return families, {}
+
+        def inspect(function: IRFunctionDef) -> tuple[tuple[int, ...], tuple[str, ...]]:
+            track_adapters = bool(members) and function.name not in members
+            parameters = {param.name for param in function.params} if normalize else set()
+            if function.body is None or not (parameters or track_adapters):
+                return (), ()
+            references: set[str] = set()
+            declarations: set[str] = set()
+            adapters: dict[str, None] = {}
+            for node in IRNode.walk_value(function.body):
+                if isinstance(node, IRVar) and node.name in parameters:
+                    references.add(node.name)
+                elif isinstance(node, IRVarDecl) and node.name in parameters:
+                    declarations.add(node.name)
+                elif track_adapters:
+                    if isinstance(node, IRFunctionRef) and node.name in members:
+                        adapters[node.name] = None
+                    elif isinstance(node, IRCall) and isinstance(node.callee, str) and node.callee in members:
+                        adapters[node.callee] = None
+            if not parameters:
+                return (), tuple(adapters)
             existing_discards = {
                 statement.expr.name
                 for statement in function.body.stmts
                 if isinstance(statement, IRExprStmt) and isinstance(statement.expr, IRVar)
             }
-            unused = [
-                parameter.name
-                for parameter in function.params
+            unused = tuple(
+                index
+                for index, parameter in enumerate(function.params)
                 if parameter.name not in existing_discards
                 and (parameter.name not in references or parameter.name in declarations)
-            ]
-            function.body.stmts[0:0] = [IRExprStmt(expr=IRVar(name=name)) for name in unused]
+            )
+            return unused, tuple(adapters)
+
+        results = self._function_map(definitions, inspect) if self._function_map else map(inspect, definitions)
+        first_use: dict[str, int] = {}
+        for function, (unused, names) in zip(definitions, results, strict=True):
+            for name in names:
+                first_use.setdefault(name, len(first_use))
+            if unused:
+                function.body.stmts[0:0] = [
+                    IRExprStmt(expr=IRVar(name=function.params[index].name)) for index in unused
+                ]
+        return families, first_use
 
     @classmethod
     def materialize_runtime_dependencies(

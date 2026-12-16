@@ -652,6 +652,42 @@ def test_adapters_are_ordered_and_numbered_by_first_use():
     assert second.body.stmts[0].expr.name == "__btrc_mutex_value_access_2"
 
 
+def test_function_use_batch_only_publishes_discards_and_ranks_after_ordered_replay():
+    late = _fn("__btrc_store_1")
+    early = _fn("__btrc_store_9")
+    # An adapter's internal call must not determine the family's first use.
+    early.body.stmts.append(IRExprStmt(IRCall(late.name)))
+    first = _fn(
+        "first",
+        [
+            IRExprStmt(IRVar("already")),
+            IRBlock([IRVarDecl(CType("int"), "shadow", init=IRLiteral("0")), IRExprStmt(IRVar("shadow"))]),
+            IRExprStmt(IRCall(early.name, [IRVar("used")])),
+        ],
+    )
+    first.params = [IRParam(CType("int"), name) for name in ("shadow", "used", "missing", "already")]
+    second = _fn("second", [IRExprStmt(IRFunctionRef(late.name))])
+    module = IRModule(function_defs=[late, early, first, second])
+    scanned = []
+
+    def reverse_completion(functions, inspect):
+        answers = []
+        for function in reversed(functions):
+            scanned.append(function.name)
+            answers.append(inspect(function))
+            assert first.body.stmts[0].expr.name == "already"
+        return answers[::-1]
+
+    optimizer = IROptimizer(module, function_map=reverse_completion)
+    adapters = optimizer._normalize_unused_parameters()
+    assert scanned == ["second", "first", "__btrc_store_9", "__btrc_store_1"]
+    assert [stmt.expr.name for stmt in first.body.stmts[:3]] == ["shadow", "missing", "already"]
+    optimizer._renumber_adapters(adapters)
+    assert module.function_defs[:2] == [early, late]
+    assert first.body.stmts[-1].expr.callee == "__btrc_store_1"
+    assert second.body.stmts[0].expr.name == "__btrc_store_2"
+
+
 def test_adapter_positions_are_filled_family_by_family():
     """Interleaved families settle into the family order, keeping their positions."""
     take = _fn("__btrc_mutex_value_access_3")

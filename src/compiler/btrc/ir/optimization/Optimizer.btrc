@@ -15,6 +15,202 @@ import ./exceptions/Effects.btrc;
 import ./exceptions/Guards.btrc;
 import ./Realtime.btrc;
 
+/* Scan one surviving body in IR field order. A worker reuses its own scratch
+ * maps for every function in its stride and never mutates the shared tree. */
+class IRFunctionUseScan {
+	private Map<string, bool> members;
+	private Map<string, bool> names = {};
+	private Map<string, bool> references = {};
+	private Map<string, bool> declarations = {};
+	private Map<string, bool> existingDiscards = {};
+	private Map<string, int> seen = {};
+	private int generation = 0;
+	private bool trackAdapters = false;
+	public Vector<string> adapters = [];
+	public Vector<int> unused = [];
+
+	public IRFunctionUseScan(Map<string, bool> members) { self.members = members; }
+
+	public void inspect(IRFunction fn, bool normalize) {
+		self.names.clear();
+		self.references.clear();
+		self.declarations.clear();
+		self.existingDiscards.clear();
+		self.generation++;
+		self.adapters.clear();
+		self.unused.clear();
+		self.trackAdapters = self.members.length > 0 && !self.members.has(fn.name);
+		if (fn.body == null) { return; }
+		if (normalize) {
+			for param in fn.params { self.names.put(param.name, true); }
+		}
+		if (self.names.length == 0 && !self.trackAdapters) { return; }
+		self.visit(fn.body);
+		if (self.names.length == 0) { return; }
+		if (fn.body.payloadDomain() == IR_PAYLOAD_CONTROL_SEQUENCE) {
+			Vector<IRNode>? stmts = ((IRControlPayload)fn.body.payload).stmtsStorage;
+			if (stmts != null) {
+				for statement in stmts {
+					if (statement.kind == IRK_EXPR_STMT && statement.expr != null && statement.expr.kind == IRK_VAR && self.names.has(statement.expr.name)) {
+						self.existingDiscards.put(statement.expr.name, true);
+					}
+				}
+			}
+		}
+		for (int p = 0; p < fn.params.length; p++) {
+			string name = fn.params.get(p).name;
+			if ((!self.references.has(name) || self.declarations.has(name)) && !self.existingDiscards.has(name)) {
+				self.unused.push(p);
+			}
+		}
+	}
+
+	private void recordAdapter(string name) {
+		if (!name.isEmpty() && self.members.has(name) && (!self.seen.has(name) || self.seen.get(name) != self.generation)) {
+			self.seen.put(name, self.generation);
+			self.adapters.push(name);
+		}
+	}
+
+	private void visit(IRNode? root) {
+		IRNode? node = root;
+		while (node != null) {
+			int domain = node.payloadDomain();
+			if (node.kind == IRK_VAR && self.names.has(node.name)) {
+				self.references.put(node.name, true);
+			} else if (node.kind == IRK_VAR_DECL && self.names.has(node.name)) {
+				self.declarations.put(node.name, true);
+			}
+			if (self.trackAdapters) {
+				if (node.kind == IRK_FUNCTION_REF) { self.recordAdapter(node.name); }
+				else if (domain == IR_PAYLOAD_CALL) { self.recordAdapter(((IRCallPayload)node.payload).callee); }
+			}
+			/* Iterate in the reference IR's field order for first-use numbering. */
+			if (node.kind == IRK_ASSIGN) {
+				var assignment = (IRValuePayload)node.payload;
+				if (assignment.target != null) { self.visit(assignment.target); }
+				node = assignment.value;
+				continue;
+			}
+			if (node.kind == IRK_STMT_EXPR) {
+				var control = (IRControlPayload)node.payload;
+				Vector<IRNode>? stmts = control.stmtsStorage;
+				if (stmts != null) { for stmt in stmts { self.visit(stmt); } }
+				node = control.result;
+				continue;
+			}
+			if (node.kind == IRK_DO_WHILE) {
+				var loop = (IRControlPayload)node.payload;
+				if (loop.body != null) { self.visit(loop.body); }
+				node = loop.condition;
+				continue;
+			}
+			if (node.kind == IRK_FOR) {
+				var loop = (IRControlPayload)node.payload;
+				if (loop.init != null) { self.visit(loop.init); }
+				if (loop.condition != null) { self.visit(loop.condition); }
+				if (loop.update != null) { self.visit(loop.update); }
+				node = loop.body;
+				continue;
+			}
+			if (domain == IR_PAYLOAD_DECLARATION) {
+				var decl = (IRDeclarationPayload)node.payload;
+				if (decl.init != null) { self.visit(decl.init); }
+				node = decl.arraySize;
+				continue;
+			}
+			if (node.left != null) { self.visit(node.left); }
+			if (node.right != null) { self.visit(node.right); }
+			if (domain == IR_PAYLOAD_UNARY) {
+				IRNode? opnd = ((IRUnaryPayload)node.payload).operand;
+				if (opnd != null) { self.visit(opnd); }
+			} else if (domain == IR_PAYLOAD_CONVERSION_AGGREGATE) {
+				IRNode? opnd = ((IRConversionPayload)node.payload).operand;
+				if (opnd != null) { self.visit(opnd); }
+			}
+			if (node.expr != null) { self.visit(node.expr); }
+			IRNode? tail = null;
+			switch (domain) {
+				case IR_PAYLOAD_PROJECTION_DESIGNATION: {
+					var proj = (IRProjectionPayload)node.payload;
+					if (proj.obj != null) { self.visit(proj.obj); }
+					if (proj.index != null) { self.visit(proj.index); }
+					if (proj.value != null) { self.visit(proj.value); }
+					break;
+				}
+				case IR_PAYLOAD_VALUE_FLOW: {
+					var val = (IRValuePayload)node.payload;
+					if (val.value != null) { self.visit(val.value); }
+					if (val.target != null) { self.visit(val.target); }
+					break;
+				}
+				case IR_PAYLOAD_CONTROL_SEQUENCE: {
+					var ctrl = (IRControlPayload)node.payload;
+					if (ctrl.condition != null) { self.visit(ctrl.condition); }
+					if (ctrl.trueExpr != null) { self.visit(ctrl.trueExpr); }
+					if (ctrl.falseExpr != null) { self.visit(ctrl.falseExpr); }
+					if (ctrl.init != null) { self.visit(ctrl.init); }
+					if (ctrl.value != null) { self.visit(ctrl.value); }
+					if (ctrl.target != null) { self.visit(ctrl.target); }
+					if (ctrl.thenBlock != null) { self.visit(ctrl.thenBlock); }
+					if (node.kind == IRK_IF && ctrl.elseBlock != null && node.argsStorage == null && ctrl.stmtsStorage == null) {
+						tail = ctrl.elseBlock;
+					} else if (ctrl.elseBlock != null) {
+						self.visit(ctrl.elseBlock);
+					}
+					if (ctrl.body != null) { self.visit(ctrl.body); }
+					if (ctrl.update != null) { self.visit(ctrl.update); }
+					if (ctrl.result != null) { self.visit(ctrl.result); }
+					break;
+				}
+				case IR_PAYLOAD_NATIVE: {
+					var nat = (IRNativePayload)node.payload;
+					if (nat.obj != null) { self.visit(nat.obj); }
+					if (nat.value != null) { self.visit(nat.value); }
+					if (nat.thenBlock != null) { self.visit(nat.thenBlock); }
+					if (nat.elseBlock != null) { self.visit(nat.elseBlock); }
+					if (nat.body != null) { self.visit(nat.body); }
+					break;
+				}
+				default: break;
+			}
+			Vector<IRNode>? args = node.argsStorage;
+			if (args != null) { for arg in args { self.visit(arg); } }
+			if (domain == IR_PAYLOAD_CONTROL_SEQUENCE) {
+				Vector<IRNode>? stmts = ((IRControlPayload)node.payload).stmtsStorage;
+				if (stmts != null) {
+					for (int i = 0; i < stmts.length; i++) {
+						IRNode stmt = stmts.get(i);
+						if (i + 1 == stmts.length && tail == null) { tail = stmt; }
+						else { self.visit(stmt); }
+					}
+				}
+			}
+			node = tail;
+		}
+	}
+}
+
+/* The owner only retains sparse discards and the first rank of each adapter. */
+class IRFunctionUsePlan {
+	public Vector<int> positions = [];
+	public Vector<int> discardFunctions = [];
+	public Vector<Vector<int>> discards = [];
+	public Map<string, int> firstUse = {};
+
+	public IRFunctionUsePlan() {}
+
+	public void recordAdapters(Vector<string> names) {
+		for name in names {
+			if (!self.firstUse.has(name)) { self.firstUse.put(name, self.firstUse.length); }
+		}
+	}
+}
+
+interface IFunctionUseAnalysis {
+	@blocking(io, spawn) IRFunctionUsePlan? functionUses(Vector<IRFunction> functions, Map<string, bool> members, bool normalize);
+}
+
 class IROptimizer {
 	private RuntimeHelperCatalog runtimeHelpers;
 	private ErrorEffectAnalysis errorEffects;
@@ -100,6 +296,8 @@ class IROptimizer {
 	public bool forArchive = false;
 	public IGuardVerification? guardVerification = null;
 	public IArcEscapeAnalysis? escapeAnalysis = null;
+	public IFunctionUseAnalysis? functionUseAnalysis = null;
+	private Vector<string> adapterFamilies = ["__btrc_arc_slot_access_", "__btrc_mutex_value_access_", "__btrc_store_"];
 
 	/* Solve error effects and remove the guards no error can reach. */
 	private void applyErrorEffects(IRModule module) {
@@ -274,9 +472,9 @@ class IROptimizer {
 			self.eliminateDeadDeclarations(module);
 		}
 		BtrccPhaseTimer.mark("o-dce");
-		self.normalizeUnusedParameters(module);
+		IRFunctionUsePlan adapters = self.normalizeUnusedParameters(module);
 		self.orderPrototypes(module);
-		self.renumberAdapters(module);
+		self.renumberAdapters(module, adapters);
 		self.renumberTemporaries(module);
 		self.hoistArcDescriptors(module);
 		BtrccPhaseTimer.mark("o-params");
@@ -341,9 +539,9 @@ class IROptimizer {
 		if (eliminateDeadCode) {
 			self.eliminateDeadDeclarations(module);
 		}
-		self.normalizeUnusedParameters(module);
+		IRFunctionUsePlan adapters = self.normalizeUnusedParameters(module);
 		self.orderPrototypes(module);
-		self.renumberAdapters(module);
+		self.renumberAdapters(module, adapters);
 		self.renumberTemporaries(module);
 		self.hoistArcDescriptors(module);
 		RuntimeReferenceCollector references = RuntimeReferenceCollector(self.runtimeHelpers);
@@ -790,7 +988,7 @@ class IROptimizer {
 		self.moduleUnit = moduleUnit;
 		self.eliminateUnreachable(module);
 		self.eliminateDeadDeclarations(module);
-		self.renumberAdapters(module);
+		self.renumberAdapters(module, self.functionUses(module, false));
 		self.moduleUnit = false;
 		RuntimeReferenceCollector references = RuntimeReferenceCollector(self.runtimeHelpers);
 		Map<string, bool> requiredHelpers = references.requiredBy(module);
@@ -1834,43 +2032,28 @@ class IROptimizer {
 	 * in surviving non-adapter function bodies. Ranking individual references
 	 * removes creation-order ties within one surviving function. Mirrors
 	 * IROptimizer._renumber_adapters in the Python owner. */
-	private void renumberAdapters(IRModule module) {
-		Vector<string> families = ["__btrc_arc_slot_access_", "__btrc_mutex_value_access_", "__btrc_store_"];
-		Map<string, bool> members = {};
-		for definition in module.functions {
-			for prefix in families {
-				if (self.adapterMember(definition.name, prefix)) { members.put(definition.name, true); }
-			}
-		}
-		if (members.length == 0) { return; }
-		Map<string, int> firstUse = {};
-		for definition in module.functions {
-			if (!members.has(definition.name)) { self.collectAdapterUses(definition.body, members, firstUse); }
-		}
-		int unused = module.functions.length;
+	private void renumberAdapters(IRModule module, IRFunctionUsePlan uses) {
+		if (uses.positions.length == 0) { return; }
 		Map<string, string> placeholders = {};
 		Map<string, string> finals = {};
 		bool changed = false;
-		Vector<int> positions = [];
+		Vector<int> positions = uses.positions;
 		Vector<int> ordered = [];
-		for prefix in families {
-			Vector<int> ranked = [];
-			int index = 0;
-			for definition in module.functions {
-				if (self.adapterMember(definition.name, prefix)) {
-					positions.push(index);
-					int rank = firstUse.has(definition.name) ? firstUse.get(definition.name) : unused;
-					int at = ranked.length;
-					while (at > 0) {
-						string previous = module.functions.get(ranked.get(at - 1)).name;
-						int previousRank = firstUse.has(previous) ? firstUse.get(previous) : unused;
-						if (previousRank <= rank) { break; }
-						at = at - 1;
-					}
-					ranked.insert(at, index);
-				}
-				index = index + 1;
+		/* First references have dense ranks. Emit those slots in order, then
+		 * append never-referenced members in their original definition order. */
+		for prefix in self.adapterFamilies {
+			Vector<int> slots = [];
+			for (int i = 0; i < uses.firstUse.length; i++) { slots.push(-1); }
+			Vector<int> unreferenced = [];
+			for index in positions {
+				string name = module.functions.get(index).name;
+				if (!name.startsWith(prefix)) { continue; }
+				if (uses.firstUse.has(name)) { slots.set(uses.firstUse.get(name), index); }
+				else { unreferenced.push(index); }
 			}
+			Vector<int> ranked = [];
+			for index in slots { if (index >= 0) { ranked.push(index); } }
+			for index in unreferenced { ranked.push(index); }
 			int number = 0;
 			for source in ranked {
 				number = number + 1;
@@ -1884,7 +2067,6 @@ class IROptimizer {
 			}
 		}
 		/* The adapters keep the positions they occupy, filled family by family. */
-		positions.sort();
 		Vector<IRFunction> reordered = [];
 		for definition in module.functions { reordered.push(definition); }
 		int slot = 0;
@@ -1897,114 +2079,6 @@ class IROptimizer {
 		if (!changed) { return; }
 		self.renameModuleSymbols(module, placeholders);
 		self.renameModuleSymbols(module, finals);
-	}
-
-	private void collectAdapterUses(IRNode? root, Map<string, bool> members, Map<string, int> firstUse) {
-		IRNode? node = root;
-		while (node != null) {
-			int domain = node.payloadDomain();
-			if (node.kind == IRK_FUNCTION_REF && members.has(node.name) && !firstUse.has(node.name)) { firstUse.put(node.name, firstUse.length); }
-			if (domain == IR_PAYLOAD_CALL) {
-				string callee = ((IRCallPayload)node.payload).callee;
-				if (!callee.isEmpty() && members.has(callee) && !firstUse.has(callee)) { firstUse.put(callee, firstUse.length); }
-			}
-			/* Iterate in the reference IR's field order for first-use numbering. */
-			if (node.kind == IRK_ASSIGN) {
-				var assignment = (IRValuePayload)node.payload;
-				if (assignment.target != null) { self.collectAdapterUses(assignment.target, members, firstUse); }
-				node = assignment.value;
-				continue;
-			}
-			if (node.kind == IRK_STMT_EXPR) {
-				var control = (IRControlPayload)node.payload;
-				Vector<IRNode>? stmts = control.stmtsStorage;
-				if (stmts != null) { for stmt in stmts { self.collectAdapterUses(stmt, members, firstUse); } }
-				node = control.result;
-				continue;
-			}
-			if (node.kind == IRK_DO_WHILE) {
-				var loop = (IRControlPayload)node.payload;
-				if (loop.body != null) { self.collectAdapterUses(loop.body, members, firstUse); }
-				node = loop.condition;
-				continue;
-			}
-			if (node.kind == IRK_FOR) {
-				var loop = (IRControlPayload)node.payload;
-				if (loop.init != null) { self.collectAdapterUses(loop.init, members, firstUse); }
-				if (loop.condition != null) { self.collectAdapterUses(loop.condition, members, firstUse); }
-				if (loop.update != null) { self.collectAdapterUses(loop.update, members, firstUse); }
-				node = loop.body;
-				continue;
-			}
-			if (node.kind == IRK_VAR_DECL) {
-				var decl = (IRDeclarationPayload)node.payload;
-				if (decl.init != null) { self.collectAdapterUses(decl.init, members, firstUse); }
-				node = decl.arraySize;
-				continue;
-			}
-			if (node.left != null) { self.collectAdapterUses(node.left, members, firstUse); }
-			if (node.right != null) { self.collectAdapterUses(node.right, members, firstUse); }
-			if (domain == IR_PAYLOAD_UNARY) {
-				IRNode? opnd = ((IRUnaryPayload)node.payload).operand;
-				if (opnd != null) { self.collectAdapterUses(opnd, members, firstUse); }
-			} else if (domain == IR_PAYLOAD_CONVERSION_AGGREGATE) {
-				IRNode? opnd = ((IRConversionPayload)node.payload).operand;
-				if (opnd != null) { self.collectAdapterUses(opnd, members, firstUse); }
-			}
-			if (node.expr != null) { self.collectAdapterUses(node.expr, members, firstUse); }
-			IRNode? tail = null;
-			switch (domain) {
-				case IR_PAYLOAD_PROJECTION_DESIGNATION: {
-					var proj = (IRProjectionPayload)node.payload;
-					if (proj.obj != null) { self.collectAdapterUses(proj.obj, members, firstUse); }
-					if (proj.index != null) { self.collectAdapterUses(proj.index, members, firstUse); }
-					if (proj.value != null) { self.collectAdapterUses(proj.value, members, firstUse); }
-					break;
-				}
-				case IR_PAYLOAD_VALUE_FLOW: {
-					var val = (IRValuePayload)node.payload;
-					if (val.value != null) { self.collectAdapterUses(val.value, members, firstUse); }
-					if (val.target != null) { self.collectAdapterUses(val.target, members, firstUse); }
-					break;
-				}
-				case IR_PAYLOAD_CONTROL_SEQUENCE: {
-					var ctrl = (IRControlPayload)node.payload;
-					if (ctrl.condition != null) { self.collectAdapterUses(ctrl.condition, members, firstUse); }
-					if (ctrl.trueExpr != null) { self.collectAdapterUses(ctrl.trueExpr, members, firstUse); }
-					if (ctrl.falseExpr != null) { self.collectAdapterUses(ctrl.falseExpr, members, firstUse); }
-					if (ctrl.init != null) { self.collectAdapterUses(ctrl.init, members, firstUse); }
-					if (ctrl.value != null) { self.collectAdapterUses(ctrl.value, members, firstUse); }
-					if (ctrl.target != null) { self.collectAdapterUses(ctrl.target, members, firstUse); }
-					if (ctrl.thenBlock != null) { self.collectAdapterUses(ctrl.thenBlock, members, firstUse); }
-					if (node.kind == IRK_IF && ctrl.elseBlock != null && node.argsStorage == null && ctrl.stmtsStorage == null) {
-						tail = ctrl.elseBlock;
-					} else if (ctrl.elseBlock != null) {
-						self.collectAdapterUses(ctrl.elseBlock, members, firstUse);
-					}
-					if (ctrl.body != null) { self.collectAdapterUses(ctrl.body, members, firstUse); }
-					if (ctrl.update != null) { self.collectAdapterUses(ctrl.update, members, firstUse); }
-					if (ctrl.result != null) { self.collectAdapterUses(ctrl.result, members, firstUse); }
-					break;
-				}
-				case IR_PAYLOAD_NATIVE: {
-					var nat = (IRNativePayload)node.payload;
-					if (nat.obj != null) { self.collectAdapterUses(nat.obj, members, firstUse); }
-					if (nat.value != null) { self.collectAdapterUses(nat.value, members, firstUse); }
-					if (nat.thenBlock != null) { self.collectAdapterUses(nat.thenBlock, members, firstUse); }
-					if (nat.elseBlock != null) { self.collectAdapterUses(nat.elseBlock, members, firstUse); }
-					if (nat.body != null) { self.collectAdapterUses(nat.body, members, firstUse); }
-					break;
-				}
-				default: break;
-			}
-			Vector<IRNode>? args = node.argsStorage;
-			if (args != null) { for arg in args { self.collectAdapterUses(arg, members, firstUse); } }
-			if (domain == IR_PAYLOAD_CONTROL_SEQUENCE) {
-				Vector<IRNode>? stmts = ((IRControlPayload)node.payload).stmtsStorage;
-				if (stmts != null) { for stmt in stmts { self.collectAdapterUses(stmt, members, firstUse); } }
-			}
-			node = tail;
-		}
 	}
 
 	/* Number each function's compiler temporaries and labels from 1, in
@@ -2329,125 +2403,59 @@ class IROptimizer {
 		}
 	}
 
-	/* Normalize unused C parameters into explicit structured discards.
-     * Mirrors IROptimizer._normalize_unused_parameters in the Python owner. */
-
-	private void collectParameterUses(IRNode? root, Map<string, bool> names, Map<string, bool> references, Map<string, bool> declarations) {
-		IRNode? cur = root;
-		while (cur != null) {
-			if (cur.kind == IRK_VAR && names.has(cur.name)) {
-				references.put(cur.name, true);
-			} else if (cur.kind == IRK_VAR_DECL && names.has(cur.name)) {
-				declarations.put(cur.name, true);
-			}
-			if (cur.left != null) { self.collectParameterUses(cur.left, names, references, declarations); }
-			if (cur.right != null) { self.collectParameterUses(cur.right, names, references, declarations); }
-			if (cur.expr != null) { self.collectParameterUses(cur.expr, names, references, declarations); }
-			Vector<IRNode>? args = cur.argsStorage;
-			if (args != null) {
-				for arg in args { self.collectParameterUses(arg, names, references, declarations); }
-			}
-			int domain = cur.payloadDomain();
-			IRNode? tail = null;
-			if (domain == IR_PAYLOAD_UNARY) { tail = ((IRUnaryPayload)cur.payload).operand; }
-			else if (domain == IR_PAYLOAD_CONVERSION_AGGREGATE) { tail = ((IRConversionPayload)cur.payload).operand; }
-			else if (domain == IR_PAYLOAD_PROJECTION_DESIGNATION) {
-				var proj = (IRProjectionPayload)cur.payload;
-				if (proj.obj != null) { self.collectParameterUses(proj.obj, names, references, declarations); }
-				if (proj.index != null) { self.collectParameterUses(proj.index, names, references, declarations); }
-				tail = proj.value;
-			} else if (domain == IR_PAYLOAD_DECLARATION) {
-				var decl = (IRDeclarationPayload)cur.payload;
-				if (decl.init != null) { self.collectParameterUses(decl.init, names, references, declarations); }
-				tail = decl.arraySize;
-			} else if (domain == IR_PAYLOAD_VALUE_FLOW) {
-				var val = (IRValuePayload)cur.payload;
-				if (val.value != null) { self.collectParameterUses(val.value, names, references, declarations); }
-				tail = val.target;
-			} else if (domain == IR_PAYLOAD_CONTROL_SEQUENCE) {
-				var ctrl = (IRControlPayload)cur.payload;
-				if (ctrl.condition != null) { self.collectParameterUses(ctrl.condition, names, references, declarations); }
-				if (ctrl.trueExpr != null) { self.collectParameterUses(ctrl.trueExpr, names, references, declarations); }
-				if (ctrl.falseExpr != null) { self.collectParameterUses(ctrl.falseExpr, names, references, declarations); }
-				if (ctrl.init != null) { self.collectParameterUses(ctrl.init, names, references, declarations); }
-				if (ctrl.value != null) { self.collectParameterUses(ctrl.value, names, references, declarations); }
-				if (ctrl.target != null) { self.collectParameterUses(ctrl.target, names, references, declarations); }
-				if (ctrl.thenBlock != null) { self.collectParameterUses(ctrl.thenBlock, names, references, declarations); }
-				if (ctrl.body != null) { self.collectParameterUses(ctrl.body, names, references, declarations); }
-				if (ctrl.update != null) { self.collectParameterUses(ctrl.update, names, references, declarations); }
-				if (ctrl.result != null) { self.collectParameterUses(ctrl.result, names, references, declarations); }
-				Vector<IRNode>? stmts = ctrl.stmtsStorage;
-				if (stmts != null) {
-					int n = stmts.length;
-					for (int i = 0; i < n; i++) {
-						IRNode s = stmts.get(i);
-						if (i + 1 == n && ctrl.elseBlock == null && s.kind == IRK_IF) { tail = s; }
-						else { self.collectParameterUses(s, names, references, declarations); }
-					}
-				}
-				if (ctrl.elseBlock != null) { tail = ctrl.elseBlock; }
-			} else if (domain == IR_PAYLOAD_NATIVE) {
-				var nat = (IRNativePayload)cur.payload;
-				if (nat.obj != null) { self.collectParameterUses(nat.obj, names, references, declarations); }
-				if (nat.value != null) { self.collectParameterUses(nat.value, names, references, declarations); }
-				if (nat.thenBlock != null) { self.collectParameterUses(nat.thenBlock, names, references, declarations); }
-				if (nat.elseBlock != null) { self.collectParameterUses(nat.elseBlock, names, references, declarations); }
-				tail = nat.body;
-			}
-			cur = tail;
-		}
+	/* Both facts use the same surviving definitions. Discards cannot name
+	 * adapters and prototype ordering never changes the definition order. */
+	private IRFunctionUsePlan normalizeUnusedParameters(IRModule module) {
+		return self.functionUses(module, true);
 	}
 
-	private void normalizeUnusedParameters(IRModule module) {
-		int f = 0;
-		while (f < module.functions.length) {
-			IRFunction fn = module.functions.get(f);
-			if (fn.body != null && fn.params.length > 0) {
-				Map<string, bool> names = {};
-				int p = 0;
-				while (p < fn.params.length) {
-					names.put(fn.params.get(p).name, true);
-					p = p + 1;
+	private IRFunctionUsePlan functionUses(IRModule module, bool normalize) {
+		Map<string, bool> members = {};
+		Vector<int> positions = [];
+		for (int i = 0; i < module.functions.length; i++) {
+			string name = module.functions.get(i).name;
+			for prefix in self.adapterFamilies {
+				if (self.adapterMember(name, prefix)) {
+					members.put(name, true);
+					positions.push(i);
+					break;
 				}
-
-				Map<string, bool> references = {};
-				Map<string, bool> declarations = {};
-				self.collectParameterUses(fn.body, names, references, declarations);
-
-				Map<string, bool> existingDiscards = {};
-				int s = 0;
-				while (s < fn.body.stmts().length) {
-					IRNode statement = fn.body.stmts().get(s);
-					if (statement.kind == IRK_EXPR_STMT && statement.expr != null && statement.expr.kind == IRK_VAR) {
-						existingDiscards.put(statement.expr.name, true);
-					}
-					s = s + 1;
-				}
-
-				Vector<IRNode> prefix = [];
-				p = 0;
-				while (p < fn.params.length) {
-					string name = fn.params.get(p).name;
-					bool unused = !references.has(name) || declarations.has(name);
-					if (unused && !existingDiscards.has(name)) {
-						prefix.push(IRNode.expressionStatement(IRNode.variable(name)));
-					}
-					p = p + 1;
-				}
-				if (prefix.length == 0) {
-					f = f + 1;
-					continue;
-				}
-				s = 0;
-				while (s < fn.body.stmts().length) {
-					prefix.push(fn.body.stmts().get(s));
-					s = s + 1;
-				}
-				fn.body.requirePayload(IR_PAYLOAD_CONTROL_SEQUENCE);
-				((IRControlPayload)fn.body.payload).stmtsStorage = prefix;
 			}
-			f = f + 1;
 		}
+		if (!normalize && members.length == 0) { return IRFunctionUsePlan(); }
+		IFunctionUseAnalysis? runner = self.functionUseAnalysis;
+		if (runner != null) {
+			IRFunctionUsePlan? plan = runner.functionUses(module.functions, members, normalize);
+			if (plan != null) {
+				plan.positions = positions;
+				for (int i = 0; i < plan.discardFunctions.length; i++) {
+					self.prependDiscards(module.functions.get(plan.discardFunctions.get(i)), plan.discards.get(i));
+				}
+				plan.discardFunctions.clear();
+				plan.discards.clear();
+				return plan;
+			}
+		}
+		IRFunctionUsePlan result = IRFunctionUsePlan();
+		result.positions = positions;
+		IRFunctionUseScan scan = IRFunctionUseScan(members);
+		for fn in module.functions {
+			scan.inspect(fn, normalize);
+			result.recordAdapters(scan.adapters);
+			if (scan.unused.length > 0) { self.prependDiscards(fn, scan.unused); }
+		}
+		return result;
+	}
+
+	private void prependDiscards(IRFunction fn, Vector<int> unused) {
+		if (fn.body == null) { return; }
+		Vector<IRNode> prefix = [];
+		for index in unused {
+			prefix.push(IRNode.expressionStatement(IRNode.variable(fn.params.get(index).name)));
+		}
+		for statement in fn.body.stmts() { prefix.push(statement); }
+		fn.body.requirePayload(IR_PAYLOAD_CONTROL_SEQUENCE);
+		((IRControlPayload)fn.body.payload).stmtsStorage = prefix;
 	}
 
 	/* Hoist repeated inline fallback ARC descriptor compound literals

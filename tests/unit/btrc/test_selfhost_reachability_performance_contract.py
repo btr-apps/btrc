@@ -20,11 +20,8 @@ def test_structured_reachability_uses_exact_map_membership() -> None:
         global_start,
     )
     global_collector = optimizer[global_start:global_end]
-    parameter_start = optimizer.index("private void collectParameterUses(")
-    parameter_end = optimizer.index(
-        "\n    }\n\n    private void normalizeUnusedParameters",
-        parameter_start,
-    )
+    parameter_start = optimizer.index("class IRFunctionUseScan {")
+    parameter_end = optimizer.index("class IRFunctionUsePlan {", parameter_start)
     parameter_collector = optimizer[parameter_start:parameter_end]
 
     callee = "((IRCallPayload)cur.payload).callee"
@@ -38,7 +35,9 @@ def test_structured_reachability_uses_exact_map_membership() -> None:
     assert "funcNames.has(cur.name)" in global_collector
     assert "globalNames.has(cur.name)" in global_collector
     assert "scanText" not in global_collector
-    assert "names.has(cur.name)" in parameter_collector
+    assert "self.names.has(node.name)" in parameter_collector
+    assert "self.members.has(name)" in parameter_collector
+    assert "self.visit(fn.body)" in parameter_collector
     assert "scanText" not in parameter_collector
 
 

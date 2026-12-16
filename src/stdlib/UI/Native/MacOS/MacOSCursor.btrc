@@ -59,13 +59,18 @@ class MacOSCursor implements ICallbackRegistration {
 		if (kind == VIEW_CURSOR_OPEN_HAND || kind == VIEW_CURSOR_MOVE) { return NSCursor.openHandCursor(); }
 		if (kind == VIEW_CURSOR_CLOSED_HAND) { return NSCursor.closedHandCursor(); }
 		if (kind == VIEW_CURSOR_RESIZE_NWSE || kind == VIEW_CURSOR_RESIZE_NESW) {
-			return NSCursor.btrcDiagonalResizeFromLeft(kind == VIEW_CURSOR_RESIZE_NWSE);
+			var cursor = NSCursor.btrcDiagonalResizeFromLeft(kind == VIEW_CURSOR_RESIZE_NWSE);
+			if (cursor != null) { return cursor; }
+			return NSCursor.crosshairCursor();
 		}
 		if (kind == VIEW_CURSOR_COPY) { return NSCursor.dragCopyCursor(); }
 		if (kind == VIEW_CURSOR_NOT_ALLOWED) { return NSCursor.operationNotAllowedCursor(); }
 		if (kind == VIEW_CURSOR_NONE) {
-			if (self._hidden == null) { self._hidden = MacOSCursor.custom(Image(16, 16), 0, 0, 1.0); }
-			return self._hidden;
+			var hidden = self._hidden;
+			if (hidden != null) { return hidden; }
+			var transparent = MacOSCursor.custom(Image(16, 16), 0, 0, 1.0);
+			self._hidden = transparent;
+			return transparent;
 		}
 		return NSCursor.arrowCursor();
 	}

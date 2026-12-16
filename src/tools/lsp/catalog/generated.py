@@ -2008,9 +2008,9 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
     )),
     ("LinearResample", (
         BuiltinMemberSpec("decodeSRGB", "double", "method", (("double", "c"),), "decodeSRGB"),
-        BuiltinMemberSpec("prepare", "bool", "method", (("double*", "m"), ("double*", "lr"), ("double*", "lg"), ("double*", "lb"), ("double*", "limits"), ("Array<float>?", "red"), ("Array<float>?", "green"), ("Array<float>?", "blue"), ("Array<float>?", "matrix"), ("ILinearRGBTransform?", "transform"),), "prepare"),
-        BuiltinMemberSpec("contribute", "void", "method", (("struct LinearCoverage*", "sum"), ("unsigned char*", "row"), ("int", "x"), ("int", "sw"), ("int", "dw"), ("long long", "wy"), ("double*", "lr"), ("double*", "lg"), ("double*", "lb"), ("int", "start"), ("int", "step"), ("ILinearRGBTransform?", "transform"),), "contribute"),
-        BuiltinMemberSpec("finishPixel", "void", "method", (("struct LinearCoverage*", "sum"), ("unsigned char*", "dst"), ("double*", "limits"), ("double*", "m"), ("long long", "area"),), "finishPixel"),
+        BuiltinMemberSpec("prepare", "bool", "method", (("Span<double>", "m"), ("Span<double>", "lr"), ("Span<double>", "lg"), ("Span<double>", "lb"), ("Span<double>", "limits"), ("Array<float>?", "red"), ("Array<float>?", "green"), ("Array<float>?", "blue"), ("Array<float>?", "matrix"), ("ILinearRGBTransform?", "transform"),), "prepare"),
+        BuiltinMemberSpec("contribute", "void", "method", (("struct LinearCoverage*", "sum"), ("unsigned char*", "row"), ("int", "x"), ("int", "sw"), ("int", "dw"), ("long long", "wy"), ("Span<double>", "lr"), ("Span<double>", "lg"), ("Span<double>", "lb"), ("int", "start"), ("int", "step"), ("ILinearRGBTransform?", "transform"),), "contribute"),
+        BuiltinMemberSpec("finishPixel", "void", "method", (("struct LinearCoverage*", "sum"), ("unsigned char*", "dst"), ("Span<double>", "limits"), ("Span<double>", "m"), ("long long", "area"),), "finishPixel"),
         BuiltinMemberSpec("apply", "bool", "method", (("unsigned char*", "src"), ("int", "sw"), ("int", "sh"), ("unsigned char*", "dst"), ("int", "dw"), ("int", "dh"), ("Array<float>?", "red"), ("Array<float>?", "green"), ("Array<float>?", "blue"), ("Array<float>?", "matrix"), ("ILinearRGBTransform?", "transform"), ("ICancellationToken?", "cancel"), ("Array<float>?", "linear"),), "apply"),
     )),
     ("PNG", (
