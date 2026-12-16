@@ -3,7 +3,7 @@ import ../../../../src/runtime/core/CycleGraph.btrc;
 // A self-cycle owns a resource through enough distinct slots to suspend
 // while walking a single adjacency chain. Only the root can be published.
 int walkGraph(bool initiallyOwned, bool finallyOwned, bool finallyBiased) {
-	struct BtrcCycleCursor cursor = {0};
+	struct BtrcCycleCursor cursor = {};
 	struct BtrcCycleVertex vertices[2] = {{null, 1, 0, 0, 0, 0}, {null, 0, -1, 0, 0, 0}};
 	struct BtrcCycleEdge edges[512];
 	int count = (int)(sizeof(edges) / sizeof(edges[0]));
@@ -47,7 +47,7 @@ int walkGraph(bool initiallyOwned, bool finallyOwned, bool finallyBiased) {
 // Objects 0 and 2 form the cycle. Each also owns a live target and a
 // shared sink. Only an abandoned constructor drops every slot on root 0.
 bool orderedHandoff(bool failed) {
-	struct BtrcCycleCursor cursor = {0};
+	struct BtrcCycleCursor cursor = {};
 	struct BtrcCycleVertex vertices[5] = {
 		{null, 1, 2, 0, 0, 0}, {null, 1, -1, 0, 0, 0}, {null, 1, 5, 0, 0, 0},
 		{null, 2, -1, 0, 0, 0}, {null, 1, -1, 0, 0, 0}
@@ -79,7 +79,7 @@ bool orderedHandoff(bool failed) {
 // Let earlier deadline polls continue. Expire after some recorded slots
 // have been linked, then move storage and optionally acquire a weak root.
 bool movedSlots(bool acquireRoot) {
-	struct BtrcCycleCursor cursor = {0};
+	struct BtrcCycleCursor cursor = {};
 	struct BtrcCycleEdge edges[512];
 	int count = (int)(sizeof(edges) / sizeof(edges[0]));
 	struct BtrcCycleVertex vertices[1] = {{null, 0, -1, 0, 0, 0}};
@@ -119,7 +119,7 @@ bool buildGraph() {
 	struct BtrcCycleEdge edges[4];
 	int queue[3];
 	int objects[3];
-	struct BtrcCycleGraph graph = {0};
+	struct BtrcCycleGraph graph = {};
 	graph.vertices = vertices;
 	graph.edges = edges;
 	graph.queue = queue;
@@ -166,7 +166,7 @@ int main() {
 
 	// An unpublished constructor root cannot peel, even after its last
 	// owned resource has moved to the destructor queue.
-	struct BtrcCycleCursor cursor = {0};
+	struct BtrcCycleCursor cursor = {};
 	struct BtrcCycleVertex vertices[2] = {{null, 0, 0, 0, 0, 1}, {null, 1, -1, 0, 0, 0}};
 	struct BtrcCycleEdge edges[1] = {{0, 1, -1}};
 	int queue[2];

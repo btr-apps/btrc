@@ -1,16 +1,16 @@
 // Compiled alongside the restricted provider and linked to the same
 // checked allocators and index helpers as the production collector.
 @noThrow
-int exercise_exited_owners();
+int exercise_cycle_storage(int overflow);
 
 @noThrow
 int exercise_failure_batch() {
 	if (cycle_next_capacity(0, "unused") != 256 || cycle_next_capacity(256, "unused") != 512
 			|| cycle_capacity_bytes(3, sizeof(int), "unused") != (size_t)3 * sizeof(int)) { return 10; }
-	if (cycle_reserve_capacity(0, 257, "unused") != 512
+	if (cycle_reserve_capacity(0, 0, 257, "unused") != 512
 			|| cycle_capacity_bytes(3, sizeof(void*), "unused") != (size_t)3 * sizeof(void*)) { return 11; }
-	if (cycle_reserve_capacity(256, 255, "unused") != 256) { return 12; }
-	struct BtrcCycleBatch batch = {0};
+	if (cycle_reserve_capacity(256, 255, 1, "unused") != 256) { return 12; }
+	struct BtrcCycleBatch batch = {};
 	int objects[300];
 	for (int i = 0; i < 300; i++) {
 		if (cycle_defer_root(&batch, &objects[i]) != (const char*)0) { return 22; }
@@ -32,8 +32,8 @@ int exercise_failure_batch() {
 	safe_realloc(second, (size_t)0);
 	batch.count = 1;
 	if (cycle_defer_root(&batch, &objects[0]) == (const char*)0) { return 30; }
-	struct BtrcCycleIndex visited = {0};
-	struct BtrcCyclePath path = {0};
+	struct BtrcCycleIndex visited = {};
+	struct BtrcCyclePath path = {};
 	for (int i = 0; i < 300; i++) {
 		if (cycle_reverse_add(&path, &visited, &objects[i], i - 1) == 0
 				|| cycle_reverse_add(&path, &visited, &objects[i], i - 1) != 0) { return 15; }
@@ -46,5 +46,5 @@ int exercise_failure_batch() {
 			|| cycle_reverse_add(&path, &visited, &objects[0], -1) == 0) { return 16; }
 	cycle_release_path(&path);
 	cycle_release_index(&visited);
-	return exercise_exited_owners();
+	return exercise_cycle_storage(0);
 }

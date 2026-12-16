@@ -30,6 +30,8 @@ RUNTIME = "\n\n".join(helper.c_source for helper in RUNTIME_CATALOG.definitions_
 FIXTURE = Path(__file__).with_name("fixtures") / "cycle_capacity_guards.c"
 MARKER = "/* BTRC_RUNTIME_HELPERS */"
 FAILURE_CASES = {
+    "cycle-append": "btrc: cycle vertex overflow\n",
+    "edge-batch": "btrc: cycle edge overflow\n",
     "cycle-capacity": "btrc: cycle capacity boundary\n",
     "cycle-bytes": "btrc: cycle byte boundary\n",
     "reverse-capacity": "btrc: reverse capacity boundary\n",
@@ -90,8 +92,8 @@ def _failure_batch_driver() -> str:
     helpers = tomllib.loads((runtime / "manifest.toml").read_text())["helpers"]
     sections = []
     for name, fixture, entry, extra in (
-        ("CycleGraph.btrc", "CycleExitedOwners.btrc", "exercise_exited_owners", ()),
-        ("CyclePolicy.btrc", "CycleFailureBatch.btrc", "exercise_failure_batch", ("exercise_exited_owners",)),
+        ("CycleGraph.btrc", "CycleExitedOwners.btrc", "exercise_cycle_storage", ()),
+        ("CyclePolicy.btrc", "CycleFailureBatch.btrc", "exercise_failure_batch", ("exercise_cycle_storage",)),
     ):
         driver = root / "tests/unit/btrc/fixtures" / fixture
         (section,) = _hosted_sections(

@@ -3092,7 +3092,7 @@ category = "cycles"
 asset = "CycleGraph.btrc"
 variant = "standard"
 dependencies = [
-  "__btrc_CycleGraph_types", "__btrc_runtime_fatal", "__btrc_cycle_reserve_capacity",
+  "__btrc_CycleGraph_types", "__btrc_cycle_reserve_capacity",
   "__btrc_cycle_capacity_bytes", "__btrc_safe_realloc",
 ]
 headers = ["stddef.h"]

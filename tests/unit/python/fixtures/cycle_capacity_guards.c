@@ -15,8 +15,6 @@ static int run_success_paths(void) {
     if (failures) return failures;
 
     __btrc_cycle_context context = {0};
-    __btrc_cycle_reserve_vertices(&context, 257);
-    __btrc_cycle_reserve_edges(&context, 257);
     __btrc_cycle_reset_context(&context);
     int ids[300];
     for (int i = 0; i < 300; i++) {
@@ -28,9 +26,7 @@ static int run_success_paths(void) {
         if (__btrc_cycle_insert(&context.objects, &ids[i], 0) != i
                 || __btrc_cycle_lookup(&context.locations, &ids[i]) != -1) return 18;
     }
-    if (context.vertex_cap != 512 || context.edge_cap != 512
-            || !context.graph.queue || context.objects.count != 300
-            || context.locations.count != 0) return 19;
+    if (context.objects.count != 300 || context.locations.count != 0) return 19;
 
     unsigned int marks[4] = {1, 2, 3, 4};
     unsigned int epoch = UINT_MAX;
@@ -38,11 +34,6 @@ static int run_success_paths(void) {
     if (epoch != 1 || marks[0] || marks[1] || marks[2] || marks[3])
         return 14;
 
-    free(context.graph.vertices);
-    free(context.graph.edges);
-    free(context.callbacks);
-    free(context.slots);
-    free(context.graph.queue);
     __btrc_cycle_release_index(&context.objects);
     __btrc_cycle_release_index(&context.locations);
 
@@ -68,6 +59,8 @@ int main(int argc, char** argv) {
     if (strcmp(argv[1], "cycle-capacity") == 0)
         (void)__btrc_cycle_next_capacity(
             INT_MAX, "btrc: cycle capacity boundary");
+    if (strcmp(argv[1], "cycle-append") == 0) return __btrc_exercise_cycle_storage(1);
+    if (strcmp(argv[1], "edge-batch") == 0) return __btrc_exercise_cycle_storage(2);
     if (strcmp(argv[1], "cycle-bytes") == 0)
         (void)__btrc_cycle_capacity_bytes(
             2, SIZE_MAX, "btrc: cycle byte boundary");
@@ -79,7 +72,7 @@ int main(int argc, char** argv) {
             -1, sizeof(int), "btrc: reverse byte boundary");
     if (strcmp(argv[1], "suspect-capacity") == 0)
         (void)__btrc_cycle_reserve_capacity(
-            0, INT_MAX, "btrc: suspect capacity boundary");
+            0, 0, INT_MAX, "btrc: suspect capacity boundary");
     if (strcmp(argv[1], "suspect-bytes") == 0)
         (void)__btrc_cycle_capacity_bytes(
             INT_MAX, SIZE_MAX / 2, "btrc: suspect byte boundary");

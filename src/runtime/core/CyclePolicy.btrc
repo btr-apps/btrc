@@ -122,8 +122,13 @@ int cycle_next_capacity(int capacity, const char* message) {
 }
 
 @noThrow
-int cycle_reserve_capacity(int capacity, int needed, const char* message) {
-	if (capacity < 0 || needed < 0) { runtime_fatal(message); return 0; }
+int cycle_reserve_capacity(int capacity, int used, int additional, const char* message) {
+	// Check the addition before forming a signed count, even for bulk reservations.
+	if (capacity < 0 || used < 0 || additional < 0 || used > (int)((~0U) >> 1) - additional) {
+		runtime_fatal(message);
+		return 0;
+	}
+	int needed = used + additional;
 	while (capacity < needed) { capacity = cycle_next_capacity(capacity, message); }
 	return capacity;
 }
@@ -480,7 +485,7 @@ int cycle_reverse_add(struct BtrcCyclePath* path, struct BtrcCycleIndex* visited
 	if (object == (void*)0 || cycle_insert(visited, object, -1) >= 0) { return 0; }
 	int count = visited->count;
 	if (count > path->capacity) {
-		int cap = cycle_reserve_capacity(path->capacity, count, "btrc: reverse ARC queue overflow");
+		int cap = cycle_reserve_capacity(path->capacity, count, 0, "btrc: reverse ARC queue overflow");
 		size_t queueBytes = cycle_capacity_bytes(cap, sizeof(void*), "btrc: reverse ARC queue size overflow");
 		size_t linkBytes = cycle_capacity_bytes(cap, sizeof(int), "btrc: reverse ARC link size overflow");
 		path->queue = (void**)safe_realloc(path->queue, queueBytes);

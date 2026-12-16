@@ -18,13 +18,15 @@ struct BtrcCycleEdge {
 	int next;
 };
 
-// A snapshot borrows equal-capacity vertex and queue storage. The host
-// grows these alongside its callback tables before appending a new row.
+// The graph grows the vertex and queue arrays together with the host
+// callback rows. Each edge has a corresponding host slot.
 // No pointer into the vertex array survives a call to an object visitor.
 struct BtrcCycleGraph {
 	struct BtrcCycleVertex* vertices;
 	struct BtrcCycleEdge* edges;
 	int* queue;
+	int vertex_cap;
+	int edge_cap;
 	int vertex_count;
 	int edge_count;
 	int queue_count;
@@ -36,7 +38,7 @@ struct BtrcCycleGraph {
 @noThrow
 void* safe_realloc(void* address, size_t bytes);
 @noThrow
-int cycle_reserve_capacity(int capacity, int needed, const char* message);
+int cycle_reserve_capacity(int capacity, int used, int additional, const char* message);
 @noThrow
 size_t cycle_capacity_bytes(int capacity, size_t width, const char* message);
 @noThrow
@@ -45,10 +47,10 @@ void runtime_fatal(const char* message);
 // Callback table and slot rows have target-specific alignment and width.
 // Keep the pointers to the tables opaque, never the function pointers.
 @noThrow
-void* cycle_grow_vertices(struct BtrcCycleGraph* graph, int* capacity, int needed,
+void* cycle_grow_vertices(struct BtrcCycleGraph* graph, int additional,
 		void* callbacks, size_t width) {
-	int cap = cycle_reserve_capacity(*capacity, needed, "btrc: cycle vertex overflow");
-	if (cap == *capacity) { return callbacks; }
+	int cap = cycle_reserve_capacity(graph->vertex_cap, graph->vertex_count, additional, "btrc: cycle vertex overflow");
+	if (cap == graph->vertex_cap) { return callbacks; }
 	size_t bytes = cycle_capacity_bytes(cap, sizeof(struct BtrcCycleVertex), "btrc: cycle vertex size overflow");
 	graph->vertices = (struct BtrcCycleVertex*)safe_realloc(graph->vertices, bytes);
 	bytes = cycle_capacity_bytes(cap, width, "btrc: cycle callbacks size overflow");
@@ -56,20 +58,20 @@ void* cycle_grow_vertices(struct BtrcCycleGraph* graph, int* capacity, int neede
 	// Discovery, marking and destruction share one queue entry per vertex.
 	bytes = cycle_capacity_bytes(cap, sizeof(int), "btrc: cycle queue size overflow");
 	graph->queue = (int*)safe_realloc(graph->queue, bytes);
-	*capacity = cap;
+	graph->vertex_cap = cap;
 	return callbacks;
 }
 
 @noThrow
-void* cycle_grow_edges(struct BtrcCycleGraph* graph, int* capacity, int needed,
+void* cycle_grow_edges(struct BtrcCycleGraph* graph, int additional,
 		void* slots, size_t width) {
-	int cap = cycle_reserve_capacity(*capacity, needed, "btrc: cycle edge overflow");
-	if (cap == *capacity) { return slots; }
+	int cap = cycle_reserve_capacity(graph->edge_cap, graph->edge_count, additional, "btrc: cycle edge overflow");
+	if (cap == graph->edge_cap) { return slots; }
 	size_t bytes = cycle_capacity_bytes(cap, sizeof(struct BtrcCycleEdge), "btrc: cycle edge size overflow");
 	graph->edges = (struct BtrcCycleEdge*)safe_realloc(graph->edges, bytes);
 	bytes = cycle_capacity_bytes(cap, width, "btrc: cycle slots size overflow");
 	slots = safe_realloc(slots, bytes);
-	*capacity = cap;
+	graph->edge_cap = cap;
 	return slots;
 }
 
@@ -584,8 +586,7 @@ void cycle_defer_exit(struct BtrcCycleExits* exits, void* owner) {
 	// A single drain of the same owner's queue covers adjacent drops.
 	if (exits->count > 0 && exits->contexts[exits->count - 1] == owner) { return; }
 	if (exits->count == exits->capacity) {
-		if (exits->count == (int)((~0U) >> 1)) { runtime_fatal("btrc: exited owner overflow"); return; }
-		int cap = cycle_reserve_capacity(exits->capacity, exits->count + 1, "btrc: exited owner overflow");
+		int cap = cycle_reserve_capacity(exits->capacity, exits->count, 1, "btrc: exited owner overflow");
 		size_t bytes = cycle_capacity_bytes(cap, sizeof(void*), "btrc: exited owner size overflow");
 		exits->contexts = (void**)safe_realloc(exits->contexts, bytes);
 		exits->capacity = cap;

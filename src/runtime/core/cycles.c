@@ -3674,8 +3674,6 @@ typedef struct {
     __btrc_cycle_callbacks* callbacks;
     __btrc_cycle_slot* slots;
     __btrc_field_visit_fn visitor;
-    int vertex_cap;
-    int edge_cap;
     BtrcCycleIndex objects;
     BtrcCycleIndex locations;
 #ifndef BTRC_SINGLE_THREADED
@@ -3693,16 +3691,6 @@ static __BTRC_ARC_BIAS_UNUSED __BTRC_ARC_AT(int) __btrc_arc_frame_collect_due = 
 /* btrc-runtime-helper:begin __btrc_arc_graph_primitives */
 
 #if !defined(BTRC_SINGLE_THREADED) || !defined(BTRC_BATCH_FAST_RUNTIME)
-static __BTRC_ARC_BIAS_COLD void __btrc_cycle_reserve_vertices(
-        __btrc_cycle_context* context, int needed) {
-    context->callbacks = (__btrc_cycle_callbacks*)__btrc_cycle_grow_vertices(
-        &context->graph, &context->vertex_cap, needed, context->callbacks, sizeof(*context->callbacks));
-}
-static __BTRC_ARC_BIAS_COLD void __btrc_cycle_reserve_edges(
-        __btrc_cycle_context* context, int needed) {
-    context->slots = (__btrc_cycle_slot*)__btrc_cycle_grow_edges(
-        &context->graph, &context->edge_cap, needed, context->slots, sizeof(*context->slots));
-}
 static __BTRC_ARC_BIAS_UNUSED int __btrc_cycle_add_object(__btrc_cycle_context* context,
         void* object, const __btrc_arc_type* fallback) {
     if (!object) __btrc_runtime_fatal("btrc: null managed cycle edge");
@@ -3717,9 +3705,8 @@ static __BTRC_ARC_BIAS_UNUSED int __btrc_cycle_add_object(__btrc_cycle_context* 
             __btrc_runtime_fatal("btrc: conflicting runtime types for cycle object");
         return found;
     }
-    if (context->graph.vertex_count < 0 || context->graph.vertex_count == INT_MAX)
-        __btrc_runtime_fatal("btrc: cycle vertex overflow");
-    __btrc_cycle_reserve_vertices(context, context->graph.vertex_count + 1);
+    context->callbacks = (__btrc_cycle_callbacks*)__btrc_cycle_grow_vertices(
+        &context->graph, 1, context->callbacks, sizeof(*context->callbacks));
     int index = __btrc_cycle_vertex(&context->graph, object);
     context->callbacks[index] = (__btrc_cycle_callbacks){type->visit, type->destroy};
     return index;
@@ -3727,9 +3714,8 @@ static __BTRC_ARC_BIAS_UNUSED int __btrc_cycle_add_object(__btrc_cycle_context* 
 static __BTRC_ARC_BIAS_UNUSED int __btrc_cycle_record_edge(
         __btrc_cycle_context* context, int target, volatile void* slot_storage,
         __btrc_arc_slot_access_fn access, int live) {
-    if (context->graph.edge_count < 0 || context->graph.edge_count == INT_MAX)
-        __btrc_runtime_fatal("btrc: cycle edge overflow");
-    __btrc_cycle_reserve_edges(context, context->graph.edge_count + 1);
+    context->slots = (__btrc_cycle_slot*)__btrc_cycle_grow_edges(
+        &context->graph, 1, context->slots, sizeof(*context->slots));
     int edge = __btrc_cycle_connect(&context->graph, target, live != 0);
     if (edge < 0) return 0;
     context->slots[edge] = (__btrc_cycle_slot){slot_storage, access};
@@ -3950,7 +3936,8 @@ static __BTRC_ARC_BIAS_UNUSED void __btrc_arc_abandon_many(
     __btrc_arc_shared.candidate_changed = NULL;
     __btrc_cycle_context* context = &__btrc_cycle_scratch;
     __btrc_cycle_reset_context(context);
-    __btrc_cycle_reserve_vertices(context, root_count);
+    context->callbacks = (__btrc_cycle_callbacks*)__btrc_cycle_grow_vertices(
+        &context->graph, root_count, context->callbacks, sizeof(*context->callbacks));
     context->visitor = __btrc_abandon_snapshot_edge;
     __btrc_cycle_construction_plan(&context->graph, &context->cursor, context, roots, root_count);
     __btrc_arc_lock_raw();
