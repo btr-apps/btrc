@@ -2265,6 +2265,11 @@ class NullableFlow {
 	public bool storesNonnull(Node? expression, Map<string, Node> vars) { return self.storesNonnullWith(expression, self.facts, vars); }
 
 	private bool storesNonnullWith(Node? expression, Map<string, bool> facts, Map<string, Node> vars) {
+		/* Coalescing can only produce null from its last fallback. Use its
+		 * flow facts, even when the inferred binding is still nullable. */
+		while (expression != null && expression.kind == NK_BINARY_EXPR && expression.op == "??") {
+			expression = expression.right;
+		}
 		if (expression == null || NullableFlow.nullLiteral(expression)) { return false; }
 		string known = self.path(expression);
 		if (!known.isEmpty() && facts.has(known)) { return true; }

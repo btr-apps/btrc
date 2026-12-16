@@ -1194,6 +1194,9 @@ class StatementAnalyzer:
 
     def _stores_nonnull(self, expression, facts=None) -> bool:
         """Whether a stored value cannot be null: a path the flow proved, or a non-nullable reference."""
+        # Only the final fallback can produce null, even for a nullable binding.
+        while isinstance(expression, BinaryExpr) and expression.op == "??":
+            expression = expression.right
         if expression is None or self.flow.is_null_literal(expression):
             return False
         active = self.session.nonnull_paths if facts is None else facts

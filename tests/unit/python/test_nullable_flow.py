@@ -680,6 +680,21 @@ def test_a_store_the_flow_proves_or_that_targets_a_nullable_reference_is_silent(
     assert warnings == []
 
 
+def test_coalesced_local_keeps_the_guarded_fallback_fact_until_reassigned():
+    warnings = _store_warnings("""
+        void take(Box box) {}
+        void choose(Box? first, Box? second, Box? raster) {
+            if (raster == null) { return; }
+            var display = first ?? second ?? raster;
+            take(display);
+            display = first ?? second;
+            take(display);
+        }
+    """)
+
+    assert warnings == [_store("argument 1 of 'take'", "Box", 14, 18)]
+
+
 def test_static_field_paths_carry_facts_until_a_call():
     warnings = _store_warnings("""
         class Shared {
