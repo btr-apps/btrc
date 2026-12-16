@@ -36,6 +36,27 @@ def test_valid_atomic_and_span_surface_is_accepted() -> None:
     assert errors == []
 
 
+def test_class_span_projects_only_an_external_record_buffer() -> None:
+    template = """
+        struct Samples { FIELD size_t count; };
+        class Views {
+            class Span<float> borrow(struct Samples plane) {
+                BODY
+            }
+        }
+        int main() { return 0; }
+    """
+    body = "return Span(plane.values, plane.count);"
+    pointer = template.replace("FIELD", "float* values;")
+    assert _errors(pointer.replace("BODY", body)) == []
+    for invalid in (
+        template.replace("FIELD", "float values[4];").replace("BODY", body),
+        pointer.replace("BODY", "float local[4]; return Span(local, 4);"),
+        pointer.replace("BODY", "float local[4]; plane.values = local; " + body),
+    ):
+        assert any("cannot be nonescaping Span" in error for error in _errors(invalid))
+
+
 def test_cfunction_may_borrow_span_parameters_without_storing_them() -> None:
     errors = _errors(
         """

@@ -504,7 +504,7 @@ class PcmRegions {
 		if (!stereo.isValid()) { return; }
 		for (size_t i = (size_t)0; i < stereo.length; i++) { stereo.trySet(i, 0.0f); }
 		if (!PcmRegions.has(view, lane) || (stereo.length & (size_t)1) != (size_t)0) { return; }
-		size_t frames = stereo.length >> 1;
+		size_t frames = stereo.length >> (size_t)1;
 		if (frames == (size_t)0 || frames > (size_t)view.blockFrames) { return; }
 		long long end = PcmRegions.relative(songFrame, -(long long)frames);
 		struct PcmRegionLane* track = &view.lanes[lane];

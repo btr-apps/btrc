@@ -129,7 +129,8 @@ class RealtimeControls {
 /// Borrowed sample storage for a graph. Keep the owner alive until every
 /// reader has left the graph. An empty plane is safe to read or write.
 struct SamplePlane {
-	struct OwnedBufferStorage _storage;
+	float* _values;
+	size_t _count;
 };
 
 /// Bounded access to a call's interleaved samples or a persistent plane.
@@ -142,14 +143,25 @@ class RealtimeSamples {
 	}
 
 	@realtime
-	class int frames(struct SamplePlane plane) { return (int)plane._storage.count; }
+	class int frames(struct SamplePlane plane) { return (int)plane._count; }
 
 	/// Borrow once per block while the render graph pins the voice. The
 	/// span aliases exactly this plane and is empty for an absent plane.
 	@realtime
 	class Span<float> span(struct SamplePlane plane) {
-		float* values = (float*)OwnedBuffers.borrow(&plane._storage, sizeof(float));
-		return Span(values, values == null ? (size_t)0 : plane._storage.count);
+		return Span(plane._values, plane._values == null ? (size_t)0 : plane._count);
+	}
+
+	/// Keep a checked subrange of an already pinned plane. An invalid
+	/// request returns an empty view without computing an invalid address.
+	@realtime
+	class struct SamplePlane slice(struct SamplePlane plane, int start, int length) {
+		struct SamplePlane part = {};
+		if (plane._values == null || start < 0 || length <= 0 || (size_t)start > plane._count ||
+				(size_t)length > plane._count - (size_t)start) { return part; }
+		part._values = plane._values + start;
+		part._count = (size_t)length;
+		return part;
 	}
 
 	@realtime
@@ -238,9 +250,8 @@ class RealtimeVoice<T> {
 		struct SamplePlane view = {};
 		float* values = self.plane(index);
 		if (values != null) {
-			view._storage.values = (unsigned char*)values;
-			view._storage.count = (size_t)self._frames;
-			view._storage.valueSize = sizeof(float);
+			view._values = values;
+			view._count = (size_t)self._frames;
 		}
 		return view;
 	}

@@ -5,10 +5,11 @@ import Library.Media.DSP.DspKernelMath;
 
 class RealtimeEffectMath {
 	/// Validate the entire interleaved block before advancing any history.
-	/// Division keeps the capacity check safe on 32-bit targets.
+	/// Widen both dimensions before multiplying, even on 32-bit hosts.
 	@realtime
 	class bool fitsBlock(Span<float> samples, int channels, int frames) {
-		return samples.isValid() && channels > 0 && frames >= 0 && (size_t)frames <= samples.length() / (size_t)channels;
+		return samples.isValid() && channels > 0 && frames >= 0 &&
+			(unsigned long long)frames * (unsigned long long)channels <= (unsigned long long)samples.length();
 	}
 
 	@realtime

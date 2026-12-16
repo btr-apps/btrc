@@ -1989,7 +1989,9 @@ class StatementAnalyzer:
                             f"Return type of method '{declaration.name}.{member.name}'",
                             member.line,
                             member.col,
-                            role="method_return" if member.access != "class" else "return",
+                            role="method_return"
+                            if member.access != "class" or self._projects_span(member, declared_return_type)
+                            else "return",
                             active_type_params=active,
                         )
                         for parameter in member.params:
@@ -2006,6 +2008,33 @@ class StatementAnalyzer:
                         )
                         self._validate_parameter_bounds(member.params, f"{declaration.name}.{member.name}")
                         self.declarations.validate_class_shape(declaration, member)
+
+    def _projects_span(self, member: MethodDecl, result: TypeExpr) -> bool:
+        """A pointer field borrows the caller's buffer, never the record copy."""
+        if result.base != "Span" or member.body is None or len(member.body.statements) != 1:
+            return False
+        statement = member.body.statements[0]
+        call = statement.value if isinstance(statement, ReturnStmt) else None
+        if not (isinstance(call, CallExpr) and isinstance(call.callee, Identifier)
+                and call.callee.name == "Span" and len(call.args) == 2):
+            return False
+        source = call.args[0]
+        if not isinstance(source, FieldAccessExpr) or source.arrow or not isinstance(source.obj, Identifier):
+            return False
+        for param in member.params:
+            if param.name != source.obj.name:
+                continue
+            record = self.types.canonical_type(param.type)
+            if record is None or record.pointer_depth or not self.types.is_realtime_pod(record):
+                return False
+            declaration = self.index.struct_table.get(self.types.record_tag_name(record.base))
+            if declaration is None or declaration.is_union:
+                return False
+            for field in self.types.record_fields(declaration):
+                if field.name == source.field:
+                    backing = self.types.canonical_type(field.type)
+                    return backing is not None and backing.pointer_depth == 1 and not backing.is_array
+        return False
 
     @staticmethod
     def _declared_callable_return_type(declaration: ClassDecl, member: MethodDecl) -> TypeExpr:

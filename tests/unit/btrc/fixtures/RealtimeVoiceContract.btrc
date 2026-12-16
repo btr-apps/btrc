@@ -148,6 +148,9 @@ int controlBlock(struct RealtimeControlsView cells, struct SamplePlane a, struct
 	if (samples.length != (size_t)8 || RealtimeSamples.at(samples, 0) != 2.0f) { return 141; }
 	if (!samples.trySet((size_t)7, 0.5f) || samples.trySet((size_t)8, 1.0f)) { return 142; }
 	if (RealtimeSamples.atPlane(a, 7) != 0.5f || RealtimeSamples.atPlane(b, 0) != -1.0f) { return 143; }
+	var tail = RealtimeSamples.slice(a, 6, 2);
+	if (RealtimeSamples.frames(tail) != 2 || RealtimeSamples.atPlane(tail, 1) != 0.5f) { return 145; }
+	if (RealtimeSamples.frames(RealtimeSamples.slice(a, 7, 2)) != 0 || RealtimeSamples.frames(RealtimeSamples.slice(a, -1, 1)) != 0) { return 146; }
 	struct SamplePlane absent = {};
 	Span<float> empty = RealtimeSamples.span(absent);
 	if (empty.length != (size_t)0 || empty.trySet((size_t)0, 1.0f) || RealtimeSamples.at(empty, 0) != 0.0f) { return 144; }

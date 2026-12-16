@@ -66,7 +66,7 @@ class InstrumentTuners {
 	@realtime
 	class float processBlock(struct InstrumentTunerView view, int sampleRate, Span<float> stereo, int frames) {
 		var state = view._state;
-		if (state == null || sampleRate <= 0 || !stereo.isValid() || frames <= 0 || frames > 1073741823 || (size_t)frames > (stereo.length >> 1)) { return -1.0f; }
+		if (state == null || sampleRate <= 0 || frames <= 0 || frames > 1073741823 || !RealtimeEffectMath.fitsBlock(stereo, 2, frames)) { return -1.0f; }
 		int write = state->write;
 		for (int i = 0; i < frames; i++) {
 			float left = RealtimeSamples.at(stereo, i * 2);

@@ -105,6 +105,21 @@ def test_multi_update_c_for_must_step_only_its_induction(loop: str) -> None:
     assert "forbidden blocking operation 'unproven C-style loop' via audio" in errors[0]
 
 
+def test_cursor_starts_use_the_full_source_range() -> None:
+    _, result = analyze_realtime("""
+        struct Window { int first; };
+        @realtime void audio(struct Window* window, int from, int end) {
+            for (int i = window->first; i < end; i++) {}
+            for (int i = from; i > end; i--) {}
+        }
+    """)
+    assert result.errors == []
+    assert len(result.realtime_bounded_loop_ids) == 2
+    for header in ("signed char i = from; i < 7; i++", "int i = from; i > 0u; i--", "int i = from; i <= end; i++"):
+        errors = realtime_errors(f"@realtime void audio(int from, int end) {{ for ({header}) {{}} }}")
+        assert any("unproven C-style loop" in error for error in errors)
+
+
 def test_immutable_integral_bounds_use_the_visible_declaration() -> None:
     _, result = analyze_realtime(
         """

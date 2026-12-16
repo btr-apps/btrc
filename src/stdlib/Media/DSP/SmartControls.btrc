@@ -80,7 +80,7 @@ class SmartControls {
 
 	@realtime
 	private class bool fits(Span<float> stereo, int frames) {
-		return frames > 0 && frames <= 1073741823 && stereo.isValid() && (size_t)frames <= (stereo.length >> 1);
+		return frames > 0 && frames <= 1073741823 && RealtimeEffectMath.fitsBlock(stereo, 2, frames);
 	}
 
 	/// Shape an interleaved stereo prefix in place. Drive is a linear

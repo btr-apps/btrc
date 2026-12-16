@@ -1485,6 +1485,11 @@ class RealtimeAnalyzer implements ICallableEffectScan {
 		Node? initExpr = declaration.initializer;
 		if (initExpr == null) { return proof; }
 		RealtimeIntegralRange start = RealtimeIntegralRange.forLiteral(initExpr.kind == NK_CAST_EXPR ? initExpr.expr : initExpr, self.analyzed.longBits);
+		// A cursor read once is bounded by the full range of its source.
+		if (!start.valid && (initExpr.kind == NK_IDENTIFIER || initExpr.kind == NK_FIELD_ACCESS_EXPR)) {
+			if (initExpr.kind == NK_IDENTIFIER && initExpr.name == declaration.name) { return proof; }
+			start = self.integralRange(self.expressionTypes.infer(initExpr, callable.variables), {});
+		}
 		if (initExpr.kind == NK_CAST_EXPR && !self.integralRange(initExpr.targetType, {}).contains(start)) {
 			return proof;
 		}

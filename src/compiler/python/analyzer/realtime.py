@@ -1041,19 +1041,29 @@ class RealtimeAnalyzer:
     ) -> tuple[frozenset[str], ast.VarDeclStmt, object] | None:
         init_expr = declaration.initializer
         start = self._loop_literal(init_expr.expr if isinstance(init_expr, ast.CastExpr) else init_expr)
+        # A cursor loaded once from a parameter or record need not be
+        # constant. Prove the step for every representable starting value.
         if start is None:
-            return None
-        start_val = start[0]
-        if isinstance(init_expr, ast.CastExpr):
-            cast_range = self._integral_range(init_expr.target_type)
-            if cast_range is None or not cast_range[0] <= start_val <= cast_range[1]:
+            if not isinstance(init_expr, (ast.Identifier, ast.FieldAccessExpr)):
                 return None
+            if isinstance(init_expr, ast.Identifier) and init_expr.name == declaration.name:
+                return None
+            initial = self._integral_range(self.session.node_types.get(id(init_expr)))
+            if initial is None:
+                return None
+            start_min, start_max = initial
+        else:
+            start_min = start_max = start[0]
+            if isinstance(init_expr, ast.CastExpr):
+                cast_range = self._integral_range(init_expr.target_type)
+                if cast_range is None or not cast_range[0] <= start_min <= cast_range[1]:
+                    return None
         induction_type = declaration.type or self.session.node_types.get(id(declaration.initializer))
         induction_range = self._integral_range(induction_type)
         if induction_range is None:
             return None
         ind_min, ind_max = induction_range
-        if start_val < ind_min or start_val > ind_max:
+        if start_min < ind_min or start_max > ind_max:
             return None
 
         protected = {declaration.name}
@@ -1128,7 +1138,7 @@ class RealtimeAnalyzer:
             return None
         # A negative counter converted to unsigned can satisfy the comparison
         # again, including after the final decrement through zero.
-        if not bound_signed and (start_val < 0 or (direction == "--" and inclusive and bound_min == 0)):
+        if not bound_signed and (start_min < 0 or (direction == "--" and inclusive and bound_min == 0)):
             return None
 
         steps = [

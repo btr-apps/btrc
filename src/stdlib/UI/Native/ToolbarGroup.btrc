@@ -1742,7 +1742,8 @@ class ToolbarRow extends ToolbarViewport {
 /// Left-to-right toolbar with an elastic slot and two trailing groups.
 /// Modes can exchange a search field for navigation in the slot without
 /// moving other controls or the workspace. Hidden groups reserve their
-/// positions. Only the final actions participate in native overflow.
+/// positions. Each group chooses its own secondary actions for native
+/// overflow. The leading groups regain space first when the row widens.
 class ToolbarFlow extends ToolbarViewport {
 	/// Frame of the flexible slot. All y positions are row tops.
 	public double contentX = 0.0;
@@ -1794,19 +1795,34 @@ class ToolbarFlow extends ToolbarViewport {
 		self.height = self.actionsY + rowHeight;
 	}
 
-	/// Fit the actions beside all groups, then beside the trailing group,
-	/// then on a separate row. Only the final fit affects the live menu.
+	/// Reserve the editor and each group's smallest accessible layout before
+	/// wrapping. Each group applies one fit, keeping focus and menu targets
+	/// intact through intermediate measurements.
 	public double arrange(double width, double rowHeight, ToolbarGroup leading, double minimumContent, double preferredContent, ToolbarGroup adjacent, ToolbarGroup trailing, ToolbarGroup actions, double gap = 8.0, IView? content = null, ToolbarGroup? alternate = null) {
 		if (!leading.isOpen() || !adjacent.isOpen() || !trailing.isOpen() || !actions.isOpen()) {
 			self.layout(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
 			return 0.0;
 		}
-		double start = leading.fittingWidth();
-		double after = adjacent.fittingWidth();
-		double end = trailing.fittingWidth();
-		double available = width - start - minimumContent - after - end - 6.0 * gap;
-		actions.fit(available, width - end - 3.0 * gap, width - 2.0 * gap);
-		self.layout(width, rowHeight, start, minimumContent, preferredContent, after, end, actions.fittingWidth(), gap);
+		double alone = width - 2.0 * gap;
+		double beside = alone - gap;
+		double besideContent = beside - minimumContent;
+		double head = besideContent - gap;
+		double tail = beside;
+		double adjacentMinimum = adjacent.widthFitting(0.0);
+		double actionMinimum = actions.widthFitting(0.0);
+		double tailReserve = trailing.widthFitting(0.0) + actionMinimum + 2.0 * gap;
+		bool together = head - adjacentMinimum - tailReserve >= leading.widthFitting(0.0);
+		if (together) { head -= tailReserve; }
+
+		// When wrapping is unavoidable, give the first row its space back.
+		// Keep the editor next to the leading commands before moving either
+		// to a row of its own. The last two groups share the next row.
+		double start = leading.fitRow(head - adjacentMinimum, besideContent, alone).width;
+		double after = adjacent.fitRow(head - start, start <= besideContent ? alone : besideContent, alone).width;
+		if (together) { tail = width - start - minimumContent - after - 6.0 * gap; }
+		double end = trailing.fitRow(tail - actionMinimum, alone).width;
+		double finish = actions.fitRow(tail - end, alone).width;
+		self.layout(width, rowHeight, start, minimumContent, preferredContent, after, end, finish, gap);
 		bool reveal = self.placeViewport(width);
 		double center = rowHeight * 0.5;
 		leading.moveCentered(gap, center);

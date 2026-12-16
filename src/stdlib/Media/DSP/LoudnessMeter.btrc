@@ -7,6 +7,7 @@ import Library.Core.Collections.Vector;
 import Library.Core.Math;
 import Library.Media.DSP.DspKernelMath;
 import Library.Media.DSP.IDSP;
+import Library.Media.DSP.RealtimeEffectMath;
 import Library.Media.DSP.RealtimeLimiter;
 import Library.Media.DSP.Signal;
 
@@ -220,7 +221,7 @@ class StreamingLoudnessMeter {
 	}
 
 	public void processBlock(Span<float> interleaved, int channels, int frames, int sampleRate = 0) {
-		if (channels < 1 || frames < 0 || !interleaved.isValid() || (size_t)frames > interleaved.length() / (size_t)channels) { throw "Invalid loudness block"; }
+		if (!RealtimeEffectMath.fitsBlock(interleaved, channels, frames)) { throw "Invalid loudness block"; }
 		if (sampleRate > 0) { self.configureSampleRate(sampleRate); }
 		for (int i = 0; i < frames; i++) {
 			size_t offset = (size_t)i * (size_t)channels;

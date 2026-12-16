@@ -1387,9 +1387,8 @@ class PedalChain {
 	/// unless processing in place with the same layout.
 	@realtime
 	class bool processInto(struct PedalChainState* chain, Span<float> input, int inputChannels, Span<float> output, int outputChannels, int frames) {
-		if (chain == null || !PedalChain.current(chain) || frames < 0 || !input.isValid() || !output.isValid()) { return false; }
-		if (inputChannels < 1 || outputChannels < 1) { return false; }
-		if ((size_t)frames > input.length() / (size_t)inputChannels || (size_t)frames > output.length() / (size_t)outputChannels) { return false; }
+		if (chain == null || !PedalChain.current(chain)) { return false; }
+		if (!RealtimeEffectMath.fitsBlock(input, inputChannels, frames) || !RealtimeEffectMath.fitsBlock(output, outputChannels, frames)) { return false; }
 		for (int i = 0; i < frames; i++) {
 			size_t source = (size_t)i * (size_t)inputChannels;
 			size_t target = (size_t)i * (size_t)outputChannels;

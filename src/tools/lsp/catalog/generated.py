@@ -2288,6 +2288,7 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("at", "float", "method", (("Span<float>", "samples"), ("int", "index"),), "at"),
         BuiltinMemberSpec("frames", "int", "method", (("struct SamplePlane", "plane"),), "frames"),
         BuiltinMemberSpec("span", "Span<float>", "method", (("struct SamplePlane", "plane"),), "span"),
+        BuiltinMemberSpec("slice", "struct SamplePlane", "method", (("struct SamplePlane", "plane"), ("int", "start"), ("int", "length"),), "slice"),
         BuiltinMemberSpec("atPlane", "float", "method", (("struct SamplePlane", "plane"), ("int", "index"),), "atPlane"),
         BuiltinMemberSpec("set", "bool", "method", (("struct SamplePlane", "plane"), ("int", "index"), ("float", "value"),), "set"),
     )),

@@ -65,14 +65,9 @@ class SidechainDelay {
 		int samples = 2 * (frames + blockFrames);
 		self._owner = new RealtimeVoice<struct SidechainDelayState>(1, samples, samples > 0 ? 1 : 0);
 		var state = self._owner.state();
-		state->ring = self._owner.planeView();
-		state->ring._storage.count = (size_t)(2 * frames);
-		if (blockFrames > 0) {
-			struct SamplePlane scratch = self._owner.planeView();
-			scratch._storage.values = (unsigned char*)(self._owner.plane() + 2 * frames);
-			scratch._storage.count = (size_t)(2 * blockFrames);
-			self._scratch = scratch;
-		}
+		var plane = self._owner.planeView();
+		state->ring = RealtimeSamples.slice(plane, 0, 2 * frames);
+		self._scratch = RealtimeSamples.slice(plane, 2 * frames, 2 * blockFrames);
 	}
 
 	public struct SidechainDelayView view() {
@@ -192,7 +187,7 @@ class Sidechains {
 	private class void delaySlice(struct SidechainDelayState* state, Span<float> input, Span<float> stereo, bool silence) {
 		int count = (int)stereo.length;
 		int size = RealtimeSamples.frames(state->ring);
-		float* ring = (float*)state->ring._storage.values;
+		float* ring = state->ring._values;
 		int cursor = state->cursor;
 		int written = state->written;
 		for (int i = 0; i < count; i++) {

@@ -101,6 +101,35 @@ class ButtonState implements IConformanceCase {
 		row.arrange(full, 0.0, leading, center, trailing=trailing, gap=gap);
 		Expect.isTrue(edit.isVisible() && mix.isVisible() && play.isVisible() && settings.isVisible() && !modes.isVisible() && !options.isVisible());
 		Expect.isTrue(tree == parent.treeRevision() && action.count == 0, "reflow never rebuilds the groups or dispatches a command");
+
+		// The same leading and trailing groups flank an elastic editor. The
+		// caller supplies native controls and never pre-fits either side.
+		var field = GUI.createTextField("Current draft");
+		parent.attach(field);
+		var actions = ToolbarGroup(parent);
+		var apply = actions.appendAction("Apply", "checkmark", "Apply", action, scope);
+		var exportButton = actions.appendAction("Export", "", "Export", action, scope, title="Export selection", secondary=true);
+		var other = actions.appendOverflow(scope);
+		double editor = ControlMetrics.fit(0.0, field.fittingWidth());
+		double editorSlot = editor + 2.0 * gap;
+		double narrow = minimum + editorSlot + actions.widthFitting(0.0);
+		double wide = full + editorSlot + actions.expandedWidth();
+		double band = Math.maxDouble(leading.outerHeight(), actions.outerHeight());
+		var flow = ToolbarFlow();
+		tree = parent.treeRevision();
+		flow.arrange(narrow, band, leading, editor, editor * 2.0, center, trailing, actions, gap, field);
+		Expect.isTrue(flow.height == band && flow.contentWidth == editor && flow.actionsX + actions.fittingWidth() + gap == narrow, "all groups compact before the first wrap");
+		Expect.isTrue(pinned.isVisible() && primary.isVisible() && apply.isVisible(), "pinned controls remain reachable");
+		if (GUI.hasNativeContextMenus()) {
+			Expect.isTrue(modes.isVisible() && options.isVisible() && other.isVisible(), "each group keeps its own overflow target");
+			Expect.isTrue(leading.overflowMenu().items.get(1).checked && !settings.isVisible() && !exportButton.isVisible());
+		}
+		flow.arrange(narrow - 1.0, band, leading, editor, editor, center, trailing, actions, gap, field);
+		Expect.isTrue(flow.height > band && flow.trailingY == flow.actionsY && flow.contentWidth == editor, "the final pair shares the next row");
+		flow.arrange(wide, band, leading, editor, editor, center, trailing, actions, gap, field);
+		Expect.isTrue(flow.height == band && mix.isVisible() && settings.isVisible() && exportButton.isVisible(), "expansion restores every command");
+		Expect.isTrue(!modes.isVisible() && !options.isVisible() && !other.isVisible() && tree == parent.treeRevision());
+		Expect.isTrue(field.text() == "Current draft" && action.count == 0, "fitting preserves the draft and never invokes a command");
 		scope.cancel();
 		parent.close();
 	}

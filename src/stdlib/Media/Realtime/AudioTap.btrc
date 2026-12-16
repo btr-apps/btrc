@@ -246,8 +246,10 @@ class AudioTaps {
 	@realtime
 	class uint snapshotSince(struct AudioTapStorage* tap, Span<float> destination, uint* cursor, bool* gap) {
 		if (gap != null) { *gap = false; }
-		if (tap == null || cursor == null || !destination.isValid() || tap->channelCount == 0u) { return 0u; }
-		size_t room = destination.length / (size_t)tap->channelCount;
+		if (tap == null || cursor == null || !destination.isValid()) { return 0u; }
+		size_t stride = (size_t)tap->channelCount;
+		if (stride == (size_t)0) { return 0u; }
+		size_t room = destination.length / stride;
 		if (room == 0) { return 0u; }
 		return AudioTaps.copyLatest(tap, destination, room < (size_t)tap->capacity ? (uint)room : tap->capacity, cursor, gap);
 	}

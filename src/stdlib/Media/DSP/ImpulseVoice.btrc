@@ -310,8 +310,8 @@ class ImpulseVoices {
 			if (s->remaining == 0) { return wet; }
 			s->remaining--;
 		} else { s->remaining = s->layout.frames - 1; }
-		float* a = (float*)s->left._storage.values;
-		float* b = (float*)s->right._storage.values;
+		float* a = s->left._values;
+		float* b = s->right._values;
 		float* hL = (float*)s->layout.filters.values;
 		float* hR = hL + s->layout.filterFloats;
 		int pos = s->cursor;

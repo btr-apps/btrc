@@ -1075,6 +1075,34 @@ class DeclarationValidator {
 		return selfType;
 	}
 
+	// A direct projection returns the caller's buffer. An array field would
+	// borrow the callee's copy of the record, so only pointer fields qualify.
+	private bool projectsSpan(Node callable, Node result) {
+		if (result.base != "Span" || callable.bodyNode == null || callable.bodyNode.statements().length != 1) { return false; }
+		Node statement = callable.bodyNode.statements().get(0);
+		if (statement.kind != NK_RETURN_STMT || statement.valueNode == null) { return false; }
+		Node call = statement.valueNode;
+		if (call.kind != NK_CALL_EXPR || call.callee == null || call.callee.kind != NK_IDENTIFIER || call.callee.name != "Span" || call.args().length != 2) { return false; }
+		Node source = call.args().get(0);
+		if (source.kind != NK_FIELD_ACCESS_EXPR || source.arrow || source.obj == null || source.obj.kind != NK_IDENTIFIER) { return false; }
+		for param in callable.params() {
+			if (param.name != source.obj.name) { continue; }
+			Node? record = self.types.resolveAliases(param.type);
+			if (record == null || record.pointerDepth != 0 || !self.types.realtimePod(record)) { return false; }
+			string tag = SemanticTypeSystem.recordTagName(record.base);
+			if (!self.state.analyzed.structTable.has(tag)) { return false; }
+			Node declaration = self.state.analyzed.structTable.get(tag);
+			if (declaration.isUnion) { return false; }
+			for field in SemanticTypeSystem.recordFields(declaration) {
+				if (field.name == source.field) {
+					Node? backing = self.types.resolveAliases(field.type);
+					return backing != null && backing.pointerDepth == 1 && !backing.isArray;
+				}
+			}
+		}
+		return false;
+	}
+
 	private Node declaredCallableReturnType(Node? classDeclaration, Node callable) {
 		if (classDeclaration == null || !callable.isConstructor || callable.returnType.genericArgs().length > 0 || classDeclaration.genericParams().length == 0) {
 			return callable.returnType;
@@ -1121,7 +1149,7 @@ class DeclarationValidator {
 			}
 		}
 		string returnSubject = classDeclaration == null ? "Return type of function '" + callable.name + "'" : "Return type of method '" + classDeclaration.name + "." + callable.name + "'";
-		string returnRole = (classDeclaration != null && callable.access != "class") ? "method_return" : "return";
+		string returnRole = (classDeclaration != null && (callable.access != "class" || self.projectsSpan(callable, declaredReturnType))) ? "method_return" : "return";
 		self.types.validateDeclaredType(declaredReturnType, returnSubject, returnRole, callable);
 		self.types.rejectRuntimeInterfaceType(declaredReturnType, callable);
 		int typeIndex = 0;

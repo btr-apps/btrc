@@ -1,4 +1,4 @@
-btrc-symbols 1 dffac7cf-10599322-634
+btrc-symbols 1 233572f2-10601226-634
 ACCESSIBLE_ACTION_CANCEL	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_DECREMENT	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_FOCUS	UI/Native/AccessibilityTree.btrc
@@ -5135,6 +5135,7 @@ btrcOwnExactFileSystemHandle	System/FileSystem/FileSystemTypes.btrc
 btrcOwnedExactFileSystemHandles	System/FileSystem/FileSystemTypes.btrc
 btrcRealtimeAudioRouterApplyGain	Media/Audio/RealtimeAudioRouter.btrc
 btrcRealtimeAudioRouterAvailable	Media/Audio/RealtimeAudioRouter.btrc
+btrcRealtimeAudioRouterCancelUnavailableTarget	Media/Audio/RealtimeAudioRouter.btrc
 btrcRealtimeAudioRouterClaims	Media/Audio/RealtimeAudioRouter.btrc
 btrcRealtimeAudioRouterDrainCommands	Media/Audio/RealtimeAudioRouter.btrc
 btrcRealtimeAudioRouterInvokeCurrent	Media/Audio/RealtimeAudioRouter.btrc

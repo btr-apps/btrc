@@ -333,7 +333,10 @@ struct BtrcRealtimeAudioRouterContext {
 	}
 	context->pendingSlot = slot;
 	context->pendingAttachmentGeneration = attachmentGeneration;
-	if (context->currentSlot < 0 || context->handoffFrames == 0) {
+	// A completed fade can promote a target immediately before the owner
+	// chooses another program. At zero gain it has no outgoing samples.
+	// Release its claim without advancing its transport for a muted block.
+	if (context->currentSlot < 0 || context->handoffFrames == 0 || context->fadeFrame == 0) {
 		btrcRealtimeAudioRouterPromote(context);
 		return;
 	}
@@ -349,6 +352,18 @@ struct BtrcRealtimeAudioRouterContext {
 	bool valid = context->slots[slot].generation == generation && !btrcRealtimeAudioRouterRetiring(context, slot);
 	callbackGateLeave(gate);
 	return valid;
+}
+
+// Cancellation can arrive while the outgoing program is rendering the
+// last block of its fade. Release only the cancelled generation's claim.
+// If the old program is still live it can resume from the current gain.
+@realtime static bool btrcRealtimeAudioRouterCancelUnavailableTarget(struct BtrcRealtimeAudioRouterContext* context) {
+	if (btrcRealtimeAudioRouterAvailable(context, context->pendingSlot, context->pendingAttachmentGeneration)) { return false; }
+	btrcRealtimeAudioRouterRelease(context, context->pendingSlot);
+	context->pendingSlot = -1;
+	context->pendingAttachmentGeneration = 0ULL;
+	context->transitionDirection = BTRC_REALTIME_AUDIO_ROUTER_FADE_IN;
+	return true;
 }
 
 /// Internal: only the last valid request in this block becomes audible.
@@ -370,13 +385,7 @@ struct BtrcRealtimeAudioRouterContext {
 	}
 	if (changed) {
 		btrcRealtimeAudioRouterSelect(context, requested, generation);
-	} else if (!btrcRealtimeAudioRouterAvailable(context, context->pendingSlot, context->pendingAttachmentGeneration)) {
-		// The target was cancelled mid-fade. Resume from the current level.
-		btrcRealtimeAudioRouterRelease(context, context->pendingSlot);
-		context->pendingSlot = -1;
-		context->pendingAttachmentGeneration = 0ULL;
-		context->transitionDirection = BTRC_REALTIME_AUDIO_ROUTER_FADE_IN;
-	}
+	} else { btrcRealtimeAudioRouterCancelUnavailableTarget(context); }
 	// If a replacement was cancelled or never queued, fade to silence.
 	// A valid replacement already owns the pending slot during fade-out.
 	if (context->currentSlot >= 0 && context->transitionDirection != BTRC_REALTIME_AUDIO_ROUTER_FADE_OUT && btrcRealtimeAudioRouterRetiring(context, context->currentSlot)) {
@@ -430,7 +439,10 @@ struct BtrcRealtimeAudioRouterContext {
 	}
 	context->fadeFrame = position;
 	if (context->transitionDirection == BTRC_REALTIME_AUDIO_ROUTER_FADE_OUT && position == 0) {
-		btrcRealtimeAudioRouterPromote(context);
+		if (!btrcRealtimeAudioRouterCancelUnavailableTarget(context) ||
+			!btrcRealtimeAudioRouterAvailable(context, context->currentSlot, context->currentAttachmentGeneration)) {
+			btrcRealtimeAudioRouterPromote(context);
+		}
 	} else if (context->transitionDirection == BTRC_REALTIME_AUDIO_ROUTER_FADE_IN && position == duration) {
 		context->transitionDirection = BTRC_REALTIME_AUDIO_ROUTER_STEADY;
 	}
@@ -475,7 +487,8 @@ struct BtrcRealtimeAudioRouterContext {
 /// both discontinuity flags) or leaves the output silent when none is
 /// selected. A switch fades the playing program out over `handoffFrames`
 /// frames, then fades the new one in over as many; activating the playing
-/// program again cancels a pending switch. With `handoffFrames` 0 the switch
+/// program again cancels a pending switch. A replacement superseded before
+/// its first block receives no callback. With `handoffFrames` 0 the switch
 /// happens at the block boundary.
 ///
 /// The constructor allocates the callback state; `attach`, `activate` and

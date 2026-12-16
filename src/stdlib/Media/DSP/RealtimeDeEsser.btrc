@@ -198,11 +198,13 @@ class RealtimeDeEsser {
 	/// A shorter sidechain feeds silence through the detector's release.
 	@realtime
 	class bool processKeyedInto(struct RealtimeDeEsserState* s, Span<float> input, int inputChannels, Span<float> output, int outputChannels, int frames, Span<float> detector, int detectorChannels, struct RealtimeDeEsserExtras* extra = null) {
-		if (s == null || s->target.sampleRate <= 0 || detectorChannels <= 0 || !detector.isValid()) { return false; }
+		if (s == null || s->target.sampleRate <= 0 || detectorChannels < 0 || !detector.isValid()) { return false; }
 		if (!RealtimeEffectMath.fitsBlock(input, inputChannels, frames) || !RealtimeEffectMath.fitsBlock(output, outputChannels, frames)) { return false; }
 		int channels = inputChannels < outputChannels ? inputChannels : outputChannels;
 		if (channels > 64 || (channels > 2 && extra == null)) { return false; }
-		size_t keys = detector.length() / (size_t)detectorChannels;
+		size_t stride = (size_t)detectorChannels;
+		if (stride == (size_t)0) { return false; }
+		size_t keys = detector.length() / stride;
 		if (keys < (size_t)frames && keys * (size_t)detectorChannels != detector.length()) { return false; }
 		s->peakReductionDb = 0.0f;
 		for (int i = 0; i < frames; i++) {

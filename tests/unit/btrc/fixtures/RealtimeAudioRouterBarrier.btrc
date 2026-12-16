@@ -103,10 +103,65 @@ void checkBarrier(bool polling, bool scoped = false) {
 	Expect.isTrue(router.closeAfterProviderDrain() == REALTIME_AUDIO_ROUTE_OK);
 }
 
+void cancelTargetAtFadeEnd(bool retireBoth) {
+	Atomic<uint> entered;
+	Atomic<uint> finished;
+	Atomic<uint> releaseSignal;
+	entered.init(0u);
+	finished.init(0u);
+	releaseSignal.init(1u);
+	struct SlowRouteContext old = {&entered, &finished, &releaseSignal, 0ULL, 0};
+	struct SlowRouteContext replacement = {&entered, &finished, &releaseSignal, 0ULL, 0};
+	var router = RealtimeAudioRouter(2, 1);
+	var provider = router.providerProgram();
+	var render = provider.invokePointer();
+	var current = router.attach(RealtimeAudioProgram(renderSlowRoute, &old)).attachment();
+	var target = router.attach(RealtimeAudioProgram(renderSlowRoute, &replacement)).attachment();
+	var scope = CallbackScope();
+	var firstOwner = BarrierRouteOwner();
+	var secondOwner = BarrierRouteOwner();
+	float output[1] = {};
+	struct AudioBlockView block = {0, 1, 1, 0ULL, 41ULL, 9ULL, 1000ULL, 0u};
+	Expect.isTrue(router.activate(current).succeeded());
+	render(provider.context(), block, Span((const float*)null, (size_t)0), Span(output));
+	Expect.isTrue(old.calls == 1 && router.activate(target).succeeded());
+	if (retireBoth) { Expect.isTrue(router.retireAsync(current, scope, firstOwner) == REALTIME_AUDIO_ROUTE_OK); }
+	entered.store(0u, MemoryOrder.RELEASE);
+	finished.store(0u, MemoryOrder.RELEASE);
+	releaseSignal.store(0u, MemoryOrder.RELEASE);
+	Thread<int> worker = spawn(() => {
+			RealtimeAudioProcess process = provider.invokePointer();
+			float sample[1] = {};
+			struct AudioBlockView finalBlock = {0, 1, 1, 0ULL, 42ULL, 9ULL, 2000ULL, 0u};
+			process(provider.context(), finalBlock, Span((const float*)null, (size_t)0), Span(sample));
+			return 0;
+		});
+	while (entered.load(MemoryOrder.ACQUIRE) == 0u) {}
+	Expect.isTrue(router.retireAsync(target, scope, secondOwner) == REALTIME_AUDIO_ROUTE_OK);
+	scope.pollCompletion();
+	// The bounded barrier can expire before a slow control thread runs.
+	// Only require same-block retirement if cancellation won that race.
+	bool admitted = finished.load(MemoryOrder.ACQUIRE) == 0u;
+	if (admitted) { Expect.isTrue(firstOwner.calls == 0 && secondOwner.calls == 0); }
+	releaseSignal.store(1u, MemoryOrder.RELEASE);
+	Expect.isTrue(worker.join() == 0);
+	scope.pollCompletion();
+	if (admitted) { Expect.isTrue(scope.pendingCount() == 0 && secondOwner.route == target); }
+	render(provider.context(), block, Span((const float*)null, (size_t)0), Span(output));
+	scope.pollCompletion();
+	Expect.isTrue(replacement.calls == 0 && secondOwner.calls == 1 && secondOwner.route == target);
+	if (retireBoth) { Expect.isTrue(firstOwner.calls == 1 && firstOwner.route == current && old.calls == 2); }
+	else if (admitted) { Expect.isTrue(old.calls == 3 && router.tryRetire(current) == REALTIME_AUDIO_ROUTE_BUSY); }
+	Expect.isTrue(scope.cancel() == CALLBACK_CANCELLATION_COMPLETE);
+	Expect.isTrue(router.closeAfterProviderDrain() == REALTIME_AUDIO_ROUTE_OK);
+}
+
 int main() {
 	checkBarrier(false);
 	checkBarrier(true);
 	checkBarrier(false, true);
+	cancelTargetAtFadeEnd(false);
+	cancelTargetAtFadeEnd(true);
 	print("PASS RealtimeAudioRouterBarrier");
 	return 0;
 }
