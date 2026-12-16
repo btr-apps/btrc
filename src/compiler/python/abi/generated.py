@@ -2347,6 +2347,12 @@ HOSTED_FUNCTION_ROWS: tuple[GeneratedHostedFunctionRow, ...] = (
         parameters=(GeneratedHostedParameterRow(GeneratedAbiTypeRow('long double', 0, False, ()), 'value', None),),
     ),
     GeneratedHostedFunctionRow(
+        name='linkat',
+        origin='posix',
+        result=GeneratedAbiTypeRow('int', 0, False, ()),
+        parameters=(GeneratedHostedParameterRow(GeneratedAbiTypeRow('int', 0, False, ()), 'value', None), GeneratedHostedParameterRow(GeneratedAbiTypeRow('char', 1, True, ()), 'read', None), GeneratedHostedParameterRow(GeneratedAbiTypeRow('int', 0, False, ()), 'value', None), GeneratedHostedParameterRow(GeneratedAbiTypeRow('char', 1, True, ()), 'read', None), GeneratedHostedParameterRow(GeneratedAbiTypeRow('int', 0, False, ()), 'value', None),),
+    ),
+    GeneratedHostedFunctionRow(
         name='listen',
         origin='posix',
         result=GeneratedAbiTypeRow('int', 0, False, ()),
@@ -18547,7 +18553,7 @@ HOSTED_PLATFORM_TARGETS: MappingProxyType[str, GeneratedPlatformTargetRow] = Map
 HOSTED_STDLIB_SOURCE_MARKER = 'compiler:stdlib'
 HOSTED_USER_SOURCE_MARKER = 'compiler:user'
 HOSTED_GENERIC_ARGUMENT_NESTING_LIMIT = 32
-HOSTED_ABI_FINGERPRINT = 'b257cdde6f0585312eebe4e6716133acabea66163073fb0a45a96525f0d90a7d'
+HOSTED_ABI_FINGERPRINT = '6dc9bc755733678ec88864c32b996f1d001d1cc69ba04b521706414dfa92686a'
 
 TARGET_ROWS: tuple[GeneratedTargetRow, ...] = (
     GeneratedTargetRow(

@@ -270,7 +270,7 @@ class CFunctionBatch {
 
 /// The pipeline owns scheduling. A null result requests ordinary serial emission.
 interface ICFunctionRenderer {
-	@blocking(io, spawn) CFunctionBatch? render(IRModule module, bool sharedLinkage, Map<string, bool> exported);
+	@blocking(io, spawn, threadWait) CFunctionBatch? render(IRModule module, bool sharedLinkage, Map<string, bool> exported);
 }
 
 class CEmitter {
@@ -843,7 +843,8 @@ class CEmitter {
 	/* unitIndex -1 is the whole program as one unit; 0 the primary of a split
 	 * program; higher indices are secondaries. [first, end) selects functions.
 	 * `plan` is the module's IRTypeDeclarationPlanner order. */
-	private string emitUnit(IRModule m, Vector<IRTypeDeclarationRef> plan, int unitIndex, int first, int end, string unitsPrefix = "", Map<string, bool>? extraExported = null, Vector<Map<string, bool>>? headerProvided = null, bool omitHelpers = false, bool headerGuards = false, CFunctionBatch? prepared = null) {
+	private string emitUnit(IRModule m, Vector<IRTypeDeclarationRef> plan, int unitIndex, int first, int end, string unitsPrefix = "", Map<string, bool>? extraExported = null, Vector<Map<string, bool>>? headerProvided = null, bool omitHelpers = false, bool headerGuards = false, CFunctionBatch? supplied = null) {
+		CFunctionBatch? prepared = supplied;
 		if (m.language != "c" && m.language != "objective-c" && m.language != "c++") { throw "unsupported IR translation-unit language"; }
 		self.language = m.language;
 		self.resetLines();

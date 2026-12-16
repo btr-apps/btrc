@@ -106,8 +106,8 @@ CASES: tuple[ProofCase, ...] = (
             "10",
             "--unwindset",
             "__btrc_string_shard_acquire.0:1,__btrc_string_shard_acquire.1:2,"
-            "__btrc_string_slot.0:2,__btrc_string_shard_resize.0:2,__btrc_string_shard_resize.1:3,"
-            "__btrc_string_length.0:4,__btrc_string_live_count.0:2",
+            "__btrc_string_chain_slot.0:3,__btrc_string_chain_resize.0:2,__btrc_string_chain_rehash.0:3,"
+            "__btrc_string_standard_length.0:4,__btrc_string_live_count.0:2",
         ),
         bundle="strings",
         prefer_bitwuzla=True,
@@ -172,8 +172,8 @@ def write_strings_bundle(include_dir: Path) -> Path:
             "#define __BTRC_STRING_SHARD_COUNT 1",
         )
         src = src.replace(
-            "#define __BTRC_STRING_INLINE_BUCKETS 8",
-            "#define __BTRC_STRING_INLINE_BUCKETS 2",
+            "inline_buckets[8]",
+            "inline_buckets[2]",
         )
         src = src.replace(
             "void* result = realloc(ptr, size);",

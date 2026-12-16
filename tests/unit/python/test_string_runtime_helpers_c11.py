@@ -28,7 +28,7 @@ HEADERS = """\
 ROOT_PROGRAMS = {
     "__btrc_string_registry": """
 int main(void) {
-    __btrc_string_entry entry = {NULL, 0, 0, NULL};
+    BtrcStringEntry entry = {NULL, 0, 0, NULL};
     bool valid = entry.value == NULL && __btrc_string_shards[0].buckets == NULL
             && __btrc_string_shards[0].bucket_count == 0;
     return valid ? 0 : 1;
@@ -50,21 +50,22 @@ int main(void) { __btrc_string_shard_acquire(0); __btrc_string_shard_release(0);
 int main(void) { const char value = 0; return __btrc_string_registry_hash(&value, 64) < 64 ? 0 : 1; }
 """,
     "__btrc_string_registry_slot": """
-int main(void) { const char value = 0; return *__btrc_string_slot(&value) == NULL ? 0 : 1; }
+int main(void) { BtrcStringShard shard = {0}; const char value = 0; return *__btrc_string_registry_slot(&shard, &value) == NULL ? 0 : 1; }
 """,
     "__btrc_string_batch_state": """
 int main(void) { return 0; }
 """,
     "__btrc_string_registry_resize": """
 int main(void) {
-    __btrc_string_shard_resize(0, __BTRC_STRING_INLINE_BUCKETS);
-    if (__btrc_string_shards[0].buckets != NULL || __btrc_string_shards[0].bucket_count != 0) return 2;
-    __btrc_string_shard_resize(0, 97);
-    __btrc_string_entry** original = __btrc_string_shards[0].buckets;
-    __btrc_string_shard_resize(0, 128);
-    bool valid = __btrc_string_shards[0].bucket_count == 128
-        && original == __btrc_string_shards[0].buckets;
-    free(__btrc_string_shards[0].buckets);
+    BtrcStringShard shard = {0};
+    __btrc_string_registry_resize(&shard, __btrc_string_registry_capacity(&shard));
+    if (shard.buckets != NULL || shard.bucket_count != 0) return 2;
+    __btrc_string_registry_resize(&shard, 97);
+    BtrcStringEntry** original = shard.buckets;
+    __btrc_string_registry_resize(&shard, 128);
+    bool valid = shard.bucket_count == 128
+        && original == shard.buckets;
+    free(shard.buckets);
     return valid ? 0 : 1;
 }
 """,
@@ -142,8 +143,8 @@ int main(void) {
     memcpy(external, "def", 4);
     if (__btrc_string_adopt(external) != external || __btrc_string_adopt(text) != text) return 2;
     if (__btrc_string_live_count() != 2) return 3;
-    __btrc_string_shard_resize(__btrc_string_shard_index(text), 16);
-    __btrc_string_shard_resize(__btrc_string_shard_index(external), 16);
+    __btrc_string_registry_resize(&__btrc_string_shards[__btrc_string_shard_index(text, __BTRC_STRING_SHARD_COUNT)], 16);
+    __btrc_string_registry_resize(&__btrc_string_shards[__btrc_string_shard_index(external, __BTRC_STRING_SHARD_COUNT)], 16);
     __btrc_string_retain(text);
     __btrc_string_release(text);
     if (strcmp(text, "abc") || strcmp(external, "def")) return 4;

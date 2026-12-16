@@ -1,0 +1,71 @@
+// A slot retains a box, never its target. A promotion owns the target
+// independently, including when the same slot is replaced by its writer.
+int destructions = 0;
+int dispatches = 0;
+
+@ui
+class WeakTarget {
+	public int value;
+	public WeakTarget(int value) { self.value = value; }
+	public void __del__() { destructions++; }
+}
+
+class WeakSlots {
+	public weak WeakTarget? first = null;
+	public weak WeakTarget? second = null;
+}
+
+typedef void (*Destructor)(void*);
+
+void dispatch(Destructor destroy, void* target) {
+	dispatches++;
+	destroy(target);
+}
+
+int main() {
+	uint64_t current = btrc_current_thread_token();
+	if (current == 0) { return 1; }
+	btrc_register_ui_destructor_dispatcher(dispatch, 0);
+	WeakSlots slots = WeakSlots();
+	{
+		WeakTarget? target = WeakTarget(17);
+		slots.first = target;
+		unsigned long long before = __btrc_allocation_count();
+		slots.second = target;
+		slots.first = target;
+		WeakTarget? held = slots.first;
+		if (held == null || held.value != 17) { return 2; }
+		if (__btrc_allocation_count() != before) { return 3; }
+		target = null;
+		if (destructions != 0 || slots.second == null || held.value != 17) { return 4; }
+		WeakTarget replacement = WeakTarget(23);
+		slots.first = replacement;
+		held = null;
+		if (destructions != 1 || dispatches != 0) { return 5; }
+		if (slots.second != null) { return 6; }
+		if ((slots.first?.value ?? -1) != 23 || slots.second != null) { return 7; }
+		slots.second = replacement;
+		slots.first = null;
+		if ((slots.second?.value ?? -1) != 23) { return 8; }
+	}
+	if (slots.second != null || destructions != 2 || dispatches != 0) { return 9; }
+
+	// An explicit foreign token must survive registration unchanged.
+	uint64_t other = current == 1 ? 2 : 1;
+	btrc_register_ui_destructor_dispatcher(dispatch, other);
+	{
+		WeakTarget target = WeakTarget(31);
+		slots.first = target;
+		slots.second = target;
+	}
+	if (dispatches != 1 || destructions != 3) { return 10; }
+	btrc_clear_ui_destructor_dispatcher();
+	{
+		WeakTarget target = WeakTarget(39);
+		// Replace an expired slot without first loading it.
+		slots.first = target;
+		if (slots.second != null || (slots.first?.value ?? -1) != 39) { return 11; }
+	}
+	if (dispatches != 1 || destructions != 4 || slots.first != null) { return 12; }
+	return 0;
+}

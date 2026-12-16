@@ -46,6 +46,7 @@ from src.runtime.link_plan.direct_records import (
     CacheProbe,
     DirectCandidate,
     DirectRecords,
+    HeaderNames,
     SharedQueries,
     compile_inputs,
 )
@@ -2963,14 +2964,26 @@ class NativePlanBuilder:
                     if len(active_generated_units) != len(plan.generated_units)
                     else plan
                 )
-                adapter_sources, report.adapter_source_status = self._generated_sources(
-                    active_plan,
-                    temporary,
-                    parent,
-                    retain=retain_adapters or debug_info,
-                    required=debug_info,
-                    generations=generations,
-                )
+                # A generated adapter's path is part of the compiler invocation.
+                # Give a relocatable adapter one real, stable path across apps.
+                # Debug builds retain their sources alongside the final image.
+                shared_sources = None
+                if retain_adapters and not debug_info and cache is not sdk:
+                    shared_sources = self._shared_adapter_sources(active_plan, (*package_compile, *native_compile_flags))
+                if shared_sources and len(shared_sources) == len(active_generated_units) + len(plan.generated_headers):
+                    adapter_sources, report.adapter_source_status = shared_sources, "shared"
+                else:
+                    adapter_sources, report.adapter_source_status = self._generated_sources(
+                        active_plan,
+                        temporary,
+                        parent,
+                        retain=retain_adapters or debug_info,
+                        required=debug_info,
+                        generations=generations,
+                    )
+                    if shared_sources:
+                        # Keep the complete local tree for relative consumers.
+                        adapter_sources.update(shared_sources)
                 if plan.generated_headers:
                     scoped = tuple((h.package, adapter_sources[h.filename]) for h in plan.generated_headers)
                     plan = replace(plan, provider_headers=(*plan.provider_headers, *scoped))
@@ -3144,19 +3157,21 @@ class NativePlanBuilder:
                         )
                     )
                     objects.append(stdlib_object)
-                # Installed seeds get first refusal. Share the SDK's own source
-                # commands across workspaces, never an app's generated paths.
+                # Installed seeds get first refusal. A package provider can
+                # serve multiple workspaces from its unchanged absolute path.
+                # Workspace-generated C and private adapters keep local keys.
                 if cache is not None and cache is not sdk:
-                    sdk_sources = set(runtime_sources)
+                    sdk_sources = {*runtime_sources, *(unit.path for unit in active_native_units)}
                     if stdlib_c_source is not None:
                         sdk_sources.add(stdlib_c_source)
-                    stdlib = Path(os.environ.get("BTRC_HOME") or Path(__file__).resolve().parents[2]) / "stdlib"
-                    sdk_sources.update(
-                        unit.path
-                        for unit in active_native_units
-                        if unit.package.startswith("btrc_stdlib") and unit.path.is_relative_to(stdlib)
-                    )
-                    cache.share_sdk(commands, sdk_sources)
+                    if shared_sources:
+                        sdk_sources.update(shared_sources.values())
+                    shared_abi = {
+                        shared_sources[h.filename].parent
+                        for h in plan.generated_headers
+                        if shared_sources and h.filename in shared_sources
+                    }
+                    cache.share_sdk(commands, sdk_sources, shared_abi)
                 unit_results: list[NativeCompileResult | None] = [None] * len(commands)
                 if sdk is not None and sdk is not cache:
                     unit_results = sdk.restore_prebuilt(commands, jobs)
@@ -3596,6 +3611,58 @@ class NativePlanBuilder:
             ):
                 raise NativePlanError(f"{subject} must differ from its output, plan and source inputs")
 
+    @staticmethod
+    def _portable_adapter(source: bytes) -> bool:
+        """Reject uncertain searches and spellings that can observe the adapter directory."""
+        if any(word in source for word in (b"\\\n", b"\\\r", b"??")):
+            return False
+        sensitive = (b"__FILE", b"__BASE_FILE", b"__builtin_FILE", b"source_location", b"##", b"%:%:")
+        if any(word in source for word in sensitive):
+            return False
+        names = HeaderNames.read(source)
+        if names is None:
+            return False
+        literals, computed = names
+        return not computed and all(kind == "angle" or os.path.isabs(path) for kind, path in literals)
+
+    def _shared_adapter_sources(
+        self, plan: NativeBuildPlan, flags: Sequence[str]
+    ) -> dict[str, Path] | None:
+        """Publish adapters individually and ABI headers per consumer package.
+
+        The source path must reflect every sibling visible through a package's
+        -I directory, including new shadowing headers. An unrelated adapter or
+        a different package must not change that path.
+        """
+        if not (plan.generated_units or plan.generated_headers) or not _ObjectCache._sdk_flags(flags):
+            return None
+        try:
+            root = _ObjectCache.shared_directory("native-sources-v1")
+            if root is None:
+                return None
+            root = root.resolve(strict=True)
+            groups: dict[str, dict[str, bytes]] = {}
+            filenames = {}
+            for unit in plan.generated_units:
+                filename = f"adapter-{unit.name}.source"
+                filenames[unit.name] = filename
+                groups[filename] = {filename: unit.source.encode("utf-8")}
+            for header in plan.generated_headers:
+                filenames[header.filename] = header.filename
+                groups.setdefault(header.package, {})[header.filename] = header.source.encode("utf-8")
+            paths = {}
+            for contents in groups.values():
+                if not all(self._portable_adapter(data) for data in contents.values()):
+                    continue
+                identity = {name: hashlib.sha256(data).hexdigest() for name, data in contents.items()}
+                directory = root / hashlib.sha256(PlanJson.encoded(identity)).hexdigest()
+                if not self._install_sources(directory, contents, root):
+                    continue
+                paths.update({name: directory / name for name in contents})
+            return {key: paths[name] for key, name in filenames.items() if name in paths}
+        except OSError, ValueError, RuntimeError:
+            return None
+
     def _generated_sources(
         self,
         plan: NativeBuildPlan,
@@ -3648,18 +3715,7 @@ class NativePlanBuilder:
             destination = parent / f".btrc-adapters-v1-{hashlib.sha256(encoded).hexdigest()}"
             expected = {**contents, "manifest.json": encoded}
             with generations.lock() if generations is not None else contextlib.nullcontext():
-                try:
-                    if not destination.exists():
-                        staged = temporary / "sources"
-                        staged.mkdir()
-                        self._write_generated_sources(staged, expected)
-                        # Atomic directory publication: another caller either
-                        # sees the complete generation or verifies its own race
-                        # winner.
-                        staged.rename(destination)
-                except OSError:
-                    pass
-                if self._generated_sources_match(destination, expected):
+                if self._install_sources(destination, expected, temporary):
                     if generations is not None:
                         generations.claim("adapters", destination)
                     return {name: destination / filename for name, filename in filenames.items()}, "retained"
@@ -3680,6 +3736,19 @@ class NativePlanBuilder:
         return {
             name: temporary / filename for name, filename in filenames.items()
         }, "fallback" if retain else "temporary"
+
+    def _install_sources(self, destination: Path, contents: dict[str, bytes], staging: Path) -> bool:
+        """Publish a complete directory or verify the concurrent winner. Never repair a live generation."""
+        try:
+            if not destination.exists():
+                with tempfile.TemporaryDirectory(prefix=".publish-", dir=staging) as scratch:
+                    staged = Path(scratch) / "sources"
+                    staged.mkdir()
+                    self._write_generated_sources(staged, contents)
+                    staged.rename(destination)
+        except OSError:
+            pass
+        return self._generated_sources_match(destination, contents)
 
     @staticmethod
     def _write_generated_sources(directory: Path, contents: dict[str, bytes]) -> None:
@@ -4775,6 +4844,7 @@ class _ObjectCache:
         self.cwd = cwd
         self._shared: _ObjectCache | None = None
         self._shared_commands: frozenset[tuple[str, ...]] = frozenset()
+        self._abi_directories: dict[str, Path] = {}
         # An SDK scan and the corresponding compile must see the exact
         # same directory, including in spawned workers. Reader sessions
         # require the caller's cwd, so use dependency scans for these jobs.
@@ -4866,14 +4936,26 @@ class _ObjectCache:
                 return False
         return True
 
-    def share_sdk(self, commands: Sequence[tuple[list[str], Path, Path]], sources: set[Path]) -> None:
-        """Route eligible SDK jobs to the module cache within the existing worker budget."""
+    @classmethod
+    def shared_directory(cls, name: str) -> Path | None:
+        """Only use private, real directories under the configured module store."""
         root = os.environ.get("BTRC_MODULE_CACHE_DIR")
-        if not root or not sources or os.name != "posix" or self.read_only:
+        if not root or os.name != "posix" or not cls._sdk_environment():
+            return None
+        directory = Path(root).absolute() / name
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        mode = directory.lstat()
+        if not stat.S_ISDIR(mode.st_mode) or mode.st_uid != os.getuid() or mode.st_mode & 0o077:
+            return None
+        return directory
+
+    def share_sdk(
+        self, commands: Sequence[tuple[list[str], Path, Path]], sources: set[Path], abi: Iterable[Path] = ()
+    ) -> None:
+        """Route eligible package jobs to the module cache within the existing worker budget."""
+        if not sources or self.read_only:
             return
         try:
-            if not self._sdk_environment():
-                return
             selected = frozenset(
                 tuple(command)
                 for command, source, output in commands
@@ -4883,10 +4965,8 @@ class _ObjectCache:
             )
             if not selected:
                 return
-            directory = Path(root).absolute() / "native-objects-v1"
-            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-            mode = directory.lstat()
-            if not stat.S_ISDIR(mode.st_mode) or mode.st_uid != os.getuid() or mode.st_mode & 0o077:
+            directory = self.shared_directory("native-objects-v1")
+            if directory is None:
                 return
             # The SDK root is stable across workspaces. This is the driver's
             # real working directory, including for -g, never just a key alias.
@@ -4897,6 +4977,7 @@ class _ObjectCache:
                 drivers=self._drivers,
                 cwd=Path(__file__).resolve().parents[2],
             )
+            self._shared._abi_directories = {f"-I{path}": path for path in abi}
             self._shared_commands = selected
         except OSError, ValueError, RuntimeError:
             return
@@ -5090,6 +5171,83 @@ class _ObjectCache:
         except OSError, ValueError, RuntimeError:
             return None
 
+    def _abi_hint(self, command: list[str], digest: str | None) -> tuple[str, int, Path] | None:
+        """A hint names a prior generation, never an object or a cache hit."""
+        if not self._abi_directories or not digest or self._direct is None:
+            return None
+        slots = [i for i, arg in enumerate(command) if arg in self._abi_directories]
+        if len(slots) != 1:
+            return None
+        slot = slots[0]
+        directory = self._abi_directories[command[slot]]
+        shape = compile_inputs(command)
+        shape[shape.index(command[slot])] = f"-I{directory.parent.parent}/<generation>/{directory.name}"
+        key = self._direct.lookup({"abi-shape": shape, "source": digest})
+        return f"abi-{key}.json", slot, directory
+
+    @staticmethod
+    def _abi_names(directory: Path) -> set[str]:
+        with os.scandir(directory) as listing:
+            names = set()
+            for entry in listing:
+                if not entry.is_file(follow_symlinks=False):
+                    return set()
+                names.add(entry.name)
+            return names
+
+    def _prior_abi_candidate(self, command: list[str], digest: str | None) -> DirectCandidate | None:
+        """Only an unchanged include namespace and identical observed headers can cross generations.
+
+        Reconstruct the previous command and let normal direct validation
+        recheck its full include search, inputs and object. A miss always
+        compiles the current command with the complete current directory.
+        """
+        try:
+            hint = self._abi_hint(command, digest)
+            if hint is None or self._direct is None:
+                return None
+            name, slot, current = hint
+            revision = json.loads(PlanJson.read_regular(self._direct.directory / name))["revision"]
+            if not SHA256_DIGEST.fullmatch(revision) or revision == current.parent.name:
+                return None
+            old = current.parent.parent / revision / current.name
+            # Aliases, deleted generations and unverified directory members
+            # cannot establish which generated files the old command read.
+            if old.resolve(strict=True) != old or current.resolve(strict=True) != current:
+                return None
+            if self._direct.immutable(str(old)):
+                return None
+            # Every file and absence has the same search precedence. This
+            # includes __has_include and a new sibling shadowing an SDK header.
+            entries = self._abi_names(current)
+            if not entries or entries != self._abi_names(old):
+                return None
+            previous = command.copy()
+            previous[slot] = f"-I{old}"
+            identity = self._direct_lookup(previous)
+            if identity is None:
+                return None
+            found = self._direct.candidate(self._direct.lookup({"command": identity, "source": digest}))
+            if found is None:
+                return None
+            # The checksummed compiler manifest supplies the complete read
+            # set. Require the corresponding mutable direct records too.
+            _, files = self._object_inputs(found.key, found.object_digest)
+            recorded = dict(found.inputs.files)
+            for filename, expected in files:
+                path = Path(filename)
+                if ".." in path.parts and old.parent in path.parents:
+                    return None
+                if path.parent != old:
+                    continue
+                if path.name not in entries or recorded.get(filename) != expected:
+                    return None
+                if self._cached_file_digest(current / path.name) != expected:
+                    return None
+            return found
+        except OSError, ValueError, TypeError, KeyError, IndexError, RecursionError, RuntimeError:
+            return None
+
     def _direct_find(
         self, commands: list[tuple[list[str], Path]], jobs: int, *, restore_only: bool = False
     ) -> list[CacheProbe | None]:
@@ -5123,6 +5281,8 @@ class _ObjectCache:
                 # Older SDKs and workspaces publish by command alone. The
                 # common batch validation still checks every recorded input.
                 found = self._direct.candidate(command_key)
+            if found is None and self._abi_directories:
+                found = self._prior_abi_candidate(command, digest)
             if found is None or not self.holds(found.key):
                 if not restore_only and self._observes and not self._direct.recorded(lookup):
                     # Only a direct record can find an observed object. If the
@@ -5555,24 +5715,25 @@ class _ObjectCache:
         with ThreadPoolExecutor(max_workers=min(jobs, len(pending))) as pool:
             return shared + sum(pool.map(write, pending))
 
+    def _object_inputs(self, key: str, object_digest: str) -> tuple[str, list[tuple[str, str]]]:
+        """Read and hash one manifest image, even during competing publication."""
+        data = PlanJson.read_regular(self.directory / f"{key}.json")
+        stored = json.loads(data, object_pairs_hook=PlanJson.unique_object, parse_constant=PlanJson.reject_constant)
+        manifest = stored["inputs"]
+        if stored["object-sha256"] != object_digest or hashlib.sha256(PlanJson.encoded(manifest)).hexdigest() != key:
+            raise ValueError("object manifest does not match its receipt")
+        if "dependencies" in manifest:
+            files = [(row["path"], row["sha256"]) for row in manifest["dependencies"]]
+        else:
+            files = [(row[0], row[1]) for row in manifest["observed_inputs"]["buffers"]]
+        return hashlib.sha256(data).hexdigest(), files
+
     def _record(self, lookup: str, unit: NativeCompileResult) -> bool:
         key = unit.cache_key
         if key is None or unit.object_digest is None:
             return False
         try:
-            # Workers return the digest, not the full dependency graph. Read
-            # and hash the same bytes, even during a competing publication.
-            data = PlanJson.read_regular(self.directory / f"{key}.json")
-            stored = json.loads(data, object_pairs_hook=PlanJson.unique_object, parse_constant=PlanJson.reject_constant)
-            if stored["object-sha256"] != unit.object_digest:
-                return False
-            manifest = stored["inputs"]
-            if hashlib.sha256(PlanJson.encoded(manifest)).hexdigest() != key:
-                return False
-            if "dependencies" in manifest:
-                files = [(row["path"], row["sha256"]) for row in manifest["dependencies"]]
-            else:
-                files = [(row[0], row[1]) for row in manifest["observed_inputs"]["buffers"]]
+            manifest_digest, files = self._object_inputs(key, unit.object_digest)
             expected = self._emitted_digests.get(unit.source)
             if expected and (str(Path(unit.source).absolute()), expected) not in files:
                 # A source replaced after the prologue scan must not displace
@@ -5580,10 +5741,17 @@ class _ObjectCache:
                 return False
         except OSError, ValueError, TypeError, KeyError, IndexError, RecursionError:
             return False
-        return self._direct.record(
+        recorded = self._direct.record(
             self._runner, unit.command, Path(unit.source), lookup, key, unit.object_digest,
-            hashlib.sha256(data).hexdigest(), files,
+            manifest_digest, files,
         )
+        if recorded and self._abi_directories:
+            with contextlib.suppress(OSError, ValueError):
+                hint = self._abi_hint(unit.command, expected)
+                if hint is not None:
+                    name, _, directory = hint
+                    self._direct._publish(name, {"revision": directory.parent.name})
+        return recorded
 
     def prune(self) -> None:
         cutoff = time.time() - self.KEEP_SECONDS

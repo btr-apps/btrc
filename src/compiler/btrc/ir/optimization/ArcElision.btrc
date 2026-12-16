@@ -168,7 +168,7 @@ class ArcFunctionFacts {
 }
 
 interface IArcEscapeAnalysis {
-	@blocking(io, spawn) Map<string, Vector<string>>? parameterDependencies(ArcElisionPass arc, Vector<IRFunction> functions, Map<string, IRFunction> definedFns, Map<string, bool> candidateClasses);
+	@blocking(io, spawn, threadWait) Map<string, Vector<string>>? parameterDependencies(ArcElisionPass arc, Vector<IRFunction> functions, Map<string, IRFunction> definedFns, Map<string, bool> candidateClasses);
 }
 
 class ArcElisionPass {

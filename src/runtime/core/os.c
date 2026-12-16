@@ -1,80 +1,9 @@
 /* btrc-runtime-helper:begin __btrc_fopen_utf8 */
-#if defined(_WIN32)
-static wchar_t* __btrc_utf8_to_wide_strict(const char* text) {
-    if (text == NULL) return NULL;
-    size_t units = 0;
-    const unsigned char* cursor = (const unsigned char*)text;
-    while (*cursor != 0) {
-        unsigned int c0 = *cursor;
-        if (c0 < 0x80u) {
-            units += 1;
-            cursor += 1;
-        } else if ((c0 & 0xE0u) == 0xC0u) {
-            unsigned int c1 = cursor[1];
-            if ((c1 & 0xC0u) != 0x80u) return NULL;
-            unsigned int cp = ((c0 & 0x1Fu) << 6) | (c1 & 0x3Fu);
-            if (cp < 0x80u) return NULL;
-            units += 1;
-            cursor += 2;
-        } else if ((c0 & 0xF0u) == 0xE0u) {
-            unsigned int c1 = cursor[1];
-            if ((c1 & 0xC0u) != 0x80u) return NULL;
-            unsigned int c2 = cursor[2];
-            if ((c2 & 0xC0u) != 0x80u) return NULL;
-            unsigned int cp = ((c0 & 0x0Fu) << 12) | ((c1 & 0x3Fu) << 6) | (c2 & 0x3Fu);
-            if (cp < 0x800u || (cp >= 0xD800u && cp <= 0xDFFFu)) return NULL;
-            units += 1;
-            cursor += 3;
-        } else if ((c0 & 0xF8u) == 0xF0u) {
-            unsigned int c1 = cursor[1];
-            if ((c1 & 0xC0u) != 0x80u) return NULL;
-            unsigned int c2 = cursor[2];
-            if ((c2 & 0xC0u) != 0x80u) return NULL;
-            unsigned int c3 = cursor[3];
-            if ((c3 & 0xC0u) != 0x80u) return NULL;
-            unsigned int cp = ((c0 & 0x07u) << 18) | ((c1 & 0x3Fu) << 12) | ((c2 & 0x3Fu) << 6) | (c3 & 0x3Fu);
-            if (cp < 0x10000u || cp > 0x10FFFFu) return NULL;
-            units += 2;
-            cursor += 4;
-        } else {
-            return NULL;
-        }
-    }
-    wchar_t* out = (wchar_t*)malloc((units + 1u) * sizeof(wchar_t));
-    if (out == NULL) return NULL;
-    size_t pos = 0;
-    cursor = (const unsigned char*)text;
-    while (*cursor != 0) {
-        unsigned int c0 = *cursor;
-        if (c0 < 0x80u) {
-            out[pos++] = (wchar_t)c0;
-            cursor += 1;
-        } else if ((c0 & 0xE0u) == 0xC0u) {
-            unsigned int cp = ((c0 & 0x1Fu) << 6) | ((unsigned int)cursor[1] & 0x3Fu);
-            out[pos++] = (wchar_t)cp;
-            cursor += 2;
-        } else if ((c0 & 0xF0u) == 0xE0u) {
-            unsigned int cp = ((c0 & 0x0Fu) << 12) | (((unsigned int)cursor[1] & 0x3Fu) << 6) | ((unsigned int)cursor[2] & 0x3Fu);
-            out[pos++] = (wchar_t)cp;
-            cursor += 3;
-        } else {
-            unsigned int cp = ((c0 & 0x07u) << 18) | (((unsigned int)cursor[1] & 0x3Fu) << 12)
-                | (((unsigned int)cursor[2] & 0x3Fu) << 6) | ((unsigned int)cursor[3] & 0x3Fu);
-            cp -= 0x10000u;
-            out[pos++] = (wchar_t)(0xD800u + (cp >> 10));
-            out[pos++] = (wchar_t)(0xDC00u + (cp & 0x3FFu));
-            cursor += 4;
-        }
-    }
-    out[pos] = 0;
-    return out;
-}
-#endif
 static FILE* __btrc_fopen_utf8(const char* path, const char* mode) {
     if (path == NULL || mode == NULL) return NULL;
 #if defined(_WIN32)
-    wchar_t* wpath = __btrc_utf8_to_wide_strict(path);
-    wchar_t* wmode = __btrc_utf8_to_wide_strict(mode);
+    wchar_t* wpath = (wchar_t*)__btrc_utf8_to_wide_strict(path);
+    wchar_t* wmode = (wchar_t*)__btrc_utf8_to_wide_strict(mode);
     FILE* handle = NULL;
     if (wpath != NULL && wmode != NULL) handle = _wfopen(wpath, wmode);
     free(wpath);
@@ -261,11 +190,7 @@ static int __btrc_posix_protected_stage_source(int descriptor, int private_area)
 #else
     struct stat status;
     if (fstat(descriptor, &status) != 0 || !S_ISDIR(status.st_mode)) return 0;
-    if (private_area) {
-        if (status.st_uid != geteuid() || (status.st_mode & 0777) != 0700) return 0;
-    } else if ((status.st_uid != geteuid() && status.st_uid != 0) || (status.st_mode & 0022) != 0) {
-        return 0;
-    }
+    if (!__btrc_os_stage_permissions(status.st_uid, geteuid(), status.st_mode, private_area)) return 0;
 #if defined(__APPLE__)
     return __btrc_posix_stage_acl_protected(descriptor);
 #else
@@ -314,16 +239,8 @@ static void __btrc_posix_snapshot_from_stat(const struct stat* status, long long
     __btrc_posix_fill_snapshot_fields(
         status, &kind, &size, &dev, &ino, &mode,
         &mtime_sec, &mtime_nsec, &ctime_sec, &ctime_nsec);
-    fields[0] = (long long)kind;
-    fields[1] = size;
-    fields[2] = (long long)dev;
-    fields[3] = (long long)ino;
-    fields[4] = (long long)mode;
-    fields[5] = (long long)mtime_sec;
-    fields[6] = (long long)mtime_nsec;
-    fields[7] = (long long)ctime_sec;
-    fields[8] = (long long)ctime_nsec;
-    fields[12] = 0LL;
+    __btrc_os_snapshot_words(fields, kind, size, dev, ino, mode,
+        mtime_sec, mtime_nsec, ctime_sec, ctime_nsec);
 }
 /* btrc-runtime-helper:end __btrc_posix_snapshot_from_stat */
 /* btrc-runtime-helper:begin __btrc_posix_stat_pair */
@@ -479,27 +396,25 @@ static int __btrc_posix_hostname(char* buffer, int capacity) {
 #endif
 }
 /* btrc-runtime-helper:end __btrc_posix_hostname */
-/* btrc-runtime-helper:begin __btrc_os_current_directory */
-static char* __btrc_os_current_directory(void) {
-    int capacity = 256;
-    char* buffer = (char*)malloc((size_t)capacity);
-    if (buffer == NULL) return NULL;
-    while (getcwd(buffer, (size_t)capacity) == NULL) {
-        if (errno != ERANGE || capacity > 1073741823) {
-            free(buffer);
-            return NULL;
-        }
-        capacity *= 2;
-        char* grown = (char*)realloc(buffer, (size_t)capacity);
-        if (grown == NULL) {
-            free(buffer);
-            return NULL;
-        }
-        buffer = grown;
-    }
-    return buffer;
+/* btrc-runtime-helper:begin __btrc_os_getcwd_result */
+static int __btrc_os_getcwd_result(char* buffer, int capacity) {
+    if (getcwd(buffer, (size_t)capacity) != NULL) return 0;
+    return errno == ERANGE ? 1 : -1;
 }
-/* btrc-runtime-helper:end __btrc_os_current_directory */
+/* btrc-runtime-helper:end __btrc_os_getcwd_result */
+/* btrc-runtime-helper:begin __btrc_os_program_read */
+static inline int __btrc_os_program_read(int descriptor, char* buffer, int available) {
+#if defined(__linux__)
+    if (descriptor < 0)
+        return (int)readlink("/proc/self/exe", buffer, (size_t)available);
+    ssize_t n = read(descriptor, buffer, (size_t)available);
+    return n < 0 && errno == EINTR ? -2 : (int)n;
+#else
+    (void)descriptor; (void)buffer; (void)available;
+    return -1;
+#endif
+}
+/* btrc-runtime-helper:end __btrc_os_program_read */
 /* btrc-runtime-helper:begin __btrc_os_program_name */
 #if defined(__APPLE__)
 #include <crt_externs.h>
@@ -517,73 +432,13 @@ static char* __btrc_os_program_name(void) {
 #ifndef O_CLOEXEC
     if (fd >= 0) (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
 #endif
-    if (fd >= 0) {
-        int capacity = 256;
-        int length = 0;
-        char* buffer = (char*)malloc((size_t)capacity);
-        if (buffer == NULL) {
-            close(fd);
-            return NULL;
-        }
-        int saw_nul = 0;
-        while (!saw_nul && capacity <= 1048576) {
-            ssize_t got = read(fd, buffer + length, (size_t)(capacity - 1 - length));
-            if (got < 0) {
-                if (errno == EINTR) continue;
-                break;
-            }
-            if (got == 0) break;
-            int limit = length + (int)got;
-            while (length < limit) {
-                if (buffer[length] == '\0') {
-                    saw_nul = 1;
-                    break;
-                }
-                length++;
-            }
-            if (!saw_nul && length >= capacity - 1) {
-                capacity *= 2;
-                char* grown = (char*)realloc(buffer, (size_t)capacity);
-                if (grown == NULL) {
-                    free(buffer);
-                    close(fd);
-                    return NULL;
-                }
-                buffer = grown;
-            }
-        }
-        close(fd);
-        if (length > 0) {
-            buffer[length] = '\0';
-            return buffer;
-        }
-        free(buffer);
-    }
-    int exe_cap = 256;
-    while (exe_cap >= 2 && exe_cap <= 1048576) {
-        char* exe_buf = (char*)malloc((size_t)exe_cap);
-        if (exe_buf == NULL) return NULL;
-        ssize_t exe_len = readlink("/proc/self/exe", exe_buf, (size_t)(exe_cap - 1));
-        if (exe_len < 0) {
-            free(exe_buf);
-            return NULL;
-        }
-        if (exe_len < (ssize_t)(exe_cap - 1)) {
-            exe_buf[(int)exe_len] = '\0';
-            return exe_buf;
-        }
-        free(exe_buf);
-        exe_cap *= 2;
-    }
-    return NULL;
+    char* name = __btrc_os_linux_name(fd);
+    if (fd >= 0) (void)close(fd);
+    return name;
 #elif defined(__APPLE__)
     char** arguments = *_NSGetArgv();
-    if (arguments != NULL && arguments[0] != NULL) {
-        size_t size = strlen(arguments[0]) + 1u;
-        char* name = (char*)malloc(size);
-        if (name != NULL) memcpy(name, arguments[0], size);
-        return name;
-    }
+    if (arguments != NULL && arguments[0] != NULL)
+        return __btrc_os_copy_argument(arguments[0]);
     uint32_t size = 0;
     (void)_NSGetExecutablePath(NULL, &size);
     if (size == 0 || size > 1048576u) return NULL;
@@ -654,14 +509,7 @@ static size_t __btrc_apple_preferred_languages(char* buf, size_t cap) {
         if (item == NULL) continue;
         char tag[128];
         if (!string_cstr(item, tag, (long)sizeof(tag), 0x08000100u)) continue;
-        size_t tlen = strlen(tag);
-        if (tlen == 0u) continue;
-        size_t need = tlen + (used > 0u ? 1u : 0u);
-        if (used + need + 1u > cap) break;
-        if (used > 0u) buf[used++] = '\n';
-        memcpy(buf + used, tag, tlen);
-        used += tlen;
-        buf[used] = '\0';
+        if (!__btrc_os_append_language(buf, cap, &used, tag)) break;
     }
     cf_release(langs);
     return used;
@@ -729,338 +577,78 @@ static unsigned long long __btrc_posix_total_memory_bytes(void) {
 #endif
 }
 /* btrc-runtime-helper:end __btrc_posix_total_memory_bytes */
+/* btrc-runtime-helper:begin __btrc_os_bus_send */
+static inline int __btrc_os_bus_send(int fd, const unsigned char* bytes, size_t count, int attachment) {
+#if defined(__linux__) && !defined(__ANDROID__)
+    struct pollfd pfd = { fd, POLLOUT, 0 };
+    if (poll(&pfd, 1, 2000) <= 0) return -1;
+    struct msghdr msg;
+    memset(&msg, 0, sizeof(msg));
+    struct iovec iov = { (void*)bytes, count };
+    msg.msg_iov = &iov;
+    msg.msg_iovlen = 1;
+    union {
+        char buf[CMSG_SPACE(sizeof(int))];
+        struct cmsghdr align;
+    } ctrl;
+    if (attachment >= 0) {
+        memset(&ctrl, 0, sizeof(ctrl));
+        msg.msg_control = ctrl.buf;
+        msg.msg_controllen = sizeof(ctrl.buf);
+        struct cmsghdr* control = CMSG_FIRSTHDR(&msg);
+        control->cmsg_level = SOL_SOCKET;
+        control->cmsg_type = SCM_RIGHTS;
+        control->cmsg_len = CMSG_LEN(sizeof(int));
+        memcpy(CMSG_DATA(control), &attachment, sizeof(int));
+    }
+    int flags = 0;
+#ifdef MSG_NOSIGNAL
+    flags = MSG_NOSIGNAL;
+#endif
+    ssize_t sent = sendmsg(fd, &msg, flags);
+    return sent < 0 && errno == EINTR ? -2 : (int)sent;
+#else
+    (void)fd; (void)bytes; (void)count; (void)attachment;
+    return -1;
+#endif
+}
+/* btrc-runtime-helper:end __btrc_os_bus_send */
+/* btrc-runtime-helper:begin __btrc_os_bus_recv */
+static inline int __btrc_os_bus_recv(int fd, unsigned char* bytes, size_t count) {
+#if defined(__linux__) && !defined(__ANDROID__)
+    struct pollfd pfd = { fd, POLLIN, 0 };
+    if (poll(&pfd, 1, 2000) <= 0) return -1;
+    ssize_t got = recv(fd, bytes, count, 0);
+    return got < 0 && errno == EINTR ? -2 : (int)got;
+#else
+    (void)fd; (void)bytes; (void)count;
+    return -1;
+#endif
+}
+/* btrc-runtime-helper:end __btrc_os_bus_recv */
 /* btrc-runtime-helper:begin __btrc_posix_desktop_open */
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
 #include <dlfcn.h>
 #endif
 #if defined(__linux__) && !defined(__ANDROID__)
-typedef struct __BtrcDesktopDbusBuf {
-    uint8_t data[4096];
-    size_t len;
-} __BtrcDesktopDbusBuf;
-
-static void __btrc_dbus_align(__BtrcDesktopDbusBuf* b, size_t align) {
-    while ((b->len % align) != 0u && b->len < sizeof(b->data)) {
-        b->data[b->len++] = 0u;
-    }
-}
-
-static void __btrc_dbus_u32(__BtrcDesktopDbusBuf* b, uint32_t v) {
-    __btrc_dbus_align(b, 4u);
-    if (b->len + 4u > sizeof(b->data)) return;
-    b->data[b->len++] = (uint8_t)(v & 0xFFu);
-    b->data[b->len++] = (uint8_t)((v >> 8) & 0xFFu);
-    b->data[b->len++] = (uint8_t)((v >> 16) & 0xFFu);
-    b->data[b->len++] = (uint8_t)((v >> 24) & 0xFFu);
-}
-
-static void __btrc_dbus_str(__BtrcDesktopDbusBuf* b, const char* s) {
-    size_t n = strlen(s);
-    __btrc_dbus_u32(b, (uint32_t)n);
-    if (b->len + n + 1u > sizeof(b->data)) return;
-    memcpy(b->data + b->len, s, n);
-    b->len += n;
-    b->data[b->len++] = 0u;
-}
-
-static void __btrc_dbus_sig(__BtrcDesktopDbusBuf* b, const char* s) {
-    size_t n = strlen(s);
-    if (b->len + n + 2u > sizeof(b->data)) return;
-    b->data[b->len++] = (uint8_t)n;
-    memcpy(b->data + b->len, s, n);
-    b->len += n;
-    b->data[b->len++] = 0u;
-}
-
-/* `len < sizeof` rather than `len + 1 > sizeof`: GCC 16 at -O3 lets len be
- * SIZE_MAX in the wrapped sum and reports the write at offset -1
- * (-Wstringop-overflow). align() never leaves len past the buffer. */
-static void __btrc_dbus_hdr_str(__BtrcDesktopDbusBuf* b, uint8_t code, const char* sig, const char* val) {
-    __btrc_dbus_align(b, 8u);
-    if (b->len >= sizeof(b->data)) return;
-    b->data[b->len++] = code;
-    __btrc_dbus_sig(b, sig);
-    if (sig[0] == 'g') __btrc_dbus_sig(b, val);
-    else __btrc_dbus_str(b, val);
-}
-
-static void __btrc_dbus_hdr_u32(__BtrcDesktopDbusBuf* b, uint8_t code, uint32_t val) {
-    __btrc_dbus_align(b, 8u);
-    if (b->len >= sizeof(b->data)) return;
-    b->data[b->len++] = code;
-    __btrc_dbus_sig(b, "u");
-    __btrc_dbus_u32(b, val);
-}
-
-static int __btrc_dbus_send_all(int fd, const void* buf, size_t len, int attach_fd) {
-    const uint8_t* ptr = (const uint8_t*)buf;
-    size_t sent = 0u;
-    int fd_sent = (attach_fd < 0) ? 1 : 0;
-    int send_flags = 0;
-#ifdef MSG_NOSIGNAL
-    send_flags = MSG_NOSIGNAL;
-#endif
-    while (sent < len) {
-        struct pollfd pfd;
-        pfd.fd = fd;
-        pfd.events = POLLOUT;
-        pfd.revents = 0;
-        if (poll(&pfd, 1, 2000) <= 0) return 0;
-        struct msghdr msg;
-        memset(&msg, 0, sizeof(msg));
-        struct iovec iov;
-        iov.iov_base = (void*)(ptr + sent);
-        iov.iov_len = len - sent;
-        msg.msg_iov = &iov;
-        msg.msg_iovlen = 1;
-        union {
-            char buf[CMSG_SPACE(sizeof(int))];
-            struct cmsghdr align;
-        } ctrl;
-        if (!fd_sent) {
-            memset(&ctrl, 0, sizeof(ctrl));
-            msg.msg_control = ctrl.buf;
-            msg.msg_controllen = sizeof(ctrl.buf);
-            struct cmsghdr* cmsg = CMSG_FIRSTHDR(&msg);
-            cmsg->cmsg_level = SOL_SOCKET;
-            cmsg->cmsg_type = SCM_RIGHTS;
-            cmsg->cmsg_len = CMSG_LEN(sizeof(int));
-            memcpy(CMSG_DATA(cmsg), &attach_fd, sizeof(int));
-        }
-        ssize_t n = sendmsg(fd, &msg, send_flags);
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            return 0;
-        }
-        if (n == 0) return 0;
-        fd_sent = 1;
-        sent += (size_t)n;
-    }
-    return 1;
-}
-
-static int __btrc_dbus_read_line(int fd, char* out, size_t cap) {
-    size_t used = 0u;
-    while (used + 1u < cap) {
-        struct pollfd pfd;
-        pfd.fd = fd;
-        pfd.events = POLLIN;
-        pfd.revents = 0;
-        if (poll(&pfd, 1, 2000) <= 0) return 0;
-        char ch = 0;
-        ssize_t n = recv(fd, &ch, 1u, 0);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) return 0;
-        out[used++] = ch;
-        if (ch == '\n') {
-            out[used] = '\0';
-            return 1;
-        }
-    }
-    return 0;
-}
-
-static int __btrc_dbus_read_reply(int fd, uint32_t expected_serial) {
-    for (int attempt = 0; attempt < 8; attempt++) {
-        uint8_t hdr[16];
-        size_t got = 0u;
-        while (got < 16u) {
-            struct pollfd pfd;
-            pfd.fd = fd;
-            pfd.events = POLLIN;
-            pfd.revents = 0;
-            if (poll(&pfd, 1, 2000) <= 0) return 0;
-            ssize_t n = recv(fd, hdr + got, 16u - got, 0);
-            if (n < 0 && errno == EINTR) continue;
-            if (n <= 0) return 0;
-            got += (size_t)n;
-        }
-        uint8_t msg_type = hdr[1];
-        uint32_t body_len = (uint32_t)hdr[4] | ((uint32_t)hdr[5] << 8)
-            | ((uint32_t)hdr[6] << 16) | ((uint32_t)hdr[7] << 24);
-        uint32_t fields_len = (uint32_t)hdr[12] | ((uint32_t)hdr[13] << 8)
-            | ((uint32_t)hdr[14] << 16) | ((uint32_t)hdr[15] << 24);
-        size_t padded_fields = (fields_len + 7u) & ~(size_t)7u;
-        size_t remain = padded_fields + (size_t)body_len;
-        if (remain > 65536u) return 0;
-        uint8_t* payload = remain > 0u ? (uint8_t*)malloc(remain) : NULL;
-        if (remain > 0u && payload == NULL) return 0;
-        size_t r = 0u;
-        while (r < remain) {
-            struct pollfd pfd;
-            pfd.fd = fd;
-            pfd.events = POLLIN;
-            pfd.revents = 0;
-            if (poll(&pfd, 1, 2000) <= 0) { free(payload); return 0; }
-            ssize_t n = recv(fd, payload + r, remain - r, 0);
-            if (n < 0 && errno == EINTR) continue;
-            if (n <= 0) { free(payload); return 0; }
-            r += (size_t)n;
-        }
-        uint32_t reply_serial = 0u;
-        size_t off = 0u;
-        while (off + 4u <= fields_len && payload != NULL) {
-            off = (off + 7u) & ~(size_t)7u;
-            if (off + 3u > fields_len) break;
-            uint8_t code = payload[off++];
-            uint8_t slen = payload[off++];
-            if (off + slen + 1u > fields_len) break;
-            char sig0 = (char)payload[off];
-            off += (size_t)slen + 1u;
-            if (sig0 == 'u') {
-                off = (off + 3u) & ~(size_t)3u;
-                if (off + 4u > fields_len) break;
-                uint32_t v = (uint32_t)payload[off] | ((uint32_t)payload[off + 1u] << 8)
-                    | ((uint32_t)payload[off + 2u] << 16) | ((uint32_t)payload[off + 3u] << 24);
-                if (code == 5u) reply_serial = v;
-                off += 4u;
-            } else if (sig0 == 's' || sig0 == 'o') {
-                off = (off + 3u) & ~(size_t)3u;
-                if (off + 4u > fields_len) break;
-                uint32_t nlen = (uint32_t)payload[off] | ((uint32_t)payload[off + 1u] << 8)
-                    | ((uint32_t)payload[off + 2u] << 16) | ((uint32_t)payload[off + 3u] << 24);
-                off += 4u + (size_t)nlen + 1u;
-            } else if (sig0 == 'g') {
-                uint8_t glen = payload[off++];
-                off += (size_t)glen + 1u;
-            } else {
-                break;
-            }
-        }
-        free(payload);
-        if (reply_serial == expected_serial) return msg_type == 2u ? 1 : 0;
-    }
-    return 0;
-}
-
-static int __btrc_dbus_build_and_send(
-        int fd, uint32_t serial, const char* dest, const char* path,
-        const char* iface, const char* member, const char* sig,
-        const __BtrcDesktopDbusBuf* body, int attach_fd) {
-    __BtrcDesktopDbusBuf fields;
-    fields.len = 0u;
-    __btrc_dbus_hdr_str(&fields, 1u, "o", path);
-    __btrc_dbus_hdr_str(&fields, 2u, "s", iface);
-    __btrc_dbus_hdr_str(&fields, 3u, "s", member);
-    __btrc_dbus_hdr_str(&fields, 6u, "s", dest);
-    if (sig != NULL && sig[0] != '\0') __btrc_dbus_hdr_str(&fields, 8u, "g", sig);
-    if (attach_fd >= 0) __btrc_dbus_hdr_u32(&fields, 9u, 1u);
-    __BtrcDesktopDbusBuf msg;
-    msg.len = 0u;
-    msg.data[msg.len++] = 'l';
-    msg.data[msg.len++] = 1u;
-    msg.data[msg.len++] = 0u;
-    msg.data[msg.len++] = 1u;
-    uint32_t body_len = body != NULL ? (uint32_t)body->len : 0u;
-    __btrc_dbus_u32(&msg, body_len);
-    __btrc_dbus_u32(&msg, serial);
-    __btrc_dbus_u32(&msg, (uint32_t)fields.len);
-    if (msg.len + fields.len + 8u + body_len > sizeof(msg.data)) return 0;
-    memcpy(msg.data + msg.len, fields.data, fields.len);
-    msg.len += fields.len;
-    __btrc_dbus_align(&msg, 8u);
-    if (body_len > 0u) {
-        memcpy(msg.data + msg.len, body->data, body_len);
-        msg.len += body_len;
-    }
-    return __btrc_dbus_send_all(fd, msg.data, msg.len, attach_fd);
-}
-
-static int __btrc_dbus_connect_session(int want_unix_fds) {
-    char sock_path[4096];
-    sock_path[0] = '\0';
-    const char* addr = getenv("DBUS_SESSION_BUS_ADDRESS");
-    if (addr != NULL) {
-        const char* p = strstr(addr, "unix:path=");
-        if (p != NULL) {
-            p += 10;
-            size_t i = 0u;
-            while (p[i] != '\0' && p[i] != ',' && p[i] != ';' && i + 1u < sizeof(sock_path)) {
-                sock_path[i] = p[i];
-                i++;
-            }
-            sock_path[i] = '\0';
-        }
-    }
-    if (sock_path[0] == '\0') {
-        const char* xdg = getenv("XDG_RUNTIME_DIR");
-        if (xdg == NULL || xdg[0] == '\0') return -1;
-        snprintf(sock_path, sizeof(sock_path), "%s/bus", xdg);
-    }
-    int sock_type = SOCK_STREAM;
+static int __btrc_dbus_connect_session(void) {
+    struct sockaddr_un sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sun_family = AF_UNIX;
+    if (!__btrc_os_bus_address(sa.sun_path, sizeof(sa.sun_path),
+            getenv("DBUS_SESSION_BUS_ADDRESS"), getenv("XDG_RUNTIME_DIR"))) return -1;
+    int type = SOCK_STREAM;
 #ifdef SOCK_CLOEXEC
-    sock_type |= SOCK_CLOEXEC;
+    type |= SOCK_CLOEXEC;
 #endif
-    int fd = socket(AF_UNIX, sock_type, 0);
+    int fd = socket(AF_UNIX, type, 0);
     if (fd < 0) return -1;
 #ifndef SOCK_CLOEXEC
     (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
 #endif
-    struct sockaddr_un sa;
-    memset(&sa, 0, sizeof(sa));
-    sa.sun_family = AF_UNIX;
-    if (strlen(sock_path) >= sizeof(sa.sun_path)) { close(fd); return -1; }
-    strcpy(sa.sun_path, sock_path);
     if (connect(fd, (struct sockaddr*)&sa, sizeof(sa)) != 0) { close(fd); return -1; }
-    char uid_dec[32];
-    snprintf(uid_dec, sizeof(uid_dec), "%lu", (unsigned long)geteuid());
-    char uid_hex[65];
-    size_t uid_len = strlen(uid_dec);
-    for (size_t i = 0u; i < uid_len; i++) {
-        snprintf(uid_hex + i * 2u, 3u, "%02x", (unsigned int)(unsigned char)uid_dec[i]);
-    }
-    char auth_buf[128];
-    auth_buf[0] = '\0';
-    int auth_n = snprintf(auth_buf + 1, sizeof(auth_buf) - 1u, "AUTH EXTERNAL %s\r\n", uid_hex);
-    if (auth_n <= 0 || !__btrc_dbus_send_all(fd, auth_buf, (size_t)auth_n + 1u, -1)) {
-        close(fd); return -1;
-    }
-    char line[256];
-    if (!__btrc_dbus_read_line(fd, line, sizeof(line)) || strncmp(line, "OK ", 3u) != 0) {
-        close(fd); return -1;
-    }
-    if (want_unix_fds) {
-        const char* neg = "NEGOTIATE_UNIX_FD\r\n";
-        if (!__btrc_dbus_send_all(fd, neg, strlen(neg), -1)
-                || !__btrc_dbus_read_line(fd, line, sizeof(line))
-                || strncmp(line, "AGREE_UNIX_FD", 13u) != 0) {
-            close(fd); return -1;
-        }
-    }
-    const char* begin = "BEGIN\r\n";
-    if (!__btrc_dbus_send_all(fd, begin, strlen(begin), -1)) { close(fd); return -1; }
-    if (!__btrc_dbus_build_and_send(fd, 1u, "org.freedesktop.DBus", "/org/freedesktop/DBus",
-            "org.freedesktop.DBus", "Hello", NULL, NULL, -1)
-            || !__btrc_dbus_read_reply(fd, 1u)) {
-        close(fd); return -1;
-    }
     return fd;
-}
-
-static int __btrc_encode_file_uri(const char* path, char* out, size_t cap) {
-    static const char hex[] = "0123456789ABCDEF";
-    const char* prefix = "file://";
-    size_t plen = strlen(prefix);
-    if (plen + 1u >= cap) return 0;
-    memcpy(out, prefix, plen);
-    size_t used = plen;
-    for (const unsigned char* p = (const unsigned char*)path; *p != '\0'; p++) {
-        unsigned char c = *p;
-        int safe = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
-            || c == '/' || c == '-' || c == '_' || c == '.' || c == '~';
-        if (safe) {
-            if (used + 2u > cap) return 0;
-            out[used++] = (char)c;
-        } else {
-            if (used + 4u > cap) return 0;
-            out[used++] = '%';
-            out[used++] = hex[(c >> 4) & 0x0Fu];
-            out[used++] = hex[c & 0x0Fu];
-        }
-    }
-    out[used] = '\0';
-    return 1;
 }
 #endif
 static int __btrc_posix_desktop_open(const char* path, int reveal) {
@@ -1139,51 +727,23 @@ static int __btrc_posix_desktop_open(const char* path, int reveal) {
 #elif defined(__linux__) && !defined(__ANDROID__)
     char resolved[4096];
     if (realpath(path, resolved) == NULL) return 0;
+    int file_fd = -1;
     if (!reveal) {
-        int open_flags = O_RDONLY;
+        int flags = O_RDONLY;
 #ifdef O_CLOEXEC
-        open_flags |= O_CLOEXEC;
+        flags |= O_CLOEXEC;
 #endif
-        int file_fd = open(resolved, open_flags);
+        file_fd = open(resolved, flags);
         if (file_fd < 0) return 0;
 #ifndef O_CLOEXEC
         (void)fcntl(file_fd, F_SETFD, FD_CLOEXEC);
 #endif
-        int bus_fd = __btrc_dbus_connect_session(1);
-        if (bus_fd < 0) { close(file_fd); return 0; }
-        __BtrcDesktopDbusBuf body;
-        body.len = 0u;
-        __btrc_dbus_str(&body, "");
-        __btrc_dbus_u32(&body, 0u);
-        __btrc_dbus_u32(&body, 0u);
-        int ok = __btrc_dbus_build_and_send(bus_fd, 2u, "org.freedesktop.portal.Desktop",
-            "/org/freedesktop/portal/desktop", "org.freedesktop.portal.OpenURI",
-            "OpenFile", "sha{sv}", &body, file_fd) && __btrc_dbus_read_reply(bus_fd, 2u);
-        close(file_fd);
-        close(bus_fd);
-        return ok;
-    } else {
-        char uri[4096 * 3];
-        if (!__btrc_encode_file_uri(resolved, uri, sizeof(uri))) return 0;
-        int bus_fd = __btrc_dbus_connect_session(0);
-        if (bus_fd < 0) return 0;
-        __BtrcDesktopDbusBuf arr;
-        arr.len = 0u;
-        __btrc_dbus_str(&arr, uri);
-        __BtrcDesktopDbusBuf body;
-        body.len = 0u;
-        __btrc_dbus_u32(&body, (uint32_t)arr.len);
-        if (body.len + arr.len < sizeof(body.data)) {
-            memcpy(body.data + body.len, arr.data, arr.len);
-            body.len += arr.len;
-        }
-        __btrc_dbus_str(&body, "");
-        int ok = __btrc_dbus_build_and_send(bus_fd, 2u, "org.freedesktop.FileManager1",
-            "/org/freedesktop/FileManager1", "org.freedesktop.FileManager1",
-            "ShowItems", "ass", &body, -1) && __btrc_dbus_read_reply(bus_fd, 2u);
-        close(bus_fd);
-        return ok;
     }
+    int bus_fd = __btrc_dbus_connect_session();
+    int ok = bus_fd >= 0 && __btrc_os_bus_exchange(bus_fd, (unsigned int)geteuid(), file_fd, resolved);
+    if (file_fd >= 0) close(file_fd);
+    if (bus_fd >= 0) close(bus_fd);
+    return ok;
 #else
     (void)reveal;
     return 0;

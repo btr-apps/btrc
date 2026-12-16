@@ -41,7 +41,7 @@ os = ["linux", "windows", "android", "ios"]
 
 [[package.providers]]
 module = "Shim.GUIProvider"
-implementation = "MacOS.MacOSSystemText"
+implementation = "Apple.SystemText"
 os = ["ios"]
 
 [[package.providers]]
@@ -1361,17 +1361,17 @@ os = ["macos"]
 
 [[native.frameworks]]
 name = "CoreFoundation"
-modules = ["MacOS.CoreFoundation", "MacOS.MacOSSystemText", "MacOS.MacOSSharedFrameView", "MacOS.MetalLayer", "MacOS.MacOSCanvas2DView"]
+modules = ["MacOS.CoreFoundation", "Apple.SystemText", "MacOS.MacOSSharedFrameView", "MacOS.MetalLayer", "MacOS.MacOSCanvas2DView"]
 os = ["macos"]
 
 [[native.frameworks]]
 name = "CoreGraphics"
-modules = ["UITelemetry", "UIAppDriver", "MacOS.MacOSSystemText", "MacOS.MetalLayer", "MacOS.CoreFoundation", "MacOS.MacOSCanvas2DView", "MacOS.MacOSWindow"]
+modules = ["UITelemetry", "UIAppDriver", "Apple.SystemText", "MacOS.MetalLayer", "MacOS.CoreFoundation", "MacOS.MacOSCanvas2DView", "MacOS.MacOSWindow"]
 os = ["macos"]
 
 [[native.bindings]]
-module = "MacOS.MacOSSystemText"
-header = "MacOS/CoreText.h"
+module = "Apple.SystemText"
+header = "Apple/CoreText.h"
 language = "c"
 standard = "c11"
 symbols = [
@@ -1513,7 +1513,7 @@ release = "CFRelease"
 
 [[native.frameworks]]
 name = "CoreText"
-modules = ["MacOS.MacOSSystemText", "MacOS.MacOSCanvas2DView"]
+modules = ["Apple.SystemText", "MacOS.MacOSCanvas2DView"]
 os = ["macos"]
 
 [[native.bindings]]
@@ -1955,17 +1955,17 @@ os = ["ios"]
 
 [[native.frameworks]]
 name = "CoreGraphics"
-modules = ["Shim.Shim", "MacOS.MacOSSystemText"]
+modules = ["Shim.Shim", "Apple.SystemText"]
 os = ["ios"]
 
 [[native.frameworks]]
 name = "CoreText"
-modules = ["Shim.Shim", "MacOS.MacOSSystemText"]
+modules = ["Shim.Shim", "Apple.SystemText"]
 os = ["ios"]
 
 [[native.frameworks]]
 name = "CoreFoundation"
-modules = ["MacOS.MacOSSystemText"]
+modules = ["Apple.SystemText"]
 os = ["ios"]
 
 [[native.frameworks]]

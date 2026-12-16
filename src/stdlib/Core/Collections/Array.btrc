@@ -246,8 +246,8 @@ class Array<T> implements Iterable {
 		if (self.decodingWords || !source.isValid() || offset < 0 || offset > self.len) { throw "Invalid packed scalar range"; }
 		Span<const unsigned char> bytes = source.asBytes();
 		size_t width = sizeof(T);
-		if (bytes.length % width != 0 || bytes.length / width > (size_t)(self.len - offset)) { throw "Invalid packed scalar length"; }
-		if (bytes.length == 0) { return; }
+		if (bytes.length % width != (size_t)0 || bytes.length / width > (size_t)(self.len - offset)) { throw "Invalid packed scalar length"; }
+		if (bytes.length == (size_t)0) { return; }
 		Span<T> slots = Span(self.data + offset, bytes.length / width);
 		Span<unsigned char> target = slots.asBytes();
 		target.copyFrom(bytes);
@@ -259,8 +259,8 @@ class Array<T> implements Iterable {
 	public void copyPackedScalarsTo(int offset, Span<unsigned char> target, bool bigEndian = false) {
 		if (self.decodingWords || !target.isValid() || offset < 0 || offset > self.len) { throw "Invalid packed scalar range"; }
 		size_t width = sizeof(T);
-		if (target.length % width != 0 || target.length / width > (size_t)(self.len - offset)) { throw "Invalid packed scalar length"; }
-		if (target.length == 0) { return; }
+		if (target.length % width != (size_t)0 || target.length / width > (size_t)(self.len - offset)) { throw "Invalid packed scalar length"; }
+		if (target.length == (size_t)0) { return; }
 		Span<const T> source = Span(self.data + offset, target.length / width);
 		target.copyFrom(source.asBytes());
 		self.orderPackedScalars(target, bigEndian);
@@ -272,10 +272,10 @@ class Array<T> implements Iterable {
 		Span<uint> probe = Span(&order, (size_t)1);
 		var representation = probe.asBytes();
 		bool nativeBig = representation[0] == 0;
-		if (width == 1 || nativeBig == bigEndian) { return; }
+		if (width == (size_t)1 || nativeBig == bigEndian) { return; }
 		for (size_t word = 0; word < target.length; word += width) {
-			for (size_t i = 0; i < width / 2; i++) {
-				size_t last = word + width - 1 - i;
+			for (size_t i = 0; i < width / (size_t)2; i++) {
+				size_t last = word + width - (size_t)1 - i;
 				unsigned char first = target[word + i];
 				target[word + i] = target[last];
 				target[last] = first;

@@ -130,7 +130,7 @@ class TupleShapeInputs {
 }
 
 interface ITupleShapeSelector {
-	@blocking(io, spawn) Vector<int>? select(DeclarationLowerer lowerer, TupleShapeInputs inputs);
+	@blocking(io, spawn, threadWait) Vector<int>? select(DeclarationLowerer lowerer, TupleShapeInputs inputs);
 }
 
 class DeclarationLowerer {

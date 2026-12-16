@@ -43,6 +43,7 @@ int isdigit(int value);
 int isalpha(int value);
 int tolower(int value);
 int toupper(int value);
+bool btrcBoundedSize(size_t count, size_t size, size_t available, size_t* result);
 void* btrcArenaReserve(unsigned char* arena, size_t capacity, size_t* cursor, size_t alignment, size_t header, size_t count, size_t size, int clear);
 void* btrcArenaResize(unsigned char* arena, size_t capacity, size_t* cursor, size_t alignment, size_t header, void* previous, size_t size);
 long double btrcParseReal(const char* text, char** endPointer, long double maximum);
@@ -246,18 +247,23 @@ int toupper(int value) {
 }
 #endif
 #ifndef BTRC_RT_EXTERNAL_ALLOCATOR
-void* btrcArenaReserve(unsigned char* arena, size_t capacity, size_t* cursor, size_t alignment, size_t header, size_t count, size_t size, int clear) {
+bool btrcBoundedSize(size_t count, size_t size, size_t available, size_t* result) {
     size_t zero = ((size_t)0);
-    if ((((alignment == zero) || (header < sizeof(size_t))) || ((*cursor) > capacity)) || (header > (capacity - (*cursor)))) {
-        return ((void*)0);
+    size_t halfBits = (sizeof(size_t) * ((size_t)4));
+    if (((count | size) >> halfBits) == zero) {
+        size_t product = (count * size);
+        if (product > available) {
+            return false;
+        }
+        (void)(((*result) = product));
+        return true;
     }
-    size_t available = ((capacity - (*cursor)) - header);
     size_t one = ((size_t)1);
     size_t bytes = zero;
     while (count != zero) {
         if ((count & one) != zero) {
             if (size > (available - bytes)) {
-                return ((void*)0);
+                return false;
             }
             size_t __btrc_update_old_1;
             size_t __btrc_update_rhs_2;
@@ -269,13 +275,30 @@ void* btrcArenaReserve(unsigned char* arena, size_t capacity, size_t* cursor, si
             break;
         }
         if ((size > available) || (size > (available - size))) {
-            return ((void*)0);
+            return false;
         }
         size_t __btrc_update_old_4;
         size_t __btrc_update_rhs_5;
         size_t __btrc_update_new_6;
         (void)(((__btrc_update_old_4 = size), (__btrc_update_rhs_5 = size), (__btrc_update_new_6 = (__btrc_update_old_4 + __btrc_update_rhs_5)), (size = __btrc_update_new_6), __btrc_update_new_6));
     }
+    (void)(((*result) = bytes));
+    return true;
+}
+
+void* btrcArenaReserve(unsigned char* arena, size_t capacity, size_t* cursor, size_t alignment, size_t header, size_t count, size_t size, int clear) {
+    size_t zero = ((size_t)0);
+    if ((((alignment == zero) || (header < sizeof(size_t))) || ((*cursor) > capacity)) || (header > (capacity - (*cursor)))) {
+        return ((void*)0);
+    }
+    size_t available = ((capacity - (*cursor)) - header);
+    size_t bytes = zero;
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = btrcBoundedSize(count, size, available, (&bytes))));
+    if (!__btrc_call_result_1) {
+        return ((void*)0);
+    }
+    size_t one = ((size_t)1);
     size_t mask = (alignment - one);
     if ((alignment & mask) != zero) {
         return ((void*)0);
@@ -285,10 +308,10 @@ void* btrcArenaReserve(unsigned char* arena, size_t capacity, size_t* cursor, si
         return ((void*)0);
     }
     unsigned char* block = (arena + (*cursor));
-    size_t __btrc_update_old_7;
-    size_t __btrc_update_rhs_8;
-    size_t __btrc_update_new_9;
-    (void)(((__btrc_update_old_7 = (*cursor)), (__btrc_update_rhs_8 = ((header + bytes) + padding)), (__btrc_update_new_9 = (__btrc_update_old_7 + __btrc_update_rhs_8)), ((*cursor) = __btrc_update_new_9), __btrc_update_new_9));
+    size_t __btrc_update_old_2;
+    size_t __btrc_update_rhs_3;
+    size_t __btrc_update_new_4;
+    (void)(((__btrc_update_old_2 = (*cursor)), (__btrc_update_rhs_3 = ((header + bytes) + padding)), (__btrc_update_new_4 = (__btrc_update_old_2 + __btrc_update_rhs_3)), ((*cursor) = __btrc_update_new_4), __btrc_update_new_4));
     (void)(memcpy(block, (&bytes), sizeof(size_t)));
     unsigned char* result = (block + header);
     if (clear != 0) {

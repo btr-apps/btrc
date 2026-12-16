@@ -4,8 +4,8 @@
 /* Public C11 declarations for btrc ARC zeroing weak references and
  * main-thread UI destructor affinity hooks.
  *
- * The corresponding pre-authored helper bodies live in src/runtime/core/arc.c
- * and are materialized by the compiler runtime catalog (manifest.toml). */
+ * ArcWeak.btrc owns lifetime and dispatch policy. arc.c supplies atomic
+ * access, thread identity and callback invocation for the C ABI. */
 
 #include <stdint.h>
 
@@ -13,13 +13,16 @@
 extern "C" {
 #endif
 
-/* Zeroing weak reference runtime API. */
+/* Retain a borrowed live object as an opaque weak handle. A successful
+ * load returns an owned strong reference. Keep the handle alive through
+ * the load. Store replaces a slot's weak reference, releasing the old one. */
 void* btrc_weak_retain(void* object);
 void btrc_weak_release(void* weak_handle);
 void* btrc_weak_load(void* weak_handle);
 void btrc_weak_store(void** slot, void* new_strong_obj);
 
-/* Main-thread UI destructor affinity API for @ui classes. */
+/* A zero token registers the calling thread. The dispatcher takes
+ * responsibility for the destruction call on a different thread. */
 typedef void (*BtrcUiDestroyDispatcher)(void (*destroy_fn)(void*), void* obj);
 
 uint64_t btrc_current_thread_token(void);

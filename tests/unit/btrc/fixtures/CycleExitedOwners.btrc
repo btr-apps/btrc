@@ -1,0 +1,20 @@
+// A failed constructor may touch merge queues belonging to many exited
+// threads. Adjacent drops for one owner require only one later drain.
+@noThrow
+int exercise_exited_owners() {
+	struct BtrcCycleExits exits = {0};
+	cycle_defer_exit(&exits, (void*)0);
+	if (exits.count != 0 || exits.contexts != (void**)0) { return 32; }
+	int owners[513];
+	int count = (int)(sizeof(owners) / sizeof(owners[0]));
+	for (int i = 0; i < count; i++) {
+		cycle_defer_exit(&exits, &owners[i]);
+		cycle_defer_exit(&exits, &owners[i]);
+		if (exits.count != i + 1) { return 33; }
+	}
+	for (int i = 0; i < count; i++) {
+		if (exits.contexts[i] != &owners[i]) { return 34; }
+	}
+	safe_realloc(exits.contexts, (size_t)0);
+	return 0;
+}

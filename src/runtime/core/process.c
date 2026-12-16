@@ -7,8 +7,7 @@ static int __btrc_descriptor_close_bound(void) {
     if (getrlimit(RLIMIT_NOFILE, &limit) != 0) return -1;
     uintmax_t bound = (uintmax_t)limit.rlim_max;
 #if defined(__APPLE__)
-    if (bound == (uintmax_t)RLIM_INFINITY
-            || bound > (uintmax_t)1048576) {
+    if (bound == (uintmax_t)RLIM_INFINITY || bound > (uintmax_t)1048576) {
         int system_bound = 0;
         size_t size = sizeof(system_bound);
         if (sysctlbyname("kern.maxfilesperproc", &system_bound, &size,
@@ -18,39 +17,37 @@ static int __btrc_descriptor_close_bound(void) {
         bound = (uintmax_t)system_bound;
     }
 #endif
-    if (bound == (uintmax_t)RLIM_INFINITY
-            || bound < (uintmax_t)3
-            || bound > (uintmax_t)1048576)
-        return -1;
-    return (int)bound;
+    return __btrc_process_finite_bound(bound, RLIM_INFINITY, 1048576);
 }
 /* btrc-runtime-helper:end __btrc_descriptor_close_bound */
-/* btrc-runtime-helper:begin __btrc_close_descriptors_from */
+/* btrc-runtime-helper:begin __btrc_process_close_native */
 #if defined(__linux__)
 #include <sys/syscall.h>
 #endif
 #if defined(__linux__) && defined(SYS_close_range)
 extern long syscall(long number, ...);
 #endif
-static int __btrc_close_descriptor_range(
-        unsigned int first, unsigned int last, int bound) {
-    if (first > last) return 0;
+static int __btrc_process_close_native(unsigned int first, unsigned int last) {
 #if defined(__linux__) && defined(SYS_close_range)
-    if (syscall((long)SYS_close_range, first, last, 0U) == 0L) return 0;
+    return syscall((long)SYS_close_range, first, last, 0U) == 0L ? 0 : -1;
+#else
+    (void)first; (void)last;
+    return -1;
 #endif
-    if (bound < 3) return -1;
-    unsigned int end = last == ~0U || last >= (unsigned int)bound
-        ? (unsigned int)bound : last + 1U;
-    for (unsigned int descriptor = first; descriptor < end; descriptor++) {
-        int closed = close(descriptor);
-        /* close(2) may already have released the descriptor when it
-         * reports EINTR. Retrying can close an unrelated descriptor that
-         * a signal handler opened in the meantime; continuing could leak
-         * that replacement into exec. Fail closed instead. */
-        if (closed != 0 && errno != EBADF) return -1;
-    }
-    return 0;
 }
+/* btrc-runtime-helper:end __btrc_process_close_native */
+/* btrc-runtime-helper:begin __btrc_process_close_one */
+static int __btrc_process_close_one(int descriptor) {
+    return close(descriptor) == 0 || errno == EBADF ? 0 : -1;
+}
+/* btrc-runtime-helper:end __btrc_process_close_one */
+/* btrc-runtime-helper:begin __btrc_process_bad_preservation */
+static int __btrc_process_bad_preservation(void) {
+    errno = EINVAL;
+    return -1;
+}
+/* btrc-runtime-helper:end __btrc_process_bad_preservation */
+/* btrc-runtime-helper:begin __btrc_close_descriptors_from */
 static int __btrc_close_descriptors_from(int bound) {
 #if defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) || defined(__DragonFly__)
     closefrom(3);
@@ -60,94 +57,78 @@ static int __btrc_close_descriptors_from(int bound) {
 #endif
 }
 /* btrc-runtime-helper:end __btrc_close_descriptors_from */
-/* btrc-runtime-helper:begin __btrc_close_descriptors_except */
-static int __btrc_close_descriptors_except(
-        int bound, int preserved) {
-    if (preserved < 3) return -1;
-    if (__btrc_close_descriptor_range(
-            3U, (unsigned int)preserved - 1U, bound) != 0)
-        return -1;
-    return __btrc_close_descriptor_range(
-        (unsigned int)preserved + 1U, ~0U, bound);
+/* btrc-runtime-helper:begin __btrc_process_cloexec */
+static int __btrc_process_cloexec(int descriptor) {
+    int flags = fcntl(descriptor, F_GETFD, 0);
+    if (flags < 0) return -1;
+    return fcntl(descriptor, F_SETFD, flags | FD_CLOEXEC);
 }
-/* btrc-runtime-helper:end __btrc_close_descriptors_except */
-/* btrc-runtime-helper:begin __btrc_close_descriptors_except_many */
-static int __btrc_close_descriptors_except_many(
-        int bound, const int* preserved, int count) {
-    if (bound < 3 || count < 0 || (count > 0 && preserved == NULL)) {
-        errno = EINVAL;
-        return -1;
-    }
-    int previous = 2;
-    for (int index = 0; index < count; index++) {
-        int descriptor = preserved[index];
-        if (descriptor < 3 || descriptor >= bound
-                || descriptor <= previous) {
-            errno = EINVAL;
-            return -1;
-        }
-        previous = descriptor;
-    }
-    unsigned int first = 3U;
-    for (int index = 0; index < count; index++) {
-        int descriptor = preserved[index];
-        if (__btrc_close_descriptor_range(
-                first, (unsigned int)descriptor - 1U, bound) != 0)
-            return -1;
-        first = (unsigned int)descriptor + 1U;
-    }
-    return __btrc_close_descriptor_range(first, ~0U, bound);
+/* btrc-runtime-helper:end __btrc_process_cloexec */
+/* btrc-runtime-helper:begin __btrc_process_dup_cloexec */
+static int __btrc_process_dup_cloexec(int descriptor) {
+    return fcntl(descriptor, F_DUPFD_CLOEXEC, 3);
 }
-/* btrc-runtime-helper:end __btrc_close_descriptors_except_many */
-/* btrc-runtime-helper:begin __btrc_move_descriptor_outside_stdio */
-static int __btrc_move_descriptor_outside_stdio(int* descriptor) {
-    if (descriptor == NULL || *descriptor < 0) return -1;
-    int original = *descriptor;
-    if (original > STDERR_FILENO) return 0;
-    int flags = fcntl(original, F_GETFD, 0);
-    if (flags < 0
-            || fcntl(original, F_SETFD, flags | FD_CLOEXEC) != 0)
-        return -1;
-    int moved = fcntl(original, F_DUPFD_CLOEXEC, 3);
-    if (moved < 0) return -1;
-    *descriptor = -1;
-    if (close(original) != 0) {
-        int close_error = errno;
-        /* The original may already name another descriptor. Never retry
-         * or return it to a caller that would close it again. The known
-         * duplicate is CLOEXEC even if its cleanup is interrupted. */
-        int current_flags = fcntl(original, F_GETFD, 0);
-        if (current_flags >= 0)
-            (void)fcntl(original, F_SETFD, current_flags | FD_CLOEXEC);
-        (void)close(moved);
-        errno = close_error;
-        return -1;
-    }
-    *descriptor = moved;
+/* btrc-runtime-helper:end __btrc_process_dup_cloexec */
+/* btrc-runtime-helper:begin __btrc_process_close_error */
+static int __btrc_process_close_error(int descriptor) {
+    return close(descriptor) == 0 ? 0 : errno;
+}
+/* btrc-runtime-helper:end __btrc_process_close_error */
+/* btrc-runtime-helper:begin __btrc_process_restore_error */
+static int __btrc_process_restore_error(int error) {
+    errno = error;
+    return -1;
+}
+/* btrc-runtime-helper:end __btrc_process_restore_error */
+/* btrc-runtime-helper:begin __btrc_process_fd_action */
+#if defined(__APPLE__)
+#include <spawn.h>
+#endif
+static int __btrc_process_fd_action(void* destination, int source, int target) {
+#if defined(__APPLE__) && defined(POSIX_SPAWN_CLOEXEC_DEFAULT)
+    posix_spawn_file_actions_t* actions = (posix_spawn_file_actions_t*)destination;
+    if (target < 0) return posix_spawn_file_actions_addclose(actions, source);
+    if (source < 0) return posix_spawn_file_actions_addinherit_np(actions, target);
+    return posix_spawn_file_actions_adddup2(actions, source, target);
+#elif defined(__linux__)
+    (void)destination;
+    return dup2(source, target) < 0 ? -1 : 0;
+#else
+    (void)destination; (void)source; (void)target;
+    return -1;
+#endif
+}
+/* btrc-runtime-helper:end __btrc_process_fd_action */
+/* btrc-runtime-helper:begin __btrc_process_signal_default */
+static int __btrc_process_signal_default(int number) {
+    struct sigaction current;
+    if (sigaction(number, NULL, &current) != 0) return errno == EINVAL ? 0 : -1;
+    if (current.sa_handler == SIG_DFL) return 0;
+    /* exec retains SIG_IGN, so ignored signals need resetting too. */
+    struct sigaction reset;
+    memset(&reset, 0, sizeof(reset));
+    reset.sa_handler = SIG_DFL;
+    if (sigemptyset(&reset.sa_mask) != 0 || sigaction(number, &reset, NULL) != 0)
+        return errno == EINVAL ? 0 : -1;
     return 0;
 }
-/* btrc-runtime-helper:end __btrc_move_descriptor_outside_stdio */
+/* btrc-runtime-helper:end __btrc_process_signal_default */
 /* btrc-runtime-helper:begin __btrc_posix_spawn_cloexec */
+#if defined(__APPLE__) || defined(__linux__)
+static int __btrc_spawn_pipe(int* descriptors) {
+    if (pipe(descriptors) != 0) return -1;
+    if (__btrc_process_prepare_pipe(descriptors) == 0) return 0;
+    int saved = errno;
+    if (descriptors[0] >= 0) (void)close(descriptors[0]);
+    if (descriptors[1] >= 0) (void)close(descriptors[1]);
+    errno = saved;
+    return -1;
+}
+#endif
 #if defined(__APPLE__)
 #include <spawn.h>
 #include <sys/event.h>
 #include <sys/sysctl.h>
-static int __btrc_spawn_map_descriptor(
-        posix_spawn_file_actions_t* actions, int source, int target,
-        int inherit_target) {
-    if (source >= 0)
-        return posix_spawn_file_actions_adddup2(actions, source, target);
-    if (inherit_target)
-        return posix_spawn_file_actions_addinherit_np(actions, target);
-    return 0;
-}
-static int __btrc_spawn_close_source(
-        posix_spawn_file_actions_t* actions, int source,
-        int first, int second) {
-    if (source <= STDERR_FILENO || source == first || source == second)
-        return 0;
-    return posix_spawn_file_actions_addclose(actions, source);
-}
 static int __btrc_spawn_open_max_bound(void) {
     struct rlimit limit;
     uintmax_t bound = (uintmax_t)1024;
@@ -164,9 +145,7 @@ static int __btrc_spawn_open_max_bound(void) {
                 bound = (uintmax_t)4096;
         }
     }
-    if (bound < (uintmax_t)3) bound = (uintmax_t)3;
-    if (bound > (uintmax_t)65536) bound = (uintmax_t)65536;
-    return (int)bound;
+    return __btrc_process_scan_bound(bound, RLIM_INFINITY, 65536);
 }
 static void __btrc_spawn_terminate_group(int kq, pid_t child_pid) {
     if (kill(-child_pid, SIGTERM) != 0 && errno == ESRCH)
@@ -187,11 +166,7 @@ static void __btrc_spawn_terminate_group(int kq, pid_t child_pid) {
 static void __btrc_spawn_attach_parent_death_watcher(
         pid_t parent_pid, pid_t child_pid) {
     int ready_pipe[2];
-    if (pipe(ready_pipe) != 0) return;
-    int f0 = fcntl(ready_pipe[0], F_GETFD, 0);
-    int f1 = fcntl(ready_pipe[1], F_GETFD, 0);
-    if (f0 >= 0) (void)fcntl(ready_pipe[0], F_SETFD, f0 | FD_CLOEXEC);
-    if (f1 >= 0) (void)fcntl(ready_pipe[1], F_SETFD, f1 | FD_CLOEXEC);
+    if (__btrc_spawn_pipe(ready_pipe) != 0) return;
     int close_bound = __btrc_spawn_open_max_bound();
     pid_t mid = fork();
     if (mid < (pid_t)0) {
@@ -215,9 +190,7 @@ static void __btrc_spawn_attach_parent_death_watcher(
             if (devnull > STDERR_FILENO && devnull != ready_pipe[1])
                 (void)close(devnull);
         }
-        for (int fd = 3; fd < close_bound; fd++) {
-            if (fd != ready_pipe[1]) (void)close(fd);
-        }
+        __btrc_process_watcher_close(close_bound, ready_pipe[1]);
         int kq = kqueue();
         if (kq < 0) {
             (void)close(ready_pipe[1]);
@@ -274,26 +247,6 @@ static void __btrc_spawn_attach_parent_death_watcher(
 }
 #elif defined(__linux__)
 #include <sys/prctl.h>
-#include <sys/syscall.h>
-#if defined(SYS_close_range)
-extern long syscall(long number, ...);
-#endif
-static int __btrc_linux_spawn_close_except(int bound, int preserved) {
-    if (preserved < 3) return -1;
-#if defined(SYS_close_range)
-    if (preserved == 3
-            || syscall((long)SYS_close_range, 3U, (unsigned int)preserved - 1U, 0U) == 0L) {
-        if (syscall((long)SYS_close_range, (unsigned int)preserved + 1U, ~0U, 0U) == 0L)
-            return 0;
-    }
-#endif
-    if (bound < 3) return -1;
-    for (int fd = 3; fd < bound; fd++) {
-        if (fd == preserved) continue;
-        if (close(fd) != 0 && errno != EBADF) return -1;
-    }
-    return 0;
-}
 #endif
 static pid_t __btrc_posix_spawn_cloexec(
         const char* executable, char** argv, char** envp,
@@ -313,28 +266,8 @@ static pid_t __btrc_posix_spawn_cloexec(
         errno = error;
         return (pid_t)-1;
     }
-    error = __btrc_spawn_map_descriptor(
-        &actions, stdout_source, STDOUT_FILENO, inherit_stdout);
-    if (error == 0) {
-        if (combine)
-            error = posix_spawn_file_actions_adddup2(
-                &actions, STDOUT_FILENO, STDERR_FILENO);
-        else
-            error = __btrc_spawn_map_descriptor(
-                &actions, stderr_source, STDERR_FILENO, inherit_stderr);
-    }
-    if (error == 0)
-        error = __btrc_spawn_map_descriptor(
-            &actions, stdin_source, STDIN_FILENO, inherit_stdin);
-    if (error == 0)
-        error = __btrc_spawn_close_source(
-            &actions, stdout_source, -1, -1);
-    if (error == 0)
-        error = __btrc_spawn_close_source(
-            &actions, stderr_source, stdout_source, -1);
-    if (error == 0)
-        error = __btrc_spawn_close_source(
-            &actions, stdin_source, stdout_source, stderr_source);
+    error = __btrc_process_redirect(&actions, stdout_source, stderr_source, stdin_source,
+        combine, inherit_stdin, inherit_stdout, inherit_stderr);
     if (error == 0 && cwd != NULL && cwd[0] != '\0') {
         /* macOS 26 replaced the _np spelling with the plain POSIX one and
          * deprecated the old name. Picking the spelling the deployment target
@@ -374,38 +307,10 @@ static pid_t __btrc_posix_spawn_cloexec(
 #elif defined(__linux__)
     (void)inherit_stdin; (void)inherit_stdout; (void)inherit_stderr;
     if (!kill_on_parent_death) return (pid_t)-2;
-    struct rlimit limit;
-    int close_bound = 1024;
-    if (getrlimit(RLIMIT_NOFILE, &limit) == 0
-            && limit.rlim_max != RLIM_INFINITY
-            && limit.rlim_max >= 3
-            && limit.rlim_max <= 1048576) {
-        close_bound = (int)limit.rlim_max;
-    }
+    int close_bound = __btrc_descriptor_close_bound();
+    if (close_bound < 3) close_bound = 1024;
     int err_pipe[2];
-    if (pipe(err_pipe) != 0) return (pid_t)-1;
-    for (int idx = 0; idx < 2; idx++) {
-        int fl = fcntl(err_pipe[idx], F_GETFD, 0);
-        if (fl < 0 || fcntl(err_pipe[idx], F_SETFD, fl | FD_CLOEXEC) != 0) {
-            int saved = errno;
-            (void)close(err_pipe[0]);
-            (void)close(err_pipe[1]);
-            errno = saved;
-            return (pid_t)-1;
-        }
-        if (err_pipe[idx] <= STDERR_FILENO) {
-            int moved = fcntl(err_pipe[idx], F_DUPFD_CLOEXEC, 3);
-            int saved = errno;
-            (void)close(err_pipe[idx]);
-            if (moved < 0) {
-                if (idx == 0) (void)close(err_pipe[1]);
-                else (void)close(err_pipe[0]);
-                errno = saved;
-                return (pid_t)-1;
-            }
-            err_pipe[idx] = moved;
-        }
-    }
+    if (__btrc_spawn_pipe(err_pipe) != 0) return (pid_t)-1;
     sigset_t blocked;
     sigset_t previous_mask;
     if (sigfillset(&blocked) != 0
@@ -428,29 +333,12 @@ static pid_t __btrc_posix_spawn_cloexec(
         }
         if (getppid() != parent_pid) _exit(143);
         (void)setpgid((pid_t)0, (pid_t)0);
-        int ok = 1;
-        if (stdout_source >= 0 && dup2(stdout_source, STDOUT_FILENO) < 0) ok = 0;
-        if (ok) {
-            if (combine) {
-                if (dup2(STDOUT_FILENO, STDERR_FILENO) < 0) ok = 0;
-            } else if (stderr_source >= 0 && dup2(stderr_source, STDERR_FILENO) < 0) {
-                ok = 0;
-            }
-        }
-        if (ok && stdin_source >= 0 && dup2(stdin_source, STDIN_FILENO) < 0) ok = 0;
+        int ok = __btrc_process_redirect(NULL, stdout_source, stderr_source, stdin_source,
+            combine, 0, 0, 0) == 0;
         if (ok && cwd != NULL && cwd[0] != '\0' && chdir(cwd) != 0) ok = 0;
-        if (ok && __btrc_linux_spawn_close_except(close_bound, err_pipe[1]) != 0) ok = 0;
+        if (ok && __btrc_close_descriptors_except(close_bound, err_pipe[1]) != 0) ok = 0;
         if (ok) {
-            /* Ignored signals are reset too, as on the posix_spawn path. */
-            for (int sig = 1; sig < NSIG; sig++) {
-                struct sigaction cur;
-                if (sigaction(sig, NULL, &cur) != 0) continue;
-                if (cur.sa_handler == SIG_DFL) continue;
-                struct sigaction rst;
-                memset(&rst, 0, sizeof(rst));
-                rst.sa_handler = SIG_DFL;
-                if (sigemptyset(&rst.sa_mask) == 0) (void)sigaction(sig, &rst, NULL);
-            }
+            (void)__btrc_process_reset_signals(NSIG, 0);
             if (sigprocmask(SIG_SETMASK, &previous_mask, NULL) != 0) ok = 0;
         }
         if (ok) (void)execve(executable, argv, envp);
@@ -563,24 +451,7 @@ static int __btrc_exec_signal_guard_parent_end(
 static int __btrc_exec_signal_guard_child_end(
         const sigset_t* previous_mask) {
     if (previous_mask == NULL) { errno = EINVAL; return -1; }
-    for (int signal_number = 1; signal_number < NSIG; signal_number++) {
-        struct sigaction current;
-        if (sigaction(signal_number, NULL, &current) != 0) {
-            if (errno == EINVAL) continue;
-            return -1;
-        }
-        /* An ignored signal is reset as well: exec keeps SIG_IGN, and a
-         * child must not inherit a background job's ignored SIGINT. */
-        if (current.sa_handler == SIG_DFL) continue;
-        struct sigaction reset;
-        memset(&reset, 0, sizeof(reset));
-        reset.sa_handler = SIG_DFL;
-        if (sigemptyset(&reset.sa_mask) != 0
-                || sigaction(signal_number, &reset, NULL) != 0) {
-            if (errno == EINVAL) continue;
-            return -1;
-        }
-    }
+    if (__btrc_process_reset_signals(NSIG, 1) != 0) return -1;
     if (sigprocmask(SIG_SETMASK, previous_mask, NULL) != 0)
         return -1;
     return 0;
@@ -698,9 +569,7 @@ static int __btrc_posix_descriptor_limit_bound(void) {
 #else
     struct rlimit limit;
     if (getrlimit(RLIMIT_NOFILE, &limit) != 0) return -1;
-    if (limit.rlim_max == RLIM_INFINITY || limit.rlim_max > (rlim_t)1048576) return 1048576;
-    if (limit.rlim_max < (rlim_t)3) return 3;
-    return (int)limit.rlim_max;
+    return __btrc_process_scan_bound(limit.rlim_max, RLIM_INFINITY, 1048576);
 #endif
 }
 /* btrc-runtime-helper:end __btrc_posix_descriptor_limit_bound */
@@ -719,10 +588,8 @@ static int __btrc_posix_exit_code(int raw) {
 #if defined(_WIN32)
     return raw;
 #else
-    if (raw == -1) return 127;
-    if (WIFEXITED(raw)) return WEXITSTATUS(raw);
-    if (WIFSIGNALED(raw)) return 128 + WTERMSIG(raw);
-    return raw;
+    return __btrc_process_exit_status(raw, WIFEXITED(raw), WEXITSTATUS(raw),
+        WIFSIGNALED(raw) ? WTERMSIG(raw) : 0);
 #endif
 }
 /* btrc-runtime-helper:end __btrc_posix_exit_code */

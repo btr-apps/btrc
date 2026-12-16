@@ -11,6 +11,7 @@ class RuntimeReferenceCollector {
 	 * atomic types, calls and constants. */
 	private Map<string, bool> structuredHeaders = {};
 	private Map<string, bool> scannedTypes = {};
+	private Map<string, bool> definedRecords = {};
 
 	public RuntimeReferenceCollector(RuntimeHelperCatalog catalog) { self.catalog = catalog; }
 
@@ -22,6 +23,8 @@ class RuntimeReferenceCollector {
 		Map<string, bool> used = {};
 		self.structuredHeaders = {};
 		self.scannedTypes = {};
+		self.definedRecords = {};
+		for record in module.structDefs { self.definedRecords.put(record.name, true); }
 
 		int functionIndex = 0;
 		while (functionIndex < module.functions.length) {
@@ -134,7 +137,7 @@ class RuntimeReferenceCollector {
 			if (start < index) {
 				string identifier = cType.substring(start, index - start);
 				string provider = self.catalog.helperProvidingType(identifier);
-				if (provider != "") { used.put(provider, true); }
+				if (provider != "" && !self.definedRecords.has(identifier)) { used.put(provider, true); }
 			}
 		}
 	}

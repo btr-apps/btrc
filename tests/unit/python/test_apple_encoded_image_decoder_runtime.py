@@ -214,7 +214,7 @@ def test_imageio_provider(compiler, fixture, hooks, tmp_path, request, sdk_envir
 def test_system_text_failure_cleanup(compiler, tmp_path, request, sdk_environment):
     source = tmp_path / "SystemTextCleanup.btrc"
     source.write_text("""import Library.Media.Image.Apple.AppleEncodedImageDecoder;
-import Library.UI.Native.MacOS.MacOSSystemText;
+import Library.UI.Native.Apple.SystemText;
 import Library.UI.Fonts.TextRun;
 import Library.Media.Image;
 #include <assert.h>
@@ -225,7 +225,7 @@ int systemTextCreations();
 void rasterOnce(int failure) {
     bool caught = false;
     try {
-        var text = MacOSSystemText.raster(TextRun("Mgyp café", 20, 28, 700));
+        var text = AppleSystemText.raster(TextRun("Mgyp café", 20, 28, 700));
         assert(failure == 0 && text.width > 20 && text.height >= 28);
         int coverage = 0;
         for (int y = 0; y < text.height; y++) {
@@ -300,7 +300,7 @@ def test_imageio_binding_requires_reader_before_emitting_code(tmp_path, monkeypa
 
 @pytest.mark.parametrize("text_first", [False, True])
 def test_imageio_and_system_text_share_managed_sdk_resources(compiler, text_first, tmp_path, request, sdk_environment):
-    imports = ["Library.Media.Image.Apple.AppleEncodedImageDecoder", "Library.UI.Native.MacOS.MacOSSystemText"]
+    imports = ["Library.Media.Image.Apple.AppleEncodedImageDecoder", "Library.UI.Native.Apple.SystemText"]
     if text_first:
         imports.reverse()
     source = tmp_path / "CombinedNativeRaster.btrc"
@@ -317,7 +317,7 @@ import ./ImageIoSamples.btrc;
 
 int main() {
 	for (int iteration = 0; iteration < 64; iteration++) {
-		var text = MacOSSystemText.raster(TextRun("Mgyp café", 20, 28, iteration % 2 == 0 ? 400 : 700));
+		var text = AppleSystemText.raster(TextRun("Mgyp café", 20, 28, iteration % 2 == 0 ? 400 : 700));
 		assert(text.width > 20 && text.height >= 28);
 		int coverage = 0;
 		for (int y = 0; y < text.height; y++) {

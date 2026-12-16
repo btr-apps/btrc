@@ -1,6 +1,9 @@
 // Compiled alongside the restricted provider and linked to the same
 // checked allocators and index helpers as the production collector.
 @noThrow
+int exercise_exited_owners();
+
+@noThrow
 int exercise_failure_batch() {
 	if (cycle_next_capacity(0, "unused") != 256 || cycle_next_capacity(256, "unused") != 512
 			|| cycle_capacity_bytes(3, sizeof(int), "unused") != (size_t)3 * sizeof(int)) { return 10; }
@@ -29,5 +32,19 @@ int exercise_failure_batch() {
 	safe_realloc(second, (size_t)0);
 	batch.count = 1;
 	if (cycle_defer_root(&batch, &objects[0]) == (const char*)0) { return 30; }
-	return 0;
+	struct BtrcCycleIndex visited = {0};
+	struct BtrcCyclePath path = {0};
+	for (int i = 0; i < 300; i++) {
+		if (cycle_reverse_add(&path, &visited, &objects[i], i - 1) == 0
+				|| cycle_reverse_add(&path, &visited, &objects[i], i - 1) != 0) { return 15; }
+		if (path.parent[i] != i - 1 || path.queue[i] != &objects[i]) { return 31; }
+	}
+	visited.epoch = ~0U;
+	int live = 7;
+	if (cycle_reverse_search(&path, &visited, (void*)0, &live) != 0 || live != -1
+			|| visited.epoch != 1U || visited.count != 0
+			|| cycle_reverse_add(&path, &visited, &objects[0], -1) == 0) { return 16; }
+	cycle_release_path(&path);
+	cycle_release_index(&visited);
+	return exercise_exited_owners();
 }

@@ -187,6 +187,18 @@ def test_incomplete_source_installation_keeps_reference_identity(tmp_path):
     assert fingerprint.compiler_identity().startswith("reference:")
 
 
+def test_selfhost_forwards_worker_budget(tmp_path):
+    root = tmp_path / "source"
+    _tree(root)
+
+    def run(command, **kwargs):
+        assert command[command.index("--jobs") + 1] == "3"
+        _transpile(command, **kwargs)
+
+    build = SelfhostCompilerBuild(run)
+    build.transpile(root, CompilerBuildIdentity.ENTRIES[0], "linux-x86_64", tmp_path / "compiler.c", jobs=3)
+
+
 def test_build_receipt_preserves_transpile_snapshot_after_checkout_changes(tmp_path):
     root = tmp_path / "source tree"
     inventory = _tree(root)

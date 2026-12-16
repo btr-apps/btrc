@@ -1691,7 +1691,7 @@ def _prebuilt_project(compiler, request, tmp_path, monkeypatch, exports, *, chil
     )
     shared = RecordingCache()
 
-    def build(app, source, *, fresh=False, jobs=1):
+    def build(app, source, *, fresh=False, jobs=1, debug=False):
         entry = (app_root or tmp_path) / f"{app}.btrc"
         entry.write_text(source)
         if compiler == "python":
@@ -1699,7 +1699,9 @@ def _prebuilt_project(compiler, request, tmp_path, monkeypatch, exports, *, chil
                 include_stdlib=False,
                 module_units=True,
                 module_jobs=jobs,
-                units_prefix=str(tmp_path / "app"),
+                debug=debug,
+                units_prefix=str(tmp_path / (app if debug else "app")),
+                generated_c_path=str(tmp_path / app / "program.c") if debug else None,
                 profile=True,
                 target=target,
             )
@@ -1711,10 +1713,13 @@ def _prebuilt_project(compiler, request, tmp_path, monkeypatch, exports, *, chil
             return "\n".join(result.profile), (result.c_unit_names, result.c_units, result.c_headers, result.c_source)
         store = f"fresh-{app}" if fresh else "shared"
         flags = ["--no-stdlib"]
+        if debug:
+            flags.append("--debug")
         if target:
             flags.extend(["--target", target])
         proc, units, headers, primary = _run_compile(
-            compiler, request, entry.parent, entry.name, tmp_path / f"{app}-{store}", tmp_path / store, flags, jobs=jobs
+            compiler, request, entry.parent, entry.name, tmp_path / (app if debug else f"{app}-{store}"),
+            tmp_path / store, flags, jobs=jobs
         )
         assert proc.returncode == 0, proc.stderr
         return proc.stderr, (tuple(units), tuple(units.values()), headers, primary)
@@ -2258,6 +2263,22 @@ def test_direct_sdk_package_receipt_checks_ordered_layout(compiler, request, tmp
     profile, changed = build("Reordered", app)
     assert "prebuilt-package=" not in profile, profile
     assert changed == build("Reordered", app, fresh=True)[1]
+
+
+def test_debug_client_reuses_release_syntax_with_its_own_line_directives(compiler, request, tmp_path, monkeypatch):
+    library, build = _prebuilt_project(compiler, request, tmp_path, monkeypatch, ["Mixed"])
+    (library / "Mixed.btrc").write_text(
+        "class Cell<T> { public T item; public Cell(T value) { self.item = value; } }\n"
+        "class Provider { class int first() { return 1; } class int second() { return 2; } }\n"
+    )
+    imports = "import Library.Mixed;\n"
+    build("Seed", imports + "int main() { return Provider.first(); }\n")
+    source = imports + "int main() { var cell = new Cell<int>(Provider.second()); return cell.item; }\n"
+    profile, reused = build("Player", source, debug=True, jobs=2)
+    assert "prebuilt-stdlib-interfaces=1" in profile and "prebuilt-stdlib=" not in profile, profile
+    assert any("Provider_second(" in unit for unit in reused[1])
+    assert any("#line" in unit and "Player.btrc" in unit for unit in (*reused[1], reused[3]))
+    assert reused == build("Player", source, fresh=True, debug=True)[1]
 
 
 def test_auxiliary_client_reuses_syntax_but_recomputes_reachability(compiler, request, tmp_path, monkeypatch):

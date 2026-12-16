@@ -1,0 +1,293 @@
+//! Zeroing weak references. The registry owns one reference to each live
+//! box. A slot or a raw weak handle owns another. A load pins the target
+//! through promotion, even if the last strong reference is being released.
+//! The target supplies the atomic operations and its aligned lock storage.
+
+struct BtrcWeakLink {
+	void* target;
+	struct BtrcWeakLink* next;
+};
+
+@noThrow
+size_t ptr_hash(const void* address);
+@noThrow
+void* safe_calloc(size_t count, size_t width);
+@noThrow
+void storage_free(void* address);
+@noThrow
+void runtime_fatal(const char* message);
+
+@noThrow
+struct BtrcWeakLink** weak_lock_bucket(size_t hash);
+@noThrow
+void weak_unlock_bucket(size_t hash);
+@noThrow
+void weak_lock_slot(size_t hash);
+@noThrow
+void weak_unlock_slot(size_t hash);
+@noThrow
+int weak_active_boxes();
+@noThrow
+void weak_adjust_boxes(int change);
+@noThrow
+size_t weak_box_bytes();
+@noThrow
+void weak_init_box(struct BtrcWeakLink* box, unsigned int references);
+@noThrow
+unsigned int weak_keep_box(struct BtrcWeakLink* box);
+@noThrow
+unsigned int weak_drop_box(struct BtrcWeakLink* box);
+
+@noThrow
+unsigned int weak_readers(struct BtrcWeakLink* box);
+@noThrow
+bool weak_admit(struct BtrcWeakLink* box, unsigned int* observed, unsigned int desired);
+@noThrow
+void weak_depart(struct BtrcWeakLink* box);
+@noThrow
+void weak_mark(struct BtrcWeakLink* box, unsigned int mask);
+@noThrow
+void weak_relax();
+
+@noThrow
+bool weak_biased();
+@noThrow
+bool weak_traced(void* object);
+@noThrow
+size_t weak_enter(void* object, bool lock);
+@noThrow
+void weak_leave(void* object, bool lock, size_t stripe);
+@noThrow
+bool weak_live(void* object);
+@noThrow
+bool weak_local_owner(void* object, bool resolve);
+@noThrow
+int weak_count(void* object);
+@noThrow
+int weak_bias(void* object);
+@noThrow
+int weak_pin(void* object);
+@noThrow
+bool weak_add_reference(void* object, int* observed, int desired, bool merging);
+@noThrow
+void weak_clear_witness(void* object);
+
+@noThrow
+unsigned long long ui_raw_thread();
+@noThrow
+unsigned long long ui_registered_thread();
+
+// The shard protects the chain. Returning the link itself lets a removal
+// splice either the head or an interior entry with the same single write.
+@noThrow
+struct BtrcWeakLink** weak_find(struct BtrcWeakLink** link, void* object) {
+	while (*link != (struct BtrcWeakLink*)0) {
+		struct BtrcWeakLink* current = *link;
+		if (current->target == object) { break; }
+		link = &current->next;
+	}
+	return link;
+}
+
+// A merge can leave some strong owners in the bias. Its queue pin isn't
+// a user reference. Subtract the bias from the threshold to avoid adding
+// to an already saturated shared count.
+@noThrow
+bool weak_owned(void* object, bool locked) {
+	bool merging = false;
+	if (locked) { merging = weak_local_owner(object, true); }
+	if (!weak_live(object)) { return false; }
+	if (!locked) { merging = weak_local_owner(object, false); }
+	int pin = locked ? weak_pin(object) : 0;
+	int count = weak_count(object);
+	int local = merging ? weak_bias(object) : 0;
+	return count > pin - local;
+}
+
+@noThrow
+void* weak_retain(void* object) {
+	if (object == (void*)0) { return (void*)0; }
+	if (weak_biased()) {
+		size_t stripe = weak_enter(object, true);
+		bool owned = weak_owned(object, true);
+		weak_leave(object, true, stripe);
+		if (!owned) { return (void*)0; }
+	} else if (!weak_owned(object, false)) {
+		return (void*)0;
+	}
+
+	size_t hash = ptr_hash(object);
+	struct BtrcWeakLink** bucket = weak_lock_bucket(hash);
+	// The final release may have won between the two locks. Never publish
+	// an entry after destruction has already checked the shard.
+	if (!weak_owned(object, false)) {
+		weak_unlock_bucket(hash);
+		return (void*)0;
+	}
+	struct BtrcWeakLink** link = weak_find(bucket, object);
+	struct BtrcWeakLink* box = *link;
+	if (box == (struct BtrcWeakLink*)0) {
+		box = (struct BtrcWeakLink*)safe_calloc((size_t)1, weak_box_bytes());
+		weak_init_box(box, 2U);
+		box->target = object;
+		box->next = *bucket;
+		*bucket = box;
+		weak_adjust_boxes(1);
+	} else if (weak_keep_box(box) >= ((~0U) >> 1)) {
+		weak_unlock_bucket(hash);
+		runtime_fatal("btrc: weak reference count overflow");
+		return (void*)0;
+	}
+	weak_unlock_bucket(hash);
+	return (void*)box;
+}
+
+@noThrow
+void weak_release(void* handle) {
+	if (handle == (void*)0) { return; }
+	unsigned int previous = weak_drop_box((struct BtrcWeakLink*)handle);
+	if (previous == 0U || previous > ((~0U) >> 1)) {
+		runtime_fatal("btrc: weak reference count underflow");
+		return;
+	}
+	if (previous == 1U) { storage_free(handle); }
+}
+
+// The high bit closes admission. A failed exchange reloads the complete
+// word, including a racing detach. Never let the reader count set that bit.
+@noThrow
+unsigned int weak_dead_bit() {
+	return 0x80000000U;
+}
+
+@noThrow
+bool weak_begin_read(struct BtrcWeakLink* box) {
+	unsigned int state = weak_readers(box);
+	while ((state & weak_dead_bit()) == 0U) {
+		if (state == weak_dead_bit() - 1U) {
+			runtime_fatal("btrc: weak reader count overflow");
+			return false;
+		}
+		if (weak_admit(box, &state, state + 1U)) { return true; }
+	}
+	return false;
+}
+
+// 1 acquired, 0 expired, -1 saturated. Report saturation only after
+// leaving the mutation stripe and returning the reader pin.
+@noThrow
+int weak_promote(void* object, bool traced) {
+	if (!weak_live(object)) { return 0; }
+	bool merging = weak_local_owner(object, true);
+	int pin = weak_pin(object);
+	int count = weak_count(object);
+	int local = merging ? weak_bias(object) : 0;
+	while (count > pin - local) {
+		if (count == (int)((~0U) >> 1)) { return -1; }
+		// A merging owner is protected by the object lock. The shared
+		// path must win a CAS against a simultaneous final release.
+		if (weak_add_reference(object, &count, count + 1, merging)) {
+			if (traced) { weak_clear_witness(object); }
+			return 1;
+		}
+	}
+	return 0;
+}
+
+@noThrow
+void* weak_load(void* handle) {
+	if (handle == (void*)0) { return (void*)0; }
+	struct BtrcWeakLink* box = (struct BtrcWeakLink*)handle;
+	if (!weak_begin_read(box)) { return (void*)0; }
+	void* object = box->target;
+	int result = 0;
+	if (object != (void*)0) {
+		bool traced = weak_traced(object);
+		bool lock = weak_biased() || traced;
+		size_t stripe = weak_enter(object, lock);
+		result = weak_promote(object, traced);
+		weak_leave(object, lock, stripe);
+	}
+	weak_depart(box);
+	if (result < 0) { runtime_fatal("btrc: reference count overflow"); }
+	return result == 1 ? object : (void*)0;
+}
+
+// Hold a temporary weak reference before dropping the slot lock. A racing
+// writer can now replace the slot without invalidating our promotion.
+@noThrow
+void* weak_load_slot(void** slot) {
+	if (slot == (void**)0) { return (void*)0; }
+	size_t hash = ptr_hash(slot);
+	weak_lock_slot(hash);
+	struct BtrcWeakLink* box = (struct BtrcWeakLink*)*slot;
+	if (box == (struct BtrcWeakLink*)0) {
+		weak_unlock_slot(hash);
+		return (void*)0;
+	}
+	if ((weak_readers(box) & weak_dead_bit()) != 0U) {
+		*slot = (void*)0;
+		weak_unlock_slot(hash);
+		weak_release((void*)box);
+		return (void*)0;
+	}
+	unsigned int previous = weak_keep_box(box);
+	weak_unlock_slot(hash);
+	if (previous >= ((~0U) >> 1)) {
+		runtime_fatal("btrc: weak reference count overflow");
+		return (void*)0;
+	}
+	void* object = weak_load((void*)box);
+	weak_release((void*)box);
+	return object;
+}
+
+@noThrow
+void weak_store(void** slot, void* object) {
+	if (slot == (void**)0) { return; }
+	void* replacement = weak_retain(object);
+	size_t hash = ptr_hash(slot);
+	weak_lock_slot(hash);
+	void* previous = *slot;
+	*slot = replacement;
+	weak_unlock_slot(hash);
+	weak_release(previous);
+}
+
+// Drain only readers of this box and only after releasing the shard.
+// No new reader can observe target once the dead bit has been set.
+@noThrow
+void weak_detach(void* object) {
+	if (object == (void*)0 || weak_active_boxes() == 0) { return; }
+	size_t hash = ptr_hash(object);
+	struct BtrcWeakLink** bucket = weak_lock_bucket(hash);
+	struct BtrcWeakLink** link = weak_find(bucket, object);
+	struct BtrcWeakLink* box = *link;
+	if (box != (struct BtrcWeakLink*)0) {
+		*link = box->next;
+		box->next = (struct BtrcWeakLink*)0;
+		weak_adjust_boxes(-1);
+	}
+	weak_unlock_bucket(hash);
+	if (box == (struct BtrcWeakLink*)0) { return; }
+	weak_mark(box, weak_dead_bit());
+	while ((weak_readers(box) & ~weak_dead_bit()) != 0U) { weak_relax(); }
+	box->target = (void*)0;
+	weak_release((void*)box);
+}
+
+// Zero is the unregistered sentinel. Preserve a caller-supplied identity
+// without consulting the platform, even if it differs from this thread.
+@noThrow
+unsigned long long ui_thread_token(unsigned long long supplied) {
+	if (supplied != 0ULL) { return supplied; }
+	unsigned long long current = ui_raw_thread();
+	return current == 0ULL ? 1ULL : current;
+}
+
+@noThrow
+bool ui_should_dispatch(bool installed) {
+	if (!installed) { return false; }
+	unsigned long long target = ui_registered_thread();
+	return target != 0ULL && target != ui_thread_token(0ULL);
+}

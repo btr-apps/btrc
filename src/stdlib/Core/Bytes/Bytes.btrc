@@ -452,8 +452,7 @@ class Bytes {
 		if ((size_t)length > (size_t)(2147483646 - self.len) / sizeof(T)) { throw "Bytes length overflow"; }
 		int count = length * (int)sizeof(T);
 		self.reserve(self.len + count);
-		Span<unsigned char> target = Span((unsigned char*)self.data + self.len, (size_t)count);
-		samples.copyPackedScalarsTo(offset, target, order == BIG_ENDIAN_ORDER);
+		samples.copyPackedScalarsTo(offset, Span((unsigned char*)self.data + self.len, (size_t)count), order == BIG_ENDIAN_ORDER);
 		self.len += count;
 	}
 

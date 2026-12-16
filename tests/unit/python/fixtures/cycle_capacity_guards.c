@@ -46,19 +46,6 @@ static int run_success_paths(void) {
     __btrc_cycle_release_index(&context.objects);
     __btrc_cycle_release_index(&context.locations);
 
-    __btrc_cycle_reset_index(&__btrc_reverse_seen);
-    for (int i = 0; i < 300; i++) {
-        if (!__btrc_reverse_add(&ids[i], i - 1)
-                || __btrc_reverse_add(&ids[i], i - 1)) return 15;
-    }
-    __btrc_reverse_seen.epoch = UINT_MAX;
-    if (__btrc_arc_reverse_proves_live(NULL) != 0
-            || __btrc_reverse_seen.epoch != 1
-            || __btrc_reverse_seen.count != 0
-            || !__btrc_reverse_add(&ids[0], -1)) return 16;
-    __btrc_cycle_release_path(&__btrc_reverse_path);
-    __btrc_cycle_release_index(&__btrc_reverse_seen);
-
     void* dense[300];
     for (int i = 0; i < 300; i++) {
         dense[i] = &ids[i];

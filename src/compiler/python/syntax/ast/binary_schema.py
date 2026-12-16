@@ -41,7 +41,7 @@ CONSTRUCTORS: tuple[tuple[str, int, tuple[tuple[str, str], ...]], ...] = (
     ("FieldDef", 28, (("type", "node"), ("name", "str"), ("value", "node"), ("is_position", "bool"), ("is_flat", "bool"), ("line", "line"), ("col", "column"))),
     ("AnonymousMember", 29, (("is_union", "bool"), ("fields", "nodelist"), ("line", "line"), ("col", "column"))),
     ("Block", 30, (("statements", "nodelist"), ("line", "line"), ("col", "column"))),
-    ("VarDeclStmt", 31, (("type", "node"), ("name", "str"), ("initializer", "node"), ("is_state", "bool"), ("is_weak", "bool"), ("name_line", "line"), ("name_col", "column"), ("line", "line"), ("col", "column"))),
+    ("VarDeclStmt", 31, (("type", "node"), ("name", "str"), ("initializer", "node"), ("is_state", "bool"), ("is_weak", "bool"), ("decorators", "nodelist"), ("name_line", "line"), ("name_col", "column"), ("line", "line"), ("col", "column"))),
     ("ReturnStmt", 32, (("value", "node"), ("line", "line"), ("col", "column"))),
     ("IfStmt", 33, (("condition", "node"), ("then_block", "node"), ("else_block", "node"), ("line", "line"), ("col", "column"))),
     ("WhileStmt", 34, (("condition", "node"), ("body", "node"), ("line", "line"), ("col", "column"))),

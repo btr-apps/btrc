@@ -2480,8 +2480,8 @@ class FeScannedSource {
 
 /// A null result asks the owner to scan the same files in discovery order.
 interface IFeSourceScans {
-	Vector<FeScannedSource>? scan(FeFrontendResolver resolver, Vector<string> texts);
-	void finish();
+	@blocking(io, spawn, threadWait) Vector<FeScannedSource>? scan(FeFrontendResolver resolver, Vector<string> texts);
+	@blocking(io, spawn, threadWait) void finish();
 }
 
 class FeFrontendResolver {

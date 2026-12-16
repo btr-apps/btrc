@@ -9,13 +9,13 @@ import Library.Media.Realtime.OwnedBuffer;
 // owns its line, graphics context and pixels on the calling worker.
 class TextRunProvider {
 	class TextRunRasterizer worker(TextFont? font) {
-		TextRunRasterizer provider = MacOSSystemText.rasterize;
+		TextRunRasterizer provider = AppleSystemText.rasterize;
 		return provider;
 	}
 }
 
 /* Shared Apple text shaping without application or global font state. */
-class MacOSSystemText {
+class AppleSystemText {
 	class void rasterize(TextRasterization request) {
 		var run = request.run();
 		if (run == null) { throw "System text requires a run"; }
@@ -25,7 +25,7 @@ class MacOSSystemText {
 
 	class Image raster(TextRun run) {
 		var request = TextRasterization(run);
-		MacOSSystemText.rasterize(request);
+		AppleSystemText.rasterize(request);
 		return request.image();
 	}
 }

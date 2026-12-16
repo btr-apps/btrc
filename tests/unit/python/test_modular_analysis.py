@@ -60,6 +60,9 @@ def _run_compile(
     cache_dir: Path,
     extra_flags: list[str] | None = None,
     extra_env: dict[str, str] | None = None,
+    *,
+    jobs: int = 1,
+    timing: bool = True,
 ) -> tuple[subprocess.CompletedProcess[str], dict[str, str], str]:
     out_dir.mkdir(parents=True, exist_ok=True)
     prefix = out_dir / "program"
@@ -72,7 +75,7 @@ def _run_compile(
         str(prefix),
         "--module-units",
         "--jobs",
-        "1",
+        str(jobs),
         *(extra_flags or []),
     ]
     env = {
@@ -86,7 +89,9 @@ def _run_compile(
     env.pop("BTRC_MODULAR_ANALYSIS_ALWAYS", None)
     if extra_env and "BTRC_MODULAR_ANALYSIS_ALWAYS" in extra_env:
         env["BTRC_MODULAR_ANALYSIS_ALWAYS"] = extra_env["BTRC_MODULAR_ANALYSIS_ALWAYS"]
-    if frontend == "python":
+    if not timing:
+        env.pop("BTRC_TIMING", None)
+    elif frontend == "python":
         cmd.append("--profile")
     proc = subprocess.run(cmd, cwd=src_dir, env=env, capture_output=True, text=True, timeout=180)
     units: dict[str, str] = {}
@@ -828,6 +833,179 @@ def test_signature_batch_keeps_per_group_keys_and_visibility(
     invalid, _, _ = emit("invalid")
     assert invalid.returncode != 0, invalid.stderr
     assert "does not import" in invalid.stderr and "Private.btrc" in invalid.stderr, invalid.stderr
+
+
+@pytest.mark.parametrize("frontend", ["python", "btrcc"])
+def test_parallel_signature_frontier_preserves_unaffected_imports(
+    tmp_path: Path, request: pytest.FixtureRequest, frontend: str
+) -> None:
+    """Independent edits separated by callers share a wave, including above the broad-edit threshold."""
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "Shared.btrc").write_text("int sharedValue() { return 5; }\n")
+    providers = ("Alpha", "Beta", "Gamma")
+
+    def edit(default: int, offset: int) -> None:
+        for name in providers:
+            (src / f"{name}.btrc").write_text(
+                'import "./Shared.btrc";\n'
+                f"int value{name}(int n = {default}) {{ return n + sharedValue() + {offset}; }}\n"
+                f"int unchanged{name}() {{ return 3; }}\n"
+            )
+
+    for name in providers:
+        (src / f"Use{name}.btrc").write_text(
+            f'import "./{name}.btrc";\nint use{name}() {{ return value{name}(); }}\n'
+        )
+    (src / "Other.btrc").write_text('import "./Alpha.btrc";\nint other() { return unchangedAlpha(); }\n')
+    (src / "Main.btrc").write_text(
+        'import "./UseAlpha.btrc";\nimport "./Other.btrc";\nimport "./UseBeta.btrc";\nimport "./UseGamma.btrc";\n'
+        "int main() { return useAlpha() + other() + useBeta() + useGamma(); }\n"
+    )
+
+    def build(label: str, cache: str, jobs: int) -> tuple[dict[str, bytes], str]:
+        out = tmp_path / label
+        result, _, _ = _run_compile(
+            frontend, request, src, "Main.btrc", out, tmp_path / cache, ["--no-stdlib"], jobs=jobs
+        )
+        assert result.returncode == 0, result.stderr
+        return {p.name: p.read_bytes() for p in out.iterdir() if p.suffix in {".c", ".h"}}, result.stderr
+
+    edit(2, 0)
+    cold, _ = build("cold", "pool", 2)
+    assert cold == build("cold_one", "one", 1)[0]
+    edit(7, 0)
+    updated, log = build("signature", "pool", 2)
+    serial, single = build("signature_one", "one", 1)
+    assert updated != cold and updated == serial == build("signature_clean", "clean", 1)[0]
+    for report in (log, single):
+        assert "m2-siblings=3" in report and "m2-batch=3" in report, report
+        assert "m2-scoped-lower" in report and _parse_modular(report) == (6, 3, 2), report
+    if hasattr(os, "fork"):
+        assert set(re.findall(r"m2-parse-workers=(\d+)", log)) == {"2"}, log
+        assert set(re.findall(r"m2-record-workers=(\d+)", log)) == {"2"}, log
+    assert "m2-parse-workers=" not in single and "m2-record-workers=" not in single, single
+
+    # Rebind none of the callers after a private edit. Returning to the
+    # signature state must use each sibling's own stored key.
+    edit(7, 1)
+    private, log = build("private", "pool", 2)
+    assert private != updated and private == build("private_clean", "clean_private", 1)[0]
+    assert _parse_modular(log) == (3, 6, 5), log
+    edit(7, 0)
+    reverted, log = build("revert", "pool", 2)
+    assert reverted == updated
+    assert _parse_modular(log) == (0, 9, 5), log
+    assert "m2-parse-workers=" not in log and "m2-record-workers=" not in log, log
+
+
+@pytest.mark.parametrize("frontend", ["python", "btrcc"])
+def test_new_body_reader_splits_independent_wave_without_reparsing_the_application(
+    tmp_path: Path, request: pytest.FixtureRequest, frontend: str
+) -> None:
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "Shared.btrc").write_text("int sharedValue() { return 7; }\n")
+    (src / "Main.btrc").write_text(
+        'import "./Left.btrc";\nimport "./Right.btrc";\nint main() { return readLeft() + readRight(); }\n'
+    )
+
+    def edit(left: str, right: str) -> None:
+        for name, body in (("Left", left), ("Right", right)):
+            (src / f"{name}.btrc").write_text(f'import "./Shared.btrc";\n{body}\n')
+
+    def build(label: str, cache: str, jobs: int):
+        return _run_compile(
+            frontend, request, src, "Main.btrc", tmp_path / label, tmp_path / cache, ["--no-stdlib"], jobs=jobs
+        )
+
+    edit("int readLeft() { return sharedValue(); }", "int readRight() { return sharedValue(); }")
+    cold, _, _ = build("cold", "reuse", 2)
+    assert cold.returncode == 0, cold.stderr
+    edit("@nothrow int readLeft() { return sharedValue(); }", "int readRight() { return sharedValue() + 1; }")
+    edited, units, primary = build("edit", "reuse", 2)
+    assert edited.returncode == 0, edited.stderr
+    assert "m2-split=2" in edited.stderr and "m2-scoped-lower" in edited.stderr, edited.stderr
+    fresh, clean_units, clean_primary = build("fresh", "all_new", 1)
+    assert fresh.returncode == 0, fresh.stderr
+    assert (units, primary) == (clean_units, clean_primary)
+
+
+@pytest.mark.parametrize("frontend", ["python", "btrcc"])
+def test_parallel_group_parse_keeps_whole_source_error_order(
+    tmp_path: Path, request: pytest.FixtureRequest, frontend: str
+) -> None:
+    """A syntax error in one file competes with a lexer error in another."""
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "Main.btrc").write_text(
+        'import "./Left.btrc";\nimport "./Right.btrc";\nint main() { return leftValue() + rightValue(); }\n'
+    )
+
+    def edit(left: str, right: str) -> None:
+        (src / "Left.btrc").write_text(f"/// Left value.\nint leftValue() {{\n    return {left};\n}}\n")
+        (src / "Right.btrc").write_text(f"int rightValue() {{ return {right}; }}\n")
+
+    def build(label: str, cache: str, jobs: int):
+        return _run_compile(
+            frontend, request, src, "Main.btrc", tmp_path / label, tmp_path / cache,
+            ["--no-stdlib"], jobs=jobs, timing=False,
+        )
+
+    edit("1", "2")
+    seeded, _, _ = build("initial", "reuse", 1)
+    assert seeded.returncode == 0, seeded.stderr
+    edit("(1 + )", '"unterminated')
+    expected, _, _ = build("reference", "cold", 1)
+    assert expected.returncode != 0 and expected.stderr
+    for jobs in (1, 4):
+        observed, _, _ = build(f"failed_{jobs}", "reuse", jobs)
+        assert (observed.returncode, observed.stderr) == (expected.returncode, expected.stderr)
+        assert not list((tmp_path / f"failed_{jobs}").glob("program*.c"))
+    edit("3", "4")
+    fixed, units, primary = build("fixed", "reuse", 2)
+    fresh, fresh_units, fresh_primary = build("fresh", "fixed_clean", 1)
+    assert fixed.returncode == fresh.returncode == 0, (fixed.stderr, fresh.stderr)
+    assert (units, primary) == (fresh_units, fresh_primary)
+
+
+@pytest.mark.parametrize("frontend", ["python", "btrcc"])
+def test_parallel_summary_edit_reports_the_same_first_caller(
+    tmp_path: Path, request: pytest.FixtureRequest, frontend: str
+) -> None:
+    """No diagnostic or partial generation from a speculative wave survives the first failure."""
+    src = tmp_path / "src"
+    src.mkdir()
+    leaf = src / "Leaf.btrc"
+    original = "@blocking(io) void doIo() {}\nvoid helper() {}\n"
+    leaf.write_text(original)
+    for owner in ("East", "West"):
+        (src / f"{owner}.btrc").write_text(
+            f'import "./Leaf.btrc";\n@ui void draw{owner}() {{ helper(); }}\n'
+        )
+    (src / "Main.btrc").write_text(
+        'import "./East.btrc";\nimport "./West.btrc";\nint main() { drawEast(); drawWest(); return 0; }\n'
+    )
+
+    def build(label: str, cache: str, jobs: int):
+        return _run_compile(
+            frontend, request, src, "Main.btrc", tmp_path / label, tmp_path / cache,
+            ["--no-stdlib"], jobs=jobs, timing=False,
+        )
+
+    cold, units, primary = build("cold", "reuse", 1)
+    assert cold.returncode == 0, cold.stderr
+    leaf.write_text("@blocking(io) void doIo() {}\nvoid helper() { doIo(); }\n")
+    clean, _, _ = build("clean", "all_new", 1)
+    assert clean.returncode != 0 and "blocking" in clean.stderr.lower(), clean.stderr
+    for jobs in (1, 4):
+        edited, failed_units, failed_primary = build(f"fail_{jobs}", "reuse", jobs)
+        assert edited.returncode == clean.returncode and edited.stderr == clean.stderr
+        assert not failed_units and not failed_primary
+    leaf.write_text(original)
+    repaired, restored_units, restored_primary = build("repair", "reuse", 2)
+    assert repaired.returncode == 0, repaired.stderr
+    assert (restored_units, restored_primary) == (units, primary)
 
 
 @pytest.mark.parametrize("frontend", ["python", "btrcc"])

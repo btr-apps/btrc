@@ -153,10 +153,7 @@ class StdlibArchiveAdapter:
                     "__btrc_string_registry",
                     "__btrc_string_registry_lock_state",
                     "__btrc_string_registry_lock",
-                    "__btrc_string_registry_hash",
-                    "__btrc_string_registry_slot",
                     "__btrc_string_batch_state",
-                    "__btrc_string_registry_resize",
                     "__btrc_string_live_count",
                 }
             ),
@@ -1001,6 +998,7 @@ class CompilationPipeline:
         return self.frontend.parse(
             source,
             filename,
+            isolated=bool(options.isolated_profile),
             use_ast_cache=options.use_ast_cache,
             emit_tokens=options.output is CompilerOutput.TOKENS,
             emit_ast=options.output is CompilerOutput.AST,
@@ -1035,11 +1033,13 @@ class CompilationPipeline:
         external_diverges=None,
         external_borrow_only=None,
         verification_runner: ForkedVerificationChecks | None = None,
+        bootstrap_runtime_imports: tuple[str, ...] = (),
     ):
         """Analyze for ``target``'s data model, the host's when unset."""
         start = time.perf_counter()
         analyzed = self._new_analyzer(target).analyze(
             program,
+            bootstrap_runtime_imports=bootstrap_runtime_imports,
             prune_stdlib=prune_stdlib,
             report_ui_escapes=report_ui_escapes,
             warn_unmarked_blocking=warn_unmarked_blocking,
@@ -1388,7 +1388,9 @@ class CompilationPipeline:
         # Auxiliary executables are selected from retained runtime helpers
         # before the linker drops unused functions. Keep the source closure
         # for those targets, while still accepting complete syntax records.
-        require_reachability = source_reachability or (
+        # Debug units require fresh line directives for the current output
+        # path. Reuse whole syntax, then check and lower the reachable bodies.
+        require_reachability = source_reachability or options.debug or (
             module_units_active
             and options.dce
             and not options.stdlib_strict
@@ -1448,7 +1450,6 @@ class CompilationPipeline:
             and source.strict_imports
             and not source.stdlib_source
             and not uses_archive
-            and not options.debug
             and options.summaries_dir is None
         ):
             prebuilt = PrebuiltStdlib(
@@ -1470,7 +1471,7 @@ class CompilationPipeline:
                 seed_context = modular_context
                 if require_reachability or source.dsp_only_roots:
                     seed_context = prebuilt.syntax_context(options)
-                prebuilt.index_packages(source, modular_context)
+                prebuilt.index_packages(source, seed_context if options.debug else modular_context)
                 prebuilt.prepare(module_store, seed_context, input_path, allow_prebuilt, retry_groups, retry_receipts)
                 prebuilt_time = time.perf_counter() - started
 
@@ -1590,6 +1591,7 @@ class CompilationPipeline:
                 profile,
                 source.native_plan.target,
                 verification_runner=ForkedVerificationChecks(options.module_jobs, profile),
+                bootstrap_runtime_imports=options.runtime_imports if options.bootstrap_runtime else (),
                 prune_stdlib=options.dce and not options.stdlib_strict and not uses_archive,
                 report_ui_escapes=options.report_ui_escapes,
                 warn_unmarked_blocking=options.warn_unmarked_blocking,

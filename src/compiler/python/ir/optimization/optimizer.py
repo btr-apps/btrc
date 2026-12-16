@@ -1024,6 +1024,9 @@ class IROptimizer:
                     type_names.update(findall(node.text))
                 elif isinstance(node, IRVar):
                     object_names.add(node.name)
+        # A provider owns its records even when an earlier runtime catalog
+        # already publishes those names. Importing them here forms a cycle.
+        type_names.difference_update(record.name for record in module.struct_defs)
         providers.update(self._runtime_catalog.helper_names_providing_types(type_names))
         providers.update(self._runtime_catalog.helper_names_providing_objects(object_names))
 

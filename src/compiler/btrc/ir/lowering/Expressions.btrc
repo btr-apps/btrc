@@ -1934,7 +1934,8 @@ class ExpressionLowerer {
 		string resultC = self.cTypes.lower(resultType);
 		if (op == "/" || op == "%") {
 			string divisor = right.kind == IRK_LITERAL ? right.text : "";
-			if (!NumericSemantics.directDivmod(op, leftType, rightType, divisor, self.analyzed) &&
+			// The size of a complete C object is always positive.
+			if (right.kind != IRK_SIZEOF && !NumericSemantics.directDivmod(op, leftType, rightType, divisor, self.analyzed) &&
 				(site == null || !self.analyzed.positiveDivisorSites.has(site))) {
 				string helper = "__btrc_div";
 				if (op == "%") { helper = "__btrc_mod"; }

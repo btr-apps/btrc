@@ -243,7 +243,7 @@ class StreamStore {
 			cache->sources = source->next;
 			StreamStore.freeSource(source);
 		}
-		StreamPool.release(cache);
+		StreamPool.releaseStorage(cache);
 		OwnedBuffers.close(&owner);
 	}
 }

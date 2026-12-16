@@ -291,7 +291,7 @@ class StdlibArchiveAdapter {
 		if (group == "error_state") { return ["__btrc_tls_state"]; }
 		if (group == "arc_runtime") { return ["__btrc_arc_lock_state", "__btrc_arc_shutdown_state", "__btrc_arc_snapshot_state", "__btrc_arc_snapshot_gate_state", "__btrc_arc_topology_state", "__btrc_suspect_state", "__btrc_suspect_capacity", "__btrc_arc_reverse_state", "__btrc_cycle_collector_state", "__btrc_weak_state", "__btrc_ui_destroy_state"]; }
 		if (group == "allocation_counter") { return ["__btrc_allocation_state"]; }
-		return ["__btrc_string_registry", "__btrc_string_registry_lock_state", "__btrc_string_registry_lock", "__btrc_string_registry_hash", "__btrc_string_registry_slot", "__btrc_string_batch_state", "__btrc_string_registry_resize", "__btrc_string_live_count"];
+		return ["__btrc_string_registry", "__btrc_string_registry_lock_state", "__btrc_string_registry_lock", "__btrc_string_batch_state", "__btrc_string_live_count"];
 	}
 
 	/* The entry points consumers reach that state through. */
@@ -1460,7 +1460,8 @@ class CompilerPipeline {
 		string modularContext = "";
 		/* Auxiliary selection sees retained runtime helpers before the linker
 		 * drops unused functions. Keep source reachability on those targets. */
-		bool requireReachability = sourceReachability;
+		// Debug output needs fresh line directives, but complete syntax can be shared.
+		bool requireReachability = sourceReachability || options.debug;
 		if (moduleUnitsActive && options.runDce && !options.stdlibStrict) {
 			for item in packages.linkPlan.declarations {
 				if (item.auxiliary != null && item.selectedFor(packages.linkPlan.target)) { requireReachability = true; break; }
@@ -1481,7 +1482,7 @@ class CompilerPipeline {
 			resolved.nativeModuleDigests = natives.moduleNativeDigests();
 		}
 		PrebuiltStdlib? prebuilt = null;
-		if (moduleUnitsActive && resolved.strictImports && resolved.stdlibLineCount == 0 && !usesArchive && !options.debug && options.summariesDir.isEmpty()) {
+		if (moduleUnitsActive && resolved.strictImports && resolved.stdlibLineCount == 0 && !usesArchive && options.summariesDir.isEmpty()) {
 			ModularGroupScan? scan = modular != null ? modular.wholeProgramScan(resolved) : null;
 			prebuilt = PrebuiltStdlib(resolved, self.hostedAbi, sourcePath, self.stdlib.directory(), requireReachability, scan, self.workerPools, options.moduleJobs);
 			if (modular != null && store != null) {
@@ -1491,7 +1492,7 @@ class CompilerPipeline {
 				if (requireReachability || packages.dspOnlyRootMap().length > 0) {
 					seedContext = prebuilt.syntaxContext(packages, options);
 				}
-				prebuilt.indexPackages(resolved, packages.exportedModuleFiles(), modularContext, packages.linkPlan.bindingImports().length > 0, input.nativeIdentity);
+				prebuilt.indexPackages(resolved, packages.exportedModuleFiles(), options.debug ? seedContext : modularContext, packages.linkPlan.bindingImports().length > 0, input.nativeIdentity);
 				prebuilt.prepare(store, seedContext, allowPrebuilt, retryGroups, retryReceipts);
 			}
 		}
@@ -1550,7 +1551,9 @@ class CompilerPipeline {
 
 			Map<string, bool>? visibleTypeParameters = null;
 			resolved.qualifiedNames = "";
-			if (options.strictImports) {
+			// The isolated resolver already rejected imports. No SDK symbol
+			// lookup is needed to bootstrap a provider or an ABI header.
+			if (options.strictImports && options.isolatedProfile().isEmpty()) {
 				FeImportVisibilityChecker visibility = FeImportVisibilityChecker(program, resolved, self.stdlib, self.stdlibSymbols, self.grammar, self.hostedAbi.sourceSymbolShadows(program), self.targetEnvironments());
 				FeVisibilityCheckResult checked = visibility.check();
 				if (!checked.success) {
@@ -1603,6 +1606,7 @@ class CompilerPipeline {
 			SourceRuntimeSymbols sourceRuntimeSymbols = SourceRuntimeSymbols(runtimeData.rows, runtimeData.intrinsicEffects);
 			RuntimeHelperCatalog runtimeHelpers = RuntimeHelperCatalog(runtimeData.rows, runtimeData.intrinsicEffects);
 			SemanticAnalyzer analyzer = SemanticAnalyzer(sourceRuntimeSymbols, self.macroRules(), packages.linkPlan.target.row());
+			if (options.bootstrapRuntime) { analyzer.useBootstrapRuntimeImports(options.runtimeImports); }
 			analyzer.configureNativeDeclarations(nativeDeclarations);
 			analyzer.configureVisibleTypeParameters(visibleTypeParameters);
 			analyzer.configureUnmodeledIncludes(program, resolved.stdlibLineCount, resolved.userLines);

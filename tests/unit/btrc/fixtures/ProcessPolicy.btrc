@@ -1,0 +1,72 @@
+import ../../../../src/runtime/core/ProcessPolicy.btrc;
+
+// Stand-ins fail if the policy closes a reserved descriptor, or forgets
+// to handle a failed native range call. No host descriptors are touched.
+@noThrow
+int process_close_native(unsigned int first, unsigned int last) {
+	return first >= 11U && last >= first ? 0 : -1;
+}
+
+@noThrow
+int process_close_one(int descriptor) {
+	return descriptor == 3 || descriptor == 5 ? -1 : 0;
+}
+
+@noThrow
+int process_bad_preservation() { return -9; }
+
+@noThrow
+int process_cloexec(int descriptor) { return descriptor == 10 ? -1 : 0; }
+@noThrow
+int process_dup_cloexec(int descriptor) { return descriptor + 4; }
+@noThrow
+int process_close_error(int descriptor) { return descriptor == 2 ? 7 : 0; }
+@noThrow
+int process_restore_error(int error) { return -error; }
+
+@noThrow
+int process_fd_action(void* actions, int source, int target) {
+	if (actions == null) { return target < 0 ? -1 : 0; }
+	int* entries = (int*)actions;
+	if (entries[0] >= 6) { return -1; }
+	int next = entries[0] + 1;
+	entries[next] = (source + 1) * 10 + target + 1;
+	entries[0] = next;
+	return 0;
+}
+
+@noThrow
+int process_signal_default(int number) { return number == 4 ? -1 : 0; }
+
+int main() {
+	if (process_finite_bound(9ULL, 10ULL, 8) != -1 || process_scan_bound(9ULL, 10ULL, 8) != 8) { return 1; }
+	if (process_finite_bound(10ULL, 10ULL, 12) != -1 || process_scan_bound(10ULL, 10ULL, 12) != 12) { return 2; }
+	if (process_finite_bound(2ULL, 10ULL, 8) != -1 || process_scan_bound(2ULL, 10ULL, 8) != 3) { return 3; }
+	int keep[2] = {4, 4};
+	if (close_descriptors_except_many(8, keep, 2) != -9) { return 4; }
+	keep[0] = 3;
+	keep[1] = 5;
+	if (close_descriptors_except_many(8, keep, 2) != 0) { return 5; }
+	if (close_descriptors_except_many(8, keep, 1) != -1) { return 6; }
+	if (close_descriptors_except_many(8, null, 1) != -9) { return 7; }
+	if (close_descriptors_except(5, 3) != 0 || close_descriptors_except(5, 4) != -1) { return 8; }
+	if (close_descriptor_range(11U, ~0U, -1) != 0 || close_descriptor_range(5U, 4U, -1) != 0) { return 9; }
+	if (process_reset_signals(6, 0) != 0 || process_reset_signals(6, 1) != -1) { return 10; }
+	if (process_exit_status(-1, 1, 0, 0) != 127 || process_exit_status(1, 1, 7, 0) != 7) { return 11; }
+	if (process_exit_status(9, 0, 0, 9) != 137 || process_exit_status(17, 0, 0, 0) != 17) { return 12; }
+
+	// Dup aliases before closing their shared temporary. Combined stderr
+	// uses the installed stdout, and inherited stdin creates no new handle.
+	int actions[7];
+	actions[0] = 0;
+	if (process_redirect(actions, 6, 6, -1, 1, 1, 0, 0) != 0 || actions[0] != 4) { return 13; }
+	if (actions[1] != 72 || actions[2] != 23 || actions[3] != 1 || actions[4] != 70) { return 14; }
+	if (process_redirect(null, 6, 6, 7, 0, 0, 0, 0) != 0) { return 15; }
+	int channel[2] = {0, 7};
+	if (process_prepare_pipe(channel) != 0 || channel[0] != 4 || channel[1] != 7) { return 16; }
+	channel[1] = 10;
+	if (process_prepare_pipe(channel) == 0) { return 17; }
+	channel[0] = 2;
+	if (move_descriptor_outside_stdio(channel) != -7 || channel[0] != -1) { return 18; }
+	return 0;
+}

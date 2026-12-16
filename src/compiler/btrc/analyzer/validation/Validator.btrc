@@ -682,7 +682,7 @@ class SemanticValidator implements IParallelBodyTask {
 
 	public void validateCompletedGeneratedSymbols() { self.names.validateCompletedGeneratedSymbols(self.program); }
 
-	public void validateGenericSpecializations() { self.ownership.validateGenericSpecializations(); }
+	public void validateGenericSpecializations() { self.ownership.validateGenericSpecializations(self.parallelRunner); }
 
 	/// Checks every `@export` function once the program's types are known.
 	public void validateExports() { self.exports.validate(self.program); }

@@ -15,20 +15,8 @@ static inline void* __btrc_storage_slab(size_t bytes) {
 /* btrc-runtime-helper:end __btrc_storage_slab */
 /* btrc-runtime-helper:begin __btrc_string_registry */
 #define __BTRC_STRING_SHARD_COUNT 256
-#define __BTRC_STRING_INLINE_BUCKETS 8
-
-/* The registry provider defines the records and all table operations.
- * The target provides process-wide roots, aligned storage and atomics. */
-typedef BtrcStringEntry __btrc_string_entry;
-
-typedef struct __btrc_string_shard {
-    __btrc_string_entry** buckets;
-    size_t bucket_count;
-    __btrc_string_entry* inline_buckets[__BTRC_STRING_INLINE_BUCKETS];
-} __btrc_string_shard;
-
-#if !defined(BTRC_SINGLE_THREADED) || !defined(BTRC_BATCH_FAST_RUNTIME)
-static __btrc_string_shard __btrc_string_shards[__BTRC_STRING_SHARD_COUNT];
+#ifndef BTRC_BATCH_FAST_RUNTIME
+static BtrcStringShard __btrc_string_shards[__BTRC_STRING_SHARD_COUNT];
 #endif
 /* btrc-runtime-helper:end __btrc_string_registry */
 /* btrc-runtime-helper:begin __btrc_string_batch_state */
@@ -112,88 +100,54 @@ static inline void __btrc_string_shard_release(size_t shard) {
 }
 #endif
 /* btrc-runtime-helper:end __btrc_string_registry_lock */
-/* btrc-runtime-helper:begin __btrc_string_registry_slot */
-#if !defined(BTRC_SINGLE_THREADED) || !defined(BTRC_BATCH_FAST_RUNTIME)
-static inline size_t __btrc_string_shard_index(const char* value) {
-    return (__btrc_string_address_hash(value) >> 6) & (__BTRC_STRING_SHARD_COUNT - 1);
-}
-
-static inline __btrc_string_entry** __btrc_string_bucket(const char* value) {
-    size_t shard_index = __btrc_string_shard_index(value);
-    __btrc_string_shard* shard = &__btrc_string_shards[shard_index];
-    size_t bucket_count = shard->buckets ? shard->bucket_count : __BTRC_STRING_INLINE_BUCKETS;
-    __btrc_string_entry** buckets = shard->buckets ? shard->buckets : shard->inline_buckets;
-    size_t index = __btrc_string_registry_hash(value, bucket_count);
-    return &buckets[index];
-}
-
-static inline __btrc_string_entry** __btrc_string_slot(const char* value) {
-    return __btrc_string_chain_slot(__btrc_string_bucket(value), value);
-}
-#endif
-/* btrc-runtime-helper:end __btrc_string_registry_slot */
-/* btrc-runtime-helper:begin __btrc_string_registry_resize */
-#if !defined(BTRC_SINGLE_THREADED) || !defined(BTRC_BATCH_FAST_RUNTIME)
-static inline void __btrc_string_shard_resize(size_t shard_index, size_t capacity) {
-    __btrc_string_shard* shard = &__btrc_string_shards[shard_index];
-    size_t old_capacity = shard->buckets ? shard->bucket_count : __BTRC_STRING_INLINE_BUCKETS;
-    __btrc_string_entry** old_buckets = shard->buckets ? shard->buckets : shard->inline_buckets;
-    shard->buckets = __btrc_string_chain_resize(
-        old_buckets, old_capacity, shard->inline_buckets, &capacity);
-    shard->bucket_count = capacity;
-}
-#endif
-/* btrc-runtime-helper:end __btrc_string_registry_resize */
-/* btrc-runtime-helper:begin __btrc_string_adopt */
-#if !defined(BTRC_SINGLE_THREADED) || !defined(BTRC_BATCH_FAST_RUNTIME)
-static inline char* __btrc_register_string(char* value, size_t storage) {
-    __btrc_string_entry* candidate = __btrc_string_chain_prepare(value, storage);
-    value = __btrc_string_entry_data(candidate);
-    size_t shard_index = __btrc_string_shard_index(value);
-    __btrc_string_shard* shard = &__btrc_string_shards[shard_index];
-    __btrc_string_shard_acquire(shard_index);
-    /* A fresh allocation cannot alias a live string. Only external buffers
-     * can already be registered, and only those need a chain walk. */
-    if (!storage && *__btrc_string_slot(value)) {
-        __btrc_string_shard_release(shard_index);
-        free(candidate);
-        return value;
-    }
-    size_t bucket_count = shard->buckets ? shard->bucket_count : __BTRC_STRING_INLINE_BUCKETS;
-    size_t count = __BTRC_STR_LOAD(
-        &__btrc_string_shard_locks[shard_index].count, memory_order_relaxed);
-    if (count >= bucket_count - bucket_count / 4) {
-        __btrc_string_shard_resize(shard_index, bucket_count + 1);
-    }
-    __btrc_string_entry** slot = __btrc_string_bucket(value);
-    candidate->next = *slot;
-    *slot = candidate;
+/* btrc-runtime-helper:begin __btrc_string_acquire_shard */
+#ifndef BTRC_BATCH_FAST_RUNTIME
+/* Bounds and the shard population are monotonic or atomic hints. A
+ * candidate still requires a locked lookup, even after both checks. */
+static inline BtrcStringShard* __btrc_string_acquire_shard(const char* value, int inserting) {
+    if (!value) return NULL;
     uintptr_t addr = (uintptr_t)(const void*)value;
-    uintptr_t inv = ~addr;
-#ifdef BTRC_SINGLE_THREADED
-    if (addr > __btrc_string_addr_bounds[0]) __btrc_string_addr_bounds[0] = addr;
-    if (inv > __btrc_string_addr_bounds[1]) __btrc_string_addr_bounds[1] = inv;
-#else
-    uintptr_t cur_max = atomic_load_explicit(&__btrc_string_addr_bounds[0], memory_order_relaxed);
-    while (addr > cur_max && !atomic_compare_exchange_weak_explicit(
-            &__btrc_string_addr_bounds[0], &cur_max, addr,
-            memory_order_release, memory_order_relaxed)) {}
-    uintptr_t cur_inv = atomic_load_explicit(&__btrc_string_addr_bounds[1], memory_order_relaxed);
-    while (inv > cur_inv && !atomic_compare_exchange_weak_explicit(
-            &__btrc_string_addr_bounds[1], &cur_inv, inv,
-            memory_order_release, memory_order_relaxed)) {}
-#endif
-    __BTRC_STR_STORE(
-        &__btrc_string_shard_locks[shard_index].count, count + 1, memory_order_release);
-    __btrc_string_shard_release(shard_index);
-    return value;
+    if (!inserting && (addr > __BTRC_STR_LOAD(&__btrc_string_addr_bounds[0], memory_order_acquire)
+            || (~addr) > __BTRC_STR_LOAD(&__btrc_string_addr_bounds[1], memory_order_acquire))) return NULL;
+    size_t index = __btrc_string_shard_index(value, __BTRC_STRING_SHARD_COUNT);
+    if (!inserting && !__BTRC_STR_LOAD(&__btrc_string_shard_locks[index].count, memory_order_acquire)) return NULL;
+    __btrc_string_shard_acquire(index);
+    return &__btrc_string_shards[index];
 }
 #endif
+/* btrc-runtime-helper:end __btrc_string_acquire_shard */
+/* btrc-runtime-helper:begin __btrc_string_unlock_shard */
+#ifndef BTRC_BATCH_FAST_RUNTIME
+static inline void __btrc_string_publish_bound(size_t i, uintptr_t addr) {
+#ifdef BTRC_SINGLE_THREADED
+    if (addr > __btrc_string_addr_bounds[i]) __btrc_string_addr_bounds[i] = addr;
+#else
+    uintptr_t observed = atomic_load_explicit(&__btrc_string_addr_bounds[i], memory_order_relaxed);
+    while (addr > observed && !atomic_compare_exchange_weak_explicit(
+            &__btrc_string_addr_bounds[i], &observed, addr,
+            memory_order_release, memory_order_relaxed)) {}
+#endif
+}
+static inline void __btrc_string_unlock_shard(BtrcStringShard* shard, int changed, const char* inserted) {
+    size_t index = (size_t)(shard - __btrc_string_shards);
+    if (changed) {
+        if (inserted) {
+            uintptr_t addr = (uintptr_t)(const void*)inserted;
+            __btrc_string_publish_bound(0, addr);
+            __btrc_string_publish_bound(1, ~addr);
+        }
+        __BTRC_STR_STORE(&__btrc_string_shard_locks[index].count, shard->count, memory_order_release);
+    }
+    __btrc_string_shard_release(index);
+}
+#endif
+/* btrc-runtime-helper:end __btrc_string_unlock_shard */
+/* btrc-runtime-helper:begin __btrc_string_adopt */
 static inline char* __btrc_string_adopt(char* value) {
 #if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
     return __btrc_string_batch_adopt(&__btrc_fast_str, value);
 #else
-    return value ? __btrc_register_string(value, 0) : NULL;
+    return __btrc_string_standard_register(value, 0);
 #endif
 }
 /* btrc-runtime-helper:end __btrc_string_adopt */
@@ -202,27 +156,7 @@ static inline char* __btrc_string_retain(const char* value) {
 #if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
     return __btrc_string_batch_retain(&__btrc_fast_str, value);
 #else
-    if (!value) return NULL;
-    uintptr_t addr = (uintptr_t)(const void*)value;
-    if (addr > __BTRC_STR_LOAD(&__btrc_string_addr_bounds[0], memory_order_acquire)
-            || (~addr) > __BTRC_STR_LOAD(&__btrc_string_addr_bounds[1], memory_order_acquire))
-        return (char*)value;
-    size_t shard_index = __btrc_string_shard_index(value);
-    if (__BTRC_STR_LOAD(
-            &__btrc_string_shard_locks[shard_index].count, memory_order_acquire) == 0)
-        return (char*)value;
-    __btrc_string_shard_acquire(shard_index);
-    __btrc_string_entry* entry = *__btrc_string_slot(value);
-    if (entry) {
-        if (entry->references == SIZE_MAX) {
-            __btrc_string_shard_release(shard_index);
-            fprintf(stderr, "btrc: string reference overflow\n");
-            exit(1);
-        }
-        entry->references++;
-    }
-    __btrc_string_shard_release(shard_index);
-    return (char*)value;
+    return __btrc_string_standard_retain(value);
 #endif
 }
 /* btrc-runtime-helper:end __btrc_string_retain */
@@ -231,35 +165,7 @@ static inline void __btrc_string_release(const char* value) {
 #if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
     __btrc_string_batch_release(&__btrc_fast_str, value);
 #else
-    if (!value) return;
-    uintptr_t addr = (uintptr_t)(const void*)value;
-    if (addr > __BTRC_STR_LOAD(&__btrc_string_addr_bounds[0], memory_order_acquire)
-            || (~addr) > __BTRC_STR_LOAD(&__btrc_string_addr_bounds[1], memory_order_acquire))
-        return;
-    size_t shard_index = __btrc_string_shard_index(value);
-    if (__BTRC_STR_LOAD(
-            &__btrc_string_shard_locks[shard_index].count, memory_order_acquire) == 0)
-        return;
-    __btrc_string_entry* removed = NULL;
-    __btrc_string_entry** retired_buckets = NULL;
-    __btrc_string_shard* shard = &__btrc_string_shards[shard_index];
-    __btrc_string_shard_acquire(shard_index);
-    removed = __btrc_string_chain_release(__btrc_string_slot(value));
-    if (removed) {
-        size_t next_count = __BTRC_STR_LOAD(
-            &__btrc_string_shard_locks[shard_index].count, memory_order_relaxed) - 1;
-        __BTRC_STR_STORE(
-            &__btrc_string_shard_locks[shard_index].count, next_count, memory_order_release);
-        if (next_count == 0 && shard->buckets != NULL) {
-            retired_buckets = shard->buckets;
-            shard->buckets = NULL;
-            shard->bucket_count = 0;
-            memset(shard->inline_buckets, 0, sizeof(shard->inline_buckets));
-        }
-    }
-    __btrc_string_shard_release(shard_index);
-    __btrc_string_chain_dispose(removed);
-    if (retired_buckets) free(retired_buckets);
+    __btrc_string_standard_release(value);
 #endif
 }
 /* btrc-runtime-helper:end __btrc_string_release */
@@ -279,35 +185,10 @@ static inline size_t __btrc_string_live_count(void) {
 /* btrc-runtime-helper:end __btrc_string_live_count */
 /* btrc-runtime-helper:begin __btrc_string_length */
 static inline int __btrc_string_length(const char* s) {
-    if (!s) return 0;
 #if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
     return __btrc_string_batch_length(&__btrc_fast_str, s);
 #else
-    /* Short strings are measured directly. A long tracked string is measured
-     * once and the answer kept on its registry entry, so a lexer or a line
-     * splitter walking a large text stays linear. */
-    size_t length = 0;
-    while (length < 64 && s[length] != '\0') length++;
-    if (length >= 64) {
-        length = 0;
-        uintptr_t addr = (uintptr_t)(const void*)s;
-        if (addr <= __BTRC_STR_LOAD(&__btrc_string_addr_bounds[0], memory_order_acquire)
-                && (~addr) <= __BTRC_STR_LOAD(&__btrc_string_addr_bounds[1], memory_order_acquire)) {
-            size_t shard_index = __btrc_string_shard_index(s);
-            if (__BTRC_STR_LOAD(
-                    &__btrc_string_shard_locks[shard_index].count, memory_order_acquire) != 0) {
-                __btrc_string_shard_acquire(shard_index);
-                __btrc_string_entry* entry = *__btrc_string_slot(s);
-                if (entry) {
-                    if (entry->length == 0) entry->length = strlen(s);
-                    length = entry->length;
-                }
-                __btrc_string_shard_release(shard_index);
-            }
-        }
-        if (length == 0) length = strlen(s);
-    }
-    return __btrc_string_checked_length(length);
+    return __btrc_string_standard_length(s);
 #endif
 }
 /* btrc-runtime-helper:end __btrc_string_length */
@@ -323,7 +204,7 @@ static inline char* __btrc_string_alloc(int length) {
     /* A single block holds both the registry entry and the bytes. Keep
      * the volatile handoff so GCC 16 cannot misdiagnose indexing a
      * variable-length result as indexing an empty string. */
-    char* volatile unsized = __btrc_register_string(NULL, (size_t)length + 1);
+    char* volatile unsized = __btrc_string_standard_register(NULL, (size_t)length + 1);
     return unsized;
 #endif
 }

@@ -35,11 +35,15 @@ class StdlibSymbolIndexGenerator:
 
         stdlib = self._repository_root / "src" / "stdlib"
         environments = ConditionalEnvironment.every_target()
+        if {environment.label for environment in environments} != set(self._union.labels):
+            raise ValueError("stdlib symbol discovery must cover exactly the spec targets")
         for path in sorted(stdlib.rglob("*.btrc")):
             relative = path.relative_to(self._repository_root).as_posix()
             text = path.read_text(encoding="utf-8")
             if self._UNDEF.search(text) is not None:
                 raise ValueError(f"{relative}: stdlib sources may not #undef (c-preprocessor-conditionals.md, M2)")
+            if not SourceConditionals.candidate(text):
+                continue
             for environment in environments:
                 try:
                     conditioned = SourceConditionals(environment).condition(text, str(path))
@@ -55,15 +59,12 @@ class StdlibSymbolIndexGenerator:
                     )
 
     def artifacts(self) -> tuple[GeneratedArtifact, ...]:
-        from src.compiler.python.frontend.sources import ConditionalEnvironment, StdlibRepository
+        from src.compiler.python.frontend.sources import StdlibRepository
         from src.compiler.python.frontend.symbol_index import StdlibSymbolIndex
 
         self.verify_conditions()
         sources = StdlibRepository(directory=str(self._repository_root / "src" / "stdlib"))
-        per_target = {
-            environment.label: sources.parsed_symbol_owners(environment=environment)
-            for environment in ConditionalEnvironment.every_target()
-        }
-        merged = self._union.owners(per_target)
-        content = StdlibSymbolIndex.render(sources.symbol_index_digest(), merged).encode("utf-8")
+        # The repository already unions distinct conditioned texts per file.
+        # Parsing once per target repeated nearly the entire standard library.
+        content = sources.render_symbol_index().encode("utf-8")
         return (GeneratedArtifact(PurePosixPath("src/stdlib") / StdlibSymbolIndex.INDEX_FILE_NAME, content),)

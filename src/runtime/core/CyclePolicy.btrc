@@ -31,6 +31,12 @@ struct BtrcCyclePath {
 	int capacity;
 };
 
+// Borrowed under the object's edge lock or the exclusive snapshot gate.
+struct BtrcCycleIncoming {
+	void* owner;
+	struct BtrcCycleIncoming* next;
+};
+
 @noThrow
 void* safe_realloc(void* address, size_t bytes);
 @noThrow
@@ -90,8 +96,8 @@ int cycle_retirement_sample(int* completed, int ranHook) {
 @noThrow
 size_t ptr_hash(const void* address) {
 	uintptr_t value = (uintptr_t)address;
-	value = value ^ (value >> 17);
-	return (size_t)(value ^ (value >> 9));
+	value = value ^ (value >> (uintptr_t)17);
+	return (size_t)(value ^ (value >> (uintptr_t)9));
 }
 
 // Only power-of-two hash tables and vectors use this growth policy.
@@ -368,4 +374,112 @@ void cycle_release_path(struct BtrcCyclePath* path) {
 	path->queue = (void**)0;
 	path->parent = (int*)0;
 	path->capacity = 0;
+}
+
+@noThrow
+void arc_validate(void* object);
+@noThrow
+void* cycle_witness(void* object);
+@noThrow
+int cycle_witness_state(void* object);
+@noThrow
+struct BtrcCycleIncoming* cycle_incoming(void* object);
+@noThrow
+void cycle_repoint(void* object, void* owner);
+@noThrow
+int cycle_tearing_down(void* object);
+
+@noThrow
+int cycle_incoming_count(void* object) {
+	int count = 0;
+	struct BtrcCycleIncoming* edge = cycle_incoming(object);
+	while (edge != (struct BtrcCycleIncoming*)0) {
+		if (count == (int)((~0U) >> 1)) { return -2; }
+		count++;
+		edge = edge->next;
+	}
+	return cycle_witness_state(object) < 0 ? -1 : count;
+}
+
+// Do not queue a candidate whose only incoming holds will disappear
+// during teardown. A self-edge still needs a collector.
+@noThrow
+int arc_incoming_teardown_pending(void* object) {
+	struct BtrcCycleIncoming* edge = cycle_incoming(object);
+	if (edge == (struct BtrcCycleIncoming*)0) { return 0; }
+	while (edge != (struct BtrcCycleIncoming*)0) {
+		void* owner = edge->owner;
+		if (owner == (void*)0 || owner == object || cycle_tearing_down(owner) == 0) { return 0; }
+		edge = edge->next;
+	}
+	return 1;
+}
+
+// Follow the preferred path first. On a cycle, resume from the same rows
+// in breadth-first order, enqueueing each incoming owner at most once.
+// Only a root reached on the second pass needs witness repair.
+@noThrow
+int cycle_reverse_search(struct BtrcCyclePath* path, struct BtrcCycleIndex* visited,
+		void* object, int* live) {
+	*live = -1;
+	cycle_reset_index(visited);
+	void* current = object;
+	while (cycle_reverse_add(path, visited, current, visited->count - 1) != 0) {
+		arc_validate(current);
+		if (cycle_witness_state(current) > 0) { return 1; }
+		void* owner = cycle_witness(current);
+		if (owner == current) { break; }
+		current = owner;
+	}
+	for (int head = 0; head < visited->count; head++) {
+		current = path->queue[head];
+		arc_validate(current);
+		if (cycle_witness_state(current) > 0) { *live = head; return 1; }
+		struct BtrcCycleIncoming* edge = cycle_incoming(current);
+		while (edge != (struct BtrcCycleIncoming*)0) {
+			cycle_reverse_add(path, visited, edge->owner, head);
+			edge = edge->next;
+		}
+	}
+	return 0;
+}
+
+@noThrow
+void cycle_repair_witnesses(struct BtrcCyclePath* path, int live) {
+	while (live >= 0 && path->parent[live] >= 0) {
+		int parent = path->parent[live];
+		void* object = path->queue[parent];
+		void* owner = path->queue[live];
+		if (cycle_witness(object) != owner) { cycle_repoint(object, owner); }
+		live = parent;
+	}
+}
+
+@noThrow
+bool cycle_seen(void* object, void** seen, int count) {
+	for (int i = 0; i < count; i++) {
+		if (seen[i] == object) { return true; }
+	}
+	return false;
+}
+
+// A witness pointing directly back to its dependent is a last resort.
+// Walk a different current owner when possible and keep that witness for
+// subsequent drops. The host holds the current object's edge lock.
+@noThrow
+void* cycle_walk_next(void* object, void** seen, int count) {
+	void* witness = cycle_witness(object);
+	bool usable = witness != (void*)0 && witness != object && !cycle_seen(witness, seen, count);
+	if (usable && cycle_witness(witness) != object) { return witness; }
+	void* choice = usable ? witness : (void*)0;
+	struct BtrcCycleIncoming* edge = cycle_incoming(object);
+	while (edge != (struct BtrcCycleIncoming*)0) {
+		void* owner = edge->owner;
+		edge = edge->next;
+		if (owner == (void*)0 || owner == object || owner == witness || cycle_seen(owner, seen, count)) { continue; }
+		if (cycle_witness(owner) != object) { choice = owner; break; }
+		if (choice == (void*)0) { choice = owner; }
+	}
+	if (choice != (void*)0 && choice != witness) { cycle_repoint(object, choice); }
+	return choice;
 }

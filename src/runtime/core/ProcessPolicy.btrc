@@ -1,0 +1,160 @@
+//! Process policy for native launchers. Every operation reachable after
+//! fork uses only scalar locals and async-signal-safe target leaves.
+
+@noThrow
+int process_close_native(unsigned int first, unsigned int last);
+@noThrow
+int process_close_one(int descriptor);
+@noThrow
+int process_bad_preservation();
+@noThrow
+int process_cloexec(int descriptor);
+@noThrow
+int process_dup_cloexec(int descriptor);
+@noThrow
+int process_close_error(int descriptor);
+@noThrow
+int process_restore_error(int error);
+@noThrow
+int process_fd_action(void* actions, int source, int target);
+@noThrow
+int process_signal_default(int number);
+
+// A descriptor sweep must not silently stop below a finite hard limit.
+// The launch watcher uses a smaller best-effort budget, separately.
+@noThrow
+int process_finite_bound(unsigned long long value, unsigned long long infinity, int maximum) {
+	if (value == infinity || value < 3ULL || value > (unsigned long long)maximum) { return -1; }
+	return (int)value;
+}
+
+@noThrow
+int process_scan_bound(unsigned long long value, unsigned long long infinity, int maximum) {
+	if (value == infinity || value > (unsigned long long)maximum) { return maximum; }
+	return value < 3ULL ? 3 : (int)value;
+}
+
+// The native range operation can close descriptors above the fallback
+// bound. If unavailable, close each descriptor at most once. EINTR may
+// mean a descriptor was already released and subsequently reused.
+@noThrow
+int close_descriptor_range(unsigned int first, unsigned int last, int bound) {
+	if (first > last || process_close_native(first, last) == 0) { return 0; }
+	if (bound < 3) { return -1; }
+	unsigned int end = last >= (unsigned int)bound ? (unsigned int)bound : last + 1U;
+	while (first < end) {
+		if (process_close_one((int)first) != 0) { return -1; }
+		first++;
+	}
+	return 0;
+}
+
+@noThrow
+int close_descriptors_except(int bound, int preserved) {
+	if (preserved < 3) { return -1; }
+	if (close_descriptor_range(3U, (unsigned int)preserved - 1U, bound) != 0) { return -1; }
+	return close_descriptor_range((unsigned int)preserved + 1U, ~0U, bound);
+}
+
+// Validate the entire list before the first close. The same sorted
+// descriptor must never occur twice, including adjacent duplicates.
+@noThrow
+int process_preserves_valid(int bound, const int* preserved, int count) {
+	if (bound < 3 || count < 0 || (count > 0 && preserved == (const int*)0)) { return 0; }
+	int previous = 2;
+	for (int i = 0; i < count; i++) {
+		int descriptor = preserved[i];
+		if (descriptor <= previous || descriptor >= bound) { return 0; }
+		previous = descriptor;
+	}
+	return 1;
+}
+
+@noThrow
+int close_descriptors_except_many(int bound, const int* preserved, int count) {
+	if (process_preserves_valid(bound, preserved, count) == 0) { return process_bad_preservation(); }
+	unsigned int first = 3U;
+	for (int i = 0; i < count; i++) {
+		unsigned int descriptor = (unsigned int)preserved[i];
+		if (close_descriptor_range(first, descriptor - 1U, bound) != 0) { return -1; }
+		first = descriptor + 1U;
+	}
+	return close_descriptor_range(first, ~0U, bound);
+}
+
+// Reserve a private descriptor before releasing a standard slot. After
+// a failed close the slot may already contain another thread's handle.
+// Mark it close-on-exec, but never issue a second close on that number.
+@noThrow
+int move_descriptor_outside_stdio(int* descriptor) {
+	if (descriptor == (int*)0 || *descriptor < 0) { return -1; }
+	int original = *descriptor;
+	if (original > 2) { return 0; }
+	if (process_cloexec(original) != 0) { return -1; }
+	int moved = process_dup_cloexec(original);
+	if (moved < 0) { return -1; }
+	*descriptor = -1;
+	int error = process_close_error(original);
+	if (error != 0) {
+		process_cloexec(original);
+		process_close_error(moved);
+		return process_restore_error(error);
+	}
+	*descriptor = moved;
+	return 0;
+}
+
+// The watcher and the exec-error channel both need private ends even
+// when the caller opened the process with a standard stream missing.
+@noThrow
+int process_prepare_pipe(int* descriptors) {
+	for (int i = 0; i < 2; i++) {
+		if (descriptors[i] > 2) {
+			if (process_cloexec(descriptors[i]) != 0) { return -1; }
+		} else if (move_descriptor_outside_stdio(descriptors + i) != 0) { return -1; }
+	}
+	return 0;
+}
+
+// The parent-death monitor owns no application descriptors and continues
+// cleanup even if one close fails. Its acknowledgement pipe stays open.
+@noThrow
+void process_watcher_close(int bound, int acknowledgement) {
+	for (int i = 3; i < bound; i++) {
+		if (i != acknowledgement) { process_close_one(i); }
+	}
+}
+
+// A negative source means inherit. A negative target closes a temporary
+// after all aliases have been installed. The fork path sweeps them instead.
+@noThrow
+int process_redirect(void* actions, int output, int errorOutput, int input, int combine,
+	int inheritInput, int inheritOutput, int inheritError) {
+	int error = 0;
+	if (output >= 0 || inheritOutput != 0) { error = process_fd_action(actions, output, 1); }
+	if (error != 0) { return error; }
+	if (combine != 0) { error = process_fd_action(actions, 1, 2); }
+	else if (errorOutput >= 0 || inheritError != 0) { error = process_fd_action(actions, errorOutput, 2); }
+	if (error != 0) { return error; }
+	if (input >= 0 || inheritInput != 0) { error = process_fd_action(actions, input, 0); }
+	if (error != 0 || actions == (void*)0) { return error; }
+	if (output > 2) { error = process_fd_action(actions, output, -1); }
+	if (error == 0 && errorOutput > 2 && errorOutput != output) { error = process_fd_action(actions, errorOutput, -1); }
+	if (error == 0 && input > 2 && input != output && input != errorOutput) { error = process_fd_action(actions, input, -1); }
+	return error;
+}
+
+@noThrow
+int process_reset_signals(int limit, int strict) {
+	for (int number = 1; number < limit; number++) {
+		if (process_signal_default(number) != 0 && strict != 0) { return -1; }
+	}
+	return 0;
+}
+
+@noThrow
+int process_exit_status(int raw, int exited, int code, int signalNumber) {
+	if (raw == -1) { return 127; }
+	if (exited != 0) { return code; }
+	return signalNumber > 0 ? 128 + signalNumber : raw;
+}

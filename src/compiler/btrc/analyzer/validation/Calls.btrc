@@ -797,21 +797,11 @@ class CallValidator {
 	}
 
 	public bool hostedCallBypassesSourceDefinition(string name) {
-		if (!self.hostedAbi.functionOwnedName(name) || !self.state.analyzed.funcTable.has(name) || self.state.callable == null || !self.hostedAbi.compilerStdlibNode(self.state.callable)) {
-			return false;
-		}
-		Node declaration = self.state.analyzed.funcTable.get(name);
-		return declaration.bodyNode != null && !self.hostedAbi.compilerStdlibNode(declaration);
+		return self.ownership.hostedCallBypassesSourceDefinition(name);
 	}
 
 	public bool hostedCallUsesOwnedSymbol(string name, Map<string, Node> vars) {
-		if (!self.hostedAbi.functionOwnedName(name) || vars.has(name)) { return false; }
-		if (!self.state.analyzed.funcTable.has(name)) {
-			return !self.state.analyzed.isClass(name);
-		}
-		Node declaration = self.state.analyzed.funcTable.get(name);
-		if (self.state.analyzed.isNativeDeclaration(declaration)) { return false; }
-		return declaration.bodyNode == null || self.hostedCallBypassesSourceDefinition(name);
+		return self.ownership.hostedCallUsesOwnedSymbol(name, vars);
 	}
 
 	public bool hostedArgumentTypeDeferred(Node expected, Node actual) {

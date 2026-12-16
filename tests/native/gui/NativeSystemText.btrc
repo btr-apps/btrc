@@ -1,7 +1,7 @@
 import Library.Testing.Expect;
 import Library.Media.Image;
 import Library.UI.Fonts.TextRun;
-import Library.UI.Native.MacOS.MacOSSystemText;
+import Library.UI.Native.Apple.SystemText;
 import Library.UI.Native;
 import Library.System.Concurrency.TaskScheduler;
 
@@ -19,7 +19,7 @@ long long coverage(Image image) {
 }
 
 Image render(TextRun run) {
-	TextRunRasterizer provider = MacOSSystemText.rasterize;
+	TextRunRasterizer provider = AppleSystemText.rasterize;
 	var request = TextRasterization(run);
 	provider(request);
 	return request.image();

@@ -428,7 +428,8 @@ class HostedAbiRepository {
 	}
 
 	public void stampProgramSources(Node program, int stdlibLineCount, Vector<FeLine> userLines, string rootPath, string stdlibDirectory, Map<string, bool>? owners = null) {
-		Map<string, bool> files = owners != null ? owners : {};
+		Map<string, bool> files;
+		if (owners != null) { files = owners; } else { files = {}; }
 		int index = 0;
 		while (index < program.declarations().length) {
 			Node declaration = program.declarations().get(index);

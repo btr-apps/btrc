@@ -176,6 +176,7 @@ class FrontendStage:
         debug: bool = False,
         parse: bool = True,
         profile: dict[str, float] | None = None,
+        isolated: bool = False,
         parse_imports: Callable[[Parser], Program] | None = None,
         prebuilt_source: str | None = None,
         restore_prebuilt: Callable[[Program, ResolvedSource, str], None] | None = None,
@@ -241,7 +242,9 @@ class FrontendStage:
         self.verify_tests(program, source)
         qualified_names = ""
 
-        if source.strict_imports:
+        # The isolated resolver has already rejected every import. Bootstrapping
+        # the runtime must work before any SDK manifests or symbols exist.
+        if source.strict_imports and not isolated:
             visibility = ImportVisibilityChecker(
                 program,
                 source.provenance,

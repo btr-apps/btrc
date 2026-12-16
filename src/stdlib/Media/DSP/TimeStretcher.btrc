@@ -348,14 +348,14 @@ class TimeStretchers {
 	@realtime
 	private class int discardable(struct TimeStretchState* s) {
 		if (!s->primed) { return 0; }
-		long long keep = s->grain + (long long)s->hop;
+		long long firstNeeded = s->grain + (long long)s->hop;
 		long long earliest = s->center - (long long)s->radius;
-		if (earliest < keep) { keep = earliest; }
+		if (earliest < firstNeeded) { firstNeeded = earliest; }
 		// A slower command during this hop can put the following center
 		// behind the one already scheduled. Protect its earliest sample.
 		long long cursor = (long long)TimeStretchers.project(s, 0, s->speed) - (long long)s->radius;
-		if (cursor < keep) { keep = cursor; }
-		long long count = keep - s->base;
+		if (cursor < firstNeeded) { firstNeeded = cursor; }
+		long long count = firstNeeded - s->base;
 		if (count <= 0LL) { return 0; }
 		return count < (long long)s->buffered ? (int)count : s->buffered;
 	}

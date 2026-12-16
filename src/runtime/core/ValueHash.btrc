@@ -3,7 +3,7 @@
 
 @noThrow
 unsigned int hash_real(long double value) {
-	if (value == 0.0L) { return 0U; }
+	if (value == (long double)0) { return 0U; }
 	// Hash bytes of a double, never padding in an extended register spill.
 	double canonical = (double)value;
 	const unsigned char* bytes = (const unsigned char*)&canonical;

@@ -83,3 +83,80 @@ void cycle_owner_reset(struct BtrcCycleOwners* owners) {
 		cycle_owner_unlink(owners, owners->first);
 	}
 }
+
+// The owner directory and dense suspect table are stable under the same
+// gate. Only the owner's exit flag and the object header need native loads.
+@noThrow
+int cycle_owner_exited(void* context);
+@noThrow
+int cycle_seed_row(void* context, int row, int full);
+@noThrow
+int cycle_seed_limit(int count);
+@noThrow
+void forget_suspect(void* object);
+
+@noThrow
+bool cycle_eligible(void* owner, void* current) {
+	return owner == (void*)0 || owner == current || cycle_owner_exited(owner) != 0;
+}
+
+@noThrow
+bool cycle_has_owner(struct BtrcCycleOwners* owners, void* current) {
+	for (struct BtrcCycleOwner* owner = owners->first; owner != (struct BtrcCycleOwner*)0; owner = owner->next) {
+		if (cycle_eligible(owner->context, current)) { return true; }
+	}
+	return false;
+}
+
+// A timed pass retains selected roots in the suspect table. Losing the
+// last external hold or invalidating a snapshot must not strand a seed.
+// The return value distinguishes a full drain (2), a bounded pass (1)
+// and a pass that skipped a different living owner (0).
+@noThrow
+int cycle_select(struct BtrcCycleOwners* owners, void* current, void* context,
+		void** roots, int* remaining, int* retained, bool budgeted) {
+	int count = *remaining;
+	bool full = !budgeted;
+	if (full && owners != (struct BtrcCycleOwners*)0) {
+		for (struct BtrcCycleOwner* owner = owners->first; owner != (struct BtrcCycleOwner*)0; owner = owner->next) {
+			if (!cycle_eligible(owner->context, current)) { full = false; break; }
+		}
+	}
+	if (full) {
+		for (int i = 0; i < count; i++) { cycle_seed_row(context, i, 1); }
+		if (owners != (struct BtrcCycleOwners*)0) { cycle_owner_reset(owners); }
+		return 2;
+	}
+	int limit = budgeted ? cycle_seed_limit(count) : count;
+	if (owners == (struct BtrcCycleOwners*)0) {
+		for (int i = 0; i < limit; i++) {
+			int row = *remaining - 1 - *retained;
+			if (cycle_seed_row(context, row, 0) != 0) { *retained = *retained + 1; }
+			else { forget_suspect(roots[row]); }
+		}
+		return 1;
+	}
+	int result = 1;
+	struct BtrcCycleOwner* owner = owners->first;
+	while (owner != (struct BtrcCycleOwner*)0 && limit > 0) {
+		struct BtrcCycleOwner* nextOwner = owner->next;
+		if (!cycle_eligible(owner->context, current)) { result = 0; }
+		else {
+			int row = owner->first - 1;
+			while (row >= 0 && limit > 0) {
+				int next = owners->links[row].next - 1;
+				int added = cycle_seed_row(context, row, 0);
+				limit--;
+				if (budgeted && added != 0) { *retained = *retained + 1; }
+				else {
+					forget_suspect(roots[row]);
+					// The old tail can move into the row just removed.
+					if (next == *remaining) { next = row; }
+				}
+				row = next;
+			}
+		}
+		owner = nextOwner;
+	}
+	return result;
+}

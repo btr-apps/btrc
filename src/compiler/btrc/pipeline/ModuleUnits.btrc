@@ -285,6 +285,9 @@ class ModuleUnitRecord {
 	public string declarationDigest = "";
 	/* The shared prologue selected before lowering. */
 	public string declarationTable = "";
+	/* Empty unless the producer proved neither C nor headers mention
+	 * program symbols. Retains the directives and native provider inputs. */
+	public string independentTable = "";
 	/* Modular headers emitted by this unit/shard/fragment. */
 	public Vector<ModuleHeaderRef> headers = [];
 	/* Upstream pure package headers included by this unit's `.c` prologue. */
@@ -384,6 +387,7 @@ class ModuleUnitRecord {
 		lines.push(ModuleUnitRecord.listLine("declaration-roots", self.declarationRoots));
 		lines.push("declaration-digest\t" + self.declarationDigest);
 		lines.push("declaration-table\t" + self.declarationTable);
+		if (!self.independentTable.isEmpty()) { lines.push("independent-table\t" + self.independentTable); }
 		if (self.headers.length > 0 || self.pkgHeaders.length > 0 || self.usesProgramHeader) {
 			lines.push("@headers\t" + Strings.fromInt(self.headers.length));
 			for h in self.headers {
@@ -556,6 +560,12 @@ class ModuleUnitRecord {
 		record.declarationTable = tableRow.get(1);
 		if (!ModuleUnitRecord.optionalDigest(record.declarationTable)) { return null; }
 		int afterTail = tail + 3;
+		if (afterTail < lines.length && lines.get(afterTail).startsWith("independent-table\t")) {
+			Vector<string> independent = Strings.split(lines.get(afterTail), "\t");
+			if (independent.length != 2 || record.declarationTable.isEmpty() || independent.get(1).isEmpty() || !ModuleUnitRecord.optionalDigest(independent.get(1))) { return null; }
+			record.independentTable = independent.get(1);
+			afterTail++;
+		}
 		if (afterTail < lines.length) {
 			Vector<int> hcur = [afterTail];
 			int hcount = ModuleUnitRecord.sectionRows(lines, "headers", hcur);
@@ -726,6 +736,7 @@ class ModularHeaderIndex {
 	private Map<string, bool> nativeHandleTags = {};
 	private Map<string, string> nativeWrapperOwners = {};
 	private string prologueDigestCache = "";
+	private string externalDigest = "";
 	private string closedDigest = "";
 
 	public ModularHeaderIndex(Analyzed analyzed, Node program, FeResolvedSource resolved, FeCompilationGroups groups, Map<string, string> groupOfFile, LoweringProgramFacts facts, ModuleGroupClosures reachedGroups, Map<string, string> nativeDefines, StdlibArchivePartition? stdlibArchive, Vector<IRPreprocessorDecl> programUnitDirectives, RuntimeHelperCatalog runtimeHelpers, HostedAbiRepository hostedAbi, Map<string, Vector<string>>? seededNatives = null) {
@@ -1246,6 +1257,7 @@ class ModularHeaderIndex {
 		self.hasProgramHeader = hasHeader;
 		self.programHeaderStructs = structNames;
 		self.prologueDigestCache = "";
+		self.externalDigest = "";
 		self.closedDigest = "";
 	}
 
@@ -1276,20 +1288,52 @@ class ModularHeaderIndex {
 		return BtrccFastDigest.digest(buf.toString());
 	}
 
-	/* A concrete, closed seed built without a program header can cross into
-	 * a program with one only if neither its C nor any of its own headers
-	 * refers to a new program symbol. Check members and forward types too. */
-	public bool acceptsSeedPrologue(string group, ModuleUnitRecord record, Map<string, string> headers) {
-		if (!self.closedGroups.has(group) || record.usesProgramHeader || record.textDeferred || record.definesEntry) { return false; }
-		if (record.declarationTable != ModularHeaderIndex.closedPrologueDigest(false, [])) { return false; }
+	/* Inputs shared by consumers before selecting their program header. */
+	public string externalPrologue(string group) {
+		if (self.closedGroups.has(group)) { return ModularHeaderIndex.closedPrologueDigest(false, []); }
+		if (self.externalDigest.isEmpty()) { self.prologueDigest(); }
+		return self.externalDigest;
+	}
+
+	/* An exact hit stays deferred. A changed program table needs the
+	 * actual identifiers. Reopen just those bytes under the held digest. */
+	private class string? proofText(IBtrccArtifactCache? store, string key, string digest) {
+		if (store == null || key.isEmpty() || digest.isEmpty()) { return null; }
+		BtrccModuleUnitPayload? loaded = store.loadModuleUnit(key);
+		if (loaded == null || loaded.textDeferred || loaded.textDigest != digest) { return null; }
+		return loaded.text;
+	}
+
+	private bool independent(ModuleUnitRecord record, Map<string, string> headers, IBtrccArtifactCache? store = null, string key = "") {
+		if (record.usesProgramHeader || record.definesEntry) { return false; }
+		if (self.programHeaderSymbols.length == 0) { return true; }
+		string? source = record.textDeferred ? ModularHeaderIndex.proofText(store, key, record.textDigest) : record.text;
+		if (source == null) { return false; }
 		Map<string, bool> hits = {};
-		RuntimeReferenceCollector.collectIdentifiers(record.text, hits, self.programHeaderSymbols);
+		RuntimeReferenceCollector.collectIdentifiers(source, hits, self.programHeaderSymbols);
 		for header in record.headers {
+			if (hits.length > 0 || !headers.has(header.name)) { return false; }
 			string text = headers.get(header.name);
-			if (text.isEmpty() || hits.length > 0) { return false; }
+			if (text.isEmpty()) {
+				string? held = ModularHeaderIndex.proofText(store, header.key, header.digest);
+				if (held == null || held.isEmpty()) { return false; }
+				text = held;
+			}
 			RuntimeReferenceCollector.collectIdentifiers(text, hits, self.programHeaderSymbols);
 		}
 		return hits.length == 0;
+	}
+
+	/* Check independence at both ends. A headerless producer already
+	 * recorded the external digest as its exact table. */
+	public void bindPrologue(string group, ModuleUnitRecord record, Map<string, string> headers) {
+		if (!self.hasProgramHeader && self.programHeaderSymbols.length == 0) { return; }
+		if (self.independent(record, headers)) { record.independentTable = self.externalPrologue(group); }
+	}
+
+	public bool acceptsSeedPrologue(string group, ModuleUnitRecord record, Map<string, string> headers, IBtrccArtifactCache store, string key) {
+		string producer = record.independentTable.isEmpty() ? record.declarationTable : record.independentTable;
+		return producer == self.externalPrologue(group) && self.independent(record, headers, store, key);
 	}
 
 	public string prologueDigest() {
@@ -1316,11 +1360,24 @@ class ModularHeaderIndex {
 			ModuleUnitCompiler.appendKeyField(buf, self.nativeWrapperOwners.get(symbol));
 		}
 		buf.append("\n");
-		buf.append(self.hasProgramHeader ? "1\n" : "0\n");
+		/* The symbol map is sorted, but C sees headers in source order. */
+		if (self.nativeIncludes.length > 0 || self.nativeHandleTags.length > 0) {
+			for inc in self.nativeIncludes { ModuleUnitCompiler.appendKeyField(buf, inc.header); }
+			buf.append("\n");
+			Vector<string> tags = self.nativeHandleTags.keys();
+			tags.sort();
+			for tag in tags { ModuleUnitCompiler.appendKeyField(buf, tag); }
+			buf.append("\n");
+		}
+		string prefix = buf.toString();
+		self.externalDigest = BtrccFastDigest.digest(prefix + "0\n");
+		StringBuilder full = StringBuilder();
+		full.append(prefix);
+		full.append(self.hasProgramHeader ? "1\n" : "0\n");
 		Vector<string> syms = self.programHeaderSymbols.keys();
 		syms.sort();
-		for sym in syms { ModuleUnitCompiler.appendKeyField(buf, sym); }
-		self.prologueDigestCache = BtrccFastDigest.digest(buf.toString());
+		for sym in syms { ModuleUnitCompiler.appendKeyField(full, sym); }
+		self.prologueDigestCache = BtrccFastDigest.digest(full.toString());
 		return self.prologueDigestCache;
 	}
 
@@ -1610,7 +1667,7 @@ class ModularHeaderIndex {
 	/// Bind the named owners in header order, before eliding empty headers.
 	public Vector<string> instanceInputs(string kind, string symbol, string owner) {
 		Map<string, bool> empty = {};
-		Vector<string> values = [self.groupPrologueDigest(owner)];
+		Vector<string> values = [self.externalPrologue(owner)];
 		values.extend(self.resolveInstanceDepHeaders(kind, symbol, owner, empty));
 		return values;
 	}
@@ -2979,16 +3036,17 @@ class ModuleUnitCompiler {
 	}
 
 	/// Hashes compiler options, target, and native defines into a module-unit context digest.
-	class string cacheContext(BtrccOptions options, string target, Map<string, string> nativeDefines, string stdlibArchiveDigest = "") {
+	class string cacheContext(BtrccOptions options, string target, Map<string, string> nativeDefines, string stdlibArchiveDigest = "", bool syntaxOnly = false) {
+		bool debugOutput = options.debug && !syntaxOnly;
 		StringBuilder digest = StringBuilder();
 		digest.append("btrc-module-context-v1\n");
-		for flag in [options.debug, options.runDce, options.strictImports, options.includeStdlib, options.stdlibStrict, options.gpuUnchecked, options.gpuMetallib, options.batchRuntime] {
+		for flag in [debugOutput, options.runDce, options.strictImports, options.includeStdlib, options.stdlibStrict, options.gpuUnchecked, options.gpuMetallib, options.batchRuntime] {
 			ModuleUnitCompiler.appendKeyField(digest, flag ? "1" : "0");
 		}
 		ModuleUnitCompiler.appendKeyField(digest, options.gpuTarget);
 		ModuleUnitCompiler.appendKeyField(digest, target);
-		ModuleUnitCompiler.appendKeyField(digest, options.debug ? FeNativeLinkPlan.outputPrefix(options.unitsPrefix) : "");
-		ModuleUnitCompiler.appendKeyField(digest, options.debug && !options.outputPath.isEmpty() ? FeCanonicalPath.absolute(options.outputPath) : "");
+		ModuleUnitCompiler.appendKeyField(digest, debugOutput ? FeNativeLinkPlan.outputPrefix(options.unitsPrefix) : "");
+		ModuleUnitCompiler.appendKeyField(digest, debugOutput && !options.outputPath.isEmpty() ? FeCanonicalPath.absolute(options.outputPath) : "");
 		Vector<string> names = nativeDefines.keys();
 		names.sort();
 		ModuleUnitCompiler.appendKeyField(digest, Strings.fromInt(names.length));
@@ -2997,7 +3055,7 @@ class ModuleUnitCompiler {
 			ModuleUnitCompiler.appendKeyField(digest, nativeDefines.get(name));
 		}
 		if (!stdlibArchiveDigest.isEmpty()) {
-			ModuleUnitCompiler.appendKeyField(digest, "stdlib-archive");
+			ModuleUnitCompiler.appendKeyField(digest, "stdlib-archive-v1");
 			ModuleUnitCompiler.appendKeyField(digest, stdlibArchiveDigest);
 		}
 		ModuleUnitCompiler.appendKeyField(digest, "m4-headers-v9");
@@ -4312,11 +4370,11 @@ class ModuleUnitCompiler {
 			decoded = FragmentPayload.decode(rec.text);
 			if (decoded == null) { return; }
 		}
-		if (rec.declarationTable != headerIndex.groupPrologueDigest(frag.baseGroup)) { return; }
 		for group in rec.consultedSources.keys() {
 			if (!sources.has(group) || sources.get(group) != rec.consultedSources.get(group)) { return; }
 		}
 		if (!ModularHeaderIndex.loadCachedHeaders(rec, store, self.options.heldHeaderOutputs, headerTexts, headerDigests, headerKeys, headerDeferred)) { return; }
+		if (rec.declarationTable != headerIndex.groupPrologueDigest(frag.baseGroup) && !headerIndex.acceptsSeedPrologue(frag.baseGroup, rec, headerTexts, store, frag.key)) { return; }
 		frag.record = rec;
 		frag.payload = decoded;
 		frag.stored = true;
@@ -4412,7 +4470,7 @@ class ModuleUnitCompiler {
 			Vector<string> baseReach = table.reachByGroup.has(owner) ? table.reachByGroup.get(owner) : empty;
 			Vector<string> baseNatives = table.natives.has(owner) ? table.natives.get(owner) : empty;
 			Vector<string> baseWeak = table.weakDetachByGroup.has(owner) ? table.weakDetachByGroup.get(owner) : empty;
-			string baseScope = ModuleUnitCompiler.factRow([ownerScopedInterface, headerIndex.groupPrologueDigest(owner)]);
+			string baseScope = ModuleUnitCompiler.factRow([ownerScopedInterface, headerIndex.externalPrologue(owner)]);
 			string baseKey = ModuleUnitCompiler.baseCacheKey(context, owner, shard.shardIndex, shard.shardCount, ownerSource, baseScope, table.realtimeFlag, table.stdlibFlag, table.archiveDigest, baseReach, baseCycles, baseNatives, baseWeak);
 			ModuleUnitGroupState frag = ModuleUnitGroupState(fragName, baseKey, owner, shard.shardIndex, shard.shardCount);
 			frag.lines = shard.lines;
@@ -4944,13 +5002,6 @@ class ModuleUnitCompiler {
 					state.stored = state.record != null;
 					ModuleUnitRecord? loaded = state.record;
 					bool checkSeed = loaded != null && loaded.declarationTable != headerIndex.groupPrologueDigest(name);
-					/* Effect checks can require real bodies while the exact closed
-					 * unit is still reusable after that analysis. */
-					if (checkSeed && (!headerIndex.closedGroups.has(name) || state.hasFragments)) {
-						state.record = null;
-						state.stored = false;
-						loaded = null;
-					}
 					if (loaded != null && loaded.usesProgramHeader && !headerIndex.hasProgramHeader) {
 						state.record = null;
 						state.stored = false;
@@ -4970,7 +5021,7 @@ class ModuleUnitCompiler {
 							}
 						}
 					}
-					if (loaded != null && (!ModularHeaderIndex.loadCachedHeaders(loaded, store, self.options.heldHeaderOutputs, headerTexts, headerDigests, headerKeys, headerDeferred) || (checkSeed && !headerIndex.acceptsSeedPrologue(name, loaded, headerTexts)))) {
+					if (loaded != null && (!ModularHeaderIndex.loadCachedHeaders(loaded, store, self.options.heldHeaderOutputs, headerTexts, headerDigests, headerKeys, headerDeferred) || (checkSeed && !headerIndex.acceptsSeedPrologue(name, loaded, headerTexts, store, identity)))) {
 						state.record = null;
 						state.stored = false;
 					}
@@ -5329,6 +5380,7 @@ class ModuleUnitCompiler {
 					if (!group.isEmpty() && (group != state.baseGroup || state.fragmentKind == "class" || state.fragmentKind == "method") && sources.has(group)) { record.consultedSources.put(group, sources.get(group)); }
 				}
 				IBtrccArtifactCache? store = self.store;
+				headerIndex.bindPrologue(state.baseGroup, record, headerTexts);
 				string recordText = hosted.length == 0 ? record.toText() : "";
 				if (state.isFragment) {
 					if (record.kept) { state.payload = FragmentPayload.decode(record.text); }
@@ -5374,6 +5426,7 @@ class ModuleUnitCompiler {
 				assembled.declarationDigest = self.instanceHeaderDigest(state, shardFacts, headerIndex, emptyGroups);
 				state.record = assembled;
 				IBtrccArtifactCache? store = self.store;
+				headerIndex.bindPrologue(state.baseGroup, assembled, headerTexts);
 				string recordText = hostedReferences.length == 0 ? assembled.toText() : "";
 				if (store != null && !recordText.isEmpty()) {
 					string linkPlanFragment = FeNativeLinkPlan.moduleFragment(ModuleUnitCompiler.unitName(state.name), assembled.text, assembled.kept, assembled.textDigest);
@@ -5948,6 +6001,11 @@ class ModuleUnitWorker implements IWorkerRequestHandler {
 			}
 			rec.pkgHeaders = pkgHeaders;
 			rec.usesProgramHeader = usesProgramHeader;
+			if (self.headerIndex.hasProgramHeader || self.headerIndex.programHeaderSymbols.length > 0) {
+				Map<string, string> emitted = {};
+				if (!headerName.isEmpty()) { emitted.put(headerName, headerText); }
+				self.headerIndex.bindPrologue(baseGroup, rec, emitted);
+			}
 			string recordText = proofsOk ? rec.toText() : "";
 			if (!recordText.isEmpty()) {
 				BtrccModuleUnitPayload stored = BtrccModuleUnitPayload(recordText, text, self.compiler.interfaceHeader(baseGroup), linkPlanFragment);

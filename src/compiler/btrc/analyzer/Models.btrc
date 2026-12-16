@@ -198,7 +198,7 @@ interface IValidationRecords {
 
 /* Parallel body-validation task callback executed inside forked workers. */
 interface IParallelBodyTask {
-	bool runSlice(int declarationIndex, int memberStart, int memberEnd, ValidationJournal journal);
+	@blocking(spawn) bool runSlice(int declarationIndex, int memberStart, int memberEnd, ValidationJournal journal);
 }
 
 /* Outcome of one parallel body-validation task: 0 = ok, 1 = inline fallback, 2 = error. */
@@ -215,7 +215,7 @@ class ParallelBodyOutcome {
 /* Read-only verification. A check can also return compact facts for
  * source-order retirement after every worker exits successfully. */
 interface IParallelCheckTask {
-	string runCheck(int index);
+	@blocking(spawn) string runCheck(int index);
 }
 
 /* Optional host worker runner for parallelizing semantic body validation. */
@@ -407,6 +407,13 @@ class Analyzed {
 			}
 			if (imported.declaration.kind == NK_CLASS_DECL && !self.nativeClassIndex.has(imported.declaration.name)) { self.nativeClassIndex.put(imported.declaration.name, imported); }
 		}
+	}
+
+	/* Only an explicit bodyless provider dependency supplies its own ABI. */
+	public Map<string, bool> bootstrapRuntimeImports = {};
+
+	public bool isBootstrapImport(Node site) {
+		return site.kind == NK_FUNCTION_DECL && site.bodyNode == null && self.bootstrapRuntimeImports.has(site.name);
 	}
 
 	public bool isNativeDeclaration(Node site) { return self.nativeByDeclaration.has(AstIdentity.key(site)); }

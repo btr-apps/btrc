@@ -1,0 +1,112 @@
+//! Portable scalar operations behind the CPU implementation of GPU values.
+//! The ABI supplies aligned lanes and exact float bit transfers.
+
+// Count each pair, then each nibble and byte. The top byte of the
+// product sums all four byte counts without a carry between lanes.
+@noThrow
+uint32_t gpu_countOneBits_uint(uint32_t bits) {
+	bits -= (bits >> 1) & 0x55555555U;
+	bits = (bits & 0x33333333U) + ((bits >> 2) & 0x33333333U);
+	bits = (bits + (bits >> 4)) & 0x0F0F0F0FU;
+	return (bits * 0x01010101U) >> 24;
+}
+
+@noThrow
+int32_t gpu_countOneBits_int(int32_t value) {
+	return (int32_t)gpu_countOneBits_uint((uint32_t)value);
+}
+
+// Exchange adjacent groups of 1, 2, 4, 8 and finally 16 bits.
+@noThrow
+uint32_t gpu_reverseBits_uint(uint32_t bits) {
+	bits = ((bits & 0x55555555U) << 1) | ((bits >> 1) & 0x55555555U);
+	bits = ((bits & 0x33333333U) << 2) | ((bits >> 2) & 0x33333333U);
+	bits = ((bits & 0x0F0F0F0FU) << 4) | ((bits >> 4) & 0x0F0F0F0FU);
+	bits = ((bits & 0x00FF00FFU) << 8) | ((bits >> 8) & 0x00FF00FFU);
+	return (bits << 16) | (bits >> 16);
+}
+
+@noThrow
+int32_t gpu_reverseBits_int(int32_t value) {
+	return (int32_t)gpu_reverseBits_uint((uint32_t)value);
+}
+
+// Discard 13 to 24 low bits. At exactly half a unit, increment only
+// an odd retained result. Callers exclude NaNs before adding the bias.
+@noThrow
+uint32_t round_significand(uint32_t bits, uint32_t shift) {
+	uint32_t odd = (bits >> shift) & 1U;
+	uint32_t bias = (1U << (shift - 1U)) - 1U + odd;
+	return (bits + bias) >> shift;
+}
+
+@noThrow
+uint32_t binary16_to_float_bits(uint16_t value) {
+	uint32_t bits = (uint32_t)value;
+	uint32_t sign = (bits & 0x8000U) << 16;
+	uint32_t exponent = (bits >> 10) & 31U;
+	uint32_t fraction = bits & 0x3FFU;
+	if (exponent == 0U) {
+		if (fraction == 0U) { return sign; }
+		// A subnormal starts at exponent -14 with no implicit leading bit.
+		exponent = 113U;
+		while ((fraction & 0x400U) == 0U) {
+			fraction <<= 1;
+			exponent--;
+		}
+		fraction &= 0x3FFU;
+	} else {
+		exponent = exponent == 31U ? 255U : exponent + 112U;
+	}
+	return sign | (exponent << 23) | (fraction << 13);
+}
+
+@noThrow
+uint16_t binary16_from_float_bits(uint32_t bits) {
+	uint32_t sign = (bits >> 16) & 0x8000U;
+	uint32_t exponent = (bits >> 23) & 255U;
+	uint32_t fraction = bits & 0x7FFFFFU;
+	if (exponent >= 143U) {
+		uint32_t payload = exponent == 255U && fraction != 0U ? 0x200U | (fraction >> 13) : 0U;
+		return (uint16_t)(sign | 0x7C00U | payload);
+	}
+	if (exponent < 102U) { return (uint16_t)sign; }
+	if (exponent < 113U) {
+		return (uint16_t)(sign | round_significand(0x800000U | fraction, 126U - exponent));
+	}
+	// Addition propagates a carry through the fraction into the exponent.
+	uint32_t magnitude = ((exponent - 112U) << 10) + round_significand(fraction, 13U);
+	return (uint16_t)(sign | magnitude);
+}
+
+@noThrow
+uint32_t bfloat16_to_float_bits(uint16_t value) {
+	return (uint32_t)value << 16;
+}
+
+@noThrow
+uint16_t bfloat16_from_float_bits(uint32_t bits) {
+	// Preserve the high payload and quiet even a NaN with only low bits set.
+	if ((bits & 0x7FFFFFFFU) > 0x7F800000U) {
+		return (uint16_t)((bits >> 16) | 0x40U);
+	}
+	return (uint16_t)round_significand(bits, 16U);
+}
+
+@noThrow
+uint32_t encode_unorm8(float value) {
+	// NaN maps to zero. Truncation after clamping rounds positive ties up.
+	if (!(value > 0.0f)) { return 0U; }
+	if (value >= 1.0f) { return 255U; }
+	return (uint32_t)(value * 255.0f + 0.5f);
+}
+
+@noThrow
+uint32_t pack_unorm8_channels(float x, float y, float z, float w) {
+	return encode_unorm8(x) | (encode_unorm8(y) << 8) | (encode_unorm8(z) << 16) | (encode_unorm8(w) << 24);
+}
+
+@noThrow
+float decode_unorm8(uint32_t packed, uint32_t lane) {
+	return (float)((packed >> (8U * lane)) & 255U) / 255.0f;
+}

@@ -71,7 +71,7 @@ int main(void) {
     }
 
     __btrc_string_shard_acquire(0);
-    __btrc_string_shard_resize(0, 4);
+    __btrc_string_registry_resize(&__btrc_string_shards[0], 4);
     __btrc_string_shard_release(0);
     assert(__btrc_string_shards[0].bucket_count == 4);
     assert(__btrc_string_length(s0) == 3);
@@ -114,7 +114,7 @@ int main(void) {
     const size_t sizes[] = {64, 128, 256};
     for (size_t si = 0; si < sizeof(sizes) / sizeof(sizes[0]); si++) {
         __btrc_string_shard_acquire(0);
-        __btrc_string_shard_resize(0, sizes[si]);
+        __btrc_string_registry_resize(&__btrc_string_shards[0], sizes[si]);
         __btrc_string_shard_release(0);
         assert(__btrc_string_shards[0].bucket_count == sizes[si]);
         assert(__btrc_string_live_count() == COUNT);

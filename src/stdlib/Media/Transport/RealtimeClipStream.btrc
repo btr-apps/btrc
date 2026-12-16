@@ -48,13 +48,13 @@ class RealtimeClipStreamWindows {
 	}
 
 	@realtime
-	class void release(struct RealtimeClipStreamWindow* move) {
+	class void releaseWindow(struct RealtimeClipStreamWindow* move) {
 		if (move != null) { move->held[0].store(0u, MemoryOrder.RELEASE); }
 	}
 
 	class void cancel(struct RealtimeClipStreamAdmission* admission) {
 		if (admission == null) { return; }
-		RealtimeClipStreamWindows.release(admission->candidate);
+		RealtimeClipStreamWindows.releaseWindow(admission->candidate);
 		admission->candidate = null;
 		admission->ready = false;
 	}

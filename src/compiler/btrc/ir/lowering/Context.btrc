@@ -46,14 +46,17 @@ class MethodShardPlan {
 		for load in loads { self.after.push(load); }
 		/* Struct, constructor, destructor and wrappers belong to shard zero. */
 		self.after.set(0, self.after.get(0) + 25);
-		Vector<int> order = [];
+		/* Pack descending cost and ascending declaration index into one
+		 * sortable key. Both fields are nonnegative 32-bit integers. */
+		Vector<long long> order = [];
 		for (int i = 0; i < methods.length; i++) {
-			order.push(i);
+			order.push(((long long)(2147483647 - weights.get(i)) << 32) | (long long)i);
 			self.assigned.push(0);
 		}
 		/* Equal weights retain declaration order. Equal loads choose the first shard. */
-		order.sortBy((int a, int b) => weights.get(a) > weights.get(b) || (weights.get(a) == weights.get(b) && a < b));
-		for index in order {
+		order.sort();
+		for key in order {
+			int index = (int)(key & 0x7FFFFFFFLL);
 			int shard = 0;
 			for (int bin = 1; bin < self.after.length; bin++) {
 				if (self.after.get(bin) < self.after.get(shard)) { shard = bin; }

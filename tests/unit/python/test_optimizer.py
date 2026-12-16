@@ -587,7 +587,8 @@ def test_structured_runtime_call_rematerializes_catalog_closure_without_dce():
     IROptimizer(module, dce=False).optimize()
 
     names = [helper.name for helper in module.helper_decls]
-    assert names.index("__btrc_close_descriptors_from") < names.index("__btrc_close_descriptors_except")
+    assert names.index("__btrc_process_close_one") < names.index("__btrc_close_descriptor_range")
+    assert names.index("__btrc_close_descriptor_range") < names.index("__btrc_close_descriptors_except")
     assert IRInclude(header="errno.h") in module.preprocessor_decls
     assert IRInclude(header="unistd.h") in module.preprocessor_decls
 

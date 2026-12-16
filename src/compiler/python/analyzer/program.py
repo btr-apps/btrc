@@ -681,6 +681,7 @@ class AnalysisSession(AnalysisContext):
 
     def __init__(self) -> None:
         super().__init__()
+        self.bootstrap_runtime_imports: frozenset[str] = frozenset()
         # Only stdlib callable roots are excluded. Nested lambdas follow their enclosing body.
         self.unreached_stdlib_bodies: frozenset[int] = frozenset()
         self.unreached_stdlib_declarations: frozenset[int] = frozenset()
@@ -761,6 +762,14 @@ class AnalysisSession(AnalysisContext):
         self.unmodeled_include_files: set[object] = set()
         self.weak_target_sites: list[tuple[int, str]] = []
 
+    def is_bootstrap_import(self, declaration) -> bool:
+        """An isolated provider's explicit prototype supplies its own ABI."""
+        return (
+            isinstance(declaration, FunctionDecl)
+            and declaration.body is None
+            and declaration.name in self.bootstrap_runtime_imports
+        )
+
     def is_elided_body(self, body) -> bool:
         """Whether ``body`` is a foreign callable body elided in an interface file."""
         return body is not None and id(body) in self.elided_bodies
@@ -779,6 +788,7 @@ class AnalysisSession(AnalysisContext):
         self.warnings = []
         self.diagnostics = []
         self.current_source_file = None
+        self.bootstrap_runtime_imports = frozenset()
         self.warn_nullable = False
         self.unreached_stdlib_bodies = frozenset()
         self.unreached_stdlib_declarations = frozenset()

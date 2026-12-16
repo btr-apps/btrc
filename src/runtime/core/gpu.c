@@ -23,90 +23,22 @@ typedef struct btrc_BFloat16 { uint16_t bits; } btrc_BFloat16;
 /* btrc-runtime-helper:end __btrc_gpu_value_types */
 /* btrc-runtime-helper:begin __btrc_gpu_to_float_Float16 */
 static inline float __btrc_gpu_to_float_Float16(btrc_Float16 value) {
-    union { uint32_t bits; float value; } pun;
-    uint32_t sign = ((uint32_t)value.bits & 0x8000u) << 16;
-    uint32_t exponent = ((uint32_t)value.bits >> 10) & 0x1Fu;
-    uint32_t mantissa = (uint32_t)value.bits & 0x3FFu;
-    if (exponent == 0u) {
-        if (mantissa == 0u) {
-            pun.bits = sign;
-        } else {
-            uint32_t shift = 0u;
-            while ((mantissa & 0x400u) == 0u) {
-                mantissa <<= 1;
-                shift += 1u;
-            }
-            pun.bits = sign | ((113u - shift) << 23) | ((mantissa & 0x3FFu) << 13);
-        }
-    } else if (exponent == 0x1Fu) {
-        pun.bits = sign | 0x7F800000u | (mantissa << 13);
-    } else {
-        pun.bits = sign | ((exponent + 112u) << 23) | (mantissa << 13);
-    }
-    return pun.value;
+    return __btrc_gpu_uintBitsToFloat_uint(__btrc_binary16_to_float_bits(value.bits));
 }
 /* btrc-runtime-helper:end __btrc_gpu_to_float_Float16 */
 /* btrc-runtime-helper:begin __btrc_gpu_from_float_Float16 */
-/* Round to nearest, ties to even; NaN stays a quiet NaN, overflow becomes infinity. */
 static inline btrc_Float16 __btrc_gpu_from_float_Float16(float value) {
-    union { float value; uint32_t bits; } pun;
-    btrc_Float16 result;
-    pun.value = value;
-    uint32_t sign = (pun.bits >> 16) & 0x8000u;
-    uint32_t exponent = (pun.bits >> 23) & 0xFFu;
-    uint32_t mantissa = pun.bits & 0x7FFFFFu;
-    if (exponent == 0xFFu) {
-        result.bits = (uint16_t)(sign | 0x7C00u | (mantissa != 0u ? 0x200u | (mantissa >> 13) : 0u));
-        return result;
-    }
-    int32_t biased = (int32_t)exponent - 112;
-    if (biased >= 31) {
-        result.bits = (uint16_t)(sign | 0x7C00u);
-        return result;
-    }
-    if (biased <= 0) {
-        if (biased < -10) {
-            result.bits = (uint16_t)sign;
-            return result;
-        }
-        uint32_t full = mantissa | 0x800000u;
-        uint32_t shift = (uint32_t)(14 - biased);
-        uint32_t kept = full >> shift;
-        uint32_t dropped = full & ((1u << shift) - 1u);
-        uint32_t halfway = 1u << (shift - 1u);
-        if (dropped > halfway || (dropped == halfway && (kept & 1u) != 0u)) {
-            kept += 1u;
-        }
-        result.bits = (uint16_t)(sign | kept);
-        return result;
-    }
-    uint32_t bits = sign | ((uint32_t)biased << 10) | (mantissa >> 13);
-    uint32_t dropped = mantissa & 0x1FFFu;
-    if (dropped > 0x1000u || (dropped == 0x1000u && (bits & 1u) != 0u)) {
-        bits += 1u;
-    }
-    result.bits = (uint16_t)bits;
-    return result;
+    return (btrc_Float16){ __btrc_binary16_from_float_bits(__btrc_gpu_floatBitsToUint_float(value)) };
 }
 /* btrc-runtime-helper:end __btrc_gpu_from_float_Float16 */
 /* btrc-runtime-helper:begin __btrc_gpu_to_float_BFloat16 */
 static inline float __btrc_gpu_to_float_BFloat16(btrc_BFloat16 value) {
-    union { uint32_t bits; float value; } pun;
-    pun.bits = (uint32_t)value.bits << 16;
-    return pun.value;
+    return __btrc_gpu_uintBitsToFloat_uint(__btrc_bfloat16_to_float_bits(value.bits));
 }
 /* btrc-runtime-helper:end __btrc_gpu_to_float_BFloat16 */
 /* btrc-runtime-helper:begin __btrc_gpu_from_float_BFloat16 */
-/* The steps of [bfloat16].from_float in src/language/gpu.toml. */
 static inline btrc_BFloat16 __btrc_gpu_from_float_BFloat16(float value) {
-    union { float value; uint32_t bits; } pun;
-    btrc_BFloat16 result;
-    pun.value = value;
-    uint32_t high = pun.bits >> 16;
-    uint32_t bias = (high & 1u) + 32767u;
-    uint32_t nearest = (pun.bits + bias) >> 16;
-    result.bits = (uint16_t)(value != value ? (high | 64u) : nearest);
-    return result;
+    return (btrc_BFloat16){ __btrc_bfloat16_from_float_bits(__btrc_gpu_floatBitsToUint_float(value)) };
 }
 /* btrc-runtime-helper:end __btrc_gpu_from_float_BFloat16 */
 /* btrc-runtime-helper:begin __btrc_gpu_make_Float2 */
@@ -4284,460 +4216,64 @@ static inline btrc_Float4 __btrc_gpu_fma_Float4(btrc_Float4 a, btrc_Float4 b, bt
     return result;
 }
 /* btrc-runtime-helper:end __btrc_gpu_fma_Float4 */
-/* btrc-runtime-helper:begin __btrc_gpu_countOneBits_int */
-static inline int32_t __btrc_gpu_countOneBits_int(int32_t a) {
-    int32_t result;
-    {
-        uint32_t bits = (uint32_t)a;
-        uint32_t count = 0u;
-        while (bits != 0u) {
-            count += bits & 1u;
-            bits >>= 1;
-        }
-        result = (int32_t)count;
-    }
-    return result;
-}
-/* btrc-runtime-helper:end __btrc_gpu_countOneBits_int */
-/* btrc-runtime-helper:begin __btrc_gpu_countOneBits_uint */
-static inline uint32_t __btrc_gpu_countOneBits_uint(uint32_t a) {
-    uint32_t result;
-    {
-        uint32_t bits = (uint32_t)a;
-        uint32_t count = 0u;
-        while (bits != 0u) {
-            count += bits & 1u;
-            bits >>= 1;
-        }
-        result = (uint32_t)count;
-    }
-    return result;
-}
-/* btrc-runtime-helper:end __btrc_gpu_countOneBits_uint */
 /* btrc-runtime-helper:begin __btrc_gpu_countOneBits_Int2 */
 static inline btrc_Int2 __btrc_gpu_countOneBits_Int2(btrc_Int2 a) {
-    btrc_Int2 result;
-    {
-        uint32_t bits = (uint32_t)a.x;
-        uint32_t count = 0u;
-        while (bits != 0u) {
-            count += bits & 1u;
-            bits >>= 1;
-        }
-        result.x = (int32_t)count;
-    }
-    {
-        uint32_t bits = (uint32_t)a.y;
-        uint32_t count = 0u;
-        while (bits != 0u) {
-            count += bits & 1u;
-            bits >>= 1;
-        }
-        result.y = (int32_t)count;
-    }
-    return result;
+    return __btrc_gpu_make_Int2(__btrc_gpu_countOneBits_int(a.x), __btrc_gpu_countOneBits_int(a.y));
 }
 /* btrc-runtime-helper:end __btrc_gpu_countOneBits_Int2 */
 /* btrc-runtime-helper:begin __btrc_gpu_countOneBits_Int3 */
 static inline btrc_Int3 __btrc_gpu_countOneBits_Int3(btrc_Int3 a) {
-    btrc_Int3 result;
-    {
-        uint32_t bits = (uint32_t)a.x;
-        uint32_t count = 0u;
-        while (bits != 0u) {
-            count += bits & 1u;
-            bits >>= 1;
-        }
-        result.x = (int32_t)count;
-    }
-    {
-        uint32_t bits = (uint32_t)a.y;
-        uint32_t count = 0u;
-        while (bits != 0u) {
-            count += bits & 1u;
-            bits >>= 1;
-        }
-        result.y = (int32_t)count;
-    }
-    {
-        uint32_t bits = (uint32_t)a.z;
-        uint32_t count = 0u;
-        while (bits != 0u) {
-            count += bits & 1u;
-            bits >>= 1;
-        }
-        result.z = (int32_t)count;
-    }
-    return result;
+    return __btrc_gpu_make_Int3(__btrc_gpu_countOneBits_int(a.x), __btrc_gpu_countOneBits_int(a.y), __btrc_gpu_countOneBits_int(a.z));
 }
 /* btrc-runtime-helper:end __btrc_gpu_countOneBits_Int3 */
 /* btrc-runtime-helper:begin __btrc_gpu_countOneBits_Int4 */
 static inline btrc_Int4 __btrc_gpu_countOneBits_Int4(btrc_Int4 a) {
-    btrc_Int4 result;
-    {
-        uint32_t bits = (uint32_t)a.x;
-        uint32_t count = 0u;
-        while (bits != 0u) {
-            count += bits & 1u;
-            bits >>= 1;
-        }
-        result.x = (int32_t)count;
-    }
-    {
-        uint32_t bits = (uint32_t)a.y;
-        uint32_t count = 0u;
-        while (bits != 0u) {
-            count += bits & 1u;
-            bits >>= 1;
-        }
-        result.y = (int32_t)count;
-    }
-    {
-        uint32_t bits = (uint32_t)a.z;
-        uint32_t count = 0u;
-        while (bits != 0u) {
-            count += bits & 1u;
-            bits >>= 1;
-        }
-        result.z = (int32_t)count;
-    }
-    {
-        uint32_t bits = (uint32_t)a.w;
-        uint32_t count = 0u;
-        while (bits != 0u) {
-            count += bits & 1u;
-            bits >>= 1;
-        }
-        result.w = (int32_t)count;
-    }
-    return result;
+    return __btrc_gpu_make_Int4(__btrc_gpu_countOneBits_int(a.x), __btrc_gpu_countOneBits_int(a.y), __btrc_gpu_countOneBits_int(a.z), __btrc_gpu_countOneBits_int(a.w));
 }
 /* btrc-runtime-helper:end __btrc_gpu_countOneBits_Int4 */
 /* btrc-runtime-helper:begin __btrc_gpu_countOneBits_UInt2 */
 static inline btrc_UInt2 __btrc_gpu_countOneBits_UInt2(btrc_UInt2 a) {
-    btrc_UInt2 result;
-    {
-        uint32_t bits = (uint32_t)a.x;
-        uint32_t count = 0u;
-        while (bits != 0u) {
-            count += bits & 1u;
-            bits >>= 1;
-        }
-        result.x = (uint32_t)count;
-    }
-    {
-        uint32_t bits = (uint32_t)a.y;
-        uint32_t count = 0u;
-        while (bits != 0u) {
-            count += bits & 1u;
-            bits >>= 1;
-        }
-        result.y = (uint32_t)count;
-    }
-    return result;
+    return __btrc_gpu_make_UInt2(__btrc_gpu_countOneBits_uint(a.x), __btrc_gpu_countOneBits_uint(a.y));
 }
 /* btrc-runtime-helper:end __btrc_gpu_countOneBits_UInt2 */
 /* btrc-runtime-helper:begin __btrc_gpu_countOneBits_UInt3 */
 static inline btrc_UInt3 __btrc_gpu_countOneBits_UInt3(btrc_UInt3 a) {
-    btrc_UInt3 result;
-    {
-        uint32_t bits = (uint32_t)a.x;
-        uint32_t count = 0u;
-        while (bits != 0u) {
-            count += bits & 1u;
-            bits >>= 1;
-        }
-        result.x = (uint32_t)count;
-    }
-    {
-        uint32_t bits = (uint32_t)a.y;
-        uint32_t count = 0u;
-        while (bits != 0u) {
-            count += bits & 1u;
-            bits >>= 1;
-        }
-        result.y = (uint32_t)count;
-    }
-    {
-        uint32_t bits = (uint32_t)a.z;
-        uint32_t count = 0u;
-        while (bits != 0u) {
-            count += bits & 1u;
-            bits >>= 1;
-        }
-        result.z = (uint32_t)count;
-    }
-    return result;
+    return __btrc_gpu_make_UInt3(__btrc_gpu_countOneBits_uint(a.x), __btrc_gpu_countOneBits_uint(a.y), __btrc_gpu_countOneBits_uint(a.z));
 }
 /* btrc-runtime-helper:end __btrc_gpu_countOneBits_UInt3 */
 /* btrc-runtime-helper:begin __btrc_gpu_countOneBits_UInt4 */
 static inline btrc_UInt4 __btrc_gpu_countOneBits_UInt4(btrc_UInt4 a) {
-    btrc_UInt4 result;
-    {
-        uint32_t bits = (uint32_t)a.x;
-        uint32_t count = 0u;
-        while (bits != 0u) {
-            count += bits & 1u;
-            bits >>= 1;
-        }
-        result.x = (uint32_t)count;
-    }
-    {
-        uint32_t bits = (uint32_t)a.y;
-        uint32_t count = 0u;
-        while (bits != 0u) {
-            count += bits & 1u;
-            bits >>= 1;
-        }
-        result.y = (uint32_t)count;
-    }
-    {
-        uint32_t bits = (uint32_t)a.z;
-        uint32_t count = 0u;
-        while (bits != 0u) {
-            count += bits & 1u;
-            bits >>= 1;
-        }
-        result.z = (uint32_t)count;
-    }
-    {
-        uint32_t bits = (uint32_t)a.w;
-        uint32_t count = 0u;
-        while (bits != 0u) {
-            count += bits & 1u;
-            bits >>= 1;
-        }
-        result.w = (uint32_t)count;
-    }
-    return result;
+    return __btrc_gpu_make_UInt4(__btrc_gpu_countOneBits_uint(a.x), __btrc_gpu_countOneBits_uint(a.y), __btrc_gpu_countOneBits_uint(a.z), __btrc_gpu_countOneBits_uint(a.w));
 }
 /* btrc-runtime-helper:end __btrc_gpu_countOneBits_UInt4 */
-/* btrc-runtime-helper:begin __btrc_gpu_reverseBits_int */
-static inline int32_t __btrc_gpu_reverseBits_int(int32_t a) {
-    int32_t result;
-    {
-        uint32_t bits = (uint32_t)a;
-        uint32_t reversed = 0u;
-        for (int bit = 0; bit < 32; bit++) {
-            reversed = (reversed << 1) | (bits & 1u);
-            bits >>= 1;
-        }
-        result = (int32_t)reversed;
-    }
-    return result;
-}
-/* btrc-runtime-helper:end __btrc_gpu_reverseBits_int */
-/* btrc-runtime-helper:begin __btrc_gpu_reverseBits_uint */
-static inline uint32_t __btrc_gpu_reverseBits_uint(uint32_t a) {
-    uint32_t result;
-    {
-        uint32_t bits = (uint32_t)a;
-        uint32_t reversed = 0u;
-        for (int bit = 0; bit < 32; bit++) {
-            reversed = (reversed << 1) | (bits & 1u);
-            bits >>= 1;
-        }
-        result = (uint32_t)reversed;
-    }
-    return result;
-}
-/* btrc-runtime-helper:end __btrc_gpu_reverseBits_uint */
 /* btrc-runtime-helper:begin __btrc_gpu_reverseBits_Int2 */
 static inline btrc_Int2 __btrc_gpu_reverseBits_Int2(btrc_Int2 a) {
-    btrc_Int2 result;
-    {
-        uint32_t bits = (uint32_t)a.x;
-        uint32_t reversed = 0u;
-        for (int bit = 0; bit < 32; bit++) {
-            reversed = (reversed << 1) | (bits & 1u);
-            bits >>= 1;
-        }
-        result.x = (int32_t)reversed;
-    }
-    {
-        uint32_t bits = (uint32_t)a.y;
-        uint32_t reversed = 0u;
-        for (int bit = 0; bit < 32; bit++) {
-            reversed = (reversed << 1) | (bits & 1u);
-            bits >>= 1;
-        }
-        result.y = (int32_t)reversed;
-    }
-    return result;
+    return __btrc_gpu_make_Int2(__btrc_gpu_reverseBits_int(a.x), __btrc_gpu_reverseBits_int(a.y));
 }
 /* btrc-runtime-helper:end __btrc_gpu_reverseBits_Int2 */
 /* btrc-runtime-helper:begin __btrc_gpu_reverseBits_Int3 */
 static inline btrc_Int3 __btrc_gpu_reverseBits_Int3(btrc_Int3 a) {
-    btrc_Int3 result;
-    {
-        uint32_t bits = (uint32_t)a.x;
-        uint32_t reversed = 0u;
-        for (int bit = 0; bit < 32; bit++) {
-            reversed = (reversed << 1) | (bits & 1u);
-            bits >>= 1;
-        }
-        result.x = (int32_t)reversed;
-    }
-    {
-        uint32_t bits = (uint32_t)a.y;
-        uint32_t reversed = 0u;
-        for (int bit = 0; bit < 32; bit++) {
-            reversed = (reversed << 1) | (bits & 1u);
-            bits >>= 1;
-        }
-        result.y = (int32_t)reversed;
-    }
-    {
-        uint32_t bits = (uint32_t)a.z;
-        uint32_t reversed = 0u;
-        for (int bit = 0; bit < 32; bit++) {
-            reversed = (reversed << 1) | (bits & 1u);
-            bits >>= 1;
-        }
-        result.z = (int32_t)reversed;
-    }
-    return result;
+    return __btrc_gpu_make_Int3(__btrc_gpu_reverseBits_int(a.x), __btrc_gpu_reverseBits_int(a.y), __btrc_gpu_reverseBits_int(a.z));
 }
 /* btrc-runtime-helper:end __btrc_gpu_reverseBits_Int3 */
 /* btrc-runtime-helper:begin __btrc_gpu_reverseBits_Int4 */
 static inline btrc_Int4 __btrc_gpu_reverseBits_Int4(btrc_Int4 a) {
-    btrc_Int4 result;
-    {
-        uint32_t bits = (uint32_t)a.x;
-        uint32_t reversed = 0u;
-        for (int bit = 0; bit < 32; bit++) {
-            reversed = (reversed << 1) | (bits & 1u);
-            bits >>= 1;
-        }
-        result.x = (int32_t)reversed;
-    }
-    {
-        uint32_t bits = (uint32_t)a.y;
-        uint32_t reversed = 0u;
-        for (int bit = 0; bit < 32; bit++) {
-            reversed = (reversed << 1) | (bits & 1u);
-            bits >>= 1;
-        }
-        result.y = (int32_t)reversed;
-    }
-    {
-        uint32_t bits = (uint32_t)a.z;
-        uint32_t reversed = 0u;
-        for (int bit = 0; bit < 32; bit++) {
-            reversed = (reversed << 1) | (bits & 1u);
-            bits >>= 1;
-        }
-        result.z = (int32_t)reversed;
-    }
-    {
-        uint32_t bits = (uint32_t)a.w;
-        uint32_t reversed = 0u;
-        for (int bit = 0; bit < 32; bit++) {
-            reversed = (reversed << 1) | (bits & 1u);
-            bits >>= 1;
-        }
-        result.w = (int32_t)reversed;
-    }
-    return result;
+    return __btrc_gpu_make_Int4(__btrc_gpu_reverseBits_int(a.x), __btrc_gpu_reverseBits_int(a.y), __btrc_gpu_reverseBits_int(a.z), __btrc_gpu_reverseBits_int(a.w));
 }
 /* btrc-runtime-helper:end __btrc_gpu_reverseBits_Int4 */
 /* btrc-runtime-helper:begin __btrc_gpu_reverseBits_UInt2 */
 static inline btrc_UInt2 __btrc_gpu_reverseBits_UInt2(btrc_UInt2 a) {
-    btrc_UInt2 result;
-    {
-        uint32_t bits = (uint32_t)a.x;
-        uint32_t reversed = 0u;
-        for (int bit = 0; bit < 32; bit++) {
-            reversed = (reversed << 1) | (bits & 1u);
-            bits >>= 1;
-        }
-        result.x = (uint32_t)reversed;
-    }
-    {
-        uint32_t bits = (uint32_t)a.y;
-        uint32_t reversed = 0u;
-        for (int bit = 0; bit < 32; bit++) {
-            reversed = (reversed << 1) | (bits & 1u);
-            bits >>= 1;
-        }
-        result.y = (uint32_t)reversed;
-    }
-    return result;
+    return __btrc_gpu_make_UInt2(__btrc_gpu_reverseBits_uint(a.x), __btrc_gpu_reverseBits_uint(a.y));
 }
 /* btrc-runtime-helper:end __btrc_gpu_reverseBits_UInt2 */
 /* btrc-runtime-helper:begin __btrc_gpu_reverseBits_UInt3 */
 static inline btrc_UInt3 __btrc_gpu_reverseBits_UInt3(btrc_UInt3 a) {
-    btrc_UInt3 result;
-    {
-        uint32_t bits = (uint32_t)a.x;
-        uint32_t reversed = 0u;
-        for (int bit = 0; bit < 32; bit++) {
-            reversed = (reversed << 1) | (bits & 1u);
-            bits >>= 1;
-        }
-        result.x = (uint32_t)reversed;
-    }
-    {
-        uint32_t bits = (uint32_t)a.y;
-        uint32_t reversed = 0u;
-        for (int bit = 0; bit < 32; bit++) {
-            reversed = (reversed << 1) | (bits & 1u);
-            bits >>= 1;
-        }
-        result.y = (uint32_t)reversed;
-    }
-    {
-        uint32_t bits = (uint32_t)a.z;
-        uint32_t reversed = 0u;
-        for (int bit = 0; bit < 32; bit++) {
-            reversed = (reversed << 1) | (bits & 1u);
-            bits >>= 1;
-        }
-        result.z = (uint32_t)reversed;
-    }
-    return result;
+    return __btrc_gpu_make_UInt3(__btrc_gpu_reverseBits_uint(a.x), __btrc_gpu_reverseBits_uint(a.y), __btrc_gpu_reverseBits_uint(a.z));
 }
 /* btrc-runtime-helper:end __btrc_gpu_reverseBits_UInt3 */
 /* btrc-runtime-helper:begin __btrc_gpu_reverseBits_UInt4 */
 static inline btrc_UInt4 __btrc_gpu_reverseBits_UInt4(btrc_UInt4 a) {
-    btrc_UInt4 result;
-    {
-        uint32_t bits = (uint32_t)a.x;
-        uint32_t reversed = 0u;
-        for (int bit = 0; bit < 32; bit++) {
-            reversed = (reversed << 1) | (bits & 1u);
-            bits >>= 1;
-        }
-        result.x = (uint32_t)reversed;
-    }
-    {
-        uint32_t bits = (uint32_t)a.y;
-        uint32_t reversed = 0u;
-        for (int bit = 0; bit < 32; bit++) {
-            reversed = (reversed << 1) | (bits & 1u);
-            bits >>= 1;
-        }
-        result.y = (uint32_t)reversed;
-    }
-    {
-        uint32_t bits = (uint32_t)a.z;
-        uint32_t reversed = 0u;
-        for (int bit = 0; bit < 32; bit++) {
-            reversed = (reversed << 1) | (bits & 1u);
-            bits >>= 1;
-        }
-        result.z = (uint32_t)reversed;
-    }
-    {
-        uint32_t bits = (uint32_t)a.w;
-        uint32_t reversed = 0u;
-        for (int bit = 0; bit < 32; bit++) {
-            reversed = (reversed << 1) | (bits & 1u);
-            bits >>= 1;
-        }
-        result.w = (uint32_t)reversed;
-    }
-    return result;
+    return __btrc_gpu_make_UInt4(__btrc_gpu_reverseBits_uint(a.x), __btrc_gpu_reverseBits_uint(a.y), __btrc_gpu_reverseBits_uint(a.z), __btrc_gpu_reverseBits_uint(a.w));
 }
 /* btrc-runtime-helper:end __btrc_gpu_reverseBits_UInt4 */
 /* btrc-runtime-helper:begin __btrc_gpu_dot_float */
@@ -5060,25 +4596,14 @@ static inline void __btrc_gpu_require_element_size(int actual, int expected, con
 
 /* btrc-runtime-helper:begin __btrc_gpu_pack4x8unorm_Float4 */
 static inline uint32_t __btrc_gpu_pack4x8unorm_Float4(btrc_Float4 value) {
-    float lanes[4] = { value.x, value.y, value.z, value.w };
-    uint32_t packed = 0u;
-    for (int i = 0; i < 4; i++) {
-        float c = lanes[i];
-        float clamped = c > 0.0f ? (c < 1.0f ? c : 1.0f) : 0.0f;
-        uint32_t byte_val = (uint32_t)floorf(clamped * 255.0f + 0.5f);
-        packed |= (byte_val & 0xFFu) << (unsigned)(i * 8);
-    }
-    return packed;
+    return __btrc_pack_unorm8_channels(value.x, value.y, value.z, value.w);
 }
 /* btrc-runtime-helper:end __btrc_gpu_pack4x8unorm_Float4 */
 
 /* btrc-runtime-helper:begin __btrc_gpu_unpack4x8unorm_uint */
 static inline btrc_Float4 __btrc_gpu_unpack4x8unorm_uint(uint32_t value) {
-    btrc_Float4 result;
-    result.x = (float)(value & 0xFFu) / 255.0f;
-    result.y = (float)((value >> 8u) & 0xFFu) / 255.0f;
-    result.z = (float)((value >> 16u) & 0xFFu) / 255.0f;
-    result.w = (float)((value >> 24u) & 0xFFu) / 255.0f;
-    return result;
+    return __btrc_gpu_make_Float4(
+        __btrc_decode_unorm8(value, 0U), __btrc_decode_unorm8(value, 1U),
+        __btrc_decode_unorm8(value, 2U), __btrc_decode_unorm8(value, 3U));
 }
 /* btrc-runtime-helper:end __btrc_gpu_unpack4x8unorm_uint */

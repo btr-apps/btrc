@@ -1,19 +1,15 @@
 /* btrc-runtime-helper:begin __btrc_weak_state */
-/* Thread-safe, lock-free-load zeroing weak reference side table.
- * Objects that never acquire a weak reference pay zero extra header bytes
- * and hit a single atomic zero check on destruction. */
-#define __BTRC_WEAK_SHARDS 64u
+/* The platform owns cache-line alignment and the representation of C11
+ * atomic words. ArcWeak owns the first member and all list operations. */
+#define __BTRC_WEAK_SHARD_BITS 6u
+#define __BTRC_WEAK_SHARDS (1u << __BTRC_WEAK_SHARD_BITS)
 #define __BTRC_WEAK_BUCKETS 16u
 #define __BTRC_WEAK_SLOT_LOCKS 64u
-#define __BTRC_WEAK_DEAD_BIT 0x80000000u
 
 typedef struct __btrc_weak_box {
-    /* Bit 31: object detached/dying; bits 0..30: active btrc_weak_load readers. */
+    BtrcWeakLink link;
     __BTRC_ARC_AT(unsigned int) load_state;
-    /* Weak-slot references plus 1 while registered in the shard table. */
-    __BTRC_ARC_AT(int) weak_rc;
-    void* target;
-    struct __btrc_weak_box* next;
+    __BTRC_ARC_AT(unsigned int) weak_rc;
 } __btrc_weak_box;
 
 typedef struct __btrc_weak_shard {
@@ -21,7 +17,7 @@ typedef struct __btrc_weak_shard {
     _Alignas(128)
 #endif
     __BTRC_ARC_AT(int) lock;
-    __btrc_weak_box* buckets[__BTRC_WEAK_BUCKETS];
+    BtrcWeakLink* buckets[__BTRC_WEAK_BUCKETS];
 } __btrc_weak_shard;
 
 typedef struct __btrc_weak_slot_lock {
@@ -42,339 +38,271 @@ typedef struct __btrc_weak_registry {
 
 static __btrc_weak_registry __btrc_weak_table;
 /* btrc-runtime-helper:end __btrc_weak_state */
+/* btrc-runtime-helper:begin __btrc_weak_lock_bucket */
+static inline BtrcWeakLink** __btrc_weak_lock_bucket(size_t hash) {
+    __btrc_weak_shard* shard = &__btrc_weak_table.shards[hash & (__BTRC_WEAK_SHARDS - 1u)];
+    __btrc_arc_spin_lock(&shard->lock);
+    return &shard->buckets[(hash >> __BTRC_WEAK_SHARD_BITS) & (__BTRC_WEAK_BUCKETS - 1u)];
+}
+/* btrc-runtime-helper:end __btrc_weak_lock_bucket */
+/* btrc-runtime-helper:begin __btrc_weak_unlock_bucket */
+static inline void __btrc_weak_unlock_bucket(size_t hash) {
+    __btrc_arc_spin_unlock(&__btrc_weak_table.shards[hash & (__BTRC_WEAK_SHARDS - 1u)].lock);
+}
+/* btrc-runtime-helper:end __btrc_weak_unlock_bucket */
+/* btrc-runtime-helper:begin __btrc_weak_lock_slot */
+static inline void __btrc_weak_lock_slot(size_t hash) {
+    __btrc_arc_spin_lock(&__btrc_weak_table.slot_locks[hash & (__BTRC_WEAK_SLOT_LOCKS - 1u)].word);
+}
+/* btrc-runtime-helper:end __btrc_weak_lock_slot */
+/* btrc-runtime-helper:begin __btrc_weak_unlock_slot */
+static inline void __btrc_weak_unlock_slot(size_t hash) {
+    __btrc_arc_spin_unlock(&__btrc_weak_table.slot_locks[hash & (__BTRC_WEAK_SLOT_LOCKS - 1u)].word);
+}
+/* btrc-runtime-helper:end __btrc_weak_unlock_slot */
+/* btrc-runtime-helper:begin __btrc_weak_active_boxes */
+static inline int __btrc_weak_active_boxes(void) {
+    return __BTRC_AL(&__btrc_weak_table.active_boxes, memory_order_acquire);
+}
+/* btrc-runtime-helper:end __btrc_weak_active_boxes */
+/* btrc-runtime-helper:begin __btrc_weak_adjust_boxes */
+static inline void __btrc_weak_adjust_boxes(int change) {
+#ifdef BTRC_SINGLE_THREADED
+    __btrc_weak_table.active_boxes += change;
+#else
+    (void)__BTRC_AFA(&__btrc_weak_table.active_boxes, change, memory_order_release);
+#endif
+}
+/* btrc-runtime-helper:end __btrc_weak_adjust_boxes */
+/* btrc-runtime-helper:begin __btrc_weak_box_bytes */
+#define __btrc_weak_box_bytes() sizeof(__btrc_weak_box)
+/* btrc-runtime-helper:end __btrc_weak_box_bytes */
+/* btrc-runtime-helper:begin __btrc_weak_init_box */
+static inline void __btrc_weak_init_box(BtrcWeakLink* link, unsigned int references) {
+    __btrc_weak_box* box = (__btrc_weak_box*)link;
+    __BTRC_AS(&box->load_state, 0u, memory_order_relaxed);
+    __BTRC_AS(&box->weak_rc, references, memory_order_relaxed);
+}
+/* btrc-runtime-helper:end __btrc_weak_init_box */
+/* btrc-runtime-helper:begin __btrc_weak_keep_box */
+static inline unsigned int __btrc_weak_keep_box(BtrcWeakLink* link) {
+#ifdef BTRC_SINGLE_THREADED
+    return ((__btrc_weak_box*)link)->weak_rc++;
+#else
+    return __BTRC_AFA(&((__btrc_weak_box*)link)->weak_rc, 1u, memory_order_relaxed);
+#endif
+}
+/* btrc-runtime-helper:end __btrc_weak_keep_box */
+/* btrc-runtime-helper:begin __btrc_weak_drop_box */
+static inline unsigned int __btrc_weak_drop_box(BtrcWeakLink* link) {
+#ifdef BTRC_SINGLE_THREADED
+    return ((__btrc_weak_box*)link)->weak_rc--;
+#else
+    return __BTRC_AFS(&((__btrc_weak_box*)link)->weak_rc, 1u, memory_order_acq_rel);
+#endif
+}
+/* btrc-runtime-helper:end __btrc_weak_drop_box */
+/* btrc-runtime-helper:begin __btrc_weak_readers */
+static inline unsigned int __btrc_weak_readers(BtrcWeakLink* link) {
+    return __BTRC_AL(&((__btrc_weak_box*)link)->load_state, memory_order_acquire);
+}
+/* btrc-runtime-helper:end __btrc_weak_readers */
+/* btrc-runtime-helper:begin __btrc_weak_admit */
+static inline bool __btrc_weak_admit(BtrcWeakLink* link, unsigned int* observed, unsigned int desired) {
+#ifdef BTRC_SINGLE_THREADED
+    (void)link; (void)observed; (void)desired;
+    return true;
+#else
+    return __BTRC_ACASW(&((__btrc_weak_box*)link)->load_state, observed, desired,
+                        memory_order_acquire, memory_order_acquire);
+#endif
+}
+/* btrc-runtime-helper:end __btrc_weak_admit */
+/* btrc-runtime-helper:begin __btrc_weak_depart */
+static inline void __btrc_weak_depart(BtrcWeakLink* link) {
+#ifdef BTRC_SINGLE_THREADED
+    (void)link;
+#else
+    (void)__BTRC_AFS(&((__btrc_weak_box*)link)->load_state, 1u, memory_order_release);
+#endif
+}
+/* btrc-runtime-helper:end __btrc_weak_depart */
+/* btrc-runtime-helper:begin __btrc_weak_mark */
+static inline void __btrc_weak_mark(BtrcWeakLink* link, unsigned int mask) {
+#ifdef BTRC_SINGLE_THREADED
+    ((__btrc_weak_box*)link)->load_state |= mask;
+#else
+    (void)__BTRC_AFO(&((__btrc_weak_box*)link)->load_state, mask, memory_order_acq_rel);
+#endif
+}
+/* btrc-runtime-helper:end __btrc_weak_mark */
+/* btrc-runtime-helper:begin __btrc_weak_relax */
+#define __btrc_weak_relax __btrc_arc_lock_relax
+/* btrc-runtime-helper:end __btrc_weak_relax */
+/* btrc-runtime-helper:begin __btrc_weak_biased */
+#ifdef __BTRC_ARC_BIASED
+#define __btrc_weak_biased() true
+#else
+#define __btrc_weak_biased() false
+#endif
+/* btrc-runtime-helper:end __btrc_weak_biased */
+/* btrc-runtime-helper:begin __btrc_weak_traced */
+static inline bool __btrc_weak_traced(void* object) {
+#ifdef BTRC_SINGLE_THREADED
+    (void)object;
+    return true;
+#else
+    const __btrc_arc_type* type = __btrc_arc_header_of(object)->type;
+    return !type || type->visit != NULL;
+#endif
+}
+/* btrc-runtime-helper:end __btrc_weak_traced */
+/* btrc-runtime-helper:begin __btrc_weak_enter */
+static inline size_t __btrc_weak_enter(void* object, bool lock) {
+#ifdef BTRC_SINGLE_THREADED
+    (void)object; (void)lock;
+    return 0;
+#else
+    size_t stripe = __btrc_arc_my_stripe();
+    __btrc_arc_mutator_enter(stripe);
+    if (lock) __btrc_arc_obj_lock(object);
+    return stripe;
+#endif
+}
+/* btrc-runtime-helper:end __btrc_weak_enter */
+/* btrc-runtime-helper:begin __btrc_weak_leave */
+static inline void __btrc_weak_leave(void* object, bool lock, size_t stripe) {
+#ifdef BTRC_SINGLE_THREADED
+    (void)object; (void)lock; (void)stripe;
+#else
+    if (lock) __btrc_arc_obj_unlock(object);
+    __btrc_arc_mutator_leave(stripe);
+#endif
+}
+/* btrc-runtime-helper:end __btrc_weak_leave */
+/* btrc-runtime-helper:begin __btrc_weak_live */
+static inline bool __btrc_weak_live(void* object) {
+    return __BTRC_AL(&__btrc_arc_header_of(object)->state, memory_order_acquire) == __BTRC_ARC_LIVE;
+}
+/* btrc-runtime-helper:end __btrc_weak_live */
+/* btrc-runtime-helper:begin __btrc_weak_local_owner */
+static inline bool __btrc_weak_local_owner(void* object, bool resolve) {
+#ifdef __BTRC_ARC_BIASED
+    unsigned int owner = resolve ? __btrc_arc_bias_unbias_locked(object)
+        : __BTRC_AL(&__btrc_arc_header_of(object)->bias_owner, memory_order_acquire);
+    return owner != __BTRC_BIAS_SHARED;
+#else
+    (void)object; (void)resolve;
+    return false;
+#endif
+}
+/* btrc-runtime-helper:end __btrc_weak_local_owner */
+/* btrc-runtime-helper:begin __btrc_weak_count */
+static inline int __btrc_weak_count(void* object) {
+    return __BTRC_AL(&__btrc_arc_header_of(object)->rc, memory_order_acquire);
+}
+/* btrc-runtime-helper:end __btrc_weak_count */
+/* btrc-runtime-helper:begin __btrc_weak_bias */
+static inline int __btrc_weak_bias(void* object) {
+#ifdef __BTRC_ARC_BIASED
+    return (int)__BTRC_AL(&__btrc_arc_header_of(object)->biased_rc, memory_order_acquire);
+#else
+    (void)object;
+    return 0;
+#endif
+}
+/* btrc-runtime-helper:end __btrc_weak_bias */
+/* btrc-runtime-helper:begin __btrc_weak_pin */
+static inline int __btrc_weak_pin(void* object) {
+#ifdef __BTRC_ARC_BIASED
+    return __btrc_arc_header_of(object)->bias_queued != 0;
+#else
+    (void)object;
+    return 0;
+#endif
+}
+/* btrc-runtime-helper:end __btrc_weak_pin */
+/* btrc-runtime-helper:begin __btrc_weak_add_reference */
+static inline bool __btrc_weak_add_reference(void* object, int* observed, int desired, bool merging) {
+    __btrc_arc_header* header = __btrc_arc_header_of(object);
+#ifdef BTRC_SINGLE_THREADED
+    (void)observed; (void)merging;
+    header->rc = desired;
+    return true;
+#else
+    if (merging) {
+        (void)__BTRC_AFA(&header->rc, desired - *observed, memory_order_acq_rel);
+        return true;
+    }
+    return __BTRC_ACASW(&header->rc, observed, desired, memory_order_acq_rel, memory_order_acquire);
+#endif
+}
+/* btrc-runtime-helper:end __btrc_weak_add_reference */
+/* btrc-runtime-helper:begin __btrc_weak_clear_witness */
+static inline void __btrc_weak_clear_witness(void* object) {
+    __btrc_arc_header* header = __btrc_arc_header_of(object);
+#ifdef BTRC_SINGLE_THREADED
+    if (header->live_witness == object) header->live_witness = NULL;
+#else
+    void* witness = __BTRC_AL(&header->live_witness, memory_order_relaxed);
+    if (witness == object)
+        (void)__BTRC_ACASS(&header->live_witness, &witness, NULL,
+                           memory_order_relaxed, memory_order_relaxed);
+#endif
+}
+/* btrc-runtime-helper:end __btrc_weak_clear_witness */
 /* btrc-runtime-helper:begin btrc_weak_retain */
 static inline void* btrc_weak_retain(void* object) {
-    if (!object) return NULL;
-    __btrc_arc_header* header = __btrc_arc_header_of(object);
-#ifdef __BTRC_ARC_BIASED
-    {
-        size_t stripe = __btrc_arc_my_stripe();
-        __btrc_arc_mutator_enter(stripe);
-        __btrc_arc_obj_lock(object);
-        unsigned int bo = __btrc_arc_bias_unbias_locked(object);
-        int live = atomic_load_explicit(&header->state, memory_order_acquire) == __BTRC_ARC_LIVE;
-        if (live) {
-            int pin = header->bias_queued ? 1 : 0;
-            int rc = atomic_load_explicit(&header->rc, memory_order_acquire);
-            if (bo == __BTRC_BIAS_SHARED) {
-                live = rc > pin;
-            } else {
-                live = rc + (int)atomic_load_explicit(&header->biased_rc, memory_order_acquire) > pin;
-            }
-        }
-        __btrc_arc_obj_unlock(object);
-        __btrc_arc_mutator_leave(stripe);
-        if (!live) return NULL;
-    }
-#else
-    if (__BTRC_AL(&header->state, memory_order_acquire) != __BTRC_ARC_LIVE
-            || __BTRC_AL(&header->rc, memory_order_acquire) <= 0)
-        return NULL;
-#endif
-    size_t hash = __btrc_ptr_hash(object);
-    size_t shard_idx = hash & (__BTRC_WEAK_SHARDS - 1u);
-    size_t bucket_idx = (hash >> 6) & (__BTRC_WEAK_BUCKETS - 1u);
-    __btrc_weak_shard* shard = &__btrc_weak_table.shards[shard_idx];
-    __btrc_arc_spin_lock(&shard->lock);
-#ifdef __BTRC_ARC_BIASED
-    if (atomic_load_explicit(&header->state, memory_order_acquire) != __BTRC_ARC_LIVE) {
-        __btrc_arc_spin_unlock(&shard->lock);
-        return NULL;
-    }
-    {
-        unsigned int bo = atomic_load_explicit(&header->bias_owner, memory_order_acquire);
-        int rc = atomic_load_explicit(&header->rc, memory_order_acquire);
-        int eff = bo == __BTRC_BIAS_SHARED
-            ? rc
-            : rc + (int)atomic_load_explicit(&header->biased_rc, memory_order_acquire);
-        if (eff <= 0) {
-            __btrc_arc_spin_unlock(&shard->lock);
-            return NULL;
-        }
-    }
-#else
-    if (__BTRC_AL(&header->state, memory_order_acquire) != __BTRC_ARC_LIVE
-            || __BTRC_AL(&header->rc, memory_order_acquire) <= 0) {
-        __btrc_arc_spin_unlock(&shard->lock);
-        return NULL;
-    }
-#endif
-    for (__btrc_weak_box* cur = shard->buckets[bucket_idx]; cur; cur = cur->next) {
-        if (cur->target == object) {
-#ifdef BTRC_SINGLE_THREADED
-            int prev = cur->weak_rc++;
-#else
-            int prev = atomic_fetch_add_explicit(&cur->weak_rc, 1, memory_order_relaxed);
-#endif
-            if (prev == INT_MAX) {
-                __btrc_arc_spin_unlock(&shard->lock);
-                fprintf(stderr, "btrc: weak reference count overflow\n");
-                exit(1);
-            }
-            __btrc_arc_spin_unlock(&shard->lock);
-            return (void*)cur;
-        }
-    }
-    __btrc_weak_box* box = (__btrc_weak_box*)__btrc_safe_calloc(1, sizeof(__btrc_weak_box));
-    __BTRC_AS(&box->load_state, 0u, memory_order_relaxed);
-    __BTRC_AS(&box->weak_rc, 2, memory_order_relaxed);
-    box->target = object;
-    box->next = shard->buckets[bucket_idx];
-    shard->buckets[bucket_idx] = box;
-#ifdef BTRC_SINGLE_THREADED
-    __btrc_weak_table.active_boxes++;
-#else
-    atomic_fetch_add_explicit(&__btrc_weak_table.active_boxes, 1, memory_order_release);
-#endif
-    __btrc_arc_spin_unlock(&shard->lock);
-    return (void*)box;
+    return __btrc_weak_retain(object);
 }
 /* btrc-runtime-helper:end btrc_weak_retain */
 /* btrc-runtime-helper:begin btrc_weak_release */
 static inline void btrc_weak_release(void* weak_handle) {
-    if (!weak_handle) return;
-    __btrc_weak_box* box = (__btrc_weak_box*)weak_handle;
-#ifdef BTRC_SINGLE_THREADED
-    int prev = box->weak_rc--;
-#else
-    int prev = atomic_fetch_sub_explicit(&box->weak_rc, 1, memory_order_acq_rel);
-#endif
-    if (prev <= 0) {
-        fprintf(stderr, "btrc: weak reference count underflow\n");
-        exit(1);
-    }
-    if (prev == 1) free(box);
+    __btrc_weak_release(weak_handle);
 }
 /* btrc-runtime-helper:end btrc_weak_release */
 /* btrc-runtime-helper:begin btrc_weak_load */
 static inline void* btrc_weak_load(void* weak_handle) {
-    if (!weak_handle) return NULL;
-    __btrc_weak_box* box = (__btrc_weak_box*)weak_handle;
-#ifdef BTRC_SINGLE_THREADED
-    if (box->load_state & __BTRC_WEAK_DEAD_BIT) return NULL;
-    void* obj = box->target;
-    if (!obj) return NULL;
-    __btrc_arc_header* header = __btrc_arc_header_of(obj);
-    if (header->state != __BTRC_ARC_LIVE || header->rc <= 0) return NULL;
-    if (header->rc == INT_MAX) {
-        fprintf(stderr, "btrc: reference count overflow\n");
-        exit(1);
-    }
-    header->rc++;
-    if (header->live_witness == obj) header->live_witness = NULL;
-    return obj;
-#else
-    unsigned int st = atomic_load_explicit(&box->load_state, memory_order_acquire);
-    for (;;) {
-        if (st & __BTRC_WEAK_DEAD_BIT) return NULL;
-        if (atomic_compare_exchange_weak_explicit(
-                &box->load_state, &st, st + 1u,
-                memory_order_acquire, memory_order_acquire))
-            break;
-    }
-    void* obj = box->target;
-    void* result = NULL;
-    if (obj) {
-        size_t stripe = __btrc_arc_my_stripe();
-        __btrc_arc_mutator_enter(stripe);
-        __btrc_arc_header* header = __btrc_arc_header_of(obj);
-        const __btrc_arc_type* arc_type = header->type;
-#ifdef __BTRC_ARC_BIASED
-        int obj_locked = 1;
-        __btrc_arc_obj_lock(obj);
-        if (atomic_load_explicit(&header->state, memory_order_acquire) == __BTRC_ARC_LIVE) {
-            unsigned int bo = __btrc_arc_bias_unbias_locked(obj);
-            int pin = header->bias_queued ? 1 : 0;
-            if (bo == __BTRC_BIAS_SHARED) {
-                int rc = atomic_load_explicit(&header->rc, memory_order_acquire);
-                while (rc > pin) {
-                    if (rc == INT_MAX) {
-                        __btrc_arc_obj_unlock(obj);
-                        __btrc_arc_mutator_leave(stripe);
-                        atomic_fetch_sub_explicit(&box->load_state, 1u, memory_order_release);
-                        fprintf(stderr, "btrc: reference count overflow\n");
-                        exit(1);
-                    }
-                    if (atomic_compare_exchange_weak_explicit(
-                            &header->rc, &rc, rc + 1,
-                            memory_order_acq_rel, memory_order_acquire)) {
-                        if (!arc_type || arc_type->visit != NULL) {
-                            void* witness = atomic_load_explicit(&header->live_witness, memory_order_relaxed);
-                            if (witness == obj) {
-                                atomic_compare_exchange_strong_explicit(
-                                    &header->live_witness, &witness, NULL,
-                                    memory_order_relaxed, memory_order_relaxed);
-                            }
-                        }
-                        result = obj;
-                        break;
-                    }
-                }
-            } else {
-                int rc = atomic_load_explicit(&header->rc, memory_order_acquire);
-                int b = (int)atomic_load_explicit(&header->biased_rc, memory_order_acquire);
-                if (rc + b > pin) {
-                    if (rc == INT_MAX) {
-                        __btrc_arc_obj_unlock(obj);
-                        __btrc_arc_mutator_leave(stripe);
-                        atomic_fetch_sub_explicit(&box->load_state, 1u, memory_order_release);
-                        fprintf(stderr, "btrc: reference count overflow\n");
-                        exit(1);
-                    }
-                    atomic_fetch_add_explicit(&header->rc, 1, memory_order_acq_rel);
-                    if (!arc_type || arc_type->visit != NULL) {
-                        void* witness = atomic_load_explicit(&header->live_witness, memory_order_relaxed);
-                        if (witness == obj) {
-                            atomic_compare_exchange_strong_explicit(
-                                &header->live_witness, &witness, NULL,
-                                memory_order_relaxed, memory_order_relaxed);
-                        }
-                    }
-                    result = obj;
-                }
-            }
-        }
-#else
-        int obj_locked = !arc_type || arc_type->visit != NULL;
-        if (obj_locked) __btrc_arc_obj_lock(obj);
-        if (atomic_load_explicit(&header->state, memory_order_acquire) == __BTRC_ARC_LIVE) {
-            int rc = atomic_load_explicit(&header->rc, memory_order_acquire);
-            while (rc > 0) {
-                if (rc == INT_MAX) {
-                    if (obj_locked) __btrc_arc_obj_unlock(obj);
-                    __btrc_arc_mutator_leave(stripe);
-                    atomic_fetch_sub_explicit(&box->load_state, 1u, memory_order_release);
-                    fprintf(stderr, "btrc: reference count overflow\n");
-                    exit(1);
-                }
-                if (atomic_compare_exchange_weak_explicit(
-                        &header->rc, &rc, rc + 1,
-                        memory_order_acq_rel, memory_order_acquire)) {
-                    if (obj_locked) {
-                        void* witness = atomic_load_explicit(&header->live_witness, memory_order_relaxed);
-                        if (witness == obj) {
-                            atomic_compare_exchange_strong_explicit(
-                                &header->live_witness, &witness, NULL,
-                                memory_order_relaxed, memory_order_relaxed);
-                        }
-                    }
-                    result = obj;
-                    break;
-                }
-            }
-        }
-#endif
-        if (obj_locked) __btrc_arc_obj_unlock(obj);
-        __btrc_arc_mutator_leave(stripe);
-    }
-    atomic_fetch_sub_explicit(&box->load_state, 1u, memory_order_release);
-    return result;
-#endif
+    return __btrc_weak_load(weak_handle);
 }
 /* btrc-runtime-helper:end btrc_weak_load */
-/* btrc-runtime-helper:begin __btrc_weak_load_slot */
-static inline void* __btrc_weak_load_slot(void** slot) {
-    if (!slot) return NULL;
-    size_t lock_idx = __btrc_ptr_hash(slot) & (__BTRC_WEAK_SLOT_LOCKS - 1u);
-    __btrc_arc_spin_lock(&__btrc_weak_table.slot_locks[lock_idx].word);
-    __btrc_weak_box* box = (__btrc_weak_box*)(*slot);
-    if (!box) {
-        __btrc_arc_spin_unlock(&__btrc_weak_table.slot_locks[lock_idx].word);
-        return NULL;
-    }
-    if (__BTRC_AL(&box->load_state, memory_order_acquire) & __BTRC_WEAK_DEAD_BIT) {
-        *slot = NULL;
-        __btrc_arc_spin_unlock(&__btrc_weak_table.slot_locks[lock_idx].word);
-        btrc_weak_release(box);
-        return NULL;
-    }
-#ifdef BTRC_SINGLE_THREADED
-    box->weak_rc++;
-#else
-    atomic_fetch_add_explicit(&box->weak_rc, 1, memory_order_relaxed);
-#endif
-    __btrc_arc_spin_unlock(&__btrc_weak_table.slot_locks[lock_idx].word);
-    void* obj = btrc_weak_load(box);
-    btrc_weak_release(box);
-    return obj;
-}
-/* btrc-runtime-helper:end __btrc_weak_load_slot */
 /* btrc-runtime-helper:begin btrc_weak_store */
 static inline void btrc_weak_store(void** slot, void* new_strong_obj) {
-    if (!slot) return;
-    void* new_box = new_strong_obj ? btrc_weak_retain(new_strong_obj) : NULL;
-    size_t lock_idx = __btrc_ptr_hash(slot) & (__BTRC_WEAK_SLOT_LOCKS - 1u);
-    __btrc_arc_spin_lock(&__btrc_weak_table.slot_locks[lock_idx].word);
-    void* old_box = *slot;
-    *slot = new_box;
-    __btrc_arc_spin_unlock(&__btrc_weak_table.slot_locks[lock_idx].word);
-    if (old_box) btrc_weak_release(old_box);
+    __btrc_weak_store(slot, new_strong_obj);
 }
 /* btrc-runtime-helper:end btrc_weak_store */
-/* btrc-runtime-helper:begin __btrc_weak_detach */
-static inline void __btrc_weak_detach(void* object) {
-    if (!object) return;
-    if (__BTRC_AL(&__btrc_weak_table.active_boxes, memory_order_acquire) == 0)
-        return;
-    size_t hash = __btrc_ptr_hash(object);
-    size_t shard_idx = hash & (__BTRC_WEAK_SHARDS - 1u);
-    size_t bucket_idx = (hash >> 6) & (__BTRC_WEAK_BUCKETS - 1u);
-    __btrc_weak_shard* shard = &__btrc_weak_table.shards[shard_idx];
-    __btrc_arc_spin_lock(&shard->lock);
-    __btrc_weak_box** link = &shard->buckets[bucket_idx];
-    __btrc_weak_box* found = NULL;
-    while (*link) {
-        if ((*link)->target == object) {
-            found = *link;
-            *link = found->next;
-            found->next = NULL;
-            break;
-        }
-        link = &(*link)->next;
-    }
-    if (found) {
-#ifdef BTRC_SINGLE_THREADED
-        __btrc_weak_table.active_boxes--;
-#else
-        atomic_fetch_sub_explicit(&__btrc_weak_table.active_boxes, 1, memory_order_release);
-#endif
-    }
-    __btrc_arc_spin_unlock(&shard->lock);
-    if (!found) return;
-#ifdef BTRC_SINGLE_THREADED
-    found->load_state |= __BTRC_WEAK_DEAD_BIT;
-#else
-    atomic_fetch_or_explicit(&found->load_state, __BTRC_WEAK_DEAD_BIT, memory_order_acq_rel);
-    while ((atomic_load_explicit(&found->load_state, memory_order_acquire) & ~__BTRC_WEAK_DEAD_BIT) != 0u)
-        __btrc_arc_lock_relax();
-#endif
-    found->target = NULL;
-    btrc_weak_release(found);
-}
-/* btrc-runtime-helper:end __btrc_weak_detach */
 /* btrc-runtime-helper:begin __btrc_ui_destroy_state */
-/* Optional main-thread destructor affinity dispatcher for @ui classes. */
 typedef void (*BtrcUiDestroyDispatcher)(void (*destroy_fn)(void*), void* obj);
 static _Atomic(BtrcUiDestroyDispatcher) __btrc_ui_destroy_dispatcher;
 static _Atomic uint64_t __btrc_ui_destroy_thread_token;
 /* btrc-runtime-helper:end __btrc_ui_destroy_state */
-/* btrc-runtime-helper:begin btrc_current_thread_token */
-static inline uint64_t btrc_current_thread_token(void) {
+/* btrc-runtime-helper:begin __btrc_ui_raw_thread */
+static inline unsigned long long __btrc_ui_raw_thread(void) {
 #if defined(__EMSCRIPTEN__)
     return 1ULL;
 #else
     pthread_t current = pthread_self();
     uint64_t token = 0ULL;
-    size_t copy_bytes = sizeof(current) < sizeof(token) ? sizeof(current) : sizeof(token);
-    memcpy(&token, &current, copy_bytes);
-    return token == 0ULL ? 1ULL : token;
+    size_t bytes = sizeof(current) < sizeof(token) ? sizeof(current) : sizeof(token);
+    memcpy(&token, &current, bytes);
+    return (unsigned long long)token;
 #endif
+}
+/* btrc-runtime-helper:end __btrc_ui_raw_thread */
+/* btrc-runtime-helper:begin __btrc_ui_registered_thread */
+static inline unsigned long long __btrc_ui_registered_thread(void) {
+    return (unsigned long long)atomic_load_explicit(&__btrc_ui_destroy_thread_token, memory_order_acquire);
+}
+/* btrc-runtime-helper:end __btrc_ui_registered_thread */
+/* btrc-runtime-helper:begin btrc_current_thread_token */
+static inline uint64_t btrc_current_thread_token(void) {
+    return (uint64_t)__btrc_ui_thread_token(0ULL);
 }
 /* btrc-runtime-helper:end btrc_current_thread_token */
 /* btrc-runtime-helper:begin btrc_register_ui_destructor_dispatcher */
 static inline void btrc_register_ui_destructor_dispatcher(
         BtrcUiDestroyDispatcher fn, uint64_t ui_thread_token) {
-    uint64_t token = ui_thread_token != 0ULL ? ui_thread_token : btrc_current_thread_token();
+    uint64_t token = (uint64_t)__btrc_ui_thread_token(ui_thread_token);
     atomic_store_explicit(&__btrc_ui_destroy_thread_token, token, memory_order_release);
     atomic_store_explicit(&__btrc_ui_destroy_dispatcher, fn, memory_order_release);
 }
@@ -392,16 +320,7 @@ static inline void btrc_destroy_on_ui_thread(
     if (!destroy_fn) return;
     BtrcUiDestroyDispatcher fn = atomic_load_explicit(
         &__btrc_ui_destroy_dispatcher, memory_order_acquire);
-    if (!fn) {
-        destroy_fn(obj);
-        return;
-    }
-    uint64_t ui_token = atomic_load_explicit(
-        &__btrc_ui_destroy_thread_token, memory_order_acquire);
-    if (ui_token != 0ULL && btrc_current_thread_token() != ui_token) {
-        fn(destroy_fn, obj);
-        return;
-    }
-    destroy_fn(obj);
+    if (__btrc_ui_should_dispatch(fn != NULL)) fn(destroy_fn, obj);
+    else destroy_fn(obj);
 }
 /* btrc-runtime-helper:end btrc_destroy_on_ui_thread */

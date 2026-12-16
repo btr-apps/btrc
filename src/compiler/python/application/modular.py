@@ -1606,6 +1606,7 @@ class ModularAnalysisInputs:
         self._stable: set[str] = set()
         self._projected: dict[str, set[str]] = {}
         self._exposed: dict[str, set[str]] | None = None
+        self._symbol_owners: dict[str, str] | None = None
         self.retained = 0
         self._same_graph = bool(
             prior
@@ -1656,6 +1657,49 @@ class ModularAnalysisInputs:
             and not before.native_digest
             and not self.scan.native_digests.get(group)
         )
+
+    def independent_frontier(self) -> bool:
+        """A single wave can handle even a dense set of plain sibling edits."""
+        if len(self.changed) < 2:
+            return False
+        first = next(iter(self.changed))
+        imports = self.scan.outgoing[first] - {first}
+        return all(
+            self.independent_edit(group) and self.scan.outgoing[group] - {group} == imports
+            for group in self.changed
+        )
+
+    def crosses_owners(self, group: str, changes: set[str]) -> bool:
+        """Index the original overload families once, before any owner can be replaced."""
+        if not changes:
+            return False
+        if self._symbol_owners is None:
+            owners: dict[str, str] = {}
+            for owner, record in self.records.items():
+                for name in record.symbol_names:
+                    if owners.setdefault(name, owner) != owner:
+                        owners[name] = ""
+            self._symbol_owners = owners
+        return any(self._symbol_owners.get(name, group) != group for name in changes)
+
+    def work_order(self, independent: bool) -> list[str]:
+        """Retire clean prerequisites before the edit frontier, preserving order within each set."""
+        order = self.scan.topo_order
+        if not independent:
+            return list(order)
+        # All edits are independent. No prerequisite can depend on an edit,
+        # and each group still retires before any of its consumers.
+        ready: list[str] = []
+        edits: list[str] = []
+        callers: list[str] = []
+        for group in order:
+            if group in self.changed:
+                edits.append(group)
+            elif group in self.dependency_edits:
+                callers.append(group)
+            else:
+                ready.append(group)
+        return ready + edits + callers
 
     @staticmethod
     def same_reads(before: ModularGroupRecord, current: ModularGroupRecord) -> bool:
@@ -2156,6 +2200,7 @@ class PrebuiltStdlib:
             source.native_plan.target.label,
             source.native_plan.preprocessor_definitions(),
             roots if roots and self.covered_by_dsp_root(roots) else (),
+            syntax_only=True,
         )
 
     @staticmethod
@@ -3411,7 +3456,7 @@ class PrebuiltStdlib:
                                 scopes[0] if len(scopes) == 1 else ModularTextWriter.sha256_text("".join(scopes))
                             )
             package = group in self.package_keys
-            if (package or group in self._native_suppliers) and self.package_exports:
+            if not self._require_reachability and (package or group in self._native_suppliers) and self.package_exports:
                 receipt = self._package_receipt(
                     scan,
                     group,
@@ -3949,9 +3994,12 @@ class ModularCompiler:
         stdlib_archive_digest: str = "",
         *,
         require_reachability: bool = False,
+        syntax_only: bool = False,
     ) -> str:
         h = hashlib.sha256(b"btrc-modular-context-v3\n")
-        base_ctx = ModuleUnitCompiler._cache_context(options, target, native_defines, stdlib_archive_digest)
+        base_ctx = ModuleUnitCompiler._cache_context(
+            options, target, native_defines, stdlib_archive_digest, syntax_only=syntax_only
+        )
         ModuleUnitCompiler._append_key_field(h, base_ctx)
         for flag in (
             options.warn_nullable,
@@ -5179,6 +5227,51 @@ class ModularCompiler:
                 doc.line = combined_lines[-1]
         return Parser(tokens, lexer.doc_comments).parse()
 
+    @classmethod
+    def _parse_ready_groups(
+        cls,
+        missing: list[str],
+        owned: dict[str, list[Any]],
+        source: ResolvedSource,
+        scan: ModularGroupScan,
+        filename: str,
+        jobs: int,
+        profile: dict[str, float] | None,
+    ) -> bool:
+        """Parse only syntax misses. Keep markers and diagnostics out of the worker transport."""
+        if len(missing) < 2 or jobs <= 1:
+            return True
+        # The shared dispatch window keeps at most two replies per worker.
+        limit = ProgramInterface.MAX_SNAPSHOT_BYTES // min(len(missing), 2 * jobs)
+
+        def parse(group: str) -> tuple[str, bytes | None]:
+            try:
+                program = cls._parse_single_group(group, source, scan, filename)
+            except (LexerError, ParseError, RecursionError):
+                # The complete input decides whether this is the first error.
+                return group, None
+            try:
+                data = InterfaceFile.write(program.declarations, None)
+            except (TypeError, ValueError, OverflowError, RecursionError):
+                return group, b""
+            return group, data if len(data) <= limit else b""
+
+        wave = ProgramInterface.render_groups(missing, parse, jobs, profile, "m2-parse")
+        with closing(wave):
+            for member, (group, data) in zip(missing, wave, strict=True):
+                if group != member or data is None:
+                    return False
+                if not data:
+                    continue  # Oversized syntax stays on the owner.
+                try:
+                    markers: dict[int, str] = {}
+                    declarations = InterfaceIndex(data).decode_all(markers)
+                except (ValueError, OverflowError, RecursionError):
+                    continue
+                if not markers:
+                    owned[member] = declarations
+        return True
+
     def try_incremental(
         self,
         store: ModuleUnitStore,
@@ -5214,12 +5307,13 @@ class ModularCompiler:
         inputs = ModularAnalysisInputs(scan, prior_gen)
         prior_group_rows = inputs.rows
         prior_group_records = inputs.records
+        independent = inputs.independent_frontier()
         if prior_gen is not None:
             changed_sources = len(inputs.changed)
             if not force_always and (
                 (changed_sources > 0 and len(scan.topo_order) < 2)
                 or (changed_sources >= len(scan.topo_order))
-                or (changed_sources > 2 and changed_sources * 4 > len(scan.topo_order))
+                or (not independent and changed_sources > 2 and changed_sources * 4 > len(scan.topo_order))
             ):
                 return miss
             if len(prior_gen.group_records) != len(prior_gen.group_rows):
@@ -5228,7 +5322,7 @@ class ModularCompiler:
         records: dict[str, ModularGroupRecord] = {}
         analyzed_groups: dict[str, ModularAnalyzedGroup] = {}
         reverted_groups: dict[str, str] = {}
-        sig_changed_groups: set[str] = set()
+        changed_providers: set[str] = set()
         projected_changes: dict[str, set[str]] = {}
         btri_cache: dict[str, InterfaceIndex] = {}
         effects_by_group: dict[str, ModularImportedEffects] = {}
@@ -5291,7 +5385,7 @@ class ModularCompiler:
         package_mentions: dict[str, tuple[str, ...]] = {}
         remaining = ProgramInterface.MAX_SNAPSHOT_BYTES
 
-        def live_declarations(group: str, *, imported: bool = False) -> list[Any]:
+        def cached_declarations(group: str, *, imported: bool = False) -> list[Any] | None:
             nonlocal package_hits, stdlib_hits, local_hits
             # Prior membership is a lookup hint only. Validate the current source,
             # edges and context and never share a tree between analyzer passes.
@@ -5332,31 +5426,33 @@ class ModularCompiler:
                     else:
                         stdlib_hits += 1
                     return cached
-            return list(self._parse_single_group(group, source, scan, filename).declarations)
+            return None
 
-        # Defer the entire reverse closure of each changed interface. Every
-        # outside dependency then has a current record, even for sibling importers.
-        work = list(scan.topo_order)
+        # Retire proven hits on the first pass. A consumer of untouched
+        # entries must not split a wave of real callers on either side.
+        work = inputs.work_order(independent)
         affected: set[str] = set()
         scoped_entries = ModularEntryIndex()
+        pending_owned: dict[str, list[Any]] = {}
+        singleton_until = 0
         cursor = 0
         while cursor < len(work):
             deferred = cursor >= len(scan.topo_order)
             grp = work[cursor]
             cursor += 1
-            if not deferred and not affected.isdisjoint(scan.outgoing[grp]):
-                affected.add(grp)
-                work.append(grp)
-                continue
-
             prev_rec = prior_group_records.get(grp)
             prev_needs_foreign = prev_rec.needs_foreign_bodies if prev_rec is not None else False
             # A stable inventory permits a precise lookup once its dependencies
             # have current records. Structural changes retain the broad batch.
             broad_change = deferred and any(
-                dep not in projected_changes and dep in scan.reached[grp] for dep in sig_changed_groups
+                dep not in projected_changes and dep in scan.reached[grp] for dep in changed_providers
             )
             akey = "" if broad_change else inputs.previous_key(grp, prev_rec)
+            if not deferred and not affected.isdisjoint(scan.outgoing[grp]):
+                affected.add(grp)
+                if not akey:
+                    work.append(grp)
+                    continue
             indexed = None
             if not akey and not broad_change:
                 if prev_rec is not None and not prev_needs_foreign:
@@ -5417,7 +5513,8 @@ class ModularCompiler:
             # first possible cutoff, including a sibling with a cached revert.
             batch = [grp]
             lookup_keys = {grp: akey}
-            if deferred and sig_changed_groups and prev_rec is not None and not prev_needs_foreign:
+            batchable = cursor > singleton_until
+            if batchable and deferred and changed_providers and prev_rec is not None and not prev_needs_foreign:
                 while cursor < len(work):
                     name = work[cursor]
                     candidate = prior_group_records.get(name)
@@ -5426,12 +5523,12 @@ class ModularCompiler:
                     if not any(
                         dep in scan.reached[name]
                         and (dep not in projected_changes or not projected_changes[dep].isdisjoint(candidate.used_entries))
-                        for dep in sig_changed_groups
+                        for dep in changed_providers
                     ):
                         break
                     batch.append(name)
                     cursor += 1
-            elif not deferred and len(inputs.changed) > 1 and inputs.independent_edit(grp):
+            elif batchable and not deferred and len(inputs.changed) > 1 and inputs.independent_edit(grp):
                 imports = scan.outgoing[grp] - {grp}
                 while cursor < len(scan.topo_order):
                     name = work[cursor]
@@ -5445,13 +5542,31 @@ class ModularCompiler:
                     lookup_keys[name] = key
                     batch.append(name)
                     cursor += 1
-            if len(batch) > 1 and profile is not None:
-                phase = "m2-batch" if deferred else "m2-siblings"
-                profile[f"{phase}={len(batch)}"] = 0.0
             reached = {dep for member in batch for dep in scan.reached[member]}
             active_files = frozenset(fid for member in batch for fid in scan.files_by_group[member])
+            # Cache reads, counters and retained nodes belong to the owner.
+            # Merge by batch position, regardless of which group was cached.
+            available: dict[str, list[Any]] = {}
+            missing: list[str] = []
+            for member in batch:
+                saved = pending_owned.pop(member, None)
+                if saved is None:
+                    saved = cached_declarations(member)
+                if saved is None:
+                    missing.append(member)
+                else:
+                    available[member] = saved
+            if not self._parse_ready_groups(
+                missing, available, source, scan, filename, options.module_jobs, profile
+            ):
+                return miss
             try:
-                owned = {member: live_declarations(member) for member in batch}
+                owned = {
+                    member: available[member]
+                    if member in available
+                    else list(self._parse_single_group(member, source, scan, filename).declarations)
+                    for member in batch
+                }
             except (LexerError, ParseError, RecursionError) as err:
                 if len(batch) > 1:
                     return miss
@@ -5494,7 +5609,18 @@ class ModularCompiler:
                             needs_foreign = True
 
             if needs_foreign and len(batch) > 1:
-                return miss
+                # A new body reader cannot inherit a sibling's foreign imports.
+                # No semantic state has been mutated yet, so retain the syntax
+                # and retry these owners individually, with exact key lookups.
+                pending_owned.update(owned)
+                singleton_until = cursor
+                cursor -= len(batch)
+                if profile is not None:
+                    profile[f"m2-split={len(batch)}"] = 0.0
+                continue
+            if len(batch) > 1 and profile is not None:
+                phase = "m2-batch" if deferred else "m2-siblings"
+                profile[f"{phase}={len(batch)}"] = 0.0
             # Forcing group analysis cannot make a previously elided body valid.
             if unreached_stdlib_set:
                 mentioned: set[str] = set()
@@ -5525,7 +5651,9 @@ class ModularCompiler:
                     return miss
                 if needs_foreign:
                     try:
-                        live = live_declarations(dep, imported=True)
+                        live = cached_declarations(dep, imported=True)
+                        if live is None:
+                            live = list(self._parse_single_group(dep, source, scan, filename).declarations)
                     except LexerError, ParseError, RecursionError:
                         return miss
                     if sdk is not None and dep not in sdk.stdlib:
@@ -5719,7 +5847,33 @@ class ModularCompiler:
                 if owner in shard_decls:
                     shard_decls[owner].append(decl)
 
-            def render_member(member: str) -> tuple[ModularGroupRecord, ModularPreparedSummary]:
+            def bind_member(record: ModularGroupRecord) -> str:
+                member = record.group
+                declarations = owned[member]
+                member_index = indexed if member == grp else None
+                reads = None
+                if not record.preproc_texts:
+                    if member_index is None:
+                        member_index = scoped_entries.scope(member, scan, records)
+                    if member_index is not None:
+                        reads = member_index.scoped_reads(record, declarations, scan)
+                self._record_uses(record, declarations, prepared_own[member].header, scan, records, reads, member_index)
+                before = prior_group_records.get(member)
+                key = lookup_keys.get(member, "")
+                if key and before is not None and inputs.same_reads(before, record):
+                    return key
+                return self.group_analysis_key(
+                    context,
+                    member,
+                    scan,
+                    records,
+                    record.needs_foreign_bodies,
+                    scan.stdlib_source_digest,
+                    record,
+                    member_index,
+                )
+
+            def render_member(member: str) -> tuple[ModularGroupRecord, ModularPreparedSummary, str, str]:
                 declarations = owned[member]
                 summary = ModularPreparedSummary.prepare(declarations, analyzed)
                 record, _, _, _ = self.build_group_record(
@@ -5731,45 +5885,39 @@ class ModularCompiler:
                     prepared=prepared_own[member],
                     summary=summary,
                 )
-                return record, summary
+                record.needs_foreign_bodies = needs_foreign
+                # The worker sees only records retired before this wave. A
+                # consumer of a sibling waits for the owner's ordered bind.
+                ready = all(dep == member or dep in records for dep in scan.outgoing[member])
+                key = bind_member(record) if ready else ""
+                return record, summary, key, record.to_text() if key else ""
 
-            # Workers see the same immutable semantic snapshot. Drain them before
-            # publishing any key. Only the owner binds imported entry hashes.
-            rendered = list(ProgramInterface.render_groups(batch, render_member, options.module_jobs, profile, "m2-record"))
-            for member, (fresh_rec, summary) in zip(batch, rendered, strict=True):
+            # Overlap immutable file writes with the remaining workers.
+            # The store can be process-local. Only the owner writes to it,
+            # and no lookup key is published until the entire wave succeeds.
+            rendered = []
+            wave = ProgramInterface.render_groups(batch, render_member, options.module_jobs, profile, "m2-record")
+            with closing(wave):
+                for member, item in zip(batch, wave, strict=True):
+                    record, summary, _, _ = item
+                    if record.group != member:
+                        return miss
+                    ProgramInterface.store_binary(
+                        store, ModularGroupRecord.BTRI_KIND, "group:" + member, prepared_own[member].btri, input_path
+                    )
+                    ProgramInterface.store_binary(
+                        store, ModularGroupRecord.BTRS_KIND, "group:" + member, summary.btrs, input_path
+                    )
+                    rendered.append(item)
+            for member, (fresh_rec, summary, fresh_key, payload) in zip(batch, rendered, strict=True):
                 declarations = owned[member]
                 hdr, btri, btrs = prepared_own[member].header, prepared_own[member].btri, summary.btrs
-                fresh_rec.needs_foreign_bodies = needs_foreign
-                member_index = indexed if member == grp else None
-                if member_index is None and not fresh_rec.preproc_texts:
-                    member_index = scoped_entries.scope(member, scan, records)
-                reads = (
-                    member_index.scoped_reads(fresh_rec, declarations, scan)
-                    if member_index is not None and not fresh_rec.preproc_texts
-                    else None
-                )
-                self._record_uses(fresh_rec, declarations, hdr, scan, records, reads, member_index)
-                ProgramInterface.store_binary(store, ModularGroupRecord.BTRI_KIND, "group:" + member, btri, input_path)
-                ProgramInterface.store_binary(store, ModularGroupRecord.BTRS_KIND, "group:" + member, btrs, input_path)
-                # The lookup already hashed this source against its dependencies.
-                # Rebind only if analysis discovered a different set of reads.
-                fresh_key = lookup_keys.get(member, "")
-                before = prior_group_records.get(member)
-                if fresh_key and (before is None or not inputs.same_reads(before, fresh_rec)):
-                    fresh_key = ""
                 if not fresh_key:
-                    fresh_key = self.group_analysis_key(
-                        context,
-                        member,
-                        scan,
-                        records,
-                        fresh_rec.needs_foreign_bodies,
-                        scan.stdlib_source_digest,
-                        fresh_rec,
-                        member_index,
-                    )
+                    fresh_key = bind_member(fresh_rec)
                 if fresh_key:
-                    store.store_module_unit(fresh_key, ModularGroupRecord.RECORD_KIND, fresh_rec.to_text(), input_path)
+                    store.store_module_unit(
+                        fresh_key, ModularGroupRecord.RECORD_KIND, payload or fresh_rec.to_text(), input_path
+                    )
                 records[member] = fresh_rec
                 if owner_index is not None and member in prior_group_records:
                     owner_index.retire(member, prior_group_records[member], fresh_rec)
@@ -5788,14 +5936,15 @@ class ModularCompiler:
                         if not force_always:
                             return miss
                     else:
-                        if (
+                        signature_changed = (
                             prow.interface_content_hash != fresh_rec.interface_content_hash
                             or prow.header_hash != fresh_rec.header_hash
-                        ):
-                            sig_changed_groups.add(member)
+                        )
+                        if signature_changed or prow.btrs_digest != fresh_rec.btrs_digest:
+                            changed_providers.add(member)
                             affected.add(member)
                             before = prior_group_records.get(member)
-                            if before is not None and member in prior_gen.type_argument_groups:
+                            if signature_changed and before is not None and member in prior_gen.type_argument_groups:
                                 analyzed_groups[member].stable_type_arguments = self._same_type_arguments(
                                     before,
                                     fresh_rec,
@@ -5807,10 +5956,7 @@ class ModularCompiler:
                             if changed_entries is not None:
                                 # A family spread across owners can change overload resolution
                                 # outside this provider's own subprogram.
-                                if any(
-                                    other.group != member and not changed_entries.isdisjoint(other.symbol_names)
-                                    for other in prior_gen.group_records
-                                ):
+                                if signature_changed and inputs.crosses_owners(member, changed_entries):
                                     return miss
                                 projected_changes[member] = changed_entries
                 inputs.retire(member, fresh_rec, projected_changes.get(member))

@@ -976,7 +976,7 @@ static bool btrcRealtimeClipTransportReadSnapshot(struct BtrcRealtimeClipTranspo
 @realtime static void btrcRealtimeClipTransportReleaseOpening(struct BtrcRealtimeClipTransportContext* context) {
 	struct RealtimeClipStreamWindow* previous = context->opening;
 	context->opening = null;
-	RealtimeClipStreamWindows.release(previous);
+	RealtimeClipStreamWindows.releaseWindow(previous);
 }
 
 @realtime static void btrcRealtimeClipTransportRetireActive(struct BtrcRealtimeClipTransportContext* context, RealtimeClipEventKind eventKind) {

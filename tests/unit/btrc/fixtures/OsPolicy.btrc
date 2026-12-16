@@ -1,0 +1,84 @@
+import ../../../../src/runtime/core/OsPolicy.btrc;
+
+// No real socket, working directory, process image or allocation required.
+@noThrow
+void storage_free(void* address) { }
+@noThrow
+void* storage_realloc(void* address, size_t bytes) { return (void*)0; }
+@noThrow
+int os_getcwd_result(char* buffer, int capacity) { return -1; }
+@noThrow
+int os_program_read(int descriptor, char* buffer, int available) { return -1; }
+
+@noThrow
+int os_bus_send(int fd, const unsigned char* bytes, size_t count, int attachment) {
+	if (count == 4 && bytes[0] == 1 && attachment == 9) { return 2; }
+	if (count == 2 && bytes[0] == 3 && attachment < 0) { return 2; }
+	return -1;
+}
+
+@noThrow
+int os_bus_recv(int fd, unsigned char* bytes, size_t count) {
+	if (fd != 1 || count == 0) { return 0; }
+	if (bytes[0] == 0) { bytes[0] = (unsigned char)1; return -2; }
+	bytes[0] = (unsigned char)count;
+	return 1;
+}
+
+int main() {
+	char text[5];
+	text[0] = (char)0xf0;
+	text[1] = (char)0x9f;
+	text[2] = (char)0x98;
+	text[3] = (char)0x80;
+	text[4] = (char)0;
+	unsigned short wide[3];
+	if (os_utf16_units(text, null) != 2 || os_utf16_units(text, wide) != 2) { return 1; }
+	if (wide[0] != 0xd83d || wide[1] != 0xde00 || wide[2] != 0) { return 2; }
+	text[3] = (char)0;
+	if (os_utf16_units(text, wide) != ~(size_t)0) { return 3; }
+	text[0] = (char)0xed;
+	text[1] = (char)0xa0;
+	if (os_utf16_units(text, wide) != ~(size_t)0) { return 4; }
+	text[0] = (char)0xc0;
+	text[1] = (char)0x80;
+	text[2] = (char)0;
+	if (os_utf16_units(text, wide) != ~(size_t)0 || os_current_directory() != null) { return 5; }
+
+	char output[16];
+	size_t used = 0;
+	if (os_append_language(output, 6, &used, "en") != 1 || os_append_language(output, 5, &used, "de") != 0) { return 6; }
+	if (used != 2 || output[2] != 0 || os_append_language(output, 6, &used, "de") != 1) { return 7; }
+	if (used != 5 || output[2] != '\n' || output[5] != 0) { return 8; }
+	if (os_bus_address(output, 5, "tcp:foo;unix:path=/tmp,guid=abc", null) != 1 || !os_prefix(output, "/tmp")) { return 9; }
+	if (os_bus_address(output, 9, null, "/run") != 1 || !os_prefix(output, "/run/bus")) { return 10; }
+	if (encode_file_uri("/a b", output, 13) != 0 || encode_file_uri("/a b", output, 14) != 1) { return 11; }
+	if (!os_prefix(output, "file:///a%20b") || output[13] != 0) { return 12; }
+
+	unsigned char bytes[4096];
+	if (os_bus_auth(bytes, 10U) != 21 || !os_prefix((const char*)bytes + 1, "AUTH EXTERNAL 3130\r\n")) { return 13; }
+	if (os_bus_message(bytes, 1, 0, "") <= 16 || os_bus_word(bytes + 4) != 0U || os_bus_word(bytes + 8) != 1U) { return 14; }
+	int length = os_bus_message(bytes, 0, 1, "/a b");
+	int body = 16 + (((int)os_bus_word(bytes + 12) + 7) & ~7);
+	if (length <= body || os_bus_word(bytes + 4) != (unsigned int)(length - body)) { return 15; }
+	if (os_bus_word(bytes + body) != 18U || os_bus_word(bytes + body + 4) != 13U) { return 16; }
+	if (os_bus_message(bytes, 0, 0, "") <= 16 || os_bus_word(bytes + 8) != 2U) { return 17; }
+
+	// A serial following a string must be aligned. Neither a truncated
+	// serial nor a wrapped string length can identify an unrelated reply.
+	int offset = os_bus_field(bytes, 0, 6, "s", "abc");
+	if (os_bus_field(bytes, offset, 5, "u", "") != 24 || os_bus_serial(bytes, 24U) != 1U) { return 18; }
+	if (os_bus_serial(bytes, 23U) != 0U) { return 19; }
+	os_bus_store(bytes + 4, ~0U);
+	if (os_bus_serial(bytes, 24U) != 0U) { return 20; }
+
+	unsigned char send[4] = {1, 2, 3, 4};
+	unsigned char receive[4] = {0, 0, 0, 0};
+	if (os_bus_write(1, send, 4, 9) != 1 || os_bus_write(1, send, 4, -1) != 0) { return 21; }
+	if (os_bus_read(1, receive, 4) != 1 || receive[0] != 4 || receive[3] != 1) { return 22; }
+	if (os_bus_read(0, receive, 4) != 0) { return 23; }
+	if (os_stage_permissions(7ULL, 7ULL, 0x41c0U, 1) != 1 || os_stage_permissions(0ULL, 7ULL, 0x1c0U, 1) != 0) { return 24; }
+	if (os_stage_permissions(0ULL, 7ULL, 0x1edU, 0) != 1 || os_stage_permissions(7ULL, 7ULL, 0x1fdU, 0) != 0) { return 25; }
+	if (os_stage_permissions(8ULL, 7ULL, 0x1edU, 0) != 0 || os_stage_permissions(7ULL, 7ULL, 0x1edU, 1) != 0) { return 26; }
+	return 0;
+}

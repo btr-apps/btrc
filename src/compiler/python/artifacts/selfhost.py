@@ -65,7 +65,9 @@ class SelfhostCompilerBuild:
             [PublishedArtifact(staged, output), PublishedArtifact(receipt, self._receipt_path(output))],
         )
 
-    def transpile(self, source_root: Path, entry: str, target: str, output: Path) -> None:
+    def transpile(self, source_root: Path, entry: str, target: str, output: Path, *, jobs: int = 1) -> None:
+        if not 1 <= jobs <= 64:
+            raise ValueError("--jobs requires a worker count from 1 to 64")
         source_root, output = source_root.resolve(), output.absolute()
         if entry not in CompilerBuildIdentity.ENTRIES:
             raise ValueError("compiler build requires a supported compiler entry point")
@@ -86,6 +88,8 @@ class SelfhostCompilerBuild:
                     "--no-cache",
                     # A compiler starts no thread: it forks its workers.
                     "--batch-runtime",
+                    "--jobs",
+                    str(jobs),
                     "--target",
                     target,
                     "-o",

@@ -168,7 +168,7 @@ class StreamPool {
 		return StreamPool.setBudget(cache, bytes) != 0;
 	}
 
-	class void release(struct StreamCache* cache) {
+	class void releaseStorage(struct StreamCache* cache) {
 		for (int i = 0; i < cache->allocated; i += STREAM_CHUNK) { OwnedBuffers.close(&cache->slots[i].chunk); }
 		OwnedBuffers.close(&cache->jobStorage);
 		OwnedBuffers.close(&cache->keyStorage);

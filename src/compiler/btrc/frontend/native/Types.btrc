@@ -692,8 +692,8 @@ class NativeTypeImporter {
 				if (a == null || b == null) { if (a != b) { return false; } }
 				else if (a.identity() != b.identity()) { return false; }
 			}
-			FeNativeOutputOffset? first = left.ownedOutput.offset;
-			FeNativeOutputOffset? second = right.ownedOutput.offset;
+			FeNativeOutputOffset? first = left.ownedOutput?.offset;
+			FeNativeOutputOffset? second = right.ownedOutput?.offset;
 			if (first == null || second == null) { if (first != second) { return false; } }
 			else if (first.parameterIndex != second.parameterIndex || first.inputIndex != second.inputIndex || first.lengthIndex != second.lengthIndex || first.field != second.field) { return false; }
 		}

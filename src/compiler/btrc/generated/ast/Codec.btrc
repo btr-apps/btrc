@@ -351,6 +351,8 @@ class AstBinaryCodec {
 				AstBinaryCodec.encode(w, node.type);
 				w.str(node.name);
 				AstBinaryCodec.encode(w, node.initializer);
+				w.varint((unsigned long long)node.decorators().length);
+				for item in node.decorators() { AstBinaryCodec.encode(w, item); }
 				w.line(node.nameLine);
 				w.column(node.nameCol);
 				w.line(node.line);
@@ -1403,6 +1405,13 @@ class AstBinaryCodec {
 				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.type = (Node)child; } }
 				node.name = r.str();
 				{ Node? child = AstBinaryCodec.decode(r); if (child != null) { node.initializer = (Node)child; } }
+				{
+					int count = r.count();
+					if (count > 0) {
+						Vector<Node> items = node.decoratorsMut();
+						for (int index = 0; index < count; index++) { items.push((Node)AstBinaryCodec.decode(r)); }
+					}
+				}
 				node.nameLine = r.line();
 				node.nameCol = r.column();
 				node.line = r.line();

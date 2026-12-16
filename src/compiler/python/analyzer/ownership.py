@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, fields, is_dataclass
+from functools import partial
 from typing import TYPE_CHECKING
 
 from src.compiler.python.abi.declarations import ALIAS_EXACT, RETURN_ALIAS
@@ -46,7 +47,9 @@ from src.compiler.python.syntax.ast.generated import (
 )
 
 if TYPE_CHECKING:
+    from src.compiler.python.analyzer.declarations import DeclarationRegistry
     from src.compiler.python.analyzer.program import AnalysisSession
+    from src.compiler.python.analyzer.realtime import VerificationRunner
     from src.compiler.python.analyzer.storage import StorageModel
     from src.compiler.python.analyzer.types import TypeSystem
 
@@ -523,7 +526,9 @@ class OwnershipAnalyzer:
         elif name in local_names:
             return False
         declaration = self.index.function_table.get(name)
-        if declaration is not None and isinstance(declaration.source_file, NativeHeaderSource):
+        if declaration is not None and (
+            isinstance(declaration.source_file, NativeHeaderSource) or self.session.is_bootstrap_import(declaration)
+        ):
             return False
         return bool(
             declaration is None or declaration.body is None or self.hosted_name_bypasses_source_definition(name)
@@ -656,13 +661,24 @@ class OwnershipAnalyzer:
                 return bool(field is not None and getattr(field, "is_weak", False))
         return False
 
-    def validate_generic_type_facts(self) -> None:
+    def validate_generic_type_facts(self, registry: DeclarationRegistry, runner: VerificationRunner | None) -> None:
         """Validate resolved specialization types discovered by GenericAnalyzer."""
         for type_expr, line, col in self.session.generic_resolved_type_facts:
             self._validate_mutex_payloads_in_type(type_expr, line=line, col=col)
         self._validate_generic_static_members()
         self._validate_generic_weak_fields()
-        self._validate_generic_lambdas_and_spawns()
+        bodies = self._specialized_bodies()
+        if runner is not None and runner.jobs > 1 and not self.session.errors:
+            # Selection and substitution follow the closed instance tables.
+            # A failed worker or diagnostic replays that exact order locally.
+            work = list(bodies)
+            spans = registry.verification_ranges([decl for decl, _, _ in work], runner.jobs, nested=True)
+            if spans:
+                checks = [partial(self._validate_specialized_captures, work[begin:end]) for begin, end in spans]
+                if runner.run(checks, self.session, phase="generic-captures"):
+                    return
+            bodies = work
+        self._validate_specialized_captures(bodies)
 
     def _validate_generic_weak_fields(self) -> None:
         for base_name, instances in self.session.generic_instances.items():
@@ -739,8 +755,19 @@ class OwnershipAnalyzer:
                         resolved, subject, prop.line, prop.col, role="field", active_type_params=()
                     )
 
-    def _validate_generic_lambdas_and_spawns(self) -> None:
-        checked: set[tuple[int, tuple]] = set()
+    def _specialized_bodies(self):
+        # Index each selected member once instead of searching every
+        # instantiation of a member for every receiver of its class.
+        selected: dict[ClassCallableIdentity, set[tuple]] = {}
+
+        def selected_for(identity: ClassCallableIdentity, target: tuple) -> bool:
+            if identity not in selected:
+                selected[identity] = {
+                    tuple(self.types.type_shape_key(arg) for arg in args)
+                    for args in self.session.generic_class_callable_instances.get(identity, ())
+                }
+            return target in selected[identity]
+
         for base_name, instances in self.session.generic_instances.items():
             cls = self.index.class_table.get(base_name)
             if cls is None or not cls.generic_params:
@@ -749,15 +776,16 @@ class OwnershipAnalyzer:
                 if len(arguments) != len(cls.generic_params):
                     continue
                 subs = dict(zip(cls.generic_params, arguments))
+                target = tuple(self.types.type_shape_key(arg) for arg in arguments)
                 if cls.constructor is not None and cls.constructor.body is not None:
-                    self._validate_specialized_body_callables(cls.constructor.body, subs, checked)
+                    yield cls.constructor, cls.constructor.body, subs
                 destructor = cls.methods.get("__del__")
                 if (
                     destructor is not None
                     and destructor.body is not None
                     and cls.method_owners.get("__del__", base_name) == base_name
                 ):
-                    self._validate_specialized_body_callables(destructor.body, subs, checked)
+                    yield destructor, destructor.body, subs
                 for method_name, method in cls.methods.items():
                     if (
                         method.is_constructor
@@ -768,20 +796,20 @@ class OwnershipAnalyzer:
                     ):
                         continue
                     identity = ClassCallableIdentity.method(base_name, method_name)
-                    if self._callable_selected_for(identity, arguments):
-                        self._validate_specialized_body_callables(method.body, subs, checked)
+                    if selected_for(identity, target):
+                        yield method, method.body, subs
                 for prop_map in (cls.properties, cls.static_properties):
                     for prop_name, prop in prop_map.items():
                         if cls.property_owners.get(prop_name, base_name) != base_name:
                             continue
-                        if prop.getter_body is not None and self._callable_selected_for(
-                            ClassCallableIdentity.getter(base_name, prop_name), arguments
+                        if prop.getter_body is not None and selected_for(
+                            ClassCallableIdentity.getter(base_name, prop_name), target
                         ):
-                            self._validate_specialized_body_callables(prop.getter_body, subs, checked)
-                        if prop.setter_body is not None and self._callable_selected_for(
-                            ClassCallableIdentity.setter(base_name, prop_name), arguments
+                            yield prop, prop.getter_body, subs
+                        if prop.setter_body is not None and selected_for(
+                            ClassCallableIdentity.setter(base_name, prop_name), target
                         ):
-                            self._validate_specialized_body_callables(prop.setter_body, subs, checked)
+                            yield prop, prop.setter_body, subs
         for (owner, method_name), instances in self.session.generic_method_instances.items():
             cls = self.index.class_table.get(owner)
             if cls is None:
@@ -794,18 +822,34 @@ class OwnershipAnalyzer:
             for class_args, method_args in instances:
                 subs = self.types.ancestor_substitution(owner, class_args, definition_owner)
                 subs.update(zip(method.generic_params, method_args))
-                self._validate_specialized_body_callables(method.body, subs, checked)
+                yield method, method.body, subs
 
-    def _callable_selected_for(self, identity: ClassCallableIdentity, arguments) -> bool:
-        bucket = self.session.generic_class_callable_instances.get(identity, ())
-        target = tuple(self.types.type_shape_key(arg) for arg in arguments)
-        return any(tuple(self.types.type_shape_key(arg) for arg in existing) == target for existing in bucket)
+    def _validate_specialized_captures(self, bodies) -> None:
+        checked: set[tuple[int, tuple]] = set()
+        captures: dict[int, tuple] = {}
+        for _, body, subs in bodies:
+            if not subs:
+                continue
+            # Repeated receiver types share syntax, but never capture types.
+            if id(body) not in captures:
+                captures[id(body)] = tuple(self._capture_nodes(body))
+            nodes = captures[id(body)]
+            if not nodes:
+                continue
+            param_names = tuple(subs)
+            sub_key = tuple((name, self.types.type_shape_key(arg)) for name, arg in sorted(subs.items()))
+            for node in nodes:
+                key = (id(node), sub_key)
+                if key in checked:
+                    continue
+                checked.add(key)
+                if isinstance(node, LambdaExpr):
+                    self._validate_specialized_lambda(node, subs, param_names)
+                else:
+                    self._validate_specialized_spawn(node, subs, param_names)
 
-    def _validate_specialized_body_callables(self, root, subs: dict, checked: set) -> None:
-        if not subs:
-            return
-        param_names = tuple(subs.keys())
-        sub_key = tuple((name, self.types.type_shape_key(arg)) for name, arg in sorted(subs.items()))
+    @staticmethod
+    def _capture_nodes(root):
         pending = [root]
         seen: set[int] = set()
         while pending:
@@ -818,16 +862,8 @@ class OwnershipAnalyzer:
             if not is_dataclass(node) or id(node) in seen:
                 continue
             seen.add(id(node))
-            if isinstance(node, LambdaExpr):
-                key = (id(node), sub_key)
-                if key not in checked:
-                    checked.add(key)
-                    self._validate_specialized_lambda(node, subs, param_names)
-            elif isinstance(node, SpawnExpr):
-                key = (id(node), sub_key)
-                if key not in checked:
-                    checked.add(key)
-                    self._validate_specialized_spawn(node, subs, param_names)
+            if isinstance(node, (LambdaExpr, SpawnExpr)):
+                yield node
             for f in fields(node):
                 if f.name not in _LOCATION_FIELDS:
                     pending.append(getattr(node, f.name))

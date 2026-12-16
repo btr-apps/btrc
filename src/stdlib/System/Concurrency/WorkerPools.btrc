@@ -41,7 +41,7 @@ interface IWorkerRequestHandler {
 	///
 	/// @returns the reply; a string the handler throws instead reaches the
 	/// owner as `WORKER_REPLY_RAISED`
-	@blocking(io, spawn) string handle(string request);
+	@blocking(io, spawn, threadWait) string handle(string request);
 }
 
 /// What `IWorkerPool.awaitReply` returned.

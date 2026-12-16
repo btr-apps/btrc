@@ -8,7 +8,8 @@ from src.compiler.python.runtime.catalog import RuntimeHelperCatalog
 
 ROOT = Path(__file__).resolve().parents[3]
 PROCESS_STDLIB = ROOT / "src" / "stdlib" / "System" / "Process" / "Unix" / "ProcessHostProvider.btrc"
-PROCESS = {helper.name: helper for helper in RuntimeHelperCatalog().definitions_in_category("process")}
+CATALOG = RuntimeHelperCatalog()
+PROCESS = {helper.name: helper for helper in CATALOG.definitions_in_category("process")}
 
 
 def test_standard_descriptor_remap_is_shared_by_the_stdlib_and_runtime_spec() -> None:
@@ -33,8 +34,7 @@ def test_multi_descriptor_close_is_shared_by_the_stdlib_and_runtime_spec() -> No
     assert name in PROCESS
     assert name in source
     helper = PROCESS[name].c_source
-    assert "const int* preserved" in helper
-    assert helper.index("descriptor <= previous") < helper.index("__btrc_close_descriptor_range(")
+    assert helper.index("__btrc_process_preserves_valid(") < helper.index("__btrc_close_descriptor_range(")
 
 
 @pytest.mark.parametrize("c_compiler", ["gcc", "clang"])
@@ -42,8 +42,8 @@ def test_multi_descriptor_close_preserves_only_sorted_explicit_set(
     tmp_path: Path,
     c_compiler: str,
 ) -> None:
-    close_ranges = PROCESS["__btrc_close_descriptors_from"].c_source
-    close_many = PROCESS["__btrc_close_descriptors_except_many"].c_source
+    helpers = CATALOG.definitions_for({"__btrc_close_descriptors_except_many"})
+    close_many = "\n".join(helper.c_source for helper in helpers)
     harness = tmp_path / "descriptor-close-many.c"
     harness.write_text(
         textwrap.dedent(
@@ -52,9 +52,10 @@ def test_multi_descriptor_close_preserves_only_sorted_explicit_set(
             #include <errno.h>
             #include <fcntl.h>
             #include <stddef.h>
+            #include <stdbool.h>
+            #include <stdint.h>
             #include <unistd.h>
 
-            {close_ranges}
             {close_many}
 
             static int install_descriptors(void) {{
@@ -68,7 +69,6 @@ def test_multi_descriptor_close_preserves_only_sorted_explicit_set(
             }}
 
             int main(void) {{
-                (void)__btrc_close_descriptors_from;
                 if (install_descriptors() != 0) return 1;
                 int duplicate[] = {{4, 4}};
                 errno = 0;
@@ -125,7 +125,8 @@ def test_interrupted_standard_descriptor_remap_fails_closed(
     tmp_path: Path,
     c_compiler: str,
 ) -> None:
-    helper = PROCESS["__btrc_move_descriptor_outside_stdio"].c_source
+    helpers = CATALOG.definitions_for({"__btrc_move_descriptor_outside_stdio"})
+    helper = "\n".join(row.c_source for row in helpers)
     harness = tmp_path / "descriptor-remap-eintr.c"
     harness.write_text(
         textwrap.dedent(
@@ -135,6 +136,8 @@ def test_interrupted_standard_descriptor_remap_fails_closed(
             #include <errno.h>
             #include <fcntl.h>
             #include <stddef.h>
+            #include <stdbool.h>
+            #include <stdint.h>
             #include <stdlib.h>
             #include <sys/types.h>
             #include <sys/wait.h>

@@ -1246,12 +1246,58 @@ class ModularEntryIndex {
 	}
 }
 
+/* The owner and its forked record workers use the same binding path.
+ * A worker sees only records retired before this wave. A consumer of
+ * another member waits for that record to be published by the owner. */
+class ModularScopedBindings {
+	private string context;
+	private ModularGroupScan scan;
+	private Map<string, ModularGroupRecord> records;
+	private Map<string, ModularGroupRecord> previous;
+	private Map<string, string> lookupKeys;
+	private ModularEntryIndex entries;
+
+	public ModularScopedBindings(string context, ModularGroupScan scan, Map<string, ModularGroupRecord> records, Map<string, ModularGroupRecord> previous, Map<string, string> lookupKeys, ModularEntryIndex entries) {
+		self.context = context;
+		self.scan = scan;
+		self.records = records;
+		self.previous = previous;
+		self.lookupKeys = lookupKeys;
+		self.entries = entries;
+	}
+
+	public bool ready(string group) {
+		for dep in self.scan.outgoing.get(group) {
+			if (dep != group && !self.records.has(dep)) { return false; }
+		}
+		return true;
+	}
+
+	public string bind(ModularGroupRecord record, Vector<Node> declarations, string header, ModularEntryIndex? indexed = null) {
+		string group = record.group;
+		ModularEntryIndex? scope = indexed;
+		ModularGroupReads? reads = null;
+		if (record.preprocTexts.length == 0) {
+			if (scope == null) { scope = self.entries.scope(group, self.scan, self.records); }
+			if (scope != null) { reads = scope.scopedReads(record, declarations, self.scan); }
+		}
+		ModularCompiler.recordUses(record, declarations, header, self.scan, self.records, reads, scope);
+		if (self.lookupKeys.has(group) && !self.lookupKeys.get(group).isEmpty() && self.previous.has(group) &&
+			ModularAnalysisInputs.sameReads(self.previous.get(group), record)) {
+			return self.lookupKeys.get(group);
+		}
+		return ModularCompiler.groupAnalysisKey(self.context, group, self.scan, self.records, record.needsForeignBodies, self.scan.stdlibSourceDigest, record, scope);
+	}
+}
+
 class ModularPreparedInterface {
 	public ModularInterfaceSummary iface;
 	public ModularGroupRecord record;
 	public string encoded;
 	public string encodedSummary;
 	public ModularGroupReads? reads = null;
+	public string scopedKey = "";
+	public string scopedText = "";
 
 	public ModularPreparedInterface(ModularInterfaceSummary iface, ModularGroupRecord record, string encoded, string encodedSummary) {
 		self.iface = iface;
@@ -1261,8 +1307,8 @@ class ModularPreparedInterface {
 	}
 }
 
-/* Reuse the interface pool for group-local summaries and entry indexes.
- * Only the owner has final imported layouts and can bind consumed entries. */
+/* Reuse the interface pool for group-local summaries, entry indexes
+ * and keys whose imported layouts are already final. */
 class ModularInterfaceWorker implements IWorkerRequestHandler {
 	private Map<string, Vector<Node>> groups;
 	private ModularGroupScan scan;
@@ -1273,9 +1319,9 @@ class ModularInterfaceWorker implements IWorkerRequestHandler {
 	private Map<string, ModularPreparedSummary> verified;
 	private Map<string, ModularGenGroupRow> prior;
 	private Map<string, bool> possibleLayouts;
-	private bool scoped;
+	private ModularScopedBindings? scoped;
 
-	public ModularInterfaceWorker(Map<string, Vector<Node>> groups, ModularGroupScan scan, HostedAbiRepository hostedAbi, FeResolvedSource resolved, Analyzed analyzed, Map<string, ModularPreparedSummary> verified, Map<string, ModularGenGroupRow> prior, Map<string, bool> possibleLayouts, bool scoped = false) {
+	public ModularInterfaceWorker(Map<string, Vector<Node>> groups, ModularGroupScan scan, HostedAbiRepository hostedAbi, FeResolvedSource resolved, Analyzed analyzed, Map<string, ModularPreparedSummary> verified, Map<string, ModularGenGroupRow> prior, Map<string, bool> possibleLayouts, ModularScopedBindings? scoped = null) {
 		self.groups = groups;
 		self.scan = scan;
 		self.hostedAbi = hostedAbi;
@@ -1318,11 +1364,15 @@ class ModularInterfaceWorker implements IWorkerRequestHandler {
 			w.writeStr(rendered.iface.headerHash);
 			w.writeStr(rendered.iface.modularHash);
 		}
-		rendered.record.writeTo(w);
+		ModularScopedBindings? bindings = self.scoped;
+		if (bindings != null && bindings.ready(group)) {
+			rendered.scopedKey = bindings.bind(rendered.record, self.groups.get(group), rendered.iface.header);
+		}
+		if (bindings == null) { rendered.record.writeTo(w); }
+		else { w.writeStr(rendered.record.toText()); }
 		w.writeStr(rendered.encodedSummary);
-		if (self.scoped) {
-			/* The owner has the precise layout index for each importer. It
-			 * also needs the individual hashes to compare type arguments. */
+		if (bindings != null) {
+			w.writeStr(rendered.scopedKey);
 			w.writeStrings(rendered.iface.declarationHashes);
 			return w.finish();
 		}
@@ -1354,7 +1404,9 @@ class ModularInterfaceWorker implements IWorkerRequestHandler {
 				throw "internal compiler error: malformed modular interface";
 			}
 		}
-		ModularGroupRecord? record = ModularGroupRecord.readFrom(r);
+		ModularScopedBindings? bindings = self.scoped;
+		string scopedText = bindings == null ? "" : r.readStr();
+		ModularGroupRecord? record = bindings == null ? ModularGroupRecord.readFrom(r) : ModularGroupRecord.fromText(scopedText);
 		string encodedSummary = r.readStr();
 		bool hasSummary = !encodedSummary.isEmpty();
 		if (record == null || record.group != group || record.sourceDigest != self.scan.sourceDigests.get(group) || record.nativeDigest != self.nativeDigest(group)
@@ -1362,14 +1414,20 @@ class ModularInterfaceWorker implements IWorkerRequestHandler {
 			|| record.btrsDigest.length != 64 || self.summaryChanged(group, record.btrsDigest) != hasSummary) {
 			throw "internal compiler error: malformed modular group record";
 		}
-		if (digest.length != 64 || self.changed(group, digest) != !encoded.isEmpty()) {
+		bool hasFile = !encoded.isEmpty();
+		if (digest.length != 64 || self.changed(group, digest) != hasFile) {
 			throw "internal compiler error: malformed modular interface file";
 		}
 		var rendered = ModularPreparedInterface(iface, record, encoded, encodedSummary);
-		if (self.scoped) {
+		if (bindings != null) {
+			rendered.scopedKey = r.readStr();
+			if (!ModuleUnitRecord.optionalDigest(rendered.scopedKey) || bindings.ready(group) == rendered.scopedKey.isEmpty()) {
+				throw "internal compiler error: malformed scoped analysis key";
+			}
 			if (!r.readStrings(iface.declarationHashes) || iface.declarationHashes.length != self.groups.get(group).length || !r.atEnd()) {
 				throw "internal compiler error: malformed scoped declaration hashes";
 			}
+			if (!rendered.scopedKey.isEmpty()) { rendered.scopedText = scopedText; }
 			return rendered;
 		}
 		ModularGroupReads reads = ModularGroupReads();
@@ -1422,6 +1480,8 @@ class ModularBuiltGroup {
 	public Bytes btri;
 	public Bytes btrs;
 	public Vector<CallableSummary>? rows;
+	public string scopedKey = "";
+	public string scopedText = "";
 
 	public ModularBuiltGroup(ModularGroupRecord record, ModularInterfaceSummary iface, Bytes btri, Bytes btrs, Vector<CallableSummary>? rows = null) {
 		self.record = record;
@@ -1440,6 +1500,53 @@ class ModularParseOutcome {
 	public ModularParseOutcome(Node? program, string diagnostic) {
 		self.program = program;
 		self.diagnostic = diagnostic;
+	}
+}
+
+/* Worker syntax is transient. Keep complete bodies and exact combined
+ * positions. Neither cache receipts nor mutable analyzer nodes cross here. */
+class ModularParseWorker implements IWorkerRequestHandler {
+	private ModularCompiler compiler;
+	private FeResolvedSource resolved;
+	private ModularGroupScan scan;
+	private int limit;
+
+	public ModularParseWorker(ModularCompiler compiler, FeResolvedSource resolved, ModularGroupScan scan, int window) {
+		self.compiler = compiler;
+		self.resolved = resolved;
+		self.scan = scan;
+		self.limit = ModuleUnitInterfaces.maxSnapshotBytes() / window;
+	}
+
+	public string handle(string group) {
+		var outcome = self.compiler.parseSingleGroup(group, self.resolved, self.scan);
+		Node? program = outcome.program;
+		/* Replay malformed input through the complete parser. A later
+		 * group's lexer error must not hide an earlier source diagnostic. */
+		if (program == null) { return ""; }
+		try {
+			Bytes data = InterfaceFile.write(program.declarations(), null);
+			if (data.length <= self.limit) {
+				return self.scan.sourceDigests.get(group) + Base64.encode(data);
+			}
+		} catch (string ignored) {}
+		return self.scan.sourceDigests.get(group);
+	}
+
+	public bool accept(string group, string reply, Map<string, Vector<Node>> owned) {
+		string digest = self.scan.sourceDigests.get(group);
+		if (!reply.startsWith(digest)) { return false; }
+		/* Oversized or unsupported syntax stays on the owner. */
+		if (reply.length == digest.length) { return true; }
+		try {
+			Bytes? data = Base64.decode(reply.substring(digest.length, reply.length - digest.length));
+			if (data != null && data.length <= self.limit) {
+				Map<Node, string> markers = {};
+				Vector<Node> declarations = InterfaceIndex(data).decodeAll(markers);
+				if (markers.length == 0) { owned.put(group, declarations); }
+			}
+		} catch (string ignored) {}
+		return true;
 	}
 }
 
@@ -2294,6 +2401,7 @@ class ModularAnalysisInputs {
 	private Map<string, bool> stable = {};
 	private Map<string, Map<string, bool>> projectedNames = {};
 	private Map<string, Map<string, bool>> exposed = {};
+	private Map<string, string>? symbolOwners = null;
 	private bool indexedExposure = false;
 	public Map<string, ModularGenGroupRow> rows = {};
 	public Map<string, ModularGroupRecord> records = {};
@@ -2353,6 +2461,50 @@ class ModularAnalysisInputs {
 		ModularGroupRecord before = self.records.get(group);
 		return !before.needsForeignBodies && before.preprocTexts.length == 0 && !before.hasPrunedBodies &&
 			before.nativeDigest.isEmpty() && (!self.scan.nativeDigests.has(group) || self.scan.nativeDigests.get(group).isEmpty());
+	}
+
+	/// A single wave can handle even a dense set of plain sibling edits.
+	public bool independentFrontier() {
+		if (self.changed.length < 2) { return false; }
+		string first = self.changed.keys().get(0);
+		for group in self.changed {
+			if (!self.independentEdit(group) || !self.sameImports(first, group)) { return false; }
+		}
+		return true;
+	}
+
+	/// Index the original overload families once, independent of publication order.
+	public bool crossesOwners(string group, Map<string, bool> changes) {
+		if (changes.length == 0) { return false; }
+		Map<string, string>? owners = self.symbolOwners;
+		if (owners == null) {
+			owners = {};
+			for owner in self.records {
+				for name in self.records.get(owner).symbolNames {
+					owners.put(name, owners.has(name) && owners.get(name) != owner ? "" : owner);
+				}
+			}
+			self.symbolOwners = owners;
+		}
+		for name in changes {
+			if (owners.has(name) && owners.get(name) != group) { return true; }
+		}
+		return false;
+	}
+
+	/// Retire clean prerequisites before the edit frontier, preserving order within each set.
+	public Vector<string> workOrder(bool independent) {
+		Vector<string> ready = [];
+		Vector<string> edits = [];
+		Vector<string> callers = [];
+		for group in self.scan.topoOrder {
+			if (independent && self.changed.has(group)) { edits.push(group); }
+			else if (independent && self.dependencyEdits.has(group)) { callers.push(group); }
+			else { ready.push(group); }
+		}
+		for group in edits { ready.push(group); }
+		for group in callers { ready.push(group); }
+		return ready;
 	}
 
 	public bool sameImports(string left, string right) {
@@ -2948,7 +3100,9 @@ class PrebuiltStdlib {
 		return ModuleUnitInterfaces.cacheKey(PrebuiltStdlib.packageOwnerKind(), group, stamp.finish());
 	}
 
-	public bool hasPackageSyntax(string group) { return self.packageKeys.has(group) || self.wrapperKeys.has(group); }
+	public bool hasPackage(string group) { return self.packageKeys.has(group); }
+
+	public bool hasPackageSyntax(string group) { return self.hasPackage(group) || self.wrapperKeys.has(group); }
 	public bool isStdlib(string group) { return self.stdlib.has(group); }
 
 	/// Identify an SDK supplier apart from its own source. All imports remain exact.
@@ -3048,7 +3202,7 @@ class PrebuiltStdlib {
 	public string syntaxContext(FeResolvedPackages packages, BtrccOptions options) {
 		var roots = packages.dspOnlyRootMap();
 		if (roots.length > 0 && !self.coveredByDspRoot(roots)) { roots = {}; }
-		return ModularCompiler.contextDigest(options, packages.linkPlan.target.label(), packages.linkPlan.preprocessorDefinitions(), roots, "");
+		return ModularCompiler.contextDigest(options, packages.linkPlan.target.label(), packages.linkPlan.preprocessorDefinitions(), roots, "", false, true);
 	}
 
 	/* Accept source declarations whose BTRI contains every node. */
@@ -4061,7 +4215,7 @@ class PrebuiltStdlib {
 					}
 				}
 			}
-			if ((self.packageKeys.has(group) || self.nativeSuppliers.has(group)) && self.packageExports.length > 0) {
+			if (!self.requireReachability && (self.packageKeys.has(group) || self.nativeSuppliers.has(group)) && self.packageExports.length > 0) {
 				string syntax = self.packageKeys.has(group) ? self.packageKeys.get(group) : self.wrapperKeys.get(group);
 				string receipt = PrebuiltStdlib.packageReceipt(self.scan, group, syntax, self.packageExports, self.inputs, self.packageNativeContext);
 				if (!receipt.isEmpty()) {
@@ -4293,7 +4447,7 @@ class PrebuiltStdlib {
 		if (!caller.isEmpty()) {
 			store.storeModuleUnit(caller, BtrccModuleUnitPayload(PrebuiltStdlib.packageCallerKind(), ModuleUnitInterfaces.inputReceipt(caller, receipt)));
 		}
-		return true
+		return true;
 	}
 
 	/* Rebind checked owners only while the original declaration inventory still holds. */
@@ -4390,10 +4544,10 @@ class ModularCompiler {
 	public bool completedNatives() { return self.nativesCompleted; }
 
 	/// Computes the versioned M2 context digest binding all options that shape analysis and emission.
-	class string contextDigest(BtrccOptions options, string target, Map<string, string> nativeDefines, Map<string, string> dspOnlyRoots, string stdlibArchiveDigest, bool requireReachability = false) {
+	class string contextDigest(BtrccOptions options, string target, Map<string, string> nativeDefines, Map<string, string> dspOnlyRoots, string stdlibArchiveDigest, bool requireReachability = false, bool syntaxOnly = false) {
 		StringBuilder sb = StringBuilder();
 		sb.append("btrc-modular-context-v3\n");
-		ModuleUnitCompiler.appendKeyField(sb, ModuleUnitCompiler.cacheContext(options, target, nativeDefines, stdlibArchiveDigest));
+		ModuleUnitCompiler.appendKeyField(sb, ModuleUnitCompiler.cacheContext(options, target, nativeDefines, stdlibArchiveDigest, syntaxOnly));
 		for flag in [options.warnNullable, options.reportUiEscapes, options.warnUnmarkedBlocking, options.errorUnmarkedBlocking] {
 			ModuleUnitCompiler.appendKeyField(sb, flag ? "1" : "0");
 		}
@@ -4867,15 +5021,15 @@ class ModularCompiler {
 	}
 
 	/* Body analysis has finished. Render per-owner files against its immutable
-	 * node identities and drain the whole wave before binding any imports.
+	 * node identities and drain the whole wave before publishing any key.
 	 * A singleton or a host without workers uses buildGroupRecord directly. */
-	private Map<string, ModularBuiltGroup> renderBatch(Vector<string> batch, Map<string, Vector<Node>> owned, ModularGroupScan scan, FeResolvedSource resolved, Analyzed analyzed, int jobs) {
+	private Map<string, ModularBuiltGroup> renderBatch(Vector<string> batch, Map<string, Vector<Node>> owned, ModularGroupScan scan, FeResolvedSource resolved, Analyzed analyzed, int jobs, ModularScopedBindings bindings, IBtrccArtifactCache store) {
 		Map<string, ModularBuiltGroup> built = {};
 		if (batch.length < 2 || jobs == 1 || self.workerPools == null) { return built; }
 		Map<string, ModularPreparedSummary> verified = {};
 		Map<string, ModularGenGroupRow> prior = {};
 		Map<string, bool> layouts = {};
-		var handler = ModularInterfaceWorker(owned, scan, self.hostedAbi, resolved, analyzed, verified, prior, layouts, true);
+		var handler = ModularInterfaceWorker(owned, scan, self.hostedAbi, resolved, analyzed, verified, prior, layouts, bindings);
 		IWorkerPool? workers = ModuleUnitDispatch.interfacePool(self.workerPools, jobs, batch.length, handler, "m2-record");
 		if (workers == null) { return built; }
 		try {
@@ -4888,7 +5042,14 @@ class ModularCompiler {
 				if (btri == null || btrs == null || BtrccFastDigest.digestBytes(btri) != result.record.btriDigest || BtrccFastDigest.digestBytes(btrs) != result.record.btrsDigest) {
 					throw "internal compiler error: invalid scoped group payload";
 				}
-				built.put(member, ModularBuiltGroup(result.record, result.iface, btri, btrs));
+				/* Only immutable files may overlap later workers. Keep the
+				 * store on the owner, including for process-local caches. */
+				ModuleUnitInterfaces.storeEncodedBinary(store, ModularGroupRecord.btriKind(), "group:" + member, result.record.btriDigest, result.encoded);
+				ModuleUnitInterfaces.storeEncodedBinary(store, ModularGroupRecord.btrsKind(), "group:" + member, result.record.btrsDigest, result.encodedSummary);
+				var item = ModularBuiltGroup(result.record, result.iface, btri, btrs);
+				item.scopedKey = result.scopedKey;
+				item.scopedText = result.scopedText;
+				built.put(member, item);
 			}
 		} catch (string error) {
 			workers.terminate();
@@ -5338,7 +5499,7 @@ class ModularCompiler {
 
 	/* Prior membership is a lookup hint only. Validate the current source,
 	 * edges and context and never share a tree between analyzer passes. */
-	private ModularParseOutcome liveGroup(string group, FeResolvedSource resolved, ModularGroupScan scan, Map<string, ModularGenGroupRow> prior, IBtrccArtifactCache store, string context, bool debug, ModularSyntaxSnapshots snapshots, PrebuiltStdlib? sdk, string sdkContext, bool fromImport = false) {
+	private Vector<Node>? cachedDeclarations(string group, ModularGroupScan scan, Map<string, ModularGenGroupRow> prior, IBtrccArtifactCache store, string context, bool debug, ModularSyntaxSnapshots snapshots, PrebuiltStdlib? sdk, string sdkContext, bool fromImport = false) {
 		if (!debug && prior.has(group) && snapshots.accepts(scan, group)) {
 			Vector<Node>? decls = null;
 			bool unchanged = prior.get(group).sourceDigest == scan.sourceDigests.get(group);
@@ -5355,13 +5516,39 @@ class ModularCompiler {
 			}
 			if (decls != null) {
 				if (snapshots.bindings.has(group)) { snapshots.bindingHits++; }
-				Node program = Node();
-				program.kind = NK_PROGRAM;
-				program.declarationsStorage = decls;
-				return ModularParseOutcome(program, "");
+				return decls;
 			}
 		}
-		return self.parseSingleGroup(group, resolved, scan);
+		return null;
+	}
+
+	/* Only the owner consults syntax snapshots. Retire parser misses in
+	 * request order and close this pool before spending jobs on bodies. */
+	private bool parseReadyGroups(Vector<string> missing, Map<string, Vector<Node>> owned, FeResolvedSource resolved, ModularGroupScan scan, int jobs) {
+		IWorkerPoolFactory? pools = self.workerPools;
+		if (missing.length < 2 || jobs == 1 || pools == null) { return true; }
+		int count = jobs > 0 ? jobs : pools.suggestedWorkers();
+		if (count < 2) { return true; }
+		/* Share one syntax budget across the two-replies-per-worker window. */
+		int window = count > missing.length / 2 ? missing.length : 2 * count;
+		var handler = ModularParseWorker(self, resolved, scan, window);
+		IWorkerPool? workers = ModuleUnitDispatch.interfacePool(pools, count, missing.length, handler, "m2-parse");
+		if (workers == null) { return true; }
+		try {
+			var wave = ModuleUnitDispatch(workers);
+			wave.submitGroups(missing);
+			for group in missing {
+				if (!handler.accept(group, wave.nextReply().payload, owned)) {
+					workers.terminate();
+					return false;
+				}
+			}
+		} catch (string error) {
+			workers.terminate();
+			throw error;
+		}
+		if (!workers.close()) { throw "error: module-unit worker failed: a scoped parser exited abnormally"; }
+		return true;
 	}
 
 	/// Extracts only `group`'s lines from `resolved.userLines` and lexes/parses them with exact combined line numbers.
@@ -5469,16 +5656,17 @@ class ModularCompiler {
 		ModularAnalysisInputs inputs = ModularAnalysisInputs(scan, priorGen);
 		Map<string, ModularGenGroupRow> priorGroupRows = inputs.rows;
 		Map<string, ModularGroupRecord> priorGroupRecords = inputs.records;
+		bool independent = inputs.independentFrontier();
 		if (priorGen != null) {
 			int changedSources = inputs.changed.length;
-			if (!forceAlways && ((changedSources > 0 && scan.topoOrder.length < 2) || (changedSources >= scan.topoOrder.length) || (changedSources > 2 && changedSources * 4 > scan.topoOrder.length))) { return miss; }
+			if (!forceAlways && ((changedSources > 0 && scan.topoOrder.length < 2) || (changedSources >= scan.topoOrder.length) || (!independent && changedSources > 2 && changedSources * 4 > scan.topoOrder.length))) { return miss; }
 		}
 
 		/* Load cached prior group records for unchanged groups on demand, plus symbol/directive tables for visibility. */
 		Map<string, ModularGroupRecord> records = {};
 		Map<string, ModularAnalyzedGroup> analyzedGroups = {};
 		Map<string, string> revertedGroups = {};
-		Map<string, bool> sigChangedGroups = {};
+		Map<string, bool> changedProviders = {};
 		Map<string, Map<string, bool>> projectedChanges = {};
 		Map<string, InterfaceIndex> btriCache = {};
 		Map<string, ModularImportedEffects> effectsByGroup = {};
@@ -5541,35 +5729,39 @@ class ModularCompiler {
 		Map<string, bool> priorGenericSet = {};
 		if (priorGen != null) { for g in priorGen.programGenericInstances { priorGenericSet.put(g, true); } }
 
-		/* Defer the reverse closure of each changed interface. Even the
-		 * outside dependencies of sibling importers now have current records. */
-		Vector<string> work = [];
+		/* Retire proven hits on the first pass. A consumer of untouched
+		 * entries must not split a wave of real callers on either side. */
+		Vector<string> work = inputs.workOrder(independent);
 		Map<string, bool> affected = {};
 		var scopedEntries = ModularEntryIndex();
-		for name in scan.topoOrder { work.push(name); }
+		Map<string, Vector<Node>> pendingOwned = {};
+		int singletonUntil = 0;
 		int cursor = 0;
 		while (cursor < work.length) {
 			bool deferred = cursor >= scan.topoOrder.length;
 			string grp = work.get(cursor);
 			cursor++;
-			if (!deferred && affected.length > 0) {
-				bool depSigChanged = false;
-				for dep in scan.outgoing.get(grp) {
-					if (affected.has(dep)) { depSigChanged = true; break; }
-				}
-				if (depSigChanged) { affected.put(grp, true); work.push(grp); continue; }
-			}
 			ModularGroupRecord? previous = priorGroupRecords.has(grp) ? priorGroupRecords.get(grp) : null;
 			bool prevNeedsForeign = previous != null && previous.needsForeignBodies;
 			/* A stable inventory permits a precise lookup once its dependencies
 			 * have current records. Structural changes retain the broad batch. */
 			bool broadChange = false;
 			if (deferred) {
-				for dep in sigChangedGroups.keys() {
+				for dep in changedProviders {
 					if (!projectedChanges.has(dep) && scan.reached.get(grp).has(dep)) { broadChange = true; break; }
 				}
 			}
 			string akey = broadChange ? "" : inputs.previousKey(grp, previous);
+			if (!deferred && affected.length > 0) {
+				bool changedImport = false;
+				for dep in scan.outgoing.get(grp) {
+					if (affected.has(dep)) { changedImport = true; break; }
+				}
+				if (changedImport) {
+					affected.put(grp, true);
+					if (akey.isEmpty()) { work.push(grp); continue; }
+				}
+			}
 			ModularEntryIndex? indexed = null;
 			if (akey.isEmpty() && !broadChange) {
 				if (previous != null && !prevNeedsForeign) { indexed = scopedEntries.scope(grp, scan, records); }
@@ -5617,12 +5809,12 @@ class ModularCompiler {
 			Vector<string> batch = [grp];
 			Map<string, string> lookupKeys = {};
 			lookupKeys.put(grp, akey);
-			if (deferred && sigChangedGroups.length > 0 && previous != null && !prevNeedsForeign) {
+			if (cursor > singletonUntil && deferred && changedProviders.length > 0 && previous != null && !prevNeedsForeign) {
 				while (cursor < work.length) {
 					string candidate = work.get(cursor);
 					if (!priorGroupRecords.has(candidate) || priorGroupRecords.get(candidate).needsForeignBodies) { break; }
 					bool stale = false;
-					for provider in sigChangedGroups {
+					for provider in changedProviders {
 						if (!scan.reached.get(candidate).has(provider)) { continue; }
 						if (!projectedChanges.has(provider)) { stale = true; break; }
 						for name in priorGroupRecords.get(candidate).usedEntries {
@@ -5634,7 +5826,7 @@ class ModularCompiler {
 					batch.push(candidate);
 					cursor++;
 				}
-			} else if (!deferred && inputs.changed.length > 1 && inputs.independentEdit(grp)) {
+			} else if (cursor > singletonUntil && !deferred && inputs.changed.length > 1 && inputs.independentEdit(grp)) {
 				while (cursor < scan.topoOrder.length) {
 					string candidate = work.get(cursor);
 					if (!inputs.independentEdit(candidate) || !inputs.sameImports(grp, candidate)) { break; }
@@ -5645,21 +5837,34 @@ class ModularCompiler {
 					cursor++;
 				}
 			}
-			if (batch.length > 1) { BtrccPhaseTimer.note(deferred ? f"m2-batch={batch.length}" : f"m2-siblings={batch.length}"); }
 			Map<string, Vector<Node>> owned = {};
+			Vector<string> missingSyntax = [];
 			Map<string, bool> reached = {};
 			Map<string, bool> activeFiles = {};
 			Vector<Node> ownDecls = [];
 			for member in batch {
-				ModularParseOutcome ownOutcome = self.liveGroup(member, resolved, scan, priorGroupRows, store, context, options.debug, snapshots, sdk, sdkContext);
-				Node? parsedOwn = ownOutcome.program;
-				if (parsedOwn == null) {
-					if (batch.length > 1) { return miss; }
-					BtrccPhaseTimer.print();
-					return ModularCompileAttempt.finish(BtrccCompilationResult(false, "", ownOutcome.diagnostic, ""), analyzedCount, reusedCount, earlyCutoffCount);
+				if (pendingOwned.has(member)) {
+					owned.put(member, pendingOwned.get(member));
+					pendingOwned.remove(member);
+				} else {
+					Vector<Node>? saved = self.cachedDeclarations(member, scan, priorGroupRows, store, context, options.debug, snapshots, sdk, sdkContext);
+					if (saved != null) { owned.put(member, saved); }
+					else { missingSyntax.push(member); }
 				}
-				owned.put(member, parsedOwn.declarations());
-				for d in parsedOwn.declarations() { ownDecls.push(d); }
+			}
+			if (!self.parseReadyGroups(missingSyntax, owned, resolved, scan, options.moduleJobs)) { return miss; }
+			for member in batch {
+				if (!owned.has(member)) {
+					ModularParseOutcome ownOutcome = self.parseSingleGroup(member, resolved, scan);
+					Node? parsedOwn = ownOutcome.program;
+					if (parsedOwn == null) {
+						if (batch.length > 1) { return miss; }
+						BtrccPhaseTimer.print();
+						return ModularCompileAttempt.finish(BtrccCompilationResult(false, "", ownOutcome.diagnostic, ""), analyzedCount, reusedCount, earlyCutoffCount);
+					}
+					owned.put(member, parsedOwn.declarations());
+				}
+				for d in owned.get(member) { ownDecls.push(d); }
 				for dep in scan.reached.get(member) { reached.put(dep, true); }
 				for fid in scan.filesByGroup.get(member) { activeFiles.put(fid, true); }
 			}
@@ -5692,7 +5897,16 @@ class ModularCompiler {
 				}
 			}
 
-			if (needsForeign && batch.length > 1) { return miss; }
+			if (needsForeign && batch.length > 1) {
+				/* A new body reader cannot inherit a sibling's foreign
+				 * imports. No semantic state has been mutated yet. */
+				for member in batch { pendingOwned.put(member, owned.get(member)); }
+				singletonUntil = cursor;
+				cursor -= batch.length;
+				BtrccPhaseTimer.note(f"m2-split={batch.length}");
+				continue;
+			}
+			if (batch.length > 1) { BtrccPhaseTimer.note(deferred ? f"m2-batch={batch.length}" : f"m2-siblings={batch.length}"); }
 
 			/* If an edited group mentions a previously-pruned stdlib symbol, fall back cleanly so stdlib reachability recomputes. */
 			if (unreachedStdlibSet.length > 0) {
@@ -5723,17 +5937,20 @@ class ModularCompiler {
 				if (!records.has(dep)) { return miss; }
 				ModularGroupRecord depRec = records.get(dep);
 				if (needsForeign) {
-					ModularParseOutcome depOutcome = self.liveGroup(dep, resolved, scan, priorGroupRows, store, context, options.debug, snapshots, sdk, sdkContext, true);
-					Node? depParsed = depOutcome.program;
-					if (depParsed == null) { return miss; }
+					Vector<Node>? live = self.cachedDeclarations(dep, scan, priorGroupRows, store, context, options.debug, snapshots, sdk, sdkContext, true);
+					if (live == null) {
+						Node? depParsed = self.parseSingleGroup(dep, resolved, scan).program;
+						if (depParsed == null) { return miss; }
+						live = depParsed.declarations();
+					}
 					if (sdk != null) {
 						if (!sdk.isStdlib(dep)) {
-							remaining = PrebuiltStdlib.retainPackage(scan, dep, depParsed.declarations(), context, snapshots, pendingPackages, remaining);
+							remaining = PrebuiltStdlib.retainPackage(scan, dep, live, context, snapshots, pendingPackages, remaining);
 						} else {
-							remaining = sdk.retainMissingSyntax(dep, depParsed.declarations(), sdkContext, snapshots, remaining);
+							remaining = sdk.retainMissingSyntax(dep, live, sdkContext, snapshots, remaining);
 						}
 					}
-					for d in depParsed.declarations() { combinedSourceDecls.push(d); }
+					for d in live { combinedSourceDecls.push(d); }
 					continue;
 				}
 				/* The table, line map and source order are immutable. The
@@ -5920,7 +6137,8 @@ class ModularCompiler {
 
 			/* Publish per group in topological order. Each key sees its own
 			 * dependencies' fresh summaries and excludes unrelated siblings. */
-			var renderedBatch = self.renderBatch(batch, owned, scan, resolved, analyzed, options.moduleJobs);
+			var bindings = ModularScopedBindings(context, scan, records, priorGroupRecords, lookupKeys, scopedEntries);
+			var renderedBatch = self.renderBatch(batch, owned, scan, resolved, analyzed, options.moduleJobs, bindings, store);
 			for member in batch {
 				Vector<Node> declarations = owned.get(member);
 				string natDigest = scan.nativeDigests.has(member) ? scan.nativeDigests.get(member) : "";
@@ -5928,22 +6146,17 @@ class ModularCompiler {
 					self.buildGroupRecord(member, scan.sourceDigests.get(member), natDigest, declarations, analyzed, resolved, paths, scan.lineNumbers);
 				ModularGroupRecord freshRec = freshBuilt.record;
 				freshRec.needsForeignBodies = needsForeign;
-				ModularEntryIndex? memberIndex = member == grp ? indexed : null;
-				if (memberIndex == null && freshRec.preprocTexts.length == 0) { memberIndex = scopedEntries.scope(member, scan, records); }
-				ModularGroupReads? reads = null;
-				if (memberIndex != null && freshRec.preprocTexts.length == 0) { reads = memberIndex.scopedReads(freshRec, declarations, scan); }
-				ModularCompiler.recordUses(freshRec, declarations, freshBuilt.iface.header, scan, records, reads, memberIndex);
-				ModuleUnitInterfaces.storeBinary(store, ModularGroupRecord.btriKind(), "group:" + member, freshBuilt.btri);
-				ModuleUnitInterfaces.storeBinary(store, ModularGroupRecord.btrsKind(), "group:" + member, freshBuilt.btrs);
-				/* The lookup already hashed this source against its dependencies.
-				 * Rebind only if analysis discovered a different set of reads. */
-				string freshKey = lookupKeys.has(member) ? lookupKeys.get(member) : "";
-				if (!freshKey.isEmpty() && (!priorGroupRecords.has(member) || !ModularAnalysisInputs.sameReads(priorGroupRecords.get(member), freshRec))) { freshKey = ""; }
+				string freshKey = freshBuilt.scopedKey;
 				if (freshKey.isEmpty()) {
-					freshKey = ModularCompiler.groupAnalysisKey(context, member, scan, records, freshRec.needsForeignBodies, scan.stdlibSourceDigest, freshRec, memberIndex);
+					freshKey = bindings.bind(freshRec, declarations, freshBuilt.iface.header, member == grp ? indexed : null);
+				}
+				if (!renderedBatch.has(member)) {
+					ModuleUnitInterfaces.storeEncodedBinary(store, ModularGroupRecord.btriKind(), "group:" + member, freshRec.btriDigest, Base64.encode(freshBuilt.btri));
+					ModuleUnitInterfaces.storeEncodedBinary(store, ModularGroupRecord.btrsKind(), "group:" + member, freshRec.btrsDigest, Base64.encode(freshBuilt.btrs));
 				}
 				if (!freshKey.isEmpty()) {
-					store.storeModuleUnit(freshKey, BtrccModuleUnitPayload(ModularGroupRecord.recordKind(), freshRec.toText()));
+					string recordText = freshBuilt.scopedText.isEmpty() ? freshRec.toText() : freshBuilt.scopedText;
+					store.storeModuleUnit(freshKey, BtrccModuleUnitPayload(ModularGroupRecord.recordKind(), recordText));
 				}
 				records.put(member, freshRec);
 				if (ownerIndex != null && priorGroupRecords.has(member)) {
@@ -5962,20 +6175,18 @@ class ModularCompiler {
 						if (!forceAlways) { return miss; }
 					} else {
 						ModularGenGroupRow priorRow = priorGroupRows.get(member);
-						if (priorRow.interfaceContentHash != freshRec.interfaceContentHash || priorRow.headerHash != freshRec.headerHash) {
-							sigChangedGroups.put(member, true);
+						bool signatureChanged = priorRow.interfaceContentHash != freshRec.interfaceContentHash || priorRow.headerHash != freshRec.headerHash;
+						if (signatureChanged || priorRow.btrsDigest != freshRec.btrsDigest) {
+							changedProviders.put(member, true);
 							affected.put(member, true);
-							if (priorGroupRecords.has(member) && priorGen.typeArgumentGroups.has(member)) {
+							if (signatureChanged && priorGroupRecords.has(member) && priorGen.typeArgumentGroups.has(member)) {
 								analyzedGroups.get(member).stableTypeArguments = self.sameTypeArguments(priorGroupRecords.get(member), freshRec, priorGen.typeArgumentGroups.get(member), declarations, freshBuilt.iface.declarationHashes);
 							}
 							Map<string, bool>? changedEntries = priorGroupRecords.has(member) ? ModularAnalysisInputs.changedEntries(priorGroupRecords.get(member), freshRec) : null;
 							if (changedEntries != null) {
 								/* A family spread across owners can change overload resolution
 								 * outside this provider's own subprogram. */
-								for other in priorGen.groupRecords {
-									if (other.group == member) { continue; }
-									for name in other.symbolNames { if (changedEntries.has(name)) { return miss; } }
-								}
+								if (signatureChanged && inputs.crossesOwners(member, changedEntries)) { return miss; }
 								projectedChanges.put(member, changedEntries);
 							}
 						}

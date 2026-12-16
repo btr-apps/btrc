@@ -492,6 +492,7 @@ class TopLevelRegistrar:
             declaration.name_col or declaration.col,
             allow_same=True,
             trusted_prototype=declaration.body is None,
+            trusted_hosted=self.session.is_bootstrap_import(declaration),
             c_name_generated=declaration.body is not None,
         )
         registry.validate_parameter_names(declaration.params, f"function '{declaration.name}'")
@@ -1415,6 +1416,8 @@ class DeclarationRegistry:
         )
 
     def validate_hosted_function(self, declaration) -> None:
+        if self.session.is_bootstrap_import(declaration):
+            return
         if declaration.body is not None or isinstance(declaration.source_file, NativeHeaderSource):
             return
         name = declaration.name

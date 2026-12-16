@@ -351,20 +351,32 @@ class BuiltinStdlibScanner:
         collections: dict[str, BuiltinClassSpec] = {}
         static_classes: dict[str, BuiltinClassSpec] = {}
         environments = ConditionalEnvironment.every_target()
+        errors: list[str] = []
         for source_path in sorted(self._exported_modules(), key=self._source_order_key):
             # Each file is conditioned for every target; one parse serves the
             # targets that see the same text.
             parsed: dict[str, dict] = {}
             per_target = {}
-            for environment in environments:
-                text = self._conditioned(source_path, environment)
-                if text not in parsed:
-                    parsed[text] = self._selected_classes(self._parse_file(source_path, text))
-                per_target[environment.label] = parsed[text]
+            try:
+                source = source_path.read_text(encoding="utf-8")
+                conditional = SourceConditionals.candidate(source)
+                for environment in environments:
+                    text = SourceConditionals(environment).condition(source, str(source_path)).text if conditional else source
+                    if text not in parsed:
+                        parsed[text] = self._selected_classes(self._parse_file(source_path, text))
+                    per_target[environment.label] = parsed[text]
+            except BuiltinCatalogGenerationError as error:
+                errors.append(str(error))
+                continue
+            except (OSError, UnicodeError, PreprocessorConditionalError) as error:
+                errors.append(f"cannot scan stdlib source {source_path}: {error}")
+                continue
             merged = self._union.merge(str(source_path), per_target)
             for class_name, (static, class_spec) in merged.items():
                 (static_classes if static else collections)[class_name] = class_spec
 
+        if errors:
+            raise BuiltinCatalogGenerationError("\n".join(errors))
         return BuiltinCatalogSpec(
             collections=tuple(collections.values()),
             static_classes=tuple(static_classes.values()),
@@ -418,14 +430,6 @@ class BuiltinStdlibScanner:
     def _source_order_key(source_path: PurePath) -> str:
         """Use one case-sensitive, flavor-independent order: path parts joined by '/'."""
         return "/".join(PurePath(source_path).parts)
-
-    @staticmethod
-    def _conditioned(source_path: Path, environment: ConditionalEnvironment) -> str:
-        try:
-            source = source_path.read_text(encoding="utf-8")
-            return SourceConditionals(environment).condition(source, str(source_path)).text
-        except (OSError, UnicodeError, PreprocessorConditionalError) as error:
-            raise BuiltinCatalogGenerationError(f"cannot scan stdlib source {source_path}: {error}") from error
 
     def _parse_file(self, source_path: Path, source: str) -> dict[str, ClassDecl]:
         try:

@@ -152,6 +152,7 @@ class DeclarationValidator {
 	}
 
 	public void validateHostedBodylessDeclaration(Node declaration) {
+		if (self.state.analyzed.isBootstrapImport(declaration)) { return; }
 		if (declaration.bodyNode != null || self.state.analyzed.isNativeDeclaration(declaration)) { return; }
 		string name = declaration.name;
 		if (self.hostedAbi.macroName(name)) {

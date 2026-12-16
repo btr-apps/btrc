@@ -6,7 +6,7 @@ import Library.UI.Native.MacOS.MacOSView;
 import Library.UI.Native.MacOS.MacOSButton;
 import Library.UI.Native.MacOS.MacOSGPUView;
 import Library.UI.Native.MacOS.MacOSComposedCapture;
-import Library.UI.Native.MacOS.MacOSSystemText;
+import Library.UI.Native.Apple.SystemText;
 import Library.UI.Native.MacOS.MacOSImageHandle;
 import Library.UI.Native.App;
 import Library.UI.Native.IApplication;
@@ -88,7 +88,7 @@ class GUIProvider {
 	 * A worker never consults GUIApplicationSlot or an AppKit control. */
 	class TextRunRasterizer workerTextRasterizer(TextFont? font = null) { return TextRunProvider.worker(font); }
 
-	class void rasterizeText(IApplication? application, TextRasterization request) { MacOSSystemText.rasterize(request); }
+	class void rasterizeText(IApplication? application, TextRasterization request) { AppleSystemText.rasterize(request); }
 
 	@ui(allowBlocking)
 	class Image capture(IApplication application, IView root, Vector<GUICaptureLayer> layers) {

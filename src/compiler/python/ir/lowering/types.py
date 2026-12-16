@@ -997,7 +997,11 @@ class CTypeLowerer:
             return self.lower_numeric_operation(operator, left, right, left_type, right_type)
         if operator in {"/", "%"}:
             divisor = right.text if isinstance(right, IRLiteral) else ""
-            if positive_divisor or TypeSystem.direct_divmod(operator, left_type, right_type, divisor, self._analyzed.enum_table):
+            # A complete C object has nonzero size. Counts derived from
+            # sizeof(array) / sizeof(element) need no hosted division helper.
+            if positive_divisor or isinstance(right, IRSizeof) or TypeSystem.direct_divmod(
+                operator, left_type, right_type, divisor, self._analyzed.enum_table
+            ):
                 return self.lower_numeric_operation(operator, left, right, left_type, right_type)
             return self.lower_checked_divmod(operator, left, right, left_type, right_type)
         if operator == "??":

@@ -15,6 +15,87 @@ import ../Types.btrc;
 import ./Storage.btrc;
 import ./Types.btrc;
 
+/* A closed specialization borrows its original tree and the substitution
+ * shared by its class members. Only the lexical scope is local to a check. */
+class SpecializedBody {
+	public Node body;
+	public Vector<Node> params;
+	public Node? receiver;
+	public Map<string, Node> substitutions;
+
+	public SpecializedBody(Node body, Vector<Node> params, Node? receiver, Map<string, Node> substitutions) {
+		self.body = body;
+		self.params = params;
+		self.receiver = receiver;
+		self.substitutions = substitutions;
+	}
+}
+
+class SpecializedCaptureChecks implements IParallelCheckTask {
+	private OwnershipValidator validator;
+	private IParallelBodyRunner? runner;
+	private Vector<Node> declarations = [];
+	private Vector<SpecializedBody> work = [];
+	private Map<Node, bool> captureBodies = {};
+	private Vector<int> bounds = [];
+
+	public SpecializedCaptureChecks(OwnershipValidator validator, IParallelBodyRunner? runner) {
+		self.validator = validator;
+		self.runner = runner != null && runner.capacity() > 1 ? runner : null;
+	}
+
+	/* A template without a lambda or spawn never needs a lexical environment.
+	 * Cache only this syntax fact. Capture legality depends on the receiver. */
+	private bool needsBindings(Node body) {
+		if (self.captureBodies.has(body)) { return self.captureBodies.get(body); }
+		Vector<Node> pending = [body];
+		while (pending.length > 0) {
+			Node node = pending.pop();
+			if (node.kind == NK_LAMBDA_EXPR || node.kind == NK_SPAWN_EXPR) {
+				self.captureBodies.put(body, true);
+				return true;
+			}
+			AstStructure.children(node, pending);
+		}
+		self.captureBodies.put(body, false);
+		return false;
+	}
+
+	public void add(Node declaration, Node body, Vector<Node> params, Node? receiver, Map<string, Node> substitutions) {
+		if (substitutions.length == 0) { return; }
+		if (self.runner == null) {
+			if (self.needsBindings(body)) {
+				self.validator.validateSpecializedCallableBody(body, params, receiver, substitutions);
+			}
+			return;
+		}
+		self.declarations.push(declaration);
+		self.work.push(SpecializedBody(body, params, receiver, substitutions));
+	}
+
+	private void validate(int start, int end) {
+		for (int i = start; i < end; i++) {
+			SpecializedBody item = self.work.get(i);
+			if (!self.needsBindings(item.body)) { continue; }
+			self.validator.validateSpecializedCallableBody(item.body, item.params, item.receiver, item.substitutions);
+		}
+	}
+
+	public string runCheck(int index) {
+		self.validate(self.bounds.get(index), self.bounds.get(index + 1));
+		return "";
+	}
+
+	public void finish() {
+		IParallelBodyRunner? runner = self.runner;
+		if (runner == null) { return; }
+		self.bounds = DeclarationRanges.plan(self.declarations, runner.capacity(), true);
+		int count = self.bounds.length - 1;
+		if (count >= 2 && runner.runChecks(count, self, "generic-captures", null)) { return; }
+		self.validate(0, self.work.length);
+	}
+}
+
 class OwnershipValidator {
 	private SemanticValidationState state;
 	private HostedAbiRepository hostedAbi;
@@ -90,7 +171,7 @@ class OwnershipValidator {
 		return -1;
 	}
 
-	private bool hostedCallBypassesSourceDefinition(string name) {
+	public bool hostedCallBypassesSourceDefinition(string name) {
 		if (!self.hostedAbi.functionOwnedName(name) || !self.state.analyzed.funcTable.has(name) || self.state.callable == null || !self.hostedAbi.compilerStdlibNode(self.state.callable)) {
 			return false;
 		}
@@ -104,7 +185,7 @@ class OwnershipValidator {
 			return !self.state.analyzed.isClass(name);
 		}
 		Node declaration = self.state.analyzed.funcTable.get(name);
-		if (self.state.analyzed.isNativeDeclaration(declaration)) { return false; }
+		if (self.state.analyzed.isNativeDeclaration(declaration) || self.state.analyzed.isBootstrapImport(declaration)) { return false; }
 		return declaration.bodyNode == null || self.hostedCallBypassesSourceDefinition(name);
 	}
 
@@ -1204,13 +1285,15 @@ class OwnershipValidator {
 
 	/* Post-closure specialization checks for generic static members, lambdas,
 	 * and spawns (mirrors reference OwnershipAnalyzer.validate_generic_type_facts). */
-	public void validateGenericSpecializations() {
+	public void validateGenericSpecializations(IParallelBodyRunner? runner) {
 		Map<string, bool> previousParams = self.types.cloneFlags(self.state.typeParams);
 		self.state.typeParams = {};
 		self.validateConcreteMutexInstances();
 		self.validateGenericStaticMembers();
 		self.validateGenericWeakFields();
-		self.validateGenericLambdasAndSpawns();
+		SpecializedCaptureChecks captures = SpecializedCaptureChecks(self, runner);
+		self.collectSpecializedBodies(captures);
+		captures.finish();
 		self.state.typeParams = previousParams;
 	}
 
@@ -1294,7 +1377,7 @@ class OwnershipValidator {
 		return self.state.analyzed.classCallableSeen.has(TypeIdentity.classCallableKey(receiver, kind, name));
 	}
 
-	private void validateGenericLambdasAndSpawns() {
+	private void collectSpecializedBodies(SpecializedCaptureChecks captures) {
 		Analyzed analyzed = self.state.analyzed;
 		int instanceIndex = 0;
 		while (instanceIndex < analyzed.genericInstances.length) {
@@ -1314,13 +1397,13 @@ class OwnershipValidator {
 					for member in declaration.members() {
 						if (member.kind == NK_METHOD_DECL && member.bodyNode != null && member.genericParams().length == 0) {
 							if (member.isConstructor || member.name == "__del__" || self.callableSelected(inst.base, inst.args, "method", member.name)) {
-								self.validateSpecializedCallableBody(member.bodyNode, member.params(), member.access != "class" ? selfType : null, subs);
+								captures.add(member, member.bodyNode, member.params(), member.access != "class" ? selfType : null, subs);
 							}
 						} else if (member.kind == NK_PROPERTY_DECL) {
 							Node? ownerSelf = member.access != "class" ? selfType : null;
 							Vector<Node> emptyParams = [];
 							if (member.getterBody != null && self.callableSelected(inst.base, inst.args, "get", member.name)) {
-								self.validateSpecializedCallableBody(member.getterBody, emptyParams, ownerSelf, subs);
+								captures.add(member, member.getterBody, emptyParams, ownerSelf, subs);
 							}
 							if (member.setterBody != null && self.callableSelected(inst.base, inst.args, "set", member.name)) {
 								Node valParam = Node();
@@ -1328,7 +1411,7 @@ class OwnershipValidator {
 								valParam.name = "value";
 								valParam.type = member.type;
 								Vector<Node> setterParams = [valParam];
-								self.validateSpecializedCallableBody(member.setterBody, setterParams, ownerSelf, subs);
+								captures.add(member, member.setterBody, setterParams, ownerSelf, subs);
 							}
 						}
 					}
@@ -1355,14 +1438,13 @@ class OwnershipValidator {
 					st.pointerDepth = 1;
 					ownerSelf = st;
 				}
-				self.validateSpecializedCallableBody(method.bodyNode, method.params(), ownerSelf, subs);
+				captures.add(method, method.bodyNode, method.params(), ownerSelf, subs);
 			}
 			methodIndex = methodIndex + 1;
 		}
 	}
 
-	private void validateSpecializedCallableBody(Node body, Vector<Node> params, Node? selfType, Map<string, Node> subs) {
-		if (subs.length == 0) { return; }
+	public void validateSpecializedCallableBody(Node body, Vector<Node> params, Node? selfType, Map<string, Node> subs) {
 		Analyzed analyzed = self.state.analyzed;
 		Map<string, Node> vars = self.state.beginGlobalVarScope();
 		Map<string, bool> localNames = {};

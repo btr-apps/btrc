@@ -83,6 +83,7 @@ def main() -> None:
     transpile.add_argument("--entry", required=True)
     transpile.add_argument("--target", required=True)
     transpile.add_argument("--output", type=Path, required=True)
+    transpile.add_argument("--jobs", type=int, help="Worker budget for compiler bootstrap (1-64)")
     native = actions.add_parser("compile")
     native.add_argument("--input", type=Path, required=True)
     native.add_argument("--output", type=Path, required=True)
@@ -99,7 +100,17 @@ def main() -> None:
     build = SelfhostCompilerBuild()
     try:
         if args.action == "transpile":
-            build.transpile(args.source_root, args.entry, args.target, args.output)
+            from src.compiler.python.application.modules import ForkedModuleUnitWorkers
+
+            # The self-host is a large single unit. Explicitly budget its
+            # scans, analysis, optimization and emission like a modular build.
+            jobs = args.jobs
+            if jobs is None:
+                jobs = ForkedModuleUnitWorkers.suggested_count()
+                cores = os.environ.get("NIX_BUILD_CORES", "")
+                if cores.isdecimal() and int(cores) > 0:
+                    jobs = min(jobs, int(cores))
+            build.transpile(args.source_root, args.entry, args.target, args.output, jobs=jobs)
         else:
             command = args.command[1:] if args.command[:1] == ["--"] else args.command
             build.compile(args.input, args.output, command)

@@ -316,6 +316,7 @@ class NameValidator {
 	public bool hostedGeneratedNameSite(Node site) { return (site.kind == NK_FUNCTION_DECL && site.bodyNode != null) || site.kind == NK_METHOD_DECL || site.kind == NK_METHOD_SIG || site.kind == NK_PROPERTY_DECL || site.kind == NK_RICH_ENUM_VARIANT; }
 
 	public void validateHostedDeclaredName(string name, string subject, Node site, bool cNameGenerated) {
+		if (site.name == name && self.state.analyzed.isBootstrapImport(site)) { return; }
 		if (site.kind == NK_VAR_DECL_STMT && self.state.analyzed.isNativeDeclaration(site)) { return; }
 		if (name != "" && self.hostedAbi.ownedName(name) && self.hostedAbi.macroName(name) && !cNameGenerated && !self.hostedGeneratedNameSite(site) && !self.hostedTrustedEnviron(site)) {
 			TypeValidator.fail(subject + " name '" + name + "' collides with an automatically included C macro", site);

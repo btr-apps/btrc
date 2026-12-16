@@ -1,0 +1,485 @@
+//! Allocation, filename encoding, and desktop message policy. The target
+//! supplies storage, file system observations and Unix socket transfers.
+
+@noThrow
+void storage_free(void* address);
+@noThrow
+void* storage_realloc(void* address, size_t bytes);
+@noThrow
+size_t strlen(const char* text);
+@noThrow
+void* memcpy(void* destination, const void* source, size_t count);
+@noThrow
+int os_getcwd_result(char* buffer, int capacity);
+@noThrow
+int os_program_read(int descriptor, char* buffer, int available);
+@noThrow
+int os_bus_send(int fd, const unsigned char* bytes, size_t count, int attachment);
+@noThrow
+int os_bus_recv(int fd, unsigned char* bytes, size_t count);
+
+// Reject truncated sequences before reading the next byte. Only Unicode
+// scalar values can reach the Windows wide-character interface.
+@noThrow
+size_t os_utf16_units(const char* text, unsigned short* destination) {
+	const unsigned char* bytes = (const unsigned char*)text;
+	size_t used = 0;
+	while (*bytes != 0) {
+		unsigned int value = (unsigned int)*bytes;
+		bytes++;
+		int trailing = 0;
+		unsigned int minimum = 0U;
+		if (value >= 128U) {
+			if (value < 194U || value > 244U) { return ~(size_t)0; }
+			if (value < 224U) { value = value & 31U; trailing = 1; minimum = 128U; }
+			else if (value < 240U) { value = value & 15U; trailing = 2; minimum = 2048U; }
+			else { value = value & 7U; trailing = 3; minimum = 65536U; }
+			for (int i = 0; i < trailing; i++) {
+				unsigned int next = (unsigned int)*bytes;
+				if ((next & 192U) != 128U) { return ~(size_t)0; }
+				value = (value << 6) | (next & 63U);
+				bytes++;
+			}
+			if (value < minimum || value > 1114111U || (value >= 55296U && value <= 57343U)) { return ~(size_t)0; }
+		}
+		if (value > 65535U) {
+			value -= 65536U;
+			if (destination != null) { destination[used] = (unsigned short)(55296U + (value >> 10)); }
+			used++;
+			value = 56320U + (value & 1023U);
+		}
+		if (destination != null) { destination[used] = (unsigned short)value; }
+		used++;
+	}
+	if (destination != null) { destination[used] = (unsigned short)0; }
+	return used;
+}
+
+@noThrow
+unsigned short* utf8_to_wide_strict(const char* text) {
+	if (text == null) { return (unsigned short*)0; }
+	size_t units = os_utf16_units(text, (unsigned short*)0);
+	if (units >= ((~(size_t)0) >> (size_t)1)) { return (unsigned short*)0; }
+	unsigned short* wide = (unsigned short*)storage_realloc((void*)0, (units + (size_t)1) * sizeof(unsigned short));
+	if (wide != null) { os_utf16_units(text, wide); }
+	return wide;
+}
+
+// A private staging directory is owner-only. Shared ancestors may also
+// belong to root, but neither group nor other users may write them.
+@noThrow
+int os_stage_permissions(unsigned long long owner, unsigned long long user, unsigned int mode, int privateArea) {
+	unsigned int permissions = mode & 0x1ffU;
+	if (privateArea != 0) { return owner == user && permissions == (7U << 6) ? 1 : 0; }
+	unsigned int sharedWrite = (2U << 3) | 2U;
+	return (owner == user || owner == 0ULL) && (permissions & sharedWrite) == 0U ? 1 : 0;
+}
+
+@noThrow
+void os_snapshot_words(long long* fields, int kind, long long bytes, unsigned long long device,
+	unsigned long long inode, unsigned long long mode, unsigned long long modified,
+	unsigned long long modifiedNanos, unsigned long long changed, unsigned long long changedNanos) {
+	fields[0] = (long long)kind;
+	fields[1] = bytes;
+	fields[2] = (long long)device;
+	fields[3] = (long long)inode;
+	fields[4] = (long long)mode;
+	fields[5] = (long long)modified;
+	fields[6] = (long long)modifiedNanos;
+	fields[7] = (long long)changed;
+	fields[8] = (long long)changedNanos;
+	fields[12] = 0LL;
+}
+
+// A failed growth retains the old allocation until this function frees it.
+@noThrow
+char* os_grow(char* buffer, int capacity) {
+	char* grown = (char*)storage_realloc(buffer, (size_t)capacity);
+	if (grown == null) { storage_free(buffer); }
+	return grown;
+}
+
+@noThrow
+char* os_current_directory() {
+	int capacity = 256;
+	char* buffer = (char*)0;
+	while (capacity <= 1073741824) {
+		buffer = os_grow(buffer, capacity);
+		if (buffer == null) { return (char*)0; }
+		int result = os_getcwd_result(buffer, capacity);
+		if (result == 0) { return buffer; }
+		if (result < 0 || capacity == 1073741824) { break; }
+		capacity *= 2;
+	}
+	storage_free(buffer);
+	return (char*)0;
+}
+
+// On Linux the first NUL in /proc/self/cmdline terminates argv[0].
+// An unavailable or empty command line falls back to /proc/self/exe.
+@noThrow
+char* os_linux_name(int descriptor) {
+	char* buffer = (char*)0;
+	int capacity = 256;
+	int length = 0;
+	if (descriptor >= 0) {
+		while (capacity <= 1048576) {
+			if (buffer == null || length == capacity - 1) {
+				if (length > 0) {
+					if (capacity == 1048576) { break; }
+					capacity *= 2;
+				}
+				buffer = os_grow(buffer, capacity);
+				if (buffer == null) { return (char*)0; }
+			}
+			int count = os_program_read(descriptor, buffer + length, capacity - length - 1);
+			if (count == -2) { continue; }
+			if (count <= 0) { break; }
+			int end = length + count;
+			while (length < end && buffer[length] != 0) { length++; }
+			if (length < end) { break; }
+		}
+		if (length > 0) { buffer[length] = (char)0; return buffer; }
+	}
+	capacity = 256;
+	while (capacity <= 1048576) {
+		buffer = os_grow(buffer, capacity);
+		if (buffer == null) { return (char*)0; }
+		int lengthRead = os_program_read(-1, buffer, capacity - 1);
+		if (lengthRead < 0) { break; }
+		if (lengthRead < capacity - 1) {
+			buffer[lengthRead] = (char)0;
+			return buffer;
+		}
+		capacity *= 2;
+	}
+	storage_free(buffer);
+	return (char*)0;
+}
+
+@noThrow
+char* os_copy_argument(const char* argument) {
+	size_t bytes = strlen(argument) + (size_t)1;
+	char* copy = (char*)storage_realloc((void*)0, bytes);
+	if (copy != null) { memcpy(copy, argument, bytes); }
+	return copy;
+}
+
+// A language tag is indivisible. Always keep the list NUL-terminated.
+@noThrow
+int os_append_language(char* buffer, size_t capacity, size_t* used, const char* tag) {
+	size_t length = strlen(tag);
+	if (length == (size_t)0) { return 1; }
+	size_t separator = *used == (size_t)0 ? (size_t)0 : (size_t)1;
+	if (*used >= capacity || capacity - *used <= separator || length >= capacity - *used - separator) { return 0; }
+	if (separator != (size_t)0) { buffer[*used] = '\n'; *used = *used + (size_t)1; }
+	memcpy(buffer + *used, tag, length);
+	*used = *used + length;
+	buffer[*used] = (char)0;
+	return 1;
+}
+
+// Keep exact bytes in the address. The bus may advertise several
+// alternatives and additional attributes after the Unix path.
+@noThrow
+int os_prefix(const char* text, const char* prefix) {
+	while (*prefix != 0) {
+		if (*text != *prefix) { return 0; }
+		text++;
+		prefix++;
+	}
+	return 1;
+}
+
+@noThrow
+int os_bus_address(char* result, size_t capacity, const char* address, const char* runtime) {
+	if (address != null) {
+		while (*address != 0 && os_prefix(address, "unix:path=") == 0) { address++; }
+		if (*address != 0) {
+			address = address + 10;
+			size_t used = 0;
+			while (address[used] != 0 && address[used] != ',' && address[used] != ';') {
+				if (used + (size_t)1 >= capacity) { return 0; }
+				result[used] = address[used];
+				used++;
+			}
+			if (used != (size_t)0) { result[used] = (char)0; return 1; }
+		}
+	}
+	if (runtime == null || *runtime == 0) { return 0; }
+	size_t length = strlen(runtime);
+	if (length >= capacity || capacity - length < (size_t)5) { return 0; }
+	memcpy(result, runtime, length);
+	memcpy(result + length, "/bus", (size_t)5);
+	return 1;
+}
+
+@noThrow
+int encode_file_uri(const char* path, char* out, size_t capacity) {
+	if (capacity <= (size_t)8 || path == null) { return 0; }
+	const char* digits = (const char*)"0123456789ABCDEF";
+	memcpy(out, "file://", (size_t)7);
+	size_t used = 7;
+	while (*path != 0) {
+		unsigned int c = (unsigned int)(unsigned char)*path;
+		path++;
+		if ((c >= 65U && c <= 90U) || (c >= 97U && c <= 122U) || (c >= 48U && c <= 57U) ||
+			c == 47U || c == 45U || c == 95U || c == 46U || c == 126U) {
+			if (capacity - used < (size_t)2) { return 0; }
+			out[used++] = (char)c;
+		} else {
+			if (capacity - used < (size_t)4) { return 0; }
+			out[used++] = '%';
+			out[used++] = digits[c >> 4];
+			out[used++] = digits[c & 15U];
+		}
+	}
+	out[used] = (char)0;
+	return 1;
+}
+
+@noThrow
+unsigned int os_bus_word(const unsigned char* bytes) {
+	return (unsigned int)bytes[0] | ((unsigned int)bytes[1] << 8) |
+		((unsigned int)bytes[2] << 16) | ((unsigned int)bytes[3] << 24);
+}
+
+@noThrow
+void os_bus_store(unsigned char* bytes, unsigned int value) {
+	bytes[0] = (unsigned char)value;
+	bytes[1] = (unsigned char)(value >> 8);
+	bytes[2] = (unsigned char)(value >> 16);
+	bytes[3] = (unsigned char)(value >> 24);
+}
+
+// All writes share the fixed 4096-byte message limit. A negative
+// cursor means a previous write failed, so no partial frame is sent.
+@noThrow
+int os_bus_align(unsigned char* buffer, int cursor, int mask) {
+	if (cursor < 0 || cursor > 4096) { return -1; }
+	while ((cursor & mask) != 0) { buffer[cursor++] = (unsigned char)0; }
+	return cursor;
+}
+
+@noThrow
+int os_bus_string(unsigned char* buffer, int cursor, const char* text, int signature) {
+	if (cursor < 0) { return -1; }
+	int prefix = signature != 0 ? 1 : 4;
+	if (signature == 0) { cursor = os_bus_align(buffer, cursor, 3); }
+	if (cursor < 0 || cursor >= 4096 - prefix) { return -1; }
+	size_t length = strlen(text);
+	if (length >= (size_t)(4096 - cursor - prefix)) { return -1; }
+	if (signature != 0) {
+		if (length > (size_t)255) { return -1; }
+		buffer[cursor] = (unsigned char)length;
+	} else { os_bus_store(buffer + cursor, (unsigned int)length); }
+	cursor += prefix;
+	memcpy(buffer + cursor, text, length + (size_t)1);
+	return cursor + (int)length + 1;
+}
+
+@noThrow
+int os_bus_field(unsigned char* buffer, int cursor, int code, const char* signature, const char* text) {
+	cursor = os_bus_align(buffer, cursor, 7);
+	if (cursor < 0 || cursor >= 4096) { return -1; }
+	buffer[cursor++] = (unsigned char)code;
+	cursor = os_bus_string(buffer, cursor, signature, 1);
+	if (*signature != 'u') { return os_bus_string(buffer, cursor, text, *signature == 'g' ? 1 : 0); }
+	if (cursor < 0 || cursor > 4092) { return -1; }
+	os_bus_store(buffer + cursor, 1U);
+	return cursor + 4;
+}
+
+// Serial 1 registers the connection. Serial 2 requests either a portal
+// open with one attached descriptor or a file-manager reveal by URI.
+@noThrow
+int os_bus_message(unsigned char* buffer, int hello, int reveal, const char* path) {
+	const char* service = (const char*)"org.freedesktop.DBus";
+	const char* objectPath = (const char*)"/org/freedesktop/DBus";
+	const char* api = service;
+	const char* member = (const char*)"Hello";
+	if (hello == 0) {
+		if (reveal != 0) {
+			service = (const char*)"org.freedesktop.FileManager1";
+			objectPath = (const char*)"/org/freedesktop/FileManager1";
+			api = service;
+			member = (const char*)"ShowItems";
+		} else {
+			service = (const char*)"org.freedesktop.portal.Desktop";
+			objectPath = (const char*)"/org/freedesktop/portal/desktop";
+			api = (const char*)"org.freedesktop.portal.OpenURI";
+			member = (const char*)"OpenFile";
+		}
+	}
+	int cursor = os_bus_field(buffer, 16, 1, "o", objectPath);
+	cursor = os_bus_field(buffer, cursor, 2, "s", api);
+	cursor = os_bus_field(buffer, cursor, 3, "s", member);
+	cursor = os_bus_field(buffer, cursor, 6, "s", service);
+	if (hello == 0) {
+		const char* signature = (const char*)"ass";
+		if (reveal == 0) { signature = (const char*)"sha{sv}"; }
+		cursor = os_bus_field(buffer, cursor, 8, "g", signature);
+		if (reveal == 0) { cursor = os_bus_field(buffer, cursor, 9, "u", ""); }
+	}
+	if (cursor < 0) { return 0; }
+	os_bus_store(buffer, 0x0100016cU);
+	os_bus_store(buffer + 8, hello != 0 ? 1U : 2U);
+	os_bus_store(buffer + 12, (unsigned int)(cursor - 16));
+	int body = os_bus_align(buffer, cursor, 7);
+	cursor = body;
+	if (hello == 0) {
+		if (reveal != 0) {
+			char uri[4096];
+			if (encode_file_uri(path, uri, sizeof(uri)) == 0 || cursor > 4092) { return 0; }
+			cursor = os_bus_string(buffer, cursor + 4, uri, 0);
+			if (cursor < 0) { return 0; }
+			os_bus_store(buffer + body, (unsigned int)(cursor - body - 4));
+			cursor = os_bus_string(buffer, cursor, "", 0);
+		} else {
+			cursor = os_bus_align(buffer, os_bus_string(buffer, cursor, "", 0), 3);
+			if (cursor < 0 || cursor > 4088) { return 0; }
+			os_bus_store(buffer + cursor, 0U);
+			os_bus_store(buffer + cursor + 4, 0U);
+			cursor += 8;
+		}
+	}
+	if (cursor < 0) { return 0; }
+	os_bus_store(buffer + 4, (unsigned int)(cursor - body));
+	return cursor;
+}
+
+// A serial number lives in a variant, not at a fixed byte offset.
+// Validate lengths before rounding, indexing or advancing the cursor.
+@noThrow
+unsigned int os_bus_serial(const unsigned char* fields, unsigned int length) {
+	unsigned int offset = 0U;
+	if (length > 65536U) { return 0U; }
+	while (offset < length) {
+		offset = (offset + 7U) & ~7U;
+		if (offset + 4U > length) { return 0U; }
+		unsigned int code = (unsigned int)fields[offset];
+		if (fields[offset + 1U] != 1 || fields[offset + 3U] != 0) { return 0U; }
+		char signature = (char)fields[offset + 2U];
+		offset += 4U;
+		if (signature == 'g') {
+			if (offset >= length) { return 0U; }
+			offset += (unsigned int)fields[offset] + 2U;
+		} else {
+			if (offset + 4U > length) { return 0U; }
+			unsigned int value = os_bus_word(fields + offset);
+			offset += 4U;
+			if (signature == 'u') {
+				if (code == 5U) { return value; }
+			} else if (signature == 'o' || signature == 's') {
+				if (value >= length - offset) { return 0U; }
+				offset += value + 1U;
+			} else { return 0U; }
+		}
+	}
+	return 0U;
+}
+
+// A successful send carries the attachment once, even when the payload
+// needs additional writes. Interrupted transfers report -2 to retry.
+@noThrow
+int os_bus_write(int fd, const unsigned char* bytes, int count, int attachment) {
+	if (count <= 0) { return 0; }
+	while (count > 0) {
+		int sent = os_bus_send(fd, bytes, (size_t)count, attachment);
+		if (sent == -2) { continue; }
+		if (sent <= 0 || sent > count) { return 0; }
+		bytes = bytes + sent;
+		count -= sent;
+		attachment = -1;
+	}
+	return 1;
+}
+
+@noThrow
+int os_bus_read(int fd, unsigned char* bytes, int count) {
+	while (count > 0) {
+		int got = os_bus_recv(fd, bytes, (size_t)count);
+		if (got == -2) { continue; }
+		if (got <= 0 || got > count) { return 0; }
+		bytes = bytes + got;
+		count -= got;
+	}
+	return 1;
+}
+
+@noThrow
+int os_bus_expect(int fd, const char* prefix) {
+	char line[256];
+	for (int i = 0; i < 255; i++) {
+		if (os_bus_read(fd, (unsigned char*)line + i, 1) == 0) { return 0; }
+		if (line[i] == '\n') {
+			line[i + 1] = (char)0;
+			return os_prefix(line, prefix);
+		}
+	}
+	return 0;
+}
+
+@noThrow
+int os_bus_reply(int fd, unsigned int expected) {
+	unsigned char header[16];
+	for (int attempt = 0; attempt < 8; attempt++) {
+		if (os_bus_read(fd, header, 16) == 0) { return 0; }
+		unsigned int fields = os_bus_word(header + 12);
+		unsigned int body = os_bus_word(header + 4);
+		if (fields > 65536U || body > 65536U) { return 0; }
+		unsigned int remaining = ((fields + 7U) & ~7U) + body;
+		if (remaining > 65536U) { return 0; }
+		if (remaining == 0U) { continue; }
+		unsigned char* payload = (unsigned char*)storage_realloc((void*)0, (size_t)remaining);
+		if (payload == null) { return 0; }
+		int complete = os_bus_read(fd, payload, (int)remaining);
+		unsigned int serial = complete != 0 ? os_bus_serial(payload, fields) : 0U;
+		storage_free(payload);
+		if (complete == 0) { return 0; }
+		if (serial == expected) { return header[1] == 2 ? 1 : 0; }
+	}
+	return 0;
+}
+
+// EXTERNAL carries the hexadecimal bytes of the decimal effective UID.
+@noThrow
+int os_bus_auth(unsigned char* bytes, unsigned int uid) {
+	unsigned char reverse[10];
+	int count = 0;
+	while (count == 0 || uid != 0U) {
+		unsigned int quotient = uid / 10U;
+		reverse[count++] = (unsigned char)(uid - quotient * 10U);
+		uid = quotient;
+	}
+	bytes[0] = (unsigned char)0;
+	memcpy(bytes + 1, "AUTH EXTERNAL ", (size_t)14);
+	int cursor = 15;
+	while (count > 0) {
+		count--;
+		bytes[cursor++] = (unsigned char)'3';
+		bytes[cursor++] = (unsigned char)('0' + reverse[count]);
+	}
+	bytes[cursor++] = (unsigned char)'\r';
+	bytes[cursor++] = (unsigned char)'\n';
+	return cursor;
+}
+
+@noThrow
+int os_bus_exchange(int fd, unsigned int uid, int attachment, const char* path) {
+	unsigned char packet[4096];
+	int count = os_bus_auth(packet, uid);
+	if (os_bus_write(fd, packet, count, -1) == 0 || os_bus_expect(fd, "OK ") == 0) { return 0; }
+	if (attachment >= 0) {
+		const char* negotiate = (const char*)"NEGOTIATE_UNIX_FD\r\n";
+		if (os_bus_write(fd, (const unsigned char*)negotiate, (int)strlen(negotiate), -1) == 0 ||
+			os_bus_expect(fd, "AGREE_UNIX_FD") == 0) { return 0; }
+	}
+	const char* begin = (const char*)"BEGIN\r\n";
+	if (os_bus_write(fd, (const unsigned char*)begin, 7, -1) == 0) { return 0; }
+	count = os_bus_message(packet, 1, 0, path);
+	if (os_bus_write(fd, packet, count, -1) == 0 || os_bus_reply(fd, 1U) == 0) { return 0; }
+	count = os_bus_message(packet, 0, attachment < 0 ? 1 : 0, path);
+	if (os_bus_write(fd, packet, count, attachment) == 0) { return 0; }
+	return os_bus_reply(fd, 2U);
+}

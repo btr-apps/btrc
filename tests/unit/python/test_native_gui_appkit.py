@@ -239,7 +239,7 @@ def test_native_gui_exports_only_the_tray_appkit_seam(native_project, native_com
         ("import Library.UI.Native.MacOS.MacOSButton;", "return 0;", "private to package"),
         ("import Library.UI.Native.MacOS.MacOSView;", "return 0;", "private to package"),
         ("import Library.UI.Native.MacOS.MacOSViewCapture;", "return 0;", "private to package"),
-        ("import Library.UI.Native.MacOS.MacOSSystemText;", "return 0;", "private to package"),
+        ("import Library.UI.Native.Apple.SystemText;", "return 0;", "private to package"),
         ("import Library.UI.Native.MacOS.AppKitEvents;", "return 0;", "private to package"),
         ("import Library.UI.Native;", 'var window = MacOSWindow("Native", 100.0, 100.0); return 0;', "MacOSWindow"),
         ("import Library.UI.Native;", "var queue = MacOSActionQueue(); return 0;", "MacOSActionQueue"),

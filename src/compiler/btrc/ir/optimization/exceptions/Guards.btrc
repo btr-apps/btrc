@@ -12,7 +12,7 @@ import ../../Model.btrc;
 import ./Effects.btrc;
 
 interface IGuardVerification {
-	@blocking(io, spawn) bool verifyGuards(ErrorGuardPruner pruner, Vector<IRFunction> functions);
+	@blocking(io, spawn, threadWait) bool verifyGuards(ErrorGuardPruner pruner, Vector<IRFunction> functions);
 }
 
 /* Apply the deletion rules to one module and its native units. */

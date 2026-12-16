@@ -6,11 +6,12 @@ import os
 import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
 
-from src.compiler.codegen.runtime import _hosted_sections
+from src.compiler.codegen.runtime import RuntimeManifest, _hosted_sections
 from src.compiler.python.runtime.catalog import RuntimeHelperCatalog
 from tests.harness.runner import BTRC_TRANSPILE_TIMEOUT
 from tests.harness.toolchains import HOST_C_COMPILERS, requires_host_c_compiler
@@ -65,7 +66,8 @@ def test_cycle_allocations_compute_checked_bytes_before_use() -> None:
     )
 
     for helper_name in (
-        "__btrc_arc_graph_primitives", "__btrc_cycle_grow_index",
+        "__btrc_cycle_grow_vertices", "__btrc_cycle_grow_edges",
+        "__btrc_cycle_defer_exit", "__btrc_cycle_grow_index",
         "__btrc_cycle_reverse_add", "__btrc_suspect_locked",
     ):
         helper = CYCLES[helper_name]
@@ -83,14 +85,21 @@ def test_cycle_allocations_compute_checked_bytes_before_use() -> None:
 
 
 def _failure_batch_driver() -> str:
-    provider = Path(__file__).resolve().parents[3] / "src/runtime/core/CyclePolicy.btrc"
-    driver = provider.parents[3] / "tests/unit/btrc/fixtures/CycleFailureBatch.btrc"
-    (section,) = _hosted_sections(
-        str(driver), provider.read_text() + "\n" + driver.read_text(),
-        ("btrcBoundedSize", "runtime_fatal", "safe_calloc", "safe_realloc"),
-        frozenset({"__btrc_exercise_failure_batch"}),
-    )
-    return section.source
+    root = Path(__file__).resolve().parents[3]
+    runtime = root / "src/runtime/core"
+    helpers = tomllib.loads((runtime / "manifest.toml").read_text())["helpers"]
+    sections = []
+    for name, fixture, entry, extra in (
+        ("CycleGraph.btrc", "CycleExitedOwners.btrc", "exercise_exited_owners", ()),
+        ("CyclePolicy.btrc", "CycleFailureBatch.btrc", "exercise_failure_batch", ("exercise_exited_owners",)),
+    ):
+        driver = root / "tests/unit/btrc/fixtures" / fixture
+        (section,) = _hosted_sections(
+            str(driver), (runtime / name).read_text() + "\n" + driver.read_text(),
+            RuntimeManifest._provider_imports(name, helpers) + extra, frozenset({"__btrc_" + entry}),
+        )
+        sections.append(section.source)
+    return "\n".join(sections)
 
 
 def test_selfhost_capacity_dependencies_match_checked_allocators() -> None:

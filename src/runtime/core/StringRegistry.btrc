@@ -23,6 +23,20 @@ struct BtrcStringEntry {
 	struct BtrcStringEntry* next;
 };
 
+// A shard starts with local chains. Heap buckets become unreachable at the
+// last release. The owner frees them after publishing the new count.
+struct BtrcStringShard {
+	struct BtrcStringEntry** buckets;
+	size_t bucket_count;
+	size_t count;
+	struct BtrcStringEntry* inline_buckets[8];
+};
+
+@noThrow
+struct BtrcStringShard* string_acquire_shard(const char* value, int inserting);
+@noThrow
+void string_unlock_shard(struct BtrcStringShard* shard, int changed, const char* inserted);
+
 struct BtrcStringSlabs {
 	uintptr_t* bases;
 	size_t capacity;
@@ -71,14 +85,14 @@ struct BtrcStringBatch {
 @noThrow
 size_t string_address_hash(const void* value) {
 	uintptr_t bits = (uintptr_t)value;
-	bits = bits ^ (bits >> 17);
+	bits = bits ^ (bits >> (uintptr_t)17);
 	bits = bits * (uintptr_t)0xed5ad4bbU;
-	return (size_t)(bits ^ (bits >> 11));
+	return (size_t)(bits ^ (bits >> (uintptr_t)11));
 }
 
 @noThrow
 size_t string_registry_hash(const char* value, size_t capacity) {
-	return (string_address_hash(value) >> 14) & (capacity - (size_t)1);
+	return (string_address_hash(value) >> (size_t)14) & (capacity - (size_t)1);
 }
 
 // A null value means that the bytes follow the entry in the same allocation.
@@ -130,7 +144,7 @@ struct BtrcStringEntry* string_chain_release(struct BtrcStringEntry** slot) {
 @noThrow
 size_t string_slab_slot(const uintptr_t* table, size_t capacity, uintptr_t base, unsigned int shift) {
 	size_t mask = capacity - (size_t)1;
-	size_t slot = (size_t)((base >> shift) * (uintptr_t)2654435761U) & mask;
+	size_t slot = (size_t)((base >> (uintptr_t)shift) * (uintptr_t)2654435761U) & mask;
 	while (table[slot] != (uintptr_t)0 && table[slot] != base) {
 		slot = (slot + (size_t)1) & mask;
 	}
@@ -141,7 +155,7 @@ size_t string_slab_slot(const uintptr_t* table, size_t capacity, uintptr_t base,
 int string_slab_contains(const struct BtrcStringSlabs* slabs, const void* value, unsigned int shift, size_t header) {
 	if (slabs->count == (size_t)0) { return 0; }
 	uintptr_t address = (uintptr_t)value;
-	uintptr_t base = (address >> shift) << shift;
+	uintptr_t base = (address >> (uintptr_t)shift) << (uintptr_t)shift;
 	if (base < slabs->minimum || base > slabs->maximum || address - base < (uintptr_t)header) { return 0; }
 	size_t slot = string_slab_slot(slabs->bases, slabs->capacity, base, shift);
 	return slabs->bases[slot] == base ? 1 : 0;
@@ -173,7 +187,7 @@ unsigned int string_slab_class(size_t length, size_t header, unsigned int classe
 	size_t block = (size_t)32;
 	for (unsigned int index = 0U; index < classes; index++) {
 		if (header < block && length < block - header) { return index; }
-		block = block << 1;
+		block = block << (size_t)1;
 	}
 	return classes;
 }
@@ -259,11 +273,11 @@ char* string_large_release(struct BtrcStringTable* table, const char* value) {
 // passing it to calloc, which accepts an empty allocation.
 @noThrow
 size_t string_table_double(size_t capacity) {
-	if (capacity > (~(size_t)0 >> 1)) {
+	if (capacity > (~(size_t)0 >> (size_t)1)) {
 		runtime_fatal("btrc: string registry overflow");
 		return (size_t)0;
 	}
-	return capacity << 1;
+	return capacity << (size_t)1;
 }
 
 // The caller supplies a non-null external string or reserves trailing
@@ -318,7 +332,7 @@ void string_slab_register(struct BtrcStringSlabs* slabs, uintptr_t* local, size_
 	if (slabs->bases == (uintptr_t*)0) {
 		slabs->bases = local;
 		slabs->capacity = initial;
-	} else if (slabs->count >= (slabs->capacity >> 1)) {
+	} else if (slabs->count >= (slabs->capacity >> (size_t)1)) {
 		size_t capacity = string_table_double(slabs->capacity);
 		uintptr_t* old = slabs->bases;
 		uintptr_t* grown = (uintptr_t*)safe_calloc(capacity, sizeof(uintptr_t));
@@ -331,7 +345,7 @@ void string_slab_register(struct BtrcStringSlabs* slabs, uintptr_t* local, size_
 @noThrow
 char* string_large_adopt(struct BtrcStringTable* table, char* value, unsigned int length) {
 	size_t capacity = table->capacity;
-	if (table->count >= capacity - (capacity >> 2)) {
+	if (table->count >= capacity - (capacity >> (size_t)2)) {
 		size_t next = capacity == (size_t)0 ? (size_t)1024 : string_table_double(capacity);
 		struct BtrcStringSlot* old = table->slots;
 		struct BtrcStringSlot* grown = (struct BtrcStringSlot*)safe_calloc(next, sizeof(struct BtrcStringSlot));
@@ -364,9 +378,9 @@ char* string_slab_allocate(struct BtrcStringBatch* batch, size_t length) {
 	if (header != (struct BtrcStringHeader*)0) {
 		pool->available = (struct BtrcStringHeader*)header->link;
 	} else {
-		size_t block = (size_t)32 << index;
+		size_t block = (size_t)32 << (size_t)index;
 		if (pool->remaining < block) {
-			size_t bytes = (size_t)1 << 18;
+			size_t bytes = (size_t)1 << (size_t)18;
 			void* raw = storage_slab(bytes);
 			if (raw == (void*)0) {
 				runtime_fatal("btrc: out of memory (string slab)");
@@ -466,4 +480,142 @@ int string_batch_length(struct BtrcStringBatch* batch, const char* value) {
 	int full = string_checked_length((size_t)64 + strlen(tail));
 	if (entry != (struct BtrcStringSlot*)0) { entry->length = (unsigned int)full; }
 	return full;
+}
+
+// The standard provider runs these operations under one shard lock. It
+// never retains references to caller-provided entries across a resize.
+@noThrow
+size_t string_shard_index(const char* value, size_t shards) {
+	return (string_address_hash(value) >> (size_t)6) & (shards - (size_t)1);
+}
+
+@noThrow
+size_t string_registry_capacity(struct BtrcStringShard* shard) {
+	if (shard->buckets != (struct BtrcStringEntry**)0) { return shard->bucket_count; }
+	return sizeof(shard->inline_buckets) / sizeof(void*);
+}
+
+@noThrow
+struct BtrcStringEntry** string_registry_bucket(struct BtrcStringShard* shard, const char* value) {
+	struct BtrcStringEntry** buckets = shard->buckets;
+	if (buckets == (struct BtrcStringEntry**)0) { buckets = shard->inline_buckets; }
+	size_t index = string_registry_hash(value, string_registry_capacity(shard));
+	return &buckets[index];
+}
+
+@noThrow
+struct BtrcStringEntry** string_registry_slot(struct BtrcStringShard* shard, const char* value) {
+	return string_chain_slot(string_registry_bucket(shard, value), value);
+}
+
+@noThrow
+void string_registry_resize(struct BtrcStringShard* shard, size_t capacity) {
+	size_t count = string_registry_capacity(shard);
+	if (capacity <= count) { return; }
+	struct BtrcStringEntry** current = shard->buckets;
+	if (current == (struct BtrcStringEntry**)0) { current = shard->inline_buckets; }
+	shard->buckets = string_chain_resize(current, count, shard->inline_buckets, &capacity);
+	shard->bucket_count = capacity;
+}
+
+// A new inline allocation cannot alias a live entry. Only externally
+// supplied buffers need a duplicate lookup. The caller owns a rejected
+// candidate but the registered string still owns the external buffer.
+@noThrow
+int string_registry_insert(struct BtrcStringShard* shard, struct BtrcStringEntry* candidate) {
+	char* value = string_entry_data(candidate);
+	if (candidate->value != (char*)0 && *string_registry_slot(shard, value) != (struct BtrcStringEntry*)0) { return 0; }
+	size_t capacity = string_registry_capacity(shard);
+	if (shard->count >= capacity - (capacity >> (size_t)2)) {
+		string_registry_resize(shard, capacity + (size_t)1);
+	}
+	struct BtrcStringEntry** slot = string_registry_bucket(shard, value);
+	candidate->next = *slot;
+	*slot = candidate;
+	shard->count++;
+	return 1;
+}
+
+@noThrow
+int string_registry_retain(struct BtrcStringShard* shard, const char* value) {
+	struct BtrcStringEntry* entry = *string_registry_slot(shard, value);
+	if (entry == (struct BtrcStringEntry*)0) { return 1; }
+	if (entry->references == ~(size_t)0) { return 0; }
+	entry->references++;
+	return 1;
+}
+
+@noThrow
+struct BtrcStringEntry* string_registry_release(struct BtrcStringShard* shard, const char* value, void** retired) {
+	*retired = (void*)0;
+	struct BtrcStringEntry* removed = string_chain_release(string_registry_slot(shard, value));
+	if (removed == (struct BtrcStringEntry*)0) { return removed; }
+	shard->count--;
+	// Rehash cleared every inline chain before installing heap storage.
+	if (shard->count == (size_t)0 && shard->buckets != (struct BtrcStringEntry**)0) {
+		*retired = (void*)shard->buckets;
+		shard->buckets = (struct BtrcStringEntry**)0;
+		shard->bucket_count = (size_t)0;
+	}
+	return removed;
+}
+
+@noThrow
+size_t string_registry_length(struct BtrcStringShard* shard, const char* value, size_t prefix) {
+	struct BtrcStringEntry* entry = *string_registry_slot(shard, value);
+	if (entry == (struct BtrcStringEntry*)0) { return (size_t)0; }
+	if (entry->length == (size_t)0) {
+		entry->length = prefix + strlen((const char*)((uintptr_t)value + (uintptr_t)prefix));
+	}
+	return entry->length;
+}
+
+@noThrow
+char* string_standard_register(char* value, size_t storage) {
+	if (value == (char*)0 && storage == (size_t)0) { return (char*)0; }
+	struct BtrcStringEntry* candidate = string_chain_prepare(value, storage);
+	char* data = string_entry_data(candidate);
+	struct BtrcStringShard* shard = string_acquire_shard(data, 1);
+	int inserted = string_registry_insert(shard, candidate);
+	string_unlock_shard(shard, inserted, data);
+	if (inserted == 0) { storage_free(candidate); }
+	return data;
+}
+
+@noThrow
+char* string_standard_retain(const char* value) {
+	struct BtrcStringShard* shard = string_acquire_shard(value, 0);
+	if (shard != (struct BtrcStringShard*)0) {
+		int valid = string_registry_retain(shard, value);
+		string_unlock_shard(shard, 0, (const char*)0);
+		if (valid == 0) { runtime_fatal("btrc: string reference overflow"); }
+	}
+	return (char*)value;
+}
+
+@noThrow
+void string_standard_release(const char* value) {
+	struct BtrcStringShard* shard = string_acquire_shard(value, 0);
+	if (shard == (struct BtrcStringShard*)0) { return; }
+	void* retired = (void*)0;
+	struct BtrcStringEntry* removed = string_registry_release(shard, value, &retired);
+	string_unlock_shard(shard, removed == (struct BtrcStringEntry*)0 ? 0 : 1, (const char*)0);
+	string_chain_dispose(removed);
+	if (retired != (void*)0) { storage_free(retired); }
+}
+
+@noThrow
+int string_standard_length(const char* value) {
+	if (value == (const char*)0) { return 0; }
+	size_t prefix = (size_t)0;
+	while (prefix < (size_t)64 && value[prefix] != 0) { prefix++; }
+	if (prefix < (size_t)64) { return (int)prefix; }
+	struct BtrcStringShard* shard = string_acquire_shard(value, 0);
+	size_t length = (size_t)0;
+	if (shard != (struct BtrcStringShard*)0) {
+		length = string_registry_length(shard, value, prefix);
+		string_unlock_shard(shard, 0, (const char*)0);
+	}
+	if (length == (size_t)0) { length = prefix + strlen((const char*)((uintptr_t)value + (uintptr_t)prefix)); }
+	return string_checked_length(length);
 }

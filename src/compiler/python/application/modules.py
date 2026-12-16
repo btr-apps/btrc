@@ -18,7 +18,7 @@ import traceback
 from bisect import bisect_left
 from collections import deque
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import islice
 from multiprocessing import Pipe
 from multiprocessing.connection import Connection, wait
@@ -272,6 +272,9 @@ class ModuleUnitRecord:
     pkg_headers: tuple[str, ...] = ()
     # Whether this unit's `.c` prologue includes `unit-program.h`.
     uses_program_header: bool = False
+    # Only present when neither the implementation nor its headers mention
+    # a program symbol. Directives and native provider inputs remain bound.
+    independent_table: str = ""
 
     @staticmethod
     def _name(value: str) -> str:
@@ -333,6 +336,8 @@ class ModuleUnitRecord:
             lines.append("\t".join(("declaration-roots", *(self._name(name) for name in self.declaration_roots))))
             lines.append("declaration-digest\t" + self.declaration_digest)
             lines.append("declaration-table\t" + self.declaration_table)
+            if self.independent_table:
+                lines.append("independent-table\t" + self.independent_table)
             if self.headers or self.pkg_headers or self.uses_program_header:
                 lines.append(f"@headers\t{len(self.headers)}")
                 for hname, hdigest, hkey, hpure in self.headers:
@@ -423,9 +428,15 @@ class ModuleUnitRecord:
             declaration_roots = tuple(cls._name(name) for name in declaration_roots)
             if len(set(declaration_roots)) != len(declaration_roots):
                 return None
+            independent_table = ""
+            if cursor < len(lines) and lines[cursor].startswith("independent-table\t"):
+                independent_table = lines[cursor].split("\t", 1)[1]
+                if not independent_table or not declaration_table:
+                    return None
+                cursor += 1
             if any(
                 digest and (len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest))
-                for digest in (declaration_digest, declaration_table)
+                for digest in (declaration_digest, declaration_table, independent_table)
             ):
                 return None
             headers_list: list[tuple[str, str, str, bool]] = []
@@ -484,6 +495,7 @@ class ModuleUnitRecord:
                 declaration_roots=declaration_roots,
                 declaration_digest=declaration_digest,
                 declaration_table=declaration_table,
+                independent_table=independent_table,
                 headers=tuple(headers_list),
                 pkg_headers=pkg_headers,
                 uses_program_header=uses_program_header,
@@ -2098,6 +2110,7 @@ class ModularHeaderIndex:
         self._index_program_symbols(analyzed, source, groups, facts)
         self.instance_layout_headers = frozenset(self.inst_header_by_class.values())
         self._prologue_digest_cache = ""
+        self._external_digest = ""
         self._closed_digest = ""
 
     @staticmethod
@@ -2457,6 +2470,7 @@ class ModularHeaderIndex:
         self.has_program_header = has_header
         self.program_header_structs = struct_names
         self._prologue_digest_cache = ""
+        self._external_digest = ""
         self._closed_digest = ""
 
     def prepare_prologue(self, unit: IRModule, group: str) -> None:
@@ -2482,19 +2496,41 @@ class ModularHeaderIndex:
             parts.append(ModuleUnitCompiler._fact_row((sym,)))
         return hashlib.sha256("".join(parts).encode("utf-8", errors="surrogatepass")).hexdigest()
 
-    def accepts_seed_prologue(self, group: str, record: ModuleUnitRecord, headers: Mapping[str, str]) -> bool:
-        """A closed seed with no program header must still have no program symbol references."""
-        if group not in self.closed_groups or record.uses_program_header or record.defines_entry:
-            return False
-        if record.declaration_table != self._closed_prologue_digest(False, frozenset()):
+    def external_prologue(self, group: str) -> str:
+        """Inputs shared by consumers before selecting their program header."""
+        if group in self.closed_groups:
+            return self._closed_prologue_digest(False, frozenset())
+        if not self._external_digest:
+            self.prologue_digest()
+        return self._external_digest
+
+    def _independent(self, record: ModuleUnitRecord, headers: Mapping[str, str]) -> bool:
+        if record.uses_program_header or record.defines_entry:
             return False
         symbols = self.program_header_symbols
+        if not symbols:
+            return True
         if not symbols.isdisjoint(IROptimizer.identifier_tokens(record.text)):
             return False
         return all(
-            headers[name] and symbols.isdisjoint(IROptimizer.identifier_tokens(headers[name]))
+            headers.get(name) and symbols.isdisjoint(IROptimizer.identifier_tokens(headers[name]))
             for name, *_ in record.headers
         )
+
+    def bind_prologue(
+        self, group: str, record: ModuleUnitRecord, headers: Mapping[str, str]
+    ) -> ModuleUnitRecord:
+        """Prove independence on the producer side. Consumers repeat the symbol check."""
+        if not self.has_program_header and not self.program_header_symbols:
+            return record
+        if self._independent(record, headers):
+            return replace(record, independent_table=self.external_prologue(group))
+        return record
+
+    def accepts_seed_prologue(self, group: str, record: ModuleUnitRecord, headers: Mapping[str, str]) -> bool:
+        # A headerless producer already used the external digest as its exact table.
+        producer = record.independent_table or record.declaration_table
+        return producer == self.external_prologue(group) and self._independent(record, headers)
 
     def prologue_digest(self) -> str:
         """64-hex digest of program-wide prologue state (directives, native header table, program header symbols)."""
@@ -2510,12 +2546,20 @@ class ModularHeaderIndex:
             for symbol, owner in sorted(self.native_wrapper_owners.items()):
                 parts.append(ModuleUnitCompiler._fact_row((symbol, owner)))
             parts.append("\n")
-            parts.append("1\n" if self.has_program_header else "0\n")
+            # The symbol map is sorted, but C sees headers in source order.
+            if self.native_includes or self.native_handle_tags:
+                parts.append(ModuleUnitCompiler._fact_row([inc.header for inc in self.native_includes]))
+                parts.append("\n")
+                parts.append(ModuleUnitCompiler._fact_row(sorted(self.native_handle_tags)))
+                parts.append("\n")
+            prefix = hashlib.sha256("".join(parts).encode("utf-8", errors="surrogatepass"))
+            external = prefix.copy()
+            external.update(b"0\n")
+            self._external_digest = external.hexdigest()
+            prefix.update(b"1\n" if self.has_program_header else b"0\n")
             for sym in sorted(self.program_header_symbols):
-                parts.append(ModuleUnitCompiler._fact_row((sym,)))
-            self._prologue_digest_cache = hashlib.sha256(
-                "".join(parts).encode("utf-8", errors="surrogatepass")
-            ).hexdigest()
+                ModuleUnitCompiler._append_key_field(prefix, sym)
+            self._prologue_digest_cache = prefix.hexdigest()
         return self._prologue_digest_cache
 
     @staticmethod
@@ -2791,7 +2835,7 @@ class ModularHeaderIndex:
     def instance_inputs(self, kind: str, symbol: str, owner: str) -> tuple[str, ...]:
         """Bind the named owners in header order, before eliding empty headers."""
         return (
-            self.group_prologue_digest(owner),
+            self.external_prologue(owner),
             *self.resolve_instance_dep_headers(kind, symbol, owner, frozenset()),
         )
 
@@ -3389,10 +3433,15 @@ class ModuleUnitCompiler:
         target: str,
         native_defines: Sequence[tuple[str, str]],
         stdlib_archive_digest: str = "",
+        *,
+        syntax_only: bool = False,
     ) -> str:
+        # Parsed interfaces carry source locations, never the output path
+        # embedded in a debug C unit. Keep those identities separate.
+        debug_output = options.debug and not syntax_only
         digest = hashlib.sha256(b"btrc-module-context-v1\n")
         for flag in (
-            options.debug,
+            debug_output,
             options.dce,
             options.strict_imports,
             options.include_stdlib,
@@ -3405,8 +3454,8 @@ class ModuleUnitCompiler:
         for value in (
             options.gpu_target,
             target,
-            NativeLinkPlan.output_prefix(options.units_prefix or "") if options.debug else "",
-            os.path.abspath(options.generated_c_path) if options.debug and options.generated_c_path else "",
+            NativeLinkPlan.output_prefix(options.units_prefix or "") if debug_output else "",
+            os.path.abspath(options.generated_c_path) if debug_output and options.generated_c_path else "",
             str(len(native_defines)),
         ):
             cls._append_key_field(digest, value)
@@ -4377,10 +4426,6 @@ class ModuleUnitCompiler:
                     state.record is not None
                     and state.record.declaration_table != header_index.group_prologue_digest(name)
                 )
-                # Effect checks can require real bodies while the exact closed
-                # unit is still reusable after that analysis.
-                if check_seed and (name not in header_index.closed_groups or state.has_fragments):
-                    state.record = None
                 if (
                     state.record is not None
                     and state.record.uses_program_header
@@ -4661,6 +4706,7 @@ class ModuleUnitCompiler:
                     pkg_headers=reply["pkg_headers"],
                     uses_program_header=reply["uses_program_header"],
                 )
+                record = header_index.bind_prologue(state.base_group, record, header_texts)
                 # A unit naming a hosted name its row lacks fails the compile
                 # and is never stored, so a reused unit never names one.
                 hosted.extend(reply["hosted"])
@@ -4721,6 +4767,7 @@ class ModuleUnitCompiler:
                     empty_groups=empty_groups,
                     declaration_digest=self._instance_header_digest(state, shard_facts, header_index, empty_groups),
                 )
+                assembled = header_index.bind_prologue(state.base_group, assembled, header_texts)
                 state.record = assembled
                 if not hosted:
                     meta = assembled.to_text()
@@ -5114,12 +5161,13 @@ class ModuleUnitCompiler:
             payload = FragmentPayload.decode(record.text)
             if payload is None:
                 return
-        if record.declaration_table != header_index.group_prologue_digest(frag.base_group):
-            return
         if any(group_sources.get(group) != digest for group, digest in record.consulted_sources.items()):
             return
         if not ModularHeaderIndex.load_cached_headers(record, store, input_path, header_texts):
             return
+        if record.declaration_table != header_index.group_prologue_digest(frag.base_group):
+            if not header_index.accepts_seed_prologue(frag.base_group, record, header_texts):
+                return
         frag.record = record
         frag.payload = payload
 
@@ -5252,7 +5300,7 @@ class ModuleUnitCompiler:
                 shard.shard_index,
                 shard.shard_count,
                 owner_source,
-                self._fact_row((owner_scoped_interface, header_index.group_prologue_digest(owner))),
+                self._fact_row((owner_scoped_interface, header_index.external_prologue(owner))),
                 flags,
                 reach_by_group.get(owner, ()),
                 base_cycles,

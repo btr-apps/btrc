@@ -88,6 +88,10 @@ class SemanticAnalyzer {
 		self.gpu = GpuProgram();
 	}
 
+	public void useBootstrapRuntimeImports(Vector<string> names) {
+		for name in names { self.analysis.bootstrapRuntimeImports.put(name, true); }
+	}
+
 	public Analyzed analyze(Node program, HostedAbiRepository hostedAbi) {
 		self.analysis.warnNullable = self.warnNullable;
 		self.types = SemanticTypeSystem(self.analysis);

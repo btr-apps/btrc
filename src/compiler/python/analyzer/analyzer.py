@@ -165,6 +165,7 @@ class SemanticAnalyzer:
         external_diverges: frozenset[str] | None = None,
         external_borrow_only: Mapping[str, frozenset[int]] | None = None,
         verification_runner: VerificationRunner | None = None,
+        bootstrap_runtime_imports: tuple[str, ...] = (),
     ) -> AnalyzedProgram:
         """Register declarations, analyze bodies, and freeze the result.
 
@@ -176,6 +177,7 @@ class SemanticAnalyzer:
         """
         state = self.session
         state.begin(program)
+        state.bootstrap_runtime_imports = frozenset(bootstrap_runtime_imports)
         state.warn_nullable = warn_nullable
         if elided_bodies:
             state.elided_bodies = dict(elided_bodies)
@@ -244,7 +246,7 @@ class SemanticAnalyzer:
             runner=verification_runner,
         )
         self.verifiability.analyze(program, verification_runner)
-        self.ownership.validate_generic_type_facts()
+        self.ownership.validate_generic_type_facts(self.declarations, verification_runner)
         self.generated_symbols.validate_program_symbols(program)
         self.ownership.settle_raw_borrow_obligations()
         borrow_only = (

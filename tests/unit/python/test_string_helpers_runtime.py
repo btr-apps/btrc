@@ -206,15 +206,15 @@ int main(void) {
     CHECK(__btrc_string_live_count() == COUNT);
     size_t used = 0;
     for (size_t shard = 0; shard < __BTRC_STRING_SHARD_COUNT; shard++) {
-        __btrc_string_shard* state = &__btrc_string_shards[shard];
-        size_t count = state->buckets ? state->bucket_count : __BTRC_STRING_INLINE_BUCKETS;
-        __btrc_string_entry** buckets = state->buckets ? state->buckets : state->inline_buckets;
+        BtrcStringShard* state = &__btrc_string_shards[shard];
+        size_t count = __btrc_string_registry_capacity(state);
+        BtrcStringEntry** buckets = state->buckets ? state->buckets : state->inline_buckets;
         for (size_t index = 0; index < count; index++) used += buckets[index] != NULL;
     }
     /* About four in five strings head their own bucket at this load; at most
      * one in twelve could when a shard reached only 64 of its buckets. */
     CHECK(used >= COUNT / 2);
-    for (int i = 0; i < COUNT; i++) CHECK(*__btrc_string_slot(values[i]) != NULL);
+    for (int i = 0; i < COUNT; i++) CHECK(*__btrc_string_registry_slot(&__btrc_string_shards[__btrc_string_shard_index(values[i], __BTRC_STRING_SHARD_COUNT)], values[i]) != NULL);
     for (int i = 0; i < COUNT; i++) __btrc_string_release(values[i]);
     CHECK(__btrc_string_live_count() == 0);
     return 0;
@@ -232,7 +232,7 @@ int main(void) {
         ('(void)__btrc_repeat("ab", INT_MAX);', "repeat overflow"),
         (
             "char* s = __btrc_string_alloc(1); "
-            "(*__btrc_string_slot(s))->references = SIZE_MAX; "
+            "(*__btrc_string_registry_slot(&__btrc_string_shards[__btrc_string_shard_index(s, __BTRC_STRING_SHARD_COUNT)], s))->references = SIZE_MAX; "
             "(void)__btrc_string_retain(s);",
             "reference overflow",
         ),

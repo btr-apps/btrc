@@ -10836,6 +10836,18 @@ parameters = [
 ]
 
 [[functions]]
+name = "linkat"
+origin = "posix"
+result = { base = "int", pointer_depth = 0, is_const = false }
+parameters = [
+  { base = "int", pointer_depth = 0, is_const = false, effect = "value" },
+  { base = "char", pointer_depth = 1, is_const = true, effect = "read" },
+  { base = "int", pointer_depth = 0, is_const = false, effect = "value" },
+  { base = "char", pointer_depth = 1, is_const = true, effect = "read" },
+  { base = "int", pointer_depth = 0, is_const = false, effect = "value" },
+]
+
+[[functions]]
 name = "listen"
 origin = "posix"
 result = { base = "int", pointer_depth = 0, is_const = false }

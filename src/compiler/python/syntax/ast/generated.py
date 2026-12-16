@@ -379,6 +379,7 @@ class VarDeclStmt:
     initializer: Optional[expr] = None
     is_state: bool = False
     is_weak: bool = False
+    decorators: list[Decorator] = _dc_field(default_factory=list)
     name_line: int = _dc_field(default=0, compare=False)
     name_col: int = _dc_field(default=0, compare=False)
     line: int = _dc_field(default=0, compare=False)

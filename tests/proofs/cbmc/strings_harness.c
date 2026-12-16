@@ -58,7 +58,7 @@ int main(void) {
 
     /* Resize shard 0 (2 -> 4 buckets) and verify tracked entry survives rehash. */
     __btrc_string_shard_acquire(0);
-    __btrc_string_shard_resize(0, 4);
+    __btrc_string_registry_resize(&__btrc_string_shards[0], 4);
     __btrc_string_shard_release(0);
     assert(__btrc_string_shards[0].bucket_count == 4);
 

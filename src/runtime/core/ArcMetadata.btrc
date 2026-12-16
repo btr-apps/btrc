@@ -14,10 +14,10 @@ const void* interface_lookup(const struct BtrcInterfaceEntry* entries, size_t co
 	size_t first = 0;
 	size_t last = count;
 	while (first < last) {
-		size_t middle = first + (last - first) / 2;
+		size_t middle = first + ((last - first) >> (size_t)1);
 		int order = strcmp(entries[middle].name, name);
 		if (order == 0) { return entries[middle].methods; }
-		if (order < 0) { first = middle + 1; }
+		if (order < 0) { first = middle + (size_t)1; }
 		else { last = middle; }
 	}
 	return (const void*)0;

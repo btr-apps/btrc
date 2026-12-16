@@ -33,6 +33,31 @@ def _compile(command, source, output, *extra):
     [
         (PROVIDER, {"memcmp", "memmove", "strlen", "isdigit", "btrcBoundedSize"}, ()),
         (
+            PROVIDER.with_name("GpuScalar.btrc"),
+            {
+                "gpu_reverseBits_uint", "gpu_countOneBits_int", "binary16_to_float_bits",
+                "binary16_from_float_bits", "bfloat16_from_float_bits", "pack_unorm8_channels", "decode_unorm8",
+            },
+            (),
+        ),
+        (
+            PROVIDER.with_name("OsPolicy.btrc"),
+            {"os_utf16_units", "os_stage_permissions", "os_bus_exchange", "encode_file_uri"},
+            (
+                "memcpy", "os_bus_recv", "os_bus_send", "os_getcwd_result", "os_program_read",
+                "storage_free", "storage_realloc", "strlen",
+            ),
+        ),
+        (
+            PROVIDER.with_name("ProcessPolicy.btrc"),
+            {"move_descriptor_outside_stdio", "process_prepare_pipe", "process_reset_signals"},
+            (
+                "process_bad_preservation", "process_cloexec", "process_close_error", "process_close_native",
+                "process_close_one", "process_dup_cloexec", "process_fd_action", "process_restore_error",
+                "process_signal_default",
+            ),
+        ),
+        (
             PROVIDER.with_name("Allocation.btrc"),
             {"safe_calloc", "safe_realloc"},
             (
@@ -50,11 +75,13 @@ def _compile(command, source, output, *extra):
             {
                 "string_registry_hash", "string_chain_rehash", "string_slab_slot", "string_large_release",
                 "string_chain_prepare", "string_chain_resize", "string_chain_dispose",
+                "string_standard_register", "string_standard_retain", "string_standard_release", "string_standard_length",
                 "string_table_double", "string_slab_register", "string_large_adopt",
                 "string_batch_header", "string_slab_allocate", "string_batch_allocate",
                 "string_batch_adopt", "string_batch_retain", "string_batch_release", "string_batch_length",
             },
-            ("memcpy", "runtime_fatal", "safe_calloc", "safe_realloc", "storage_free", "storage_slab", "strlen"),
+            ("memcpy", "runtime_fatal", "safe_calloc", "safe_realloc", "storage_free", "storage_slab", "strlen",
+             "string_acquire_shard", "string_unlock_shard"),
         ),
         (
             PROVIDER.with_name("ArcMetadata.btrc"),
@@ -62,19 +89,49 @@ def _compile(command, source, output, *extra):
             ("strcmp",),
         ),
         (
+            PROVIDER.with_name("ArcWeak.btrc"),
+            {
+                "weak_find", "weak_owned", "weak_retain", "weak_release", "weak_begin_read",
+                "weak_promote", "weak_load", "weak_load_slot", "weak_store", "weak_detach",
+                "ui_thread_token", "ui_should_dispatch",
+            },
+            (
+                "ptr_hash", "safe_calloc", "storage_free", "runtime_fatal",
+                "weak_lock_bucket", "weak_unlock_bucket", "weak_lock_slot", "weak_unlock_slot",
+                "weak_active_boxes", "weak_adjust_boxes", "weak_box_bytes", "weak_init_box",
+                "weak_keep_box", "weak_drop_box", "weak_readers", "weak_admit", "weak_depart",
+                "weak_mark", "weak_relax", "weak_biased", "weak_traced", "weak_enter", "weak_leave",
+                "weak_live", "weak_local_owner", "weak_count", "weak_bias", "weak_pin",
+                "weak_add_reference", "weak_clear_witness", "ui_raw_thread", "ui_registered_thread",
+            ),
+        ),
+        (
             PROVIDER.with_name("CycleGraph.btrc"),
             {
                 "cycle_graph_reset", "cycle_vertex", "cycle_discover", "cycle_construction_root",
                 "cycle_connect", "cycle_visit", "cycle_construction_sample", "cycle_sample", "cycle_advance",
+                "cycle_grow_vertices", "cycle_grow_edges", "cycle_witness_live", "cycle_externally_owned",
+                "cycle_snapshot", "cycle_plan", "cycle_publish", "cycle_reclaim", "cycle_construction_plan",
+                "cycle_defer_exit", "cycle_construction_reclaim",
             },
-            (),
+            (
+                "safe_realloc", "cycle_reserve_capacity", "cycle_capacity_bytes", "runtime_fatal",
+                "cycle_observe", "cycle_witness", "cycle_witness_state", "cycle_seen",
+                "cycle_visit_fields", "cycle_expired", "forget_suspect", "cycle_publish_witness",
+                "cycle_detach_slot", "cycle_queue_dead", "cycle_incoming_count", "abandon_fail",
+                "cycle_construction_add", "cycle_invalidate_witness", "cycle_invalidate_epoch",
+                "cycle_construction_drop", "cycle_construction_dead", "cycle_enqueue_partial",
+            ),
         ),
         (PROVIDER.with_name("ValueHash.btrc"), {"hash_real", "hash_str"}, ()),
         (PROVIDER.with_name("StringPrimitives.btrc"), {"string_or_empty", "ascii_upper", "utf8_charlen", "parseLong"}, ()),
         (
             PROVIDER.with_name("CycleOwners.btrc"),
-            {"cycle_owner_push", "cycle_owner_unlink", "cycle_owner_remove", "cycle_owner_reset"},
-            (),
+            {
+                "cycle_owner_push", "cycle_owner_unlink", "cycle_owner_remove", "cycle_owner_reset",
+                "cycle_eligible", "cycle_has_owner", "cycle_select",
+            },
+            ("cycle_owner_exited", "cycle_seed_row", "cycle_seed_limit", "forget_suspect"),
         ),
         (
             PROVIDER.with_name("CyclePolicy.btrc"),
@@ -85,8 +142,13 @@ def _compile(command, source, output, *extra):
                 "cycle_reset_index", "cycle_release_index", "cycle_reverse_add", "cycle_release_path",
                 "cycle_defer_root", "cycle_take_roots", "cycle_enqueue", "cycle_dequeue",
                 "cycle_transfer", "cycle_pending", "cycle_retirement_sample",
+                "cycle_incoming_count", "arc_incoming_teardown_pending", "cycle_reverse_search",
+                "cycle_repair_witnesses", "cycle_seen", "cycle_walk_next",
             },
-            ("btrcBoundedSize", "runtime_fatal", "safe_calloc", "safe_realloc"),
+            (
+                "btrcBoundedSize", "runtime_fatal", "safe_calloc", "safe_realloc", "arc_validate",
+                "cycle_witness", "cycle_witness_state", "cycle_incoming", "cycle_repoint", "cycle_tearing_down",
+            ),
         ),
         (
             PROVIDER.with_name("OwnedStrings.btrc"),
@@ -123,6 +185,12 @@ def test_actual_bootstrap_provider_has_identical_c_and_preserves_abi(
         assert not (tmp_path / "btrc_rt.h").exists()
 
 
+@pytest.mark.parametrize("provider", ["OsPolicy", "ProcessPolicy"])
+def test_native_boundary_policy(selfhost_driver, provider):
+    executable = selfhost_driver(ROOT / f"tests/unit/btrc/fixtures/{provider}.btrc")
+    subprocess.run([str(executable)], check=True, timeout=RUN_TIMEOUT)
+
+
 def test_allocation_provider_counts_successes_and_preserves_resized_bytes(selfhost_driver):
     executable = selfhost_driver(ROOT / "tests/unit/btrc/fixtures/AllocationPolicy.btrc")
     subprocess.run([str(executable)], check=True, timeout=RUN_TIMEOUT)
@@ -135,6 +203,11 @@ def test_error_policy_parks_the_first_exception_and_handles_overlap(selfhost_dri
 
 def test_interface_lookup_and_arc_header_states(selfhost_driver):
     executable = selfhost_driver(ROOT / "tests/unit/btrc/fixtures/ArcMetadataPolicy.btrc")
+    subprocess.run([str(executable)], check=True, timeout=RUN_TIMEOUT)
+
+
+def test_weak_box_reuse_promotion_replacement_and_dispatch(selfhost_driver):
+    executable = selfhost_driver(ROOT / "tests/unit/btrc/fixtures/ArcWeakLifetime.btrc")
     subprocess.run([str(executable)], check=True, timeout=RUN_TIMEOUT)
 
 
@@ -159,6 +232,20 @@ def test_provider_imports_must_match_the_declared_lower_layer(tmp_path, immutabl
         assert result.returncode != 0
         assert result.stderr.strip() == "error: --runtime-import must match the provider's declared dependencies exactly"
         assert not output.exists()
+
+
+def test_bootstrap_does_not_read_sdk_symbols(monkeypatch):
+    from src.compiler.python.frontend.sources import StdlibRepository
+
+    def unexpected(*args):
+        pytest.fail("isolated compilation reached the installed SDK")
+
+    monkeypatch.setattr(StdlibRepository, "symbol_files", unexpected)
+    monkeypatch.setattr(StdlibRepository, "prelude_files", unexpected)
+    source = "size_t slots(size_t bytes) { return bytes / sizeof(void*); }"
+    result = Compiler().compile(source, "Count.btrc", CompilerOptions(bootstrap_runtime=True))
+    assert result.successful, result.failure
+    assert "__btrc_div" not in result.c_source
 
 
 def test_bootstrap_never_discovers_enclosing_packages(tmp_path, immutable_btrcc):
