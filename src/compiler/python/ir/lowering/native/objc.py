@@ -201,9 +201,7 @@ class ObjcNativeLowerer:
             return
         native = self._objective_c_unit(declaration)
         if declaration.name in self._analyzed.native_owned_globals:
-            self._emit_object_source(
-                declaration, native, f"__btrc_objc_read_{declaration.name}", declaration.type, IRVar(declaration.name)
-            )
+            self._emit_object_source(declaration, native, f"__btrc_objc_read_{declaration.name}", declaration.type)
             return
         name = f"__btrc_objc_address_{declaration.name}"
         return_type = CType(text=self._types.render(declaration.type) + "*")
@@ -219,7 +217,7 @@ class ObjcNativeLowerer:
 
     def emit_factory(self, declaration, name):
         self._emit_object_source(
-            declaration, self._objective_c_unit(declaration), name, declaration.return_type, IRCall(declaration.name, [])
+            declaration, self._objective_c_unit(declaration), name, declaration.return_type, factory=True
         )
 
     @staticmethod
@@ -228,19 +226,26 @@ class ObjcNativeLowerer:
         if forward not in native.struct_forwards:
             native.struct_forwards.append(forward)
 
-    def _emit_object_source(self, declaration, native, name, projected, value):
+    def _emit_object_source(self, declaration, native, name, projected, *, factory=False):
         # ARC balances the SDK's +0/+1 result before the pool drains. Export
         # one retained handle, just as for an ordinary method result.
         module = self._session.module
         adapter = f"{name}_adapter"
         result_type = CType(text=self._types.render(projected))
-        factory = isinstance(value, IRCall)
-        if not factory and self._analyzed.class_table[projected.base].native_language == "c":
+        # SDK parameter names stay on the source declaration. Private names
+        # cannot shadow either the result slot or the factory at the call.
+        inputs = []
+        if factory:
+            for index, param in enumerate(declaration.params):
+                inputs.append(IRParam(CType(self._types.render(param.type)), f"__btrc_arg{index}"))
+        elif self._analyzed.class_table[projected.base].native_language == "c":
             self._forward_resource(native, projected.base)
         action = "in" if factory else "reading"
         kind = "call" if factory else "global"
         result = IRVar(name="nativeResult")
-        parameters = [IRParam(c_type=CType(text=result_type.text + "*"), name="nativeResult")]
+        arguments = [IRVar(param.name) for param in inputs]
+        value = IRCall(declaration.name, arguments) if factory else IRVar(declaration.name)
+        parameters = [*inputs, IRParam(c_type=CType(text=result_type.text + "*"), name="nativeResult")]
         boundary = IRObjectiveCExceptionBoundary(
             body=IRBlock(
                 stmts=[
@@ -265,7 +270,7 @@ class ObjcNativeLowerer:
         statements = [
             IRVarDecl(c_type=result_type, name="nativeResult", init=IRLiteral(text="0")),
             IRIf(
-                condition=IRCall(callee=adapter, args=[IRAddressOf(expr=result)]),
+                condition=IRCall(callee=adapter, args=[*arguments, IRAddressOf(expr=result)]),
                 then_block=IRBlock(
                     stmts=[
                         IRExprStmt(
@@ -304,9 +309,9 @@ class ObjcNativeLowerer:
                 self._boundary.objective_c_null_guard(result, f"Objective-C {kind} {declaration.name}: null result")
             )
         statements.append(IRReturn(value=result))
-        module.function_decls.append(IRFunctionDecl(name=name, return_type=result_type, params=[], is_static=True))
+        module.function_decls.append(IRFunctionDecl(name=name, return_type=result_type, params=inputs, is_static=True))
         module.function_defs.append(
-            IRFunctionDef(name=name, return_type=result_type, params=[], is_static=True, body=IRBlock(stmts=statements))
+            IRFunctionDef(name=name, return_type=result_type, params=inputs, is_static=True, body=IRBlock(stmts=statements))
         )
 
     def emit_objective_c_adapters(self, declaration):

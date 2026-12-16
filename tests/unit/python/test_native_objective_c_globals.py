@@ -79,7 +79,15 @@ def test_objective_c_sdk_scalar_globals(objective_c_globals_project, native_comp
 def objective_c_object_globals_project(native_project):
     source, _sdk, _triple = native_project
     root = source.parent.parent
-    symbols = ["NSDefaultRunLoopMode", "NSEventMaskAny", "absentMode", "invalidMode", "-[NSString length]"]
+    symbols = [
+        "NSDefaultRunLoopMode",
+        "NSEventMaskAny",
+        "absentMode",
+        "invalidMode",
+        "NSColorSpaceFromDepth",
+        "NSWindowDepthTwentyfourBitRGB",
+        "-[NSString length]",
+    ]
     (root / "btrc.toml").write_text(
         'manifest-version = 1\n[package]\nname = "nativeObjectGlobals"\n'
         '[[native.bindings]]\nmodule = "Foundation"\nheader = "Foundation.h"\n'
@@ -136,6 +144,8 @@ os = ["macos"]
         "\tif (NSEventMaskAny != 18446744073709551615UL || shadowMode(17L) != 17L) { return 1; }\n"
         "\t{ long NSDefaultRunLoopMode = 9L; NSDefaultRunLoopMode++; if (NSDefaultRunLoopMode != 10L) { return 2; } }\n"
         "\tfor (int index = 0; index < 1000; index++) {\n"
+        "\t\tNSString? space = NSColorSpaceFromDepth(NSWindowDepthTwentyfourBitRGB);\n"
+        "\t\tif (space == null || count(space) == 0UL) { return 8; } release space;\n"
         "\t\tNSDefaultRunLoopMode;\n"
         "\t\tvar first = NSDefaultRunLoopMode; var second = readMode();\n"
         "\t\tif (first == null || second == null || first != second || count(first) == 0UL) { return 3; }\n"
@@ -198,6 +208,19 @@ def test_objective_c_sdk_object_global_storage_rules(
     compiled = native_compile(source)
     assert not compiled.successful
     assert diagnostic in str(compiled.failure) + str(compiled.diagnostics)
+
+
+@pytest.mark.parametrize("symbol", ["NSStringFromRange", "NSStringFromSelector"])
+def test_objective_c_factory_refuses_non_scalar_input(objective_c_object_globals_project, native_compile, symbol):
+    source = objective_c_object_globals_project
+    manifest = source.parent.parent / "btrc.toml"
+    manifest.write_text(manifest.read_text().replace("NSColorSpaceFromDepth", symbol), encoding="utf-8")
+    source.write_text("import ./Foundation.btrc;\nint main() { return 0; }\n", encoding="utf-8")
+    compiled = native_compile(source)
+    assert not compiled.successful
+    assert "Objective-C objects, pointers and aggregates require managed native lowering" in (
+        str(compiled.failure) + str(compiled.diagnostics)
+    )
 
 
 def test_objective_c_mutable_object_global_rejected(objective_c_object_globals_project, native_compile):

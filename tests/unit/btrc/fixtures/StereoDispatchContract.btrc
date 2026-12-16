@@ -1,0 +1,138 @@
+import Library.Core.Memory.RuntimeCounters;
+import Library.Media.DSP.StereoMixer;
+
+// Exercise the serial worker order with single-frame slices. The original
+// lane index of the producer is greater than the compact task count.
+@realtime
+bool slice(struct StereoMixView view, long long sequence, float source, float expected) {
+	struct StereoAutomationView curves = {};
+	for (int task = 0; task < view.tasks; task++) {
+		int lane = StereoMixers.node(view, task);
+		if (!StereoMixers.active(view, lane)) { return false; }
+		float input[2] = {};
+		if (lane == 6) {
+			input[0] = source;
+			input[1] = -source;
+		}
+		if (!StereoMixers.pull(view, lane, Span(input), sequence, 0.0, 0.0, curves)) { return false; }
+		if (!StereoMixers.commit(view, lane, Span(input), Span(input), sequence)) { return false; }
+	}
+	float stereo[2] = {};
+	return StereoMixers.pull(view, view.master, Span(stereo), sequence, 0.0, 0.0, curves) &&
+		stereo[0] == expected && stereo[1] == -expected;
+}
+
+int routes() {
+	var mixer = StereoMixer(7, 7, 3);
+	mixer.sourceDelay(6, 1);
+	mixer.outputDelay(6, 3);
+	mixer.outputDelay(7, 5);
+	mixer.connect(2, 4, 0);
+	mixer.connect(6, 4, 1);
+	mixer.connect(4, 3, 0, -60.0f, true, 0);
+	mixer.dependency(6, 5);
+	mixer.connect(3, 7, 0);
+	mixer.connect(4, 7, 0);
+	mixer.connect(5, 7, 0);
+	if (!mixer.seal()) { return 1; }
+	var selected = StereoDispatch(mixer);
+	selected.activate(6);
+	selected.activate(6);
+	if (!selected.seal() || !selected.seal()) { return 2; }
+	var view = selected.view();
+	if (view.tasks != 4 || view.master != 7 || view.reducers != 0) { return 3; }
+	if (StereoMixers.node(view, 0) != 6 || StereoMixers.node(view, 3) != 3 ||
+		StereoMixers.node(view, 4) != -1 || StereoMixers.node(view, -1) != -1) { return 4; }
+	if (!StereoMixers.active(view, 5) || !StereoMixers.active(view, 4) ||
+		StereoMixers.active(view, 7) || StereoMixers.active(view, 2) || StereoMixers.active(view, -1)) { return 5; }
+	if (StereoMixers.inputLatency(view, 6) != 1 || StereoMixers.outputLatency(view, 6) != 3 ||
+		StereoMixers.outputLatency(view, view.master) != 5) { return 6; }
+	StereoMixers.sampleCost(view, 6, 150);
+	if (mixer.cost(6) != 150) { return 7; }
+	var idle = StereoDispatch(mixer);
+	if (!idle.seal()) { return 8; }
+	var silent = idle.view();
+	if (silent.tasks != 0 || silent.master != 7 || silent.reducers != 0) { return 9; }
+	var full = StereoDispatch(mixer);
+	for (int i = 0; i < 7; i++) { full.activate(i); }
+	if (!full.seal()) { return 10; }
+	var all = full.view();
+	float pre[2] = {1.0f, -1.0f};
+	struct StereoAutomationView curves = {};
+	unsigned long long before = RuntimeCounters.allocations();
+	if (StereoMixers.commit(view, 2, Span(pre), Span(pre), 1LL) ||
+		StereoMixers.pull(view, 2, Span(pre), 1LL, 0.0, 0.0, curves)) { return 11; }
+	// The impulse passes through a source and an edge delay. Both survive
+	// a schedule change. An omitted source cannot count as a late worker.
+	if (!slice(view, 1LL, 1.0f, 0.0f) || !slice(all, 2LL, 0.0f, 0.0f) ||
+		!slice(view, 3LL, 0.0f, 1.0f)) { return 12; }
+	if (RuntimeCounters.allocationsSince(before) != 0ULL || mixer.lateNodeFades() != 0) { return 13; }
+	if (!mixer.setSend(4, 3, 0, true, 0.0f, true)) { return 14; }
+	if (!slice(view, 4LL, 2.0f, 0.0f) || !slice(view, 5LL, 0.0f, 0.0f) ||
+		!slice(view, 6LL, 0.0f, 4.0f)) { return 15; }
+	if (!slice(view, 7LL, 1.0f, 0.0f) || !slice(view, 8LL, 2.0f, 0.0f)) { return 16; }
+	// Seek through a schedule with no lane tasks. An older view can reuse
+	// the sequence without reviving either stored sample or the bus stamp.
+	StereoMixers.reset(silent);
+	if (!StereoMixers.pull(silent, silent.master, Span(pre), 1LL, 0.0, 0.0, curves) ||
+		pre[0] != 1.0f || pre[1] != -1.0f) { return 17; }
+	if (!slice(view, 1LL, 0.0f, 0.0f) || !slice(view, 2LL, 0.0f, 0.0f)) { return 18; }
+	selected.close();
+	selected.close();
+	full.close();
+	idle.close();
+	if (selected.seal() || !slice(mixer.view(), 3LL, 0.0f, 0.0f)) { return 19; }
+	mixer.close();
+	return 0;
+}
+
+int reducers() {
+	// Omit the entire middle summation group and parts of the other
+	// groups. Compare dense, sparse serial and out-of-order reductions.
+	int width = 32;
+	var mixer = StereoMixer(5, 3 * width + 1, 1);
+	mixer.dependency(4, 2);
+	for (int i = 0; i < width; i++) { mixer.connect(i == 0 ? 1 : 4, 5, 0, 0.03f); }
+	for (int i = 0; i < width; i++) { mixer.connect(1, 5, 0, 0.2f); }
+	for (int i = 0; i < width; i++) { mixer.connect(i == 1 ? 1 : 2, 5, 0, 0.04f); }
+	if (!mixer.seal()) { return 21; }
+	var schedule = StereoDispatch(mixer);
+	schedule.activate(4);
+	if (!schedule.seal()) { return 22; }
+	var dense = mixer.view();
+	var view = schedule.view();
+	if (dense.reducers != 3 || view.tasks != 2 || view.reducers != 2 ||
+		StereoMixers.node(view, 0) != 4 || StereoMixers.node(view, 1) != 2) { return 23; }
+	struct StereoAutomationView curves = {};
+	float input[2] = {0.5f, -0.25f};
+	float zero[2] = {};
+	float reference[2] = {};
+	float serial[2] = {};
+	float parallel[2] = {};
+	unsigned long long before = RuntimeCounters.allocations();
+	if (!StereoMixers.commit(dense, 4, Span(input), Span(input), 1LL) ||
+		!StereoMixers.commit(dense, 2, Span(input), Span(input), 1LL)) { return 24; }
+	if (!StereoMixers.commit(dense, 1, Span(zero), Span(zero), 1LL)) { return 25; }
+	if (!StereoMixers.pull(dense, 5, Span(reference), 1LL, 0.0, 0.0, curves)) { return 26; }
+	if (!StereoMixers.commit(view, 4, Span(input), Span(input), 2LL) ||
+		!StereoMixers.commit(view, 2, Span(input), Span(input), 2LL)) { return 33; }
+	if (!StereoMixers.pull(view, 5, Span(serial), 2LL, 0.0, 0.0, curves)) { return 27; }
+	if (!StereoMixers.commit(view, 4, Span(input), Span(input), 3LL) ||
+		!StereoMixers.commit(view, 2, Span(input), Span(input), 3LL)) { return 34; }
+	for (int c = view.reducers - 1; c >= 0; c--) {
+		if (!StereoMixers.reduce(view, c, 1, 3LL, 0.0, 0.0, curves)) { return 28; }
+	}
+	if (!StereoMixers.finish(view, Span(parallel), 3LL)) { return 29; }
+	if (RuntimeCounters.allocationsSince(before) != 0ULL || mixer.lateNodeFades() != 0) { return 30; }
+	if (reference[0] <= 0.0f || reference[0] != serial[0] || serial[0] != parallel[0] ||
+		reference[1] != serial[1] || serial[1] != parallel[1]) { return 31; }
+	StereoMixers.reset(view);
+	if (StereoMixers.finish(view, Span(zero), 3LL) || zero[0] != 0.0f || zero[1] != 0.0f) { return 32; }
+	return 0;
+}
+
+int main() {
+	int result = routes();
+	if (result != 0) { return result; }
+	return reducers();
+}

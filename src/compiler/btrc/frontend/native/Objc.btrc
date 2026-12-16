@@ -120,13 +120,16 @@ class ObjcNativeImporter {
 		self.types.add(declaration.name, imported, self.types.declarationIdentity(declaration), "", false, contract, null, false);
 	}
 
-	/* A parameterless factory returns one ARC-managed object through the Objective-C unit. */
+	/* Pass scalar ABI values to a C factory and retain its Objective-C result. */
 	public void importFactory(NativeNode declaration) {
 		NativeNode signature = declaration.signature;
 		self.types.requireQualifiedConvention(signature);
-		if (signature.parameters.length > 0 || signature.variadic || self.types.unqualifiedNative(signature.returnType).kind != NNK_NATIVE_OBJECTIVE_C_OBJECT ||
+		if (signature.variadic || self.types.unqualifiedNative(signature.returnType).kind != NNK_NATIVE_OBJECTIVE_C_OBJECT ||
 			!["unspecified", "ns_retained", "ns_not_retained", "ns_autoreleased"].contains(declaration.returnedOwnership)) {
 			self.state.fail("Objective-C header declarations require adapter lowering");
+		}
+		for parameter in declaration.parameterSemantics {
+			if (parameter.cfConsumed || parameter.nsConsumed) { self.state.fail("Objective-C header declarations require adapter lowering"); }
 		}
 		Node imported = self.types.node(NK_FUNCTION_DECL);
 		imported.name = declaration.name;
@@ -134,6 +137,17 @@ class ObjcNativeImporter {
 		var contract = FeNativeCallContract();
 		contract.nonnullReturn = !imported.returnType.isNullable;
 		contract.resourceResult = imported.returnType.base;
+		Vector<string> names = self.types.parameterNames(declaration);
+		for index in range(signature.parameters.length) {
+			Node param = self.types.node(NK_PARAM);
+			param.name = names.get(index);
+			param.type = self.types.abiScalar(signature.parameters.get(index));
+			if (param.type.base == "void") { self.state.fail("Objective-C factory arguments require scalar or enum values"); }
+			imported.paramsMut().push(param);
+			contract.nonnullParameters.push(false);
+			contract.readOnlyBorrows.push(false);
+			contract.resourceParameters.push("");
+		}
 		self.types.add(declaration.name, imported, self.types.declarationIdentity(declaration), "", false, contract);
 	}
 

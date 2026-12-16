@@ -187,22 +187,35 @@ class ObjcNativeImporter:
         )
 
     def import_factory(self, declaration):
-        """A parameterless factory returns one ARC-managed object through the Objective-C unit."""
+        """Pass scalar ABI values to a C factory and retain its Objective-C result."""
         signature = declaration.signature
         self._types.require_qualified_convention(signature)
         if (
-            signature.parameters
-            or signature.variadic
+            signature.variadic
+            or any(parameter.cf_consumed or parameter.ns_consumed for parameter in declaration.parameter_semantics)
             or not isinstance(self._types.unqualified_native(signature.return_type), NativeObjectiveCObject)
             or declaration.returned_ownership not in ("unspecified", "ns_retained", "ns_not_retained", "ns_autoreleased")
         ):
             raise NativeImportError("Objective-C header declarations require adapter lowering")
         result = self._types.objective_c_type(signature.return_type, direct=True)
+        names = self._types.parameter_names(declaration.parameter_semantics)
+        parameters = []
+        for native, name in zip(signature.parameters, names, strict=True):
+            projected = self._types.abi_scalar(native)
+            if projected.base == "void":
+                raise NativeImportError("Objective-C factory arguments require scalar or enum values")
+            parameters.append(ast.Param(type=projected, name=name))
         self._types.add(
             declaration.name,
-            ast.FunctionDecl(name=declaration.name, return_type=result, params=[], body=None),
+            ast.FunctionDecl(name=declaration.name, return_type=result, params=parameters, body=None),
             self._types.declaration_identity(declaration),
-            call_contract=NativeCallContract(resource_result=result.base, nonnull_return=not result.is_nullable),
+            call_contract=NativeCallContract(
+                nonnull_parameters=(False,) * len(parameters),
+                nonnull_return=not result.is_nullable,
+                read_only_borrows=(False,) * len(parameters),
+                resource_parameters=("",) * len(parameters),
+                resource_result=result.base,
+            ),
         )
 
     def import_objective_c_method(self, declaration):

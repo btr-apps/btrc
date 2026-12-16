@@ -930,7 +930,7 @@ language = "objective-c"
 standard = "c11"
 symbols = [
 	"-[NSBitmapImageRep initWithBitmapDataPlanes:pixelsWide:pixelsHigh:bitsPerSample:samplesPerPixel:hasAlpha:isPlanar:colorSpaceName:bitmapFormat:bytesPerRow:bitsPerPixel:]",
-	"NSCalibratedRGBColorSpace", "NSBitmapFormatAlphaNonpremultiplied",
+	"NSColorSpaceFromDepth", "NSWindowDepthTwentyfourBitRGB", "NSBitmapFormatAlphaNonpremultiplied",
 	"-[NSBitmapImageRep getBitmapDataPlanes:]", "-[NSBitmapImageRep bytesPerRow]", "-[NSBitmapImageRep bytesPerPlane]",
 	"-[NSBitmapImageRep bitmapImageRepByRetaggingWithColorSpace:]", "+[NSColorSpace sRGBColorSpace]",
 	"-[NSImage initWithSize:]", "-[NSImage addRepresentation:]", "-[NSImageRep setSize:]"

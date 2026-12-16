@@ -48,8 +48,12 @@ class MacOSImageHandle implements IImageHandle, IMacOSImageHandle {
 	// converting the samples or borrowing the decoder's storage past this call.
 	private class MacOSImagePayload prepare(Image pixels, double scale = 1.0) {
 		long rowBytes = (long)pixels.width * 4L;
+		// Ask AppKit for its 8-bit RGB space on the decoding thread. The
+		// exported color-space name is a mutable Objective-C global.
+		var rgb = NSColorSpaceFromDepth(NSWindowDepthTwentyfourBitRGB);
+		if (rgb == null) { throw "AppKit has no 8-bit RGB color space"; }
 		var raw = NSBitmapImageRep.initWithBitmapDataPlanes(null, (long)pixels.width, (long)pixels.height,
-			8L, 4L, true, false, NSCalibratedRGBColorSpace, NSBitmapFormatAlphaNonpremultiplied, rowBytes, 32L);
+			8L, 4L, true, false, rgb, NSBitmapFormatAlphaNonpremultiplied, rowBytes, 32L);
 		if (raw == null || raw.bytesPerRow() != rowBytes || (long long)raw.bytesPerPlane() < pixels.storageBytes()) {
 			throw "Cannot allocate native RGBA plane";
 		}

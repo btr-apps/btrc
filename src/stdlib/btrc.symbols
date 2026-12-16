@@ -1,4 +1,4 @@
-btrc-symbols 1 e09259f3-10581150-634
+btrc-symbols 1 c3c90859-10588922-634
 ACCESSIBLE_ACTION_CANCEL	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_DECREMENT	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_FOCUS	UI/Native/AccessibilityTree.btrc
@@ -3869,6 +3869,7 @@ StateList	Core/Commands/Commands.btrc
 StereoAutomationView	Media/DSP/StereoMixer.btrc
 StereoDelayLine	Media/DSP/RealtimeDelay.btrc
 StereoDelayLines	Media/DSP/RealtimeDelay.btrc
+StereoDispatch	Media/DSP/StereoMixer.btrc
 StereoMixAutomation	Media/DSP/StereoMixer.btrc
 StereoMixBus	Media/DSP/StereoMixer.btrc
 StereoMixClock	Media/DSP/StereoMixer.btrc

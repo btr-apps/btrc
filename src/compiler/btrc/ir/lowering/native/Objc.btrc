@@ -136,9 +136,17 @@ class ObjcNativeLowerer {
 		var adapter = IRFunction();
 		adapter.name = wrapper.name + "_adapter";
 		adapter.returnType = "int";
+		Vector<IRNode> arguments = [];
+		if (factory) {
+			for index in range(declaration.params().length) {
+				var input = IRParam(self.cTypes.lower(declaration.params().get(index).type), f"__btrc_arg{index}");
+				wrapper.params.push(input);
+				adapter.params.push(input);
+				arguments.push(IRNode.variable(input.name));
+			}
+		}
 		adapter.params.push(IRParam(wrapper.returnType + "*", "nativeResult"));
 		IRNode result = IRNode.variable("nativeResult");
-		Vector<IRNode> arguments = [];
 		IRNode source = factory ? IRNode.call(declaration.name, arguments) : IRNode.variable(declaration.name);
 		IRNode value = IRNode.cast(wrapper.returnType, source, "retain");
 		IRNode body = IRNode.block([IRNode.assignment(IRNode.dereference(result), value), IRNode.returnStatement(IRNode.literal("0"))]);
@@ -150,9 +158,12 @@ class ObjcNativeLowerer {
 		module.functionDecls.push(external);
 
 		IRNode failure = self.boundary.throwCall(IRNode.literal("\"Objective-C exception " + action + " " + declaration.name + "\""));
+		Vector<IRNode> forwarded = [];
+		forwarded.extend(arguments);
+		forwarded.push(IRNode.addressOf(result));
 		Vector<IRNode> statements = [
 			IRNode.variableDeclaration(wrapper.returnType, "nativeResult", IRNode.literal("0")),
-			IRNode.ifStatement(IRNode.call(adapter.name, [IRNode.addressOf(result)]), IRNode.block([IRNode.expressionStatement(failure)]), null)
+			IRNode.ifStatement(IRNode.call(adapter.name, forwarded), IRNode.block([IRNode.expressionStatement(failure)]), null)
 		];
 		if (imported.callContract != null && imported.callContract.executor == "main") {
 			module.appendPreprocessorDecl(IRPreprocessorDecl.include("pthread.h", true));
@@ -165,7 +176,9 @@ class ObjcNativeLowerer {
 		if (!projected.isNullable) { statements.push(self.boundary.objectiveCNullGuard(result, "Objective-C " + kind + " " + declaration.name + ": null result")); }
 		statements.push(IRNode.returnStatement(result));
 		wrapper.body = IRNode.block(statements);
-		module.functionDecls.push(IRFunctionDecl(wrapper.name, wrapper.returnType, true));
+		var prototype = IRFunctionDecl(wrapper.name, wrapper.returnType, true);
+		prototype.params = self.cTypes.copyParameters(wrapper.params);
+		module.functionDecls.push(prototype);
 		module.functions.push(wrapper);
 	}
 

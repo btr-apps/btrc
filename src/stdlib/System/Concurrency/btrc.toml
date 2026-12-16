@@ -130,7 +130,7 @@ module = "ConcurrentQueue"
 header = "NativeThreads.h"
 language = "c"
 standard = "c11"
-symbols = ["BtrcSyncMutex", "BtrcSyncCond", "btrcSyncMutexAlloc", "btrcSyncMutexFree", "btrcSyncMutexInit", "btrcSyncMutexDestroy", "btrcSyncMutexLock", "btrcSyncMutexUnlock", "btrcSyncCondAlloc", "btrcSyncCondFree", "btrcSyncCondInit", "btrcSyncCondDestroy", "btrcSyncCondWait", "btrcSyncCondSignal", "btrcSyncCondBroadcast", "btrcSyncThreadYield"]
+symbols = ["BtrcSyncMutex", "BtrcSyncCond", "btrcSyncMutexAlloc", "btrcSyncMutexFree", "btrcSyncMutexInit", "btrcSyncMutexDestroy", "btrcSyncMutexLock", "btrcSyncMutexTryLock", "btrcSyncMutexUnlock", "btrcSyncCondAlloc", "btrcSyncCondFree", "btrcSyncCondInit", "btrcSyncCondDestroy", "btrcSyncCondWait", "btrcSyncCondSignal", "btrcSyncCondBroadcast", "btrcSyncThreadYield"]
 os = ["android", "ios", "linux", "macos", "web"]
 
 [[native.bindings]]
@@ -138,7 +138,7 @@ module = "ConcurrentQueue"
 header = "Windows/Win32Threads.h"
 language = "c"
 standard = "c11"
-symbols = ["BtrcSyncMutex", "BtrcSyncCond", "btrcSyncMutexAlloc", "btrcSyncMutexFree", "btrcSyncMutexInit", "btrcSyncMutexDestroy", "btrcSyncMutexLock", "btrcSyncMutexUnlock", "btrcSyncCondAlloc", "btrcSyncCondFree", "btrcSyncCondInit", "btrcSyncCondDestroy", "btrcSyncCondWait", "btrcSyncCondSignal", "btrcSyncCondBroadcast", "btrcSyncThreadYield"]
+symbols = ["BtrcSyncMutex", "BtrcSyncCond", "btrcSyncMutexAlloc", "btrcSyncMutexFree", "btrcSyncMutexInit", "btrcSyncMutexDestroy", "btrcSyncMutexLock", "btrcSyncMutexTryLock", "btrcSyncMutexUnlock", "btrcSyncCondAlloc", "btrcSyncCondFree", "btrcSyncCondInit", "btrcSyncCondDestroy", "btrcSyncCondWait", "btrcSyncCondSignal", "btrcSyncCondBroadcast", "btrcSyncThreadYield"]
 os = ["windows"]
 
 [[native.bindings]]

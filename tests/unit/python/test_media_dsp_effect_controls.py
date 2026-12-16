@@ -472,7 +472,10 @@ def test_audio_packets(compiler: str, tmp_path: Path, request: pytest.FixtureReq
     _check_effect_program(compiler, source, tmp_path, request)
 
 
-@pytest.mark.parametrize("fixture", ["RealtimeVoiceContract", "InstrumentTunerContract", "StudioBatchContract", "LoudnessMeterContract"])
+@pytest.mark.parametrize("fixture", [
+    "RealtimeVoiceContract", "InstrumentTunerContract", "StudioBatchContract", "LoudnessMeterContract",
+    "StereoDispatchContract",
+])
 def test_realtime_voice_graph_growth(compiler: str, tmp_path: Path, request: pytest.FixtureRequest, fixture: str) -> None:
     source = Path(__file__).resolve().parents[1] / "btrc" / "fixtures" / f"{fixture}.btrc"
     _check_effect_program(compiler, source, tmp_path, request)

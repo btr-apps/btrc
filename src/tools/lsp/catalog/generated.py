@@ -1878,6 +1878,7 @@ STDLIB_STATIC_METHODS: tuple[tuple[str, tuple[BuiltinMemberSpec, ...]], ...] = (
         BuiltinMemberSpec("panLeft", "float", "method", (("float", "pan"),), "panLeft"),
         BuiltinMemberSpec("panRight", "float", "method", (("float", "pan"),), "panRight"),
         BuiltinMemberSpec("node", "int", "method", (("struct StereoMixView", "view"), ("int", "task"),), "node"),
+        BuiltinMemberSpec("active", "bool", "method", (("struct StereoMixView", "view"), ("int", "lane"),), "active"),
         BuiltinMemberSpec("sampleCost", "void", "method", (("struct StereoMixView", "view"), ("int", "node"), ("int", "nanoseconds"),), "sampleCost"),
         BuiltinMemberSpec("resetSource", "void", "method", (("struct StereoMixView", "view"), ("int", "node"),), "resetSource"),
         BuiltinMemberSpec("reset", "void", "method", (("struct StereoMixView", "view"),), "reset"),
