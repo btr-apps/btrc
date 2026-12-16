@@ -8,7 +8,7 @@ build_dir = "build"
 
 [checks]
 # Freeze SDK native paths and bytes pending runtime or provider review (#412).
-native_source_hash = "80246638b8ea7f8e863793421d900fb2a15bbdc51bc0b6b9bfe0f8cbc8fdde06"
+native_source_hash = "e56bc3ee8ba6d95a02ed37b5da6fc78150e0842315027a67b710c907f57c55a7"
 
 # ─── Canonical workspace tasks ───────────────────────────────────────────────
 

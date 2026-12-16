@@ -64,7 +64,7 @@ class RangeMaximum {
 		int limit = endExclusive > self._count ? self._count : endExclusive;
 		if (start >= limit) { return endExclusive; }
 		int node = self._base + start;
-		while (true) {
+		do {
 			// Ascend to the largest subtree beginning at this position.
 			while ((node & 1) == 0) { node /= 2; }
 			if (self._tree.get(node) >= minimum) {
@@ -77,7 +77,7 @@ class RangeMaximum {
 			}
 			node++;
 			// A power of two starts the next level, past the right edge.
-			if ((node & (node - 1)) == 0) { return endExclusive; }
-		}
+		} while ((node & (node - 1)) != 0);
+		return endExclusive;
 	}
 }

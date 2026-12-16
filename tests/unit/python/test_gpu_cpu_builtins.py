@@ -33,7 +33,7 @@ TRANSCENDENTAL = frozenset(
 VALUE_NAMES = {CATALOG.cpu_c_type(name): name for name in ("Float2", "Float3", "Float4", "Int2", "Int3", "Int4")} | {
     CATALOG.cpu_c_type(name): name for name in ("UInt2", "UInt3", "UInt4", "Matrix3x3", "Matrix4x4")
 }
-VALUE_NAMES.update({"BtrcGpu" + name: name for name in tuple(VALUE_NAMES.values()) if not name.startswith("Matrix")})
+VALUE_NAMES.update({"BtrcGpu" + name: name for name in tuple(VALUE_NAMES.values())})
 SCALARS = {"float": "f32", "int32_t": "i32", "uint32_t": "u32", "int": "i32", "bool": "bool", "int64_t": "i64"}
 
 

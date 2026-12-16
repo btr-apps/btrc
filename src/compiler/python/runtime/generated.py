@@ -12379,21 +12379,24 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
             'ct BtrcGpuInt2 BtrcGpuInt2;\ntypedef struct BtrcGpuInt3 BtrcGpuInt3;\ntype'
             'def struct BtrcGpuInt4 BtrcGpuInt4;\ntypedef struct BtrcGpuUInt2 BtrcGpuU'
             'Int2;\ntypedef struct BtrcGpuUInt3 BtrcGpuUInt3;\ntypedef struct BtrcGpuUI'
-            'nt4 BtrcGpuUInt4;\n\nstruct BtrcGpuFloat2 {\n    _Alignas(8) float x;\n    f'
-            'loat y;\n};\n\nstruct BtrcGpuFloat3 {\n    _Alignas(16) float x;\n    float y'
-            ';\n    float z;\n};\n\nstruct BtrcGpuFloat4 {\n    _Alignas(16) float x;\n    '
-            'float y;\n    float z;\n    float w;\n};\n\nstruct BtrcGpuInt2 {\n    _Alignas'
-            '(8) int32_t x;\n    int32_t y;\n};\n\nstruct BtrcGpuInt3 {\n    _Alignas(16) '
-            'int32_t x;\n    int32_t y;\n    int32_t z;\n};\n\nstruct BtrcGpuInt4 {\n    _A'
-            'lignas(16) int32_t x;\n    int32_t y;\n    int32_t z;\n    int32_t w;\n};\n\ns'
-            'truct BtrcGpuUInt2 {\n    _Alignas(8) uint32_t x;\n    uint32_t y;\n};\n\nstr'
-            'uct BtrcGpuUInt3 {\n    _Alignas(16) uint32_t x;\n    uint32_t y;\n    uint'
-            '32_t z;\n};\n\nstruct BtrcGpuUInt4 {\n    _Alignas(16) uint32_t x;\n    uint3'
-            '2_t y;\n    uint32_t z;\n    uint32_t w;\n};'
+            'nt4 BtrcGpuUInt4;\ntypedef struct BtrcGpuMatrix3x3 BtrcGpuMatrix3x3;\ntype'
+            'def struct BtrcGpuMatrix4x4 BtrcGpuMatrix4x4;\n\nstruct BtrcGpuFloat2 {\n  '
+            '  _Alignas(8) float x;\n    float y;\n};\n\nstruct BtrcGpuFloat3 {\n    _Alig'
+            'nas(16) float x;\n    float y;\n    float z;\n};\n\nstruct BtrcGpuFloat4 {\n  '
+            '  _Alignas(16) float x;\n    float y;\n    float z;\n    float w;\n};\n\nstruc'
+            't BtrcGpuInt2 {\n    _Alignas(8) int32_t x;\n    int32_t y;\n};\n\nstruct Btr'
+            'cGpuInt3 {\n    _Alignas(16) int32_t x;\n    int32_t y;\n    int32_t z;\n};\n'
+            '\nstruct BtrcGpuInt4 {\n    _Alignas(16) int32_t x;\n    int32_t y;\n    int'
+            '32_t z;\n    int32_t w;\n};\n\nstruct BtrcGpuUInt2 {\n    _Alignas(8) uint32_'
+            't x;\n    uint32_t y;\n};\n\nstruct BtrcGpuUInt3 {\n    _Alignas(16) uint32_t'
+            ' x;\n    uint32_t y;\n    uint32_t z;\n};\n\nstruct BtrcGpuUInt4 {\n    _Align'
+            'as(16) uint32_t x;\n    uint32_t y;\n    uint32_t z;\n    uint32_t w;\n};\n\ns'
+            'truct BtrcGpuMatrix3x3 {\n    BtrcGpuFloat3 columns[3];\n};\n\nstruct BtrcGp'
+            'uMatrix4x4 {\n    BtrcGpuFloat4 columns[4];\n};'
         ),
         depends_on=(),
         required_headers=(),
-        provided_types=('BtrcGpuFloat2', 'BtrcGpuFloat3', 'BtrcGpuFloat4', 'BtrcGpuInt2', 'BtrcGpuInt3', 'BtrcGpuInt4', 'BtrcGpuUInt2', 'BtrcGpuUInt3', 'BtrcGpuUInt4'),
+        provided_types=('BtrcGpuFloat2', 'BtrcGpuFloat3', 'BtrcGpuFloat4', 'BtrcGpuInt2', 'BtrcGpuInt3', 'BtrcGpuInt4', 'BtrcGpuUInt2', 'BtrcGpuUInt3', 'BtrcGpuUInt4', 'BtrcGpuMatrix3x3', 'BtrcGpuMatrix4x4'),
         provided_objects=(),
         source_visible=False,
         realtime_effect='safe',
@@ -12493,27 +12496,26 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
             'pedef BtrcGpuFloat4 btrc_Float4;\ntypedef BtrcGpuInt2 btrc_Int2;\ntypedef '
             'BtrcGpuInt3 btrc_Int3;\ntypedef BtrcGpuInt4 btrc_Int4;\ntypedef BtrcGpuUIn'
             't2 btrc_UInt2;\ntypedef BtrcGpuUInt3 btrc_UInt3;\ntypedef BtrcGpuUInt4 btr'
-            'c_UInt4;\ntypedef struct btrc_Matrix3x3 { btrc_Float3 columns[3]; } btrc_'
-            'Matrix3x3;\ntypedef struct btrc_Matrix4x4 { btrc_Float4 columns[4]; } btr'
-            'c_Matrix4x4;\ntypedef struct btrc_Float16 { uint16_t bits; } btrc_Float16'
-            ';\ntypedef struct btrc_BFloat16 { uint16_t bits; } btrc_BFloat16;\n#if (de'
-            'fined(__clang__) || defined(__GNUC__)) && (defined(__SSE2__) || defined('
-            '__ARM_NEON) || defined(__wasm_simd128__))\n#define __BTRC_SIMD4 1\ntypedef'
-            ' float __btrc_f32x4 __attribute__((__vector_size__(16)));\n_Static_assert'
-            '(sizeof(btrc_Float4) == sizeof(__btrc_f32x4), "Float4 register size");\ns'
-            'tatic inline __attribute__((__unused__)) __btrc_f32x4 __btrc_simd_read4('
-            'btrc_Float4 value) {\n    __btrc_f32x4 result;\n    __builtin_memcpy(&resu'
-            'lt, &value, sizeof(result));\n    return result;\n}\nstatic inline __attrib'
-            'ute__((__unused__)) btrc_Float4 __btrc_simd_write4(__btrc_f32x4 value) {'
-            '\n    btrc_Float4 result;\n    __builtin_memcpy(&result, &value, sizeof(re'
-            'sult));\n    return result;\n}\n#ifdef __has_builtin\n#if defined(__ARM_FEAT'
-            'URE_FMA) || defined(__FMA__)\n#if __has_builtin(__builtin_elementwise_fma'
-            ')\n#define __btrc_simd_fma4 __builtin_elementwise_fma\n#elif defined(__aar'
-            'ch64__) && __has_builtin(__builtin_aarch64_fmav4sf)\n#define __btrc_simd_'
-            'fma4 __builtin_aarch64_fmav4sf\n#elif defined(__FMA__) && __has_builtin(_'
-            '_builtin_ia32_vfmaddps)\n#define __btrc_simd_fma4 __builtin_ia32_vfmaddps'
-            '\n#endif\n#endif\n#if __has_builtin(__builtin_shufflevector)\n#define __BTRC'
-            '_SHUFFLE4 1\n#endif\n#endif\n#endif'
+            'c_UInt4;\ntypedef BtrcGpuMatrix3x3 btrc_Matrix3x3;\ntypedef BtrcGpuMatrix4'
+            'x4 btrc_Matrix4x4;\ntypedef struct btrc_Float16 { uint16_t bits; } btrc_F'
+            'loat16;\ntypedef struct btrc_BFloat16 { uint16_t bits; } btrc_BFloat16;\n#'
+            'if (defined(__clang__) || defined(__GNUC__)) && (defined(__SSE2__) || de'
+            'fined(__ARM_NEON) || defined(__wasm_simd128__))\n#define __BTRC_SIMD4 1\nt'
+            'ypedef float __btrc_f32x4 __attribute__((__vector_size__(16)));\n_Static_'
+            'assert(sizeof(btrc_Float4) == sizeof(__btrc_f32x4), "Float4 register siz'
+            'e");\nstatic inline __attribute__((__unused__)) __btrc_f32x4 __btrc_simd_'
+            'read4(btrc_Float4 value) {\n    __btrc_f32x4 result;\n    __builtin_memcpy'
+            '(&result, &value, sizeof(result));\n    return result;\n}\nstatic inline __'
+            'attribute__((__unused__)) btrc_Float4 __btrc_simd_write4(__btrc_f32x4 va'
+            'lue) {\n    btrc_Float4 result;\n    __builtin_memcpy(&result, &value, siz'
+            'eof(result));\n    return result;\n}\n#ifdef __has_builtin\n#if defined(__AR'
+            'M_FEATURE_FMA) || defined(__FMA__)\n#if __has_builtin(__builtin_elementwi'
+            'se_fma)\n#define __btrc_simd_fma4 __builtin_elementwise_fma\n#elif defined'
+            '(__aarch64__) && __has_builtin(__builtin_aarch64_fmav4sf)\n#define __btrc'
+            '_simd_fma4 __builtin_aarch64_fmav4sf\n#elif defined(__FMA__) && __has_bui'
+            'ltin(__builtin_ia32_vfmaddps)\n#define __btrc_simd_fma4 __builtin_ia32_vf'
+            'maddps\n#endif\n#endif\n#if __has_builtin(__builtin_shufflevector)\n#define '
+            '__BTRC_SHUFFLE4 1\n#endif\n#endif\n#endif'
         ),
         depends_on=('__btrc_GpuValues_types',),
         required_headers=(),
@@ -15918,219 +15920,6 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
     ),
     GeneratedRuntimeHelperRow(
         category='gpu',
-        name='__btrc_gpu_add_Matrix3x3',
-        c_source=(
-            'static inline btrc_Matrix3x3 __btrc_gpu_add_Matrix3x3(btrc_Matrix3x3 a, '
-            'btrc_Matrix3x3 b) {\n    btrc_Matrix3x3 result;\n    result.columns[0].x ='
-            ' a.columns[0].x + b.columns[0].x;\n    result.columns[0].y = a.columns[0]'
-            '.y + b.columns[0].y;\n    result.columns[0].z = a.columns[0].z + b.column'
-            's[0].z;\n    result.columns[1].x = a.columns[1].x + b.columns[1].x;\n    r'
-            'esult.columns[1].y = a.columns[1].y + b.columns[1].y;\n    result.columns'
-            '[1].z = a.columns[1].z + b.columns[1].z;\n    result.columns[2].x = a.col'
-            'umns[2].x + b.columns[2].x;\n    result.columns[2].y = a.columns[2].y + b'
-            '.columns[2].y;\n    result.columns[2].z = a.columns[2].z + b.columns[2].z'
-            ';\n    return result;\n}'
-        ),
-        depends_on=('__btrc_gpu_value_types',),
-        required_headers=(),
-        provided_types=(),
-        provided_objects=(),
-        source_visible=False,
-        realtime_effect='safe',
-    ),
-    GeneratedRuntimeHelperRow(
-        category='gpu',
-        name='__btrc_gpu_sub_Matrix3x3',
-        c_source=(
-            'static inline btrc_Matrix3x3 __btrc_gpu_sub_Matrix3x3(btrc_Matrix3x3 a, '
-            'btrc_Matrix3x3 b) {\n    btrc_Matrix3x3 result;\n    result.columns[0].x ='
-            ' a.columns[0].x - b.columns[0].x;\n    result.columns[0].y = a.columns[0]'
-            '.y - b.columns[0].y;\n    result.columns[0].z = a.columns[0].z - b.column'
-            's[0].z;\n    result.columns[1].x = a.columns[1].x - b.columns[1].x;\n    r'
-            'esult.columns[1].y = a.columns[1].y - b.columns[1].y;\n    result.columns'
-            '[1].z = a.columns[1].z - b.columns[1].z;\n    result.columns[2].x = a.col'
-            'umns[2].x - b.columns[2].x;\n    result.columns[2].y = a.columns[2].y - b'
-            '.columns[2].y;\n    result.columns[2].z = a.columns[2].z - b.columns[2].z'
-            ';\n    return result;\n}'
-        ),
-        depends_on=('__btrc_gpu_value_types',),
-        required_headers=(),
-        provided_types=(),
-        provided_objects=(),
-        source_visible=False,
-        realtime_effect='safe',
-    ),
-    GeneratedRuntimeHelperRow(
-        category='gpu',
-        name='__btrc_gpu_mul_Matrix3x3',
-        c_source=(
-            '/* The linear-algebra product; each element sums its products in column '
-            'order. */\nstatic inline btrc_Matrix3x3 __btrc_gpu_mul_Matrix3x3(btrc_Mat'
-            'rix3x3 a, btrc_Matrix3x3 b) {\n    btrc_Matrix3x3 result;\n    {\n        f'
-            'loat sum = a.columns[0].x * b.columns[0].x;\n        float product1 = a.c'
-            'olumns[1].x * b.columns[0].y;\n        sum = sum + product1;\n        floa'
-            't product2 = a.columns[2].x * b.columns[0].z;\n        sum = sum + produc'
-            't2;\n        result.columns[0].x = sum;\n    }\n    {\n        float sum = a'
-            '.columns[0].y * b.columns[0].x;\n        float product1 = a.columns[1].y '
-            '* b.columns[0].y;\n        sum = sum + product1;\n        float product2 ='
-            ' a.columns[2].y * b.columns[0].z;\n        sum = sum + product2;\n        '
-            'result.columns[0].y = sum;\n    }\n    {\n        float sum = a.columns[0].'
-            'z * b.columns[0].x;\n        float product1 = a.columns[1].z * b.columns['
-            '0].y;\n        sum = sum + product1;\n        float product2 = a.columns[2'
-            '].z * b.columns[0].z;\n        sum = sum + product2;\n        result.colum'
-            'ns[0].z = sum;\n    }\n    {\n        float sum = a.columns[0].x * b.column'
-            's[1].x;\n        float product1 = a.columns[1].x * b.columns[1].y;\n      '
-            '  sum = sum + product1;\n        float product2 = a.columns[2].x * b.colu'
-            'mns[1].z;\n        sum = sum + product2;\n        result.columns[1].x = su'
-            'm;\n    }\n    {\n        float sum = a.columns[0].y * b.columns[1].x;\n    '
-            '    float product1 = a.columns[1].y * b.columns[1].y;\n        sum = sum '
-            '+ product1;\n        float product2 = a.columns[2].y * b.columns[1].z;\n  '
-            '      sum = sum + product2;\n        result.columns[1].y = sum;\n    }\n   '
-            ' {\n        float sum = a.columns[0].z * b.columns[1].x;\n        float pr'
-            'oduct1 = a.columns[1].z * b.columns[1].y;\n        sum = sum + product1;\n'
-            '        float product2 = a.columns[2].z * b.columns[1].z;\n        sum = '
-            'sum + product2;\n        result.columns[1].z = sum;\n    }\n    {\n        f'
-            'loat sum = a.columns[0].x * b.columns[2].x;\n        float product1 = a.c'
-            'olumns[1].x * b.columns[2].y;\n        sum = sum + product1;\n        floa'
-            't product2 = a.columns[2].x * b.columns[2].z;\n        sum = sum + produc'
-            't2;\n        result.columns[2].x = sum;\n    }\n    {\n        float sum = a'
-            '.columns[0].y * b.columns[2].x;\n        float product1 = a.columns[1].y '
-            '* b.columns[2].y;\n        sum = sum + product1;\n        float product2 ='
-            ' a.columns[2].y * b.columns[2].z;\n        sum = sum + product2;\n        '
-            'result.columns[2].y = sum;\n    }\n    {\n        float sum = a.columns[0].'
-            'z * b.columns[2].x;\n        float product1 = a.columns[1].z * b.columns['
-            '2].y;\n        sum = sum + product1;\n        float product2 = a.columns[2'
-            '].z * b.columns[2].z;\n        sum = sum + product2;\n        result.colum'
-            'ns[2].z = sum;\n    }\n    return result;\n}'
-        ),
-        depends_on=('__btrc_gpu_value_types',),
-        required_headers=(),
-        provided_types=(),
-        provided_objects=(),
-        source_visible=False,
-        realtime_effect='safe',
-    ),
-    GeneratedRuntimeHelperRow(
-        category='gpu',
-        name='__btrc_gpu_mulvec_Matrix3x3',
-        c_source=(
-            '/* Matrix times column vector. */\nstatic inline btrc_Float3 __btrc_gpu_m'
-            'ulvec_Matrix3x3(btrc_Matrix3x3 m, btrc_Float3 v) {\n    btrc_Float3 resul'
-            't;\n    {\n        float sum = m.columns[0].x * v.x;\n        float product'
-            '1 = m.columns[1].x * v.y;\n        sum = sum + product1;\n        float pr'
-            'oduct2 = m.columns[2].x * v.z;\n        sum = sum + product2;\n        res'
-            'ult.x = sum;\n    }\n    {\n        float sum = m.columns[0].y * v.x;\n     '
-            '   float product1 = m.columns[1].y * v.y;\n        sum = sum + product1;\n'
-            '        float product2 = m.columns[2].y * v.z;\n        sum = sum + produ'
-            'ct2;\n        result.y = sum;\n    }\n    {\n        float sum = m.columns[0'
-            '].z * v.x;\n        float product1 = m.columns[1].z * v.y;\n        sum = '
-            'sum + product1;\n        float product2 = m.columns[2].z * v.z;\n        s'
-            'um = sum + product2;\n        result.z = sum;\n    }\n    return result;\n}'
-        ),
-        depends_on=('__btrc_gpu_value_types',),
-        required_headers=(),
-        provided_types=(),
-        provided_objects=(),
-        source_visible=False,
-        realtime_effect='safe',
-    ),
-    GeneratedRuntimeHelperRow(
-        category='gpu',
-        name='__btrc_gpu_vecmul_Matrix3x3',
-        c_source=(
-            '/* Row vector times matrix. */\nstatic inline btrc_Float3 __btrc_gpu_vecm'
-            'ul_Matrix3x3(btrc_Float3 v, btrc_Matrix3x3 m) {\n    btrc_Float3 result;\n'
-            '    {\n        float sum = v.x * m.columns[0].x;\n        float product1 ='
-            ' v.y * m.columns[0].y;\n        sum = sum + product1;\n        float produ'
-            'ct2 = v.z * m.columns[0].z;\n        sum = sum + product2;\n        result'
-            '.x = sum;\n    }\n    {\n        float sum = v.x * m.columns[1].x;\n        '
-            'float product1 = v.y * m.columns[1].y;\n        sum = sum + product1;\n   '
-            '     float product2 = v.z * m.columns[1].z;\n        sum = sum + product2'
-            ';\n        result.y = sum;\n    }\n    {\n        float sum = v.x * m.column'
-            's[2].x;\n        float product1 = v.y * m.columns[2].y;\n        sum = sum'
-            ' + product1;\n        float product2 = v.z * m.columns[2].z;\n        sum '
-            '= sum + product2;\n        result.z = sum;\n    }\n    return result;\n}'
-        ),
-        depends_on=('__btrc_gpu_value_types',),
-        required_headers=(),
-        provided_types=(),
-        provided_objects=(),
-        source_visible=False,
-        realtime_effect='safe',
-    ),
-    GeneratedRuntimeHelperRow(
-        category='gpu',
-        name='__btrc_gpu_scale_Matrix3x3',
-        c_source=(
-            'static inline btrc_Matrix3x3 __btrc_gpu_scale_Matrix3x3(btrc_Matrix3x3 m'
-            ', float s) {\n    btrc_Matrix3x3 result;\n    result.columns[0].x = m.colu'
-            'mns[0].x * s;\n    result.columns[0].y = m.columns[0].y * s;\n    result.c'
-            'olumns[0].z = m.columns[0].z * s;\n    result.columns[1].x = m.columns[1]'
-            '.x * s;\n    result.columns[1].y = m.columns[1].y * s;\n    result.columns'
-            '[1].z = m.columns[1].z * s;\n    result.columns[2].x = m.columns[2].x * s'
-            ';\n    result.columns[2].y = m.columns[2].y * s;\n    result.columns[2].z '
-            '= m.columns[2].z * s;\n    return result;\n}'
-        ),
-        depends_on=('__btrc_gpu_value_types',),
-        required_headers=(),
-        provided_types=(),
-        provided_objects=(),
-        source_visible=False,
-        realtime_effect='safe',
-    ),
-    GeneratedRuntimeHelperRow(
-        category='gpu',
-        name='__btrc_gpu_make_Matrix3x3',
-        c_source=(
-            'static inline btrc_Matrix3x3 __btrc_gpu_make_Matrix3x3(btrc_Float3 c0, b'
-            'trc_Float3 c1, btrc_Float3 c2) {\n    btrc_Matrix3x3 result;\n    result.c'
-            'olumns[0] = c0;\n    result.columns[1] = c1;\n    result.columns[2] = c2;\n'
-            '    return result;\n}'
-        ),
-        depends_on=('__btrc_gpu_value_types',),
-        required_headers=(),
-        provided_types=(),
-        provided_objects=(),
-        source_visible=False,
-        realtime_effect='safe',
-    ),
-    GeneratedRuntimeHelperRow(
-        category='gpu',
-        name='__btrc_gpu_splat_Matrix3x3',
-        c_source=(
-            '/* s on the diagonal, zero elsewhere. */\nstatic inline btrc_Matrix3x3 __'
-            'btrc_gpu_splat_Matrix3x3(float s) {\n    btrc_Matrix3x3 result;\n    resul'
-            't.columns[0].x = s;\n    result.columns[0].y = 0.0f;\n    result.columns[0'
-            '].z = 0.0f;\n    result.columns[1].x = 0.0f;\n    result.columns[1].y = s;'
-            '\n    result.columns[1].z = 0.0f;\n    result.columns[2].x = 0.0f;\n    res'
-            'ult.columns[2].y = 0.0f;\n    result.columns[2].z = s;\n    return result;'
-            '\n}'
-        ),
-        depends_on=('__btrc_gpu_value_types',),
-        required_headers=(),
-        provided_types=(),
-        provided_objects=(),
-        source_visible=False,
-        realtime_effect='safe',
-    ),
-    GeneratedRuntimeHelperRow(
-        category='gpu',
-        name='__btrc_gpu_get_Matrix3x3',
-        c_source=(
-            '/* Column c; zero outside the matrix. */\nstatic inline btrc_Float3 __btr'
-            'c_gpu_get_Matrix3x3(btrc_Matrix3x3 m, int64_t c) {\n    btrc_Float3 zero;'
-            '\n    if (c >= 0 && c < 3) {\n        return m.columns[c];\n    }\n    zero.'
-            'x = 0.0f;\n    zero.y = 0.0f;\n    zero.z = 0.0f;\n    return zero;\n}'
-        ),
-        depends_on=('__btrc_gpu_value_types',),
-        required_headers=(),
-        provided_types=(),
-        provided_objects=(),
-        source_visible=False,
-        realtime_effect='safe',
-    ),
-    GeneratedRuntimeHelperRow(
-        category='gpu',
         name='__btrc_gpu_at_Matrix3x3',
         c_source=(
             '/* Column c as storage; outside the matrix a write is discarded and a re'
@@ -16149,322 +15938,6 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
     ),
     GeneratedRuntimeHelperRow(
         category='gpu',
-        name='__btrc_gpu_transpose_Matrix3x3',
-        c_source=(
-            'static inline btrc_Matrix3x3 __btrc_gpu_transpose_Matrix3x3(btrc_Matrix3'
-            'x3 m) {\n    btrc_Matrix3x3 result;\n    result.columns[0].x = m.columns[0'
-            '].x;\n    result.columns[0].y = m.columns[1].x;\n    result.columns[0].z ='
-            ' m.columns[2].x;\n    result.columns[1].x = m.columns[0].y;\n    result.co'
-            'lumns[1].y = m.columns[1].y;\n    result.columns[1].z = m.columns[2].y;\n '
-            '   result.columns[2].x = m.columns[0].z;\n    result.columns[2].y = m.col'
-            'umns[1].z;\n    result.columns[2].z = m.columns[2].z;\n    return result;\n'
-            '}'
-        ),
-        depends_on=('__btrc_gpu_value_types',),
-        required_headers=(),
-        provided_types=(),
-        provided_objects=(),
-        source_visible=False,
-        realtime_effect='safe',
-    ),
-    GeneratedRuntimeHelperRow(
-        category='gpu',
-        name='__btrc_gpu_add_Matrix4x4',
-        c_source=(
-            'static inline btrc_Matrix4x4 __btrc_gpu_add_Matrix4x4(btrc_Matrix4x4 a, '
-            'btrc_Matrix4x4 b) {\n    btrc_Matrix4x4 result;\n    result.columns[0].x ='
-            ' a.columns[0].x + b.columns[0].x;\n    result.columns[0].y = a.columns[0]'
-            '.y + b.columns[0].y;\n    result.columns[0].z = a.columns[0].z + b.column'
-            's[0].z;\n    result.columns[0].w = a.columns[0].w + b.columns[0].w;\n    r'
-            'esult.columns[1].x = a.columns[1].x + b.columns[1].x;\n    result.columns'
-            '[1].y = a.columns[1].y + b.columns[1].y;\n    result.columns[1].z = a.col'
-            'umns[1].z + b.columns[1].z;\n    result.columns[1].w = a.columns[1].w + b'
-            '.columns[1].w;\n    result.columns[2].x = a.columns[2].x + b.columns[2].x'
-            ';\n    result.columns[2].y = a.columns[2].y + b.columns[2].y;\n    result.'
-            'columns[2].z = a.columns[2].z + b.columns[2].z;\n    result.columns[2].w '
-            '= a.columns[2].w + b.columns[2].w;\n    result.columns[3].x = a.columns[3'
-            '].x + b.columns[3].x;\n    result.columns[3].y = a.columns[3].y + b.colum'
-            'ns[3].y;\n    result.columns[3].z = a.columns[3].z + b.columns[3].z;\n    '
-            'result.columns[3].w = a.columns[3].w + b.columns[3].w;\n    return result'
-            ';\n}'
-        ),
-        depends_on=('__btrc_gpu_value_types',),
-        required_headers=(),
-        provided_types=(),
-        provided_objects=(),
-        source_visible=False,
-        realtime_effect='safe',
-    ),
-    GeneratedRuntimeHelperRow(
-        category='gpu',
-        name='__btrc_gpu_sub_Matrix4x4',
-        c_source=(
-            'static inline btrc_Matrix4x4 __btrc_gpu_sub_Matrix4x4(btrc_Matrix4x4 a, '
-            'btrc_Matrix4x4 b) {\n    btrc_Matrix4x4 result;\n    result.columns[0].x ='
-            ' a.columns[0].x - b.columns[0].x;\n    result.columns[0].y = a.columns[0]'
-            '.y - b.columns[0].y;\n    result.columns[0].z = a.columns[0].z - b.column'
-            's[0].z;\n    result.columns[0].w = a.columns[0].w - b.columns[0].w;\n    r'
-            'esult.columns[1].x = a.columns[1].x - b.columns[1].x;\n    result.columns'
-            '[1].y = a.columns[1].y - b.columns[1].y;\n    result.columns[1].z = a.col'
-            'umns[1].z - b.columns[1].z;\n    result.columns[1].w = a.columns[1].w - b'
-            '.columns[1].w;\n    result.columns[2].x = a.columns[2].x - b.columns[2].x'
-            ';\n    result.columns[2].y = a.columns[2].y - b.columns[2].y;\n    result.'
-            'columns[2].z = a.columns[2].z - b.columns[2].z;\n    result.columns[2].w '
-            '= a.columns[2].w - b.columns[2].w;\n    result.columns[3].x = a.columns[3'
-            '].x - b.columns[3].x;\n    result.columns[3].y = a.columns[3].y - b.colum'
-            'ns[3].y;\n    result.columns[3].z = a.columns[3].z - b.columns[3].z;\n    '
-            'result.columns[3].w = a.columns[3].w - b.columns[3].w;\n    return result'
-            ';\n}'
-        ),
-        depends_on=('__btrc_gpu_value_types',),
-        required_headers=(),
-        provided_types=(),
-        provided_objects=(),
-        source_visible=False,
-        realtime_effect='safe',
-    ),
-    GeneratedRuntimeHelperRow(
-        category='gpu',
-        name='__btrc_gpu_mul_Matrix4x4',
-        c_source=(
-            '/* The linear-algebra product; each element sums its products in column '
-            'order. */\nstatic inline btrc_Matrix4x4 __btrc_gpu_mul_Matrix4x4(btrc_Mat'
-            'rix4x4 a, btrc_Matrix4x4 b) {\n    btrc_Matrix4x4 result;\n    {\n        f'
-            'loat sum = a.columns[0].x * b.columns[0].x;\n        float product1 = a.c'
-            'olumns[1].x * b.columns[0].y;\n        sum = sum + product1;\n        floa'
-            't product2 = a.columns[2].x * b.columns[0].z;\n        sum = sum + produc'
-            't2;\n        float product3 = a.columns[3].x * b.columns[0].w;\n        su'
-            'm = sum + product3;\n        result.columns[0].x = sum;\n    }\n    {\n     '
-            '   float sum = a.columns[0].y * b.columns[0].x;\n        float product1 ='
-            ' a.columns[1].y * b.columns[0].y;\n        sum = sum + product1;\n        '
-            'float product2 = a.columns[2].y * b.columns[0].z;\n        sum = sum + pr'
-            'oduct2;\n        float product3 = a.columns[3].y * b.columns[0].w;\n      '
-            '  sum = sum + product3;\n        result.columns[0].y = sum;\n    }\n    {\n '
-            '       float sum = a.columns[0].z * b.columns[0].x;\n        float produc'
-            't1 = a.columns[1].z * b.columns[0].y;\n        sum = sum + product1;\n    '
-            '    float product2 = a.columns[2].z * b.columns[0].z;\n        sum = sum '
-            '+ product2;\n        float product3 = a.columns[3].z * b.columns[0].w;\n  '
-            '      sum = sum + product3;\n        result.columns[0].z = sum;\n    }\n   '
-            ' {\n        float sum = a.columns[0].w * b.columns[0].x;\n        float pr'
-            'oduct1 = a.columns[1].w * b.columns[0].y;\n        sum = sum + product1;\n'
-            '        float product2 = a.columns[2].w * b.columns[0].z;\n        sum = '
-            'sum + product2;\n        float product3 = a.columns[3].w * b.columns[0].w'
-            ';\n        sum = sum + product3;\n        result.columns[0].w = sum;\n    }'
-            '\n    {\n        float sum = a.columns[0].x * b.columns[1].x;\n        floa'
-            't product1 = a.columns[1].x * b.columns[1].y;\n        sum = sum + produc'
-            't1;\n        float product2 = a.columns[2].x * b.columns[1].z;\n        su'
-            'm = sum + product2;\n        float product3 = a.columns[3].x * b.columns['
-            '1].w;\n        sum = sum + product3;\n        result.columns[1].x = sum;\n '
-            '   }\n    {\n        float sum = a.columns[0].y * b.columns[1].x;\n        '
-            'float product1 = a.columns[1].y * b.columns[1].y;\n        sum = sum + pr'
-            'oduct1;\n        float product2 = a.columns[2].y * b.columns[1].z;\n      '
-            '  sum = sum + product2;\n        float product3 = a.columns[3].y * b.colu'
-            'mns[1].w;\n        sum = sum + product3;\n        result.columns[1].y = su'
-            'm;\n    }\n    {\n        float sum = a.columns[0].z * b.columns[1].x;\n    '
-            '    float product1 = a.columns[1].z * b.columns[1].y;\n        sum = sum '
-            '+ product1;\n        float product2 = a.columns[2].z * b.columns[1].z;\n  '
-            '      sum = sum + product2;\n        float product3 = a.columns[3].z * b.'
-            'columns[1].w;\n        sum = sum + product3;\n        result.columns[1].z '
-            '= sum;\n    }\n    {\n        float sum = a.columns[0].w * b.columns[1].x;\n'
-            '        float product1 = a.columns[1].w * b.columns[1].y;\n        sum = '
-            'sum + product1;\n        float product2 = a.columns[2].w * b.columns[1].z'
-            ';\n        sum = sum + product2;\n        float product3 = a.columns[3].w '
-            '* b.columns[1].w;\n        sum = sum + product3;\n        result.columns[1'
-            '].w = sum;\n    }\n    {\n        float sum = a.columns[0].x * b.columns[2]'
-            '.x;\n        float product1 = a.columns[1].x * b.columns[2].y;\n        su'
-            'm = sum + product1;\n        float product2 = a.columns[2].x * b.columns['
-            '2].z;\n        sum = sum + product2;\n        float product3 = a.columns[3'
-            '].x * b.columns[2].w;\n        sum = sum + product3;\n        result.colum'
-            'ns[2].x = sum;\n    }\n    {\n        float sum = a.columns[0].y * b.column'
-            's[2].x;\n        float product1 = a.columns[1].y * b.columns[2].y;\n      '
-            '  sum = sum + product1;\n        float product2 = a.columns[2].y * b.colu'
-            'mns[2].z;\n        sum = sum + product2;\n        float product3 = a.colum'
-            'ns[3].y * b.columns[2].w;\n        sum = sum + product3;\n        result.c'
-            'olumns[2].y = sum;\n    }\n    {\n        float sum = a.columns[0].z * b.co'
-            'lumns[2].x;\n        float product1 = a.columns[1].z * b.columns[2].y;\n  '
-            '      sum = sum + product1;\n        float product2 = a.columns[2].z * b.'
-            'columns[2].z;\n        sum = sum + product2;\n        float product3 = a.c'
-            'olumns[3].z * b.columns[2].w;\n        sum = sum + product3;\n        resu'
-            'lt.columns[2].z = sum;\n    }\n    {\n        float sum = a.columns[0].w * '
-            'b.columns[2].x;\n        float product1 = a.columns[1].w * b.columns[2].y'
-            ';\n        sum = sum + product1;\n        float product2 = a.columns[2].w '
-            '* b.columns[2].z;\n        sum = sum + product2;\n        float product3 ='
-            ' a.columns[3].w * b.columns[2].w;\n        sum = sum + product3;\n        '
-            'result.columns[2].w = sum;\n    }\n    {\n        float sum = a.columns[0].'
-            'x * b.columns[3].x;\n        float product1 = a.columns[1].x * b.columns['
-            '3].y;\n        sum = sum + product1;\n        float product2 = a.columns[2'
-            '].x * b.columns[3].z;\n        sum = sum + product2;\n        float produc'
-            't3 = a.columns[3].x * b.columns[3].w;\n        sum = sum + product3;\n    '
-            '    result.columns[3].x = sum;\n    }\n    {\n        float sum = a.columns'
-            '[0].y * b.columns[3].x;\n        float product1 = a.columns[1].y * b.colu'
-            'mns[3].y;\n        sum = sum + product1;\n        float product2 = a.colum'
-            'ns[2].y * b.columns[3].z;\n        sum = sum + product2;\n        float pr'
-            'oduct3 = a.columns[3].y * b.columns[3].w;\n        sum = sum + product3;\n'
-            '        result.columns[3].y = sum;\n    }\n    {\n        float sum = a.col'
-            'umns[0].z * b.columns[3].x;\n        float product1 = a.columns[1].z * b.'
-            'columns[3].y;\n        sum = sum + product1;\n        float product2 = a.c'
-            'olumns[2].z * b.columns[3].z;\n        sum = sum + product2;\n        floa'
-            't product3 = a.columns[3].z * b.columns[3].w;\n        sum = sum + produc'
-            't3;\n        result.columns[3].z = sum;\n    }\n    {\n        float sum = a'
-            '.columns[0].w * b.columns[3].x;\n        float product1 = a.columns[1].w '
-            '* b.columns[3].y;\n        sum = sum + product1;\n        float product2 ='
-            ' a.columns[2].w * b.columns[3].z;\n        sum = sum + product2;\n        '
-            'float product3 = a.columns[3].w * b.columns[3].w;\n        sum = sum + pr'
-            'oduct3;\n        result.columns[3].w = sum;\n    }\n    return result;\n}'
-        ),
-        depends_on=('__btrc_gpu_value_types',),
-        required_headers=(),
-        provided_types=(),
-        provided_objects=(),
-        source_visible=False,
-        realtime_effect='safe',
-    ),
-    GeneratedRuntimeHelperRow(
-        category='gpu',
-        name='__btrc_gpu_mulvec_Matrix4x4',
-        c_source=(
-            '/* Matrix times column vector. */\nstatic inline btrc_Float4 __btrc_gpu_m'
-            'ulvec_Matrix4x4(btrc_Matrix4x4 m, btrc_Float4 v) {\n    btrc_Float4 resul'
-            't;\n    {\n        float sum = m.columns[0].x * v.x;\n        float product'
-            '1 = m.columns[1].x * v.y;\n        sum = sum + product1;\n        float pr'
-            'oduct2 = m.columns[2].x * v.z;\n        sum = sum + product2;\n        flo'
-            'at product3 = m.columns[3].x * v.w;\n        sum = sum + product3;\n      '
-            '  result.x = sum;\n    }\n    {\n        float sum = m.columns[0].y * v.x;\n'
-            '        float product1 = m.columns[1].y * v.y;\n        sum = sum + produ'
-            'ct1;\n        float product2 = m.columns[2].y * v.z;\n        sum = sum + '
-            'product2;\n        float product3 = m.columns[3].y * v.w;\n        sum = s'
-            'um + product3;\n        result.y = sum;\n    }\n    {\n        float sum = m'
-            '.columns[0].z * v.x;\n        float product1 = m.columns[1].z * v.y;\n    '
-            '    sum = sum + product1;\n        float product2 = m.columns[2].z * v.z;'
-            '\n        sum = sum + product2;\n        float product3 = m.columns[3].z *'
-            ' v.w;\n        sum = sum + product3;\n        result.z = sum;\n    }\n    {\n'
-            '        float sum = m.columns[0].w * v.x;\n        float product1 = m.col'
-            'umns[1].w * v.y;\n        sum = sum + product1;\n        float product2 = '
-            'm.columns[2].w * v.z;\n        sum = sum + product2;\n        float produc'
-            't3 = m.columns[3].w * v.w;\n        sum = sum + product3;\n        result.'
-            'w = sum;\n    }\n    return result;\n}'
-        ),
-        depends_on=('__btrc_gpu_value_types',),
-        required_headers=(),
-        provided_types=(),
-        provided_objects=(),
-        source_visible=False,
-        realtime_effect='safe',
-    ),
-    GeneratedRuntimeHelperRow(
-        category='gpu',
-        name='__btrc_gpu_vecmul_Matrix4x4',
-        c_source=(
-            '/* Row vector times matrix. */\nstatic inline btrc_Float4 __btrc_gpu_vecm'
-            'ul_Matrix4x4(btrc_Float4 v, btrc_Matrix4x4 m) {\n    btrc_Float4 result;\n'
-            '    {\n        float sum = v.x * m.columns[0].x;\n        float product1 ='
-            ' v.y * m.columns[0].y;\n        sum = sum + product1;\n        float produ'
-            'ct2 = v.z * m.columns[0].z;\n        sum = sum + product2;\n        float '
-            'product3 = v.w * m.columns[0].w;\n        sum = sum + product3;\n        r'
-            'esult.x = sum;\n    }\n    {\n        float sum = v.x * m.columns[1].x;\n   '
-            '     float product1 = v.y * m.columns[1].y;\n        sum = sum + product1'
-            ';\n        float product2 = v.z * m.columns[1].z;\n        sum = sum + pro'
-            'duct2;\n        float product3 = v.w * m.columns[1].w;\n        sum = sum '
-            '+ product3;\n        result.y = sum;\n    }\n    {\n        float sum = v.x '
-            '* m.columns[2].x;\n        float product1 = v.y * m.columns[2].y;\n       '
-            ' sum = sum + product1;\n        float product2 = v.z * m.columns[2].z;\n  '
-            '      sum = sum + product2;\n        float product3 = v.w * m.columns[2].'
-            'w;\n        sum = sum + product3;\n        result.z = sum;\n    }\n    {\n   '
-            '     float sum = v.x * m.columns[3].x;\n        float product1 = v.y * m.'
-            'columns[3].y;\n        sum = sum + product1;\n        float product2 = v.z'
-            ' * m.columns[3].z;\n        sum = sum + product2;\n        float product3 '
-            '= v.w * m.columns[3].w;\n        sum = sum + product3;\n        result.w ='
-            ' sum;\n    }\n    return result;\n}'
-        ),
-        depends_on=('__btrc_gpu_value_types',),
-        required_headers=(),
-        provided_types=(),
-        provided_objects=(),
-        source_visible=False,
-        realtime_effect='safe',
-    ),
-    GeneratedRuntimeHelperRow(
-        category='gpu',
-        name='__btrc_gpu_scale_Matrix4x4',
-        c_source=(
-            'static inline btrc_Matrix4x4 __btrc_gpu_scale_Matrix4x4(btrc_Matrix4x4 m'
-            ', float s) {\n    btrc_Matrix4x4 result;\n    result.columns[0].x = m.colu'
-            'mns[0].x * s;\n    result.columns[0].y = m.columns[0].y * s;\n    result.c'
-            'olumns[0].z = m.columns[0].z * s;\n    result.columns[0].w = m.columns[0]'
-            '.w * s;\n    result.columns[1].x = m.columns[1].x * s;\n    result.columns'
-            '[1].y = m.columns[1].y * s;\n    result.columns[1].z = m.columns[1].z * s'
-            ';\n    result.columns[1].w = m.columns[1].w * s;\n    result.columns[2].x '
-            '= m.columns[2].x * s;\n    result.columns[2].y = m.columns[2].y * s;\n    '
-            'result.columns[2].z = m.columns[2].z * s;\n    result.columns[2].w = m.co'
-            'lumns[2].w * s;\n    result.columns[3].x = m.columns[3].x * s;\n    result'
-            '.columns[3].y = m.columns[3].y * s;\n    result.columns[3].z = m.columns['
-            '3].z * s;\n    result.columns[3].w = m.columns[3].w * s;\n    return resul'
-            't;\n}'
-        ),
-        depends_on=('__btrc_gpu_value_types',),
-        required_headers=(),
-        provided_types=(),
-        provided_objects=(),
-        source_visible=False,
-        realtime_effect='safe',
-    ),
-    GeneratedRuntimeHelperRow(
-        category='gpu',
-        name='__btrc_gpu_make_Matrix4x4',
-        c_source=(
-            'static inline btrc_Matrix4x4 __btrc_gpu_make_Matrix4x4(btrc_Float4 c0, b'
-            'trc_Float4 c1, btrc_Float4 c2, btrc_Float4 c3) {\n    btrc_Matrix4x4 resu'
-            'lt;\n    result.columns[0] = c0;\n    result.columns[1] = c1;\n    result.c'
-            'olumns[2] = c2;\n    result.columns[3] = c3;\n    return result;\n}'
-        ),
-        depends_on=('__btrc_gpu_value_types',),
-        required_headers=(),
-        provided_types=(),
-        provided_objects=(),
-        source_visible=False,
-        realtime_effect='safe',
-    ),
-    GeneratedRuntimeHelperRow(
-        category='gpu',
-        name='__btrc_gpu_splat_Matrix4x4',
-        c_source=(
-            '/* s on the diagonal, zero elsewhere. */\nstatic inline btrc_Matrix4x4 __'
-            'btrc_gpu_splat_Matrix4x4(float s) {\n    btrc_Matrix4x4 result;\n    resul'
-            't.columns[0].x = s;\n    result.columns[0].y = 0.0f;\n    result.columns[0'
-            '].z = 0.0f;\n    result.columns[0].w = 0.0f;\n    result.columns[1].x = 0.'
-            '0f;\n    result.columns[1].y = s;\n    result.columns[1].z = 0.0f;\n    res'
-            'ult.columns[1].w = 0.0f;\n    result.columns[2].x = 0.0f;\n    result.colu'
-            'mns[2].y = 0.0f;\n    result.columns[2].z = s;\n    result.columns[2].w = '
-            '0.0f;\n    result.columns[3].x = 0.0f;\n    result.columns[3].y = 0.0f;\n  '
-            '  result.columns[3].z = 0.0f;\n    result.columns[3].w = s;\n    return re'
-            'sult;\n}'
-        ),
-        depends_on=('__btrc_gpu_value_types',),
-        required_headers=(),
-        provided_types=(),
-        provided_objects=(),
-        source_visible=False,
-        realtime_effect='safe',
-    ),
-    GeneratedRuntimeHelperRow(
-        category='gpu',
-        name='__btrc_gpu_get_Matrix4x4',
-        c_source=(
-            '/* Column c; zero outside the matrix. */\nstatic inline btrc_Float4 __btr'
-            'c_gpu_get_Matrix4x4(btrc_Matrix4x4 m, int64_t c) {\n    btrc_Float4 zero;'
-            '\n    if (c >= 0 && c < 4) {\n        return m.columns[c];\n    }\n    zero.'
-            'x = 0.0f;\n    zero.y = 0.0f;\n    zero.z = 0.0f;\n    zero.w = 0.0f;\n    r'
-            'eturn zero;\n}'
-        ),
-        depends_on=('__btrc_gpu_value_types',),
-        required_headers=(),
-        provided_types=(),
-        provided_objects=(),
-        source_visible=False,
-        realtime_effect='safe',
-    ),
-    GeneratedRuntimeHelperRow(
-        category='gpu',
         name='__btrc_gpu_at_Matrix4x4',
         c_source=(
             '/* Column c as storage; outside the matrix a write is discarded and a re'
@@ -16473,120 +15946,6 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
             ';\n    if (c >= 0 && c < 4) {\n        return &m->columns[c];\n    }\n    di'
             'scarded.x = 0.0f;\n    discarded.y = 0.0f;\n    discarded.z = 0.0f;\n    di'
             'scarded.w = 0.0f;\n    return &discarded;\n}'
-        ),
-        depends_on=('__btrc_gpu_value_types',),
-        required_headers=(),
-        provided_types=(),
-        provided_objects=(),
-        source_visible=False,
-        realtime_effect='safe',
-    ),
-    GeneratedRuntimeHelperRow(
-        category='gpu',
-        name='__btrc_gpu_transpose_Matrix4x4',
-        c_source=(
-            'static inline btrc_Matrix4x4 __btrc_gpu_transpose_Matrix4x4(btrc_Matrix4'
-            'x4 m) {\n    btrc_Matrix4x4 result;\n    result.columns[0].x = m.columns[0'
-            '].x;\n    result.columns[0].y = m.columns[1].x;\n    result.columns[0].z ='
-            ' m.columns[2].x;\n    result.columns[0].w = m.columns[3].x;\n    result.co'
-            'lumns[1].x = m.columns[0].y;\n    result.columns[1].y = m.columns[1].y;\n '
-            '   result.columns[1].z = m.columns[2].y;\n    result.columns[1].w = m.col'
-            'umns[3].y;\n    result.columns[2].x = m.columns[0].z;\n    result.columns['
-            '2].y = m.columns[1].z;\n    result.columns[2].z = m.columns[2].z;\n    res'
-            'ult.columns[2].w = m.columns[3].z;\n    result.columns[3].x = m.columns[0'
-            '].w;\n    result.columns[3].y = m.columns[1].w;\n    result.columns[3].z ='
-            ' m.columns[2].w;\n    result.columns[3].w = m.columns[3].w;\n    return re'
-            'sult;\n}'
-        ),
-        depends_on=('__btrc_gpu_value_types',),
-        required_headers=(),
-        provided_types=(),
-        provided_objects=(),
-        source_visible=False,
-        realtime_effect='safe',
-    ),
-    GeneratedRuntimeHelperRow(
-        category='gpu',
-        name='__btrc_gpu_resize_Matrix3x3',
-        c_source=(
-            '/* The upper-left 3x3 of a 4x4 matrix. */\nstatic inline btrc_Matrix3x3 _'
-            '_btrc_gpu_resize_Matrix3x3(btrc_Matrix4x4 m) {\n    btrc_Matrix3x3 result'
-            ';\n    result.columns[0].x = m.columns[0].x;\n    result.columns[0].y = m.'
-            'columns[0].y;\n    result.columns[0].z = m.columns[0].z;\n    result.colum'
-            'ns[1].x = m.columns[1].x;\n    result.columns[1].y = m.columns[1].y;\n    '
-            'result.columns[1].z = m.columns[1].z;\n    result.columns[2].x = m.column'
-            's[2].x;\n    result.columns[2].y = m.columns[2].y;\n    result.columns[2].'
-            'z = m.columns[2].z;\n    return result;\n}'
-        ),
-        depends_on=('__btrc_gpu_value_types',),
-        required_headers=(),
-        provided_types=(),
-        provided_objects=(),
-        source_visible=False,
-        realtime_effect='safe',
-    ),
-    GeneratedRuntimeHelperRow(
-        category='gpu',
-        name='__btrc_gpu_determinant_Matrix3x3',
-        c_source=(
-            '/* Laplace expansion along row 0, element m[c][r] = m.columns[c] compone'
-            'nt r. */\nstatic inline float __btrc_gpu_determinant_Matrix3x3(btrc_Matri'
-            'x3x3 m) {\n    float t1 = m.columns[1].y * m.columns[2].z;\n    float t2 ='
-            ' m.columns[2].y * m.columns[1].z;\n    float t3 = t1 - t2;\n    float t4 ='
-            ' m.columns[0].x * t3;\n    float t5 = m.columns[0].y * m.columns[2].z;\n  '
-            '  float t6 = m.columns[2].y * m.columns[0].z;\n    float t7 = t5 - t6;\n  '
-            '  float t8 = m.columns[1].x * t7;\n    float t9 = t4 - t8;\n    float t10 '
-            '= m.columns[0].y * m.columns[1].z;\n    float t11 = m.columns[1].y * m.co'
-            'lumns[0].z;\n    float t12 = t10 - t11;\n    float t13 = m.columns[2].x * '
-            't12;\n    float t14 = t9 + t13;\n    return t14;\n}'
-        ),
-        depends_on=('__btrc_gpu_value_types',),
-        required_headers=(),
-        provided_types=(),
-        provided_objects=(),
-        source_visible=False,
-        realtime_effect='safe',
-    ),
-    GeneratedRuntimeHelperRow(
-        category='gpu',
-        name='__btrc_gpu_determinant_Matrix4x4',
-        c_source=(
-            '/* Laplace expansion along row 0, element m[c][r] = m.columns[c] compone'
-            'nt r. */\nstatic inline float __btrc_gpu_determinant_Matrix4x4(btrc_Matri'
-            'x4x4 m) {\n    float t1 = m.columns[2].z * m.columns[3].w;\n    float t2 ='
-            ' m.columns[3].z * m.columns[2].w;\n    float t3 = t1 - t2;\n    float t4 ='
-            ' m.columns[1].y * t3;\n    float t5 = m.columns[1].z * m.columns[3].w;\n  '
-            '  float t6 = m.columns[3].z * m.columns[1].w;\n    float t7 = t5 - t6;\n  '
-            '  float t8 = m.columns[2].y * t7;\n    float t9 = t4 - t8;\n    float t10 '
-            '= m.columns[1].z * m.columns[2].w;\n    float t11 = m.columns[2].z * m.co'
-            'lumns[1].w;\n    float t12 = t10 - t11;\n    float t13 = m.columns[3].y * '
-            't12;\n    float t14 = t9 + t13;\n    float t15 = m.columns[0].x * t14;\n   '
-            ' float t16 = m.columns[2].z * m.columns[3].w;\n    float t17 = m.columns['
-            '3].z * m.columns[2].w;\n    float t18 = t16 - t17;\n    float t19 = m.colu'
-            'mns[0].y * t18;\n    float t20 = m.columns[0].z * m.columns[3].w;\n    flo'
-            'at t21 = m.columns[3].z * m.columns[0].w;\n    float t22 = t20 - t21;\n   '
-            ' float t23 = m.columns[2].y * t22;\n    float t24 = t19 - t23;\n    float '
-            't25 = m.columns[0].z * m.columns[2].w;\n    float t26 = m.columns[2].z * '
-            'm.columns[0].w;\n    float t27 = t25 - t26;\n    float t28 = m.columns[3].'
-            'y * t27;\n    float t29 = t24 + t28;\n    float t30 = m.columns[1].x * t29'
-            ';\n    float t31 = t15 - t30;\n    float t32 = m.columns[1].z * m.columns['
-            '3].w;\n    float t33 = m.columns[3].z * m.columns[1].w;\n    float t34 = t'
-            '32 - t33;\n    float t35 = m.columns[0].y * t34;\n    float t36 = m.column'
-            's[0].z * m.columns[3].w;\n    float t37 = m.columns[3].z * m.columns[0].w'
-            ';\n    float t38 = t36 - t37;\n    float t39 = m.columns[1].y * t38;\n    f'
-            'loat t40 = t35 - t39;\n    float t41 = m.columns[0].z * m.columns[1].w;\n '
-            '   float t42 = m.columns[1].z * m.columns[0].w;\n    float t43 = t41 - t4'
-            '2;\n    float t44 = m.columns[3].y * t43;\n    float t45 = t40 + t44;\n    '
-            'float t46 = m.columns[2].x * t45;\n    float t47 = t31 + t46;\n    float t'
-            '48 = m.columns[1].z * m.columns[2].w;\n    float t49 = m.columns[2].z * m'
-            '.columns[1].w;\n    float t50 = t48 - t49;\n    float t51 = m.columns[0].y'
-            ' * t50;\n    float t52 = m.columns[0].z * m.columns[2].w;\n    float t53 ='
-            ' m.columns[2].z * m.columns[0].w;\n    float t54 = t52 - t53;\n    float t'
-            '55 = m.columns[1].y * t54;\n    float t56 = t51 - t55;\n    float t57 = m.'
-            'columns[0].z * m.columns[1].w;\n    float t58 = m.columns[1].z * m.column'
-            's[0].w;\n    float t59 = t57 - t58;\n    float t60 = m.columns[2].y * t59;'
-            '\n    float t61 = t56 + t60;\n    float t62 = m.columns[3].x * t61;\n    fl'
-            'oat t63 = t47 - t62;\n    return t63;\n}'
         ),
         depends_on=('__btrc_gpu_value_types',),
         required_headers=(),
@@ -24799,6 +24158,578 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
             'header_of(object);\n    header->suppress_hook = 1;\n    __btrc_arc_release'
             '_acyclic(object, NULL);\n}'
         ),
+    ),
+    GeneratedRuntimeHelperRow(
+        category='gpu',
+        name='__btrc_gpu_make_Matrix3x3',
+        c_source=(
+            'static inline BtrcGpuMatrix3x3 __btrc_gpu_make_Matrix3x3(BtrcGpuFloat3 c'
+            '0, BtrcGpuFloat3 c1, BtrcGpuFloat3 c2) {\n    BtrcGpuMatrix3x3 result;\n  '
+            '  BtrcGpuFloat3* __btrc_storage_receiver_1;\n    int __btrc_storage_index'
+            '_2;\n    (void)(((__btrc_storage_receiver_1 = result.columns), (__btrc_st'
+            'orage_index_2 = 0), (__btrc_storage_receiver_1[__btrc_storage_index_2] ='
+            ' c0)));\n    BtrcGpuFloat3* __btrc_storage_receiver_3;\n    int __btrc_sto'
+            'rage_index_4;\n    (void)(((__btrc_storage_receiver_3 = result.columns), '
+            '(__btrc_storage_index_4 = 1), (__btrc_storage_receiver_3[__btrc_storage_'
+            'index_4] = c1)));\n    BtrcGpuFloat3* __btrc_storage_receiver_5;\n    int '
+            '__btrc_storage_index_6;\n    (void)(((__btrc_storage_receiver_5 = result.'
+            'columns), (__btrc_storage_index_6 = 2), (__btrc_storage_receiver_5[__btr'
+            'c_storage_index_6] = c2)));\n    return result;\n}'
+        ),
+        depends_on=('__btrc_gpu_value_types',),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='safe',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='gpu',
+        name='__btrc_gpu_add_Matrix3x3',
+        c_source=(
+            'static inline BtrcGpuMatrix3x3 __btrc_gpu_add_Matrix3x3(BtrcGpuMatrix3x3'
+            ' a, BtrcGpuMatrix3x3 b) {\n    BtrcGpuFloat3 __btrc_call_operand_1;\n    B'
+            'trcGpuFloat3 __btrc_call_operand_2;\n    BtrcGpuFloat3 __btrc_call_operan'
+            'd_3;\n    BtrcGpuMatrix3x3 __btrc_call_result_4;\n    return ((__btrc_call'
+            '_operand_1 = __btrc_gpu_add_Float3(a.columns[0], b.columns[0])), (__btrc'
+            '_call_operand_2 = __btrc_gpu_add_Float3(a.columns[1], b.columns[1])), (_'
+            '_btrc_call_operand_3 = __btrc_gpu_add_Float3(a.columns[2], b.columns[2])'
+            '), (__btrc_call_result_4 = __btrc_gpu_make_Matrix3x3(__btrc_call_operand'
+            '_1, __btrc_call_operand_2, __btrc_call_operand_3)), __btrc_call_result_4'
+            ');\n}'
+        ),
+        depends_on=('__btrc_gpu_value_types', '__btrc_gpu_make_Matrix3x3', '__btrc_gpu_add_Float3'),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='safe',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='gpu',
+        name='__btrc_gpu_sub_Matrix3x3',
+        c_source=(
+            'static inline BtrcGpuMatrix3x3 __btrc_gpu_sub_Matrix3x3(BtrcGpuMatrix3x3'
+            ' a, BtrcGpuMatrix3x3 b) {\n    BtrcGpuFloat3 __btrc_call_operand_1;\n    B'
+            'trcGpuFloat3 __btrc_call_operand_2;\n    BtrcGpuFloat3 __btrc_call_operan'
+            'd_3;\n    BtrcGpuMatrix3x3 __btrc_call_result_4;\n    return ((__btrc_call'
+            '_operand_1 = __btrc_gpu_sub_Float3(a.columns[0], b.columns[0])), (__btrc'
+            '_call_operand_2 = __btrc_gpu_sub_Float3(a.columns[1], b.columns[1])), (_'
+            '_btrc_call_operand_3 = __btrc_gpu_sub_Float3(a.columns[2], b.columns[2])'
+            '), (__btrc_call_result_4 = __btrc_gpu_make_Matrix3x3(__btrc_call_operand'
+            '_1, __btrc_call_operand_2, __btrc_call_operand_3)), __btrc_call_result_4'
+            ');\n}'
+        ),
+        depends_on=('__btrc_gpu_value_types', '__btrc_gpu_make_Matrix3x3', '__btrc_gpu_sub_Float3'),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='safe',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='gpu',
+        name='__btrc_gpu_splat_Matrix3x3',
+        c_source=(
+            'static inline BtrcGpuMatrix3x3 __btrc_gpu_splat_Matrix3x3(float s) {\n   '
+            ' BtrcGpuFloat3 __btrc_call_operand_1;\n    BtrcGpuFloat3 __btrc_call_oper'
+            'and_2;\n    BtrcGpuFloat3 __btrc_call_operand_3;\n    BtrcGpuMatrix3x3 __b'
+            'trc_call_result_4;\n    return ((__btrc_call_operand_1 = __btrc_gpu_make_'
+            'Float3(s, 0.0f, 0.0f)), (__btrc_call_operand_2 = __btrc_gpu_make_Float3('
+            '0.0f, s, 0.0f)), (__btrc_call_operand_3 = __btrc_gpu_make_Float3(0.0f, 0'
+            '.0f, s)), (__btrc_call_result_4 = __btrc_gpu_make_Matrix3x3(__btrc_call_'
+            'operand_1, __btrc_call_operand_2, __btrc_call_operand_3)), __btrc_call_r'
+            'esult_4);\n}'
+        ),
+        depends_on=('__btrc_gpu_value_types', '__btrc_gpu_make_Matrix3x3', '__btrc_gpu_make_Float3'),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='safe',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='gpu',
+        name='__btrc_gpu_transpose_Matrix3x3',
+        c_source=(
+            'static inline BtrcGpuMatrix3x3 __btrc_gpu_transpose_Matrix3x3(BtrcGpuMat'
+            'rix3x3 m) {\n    BtrcGpuFloat3 __btrc_call_operand_1;\n    BtrcGpuFloat3 _'
+            '_btrc_call_operand_2;\n    BtrcGpuFloat3 __btrc_call_operand_3;\n    BtrcG'
+            'puMatrix3x3 __btrc_call_result_4;\n    return ((__btrc_call_operand_1 = _'
+            '_btrc_gpu_make_Float3(m.columns[0].x, m.columns[1].x, m.columns[2].x)), '
+            '(__btrc_call_operand_2 = __btrc_gpu_make_Float3(m.columns[0].y, m.column'
+            's[1].y, m.columns[2].y)), (__btrc_call_operand_3 = __btrc_gpu_make_Float'
+            '3(m.columns[0].z, m.columns[1].z, m.columns[2].z)), (__btrc_call_result_'
+            '4 = __btrc_gpu_make_Matrix3x3(__btrc_call_operand_1, __btrc_call_operand'
+            '_2, __btrc_call_operand_3)), __btrc_call_result_4);\n}'
+        ),
+        depends_on=('__btrc_gpu_value_types', '__btrc_gpu_make_Matrix3x3', '__btrc_gpu_make_Float3'),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='safe',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='gpu',
+        name='__btrc_gpu_get_Matrix3x3',
+        c_source=(
+            'static inline BtrcGpuFloat3 __btrc_gpu_get_Matrix3x3(BtrcGpuMatrix3x3 m,'
+            ' int64_t c) {\n    if (((long long)c) == ((long long)0)) {\n        return'
+            ' m.columns[0];\n    }\n    if (((long long)c) == ((long long)1)) {\n       '
+            ' return m.columns[1];\n    }\n    if (((long long)c) == ((long long)2)) {\n'
+            '        return m.columns[2];\n    }\n    return __btrc_gpu_splat_Float3(0.'
+            '0f);\n}'
+        ),
+        depends_on=('__btrc_gpu_value_types', '__btrc_gpu_splat_Float3'),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='safe',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='gpu',
+        name='__btrc_gpu_scale_Matrix3x3',
+        c_source=(
+            'static inline BtrcGpuMatrix3x3 __btrc_gpu_scale_Matrix3x3(BtrcGpuMatrix3'
+            'x3 m, float s) {\n    BtrcGpuFloat3 scale = __btrc_gpu_splat_Float3(s);\n '
+            '   BtrcGpuFloat3 __btrc_call_operand_1;\n    BtrcGpuFloat3 __btrc_call_op'
+            'erand_2;\n    BtrcGpuFloat3 __btrc_call_operand_3;\n    BtrcGpuMatrix3x3 _'
+            '_btrc_call_result_4;\n    return ((__btrc_call_operand_1 = __btrc_gpu_mul'
+            '_Float3(m.columns[0], scale)), (__btrc_call_operand_2 = __btrc_gpu_mul_F'
+            'loat3(m.columns[1], scale)), (__btrc_call_operand_3 = __btrc_gpu_mul_Flo'
+            'at3(m.columns[2], scale)), (__btrc_call_result_4 = __btrc_gpu_make_Matri'
+            'x3x3(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3'
+            ')), __btrc_call_result_4);\n}'
+        ),
+        depends_on=('__btrc_gpu_value_types', '__btrc_gpu_splat_Float3', '__btrc_gpu_make_Matrix3x3', '__btrc_gpu_mul_Float3'),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='safe',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='gpu',
+        name='__btrc_gpu_vecmul_Matrix3x3',
+        c_source=(
+            'static inline BtrcGpuFloat3 __btrc_gpu_vecmul_Matrix3x3(BtrcGpuFloat3 v,'
+            ' BtrcGpuMatrix3x3 m) {\n    float __btrc_call_operand_1;\n    float __btrc'
+            '_call_operand_2;\n    float __btrc_call_operand_3;\n    BtrcGpuFloat3 __bt'
+            'rc_call_result_4;\n    return ((__btrc_call_operand_1 = __btrc_gpu_dot_Fl'
+            'oat3(v, m.columns[0])), (__btrc_call_operand_2 = __btrc_gpu_dot_Float3(v'
+            ', m.columns[1])), (__btrc_call_operand_3 = __btrc_gpu_dot_Float3(v, m.co'
+            'lumns[2])), (__btrc_call_result_4 = __btrc_gpu_make_Float3(__btrc_call_o'
+            'perand_1, __btrc_call_operand_2, __btrc_call_operand_3)), __btrc_call_re'
+            'sult_4);\n}'
+        ),
+        depends_on=('__btrc_gpu_value_types', '__btrc_gpu_make_Float3', '__btrc_gpu_dot_Float3'),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='safe',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='gpu',
+        name='__btrc_gpu_mulvec_Matrix3x3',
+        c_source=(
+            'static inline BtrcGpuFloat3 __btrc_gpu_mulvec_Matrix3x3(BtrcGpuMatrix3x3'
+            ' m, BtrcGpuFloat3 v) {\n    BtrcGpuFloat3 __btrc_call_operand_1;\n    Btrc'
+            'GpuFloat3 __btrc_call_operand_2;\n    BtrcGpuFloat3 __btrc_call_result_3;'
+            '\n    BtrcGpuFloat3 sum = ((__btrc_call_operand_1 = m.columns[0]), (__btr'
+            'c_call_operand_2 = __btrc_gpu_splat_Float3(v.x)), (__btrc_call_result_3 '
+            '= __btrc_gpu_mul_Float3(__btrc_call_operand_1, __btrc_call_operand_2)), '
+            '__btrc_call_result_3);\n    BtrcGpuFloat3 __btrc_call_operand_4;\n    Btrc'
+            'GpuFloat3 __btrc_call_operand_8;\n    BtrcGpuFloat3 __btrc_call_result_9;'
+            '\n    BtrcGpuFloat3 __btrc_call_operand_5;\n    BtrcGpuFloat3 __btrc_call_'
+            'operand_6;\n    BtrcGpuFloat3 __btrc_call_result_7;\n    (void)((sum = ((_'
+            '_btrc_call_operand_4 = sum), (__btrc_call_operand_8 = ((__btrc_call_oper'
+            'and_5 = m.columns[1]), (__btrc_call_operand_6 = __btrc_gpu_splat_Float3('
+            'v.y)), (__btrc_call_result_7 = __btrc_gpu_mul_Float3(__btrc_call_operand'
+            '_5, __btrc_call_operand_6)), __btrc_call_result_7)), (__btrc_call_result'
+            '_9 = __btrc_gpu_add_Float3(__btrc_call_operand_4, __btrc_call_operand_8)'
+            '), __btrc_call_result_9)));\n    BtrcGpuFloat3 __btrc_call_operand_10;\n  '
+            '  BtrcGpuFloat3 __btrc_call_operand_14;\n    BtrcGpuFloat3 __btrc_call_re'
+            'sult_15;\n    BtrcGpuFloat3 __btrc_call_operand_11;\n    BtrcGpuFloat3 __b'
+            'trc_call_operand_12;\n    BtrcGpuFloat3 __btrc_call_result_13;\n    (void)'
+            '((sum = ((__btrc_call_operand_10 = sum), (__btrc_call_operand_14 = ((__b'
+            'trc_call_operand_11 = m.columns[2]), (__btrc_call_operand_12 = __btrc_gp'
+            'u_splat_Float3(v.z)), (__btrc_call_result_13 = __btrc_gpu_mul_Float3(__b'
+            'trc_call_operand_11, __btrc_call_operand_12)), __btrc_call_result_13)), '
+            '(__btrc_call_result_15 = __btrc_gpu_add_Float3(__btrc_call_operand_10, _'
+            '_btrc_call_operand_14)), __btrc_call_result_15)));\n    return sum;\n}'
+        ),
+        depends_on=('__btrc_gpu_value_types', '__btrc_gpu_mul_Float3', '__btrc_gpu_splat_Float3', '__btrc_gpu_add_Float3'),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='safe',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='gpu',
+        name='__btrc_gpu_mul_Matrix3x3',
+        c_source=(
+            'static inline BtrcGpuMatrix3x3 __btrc_gpu_mul_Matrix3x3(BtrcGpuMatrix3x3'
+            ' a, BtrcGpuMatrix3x3 b) {\n    BtrcGpuFloat3 __btrc_call_operand_1;\n    B'
+            'trcGpuFloat3 __btrc_call_operand_2;\n    BtrcGpuFloat3 __btrc_call_operan'
+            'd_3;\n    BtrcGpuMatrix3x3 __btrc_call_result_4;\n    return ((__btrc_call'
+            '_operand_1 = __btrc_gpu_mulvec_Matrix3x3(a, b.columns[0])), (__btrc_call'
+            '_operand_2 = __btrc_gpu_mulvec_Matrix3x3(a, b.columns[1])), (__btrc_call'
+            '_operand_3 = __btrc_gpu_mulvec_Matrix3x3(a, b.columns[2])), (__btrc_call'
+            '_result_4 = __btrc_gpu_make_Matrix3x3(__btrc_call_operand_1, __btrc_call'
+            '_operand_2, __btrc_call_operand_3)), __btrc_call_result_4);\n}'
+        ),
+        depends_on=('__btrc_gpu_value_types', '__btrc_gpu_make_Matrix3x3', '__btrc_gpu_mulvec_Matrix3x3'),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='safe',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='gpu',
+        name='__btrc_gpu_resize_Matrix3x3',
+        c_source=(
+            'static inline BtrcGpuMatrix3x3 __btrc_gpu_resize_Matrix3x3(BtrcGpuMatrix'
+            '4x4 m) {\n    BtrcGpuFloat3 __btrc_call_operand_1;\n    BtrcGpuFloat3 __bt'
+            'rc_call_operand_2;\n    BtrcGpuFloat3 __btrc_call_operand_3;\n    BtrcGpuM'
+            'atrix3x3 __btrc_call_result_4;\n    return ((__btrc_call_operand_1 = __bt'
+            'rc_gpu_make_Float3(m.columns[0].x, m.columns[0].y, m.columns[0].z)), (__'
+            'btrc_call_operand_2 = __btrc_gpu_make_Float3(m.columns[1].x, m.columns[1'
+            '].y, m.columns[1].z)), (__btrc_call_operand_3 = __btrc_gpu_make_Float3(m'
+            '.columns[2].x, m.columns[2].y, m.columns[2].z)), (__btrc_call_result_4 ='
+            ' __btrc_gpu_make_Matrix3x3(__btrc_call_operand_1, __btrc_call_operand_2,'
+            ' __btrc_call_operand_3)), __btrc_call_result_4);\n}'
+        ),
+        depends_on=('__btrc_gpu_value_types', '__btrc_gpu_make_Matrix3x3', '__btrc_gpu_make_Float3'),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='safe',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='gpu',
+        name='__btrc_gpu_determinant_Matrix3x3',
+        c_source=(
+            'static inline float __btrc_gpu_determinant_Matrix3x3(BtrcGpuMatrix3x3 m)'
+            ' {\n    BtrcGpuFloat3 first = __btrc_gpu_make_Float3(m.columns[0].x, m.co'
+            'lumns[1].x, m.columns[2].x);\n    BtrcGpuFloat3 second = __btrc_gpu_make_'
+            'Float3(m.columns[0].y, m.columns[1].y, m.columns[2].y);\n    BtrcGpuFloat'
+            '3 third = __btrc_gpu_make_Float3(m.columns[0].z, m.columns[1].z, m.colum'
+            'ns[2].z);\n    BtrcGpuFloat3 __btrc_call_operand_1;\n    BtrcGpuFloat3 __b'
+            'trc_call_operand_2;\n    float __btrc_call_result_3;\n    return ((__btrc_'
+            'call_operand_1 = first), (__btrc_call_operand_2 = __btrc_gpu_cross_Float'
+            '3(second, third)), (__btrc_call_result_3 = __btrc_gpu_dot_Float3(__btrc_'
+            'call_operand_1, __btrc_call_operand_2)), __btrc_call_result_3);\n}'
+        ),
+        depends_on=('__btrc_gpu_value_types', '__btrc_gpu_make_Float3', '__btrc_gpu_dot_Float3', '__btrc_gpu_cross_Float3'),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='safe',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='gpu',
+        name='__btrc_gpu_make_Matrix4x4',
+        c_source=(
+            'static inline BtrcGpuMatrix4x4 __btrc_gpu_make_Matrix4x4(BtrcGpuFloat4 c'
+            '0, BtrcGpuFloat4 c1, BtrcGpuFloat4 c2, BtrcGpuFloat4 c3) {\n    BtrcGpuMa'
+            'trix4x4 result;\n    BtrcGpuFloat4* __btrc_storage_receiver_1;\n    int __'
+            'btrc_storage_index_2;\n    (void)(((__btrc_storage_receiver_1 = result.co'
+            'lumns), (__btrc_storage_index_2 = 0), (__btrc_storage_receiver_1[__btrc_'
+            'storage_index_2] = c0)));\n    BtrcGpuFloat4* __btrc_storage_receiver_3;\n'
+            '    int __btrc_storage_index_4;\n    (void)(((__btrc_storage_receiver_3 ='
+            ' result.columns), (__btrc_storage_index_4 = 1), (__btrc_storage_receiver'
+            '_3[__btrc_storage_index_4] = c1)));\n    BtrcGpuFloat4* __btrc_storage_re'
+            'ceiver_5;\n    int __btrc_storage_index_6;\n    (void)(((__btrc_storage_re'
+            'ceiver_5 = result.columns), (__btrc_storage_index_6 = 2), (__btrc_storag'
+            'e_receiver_5[__btrc_storage_index_6] = c2)));\n    BtrcGpuFloat4* __btrc_'
+            'storage_receiver_7;\n    int __btrc_storage_index_8;\n    (void)(((__btrc_'
+            'storage_receiver_7 = result.columns), (__btrc_storage_index_8 = 3), (__b'
+            'trc_storage_receiver_7[__btrc_storage_index_8] = c3)));\n    return resul'
+            't;\n}'
+        ),
+        depends_on=('__btrc_gpu_value_types',),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='safe',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='gpu',
+        name='__btrc_gpu_add_Matrix4x4',
+        c_source=(
+            'static inline BtrcGpuMatrix4x4 __btrc_gpu_add_Matrix4x4(BtrcGpuMatrix4x4'
+            ' a, BtrcGpuMatrix4x4 b) {\n    BtrcGpuFloat4 __btrc_call_operand_1;\n    B'
+            'trcGpuFloat4 __btrc_call_operand_2;\n    BtrcGpuFloat4 __btrc_call_operan'
+            'd_3;\n    BtrcGpuFloat4 __btrc_call_operand_4;\n    BtrcGpuMatrix4x4 __btr'
+            'c_call_result_5;\n    return ((__btrc_call_operand_1 = __btrc_gpu_add_Flo'
+            'at4(a.columns[0], b.columns[0])), (__btrc_call_operand_2 = __btrc_gpu_ad'
+            'd_Float4(a.columns[1], b.columns[1])), (__btrc_call_operand_3 = __btrc_g'
+            'pu_add_Float4(a.columns[2], b.columns[2])), (__btrc_call_operand_4 = __b'
+            'trc_gpu_add_Float4(a.columns[3], b.columns[3])), (__btrc_call_result_5 ='
+            ' __btrc_gpu_make_Matrix4x4(__btrc_call_operand_1, __btrc_call_operand_2,'
+            ' __btrc_call_operand_3, __btrc_call_operand_4)), __btrc_call_result_5);\n'
+            '}'
+        ),
+        depends_on=('__btrc_gpu_value_types', '__btrc_gpu_make_Matrix4x4', '__btrc_gpu_add_Float4'),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='safe',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='gpu',
+        name='__btrc_gpu_sub_Matrix4x4',
+        c_source=(
+            'static inline BtrcGpuMatrix4x4 __btrc_gpu_sub_Matrix4x4(BtrcGpuMatrix4x4'
+            ' a, BtrcGpuMatrix4x4 b) {\n    BtrcGpuFloat4 __btrc_call_operand_1;\n    B'
+            'trcGpuFloat4 __btrc_call_operand_2;\n    BtrcGpuFloat4 __btrc_call_operan'
+            'd_3;\n    BtrcGpuFloat4 __btrc_call_operand_4;\n    BtrcGpuMatrix4x4 __btr'
+            'c_call_result_5;\n    return ((__btrc_call_operand_1 = __btrc_gpu_sub_Flo'
+            'at4(a.columns[0], b.columns[0])), (__btrc_call_operand_2 = __btrc_gpu_su'
+            'b_Float4(a.columns[1], b.columns[1])), (__btrc_call_operand_3 = __btrc_g'
+            'pu_sub_Float4(a.columns[2], b.columns[2])), (__btrc_call_operand_4 = __b'
+            'trc_gpu_sub_Float4(a.columns[3], b.columns[3])), (__btrc_call_result_5 ='
+            ' __btrc_gpu_make_Matrix4x4(__btrc_call_operand_1, __btrc_call_operand_2,'
+            ' __btrc_call_operand_3, __btrc_call_operand_4)), __btrc_call_result_5);\n'
+            '}'
+        ),
+        depends_on=('__btrc_gpu_value_types', '__btrc_gpu_make_Matrix4x4', '__btrc_gpu_sub_Float4'),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='safe',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='gpu',
+        name='__btrc_gpu_splat_Matrix4x4',
+        c_source=(
+            'static inline BtrcGpuMatrix4x4 __btrc_gpu_splat_Matrix4x4(float s) {\n   '
+            ' BtrcGpuFloat4 __btrc_call_operand_1;\n    BtrcGpuFloat4 __btrc_call_oper'
+            'and_2;\n    BtrcGpuFloat4 __btrc_call_operand_3;\n    BtrcGpuFloat4 __btrc'
+            '_call_operand_4;\n    BtrcGpuMatrix4x4 __btrc_call_result_5;\n    return ('
+            '(__btrc_call_operand_1 = __btrc_gpu_make_Float4(s, 0.0f, 0.0f, 0.0f)), ('
+            '__btrc_call_operand_2 = __btrc_gpu_make_Float4(0.0f, s, 0.0f, 0.0f)), (_'
+            '_btrc_call_operand_3 = __btrc_gpu_make_Float4(0.0f, 0.0f, s, 0.0f)), (__'
+            'btrc_call_operand_4 = __btrc_gpu_make_Float4(0.0f, 0.0f, 0.0f, s)), (__b'
+            'trc_call_result_5 = __btrc_gpu_make_Matrix4x4(__btrc_call_operand_1, __b'
+            'trc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)), __bt'
+            'rc_call_result_5);\n}'
+        ),
+        depends_on=('__btrc_gpu_value_types', '__btrc_gpu_make_Matrix4x4', '__btrc_gpu_make_Float4'),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='safe',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='gpu',
+        name='__btrc_gpu_transpose_Matrix4x4',
+        c_source=(
+            'static inline BtrcGpuMatrix4x4 __btrc_gpu_transpose_Matrix4x4(BtrcGpuMat'
+            'rix4x4 m) {\n    BtrcGpuFloat4 __btrc_call_operand_1;\n    BtrcGpuFloat4 _'
+            '_btrc_call_operand_2;\n    BtrcGpuFloat4 __btrc_call_operand_3;\n    BtrcG'
+            'puFloat4 __btrc_call_operand_4;\n    BtrcGpuMatrix4x4 __btrc_call_result_'
+            '5;\n    return ((__btrc_call_operand_1 = __btrc_gpu_make_Float4(m.columns'
+            '[0].x, m.columns[1].x, m.columns[2].x, m.columns[3].x)), (__btrc_call_op'
+            'erand_2 = __btrc_gpu_make_Float4(m.columns[0].y, m.columns[1].y, m.colum'
+            'ns[2].y, m.columns[3].y)), (__btrc_call_operand_3 = __btrc_gpu_make_Floa'
+            't4(m.columns[0].z, m.columns[1].z, m.columns[2].z, m.columns[3].z)), (__'
+            'btrc_call_operand_4 = __btrc_gpu_make_Float4(m.columns[0].w, m.columns[1'
+            '].w, m.columns[2].w, m.columns[3].w)), (__btrc_call_result_5 = __btrc_gp'
+            'u_make_Matrix4x4(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_ca'
+            'll_operand_3, __btrc_call_operand_4)), __btrc_call_result_5);\n}'
+        ),
+        depends_on=('__btrc_gpu_value_types', '__btrc_gpu_make_Matrix4x4', '__btrc_gpu_make_Float4'),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='safe',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='gpu',
+        name='__btrc_gpu_get_Matrix4x4',
+        c_source=(
+            'static inline BtrcGpuFloat4 __btrc_gpu_get_Matrix4x4(BtrcGpuMatrix4x4 m,'
+            ' int64_t c) {\n    if (((long long)c) == ((long long)0)) {\n        return'
+            ' m.columns[0];\n    }\n    if (((long long)c) == ((long long)1)) {\n       '
+            ' return m.columns[1];\n    }\n    if (((long long)c) == ((long long)2)) {\n'
+            '        return m.columns[2];\n    }\n    if (((long long)c) == ((long long'
+            ')3)) {\n        return m.columns[3];\n    }\n    return __btrc_gpu_splat_Fl'
+            'oat4(0.0f);\n}'
+        ),
+        depends_on=('__btrc_gpu_value_types', '__btrc_gpu_splat_Float4'),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='safe',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='gpu',
+        name='__btrc_gpu_scale_Matrix4x4',
+        c_source=(
+            'static inline BtrcGpuMatrix4x4 __btrc_gpu_scale_Matrix4x4(BtrcGpuMatrix4'
+            'x4 m, float s) {\n    BtrcGpuFloat4 scale = __btrc_gpu_splat_Float4(s);\n '
+            '   BtrcGpuFloat4 __btrc_call_operand_1;\n    BtrcGpuFloat4 __btrc_call_op'
+            'erand_2;\n    BtrcGpuFloat4 __btrc_call_operand_3;\n    BtrcGpuFloat4 __bt'
+            'rc_call_operand_4;\n    BtrcGpuMatrix4x4 __btrc_call_result_5;\n    return'
+            ' ((__btrc_call_operand_1 = __btrc_gpu_mul_Float4(m.columns[0], scale)), '
+            '(__btrc_call_operand_2 = __btrc_gpu_mul_Float4(m.columns[1], scale)), (_'
+            '_btrc_call_operand_3 = __btrc_gpu_mul_Float4(m.columns[2], scale)), (__b'
+            'trc_call_operand_4 = __btrc_gpu_mul_Float4(m.columns[3], scale)), (__btr'
+            'c_call_result_5 = __btrc_gpu_make_Matrix4x4(__btrc_call_operand_1, __btr'
+            'c_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)), __btrc'
+            '_call_result_5);\n}'
+        ),
+        depends_on=('__btrc_gpu_value_types', '__btrc_gpu_splat_Float4', '__btrc_gpu_make_Matrix4x4', '__btrc_gpu_mul_Float4'),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='safe',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='gpu',
+        name='__btrc_gpu_vecmul_Matrix4x4',
+        c_source=(
+            'static inline BtrcGpuFloat4 __btrc_gpu_vecmul_Matrix4x4(BtrcGpuFloat4 v,'
+            ' BtrcGpuMatrix4x4 m) {\n    float __btrc_call_operand_1;\n    float __btrc'
+            '_call_operand_2;\n    float __btrc_call_operand_3;\n    float __btrc_call_'
+            'operand_4;\n    BtrcGpuFloat4 __btrc_call_result_5;\n    return ((__btrc_c'
+            'all_operand_1 = __btrc_gpu_dot_Float4(v, m.columns[0])), (__btrc_call_op'
+            'erand_2 = __btrc_gpu_dot_Float4(v, m.columns[1])), (__btrc_call_operand_'
+            '3 = __btrc_gpu_dot_Float4(v, m.columns[2])), (__btrc_call_operand_4 = __'
+            'btrc_gpu_dot_Float4(v, m.columns[3])), (__btrc_call_result_5 = __btrc_gp'
+            'u_make_Float4(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_'
+            'operand_3, __btrc_call_operand_4)), __btrc_call_result_5);\n}'
+        ),
+        depends_on=('__btrc_gpu_value_types', '__btrc_gpu_make_Float4', '__btrc_gpu_dot_Float4'),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='safe',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='gpu',
+        name='__btrc_gpu_mulvec_Matrix4x4',
+        c_source=(
+            'static inline BtrcGpuFloat4 __btrc_gpu_mulvec_Matrix4x4(BtrcGpuMatrix4x4'
+            ' m, BtrcGpuFloat4 v) {\n    BtrcGpuFloat4 __btrc_call_operand_1;\n    Btrc'
+            'GpuFloat4 __btrc_call_operand_2;\n    BtrcGpuFloat4 __btrc_call_result_3;'
+            '\n    BtrcGpuFloat4 sum = ((__btrc_call_operand_1 = m.columns[0]), (__btr'
+            'c_call_operand_2 = __btrc_gpu_splat_Float4(v.x)), (__btrc_call_result_3 '
+            '= __btrc_gpu_mul_Float4(__btrc_call_operand_1, __btrc_call_operand_2)), '
+            '__btrc_call_result_3);\n    BtrcGpuFloat4 __btrc_call_operand_4;\n    Btrc'
+            'GpuFloat4 __btrc_call_operand_8;\n    BtrcGpuFloat4 __btrc_call_result_9;'
+            '\n    BtrcGpuFloat4 __btrc_call_operand_5;\n    BtrcGpuFloat4 __btrc_call_'
+            'operand_6;\n    BtrcGpuFloat4 __btrc_call_result_7;\n    (void)((sum = ((_'
+            '_btrc_call_operand_4 = sum), (__btrc_call_operand_8 = ((__btrc_call_oper'
+            'and_5 = m.columns[1]), (__btrc_call_operand_6 = __btrc_gpu_splat_Float4('
+            'v.y)), (__btrc_call_result_7 = __btrc_gpu_mul_Float4(__btrc_call_operand'
+            '_5, __btrc_call_operand_6)), __btrc_call_result_7)), (__btrc_call_result'
+            '_9 = __btrc_gpu_add_Float4(__btrc_call_operand_4, __btrc_call_operand_8)'
+            '), __btrc_call_result_9)));\n    BtrcGpuFloat4 __btrc_call_operand_10;\n  '
+            '  BtrcGpuFloat4 __btrc_call_operand_14;\n    BtrcGpuFloat4 __btrc_call_re'
+            'sult_15;\n    BtrcGpuFloat4 __btrc_call_operand_11;\n    BtrcGpuFloat4 __b'
+            'trc_call_operand_12;\n    BtrcGpuFloat4 __btrc_call_result_13;\n    (void)'
+            '((sum = ((__btrc_call_operand_10 = sum), (__btrc_call_operand_14 = ((__b'
+            'trc_call_operand_11 = m.columns[2]), (__btrc_call_operand_12 = __btrc_gp'
+            'u_splat_Float4(v.z)), (__btrc_call_result_13 = __btrc_gpu_mul_Float4(__b'
+            'trc_call_operand_11, __btrc_call_operand_12)), __btrc_call_result_13)), '
+            '(__btrc_call_result_15 = __btrc_gpu_add_Float4(__btrc_call_operand_10, _'
+            '_btrc_call_operand_14)), __btrc_call_result_15)));\n    BtrcGpuFloat4 __b'
+            'trc_call_operand_16;\n    BtrcGpuFloat4 __btrc_call_operand_20;\n    BtrcG'
+            'puFloat4 __btrc_call_result_21;\n    BtrcGpuFloat4 __btrc_call_operand_17'
+            ';\n    BtrcGpuFloat4 __btrc_call_operand_18;\n    BtrcGpuFloat4 __btrc_cal'
+            'l_result_19;\n    (void)((sum = ((__btrc_call_operand_16 = sum), (__btrc_'
+            'call_operand_20 = ((__btrc_call_operand_17 = m.columns[3]), (__btrc_call'
+            '_operand_18 = __btrc_gpu_splat_Float4(v.w)), (__btrc_call_result_19 = __'
+            'btrc_gpu_mul_Float4(__btrc_call_operand_17, __btrc_call_operand_18)), __'
+            'btrc_call_result_19)), (__btrc_call_result_21 = __btrc_gpu_add_Float4(__'
+            'btrc_call_operand_16, __btrc_call_operand_20)), __btrc_call_result_21)))'
+            ';\n    return sum;\n}'
+        ),
+        depends_on=('__btrc_gpu_value_types', '__btrc_gpu_mul_Float4', '__btrc_gpu_splat_Float4', '__btrc_gpu_add_Float4'),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='safe',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='gpu',
+        name='__btrc_gpu_mul_Matrix4x4',
+        c_source=(
+            'static inline BtrcGpuMatrix4x4 __btrc_gpu_mul_Matrix4x4(BtrcGpuMatrix4x4'
+            ' a, BtrcGpuMatrix4x4 b) {\n    BtrcGpuFloat4 __btrc_call_operand_1;\n    B'
+            'trcGpuFloat4 __btrc_call_operand_2;\n    BtrcGpuFloat4 __btrc_call_operan'
+            'd_3;\n    BtrcGpuFloat4 __btrc_call_operand_4;\n    BtrcGpuMatrix4x4 __btr'
+            'c_call_result_5;\n    return ((__btrc_call_operand_1 = __btrc_gpu_mulvec_'
+            'Matrix4x4(a, b.columns[0])), (__btrc_call_operand_2 = __btrc_gpu_mulvec_'
+            'Matrix4x4(a, b.columns[1])), (__btrc_call_operand_3 = __btrc_gpu_mulvec_'
+            'Matrix4x4(a, b.columns[2])), (__btrc_call_operand_4 = __btrc_gpu_mulvec_'
+            'Matrix4x4(a, b.columns[3])), (__btrc_call_result_5 = __btrc_gpu_make_Mat'
+            'rix4x4(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand'
+            '_3, __btrc_call_operand_4)), __btrc_call_result_5);\n}'
+        ),
+        depends_on=('__btrc_gpu_value_types', '__btrc_gpu_make_Matrix4x4', '__btrc_gpu_mulvec_Matrix4x4'),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='safe',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='gpu',
+        name='__btrc_gpu_determinant_Matrix4x4',
+        c_source=(
+            'static inline float __btrc_gpu_determinant_Matrix4x4(BtrcGpuMatrix4x4 m)'
+            ' {\n    BtrcGpuFloat3 c0 = __btrc_gpu_make_Float3(m.columns[0].y, m.colum'
+            'ns[0].z, m.columns[0].w);\n    BtrcGpuFloat3 c1 = __btrc_gpu_make_Float3('
+            'm.columns[1].y, m.columns[1].z, m.columns[1].w);\n    BtrcGpuFloat3 c2 = '
+            '__btrc_gpu_make_Float3(m.columns[2].y, m.columns[2].z, m.columns[2].w);\n'
+            '    BtrcGpuFloat3 c3 = __btrc_gpu_make_Float3(m.columns[3].y, m.columns['
+            '3].z, m.columns[3].w);\n    float __btrc_call_operand_1;\n    float __btrc'
+            '_call_operand_2;\n    float __btrc_call_result_3;\n    float term0 = ((__b'
+            'trc_call_operand_1 = m.columns[0].x), (__btrc_call_operand_2 = __btrc_gp'
+            'u_determinant_Matrix3x3(__btrc_gpu_make_Matrix3x3(c1, c2, c3))), (__btrc'
+            '_call_result_3 = (__btrc_call_operand_1 * __btrc_call_operand_2)), __btr'
+            'c_call_result_3);\n    float __btrc_call_operand_4;\n    float __btrc_call'
+            '_operand_5;\n    float __btrc_call_result_6;\n    float term1 = ((__btrc_c'
+            'all_operand_4 = m.columns[1].x), (__btrc_call_operand_5 = __btrc_gpu_det'
+            'erminant_Matrix3x3(__btrc_gpu_make_Matrix3x3(c0, c2, c3))), (__btrc_call'
+            '_result_6 = (__btrc_call_operand_4 * __btrc_call_operand_5)), __btrc_cal'
+            'l_result_6);\n    float __btrc_call_operand_7;\n    float __btrc_call_oper'
+            'and_8;\n    float __btrc_call_result_9;\n    float term2 = ((__btrc_call_o'
+            'perand_7 = m.columns[2].x), (__btrc_call_operand_8 = __btrc_gpu_determin'
+            'ant_Matrix3x3(__btrc_gpu_make_Matrix3x3(c0, c1, c3))), (__btrc_call_resu'
+            'lt_9 = (__btrc_call_operand_7 * __btrc_call_operand_8)), __btrc_call_res'
+            'ult_9);\n    float __btrc_call_operand_10;\n    float __btrc_call_operand_'
+            '11;\n    float __btrc_call_result_12;\n    float term3 = ((__btrc_call_ope'
+            'rand_10 = m.columns[3].x), (__btrc_call_operand_11 = __btrc_gpu_determin'
+            'ant_Matrix3x3(__btrc_gpu_make_Matrix3x3(c0, c1, c2))), (__btrc_call_resu'
+            'lt_12 = (__btrc_call_operand_10 * __btrc_call_operand_11)), __btrc_call_'
+            'result_12);\n    return (((term0 - term1) + term2) - term3);\n}'
+        ),
+        depends_on=('__btrc_gpu_value_types', '__btrc_gpu_make_Float3', '__btrc_gpu_determinant_Matrix3x3', '__btrc_gpu_make_Matrix3x3'),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='safe',
     ),
     GeneratedRuntimeHelperRow(
         category='gpu',

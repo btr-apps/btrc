@@ -421,9 +421,9 @@ const int ML_ATTENTION_MAXIMUM_WIDTH = 128;
 				// FastTwoSum recovers the low part even when a large common
 				// offset rounds away the entire logarithm.
 				bool larger = abs(runningMax) >= abs(logarithm);
-				float major = larger ? runningMax : logarithm;
-				float minor = larger ? logarithm : runningMax;
-				rowStatistics[2 * rows + index] = minor - (rounded - major);
+				float highTerm = larger ? runningMax : logarithm;
+				float lowTerm = larger ? logarithm : runningMax;
+				rowStatistics[2 * rows + index] = lowTerm - (rounded - highTerm);
 			}
 		}
 	}

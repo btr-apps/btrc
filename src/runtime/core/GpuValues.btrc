@@ -11,6 +11,8 @@
 @align(8) struct BtrcGpuUInt2 { uint32_t x; uint32_t y; };
 @align(16) struct BtrcGpuUInt3 { uint32_t x; uint32_t y; uint32_t z; };
 @align(16) struct BtrcGpuUInt4 { uint32_t x; uint32_t y; uint32_t z; uint32_t w; };
+struct BtrcGpuMatrix3x3 { struct BtrcGpuFloat3 columns[3]; };
+struct BtrcGpuMatrix4x4 { struct BtrcGpuFloat4 columns[4]; };
 
 // Host scalar math and bit primitives. A vector uses only the matching leaf.
 @noThrow float gpu_abs_float(float a);
@@ -2310,4 +2312,211 @@ struct BtrcGpuFloat3 gpu_cross_Float3(struct BtrcGpuFloat3 a, struct BtrcGpuFloa
 @noThrow
 bool gpu_isNan_float(float a) {
 	return a != a;
+}
+
+// Column-major matrices share the vector operators and their rounding order.
+@noThrow
+@realtime
+struct BtrcGpuMatrix3x3 gpu_make_Matrix3x3(struct BtrcGpuFloat3 c0, struct BtrcGpuFloat3 c1, struct BtrcGpuFloat3 c2) {
+	struct BtrcGpuMatrix3x3 result;
+	result.columns[0] = c0;
+	result.columns[1] = c1;
+	result.columns[2] = c2;
+	return result;
+}
+
+@noThrow
+@realtime
+struct BtrcGpuMatrix3x3 gpu_add_Matrix3x3(struct BtrcGpuMatrix3x3 a, struct BtrcGpuMatrix3x3 b) {
+	return gpu_make_Matrix3x3(gpu_add_Float3(a.columns[0], b.columns[0]),
+		gpu_add_Float3(a.columns[1], b.columns[1]),
+		gpu_add_Float3(a.columns[2], b.columns[2]));
+}
+
+@noThrow
+@realtime
+struct BtrcGpuMatrix3x3 gpu_sub_Matrix3x3(struct BtrcGpuMatrix3x3 a, struct BtrcGpuMatrix3x3 b) {
+	return gpu_make_Matrix3x3(gpu_sub_Float3(a.columns[0], b.columns[0]),
+		gpu_sub_Float3(a.columns[1], b.columns[1]),
+		gpu_sub_Float3(a.columns[2], b.columns[2]));
+}
+
+@noThrow
+@realtime
+struct BtrcGpuMatrix3x3 gpu_splat_Matrix3x3(float s) {
+	return gpu_make_Matrix3x3(gpu_make_Float3(s, 0.0f, 0.0f),
+		gpu_make_Float3(0.0f, s, 0.0f),
+		gpu_make_Float3(0.0f, 0.0f, s));
+}
+
+@noThrow
+@realtime
+struct BtrcGpuMatrix3x3 gpu_transpose_Matrix3x3(struct BtrcGpuMatrix3x3 m) {
+	return gpu_make_Matrix3x3(gpu_make_Float3(m.columns[0].x, m.columns[1].x, m.columns[2].x),
+		gpu_make_Float3(m.columns[0].y, m.columns[1].y, m.columns[2].y),
+		gpu_make_Float3(m.columns[0].z, m.columns[1].z, m.columns[2].z));
+}
+
+@noThrow
+@realtime
+struct BtrcGpuFloat3 gpu_get_Matrix3x3(struct BtrcGpuMatrix3x3 m, int64_t c) {
+	if (c == 0) { return m.columns[0]; }
+	if (c == 1) { return m.columns[1]; }
+	if (c == 2) { return m.columns[2]; }
+	return gpu_splat_Float3(0.0f);
+}
+
+@noThrow
+@realtime
+struct BtrcGpuMatrix3x3 gpu_scale_Matrix3x3(struct BtrcGpuMatrix3x3 m, float s) {
+	struct BtrcGpuFloat3 scale = gpu_splat_Float3(s);
+	return gpu_make_Matrix3x3(gpu_mul_Float3(m.columns[0], scale),
+		gpu_mul_Float3(m.columns[1], scale),
+		gpu_mul_Float3(m.columns[2], scale));
+}
+
+@noThrow
+@realtime
+struct BtrcGpuFloat3 gpu_vecmul_Matrix3x3(struct BtrcGpuFloat3 v, struct BtrcGpuMatrix3x3 m) {
+	return gpu_make_Float3(gpu_dot_Float3(v, m.columns[0]), gpu_dot_Float3(v, m.columns[1]), gpu_dot_Float3(v, m.columns[2]));
+}
+
+@noThrow
+@realtime
+struct BtrcGpuFloat3 gpu_mulvec_Matrix3x3(struct BtrcGpuMatrix3x3 m, struct BtrcGpuFloat3 v) {
+	struct BtrcGpuFloat3 sum = gpu_mul_Float3(m.columns[0], gpu_splat_Float3(v.x));
+	sum = gpu_add_Float3(sum, gpu_mul_Float3(m.columns[1], gpu_splat_Float3(v.y)));
+	sum = gpu_add_Float3(sum, gpu_mul_Float3(m.columns[2], gpu_splat_Float3(v.z)));
+	return sum;
+}
+
+@noThrow
+@realtime
+struct BtrcGpuMatrix3x3 gpu_mul_Matrix3x3(struct BtrcGpuMatrix3x3 a, struct BtrcGpuMatrix3x3 b) {
+	return gpu_make_Matrix3x3(gpu_mulvec_Matrix3x3(a, b.columns[0]),
+		gpu_mulvec_Matrix3x3(a, b.columns[1]),
+		gpu_mulvec_Matrix3x3(a, b.columns[2]));
+}
+
+@noThrow
+@realtime
+struct BtrcGpuMatrix3x3 gpu_resize_Matrix3x3(struct BtrcGpuMatrix4x4 m) {
+	return gpu_make_Matrix3x3(gpu_make_Float3(m.columns[0].x, m.columns[0].y, m.columns[0].z),
+		gpu_make_Float3(m.columns[1].x, m.columns[1].y, m.columns[1].z),
+		gpu_make_Float3(m.columns[2].x, m.columns[2].y, m.columns[2].z));
+}
+
+@noThrow
+@realtime
+float gpu_determinant_Matrix3x3(struct BtrcGpuMatrix3x3 m) {
+	struct BtrcGpuFloat3 first = gpu_make_Float3(m.columns[0].x, m.columns[1].x, m.columns[2].x);
+	struct BtrcGpuFloat3 second = gpu_make_Float3(m.columns[0].y, m.columns[1].y, m.columns[2].y);
+	struct BtrcGpuFloat3 third = gpu_make_Float3(m.columns[0].z, m.columns[1].z, m.columns[2].z);
+	return gpu_dot_Float3(first, gpu_cross_Float3(second, third));
+}
+
+@noThrow
+@realtime
+struct BtrcGpuMatrix4x4 gpu_make_Matrix4x4(struct BtrcGpuFloat4 c0, struct BtrcGpuFloat4 c1, struct BtrcGpuFloat4 c2, struct BtrcGpuFloat4 c3) {
+	struct BtrcGpuMatrix4x4 result;
+	result.columns[0] = c0;
+	result.columns[1] = c1;
+	result.columns[2] = c2;
+	result.columns[3] = c3;
+	return result;
+}
+
+@noThrow
+@realtime
+struct BtrcGpuMatrix4x4 gpu_add_Matrix4x4(struct BtrcGpuMatrix4x4 a, struct BtrcGpuMatrix4x4 b) {
+	return gpu_make_Matrix4x4(gpu_add_Float4(a.columns[0], b.columns[0]),
+		gpu_add_Float4(a.columns[1], b.columns[1]),
+		gpu_add_Float4(a.columns[2], b.columns[2]),
+		gpu_add_Float4(a.columns[3], b.columns[3]));
+}
+
+@noThrow
+@realtime
+struct BtrcGpuMatrix4x4 gpu_sub_Matrix4x4(struct BtrcGpuMatrix4x4 a, struct BtrcGpuMatrix4x4 b) {
+	return gpu_make_Matrix4x4(gpu_sub_Float4(a.columns[0], b.columns[0]),
+		gpu_sub_Float4(a.columns[1], b.columns[1]),
+		gpu_sub_Float4(a.columns[2], b.columns[2]),
+		gpu_sub_Float4(a.columns[3], b.columns[3]));
+}
+
+@noThrow
+@realtime
+struct BtrcGpuMatrix4x4 gpu_splat_Matrix4x4(float s) {
+	return gpu_make_Matrix4x4(gpu_make_Float4(s, 0.0f, 0.0f, 0.0f),
+		gpu_make_Float4(0.0f, s, 0.0f, 0.0f),
+		gpu_make_Float4(0.0f, 0.0f, s, 0.0f),
+		gpu_make_Float4(0.0f, 0.0f, 0.0f, s));
+}
+
+@noThrow
+@realtime
+struct BtrcGpuMatrix4x4 gpu_transpose_Matrix4x4(struct BtrcGpuMatrix4x4 m) {
+	return gpu_make_Matrix4x4(gpu_make_Float4(m.columns[0].x, m.columns[1].x, m.columns[2].x, m.columns[3].x),
+		gpu_make_Float4(m.columns[0].y, m.columns[1].y, m.columns[2].y, m.columns[3].y),
+		gpu_make_Float4(m.columns[0].z, m.columns[1].z, m.columns[2].z, m.columns[3].z),
+		gpu_make_Float4(m.columns[0].w, m.columns[1].w, m.columns[2].w, m.columns[3].w));
+}
+
+@noThrow
+@realtime
+struct BtrcGpuFloat4 gpu_get_Matrix4x4(struct BtrcGpuMatrix4x4 m, int64_t c) {
+	if (c == 0) { return m.columns[0]; }
+	if (c == 1) { return m.columns[1]; }
+	if (c == 2) { return m.columns[2]; }
+	if (c == 3) { return m.columns[3]; }
+	return gpu_splat_Float4(0.0f);
+}
+
+@noThrow
+@realtime
+struct BtrcGpuMatrix4x4 gpu_scale_Matrix4x4(struct BtrcGpuMatrix4x4 m, float s) {
+	struct BtrcGpuFloat4 scale = gpu_splat_Float4(s);
+	return gpu_make_Matrix4x4(gpu_mul_Float4(m.columns[0], scale),
+		gpu_mul_Float4(m.columns[1], scale),
+		gpu_mul_Float4(m.columns[2], scale),
+		gpu_mul_Float4(m.columns[3], scale));
+}
+
+@noThrow
+@realtime
+struct BtrcGpuFloat4 gpu_vecmul_Matrix4x4(struct BtrcGpuFloat4 v, struct BtrcGpuMatrix4x4 m) {
+	return gpu_make_Float4(gpu_dot_Float4(v, m.columns[0]), gpu_dot_Float4(v, m.columns[1]), gpu_dot_Float4(v, m.columns[2]), gpu_dot_Float4(v, m.columns[3]));
+}
+
+@noThrow
+@realtime
+struct BtrcGpuFloat4 gpu_mulvec_Matrix4x4(struct BtrcGpuMatrix4x4 m, struct BtrcGpuFloat4 v) {
+	struct BtrcGpuFloat4 sum = gpu_mul_Float4(m.columns[0], gpu_splat_Float4(v.x));
+	sum = gpu_add_Float4(sum, gpu_mul_Float4(m.columns[1], gpu_splat_Float4(v.y)));
+	sum = gpu_add_Float4(sum, gpu_mul_Float4(m.columns[2], gpu_splat_Float4(v.z)));
+	sum = gpu_add_Float4(sum, gpu_mul_Float4(m.columns[3], gpu_splat_Float4(v.w)));
+	return sum;
+}
+
+@noThrow
+@realtime
+struct BtrcGpuMatrix4x4 gpu_mul_Matrix4x4(struct BtrcGpuMatrix4x4 a, struct BtrcGpuMatrix4x4 b) {
+	return gpu_make_Matrix4x4(gpu_mulvec_Matrix4x4(a, b.columns[0]),
+		gpu_mulvec_Matrix4x4(a, b.columns[1]),
+		gpu_mulvec_Matrix4x4(a, b.columns[2]),
+		gpu_mulvec_Matrix4x4(a, b.columns[3]));
+}
+
+@noThrow
+@realtime
+float gpu_determinant_Matrix4x4(struct BtrcGpuMatrix4x4 m) {
+	struct BtrcGpuFloat3 c0 = gpu_make_Float3(m.columns[0].y, m.columns[0].z, m.columns[0].w);
+	struct BtrcGpuFloat3 c1 = gpu_make_Float3(m.columns[1].y, m.columns[1].z, m.columns[1].w);
+	struct BtrcGpuFloat3 c2 = gpu_make_Float3(m.columns[2].y, m.columns[2].z, m.columns[2].w);
+	struct BtrcGpuFloat3 c3 = gpu_make_Float3(m.columns[3].y, m.columns[3].z, m.columns[3].w);
+	float term0 = m.columns[0].x * gpu_determinant_Matrix3x3(gpu_make_Matrix3x3(c1, c2, c3));
+	float term1 = m.columns[1].x * gpu_determinant_Matrix3x3(gpu_make_Matrix3x3(c0, c2, c3));
+	float term2 = m.columns[2].x * gpu_determinant_Matrix3x3(gpu_make_Matrix3x3(c0, c1, c3));
+	float term3 = m.columns[3].x * gpu_determinant_Matrix3x3(gpu_make_Matrix3x3(c0, c1, c2));
+	return term0 - term1 + term2 - term3;
 }
