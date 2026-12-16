@@ -2182,6 +2182,35 @@ class ModularNativeIndex {
 	}
 }
 
+/// Share verified BTRI indexes on the owner thread for one resolved line map.
+class ModularInterfaceReads {
+	private GroupLineNumbers lines;
+	private Map<string, InterfaceIndex> indexes = {};
+	private int remaining = ModuleUnitInterfaces.maxSnapshotBytes();
+
+	public ModularInterfaceReads(GroupLineNumbers lines) { self.lines = lines; }
+
+	public InterfaceIndex read(IBtrccArtifactCache store, string group, string digest, bool remember = false) {
+		/* Only the content-addressed file crosses lookups. Each owner
+		 * proves its own receipt and decodes fresh declarations. */
+		if (digest.length != 64) { throw "invalid group file"; }
+		string key = digest + group;
+		if (self.indexes.has(key)) { return self.indexes.get(key); }
+		Bytes data = ModuleUnitInterfaces.loadBinary(store, ModularGroupRecord.btriKind(), "group:" + group, digest, ModuleUnitInterfaces.maxSnapshotBytes());
+		InterfaceIndex index = InterfaceIndex(data, self.lines.merged(group));
+		if (remember && data.length <= self.remaining && self.indexes.length < ModuleUnitInterfaces.maxSnapshotGroups()) {
+			self.indexes.put(key, index);
+			self.remaining -= data.length;
+		}
+		return index;
+	}
+
+	public void clear() {
+		self.indexes.clear();
+		self.remaining = ModuleUnitInterfaces.maxSnapshotBytes();
+	}
+}
+
 /// Pre-parse scan of all compilation groups from resolved source lines and dependency edges.
 class ModularGroupScan {
 	private FeResolvedSource source;
@@ -2199,6 +2228,7 @@ class ModularGroupScan {
 	public Map<string, string> importEdgeDigests = {};
 	public Map<string, Vector<int>> lineSpansByGroup = {};
 	public GroupLineNumbers lineNumbers;
+	public ModularInterfaceReads interfaceReads;
 	public string stdlibSourceDigest = "";
 	public string fileOrderDigest = "";
 
@@ -2209,6 +2239,7 @@ class ModularGroupScan {
 		/* The SCC walk already emits dependencies before importers. */
 		self.topoOrder = self.groups.names();
 		self.lineNumbers = GroupLineNumbers();
+		self.interfaceReads = ModularInterfaceReads(self.lineNumbers);
 		Vector<string> fileOrder = [];
 		string prevFile = "";
 		string prevGroup = "";
@@ -4029,15 +4060,16 @@ class PrebuiltStdlib {
 		Bytes? data = null;
 		if (snapshots != null && snapshots.verified.has(key)) { return snapshots.verified.get(key).decodeAll(); }
 		if (snapshots != null && snapshots.pending.has(key)) { data = snapshots.pending.get(key); }
+		InterfaceIndex index;
 		if (data == null) {
 			if (!allowStore) { return null; }
 			string digest = ModuleUnitInterfaces.cachedInput(store, key, kind);
 			if (digest.isEmpty()) { return null; }
-			data = ModuleUnitInterfaces.loadBinary(store, ModularGroupRecord.btriKind(), "group:" + group, digest, ModuleUnitInterfaces.maxSnapshotBytes());
+			index = scan.interfaceReads.read(store, group, digest, snapshots != null);
+		} else {
+			index = InterfaceIndex(data, scan.lineNumbers.merged(group));
 		}
-		if (data == null) { return null; }
 		Map<Node, string> markers = {};
-		InterfaceIndex index = InterfaceIndex(data, scan.lineNumbers.merged(group));
 		Vector<Node> decls = index.decodeAll(markers);
 		if (markers.length > 0 || !PrebuiltStdlib.complete(decls, true)) { return null; }
 		if (snapshots != null) {
@@ -4149,8 +4181,8 @@ class PrebuiltStdlib {
 		if (record == null || record.group != group || record.sourceDigest != self.scan.sourceDigests.get(group)) { return; }
 		if (!PrebuiltStdlib.shareable(record, self.packageKeys.has(group))) { return; }
 		Map<Node, string> markers = {};
-		Bytes data = ModuleUnitInterfaces.loadBinary(store, ModularGroupRecord.btriKind(), "group:" + group, record.btriDigest, ModuleUnitInterfaces.maxSnapshotBytes());
-		Vector<Node> decls = InterfaceIndex(data, self.scan.lineNumbers.merged(group)).decodeAll(markers);
+		InterfaceIndex index = self.scan.interfaceReads.read(store, group, record.btriDigest);
+		Vector<Node> decls = index.decodeAll(markers);
 		Bytes summaries = ModuleUnitInterfaces.loadBinary(store, ModularGroupRecord.btrsKind(), "group:" + group, record.btrsDigest, ModuleUnitInterfaces.maxSnapshotBytes());
 		Vector<CallableSummary> rows = SummaryFile.read(summaries);
 		/* select() checks imported classes against the resolved graph. */
@@ -4248,6 +4280,8 @@ class PrebuiltStdlib {
 				restored.put(group, true);
 			}
 		}
+		/* A checked owner may still need its complete syntax in restore(). */
+		if (self.records.length == 0) { self.scan.interfaceReads.clear(); }
 	}
 
 	public string remainingSource(FeResolvedSource resolved) {
@@ -4337,6 +4371,7 @@ class PrebuiltStdlib {
 			self.elided.merge(self.bodyMarkers.get(group));
 			self.effects.add(self.summaries.get(group));
 		}
+		self.scan.interfaceReads.clear();
 		program.declarationsMut().sortBy((Node left, Node right) => left.line < right.line);
 		return true;
 	}
@@ -5957,8 +5992,11 @@ class ModularCompiler {
 				 * analyzer needs fresh mutable declarations in every batch. */
 				try {
 					if (!btriCache.has(dep)) {
-						Bytes data = analyzedGroups.has(dep) ? analyzedGroups.get(dep).btriBytes : ModuleUnitInterfaces.loadBinary(store, ModularGroupRecord.btriKind(), "group:" + dep, depRec.btriDigest, ModuleUnitInterfaces.maxSnapshotBytes());
-						btriCache.put(dep, InterfaceIndex(data, scan.lineNumbers.merged(dep)));
+						if (analyzedGroups.has(dep)) {
+							btriCache.put(dep, InterfaceIndex(analyzedGroups.get(dep).btriBytes, scan.lineNumbers.merged(dep)));
+						} else {
+							btriCache.put(dep, scan.interfaceReads.read(store, dep, depRec.btriDigest, true));
+						}
 					}
 					for d in btriCache.get(dep).decodeAll(elidedBodies) { combinedSourceDecls.push(d); }
 				} catch (string ignored) { return miss; }

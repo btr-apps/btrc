@@ -1399,6 +1399,44 @@ class ModularNativeIndex:
         return sorted(selected)
 
 
+class ModularInterfaceReads:
+    """Share verified BTRI indexes on the owner thread for one resolved line map."""
+
+    def __init__(self, lines: GroupLineNumbers) -> None:
+        self._lines = lines
+        self._indexes: dict[tuple[str, str], InterfaceIndex] = {}
+        self._remaining = ProgramInterface.MAX_SNAPSHOT_BYTES
+
+    def read(
+        self,
+        store: ModuleUnitStore,
+        group: str,
+        digest: str,
+        input_path: str | None,
+        *,
+        remember: bool = False,
+    ) -> InterfaceIndex:
+        # Only the immutable, content-addressed file crosses lookups. Every
+        # owner must still prove its own receipt and decode fresh declarations.
+        if len(digest) != 64:
+            raise ValueError("invalid group file")
+        key = group, digest
+        if key in self._indexes:
+            return self._indexes[key]
+        data = ProgramInterface.load_binary(
+            store, ModularGroupRecord.BTRI_KIND, "group:" + group, digest, ProgramInterface.MAX_SNAPSHOT_BYTES, input_path
+        )
+        index = InterfaceIndex(data, line_map=self._lines.merged(group))
+        if remember and len(data) <= self._remaining and len(self._indexes) < ProgramInterface.MAX_SNAPSHOT_GROUPS:
+            self._indexes[key] = index
+            self._remaining -= len(data)
+        return index
+
+    def clear(self) -> None:
+        self._indexes.clear()
+        self._remaining = ProgramInterface.MAX_SNAPSHOT_BYTES
+
+
 class ModularGroupScan:
     """Pre-parse scan of all compilation groups from resolved source lines and dependency edges."""
 
@@ -1458,6 +1496,7 @@ class ModularGroupScan:
                 self.line_spans_by_group.setdefault(owner, []).append((first, stop))
 
         self.line_numbers = GroupLineNumbers(source, self.groups, on_run=record_run)
+        self.interface_reads = ModularInterfaceReads(self.line_numbers)
 
         # The source key repeats the path, position and text framing for
         # every line. Its receipt encodes the same inputs once per consecutive
@@ -3392,16 +3431,10 @@ class PrebuiltStdlib:
             digest = ProgramInterface.cached_input(store, key, kind, input_path)
             if not digest:
                 return None
-            data = ProgramInterface.load_binary(
-                store,
-                ModularGroupRecord.BTRI_KIND,
-                "group:" + group,
-                digest,
-                ProgramInterface.MAX_SNAPSHOT_BYTES,
-                input_path,
-            )
+            index = scan.interface_reads.read(store, group, digest, input_path, remember=snapshots is not None)
+        else:
+            index = InterfaceIndex(data, line_map=scan.line_numbers.merged(group))
         markers: dict[int, str] = {}
-        index = InterfaceIndex(data, line_map=scan.line_numbers.merged(group))
         decls = index.decode_all(markers)
         if markers or not cls._complete(decls, full_bodies=True):
             return None
@@ -3497,6 +3530,9 @@ class PrebuiltStdlib:
                 # and select() must prove its actual use in this program.
                 self._mixed_syntax.add(group)
                 restored.add(group)
+        # A checked owner may still need its complete syntax in restore().
+        if not self.records:
+            scan.interface_reads.clear()
 
     def _load_group(
         self,
@@ -3556,15 +3592,8 @@ class PrebuiltStdlib:
         ):
             return
         markers: dict[int, str] = {}
-        data = ProgramInterface.load_binary(
-            store,
-            ModularGroupRecord.BTRI_KIND,
-            "group:" + group,
-            record.btri_digest,
-            ProgramInterface.MAX_SNAPSHOT_BYTES,
-            input_path,
-        )
-        decls = InterfaceIndex(data, line_map=scan.line_numbers.merged(group)).decode_all(markers)
+        index = scan.interface_reads.read(store, group, record.btri_digest, input_path)
+        decls = index.decode_all(markers)
         summaries = SummaryFile.read(
             ProgramInterface.load_binary(
                 store,
@@ -3686,6 +3715,7 @@ class PrebuiltStdlib:
             program.declarations.extend(decls)
             self.elided.update(markers)
             self.effects.add(summaries)
+        self.scan.interface_reads.clear()
         program.declarations.sort(key=lambda declaration: declaration.line)
 
     def remaining_source(self) -> str | None:
@@ -5670,15 +5700,10 @@ class ModularCompiler:
                     idx = btri_cache.get(dep)
                     if idx is None:
                         fresh = analyzed_groups.get(dep)
-                        data = fresh.btri_bytes if fresh is not None else ProgramInterface.load_binary(
-                            store,
-                            ModularGroupRecord.BTRI_KIND,
-                            "group:" + dep,
-                            dep_rec.btri_digest,
-                            ProgramInterface.MAX_SNAPSHOT_BYTES,
-                            input_path,
-                        )
-                        idx = InterfaceIndex(data, line_map=scan.line_numbers.merged(dep))
+                        if fresh is not None:
+                            idx = InterfaceIndex(fresh.btri_bytes, line_map=scan.line_numbers.merged(dep))
+                        else:
+                            idx = scan.interface_reads.read(store, dep, dep_rec.btri_digest, input_path, remember=True)
                         btri_cache[dep] = idx
                     combined_source_decls.extend(idx.decode_all(elided_bodies))
                 except ValueError, OSError:

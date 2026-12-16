@@ -10,8 +10,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.compiler.python.application.modular import ModularSyntaxSnapshots, PrebuiltStdlib
-from src.compiler.python.application.modules import GroupLineNumbers
+from src.compiler.python.application.modular import (
+    ModularGroupRecord,
+    ModularInterfaceReads,
+    ModularSyntaxSnapshots,
+    PrebuiltStdlib,
+)
+from src.compiler.python.application.modules import GroupLineNumbers, ProgramInterface
 from src.compiler.python.frontend.sources import CompilationGroups, ResolvedSource
 from src.compiler.python.lexer.lexer import Lexer
 from src.compiler.python.parser.parser import Parser
@@ -20,6 +25,7 @@ from src.compiler.python.syntax.ast.binary_schema import CONSTRUCTORS
 from src.compiler.python.syntax.ast.interface_file import VERSION as INTERFACE_VERSION
 from src.compiler.python.syntax.ast.interface_file import InterfaceFile, InterfaceIndex
 from src.compiler.python.syntax.ast.summary_file import MAGIC, VERSION, CallableSummary, SummaryFile
+from tests.harness.module_records import RecordingCache
 
 ROOT = Path(__file__).resolve().parents[3]
 ROWS = (
@@ -157,7 +163,9 @@ def _bad_indices():
 
 def test_complete_body_readers_reuse_verified_tables_and_reject_elided_snapshots():
     program = Parser(Lexer("int answer() { return 42; }", "Answers.btrc").tokenize()).parse()
-    snapshots = ModularSyntaxSnapshots(pending={"full": InterfaceFile.write(program.declarations), "short": _interface()})
+    snapshots = ModularSyntaxSnapshots(
+        pending={"full": InterfaceFile.write(program.declarations, None), "short": _interface()}
+    )
     scan = SimpleNamespace(line_numbers=SimpleNamespace(merged=lambda group: lambda line: line + 5))
 
     def read(key):
@@ -173,6 +181,77 @@ def test_complete_body_readers_reuse_verified_tables_and_reject_elided_snapshots
     assert snapshots.verified["full"] is table
     assert second[0].line == 6 and second[0].body.statements
     assert read("short") is None
+
+
+def test_semantic_and_complete_lookups_share_only_the_verified_group_file():
+    class Store(RecordingCache):
+        def load_module_unit(self, identity, input_path=None):
+            reads.append(identity)
+            return super().load_module_unit(identity, input_path)
+
+    def resolve(offset):
+        lines = SimpleNamespace(merged=lambda group: lambda line: line + offset)
+        return SimpleNamespace(line_numbers=lines, interface_reads=ModularInterfaceReads(lines))
+
+    reads = []
+    store = Store()
+    program = Parser(Lexer("int answer() { return 42; }", "Answers.btrc").tokenize()).parse()
+    data = InterfaceFile.write(program.declarations, None)
+    kind = PrebuiltStdlib.PACKAGE_KIND
+    key = "package-input"
+    PrebuiltStdlib.publish_interface(store, "Answers", data, key, kind, None)
+    digest = hashlib.sha256(data).hexdigest()
+    blob = ProgramInterface.cache_key(ModularGroupRecord.BTRI_KIND, "group:Answers", digest)
+    scan = resolve(5)
+
+    def fallback():
+        return PrebuiltStdlib.read_interface(store, scan, "Answers", key, kind, None)
+
+    reads.clear()
+    semantic = scan.interface_reads.read(store, "Answers", digest, None, remember=True)
+    semantic.decode_all()[0].body.statements.clear()
+    full = fallback()
+    assert full[0].line == 6 and full[0].body.statements
+    assert reads == [blob, key]
+
+    # The same digest cannot authorize a different group or a substituted
+    # receipt. A new resolution also needs a new position map.
+    with pytest.raises(ValueError, match="missing"):
+        scan.interface_reads.read(store, "Other", digest, None)
+    store.store_module_unit(key, kind, ProgramInterface.input_receipt("other", digest), None)
+    assert fallback() is None
+    store.store_module_unit(key, kind, ProgramInterface.input_receipt(key, digest), None)
+    scan = resolve(11)
+    second = scan.interface_reads.read(store, "Answers", digest, None, remember=True)
+    assert second is not semantic and fallback()[0].line == 12
+    assert reads.count(blob) == 2
+
+    # Even a previously accepted semantic index cannot supply elided bodies.
+    short = _interface()
+    PrebuiltStdlib.publish_interface(store, "Answers", short, key, kind, None)
+    scan.interface_reads.read(store, "Answers", hashlib.sha256(short).hexdigest(), None, remember=True)
+    reads.clear()
+    assert fallback() is None and reads == [key]
+
+
+def test_interface_handoff_budget_never_rejects_an_individually_valid_file(monkeypatch):
+    store = RecordingCache()
+    lines = SimpleNamespace(merged=lambda group: lambda line: line)
+    data = _interface()
+    monkeypatch.setattr(ProgramInterface, "MAX_SNAPSHOT_BYTES", len(data))
+    indexes = ModularInterfaceReads(lines)
+
+    def read(group):
+        return indexes.read(store, group, hashlib.sha256(data).hexdigest(), None, remember=True)
+
+    for group in ("First", "Second"):
+        ProgramInterface.store_binary(store, ModularGroupRecord.BTRI_KIND, "group:" + group, data, None)
+    first = read("First")
+    assert read("First") is first
+    second = read("Second")
+    assert read("Second") is not second
+    indexes.clear()
+    assert read("First") is not first
 
 
 def test_reused_interface_index_keeps_fresh_nodes_markers_and_source_order():
