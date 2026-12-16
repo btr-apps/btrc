@@ -1794,8 +1794,9 @@ class IROptimizer:
 
         existing = {helper.name: helper for helper in self._module.helper_decls}
         materialized = []
-        single_threaded_deps = self._module.batch_runtime or self._module.single_threaded_runtime
-        for definition in self._runtime_catalog.definitions_for(roots, single_threaded_runtime=single_threaded_deps):
+        for definition in self._runtime_catalog.definitions_for(
+            roots, single_threaded_runtime=self._module.single_threaded_runtime, batch_runtime=self._module.batch_runtime
+        ):
             prev = existing.get(definition.name)
             if prev is not None and prev.c_source not in (
                 definition.c_source,

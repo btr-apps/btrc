@@ -13,6 +13,16 @@ from src.compiler.codegen.runtime import RuntimeCatalogGenerator, RuntimeManifes
 from src.compiler.python.runtime.catalog import RuntimeHelperCatalog, RuntimeHelperSelection
 from src.compiler.python.runtime.generated import INTRINSIC_EFFECT_ROWS, RUNTIME_HELPER_ROWS
 
+def test_folded_string_provider_does_not_pull_in_length_check() -> None:
+    catalog = RuntimeHelperCatalog()
+    adopt = {"__btrc_string_adopt"}
+    check = "__btrc_string_checked_length"
+    assert check not in {row.name for row in catalog.definitions_for(adopt)}
+    assert check not in {row.name for row in catalog.definitions_for(adopt, single_threaded_runtime=True)}
+    assert check in {row.name for row in catalog.definitions_for(adopt, batch_runtime=True)}
+    assert check in {row.name for row in catalog.definitions_for({"__btrc_string_standard_length"})}
+
+
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 RUNTIME_ROOT = REPOSITORY_ROOT / "src/runtime/core"
 MANIFEST_PATH = RUNTIME_ROOT / "manifest.toml"

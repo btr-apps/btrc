@@ -11,6 +11,8 @@ from enum import Enum
 from operator import attrgetter
 from typing import TYPE_CHECKING, ClassVar
 
+from ..runtime.catalog import RuntimeHelperCatalog
+
 if TYPE_CHECKING:
     from ..runtime.generated import GeneratedRuntimeHelperRow
 
@@ -831,9 +833,7 @@ class IRHelperDecl(IRNode):
     ) -> tuple[str, ...]:
         """The helper's dependencies in the runtime variant the program takes."""
 
-        if (batch_runtime or single_threaded_runtime) and definition.single_threaded_depends_on is not None:
-            return definition.single_threaded_depends_on
-        return definition.depends_on
+        return RuntimeHelperCatalog.dependencies(definition, batch_runtime, single_threaded_runtime)
 
     @staticmethod
     def runtime_source(

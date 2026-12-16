@@ -1061,7 +1061,7 @@ class TranslationUnitLowerer:
         self._session.module.function_pointer_typedefs.extend(self._types.consume_function_pointer_typedefs())
 
     def _emit_helpers(self):
-        for definition in self._session.runtime_helpers.definitions():
+        for definition in self._session.runtime_helpers.definitions(batch_runtime=self._session.module.batch_runtime):
             declaration = IRHelperDecl.from_runtime(definition, self._session.module.batch_runtime)
             for header in declaration.required_headers:
                 self._session.require_runtime_header(header)

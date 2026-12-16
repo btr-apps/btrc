@@ -5706,7 +5706,7 @@ class ModuleUnitCompiler:
             all_helpers -= stdlib_archive.archive_helpers
         helper_defs = [
             defn
-            for defn in self._runtime_catalog.definitions_for(all_helpers)
+            for defn in self._runtime_catalog.definitions_for(all_helpers, batch_runtime=options.batch_runtime)
             if stdlib_archive is None or defn.name not in stdlib_archive.archive_helpers
         ]
         final_helpers = tuple(sorted(defn.name for defn in helper_defs))

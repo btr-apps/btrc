@@ -4894,7 +4894,7 @@ class ModuleUnitCompiler {
 		Vector<string> pendingHelpers = allHelpersMap.keys();
 		while (pendingHelpers.length > 0) {
 			string hName = pendingHelpers.pop();
-			for dep in self.input.runtimeHelpers.dependencies(hName) {
+			for dep in self.input.runtimeHelpers.dependencies(hName, false, self.options.batchRuntime) {
 				if (!allHelpersMap.has(dep)) {
 					allHelpersMap.put(dep, true);
 					pendingHelpers.push(dep);

@@ -183,11 +183,25 @@ class RuntimeHelperCatalog:
             if (provider := self._object_providers.get(object_name)) is not None
         )
 
+    @staticmethod
+    def dependencies(
+        definition: GeneratedRuntimeHelperRow, batch_runtime: bool, single_threaded_runtime: bool = False
+    ) -> tuple[str, ...]:
+        """A provider folded out of this runtime contributes no implementation dependencies."""
+        if definition.batch_c_source is not None:
+            source = definition.batch_c_source if batch_runtime else definition.c_source
+            if not source:
+                return ()
+        if (batch_runtime or single_threaded_runtime) and definition.single_threaded_depends_on is not None:
+            return definition.single_threaded_depends_on
+        return definition.depends_on
+
     def definitions_for(
         self,
         roots: Set[str],
         *,
         single_threaded_runtime: bool = False,
+        batch_runtime: bool = False,
     ) -> tuple[GeneratedRuntimeHelperRow, ...]:
         """Return the dependency closure of ``roots`` in canonical catalog order.
 
@@ -212,11 +226,7 @@ class RuntimeHelperCatalog:
                 raise ValueError(f"runtime helper dependency cycle: {cycle}")
             state[name] = 1
             definition = self._index[name]
-            dependencies = (
-                definition.single_threaded_depends_on
-                if single_threaded_runtime and definition.single_threaded_depends_on is not None
-                else definition.depends_on
-            )
+            dependencies = self.dependencies(definition, batch_runtime, single_threaded_runtime)
             for dependency in dependencies:
                 if dependency not in self._index:
                     raise ValueError(f"runtime helper {name} has unknown dependency {dependency}")
@@ -264,10 +274,10 @@ class RuntimeHelperSelection:
 
         return not self._roots.isdisjoint(names)
 
-    def definitions(self) -> tuple[GeneratedRuntimeHelperRow, ...]:
+    def definitions(self, *, batch_runtime: bool = False) -> tuple[GeneratedRuntimeHelperRow, ...]:
         """Materialize this selection's dependency-complete definition order."""
 
-        return self._catalog.definitions_for(self._roots)
+        return self._catalog.definitions_for(self._roots, batch_runtime=batch_runtime)
 
 
 __all__ = ["RuntimeHelperCatalog", "RuntimeHelperSelection"]

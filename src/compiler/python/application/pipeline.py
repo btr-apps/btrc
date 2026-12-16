@@ -426,7 +426,7 @@ class StdlibArchiveAdapter:
         while True:
             declarations = [
                 IRHelperDecl.from_runtime(definition, batch_runtime)
-                for definition in self.runtime_catalog.definitions_for(completed)
+                for definition in self.runtime_catalog.definitions_for(completed, batch_runtime=batch_runtime)
             ]
             reachable = {helper.name for helper in declarations}
             active = {name for name, group in self.HELPER_GROUPS.items() if reachable & group}

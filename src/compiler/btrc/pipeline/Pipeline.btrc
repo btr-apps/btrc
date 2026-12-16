@@ -330,7 +330,7 @@ class StdlibArchiveAdapter {
 		return name + "\x1f" + parameters + "\x1f" + replacement;
 	}
 
-	private Map<string, bool> dependencyClosure(Map<string, bool> roots) {
+	private Map<string, bool> dependencyClosure(Map<string, bool> roots, bool batchRuntime) {
 		Map<string, bool> closed = {};
 		Vector<string> worklist = roots.keys();
 		while (worklist.length > 0) {
@@ -338,7 +338,7 @@ class StdlibArchiveAdapter {
 			worklist.remove(worklist.length - 1);
 			if (closed.has(name) || !self.runtimeCatalog.has(name)) { continue; }
 			closed.put(name, true);
-			for dependency in self.runtimeCatalog.dependencies(name) { worklist.push(dependency); }
+			for dependency in self.runtimeCatalog.dependencies(name, false, batchRuntime) { worklist.push(dependency); }
 		}
 		return closed;
 	}
@@ -359,7 +359,7 @@ class StdlibArchiveAdapter {
 			}
 		}
 		while (grouped) {
-			Map<string, bool> reachable = self.dependencyClosure(completed);
+			Map<string, bool> reachable = self.dependencyClosure(completed, module.batchRuntime);
 			Map<string, bool> required = {};
 			bool active = false;
 			for group in StdlibArchiveAdapter.helperGroupNames() {

@@ -218,14 +218,24 @@ class RuntimeHelperCatalog {
 		return source;
 	}
 
-	public Vector<string> dependencies(string name, bool singleThreadedRuntime = false) {
+	public Vector<string> dependencies(string name, bool singleThreadedRuntime = false, bool batchRuntime = false) {
 		if (!self.indices.has(name)) {
 			Vector<string> none = [];
 			return none;
 		}
 		GeneratedRuntimeHelperRow row = self.rows.get(self.indices.get(name));
+		/* A provider folded out of this runtime has no implementation
+		 * dependencies. Inspect chunks without materializing the source. */
+		var batchChunks = row.batchSourceChunks;
+		if (batchChunks != null) {
+			var chunks = batchRuntime ? batchChunks : row.sourceChunks;
+			if (chunks.length == 0 || (chunks.length == 1 && chunks.get(0).isEmpty())) {
+				Vector<string> empty = [];
+				return empty;
+			}
+		}
 		var singleDeps = row.singleThreadedDependencies;
-		if (singleThreadedRuntime && singleDeps != null) {
+		if ((batchRuntime || singleThreadedRuntime) && singleDeps != null) {
 			return self.copyStrings(singleDeps);
 		}
 		return self.copyStrings(row.dependencies);
