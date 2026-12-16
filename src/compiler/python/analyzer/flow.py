@@ -1191,22 +1191,18 @@ class ControlFlowAnalyzer:
                 if statement.catch_block is None
                 else try_terminates and ControlFlowAnalyzer.block_must_terminate(statement.catch_block, targeted_names)
             )
-        if isinstance(statement, WhileStmt):
-            return (
-                isinstance(statement.condition, BoolLiteral)
-                and statement.condition.value
-                and (not ControlFlowAnalyzer.contains_loop_break(statement.body))
-                and ControlFlowAnalyzer.block_must_terminate(statement.body, targeted_names)
-            )
-        if isinstance(statement, DoWhileStmt):
-            return not ControlFlowAnalyzer.contains_loop_break(
-                statement.body
-            ) and ControlFlowAnalyzer.block_must_terminate(statement.body, targeted_names)
-        if isinstance(statement, CForStmt):
-            return (
-                statement.condition is None
-                and (not ControlFlowAnalyzer.contains_loop_break(statement.body))
-                and ControlFlowAnalyzer.block_must_terminate(statement.body, targeted_names)
+        if isinstance(statement, (WhileStmt, DoWhileStmt, CForStmt)):
+            if ControlFlowAnalyzer.contains_loop_break(statement.body):
+                return False
+            # Completing an iteration of an unconditional loop returns to
+            # its header. Only a break can drop through to the next statement.
+            condition = statement.condition
+            if isinstance(statement, CForStmt) and condition is None:
+                return True
+            if isinstance(condition, BoolLiteral) and condition.value:
+                return True
+            return isinstance(statement, DoWhileStmt) and ControlFlowAnalyzer.block_must_terminate(
+                statement.body, targeted_names
             )
         return False
 

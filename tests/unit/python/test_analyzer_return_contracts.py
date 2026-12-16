@@ -47,3 +47,13 @@ def test_loop_break_prevents_infinite_loop_from_proving_return():
         }
     """)
     assert _has(errors, "no return statement")
+
+
+def test_unconditional_loop_can_return_after_more_than_one_iteration():
+    for loop in ("while (true)", "for (;;)", "for (; true;)"):
+        body = "{ while (n < 0) { break; } if (n <= 0) { return n; } n--; }"
+        assert not _errors("int run(int n) { " + loop + body + " }")
+    assert not _errors("int run(int n) { do { if (n <= 0) { return n; } n--; } while (true); }")
+    for loop in ("while (true)", "for (;;)", "for (; true;)"):
+        errors = _errors("int run(int n) { " + loop + " { if (n < 0) { break; } n--; } }")
+        assert _has(errors, "no return statement")

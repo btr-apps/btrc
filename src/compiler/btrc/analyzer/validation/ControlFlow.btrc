@@ -695,14 +695,13 @@ class ControlFlowValidator {
 			if (statement.catchBlock == null) { return tryTerminates; }
 			return tryTerminates && ControlFlowValidator.blockTerminates(statement.catchBlock, targets);
 		}
-		if (statement.kind == NK_DO_WHILE_STMT) {
-			return !ControlFlowValidator.containsLoopBreak(statement.bodyNode) && ControlFlowValidator.blockTerminates(statement.bodyNode, targets);
-		}
-		if (statement.kind == NK_WHILE_STMT && statement.condition != null && statement.condition.kind == NK_BOOL_LITERAL && statement.condition.valueBool) {
-			return !ControlFlowValidator.containsLoopBreak(statement.bodyNode) && ControlFlowValidator.blockTerminates(statement.bodyNode, targets);
-		}
-		if (statement.kind == NK_C_FOR_STMT && statement.condition == null) {
-			return !ControlFlowValidator.containsLoopBreak(statement.bodyNode) && ControlFlowValidator.blockTerminates(statement.bodyNode, targets);
+		if (statement.kind == NK_WHILE_STMT || statement.kind == NK_DO_WHILE_STMT || statement.kind == NK_C_FOR_STMT) {
+			if (ControlFlowValidator.containsLoopBreak(statement.bodyNode)) { return false; }
+			// An ordinary back edge repeats the loop, even if the first
+			// iteration did not return. A conditional do-loop runs once.
+			if (statement.kind == NK_C_FOR_STMT && statement.condition == null) { return true; }
+			if (statement.condition != null && statement.condition.kind == NK_BOOL_LITERAL && statement.condition.valueBool) { return true; }
+			return statement.kind == NK_DO_WHILE_STMT && ControlFlowValidator.blockTerminates(statement.bodyNode, targets);
 		}
 		return false;
 	}
