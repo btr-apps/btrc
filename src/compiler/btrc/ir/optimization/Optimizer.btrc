@@ -15,10 +15,150 @@ import ./exceptions/Effects.btrc;
 import ./exceptions/Guards.btrc;
 import ./Realtime.btrc;
 
+/* A function's generated labels and locals share one counter. Keep only
+ * changed slots. No object identity or mutable IR crosses a worker pipe. */
+class IRTemporaryChanges {
+	public Vector<string> names = [];
+	public Vector<int> counters = [];
+
+	public IRTemporaryChanges() {}
+
+	public void add(string name, int counter) {
+		self.names.push(name);
+		self.counters.push(counter);
+	}
+}
+
+class IRTemporaryScan {
+	private Map<string, bool> generated;
+	private Map<string, int> numbers = {};
+	private Map<string, bool> occupied = {};
+	private Vector<string> order = [];
+
+	public IRTemporaryScan(Map<string, bool> generated, Vector<IRParam> params) {
+		self.generated = generated;
+		for param in params { self.occupied.put(param.name, true); }
+	}
+
+	private int temporaryNumber(string name) {
+		int index = name.length - 1;
+		while (index >= 0 && name[index] >= '0' && name[index] <= '9') { index = index - 1; }
+		if (index <= 0 || index == name.length - 1 || name[index] != '_') { return 0; }
+		return Strings.toInt(name.substring(index + 1, name.length - index - 1));
+	}
+
+	/* The nodes whose name takes part in renumbering: variables and their
+	 * declarations, and labels with the gotos that name them. */
+	class bool renumberedName(IRNode node) { return node.kind == IRK_VAR || node.kind == IRK_VAR_DECL || node.kind == IRK_LABEL || node.kind == IRK_GOTO; }
+
+	public void collectTemporaryName(IRNode cur) {
+		if (!IRTemporaryScan.renumberedName(cur)) { return; }
+		self.observe(cur.name);
+	}
+
+	public void observe(string name) {
+		if (name.isEmpty() || name[name.length - 1] < '0' || name[name.length - 1] > '9') { return; }
+		if (!self.generated.has(name)) {
+			self.occupied.put(name, true);
+		} else if (!self.numbers.has(name)) {
+			self.numbers.put(name, self.temporaryNumber(name));
+			self.order.push(name);
+		}
+	}
+
+	private Vector<string> sortTemporaries(Vector<string> order, Map<string, int> temporaries) {
+		int count = order.length;
+		if (count <= 1) { return order; }
+		Vector<string> srcNames = [];
+		Vector<string> dstNames = [];
+		Vector<int> srcNumbers = [];
+		Vector<int> dstNumbers = [];
+		int index = 0;
+		while (index < count) {
+			string name = order.get(index);
+			int number = temporaries.get(name);
+			srcNames.push(name);
+			dstNames.push(name);
+			srcNumbers.push(number);
+			dstNumbers.push(number);
+			index = index + 1;
+		}
+		int width = 1;
+		while (width < count) {
+			int left = 0;
+			while (left < count) {
+				int mid = left + width;
+				if (mid > count) { mid = count; }
+				int right = mid + width;
+				if (right > count) { right = count; }
+				int leftIndex = left;
+				int rightIndex = mid;
+				int outIndex = left;
+				while (leftIndex < mid && rightIndex < right) {
+					if (srcNumbers.get(leftIndex) <= srcNumbers.get(rightIndex)) {
+						dstNames.set(outIndex, srcNames.get(leftIndex));
+						dstNumbers.set(outIndex, srcNumbers.get(leftIndex));
+						leftIndex = leftIndex + 1;
+					} else {
+						dstNames.set(outIndex, srcNames.get(rightIndex));
+						dstNumbers.set(outIndex, srcNumbers.get(rightIndex));
+						rightIndex = rightIndex + 1;
+					}
+					outIndex = outIndex + 1;
+				}
+				while (leftIndex < mid) {
+					dstNames.set(outIndex, srcNames.get(leftIndex));
+					dstNumbers.set(outIndex, srcNumbers.get(leftIndex));
+					leftIndex = leftIndex + 1;
+					outIndex = outIndex + 1;
+				}
+				while (rightIndex < right) {
+					dstNames.set(outIndex, srcNames.get(rightIndex));
+					dstNumbers.set(outIndex, srcNumbers.get(rightIndex));
+					rightIndex = rightIndex + 1;
+					outIndex = outIndex + 1;
+				}
+				left = right;
+			}
+			Vector<string> nextNames = srcNames;
+			srcNames = dstNames;
+			dstNames = nextNames;
+			Vector<int> nextNumbers = srcNumbers;
+			srcNumbers = dstNumbers;
+			dstNumbers = nextNumbers;
+			width = width * 2;
+		}
+		return srcNames;
+	}
+
+	public IRTemporaryChanges? changes() {
+		IRTemporaryChanges? result = null;
+		int counter = 0;
+		for name in self.sortTemporaries(self.order, self.numbers) {
+			if (self.numbers.get(name) == 0) { continue; }
+			string prefix = name.substring(0, name.lastIndexOf("_") + 1);
+			counter++;
+			string candidate = prefix + Strings.fromInt(counter);
+			while (self.occupied.has(candidate)) {
+				counter++;
+				candidate = prefix + Strings.fromInt(counter);
+			}
+			if (name == candidate) { continue; }
+			if (result == null) { result = IRTemporaryChanges(); }
+			result.add(name, counter);
+		}
+		return result;
+	}
+}
+
 /* Scan one surviving body in IR field order. A worker reuses its own scratch
  * maps for every function in its stride and never mutates the shared tree. */
 class IRFunctionUseScan {
 	private Map<string, bool> members;
+	private Map<string, bool> generated;
+	private IRTemporaryScan? temporaries = null;
+	public bool descriptor = false;
+	public IRTemporaryChanges? changes = null;
 	private Map<string, bool> names = {};
 	private Map<string, bool> references = {};
 	private Map<string, bool> declarations = {};
@@ -29,7 +169,17 @@ class IRFunctionUseScan {
 	public Vector<string> adapters = [];
 	public Vector<int> unused = [];
 
-	public IRFunctionUseScan(Map<string, bool> members) { self.members = members; }
+	public IRFunctionUseScan(Map<string, bool> members, Map<string, bool> generated) {
+		self.members = members;
+		self.generated = generated;
+	}
+
+	public IRTemporaryChanges? inspectMethod(Vector<IRParam> params, IRNode? body) {
+		var scan = IRTemporaryScan(self.generated, params);
+		self.temporaries = scan;
+		self.visit(body);
+		return scan.changes();
+	}
 
 	public void inspect(IRFunction fn, bool normalize) {
 		self.names.clear();
@@ -39,14 +189,23 @@ class IRFunctionUseScan {
 		self.generation++;
 		self.adapters.clear();
 		self.unused.clear();
+		self.temporaries = null;
+		self.changes = null;
+		self.descriptor = false;
 		self.trackAdapters = self.members.length > 0 && !self.members.has(fn.name);
 		if (fn.body == null) { return; }
 		if (normalize) {
 			for param in fn.params { self.names.put(param.name, true); }
+			if (self.generated.length > 0) { self.temporaries = IRTemporaryScan(self.generated, fn.params); }
 		}
-		if (self.names.length == 0 && !self.trackAdapters) { return; }
+		if (!normalize && !self.trackAdapters) { return; }
 		self.visit(fn.body);
-		if (self.names.length == 0) { return; }
+		if (self.names.length > 0) { self.collectDiscards(fn); }
+		if (self.temporaries != null) { self.changes = self.temporaries.changes(); }
+	}
+
+	private void collectDiscards(IRFunction fn) {
+		if (fn.body == null) { return; }
 		if (fn.body.payloadDomain() == IR_PAYLOAD_CONTROL_SEQUENCE) {
 			Vector<IRNode>? stmts = ((IRControlPayload)fn.body.payload).stmtsStorage;
 			if (stmts != null) {
@@ -61,6 +220,8 @@ class IRFunctionUseScan {
 			string name = fn.params.get(p).name;
 			if ((!self.references.has(name) || self.declarations.has(name)) && !self.existingDiscards.has(name)) {
 				self.unused.push(p);
+				/* The owner will insert this new variable reference before renaming. */
+				if (self.temporaries != null) { self.temporaries.observe(name); }
 			}
 		}
 	}
@@ -76,6 +237,9 @@ class IRFunctionUseScan {
 		IRNode? node = root;
 		while (node != null) {
 			int domain = node.payloadDomain();
+			if (self.temporaries != null) { self.temporaries.collectTemporaryName(node); }
+			if (node.kind == IRK_ADDRESS_OF && node.expr != null && node.expr.kind == IRK_COMPOUND_LITERAL &&
+				((IRConversionPayload)node.expr.payload).targetType == "__btrc_arc_type") { self.descriptor = true; }
 			if (node.kind == IRK_VAR && self.names.has(node.name)) {
 				self.references.put(node.name, true);
 			} else if (node.kind == IRK_VAR_DECL && self.names.has(node.name)) {
@@ -191,8 +355,10 @@ class IRFunctionUseScan {
 	}
 }
 
-/* The owner only retains sparse discards and the first rank of each adapter. */
+/* Function identity survives adapter reordering and symbol renaming. */
 class IRFunctionUsePlan {
+	public Map<IRFunction, IRTemporaryChanges> renames = {};
+	public Map<IRFunction, bool> descriptors = {};
 	public Vector<int> positions = [];
 	public Vector<int> discardFunctions = [];
 	public Vector<Vector<int>> discards = [];
@@ -208,7 +374,7 @@ class IRFunctionUsePlan {
 }
 
 interface IFunctionUseAnalysis {
-	@blocking(io, spawn, threadWait) IRFunctionUsePlan? functionUses(Vector<IRFunction> functions, Map<string, bool> members, bool normalize);
+	@blocking(io, spawn, threadWait) IRFunctionUsePlan? functionUses(Vector<IRFunction> functions, Map<string, bool> members, Map<string, bool> generated, bool normalize);
 }
 
 class IROptimizer {
@@ -475,8 +641,8 @@ class IROptimizer {
 		IRFunctionUsePlan adapters = self.normalizeUnusedParameters(module);
 		self.orderPrototypes(module);
 		self.renumberAdapters(module, adapters);
-		self.renumberTemporaries(module);
-		self.hoistArcDescriptors(module);
+		self.renumberTemporaries(module, adapters);
+		self.hoistArcDescriptors(module, adapters);
 		BtrccPhaseTimer.mark("o-params");
 		RuntimeReferenceCollector references = RuntimeReferenceCollector(self.runtimeHelpers);
 		Map<string, bool> requiredHelpers = references.requiredBy(module);
@@ -542,8 +708,8 @@ class IROptimizer {
 		IRFunctionUsePlan adapters = self.normalizeUnusedParameters(module);
 		self.orderPrototypes(module);
 		self.renumberAdapters(module, adapters);
-		self.renumberTemporaries(module);
-		self.hoistArcDescriptors(module);
+		self.renumberTemporaries(module, adapters);
+		self.hoistArcDescriptors(module, adapters);
 		RuntimeReferenceCollector references = RuntimeReferenceCollector(self.runtimeHelpers);
 		Map<string, bool> requiredHelpers = references.requiredBy(module);
 		self.runtimeHelpers.materializeInto(module, requiredHelpers, references.requiredHeaders());
@@ -2081,112 +2247,11 @@ class IROptimizer {
 		self.renameModuleSymbols(module, finals);
 	}
 
-	/* Number each function's compiler temporaries and labels from 1, in
-	 * allocation order, skipping any number a non-generated name in the
-	 * function already spells. Lowering draws every temporary and every
-	 * generated label from one counter, so without this a function's names
-	 * depended on how much else was lowered first, including functions DCE
-	 * later removed. A label and the gotos that name it are one name in the
-	 * same sequence as the variables; a label the source wrote is not
-	 * generated and keeps its spelling. Mirrors
-	 * IROptimizer._renumber_temporaries in the Python owner. */
-	private int temporaryNumber(string name) {
-		int index = name.length - 1;
-		while (index >= 0 && name[index] >= '0' && name[index] <= '9') { index = index - 1; }
-		if (index <= 0 || index == name.length - 1 || name[index] != '_') { return 0; }
-		return Strings.toInt(name.substring(index + 1, name.length - index - 1));
-	}
-
-	/* The nodes whose name takes part in renumbering: variables and their
-	 * declarations, and labels with the gotos that name them. */
-	private bool renumberedName(IRNode node) { return node.kind == IRK_VAR || node.kind == IRK_VAR_DECL || node.kind == IRK_LABEL || node.kind == IRK_GOTO; }
-
-	private void collectTemporaryNames(IRNode? root, Map<string, bool> generated, Map<string, int> temporaries, Vector<string> order, Map<string, bool> occupied) {
-		IRNode? cur = root;
-		while (cur != null) {
-			if (self.renumberedName(cur)) {
-				if (generated.has(cur.name)) {
-					if (!temporaries.has(cur.name)) {
-						temporaries.put(cur.name, self.temporaryNumber(cur.name));
-						order.push(cur.name);
-					}
-				} else {
-					occupied.put(cur.name, true);
-				}
-			}
-			if (cur.left != null) { self.collectTemporaryNames(cur.left, generated, temporaries, order, occupied); }
-			if (cur.right != null) { self.collectTemporaryNames(cur.right, generated, temporaries, order, occupied); }
-			int domain = cur.payloadDomain();
-			if (domain == IR_PAYLOAD_UNARY) {
-				IRNode? opnd = ((IRUnaryPayload)cur.payload).operand;
-				if (opnd != null) { self.collectTemporaryNames(opnd, generated, temporaries, order, occupied); }
-			} else if (domain == IR_PAYLOAD_CONVERSION_AGGREGATE) {
-				IRNode? opnd = ((IRConversionPayload)cur.payload).operand;
-				if (opnd != null) { self.collectTemporaryNames(opnd, generated, temporaries, order, occupied); }
-			}
-			if (cur.expr != null) { self.collectTemporaryNames(cur.expr, generated, temporaries, order, occupied); }
-			IRNode? tail = null;
-			if (domain == IR_PAYLOAD_PROJECTION_DESIGNATION) {
-				var proj = (IRProjectionPayload)cur.payload;
-				if (proj.obj != null) { self.collectTemporaryNames(proj.obj, generated, temporaries, order, occupied); }
-				if (proj.index != null) { self.collectTemporaryNames(proj.index, generated, temporaries, order, occupied); }
-				if (proj.value != null) { self.collectTemporaryNames(proj.value, generated, temporaries, order, occupied); }
-			} else if (domain == IR_PAYLOAD_DECLARATION) {
-				var decl = (IRDeclarationPayload)cur.payload;
-				if (decl.arraySize != null) { self.collectTemporaryNames(decl.arraySize, generated, temporaries, order, occupied); }
-				if (decl.init != null) { self.collectTemporaryNames(decl.init, generated, temporaries, order, occupied); }
-			} else if (domain == IR_PAYLOAD_VALUE_FLOW) {
-				var val = (IRValuePayload)cur.payload;
-				if (val.value != null) { self.collectTemporaryNames(val.value, generated, temporaries, order, occupied); }
-				if (val.target != null) { self.collectTemporaryNames(val.target, generated, temporaries, order, occupied); }
-			} else if (domain == IR_PAYLOAD_CONTROL_SEQUENCE) {
-				var ctrl = (IRControlPayload)cur.payload;
-				if (ctrl.condition != null) { self.collectTemporaryNames(ctrl.condition, generated, temporaries, order, occupied); }
-				if (ctrl.trueExpr != null) { self.collectTemporaryNames(ctrl.trueExpr, generated, temporaries, order, occupied); }
-				if (ctrl.falseExpr != null) { self.collectTemporaryNames(ctrl.falseExpr, generated, temporaries, order, occupied); }
-				if (ctrl.init != null) { self.collectTemporaryNames(ctrl.init, generated, temporaries, order, occupied); }
-				if (ctrl.value != null) { self.collectTemporaryNames(ctrl.value, generated, temporaries, order, occupied); }
-				if (ctrl.target != null) { self.collectTemporaryNames(ctrl.target, generated, temporaries, order, occupied); }
-				if (ctrl.thenBlock != null) { self.collectTemporaryNames(ctrl.thenBlock, generated, temporaries, order, occupied); }
-				if (ctrl.elseBlock != null) {
-					if (ctrl.body == null && ctrl.update == null && ctrl.result == null && cur.argsStorage == null && ctrl.stmtsStorage == null) { tail = ctrl.elseBlock; }
-					else { self.collectTemporaryNames(ctrl.elseBlock, generated, temporaries, order, occupied); }
-				}
-				if (ctrl.body != null) { self.collectTemporaryNames(ctrl.body, generated, temporaries, order, occupied); }
-				if (ctrl.update != null) { self.collectTemporaryNames(ctrl.update, generated, temporaries, order, occupied); }
-				if (ctrl.result != null) { self.collectTemporaryNames(ctrl.result, generated, temporaries, order, occupied); }
-			} else if (domain == IR_PAYLOAD_NATIVE) {
-				var nat = (IRNativePayload)cur.payload;
-				if (nat.obj != null) { self.collectTemporaryNames(nat.obj, generated, temporaries, order, occupied); }
-				if (nat.value != null) { self.collectTemporaryNames(nat.value, generated, temporaries, order, occupied); }
-				if (nat.thenBlock != null) { self.collectTemporaryNames(nat.thenBlock, generated, temporaries, order, occupied); }
-				if (nat.elseBlock != null) { self.collectTemporaryNames(nat.elseBlock, generated, temporaries, order, occupied); }
-				if (nat.body != null) { self.collectTemporaryNames(nat.body, generated, temporaries, order, occupied); }
-			}
-			Vector<IRNode>? args = cur.argsStorage;
-			if (args != null) {
-				for arg in args { self.collectTemporaryNames(arg, generated, temporaries, order, occupied); }
-			}
-			if (domain == IR_PAYLOAD_CONTROL_SEQUENCE) {
-				Vector<IRNode>? stmts = ((IRControlPayload)cur.payload).stmtsStorage;
-				if (stmts != null) {
-					int n = stmts.length;
-					for (int i = 0; i < n; i++) {
-						IRNode s = stmts.get(i);
-						if (i + 1 == n && tail == null && s.kind == IRK_IF) { tail = s; }
-						else { self.collectTemporaryNames(s, generated, temporaries, order, occupied); }
-					}
-				}
-			}
-			cur = tail;
-		}
-	}
-
 	private void renameTemporaries(IRNode? root, Map<string, string> renamed) {
 		IRNode? cur = root;
 		while (cur != null) {
 			int domain = cur.payloadDomain();
-			if (self.renumberedName(cur) && renamed.has(cur.name)) { cur.name = renamed.get(cur.name); }
+			if (IRTemporaryScan.renumberedName(cur) && renamed.has(cur.name)) { cur.name = renamed.get(cur.name); }
 			if (!cur.storageRoot.isEmpty() && renamed.has(cur.storageRoot)) { cur.storageRoot = renamed.get(cur.storageRoot); }
 			if (!cur.arrayStorageRoot.isEmpty() && renamed.has(cur.arrayStorageRoot)) { cur.arrayStorageRoot = renamed.get(cur.arrayStorageRoot); }
 			/* A call's unwind names a label and follows it. */
@@ -2248,99 +2313,17 @@ class IROptimizer {
 		}
 	}
 
-	private Vector<string> sortTemporaries(Vector<string> order, Map<string, int> temporaries) {
-		int count = order.length;
-		if (count <= 1) { return order; }
-		Vector<string> srcNames = [];
-		Vector<string> dstNames = [];
-		Vector<int> srcNumbers = [];
-		Vector<int> dstNumbers = [];
-		int index = 0;
-		while (index < count) {
-			string name = order.get(index);
-			int number = temporaries.get(name);
-			srcNames.push(name);
-			dstNames.push(name);
-			srcNumbers.push(number);
-			dstNumbers.push(number);
-			index = index + 1;
-		}
-		int width = 1;
-		while (width < count) {
-			int left = 0;
-			while (left < count) {
-				int mid = left + width;
-				if (mid > count) { mid = count; }
-				int right = mid + width;
-				if (right > count) { right = count; }
-				int leftIndex = left;
-				int rightIndex = mid;
-				int outIndex = left;
-				while (leftIndex < mid && rightIndex < right) {
-					if (srcNumbers.get(leftIndex) <= srcNumbers.get(rightIndex)) {
-						dstNames.set(outIndex, srcNames.get(leftIndex));
-						dstNumbers.set(outIndex, srcNumbers.get(leftIndex));
-						leftIndex = leftIndex + 1;
-					} else {
-						dstNames.set(outIndex, srcNames.get(rightIndex));
-						dstNumbers.set(outIndex, srcNumbers.get(rightIndex));
-						rightIndex = rightIndex + 1;
-					}
-					outIndex = outIndex + 1;
-				}
-				while (leftIndex < mid) {
-					dstNames.set(outIndex, srcNames.get(leftIndex));
-					dstNumbers.set(outIndex, srcNumbers.get(leftIndex));
-					leftIndex = leftIndex + 1;
-					outIndex = outIndex + 1;
-				}
-				while (rightIndex < right) {
-					dstNames.set(outIndex, srcNames.get(rightIndex));
-					dstNumbers.set(outIndex, srcNumbers.get(rightIndex));
-					rightIndex = rightIndex + 1;
-					outIndex = outIndex + 1;
-				}
-				left = right;
-			}
-			Vector<string> nextNames = srcNames;
-			srcNames = dstNames;
-			dstNames = nextNames;
-			Vector<int> nextNumbers = srcNumbers;
-			srcNumbers = dstNumbers;
-			dstNumbers = nextNumbers;
-			width = width * 2;
-		}
-		return srcNames;
-	}
-
-	/* `owner` is the function whose error exit and error state name a label
-	 * and a local of `body`; null for a body that has neither. */
-	private void renumberBody(Vector<IRParam> params, IRNode? body, Map<string, bool> generated, IRFunction? owner) {
-		Map<string, int> temporaries = {};
-		Vector<string> order = [];
-		Map<string, bool> occupied = {};
-		for parameter in params { occupied.put(parameter.name, true); }
-		self.collectTemporaryNames(body, generated, temporaries, order, occupied);
-		if (order.length == 0) { return; }
-		/* Stable merge sort by the allocation counter. */
-		Vector<string> sorted = self.sortTemporaries(order, temporaries);
-		/* Two phases through placeholders no identifier can spell, so a node
-		 * the IR shares between two places is never renamed twice. */
+	/* Two phases through placeholders no identifier can spell, so a node
+	 * the IR shares between two places is never renamed twice. */
+	private void renumberBody(IRNode? body, IRTemporaryChanges changes, IRFunction? owner) {
 		Map<string, string> placeholders = {};
 		Map<string, string> finals = {};
-		int counter = 0;
-		for name in sorted {
-			if (temporaries.get(name) == 0) { continue; }
-			string prefix = name.substring(0, name.length - Strings.fromInt(temporaries.get(name)).length - 1);
-			string candidate = "";
-			while (true) {
-				counter = counter + 1;
-				candidate = prefix + "_" + Strings.fromInt(counter);
-				if (!occupied.has(candidate)) { break; }
-			}
-			string placeholder = "#" + Strings.fromInt(counter);
+		for (int i = 0; i < changes.names.length; i++) {
+			string name = changes.names.get(i);
+			string ordinal = Strings.fromInt(changes.counters.get(i));
+			string placeholder = "#" + ordinal;
 			placeholders.put(name, placeholder);
-			finals.put(placeholder, candidate);
+			finals.put(placeholder, name.substring(0, name.lastIndexOf("_") + 1) + ordinal);
 		}
 		self.renameTemporaries(body, placeholders);
 		self.renameTemporaries(body, finals);
@@ -2350,12 +2333,19 @@ class IROptimizer {
 		}
 	}
 
-	private void renumberTemporaries(IRModule module) {
+	private void renumberTemporaries(IRModule module, IRFunctionUsePlan plan) {
 		Map<string, bool> generated = module.temporaryNames.generated;
 		if (generated.length == 0) { return; }
-		for definition in module.functions { self.renumberBody(definition.params, definition.body, generated, definition); }
+		for definition in module.functions {
+			if (plan.renames.has(definition)) { self.renumberBody(definition.body, plan.renames.get(definition), definition); }
+		}
+		plan.renames.clear();
 		for declaration in module.objectiveCClasses {
-			for method in declaration.methods { self.renumberBody(method.params, method.body, generated, null); }
+			var scan = IRFunctionUseScan({}, generated);
+			for method in declaration.methods {
+				IRTemporaryChanges? changes = scan.inspectMethod(method.params, method.body);
+				if (changes != null) { self.renumberBody(method.body, changes, null); }
+			}
 		}
 	}
 
@@ -2425,7 +2415,7 @@ class IROptimizer {
 		if (!normalize && members.length == 0) { return IRFunctionUsePlan(); }
 		IFunctionUseAnalysis? runner = self.functionUseAnalysis;
 		if (runner != null) {
-			IRFunctionUsePlan? plan = runner.functionUses(module.functions, members, normalize);
+			IRFunctionUsePlan? plan = runner.functionUses(module.functions, members, module.temporaryNames.generated, normalize);
 			if (plan != null) {
 				plan.positions = positions;
 				for (int i = 0; i < plan.discardFunctions.length; i++) {
@@ -2438,10 +2428,12 @@ class IROptimizer {
 		}
 		IRFunctionUsePlan result = IRFunctionUsePlan();
 		result.positions = positions;
-		IRFunctionUseScan scan = IRFunctionUseScan(members);
+		IRFunctionUseScan scan = IRFunctionUseScan(members, module.temporaryNames.generated);
 		for fn in module.functions {
 			scan.inspect(fn, normalize);
 			result.recordAdapters(scan.adapters);
+			if (scan.changes != null) { result.renames.put(fn, scan.changes); }
+			if (normalize && scan.descriptor) { result.descriptors.put(fn, true); }
 			if (scan.unused.length > 0) { self.prependDiscards(fn, scan.unused); }
 		}
 		return result;
@@ -2462,11 +2454,11 @@ class IROptimizer {
 	 * `(&(__btrc_arc_type){.visit = ..., .destroy = ..., .hook = NULL, ...})`
 	 * into deduplicated file-scope `static const __btrc_arc_type __btrc_fb_N`
 	 * globals. Shrinks emitted C and avoids per-call stack allocas under -O0. */
-	private void hoistArcDescriptors(IRModule module) {
+	private void hoistArcDescriptors(IRModule module, IRFunctionUsePlan plan) {
 		Map<string, string> byKey = {};
 		Vector<IRGlobalDecl> added = [];
 		for definition in module.functions {
-			if (definition.body != null) { self.hoistArcDescriptorsInNode(definition.body, byKey, added); }
+			if (plan.descriptors.has(definition)) { self.hoistArcDescriptorsInNode(definition.body, byKey, added); }
 		}
 		for declaration in module.objectiveCClasses {
 			for method in declaration.methods {

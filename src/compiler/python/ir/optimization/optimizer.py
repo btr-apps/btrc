@@ -103,7 +103,47 @@ TypeDeclaration = IREnumDef | IRFunctionPointerTypedef | IRTypedefDef | IRTagged
 # their declarations, parameters, and labels with the gotos that name them.
 _RENUMBERED_NAME_NODES = (IRVar, IRVarDecl, IRParam, IRLabel, IRGoto)
 DeclarationKey = tuple[str, int]
-AdapterOrder = tuple[dict[str, list[int]], dict[str, int]]
+
+
+@dataclasses.dataclass
+class _FunctionUsePlan:
+    families: dict[str, list[int]]
+    first_use: dict[str, int] = dataclasses.field(default_factory=dict)
+    renames: dict[int, tuple[tuple[str, int], ...]] = dataclasses.field(default_factory=dict)
+    descriptors: set[int] = dataclasses.field(default_factory=set)
+
+
+class _TemporaryNames:
+    """Variables, labels and their jumps share one allocation sequence per body."""
+
+    def __init__(self, generated: set[str]) -> None:
+        self.generated = generated
+        self.numbers: dict[str, int] = {}
+        self.occupied: set[str] = set()
+
+    def observe(self, name: str) -> None:
+        if not name or not name[-1].isdigit():
+            return
+        if name not in self.generated:
+            self.occupied.add(name)
+        elif name not in self.numbers:
+            prefix, _, number = name.rpartition("_")
+            if number.isdigit() and prefix:
+                self.numbers[name] = int(number)
+
+    def changes(self) -> tuple[tuple[str, int], ...]:
+        changes = []
+        counter = 0
+        for name in sorted(self.numbers, key=self.numbers.__getitem__):
+            if not self.numbers[name]:
+                continue
+            prefix = name.rpartition("_")[0]
+            counter += 1
+            while f"{prefix}_{counter}" in self.occupied:
+                counter += 1
+            if name != f"{prefix}_{counter}":
+                changes.append((name, counter))
+        return tuple(changes)
 
 
 class HostedAvailabilityError(CodegenError):
@@ -209,8 +249,8 @@ class IROptimizer:
         adapters = self._normalize_unused_parameters()
         self._order_prototypes()
         self._renumber_adapters(adapters)
-        self._renumber_temporaries()
-        self._hoist_arc_descriptors()
+        self._renumber_temporaries(adapters)
+        self._hoist_arc_descriptors(adapters)
         self._materialize_runtime_support(helpers)
         if not self._module.freestanding:
             # Keep the standalone Stage-5 API complete; the application
@@ -1242,7 +1282,7 @@ class IROptimizer:
     ) -> set[DeclarationKey]:
         return {key for name in names for key in providers.get(name, ())}
 
-    def _renumber_adapters(self, adapters: AdapterOrder) -> None:
+    def _renumber_adapters(self, adapters: _FunctionUsePlan) -> None:
         """Order and number each generated adapter family by first use.
 
         Adapters are created when lowering first needs them, so creation
@@ -1255,7 +1295,7 @@ class IROptimizer:
         applies the same rule.
         """
         definitions = self._module.function_defs
-        families, first_use = adapters
+        families, first_use = adapters.families, adapters.first_use
         if not any(families.values()):
             return
         placeholders: dict[str, str] = {}
@@ -1291,57 +1331,33 @@ class IROptimizer:
                 if node.helper_ref in renamed:
                     node.helper_ref = renamed[node.helper_ref]
 
-    def _renumber_temporaries(self) -> None:
-        """Number each function's compiler temporaries and labels from 1, in allocation order.
-
-        Lowering draws every temporary and every generated label from one
-        counter, so a function's names depended on how much else was lowered
-        before it, including functions dead-code elimination later removed.
-        Renumbering per function keeps each prefix and the allocation order
-        and skips any number a non-generated name in the function already
-        spells. A label and the gotos that name it are one name in the same
-        sequence as the variables; a label the source wrote is not generated
-        and keeps its spelling. btrcc's optimizer applies the same rule.
-        """
+    def _renumber_temporaries(self, plan: _FunctionUsePlan) -> None:
+        """Replay in final definition order. A reordered adapter keeps its own plan."""
         generated = self._module.temporary_names
         if not generated:
             return
-        bodies = [*self._module.function_defs]
+        for function in self._module.function_defs:
+            changes = plan.renames.pop(id(function), ())
+            if changes:
+                self._apply_temporary_changes(function, changes)
         for declaration in self._module.objective_c_classes:
-            bodies.extend(declaration.methods)
-        for function in bodies:
-            nodes = tuple(IRNode.walk_value(function))
-            temporaries: dict[str, int] = {}
-            occupied: set[str] = set()
-            for node in nodes:
-                name = getattr(node, "name", None) if isinstance(node, _RENUMBERED_NAME_NODES) else None
-                if not isinstance(name, str):
-                    continue
-                if name in generated:
-                    prefix, _, number = name.rpartition("_")
-                    temporaries[name] = int(number) if number.isdigit() and prefix else 0
-                else:
-                    occupied.add(name)
-            if not temporaries:
-                continue
-            # Two phases through placeholders no identifier can spell, so a
-            # node the IR shares between two places is never renamed twice.
-            placeholders: dict[str, str] = {}
-            finals: dict[str, str] = {}
-            counter = 0
-            for name in sorted(temporaries, key=lambda item: temporaries[item]):
-                if not temporaries[name]:
-                    continue
-                prefix = name.rpartition("_")[0]
-                while True:
-                    counter += 1
-                    candidate = f"{prefix}_{counter}"
-                    if candidate not in occupied:
-                        break
-                placeholders[name] = f"#{counter}"
-                finals[f"#{counter}"] = candidate
-            self._rename_temporaries(nodes, placeholders)
-            self._rename_temporaries(nodes, finals)
+            for method in declaration.methods:
+                names = _TemporaryNames(generated)
+                for node in IRNode.walk_value(method):
+                    if isinstance(node, _RENUMBERED_NAME_NODES):
+                        names.observe(node.name)
+                changes = names.changes()
+                if changes:
+                    self._apply_temporary_changes(method, changes)
+
+    def _apply_temporary_changes(self, function: IRNode, changes: tuple[tuple[str, int], ...]) -> None:
+        # Two phases through placeholders no identifier can spell, so a
+        # node the IR shares between two places is never renamed twice.
+        placeholders = {name: f"#{index}" for name, index in changes}
+        finals = {f"#{index}": f"{name.rpartition('_')[0]}_{index}" for name, index in changes}
+        nodes = tuple(IRNode.walk_value(function))
+        self._rename_temporaries(nodes, placeholders)
+        self._rename_temporaries(nodes, finals)
 
     @staticmethod
     def _rename_temporaries(nodes: tuple[object, ...], renamed: dict[str, str]) -> None:
@@ -1387,7 +1403,7 @@ class IROptimizer:
                     by_name[forward.name] = forward
             self._module.struct_forwards = [by_name[name] for name in sorted(by_name)]
 
-    def _hoist_arc_descriptors(self) -> None:
+    def _hoist_arc_descriptors(self, plan: _FunctionUsePlan) -> None:
         """Hoist inline fallback ARC descriptor compound literals into file-scope
         ``static const __btrc_arc_type __btrc_fb_N`` globals (mirrors Optimizer.btrc)."""
         by_key: dict[str, str] = {}
@@ -1436,7 +1452,7 @@ class IROptimizer:
                             node.expr = IRVar(name=global_name)
 
         for function in self._module.function_defs:
-            if function.body is not None:
+            if id(function) in plan.descriptors:
                 _visit(function.body)
         for declaration in self._module.objective_c_classes:
             for method in declaration.methods:
@@ -1444,10 +1460,10 @@ class IROptimizer:
                     _visit(method.body)
         self._module.global_decls.extend(added)
 
-    def _normalize_unused_parameters(self) -> AdapterOrder:
+    def _normalize_unused_parameters(self) -> _FunctionUsePlan:
         return self._function_uses(normalize=True)
 
-    def _function_uses(self, *, normalize: bool) -> AdapterOrder:
+    def _function_uses(self, *, normalize: bool) -> _FunctionUsePlan:
         """Read surviving bodies once. Only the owner inserts discards and assigns ranks."""
         definitions = self._module.function_defs
         families = {
@@ -1459,18 +1475,32 @@ class IROptimizer:
             for prefix in _ADAPTER_FAMILIES
         }
         members = {definitions[index].name for indexes in families.values() for index in indexes}
+        plan = _FunctionUsePlan(families)
         if not normalize and not members:
-            return families, {}
+            return plan
+        generated = self._module.temporary_names if normalize else None
 
-        def inspect(function: IRFunctionDef) -> tuple[tuple[int, ...], tuple[str, ...]]:
+        def inspect(
+            function: IRFunctionDef,
+        ) -> tuple[tuple[int, ...], tuple[str, ...], tuple[tuple[str, int], ...], bool]:
             track_adapters = bool(members) and function.name not in members
             parameters = {param.name for param in function.params} if normalize else set()
-            if function.body is None or not (parameters or track_adapters):
-                return (), ()
+            if function.body is None or not (normalize or track_adapters):
+                return (), (), (), False
+            names = _TemporaryNames(generated) if generated else None
+            if names:
+                for param in function.params:
+                    names.observe(param.name)
+            descriptor = False
             references: set[str] = set()
             declarations: set[str] = set()
             adapters: dict[str, None] = {}
             for node in IRNode.walk_value(function.body):
+                if names and isinstance(node, _RENUMBERED_NAME_NODES):
+                    names.observe(node.name)
+                if normalize and isinstance(node, IRAddressOf) and isinstance(node.expr, IRCompoundLiteral):
+                    if node.expr.c_type is not None and node.expr.c_type.text == "__btrc_arc_type":
+                        descriptor = True
                 if isinstance(node, IRVar) and node.name in parameters:
                     references.add(node.name)
                 elif isinstance(node, IRVarDecl) and node.name in parameters:
@@ -1480,8 +1510,9 @@ class IROptimizer:
                         adapters[node.name] = None
                     elif isinstance(node, IRCall) and isinstance(node.callee, str) and node.callee in members:
                         adapters[node.callee] = None
+            changes = names.changes() if names else ()
             if not parameters:
-                return (), tuple(adapters)
+                return (), tuple(adapters), changes, descriptor
             existing_discards = {
                 statement.expr.name
                 for statement in function.body.stmts
@@ -1493,18 +1524,21 @@ class IROptimizer:
                 if parameter.name not in existing_discards
                 and (parameter.name not in references or parameter.name in declarations)
             )
-            return unused, tuple(adapters)
+            return unused, tuple(adapters), changes, descriptor
 
         results = self._function_map(definitions, inspect) if self._function_map else map(inspect, definitions)
-        first_use: dict[str, int] = {}
-        for function, (unused, names) in zip(definitions, results, strict=True):
+        for function, (unused, names, changes, descriptor) in zip(definitions, results, strict=True):
             for name in names:
-                first_use.setdefault(name, len(first_use))
+                plan.first_use.setdefault(name, len(plan.first_use))
+            if changes:
+                plan.renames[id(function)] = changes
+            if descriptor:
+                plan.descriptors.add(id(function))
             if unused:
                 function.body.stmts[0:0] = [
                     IRExprStmt(expr=IRVar(name=function.params[index].name)) for index in unused
                 ]
-        return families, first_use
+        return plan
 
     @classmethod
     def materialize_runtime_dependencies(

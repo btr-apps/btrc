@@ -62,26 +62,38 @@ class OptimizerEscapeWorker implements IWorkerRequestHandler {
 class OptimizerUseWorker implements IWorkerRequestHandler {
 	private Vector<IRFunction> functions;
 	private Map<string, bool> members;
+	private Map<string, bool> generated;
 	private bool normalize;
 	private int stride;
 
-	public OptimizerUseWorker(Vector<IRFunction> functions, Map<string, bool> members, bool normalize, int stride) {
+	public OptimizerUseWorker(Vector<IRFunction> functions, Map<string, bool> members, Map<string, bool> generated, bool normalize, int stride) {
 		self.functions = functions;
 		self.members = members;
+		self.generated = generated;
 		self.normalize = normalize;
 		self.stride = stride;
 	}
 
 	public string handle(string request) {
 		ModularTextWriter writer = ModularTextWriter();
-		IRFunctionUseScan scan = IRFunctionUseScan(self.members);
+		IRFunctionUseScan scan = IRFunctionUseScan(self.members, self.generated);
 		for (int i = Strings.toInt(request); i < self.functions.length; i += self.stride) {
 			scan.inspect(self.functions.get(i), self.normalize);
-			if (scan.unused.length == 0 && scan.adapters.length == 0) { continue; }
+			IRTemporaryChanges? changes = scan.changes;
+			bool descriptor = self.normalize && scan.descriptor;
+			if (scan.unused.length == 0 && scan.adapters.length == 0 && changes == null && !descriptor) { continue; }
 			writer.writeInt(i);
 			writer.writeInt(scan.unused.length);
 			for index in scan.unused { writer.writeInt(index); }
 			writer.writeStrings(scan.adapters);
+			writer.writeBool(descriptor);
+			writer.writeInt(changes == null ? 0 : changes.names.length);
+			if (changes != null) {
+				for (int j = 0; j < changes.names.length; j++) {
+					writer.writeStr(changes.names.get(j));
+					writer.writeInt(changes.counters.get(j));
+				}
+			}
 		}
 		writer.writeInt(self.functions.length);
 		return writer.finish();
@@ -132,10 +144,10 @@ class OptimizerWorkers implements IGuardVerification, IArcEscapeAnalysis, IFunct
 
 	/* Each stride reports only functions with work to publish. Merge the
 	 * sorted streams before touching any IR, so a failed batch can replay. */
-	public IRFunctionUsePlan? functionUses(Vector<IRFunction> functions, Map<string, bool> members, bool normalize) {
+	public IRFunctionUsePlan? functionUses(Vector<IRFunction> functions, Map<string, bool> members, Map<string, bool> generated, bool normalize) {
 		int count = self.workerCount(functions.length);
 		if (count < 2) { return null; }
-		Vector<string>? replies = self.collect(count, OptimizerUseWorker(functions, members, normalize, count));
+		Vector<string>? replies = self.collect(count, OptimizerUseWorker(functions, members, generated, normalize, count));
 		if (replies == null) { return null; }
 		Vector<ModularTextReader> readers = [];
 		Vector<int> nextRow = [];
@@ -169,6 +181,22 @@ class OptimizerWorkers implements IGuardVerification, IArcEscapeAnalysis, IFunct
 			if (!reader.readStrings(names) || (names.length > 0 && members.has(fn.name))) { return null; }
 			for name in names { if (!members.has(name)) { return null; } }
 			plan.recordAdapters(names);
+			bool descriptor = reader.readBool();
+			int edits = reader.readInt();
+			if (!reader.ok || edits < 0 || edits > generated.length || (!normalize && (edits > 0 || descriptor))) { return null; }
+			if (descriptor) { plan.descriptors.put(fn, true); }
+			if (edits > 0) {
+				IRTemporaryChanges changes = IRTemporaryChanges();
+				int last = 0;
+				for (int j = 0; j < edits; j++) {
+					string name = reader.readStr();
+					int ordinal = reader.readInt();
+					if (!reader.ok || ordinal <= last || !generated.has(name)) { return null; }
+					changes.add(name, ordinal);
+					last = ordinal;
+				}
+				plan.renames.put(fn, changes);
+			}
 			nextRow.set(worker, reader.readInt());
 		}
 		for (int i = 0; i < count; i++) {

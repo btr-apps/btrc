@@ -208,7 +208,7 @@ NAME_READ_CONTRACTS = {
         {"cur"},
         "The preceding guard returns unless the field path starts at an IRK_VAR.",
     ),
-    "btrc/ir/optimization/Optimizer.btrc:IROptimizer.collectTemporaryNames": (
+    "btrc/ir/optimization/Optimizer.btrc:IRTemporaryScan.collectTemporaryName": (
         {"cur"},
         "renumberedName admits only variables, declarations, labels and gotos: labels join the temporaries' "
         "per-function sequence by design, and each name keeps its own namespace in the emitted C.",
@@ -216,7 +216,7 @@ NAME_READ_CONTRACTS = {
     "btrc/ir/optimization/Optimizer.btrc:IROptimizer.renameTemporaries": (
         {"cur"},
         "renumberedName admits only variables, declarations, labels and gotos, renamed through the one map "
-        "collectTemporaryNames built.",
+        "IRTemporaryScan built.",
     ),
     "btrc/ir/optimization/Optimizer.btrc:IROptimizer.hoistArcDescriptorsInNode": (
         {"v1"},

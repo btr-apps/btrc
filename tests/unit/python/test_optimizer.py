@@ -7,6 +7,7 @@ from src.compiler.python.ir.nodes import (
     IRBlock,
     IRCall,
     IRCast,
+    IRCompoundLiteral,
     IRDeref,
     IRExprStmt,
     IRFieldAccess,
@@ -686,6 +687,68 @@ def test_function_use_batch_only_publishes_discards_and_ranks_after_ordered_repl
     assert module.function_defs[:2] == [early, late]
     assert first.body.stmts[-1].expr.callee == "__btrc_store_1"
     assert second.body.stmts[0].expr.name == "__btrc_store_2"
+
+
+def test_reordered_adapters_replay_local_names_and_descriptors_in_emission_order():
+    def descriptor(destroy):
+        return IRAddressOf(
+            IRCompoundLiteral(
+                CType("__btrc_arc_type"),
+                [
+                    ("visit", IRLiteral("NULL")),
+                    ("destroy", IRFunctionRef(destroy)),
+                    ("hook", IRLiteral("NULL")),
+                    ("guard", IRLiteral("NULL")),
+                    ("raise", IRLiteral("NULL")),
+                ],
+            )
+        )
+
+    left = descriptor("destroyLeft")
+    repeat = descriptor("destroyLeft")
+    right = descriptor("destroyRight")
+    late = _fn("__btrc_store_1", [IRExprStmt(right), IRExprStmt(repeat)])
+    # A shared occurrence, a source name collision and two unwind edges
+    # must all bind the same slots after the functions change positions.
+    shared = IRVar("tmp_40", array_storage_root="tmp_40")
+    call = IRCall("work", [shared, shared], unwind="leave_41")
+    early = _fn(
+        "__btrc_store_9",
+        [
+            IRVarDecl(CType("int"), "tmp_40", init=IRLiteral("0")),
+            IRExprStmt(call),
+            IRGoto("leave_41"),
+            IRLabel("leave_41"),
+            IRExprStmt(left),
+        ],
+    )
+    early.params = [IRParam(CType("int"), "tmp_1")]
+    early.error_exit = "leave_41"
+    early.error_state = "tmp_40"
+    main = _fn("main", [IRExprStmt(IRFunctionRef(early.name)), IRExprStmt(IRFunctionRef(late.name))])
+    module = IRModule(function_defs=[late, early, main])
+    module.temporary_names.update(("tmp_40", "leave_41"))
+
+    def complete_backwards(functions, inspect):
+        rows = [inspect(function) for function in reversed(functions)]
+        assert shared.name == "tmp_40" and call.unwind == "leave_41"
+        assert not module.global_decls and isinstance(left.expr, IRCompoundLiteral)
+        return rows[::-1]
+
+    optimizer = IROptimizer(module, function_map=complete_backwards)
+    plan = optimizer._normalize_unused_parameters()
+    assert set(plan.renames) == {id(early)}
+    assert plan.descriptors == {id(early), id(late)}
+    optimizer._renumber_adapters(plan)
+    optimizer._renumber_temporaries(plan)
+    optimizer._hoist_arc_descriptors(plan)
+    assert module.function_defs[:2] == [early, late]
+    assert shared.name == shared.array_storage_root == early.error_state == "tmp_2"
+    assert call.unwind == early.error_exit == "leave_3"
+    assert early.body.stmts[-3].name == early.body.stmts[-2].name == "leave_3"
+    assert left.expr.name == repeat.expr.name == "__btrc_fb_0"
+    assert right.expr.name == "__btrc_fb_1"
+    assert [decl.init.elements[1].name for decl in module.global_decls] == ["destroyLeft", "destroyRight"]
 
 
 def test_adapter_positions_are_filled_family_by_family():

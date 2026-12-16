@@ -1283,7 +1283,8 @@ def test_pipeline_exposes_the_six_stage_ir_boundary_explicitly() -> None:
         "self.normalizeUnusedParameters(module)",
         "self.orderPrototypes(module)",
         "self.renumberAdapters(module, adapters)",
-        "self.renumberTemporaries(module)",
+        "self.renumberTemporaries(module, adapters)",
+        "self.hoistArcDescriptors(module, adapters)",
         "materializeInto(",
     )
     whole_program = optimize[: optimize.index("public void optimizeModuleUnit(")]
