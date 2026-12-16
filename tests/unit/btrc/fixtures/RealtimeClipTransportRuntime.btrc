@@ -369,7 +369,7 @@ void provePracticeProjection() {
 
 void proveDelayedPracticeTail() {
 	var format = RealtimeAudioFormat(8000, 1);
-	var limits = RealtimeClipTransportLimits(8, 1, 16, 16, 1, 64, 8);
+	var limits = RealtimeClipTransportLimits(8, 1, 16, 16, 1, 64, 8, 8);
 	var transport = RealtimeClipTransport.open(RealtimeClipTransportConfiguration(format, limits, REALTIME_CLIP_RETAIN_AT_END)).transport();
 	var settings = RealtimeClipPracticeConfiguration(RealtimeFrameRate(8000), 8LL, 0, false, 0, 1, true, 0, 500, true, 3LL);
 	assert(transport.configurePractice(settings) == REALTIME_CLIP_TRANSPORT_OK);
@@ -382,11 +382,18 @@ void proveDelayedPracticeTail() {
 	invokeBlock(program.invokePointer(), program.context(), input, 1, output, 1, 5, 90ULL, 0ULL, 1ULL, 0u);
 	var ended = transport.clock(token).clock();
 	assert(ended.state() == REALTIME_CLIP_ENDED && ended.frame() == 4LL && output[4] == 0.0f);
+	assert(!ended.outputPending() && !transport.clock(token, 1LL).clock().outputPending());
+	var queued = transport.clock(token, 6LL).clock();
+	assert(queued.outputPending() && queued.delayedFrame() == -1LL);
+	assert(!transport.clock(token, 9LL).clock().outputPending());
 	assert(ended.pendingInputFrames() == 2LL && ended.pendingInputGeneration() == ended.mappingGeneration());
 	invokeBlock(program.invokePointer(), program.context(), input, 1, output, 1, 1, 95ULL, 5ULL, 1ULL, 0u);
+	var audible = transport.clock(token, 6LL).clock();
+	assert(audible.outputPending() && audible.delayedFrame() == 0LL);
 	assert(transport.clock(token).clock().pendingInputFrames() == 1LL && output[0] == 0.0f);
 	invokeBlock(program.invokePointer(), program.context(), input, 1, output, 1, 4, 96ULL, 6ULL, 1ULL, 0u);
-	var drained = transport.clock(token).clock();
+	var drained = transport.clock(token, 6LL).clock();
+	assert(!drained.outputPending() && drained.delayedFrame() == -1LL);
 	assert(drained.pendingInputFrames() == 0LL && drained.pendingInputGeneration() == 0LL && drained.mappingGeneration() == ended.mappingGeneration());
 	for (int i = 0; i < 7; i++) {
 		var sample = transport.pollPracticeInput().sample();

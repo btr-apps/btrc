@@ -828,6 +828,7 @@ class RealtimeClipClock {
 	private long long _loopPasses;
 	private long long _delayedFrame;
 	private long long _delayedPasses;
+	private bool _outputPending;
 	private int _countInBeatsRemaining;
 	private long long _countInFramesRemaining;
 	private bool _held;
@@ -844,7 +845,7 @@ class RealtimeClipClock {
 	/// @throws "invalid realtime clip clock" when an argument is null or
 	/// negative, `totalFrames` is 0 or less, `frame` is past `totalFrames`, or the
 	/// loop ends past the clip
-	public RealtimeClipClock(RealtimeClipToken token, RealtimeClipPlaybackState state, long long frame, long long deviceFrame, long long mappingGeneration, long long totalFrames, RealtimePlaybackSpeed speed, RealtimePlaybackVolume volume, RealtimePlaybackLoop loop, long long loopPasses = 0LL, int countInBeatsRemaining = 0, bool held = false, long long pendingInputFrames = 0LL, long long pendingInputGeneration = 0LL, bool commandsPending = false, long long countInFramesRemaining = 0LL, long long delayedFrame = -1LL, long long delayedPasses = -1LL) {
+	public RealtimeClipClock(RealtimeClipToken token, RealtimeClipPlaybackState state, long long frame, long long deviceFrame, long long mappingGeneration, long long totalFrames, RealtimePlaybackSpeed speed, RealtimePlaybackVolume volume, RealtimePlaybackLoop loop, long long loopPasses = 0LL, int countInBeatsRemaining = 0, bool held = false, long long pendingInputFrames = 0LL, long long pendingInputGeneration = 0LL, bool commandsPending = false, long long countInFramesRemaining = 0LL, long long delayedFrame = -1LL, long long delayedPasses = -1LL, bool outputPending = false) {
 		if (delayedFrame < -1LL || delayedFrame > totalFrames || delayedPasses < -1LL || delayedPasses > loopPasses ||
 			(delayedFrame == -1LL) != (delayedPasses == -1LL)) { throw "invalid realtime clip clock"; }
 		if (pendingInputFrames < 0LL || pendingInputGeneration < 0LL || (pendingInputFrames == 0LL) != (pendingInputGeneration == 0LL)) { throw "invalid realtime clip clock"; }
@@ -857,6 +858,7 @@ class RealtimeClipClock {
 		self._loopPasses = loopPasses;
 		self._delayedFrame = delayedFrame;
 		self._delayedPasses = delayedPasses;
+		self._outputPending = outputPending;
 		self._countInBeatsRemaining = countInBeatsRemaining;
 		self._countInFramesRemaining = countInFramesRemaining;
 		self._held = held && state == REALTIME_CLIP_PAUSED;
@@ -916,6 +918,11 @@ class RealtimeClipClock {
 
 	/// Absolute loop pass of delayedFrame(), or -1 if it is unavailable.
 	public long long delayedPasses() { return self._delayedPasses; }
+
+	/// Whether the requested delay still covers any mapped output. A short
+	/// clip can end before its first delayed frame is available. Zero delay
+	/// and delays larger than the configured history return false.
+	public bool outputPending() { return self._outputPending; }
 
 	/// Remaining one-shot beats including the sounding beat. While positive,
 	/// hold visual playback at frame() instead of extrapolating device time.
@@ -2005,7 +2012,7 @@ class RealtimeClipTransport implements IRealtimeClipTransport {
 		RealtimeClipTransportStatus status = btrcRealtimeClipTransportOwnerReadClock(self._owner, token.value(), &snapshot, outputDelayFrames);
 		if (status != REALTIME_CLIP_TRANSPORT_OK) { return RealtimeClipClockResult.Failed(status); }
 		RealtimePlaybackLoop loop = snapshot.loopEnabled != 0 ? RealtimePlaybackLoop.active(snapshot.loopStart, snapshot.loopEnd) : RealtimePlaybackLoop.disabled();
-		return RealtimeClipClockResult.Available(RealtimeClipClock(token, snapshot.state, snapshot.frame, self.clampFrame(snapshot.deviceFrame), self.clampFrame(snapshot.mappingGeneration), snapshot.totalFrames, RealtimePlaybackSpeed(snapshot.speed), RealtimePlaybackVolume(snapshot.volumePermille), loop, self.clampFrame(snapshot.loopPasses), snapshot.leadBeats, snapshot.held, self.clampFrame(snapshot.pendingInputFrames), self.clampFrame(snapshot.pendingInputGeneration), snapshot.commandsPending, snapshot.leadFrames, snapshot.delayedFrame, snapshot.delayedPasses));
+		return RealtimeClipClockResult.Available(RealtimeClipClock(token, snapshot.state, snapshot.frame, self.clampFrame(snapshot.deviceFrame), self.clampFrame(snapshot.mappingGeneration), snapshot.totalFrames, RealtimePlaybackSpeed(snapshot.speed), RealtimePlaybackVolume(snapshot.volumePermille), loop, self.clampFrame(snapshot.loopPasses), snapshot.leadBeats, snapshot.held, self.clampFrame(snapshot.pendingInputFrames), self.clampFrame(snapshot.pendingInputGeneration), snapshot.commandsPending, snapshot.leadFrames, snapshot.delayedFrame, snapshot.delayedPasses, snapshot.outputPending));
 	}
 
 	/// Reads the transport's counters as the last rendered block left them.

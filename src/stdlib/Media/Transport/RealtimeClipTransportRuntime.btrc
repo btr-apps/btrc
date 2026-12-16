@@ -72,6 +72,7 @@ enum BtrcRealtimeClipTransportAtomicIndex {
 	BTRC_REALTIME_CLIP_TRANSPORT_SNAPSHOT_LEAD_HIGH,
 	BTRC_REALTIME_CLIP_TRANSPORT_OUTPUT_CURSOR,
 	BTRC_REALTIME_CLIP_TRANSPORT_OUTPUT_COUNT,
+	BTRC_REALTIME_CLIP_TRANSPORT_OUTPUT_SILENT,
 	BTRC_REALTIME_CLIP_TRANSPORT_ATOMIC_COUNT
 };
 
@@ -148,6 +149,7 @@ struct BtrcRealtimeClipTransportSnapshotValue {
 	unsigned long long deviceFrame;
 	long long delayedFrame;
 	long long delayedPasses;
+	bool outputPending;
 };
 
 struct BtrcRealtimeClipTransportControlSlot {
@@ -501,12 +503,18 @@ static void btrcClipOutputRead(struct BtrcRealtimeClipTransportContext* context,
 		struct BtrcRealtimeClipTransportSnapshotValue* snapshot, long long delay) {
 	snapshot->delayedFrame = -1LL;
 	snapshot->delayedPasses = -1LL;
+	snapshot->outputPending = false;
 	unsigned long long passes = snapshot->loopPasses;
 	if (delay == 0LL) {
 		snapshot->delayedFrame = snapshot->frame;
 	} else {
 		uint count = context->atomics[BTRC_REALTIME_CLIP_TRANSPORT_OUTPUT_COUNT].load(MemoryOrder.ACQUIRE);
-		if (delay < 0LL || delay > (long long)count) { return; }
+		if (delay < 0LL || count == 0u || delay > (long long)(context->outputCapacity - context->blockFrames)) { return; }
+		// After a short final seek the last sample can still be queued
+		// even though the first sample has not reached the speakers.
+		uint trailing = context->atomics[BTRC_REALTIME_CLIP_TRANSPORT_OUTPUT_SILENT].load(MemoryOrder.ACQUIRE);
+		snapshot->outputPending = delay > (long long)trailing;
+		if (delay > (long long)count) { return; }
 		int slot = (int)context->atomics[BTRC_REALTIME_CLIP_TRANSPORT_OUTPUT_CURSOR].load(MemoryOrder.ACQUIRE) - (int)delay;
 		if (slot < 0) { slot += context->outputCapacity; }
 		int word = (int)BTRC_REALTIME_CLIP_TRANSPORT_ATOMIC_COUNT + slot * 4;
@@ -549,6 +557,7 @@ static void btrcClipOutputRead(struct BtrcRealtimeClipTransportContext* context,
 	if (context->outputCapacity != 0) {
 		context->atomics[BTRC_REALTIME_CLIP_TRANSPORT_OUTPUT_CURSOR].store((uint)context->outputCursor, MemoryOrder.RELEASE);
 		context->atomics[BTRC_REALTIME_CLIP_TRANSPORT_OUTPUT_COUNT].store((uint)context->outputCount, MemoryOrder.RELEASE);
+		context->atomics[BTRC_REALTIME_CLIP_TRANSPORT_OUTPUT_SILENT].store((uint)context->outputSilent, MemoryOrder.RELEASE);
 	}
 	context->atomics[BTRC_REALTIME_CLIP_TRANSPORT_SNAPSHOT_VERSION].fetchAdd(1u, MemoryOrder.RELEASE);
 }

@@ -221,7 +221,7 @@ class ImageIOInput {
 	class CFURLRef? fileURL(string path) {
 		var text = CFStringCreateWithCString(kCFAllocatorDefault, path, kCFStringEncodingUTF8);
 		if (text == null) { return null; }
-		return CFURLCreateWithFileSystemPath(kCFAllocatorDefault, text, kCFURLPOSIXPathStyle, false);
+		return CFURLCreateWithFileSystemPath(kCFAllocatorDefault, text, kCFURLPOSIXPathStyle, 0);
 	}
 
 	/// Decode from the original once. EXIF orientation is applied by ImageIO.
