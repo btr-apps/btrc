@@ -72,6 +72,14 @@ struct PedalChanges {
 	float values[PEDAL_STAGE_CONTROLS];
 };
 
+/// One renderer's private automation snapshot. Its serial identifies the
+/// prepared controls even after an editor or an entire track is replaced.
+struct PedalUpdates {
+	long long serial;
+	unsigned long long revision;
+	int count;
+};
+
 /// Prepared coefficients for a single automation event. The render thread
 /// copies these values and never borrows an editor or a parameter map.
 struct PedalEdit {
@@ -79,6 +87,10 @@ struct PedalEdit {
 	/// An edit from an identified stage is bound to it. Unbound edits use -1.
 	int stageId;
 	bool bypassed;
+	// A private snapshot queues each changed stage at most once. The
+	// first count records hold the dense list of changed stage indices.
+	bool queued;
+	int queuedStage;
 	int sampleRate;
 	int sampleFloats;
 	int controlCount;
@@ -197,6 +209,13 @@ struct PedalChainState {
 	unsigned long long serial;
 	int* order;
 	struct PedalStageOrder* banks;
+	// The publisher updates only the inactive order. Only the renderer
+	// changes the installed identity or consumes a pending change set.
+	unsigned long long bankVersion[2];
+	unsigned long long installedOrder;
+	int installedBank;
+	long long installedSerial;
+	unsigned long long installedRevision;
 	struct EffectTransition transition;
 	int stageCount;
 	int sampleRate;
@@ -671,18 +690,19 @@ class PedalChain {
 	/// applySnapshot once after resolving all lanes at the event frame. Never
 	/// write through the immutable bank shared with the control thread.
 	@realtime
-	class bool automate(struct PedalEdit* edit, int localIndex, float value) {
+	class bool automate(struct PedalEdit* edit, int localIndex, float value, bool* changed = null) {
 		if (localIndex < 0 || localIndex >= PEDAL_STAGE_CONTROLS) { return false; }
 		struct PedalChanges changes = {};
 		changes.fields = 1 << localIndex;
 		changes.values[localIndex] = value;
-		return PedalChain.automateStage(edit, changes);
+		return PedalChain.automateStage(edit, changes, changed);
 	}
 
 	/// Validate the complete event before writing anything. Build the final
-	/// coefficients once, skipping bypass-only and sub-step movements.
+	/// coefficients once, skipping bypass-only and sub-step movements. On
+	/// success changed reports whether any effective control moved.
 	@realtime
-	class bool automateStage(struct PedalEdit* edit, struct PedalChanges changes) {
+	class bool automateStage(struct PedalEdit* edit, struct PedalChanges changes, bool* changed = null) {
 		if (edit == null || edit->controlCount <= 0 || edit->controlCount > PEDAL_MODEL_CONTROLS) { return false; }
 		int count = edit->controlCount;
 		if (changes.fields <= 0 || changes.fields >= (1 << (count + 1))) { return false; }
@@ -697,8 +717,10 @@ class PedalChain {
 			edit->values[i] = next;
 			rebuild = true;
 		}
+		bool before = edit->bypassed;
 		if ((changes.fields & (1 << count)) != 0) { edit->bypassed = changes.values[count] >= 0.5f; }
 		if (rebuild) { PedalChain.rebuild(edit); }
+		if (changed != null) { *changed = rebuild || before != edit->bypassed; }
 		return true;
 	}
 
@@ -798,6 +820,7 @@ class PedalChain {
 	@realtime
 	class bool setBypassed(struct PedalChainState* chain, int stageIndex, bool bypassed, int frames) {
 		if (!PedalChain.stageAvailable(chain, stageIndex) || frames < 0 || !PedalChain.current(chain)) { return false; }
+		chain->installedSerial = 0LL;
 		PedalChain.bypass(PedalChain.history(chain, PedalChain.slot(chain, stageIndex)), bypassed, frames);
 		return true;
 	}
@@ -820,14 +843,16 @@ class PedalChain {
 		return s->kind != PEDAL_STAGE_UNAVAILABLE;
 	}
 
-	/// Apply a full bank from PedalChainPreset.prepareStage in signal-path
-	/// order. Borrow immutable edits for this call only. A mismatched bank
-	/// changes no stages. Use either a prepared bank or an independent
-	/// permutation containing exactly count entries, never both.
+	/// Apply a bank from PedalChainPreset.prepareStage in signal-path order.
+	/// A mismatched bank changes no stages. Use either a prepared bank or an
+	/// independent permutation containing exactly count entries, never both.
+	/// Only a renderer's private snapshot may supply a pending change set.
+	/// All other callers borrow immutable edits for this call only.
 	@realtime
-	class bool applySnapshot(struct PedalChainState* chain, struct PedalEdit* edits, int count, int frames, int bank = -1, struct PedalStageOrder* mapping = null) {
+	class bool applySnapshot(struct PedalChainState* chain, struct PedalEdit* edits, int count, int frames, int bank = -1, struct PedalStageOrder* mapping = null, struct PedalUpdates* updates = null) {
 		if (chain == null || count < 0 || count != chain->stageCount || frames < 0 || (count != 0 && edits == null)) { return false; }
 		if (bank < -1 || bank > 1 || (bank >= 0 && mapping != null)) { return false; }
+		if (updates != null && (mapping != null || updates->serial == 0LL || updates->count < 0 || updates->count > count)) { return false; }
 		if (bank >= 0) {
 			if (chain->banks == null) { return false; }
 			mapping = chain->banks + bank * count;
@@ -835,9 +860,20 @@ class PedalChain {
 		if (mapping != null && chain->order == null) { return false; }
 		int lastPosition = -1;
 		bool switching = !PedalChain.current(chain);
+		unsigned long long version = bank < 0 ? 0ULL : chain->bankVersion[bank];
+		// Continuations need only validate and retarget the changed pedals.
+		// A seek, a fork handoff, a repacked order or another writer's edit
+		// must first install every target and the complete permutation.
+		bool sparse = updates != null && frames > 0 && !switching &&
+			chain->installedSerial == updates->serial && chain->installedRevision == updates->revision &&
+			chain->installedBank == bank && chain->installedOrder == version;
+		int work = sparse ? updates->count : count;
+		if (sparse && work == 0) { return true; }
 		int retained = 0;
 		bool moved = false;
-		for (int i = 0; i < count; i++) {
+		for (int row = 0; row < work; row++) {
+			int i = sparse ? edits[row].queuedStage : row;
+			if (i < 0 || i >= count) { return false; }
 			int slot = mapping == null ? i : mapping[i].slot;
 			if (slot < 0 || slot >= count || (mapping != null && mapping[slot].position != i)) { return false; }
 			struct PedalStage* s = PedalChain.history(chain, slot);
@@ -853,7 +889,7 @@ class PedalChain {
 						lastPosition = s->position;
 					}
 				}
-			} else if (chain->order != null && !moved) {
+			} else if (!sparse && chain->order != null && !moved) {
 				int oldSlot = chain->order[i];
 				var old = PedalChain.history(chain, oldSlot);
 				if (old->active.value != 0.0f) {
@@ -875,7 +911,9 @@ class PedalChain {
 		// immediately preceding layout. Returning from Undo to a removed
 		// delay must not play a tail that stopped advancing many blocks ago.
 		unsigned long long epoch = switching ? chain->path->epoch : 0ULL;
-		for (int i = 0; i < count; i++) {
+		chain->installedSerial = 0LL;
+		for (int row = 0; row < work; row++) {
+			int i = sparse ? edits[row].queuedStage : row;
 			int slot = mapping == null ? i : mapping[i].slot;
 			struct PedalStage* s = PedalChain.history(chain, slot);
 			struct PedalEdit* edit = &edits[i];
@@ -891,8 +929,10 @@ class PedalChain {
 			if (s->active.target != active || (frames == 0 && s->active.remaining > 0)) {
 				PedalChain.bypass(s, edit->bypassed, frames);
 			}
-			if (chain->order != null) { chain->order[i] = slot; }
-			if (chain->path != null) { s->position = i; }
+			if (!sparse) {
+				if (chain->order != null) { chain->order[i] = slot; }
+				if (chain->path != null) { s->position = i; }
+			}
 		}
 		if (switching) {
 			// Insertion alone already has a dry-to-active ramp. A removal
@@ -905,6 +945,21 @@ class PedalChain {
 		}
 		if (moved) {
 			EffectControls.beginTransition(PedalChain.transition(chain), chain->sampleRate, frames);
+		}
+		if (updates != null) {
+			// Consume only after successful validation and installation.
+			// A second voice still on the last revision must take a full copy.
+			int pending = updates->count;
+			for (int row = 0; row < pending; row++) {
+				int stage = edits[row].queuedStage;
+				if (stage >= 0 && stage < count) { edits[stage].queued = false; }
+			}
+			if (pending > 0) { updates->revision++; }
+			updates->count = 0;
+			chain->installedSerial = updates->serial;
+			chain->installedRevision = updates->revision;
+			chain->installedBank = bank;
+			chain->installedOrder = version;
 		}
 		return true;
 	}
@@ -920,6 +975,7 @@ class PedalChain {
 		if (edit == null || frames < 0 || !PedalChain.stageAvailable(chain, stageIndex) || !PedalChain.current(chain)) { return false; }
 		struct PedalStage* s = PedalChain.history(chain, PedalChain.slot(chain, stageIndex));
 		if (!PedalChain.matches(chain, s, edit)) { return false; }
+		chain->installedSerial = 0LL;
 		return PedalChain.applyPrepared(s, edit, frames);
 	}
 

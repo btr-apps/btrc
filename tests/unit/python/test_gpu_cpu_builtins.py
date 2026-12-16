@@ -1,7 +1,7 @@
 """Every CPU runtime helper of the built-in GPU values agrees with a float32 reference.
 
 docs/design/gpu-native.md 9.1: the helpers ``__btrc_gpu_<name>_<type>`` of
-``src/runtime/core/gpu.c`` (sections 2.3 and 2.4 on the CPU) are compiled as
+the GPU runtime (sections 2.3 and 2.4 on the CPU) are compiled as
 strict C11, called on fixed inputs, and each result is compared with a Python
 model that rounds to float32 (``struct``) after every operation, in the order
 the helper performs it. Operations C rounds correctly are compared bit for
@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+from src.compiler.codegen import simd
 from src.compiler.python.gpu.catalog import GpuCatalog, GpuType
 from src.compiler.python.gpu.generated import GPU_FUNCTION_ROWS
 from src.compiler.python.runtime.catalog import RuntimeHelperCatalog
@@ -32,6 +33,7 @@ TRANSCENDENTAL = frozenset(
 VALUE_NAMES = {CATALOG.cpu_c_type(name): name for name in ("Float2", "Float3", "Float4", "Int2", "Int3", "Int4")} | {
     CATALOG.cpu_c_type(name): name for name in ("UInt2", "UInt3", "UInt4", "Matrix3x3", "Matrix4x4")
 }
+VALUE_NAMES.update({"BtrcGpu" + name: name for name in tuple(VALUE_NAMES.values()) if not name.startswith("Matrix")})
 SCALARS = {"float": "f32", "int32_t": "i32", "uint32_t": "u32", "int": "i32", "bool": "bool", "int64_t": "i64"}
 
 
@@ -57,7 +59,7 @@ def signed_zero(result: float, operand: float) -> float:
     return math.copysign(result, operand) if result == 0 else result
 
 
-# ---- float32 models, one operation per rounding, as gpu.c computes them ----
+# ---- float32 models, one operation per rounding, as the runtime computes them ----
 
 
 def fmin(a, b):
@@ -573,9 +575,10 @@ def test_every_cpu_value_helper_is_covered() -> None:
             "__btrc_gpu_index_check",
             "__btrc_gpu_require_element_size",
             "__btrc_gpu_value_types",
+            "__btrc_GpuValues_types",
         )
     }
-    assert covered == declared
+    assert covered == declared - {helper.name for helper in simd.helpers()}
     for row in GPU_FUNCTION_ROWS:
         if row.op not in ("builtin", "bitcast"):
             continue

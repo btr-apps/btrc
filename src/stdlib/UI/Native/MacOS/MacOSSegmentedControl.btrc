@@ -80,16 +80,22 @@ class MacOSSegmentedControl implements ISegmentedControl, IMacOSView {
 		if (control == null) { throw "Cannot create native segmented control"; }
 		self._segmented = control;
 		self._view = MacOSView(control);
-		var target = MacOSSegmentedTarget(self);
-		self._target = target;
-		control.setTarget(target, self._nativeScope);
-		self.setSegments(labels, selectedIndex);
+		try {
+			self.setSegments(labels, selectedIndex);
+			var target = MacOSSegmentedTarget(self);
+			self._target = target;
+			control.setTarget(target, self._nativeScope);
+		} catch (string error) {
+			try { self.close(); } catch (string ignored) {}
+			throw error;
+		}
 	}
 
 	private NSSegmentedControl control() {
 		self._view.nativeView();
-		if (self._segmented == null) { throw "Native segmented control is closed"; }
-		return self._segmented;
+		var control = self._segmented;
+		if (control == null || self._closing) { throw "Native segmented control is closed"; }
+		return control;
 	}
 
 	private void requireSegmentIndex(int index) {
@@ -246,8 +252,11 @@ class MacOSSegmentedControl implements ISegmentedControl, IMacOSView {
 	public void setEnabled(bool enabled) {
 		var control = self.control();
 		if (enabled == self._enabled) { return; }
+		var state = self.stateNode();
+		state.setEnabled(enabled);
+		try { control.setEnabled(enabled); }
+		catch (string error) { state.setEnabled(self._enabled); throw error; }
 		self._enabled = enabled;
-		control.setEnabled(enabled);
 	}
 
 	public bool isSegmentEnabled(int index) {
@@ -272,8 +281,9 @@ class MacOSSegmentedControl implements ISegmentedControl, IMacOSView {
 
 	@ui
 	public void nativeSelected() {
-		if (self._closing || self._suppressAction || self._segmented == null) { return; }
-		int next = (int)self._segmented.selectedSegment();
+		var control = self._segmented;
+		if (self._closing || self._suppressAction || control == null) { return; }
+		int next = (int)control.selectedSegment();
 		if (next < 0 || next >= self._labels.length) { return; }
 		if (!self._enabled || !self._segmentEnabled.get(next)) { return; }
 		self._selected = next;
@@ -299,33 +309,29 @@ class MacOSSegmentedControl implements ISegmentedControl, IMacOSView {
 	}
 
 	public CallbackCancellation close() {
-		if (self._closed) { return CALLBACK_CANCELLATION_COMPLETE; }
-		if (!self._view.isOpen()) {
-			var pending = self._view.pollClose();
-			if (pending == CALLBACK_CANCELLATION_COMPLETE) { self._closed = true; }
-			return pending;
-		}
-		if (!self._closing) {
-			self._closing = true;
-			var reg = self._registration;
-			self._registration = null;
-			if (reg != null) { (void)reg.cancel(); }
-			var target = self._target;
-			self._target = null;
-			if (target != null) { target.detach(); }
-			(void)self._nativeScope.cancel();
-			self._segmented = null;
-		}
-		var state = self._view.close();
-		if (state == CALLBACK_CANCELLATION_COMPLETE) { self._closed = true; }
-		return state;
+		if (self._closed || self._closing) { return self.pollClose(); }
+		// A parent still owns an attached control. Reject before removing
+		// its target or closing the application's registration.
+		self._view.requireDetached();
+		self._closing = true;
+		var reg = self._registration;
+		if (reg != null) { reg.cancel(); }
+		var target = self._target;
+		if (target != null) { target.detach(); }
+		try { self._nativeScope.cancel(); }
+		finally { self._view.close(); }
+		return self.pollClose();
 	}
 
 	public CallbackCancellation pollClose() {
 		if (self._closed) { return CALLBACK_CANCELLATION_COMPLETE; }
 		if (!self._closing) { return CALLBACK_CANCELLATION_NOT_REQUESTED; }
-		var state = self._view.pollClose();
-		if (state == CALLBACK_CANCELLATION_COMPLETE) { self._closed = true; }
+		var state = MacOSView.combineClose(self._nativeScope.pollCompletion(), self._view.pollClose());
+		if (state == CALLBACK_CANCELLATION_COMPLETE) {
+			self._target = null;
+			self._segmented = null;
+			self._closed = true;
+		}
 		return state;
 	}
 

@@ -144,6 +144,7 @@ def test_runtime_assets_are_cohesive_domains_with_no_behavior_outside_markers() 
         "OwnedStrings.btrc",
         "ArcMetadata.btrc",
         "GpuScalar.btrc",
+        "GpuValues.btrc",
         "ProcessPolicy.btrc",
         "OsPolicy.btrc",
         "ArcWeak.btrc",

@@ -1,4 +1,4 @@
-btrc-symbols 1 dc7a68f0-10589889-634
+btrc-symbols 1 d501bfb0-10594202-634
 ACCESSIBLE_ACTION_CANCEL	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_DECREMENT	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_FOCUS	UI/Native/AccessibilityTree.btrc
@@ -3035,6 +3035,7 @@ PedalStageKind	Media/DSP/PedalChain.btrc
 PedalStageOrder	Media/DSP/PedalChain.btrc
 PedalSweep	Media/DSP/RealtimeModulation.btrc
 PedalSweepState	Media/DSP/RealtimeModulation.btrc
+PedalUpdates	Media/DSP/PedalChain.btrc
 PedalVoice	Media/DSP/PedalVoice.btrc
 PedalVoiceView	Media/DSP/PedalVoice.btrc
 PedalVoices	Media/DSP/PedalVoice.btrc
@@ -5271,6 +5272,7 @@ mlSilu	ML/KernelMath.btrc
 mlSiluDerivative	ML/KernelMath.btrc
 nativeWorkerEntry	System/Concurrency/NativeWorker.btrc
 nativeWorkerRun	System/Concurrency/NativeWorker.btrc
+pedalSnapshotSerial	Media/DSP/PedalVoice.btrc
 reduceSum	ML/Kernels.btrc
 rmsNormBackward	ML/Kernels.btrc
 rmsNormForward	ML/Kernels.btrc

@@ -34,6 +34,19 @@ def _compile(command, source, output, *extra):
     [
         (PROVIDER, {"memcmp", "memmove", "strlen", "isdigit", "btrcBoundedSize"}, ()),
         (
+            PROVIDER.with_name("GpuValues.btrc"),
+            {"gpu_add_Float4", "gpu_swizzle3_Int2", "gpu_mix_float", "gpu_div_UInt3", "gpu_dot_Float4"},
+            (
+                "gpu_abs_float", "gpu_acos_float", "gpu_asin_float", "gpu_atan2_float",
+                "gpu_atan_float", "gpu_ceil_float", "gpu_cos_float", "gpu_cosh_float",
+                "gpu_countOneBits_int", "gpu_countOneBits_uint", "gpu_exp2_float", "gpu_exp_float",
+                "gpu_floor_float", "gpu_fma_float", "gpu_log2_float", "gpu_log_float",
+                "gpu_max_float", "gpu_min_float", "gpu_pow_float", "gpu_reverseBits_int",
+                "gpu_reverseBits_uint", "gpu_round_float", "gpu_sin_float", "gpu_sinh_float",
+                "gpu_sqrt_float", "gpu_tan_float", "gpu_tanh_float", "gpu_trunc_float",
+            ),
+        ),
+        (
             PROVIDER.with_name("GpuScalar.btrc"),
             {
                 "gpu_reverseBits_uint", "gpu_countOneBits_int", "binary16_to_float_bits",

@@ -150,6 +150,7 @@ class MacOSInstalledBar {
 	public MacOSMenuDispatchSlot slot;
 	public CallbackScope targets;
 	public string appName;
+	public MacOSApplicationMenu? applicationMenu;
 	public bool hasSettings;
 	public MacOSMenuItemTarget? settingsTarget = null;
 	public Vector<MacOSInstalledMenu> regularMenus = [];
@@ -463,6 +464,36 @@ class MacOSContextMenu implements IApplicationWork {
 	}
 }
 
+/* Keep the application commands we created. Native hosts and other menus
+ * may have their own actions, which a rename must leave untouched. */
+class MacOSApplicationMenu {
+	private NSMenu _menu;
+	private NSMenuItem _host;
+	private NSMenuItem _hide;
+	private NSMenuItem _quit;
+
+	public MacOSApplicationMenu(NSMenu main, NSMenu menu, string name) {
+		self._menu = menu;
+		menu.setTitle(AppKitText.nativeValue(name));
+		self._hide = MacOSMenuBar.standard(menu, f"Hide {name}", "hide:", "h", (unsigned long)NSEventModifierFlagCommand);
+		MacOSMenuBar.standard(menu, "Hide Others", "hideOtherApplications:", "h", (unsigned long)NSEventModifierFlagCommand | (unsigned long)NSEventModifierFlagOption);
+		MacOSMenuBar.standard(menu, "Show All", "unhideAllApplications:", "", 0UL);
+		var separator = NSMenuItem.separatorItem();
+		if (separator == null) { throw "Cannot create native menu separator"; }
+		menu.addItem(separator);
+		self._quit = MacOSMenuBar.standard(menu, f"Quit {name}", "terminate:", "q", (unsigned long)NSEventModifierFlagCommand);
+		self._host = MacOSMenuBar.attach(main, menu, name);
+	}
+
+	public void rename(string name) {
+		var title = AppKitText.nativeValue(name);
+		self._host.setTitle(title);
+		self._menu.setTitle(title);
+		self._hide.setTitle(AppKitText.nativeValue(f"Hide {name}"));
+		self._quit.setTitle(AppKitText.nativeValue(f"Quit {name}"));
+	}
+}
+
 /* The application's menus in the system menu bar, framed by the macOS
  * application and Window menus. Updating with a matching menu structure diffs
  * titles, enabled states, checkmarks and shortcuts in place without rebuilding
@@ -476,6 +507,31 @@ class MacOSMenuBar implements ICallbackRegistration {
 	private MacOSInstalledBar? _tree = null;
 
 	public MacOSMenuBar(MacOSMenuSession session) { self._session = session; }
+
+	class MacOSApplicationMenu? installDefault(string name) {
+		var app = NSApplication.sharedApplication();
+		if (app.mainMenu() != null) { return null; }
+		var main = NSMenu.new();
+		var application = NSMenu.new();
+		var fileMenu = NSMenu.new();
+		if (main == null || application == null || fileMenu == null) { throw "Cannot create the default menu bar"; }
+		var commands = MacOSApplicationMenu(main, application, name.isEmpty() ? "Application" : name);
+		fileMenu.setTitle(AppKitText.nativeValue("File"));
+		MacOSMenuBar.attach(main, fileMenu, "File");
+		var window = MacOSMenuBar.addWindowMenu(main, fileMenu);
+		app.setMainMenu(main);
+		app.setWindowsMenu(window);
+		return commands;
+	}
+
+	class void renameActive(string name) {
+		var current = MacOSMenuBar.activeBar;
+		if (current == null || current._installed == null || NSApplication.sharedApplication().mainMenu() != current._installed) { return; }
+		var tree = current._tree;
+		if (tree == null || tree.appName == name) { return; }
+		var menu = tree.applicationMenu;
+		if (menu != null) { menu.rename(name); tree.appName = name; }
+	}
 
 	class MacOSMenuBar install(IApplication application, MenuBar bar, IMenuHandler handler, CallbackScope owner, string fallbackAppName = "") {
 		MacOSMenuSession.requireMainThread();
@@ -520,15 +576,7 @@ class MacOSMenuBar implements ICallbackRegistration {
 		}
 		var trackedApp = self._session.buildTracked(appMenu, slot, targets);
 		if (bar.settingsId > 0 && !trackedApp.items.isEmpty()) { tree.settingsTarget = trackedApp.items.get(0).target; }
-		var application = trackedApp.menu;
-		MacOSMenuBar.standard(application, f"Hide {name}", "hide:", "h", (unsigned long)NSEventModifierFlagCommand);
-		MacOSMenuBar.standard(application, "Hide Others", "hideOtherApplications:", "h", (unsigned long)NSEventModifierFlagCommand | (unsigned long)NSEventModifierFlagOption);
-		MacOSMenuBar.standard(application, "Show All", "unhideAllApplications:", "", 0UL);
-		var separator = NSMenuItem.separatorItem();
-		if (separator == null) { throw "Cannot create native menu separator"; }
-		application.addItem(separator);
-		MacOSMenuBar.standard(application, f"Quit {name}", "terminate:", "q", (unsigned long)NSEventModifierFlagCommand);
-		MacOSMenuBar.attach(main, application, name);
+		tree.applicationMenu = MacOSApplicationMenu(main, trackedApp.menu, name);
 		Vector<Menu> helpMenus = [];
 		for menu in bar.menus {
 			if (menu.title != null && menu.title.trim().toLower() == "help") { helpMenus.push(menu); }
@@ -538,12 +586,7 @@ class MacOSMenuBar implements ICallbackRegistration {
 				tree.regularMenus.push(built);
 			}
 		}
-		var window = NSMenu.new();
-		if (window == null) { throw "Cannot create native Window menu"; }
-		window.setTitle(AppKitText.nativeValue("Window"));
-		MacOSMenuBar.standard(window, "Minimize", "performMiniaturize:", "m", (unsigned long)NSEventModifierFlagCommand);
-		MacOSMenuBar.standard(window, "Close Window", "performClose:", "w", (unsigned long)NSEventModifierFlagCommand);
-		MacOSMenuBar.attach(main, window, "Window");
+		var window = MacOSMenuBar.addWindowMenu(main);
 		NSMenu? primaryHelp = null;
 		for help in helpMenus {
 			var builtHelp = self._session.buildTracked(help, slot, targets);
@@ -565,11 +608,22 @@ class MacOSMenuBar implements ICallbackRegistration {
 		MacOSMenuBar.activeBar = self;
 	}
 
+	private class NSMenu addWindowMenu(NSMenu main, NSMenu? fileMenu = null) {
+		var window = NSMenu.new();
+		if (window == null) { throw "Cannot create native Window menu"; }
+		window.setTitle(AppKitText.nativeValue("Window"));
+		MacOSMenuBar.standard(window, "Minimize", "performMiniaturize:", "m", (unsigned long)NSEventModifierFlagCommand);
+		MacOSMenuBar.standard(fileMenu ?? window, "Close Window", "performClose:", "w", (unsigned long)NSEventModifierFlagCommand);
+		MacOSMenuBar.attach(main, window, "Window");
+		return window;
+	}
+
 	/* An item AppKit's responder chain handles, with no BTRC target. */
-	class void standard(NSMenu menu, string title, string action, string key, unsigned long mask) {
+	class NSMenuItem standard(NSMenu menu, string title, string action, string key, unsigned long mask) {
 		var item = menu.addItemWithTitle(AppKitText.nativeValue(title), sel_registerName(action), AppKitText.nativeValue(key));
 		if (item == null) { throw f"Cannot create native menu item '{title}'"; }
 		if (!key.isEmpty()) { item.setKeyEquivalentModifierMask(mask); }
+		return item;
 	}
 
 	class NSMenuItem attach(NSMenu bar, NSMenu menu, string title) {

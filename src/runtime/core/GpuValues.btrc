@@ -1,0 +1,2313 @@
+//! CPU value operations use the same aligned lanes as device buffers.
+//! Three lanes occupy the same space as four. Never read the padding.
+//! Target register selection happens after the portable body is lowered.
+
+@align(8) struct BtrcGpuFloat2 { float x; float y; };
+@align(16) struct BtrcGpuFloat3 { float x; float y; float z; };
+@align(16) struct BtrcGpuFloat4 { float x; float y; float z; float w; };
+@align(8) struct BtrcGpuInt2 { int32_t x; int32_t y; };
+@align(16) struct BtrcGpuInt3 { int32_t x; int32_t y; int32_t z; };
+@align(16) struct BtrcGpuInt4 { int32_t x; int32_t y; int32_t z; int32_t w; };
+@align(8) struct BtrcGpuUInt2 { uint32_t x; uint32_t y; };
+@align(16) struct BtrcGpuUInt3 { uint32_t x; uint32_t y; uint32_t z; };
+@align(16) struct BtrcGpuUInt4 { uint32_t x; uint32_t y; uint32_t z; uint32_t w; };
+
+// Host scalar math and bit primitives. A vector uses only the matching leaf.
+@noThrow float gpu_abs_float(float a);
+@noThrow float gpu_acos_float(float a);
+@noThrow float gpu_asin_float(float a);
+@noThrow float gpu_atan2_float(float a, float b);
+@noThrow float gpu_atan_float(float a);
+@noThrow float gpu_ceil_float(float a);
+@noThrow float gpu_cos_float(float a);
+@noThrow float gpu_cosh_float(float a);
+@noThrow int32_t gpu_countOneBits_int(int32_t value);
+@noThrow uint32_t gpu_countOneBits_uint(uint32_t value);
+@noThrow float gpu_exp2_float(float a);
+@noThrow float gpu_exp_float(float a);
+@noThrow float gpu_floor_float(float a);
+@noThrow float gpu_fma_float(float a, float b, float c);
+@noThrow float gpu_log2_float(float a);
+@noThrow float gpu_log_float(float a);
+@noThrow float gpu_max_float(float a, float b);
+@noThrow float gpu_min_float(float a, float b);
+@noThrow float gpu_pow_float(float a, float b);
+@noThrow int32_t gpu_reverseBits_int(int32_t value);
+@noThrow uint32_t gpu_reverseBits_uint(uint32_t value);
+@noThrow float gpu_round_float(float a);
+@noThrow float gpu_sin_float(float a);
+@noThrow float gpu_sinh_float(float a);
+@noThrow float gpu_sqrt_float(float a);
+@noThrow float gpu_tan_float(float a);
+@noThrow float gpu_tanh_float(float a);
+@noThrow float gpu_trunc_float(float a);
+
+// A positive divisor needs no runtime trap. The magnitude of INT32_MIN
+// has no positive int representation and divides just one signed value.
+@noThrow
+@realtime
+int32_t gpu_div_int(int32_t a, int32_t b) {
+	int divisor = b < 0 ? (int)(0u - (uint32_t)b) : (int)b;
+	if (divisor <= 0) { return b != 0 && a == b ? 1 : 0; }
+	int32_t quotient = a / divisor;
+	return b < 0 ? (int32_t)(0u - (uint32_t)quotient) : quotient;
+}
+
+// A denominator with the high bit set fits into a word at most once.
+@noThrow
+@realtime
+uint32_t gpu_div_uint(uint32_t a, uint32_t b) {
+	int divisor = (int)b;
+	if (divisor <= 0) { return b != 0u && a >= b ? 1u : 0u; }
+	return a / divisor;
+}
+
+@noThrow
+int32_t gpu_rem_int(int32_t a, int32_t b) {
+	if (b == 0) { return 0; }
+	return (int32_t)((uint32_t)a - (uint32_t)gpu_div_int(a, b) * (uint32_t)b);
+}
+
+@noThrow
+uint32_t gpu_rem_uint(uint32_t a, uint32_t b) {
+	return b == 0u ? 0u : a - gpu_div_uint(a, b) * b;
+}
+
+@noThrow
+struct BtrcGpuFloat2 gpu_make_Float2(float x, float y) {
+	struct BtrcGpuFloat2 result = {x, y};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat2 gpu_splat_Float2(float value) {
+	struct BtrcGpuFloat2 result = {value, value};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat2 gpu_add_Float2(struct BtrcGpuFloat2 a, struct BtrcGpuFloat2 b) {
+	struct BtrcGpuFloat2 result = {a.x + b.x, a.y + b.y};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat2 gpu_sub_Float2(struct BtrcGpuFloat2 a, struct BtrcGpuFloat2 b) {
+	struct BtrcGpuFloat2 result = {a.x - b.x, a.y - b.y};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat2 gpu_mul_Float2(struct BtrcGpuFloat2 a, struct BtrcGpuFloat2 b) {
+	struct BtrcGpuFloat2 result = {a.x * b.x, a.y * b.y};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat2 gpu_div_Float2(struct BtrcGpuFloat2 a, struct BtrcGpuFloat2 b) {
+	struct BtrcGpuFloat2 result = {a.x / b.x, a.y / b.y};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat2 gpu_neg_Float2(struct BtrcGpuFloat2 a) {
+	struct BtrcGpuFloat2 result = {-a.x, -a.y};
+	return result;
+}
+
+@noThrow
+bool gpu_eq_Float2(struct BtrcGpuFloat2 a, struct BtrcGpuFloat2 b) {
+	return a.x == b.x && a.y == b.y;
+}
+
+@noThrow
+float gpu_get_Float2(struct BtrcGpuFloat2 v, int64_t i) {
+	if (i == 0) { return v.x; }
+	if (i == 1) { return v.y; }
+	return 0.0f;
+}
+
+@noThrow
+struct BtrcGpuFloat2 gpu_swizzle2_Float2(struct BtrcGpuFloat2 v, int a, int b) {
+	struct BtrcGpuFloat2 result = {gpu_get_Float2(v, a), gpu_get_Float2(v, b)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat3 gpu_swizzle3_Float2(struct BtrcGpuFloat2 v, int a, int b, int c) {
+	struct BtrcGpuFloat3 result = {gpu_get_Float2(v, a), gpu_get_Float2(v, b), gpu_get_Float2(v, c)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_swizzle4_Float2(struct BtrcGpuFloat2 v, int a, int b, int c, int d) {
+	struct BtrcGpuFloat4 result = {gpu_get_Float2(v, a), gpu_get_Float2(v, b), gpu_get_Float2(v, c), gpu_get_Float2(v, d)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat3 gpu_make_Float3(float x, float y, float z) {
+	struct BtrcGpuFloat3 result = {x, y, z};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat3 gpu_splat_Float3(float value) {
+	struct BtrcGpuFloat3 result = {value, value, value};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat3 gpu_add_Float3(struct BtrcGpuFloat3 a, struct BtrcGpuFloat3 b) {
+	struct BtrcGpuFloat3 result = {a.x + b.x, a.y + b.y, a.z + b.z};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat3 gpu_sub_Float3(struct BtrcGpuFloat3 a, struct BtrcGpuFloat3 b) {
+	struct BtrcGpuFloat3 result = {a.x - b.x, a.y - b.y, a.z - b.z};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat3 gpu_mul_Float3(struct BtrcGpuFloat3 a, struct BtrcGpuFloat3 b) {
+	struct BtrcGpuFloat3 result = {a.x * b.x, a.y * b.y, a.z * b.z};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat3 gpu_div_Float3(struct BtrcGpuFloat3 a, struct BtrcGpuFloat3 b) {
+	struct BtrcGpuFloat3 result = {a.x / b.x, a.y / b.y, a.z / b.z};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat3 gpu_neg_Float3(struct BtrcGpuFloat3 a) {
+	struct BtrcGpuFloat3 result = {-a.x, -a.y, -a.z};
+	return result;
+}
+
+@noThrow
+bool gpu_eq_Float3(struct BtrcGpuFloat3 a, struct BtrcGpuFloat3 b) {
+	return a.x == b.x && a.y == b.y && a.z == b.z;
+}
+
+@noThrow
+float gpu_get_Float3(struct BtrcGpuFloat3 v, int64_t i) {
+	if (i == 0) { return v.x; }
+	if (i == 1) { return v.y; }
+	if (i == 2) { return v.z; }
+	return 0.0f;
+}
+
+@noThrow
+struct BtrcGpuFloat2 gpu_swizzle2_Float3(struct BtrcGpuFloat3 v, int a, int b) {
+	struct BtrcGpuFloat2 result = {gpu_get_Float3(v, a), gpu_get_Float3(v, b)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat3 gpu_swizzle3_Float3(struct BtrcGpuFloat3 v, int a, int b, int c) {
+	struct BtrcGpuFloat3 result = {gpu_get_Float3(v, a), gpu_get_Float3(v, b), gpu_get_Float3(v, c)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_swizzle4_Float3(struct BtrcGpuFloat3 v, int a, int b, int c, int d) {
+	struct BtrcGpuFloat4 result = {gpu_get_Float3(v, a), gpu_get_Float3(v, b), gpu_get_Float3(v, c), gpu_get_Float3(v, d)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_make_Float4(float x, float y, float z, float w) {
+	struct BtrcGpuFloat4 result = {x, y, z, w};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_splat_Float4(float value) {
+	struct BtrcGpuFloat4 result = {value, value, value, value};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_add_Float4(struct BtrcGpuFloat4 a, struct BtrcGpuFloat4 b) {
+	struct BtrcGpuFloat4 result = {a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_sub_Float4(struct BtrcGpuFloat4 a, struct BtrcGpuFloat4 b) {
+	struct BtrcGpuFloat4 result = {a.x - b.x, a.y - b.y, a.z - b.z, a.w - b.w};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_mul_Float4(struct BtrcGpuFloat4 a, struct BtrcGpuFloat4 b) {
+	struct BtrcGpuFloat4 result = {a.x * b.x, a.y * b.y, a.z * b.z, a.w * b.w};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_div_Float4(struct BtrcGpuFloat4 a, struct BtrcGpuFloat4 b) {
+	struct BtrcGpuFloat4 result = {a.x / b.x, a.y / b.y, a.z / b.z, a.w / b.w};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_neg_Float4(struct BtrcGpuFloat4 a) {
+	struct BtrcGpuFloat4 result = {-a.x, -a.y, -a.z, -a.w};
+	return result;
+}
+
+@noThrow
+bool gpu_eq_Float4(struct BtrcGpuFloat4 a, struct BtrcGpuFloat4 b) {
+	return a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w;
+}
+
+@noThrow
+float gpu_get_Float4(struct BtrcGpuFloat4 v, int64_t i) {
+	if (i == 0) { return v.x; }
+	if (i == 1) { return v.y; }
+	if (i == 2) { return v.z; }
+	if (i == 3) { return v.w; }
+	return 0.0f;
+}
+
+@noThrow
+struct BtrcGpuFloat2 gpu_swizzle2_Float4(struct BtrcGpuFloat4 v, int a, int b) {
+	struct BtrcGpuFloat2 result = {gpu_get_Float4(v, a), gpu_get_Float4(v, b)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat3 gpu_swizzle3_Float4(struct BtrcGpuFloat4 v, int a, int b, int c) {
+	struct BtrcGpuFloat3 result = {gpu_get_Float4(v, a), gpu_get_Float4(v, b), gpu_get_Float4(v, c)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_swizzle4_Float4(struct BtrcGpuFloat4 v, int a, int b, int c, int d) {
+	struct BtrcGpuFloat4 result = {gpu_get_Float4(v, a), gpu_get_Float4(v, b), gpu_get_Float4(v, c), gpu_get_Float4(v, d)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat3 gpu_concat21_Float3(struct BtrcGpuFloat2 xy, float z) {
+	struct BtrcGpuFloat3 result = {xy.x, xy.y, z};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_concat31_Float4(struct BtrcGpuFloat3 xyz, float w) {
+	struct BtrcGpuFloat4 result = {xyz.x, xyz.y, xyz.z, w};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_concat22_Float4(struct BtrcGpuFloat2 xy, struct BtrcGpuFloat2 zw) {
+	struct BtrcGpuFloat4 result = {xy.x, xy.y, zw.x, zw.y};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_concat211_Float4(struct BtrcGpuFloat2 xy, float z, float w) {
+	struct BtrcGpuFloat4 result = {xy.x, xy.y, z, w};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt2 gpu_make_Int2(int32_t x, int32_t y) {
+	struct BtrcGpuInt2 result = {x, y};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt2 gpu_splat_Int2(int32_t value) {
+	struct BtrcGpuInt2 result = {value, value};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt2 gpu_add_Int2(struct BtrcGpuInt2 a, struct BtrcGpuInt2 b) {
+	struct BtrcGpuInt2 result = {(int32_t)((uint32_t)a.x + (uint32_t)b.x), (int32_t)((uint32_t)a.y + (uint32_t)b.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt2 gpu_sub_Int2(struct BtrcGpuInt2 a, struct BtrcGpuInt2 b) {
+	struct BtrcGpuInt2 result = {(int32_t)((uint32_t)a.x - (uint32_t)b.x), (int32_t)((uint32_t)a.y - (uint32_t)b.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt2 gpu_mul_Int2(struct BtrcGpuInt2 a, struct BtrcGpuInt2 b) {
+	struct BtrcGpuInt2 result = {(int32_t)((uint32_t)a.x * (uint32_t)b.x), (int32_t)((uint32_t)a.y * (uint32_t)b.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt2 gpu_div_Int2(struct BtrcGpuInt2 a, struct BtrcGpuInt2 b) {
+	struct BtrcGpuInt2 result = {gpu_div_int(a.x, b.x), gpu_div_int(a.y, b.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt2 gpu_rem_Int2(struct BtrcGpuInt2 a, struct BtrcGpuInt2 b) {
+	struct BtrcGpuInt2 result = {gpu_rem_int(a.x, b.x), gpu_rem_int(a.y, b.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt2 gpu_and_Int2(struct BtrcGpuInt2 a, struct BtrcGpuInt2 b) {
+	struct BtrcGpuInt2 result = {a.x & b.x, a.y & b.y};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt2 gpu_or_Int2(struct BtrcGpuInt2 a, struct BtrcGpuInt2 b) {
+	struct BtrcGpuInt2 result = {a.x | b.x, a.y | b.y};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt2 gpu_xor_Int2(struct BtrcGpuInt2 a, struct BtrcGpuInt2 b) {
+	struct BtrcGpuInt2 result = {a.x ^ b.x, a.y ^ b.y};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt2 gpu_shl_Int2(struct BtrcGpuInt2 a, struct BtrcGpuInt2 b) {
+	struct BtrcGpuInt2 result = {(int32_t)((uint32_t)a.x << ((uint32_t)b.x & 31u)),
+		(int32_t)((uint32_t)a.y << ((uint32_t)b.y & 31u))};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt2 gpu_shr_Int2(struct BtrcGpuInt2 a, struct BtrcGpuInt2 b) {
+	struct BtrcGpuInt2 result = {a.x >> ((uint32_t)b.x & 31u), a.y >> ((uint32_t)b.y & 31u)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt2 gpu_neg_Int2(struct BtrcGpuInt2 a) {
+	struct BtrcGpuInt2 result = {(int32_t)(0u - (uint32_t)a.x), (int32_t)(0u - (uint32_t)a.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt2 gpu_not_Int2(struct BtrcGpuInt2 a) {
+	struct BtrcGpuInt2 result = {~a.x, ~a.y};
+	return result;
+}
+
+@noThrow
+bool gpu_eq_Int2(struct BtrcGpuInt2 a, struct BtrcGpuInt2 b) {
+	return a.x == b.x && a.y == b.y;
+}
+
+@noThrow
+int32_t gpu_get_Int2(struct BtrcGpuInt2 v, int64_t i) {
+	if (i == 0) { return v.x; }
+	if (i == 1) { return v.y; }
+	return 0;
+}
+
+@noThrow
+struct BtrcGpuInt2 gpu_swizzle2_Int2(struct BtrcGpuInt2 v, int a, int b) {
+	struct BtrcGpuInt2 result = {gpu_get_Int2(v, a), gpu_get_Int2(v, b)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt3 gpu_swizzle3_Int2(struct BtrcGpuInt2 v, int a, int b, int c) {
+	struct BtrcGpuInt3 result = {gpu_get_Int2(v, a), gpu_get_Int2(v, b), gpu_get_Int2(v, c)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt4 gpu_swizzle4_Int2(struct BtrcGpuInt2 v, int a, int b, int c, int d) {
+	struct BtrcGpuInt4 result = {gpu_get_Int2(v, a), gpu_get_Int2(v, b), gpu_get_Int2(v, c), gpu_get_Int2(v, d)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt3 gpu_make_Int3(int32_t x, int32_t y, int32_t z) {
+	struct BtrcGpuInt3 result = {x, y, z};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt3 gpu_splat_Int3(int32_t value) {
+	struct BtrcGpuInt3 result = {value, value, value};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt3 gpu_add_Int3(struct BtrcGpuInt3 a, struct BtrcGpuInt3 b) {
+	struct BtrcGpuInt3 result = {(int32_t)((uint32_t)a.x + (uint32_t)b.x),
+		(int32_t)((uint32_t)a.y + (uint32_t)b.y),
+		(int32_t)((uint32_t)a.z + (uint32_t)b.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt3 gpu_sub_Int3(struct BtrcGpuInt3 a, struct BtrcGpuInt3 b) {
+	struct BtrcGpuInt3 result = {(int32_t)((uint32_t)a.x - (uint32_t)b.x),
+		(int32_t)((uint32_t)a.y - (uint32_t)b.y),
+		(int32_t)((uint32_t)a.z - (uint32_t)b.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt3 gpu_mul_Int3(struct BtrcGpuInt3 a, struct BtrcGpuInt3 b) {
+	struct BtrcGpuInt3 result = {(int32_t)((uint32_t)a.x * (uint32_t)b.x),
+		(int32_t)((uint32_t)a.y * (uint32_t)b.y),
+		(int32_t)((uint32_t)a.z * (uint32_t)b.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt3 gpu_div_Int3(struct BtrcGpuInt3 a, struct BtrcGpuInt3 b) {
+	struct BtrcGpuInt3 result = {gpu_div_int(a.x, b.x), gpu_div_int(a.y, b.y), gpu_div_int(a.z, b.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt3 gpu_rem_Int3(struct BtrcGpuInt3 a, struct BtrcGpuInt3 b) {
+	struct BtrcGpuInt3 result = {gpu_rem_int(a.x, b.x), gpu_rem_int(a.y, b.y), gpu_rem_int(a.z, b.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt3 gpu_and_Int3(struct BtrcGpuInt3 a, struct BtrcGpuInt3 b) {
+	struct BtrcGpuInt3 result = {a.x & b.x, a.y & b.y, a.z & b.z};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt3 gpu_or_Int3(struct BtrcGpuInt3 a, struct BtrcGpuInt3 b) {
+	struct BtrcGpuInt3 result = {a.x | b.x, a.y | b.y, a.z | b.z};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt3 gpu_xor_Int3(struct BtrcGpuInt3 a, struct BtrcGpuInt3 b) {
+	struct BtrcGpuInt3 result = {a.x ^ b.x, a.y ^ b.y, a.z ^ b.z};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt3 gpu_shl_Int3(struct BtrcGpuInt3 a, struct BtrcGpuInt3 b) {
+	struct BtrcGpuInt3 result = {(int32_t)((uint32_t)a.x << ((uint32_t)b.x & 31u)),
+		(int32_t)((uint32_t)a.y << ((uint32_t)b.y & 31u)),
+		(int32_t)((uint32_t)a.z << ((uint32_t)b.z & 31u))};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt3 gpu_shr_Int3(struct BtrcGpuInt3 a, struct BtrcGpuInt3 b) {
+	struct BtrcGpuInt3 result = {a.x >> ((uint32_t)b.x & 31u), a.y >> ((uint32_t)b.y & 31u), a.z >> ((uint32_t)b.z & 31u)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt3 gpu_neg_Int3(struct BtrcGpuInt3 a) {
+	struct BtrcGpuInt3 result = {(int32_t)(0u - (uint32_t)a.x),
+		(int32_t)(0u - (uint32_t)a.y),
+		(int32_t)(0u - (uint32_t)a.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt3 gpu_not_Int3(struct BtrcGpuInt3 a) {
+	struct BtrcGpuInt3 result = {~a.x, ~a.y, ~a.z};
+	return result;
+}
+
+@noThrow
+bool gpu_eq_Int3(struct BtrcGpuInt3 a, struct BtrcGpuInt3 b) {
+	return a.x == b.x && a.y == b.y && a.z == b.z;
+}
+
+@noThrow
+int32_t gpu_get_Int3(struct BtrcGpuInt3 v, int64_t i) {
+	if (i == 0) { return v.x; }
+	if (i == 1) { return v.y; }
+	if (i == 2) { return v.z; }
+	return 0;
+}
+
+@noThrow
+struct BtrcGpuInt2 gpu_swizzle2_Int3(struct BtrcGpuInt3 v, int a, int b) {
+	struct BtrcGpuInt2 result = {gpu_get_Int3(v, a), gpu_get_Int3(v, b)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt3 gpu_swizzle3_Int3(struct BtrcGpuInt3 v, int a, int b, int c) {
+	struct BtrcGpuInt3 result = {gpu_get_Int3(v, a), gpu_get_Int3(v, b), gpu_get_Int3(v, c)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt4 gpu_swizzle4_Int3(struct BtrcGpuInt3 v, int a, int b, int c, int d) {
+	struct BtrcGpuInt4 result = {gpu_get_Int3(v, a), gpu_get_Int3(v, b), gpu_get_Int3(v, c), gpu_get_Int3(v, d)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt4 gpu_make_Int4(int32_t x, int32_t y, int32_t z, int32_t w) {
+	struct BtrcGpuInt4 result = {x, y, z, w};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt4 gpu_splat_Int4(int32_t value) {
+	struct BtrcGpuInt4 result = {value, value, value, value};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt4 gpu_add_Int4(struct BtrcGpuInt4 a, struct BtrcGpuInt4 b) {
+	struct BtrcGpuInt4 result = {(int32_t)((uint32_t)a.x + (uint32_t)b.x),
+		(int32_t)((uint32_t)a.y + (uint32_t)b.y),
+		(int32_t)((uint32_t)a.z + (uint32_t)b.z),
+		(int32_t)((uint32_t)a.w + (uint32_t)b.w)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt4 gpu_sub_Int4(struct BtrcGpuInt4 a, struct BtrcGpuInt4 b) {
+	struct BtrcGpuInt4 result = {(int32_t)((uint32_t)a.x - (uint32_t)b.x),
+		(int32_t)((uint32_t)a.y - (uint32_t)b.y),
+		(int32_t)((uint32_t)a.z - (uint32_t)b.z),
+		(int32_t)((uint32_t)a.w - (uint32_t)b.w)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt4 gpu_mul_Int4(struct BtrcGpuInt4 a, struct BtrcGpuInt4 b) {
+	struct BtrcGpuInt4 result = {(int32_t)((uint32_t)a.x * (uint32_t)b.x),
+		(int32_t)((uint32_t)a.y * (uint32_t)b.y),
+		(int32_t)((uint32_t)a.z * (uint32_t)b.z),
+		(int32_t)((uint32_t)a.w * (uint32_t)b.w)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt4 gpu_div_Int4(struct BtrcGpuInt4 a, struct BtrcGpuInt4 b) {
+	struct BtrcGpuInt4 result = {gpu_div_int(a.x, b.x), gpu_div_int(a.y, b.y), gpu_div_int(a.z, b.z), gpu_div_int(a.w, b.w)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt4 gpu_rem_Int4(struct BtrcGpuInt4 a, struct BtrcGpuInt4 b) {
+	struct BtrcGpuInt4 result = {gpu_rem_int(a.x, b.x), gpu_rem_int(a.y, b.y), gpu_rem_int(a.z, b.z), gpu_rem_int(a.w, b.w)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt4 gpu_and_Int4(struct BtrcGpuInt4 a, struct BtrcGpuInt4 b) {
+	struct BtrcGpuInt4 result = {a.x & b.x, a.y & b.y, a.z & b.z, a.w & b.w};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt4 gpu_or_Int4(struct BtrcGpuInt4 a, struct BtrcGpuInt4 b) {
+	struct BtrcGpuInt4 result = {a.x | b.x, a.y | b.y, a.z | b.z, a.w | b.w};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt4 gpu_xor_Int4(struct BtrcGpuInt4 a, struct BtrcGpuInt4 b) {
+	struct BtrcGpuInt4 result = {a.x ^ b.x, a.y ^ b.y, a.z ^ b.z, a.w ^ b.w};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt4 gpu_shl_Int4(struct BtrcGpuInt4 a, struct BtrcGpuInt4 b) {
+	struct BtrcGpuInt4 result = {(int32_t)((uint32_t)a.x << ((uint32_t)b.x & 31u)),
+		(int32_t)((uint32_t)a.y << ((uint32_t)b.y & 31u)),
+		(int32_t)((uint32_t)a.z << ((uint32_t)b.z & 31u)),
+		(int32_t)((uint32_t)a.w << ((uint32_t)b.w & 31u))};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt4 gpu_shr_Int4(struct BtrcGpuInt4 a, struct BtrcGpuInt4 b) {
+	struct BtrcGpuInt4 result = {a.x >> ((uint32_t)b.x & 31u),
+		a.y >> ((uint32_t)b.y & 31u),
+		a.z >> ((uint32_t)b.z & 31u),
+		a.w >> ((uint32_t)b.w & 31u)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt4 gpu_neg_Int4(struct BtrcGpuInt4 a) {
+	struct BtrcGpuInt4 result = {(int32_t)(0u - (uint32_t)a.x),
+		(int32_t)(0u - (uint32_t)a.y),
+		(int32_t)(0u - (uint32_t)a.z),
+		(int32_t)(0u - (uint32_t)a.w)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt4 gpu_not_Int4(struct BtrcGpuInt4 a) {
+	struct BtrcGpuInt4 result = {~a.x, ~a.y, ~a.z, ~a.w};
+	return result;
+}
+
+@noThrow
+bool gpu_eq_Int4(struct BtrcGpuInt4 a, struct BtrcGpuInt4 b) {
+	return a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w;
+}
+
+@noThrow
+int32_t gpu_get_Int4(struct BtrcGpuInt4 v, int64_t i) {
+	if (i == 0) { return v.x; }
+	if (i == 1) { return v.y; }
+	if (i == 2) { return v.z; }
+	if (i == 3) { return v.w; }
+	return 0;
+}
+
+@noThrow
+struct BtrcGpuInt2 gpu_swizzle2_Int4(struct BtrcGpuInt4 v, int a, int b) {
+	struct BtrcGpuInt2 result = {gpu_get_Int4(v, a), gpu_get_Int4(v, b)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt3 gpu_swizzle3_Int4(struct BtrcGpuInt4 v, int a, int b, int c) {
+	struct BtrcGpuInt3 result = {gpu_get_Int4(v, a), gpu_get_Int4(v, b), gpu_get_Int4(v, c)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt4 gpu_swizzle4_Int4(struct BtrcGpuInt4 v, int a, int b, int c, int d) {
+	struct BtrcGpuInt4 result = {gpu_get_Int4(v, a), gpu_get_Int4(v, b), gpu_get_Int4(v, c), gpu_get_Int4(v, d)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt3 gpu_concat21_Int3(struct BtrcGpuInt2 xy, int32_t z) {
+	struct BtrcGpuInt3 result = {xy.x, xy.y, z};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt4 gpu_concat31_Int4(struct BtrcGpuInt3 xyz, int32_t w) {
+	struct BtrcGpuInt4 result = {xyz.x, xyz.y, xyz.z, w};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt4 gpu_concat22_Int4(struct BtrcGpuInt2 xy, struct BtrcGpuInt2 zw) {
+	struct BtrcGpuInt4 result = {xy.x, xy.y, zw.x, zw.y};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt4 gpu_concat211_Int4(struct BtrcGpuInt2 xy, int32_t z, int32_t w) {
+	struct BtrcGpuInt4 result = {xy.x, xy.y, z, w};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt2 gpu_make_UInt2(uint32_t x, uint32_t y) {
+	struct BtrcGpuUInt2 result = {x, y};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt2 gpu_splat_UInt2(uint32_t value) {
+	struct BtrcGpuUInt2 result = {value, value};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt2 gpu_add_UInt2(struct BtrcGpuUInt2 a, struct BtrcGpuUInt2 b) {
+	struct BtrcGpuUInt2 result = {a.x + b.x, a.y + b.y};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt2 gpu_sub_UInt2(struct BtrcGpuUInt2 a, struct BtrcGpuUInt2 b) {
+	struct BtrcGpuUInt2 result = {a.x - b.x, a.y - b.y};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt2 gpu_mul_UInt2(struct BtrcGpuUInt2 a, struct BtrcGpuUInt2 b) {
+	struct BtrcGpuUInt2 result = {a.x * b.x, a.y * b.y};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt2 gpu_div_UInt2(struct BtrcGpuUInt2 a, struct BtrcGpuUInt2 b) {
+	struct BtrcGpuUInt2 result = {gpu_div_uint(a.x, b.x), gpu_div_uint(a.y, b.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt2 gpu_rem_UInt2(struct BtrcGpuUInt2 a, struct BtrcGpuUInt2 b) {
+	struct BtrcGpuUInt2 result = {gpu_rem_uint(a.x, b.x), gpu_rem_uint(a.y, b.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt2 gpu_and_UInt2(struct BtrcGpuUInt2 a, struct BtrcGpuUInt2 b) {
+	struct BtrcGpuUInt2 result = {a.x & b.x, a.y & b.y};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt2 gpu_or_UInt2(struct BtrcGpuUInt2 a, struct BtrcGpuUInt2 b) {
+	struct BtrcGpuUInt2 result = {a.x | b.x, a.y | b.y};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt2 gpu_xor_UInt2(struct BtrcGpuUInt2 a, struct BtrcGpuUInt2 b) {
+	struct BtrcGpuUInt2 result = {a.x ^ b.x, a.y ^ b.y};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt2 gpu_shl_UInt2(struct BtrcGpuUInt2 a, struct BtrcGpuUInt2 b) {
+	struct BtrcGpuUInt2 result = {a.x << (b.x & 31u), a.y << (b.y & 31u)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt2 gpu_shr_UInt2(struct BtrcGpuUInt2 a, struct BtrcGpuUInt2 b) {
+	struct BtrcGpuUInt2 result = {a.x >> (b.x & 31u), a.y >> (b.y & 31u)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt2 gpu_neg_UInt2(struct BtrcGpuUInt2 a) {
+	struct BtrcGpuUInt2 result = {0u - a.x, 0u - a.y};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt2 gpu_not_UInt2(struct BtrcGpuUInt2 a) {
+	struct BtrcGpuUInt2 result = {~a.x, ~a.y};
+	return result;
+}
+
+@noThrow
+bool gpu_eq_UInt2(struct BtrcGpuUInt2 a, struct BtrcGpuUInt2 b) {
+	return a.x == b.x && a.y == b.y;
+}
+
+@noThrow
+uint32_t gpu_get_UInt2(struct BtrcGpuUInt2 v, int64_t i) {
+	if (i == 0) { return v.x; }
+	if (i == 1) { return v.y; }
+	return 0u;
+}
+
+@noThrow
+struct BtrcGpuUInt2 gpu_swizzle2_UInt2(struct BtrcGpuUInt2 v, int a, int b) {
+	struct BtrcGpuUInt2 result = {gpu_get_UInt2(v, a), gpu_get_UInt2(v, b)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt3 gpu_swizzle3_UInt2(struct BtrcGpuUInt2 v, int a, int b, int c) {
+	struct BtrcGpuUInt3 result = {gpu_get_UInt2(v, a), gpu_get_UInt2(v, b), gpu_get_UInt2(v, c)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt4 gpu_swizzle4_UInt2(struct BtrcGpuUInt2 v, int a, int b, int c, int d) {
+	struct BtrcGpuUInt4 result = {gpu_get_UInt2(v, a), gpu_get_UInt2(v, b), gpu_get_UInt2(v, c), gpu_get_UInt2(v, d)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt3 gpu_make_UInt3(uint32_t x, uint32_t y, uint32_t z) {
+	struct BtrcGpuUInt3 result = {x, y, z};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt3 gpu_splat_UInt3(uint32_t value) {
+	struct BtrcGpuUInt3 result = {value, value, value};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt3 gpu_add_UInt3(struct BtrcGpuUInt3 a, struct BtrcGpuUInt3 b) {
+	struct BtrcGpuUInt3 result = {a.x + b.x, a.y + b.y, a.z + b.z};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt3 gpu_sub_UInt3(struct BtrcGpuUInt3 a, struct BtrcGpuUInt3 b) {
+	struct BtrcGpuUInt3 result = {a.x - b.x, a.y - b.y, a.z - b.z};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt3 gpu_mul_UInt3(struct BtrcGpuUInt3 a, struct BtrcGpuUInt3 b) {
+	struct BtrcGpuUInt3 result = {a.x * b.x, a.y * b.y, a.z * b.z};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt3 gpu_div_UInt3(struct BtrcGpuUInt3 a, struct BtrcGpuUInt3 b) {
+	struct BtrcGpuUInt3 result = {gpu_div_uint(a.x, b.x), gpu_div_uint(a.y, b.y), gpu_div_uint(a.z, b.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt3 gpu_rem_UInt3(struct BtrcGpuUInt3 a, struct BtrcGpuUInt3 b) {
+	struct BtrcGpuUInt3 result = {gpu_rem_uint(a.x, b.x), gpu_rem_uint(a.y, b.y), gpu_rem_uint(a.z, b.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt3 gpu_and_UInt3(struct BtrcGpuUInt3 a, struct BtrcGpuUInt3 b) {
+	struct BtrcGpuUInt3 result = {a.x & b.x, a.y & b.y, a.z & b.z};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt3 gpu_or_UInt3(struct BtrcGpuUInt3 a, struct BtrcGpuUInt3 b) {
+	struct BtrcGpuUInt3 result = {a.x | b.x, a.y | b.y, a.z | b.z};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt3 gpu_xor_UInt3(struct BtrcGpuUInt3 a, struct BtrcGpuUInt3 b) {
+	struct BtrcGpuUInt3 result = {a.x ^ b.x, a.y ^ b.y, a.z ^ b.z};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt3 gpu_shl_UInt3(struct BtrcGpuUInt3 a, struct BtrcGpuUInt3 b) {
+	struct BtrcGpuUInt3 result = {a.x << (b.x & 31u), a.y << (b.y & 31u), a.z << (b.z & 31u)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt3 gpu_shr_UInt3(struct BtrcGpuUInt3 a, struct BtrcGpuUInt3 b) {
+	struct BtrcGpuUInt3 result = {a.x >> (b.x & 31u), a.y >> (b.y & 31u), a.z >> (b.z & 31u)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt3 gpu_neg_UInt3(struct BtrcGpuUInt3 a) {
+	struct BtrcGpuUInt3 result = {0u - a.x, 0u - a.y, 0u - a.z};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt3 gpu_not_UInt3(struct BtrcGpuUInt3 a) {
+	struct BtrcGpuUInt3 result = {~a.x, ~a.y, ~a.z};
+	return result;
+}
+
+@noThrow
+bool gpu_eq_UInt3(struct BtrcGpuUInt3 a, struct BtrcGpuUInt3 b) {
+	return a.x == b.x && a.y == b.y && a.z == b.z;
+}
+
+@noThrow
+uint32_t gpu_get_UInt3(struct BtrcGpuUInt3 v, int64_t i) {
+	if (i == 0) { return v.x; }
+	if (i == 1) { return v.y; }
+	if (i == 2) { return v.z; }
+	return 0u;
+}
+
+@noThrow
+struct BtrcGpuUInt2 gpu_swizzle2_UInt3(struct BtrcGpuUInt3 v, int a, int b) {
+	struct BtrcGpuUInt2 result = {gpu_get_UInt3(v, a), gpu_get_UInt3(v, b)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt3 gpu_swizzle3_UInt3(struct BtrcGpuUInt3 v, int a, int b, int c) {
+	struct BtrcGpuUInt3 result = {gpu_get_UInt3(v, a), gpu_get_UInt3(v, b), gpu_get_UInt3(v, c)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt4 gpu_swizzle4_UInt3(struct BtrcGpuUInt3 v, int a, int b, int c, int d) {
+	struct BtrcGpuUInt4 result = {gpu_get_UInt3(v, a), gpu_get_UInt3(v, b), gpu_get_UInt3(v, c), gpu_get_UInt3(v, d)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt4 gpu_make_UInt4(uint32_t x, uint32_t y, uint32_t z, uint32_t w) {
+	struct BtrcGpuUInt4 result = {x, y, z, w};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt4 gpu_splat_UInt4(uint32_t value) {
+	struct BtrcGpuUInt4 result = {value, value, value, value};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt4 gpu_add_UInt4(struct BtrcGpuUInt4 a, struct BtrcGpuUInt4 b) {
+	struct BtrcGpuUInt4 result = {a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt4 gpu_sub_UInt4(struct BtrcGpuUInt4 a, struct BtrcGpuUInt4 b) {
+	struct BtrcGpuUInt4 result = {a.x - b.x, a.y - b.y, a.z - b.z, a.w - b.w};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt4 gpu_mul_UInt4(struct BtrcGpuUInt4 a, struct BtrcGpuUInt4 b) {
+	struct BtrcGpuUInt4 result = {a.x * b.x, a.y * b.y, a.z * b.z, a.w * b.w};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt4 gpu_div_UInt4(struct BtrcGpuUInt4 a, struct BtrcGpuUInt4 b) {
+	struct BtrcGpuUInt4 result = {gpu_div_uint(a.x, b.x),
+		gpu_div_uint(a.y, b.y),
+		gpu_div_uint(a.z, b.z),
+		gpu_div_uint(a.w, b.w)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt4 gpu_rem_UInt4(struct BtrcGpuUInt4 a, struct BtrcGpuUInt4 b) {
+	struct BtrcGpuUInt4 result = {gpu_rem_uint(a.x, b.x),
+		gpu_rem_uint(a.y, b.y),
+		gpu_rem_uint(a.z, b.z),
+		gpu_rem_uint(a.w, b.w)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt4 gpu_and_UInt4(struct BtrcGpuUInt4 a, struct BtrcGpuUInt4 b) {
+	struct BtrcGpuUInt4 result = {a.x & b.x, a.y & b.y, a.z & b.z, a.w & b.w};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt4 gpu_or_UInt4(struct BtrcGpuUInt4 a, struct BtrcGpuUInt4 b) {
+	struct BtrcGpuUInt4 result = {a.x | b.x, a.y | b.y, a.z | b.z, a.w | b.w};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt4 gpu_xor_UInt4(struct BtrcGpuUInt4 a, struct BtrcGpuUInt4 b) {
+	struct BtrcGpuUInt4 result = {a.x ^ b.x, a.y ^ b.y, a.z ^ b.z, a.w ^ b.w};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt4 gpu_shl_UInt4(struct BtrcGpuUInt4 a, struct BtrcGpuUInt4 b) {
+	struct BtrcGpuUInt4 result = {a.x << (b.x & 31u), a.y << (b.y & 31u), a.z << (b.z & 31u), a.w << (b.w & 31u)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt4 gpu_shr_UInt4(struct BtrcGpuUInt4 a, struct BtrcGpuUInt4 b) {
+	struct BtrcGpuUInt4 result = {a.x >> (b.x & 31u), a.y >> (b.y & 31u), a.z >> (b.z & 31u), a.w >> (b.w & 31u)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt4 gpu_neg_UInt4(struct BtrcGpuUInt4 a) {
+	struct BtrcGpuUInt4 result = {0u - a.x, 0u - a.y, 0u - a.z, 0u - a.w};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt4 gpu_not_UInt4(struct BtrcGpuUInt4 a) {
+	struct BtrcGpuUInt4 result = {~a.x, ~a.y, ~a.z, ~a.w};
+	return result;
+}
+
+@noThrow
+bool gpu_eq_UInt4(struct BtrcGpuUInt4 a, struct BtrcGpuUInt4 b) {
+	return a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w;
+}
+
+@noThrow
+uint32_t gpu_get_UInt4(struct BtrcGpuUInt4 v, int64_t i) {
+	if (i == 0) { return v.x; }
+	if (i == 1) { return v.y; }
+	if (i == 2) { return v.z; }
+	if (i == 3) { return v.w; }
+	return 0u;
+}
+
+@noThrow
+struct BtrcGpuUInt2 gpu_swizzle2_UInt4(struct BtrcGpuUInt4 v, int a, int b) {
+	struct BtrcGpuUInt2 result = {gpu_get_UInt4(v, a), gpu_get_UInt4(v, b)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt3 gpu_swizzle3_UInt4(struct BtrcGpuUInt4 v, int a, int b, int c) {
+	struct BtrcGpuUInt3 result = {gpu_get_UInt4(v, a), gpu_get_UInt4(v, b), gpu_get_UInt4(v, c)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt4 gpu_swizzle4_UInt4(struct BtrcGpuUInt4 v, int a, int b, int c, int d) {
+	struct BtrcGpuUInt4 result = {gpu_get_UInt4(v, a), gpu_get_UInt4(v, b), gpu_get_UInt4(v, c), gpu_get_UInt4(v, d)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt3 gpu_concat21_UInt3(struct BtrcGpuUInt2 xy, uint32_t z) {
+	struct BtrcGpuUInt3 result = {xy.x, xy.y, z};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt4 gpu_concat31_UInt4(struct BtrcGpuUInt3 xyz, uint32_t w) {
+	struct BtrcGpuUInt4 result = {xyz.x, xyz.y, xyz.z, w};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt4 gpu_concat22_UInt4(struct BtrcGpuUInt2 xy, struct BtrcGpuUInt2 zw) {
+	struct BtrcGpuUInt4 result = {xy.x, xy.y, zw.x, zw.y};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt4 gpu_concat211_UInt4(struct BtrcGpuUInt2 xy, uint32_t z, uint32_t w) {
+	struct BtrcGpuUInt4 result = {xy.x, xy.y, z, w};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat2 gpu_convert_Float2_Int2(struct BtrcGpuInt2 v) {
+	struct BtrcGpuFloat2 result = {(float)v.x, (float)v.y};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat2 gpu_convert_Float2_UInt2(struct BtrcGpuUInt2 v) {
+	struct BtrcGpuFloat2 result = {(float)v.x, (float)v.y};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt2 gpu_convert_Int2_Float2(struct BtrcGpuFloat2 v) {
+	struct BtrcGpuInt2 result = {(int32_t)v.x, (int32_t)v.y};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt2 gpu_convert_Int2_UInt2(struct BtrcGpuUInt2 v) {
+	struct BtrcGpuInt2 result = {(int32_t)v.x, (int32_t)v.y};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt2 gpu_convert_UInt2_Float2(struct BtrcGpuFloat2 v) {
+	struct BtrcGpuUInt2 result = {(uint32_t)v.x, (uint32_t)v.y};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt2 gpu_convert_UInt2_Int2(struct BtrcGpuInt2 v) {
+	struct BtrcGpuUInt2 result = {(uint32_t)v.x, (uint32_t)v.y};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat3 gpu_convert_Float3_Int3(struct BtrcGpuInt3 v) {
+	struct BtrcGpuFloat3 result = {(float)v.x, (float)v.y, (float)v.z};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat3 gpu_convert_Float3_UInt3(struct BtrcGpuUInt3 v) {
+	struct BtrcGpuFloat3 result = {(float)v.x, (float)v.y, (float)v.z};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt3 gpu_convert_Int3_Float3(struct BtrcGpuFloat3 v) {
+	struct BtrcGpuInt3 result = {(int32_t)v.x, (int32_t)v.y, (int32_t)v.z};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt3 gpu_convert_Int3_UInt3(struct BtrcGpuUInt3 v) {
+	struct BtrcGpuInt3 result = {(int32_t)v.x, (int32_t)v.y, (int32_t)v.z};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt3 gpu_convert_UInt3_Float3(struct BtrcGpuFloat3 v) {
+	struct BtrcGpuUInt3 result = {(uint32_t)v.x, (uint32_t)v.y, (uint32_t)v.z};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt3 gpu_convert_UInt3_Int3(struct BtrcGpuInt3 v) {
+	struct BtrcGpuUInt3 result = {(uint32_t)v.x, (uint32_t)v.y, (uint32_t)v.z};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_convert_Float4_Int4(struct BtrcGpuInt4 v) {
+	struct BtrcGpuFloat4 result = {(float)v.x, (float)v.y, (float)v.z, (float)v.w};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_convert_Float4_UInt4(struct BtrcGpuUInt4 v) {
+	struct BtrcGpuFloat4 result = {(float)v.x, (float)v.y, (float)v.z, (float)v.w};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt4 gpu_convert_Int4_Float4(struct BtrcGpuFloat4 v) {
+	struct BtrcGpuInt4 result = {(int32_t)v.x, (int32_t)v.y, (int32_t)v.z, (int32_t)v.w};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt4 gpu_convert_Int4_UInt4(struct BtrcGpuUInt4 v) {
+	struct BtrcGpuInt4 result = {(int32_t)v.x, (int32_t)v.y, (int32_t)v.z, (int32_t)v.w};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt4 gpu_convert_UInt4_Float4(struct BtrcGpuFloat4 v) {
+	struct BtrcGpuUInt4 result = {(uint32_t)v.x, (uint32_t)v.y, (uint32_t)v.z, (uint32_t)v.w};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt4 gpu_convert_UInt4_Int4(struct BtrcGpuInt4 v) {
+	struct BtrcGpuUInt4 result = {(uint32_t)v.x, (uint32_t)v.y, (uint32_t)v.z, (uint32_t)v.w};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat2 gpu_abs_Float2(struct BtrcGpuFloat2 a) {
+	struct BtrcGpuFloat2 result = {gpu_abs_float(a.x), gpu_abs_float(a.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat3 gpu_abs_Float3(struct BtrcGpuFloat3 a) {
+	struct BtrcGpuFloat3 result = {gpu_abs_float(a.x), gpu_abs_float(a.y), gpu_abs_float(a.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_abs_Float4(struct BtrcGpuFloat4 a) {
+	struct BtrcGpuFloat4 result = {gpu_abs_float(a.x), gpu_abs_float(a.y), gpu_abs_float(a.z), gpu_abs_float(a.w)};
+	return result;
+}
+
+@noThrow
+int32_t gpu_abs_int(int32_t a) {
+	return a < 0 ? (int32_t)(0u - (uint32_t)a) : a;
+}
+
+@noThrow
+uint32_t gpu_abs_uint(uint32_t a) {
+	return a;
+}
+
+@noThrow
+struct BtrcGpuInt2 gpu_abs_Int2(struct BtrcGpuInt2 a) {
+	struct BtrcGpuInt2 result = {gpu_abs_int(a.x), gpu_abs_int(a.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt3 gpu_abs_Int3(struct BtrcGpuInt3 a) {
+	struct BtrcGpuInt3 result = {gpu_abs_int(a.x), gpu_abs_int(a.y), gpu_abs_int(a.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt4 gpu_abs_Int4(struct BtrcGpuInt4 a) {
+	struct BtrcGpuInt4 result = {gpu_abs_int(a.x), gpu_abs_int(a.y), gpu_abs_int(a.z), gpu_abs_int(a.w)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt2 gpu_abs_UInt2(struct BtrcGpuUInt2 a) {
+	struct BtrcGpuUInt2 result = {gpu_abs_uint(a.x), gpu_abs_uint(a.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt3 gpu_abs_UInt3(struct BtrcGpuUInt3 a) {
+	struct BtrcGpuUInt3 result = {gpu_abs_uint(a.x), gpu_abs_uint(a.y), gpu_abs_uint(a.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt4 gpu_abs_UInt4(struct BtrcGpuUInt4 a) {
+	struct BtrcGpuUInt4 result = {gpu_abs_uint(a.x), gpu_abs_uint(a.y), gpu_abs_uint(a.z), gpu_abs_uint(a.w)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat2 gpu_min_Float2(struct BtrcGpuFloat2 a, struct BtrcGpuFloat2 b) {
+	struct BtrcGpuFloat2 result = {gpu_min_float(a.x, b.x), gpu_min_float(a.y, b.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat3 gpu_min_Float3(struct BtrcGpuFloat3 a, struct BtrcGpuFloat3 b) {
+	struct BtrcGpuFloat3 result = {gpu_min_float(a.x, b.x), gpu_min_float(a.y, b.y), gpu_min_float(a.z, b.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_min_Float4(struct BtrcGpuFloat4 a, struct BtrcGpuFloat4 b) {
+	struct BtrcGpuFloat4 result = {gpu_min_float(a.x, b.x),
+		gpu_min_float(a.y, b.y),
+		gpu_min_float(a.z, b.z),
+		gpu_min_float(a.w, b.w)};
+	return result;
+}
+
+@noThrow
+int32_t gpu_min_int(int32_t a, int32_t b) {
+	return a < b ? a : b;
+}
+
+@noThrow
+uint32_t gpu_min_uint(uint32_t a, uint32_t b) {
+	return a < b ? a : b;
+}
+
+@noThrow
+struct BtrcGpuInt2 gpu_min_Int2(struct BtrcGpuInt2 a, struct BtrcGpuInt2 b) {
+	struct BtrcGpuInt2 result = {gpu_min_int(a.x, b.x), gpu_min_int(a.y, b.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt3 gpu_min_Int3(struct BtrcGpuInt3 a, struct BtrcGpuInt3 b) {
+	struct BtrcGpuInt3 result = {gpu_min_int(a.x, b.x), gpu_min_int(a.y, b.y), gpu_min_int(a.z, b.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt4 gpu_min_Int4(struct BtrcGpuInt4 a, struct BtrcGpuInt4 b) {
+	struct BtrcGpuInt4 result = {gpu_min_int(a.x, b.x), gpu_min_int(a.y, b.y), gpu_min_int(a.z, b.z), gpu_min_int(a.w, b.w)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt2 gpu_min_UInt2(struct BtrcGpuUInt2 a, struct BtrcGpuUInt2 b) {
+	struct BtrcGpuUInt2 result = {gpu_min_uint(a.x, b.x), gpu_min_uint(a.y, b.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt3 gpu_min_UInt3(struct BtrcGpuUInt3 a, struct BtrcGpuUInt3 b) {
+	struct BtrcGpuUInt3 result = {gpu_min_uint(a.x, b.x), gpu_min_uint(a.y, b.y), gpu_min_uint(a.z, b.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt4 gpu_min_UInt4(struct BtrcGpuUInt4 a, struct BtrcGpuUInt4 b) {
+	struct BtrcGpuUInt4 result = {gpu_min_uint(a.x, b.x),
+		gpu_min_uint(a.y, b.y),
+		gpu_min_uint(a.z, b.z),
+		gpu_min_uint(a.w, b.w)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat2 gpu_max_Float2(struct BtrcGpuFloat2 a, struct BtrcGpuFloat2 b) {
+	struct BtrcGpuFloat2 result = {gpu_max_float(a.x, b.x), gpu_max_float(a.y, b.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat3 gpu_max_Float3(struct BtrcGpuFloat3 a, struct BtrcGpuFloat3 b) {
+	struct BtrcGpuFloat3 result = {gpu_max_float(a.x, b.x), gpu_max_float(a.y, b.y), gpu_max_float(a.z, b.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_max_Float4(struct BtrcGpuFloat4 a, struct BtrcGpuFloat4 b) {
+	struct BtrcGpuFloat4 result = {gpu_max_float(a.x, b.x),
+		gpu_max_float(a.y, b.y),
+		gpu_max_float(a.z, b.z),
+		gpu_max_float(a.w, b.w)};
+	return result;
+}
+
+@noThrow
+int32_t gpu_max_int(int32_t a, int32_t b) {
+	return a > b ? a : b;
+}
+
+@noThrow
+uint32_t gpu_max_uint(uint32_t a, uint32_t b) {
+	return a > b ? a : b;
+}
+
+@noThrow
+struct BtrcGpuInt2 gpu_max_Int2(struct BtrcGpuInt2 a, struct BtrcGpuInt2 b) {
+	struct BtrcGpuInt2 result = {gpu_max_int(a.x, b.x), gpu_max_int(a.y, b.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt3 gpu_max_Int3(struct BtrcGpuInt3 a, struct BtrcGpuInt3 b) {
+	struct BtrcGpuInt3 result = {gpu_max_int(a.x, b.x), gpu_max_int(a.y, b.y), gpu_max_int(a.z, b.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt4 gpu_max_Int4(struct BtrcGpuInt4 a, struct BtrcGpuInt4 b) {
+	struct BtrcGpuInt4 result = {gpu_max_int(a.x, b.x), gpu_max_int(a.y, b.y), gpu_max_int(a.z, b.z), gpu_max_int(a.w, b.w)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt2 gpu_max_UInt2(struct BtrcGpuUInt2 a, struct BtrcGpuUInt2 b) {
+	struct BtrcGpuUInt2 result = {gpu_max_uint(a.x, b.x), gpu_max_uint(a.y, b.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt3 gpu_max_UInt3(struct BtrcGpuUInt3 a, struct BtrcGpuUInt3 b) {
+	struct BtrcGpuUInt3 result = {gpu_max_uint(a.x, b.x), gpu_max_uint(a.y, b.y), gpu_max_uint(a.z, b.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt4 gpu_max_UInt4(struct BtrcGpuUInt4 a, struct BtrcGpuUInt4 b) {
+	struct BtrcGpuUInt4 result = {gpu_max_uint(a.x, b.x),
+		gpu_max_uint(a.y, b.y),
+		gpu_max_uint(a.z, b.z),
+		gpu_max_uint(a.w, b.w)};
+	return result;
+}
+
+@noThrow
+float gpu_clamp_float(float a, float b, float c) {
+	return gpu_min_float(gpu_max_float(a, b), c);
+}
+
+@noThrow
+struct BtrcGpuFloat2 gpu_clamp_Float2(struct BtrcGpuFloat2 a, struct BtrcGpuFloat2 b, struct BtrcGpuFloat2 c) {
+	struct BtrcGpuFloat2 result = {gpu_clamp_float(a.x, b.x, c.x), gpu_clamp_float(a.y, b.y, c.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat3 gpu_clamp_Float3(struct BtrcGpuFloat3 a, struct BtrcGpuFloat3 b, struct BtrcGpuFloat3 c) {
+	struct BtrcGpuFloat3 result = {gpu_clamp_float(a.x, b.x, c.x),
+		gpu_clamp_float(a.y, b.y, c.y),
+		gpu_clamp_float(a.z, b.z, c.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_clamp_Float4(struct BtrcGpuFloat4 a, struct BtrcGpuFloat4 b, struct BtrcGpuFloat4 c) {
+	struct BtrcGpuFloat4 result = {gpu_clamp_float(a.x, b.x, c.x),
+		gpu_clamp_float(a.y, b.y, c.y),
+		gpu_clamp_float(a.z, b.z, c.z),
+		gpu_clamp_float(a.w, b.w, c.w)};
+	return result;
+}
+
+@noThrow
+int32_t gpu_clamp_int(int32_t a, int32_t b, int32_t c) {
+	return gpu_min_int(gpu_max_int(a, b), c);
+}
+
+@noThrow
+uint32_t gpu_clamp_uint(uint32_t a, uint32_t b, uint32_t c) {
+	return gpu_min_uint(gpu_max_uint(a, b), c);
+}
+
+@noThrow
+struct BtrcGpuInt2 gpu_clamp_Int2(struct BtrcGpuInt2 a, struct BtrcGpuInt2 b, struct BtrcGpuInt2 c) {
+	struct BtrcGpuInt2 result = {gpu_clamp_int(a.x, b.x, c.x), gpu_clamp_int(a.y, b.y, c.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt3 gpu_clamp_Int3(struct BtrcGpuInt3 a, struct BtrcGpuInt3 b, struct BtrcGpuInt3 c) {
+	struct BtrcGpuInt3 result = {gpu_clamp_int(a.x, b.x, c.x), gpu_clamp_int(a.y, b.y, c.y), gpu_clamp_int(a.z, b.z, c.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt4 gpu_clamp_Int4(struct BtrcGpuInt4 a, struct BtrcGpuInt4 b, struct BtrcGpuInt4 c) {
+	struct BtrcGpuInt4 result = {gpu_clamp_int(a.x, b.x, c.x),
+		gpu_clamp_int(a.y, b.y, c.y),
+		gpu_clamp_int(a.z, b.z, c.z),
+		gpu_clamp_int(a.w, b.w, c.w)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt2 gpu_clamp_UInt2(struct BtrcGpuUInt2 a, struct BtrcGpuUInt2 b, struct BtrcGpuUInt2 c) {
+	struct BtrcGpuUInt2 result = {gpu_clamp_uint(a.x, b.x, c.x), gpu_clamp_uint(a.y, b.y, c.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt3 gpu_clamp_UInt3(struct BtrcGpuUInt3 a, struct BtrcGpuUInt3 b, struct BtrcGpuUInt3 c) {
+	struct BtrcGpuUInt3 result = {gpu_clamp_uint(a.x, b.x, c.x),
+		gpu_clamp_uint(a.y, b.y, c.y),
+		gpu_clamp_uint(a.z, b.z, c.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt4 gpu_clamp_UInt4(struct BtrcGpuUInt4 a, struct BtrcGpuUInt4 b, struct BtrcGpuUInt4 c) {
+	struct BtrcGpuUInt4 result = {gpu_clamp_uint(a.x, b.x, c.x),
+		gpu_clamp_uint(a.y, b.y, c.y),
+		gpu_clamp_uint(a.z, b.z, c.z),
+		gpu_clamp_uint(a.w, b.w, c.w)};
+	return result;
+}
+
+@noThrow
+float gpu_sign_float(float a) {
+	return a > 0.0f ? 1.0f : (a < 0.0f ? -1.0f : 0.0f);
+}
+
+@noThrow
+struct BtrcGpuFloat2 gpu_sign_Float2(struct BtrcGpuFloat2 a) {
+	struct BtrcGpuFloat2 result = {gpu_sign_float(a.x), gpu_sign_float(a.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat3 gpu_sign_Float3(struct BtrcGpuFloat3 a) {
+	struct BtrcGpuFloat3 result = {gpu_sign_float(a.x), gpu_sign_float(a.y), gpu_sign_float(a.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_sign_Float4(struct BtrcGpuFloat4 a) {
+	struct BtrcGpuFloat4 result = {gpu_sign_float(a.x), gpu_sign_float(a.y), gpu_sign_float(a.z), gpu_sign_float(a.w)};
+	return result;
+}
+
+@noThrow
+int32_t gpu_sign_int(int32_t a) {
+	return a > 0 ? 1 : (a < 0 ? -1 : 0);
+}
+
+@noThrow
+struct BtrcGpuInt2 gpu_sign_Int2(struct BtrcGpuInt2 a) {
+	struct BtrcGpuInt2 result = {gpu_sign_int(a.x), gpu_sign_int(a.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt3 gpu_sign_Int3(struct BtrcGpuInt3 a) {
+	struct BtrcGpuInt3 result = {gpu_sign_int(a.x), gpu_sign_int(a.y), gpu_sign_int(a.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt4 gpu_sign_Int4(struct BtrcGpuInt4 a) {
+	struct BtrcGpuInt4 result = {gpu_sign_int(a.x), gpu_sign_int(a.y), gpu_sign_int(a.z), gpu_sign_int(a.w)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat2 gpu_floor_Float2(struct BtrcGpuFloat2 a) {
+	struct BtrcGpuFloat2 result = {gpu_floor_float(a.x), gpu_floor_float(a.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat3 gpu_floor_Float3(struct BtrcGpuFloat3 a) {
+	struct BtrcGpuFloat3 result = {gpu_floor_float(a.x), gpu_floor_float(a.y), gpu_floor_float(a.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_floor_Float4(struct BtrcGpuFloat4 a) {
+	struct BtrcGpuFloat4 result = {gpu_floor_float(a.x), gpu_floor_float(a.y), gpu_floor_float(a.z), gpu_floor_float(a.w)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat2 gpu_ceil_Float2(struct BtrcGpuFloat2 a) {
+	struct BtrcGpuFloat2 result = {gpu_ceil_float(a.x), gpu_ceil_float(a.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat3 gpu_ceil_Float3(struct BtrcGpuFloat3 a) {
+	struct BtrcGpuFloat3 result = {gpu_ceil_float(a.x), gpu_ceil_float(a.y), gpu_ceil_float(a.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_ceil_Float4(struct BtrcGpuFloat4 a) {
+	struct BtrcGpuFloat4 result = {gpu_ceil_float(a.x), gpu_ceil_float(a.y), gpu_ceil_float(a.z), gpu_ceil_float(a.w)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat2 gpu_round_Float2(struct BtrcGpuFloat2 a) {
+	struct BtrcGpuFloat2 result = {gpu_round_float(a.x), gpu_round_float(a.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat3 gpu_round_Float3(struct BtrcGpuFloat3 a) {
+	struct BtrcGpuFloat3 result = {gpu_round_float(a.x), gpu_round_float(a.y), gpu_round_float(a.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_round_Float4(struct BtrcGpuFloat4 a) {
+	struct BtrcGpuFloat4 result = {gpu_round_float(a.x), gpu_round_float(a.y), gpu_round_float(a.z), gpu_round_float(a.w)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat2 gpu_trunc_Float2(struct BtrcGpuFloat2 a) {
+	struct BtrcGpuFloat2 result = {gpu_trunc_float(a.x), gpu_trunc_float(a.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat3 gpu_trunc_Float3(struct BtrcGpuFloat3 a) {
+	struct BtrcGpuFloat3 result = {gpu_trunc_float(a.x), gpu_trunc_float(a.y), gpu_trunc_float(a.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_trunc_Float4(struct BtrcGpuFloat4 a) {
+	struct BtrcGpuFloat4 result = {gpu_trunc_float(a.x), gpu_trunc_float(a.y), gpu_trunc_float(a.z), gpu_trunc_float(a.w)};
+	return result;
+}
+
+@noThrow
+float gpu_fract_float(float a) {
+	return a - gpu_floor_float(a);
+}
+
+@noThrow
+struct BtrcGpuFloat2 gpu_fract_Float2(struct BtrcGpuFloat2 a) {
+	struct BtrcGpuFloat2 result = {gpu_fract_float(a.x), gpu_fract_float(a.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat3 gpu_fract_Float3(struct BtrcGpuFloat3 a) {
+	struct BtrcGpuFloat3 result = {gpu_fract_float(a.x), gpu_fract_float(a.y), gpu_fract_float(a.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_fract_Float4(struct BtrcGpuFloat4 a) {
+	struct BtrcGpuFloat4 result = {gpu_fract_float(a.x), gpu_fract_float(a.y), gpu_fract_float(a.z), gpu_fract_float(a.w)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat2 gpu_sqrt_Float2(struct BtrcGpuFloat2 a) {
+	struct BtrcGpuFloat2 result = {gpu_sqrt_float(a.x), gpu_sqrt_float(a.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat3 gpu_sqrt_Float3(struct BtrcGpuFloat3 a) {
+	struct BtrcGpuFloat3 result = {gpu_sqrt_float(a.x), gpu_sqrt_float(a.y), gpu_sqrt_float(a.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_sqrt_Float4(struct BtrcGpuFloat4 a) {
+	struct BtrcGpuFloat4 result = {gpu_sqrt_float(a.x), gpu_sqrt_float(a.y), gpu_sqrt_float(a.z), gpu_sqrt_float(a.w)};
+	return result;
+}
+
+@noThrow
+float gpu_inverseSqrt_float(float a) {
+	return 1.0f / gpu_sqrt_float(a);
+}
+
+@noThrow
+struct BtrcGpuFloat2 gpu_inverseSqrt_Float2(struct BtrcGpuFloat2 a) {
+	struct BtrcGpuFloat2 result = {gpu_inverseSqrt_float(a.x), gpu_inverseSqrt_float(a.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat3 gpu_inverseSqrt_Float3(struct BtrcGpuFloat3 a) {
+	struct BtrcGpuFloat3 result = {gpu_inverseSqrt_float(a.x), gpu_inverseSqrt_float(a.y), gpu_inverseSqrt_float(a.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_inverseSqrt_Float4(struct BtrcGpuFloat4 a) {
+	struct BtrcGpuFloat4 result = {gpu_inverseSqrt_float(a.x),
+		gpu_inverseSqrt_float(a.y),
+		gpu_inverseSqrt_float(a.z),
+		gpu_inverseSqrt_float(a.w)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat2 gpu_exp_Float2(struct BtrcGpuFloat2 a) {
+	struct BtrcGpuFloat2 result = {gpu_exp_float(a.x), gpu_exp_float(a.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat3 gpu_exp_Float3(struct BtrcGpuFloat3 a) {
+	struct BtrcGpuFloat3 result = {gpu_exp_float(a.x), gpu_exp_float(a.y), gpu_exp_float(a.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_exp_Float4(struct BtrcGpuFloat4 a) {
+	struct BtrcGpuFloat4 result = {gpu_exp_float(a.x), gpu_exp_float(a.y), gpu_exp_float(a.z), gpu_exp_float(a.w)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat2 gpu_exp2_Float2(struct BtrcGpuFloat2 a) {
+	struct BtrcGpuFloat2 result = {gpu_exp2_float(a.x), gpu_exp2_float(a.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat3 gpu_exp2_Float3(struct BtrcGpuFloat3 a) {
+	struct BtrcGpuFloat3 result = {gpu_exp2_float(a.x), gpu_exp2_float(a.y), gpu_exp2_float(a.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_exp2_Float4(struct BtrcGpuFloat4 a) {
+	struct BtrcGpuFloat4 result = {gpu_exp2_float(a.x), gpu_exp2_float(a.y), gpu_exp2_float(a.z), gpu_exp2_float(a.w)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat2 gpu_log_Float2(struct BtrcGpuFloat2 a) {
+	struct BtrcGpuFloat2 result = {gpu_log_float(a.x), gpu_log_float(a.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat3 gpu_log_Float3(struct BtrcGpuFloat3 a) {
+	struct BtrcGpuFloat3 result = {gpu_log_float(a.x), gpu_log_float(a.y), gpu_log_float(a.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_log_Float4(struct BtrcGpuFloat4 a) {
+	struct BtrcGpuFloat4 result = {gpu_log_float(a.x), gpu_log_float(a.y), gpu_log_float(a.z), gpu_log_float(a.w)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat2 gpu_log2_Float2(struct BtrcGpuFloat2 a) {
+	struct BtrcGpuFloat2 result = {gpu_log2_float(a.x), gpu_log2_float(a.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat3 gpu_log2_Float3(struct BtrcGpuFloat3 a) {
+	struct BtrcGpuFloat3 result = {gpu_log2_float(a.x), gpu_log2_float(a.y), gpu_log2_float(a.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_log2_Float4(struct BtrcGpuFloat4 a) {
+	struct BtrcGpuFloat4 result = {gpu_log2_float(a.x), gpu_log2_float(a.y), gpu_log2_float(a.z), gpu_log2_float(a.w)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat2 gpu_pow_Float2(struct BtrcGpuFloat2 a, struct BtrcGpuFloat2 b) {
+	struct BtrcGpuFloat2 result = {gpu_pow_float(a.x, b.x), gpu_pow_float(a.y, b.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat3 gpu_pow_Float3(struct BtrcGpuFloat3 a, struct BtrcGpuFloat3 b) {
+	struct BtrcGpuFloat3 result = {gpu_pow_float(a.x, b.x), gpu_pow_float(a.y, b.y), gpu_pow_float(a.z, b.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_pow_Float4(struct BtrcGpuFloat4 a, struct BtrcGpuFloat4 b) {
+	struct BtrcGpuFloat4 result = {gpu_pow_float(a.x, b.x),
+		gpu_pow_float(a.y, b.y),
+		gpu_pow_float(a.z, b.z),
+		gpu_pow_float(a.w, b.w)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat2 gpu_sin_Float2(struct BtrcGpuFloat2 a) {
+	struct BtrcGpuFloat2 result = {gpu_sin_float(a.x), gpu_sin_float(a.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat3 gpu_sin_Float3(struct BtrcGpuFloat3 a) {
+	struct BtrcGpuFloat3 result = {gpu_sin_float(a.x), gpu_sin_float(a.y), gpu_sin_float(a.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_sin_Float4(struct BtrcGpuFloat4 a) {
+	struct BtrcGpuFloat4 result = {gpu_sin_float(a.x), gpu_sin_float(a.y), gpu_sin_float(a.z), gpu_sin_float(a.w)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat2 gpu_cos_Float2(struct BtrcGpuFloat2 a) {
+	struct BtrcGpuFloat2 result = {gpu_cos_float(a.x), gpu_cos_float(a.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat3 gpu_cos_Float3(struct BtrcGpuFloat3 a) {
+	struct BtrcGpuFloat3 result = {gpu_cos_float(a.x), gpu_cos_float(a.y), gpu_cos_float(a.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_cos_Float4(struct BtrcGpuFloat4 a) {
+	struct BtrcGpuFloat4 result = {gpu_cos_float(a.x), gpu_cos_float(a.y), gpu_cos_float(a.z), gpu_cos_float(a.w)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat2 gpu_tan_Float2(struct BtrcGpuFloat2 a) {
+	struct BtrcGpuFloat2 result = {gpu_tan_float(a.x), gpu_tan_float(a.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat3 gpu_tan_Float3(struct BtrcGpuFloat3 a) {
+	struct BtrcGpuFloat3 result = {gpu_tan_float(a.x), gpu_tan_float(a.y), gpu_tan_float(a.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_tan_Float4(struct BtrcGpuFloat4 a) {
+	struct BtrcGpuFloat4 result = {gpu_tan_float(a.x), gpu_tan_float(a.y), gpu_tan_float(a.z), gpu_tan_float(a.w)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat2 gpu_asin_Float2(struct BtrcGpuFloat2 a) {
+	struct BtrcGpuFloat2 result = {gpu_asin_float(a.x), gpu_asin_float(a.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat3 gpu_asin_Float3(struct BtrcGpuFloat3 a) {
+	struct BtrcGpuFloat3 result = {gpu_asin_float(a.x), gpu_asin_float(a.y), gpu_asin_float(a.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_asin_Float4(struct BtrcGpuFloat4 a) {
+	struct BtrcGpuFloat4 result = {gpu_asin_float(a.x), gpu_asin_float(a.y), gpu_asin_float(a.z), gpu_asin_float(a.w)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat2 gpu_acos_Float2(struct BtrcGpuFloat2 a) {
+	struct BtrcGpuFloat2 result = {gpu_acos_float(a.x), gpu_acos_float(a.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat3 gpu_acos_Float3(struct BtrcGpuFloat3 a) {
+	struct BtrcGpuFloat3 result = {gpu_acos_float(a.x), gpu_acos_float(a.y), gpu_acos_float(a.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_acos_Float4(struct BtrcGpuFloat4 a) {
+	struct BtrcGpuFloat4 result = {gpu_acos_float(a.x), gpu_acos_float(a.y), gpu_acos_float(a.z), gpu_acos_float(a.w)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat2 gpu_atan_Float2(struct BtrcGpuFloat2 a) {
+	struct BtrcGpuFloat2 result = {gpu_atan_float(a.x), gpu_atan_float(a.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat3 gpu_atan_Float3(struct BtrcGpuFloat3 a) {
+	struct BtrcGpuFloat3 result = {gpu_atan_float(a.x), gpu_atan_float(a.y), gpu_atan_float(a.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_atan_Float4(struct BtrcGpuFloat4 a) {
+	struct BtrcGpuFloat4 result = {gpu_atan_float(a.x), gpu_atan_float(a.y), gpu_atan_float(a.z), gpu_atan_float(a.w)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat2 gpu_atan2_Float2(struct BtrcGpuFloat2 a, struct BtrcGpuFloat2 b) {
+	struct BtrcGpuFloat2 result = {gpu_atan2_float(a.x, b.x), gpu_atan2_float(a.y, b.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat3 gpu_atan2_Float3(struct BtrcGpuFloat3 a, struct BtrcGpuFloat3 b) {
+	struct BtrcGpuFloat3 result = {gpu_atan2_float(a.x, b.x), gpu_atan2_float(a.y, b.y), gpu_atan2_float(a.z, b.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_atan2_Float4(struct BtrcGpuFloat4 a, struct BtrcGpuFloat4 b) {
+	struct BtrcGpuFloat4 result = {gpu_atan2_float(a.x, b.x),
+		gpu_atan2_float(a.y, b.y),
+		gpu_atan2_float(a.z, b.z),
+		gpu_atan2_float(a.w, b.w)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat2 gpu_sinh_Float2(struct BtrcGpuFloat2 a) {
+	struct BtrcGpuFloat2 result = {gpu_sinh_float(a.x), gpu_sinh_float(a.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat3 gpu_sinh_Float3(struct BtrcGpuFloat3 a) {
+	struct BtrcGpuFloat3 result = {gpu_sinh_float(a.x), gpu_sinh_float(a.y), gpu_sinh_float(a.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_sinh_Float4(struct BtrcGpuFloat4 a) {
+	struct BtrcGpuFloat4 result = {gpu_sinh_float(a.x), gpu_sinh_float(a.y), gpu_sinh_float(a.z), gpu_sinh_float(a.w)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat2 gpu_cosh_Float2(struct BtrcGpuFloat2 a) {
+	struct BtrcGpuFloat2 result = {gpu_cosh_float(a.x), gpu_cosh_float(a.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat3 gpu_cosh_Float3(struct BtrcGpuFloat3 a) {
+	struct BtrcGpuFloat3 result = {gpu_cosh_float(a.x), gpu_cosh_float(a.y), gpu_cosh_float(a.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_cosh_Float4(struct BtrcGpuFloat4 a) {
+	struct BtrcGpuFloat4 result = {gpu_cosh_float(a.x), gpu_cosh_float(a.y), gpu_cosh_float(a.z), gpu_cosh_float(a.w)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat2 gpu_tanh_Float2(struct BtrcGpuFloat2 a) {
+	struct BtrcGpuFloat2 result = {gpu_tanh_float(a.x), gpu_tanh_float(a.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat3 gpu_tanh_Float3(struct BtrcGpuFloat3 a) {
+	struct BtrcGpuFloat3 result = {gpu_tanh_float(a.x), gpu_tanh_float(a.y), gpu_tanh_float(a.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_tanh_Float4(struct BtrcGpuFloat4 a) {
+	struct BtrcGpuFloat4 result = {gpu_tanh_float(a.x), gpu_tanh_float(a.y), gpu_tanh_float(a.z), gpu_tanh_float(a.w)};
+	return result;
+}
+
+@noThrow
+float gpu_saturate_float(float a) {
+	return gpu_clamp_float(a, 0.0f, 1.0f);
+}
+
+@noThrow
+struct BtrcGpuFloat2 gpu_saturate_Float2(struct BtrcGpuFloat2 a) {
+	struct BtrcGpuFloat2 result = {gpu_saturate_float(a.x), gpu_saturate_float(a.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat3 gpu_saturate_Float3(struct BtrcGpuFloat3 a) {
+	struct BtrcGpuFloat3 result = {gpu_saturate_float(a.x), gpu_saturate_float(a.y), gpu_saturate_float(a.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_saturate_Float4(struct BtrcGpuFloat4 a) {
+	struct BtrcGpuFloat4 result = {gpu_saturate_float(a.x),
+		gpu_saturate_float(a.y),
+		gpu_saturate_float(a.z),
+		gpu_saturate_float(a.w)};
+	return result;
+}
+
+@noThrow
+float gpu_mix_float(float a, float b, float c) {
+	float scaled = (b - a) * c;
+	return a + scaled;
+}
+
+@noThrow
+struct BtrcGpuFloat2 gpu_mix_Float2(struct BtrcGpuFloat2 a, struct BtrcGpuFloat2 b, struct BtrcGpuFloat2 c) {
+	struct BtrcGpuFloat2 result = {gpu_mix_float(a.x, b.x, c.x), gpu_mix_float(a.y, b.y, c.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat3 gpu_mix_Float3(struct BtrcGpuFloat3 a, struct BtrcGpuFloat3 b, struct BtrcGpuFloat3 c) {
+	struct BtrcGpuFloat3 result = {gpu_mix_float(a.x, b.x, c.x), gpu_mix_float(a.y, b.y, c.y), gpu_mix_float(a.z, b.z, c.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_mix_Float4(struct BtrcGpuFloat4 a, struct BtrcGpuFloat4 b, struct BtrcGpuFloat4 c) {
+	struct BtrcGpuFloat4 result = {gpu_mix_float(a.x, b.x, c.x),
+		gpu_mix_float(a.y, b.y, c.y),
+		gpu_mix_float(a.z, b.z, c.z),
+		gpu_mix_float(a.w, b.w, c.w)};
+	return result;
+}
+
+@noThrow
+float gpu_step_float(float a, float b) {
+	return b < a ? 0.0f : 1.0f;
+}
+
+@noThrow
+struct BtrcGpuFloat2 gpu_step_Float2(struct BtrcGpuFloat2 a, struct BtrcGpuFloat2 b) {
+	struct BtrcGpuFloat2 result = {gpu_step_float(a.x, b.x), gpu_step_float(a.y, b.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat3 gpu_step_Float3(struct BtrcGpuFloat3 a, struct BtrcGpuFloat3 b) {
+	struct BtrcGpuFloat3 result = {gpu_step_float(a.x, b.x), gpu_step_float(a.y, b.y), gpu_step_float(a.z, b.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_step_Float4(struct BtrcGpuFloat4 a, struct BtrcGpuFloat4 b) {
+	struct BtrcGpuFloat4 result = {gpu_step_float(a.x, b.x),
+		gpu_step_float(a.y, b.y),
+		gpu_step_float(a.z, b.z),
+		gpu_step_float(a.w, b.w)};
+	return result;
+}
+
+@noThrow
+float gpu_smoothstep_float(float a, float b, float c) {
+	float t = gpu_saturate_float((c - a) / (b - a));
+	return (t * t) * (3.0f - 2.0f * t);
+}
+
+@noThrow
+struct BtrcGpuFloat2 gpu_smoothstep_Float2(struct BtrcGpuFloat2 a, struct BtrcGpuFloat2 b, struct BtrcGpuFloat2 c) {
+	struct BtrcGpuFloat2 result = {gpu_smoothstep_float(a.x, b.x, c.x), gpu_smoothstep_float(a.y, b.y, c.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat3 gpu_smoothstep_Float3(struct BtrcGpuFloat3 a, struct BtrcGpuFloat3 b, struct BtrcGpuFloat3 c) {
+	struct BtrcGpuFloat3 result = {gpu_smoothstep_float(a.x, b.x, c.x),
+		gpu_smoothstep_float(a.y, b.y, c.y),
+		gpu_smoothstep_float(a.z, b.z, c.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_smoothstep_Float4(struct BtrcGpuFloat4 a, struct BtrcGpuFloat4 b, struct BtrcGpuFloat4 c) {
+	struct BtrcGpuFloat4 result = {gpu_smoothstep_float(a.x, b.x, c.x),
+		gpu_smoothstep_float(a.y, b.y, c.y),
+		gpu_smoothstep_float(a.z, b.z, c.z),
+		gpu_smoothstep_float(a.w, b.w, c.w)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat2 gpu_fma_Float2(struct BtrcGpuFloat2 a, struct BtrcGpuFloat2 b, struct BtrcGpuFloat2 c) {
+	struct BtrcGpuFloat2 result = {gpu_fma_float(a.x, b.x, c.x), gpu_fma_float(a.y, b.y, c.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat3 gpu_fma_Float3(struct BtrcGpuFloat3 a, struct BtrcGpuFloat3 b, struct BtrcGpuFloat3 c) {
+	struct BtrcGpuFloat3 result = {gpu_fma_float(a.x, b.x, c.x), gpu_fma_float(a.y, b.y, c.y), gpu_fma_float(a.z, b.z, c.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_fma_Float4(struct BtrcGpuFloat4 a, struct BtrcGpuFloat4 b, struct BtrcGpuFloat4 c) {
+	struct BtrcGpuFloat4 result = {gpu_fma_float(a.x, b.x, c.x),
+		gpu_fma_float(a.y, b.y, c.y),
+		gpu_fma_float(a.z, b.z, c.z),
+		gpu_fma_float(a.w, b.w, c.w)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt2 gpu_countOneBits_Int2(struct BtrcGpuInt2 a) {
+	struct BtrcGpuInt2 result = {gpu_countOneBits_int(a.x), gpu_countOneBits_int(a.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt3 gpu_countOneBits_Int3(struct BtrcGpuInt3 a) {
+	struct BtrcGpuInt3 result = {gpu_countOneBits_int(a.x), gpu_countOneBits_int(a.y), gpu_countOneBits_int(a.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt4 gpu_countOneBits_Int4(struct BtrcGpuInt4 a) {
+	struct BtrcGpuInt4 result = {gpu_countOneBits_int(a.x),
+		gpu_countOneBits_int(a.y),
+		gpu_countOneBits_int(a.z),
+		gpu_countOneBits_int(a.w)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt2 gpu_countOneBits_UInt2(struct BtrcGpuUInt2 a) {
+	struct BtrcGpuUInt2 result = {gpu_countOneBits_uint(a.x), gpu_countOneBits_uint(a.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt3 gpu_countOneBits_UInt3(struct BtrcGpuUInt3 a) {
+	struct BtrcGpuUInt3 result = {gpu_countOneBits_uint(a.x), gpu_countOneBits_uint(a.y), gpu_countOneBits_uint(a.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt4 gpu_countOneBits_UInt4(struct BtrcGpuUInt4 a) {
+	struct BtrcGpuUInt4 result = {gpu_countOneBits_uint(a.x),
+		gpu_countOneBits_uint(a.y),
+		gpu_countOneBits_uint(a.z),
+		gpu_countOneBits_uint(a.w)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt2 gpu_reverseBits_Int2(struct BtrcGpuInt2 a) {
+	struct BtrcGpuInt2 result = {gpu_reverseBits_int(a.x), gpu_reverseBits_int(a.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt3 gpu_reverseBits_Int3(struct BtrcGpuInt3 a) {
+	struct BtrcGpuInt3 result = {gpu_reverseBits_int(a.x), gpu_reverseBits_int(a.y), gpu_reverseBits_int(a.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuInt4 gpu_reverseBits_Int4(struct BtrcGpuInt4 a) {
+	struct BtrcGpuInt4 result = {gpu_reverseBits_int(a.x),
+		gpu_reverseBits_int(a.y),
+		gpu_reverseBits_int(a.z),
+		gpu_reverseBits_int(a.w)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt2 gpu_reverseBits_UInt2(struct BtrcGpuUInt2 a) {
+	struct BtrcGpuUInt2 result = {gpu_reverseBits_uint(a.x), gpu_reverseBits_uint(a.y)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt3 gpu_reverseBits_UInt3(struct BtrcGpuUInt3 a) {
+	struct BtrcGpuUInt3 result = {gpu_reverseBits_uint(a.x), gpu_reverseBits_uint(a.y), gpu_reverseBits_uint(a.z)};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuUInt4 gpu_reverseBits_UInt4(struct BtrcGpuUInt4 a) {
+	struct BtrcGpuUInt4 result = {gpu_reverseBits_uint(a.x),
+		gpu_reverseBits_uint(a.y),
+		gpu_reverseBits_uint(a.z),
+		gpu_reverseBits_uint(a.w)};
+	return result;
+}
+
+@noThrow
+float gpu_dot_float(float a, float b) {
+	return a * b;
+}
+
+@noThrow
+float gpu_length_float(float a) {
+	return gpu_abs_float(a);
+}
+
+@noThrow
+float gpu_distance_float(float a, float b) {
+	return gpu_abs_float(a - b);
+}
+
+@noThrow
+float gpu_normalize_float(float a) {
+	return gpu_sign_float(a);
+}
+
+@noThrow
+float gpu_reflect_float(float a, float b) {
+	float square = (2.0f * b) * b;
+	float scaled = square * a;
+	return a - scaled;
+}
+
+@noThrow
+float gpu_dot_Float2(struct BtrcGpuFloat2 a, struct BtrcGpuFloat2 b) {
+	float sum = a.x * b.x;
+	float producty = a.y * b.y;
+	sum = sum + producty;
+	return sum;
+}
+
+@noThrow
+float gpu_length_Float2(struct BtrcGpuFloat2 a) {
+	return gpu_sqrt_float(gpu_dot_Float2(a, a));
+}
+
+@noThrow
+float gpu_distance_Float2(struct BtrcGpuFloat2 a, struct BtrcGpuFloat2 b) {
+	return gpu_length_Float2(gpu_sub_Float2(a, b));
+}
+
+@noThrow
+struct BtrcGpuFloat2 gpu_normalize_Float2(struct BtrcGpuFloat2 a) {
+	float magnitude = gpu_length_Float2(a);
+	struct BtrcGpuFloat2 result = {a.x / magnitude, a.y / magnitude};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat2 gpu_reflect_Float2(struct BtrcGpuFloat2 a, struct BtrcGpuFloat2 b) {
+	float twice = 2.0f * gpu_dot_Float2(b, a);
+	float offsetx = twice * b.x;
+	float offsety = twice * b.y;
+	struct BtrcGpuFloat2 result = {a.x - offsetx, a.y - offsety};
+	return result;
+}
+
+@noThrow
+float gpu_dot_Float3(struct BtrcGpuFloat3 a, struct BtrcGpuFloat3 b) {
+	float sum = a.x * b.x;
+	float producty = a.y * b.y;
+	sum = sum + producty;
+	float productz = a.z * b.z;
+	sum = sum + productz;
+	return sum;
+}
+
+@noThrow
+float gpu_length_Float3(struct BtrcGpuFloat3 a) {
+	return gpu_sqrt_float(gpu_dot_Float3(a, a));
+}
+
+@noThrow
+float gpu_distance_Float3(struct BtrcGpuFloat3 a, struct BtrcGpuFloat3 b) {
+	return gpu_length_Float3(gpu_sub_Float3(a, b));
+}
+
+@noThrow
+struct BtrcGpuFloat3 gpu_normalize_Float3(struct BtrcGpuFloat3 a) {
+	float magnitude = gpu_length_Float3(a);
+	struct BtrcGpuFloat3 result = {a.x / magnitude, a.y / magnitude, a.z / magnitude};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat3 gpu_reflect_Float3(struct BtrcGpuFloat3 a, struct BtrcGpuFloat3 b) {
+	float twice = 2.0f * gpu_dot_Float3(b, a);
+	float offsetx = twice * b.x;
+	float offsety = twice * b.y;
+	float offsetz = twice * b.z;
+	struct BtrcGpuFloat3 result = {a.x - offsetx, a.y - offsety, a.z - offsetz};
+	return result;
+}
+
+@noThrow
+float gpu_dot_Float4(struct BtrcGpuFloat4 a, struct BtrcGpuFloat4 b) {
+	float sum = a.x * b.x;
+	float producty = a.y * b.y;
+	sum = sum + producty;
+	float productz = a.z * b.z;
+	sum = sum + productz;
+	float productw = a.w * b.w;
+	sum = sum + productw;
+	return sum;
+}
+
+@noThrow
+float gpu_length_Float4(struct BtrcGpuFloat4 a) {
+	return gpu_sqrt_float(gpu_dot_Float4(a, a));
+}
+
+@noThrow
+float gpu_distance_Float4(struct BtrcGpuFloat4 a, struct BtrcGpuFloat4 b) {
+	return gpu_length_Float4(gpu_sub_Float4(a, b));
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_normalize_Float4(struct BtrcGpuFloat4 a) {
+	float magnitude = gpu_length_Float4(a);
+	struct BtrcGpuFloat4 result = {a.x / magnitude, a.y / magnitude, a.z / magnitude, a.w / magnitude};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_reflect_Float4(struct BtrcGpuFloat4 a, struct BtrcGpuFloat4 b) {
+	float twice = 2.0f * gpu_dot_Float4(b, a);
+	float offsetx = twice * b.x;
+	float offsety = twice * b.y;
+	float offsetz = twice * b.z;
+	float offsetw = twice * b.w;
+	struct BtrcGpuFloat4 result = {a.x - offsetx, a.y - offsety, a.z - offsetz, a.w - offsetw};
+	return result;
+}
+
+@noThrow
+struct BtrcGpuFloat3 gpu_cross_Float3(struct BtrcGpuFloat3 a, struct BtrcGpuFloat3 b) {
+	float yz = a.y * b.z;
+	float zy = a.z * b.y;
+	float zx = a.z * b.x;
+	float xz = a.x * b.z;
+	float xy = a.x * b.y;
+	float yx = a.y * b.x;
+	struct BtrcGpuFloat3 result = {yz - zy, zx - xz, xy - yx};
+	return result;
+}
+
+@noThrow
+bool gpu_isNan_float(float a) {
+	return a != a;
+}

@@ -9,12 +9,16 @@ import Library.Media.DSP.PedalChainPreset;
 import Library.Media.Realtime.OwnedBuffer;
 import Library.Media.Realtime.RealtimeVoice;
 
+// Identity is assigned only during setup. A retired control bank can be
+// allocated at the same address as a new bank between callbacks.
+static Atomic<long long> pedalSnapshotSerial;
+
 /// A borrowed set of edits in signal-path order. Only a renderer's private
 /// automation snapshot is writable. A bank borrowed from a voice is read-only.
 struct PedalSnapshotView {
 	struct OwnedBufferStorage _edits;
 	struct OwnedBufferStorage _order;
-	bool _writable;
+	struct PedalUpdates* _updates;
 	int _bank;
 };
 
@@ -32,6 +36,7 @@ class PedalSnapshot {
 	private PedalChainPreset _program;
 	private int _rate;
 	private RealtimeVoice<struct PedalEdit> _edits;
+	private RealtimeVoice<struct PedalUpdates>? _updates = null;
 	private RealtimeVoice<struct PedalStageOrder>? _order = null;
 
 	public PedalSnapshot(PedalChainPreset program, int sampleRate, PedalVoice? voice = null) {
@@ -39,6 +44,7 @@ class PedalSnapshot {
 		self._program = program;
 		self._rate = sampleRate;
 		self._edits = new RealtimeVoice<struct PedalEdit>(program.stageCount());
+		if (voice == null) { self._updates = new RealtimeVoice<struct PedalUpdates>(1); }
 		self.prepare();
 		if (voice != null) { self._order = voice.prepareOrder(program, sampleRate); }
 	}
@@ -47,6 +53,15 @@ class PedalSnapshot {
 	public void prepare() {
 		if (self._order != null) { throw "A linked pedal recall is immutable"; }
 		self._program.prepareSnapshot(self._rate, self._edits.state(), self._edits.stateCount());
+		var owner = self._updates;
+		if (owner != null) {
+			long long serial = pedalSnapshotSerial.fetchAdd(1LL, MemoryOrder.RELAXED);
+			if (serial < 0LL || serial == 9223372036854775807LL) { throw "Pedal snapshot identity exhausted"; }
+			var updates = owner.state();
+			updates->serial = serial + 1LL;
+			updates->revision = 0ULL;
+			updates->count = 0;
+		}
 	}
 
 	public struct PedalSnapshotView view() {
@@ -55,7 +70,8 @@ class PedalSnapshot {
 		result._edits.count = (size_t)self._edits.stateCount();
 		result._edits.valueSize = sizeof(struct PedalEdit);
 		var order = self._order;
-		result._writable = order == null;
+		var updates = self._updates;
+		if (updates != null) { result._updates = updates.state(); }
 		if (order != null) {
 			result._order.values = (unsigned char*)order.state();
 			result._order.count = (size_t)order.stateCount();
@@ -144,6 +160,7 @@ class PedalVoice {
 		if (program != null) { candidate = program; }
 		int count = self._program.stageCount();
 		var chain = self._chain.view();
+		chain->bankVersion[bank]++;
 		self.mapOrder(candidate, chain->banks + bank * count);
 		candidate.prepareSnapshot(chain->sampleRate, self._banks.state(bank * count), count);
 	}
@@ -231,22 +248,41 @@ class PedalVoices {
 
 	@realtime
 	private class struct PedalEdit* writable(struct PedalSnapshotView edits, int stage) {
-		if (!edits._writable || stage < 0 || (size_t)stage >= edits._edits.count) { return null; }
+		if (edits._updates == null || stage < 0 || (size_t)stage >= edits._edits.count) { return null; }
 		var data = (struct PedalEdit*)OwnedBuffers.borrow(&edits._edits, sizeof(struct PedalEdit));
-		return data == null ? null : &data[stage];
+		return data;
+	}
+
+	// Multiple knobs and repeated samples before one render occupy one
+	// entry. No mark is made if validation or coefficient preparation fails.
+	@realtime
+	private class void changed(struct PedalUpdates* updates, struct PedalEdit* data, int stage) {
+		if (!data[stage].queued) {
+			data[stage].queued = true;
+			data[updates->count].queuedStage = stage;
+			updates->count++;
+		}
 	}
 
 	/// Resolve the stage and local control indices once with PedalChainPreset.
 	/// Bypass is the control immediately after the model's own controls.
 	@realtime
 	class bool automate(struct PedalSnapshotView edits, int stage, int local, float value) {
-		return PedalChain.automate(PedalVoices.writable(edits, stage), local, value);
+		var data = PedalVoices.writable(edits, stage);
+		bool moved = false;
+		if (data == null || !PedalChain.automate(&data[stage], local, value, &moved)) { return false; }
+		if (moved) { PedalVoices.changed(edits._updates, data, stage); }
+		return true;
 	}
 
 	/// Collect simultaneous lane changes into one edit before applying the bank.
 	@realtime
 	class bool automateStage(struct PedalSnapshotView edits, int stage, struct PedalChanges changes) {
-		return PedalChain.automateStage(PedalVoices.writable(edits, stage), changes);
+		var data = PedalVoices.writable(edits, stage);
+		bool moved = false;
+		if (data == null || !PedalChain.automateStage(&data[stage], changes, &moved)) { return false; }
+		if (moved) { PedalVoices.changed(edits._updates, data, stage); }
+		return true;
 	}
 
 	/// A fresh start or seek installs the targets immediately and discards
@@ -258,22 +294,24 @@ class PedalVoices {
 	/// their bank index. For a private automation snapshot, pass the
 	/// bank prepared in its order. Omitting the bank
 	/// requires the original order and rejects stale reordered edits.
+	/// Continued live automation visits only changed stages. Use a distinct
+	/// writable snapshot per simultaneous renderer.
 	@realtime
 	class bool apply(struct PedalVoiceView voice, struct PedalSnapshotView edits, bool fresh, int rampFrames = -1, int bank = -1) {
 		var chain = PedalVoices.borrow(voice);
 		if (chain == null || edits._edits.count != (size_t)chain->stageCount || rampFrames < -1 || bank < -1 || bank > 1) { return false; }
 		struct PedalStageOrder* mapping = null;
 		if (edits._order.count > 0u) {
-			if (bank >= 0 || edits._writable || edits._order.count != edits._edits.count) { return false; }
+			if (bank >= 0 || edits._updates != null || edits._order.count != edits._edits.count) { return false; }
 			mapping = (struct PedalStageOrder*)OwnedBuffers.borrow(&edits._order, sizeof(struct PedalStageOrder));
 			if (mapping == null) { return false; }
-		} else if (!edits._writable) {
+		} else if (edits._updates == null) {
 			if (bank >= 0 && bank != edits._bank) { return false; }
 			bank = edits._bank;
 		}
 		var data = (struct PedalEdit*)OwnedBuffers.borrow(&edits._edits, sizeof(struct PedalEdit));
 		int frames = fresh ? 0 : (rampFrames < 0 ? PedalChain.rampFrames(chain->sampleRate) : rampFrames);
-		if (!PedalChain.applySnapshot(chain, data, chain->stageCount, frames, bank, mapping)) { return false; }
+		if (!PedalChain.applySnapshot(chain, data, chain->stageCount, frames, bank, mapping, edits._updates)) { return false; }
 		if (fresh) { PedalChain.reset(chain); }
 		return true;
 	}

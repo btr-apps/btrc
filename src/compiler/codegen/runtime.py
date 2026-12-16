@@ -463,6 +463,7 @@ class RuntimeManifest:
         "OwnedStrings.btrc",
         "ArcMetadata.btrc",
         "GpuScalar.btrc",
+        "GpuValues.btrc",
         "ProcessPolicy.btrc",
         "OsPolicy.btrc",
         "ArcWeak.btrc",
@@ -495,7 +496,9 @@ class RuntimeManifest:
             if isinstance(row, dict) and row.get("asset") == asset:
                 local.add(cls._FIELDS.string(row, "name", asset))
                 dependencies.update(cls._string_tuple(row, "dependencies", asset))
-        return tuple(sorted(name.removeprefix("__btrc_") for name in dependencies - local))
+        # Layout providers establish the ABI but have no callable import.
+        layouts = {row["name"] for row in helpers if isinstance(row, dict) and row.get("provided_types") and "name" in row}
+        return tuple(sorted(name.removeprefix("__btrc_") for name in dependencies - local - layouts))
 
     @classmethod
     def load(cls, manifest_path: Path, *, bootstrap_header: bytes | None = None) -> RuntimeManifest:
@@ -635,7 +638,7 @@ class RuntimeManifest:
                 if guard is None or raw_helper.get("source_visible"):
                     raise RuntimeManifestError(f"{context}.platform requires a private helper and a known platform")
                 source_entry = (asset, f"#if {guard}\n{source_entry[1]}\n#endif")
-            if asset == "gpu.c":
+            if asset in ("gpu.c", "GpuValues.btrc"):
                 source_entry = (asset, simd.specialize(name, source_entry[1]))
             order = cls._FIELDS.table(raw_helper, "order", context)
             cls._FIELDS.require_keys(

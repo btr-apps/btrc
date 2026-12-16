@@ -4,6 +4,7 @@ import Library.Testing.Expect;
 import Library.UI.Native;
 import Library.UI.Native.ControlEvents;
 import Library.UI.Native.IContainer;
+import Library.UI.Native.ISegmentedControl;
 import Library.UI.Native.IView;
 import Library.UI.Native.MacOS.MacOSView;
 import Library.UI.Native.MacOS.MacOSViewState;
@@ -32,7 +33,32 @@ NSView mountedControl(IView control) {
 	return native.nativeView();
 }
 
+class FormSelection implements ISegmentedControlHandler {
+	public int choice = -1;
+	public @ui void segmentSelected(int index) { self.choice = index; }
+}
+
+void nativeSegments(IContainer host) {
+	var scope = CallbackScope();
+	var handler = FormSelection();
+	var segments = GUI.createSegmentedControl(["Fit", "Fill"]);
+	host.attach(segments);
+	segments.arrange(0.0, 0.0, segments.fittingWidth(), segments.fittingHeight());
+	var registration = segments.onCommit(handler, scope);
+	bool rejected = false;
+	try { segments.close(); } catch (string error) { rejected = true; }
+	Expect.isTrue(rejected && registration.isOpen() && segments.isOpen(), "a parent-owned selector keeps its live target");
+	segments.setEnabled(false);
+	Expect.isTrue(!segments.interactionState().localEnabled && !segments.selectSegment(1), "disabled segments leave keyboard navigation");
+	segments.setEnabled(true);
+	Expect.isTrue(segments.interactionState().localEnabled && segments.selectSegment(1) && handler.choice == 1, "the original target receives the selection");
+	host.detach(segments);
+	Expect.isTrue(segments.close() == CALLBACK_CANCELLATION_COMPLETE && !registration.isOpen(), "detaching permits full target shutdown");
+	scope.cancel();
+}
+
 void nativeForm(IContainer host) {
+	nativeSegments(host);
 	var field = GUI.createTextField("Room");
 	var select = GUI.createSelect();
 	select.setItems(["Small", "Large"], 0);

@@ -231,6 +231,68 @@ int renderPedalBanks(struct PedalVoiceView voice, struct PedalSnapshotView lanes
 	return 0;
 }
 
+// The first renderer visits only the queued stage after initial admission.
+// A second serialized renderer consumes the same targets after that list
+// has been drained and must still render the complete new revision.
+@realtime
+int sparseEdits(struct PedalVoiceView live, struct PedalVoiceView offline, struct PedalSnapshotView edits, int mix, int bypass) {
+	if (!PedalVoices.apply(live, edits, true, bank=0) || !PedalVoices.apply(offline, edits, true, bank=0)) { return 400; }
+	for (int part = 0; part < 7; part++) {
+		int stage = part % 3;
+		float target = (float)(part + 1) * 100.0f;
+		// A knob drag may publish several samples before the next frame.
+		// Sub-step movement must not change the target or restart its ramp.
+		if (!PedalVoices.automate(edits, stage, mix, 0.0f) ||
+			!PedalVoices.automate(edits, stage, mix, target) ||
+			!PedalVoices.automate(edits, stage, mix, target + 0.1f)) { return 401; }
+		if (part == 1 && !PedalVoices.automate(edits, 2, bypass, 1.0f)) { return 402; }
+		if (part == 3 && !PedalVoices.automate(edits, 2, bypass, 0.0f)) { return 403; }
+		if (!PedalVoices.apply(live, edits, false, 9, 0) || !PedalVoices.apply(offline, edits, false, 9, 0)) { return 404; }
+		float fragment[6] = {0.25f, -0.5f, 0.0f, 0.0f, 0.0f, 0.0f};
+		if (!PedalVoices.processBlock(offline, Span(fragment), 2, 3)) { return 405; }
+		for (int i = 0; i < 3; i++) {
+			var actual = PedalVoices.processFrame(live, i == 0 ? 0.25f : 0.0f, i == 0 ? -0.5f : 0.0f);
+			if (actual.left != fragment[i * 2] || actual.right != fragment[i * 2 + 1]) { return 406; }
+		}
+	}
+	return 0;
+}
+
+int sparsePedalBanks() {
+	var program = PedalChainPreset(PedalChain.toJson([oneFrame(), oneFrame(), oneFrame()]));
+	var live = PedalVoice(program, 8000);
+	var offline = PedalVoice(program, 8000);
+	var owner = PedalSnapshot(program, 8000);
+	var edits = owner.view();
+	int mix = program.localIndex(program.indexOf(program.controlId(2, "mix_permille")));
+	int bypass = program.localIndex(program.indexOf(program.controlId(2, "bypassed")));
+	var voice = live.view();
+	var board = live.chain();
+	var chain = board.view();
+	unsigned long long before = RuntimeCounters.allocations();
+	int result = sparseEdits(voice, offline.view(), edits, mix, bypass);
+	if (result != 0) { return result; }
+	if (RuntimeCounters.allocationsSince(before) != 0ULL) { return 407; }
+	var first = PedalChain.stageAt(chain, 0);
+	var second = PedalChain.stageAt(chain, 1);
+	var last = PedalChain.stageAt(chain, 2);
+	if (first->delay.params.mix != 0.7f || last->delay.params.mix != 0.6f) { return 408; }
+	// Repack the very same bank between renders. The changed stage still
+	// occupies slot 2. Checking it alone would miss the stale first pair.
+	if (!PedalVoices.automate(edits, 2, mix, 250.0f)) { return 409; }
+	live.prepareBank(0, program.moveStage(1, 0));
+	if (PedalVoices.apply(voice, edits, false, 9, 0) || last->delay.params.mix != 0.6f) { return 410; }
+	live.prepareBank(0, program);
+	if (!PedalVoices.apply(voice, edits, false, 9, 0) || last->delay.params.mix != 0.25f) { return 411; }
+	// A manual edit must be overwritten even when no lane value moved.
+	if (!PedalChain.setBypassed(chain, 1, true, 0) || !PedalVoices.apply(voice, edits, false, 9, 0)) { return 412; }
+	if (second->active.target != 1.0f) { return 413; }
+	// Refreshing the editor in place also invalidates the old targets.
+	owner.prepare();
+	if (!PedalVoices.apply(voice, edits, false, 9, 0) || last->delay.params.mix != 1.0f) { return 414; }
+	return 0;
+}
+
 int typedPedalBanks() {
 	var editor = PedalChainPreset(PedalChain.toJson([oneFrame(), oneFrame()]));
 	try { PedalVoice(editor, 8000, 0); return 136; } catch (string reason) {}
@@ -1589,6 +1651,8 @@ int main() {
 	result = snapshotEdits();
 	if (result != 0) { return result; }
 	result = typedPedalBanks();
+	if (result != 0) { return result; }
+	result = sparsePedalBanks();
 	if (result != 0) { return result; }
 	result = twinDriveRecall();
 	if (result != 0) { return result; }

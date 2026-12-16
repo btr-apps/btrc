@@ -46,10 +46,14 @@ class Steps implements IApplicationWork {
 		Expect.strEq(AppKitText.ownedValue(NativeMenuProbe.menuTitleAt(0L)), "StudioApp", "GUI.setAppName sets the default macOS application menu title");
 		GUI.setAppName("StudioLive");
 		Expect.strEq(AppKitText.ownedValue(NativeMenuProbe.menuTitleAt(0L)), "StudioLive", "GUI.setAppName updates an installed menu bar live");
+		Expect.strEq(AppKitText.ownedValue(NativeMenuProbe.keyOfMenu(AppKitText.nativeValue("StudioLive"), AppKitText.nativeValue("Hide StudioLive"))), "h:1048576", "rename preserves the system Hide shortcut");
 		var more = Menu("More").add((int)MENU_CHECKED, "Checked", true, true);
 		var edit = Menu("Edit").add((int)MENU_UNDO, "Undo", true, false, KeyChord.parse("Cmd+Z")).addSeparator().addStandardEdit(STANDARD_EDIT_CUT).addStandardEdit(STANDARD_EDIT_COPY).addStandardEdit(STANDARD_EDIT_PASTE).addStandardEdit(STANDARD_EDIT_SELECT_ALL).addSeparator().add((int)MENU_DISABLED, "Disabled", false).addSubmenu(more);
 		var help = Menu("Help").add(10, "Shortcuts", true, false, KeyChord.parse("Cmd+Backslash"));
 		self.bar = GUI.setMenuBar(MenuBar("Menus", (int)MENU_SETTINGS).add(help).add(edit), self._log, self._scope);
+		GUI.setAppName("Mix");
+		Expect.strEq(AppKitText.ownedValue(NativeMenuProbe.keyOfMenu(AppKitText.nativeValue("Mix"), AppKitText.nativeValue("Quit Mix"))), "q:1048576", "the installed Quit command follows the current name");
+		GUI.setAppName("Menus");
 		Expect.intEq(NativeMenuProbe.menuCount(), 4L, "application, Edit, Window and trailing Help menus");
 		Expect.strEq(AppKitText.ownedValue(NativeMenuProbe.menuTitleAt(0L)), "Menus");
 		Expect.strEq(AppKitText.ownedValue(NativeMenuProbe.menuTitleAt(1L)), "Edit");

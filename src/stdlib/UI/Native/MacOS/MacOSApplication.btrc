@@ -534,6 +534,7 @@ class MacOSApplication implements IMacOSApplication, ISearchFieldProvider, ISecu
 	private bool _postedWork = false;
 	private string _closeFailure = "";
 	private string _appName = "";
+	private MacOSApplicationMenu? _defaultMenu;
 	private MacOSDriverHost? _driverHost = null;
 	private MacOSClipboard _clipboard = MacOSClipboard();
 
@@ -573,51 +574,6 @@ class MacOSApplication implements IMacOSApplication, ISearchFieldProvider, ISecu
 		return out;
 	}
 
-	private void installDefaultMenuBar() {
-		if (self._application.mainMenu() != null) { return; }
-		var mainMenu = NSMenu.new();
-		if (mainMenu == null) { return; }
-
-		string name = self._appName.isEmpty() ? "Application" : self._appName;
-
-		/* Standard macOS Application menu: Hide (Cmd+H) and Quit (Cmd+Q). */
-		var appMenuItem = NSMenuItem.new();
-		var appMenu = NSMenu.new();
-		if (appMenuItem != null && appMenu != null) {
-			appMenuItem.setTitle(AppKitText.nativeValue(name));
-			appMenu.setTitle(AppKitText.nativeValue(name));
-			appMenu.addItemWithTitle(AppKitText.nativeValue(f"Hide {name}"), sel_registerName("hide:"), AppKitText.nativeValue("h"));
-			appMenu.addItemWithTitle(AppKitText.nativeValue(f"Quit {name}"), sel_registerName("terminate:"), AppKitText.nativeValue("q"));
-			appMenuItem.setSubmenu(appMenu);
-			mainMenu.addItem(appMenuItem);
-		}
-
-		/* Standard macOS File menu: Close Window (Cmd+W). */
-		var fileMenuItem = NSMenuItem.new();
-		var fileMenu = NSMenu.new();
-		if (fileMenuItem != null && fileMenu != null) {
-			fileMenuItem.setTitle(AppKitText.nativeValue("File"));
-			fileMenu.setTitle(AppKitText.nativeValue("File"));
-			fileMenu.addItemWithTitle(AppKitText.nativeValue("Close Window"), sel_registerName("performClose:"), AppKitText.nativeValue("w"));
-			fileMenuItem.setSubmenu(fileMenu);
-			mainMenu.addItem(fileMenuItem);
-		}
-
-		/* Standard macOS Window menu: Minimize (Cmd+M). */
-		var windowMenuItem = NSMenuItem.new();
-		var windowMenu = NSMenu.new();
-		if (windowMenuItem != null && windowMenu != null) {
-			windowMenuItem.setTitle(AppKitText.nativeValue("Window"));
-			windowMenu.setTitle(AppKitText.nativeValue("Window"));
-			windowMenu.addItemWithTitle(AppKitText.nativeValue("Minimize"), sel_registerName("performMiniaturize:"), AppKitText.nativeValue("m"));
-			windowMenuItem.setSubmenu(windowMenu);
-			mainMenu.addItem(windowMenuItem);
-		}
-
-		self._application.setMainMenu(mainMenu);
-		if (windowMenu != null) { self._application.setWindowsMenu(windowMenu); }
-	}
-
 	private void configureDesktop() {
 		if (self._desktopConfigured) { return; }
 		self._application.setDelegate(self._events, self._callbacks);
@@ -628,7 +584,7 @@ class MacOSApplication implements IMacOSApplication, ISearchFieldProvider, ISecu
 		// it launches, so it never takes the user's focus.
 		var policy = Environment.has("BTRC_GUI_BACKGROUND") ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular;
 		if (self._application.activationPolicy() != policy && !self._application.setActivationPolicy(policy)) { throw "Cannot enable native application activation"; }
-		self.installDefaultMenuBar();
+		self._defaultMenu = MacOSMenuBar.installDefault(self._appName);
 		self._application.finishLaunching();
 		self._desktopConfigured = true;
 	}
@@ -859,23 +815,9 @@ class MacOSApplication implements IMacOSApplication, ISearchFieldProvider, ISecu
 		if (name == null) { throw "Application name is missing"; }
 		self._appName = name;
 		if (name.isEmpty()) { return; }
-		var bar = self._application.mainMenu();
-		if (bar == null || bar.numberOfItems() == 0L) { return; }
-		var app = bar.itemAtIndex(0L);
-		if (app == null) { return; }
-		var title = AppKitText.nativeValue(name);
-		app.setTitle(title);
-		var menu = app.submenu();
-		if (menu == null) { return; }
-		menu.setTitle(title);
-		long count = menu.numberOfItems();
-		for (long i = 0L; i < count; i++) {
-			var item = menu.itemAtIndex(i);
-			if (item == null) { continue; }
-			var action = item.action();
-			if (action == sel_registerName("hide:")) { item.setTitle(AppKitText.nativeValue(f"Hide {name}")); }
-			if (action == sel_registerName("terminate:")) { item.setTitle(AppKitText.nativeValue(f"Quit {name}")); }
-		}
+		var fallback = self._defaultMenu;
+		if (fallback != null) { fallback.rename(name); }
+		MacOSMenuBar.renameActive(name);
 	}
 
 	public ICallbackRegistration showContextMenu(IView view, double x, double y, Menu menu, IMenuHandler handler, CallbackScope owner) {
