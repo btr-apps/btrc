@@ -634,15 +634,15 @@ int mixer() {
 	var route = fan.view();
 	if (StereoMixers.node(route, 0) != 1 || StereoMixers.node(route, 1) != 0) { return 116; }
 	float serial[2] = {};
-	float parallel[2] = {};
+	float parallelOutput[2] = {};
 	StereoMixers.commit(route, 0, Span(input), Span(input), 1LL);
 	if (!StereoMixers.pull(route, 2, Span(serial), 1LL, 0.0, 0.0, curves)) { return 117; }
 	StereoMixers.commit(route, 0, Span(input), Span(input), 2LL);
 	for (int c = route.reducers - 1; c >= 0; c--) {
 		if (!StereoMixers.reduce(route, c, 1, 2LL, 0.0, 0.0, curves)) { return 118; }
 	}
-	if (!StereoMixers.finish(route, Span(parallel), 2LL)) { return 119; }
-	if (serial[0] <= 0.0f || serial[0] != parallel[0] || serial[1] != parallel[1]) { return 120; }
+	if (!StereoMixers.finish(route, Span(parallelOutput), 2LL)) { return 119; }
+	if (serial[0] <= 0.0f || serial[0] != parallelOutput[0] || serial[1] != parallelOutput[1]) { return 120; }
 	return 0;
 }
 

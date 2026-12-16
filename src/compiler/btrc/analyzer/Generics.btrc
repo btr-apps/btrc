@@ -164,13 +164,13 @@ class RealtimePayloadRules {
 /* An instantiation site whose payloads are checked after finite closure. */
 class RealtimePayloadCheck {
 	public string siteName;
-	public Vector<Node> members;
+	public Node declaration;
 	public Map<string, Node> substitutions;
 	public Node site;
 
-	public RealtimePayloadCheck(string siteName, Vector<Node> members, Map<string, Node> substitutions, Node site) {
+	public RealtimePayloadCheck(string siteName, Node declaration, Map<string, Node> substitutions, Node site) {
 		self.siteName = siteName;
-		self.members = members;
+		self.declaration = declaration;
 		self.substitutions = substitutions;
 		self.site = site;
 	}
@@ -1374,8 +1374,7 @@ class GenericSpecializer implements IParallelBodyTask {
 			a.methodGenSeen.put(key, true);
 			a.methodGenInstances.push(MethodGenInstance(classBase, method, classArgs, methodArgs));
 			string methodOwner = classArgs.length > 0 ? GenericSpecializer.specializationSpelling(classBase, classArgs, a) : classBase;
-			Vector<Node> templates = [methodDecl];
-			self.realtimeChecks.push(RealtimePayloadCheck(methodOwner + "." + GenericSpecializer.specializationSpelling(method, methodArgs, a), templates, full, site));
+			self.realtimeChecks.push(RealtimePayloadCheck(methodOwner + "." + GenericSpecializer.specializationSpelling(method, methodArgs, a), methodDecl, full, site));
 		}
 		/* Record per-call-site method args for IR-gen mangling, per instance
 		 * while an instance's body is scanned. */
@@ -1847,7 +1846,7 @@ class GenericSpecializer implements IParallelBodyTask {
 
 	private void validateRealtimeChecks() {
 		for check in self.realtimeChecks {
-			self.validateRealtimePayloads(check.siteName, check.members, check.substitutions, check.site, self.analyzed);
+			self.validateRealtimePayloads(check, self.analyzed);
 		}
 		self.realtimeChecks.clear();
 	}
@@ -1879,24 +1878,30 @@ class GenericSpecializer implements IParallelBodyTask {
 		return result;
 	}
 
-	private void validateRealtimePayloads(string siteName, Vector<Node> members, Map<string, Node> substitutions, Node site, Analyzed a) {
+	private void validateRealtimePayloads(RealtimePayloadCheck check, Analyzed a) {
 		Map<string, bool> problems = {};
 		Map<string, bool> visiting = {};
-		self.realtimeTemplateProblems(members, substitutions, visiting, problems, a);
+		self.realtimeTemplateProblems(check.declaration, check.substitutions, visiting, problems, a);
 		if (problems.length == 0) { return; }
 		string least = "";
 		for problem in problems.keys() {
 			if (least.isEmpty() || Strings.compare(problem, least) < 0) { least = problem; }
 		}
-		SemanticTypeSystem.typedefSemanticFail("Generic specialization '" + siteName + "' is invalid: " + least, site);
+		SemanticTypeSystem.typedefSemanticFail("Generic specialization '" + check.siteName + "' is invalid: " + least, check.site);
 	}
 
-	private void realtimeTemplateProblems(Vector<Node> members, Map<string, Node> substitutions, Map<string, bool> visiting, Map<string, bool> problems, Analyzed a) {
+	private void realtimeTemplateProblems(Node declaration, Map<string, Node> substitutions, Map<string, bool> visiting, Map<string, bool> problems, Analyzed a) {
 		if (substitutions.length == 0) { return; }
 		Map<string, bool> substituted = {};
 		for name in substitutions.keys() { substituted.put(name, true); }
 		Map<string, bool> checkedWithoutUnresolved = {};
-		for member in members {
+		/* A method template has a separate demand with both sets of type
+		 * arguments. Merely instantiating its receiver does not select it. */
+		bool selectedMethod = declaration.kind == NK_METHOD_DECL;
+		int count = selectedMethod ? 1 : declaration.members().length;
+		for (int i = 0; i < count; i++) {
+			Node member = selectedMethod ? declaration : declaration.members().get(i);
+			if (!selectedMethod && member.kind == NK_METHOD_DECL && member.genericParams().length > 0) { continue; }
 			Map<string, bool> unresolved = {};
 			for parameter in member.genericParams() {
 				if (!substitutions.has(parameter)) { unresolved.put(parameter, true); }
@@ -1936,7 +1941,7 @@ class GenericSpecializer implements IParallelBodyTask {
 			string key = TypeIdentity.genericInstanceKey(canonical.base, shape.genericArgs());
 			if (concrete && !visiting.has(key)) {
 				visiting.put(key, true);
-				self.realtimeTemplateProblems(declaration.members(), GenericSpecializer.templateSubstitutions(declaration, shape.genericArgs()), visiting, problems, a);
+				self.realtimeTemplateProblems(declaration, GenericSpecializer.templateSubstitutions(declaration, shape.genericArgs()), visiting, problems, a);
 			}
 		}
 		for argument in shape.genericArgs() { self.realtimeTypeProblems(argument, unresolved, visiting, problems, a); }
@@ -2327,7 +2332,7 @@ class GenericSpecializer implements IParallelBodyTask {
 				a.genericInstances.push(GenInstance(base, t.genericArgs(), TypeIdentity.mangleGenericType(base, t.genericArgs())));
 				if (RealtimePayloadRules.label(base).isEmpty()) {
 					Node declaration = a.genericClassTable.get(base);
-					self.realtimeChecks.push(RealtimePayloadCheck(GenericSpecializer.specializationSpelling(base, t.genericArgs(), a), declaration.members(), GenericSpecializer.templateSubstitutions(declaration, t.genericArgs()), t));
+					self.realtimeChecks.push(RealtimePayloadCheck(GenericSpecializer.specializationSpelling(base, t.genericArgs(), a), declaration, GenericSpecializer.templateSubstitutions(declaration, t.genericArgs()), t));
 				}
 			}
 			/* The dispatch directory refers to each implementation even when no

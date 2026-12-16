@@ -1819,6 +1819,13 @@ class SemanticTypeSystem {
 			binding = TypeShape.withoutOuterPointers(binding, 1);
 			removed = removed + 1;
 		}
+		/* Substitution restores the const in Span<const U>. Preserve any
+		 * pointee qualifier and leave the argument's shared type unchanged. */
+		if (declared.isConst && binding.isConst && binding.pointerDepth == 0 && !binding.isArray) {
+			Node unqualified = TypeShape.copy(binding);
+			unqualified.isConst = false;
+			return unqualified;
+		}
 		return binding;
 	}
 

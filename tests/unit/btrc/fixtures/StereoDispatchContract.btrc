@@ -108,7 +108,7 @@ int reducers() {
 	float zero[2] = {};
 	float reference[2] = {};
 	float serial[2] = {};
-	float parallel[2] = {};
+	float parallelOutput[2] = {};
 	unsigned long long before = RuntimeCounters.allocations();
 	if (!StereoMixers.commit(dense, 4, Span(input), Span(input), 1LL) ||
 		!StereoMixers.commit(dense, 2, Span(input), Span(input), 1LL)) { return 24; }
@@ -122,10 +122,10 @@ int reducers() {
 	for (int c = view.reducers - 1; c >= 0; c--) {
 		if (!StereoMixers.reduce(view, c, 1, 3LL, 0.0, 0.0, curves)) { return 28; }
 	}
-	if (!StereoMixers.finish(view, Span(parallel), 3LL)) { return 29; }
+	if (!StereoMixers.finish(view, Span(parallelOutput), 3LL)) { return 29; }
 	if (RuntimeCounters.allocationsSince(before) != 0ULL || mixer.lateNodeFades() != 0) { return 30; }
-	if (reference[0] <= 0.0f || reference[0] != serial[0] || serial[0] != parallel[0] ||
-		reference[1] != serial[1] || serial[1] != parallel[1]) { return 31; }
+	if (reference[0] <= 0.0f || reference[0] != serial[0] || serial[0] != parallelOutput[0] ||
+		reference[1] != serial[1] || serial[1] != parallelOutput[1]) { return 31; }
 	StereoMixers.reset(view);
 	if (StereoMixers.finish(view, Span(zero), 3LL) || zero[0] != 0.0f || zero[1] != 0.0f) { return 32; }
 	return 0;

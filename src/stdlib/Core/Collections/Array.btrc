@@ -256,8 +256,9 @@ class Array<T> implements Iterable {
 
 	/// Write whole unmanaged elements into a caller-owned packed buffer.
 	/// Offsets are in array elements. The byte count comes from the span.
-	public void copyPackedScalarsTo(int offset, Span<unsigned char> target, bool bigEndian = false) {
-		if (self.decodingWords || !target.isValid() || offset < 0 || offset > self.len) { throw "Invalid packed scalar range"; }
+	public void copyPackedScalarsTo<U>(int offset, Span<U> destination, bool bigEndian = false) {
+		if (self.decodingWords || !destination.isValid() || offset < 0 || offset > self.len) { throw "Invalid packed scalar range"; }
+		Span<unsigned char> target = destination.asBytes();
 		size_t width = sizeof(T);
 		if (target.length % width != (size_t)0 || target.length / width > (size_t)(self.len - offset)) { throw "Invalid packed scalar length"; }
 		if (target.length == (size_t)0) { return; }

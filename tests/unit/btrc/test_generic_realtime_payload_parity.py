@@ -227,3 +227,73 @@ def test_template_own_payloads_are_not_rechecked_per_specialization(semantic_btr
         assert result.returncode == 1, result.stderr
         assert "Generic specialization" not in result.stderr
         assert diagnostic_identity(result.stderr) == (rule, 33, 12)
+
+
+READ_ONLY_SOURCE = """
+class Batch<T> {
+    public Batch() {}
+    public int count() { return 1; }
+    public int measure<U>(Span<const U> source, T item) {
+        Span<T> target = Span(&item, (size_t)1);
+        return (int)(source.length * sizeof(U) + target.length * sizeof(T));
+    }
+}
+class Shelf<T> {
+    public Batch<T> batch;
+    public Shelf() { self.batch = new Batch<T>(); }
+}
+int main() {
+    const unsigned char storage[2] = {3, 7};
+    Span<const unsigned char> bytes = Span(storage);
+    var managed = new Shelf<string>();
+    var plain = new Batch<int>();
+    if (managed.batch.count() != 1) { return 1; }
+    int measured = plain.measure(bytes, 42);
+    return measured == 2 + (int)sizeof(int) ? 0 : 2;
+}
+"""
+
+
+def test_const_span_inference_and_unused_generic_payload(semantic_btrcc: Path, tmp_path: Path) -> None:
+    """U is unsigned char. The managed receiver never selects measure<U>."""
+    reference, reference_c = compile_reference_source(tmp_path, READ_ONLY_SOURCE)
+    selfhost, selfhost_c = compile_source(semantic_btrcc, tmp_path, READ_ONLY_SOURCE)
+    assert reference.returncode == 0, reference.stderr
+    assert selfhost.returncode == 0, selfhost.stderr
+    assert reference_c.read_bytes() == selfhost_c.read_bytes()
+    strict_build_and_run(selfhost_c, tmp_path / "read-only")
+
+
+@pytest.mark.parametrize(
+    ("source", "diagnostic"),
+    [
+        (
+            READ_ONLY_SOURCE.replace("plain.measure(bytes, 42)", 'managed.batch.measure(bytes, "unsafe")'),
+            "Generic specialization 'Batch<string>.measure<unsigned char>' is invalid: "
+            "Span<T> element type 'string' must be realtime POD without managed ownership",
+        ),
+        (
+            READ_ONLY_SOURCE.replace("public int count() { return 1; }", """public int count() { return 1; }
+    public int scratch(T item) {
+        Span<T> slots = Span(&item, (size_t)1);
+        return (int)slots.length;
+    }"""),
+            "Span<T> element type 'string' must be realtime POD without managed ownership",
+        ),
+        (
+            READ_ONLY_SOURCE.replace("int measured =", "bytes[0] = 5; int measured ="),
+            "Cannot write to read-only 'Span<const T>'",
+        ),
+        (
+            READ_ONLY_SOURCE.replace("Span<const U> source", "Span<U> source"),
+            "generic arguments cannot be const-qualified",
+        ),
+    ],
+    ids=["selected-method", "ordinary-method", "source-stays-const", "unqualified-parameter"],
+)
+def test_read_only_span_inference_safeguards(semantic_btrcc: Path, tmp_path: Path, source: str, diagnostic: str) -> None:
+    reference, _ = compile_reference_source(tmp_path, source)
+    selfhost, _ = compile_source(semantic_btrcc, tmp_path, source)
+    assert reference.returncode == selfhost.returncode == 1
+    assert diagnostic in reference.stderr
+    assert diagnostic_identity(reference.stderr) == diagnostic_identity(selfhost.stderr)

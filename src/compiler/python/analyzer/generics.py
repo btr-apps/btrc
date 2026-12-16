@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, fields, is_dataclass
+from dataclasses import dataclass, fields, is_dataclass, replace
 from typing import TYPE_CHECKING
 
 from src.compiler.python.abi.generated import HOSTED_GENERIC_ARGUMENT_NESTING_LIMIT
@@ -1059,7 +1059,7 @@ class GenericAnalyzer:
         if declared is None or actual is None:
             return True
         if declared.base in type_params and (not declared.generic_args):
-            binding = self._strip_one_pointer(actual, declared)
+            binding = self._generic_parameter_binding(actual, declared)
             if binding is None:
                 return False
             existing = subs.get(declared.base)
@@ -1083,13 +1083,8 @@ class GenericAnalyzer:
             )
         return True
 
-    def _strip_one_pointer(self, actual, declared) -> TypeExpr | None:
-        """Adjust ``actual`` for the pointer depth the declared param adds.
-
-        When the declared parameter is ``U*`` and the actual is ``int*``, the
-        bound ``U`` is ``int``. Pointer depths beyond the type-parameter slot are
-        subtracted. Plain (non-pointer) parameters bind to ``actual`` as-is.
-        """
+    def _generic_parameter_binding(self, actual, declared) -> TypeExpr | None:
+        """Remove the storage and qualifiers contributed by the formal type."""
         binding = actual
         if getattr(declared, "is_array", False):
             if not getattr(binding, "is_array", False):
@@ -1103,6 +1098,10 @@ class GenericAnalyzer:
                 if binding.pointer_depth <= 0:
                     return None
                 binding = self.types.strip_outer_storage(binding)
+        # Span<const U> supplies the const itself when U is substituted.
+        # Never strip a pointee qualifier or change the argument's shared type.
+        if declared.is_const and binding.is_const and not binding.pointer_depth and not binding.is_array:
+            return replace(binding, is_const=False)
         return binding
 
     def _normalize_type_key(self, type_expr: TypeExpr) -> tuple:
@@ -1441,7 +1440,13 @@ class GenericAnalyzer:
         members.extend(
             prop for name, prop in cls.static_properties.items() if cls.property_owners.get(name, base) == base
         )
-        members.extend(method for name, method in cls.methods.items() if cls.method_owners.get(name, base) == base)
+        # A generic method is checked by _select_method_dependency only
+        # when selected, with both receiver and method substitutions.
+        members.extend(
+            method
+            for name, method in cls.methods.items()
+            if not method.generic_params and cls.method_owners.get(name, base) == base
+        )
         result = tuple(members)
         self._own_members_cache[base] = result
         return result

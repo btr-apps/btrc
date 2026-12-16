@@ -254,7 +254,7 @@ ARRAY_MEMBERS: tuple[BuiltinMemberSpec, ...] = (
     BuiltinMemberSpec("slice", "Array<T>", "method", (("int", "start"), ("int", "end"),), "A new array with the elements from `start` up to, not including, `end`."),
     BuiltinMemberSpec("copyFrom", "void", "method", (("int", "dstOffset"), ("Array<T>", "src"), ("int", "srcOffset"), ("int", "count"),), "Copies `count` elements of `src`, starting at `srcOffset`, into this array starting at `dstOffset`."),
     BuiltinMemberSpec("copyPackedScalars", "void", "method", (("int", "offset"), ("Span<U>", "source"), ("bool", "bigEndian"),), "copyPackedScalars"),
-    BuiltinMemberSpec("copyPackedScalarsTo", "void", "method", (("int", "offset"), ("Span<unsigned char>", "target"), ("bool", "bigEndian"),), "copyPackedScalarsTo"),
+    BuiltinMemberSpec("copyPackedScalarsTo", "void", "method", (("int", "offset"), ("Span<U>", "destination"), ("bool", "bigEndian"),), "copyPackedScalarsTo"),
     BuiltinMemberSpec("copyPackedWords", "void", "method", (("int", "offset"), ("Span<unsigned char>", "bytes"), ("int", "width"), ("bool", "bigEndian"), ("__fn_ptr<T, uint>", "convert"),), "Fills a range from packed 16- or 32-bit words. Each word is passed to convert. The byte span must remain valid throughout the call. Offset is in output elements."),
     BuiltinMemberSpec("isEmpty", "bool", "method", (), "Whether the array has no slots."),
     BuiltinMemberSpec("free", "void", "method", (), "Drops every element and returns the storage to the allocator."),
