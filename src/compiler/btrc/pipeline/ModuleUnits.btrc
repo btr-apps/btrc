@@ -2674,6 +2674,18 @@ class ShardFactTable {
 	public ShardFactTable() {}
 }
 
+/* A completed independent request. The index is its submission slot,
+ * not its worker number or its position in the completion stream. */
+class CompletedModuleRequest {
+	public int index;
+	public string payload;
+
+	public CompletedModuleRequest(int index, string payload) {
+		self.index = index;
+		self.payload = payload;
+	}
+}
+
 /* Submit a wave only once the group's interfaces are final. Lowering can run
  * anywhere. Later waves must visit the worker that owns each lowered unit.
  * Queue zero holds unbound work and queue w+1 holds work pinned to worker w.
@@ -2766,6 +2778,32 @@ class ModuleUnitDispatch {
 		for (int i = 0; i < window && i < groups.length; i++) { self.submit(groups.get(i), -1); }
 	}
 
+	private int accept(WorkerReply reply, bool captureRaised) {
+		if (reply.kind != WorkerReplyKind.WORKER_REPLY_READY && reply.kind != WorkerReplyKind.WORKER_REPLY_RAISED) {
+			self.fail(reply.kind == WorkerReplyKind.WORKER_REPLY_EMPTY ? "no module-unit request could be delivered" : reply.error);
+		}
+		int index = self.serving.get(reply.worker);
+		self.remaining--;
+		if (captureRaised || reply.kind == WorkerReplyKind.WORKER_REPLY_READY) { self.refill(reply.worker); }
+		else { self.stream = null; }
+		return index;
+	}
+
+	private void advanceStream() {
+		Vector<string>? groups = self.stream;
+		if (groups != null && self.requests.length < groups.length) { self.submit(groups.get(self.requests.length), -1); }
+	}
+
+	/* Use only for independent requests whose owner restores source order.
+	 * Any thrown worker error invalidates the whole speculative wave. */
+	public CompletedModuleRequest nextCompleted() {
+		WorkerReply reply = self.workers.awaitReply();
+		int index = self.accept(reply, false);
+		if (reply.kind == WorkerReplyKind.WORKER_REPLY_RAISED) { self.fail(reply.error); }
+		self.advanceStream();
+		return CompletedModuleRequest(index, reply.payload);
+	}
+
 	/* Retire in submission order, independently of which worker answered.
 	 * Even when a reply is buffered, refill a ready worker before letting the
 	 * owner decode another record. Never wait on a later reply to do so. */
@@ -2775,13 +2813,8 @@ class ModuleUnitDispatch {
 			WorkerReply reply = waiting ? self.workers.awaitReply() : self.workers.pollReply();
 			/* A failed pinned request leaves its later requests unsent. */
 			if (!waiting && (reply.kind == WorkerReplyKind.WORKER_REPLY_TIMEOUT || reply.kind == WorkerReplyKind.WORKER_REPLY_EMPTY)) { break; }
-			if (reply.kind != WorkerReplyKind.WORKER_REPLY_READY && reply.kind != WorkerReplyKind.WORKER_REPLY_RAISED) {
-				self.fail(reply.kind == WorkerReplyKind.WORKER_REPLY_EMPTY ? "no module-unit request could be delivered" : reply.error);
-			}
-			self.replies.set(self.serving.get(reply.worker), reply);
-			self.remaining--;
-			if (captureRaised || reply.kind == WorkerReplyKind.WORKER_REPLY_READY) { self.refill(reply.worker); }
-			else { self.stream = null; }
+			int index = self.accept(reply, captureRaised);
+			self.replies.set(index, reply);
 			/* Dispatch every ready worker before the owner decodes a result.
 			 * Never wait for a later reply or buffer a wave of finished C. */
 			if (self.replies.get(self.cursor) != null && self.fronts.get(0) == self.queues.get(0).length) { break; }
@@ -2794,8 +2827,7 @@ class ModuleUnitDispatch {
 		}
 		self.replies.set(self.cursor, null);
 		self.cursor++;
-		Vector<string>? groups = self.stream;
-		if (groups != null && self.requests.length < groups.length) { self.submit(groups.get(self.requests.length), -1); }
+		self.advanceStream();
 		return answer;
 	}
 }
@@ -7478,9 +7510,8 @@ class ParallelBodyRunner implements IParallelBodyRunner {
 		Vector<ParallelBodyOutcome> outcomes = [];
 		ParallelBodyOutcome missing = ParallelBodyOutcome(1);
 		try {
-			/* A slow heavy slice must not let later workers fill the
-			 * entire reply table with raw journals. The rolling window
-			 * preserves weighted dispatch and source-order replay. */
+			/* Refill on every completion. A heavy first slice must not
+			 * stall the other workers when the initial window drains. */
 			Vector<string> requests = [];
 			for slice in order {
 				int idx = slice.index;
@@ -7488,9 +7519,10 @@ class ParallelBodyRunner implements IParallelBodyRunner {
 				requests.push(f"{declIndices.get(idx)}\t{memberStarts.get(idx)}\t{memberEnds.get(idx)}");
 			}
 			wave.submitGroups(requests);
-			for slice in order {
-				WorkerReply reply = wave.nextReply();
-				outcomes.set(slice.index, self.decodeSlice(codec, reply.payload));
+			while (!wave.drained()) {
+				var completed = wave.nextCompleted();
+				int source = order.get(completed.index).index;
+				outcomes.set(source, self.decodeSlice(codec, completed.payload));
 			}
 		} catch (string error) {
 			workers.terminate();

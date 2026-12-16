@@ -1253,6 +1253,25 @@ def test_scoped_semantic_checks_use_only_active_roots(compiler, request, tmp_pat
     assert edited == clean
 
 
+def test_body_workers_replay_weighted_failures_in_source_order(immutable_btrcc, tmp_path):
+    """A larger later body runs first. Its diagnostic must wait for the earlier body."""
+    root = tmp_path.resolve()
+    main = root / "Main.btrc"
+    functions = [f"int f{i}() {{ return {i}; }}" for i in range(32)]
+    calls = " + ".join(f"f{i}()" for i in range(len(functions)))
+    padding = "value += 1; " * 128
+    main.write_text(
+        "int first() { return earlierMissing; }\n"
+        + "\n".join(functions)
+        + f"\nint last() {{ int value = 0; {padding} return laterMissing; }}\n"
+        + f"int main() {{ return first() + {calls} + last(); }}\n"
+    )
+    command = [str(immutable_btrcc)]
+    serial = _refused(command, main, root / "serial", root / "one", 1)
+    assert "earlierMissing" in serial
+    assert _refused(command, main, root / "parallel", root / "three", 3) == serial
+
+
 def test_resource_checks_keep_the_first_leak_in_source_order(compiler, request, tmp_path):
     """Striding through the callables would check the second leak before the first."""
     command = _command(compiler, request)
