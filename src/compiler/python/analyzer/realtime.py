@@ -75,11 +75,26 @@ class _PositiveDivisors:
             return
         t = declaration.type
         if (
-            declaration.is_state or declaration.initializer is None or t is None or t.base != "int"
+            declaration.is_state or declaration.initializer is None or t is None or t.base not in {"int", "size_t"}
             or t.is_static or t.is_extern or t.is_volatile or t.is_nullable or t.is_array or t.pointer_depth
         ):
             return
         test = statement.condition
+        # For an unsigned extent a zero test excludes every unsafe divisor.
+        # A signed snapshot still needs a positive guard (MIN / -1).
+        if t.base == "size_t":
+            if not isinstance(test, ast.BinaryExpr) or test.op != "==":
+                return
+            value, limit = test.left, test.right
+            if not isinstance(value, ast.Identifier):
+                value, limit = limit, value
+            if isinstance(limit, ast.CastExpr) and limit.target_type.base == "size_t":
+                limit = limit.expr
+            if (isinstance(value, ast.Identifier) and value.name == declaration.name
+                    and isinstance(limit, ast.IntLiteral) and limit.raw == "0"
+                    and self._returns(statement.then_block)):
+                self.stable.add(value.name)
+            return
         if not isinstance(test, ast.BinaryExpr) or test.op not in {"<=", ">=", "<", ">"}:
             return
         value, limit = (test.left, test.right) if test.op in {"<=", "<"} else (test.right, test.left)
@@ -849,7 +864,7 @@ class RealtimeAnalyzer:
             and id(node) in proof.sites
             and node.right.name in proof.stable
             and node.right.name not in callable_.address_taken_names
-            and right_type is not None and right_type.base == "int"
+            and right_type is not None and right_type.base in {"int", "size_t"}
             and TypeSystem.is_numeric_type(left_type, self.index.enum_table)
             and not TypeSystem.is_floating_type(left_type)
         ):

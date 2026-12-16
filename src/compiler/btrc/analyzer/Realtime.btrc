@@ -64,9 +64,20 @@ class RealtimePositiveDivisors {
 	public void afterStatement(Node? declaration, Node statement) {
 		if (declaration == null || declaration.kind != NK_VAR_DECL_STMT || statement.kind != NK_IF_STMT || statement.elseBlock != null) { return; }
 		Node? t = declaration.type;
-		if (declaration.isState || declaration.initializer == null || t == null || t.base != "int" ||
+		if (declaration.isState || declaration.initializer == null || t == null || (t.base != "int" && t.base != "size_t") ||
 			t.isStatic || t.isExtern || t.isVolatile || t.isNullable || t.isArray || t.pointerDepth != 0) { return; }
 		Node? test = statement.condition;
+		// An unsigned extent has no negative values, so rejecting zero is sufficient.
+		if (t.base == "size_t") {
+			if (test == null || test.kind != NK_BINARY_EXPR || test.op != "==") { return; }
+			bool direct = test.left.kind == NK_IDENTIFIER;
+			Node extent = direct ? test.left : test.right;
+			Node zero = direct ? test.right : test.left;
+			if (zero.kind == NK_CAST_EXPR && zero.targetType.base == "size_t") { zero = zero.expr; }
+			if (extent.kind == NK_IDENTIFIER && extent.name == declaration.name && zero.kind == NK_INT_LITERAL &&
+				zero.raw == "0" && self.endsWithReturn(statement.thenBlock)) { self.stable.put(extent.name, true); }
+			return;
+		}
 		if (test == null || test.kind != NK_BINARY_EXPR || (test.op != "<=" && test.op != ">=" && test.op != "<" && test.op != ">")) { return; }
 		bool left = test.op == "<=" || test.op == "<";
 		Node value = left ? test.left : test.right;
@@ -1376,7 +1387,7 @@ class RealtimeAnalyzer implements ICallableEffectScan {
 		if (NumericSemantics.directDivmod(op, leftType, rightType, divisor, self.analyzed)) { return; }
 		RealtimePositiveDivisors? proof = callable.divisors;
 		if (proof != null && proof.proves(site) && !callable.addressTakenNames.has(site.right.name) &&
-			rightType != null && rightType.base == "int" && NumericSemantics.isType(leftType, self.analyzed) && !NumericSemantics.isFloating(leftType)) {
+			rightType != null && (rightType.base == "int" || rightType.base == "size_t") && NumericSemantics.isType(leftType, self.analyzed) && !NumericSemantics.isFloating(leftType)) {
 			self.analyzed.recordPositiveDivisor(site);
 			return;
 		}

@@ -105,6 +105,19 @@ def test_multi_update_c_for_must_step_only_its_induction(loop: str) -> None:
     assert "forbidden blocking operation 'unproven C-style loop' via audio" in errors[0]
 
 
+def test_unsigned_extent_division_requires_an_unchanged_guarded_snapshot() -> None:
+    body = """@realtime size_t frames(size_t count, size_t channels) {
+        size_t stride = channels;
+        if (stride == (size_t)0) { return (size_t)0; }
+        return count / stride;
+    }"""
+    assert realtime_errors(body) == []
+    for invalid in (body.replace("(size_t)0)", "(size_t)1)"),
+                    body.replace("return count", "stride = channels; return count"),
+                    body.replace("size_t", "int")):
+        assert any("checked '/' operator" in error for error in realtime_errors(invalid))
+
+
 def test_cursor_starts_use_the_full_source_range() -> None:
     _, result = analyze_realtime("""
         struct Window { int first; };
