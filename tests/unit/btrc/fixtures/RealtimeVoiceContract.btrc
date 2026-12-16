@@ -149,8 +149,8 @@ int controlBlock(struct RealtimeControlsView cells, struct SamplePlane a, struct
 	if (!samples.trySet((size_t)7, 0.5f) || samples.trySet((size_t)8, 1.0f)) { return 142; }
 	if (RealtimeSamples.atPlane(a, 7) != 0.5f || RealtimeSamples.atPlane(b, 0) != -1.0f) { return 143; }
 	var tail = RealtimeSamples.slice(a, 6, 2);
-	if (RealtimeSamples.frames(tail) != 2 || RealtimeSamples.atPlane(tail, 1) != 0.5f) { return 145; }
-	if (RealtimeSamples.frames(RealtimeSamples.slice(a, 7, 2)) != 0 || RealtimeSamples.frames(RealtimeSamples.slice(a, -1, 1)) != 0) { return 146; }
+	if (RealtimeSamples.frames(tail) != 2 || RealtimeSamples.atPlane(tail, 1) != 0.5f) { return 171; }
+	if (RealtimeSamples.frames(RealtimeSamples.slice(a, 7, 2)) != 0 || RealtimeSamples.frames(RealtimeSamples.slice(a, -1, 1)) != 0) { return 172; }
 	struct SamplePlane absent = {};
 	Span<float> empty = RealtimeSamples.span(absent);
 	if (empty.length != (size_t)0 || empty.trySet((size_t)0, 1.0f) || RealtimeSamples.at(empty, 0) != 0.0f) { return 144; }
@@ -420,7 +420,9 @@ int reverbResponses() {
 	StudioVoices.reverbFrame(a, 0, 1.0f, 0.0f);
 	int ramp = EffectControls.rampFrames(8000);
 	int half = ramp >> 1;
-	for (int i = 1; i <= ramp + half; i++) {
+	int totalFrames = ramp + half;
+	for (int frame = 0; frame < totalFrames; frame++) {
+		int i = frame + 1;
 		irControls[5] = i <= half ? 1.0f : 2.0f;
 		if (!StudioVoices.automate(a, 0, Span(irControls))) { return 87; }
 		var y = StudioVoices.reverbFrame(a, 0, 0.0f, 0.0f);
@@ -649,7 +651,9 @@ int preDelayEdits(struct StudioVoiceView view) {
 	for (int i = 0; i < 192; i++) { StudioVoices.reverbPreDelay(view, 0, 0.25f, -0.25f); }
 	// Reverse halfway. Each call repeats the same automation target until
 	// the next edit. Both reads stay on opposite sides of the step.
-	for (int i = 1; i <= half + ramp; i++) {
+	int totalFrames = ramp + half;
+	for (int frame = 0; frame < totalFrames; frame++) {
+		int i = frame + 1;
 		if (i > half) { v[2] = 0.0f; }
 		if (!StudioVoices.automate(view, 0, Span(v))) { return 121; }
 		var y = StudioVoices.reverbPreDelay(view, 0, -0.25f, 0.25f);
@@ -705,7 +709,8 @@ int eqEdits(struct StudioVoiceView voice) {
 	// A control-only callback has not sounded the neutral low shelf yet.
 	if (!StudioVoices.processBlock(voice, 0, true, false, Span(samples), 2, 0)) { return 130; }
 	values[3] = 2.0f;
-	for (int step = 0; step <= STUDIO_EQ_CONTROLS + 3; step++) {
+	int steps = STUDIO_EQ_CONTROLS + 4;
+	for (int step = 0; step < steps; step++) {
 		if (step <= STUDIO_EQ_CONTROLS) {
 			if (step > 0) { values[step - 1] = edits[step - 1]; }
 			if (!StudioVoices.automate(voice, 0, Span(values))) { return 131; }
@@ -880,7 +885,9 @@ int trackControls(struct SmartAmbienceView blockRoom, struct SmartAmbienceView s
 	for (int pass = 0; pass < 2; pass++) {
 		SmartControls.reset(blockRoom);
 		SmartControls.reset(sampleRoom);
-		for (int frame = 0; frame < (rate >> 3); frame += 31) {
+		int blocks = ((rate >> 3) + 30) / 31;
+		for (int batch = 0; batch < blocks; batch++) {
+			int frame = batch * 31;
 			float hit = frame == 0 && pass == 0 ? 1.0f : 0.0f;
 			for (int i = 0; i < 62; i++) { audio[i] = 0.0f; }
 			audio[0] = hit;
@@ -898,9 +905,9 @@ int trackControls(struct SmartAmbienceView blockRoom, struct SmartAmbienceView s
 	}
 	if (!heardReturn) { return 151; }
 	int releaseFrames = EffectControls.rampFrames(rate);
-	for (int i = 1; i <= releaseFrames; i++) {
+	for (int i = 0; i < releaseFrames; i++) {
 		bool continuing = SmartControls.ambience(sampleRoom, Span(pair), 1, 0.0f);
-		if (continuing != (i < releaseFrames)) { return 152; }
+		if (continuing != (i + 1 < releaseFrames)) { return 152; }
 	}
 	return 0;
 }

@@ -9918,7 +9918,7 @@ class GeneratedRuntimeCatalogData {
 			"gpu",
 			"__btrc_gpu_abs_float",
 			[
-			"static inline float __btrc_gpu_abs_float(float a) {\n    float result;\n    result = fabsf(a);\n    return result;\n}",
+			"/* Bind the platform float ABI directly. A vector intrinsic can remove\n * every scalar call from a translation unit. */\n#define __btrc_gpu_abs_float fabsf",
 		],
 			["__btrc_gpu_value_types"],
 			null,
@@ -10092,7 +10092,7 @@ class GeneratedRuntimeCatalogData {
 			"gpu",
 			"__btrc_gpu_min_float",
 			[
-			"static inline float __btrc_gpu_min_float(float a, float b) {\n    float result;\n    result = fminf(a, b);\n    return result;\n}",
+			"#define __btrc_gpu_min_float fminf",
 		],
 			["__btrc_gpu_value_types"],
 			null,
@@ -10263,7 +10263,7 @@ class GeneratedRuntimeCatalogData {
 			"gpu",
 			"__btrc_gpu_max_float",
 			[
-			"static inline float __btrc_gpu_max_float(float a, float b) {\n    float result;\n    result = fmaxf(a, b);\n    return result;\n}",
+			"#define __btrc_gpu_max_float fmaxf",
 		],
 			["__btrc_gpu_value_types"],
 			null,
@@ -10723,7 +10723,7 @@ class GeneratedRuntimeCatalogData {
 			"gpu",
 			"__btrc_gpu_floor_float",
 			[
-			"static inline float __btrc_gpu_floor_float(float a) {\n    float result;\n    result = floorf(a);\n    return result;\n}",
+			"#define __btrc_gpu_floor_float floorf",
 		],
 			["__btrc_gpu_value_types"],
 			["math.h"],
@@ -10782,7 +10782,7 @@ class GeneratedRuntimeCatalogData {
 			"gpu",
 			"__btrc_gpu_ceil_float",
 			[
-			"static inline float __btrc_gpu_ceil_float(float a) {\n    float result;\n    result = ceilf(a);\n    return result;\n}",
+			"#define __btrc_gpu_ceil_float ceilf",
 		],
 			["__btrc_gpu_value_types"],
 			["math.h"],
@@ -10838,7 +10838,7 @@ class GeneratedRuntimeCatalogData {
 			"gpu",
 			"__btrc_gpu_round_float",
 			[
-			"static inline float __btrc_gpu_round_float(float a) {\n    float result;\n    result = roundf(a);\n    return result;\n}",
+			"#define __btrc_gpu_round_float roundf",
 		],
 			["__btrc_gpu_value_types"],
 			["math.h"],
@@ -10897,7 +10897,7 @@ class GeneratedRuntimeCatalogData {
 			"gpu",
 			"__btrc_gpu_trunc_float",
 			[
-			"static inline float __btrc_gpu_trunc_float(float a) {\n    float result;\n    result = truncf(a);\n    return result;\n}",
+			"#define __btrc_gpu_trunc_float truncf",
 		],
 			["__btrc_gpu_value_types"],
 			["math.h"],
@@ -11012,7 +11012,7 @@ class GeneratedRuntimeCatalogData {
 			"gpu",
 			"__btrc_gpu_sqrt_float",
 			[
-			"static inline float __btrc_gpu_sqrt_float(float a) {\n    float result;\n    result = sqrtf(a);\n    return result;\n}",
+			"#define __btrc_gpu_sqrt_float sqrtf",
 		],
 			["__btrc_gpu_value_types"],
 			["math.h"],
@@ -11127,7 +11127,7 @@ class GeneratedRuntimeCatalogData {
 			"gpu",
 			"__btrc_gpu_exp_float",
 			[
-			"static inline float __btrc_gpu_exp_float(float a) {\n    float result;\n    result = expf(a);\n    return result;\n}",
+			"#define __btrc_gpu_exp_float expf",
 		],
 			["__btrc_gpu_value_types"],
 			["math.h"],
@@ -11183,7 +11183,7 @@ class GeneratedRuntimeCatalogData {
 			"gpu",
 			"__btrc_gpu_exp2_float",
 			[
-			"static inline float __btrc_gpu_exp2_float(float a) {\n    float result;\n    result = exp2f(a);\n    return result;\n}",
+			"#define __btrc_gpu_exp2_float exp2f",
 		],
 			["__btrc_gpu_value_types"],
 			["math.h"],
@@ -11242,7 +11242,7 @@ class GeneratedRuntimeCatalogData {
 			"gpu",
 			"__btrc_gpu_log_float",
 			[
-			"static inline float __btrc_gpu_log_float(float a) {\n    float result;\n    result = logf(a);\n    return result;\n}",
+			"#define __btrc_gpu_log_float logf",
 		],
 			["__btrc_gpu_value_types"],
 			["math.h"],
@@ -11298,7 +11298,7 @@ class GeneratedRuntimeCatalogData {
 			"gpu",
 			"__btrc_gpu_log2_float",
 			[
-			"static inline float __btrc_gpu_log2_float(float a) {\n    float result;\n    result = log2f(a);\n    return result;\n}",
+			"#define __btrc_gpu_log2_float log2f",
 		],
 			["__btrc_gpu_value_types"],
 			["math.h"],
@@ -11357,7 +11357,7 @@ class GeneratedRuntimeCatalogData {
 			"gpu",
 			"__btrc_gpu_pow_float",
 			[
-			"static inline float __btrc_gpu_pow_float(float a, float b) {\n    float result;\n    result = powf(a, b);\n    return result;\n}",
+			"#define __btrc_gpu_pow_float powf",
 		],
 			["__btrc_gpu_value_types"],
 			["math.h"],
@@ -11413,7 +11413,7 @@ class GeneratedRuntimeCatalogData {
 			"gpu",
 			"__btrc_gpu_sin_float",
 			[
-			"static inline float __btrc_gpu_sin_float(float a) {\n    float result;\n    result = sinf(a);\n    return result;\n}",
+			"#define __btrc_gpu_sin_float sinf",
 		],
 			["__btrc_gpu_value_types"],
 			["math.h"],
@@ -11472,7 +11472,7 @@ class GeneratedRuntimeCatalogData {
 			"gpu",
 			"__btrc_gpu_cos_float",
 			[
-			"static inline float __btrc_gpu_cos_float(float a) {\n    float result;\n    result = cosf(a);\n    return result;\n}",
+			"#define __btrc_gpu_cos_float cosf",
 		],
 			["__btrc_gpu_value_types"],
 			["math.h"],
@@ -11528,7 +11528,7 @@ class GeneratedRuntimeCatalogData {
 			"gpu",
 			"__btrc_gpu_tan_float",
 			[
-			"static inline float __btrc_gpu_tan_float(float a) {\n    float result;\n    result = tanf(a);\n    return result;\n}",
+			"#define __btrc_gpu_tan_float tanf",
 		],
 			["__btrc_gpu_value_types"],
 			["math.h"],
@@ -11587,7 +11587,7 @@ class GeneratedRuntimeCatalogData {
 			"gpu",
 			"__btrc_gpu_asin_float",
 			[
-			"static inline float __btrc_gpu_asin_float(float a) {\n    float result;\n    result = asinf(a);\n    return result;\n}",
+			"#define __btrc_gpu_asin_float asinf",
 		],
 			["__btrc_gpu_value_types"],
 			["math.h"],
@@ -11643,7 +11643,7 @@ class GeneratedRuntimeCatalogData {
 			"gpu",
 			"__btrc_gpu_acos_float",
 			[
-			"static inline float __btrc_gpu_acos_float(float a) {\n    float result;\n    result = acosf(a);\n    return result;\n}",
+			"#define __btrc_gpu_acos_float acosf",
 		],
 			["__btrc_gpu_value_types"],
 			["math.h"],
@@ -11702,7 +11702,7 @@ class GeneratedRuntimeCatalogData {
 			"gpu",
 			"__btrc_gpu_atan_float",
 			[
-			"static inline float __btrc_gpu_atan_float(float a) {\n    float result;\n    result = atanf(a);\n    return result;\n}",
+			"#define __btrc_gpu_atan_float atanf",
 		],
 			["__btrc_gpu_value_types"],
 			["math.h"],
@@ -11758,7 +11758,7 @@ class GeneratedRuntimeCatalogData {
 			"gpu",
 			"__btrc_gpu_atan2_float",
 			[
-			"static inline float __btrc_gpu_atan2_float(float a, float b) {\n    float result;\n    result = atan2f(a, b);\n    return result;\n}",
+			"#define __btrc_gpu_atan2_float atan2f",
 		],
 			["__btrc_gpu_value_types"],
 			["math.h"],
@@ -11817,7 +11817,7 @@ class GeneratedRuntimeCatalogData {
 			"gpu",
 			"__btrc_gpu_sinh_float",
 			[
-			"static inline float __btrc_gpu_sinh_float(float a) {\n    float result;\n    result = sinhf(a);\n    return result;\n}",
+			"#define __btrc_gpu_sinh_float sinhf",
 		],
 			["__btrc_gpu_value_types"],
 			["math.h"],
@@ -11873,7 +11873,7 @@ class GeneratedRuntimeCatalogData {
 			"gpu",
 			"__btrc_gpu_cosh_float",
 			[
-			"static inline float __btrc_gpu_cosh_float(float a) {\n    float result;\n    result = coshf(a);\n    return result;\n}",
+			"#define __btrc_gpu_cosh_float coshf",
 		],
 			["__btrc_gpu_value_types"],
 			["math.h"],
@@ -11932,7 +11932,7 @@ class GeneratedRuntimeCatalogData {
 			"gpu",
 			"__btrc_gpu_tanh_float",
 			[
-			"static inline float __btrc_gpu_tanh_float(float a) {\n    float result;\n    result = tanhf(a);\n    return result;\n}",
+			"#define __btrc_gpu_tanh_float tanhf",
 		],
 			["__btrc_gpu_value_types"],
 			["math.h"],
@@ -12218,7 +12218,7 @@ class GeneratedRuntimeCatalogData {
 			"gpu",
 			"__btrc_gpu_fma_float",
 			[
-			"static inline float __btrc_gpu_fma_float(float a, float b, float c) {\n    float result;\n    result = fmaf(a, b, c);\n    return result;\n}",
+			"#define __btrc_gpu_fma_float fmaf",
 		],
 			["__btrc_gpu_value_types"],
 			["math.h"],

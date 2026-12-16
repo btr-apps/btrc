@@ -15970,8 +15970,9 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='gpu',
         name='__btrc_gpu_abs_float',
         c_source=(
-            'static inline float __btrc_gpu_abs_float(float a) {\n    float result;\n  '
-            '  result = fabsf(a);\n    return result;\n}'
+            '/* Bind the platform float ABI directly. A vector intrinsic can remove\n '
+            '* every scalar call from a translation unit. */\n#define __btrc_gpu_abs_f'
+            'loat fabsf'
         ),
         depends_on=('__btrc_gpu_value_types',),
         required_headers=(),
@@ -16201,8 +16202,7 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='gpu',
         name='__btrc_gpu_min_float',
         c_source=(
-            'static inline float __btrc_gpu_min_float(float a, float b) {\n    float r'
-            'esult;\n    result = fminf(a, b);\n    return result;\n}'
+            '#define __btrc_gpu_min_float fminf'
         ),
         depends_on=('__btrc_gpu_value_types',),
         required_headers=(),
@@ -16434,8 +16434,7 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='gpu',
         name='__btrc_gpu_max_float',
         c_source=(
-            'static inline float __btrc_gpu_max_float(float a, float b) {\n    float r'
-            'esult;\n    result = fmaxf(a, b);\n    return result;\n}'
+            '#define __btrc_gpu_max_float fmaxf'
         ),
         depends_on=('__btrc_gpu_value_types',),
         required_headers=(),
@@ -17074,8 +17073,7 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='gpu',
         name='__btrc_gpu_floor_float',
         c_source=(
-            'static inline float __btrc_gpu_floor_float(float a) {\n    float result;\n'
-            '    result = floorf(a);\n    return result;\n}'
+            '#define __btrc_gpu_floor_float floorf'
         ),
         depends_on=('__btrc_gpu_value_types',),
         required_headers=('math.h',),
@@ -17151,8 +17149,7 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='gpu',
         name='__btrc_gpu_ceil_float',
         c_source=(
-            'static inline float __btrc_gpu_ceil_float(float a) {\n    float result;\n '
-            '   result = ceilf(a);\n    return result;\n}'
+            '#define __btrc_gpu_ceil_float ceilf'
         ),
         depends_on=('__btrc_gpu_value_types',),
         required_headers=('math.h',),
@@ -17228,8 +17225,7 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='gpu',
         name='__btrc_gpu_round_float',
         c_source=(
-            'static inline float __btrc_gpu_round_float(float a) {\n    float result;\n'
-            '    result = roundf(a);\n    return result;\n}'
+            '#define __btrc_gpu_round_float roundf'
         ),
         depends_on=('__btrc_gpu_value_types',),
         required_headers=('math.h',),
@@ -17305,8 +17301,7 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='gpu',
         name='__btrc_gpu_trunc_float',
         c_source=(
-            'static inline float __btrc_gpu_trunc_float(float a) {\n    float result;\n'
-            '    result = truncf(a);\n    return result;\n}'
+            '#define __btrc_gpu_trunc_float truncf'
         ),
         depends_on=('__btrc_gpu_value_types',),
         required_headers=('math.h',),
@@ -17463,8 +17458,7 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='gpu',
         name='__btrc_gpu_sqrt_float',
         c_source=(
-            'static inline float __btrc_gpu_sqrt_float(float a) {\n    float result;\n '
-            '   result = sqrtf(a);\n    return result;\n}'
+            '#define __btrc_gpu_sqrt_float sqrtf'
         ),
         depends_on=('__btrc_gpu_value_types',),
         required_headers=('math.h',),
@@ -17619,8 +17613,7 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='gpu',
         name='__btrc_gpu_exp_float',
         c_source=(
-            'static inline float __btrc_gpu_exp_float(float a) {\n    float result;\n  '
-            '  result = expf(a);\n    return result;\n}'
+            '#define __btrc_gpu_exp_float expf'
         ),
         depends_on=('__btrc_gpu_value_types',),
         required_headers=('math.h',),
@@ -17696,8 +17689,7 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='gpu',
         name='__btrc_gpu_exp2_float',
         c_source=(
-            'static inline float __btrc_gpu_exp2_float(float a) {\n    float result;\n '
-            '   result = exp2f(a);\n    return result;\n}'
+            '#define __btrc_gpu_exp2_float exp2f'
         ),
         depends_on=('__btrc_gpu_value_types',),
         required_headers=('math.h',),
@@ -17773,8 +17765,7 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='gpu',
         name='__btrc_gpu_log_float',
         c_source=(
-            'static inline float __btrc_gpu_log_float(float a) {\n    float result;\n  '
-            '  result = logf(a);\n    return result;\n}'
+            '#define __btrc_gpu_log_float logf'
         ),
         depends_on=('__btrc_gpu_value_types',),
         required_headers=('math.h',),
@@ -17850,8 +17841,7 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='gpu',
         name='__btrc_gpu_log2_float',
         c_source=(
-            'static inline float __btrc_gpu_log2_float(float a) {\n    float result;\n '
-            '   result = log2f(a);\n    return result;\n}'
+            '#define __btrc_gpu_log2_float log2f'
         ),
         depends_on=('__btrc_gpu_value_types',),
         required_headers=('math.h',),
@@ -17927,8 +17917,7 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='gpu',
         name='__btrc_gpu_pow_float',
         c_source=(
-            'static inline float __btrc_gpu_pow_float(float a, float b) {\n    float r'
-            'esult;\n    result = powf(a, b);\n    return result;\n}'
+            '#define __btrc_gpu_pow_float powf'
         ),
         depends_on=('__btrc_gpu_value_types',),
         required_headers=('math.h',),
@@ -18005,8 +17994,7 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='gpu',
         name='__btrc_gpu_sin_float',
         c_source=(
-            'static inline float __btrc_gpu_sin_float(float a) {\n    float result;\n  '
-            '  result = sinf(a);\n    return result;\n}'
+            '#define __btrc_gpu_sin_float sinf'
         ),
         depends_on=('__btrc_gpu_value_types',),
         required_headers=('math.h',),
@@ -18082,8 +18070,7 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='gpu',
         name='__btrc_gpu_cos_float',
         c_source=(
-            'static inline float __btrc_gpu_cos_float(float a) {\n    float result;\n  '
-            '  result = cosf(a);\n    return result;\n}'
+            '#define __btrc_gpu_cos_float cosf'
         ),
         depends_on=('__btrc_gpu_value_types',),
         required_headers=('math.h',),
@@ -18159,8 +18146,7 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='gpu',
         name='__btrc_gpu_tan_float',
         c_source=(
-            'static inline float __btrc_gpu_tan_float(float a) {\n    float result;\n  '
-            '  result = tanf(a);\n    return result;\n}'
+            '#define __btrc_gpu_tan_float tanf'
         ),
         depends_on=('__btrc_gpu_value_types',),
         required_headers=('math.h',),
@@ -18236,8 +18222,7 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='gpu',
         name='__btrc_gpu_asin_float',
         c_source=(
-            'static inline float __btrc_gpu_asin_float(float a) {\n    float result;\n '
-            '   result = asinf(a);\n    return result;\n}'
+            '#define __btrc_gpu_asin_float asinf'
         ),
         depends_on=('__btrc_gpu_value_types',),
         required_headers=('math.h',),
@@ -18313,8 +18298,7 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='gpu',
         name='__btrc_gpu_acos_float',
         c_source=(
-            'static inline float __btrc_gpu_acos_float(float a) {\n    float result;\n '
-            '   result = acosf(a);\n    return result;\n}'
+            '#define __btrc_gpu_acos_float acosf'
         ),
         depends_on=('__btrc_gpu_value_types',),
         required_headers=('math.h',),
@@ -18390,8 +18374,7 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='gpu',
         name='__btrc_gpu_atan_float',
         c_source=(
-            'static inline float __btrc_gpu_atan_float(float a) {\n    float result;\n '
-            '   result = atanf(a);\n    return result;\n}'
+            '#define __btrc_gpu_atan_float atanf'
         ),
         depends_on=('__btrc_gpu_value_types',),
         required_headers=('math.h',),
@@ -18467,8 +18450,7 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='gpu',
         name='__btrc_gpu_atan2_float',
         c_source=(
-            'static inline float __btrc_gpu_atan2_float(float a, float b) {\n    float'
-            ' result;\n    result = atan2f(a, b);\n    return result;\n}'
+            '#define __btrc_gpu_atan2_float atan2f'
         ),
         depends_on=('__btrc_gpu_value_types',),
         required_headers=('math.h',),
@@ -18546,8 +18528,7 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='gpu',
         name='__btrc_gpu_sinh_float',
         c_source=(
-            'static inline float __btrc_gpu_sinh_float(float a) {\n    float result;\n '
-            '   result = sinhf(a);\n    return result;\n}'
+            '#define __btrc_gpu_sinh_float sinhf'
         ),
         depends_on=('__btrc_gpu_value_types',),
         required_headers=('math.h',),
@@ -18623,8 +18604,7 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='gpu',
         name='__btrc_gpu_cosh_float',
         c_source=(
-            'static inline float __btrc_gpu_cosh_float(float a) {\n    float result;\n '
-            '   result = coshf(a);\n    return result;\n}'
+            '#define __btrc_gpu_cosh_float coshf'
         ),
         depends_on=('__btrc_gpu_value_types',),
         required_headers=('math.h',),
@@ -18700,8 +18680,7 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='gpu',
         name='__btrc_gpu_tanh_float',
         c_source=(
-            'static inline float __btrc_gpu_tanh_float(float a) {\n    float result;\n '
-            '   result = tanhf(a);\n    return result;\n}'
+            '#define __btrc_gpu_tanh_float tanhf'
         ),
         depends_on=('__btrc_gpu_value_types',),
         required_headers=('math.h',),
@@ -19094,8 +19073,7 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='gpu',
         name='__btrc_gpu_fma_float',
         c_source=(
-            'static inline float __btrc_gpu_fma_float(float a, float b, float c) {\n  '
-            '  float result;\n    result = fmaf(a, b, c);\n    return result;\n}'
+            '#define __btrc_gpu_fma_float fmaf'
         ),
         depends_on=('__btrc_gpu_value_types',),
         required_headers=('math.h',),

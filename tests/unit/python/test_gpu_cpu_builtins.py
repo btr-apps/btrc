@@ -485,6 +485,14 @@ def helpers() -> list[tuple[str, list[Value], Value, bool]]:
     """Every CPU value helper with its parameters, result type, and whether it takes a storage pointer."""
     found = []
     for definition in RUNTIME.definitions_in_category("gpu"):
+        # Direct libm bindings have no emitted function body. Exercise
+        # the actual alias with the operand count from the language spec.
+        binding = re.search(r"#define (__btrc_gpu_(\w+)_float) \w+f\b", definition.c_source)
+        if binding and binding[1] == definition.name:
+            row = next(row for row in GPU_FUNCTION_ROWS if row.name == binding[2])
+            arity, = {len(signature.params) for signature in row.signatures}
+            found.append((definition.name, [Value("float") for _ in range(arity)], Value("float"), False))
+            continue
         match = SIGNATURE.search(definition.c_source)
         if match is None:
             continue

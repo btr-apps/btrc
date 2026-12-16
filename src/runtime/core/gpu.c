@@ -176,172 +176,78 @@ static inline btrc_Float4* __btrc_gpu_at_Matrix4x4(btrc_Matrix4x4* m, int64_t c)
 }
 /* btrc-runtime-helper:end __btrc_gpu_at_Matrix4x4 */
 /* btrc-runtime-helper:begin __btrc_gpu_abs_float */
-static inline float __btrc_gpu_abs_float(float a) {
-    float result;
-    result = fabsf(a);
-    return result;
-}
+/* Bind the platform float ABI directly. A vector intrinsic can remove
+ * every scalar call from a translation unit. */
+#define __btrc_gpu_abs_float fabsf
 /* btrc-runtime-helper:end __btrc_gpu_abs_float */
 /* btrc-runtime-helper:begin __btrc_gpu_min_float */
-static inline float __btrc_gpu_min_float(float a, float b) {
-    float result;
-    result = fminf(a, b);
-    return result;
-}
+#define __btrc_gpu_min_float fminf
 /* btrc-runtime-helper:end __btrc_gpu_min_float */
 /* btrc-runtime-helper:begin __btrc_gpu_max_float */
-static inline float __btrc_gpu_max_float(float a, float b) {
-    float result;
-    result = fmaxf(a, b);
-    return result;
-}
+#define __btrc_gpu_max_float fmaxf
 /* btrc-runtime-helper:end __btrc_gpu_max_float */
 /* btrc-runtime-helper:begin __btrc_gpu_floor_float */
-static inline float __btrc_gpu_floor_float(float a) {
-    float result;
-    result = floorf(a);
-    return result;
-}
+#define __btrc_gpu_floor_float floorf
 /* btrc-runtime-helper:end __btrc_gpu_floor_float */
 /* btrc-runtime-helper:begin __btrc_gpu_ceil_float */
-static inline float __btrc_gpu_ceil_float(float a) {
-    float result;
-    result = ceilf(a);
-    return result;
-}
+#define __btrc_gpu_ceil_float ceilf
 /* btrc-runtime-helper:end __btrc_gpu_ceil_float */
 /* btrc-runtime-helper:begin __btrc_gpu_round_float */
-static inline float __btrc_gpu_round_float(float a) {
-    float result;
-    result = roundf(a);
-    return result;
-}
+#define __btrc_gpu_round_float roundf
 /* btrc-runtime-helper:end __btrc_gpu_round_float */
 /* btrc-runtime-helper:begin __btrc_gpu_trunc_float */
-static inline float __btrc_gpu_trunc_float(float a) {
-    float result;
-    result = truncf(a);
-    return result;
-}
+#define __btrc_gpu_trunc_float truncf
 /* btrc-runtime-helper:end __btrc_gpu_trunc_float */
 /* btrc-runtime-helper:begin __btrc_gpu_sqrt_float */
-static inline float __btrc_gpu_sqrt_float(float a) {
-    float result;
-    result = sqrtf(a);
-    return result;
-}
+#define __btrc_gpu_sqrt_float sqrtf
 /* btrc-runtime-helper:end __btrc_gpu_sqrt_float */
 /* btrc-runtime-helper:begin __btrc_gpu_exp_float */
-static inline float __btrc_gpu_exp_float(float a) {
-    float result;
-    result = expf(a);
-    return result;
-}
+#define __btrc_gpu_exp_float expf
 /* btrc-runtime-helper:end __btrc_gpu_exp_float */
 /* btrc-runtime-helper:begin __btrc_gpu_exp2_float */
-static inline float __btrc_gpu_exp2_float(float a) {
-    float result;
-    result = exp2f(a);
-    return result;
-}
+#define __btrc_gpu_exp2_float exp2f
 /* btrc-runtime-helper:end __btrc_gpu_exp2_float */
 /* btrc-runtime-helper:begin __btrc_gpu_log_float */
-static inline float __btrc_gpu_log_float(float a) {
-    float result;
-    result = logf(a);
-    return result;
-}
+#define __btrc_gpu_log_float logf
 /* btrc-runtime-helper:end __btrc_gpu_log_float */
 /* btrc-runtime-helper:begin __btrc_gpu_log2_float */
-static inline float __btrc_gpu_log2_float(float a) {
-    float result;
-    result = log2f(a);
-    return result;
-}
+#define __btrc_gpu_log2_float log2f
 /* btrc-runtime-helper:end __btrc_gpu_log2_float */
 /* btrc-runtime-helper:begin __btrc_gpu_pow_float */
-static inline float __btrc_gpu_pow_float(float a, float b) {
-    float result;
-    result = powf(a, b);
-    return result;
-}
+#define __btrc_gpu_pow_float powf
 /* btrc-runtime-helper:end __btrc_gpu_pow_float */
 /* btrc-runtime-helper:begin __btrc_gpu_sin_float */
-static inline float __btrc_gpu_sin_float(float a) {
-    float result;
-    result = sinf(a);
-    return result;
-}
+#define __btrc_gpu_sin_float sinf
 /* btrc-runtime-helper:end __btrc_gpu_sin_float */
 /* btrc-runtime-helper:begin __btrc_gpu_cos_float */
-static inline float __btrc_gpu_cos_float(float a) {
-    float result;
-    result = cosf(a);
-    return result;
-}
+#define __btrc_gpu_cos_float cosf
 /* btrc-runtime-helper:end __btrc_gpu_cos_float */
 /* btrc-runtime-helper:begin __btrc_gpu_tan_float */
-static inline float __btrc_gpu_tan_float(float a) {
-    float result;
-    result = tanf(a);
-    return result;
-}
+#define __btrc_gpu_tan_float tanf
 /* btrc-runtime-helper:end __btrc_gpu_tan_float */
 /* btrc-runtime-helper:begin __btrc_gpu_asin_float */
-static inline float __btrc_gpu_asin_float(float a) {
-    float result;
-    result = asinf(a);
-    return result;
-}
+#define __btrc_gpu_asin_float asinf
 /* btrc-runtime-helper:end __btrc_gpu_asin_float */
 /* btrc-runtime-helper:begin __btrc_gpu_acos_float */
-static inline float __btrc_gpu_acos_float(float a) {
-    float result;
-    result = acosf(a);
-    return result;
-}
+#define __btrc_gpu_acos_float acosf
 /* btrc-runtime-helper:end __btrc_gpu_acos_float */
 /* btrc-runtime-helper:begin __btrc_gpu_atan_float */
-static inline float __btrc_gpu_atan_float(float a) {
-    float result;
-    result = atanf(a);
-    return result;
-}
+#define __btrc_gpu_atan_float atanf
 /* btrc-runtime-helper:end __btrc_gpu_atan_float */
 /* btrc-runtime-helper:begin __btrc_gpu_atan2_float */
-static inline float __btrc_gpu_atan2_float(float a, float b) {
-    float result;
-    result = atan2f(a, b);
-    return result;
-}
+#define __btrc_gpu_atan2_float atan2f
 /* btrc-runtime-helper:end __btrc_gpu_atan2_float */
 /* btrc-runtime-helper:begin __btrc_gpu_sinh_float */
-static inline float __btrc_gpu_sinh_float(float a) {
-    float result;
-    result = sinhf(a);
-    return result;
-}
+#define __btrc_gpu_sinh_float sinhf
 /* btrc-runtime-helper:end __btrc_gpu_sinh_float */
 /* btrc-runtime-helper:begin __btrc_gpu_cosh_float */
-static inline float __btrc_gpu_cosh_float(float a) {
-    float result;
-    result = coshf(a);
-    return result;
-}
+#define __btrc_gpu_cosh_float coshf
 /* btrc-runtime-helper:end __btrc_gpu_cosh_float */
 /* btrc-runtime-helper:begin __btrc_gpu_tanh_float */
-static inline float __btrc_gpu_tanh_float(float a) {
-    float result;
-    result = tanhf(a);
-    return result;
-}
+#define __btrc_gpu_tanh_float tanhf
 /* btrc-runtime-helper:end __btrc_gpu_tanh_float */
 /* btrc-runtime-helper:begin __btrc_gpu_fma_float */
-static inline float __btrc_gpu_fma_float(float a, float b, float c) {
-    float result;
-    result = fmaf(a, b, c);
-    return result;
-}
+#define __btrc_gpu_fma_float fmaf
 /* btrc-runtime-helper:end __btrc_gpu_fma_float */
 
 /* btrc-runtime-helper:begin __btrc_gpu_uintBitsToFloat_uint */
