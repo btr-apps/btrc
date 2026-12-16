@@ -208,7 +208,7 @@ class IRFunctionUsePlan {
 }
 
 interface IFunctionUseAnalysis {
-	@blocking(io, spawn) IRFunctionUsePlan? functionUses(Vector<IRFunction> functions, Map<string, bool> members, bool normalize);
+	@blocking(io, spawn, threadWait) IRFunctionUsePlan? functionUses(Vector<IRFunction> functions, Map<string, bool> members, bool normalize);
 }
 
 class IROptimizer {
