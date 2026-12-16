@@ -14,6 +14,9 @@
 struct BtrcGpuMatrix3x3 { struct BtrcGpuFloat3 columns[3]; };
 struct BtrcGpuMatrix4x4 { struct BtrcGpuFloat4 columns[4]; };
 
+struct BtrcGpuFloat16 { uint16_t bits; };
+struct BtrcGpuBFloat16 { uint16_t bits; };
+
 // Host scalar math and bit primitives. A vector uses only the matching leaf.
 @noThrow float gpu_abs_float(float a);
 @noThrow float gpu_acos_float(float a);
@@ -44,6 +47,15 @@ struct BtrcGpuMatrix4x4 { struct BtrcGpuFloat4 columns[4]; };
 @noThrow float gpu_tanh_float(float a);
 @noThrow float gpu_trunc_float(float a);
 
+@noThrow uint32_t binary16_to_float_bits(uint16_t value);
+@noThrow uint16_t binary16_from_float_bits(uint32_t bits);
+@noThrow uint32_t bfloat16_to_float_bits(uint16_t value);
+@noThrow uint16_t bfloat16_from_float_bits(uint32_t bits);
+@noThrow float gpu_uintBitsToFloat_uint(uint32_t value);
+@noThrow uint32_t gpu_floatBitsToUint_float(float value);
+@noThrow uint32_t pack_unorm8_channels(float x, float y, float z, float w);
+@noThrow float decode_unorm8(uint32_t packed, uint32_t lane);
+
 // A positive divisor needs no runtime trap. The magnitude of INT32_MIN
 // has no positive int representation and divides just one signed value.
 @noThrow
@@ -73,6 +85,28 @@ int32_t gpu_rem_int(int32_t a, int32_t b) {
 @noThrow
 uint32_t gpu_rem_uint(uint32_t a, uint32_t b) {
 	return b == 0u ? 0u : a - gpu_div_uint(a, b) * b;
+}
+
+@noThrow
+float gpu_to_float_Float16(struct BtrcGpuFloat16 value) {
+	return gpu_uintBitsToFloat_uint(binary16_to_float_bits(value.bits));
+}
+
+@noThrow
+struct BtrcGpuFloat16 gpu_from_float_Float16(float value) {
+	struct BtrcGpuFloat16 result = {binary16_from_float_bits(gpu_floatBitsToUint_float(value))};
+	return result;
+}
+
+@noThrow
+float gpu_to_float_BFloat16(struct BtrcGpuBFloat16 value) {
+	return gpu_uintBitsToFloat_uint(bfloat16_to_float_bits(value.bits));
+}
+
+@noThrow
+struct BtrcGpuBFloat16 gpu_from_float_BFloat16(float value) {
+	struct BtrcGpuBFloat16 result = {bfloat16_from_float_bits(gpu_floatBitsToUint_float(value))};
+	return result;
 }
 
 @noThrow
@@ -2312,6 +2346,22 @@ struct BtrcGpuFloat3 gpu_cross_Float3(struct BtrcGpuFloat3 a, struct BtrcGpuFloa
 @noThrow
 bool gpu_isNan_float(float a) {
 	return a != a;
+}
+
+@noThrow
+bool gpu_isInf_float(float a) {
+	return (gpu_floatBitsToUint_float(a) & 0x7fffffffu) == 0x7f800000u;
+}
+
+@noThrow
+uint32_t gpu_pack4x8unorm_Float4(struct BtrcGpuFloat4 value) {
+	return pack_unorm8_channels(value.x, value.y, value.z, value.w);
+}
+
+@noThrow
+struct BtrcGpuFloat4 gpu_unpack4x8unorm_uint(uint32_t value) {
+	return gpu_make_Float4(decode_unorm8(value, 0u), decode_unorm8(value, 1u),
+		decode_unorm8(value, 2u), decode_unorm8(value, 3u));
 }
 
 // Column-major matrices share the vector operators and their rounding order.

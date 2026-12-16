@@ -4410,7 +4410,7 @@ category = "gpu"
 asset = "GpuValues.btrc"
 dependencies = []
 headers = []
-provided_types = ["BtrcGpuFloat2", "BtrcGpuFloat3", "BtrcGpuFloat4", "BtrcGpuInt2", "BtrcGpuInt3", "BtrcGpuInt4", "BtrcGpuUInt2", "BtrcGpuUInt3", "BtrcGpuUInt4", "BtrcGpuMatrix3x3", "BtrcGpuMatrix4x4"]
+provided_types = ["BtrcGpuFloat2", "BtrcGpuFloat3", "BtrcGpuFloat4", "BtrcGpuInt2", "BtrcGpuInt3", "BtrcGpuInt4", "BtrcGpuUInt2", "BtrcGpuUInt3", "BtrcGpuUInt4", "BtrcGpuMatrix3x3", "BtrcGpuMatrix4x4", "BtrcGpuFloat16", "BtrcGpuBFloat16"]
 source_visible = false
 realtime_effect = "safe"
 order = { python = 415, btrc = 415 }
@@ -4469,7 +4469,7 @@ order = { python = 420, btrc = 420 }
 [[helpers]]
 name = "__btrc_gpu_to_float_Float16"
 category = "gpu"
-asset = "gpu.c"
+asset = "GpuValues.btrc"
 dependencies = ["__btrc_gpu_value_types", "__btrc_gpu_uintBitsToFloat_uint", "__btrc_binary16_to_float_bits"]
 headers = []
 source_visible = false
@@ -4479,7 +4479,7 @@ order = { python = 423, btrc = 423 }
 [[helpers]]
 name = "__btrc_gpu_from_float_Float16"
 category = "gpu"
-asset = "gpu.c"
+asset = "GpuValues.btrc"
 dependencies = ["__btrc_gpu_value_types", "__btrc_gpu_floatBitsToUint_float", "__btrc_binary16_from_float_bits"]
 headers = []
 source_visible = false
@@ -4489,7 +4489,7 @@ order = { python = 427, btrc = 427 }
 [[helpers]]
 name = "__btrc_gpu_to_float_BFloat16"
 category = "gpu"
-asset = "gpu.c"
+asset = "GpuValues.btrc"
 dependencies = ["__btrc_gpu_value_types", "__btrc_gpu_uintBitsToFloat_uint", "__btrc_bfloat16_to_float_bits"]
 headers = []
 source_visible = false
@@ -4499,7 +4499,7 @@ order = { python = 429, btrc = 429 }
 [[helpers]]
 name = "__btrc_gpu_from_float_BFloat16"
 category = "gpu"
-asset = "gpu.c"
+asset = "GpuValues.btrc"
 dependencies = ["__btrc_gpu_value_types", "__btrc_gpu_floatBitsToUint_float", "__btrc_bfloat16_from_float_bits"]
 headers = []
 source_visible = false
@@ -8439,9 +8439,9 @@ order = { python = 824, btrc = 824 }
 [[helpers]]
 name = "__btrc_gpu_isInf_float"
 category = "gpu"
-asset = "gpu.c"
-dependencies = ["__btrc_gpu_value_types"]
-headers = ["math.h"]
+asset = "GpuValues.btrc"
+dependencies = ["__btrc_gpu_floatBitsToUint_float"]
+headers = ["stdbool.h", "stdint.h"]
 source_visible = false
 realtime_effect = "safe"
 order = { python = 825, btrc = 825 }
@@ -8479,7 +8479,7 @@ order = { python = 826, btrc = 826 }
 [[helpers]]
 name = "__btrc_gpu_pack4x8unorm_Float4"
 category = "gpu"
-asset = "gpu.c"
+asset = "GpuValues.btrc"
 dependencies = ["__btrc_gpu_value_types", "__btrc_pack_unorm8_channels"]
 headers = ["stdint.h"]
 source_visible = false
@@ -8489,7 +8489,7 @@ order = { python = 829, btrc = 829 }
 [[helpers]]
 name = "__btrc_gpu_unpack4x8unorm_uint"
 category = "gpu"
-asset = "gpu.c"
+asset = "GpuValues.btrc"
 dependencies = ["__btrc_gpu_make_Float4", "__btrc_decode_unorm8"]
 headers = ["stdint.h"]
 source_visible = false

@@ -19,29 +19,9 @@ typedef BtrcGpuUInt3 btrc_UInt3;
 typedef BtrcGpuUInt4 btrc_UInt4;
 typedef BtrcGpuMatrix3x3 btrc_Matrix3x3;
 typedef BtrcGpuMatrix4x4 btrc_Matrix4x4;
-typedef struct btrc_Float16 { uint16_t bits; } btrc_Float16;
-typedef struct btrc_BFloat16 { uint16_t bits; } btrc_BFloat16;
+typedef BtrcGpuFloat16 btrc_Float16;
+typedef BtrcGpuBFloat16 btrc_BFloat16;
 /* btrc-runtime-helper:end __btrc_gpu_value_types */
-/* btrc-runtime-helper:begin __btrc_gpu_to_float_Float16 */
-static inline float __btrc_gpu_to_float_Float16(btrc_Float16 value) {
-    return __btrc_gpu_uintBitsToFloat_uint(__btrc_binary16_to_float_bits(value.bits));
-}
-/* btrc-runtime-helper:end __btrc_gpu_to_float_Float16 */
-/* btrc-runtime-helper:begin __btrc_gpu_from_float_Float16 */
-static inline btrc_Float16 __btrc_gpu_from_float_Float16(float value) {
-    return (btrc_Float16){ __btrc_binary16_from_float_bits(__btrc_gpu_floatBitsToUint_float(value)) };
-}
-/* btrc-runtime-helper:end __btrc_gpu_from_float_Float16 */
-/* btrc-runtime-helper:begin __btrc_gpu_to_float_BFloat16 */
-static inline float __btrc_gpu_to_float_BFloat16(btrc_BFloat16 value) {
-    return __btrc_gpu_uintBitsToFloat_uint(__btrc_bfloat16_to_float_bits(value.bits));
-}
-/* btrc-runtime-helper:end __btrc_gpu_to_float_BFloat16 */
-/* btrc-runtime-helper:begin __btrc_gpu_from_float_BFloat16 */
-static inline btrc_BFloat16 __btrc_gpu_from_float_BFloat16(float value) {
-    return (btrc_BFloat16){ __btrc_bfloat16_from_float_bits(__btrc_gpu_floatBitsToUint_float(value)) };
-}
-/* btrc-runtime-helper:end __btrc_gpu_from_float_BFloat16 */
 /* btrc-runtime-helper:begin __btrc_gpu_at_Float2 */
 /* Component i as storage; outside the vector a write is discarded and a read is zero. */
 static inline float* __btrc_gpu_at_Float2(btrc_Float2* v, int64_t i) {
@@ -363,11 +343,6 @@ static inline float __btrc_gpu_fma_float(float a, float b, float c) {
     return result;
 }
 /* btrc-runtime-helper:end __btrc_gpu_fma_float */
-/* btrc-runtime-helper:begin __btrc_gpu_isInf_float */
-static inline bool __btrc_gpu_isInf_float(float a) {
-    return fabsf(a) > FLT_MAX;
-}
-/* btrc-runtime-helper:end __btrc_gpu_isInf_float */
 
 /* btrc-runtime-helper:begin __btrc_gpu_uintBitsToFloat_uint */
 static inline float __btrc_gpu_uintBitsToFloat_uint(uint32_t value) {
@@ -394,17 +369,3 @@ static inline void __btrc_gpu_require_element_size(int actual, int expected, con
     if (actual != expected) __btrc_error_raise(message);
 }
 /* btrc-runtime-helper:end __btrc_gpu_require_element_size */
-
-/* btrc-runtime-helper:begin __btrc_gpu_pack4x8unorm_Float4 */
-static inline uint32_t __btrc_gpu_pack4x8unorm_Float4(btrc_Float4 value) {
-    return __btrc_pack_unorm8_channels(value.x, value.y, value.z, value.w);
-}
-/* btrc-runtime-helper:end __btrc_gpu_pack4x8unorm_Float4 */
-
-/* btrc-runtime-helper:begin __btrc_gpu_unpack4x8unorm_uint */
-static inline btrc_Float4 __btrc_gpu_unpack4x8unorm_uint(uint32_t value) {
-    return __btrc_gpu_make_Float4(
-        __btrc_decode_unorm8(value, 0U), __btrc_decode_unorm8(value, 1U),
-        __btrc_decode_unorm8(value, 2U), __btrc_decode_unorm8(value, 3U));
-}
-/* btrc-runtime-helper:end __btrc_gpu_unpack4x8unorm_uint */

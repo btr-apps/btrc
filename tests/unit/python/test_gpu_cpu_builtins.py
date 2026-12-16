@@ -203,6 +203,8 @@ class Value:
     """A helper operand or result: a scalar, a vector's components or a matrix's columns."""
 
     def __init__(self, c_type: str) -> None:
+        if c_type in ("BtrcGpuFloat16", "BtrcGpuBFloat16"):
+            c_type = "btrc_" + c_type.removeprefix("BtrcGpu")
         self.c_type = c_type
         if c_type in VALUE_NAMES:
             self.gpu = CATALOG.value_type(VALUE_NAMES[c_type])

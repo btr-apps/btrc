@@ -37,6 +37,9 @@ def _compile(command, source, output, *extra):
             PROVIDER.with_name("GpuValues.btrc"),
             {"gpu_add_Float4", "gpu_swizzle3_Int2", "gpu_mix_float", "gpu_div_UInt3", "gpu_dot_Float4"},
             (
+                "binary16_to_float_bits", "binary16_from_float_bits", "bfloat16_to_float_bits",
+                "bfloat16_from_float_bits", "gpu_uintBitsToFloat_uint", "gpu_floatBitsToUint_float",
+                "pack_unorm8_channels", "decode_unorm8",
                 "gpu_abs_float", "gpu_acos_float", "gpu_asin_float", "gpu_atan2_float",
                 "gpu_atan_float", "gpu_ceil_float", "gpu_cos_float", "gpu_cosh_float",
                 "gpu_countOneBits_int", "gpu_countOneBits_uint", "gpu_exp2_float", "gpu_exp_float",
