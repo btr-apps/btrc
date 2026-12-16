@@ -4,8 +4,24 @@
 #include <stdbool.h>
 #include <limits.h>
 
+#ifndef BTRC_FWD_WinFrame
+#define BTRC_FWD_WinFrame
 typedef struct WinFrame WinFrame;
+#endif
+#ifndef BTRC_FWD_WinFrameArea
+#define BTRC_FWD_WinFrameArea
 typedef struct WinFrameArea WinFrameArea;
+#endif
+#ifndef BTRC_FWD_btrc_Span_char
+#define BTRC_FWD_btrc_Span_char
+typedef struct btrc_Span_char btrc_Span_char;
+#endif
+
+enum {
+    WIN_PIPE_IDLE,
+    WIN_PIPE_CONNECTED,
+    WIN_PIPE_CLOSED
+};
 
 enum {
     WIN_FRAME_BUSY,
@@ -13,7 +29,24 @@ enum {
     WIN_FRAME_LOST
 };
 
+#ifndef BTRC_DECL_btrc_Span_char
+#define BTRC_DECL_btrc_Span_char
+struct btrc_Span_char {
+    char* data;
+    size_t length;
+};
+#endif
+
 struct WinFrame {
+    void* ready;
+    void* pipe;
+    unsigned int producer;
+    char address[96];
+    bool hasDevice;
+    unsigned int adapterLow;
+    int adapterHigh;
+    unsigned int bufferWidth;
+    unsigned int bufferHeight;
     int width;
     int height;
     unsigned int id;
@@ -32,11 +65,19 @@ struct WinFrameArea {
 
 static inline WinFrameArea winFitFrame(const WinFrame* frame, int width, int height);
 static inline void winFrameReset(WinFrame* frame);
+static inline void winFrameDropDevice(WinFrame* frame, void* host);
+static inline void winFrameDisconnect(WinFrame* frame, void* host);
+static inline const char* winFrameListen(WinFrame* frame, void* host, int producer);
+static inline void winFrameReconnect(WinFrame* frame);
+static inline bool winFrameWaiting(WinFrame* frame);
 static inline void winFrameWake(const WinFrame* frame);
-static inline void winFrameCount(WinFrame* frame, void* host);
+static inline void winFrameCount(WinFrame* frame);
 static inline void winFrameAnnounce(WinFrame* frame, void* host, bool enabled, unsigned int window);
 static inline bool winFrameTake(WinFrame* frame);
 static inline bool winFramePresent(WinFrame* frame, void* host, int width, int height);
+static inline bool winFrameDevice(WinFrame* frame, void* host, unsigned int low, int high);
+static inline bool winFrameBuffers(WinFrame* frame, void* host, unsigned int width, unsigned int height);
+static inline bool winFrameTexture(WinFrame* frame, void* host, void* texture, unsigned int width, unsigned int height, bool bgra, unsigned int layers, unsigned int levels, unsigned int samples);
 static inline bool winFrameReceive(WinFrame* frame, void* host, void* message);
 
 static inline WinFrameArea winFitFrame(const WinFrame* frame, int width, int height) {
@@ -62,6 +103,107 @@ static inline void winFrameReset(WinFrame* frame) {
     (void)((frame->announcements = 0));
 }
 
+static inline void winFrameDropDevice(WinFrame* frame, void* host) {
+    (void)(winFrameReleaseDevice(host));
+    (void)((frame->hasDevice = false));
+    (void)((frame->bufferWidth = 0U));
+    (void)((frame->bufferHeight = 0U));
+    return;
+}
+
+static inline void winFrameDisconnect(WinFrame* frame, void* host) {
+    (void)(winFrameWatch(host, false));
+    if (frame->ready != NULL) {
+        (void)(CloseHandle(frame->ready));
+        (void)((frame->ready = NULL));
+    }
+    (void)(winFrameReset(frame));
+    if (frame->pipe != NULL) {
+        (void)(CloseHandle(frame->pipe));
+        (void)((frame->pipe = NULL));
+    }
+    (void)(winFrameDropDevice(frame, host));
+    (void)((frame->producer = 0U));
+    btrc_Span_char __btrc_span_1;
+    size_t __btrc_span_index_2;
+    (void)(((__btrc_span_1 = (btrc_Span_char){.data = frame->address, .length = ((size_t)96)}), (__btrc_span_index_2 = 0), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? ((__btrc_span_1.data[__btrc_span_index_2] = ((char)0)), true) : false)));
+    (void)((frame->width = 0));
+    (void)((frame->height = 0));
+    (void)(winFrameHide(host));
+    return;
+}
+
+static inline const char* winFrameListen(WinFrame* frame, void* host, int producer) {
+    (void)(winFrameDisconnect(frame, host));
+    if (producer <= 0) {
+        return NULL;
+    }
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = winFrameOpenPipe(host)));
+    if (!__btrc_call_result_1) {
+        if (frame->ready != NULL) {
+            (void)(CloseHandle(frame->ready));
+            (void)((frame->ready = NULL));
+        }
+        return NULL;
+    }
+    (void)(ConnectNamedPipe(frame->pipe, NULL));
+    (void)((frame->producer = ((unsigned int)producer)));
+    if (frame->announcing) {
+        (void)(winFrameWatch(host, true));
+    }
+    return frame->address;
+}
+
+static inline void winFrameReconnect(WinFrame* frame) {
+    (void)(DisconnectNamedPipe(frame->pipe));
+    (void)(ConnectNamedPipe(frame->pipe, NULL));
+    return;
+}
+
+static inline bool winFrameWaiting(WinFrame* frame) {
+    if (frame->pipe == NULL) {
+        return false;
+    }
+    int status = winFramePipeStatus(frame->pipe);
+    if (status == WIN_PIPE_IDLE) {
+        return false;
+    }
+    unsigned int __btrc_call_operand_1;
+    unsigned int __btrc_call_operand_2;
+    bool __btrc_call_result_3;
+    bool __btrc_cond_value_8;
+    __btrc_cond_value_8 = (!(!(status == WIN_PIPE_CONNECTED)));
+    if (__btrc_cond_value_8) {
+        (void)((__btrc_call_operand_1 = winFrameClient(frame->pipe)));
+        (void)((__btrc_call_operand_2 = frame->producer));
+        (void)((__btrc_call_result_3 = (__btrc_call_operand_1 == __btrc_call_operand_2)));
+        __btrc_cond_value_8 = (!(!__btrc_call_result_3));
+    }
+    if (__btrc_cond_value_8) {
+        int bytes = winFramePending(frame->pipe);
+        if (bytes == 0) {
+            return false;
+        }
+        unsigned int __btrc_call_operand_4;
+        unsigned int __btrc_call_operand_5;
+        bool __btrc_call_result_6;
+        bool __btrc_cond_value_7;
+        __btrc_cond_value_7 = (!(!(bytes > 0)));
+        if (__btrc_cond_value_7) {
+            (void)((__btrc_call_operand_4 = ((unsigned int)bytes)));
+            (void)((__btrc_call_operand_5 = winFrameMessageSize()));
+            (void)((__btrc_call_result_6 = (__btrc_call_operand_4 == __btrc_call_operand_5)));
+            __btrc_cond_value_7 = (!(!__btrc_call_result_6));
+        }
+        if (__btrc_cond_value_7) {
+            return true;
+        }
+    }
+    (void)(winFrameReconnect(frame));
+    return false;
+}
+
 static inline void winFrameWake(const WinFrame* frame) {
     if ((((unsigned int)frame->window) == ((unsigned int)0)) || (((unsigned int)frame->announcements) == ((unsigned int)0))) {
         return;
@@ -74,12 +216,12 @@ static inline void winFrameWake(const WinFrame* frame) {
     return;
 }
 
-static inline void winFrameCount(WinFrame* frame, void* host) {
+static inline void winFrameCount(WinFrame* frame) {
     bool __btrc_cond_value_1;
     __btrc_cond_value_1 = (!(!((!frame->announcing) || frame->counted)));
     if (!__btrc_cond_value_1) {
         bool __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = winFrameWaiting(host)));
+        (void)((__btrc_call_result_2 = winFrameWaiting(frame)));
         __btrc_cond_value_1 = (!(!(!__btrc_call_result_2)));
     }
     if (__btrc_cond_value_1) {
@@ -100,7 +242,7 @@ static inline void winFrameAnnounce(WinFrame* frame, void* host, bool enabled, u
     (void)((frame->announcing = enabled));
     (void)(winFrameWatch(host, enabled));
     if (enabled) {
-        (void)(winFrameCount(frame, host));
+        (void)(winFrameCount(frame));
     } else {
         (void)(winFrameReset(frame));
     }
@@ -125,6 +267,9 @@ static inline bool winFramePresent(WinFrame* frame, void* host, int width, int h
     if (result == WIN_FRAME_SHOWN) {
         return true;
     }
+    if (result == WIN_FRAME_LOST) {
+        (void)(winFrameDropDevice(frame, host));
+    }
     (void)((frame->width = ((result == WIN_FRAME_LOST) ? 0 : oldWidth)));
     (void)((frame->height = ((result == WIN_FRAME_LOST) ? 0 : oldHeight)));
     if (frame->width != 0) {
@@ -135,20 +280,94 @@ static inline bool winFramePresent(WinFrame* frame, void* host, int width, int h
     return false;
 }
 
+static inline bool winFrameDevice(WinFrame* frame, void* host, unsigned int low, int high) {
+    if ((frame->hasDevice && (frame->adapterLow == low)) && (frame->adapterHigh == high)) {
+        return true;
+    }
+    if (frame->width != 0) {
+        return false;
+    }
+    (void)(winFrameDropDevice(frame, host));
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = winFrameOpenDevice(host, low, high)));
+    if (!__btrc_call_result_1) {
+        (void)(winFrameDropDevice(frame, host));
+        return false;
+    }
+    (void)((frame->adapterLow = low));
+    (void)((frame->adapterHigh = high));
+    (void)((frame->hasDevice = true));
+    return true;
+}
+
+static inline bool winFrameBuffers(WinFrame* frame, void* host, unsigned int width, unsigned int height) {
+    if ((frame->bufferWidth == width) && (frame->bufferHeight == height)) {
+        return true;
+    }
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = winFrameResize(host, width, height)));
+    if (!__btrc_call_result_1) {
+        return false;
+    }
+    (void)((frame->bufferWidth = width));
+    (void)((frame->bufferHeight = height));
+    return true;
+}
+
+static inline bool winFrameTexture(WinFrame* frame, void* host, void* texture, unsigned int width, unsigned int height, bool bgra, unsigned int layers, unsigned int levels, unsigned int samples) {
+    bool __btrc_cond_value_1;
+    __btrc_cond_value_1 = (!(!((((!bgra) || (layers != 1U)) || (levels != 1U)) || (samples != 1U))));
+    if (!__btrc_cond_value_1) {
+        bool __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = btrcSharedFrameDimensions(((uint64_t)width), ((uint64_t)height))));
+        __btrc_cond_value_1 = (!(!(!__btrc_call_result_2)));
+    }
+    if (__btrc_cond_value_1) {
+        return false;
+    }
+    void* mutex = winFrameAcquire(texture);
+    if (mutex == NULL) {
+        return false;
+    }
+    bool __btrc_cond_value_3;
+    bool __btrc_call_result_4;
+    (void)((__btrc_call_result_4 = winFrameBuffers(frame, host, width, height)));
+    __btrc_cond_value_3 = (!(!__btrc_call_result_4));
+    if (__btrc_cond_value_3) {
+        bool __btrc_call_result_5;
+        (void)((__btrc_call_result_5 = winFrameCopy(host, texture)));
+        __btrc_cond_value_3 = (!(!__btrc_call_result_5));
+    }
+    bool copied = __btrc_cond_value_3;
+    bool __btrc_call_result_6;
+    (void)((__btrc_call_result_6 = winFrameRelease(mutex)));
+    if ((!__btrc_call_result_6) || (!copied)) {
+        return false;
+    }
+    bool __btrc_call_result_7;
+    (void)((__btrc_call_result_7 = winFramePresent(frame, host, ((int)width), ((int)height))));
+    return __btrc_call_result_7;
+}
+
 static inline bool winFrameReceive(WinFrame* frame, void* host, void* message) {
     bool __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = winFrameWaiting(host)));
+    (void)((__btrc_call_result_1 = winFrameWaiting(frame)));
     if (!__btrc_call_result_1) {
         return false;
     }
     (void)((frame->counted = false));
     bool __btrc_call_result_2;
-    (void)((__btrc_call_result_2 = winFrameRead(host, message)));
+    (void)((__btrc_call_result_2 = winFrameRead(frame->pipe, message)));
     if (!__btrc_call_result_2) {
+        (void)(winFrameReconnect(frame));
         return false;
     }
     bool accepted = winFrameImport(host, message);
-    (void)(winFrameReply(host, accepted));
-    (void)(winFrameCount(frame, host));
+    bool __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = winFrameReply(frame->pipe, accepted)));
+    if (!__btrc_call_result_3) {
+        (void)(winFrameReconnect(frame));
+    }
+    (void)(winFrameCount(frame));
     return accepted;
 }

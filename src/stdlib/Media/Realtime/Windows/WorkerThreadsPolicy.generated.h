@@ -5,13 +5,14 @@
 #include <limits.h>
 
 typedef struct BtrcRealtimePlatform BtrcRealtimePlatform;
-typedef struct WorkerThreadStart WorkerThreadStart;
+typedef struct WorkerLayout WorkerLayout;
 typedef struct WorkerPriority WorkerPriority;
 typedef struct WorkerSleep WorkerSleep;
 typedef struct WorkerThreads WorkerThreads;
 typedef struct WinCore WinCore;
 typedef struct WinEnrollment WinEnrollment;
 typedef struct WinThreadState WinThreadState;
+typedef struct WinWorker WinWorker;
 
 enum {
     WORKER_THREADS = 64,
@@ -19,6 +20,13 @@ enum {
     WORKER_FUTEX = 0,
     WORKER_ADDRESS = 1,
     WORKER_SEMAPHORE = 2
+};
+
+typedef void* (*__btrc_fn_ZQfk2t23_b8_766f6964p1n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0)(void*);
+
+struct WorkerLayout {
+    size_t header;
+    size_t stride;
 };
 
 struct WorkerPriority {
@@ -54,21 +62,28 @@ struct WinThreadState {
     bool changed;
 };
 
+struct WinWorker {
+    void* registration;
+};
+
 static inline WorkerSleep workerSleepTime(long long duration);
-static inline void workerThreadSleep(long long duration);
-static inline BtrcRealtimePlatform* workerThreadStorage(int workers, size_t header, size_t stride);
-static inline WorkerThreads workerThreads(int workers, long long period);
-static inline int workerThreadStart(WorkerThreads* threads, BtrcRealtimePlatform* platform, int index, WorkerThreadStart* start);
-static inline void workerThreadJoin(WorkerThreads* threads, BtrcRealtimePlatform* platform, int index);
+void btrcRealtimePlatformSleep(long long duration);
+void btrcRealtimePlatformClose(BtrcRealtimePlatform* platform);
+BtrcRealtimePlatform* btrcRealtimePlatformOpen(int workers, long long period);
+int btrcRealtimePlatformStart(BtrcRealtimePlatform* platform, int index, __btrc_fn_ZQfk2t23_b8_766f6964p1n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0 entry, void* argument);
+void btrcRealtimePlatformJoin(BtrcRealtimePlatform* platform, int index);
 static inline void workerThreadWake(BtrcRealtimePlatform* platform, void* word, int requested, int workers, int mode);
+long long btrcRealtimePlatformNow(void);
+long long btrcRealtimeMonotonicNanoseconds(void);
 static inline uint64_t winFileTime(uint32_t high, uint32_t low);
 static inline long long winCpuTime(uint32_t kernelHigh, uint32_t kernelLow, uint32_t userHigh, uint32_t userLow);
 static inline unsigned int winMilliseconds(WorkerSleep duration);
-static inline int winCores(void);
+int btrcRealtimePlatformPerformanceCores(void);
 static inline int winPromote(WinThreadState* driver);
 static inline int winDemote(WinThreadState* driver);
 static inline WinEnrollment winEnroll(BtrcRealtimePlatform* platform, int index);
-static inline void winLeave(void* registration);
+int btrcRealtimePlatformWorkerBegin(BtrcRealtimePlatform* platform, int index);
+void btrcRealtimePlatformWorkerEnd(BtrcRealtimePlatform* platform, int index);
 
 static inline WorkerSleep workerSleepTime(long long duration) {
     if (duration < 0LL) {
@@ -79,7 +94,7 @@ static inline WorkerSleep workerSleepTime(long long duration) {
     return time;
 }
 
-static inline void workerThreadSleep(long long duration) {
+void btrcRealtimePlatformSleep(long long duration) {
     WorkerSleep left = workerSleepTime(duration);
     while ((left.seconds > 0LL) || (left.nanoseconds > 0)) {
         WorkerSleep __btrc_call_result_1;
@@ -89,19 +104,39 @@ static inline void workerThreadSleep(long long duration) {
     return;
 }
 
-static inline BtrcRealtimePlatform* workerThreadStorage(int workers, size_t header, size_t stride) {
-    if (((workers < 0) || (workers > WORKER_THREADS)) || (stride > (((~((size_t)0)) - header) >> ((size_t)6)))) {
+void btrcRealtimePlatformClose(BtrcRealtimePlatform* platform) {
+    if (platform == NULL) {
+        return;
+    }
+    (void)(wtDispose(platform));
+    (void)(free(platform));
+    return;
+}
+
+BtrcRealtimePlatform* btrcRealtimePlatformOpen(int workers, long long period) {
+    WorkerLayout layout = wtLayout();
+    if (((workers < 0) || (workers > WORKER_THREADS)) || (layout.stride > (((~((size_t)0)) - layout.header) >> ((size_t)6)))) {
         return NULL;
     }
-    return ((BtrcRealtimePlatform*)calloc(((size_t)1), (header + (((size_t)workers) * stride))));
+    size_t bytes = (layout.header + (((size_t)workers) * layout.stride));
+    BtrcRealtimePlatform* platform = ((BtrcRealtimePlatform*)calloc(((size_t)1), bytes));
+    if (platform == NULL) {
+        return NULL;
+    }
+    WorkerThreads* threads = wtRoster(platform);
+    (void)((threads->capacity = workers));
+    (void)((threads->period = period));
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = wtPrepare(platform)));
+    if (__btrc_call_result_1 == 0) {
+        (void)(btrcRealtimePlatformClose(platform));
+        return NULL;
+    }
+    return platform;
 }
 
-static inline WorkerThreads workerThreads(int workers, long long period) {
-    WorkerThreads threads = (WorkerThreads){.capacity = workers, .period = period, .live = ((uint64_t)0)};
-    return threads;
-}
-
-static inline int workerThreadStart(WorkerThreads* threads, BtrcRealtimePlatform* platform, int index, WorkerThreadStart* start) {
+int btrcRealtimePlatformStart(BtrcRealtimePlatform* platform, int index, __btrc_fn_ZQfk2t23_b8_766f6964p1n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0 entry, void* argument) {
+    WorkerThreads* threads = wtRoster(platform);
     if ((index < 1) || (index > threads->capacity)) {
         return (-1);
     }
@@ -111,7 +146,7 @@ static inline int workerThreadStart(WorkerThreads* threads, BtrcRealtimePlatform
     __btrc_cond_value_1 = (!(!((threads->live & bit) != ((uint64_t)0))));
     if (!__btrc_cond_value_1) {
         int __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = wtCreate(platform, slot, start)));
+        (void)((__btrc_call_result_2 = wtCreate(platform, slot, entry, argument)));
         __btrc_cond_value_1 = (!(!(__btrc_call_result_2 != 0)));
     }
     if (__btrc_cond_value_1) {
@@ -124,7 +159,8 @@ static inline int workerThreadStart(WorkerThreads* threads, BtrcRealtimePlatform
     return 0;
 }
 
-static inline void workerThreadJoin(WorkerThreads* threads, BtrcRealtimePlatform* platform, int index) {
+void btrcRealtimePlatformJoin(BtrcRealtimePlatform* platform, int index) {
+    WorkerThreads* threads = wtRoster(platform);
     if ((index < 1) || (index > threads->capacity)) {
         return;
     }
@@ -159,6 +195,18 @@ static inline void workerThreadWake(BtrcRealtimePlatform* platform, void* word, 
     return;
 }
 
+long long btrcRealtimePlatformNow(void) {
+    uint64_t __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = winPerformanceNow()));
+    return ((long long)__btrc_call_result_1);
+}
+
+long long btrcRealtimeMonotonicNanoseconds(void) {
+    long long __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = btrcRealtimePlatformNow()));
+    return __btrc_call_result_1;
+}
+
 static inline uint64_t winFileTime(uint32_t high, uint32_t low) {
     return ((((uint64_t)high) << ((uint64_t)32)) | ((uint64_t)low));
 }
@@ -179,7 +227,7 @@ static inline unsigned int winMilliseconds(WorkerSleep duration) {
     return ((unsigned int)((ticks > 4294967294LL) ? 4294967294LL : ticks));
 }
 
-static inline int winCores(void) {
+int btrcRealtimePlatformPerformanceCores(void) {
     unsigned int capacity = wtTopology(NULL, 0U);
     if (capacity == 0U) {
         int processors = wtOnline();
@@ -299,9 +347,18 @@ static inline WinEnrollment winEnroll(BtrcRealtimePlatform* platform, int index)
     return enrollment;
 }
 
-static inline void winLeave(void* registration) {
-    if (registration != NULL) {
-        (void)(wtRevert(registration));
+int btrcRealtimePlatformWorkerBegin(BtrcRealtimePlatform* platform, int index) {
+    WinEnrollment worker = winEnroll(platform, index);
+    WinWorker* slot = wtWorker(platform, (index - 1));
+    (void)((slot->registration = worker.handle));
+    return worker.promoted;
+}
+
+void btrcRealtimePlatformWorkerEnd(BtrcRealtimePlatform* platform, int index) {
+    WinWorker* slot = wtWorker(platform, (index - 1));
+    if (slot->registration != NULL) {
+        (void)(wtRevert(slot->registration));
+        (void)((slot->registration = NULL));
     }
     return;
 }

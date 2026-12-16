@@ -311,15 +311,6 @@ enum {
 };
 
 @noThrow
-bool powerWindowsReports(int kind, bool suspend, bool settings, bool lid) {
-	if (powerSleepEvent(kind)) { return suspend; }
-	if (!settings) { return false; }
-	if (powerDisplayEvent(kind)) { return suspend; }
-	if (powerLidEvent(kind)) { return lid; }
-	return powerBatteryEvent(kind);
-}
-
-@noThrow
 bool powerWantsSetting(struct BtrcPowerDesktop* state, int setting) {
 	if (setting == POWER_SETTING_LID) { return state->reportsLid; }
 	if (setting == POWER_SETTING_DISPLAY) { return state->reportsDisplay; }
@@ -334,4 +325,100 @@ void powerWindowsSetting(struct BtrcPowerRing* ring, struct BtrcPowerDesktop* st
 	if (setting == POWER_SETTING_LID || setting == POWER_SETTING_DISPLAY) {
 		powerSwitchChanged(ring, state, setting == POWER_SETTING_LID, value == 0U ? 1 : 0, true);
 	}
+}
+
+// The platform supplies only the probes it implements. A missing probe
+// means unsupported. Query just the requested feature, since a probe may
+// have to run on the main thread or load a system library.
+struct BtrcPowerCapabilities {
+	CFunction<int> displayLock;
+	CFunction<int> systemLock;
+	CFunction<int> sleep;
+	CFunction<int> display;
+	CFunction<int> lid;
+	CFunction<int> battery;
+	const char* unsupported;
+	const char* unavailable;
+};
+
+@noThrow
+int powerAvailable() { return 1; }
+
+@noThrow
+bool powerMissing(CFunction<int> probe) { return probe == (CFunction<int>)null; }
+
+@noThrow
+int powerSupportsLock(const struct BtrcPowerCapabilities* caps, int kind) {
+	if (kind == BTRC_WAKE_LOCK_DISPLAY) { return powerMissing(caps->displayLock) ? 0 : caps->displayLock(); }
+	if (kind == BTRC_WAKE_LOCK_SYSTEM) { return powerMissing(caps->systemLock) ? 0 : caps->systemLock(); }
+	return 0;
+}
+
+// Only the browser requires a preflight. On other platforms attempting
+// the operation supplies a more specific reason for a refusal.
+@noThrow
+const char* powerLockProblem(const struct BtrcPowerCapabilities* caps, int kind) {
+	if (!powerLockKind(kind) ||
+		(kind == BTRC_WAKE_LOCK_DISPLAY && powerMissing(caps->displayLock)) ||
+		(kind == BTRC_WAKE_LOCK_SYSTEM && powerMissing(caps->systemLock))) {
+		return caps->unsupported != null ? caps->unsupported : "no such kind of wake lock";
+	}
+	if (caps->unavailable != null && powerSupportsLock(caps, kind) == 0) { return caps->unavailable; }
+	return null;
+}
+
+@noThrow
+int powerReports(const struct BtrcPowerCapabilities* caps, int kind) {
+	if (powerSleepEvent(kind)) { return powerMissing(caps->sleep) ? 0 : caps->sleep(); }
+	if (powerDisplayEvent(kind)) { return powerMissing(caps->display) ? 0 : caps->display(); }
+	if (powerLidEvent(kind)) { return powerMissing(caps->lid) ? 0 : caps->lid(); }
+	if (powerBatteryEvent(kind)) { return powerMissing(caps->battery) ? 0 : caps->battery(); }
+	return 0;
+}
+
+// A single subscription batch owns every Windows notification handle.
+// Slot zero is suspend/resume. Setting slots follow in registration order.
+enum { POWER_SUSPEND = -1 };
+struct BtrcPowerSubscriptions {
+	void* handles[POWER_SETTING_COUNT + 1];
+	CFunction<uint32_t, struct BtrcPowerMonitor*, int, void**> subscribe;
+	CFunction<void, int, void*> unsubscribe;
+};
+
+@noThrow
+void powerCancelSubscriptions(struct BtrcPowerSubscriptions* batch) {
+	Span<void*> handles = Span(batch->handles, (size_t)(POWER_SETTING_COUNT + 1));
+	for (size_t i = handles.length; i > (size_t)0; i--) {
+		size_t slot = i - (size_t)1;
+		void* handle = handles.getOr(slot, null);
+		if (handle == null) { continue; }
+		batch->unsubscribe((int)slot - 1, handle);
+		handles.trySet(slot, null);
+	}
+}
+
+struct BtrcPowerRegistration {
+	int setting;
+	uint32_t status;
+};
+
+@noThrow
+struct BtrcPowerRegistration powerRegisterNotifications(struct BtrcPowerSubscriptions* batch,
+	struct BtrcPowerMonitor* monitor, struct BtrcPowerDesktop* state, bool suspend, bool settings) {
+	struct BtrcPowerRegistration failure = {};
+	Span<void*> handles = Span(batch->handles, (size_t)(POWER_SETTING_COUNT + 1));
+	for (size_t slot = (size_t)0; slot < handles.length; slot++) {
+		int setting = (int)slot - 1;
+		if (setting == POWER_SUSPEND ? !suspend : !settings || !powerWantsSetting(state, setting)) { continue; }
+		void* handle = null;
+		uint32_t status = batch->subscribe(monitor, setting, &handle);
+		if (status != 0U) {
+			failure.setting = setting;
+			failure.status = status;
+			powerCancelSubscriptions(batch);
+			return failure;
+		}
+		handles.trySet(slot, handle);
+	}
+	return failure;
 }

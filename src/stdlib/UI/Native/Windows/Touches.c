@@ -4,11 +4,13 @@
 #include <hidpi.h>
 #include <stddef.h>
 #include <stdint.h>
+static struct BtrcWinPad *openPad(HANDLE device);
+static void readReport(unsigned int window, struct BtrcWinPad *pad, char *report, unsigned int length);
 #include "Win32TouchesPolicy.generated.h"
 
 /* Window messages run on the UI thread. Nested dispatch from an application
  * filter must leave the outer report and any later packets in it intact. */
-static WinTouchPool touchPool;
+static WinTouchPool touchPool = {.nextDevice = 1u};
 static POINTER_TOUCH_INFO pointerContacts[WIN_PAD_CONTACTS];
 static bool pointerBusy;
 static union {
@@ -27,22 +29,10 @@ typedef struct {
     HIDP_VALUE_CAPS x, y;
 } FingerCollection;
 
-typedef struct BtrcWinPad {
-    struct BtrcWinPad *next;
-    HANDLE device;
-    WinPadState state;
-    PHIDP_PREPARSED_DATA descriptor;
-    FingerCollection *fingers;
-    int fingerCount;
-    USAGE *buttons;
-    ULONG buttonCapacity;
-} BtrcWinPad;
-
 typedef BOOL (WINAPI *RegisterPad)(HWND, BOOL);
 static RegisterPad registerPad;
 static BtrcWinGetTouchFrame padFrame;
 static bool rawRegistered;
-static unsigned nextDevice = 1;
 
 static FARPROC userFunction(HMODULE user, const char *name, WORD ordinal) {
     FARPROC function = GetProcAddress(user, name);
@@ -77,11 +67,6 @@ static double dimension(const HIDP_VALUE_CAPS *axis) {
                            (double)axis->LogicalMax - axis->LogicalMin, axis->Units, axis->UnitsExp);
 }
 
-static void freePad(BtrcWinPad *pad) {
-    free(pad->descriptor);
-    free(pad->buttons); free(pad->fingers); free(pad);
-}
-
 static BtrcWinPad *openPad(HANDLE device) {
     UINT size = 0;
     if (GetRawInputDeviceInfoW(device, RIDI_PREPARSEDDATA, NULL, &size) == (UINT)-1 || !size) return NULL;
@@ -93,13 +78,14 @@ static BtrcWinPad *openPad(HANDLE device) {
         HidP_GetCaps(p->descriptor, &caps) != HIDP_STATUS_SUCCESS || caps.UsagePage != DIGITIZER || caps.Usage != PAD) goto failed;
     ULONG links = caps.NumberLinkCollectionNodes;
     HIDP_LINK_COLLECTION_NODE *nodes = calloc(links, sizeof *nodes);
-    p->fingers = calloc(links, sizeof *p->fingers);
+    FingerCollection *fingers = calloc(links, sizeof *fingers);
+    p->fingers = fingers;
     if (!nodes || !p->fingers || HidP_GetLinkCollectionNodes(nodes, &links, p->descriptor) != HIDP_STATUS_SUCCESS) {
         free(nodes); goto failed;
     }
     for (ULONG i = 1; i < links; i++) {
         if (nodes[i].LinkUsagePage != DIGITIZER || nodes[i].LinkUsage != FINGER || nodes[i].IsAlias) continue;
-        FingerCollection *f = &p->fingers[p->fingerCount];
+        FingerCollection *f = &fingers[p->fingerCount];
         f->link = (USHORT)i;
         USHORT nx = 1, ny = 1;
         if (HidP_GetSpecificValueCaps(HidP_Input, DESKTOP, f->link, AXIS_X, &f->x, &nx, p->descriptor) != HIDP_STATUS_SUCCESS ||
@@ -111,8 +97,7 @@ static BtrcWinPad *openPad(HANDLE device) {
     p->buttonCapacity = HidP_MaxUsageListLength(HidP_Input, DIGITIZER, p->descriptor);
     p->buttons = calloc(p->buttonCapacity, sizeof *p->buttons);
     if (!p->fingerCount || !p->buttons || !p->buttonCapacity) goto failed;
-    p->device = device; p->state.serial = nextDevice++;
-    p->state.width = dimension(&p->fingers[0].x); p->state.height = dimension(&p->fingers[0].y);
+    p->state.width = dimension(&fingers[0].x); p->state.height = dimension(&fingers[0].y);
     return p;
 failed:
     freePad(p); return NULL;
@@ -122,21 +107,23 @@ static double normalize(ULONG raw, const HIDP_VALUE_CAPS *axis) {
     return winPadCoordinate(raw, axis->LogicalMin, axis->LogicalMax, axis->BitSize);
 }
 
-static void readReport(BtrcShimWindow *window, BtrcWinPad *p, char *report, ULONG length) {
+static void readReport(unsigned int window, BtrcWinPad *p, char *report, unsigned int length) {
+    FingerCollection *fingers = p->fingers;
     ULONG count = 0, scan = 0;
     if (HidP_GetUsageValue(HidP_Input,DIGITIZER,0,CONTACT_COUNT,&count,p->descriptor,report,length) != HIDP_STATUS_SUCCESS) return;
     HidP_GetUsageValue(HidP_Input,DIGITIZER,0,SCAN_TIME,&scan,p->descriptor,report,length);
     if (!winPadBegin(&p->state, count, scan)) return;
     for (int i = 0; i < p->fingerCount; i++) {
-        FingerCollection *f = &p->fingers[i];
+        FingerCollection *f = &fingers[i];
         ULONG id=0, x=0, y=0, buttons=p->buttonCapacity;
         if (HidP_GetUsageValue(HidP_Input,DIGITIZER,f->link,CONTACT_ID,&id,p->descriptor,report,length) != HIDP_STATUS_SUCCESS ||
             HidP_GetUsageValue(HidP_Input,DESKTOP,f->link,AXIS_X,&x,p->descriptor,report,length) != HIDP_STATUS_SUCCESS ||
             HidP_GetUsageValue(HidP_Input,DESKTOP,f->link,AXIS_Y,&y,p->descriptor,report,length) != HIDP_STATUS_SUCCESS ||
             HidP_GetUsages(HidP_Input,DIGITIZER,f->link,p->buttons,&buttons,p->descriptor,report,length) != HIDP_STATUS_SUCCESS) continue;
+        if (buttons > p->buttonCapacity) continue;
         bool down = winPadTip(p->buttons, buttons, TIP);
         if (winPadAdd(&p->state, id, down, normalize(x, &f->x), normalize(y, &f->y))) {
-            winPadEmit(&touchPool, &p->state, window->id, false);
+            winPadEmit(&touchPool, &p->state, window, false);
             return;
         }
     }
@@ -153,30 +140,14 @@ static void rawInput(BtrcShimWindow *window, HRAWINPUT input) {
     UINT bytes = GetRawInputData(input,RID_INPUT,raw,&size,sizeof(RAWINPUTHEADER));
     if (bytes > capacity || bytes < offsetof(RAWINPUT,data.hid.bRawData) || raw->header.dwType != RIM_TYPEHID) goto done;
     RAWHID *hid = &raw->data.hid;
-    if (!hid->dwSizeHid || (uint64_t)hid->dwSizeHid * hid->dwCount > bytes - offsetof(RAWINPUT,data.hid.bRawData)) goto done;
-    BtrcWinPad *p = window->pads;
-    while (p && p->device != raw->header.hDevice) p = p->next;
-    if (!p) {
-        p = openPad(raw->header.hDevice);
-        if (!p) goto done;
-        p->next = window->pads; window->pads = p;
-    }
-    /* A pointer-delivered gesture that started before the HID collection was
-     * seen keeps that source until its last contact lifts. */
-    if (!window->pointerPadActive) {
-        for (ULONG i = 0; i < hid->dwCount; i++) readReport(window,p,(char *)hid->bRawData+(size_t)i*hid->dwSizeHid,hid->dwSizeHid);
-    }
+    winPadReports(&touchPool, window, raw->header.hDevice, (char *)hid->bRawData,
+                  bytes - offsetof(RAWINPUT,data.hid.bRawData), hid->dwSizeHid, hid->dwCount);
 done:
     if (shared) rawBusy = false; else free(raw);
 }
 
 void btrcWinTouchReset(BtrcShimWindow *window) {
-    while (window->pads) {
-        BtrcWinPad *p = window->pads;
-        window->pads = p->next; freePad(p);
-    }
-    window->pointerPadActive = false;
-    window->lastPointerDevice = NULL;
+    winTouchReset(window);
 }
 
 static void pointerFrame(BtrcShimWindow *window, UINT32 id) {
@@ -188,10 +159,7 @@ static void pointerFrame(BtrcShimWindow *window, UINT32 id) {
 void btrcWinReadTouchFrame(BtrcShimWindow *window, const POINTER_INFO *info, BtrcWinGetTouchFrame readFrame) {
     if (!readFrame || (info->pointerType != PT_TOUCH && info->pointerType != PT_TOUCHPAD)) return;
     bool pad = info->pointerType == PT_TOUCHPAD;
-    if (pad && !window->pointerPadActive) {
-        for (BtrcWinPad *device = window->pads; device; device = device->next) if (device->state.delivered) return;
-    }
-    if (!winPointerAccept(window, info->sourceDevice, info->frameId)) return;
+    if (!winPointerAccept(window, info->sourceDevice, info->frameId, pad)) return;
     UINT32 count = 0;
     if (!readFrame(info->pointerId,&count,NULL) || !count) return;
     bool shared = !pointerBusy && count <= WIN_PAD_CONTACTS;
@@ -230,14 +198,6 @@ void btrcWinObserveTouch(BtrcShimWindow *window, UINT message, WPARAM w, LPARAM 
     if (message == WM_INPUT) rawInput(window,(HRAWINPUT)l);
     else if (message == WM_POINTERDOWN || message == WM_POINTERUPDATE || message == WM_POINTERUP || message == WM_POINTERCAPTURECHANGED) pointerFrame(window,GET_POINTERID_WPARAM(w));
     else if (message == WM_INPUT_DEVICE_CHANGE && w == GIDC_REMOVAL) {
-        for (BtrcWinPad **at = &window->pads; *at; at = &(*at)->next) {
-            BtrcWinPad *p = *at;
-            if (p->device == (HANDLE)l) {
-                *at = p->next;
-                winPadEmit(&touchPool, &p->state, window->id, true);
-                freePad(p);
-                break;
-            }
-        }
+        winPadRemove(&touchPool, window, (HANDLE)l);
     }
 }

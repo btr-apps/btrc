@@ -2,17 +2,27 @@
 //! A fragment keeps its (view, key) identity. A lookup borrows live nodes
 //! for one call and never retains pointers into the next commit.
 
+struct ImeRect {
+	int left;
+	int top;
+	int right;
+	int bottom;
+};
+
 struct BtrcShimWindow {
 	void* handle;
 	unsigned int id;
 	bool textInput;
 	bool composing;
+	struct ImeRect textArea;
 };
 
+enum { UIA_PICK_NONE, UIA_PICK_NODE, UIA_PICK_ROOT, UIA_PICK_GONE };
+
 struct UiaPick {
-	struct BtrcShimAccessibleView* view;
-	struct BtrcShimAccessible* element;
-	bool root;
+	int kind;
+	unsigned int view;
+	long long key;
 };
 
 struct UiaChanges {
@@ -33,6 +43,7 @@ struct UiaChanges {
 @noThrow bool btrcUiaSupports(int role, int pattern);
 @noThrow int btrcUiaToggleState(unsigned int state);
 @noThrow struct BtrcShimWindow* btrcWinWindowOf(void* handle);
+@noThrow struct BtrcShimAccessibleView* btrcShimAccessibleViews(struct BtrcShimWindow* window);
 @noThrow struct BtrcShimAccessibleView* btrcShimAccessibleViewOf(struct BtrcShimWindow* window, unsigned int view);
 @noThrow bool btrcShimAccessibilityRequest(struct BtrcShimWindow* window, unsigned int view, long long key, int action);
 @noThrow bool btrcWinPush(const struct BtrcShimEvent* event, const char* text);
@@ -59,7 +70,10 @@ struct UiaChanges {
 @noThrow bool uiaBoolProperty(void* node, bool focus);
 @noThrow int btrcUiaPatternFor(int role);
 @noThrow bool uiaPatternValue(void* node, int pattern, char* target, size_t size);
-@noThrow bool uiaBounds(void* node, struct BtrcShimExposed* out);
+@noThrow double btrcWinScale(void* handle);
+@noThrow void uiaOrigin(void* handle, int* x, int* y);
+@noThrow bool uiaHitAt(void* root, double x, double y, unsigned int* view, long long* key);
+@noThrow void uiaNotify(void* root, const char* text, bool assertive);
 @noThrow void* uiaParent(void* node);
 @noThrow uint32_t btrcUiaRelease(void* node);
 @noThrow bool uiaIsRoot(void* node);
@@ -78,39 +92,77 @@ enum {
 	UIA_WALK_LAST
 };
 
+// Resolve a fragment against the current commit for every provider call.
+// Roots identify a live window without naming an element in a view.
+struct UiaTarget {
+	struct BtrcShimWindow* window;
+	struct BtrcShimAccessibleView* view;
+	struct BtrcShimAccessible* element;
+	bool available;
+};
+
+@noThrow
+struct UiaTarget uiaResolve(void* handle, bool root, unsigned int id, long long key) {
+	struct UiaTarget target = {};
+	target.window = btrcWinWindowOf(handle);
+	if (target.window == null) { return target; }
+	if (root) { target.available = true; return target; }
+	target.view = btrcShimAccessibleViewOf(target.window, id);
+	if (target.view != null) { target.element = btrcShimAccessibleNode(target.view, key); }
+	target.available = target.element != null;
+	return target;
+}
+
+@noThrow
+int uiaAvailablePattern(struct UiaTarget target) {
+	if (!target.available) { return -1; }
+	return target.element == null ? 0 : btrcUiaPatternFor(target.element->role);
+}
+
+@noThrow
+struct UiaPick uiaPickNode(unsigned int view, long long key) {
+	struct UiaPick pick = {};
+	pick.kind = UIA_PICK_NODE;
+	pick.view = view;
+	pick.key = key;
+	return pick;
+}
+
 // The shared shim commits parents before children, normalizing an absent
 // parent to -1. A top-level sibling can belong to another view.
 @noThrow
-struct UiaPick uia_navigate(struct BtrcShimWindow* window, struct BtrcShimAccessibleView* first,
-		struct BtrcShimAccessibleView* source, struct BtrcShimAccessible* element, int direction) {
+struct UiaPick uiaNavigate(struct UiaTarget target, int direction) {
 	struct UiaPick pick = {};
+	if (!target.available) { pick.kind = UIA_PICK_GONE; return pick; }
+	struct BtrcShimAccessible* element = target.element;
 	bool children = direction == UIA_WALK_FIRST || direction == UIA_WALK_LAST;
 	if (element == null && !children) { return pick; }
 	long long parent = element == null ? -1LL : element->parent;
 	if (direction == UIA_WALK_PARENT) {
-		if (parent >= 0LL) { pick.element = btrcShimAccessibleNode(source, parent); }
-		pick.root = pick.element == null;
-		if (!pick.root) { pick.view = source; }
+		if (parent >= 0LL && btrcShimAccessibleNode(target.view, parent) != null) {
+			return uiaPickNode(target.view->view, parent);
+		}
+		pick.kind = UIA_PICK_ROOT;
+		pick.key = -1LL;
 		return pick;
 	}
 	if (children && element != null) { parent = element->key; }
 	bool local = parent >= 0LL;
 	bool after = false;
-	struct BtrcShimAccessibleView* view = local ? source : first;
+	struct BtrcShimAccessibleView* view = local ? target.view : btrcShimAccessibleViews(target.window);
 	while (view != null) {
-		int count = view->window == window ? view->count : 0;
-		for (int i = 0; i < count; i++) {
-			struct BtrcShimAccessible* candidate = &view->nodes[i];
-			if (candidate == element) {
-				if (direction == UIA_WALK_PREVIOUS) { return pick; }
-				after = true;
-				continue;
+		if (view->window == target.window && view->count > 0) {
+			for candidate in Span(view->nodes, (size_t)view->count) {
+				if (view == target.view && element != null && candidate.key == element->key) {
+					if (direction == UIA_WALK_PREVIOUS) { return pick; }
+					after = true;
+					continue;
+				}
+				if (direction == UIA_WALK_NEXT && !after) { continue; }
+				if (local ? candidate.parent != parent : candidate.parent >= 0LL) { continue; }
+				pick = uiaPickNode(view->view, candidate.key);
+				if (direction == UIA_WALK_FIRST || direction == UIA_WALK_NEXT) { return pick; }
 			}
-			if (direction == UIA_WALK_NEXT && !after) { continue; }
-			if (local ? candidate->parent != parent : candidate->parent >= 0LL) { continue; }
-			pick.view = view;
-			pick.element = candidate;
-			if (direction == UIA_WALK_FIRST || direction == UIA_WALK_NEXT) { return pick; }
 		}
 		view = local ? null : view->next;
 	}
@@ -120,29 +172,6 @@ struct UiaPick uia_navigate(struct BtrcShimWindow* window, struct BtrcShimAccess
 @noThrow
 bool uia_focused(const struct BtrcShimAccessible* element) {
 	return (element->state & (unsigned int)BTRC_SHIM_ACCESSIBLE_FOCUSED) != 0u;
-}
-
-@noThrow
-struct UiaPick uia_find(struct BtrcShimWindow* window, struct BtrcShimAccessibleView* first, bool focus, double x, double y) {
-	struct UiaPick pick = {};
-	for (struct BtrcShimAccessibleView* view = first; view != null; view = view->next) {
-		if (view->window != window) { continue; }
-		if (focus) {
-			for (int i = 0; i < view->count; i++) {
-				if (uia_focused(&view->nodes[i])) {
-					pick.element = &view->nodes[i];
-					break;
-				}
-			}
-		} else {
-			pick.element = btrcShimAccessibleHit(view, x, y);
-		}
-		if (pick.element != null) {
-			pick.view = view;
-			break;
-		}
-	}
-	return pick;
 }
 
 // Changed order is uncommon. Index the old keys lazily after the first
@@ -265,7 +294,11 @@ struct UiaBox {
 };
 
 @noThrow
-struct UiaBox uia_screen(double scale, int x, int y, double left, double top, double width, double height) {
+struct UiaBox uia_screen(void* handle, double left, double top, double width, double height) {
+	int x = 0;
+	int y = 0;
+	uiaOrigin(handle, &x, &y);
+	double scale = btrcWinScale(handle);
 	struct UiaBox box = {};
 	box.left = (double)x + left * scale;
 	box.top = (double)y + top * scale;
@@ -275,7 +308,11 @@ struct UiaBox uia_screen(double scale, int x, int y, double left, double top, do
 }
 
 @noThrow
-struct UiaBox uia_local(double scale, int x, int y, double left, double top, double width, double height) {
+struct UiaBox uia_local(void* handle, double left, double top, double width, double height) {
+	int x = 0;
+	int y = 0;
+	uiaOrigin(handle, &x, &y);
+	double scale = btrcWinScale(handle);
 	struct UiaBox box = {};
 	box.left = (left - (double)x) / scale;
 	box.top = (top - (double)y) / scale;
@@ -284,37 +321,84 @@ struct UiaBox uia_local(double scale, int x, int y, double left, double top, dou
 	return box;
 }
 
+@noThrow
+struct UiaPick uiaFind(void* handle, bool focus, double x, double y) {
+	struct UiaPick pick = {};
+	struct BtrcShimWindow* window = btrcWinWindowOf(handle);
+	if (window == null) {
+		if (!focus) { pick.kind = UIA_PICK_GONE; }
+		return pick;
+	}
+	struct UiaBox point = {};
+	if (!focus) { point = uia_local(handle, x, y, 0.0, 0.0); }
+	for (struct BtrcShimAccessibleView* view = btrcShimAccessibleViews(window); view != null; view = view->next) {
+		if (view->window != window || view->count <= 0) { continue; }
+		if (focus) {
+			for node in Span(view->nodes, (size_t)view->count) {
+				if (uia_focused(&node)) { return uiaPickNode(view->view, node.key); }
+			}
+		} else {
+			struct BtrcShimAccessible* hit = btrcShimAccessibleHit(view, point.left, point.top);
+			if (hit != null) { return uiaPickNode(view->view, hit->key); }
+		}
+	}
+	return pick;
+}
+
+@noThrow bool uiaNativeBounds(void* node, struct UiaBox* rect);
+
+@noThrow
+void btrcShimAccessibilitySpeak(struct BtrcShimWindow* window, const char* text, bool assertive) {
+	if (UiaClientsAreListening() == 0) { return; }
+	void* root = btrcUiaMake(window->handle, true, 0U, -1LL);
+	if (root == null) { return; }
+	uiaNotify(root, text, assertive);
+	btrcUiaRelease(root);
+}
+
+@noThrow
+int btrcShimAccessibilityPlatformCount(struct BtrcShimWindow* window, struct BtrcShimAccessibleView* view) {
+	(void)window;
+	return view->count;
+}
+
+// Sample the pixel center. UI Automation searches every drawn view on
+// the window, but a key is meaningful only within the requested view.
+@noThrow
+long long btrcShimAccessibilityPlatformKeyAt(struct BtrcShimWindow* window,
+		struct BtrcShimAccessibleView* view, double x, double y) {
+	void* root = btrcUiaMake(window->handle, true, 0U, -1LL);
+	if (root == null) { return -1LL; }
+	struct UiaBox screen = uia_screen(window->handle, x, y, 0.0, 0.0);
+	unsigned int hitView = 0U;
+	long long key = -1LL;
+	bool found = uiaHitAt(root, screen.left + 0.5, screen.top + 0.5, &hitView, &key);
+	btrcUiaRelease(root);
+	return found && hitView == view->view ? key : -1LL;
+}
+
 // IMM32 offsets count UTF-16 units. The shim's composition offsets count
-// Unicode scalars. Keep both directions consistent at surrogate pairs.
+// Unicode scalars. Convert only when receiving native input.
 @noThrow
 bool uia_low_surrogate(uint16_t unit) {
 	return unit >= 0xdc00 && unit <= 0xdfff;
 }
 
 @noThrow
-int uia_characters(const uint16_t* text, int caret) {
+int uia_characters(Span<const uint16_t> text, int caret) {
 	int count = 0;
-	for (int i = 0; i < caret && text[i] != 0; i++) {
-		if (!uia_low_surrogate(text[i])) { count++; }
+	for (size_t i = 0; i < text.length && (caret < 0 || i < (size_t)caret); i++) {
+		uint16_t unit = text.getOr(i, (uint16_t)0);
+		if (unit == 0) { break; }
+		if (!uia_low_surrogate(unit)) { count++; }
 	}
 	return count;
-}
-
-@noThrow
-int uia_units(const uint16_t* text, int characters) {
-	int units = 0;
-	for (int i = 0; text[units] != 0 && i < characters; i++) {
-		uint16_t unit = text[units];
-		units++;
-		if (unit >= 0xd800 && unit <= 0xdbff && uia_low_surrogate(text[units])) { units++; }
-	}
-	return units;
 }
 
 // Read through the provider interfaces so callers see the same value and
 // hierarchy as a UI Automation client. The caller owns the first node.
 @noThrow
-bool uiaRead(void* node, const struct BtrcShimAccessible* element, int count, struct BtrcShimExposed* out) {
+bool uiaRead(void* handle, void* node, const struct BtrcShimAccessible* element, int count, struct BtrcShimExposed* out) {
 	int type = uiaControlType(node);
 	if (type < 0) { return false; }
 	btrcShimAccessibleCopy(out->role, sizeof(out->role), btrcUiaControlTypeName(type));
@@ -327,7 +411,14 @@ bool uiaRead(void* node, const struct BtrcShimAccessible* element, int count, st
 	if (pattern == 0 || !uiaPatternValue(node, pattern, out->value, sizeof(out->value))) {
 		btrcShimAccessibleCopy(out->value, sizeof(out->value), element->value);
 	}
-	uiaBounds(node, out);
+	struct UiaBox rect = {};
+	if (uiaNativeBounds(node, &rect)) {
+		struct UiaBox local = uia_local(handle, rect.left, rect.top, rect.width, rect.height);
+		out->x = local.left;
+		out->y = local.top;
+		out->width = local.width;
+		out->height = local.height;
+	}
 	int depth = 0;
 	void* walk = uiaParent(node);
 	while (walk != null) {
@@ -344,29 +435,39 @@ bool uiaRead(void* node, const struct BtrcShimAccessible* element, int count, st
 	return true;
 }
 
-struct ImeRect {
-	int left;
-	int top;
-	int right;
-	int bottom;
-};
+@noThrow void imePosition(void* context, struct BtrcShimWindow* window);
+@noThrow void* ImmGetContext(void* handle);
+@noThrow int ImmReleaseContext(void* handle, void* context);
 
 @noThrow
-struct ImeRect imeArea(double scale, int x, int y, int width, int height) {
-	struct ImeRect area = {};
-	area.left = (int)((double)x * scale);
-	area.top = (int)((double)y * scale);
-	area.right = (int)(((double)x + (double)width) * scale);
-	area.bottom = (int)(((double)y + (double)height) * scale);
-	return area;
+void btrcWinImePlace(struct BtrcShimWindow* window) {
+	void* context = ImmGetContext(window->handle);
+	if (context == null) { return; }
+	imePosition(context, window);
+	ImmReleaseContext(window->handle, context);
+}
+
+// The window stores client pixels. IME expects the exclusion rectangle
+// there, while the accessibility query reports its position on screen.
+@noThrow
+void btrcShimWindowSetTextInputArea(struct BtrcShimWindow* window, int x, int y, int width, int height) {
+	double scale = btrcWinScale(window->handle);
+	window->textArea.left = (int)((double)x * scale);
+	window->textArea.top = (int)((double)y * scale);
+	window->textArea.right = (int)(((double)x + (double)width) * scale);
+	window->textArea.bottom = (int)(((double)y + (double)height) * scale);
+	if (window->textInput) { btrcWinImePlace(window); }
 }
 
 @noThrow
-double imeComponent(int component, int x, int y, int left, int top, int right, int bottom) {
-	if (component == 0) { return (double)x + (double)left; }
-	if (component == 1) { return (double)y + (double)top; }
-	if (component == 2) { return (double)right - (double)left; }
-	return (double)bottom - (double)top;
+double btrcShimWindowTextInputCaret(struct BtrcShimWindow* window, int component) {
+	if (component == 2) { return (double)window->textArea.right - (double)window->textArea.left; }
+	if (component != 0 && component != 1) { return (double)window->textArea.bottom - (double)window->textArea.top; }
+	int x = 0;
+	int y = 0;
+	uiaOrigin(window->handle, &x, &y);
+	if (component == 0) { return (double)x + (double)window->textArea.left; }
+	return (double)y + (double)window->textArea.top;
 }
 
 @noThrow
@@ -392,7 +493,7 @@ enum { IME_LOCAL_UNITS = 256, IME_LOCAL_BYTES = 768 };
 // The input method can finish one composition and begin another in a
 // single message. Clear the previous composition before sending its result.
 @noThrow
-void imeText(struct BtrcShimWindow* window, const uint16_t* text, bool result, int caret) {
+void imeText(struct BtrcShimWindow* window, const uint16_t* text, bool result, int offset) {
 	if (result) { imeEnd(window); }
 	char local[IME_LOCAL_BYTES];
 	char* narrow = &local[0];
@@ -402,8 +503,7 @@ void imeText(struct BtrcShimWindow* window, const uint16_t* text, bool result, i
 		if (narrow[0] != 0) { imePush(window, false, 0, narrow); }
 	} else {
 		window->composing = narrow[0] != 0;
-		int units = caret < 0 ? (int)wcslen(text) : caret;
-		imePush(window, true, uia_characters(text, units), narrow);
+		imePush(window, true, offset, narrow);
 	}
 	if (narrow != &local[0]) { free(narrow); }
 }
@@ -413,8 +513,13 @@ bool imeDeliver(struct BtrcShimWindow* window, const char* text, bool result, in
 	if (window == null || !window->textInput) { return false; }
 	uint16_t* wide = btrcWinWide(text);
 	if (wide == null) { return false; }
-	int caret = result ? 0 : uia_units(wide, start);
-	imeText(window, wide, result, caret);
+	int offset = 0;
+	if (!result && start > 0) {
+		Span<const uint16_t> units = Span((const uint16_t*)wide, wcslen(wide));
+		int count = uia_characters(units, -1);
+		offset = start < count ? start : count;
+	}
+	imeText(window, wide, result, offset);
 	free(wide);
 	return true;
 }
@@ -434,9 +539,12 @@ void imeReadText(struct BtrcShimWindow* window, void* context, bool result, bool
 	}
 	int written = bytes == 0 ? 0 : imeRead(context, result, text, (uint32_t)bytes);
 	if (written >= 0 && written <= bytes && (written & 1) == 0) {
-		text[written / 2] = 0;
+		Span<uint16_t> buffer = Span(text, units + (size_t)1);
+		size_t length = (size_t)written / sizeof(uint16_t);
+		buffer.trySet(length, (uint16_t)0);
 		int caret = cursor ? imeCursor(context) : -1;
-		imeText(window, text, result, caret);
+		int offset = result ? 0 : uia_characters(Span((const uint16_t*)text, length), caret);
+		imeText(window, text, result, offset);
 	}
 	if (text != &local[0]) { free(text); }
 }
@@ -445,27 +553,6 @@ void imeReadText(struct BtrcShimWindow* window, void* context, bool result, bool
 void imeUpdate(struct BtrcShimWindow* window, void* context, bool result, bool composition, bool cursor) {
 	if (result) { imeReadText(window, context, true, false); }
 	if (composition) { imeReadText(window, context, false, cursor); }
-}
-
-// Resolve a fragment against the current commit for every provider call.
-// Roots identify a live window without naming an element in a view.
-struct UiaTarget {
-	struct BtrcShimWindow* window;
-	struct BtrcShimAccessibleView* view;
-	struct BtrcShimAccessible* element;
-	bool available;
-};
-
-@noThrow
-struct UiaTarget uiaResolve(void* handle, bool root, unsigned int id, long long key) {
-	struct UiaTarget target = {};
-	target.window = btrcWinWindowOf(handle);
-	if (target.window == null) { return target; }
-	if (root) { target.available = true; return target; }
-	target.view = btrcShimAccessibleViewOf(target.window, id);
-	if (target.view != null) { target.element = btrcShimAccessibleNode(target.view, key); }
-	target.available = target.element != null;
-	return target;
 }
 
 enum {
@@ -536,7 +623,7 @@ int uiaRequest(struct UiaTarget target, int request, double value) {
 }
 
 @noThrow
-bool uiaPushAction(struct BtrcShimWindow* window, unsigned int view, long long key, int action) {
+bool btrcShimAccessibilityPushAction(struct BtrcShimWindow* window, unsigned int view, long long key, int action) {
 	struct UiaKey bits = uia_split_key(key);
 	struct BtrcShimEvent event = {};
 	event.type = BTRC_SHIM_EVENT_ACCESSIBILITY_ACTION;
@@ -549,18 +636,18 @@ bool uiaPushAction(struct BtrcShimWindow* window, unsigned int view, long long k
 }
 
 @noThrow
-bool uiaReadAt(struct BtrcShimWindow* window, struct BtrcShimAccessibleView* view, int index, struct BtrcShimExposed* out) {
+bool btrcShimAccessibilityPlatformRead(struct BtrcShimWindow* window, struct BtrcShimAccessibleView* view, int index, struct BtrcShimExposed* out) {
 	if (index < 0 || index >= view->count) { return false; }
 	const struct BtrcShimAccessible* element = &view->nodes[index];
 	void* node = btrcUiaMake(window->handle, false, view->view, element->key);
 	if (node == null) { return false; }
-	bool read = uiaRead(node, element, view->count, out);
+	bool read = uiaRead(window->handle, node, element, view->count, out);
 	btrcUiaRelease(node);
 	return read;
 }
 
 @noThrow
-bool uiaPerform(struct BtrcShimWindow* window, struct BtrcShimAccessibleView* view, int index, int action) {
+bool btrcShimAccessibilityPlatformPerform(struct BtrcShimWindow* window, struct BtrcShimAccessibleView* view, int index, int action) {
 	if (index < 0 || index >= view->count) { return false; }
 	const struct BtrcShimAccessible* element = &view->nodes[index];
 	// UI Automation has no dismiss pattern. Cancel is the view's Escape action.
@@ -576,17 +663,14 @@ bool uiaPerform(struct BtrcShimWindow* window, struct BtrcShimAccessibleView* vi
 	return done;
 }
 
-@noThrow void* ImmGetContext(void* handle);
-@noThrow int ImmReleaseContext(void* handle, void* context);
 @noThrow void imeCancel(void* context);
 @noThrow void imeAssociate(void* handle, bool active);
-@noThrow void btrcWinImePlace(struct BtrcShimWindow* window);
 @noThrow unsigned int imeScan(unsigned int key);
 @noThrow void imeKey(void* handle, bool down, unsigned int key, unsigned int flags);
 @noThrow void imeUnit(void* handle, uint16_t unit, unsigned int flags);
 
 @noThrow
-void imeClear(struct BtrcShimWindow* window) {
+void btrcShimWindowClearComposition(struct BtrcShimWindow* window) {
 	void* context = ImmGetContext(window->handle);
 	if (context != null) {
 		imeCancel(context);
@@ -597,10 +681,25 @@ void imeClear(struct BtrcShimWindow* window) {
 
 @noThrow
 void imeActive(struct BtrcShimWindow* window, bool active) {
-	if (!active) { imeClear(window); }
+	if (!active) { btrcShimWindowClearComposition(window); }
 	window->textInput = active;
 	imeAssociate(window->handle, active);
 	if (active) { btrcWinImePlace(window); }
+}
+
+@noThrow
+void btrcShimWindowStartTextInput(struct BtrcShimWindow* window) {
+	imeActive(window, true);
+}
+
+@noThrow
+void btrcShimWindowStopTextInput(struct BtrcShimWindow* window) {
+	imeActive(window, false);
+}
+
+@noThrow
+bool btrcShimWindowTextInputActive(struct BtrcShimWindow* window) {
+	return window->textInput;
 }
 
 enum { IME_START = 0x010d, IME_END = 0x010e, IME_COMPOSITION = 0x010f };
@@ -624,7 +723,18 @@ bool imeMessage(struct BtrcShimWindow* window, unsigned int message, bool result
 }
 
 @noThrow
-bool imeCommand(struct BtrcShimWindow* window, const char* name) {
+bool btrcShimWindowDeliverText(struct BtrcShimWindow* window, const char* text) {
+	return imeDeliver(window, text, true, 0);
+}
+
+@noThrow
+bool btrcShimWindowDeliverComposition(struct BtrcShimWindow* window, const char* text, int start, int length) {
+	(void)length;
+	return imeDeliver(window, text, false, start);
+}
+
+@noThrow
+bool btrcShimWindowDeliverCommand(struct BtrcShimWindow* window, const char* name) {
 	if (window == null || !window->textInput) { return false; }
 	struct BtrcShimEvent event = {};
 	event.type = BTRC_SHIM_EVENT_TEXT_COMMAND;
@@ -634,14 +744,17 @@ bool imeCommand(struct BtrcShimWindow* window, const char* name) {
 
 // The same window procedure receives the key, its UTF-16 units and release.
 @noThrow
-bool imeDeliverKey(struct BtrcShimWindow* window, const char* characters, int keyCode) {
+bool btrcShimWindowDeliverKey(struct BtrcShimWindow* window, const char* characters, int keyCode) {
 	if (window == null || keyCode <= 0 || keyCode > 0xfe) { return false; }
 	unsigned int key = (unsigned int)keyCode;
 	unsigned int flags = 1U | (imeScan(key) << 16);
 	imeKey(window->handle, true, key, flags);
 	uint16_t* wide = btrcWinWide(characters);
 	if (wide != null) {
-		for (size_t i = (size_t)0; wide[i] != 0; i++) { imeUnit(window->handle, wide[i], flags); }
+		{
+			Span<uint16_t> units = Span(wide, wcslen(wide));
+			for unit in units { imeUnit(window->handle, unit, flags); }
+		}
 		free(wide);
 	}
 	imeKey(window->handle, false, key, flags | (3U << 30));

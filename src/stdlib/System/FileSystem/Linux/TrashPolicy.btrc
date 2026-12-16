@@ -1,7 +1,7 @@
 //! Freedesktop trash selection and publication. Keep the source leaf separate
 //! from its canonical parent so moving a symlink never touches its target.
 
-enum { TRASH_INVALID = 22, TRASH_MEMORY = 12, TRASH_EXISTS = 17, TRASH_NAME = 255 };
+enum { TRASH_INVALID = 22, TRASH_MEMORY = 12, TRASH_EXISTS = 17, TRASH_TOO_LONG = 36, TRASH_NAME = 255 };
 
 struct TrashMove {
 	char* source;
@@ -27,8 +27,9 @@ struct TrashMove {
 @noThrow int close(int descriptor);
 @noThrow int dup(int descriptor);
 @noThrow int trashError();
-@noThrow void trashFinish(void* result, char* destination, int error);
-@noThrow char* trashJoin(const char* parent, const char* leaf);
+@noThrow char* strerror(int error);
+@noThrow unsigned int geteuid();
+@noThrow int fsync(int descriptor);
 @noThrow int trashMake(const char* path);
 @noThrow int trashOpen(const char* path);
 @noThrow int trashItem(int parent, const char* leaf);
@@ -36,11 +37,77 @@ struct TrashMove {
 @noThrow int trashSameMount(int left, int right);
 @noThrow int trashParent(int directory);
 @noThrow int trashShared(int directory);
-@noThrow void trashUserName(char* name, const char* prefix);
-@noThrow int trashCandidate(char* name, char* record, const char* stem, int index);
-@noThrow int trashInfo(int directory, const char* record, const char* escaped, int* created);
+@noThrow int trashReserve(int directory, const char* record);
+@noThrow int trashWriteInfo(int fd, const char* escaped);
 @noThrow int trashRename(int parent, const char* leaf, int files, const char* name);
 @noThrow int trashRemove(int directory, const char* name);
+
+@noThrow
+char* trashJoin(const char* parent, const char* leaf) {
+	var directory = Span(parent, strlen(parent));
+	var component = Span(leaf, strlen(leaf) + (size_t)1);
+	bool root = directory.length == (size_t)1 && directory.getOr(0, (char)0) == '/';
+	size_t start = directory.length + (root ? (size_t)0 : (size_t)1);
+	size_t capacity = start + component.length;
+	if (start < directory.length || capacity < start) { return null; }
+	char* joined = (char*)malloc(capacity);
+	if (joined == null) { return null; }
+	bool written = false;
+	{
+		var output = Span(joined, capacity);
+		written = output.copyFrom(directory) &&
+			(root || output.trySet(directory.length, '/')) &&
+			output.sliceFromOrEmpty(start).copyFrom(component);
+	}
+	if (!written) { free(joined); return null; }
+	return joined;
+}
+
+// A 32-bit UID or collision number takes at most ten decimal digits.
+// Include the terminator so callers can pass the result straight to openat.
+@noThrow
+bool trashDecimal(Span<char> output, unsigned int value) {
+	char digits[11] = {};
+	var scratch = Span(digits);
+	size_t first = scratch.length - (size_t)1;
+	do {
+		first--;
+		scratch.trySet(first, (char)((unsigned int)'0' + value % 10U));
+		value = value / 10U;
+	} while (value != 0U);
+	return output.copyFrom(scratch.sliceFromOrEmpty(first));
+}
+
+@noThrow
+bool trashUserName(Span<char> name, const char* prefix) {
+	var base = Span(prefix, strlen(prefix));
+	return name.copyFrom(base) && trashDecimal(name.sliceFromOrEmpty(base.length), geteuid());
+}
+
+@noThrow
+bool trashCandidate(Span<char> name, Span<char> record, const char* stem, int index, const char* suffix) {
+	var base = Span(stem, strlen(stem));
+	if (!name.copyFrom(base)) { return false; }
+	size_t length = base.length;
+	if (index == 0) {
+		if (!name.trySet(length, (char)0)) { return false; }
+	} else {
+		if (!name.trySet(length, '.')) { return false; }
+		length++;
+		if (!trashDecimal(name.sliceFromOrEmpty(length), (unsigned int)index)) { return false; }
+		while (name.getOr(length, (char)0) != 0) { length++; }
+	}
+	return record.copyFrom(name.sliceOrEmpty(0, length)) &&
+		record.sliceFromOrEmpty(length).copyFrom(Span(suffix, strlen(suffix) + (size_t)1));
+}
+
+@noThrow
+int trashInfo(int fd, const char* escaped) {
+	int error = trashWriteInfo(fd, escaped);
+	if (error == 0 && fsync(fd) < 0) { error = trashError(); }
+	if (close(fd) < 0 && error == 0) { error = trashError(); }
+	return error;
+}
 
 @noThrow
 void trashPop(char* path) {
@@ -100,19 +167,19 @@ int trashEnsureDataHome(char* path) {
 // directory is a sibling of .Trash, directly under the mount point.
 @noThrow
 int trashVolumeBin(struct TrashMove* move, int mount) {
-	char name[80];
+	char name[18];
+	if (!trashUserName(Span(name), "")) { return TRASH_TOO_LONG; }
 	int shared = trashShared(mount);
 	if (shared >= 0) {
-		trashUserName(name, "");
 		move->trash = trashPrivate(shared, name);
 		close(shared);
 		if (move->trash >= 0) {
-			trashUserName(name, ".Trash/");
+			if (!trashUserName(Span(name), ".Trash/")) { return TRASH_TOO_LONG; }
 			move->bin = trashJoin(move->top, name);
 			return move->bin == null ? TRASH_MEMORY : 0;
 		}
 	}
-	trashUserName(name, ".Trash-");
+	if (!trashUserName(Span(name), ".Trash-")) { return TRASH_TOO_LONG; }
 	move->trash = trashPrivate(mount, name);
 	if (move->trash < 0) { return trashError(); }
 	move->bin = trashJoin(move->top, name);
@@ -172,25 +239,33 @@ int trashChoose(struct TrashMove* move) {
 }
 
 @noThrow
+char trashHex(int value) {
+	return (char)(value < 10 ? (int)'0' + value : (int)'A' + value - 10);
+}
+
+@noThrow
 char* trashEscape(const char* path) {
-	const char* hex = (const char*)"0123456789ABCDEF";
-	size_t length = strlen(path);
-	if (length > ((~(size_t)0) >> (size_t)2)) { return null; }
-	char* encoded = (char*)malloc(length * (size_t)3 + (size_t)1);
+	var input = Span(path, strlen(path));
+	if (input.length > ((~(size_t)0) >> (size_t)2)) { return null; }
+	size_t capacity = input.length * (size_t)3 + (size_t)1;
+	char* encoded = (char*)malloc(capacity);
 	if (encoded == null) { return null; }
+	var output = Span(encoded, capacity);
 	size_t used = 0;
-	for (size_t i = 0; i < length; i++) {
-		int c = (int)(unsigned char)path[i];
+	for byte in input {
+		int c = (int)(unsigned char)byte;
 		if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
 			c == '-' || c == '_' || c == '.' || c == '~' || c == '/') {
-			encoded[used++] = (char)c;
+			output.trySet(used, (char)c);
+			used++;
 		} else {
-			encoded[used++] = '%';
-			encoded[used++] = hex[c >> 4];
-			encoded[used++] = hex[c & 15];
+			output.trySet(used, '%');
+			output.trySet(used + (size_t)1, trashHex(c >> 4));
+			output.trySet(used + (size_t)2, trashHex(c & 15));
+			used += (size_t)3;
 		}
 	}
-	encoded[used] = 0;
+	output.trySet(used, (char)0);
 	return encoded;
 }
 
@@ -202,10 +277,14 @@ int trashTransfer(struct TrashMove* move, const char* leaf, const char* files, c
 	char name[256];
 	char record[256];
 	for (int index = 0; index < 1000000; index++) {
-		int error = trashCandidate(name, record, stem, index);
-		if (error != 0) { return error; }
-		int created = 0;
-		error = trashInfo(move->info, record, escaped, &created);
+		if (!trashCandidate(Span(name), Span(record), stem, index, ".trashinfo")) { return TRASH_TOO_LONG; }
+		int fd = trashReserve(move->info, record);
+		if (fd < 0) {
+			int reason = trashError();
+			if (reason == TRASH_EXISTS) { continue; }
+			return reason;
+		}
+		int error = trashInfo(fd, escaped);
 		if (error == 0) {
 			move->destination = trashJoin(files, name);
 			if (move->destination == null) { error = TRASH_MEMORY; }
@@ -214,7 +293,7 @@ int trashTransfer(struct TrashMove* move, const char* leaf, const char* files, c
 			free(move->destination);
 			move->destination = (char*)0;
 		}
-		if (created != 0 && trashRemove(move->info, record) != 0) { return trashError(); }
+		if (trashRemove(move->info, record) != 0) { return trashError(); }
 		if (error != TRASH_EXISTS) { return error; }
 	}
 	return TRASH_EXISTS;
@@ -259,14 +338,15 @@ int trashMove(struct TrashMove* move, const char* input) {
 }
 
 @noThrow
-void trashExecute(const char* input, void* result) {
+const char* trashExecute(const char* input, char** destination, char** message) {
+	if (input == null) { return "Invalid trash path"; }
 	struct TrashMove move = {};
 	move.parent = -1;
 	move.trash = -1;
 	move.files = -1;
 	move.info = -1;
 	int error = trashMove(&move, input);
-	trashFinish(result, move.destination, error);
+	*destination = move.destination;
 	if (move.info >= 0) { close(move.info); }
 	if (move.files >= 0) { close(move.files); }
 	if (move.trash >= 0) { close(move.trash); }
@@ -274,4 +354,7 @@ void trashExecute(const char* input, void* result) {
 	free(move.bin);
 	free(move.top);
 	free(move.source);
+	if (error == 0) { return (const char*)0; }
+	*message = strdup(strerror(error));
+	return "Could not move item to the freedesktop trash";
 }

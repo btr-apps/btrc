@@ -56,40 +56,13 @@ static void setCorners(void* element, double radius) {
 	XAML_STRUCT_CALL(BtrcXamlCornersFn, element, BTRC_RT_M_Border_put_CornerRadius, value);
 }
 
-static void setTooltip(void* element, void* text) {
-	void* statics = btrcRtFactory(L"Microsoft.UI.Xaml.Controls.ToolTipService", BTRC_RT_ToolTipServiceStatics);
-	void* target = btrcRtAs(element, BTRC_RT_DependencyObject);
-	if (statics != NULL && target != NULL) {
-		BtrcXamlAttachFn attach = (BtrcXamlAttachFn)btrcRtMethod(statics, BTRC_RT_M_ToolTipServiceStatics_SetToolTip);
-		(void)attach(statics, target, text);
-	}
-	btrcRtRelease(target);
-	btrcRtRelease(statics);
-}
-
-static void setNumerals(void* element, int alignment) {
-	void* statics = btrcRtFactory(L"Microsoft.UI.Xaml.Documents.Typography", BTRC_RT_TypographyStatics);
-	void* target = btrcRtAs(element, BTRC_RT_DependencyObject);
-	if (statics != NULL && target != NULL) {
-		BtrcXamlAttachIntFn attach = (BtrcXamlAttachIntFn)btrcRtMethod(statics, BTRC_RT_M_TypographyStatics_SetNumeralAlignment);
-		(void)attach(statics, target, alignment);
-	}
-	btrcRtRelease(target);
-	btrcRtRelease(statics);
-}
-
-static void setPosition(void* element, double left, double top) {
-	void* canvas = btrcRtFactory(L"Microsoft.UI.Xaml.Controls.Canvas", BTRC_RT_CanvasStatics);
-	void* target = btrcRtAs(element, BTRC_RT_UIElement);
-	if (canvas != NULL && target != NULL) {
-		BtrcXamlAttachDoubleFn setLeft = (BtrcXamlAttachDoubleFn)btrcRtMethod(canvas, BTRC_RT_M_CanvasStatics_SetLeft);
-		BtrcXamlAttachDoubleFn setTop = (BtrcXamlAttachDoubleFn)btrcRtMethod(canvas, BTRC_RT_M_CanvasStatics_SetTop);
-		(void)setLeft(canvas, target, left);
-		(void)setTop(canvas, target, top);
-	}
-	btrcRtRelease(target);
-	btrcRtRelease(canvas);
-}
+/* The attached property setters differ only in the final ABI argument. */
+#define XAML_ATTACH(Fn, service, method, target, value) ((Fn)btrcRtMethod(service, method))(service, target, value)
+#define attachObject(...) XAML_ATTACH(BtrcXamlAttachFn, __VA_ARGS__)
+#define attachInt(...) XAML_ATTACH(BtrcXamlAttachIntFn, __VA_ARGS__)
+#define attachDouble(...) XAML_ATTACH(BtrcXamlAttachDoubleFn, __VA_ARGS__)
+#define attachText(...) XAML_ATTACH(BtrcXamlAttachTextFn, __VA_ARGS__)
+#define createBitmap(factory, method, width, height, bitmap) ((BtrcXamlBitmapFn)btrcRtMethod(factory, method))(factory, width, height, bitmap)
 
 /* IVector<Point>::Append occupies slot 13 for every element type. */
 static void appendPoint(void* points, double x, double y) {
@@ -106,12 +79,13 @@ static double clientPixels(BtrcShimControl* control, int* width, int* height) {
 	return btrcWinScale(handle);
 }
 
-static void* newBitmap(int width, int height) {
-	void* bitmaps = btrcRtFactory(L"Microsoft.UI.Xaml.Media.Imaging.WriteableBitmap", BTRC_RT_WriteableBitmapFactory);
-	void* bitmap = NULL;
-	if (bitmaps != NULL) { (void)((BtrcXamlBitmapFn)btrcRtMethod(bitmaps, BTRC_RT_M_WriteableBitmapFactory_CreateInstanceWithDimensions))(bitmaps, width, height, &bitmap); }
-	btrcRtRelease(bitmaps);
-	return bitmap;
+/* IBuffer::get_Capacity is the first method after IInspectable. */
+typedef HRESULT(STDMETHODCALLTYPE* BtrcXamlCapacityFn)(void* buffer, UINT32* capacity);
+
+static unsigned int bufferCapacity(void* buffer) {
+	BtrcRtSlot const* const* table = (BtrcRtSlot const* const*)buffer;
+	UINT32 capacity = 0;
+	return SUCCEEDED(((BtrcXamlCapacityFn)(*table)[6])(buffer, &capacity)) ? capacity : 0;
 }
 
 /* IBufferByteAccess, the raw bytes of a Windows.Storage.Streams.IBuffer. */
@@ -129,28 +103,20 @@ static unsigned char* bufferBytes(void* buffer, void** access) {
 /* Native WinUI 3 segmented control: horizontal StackPanel of linked Fluent buttons. */
 static const IID btrcXamlIUnknownIid = {0x00000000, 0x0000, 0x0000, {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
 
-static bool sameXamlObject(void* a, void* b) {
-	if (a == b) { return a != NULL; }
-	if (a == NULL || b == NULL) { return false; }
-	void* ua = NULL;
-	void* ub = NULL;
-	HRESULT ha = ((IUnknown*)a)->lpVtbl->QueryInterface((IUnknown*)a, &btrcXamlIUnknownIid, &ua);
-	HRESULT hb = ((IUnknown*)b)->lpVtbl->QueryInterface((IUnknown*)b, &btrcXamlIUnknownIid, &ub);
-	bool same = SUCCEEDED(ha) && SUCCEEDED(hb) && ua == ub;
-	if (ua != NULL) { ((IUnknown*)ua)->lpVtbl->Release((IUnknown*)ua); }
-	if (ub != NULL) { ((IUnknown*)ub)->lpVtbl->Release((IUnknown*)ub); }
-	return same;
+static void* objectIdentity(void* object) {
+	IUnknown* unknown = object;
+	void* identity = NULL;
+	return unknown != NULL && SUCCEEDED(unknown->lpVtbl->QueryInterface(unknown, &btrcXamlIUnknownIid, &identity)) ? identity : NULL;
 }
 
 static bool registerHost(void);
 static BtrcShimControl* hostControl(unsigned int id, BtrcXamlControl* xaml);
 static void hostAdopt(BtrcShimControl* control);
 static void* eventHandler(BtrcXamlControl* xaml, int type, int callback);
-static void* boxedPointerHandler(BtrcXamlControl* xaml, int callback);
+static void* boxPointer(void* handler);
 static void addHandled(void* element, void* event, void* handler);
-static void setAutomationName(void* element, const char* label);
 static void focusElement(void* element);
-static int measureElement(BtrcXamlControl* xaml, int width, bool height);
+static bool desiredSize(void* element, int width, double* x, double* y);
 
 /* Runtime class names are literals. Widen them at compile time. */
 #define xamlFactory(name, index) btrcRtFactory(L##name, index)
@@ -215,11 +181,8 @@ typedef HRESULT(STDMETHODCALLTYPE* BtrcXamlAddHandlerFn)(void* self, void* event
  * 11f47ad5-7b73-42c0-abae-878b1e16adee. */
 static const IID btrcXamlPointerHandlerReference = {0xa136a7c3, 0xb398, 0x5438, {0x95, 0xce, 0x2b, 0x47, 0xb9, 0x05, 0x2d, 0xb6}};
 
-static void* boxedPointerHandler(BtrcXamlControl* xaml, int callback) {
-	void* handler = eventHandler(xaml, BTRC_RT_PointerEventHandler, callback);
-	void* boxed = btrcRtBoxDelegate(&btrcXamlPointerHandlerReference, handler);
-	btrcRtRelease(handler);
-	return boxed;
+static void* boxPointer(void* handler) {
+	return btrcRtBoxDelegate(&btrcXamlPointerHandlerReference, handler);
 }
 
 static void addHandled(void* element, void* event, void* handler) {
@@ -262,30 +225,18 @@ static bool registerHost(void) {
 	return registered;
 }
 
-static void setAutomationName(void* element, const char* label) {
-	void* statics = btrcRtFactory(L"Microsoft.UI.Xaml.Automation.AutomationProperties", BTRC_RT_AutomationPropertiesStatics);
-	void* target = btrcRtAs(element, BTRC_RT_DependencyObject);
-	HSTRING name = btrcRtString(label);
-	if (statics != NULL && target != NULL) { (void)((BtrcXamlAttachTextFn)btrcRtMethod(statics, BTRC_RT_M_AutomationPropertiesStatics_SetName))(statics, target, name); }
-	btrcRtDrop(name);
-	btrcRtRelease(target);
-	btrcRtRelease(statics);
-}
-
 static void focusElement(void* element) {
 	boolean focused = 0;
 	(void)((BtrcXamlFocusFn)btrcRtMethod(element, BTRC_RT_M_UIElement_Focus))(element, BTRC_XAML_FOCUS_PROGRAMMATIC, &focused);
 }
 
 /* The element's desired size in points for an available width (0 for any). */
-static int measureElement(BtrcXamlControl* xaml, int width, bool height) {
+static bool desiredSize(void* element, int width, double* x, double* y) {
 	BtrcRtSize available = {width > 0 ? (float)width : INFINITY, INFINITY};
 	BtrcRtSize desired = {0.0f, 0.0f};
-	void* element = btrcRtAs(xaml->element, BTRC_RT_UIElement);
-	if (element != NULL) {
-		(void)((BtrcXamlMeasureFn)btrcRtMethod(element, BTRC_RT_M_UIElement_Measure))(element, available);
-		(void)((BtrcXamlSizeFn)btrcRtMethod(element, BTRC_RT_M_UIElement_get_DesiredSize))(element, &desired);
-	}
-	btrcRtRelease(element);
-	return (int)ceilf(height ? desired.height : desired.width);
+	if (FAILED(((BtrcXamlMeasureFn)btrcRtMethod(element, BTRC_RT_M_UIElement_Measure))(element, available))) { return false; }
+	if (FAILED(((BtrcXamlSizeFn)btrcRtMethod(element, BTRC_RT_M_UIElement_get_DesiredSize))(element, &desired))) { return false; }
+	*x = desired.width;
+	*y = desired.height;
+	return true;
 }

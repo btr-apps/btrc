@@ -84,7 +84,7 @@ class StdlibArchiveManifest:
     # canonical label, and the fingerprint of the targets.toml that defined
     # the row: the archive holds emitted C, whose widths and hosted names
     # follow the row (platform-target-contract.md §1.8, §6.2).
-    SCHEMA = 7
+    SCHEMA = 8
     MAX_BYTES = 16 * 1024 * 1024
     MAX_ARTIFACT_BYTES = 512 * 1024 * 1024
     ARTIFACT_NAMES = ("btrc_stdlib.h", "btrc_stdlib.c")
@@ -102,6 +102,7 @@ class StdlibArchiveManifest:
         {
             "artifacts",
             "error_return",
+            "safe_btrc",
             "schema",
             "stdlib_source",
             "target",
@@ -133,6 +134,7 @@ class StdlibArchiveManifest:
             isinstance(manifest, dict)
             and set(manifest) == self._FIELDS
             and manifest.get("error_return") is True
+            and manifest.get("safe_btrc") is True
             and manifest.get("schema") == self.SCHEMA
             and isinstance(manifest.get("stdlib_source"), str)
             and isinstance(manifest.get("target"), str)

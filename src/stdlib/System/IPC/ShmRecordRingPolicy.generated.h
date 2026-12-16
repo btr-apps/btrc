@@ -3,8 +3,50 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <limits.h>
+#include <stdatomic.h>
+#include <string.h>
 
+#ifndef BTRC_FWD_ShmRecordEndpoint
+#define BTRC_FWD_ShmRecordEndpoint
 typedef struct ShmRecordEndpoint ShmRecordEndpoint;
+#endif
+#ifndef BTRC_FWD_BtrcShmRecordRing
+#define BTRC_FWD_BtrcShmRecordRing
+typedef struct BtrcShmRecordRing BtrcShmRecordRing;
+#endif
+#ifndef BTRC_FWD_btrc_Span_char
+#define BTRC_FWD_btrc_Span_char
+typedef struct btrc_Span_char btrc_Span_char;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0;
+#endif
+
+enum {
+    ShmRecordRingPolicy___btrc_atomic_lock_free_btrc_ZQgb12_41746f6d6963k1t32_b16_75696e7436345f74p0n0o0a0q0k0 = (1 / (_Generic((uint64_t)0, unsigned int: ATOMIC_INT_LOCK_FREE, unsigned long: ATOMIC_LONG_LOCK_FREE, unsigned long long: ATOMIC_LLONG_LOCK_FREE, default: 0) == 2))
+};
+
+enum {
+    ShmRecordRingPolicy___btrc_atomic_lock_free_btrc_ZQgb12_41746f6d6963k1t32_b16_75696e7433325f74p0n0o0a0q0k0 = (1 / (_Generic((uint32_t)0, unsigned int: ATOMIC_INT_LOCK_FREE, unsigned long: ATOMIC_LONG_LOCK_FREE, unsigned long long: ATOMIC_LLONG_LOCK_FREE, default: 0) == 2))
+};
+
+enum {
+    ShmRecordRingPolicy___btrc_atomic_lock_free_btrc_Atomic_int = (1 / (ATOMIC_INT_LOCK_FREE == 2))
+};
+
+enum {
+    RECORD_CREATE_NAMED,
+    RECORD_CREATE_SHARED,
+    RECORD_OPEN_NAMED,
+    RECORD_OPEN_SHARED
+};
+
+enum {
+    RECORD_BAD_NAME = 1,
+    RECORD_BAD_CAPACITY = 2,
+    RECORD_NO_MEMORY = 9
+};
 
 enum {
     RECORD_ABSENT = 4,
@@ -28,6 +70,22 @@ enum {
     RECORD_WAIT_SLICE = 100
 };
 
+#ifndef BTRC_DECL_btrc_Span_char
+#define BTRC_DECL_btrc_Span_char
+struct btrc_Span_char {
+    char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 {
+    const char* data;
+    size_t length;
+};
+#endif
+
 struct ShmRecordEndpoint {
     void* view;
     int consumer;
@@ -36,6 +94,7 @@ struct ShmRecordEndpoint {
     char* scratch;
 };
 
+static inline void* recordMap(int operation, const char* name, int region, size_t bytes);
 static inline void recordDispose(ShmRecordEndpoint* endpoint);
 static inline int recordBind(ShmRecordEndpoint* endpoint, void* base, size_t bytes, uint32_t recordBytes, uint32_t capacity, int multiProducer, int doorbell, int* systemError);
 static inline void recordDetach(ShmRecordEndpoint* endpoint);
@@ -46,6 +105,87 @@ static inline int recordTryRead(ShmRecordEndpoint* endpoint, char* record);
 static inline int recordPrepareWait(ShmRecordEndpoint* endpoint);
 static inline void recordAcknowledge(ShmRecordEndpoint* endpoint);
 static inline int recordRead(ShmRecordEndpoint* endpoint, char* record, int timeoutMilliseconds);
+static inline BtrcShmRecordRing* recordAttach(void* mapped, uint32_t recordBytes, uint32_t capacity, int multiProducer, int doorbell);
+static inline BtrcShmRecordRing* recordCreate(int operation, const char* name, int recordBytes, int capacity, int multiProducer, int doorbell);
+BtrcShmRecordRing* btrcShmRecordRingCreate(int recordBytes, int capacity, int multiProducer, int doorbell);
+BtrcShmRecordRing* btrcShmRecordRingCreateNamed(const char* name, int recordBytes, int capacity, int multiProducer, int doorbell);
+BtrcShmRecordRing* btrcShmRecordRingOpenNamed(const char* name, int doorbell);
+BtrcShmRecordRing* btrcShmRecordRingOpenProducer(int region, int doorbell);
+void btrcShmRecordRingRetain(BtrcShmRecordRing* ring);
+void btrcShmRecordRingClose(BtrcShmRecordRing* ring);
+int btrcShmRecordRingProducerDoorbell(BtrcShmRecordRing* ring);
+int btrcShmRecordRingConsumerDoorbell(BtrcShmRecordRing* ring);
+int btrcShmRecordRingPeerState(BtrcShmRecordRing* ring);
+int btrcShmRecordRingTryWrite(BtrcShmRecordRing* ring, const char* record, int length);
+int btrcShmRecordRingTryRead(BtrcShmRecordRing* ring, char* record);
+int btrcShmRecordRingPrepareWait(BtrcShmRecordRing* ring);
+void btrcShmRecordRingAcknowledgeWake(BtrcShmRecordRing* ring);
+int btrcShmRecordRingRead(BtrcShmRecordRing* ring, char* record, int timeoutMilliseconds);
+static inline bool ShmRecordRingPolicy___btrc_span_copy_from_btrc_Span_char(btrc_Span_char dst, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 src);
+static inline void ShmRecordRingPolicy___btrc_span_fill_btrc_Span_char(btrc_Span_char span, char value);
+static inline btrc_Span_char ShmRecordRingPolicy___btrc_span_try_slice_from_btrc_Span_char(btrc_Span_char span, size_t offset, bool* ok);
+
+static inline void* recordMap(int operation, const char* name, int region, size_t bytes) {
+    bool named = ((operation == RECORD_CREATE_NAMED) || (operation == RECORD_OPEN_NAMED));
+    bool create = ((operation == RECORD_CREATE_NAMED) || (operation == RECORD_CREATE_SHARED));
+    bool __btrc_cond_value_2;
+    __btrc_cond_value_2 = (!(!named));
+    if (__btrc_cond_value_2) {
+        int __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = btrcShmPlatformNameValid(name)));
+        __btrc_cond_value_2 = (!(!(__btrc_call_result_3 == 0)));
+    }
+    if (__btrc_cond_value_2) {
+        void* __btrc_call_result_1;
+        (void)((__btrc_call_result_1 = shmFinish(NULL, RECORD_BAD_NAME, 0)));
+        return __btrc_call_result_1;
+    }
+    if (create && (bytes == ((size_t)0))) {
+        void* __btrc_call_result_4;
+        (void)((__btrc_call_result_4 = shmFinish(NULL, RECORD_BAD_CAPACITY, 0)));
+        return __btrc_call_result_4;
+    }
+    void* mapping = NULL;
+    void* endpoint = shmAllocate((&mapping));
+    if (endpoint == NULL) {
+        void* __btrc_call_result_5;
+        (void)((__btrc_call_result_5 = shmFinish(NULL, RECORD_NO_MEMORY, 0)));
+        return __btrc_call_result_5;
+    }
+    int systemError = 0;
+    int error = 0;
+    if (create) {
+        int __btrc_cond_value_6;
+        if (named) {
+            int __btrc_call_result_7;
+            (void)((__btrc_call_result_7 = btrcShmPlatformCreate(name, bytes, mapping, (&systemError))));
+            __btrc_cond_value_6 = __btrc_call_result_7;
+        } else {
+            int __btrc_call_result_8;
+            (void)((__btrc_call_result_8 = btrcShmPlatformCreateShared(bytes, mapping, (&systemError))));
+            __btrc_cond_value_6 = __btrc_call_result_8;
+        }
+        (void)((error = __btrc_cond_value_6));
+    } else {
+        int __btrc_cond_value_9;
+        if (named) {
+            int __btrc_call_result_10;
+            (void)((__btrc_call_result_10 = btrcShmPlatformOpen(name, mapping, (&systemError))));
+            __btrc_cond_value_9 = __btrc_call_result_10;
+        } else {
+            int __btrc_call_result_11;
+            (void)((__btrc_call_result_11 = btrcShmPlatformOpenShared(region, mapping, (&systemError))));
+            __btrc_cond_value_9 = __btrc_call_result_11;
+        }
+        (void)((error = __btrc_cond_value_9));
+    }
+    if (error != 0) {
+        void* __btrc_call_result_12;
+        (void)((__btrc_call_result_12 = shmFinish(endpoint, error, systemError)));
+        return __btrc_call_result_12;
+    }
+    return endpoint;
+}
 
 static inline void recordDispose(ShmRecordEndpoint* endpoint) {
     (void)(btrcShmPlatformDoorbellClose(endpoint->consumerBell));
@@ -64,40 +204,39 @@ static inline int recordBind(ShmRecordEndpoint* endpoint, void* base, size_t byt
         }
         (void)((endpoint->consumer = 1));
     }
-    int __btrc_call_result_3;
-    (void)((__btrc_call_result_3 = btrcRecordRingView(base, bytes, endpoint->view)));
-    if (__btrc_call_result_3 == 0) {
-        int __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = shmRecordAbsent(base, bytes)));
-        return (__btrc_call_result_2 ? RECORD_ABSENT : RECORD_FORMAT);
+    int __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = btrcRecordRingView(base, bytes, endpoint->view)));
+    if (__btrc_call_result_2 == 0) {
+        _Atomic(uint64_t)* magic = shmRecordMagic(base, bytes);
+        return (((magic != NULL) && (((unsigned long long)atomic_load_explicit((&magic[0]), memory_order_seq_cst)) == ((unsigned long long)0))) ? RECORD_ABSENT : RECORD_FORMAT);
     }
     if (endpoint->consumer == 0) {
-        ShmRecordEndpoint* __btrc_call_operand_4;
-        char* __btrc_call_result_5;
-        (void)((__btrc_call_operand_4 = endpoint));
-        uint32_t __btrc_call_result_6;
-        (void)((__btrc_call_result_6 = shmRecordBytes(endpoint->view)));
-        (void)((__btrc_call_result_5 = (__btrc_call_operand_4->scratch = ((char*)calloc(((size_t)1), ((size_t)__btrc_call_result_6))))));
-        (void)(__btrc_call_result_5);
+        ShmRecordEndpoint* __btrc_call_operand_3;
+        char* __btrc_call_result_4;
+        (void)((__btrc_call_operand_3 = endpoint));
+        uint32_t __btrc_call_result_5;
+        (void)((__btrc_call_result_5 = shmRecordBytes(endpoint->view)));
+        (void)((__btrc_call_result_4 = (__btrc_call_operand_3->scratch = ((char*)calloc(((size_t)1), ((size_t)__btrc_call_result_5))))));
+        (void)(__btrc_call_result_4);
         if (endpoint->scratch == NULL) {
             return RECORD_MEMORY;
         }
         if (doorbell != (-1)) {
-            ShmRecordEndpoint* __btrc_call_operand_7;
+            ShmRecordEndpoint* __btrc_call_operand_6;
+            int __btrc_call_result_7;
+            (void)((__btrc_call_operand_6 = endpoint));
             int __btrc_call_result_8;
-            (void)((__btrc_call_operand_7 = endpoint));
-            int __btrc_call_result_9;
-            (void)((__btrc_call_result_9 = btrcShmPlatformDoorbellAdopt(doorbell, systemError)));
-            (void)((__btrc_call_result_8 = (__btrc_call_operand_7->producerBell = __btrc_call_result_9)));
-            (void)(__btrc_call_result_8);
+            (void)((__btrc_call_result_8 = btrcShmPlatformDoorbellAdopt(doorbell, systemError)));
+            (void)((__btrc_call_result_7 = (__btrc_call_operand_6->producerBell = __btrc_call_result_8)));
+            (void)(__btrc_call_result_7);
             if (endpoint->producerBell == (-1)) {
                 return RECORD_SYSTEM;
             }
         }
     }
-    int __btrc_call_result_10;
-    (void)((__btrc_call_result_10 = shmAttachRole(endpoint->view, endpoint->consumer, endpoint->producerBell)));
-    if (__btrc_call_result_10 == 0) {
+    int __btrc_call_result_9;
+    (void)((__btrc_call_result_9 = shmAttachRole(endpoint->view, endpoint->consumer, endpoint->producerBell)));
+    if (__btrc_call_result_9 == 0) {
         return RECORD_TAKEN;
     }
     if ((endpoint->consumer != 0) && (doorbell != 0)) {
@@ -112,14 +251,11 @@ static inline int recordBind(ShmRecordEndpoint* endpoint, void* base, size_t byt
 
 static inline void recordDetach(ShmRecordEndpoint* endpoint) {
     (void)(btrcRecordRingDetach(endpoint->view));
-    bool __btrc_cond_value_1;
-    __btrc_cond_value_1 = (!(!(endpoint->consumer == 0)));
-    if (__btrc_cond_value_1) {
-        int __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = shmClaimWake(endpoint->view)));
-        __btrc_cond_value_1 = (!(!(__btrc_call_result_2 != 0)));
+    if (endpoint->consumer != 0) {
+        return;
     }
-    if (__btrc_cond_value_1) {
+    _Atomic(uint32_t)* parked = shmParked(endpoint->view);
+    if (((unsigned int)atomic_exchange_explicit((&parked[0]), 0U, memory_order_seq_cst)) != ((unsigned int)0U)) {
         (void)(btrcRecordRingRingDoorbell(((long long)endpoint->producerBell)));
     }
     return;
@@ -137,7 +273,11 @@ static inline int recordPeer(ShmRecordEndpoint* endpoint) {
     {
         int i = first;
         for (; (i < limit); ((void)(i++))) {
-            int kind = shmSlotKind(endpoint->view, i);
+            _Atomic(uint64_t)* slot = shmInactiveSlotState(endpoint->view, i);
+            if (slot == NULL) {
+                return RECORD_ALIVE;
+            }
+            int kind = ((int)(atomic_load_explicit((&slot[0]), memory_order_seq_cst) >> 32));
             if ((kind == RECORD_ALIVE) || (kind == RECORD_ATTACHING)) {
                 return RECORD_ALIVE;
             }
@@ -162,10 +302,16 @@ static inline int recordWrite(ShmRecordEndpoint* endpoint, const char* record, i
     }
     const char* whole = record;
     if (((uint32_t)length) < bytes) {
-        if (length != 0) {
-            (void)(memcpy(endpoint->scratch, record, ((size_t)length)));
+        btrc_Span_char scratch = (btrc_Span_char){.data = endpoint->scratch, .length = ((size_t)bytes)};
+        btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 payload = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = record, .length = ((size_t)length)};
+        bool __btrc_call_result_1;
+        (void)((__btrc_call_result_1 = ShmRecordRingPolicy___btrc_span_copy_from_btrc_Span_char(scratch, payload)));
+        if (!__btrc_call_result_1) {
+            return RECORD_TOO_LARGE;
         }
-        (void)(memset((endpoint->scratch + length), 0, ((size_t)(bytes - ((uint32_t)length)))));
+        btrc_Span_char __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = ShmRecordRingPolicy___btrc_span_try_slice_from_btrc_Span_char(scratch, payload.length, NULL)));
+        (void)(ShmRecordRingPolicy___btrc_span_fill_btrc_Span_char(__btrc_call_result_2, ((char)0)));
         (void)((whole = endpoint->scratch));
     }
     int written = btrcRecordRingTryWrite(endpoint->view, whole);
@@ -262,4 +408,225 @@ static inline int recordRead(ShmRecordEndpoint* endpoint, char* record, int time
         (void)(btrcRecordRingUnpark(endpoint->view));
     }
     return 0;
+}
+
+static inline BtrcShmRecordRing* recordAttach(void* mapped, uint32_t recordBytes, uint32_t capacity, int multiProducer, int doorbell) {
+    if (mapped == NULL) {
+        return NULL;
+    }
+    BtrcShmRecordRing* ring = ((BtrcShmRecordRing*)mapped);
+    size_t bytes = 0;
+    void* base = shmRecordBase(ring, (&bytes));
+    int systemError = 0;
+    ShmRecordEndpoint* __btrc_call_operand_1;
+    void* __btrc_call_operand_2;
+    size_t __btrc_call_operand_3;
+    uint32_t __btrc_call_operand_4;
+    uint32_t __btrc_call_operand_5;
+    int __btrc_call_operand_6;
+    int __btrc_call_operand_7;
+    int* __btrc_call_operand_8;
+    int __btrc_call_result_9;
+    (void)((__btrc_call_operand_1 = shmEndpoint(ring)));
+    (void)((__btrc_call_operand_2 = base));
+    (void)((__btrc_call_operand_3 = bytes));
+    (void)((__btrc_call_operand_4 = recordBytes));
+    (void)((__btrc_call_operand_5 = capacity));
+    (void)((__btrc_call_operand_6 = multiProducer));
+    (void)((__btrc_call_operand_7 = doorbell));
+    (void)((__btrc_call_operand_8 = (&systemError)));
+    (void)((__btrc_call_result_9 = recordBind(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8)));
+    int error = __btrc_call_result_9;
+    void* __btrc_call_result_10;
+    (void)((__btrc_call_result_10 = shmFinish(ring, error, systemError)));
+    return ((BtrcShmRecordRing*)__btrc_call_result_10);
+}
+
+static inline BtrcShmRecordRing* recordCreate(int operation, const char* name, int recordBytes, int capacity, int multiProducer, int doorbell) {
+    uint32_t width = ((uint32_t)recordBytes);
+    uint32_t slots = ((uint32_t)capacity);
+    int __btrc_call_operand_1;
+    const char* __btrc_call_operand_2;
+    int __btrc_call_operand_3;
+    size_t __btrc_call_operand_4;
+    void* __btrc_call_result_5;
+    (void)((__btrc_call_operand_1 = operation));
+    (void)((__btrc_call_operand_2 = name));
+    (void)((__btrc_call_operand_3 = (-1)));
+    (void)((__btrc_call_operand_4 = btrcRecordRingRegionBytes(width, slots)));
+    (void)((__btrc_call_result_5 = recordMap(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)));
+    void* mapped = __btrc_call_result_5;
+    BtrcShmRecordRing* __btrc_call_result_6;
+    (void)((__btrc_call_result_6 = recordAttach(mapped, width, slots, multiProducer, doorbell)));
+    return __btrc_call_result_6;
+}
+
+BtrcShmRecordRing* btrcShmRecordRingCreate(int recordBytes, int capacity, int multiProducer, int doorbell) {
+    BtrcShmRecordRing* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = recordCreate(RECORD_CREATE_SHARED, NULL, recordBytes, capacity, multiProducer, doorbell)));
+    return __btrc_call_result_1;
+}
+
+BtrcShmRecordRing* btrcShmRecordRingCreateNamed(const char* name, int recordBytes, int capacity, int multiProducer, int doorbell) {
+    BtrcShmRecordRing* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = recordCreate(RECORD_CREATE_NAMED, name, recordBytes, capacity, multiProducer, doorbell)));
+    return __btrc_call_result_1;
+}
+
+BtrcShmRecordRing* btrcShmRecordRingOpenNamed(const char* name, int doorbell) {
+    void* __btrc_call_operand_1;
+    unsigned int __btrc_call_operand_2;
+    unsigned int __btrc_call_operand_3;
+    int __btrc_call_operand_4;
+    int __btrc_call_operand_5;
+    BtrcShmRecordRing* __btrc_call_result_6;
+    (void)((__btrc_call_operand_1 = recordMap(RECORD_OPEN_NAMED, name, (-1), ((size_t)0))));
+    (void)((__btrc_call_operand_2 = 0u));
+    (void)((__btrc_call_operand_3 = 0u));
+    (void)((__btrc_call_operand_4 = 0));
+    (void)((__btrc_call_operand_5 = doorbell));
+    (void)((__btrc_call_result_6 = recordAttach(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5)));
+    return __btrc_call_result_6;
+}
+
+BtrcShmRecordRing* btrcShmRecordRingOpenProducer(int region, int doorbell) {
+    void* __btrc_call_operand_1;
+    unsigned int __btrc_call_operand_2;
+    unsigned int __btrc_call_operand_3;
+    int __btrc_call_operand_4;
+    int __btrc_call_operand_5;
+    BtrcShmRecordRing* __btrc_call_result_6;
+    (void)((__btrc_call_operand_1 = recordMap(RECORD_OPEN_SHARED, NULL, region, ((size_t)0))));
+    (void)((__btrc_call_operand_2 = 0u));
+    (void)((__btrc_call_operand_3 = 0u));
+    (void)((__btrc_call_operand_4 = 0));
+    (void)((__btrc_call_operand_5 = doorbell));
+    (void)((__btrc_call_result_6 = recordAttach(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5)));
+    return __btrc_call_result_6;
+}
+
+void btrcShmRecordRingRetain(BtrcShmRecordRing* ring) {
+    if (ring == NULL) {
+        return;
+    }
+    _Atomic(int)* references = shmReferences(ring);
+    (void)(atomic_fetch_add_explicit((&references[0]), 1, memory_order_relaxed));
+    return;
+}
+
+void btrcShmRecordRingClose(BtrcShmRecordRing* ring) {
+    if (ring == NULL) {
+        return;
+    }
+    _Atomic(int)* references = shmReferences(ring);
+    if (atomic_fetch_sub_explicit((&references[0]), 1, memory_order_acq_rel) != 1) {
+        return;
+    }
+    ShmRecordEndpoint* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = shmEndpoint(ring)));
+    (void)(recordDetach(__btrc_call_result_1));
+    (void)(recordRelease(ring));
+    return;
+}
+
+int btrcShmRecordRingProducerDoorbell(BtrcShmRecordRing* ring) {
+    ShmRecordEndpoint* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = shmEndpoint(ring)));
+    return __btrc_call_result_1->producerBell;
+}
+
+int btrcShmRecordRingConsumerDoorbell(BtrcShmRecordRing* ring) {
+    ShmRecordEndpoint* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = shmEndpoint(ring)));
+    return __btrc_call_result_1->consumerBell;
+}
+
+int btrcShmRecordRingPeerState(BtrcShmRecordRing* ring) {
+    ShmRecordEndpoint* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = shmEndpoint(ring)));
+    int __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = recordPeer(__btrc_call_result_1)));
+    return __btrc_call_result_2;
+}
+
+int btrcShmRecordRingTryWrite(BtrcShmRecordRing* ring, const char* record, int length) {
+    ShmRecordEndpoint* __btrc_call_operand_1;
+    const char* __btrc_call_operand_2;
+    int __btrc_call_operand_3;
+    int __btrc_call_result_4;
+    (void)((__btrc_call_operand_1 = shmEndpoint(ring)));
+    (void)((__btrc_call_operand_2 = record));
+    (void)((__btrc_call_operand_3 = length));
+    (void)((__btrc_call_result_4 = recordWrite(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3)));
+    return __btrc_call_result_4;
+}
+
+int btrcShmRecordRingTryRead(BtrcShmRecordRing* ring, char* record) {
+    ShmRecordEndpoint* __btrc_call_operand_1;
+    char* __btrc_call_operand_2;
+    int __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = shmEndpoint(ring)));
+    (void)((__btrc_call_operand_2 = record));
+    (void)((__btrc_call_result_3 = recordTryRead(__btrc_call_operand_1, __btrc_call_operand_2)));
+    return __btrc_call_result_3;
+}
+
+int btrcShmRecordRingPrepareWait(BtrcShmRecordRing* ring) {
+    ShmRecordEndpoint* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = shmEndpoint(ring)));
+    int __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = recordPrepareWait(__btrc_call_result_1)));
+    return __btrc_call_result_2;
+}
+
+void btrcShmRecordRingAcknowledgeWake(BtrcShmRecordRing* ring) {
+    ShmRecordEndpoint* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = shmEndpoint(ring)));
+    (void)(recordAcknowledge(__btrc_call_result_1));
+    return;
+}
+
+int btrcShmRecordRingRead(BtrcShmRecordRing* ring, char* record, int timeoutMilliseconds) {
+    ShmRecordEndpoint* __btrc_call_operand_1;
+    char* __btrc_call_operand_2;
+    int __btrc_call_operand_3;
+    int __btrc_call_result_4;
+    (void)((__btrc_call_operand_1 = shmEndpoint(ring)));
+    (void)((__btrc_call_operand_2 = record));
+    (void)((__btrc_call_operand_3 = timeoutMilliseconds));
+    (void)((__btrc_call_result_4 = recordRead(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3)));
+    return __btrc_call_result_4;
+}
+
+static inline bool ShmRecordRingPolicy___btrc_span_copy_from_btrc_Span_char(btrc_Span_char dst, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 src) {
+    if ((((dst.data == NULL) && (dst.length != 0)) || ((src.data == NULL) && (src.length != 0))) || (src.length > dst.length)) {
+        return false;
+    }
+    if (src.length == 0) {
+        return true;
+    }
+    if (src.length > (((size_t)(-1)) / sizeof(char))) {
+        return false;
+    }
+    (void)(memmove(dst.data, src.data, (src.length * sizeof(char))));
+    return true;
+}
+
+static inline void ShmRecordRingPolicy___btrc_span_fill_btrc_Span_char(btrc_Span_char span, char value) {
+    if ((span.data != NULL) && (span.length > 0)) {
+        (void)(memset(span.data, ((unsigned char)value), span.length));
+    }
+}
+
+static inline btrc_Span_char ShmRecordRingPolicy___btrc_span_try_slice_from_btrc_Span_char(btrc_Span_char span, size_t offset, bool* ok) {
+    if (((span.data == NULL) && (span.length != 0)) || (offset > span.length)) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_Span_char){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_Span_char){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = (span.length - offset)};
 }

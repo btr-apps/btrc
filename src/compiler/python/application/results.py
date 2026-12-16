@@ -141,6 +141,8 @@ class CompilerOptions:
     abi_header: bool = False
     abi_atomics: tuple[str, ...] = ()
     abi_aliases: tuple[str, ...] = ()
+    # Only an explicit invocation may request unsafe external code.
+    unsafe: bool = field(default=False, kw_only=True)
     # Only runtime codegen opts in. Standalone --bootstrap-runtime inputs
     # and application packages obey the usual source safety rules.
     _provider_abi: bool = field(default=False, repr=False, kw_only=True)
@@ -153,6 +155,11 @@ class CompilerOptions:
         return "--bootstrap-runtime" if self.bootstrap_runtime else ""
 
     def __post_init__(self) -> None:
+        # An owner manifest can change without changing source contents.
+        # Recheck every opted-in source before reusing an artifact or interface.
+        if self.unsafe:
+            object.__setattr__(self, "use_cache", False)
+            object.__setattr__(self, "use_ast_cache", False)
         if self.isolated_profile:
             object.__setattr__(self, "freestanding", True)
             object.__setattr__(self, "include_stdlib", False)

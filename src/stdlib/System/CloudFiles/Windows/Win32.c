@@ -68,6 +68,8 @@ void cloudSignalSet(int pair[2], int ready) {
 
 struct WinCloudFile;
 struct WinCloudTag;
+struct WinCloudInspection;
+static bool winCloudBasic(HANDLE file, struct WinCloudInspection *inspection, char *identity);
 static bool winCloudFile(HANDLE handle, struct WinCloudFile *file);
 static bool winCloudTag(HANDLE handle, struct WinCloudTag *tag);
 static int winCloudCreate(const wchar_t *parent, const wchar_t *name, void *item);
@@ -181,54 +183,37 @@ int cloudDirty(const wchar_t *root, const char *path, int *directory, long long 
     return winCloudChanged(root, path, directory, modifiedTicks);
 }
 
-int cloudInspect(const wchar_t *path, BtrcCloudNote *note, char *identity) {
-    HANDLE file = openChecked(path, METADATA);
-    if (!file)
-        return 0;
-    WinCloudFile entry;
-    int ok = winCloudFile(file, &entry);
-    if (ok) {
-        note->modifiedTicks = entry.modified;
-        note->directory = entry.directory;
-        note->size = (long long)entry.size;
-        note->fileId = (long long)entry.id;
-        note->dirty = 1;
-        if (entry.reparse) {
-            CloudBasicInfo basic;
-            uint32_t returned = 0;
-            const uint32_t prefix = offsetof(CloudBasicInfo, identity);
-            ok = api.placeholderInfo(file, 0, &basic, sizeof(basic), &returned) >= 0 && returned >= prefix &&
-                 winCloudIdentity(&entry, (uint64_t)basic.fileId, basic.length, returned - prefix);
-            if (ok) {
-                memcpy(identity, basic.identity, basic.length);
-                note->identityLength = (int)basic.length;
-                note->dirty = !basic.inSync;
-            }
-        }
-    }
-    CloseHandle(file);
-    return ok;
+static bool winCloudBasic(HANDLE file, WinCloudInspection *inspection, char *identity) {
+    CloudBasicInfo basic;
+    uint32_t returned = 0;
+    const uint32_t prefix = offsetof(CloudBasicInfo, identity);
+    if (api.placeholderInfo(file, 0, &basic, sizeof(basic), &returned) < 0 || returned < prefix)
+        return false;
+    return winCloudIdentity(inspection, (uint64_t)basic.fileId, basic.length, returned - prefix,
+                            basic.identity, identity, basic.inSync != 0);
 }
 
-struct CloudReader {
-    HANDLE file;
-};
+int cloudInspect(const wchar_t *path, BtrcCloudNote *note, char *identity) {
+    WinCloudInspection inspection;
+    if (!winCloudInspect(path, &inspection, identity))
+        return 0;
+    note->modifiedTicks = inspection.file.modified;
+    note->directory = inspection.file.directory;
+    note->size = (long long)inspection.file.size;
+    note->fileId = (long long)inspection.file.id;
+    note->dirty = inspection.dirty;
+    note->identityLength = inspection.identityLength;
+    return 1;
+}
 
+/* A reader owns exactly one HANDLE. The public opaque type is never dereferenced. */
 BtrcCloudSource cloudOpen(const wchar_t *path, long long fileId, long long size, long long modifiedTicks) {
-    HANDLE file = winCloudSnapshot(path, fileId, size, modifiedTicks);
-    if (!file)
-        return NULL;
-    BtrcCloudSource reader = malloc(sizeof(*reader));
-    if (reader)
-        reader->file = file;
-    else
-        CloseHandle(file);
-    return reader;
+    return winCloudSnapshot(path, fileId, size, modifiedTicks);
 }
 
 int btrcCloudRead(BtrcCloudSource source, char *data, int amount) {
     DWORD count = 0;
-    if (amount <= 0 || !ReadFile(source->file, data, (DWORD)amount, &count, NULL))
+    if (amount <= 0 || !ReadFile(source, data, (DWORD)amount, &count, NULL))
         return -1;
     return (int)count;
 }
@@ -236,6 +221,5 @@ int btrcCloudRead(BtrcCloudSource source, char *data, int amount) {
 void btrcCloudCloseReader(BtrcCloudSource source) {
     if (!source)
         return;
-    CloseHandle(source->file);
-    free(source);
+    CloseHandle(source);
 }

@@ -54,7 +54,7 @@ struct ColumnCapacity {
 };
 
 enum {
-	TABLE_OK = 0, TABLE_SCHEMA = 1, TABLE_FORMAT = 3, TABLE_MISMATCH = 4,
+	TABLE_OK = 0, TABLE_SCHEMA = 1, TABLE_ABSENT = 2, TABLE_FORMAT = 3, TABLE_MISMATCH = 4,
 	TABLE_LOCKED = 5, TABLE_SYSTEM = 6, TABLE_MEMORY = 7, TABLE_RANGE = 8
 };
 
@@ -80,19 +80,24 @@ struct ColumnState {
 };
 
 @noThrow size_t strlen(const char* text);
-@noThrow int snprintf(char* output, size_t capacity, const char* format, unsigned int process);
 @noThrow void* malloc(size_t bytes);
 @noThrow void free(void* memory);
 @noThrow struct ColumnState* tableState(struct BtrcColumnTable* table);
 @noThrow struct BtrcColumnTable* tableNew(size_t pathBytes);
 @noThrow char* tablePath(struct BtrcColumnTable* table);
 @noThrow bool tableLastReference(struct BtrcColumnTable* table);
-@noThrow struct BtrcColumnTable* tableFail(int error, int systemError);
-@noThrow int tableSystemCode();
+struct ColumnFailure {
+	int error;
+	int system;
+};
+
+@noThrow struct ColumnFailure* tableStatus();
+@noThrow int tableNativeError();
 @noThrow int tableOpenFile(struct ColumnState* state, const char* path, int create);
-@noThrow int tableMapView(struct ColumnState* state);
+@noThrow bool tableFileSize(struct ColumnState* state);
+@noThrow bool tableMapView(struct ColumnState* state);
 @noThrow void tableCloseFile(struct ColumnState* state);
-@noThrow int tableFlush(struct BtrcColumnTable* table);
+@noThrow bool tableFlushView(struct ColumnState* state);
 @noThrow int tableReplace(struct BtrcColumnTable* table, const char* temporary, const char* path);
 @noThrow void tableRemove(const char* path);
 @noThrow uint32_t tableProcess();
@@ -101,7 +106,45 @@ struct ColumnState {
 @noThrow uint64_t tablePublishedBlob(struct BtrcColumnTable* table);
 @noThrow uint64_t tableGeneration(struct BtrcColumnTable* table);
 @noThrow int tableReplaced(struct BtrcColumnTable* table);
-@noThrow void tablePublish(struct BtrcColumnTable* table, uint32_t rows, uint64_t used, uint64_t generation, int commit);
+@noThrow void tableStoreBlob(struct BtrcColumnTable* table, uint64_t bytes);
+@noThrow void tableStoreRows(struct BtrcColumnTable* table, uint32_t rows);
+@noThrow void tableStoreGeneration(struct BtrcColumnTable* table, uint64_t generation);
+@noThrow bool tableMapsCopy();
+
+@noThrow
+int btrcColumnTableLastError() { return tableStatus()->error; }
+
+@noThrow
+int btrcColumnTableSystemError() { return tableStatus()->system; }
+
+// Capture host failures before cleanup can overwrite the platform error.
+@noThrow
+int tableHostError(int error, int system) {
+	struct ColumnFailure failure = {error, system};
+	*tableStatus() = failure;
+	return error;
+}
+
+@noThrow
+struct BtrcColumnTable* tableFail(int error, int system) {
+	tableHostError(error, system);
+	return null;
+}
+
+@noThrow
+int tableFlush(struct BtrcColumnTable* table) {
+	if (tableFlushView(tableState(table))) { return TABLE_OK; }
+	return tableHostError(TABLE_SYSTEM, tableNativeError());
+}
+
+// Publish the blob before any new rows that reference it. A reader that
+// observes the new generation must also see both preceding stores.
+@noThrow
+void tablePublish(struct BtrcColumnTable* table, uint32_t rows, uint64_t used, uint64_t generation) {
+	tableStoreBlob(table, used);
+	tableStoreRows(table, rows);
+	tableStoreGeneration(table, generation);
+}
 
 // The owner keeps its path beside the atomic reference count. A rewrite
 // replaces only the mapping, leaving both the path and all aliases intact.
@@ -126,10 +169,12 @@ int tableMap(struct BtrcColumnTable* table, const char* path, int create, uint64
 	state->bytes = bytes;
 	int status = tableOpenFile(state, path, create);
 	if (status != TABLE_OK) { return status; }
+	if (create == 0 && !tableFileSize(state)) { return tableHostError(TABLE_SYSTEM, tableNativeError()); }
 	if (state->bytes < (uint64_t)TABLE_HEADER_BYTES || (uint64_t)(size_t)state->bytes != state->bytes) {
 		return TABLE_FORMAT;
 	}
-	return tableMapView(state);
+	if (!tableMapView(state)) { return tableHostError(TABLE_SYSTEM, tableNativeError()); }
+	return TABLE_OK;
 }
 
 @noThrow
@@ -151,7 +196,7 @@ void btrcColumnTableClose(struct BtrcColumnTable* table) {
 
 @noThrow
 struct BtrcColumnTable* tableRelease(struct BtrcColumnTable* table, int error) {
-	int system = tableSystemCode();
+	int system = error == TABLE_SYSTEM || error == TABLE_LOCKED || error == TABLE_ABSENT ? btrcColumnTableSystemError() : 0;
 	btrcColumnTableClose(table);
 	return tableFail(error, system);
 }
@@ -166,23 +211,32 @@ void tableAdopt(struct BtrcColumnTable* table, struct BtrcColumnTable* fresh, bo
 }
 
 // Keep the rewrite beside the destination so rename stays on one filesystem.
-// A 32-bit process ID takes at most ten decimal digits.
+// Format the process ID backwards. The buffer includes a trailing NUL.
 @noThrow
-char* tableRewritePath(const char* path) {
-	size_t length = strlen(path);
-	char suffix[20];
-	int count = snprintf(suffix, sizeof(suffix), ".rewrite-%u", (unsigned int)tableProcess());
-	if (count <= 0 || (size_t)count >= sizeof(suffix)) { return null; }
-	size_t extra = (size_t)count + (size_t)1;
-	if (length > (~(size_t)0) - extra) { return null; }
-	size_t total = length + extra;
+char* tableRewritePath(const char* path, const char* marker) {
+	char digits[11] = {};
+	var buffer = Span(digits);
+	size_t first = buffer.length - (size_t)1;
+	uint32_t process = tableProcess();
+	do {
+		first--;
+		buffer.trySet(first, (char)((uint32_t)'0' + process % 10U));
+		process = process / 10U;
+	} while (process != 0U);
+	var tail = buffer.sliceFromOrEmpty(first);
+	var prefix = Span(path, strlen(path));
+	var separator = Span(marker, strlen(marker));
+	size_t extra = separator.length + tail.length;
+	if (extra < separator.length || prefix.length > (~(size_t)0) - extra) { return null; }
+	size_t total = prefix.length + extra;
 	char* pathCopy = (char*)malloc(total);
 	if (pathCopy == null) { return null; }
 	bool written = false;
 	{
 		var output = Span(pathCopy, total);
-		written = output.sliceOrEmpty((size_t)0, length).copyFrom(Span(path, length)) &&
-			output.sliceOrEmpty(length, extra).copyFrom(Span(suffix).sliceOrEmpty((size_t)0, extra));
+		written = output.copyFrom(prefix) &&
+			output.sliceFromOrEmpty(prefix.length).copyFrom(separator) &&
+			output.sliceFromOrEmpty(prefix.length + separator.length).copyFrom(tail);
 	}
 	if (!written) {
 		free(pathCopy);
@@ -587,7 +641,7 @@ int tableWrite(struct BtrcColumnTable* into, const struct ColumnFormat* schema, 
 	struct ColumnData data = {};
 	uint64_t bytes = column_layout(&format, &data, schema, fields, capacity, blob);
 	struct ColumnState* state = tableState(into);
-	char* temporary = tableRewritePath(tablePath(into));
+	char* temporary = tableRewritePath(tablePath(into), ".rewrite-");
 	if (temporary == null) { return TABLE_MEMORY; }
 	tableRemove(temporary);
 	int error = tableMap(into, temporary, 1, bytes);
@@ -598,9 +652,11 @@ int tableWrite(struct BtrcColumnTable* into, const struct ColumnFormat* schema, 
 		if (source != null && !column_rewrite(state, source)) { error = TABLE_FORMAT; }
 	}
 	if (error == TABLE_OK) {
-		tablePublish(into, published, state->blobUsed, generation, 0);
-		if (tableFlush(into) != 0 || tableReplace(into, temporary, tablePath(into)) != 0) {
-			error = TABLE_SYSTEM;
+		tablePublish(into, published, state->blobUsed, generation);
+		error = tableFlush(into);
+		if (error == TABLE_OK) {
+			int system = tableReplace(into, temporary, tablePath(into));
+			if (system != 0) { error = tableHostError(TABLE_SYSTEM, system); }
 		}
 	}
 	if (error != TABLE_OK) {
@@ -781,7 +837,7 @@ int tableGrow(struct BtrcColumnTable* table, uint64_t rows, uint64_t blob) {
 
 @noThrow
 int tableError(int error) {
-	tableFail(error, error == TABLE_SYSTEM ? tableSystemCode() : 0);
+	tableFail(error, error == TABLE_SYSTEM ? btrcColumnTableSystemError() : 0);
 	return -error;
 }
 
@@ -822,7 +878,9 @@ void btrcColumnTableTruncate(struct BtrcColumnTable* table, int rows) {
 long long btrcColumnTableCommit(struct BtrcColumnTable* table) {
 	struct ColumnState* state = tableState(table);
 	state->generation++;
-	tablePublish(table, state->rows, state->blobUsed, state->generation, 1);
+	tablePublish(table, state->rows, state->blobUsed, state->generation);
+	// Copy-backed mappings need an explicit writeback even for a normal commit.
+	if (tableMapsCopy()) { tableFlush(table); }
 	return (long long)state->generation;
 }
 

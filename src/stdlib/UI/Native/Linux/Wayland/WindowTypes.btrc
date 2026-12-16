@@ -52,6 +52,16 @@ struct BtrcWaylandDisplay {
 	struct BtrcWaylandWire* wire;
 	struct BtrcWaylandWindow* windows;
 	struct BtrcWaylandOutput* outputs;
+	uint32_t shm;
+	uint32_t cursorManager;
+	uint32_t gestures;
+	uint32_t gesturesName;
+	uint32_t gestureVersion;
+	uint32_t textManager;
+	uint32_t dataManager;
+	uint32_t dataVersion;
+	uint32_t effectManagerName;
+	uint32_t blurManagerName;
 	uint32_t compositor;
 	uint32_t compositorVersion;
 	uint32_t subcompositorName;

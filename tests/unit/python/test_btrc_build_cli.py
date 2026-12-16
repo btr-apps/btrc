@@ -10,7 +10,7 @@ Covers:
    - Parallel builds (`--jobs 2`) + `build/btrc-state` `0700` permissions
    - Globbed unit tests (including ASan+UBSan) + runner tests + `--filter`
    - Built-in `check` (pure-BTRC, package layering, `btrc-format`) passing on
-     clean code (respecting `pure_allow_paths` and ignoring string/comment text)
+     clean code (ignoring string/comment text)
      and catching synthetic raw-C, layering, and formatting violations
    - `run` with default args and `--` passthrough flags, `list`, `task`,
      `clean` / `clean --all`, and `--dry-run`
@@ -340,18 +340,6 @@ int main() {
 }
 """,
     )
-    # Allowed raw-C fixture under pure_allow_paths = ["tests/support/"]
-    _write_text(
-        root / "tests" / "support" / "AllowedShim.btrc",
-        """// Allowed by pure_allow_paths so PureChecker skips raw-C rules here.
-int main() {
-\t// Intentional raw pointer syntax only in allow-listed support path:
-\tvoid* allowed = null;
-\treturn allowed == null ? 0 : 1;
-}
-""",
-    )
-
     _format_paths([root / "packages", root / "tests"])
     return root
 
@@ -1300,20 +1288,15 @@ cmd = ["python3", "-c", "import os, sys, termios; assert os.tcgetpgrp(0) == os.g
 
     def test_application_language_audit_is_independent_of_token_exclusions(self, btrc_build_bin, tmp_path):
         ws = tmp_path / "app"
-        legacy = ws / "providers" / "Existing.h"
-        _write_text(legacy, "int existing(void);\n")
-        digest = hashlib.sha256(legacy.read_bytes()).hexdigest()
+        manifest = ws / "btrc.toml"
         _write_text(
-            ws / "btrc.toml",
-            f"""manifest-version = 1
+            manifest,
+            """manifest-version = 1
 
 [checks]
 btrc_only = true
 pure_roots = ["src"]
 pure_allow_paths = ["providers/"]
-
-[checks.legacy_sources]
-"providers/Existing.h" = "{digest}"
 
 [bin.demo]
 entry = "src/Main.btrc"
@@ -1326,33 +1309,37 @@ entry = "src/Main.btrc"
         def check():
             return _run_cli(btrc_build_bin, ["check", "--pure"], cwd=ws)
 
+        _write_text(ws / "tools" / "Notes.btrc", 'string note() { return "@unsafe"; } // @unsafe\n')
         initial = check()
         assert initial.returncode == 0, initial.stdout + initial.stderr
-        legacy.write_text("int changed(void);\n")
-        blocked = _run_cli(btrc_build_bin, ["build", "demo"], cwd=ws)
-        assert blocked.returncode != 0
-        assert "frozen legacy source changed" in blocked.stdout + blocked.stderr
+        _write_text(ws / "providers" / "Hidden.btrc", "@ /* split */\nunsafe int load() { return 0; }\n")
+        _write_text(ws / "tests" / "Raw.btrc", "int* raw(int* p) { return p; }\n")
+        for args in (["check", "--pure"], ["check", "--sources"], ["build", "demo"]):
+            denied = _run_cli(btrc_build_bin, args, cwd=ws)
+            assert denied.returncode != 0
+            diagnostics = denied.stdout + denied.stderr
+            assert "providers/Hidden.btrc:2: @unsafe is forbidden" in diagnostics
+            assert "tests/Raw.btrc:1: forbidden raw pointer type" in diagnostics
         additions = ["root.C", "providers/New.h", "tests/probe.mm", "tools/runner", "tools/fixture.py"]
         for path in additions:
             _write_text(ws / path, "new\n")
+        nested = ws / "providers" / "btrc.toml"
+        _write_text(nested, '[[native.bindings]]\nname = "driver"\n')
         result = check()
         output = result.stdout + result.stderr
         assert result.returncode != 0
-        assert "providers/Existing.h: frozen legacy source changed" in output
+        assert "providers/btrc.toml: move native bindings" in output
         for path in additions:
             assert f"{path}: application source must be btrc" in output
-            (ws / path).unlink()
-        legacy.unlink()
-        stale = check()
-        assert stale.returncode != 0
-        assert "providers/Existing.h: remove the unused entry" in stale.stdout + stale.stderr
-        manifest = ws / "btrc.toml"
-        manifest.write_text(manifest.read_text().replace(f'"providers/Existing.h" = "{digest}"', ""))
-        assert check().returncode == 0
-        legacy.write_text("int existing(void);\n")
-        restored = check()
-        assert restored.returncode != 0
-        assert "providers/Existing.h: application source must be btrc" in restored.stdout + restored.stderr
+        blocked = _run_cli(btrc_build_bin, ["build", "demo"], cwd=ws)
+        assert blocked.returncode != 0
+        assert "providers/New.h: application source must be btrc" in blocked.stdout + blocked.stderr
+
+        digest = hashlib.sha256((ws / "providers/New.h").read_bytes()).hexdigest()
+        manifest.write_text(manifest.read_text() + f'\n[checks.legacy_sources]\n"providers/New.h" = "{digest}"\n')
+        exempt = check()
+        assert exempt.returncode != 0
+        assert "legacy_sources" in exempt.stdout + exempt.stderr
 
     def test_native_digest_covers_paths_and_bytes(self, btrc_build_bin, tmp_path):
         ws = tmp_path / "sdk"
@@ -1364,12 +1351,13 @@ entry = "src/Main.btrc"
         _write_text(ws / "btrc.toml", f'manifest-version = 1\n[checks]\nnative_source_hash = "{digest}"\n')
         ok = _run_cli(btrc_build_bin, ["check", "--sources"], cwd=ws)
         assert ok.returncode == 0, ok.stdout + ok.stderr
-        template = native.with_name("Provider.c.in")
-        template.write_bytes(native.read_bytes())
-        extra = _run_cli(btrc_build_bin, ["check", "--sources"], cwd=ws)
-        assert extra.returncode != 0
-        assert "SDK native source changed" in extra.stdout + extra.stderr
-        template.unlink()
+        for name in ("Provider.c.in", "Socket.java", "Bridge.js", "Binding.py"):
+            template = native.with_name(name)
+            template.write_bytes(native.read_bytes())
+            extra = _run_cli(btrc_build_bin, ["check", "--sources"], cwd=ws)
+            assert extra.returncode != 0
+            assert "SDK native source changed" in extra.stdout + extra.stderr
+            template.unlink()
         native.rename(native.with_name("Renamed.c"))
         bad = _run_cli(btrc_build_bin, ["check", "--sources"], cwd=ws)
         assert bad.returncode != 0

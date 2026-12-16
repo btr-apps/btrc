@@ -21,6 +21,10 @@ typedef struct BootstrapSnapshot BootstrapSnapshot;
 #define BTRC_FWD_BootstrapDrain
 typedef struct BootstrapDrain BootstrapDrain;
 #endif
+#ifndef BTRC_FWD_BootstrapSupervisor
+#define BTRC_FWD_BootstrapSupervisor
+typedef struct BootstrapSupervisor BootstrapSupervisor;
+#endif
 #ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
 #define BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
 typedef struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0;
@@ -98,6 +102,16 @@ struct BootstrapDrain {
     uint32_t ownership;
 };
 
+struct BootstrapSupervisor {
+    void* state;
+    void* startup;
+    uint64_t* deadline;
+    const uint64_t* budget;
+    int* closing;
+    int* poisoned;
+};
+
+static inline WosFailure bootstrapDiagnostic(int reason, uint32_t code);
 static inline int bootstrapFailure(WosBootstrap* pipe, void* error, int reason, const void* frame);
 static inline int bootstrapTransportError(WosBootstrap* pipe, void* error, int reason);
 static inline void bootstrapDiscard(WosBootstrap* pipe);
@@ -124,11 +138,139 @@ static inline int bootstrapCheckCommand(const void* command, size_t count, size_
 static inline int bootstrapAck(void* owner, void* state, bool closing, int* poisoned, uint64_t deadline, void* frame, size_t frameBytes, uint32_t* delivered, void* error, void* cleanup);
 static inline void bootstrapRetained(BootstrapDrain* drain, void* error, const void* failure);
 static inline BootstrapDrain bootstrapClosePipes(void* owner, uint64_t deadline, void* error, void* cleanup);
-static inline int bootstrapShutdown(void* owner, void* state, int* poisoned, uint64_t deadline, void* error, void* cleanup);
-static inline int bootstrapAccept(void* owner, void* state, uint32_t supervisorRole, void* startup, uint64_t* deadline, const uint64_t* startupBudget, void* error);
+static inline int bootstrapShutdown(void* owner, BootstrapSupervisor session, size_t width, uint64_t deadline, void* error, void* cleanup);
+static inline int bootstrapAccept(void* owner, BootstrapSupervisor session, uint32_t role, void* error);
+static inline int bootstrapOpenSupervisor(void** output, size_t width, uint32_t role, uint64_t timeout, void* error, void* rollback, void* cleanup);
+static inline int bootstrapCloseSupervisor(void* owner, size_t width, uint64_t timeout, void* error, void* cleanup);
 static inline int bootstrapReady(void* owner, void* state, bool closing, int* poisoned, void* ready, void* commit, void* error, void* cleanup);
 static inline int bootstrapCopyStartup(bool available, bool poisoned, const unsigned char* bytes, size_t size, size_t header, unsigned char* buffer, size_t capacity, size_t* required, void* error);
 static inline bool WindowsBootstrapPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 dst, btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 src);
+
+static inline WosFailure bootstrapDiagnostic(int reason, uint32_t code) {
+    uint32_t pipe = BTRC_WOS_STAGE_PIPE;
+    switch (reason) {
+        case BOOT_INVALID:
+        {
+            WosFailure __btrc_call_result_1;
+            (void)((__btrc_call_result_1 = wosArgument(BTRC_WOS_STAGE_VALIDATION)));
+            return __btrc_call_result_1;
+        }
+        case BOOT_REJECTED:
+        {
+            WosFailure __btrc_call_result_2;
+            (void)((__btrc_call_result_2 = wosRefusal(pipe, BTRC_WOS_ERROR_INVALID_DATA)));
+            return __btrc_call_result_2;
+        }
+        case BOOT_NO_MEMORY:
+        {
+            WosFailure __btrc_call_result_3;
+            (void)((__btrc_call_result_3 = wosNative(BTRC_WOS_STAGE_ALLOCATION, BTRC_WOS_ERROR_NOT_ENOUGH_MEMORY)));
+            return __btrc_call_result_3;
+        }
+        case BOOT_POISONED:
+        {
+            WosFailure __btrc_call_result_4;
+            (void)((__btrc_call_result_4 = wosNative(pipe, BTRC_WOS_ERROR_INVALID_HANDLE)));
+            return __btrc_call_result_4;
+        }
+        case BOOT_STATE:
+        {
+            WosFailure __btrc_call_result_5;
+            (void)((__btrc_call_result_5 = wosNative(pipe, BTRC_WOS_ERROR_INVALID_STATE)));
+            return __btrc_call_result_5;
+        }
+        case BOOT_TIMEOUT:
+        {
+            WosFailure __btrc_call_result_6;
+            (void)((__btrc_call_result_6 = wosNative(BTRC_WOS_STAGE_WAIT, BTRC_WOS_ERROR_TIMEOUT)));
+            return __btrc_call_result_6;
+        }
+        case BOOT_WAIT_ERROR:
+        {
+            WosFailure __btrc_call_result_7;
+            (void)((__btrc_call_result_7 = wosNative(BTRC_WOS_STAGE_WAIT, code)));
+            return __btrc_call_result_7;
+        }
+        case BOOT_EOF:
+        {
+            WosFailure __btrc_call_result_8;
+            (void)((__btrc_call_result_8 = wosNative(pipe, BTRC_WOS_ERROR_BROKEN_PIPE)));
+            return __btrc_call_result_8;
+        }
+        case BOOT_WRITE_FAULT:
+        {
+            WosFailure __btrc_call_result_9;
+            (void)((__btrc_call_result_9 = wosNative(pipe, BTRC_WOS_ERROR_WRITE_FAULT)));
+            return __btrc_call_result_9;
+        }
+        case BOOT_BAD_NAME:
+        {
+            WosFailure __btrc_call_result_10;
+            (void)((__btrc_call_result_10 = wosRefusal(BTRC_WOS_STAGE_VALIDATION, BTRC_WOS_ERROR_INVALID_NAME)));
+            return __btrc_call_result_10;
+        }
+        case BOOT_BAD_HANDLE:
+        {
+            WosFailure __btrc_call_result_11;
+            (void)((__btrc_call_result_11 = wosRefusal(BTRC_WOS_STAGE_VALIDATION, BTRC_WOS_ERROR_INVALID_HANDLE)));
+            return __btrc_call_result_11;
+        }
+        case BOOT_BAD_STREAM:
+        {
+            WosFailure __btrc_call_result_12;
+            (void)((__btrc_call_result_12 = wosRefusal(BTRC_WOS_STAGE_STDIO, BTRC_WOS_ERROR_INVALID_HANDLE)));
+            return __btrc_call_result_12;
+        }
+        case BOOT_ATTRIBUTES:
+        {
+            WosFailure __btrc_call_result_13;
+            (void)((__btrc_call_result_13 = wosNative(BTRC_WOS_STAGE_ATTRIBUTES, code)));
+            return __btrc_call_result_13;
+        }
+        case BOOT_NAME_OVERFLOW:
+        {
+            WosFailure __btrc_call_result_14;
+            (void)((__btrc_call_result_14 = wosNative(pipe, BTRC_WOS_ERROR_BUFFER_OVERFLOW)));
+            return __btrc_call_result_14;
+        }
+        case BOOT_UNTRUSTED:
+        {
+            WosFailure __btrc_call_result_15;
+            (void)((__btrc_call_result_15 = wosRefusal(pipe, BTRC_WOS_ERROR_ACCESS_DENIED)));
+            return __btrc_call_result_15;
+        }
+        case BOOT_RELEASE:
+        {
+            WosFailure __btrc_call_result_16;
+            (void)((__btrc_call_result_16 = wosRefusal(pipe, BTRC_WOS_ERROR_INVALID_HANDLE)));
+            return __btrc_call_result_16;
+        }
+        case BOOT_BAD_START:
+        {
+            WosFailure __btrc_call_result_17;
+            (void)((__btrc_call_result_17 = wosRefusal(BTRC_WOS_STAGE_VALIDATION, BTRC_WOS_ERROR_INVALID_DATA)));
+            return __btrc_call_result_17;
+        }
+        case BOOT_LATE:
+        {
+            WosFailure __btrc_call_result_18;
+            (void)((__btrc_call_result_18 = wosNative(pipe, BTRC_WOS_ERROR_TIMEOUT)));
+            return __btrc_call_result_18;
+        }
+        case BOOT_SMALL:
+        {
+            WosFailure __btrc_call_result_19;
+            (void)((__btrc_call_result_19 = wosArgument(BTRC_WOS_STAGE_CAPACITY)));
+            return __btrc_call_result_19;
+        }
+        default:
+        {
+            WosFailure __btrc_call_result_20;
+            (void)((__btrc_call_result_20 = wosNative(pipe, code)));
+            return __btrc_call_result_20;
+        }
+    }
+}
 
 static inline int bootstrapFailure(WosBootstrap* pipe, void* error, int reason, const void* frame) {
     uint32_t ownership = 0U;
@@ -1018,8 +1160,9 @@ static inline BootstrapDrain bootstrapClosePipes(void* owner, uint64_t deadline,
     return result;
 }
 
-static inline int bootstrapShutdown(void* owner, void* state, int* poisoned, uint64_t deadline, void* error, void* cleanup) {
-    if ((*poisoned) != 0) {
+static inline int bootstrapShutdown(void* owner, BootstrapSupervisor session, size_t width, uint64_t deadline, void* error, void* cleanup) {
+    (void)(((*session.closing) = 1));
+    if ((*session.poisoned) != 0) {
         int __btrc_call_result_1;
         (void)((__btrc_call_result_1 = bootstrapError(error, BOOT_RELEASE, 2U, ((const void*)0))));
         return __btrc_call_result_1;
@@ -1039,15 +1182,18 @@ static inline int bootstrapShutdown(void* owner, void* state, int* poisoned, uin
         (void)(bootstrapRetained((&result), error, cleanup));
     }
     (void)(bootstrapForget(owner));
-    (void)(daemonHandshakeClear(state));
+    (void)(daemonHandshakeClear(session.state));
     if (result.status != 0) {
-        (void)(((*poisoned) = ((((unsigned int)result.ownership) == ((unsigned int)2U)) ? 1 : 0)));
+        (void)(((*session.poisoned) = ((((unsigned int)result.ownership) == ((unsigned int)2U)) ? 1 : 0)));
         (void)(storageOwnership(error, result.ownership));
+        return (-1);
     }
-    return result.status;
+    (void)(bootstrapWipe(owner, width));
+    (void)(free(owner));
+    return 0;
 }
 
-static inline int bootstrapAccept(void* owner, void* state, uint32_t supervisorRole, void* startup, uint64_t* deadline, const uint64_t* startupBudget, void* error) {
+static inline int bootstrapAccept(void* owner, BootstrapSupervisor session, uint32_t role, void* error) {
     int __btrc_call_result_1;
     (void)((__btrc_call_result_1 = bootstrapAdmission(owner, error)));
     if (__btrc_call_result_1 != 0) {
@@ -1059,8 +1205,8 @@ static inline int bootstrapAccept(void* owner, void* state, uint32_t supervisorR
     unsigned int __btrc_call_operand_5;
     const unsigned char* __btrc_call_operand_6;
     int __btrc_call_result_7;
-    (void)((__btrc_call_operand_2 = state));
-    (void)((__btrc_call_operand_3 = supervisorRole));
+    (void)((__btrc_call_operand_2 = session.state));
+    (void)((__btrc_call_operand_3 = role));
     (void)((__btrc_call_operand_4 = GetCurrentProcessId()));
     (void)((__btrc_call_operand_5 = 0U));
     (void)((__btrc_call_operand_6 = ((const unsigned char*)0)));
@@ -1071,12 +1217,12 @@ static inline int bootstrapAccept(void* owner, void* state, uint32_t supervisorR
         return __btrc_call_result_8;
     }
     int __btrc_call_result_9;
-    (void)((__btrc_call_result_9 = bootstrapMessage(owner, startup, error)));
+    (void)((__btrc_call_result_9 = bootstrapMessage(owner, session.startup, error)));
     if (__btrc_call_result_9 != 0) {
         return (-1);
     }
     uint64_t now = GetTickCount64();
-    if (now >= (*deadline)) {
+    if (now >= (*session.deadline)) {
         int __btrc_call_result_10;
         (void)((__btrc_call_result_10 = bootstrapRefuse(error, BOOT_LATE)));
         return __btrc_call_result_10;
@@ -1085,10 +1231,78 @@ static inline int bootstrapAccept(void* owner, void* state, uint32_t supervisorR
     unsigned long long __btrc_call_operand_12;
     unsigned long long __btrc_call_result_13;
     (void)((__btrc_call_operand_11 = now));
-    (void)((__btrc_call_operand_12 = wos_remaining(now, (*deadline), (*startupBudget))));
+    (void)((__btrc_call_operand_12 = wos_remaining(now, (*session.deadline), (*session.budget))));
     (void)((__btrc_call_result_13 = (((unsigned long long)__btrc_call_operand_11) + ((unsigned long long)__btrc_call_operand_12))));
-    (void)(((*deadline) = __btrc_call_result_13));
+    (void)(((*session.deadline) = __btrc_call_result_13));
     return 0;
+}
+
+static inline int bootstrapOpenSupervisor(void** output, size_t width, uint32_t role, uint64_t timeout, void* error, void* rollback, void* cleanup) {
+    (void)(bootstrapClear(error));
+    if (output == NULL) {
+        int __btrc_call_result_1;
+        (void)((__btrc_call_result_1 = bootstrapRefuse(error, BOOT_INVALID)));
+        return __btrc_call_result_1;
+    }
+    (void)(((*output) = NULL));
+    unsigned long long __btrc_call_operand_2;
+    uint64_t __btrc_call_operand_3;
+    unsigned long long __btrc_call_result_4;
+    (void)((__btrc_call_operand_2 = GetTickCount64()));
+    (void)((__btrc_call_operand_3 = timeout));
+    (void)((__btrc_call_result_4 = wos_deadline(__btrc_call_operand_2, __btrc_call_operand_3)));
+    uint64_t deadline = __btrc_call_result_4;
+    if (((unsigned long long)deadline) == ((unsigned long long)0ULL)) {
+        int __btrc_call_result_5;
+        (void)((__btrc_call_result_5 = bootstrapRefuse(error, BOOT_INVALID)));
+        return __btrc_call_result_5;
+    }
+    void* owner = calloc(((size_t)1), width);
+    if (owner == NULL) {
+        int __btrc_call_result_6;
+        (void)((__btrc_call_result_6 = bootstrapRefuse(error, BOOT_NO_MEMORY)));
+        return __btrc_call_result_6;
+    }
+    BootstrapSupervisor session = bootstrapView(owner);
+    (void)(((*session.deadline) = deadline));
+    int status = bootstrapAccept(owner, session, role, error);
+    if (status != 0) {
+        int __btrc_call_result_7;
+        (void)((__btrc_call_result_7 = bootstrapShutdown(owner, session, width, deadline, rollback, cleanup)));
+        if (__btrc_call_result_7 == 0) {
+            return status;
+        }
+        void* __btrc_call_operand_8;
+        uint32_t __btrc_call_operand_9;
+        (void)((__btrc_call_operand_8 = error));
+        (void)((__btrc_call_operand_9 = bootstrapHeld(rollback)));
+        (void)(storageOwnership(__btrc_call_operand_8, __btrc_call_operand_9));
+    }
+    (void)(((*output) = owner));
+    return status;
+}
+
+static inline int bootstrapCloseSupervisor(void* owner, size_t width, uint64_t timeout, void* error, void* cleanup) {
+    (void)(bootstrapClear(error));
+    if (owner == NULL) {
+        return 0;
+    }
+    BootstrapSupervisor session = bootstrapView(owner);
+    unsigned long long __btrc_call_operand_1;
+    uint64_t __btrc_call_operand_2;
+    unsigned long long __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = GetTickCount64()));
+    (void)((__btrc_call_operand_2 = timeout));
+    (void)((__btrc_call_result_3 = wos_deadline(__btrc_call_operand_1, __btrc_call_operand_2)));
+    uint64_t deadline = __btrc_call_result_3;
+    if (((unsigned long long)deadline) == ((unsigned long long)0ULL)) {
+        int __btrc_call_result_4;
+        (void)((__btrc_call_result_4 = bootstrapError(error, BOOT_INVALID, (((*session.poisoned) != 0) ? 2U : 1U), ((const void*)0))));
+        return __btrc_call_result_4;
+    }
+    int __btrc_call_result_5;
+    (void)((__btrc_call_result_5 = bootstrapShutdown(owner, session, width, deadline, error, cleanup)));
+    return __btrc_call_result_5;
 }
 
 static inline int bootstrapReady(void* owner, void* state, bool closing, int* poisoned, void* ready, void* commit, void* error, void* cleanup) {

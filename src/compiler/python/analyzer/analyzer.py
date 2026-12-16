@@ -168,6 +168,7 @@ class SemanticAnalyzer:
         verification_runner: VerificationRunner | None = None,
         bootstrap_runtime_imports: tuple[str, ...] = (),
         provider_abi: bool = False,
+        unsafe: bool = False,
         stdlib_root: str | None = None,
     ) -> AnalyzedProgram:
         """Register declarations, analyze bodies, and freeze the result.
@@ -197,7 +198,7 @@ class SemanticAnalyzer:
         self.declarations.register(program, verification_runner)
         if not self._parallel_signatures(program, verification_runner, parameters=True):
             self.declarations.validate_void_and_unnamed_parameters(program)
-        check_source(state, program, self.types, stdlib_root)
+        check_source(state, program, self.types, stdlib_root, unsafe=unsafe)
         AspectWeaver(self.session, self.index).weave_program(program)
         StateAndLambdaLowerer(self.session, self.index, self.declarations).lower_program(program)
         dsp_lowerer = DspLowerer(self.session, self.index, self.declarations)

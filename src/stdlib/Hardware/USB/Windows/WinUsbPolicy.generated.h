@@ -4,42 +4,130 @@
 #include <stdbool.h>
 #include <limits.h>
 
+#ifndef BTRC_FWD_UsbProperty
+#define BTRC_FWD_UsbProperty
+typedef struct UsbProperty UsbProperty;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0
+typedef struct btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0;
+#endif
+
+enum {
+    WIN_PROPERTY_SERVICE,
+    WIN_PROPERTY_HARDWARE_IDS,
+    WIN_PROPERTY_INTERFACE_GUIDS,
+    WIN_PROPERTY_INTERFACE_GUID
+};
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0
+struct btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 {
+    uint16_t* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0 {
+    const uint16_t* data;
+    size_t length;
+};
+#endif
+
+struct UsbProperty {
+    uint16_t* data;
+    size_t units;
+};
+
+static inline UsbProperty winProperty(void* source, int kind);
+static inline bool winIdsMatch(UsbProperty ids, const uint16_t* prefix);
 static inline bool winMatches(void* search, const uint16_t* prefix);
 static inline uint16_t* winChoosePath(void* search, uint16_t* guid, uint16_t* first);
+static inline uint16_t* winInterfacePaths(void* search, UsbProperty guids, uint16_t* path);
+static inline char* winText(const uint16_t* path);
+static inline void* winOpen(const char* location, void** primary);
 static inline char* winFind(void* search, int vendor, int product);
 static inline void* usbGetInterface(void* primary, int number);
 static inline void* usbGetPipe(void* claim, int endpoint, int* kind);
 static inline long long winFinish(void* device, void* primary, void* operation, int state, long long bytes, int timeout);
 
-static inline bool winMatches(void* search, const uint16_t* prefix) {
+static inline UsbProperty winProperty(void* source, int kind) {
+    UsbProperty result = (UsbProperty){0};
+    unsigned int bytes = 0U;
     bool __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = winService(search)));
-    if (!__btrc_call_result_1) {
-        return false;
+    (void)((__btrc_call_result_1 = winReadProperty(source, kind, NULL, (&bytes))));
+    if (((!__btrc_call_result_1) || (bytes == 0U)) || (((unsigned int)(bytes & 1U)) != ((unsigned int)0U))) {
+        return result;
     }
-    uint16_t* ids = winHardwareIds(search);
-    if (ids == NULL) {
-        return false;
+    size_t units = (((size_t)(bytes >> 1)) + ((size_t)2));
+    uint16_t* data = ((uint16_t*)calloc(units, sizeof(uint16_t)));
+    if (data == NULL) {
+        return result;
     }
+    unsigned int written = bytes;
+    bool __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = winReadProperty(source, kind, data, (&written))));
+    if (((!__btrc_call_result_2) || (written > bytes)) || (((unsigned int)(written & 1U)) != ((unsigned int)0U))) {
+        (void)(free(data));
+        return result;
+    }
+    (void)((result.data = data));
+    (void)((result.units = (((size_t)(written >> 1)) + ((size_t)2))));
+    return result;
+}
+
+static inline bool winIdsMatch(UsbProperty ids, const uint16_t* prefix) {
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0 text = (btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0){.data = ((const uint16_t*)ids.data), .length = ids.units};
     size_t length = wcslen(prefix);
-    const uint16_t* current = ids;
-    bool found = false;
-    while (current[0] != ((uint16_t)0)) {
-        int __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = winPrefixCompare(current, prefix, length)));
-        if ((__btrc_call_result_2 == 0) && ((current[length] == ((uint16_t)0)) || (current[length] == ((uint16_t)38)))) {
-            (void)((found = true));
-            break;
+    size_t at = 0;
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0 __btrc_span_1;
+    uint64_t __btrc_span_index_2;
+    uint16_t __btrc_span_fallback_3;
+    while (((__btrc_span_1 = text), (__btrc_span_index_2 = at), (__btrc_span_fallback_3 = ((uint16_t)0)), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? __btrc_span_1.data[__btrc_span_index_2] : __btrc_span_fallback_3)) != ((uint16_t)0)) {
+        size_t size = wcslen((ids.data + at));
+        btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0 __btrc_span_4;
+        uint64_t __btrc_span_index_5;
+        uint16_t __btrc_span_fallback_6;
+        bool __btrc_cond_value_7;
+        __btrc_cond_value_7 = (!(!(size >= length)));
+        if (__btrc_cond_value_7) {
+            int __btrc_call_result_8;
+            (void)((__btrc_call_result_8 = winPrefixCompare((ids.data + at), prefix, length)));
+            __btrc_cond_value_7 = (!(!(__btrc_call_result_8 == 0)));
         }
-        const uint16_t* __btrc_call_operand_3;
-        size_t __btrc_call_operand_4;
-        const uint16_t* __btrc_call_result_5;
-        (void)((__btrc_call_operand_3 = current));
-        (void)((__btrc_call_operand_4 = wcslen(current)));
-        (void)((__btrc_call_result_5 = (__btrc_call_operand_3 + __btrc_call_operand_4)));
-        (void)((current = (__btrc_call_result_5 + ((size_t)1))));
+        if (__btrc_cond_value_7 && ((size == length) || (((__btrc_span_4 = text), (__btrc_span_index_5 = (at + length)), (__btrc_span_fallback_6 = ((uint16_t)0)), (((__btrc_span_4.data != NULL) && (__btrc_span_index_5 < __btrc_span_4.length)) ? __btrc_span_4.data[__btrc_span_index_5] : __btrc_span_fallback_6)) == ((uint16_t)'&')))) {
+            return true;
+        }
+        size_t __btrc_update_old_9;
+        size_t __btrc_update_rhs_10;
+        size_t __btrc_update_new_11;
+        (void)(((__btrc_update_old_9 = at), (__btrc_update_rhs_10 = (size + ((size_t)1))), (__btrc_update_new_11 = (__btrc_update_old_9 + __btrc_update_rhs_10)), (at = __btrc_update_new_11), __btrc_update_new_11));
     }
-    (void)(free(ids));
+    return false;
+}
+
+static inline bool winMatches(void* search, const uint16_t* prefix) {
+    UsbProperty service = winProperty(search, WIN_PROPERTY_SERVICE);
+    if (service.data == NULL) {
+        return false;
+    }
+    bool supported = winServiceName(service.data);
+    (void)(free(service.data));
+    if (!supported) {
+        return false;
+    }
+    UsbProperty ids = winProperty(search, WIN_PROPERTY_HARDWARE_IDS);
+    if (ids.data == NULL) {
+        return false;
+    }
+    bool found = winIdsMatch(ids, prefix);
+    (void)(free(ids.data));
     return found;
 }
 
@@ -87,56 +175,145 @@ static inline uint16_t* winChoosePath(void* search, uint16_t* guid, uint16_t* fi
     return first;
 }
 
+static inline uint16_t* winInterfacePaths(void* search, UsbProperty guids, uint16_t* path) {
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0 text = (btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0){.data = ((const uint16_t*)guids.data), .length = guids.units};
+    size_t at = 0;
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0 __btrc_span_1;
+    uint64_t __btrc_span_index_2;
+    uint16_t __btrc_span_fallback_3;
+    while (((__btrc_span_1 = text), (__btrc_span_index_2 = at), (__btrc_span_fallback_3 = ((uint16_t)0)), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? __btrc_span_1.data[__btrc_span_index_2] : __btrc_span_fallback_3)) != ((uint16_t)0)) {
+        uint16_t* __btrc_call_result_4;
+        (void)((__btrc_call_result_4 = winChoosePath(search, (guids.data + at), path)));
+        (void)((path = __btrc_call_result_4));
+        size_t __btrc_update_old_5;
+        size_t __btrc_update_rhs_6;
+        size_t __btrc_update_new_7;
+        (void)((__btrc_update_old_5 = at));
+        size_t __btrc_call_result_8;
+        (void)((__btrc_call_result_8 = wcslen((guids.data + at))));
+        (void)((__btrc_update_rhs_6 = (__btrc_call_result_8 + ((size_t)1))));
+        (void)((__btrc_update_new_7 = (__btrc_update_old_5 + __btrc_update_rhs_6)));
+        (void)((at = __btrc_update_new_7));
+        (void)(__btrc_update_new_7);
+    }
+    return path;
+}
+
+static inline char* winText(const uint16_t* path) {
+    int bytes = winEncode(path, NULL, 0);
+    if (bytes <= 0) {
+        return NULL;
+    }
+    char* text = ((char*)calloc(((size_t)bytes), sizeof(char)));
+    if (text == NULL) {
+        return NULL;
+    }
+    int __btrc_call_operand_1;
+    int __btrc_call_operand_2;
+    bool __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = winEncode(path, text, bytes)));
+    (void)((__btrc_call_operand_2 = bytes));
+    (void)((__btrc_call_result_3 = (__btrc_call_operand_1 != __btrc_call_operand_2)));
+    if (__btrc_call_result_3) {
+        (void)(free(text));
+        return NULL;
+    }
+    return text;
+}
+
+static inline void* winOpen(const char* location, void** primary) {
+    if (location == NULL) {
+        return NULL;
+    }
+    int units = winDecode(location, NULL, 0);
+    if (units <= 0) {
+        return NULL;
+    }
+    uint16_t* path = ((uint16_t*)calloc(((size_t)units), sizeof(uint16_t)));
+    if (path == NULL) {
+        return NULL;
+    }
+    int __btrc_call_operand_1;
+    int __btrc_call_operand_2;
+    bool __btrc_call_result_3;
+    void* __btrc_cond_value_4;
+    (void)((__btrc_call_operand_1 = winDecode(location, path, units)));
+    (void)((__btrc_call_operand_2 = units));
+    (void)((__btrc_call_result_3 = (__btrc_call_operand_1 == __btrc_call_operand_2)));
+    if (__btrc_call_result_3) {
+        void* __btrc_call_result_5;
+        (void)((__btrc_call_result_5 = winFile(path)));
+        __btrc_cond_value_4 = __btrc_call_result_5;
+    } else {
+        __btrc_cond_value_4 = NULL;
+    }
+    void* file = __btrc_cond_value_4;
+    (void)(free(path));
+    if (file == NULL) {
+        return NULL;
+    }
+    void* __btrc_call_result_6;
+    (void)((__btrc_call_result_6 = winInitialize(file)));
+    (void)(((*primary) = __btrc_call_result_6));
+    if ((*primary) == NULL) {
+        (void)(winCloseFile(file));
+        return NULL;
+    }
+    return file;
+}
+
 static inline char* winFind(void* search, int vendor, int product) {
     if ((((vendor < 0) || (vendor > 65535)) || (product < 0)) || (product > 65535)) {
         return NULL;
     }
     uint16_t prefix[32];
-    bool __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = winDevices(search, vendor, product, prefix)));
-    if (!__btrc_call_result_1) {
+    void* __btrc_call_operand_1;
+    int __btrc_call_operand_2;
+    int __btrc_call_operand_3;
+    uint16_t* __btrc_call_operand_4;
+    size_t __btrc_call_operand_5;
+    bool __btrc_call_result_6;
+    (void)((__btrc_call_operand_1 = search));
+    (void)((__btrc_call_operand_2 = vendor));
+    (void)((__btrc_call_operand_3 = product));
+    (void)((__btrc_call_operand_4 = prefix));
+    (void)((__btrc_call_operand_5 = (btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0){.data = prefix, .length = ((size_t)32)}.length));
+    (void)((__btrc_call_result_6 = winDevices(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5)));
+    if (!__btrc_call_result_6) {
         return NULL;
     }
     uint16_t* path = NULL;
     {
         unsigned int i = 0U;
         for (; ; ((void)(i++))) {
-            bool __btrc_call_result_8;
-            (void)((__btrc_call_result_8 = winNextDevice(search, i)));
-            if (!__btrc_call_result_8) {
+            bool __btrc_call_result_10;
+            (void)((__btrc_call_result_10 = winNextDevice(search, i)));
+            if (!__btrc_call_result_10) {
                 break;
             }
             {
-                bool __btrc_call_result_2;
-                (void)((__btrc_call_result_2 = winMatches(search, prefix)));
-                if (!__btrc_call_result_2) {
+                bool __btrc_call_result_7;
+                (void)((__btrc_call_result_7 = winMatches(search, prefix)));
+                if (!__btrc_call_result_7) {
                     continue;
                 }
                 void* key = winKey(search);
                 if (key == NULL) {
                     continue;
                 }
-                uint16_t* guids = winGuids(key, true);
-                if (guids == NULL) {
-                    uint16_t* __btrc_call_result_3;
-                    (void)((__btrc_call_result_3 = winGuids(key, false)));
-                    (void)((guids = __btrc_call_result_3));
+                UsbProperty guids = winProperty(key, WIN_PROPERTY_INTERFACE_GUIDS);
+                if (guids.data == NULL) {
+                    UsbProperty __btrc_call_result_8;
+                    (void)((__btrc_call_result_8 = winProperty(key, WIN_PROPERTY_INTERFACE_GUID)));
+                    (void)((guids = __btrc_call_result_8));
                 }
                 (void)(winEndKey(key));
-                uint16_t* item = guids;
-                while ((item != NULL) && (item[0] != ((uint16_t)0))) {
-                    uint16_t* __btrc_call_result_4;
-                    (void)((__btrc_call_result_4 = winChoosePath(search, item, path)));
-                    (void)((path = __btrc_call_result_4));
-                    uint16_t* __btrc_call_operand_5;
-                    size_t __btrc_call_operand_6;
-                    uint16_t* __btrc_call_result_7;
-                    (void)((__btrc_call_operand_5 = item));
-                    (void)((__btrc_call_operand_6 = wcslen(item)));
-                    (void)((__btrc_call_result_7 = (__btrc_call_operand_5 + __btrc_call_operand_6)));
-                    (void)((item = (__btrc_call_result_7 + ((size_t)1))));
+                if (guids.data != NULL) {
+                    uint16_t* __btrc_call_result_9;
+                    (void)((__btrc_call_result_9 = winInterfacePaths(search, guids, path)));
+                    (void)((path = __btrc_call_result_9));
+                    (void)(free(guids.data));
                 }
-                (void)(free(guids));
             }
         }
     }

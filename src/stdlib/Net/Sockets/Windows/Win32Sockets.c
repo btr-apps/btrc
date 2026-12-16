@@ -28,50 +28,20 @@
 #define SIO_UDP_CONNRESET _WSAIOW(IOC_VENDOR, 12)
 #endif
 
-struct WinRegistry;
-static inline struct WinRegistry* wsRegistry(void** root);
-static inline void wsLock(struct WinRegistry* registry);
-static inline void wsUnlock(struct WinRegistry* registry);
-static inline int wsStartup(void);
-static inline void wsCleanup(void);
-static inline int wsFail(int error);
-static inline int wsError(void);
-static inline bool wsRetry(int error);
-static inline bool wsReset(int error);
-static inline bool wsInProgress(int error);
-static inline bool wsUnsupported(int error);
-static inline uintptr_t wsCreate(bool datagram);
-static inline int wsInherit(uintptr_t socket, bool clear);
-static inline int wsSet(uintptr_t socket, int option, int value);
-static inline int wsTiming(uintptr_t socket, uint32_t idle, uint32_t interval);
-static inline void wsDisableReset(uintptr_t socket);
-static inline int wsAddress(uintptr_t socket, uint32_t host, int port, bool client);
-static inline int wsListen(uintptr_t socket, int backlog);
-static inline void* wsEvent(int* error);
-static inline int wsObserve(uintptr_t socket, void* event, int bits);
-static inline int wsCollect(uintptr_t socket, void* event, int* bits, int* connected);
-static inline void wsSignal(void* event);
-static inline void wsReleaseEvent(void* event);
-static inline void wsReleaseSocket(uintptr_t socket);
-static inline uint64_t wsNow(void);
-static inline int wsWait(void** handles, int count, int timeout, int* signaled);
-static inline int wsSelect(const uintptr_t* sockets, const int* masks, int count, int* ready);
-static inline int wsPoll(uintptr_t socket, int events);
-static inline uintptr_t wsAccept(uintptr_t socket, long long* peer);
-static inline int wsPort(uintptr_t socket, int* port);
-static inline int wsShutdown(uintptr_t socket);
-static inline int wsRead(uintptr_t socket, char* data, int capacity);
-static inline int wsWrite(uintptr_t socket, const char* data, int length);
-static inline int wsReadFrom(uintptr_t socket, char* data, int capacity, long long* peer, int* port);
-static inline int wsWriteTo(uintptr_t socket, const char* data, int length, uint32_t host, int port);
-static inline void* wsResolve(const char* host);
-static inline void* wsAddressNext(void* item, long long* result);
-static inline void wsFreeAddresses(void* items);
 #include "Win32SocketsPolicy.generated.h"
 
 _Static_assert(WNS_ACCEPT == FD_ACCEPT && WNS_CONNECT == FD_CONNECT && WNS_READ == FD_READ &&
                WNS_WRITE == FD_WRITE && WNS_CLOSE == FD_CLOSE, "Winsock event bits");
 _Static_assert(WNS_MAX_WAIT <= FD_SETSIZE && WNS_MAX_WAIT <= MAXIMUM_WAIT_OBJECTS, "Winsock wait capacity");
+
+_Static_assert(WNS_NO_DELAY == TCP_NODELAY && WNS_KEEP_ALIVE == SO_KEEPALIVE &&
+               WNS_BROADCAST == SO_BROADCAST && WNS_MAX_RETRY == TCP_MAXRT &&
+               WNS_PROBES == TCP_KEEPCNT && WNS_EXCLUSIVE == SO_EXCLUSIVEADDRUSE, "Winsock options");
+_Static_assert(WNS_INTERRUPT == WSAEINTR && WNS_BLOCKED == WSAEWOULDBLOCK &&
+               WNS_PROGRESS == WSAEINPROGRESS && WNS_UNSUPPORTED == WSAENOPROTOOPT &&
+               WNS_RESET == WSAECONNRESET, "Winsock error codes");
+_Static_assert(WNS_POLL_READ == POLLRDNORM && WNS_POLL_WRITE == POLLWRNORM &&
+               WNS_POLL_ERROR == (POLLERR | POLLHUP | POLLNVAL), "Winsock poll flags");
 
 /* The published lock and value share the same allocation and lifetime.
  * The registry lives for the process, including retired generations. */
@@ -161,10 +131,6 @@ static inline int btrcWinSocketErrno(int error) {
 
 static inline int wsFail(int error) { errno = btrcWinSocketErrno(error); return WNS_FAILED; }
 static inline int wsError(void) { return WSAGetLastError(); }
-static inline bool wsRetry(int error) { return error == WSAEWOULDBLOCK || error == WSAEINTR; }
-static inline bool wsReset(int error) { return error == WSAECONNRESET; }
-static inline bool wsInProgress(int error) { return error == WSAEINPROGRESS; }
-static inline bool wsUnsupported(int error) { return error == WSAENOPROTOOPT; }
 
 static inline uintptr_t wsCreate(bool datagram) {
     return WSASocketW(AF_INET, datagram ? SOCK_DGRAM : SOCK_STREAM,
@@ -179,19 +145,9 @@ static inline int wsInherit(uintptr_t socket, bool clear) {
     return SetHandleInformation((HANDLE)socket, HANDLE_FLAG_INHERIT, 0) ? 0 : (int)GetLastError();
 }
 
-static inline int wsSet(uintptr_t socket, int option, int value) {
-    int layer = SOL_SOCKET;
-    int name;
-    switch (option) {
-        case WNS_NO_DELAY: layer = IPPROTO_TCP; name = TCP_NODELAY; break;
-        case WNS_KEEP_ALIVE: name = SO_KEEPALIVE; break;
-        case WNS_BROADCAST: name = SO_BROADCAST; break;
-        case WNS_MAX_RETRY: layer = IPPROTO_TCP; name = TCP_MAXRT; break;
-        case WNS_PROBES: layer = IPPROTO_TCP; name = TCP_KEEPCNT; break;
-        case WNS_EXCLUSIVE: name = SO_EXCLUSIVEADDRUSE; break;
-        default: return WSAEINVAL;
-    }
-    return setsockopt(socket, layer, name, (const char*)&value, (int)sizeof(value)) == SOCKET_ERROR ? wsError() : 0;
+static inline int wsSet(uintptr_t socket, bool tcp, int option, int value) {
+    return setsockopt(socket, tcp ? IPPROTO_TCP : SOL_SOCKET, option,
+                      (const char*)&value, (int)sizeof(value)) == SOCKET_ERROR ? wsError() : 0;
 }
 
 static inline int wsTiming(uintptr_t socket, uint32_t idle, uint32_t interval) {
@@ -256,44 +212,33 @@ static inline int wsWait(void** handles, int count, int timeout, int* signaled) 
     return 0;
 }
 
-/* Keep fd_set and WSAPOLLFD in the native ABI. The policy decides when
- * to fall back to a single-provider poll and merges the edge events. */
-static inline int wsSelect(const uintptr_t* sockets, const int* masks, int count, int* ready) {
-    fd_set reading, writing, exceptions;
-    FD_ZERO(&reading);
-    FD_ZERO(&writing);
-    FD_ZERO(&exceptions);
-    for (int i = 0; i < count; i++) {
-        SOCKET socket = sockets[i];
-        if (socket == INVALID_SOCKET) { continue; }
-        if ((masks[i] & WNS_READABLE) != 0) { FD_SET(socket, &reading); }
-        if ((masks[i] & WNS_WRITABLE) != 0) { FD_SET(socket, &writing); }
-        FD_SET(socket, &exceptions);
-    }
-    if (exceptions.fd_count == 0) { return 0; }
+/* The type stays private to Winsock. The caller has merged duplicate
+ * sockets and bounded each set by WNS_MAX_WAIT before appending. */
+struct WinDescriptors { fd_set groups[3]; };
+
+static inline int wsSelect(WinWaitSet* set, int count) {
+    WinDescriptors descriptors;
+    for (int group = 0; group < 3; group++) { FD_ZERO(&descriptors.groups[group]); }
+    return socketSelect(set, count, &descriptors);
+}
+
+static inline void wsAdd(WinDescriptors* sets, int group, uintptr_t socket) {
+    FD_SET(socket, &sets->groups[group]);
+}
+
+static inline int wsSelectNow(WinDescriptors* sets) {
     struct timeval zero = {0, 0};
-    int status = select(0, &reading, &writing, &exceptions, &zero);
-    if (status <= 0) { return status; }
-    for (int i = 0; i < count; i++) {
-        SOCKET socket = sockets[i];
-        ready[i] = 0;
-        if (socket == INVALID_SOCKET) { continue; }
-        if (FD_ISSET(socket, &reading)) { ready[i] |= WNS_READABLE; }
-        if (FD_ISSET(socket, &writing)) { ready[i] |= WNS_WRITABLE; }
-        if (FD_ISSET(socket, &exceptions)) { ready[i] |= WNS_EXCEPTION; }
-    }
-    return status;
+    return select(0, &sets->groups[WNS_READ_SET], &sets->groups[WNS_WRITE_SET],
+                  &sets->groups[WNS_EXCEPT_SET], &zero);
+}
+
+static inline bool wsContains(WinDescriptors* sets, int group, uintptr_t socket) {
+    return FD_ISSET(socket, &sets->groups[group]) != 0;
 }
 
 static inline int wsPoll(uintptr_t socket, int events) {
-    WSAPOLLFD probe = {socket, 0, 0};
-    if (events & WNS_READABLE) { probe.events |= POLLRDNORM; }
-    if (events & WNS_WRITABLE) { probe.events |= POLLWRNORM; }
-    if (WSAPoll(&probe, 1, 0) <= 0) { return 0; }
-    int mask = 0;
-    if (probe.revents & (POLLRDNORM | POLLERR | POLLHUP | POLLNVAL)) { mask |= WNS_READABLE; }
-    if (probe.revents & POLLWRNORM) { mask |= WNS_WRITABLE; }
-    return mask;
+    WSAPOLLFD probe = {socket, (SHORT)events, 0};
+    return WSAPoll(&probe, 1, 0) > 0 ? probe.revents : 0;
 }
 
 static inline uintptr_t wsAccept(uintptr_t socket, long long* peer) {

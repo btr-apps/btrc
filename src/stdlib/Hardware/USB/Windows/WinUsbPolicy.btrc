@@ -1,23 +1,27 @@
 //! Match the WinUSB service and a complete VID/PID token, then choose
 //! the first interface path in ordinal order across all registered GUIDs.
 @noThrow void free(void* block);
+@noThrow void* calloc(size_t count, size_t bytes);
 @noThrow size_t wcslen(const uint16_t* value);
 @noThrow int wcscmp(const uint16_t* left, const uint16_t* right);
 @noThrow int winPrefixCompare(const uint16_t* left, const uint16_t* right, size_t count);
 @noThrow uint16_t* winDuplicate(const uint16_t* value);
-@noThrow bool winDevices(void* search, int vendor, int product, uint16_t* prefix);
+@noThrow bool winDevices(void* search, int vendor, int product, uint16_t* prefix, size_t capacity);
 @noThrow void winEndDevices(void* search);
 @noThrow bool winNextDevice(void* search, unsigned int index);
-@noThrow bool winService(void* search);
-@noThrow uint16_t* winHardwareIds(void* search);
+@noThrow bool winServiceName(const uint16_t* name);
+@noThrow bool winReadProperty(void* source, int kind, uint16_t* data, unsigned int* bytes);
 @noThrow void* winKey(void* search);
-@noThrow uint16_t* winGuids(void* key, bool plural);
 @noThrow void winEndKey(void* key);
 @noThrow bool winPaths(void* search, uint16_t* guid);
 @noThrow bool winNextPath(void* search, unsigned int index);
 @noThrow void* winPath(void* search, const uint16_t** candidate);
 @noThrow void winEndPaths(void* search);
-@noThrow char* winText(const uint16_t* path);
+@noThrow int winEncode(const uint16_t* path, char* text, int bytes);
+@noThrow int winDecode(const char* location, uint16_t* path, int units);
+@noThrow void* winFile(const uint16_t* path);
+@noThrow void* winInitialize(void* file);
+@noThrow void winCloseFile(void* file);
 @noThrow int winNumber(void* claim);
 @noThrow void* winAssociated(void* primary, int index);
 @noThrow bool usbDropInterface(void* claim);
@@ -28,23 +32,60 @@
 @noThrow long long winResult(void* primary, void* operation);
 @noThrow void winEndOperation(void* operation);
 
+// The registry accepts a single string or a list of strings for the
+// interface GUIDs. Keep both zero terminators within the allocation.
+enum { WIN_PROPERTY_SERVICE, WIN_PROPERTY_HARDWARE_IDS, WIN_PROPERTY_INTERFACE_GUIDS, WIN_PROPERTY_INTERFACE_GUID };
+
+struct UsbProperty {
+	uint16_t* data;
+	size_t units;
+};
+
+@noThrow
+struct UsbProperty winProperty(void* source, int kind) {
+	struct UsbProperty result = {};
+	unsigned int bytes = 0U;
+	if (!winReadProperty(source, kind, null, &bytes) || bytes == 0U || (bytes & 1U) != 0U) {
+		return result;
+	}
+	size_t units = (size_t)(bytes >> 1) + (size_t)2;
+	uint16_t* data = (uint16_t*)calloc(units, sizeof(uint16_t));
+	if (data == null) { return result; }
+	unsigned int written = bytes;
+	if (!winReadProperty(source, kind, data, &written) || written > bytes || (written & 1U) != 0U) {
+		free(data);
+		return result;
+	}
+	result.data = data;
+	result.units = (size_t)(written >> 1) + (size_t)2;
+	return result;
+}
+
+@noThrow
+bool winIdsMatch(struct UsbProperty ids, const uint16_t* prefix) {
+	Span<const uint16_t> text = Span((const uint16_t*)ids.data, ids.units);
+	size_t length = wcslen(prefix);
+	size_t at = 0;
+	while (text.getOr(at, (uint16_t)0) != (uint16_t)0) {
+		size_t size = wcslen(ids.data + at);
+		if (size >= length && winPrefixCompare(ids.data + at, prefix, length) == 0 &&
+			(size == length || text.getOr(at + length, (uint16_t)0) == (uint16_t)'&')) { return true; }
+		at += size + (size_t)1;
+	}
+	return false;
+}
+
 @noThrow
 bool winMatches(void* search, const uint16_t* prefix) {
-	if (!winService(search)) { return false; }
-	uint16_t* ids = winHardwareIds(search);
-	if (ids == null) { return false; }
-	size_t length = wcslen(prefix);
-	const uint16_t* current = ids;
-	bool found = false;
-	while (current[0] != (uint16_t)0) {
-		if (winPrefixCompare(current, prefix, length) == 0 &&
-			(current[length] == (uint16_t)0 || current[length] == (uint16_t)38)) {
-			found = true;
-			break;
-		}
-		current = current + wcslen(current) + (size_t)1;
-	}
-	free(ids);
+	struct UsbProperty service = winProperty(search, WIN_PROPERTY_SERVICE);
+	if (service.data == null) { return false; }
+	bool supported = winServiceName(service.data);
+	free(service.data);
+	if (!supported) { return false; }
+	struct UsbProperty ids = winProperty(search, WIN_PROPERTY_HARDWARE_IDS);
+	if (ids.data == null) { return false; }
+	bool found = winIdsMatch(ids, prefix);
+	free(ids.data);
 	return found;
 }
 
@@ -68,24 +109,58 @@ uint16_t* winChoosePath(void* search, uint16_t* guid, uint16_t* first) {
 }
 
 @noThrow
+uint16_t* winInterfacePaths(void* search, struct UsbProperty guids, uint16_t* path) {
+	Span<const uint16_t> text = Span((const uint16_t*)guids.data, guids.units);
+	size_t at = 0;
+	while (text.getOr(at, (uint16_t)0) != (uint16_t)0) {
+		path = winChoosePath(search, guids.data + at, path);
+		at += wcslen(guids.data + at) + (size_t)1;
+	}
+	return path;
+}
+
+@noThrow
+char* winText(const uint16_t* path) {
+	int bytes = winEncode(path, null, 0);
+	if (bytes <= 0) { return null; }
+	char* text = (char*)calloc((size_t)bytes, sizeof(char));
+	if (text == null) { return null; }
+	if (winEncode(path, text, bytes) != bytes) { free(text); return null; }
+	return text;
+}
+
+@noThrow
+void* winOpen(const char* location, void** primary) {
+	if (location == null) { return null; }
+	int units = winDecode(location, null, 0);
+	if (units <= 0) { return null; }
+	uint16_t* path = (uint16_t*)calloc((size_t)units, sizeof(uint16_t));
+	if (path == null) { return null; }
+	void* file = winDecode(location, path, units) == units ? winFile(path) : null;
+	free(path);
+	if (file == null) { return null; }
+	*primary = winInitialize(file);
+	if (*primary == null) { winCloseFile(file); return null; }
+	return file;
+}
+
+@noThrow
 char* winFind(void* search, int vendor, int product) {
 	if (vendor < 0 || vendor > 65535 || product < 0 || product > 65535) { return null; }
 	uint16_t prefix[32];
-	if (!winDevices(search, vendor, product, prefix)) { return null; }
+	if (!winDevices(search, vendor, product, prefix, Span(prefix).length)) { return null; }
 	uint16_t* path = null;
 	for (unsigned int i = 0U; winNextDevice(search, i); i++) {
 		if (!winMatches(search, prefix)) { continue; }
 		void* key = winKey(search);
 		if (key == null) { continue; }
-		uint16_t* guids = winGuids(key, true);
-		if (guids == null) { guids = winGuids(key, false); }
+		struct UsbProperty guids = winProperty(key, WIN_PROPERTY_INTERFACE_GUIDS);
+		if (guids.data == null) { guids = winProperty(key, WIN_PROPERTY_INTERFACE_GUID); }
 		winEndKey(key);
-		uint16_t* item = guids;
-		while (item != null && item[0] != (uint16_t)0) {
-			path = winChoosePath(search, item, path);
-			item = item + wcslen(item) + (size_t)1;
+		if (guids.data != null) {
+			path = winInterfacePaths(search, guids, path);
+			free(guids.data);
 		}
-		free(guids);
 	}
 	winEndDevices(search);
 	if (path == null) { return null; }

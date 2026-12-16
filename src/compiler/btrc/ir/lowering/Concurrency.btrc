@@ -344,9 +344,9 @@ class ConcurrencyLowerer {
 			throw f"internal compiler error: unsupported Atomic method '{method}'";
 		}
 		IRNode call = IRNode.call(callee, callArgs);
-		if (self.runtimeHelpers.intrinsicRealtimeEffect("Atomic", method) == "safe") {
-			((IRCallPayload)call.payload).realtimeProvenance = self.runtimeHelpers.intrinsicProvenance("Atomic", method);
-		}
+		// The bootstrap checker also needs a typed origin for initialization.
+		// Realtime acceptance still requires the separate safe target table.
+		((IRCallPayload)call.payload).realtimeProvenance = self.runtimeHelpers.intrinsicProvenance("Atomic", method);
 		return call;
 	}
 

@@ -26,6 +26,8 @@ from ..abi.freestanding import FreestandingRuntime
 from ..abi.hosted import HOSTED_ABI
 from ..analyzer.analyzer import SemanticAnalyzer
 from ..analyzer.exports import ExportAnalyzer
+from ..frontend.protected import protected_source
+from ..analyzer.unsafe import stdlib_source
 from ..backend.abi_header import AbiHeader
 from ..backend.c_emitter import CEmitter, FunctionBatch
 from ..frontend.imports import FrontendVisibilityError
@@ -330,10 +332,10 @@ class StdlibArchiveAdapter:
         *,
         include_index: int | None = None,
     ) -> int:
-        if manifest["error_return"] is not True:
-            raise StdlibArchiveError(
-                "precompiled archive uses a different exception ABI; rebuild it for this compilation"
-            )
+        try:
+            StdlibArchivePartition.require_compatible(manifest)
+        except CodegenError as error:
+            raise StdlibArchiveError(str(error)) from error
         types = set(manifest["types"])
         functions = set(manifest["functions"])
         for ref, entry in module.archive_entry_refs or ():
@@ -391,6 +393,7 @@ class StdlibArchiveAdapter:
     def metadata(self, module, shared_helpers: list[str]) -> dict:
         return {
             "error_return": True,
+            "safe_btrc": True,
             "effect_clauses": list(module.archive_error_clauses),
             "types": sorted(
                 {entry.name for entry in module.enum_defs if entry.name is not None}
@@ -724,7 +727,8 @@ class PackageArchiveAdapter:
         for archive_dir in archive_dirs:
             try:
                 manifest = self.repository.load(archive_dir, target)
-            except StdlibArchiveError, OSError, ValueError:
+                StdlibArchivePartition.require_compatible(manifest)
+            except CodegenError, OSError, ValueError:
                 continue
             for entry in manifest.get("blocking_effects", ()):
                 label, sep, category = entry.partition("\t")
@@ -921,6 +925,11 @@ class CompilationPipeline:
             return CompilerFailure(CompilerFailureKind.ANALYSIS, str(error))
         return CompilerFailure(CompilerFailureKind.CODEGEN, str(error))
 
+    def _protected_root(self, options: CompilerOptions, *paths: str | None) -> bool:
+        return options.isolated_profile != "" or any(
+            protected_source(path) or stdlib_source(path, self.frontend.stdlib.directory()) for path in paths
+        )
+
     def resolve(
         self,
         source: str,
@@ -928,6 +937,8 @@ class CompilationPipeline:
         options: CompilerOptions,
         profile: dict[str, float] | None = None,
     ) -> ResolvedSource:
+        if options.unsafe and self._protected_root(options, source_path):
+            raise CodegenError("--unsafe is forbidden in protected code")
         if options.isolated_profile:
             return SourceResolver.bootstrap(source, source_path, PackageTarget.parse(options.target), options.isolated_profile)
         resolved = self.frontend.resolve(
@@ -1034,6 +1045,7 @@ class CompilationPipeline:
         verification_runner: ForkedVerificationChecks | None = None,
         bootstrap_runtime_imports: tuple[str, ...] = (),
         provider_abi: bool = False,
+        unsafe: bool = False,
     ):
         """Analyze for ``target``'s data model, the host's when unset."""
         start = time.perf_counter()
@@ -1041,6 +1053,7 @@ class CompilationPipeline:
             program,
             bootstrap_runtime_imports=bootstrap_runtime_imports,
             provider_abi=provider_abi,
+            unsafe=unsafe,
             stdlib_root=self.frontend.stdlib.directory(),
             prune_stdlib=prune_stdlib,
             report_ui_escapes=report_ui_escapes,
@@ -1369,6 +1382,16 @@ class CompilationPipeline:
     ) -> CompilerResult:
         """Run a resolved source bundle through the requested terminal stage."""
 
+        # Embedders may submit a resolved graph directly, without resolve().
+        if options.unsafe:
+            if self._protected_root(options, source.root_source_path, input_path):
+                return self._result(
+                    source,
+                    options,
+                    profile,
+                    failure=CompilerFailure(CompilerFailureKind.CODEGEN, "--unsafe is forbidden in protected code"),
+                )
+            module_store = None
         split_source_spaces = self.frontend.uses_stdlib_ast_cache(
             source,
             use_ast_cache=options.use_ast_cache,
@@ -1449,6 +1472,7 @@ class CompilationPipeline:
         prebuilt_time = 0.0
         if (
             module_units_active
+            and not options.unsafe
             and source.strict_imports
             and not source.stdlib_source
             and not uses_archive
@@ -1595,6 +1619,7 @@ class CompilationPipeline:
                 verification_runner=ForkedVerificationChecks(options.module_jobs, profile),
                 bootstrap_runtime_imports=options.runtime_imports if options.bootstrap_runtime else (),
                 provider_abi=options.bootstrap_runtime and options._provider_abi,
+                unsafe=options.unsafe,
                 prune_stdlib=options.dce and not options.stdlib_strict and not uses_archive,
                 report_ui_escapes=options.report_ui_escapes,
                 warn_unmarked_blocking=options.warn_unmarked_blocking,
@@ -1878,6 +1903,7 @@ class CompilationPipeline:
             parsed.program,
             profile,
             resolved.native_plan.target,
+            unsafe=options.unsafe,
             exported_package_files=resolved.exported_package_files,
             dsp_only_roots=resolved.dsp_only_roots,
             collect_blocking_effects=True,

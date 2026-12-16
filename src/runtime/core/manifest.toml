@@ -1559,8 +1559,8 @@ name = "__btrc_CyclePolicy_types"
 category = "cycles"
 asset = "CyclePolicy.btrc"
 dependencies = []
-provided_types = ["BtrcCycleIndex", "BtrcCycleSuspects", "BtrcCycleBatch", "BtrcCycleQueue", "BtrcCycleDrain", "BtrcCyclePath", "BtrcCycleIncoming", "BtrcCycleChange", "BtrcCycleDrop", "BtrcCycleSwap"]
-headers = ["stdint.h"]
+provided_types = ["BtrcCycleDestructor", "BtrcCycleIndex", "BtrcCycleSuspects", "BtrcCycleBatch", "BtrcCycleQueue", "BtrcCycleDrain", "BtrcCyclePath", "BtrcCycleIncoming", "BtrcCycleChange", "BtrcCycleDrop", "BtrcCycleSwap"]
+headers = ["stddef.h", "stdint.h"]
 source_visible = false
 order = { python = 155, btrc = 155 }
 
@@ -1619,7 +1619,7 @@ asset = "errors.c"
 dependencies = ["__btrc_tls_state", "__btrc_flush_cycles"]
 headers = []
 source_visible = false
-order = { python = 248, btrc = 248 }
+order = { python = 266, btrc = 266 }
 
 [[helpers]]
 name = "__btrc_error_unhandled"
@@ -1628,7 +1628,7 @@ asset = "errors.c"
 dependencies = ["__btrc_tls_state", "__btrc_flush_cycles", "__btrc_copy_error_message"]
 headers = ["stdio.h", "stdlib.h"]
 source_visible = false
-order = { python = 249, btrc = 249 }
+order = { python = 260, btrc = 260 }
 
 [[helpers]]
 name = "__btrc_error_guard"
@@ -1648,7 +1648,7 @@ dependencies = ["__btrc_arc_callback_types", "__btrc_error_unhandled", "__btrc_e
 headers = []
 source_visible = false
 error_effect = []
-order = { python = 251, btrc = 251 }
+order = { python = 392, btrc = 392 }
 
 [[helpers]]
 name = "__btrc_error_reraise"
@@ -1756,7 +1756,7 @@ asset = "cycles.c"
 dependencies = ["__btrc_arc_type_of", "__btrc_interface_lookup"]
 headers = []
 source_visible = false
-order = { python = 258, btrc = 258 }
+order = { python = 324, btrc = 324 }
 
 [[helpers]]
 name = "__btrc_interface_methods"
@@ -1765,7 +1765,7 @@ asset = "cycles.c"
 dependencies = ["__btrc_interface_try_methods"]
 headers = ["stdio.h", "stdlib.h"]
 source_visible = false
-order = { python = 259, btrc = 259 }
+order = { python = 325, btrc = 325 }
 
 [[helpers]]
 name = "__btrc_cycle_ref_bias_state"
@@ -1784,7 +1784,7 @@ asset = "cycles.c"
 dependencies = ["__btrc_arc_header_of", "__btrc_cycle_ref_validate"]
 headers = []
 source_visible = false
-order = { python = 267, btrc = 267 }
+order = { python = 287, btrc = 287 }
 
 [[helpers]]
 name = "__btrc_arc_validate_unlocked"
@@ -1793,7 +1793,7 @@ asset = "cycles.c"
 dependencies = ["__btrc_arc_validate"]
 headers = []
 source_visible = false
-order = { python = 268, btrc = 268 }
+order = { python = 308, btrc = 308 }
 
 [[helpers]]
 name = "__btrc_CycleOwners_types"
@@ -2047,7 +2047,42 @@ variant = "standard"
 dependencies = []
 headers = []
 source_visible = false
-order = { python = 213, btrc = 213 }
+order = { python = 214, btrc = 214 }
+
+[[helpers]]
+name = "__btrc_cycle_expired"
+category = "cycles"
+asset = "CyclePolicy.btrc"
+variant = "standard"
+dependencies = ["__btrc_arc_clock", "__btrc_cycle_budget_expired"]
+headers = []
+source_visible = false
+order = { python = 247, btrc = 247 }
+
+[[helpers]]
+name = "__btrc_cycle_flush_request"
+category = "cycles"
+asset = "CyclePolicy.btrc"
+variant = "standard"
+dependencies = [
+  "__btrc_cycle_flush_requested",
+  "__btrc_cycle_topology_open",
+  "__btrc_cycle_topology_count",
+  "__btrc_cycle_set_flush",
+]
+headers = []
+source_visible = false
+order = { python = 239, btrc = 239 }
+
+[[helpers]]
+name = "__btrc_cycle_defer_frame"
+category = "cycles"
+asset = "CyclePolicy.btrc"
+variant = "standard"
+dependencies = ["__btrc_cycle_set_flush", "__btrc_cycle_frame_due"]
+headers = []
+source_visible = false
+order = { python = 376, btrc = 376 }
 
 [[helpers]]
 name = "__btrc_arc_cycle_step"
@@ -2063,7 +2098,7 @@ dependencies = [
 ]
 headers = ["stdbool.h"]
 source_visible = false
-order = { python = 383, btrc = 383 }
+order = { python = 393, btrc = 393 }
 
 [[helpers]]
 name = "__btrc_cycle_drain"
@@ -2076,7 +2111,7 @@ dependencies = [
 ]
 headers = ["stdbool.h"]
 source_visible = false
-order = { python = 232, btrc = 232 }
+order = { python = 249, btrc = 249 }
 
 [[helpers]]
 name = "__btrc_cycle_drain_batch"
@@ -2096,7 +2131,7 @@ variant = "standard"
 dependencies = ["__btrc_CyclePolicy_types", "__btrc_cycle_next_epoch"]
 headers = []
 source_visible = false
-order = { python = 280, btrc = 280 }
+order = { python = 322, btrc = 322 }
 
 [[helpers]]
 name = "__btrc_cycle_release_index"
@@ -2156,7 +2191,7 @@ dependencies = [
 ]
 headers = ["stddef.h"]
 source_visible = false
-order = { python = 286, btrc = 286 }
+order = { python = 501, btrc = 501 }
 
 [[helpers]]
 name = "__btrc_cycle_take_roots"
@@ -2165,7 +2200,7 @@ asset = "CyclePolicy.btrc"
 dependencies = ["__btrc_CyclePolicy_types", "__btrc_cycle_release_index"]
 headers = ["stddef.h"]
 source_visible = false
-order = { python = 287, btrc = 287 }
+order = { python = 318, btrc = 318 }
 
 [[helpers]]
 name = "__btrc_cycle_forget"
@@ -2202,10 +2237,10 @@ name = "__btrc_CycleGraph_types"
 category = "cycles"
 asset = "CycleGraph.btrc"
 dependencies = []
-provided_types = ["BtrcCycleVertex", "BtrcCycleEdge", "BtrcCycleGraph", "BtrcCycleCursor", "BtrcCycleCounts", "BtrcCycleExits"]
-headers = []
+provided_types = ["BtrcCycleVertex", "BtrcCycleEdge", "BtrcCycleSlot", "BtrcCycleGraph", "BtrcCycleCursor", "BtrcCycleCounts", "BtrcCycleExits"]
+headers = ["stddef.h"]
 source_visible = false
-order = { python = 291, btrc = 291 }
+order = { python = 213, btrc = 213 }
 
 [[helpers]]
 name = "__btrc_cycle_grow_vertices"
@@ -2265,7 +2300,7 @@ variant = "standard"
 dependencies = ["__btrc_CycleGraph_types", "__btrc_cycle_discover"]
 headers = ["stdbool.h"]
 source_visible = false
-order = { python = 297, btrc = 297 }
+order = { python = 604, btrc = 604 }
 
 [[helpers]]
 name = "__btrc_cycle_connect"
@@ -2276,6 +2311,26 @@ dependencies = ["__btrc_CycleGraph_types", "__btrc_cycle_discover"]
 headers = ["stdbool.h"]
 source_visible = false
 order = { python = 298, btrc = 298 }
+
+[[helpers]]
+name = "__btrc_cycle_capture_link"
+category = "cycles"
+asset = "CycleGraph.btrc"
+variant = "standard"
+dependencies = ["__btrc_CycleGraph_types", "__btrc_cycle_grow_edges", "__btrc_cycle_connect"]
+headers = []
+source_visible = false
+order = { python = 360, btrc = 360 }
+
+[[helpers]]
+name = "__btrc_cycle_partial_clear"
+category = "cycles"
+asset = "CycleGraph.btrc"
+variant = "standard"
+dependencies = ["__btrc_CycleGraph_types"]
+headers = ["stddef.h"]
+source_visible = false
+order = { python = 621, btrc = 621 }
 
 [[helpers]]
 name = "__btrc_cycle_visit"
@@ -2295,7 +2350,7 @@ variant = "standard"
 dependencies = ["__btrc_CycleGraph_types"]
 headers = ["stdbool.h"]
 source_visible = false
-order = { python = 300, btrc = 300 }
+order = { python = 623, btrc = 623 }
 
 [[helpers]]
 name = "__btrc_cycle_sample"
@@ -2368,7 +2423,7 @@ asset = "cycles.c"
 dependencies = ["__btrc_cycle_due", "__btrc_cycle_candidates", "__btrc_cycle_additions"]
 headers = []
 source_visible = false
-order = { python = 221, btrc = 221 }
+order = { python = 246, btrc = 246 }
 
 [[helpers]]
 name = "__btrc_cycle_release_suspects"
@@ -2448,17 +2503,30 @@ dependencies = [
 ]
 headers = []
 source_visible = false
-order = { python = 309, btrc = 309 }
+order = { python = 316, btrc = 316 }
+
+[[helpers]]
+name = "__btrc_cycle_publish_step"
+category = "cycles"
+asset = "cycles.c"
+variant = "standard"
+dependencies = [
+  "__btrc_arc_lock_state",
+  "__btrc_arc_cycle_step",
+]
+headers = []
+source_visible = false
+order = { python = 410, btrc = 410 }
 
 [[helpers]]
 name = "__btrc_cycle_suspect_owner"
 category = "cycles"
 asset = "cycles.c"
 variant = "standard"
-dependencies = ["__btrc_arc_lock_state", "__btrc_arc_cycle_step"]
+dependencies = ["__btrc_arc_lock_state"]
 headers = ["stddef.h"]
 source_visible = false
-order = { python = 384, btrc = 384 }
+order = { python = 394, btrc = 394 }
 
 [[helpers]]
 name = "__btrc_cycle_suspect_shared"
@@ -2487,7 +2555,7 @@ asset = "cycles.c"
 dependencies = ["__btrc_suspect_locked", "__btrc_arc_mutation_lock", "__btrc_arc_cycle_step", "__btrc_cycle_submit"]
 headers = []
 source_visible = false
-order = { python = 390, btrc = 390 }
+order = { python = 412, btrc = 412 }
 
 [[helpers]]
 name = "__btrc_cycle_pause"
@@ -2815,7 +2883,7 @@ variant = "standard"
 dependencies = ["__btrc_arc_callback_types"]
 headers = ["stdatomic.h"]
 source_visible = false
-order = { python = 210, btrc = 210 }
+order = { python = 224, btrc = 224 }
 
 [[helpers]]
 name = "__btrc_arc_active_drains_state"
@@ -2824,7 +2892,7 @@ asset = "cycles.c"
 dependencies = []
 headers = []
 source_visible = false
-order = { python = 211, btrc = 211 }
+order = { python = 223, btrc = 223 }
 
 [[helpers]]
 name = "__btrc_arc_snapshot_state"
@@ -2834,7 +2902,7 @@ variant = "standard"
 dependencies = ["__btrc_arc_callback_types"]
 headers = ["stdatomic.h"]
 source_visible = false
-order = { python = 310, btrc = 310 }
+order = { python = 212, btrc = 212 }
 
 [[helpers]]
 name = "__btrc_cycle_mutator_claim"
@@ -2879,7 +2947,7 @@ dependencies = [
 ]
 headers = []
 source_visible = false
-order = { python = 318, btrc = 318 }
+order = { python = 358, btrc = 358 }
 
 [[helpers]]
 name = "__btrc_arc_topology_state"
@@ -2898,17 +2966,17 @@ asset = "cycles.c"
 dependencies = ["__btrc_tls_state"]
 headers = []
 source_visible = false
-order = { python = 209, btrc = 209 }
+order = { python = 230, btrc = 230 }
 
 [[helpers]]
-name = "__btrc_cycle_gate_stopped"
+name = "__btrc_cycle_topology_count"
 category = "cycles"
 asset = "cycles.c"
 variant = "standard"
-dependencies = ["__btrc_arc_shutdown_state"]
+dependencies = ["__btrc_arc_topology_state"]
 headers = []
 source_visible = false
-order = { python = 392, btrc = 392 }
+order = { python = 210, btrc = 210 }
 
 [[helpers]]
 name = "__btrc_cycle_gate_busy"
@@ -2918,7 +2986,7 @@ variant = "standard"
 dependencies = ["__btrc_arc_snapshot_gate_state"]
 headers = []
 source_visible = false
-order = { python = 394, btrc = 394 }
+order = { python = 354, btrc = 354 }
 
 [[helpers]]
 name = "__btrc_cycle_thread_stripe"
@@ -3040,7 +3108,7 @@ dependencies = [
 ]
 headers = []
 source_visible = false
-order = { python = 408, btrc = 408 }
+order = { python = 625, btrc = 625 }
 
 [[helpers]]
 name = "__btrc_arc_deferred_state"
@@ -3063,7 +3131,7 @@ asset = "cycles.c"
 dependencies = ["__btrc_arc_callback_types", "__btrc_arc_snapshot_state"]
 headers = ["stdatomic.h"]
 source_visible = false
-order = { python = 354, btrc = 354 }
+order = { python = 267, btrc = 267 }
 
 [[helpers]]
 name = "__btrc_cycle_gate_lock"
@@ -3083,7 +3151,7 @@ variant = "standard"
 dependencies = ["__btrc_arc_snapshot_gate_state"]
 headers = []
 source_visible = false
-order = { python = 410, btrc = 410 }
+order = { python = 518, btrc = 518 }
 
 [[helpers]]
 name = "__btrc_cycle_snapshot_publish"
@@ -3103,7 +3171,7 @@ variant = "standard"
 dependencies = ["__btrc_arc_lock_state"]
 headers = []
 source_visible = false
-order = { python = 411, btrc = 411 }
+order = { python = 209, btrc = 209 }
 
 [[helpers]]
 name = "__btrc_arc_reverse_state"
@@ -3132,7 +3200,7 @@ variant = "standard"
 dependencies = ["__btrc_arc_header_of"]
 headers = []
 source_visible = false
-order = { python = 344, btrc = 344 }
+order = { python = 342, btrc = 342 }
 
 [[helpers]]
 name = "__btrc_cycle_expire_witness"
@@ -3772,7 +3840,7 @@ variant = "standard"
 dependencies = ["__btrc_arc_lock_state"]
 headers = []
 source_visible = false
-order = { python = 388, btrc = 388 }
+order = { python = 408, btrc = 408 }
 
 [[helpers]]
 name = "__btrc_cycle_walk_external"
@@ -4254,7 +4322,7 @@ dependencies = [
 ]
 headers = []
 source_visible = false
-order = { python = 588, btrc = 588 }
+order = { python = 658, btrc = 658 }
 
 [[helpers]]
 name = "__btrc_arc_release_edge"
@@ -4415,7 +4483,7 @@ asset = "cycles.c"
 dependencies = ["__btrc_arc_callback_types", "__btrc_CycleGraph_types", "__btrc_CyclePolicy_types"]
 headers = []
 source_visible = false
-order = { python = 321, btrc = 321 }
+order = { python = 291, btrc = 291 }
 
 [[helpers]]
 name = "__btrc_cycle_same_callbacks"
@@ -4435,7 +4503,7 @@ variant = "standard"
 dependencies = ["__btrc_cycle_collector_state", "__btrc_cycle_grow_vertices", "__btrc_cycle_vertex"]
 headers = []
 source_visible = false
-order = { python = 322, btrc = 322 }
+order = { python = 328, btrc = 328 }
 
 [[helpers]]
 name = "__btrc_arc_graph_primitives"
@@ -4443,8 +4511,6 @@ category = "cycles"
 asset = "cycles.c"
 dependencies = [
   "__btrc_cycle_index_object",
-  "__btrc_cycle_grow_vertices",
-  "__btrc_cycle_grow_edges",
   "__btrc_runtime_fatal",
   "__btrc_cycle_collector_state",
   "__btrc_cycle_insert",
@@ -4452,12 +4518,10 @@ dependencies = [
   "__btrc_arc_validate",
   "__btrc_cycle_reset_index",
   "__btrc_cycle_graph_reset",
-  "__btrc_cycle_vertex",
-  "__btrc_cycle_connect",
 ]
 headers = []
 source_visible = false
-order = { python = 325, btrc = 325 }
+order = { python = 338, btrc = 338 }
 
 [[helpers]]
 name = "__btrc_cycle_visit_fields"
@@ -4487,17 +4551,7 @@ variant = "standard"
 dependencies = ["__btrc_arc_callback_types"]
 headers = ["time.h"]
 source_visible = false
-order = { python = 212, btrc = 212 }
-
-[[helpers]]
-name = "__btrc_cycle_expired"
-category = "cycles"
-asset = "cycles.c"
-variant = "standard"
-dependencies = ["__btrc_arc_clock", "__btrc_cycle_budget_expired"]
-headers = []
-source_visible = false
-order = { python = 214, btrc = 214 }
+order = { python = 221, btrc = 221 }
 
 [[helpers]]
 name = "__btrc_cycle_construction_add"
@@ -4539,17 +4593,7 @@ source_visible = false
 order = { python = 355, btrc = 355 }
 
 [[helpers]]
-name = "__btrc_cycle_partial_clear"
-category = "cycles"
-asset = "cycles.c"
-variant = "standard"
-dependencies = ["__btrc_cycle_collector_state"]
-headers = ["stddef.h"]
-source_visible = false
-order = { python = 621, btrc = 621 }
-
-[[helpers]]
-name = "__btrc_cycle_partial_edges"
+name = "__btrc_cycle_relaxed_edges"
 category = "cycles"
 asset = "cycles.c"
 variant = "standard"
@@ -4569,24 +4613,24 @@ source_visible = false
 order = { python = 589, btrc = 589 }
 
 [[helpers]]
-name = "__btrc_cycle_partial_refs"
+name = "__btrc_cycle_drop_refs"
 category = "cycles"
 asset = "cycles.c"
 variant = "standard"
 dependencies = ["__btrc_arc_header_of"]
 headers = []
 source_visible = false
-order = { python = 623, btrc = 623 }
+order = { python = 300, btrc = 300 }
 
 [[helpers]]
-name = "__btrc_cycle_partial_apply"
+name = "__btrc_cycle_release_counts"
 category = "cycles"
 asset = "cycles.c"
 variant = "standard"
 dependencies = ["__btrc_arc_header_of"]
 headers = []
 source_visible = false
-order = { python = 604, btrc = 604 }
+order = { python = 297, btrc = 297 }
 
 [[helpers]]
 name = "__btrc_cycle_partial_merge"
@@ -4597,20 +4641,6 @@ dependencies = ["__btrc_arc_header_of", "__btrc_arc_lock_state", "__btrc_arc_rel
 headers = ["stddef.h"]
 source_visible = false
 order = { python = 622, btrc = 622 }
-
-[[helpers]]
-name = "__btrc_cycle_construction_drop"
-category = "cycles"
-asset = "cycles.c"
-variant = "standard"
-dependencies = [
-  "__btrc_cycle_drop_partial",
-  "__btrc_cycle_collector_state", "__btrc_arc_unregister_incoming", "__btrc_abandon_fail",
-  "__btrc_arc_release_impl", "__btrc_runtime_fatal",
-]
-headers = []
-source_visible = false
-order = { python = 625, btrc = 625 }
 
 [[helpers]]
 name = "__btrc_cycle_construction_dead"
@@ -4714,7 +4744,7 @@ dependencies = [
 ]
 headers = ["stdbool.h"]
 source_visible = false
-order = { python = 333, btrc = 333 }
+order = { python = 372, btrc = 372 }
 
 [[helpers]]
 name = "__btrc_cycle_witness_live"
@@ -4724,7 +4754,7 @@ variant = "standard"
 dependencies = ["__btrc_cycle_witness", "__btrc_cycle_witness_state", "__btrc_cycle_seen"]
 headers = ["stdbool.h"]
 source_visible = false
-order = { python = 338, btrc = 338 }
+order = { python = 361, btrc = 361 }
 
 [[helpers]]
 name = "__btrc_cycle_externally_owned"
@@ -4747,7 +4777,7 @@ dependencies = [
 ]
 headers = ["stdbool.h"]
 source_visible = false
-order = { python = 340, btrc = 340 }
+order = { python = 341, btrc = 341 }
 
 [[helpers]]
 name = "__btrc_cycle_plan"
@@ -4760,7 +4790,7 @@ dependencies = [
 ]
 headers = ["stdbool.h"]
 source_visible = false
-order = { python = 341, btrc = 341 }
+order = { python = 383, btrc = 383 }
 
 [[helpers]]
 name = "__btrc_cycle_publish"
@@ -4768,9 +4798,9 @@ category = "cycles"
 asset = "CycleGraph.btrc"
 variant = "standard"
 dependencies = ["__btrc_CycleGraph_types", "__btrc_forget_suspect", "__btrc_cycle_publish_witness"]
-headers = []
+headers = ["stddef.h"]
 source_visible = false
-order = { python = 343, btrc = 343 }
+order = { python = 344, btrc = 344 }
 
 [[helpers]]
 name = "__btrc_cycle_commit"
@@ -4780,7 +4810,17 @@ variant = "standard"
 dependencies = ["__btrc_CycleGraph_types", "__btrc_cycle_plan", "__btrc_cycle_invalidate_epoch", "__btrc_cycle_publish"]
 headers = []
 source_visible = false
-order = { python = 356, btrc = 356 }
+order = { python = 384, btrc = 384 }
+
+[[helpers]]
+name = "__btrc_cycle_detach_slot"
+category = "cycles"
+asset = "CycleGraph.btrc"
+variant = "standard"
+dependencies = ["__btrc_CycleGraph_types", "__btrc_runtime_fatal", "__btrc_arc_unregister_incoming", "__btrc_cycle_detach_counts"]
+headers = ["stddef.h", "stdbool.h"]
+source_visible = false
+order = { python = 353, btrc = 353 }
 
 [[helpers]]
 name = "__btrc_cycle_reclaim"
@@ -4788,9 +4828,9 @@ category = "cycles"
 asset = "CycleGraph.btrc"
 variant = "standard"
 dependencies = ["__btrc_CycleGraph_types", "__btrc_cycle_visit_fields", "__btrc_cycle_detach_slot", "__btrc_cycle_queue_dead"]
-headers = []
+headers = ["stddef.h"]
 source_visible = false
-order = { python = 353, btrc = 353 }
+order = { python = 388, btrc = 388 }
 
 [[helpers]]
 name = "__btrc_cycle_collect_pass"
@@ -4806,7 +4846,23 @@ dependencies = [
 ]
 headers = []
 source_visible = false
-order = { python = 372, btrc = 372 }
+order = { python = 389, btrc = 389 }
+
+[[helpers]]
+name = "__btrc_cycle_try_gate"
+category = "cycles"
+asset = "CycleGraph.btrc"
+variant = "standard"
+dependencies = [
+  "__btrc_cycle_gate_lock",
+  "__btrc_cycle_gate_check",
+  "__btrc_cycle_is_collecting",
+  "__btrc_cycle_gate_busy",
+  "__btrc_cycle_leave_gate",
+]
+headers = []
+source_visible = false
+order = { python = 382, btrc = 382 }
 
 [[helpers]]
 name = "__btrc_collect_cycles_once"
@@ -4822,16 +4878,16 @@ dependencies = [
   "__btrc_cycle_set_flush",
   "__btrc_cycle_close_gate",
   "__btrc_cycle_leave_gate",
-  "__btrc_cycle_exclude_mutators",
+  "__btrc_cycle_set_collecting",
   "__btrc_cycle_borrow_snapshot",
-  "__btrc_cycle_finish_snapshot",
+  "__btrc_cycle_wait_mutators",
   "__btrc_cycle_candidates",
   "__btrc_cycle_topology_open",
   "__btrc_cycle_defer_frame",
 ]
 headers = []
 source_visible = false
-order = { python = 382, btrc = 382 }
+order = { python = 390, btrc = 390 }
 
 [[helpers]]
 name = "__btrc_cycle_release_graph"
@@ -4853,7 +4909,7 @@ dependencies = [
   "__btrc_runtime_fatal", "__btrc_cycle_snapshot", "__btrc_cycle_observe", "__btrc_cycle_incoming_count",
   "__btrc_abandon_fail", "__btrc_cycle_construction_sample", "__btrc_cycle_advance",
 ]
-headers = ["stdbool.h"]
+headers = ["stddef.h", "stdbool.h"]
 source_visible = false
 order = { python = 628, btrc = 628 }
 
@@ -4877,10 +4933,10 @@ asset = "CycleGraph.btrc"
 variant = "standard"
 dependencies = [
   "__btrc_CycleGraph_types", "__btrc_cycle_invalidate_witness", "__btrc_cycle_invalidate_epoch",
-  "__btrc_cycle_defer_exit", "__btrc_cycle_construction_drop", "__btrc_cycle_construction_dead",
+  "__btrc_cycle_defer_exit", "__btrc_cycle_drop_partial", "__btrc_cycle_construction_dead",
   "__btrc_forget_suspect", "__btrc_cycle_enqueue_partial",
 ]
-headers = ["stdbool.h"]
+headers = ["stddef.h", "stdbool.h"]
 source_visible = false
 order = { python = 630, btrc = 630 }
 
@@ -4985,37 +5041,7 @@ variant = "standard"
 dependencies = ["__btrc_arc_graph_primitives", "__btrc_suspect_state", "__btrc_cycle_externally_owned", "__btrc_cycle_discover"]
 headers = ["stdbool.h"]
 source_visible = false
-order = { python = 328, btrc = 328 }
-
-[[helpers]]
-name = "__btrc_cycle_publish_witness"
-category = "cycles"
-asset = "cycles.c"
-variant = "standard"
-dependencies = ["__btrc_arc_header_of"]
-headers = []
-source_visible = false
-order = { python = 342, btrc = 342 }
-
-[[helpers]]
-name = "__btrc_cycle_queue_dead"
-category = "cycles"
-asset = "cycles.c"
-variant = "standard"
-dependencies = ["__btrc_arc_deferred_state", "__btrc_forget_suspect", "__btrc_runtime_fatal"]
-headers = []
-source_visible = false
-order = { python = 352, btrc = 352 }
-
-[[helpers]]
-name = "__btrc_cycle_detach_slot"
-category = "cycles"
-asset = "cycles.c"
-variant = "standard"
-dependencies = ["__btrc_cycle_collector_state", "__btrc_arc_unregister_incoming", "__btrc_runtime_fatal", "__btrc_arc_validate"]
-headers = []
-source_visible = false
-order = { python = 351, btrc = 351 }
+order = { python = 340, btrc = 340 }
 
 [[helpers]]
 name = "__btrc_cycle_topology_open"
@@ -5028,16 +5054,6 @@ source_visible = false
 order = { python = 222, btrc = 222 }
 
 [[helpers]]
-name = "__btrc_cycle_flush_request"
-category = "cycles"
-asset = "cycles.c"
-variant = "standard"
-dependencies = ["__btrc_cycle_topology_open", "__btrc_arc_topology_state"]
-headers = []
-source_visible = false
-order = { python = 223, btrc = 223 }
-
-[[helpers]]
 name = "__btrc_cycle_frame_open"
 category = "cycles"
 asset = "cycles.c"
@@ -5046,16 +5062,6 @@ dependencies = ["__btrc_cycle_collector_state"]
 headers = []
 source_visible = false
 order = { python = 357, btrc = 357 }
-
-[[helpers]]
-name = "__btrc_cycle_defer_frame"
-category = "cycles"
-asset = "cycles.c"
-variant = "standard"
-dependencies = ["__btrc_cycle_collector_state", "__btrc_arc_topology_state"]
-headers = []
-source_visible = false
-order = { python = 358, btrc = 358 }
 
 [[helpers]]
 name = "__btrc_cycle_backoff"
@@ -5076,16 +5082,6 @@ dependencies = ["__btrc_arc_graph_primitives"]
 headers = []
 source_visible = false
 order = { python = 359, btrc = 359 }
-
-[[helpers]]
-name = "__btrc_cycle_capture_link"
-category = "cycles"
-asset = "cycles.c"
-variant = "standard"
-dependencies = ["__btrc_arc_graph_primitives"]
-headers = []
-source_visible = false
-order = { python = 360, btrc = 360 }
 
 [[helpers]]
 name = "__btrc_cycle_clear_total"
@@ -5137,7 +5133,7 @@ dependencies = [
 ]
 headers = []
 source_visible = false
-order = { python = 366, btrc = 366 }
+order = { python = 373, btrc = 373 }
 
 [[helpers]]
 name = "__btrc_cycle_watch_candidates"
@@ -5177,22 +5173,6 @@ source_visible = false
 order = { python = 371, btrc = 371 }
 
 [[helpers]]
-name = "__btrc_cycle_try_gate"
-category = "cycles"
-asset = "cycles.c"
-variant = "standard"
-dependencies = [
-  "__btrc_arc_lock_state",
-  "__btrc_arc_snapshot_gate_state",
-  "__btrc_arc_snapshot_state",
-  "__btrc_arc_shutdown_state",
-  "__btrc_runtime_fatal",
-]
-headers = []
-source_visible = false
-order = { python = 373, btrc = 373 }
-
-[[helpers]]
 name = "__btrc_cycle_owner_ready"
 category = "cycles"
 asset = "cycles.c"
@@ -5228,7 +5208,7 @@ dependencies = [
 ]
 headers = []
 source_visible = false
-order = { python = 376, btrc = 376 }
+order = { python = 211, btrc = 211 }
 
 [[helpers]]
 name = "__btrc_cycle_close_gate"
@@ -5254,18 +5234,14 @@ dependencies = [
 ]
 headers = []
 source_visible = false
-order = { python = 378, btrc = 378 }
+order = { python = 310, btrc = 310 }
 
 [[helpers]]
-name = "__btrc_cycle_exclude_mutators"
+name = "__btrc_cycle_set_collecting"
 category = "cycles"
 asset = "cycles.c"
 variant = "standard"
-dependencies = [
-  "__btrc_arc_lock_state",
-  "__btrc_arc_snapshot_state",
-  "__btrc_cycle_set_flush",
-]
+dependencies = ["__btrc_cycle_collector_state"]
 headers = []
 source_visible = false
 order = { python = 379, btrc = 379 }
@@ -5287,14 +5263,11 @@ source_visible = false
 order = { python = 380, btrc = 380 }
 
 [[helpers]]
-name = "__btrc_cycle_finish_snapshot"
+name = "__btrc_cycle_is_collecting"
 category = "cycles"
 asset = "cycles.c"
 variant = "standard"
-dependencies = [
-  "__btrc_arc_snapshot_state",
-  "__btrc_cycle_leave_gate",
-]
+dependencies = ["__btrc_cycle_collector_state"]
 headers = []
 source_visible = false
 order = { python = 381, btrc = 381 }
@@ -5307,7 +5280,7 @@ variant = "standard"
 dependencies = ["__btrc_CyclePolicy_types", "__btrc_arc_lock_state", "__btrc_cycle_flush_request"]
 headers = []
 source_visible = false
-order = { python = 224, btrc = 224 }
+order = { python = 240, btrc = 240 }
 
 [[helpers]]
 name = "__btrc_cycle_resume"
@@ -5329,22 +5302,13 @@ source_visible = false
 order = { python = 226, btrc = 226 }
 
 [[helpers]]
-name = "__btrc_cycle_run_hook"
+name = "__btrc_cycle_destructor"
 category = "cycles"
 asset = "cycles.c"
-dependencies = ["__btrc_arc_callback_types"]
+dependencies = ["__btrc_arc_callback_types", "__btrc_CyclePolicy_types"]
 headers = []
 source_visible = false
 order = { python = 227, btrc = 227 }
-
-[[helpers]]
-name = "__btrc_cycle_run_destroy"
-category = "cycles"
-asset = "cycles.c"
-dependencies = ["__btrc_arc_callback_types"]
-headers = []
-source_visible = false
-order = { python = 228, btrc = 228 }
 
 [[helpers]]
 name = "__btrc_cycle_uncaught"
@@ -5353,7 +5317,7 @@ asset = "cycles.c"
 dependencies = ["__btrc_arc_deferred_state"]
 headers = []
 source_visible = false
-order = { python = 229, btrc = 229 }
+order = { python = 228, btrc = 228 }
 
 [[helpers]]
 name = "__btrc_cycle_destroy"
@@ -5362,7 +5326,7 @@ asset = "cycles.c"
 dependencies = ["__btrc_arc_deferred_state", "__btrc_cycle_dispose", "__btrc_runtime_fatal"]
 headers = []
 source_visible = false
-order = { python = 231, btrc = 231 }
+order = { python = 232, btrc = 232 }
 
 [[helpers]]
 name = "__btrc_cycle_poll_merges"
@@ -5438,7 +5402,7 @@ dependencies = [
 ]
 headers = ["stddef.h"]
 source_visible = false
-order = { python = 246, btrc = 246 }
+order = { python = 258, btrc = 258 }
 
 [[helpers]]
 name = "__btrc_collect_cycles"
@@ -5465,7 +5429,7 @@ asset = "CyclePolicy.btrc"
 dependencies = ["__btrc_arc_drain"]
 headers = []
 source_visible = false
-order = { python = 247, btrc = 247 }
+order = { python = 259, btrc = 259 }
 
 [[helpers]]
 name = "__btrc_arc_stopped"
@@ -5519,14 +5483,14 @@ dependencies = [
 ]
 headers = []
 source_visible = false
-order = { python = 658, btrc = 658 }
+order = { python = 665, btrc = 665 }
 
 [[helpers]]
-name = "__btrc_cycle_close_runtime"
+name = "__btrc_cycle_publish_shutdown"
 category = "cycles"
 asset = "cycles.c"
 variant = "standard"
-dependencies = ["__btrc_arc_lock_state", "__btrc_cycle_shutdown_started"]
+dependencies = ["__btrc_arc_shutdown_state"]
 headers = []
 source_visible = false
 order = { python = 661, btrc = 661 }
@@ -5542,11 +5506,11 @@ source_visible = false
 order = { python = 662, btrc = 662 }
 
 [[helpers]]
-name = "__btrc_cycle_snapshot_active"
+name = "__btrc_cycle_snapshot_waiting"
 category = "cycles"
 asset = "cycles.c"
 variant = "standard"
-dependencies = ["__btrc_arc_snapshot_gate_state", "__btrc_cycle_collector_state"]
+dependencies = ["__btrc_arc_snapshot_gate_state"]
 headers = []
 source_visible = false
 order = { python = 663, btrc = 663 }
@@ -5641,7 +5605,7 @@ dependencies = [
 ]
 headers = ["stddef.h"]
 source_visible = false
-order = { python = 676, btrc = 676 }
+order = { python = 781, btrc = 781 }
 
 [[helpers]]
 name = "__btrc_ProcessPolicy_types"
@@ -5649,9 +5613,9 @@ category = "process"
 asset = "ProcessPolicy.btrc"
 dependencies = []
 provided_types = ["BtrcProcessLaunch"]
-headers = []
+headers = ["stddef.h"]
 source_visible = false
-order = { python = 710, btrc = 710 }
+order = { python = 687, btrc = 687 }
 
 [[helpers]]
 name = "__btrc_process_finite_bound"
@@ -5747,19 +5711,19 @@ order = { python = 686, btrc = 686 }
 name = "__btrc_process_preserves_valid"
 category = "process"
 asset = "ProcessPolicy.btrc"
-dependencies = []
-headers = []
+dependencies = ["__btrc_ProcessPolicy_types"]
+headers = ["stddef.h"]
 source_visible = false
-order = { python = 687, btrc = 687 }
+order = { python = 688, btrc = 688 }
 
 [[helpers]]
 name = "__btrc_close_descriptors_except_many"
 category = "process"
 asset = "ProcessPolicy.btrc"
-dependencies = ["__btrc_process_preserves_valid", "__btrc_process_bad_preservation", "__btrc_close_descriptor_range"]
-headers = []
+dependencies = ["__btrc_ProcessPolicy_types", "__btrc_process_preserves_valid", "__btrc_process_bad_preservation", "__btrc_close_descriptor_range"]
+headers = ["stddef.h"]
 source_visible = true
-order = { python = 688, btrc = 688 }
+order = { python = 689, btrc = 689 }
 
 [[helpers]]
 name = "__btrc_process_cloexec"
@@ -5768,7 +5732,7 @@ asset = "process.c"
 dependencies = []
 headers = ["fcntl.h"]
 source_visible = false
-order = { python = 689, btrc = 689 }
+order = { python = 690, btrc = 690 }
 
 [[helpers]]
 name = "__btrc_process_dup_cloexec"
@@ -5777,7 +5741,7 @@ asset = "process.c"
 dependencies = []
 headers = ["fcntl.h"]
 source_visible = false
-order = { python = 690, btrc = 690 }
+order = { python = 691, btrc = 691 }
 
 [[helpers]]
 name = "__btrc_process_close_error"
@@ -5786,7 +5750,7 @@ asset = "process.c"
 dependencies = []
 headers = ["errno.h", "unistd.h"]
 source_visible = false
-order = { python = 691, btrc = 691 }
+order = { python = 692, btrc = 692 }
 
 [[helpers]]
 name = "__btrc_process_restore_error"
@@ -5795,7 +5759,7 @@ asset = "process.c"
 dependencies = []
 headers = ["errno.h"]
 source_visible = false
-order = { python = 692, btrc = 692 }
+order = { python = 693, btrc = 693 }
 
 [[helpers]]
 name = "__btrc_move_descriptor_outside_stdio"
@@ -5804,16 +5768,16 @@ asset = "ProcessPolicy.btrc"
 dependencies = ["__btrc_process_cloexec", "__btrc_process_dup_cloexec", "__btrc_process_close_error", "__btrc_process_restore_error"]
 headers = []
 source_visible = true
-order = { python = 693, btrc = 693 }
+order = { python = 694, btrc = 694 }
 
 [[helpers]]
 name = "__btrc_process_prepare_pipe"
 category = "process"
 asset = "ProcessPolicy.btrc"
-dependencies = ["__btrc_move_descriptor_outside_stdio", "__btrc_process_cloexec", "__btrc_process_close_error", "__btrc_process_restore_error"]
-headers = []
+dependencies = ["__btrc_ProcessPolicy_types", "__btrc_move_descriptor_outside_stdio", "__btrc_process_cloexec", "__btrc_process_close_error", "__btrc_process_restore_error"]
+headers = ["stddef.h"]
 source_visible = false
-order = { python = 694, btrc = 694 }
+order = { python = 695, btrc = 695 }
 
 [[helpers]]
 name = "__btrc_process_fd_action"
@@ -5822,7 +5786,7 @@ asset = "process.c"
 dependencies = []
 headers = ["unistd.h"]
 source_visible = false
-order = { python = 695, btrc = 695 }
+order = { python = 696, btrc = 696 }
 
 [[helpers]]
 name = "__btrc_process_signal_default"
@@ -5831,7 +5795,7 @@ asset = "process.c"
 dependencies = []
 headers = ["errno.h", "signal.h", "string.h"]
 source_visible = false
-order = { python = 696, btrc = 696 }
+order = { python = 697, btrc = 697 }
 
 [[helpers]]
 name = "__btrc_process_watcher_close"
@@ -5840,7 +5804,7 @@ asset = "ProcessPolicy.btrc"
 dependencies = ["__btrc_process_close_one", "__btrc_process_fd_action"]
 headers = []
 source_visible = false
-order = { python = 697, btrc = 697 }
+order = { python = 698, btrc = 698 }
 
 [[helpers]]
 name = "__btrc_process_redirect"
@@ -5849,7 +5813,7 @@ asset = "ProcessPolicy.btrc"
 dependencies = ["__btrc_process_fd_action"]
 headers = []
 source_visible = false
-order = { python = 698, btrc = 698 }
+order = { python = 699, btrc = 699 }
 
 [[helpers]]
 name = "__btrc_process_reset_signals"
@@ -5858,7 +5822,7 @@ asset = "ProcessPolicy.btrc"
 dependencies = ["__btrc_process_signal_default"]
 headers = []
 source_visible = false
-order = { python = 699, btrc = 699 }
+order = { python = 700, btrc = 700 }
 
 [[helpers]]
 name = "__btrc_process_watch_register"
@@ -5867,7 +5831,7 @@ asset = "process.c"
 dependencies = []
 headers = ["stdint.h", "sys/types.h"]
 source_visible = false
-order = { python = 700, btrc = 700 }
+order = { python = 701, btrc = 701 }
 
 [[helpers]]
 name = "__btrc_process_watch_event"
@@ -5876,7 +5840,7 @@ asset = "process.c"
 dependencies = []
 headers = ["errno.h", "sys/types.h", "time.h"]
 source_visible = false
-order = { python = 702, btrc = 702 }
+order = { python = 703, btrc = 703 }
 
 [[helpers]]
 name = "__btrc_process_watch_signal"
@@ -5885,16 +5849,16 @@ asset = "process.c"
 dependencies = []
 headers = ["errno.h", "signal.h", "sys/types.h", "unistd.h"]
 source_visible = false
-order = { python = 703, btrc = 703 }
+order = { python = 704, btrc = 704 }
 
 [[helpers]]
-name = "__btrc_process_watch_ack"
+name = "__btrc_process_write_native"
 category = "process"
 asset = "process.c"
 dependencies = []
-headers = ["sys/types.h", "unistd.h"]
+headers = ["errno.h", "stddef.h", "sys/types.h", "unistd.h"]
 source_visible = false
-order = { python = 701, btrc = 701 }
+order = { python = 702, btrc = 702 }
 
 [[helpers]]
 name = "__btrc_process_wait_native"
@@ -5903,7 +5867,7 @@ asset = "process.c"
 dependencies = []
 headers = ["errno.h", "sys/types.h", "sys/wait.h"]
 source_visible = false
-order = { python = 706, btrc = 706 }
+order = { python = 707, btrc = 707 }
 
 [[helpers]]
 name = "__btrc_process_read_native"
@@ -5912,7 +5876,7 @@ asset = "process.c"
 dependencies = []
 headers = ["errno.h", "sys/types.h", "unistd.h"]
 source_visible = false
-order = { python = 708, btrc = 708 }
+order = { python = 709, btrc = 709 }
 
 [[helpers]]
 name = "__btrc_process_terminate_group"
@@ -5921,16 +5885,16 @@ asset = "ProcessPolicy.btrc"
 dependencies = ["__btrc_process_watch_signal", "__btrc_process_watch_event"]
 headers = []
 source_visible = false
-order = { python = 704, btrc = 704 }
+order = { python = 705, btrc = 705 }
 
 [[helpers]]
 name = "__btrc_process_watch_parent"
 category = "process"
 asset = "ProcessPolicy.btrc"
-dependencies = ["__btrc_process_watch_register", "__btrc_process_watch_ack", "__btrc_process_close_one", "__btrc_process_watch_event", "__btrc_process_terminate_group"]
+dependencies = ["__btrc_process_watch_register", "__btrc_process_write_native", "__btrc_process_close_one", "__btrc_process_watch_event", "__btrc_process_terminate_group"]
 headers = []
 source_visible = false
-order = { python = 705, btrc = 705 }
+order = { python = 706, btrc = 706 }
 
 [[helpers]]
 name = "__btrc_process_reap"
@@ -5939,7 +5903,7 @@ asset = "ProcessPolicy.btrc"
 dependencies = ["__btrc_process_wait_native"]
 headers = []
 source_visible = false
-order = { python = 707, btrc = 707 }
+order = { python = 708, btrc = 708 }
 
 [[helpers]]
 name = "__btrc_process_read_status"
@@ -5948,7 +5912,7 @@ asset = "ProcessPolicy.btrc"
 dependencies = ["__btrc_process_read_native", "__btrc_process_close_one"]
 headers = []
 source_visible = false
-order = { python = 709, btrc = 709 }
+order = { python = 710, btrc = 710 }
 
 [[helpers]]
 name = "__btrc_process_spawn_directory"
@@ -6013,7 +5977,6 @@ order = { python = 715, btrc = 715 }
 name = "__btrc_process_current_pid"
 category = "process"
 asset = "process.c"
-platform = "apple"
 dependencies = []
 headers = ["unistd.h"]
 source_visible = false
@@ -6023,7 +5986,6 @@ order = { python = 719, btrc = 719 }
 name = "__btrc_process_fork"
 category = "process"
 asset = "process.c"
-platform = "apple"
 dependencies = []
 headers = ["unistd.h"]
 source_visible = false
@@ -6033,7 +5995,6 @@ order = { python = 722, btrc = 722 }
 name = "__btrc_process_child_exit"
 category = "process"
 asset = "process.c"
-platform = "apple"
 dependencies = []
 headers = ["unistd.h"]
 source_visible = false
@@ -6079,6 +6040,16 @@ source_visible = false
 order = { python = 730, btrc = 730 }
 
 [[helpers]]
+name = "__btrc_process_arm_parent_watch"
+category = "process"
+asset = "process.c"
+platform = "linux"
+dependencies = []
+headers = ["signal.h", "unistd.h"]
+source_visible = false
+order = { python = 729, btrc = 729 }
+
+[[helpers]]
 name = "__btrc_process_exec_image"
 category = "process"
 asset = "process.c"
@@ -6092,7 +6063,7 @@ order = { python = 731, btrc = 731 }
 name = "__btrc_posix_spawn_cloexec"
 category = "process"
 asset = "process.c"
-dependencies = ["__btrc_ProcessPolicy_types", "__btrc_process_spawn_apple", "__btrc_process_linux_prepare", "__btrc_process_linux_exec", "__btrc_process_linux_finish"]
+dependencies = ["__btrc_ProcessPolicy_types", "__btrc_process_spawn_apple", "__btrc_process_spawn_linux"]
 headers = ["errno.h", "signal.h", "sys/types.h", "unistd.h"]
 source_visible = true
 order = { python = 735, btrc = 735 }
@@ -6225,24 +6196,6 @@ source_visible = false
 order = { python = 747, btrc = 747 }
 
 [[helpers]]
-name = "__btrc_thread_dispose_argument"
-category = "threads"
-asset = "threads.c"
-dependencies = ["__btrc_thread_types"]
-headers = []
-source_visible = false
-order = { python = 750, btrc = 750 }
-
-[[helpers]]
-name = "__btrc_thread_dispose_value"
-category = "threads"
-asset = "threads.c"
-dependencies = ["__btrc_thread_types"]
-headers = []
-source_visible = false
-order = { python = 755, btrc = 755 }
-
-[[helpers]]
 name = "__btrc_thread_spawn"
 category = "threads"
 asset = "threads.c"
@@ -6334,7 +6287,7 @@ order = { python = 762, btrc = 762 }
 name = "__btrc_mutex_val_types"
 category = "threads"
 asset = "mutex.c"
-dependencies = ["__btrc_arc_callback_types"]
+dependencies = ["__btrc_arc_callback_types", "__btrc_MutexPolicy_types"]
 headers = ["pthread.h"]
 provided_types = [
   "__btrc_mutex_value_access",
@@ -6343,7 +6296,7 @@ provided_types = [
   "__btrc_mutex_val_t",
 ]
 source_visible = false
-order = { python = 763, btrc = 763 }
+order = { python = 764, btrc = 764 }
 
 [[helpers]]
 name = "__btrc_mutex_failed"
@@ -6352,7 +6305,7 @@ asset = "mutex.c"
 dependencies = []
 headers = ["stdio.h", "stdlib.h"]
 source_visible = false
-order = { python = 764, btrc = 764 }
+order = { python = 765, btrc = 765 }
 
 [[helpers]]
 name = "__btrc_mutex_lock"
@@ -6361,7 +6314,7 @@ asset = "mutex.c"
 dependencies = ["__btrc_mutex_val_types", "__btrc_mutex_failed"]
 headers = []
 source_visible = false
-order = { python = 765, btrc = 765 }
+order = { python = 766, btrc = 766 }
 
 [[helpers]]
 name = "__btrc_mutex_unlock"
@@ -6370,7 +6323,7 @@ asset = "mutex.c"
 dependencies = ["__btrc_mutex_val_types", "__btrc_mutex_failed"]
 headers = []
 source_visible = false
-order = { python = 766, btrc = 766 }
+order = { python = 767, btrc = 767 }
 
 [[helpers]]
 name = "__btrc_mutex_dispose_lock"
@@ -6379,95 +6332,25 @@ asset = "mutex.c"
 dependencies = ["__btrc_mutex_val_types", "__btrc_mutex_failed"]
 headers = []
 source_visible = false
-order = { python = 769, btrc = 769 }
-
-[[helpers]]
-name = "__btrc_mutex_retain_value"
-category = "threads"
-asset = "mutex.c"
-dependencies = ["__btrc_mutex_val_types"]
-headers = []
-source_visible = false
-order = { python = 768, btrc = 768 }
-
-[[helpers]]
-name = "__btrc_mutex_release_value"
-category = "threads"
-asset = "mutex.c"
-dependencies = ["__btrc_mutex_val_types"]
-headers = []
-source_visible = false
 order = { python = 770, btrc = 770 }
 
 [[helpers]]
-name = "__btrc_mutex_finalize"
+name = "__btrc_mutex_state"
 category = "threads"
 asset = "mutex.c"
 dependencies = ["__btrc_mutex_val_types"]
 headers = []
 source_visible = false
-order = { python = 771, btrc = 771 }
+order = { python = 780, btrc = 780 }
 
 [[helpers]]
 name = "__btrc_mutex_val_create"
 category = "threads"
 asset = "mutex.c"
-dependencies = [
-  "__btrc_mutex_arc_type",
-  "__btrc_mutex_validate",
-  "__btrc_safe_realloc",
-  "__btrc_mutex_failed",
-  "__btrc_mutex_copy_context",
-  "__btrc_mutex_retain_value",
-]
+dependencies = ["__btrc_mutex_arc_type", "__btrc_mutex_validate", "__btrc_safe_realloc", "__btrc_mutex_failed", "__btrc_mutex_initialize"]
 headers = ["string.h", "stdlib.h"]
 source_visible = false
-order = { python = 777, btrc = 777 }
-
-[[helpers]]
-name = "__btrc_mutex_arc_retain"
-category = "threads"
-asset = "mutex.c"
-dependencies = ["__btrc_mutex_val_types", "__btrc_mutex_retain_object"]
-headers = []
-source_visible = false
-order = { python = 779, btrc = 779 }
-
-[[helpers]]
-name = "__btrc_mutex_arc_release"
-category = "threads"
-asset = "mutex.c"
-dependencies = ["__btrc_mutex_val_types", "__btrc_mutex_release_object"]
-headers = []
-source_visible = false
-order = { python = 781, btrc = 781 }
-
-[[helpers]]
-name = "__btrc_mutex_arc_finalize"
-category = "threads"
-asset = "mutex.c"
-dependencies = ["__btrc_mutex_val_types", "__btrc_flush_cycles"]
-headers = []
-source_visible = false
-order = { python = 782, btrc = 782 }
-
-[[helpers]]
-name = "__btrc_mutex_string_retain"
-category = "threads"
-asset = "mutex.c"
-dependencies = ["__btrc_mutex_val_types", "__btrc_string_retain"]
-headers = []
-source_visible = false
-order = { python = 783, btrc = 783 }
-
-[[helpers]]
-name = "__btrc_mutex_string_release"
-category = "threads"
-asset = "mutex.c"
-dependencies = ["__btrc_mutex_val_types", "__btrc_string_release"]
-headers = []
-source_visible = false
-order = { python = 784, btrc = 784 }
+order = { python = 778, btrc = 778 }
 
 [[helpers]]
 name = "__btrc_mutex_arc_type"
@@ -6478,24 +6361,6 @@ headers = ["stdlib.h"]
 provided_objects = ["__btrc_mutex_arc_descriptor"]
 source_visible = false
 order = { python = 774, btrc = 774 }
-
-[[helpers]]
-name = "__btrc_mutex_val_get"
-category = "threads"
-asset = "mutex.c"
-dependencies = ["__btrc_mutex_val_types", "__btrc_runtime_fatal", "__btrc_mutex_snapshot"]
-headers = []
-source_visible = false
-order = { python = 786, btrc = 786 }
-
-[[helpers]]
-name = "__btrc_mutex_val_set"
-category = "threads"
-asset = "mutex.c"
-dependencies = ["__btrc_mutex_val_types", "__btrc_runtime_fatal", "__btrc_mutex_exchange"]
-headers = ["stdlib.h"]
-source_visible = false
-order = { python = 787, btrc = 787 }
 
 [[helpers]]
 name = "__btrc_target_platform"
@@ -11122,8 +10987,8 @@ name = "__btrc_OsPolicy_types"
 category = "os"
 asset = "OsPolicy.btrc"
 dependencies = []
-provided_types = ["BtrcTrashResultStorage", "BtrcFileObservation"]
-headers = []
+provided_types = ["BtrcTrashResultStorage", "BtrcFileObservation", "BtrcWorkspace", "BtrcLanguageSource"]
+headers = ["stdint.h"]
 source_visible = false
 order = { python = 1284, btrc = 1284 }
 
@@ -11647,16 +11512,6 @@ source_visible = false
 order = { python = 1327, btrc = 1327 }
 
 [[helpers]]
-name = "__btrc_os_language_tag"
-category = "os"
-asset = "os.c"
-platform = "apple"
-dependencies = []
-headers = ["stddef.h", "stdint.h"]
-source_visible = false
-order = { python = 1332, btrc = 1332 }
-
-[[helpers]]
 name = "__btrc_os_append_language"
 category = "os"
 asset = "OsPolicy.btrc"
@@ -11701,26 +11556,16 @@ name = "__btrc_os_language_bind"
 category = "os"
 asset = "os.c"
 platform = "apple"
-dependencies = ["__btrc_os_language_tag"]
+dependencies = ["__btrc_OsPolicy_types"]
 headers = ["string.h"]
 source_visible = false
 order = { python = 1336, btrc = 1336 }
 
 [[helpers]]
-name = "__btrc_os_language_finish"
-category = "os"
-asset = "os.c"
-platform = "apple"
-dependencies = ["__btrc_os_language_tag"]
-headers = []
-source_visible = false
-order = { python = 1337, btrc = 1337 }
-
-[[helpers]]
 name = "__btrc_apple_preferred_languages"
 category = "os"
 asset = "os.c"
-dependencies = ["__btrc_os_language_tag", "__btrc_os_preferred_languages"]
+dependencies = ["__btrc_OsPolicy_types", "__btrc_os_preferred_languages"]
 headers = ["stddef.h", "stdint.h", "string.h"]
 source_visible = true
 realtime_effect = "io"
@@ -13073,6 +12918,26 @@ realtime_effect = "arc"
 order = { python = 1466, btrc = 1466 }
 
 [[helpers]]
+name = "__btrc_os_language_tag"
+category = "os"
+asset = "OsPolicy.btrc"
+platform = "apple"
+dependencies = ["__btrc_OsPolicy_types"]
+headers = ["stddef.h", "stdint.h"]
+source_visible = false
+order = { python = 1332, btrc = 1332 }
+
+[[helpers]]
+name = "__btrc_os_language_finish"
+category = "os"
+asset = "OsPolicy.btrc"
+platform = "apple"
+dependencies = ["__btrc_OsPolicy_types"]
+headers = ["stddef.h"]
+source_visible = false
+order = { python = 1337, btrc = 1337 }
+
+[[helpers]]
 name = "__btrc_os_language_list"
 category = "os"
 asset = "OsPolicy.btrc"
@@ -13295,50 +13160,50 @@ order = { python = 1488, btrc = 1488 }
 [[helpers]]
 name = "__btrc_os_workspace_class"
 category = "os"
-asset = "os.c"
+asset = "OsPolicy.btrc"
 platform = "apple"
-dependencies = []
-headers = []
+dependencies = ["__btrc_OsPolicy_types"]
+headers = ["stddef.h"]
 source_visible = false
 order = { python = 1489, btrc = 1489 }
 
 [[helpers]]
 name = "__btrc_os_workspace_string"
 category = "os"
-asset = "os.c"
+asset = "OsPolicy.btrc"
 platform = "apple"
-dependencies = ["__btrc_os_workspace_class"]
-headers = []
+dependencies = ["__btrc_OsPolicy_types"]
+headers = ["stddef.h"]
 source_visible = false
 order = { python = 1491, btrc = 1491 }
 
 [[helpers]]
 name = "__btrc_os_workspace_id"
 category = "os"
-asset = "os.c"
+asset = "OsPolicy.btrc"
 platform = "apple"
-dependencies = ["__btrc_os_workspace_class"]
-headers = []
+dependencies = ["__btrc_OsPolicy_types"]
+headers = ["stddef.h"]
 source_visible = false
 order = { python = 1490, btrc = 1490 }
 
 [[helpers]]
 name = "__btrc_os_workspace_bool"
 category = "os"
-asset = "os.c"
+asset = "OsPolicy.btrc"
 platform = "apple"
-dependencies = ["__btrc_os_workspace_class"]
-headers = []
+dependencies = ["__btrc_OsPolicy_types"]
+headers = ["stddef.h"]
 source_visible = false
 order = { python = 1492, btrc = 1492 }
 
 [[helpers]]
 name = "__btrc_os_workspace_send"
 category = "os"
-asset = "os.c"
+asset = "OsPolicy.btrc"
 platform = "apple"
-dependencies = ["__btrc_os_workspace_class"]
-headers = []
+dependencies = ["__btrc_OsPolicy_types"]
+headers = ["stddef.h"]
 source_visible = false
 order = { python = 1493, btrc = 1493 }
 
@@ -13357,7 +13222,7 @@ name = "__btrc_os_workspace_bind"
 category = "os"
 asset = "os.c"
 platform = "apple"
-dependencies = ["__btrc_os_workspace_class"]
+dependencies = ["__btrc_OsPolicy_types"]
 headers = ["string.h"]
 source_visible = false
 order = { python = 1497, btrc = 1497 }
@@ -13376,7 +13241,7 @@ order = { python = 1495, btrc = 1495 }
 name = "__btrc_posix_desktop_open"
 category = "os"
 asset = "os.c"
-dependencies = ["__btrc_os_desktop_path", "__btrc_os_workspace_class", "__btrc_os_apple_desktop", "__btrc_os_linux_desktop"]
+dependencies = ["__btrc_os_desktop_path", "__btrc_OsPolicy_types", "__btrc_os_apple_desktop", "__btrc_os_linux_desktop"]
 headers = ["limits.h", "stddef.h", "stdlib.h", "string.h", "sys/stat.h", "unistd.h"]
 source_visible = true
 realtime_effect = "io"
@@ -13433,21 +13298,21 @@ source_visible = false
 order = { python = 1504, btrc = 1504 }
 
 [[helpers]]
-name = "__btrc_cycle_frame_clear"
+name = "__btrc_cycle_frame_due"
 category = "cycles"
 asset = "cycles.c"
 variant = "standard"
 dependencies = ["__btrc_cycle_collector_state"]
 headers = []
 source_visible = false
-order = { python = 1505, btrc = 1505 }
+order = { python = 321, btrc = 321 }
 
 [[helpers]]
 name = "__btrc_cycle_present"
 category = "cycles"
 asset = "CyclePolicy.btrc"
 variant = "standard"
-dependencies = ["__btrc_CyclePolicy_types", "__btrc_arc_auto_cycles_due", "__btrc_cycle_frame_requested", "__btrc_cycle_frame_clear", "__btrc_arc_drain"]
+dependencies = ["__btrc_cycle_poll_merges", "__btrc_runtime_fatal", "__btrc_CyclePolicy_types", "__btrc_arc_auto_cycles_due", "__btrc_cycle_frame_requested", "__btrc_cycle_frame_due", "__btrc_arc_drain"]
 headers = []
 source_visible = false
 order = { python = 1506, btrc = 1506 }
@@ -13457,7 +13322,7 @@ name = "__btrc_cycle_idle"
 category = "cycles"
 asset = "CyclePolicy.btrc"
 variant = "standard"
-dependencies = ["__btrc_CyclePolicy_types", "__btrc_cycle_frame_open", "__btrc_cycle_frame_clear", "__btrc_arc_drain", "__btrc_cycle_candidates", "__btrc_cycle_defer_frame", "__btrc_cycle_pending"]
+dependencies = ["__btrc_cycle_poll_merges", "__btrc_CyclePolicy_types", "__btrc_cycle_frame_open", "__btrc_cycle_frame_due", "__btrc_arc_drain", "__btrc_cycle_candidates", "__btrc_cycle_defer_frame", "__btrc_cycle_pending"]
 headers = []
 source_visible = false
 order = { python = 1507, btrc = 1507 }
@@ -13466,7 +13331,7 @@ order = { python = 1507, btrc = 1507 }
 name = "__btrc_arc_frame_end"
 category = "cycles"
 asset = "cycles.c"
-dependencies = ["__btrc_arc_drain", "__btrc_cycle_collector_state", "__btrc_cycle_present", "__btrc_runtime_fatal"]
+dependencies = ["__btrc_arc_drain", "__btrc_cycle_collector_state", "__btrc_cycle_present"]
 headers = ["stdio.h", "stdlib.h"]
 source_visible = true
 realtime_effect = "blocking"
@@ -13969,51 +13834,16 @@ source_visible = false
 order = { python = 515, btrc = 515 }
 
 [[helpers]]
-name = "__btrc_cycle_release_freeze"
-category = "cycles"
-asset = "cycles.c"
-variant = "standard"
-dependencies = [
-  "__btrc_arc_mutation_lock",
-  "__btrc_arc_lock_state",
-  "__btrc_arc_shutdown_state",
-  "__btrc_arc_snapshot_state",
-  "__btrc_arc_snapshot_gate_state",
-]
-headers = ["stddef.h"]
-source_visible = false
-order = { python = 517, btrc = 517 }
-
-[[helpers]]
-name = "__btrc_cycle_release_resume"
-category = "cycles"
-asset = "cycles.c"
-variant = "standard"
-dependencies = [
-  "__btrc_arc_mutation_lock",
-  "__btrc_arc_lock_state",
-  "__btrc_arc_snapshot_state",
-]
-headers = ["stddef.h"]
-source_visible = false
-order = { python = 519, btrc = 519 }
-
-[[helpers]]
-name = "__btrc_cycle_release_publish"
+name = "__btrc_cycle_gate_try"
 category = "cycles"
 asset = "cycles.c"
 variant = "standard"
 dependencies = [
   "__btrc_arc_lock_state",
-  "__btrc_arc_sample_candidate",
-  "__btrc_arc_cycle_step",
-  "__btrc_suspect_locked",
-  "__btrc_arc_topology_depth_state",
-  "__btrc_arc_topology_state",
 ]
 headers = []
 source_visible = false
-order = { python = 518, btrc = 518 }
+order = { python = 517, btrc = 517 }
 
 [[helpers]]
 name = "__btrc_cycle_release_root"
@@ -14062,15 +13892,6 @@ dependencies = ["__btrc_arc_lock_state", "__btrc_arc_active_drains_state"]
 headers = ["stddef.h"]
 source_visible = false
 order = { python = 840, btrc = 840 }
-
-[[helpers]]
-name = "__btrc_cycle_stack_destroy"
-category = "cycles"
-asset = "cycles.c"
-dependencies = ["__btrc_arc_deferred_state"]
-headers = []
-source_visible = false
-order = { python = 839, btrc = 839 }
 
 [[helpers]]
 name = "__btrc_cycle_slot_batch"
@@ -14153,6 +13974,15 @@ error_effect = ["raise"]
 order = { python = 573, btrc = 573 }
 
 [[helpers]]
+name = "__btrc_cycle_run_destroy"
+category = "cycles"
+asset = "CyclePolicy.btrc"
+dependencies = ["__btrc_CyclePolicy_types", "__btrc_cycle_uncaught"]
+headers = ["stddef.h"]
+source_visible = false
+order = { python = 229, btrc = 229 }
+
+[[helpers]]
 name = "__btrc_cycle_dispose"
 category = "cycles"
 asset = "CyclePolicy.btrc"
@@ -14160,13 +13990,12 @@ dependencies = [
   "__btrc_CyclePolicy_types",
   "__btrc_cycle_dequeue",
   "__btrc_cycle_claim_destroy",
-  "__btrc_cycle_run_hook",
+  "__btrc_cycle_destructor",
   "__btrc_cycle_run_destroy",
-  "__btrc_cycle_uncaught",
 ]
-headers = []
+headers = ["stdbool.h"]
 source_visible = false
-order = { python = 230, btrc = 230 }
+order = { python = 231, btrc = 231 }
 
 [[helpers]]
 name = "__btrc_cycle_prepare_drain"
@@ -14185,7 +14014,7 @@ dependencies = [
 ]
 headers = []
 source_visible = false
-order = { python = 239, btrc = 239 }
+order = { python = 248, btrc = 248 }
 
 [[helpers]]
 name = "__btrc_cycle_start_drain"
@@ -14195,7 +14024,7 @@ variant = "standard"
 dependencies = ["__btrc_CyclePolicy_types", "__btrc_cycle_additions", "__btrc_cycle_collections"]
 headers = []
 source_visible = false
-order = { python = 240, btrc = 240 }
+order = { python = 245, btrc = 245 }
 
 [[helpers]]
 name = "__btrc_cycle_run_batch"
@@ -14235,16 +14064,22 @@ variant = "standard"
 dependencies = [
   "__btrc_flush_cycles",
   "__btrc_cycle_exit_owner",
-  "__btrc_cycle_close_runtime",
+  "__btrc_cycle_gate_lock",
+  "__btrc_cycle_shutdown_started",
+  "__btrc_cycle_leave_gate",
+  "__btrc_cycle_publish_shutdown",
+  "__btrc_cycle_wait_mutators",
   "__btrc_runtime_fatal",
   "__btrc_cycle_stripe_busy",
-  "__btrc_cycle_snapshot_active",
+  "__btrc_cycle_gate_active",
+  "__btrc_cycle_snapshot_waiting",
+  "__btrc_cycle_is_collecting",
   "__btrc_cycle_topology_open",
   "__btrc_cycle_mutation_active",
 ]
 headers = ["stddef.h", "stdbool.h"]
 source_visible = false
-order = { python = 665, btrc = 665 }
+order = { python = 676, btrc = 676 }
 
 [[helpers]]
 name = "__btrc_cycle_release_owners"
@@ -14402,7 +14237,7 @@ dependencies = [
 ]
 headers = ["stddef.h"]
 source_visible = false
-order = { python = 316, btrc = 316 }
+order = { python = 356, btrc = 356 }
 
 [[helpers]]
 name = "__btrc_cycle_mutator_leave"
@@ -14419,10 +14254,10 @@ name = "__btrc_cycle_gate_check"
 category = "cycles"
 asset = "CyclePolicy.btrc"
 variant = "standard"
-dependencies = ["__btrc_cycle_gate_stopped", "__btrc_cycle_leave_gate", "__btrc_runtime_fatal"]
+dependencies = ["__btrc_cycle_shutdown_started", "__btrc_cycle_leave_gate", "__btrc_runtime_fatal"]
 headers = []
 source_visible = false
-order = { python = 393, btrc = 393 }
+order = { python = 378, btrc = 378 }
 
 [[helpers]]
 name = "__btrc_cycle_enter_topology"
@@ -14489,7 +14324,7 @@ dependencies = [
 ]
 headers = ["stdbool.h"]
 source_visible = false
-order = { python = 412, btrc = 412 }
+order = { python = 586, btrc = 586 }
 
 [[helpers]]
 name = "__btrc_cycle_snapshot_leave"
@@ -14505,6 +14340,25 @@ dependencies = [
 headers = []
 source_visible = false
 order = { python = 413, btrc = 413 }
+
+[[helpers]]
+name = "__btrc_cycle_release_freeze"
+category = "cycles"
+asset = "CyclePolicy.btrc"
+variant = "standard"
+dependencies = [
+  "__btrc_cycle_leave_stripe",
+  "__btrc_cycle_gate_try",
+  "__btrc_cycle_shutdown_started",
+  "__btrc_cycle_gate_busy",
+  "__btrc_cycle_leave_gate",
+  "__btrc_cycle_snapshot_publish",
+  "__btrc_cycle_topology_open",
+  "__btrc_cycle_wait_mutators",
+]
+headers = ["stddef.h"]
+source_visible = false
+order = { python = 519, btrc = 519 }
 
 [[helpers]]
 name = "__btrc_cycle_release_probe"
@@ -14537,8 +14391,13 @@ dependencies = [
   "__btrc_cycle_release_freeze",
   "__btrc_arc_reverse_proves_live",
   "__btrc_cycle_repair_witnesses",
-  "__btrc_cycle_release_publish",
-  "__btrc_cycle_release_resume",
+  "__btrc_cycle_publish_step",
+  "__btrc_cycle_suspect_owner",
+  "__btrc_cycle_submit_locked",
+  "__btrc_cycle_snapshot_leave",
+  "__btrc_cycle_enter_stripe",
+  "__btrc_cycle_object_lock",
+  "__btrc_cycle_request_flush",
 ]
 headers = ["stddef.h"]
 source_visible = false
@@ -14593,6 +14452,15 @@ dependencies = ["__btrc_runtime_fatal"]
 headers = []
 source_visible = false
 order = { python = 488, btrc = 488 }
+
+[[helpers]]
+name = "__btrc_cycle_stack_destroy"
+category = "cycles"
+asset = "CyclePolicy.btrc"
+dependencies = ["__btrc_CyclePolicy_types", "__btrc_cycle_destructor", "__btrc_cycle_run_destroy"]
+headers = []
+source_visible = false
+order = { python = 839, btrc = 839 }
 
 [[helpers]]
 name = "__btrc_cycle_stack_release"
@@ -14689,7 +14557,7 @@ variant = "standard"
 dependencies = ["__btrc_arc_deferred_state"]
 headers = []
 source_visible = false
-order = { python = 501, btrc = 501 }
+order = { python = 286, btrc = 286 }
 
 [[helpers]]
 name = "__btrc_cycle_bias_balance"
@@ -14898,7 +14766,7 @@ variant = "standard"
 dependencies = ["__btrc_arc_header_valid", "__btrc_runtime_fatal"]
 headers = ["stdbool.h"]
 source_visible = false
-order = { python = 260, btrc = 260 }
+order = { python = 268, btrc = 268 }
 
 [[helpers]]
 name = "__btrc_cycle_track_incoming"
@@ -15058,7 +14926,7 @@ dependencies = [
 ]
 headers = ["stddef.h"]
 source_visible = false
-order = { python = 308, btrc = 308 }
+order = { python = 309, btrc = 309 }
 
 [[helpers]]
 name = "__btrc_cycle_submit"
@@ -15066,6 +14934,7 @@ category = "cycles"
 asset = "CyclePolicy.btrc"
 variant = "standard"
 dependencies = [
+  "__btrc_cycle_publish_step",
   "__btrc_cycle_suspect_owner",
   "__btrc_cycle_thread_stripe",
   "__btrc_cycle_mutator_enter",
@@ -15077,7 +14946,7 @@ dependencies = [
 ]
 headers = ["stddef.h"]
 source_visible = false
-order = { python = 389, btrc = 389 }
+order = { python = 411, btrc = 411 }
 
 [[helpers]]
 name = "__btrc_cycle_remove_suspect"
@@ -15127,7 +14996,7 @@ dependencies = [
 ]
 headers = ["stddef.h"]
 source_visible = false
-order = { python = 324, btrc = 324 }
+order = { python = 333, btrc = 333 }
 
 [[helpers]]
 name = "__btrc_cycle_drop_partial"
@@ -15138,16 +15007,66 @@ dependencies = [
   "__btrc_cycle_partial_clear",
   "__btrc_runtime_fatal",
   "__btrc_arc_unregister_incoming",
-  "__btrc_cycle_partial_edges",
+  "__btrc_cycle_drop_edges",
+  "__btrc_cycle_relaxed_edges",
   "__btrc_abandon_fail",
   "__btrc_cycle_partial_owner",
-  "__btrc_cycle_partial_apply",
+  "__btrc_cycle_release_counts",
   "__btrc_cycle_partial_merge",
-  "__btrc_cycle_partial_refs",
+  "__btrc_cycle_drop_refs",
 ]
 headers = ["stddef.h"]
 source_visible = false
 order = { python = 624, btrc = 624 }
+
+[[helpers]]
+name = "__btrc_cycle_publish_witness"
+category = "cycles"
+asset = "CyclePolicy.btrc"
+variant = "standard"
+dependencies = [
+  "__btrc_cycle_drop_refs",
+  "__btrc_cycle_drop_edges",
+  "__btrc_cycle_witness",
+  "__btrc_cycle_store_witness",
+]
+headers = ["stddef.h"]
+source_visible = false
+order = { python = 343, btrc = 343 }
+
+[[helpers]]
+name = "__btrc_cycle_detach_counts"
+category = "cycles"
+asset = "CyclePolicy.btrc"
+variant = "standard"
+dependencies = [
+  "__btrc_cycle_drop_refs",
+  "__btrc_cycle_drop_edges",
+  "__btrc_runtime_fatal",
+  "__btrc_cycle_release_counts",
+  "__btrc_arc_validate",
+]
+headers = ["stddef.h"]
+source_visible = false
+order = { python = 351, btrc = 351 }
+
+[[helpers]]
+name = "__btrc_cycle_queue_dead"
+category = "cycles"
+asset = "CyclePolicy.btrc"
+variant = "standard"
+dependencies = [
+  "__btrc_CyclePolicy_types",
+  "__btrc_cycle_drop_refs",
+  "__btrc_cycle_drop_edges",
+  "__btrc_cycle_incoming",
+  "__btrc_runtime_fatal",
+  "__btrc_forget_suspect",
+  "__btrc_cycle_queue_terminal",
+]
+headers = ["stddef.h"]
+source_visible = false
+order = { python = 352, btrc = 352 }
 
 [[helpers]]
 name = "__btrc_cycle_capture_edge"
@@ -15165,7 +15084,7 @@ dependencies = [
 ]
 headers = ["stddef.h", "stdbool.h"]
 source_visible = false
-order = { python = 361, btrc = 361 }
+order = { python = 366, btrc = 366 }
 
 [[helpers]]
 name = "__btrc_cycle_selection_complete"
@@ -15278,16 +15197,6 @@ source_visible = false
 order = { python = 727, btrc = 727 }
 
 [[helpers]]
-name = "__btrc_process_linux_prepare"
-category = "process"
-asset = "ProcessPolicy.btrc"
-platform = "linux"
-dependencies = ["__btrc_ProcessPolicy_types", "__btrc_process_watch_requested", "__btrc_descriptor_close_bound", "__btrc_process_launch_pipe", "__btrc_exec_signal_guard_begin", "__btrc_process_close_one", "__btrc_process_restore_error"]
-headers = []
-source_visible = false
-order = { python = 729, btrc = 729 }
-
-[[helpers]]
 name = "__btrc_process_linux_exec"
 category = "process"
 asset = "ProcessPolicy.btrc"
@@ -15298,11 +15207,18 @@ source_visible = false
 order = { python = 732, btrc = 732 }
 
 [[helpers]]
-name = "__btrc_process_linux_finish"
+name = "__btrc_process_spawn_linux"
 category = "process"
 asset = "ProcessPolicy.btrc"
 platform = "linux"
-dependencies = ["__btrc_process_close_one", "__btrc_exec_signal_guard_parent_end", "__btrc_process_restore_error", "__btrc_process_read_status", "__btrc_process_reap", "__btrc_process_set_group"]
+dependencies = [
+  "__btrc_ProcessPolicy_types", "__btrc_process_watch_requested", "__btrc_descriptor_close_bound",
+  "__btrc_process_launch_pipe", "__btrc_exec_signal_guard_begin", "__btrc_process_close_one",
+  "__btrc_process_restore_error", "__btrc_process_current_pid", "__btrc_process_fork",
+  "__btrc_process_arm_parent_watch", "__btrc_process_child_exit", "__btrc_process_linux_exec",
+  "__btrc_process_write_native", "__btrc_exec_signal_guard_parent_end", "__btrc_process_read_status",
+  "__btrc_process_reap", "__btrc_process_set_group",
+]
 headers = []
 source_visible = false
 order = { python = 734, btrc = 734 }
@@ -15349,9 +15265,27 @@ name = "__btrc_thread_prepare"
 category = "threads"
 asset = "ThreadPolicy.btrc"
 dependencies = ["__btrc_ThreadPolicy_types", "__btrc_runtime_fatal", "__btrc_safe_realloc", "__btrc_storage_copy"]
-headers = ["stddef.h"]
+headers = ["stddef.h", "stdbool.h"]
 source_visible = false
 order = { python = 749, btrc = 749 }
+
+[[helpers]]
+name = "__btrc_thread_dispose_argument"
+category = "threads"
+asset = "ThreadPolicy.btrc"
+dependencies = ["__btrc_ThreadPolicy_types"]
+headers = ["stddef.h"]
+source_visible = false
+order = { python = 750, btrc = 750 }
+
+[[helpers]]
+name = "__btrc_thread_dispose_value"
+category = "threads"
+asset = "ThreadPolicy.btrc"
+dependencies = ["__btrc_ThreadPolicy_types"]
+headers = ["stddef.h"]
+source_visible = false
+order = { python = 755, btrc = 755 }
 
 [[helpers]]
 name = "__btrc_thread_complete"
@@ -15399,6 +15333,34 @@ source_visible = false
 order = { python = 790, btrc = 790 }
 
 [[helpers]]
+name = "__btrc_MutexPolicy_types"
+category = "threads"
+asset = "MutexPolicy.btrc"
+dependencies = []
+headers = ["stddef.h"]
+provided_types = ["BtrcMutexValue"]
+source_visible = false
+order = { python = 763, btrc = 763 }
+
+[[helpers]]
+name = "__btrc_mutex_retain_value"
+category = "threads"
+asset = "MutexPolicy.btrc"
+dependencies = ["__btrc_MutexPolicy_types"]
+headers = ["stddef.h", "stdbool.h"]
+source_visible = false
+order = { python = 769, btrc = 769 }
+
+[[helpers]]
+name = "__btrc_mutex_release_value"
+category = "threads"
+asset = "MutexPolicy.btrc"
+dependencies = ["__btrc_MutexPolicy_types"]
+headers = ["stddef.h", "stdbool.h"]
+source_visible = false
+order = { python = 771, btrc = 771 }
+
+[[helpers]]
 name = "__btrc_mutex_validate"
 category = "threads"
 asset = "MutexPolicy.btrc"
@@ -15417,38 +15379,74 @@ source_visible = false
 order = { python = 776, btrc = 776 }
 
 [[helpers]]
-name = "__btrc_mutex_retain_object"
+name = "__btrc_mutex_initialize"
+category = "threads"
+asset = "MutexPolicy.btrc"
+dependencies = ["__btrc_MutexPolicy_types", "__btrc_mutex_copy_context", "__btrc_mutex_retain_value"]
+headers = ["stddef.h", "stdbool.h"]
+source_visible = false
+order = { python = 777, btrc = 777 }
+
+[[helpers]]
+name = "__btrc_mutex_arc_retain"
 category = "threads"
 asset = "MutexPolicy.btrc"
 dependencies = ["__btrc_arc_retain", "__btrc_arc_retain_edge"]
-headers = ["stddef.h"]
+headers = ["stddef.h", "stdbool.h"]
 source_visible = false
-order = { python = 778, btrc = 778 }
+order = { python = 779, btrc = 779 }
 
 [[helpers]]
-name = "__btrc_mutex_release_object"
+name = "__btrc_mutex_arc_release"
 category = "threads"
 asset = "MutexPolicy.btrc"
 dependencies = ["__btrc_arc_release", "__btrc_arc_unlink_edge", "__btrc_arc_release_edge"]
-headers = ["stddef.h"]
+headers = ["stddef.h", "stdbool.h"]
 source_visible = false
-order = { python = 780, btrc = 780 }
+order = { python = 1505, btrc = 1505 }
+
+[[helpers]]
+name = "__btrc_mutex_arc_finalize"
+category = "threads"
+asset = "MutexPolicy.btrc"
+dependencies = ["__btrc_flush_cycles"]
+headers = ["stddef.h", "stdbool.h"]
+source_visible = false
+order = { python = 782, btrc = 782 }
+
+[[helpers]]
+name = "__btrc_mutex_string_retain"
+category = "threads"
+asset = "MutexPolicy.btrc"
+dependencies = ["__btrc_string_retain"]
+headers = ["stddef.h", "stdbool.h"]
+source_visible = false
+order = { python = 783, btrc = 783 }
+
+[[helpers]]
+name = "__btrc_mutex_string_release"
+category = "threads"
+asset = "MutexPolicy.btrc"
+dependencies = ["__btrc_string_release"]
+headers = ["stddef.h", "stdbool.h"]
+source_visible = false
+order = { python = 784, btrc = 784 }
 
 [[helpers]]
 name = "__btrc_mutex_enter"
 category = "threads"
 asset = "MutexPolicy.btrc"
-dependencies = ["__btrc_arc_topology_begin", "__btrc_mutex_lock"]
-headers = ["stdbool.h"]
+dependencies = ["__btrc_MutexPolicy_types", "__btrc_arc_topology_begin", "__btrc_mutex_lock"]
+headers = ["stddef.h", "stdbool.h"]
 source_visible = false
-order = { python = 767, btrc = 767 }
+order = { python = 768, btrc = 768 }
 
 [[helpers]]
 name = "__btrc_mutex_finish"
 category = "threads"
 asset = "MutexPolicy.btrc"
-dependencies = ["__btrc_arc_topology_leave", "__btrc_mutex_finalize"]
-headers = ["stdbool.h", "stddef.h"]
+dependencies = ["__btrc_MutexPolicy_types", "__btrc_arc_topology_leave"]
+headers = ["stddef.h", "stdbool.h"]
 source_visible = false
 order = { python = 772, btrc = 772 }
 
@@ -15456,15 +15454,8 @@ order = { python = 772, btrc = 772 }
 name = "__btrc_mutex_snapshot"
 category = "threads"
 asset = "MutexPolicy.btrc"
-dependencies = [
-  "__btrc_safe_realloc",
-  "__btrc_mutex_enter",
-  "__btrc_storage_copy",
-  "__btrc_mutex_retain_value",
-  "__btrc_mutex_unlock",
-  "__btrc_mutex_finish",
-]
-headers = ["stdbool.h", "stddef.h"]
+dependencies = ["__btrc_MutexPolicy_types", "__btrc_safe_realloc", "__btrc_mutex_enter", "__btrc_storage_copy", "__btrc_mutex_retain_value", "__btrc_mutex_unlock", "__btrc_mutex_finish"]
+headers = ["stddef.h", "stdbool.h"]
 source_visible = false
 order = { python = 785, btrc = 785 }
 
@@ -15472,18 +15463,28 @@ order = { python = 785, btrc = 785 }
 name = "__btrc_mutex_exchange"
 category = "threads"
 asset = "MutexPolicy.btrc"
-dependencies = [
-  "__btrc_mutex_enter",
-  "__btrc_mutex_retain_value",
-  "__btrc_mutex_unlock",
-  "__btrc_mutex_dispose_lock",
-  "__btrc_mutex_release_value",
-  "__btrc_mutex_finish",
-  "__btrc_storage_free",
-]
-headers = ["stdbool.h", "stddef.h"]
+dependencies = ["__btrc_MutexPolicy_types", "__btrc_mutex_enter", "__btrc_mutex_retain_value", "__btrc_mutex_unlock", "__btrc_mutex_dispose_lock", "__btrc_mutex_release_value", "__btrc_mutex_finish", "__btrc_storage_free"]
+headers = ["stddef.h", "stdbool.h"]
 source_visible = false
 order = { python = 773, btrc = 773 }
+
+[[helpers]]
+name = "__btrc_mutex_val_get"
+category = "threads"
+asset = "MutexPolicy.btrc"
+dependencies = ["__btrc_mutex_state", "__btrc_runtime_fatal", "__btrc_mutex_snapshot"]
+headers = ["stddef.h", "stdbool.h"]
+source_visible = false
+order = { python = 786, btrc = 786 }
+
+[[helpers]]
+name = "__btrc_mutex_val_set"
+category = "threads"
+asset = "MutexPolicy.btrc"
+dependencies = ["__btrc_mutex_state", "__btrc_storage_free", "__btrc_runtime_fatal", "__btrc_mutex_exchange"]
+headers = ["stddef.h", "stdbool.h"]
+source_visible = false
+order = { python = 787, btrc = 787 }
 
 [[helpers]]
 name = "__btrc_os_getenv"
@@ -15701,7 +15702,7 @@ asset = "CyclePolicy.btrc"
 variant = "standard"
 dependencies = [
   "__btrc_cycle_fast_refs",
-  "__btrc_cycle_partial_edges",
+  "__btrc_cycle_relaxed_edges",
   "__btrc_cycle_edge_root",
   "__btrc_cycle_retain_state",
   "__btrc_cycle_locked_pin",
@@ -15758,7 +15759,7 @@ dependencies = [
 ]
 headers = ["stddef.h"]
 source_visible = false
-order = { python = 586, btrc = 586 }
+order = { python = 588, btrc = 588 }
 
 [[helpers]]
 name = "__btrc_cycle_fast_single"
@@ -16007,7 +16008,7 @@ dependencies = [
 ]
 headers = ["stdbool.h", "stddef.h"]
 source_visible = false
-order = { python = 266, btrc = 266 }
+order = { python = 280, btrc = 280 }
 
 [[helpers]]
 name = "__btrc_cycle_ref_owned"
@@ -16141,7 +16142,7 @@ dependencies = [
   "__btrc_cycle_fast_refs",
   "__btrc_cycle_stack_share",
   "__btrc_cycle_stack_store",
-  "__btrc_cycle_partial_edges",
+  "__btrc_cycle_relaxed_edges",
   "__btrc_cycle_release_local_edges",
   "__btrc_cycle_incoming",
   "__btrc_cycle_stack_suspect",
@@ -16300,7 +16301,7 @@ variant = "standard"
 dependencies = [
   "__btrc_cycle_dispose_unlink",
   "__btrc_cycle_expire_root",
-  "__btrc_cycle_partial_apply",
+  "__btrc_cycle_release_counts",
   "__btrc_cycle_dispose_clear_witness",
   "__btrc_arc_forget_terminal",
   "__btrc_cycle_queue_terminal",
@@ -16397,7 +16398,7 @@ dependencies = [
 ]
 headers = ["stddef.h"]
 source_visible = false
-order = { python = 245, btrc = 245 }
+order = { python = 251, btrc = 251 }
 
 [[helpers]]
 name = "__btrc_cycle_final_exit"

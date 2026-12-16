@@ -3,7 +3,7 @@
 
 @noThrow void* malloc(size_t bytes);
 @noThrow size_t strlen(const char* text);
-@noThrow void* memcpy(void* destination, const void* source, size_t bytes);
+@noThrow void free(void* address);
 @noThrow int foundationBind(void* runtime);
 @noThrow void* foundationName(void* runtime, const char* path);
 @noThrow void* foundationUrl(void* runtime, void* name);
@@ -17,7 +17,11 @@ char* foundationCopy(const char* value) {
 	if (value == null) { return (char*)0; }
 	size_t bytes = strlen(value) + (size_t)1;
 	char* owned = (char*)malloc(bytes);
-	if (owned != null) { memcpy(owned, value, bytes); }
+	if (owned == null) { return (char*)0; }
+	if (!Span(owned, bytes).copyFrom(Span(value, bytes))) {
+		free(owned);
+		return (char*)0;
+	}
 	return owned;
 }
 

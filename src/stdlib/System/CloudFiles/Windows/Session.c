@@ -13,6 +13,10 @@ static long long cloudToken(int reserve) {
     return reserve ? atomic_fetch_add(&nextToken, 1) : atomic_load(&nextToken);
 }
 
+struct CloudQueue;
+static size_t cloudHostBytes(void);
+static struct CloudQueue *cloudPrepare(BtrcCloudHost host, const void *path);
+static int cloudAttach(BtrcCloudHost host);
 struct CloudPending;
 static int cloudSubmit(long long key, const struct CloudPending *request, const char *data, long long length);
 static int cloudDisconnectRoot(long long key) {
@@ -21,6 +25,8 @@ static int cloudDisconnectRoot(long long key) {
 
 #include "CloudFilesPolicy.generated.h"
 
+_Static_assert(CLOUD_UNAVAILABLE == CF_UNAVAILABLE && CLOUD_INVALID == CF_INVALID &&
+               CLOUD_NO_MEMORY == CF_NO_MEMORY, "cloud session status ABI");
 _Static_assert((int)CLOUD_PATH_LIMIT == (int)CLOUD_PATH, "Cloud callback path capacity");
 _Static_assert((int)CLOUD_ID_LIMIT == (int)CLOUD_IDENTITY, "Cloud callback identity capacity");
 
@@ -41,10 +47,6 @@ static int cloudSubmit(long long key, const CloudPending *request, const char *d
         .size = sizeof(transfer),
         .data = {.status = data ? 0 : CF_FAILURE, .buffer = data, .offset = request->next, .length = length}};
     return cloudApi()->execute(&op, &transfer) >= 0;
-}
-
-static int rootPath(const char *path, wchar_t *root) {
-    return cloudWide(path, root, CLOUD_PATH) && cloudRootPath(root);
 }
 
 static int relative(BtrcCloudHost host, const wchar_t *path, char *target) {
@@ -80,12 +82,8 @@ static void receive(const CloudInfo *info, const CloudParameters *params, int ki
         if (process->size >= sizeof(*process) && process->image && !cloudUtf8(process->image, event.image, CLOUD_PATH))
             event.image[0] = 0;
     }
-    int valid = relative(host, info->path, event.path) && info->identityBytes <= CLOUD_IDENTITY &&
-                (!info->identityBytes || info->identity);
-    if (valid && info->identityBytes) {
-        event.identityLength = (int)info->identityBytes;
-        memcpy(event.identity, info->identity, info->identityBytes);
-    }
+    int valid = relative(host, info->path, event.path) &&
+                cloudEventIdentity(&event, info->identity, info->identityBytes);
     if (kind == RENAMED && !relative(host, params->renamed.source, event.previous))
         valid = 0;
     if (kind == CLOSED && (params->flags & CF_CLOSE_DELETED))
@@ -108,12 +106,13 @@ static const CloudCallback callbacks[] = {{CF_FETCH, fetch},     {CF_CANCEL, can
 int btrcCloudSupported(void) { return cloudApi() != NULL; }
 int btrcCloudRegister(const char *root, const char *provider, const char *version, const char *identity, int length) {
     wchar_t path[CLOUD_PATH], name[256], release[256];
-    if (!btrcCloudSupported())
-        return CF_UNAVAILABLE;
-    if (!cloudRootIdentity(identity, length) || !rootPath(root, path) || !cloudWide(provider, name, 256) ||
+    int status = cloudCheckRoot(root, identity, length, path);
+    if (status != 0)
+        return status;
+    if (!provider || !version || !cloudWide(provider, name, 256) ||
         !cloudWide(version, release, 256) || !*name || !*release)
         return CF_INVALID;
-    int status = cloudRoot(path, identity, length, name);
+    status = cloudRoot(path, identity, length, name);
     if (status != 1)
         return status;
     CloudRegistration registration = {.size = sizeof(registration),
@@ -128,40 +127,22 @@ int btrcCloudRegister(const char *root, const char *provider, const char *versio
     return cloudApi()->registerRoot(path, &registration, &policies, 0);
 }
 
+static size_t cloudHostBytes(void) { return sizeof(struct BtrcCloudSession); }
+
+static CloudQueue *cloudPrepare(BtrcCloudHost host, const void *path) {
+    wcscpy(host->root, path);
+    host->queue.lock = &host->lock;
+    return &host->queue;
+}
+
+static int cloudAttach(BtrcCloudHost host) {
+    return cloudApi()->connect(host->root, callbacks, host, CF_PROCESS_INFO | CF_FULL_PATH | CF_BLOCK_SELF,
+                               &host->connection);
+}
+
 BtrcCloudHost btrcCloudConnect(const char *root, const char *identity, int length, int *status) {
     wchar_t path[CLOUD_PATH];
-    *status = CF_UNAVAILABLE;
-    if (!btrcCloudSupported())
-        return NULL;
-    *status = CF_INVALID;
-    if (!cloudRootIdentity(identity, length) || !rootPath(root, path))
-        return NULL;
-    *status = cloudRoot(path, identity, length, NULL);
-    if (*status)
-        return NULL;
-    *status = CF_NO_MEMORY;
-    BtrcCloudHost host = calloc(1, sizeof(*host));
-    if (!host)
-        return NULL;
-    wcscpy(host->root, path);
-    if (pthread_mutex_init(&host->lock, NULL)) {
-        free(host);
-        return NULL;
-    }
-    host->queue.lock = &host->lock;
-    if (!cloudSignalOpen(host->queue.signal)) {
-        pthread_mutex_destroy(&host->lock);
-        free(host);
-        return NULL;
-    }
-    *status =
-        cloudApi()->connect(path, callbacks, host, CF_PROCESS_INFO | CF_FULL_PATH | CF_BLOCK_SELF, &host->connection);
-    if (*status < 0) {
-        btrcCloudRelease(host);
-        return NULL;
-    }
-    host->queue.connected = 1;
-    return host;
+    return cloudConnect(root, identity, length, path, status);
 }
 
 int btrcCloudHandle(BtrcCloudHost host) { return host->queue.connected ? host->queue.signal[0] : -1; }
@@ -243,11 +224,6 @@ int btrcCloudDisconnect(BtrcCloudHost host) {
 }
 
 void btrcCloudRelease(BtrcCloudHost host) {
-    /* On failure Windows can still call this context. Explicit disconnect
-     * preserves ownership for retry. Never free a registered callback target. */
-    if (!host || btrcCloudDisconnect(host))
-        return;
-    cloudSignalClose(host->queue.signal);
-    pthread_mutex_destroy(&host->lock);
-    free(host);
+    if (host)
+        cloudRelease(host, &host->queue, host->connection.value);
 }

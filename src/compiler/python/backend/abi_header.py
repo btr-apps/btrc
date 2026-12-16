@@ -11,7 +11,7 @@ import hashlib
 import re
 from dataclasses import dataclass
 
-from ..ir.lowering.types import CodegenError
+from ..ir.lowering.types import CodegenError, fixed_atomic_lock_free
 from ..syntax.ast.generated import FieldDef, Identifier, IntLiteral, StructDecl, TypedefDecl, TypeExpr, VarDeclStmt
 
 _WIDTHS = {
@@ -107,9 +107,7 @@ class AbiHeader:
                 raise CodegenError(f"--abi-atomic requires a uint32_t or uint64_t typedef, got '{decl.alias}'")
             self._rows.append(f"typedef _Atomic({base}) {name};\n")
             self._rows.append(
-                f"_Static_assert(_Generic(({base})0, unsigned int: ATOMIC_INT_LOCK_FREE, "
-                "unsigned long: ATOMIC_LONG_LOCK_FREE, unsigned long long: ATOMIC_LLONG_LOCK_FREE, "
-                f'default: 0) == 2, "{name} must be lock-free");\n'
+                f'_Static_assert({fixed_atomic_lock_free(base)} == 2, "{name} must be lock-free");\n'
             )
         else:
             self._rows.append(f"typedef {base} {name};\n")

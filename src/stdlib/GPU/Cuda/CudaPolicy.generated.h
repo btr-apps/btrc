@@ -117,6 +117,10 @@ typedef struct CudaPtxWriter CudaPtxWriter;
 #define BTRC_FWD_CudaStage
 typedef struct CudaStage CudaStage;
 #endif
+#ifndef BTRC_FWD_CudaMatrix
+#define BTRC_FWD_CudaMatrix
+typedef struct CudaMatrix CudaMatrix;
+#endif
 #ifndef BTRC_FWD_CudaDimensions
 #define BTRC_FWD_CudaDimensions
 typedef struct CudaDimensions CudaDimensions;
@@ -430,19 +434,24 @@ struct CudaStage {
     uint32_t uniformSize;
 };
 
+struct CudaMatrix {
+    unsigned long long address;
+    long long stride;
+    int leading;
+    int operation;
+};
+
 struct CudaDimensions {
+    CudaMatrix left;
+    CudaMatrix right;
+    CudaMatrix output;
     int rows;
     int inner;
     int columns;
-    int leadingA;
-    int leadingB;
-    int leadingC;
-    long long strideA;
-    long long strideB;
-    long long strideC;
-    unsigned long long addressA;
-    unsigned long long addressB;
-    unsigned long long addressC;
+    int type;
+    int batches;
+    float alpha;
+    float beta;
 };
 
 static inline const char* cudaDriverStatus(int code, uint32_t* status);
@@ -516,7 +525,8 @@ static inline bool cudaDownload(BtrcGpuDevice* device, CudaSubmission* submissio
 static inline bool cudaDownloadWritten(BtrcGpuDevice* device, CudaSubmission* submission, BtrcGpuBuffer* buffer);
 static inline bool cudaIssueCopy(BtrcGpuDevice* device, CudaSubmission* submission, CudaCopy* copy);
 static inline bool cudaIssueDispatch(BtrcGpuDevice* device, CudaSubmission* submission, CudaDispatch* dispatch);
-static inline long long cudaElementStride(uint64_t bytes, uint32_t element);
+static inline int cudaBlasType(uint32_t type);
+static inline CudaMatrix cudaMatrix(const BtrcGpuBlasOperand* operand, uint32_t type);
 static inline bool cudaIssueGemm(BtrcGpuDevice* device, CudaSubmission* submission, BtrcGpuBlasGemm* gemm);
 static inline uint32_t cudaCommandBuffers(CudaCommand* command, btrc_Span_BtrcGpuBuffer_p1 buffers);
 static inline void cudaReleaseCommands(BtrcGpuDevice* device, CudaCommand* commands, uint32_t count, CudaReadbackHint* hints, uint32_t hintCount);
@@ -544,16 +554,18 @@ static inline BtrcGpuBuffer* cudaBufferCreate(BtrcGpuDevice* device, const BtrcG
 static inline void cudaBufferDestroy(BtrcGpuBuffer* buffer);
 static inline void cudaPipelineDestroy(BtrcGpuPipeline* pipeline);
 static inline uint64_t cudaPendingCount(const CudaSubmission* submission);
-static inline void cudaDeviceStatistics(BtrcGpuDevice* device, BtrcGpuCudaStatistics* statistics);
+int btrc_gpu_cuda_device_ordinal(BtrcGpuDevice* device);
+void btrc_gpu_cuda_device_statistics(BtrcGpuDevice* device, BtrcGpuCudaStatistics* statistics);
 static inline void* cudaOpenDriverLibrary(bool windows);
 static inline void* cudaOpenBlasLibrary(bool windows);
 static inline const char* cudaResolveAll(void* library, void* api, btrc_ZQgb8_5370616ek1t36_b20_4375646153796d626f6cp0n0o0a0q1k0 symbols);
 static inline bool cudaLoadDriver(CudaLibraries* state, bool windows, void* api, const CudaSymbol* symbols, size_t count, void* timing);
 static inline bool cudaLoadBlas(CudaLibraries* state, bool windows, void* api, const CudaSymbol* symbols, size_t count);
+static inline bool cudaAvailable(void);
 static inline void cudaRegisterDevice(BtrcGpuDevice* device);
 static inline void cudaUnregisterDevice(BtrcGpuDevice* device);
-static inline bool cudaIsDevice(const BtrcGpuDevice* candidate);
-static inline bool cudaOwnsBuffer(BtrcGpuDevice* device, const BtrcGpuBuffer* buffer);
+bool btrc_gpu_cuda_is_device(const BtrcGpuDevice* candidate);
+bool btrc_gpu_cuda_owns_buffer(BtrcGpuDevice* device, const BtrcGpuBuffer* buffer);
 static inline bool cudaAttribute(BtrcGpuError* error, int handle, int attribute, const char* what, int* value);
 static inline bool cudaBlasProbe(BtrcGpuDevice* device, uint32_t type);
 static inline void cudaEnableBlas(BtrcGpuDevice* device);
@@ -563,8 +575,8 @@ static inline bool cudaOpenStreams(BtrcGpuDevice* device, uint32_t required, Btr
 static inline BtrcGpuDevice* cudaDeviceOpen(const BtrcGpuDeviceDescriptor* descriptor, BtrcGpuError* error);
 static inline void cudaDeviceInfo(BtrcGpuDevice* device, BtrcGpuDeviceInfo* info);
 static inline void* cudaBufferContents(BtrcGpuBuffer* buffer);
-static inline bool cudaExternalBegin(BtrcGpuDevice* device, BtrcGpuBuffer* buffer, CUstream_st** stream, unsigned long long* address, uint64_t* byteCount, BtrcGpuError* error);
-static inline BtrcGpuFence* cudaExternalEnd(BtrcGpuDevice* device, BtrcGpuBuffer* buffer, bool wrote, uint64_t byteCount, BtrcGpuError* error);
+bool btrc_gpu_cuda_external_begin(BtrcGpuDevice* device, BtrcGpuBuffer* buffer, CUstream_st** stream, unsigned long long* address, uint64_t* byteCount, BtrcGpuError* error);
+BtrcGpuFence* btrc_gpu_cuda_external_end(BtrcGpuDevice* device, BtrcGpuBuffer* buffer, bool wrote, uint64_t byteCount, BtrcGpuError* error);
 static inline bool cudaBatchDispatchIndirect(BtrcGpuBatch* batch, BtrcGpuPipeline* pipeline, const BtrcGpuArguments* arguments, BtrcGpuBuffer* indirect, uint64_t offset, BtrcGpuError* error);
 static inline bool cudaNoRendering(BtrcGpuError* error, const char* what);
 static inline BtrcGpuTexture* cudaTextureCreate(BtrcGpuDevice* device, const BtrcGpuTextureDescriptor* descriptor, BtrcGpuError* error);
@@ -2709,21 +2721,33 @@ static inline bool cudaUploadDirty(BtrcGpuDevice* device, CudaSubmission* submis
     (void)((buffer->dirtyBegin = (~((uint64_t)0))));
     (void)((buffer->dirtyEnd = 0u));
     CudaSubmission* __btrc_call_operand_1;
-    int __btrc_call_operand_2;
-    char* __btrc_call_operand_3;
-    bool __btrc_call_result_4;
-    bool __btrc_cond_value_5;
-    bool __btrc_call_result_6;
-    (void)((__btrc_call_result_6 = cudaTransferReady(device, submission, buffer)));
-    __btrc_cond_value_5 = (!(!__btrc_call_result_6));
-    if (__btrc_cond_value_5) {
+    int __btrc_call_operand_7;
+    char* __btrc_call_operand_8;
+    bool __btrc_call_result_9;
+    unsigned long long __btrc_call_operand_2;
+    const char* __btrc_call_operand_3;
+    size_t __btrc_call_operand_4;
+    CUstream_st* __btrc_call_operand_5;
+    int __btrc_call_result_6;
+    bool __btrc_cond_value_10;
+    bool __btrc_call_result_11;
+    (void)((__btrc_call_result_11 = cudaTransferReady(device, submission, buffer)));
+    __btrc_cond_value_10 = (!(!__btrc_call_result_11));
+    if (__btrc_cond_value_10) {
         (void)((__btrc_call_operand_1 = submission));
-        (void)((__btrc_call_operand_2 = cudaToDevice(device, (((unsigned long long)buffer->block->address) + ((unsigned long long)begin)), (((const char*)buffer->host) + begin), ((size_t)count))));
-        (void)((__btrc_call_operand_3 = "cuMemcpyHtoDAsync"));
-        (void)((__btrc_call_result_4 = cudaIssued(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3)));
-        __btrc_cond_value_5 = (!(!__btrc_call_result_4));
+        (void)((__btrc_call_operand_2 = (((unsigned long long)buffer->block->address) + ((unsigned long long)begin))));
+        (void)((__btrc_call_operand_3 = (((const char*)buffer->host) + begin)));
+        (void)((__btrc_call_operand_4 = ((size_t)count)));
+        CudaState* __btrc_call_result_12;
+        (void)((__btrc_call_result_12 = cudaState(device)));
+        (void)((__btrc_call_operand_5 = __btrc_call_result_12->transferStream));
+        (void)((__btrc_call_result_6 = cudaCopyHostToDevice(__btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5)));
+        (void)((__btrc_call_operand_7 = __btrc_call_result_6));
+        (void)((__btrc_call_operand_8 = "cuMemcpyHtoDAsync"));
+        (void)((__btrc_call_result_9 = cudaIssued(__btrc_call_operand_1, __btrc_call_operand_7, __btrc_call_operand_8)));
+        __btrc_cond_value_10 = (!(!__btrc_call_result_9));
     }
-    return __btrc_cond_value_5;
+    return __btrc_cond_value_10;
 }
 
 static inline bool cudaDownload(BtrcGpuDevice* device, CudaSubmission* submission, BtrcGpuBuffer* buffer, uint64_t begin, uint64_t size) {
@@ -2733,21 +2757,33 @@ static inline bool cudaDownload(BtrcGpuDevice* device, CudaSubmission* submissio
         return (!submission->failed);
     }
     CudaSubmission* __btrc_call_operand_1;
-    int __btrc_call_operand_2;
-    char* __btrc_call_operand_3;
-    bool __btrc_call_result_4;
-    bool __btrc_cond_value_5;
-    bool __btrc_call_result_6;
-    (void)((__btrc_call_result_6 = cudaTransferReady(device, submission, buffer)));
-    __btrc_cond_value_5 = (!(!__btrc_call_result_6));
-    if (__btrc_cond_value_5) {
+    int __btrc_call_operand_7;
+    char* __btrc_call_operand_8;
+    bool __btrc_call_result_9;
+    char* __btrc_call_operand_2;
+    unsigned long long __btrc_call_operand_3;
+    size_t __btrc_call_operand_4;
+    CUstream_st* __btrc_call_operand_5;
+    int __btrc_call_result_6;
+    bool __btrc_cond_value_10;
+    bool __btrc_call_result_11;
+    (void)((__btrc_call_result_11 = cudaTransferReady(device, submission, buffer)));
+    __btrc_cond_value_10 = (!(!__btrc_call_result_11));
+    if (__btrc_cond_value_10) {
         (void)((__btrc_call_operand_1 = submission));
-        (void)((__btrc_call_operand_2 = cudaToHost(device, (((char*)buffer->host) + begin), (((unsigned long long)buffer->block->address) + ((unsigned long long)begin)), ((size_t)size))));
-        (void)((__btrc_call_operand_3 = "cuMemcpyDtoHAsync"));
-        (void)((__btrc_call_result_4 = cudaIssued(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3)));
-        __btrc_cond_value_5 = (!(!__btrc_call_result_4));
+        (void)((__btrc_call_operand_2 = (((char*)buffer->host) + begin)));
+        (void)((__btrc_call_operand_3 = (((unsigned long long)buffer->block->address) + ((unsigned long long)begin))));
+        (void)((__btrc_call_operand_4 = ((size_t)size)));
+        CudaState* __btrc_call_result_12;
+        (void)((__btrc_call_result_12 = cudaState(device)));
+        (void)((__btrc_call_operand_5 = __btrc_call_result_12->transferStream));
+        (void)((__btrc_call_result_6 = cudaCopyDeviceToHost(__btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5)));
+        (void)((__btrc_call_operand_7 = __btrc_call_result_6));
+        (void)((__btrc_call_operand_8 = "cuMemcpyDtoHAsync"));
+        (void)((__btrc_call_result_9 = cudaIssued(__btrc_call_operand_1, __btrc_call_operand_7, __btrc_call_operand_8)));
+        __btrc_cond_value_10 = (!(!__btrc_call_result_9));
     }
-    return __btrc_cond_value_5;
+    return __btrc_cond_value_10;
 }
 
 static inline bool cudaDownloadWritten(BtrcGpuDevice* device, CudaSubmission* submission, BtrcGpuBuffer* buffer) {
@@ -2769,65 +2805,101 @@ static inline bool cudaIssueCopy(BtrcGpuDevice* device, CudaSubmission* submissi
     BtrcGpuBuffer* destination = copy->destination;
     if (destination->block == NULL) {
         CudaSubmission* __btrc_call_operand_1;
-        int __btrc_call_operand_2;
-        char* __btrc_call_operand_3;
-        bool __btrc_call_result_4;
-        bool __btrc_cond_value_5;
-        bool __btrc_call_result_6;
-        (void)((__btrc_call_result_6 = cudaTransferReady(device, submission, source)));
-        __btrc_cond_value_5 = (!(!__btrc_call_result_6));
-        if (__btrc_cond_value_5) {
+        int __btrc_call_operand_7;
+        char* __btrc_call_operand_8;
+        bool __btrc_call_result_9;
+        char* __btrc_call_operand_2;
+        unsigned long long __btrc_call_operand_3;
+        size_t __btrc_call_operand_4;
+        CUstream_st* __btrc_call_operand_5;
+        int __btrc_call_result_6;
+        bool __btrc_cond_value_10;
+        bool __btrc_call_result_11;
+        (void)((__btrc_call_result_11 = cudaTransferReady(device, submission, source)));
+        __btrc_cond_value_10 = (!(!__btrc_call_result_11));
+        if (__btrc_cond_value_10) {
             (void)((__btrc_call_operand_1 = submission));
-            (void)((__btrc_call_operand_2 = cudaToHost(device, (((char*)destination->host) + copy->destinationOffset), (((unsigned long long)source->block->address) + ((unsigned long long)copy->sourceOffset)), ((size_t)copy->size))));
-            (void)((__btrc_call_operand_3 = "cuMemcpyDtoHAsync"));
-            (void)((__btrc_call_result_4 = cudaIssued(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3)));
-            __btrc_cond_value_5 = (!(!__btrc_call_result_4));
+            (void)((__btrc_call_operand_2 = (((char*)destination->host) + copy->destinationOffset)));
+            (void)((__btrc_call_operand_3 = (((unsigned long long)source->block->address) + ((unsigned long long)copy->sourceOffset))));
+            (void)((__btrc_call_operand_4 = ((size_t)copy->size)));
+            CudaState* __btrc_call_result_12;
+            (void)((__btrc_call_result_12 = cudaState(device)));
+            (void)((__btrc_call_operand_5 = __btrc_call_result_12->transferStream));
+            (void)((__btrc_call_result_6 = cudaCopyDeviceToHost(__btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5)));
+            (void)((__btrc_call_operand_7 = __btrc_call_result_6));
+            (void)((__btrc_call_operand_8 = "cuMemcpyDtoHAsync"));
+            (void)((__btrc_call_result_9 = cudaIssued(__btrc_call_operand_1, __btrc_call_operand_7, __btrc_call_operand_8)));
+            __btrc_cond_value_10 = (!(!__btrc_call_result_9));
         }
-        return __btrc_cond_value_5;
+        return __btrc_cond_value_10;
     }
     (void)(cudaMarkWritten(destination, copy->destinationOffset, (copy->destinationOffset + copy->size)));
     unsigned long long target = (((unsigned long long)destination->block->address) + ((unsigned long long)copy->destinationOffset));
     if (source->block == NULL) {
-        CudaSubmission* __btrc_call_operand_7;
-        int __btrc_call_operand_8;
-        char* __btrc_call_operand_9;
-        bool __btrc_call_result_10;
-        bool __btrc_cond_value_11;
-        bool __btrc_call_result_12;
-        (void)((__btrc_call_result_12 = cudaTransferReady(device, submission, destination)));
-        __btrc_cond_value_11 = (!(!__btrc_call_result_12));
-        if (__btrc_cond_value_11) {
-            (void)((__btrc_call_operand_7 = submission));
-            (void)((__btrc_call_operand_8 = cudaToDevice(device, target, (((const char*)source->host) + copy->sourceOffset), ((size_t)copy->size))));
-            (void)((__btrc_call_operand_9 = "cuMemcpyHtoDAsync"));
-            (void)((__btrc_call_result_10 = cudaIssued(__btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9)));
-            __btrc_cond_value_11 = (!(!__btrc_call_result_10));
+        CudaSubmission* __btrc_call_operand_13;
+        int __btrc_call_operand_19;
+        char* __btrc_call_operand_20;
+        bool __btrc_call_result_21;
+        unsigned long long __btrc_call_operand_14;
+        const char* __btrc_call_operand_15;
+        size_t __btrc_call_operand_16;
+        CUstream_st* __btrc_call_operand_17;
+        int __btrc_call_result_18;
+        bool __btrc_cond_value_22;
+        bool __btrc_call_result_23;
+        (void)((__btrc_call_result_23 = cudaTransferReady(device, submission, destination)));
+        __btrc_cond_value_22 = (!(!__btrc_call_result_23));
+        if (__btrc_cond_value_22) {
+            (void)((__btrc_call_operand_13 = submission));
+            (void)((__btrc_call_operand_14 = target));
+            (void)((__btrc_call_operand_15 = (((const char*)source->host) + copy->sourceOffset)));
+            (void)((__btrc_call_operand_16 = ((size_t)copy->size)));
+            CudaState* __btrc_call_result_24;
+            (void)((__btrc_call_result_24 = cudaState(device)));
+            (void)((__btrc_call_operand_17 = __btrc_call_result_24->transferStream));
+            (void)((__btrc_call_result_18 = cudaCopyHostToDevice(__btrc_call_operand_14, __btrc_call_operand_15, __btrc_call_operand_16, __btrc_call_operand_17)));
+            (void)((__btrc_call_operand_19 = __btrc_call_result_18));
+            (void)((__btrc_call_operand_20 = "cuMemcpyHtoDAsync"));
+            (void)((__btrc_call_result_21 = cudaIssued(__btrc_call_operand_13, __btrc_call_operand_19, __btrc_call_operand_20)));
+            __btrc_cond_value_22 = (!(!__btrc_call_result_21));
         }
-        return __btrc_cond_value_11;
+        return __btrc_cond_value_22;
     }
-    CudaSubmission* __btrc_call_operand_13;
-    int __btrc_call_operand_14;
-    char* __btrc_call_operand_15;
-    bool __btrc_call_result_16;
-    bool __btrc_cond_value_17;
-    bool __btrc_cond_value_18;
-    bool __btrc_call_result_19;
-    (void)((__btrc_call_result_19 = cudaComputeReady(device, submission, source)));
-    __btrc_cond_value_18 = (!(!__btrc_call_result_19));
-    if (__btrc_cond_value_18) {
-        bool __btrc_call_result_20;
-        (void)((__btrc_call_result_20 = cudaComputeReady(device, submission, destination)));
-        __btrc_cond_value_18 = (!(!__btrc_call_result_20));
+    CudaSubmission* __btrc_call_operand_25;
+    int __btrc_call_operand_31;
+    char* __btrc_call_operand_32;
+    bool __btrc_call_result_33;
+    unsigned long long __btrc_call_operand_26;
+    unsigned long long __btrc_call_operand_27;
+    size_t __btrc_call_operand_28;
+    CUstream_st* __btrc_call_operand_29;
+    int __btrc_call_result_30;
+    bool __btrc_cond_value_34;
+    bool __btrc_cond_value_35;
+    bool __btrc_call_result_36;
+    (void)((__btrc_call_result_36 = cudaComputeReady(device, submission, source)));
+    __btrc_cond_value_35 = (!(!__btrc_call_result_36));
+    if (__btrc_cond_value_35) {
+        bool __btrc_call_result_37;
+        (void)((__btrc_call_result_37 = cudaComputeReady(device, submission, destination)));
+        __btrc_cond_value_35 = (!(!__btrc_call_result_37));
     }
-    __btrc_cond_value_17 = (!(!__btrc_cond_value_18));
-    if (__btrc_cond_value_17) {
-        (void)((__btrc_call_operand_13 = submission));
-        (void)((__btrc_call_operand_14 = cudaOnDevice(device, target, (((unsigned long long)source->block->address) + ((unsigned long long)copy->sourceOffset)), ((size_t)copy->size))));
-        (void)((__btrc_call_operand_15 = "cuMemcpyDtoDAsync"));
-        (void)((__btrc_call_result_16 = cudaIssued(__btrc_call_operand_13, __btrc_call_operand_14, __btrc_call_operand_15)));
-        __btrc_cond_value_17 = (!(!__btrc_call_result_16));
+    __btrc_cond_value_34 = (!(!__btrc_cond_value_35));
+    if (__btrc_cond_value_34) {
+        (void)((__btrc_call_operand_25 = submission));
+        (void)((__btrc_call_operand_26 = target));
+        (void)((__btrc_call_operand_27 = (((unsigned long long)source->block->address) + ((unsigned long long)copy->sourceOffset))));
+        (void)((__btrc_call_operand_28 = ((size_t)copy->size)));
+        CudaState* __btrc_call_result_38;
+        (void)((__btrc_call_result_38 = cudaState(device)));
+        (void)((__btrc_call_operand_29 = __btrc_call_result_38->computeStream));
+        (void)((__btrc_call_result_30 = cudaCopyDeviceToDevice(__btrc_call_operand_26, __btrc_call_operand_27, __btrc_call_operand_28, __btrc_call_operand_29)));
+        (void)((__btrc_call_operand_31 = __btrc_call_result_30));
+        (void)((__btrc_call_operand_32 = "cuMemcpyDtoDAsync"));
+        (void)((__btrc_call_result_33 = cudaIssued(__btrc_call_operand_25, __btrc_call_operand_31, __btrc_call_operand_32)));
+        __btrc_cond_value_34 = (!(!__btrc_call_result_33));
     }
-    return __btrc_cond_value_17;
+    return __btrc_cond_value_34;
 }
 
 static inline bool cudaIssueDispatch(BtrcGpuDevice* device, CudaSubmission* submission, CudaDispatch* dispatch) {
@@ -2840,40 +2912,50 @@ static inline bool cudaIssueDispatch(BtrcGpuDevice* device, CudaSubmission* subm
         (void)(((__btrc_storage_index_1 = 0), (parameters[__btrc_storage_index_1] = dispatch->uniforms)));
         (void)((count++));
     }
-    {
-        uint32_t index = 0u;
-        for (; (index < pipeline->bufferCount); ((void)(index++))) {
-            BtrcGpuBuffer* buffer = dispatch->buffers[index];
-            bool __btrc_call_result_2;
-            (void)((__btrc_call_result_2 = cudaComputeReady(device, submission, buffer)));
-            if (!__btrc_call_result_2) {
-                return false;
-            }
-            uint32_t __btrc_storage_index_3;
-            (void)(((__btrc_storage_index_3 = index), (addresses[__btrc_storage_index_3] = (((unsigned long long)buffer->block->address) + ((unsigned long long)dispatch->offsets[index])))));
-            uint32_t __btrc_storage_index_4;
-            (void)(((__btrc_storage_index_4 = count), (parameters[__btrc_storage_index_4] = (&addresses[index]))));
-            (void)((count++));
-            if (((unsigned int)(((unsigned int)pipeline->bufferAccess[pipeline->bufferSlots[index]]) & ((unsigned int)BTRC_GPU_ACCESS_WRITE))) != ((unsigned int)0u)) {
-                (void)(cudaMarkWritten(buffer, dispatch->offsets[index], (dispatch->offsets[index] + dispatch->sizes[index])));
-            }
+    btrc_Span_BtrcGpuBuffer_p1 buffers = (btrc_Span_BtrcGpuBuffer_p1){.data = dispatch->buffers, .length = pipeline->bufferCount};
+    uint32_t index = 0u;
+    btrc_Span_BtrcGpuBuffer_p1 __span_2 = buffers;
+    for (size_t __i_3 = 0; (__i_3 < __span_2.length); (__i_3++)) {
+        BtrcGpuBuffer* buffer = __span_2.data[__i_3];
+        (void)(buffer);
+        bool __btrc_call_result_4;
+        (void)((__btrc_call_result_4 = cudaComputeReady(device, submission, buffer)));
+        if (!__btrc_call_result_4) {
+            return false;
         }
+        uint32_t __btrc_storage_index_5;
+        (void)(((__btrc_storage_index_5 = index), (addresses[__btrc_storage_index_5] = (((unsigned long long)buffer->block->address) + ((unsigned long long)dispatch->offsets[index])))));
+        uint32_t __btrc_storage_index_6;
+        (void)(((__btrc_storage_index_6 = count), (parameters[__btrc_storage_index_6] = (&addresses[index]))));
+        (void)((count++));
+        if (((unsigned int)(((unsigned int)pipeline->bufferAccess[pipeline->bufferSlots[index]]) & ((unsigned int)BTRC_GPU_ACCESS_WRITE))) != ((unsigned int)0u)) {
+            (void)(cudaMarkWritten(buffer, dispatch->offsets[index], (dispatch->offsets[index] + dispatch->sizes[index])));
+        }
+        (void)((index++));
     }
     CudaState* state = cudaState(device);
+    const BtrcGpuShaderDescriptor* shader = pipeline->shader;
     (void)((state->kernelLaunches++));
-    CudaSubmission* __btrc_call_operand_5;
-    int __btrc_call_operand_6;
-    char* __btrc_call_operand_7;
-    bool __btrc_call_result_8;
-    (void)((__btrc_call_operand_5 = submission));
-    (void)((__btrc_call_operand_6 = cudaLaunch(device, dispatch, parameters)));
-    (void)((__btrc_call_operand_7 = "cuLaunchKernel"));
-    (void)((__btrc_call_result_8 = cudaIssued(__btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7)));
-    return __btrc_call_result_8;
+    int result = cudaLaunchKernel(pipeline->kernel, dispatch->grid[0], dispatch->grid[1], dispatch->grid[2], shader->workgroupSize[0], shader->workgroupSize[1], shader->workgroupSize[2], 0U, state->computeStream, parameters, NULL);
+    bool __btrc_call_result_7;
+    (void)((__btrc_call_result_7 = cudaIssued(submission, result, "cuLaunchKernel")));
+    return __btrc_call_result_7;
 }
 
-static inline long long cudaElementStride(uint64_t bytes, uint32_t element) {
-    return ((long long)((((unsigned int)element) == ((unsigned int)BTRC_GPU_BLAS_FLOAT)) ? (bytes >> 2u) : (bytes >> 1u)));
+static inline int cudaBlasType(uint32_t type) {
+    if (((unsigned int)type) == ((unsigned int)BTRC_GPU_BLAS_FLOAT)) {
+        return CUDA_R_32F;
+    }
+    return ((((unsigned int)type) == ((unsigned int)BTRC_GPU_BLAS_FLOAT16)) ? CUDA_R_16F : CUDA_R_16BF);
+}
+
+static inline CudaMatrix cudaMatrix(const BtrcGpuBlasOperand* operand, uint32_t type) {
+    CudaMatrix matrix;
+    (void)((matrix.address = (((unsigned long long)operand->buffer->block->address) + ((unsigned long long)operand->offset))));
+    (void)((matrix.stride = ((long long)((((unsigned int)type) == ((unsigned int)BTRC_GPU_BLAS_FLOAT)) ? (operand->batchStride >> 2u) : (operand->batchStride >> 1u)))));
+    (void)((matrix.leading = ((int)((((unsigned int)operand->rowStride) != ((unsigned int)0u)) ? operand->rowStride : operand->columns))));
+    (void)((matrix.operation = (operand->transpose ? CUBLAS_OP_T : CUBLAS_OP_N)));
+    return matrix;
 }
 
 static inline bool cudaIssueGemm(BtrcGpuDevice* device, CudaSubmission* submission, BtrcGpuBlasGemm* gemm) {
@@ -2901,28 +2983,28 @@ static inline bool cudaIssueGemm(BtrcGpuDevice* device, CudaSubmission* submissi
     }
     (void)(cudaMarkWritten(c->buffer, c->offset, c->buffer->size));
     CudaDimensions dims;
-    (void)((dims.rows = ((int)(a->transpose ? a->columns : a->rows))));
+    CudaMatrix __btrc_call_result_6;
+    (void)((__btrc_call_result_6 = cudaMatrix(b, gemm->type)));
+    (void)((dims.left = __btrc_call_result_6));
+    CudaMatrix __btrc_call_result_7;
+    (void)((__btrc_call_result_7 = cudaMatrix(a, gemm->type)));
+    (void)((dims.right = __btrc_call_result_7));
+    CudaMatrix __btrc_call_result_8;
+    (void)((__btrc_call_result_8 = cudaMatrix(c, gemm->type)));
+    (void)((dims.output = __btrc_call_result_8));
+    (void)((dims.rows = ((int)(b->transpose ? b->rows : b->columns))));
     (void)((dims.inner = ((int)(a->transpose ? a->rows : a->columns))));
-    (void)((dims.columns = ((int)(b->transpose ? b->rows : b->columns))));
-    (void)((dims.leadingA = ((int)((((unsigned int)a->rowStride) != ((unsigned int)0u)) ? a->rowStride : a->columns))));
-    (void)((dims.leadingB = ((int)((((unsigned int)b->rowStride) != ((unsigned int)0u)) ? b->rowStride : b->columns))));
-    (void)((dims.leadingC = ((int)((((unsigned int)c->rowStride) != ((unsigned int)0u)) ? c->rowStride : c->columns))));
-    long long __btrc_call_result_6;
-    (void)((__btrc_call_result_6 = cudaElementStride(a->batchStride, gemm->type)));
-    (void)((dims.strideA = __btrc_call_result_6));
-    long long __btrc_call_result_7;
-    (void)((__btrc_call_result_7 = cudaElementStride(b->batchStride, gemm->type)));
-    (void)((dims.strideB = __btrc_call_result_7));
-    long long __btrc_call_result_8;
-    (void)((__btrc_call_result_8 = cudaElementStride(c->batchStride, gemm->type)));
-    (void)((dims.strideC = __btrc_call_result_8));
-    (void)((dims.addressA = (((unsigned long long)a->buffer->block->address) + ((unsigned long long)a->offset))));
-    (void)((dims.addressB = (((unsigned long long)b->buffer->block->address) + ((unsigned long long)b->offset))));
-    (void)((dims.addressC = (((unsigned long long)c->buffer->block->address) + ((unsigned long long)c->offset))));
-    CudaState* __btrc_call_result_9;
-    (void)((__btrc_call_result_9 = cudaState(device)));
-    cublasContext* blas = __btrc_call_result_9->blas;
-    bool batched = (((unsigned int)gemm->batchCount) > ((unsigned int)1u));
+    (void)((dims.columns = ((int)(a->transpose ? a->columns : a->rows))));
+    int __btrc_call_result_9;
+    (void)((__btrc_call_result_9 = cudaBlasType(gemm->type)));
+    (void)((dims.type = __btrc_call_result_9));
+    (void)((dims.batches = ((int)gemm->batchCount)));
+    (void)((dims.alpha = gemm->alpha));
+    (void)((dims.beta = gemm->beta));
+    CudaState* __btrc_call_result_10;
+    (void)((__btrc_call_result_10 = cudaState(device)));
+    cublasContext* blas = __btrc_call_result_10->blas;
+    bool batched = (dims.batches > 1);
     const char* call = ((const char*)0);
     int status = 0;
     if (((unsigned int)gemm->type) == ((unsigned int)BTRC_GPU_BLAS_FLOAT)) {
@@ -2931,43 +3013,43 @@ static inline bool cudaIssueGemm(BtrcGpuDevice* device, CudaSubmission* submissi
         } else {
             (void)((call = "cublasSgemm"));
         }
-        int __btrc_cond_value_10;
+        int __btrc_cond_value_11;
         if (batched) {
-            int __btrc_call_result_11;
-            (void)((__btrc_call_result_11 = cudaSgemmBatched(blas, gemm, (&dims))));
-            __btrc_cond_value_10 = __btrc_call_result_11;
-        } else {
             int __btrc_call_result_12;
-            (void)((__btrc_call_result_12 = cudaSgemm(blas, gemm, (&dims))));
-            __btrc_cond_value_10 = __btrc_call_result_12;
+            (void)((__btrc_call_result_12 = cudaSgemmBatched(blas, (&dims))));
+            __btrc_cond_value_11 = __btrc_call_result_12;
+        } else {
+            int __btrc_call_result_13;
+            (void)((__btrc_call_result_13 = cudaSgemm(blas, (&dims))));
+            __btrc_cond_value_11 = __btrc_call_result_13;
         }
-        (void)((status = __btrc_cond_value_10));
+        (void)((status = __btrc_cond_value_11));
     } else {
         if (batched) {
             (void)((call = "cublasGemmStridedBatchedEx"));
         } else {
             (void)((call = "cublasGemmEx"));
         }
-        int __btrc_cond_value_13;
+        int __btrc_cond_value_14;
         if (batched) {
-            int __btrc_call_result_14;
-            (void)((__btrc_call_result_14 = cudaGemmBatchedEx(blas, gemm, (&dims))));
-            __btrc_cond_value_13 = __btrc_call_result_14;
-        } else {
             int __btrc_call_result_15;
-            (void)((__btrc_call_result_15 = cudaGemmEx(blas, gemm, (&dims))));
-            __btrc_cond_value_13 = __btrc_call_result_15;
+            (void)((__btrc_call_result_15 = cudaGemmBatchedEx(blas, (&dims))));
+            __btrc_cond_value_14 = __btrc_call_result_15;
+        } else {
+            int __btrc_call_result_16;
+            (void)((__btrc_call_result_16 = cudaGemmEx(blas, (&dims))));
+            __btrc_cond_value_14 = __btrc_call_result_16;
         }
-        (void)((status = __btrc_cond_value_13));
+        (void)((status = __btrc_cond_value_14));
     }
     if (status == 0) {
         return true;
     }
     BtrcGpuError* error = (submission->failed ? ((BtrcGpuError*)0) : (&submission->error));
     (void)((submission->failed = true));
-    bool __btrc_call_result_16;
-    (void)((__btrc_call_result_16 = cudaCheckResult(error, status, call, true)));
-    return __btrc_call_result_16;
+    bool __btrc_call_result_17;
+    (void)((__btrc_call_result_17 = cudaCheckResult(error, status, call, true)));
+    return __btrc_call_result_17;
 }
 
 static inline uint32_t cudaCommandBuffers(CudaCommand* command, btrc_Span_BtrcGpuBuffer_p1 buffers) {
@@ -3181,7 +3263,7 @@ static inline int cudaOrder(BtrcGpuDevice* device, bool transferFirst) {
     (void)((result = __btrc_call_result_1));
     if (result == 0) {
         int __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = cudaStreamWait(after, event)));
+        (void)((__btrc_call_result_2 = cudaStreamWait(after, event, 0U)));
         (void)((result = __btrc_call_result_2));
     }
     bool __btrc_call_result_3;
@@ -3531,9 +3613,19 @@ static inline int cudaBlockZero(BtrcGpuDevice* device, CudaBlock* block, uint64_
     if (result != 0) {
         return result;
     }
-    int __btrc_call_result_2;
-    (void)((__btrc_call_result_2 = cudaClearBlock(device, block->address, ((size_t)size))));
-    return __btrc_call_result_2;
+    unsigned long long __btrc_call_operand_2;
+    unsigned char __btrc_call_operand_3;
+    size_t __btrc_call_operand_4;
+    CUstream_st* __btrc_call_operand_5;
+    int __btrc_call_result_6;
+    (void)((__btrc_call_operand_2 = block->address));
+    (void)((__btrc_call_operand_3 = ((unsigned char)0)));
+    (void)((__btrc_call_operand_4 = ((size_t)size)));
+    CudaState* __btrc_call_result_7;
+    (void)((__btrc_call_result_7 = cudaState(device)));
+    (void)((__btrc_call_operand_5 = __btrc_call_result_7->computeStream));
+    (void)((__btrc_call_result_6 = cudaSetBytes(__btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5)));
+    return __btrc_call_result_6;
 }
 
 static inline void cudaDescribe(BtrcGpuDeviceInfo* info, CudaLimits* limits, uint64_t totalMemory, int threads, int gridX, int gridY, int gridZ) {
@@ -3677,7 +3769,7 @@ static inline BtrcGpuBuffer* cudaBufferCreate(BtrcGpuDevice* device, const BtrcG
         char* __btrc_call_operand_5;
         bool __btrc_call_result_6;
         (void)((__btrc_call_operand_3 = error));
-        (void)((__btrc_call_operand_4 = cudaPinHost((&buffer->host), ((size_t)descriptor->size))));
+        (void)((__btrc_call_operand_4 = cudaPinHost((&buffer->host), ((size_t)descriptor->size), 0U)));
         (void)((__btrc_call_operand_5 = "cuMemHostAlloc"));
         (void)((__btrc_call_result_6 = cudaCheck(__btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5)));
         (void)((created = __btrc_call_result_6));
@@ -3768,7 +3860,13 @@ static inline uint64_t cudaPendingCount(const CudaSubmission* submission) {
     return count;
 }
 
-static inline void cudaDeviceStatistics(BtrcGpuDevice* device, BtrcGpuCudaStatistics* statistics) {
+int btrc_gpu_cuda_device_ordinal(BtrcGpuDevice* device) {
+    CudaState* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = cudaState(device)));
+    return __btrc_call_result_1->ordinal;
+}
+
+void btrc_gpu_cuda_device_statistics(BtrcGpuDevice* device, BtrcGpuCudaStatistics* statistics) {
     BtrcGpuError ignored;
     bool __btrc_call_result_1;
     (void)((__btrc_call_result_1 = cudaEnter(device, (&ignored))));
@@ -3896,7 +3994,7 @@ static inline bool cudaLoadDriver(CudaLibraries* state, bool windows, void* api,
     bool __btrc_call_result_12;
     bool __btrc_cond_value_13;
     (void)((__btrc_call_operand_5 = (&error)));
-    (void)((__btrc_call_operand_6 = cudaInitDriver()));
+    (void)((__btrc_call_operand_6 = cudaInitDriver(0U)));
     (void)((__btrc_call_operand_7 = "cuInit"));
     (void)((__btrc_call_result_8 = cudaCheck(__btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7)));
     __btrc_cond_value_13 = (!(!(!__btrc_call_result_8)));
@@ -3946,6 +4044,12 @@ static inline bool cudaLoadBlas(CudaLibraries* state, bool windows, void* api, c
     return state->blasUsable;
 }
 
+static inline bool cudaAvailable(void) {
+    const CudaLibraries* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = cudaDriverLibraries()));
+    return __btrc_call_result_1->driverUsable;
+}
+
 static inline void cudaRegisterDevice(BtrcGpuDevice* device) {
     BtrcGpuDevice** head = cudaLockDevices();
     CudaState* state = cudaState(device);
@@ -3969,7 +4073,7 @@ static inline void cudaUnregisterDevice(BtrcGpuDevice* device) {
     return;
 }
 
-static inline bool cudaIsDevice(const BtrcGpuDevice* candidate) {
+bool btrc_gpu_cuda_is_device(const BtrcGpuDevice* candidate) {
     BtrcGpuDevice** head = cudaLockDevices();
     BtrcGpuDevice* device = (*head);
     while ((device != NULL) && (((const void*)device) != ((const void*)candidate))) {
@@ -3982,7 +4086,7 @@ static inline bool cudaIsDevice(const BtrcGpuDevice* candidate) {
     return found;
 }
 
-static inline bool cudaOwnsBuffer(BtrcGpuDevice* device, const BtrcGpuBuffer* buffer) {
+bool btrc_gpu_cuda_owns_buffer(BtrcGpuDevice* device, const BtrcGpuBuffer* buffer) {
     (void)(cudaLock(device));
     BtrcGpuBuffer* __btrc_call_operand_1;
     const BtrcGpuBuffer* __btrc_call_operand_2;
@@ -4015,37 +4119,44 @@ static inline bool cudaBlasProbe(BtrcGpuDevice* device, uint32_t type) {
     if (block == NULL) {
         return false;
     }
-    BtrcGpuBlasGemm product = (BtrcGpuBlasGemm){0};
-    (void)((product.type = type));
-    (void)((product.alpha = 1.0f));
     CudaDimensions dims = (CudaDimensions){0};
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = cudaBlasType(type)));
+    (void)((dims.type = __btrc_call_result_1));
+    (void)((dims.alpha = 1.0f));
     (void)((dims.rows = 1));
     (void)((dims.columns = 1));
     (void)((dims.inner = 1));
-    (void)((dims.leadingA = 1));
-    (void)((dims.leadingB = 1));
-    (void)((dims.leadingC = 1));
-    (void)((dims.addressB = block->address));
-    (void)((dims.addressA = (block->address + 64u)));
-    (void)((dims.addressC = (block->address + 128u)));
-    cublasContext* __btrc_call_operand_1;
-    BtrcGpuBlasGemm* __btrc_call_operand_2;
-    CudaDimensions* __btrc_call_operand_3;
-    int __btrc_call_result_4;
-    bool __btrc_cond_value_5;
-    int __btrc_call_result_6;
-    (void)((__btrc_call_result_6 = cudaBlockZero(device, block, block->size)));
-    __btrc_cond_value_5 = (!(!(__btrc_call_result_6 == 0)));
-    if (__btrc_cond_value_5) {
-        CudaState* __btrc_call_result_7;
-        (void)((__btrc_call_result_7 = cudaState(device)));
-        (void)((__btrc_call_operand_1 = __btrc_call_result_7->blas));
-        (void)((__btrc_call_operand_2 = (&product)));
-        (void)((__btrc_call_operand_3 = (&dims)));
-        (void)((__btrc_call_result_4 = cudaGemmEx(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3)));
-        __btrc_cond_value_5 = (!(!(__btrc_call_result_4 == CUBLAS_STATUS_SUCCESS)));
+    (void)((dims.batches = 1));
+    (void)((dims.left.leading = 1));
+    (void)((dims.left.operation = CUBLAS_OP_N));
+    (void)((dims.left.address = block->address));
+    (void)((dims.right = dims.left));
+    unsigned long long __btrc_update_old_2;
+    unsigned int __btrc_update_rhs_3;
+    unsigned long long __btrc_update_new_4;
+    (void)(((__btrc_update_old_2 = dims.right.address), (__btrc_update_rhs_3 = 64u), (__btrc_update_new_4 = (__btrc_update_old_2 + __btrc_update_rhs_3)), (dims.right.address = __btrc_update_new_4), __btrc_update_new_4));
+    (void)((dims.output = dims.left));
+    unsigned long long __btrc_update_old_5;
+    unsigned int __btrc_update_rhs_6;
+    unsigned long long __btrc_update_new_7;
+    (void)(((__btrc_update_old_5 = dims.output.address), (__btrc_update_rhs_6 = 128u), (__btrc_update_new_7 = (__btrc_update_old_5 + __btrc_update_rhs_6)), (dims.output.address = __btrc_update_new_7), __btrc_update_new_7));
+    cublasContext* __btrc_call_operand_8;
+    CudaDimensions* __btrc_call_operand_9;
+    int __btrc_call_result_10;
+    bool __btrc_cond_value_11;
+    int __btrc_call_result_12;
+    (void)((__btrc_call_result_12 = cudaBlockZero(device, block, block->size)));
+    __btrc_cond_value_11 = (!(!(__btrc_call_result_12 == 0)));
+    if (__btrc_cond_value_11) {
+        CudaState* __btrc_call_result_13;
+        (void)((__btrc_call_result_13 = cudaState(device)));
+        (void)((__btrc_call_operand_8 = __btrc_call_result_13->blas));
+        (void)((__btrc_call_operand_9 = (&dims)));
+        (void)((__btrc_call_result_10 = cudaGemmEx(__btrc_call_operand_8, __btrc_call_operand_9)));
+        __btrc_cond_value_11 = (!(!(__btrc_call_result_10 == CUBLAS_STATUS_SUCCESS)));
     }
-    bool supported = __btrc_cond_value_5;
+    bool supported = __btrc_cond_value_11;
     (void)(cudaPoolRelease(device, block));
     return supported;
 }
@@ -4331,7 +4442,7 @@ static inline void* cudaBufferContents(BtrcGpuBuffer* buffer) {
     return buffer->host;
 }
 
-static inline bool cudaExternalBegin(BtrcGpuDevice* device, BtrcGpuBuffer* buffer, CUstream_st** stream, unsigned long long* address, uint64_t* byteCount, BtrcGpuError* error) {
+bool btrc_gpu_cuda_external_begin(BtrcGpuDevice* device, BtrcGpuBuffer* buffer, CUstream_st** stream, unsigned long long* address, uint64_t* byteCount, BtrcGpuError* error) {
     bool __btrc_call_result_1;
     (void)((__btrc_call_result_1 = cudaEnter(device, error)));
     if (!__btrc_call_result_1) {
@@ -4378,7 +4489,7 @@ static inline bool cudaExternalBegin(BtrcGpuDevice* device, BtrcGpuBuffer* buffe
     return true;
 }
 
-static inline BtrcGpuFence* cudaExternalEnd(BtrcGpuDevice* device, BtrcGpuBuffer* buffer, bool wrote, uint64_t byteCount, BtrcGpuError* error) {
+BtrcGpuFence* btrc_gpu_cuda_external_end(BtrcGpuDevice* device, BtrcGpuBuffer* buffer, bool wrote, uint64_t byteCount, BtrcGpuError* error) {
     CudaState* state = cudaState(device);
     CudaSubmission* submission = ((CudaSubmission*)calloc(((size_t)1), sizeof(CudaSubmission)));
     BtrcGpuError* __btrc_call_operand_1;

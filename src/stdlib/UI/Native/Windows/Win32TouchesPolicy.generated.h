@@ -4,16 +4,71 @@
 #include <stdbool.h>
 #include <limits.h>
 
+#ifndef BTRC_FWD_BtrcWinPad
+#define BTRC_FWD_BtrcWinPad
+typedef struct BtrcWinPad BtrcWinPad;
+#endif
+#ifndef BTRC_FWD_WinPadContact
+#define BTRC_FWD_WinPadContact
 typedef struct WinPadContact WinPadContact;
+#endif
+#ifndef BTRC_FWD_WinPadScan
+#define BTRC_FWD_WinPadScan
 typedef struct WinPadScan WinPadScan;
+#endif
+#ifndef BTRC_FWD_WinPadState
+#define BTRC_FWD_WinPadState
 typedef struct WinPadState WinPadState;
+#endif
+#ifndef BTRC_FWD_WinTouchPool
+#define BTRC_FWD_WinTouchPool
 typedef struct WinTouchPool WinTouchPool;
+#endif
+#ifndef BTRC_FWD_WinPointerFrame
+#define BTRC_FWD_WinPointerFrame
 typedef struct WinPointerFrame WinPointerFrame;
+#endif
+#ifndef BTRC_FWD_btrc_Span_BtrcShimEvent
+#define BTRC_FWD_btrc_Span_BtrcShimEvent
+typedef struct btrc_Span_BtrcShimEvent btrc_Span_BtrcShimEvent;
+#endif
+#ifndef BTRC_FWD_btrc_Span_WinPadContact
+#define BTRC_FWD_btrc_Span_WinPadContact
+typedef struct btrc_Span_WinPadContact btrc_Span_WinPadContact;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0;
+#endif
 
 enum {
     WIN_PAD_CONTACTS = 255,
     WIN_PAD_EVENTS = (2 * WIN_PAD_CONTACTS)
 };
+
+#ifndef BTRC_DECL_btrc_Span_BtrcShimEvent
+#define BTRC_DECL_btrc_Span_BtrcShimEvent
+struct btrc_Span_BtrcShimEvent {
+    BtrcShimEvent* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_Span_WinPadContact
+#define BTRC_DECL_btrc_Span_WinPadContact
+struct btrc_Span_WinPadContact {
+    WinPadContact* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0 {
+    const unsigned short* data;
+    size_t length;
+};
+#endif
 
 struct WinPadContact {
     unsigned int id;
@@ -38,7 +93,21 @@ struct WinPadState {
     WinPadScan scans[2];
 };
 
+struct BtrcWinPad {
+    BtrcWinPad* next;
+    void* device;
+    WinPadState state;
+    void* descriptor;
+    void* fingers;
+    int fingerCount;
+    unsigned short* buttons;
+    unsigned int buttonCapacity;
+    unsigned int readers;
+    bool removed;
+};
+
 struct WinTouchPool {
+    unsigned int nextDevice;
     BtrcShimEvent events[510];
     bool busy;
 };
@@ -68,7 +137,11 @@ static inline bool winPadAdd(WinPadState* pad, unsigned int id, bool down, doubl
 static inline const WinPadContact* winPadFind(const WinPadScan* scan, unsigned int id);
 static inline unsigned int winPadPhase(const WinPadContact* contact, const WinPadScan* previous, bool departed, bool cancel);
 static inline void winPadEmit(WinTouchPool* pool, WinPadState* pad, unsigned int window, bool cancel);
-static inline bool winPointerAccept(const BtrcShimWindow* window, void* device, unsigned int frame);
+static inline void freePad(BtrcWinPad* pad);
+static inline void winPadRemove(WinTouchPool* pool, BtrcShimWindow* window, void* device);
+static inline void winTouchReset(BtrcShimWindow* window);
+static inline void winPadReports(WinTouchPool* pool, BtrcShimWindow* window, void* device, char* reports, size_t bytes, unsigned int stride, unsigned int count);
+static inline bool winPointerAccept(const BtrcShimWindow* window, void* device, unsigned int frame, bool indirect);
 static inline void winPointerBegin(WinPointerFrame* frame, BtrcShimWindow* window, void* device, unsigned int id, BtrcShimEvent* events, unsigned int count, unsigned long long now, double scale, bool indirect, int left, int top, int width, int height);
 static inline void winPointerContact(WinPointerFrame* frame, const BtrcShimWindow* window, unsigned int index, unsigned int id, unsigned int time, bool cancel, bool up, bool down, int x, int y, int metricX, int metricY);
 static inline void winPointerFinish(WinTouchPool* pool, const WinPointerFrame* frame, BtrcShimWindow* window);
@@ -155,10 +228,17 @@ static inline bool winPadBegin(WinPadState* pad, unsigned int count, unsigned in
 }
 
 static inline bool winPadTip(const unsigned short* usages, unsigned int count, unsigned short tip) {
+    btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0 buttons = (btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0){.data = usages, .length = ((size_t)count)};
     {
-        unsigned int i = 0;
-        for (; (i < count); ((void)(i++))) {
-            if (usages[i] == tip) {
+        size_t i = 0;
+        for (; (i < buttons.length); ((void)(i++))) {
+            unsigned short __btrc_call_operand_4;
+            unsigned short __btrc_call_operand_5;
+            bool __btrc_call_result_6;
+            btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0 __btrc_span_1;
+            uint64_t __btrc_span_index_2;
+            unsigned short __btrc_span_fallback_3;
+            if ((__btrc_call_operand_4 = ((__btrc_span_1 = buttons), (__btrc_span_index_2 = i), (__btrc_span_fallback_3 = ((unsigned short)0)), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? __btrc_span_1.data[__btrc_span_index_2] : __btrc_span_fallback_3))), (__btrc_call_operand_5 = tip), (__btrc_call_result_6 = (__btrc_call_operand_4 == __btrc_call_operand_5)), __btrc_call_result_6) {
                 return true;
             }
         }
@@ -168,11 +248,16 @@ static inline bool winPadTip(const unsigned short* usages, unsigned int count, u
 
 static inline bool winPadAdd(WinPadState* pad, unsigned int id, bool down, double x, double y) {
     WinPadScan* scan = (&pad->scans[pad->pending]);
-    WinPadContact* contact = (&scan->contacts[scan->count]);
-    (void)((contact->id = id));
-    (void)((contact->down = down));
-    (void)((contact->x = x));
-    (void)((contact->y = y));
+    WinPadContact contact = (WinPadContact){.id = id, .down = down, .x = x, .y = y};
+    btrc_Span_WinPadContact __btrc_call_operand_1;
+    size_t __btrc_call_operand_2;
+    WinPadContact __btrc_call_operand_3;
+    bool __btrc_call_result_6;
+    btrc_Span_WinPadContact __btrc_span_4;
+    size_t __btrc_span_index_5;
+    if (!((__btrc_call_operand_1 = (btrc_Span_WinPadContact){.data = scan->contacts, .length = ((size_t)255)}), (__btrc_call_operand_2 = ((size_t)scan->count)), (__btrc_call_operand_3 = contact), (__btrc_call_result_6 = ((__btrc_span_4 = __btrc_call_operand_1), (__btrc_span_index_5 = __btrc_call_operand_2), (((__btrc_span_4.data != NULL) && (__btrc_span_index_5 < __btrc_span_4.length)) ? ((__btrc_span_4.data[__btrc_span_index_5] = __btrc_call_operand_3), true) : false))), __btrc_call_result_6)) {
+        return false;
+    }
     (void)((scan->count++));
     return (scan->count == pad->wanted);
 }
@@ -214,6 +299,7 @@ static inline void winPadEmit(WinTouchPool* pool, WinPadState* pad, unsigned int
         (void)((pad->wanted = 0));
         return;
     }
+    btrc_Span_BtrcShimEvent output = (btrc_Span_BtrcShimEvent){.data = events, .length = ((size_t)(current->count + previous->count))};
     unsigned int used = 0;
     unsigned long long __btrc_call_result_1;
     (void)((__btrc_call_result_1 = btrcShimTicksNS()));
@@ -254,9 +340,9 @@ static inline void winPadEmit(WinTouchPool* pool, WinPadState* pad, unsigned int
             (void)((event.touchWidth = pad->width));
             (void)((event.touchHeight = pad->height));
             (void)((event.touchTime = now));
-            BtrcShimEvent* __btrc_storage_receiver_7;
-            unsigned int __btrc_storage_index_8;
-            (void)(((__btrc_storage_receiver_7 = events), (__btrc_storage_index_8 = used), (__btrc_storage_receiver_7[__btrc_storage_index_8] = event)));
+            btrc_Span_BtrcShimEvent __btrc_span_7;
+            size_t __btrc_span_index_8;
+            (void)(((__btrc_span_7 = output), (__btrc_span_index_8 = ((size_t)used)), (((__btrc_span_7.data != NULL) && (__btrc_span_index_8 < __btrc_span_7.length)) ? ((__btrc_span_7.data[__btrc_span_index_8] = event), true) : false)));
             (void)((used++));
         }
     }
@@ -275,7 +361,95 @@ static inline void winPadEmit(WinTouchPool* pool, WinPadState* pad, unsigned int
     return;
 }
 
-static inline bool winPointerAccept(const BtrcShimWindow* window, void* device, unsigned int frame) {
+static inline void freePad(BtrcWinPad* pad) {
+    (void)(free(pad->descriptor));
+    (void)(free(pad->buttons));
+    (void)(free(pad->fingers));
+    (void)(free(pad));
+}
+
+static inline void winPadRemove(WinTouchPool* pool, BtrcShimWindow* window, void* device) {
+    BtrcWinPad** link = (&window->pads);
+    while ((*link) != NULL) {
+        BtrcWinPad* pad = (*link);
+        if (((const void*)pad->device) == ((const void*)device)) {
+            (void)(((*link) = pad->next));
+            (void)((pad->removed = true));
+            (void)(winPadEmit(pool, (&pad->state), window->id, true));
+            if (pad->readers == 0U) {
+                (void)(freePad(pad));
+            }
+            return;
+        }
+        (void)((link = (&pad->next)));
+    }
+    return;
+}
+
+static inline void winTouchReset(BtrcShimWindow* window) {
+    while (window->pads != NULL) {
+        BtrcWinPad* pad = window->pads;
+        (void)((window->pads = pad->next));
+        (void)((pad->removed = true));
+        if (pad->readers == 0U) {
+            (void)(freePad(pad));
+        }
+    }
+    (void)((window->pointerPadActive = false));
+    (void)((window->lastPointerDevice = NULL));
+    return;
+}
+
+static inline void winPadReports(WinTouchPool* pool, BtrcShimWindow* window, void* device, char* reports, size_t bytes, unsigned int stride, unsigned int count) {
+    if ((stride == 0U) || ((((uint64_t)stride) * ((uint64_t)count)) > ((uint64_t)bytes))) {
+        return;
+    }
+    BtrcWinPad* pad = window->pads;
+    while ((pad != NULL) && (((const void*)pad->device) != ((const void*)device))) {
+        (void)((pad = pad->next));
+    }
+    if (pad == NULL) {
+        BtrcWinPad* __btrc_call_result_1;
+        (void)((__btrc_call_result_1 = openPad(device)));
+        (void)((pad = __btrc_call_result_1));
+        if (pad == NULL) {
+            return;
+        }
+        (void)((pad->device = device));
+        (void)((pad->state.serial = pool->nextDevice));
+        (void)((pool->nextDevice++));
+        (void)((pad->next = window->pads));
+        (void)((window->pads = pad));
+    }
+    if (window->pointerPadActive) {
+        return;
+    }
+    unsigned int id = window->id;
+    (void)((pad->readers++));
+    {
+        unsigned int i = 0;
+        for (; ((i < count) && (!pad->removed)); ((void)(i++))) {
+            (void)(readReport(id, pad, (reports + (((size_t)i) * ((size_t)stride))), stride));
+        }
+    }
+    (void)((pad->readers--));
+    if (pad->removed && (pad->readers == 0U)) {
+        (void)(freePad(pad));
+    }
+    return;
+}
+
+static inline bool winPointerAccept(const BtrcShimWindow* window, void* device, unsigned int frame, bool indirect) {
+    if (indirect && (!window->pointerPadActive)) {
+        {
+            BtrcWinPad* pad = window->pads;
+            for (; (pad != NULL); ((void)(pad = pad->next))) {
+                if (pad->state.delivered) {
+                    return false;
+                }
+            }
+        }
+    }
     return ((((const void*)window->lastPointerDevice) != ((const void*)device)) || (window->lastPointerFrame != frame));
 }
 
@@ -321,16 +495,20 @@ static inline void winPointerContact(WinPointerFrame* frame, const BtrcShimWindo
         (void)((event.touchWidth = ((double)window->width)));
         (void)((event.touchHeight = ((double)window->height)));
     }
-    BtrcShimEvent* __btrc_storage_receiver_2;
-    unsigned int __btrc_storage_index_3;
-    (void)(((__btrc_storage_receiver_2 = frame->events), (__btrc_storage_index_3 = index), (__btrc_storage_receiver_2[__btrc_storage_index_3] = event)));
+    btrc_Span_BtrcShimEvent __btrc_call_operand_2;
+    size_t __btrc_call_operand_3;
+    BtrcShimEvent __btrc_call_operand_4;
+    bool __btrc_call_result_7;
+    btrc_Span_BtrcShimEvent __btrc_span_5;
+    size_t __btrc_span_index_6;
+    (void)(((__btrc_call_operand_2 = (btrc_Span_BtrcShimEvent){.data = frame->events, .length = ((size_t)frame->count)}), (__btrc_call_operand_3 = ((size_t)index)), (__btrc_call_operand_4 = event), (__btrc_call_result_7 = ((__btrc_span_5 = __btrc_call_operand_2), (__btrc_span_index_6 = __btrc_call_operand_3), (((__btrc_span_5.data != NULL) && (__btrc_span_index_6 < __btrc_span_5.length)) ? ((__btrc_span_5.data[__btrc_span_index_6] = __btrc_call_operand_4), true) : false))), __btrc_call_result_7));
     return;
 }
 
 static inline void winPointerFinish(WinTouchPool* pool, const WinPointerFrame* frame, BtrcShimWindow* window) {
-    (void)(winPublishEvents(pool, frame->events, frame->count));
     if (frame->indirect) {
         (void)((window->pointerPadActive = (((unsigned int)frame->active) != ((unsigned int)0))));
     }
+    (void)(winPublishEvents(pool, frame->events, frame->count));
     return;
 }

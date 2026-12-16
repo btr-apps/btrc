@@ -69,7 +69,11 @@ static void webReleaseStream(IStream* stream);
 static void webKeepEnvironment(ICoreWebView2Environment* environment);
 static void webEnvironmentFailure(HRESULT result);
 static bool webAttachController(BtrcWinWeb* web, ICoreWebView2Controller* controller);
-static void webListen(BtrcWinWeb* web);
+static UINT32 webBrowserProcess(BtrcWinWeb* web);
+static void webIdentifyBrowser(BtrcWinWeb* web, UINT32 browser);
+static void webConfigureView(BtrcWinWeb* web);
+static void webListen(BtrcWinWeb* web, int kind);
+static void webFilterBundle(BtrcWinWeb* web);
 static bool webInstallBridge(BtrcWinWeb* web);
 static void webShowController(BtrcWinWeb* web);
 static void btrcWinWebResize(BtrcWinWeb* web);
@@ -86,9 +90,14 @@ static void btrcWinWebFailMissingDll(const wchar_t* missingPath);
 struct WebWideSpan;
 struct WebRegistryRead;
 static struct WebRegistryRead webReadRegistry(HKEY key, const wchar_t* name, struct WebWideSpan output);
-static bool webLaunch(const wchar_t* dllPath, int runtimeType);
+static int webLoadRuntime(const wchar_t* dllPath);
+static void webUnloadRuntime(void);
+static int webRequestEnvironment(int runtimeType, const wchar_t* folder);
 static void webNavigate(BtrcWinWeb* web, const wchar_t* address);
-static void webReport(BtrcWinWeb* web, bool navigation, int outcome, const char* text);
+struct WebEngine;
+static struct WebEngine* webEngine(void);
+static bool webCreateHost(BtrcWinWeb* web, unsigned int id);
+static void btrcWinWebRelease(BtrcWinWeb* web);
 
 static HKEY webRegistryKey(bool machine, bool alternate, bool state) {
 	HKEY key = NULL;
@@ -98,12 +107,16 @@ static HKEY webRegistryKey(bool machine, bool alternate, bool state) {
 	return RegOpenKeyExW(hive, name, 0u, access, &key) == ERROR_SUCCESS ? key : NULL;
 }
 
-#define webRegistryName(name) L##name
+#define webDllSuffix() BTRC_WIN_WEBVIEW2_DLL_SUFFIX
+#define webWideLiteral(name) L##name
+#define webTempLimit() MAX_PATH
 #define webEnvironment(name, output, capacity) GetEnvironmentVariableW(L##name, output, capacity)
 #define webApplicationFolder() L"Microsoft\\EdgeWebView\\Application"
 #define webOpenExternal(address) ShellExecuteW(NULL, L"open", address, NULL, NULL, SW_SHOWNORMAL)
 #include "Win32WebPolicy.generated.h"
-#undef webRegistryName
+#undef webDllSuffix
+#undef webWideLiteral
+#undef webTempLimit
 #undef webEnvironment
 #undef webApplicationFolder
 #undef webOpenExternal
@@ -112,21 +125,16 @@ _Static_assert(WEB_ALLOW == BTRC_SHIM_WEB_NAVIGATION_ALLOWED && WEB_REFUSE == BT
 	WEB_EXTERNAL == BTRC_SHIM_WEB_NAVIGATION_HANDED_TO_SYSTEM, "WebView navigation decisions");
 _Static_assert(WEB_ORDINAL_EQUAL == CSTR_EQUAL, "Win32 ordinal equality");
 
-struct BtrcWinWeb {
-	LONG references;
-	BtrcShimControl* control;
-	HWND host;
-	ICoreWebView2Controller* controller;
-	ICoreWebView2* view;
-	WinWebState state;
-};
-
 /* One engine for the process, made on first use. */
+typedef HRESULT (STDAPICALLTYPE* BtrcWinCreateEnvironmentInternal)(bool, int, PCWSTR, IUnknown*, ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler*);
 static struct {
 	HMODULE loader;
+	BtrcWinCreateEnvironmentInternal create;
 	ICoreWebView2Environment* environment;
 	WebEngine state;
 } btrcWinEngine;
+
+static WebEngine* webEngine(void) { return &btrcWinEngine.state; }
 
 /* The control and each COM handler hold a reference. A handler can outlive
  * the HWND while an asynchronous operation completes. */
@@ -214,43 +222,49 @@ static bool webAttachController(BtrcWinWeb* web, ICoreWebView2Controller* contro
 	if (FAILED(controller->lpVtbl->get_CoreWebView2(controller, &view)) || view == NULL) { return false; }
 	if (web->state.closed) { view->lpVtbl->Release(view); return false; }
 	web->view = view;
-	/* A web view's input window may belong to its browser process. Let a
-	 * private test session verify that process against the hosting view. */
-	wchar_t session[2];
+	return true;
+}
+
+static UINT32 webBrowserProcess(BtrcWinWeb* web) {
 	UINT32 browser = 0;
-	if (GetEnvironmentVariableW(L"BTRC_UI_PRIVATE_SESSION", session, 2) == 1 && session[0] == L'1' &&
-		SUCCEEDED(web->view->lpVtbl->get_BrowserProcessId(web->view, &browser)) && browser != 0 && !web->state.closed) {
-		SetPropW(web->host, L"BtrcWebBrowserProcess", (HANDLE)(UINT_PTR)browser);
-	}
-	if (web->state.closed) { return false; }
+	return SUCCEEDED(web->view->lpVtbl->get_BrowserProcessId(web->view, &browser)) ? browser : 0;
+}
+
+static void webIdentifyBrowser(BtrcWinWeb* web, UINT32 browser) {
+	SetPropW(web->host, L"BtrcWebBrowserProcess", (HANDLE)(UINT_PTR)browser);
+}
+
+static void webConfigureView(BtrcWinWeb* web) {
 	ICoreWebView2Settings* settings = NULL;
 	if (SUCCEEDED(web->view->lpVtbl->get_Settings(web->view, &settings)) && settings != NULL) {
 		settings->lpVtbl->put_IsStatusBarEnabled(settings, FALSE);
 		settings->lpVtbl->put_AreDevToolsEnabled(settings, FALSE);
 		settings->lpVtbl->Release(settings);
 	}
-	return true;
 }
 
-static void webListen(BtrcWinWeb* web) {
+static void webListen(BtrcWinWeb* web, int kind) {
 	EventRegistrationToken token;
-	static const struct { int kind; const GUID* identity; } events[] = {
-		{BTRC_WIN_MESSAGE, &btrcWinIidWebMessageReceived}, {BTRC_WIN_STARTING, &btrcWinIidNavigationStarting}, {BTRC_WIN_COMPLETED, &btrcWinIidNavigationCompleted},
-		{BTRC_WIN_NEW_WINDOW, &btrcWinIidNewWindowRequested}, {BTRC_WIN_RESOURCE, &btrcWinIidWebResourceRequested},
-	};
-	for (size_t index = 0; !web->state.closed && index < sizeof events / sizeof events[0]; index++) {
-		BtrcWinHandler* handler = btrcWinHandlerNew(events[index].kind, events[index].identity, web);
-		if (handler == NULL) { continue; }
-		switch (events[index].kind) {
-		case BTRC_WIN_MESSAGE: web->view->lpVtbl->add_WebMessageReceived(web->view, (ICoreWebView2WebMessageReceivedEventHandler*)handler, &token); break;
-		case BTRC_WIN_STARTING: web->view->lpVtbl->add_NavigationStarting(web->view, (ICoreWebView2NavigationStartingEventHandler*)handler, &token); break;
-		case BTRC_WIN_COMPLETED: web->view->lpVtbl->add_NavigationCompleted(web->view, (ICoreWebView2NavigationCompletedEventHandler*)handler, &token); break;
-		case BTRC_WIN_NEW_WINDOW: web->view->lpVtbl->add_NewWindowRequested(web->view, (ICoreWebView2NewWindowRequestedEventHandler*)handler, &token); break;
-		default: web->view->lpVtbl->add_WebResourceRequested(web->view, (ICoreWebView2WebResourceRequestedEventHandler*)handler, &token); break;
-		}
-		handler->lpVtbl->Release(handler);
+	ICoreWebView2* view = web->view;
+#define BTRC_WEB_LISTEN(event, name) \
+	case event: { \
+		BtrcWinHandler* handler = btrcWinHandlerNew(event, &btrcWinIid##name, web); \
+		if (handler == NULL) { return; } \
+		view->lpVtbl->add_##name(view, (ICoreWebView2##name##EventHandler*)handler, &token); \
+		handler->lpVtbl->Release(handler); \
+		break; \
 	}
-	if (web->state.closed) { return; }
+	switch (kind) {
+	BTRC_WEB_LISTEN(BTRC_WIN_MESSAGE, WebMessageReceived)
+	BTRC_WEB_LISTEN(BTRC_WIN_STARTING, NavigationStarting)
+	BTRC_WEB_LISTEN(BTRC_WIN_COMPLETED, NavigationCompleted)
+	BTRC_WEB_LISTEN(BTRC_WIN_NEW_WINDOW, NewWindowRequested)
+	BTRC_WEB_LISTEN(BTRC_WIN_RESOURCE, WebResourceRequested)
+	}
+#undef BTRC_WEB_LISTEN
+}
+
+static void webFilterBundle(BtrcWinWeb* web) {
 	web->view->lpVtbl->AddWebResourceRequestedFilter(web->view, L"app://bundle/*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
 }
 
@@ -295,13 +309,6 @@ static void btrcWinWebStart(BtrcWinWeb* web) {
 	if (options != NULL) { options->lpVtbl->Release(options); }
 	if (modern != NULL) { modern->lpVtbl->Release(modern); }
 	handler->lpVtbl->Release(handler);
-}
-
-static void webReport(BtrcWinWeb* web, bool navigation, int outcome, const char* text) {
-	if (!web->state.closed) {
-		btrcWinControlPushText(web->control, navigation ? BTRC_SHIM_EVENT_CONTROL_WEB_NAVIGATION :
-			BTRC_SHIM_EVENT_CONTROL_WEB_MESSAGE, outcome, text);
-	}
 }
 
 static void webEnvironmentFailure(HRESULT result) {
@@ -522,50 +529,38 @@ static WebRegistryRead webReadRegistry(HKEY key, const wchar_t* name, WebWideSpa
 	return (WebRegistryRead){bytes, type == REG_EXPAND_SZ};
 }
 
-/* Ask for the engine once. Its data lives in the user's temporary folder:
- * a program's own folder may not be writable. */
-static bool webLaunch(const wchar_t* dllPath, int runtimeType) {
-	typedef HRESULT (STDAPICALLTYPE* BtrcWinCreateEnvironmentInternal)(bool, int, PCWSTR, IUnknown*, ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler*);
-	btrcWinEngine.loader = LoadLibraryExW(dllPath, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
-	if (btrcWinEngine.loader == NULL) {
+static int webLoadRuntime(const wchar_t* dllPath) {
+	HMODULE library = LoadLibraryExW(dllPath, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+	if (library == NULL) {
 		DWORD error = GetLastError();
 		char message[160];
 		snprintf(message, sizeof message, "EmbeddedBrowserWebView.dll could not be loaded (Win32 error %lu)", (unsigned long)error);
 		btrcWinFail(message);
-		return false;
+		return WEB_LOAD_FAILED;
 	}
-	BtrcWinCreateEnvironmentInternal create = (BtrcWinCreateEnvironmentInternal)(void (*)(void))GetProcAddress(
-		btrcWinEngine.loader, "CreateWebViewEnvironmentWithOptionsInternal");
-	if (create == NULL) {
-		FreeLibrary(btrcWinEngine.loader);
-		btrcWinEngine.loader = NULL;
-		btrcWinFail("EmbeddedBrowserWebView.dll has no CreateWebViewEnvironmentWithOptionsInternal export");
-		return false;
-	}
-	wchar_t folder[MAX_PATH];
-	DWORD length = GetTempPathW(MAX_PATH, folder);
-	if (length == 0u || length > MAX_PATH - 32u) {
-		FreeLibrary(btrcWinEngine.loader);
-		btrcWinEngine.loader = NULL;
-		btrcWinFail("the user's temporary folder cannot be found");
-		return false;
-	}
-	wcscat(folder, L"btrc-webview2");
+	btrcWinEngine.loader = library;
+	btrcWinEngine.create = (BtrcWinCreateEnvironmentInternal)(void (*)(void))GetProcAddress(
+		library, "CreateWebViewEnvironmentWithOptionsInternal");
+	return btrcWinEngine.create == NULL ? WEB_NO_EXPORT : WEB_RUNTIME_LOADED;
+}
+
+static void webUnloadRuntime(void) {
+	FreeLibrary(btrcWinEngine.loader);
+	btrcWinEngine.loader = NULL;
+	btrcWinEngine.create = NULL;
+}
+
+static int webRequestEnvironment(int runtimeType, const wchar_t* folder) {
 	btrcWinOptions.options = &btrcWinOptionsMethods;
 	btrcWinOptions.schemes = &btrcWinSchemesMethods;
 	btrcWinOptions.scheme = &btrcWinSchemeMethods;
 	CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
 	BtrcWinHandler* handler = btrcWinHandlerNew(BTRC_WIN_ENVIRONMENT, &btrcWinIidEnvironmentCompleted, NULL);
-	if (handler == NULL) {
-		FreeLibrary(btrcWinEngine.loader);
-		btrcWinEngine.loader = NULL;
-		btrcWinFail("out of memory");
-		return false;
-	}
-	HRESULT asked = create(true, runtimeType, folder, (IUnknown*)&btrcWinOptions.options, (ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler*)handler);
+	if (handler == NULL) { return WEB_NO_HANDLER; }
+	HRESULT asked = btrcWinEngine.create(true, runtimeType, folder, (IUnknown*)&btrcWinOptions.options, (ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler*)handler);
 	handler->lpVtbl->Release(handler);
-	if (FAILED(asked)) { webEnvironmentFailure(asked); return false; }
-	return true;
+	if (FAILED(asked)) { webEnvironmentFailure(asked); return WEB_REQUEST_FAILED; }
+	return WEB_REQUESTED;
 }
 
 static LRESULT CALLBACK btrcWinWebHostProcedure(HWND handle, UINT message, WPARAM wide, LPARAM value) {
@@ -586,12 +581,6 @@ static void webDetach(BtrcWinWeb* web) {
 	SetWindowLongPtrW(web->host, GWLP_USERDATA, 0);
 }
 
-static void btrcWinWebFree(void* data) {
-	BtrcWinWeb* web = data;
-	webClose(&btrcWinEngine.state, &web->state);
-	btrcWinWebRelease(web);
-}
-
 static bool webRegisterHost(void) {
 	WNDCLASSEXW host = {0};
 	host.cbSize = sizeof host;
@@ -601,46 +590,10 @@ static bool webRegisterHost(void) {
 	return RegisterClassExW(&host) != 0;
 }
 
-BtrcShimControl* btrcShimWebCreate(unsigned int id) {
-	if (!webPrepare(&btrcWinEngine.state, BTRC_WIN_WEBVIEW2_DLL_SUFFIX)) { return NULL; }
-	BtrcWinWeb* web = calloc(1, sizeof *web);
-	if (web == NULL) { return NULL; }
-	web->references = 1;
-	web->state.host = web;
-	web->control = btrcWinControlHost(id, L"BtrcShimWebHost", web, btrcWinWebFree);
-	if (web->control == NULL) { free(web); return NULL; }
+static bool webCreateHost(BtrcWinWeb* web, unsigned int id) {
+	web->control = btrcWinControlHost(id, L"BtrcShimWebHost", web, webFree);
+	if (web->control == NULL) { return false; }
 	web->host = btrcWinControlHandle(web->control);
 	SetWindowLongPtrW(web->host, GWLP_USERDATA, (LONG_PTR)web);
-	if (!webOpen(&btrcWinEngine.state, &web->state)) {
-		btrcShimControlDestroy(web->control);
-		btrcWinFail("out of memory");
-		return NULL;
-	}
-	return web->control;
-}
-
-static BtrcWinWeb* btrcWinWebOf(BtrcShimControl* control) { return btrcWinControlExtension(control); }
-
-void btrcShimWebServeDirectory(BtrcShimControl* control, const char* directory) {
-	web_bundle(&btrcWinWebOf(control)->state, btrcWinWide(directory));
-}
-
-void btrcShimWebServeFiles(BtrcShimControl* control) {
-	web_bundle(&btrcWinWebOf(control)->state, NULL);
-}
-
-void btrcShimWebServeFile(BtrcShimControl* control, const char* path, const unsigned char* bytes, unsigned long long length) {
-	web_file(&btrcWinWebOf(control)->state, path, bytes, length);
-}
-
-void btrcShimWebAllowOrigin(BtrcShimControl* control, const char* origin) {
-	web_allow_origin(&btrcWinWebOf(control)->state, origin);
-}
-
-void btrcShimWebLoad(BtrcShimControl* control, const char* entryPath) {
-	webLoad(&btrcWinWebOf(control)->state, entryPath);
-}
-
-void btrcShimWebPost(BtrcShimControl* control, const char* json) {
-	web_post(&btrcWinWebOf(control)->state, json);
+	return true;
 }

@@ -151,7 +151,6 @@ static inline void bvk_object_init(BvkObject* object, uint32_t kind, uint64_t* l
 static inline bool bvk_object_destroy(BvkObject* object);
 static inline bool bvk_object_retired(BvkObject* object);
 static inline void* bvk_grow(void* items, uint32_t* capacity, uint32_t needed, size_t itemSize);
-static inline uint32_t bvk_select_flags(const void* records, size_t stride, size_t offset, uint32_t count, uint32_t allowed, uint32_t required, uint32_t preferred);
 static inline int bvk_rank(uint32_t type, bool lowPower);
 static inline bool bvk_mirror_shared(uint32_t type);
 static inline void bvk_enable(BvkExtensions* plan, const char* name);
@@ -168,10 +167,12 @@ static inline uint32_t bvk_descriptor_layout(const BtrcGpuShaderDescriptor* firs
 static inline uint32_t bvk_samples(uint32_t count);
 static inline uint32_t bvk_load(uint32_t action);
 static inline uint32_t bvk_store(uint32_t action);
-static inline const BvkFormat* bvk_lookup_format(const BvkFormat* table, uint32_t count, uint32_t format);
-static inline uint32_t bvk_reverse_format(const BvkFormat* table, uint32_t count, uint32_t format);
+static inline BvkFormat bvk_format_value(uint32_t format, uint32_t bytes, uint32_t aspect, uint32_t numeric);
+static inline BvkFormat bvk_color_format(uint32_t format, uint32_t bytes, uint32_t numeric);
+static inline BvkFormat bvk_format(uint32_t format);
+static inline uint32_t bvk_format_of(uint32_t format);
 static inline uint32_t bvk_initial_resolves(uint32_t samples, uint32_t colors);
-static inline void bvk_compatible_pass(BvkPassKey* key, const BtrcGpuRenderPipelineDescriptor* pipeline, uint32_t resolveMask, const BvkFormat* table, uint32_t count);
+static inline void bvk_compatible_pass(BvkPassKey* key, const BtrcGpuRenderPipelineDescriptor* pipeline, uint32_t resolveMask);
 static inline uint32_t bvk_find_key(const void* records, size_t stride, size_t offset, uint32_t count, const void* key, size_t width);
 static inline bool bvk_has_fact(const BvkShaderPlan* plan, uint32_t id, uint32_t bit);
 static inline bool bvk_constant_div(const BvkShaderPlan* plan, const uint32_t* inst, uint32_t op, uint32_t width);
@@ -186,7 +187,6 @@ static inline uint32_t* bvk_shader_words(const uint32_t* words, size_t* codeSize
 static inline uint32_t bvk_fused_shader(const BtrcGpuFusedDescriptor* chain, BtrcGpuShaderDescriptor** result);
 static inline uint32_t bvk_features(const BvkCapabilities* support);
 static inline void bvk_device_limits(BtrcGpuDeviceInfo* info, const char* name, const BvkCapabilities* support, const uint32_t* groups, uint32_t samples, uint64_t allocationLimit, uint64_t storageRange);
-static inline void bvk_memory_limits(BtrcGpuDeviceInfo* info, const void* heaps, size_t stride, uint32_t count, size_t sizeOffset, size_t flagsOffset, uint32_t localBit);
 static inline uint32_t bvk_query_slots(uint32_t* slots, uint32_t capacity, bool enabled);
 static inline uint64_t bvk_timestamp_mask(uint32_t bits);
 static inline uint32_t bvk_buffer_usage(uint32_t usage);
@@ -440,31 +440,6 @@ static inline void* bvk_grow(void* items, uint32_t* capacity, uint32_t needed, s
         (void)(((*capacity) = grown));
     }
     return moved;
-}
-
-static inline uint32_t bvk_select_flags(const void* records, size_t stride, size_t offset, uint32_t count, uint32_t allowed, uint32_t required, uint32_t preferred) {
-    const unsigned char* bytes = ((const unsigned char*)records);
-    uint32_t fallback = (~0U);
-    {
-        uint32_t i = 0U;
-        for (; ((i < count) && (((unsigned int)i) < ((unsigned int)32U))); ((void)(i++))) {
-            if (((unsigned int)(((unsigned int)allowed) & ((unsigned int)(1U << i)))) == ((unsigned int)0U)) {
-                continue;
-            }
-            uint32_t flags = 0U;
-            (void)(memcpy((&flags), ((bytes + (((size_t)i) * stride)) + offset), sizeof(uint32_t)));
-            if ((flags & required) != required) {
-                continue;
-            }
-            if ((flags & preferred) == preferred) {
-                return i;
-            }
-            if (((unsigned int)fallback) == ((unsigned int)(~0U))) {
-                (void)((fallback = i));
-            }
-        }
-    }
-    return fallback;
 }
 
 static inline int bvk_rank(uint32_t type, bool lowPower) {
@@ -817,15 +792,149 @@ static inline uint32_t bvk_store(uint32_t action) {
     return ((((unsigned int)action) == ((unsigned int)BTRC_GPU_STORE_KEEP)) ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE);
 }
 
-static inline const BvkFormat* bvk_lookup_format(const BvkFormat* table, uint32_t count, uint32_t format) {
-    return (&table[((format < count) ? ((unsigned int)format) : ((unsigned int)BTRC_GPU_FORMAT_UNDEFINED))]);
+static inline BvkFormat bvk_format_value(uint32_t format, uint32_t bytes, uint32_t aspect, uint32_t numeric) {
+    BvkFormat result = (BvkFormat){.format = format, .texelSize = bytes, .aspect = aspect, .numeric = numeric};
+    return result;
 }
 
-static inline uint32_t bvk_reverse_format(const BvkFormat* table, uint32_t count, uint32_t format) {
+static inline BvkFormat bvk_color_format(uint32_t format, uint32_t bytes, uint32_t numeric) {
+    BvkFormat __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = bvk_format_value(format, bytes, VK_IMAGE_ASPECT_COLOR_BIT, numeric)));
+    return __btrc_call_result_1;
+}
+
+static inline BvkFormat bvk_format(uint32_t format) {
+    switch (format) {
+        case BTRC_GPU_FORMAT_R8_UNORM:
+        {
+            BvkFormat __btrc_call_result_1;
+            (void)((__btrc_call_result_1 = bvk_color_format(VK_FORMAT_R8_UNORM, 1U, 0U)));
+            return __btrc_call_result_1;
+        }
+        case BTRC_GPU_FORMAT_RG8_UNORM:
+        {
+            BvkFormat __btrc_call_result_2;
+            (void)((__btrc_call_result_2 = bvk_color_format(VK_FORMAT_R8G8_UNORM, 2U, 0U)));
+            return __btrc_call_result_2;
+        }
+        case BTRC_GPU_FORMAT_RGBA8_UNORM:
+        {
+            BvkFormat __btrc_call_result_3;
+            (void)((__btrc_call_result_3 = bvk_color_format(VK_FORMAT_R8G8B8A8_UNORM, 4U, 0U)));
+            return __btrc_call_result_3;
+        }
+        case BTRC_GPU_FORMAT_RGBA8_UNORM_SRGB:
+        {
+            BvkFormat __btrc_call_result_4;
+            (void)((__btrc_call_result_4 = bvk_color_format(VK_FORMAT_R8G8B8A8_SRGB, 4U, 0U)));
+            return __btrc_call_result_4;
+        }
+        case BTRC_GPU_FORMAT_BGRA8_UNORM:
+        {
+            BvkFormat __btrc_call_result_5;
+            (void)((__btrc_call_result_5 = bvk_color_format(VK_FORMAT_B8G8R8A8_UNORM, 4U, 0U)));
+            return __btrc_call_result_5;
+        }
+        case BTRC_GPU_FORMAT_BGRA8_UNORM_SRGB:
+        {
+            BvkFormat __btrc_call_result_6;
+            (void)((__btrc_call_result_6 = bvk_color_format(VK_FORMAT_B8G8R8A8_SRGB, 4U, 0U)));
+            return __btrc_call_result_6;
+        }
+        case BTRC_GPU_FORMAT_RGB10A2_UNORM:
+        {
+            BvkFormat __btrc_call_result_7;
+            (void)((__btrc_call_result_7 = bvk_color_format(VK_FORMAT_A2B10G10R10_UNORM_PACK32, 4U, 0U)));
+            return __btrc_call_result_7;
+        }
+        case BTRC_GPU_FORMAT_R16_UINT:
+        {
+            BvkFormat __btrc_call_result_8;
+            (void)((__btrc_call_result_8 = bvk_color_format(VK_FORMAT_R16_UINT, 2U, 1U)));
+            return __btrc_call_result_8;
+        }
+        case BTRC_GPU_FORMAT_R16_FLOAT:
+        {
+            BvkFormat __btrc_call_result_9;
+            (void)((__btrc_call_result_9 = bvk_color_format(VK_FORMAT_R16_SFLOAT, 2U, 0U)));
+            return __btrc_call_result_9;
+        }
+        case BTRC_GPU_FORMAT_RG16_FLOAT:
+        {
+            BvkFormat __btrc_call_result_10;
+            (void)((__btrc_call_result_10 = bvk_color_format(VK_FORMAT_R16G16_SFLOAT, 4U, 0U)));
+            return __btrc_call_result_10;
+        }
+        case BTRC_GPU_FORMAT_RGBA16_FLOAT:
+        {
+            BvkFormat __btrc_call_result_11;
+            (void)((__btrc_call_result_11 = bvk_color_format(VK_FORMAT_R16G16B16A16_SFLOAT, 8U, 0U)));
+            return __btrc_call_result_11;
+        }
+        case BTRC_GPU_FORMAT_R32_UINT:
+        {
+            BvkFormat __btrc_call_result_12;
+            (void)((__btrc_call_result_12 = bvk_color_format(VK_FORMAT_R32_UINT, 4U, 1U)));
+            return __btrc_call_result_12;
+        }
+        case BTRC_GPU_FORMAT_R32_SINT:
+        {
+            BvkFormat __btrc_call_result_13;
+            (void)((__btrc_call_result_13 = bvk_color_format(VK_FORMAT_R32_SINT, 4U, 2U)));
+            return __btrc_call_result_13;
+        }
+        case BTRC_GPU_FORMAT_R32_FLOAT:
+        {
+            BvkFormat __btrc_call_result_14;
+            (void)((__btrc_call_result_14 = bvk_color_format(VK_FORMAT_R32_SFLOAT, 4U, 0U)));
+            return __btrc_call_result_14;
+        }
+        case BTRC_GPU_FORMAT_RG32_FLOAT:
+        {
+            BvkFormat __btrc_call_result_15;
+            (void)((__btrc_call_result_15 = bvk_color_format(VK_FORMAT_R32G32_SFLOAT, 8U, 0U)));
+            return __btrc_call_result_15;
+        }
+        case BTRC_GPU_FORMAT_RGBA32_FLOAT:
+        {
+            BvkFormat __btrc_call_result_16;
+            (void)((__btrc_call_result_16 = bvk_color_format(VK_FORMAT_R32G32B32A32_SFLOAT, 16U, 0U)));
+            return __btrc_call_result_16;
+        }
+        case BTRC_GPU_FORMAT_DEPTH32_FLOAT:
+        {
+            BvkFormat __btrc_call_result_17;
+            (void)((__btrc_call_result_17 = bvk_format_value(VK_FORMAT_D32_SFLOAT, 4U, VK_IMAGE_ASPECT_DEPTH_BIT, 0U)));
+            return __btrc_call_result_17;
+        }
+        case BTRC_GPU_FORMAT_DEPTH32_FLOAT_STENCIL8:
+        {
+            BvkFormat __btrc_call_result_18;
+            (void)((__btrc_call_result_18 = bvk_format_value(VK_FORMAT_D32_SFLOAT_S8_UINT, 4U, (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT), 0U)));
+            return __btrc_call_result_18;
+        }
+        default:
+        {
+            BvkFormat __btrc_call_result_19;
+            (void)((__btrc_call_result_19 = bvk_format_value(VK_FORMAT_UNDEFINED, 0U, 0U, 0U)));
+            return __btrc_call_result_19;
+        }
+    }
+}
+
+static inline uint32_t bvk_format_of(uint32_t format) {
     {
         uint32_t i = 1U;
-        for (; (i < count); ((void)(i++))) {
-            if (table[i].format == format) {
+        for (; (((unsigned int)i) <= ((unsigned int)BTRC_GPU_FORMAT_DEPTH32_FLOAT_STENCIL8)); ((void)(i++))) {
+            uint32_t __btrc_call_operand_1;
+            uint32_t __btrc_call_operand_2;
+            bool __btrc_call_result_3;
+            BvkFormat __btrc_call_result_4;
+            (void)((__btrc_call_result_4 = bvk_format(i)));
+            (void)((__btrc_call_operand_1 = __btrc_call_result_4.format));
+            (void)((__btrc_call_operand_2 = format));
+            (void)((__btrc_call_result_3 = (__btrc_call_operand_1 == __btrc_call_operand_2)));
+            if (__btrc_call_result_3) {
                 return i;
             }
         }
@@ -837,7 +946,7 @@ static inline uint32_t bvk_initial_resolves(uint32_t samples, uint32_t colors) {
     return (((((unsigned int)samples) > ((unsigned int)1U)) && (((unsigned int)colors) < ((unsigned int)32U))) ? ((1U << colors) - 1U) : 0U);
 }
 
-static inline void bvk_compatible_pass(BvkPassKey* key, const BtrcGpuRenderPipelineDescriptor* pipeline, uint32_t resolveMask, const BvkFormat* table, uint32_t count) {
+static inline void bvk_compatible_pass(BvkPassKey* key, const BtrcGpuRenderPipelineDescriptor* pipeline, uint32_t resolveMask) {
     uint8_t loadKeep = ((uint8_t)BTRC_GPU_LOAD_KEEP);
     uint8_t storeKeep = ((uint8_t)BTRC_GPU_STORE_KEEP);
     (void)((key->colorCount = pipeline->colorTargetCount));
@@ -845,9 +954,9 @@ static inline void bvk_compatible_pass(BvkPassKey* key, const BtrcGpuRenderPipel
     BvkPassKey* __btrc_call_operand_1;
     uint32_t __btrc_call_result_2;
     (void)((__btrc_call_operand_1 = key));
-    const BvkFormat* __btrc_call_result_3;
-    (void)((__btrc_call_result_3 = bvk_lookup_format(table, count, pipeline->depthStencilFormat)));
-    (void)((__btrc_call_result_2 = (__btrc_call_operand_1->depth = __btrc_call_result_3->format)));
+    BvkFormat __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = bvk_format(pipeline->depthStencilFormat)));
+    (void)((__btrc_call_result_2 = (__btrc_call_operand_1->depth = __btrc_call_result_3.format)));
     (void)(__btrc_call_result_2);
     {
         uint32_t i = 0U;
@@ -861,9 +970,9 @@ static inline void bvk_compatible_pass(BvkPassKey* key, const BtrcGpuRenderPipel
             (void)((__btrc_call_operand_5 = i));
             (void)((__btrc_storage_receiver_6 = __btrc_call_operand_4->colors));
             (void)((__btrc_storage_index_7 = __btrc_call_operand_5));
-            const BvkFormat* __btrc_call_result_9;
-            (void)((__btrc_call_result_9 = bvk_lookup_format(table, count, pipeline->colorFormats[i])));
-            (void)((__btrc_call_result_8 = (__btrc_storage_receiver_6[__btrc_storage_index_7] = __btrc_call_result_9->format)));
+            BvkFormat __btrc_call_result_9;
+            (void)((__btrc_call_result_9 = bvk_format(pipeline->colorFormats[i])));
+            (void)((__btrc_call_result_8 = (__btrc_storage_receiver_6[__btrc_storage_index_7] = __btrc_call_result_9.format)));
             (void)(__btrc_call_result_8);
             uint8_t* __btrc_storage_receiver_10;
             uint32_t __btrc_storage_index_11;
@@ -1594,34 +1703,6 @@ static inline void bvk_device_limits(BtrcGpuDeviceInfo* info, const char* name, 
     }
     (void)((info->maxWorkgroupsPerDimension = groupLimit));
     return;
-}
-
-static inline void bvk_memory_limits(BtrcGpuDeviceInfo* info, const void* heaps, size_t stride, uint32_t count, size_t sizeOffset, size_t flagsOffset, uint32_t localBit) {
-    const unsigned char* records = ((const unsigned char*)heaps);
-    uint64_t largest = 0;
-    (void)((info->totalMemory = 0));
-    {
-        uint32_t i = 0U;
-        for (; (i < count); ((void)(i++))) {
-            const unsigned char* heap = (records + (((size_t)i) * stride));
-            uint64_t bytes = 0;
-            uint32_t flags = 0U;
-            (void)(memcpy((&bytes), (heap + sizeOffset), sizeof(uint64_t)));
-            (void)(memcpy((&flags), (heap + flagsOffset), sizeof(uint32_t)));
-            if (bytes > largest) {
-                (void)((largest = bytes));
-            }
-            if (((unsigned int)(flags & localBit)) != ((unsigned int)0U)) {
-                uint64_t __btrc_update_old_1;
-                uint64_t __btrc_update_rhs_2;
-                uint64_t __btrc_update_new_3;
-                (void)(((__btrc_update_old_1 = info->totalMemory), (__btrc_update_rhs_2 = bytes), (__btrc_update_new_3 = (__btrc_update_old_1 + __btrc_update_rhs_2)), (info->totalMemory = __btrc_update_new_3), __btrc_update_new_3));
-            }
-        }
-    }
-    if ((info->maxBufferSize == ((uint64_t)0)) || (info->maxBufferSize > largest)) {
-        (void)((info->maxBufferSize = largest));
-    }
 }
 
 static inline uint32_t bvk_query_slots(uint32_t* slots, uint32_t capacity, bool enabled) {

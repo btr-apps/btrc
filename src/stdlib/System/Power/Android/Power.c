@@ -153,15 +153,10 @@ struct BtrcPowerMonitor {
 	int watching;           /* SystemPower.watch() answered true */
 };
 
+#define BTRC_POWER_SEPARATE_FIELDS
 #include "../PowerBackend.h"
 
 /* --- WakeLock --- */
-
-int btrcWakeLockSupported(int kind) {
-	if (kind == BTRC_WAKE_LOCK_DISPLAY) return powerAsk(POWER_CAN_HOLD_SCREEN);
-	if (kind == BTRC_WAKE_LOCK_SYSTEM) return powerAsk(POWER_INSTALLED);
-	return 0;
-}
 
 /* Takes the partial wake lock. Returns its global reference, or NULL with `*error` set. */
 static jobject powerHoldSystem(const char *reason, char **error) {
@@ -205,10 +200,6 @@ static jobject powerHoldSystem(const char *reason, char **error) {
 	return held;
 }
 
-static const char *powerLockError(int kind) {
-	return powerLockKind(kind) ? NULL : "no such kind of wake lock";
-}
-
 static bool powerHoldLock(BtrcWakeLock *lock, int kind, const char *reason, char **error) {
 	lock->kind = kind;
 	if (kind == BTRC_WAKE_LOCK_SYSTEM) {
@@ -236,19 +227,19 @@ static void powerDropLock(BtrcWakeLock *lock) {
 
 /* --- Power source --- */
 
-int btrcPowerSourceNow(void) {
-	return powerKnownSource(powerNumber(POWER_SOURCE, BTRC_POWER_SOURCE_UNKNOWN));
+static int powerMeasure(bool percent) {
+	return percent ? powerNumber(POWER_PERCENT, -1) : powerNumber(POWER_SOURCE, BTRC_POWER_SOURCE_UNKNOWN);
 }
 
-int btrcPowerBatteryPercentNow(void) {
-	return powerKnownPercent(powerNumber(POWER_PERCENT, -1));
-}
+static int powerInstalled(void) { return powerAsk(POWER_INSTALLED); }
+static int powerScreen(void) { return powerAsk(POWER_CAN_HOLD_SCREEN); }
+
+static const BtrcPowerCapabilities powerProbes = {
+	.displayLock = powerScreen, .systemLock = powerInstalled,
+	.display = powerInstalled, .battery = powerInstalled,
+};
 
 /* --- Monitor --- */
-
-int btrcPowerMonitorReports(int kind) {
-	return (powerDisplayEvent(kind) || powerBatteryEvent(kind)) && powerAsk(POWER_INSTALLED);
-}
 
 /* The receiver's report, on the main thread. A broadcast that was on its way
  * when the last monitor stopped finds no monitor to tell. */

@@ -4,7 +4,115 @@
 #include <stdbool.h>
 #include <limits.h>
 
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+typedef struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0;
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 {
+    unsigned char* data;
+    size_t length;
+};
+#endif
+
+static inline bool androidUsbAvailable(void* call);
+static inline char* androidUsbFind(void* call, int vendor, int product);
+static inline void* androidUsbOpen(void* call, const char* location);
+static inline void androidUsbClose(void* call, void* device);
+static inline bool androidUsbInterface(void* call, void* device, int number, bool claim);
 static inline int usbExchange(void* env, void* device, bool control, int type, int request, int value, int index, unsigned char* data, int length, int timeout);
+static inline int androidUsbExchange(void* call, void* device, bool control, int type, int request, int value, int index, unsigned char* data, int length, int timeout);
+static inline btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 AndroidUsbPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 span, size_t offset, size_t count, bool* ok);
+
+static inline bool androidUsbAvailable(void* call) {
+    void* env = usbEnter(call);
+    if (env == NULL) {
+        return false;
+    }
+    bool available = usbAvailable(env);
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = usbLeave(call)));
+    return (__btrc_call_result_1 && available);
+}
+
+static inline char* androidUsbFind(void* call, int vendor, int product) {
+    void* env = usbEnter(call);
+    if (env == NULL) {
+        return NULL;
+    }
+    char* path = usbDevicePath(env, vendor, product);
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = usbLeave(call)));
+    if (!__btrc_call_result_1) {
+        (void)(free(path));
+        return NULL;
+    }
+    return path;
+}
+
+static inline void* androidUsbOpen(void* call, const char* location) {
+    if (location == NULL) {
+        return NULL;
+    }
+    void* env = usbEnter(call);
+    if (env == NULL) {
+        return NULL;
+    }
+    void* local = usbOpenLocal(env, location);
+    void* device = NULL;
+    if (local != NULL) {
+        bool __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = usbException(env)));
+        if (!__btrc_call_result_2) {
+            void* __btrc_call_result_1;
+            (void)((__btrc_call_result_1 = usbRetain(env, local)));
+            (void)((device = __btrc_call_result_1));
+        }
+        if (device == NULL) {
+            (void)(usbCloseDevice(env, local));
+        }
+    }
+    bool __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = usbLeave(call)));
+    return (__btrc_call_result_3 ? device : NULL);
+}
+
+static inline void androidUsbClose(void* call, void* device) {
+    void* env = usbEnter(call);
+    if (env == NULL) {
+        return;
+    }
+    (void)(usbCloseDevice(env, device));
+    (void)(usbDrop(env, device));
+    (void)(usbLeave(call));
+    return;
+}
+
+static inline bool androidUsbInterface(void* call, void* device, int number, bool claim) {
+    if ((number < 0) || (number > 255)) {
+        return false;
+    }
+    void* env = usbEnter(call);
+    if (env == NULL) {
+        return false;
+    }
+    bool __btrc_cond_value_1;
+    if (claim) {
+        bool __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = usbSetInterface(env, device, number, "claim")));
+        __btrc_cond_value_1 = __btrc_call_result_2;
+    } else {
+        bool __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = usbSetInterface(env, device, number, "unclaim")));
+        __btrc_cond_value_1 = __btrc_call_result_3;
+    }
+    bool ok = __btrc_cond_value_1;
+    bool __btrc_call_result_4;
+    (void)((__btrc_call_result_4 = usbLeave(call)));
+    return (__btrc_call_result_4 && ok);
+}
 
 static inline int usbExchange(void* env, void* device, bool control, int type, int request, int value, int index, unsigned char* data, int length, int timeout) {
     if ((length < 0) || ((length > 0) && (data == NULL))) {
@@ -12,7 +120,8 @@ static inline int usbExchange(void* env, void* device, bool control, int type, i
         (void)((__btrc_call_result_1 = usbFailure()));
         return __btrc_call_result_1;
     }
-    void* buffer = usbBytes(env, length);
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 payload = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = data, .length = ((size_t)length)};
+    void* buffer = usbBytes(env, ((int)payload.length));
     if (buffer == NULL) {
         int __btrc_call_result_2;
         (void)((__btrc_call_result_2 = usbFailure()));
@@ -20,10 +129,10 @@ static inline int usbExchange(void* env, void* device, bool control, int type, i
     }
     bool input = ((type & 128) != 0);
     bool __btrc_cond_value_4;
-    __btrc_cond_value_4 = (!(!((!input) && (length > 0))));
+    __btrc_cond_value_4 = (!(!((!input) && (payload.length > ((size_t)0)))));
     if (__btrc_cond_value_4) {
         bool __btrc_call_result_5;
-        (void)((__btrc_call_result_5 = usbCopyOut(env, buffer, data, length)));
+        (void)((__btrc_call_result_5 = usbCopyOut(env, buffer, data, ((int)payload.length))));
         __btrc_cond_value_4 = (!(!(!__btrc_call_result_5)));
     }
     if (__btrc_cond_value_4) {
@@ -44,22 +153,65 @@ static inline int usbExchange(void* env, void* device, bool control, int type, i
     int count = __btrc_cond_value_6;
     bool __btrc_call_result_10;
     (void)((__btrc_call_result_10 = usbException(env)));
-    if ((__btrc_call_result_10 || (count > length)) || (count == (-1))) {
+    if (__btrc_call_result_10 || (count == (-1))) {
         int __btrc_call_result_9;
         (void)((__btrc_call_result_9 = usbFailure()));
         return __btrc_call_result_9;
     }
-    bool __btrc_cond_value_12;
-    __btrc_cond_value_12 = (!(!(input && (count > 0))));
-    if (__btrc_cond_value_12) {
-        bool __btrc_call_result_13;
-        (void)((__btrc_call_result_13 = usbCopyIn(env, buffer, data, count)));
-        __btrc_cond_value_12 = (!(!(!__btrc_call_result_13)));
+    if (count <= 0) {
+        return count;
     }
-    if (__btrc_cond_value_12) {
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 completed = AndroidUsbPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(payload, 0, ((size_t)count), NULL);
+    if (completed.length == ((size_t)0)) {
         int __btrc_call_result_11;
         (void)((__btrc_call_result_11 = usbFailure()));
         return __btrc_call_result_11;
     }
+    bool __btrc_cond_value_13;
+    __btrc_cond_value_13 = (!(!input));
+    if (__btrc_cond_value_13) {
+        bool __btrc_call_result_14;
+        (void)((__btrc_call_result_14 = usbCopyIn(env, buffer, data, ((int)completed.length))));
+        __btrc_cond_value_13 = (!(!(!__btrc_call_result_14)));
+    }
+    if (__btrc_cond_value_13) {
+        int __btrc_call_result_12;
+        (void)((__btrc_call_result_12 = usbFailure()));
+        return __btrc_call_result_12;
+    }
     return count;
+}
+
+static inline int androidUsbExchange(void* call, void* device, bool control, int type, int request, int value, int index, unsigned char* data, int length, int timeout) {
+    void* env = usbEnter(call);
+    if (env == NULL) {
+        int __btrc_call_result_1;
+        (void)((__btrc_call_result_1 = usbNoDevice()));
+        return __btrc_call_result_1;
+    }
+    int count = usbExchange(env, device, control, type, request, value, index, data, length, timeout);
+    int __btrc_cond_value_2;
+    bool __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = usbLeave(call)));
+    if (__btrc_call_result_3) {
+        __btrc_cond_value_2 = count;
+    } else {
+        int __btrc_call_result_4;
+        (void)((__btrc_call_result_4 = usbFailure()));
+        __btrc_cond_value_2 = __btrc_call_result_4;
+    }
+    return __btrc_cond_value_2;
+}
+
+static inline btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 AndroidUsbPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 span, size_t offset, size_t count, bool* ok) {
+    if ((((span.data == NULL) && (span.length != 0)) || (offset > span.length)) || (count > (span.length - offset))) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = count};
 }

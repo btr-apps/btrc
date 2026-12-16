@@ -1,32 +1,11 @@
 //! A menu tree is shared by the application. Each window has its own
 //! native menu and retains the original handle for rollback or dismissal.
 
-enum { BTRC_MENU_ACTION, BTRC_MENU_SEPARATOR, BTRC_MENU_SUBMENU, BTRC_MENU_STANDARD_EDIT };
 enum { WIN_EDIT_BASE = 0x7fff0000 };
 
 struct BtrcShimWindow {
 	struct BtrcShimWindow* next;
 	void* handle;
-};
-
-struct BtrcShimMenuItem {
-	int parent;
-	int kind;
-	int id;
-	bool enabled;
-	bool checked;
-	char* title;
-	char* key;
-	char* shortcut;
-	unsigned int modifiers;
-};
-
-struct BtrcShimMenu {
-	int token;
-	int count;
-	bool bar;
-	struct BtrcShimMenuItem* items;
-	void* platform;
 };
 
 struct WindowBar {
@@ -50,12 +29,21 @@ struct WinMenu {
 @noThrow void* calloc(size_t count, size_t width);
 @noThrow void free(void* memory);
 @noThrow size_t strlen(const char* text);
-@noThrow void* memcpy(void* dst, const void* src, size_t length);
 @noThrow unsigned short* btrcWinWide(const char* text);
 @noThrow struct BtrcShimWindow* btrcWinFirstWindow();
 @noThrow bool btrcWinPush(const struct BtrcShimEvent* event, const char* text);
 @noThrow void performStandardEdit(int action);
-@noThrow int virtualKey(const char* key);
+struct WinMenuKey {
+	const char* name;
+	int code;
+};
+
+@noThrow const struct WinMenuKey* menuKeyNames(size_t* count);
+@noThrow int menuKeyCode(unsigned char key);
+@noThrow int strcmp(const char* lhs, const char* rhs);
+@noThrow unsigned int winTrackPopup(void* menu, int x, int y, void* window);
+@noThrow unsigned int btrcShimModState();
+@noThrow int TranslateAcceleratorW(void* window, void* shortcuts, void* message);
 @noThrow void* winMenuCreate(bool bar, bool root, int token);
 @noThrow bool winMenuAppend(void* menu, const struct BtrcShimMenuItem* row, unsigned short* text, void* child, unsigned int command, bool bar);
 @noThrow void* winMenuShortcutStorage(int count);
@@ -69,41 +57,68 @@ struct WinMenu {
 @noThrow int IsWindow(void* window);
 @noThrow bool winMenuPost(void* window, int token, double x, double y, int* left, int* top);
 
+@noThrow
+int virtualKey(const char* key) {
+	if (key == null || key[0] == 0) { return 0; }
+	if (key[1] == 0) { return menuKeyCode((unsigned char)key[0]); }
+	size_t count = 0;
+	const struct WinMenuKey* names = menuKeyNames(&count);
+	Span<const struct WinMenuKey> keys = Span(names, count);
+	for entry in keys {
+		if (strcmp(key, entry.name) == 0) { return entry.code; }
+	}
+	return 0;
+}
+
 // Escape mnemonic markers before UTF-16 conversion. ASCII ampersands and
 // tabs cannot appear inside a multibyte UTF-8 sequence.
 @noThrow
-unsigned short* winMenuText(const struct BtrcShimMenuItem* row) {
-	size_t length = strlen(row->title);
-	size_t suffix = strlen(row->shortcut);
-	size_t amps = 0;
-	for (size_t i = 0; i < length; i++) {
-		if (row->title[i] == '&') { amps++; }
-	}
-	if (amps == (size_t)0 && suffix == (size_t)0) { return btrcWinWide(row->title); }
-	size_t bytes = length + amps + suffix + (size_t)2;
-	if (bytes < length || bytes < suffix) { return null; }
-	char* label = (char*)calloc(bytes, (size_t)1);
-	if (label == null) { return null; }
+void writeMenuLabel(Span<char> target, Span<char> title, Span<char> shortcut) {
 	size_t used = 0;
-	for (size_t i = 0; i < length; i++) {
-		if (row->title[i] == '&') { label[used++] = '&'; }
-		label[used++] = row->title[i];
+	for letter in title {
+		if (letter == '&') { target.trySet(used++, '&'); }
+		target.trySet(used++, letter);
 	}
-	if (suffix != (size_t)0) {
-		label[used++] = '\t';
-		memcpy(label + used, row->shortcut, suffix);
+	if (shortcut.length == (size_t)0) { return; }
+	target.trySet(used++, '\t');
+	for letter in shortcut { target.trySet(used++, letter); }
+}
+
+@noThrow
+unsigned short* winMenuText(const struct BtrcShimMenuItem* row) {
+	Span<char> title = Span(row->title, strlen(row->title));
+	Span<char> shortcut = Span(row->shortcut, strlen(row->shortcut));
+	size_t amps = 0;
+	for letter in title {
+		if (letter == '&') { amps++; }
 	}
+	if (amps == (size_t)0 && shortcut.length == (size_t)0) { return btrcWinWide(row->title); }
+	size_t bytes = title.length + amps;
+	if (bytes < title.length) { return null; }
+	size_t capacity = bytes + shortcut.length;
+	if (capacity < bytes || capacity + (size_t)2 < capacity) { return null; }
+	capacity += (size_t)2;
+	char* label = (char*)calloc(capacity, (size_t)1);
+	if (label == null) { return null; }
+	writeMenuLabel(Span(label, capacity), title, shortcut);
 	unsigned short* text = btrcWinWide(label);
 	free(label);
 	return text;
 }
 
+// Parents have a smaller one-based row number. Reject broken chains
+// instead of traversing a cycle or indexing beyond the active menu.
 @noThrow
-bool winMenuEnabled(const struct BtrcShimMenu* tree, int index) {
-	for (int row = index + 1; row > 0; row = tree->items[row - 1].parent) {
-		if (!tree->items[row - 1].enabled) { return false; }
+bool winMenuEnabled(Span<struct BtrcShimMenuItem> rows, size_t index) {
+	struct BtrcShimMenuItem empty = {};
+	while (index < rows.length) {
+		struct BtrcShimMenuItem row = rows.getOr(index, empty);
+		if (!row.enabled) { return false; }
+		if (row.parent == 0) { return true; }
+		if ((size_t)row.parent > index) { return false; }
+		index = (size_t)row.parent - (size_t)1;
 	}
-	return true;
+	return false;
 }
 
 @noThrow
@@ -121,17 +136,21 @@ bool winMenuPrepareShortcuts(const struct BtrcShimMenu* tree, struct WinMenu* na
 	if (native->commands == null || native->indices == null) { return false; }
 	void* entries = winMenuShortcutStorage(tree->count);
 	if (entries == null) { return false; }
-	for (int i = 0; i < tree->count; i++) {
-		const struct BtrcShimMenuItem* row = &tree->items[i];
-		native->commands[i] = 65536U + (unsigned int)i;
-		if (!winMenuAction(row->kind) || (row->modifiers & BTRC_SHIM_MOD_GUI) != 0 || !winMenuEnabled(tree, i)) { continue; }
-		int key = virtualKey(row->key);
+	Span<struct BtrcShimMenuItem> rows = Span(tree->items, (size_t)tree->count);
+	Span<unsigned int> commands = Span(native->commands, rows.length);
+	Span<int> indices = Span(native->indices, rows.length);
+	struct BtrcShimMenuItem empty = {};
+	for (size_t i = 0; i < rows.length; i++) {
+		struct BtrcShimMenuItem row = rows.getOr(i, empty);
+		commands.trySet(i, 65536U + (unsigned int)i);
+		if (!winMenuAction(row.kind) || (row.modifiers & BTRC_SHIM_MOD_GUI) != 0 || !winMenuEnabled(rows, i)) { continue; }
+		int key = virtualKey(row.key);
 		if (key == 0) { continue; }
 		int slot = native->shortcutCount;
 		if (slot >= 65535) { free(entries); return false; }
-		winMenuShortcut(entries, slot, key, row->modifiers);
-		native->indices[slot] = i;
-		native->commands[i] = (unsigned int)(slot + 1);
+		winMenuShortcut(entries, slot, key, row.modifiers);
+		indices.trySet((size_t)slot, (int)i);
+		commands.trySet(i, (unsigned int)(slot + 1));
 		native->shortcutCount++;
 	}
 	if (native->shortcutCount > 0) { native->shortcuts = winMenuAccelerators(entries, native->shortcutCount); }
@@ -283,6 +302,7 @@ bool winMenuPresent(struct BtrcShimMenu** bar, struct BtrcShimMenu** popup, stru
 
 @noThrow
 void winMenuDismiss(struct BtrcShimMenu** bar, struct BtrcShimMenu** popup, struct BtrcShimMenu* tree) {
+	if (tree == null) { return; }
 	struct WinMenu* native = (struct WinMenu*)tree->platform;
 	if (native == null) { return; }
 	if (*popup == tree) { *popup = null; }
@@ -306,39 +326,64 @@ void winMenuDismiss(struct BtrcShimMenu** bar, struct BtrcShimMenu** popup, stru
 }
 
 @noThrow
-void winMenuTrack(struct BtrcShimMenu** popup, struct BtrcShimMenu* tree, unsigned int id) {
-	if (*popup != tree) { return; }
+void winMenuTrack(struct BtrcShimMenu** popup, int token, void* window) {
+	struct BtrcShimMenu* tree = *popup;
+	if (tree == null || tree->token != token || tree->platform == null) { return; }
+	struct WinMenu* native = (struct WinMenu*)tree->platform;
+	unsigned int id = winTrackPopup(native->popup, native->x, native->y, window);
+	// The nested native message loop may have dismissed or replaced us.
+	if (*popup != tree || tree->token != token) { return; }
 	*popup = null;
-	int token = tree->token;
 	if (id > WIN_EDIT_BASE && id <= WIN_EDIT_BASE + 4U) { performStandardEdit((int)(id - WIN_EDIT_BASE)); }
 	else if (id != 0) { winMenuEvent(token, (int)id); }
 	winMenuEvent(token, 0);
 }
 
 @noThrow
-void winMenuChoose(const struct BtrcShimMenu* tree, const struct BtrcShimMenuItem* row) {
-	if (row->kind == BTRC_MENU_STANDARD_EDIT) { performStandardEdit(row->id); }
-	else { winMenuEvent(tree->token, row->id); }
+bool winMenuDispatch(int token, int payload) {
+	if (payload < -4 || payload == 0) { return false; }
+	if (payload < 0) { performStandardEdit(-payload); }
+	else { winMenuEvent(token, payload); }
+	return true;
+}
+
+@noThrow
+bool winMenuChoose(int token, struct BtrcShimMenuItem row) {
+	if (row.kind == BTRC_MENU_STANDARD_EDIT) { performStandardEdit(row.id); }
+	else if (row.kind == BTRC_MENU_ACTION) { winMenuEvent(token, row.id); }
+	else { return false; }
+	return true;
 }
 
 @noThrow
 bool winMenuCommand(const struct BtrcShimMenu* tree, unsigned int slot) {
 	const struct WinMenu* native = (const struct WinMenu*)tree->platform;
-	if (slot == 0 || slot > (unsigned int)native->shortcutCount) { return false; }
-	winMenuChoose(tree, &tree->items[native->indices[slot - 1U]]);
-	return true;
+	if (native == null || slot == 0 || slot > (unsigned int)native->shortcutCount) { return false; }
+	Span<int> indices = Span(native->indices, (size_t)native->shortcutCount);
+	int index = indices.getOr((size_t)(slot - 1U), -1);
+	Span<struct BtrcShimMenuItem> rows = Span(tree->items, (size_t)tree->count);
+	if (!winMenuEnabled(rows, (size_t)index)) { return false; }
+	struct BtrcShimMenuItem empty = {};
+	return winMenuChoose(tree->token, rows.getOr((size_t)index, empty));
 }
 
 // ACCEL has no Windows-key bit. Resolve that chord against the current
 // keyboard layout at dispatch, including disabled parent menus.
 @noThrow
-bool winMenuChord(const struct BtrcShimMenu* tree, unsigned int modifiers, unsigned long long key) {
-	for (int i = 0; i < tree->count; i++) {
-		const struct BtrcShimMenuItem* row = &tree->items[i];
-		if (winMenuAction(row->kind) && row->modifiers == modifiers &&
-			(unsigned long long)virtualKey(row->key) == key && winMenuEnabled(tree, i)) {
-			winMenuChoose(tree, row);
-			return true;
+bool winMenuTranslate(const struct BtrcShimMenu* tree, void* window, void* message, unsigned long long key) {
+	if (winMenuFind(tree, window) == null) { return false; }
+	const struct WinMenu* native = (const struct WinMenu*)tree->platform;
+	unsigned int modifiers = btrcShimModState();
+	if ((modifiers & BTRC_SHIM_MOD_GUI) == 0U) {
+		return native->shortcuts != null && TranslateAcceleratorW(window, native->shortcuts, message) != 0;
+	}
+	Span<struct BtrcShimMenuItem> rows = Span(tree->items, (size_t)tree->count);
+	struct BtrcShimMenuItem empty = {};
+	for (size_t i = 0; i < rows.length; i++) {
+		struct BtrcShimMenuItem row = rows.getOr(i, empty);
+		if (winMenuAction(row.kind) && row.modifiers == modifiers &&
+			(unsigned long long)virtualKey(row.key) == key && winMenuEnabled(rows, i)) {
+			return winMenuChoose(tree->token, row);
 		}
 	}
 	return false;

@@ -3,6 +3,14 @@
 //! including split 14-bit controllers and registered parameter changes.
 
 struct AlsaCodes {
+    unsigned int source;
+    unsigned int sink;
+    unsigned int subscribeSource;
+    unsigned int subscribeSink;
+    unsigned int privatePort;
+    int system;
+    int announce;
+    int subscribers;
     int noteOn;
     int noteOff;
     int keyPress;
@@ -56,15 +64,17 @@ struct AlsaPacket {
 @noThrow int alsaWrite(const unsigned char* wire, size_t length);
 @noThrow void alsaWaitWritable();
 @noThrow int alsaLookup(int client, int port, struct BtrcMidiDeviceRow* row);
-@noThrow int alsaCreate(const char* name, int input, int shared);
+@noThrow int createPort(const char* name, unsigned int capability);
 @noThrow void alsaDrop(int port);
 @noThrow void alsaBind(int port, void* input);
 @noThrow int alsaSubscribe(int client, int source, int port);
-@noThrow int alsaOpenClient();
+@noThrow int alsaOpenDevice();
+@noThrow int alsaIdentifyClient();
+@noThrow void alsaNameClient(const char* name);
+@noThrow void alsaJoinReader();
 @noThrow void alsaCloseClient();
 @noThrow int alsaStartReader(int port);
 @noThrow int alsaOwnClient();
-@noThrow int alsaSubscribers();
 
 @noThrow int alsaClient(void* cursor);
 @noThrow int alsaPort(void* cursor, struct BtrcMidiDeviceRow* row);
@@ -73,19 +83,36 @@ struct AlsaPacket {
 
 enum { ALSA_INTERRUPTED = -1, ALSA_WOULD_BLOCK = -2 };
 
-// The announce subscription uses the same private input path as a
-// device. Closing the client also removes any partially created port.
-@noThrow int alsaStart(int system, int announce) {
-    int status = alsaOpenClient();
-    if (status == PORT_OK) {
+// The local end of an input receives writes. Only virtual endpoints
+// invite other clients to subscribe.
+@noThrow int alsaCreate(const char* name, int input, int shared) {
+    const struct AlsaCodes* codes = alsaCodes();
+    unsigned int capability = input != 0 ? codes->sink : codes->source;
+    if (shared == 0) { capability |= codes->privatePort; }
+    else { capability |= input != 0 ? codes->subscribeSink : codes->subscribeSource; }
+    return createPort(name, capability);
+}
+
+// The announcement port has the same lifetime as the client. Closing
+// the descriptor removes a partially subscribed port on startup failure.
+@noThrow int btrcPlatformMidiStart() {
+    int status = alsaOpenDevice();
+    if (status != PORT_OK) { return status; }
+    if (alsaIdentifyClient() != 0) {
+        alsaNameClient("btrc MIDI");
+        const struct AlsaCodes* codes = alsaCodes();
         int port = alsaCreate("announcements", 1, 0);
-        if (port >= 0 && alsaSubscribe(system, announce, port) == PORT_OK && alsaStartReader(port) == 0) {
+        if (port >= 0 && alsaSubscribe(codes->system, codes->announce, port) == PORT_OK && alsaStartReader(port) == 0) {
             return PORT_OK;
         }
-        status = PORT_FAILED;
     }
     alsaCloseClient();
-    return status;
+    return PORT_FAILED;
+}
+
+@noThrow void btrcPlatformMidiStop() {
+    alsaJoinReader();
+    alsaCloseClient();
 }
 
 @noThrow bool alsaNoteEvent(int kind) {
@@ -102,30 +129,30 @@ size_t alsaPadded(size_t bytes, size_t header) {
     return (bytes + width - (size_t)1) / width * width;
 }
 
-@noThrow int alsaController(unsigned char* bytes, int channel, unsigned int number, int value) {
-    bytes[0] = (unsigned char)(0xB0 | channel);
-    bytes[1] = (unsigned char)(number & 127U);
-    bytes[2] = (unsigned char)(value & 127);
+@noThrow int alsaController(Span<unsigned char> bytes, int channel, unsigned int number, int value) {
+    bytes.trySet(0, (unsigned char)(0xB0 | channel));
+    bytes.trySet(1, (unsigned char)(number & 127U));
+    bytes.trySet(2, (unsigned char)(value & 127));
     return 3;
 }
 
-@noThrow int alsaEventBytes(const struct AlsaMessage* message, unsigned char* bytes) {
+@noThrow int alsaEventBytes(struct AlsaMessage message, Span<unsigned char> bytes) {
     const struct AlsaCodes* codes = alsaCodes();
-    int kind = message->kind;
-    int channel = message->channel & 15;
-    int value = message->value;
-    unsigned int parameter = message->parameter;
+    int kind = message.kind;
+    int channel = message.channel & 15;
+    int value = message.value;
+    unsigned int parameter = message.parameter;
     if (alsaNoteEvent(kind)) {
         int status = kind == codes->noteOn ? 0x90 : (kind == codes->noteOff ? 0x80 : 0xA0);
-        bytes[0] = (unsigned char)(status | channel);
-        bytes[1] = (unsigned char)(parameter & 127U);
-        bytes[2] = (unsigned char)(value & 127);
+        bytes.trySet(0, (unsigned char)(status | channel));
+        bytes.trySet(1, (unsigned char)(parameter & 127U));
+        bytes.trySet(2, (unsigned char)(value & 127));
         return 3;
     }
     if (kind == codes->controller) { return alsaController(bytes, channel, parameter, value); }
     if (kind == codes->program || kind == codes->pressure) {
-        bytes[0] = (unsigned char)((kind == codes->program ? 0xC0 : 0xD0) | channel);
-        bytes[1] = (unsigned char)(value & 127);
+        bytes.trySet(0, (unsigned char)((kind == codes->program ? 0xC0 : 0xD0) | channel));
+        bytes.trySet(1, (unsigned char)(value & 127));
         return 2;
     }
     if (kind == codes->bend || kind == codes->songPosition) {
@@ -134,35 +161,35 @@ size_t alsaPadded(size_t bytes, size_t header) {
             // Clamp the signed value first, before adding the 14-bit centre.
             word = value < -8192 ? 0 : (value > 8191 ? 16383 : value + 8192);
         }
-        bytes[0] = (unsigned char)(kind == codes->bend ? 0xE0 | channel : 0xF2);
-        bytes[1] = (unsigned char)(word & 127);
-        bytes[2] = (unsigned char)((word >> 7) & 127);
+        bytes.trySet(0, (unsigned char)(kind == codes->bend ? 0xE0 | channel : 0xF2));
+        bytes.trySet(1, (unsigned char)(word & 127));
+        bytes.trySet(2, (unsigned char)((word >> 7) & 127));
         return 3;
     }
     if (kind == codes->control14) {
         if (parameter >= 32U) { return alsaController(bytes, channel, parameter, value); }
         alsaController(bytes, channel, parameter, value >> 7);
-        return 3 + alsaController(bytes + 3, channel, parameter + 32U, value);
+        return 3 + alsaController(bytes.sliceFromOrEmpty(3), channel, parameter + 32U, value);
     }
     if (kind == codes->nonRegistered || kind == codes->registered) {
         unsigned int high = kind == codes->nonRegistered ? 99U : 101U;
         alsaController(bytes, channel, high, (int)(parameter >> 7));
-        alsaController(bytes + 3, channel, high - 1U, (int)(parameter & 127U));
-        alsaController(bytes + 6, channel, 6U, value >> 7);
-        return 9 + alsaController(bytes + 9, channel, 38U, value);
+        alsaController(bytes.sliceFromOrEmpty(3), channel, high - 1U, (int)(parameter & 127U));
+        alsaController(bytes.sliceFromOrEmpty(6), channel, 6U, value >> 7);
+        return 9 + alsaController(bytes.sliceFromOrEmpty(9), channel, 38U, value);
     }
     if (kind == codes->songSelect || kind == codes->quarterFrame) {
-        bytes[0] = (unsigned char)(kind == codes->songSelect ? 0xF3 : 0xF1);
-        bytes[1] = (unsigned char)(value & 127);
+        bytes.trySet(0, (unsigned char)(kind == codes->songSelect ? 0xF3 : 0xF1));
+        bytes.trySet(1, (unsigned char)(value & 127));
         return 2;
     }
-    if (kind == codes->tune) { bytes[0] = 0xF6; }
-    else if (kind == codes->clock) { bytes[0] = 0xF8; }
-    else if (kind == codes->start) { bytes[0] = 0xFA; }
-    else if (kind == codes->resume) { bytes[0] = 0xFB; }
-    else if (kind == codes->stop) { bytes[0] = 0xFC; }
-    else if (kind == codes->sensing) { bytes[0] = 0xFE; }
-    else if (kind == codes->reset) { bytes[0] = 0xFF; }
+    if (kind == codes->tune) { bytes.trySet(0, (unsigned char)0xF6); }
+    else if (kind == codes->clock) { bytes.trySet(0, (unsigned char)0xF8); }
+    else if (kind == codes->start) { bytes.trySet(0, (unsigned char)0xFA); }
+    else if (kind == codes->resume) { bytes.trySet(0, (unsigned char)0xFB); }
+    else if (kind == codes->stop) { bytes.trySet(0, (unsigned char)0xFC); }
+    else if (kind == codes->sensing) { bytes.trySet(0, (unsigned char)0xFE); }
+    else if (kind == codes->reset) { bytes.trySet(0, (unsigned char)0xFF); }
     else { return 0; }
     return 1;
 }
@@ -189,7 +216,7 @@ size_t alsaPadded(size_t bytes, size_t header) {
         unsigned char bytes[12];
         size_t length = packet.payload;
         if (kind != codes->sysex) {
-            length = (size_t)alsaEventBytes(&packet.message, bytes);
+            length = (size_t)alsaEventBytes(packet.message, Span(bytes));
             payload = bytes;
         }
         if (length == (size_t)0) { continue; }
@@ -217,9 +244,11 @@ size_t alsaPadded(size_t bytes, size_t header) {
         event.kind = codes->sysex;
         return alsaEncode(output, &event, record->bytes, record->length);
     }
-    int status = (int)record->bytes[0];
-    int first = (int)record->bytes[1];
-    int second = (int)record->bytes[2];
+    Span<const unsigned char> bytes = Span(record->bytes).sliceOrEmpty(0, (size_t)record->length);
+    int status = (int)bytes.getOr(0, (unsigned char)0);
+    if ((int)bytes.length < midiPortShortLength(status)) { return PORT_INVALID; }
+    int first = (int)bytes.getOr(1, (unsigned char)0);
+    int second = (int)bytes.getOr(2, (unsigned char)0);
     if (status < 0xF0) {
         event.channel = status & 15;
         int operation = status & 0xF0;
@@ -281,10 +310,20 @@ size_t alsaPadded(size_t bytes, size_t header) {
     } else {
         // Both kernel name fields have 64 bytes. Neither needs to have
         // a terminator for the prefix check or the bounded copy.
-        int prefix = 0;
-        while (prefix < 64 && clientName[prefix] != 0 && clientName[prefix] == portName[prefix]) { prefix++; }
+        Span<const char> clientText = Span(clientName, (size_t)64);
+        Span<const char> portText = Span(portName, (size_t)64);
+        size_t prefix = 0;
+        bool prepend = false;
+        for letter in clientText {
+            if (letter == 0) { break; }
+            if (letter != portText.getOr(prefix, (char)0)) {
+                prepend = true;
+                break;
+            }
+            prefix++;
+        }
         int start = 0;
-        if (prefix < 64 && clientName[prefix] != 0) {
+        if (prepend) {
             start = midiPortText(value.name, 0, clientName, 64);
             start = midiPortText(value.name, start, " ", 1);
         }
@@ -294,6 +333,22 @@ size_t alsaPadded(size_t bytes, size_t header) {
     value.output = output;
     value.isVirtual = isVirtual;
     *row = value;
+}
+
+// Discovery skips private ports. Direct requests still ask the kernel
+// to authorize a known address, which may carry a subscription already.
+@noThrow bool alsaVisible(unsigned int capabilities) {
+    return (capabilities & alsaCodes()->privatePort) == 0U;
+}
+
+@noThrow void alsaDescribePort(struct BtrcMidiDeviceRow* row, int client, int port, unsigned int capabilities,
+    int isVirtual, const char* clientName, const char* portName) {
+    const struct AlsaCodes* codes = alsaCodes();
+    unsigned int source = codes->source | codes->subscribeSource;
+    unsigned int sink = codes->sink | codes->subscribeSink;
+    int readable = (capabilities & source) == source ? 1 : 0;
+    int writable = (capabilities & sink) == sink ? 1 : 0;
+    alsaDescribe(row, client, port, readable, writable, isVirtual, clientName, portName);
 }
 
 @noThrow int alsaList(void* inventory, void* cursor, int systemClient) {
@@ -346,7 +401,7 @@ size_t alsaPadded(size_t bytes, size_t header) {
         }
         struct AlsaOutput* target = (struct AlsaOutput*)request->handle;
         target->port = port;
-        target->client = client < 0 ? alsaSubscribers() : client;
+        target->client = client < 0 ? alsaCodes()->subscribers : client;
         target->destination = remote < 0 ? 0 : remote;
     }
     if (id == null) { alsaDescribe(row, alsaOwnClient(), port, input, 1 - input, 1, null, row->name); }
@@ -363,4 +418,37 @@ size_t alsaPadded(size_t bytes, size_t header) {
         alsaDrop(target->port);
         free(target);
     }
+}
+
+// The queue and parser belong to the shared MIDI core. The sequencer
+// borrows only the device description and the platform handle.
+struct BtrcMidiInputStorage {
+    struct BtrcMidiDeviceRow row;
+    void* platform;
+};
+
+struct BtrcMidiOutputStorage {
+    struct BtrcMidiDeviceRow row;
+    void* platform;
+};
+
+@noThrow int btrcPlatformMidiInputOpen(struct BtrcMidiInputStorage* input, const char* id) {
+    return midiPortOpen(id, 1, input, &input->row, &input->platform, 0);
+}
+
+@noThrow void btrcPlatformMidiInputClose(struct BtrcMidiInputStorage* input) {
+    midiPortClose(&input->platform, 1);
+}
+
+@noThrow int btrcPlatformMidiOutputOpen(struct BtrcMidiOutputStorage* output, const char* id) {
+    return midiPortOpen(id, 0, output, &output->row, &output->platform, sizeof(struct AlsaOutput));
+}
+
+@noThrow void btrcPlatformMidiOutputClose(struct BtrcMidiOutputStorage* output) {
+    midiPortClose(&output->platform, 0);
+}
+
+@noThrow int btrcPlatformMidiOutputSend(struct BtrcMidiOutputStorage* output,
+    const struct BtrcMidiRecord* records, unsigned int count, int flush) {
+    return midiPortSend(output->platform, records, count, flush);
 }

@@ -7,7 +7,7 @@
 @noThrow void free(void* address);
 @noThrow void* memcpy(void* destination, const void* source, size_t bytes);
 @noThrow void* memset(void* destination, int value, size_t bytes);
-@noThrow int memcmp(const void* a, const void* b, size_t bytes);
+@noThrow bool bvk_check(struct BtrcGpuDevice* device, int result, const char* action, struct BtrcGpuError* error);
 @noThrow void* bvk_grow(void* items, uint32_t* capacity, uint32_t needed, size_t itemSize);
 @noThrow void bvk_batch_error(struct BtrcGpuError* error, uint32_t status, const char* message);
 @noThrow uint32_t bvk_query_capacity();
@@ -31,7 +31,12 @@
 @noThrow uint32_t bvk_buffer_kind();
 @noThrow void bvk_copy_mirror(struct BvkEncoder* encoder, struct BtrcGpuBuffer* buffer, uint64_t offset, uint64_t length, bool upload);
 @noThrow bool bvk_submission_complete(struct BtrcGpuDevice* device, uint64_t value);
-@noThrow bool bvk_same_layout(const struct BvkDescriptorEntry* entry, const void* layout);
+@noThrow bool bvk_same_layout(const struct BvkDescriptorEntry* entry, const struct BvkDescriptorRequest* request);
+@noThrow void bvk_reuse_set(struct BvkDescriptorRequest* request, const struct BvkDescriptorEntry* entry);
+@noThrow void bvk_cache_set(struct BvkDescriptorEntry* entry, const struct BvkDescriptorRequest* request);
+@noThrow void bvk_write_set(struct BtrcGpuDevice* device, struct BvkDescriptorRequest* request);
+@noThrow void bvk_release_descriptor(struct BtrcGpuDevice* device, struct BvkDescriptorEntry* entry);
+@noThrow bool bvk_has_cache_pool(const struct BtrcGpuDevice* device);
 
 @noThrow bool bvk_bind(struct BvkEncoder* encoder, const struct BvkBindings* bindings, struct BtrcGpuError* error);
 @noThrow uint32_t bvk_texel_width(uint32_t format);
@@ -57,35 +62,30 @@
 @noThrow void bvk_emit_stencil(struct BvkEncoder* encoder, uint32_t face, uint32_t reference);
 @noThrow void bvk_emit_share(struct BvkEncoder* encoder, struct BtrcGpuTexture* texture, bool relinquish, uint32_t sourceStages, uint32_t targetStages, uint32_t source, uint32_t target);
 
-@noThrow bool bvk_read_stamps(struct BtrcGpuDevice* device, uint32_t slot, uint64_t generation, uint64_t* begin, uint64_t* end);
+@noThrow bool bvk_query_stamps(struct BtrcGpuDevice* device, uint32_t slot, uint64_t* stamps);
 @noThrow void bvk_fence_lock(struct BtrcGpuDevice* device);
 @noThrow void bvk_fence_unlock(struct BtrcGpuDevice* device);
 @noThrow void bvk_sync_release(struct BtrcGpuDevice* device, struct BvkSync* sync);
 @noThrow void bvk_mark_completed(struct BtrcGpuDevice* device, uint64_t value);
-@noThrow void bvk_report_execution(struct BtrcGpuFence* fence, bool hadError);
+@noThrow Atomic<uint32_t>* bvk_fence_refs(struct BtrcGpuFence* fence);
+@noThrow Atomic<bool>* bvk_fence_report(struct BtrcGpuFence* fence);
+@noThrow Atomic<uint64_t>* bvk_fence_time(struct BtrcGpuFence* fence);
+@noThrow Atomic<uint64_t>* bvk_fence_previous(struct BtrcGpuFence* fence);
 @noThrow uint32_t bvk_wait_value(struct BtrcGpuDevice* device, uint64_t value, uint64_t timeout, struct BtrcGpuError* error);
 @noThrow uint32_t bvk_wait_sync(struct BtrcGpuDevice* device, struct BvkSync* sync, uint64_t timeout, struct BtrcGpuError* error);
 @noThrow void btrcGpuTelemetryEmitError(int32_t status);
 @noThrow uint32_t bvk_status(int result);
-@noThrow void bvk_init_fence(struct BtrcGpuFence* fence);
-@noThrow bool bvk_last_fence_ref(struct BtrcGpuFence* fence);
-@noThrow uint64_t bvk_completed(const struct BtrcGpuDevice* device);
-@noThrow bool bvk_lost(const struct BtrcGpuDevice* device);
+@noThrow uint64_t bvk_completed(struct BtrcGpuDevice* device);
+@noThrow bool bvk_lost(struct BtrcGpuDevice* device);
 @noThrow void bvk_mark_lost(struct BtrcGpuDevice* device);
 @noThrow int bvk_timeline_counter(struct BtrcGpuDevice* device, uint64_t* done);
 @noThrow int bvk_sync_status(struct BtrcGpuDevice* device, struct BvkSync* sync);
-@noThrow uint64_t bvk_elapsed_ns(struct BtrcGpuFence* fence);
-@noThrow uint64_t bvk_previous_end(struct BtrcGpuFence* fence);
-@noThrow void bvk_save_previous(struct BtrcGpuFence* fence, uint64_t end);
-@noThrow void bvk_save_ns(struct BtrcGpuFence* fence, uint64_t ns);
-@noThrow uint64_t bvk_publish_ns(struct BtrcGpuFence* fence, uint64_t ns);
 
 @noThrow uint32_t bvk_inline_semaphores();
 @noThrow size_t bvk_semaphore_width();
-@noThrow uint64_t bvk_submitted(const struct BtrcGpuDevice* device);
+@noThrow uint64_t bvk_submitted(struct BtrcGpuDevice* device);
 @noThrow void bvk_store_submitted(struct BtrcGpuDevice* device, uint64_t value);
-@noThrow uint64_t bvk_stamp_generation(struct BtrcGpuDevice* device, uint32_t slot);
-@noThrow void bvk_publish_fence(struct BtrcGpuFence* fence, bool report, uint64_t previousEnd);
+@noThrow Atomic<uint64_t>* bvk_query_word(struct BtrcGpuDevice* device, uint32_t slot);
 @noThrow struct BvkSync* bvk_sync_take(struct BtrcGpuDevice* device, uint64_t value, struct BtrcGpuError* error);
 @noThrow struct BvkSync* bvk_sync_retain(struct BvkSync* sync);
 @noThrow bool btrcGpuTelemetryIsActive();
@@ -108,10 +108,10 @@
 @noThrow bool bvk_reset_commands(struct BtrcGpuBatch* batch);
 @noThrow void bvk_destroy_commands(struct BtrcGpuBatch* batch);
 @noThrow void bvk_destroy_framebuffer(struct BtrcGpuBatch* batch, uint32_t index);
-@noThrow int32_t bvk_allocate_set(struct BtrcGpuBatch* batch, struct BvkDescriptorRequest* request);
+@noThrow int32_t bvk_allocate_set(struct BtrcGpuBatch* batch, struct BvkDescriptorRequest* request, bool cached);
 @noThrow bool bvk_check_set(struct BtrcGpuDevice* device, int32_t result, struct BtrcGpuError* error);
 @noThrow void bvk_take_pool(struct BtrcGpuBatch* batch, uint32_t index);
-@noThrow bool bvk_create_pool(struct BtrcGpuBatch* batch, struct BtrcGpuError* error);
+@noThrow int bvk_create_pool(struct BtrcGpuBatch* batch, bool cached);
 
 @noThrow bool bvk_create_commands(struct BtrcGpuBatch* batch, struct BtrcGpuError* error);
 @noThrow void bvk_start_stamp(struct BvkEncoder* encoder, uint32_t slot);
@@ -176,6 +176,21 @@ void bvk_batch_free(struct BtrcGpuBatch* batch) {
 	if (batch->objects != batch->inlineObjects) { free((void*)batch->objects); }
 	free(batch->commands);
 	free(batch);
+}
+
+// Reusing a query slot while the driver is reading it invalidates both
+// timestamps. The old batch has already saved its sample on the fence.
+@noThrow
+bool bvk_read_stamps(struct BtrcGpuDevice* device, uint32_t slot, uint64_t generation, uint64_t* begin, uint64_t* end) {
+	if (slot >= bvk_query_capacity() || bvk_lost(device)) { return false; }
+	Atomic<uint64_t>* current = bvk_query_word(device, slot);
+	if (current[0].load(MemoryOrder.ACQUIRE) != generation) { return false; }
+	uint64_t stamps[2];
+	if (!bvk_query_stamps(device, slot, stamps)) { return false; }
+	if (current[0].load(MemoryOrder.ACQUIRE) != generation) { return false; }
+	*begin = stamps[0] & device->timestampMask;
+	*end = stamps[1] & device->timestampMask;
+	return true;
 }
 
 // Consecutive batches can overlap. Charge those ticks to the predecessor,
@@ -976,16 +991,16 @@ uint64_t bvk_hash_u64(uint64_t hash, uint64_t value) {
 }
 
 @noThrow
-uint64_t bvk_descriptor_key_hash(uint64_t layoutId, uint32_t stage, const struct BvkDescriptorBindingKey* keys, uint32_t count) {
+uint64_t bvk_descriptor_key_hash(uint64_t layoutId, uint32_t stage, Span<const struct BvkDescriptorBindingKey> keys) {
 	uint64_t hash = (uint64_t)14695981039346656037ULL;
 	hash = bvk_hash_u64(hash, layoutId);
 	hash = bvk_hash_u64(hash, stage);
-	hash = bvk_hash_u64(hash, count);
-	for (uint32_t index = 0; index < count; index++) {
-		hash = bvk_hash_u64(hash, ((uint64_t)keys[index].slot << 32) | (uint64_t)keys[index].kind);
-		hash = bvk_hash_u64(hash, keys[index].primary);
-		hash = bvk_hash_u64(hash, keys[index].secondary);
-		hash = bvk_hash_u64(hash, keys[index].range);
+	hash = bvk_hash_u64(hash, (uint64_t)keys.length);
+	for key in keys {
+		hash = bvk_hash_u64(hash, ((uint64_t)key.slot << 32) | (uint64_t)key.kind);
+		hash = bvk_hash_u64(hash, key.primary);
+		hash = bvk_hash_u64(hash, key.secondary);
+		hash = bvk_hash_u64(hash, key.range);
 	}
 	return hash;
 }
@@ -1101,17 +1116,32 @@ void bvk_encode_readbacks(struct BvkEncoder* encoder) {
 	encoder->writtenCount = 0;
 }
 
+// Compare fields rather than ABI padding. Only equal-length requests
+// with a matching hash and layout reach this check.
+@noThrow
+bool bvk_binding_match(const struct BvkDescriptorEntry* entry, const struct BvkDescriptorRequest* request) {
+	Span<const struct BvkDescriptorBindingKey> keys = Span(request->keys, request->count);
+	uint32_t index = 0U;
+	for key in keys {
+		struct BvkDescriptorBindingKey saved = entry->bindings[index];
+		if (key.slot != saved.slot || key.kind != saved.kind || key.primary != saved.primary ||
+				key.secondary != saved.secondary || key.range != saved.range) { return false; }
+		index++;
+	}
+	return true;
+}
+
 // Never replace an in-flight descriptor. A full bucket falls back to the transient pool.
 @noThrow
-struct BvkDescriptorEntry* bvk_cache_slot(struct BtrcGpuDevice* device, struct BvkDescriptorEntry* entries, uint32_t ways,
-	uint64_t hash, uint64_t layoutId, const void* layout, uint32_t stage, const struct BvkDescriptorBindingKey* keys,
-	uint32_t keyCount, uint64_t submitValue, bool* hit) {
+struct BvkDescriptorEntry* bvk_cache_slot(struct BtrcGpuDevice* device, const struct BvkDescriptorRequest* request,
+		uint32_t buckets, uint32_t ways, uint64_t hash, uint64_t submitValue, bool* hit) {
+	uint32_t base = ((uint32_t)hash & (buckets - 1U)) * ways;
 	struct BvkDescriptorEntry* victim = null;
 	for (uint32_t way = 0; way < ways; way++) {
-		struct BvkDescriptorEntry* entry = &entries[way];
-		if (entry->used && entry->hash == hash && entry->layoutId == layoutId && entry->stage == stage
-			&& entry->bindingCount == keyCount
-			&& (keyCount == 0 || memcmp(entry->bindings, keys, (size_t)keyCount * sizeof(struct BvkDescriptorBindingKey)) == 0)) {
+		struct BvkDescriptorEntry* entry = &device->descriptorCache[base + way];
+		if (entry->used && entry->hash == hash && entry->layoutId == request->layoutId && entry->stage == request->stage
+			&& entry->bindingCount == request->count
+			&& bvk_binding_match(entry, request)) {
 			entry->lastValue = submitValue;
 			*hit = true;
 			return entry;
@@ -1123,8 +1153,8 @@ struct BvkDescriptorEntry* bvk_cache_slot(struct BtrcGpuDevice* device, struct B
 		} else if (victim != null && victim->used && bvk_submission_complete(device, entry->lastValue)) {
 			// Prefer reusing a completed entry with the same set layout so
 			// no vkFreeDescriptorSets / vkAllocateDescriptorSets runs.
-			bool entrySame = bvk_same_layout(entry, layout);
-			bool victimSame = bvk_same_layout(victim, layout);
+			bool entrySame = bvk_same_layout(entry, request);
+			bool victimSame = bvk_same_layout(victim, request);
 			if ((entrySame && !victimSame) || (entrySame == victimSame && entry->lastValue < victim->lastValue)) {
 				victim = entry;
 			}
@@ -1488,14 +1518,16 @@ struct BtrcGpuFence* bvk_fence_take(struct BtrcGpuDevice* device) {
 	memset(fence, 0, sizeof(struct BtrcGpuFence));
 	fence->device = device;
 	fence->querySlot = bvk_query_capacity();
-	bvk_init_fence(fence);
+	bvk_fence_refs(fence)[0].init(1U);
+	bvk_fence_report(fence)[0].init(false);
+	bvk_fence_time(fence)[0].init(~(uint64_t)0);
 	return fence;
 }
 
 // Returns a fence record to the pool. Any thread.
 @noThrow
 void bvk_fence_give(struct BtrcGpuFence* fence) {
-	if (fence == null || !bvk_last_fence_ref(fence)) { return; }
+	if (fence == null || bvk_fence_refs(fence)[0].fetchSub(1U, MemoryOrder.ACQ_REL) != 1U) { return; }
 	struct BtrcGpuDevice* device = fence->device;
 	bvk_fence_lock(device);
 	bool kept = device->freeFenceCount < bvk_batch_capacity();
@@ -1518,10 +1550,10 @@ void bvk_save_timestamps(struct BtrcGpuBatch* batch) {
 	uint64_t end = 0;
 	if (fence != null && bvk_read_stamps(device, fence->querySlot, fence->queryGeneration, &begin, &end)) {
 		uint64_t ns = bvk_elapsed(device, begin, end, device->lastStampEnd);
-		bvk_save_ns(fence, ns);
+		bvk_fence_time(fence)[0].store(ns, MemoryOrder.RELEASE);
 		device->lastStampEnd = end;
 		if (batch->next != null && batch->next->submission != null) {
-			bvk_save_previous(batch->next->submission, end);
+			bvk_fence_previous(batch->next->submission)[0].store(end, MemoryOrder.RELEASE);
 		}
 	}
 }
@@ -1659,7 +1691,7 @@ void bvk_fence_destroy(struct BtrcGpuFence* fence) {
 // retiring batch already stored the result on this fence.
 @noThrow
 bool bvk_finished_gpu_time(struct BtrcGpuFence* fence, uint64_t* nanoseconds) {
-	uint64_t ns = bvk_elapsed_ns(fence);
+	uint64_t ns = bvk_fence_time(fence)[0].load(MemoryOrder.ACQUIRE);
 	if (ns == (~(uint64_t)0)) {
 		uint64_t begin = 0;
 		uint64_t end = 0;
@@ -1667,17 +1699,29 @@ bool bvk_finished_gpu_time(struct BtrcGpuFence* fence, uint64_t* nanoseconds) {
 			uint64_t unused = 0;
 			uint64_t previous = 0;
 			if (!bvk_read_stamps(fence->device, fence->previousSlot, fence->previousGeneration, &unused, &previous)) {
-				previous = bvk_previous_end(fence);
+				previous = bvk_fence_previous(fence)[0].load(MemoryOrder.ACQUIRE);
 			}
 			uint64_t measured = bvk_elapsed(fence->device, begin, end, previous);
-			ns = bvk_publish_ns(fence, measured);
+			if (bvk_fence_time(fence)[0].compareExchangeStrong(&ns, measured, MemoryOrder.SEQ_CST, MemoryOrder.SEQ_CST)) {
+				ns = measured;
+			}
 		} else {
-			ns = bvk_elapsed_ns(fence);
+			ns = bvk_fence_time(fence)[0].load(MemoryOrder.ACQUIRE);
 		}
 	}
 	if (ns == (~(uint64_t)0)) { return false; }
 	*nanoseconds = (uint64_t)ns;
 	return true;
+}
+
+// The first observer claims the sample, even when the batch retires
+// concurrently with a wait on the caller's reference.
+@noThrow
+void bvk_report_execution(struct BtrcGpuFence* fence, bool hadError) {
+	if (!bvk_fence_report(fence)[0].exchange(false, MemoryOrder.ACQ_REL)) { return; }
+	uint64_t ns = ~(uint64_t)0;
+	if (!hadError) { bvk_finished_gpu_time(fence, &ns); }
+	btrcGpuTelemetryEmitExecution(ns, hadError);
 }
 
 @noThrow
@@ -1711,6 +1755,7 @@ bool bvk_encode(struct BvkEncoder* encoder, struct BtrcGpuError* error) {
 	if (!bvk_begin_commands(encoder, error)) { return false; }
 	if (device->queryFreeCount > 0) {
 		batch->querySlot = bvk_take_stamp(Span(device->queryFree), &device->queryFreeCount);
+		bvk_query_word(device, batch->querySlot)[0].fetchAdd((uint64_t)1, MemoryOrder.ACQ_REL);
 		bvk_start_stamp(encoder, batch->querySlot);
 	}
 	bvk_encode_uploads(encoder);
@@ -1824,7 +1869,7 @@ struct BtrcGpuFence* bvk_batch_submit(struct BtrcGpuBatch* batch, struct BtrcGpu
 		bvk_sync_release(device, sync);
 		return bvk_cancel_submit(batch, fence);
 	}
-	uint64_t generation = batch->querySlot < bvk_query_capacity() ? bvk_stamp_generation(device, batch->querySlot) : (uint64_t)0;
+	uint64_t generation = batch->querySlot < bvk_query_capacity() ? bvk_query_word(device, batch->querySlot)[0].load(MemoryOrder.SEQ_CST) : (uint64_t)0;
 	if (sync != null) {
 		sync->submitted = true;
 		bvk_fence_lock(device);
@@ -1841,7 +1886,9 @@ struct BtrcGpuFence* bvk_batch_submit(struct BtrcGpuBatch* batch, struct BtrcGpu
 	// retirement and destruction, which can occur in either order.
 	batch->value = value;
 	batch->sync = bvk_sync_retain(sync);
-	bvk_publish_fence(fence, report, device->lastStampEnd);
+	bvk_fence_refs(fence)[0].store(2U, MemoryOrder.RELAXED);
+	bvk_fence_report(fence)[0].store(report, MemoryOrder.RELAXED);
+	bvk_fence_previous(fence)[0].init(device->lastStampEnd);
 	batch->submission = fence;
 	batch->submittedToQueue = true;
 	batch->next = null;
@@ -1975,13 +2022,18 @@ void bvk_return_handles(struct BtrcGpuBatch* batch) {
 
 // Only a full or fragmented pool warrants a second allocation attempt.
 @noThrow
+bool bvk_pool_full(int32_t result) {
+	return result == VK_ERROR_OUT_OF_POOL_MEMORY || result == VK_ERROR_FRAGMENTED_POOL;
+}
+
+@noThrow
 bool bvk_descriptor_set(struct BvkEncoder* encoder, struct BvkDescriptorRequest* request, struct BtrcGpuError* error) {
 	struct BtrcGpuBatch* batch = encoder->batch;
 	struct BtrcGpuDevice* device = encoder->device;
 	if (batch->descriptorPoolCount > 0) {
-		int32_t result = bvk_allocate_set(batch, request);
+		int32_t result = bvk_allocate_set(batch, request, false);
 		if (result == 0) { return true; }
-		if (result != VK_ERROR_OUT_OF_POOL_MEMORY && result != VK_ERROR_FRAGMENTED_POOL) {
+		if (!bvk_pool_full(result)) {
 			return bvk_check_set(device, result, error);
 		}
 	}
@@ -1994,9 +2046,67 @@ bool bvk_descriptor_set(struct BvkEncoder* encoder, struct BvkDescriptorRequest*
 	if (device->freeDescriptorPoolCount > 0) {
 		device->freeDescriptorPoolCount--;
 		bvk_take_pool(batch, device->freeDescriptorPoolCount);
-	} else if (!bvk_create_pool(batch, error)) {
+	} else if (!bvk_check(device, bvk_create_pool(batch, false), "vkCreateDescriptorPool", error)) {
 		return false;
 	}
 	batch->descriptorPoolCount++;
-	return bvk_check_set(device, bvk_allocate_set(batch, request), error);
+	return bvk_check_set(device, bvk_allocate_set(batch, request, false), error);
+}
+
+// A transient set belongs to the batch and retires with it.
+@noThrow
+bool bvk_transient_set(struct BvkEncoder* encoder, struct BvkDescriptorRequest* request, struct BtrcGpuError* error) {
+	if (!bvk_descriptor_set(encoder, request, error)) { return false; }
+	bvk_write_set(encoder->device, request);
+	return true;
+}
+
+// The cache owns the set only after allocation succeeds. Never expose a
+// stale handle after freeing a completed entry to change its layout.
+@noThrow
+bool bvk_descriptor_cache_acquire(struct BvkEncoder* encoder, struct BvkDescriptorRequest* request,
+		uint32_t buckets, uint32_t ways, struct BtrcGpuError* error) {
+	struct BtrcGpuDevice* device = encoder->device;
+	if (device->descriptorCache == null) {
+		device->descriptorCache = (struct BvkDescriptorEntry*)calloc((size_t)buckets * (size_t)ways, sizeof(struct BvkDescriptorEntry));
+		if (device->descriptorCache == null) { return bvk_transient_set(encoder, request, error); }
+	}
+	if (!bvk_has_cache_pool(device)) {
+		int result = bvk_create_pool(encoder->batch, true);
+		if (result == VK_ERROR_DEVICE_LOST) { return bvk_check(device, result, "vkCreateDescriptorPool", error); }
+		if (result != VK_SUCCESS) { return bvk_transient_set(encoder, request, error); }
+	}
+
+	Span<const struct BvkDescriptorBindingKey> keys = Span(request->keys, request->count);
+	uint64_t hash = bvk_descriptor_key_hash(request->layoutId, request->stage, keys);
+	uint64_t submitValue = bvk_submitted(device) + (uint64_t)1;
+	bool hit = false;
+	struct BvkDescriptorEntry* slot = bvk_cache_slot(device, request, buckets, ways, hash, submitValue, &hit);
+	if (slot == null) { return bvk_transient_set(encoder, request, error); }
+	if (hit) {
+		bvk_reuse_set(request, slot);
+		return true;
+	}
+	if (slot->used && !bvk_same_layout(slot, request)) {
+		bvk_release_descriptor(device, slot);
+		slot->used = false;
+	}
+	if (slot->used) {
+		bvk_reuse_set(request, slot);
+	} else {
+		int32_t result = bvk_allocate_set(encoder->batch, request, true);
+		if (bvk_pool_full(result)) { return bvk_transient_set(encoder, request, error); }
+		if (!bvk_check_set(device, result, error)) { return false; }
+	}
+	bvk_write_set(device, request);
+	bvk_cache_set(slot, request);
+	slot->hash = hash;
+	slot->layoutId = request->layoutId;
+	slot->stage = request->stage;
+	slot->bindingCount = request->count;
+	Span<struct BvkDescriptorBindingKey> saved = Span(slot->bindings, request->count);
+	saved.copyFrom(keys);
+	slot->lastValue = submitValue;
+	slot->used = true;
+	return true;
 }

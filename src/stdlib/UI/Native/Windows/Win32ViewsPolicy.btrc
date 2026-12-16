@@ -7,7 +7,6 @@
 @noThrow void free(void* old);
 @noThrow void* memmove(void* dest, const void* source, size_t bytes);
 @noThrow void* memcpy(void* dest, const void* source, size_t bytes);
-@noThrow int winGlyphAppend(void* list, unsigned int code, int side);
 @noThrow int winToolWidth(void* bar, int index);
 @noThrow void winSetToolWidth(void* bar, int index, int width);
 @noThrow int winNextSelected(void* list, int from);
@@ -138,18 +137,50 @@ struct WinSymbol {
 
 enum { GLYPH_CHECKBOX = 0xE739, GLYPH_CHECKED = 0xE73A, GLYPH_COLLAPSED = 0xE76C, GLYPH_EXPANDED = 0xE70D, GLYPH_CLOSE = 0xE711 };
 
+@noThrow const struct WinSymbol* winGlyphNames(size_t* count);
+@noThrow void* winCreateImages(int side);
+@noThrow bool winResizeImages(void* list, int side);
+@noThrow int ImageList_Destroy(void* list);
+@noThrow int ImageList_Add(void* list, void* bitmap, void* mask);
+@noThrow int DeleteObject(void* object);
+@noThrow void* CreateCompatibleDC(void* source);
+@noThrow int DeleteDC(void* context);
+@noThrow void* SelectObject(void* context, void* object);
+@noThrow unsigned int textColour();
+@noThrow void* winSymbolFont(int height, bool legacy);
+@noThrow bool winSymbolMatches(void* context, bool legacy);
+@noThrow void* winGlyphBitmap(void* context, int side, unsigned char** pixels);
+@noThrow bool winDrawGlyph(void* context, int side, unsigned int code);
+
+// Windows silently substitutes a default font for a missing family. Check
+// the selected face before accepting either Fluent Icons or the MDL2 fallback.
 @noThrow
-unsigned int winSymbol(const struct WinSymbol* symbols, int count, const char* symbol) {
-	if (symbol == null || symbol[0] == '\0') { return 0U; }
-	int first = 0;
-	while (first < count) {
-		int middle = first + (count - first) / 2;
-		int order = strcmp(symbols[middle].name, symbol);
-		if (order == 0) { return symbols[middle].code; }
-		if (order < 0) { first = middle + 1; }
-		else { count = middle; }
+void* winExactGlyphFont(void* context, int height, bool legacy) {
+	void* font = winSymbolFont(height, legacy);
+	if (font == null) { return null; }
+	void* previous = SelectObject(context, font);
+	if (previous != null) {
+		bool exact = winSymbolMatches(context, legacy);
+		SelectObject(context, previous);
+		if (exact) { return font; }
 	}
-	return 0U;
+	DeleteObject(font);
+	return null;
+}
+
+@noThrow
+void* winGlyphFont(void* context, int height) {
+	void* font = winExactGlyphFont(context, height, false);
+	return font != null ? font : winExactGlyphFont(context, height, true);
+}
+
+@noThrow
+void* glyphFont(int height) {
+	void* context = CreateCompatibleDC(null);
+	if (context == null) { return null; }
+	void* font = winGlyphFont(context, height);
+	DeleteDC(context);
+	return font;
 }
 
 // A white GDI glyph on black contains the mask in its brightest channel.
@@ -171,9 +202,44 @@ void winTintMask(Span<unsigned char> pixels, unsigned int red, unsigned int gree
 	}
 }
 
+// Select and restore both handles within the pixel borrow. The DIB stays
+// alive until the image list has copied its premultiplied pixels.
 @noThrow
-void winTintGlyph(unsigned char* pixels, int side, unsigned int red, unsigned int green, unsigned int blue) {
-	winTintMask(Span(pixels, (size_t)side * (size_t)side * (size_t)4), red, green, blue);
+bool winRasterGlyph(void* context, void* font, void* bitmap, Span<unsigned char> pixels, int side, unsigned int code) {
+	pixels.fill((unsigned char)0);
+	void* previousBitmap = SelectObject(context, bitmap);
+	if (previousBitmap == null) { return false; }
+	void* previousFont = SelectObject(context, font);
+	bool drawn = previousFont != null && winDrawGlyph(context, side, code);
+	if (previousFont != null) { SelectObject(context, previousFont); }
+	SelectObject(context, previousBitmap);
+	if (!drawn) { return false; }
+	unsigned int color = textColour();
+	winTintMask(pixels, color & 255U, (color >> 8U) & 255U, (color >> 16U) & 255U);
+	return true;
+}
+
+@noThrow
+int winGlyphAppend(void* list, unsigned int code, int side) {
+	if (side <= 0) { return -1; }
+	unsigned long long bytes = (unsigned long long)side * (unsigned long long)side * 4ULL;
+	if ((unsigned long long)(size_t)bytes != bytes) { return -1; }
+	void* context = CreateCompatibleDC(null);
+	if (context == null) { return -1; }
+	void* font = winGlyphFont(context, side);
+	if (font == null) { DeleteDC(context); return -1; }
+	unsigned char* data = null;
+	void* bitmap = winGlyphBitmap(context, side, &data);
+	int index = -1;
+	if (bitmap != null) {
+		if (data != null && winRasterGlyph(context, font, bitmap, Span(data, (size_t)bytes), side, code)) {
+			index = ImageList_Add(list, bitmap, null);
+		}
+		DeleteObject(bitmap);
+	}
+	DeleteObject(font);
+	DeleteDC(context);
+	return index;
 }
 
 struct Glyphs {
@@ -184,25 +250,70 @@ struct Glyphs {
 };
 
 @noThrow
+bool glyphsInit(struct Glyphs* glyphs, void* owner) {
+	glyphs->side = pixels(owner, 16.0);
+	glyphs->list = winCreateImages(glyphs->side);
+	return glyphs->list != null;
+}
+
+@noThrow
+void glyphsFree(struct Glyphs* glyphs) {
+	if (glyphs->list != null) { ImageList_Destroy(glyphs->list); }
+	glyphs->list = null;
+	glyphs->count = 0;
+}
+
+@noThrow
 int glyphAdd(struct Glyphs* glyphs, unsigned int code) {
 	if (code == 0U || glyphs->list == null) { return -1; }
-	for (int index = 0; index < glyphs->count; index++) {
-		if (glyphs->codes[index] == code) { return index; }
+	Span<unsigned int> codes = Span(glyphs->codes);
+	size_t used = (size_t)glyphs->count;
+	if (used > codes.length) { return -1; }
+	for (size_t i = 0; i < used; i++) {
+		if (codes.getOr(i, 0U) == code) { return (int)i; }
 	}
-	if (glyphs->count == (int)(sizeof(glyphs->codes) / sizeof(unsigned int))) { return -1; }
+	if (used == codes.length) { return -1; }
 	int index = winGlyphAppend(glyphs->list, code, glyphs->side);
 	if (index != glyphs->count) { return -1; }
-	glyphs->codes[index] = code;
+	codes.trySet(used, code);
 	glyphs->count++;
 	return index;
 }
 
+// The host owns a sorted, immutable table of Segoe Fluent glyph names.
 @noThrow
-void winRebuildGlyphs(struct Glyphs* glyphs) {
-	int count = glyphs->count;
+int glyphIndex(struct Glyphs* glyphs, const char* symbol) {
+	if (symbol == null || symbol[0] == '\0') { return -1; }
+	size_t count = 0;
+	const struct WinSymbol* names = winGlyphNames(&count);
+	Span<const struct WinSymbol> entries = Span(names, count);
+	struct WinSymbol empty = {};
+	size_t first = 0;
+	size_t end = entries.length;
+	while (first < end) {
+		size_t middle = first + ((end - first) >> (size_t)1);
+		struct WinSymbol entry = entries.getOr(middle, empty);
+		int order = strcmp(entry.name, symbol);
+		if (order == 0) { return glyphAdd(glyphs, entry.code); }
+		if (order < 0) { first = middle + (size_t)1; }
+		else { end = middle; }
+	}
+	return -1;
+}
+
+// Rebuild in insertion order so the image indices held by native controls
+// stay valid across theme and DPI changes.
+@noThrow
+void glyphsRedraw(struct Glyphs* glyphs, void* owner) {
+	if (glyphs->list == null) { return; }
+	int side = pixels(owner, 16.0);
+	if (!winResizeImages(glyphs->list, side)) { return; }
+	glyphs->side = side;
+	Span<unsigned int> codes = Span(glyphs->codes);
+	size_t used = (size_t)glyphs->count;
 	glyphs->count = 0;
-	for (int index = 0; index < count; index++) {
-		if (winGlyphAppend(glyphs->list, glyphs->codes[index], glyphs->side) != index) { break; }
+	for (size_t i = 0; i < used && i < codes.length; i++) {
+		if (winGlyphAppend(glyphs->list, codes.getOr(i, 0U), side) != (int)i) { break; }
 		glyphs->count++;
 	}
 }
@@ -357,11 +468,16 @@ int toolbarIndex(const struct WinTools* tools, int item) {
 }
 
 @noThrow
-void winFreeTools(struct WinTools* tools) {
-	for (int index = 0; index < tools->count; index++) {
-		free(tools->items[index].label);
-		free(tools->items[index].tip);
+void winFreeToolText(Span<struct ToolItem> items) {
+	for item in items {
+		free(item.label);
+		free(item.tip);
 	}
+}
+
+@noThrow
+void winFreeTools(struct WinTools* tools) {
+	winFreeToolText(Span(tools->items, (size_t)tools->count));
 	free(tools->items);
 }
 
@@ -381,17 +497,21 @@ struct WinBarLayout winArrangeBar(struct WinTools* tools, void* bar, int width, 
 	int inside = width > pad * 2 ? width - pad * 2 : 0;
 	int remaining = inside;
 	int flexible = 0;
-	for (int index = 0; index < tools->count; index++) {
-		if (tools->items[index].flexible) { flexible++; }
+	Span<struct ToolItem> items = Span(tools->items, (size_t)tools->count);
+	struct ToolItem empty = {};
+	for (size_t i = 0; i < items.length; i++) {
+		struct ToolItem item = items.getOr(i, empty);
+		if (item.flexible) { flexible++; }
 		else {
-			int used = winToolWidth(bar, index);
+			int used = winToolWidth(bar, (int)i);
 			remaining = used < remaining ? remaining - used : 0;
 		}
 	}
 	if (flexible > 0) {
 		int share = (int)((double)remaining / (double)flexible);
-		for (int index = 0; index < tools->count; index++) {
-			if (tools->items[index].flexible) { winSetToolWidth(bar, index, share); }
+		for (size_t i = 0; i < items.length; i++) {
+			struct ToolItem item = items.getOr(i, empty);
+			if (item.flexible) { winSetToolWidth(bar, (int)i, share); }
 		}
 	}
 	int field = viewPixels(scale, 30.0);
@@ -939,7 +1059,8 @@ int winRowImage(const struct WinRows* table, struct WinOutline outline, const st
 
 @noThrow bool winViewport(void* list, int* first, int* count);
 @noThrow bool winPostSelection(struct BtrcShimControl* control);
-@noThrow void tableEditBegin(struct Table* table, int row, int index, int column);
+@noThrow void* winCreateEditor(void* list, void* container, int row, int index, void* text);
+@noThrow void winActivateEditor(struct Table* table);
 @noThrow void winClearSelection(void* list);
 @noThrow int DestroyWindow(void* handle);
 @noThrow void* SetFocus(void* handle);
@@ -999,6 +1120,20 @@ void tableEditEnd(struct Table* table, bool save) {
 	}
 	DestroyWindow(editor);
 	SetFocus(table->list);
+}
+
+@noThrow
+void tableEditBegin(struct Table* table, int row, int index, int column) {
+	tableEditEnd(table, true);
+	struct Cell* source = winCell(&table->model, winRow(&table->model, row), index);
+	void* text = source == null ? null : source->text;
+	void* editor = winCreateEditor(table->list, controlHandle(table->head.control), row, index, text);
+	if (editor == null) { return; }
+	// Publish the complete edit before activating it can trigger focus messages.
+	table->editor = editor;
+	table->editRow = row;
+	table->editColumn = column;
+	winActivateEditor(table);
 }
 
 @noThrow
@@ -1383,12 +1518,27 @@ struct Tabs {
 };
 
 @noThrow void* GetCapture();
-@noThrow void tabsSetText(struct Tabs* tabs, int index);
+@noThrow void winTabText(void* strip, int index, void* text, int image, int tab);
 @noThrow void winMarkTab(void* strip, int index);
 @noThrow int winTabHit(void* strip, int x, int y);
-@noThrow bool winCloseHit(struct Tabs* tabs, int index, int x, int y);
+@noThrow bool winTabBounds(void* strip, int index, struct WinRect* target);
 @noThrow void btrcWinReshapeAbove(void* handle);
 @noThrow void* btrcWinControlHandle(struct BtrcShimControl* control);
+
+// Owner drawing and notifications may reference a tab removed by a prior
+// event. Read a bounded value before entering a synchronous native call.
+@noThrow
+struct Tab winTabAt(struct Tabs* tabs, int index) {
+	struct Tab empty = {};
+	Span<struct Tab> entries = Span(tabs->model.tabs, (size_t)tabs->model.count);
+	return entries.getOr((size_t)index, empty);
+}
+
+@noThrow
+void tabsSetText(struct Tabs* tabs, int index) {
+	struct Tab tab = winTabAt(tabs, index);
+	if (tab.host != null) { winTabText(tabs->strip, index, tab.label, tab.image, tab.tab); }
+}
 
 @noThrow
 bool winSwitchTab(struct Tabs* tabs, int index, bool userAction) {
@@ -1403,10 +1553,10 @@ bool winSwitchTab(struct Tabs* tabs, int index, bool userAction) {
 @noThrow
 bool winTabPress(struct Tabs* tabs, int x, int y, bool middle) {
 	int index = winTabHit(tabs->strip, x, y);
-	if (index < 0 || index >= tabs->model.count) { return false; }
-	struct Tab* tab = &tabs->model.tabs[index];
-	if (tab->closable && (middle || winCloseHit(tabs, index, x, y))) {
-		winViewEvent(&tabs->head, BTRC_SHIM_EVENT_TAB_CLOSE_REQUESTED, tab->tab, 0, 0);
+	struct Tab tab = winTabAt(tabs, index);
+	if (tab.host == null) { return false; }
+	if (tab.closable && (middle || winCloseHit(tabs, index, x, y))) {
+		winViewEvent(&tabs->head, BTRC_SHIM_EVENT_TAB_CLOSE_REQUESTED, tab.tab, 0, 0);
 		return true;
 	}
 	if (!middle && tabs->model.style == WIN_TAB_DOCUMENTS) {
@@ -1456,25 +1606,49 @@ struct WinRect winCloseRect(struct WinRect item, double scale) {
 	return box;
 }
 
+@noThrow
+bool winCloseHit(struct Tabs* tabs, int index, int x, int y) {
+	struct WinRect item = {};
+	if (!winTabBounds(tabs->strip, index, &item)) { return false; }
+	struct WinRect rect = winCloseRect(item, btrcWinScale(tabs->strip));
+	return x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom;
+}
+
 struct WinTabDrawing {
+	bool valid;
 	struct WinRect text;
+	struct WinRect close;
+	void* label;
+	int titleLength;
+	void* closeFont;
+	void* images;
+	int image;
 	int iconX;
 	int iconY;
 };
 
 @noThrow
-struct WinTabDrawing winTabDrawing(const struct Tab* tab, struct WinRect rect, int side, double scale) {
+struct WinTabDrawing winTabDrawing(struct Tabs* tabs, int index, struct WinRect rect) {
 	struct WinTabDrawing drawing = {};
+	struct Tab tab = winTabAt(tabs, index);
+	if (tab.host == null) { return drawing; }
+	double scale = btrcWinScale(tabs->strip);
+	drawing.valid = true;
 	drawing.text = rect;
 	drawing.text.left += viewPixels(scale, 10.0);
-	if (tab->image >= 0) {
+	drawing.label = tab.label;
+	drawing.titleLength = tab.titleLength;
+	if (tab.image >= 0) {
+		drawing.images = tabs->glyphs.list;
+		drawing.image = tab.image;
 		drawing.iconX = drawing.text.left;
-		drawing.iconY = (rect.top + rect.bottom - side) / 2;
-		drawing.text.left += side + viewPixels(scale, 6.0);
+		drawing.iconY = (rect.top + rect.bottom - tabs->glyphs.side) / 2;
+		drawing.text.left += tabs->glyphs.side + viewPixels(scale, 6.0);
 	}
-	if (tab->closable) {
-		struct WinRect close = winCloseRect(rect, scale);
-		drawing.text.right = close.left;
+	if (tab.closable) {
+		drawing.closeFont = tabs->closeFont;
+		drawing.close = winCloseRect(rect, scale);
+		drawing.text.right = drawing.close.left;
 	}
 	if (drawing.text.right < drawing.text.left) { drawing.text.right = drawing.text.left; }
 	return drawing;
@@ -1490,8 +1664,9 @@ void winTabTitle(struct Tab* tab, void* label, size_t length) {
 	if (!tab->closable || length > (size_t)2147483640) { return; }
 	unsigned short* text = (unsigned short*)realloc(label, (length + (size_t)7) * sizeof(unsigned short));
 	if (text == null) { return; }
-	for (int i = 0; i < 6; i++) { text[length + (size_t)i] = (unsigned short)32; }
-	text[length + (size_t)6] = (unsigned short)0;
+	Span<unsigned short> padded = Span(text, length + (size_t)7);
+	for (size_t i = length; i < length + (size_t)6; i++) { padded.trySet(i, (unsigned short)32); }
+	padded.trySet(length + (size_t)6, (unsigned short)0);
 	tab->label = text;
 }
 
@@ -1602,6 +1777,51 @@ int winBackdropType(int kind) {
 	return kind >= 0 && kind < 4 ? materials[kind] : 0;
 }
 
+struct WinBackdrop {
+	char reason[160];
+	bool missingWindow;
+};
+
+@noThrow struct WinBackdrop* winBackdropState();
+@noThrow int winApplyBackdrop(void* handle, int type);
+@noThrow unsigned int btrcWinBuild();
+@noThrow int snprintf(char* output, size_t capacity, const char* format, unsigned int value);
+
+@noThrow
+bool btrcShimWindowSetBackdrop(struct BtrcShimWindow* window, int kind) {
+	struct WinBackdrop* state = winBackdropState();
+	state->missingWindow = window == null;
+	if (state->missingWindow) { return false; }
+	unsigned int build = btrcWinBuild();
+	if (build < 22621U) {
+		snprintf(state->reason, sizeof(state->reason), "Windows 11 22H2 (build 22621) or later draws system backdrops; this is build %u", build);
+		return false;
+	}
+	int material = winBackdropType(kind);
+	if (material == 0) {
+		if (kind < 0) {
+			snprintf(state->reason, sizeof(state->reason), "backdrop -%u is not one of BtrcShimBackdrop", 0U - (unsigned int)kind);
+		} else {
+			snprintf(state->reason, sizeof(state->reason), "backdrop %u is not one of BtrcShimBackdrop", (unsigned int)kind);
+		}
+		return false;
+	}
+	int result = winApplyBackdrop(window->handle, material);
+	if (result < 0) {
+		snprintf(state->reason, sizeof(state->reason), "the desktop window manager refused the backdrop (0x%08x)", (unsigned int)result);
+		return false;
+	}
+	state->reason[0] = '\0';
+	return true;
+}
+
+@noThrow
+const char* btrcShimBackdropLimitation() {
+	struct WinBackdrop* state = winBackdropState();
+	if (state->missingWindow) { return "there is no window"; }
+	return state->reason;
+}
+
 struct Host {
 	struct View head;
 	struct BtrcWinPlacement placement;
@@ -1628,6 +1848,27 @@ struct Host {
 @noThrow int IsWindowEnabled(void* handle);
 @noThrow int SetWindowTextW(void* handle, const void* text);
 @noThrow struct View* viewOf(void* handle);
+@noThrow bool winControlTakesReturn(void* handle);
+@noThrow void winSendCancel(void* root);
+@noThrow int IsDialogMessageW(void* root, void* message);
+
+enum { WIN_KEY_TAB = 9, WIN_KEY_RETURN = 13, WIN_KEY_ESCAPE = 27 };
+
+// Popovers and dialogs share Escape and native tab traversal. Only dialogs
+// dispatch Return to a preferred button after checking the focused control.
+@noThrow
+bool winFrameKey(void* root, void* target, int key, void* message) {
+	if (key != WIN_KEY_TAB && key != WIN_KEY_ESCAPE && key != WIN_KEY_RETURN) { return false; }
+	struct View* view = viewOf(root);
+	if (view == null || (view->kind != VIEW_HOST && view->kind != VIEW_DIALOG)) { return false; }
+	if (key == WIN_KEY_TAB) { return IsDialogMessageW(root, message) != 0; }
+	if (key == WIN_KEY_ESCAPE) {
+		winSendCancel(root);
+		return true;
+	}
+	if (view->kind != VIEW_DIALOG) { return false; }
+	return winDialogAction((struct Dialog*)view, target, winControlTakesReturn(target));
+}
 
 @noThrow
 void* copyWide(const char* text) { return btrcWinWide(text == null ? "" : text); }
@@ -1721,7 +1962,6 @@ void hostAdopt(struct BtrcShimControl* control, struct BtrcShimWindow* window) {
 	hostReportFrame(host);
 }
 
-@noThrow int glyphIndex(struct Glyphs* glyphs, const char* symbol);
 @noThrow bool winInsertColumn(void* list, int index, void* title, int width);
 @noThrow void winSetRowCount(void* list, int count);
 @noThrow void winRedrawRows(void* list, int first, int last);
@@ -1950,7 +2190,7 @@ void btrcShimDialogClose(struct BtrcShimControl* control) {
 @noThrow void winToolLabel(void* bar, int index, void* text);
 @noThrow int winBarHeight(void* bar);
 @noThrow void winBarPlace(struct Toolbar* toolbar, void* container, const struct WinBarLayout* layout, int width, int height);
-@noThrow void winSearchPlace(struct Toolbar* toolbar, int index, void* container, const struct WinBarLayout* layout);
+@noThrow void winSearchPlace(void* bar, int index, void* search, void* container, const struct WinBarLayout* layout);
 
 @noThrow
 void toolbarLayout(struct Toolbar* toolbar) {
@@ -1965,7 +2205,7 @@ void toolbarLayout(struct Toolbar* toolbar) {
 	struct ToolItem empty = {};
 	for (size_t i = 0; i < items.length; i++) {
 		struct ToolItem item = items.getOr(i, empty);
-		if (item.search != null) { winSearchPlace(toolbar, (int)i, container, &layout); }
+		if (item.search != null) { winSearchPlace(toolbar->bar, (int)i, item.search, container, &layout); }
 	}
 	if (layout.resized && toolbar->window->split != null) {
 		struct Split* split = splitOf(toolbar->window->split);
@@ -2117,7 +2357,7 @@ double btrcShimToolbarContentInset(struct BtrcShimControl* control) {
 
 @noThrow void winPlaceSplit(void* handle, int top, int width, int height);
 @noThrow void winPlacePage(void* handle, int x, int y, int width, int height, bool shown);
-@noThrow bool winTreeCreate(struct Split* split, void* container);
+@noThrow bool winTreeCreate(struct Split* split, void* container, int rowHeight);
 @noThrow void* winTreeAdd(void* list, void* parent, int item, void* text, int image);
 @noThrow void winTreeExpand(void* list, void* node);
 @noThrow void winTreeSelect(void* list, void* node);
@@ -2222,7 +2462,11 @@ void btrcShimSplitAddItem(struct BtrcShimControl* control, int item, int parent,
 	if (split == null || !winPrepareTreeNode(&split->model, item)) { return; }
 	void* container = btrcWinControlHandle(control);
 	if (split->list == null) {
-		if (!winTreeCreate(split, container)) { return; }
+		if (!glyphsInit(&split->glyphs, container)) { return; }
+		if (!winTreeCreate(split, container, pixels(container, 36.0))) {
+			glyphsFree(&split->glyphs);
+			return;
+		}
 		splitLayout(split);
 	}
 	void* parentNode = parent < 0 ? null : winTreeNode(&split->model, parent);
@@ -2283,7 +2527,9 @@ void hostReportFrame(struct Host* host) {
 @noThrow void winDetachHost(void* handle);
 @noThrow void winRemoveEditor(void* handle);
 @noThrow void winRemoveStrip(void* handle);
-@noThrow void glyphsFree(struct Glyphs* glyphs);
+@noThrow void winExplorerLook(void* handle);
+@noThrow void splitListColours(struct Split* split);
+@noThrow void tableColours(struct Table* table);
 @noThrow bool winCreateToolbar(struct Toolbar* toolbar, void* container);
 @noThrow bool winCreateTable(struct Table* table, void* container);
 @noThrow bool winCreateTabs(struct Tabs* tabs, void* container);
@@ -2295,8 +2541,44 @@ void hostReportFrame(struct Host* host) {
 @noThrow void winFrameSize(void* frame, int width, int height);
 
 @noThrow void* btrcWinNurseryWindow();
-@noThrow int DeleteObject(void* object);
-@noThrow void btrcWinViewsResized(struct BtrcShimWindow* window);
+
+// Native notifications may arrive while the view is still creating its
+// children. In particular, passing a missing child to InvalidateRect would
+// repaint every window on the desktop.
+@noThrow
+void winRefreshTheme(struct View* view, void* owner) {
+	if (view->kind == VIEW_TABLE) {
+		struct Table* table = tableOf(view->control);
+		if (table == null || table->list == null) { return; }
+		tableColours(table);
+		glyphsRedraw(&table->glyphs, owner);
+	} else if (view->kind == VIEW_SPLIT) {
+		struct Split* split = splitOf(view->control);
+		if (split == null || split->list == null) { return; }
+		splitListColours(split);
+		glyphsRedraw(&split->glyphs, owner);
+	} else if (view->kind == VIEW_TABS) {
+		struct Tabs* tabs = tabsOf(view->control);
+		if (tabs == null || tabs->strip == null || tabs->add == null) { return; }
+		glyphsRedraw(&tabs->glyphs, owner);
+		winExplorerLook(tabs->add);
+		InvalidateRect(tabs->strip, null, 1);
+	} else if (view->kind == VIEW_TOOLBAR) {
+		struct Toolbar* toolbar = toolbarOf(view->control);
+		if (toolbar == null || toolbar->bar == null) { return; }
+		glyphsRedraw(&toolbar->glyphs, owner);
+		winExplorerLook(toolbar->bar);
+		InvalidateRect(toolbar->bar, null, 1);
+	}
+}
+
+@noThrow
+void winResizeViews(struct BtrcShimWindow* window) {
+	struct Toolbar* toolbar = toolbarOf(window->toolbar);
+	if (toolbar != null) { toolbarLayout(toolbar); }
+	struct Split* split = splitOf(window->split);
+	if (split != null) { splitLayout(split); }
+}
 
 @noThrow
 void hostRelease(void* extension) {
@@ -2403,12 +2685,12 @@ struct BtrcShimControl* btrcShimToolbarCreate(struct BtrcShimWindow* window, uns
 	void* container = btrcWinControlHandle(control);
 	SetParent(container, window->handle);
 	btrcWinControlAdopt(control, window);
-	if (!winCreateToolbar(toolbar, container)) {
+	if (!glyphsInit(&toolbar->glyphs, container) || !winCreateToolbar(toolbar, container)) {
 		btrcShimControlDestroy(control);
 		return null;
 	}
 	window->toolbar = control;
-	btrcWinViewsResized(window);
+	winResizeViews(window);
 	return control;
 }
 
@@ -2424,7 +2706,7 @@ struct BtrcShimControl* btrcShimTableCreate(unsigned int id, bool outline) {
 		return null;
 	}
 	void* container = btrcWinControlHandle(control);
-	if (!winCreateTable(table, container)) {
+	if (!glyphsInit(&table->glyphs, container) || !winCreateTable(table, container)) {
 		btrcShimControlDestroy(control);
 		return null;
 	}
@@ -2443,7 +2725,7 @@ struct BtrcShimControl* btrcShimTabsCreate(unsigned int id, int style) {
 		return null;
 	}
 	void* container = btrcWinControlHandle(control);
-	if (!winCreateTabs(tabs, container)) {
+	if (!glyphsInit(&tabs->glyphs, container) || !winCreateTabs(tabs, container)) {
 		btrcShimControlDestroy(control);
 		return null;
 	}
@@ -2658,7 +2940,7 @@ void tabsShowPage(struct Tabs* tabs, struct BtrcShimControl* previous, struct Bt
 	btrcWinReshapeAbove(controlHandle(tabs->head.control));
 }
 
-@noThrow void winArrangeStrip(struct Tabs* tabs, const struct WinTabLayout* layout);
+@noThrow void winPlaceAddButton(void* handle, const struct WinTabLayout* layout);
 
 @noThrow
 void tabsLayout(struct Tabs* tabs, struct BtrcShimControl* inserted) {
@@ -2667,7 +2949,13 @@ void tabsLayout(struct Tabs* tabs, struct BtrcShimControl* inserted) {
 	int height = 0;
 	if (!winClientSize(container, &width, &height)) { return; }
 	struct WinTabLayout layout = winTabLayout(&tabs->model, width, height, btrcWinScale(tabs->strip));
-	winArrangeStrip(tabs, &layout);
+	if (layout.refreshFont) {
+		if (tabs->closeFont != null) { DeleteObject(tabs->closeFont); }
+		tabs->closeFont = glyphFont(tabs->model.closeSize);
+	}
+	struct WinBox strip = {0, 0, layout.strip, layout.row};
+	winPlaceBox(tabs->strip, &strip);
+	if (tabs->add != null) { winPlaceAddButton(tabs->add, &layout); }
 	struct BtrcShimControl* active = winActivePage(&tabs->model);
 	Span<struct Tab> entries = Span(tabs->model.tabs, (size_t)tabs->model.count);
 	size_t count = inserted == null ? entries.length : (size_t)1;

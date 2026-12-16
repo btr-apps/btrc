@@ -2,6 +2,7 @@
  * open input runs the system's callback on a thread WinMM owns; the callback
  * stamps the message with the performance counter and queues it. */
 #include <windows.h>
+#include "../../../System/Platform/Windows/PerformanceClock.h"
 #include "../Native/MidiCorePrivate.h"
 #include <stdbool.h>
 
@@ -47,20 +48,7 @@ int btrcPlatformMidiVirtualPorts(void) { return 0; }
 int btrcPlatformMidiStart(void) { return BTRC_MIDI_OK; }
 void btrcPlatformMidiStop(void) {}
 
-unsigned long long btrcPlatformMidiNow(void) {
-    static atomic_ullong cached;
-    unsigned long long rate = atomic_load_explicit(&cached, memory_order_relaxed);
-    if (!rate) {
-        LARGE_INTEGER frequency;
-        if (!QueryPerformanceFrequency(&frequency) || frequency.QuadPart <= 0) return 0;
-        rate = (unsigned long long)frequency.QuadPart;
-        atomic_store_explicit(&cached, rate, memory_order_relaxed);
-    }
-    LARGE_INTEGER time;
-    QueryPerformanceCounter(&time);
-    unsigned long long ticks = (unsigned long long)time.QuadPart;
-    return midiPortTicks(ticks, 1000000000ULL, rate);
-}
+unsigned long long btrcPlatformMidiNow(void) { return winPerformanceNow(); }
 
 static void utf8Name(const WCHAR *wide, char *name) {
     if (WideCharToMultiByte(CP_UTF8, 0, wide, -1, name, WIN_MIDI_NAME, NULL, NULL) <= 0) name[0] = '\0';

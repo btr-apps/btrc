@@ -22,8 +22,8 @@ static int winPrefixCompare(const wchar_t *text, const wchar_t *prefix, size_t c
     return _wcsnicmp(text, prefix, count);
 }
 static wchar_t *winDuplicate(const wchar_t *text) { return _wcsdup(text); }
-static bool winDevices(Search *search, int vendor, int product, wchar_t *prefix) {
-    swprintf(prefix, 32, L"USB\\VID_%04X&PID_%04X", (unsigned)vendor, (unsigned)product);
+static bool winDevices(Search *search, int vendor, int product, wchar_t *prefix, size_t capacity) {
+    if (swprintf(prefix, capacity, L"USB\\VID_%04X&PID_%04X", (unsigned)vendor, (unsigned)product) < 0) return false;
     search->devices = SetupDiGetClassDevsW(NULL, L"USB", NULL, DIGCF_ALLCLASSES | DIGCF_PRESENT);
     search->device.cbSize = sizeof(search->device);
     return search->devices != INVALID_HANDLE_VALUE;
@@ -33,42 +33,13 @@ static bool winNextDevice(Search *search, unsigned index) {
 }
 static void winEndDevices(Search *search) { SetupDiDestroyDeviceInfoList(search->devices); }
 
-static wchar_t *property(HDEVINFO devices, SP_DEVINFO_DATA *device, DWORD key, DWORD expected) {
-    DWORD size = 0, type = 0;
-    SetupDiGetDeviceRegistryPropertyW(devices, device, key, &type, NULL, 0, &size);
-    if (!size) return NULL;
-    wchar_t *value = calloc(1, (size_t)size + 2 * sizeof(wchar_t));
-    if (value && SetupDiGetDeviceRegistryPropertyW(devices, device, key, &type, (BYTE *)value, size, NULL)
-        && type == expected) return value;
-    free(value);
-    return NULL;
-}
-
-static bool winService(Search *search) {
-    wchar_t *service = property(search->devices, &search->device, SPDRP_SERVICE, REG_SZ);
-    bool supported = service && !_wcsicmp(service, L"WinUSB");
-    free(service);
-    return supported;
-}
-static wchar_t *winHardwareIds(Search *search) {
-    return property(search->devices, &search->device, SPDRP_HARDWAREID, REG_MULTI_SZ);
-}
+static bool winReadProperty(void *source, int kind, uint16_t *data, unsigned int *bytes);
+static bool winServiceName(const wchar_t *name) { return _wcsicmp(name, L"WinUSB") == 0; }
 static void *winKey(Search *search) {
     HKEY key = SetupDiOpenDevRegKey(search->devices, &search->device, DICS_FLAG_GLOBAL, 0, DIREG_DEV, KEY_READ);
     return key == INVALID_HANDLE_VALUE ? NULL : key;
 }
 static void winEndKey(HKEY key) { RegCloseKey(key); }
-static wchar_t *winGuids(HKEY key, bool plural) {
-    const wchar_t *name = plural ? L"DeviceInterfaceGUIDs" : L"DeviceInterfaceGUID";
-    DWORD size = 0, type = 0;
-    if (RegQueryValueExW(key, name, NULL, &type, NULL, &size) != ERROR_SUCCESS ||
-        (type != REG_MULTI_SZ && type != REG_SZ)) return NULL;
-    wchar_t *value = calloc(1, (size_t)size + 2 * sizeof(wchar_t));
-    if (value && RegQueryValueExW(key, name, NULL, &type, (BYTE *)value, &size) == ERROR_SUCCESS &&
-        (type == REG_MULTI_SZ || type == REG_SZ)) return value;
-    free(value);
-    return NULL;
-}
 static bool winPaths(Search *search, wchar_t *text) {
     if (FAILED(CLSIDFromString(text, &search->guid))) return false;
     search->interfaces = SetupDiGetClassDevsW(&search->guid, NULL, NULL, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
@@ -91,15 +62,22 @@ static void *winPath(Search *search, const wchar_t **candidate) {
     return detail;
 }
 static void winEndPaths(Search *search) { SetupDiDestroyDeviceInfoList(search->interfaces); }
-static char *winText(const wchar_t *path) {
-    int bytes = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, path, -1, NULL, 0, NULL, NULL);
-    char *utf8 = bytes ? malloc((size_t)bytes) : NULL;
-    if (utf8 && !WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, path, -1, utf8, bytes, NULL, NULL)) {
-        free(utf8);
-        utf8 = NULL;
-    }
-    return utf8;
+static int winEncode(const wchar_t *path, char *text, int bytes) {
+    return WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, path, -1, text, bytes, NULL, NULL);
 }
+static int winDecode(const char *location, wchar_t *path, int units) {
+    return MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, location, -1, path, units);
+}
+static void *winFile(const wchar_t *path) {
+    HANDLE file = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                              NULL, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
+    return file == INVALID_HANDLE_VALUE ? NULL : file;
+}
+static void *winInitialize(void *file) {
+    WINUSB_INTERFACE_HANDLE primary;
+    return WinUsb_Initialize(file, &primary) ? primary : NULL;
+}
+static void winCloseFile(void *file) { CloseHandle(file); }
 static int winNumber(void *claim) {
     USB_INTERFACE_DESCRIPTOR descriptor;
     return WinUsb_QueryInterfaceSettings(claim, 0, &descriptor) ? descriptor.bInterfaceNumber : -1;
@@ -159,6 +137,25 @@ static long long winResult(void *primary, OVERLAPPED *operation) {
 static void winEndOperation(OVERLAPPED *operation) { CloseHandle(operation->hEvent); }
 #include "WinUsbPolicy.generated.h"
 
+/* SetupAPI reports the required size with ERROR_INSUFFICIENT_BUFFER.
+ * RegQueryValueExW succeeds on its size query. */
+static bool winReadProperty(void *source, int kind, uint16_t *data, unsigned int *bytes) {
+    DWORD size = *bytes, type = 0;
+    if (kind == WIN_PROPERTY_SERVICE || kind == WIN_PROPERTY_HARDWARE_IDS) {
+        Search *search = source;
+        DWORD property = kind == WIN_PROPERTY_SERVICE ? SPDRP_SERVICE : SPDRP_HARDWAREID;
+        BOOL ok = SetupDiGetDeviceRegistryPropertyW(search->devices, &search->device, property,
+                                                    &type, (BYTE *)data, size, &size);
+        *bytes = size;
+        if (!data) return ok || GetLastError() == ERROR_INSUFFICIENT_BUFFER;
+        return ok && type == (kind == WIN_PROPERTY_SERVICE ? REG_SZ : REG_MULTI_SZ);
+    }
+    const wchar_t *name = kind == WIN_PROPERTY_INTERFACE_GUIDS ? L"DeviceInterfaceGUIDs" : L"DeviceInterfaceGUID";
+    if (RegQueryValueExW(source, name, NULL, &type, (BYTE *)data, &size) != ERROR_SUCCESS) return false;
+    *bytes = size;
+    return type == REG_MULTI_SZ || type == REG_SZ;
+}
+
 static long long usbRequest(void *device, void *primary, void *target, int type, int request, int value,
                             int index, unsigned char *data, int length, int timeout) {
     WINUSB_SETUP_PACKET setup = {.RequestType = type, .Request = request, .Value = value, .Index = index, .Length = length};
@@ -186,17 +183,9 @@ char *btrcUSBHostFind(int vendor, int product) {
     return winFind(&search, vendor, product);
 }
 long long btrcUSBHostOpen(const char *location) {
-    if (!location) return -1;
-    int chars = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, location, -1, NULL, 0);
-    wchar_t *path = chars ? calloc((size_t)chars, sizeof(*path)) : NULL;
-    if (!path) return -1;
-    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, location, -1, path, chars)) { free(path); return -1; }
-    HANDLE file = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                              NULL, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
-    free(path);
-    if (file == INVALID_HANDLE_VALUE) return -1;
-    WINUSB_INTERFACE_HANDLE primary;
-    if (!WinUsb_Initialize(file, &primary)) { CloseHandle(file); return -1; }
+    void *primary = NULL;
+    void *file = winOpen(location, &primary);
+    if (!file) return -1;
     UsbHostState *host = usbOwn(file, primary, true);
     return host ? (long long)(intptr_t)host : -1;
 }

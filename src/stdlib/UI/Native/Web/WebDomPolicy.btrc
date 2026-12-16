@@ -1,29 +1,36 @@
 //! Shared DOM and driver input policy and the browserless pixel compositor.
-//! The host supplies the driver callback and variadic number formatting.
+//! The host supplies browser primitives, static storage and number formatting.
 
 @noThrow void* malloc(size_t bytes);
 @noThrow void free(void* ptr);
-@noThrow void* memcpy(void* destination, const void* source, size_t bytes);
 @noThrow size_t strlen(const char* text);
-@noThrow void webDispatch();
+@noThrow void btrcJsDriverInstall();
+@noThrow void btrcJsDriverUninstall();
 @noThrow void webJsonInt(void* output, int value);
 @noThrow void webJsonFrame(void* output, double x, double y, double width, double height);
 @noThrow void btrcJsonAppendStr(void* output, const char* text);
 @noThrow void btrcJsonAppendEscaped(void* output, const char* text);
 
 struct BtrcWebDriverState {
+	CFunction<void> handler;
 	const char* currentRequest;
 	char* lastResponse;
 	char* inspectBuf;
 };
 
 @noThrow
-char* webDupString(const char* src, size_t length) {
-	char* copy = (char*)malloc(length + (size_t)1);
+char* webDupRange(Span<const char> text) {
+	if (text.length == ~(size_t)0) { return null; }
+	char* copy = (char*)malloc(text.length + (size_t)1);
 	if (copy == null) { return null; }
-	if (length > (size_t)0 && src != null) { memcpy(copy, src, length); }
-	copy[length] = 0;
+	if (!Span(copy, text.length).copyFrom(text)) { free(copy); return null; }
+	copy[text.length] = 0;
 	return copy;
+}
+
+@noThrow
+char* webDupString(const char* text) {
+	return webDupRange(Span(text, strlen(text)));
 }
 
 @noThrow
@@ -683,8 +690,24 @@ int btrcWebShortcutRow(const struct BtrcWebDomMenu* menu, int keyCode, int modif
 	return -1;
 }
 
+@noThrow struct BtrcWebDriverState* webDriver();
+
 @noThrow
-void webDriverStop(struct BtrcWebDriverState* driver) {
+bool btrcWebDriverIsRunning() { return webDriver()->handler != (CFunction<void>)null; }
+
+@noThrow
+bool btrcWebDriverStart(CFunction<void> handler) {
+	if (handler == (CFunction<void>)null) { return false; }
+	webDriver()->handler = handler;
+	btrcJsDriverInstall();
+	return true;
+}
+
+@noThrow
+void btrcWebDriverStop() {
+	struct BtrcWebDriverState* driver = webDriver();
+	if (btrcWebDriverIsRunning()) { btrcJsDriverUninstall(); }
+	driver->handler = (CFunction<void>)null;
 	driver->currentRequest = null;
 	free(driver->lastResponse);
 	driver->lastResponse = null;
@@ -695,7 +718,7 @@ void webDriverStop(struct BtrcWebDriverState* driver) {
 @noThrow
 void webSetResponse(struct BtrcWebDriverState* driver, const char* json) {
 	const char* response = json != null ? json : "{\"ok\":true}";
-	char* copy = webDupString(response, strlen(response));
+	char* copy = webDupString(response);
 	free(driver->lastResponse);
 	driver->lastResponse = copy;
 }
@@ -703,14 +726,15 @@ void webSetResponse(struct BtrcWebDriverState* driver, const char* json) {
 // Keep the previous reply alive through the callback. Its public borrowed
 // pointer can be passed back as the next request.
 @noThrow
-const char* webSend(struct BtrcWebDriverState* driver, const char* request, bool running) {
-	if (!running) { return "{\"ok\":false,\"error\":\"web app driver is not running\"}"; }
+const char* btrcWebDriverSendJson(const char* request) {
+	struct BtrcWebDriverState* driver = webDriver();
+	if (!btrcWebDriverIsRunning()) { return "{\"ok\":false,\"error\":\"web app driver is not running\"}"; }
 	if (request == null || request[0] == 0) { return "{\"ok\":false,\"error\":\"empty web driver request\"}"; }
 	const char* parent = driver->currentRequest;
 	char* previous = driver->lastResponse;
 	driver->lastResponse = null;
 	driver->currentRequest = request;
-	webDispatch();
+	driver->handler();
 	driver->currentRequest = parent;
 	free(previous);
 	return driver->lastResponse != null ? driver->lastResponse : "{\"ok\":false,\"error\":\"no response from web driver\"}";
@@ -1091,7 +1115,10 @@ bool webRasterStore(struct WebRaster* image, int width, int height, const unsign
 		pixels = (unsigned char*)malloc(bytes);
 		if (pixels == null) { return false; }
 	}
-	if (source != null && source != pixels) { memcpy(pixels, source, bytes); }
+	if (source != null && source != pixels && !Span(pixels, bytes).copyFrom(Span(source, bytes))) {
+		if (pixels != image->pixels) { free(pixels); }
+		return false;
+	}
 	if (pixels != image->pixels) { free(image->pixels); }
 	image->pixels = pixels;
 	image->width = width;
@@ -1111,15 +1138,6 @@ bool webImageSet(struct BtrcWebDomNode* node, int width, int height, const unsig
 	node->pixelWidth = width;
 	node->pixelHeight = height;
 	return true;
-}
-
-@noThrow
-void webImageCrop(struct BtrcWebDomNode* node, bool active, double x, double y, double width, double height) {
-	node->imageCropActive = active;
-	node->imageCropX = active ? x : 0.0;
-	node->imageCropY = active ? y : 0.0;
-	node->imageCropW = active ? width : 1.0;
-	node->imageCropH = active ? height : 1.0;
 }
 
 @noThrow
@@ -1627,7 +1645,6 @@ struct BtrcWebDomState {
 @noThrow void* calloc(size_t count, size_t size);
 @noThrow void* realloc(void* storage, size_t bytes);
 @noThrow int snprintf(char* output, size_t capacity, const char* format, int value);
-@noThrow void btrcWebDriverStop();
 @noThrow uint64_t btrcWebDomMonotonicNowNs();
 @noThrow void btrcWebDomElementSetCursor(int elementId, int cursorKind);
 @noThrow void btrcJsDomInit();
@@ -1720,8 +1737,8 @@ void webPickerClearSlotPaths(struct BtrcWebDomPickerSlot* slot) {
 }
 
 @noThrow
-bool webPickerAppendPathRange(struct BtrcWebDomPickerSlot* slot, const char* start, size_t length) {
-	if (slot == null || start == null || length == (size_t)0) { return false; }
+bool webPickerAppendPathRange(struct BtrcWebDomPickerSlot* slot, Span<const char> path) {
+	if (slot == null || path.length == (size_t)0) { return false; }
 	if (slot->pathCount >= slot->pathCapacity) {
 		if (slot->pathCapacity > 1073741823) { return false; }
 		int nextCap = slot->pathCapacity > 0 ? slot->pathCapacity * 2 : 4;
@@ -1731,7 +1748,7 @@ bool webPickerAppendPathRange(struct BtrcWebDomPickerSlot* slot, const char* sta
 		slot->paths = grown;
 		slot->pathCapacity = nextCap;
 	}
-	char* copy = webDupString(start, length);
+	char* copy = webDupRange(path);
 	if (copy == null) { return false; }
 	slot->paths[slot->pathCount] = copy;
 	slot->pathCount++;
@@ -1753,7 +1770,7 @@ void webPickerPopulatePackedPaths(struct BtrcWebDomPickerSlot* slot, const char*
 			length--;
 		}
 		if (length > (size_t)0) {
-			webPickerAppendPathRange(slot, cursor, length);
+			webPickerAppendPathRange(slot, Span(cursor, length));
 		}
 		if (*next == '\0') {
 			break;
@@ -3117,14 +3134,14 @@ char* btrcWebDomPrompt(
 		int chosen = btrcJsDialog(title != null ? title : "", message != null ? message : "",
 			ok, 2, cancel, defaultValue != null ? defaultValue : "", placeholder != null ? placeholder : "");
 		if (chosen != 0) { return null; }
-		return webDupString(webScratch(), strlen(webScratch()));
+		return webDupString(webScratch());
 	}
 	if (dom->mock.dialogConfigured) {
 		if (!dom->mock.promptConfirmed) { return null; }
-		return webDupString(dom->mock.promptText, strlen(dom->mock.promptText));
+		return webDupString(dom->mock.promptText);
 	}
 	const char* fallback = defaultValue != null ? defaultValue : "";
-	return webDupString(fallback, strlen(fallback));
+	return webDupString(fallback);
 }
 
 @noThrow
@@ -3374,6 +3391,65 @@ void webPickerFinish(int requestId, bool isDirectory, bool notify, int state, co
 	}
 }
 
+// Keep the browser adapter on one wire format: a label, a tab and
+// comma-separated dotted suffixes. Each retained line has a suffix.
+@noThrow bool btrcJsonReserve(struct BtrcJsonBuf* buffer, size_t extra);
+
+@noThrow
+void webFilterAppend(struct BtrcJsonBuf* output, Span<const char> text) {
+	if (!btrcJsonReserve(output, text.length)) { return; }
+	Span<char> buffer = Span(output->data, output->cap);
+	if (!buffer.sliceOrEmpty(output->len, text.length).copyFrom(text)) {
+		output->failed = true;
+		return;
+	}
+	output->len += text.length;
+	output->data[output->len] = 0;
+}
+
+@noThrow @realtime
+size_t webFilterEnd(Span<const char> text, size_t at, char separator) {
+	for (size_t i = at; i < text.length; i++) {
+		if (text[i] == separator) { return i; }
+	}
+	return text.length;
+}
+
+@noThrow
+void webFilterLine(struct BtrcJsonBuf* output, Span<const char> line) {
+	size_t tab = webFilterEnd(line, (size_t)0, '\t');
+	size_t at = tab < line.length ? tab + (size_t)1 : (size_t)0;
+	bool first = true;
+	while (at < line.length && !output->failed) {
+		size_t end = webFilterEnd(line, at, ',');
+		size_t start = at;
+		at = end + (size_t)1;
+		while (start < end && line.getOr(start, (char)0) <= ' ') { start++; }
+		while (end > start && line.getOr(end - (size_t)1, (char)0) <= ' ') { end--; }
+		if (start == end) { continue; }
+		if (first) {
+			if (output->len != (size_t)0) { btrcJsonAppendStr(output, "\n"); }
+			if (tab == line.length) { btrcJsonAppendStr(output, "Files"); }
+			else { webFilterAppend(output, line.sliceOrEmpty((size_t)0, tab)); }
+			btrcJsonAppendStr(output, "\t");
+			first = false;
+		} else { btrcJsonAppendStr(output, ","); }
+		if (line.getOr(start, (char)0) != '.') { btrcJsonAppendStr(output, "."); }
+		webFilterAppend(output, line.sliceOrEmpty(start, end - start));
+	}
+}
+
+@noThrow
+void webPickerFilters(struct BtrcJsonBuf* output, Span<const char> filters) {
+	btrcWebJsonInit(output, filters.length);
+	size_t at = (size_t)0;
+	while (at < filters.length && !output->failed) {
+		size_t end = webFilterEnd(filters, at, '\n');
+		webFilterLine(output, filters.sliceOrEmpty(at, end - at));
+		at = end + (size_t)1;
+	}
+}
+
 // Directory and multi-select variants use the same browser controls.
 // Preserve the original mode for the driver, and send the picker one mode.
 @noThrow
@@ -3398,9 +3474,20 @@ int webChoose(int mode, const char* title, const char* initialDirectory, const c
 		return requestId;
 	}
 	const char* name = defaultName != null ? defaultName : "";
-	const char* types = filters != null ? filters : "";
+	struct BtrcJsonBuf encoded = {};
+	if (!directory && filters != null && filters[0] != 0) {
+		webPickerFilters(&encoded, Span(filters, strlen(filters)));
+		if (encoded.failed) {
+			free(encoded.data);
+			webPickerFinish(requestId, false, notify, WEB_PICKER_FAILED, "", "Could not prepare file filters");
+			return requestId;
+		}
+	}
+	// Both browser entry points copy the UTF-8 string before their first await.
+	const char* types = encoded.data != null ? encoded.data : "";
 	int started = notify ? btrcJsChooseFileAsync(requestId, control, name, types)
 		: btrcJsChooseFileSync(requestId, control, name, types);
+	free(encoded.data);
 	if (started == 0) { webPickerFinish(requestId, directory, notify, WEB_PICKER_UNAVAILABLE, "", ""); }
 	return requestId;
 }
@@ -3878,8 +3965,6 @@ struct WebTelemetry {
 @noThrow struct WebTelemetry* webTelemetry();
 @noThrow double btrcJsWebLinearMemoryMb();
 @noThrow void btrcWebJsonInit(struct BtrcJsonBuf* buffer, size_t initial);
-@noThrow struct BtrcWebDriverState* webDriver();
-@noThrow bool btrcWebDriverIsRunning();
 @noThrow unsigned int btrcShimPngSize(int width, int height);
 @noThrow bool btrcShimEncodePng(unsigned char* png, unsigned int size, const unsigned char* rgba, int width, int height, unsigned long long* hash);
 @noThrow bool btrcShimTelemetryWriteBytes(const char* path, const char* data, size_t length);
@@ -4051,7 +4136,7 @@ const char* webReplaceJson(char** slot, struct BtrcJsonBuf* json, const char* fa
 }
 
 @noThrow
-const char* btrcWebTelemetrySnapshotJson() {
+struct BtrcJsonBuf webBuildSnapshot() {
 	struct WebTelemetry* tel = webTelemetry();
 	struct BtrcShimHostMetrics host;
 	memset(&host, 0, sizeof(struct BtrcShimHostMetrics));
@@ -4066,7 +4151,23 @@ const char* btrcWebTelemetrySnapshotJson() {
 	struct BtrcJsonBuf json;
 	btrcWebJsonInit(&json, (size_t)2048);
 	btrcShimWriteSnapshot(&json, &tel->copy, &host);
-	return webReplaceJson(&tel->snapshot, &json, "{}");
+	return json;
+}
+
+@noThrow
+const char* btrcWebTelemetrySnapshotJson() {
+	struct BtrcJsonBuf json = webBuildSnapshot();
+	return webReplaceJson(&webTelemetry()->snapshot, &json, "{}");
+}
+
+@noThrow
+bool btrcWebTelemetryWriteSnapshot(const char* path) {
+	if (path == null || path[0] == 0) { return false; }
+	struct BtrcJsonBuf json = webBuildSnapshot();
+	btrcJsonAppendStr(&json, "\n");
+	bool written = !json.failed && btrcShimTelemetryWriteBytes(path, json.data, json.len);
+	free(json.data);
+	return written;
 }
 
 @noThrow
@@ -4078,11 +4179,6 @@ const char* btrcWebDriverCurrentRequest() {
 @noThrow
 void btrcWebDriverSetResponse(const char* responseJson) {
 	webSetResponse(webDriver(), responseJson);
-}
-
-@noThrow
-const char* btrcWebDriverSendJson(const char* requestJson) {
-	return webSend(webDriver(), requestJson, btrcWebDriverIsRunning());
 }
 
 @noThrow
@@ -4159,22 +4255,51 @@ bool btrcWebDriverWritePng(const char* path, const unsigned char* rgba, int widt
 
 enum { WEB_DESTROY_CAPACITY = 1024 };
 
-@noThrow struct BtrcShimPostRing* webDestroyRing();
-@noThrow void webInvokeDestroy(int index);
+struct WebDestroyItem {
+	CFunction<void, void*> destroy;
+	void* object;
+};
+
+struct WebDestroyQueue {
+	struct BtrcShimPostRing ring;
+	struct WebDestroyItem items[WEB_DESTROY_CAPACITY];
+};
+
+@noThrow struct WebDestroyQueue* webDestroyQueue();
+
+@noThrow
+void btrcWebUiDestroyDispatch(CFunction<void, void*> destroy, void* object) {
+	if (destroy == (CFunction<void, void*>)null) { return; }
+	struct WebDestroyItem item = {};
+	item.destroy = destroy;
+	item.object = object;
+	struct WebDestroyQueue* queue = webDestroyQueue();
+	int slot = btrcShimPostSlot(&queue->ring, WEB_DESTROY_CAPACITY);
+	if (slot < 0) {
+		item.destroy(item.object);
+		return;
+	}
+	queue->items[slot] = item;
+	btrcWebDomRequestWake();
+}
 
 @noThrow
 int btrcWebUiDrainDestructors(int maxItems) {
 	int limit = maxItems > 0 ? maxItems : WEB_DESTROY_CAPACITY;
-	struct BtrcShimPostRing* ring = webDestroyRing();
+	struct WebDestroyQueue* queue = webDestroyQueue();
 	int drained = 0;
 	while (drained < limit) {
-		int slot = btrcShimTakePost(ring, WEB_DESTROY_CAPACITY);
+		int slot = btrcShimTakePost(&queue->ring, WEB_DESTROY_CAPACITY);
 		if (slot < 0) { break; }
-		webInvokeDestroy(slot);
+		// A destructor can post again and reuse this slot immediately.
+		struct WebDestroyItem item = queue->items[slot];
+		struct WebDestroyItem empty = {};
+		queue->items[slot] = empty;
+		item.destroy(item.object);
 		drained++;
 	}
 	return drained;
 }
 
 @noThrow
-int btrcWebUiPendingDestructorCount() { return webDestroyRing()->count; }
+int btrcWebUiPendingDestructorCount() { return webDestroyQueue()->ring.count; }

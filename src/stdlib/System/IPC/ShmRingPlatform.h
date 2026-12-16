@@ -25,19 +25,6 @@ enum { BTRC_SHM_WAIT_DATA = 0, BTRC_SHM_WAIT_SPACE = 1 };
  * name to 31 bytes, of which one is the leading slash. */
 #define BTRC_SHM_NAME_LIMIT 30
 
-/* Letters, digits, '.', '_' and '-', 1 to 30 bytes: the names every system
- * takes unchanged. */
-static inline int btrcShmPortableName(const char *name) {
-	size_t length = 0;
-	if (name == NULL) { return 0; }
-	for (; name[length] != '\0'; length++) {
-		char c = name[length];
-		int ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
-		if (!ok || length >= BTRC_SHM_NAME_LIMIT) { return 0; }
-	}
-	return length > 0;
-}
-
 /* Each returns a BTRC_SHM_RING_ERROR_* value and, for ERROR_SYSTEM, leaves the
  * system's code in *systemError. A created region is zero-filled. */
 int btrcShmPlatformNameValid(const char *name);

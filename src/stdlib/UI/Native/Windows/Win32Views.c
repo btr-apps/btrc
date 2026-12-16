@@ -30,7 +30,11 @@ struct Dialog;
 struct Glyphs;
 struct ToolItem;
 static struct View* viewOf(HWND handle);
-static int winGlyphAppend(void* list, unsigned int code, int side);
+static COLORREF textColour(void);
+static HFONT winSymbolFont(int height, bool legacy);
+static bool winSymbolMatches(void* context, bool legacy);
+static HBITMAP winGlyphBitmap(void* context, int side, unsigned char** pixels);
+static bool winDrawGlyph(void* context, int side, unsigned int code);
 static int winToolWidth(void* bar, int index);
 static void winSetToolWidth(void* bar, int index, int width);
 static int winNextSelected(void* list, int from);
@@ -44,19 +48,23 @@ static int winClientWidth(void* handle);
 struct Table;
 static bool winViewport(void* list, int* first, int* count);
 static bool winPostSelection(BtrcShimControl* control);
-static void tableEditBegin(struct Table* table, int row, int index, int column);
+static void* winCreateEditor(void* list, void* container, int row, int index, void* text);
+static void winActivateEditor(struct Table* table);
 static void winClearSelection(void* list);
 static void winHideFrame(void* frame);
 
 struct Tabs;
 struct WinTabLayout;
-static void tabsSetText(struct Tabs* tabs, int index);
+static void winTabText(void* strip, int index, void* text, int image, int tab);
 static void winMarkTab(void* strip, int index);
 static int winTabHit(void* strip, int x, int y);
-static bool winCloseHit(struct Tabs* tabs, int index, int x, int y);
+static bool winTabBounds(void* strip, int index, struct WinRect* target);
 
 static bool winClientSize(void* handle, int* width, int* height);
-static int glyphIndex(struct Glyphs* glyphs, const char* symbol);
+struct WinSymbol;
+static const struct WinSymbol* winGlyphNames(size_t* count);
+static void* winCreateImages(int side);
+static bool winResizeImages(void* list, int side);
 static bool winInsertColumn(void* list, int index, void* title, int width);
 static void winSetRowCount(void* list, int count);
 static void winRedrawRows(void* list, int first, int last);
@@ -76,10 +84,10 @@ static void winToolState(void* bar, int command, bool toggle, bool enabled);
 static void winToolLabel(void* bar, int index, void* text);
 static int winBarHeight(void* bar);
 static void winBarPlace(struct Toolbar* toolbar, void* container, const struct WinBarLayout* layout, int width, int height);
-static void winSearchPlace(struct Toolbar* toolbar, int index, void* container, const struct WinBarLayout* layout);
+static void winSearchPlace(void* bar, int index, void* search, void* container, const struct WinBarLayout* layout);
 static void winPlaceSplit(void* handle, int top, int width, int height);
 static void winPlacePage(void* handle, int x, int y, int width, int height, bool shown);
-static bool winTreeCreate(struct Split* split, void* container);
+static bool winTreeCreate(struct Split* split, void* container, int rowHeight);
 static void* winTreeAdd(void* list, void* parent, int item, void* text, int image);
 static void winTreeExpand(void* list, void* node);
 static void winTreeSelect(void* list, void* node);
@@ -91,7 +99,9 @@ static void winDetachView(void* handle);
 static void winDetachHost(void* handle);
 static void winRemoveEditor(void* handle);
 static void winRemoveStrip(void* handle);
-static void glyphsFree(struct Glyphs* glyphs);
+static void winExplorerLook(void* handle);
+static void splitListColours(struct Split* split);
+static void tableColours(struct Table* table);
 static bool winCreateToolbar(struct Toolbar* toolbar, void* container);
 static bool winCreateTable(struct Table* table, void* container);
 static bool winCreateTabs(struct Tabs* tabs, void* container);
@@ -107,8 +117,15 @@ static void winSetOwner(void* frame, void* owner);
 static void winShowPopover(void* frame, const struct WinBox* box);
 static void winPlaceBox(void* handle, const struct WinBox* box);
 static void winShowPage(void* handle);
-static void winArrangeStrip(struct Tabs* tabs, const struct WinTabLayout* layout);
+static void winPlaceAddButton(void* handle, const struct WinTabLayout* layout);
+struct WinBackdrop;
+static struct WinBackdrop* winBackdropState(void);
+static int winApplyBackdrop(void* handle, int type);
+static bool winControlTakesReturn(void* handle);
+static void winSendCancel(void* root);
 #include "Win32ViewsPolicy.generated.h"
+
+_Static_assert(VK_TAB == WIN_KEY_TAB && VK_ESCAPE == WIN_KEY_ESCAPE && VK_RETURN == WIN_KEY_RETURN, "Win32 dialog keys");
 
 _Static_assert((int)BTRC_SHIM_TABLE_RESIZABLE == (int)WIN_RESIZABLE &&
 	(int)BTRC_SHIM_TABLE_SORTABLE == (int)WIN_SORTABLE &&
@@ -143,7 +160,7 @@ static void setFont(HWND handle) { SendMessageW(handle, WM_SETFONT, (WPARAM)btrc
 
 /* BTRC's symbol names (Library.UI.Icons.IconSymbols: each symbol's own
  * name, its SF Symbols name and its Material name) and their code points
- * in Segoe Fluent Icons. Keep names in strcmp order for winSymbol. */
+ * in Segoe Fluent Icons. Keep names in strcmp order for glyphIndex. */
 static const WinSymbol glyphNames[] = {
 	{"add", 0xE710}, {"arrow.clockwise", 0xE72C}, {"arrow.down.to.line", 0xE896}, {"arrow.up.left.and.arrow.down.right", 0xE740},
 	{"arrow.up.to.line", 0xE898}, {"arrow.uturn.backward", 0xE7A7}, {"arrow.uturn.forward", 0xE7A6}, {"backward.end.fill", 0xE892}, {"bell", 0xEA8F},
@@ -170,35 +187,28 @@ static const WinSymbol glyphNames[] = {
 	{"xmark", 0xE711}, {"xmark.circle", 0xE783}, {"zoom-in", 0xE8A3}, {"zoom-out", 0xE71F}, {"zoom_in", 0xE8A3}, {"zoom_out", 0xE71F}
 };
 
-static unsigned int glyphCode(const char* symbol) {
-	return winSymbol(glyphNames, (int)(sizeof glyphNames / sizeof glyphNames[0]), symbol);
+static const WinSymbol* winGlyphNames(size_t* count) {
+	*count = sizeof glyphNames / sizeof glyphNames[0];
+	return glyphNames;
 }
 
-/* The symbol font at a height in pixels: Segoe Fluent Icons, else Segoe
- * MDL2 Assets; NULL when neither is installed. The caller owns it. */
-static HFONT glyphFont(int height) {
-	static const wchar_t* const faces[] = {L"Segoe Fluent Icons", L"Segoe MDL2 Assets"};
-	for (int index = 0; index < 2; index++) {
-		HFONT font = CreateFontW(-height, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, faces[index]);
-		if (font == NULL) { continue; }
-		HDC screen = GetDC(NULL);
-		HGDIOBJ previous = SelectObject(screen, font);
-		wchar_t face[LF_FACESIZE];
-		int length = GetTextFaceW(screen, LF_FACESIZE, face);
-		SelectObject(screen, previous);
-		ReleaseDC(NULL, screen);
-		if (length > 0 && lstrcmpiW(face, faces[index]) == 0) { return font; }
-		DeleteObject(font);
-	}
-	return NULL;
+static const wchar_t* symbolFace(bool legacy) {
+	return legacy ? L"Segoe MDL2 Assets" : L"Segoe Fluent Icons";
 }
 
-/* A glyph as a square 32-bit bitmap with premultiplied alpha, in a colour. */
-static HBITMAP glyphBitmap(unsigned int code, int side, COLORREF colour) {
-	HFONT font = glyphFont(side);
-	if (font == NULL) { return NULL; }
-	BITMAPINFO info;
-	memset(&info, 0, sizeof info);
+static HFONT winSymbolFont(int height, bool legacy) {
+	return CreateFontW(-height, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+		OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, symbolFace(legacy));
+}
+
+static bool winSymbolMatches(void* context, bool legacy) {
+	wchar_t face[LF_FACESIZE];
+	return GetTextFaceW(context, LF_FACESIZE, face) > 0 && lstrcmpiW(face, symbolFace(legacy)) == 0;
+}
+
+/* A top-down 32-bit DIB has exactly four bytes per pixel and no row padding. */
+static HBITMAP winGlyphBitmap(void* context, int side, unsigned char** pixels) {
+	BITMAPINFO info = {0};
 	info.bmiHeader.biSize = sizeof info.bmiHeader;
 	info.bmiHeader.biWidth = side;
 	info.bmiHeader.biHeight = -side;
@@ -206,62 +216,22 @@ static HBITMAP glyphBitmap(unsigned int code, int side, COLORREF colour) {
 	info.bmiHeader.biBitCount = 32;
 	info.bmiHeader.biCompression = BI_RGB;
 	void* bits = NULL;
-	HDC drawing = CreateCompatibleDC(NULL);
-	HBITMAP bitmap = drawing == NULL ? NULL : CreateDIBSection(drawing, &info, DIB_RGB_COLORS, &bits, NULL, 0u);
-	if (bitmap == NULL || bits == NULL) {
-		if (bitmap != NULL) { DeleteObject(bitmap); }
-		if (drawing != NULL) { DeleteDC(drawing); }
-		DeleteObject(font);
-		return NULL;
-	}
-	memset(bits, 0, (size_t)side * (size_t)side * 4u);
-	HGDIOBJ previousBitmap = SelectObject(drawing, bitmap);
-	HGDIOBJ previousFont = SelectObject(drawing, font);
-	SetBkMode(drawing, TRANSPARENT);
-	SetTextColor(drawing, RGB(255, 255, 255));
-	wchar_t text[2] = {(wchar_t)code, L'\0'};
-	RECT area = {0, 0, side, side};
-	DrawTextW(drawing, text, 1, &area, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-	GdiFlush();
-	winTintGlyph(bits, side, GetRValue(colour), GetGValue(colour), GetBValue(colour));
-	SelectObject(drawing, previousFont);
-	SelectObject(drawing, previousBitmap);
-	DeleteDC(drawing);
-	DeleteObject(font);
+	HBITMAP bitmap = CreateDIBSection(context, &info, DIB_RGB_COLORS, &bits, NULL, 0u);
+	*pixels = bits;
 	return bitmap;
 }
 
-/* A view's glyphs: an image list in the text colour at its window's DPI,
- * one image per code point asked for. */
-static bool glyphsInit(Glyphs* glyphs, HWND owner) {
-	glyphs->side = pixels(owner, 16.0);
-	glyphs->list = ImageList_Create(glyphs->side, glyphs->side, ILC_COLOR32, 8, 8);
-	return glyphs->list != NULL;
+static bool winDrawGlyph(void* context, int side, unsigned int code) {
+	SetBkMode(context, TRANSPARENT);
+	SetTextColor(context, RGB(255, 255, 255));
+	wchar_t text[2] = {(wchar_t)code, L'\0'};
+	RECT area = {0, 0, side, side};
+	int drawn = DrawTextW(context, text, 1, &area, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+	return GdiFlush() && drawn > 0;
 }
 
-static int winGlyphAppend(void* list, unsigned int code, int side) {
-	HBITMAP bitmap = glyphBitmap(code, side, textColour());
-	if (bitmap == NULL) { return -1; }
-	int index = ImageList_Add((HIMAGELIST)list, bitmap, NULL);
-	DeleteObject(bitmap);
-	return index;
-}
-
-static int glyphIndex(Glyphs* glyphs, const char* symbol) { return glyphAdd(glyphs, glyphCode(symbol)); }
-
-/* The same images again after the appearance or the DPI changed. */
-static void glyphsRedraw(Glyphs* glyphs, HWND owner) {
-	if (glyphs->list == NULL) { return; }
-	glyphs->side = pixels(owner, 16.0);
-	ImageList_SetIconSize(glyphs->list, glyphs->side, glyphs->side);
-	winRebuildGlyphs(glyphs);
-}
-
-static void glyphsFree(Glyphs* glyphs) {
-	if (glyphs->list != NULL) { ImageList_Destroy(glyphs->list); }
-	glyphs->list = NULL;
-	glyphs->count = 0;
-}
+static void* winCreateImages(int side) { return ImageList_Create(side, side, ILC_COLOR32, 8, 8); }
+static bool winResizeImages(void* list, int side) { return ImageList_SetIconSize(list, side, side) != FALSE; }
 
 /* ---- Hosts -------------------------------------------------------------- */
 
@@ -339,6 +309,8 @@ static bool winClientSize(void* handle, int* width, int* height) {
 
 /* ---- Toolbar ------------------------------------------------------------ */
 
+static void winExplorerLook(void* handle) { btrcWinLookControl(handle, BTRC_WIN_THEME_EXPLORER, btrcWinIsDark()); }
+
 static int winBarHeight(void* bar) { return HIWORD(SendMessageW(bar, TB_GETBUTTONSIZE, 0u, 0)); }
 
 static void winBarPlace(Toolbar* toolbar, void* container, const WinBarLayout* layout, int width, int height) {
@@ -346,12 +318,11 @@ static void winBarPlace(Toolbar* toolbar, void* container, const WinBarLayout* l
 	SetWindowPos(toolbar->bar, NULL, layout->pad, layout->barY, layout->width, height, SWP_NOACTIVATE | SWP_NOZORDER);
 }
 
-static void winSearchPlace(Toolbar* toolbar, int index, void* container, const WinBarLayout* layout) {
+static void winSearchPlace(void* bar, int index, void* search, void* container, const WinBarLayout* layout) {
 	RECT item;
-	if (!SendMessageW(toolbar->bar, TB_GETITEMRECT, (WPARAM)index, (LPARAM)&item)) { return; }
-	MapWindowPoints(toolbar->bar, container, (POINT*)&item, 2u);
-	SetWindowPos(toolbar->tools.items[index].search, HWND_TOP, item.left, layout->fieldY, item.right - item.left,
-		layout->fieldHeight, SWP_NOACTIVATE);
+	if (!SendMessageW(bar, TB_GETITEMRECT, (WPARAM)index, (LPARAM)&item)) { return; }
+	MapWindowPoints(bar, container, (POINT*)&item, 2u);
+	SetWindowPos(search, HWND_TOP, item.left, layout->fieldY, item.right - item.left, layout->fieldHeight, SWP_NOACTIVATE);
 }
 
 static bool winAddTool(void* bar, const ToolItem* item, int command, bool checked, int width, int image) {
@@ -388,14 +359,12 @@ static void winSetToolWidth(void* bar, int index, int width) {
 
 static bool winCreateToolbar(Toolbar* toolbar, void* container) {
 	toolbar->bar = CreateWindowExW(0u, TOOLBARCLASSNAMEW, L"", WS_CHILD | WS_VISIBLE | TBSTYLE_FLAT | TBSTYLE_LIST | TBSTYLE_TOOLTIPS | TBSTYLE_TRANSPARENT | CCS_NODIVIDER | CCS_NORESIZE | CCS_NOPARENTALIGN, 0, 0, 0, 0, container, NULL, btrcWinModule(), NULL);
-	if (toolbar->bar == NULL || !glyphsInit(&toolbar->glyphs, container)) {
-		return false;
-	}
+	if (toolbar->bar == NULL) { return false; }
 	SendMessageW(toolbar->bar, TB_BUTTONSTRUCTSIZE, sizeof(TBBUTTON), 0);
 	SendMessageW(toolbar->bar, TB_SETEXTENDEDSTYLE, 0u, TBSTYLE_EX_MIXEDBUTTONS | TBSTYLE_EX_DRAWDDARROWS | TBSTYLE_EX_HIDECLIPPEDBUTTONS);
 	SendMessageW(toolbar->bar, TB_SETIMAGELIST, 0u, (LPARAM)toolbar->glyphs.list);
 	setFont(toolbar->bar);
-	btrcWinLookControl(toolbar->bar, BTRC_WIN_THEME_EXPLORER, btrcWinIsDark());
+	winExplorerLook(toolbar->bar);
 	return true;
 }
 
@@ -499,17 +468,12 @@ static void splitListColours(Split* split) {
 	btrcWinLookControl(split->list, BTRC_WIN_THEME_EXPLORER, dark);
 }
 
-static bool winTreeCreate(Split* split, void* container) {
+static bool winTreeCreate(Split* split, void* container, int rowHeight) {
 	split->list = CreateWindowExW(0u, WC_TREEVIEWW, L"", WS_CHILD | WS_TABSTOP | TVS_FULLROWSELECT | TVS_SHOWSELALWAYS | TVS_TRACKSELECT | TVS_HASBUTTONS, 0, 0, 0, 0, container, NULL, btrcWinModule(), NULL);
 	if (split->list == NULL) { return false; }
-	if (!glyphsInit(&split->glyphs, container)) {
-		DestroyWindow(split->list);
-		split->list = NULL;
-		return false;
-	}
 	SendMessageW(split->list, TVM_SETEXTENDEDSTYLE, TVS_EX_DOUBLEBUFFER, TVS_EX_DOUBLEBUFFER);
 	SendMessageW(split->list, TVM_SETIMAGELIST, TVSIL_NORMAL, (LPARAM)split->glyphs.list);
-	SendMessageW(split->list, TVM_SETITEMHEIGHT, (WPARAM)pixels(container, 36.0), 0);
+	SendMessageW(split->list, TVM_SETITEMHEIGHT, (WPARAM)rowHeight, 0);
 	setFont(split->list);
 	splitListColours(split);
 	return true;
@@ -586,12 +550,6 @@ static bool splitMessage(Split* split, HWND handle, UINT message, WPARAM wide, L
 		*result = 0;
 		return true;
 	}
-	case WM_THEMECHANGED:
-		if (split->list != NULL) {
-			splitListColours(split);
-			glyphsRedraw(&split->glyphs, handle);
-		}
-		return false;
 	default: return false;
 	}
 }
@@ -629,9 +587,7 @@ static void winRemoveEditor(void* handle) { RemoveWindowSubclass(handle, editorP
 
 static bool winCreateTable(Table* table, void* container) {
 	table->list = CreateWindowExW(0u, WC_LISTVIEWW, L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_REPORT | LVS_OWNERDATA | LVS_SHOWSELALWAYS, 0, 0, 0, 0, container, NULL, btrcWinModule(), NULL);
-	if (table->list == NULL || !glyphsInit(&table->glyphs, container)) {
-		return false;
-	}
+	if (table->list == NULL) { return false; }
 	SendMessageW(table->list, LVM_SETEXTENDEDLISTVIEWSTYLE, 0u, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_SUBITEMIMAGES);
 	SendMessageW(table->list, LVM_SETIMAGELIST, LVSIL_SMALL, (LPARAM)table->glyphs.list);
 	setFont(table->list);
@@ -717,20 +673,15 @@ static LRESULT CALLBACK editorProcedure(HWND handle, UINT message, WPARAM wide, 
 	return DefSubclassProc(handle, message, wide, value);
 }
 
-static void tableEditBegin(Table* table, int row, int index, int column) {
-	tableEditEnd(table, true);
-	RECT cell;
-	cell.top = index;
-	cell.left = LVIR_LABEL;
-	if (!SendMessageW(table->list, LVM_GETSUBITEMRECT, (WPARAM)row, (LPARAM)&cell)) { return; }
-	HWND container = controlHandle(table->head.control);
-	MapWindowPoints(table->list, container, (POINT*)&cell, 2u);
-	Cell* source = winCell(&table->model, winRow(&table->model, row), index);
-	const wchar_t* text = source != NULL && source->text != NULL ? source->text : L"";
-	table->editor = CreateWindowExW(0u, WC_EDITW, text, WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL, cell.left, cell.top, cell.right - cell.left, cell.bottom - cell.top, container, NULL, btrcWinModule(), NULL);
-	if (table->editor == NULL) { return; }
-	table->editRow = row;
-	table->editColumn = column;
+static void* winCreateEditor(void* list, void* container, int row, int index, void* text) {
+	RECT cell = {LVIR_LABEL, index, 0, 0};
+	if (!SendMessageW(list, LVM_GETSUBITEMRECT, (WPARAM)row, (LPARAM)&cell)) { return NULL; }
+	MapWindowPoints(list, container, (POINT*)&cell, 2u);
+	return CreateWindowExW(0u, WC_EDITW, text != NULL ? text : L"", WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL,
+		cell.left, cell.top, cell.right - cell.left, cell.bottom - cell.top, container, NULL, btrcWinModule(), NULL);
+}
+
+static void winActivateEditor(Table* table) {
 	setFont(table->editor);
 	btrcWinLookControl(table->editor, BTRC_WIN_THEME_FIELD, btrcWinIsDark());
 	SetWindowSubclass(table->editor, editorProcedure, 2u, (DWORD_PTR)table);
@@ -802,7 +753,7 @@ static bool tableNotify(Table* table, NMHDR* header, LRESULT* result) {
 	return true;
 }
 
-static bool tableMessage(Table* table, HWND handle, UINT message, WPARAM wide, LPARAM value, LRESULT* result) {
+static bool tableMessage(Table* table, UINT message, WPARAM wide, LPARAM value, LRESULT* result) {
 	switch (message) {
 	case WM_SIZE:
 		SetWindowPos(table->list, NULL, 0, 0, LOWORD(value), HIWORD(value), SWP_NOZORDER | SWP_NOACTIVATE);
@@ -821,10 +772,6 @@ static bool tableMessage(Table* table, HWND handle, UINT message, WPARAM wide, L
 		*result = 0;
 		return true;
 	case WM_NOTIFY: return tableNotify(table, (NMHDR*)value, result);
-	case WM_THEMECHANGED:
-		tableColours(table);
-		glyphsRedraw(&table->glyphs, handle);
-		return false;
 	default: return false;
 	}
 }
@@ -878,7 +825,7 @@ static void winPlaceBox(void* handle, const WinBox* box) {
 	SetWindowPos(handle, NULL, box->x, box->y, box->width, box->height, SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
-static void* winCreateDialogFrame(void* owner, void* caption) {static void* winCreateDialogFrame(void* owner, void* caption) {
+static void* winCreateDialogFrame(void* owner, void* caption) {
 	return CreateWindowExW(WS_EX_DLGMODALFRAME, FRAME_CLASS, caption != NULL ? caption : L"",
 		WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_CLIPCHILDREN, 0, 0, 0, 0, owner, NULL, btrcWinModule(), NULL);
 }
@@ -905,7 +852,7 @@ static void* winDialogButton(void* frame, int command, void* text, bool preferre
 		(HMENU)(INT_PTR)command, btrcWinModule(), NULL);
 	if (button != NULL) {
 		setFont(button);
-		btrcWinLookControl(button, BTRC_WIN_THEME_EXPLORER, btrcWinIsDark());
+		winExplorerLook(button);
 	}
 	return button;
 }
@@ -932,27 +879,18 @@ enum { TABS_ADD_COMMAND = 300 };
 
 static void winShowPage(void* handle) { ShowWindow(handle, SW_SHOWNA); }
 
-static void winArrangeStrip(Tabs* tabs, const WinTabLayout* layout) {
-	if (layout->refreshFont) {
-		if (tabs->closeFont != NULL) { DeleteObject(tabs->closeFont); }
-		tabs->closeFont = glyphFont(tabs->model.closeSize);
-	}
-	SetWindowPos(tabs->strip, NULL, 0, 0, layout->strip, layout->row, SWP_NOZORDER | SWP_NOACTIVATE);
-	if (tabs->add != NULL) {
-		SetWindowPos(tabs->add, NULL, layout->addX, 0, layout->addWidth, layout->row,
-			SWP_NOZORDER | SWP_NOACTIVATE | (tabs->model.addShown ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
-	}
+static void winPlaceAddButton(void* handle, const WinTabLayout* layout) {
+	SetWindowPos(handle, NULL, layout->addX, 0, layout->addWidth, layout->row,
+		SWP_NOZORDER | SWP_NOACTIVATE | (layout->addWidth > 0 ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
 }
 
-static void tabsSetText(Tabs* tabs, int index) {
-	Tab* tab = &tabs->model.tabs[index];
-	TCITEMW item;
-	memset(&item, 0, sizeof item);
+static void winTabText(void* strip, int index, void* text, int image, int tab) {
+	TCITEMW item = {0};
 	item.mask = TCIF_TEXT | TCIF_IMAGE | TCIF_PARAM;
-	item.pszText = tab->label;
-	item.iImage = tab->image;
-	item.lParam = (LPARAM)tab->tab;
-	SendMessageW(tabs->strip, TCM_SETITEMW, (WPARAM)index, (LPARAM)&item);
+	item.pszText = text;
+	item.iImage = image;
+	item.lParam = (LPARAM)tab;
+	SendMessageW(strip, TCM_SETITEMW, (WPARAM)index, (LPARAM)&item);
 }
 
 static void winMarkTab(void* strip, int index) {
@@ -964,17 +902,11 @@ static int winTabHit(void* strip, int x, int y) {
 	return (int)SendMessageW(strip, TCM_HITTEST, 0u, (LPARAM)&hit);
 }
 
-static RECT tabCloseRect(Tabs* tabs, int index) {
-	RECT item = {0};
-	if (!SendMessageW(tabs->strip, TCM_GETITEMRECT, (WPARAM)index, (LPARAM)&item)) { return (RECT){0}; }
-	WinRect box = winCloseRect(winRect(item), btrcWinScale(tabs->strip));
-	return (RECT){box.left, box.top, box.right, box.bottom};
-}
-
-static bool winCloseHit(Tabs* tabs, int index, int x, int y) {
-	RECT close = tabCloseRect(tabs, index);
-	POINT point = {x, y};
-	return PtInRect(&close, point) != 0;
+static bool winTabBounds(void* strip, int index, WinRect* target) {
+	RECT item;
+	if (!SendMessageW(strip, TCM_GETITEMRECT, (WPARAM)index, (LPARAM)&item)) { return false; }
+	*target = winRect(item);
+	return true;
 }
 
 static LRESULT CALLBACK stripProcedure(HWND handle, UINT message, WPARAM wide, LPARAM value, UINT_PTR subclass, DWORD_PTR data);
@@ -1008,12 +940,10 @@ static void winRemoveStrip(void* handle) { RemoveWindowSubclass(handle, stripPro
 static bool winCreateTabs(Tabs* tabs, void* container) {
 	tabs->strip = CreateWindowExW(0u, WC_TABCONTROLW, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_TABSTOP | TCS_OWNERDRAWFIXED | TCS_TABS, 0, 0, 0, 0, container, NULL, btrcWinModule(), NULL);
 	tabs->add = CreateWindowExW(0u, WC_BUTTONW, L"+", WS_CHILD | BS_PUSHBUTTON, 0, 0, 0, 0, container, (HMENU)(INT_PTR)TABS_ADD_COMMAND, btrcWinModule(), NULL);
-	if (tabs->strip == NULL || tabs->add == NULL || !glyphsInit(&tabs->glyphs, container)) {
-		return false;
-	}
+	if (tabs->strip == NULL || tabs->add == NULL) { return false; }
 	setFont(tabs->strip);
 	setFont(tabs->add);
-	btrcWinLookControl(tabs->add, BTRC_WIN_THEME_EXPLORER, btrcWinIsDark());
+	winExplorerLook(tabs->add);
 	SendMessageW(tabs->strip, TCM_SETIMAGELIST, 0u, (LPARAM)tabs->glyphs.list);
 	SendMessageW(tabs->strip, TCM_SETITEMSIZE, 0u, MAKELPARAM(0, winTabHeight(btrcWinScale(tabs->strip))));
 	SetWindowSubclass(tabs->strip, stripProcedure, 3u, (DWORD_PTR)tabs);
@@ -1030,29 +960,27 @@ static bool winAddPage(void* strip, int index) {
 static bool winDeletePage(void* strip, int index) { return SendMessageW(strip, TCM_DELETEITEM, (WPARAM)index, 0) != 0; }
 
 static void tabsDraw(Tabs* tabs, DRAWITEMSTRUCT* draw) {
-	int index = (int)draw->itemID;
-	if (index < 0 || index >= tabs->model.count) { return; }
-	Tab* tab = &tabs->model.tabs[index];
+	WinTabDrawing drawing = winTabDrawing(tabs, (int)draw->itemID, winRect(draw->rcItem));
+	if (!drawing.valid) { return; }
 	bool selected = (draw->itemState & ODS_SELECTED) != 0u;
 	bool dark = btrcWinIsDark();
 	FillRect(draw->hDC, &draw->rcItem, selected ? btrcWinLookFieldBrush(dark) : btrcWinBackgroundBrush());
-	WinTabDrawing drawing = winTabDrawing(tab, winRect(draw->rcItem), tabs->glyphs.side, btrcWinScale(tabs->strip));
 	RECT text = {drawing.text.left, drawing.text.top, drawing.text.right, drawing.text.bottom};
-	if (tab->image >= 0) {
-		ImageList_Draw(tabs->glyphs.list, tab->image, draw->hDC, drawing.iconX, drawing.iconY, ILD_TRANSPARENT);
+	if (drawing.images != NULL) {
+		ImageList_Draw(drawing.images, drawing.image, draw->hDC, drawing.iconX, drawing.iconY, ILD_TRANSPARENT);
 	}
 	SetBkMode(draw->hDC, TRANSPARENT);
 	SetTextColor(draw->hDC, textColour());
-	DrawTextW(draw->hDC, tab->label, tab->titleLength, &text, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
-	if (!tab->closable || tabs->closeFont == NULL) { return; }
-	RECT close = tabCloseRect(tabs, index);
-	HGDIOBJ previous = SelectObject(draw->hDC, tabs->closeFont);
+	DrawTextW(draw->hDC, drawing.label, drawing.titleLength, &text, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+	if (drawing.closeFont == NULL) { return; }
+	RECT close = {drawing.close.left, drawing.close.top, drawing.close.right, drawing.close.bottom};
+	HGDIOBJ previous = SelectObject(draw->hDC, drawing.closeFont);
 	wchar_t glyph[2] = {(wchar_t)GLYPH_CLOSE, L'\0'};
 	DrawTextW(draw->hDC, glyph, 1, &close, DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX);
 	SelectObject(draw->hDC, previous);
 }
 
-static bool tabsMessage(Tabs* tabs, HWND handle, UINT message, WPARAM wide, LPARAM value, LRESULT* result) {
+static bool tabsMessage(Tabs* tabs, UINT message, WPARAM wide, LPARAM value, LRESULT* result) {
 	switch (message) {
 	case WM_SIZE:
 		tabsLayout(tabs, NULL);
@@ -1075,46 +1003,23 @@ static bool tabsMessage(Tabs* tabs, HWND handle, UINT message, WPARAM wide, LPAR
 		*result = 0;
 		return true;
 	}
-	case WM_THEMECHANGED:
-		glyphsRedraw(&tabs->glyphs, handle);
-		btrcWinLookControl(tabs->add, BTRC_WIN_THEME_EXPLORER, btrcWinIsDark());
-		InvalidateRect(tabs->strip, NULL, TRUE);
-		return false;
 	default: return false;
 	}
 }
 
 /* ---- Backdrop ----------------------------------------------------------- */
 
-static char backdropReason[160];
-
-bool btrcShimWindowSetBackdrop(BtrcShimWindow* window, int kind) {
-	if (window == NULL) {
-		snprintf(backdropReason, sizeof backdropReason, "there is no window");
-		return false;
-	}
-	DWORD build = btrcWinBuild();
-	if (build < 22621u) {
-		snprintf(backdropReason, sizeof backdropReason, "Windows 11 22H2 (build 22621) or later draws system backdrops; this is build %lu", (unsigned long)build);
-		return false;
-	}
-	int type = winBackdropType(kind);
-	if (type == 0) {
-		snprintf(backdropReason, sizeof backdropReason, "backdrop %d is not one of BtrcShimBackdrop", kind);
-		return false;
-	}
-	HRESULT result = DwmSetWindowAttribute(window->handle, 38 /* DWMWA_SYSTEMBACKDROP_TYPE */, &type, sizeof type);
-	if (FAILED(result)) {
-		snprintf(backdropReason, sizeof backdropReason, "the desktop window manager refused the backdrop (0x%08lx)", (unsigned long)result);
-		return false;
-	}
-	/* The title bar keeps it when the appearance changes (Win32Look.c). */
-	SetPropW(window->handle, L"BtrcWinBackdrop", (HANDLE)(INT_PTR)type);
-	backdropReason[0] = '\0';
-	return true;
+static WinBackdrop* winBackdropState(void) {
+	static WinBackdrop state;
+	return &state;
 }
 
-const char* btrcShimBackdropLimitation(void) { return backdropReason; }
+static int winApplyBackdrop(void* handle, int type) {
+	HRESULT result = DwmSetWindowAttribute(handle, 38 /* DWMWA_SYSTEMBACKDROP_TYPE */, &type, sizeof type);
+	/* Preserve the title bar material across appearance changes in Win32Look.c. */
+	if (SUCCEEDED(result)) { SetPropW(handle, L"BtrcWinBackdrop", (HANDLE)(INT_PTR)type); }
+	return (int)result;
+}
 
 /* ---- Windows of the views ----------------------------------------------- */
 
@@ -1132,17 +1037,12 @@ static LRESULT CALLBACK viewProcedure(HWND handle, UINT message, WPARAM wide, LP
 		switch (view->kind) {
 		case VIEW_TOOLBAR: answered = toolbarMessage((Toolbar*)view, message, wide, value, &result); break;
 		case VIEW_SPLIT: answered = splitMessage((Split*)view, handle, message, wide, value, &result); break;
-		case VIEW_TABLE: answered = tableMessage((Table*)view, handle, message, wide, value, &result); break;
-		case VIEW_TABS: answered = tabsMessage((Tabs*)view, handle, message, wide, value, &result); break;
+		case VIEW_TABLE: answered = tableMessage((Table*)view, message, wide, value, &result); break;
+		case VIEW_TABS: answered = tabsMessage((Tabs*)view, message, wide, value, &result); break;
 		default: break;
 		}
 		if (answered) { return result; }
-		if (view->kind == VIEW_TOOLBAR && message == WM_THEMECHANGED) {
-			Toolbar* toolbar = (Toolbar*)view;
-			glyphsRedraw(&toolbar->glyphs, handle);
-			btrcWinLookControl(toolbar->bar, BTRC_WIN_THEME_EXPLORER, btrcWinIsDark());
-			InvalidateRect(toolbar->bar, NULL, TRUE);
-		}
+		if (message == WM_THEMECHANGED) { winRefreshTheme(view, handle); }
 	}
 	if (message == WM_ERASEBKGND) { return eraseView(handle, (HDC)wide); }
 	return DefWindowProcW(handle, message, wide, value);
@@ -1198,16 +1098,7 @@ bool btrcWinRegisterViews(void) {
 	return RegisterClassExW(&host) && RegisterClassExW(&view) && RegisterClassExW(&frame);
 }
 
-void btrcWinViewsResized(BtrcShimWindow* window) {
-	if (window->toolbar != NULL) {
-		Toolbar* toolbar = toolbarOf(window->toolbar);
-		if (toolbar != NULL) { toolbarLayout(toolbar); }
-	}
-	if (window->split != NULL) {
-		Split* split = splitOf(window->split);
-		if (split != NULL) { splitLayout(split); }
-	}
-}
+void btrcWinViewsResized(BtrcShimWindow* window) { winResizeViews(window); }
 
 /* A popover or dialog the window owns lets go of it, so it is not
  * destroyed with the window while BTRC still holds it. */
@@ -1228,22 +1119,14 @@ void btrcWinViewsWindowGone(BtrcShimWindow* window) {
 	EnumThreadWindows(GetCurrentThreadId(), releaseFrame, (LPARAM)window);
 }
 
-bool btrcWinViewsKey(MSG* message) {bool btrcWinViewsKey(MSG* message) {
+static bool winControlTakesReturn(void* handle) {
+	wchar_t name[16];
+	return GetClassNameW(handle, name, 16) > 0 && (lstrcmpiW(name, WC_EDITW) == 0 || lstrcmpiW(name, WC_BUTTONW) == 0);
+}
+
+static void winSendCancel(void* root) { SendMessageW(root, WM_COMMAND, IDCANCEL, 0); }
+
+bool btrcWinViewsKey(MSG* message) {
 	if (message->message != WM_KEYDOWN || message->hwnd == NULL) { return false; }
-	HWND root = GetAncestor(message->hwnd, GA_ROOT);
-	View* view = viewOf(root);
-	if (view == NULL || (view->kind != VIEW_HOST && view->kind != VIEW_DIALOG)) { return false; }
-	switch (message->wParam) {
-	case VK_ESCAPE: SendMessageW(root, WM_COMMAND, IDCANCEL, 0); return true;
-	case VK_TAB: return IsDialogMessageW(root, message) != 0;
-	case VK_RETURN: {
-		if (view->kind != VIEW_DIALOG) { return false; }
-		Dialog* dialog = (Dialog*)view;
-		/* A text field and a button of the content take Return for themselves. */
-		wchar_t name[16];
-		bool own = GetClassNameW(message->hwnd, name, 16) > 0 && (lstrcmpiW(name, WC_EDITW) == 0 || lstrcmpiW(name, WC_BUTTONW) == 0);
-		return winDialogAction(dialog, message->hwnd, own);
-	}
-	default: return false;
-	}
+	return winFrameKey(GetAncestor(message->hwnd, GA_ROOT), message->hwnd, (int)message->wParam, message);
 }

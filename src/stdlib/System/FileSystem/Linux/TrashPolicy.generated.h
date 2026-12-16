@@ -3,15 +3,44 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <limits.h>
+#include <string.h>
 
+#ifndef BTRC_FWD_TrashMove
+#define BTRC_FWD_TrashMove
 typedef struct TrashMove TrashMove;
+#endif
+#ifndef BTRC_FWD_btrc_Span_char
+#define BTRC_FWD_btrc_Span_char
+typedef struct btrc_Span_char btrc_Span_char;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0;
+#endif
 
 enum {
     TRASH_INVALID = 22,
     TRASH_MEMORY = 12,
     TRASH_EXISTS = 17,
+    TRASH_TOO_LONG = 36,
     TRASH_NAME = 255
 };
+
+#ifndef BTRC_DECL_btrc_Span_char
+#define BTRC_DECL_btrc_Span_char
+struct btrc_Span_char {
+    char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 {
+    const char* data;
+    size_t length;
+};
+#endif
 
 struct TrashMove {
     char* source;
@@ -25,31 +54,209 @@ struct TrashMove {
     bool home;
 };
 
-static inline int trashCandidate(char* name, char* record, const char* stem, int index);
 static inline int trashError(void);
-static inline void trashFinish(void* result, char* destination, int error);
-static inline int trashInfo(int directory, const char* record, const char* escaped, int* created);
 static inline int trashItem(int parent, const char* leaf);
-static inline char* trashJoin(const char* parent, const char* leaf);
 static inline int trashMake(const char* path);
 static inline int trashOpen(const char* path);
 static inline int trashParent(int directory);
 static inline int trashPrivate(int parent, const char* name);
 static inline int trashRemove(int directory, const char* name);
 static inline int trashRename(int parent, const char* leaf, int files, const char* name);
+static inline int trashReserve(int directory, const char* record);
 static inline int trashSameMount(int left, int right);
 static inline int trashShared(int directory);
-static inline void trashUserName(char* name, const char* prefix);
+static inline int trashWriteInfo(int fd, const char* escaped);
+static inline char* trashJoin(const char* parent, const char* leaf);
+static inline bool trashDecimal(btrc_Span_char output, unsigned int value);
+static inline bool trashUserName(btrc_Span_char name, const char* prefix);
+static inline bool trashCandidate(btrc_Span_char name, btrc_Span_char record, const char* stem, int index, const char* suffix);
+static inline int trashInfo(int fd, const char* escaped);
 static inline void trashPop(char* path);
 static inline int trashSource(TrashMove* move, const char* input);
 static inline int trashEnsureDataHome(char* path);
 static inline int trashVolumeBin(TrashMove* move, int mount);
 static inline int trashVolume(TrashMove* move);
 static inline int trashChoose(TrashMove* move);
+static inline char trashHex(int value);
 static inline char* trashEscape(const char* path);
 static inline int trashTransfer(TrashMove* move, const char* leaf, const char* files, const char* escaped);
 static inline int trashMove(TrashMove* move, const char* input);
-static inline void trashExecute(const char* input, void* result);
+static inline const char* trashExecute(const char* input, char** destination, char** message);
+static inline bool TrashPolicy___btrc_span_copy_from_btrc_Span_char(btrc_Span_char dst, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 src);
+static inline btrc_Span_char TrashPolicy___btrc_span_try_slice_btrc_Span_char(btrc_Span_char span, size_t offset, size_t count, bool* ok);
+static inline btrc_Span_char TrashPolicy___btrc_span_try_slice_from_btrc_Span_char(btrc_Span_char span, size_t offset, bool* ok);
+
+static inline char* trashJoin(const char* parent, const char* leaf) {
+    const char* __btrc_call_operand_1;
+    size_t __btrc_call_operand_2;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_result_3;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 directory = ((__btrc_call_operand_1 = parent), (__btrc_call_operand_2 = strlen(parent)), (__btrc_call_result_3 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = __btrc_call_operand_1, .length = __btrc_call_operand_2}), __btrc_call_result_3);
+    const char* __btrc_call_operand_4;
+    size_t __btrc_call_operand_5;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_result_6;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 component = ((__btrc_call_operand_4 = leaf), (__btrc_call_operand_5 = (strlen(leaf) + ((size_t)1))), (__btrc_call_result_6 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = __btrc_call_operand_4, .length = __btrc_call_operand_5}), __btrc_call_result_6);
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_span_7;
+    uint64_t __btrc_span_index_8;
+    char __btrc_span_fallback_9;
+    bool root = ((directory.length == ((size_t)1)) && (((__btrc_span_7 = directory), (__btrc_span_index_8 = 0), (__btrc_span_fallback_9 = ((char)0)), (((__btrc_span_7.data != NULL) && (__btrc_span_index_8 < __btrc_span_7.length)) ? __btrc_span_7.data[__btrc_span_index_8] : __btrc_span_fallback_9)) == '/'));
+    size_t start = (directory.length + (root ? ((size_t)0) : ((size_t)1)));
+    size_t capacity = (start + component.length);
+    if ((start < directory.length) || (capacity < start)) {
+        return NULL;
+    }
+    char* joined = ((char*)malloc(capacity));
+    if (joined == NULL) {
+        return NULL;
+    }
+    bool written = false;
+    {
+        btrc_Span_char output = (btrc_Span_char){.data = joined, .length = capacity};
+        btrc_Span_char __btrc_span_10;
+        size_t __btrc_span_index_11;
+        btrc_Span_char __btrc_call_operand_12;
+        btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_13;
+        bool __btrc_call_result_14;
+        bool __btrc_cond_value_15;
+        bool __btrc_call_result_16;
+        (void)((__btrc_call_result_16 = TrashPolicy___btrc_span_copy_from_btrc_Span_char(output, directory)));
+        __btrc_cond_value_15 = (!(!(__btrc_call_result_16 && (root || ((__btrc_span_10 = output), (__btrc_span_index_11 = directory.length), (((__btrc_span_10.data != NULL) && (__btrc_span_index_11 < __btrc_span_10.length)) ? ((__btrc_span_10.data[__btrc_span_index_11] = '/'), true) : false))))));
+        if (__btrc_cond_value_15) {
+            (void)((__btrc_call_operand_12 = TrashPolicy___btrc_span_try_slice_from_btrc_Span_char(output, start, NULL)));
+            (void)((__btrc_call_operand_13 = component));
+            (void)((__btrc_call_result_14 = TrashPolicy___btrc_span_copy_from_btrc_Span_char(__btrc_call_operand_12, __btrc_call_operand_13)));
+            __btrc_cond_value_15 = (!(!__btrc_call_result_14));
+        }
+        (void)((written = __btrc_cond_value_15));
+    }
+    if (!written) {
+        (void)(free(joined));
+        return NULL;
+    }
+    return joined;
+}
+
+static inline bool trashDecimal(btrc_Span_char output, unsigned int value) {
+    char digits[11] = {0};
+    btrc_Span_char scratch = (btrc_Span_char){.data = digits, .length = ((size_t)11)};
+    size_t first = (scratch.length - ((size_t)1));
+    do {
+        (void)((first--));
+        btrc_Span_char __btrc_span_1;
+        size_t __btrc_span_index_2;
+        (void)(((__btrc_span_1 = scratch), (__btrc_span_index_2 = first), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? ((__btrc_span_1.data[__btrc_span_index_2] = ((char)(((unsigned int)'0') + (value % 10U)))), true) : false)));
+        (void)((value = (value / 10U)));
+    } while (value != 0U);
+    btrc_Span_char __btrc_call_operand_3;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_5;
+    bool __btrc_call_result_6;
+    btrc_Span_char __btrc_span_ro_4;
+    (void)((__btrc_call_operand_3 = output));
+    (void)((__btrc_span_ro_4 = TrashPolicy___btrc_span_try_slice_from_btrc_Span_char(scratch, first, NULL)));
+    (void)((__btrc_call_operand_5 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = __btrc_span_ro_4.data, .length = __btrc_span_ro_4.length}));
+    (void)((__btrc_call_result_6 = TrashPolicy___btrc_span_copy_from_btrc_Span_char(__btrc_call_operand_3, __btrc_call_operand_5)));
+    return __btrc_call_result_6;
+}
+
+static inline bool trashUserName(btrc_Span_char name, const char* prefix) {
+    const char* __btrc_call_operand_1;
+    size_t __btrc_call_operand_2;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_result_3;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 base = ((__btrc_call_operand_1 = prefix), (__btrc_call_operand_2 = strlen(prefix)), (__btrc_call_result_3 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = __btrc_call_operand_1, .length = __btrc_call_operand_2}), __btrc_call_result_3);
+    btrc_Span_char __btrc_call_operand_4;
+    unsigned int __btrc_call_operand_5;
+    bool __btrc_call_result_6;
+    bool __btrc_cond_value_7;
+    bool __btrc_call_result_8;
+    (void)((__btrc_call_result_8 = TrashPolicy___btrc_span_copy_from_btrc_Span_char(name, base)));
+    __btrc_cond_value_7 = (!(!__btrc_call_result_8));
+    if (__btrc_cond_value_7) {
+        (void)((__btrc_call_operand_4 = TrashPolicy___btrc_span_try_slice_from_btrc_Span_char(name, base.length, NULL)));
+        (void)((__btrc_call_operand_5 = geteuid()));
+        (void)((__btrc_call_result_6 = trashDecimal(__btrc_call_operand_4, __btrc_call_operand_5)));
+        __btrc_cond_value_7 = (!(!__btrc_call_result_6));
+    }
+    return __btrc_cond_value_7;
+}
+
+static inline bool trashCandidate(btrc_Span_char name, btrc_Span_char record, const char* stem, int index, const char* suffix) {
+    const char* __btrc_call_operand_1;
+    size_t __btrc_call_operand_2;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_result_3;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 base = ((__btrc_call_operand_1 = stem), (__btrc_call_operand_2 = strlen(stem)), (__btrc_call_result_3 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = __btrc_call_operand_1, .length = __btrc_call_operand_2}), __btrc_call_result_3);
+    bool __btrc_call_result_4;
+    (void)((__btrc_call_result_4 = TrashPolicy___btrc_span_copy_from_btrc_Span_char(name, base)));
+    if (!__btrc_call_result_4) {
+        return false;
+    }
+    size_t length = base.length;
+    if (index == 0) {
+        btrc_Span_char __btrc_span_5;
+        size_t __btrc_span_index_6;
+        if (!((__btrc_span_5 = name), (__btrc_span_index_6 = length), (((__btrc_span_5.data != NULL) && (__btrc_span_index_6 < __btrc_span_5.length)) ? ((__btrc_span_5.data[__btrc_span_index_6] = ((char)0)), true) : false))) {
+            return false;
+        }
+    } else {
+        btrc_Span_char __btrc_span_7;
+        size_t __btrc_span_index_8;
+        if (!((__btrc_span_7 = name), (__btrc_span_index_8 = length), (((__btrc_span_7.data != NULL) && (__btrc_span_index_8 < __btrc_span_7.length)) ? ((__btrc_span_7.data[__btrc_span_index_8] = '.'), true) : false))) {
+            return false;
+        }
+        (void)((length++));
+        btrc_Span_char __btrc_call_operand_9;
+        unsigned int __btrc_call_operand_10;
+        bool __btrc_call_result_11;
+        (void)((__btrc_call_operand_9 = TrashPolicy___btrc_span_try_slice_from_btrc_Span_char(name, length, NULL)));
+        (void)((__btrc_call_operand_10 = ((unsigned int)index)));
+        (void)((__btrc_call_result_11 = trashDecimal(__btrc_call_operand_9, __btrc_call_operand_10)));
+        if (!__btrc_call_result_11) {
+            return false;
+        }
+        btrc_Span_char __btrc_span_12;
+        uint64_t __btrc_span_index_13;
+        char __btrc_span_fallback_14;
+        while (((int)((__btrc_span_12 = name), (__btrc_span_index_13 = length), (__btrc_span_fallback_14 = ((char)0)), (((__btrc_span_12.data != NULL) && (__btrc_span_index_13 < __btrc_span_12.length)) ? __btrc_span_12.data[__btrc_span_index_13] : __btrc_span_fallback_14))) != ((int)0)) {
+            (void)((length++));
+        }
+    }
+    btrc_Span_char __btrc_call_operand_15;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_17;
+    bool __btrc_call_result_18;
+    btrc_Span_char __btrc_span_ro_16;
+    btrc_Span_char __btrc_call_operand_19;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_23;
+    bool __btrc_call_result_24;
+    const char* __btrc_call_operand_20;
+    size_t __btrc_call_operand_21;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_result_22;
+    bool __btrc_cond_value_25;
+    (void)((__btrc_call_operand_15 = record));
+    (void)((__btrc_span_ro_16 = TrashPolicy___btrc_span_try_slice_btrc_Span_char(name, 0, length, NULL)));
+    (void)((__btrc_call_operand_17 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = __btrc_span_ro_16.data, .length = __btrc_span_ro_16.length}));
+    (void)((__btrc_call_result_18 = TrashPolicy___btrc_span_copy_from_btrc_Span_char(__btrc_call_operand_15, __btrc_call_operand_17)));
+    __btrc_cond_value_25 = (!(!__btrc_call_result_18));
+    if (__btrc_cond_value_25) {
+        (void)((__btrc_call_operand_19 = TrashPolicy___btrc_span_try_slice_from_btrc_Span_char(record, length, NULL)));
+        (void)((__btrc_call_operand_23 = ((__btrc_call_operand_20 = suffix), (__btrc_call_operand_21 = (strlen(suffix) + ((size_t)1))), (__btrc_call_result_22 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = __btrc_call_operand_20, .length = __btrc_call_operand_21}), __btrc_call_result_22)));
+        (void)((__btrc_call_result_24 = TrashPolicy___btrc_span_copy_from_btrc_Span_char(__btrc_call_operand_19, __btrc_call_operand_23)));
+        __btrc_cond_value_25 = (!(!__btrc_call_result_24));
+    }
+    return __btrc_cond_value_25;
+}
+
+static inline int trashInfo(int fd, const char* escaped) {
+    int error = trashWriteInfo(fd, escaped);
+    if ((error == 0) && (fsync(fd) < 0)) {
+        int __btrc_call_result_1;
+        (void)((__btrc_call_result_1 = trashError()));
+        (void)((error = __btrc_call_result_1));
+    }
+    if ((close(fd) < 0) && (error == 0)) {
+        int __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = trashError()));
+        (void)((error = __btrc_call_result_2));
+    }
+    return error;
+}
 
 static inline void trashPop(char* path) {
     char* slash = strrchr(path, '/');
@@ -136,50 +343,62 @@ static inline int trashEnsureDataHome(char* path) {
 }
 
 static inline int trashVolumeBin(TrashMove* move, int mount) {
-    char name[80];
+    char name[18];
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = trashUserName((btrc_Span_char){.data = name, .length = ((size_t)18)}, "")));
+    if (!__btrc_call_result_1) {
+        return TRASH_TOO_LONG;
+    }
     int shared = trashShared(mount);
     if (shared >= 0) {
-        (void)(trashUserName(name, ""));
-        TrashMove* __btrc_call_operand_1;
-        int __btrc_call_result_2;
-        (void)((__btrc_call_operand_1 = move));
+        TrashMove* __btrc_call_operand_2;
         int __btrc_call_result_3;
-        (void)((__btrc_call_result_3 = trashPrivate(shared, name)));
-        (void)((__btrc_call_result_2 = (__btrc_call_operand_1->trash = __btrc_call_result_3)));
-        (void)(__btrc_call_result_2);
+        (void)((__btrc_call_operand_2 = move));
+        int __btrc_call_result_4;
+        (void)((__btrc_call_result_4 = trashPrivate(shared, name)));
+        (void)((__btrc_call_result_3 = (__btrc_call_operand_2->trash = __btrc_call_result_4)));
+        (void)(__btrc_call_result_3);
         (void)(close(shared));
         if (move->trash >= 0) {
-            (void)(trashUserName(name, ".Trash/"));
-            TrashMove* __btrc_call_operand_4;
-            char* __btrc_call_result_5;
-            (void)((__btrc_call_operand_4 = move));
-            char* __btrc_call_result_6;
-            (void)((__btrc_call_result_6 = trashJoin(move->top, name)));
-            (void)((__btrc_call_result_5 = (__btrc_call_operand_4->bin = __btrc_call_result_6)));
-            (void)(__btrc_call_result_5);
+            bool __btrc_call_result_5;
+            (void)((__btrc_call_result_5 = trashUserName((btrc_Span_char){.data = name, .length = ((size_t)18)}, ".Trash/")));
+            if (!__btrc_call_result_5) {
+                return TRASH_TOO_LONG;
+            }
+            TrashMove* __btrc_call_operand_6;
+            char* __btrc_call_result_7;
+            (void)((__btrc_call_operand_6 = move));
+            char* __btrc_call_result_8;
+            (void)((__btrc_call_result_8 = trashJoin(move->top, name)));
+            (void)((__btrc_call_result_7 = (__btrc_call_operand_6->bin = __btrc_call_result_8)));
+            (void)(__btrc_call_result_7);
             return ((move->bin == NULL) ? TRASH_MEMORY : 0);
         }
     }
-    (void)(trashUserName(name, ".Trash-"));
-    TrashMove* __btrc_call_operand_7;
-    int __btrc_call_result_8;
-    (void)((__btrc_call_operand_7 = move));
-    int __btrc_call_result_9;
-    (void)((__btrc_call_result_9 = trashPrivate(mount, name)));
-    (void)((__btrc_call_result_8 = (__btrc_call_operand_7->trash = __btrc_call_result_9)));
-    (void)(__btrc_call_result_8);
-    if (move->trash < 0) {
-        int __btrc_call_result_10;
-        (void)((__btrc_call_result_10 = trashError()));
-        return __btrc_call_result_10;
+    bool __btrc_call_result_9;
+    (void)((__btrc_call_result_9 = trashUserName((btrc_Span_char){.data = name, .length = ((size_t)18)}, ".Trash-")));
+    if (!__btrc_call_result_9) {
+        return TRASH_TOO_LONG;
     }
-    TrashMove* __btrc_call_operand_11;
-    char* __btrc_call_result_12;
-    (void)((__btrc_call_operand_11 = move));
-    char* __btrc_call_result_13;
-    (void)((__btrc_call_result_13 = trashJoin(move->top, name)));
-    (void)((__btrc_call_result_12 = (__btrc_call_operand_11->bin = __btrc_call_result_13)));
-    (void)(__btrc_call_result_12);
+    TrashMove* __btrc_call_operand_10;
+    int __btrc_call_result_11;
+    (void)((__btrc_call_operand_10 = move));
+    int __btrc_call_result_12;
+    (void)((__btrc_call_result_12 = trashPrivate(mount, name)));
+    (void)((__btrc_call_result_11 = (__btrc_call_operand_10->trash = __btrc_call_result_12)));
+    (void)(__btrc_call_result_11);
+    if (move->trash < 0) {
+        int __btrc_call_result_13;
+        (void)((__btrc_call_result_13 = trashError()));
+        return __btrc_call_result_13;
+    }
+    TrashMove* __btrc_call_operand_14;
+    char* __btrc_call_result_15;
+    (void)((__btrc_call_operand_14 = move));
+    char* __btrc_call_result_16;
+    (void)((__btrc_call_result_16 = trashJoin(move->top, name)));
+    (void)((__btrc_call_result_15 = (__btrc_call_operand_14->bin = __btrc_call_result_16)));
+    (void)(__btrc_call_result_15);
     return ((move->bin == NULL) ? TRASH_MEMORY : 0);
 }
 
@@ -281,53 +500,70 @@ static inline int trashChoose(TrashMove* move) {
     return __btrc_call_result_11;
 }
 
+static inline char trashHex(int value) {
+    return ((char)((value < 10) ? (((int)'0') + value) : ((((int)'A') + value) - 10)));
+}
+
 static inline char* trashEscape(const char* path) {
-    const char* hex = ((const char*)"0123456789ABCDEF");
-    size_t length = strlen(path);
-    if (length > ((~((size_t)0)) >> ((size_t)2))) {
+    const char* __btrc_call_operand_1;
+    size_t __btrc_call_operand_2;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_result_3;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 input = ((__btrc_call_operand_1 = path), (__btrc_call_operand_2 = strlen(path)), (__btrc_call_result_3 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = __btrc_call_operand_1, .length = __btrc_call_operand_2}), __btrc_call_result_3);
+    if (input.length > ((~((size_t)0)) >> ((size_t)2))) {
         return NULL;
     }
-    char* encoded = ((char*)malloc(((length * ((size_t)3)) + ((size_t)1))));
+    size_t capacity = ((input.length * ((size_t)3)) + ((size_t)1));
+    char* encoded = ((char*)malloc(capacity));
     if (encoded == NULL) {
         return NULL;
     }
+    btrc_Span_char output = (btrc_Span_char){.data = encoded, .length = capacity};
     size_t used = 0;
-    {
-        size_t i = 0;
-        for (; (i < length); ((void)(i++))) {
-            int c = ((int)((unsigned char)path[i]));
-            if (((((((((((int)c) >= ((int)'A')) && (((int)c) <= ((int)'Z'))) || ((((int)c) >= ((int)'a')) && (((int)c) <= ((int)'z')))) || ((((int)c) >= ((int)'0')) && (((int)c) <= ((int)'9')))) || (((int)c) == ((int)'-'))) || (((int)c) == ((int)'_'))) || (((int)c) == ((int)'.'))) || (((int)c) == ((int)'~'))) || (((int)c) == ((int)'/'))) {
-                char* __btrc_call_operand_1;
-                size_t __btrc_call_operand_2;
-                char __btrc_call_result_5;
-                char* __btrc_storage_receiver_3;
-                size_t __btrc_storage_index_4;
-                (void)(((__btrc_call_operand_1 = encoded), (__btrc_call_operand_2 = (used++)), (__btrc_call_result_5 = ((__btrc_storage_receiver_3 = __btrc_call_operand_1), (__btrc_storage_index_4 = __btrc_call_operand_2), (__btrc_storage_receiver_3[__btrc_storage_index_4] = ((char)c)))), __btrc_call_result_5));
-            } else {
-                char* __btrc_call_operand_6;
-                size_t __btrc_call_operand_7;
-                char __btrc_call_result_10;
-                char* __btrc_storage_receiver_8;
-                size_t __btrc_storage_index_9;
-                (void)(((__btrc_call_operand_6 = encoded), (__btrc_call_operand_7 = (used++)), (__btrc_call_result_10 = ((__btrc_storage_receiver_8 = __btrc_call_operand_6), (__btrc_storage_index_9 = __btrc_call_operand_7), (__btrc_storage_receiver_8[__btrc_storage_index_9] = '%'))), __btrc_call_result_10));
-                char* __btrc_call_operand_11;
-                size_t __btrc_call_operand_12;
-                char __btrc_call_result_15;
-                char* __btrc_storage_receiver_13;
-                size_t __btrc_storage_index_14;
-                (void)(((__btrc_call_operand_11 = encoded), (__btrc_call_operand_12 = (used++)), (__btrc_call_result_15 = ((__btrc_storage_receiver_13 = __btrc_call_operand_11), (__btrc_storage_index_14 = __btrc_call_operand_12), (__btrc_storage_receiver_13[__btrc_storage_index_14] = hex[(c >> 4)]))), __btrc_call_result_15));
-                char* __btrc_call_operand_16;
-                size_t __btrc_call_operand_17;
-                char __btrc_call_result_20;
-                char* __btrc_storage_receiver_18;
-                size_t __btrc_storage_index_19;
-                (void)(((__btrc_call_operand_16 = encoded), (__btrc_call_operand_17 = (used++)), (__btrc_call_result_20 = ((__btrc_storage_receiver_18 = __btrc_call_operand_16), (__btrc_storage_index_19 = __btrc_call_operand_17), (__btrc_storage_receiver_18[__btrc_storage_index_19] = hex[(c & 15)]))), __btrc_call_result_20));
-            }
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __span_4 = input;
+    for (size_t __i_5 = 0; (__i_5 < __span_4.length); (__i_5++)) {
+        const char byte = __span_4.data[__i_5];
+        (void)(byte);
+        int c = ((int)((unsigned char)byte));
+        if (((((((((((int)c) >= ((int)'A')) && (((int)c) <= ((int)'Z'))) || ((((int)c) >= ((int)'a')) && (((int)c) <= ((int)'z')))) || ((((int)c) >= ((int)'0')) && (((int)c) <= ((int)'9')))) || (((int)c) == ((int)'-'))) || (((int)c) == ((int)'_'))) || (((int)c) == ((int)'.'))) || (((int)c) == ((int)'~'))) || (((int)c) == ((int)'/'))) {
+            btrc_Span_char __btrc_span_6;
+            size_t __btrc_span_index_7;
+            (void)(((__btrc_span_6 = output), (__btrc_span_index_7 = used), (((__btrc_span_6.data != NULL) && (__btrc_span_index_7 < __btrc_span_6.length)) ? ((__btrc_span_6.data[__btrc_span_index_7] = ((char)c)), true) : false)));
+            (void)((used++));
+        } else {
+            btrc_Span_char __btrc_span_8;
+            size_t __btrc_span_index_9;
+            (void)(((__btrc_span_8 = output), (__btrc_span_index_9 = used), (((__btrc_span_8.data != NULL) && (__btrc_span_index_9 < __btrc_span_8.length)) ? ((__btrc_span_8.data[__btrc_span_index_9] = '%'), true) : false)));
+            btrc_Span_char __btrc_call_operand_10;
+            size_t __btrc_call_operand_11;
+            char __btrc_call_operand_12;
+            bool __btrc_call_result_15;
+            btrc_Span_char __btrc_span_13;
+            size_t __btrc_span_index_14;
+            (void)((__btrc_call_operand_10 = output));
+            (void)((__btrc_call_operand_11 = (used + ((size_t)1))));
+            (void)((__btrc_call_operand_12 = trashHex((c >> 4))));
+            (void)((__btrc_call_result_15 = ((__btrc_span_13 = __btrc_call_operand_10), (__btrc_span_index_14 = __btrc_call_operand_11), (((__btrc_span_13.data != NULL) && (__btrc_span_index_14 < __btrc_span_13.length)) ? ((__btrc_span_13.data[__btrc_span_index_14] = __btrc_call_operand_12), true) : false))));
+            (void)(__btrc_call_result_15);
+            btrc_Span_char __btrc_call_operand_16;
+            size_t __btrc_call_operand_17;
+            char __btrc_call_operand_18;
+            bool __btrc_call_result_21;
+            btrc_Span_char __btrc_span_19;
+            size_t __btrc_span_index_20;
+            (void)((__btrc_call_operand_16 = output));
+            (void)((__btrc_call_operand_17 = (used + ((size_t)2))));
+            (void)((__btrc_call_operand_18 = trashHex((c & 15))));
+            (void)((__btrc_call_result_21 = ((__btrc_span_19 = __btrc_call_operand_16), (__btrc_span_index_20 = __btrc_call_operand_17), (((__btrc_span_19.data != NULL) && (__btrc_span_index_20 < __btrc_span_19.length)) ? ((__btrc_span_19.data[__btrc_span_index_20] = __btrc_call_operand_18), true) : false))));
+            (void)(__btrc_call_result_21);
+            size_t __btrc_update_old_22;
+            size_t __btrc_update_rhs_23;
+            size_t __btrc_update_new_24;
+            (void)(((__btrc_update_old_22 = used), (__btrc_update_rhs_23 = ((size_t)3)), (__btrc_update_new_24 = (__btrc_update_old_22 + __btrc_update_rhs_23)), (used = __btrc_update_new_24), __btrc_update_new_24));
         }
     }
-    char* __btrc_storage_receiver_21;
-    size_t __btrc_storage_index_22;
-    (void)(((__btrc_storage_receiver_21 = encoded), (__btrc_storage_index_22 = used), (__btrc_storage_receiver_21[__btrc_storage_index_22] = 0)));
+    btrc_Span_char __btrc_span_25;
+    size_t __btrc_span_index_26;
+    (void)(((__btrc_span_25 = output), (__btrc_span_index_26 = used), (((__btrc_span_25.data != NULL) && (__btrc_span_index_26 < __btrc_span_25.length)) ? ((__btrc_span_25.data[__btrc_span_index_26] = ((char)0)), true) : false)));
     return encoded;
 }
 
@@ -341,28 +577,44 @@ static inline int trashTransfer(TrashMove* move, const char* leaf, const char* f
     {
         int index = 0;
         for (; (index < 1000000); ((void)(index++))) {
-            int error = trashCandidate(name, record, stem, index);
-            if (error != 0) {
-                return error;
+            btrc_Span_char __btrc_call_operand_4;
+            btrc_Span_char __btrc_call_operand_5;
+            const char* __btrc_call_operand_6;
+            int __btrc_call_operand_7;
+            char* __btrc_call_operand_8;
+            bool __btrc_call_result_9;
+            (void)((__btrc_call_operand_4 = (btrc_Span_char){.data = name, .length = ((size_t)256)}));
+            (void)((__btrc_call_operand_5 = (btrc_Span_char){.data = record, .length = ((size_t)256)}));
+            (void)((__btrc_call_operand_6 = stem));
+            (void)((__btrc_call_operand_7 = index));
+            (void)((__btrc_call_operand_8 = ".trashinfo"));
+            (void)((__btrc_call_result_9 = trashCandidate(__btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8)));
+            if (!__btrc_call_result_9) {
+                return TRASH_TOO_LONG;
             }
-            int created = 0;
-            int __btrc_call_result_4;
-            (void)((__btrc_call_result_4 = trashInfo(move->info, record, escaped, (&created))));
-            (void)((error = __btrc_call_result_4));
+            int fd = trashReserve(move->info, record);
+            if (fd < 0) {
+                int reason = trashError();
+                if (reason == TRASH_EXISTS) {
+                    continue;
+                }
+                return reason;
+            }
+            int error = trashInfo(fd, escaped);
             if (error == 0) {
-                TrashMove* __btrc_call_operand_5;
-                char* __btrc_call_result_6;
-                (void)((__btrc_call_operand_5 = move));
-                char* __btrc_call_result_7;
-                (void)((__btrc_call_result_7 = trashJoin(files, name)));
-                (void)((__btrc_call_result_6 = (__btrc_call_operand_5->destination = __btrc_call_result_7)));
-                (void)(__btrc_call_result_6);
+                TrashMove* __btrc_call_operand_10;
+                char* __btrc_call_result_11;
+                (void)((__btrc_call_operand_10 = move));
+                char* __btrc_call_result_12;
+                (void)((__btrc_call_result_12 = trashJoin(files, name)));
+                (void)((__btrc_call_result_11 = (__btrc_call_operand_10->destination = __btrc_call_result_12)));
+                (void)(__btrc_call_result_11);
                 if (move->destination == NULL) {
                     (void)((error = TRASH_MEMORY));
                 } else {
-                    int __btrc_call_result_8;
-                    (void)((__btrc_call_result_8 = trashRename(move->parent, leaf, move->files, name)));
-                    (void)((error = __btrc_call_result_8));
+                    int __btrc_call_result_13;
+                    (void)((__btrc_call_result_13 = trashRename(move->parent, leaf, move->files, name)));
+                    (void)((error = __btrc_call_result_13));
                 }
                 if (error == 0) {
                     return 0;
@@ -370,17 +622,12 @@ static inline int trashTransfer(TrashMove* move, const char* leaf, const char* f
                 (void)(free(move->destination));
                 (void)((move->destination = ((char*)0)));
             }
-            bool __btrc_cond_value_10;
-            __btrc_cond_value_10 = (!(!(created != 0)));
-            if (__btrc_cond_value_10) {
-                int __btrc_call_result_11;
-                (void)((__btrc_call_result_11 = trashRemove(move->info, record)));
-                __btrc_cond_value_10 = (!(!(__btrc_call_result_11 != 0)));
-            }
-            if (__btrc_cond_value_10) {
-                int __btrc_call_result_9;
-                (void)((__btrc_call_result_9 = trashError()));
-                return __btrc_call_result_9;
+            int __btrc_call_result_15;
+            (void)((__btrc_call_result_15 = trashRemove(move->info, record)));
+            if (__btrc_call_result_15 != 0) {
+                int __btrc_call_result_14;
+                (void)((__btrc_call_result_14 = trashError()));
+                return __btrc_call_result_14;
             }
             if (error != TRASH_EXISTS) {
                 return error;
@@ -488,14 +735,17 @@ static inline int trashMove(TrashMove* move, const char* input) {
     return error;
 }
 
-static inline void trashExecute(const char* input, void* result) {
+static inline const char* trashExecute(const char* input, char** destination, char** message) {
+    if (input == NULL) {
+        return "Invalid trash path";
+    }
     TrashMove move = (TrashMove){0};
     (void)((move.parent = (-1)));
     (void)((move.trash = (-1)));
     (void)((move.files = (-1)));
     (void)((move.info = (-1)));
     int error = trashMove((&move), input);
-    (void)(trashFinish(result, move.destination, error));
+    (void)(((*destination) = move.destination));
     if (move.info >= 0) {
         (void)(close(move.info));
     }
@@ -511,5 +761,49 @@ static inline void trashExecute(const char* input, void* result) {
     (void)(free(move.bin));
     (void)(free(move.top));
     (void)(free(move.source));
-    return;
+    if (error == 0) {
+        return ((const char*)0);
+    }
+    (void)(((*message) = strdup(strerror(error))));
+    return "Could not move item to the freedesktop trash";
+}
+
+static inline bool TrashPolicy___btrc_span_copy_from_btrc_Span_char(btrc_Span_char dst, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 src) {
+    if ((((dst.data == NULL) && (dst.length != 0)) || ((src.data == NULL) && (src.length != 0))) || (src.length > dst.length)) {
+        return false;
+    }
+    if (src.length == 0) {
+        return true;
+    }
+    if (src.length > (((size_t)(-1)) / sizeof(char))) {
+        return false;
+    }
+    (void)(memmove(dst.data, src.data, (src.length * sizeof(char))));
+    return true;
+}
+
+static inline btrc_Span_char TrashPolicy___btrc_span_try_slice_btrc_Span_char(btrc_Span_char span, size_t offset, size_t count, bool* ok) {
+    if ((((span.data == NULL) && (span.length != 0)) || (offset > span.length)) || (count > (span.length - offset))) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_Span_char){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_Span_char){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = count};
+}
+
+static inline btrc_Span_char TrashPolicy___btrc_span_try_slice_from_btrc_Span_char(btrc_Span_char span, size_t offset, bool* ok) {
+    if (((span.data == NULL) && (span.length != 0)) || (offset > span.length)) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_Span_char){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_Span_char){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = (span.length - offset)};
 }

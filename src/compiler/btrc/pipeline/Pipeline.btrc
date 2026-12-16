@@ -25,6 +25,7 @@ import ./ParsedImports.btrc;
 import ../frontend/SourceIo.btrc;
 import ../frontend/Timing.btrc;
 import ../analyzer/Exports.btrc;
+import ../frontend/Protected.btrc;
 import ../analyzer/Declarations.btrc;
 import ../analyzer/Reachability.btrc;
 
@@ -562,6 +563,7 @@ class StdlibArchiveAdapter {
 		result.set("global_decl_names", StdlibArchiveAdapter.sortedNames(globals));
 		result.set("shared_helpers", StdlibArchiveAdapter.sortedNames(sharedHelpers));
 		result.set("error_return", JSONValue.makeBool(true));
+		result.set("safe_btrc", JSONValue.makeBool(true));
 		result.set("effect_clauses", StdlibArchiveAdapter.sortedNames(module.archiveErrorClauses));
 		return result;
 	}
@@ -572,9 +574,9 @@ class StdlibArchiveAdapter {
 	 * the include. */
 	/// Removes archive-provided declarations from `module` and inserts `#include` for `headerInclude`.
 	public int partition(IRModule module, JSONValue manifest, string headerInclude, int includeIndex) {
+		StdlibArchivePartition.requireCompatible(manifest);
 		Map<string, bool> types = self.nameSet(manifest.get("types"));
 		Map<string, bool> functions = self.nameSet(manifest.get("functions"));
-		if (!manifest.get("error_return").asBool()) { throw "precompiled archive uses a different exception ABI; rebuild it for this compilation"; }
 		Map<IRNode, string>? refs = module.archiveEntryRefs;
 		if (refs != null) {
 			for node in refs.keys() {
@@ -873,6 +875,7 @@ class PackageArchiveAdapter {
 		for archiveDir in archiveDirs {
 			try {
 				JSONValue manifest = repository.load(archiveDir, target);
+				StdlibArchivePartition.requireCompatible(manifest);
 				JSONValue rows = manifest.get("blocking_effects");
 				if (rows.isArray()) {
 					for (int index = 0; index < rows.length; index++) {
@@ -1096,8 +1099,23 @@ class CompilerPipeline {
 		return built;
 	}
 
-	/// Resolves and compiles `source` from `sourcePath` under `options`.
-	public BtrccCompilationResult compile(string source, string sourcePath, BtrccOptions options) { return self.compileResolved(self.resolve(source, sourcePath, options), options); }
+	private bool protectedEntry(string file) {
+		if (file.isEmpty()) { return false; }
+		if (ProtectedSource().contains(file)) { return true; }
+		// A caller may supply an SDK directory outside the SDK workspace.
+		string sdk = self.stdlib.directory();
+		if (sdk.isEmpty()) { return false; }
+		var paths = FeSourcePathPolicy();
+		return FeSourcePathPolicy.rootOwns(paths.identity(file), paths.identity(sdk));
+	}
+
+	/// Check the entry before resolving any providers or consuming a stored artifact.
+	public BtrccCompilationResult compile(string source, string sourcePath, BtrccOptions options) {
+		if (options.unsafeEnabled && (!options.isolatedProfile().isEmpty() || self.protectedEntry(sourcePath))) {
+			return self.failure("error: --unsafe is forbidden in protected code");
+		}
+		return self.compileResolved(self.resolve(source, sourcePath, options), options);
+	}
 
 	/* Every module file of a package that names no exports: the .btrc files
 	 * under src/ (or the root), skipping hidden names, nested packages and
@@ -1270,7 +1288,7 @@ class CompilerPipeline {
 				Map<string, FePackageNode> emptyNodes = {};
 				FeNativeLinkPlan linkPlan = FeNativeLinkPlan(packageTarget, emptyPackages, emptyDecls);
 				FeResolvedPackages resolvedPackages = FeResolvedPackages(false, "", "", emptyNodes, linkPlan);
-				string stdlibSource = self.resolveCanonicalStdlib(packageTarget, resolvedPackages, resolved.stdlibSnapshot, options.useCache).stdlibSource;
+				string stdlibSource = self.resolveCanonicalStdlib(packageTarget, resolvedPackages, resolved.stdlibSnapshot, options.cacheEnabled()).stdlibSource;
 				includeIndex = StdlibArchiveAdapter(runtimeHelpers, self.stdlibArchive).consume(module, declaredNames, options.stdlibArchive, stdlibSource, target, archiveHelpers);
 			}
 			if (options.packageArchives.length > 0) {
@@ -1348,7 +1366,7 @@ class CompilerPipeline {
 		IWorkerPoolFactory? factory = self.workerPools;
 		IFeSourceScans? scans = null;
 		if (factory != null && options.moduleJobs != 1) { scans = ParallelSourceScans(factory, options.moduleJobs); }
-		FeFrontendResolver resolver = FeFrontendResolver(self.grammar, self.stdlib, options.includeStdlib, options.strictImports, packages, options.useCache ? self.directiveCache : null, self.conditionalEnvironment(packages), scans);
+		FeFrontendResolver resolver = FeFrontendResolver(self.grammar, self.stdlib, options.includeStdlib, options.strictImports, packages, options.cacheEnabled() ? self.directiveCache : null, self.conditionalEnvironment(packages), scans);
 		if (!options.isolatedProfile().isEmpty()) { return resolver.bootstrap(source, sourcePath, options.isolatedProfile()); }
 		FeResolvedSource resolved = resolver.resolve(source, sourcePath);
 		BtrccPhaseTimer.mark("resolve");
@@ -1384,7 +1402,7 @@ class CompilerPipeline {
 		}
 		var nativeImporter = FeNativeDeclarationImporter(self.grammar, self.nativeHeaderReader, self.sourceFiles);
 		if (options.stdlibArchiveGiven) { nativeImporter.setFallbackCacheDirectory(PathTools.join(options.stdlibArchive, "cache/native-headers-v1")); }
-		nativeImporter.prepare(packages.linkPlan, options.useCache);
+		nativeImporter.prepare(packages.linkPlan, options.cacheEnabled());
 		/* Imported once compileResolved runs: a stored generation needs only
 		 * the identity. */
 		self.pendingNatives = nativeImporter;
@@ -1419,6 +1437,11 @@ class CompilerPipeline {
 		self.pendingNatives = null;
 		var packages = input.packages;
 		string sourcePath = input.sourcePath;
+		// Embedders may supply a resolved graph without calling compile().
+		if (options.unsafeEnabled && (!options.isolatedProfile().isEmpty() || self.protectedEntry(sourcePath)
+			|| (resolved.rootSourcePath != sourcePath && self.protectedEntry(resolved.rootSourcePath)))) {
+			return self.failure("error: --unsafe is forbidden in protected code");
+		}
 		string invalidProfile = options.configureIsolated();
 		if (!invalidProfile.isEmpty()) { return self.failure("error: " + invalidProfile); }
 		if (!options.isolatedProfile().isEmpty()) {
@@ -1455,7 +1478,7 @@ class CompilerPipeline {
 		}
 		if (!gpuFailure.isEmpty()) { return self.failure("error: " + gpuFailure); }
 
-		IBtrccArtifactCache? store = self.moduleUnitStore;
+		IBtrccArtifactCache? store = options.cacheEnabled() ? self.moduleUnitStore : null;
 		ModularCompiler? modular = null;
 		string modularContext = "";
 		/* Auxiliary selection sees retained runtime helpers before the linker
@@ -1469,7 +1492,7 @@ class CompilerPipeline {
 		}
 		/* After a summary cache miss, reuse the group indexes below and
 		 * publish the generation receipt. Incremental C hits lack that receipt. */
-		if (moduleUnitsActive && options.summariesDir.isEmpty() && options.useCache && store != null && resolved.strictImports && !options.stdlibArchiveGiven) {
+		if (moduleUnitsActive && options.summariesDir.isEmpty() && store != null && resolved.strictImports && !options.stdlibArchiveGiven) {
 			modular = ModularCompiler(self.grammar, self.stdlib, self.stdlibSymbols, self.hostedAbi, self.macroRules(), self.targetEnvironments(), self.gpuMetallibCompiler, self.workerPools);
 			modularContext = ModularCompiler.contextDigest(options, packages.linkPlan.target.label(), packages.linkPlan.preprocessorDefinitions(), packages.dspOnlyRootMap(), "", requireReachability);
 			ModularCompileAttempt attempt = modular.tryIncremental(store, modularContext, input, options, natives, null, gpuPayloads);
@@ -1519,10 +1542,9 @@ class CompilerPipeline {
 
 				Parser parser = Parser(tokens, self.grammar);
 				parser.documentWith(lexer.docComments());
-				IBtrccArtifactCache? parseStore = self.moduleUnitStore;
-				if (!summaryIdentity.isEmpty() && parseStore != null && resolved.strictImports && resolved.stdlibSource.isEmpty() && resolved.nativeDeclarations.length == 0 && lexer.docComments().length == 0) {
+				if (!summaryIdentity.isEmpty() && store != null && resolved.strictImports && resolved.stdlibSource.isEmpty() && resolved.nativeDeclarations.length == 0 && lexer.docComments().length == 0) {
 					ParsedImports imports = ParsedImports();
-					program = imports.parse(parser, resolved, parseStore);
+					program = imports.parse(parser, resolved, store);
 					parsedImports = imports;
 				} else {
 					program = parser.parseProgram();
@@ -1609,6 +1631,7 @@ class CompilerPipeline {
 			RuntimeHelperCatalog runtimeHelpers = RuntimeHelperCatalog(runtimeData.rows, runtimeData.intrinsicEffects);
 			SemanticAnalyzer analyzer = SemanticAnalyzer(sourceRuntimeSymbols, self.macroRules(), packages.linkPlan.target.row());
 			analyzer.configureSdkDirectory(self.stdlib.directory());
+			analyzer.configureUnsafe(options.unsafeEnabled);
 			if (options.bootstrapRuntime) { analyzer.useBootstrapRuntimeImports(options.runtimeImports); }
 			analyzer.configureNativeDeclarations(nativeDeclarations, generatedBindingOwners);
 			analyzer.configureVisibleTypeParameters(visibleTypeParameters);
@@ -1693,7 +1716,7 @@ class CompilerPipeline {
 						Map<string, FePackageNode> emptyNodes = {};
 						FeNativeLinkPlan stdlibPlan = FeNativeLinkPlan(packages.linkPlan.target, emptyPackages, emptyDecls);
 						FeResolvedPackages resolvedPackages = FeResolvedPackages(false, "", "", emptyNodes, stdlibPlan);
-						string stdlibSource = self.resolveCanonicalStdlib(packages.linkPlan.target, resolvedPackages, resolved.stdlibSnapshot, options.useCache).stdlibSource;
+						string stdlibSource = self.resolveCanonicalStdlib(packages.linkPlan.target, resolvedPackages, resolved.stdlibSnapshot, options.cacheEnabled()).stdlibSource;
 						stdlibPartition = StdlibArchiveAdapter(runtimeHelpers, self.stdlibArchive).loadPartition(declaredNames, options.stdlibArchive, stdlibSource, packages.linkPlan.target.label());
 						packages.linkPlan.stdlibArchiveDirectory = FeCanonicalPath.absolute(options.stdlibArchive);
 					} catch (string error) {
@@ -1711,7 +1734,7 @@ class CompilerPipeline {
 				interfaces.configureInput(unitProgram);
 				ModuleUnitBuild build;
 				try {
-					build = ModuleUnitCompiler(unitProgram, options, options.useCache ? self.moduleUnitStore : null, self.workerPools).compile();
+					build = ModuleUnitCompiler(unitProgram, options, store, self.workerPools).compile();
 				} catch (string diagnostic) {
 					if (reusedOwners && ModuleUnitCompiler.sourceDiagnostic(diagnostic)) { return self.retryStdlib(input, options, summaryIdentity, originalNatives, nativeNodes); }
 					throw diagnostic;

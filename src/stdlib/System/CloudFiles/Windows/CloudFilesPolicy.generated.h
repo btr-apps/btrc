@@ -3,10 +3,42 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <limits.h>
+#include <string.h>
 
+#ifndef BTRC_FWD_CloudEvent
+#define BTRC_FWD_CloudEvent
 typedef struct CloudEvent CloudEvent;
+#endif
+#ifndef BTRC_FWD_CloudPending
+#define BTRC_FWD_CloudPending
 typedef struct CloudPending CloudPending;
+#endif
+#ifndef BTRC_FWD_CloudQueue
+#define BTRC_FWD_CloudQueue
 typedef struct CloudQueue CloudQueue;
+#endif
+#ifndef BTRC_FWD_BtrcCloudSession
+#define BTRC_FWD_BtrcCloudSession
+typedef struct BtrcCloudSession BtrcCloudSession;
+#endif
+#ifndef BTRC_FWD_btrc_Span_CloudPending
+#define BTRC_FWD_btrc_Span_CloudPending
+typedef struct btrc_Span_CloudPending btrc_Span_CloudPending;
+#endif
+#ifndef BTRC_FWD_btrc_Span_char
+#define BTRC_FWD_btrc_Span_char
+typedef struct btrc_Span_char btrc_Span_char;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0;
+#endif
+
+enum {
+    CLOUD_INVALID = (-2147024809),
+    CLOUD_UNAVAILABLE = (-2147024846),
+    CLOUD_NO_MEMORY = (-2147024882)
+};
 
 enum {
     FETCH = 1,
@@ -22,6 +54,30 @@ enum {
     CLOUD_PATH_LIMIT = 4096,
     CLOUD_ID_LIMIT = 4096
 };
+
+#ifndef BTRC_DECL_btrc_Span_CloudPending
+#define BTRC_DECL_btrc_Span_CloudPending
+struct btrc_Span_CloudPending {
+    CloudPending* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_Span_char
+#define BTRC_DECL_btrc_Span_char
+struct btrc_Span_char {
+    char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 {
+    const char* data;
+    size_t length;
+};
+#endif
 
 struct CloudEvent {
     long long fileId;
@@ -66,26 +122,32 @@ struct CloudQueue {
 static inline bool cloudValidPath(void* path, int start);
 static inline bool cloudRootPath(void* root);
 static inline bool cloudRelative(char* path);
+static inline bool cloudEventIdentity(CloudEvent* event, const char* source, uint32_t length);
 static inline bool cloudRootIdentity(const char* identity, int length);
 static inline long long cloudPlaceholderTime(const char* identity, int length, long long size, long long seconds, int directory);
 static inline CloudPending* cloudFind(CloudQueue* queue, long long token);
 static inline void cloudPush(CloudQueue* queue, const CloudEvent* event);
 static inline void cloudPages(CloudPending* part);
 static inline bool cloudEnqueue(CloudQueue* queue, CloudEvent* event, const CloudPending* part);
-static inline int cloudCancel(CloudQueue* queue, CloudEvent* event, const CloudPending* cut, bool valid, CloudPending* failed);
-static inline int cloudRoute(CloudQueue* queue, CloudEvent* event, bool valid, CloudPending* failed);
+static inline int cloudCancel(CloudQueue* queue, CloudEvent* event, const CloudPending* cut, bool valid, btrc_Span_CloudPending failed);
+static inline int cloudRoute(CloudQueue* queue, CloudEvent* event, bool valid, btrc_Span_CloudPending failed);
 static inline void cloudReceive(CloudQueue* queue, long long connection, CloudEvent* event, bool valid);
 static inline bool cloudNext(CloudQueue* queue);
 static inline bool cloudBeginTransfer(CloudQueue* queue, long long token, long long offset, const char* data, int length, CloudPending* pending);
 static inline bool cloudTransfer(CloudQueue* queue, long long connection, long long token, long long offset, const char* data, int length);
 static inline bool cloudComplete(CloudQueue* queue, long long connection, long long token, int status);
 static inline int cloudDisconnect(CloudQueue* queue, long long connection);
+static inline int cloudCheckRoot(const char* root, const char* identity, int length, void* path);
+static inline int cloudStartSession(BtrcCloudSession* host, CloudQueue* queue);
+static inline BtrcCloudSession* cloudConnect(const char* root, const char* identity, int length, void* path, int* status);
+static inline void cloudRelease(BtrcCloudSession* host, CloudQueue* queue, long long connection);
+static inline bool CloudFilesPolicy___btrc_span_copy_from_btrc_Span_char(btrc_Span_char dst, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 src);
 
 static inline bool cloudValidPath(void* path, int start) {
     int component = start;
     {
         int index = start;
-        for (; 1; ((void)(index++))) {
+        for (; (index < CLOUD_PATH_LIMIT); ((void)(index++))) {
             int c = cloudUnit(path, index);
             if (((int)c) == ((int)'/')) {
                 (void)(cloudSeparator(path, index));
@@ -110,7 +172,7 @@ static inline bool cloudValidPath(void* path, int start) {
             }
         }
     }
-    return 0;
+    return false;
 }
 
 static inline bool cloudRootPath(void* root) {
@@ -136,17 +198,45 @@ static inline bool cloudRootPath(void* root) {
 }
 
 static inline bool cloudRelative(char* path) {
+    btrc_Span_char bytes = (btrc_Span_char){.data = path, .length = ((size_t)CLOUD_PATH_LIMIT)};
     {
-        int i = 0;
-        for (; (((int)path[i]) != ((int)0)); ((void)(i++))) {
-            if (((int)path[i]) == ((int)92)) {
-                char* __btrc_storage_receiver_1;
-                int __btrc_storage_index_2;
-                (void)(((__btrc_storage_receiver_1 = path), (__btrc_storage_index_2 = i), (__btrc_storage_receiver_1[__btrc_storage_index_2] = '/')));
+        size_t index = 0;
+        for (; (index < bytes.length); ((void)(index++))) {
+            btrc_Span_char __btrc_span_1;
+            uint64_t __btrc_span_index_2;
+            char __btrc_span_fallback_3;
+            char value = ((__btrc_span_1 = bytes), (__btrc_span_index_2 = index), (__btrc_span_fallback_3 = ((char)0)), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? __btrc_span_1.data[__btrc_span_index_2] : __btrc_span_fallback_3));
+            if (((int)value) == ((int)0)) {
+                return (index != ((size_t)0));
+            }
+            if (((int)value) == ((int)92)) {
+                btrc_Span_char __btrc_span_4;
+                size_t __btrc_span_index_5;
+                (void)(((__btrc_span_4 = bytes), (__btrc_span_index_5 = index), (((__btrc_span_4.data != NULL) && (__btrc_span_index_5 < __btrc_span_4.length)) ? ((__btrc_span_4.data[__btrc_span_index_5] = '/'), true) : false)));
             }
         }
     }
-    return (((int)path[0]) != ((int)0));
+    return false;
+}
+
+static inline bool cloudEventIdentity(CloudEvent* event, const char* source, uint32_t length) {
+    if (((unsigned int)length) == ((unsigned int)0U)) {
+        return true;
+    }
+    if ((source == NULL) || (((unsigned int)length) > ((unsigned int)CLOUD_ID_LIMIT))) {
+        return false;
+    }
+    btrc_Span_char __btrc_call_operand_1;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_2;
+    bool __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = (btrc_Span_char){.data = event->identity, .length = ((size_t)4096)}));
+    (void)((__btrc_call_operand_2 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = source, .length = ((size_t)length)}));
+    (void)((__btrc_call_result_3 = CloudFilesPolicy___btrc_span_copy_from_btrc_Span_char(__btrc_call_operand_1, __btrc_call_operand_2)));
+    if (!__btrc_call_result_3) {
+        return false;
+    }
+    (void)((event->identityLength = ((int)length)));
+    return true;
 }
 
 static inline bool cloudRootIdentity(const char* identity, int length) {
@@ -233,7 +323,7 @@ static inline bool cloudEnqueue(CloudQueue* queue, CloudEvent* event, const Clou
     return true;
 }
 
-static inline int cloudCancel(CloudQueue* queue, CloudEvent* event, const CloudPending* cut, bool valid, CloudPending* failed) {
+static inline int cloudCancel(CloudQueue* queue, CloudEvent* event, const CloudPending* cut, bool valid, btrc_Span_CloudPending failed) {
     long long frontier = cloudToken(0);
     int failures = 0;
     (void)((event->flags = 0));
@@ -259,9 +349,9 @@ static inline int cloudCancel(CloudQueue* queue, CloudEvent* event, const CloudP
                     __btrc_cond_value_3 = (!(!(!__btrc_call_result_4)));
                 }
                 if (__btrc_cond_value_3) {
-                    CloudPending* __btrc_storage_receiver_1;
-                    int __btrc_storage_index_2;
-                    (void)(((__btrc_storage_receiver_1 = failed), (__btrc_storage_index_2 = failures), (__btrc_storage_receiver_1[__btrc_storage_index_2] = left)));
+                    btrc_Span_CloudPending __btrc_span_1;
+                    size_t __btrc_span_index_2;
+                    (void)(((__btrc_span_1 = failed), (__btrc_span_index_2 = ((size_t)failures)), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? ((__btrc_span_1.data[__btrc_span_index_2] = left), true) : false)));
                     (void)((failures++));
                 }
             }
@@ -285,9 +375,9 @@ static inline int cloudCancel(CloudQueue* queue, CloudEvent* event, const CloudP
                     __btrc_cond_value_7 = (!(!__btrc_cond_value_8));
                 }
                 if (__btrc_cond_value_7) {
-                    CloudPending* __btrc_storage_receiver_5;
-                    int __btrc_storage_index_6;
-                    (void)(((__btrc_storage_receiver_5 = failed), (__btrc_storage_index_6 = failures), (__btrc_storage_receiver_5[__btrc_storage_index_6] = right)));
+                    btrc_Span_CloudPending __btrc_span_5;
+                    size_t __btrc_span_index_6;
+                    (void)(((__btrc_span_5 = failed), (__btrc_span_index_6 = ((size_t)failures)), (((__btrc_span_5.data != NULL) && (__btrc_span_index_6 < __btrc_span_5.length)) ? ((__btrc_span_5.data[__btrc_span_index_6] = right), true) : false)));
                     (void)((failures++));
                 }
             }
@@ -296,7 +386,7 @@ static inline int cloudCancel(CloudQueue* queue, CloudEvent* event, const CloudP
     return failures;
 }
 
-static inline int cloudRoute(CloudQueue* queue, CloudEvent* event, bool valid, CloudPending* failed) {
+static inline int cloudRoute(CloudQueue* queue, CloudEvent* event, bool valid, btrc_Span_CloudPending failed) {
     int kind = event->kind;
     CloudPending part = (CloudPending){0};
     if ((kind == FETCH) || (kind == CANCEL)) {
@@ -328,9 +418,9 @@ static inline int cloudRoute(CloudQueue* queue, CloudEvent* event, bool valid, C
             if (part.end <= part.next) {
                 (void)((part.end = (event->offset + event->length)));
             }
-            CloudPending* __btrc_storage_receiver_1;
-            int __btrc_storage_index_2;
-            (void)(((__btrc_storage_receiver_1 = failed), (__btrc_storage_index_2 = 0), (__btrc_storage_receiver_1[__btrc_storage_index_2] = part)));
+            btrc_Span_CloudPending __btrc_span_1;
+            size_t __btrc_span_index_2;
+            (void)(((__btrc_span_1 = failed), (__btrc_span_index_2 = ((size_t)0)), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? ((__btrc_span_1.data[__btrc_span_index_2] = part), true) : false)));
             return 1;
         }
     } else {
@@ -349,7 +439,17 @@ static inline int cloudRoute(CloudQueue* queue, CloudEvent* event, bool valid, C
 static inline void cloudReceive(CloudQueue* queue, long long connection, CloudEvent* event, bool valid) {
     CloudPending failed[128];
     (void)(pthread_mutex_lock(queue->lock));
-    int failures = cloudRoute(queue, event, valid, failed);
+    CloudQueue* __btrc_call_operand_1;
+    CloudEvent* __btrc_call_operand_2;
+    bool __btrc_call_operand_3;
+    btrc_Span_CloudPending __btrc_call_operand_4;
+    int __btrc_call_result_5;
+    (void)((__btrc_call_operand_1 = queue));
+    (void)((__btrc_call_operand_2 = event));
+    (void)((__btrc_call_operand_3 = valid));
+    (void)((__btrc_call_operand_4 = (btrc_Span_CloudPending){.data = failed, .length = ((size_t)128)}));
+    (void)((__btrc_call_result_5 = cloudRoute(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)));
+    int failures = __btrc_call_result_5;
     (void)(pthread_mutex_unlock(queue->lock));
     {
         int i = 0;
@@ -475,6 +575,10 @@ static inline int cloudDisconnect(CloudQueue* queue, long long connection) {
         (void)(pthread_mutex_unlock(queue->lock));
         return 0;
     }
+    if (queue->closing) {
+        (void)(pthread_mutex_unlock(queue->lock));
+        return CLOUD_INVALID;
+    }
     (void)((queue->closing = true));
     (void)(pthread_mutex_unlock(queue->lock));
     int status = cloudDisconnectRoot(connection);
@@ -487,4 +591,117 @@ static inline int cloudDisconnect(CloudQueue* queue, long long connection) {
     }
     (void)(pthread_mutex_unlock(queue->lock));
     return ((status < 0) ? status : 0);
+}
+
+static inline int cloudCheckRoot(const char* root, const char* identity, int length, void* path) {
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = btrcCloudSupported()));
+    if (__btrc_call_result_1 == 0) {
+        return CLOUD_UNAVAILABLE;
+    }
+    bool __btrc_cond_value_2;
+    bool __btrc_cond_value_3;
+    bool __btrc_cond_value_4;
+    __btrc_cond_value_4 = (!(!(root == NULL)));
+    if (!__btrc_cond_value_4) {
+        bool __btrc_call_result_5;
+        (void)((__btrc_call_result_5 = cloudRootIdentity(identity, length)));
+        __btrc_cond_value_4 = (!(!(!__btrc_call_result_5)));
+    }
+    __btrc_cond_value_3 = (!(!__btrc_cond_value_4));
+    if (!__btrc_cond_value_3) {
+        int __btrc_call_result_6;
+        (void)((__btrc_call_result_6 = cloudWide(root, path, CLOUD_PATH_LIMIT)));
+        __btrc_cond_value_3 = (!(!(__btrc_call_result_6 == 0)));
+    }
+    __btrc_cond_value_2 = (!(!__btrc_cond_value_3));
+    if (!__btrc_cond_value_2) {
+        bool __btrc_call_result_7;
+        (void)((__btrc_call_result_7 = cloudRootPath(path)));
+        __btrc_cond_value_2 = (!(!(!__btrc_call_result_7)));
+    }
+    if (__btrc_cond_value_2) {
+        return CLOUD_INVALID;
+    }
+    return 0;
+}
+
+static inline int cloudStartSession(BtrcCloudSession* host, CloudQueue* queue) {
+    if (pthread_mutex_init(queue->lock, NULL) != 0) {
+        return CLOUD_NO_MEMORY;
+    }
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = cloudSignalOpen(queue->signal)));
+    if (__btrc_call_result_1 == 0) {
+        (void)(pthread_mutex_destroy(queue->lock));
+        return CLOUD_NO_MEMORY;
+    }
+    int status = cloudAttach(host);
+    if (status < 0) {
+        (void)(cloudSignalClose(queue->signal));
+        (void)(pthread_mutex_destroy(queue->lock));
+    } else {
+        (void)((queue->connected = true));
+    }
+    return status;
+}
+
+static inline BtrcCloudSession* cloudConnect(const char* root, const char* identity, int length, void* path, int* status) {
+    if (status == NULL) {
+        return NULL;
+    }
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = cloudCheckRoot(root, identity, length, path)));
+    (void)(((*status) = __btrc_call_result_1));
+    if ((*status) != 0) {
+        return NULL;
+    }
+    int __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = cloudRoot(path, identity, length, NULL)));
+    (void)(((*status) = __btrc_call_result_2));
+    if ((*status) != 0) {
+        return NULL;
+    }
+    size_t __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = cloudHostBytes()));
+    BtrcCloudSession* host = ((BtrcCloudSession*)calloc(((size_t)1), __btrc_call_result_3));
+    if (host == NULL) {
+        (void)(((*status) = CLOUD_NO_MEMORY));
+        return NULL;
+    }
+    CloudQueue* queue = cloudPrepare(host, path);
+    int __btrc_call_result_4;
+    (void)((__btrc_call_result_4 = cloudStartSession(host, queue)));
+    (void)(((*status) = __btrc_call_result_4));
+    if ((*status) < 0) {
+        (void)(free(host));
+        return NULL;
+    }
+    return host;
+}
+
+static inline void cloudRelease(BtrcCloudSession* host, CloudQueue* queue, long long connection) {
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = cloudDisconnect(queue, connection)));
+    if (__btrc_call_result_1 != 0) {
+        return;
+    }
+    (void)(cloudSignalClose(queue->signal));
+    (void)(pthread_mutex_destroy(queue->lock));
+    (void)(free(host));
+    return;
+}
+
+static inline bool CloudFilesPolicy___btrc_span_copy_from_btrc_Span_char(btrc_Span_char dst, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 src) {
+    if ((((dst.data == NULL) && (dst.length != 0)) || ((src.data == NULL) && (src.length != 0))) || (src.length > dst.length)) {
+        return false;
+    }
+    if (src.length == 0) {
+        return true;
+    }
+    if (src.length > (((size_t)(-1)) / sizeof(char))) {
+        return false;
+    }
+    (void)(memmove(dst.data, src.data, (src.length * sizeof(char))));
+    return true;
 }

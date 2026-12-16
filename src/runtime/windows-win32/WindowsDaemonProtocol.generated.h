@@ -174,6 +174,7 @@ struct DaemonHandshake {
 };
 
 static inline int daemonTextValid(DaemonText text);
+static inline bool daemonPathValid(const unsigned char* data, size_t size);
 static inline const unsigned char* daemonRead(DaemonReader* reader, size_t size);
 static inline uint64_t daemonReadInteger(DaemonReader* reader, size_t size);
 static inline DaemonText daemonReadText(DaemonReader* reader);
@@ -236,6 +237,18 @@ static inline int daemonTextValid(DaemonText text) {
         (void)(((__btrc_update_old_1 = offset), (__btrc_update_rhs_2 = count), (__btrc_update_new_3 = (__btrc_update_old_1 + __btrc_update_rhs_2)), (offset = __btrc_update_new_3), __btrc_update_new_3));
     }
     return 1;
+}
+
+static inline bool daemonPathValid(const unsigned char* data, size_t size) {
+    DaemonText text = (DaemonText){.data = data, .size = size};
+    bool __btrc_cond_value_1;
+    __btrc_cond_value_1 = (!(!(size != ((size_t)0))));
+    if (__btrc_cond_value_1) {
+        int __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = daemonTextValid(text)));
+        __btrc_cond_value_1 = (!(!(__btrc_call_result_2 != 0)));
+    }
+    return __btrc_cond_value_1;
 }
 
 static inline const unsigned char* daemonRead(DaemonReader* reader, size_t size) {

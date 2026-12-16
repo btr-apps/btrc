@@ -78,11 +78,22 @@ static int uiaControlType(BtrcUiaNode *node);
 static void uiaStringProperty(BtrcUiaNode *node, bool localized, char *target, size_t size);
 static bool uiaBoolProperty(BtrcUiaNode *node, bool focus);
 static bool uiaPatternValue(BtrcUiaNode *node, int id, char *target, size_t size);
-static bool uiaBounds(BtrcUiaNode *node, BtrcShimExposed *out);
+struct UiaBox;
+static bool uiaNativeBounds(BtrcUiaNode *node, struct UiaBox *box);
+static bool uiaHitAt(BtrcUiaNode *root, double x, double y, unsigned int *view, long long *key);
+static void uiaNotify(BtrcUiaNode *root, const char *text, bool assertive);
+
+static void uiaOrigin(HWND handle, int *x, int *y) {
+	POINT origin = {0, 0};
+	ClientToScreen(handle, &origin);
+	*x = origin.x;
+	*y = origin.y;
+}
+
 static BtrcUiaNode *uiaParent(BtrcUiaNode *node);
 static ULONG btrcUiaRelease(BtrcUiaNode *node);
 
-static void btrcWinImePlace(BtrcShimWindow *window);
+static void imePosition(HIMC context, BtrcShimWindow *window);
 static void imeCancel(HIMC context) { ImmNotifyIME(context, NI_COMPOSITIONSTR, CPS_CANCEL, 0); }
 static void imeAssociate(HWND handle, bool active) { ImmAssociateContextEx(handle, NULL, active ? IACE_DEFAULT : 0); }
 static UINT imeScan(UINT key) { return MapVirtualKeyW(key, MAPVK_VK_TO_VSC); }
@@ -119,14 +130,25 @@ static UiaTarget btrcUiaResolve(BtrcUiaNode *node) {
 	return uiaResolve(node->handle, node->root, node->view, node->key);
 }
 
-static IRawElementProviderFragment *btrcUiaFragmentOf(HWND handle, UiaPick pick) {
-	BtrcUiaNode *made = btrcUiaMake(handle, false, pick.view->view, pick.element->key);
-	return made == NULL ? NULL : &made->fragment;
+static HRESULT btrcUiaFragment(HWND handle, UiaPick pick, IRawElementProviderFragment **found) {
+	*found = NULL;
+	if (pick.kind == UIA_PICK_GONE) { return (HRESULT)BTRC_UIA_ELEMENT_NOT_AVAILABLE; }
+	if (pick.kind == UIA_PICK_NONE) { return S_OK; }
+	BtrcUiaNode *node = btrcUiaMake(handle, pick.kind == UIA_PICK_ROOT, pick.view, pick.key);
+	if (node == NULL) { return E_OUTOFMEMORY; }
+	*found = &node->fragment;
+	return S_OK;
 }
 
-static IRawElementProviderFragment *btrcUiaRootFragment(HWND handle) {
-	BtrcUiaNode *made = btrcUiaMake(handle, true, 0u, -1);
-	return made == NULL ? NULL : &made->fragment;
+/* Both QueryInterface and GetPatternProvider expose the same COM subobject. */
+static IUnknown *uiaPatternInterface(BtrcUiaNode *node, int pattern, REFIID iid) {
+	switch (pattern) {
+	case UIA_InvokePatternId: return !iid || IsEqualIID(iid, &IID_IInvokeProvider) ? (IUnknown *)&node->invoke : NULL;
+	case UIA_TogglePatternId: return !iid || IsEqualIID(iid, &IID_IToggleProvider) ? (IUnknown *)&node->toggle : NULL;
+	case UIA_RangeValuePatternId: return !iid || IsEqualIID(iid, &IID_IRangeValueProvider) ? (IUnknown *)&node->range : NULL;
+	case UIA_ValuePatternId: return !iid || IsEqualIID(iid, &IID_IValueProvider) ? (IUnknown *)&node->value : NULL;
+	default: return NULL;
+	}
 }
 
 /* IUnknown, shared by every interface of a node. */
@@ -135,14 +157,7 @@ static HRESULT btrcUiaQuery(BtrcUiaNode *node, REFIID identity, void **object) {
 	if (IsEqualIID(identity, &IID_IUnknown) || IsEqualIID(identity, &IID_IRawElementProviderSimple)) { *object = &node->simple; }
 	else if (IsEqualIID(identity, &IID_IRawElementProviderFragment)) { *object = &node->fragment; }
 	else if (node->root && IsEqualIID(identity, &IID_IRawElementProviderFragmentRoot)) { *object = &node->fragmentRoot; }
-	else if (!node->root) {
-		BtrcShimAccessible *element = btrcUiaResolve(node).element;
-		int role = element == NULL ? -1 : element->role;
-		if (IsEqualIID(identity, &IID_IInvokeProvider) && btrcUiaSupports(role, BTRC_UIA_INVOKE_PATTERN)) { *object = &node->invoke; }
-		else if (IsEqualIID(identity, &IID_IToggleProvider) && btrcUiaSupports(role, BTRC_UIA_TOGGLE_PATTERN)) { *object = &node->toggle; }
-		else if (IsEqualIID(identity, &IID_IRangeValueProvider) && btrcUiaSupports(role, BTRC_UIA_RANGE_VALUE_PATTERN)) { *object = &node->range; }
-		else if (IsEqualIID(identity, &IID_IValueProvider) && btrcUiaSupports(role, BTRC_UIA_VALUE_PATTERN)) { *object = &node->value; }
-	}
+	else if (!node->root) { *object = uiaPatternInterface(node, uiaAvailablePattern(btrcUiaResolve(node)), identity); }
 	if (*object == NULL) { return E_NOINTERFACE; }
 	InterlockedIncrement(&node->references);
 	return S_OK;
@@ -180,14 +195,10 @@ static HRESULT STDMETHODCALLTYPE btrcUiaPattern(IRawElementProviderSimple *self,
 	BtrcUiaNode *node = BTRC_UIA_OF(self, simple);
 	*provider = NULL;
 	if (node->root) { return S_OK; }
-	BtrcShimAccessible *element = btrcUiaResolve(node).element;
-	if (element == NULL) { return (HRESULT)BTRC_UIA_ELEMENT_NOT_AVAILABLE; }
-	if (!btrcUiaSupports(element->role, (int)pattern)) { return S_OK; }
-	if (pattern == UIA_InvokePatternId) { *provider = (IUnknown *)&node->invoke; }
-	else if (pattern == UIA_TogglePatternId) { *provider = (IUnknown *)&node->toggle; }
-	else if (pattern == UIA_RangeValuePatternId) { *provider = (IUnknown *)&node->range; }
-	else { *provider = (IUnknown *)&node->value; }
-	btrcUiaAddRef(node);
+	int available = uiaAvailablePattern(btrcUiaResolve(node));
+	if (available < 0) { return (HRESULT)BTRC_UIA_ELEMENT_NOT_AVAILABLE; }
+	if (available == pattern) { *provider = uiaPatternInterface(node, available, NULL); }
+	if (*provider != NULL) { btrcUiaAddRef(node); }
 	return S_OK;
 }
 
@@ -230,13 +241,7 @@ static HRESULT STDMETHODCALLTYPE btrcUiaHost(IRawElementProviderSimple *self, IR
 /* IRawElementProviderFragment. */
 static HRESULT STDMETHODCALLTYPE btrcUiaNavigate(IRawElementProviderFragment *self, enum NavigateDirection direction, IRawElementProviderFragment **found) {
 	BtrcUiaNode *node = BTRC_UIA_OF(self, fragment);
-	*found = NULL;
-	UiaTarget target = btrcUiaResolve(node);
-	if (!target.available) { return (HRESULT)BTRC_UIA_ELEMENT_NOT_AVAILABLE; }
-	UiaPick pick = uia_navigate(target.window, btrcShimAccessibleViews(target.window), target.view, target.element, direction);
-	if (pick.root) { *found = btrcUiaRootFragment(node->handle); }
-	else if (pick.view != NULL) { *found = btrcUiaFragmentOf(node->handle, pick); }
-	return S_OK;
+	return btrcUiaFragment(node->handle, uiaNavigate(btrcUiaResolve(node), direction), found);
 }
 
 static HRESULT STDMETHODCALLTYPE btrcUiaRuntimeId(IRawElementProviderFragment *self, SAFEARRAY **identity) {
@@ -253,22 +258,14 @@ static HRESULT STDMETHODCALLTYPE btrcUiaRuntimeId(IRawElementProviderFragment *s
 	return S_OK;
 }
 
-/* A rectangle in window points, on the screen in pixels. */
-static struct UiaRect btrcUiaScreenRect(HWND handle, double x, double y, double width, double height) {
-	double scale = btrcWinScale(handle);
-	POINT origin = {0, 0};
-	ClientToScreen(handle, &origin);
-	UiaBox box = uia_screen(scale, origin.x, origin.y, x, y, width, height);
-	return (struct UiaRect){box.left, box.top, box.width, box.height};
-}
-
 static HRESULT STDMETHODCALLTYPE btrcUiaBounds(IRawElementProviderFragment *self, struct UiaRect *rect) {
 	BtrcUiaNode *node = BTRC_UIA_OF(self, fragment);
 	memset(rect, 0, sizeof *rect);
 	if (node->root) { return S_OK; }
 	BtrcShimAccessible *element = btrcUiaResolve(node).element;
 	if (element == NULL) { return (HRESULT)BTRC_UIA_ELEMENT_NOT_AVAILABLE; }
-	*rect = btrcUiaScreenRect(node->handle, element->x, element->y, element->width, element->height);
+	UiaBox box = uia_screen(node->handle, element->x, element->y, element->width, element->height);
+	*rect = (struct UiaRect){box.left, box.top, box.width, box.height};
 	return S_OK;
 }
 
@@ -304,25 +301,12 @@ static HRESULT STDMETHODCALLTYPE btrcUiaRootOf(IRawElementProviderFragment *self
 /* IRawElementProviderFragmentRoot: x and y are screen pixels. */
 static HRESULT STDMETHODCALLTYPE btrcUiaFromPoint(IRawElementProviderFragmentRoot *self, double x, double y, IRawElementProviderFragment **found) {
 	BtrcUiaNode *node = BTRC_UIA_OF(self, fragmentRoot);
-	*found = NULL;
-	BtrcShimWindow *window = btrcWinWindowOf(node->handle);
-	if (window == NULL) { return (HRESULT)BTRC_UIA_ELEMENT_NOT_AVAILABLE; }
-	POINT origin = {0, 0};
-	ClientToScreen(node->handle, &origin);
-	UiaBox point = uia_local(btrcWinScale(node->handle), origin.x, origin.y, x, y, 0.0, 0.0);
-	UiaPick pick = uia_find(window, btrcShimAccessibleViews(window), false, point.left, point.top);
-	if (pick.view != NULL) { *found = btrcUiaFragmentOf(node->handle, pick); }
-	return S_OK;
+	return btrcUiaFragment(node->handle, uiaFind(node->handle, false, x, y), found);
 }
 
 static HRESULT STDMETHODCALLTYPE btrcUiaGetFocus(IRawElementProviderFragmentRoot *self, IRawElementProviderFragment **found) {
 	BtrcUiaNode *node = BTRC_UIA_OF(self, fragmentRoot);
-	*found = NULL;
-	BtrcShimWindow *window = btrcWinWindowOf(node->handle);
-	if (window == NULL) { return S_OK; }
-	UiaPick pick = uia_find(window, btrcShimAccessibleViews(window), true, 0.0, 0.0);
-	if (pick.view != NULL) { *found = btrcUiaFragmentOf(node->handle, pick); }
-	return S_OK;
+	return btrcUiaFragment(node->handle, uiaFind(node->handle, true, 0.0, 0.0), found);
 }
 
 /* The patterns. */
@@ -468,31 +452,19 @@ void btrcShimAccessibilityPublished(BtrcShimWindow *window, BtrcShimAccessibleVi
 	uia_publish(window, view, removed, BTRC_UIA_TOGGLE_PATTERN, BTRC_UIA_RANGE_VALUE_PATTERN);
 }
 
-void btrcShimAccessibilitySpeak(BtrcShimWindow *window, const char *text, bool assertive) {
-	if (!UiaClientsAreListening()) { return; }
-	BtrcUiaNode *root = btrcUiaMake(window->handle, true, 0u, -1);
+static void uiaNotify(BtrcUiaNode *root, const char *text, bool assertive) {
 	wchar_t *wide = btrcWinWide(text);
 	BSTR spoken = SysAllocString(wide != NULL ? wide : L"");
 	BSTR activity = SysAllocString(L"btrc.announcement");
-	if (root != NULL && spoken != NULL && activity != NULL) {
+	if (spoken != NULL && activity != NULL) {
 		UiaRaiseNotificationEvent(&root->simple, NotificationKind_Other, assertive ? NotificationProcessing_ImportantMostRecent : NotificationProcessing_MostRecent, spoken, activity);
 	}
 	SysFreeString(spoken);
 	SysFreeString(activity);
 	free(wide);
-	if (root != NULL) { btrcUiaRelease(root); }
-}
-
-bool btrcShimAccessibilityPushAction(BtrcShimWindow *window, unsigned int view, long long key, int action) {
-	return uiaPushAction(window, view, key, action);
 }
 
 const char *btrcShimAccessibilityPlatformName(void) { return "UI Automation"; }
-
-int btrcShimAccessibilityPlatformCount(BtrcShimWindow *window, BtrcShimAccessibleView *view) {
-	(void)window;
-	return view->count;
-}
 
 static int uiaControlType(BtrcUiaNode *node) {
 	IRawElementProviderSimple *simple = &node->simple;
@@ -552,17 +524,10 @@ static bool uiaPatternValue(BtrcUiaNode *node, int id, char *target, size_t size
 	return true;
 }
 
-static bool uiaBounds(BtrcUiaNode *node, BtrcShimExposed *out) {
+static bool uiaNativeBounds(BtrcUiaNode *node, UiaBox *box) {
 	struct UiaRect rect;
 	if (FAILED(node->fragment.lpVtbl->get_BoundingRectangle(&node->fragment, &rect))) { return false; }
-	POINT origin = {0, 0};
-	ClientToScreen(node->handle, &origin);
-	UiaBox box = uia_local(btrcWinScale(node->handle), origin.x, origin.y,
-		rect.left, rect.top, rect.width, rect.height);
-	out->x = box.left;
-	out->y = box.top;
-	out->width = box.width;
-	out->height = box.height;
+	*box = (UiaBox){rect.left, rect.top, rect.width, rect.height};
 	return true;
 }
 
@@ -571,11 +536,6 @@ static BtrcUiaNode *uiaParent(BtrcUiaNode *node) {
 	IRawElementProviderFragment *parent = NULL;
 	if (FAILED(walk->lpVtbl->Navigate(walk, NavigateDirection_Parent, &parent)) || parent == NULL) { return NULL; }
 	return BTRC_UIA_OF(parent, fragment);
-}
-
-/* Reads the element back through its provider's own interfaces. */
-bool btrcShimAccessibilityPlatformRead(BtrcShimWindow *window, BtrcShimAccessibleView *view, int index, BtrcShimExposed *out) {
-	return uiaReadAt(window, view, index, out);
 }
 
 static bool uiaPerformPattern(BtrcUiaNode *node, int operation, double target) {
@@ -588,58 +548,25 @@ static bool uiaPerformPattern(BtrcUiaNode *node, int operation, double target) {
 	}
 }
 
-bool btrcShimAccessibilityPlatformPerform(BtrcShimWindow *window, BtrcShimAccessibleView *view, int index, int action) {
-	return uiaPerform(window, view, index, action);
-}
-
-long long btrcShimAccessibilityPlatformKeyAt(BtrcShimWindow *window, BtrcShimAccessibleView *view, double x, double y) {
-	BtrcUiaNode *root = btrcUiaMake(window->handle, true, 0u, -1);
-	if (root == NULL) { return -1; }
-	struct UiaRect screen = btrcUiaScreenRect(window->handle, x, y, 0.0, 0.0);
+static bool uiaHitAt(BtrcUiaNode *root, double x, double y, unsigned int *view, long long *key) {
 	IRawElementProviderFragment *found = NULL;
-	long long key = -1;
-	if (SUCCEEDED(root->fragmentRoot.lpVtbl->ElementProviderFromPoint(&root->fragmentRoot, screen.left + 0.5, screen.top + 0.5, &found)) && found != NULL) {
-		BtrcUiaNode *hit = BTRC_UIA_OF(found, fragment);
-		if (hit->view == view->view) { key = hit->key; }
-		found->lpVtbl->Release(found);
-	}
-	btrcUiaRelease(root);
-	return key;
+	if (FAILED(root->fragmentRoot.lpVtbl->ElementProviderFromPoint(&root->fragmentRoot, x, y, &found)) || found == NULL) { return false; }
+	BtrcUiaNode *hit = BTRC_UIA_OF(found, fragment);
+	*view = hit->view;
+	*key = hit->key;
+	found->lpVtbl->Release(found);
+	return true;
 }
 
 /* Text input through IMM32. */
 const char *btrcShimTextInputPlatformName(void) { return "IMM32"; }
 
-static void btrcWinImePlace(BtrcShimWindow *window) {
-	HIMC context = ImmGetContext(window->handle);
-	if (context == NULL) { return; }
+static void imePosition(HIMC context, BtrcShimWindow *window) {
 	RECT area = window->textArea;
 	COMPOSITIONFORM composition = {CFS_POINT, {area.left, area.top}, {0, 0, 0, 0}};
 	ImmSetCompositionWindow(context, &composition);
 	CANDIDATEFORM candidate = {0, CFS_EXCLUDE, {area.left, area.bottom}, area};
 	ImmSetCandidateWindow(context, &candidate);
-	ImmReleaseContext(window->handle, context);
-}
-
-void btrcShimWindowStartTextInput(BtrcShimWindow *window) {
-	imeActive(window, true);
-}
-
-void btrcShimWindowStopTextInput(BtrcShimWindow *window) {
-	imeActive(window, false);
-}
-
-bool btrcShimWindowTextInputActive(BtrcShimWindow *window) { return window->textInput; }
-
-void btrcShimWindowClearComposition(BtrcShimWindow *window) {
-	imeClear(window);
-}
-
-/* x, y, width and height in window points. */
-void btrcShimWindowSetTextInputArea(BtrcShimWindow *window, int x, int y, int width, int height) {
-	ImeRect area = imeArea(btrcWinScale(window->handle), x, y, width, height);
-	window->textArea = (RECT){area.left, area.top, area.right, area.bottom};
-	if (window->textInput) { btrcWinImePlace(window); }
 }
 
 /* The IME messages of a window taking drawn text input; true when handled. */
@@ -649,32 +576,4 @@ bool btrcWinImeMessage(BtrcShimWindow *window, UINT message, WPARAM wide, LPARAM
 		(value & GCS_COMPSTR) != 0, (value & GCS_CURSORPOS) != 0);
 	if (handled) { *result = 0; }
 	return handled;
-}
-
-/* The deliver calls: what WM_IME_COMPOSITION or a key would queue. */
-bool btrcShimWindowDeliverText(BtrcShimWindow *window, const char *text) {
-	return imeDeliver(window, text, true, 0);
-}
-
-bool btrcShimWindowDeliverComposition(BtrcShimWindow *window, const char *text, int start, int length) {
-	(void)length;
-	return imeDeliver(window, text, false, start);
-}
-
-bool btrcShimWindowDeliverCommand(BtrcShimWindow *window, const char *name) {
-	return imeCommand(window, name);
-}
-
-/* `keyCode` is a virtual-key code; the window procedure itself runs the
- * key down, the character it types and the key up. */
-bool btrcShimWindowDeliverKey(BtrcShimWindow *window, const char *characters, int keyCode) {
-	return imeDeliverKey(window, characters, keyCode);
-}
-
-/* The candidate window's exclusion rectangle, on the screen in pixels. */
-double btrcShimWindowTextInputCaret(BtrcShimWindow *window, int component) {
-	POINT origin = {0, 0};
-	ClientToScreen(window->handle, &origin);
-	RECT area = window->textArea;
-	return imeComponent(component, origin.x, origin.y, area.left, area.top, area.right, area.bottom);
 }

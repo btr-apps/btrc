@@ -15,6 +15,7 @@ from ..abi.hosted import TargetRepository, TargetSelectionError
 from ..backend.gpu_shaders import GpuShaderEmitters, GpuTargetError
 from ..frontend.packages import IncludeResolutionError, NativeLinkPlan, PackageTarget
 from ..frontend.sources import PreprocessorConditionalError, ResolvedSource, SourceFileReader, SourceText
+from ..ir.lowering.types import CodegenError
 from .modules import CachedModuleArtifacts, ProgramInterface
 from .pipeline import CompilationPipeline
 from .results import (
@@ -257,6 +258,7 @@ class Compiler:
                     "debug": options.debug,
                     "dce": options.dce,
                     "batch_runtime": options.batch_runtime,
+                    "unsafe": options.unsafe,
                     "stdlib_strict": options.stdlib_strict,
                     "use_ast_cache": options.use_ast_cache,
                     "map_stdlib_positions": options.map_stdlib_positions,
@@ -376,7 +378,7 @@ class Compiler:
                 failure=CompilerFailure(CompilerFailureKind.PACKAGE, str(error)),
                 profile=CompilerResult.profile_snapshot(profile),
             )
-        except PreprocessorConditionalError as error:
+        except (CodegenError, PreprocessorConditionalError) as error:
             return CompilerResult(
                 options=options,
                 source_bundle=None,

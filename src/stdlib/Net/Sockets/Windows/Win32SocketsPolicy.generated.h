@@ -4,9 +4,34 @@
 #include <stdbool.h>
 #include <limits.h>
 
+#ifndef BTRC_FWD_WinSocketSlot
+#define BTRC_FWD_WinSocketSlot
 typedef struct WinSocketSlot WinSocketSlot;
+#endif
+#ifndef BTRC_FWD_WinRegistry
+#define BTRC_FWD_WinRegistry
 typedef struct WinRegistry WinRegistry;
+#endif
+#ifndef BTRC_FWD_WinDescriptors
+#define BTRC_FWD_WinDescriptors
+typedef struct WinDescriptors WinDescriptors;
+#endif
+#ifndef BTRC_FWD_WinWaitSet
+#define BTRC_FWD_WinWaitSet
 typedef struct WinWaitSet WinWaitSet;
+#endif
+#ifndef BTRC_FWD_btrc_Span_int
+#define BTRC_FWD_btrc_Span_int
+typedef struct btrc_Span_int btrc_Span_int;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t34_b18_6c6f6e67206c6f6e67p0n0o0a0q0k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t34_b18_6c6f6e67206c6f6e67p0n0o0a0q0k0
+typedef struct btrc_ZQgb8_5370616ek1t34_b18_6c6f6e67206c6f6e67p0n0o0a0q0k0 btrc_ZQgb8_5370616ek1t34_b18_6c6f6e67206c6f6e67p0n0o0a0q0k0;
+#endif
 
 enum {
     WNS_DONE = 0,
@@ -35,16 +60,51 @@ enum {
     WNS_CANCELLED = (-5),
     WNS_TIMED_OUT = (-6),
     WNS_NOT_CONNECTED = (-7),
-    WNS_NO_DELAY = 0,
-    WNS_KEEP_ALIVE = 1,
-    WNS_BROADCAST = 2,
-    WNS_MAX_RETRY = 3,
-    WNS_PROBES = 4,
-    WNS_EXCLUSIVE = 5,
+    WNS_NO_DELAY = 1,
+    WNS_KEEP_ALIVE = 8,
+    WNS_BROADCAST = 32,
+    WNS_MAX_RETRY = 5,
+    WNS_PROBES = 16,
+    WNS_EXCLUSIVE = (-5),
+    WNS_INTERRUPT = 10004,
+    WNS_BLOCKED = 10035,
+    WNS_PROGRESS = 10036,
+    WNS_UNSUPPORTED = 10042,
+    WNS_RESET = 10054,
+    WNS_POLL_READ = 0x0100,
+    WNS_POLL_WRITE = 0x0010,
+    WNS_POLL_ERROR = 0x0007,
+    WNS_READ_SET = 0,
+    WNS_WRITE_SET = 1,
+    WNS_EXCEPT_SET = 2,
     WNS_LISTENER = 0,
     WNS_CLIENT = 1,
     WNS_DATAGRAM = 2
 };
+
+#ifndef BTRC_DECL_btrc_Span_int
+#define BTRC_DECL_btrc_Span_int
+struct btrc_Span_int {
+    int* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0 {
+    const int* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t34_b18_6c6f6e67206c6f6e67p0n0o0a0q0k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t34_b18_6c6f6e67206c6f6e67p0n0o0a0q0k0
+struct btrc_ZQgb8_5370616ek1t34_b18_6c6f6e67206c6f6e67p0n0o0a0q0k0 {
+    long long* data;
+    size_t length;
+};
+#endif
 
 struct WinSocketSlot {
     uintptr_t socket;
@@ -78,6 +138,44 @@ struct WinWaitSet {
     int handleCount;
 };
 
+static inline uintptr_t wsAccept(uintptr_t socket, long long* peer);
+static inline void wsAdd(WinDescriptors* sets, int group, uintptr_t socket);
+static inline int wsAddress(uintptr_t socket, uint32_t host, int port, bool client);
+static inline void* wsAddressNext(void* item, long long* result);
+static inline void wsCleanup(void);
+static inline int wsCollect(uintptr_t socket, void* event, int* bits, int* connected);
+static inline bool wsContains(WinDescriptors* sets, int group, uintptr_t socket);
+static inline uintptr_t wsCreate(bool datagram);
+static inline void wsDisableReset(uintptr_t socket);
+static inline int wsError(void);
+static inline void* wsEvent(int* error);
+static inline int wsFail(int error);
+static inline void wsFreeAddresses(void* items);
+static inline int wsInherit(uintptr_t socket, bool clear);
+static inline int wsListen(uintptr_t socket, int backlog);
+static inline void wsLock(WinRegistry* registry);
+static inline uint64_t wsNow(void);
+static inline int wsObserve(uintptr_t socket, void* event, int bits);
+static inline int wsPoll(uintptr_t socket, int events);
+static inline int wsPort(uintptr_t socket, int* port);
+static inline int wsRead(uintptr_t socket, char* data, int capacity);
+static inline int wsReadFrom(uintptr_t socket, char* data, int capacity, long long* peer, int* port);
+static inline WinRegistry* wsRegistry(void** root);
+static inline void wsReleaseEvent(void* event);
+static inline void wsReleaseSocket(uintptr_t socket);
+static inline void* wsResolve(const char* host);
+static inline int wsSelect(WinWaitSet* set, int count);
+static inline int wsSelectNow(WinDescriptors* sets);
+static inline int wsSet(uintptr_t socket, bool tcp, int option, int value);
+static inline int wsShutdown(uintptr_t socket);
+static inline void wsSignal(void* event);
+static inline int wsStartup(void);
+static inline int wsTiming(uintptr_t socket, uint32_t idle, uint32_t interval);
+static inline void wsUnlock(WinRegistry* registry);
+static inline int wsWait(void** handles, int count, int timeout, int* signaled);
+static inline int wsWrite(uintptr_t socket, const char* data, int length);
+static inline int wsWriteTo(uintptr_t socket, const char* data, int length, uint32_t host, int port);
+static inline bool socketRetry(int error);
 static inline int socketBegin(WinRegistry* registry);
 static inline void socketCleanupLocked(WinRegistry* registry);
 static inline void socketEnd(WinRegistry* registry);
@@ -119,8 +217,10 @@ int btrcWinSocketSetUnacknowledgedTimeout(void** root, int token, int millisecon
 int btrcWinSocketInheritable(void** root, int token);
 int btrcWinSocketIsOpen(void** root, int token);
 static inline int socketMetric(void** root, int index);
-static inline int socketPinSet(WinRegistry* registry, WinWaitSet* set, const int* tokens, const int* masks, int count, int* observed);
-static inline int socketProbeSet(WinRegistry* registry, WinWaitSet* set, const int* masks, int count, int* observed);
+static inline int socketPinSet(WinRegistry* registry, WinWaitSet* set, btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0 tokens, btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0 masks, int count, btrc_Span_int observed);
+static inline int socketSelect(WinWaitSet* set, int count, WinDescriptors* sets);
+static inline int socketPoll(uintptr_t socket, int mask);
+static inline int socketProbeSet(WinRegistry* registry, WinWaitSet* set, btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0 masks, int count, btrc_Span_int observed);
 int btrcWinSocketWaitReady(void** root, const int* tokens, const int* masks, int count, int milliseconds, int* observed);
 int btrcWinSocketReceive(void** root, int token, char* buffer, int capacity, int* received);
 int btrcWinSocketSend(void** root, int token, char* data, int length, int* sent);
@@ -131,6 +231,11 @@ int btrcWinSocketWaitAny(void** root, const int* tokens, const int* eventMasks, 
 int btrcWinSocketSetNoDelay(void** root, int token, int enabled);
 int btrcWinSocketSetKeepAlive(void** root, int token, int enabled);
 int btrcWinSocketSetBroadcast(void** root, int token, int enabled);
+static inline void Win32SocketsPolicy___btrc_span_fill_btrc_Span_int(btrc_Span_int span, int value);
+
+static inline bool socketRetry(int error) {
+    return ((error == WNS_BLOCKED) || (error == WNS_INTERRUPT));
+}
 
 static inline int socketBegin(WinRegistry* registry) {
     (void)(wsLock(registry));
@@ -383,32 +488,25 @@ static inline int socketConnectTo(uintptr_t socket, void* network, uint32_t host
     int __btrc_call_result_1;
     (void)((__btrc_call_result_1 = wsAddress(socket, host, port, true)));
     (void)((error = __btrc_call_result_1));
-    bool __btrc_cond_value_2;
-    bool __btrc_call_result_3;
-    (void)((__btrc_call_result_3 = wsRetry(error)));
-    __btrc_cond_value_2 = (!(!(!__btrc_call_result_3)));
-    if (__btrc_cond_value_2) {
-        bool __btrc_call_result_4;
-        (void)((__btrc_call_result_4 = wsInProgress(error)));
-        __btrc_cond_value_2 = (!(!(!__btrc_call_result_4)));
-    }
-    if (__btrc_cond_value_2) {
+    bool __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = socketRetry(error)));
+    if ((!__btrc_call_result_2) && (error != WNS_PROGRESS)) {
         return error;
     }
     uint64_t deadline = socketDeadline(milliseconds);
     while (true) {
         int signaled = (-1);
-        void** __btrc_call_operand_5;
-        int __btrc_call_operand_6;
-        int __btrc_call_operand_7;
-        int* __btrc_call_operand_8;
-        int __btrc_call_result_9;
-        (void)((__btrc_call_operand_5 = (&network)));
-        (void)((__btrc_call_operand_6 = 1));
-        (void)((__btrc_call_operand_7 = socketRemaining(deadline)));
-        (void)((__btrc_call_operand_8 = (&signaled)));
-        (void)((__btrc_call_result_9 = wsWait(__btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8)));
-        (void)((error = __btrc_call_result_9));
+        void** __btrc_call_operand_3;
+        int __btrc_call_operand_4;
+        int __btrc_call_operand_5;
+        int* __btrc_call_operand_6;
+        int __btrc_call_result_7;
+        (void)((__btrc_call_operand_3 = (&network)));
+        (void)((__btrc_call_operand_4 = 1));
+        (void)((__btrc_call_operand_5 = socketRemaining(deadline)));
+        (void)((__btrc_call_operand_6 = (&signaled)));
+        (void)((__btrc_call_result_7 = wsWait(__btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6)));
+        (void)((error = __btrc_call_result_7));
         if (error != 0) {
             return error;
         }
@@ -417,18 +515,18 @@ static inline int socketConnectTo(uintptr_t socket, void* network, uint32_t host
         }
         int happened = 0;
         int connected = 0;
-        int __btrc_call_result_10;
-        (void)((__btrc_call_result_10 = wsCollect(socket, network, (&happened), (&connected))));
-        (void)((error = __btrc_call_result_10));
+        int __btrc_call_result_8;
+        (void)((__btrc_call_result_8 = wsCollect(socket, network, (&happened), (&connected))));
+        (void)((error = __btrc_call_result_8));
         if (error != 0) {
             return error;
         }
         if ((happened & WNS_CONNECT) != 0) {
             return connected;
         }
-        int __btrc_call_result_11;
-        (void)((__btrc_call_result_11 = socketRemaining(deadline)));
-        if (__btrc_call_result_11 == 0) {
+        int __btrc_call_result_9;
+        (void)((__btrc_call_result_9 = socketRemaining(deadline)));
+        if (__btrc_call_result_9 == 0) {
             break;
         }
     }
@@ -507,7 +605,7 @@ static inline int socketOpen(void** root, long long host, int port, int kind, in
             (void)(wsDisableReset(socket));
         } else {
             int __btrc_call_result_5;
-            (void)((__btrc_call_result_5 = wsSet(socket, WNS_EXCLUSIVE, 1)));
+            (void)((__btrc_call_result_5 = wsSet(socket, false, WNS_EXCLUSIVE, 1)));
             (void)((error = __btrc_call_result_5));
         }
         if (error == 0) {
@@ -634,28 +732,21 @@ int btrcWinSocketAcceptAddress(void** root, int listener, int* token, long long*
     if (socket == ((uintptr_t)(-1))) {
         int error = wsError();
         (void)(socketReturn(registry, slot));
-        bool __btrc_cond_value_2;
-        bool __btrc_call_result_3;
-        (void)((__btrc_call_result_3 = wsRetry(error)));
-        __btrc_cond_value_2 = (!(!__btrc_call_result_3));
-        if (!__btrc_cond_value_2) {
-            bool __btrc_call_result_4;
-            (void)((__btrc_call_result_4 = wsReset(error)));
-            __btrc_cond_value_2 = (!(!__btrc_call_result_4));
-        }
-        if (__btrc_cond_value_2) {
+        bool __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = socketRetry(error)));
+        if (__btrc_call_result_2 || (error == WNS_RESET)) {
             return WNS_WOULD_BLOCK;
         }
-        int __btrc_call_result_5;
-        (void)((__btrc_call_result_5 = wsFail(error)));
-        return __btrc_call_result_5;
+        int __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = wsFail(error)));
+        return __btrc_call_result_3;
     }
     int error = socketRegister(registry, socket, 0, token);
     (void)(socketReturn(registry, slot));
     if (error != 0) {
-        int __btrc_call_result_6;
-        (void)((__btrc_call_result_6 = wsFail(error)));
-        return __btrc_call_result_6;
+        int __btrc_call_result_4;
+        (void)((__btrc_call_result_4 = wsFail(error)));
+        return __btrc_call_result_4;
     }
     if (peerHostOrder != NULL) {
         (void)(((*peerHostOrder) = peer));
@@ -759,6 +850,7 @@ int btrcWinSocketResolveAllIPv4(void** root, const char* host, long long* addres
         (void)((__btrc_call_result_3 = wsFail(error)));
         return __btrc_call_result_3;
     }
+    btrc_ZQgb8_5370616ek1t34_b18_6c6f6e67206c6f6e67p0n0o0a0q0k0 found = (btrc_ZQgb8_5370616ek1t34_b18_6c6f6e67206c6f6e67p0n0o0a0q0k0){.data = addresses, .length = ((size_t)capacity)};
     void* items = wsResolve(host);
     void* current = items;
     int count = 0;
@@ -774,16 +866,21 @@ int btrcWinSocketResolveAllIPv4(void** root, const char* host, long long* addres
         {
             int index = 0;
             for (; (index < count); ((void)(index++))) {
-                if (addresses[index] == address) {
+                long long __btrc_call_operand_8;
+                long long __btrc_call_operand_9;
+                bool __btrc_call_result_10;
+                btrc_ZQgb8_5370616ek1t34_b18_6c6f6e67206c6f6e67p0n0o0a0q0k0 __btrc_span_5;
+                uint64_t __btrc_span_index_6;
+                long long __btrc_span_fallback_7;
+                if ((__btrc_call_operand_8 = ((__btrc_span_5 = found), (__btrc_span_index_6 = ((size_t)index)), (__btrc_span_fallback_7 = (-1LL)), (((__btrc_span_5.data != NULL) && (__btrc_span_index_6 < __btrc_span_5.length)) ? __btrc_span_5.data[__btrc_span_index_6] : __btrc_span_fallback_7))), (__btrc_call_operand_9 = address), (__btrc_call_result_10 = (__btrc_call_operand_8 == __btrc_call_operand_9)), __btrc_call_result_10) {
                     (void)((duplicate = true));
                     break;
                 }
             }
         }
-        if (!duplicate) {
-            long long* __btrc_storage_receiver_5;
-            int __btrc_storage_index_6;
-            (void)(((__btrc_storage_receiver_5 = addresses), (__btrc_storage_index_6 = count), (__btrc_storage_receiver_5[__btrc_storage_index_6] = address)));
+        btrc_ZQgb8_5370616ek1t34_b18_6c6f6e67206c6f6e67p0n0o0a0q0k0 __btrc_span_11;
+        size_t __btrc_span_index_12;
+        if ((!duplicate) && ((__btrc_span_11 = found), (__btrc_span_index_12 = ((size_t)count)), (((__btrc_span_11.data != NULL) && (__btrc_span_index_12 < __btrc_span_11.length)) ? ((__btrc_span_11.data[__btrc_span_index_12] = address), true) : false))) {
             (void)((count++));
         }
     }
@@ -812,7 +909,7 @@ static inline int socketTransferred(int count, int error, int* transferred) {
     }
     int __btrc_cond_value_1;
     bool __btrc_call_result_2;
-    (void)((__btrc_call_result_2 = wsRetry(error)));
+    (void)((__btrc_call_result_2 = socketRetry(error)));
     if (__btrc_call_result_2) {
         __btrc_cond_value_1 = WNS_WOULD_BLOCK;
     } else {
@@ -956,7 +1053,7 @@ static inline int socketOption(void** root, int token, int option, int value) {
     if (slot == NULL) {
         return WNS_FAILED;
     }
-    int error = wsSet(slot->socket, option, value);
+    int error = wsSet(slot->socket, ((option == WNS_NO_DELAY) || (option == WNS_MAX_RETRY)), option, value);
     (void)(socketReturn(registry, slot));
     int __btrc_cond_value_1;
     if (error == 0) {
@@ -983,24 +1080,22 @@ int btrcWinSocketSetKeepAliveTiming(void** root, int token, int idle, int interv
     int error = wsTiming(slot->socket, (((unsigned int)((uint32_t)idle)) * ((unsigned int)1000u)), (((unsigned int)((uint32_t)interval)) * ((unsigned int)1000u)));
     if (error == 0) {
         int __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = wsSet(slot->socket, WNS_PROBES, probes)));
+        (void)((__btrc_call_result_2 = wsSet(slot->socket, true, WNS_PROBES, probes)));
         (void)((error = __btrc_call_result_2));
-        bool __btrc_call_result_3;
-        (void)((__btrc_call_result_3 = wsUnsupported(error)));
-        if (__btrc_call_result_3) {
+        if (error == WNS_UNSUPPORTED) {
             (void)((error = 0));
         }
     }
     (void)(socketReturn(registry, slot));
-    int __btrc_cond_value_4;
+    int __btrc_cond_value_3;
     if (error == 0) {
-        __btrc_cond_value_4 = WNS_DONE;
+        __btrc_cond_value_3 = WNS_DONE;
     } else {
-        int __btrc_call_result_5;
-        (void)((__btrc_call_result_5 = wsFail(error)));
-        __btrc_cond_value_4 = __btrc_call_result_5;
+        int __btrc_call_result_4;
+        (void)((__btrc_call_result_4 = wsFail(error)));
+        __btrc_cond_value_3 = __btrc_call_result_4;
     }
-    return __btrc_cond_value_4;
+    return __btrc_cond_value_3;
 }
 
 int btrcWinSocketSetUnacknowledgedTimeout(void** root, int token, int milliseconds) {
@@ -1046,26 +1141,33 @@ static inline int socketMetric(void** root, int index) {
     return value;
 }
 
-static inline int socketPinSet(WinRegistry* registry, WinWaitSet* set, const int* tokens, const int* masks, int count, int* observed) {
+static inline int socketPinSet(WinRegistry* registry, WinWaitSet* set, btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0 tokens, btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0 masks, int count, btrc_Span_int observed) {
     (void)(wsLock(registry));
     {
         int i = 0;
         for (; (i < count); ((void)(i++))) {
-            WinSocketSlot* slot = socketLookup(registry, tokens[i]);
+            WinRegistry* __btrc_call_operand_1;
+            int __btrc_call_operand_5;
+            WinSocketSlot* __btrc_call_result_6;
+            btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0 __btrc_span_2;
+            uint64_t __btrc_span_index_3;
+            int __btrc_span_fallback_4;
+            (void)((__btrc_call_operand_1 = registry));
+            (void)((__btrc_call_operand_5 = ((__btrc_span_2 = tokens), (__btrc_span_index_3 = ((size_t)i)), (__btrc_span_fallback_4 = (-1)), (((__btrc_span_2.data != NULL) && (__btrc_span_index_3 < __btrc_span_2.length)) ? __btrc_span_2.data[__btrc_span_index_3] : __btrc_span_fallback_4))));
+            (void)((__btrc_call_result_6 = socketLookup(__btrc_call_operand_1, __btrc_call_operand_5)));
+            WinSocketSlot* slot = __btrc_call_result_6;
             if (slot == NULL) {
                 (void)(wsUnlock(registry));
-                if (observed != NULL) {
-                    int* __btrc_storage_receiver_1;
-                    int __btrc_storage_index_2;
-                    (void)(((__btrc_storage_receiver_1 = observed), (__btrc_storage_index_2 = i), (__btrc_storage_receiver_1[__btrc_storage_index_2] = WNS_READABLE)));
-                }
-                int __btrc_call_result_3;
-                (void)((__btrc_call_result_3 = wsFail(WNS_BAD_TOKEN)));
-                return __btrc_call_result_3;
+                btrc_Span_int __btrc_span_7;
+                size_t __btrc_span_index_8;
+                (void)(((__btrc_span_7 = observed), (__btrc_span_index_8 = ((size_t)i)), (((__btrc_span_7.data != NULL) && (__btrc_span_index_8 < __btrc_span_7.length)) ? ((__btrc_span_7.data[__btrc_span_index_8] = WNS_READABLE), true) : false)));
+                int __btrc_call_result_9;
+                (void)((__btrc_call_result_9 = wsFail(WNS_BAD_TOKEN)));
+                return __btrc_call_result_9;
             }
-            WinSocketSlot** __btrc_storage_receiver_4;
-            int __btrc_storage_index_5;
-            (void)(((__btrc_storage_receiver_4 = set->slots), (__btrc_storage_index_5 = i), (__btrc_storage_receiver_4[__btrc_storage_index_5] = slot)));
+            WinSocketSlot** __btrc_storage_receiver_10;
+            int __btrc_storage_index_11;
+            (void)(((__btrc_storage_receiver_10 = set->slots), (__btrc_storage_index_11 = i), (__btrc_storage_receiver_10[__btrc_storage_index_11] = slot)));
         }
     }
     {
@@ -1080,47 +1182,54 @@ static inline int socketPinSet(WinRegistry* registry, WinWaitSet* set, const int
         int i = 0;
         for (; (i < count); ((void)(i++))) {
             WinSocketSlot* slot = set->slots[i];
-            WinWaitSet* __btrc_call_operand_6;
-            int __btrc_call_operand_7;
-            int __btrc_call_result_10;
-            int* __btrc_storage_receiver_8;
-            int __btrc_storage_index_9;
-            (void)((__btrc_call_operand_6 = set));
-            (void)((__btrc_call_operand_7 = i));
-            (void)((__btrc_storage_receiver_8 = __btrc_call_operand_6->wanted));
-            (void)((__btrc_storage_index_9 = __btrc_call_operand_7));
-            int __btrc_call_result_11;
-            (void)((__btrc_call_result_11 = socketWanted(slot, masks[i])));
-            (void)((__btrc_call_result_10 = (__btrc_storage_receiver_8[__btrc_storage_index_9] = __btrc_call_result_11)));
-            (void)(__btrc_call_result_10);
-            int* __btrc_storage_receiver_12;
-            int __btrc_storage_index_13;
-            (void)(((__btrc_storage_receiver_12 = set->first), (__btrc_storage_index_13 = i), (__btrc_storage_receiver_12[__btrc_storage_index_13] = i)));
+            WinWaitSet* __btrc_call_operand_12;
+            int __btrc_call_operand_13;
+            int __btrc_call_result_22;
+            int* __btrc_storage_receiver_14;
+            int __btrc_storage_index_15;
+            WinSocketSlot* __btrc_call_operand_16;
+            int __btrc_call_operand_20;
+            int __btrc_call_result_21;
+            btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0 __btrc_span_17;
+            uint64_t __btrc_span_index_18;
+            int __btrc_span_fallback_19;
+            (void)((__btrc_call_operand_12 = set));
+            (void)((__btrc_call_operand_13 = i));
+            (void)((__btrc_storage_receiver_14 = __btrc_call_operand_12->wanted));
+            (void)((__btrc_storage_index_15 = __btrc_call_operand_13));
+            (void)((__btrc_call_operand_16 = slot));
+            (void)((__btrc_call_operand_20 = ((__btrc_span_17 = masks), (__btrc_span_index_18 = ((size_t)i)), (__btrc_span_fallback_19 = 0), (((__btrc_span_17.data != NULL) && (__btrc_span_index_18 < __btrc_span_17.length)) ? __btrc_span_17.data[__btrc_span_index_18] : __btrc_span_fallback_19))));
+            (void)((__btrc_call_result_21 = socketWanted(__btrc_call_operand_16, __btrc_call_operand_20)));
+            (void)((__btrc_call_result_22 = (__btrc_storage_receiver_14[__btrc_storage_index_15] = __btrc_call_result_21)));
+            (void)(__btrc_call_result_22);
+            int* __btrc_storage_receiver_23;
+            int __btrc_storage_index_24;
+            (void)(((__btrc_storage_receiver_23 = set->first), (__btrc_storage_index_24 = i), (__btrc_storage_receiver_23[__btrc_storage_index_24] = i)));
             {
                 int j = 0;
                 for (; (j < i); ((void)(j++))) {
                     if (((const void*)set->slots[j]) == ((const void*)slot)) {
-                        int* __btrc_storage_receiver_14;
-                        int __btrc_storage_index_15;
-                        (void)(((__btrc_storage_receiver_14 = set->first), (__btrc_storage_index_15 = i), (__btrc_storage_receiver_14[__btrc_storage_index_15] = j)));
+                        int* __btrc_storage_receiver_25;
+                        int __btrc_storage_index_26;
+                        (void)(((__btrc_storage_receiver_25 = set->first), (__btrc_storage_index_26 = i), (__btrc_storage_receiver_25[__btrc_storage_index_26] = j)));
                         break;
                     }
                 }
             }
             if (set->first[i] != i) {
-                int* __btrc_storage_receiver_16;
-                int __btrc_storage_index_17;
-                int __btrc_update_old_18;
-                int __btrc_update_rhs_19;
-                int __btrc_update_new_20;
-                (void)(((__btrc_storage_receiver_16 = set->interest), (__btrc_storage_index_17 = set->first[i]), (__btrc_update_old_18 = __btrc_storage_receiver_16[__btrc_storage_index_17]), (__btrc_update_rhs_19 = set->wanted[i]), (__btrc_update_new_20 = (__btrc_update_old_18 | __btrc_update_rhs_19)), (__btrc_storage_receiver_16[__btrc_storage_index_17] = __btrc_update_new_20), __btrc_update_new_20));
+                int* __btrc_storage_receiver_27;
+                int __btrc_storage_index_28;
+                int __btrc_update_old_29;
+                int __btrc_update_rhs_30;
+                int __btrc_update_new_31;
+                (void)(((__btrc_storage_receiver_27 = set->interest), (__btrc_storage_index_28 = set->first[i]), (__btrc_update_old_29 = __btrc_storage_receiver_27[__btrc_storage_index_28]), (__btrc_update_rhs_30 = set->wanted[i]), (__btrc_update_new_31 = (__btrc_update_old_29 | __btrc_update_rhs_30)), (__btrc_storage_receiver_27[__btrc_storage_index_28] = __btrc_update_new_31), __btrc_update_new_31));
             } else {
-                int* __btrc_storage_receiver_21;
-                int __btrc_storage_index_22;
-                (void)(((__btrc_storage_receiver_21 = set->interest), (__btrc_storage_index_22 = i), (__btrc_storage_receiver_21[__btrc_storage_index_22] = set->wanted[i])));
-                void** __btrc_storage_receiver_23;
-                int __btrc_storage_index_24;
-                (void)(((__btrc_storage_receiver_23 = set->handles), (__btrc_storage_index_24 = set->handleCount), (__btrc_storage_receiver_23[__btrc_storage_index_24] = slot->network)));
+                int* __btrc_storage_receiver_32;
+                int __btrc_storage_index_33;
+                (void)(((__btrc_storage_receiver_32 = set->interest), (__btrc_storage_index_33 = i), (__btrc_storage_receiver_32[__btrc_storage_index_33] = set->wanted[i])));
+                void** __btrc_storage_receiver_34;
+                int __btrc_storage_index_35;
+                (void)(((__btrc_storage_receiver_34 = set->handles), (__btrc_storage_index_35 = set->handleCount), (__btrc_storage_receiver_34[__btrc_storage_index_35] = slot->network)));
                 (void)((set->handleCount++));
             }
         }
@@ -1128,88 +1237,188 @@ static inline int socketPinSet(WinRegistry* registry, WinWaitSet* set, const int
     return WNS_DONE;
 }
 
-static inline int socketProbeSet(WinRegistry* registry, WinWaitSet* set, const int* masks, int count, int* observed) {
+static inline int socketSelect(WinWaitSet* set, int count, WinDescriptors* sets) {
+    int active = 0;
+    {
+        int i = 0;
+        for (; (i < count); ((void)(i++))) {
+            if ((set->first[i] != i) || (set->sockets[i] == ((uintptr_t)(-1)))) {
+                continue;
+            }
+            uintptr_t socket = set->sockets[i];
+            int interest = set->interest[i];
+            if ((interest & (WNS_READ | WNS_ACCEPT)) != 0) {
+                (void)(wsAdd(sets, WNS_READ_SET, socket));
+            }
+            if ((interest & WNS_WRITE) != 0) {
+                (void)(wsAdd(sets, WNS_WRITE_SET, socket));
+            }
+            (void)(wsAdd(sets, WNS_EXCEPT_SET, socket));
+            (void)((active++));
+        }
+    }
+    if (active == 0) {
+        return 0;
+    }
+    int selected = wsSelectNow(sets);
+    if (selected <= 0) {
+        return selected;
+    }
+    {
+        int i = 0;
+        for (; (i < count); ((void)(i++))) {
+            if (set->first[i] != i) {
+                continue;
+            }
+            uintptr_t socket = set->sockets[i];
+            int level = 0;
+            if (socket != ((uintptr_t)(-1))) {
+                bool __btrc_call_result_4;
+                (void)((__btrc_call_result_4 = wsContains(sets, WNS_READ_SET, socket)));
+                if (__btrc_call_result_4) {
+                    int __btrc_update_old_1;
+                    int __btrc_update_rhs_2;
+                    int __btrc_update_new_3;
+                    (void)(((__btrc_update_old_1 = level), (__btrc_update_rhs_2 = WNS_READABLE), (__btrc_update_new_3 = (__btrc_update_old_1 | __btrc_update_rhs_2)), (level = __btrc_update_new_3), __btrc_update_new_3));
+                }
+                bool __btrc_call_result_8;
+                (void)((__btrc_call_result_8 = wsContains(sets, WNS_WRITE_SET, socket)));
+                if (__btrc_call_result_8) {
+                    int __btrc_update_old_5;
+                    int __btrc_update_rhs_6;
+                    int __btrc_update_new_7;
+                    (void)(((__btrc_update_old_5 = level), (__btrc_update_rhs_6 = WNS_WRITABLE), (__btrc_update_new_7 = (__btrc_update_old_5 | __btrc_update_rhs_6)), (level = __btrc_update_new_7), __btrc_update_new_7));
+                }
+                bool __btrc_call_result_12;
+                (void)((__btrc_call_result_12 = wsContains(sets, WNS_EXCEPT_SET, socket)));
+                if (__btrc_call_result_12) {
+                    int __btrc_update_old_9;
+                    int __btrc_update_rhs_10;
+                    int __btrc_update_new_11;
+                    (void)(((__btrc_update_old_9 = level), (__btrc_update_rhs_10 = WNS_EXCEPTION), (__btrc_update_new_11 = (__btrc_update_old_9 | __btrc_update_rhs_10)), (level = __btrc_update_new_11), __btrc_update_new_11));
+                }
+            }
+            int* __btrc_storage_receiver_13;
+            int __btrc_storage_index_14;
+            (void)(((__btrc_storage_receiver_13 = set->level), (__btrc_storage_index_14 = i), (__btrc_storage_receiver_13[__btrc_storage_index_14] = level)));
+        }
+    }
+    return selected;
+}
+
+static inline int socketPoll(uintptr_t socket, int mask) {
+    int interests = 0;
+    if ((mask & WNS_READABLE) != 0) {
+        int __btrc_update_old_1;
+        int __btrc_update_rhs_2;
+        int __btrc_update_new_3;
+        (void)(((__btrc_update_old_1 = interests), (__btrc_update_rhs_2 = WNS_POLL_READ), (__btrc_update_new_3 = (__btrc_update_old_1 | __btrc_update_rhs_2)), (interests = __btrc_update_new_3), __btrc_update_new_3));
+    }
+    if ((mask & WNS_WRITABLE) != 0) {
+        int __btrc_update_old_4;
+        int __btrc_update_rhs_5;
+        int __btrc_update_new_6;
+        (void)(((__btrc_update_old_4 = interests), (__btrc_update_rhs_5 = WNS_POLL_WRITE), (__btrc_update_new_6 = (__btrc_update_old_4 | __btrc_update_rhs_5)), (interests = __btrc_update_new_6), __btrc_update_new_6));
+    }
+    int events = wsPoll(socket, interests);
+    int ready = 0;
+    if ((events & (WNS_POLL_READ | WNS_POLL_ERROR)) != 0) {
+        int __btrc_update_old_7;
+        int __btrc_update_rhs_8;
+        int __btrc_update_new_9;
+        (void)(((__btrc_update_old_7 = ready), (__btrc_update_rhs_8 = WNS_READABLE), (__btrc_update_new_9 = (__btrc_update_old_7 | __btrc_update_rhs_8)), (ready = __btrc_update_new_9), __btrc_update_new_9));
+    }
+    if ((events & WNS_POLL_WRITE) != 0) {
+        int __btrc_update_old_10;
+        int __btrc_update_rhs_11;
+        int __btrc_update_new_12;
+        (void)(((__btrc_update_old_10 = ready), (__btrc_update_rhs_11 = WNS_WRITABLE), (__btrc_update_new_12 = (__btrc_update_old_10 | __btrc_update_rhs_11)), (ready = __btrc_update_new_12), __btrc_update_new_12));
+    }
+    return ready;
+}
+
+static inline int socketProbeSet(WinRegistry* registry, WinWaitSet* set, btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0 masks, int count, btrc_Span_int observed) {
     {
         int i = 0;
         for (; (i < count); ((void)(i++))) {
             WinSocketSlot* slot = set->slots[i];
             if (set->first[i] != i) {
-                uintptr_t* __btrc_storage_receiver_1;
-                int __btrc_storage_index_2;
-                (void)(((__btrc_storage_receiver_1 = set->sockets), (__btrc_storage_index_2 = i), (__btrc_storage_receiver_1[__btrc_storage_index_2] = set->sockets[set->first[i]])));
                 continue;
             }
             (void)(wsLock(registry));
             if (slot->state == WNS_OPEN) {
                 (void)(wsCollect(slot->socket, slot->network, (&slot->pending), NULL));
-                int* __btrc_storage_receiver_3;
-                int __btrc_storage_index_4;
-                (void)(((__btrc_storage_receiver_3 = set->pending), (__btrc_storage_index_4 = i), (__btrc_storage_receiver_3[__btrc_storage_index_4] = (slot->pending & set->interest[i]))));
-                int __btrc_update_old_5;
-                int __btrc_update_rhs_6;
-                int __btrc_update_new_7;
-                (void)(((__btrc_update_old_5 = slot->pending), (__btrc_update_rhs_6 = (~(set->pending[i] & (~WNS_CLOSE)))), (__btrc_update_new_7 = (__btrc_update_old_5 & __btrc_update_rhs_6)), (slot->pending = __btrc_update_new_7), __btrc_update_new_7));
-                uintptr_t* __btrc_storage_receiver_8;
-                int __btrc_storage_index_9;
-                (void)(((__btrc_storage_receiver_8 = set->sockets), (__btrc_storage_index_9 = i), (__btrc_storage_receiver_8[__btrc_storage_index_9] = slot->socket)));
+                int* __btrc_storage_receiver_1;
+                int __btrc_storage_index_2;
+                (void)(((__btrc_storage_receiver_1 = set->pending), (__btrc_storage_index_2 = i), (__btrc_storage_receiver_1[__btrc_storage_index_2] = (slot->pending & set->interest[i]))));
+                int __btrc_update_old_3;
+                int __btrc_update_rhs_4;
+                int __btrc_update_new_5;
+                (void)(((__btrc_update_old_3 = slot->pending), (__btrc_update_rhs_4 = (~(set->pending[i] & (~WNS_CLOSE)))), (__btrc_update_new_5 = (__btrc_update_old_3 & __btrc_update_rhs_4)), (slot->pending = __btrc_update_new_5), __btrc_update_new_5));
+                uintptr_t* __btrc_storage_receiver_6;
+                int __btrc_storage_index_7;
+                (void)(((__btrc_storage_receiver_6 = set->sockets), (__btrc_storage_index_7 = i), (__btrc_storage_receiver_6[__btrc_storage_index_7] = slot->socket)));
             } else {
-                int* __btrc_storage_receiver_10;
+                int* __btrc_storage_receiver_8;
+                int __btrc_storage_index_9;
+                (void)(((__btrc_storage_receiver_8 = set->pending), (__btrc_storage_index_9 = i), (__btrc_storage_receiver_8[__btrc_storage_index_9] = WNS_CLOSE)));
+                uintptr_t* __btrc_storage_receiver_10;
                 int __btrc_storage_index_11;
-                (void)(((__btrc_storage_receiver_10 = set->pending), (__btrc_storage_index_11 = i), (__btrc_storage_receiver_10[__btrc_storage_index_11] = WNS_CLOSE)));
-                uintptr_t* __btrc_storage_receiver_12;
-                int __btrc_storage_index_13;
-                (void)(((__btrc_storage_receiver_12 = set->sockets), (__btrc_storage_index_13 = i), (__btrc_storage_receiver_12[__btrc_storage_index_13] = ((uintptr_t)(-1)))));
+                (void)(((__btrc_storage_receiver_10 = set->sockets), (__btrc_storage_index_11 = i), (__btrc_storage_receiver_10[__btrc_storage_index_11] = ((uintptr_t)(-1)))));
             }
             (void)(wsUnlock(registry));
         }
     }
-    int selected = wsSelect(set->sockets, masks, count, set->level);
+    int selected = wsSelect(set, count);
     int ready = 0;
     {
         int i = 0;
         for (; (i < count); ((void)(i++))) {
-            int pending = (set->pending[set->first[i]] & set->wanted[i]);
+            int owner = set->first[i];
+            btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0 __btrc_span_12;
+            uint64_t __btrc_span_index_13;
+            int __btrc_span_fallback_14;
+            int requested = ((__btrc_span_12 = masks), (__btrc_span_index_13 = ((size_t)i)), (__btrc_span_fallback_14 = 0), (((__btrc_span_12.data != NULL) && (__btrc_span_index_13 < __btrc_span_12.length)) ? __btrc_span_12.data[__btrc_span_index_13] : __btrc_span_fallback_14));
+            int pending = (set->pending[owner] & set->wanted[i]);
             int mask = 0;
             if ((pending & ((WNS_READ | WNS_ACCEPT) | WNS_CLOSE)) != 0) {
-                int __btrc_update_old_14;
-                int __btrc_update_rhs_15;
-                int __btrc_update_new_16;
-                (void)(((__btrc_update_old_14 = mask), (__btrc_update_rhs_15 = WNS_READABLE), (__btrc_update_new_16 = (__btrc_update_old_14 | __btrc_update_rhs_15)), (mask = __btrc_update_new_16), __btrc_update_new_16));
+                int __btrc_update_old_15;
+                int __btrc_update_rhs_16;
+                int __btrc_update_new_17;
+                (void)(((__btrc_update_old_15 = mask), (__btrc_update_rhs_16 = WNS_READABLE), (__btrc_update_new_17 = (__btrc_update_old_15 | __btrc_update_rhs_16)), (mask = __btrc_update_new_17), __btrc_update_new_17));
             }
             if ((pending & WNS_WRITE) != 0) {
-                int __btrc_update_old_17;
-                int __btrc_update_rhs_18;
-                int __btrc_update_new_19;
-                (void)(((__btrc_update_old_17 = mask), (__btrc_update_rhs_18 = WNS_WRITABLE), (__btrc_update_new_19 = (__btrc_update_old_17 | __btrc_update_rhs_18)), (mask = __btrc_update_new_19), __btrc_update_new_19));
+                int __btrc_update_old_18;
+                int __btrc_update_rhs_19;
+                int __btrc_update_new_20;
+                (void)(((__btrc_update_old_18 = mask), (__btrc_update_rhs_19 = WNS_WRITABLE), (__btrc_update_new_20 = (__btrc_update_old_18 | __btrc_update_rhs_19)), (mask = __btrc_update_new_20), __btrc_update_new_20));
             }
             if (selected > 0) {
-                int __btrc_update_old_20;
-                int __btrc_update_rhs_21;
-                int __btrc_update_new_22;
-                (void)(((__btrc_update_old_20 = mask), (__btrc_update_rhs_21 = ((set->level[i] & masks[i]) & (WNS_READABLE | WNS_WRITABLE))), (__btrc_update_new_22 = (__btrc_update_old_20 | __btrc_update_rhs_21)), (mask = __btrc_update_new_22), __btrc_update_new_22));
-                if ((set->level[i] & WNS_EXCEPTION) != 0) {
-                    int __btrc_update_old_23;
-                    int __btrc_update_rhs_24;
-                    int __btrc_update_new_25;
-                    (void)(((__btrc_update_old_23 = mask), (__btrc_update_rhs_24 = WNS_READABLE), (__btrc_update_new_25 = (__btrc_update_old_23 | __btrc_update_rhs_24)), (mask = __btrc_update_new_25), __btrc_update_new_25));
+                int __btrc_update_old_21;
+                int __btrc_update_rhs_22;
+                int __btrc_update_new_23;
+                (void)(((__btrc_update_old_21 = mask), (__btrc_update_rhs_22 = ((set->level[owner] & requested) & (WNS_READABLE | WNS_WRITABLE))), (__btrc_update_new_23 = (__btrc_update_old_21 | __btrc_update_rhs_22)), (mask = __btrc_update_new_23), __btrc_update_new_23));
+                if ((set->level[owner] & WNS_EXCEPTION) != 0) {
+                    int __btrc_update_old_24;
+                    int __btrc_update_rhs_25;
+                    int __btrc_update_new_26;
+                    (void)(((__btrc_update_old_24 = mask), (__btrc_update_rhs_25 = WNS_READABLE), (__btrc_update_new_26 = (__btrc_update_old_24 | __btrc_update_rhs_25)), (mask = __btrc_update_new_26), __btrc_update_new_26));
                 }
             } else {
-                if ((selected < 0) && (set->sockets[i] != ((uintptr_t)(-1)))) {
-                    int __btrc_update_old_26;
-                    int __btrc_update_rhs_27;
-                    int __btrc_update_new_28;
-                    (void)((__btrc_update_old_26 = mask));
-                    (void)((__btrc_update_rhs_27 = wsPoll(set->sockets[i], masks[i])));
-                    (void)((__btrc_update_new_28 = (__btrc_update_old_26 | __btrc_update_rhs_27)));
-                    (void)((mask = __btrc_update_new_28));
-                    (void)(__btrc_update_new_28);
+                if ((selected < 0) && (set->sockets[owner] != ((uintptr_t)(-1)))) {
+                    int __btrc_update_old_27;
+                    int __btrc_update_rhs_28;
+                    int __btrc_update_new_29;
+                    (void)((__btrc_update_old_27 = mask));
+                    (void)((__btrc_update_rhs_28 = socketPoll(set->sockets[owner], requested)));
+                    (void)((__btrc_update_new_29 = (__btrc_update_old_27 | __btrc_update_rhs_28)));
+                    (void)((mask = __btrc_update_new_29));
+                    (void)(__btrc_update_new_29);
                 }
             }
-            if (observed != NULL) {
-                int* __btrc_storage_receiver_29;
-                int __btrc_storage_index_30;
-                (void)(((__btrc_storage_receiver_29 = observed), (__btrc_storage_index_30 = i), (__btrc_storage_receiver_29[__btrc_storage_index_30] = mask)));
-            }
+            btrc_Span_int __btrc_span_30;
+            size_t __btrc_span_index_31;
+            (void)(((__btrc_span_30 = observed), (__btrc_span_index_31 = ((size_t)i)), (((__btrc_span_30.data != NULL) && (__btrc_span_index_31 < __btrc_span_30.length)) ? ((__btrc_span_30.data[__btrc_span_index_31] = mask), true) : false)));
             if (mask != 0) {
                 (void)((ready++));
             }
@@ -1227,54 +1436,48 @@ int btrcWinSocketWaitReady(void** root, const int* tokens, const int* masks, int
         (void)((__btrc_call_result_1 = wsFail(WNS_INVALID)));
         return __btrc_call_result_1;
     }
-    if (observed != NULL) {
-        {
-            int i = 0;
-            for (; (i < count); ((void)(i++))) {
-                int* __btrc_storage_receiver_2;
-                int __btrc_storage_index_3;
-                (void)(((__btrc_storage_receiver_2 = observed), (__btrc_storage_index_3 = i), (__btrc_storage_receiver_2[__btrc_storage_index_3] = 0)));
-            }
-        }
-    }
+    btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0 entries = (btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0){.data = tokens, .length = ((size_t)count)};
+    btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0 requests = (btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0){.data = masks, .length = ((size_t)count)};
+    btrc_Span_int results = (btrc_Span_int){.data = observed, .length = ((observed == NULL) ? ((size_t)0) : ((size_t)count))};
+    (void)(Win32SocketsPolicy___btrc_span_fill_btrc_Span_int(results, 0));
     WinRegistry* registry = wsRegistry(root);
     if (registry == NULL) {
-        int __btrc_call_result_4;
-        (void)((__btrc_call_result_4 = wsFail(WNS_NO_MEMORY)));
-        return __btrc_call_result_4;
+        int __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = wsFail(WNS_NO_MEMORY)));
+        return __btrc_call_result_2;
     }
     WinWaitSet set;
-    int __btrc_call_result_5;
-    (void)((__btrc_call_result_5 = socketPinSet(registry, (&set), tokens, masks, count, observed)));
-    if (__btrc_call_result_5 != WNS_DONE) {
+    int __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = socketPinSet(registry, (&set), entries, requests, count, results)));
+    if (__btrc_call_result_3 != WNS_DONE) {
         return WNS_FAILED;
     }
     uint64_t deadline = socketDeadline(milliseconds);
     int result = 0;
     int error = 0;
     while (true) {
-        int __btrc_call_result_6;
-        (void)((__btrc_call_result_6 = socketProbeSet(registry, (&set), masks, count, observed)));
-        (void)((result = __btrc_call_result_6));
+        int __btrc_call_result_4;
+        (void)((__btrc_call_result_4 = socketProbeSet(registry, (&set), requests, count, results)));
+        (void)((result = __btrc_call_result_4));
         if ((result > 0) || (milliseconds == 0)) {
             break;
         }
-        int __btrc_cond_value_7;
+        int __btrc_cond_value_5;
         if (milliseconds < 0) {
-            __btrc_cond_value_7 = (-1);
+            __btrc_cond_value_5 = (-1);
         } else {
-            int __btrc_call_result_8;
-            (void)((__btrc_call_result_8 = socketRemaining(deadline)));
-            __btrc_cond_value_7 = __btrc_call_result_8;
+            int __btrc_call_result_6;
+            (void)((__btrc_call_result_6 = socketRemaining(deadline)));
+            __btrc_cond_value_5 = __btrc_call_result_6;
         }
-        int remaining = __btrc_cond_value_7;
+        int remaining = __btrc_cond_value_5;
         if (remaining == 0) {
             break;
         }
         int signaled = (-1);
-        int __btrc_call_result_9;
-        (void)((__btrc_call_result_9 = wsWait(set.handles, set.handleCount, remaining, (&signaled))));
-        (void)((error = __btrc_call_result_9));
+        int __btrc_call_result_7;
+        (void)((__btrc_call_result_7 = wsWait(set.handles, set.handleCount, remaining, (&signaled))));
+        (void)((error = __btrc_call_result_7));
         if ((error != 0) || (signaled < 0)) {
             break;
         }
@@ -1285,15 +1488,15 @@ int btrcWinSocketWaitReady(void** root, const int* tokens, const int* masks, int
             (void)(socketReturn(registry, set.slots[i]));
         }
     }
-    int __btrc_cond_value_10;
+    int __btrc_cond_value_8;
     if (error == 0) {
-        __btrc_cond_value_10 = result;
+        __btrc_cond_value_8 = result;
     } else {
-        int __btrc_call_result_11;
-        (void)((__btrc_call_result_11 = wsFail(error)));
-        __btrc_cond_value_10 = __btrc_call_result_11;
+        int __btrc_call_result_9;
+        (void)((__btrc_call_result_9 = wsFail(error)));
+        __btrc_cond_value_8 = __btrc_call_result_9;
     }
-    return __btrc_cond_value_10;
+    return __btrc_cond_value_8;
 }
 
 int btrcWinSocketReceive(void** root, int token, char* buffer, int capacity, int* received) {
@@ -1348,4 +1551,15 @@ int btrcWinSocketSetBroadcast(void** root, int token, int enabled) {
     int __btrc_call_result_1;
     (void)((__btrc_call_result_1 = socketOption(root, token, WNS_BROADCAST, ((enabled != 0) ? 1 : 0))));
     return __btrc_call_result_1;
+}
+
+static inline void Win32SocketsPolicy___btrc_span_fill_btrc_Span_int(btrc_Span_int span, int value) {
+    if (span.data == NULL) {
+        return;
+    }
+    int* __p = span.data;
+    size_t __n = span.length;
+    for (size_t __i = 0; (__i < __n); (__i++)) {
+        __p[__i] = value;
+    }
 }

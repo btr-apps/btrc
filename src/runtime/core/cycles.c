@@ -281,9 +281,12 @@ static inline __BTRC_ARC_BIAS_UNUSED void __btrc_suspect_locked(
 }
 #endif
 /* btrc-runtime-helper:end __btrc_suspect_locked */
+/* btrc-runtime-helper:begin __btrc_cycle_publish_step */
+#define __btrc_cycle_publish_step() \
+    __BTRC_AS(&__btrc_arc_shared.cycle_step, __btrc_arc_cycle_step, memory_order_release)
+/* btrc-runtime-helper:end __btrc_cycle_publish_step */
 /* btrc-runtime-helper:begin __btrc_cycle_suspect_owner */
 static inline void* __btrc_cycle_suspect_owner(void) {
-    __BTRC_AS(&__btrc_arc_shared.cycle_step, __btrc_arc_cycle_step, memory_order_release);
 #ifdef __BTRC_ARC_BIASED
     return __btrc_arc_suspect_owner_self();
 #else
@@ -302,11 +305,11 @@ static inline int __btrc_cycle_suspect_shared(void* object) {
 }
 /* btrc-runtime-helper:end __btrc_cycle_suspect_shared */
 /* btrc-runtime-helper:begin __btrc_cycle_submit_locked */
-static inline void __btrc_cycle_submit_locked(void* object, const void* fallback, void* owner) {
-    const __btrc_cycle_callbacks* callbacks = fallback;
-    __btrc_arc_suspect_lock();
-    __btrc_suspect_locked_owned(object, callbacks->visit, callbacks->destroy, owner);
-    __btrc_arc_suspect_unlock();
+static inline void __btrc_cycle_submit_locked(void* object, const void* fallback, void* owner, int frozen) {
+    const __btrc_arc_type* type = fallback;
+    if (!frozen) __btrc_arc_suspect_lock();
+    __btrc_suspect_locked_owned(object, type->visit, type->destroy, owner);
+    if (!frozen) __btrc_arc_suspect_unlock();
 }
 /* btrc-runtime-helper:end __btrc_cycle_submit_locked */
 /* btrc-runtime-helper:begin __btrc_suspect */
@@ -315,8 +318,8 @@ static inline __BTRC_ARC_BIAS_UNUSED void __btrc_suspect(
 #if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
     (void)obj; (void)visit; (void)destroy;
 #else
-    const __btrc_cycle_callbacks callbacks = {visit, destroy};
-    __btrc_cycle_submit(obj, &callbacks, &__btrc_tls.arc_topology_depth);
+    const __btrc_arc_type type = {.visit = visit, .destroy = destroy};
+    __btrc_cycle_submit(obj, &type, &__btrc_tls.arc_topology_depth);
 #endif
 }
 /* btrc-runtime-helper:end __btrc_suspect */
@@ -849,9 +852,9 @@ static __BTRC_ARC_BIAS_UNUSED __BTRC_ARC_AT(int) __btrc_arc_topology_flush_pendi
 /* btrc-runtime-helper:begin __btrc_arc_topology_depth_state */
 /* __btrc_tls.arc_topology_depth and __btrc_tls.arc_draining live in the thread-local record __btrc_tls. */
 /* btrc-runtime-helper:end __btrc_arc_topology_depth_state */
-/* btrc-runtime-helper:begin __btrc_cycle_gate_stopped */
-#define __btrc_cycle_gate_stopped() __BTRC_AL(&__btrc_arc_shutdown, memory_order_acquire)
-/* btrc-runtime-helper:end __btrc_cycle_gate_stopped */
+/* btrc-runtime-helper:begin __btrc_cycle_topology_count */
+#define __btrc_cycle_topology_count() __BTRC_AL(&__btrc_arc_topology_active, memory_order_relaxed)
+/* btrc-runtime-helper:end __btrc_cycle_topology_count */
 /* btrc-runtime-helper:begin __btrc_cycle_gate_busy */
 #define __btrc_cycle_gate_busy() __btrc_arc_snapshot_busy()
 /* btrc-runtime-helper:end __btrc_cycle_gate_busy */
@@ -2028,16 +2031,9 @@ static __BTRC_ARC_NOINLINE int __btrc_arc_destroy_edge(
 
 /* ARC cycle collector: typed graph snapshot, O(vertices + edges). */
 #if !defined(BTRC_SINGLE_THREADED) || !defined(BTRC_BATCH_FAST_RUNTIME)
-/* Only the ABI callbacks and addressable slots need native storage. */
-typedef struct {
-    volatile void* slot_storage;
-    __btrc_arc_slot_access_fn access;
-} __btrc_cycle_slot;
 typedef struct {
     BtrcCycleGraph graph;
     BtrcCycleCursor cursor;
-    __btrc_cycle_callbacks* callbacks;
-    __btrc_cycle_slot* slots;
     __btrc_field_visit_fn visitor;
     BtrcCycleIndex objects;
     BtrcCycleIndex locations;
@@ -2057,18 +2053,18 @@ static __BTRC_ARC_BIAS_UNUSED __BTRC_ARC_AT(int) __btrc_arc_frame_collect_due = 
 static inline int __btrc_cycle_same_callbacks(void* opaque, int row, const void* descriptor) {
     const __btrc_cycle_context* context = opaque;
     const __btrc_arc_type* type = descriptor;
-    const __btrc_cycle_callbacks* callbacks = &context->callbacks[row];
-    return callbacks->visit == type->visit && callbacks->destroy == type->destroy;
+    const __btrc_cycle_callbacks* callbacks = context->graph.callbacks;
+    return callbacks[row].visit == type->visit && callbacks[row].destroy == type->destroy;
 }
 /* btrc-runtime-helper:end __btrc_cycle_same_callbacks */
 /* btrc-runtime-helper:begin __btrc_cycle_append_vertex */
 static inline int __btrc_cycle_append_vertex(void* opaque, void* object, const void* descriptor) {
     __btrc_cycle_context* context = opaque;
     const __btrc_arc_type* type = descriptor;
-    context->callbacks = (__btrc_cycle_callbacks*)__btrc_cycle_grow_vertices(
-        &context->graph, 1, context->callbacks, sizeof(*context->callbacks));
+    __btrc_cycle_grow_vertices(&context->graph, 1, sizeof(__btrc_cycle_callbacks));
     int index = __btrc_cycle_vertex(&context->graph, object);
-    context->callbacks[index] = (__btrc_cycle_callbacks){type->visit, type->destroy};
+    __btrc_cycle_callbacks* callbacks = context->graph.callbacks;
+    callbacks[index] = (__btrc_cycle_callbacks){type->visit, type->destroy};
     return index;
 }
 /* btrc-runtime-helper:end __btrc_cycle_append_vertex */
@@ -2078,16 +2074,6 @@ static inline int __btrc_cycle_append_vertex(void* opaque, void* object, const v
 static __BTRC_ARC_BIAS_UNUSED int __btrc_cycle_add_object(__btrc_cycle_context* context,
         void* object, const __btrc_arc_type* fallback) {
     return __btrc_cycle_index_object(context, &context->objects, context->graph.vertex_count, object, fallback);
-}
-static __BTRC_ARC_BIAS_UNUSED int __btrc_cycle_record_edge(
-        __btrc_cycle_context* context, int target, volatile void* slot_storage,
-        __btrc_arc_slot_access_fn access, int live) {
-    context->slots = (__btrc_cycle_slot*)__btrc_cycle_grow_edges(
-        &context->graph, 1, context->slots, sizeof(*context->slots));
-    int edge = __btrc_cycle_connect(&context->graph, target, live != 0);
-    if (edge < 0) return 0;
-    context->slots[edge] = (__btrc_cycle_slot){slot_storage, access};
-    return 1;
 }
 static __BTRC_ARC_BIAS_UNUSED void __btrc_cycle_reset_context(__btrc_cycle_context* context) {
     context->cursor = (BtrcCycleCursor){0};
@@ -2101,7 +2087,8 @@ static __BTRC_ARC_BIAS_UNUSED void __btrc_cycle_reset_context(__btrc_cycle_conte
 /* btrc-runtime-helper:begin __btrc_cycle_visit_fields */
 static inline void __btrc_cycle_visit_fields(void* opaque, int index) {
     __btrc_cycle_context* context = (__btrc_cycle_context*)opaque;
-    __btrc_visit_fn visit = context->callbacks[index].visit;
+    const __btrc_cycle_callbacks* callbacks = context->graph.callbacks;
+    __btrc_visit_fn visit = callbacks[index].visit;
     if (visit) visit(context->graph.vertices[index].object, context->visitor, context);
 }
 /* btrc-runtime-helper:end __btrc_cycle_visit_fields */
@@ -2138,12 +2125,6 @@ static __BTRC_ARC_BIAS_UNUSED long long __btrc_arc_clock(void) {
 #endif
 }
 /* btrc-runtime-helper:end __btrc_arc_clock */
-/* btrc-runtime-helper:begin __btrc_cycle_expired */
-static __BTRC_ARC_BIAS_UNUSED int __btrc_cycle_expired(long long start, long long budget_ns) {
-    if (!budget_ns) return 0;
-    return __btrc_cycle_budget_expired(start, __btrc_arc_clock(), budget_ns);
-}
-/* btrc-runtime-helper:end __btrc_cycle_expired */
 /* btrc-runtime-helper:begin __btrc_cycle_construction_add */
 static inline int __btrc_cycle_construction_add(void* opaque, void* root) {
     return __btrc_cycle_add_object((__btrc_cycle_context*)opaque, root, NULL);
@@ -2180,20 +2161,9 @@ static inline int __btrc_cycle_invalidate_witness(void* object) {
 /* btrc-runtime-helper:begin __btrc_cycle_invalidate_epoch */
 static inline void __btrc_cycle_invalidate_epoch(void) { __btrc_arc_bump_epoch(); }
 /* btrc-runtime-helper:end __btrc_cycle_invalidate_epoch */
-/* btrc-runtime-helper:begin __btrc_cycle_partial_clear */
-static inline void* __btrc_cycle_partial_clear(void* opaque, int slot, void* object) {
-    __btrc_cycle_context* context = opaque;
-    __btrc_cycle_slot* entry = &context->slots[slot];
-    return entry->access(entry->slot_storage, object, NULL, 1);
-}
-/* btrc-runtime-helper:end __btrc_cycle_partial_clear */
-/* btrc-runtime-helper:begin __btrc_cycle_partial_edges */
-static inline int __btrc_cycle_partial_edges(void* object, int acquire) {
-    __btrc_arc_header* header = __btrc_arc_header_of(object);
-    return acquire ? __BTRC_AL(&header->edge_rc, memory_order_acquire)
-                   : __BTRC_AL(&header->edge_rc, memory_order_relaxed);
-}
-/* btrc-runtime-helper:end __btrc_cycle_partial_edges */
+/* btrc-runtime-helper:begin __btrc_cycle_relaxed_edges */
+#define __btrc_cycle_relaxed_edges(obj) __BTRC_AL(&__btrc_arc_header_of(obj)->edge_rc, memory_order_relaxed)
+/* btrc-runtime-helper:end __btrc_cycle_relaxed_edges */
 /* btrc-runtime-helper:begin __btrc_cycle_partial_owner */
 static inline int __btrc_cycle_partial_owner(void* object) {
 #ifdef __BTRC_ARC_BIASED
@@ -2205,12 +2175,12 @@ static inline int __btrc_cycle_partial_owner(void* object) {
     return -1;
 }
 /* btrc-runtime-helper:end __btrc_cycle_partial_owner */
-/* btrc-runtime-helper:begin __btrc_cycle_partial_refs */
-#define __btrc_cycle_partial_refs(obj) __BTRC_AL(&__btrc_arc_header_of(obj)->rc, memory_order_acquire)
-/* btrc-runtime-helper:end __btrc_cycle_partial_refs */
-/* btrc-runtime-helper:begin __btrc_cycle_partial_apply */
+/* btrc-runtime-helper:begin __btrc_cycle_drop_refs */
+#define __btrc_cycle_drop_refs(obj) __BTRC_AL(&__btrc_arc_header_of(obj)->rc, memory_order_acquire)
+/* btrc-runtime-helper:end __btrc_cycle_drop_refs */
+/* btrc-runtime-helper:begin __btrc_cycle_release_counts */
 /* A negative remaining count requests the biased atomic decrement. */
-static inline int __btrc_cycle_partial_apply(void* object, int edges, int remaining, int suppress) {
+static inline int __btrc_cycle_release_counts(void* object, int edges, int remaining, int suppress) {
     __btrc_arc_header* header = __btrc_arc_header_of(object);
     if (edges >= 0) __BTRC_AS(&header->edge_rc, edges, memory_order_release);
     int before = 0;
@@ -2225,7 +2195,7 @@ static inline int __btrc_cycle_partial_apply(void* object, int edges, int remain
     if (suppress) header->suppress_hook = 1;
     return before;
 }
-/* btrc-runtime-helper:end __btrc_cycle_partial_apply */
+/* btrc-runtime-helper:end __btrc_cycle_release_counts */
 /* btrc-runtime-helper:begin __btrc_cycle_partial_merge */
 static inline void* __btrc_cycle_partial_merge(void* object, int owner, int cyclic_only) {
 #ifdef __BTRC_ARC_BIASED
@@ -2238,11 +2208,6 @@ static inline void* __btrc_cycle_partial_merge(void* object, int owner, int cycl
 #endif
 }
 /* btrc-runtime-helper:end __btrc_cycle_partial_merge */
-/* btrc-runtime-helper:begin __btrc_cycle_construction_drop */
-static inline void* __btrc_cycle_construction_drop(void* opaque, int slot, void* owner, void* object, int suppress) {
-    return __btrc_cycle_drop_partial(opaque, slot, owner, object, suppress);
-}
-/* btrc-runtime-helper:end __btrc_cycle_construction_drop */
 /* btrc-runtime-helper:begin __btrc_cycle_construction_dead */
 static inline int __btrc_cycle_construction_dead(void* object, int live) {
     __btrc_arc_header* header = __btrc_arc_header_of(object);
@@ -2283,8 +2248,8 @@ static void __btrc_abandon_snapshot_edge(
     if (!slot_storage || !access) return;
     void* object = access(slot_storage, NULL, NULL, 0);
     __btrc_cycle_context* context = opaque;
-    const __btrc_cycle_slot slot = {slot_storage, access};
-    __btrc_cycle_dispose_capture(context, &context->locations, context->graph.edge_count,
+    const BtrcCycleSlot slot = {slot_storage, access};
+    __btrc_cycle_dispose_capture(context, &context->graph, &context->locations, context->graph.edge_count,
         object, type, (const void*)slot_storage, &slot);
 }
 
@@ -2293,8 +2258,7 @@ static inline void __btrc_cycle_dispose_prepare(void* opaque, int root_count) {
     /* The scratch graph can be borrowed. Unfinished seeds are still queued. */
     __btrc_arc_shared.candidate_changed = NULL;
     __btrc_cycle_reset_context(context);
-    context->callbacks = (__btrc_cycle_callbacks*)__btrc_cycle_grow_vertices(
-        &context->graph, root_count, context->callbacks, sizeof(*context->callbacks));
+    __btrc_cycle_grow_vertices(&context->graph, root_count, sizeof(__btrc_cycle_callbacks));
     context->visitor = __btrc_abandon_snapshot_edge;
 }
 /* btrc-runtime-helper:end __btrc_cycle_dispose_prepare */
@@ -2396,73 +2360,12 @@ static inline int __btrc_cycle_seed_row(void* opaque, int row, int full) {
     return context->graph.vertex_count != before;
 }
 /* btrc-runtime-helper:end __btrc_cycle_seed_row */
-/* btrc-runtime-helper:begin __btrc_cycle_publish_witness */
-static inline void __btrc_cycle_publish_witness(void* object, int live) {
-    __btrc_arc_header* header = __btrc_arc_header_of(object);
-    if (live != 1) {
-        __BTRC_AS(&header->live_witness, NULL, memory_order_release);
-    } else if (__BTRC_AL(&header->rc, memory_order_acquire)
-            == __BTRC_AL(&header->edge_rc, memory_order_acquire)
-            && !__BTRC_AL(&header->live_witness, memory_order_acquire)) {
-        __BTRC_AS(&header->live_witness, object, memory_order_release);
-    }
-}
-/* btrc-runtime-helper:end __btrc_cycle_publish_witness */
-/* btrc-runtime-helper:begin __btrc_cycle_queue_dead */
-static inline void __btrc_cycle_queue_dead(void* object) {
-    __btrc_arc_header* header = __btrc_arc_header_of(object);
-    if (__BTRC_AL(&header->rc, memory_order_acquire) != 0
-            || __BTRC_AL(&header->edge_rc, memory_order_acquire) != 0)
-        __btrc_runtime_fatal("btrc: dead cycle retained an owned reference");
-    if (header->incoming != NULL)
-        __btrc_runtime_fatal("btrc: dead cycle retained an incoming owner");
-    __btrc_forget_suspect(object);
-    __btrc_arc_enqueue_locked(object);
-}
-/* btrc-runtime-helper:end __btrc_cycle_queue_dead */
-/* btrc-runtime-helper:begin __btrc_cycle_detach_slot */
-static __BTRC_ARC_BIAS_UNUSED void __btrc_cycle_detach(void* owner, void* object,
-        volatile void* slot, __btrc_arc_slot_access_fn access) {
-    if (access(slot, object, NULL, 1) != object)
-        __btrc_runtime_fatal("btrc: managed graph changed during cycle collection");
-    __btrc_arc_unregister_incoming(object, owner);
-    __btrc_arc_header* target = __btrc_arc_header_of(object);
-    int rc = __BTRC_AL(&target->rc, memory_order_acquire);
-    int erc = __BTRC_AL(&target->edge_rc, memory_order_acquire);
-    if (rc <= 0 || erc <= 0)
-        __btrc_runtime_fatal("btrc: managed edge count underflow");
-    __BTRC_AS(&target->edge_rc, erc - 1, memory_order_release);
-    __BTRC_AS(&target->rc, rc - 1, memory_order_release);
-    if (rc > 1) __btrc_arc_validate(object);
-}
-static inline void __btrc_cycle_detach_slot(void* opaque, int index, void* owner, void* target) {
-    __btrc_cycle_context* context = (__btrc_cycle_context*)opaque;
-    __btrc_cycle_slot* slot = &context->slots[index];
-    __btrc_cycle_detach(owner, target, slot->slot_storage, slot->access);
-}
-/* btrc-runtime-helper:end __btrc_cycle_detach_slot */
 /* btrc-runtime-helper:begin __btrc_cycle_topology_open */
 #define __btrc_cycle_topology_open() __btrc_arc_any_topology_active()
 /* btrc-runtime-helper:end __btrc_cycle_topology_open */
-/* btrc-runtime-helper:begin __btrc_cycle_flush_request */
-static inline int __btrc_cycle_flush_request(int pending) {
-    int flush = __BTRC_AL(&__btrc_arc_topology_flush_pending, memory_order_acquire) != 0;
-    if (!pending && flush && !__btrc_cycle_topology_open()
-            && __BTRC_AL(&__btrc_arc_topology_active, memory_order_relaxed) == 0)
-        __BTRC_AS(&__btrc_arc_topology_flush_pending, 0, memory_order_release);
-    return flush;
-}
-/* btrc-runtime-helper:end __btrc_cycle_flush_request */
 /* btrc-runtime-helper:begin __btrc_cycle_frame_open */
 #define __btrc_cycle_frame_open() (__BTRC_AL(&__btrc_arc_frame_depth, memory_order_acquire) > 0)
 /* btrc-runtime-helper:end __btrc_cycle_frame_open */
-/* btrc-runtime-helper:begin __btrc_cycle_defer_frame */
-static inline void __btrc_cycle_defer_frame(int clear_flush) {
-    if (clear_flush)
-        __BTRC_AS(&__btrc_arc_topology_flush_pending, 0, memory_order_release);
-    __BTRC_AS(&__btrc_arc_frame_collect_due, 1, memory_order_release);
-}
-/* btrc-runtime-helper:end __btrc_cycle_defer_frame */
 /* btrc-runtime-helper:begin __btrc_cycle_backoff */
 #define __btrc_cycle_backoff(spins) __btrc_arc_lock_backoff(spins)
 /* btrc-runtime-helper:end __btrc_cycle_backoff */
@@ -2474,12 +2377,6 @@ static inline int __btrc_cycle_capture_target(void* opaque, void* object, const 
     return target;
 }
 /* btrc-runtime-helper:end __btrc_cycle_capture_target */
-/* btrc-runtime-helper:begin __btrc_cycle_capture_link */
-static inline int __btrc_cycle_capture_link(void* opaque, int target, const void* slot, int live) {
-    const __btrc_cycle_slot* entry = slot;
-    return __btrc_cycle_record_edge(opaque, target, entry->slot_storage, entry->access, live);
-}
-/* btrc-runtime-helper:end __btrc_cycle_capture_link */
 /* btrc-runtime-helper:begin __btrc_cycle_clear_total */
 #define __btrc_cycle_clear_total() __BTRC_AS(&__btrc_suspect_count_atomic, 0, memory_order_release)
 /* btrc-runtime-helper:end __btrc_cycle_clear_total */
@@ -2503,8 +2400,8 @@ static __BTRC_ARC_BIAS_COLD void __btrc_cycle_snapshot_edge(
     if (!slot_storage || !access) return;
     void* object = access(slot_storage, NULL, NULL, 0);
     const __btrc_arc_type* concrete = object ? __btrc_arc_type_of(object, type) : NULL;
-    const __btrc_cycle_slot slot = {slot_storage, access};
-    __btrc_cycle_capture_edge(context, &context->locations, context->graph.edge_count,
+    const BtrcCycleSlot slot = {slot_storage, access};
+    __btrc_cycle_capture_edge(context, &context->graph, &context->locations, context->graph.edge_count,
         object, concrete, concrete && !concrete->visit, (const void*)slot_storage, &slot);
 }
 static __BTRC_ARC_BIAS_COLD void __btrc_cycle_begin(void* opaque, int budgeted) {
@@ -2544,7 +2441,8 @@ static __BTRC_ARC_BIAS_COLD void __btrc_cycle_detach_current(
     __btrc_cycle_context* context = (__btrc_cycle_context*)opaque;
     int target = __btrc_cycle_lookup(&context->objects, object);
     if (target < 0 || context->graph.vertices[target].live) return;
-    __btrc_cycle_detach(context->graph.vertices[context->graph.source].object, object, slot, access);
+    const BtrcCycleSlot current = {slot, access};
+    __btrc_cycle_detach_slot(&current, context->graph.vertices[context->graph.source].object, object);
 }
 static inline void __btrc_cycle_detach_visitor(void* opaque) {
     ((__btrc_cycle_context*)opaque)->visitor = __btrc_cycle_detach_current;
@@ -2556,18 +2454,6 @@ static inline void __btrc_cycle_reclaim_lock(void* opaque, int suspend, int deta
     __btrc_cycle_prepare_reclaim(context, &context->locations, suspend, detach);
 }
 /* btrc-runtime-helper:end __btrc_cycle_reclaim_lock */
-/* btrc-runtime-helper:begin __btrc_cycle_try_gate */
-static inline int __btrc_cycle_try_gate(void) {
-    __btrc_arc_lock_raw();
-    if (__BTRC_AL(&__btrc_arc_shutdown, memory_order_acquire)) {
-        __btrc_arc_unlock_raw();
-        __btrc_runtime_fatal("btrc: ARC operation after shutdown");
-    }
-    if (!__btrc_collecting && !__btrc_arc_snapshot_busy()) return 1;
-    __btrc_arc_unlock_raw();
-    return 0;
-}
-/* btrc-runtime-helper:end __btrc_cycle_try_gate */
 /* btrc-runtime-helper:begin __btrc_cycle_owner_ready */
 #ifdef __BTRC_ARC_BIASED
 static inline int __btrc_cycle_owner_ready(int exclusive) {
@@ -2603,14 +2489,9 @@ static inline void __btrc_cycle_leave_gate(int closed) {
     __btrc_arc_unlock_raw();
 }
 /* btrc-runtime-helper:end __btrc_cycle_leave_gate */
-/* btrc-runtime-helper:begin __btrc_cycle_exclude_mutators */
-static inline void __btrc_cycle_exclude_mutators(void) {
-    __btrc_collecting = 1;
-    __btrc_cycle_set_flush(0);
-    __btrc_arc_unlock_raw();
-    __btrc_arc_drain_all_mutators();
-}
-/* btrc-runtime-helper:end __btrc_cycle_exclude_mutators */
+/* btrc-runtime-helper:begin __btrc_cycle_set_collecting */
+#define __btrc_cycle_set_collecting(value) ((void)(__btrc_collecting = (value)))
+/* btrc-runtime-helper:end __btrc_cycle_set_collecting */
 /* btrc-runtime-helper:begin __btrc_cycle_borrow_snapshot */
 static inline void __btrc_cycle_borrow_snapshot(BtrcCycleSnapshot* snapshot) {
     __btrc_cycle_context* context = &__btrc_cycle_scratch;
@@ -2628,12 +2509,9 @@ static inline void __btrc_cycle_borrow_snapshot(BtrcCycleSnapshot* snapshot) {
     if (snapshot->pending) context->visitor = __btrc_cycle_snapshot_edge;
 }
 /* btrc-runtime-helper:end __btrc_cycle_borrow_snapshot */
-/* btrc-runtime-helper:begin __btrc_cycle_finish_snapshot */
-static inline void __btrc_cycle_finish_snapshot(void) {
-    __btrc_collecting = 0;
-    __btrc_cycle_leave_gate(1);
-}
-/* btrc-runtime-helper:end __btrc_cycle_finish_snapshot */
+/* btrc-runtime-helper:begin __btrc_cycle_is_collecting */
+#define __btrc_cycle_is_collecting() __btrc_collecting
+/* btrc-runtime-helper:end __btrc_cycle_is_collecting */
 /* btrc-runtime-helper:begin __btrc_cycle_continue */
 /* The callback is installed lazily. An acyclic program has no direct
  * call to the snapshot gate and does not link the graph collector. */
@@ -2657,17 +2535,12 @@ static inline void __btrc_cycle_claim_destroy(void* raw) {
 #endif
 }
 /* btrc-runtime-helper:end __btrc_cycle_claim_destroy */
-/* btrc-runtime-helper:begin __btrc_cycle_run_hook */
-static inline void __btrc_cycle_run_hook(const void* raw, void* object) {
-    const __btrc_arc_type* type = (const __btrc_arc_type*)raw;
-    (void)type->guard(type->hook, object, NULL, 0);
+/* btrc-runtime-helper:begin __btrc_cycle_destructor */
+static inline BtrcCycleDestructor __btrc_cycle_destructor(const void* raw) {
+    const __btrc_arc_type* type = raw;
+    return (BtrcCycleDestructor){type->destroy, type->hook, type->guard};
 }
-/* btrc-runtime-helper:end __btrc_cycle_run_hook */
-/* btrc-runtime-helper:begin __btrc_cycle_run_destroy */
-static inline void __btrc_cycle_run_destroy(const void* raw, void* object) {
-    ((const __btrc_arc_type*)raw)->destroy(object);
-}
-/* btrc-runtime-helper:end __btrc_cycle_run_destroy */
+/* btrc-runtime-helper:end __btrc_cycle_destructor */
 /* btrc-runtime-helper:begin __btrc_cycle_uncaught */
 #define __btrc_cycle_uncaught(raw) __btrc_arc_raise_unlocked((const __btrc_arc_type*)(raw), __btrc_tls.error_msg)
 /* btrc-runtime-helper:end __btrc_cycle_uncaught */
@@ -2684,8 +2557,8 @@ static inline int __btrc_cycle_destroy(void* object, int* cascade) {
 #endif
     const __btrc_arc_type* type = header->type;
     return __btrc_cycle_dispose(&tls->arc_deferred, object, header, type,
-        &header->deferred_next, &header->suppress_hook, type->hook != NULL,
-        type->visit != NULL, batch, cascade, &tls->error_pending);
+        &header->deferred_next, &header->suppress_hook, type->visit != NULL,
+        batch, cascade, &tls->error_pending);
 }
 /* btrc-runtime-helper:end __btrc_cycle_destroy */
 /* btrc-runtime-helper:begin __btrc_cycle_poll_merges */
@@ -2798,18 +2671,9 @@ static __BTRC_ARC_BIAS_UNUSED void __btrc_arc_thread_state_cleanup(void) {
 }
 #endif
 /* btrc-runtime-helper:end __btrc_arc_thread_state_cleanup */
-/* btrc-runtime-helper:begin __btrc_cycle_close_runtime */
-static inline int __btrc_cycle_close_runtime(void) {
-    __btrc_arc_lock_raw();
-    if (__btrc_cycle_shutdown_started()) {
-        __btrc_arc_unlock_raw();
-        return 0;
-    }
-    __BTRC_AS(&__btrc_arc_shutdown, 1, memory_order_seq_cst);
-    __btrc_arc_drain_all_mutators();
-    return 1;
-}
-/* btrc-runtime-helper:end __btrc_cycle_close_runtime */
+/* btrc-runtime-helper:begin __btrc_cycle_publish_shutdown */
+#define __btrc_cycle_publish_shutdown() __BTRC_AS(&__btrc_arc_shutdown, 1, memory_order_seq_cst)
+/* btrc-runtime-helper:end __btrc_cycle_publish_shutdown */
 /* btrc-runtime-helper:begin __btrc_cycle_stripe_busy */
 #ifndef BTRC_SINGLE_THREADED
 #define __btrc_cycle_stripe_busy(i) __BTRC_AL(&__btrc_arc_shared.stripes[i].drains, memory_order_acquire)
@@ -2817,13 +2681,9 @@ static inline int __btrc_cycle_close_runtime(void) {
 #define __btrc_cycle_stripe_busy(i) ((void)(i), 0)
 #endif
 /* btrc-runtime-helper:end __btrc_cycle_stripe_busy */
-/* btrc-runtime-helper:begin __btrc_cycle_snapshot_active */
-static inline int __btrc_cycle_snapshot_active(void) {
-    return __BTRC_AL(&__btrc_arc_snapshotting, memory_order_acquire) != 0
-        || __BTRC_AL(&__btrc_arc_snapshot_pending, memory_order_acquire) != 0
-        || __btrc_collecting != 0;
-}
-/* btrc-runtime-helper:end __btrc_cycle_snapshot_active */
+/* btrc-runtime-helper:begin __btrc_cycle_snapshot_waiting */
+#define __btrc_cycle_snapshot_waiting() __BTRC_AL(&__btrc_arc_snapshot_pending, memory_order_acquire)
+/* btrc-runtime-helper:end __btrc_cycle_snapshot_waiting */
 /* btrc-runtime-helper:begin __btrc_cycle_mutation_active */
 #define __btrc_cycle_mutation_active() __BTRC_AL(&__btrc_arc_topology_active, memory_order_acquire)
 /* btrc-runtime-helper:end __btrc_cycle_mutation_active */
@@ -2850,8 +2710,7 @@ static inline void __btrc_cycle_reset_owner(void* raw) {
 static inline void __btrc_cycle_final_graph(void) {
     __btrc_arc_shared.candidate_changed = NULL;
     __BTRC_AS(&__btrc_arc_shared.cycle_step, NULL, memory_order_release);
-    __btrc_cycle_release_graph(&__btrc_cycle_scratch.graph,
-        __btrc_cycle_scratch.callbacks, __btrc_cycle_scratch.slots);
+    __btrc_cycle_release_graph(&__btrc_cycle_scratch.graph);
 }
 /* btrc-runtime-helper:end __btrc_cycle_final_graph */
 /* btrc-runtime-helper:begin __btrc_cycle_state_cleanup */
@@ -2981,9 +2840,9 @@ static inline __BTRC_ARC_BIAS_UNUSED void __btrc_arc_frame_begin(void) {
 /* btrc-runtime-helper:begin __btrc_cycle_frame_requested */
 #define __btrc_cycle_frame_requested() __BTRC_AL(&__btrc_arc_frame_collect_due, memory_order_acquire)
 /* btrc-runtime-helper:end __btrc_cycle_frame_requested */
-/* btrc-runtime-helper:begin __btrc_cycle_frame_clear */
-#define __btrc_cycle_frame_clear() __BTRC_AS(&__btrc_arc_frame_collect_due, 0, memory_order_release)
-/* btrc-runtime-helper:end __btrc_cycle_frame_clear */
+/* btrc-runtime-helper:begin __btrc_cycle_frame_due */
+#define __btrc_cycle_frame_due(value) __BTRC_AS(&__btrc_arc_frame_collect_due, (value), memory_order_release)
+/* btrc-runtime-helper:end __btrc_cycle_frame_due */
 /* btrc-runtime-helper:begin __btrc_arc_frame_end */
 #if defined(BTRC_SINGLE_THREADED) && defined(BTRC_BATCH_FAST_RUNTIME)
 static inline __BTRC_ARC_BIAS_UNUSED void __btrc_arc_frame_end(void) {}
@@ -2994,12 +2853,7 @@ static __BTRC_ARC_BIAS_UNUSED void __btrc_arc_frame_end(void) {
 #else
     int depth = __BTRC_AFS(&__btrc_arc_frame_depth, 1, memory_order_acq_rel);
 #endif
-    if (depth <= 0) __btrc_runtime_fatal("btrc: display frame ended without a begin");
-    if (depth != 1) return;
-#ifdef __BTRC_ARC_BIASED
-    __btrc_arc_bias_poll_drain(&__btrc_tls);
-#endif
-    __btrc_cycle_present(&__btrc_tls.arc_retired);
+    __btrc_cycle_present(&__btrc_tls.arc_retired, depth);
 }
 #endif
 /* btrc-runtime-helper:end __btrc_arc_frame_end */
@@ -3010,9 +2864,6 @@ static inline __BTRC_ARC_BIAS_UNUSED int __btrc_arc_collect_idle(int budget_us) 
     __btrc_arc_drain_deferred(0);
     return 0;
 #else
-#ifdef __BTRC_ARC_BIASED
-    __btrc_arc_bias_poll_drain(&__btrc_tls);
-#endif
     return __btrc_cycle_idle(&__btrc_tls.arc_retired, budget_us);
 #endif
 }
@@ -3080,84 +2931,16 @@ static inline int __btrc_arc_sample_candidate(void* object, int recheck) {
         state == __BTRC_ARC_LIVE, references, edges, recheck);
 }
 /* btrc-runtime-helper:end __btrc_arc_sample_candidate */
-/* btrc-runtime-helper:begin __btrc_cycle_release_freeze */
-/* Every attempt leaves its stripe until cycle_release_resume. Publish
- * the snapshot before checking topology so no entering editor can slip by. */
-static inline int __btrc_cycle_release_freeze(size_t stripe) {
+/* btrc-runtime-helper:begin __btrc_cycle_gate_try */
+static inline int __btrc_cycle_gate_try(void) {
 #ifdef BTRC_SINGLE_THREADED
-    (void)stripe;
     return 1;
 #else
-    __btrc_arc_mutator_leave(stripe);
-    if (__BTRC_AL(&__btrc_arc_lock_word, memory_order_relaxed)
-            || __BTRC_AX(&__btrc_arc_lock_word, 1, memory_order_acquire)) return 0;
-    if (__BTRC_AL(&__btrc_arc_shutdown, memory_order_acquire)
-            || __BTRC_AL(&__btrc_arc_snapshotting, memory_order_acquire)
-            || __BTRC_AL(&__btrc_arc_snapshot_pending, memory_order_acquire)) {
-        __btrc_arc_unlock_raw();
-        return 0;
-    }
-    __BTRC_AS(&__btrc_arc_snapshotting, 1, memory_order_seq_cst);
-    int frozen = !__btrc_arc_any_topology_active();
-    if (!frozen) __BTRC_AS(&__btrc_arc_snapshotting, 0, memory_order_release);
-    __btrc_arc_unlock_raw();
-    if (frozen) __btrc_arc_drain_all_mutators();
-    return frozen;
+    return !__BTRC_AL(&__btrc_arc_lock_word, memory_order_relaxed)
+        && !__BTRC_AX(&__btrc_arc_lock_word, 1, memory_order_acquire);
 #endif
 }
-/* btrc-runtime-helper:end __btrc_cycle_release_freeze */
-/* btrc-runtime-helper:begin __btrc_cycle_release_resume */
-static inline void __btrc_cycle_release_resume(size_t stripe, int frozen) {
-#ifdef BTRC_SINGLE_THREADED
-    (void)stripe;
-    (void)frozen;
-#else
-    if (frozen) {
-        __btrc_arc_lock_raw();
-        __BTRC_AS(&__btrc_arc_snapshotting, 0, memory_order_release);
-        __btrc_arc_unlock_raw();
-    }
-    __btrc_arc_mutator_enter(stripe);
-#endif
-}
-/* btrc-runtime-helper:end __btrc_cycle_release_resume */
-/* btrc-runtime-helper:begin __btrc_cycle_release_publish */
-/* Acquire the owner before the object lock. An exact search already
- * holds the snapshot gate and must not reacquire the suspect lock. */
-static inline void __btrc_cycle_release_publish(void* object, const void* descriptor, int exact) {
-    const __btrc_arc_type* type = descriptor;
-#ifndef BTRC_SINGLE_THREADED
-#ifdef __BTRC_ARC_BIASED
-    BtrcCycleOwner* owner = exact ? NULL : __btrc_arc_suspect_owner_self();
-#endif
-    if (!exact) {
-        __btrc_arc_obj_lock(object);
-        if (!__btrc_arc_sample_candidate(object, 1)) {
-            __btrc_arc_obj_unlock(object);
-            return;
-        }
-    }
-#endif
-    __BTRC_AS(&__btrc_arc_shared.cycle_step, __btrc_arc_cycle_step, memory_order_release);
-#ifndef BTRC_SINGLE_THREADED
-    if (!exact) { __btrc_arc_suspect_lock(); }
-#endif
-#ifdef __BTRC_ARC_BIASED
-    __btrc_suspect_locked_owned(object, type->visit, type->destroy,
-        exact ? __btrc_arc_suspect_owner_self() : owner);
-#else
-    __btrc_suspect_locked(object, type->visit, type->destroy);
-#endif
-    if (!exact) {
-#ifndef BTRC_SINGLE_THREADED
-        __btrc_arc_suspect_unlock();
-#endif
-        if (__btrc_tls.arc_topology_depth > 0)
-            __BTRC_AS(&__btrc_arc_topology_flush_pending, 1, memory_order_release);
-        __btrc_arc_obj_unlock(object);
-    }
-}
-/* btrc-runtime-helper:end __btrc_cycle_release_publish */
+/* btrc-runtime-helper:end __btrc_cycle_gate_try */
 /* btrc-runtime-helper:begin __btrc_cycle_release_root */
 static inline int __btrc_cycle_release_root(void* object) {
     __btrc_arc_header* owner = __btrc_arc_header_of(object);
@@ -3207,16 +2990,6 @@ static inline int __btrc_cycle_stack_leave(size_t stripe) {
 #endif
 }
 /* btrc-runtime-helper:end __btrc_cycle_stack_leave */
-/* btrc-runtime-helper:begin __btrc_cycle_stack_destroy */
-static inline void __btrc_cycle_stack_destroy(void* object, const void* descriptor, int suppress_hook) {
-    const __btrc_arc_type* type = descriptor;
-    if (type->hook && !suppress_hook)
-        (void)type->guard(type->hook, object, NULL, 0);
-    type->destroy(object);
-    if (__btrc_tls.error_pending)
-        __btrc_arc_raise_unlocked(type, __btrc_tls.error_msg);
-}
-/* btrc-runtime-helper:end __btrc_cycle_stack_destroy */
 /* btrc-runtime-helper:begin __btrc_cycle_visits_edges */
 static inline int __btrc_cycle_visits_edges(void* object) {
     const __btrc_arc_type* type = __btrc_arc_header_of(object)->type;

@@ -183,8 +183,12 @@ def test_archive_manifest_roundtrip_preserves_typed_declarations():
         "target_spec": sa.TARGET_SPEC_FINGERPRINT,
         "toolchain": "test",
     }
-    assert manifest["schema"] == sa.MANIFEST_SCHEMA == 7
+    assert manifest["schema"] == sa.MANIFEST_SCHEMA == 8
+    assert manifest["safe_btrc"] is True
     assert archive.repository.manifest.valid(manifest)
+    for flag in (None, False, 1):
+        assert not archive.repository.manifest.valid({**manifest, "safe_btrc": flag})
+    assert not archive.repository.manifest.valid({k: v for k, v in manifest.items() if k != "safe_btrc"})
     assert set(manifest["artifacts"]) == {sa.HEADER_NAME, sa.IMPL_NAME}
 
     mod = IRModule(
@@ -622,7 +626,8 @@ def test_btrcc_build_stdlib_and_reference_compile_end_to_end(tmp_path: Path, imm
         assert (std / name).is_file(), name
 
     manifest = json.loads((std / sa.MANIFEST_NAME).read_text(encoding="utf-8"))
-    assert manifest["schema"] == sa.MANIFEST_SCHEMA == 7
+    assert manifest["schema"] == sa.MANIFEST_SCHEMA == 8
+    assert manifest["safe_btrc"] is True
     assert manifest["error_return"] is True
     assert len(manifest["functions"]) > 100
     for artifact in (sa.HEADER_NAME, sa.IMPL_NAME):

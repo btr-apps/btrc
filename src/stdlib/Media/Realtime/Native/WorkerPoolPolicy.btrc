@@ -4,34 +4,95 @@
 
 // Defined by the native ABI. The policy can only use each handle with
 // the operations for that resource.
-struct WorkerWord;
 struct BtrcRealtimePoolStorage;
 struct BtrcRealtimeGraphStorage;
 struct BtrcRealtimePlatform;
-struct RunJob;
+
+// Submission and each worker have their own stack record. Only the atomic
+// snapshot crosses threads. A worker holds its graph until wpDrop.
+struct RunJob {
+	struct BtrcRealtimePoolStorage* pool;
+	struct BtrcRealtimeGraphStorage* graph;
+	CFunction<void, void*, int, int> task;
+	void* context;
+	Atomic<int>* holding;
+};
 
 @noThrow void* calloc(size_t count, size_t bytes);
 @noThrow void* realloc(void* address, size_t bytes);
 @noThrow void free(void* address);
 
-@noThrow uint64_t wpAcquire(struct WorkerWord* words, int index);
-@noThrow uint64_t wpRelaxed(struct WorkerWord* words, int index);
-@noThrow void wpStore(struct WorkerWord* words, int index, uint64_t value);
-@noThrow int wpTake(struct WorkerWord* claim, uint64_t expected, uint64_t value);
-// A weak comparison may fail even when the observed word did not change.
-struct WorkerExchange {
-	uint64_t observed;
-	int exchanged;
+@noThrow struct BtrcRealtimePlatform* wpPlatform(struct BtrcRealtimePoolStorage* pool);
+@noThrow void wpAcquireFence();
+@noThrow void wpWakeFence();
+@noThrow void btrcRealtimePlatformWorkerYield(struct BtrcRealtimePlatform* platform, long long now);
+@noThrow void btrcRealtimePlatformWait(struct BtrcRealtimePlatform* platform, Atomic<uint32_t>* wake,
+		uint32_t expected, long long duration);
+@noThrow void btrcRealtimePlatformWake(struct BtrcRealtimePlatform* platform, Atomic<uint32_t>* wake, int count);
+
+// These views borrow the native pool's cache-line-separated storage.
+// The host projects addresses. Publication and observation order live here.
+struct WorkerSignals {
+	Atomic<int>* began;
+	Atomic<int>* promoted;
+	Atomic<int>* holding;
+	Atomic<long long>* tasks;
 };
 
-@noThrow struct WorkerExchange wpUpdate(struct WorkerWord* words, int index, uint64_t expected, uint64_t value);
-@noThrow struct WorkerExchange wpPublish(struct WorkerWord* words, int index, uint64_t expected, uint64_t value);
-@noThrow void wpAcquireFence();
-@noThrow int wpBusy(struct RunJob* job, int task);
-@noThrow void wpSkipped(struct RunJob* job);
-@noThrow void wpRelease(struct RunJob* job, int task);
-@noThrow void wpInvoke(struct RunJob* job, int task, int worker);
-@noThrow void wpYield(struct RunJob* job, long long now);
+struct PoolSignals {
+	Atomic<int>* period;
+	Atomic<int>* quit;
+	Atomic<long long>* runs;
+	Atomic<long long>* timeouts;
+	Atomic<long long>* skipped;
+	Atomic<struct BtrcRealtimeGraphStorage*>* graph;
+	Atomic<uint32_t>* wake;
+	Atomic<int>* sleepers;
+};
+
+@noThrow struct WorkerSignals wpSignals(struct BtrcRealtimePoolStorage* pool, int index);
+@noThrow struct PoolSignals wpPoolSignals(struct BtrcRealtimePoolStorage* pool);
+
+@noThrow void workerCountRun(struct RunJob* job, int timeout) {
+	if (job->pool == null) { return; }
+	struct PoolSignals signals = wpPoolSignals(job->pool);
+	signals.runs[0].fetchAdd(1LL, MemoryOrder.RELAXED);
+	if (timeout != 0) { signals.timeouts[0].fetchAdd(1LL, MemoryOrder.RELAXED); }
+}
+
+@noThrow long long btrcRealtimePoolRuns(struct BtrcRealtimePoolStorage* pool) {
+	if (pool == null) { return 0LL; }
+	struct PoolSignals signals = wpPoolSignals(pool);
+	return signals.runs[0].load(MemoryOrder.RELAXED);
+}
+
+@noThrow long long btrcRealtimePoolTimeouts(struct BtrcRealtimePoolStorage* pool) {
+	if (pool == null) { return 0LL; }
+	struct PoolSignals signals = wpPoolSignals(pool);
+	return signals.timeouts[0].load(MemoryOrder.RELAXED);
+}
+
+@noThrow long long btrcRealtimePoolSkippedTasks(struct BtrcRealtimePoolStorage* pool) {
+	if (pool == null) { return 0LL; }
+	struct PoolSignals signals = wpPoolSignals(pool);
+	return signals.skipped[0].load(MemoryOrder.RELAXED);
+}
+
+@noThrow int wpStopping(struct BtrcRealtimePoolStorage* pool) {
+	struct PoolSignals signals = wpPoolSignals(pool);
+	return signals.quit[0].load(MemoryOrder.SEQ_CST);
+}
+
+@noThrow int wpActive(struct BtrcRealtimePoolStorage* pool) {
+	struct PoolSignals signals = wpPoolSignals(pool);
+	return signals.period[0].load(MemoryOrder.ACQUIRE);
+}
+
+@noThrow void wpSetPeriod(struct BtrcRealtimePoolStorage* pool, int active) {
+	struct PoolSignals signals = wpPoolSignals(pool);
+	signals.period[0].store(active, MemoryOrder.RELEASE);
+}
+
 @noThrow void cpuRelax();
 @noThrow long long btrcRealtimePlatformNow();
 
@@ -206,18 +267,6 @@ int workerSeal(struct WorkerPlan* plan) {
 	return WORKER_GRAPH_OK;
 }
 
-@noThrow
-int workerLevelSize(struct WorkerPlan* plan, int level) {
-	if (plan->sealed == 0 || level < 0 || level >= plan->levelCount) { return 0; }
-	return plan->levelStart[level + 1] - plan->levelStart[level];
-}
-
-@noThrow
-int workerTaskAt(struct WorkerPlan* plan, int level, int index) {
-	if (index < 0 || index >= workerLevelSize(plan, level)) { return -1; }
-	return plan->order[plan->levelStart[level] + index];
-}
-
 // The high word identifies a run. All-ones in the low word closes it.
 // Zero is reserved for slots that have never been published.
 @noThrow
@@ -254,15 +303,16 @@ int workerRangeValid(struct WorkerPlan* plan, int level) {
 	return plan->sealed != 0 && level >= -1 && level < plan->levelCount ? 1 : 0;
 }
 
-// Atomic words remain native. These borrows are fixed at seal time and
-// remain valid while a caller or a worker holds the graph.
+// The sealed graph owns the atomic words. Workers keep the graph alive
+// until their final access to a slot, including after a run is cancelled.
 struct WorkerQueue {
 	struct WorkerPlan plan;
-	struct WorkerWord* pending;
-	struct WorkerWord* ready;
-	struct WorkerWord* claim;
-	struct WorkerWord* tail;
-	struct WorkerWord* done;
+	Atomic<uint64_t>* pending;
+	Atomic<int>* busy;
+	Atomic<uint64_t>* ready;
+	Atomic<uint64_t>* claim;
+	Atomic<uint64_t>* tail;
+	Atomic<uint64_t>* done;
 };
 
 @noThrow
@@ -289,11 +339,11 @@ void workerSeed(struct WorkerQueue* queue, struct WorkerRange run) {
 	uint64_t tag = workerTag(run.sequence);
 	if (run.level < 0) {
 		for (int t = 0; t < queue->plan.taskCount; t++) {
-			wpStore(queue->pending, t, tag | (uint64_t)queue->plan.indegree[t]);
+			queue->pending[t].store(tag | (uint64_t)queue->plan.indegree[t], MemoryOrder.RELAXED);
 		}
 	}
 	for (int i = 0; i < run.roots; i++) {
-		wpStore(queue->ready, i, tag | (uint64_t)queue->plan.order[run.first + i]);
+		queue->ready[i].store(tag | (uint64_t)queue->plan.order[run.first + i], MemoryOrder.RELAXED);
 	}
 }
 
@@ -302,44 +352,45 @@ void workerSeed(struct WorkerQueue* queue, struct WorkerRange run) {
 @noThrow
 int workerClaim(struct WorkerQueue* queue, struct WorkerRange run, Span<int> out) {
 	while (true) {
-		uint64_t word = wpAcquire(queue->claim, 0);
+		uint64_t word = queue->claim[0].load(MemoryOrder.ACQUIRE);
 		if (workerSequence(word) != run.sequence || workerIndex(word) >= (uint32_t)run.target) { return -1; }
 		int head = (int)workerIndex(word);
 		int take = 0;
 		while (take < run.chunk && head + take < run.target) {
-			uint64_t value = wpAcquire(queue->ready, head + take);
+			uint64_t value = queue->ready[head + take].load(MemoryOrder.ACQUIRE);
 			if (workerSequence(value) != run.sequence) { break; }
-			out.trySet((size_t)take, (int)workerIndex(value));
+			if (!out.trySet((size_t)take, (int)workerIndex(value))) { break; }
 			take++;
 		}
-		if (take == 0 || wpTake(queue->claim, word, word + (uint64_t)take) != 0) { return take; }
+		if (take == 0 || queue->claim[0].compareExchangeWeak(&word, word + (uint64_t)take,
+				MemoryOrder.ACQ_REL, MemoryOrder.ACQUIRE)) { return take; }
 	}
 	return -1;
 }
 
 @noThrow
-int workerFinished(struct WorkerRange run, struct WorkerWord* done) {
-	uint64_t value = wpAcquire(done, 0);
+int workerFinished(struct WorkerRange run, Atomic<uint64_t>* done) {
+	uint64_t value = done[0].load(MemoryOrder.ACQUIRE);
 	return workerSequence(value) == run.sequence && workerIndex(value) >= (uint32_t)run.target ? 1 : 0;
 }
 
 @noThrow
-void workerComplete(struct WorkerWord* done, uint32_t sequence, int count) {
-	uint64_t value = wpRelaxed(done, 0);
+void workerComplete(Atomic<uint64_t>* done, uint32_t sequence, int count) {
+	uint64_t value = done[0].load(MemoryOrder.RELAXED);
 	while (workerSequence(value) == sequence) {
-		struct WorkerExchange update = wpUpdate(done, 0, value, value + (uint64_t)count);
-		if (update.exchanged != 0) { return; }
-		value = update.observed;
+		if (done[0].compareExchangeWeak(&value, value + (uint64_t)count,
+				MemoryOrder.ACQ_REL, MemoryOrder.RELAXED)) { return; }
 	}
 }
 
 @noThrow
-int workerLastDependency(struct WorkerWord* pending, uint32_t sequence, int task) {
-	uint64_t value = wpRelaxed(pending, task);
+int workerLastDependency(Atomic<uint64_t>* pending, uint32_t sequence, int task) {
+	uint64_t value = pending[task].load(MemoryOrder.RELAXED);
 	while (workerSequence(value) == sequence && workerIndex(value) > 0U) {
-		struct WorkerExchange update = wpUpdate(pending, task, value, value - (uint64_t)1);
-		if (update.exchanged != 0) { return workerIndex(value) == 1U ? 1 : 0; }
-		value = update.observed;
+		if (pending[task].compareExchangeWeak(&value, value - (uint64_t)1,
+				MemoryOrder.ACQ_REL, MemoryOrder.RELAXED)) {
+			return workerIndex(value) == 1U ? 1 : 0;
+		}
 	}
 	return 0;
 }
@@ -348,18 +399,18 @@ int workerLastDependency(struct WorkerWord* pending, uint32_t sequence, int task
 void workerPush(struct WorkerQueue* queue, uint32_t sequence, int task) {
 	uint64_t mine = workerTag(sequence) | (uint64_t)task;
 	while (true) {
-		uint64_t cursor = wpAcquire(queue->tail, 0);
+		uint64_t cursor = queue->tail[0].load(MemoryOrder.ACQUIRE);
 		if (workerSequence(cursor) != sequence || workerIndex(cursor) >= (uint32_t)queue->plan.taskCount) { return; }
 		int at = (int)workerIndex(cursor);
-		uint64_t old = wpRelaxed(queue->ready, at);
+		uint64_t old = queue->ready[at].load(MemoryOrder.RELAXED);
 		// A newer slot orders its run's closed tail before our CAS.
 		wpAcquireFence();
-		struct WorkerExchange advance = wpUpdate(queue->tail, 0, cursor, cursor + (uint64_t)1);
-		if (advance.exchanged == 0) { continue; }
+		if (!queue->tail[0].compareExchangeWeak(&cursor, cursor + (uint64_t)1,
+				MemoryOrder.ACQ_REL, MemoryOrder.RELAXED)) { continue; }
+		// A failed exchange refreshes old, even on a spurious failure.
 		while (workerNewer(workerSequence(old), sequence) == 0) {
-			struct WorkerExchange publish = wpPublish(queue->ready, at, old, mine);
-			if (publish.exchanged != 0) { return; }
-			old = publish.observed;
+			if (queue->ready[at].compareExchangeWeak(&old, mine,
+					MemoryOrder.RELEASE, MemoryOrder.RELAXED)) { return; }
 		}
 		return;
 	}
@@ -370,34 +421,9 @@ enum {
 	WORKER_CAPACITY = 64, WORKER_TASKS = 1048576
 };
 
-@noThrow uint64_t wpOrdered(struct WorkerWord* words, int index);
-@noThrow int wpSlots(struct BtrcRealtimeGraphStorage* graph, size_t count);
-@noThrow void wpFreeSlots(struct BtrcRealtimeGraphStorage* graph);
-@noThrow void wpArm(struct RunJob* job, struct WorkerRange run, uint64_t closed);
-@noThrow void wpCommit(struct RunJob* job, uint64_t tag);
-@noThrow void wpWithdraw(struct RunJob* job, uint64_t closed);
-@noThrow void wpCountRun(struct RunJob* job, int timeout);
-@noThrow int wpSleepers(struct RunJob* job);
-@noThrow void wpWake(struct RunJob* job, int count);
-@noThrow int wpActive(struct BtrcRealtimePoolStorage* pool);
-@noThrow int wpRunning(struct BtrcRealtimePoolStorage* pool);
-@noThrow struct WorkerQueue* wpHold(struct RunJob* job);
+@noThrow void wpArm(struct RunJob* job, struct WorkerRange run);
 @noThrow struct WorkerRange wpSnapshot(struct RunJob* job);
-@noThrow void wpDrop(struct RunJob* job);
-@noThrow uint32_t wpRegisterWait(struct BtrcRealtimePoolStorage* pool);
-@noThrow int wpStopping(struct BtrcRealtimePoolStorage* pool);
-@noThrow void wpWait(struct BtrcRealtimePoolStorage* pool, uint32_t expected, long long duration);
-@noThrow void wpUnregisterWait(struct BtrcRealtimePoolStorage* pool);
-@noThrow void wpAnnounce(struct BtrcRealtimePoolStorage* pool, int index, int promoted);
-@noThrow void wpAddTasks(struct BtrcRealtimePoolStorage* pool, int index, int tasks);
 @noThrow int wpStart(struct BtrcRealtimePoolStorage* pool, int index);
-@noThrow int wpStarted(struct BtrcRealtimePoolStorage* pool, int index);
-@noThrow int wpPromotion(struct BtrcRealtimePoolStorage* pool, int index);
-@noThrow void wpSetPromotion(struct BtrcRealtimePoolStorage* pool, int index, int value);
-@noThrow long long wpTasks(struct BtrcRealtimePoolStorage* pool, int index);
-@noThrow int wpHolding(struct BtrcRealtimePoolStorage* pool, int index);
-@noThrow int wpPublished(struct BtrcRealtimePoolStorage* pool);
-@noThrow void wpNudge(struct BtrcRealtimePoolStorage* pool, int quit);
 @noThrow int btrcRealtimePlatformWorkerBegin(struct BtrcRealtimePlatform* platform, int index);
 @noThrow void btrcRealtimePlatformWorkerEnd(struct BtrcRealtimePlatform* platform, int index);
 @noThrow void btrcRealtimePlatformWorkerIdle(struct BtrcRealtimePlatform* platform, int index);
@@ -410,61 +436,146 @@ enum {
 @noThrow struct WorkerQueue* wpGraphInit(struct BtrcRealtimeGraphStorage* graph);
 @noThrow struct WorkerQueue* wpGraphQueue(struct BtrcRealtimeGraphStorage* graph);
 
+// Build all per-task storage on the control thread. Only the sealed
+// graph can be published. A failed seal releases every partial allocation.
+@noThrow void workerFreeSlots(struct WorkerQueue* queue) {
+	free(queue->pending);
+	free(queue->busy);
+	free(queue->ready);
+	queue->pending = null;
+	queue->busy = null;
+	queue->ready = null;
+}
+
+@noThrow bool workerAllocateSlots(struct WorkerQueue* queue, size_t count) {
+	queue->pending = (Atomic<uint64_t>*)calloc(count, sizeof(Atomic<uint64_t>));
+	queue->ready = (Atomic<uint64_t>*)calloc(count, sizeof(Atomic<uint64_t>));
+	queue->busy = (Atomic<int>*)calloc(count, sizeof(Atomic<int>));
+	if (queue->pending == null || queue->busy == null || queue->ready == null) {
+		workerFreeSlots(queue);
+		return false;
+	}
+	for (size_t i = 0; i < count; i++) {
+		queue->pending[i].init((uint64_t)0);
+		queue->busy[i].init(0);
+		queue->ready[i].init((uint64_t)0);
+	}
+	return true;
+}
+
 @noThrow struct BtrcRealtimeGraphStorage* workerGraphOpen(int taskCount, size_t bytes) {
 	if (taskCount < 0 || taskCount > WORKER_TASKS) { return null; }
 	struct BtrcRealtimeGraphStorage* graph = (struct BtrcRealtimeGraphStorage*)calloc((size_t)1, bytes);
 	if (graph != null) {
 		struct WorkerQueue* queue = wpGraphInit(graph);
+		queue->claim[0].init((uint64_t)0xffffffffU);
+		queue->tail[0].init((uint64_t)0xffffffffU);
+		queue->done[0].init((uint64_t)0);
 		queue->plan.taskCount = taskCount;
 	}
 	return graph;
 }
 
-@noThrow void workerGraphClose(struct BtrcRealtimeGraphStorage* graph) {
+@noThrow void btrcRealtimeGraphClose(struct BtrcRealtimeGraphStorage* graph) {
 	if (graph == null) { return; }
 	struct WorkerQueue* queue = wpGraphQueue(graph);
-	wpFreeSlots(graph);
+	workerFreeSlots(queue);
 	workerDropOrder(&queue->plan);
 	workerDropEdges(&queue->plan);
 	free(graph);
 }
 
-@noThrow int workerPrepare(struct BtrcRealtimeGraphStorage* graph) {
+@noThrow int btrcRealtimeGraphSeal(struct BtrcRealtimeGraphStorage* graph) {
 	if (graph == null) { return WORKER_GRAPH_INVALID; }
 	struct WorkerQueue* queue = wpGraphQueue(graph);
 	struct WorkerPlan* plan = &queue->plan;
 	if (plan->sealed != 0) { return WORKER_GRAPH_SEALED; }
 	size_t count = (size_t)(plan->taskCount > 0 ? plan->taskCount : 1);
-	if (wpSlots(graph, count) == 0) {
-		wpFreeSlots(graph);
+	if (!workerAllocateSlots(queue, count)) {
 		return WORKER_GRAPH_MEMORY;
 	}
 	int status = workerSeal(plan);
-	if (status != WORKER_GRAPH_OK) { wpFreeSlots(graph); }
+	if (status != WORKER_GRAPH_OK) { workerFreeSlots(queue); }
 	return status;
 }
 
-@noThrow int workerLevelOf(struct WorkerPlan* plan, int task) {
-	if (plan == null || plan->sealed == 0 || task < 0 || task >= plan->taskCount) { return -1; }
-	return plan->level[task];
+@noThrow
+int btrcRealtimeGraphDepend(struct BtrcRealtimeGraphStorage* graph, int task, int prerequisite) {
+	if (graph == null) { return WORKER_GRAPH_INVALID; }
+	return workerDepend(&wpGraphQueue(graph)->plan, task, prerequisite);
+}
+
+@noThrow int btrcRealtimeGraphSealed(struct BtrcRealtimeGraphStorage* graph) {
+	return graph == null ? 0 : wpGraphQueue(graph)->plan.sealed;
+}
+
+@noThrow int btrcRealtimeGraphTaskCount(struct BtrcRealtimeGraphStorage* graph) {
+	return graph == null ? 0 : wpGraphQueue(graph)->plan.taskCount;
+}
+
+@noThrow int btrcRealtimeGraphDependencyCount(struct BtrcRealtimeGraphStorage* graph) {
+	return graph == null ? 0 : wpGraphQueue(graph)->plan.edgeCount;
+}
+
+@noThrow int btrcRealtimeGraphLevelCount(struct BtrcRealtimeGraphStorage* graph) {
+	return graph == null ? 0 : wpGraphQueue(graph)->plan.levelCount;
+}
+
+@noThrow
+int btrcRealtimeGraphLevelOf(struct BtrcRealtimeGraphStorage* graph, int task) {
+	if (btrcRealtimeGraphSealed(graph) == 0 || task < 0) { return -1; }
+	struct WorkerPlan* plan = &wpGraphQueue(graph)->plan;
+	Span<int> levels = Span(plan->level, (size_t)plan->taskCount);
+	return levels.getOr((size_t)task, -1);
+}
+
+@noThrow
+int btrcRealtimeGraphLevelSize(struct BtrcRealtimeGraphStorage* graph, int level) {
+	if (btrcRealtimeGraphSealed(graph) == 0 || level < 0) { return 0; }
+	struct WorkerPlan* plan = &wpGraphQueue(graph)->plan;
+	if (level >= plan->levelCount) { return 0; }
+	return plan->levelStart[level + 1] - plan->levelStart[level];
+}
+
+@noThrow
+int btrcRealtimeGraphTaskAt(struct BtrcRealtimeGraphStorage* graph, int level, int index) {
+	if (index < 0 || index >= btrcRealtimeGraphLevelSize(graph, level)) { return -1; }
+	struct WorkerPlan* plan = &wpGraphQueue(graph)->plan;
+	Span<int> order = Span(plan->order, (size_t)plan->taskCount);
+	return order.getOr((size_t)plan->levelStart[level] + (size_t)index, -1);
 }
 
 @noThrow void workerWake(struct RunJob* job, int want) {
-	// The fence in wpSleepers pairs with registration and the subsequent
-	// recheck. A worker observes the new work or it is counted here.
-	int sleeping = wpSleepers(job);
-	if (want > 0 && sleeping > 0) { wpWake(job, sleeping < want ? sleeping : want); }
+	// Pair with registration and the subsequent recheck. A worker
+	// observes the new work or it is counted here.
+	struct PoolSignals signals = wpPoolSignals(job->pool);
+	wpWakeFence();
+	int sleeping = signals.sleepers[0].load(MemoryOrder.RELAXED);
+	if (want <= 0 || sleeping <= 0) { return; }
+	signals.wake[0].fetchAdd((uint32_t)1, MemoryOrder.RELEASE);
+	btrcRealtimePlatformWake(wpPlatform(job->pool), signals.wake, sleeping < want ? sleeping : want);
+}
+
+@noThrow void wpNudge(struct BtrcRealtimePoolStorage* pool, int quit) {
+	struct PoolSignals signals = wpPoolSignals(pool);
+	if (quit != 0) { signals.quit[0].store(1, MemoryOrder.SEQ_CST); }
+	signals.wake[0].fetchAdd((uint32_t)1, MemoryOrder.SEQ_CST);
+	btrcRealtimePlatformWake(wpPlatform(pool), signals.wake, (int)(~0U >> 1U));
 }
 
 // A timed-out run can still be in a callback. Skip that task rather than
 // sharing its mutable state. Its dependents must still become runnable.
 @noThrow void workerInvoke(struct RunJob* job, int task, int worker) {
-	if (wpBusy(job, task) != 0) {
-		wpSkipped(job);
+	Atomic<int>* busy = wpGraphQueue(job->graph)->busy;
+	if (busy[task].exchange(1, MemoryOrder.ACQ_REL) != 0) {
+		if (job->pool != null) {
+			struct PoolSignals signals = wpPoolSignals(job->pool);
+			signals.skipped[0].fetchAdd(1LL, MemoryOrder.RELAXED);
+		}
 		return;
 	}
-	wpInvoke(job, task, worker);
-	wpRelease(job, task);
+	job->task(job->context, task, worker);
+	busy[task].store(0, MemoryOrder.RELEASE);
 }
 
 @noThrow
@@ -517,14 +628,14 @@ struct WorkerProgress workerDrive(struct WorkerQueue* queue, struct WorkerRange 
 			for (int i = 0; i < count; i++) {
 				// A late worker must abandon the remainder of its batch.
 				if (worker != 0) {
-					uint64_t word = wpAcquire(queue->claim, 0);
+					uint64_t word = queue->claim[0].load(MemoryOrder.ACQUIRE);
 					if (workerSequence(word) != run.sequence || workerIndex(word) == 0xffffffffU) {
 						return progress;
 					}
 				}
 				workerExecute(queue, run, job, batch[i], worker, i + 1 < count);
 				progress.tasks++;
-				if (worker != 0 && (progress.tasks & 63) == 0) { wpYield(job, btrcRealtimePlatformNow()); }
+				if (worker != 0 && (progress.tasks & 63) == 0) { btrcRealtimePlatformWorkerYield(wpPlatform(job->pool), btrcRealtimePlatformNow()); }
 			}
 			workerComplete(queue->done, run.sequence, count);
 			continue;
@@ -535,7 +646,7 @@ struct WorkerProgress workerDrive(struct WorkerQueue* queue, struct WorkerRange 
 			if (worker == 0) {
 				if (now <= 0LL || now >= limit) { progress.stop = 1; break; }
 			} else {
-				wpYield(job, now);
+				btrcRealtimePlatformWorkerYield(wpPlatform(job->pool), now);
 				if (spinStart == 0LL) { spinStart = now; }
 				else if (now - spinStart >= limit) { progress.stop = 1; break; }
 			}
@@ -556,7 +667,7 @@ struct WorkerProgress workerDrive(struct WorkerQueue* queue, struct WorkerRange 
 	if (plan->taskCount == 0) { return WORKER_COMPLETE; }
 	if (workers == 0) {
 		workerSerial(plan, job, level);
-		wpCountRun(job, 0);
+		workerCountRun(job, 0);
 		return WORKER_COMPLETE;
 	}
 	long long deadline = workerDeadline(timeout > 0LL ? btrcRealtimePlatformNow() : 0LL, timeout);
@@ -564,57 +675,82 @@ struct WorkerProgress workerDrive(struct WorkerQueue* queue, struct WorkerRange 
 	struct WorkerRange run = workerNextRange(plan, level, workers);
 	uint64_t tag = workerTag(run.sequence);
 	uint64_t closed = tag | (uint64_t)0xffffffffU;
-	wpArm(job, run, closed);
+	queue->claim[0].store(closed, MemoryOrder.RELAXED);
+	queue->tail[0].store(closed, MemoryOrder.RELAXED);
+	wpArm(job, run);
 	workerSeed(queue, run);
-	wpStore(queue->done, 0, tag);
-	wpStore(queue->tail, 0, tag | (uint64_t)run.roots);
-	wpCommit(job, tag);
+	queue->done[0].store(tag, MemoryOrder.RELAXED);
+	queue->tail[0].store(tag | (uint64_t)run.roots, MemoryOrder.RELAXED);
+	struct PoolSignals signals = wpPoolSignals(job->pool);
+	signals.graph[0].store(job->graph, MemoryOrder.RELEASE);
+	queue->claim[0].store(tag, MemoryOrder.RELEASE);
 	workerWake(job, run.roots - 1);
 	struct WorkerProgress progress = workerDrive(queue, run, job, 0, deadline);
-	wpWithdraw(job, closed);
-	wpCountRun(job, progress.stop);
+	queue->claim[0].store(closed, MemoryOrder.RELEASE);
+	signals.graph[0].store((struct BtrcRealtimeGraphStorage*)null, MemoryOrder.SEQ_CST);
+	workerCountRun(job, progress.stop);
 	return progress.stop != 0 ? WORKER_TIMED_OUT : WORKER_COMPLETE;
 }
 
 // Announce the reader before the second graph load. The submitting
 // thread withdraws with the same ordering before scanning for late holds.
+@noThrow struct WorkerQueue* wpHold(struct RunJob* job) {
+	struct PoolSignals signals = wpPoolSignals(job->pool);
+	job->holding[0].store(1, MemoryOrder.SEQ_CST);
+	job->graph = signals.graph[0].load(MemoryOrder.SEQ_CST);
+	return job->graph == null ? null : wpGraphQueue(job->graph);
+}
+
+@noThrow void wpDrop(struct RunJob* job) {
+	job->holding[0].store(0, MemoryOrder.RELEASE);
+}
+
 @noThrow int workerReady(struct RunJob* job) {
 	struct WorkerQueue* queue = wpHold(job);
 	int ready = 0;
 	if (queue != null) {
-		uint64_t word = wpOrdered(queue->claim, 0);
+		uint64_t word = queue->claim[0].load(MemoryOrder.SEQ_CST);
 		uint32_t head = workerIndex(word);
 		if (head < (uint32_t)queue->plan.taskCount &&
-			workerSequence(wpOrdered(queue->ready, (int)head)) == workerSequence(word)) { ready = 1; }
+			workerSequence(queue->ready[(int)head].load(MemoryOrder.SEQ_CST)) == workerSequence(word)) { ready = 1; }
 	}
 	wpDrop(job);
 	return ready;
 }
 
 @noThrow void workerPark(struct BtrcRealtimePoolStorage* pool, struct RunJob* job) {
-	uint32_t seen = wpRegisterWait(pool);
+	struct PoolSignals signals = wpPoolSignals(pool);
+	uint32_t seen = signals.wake[0].load(MemoryOrder.ACQUIRE);
+	signals.sleepers[0].fetchAdd(1, MemoryOrder.SEQ_CST);
 	if (wpStopping(pool) == 0 && workerReady(job) == 0) {
-		wpWait(pool, seen, 200000000LL);
+		btrcRealtimePlatformWait(wpPlatform(pool), signals.wake, seen, 200000000LL);
 	}
-	wpUnregisterWait(pool);
+	signals.sleepers[0].fetchSub(1, MemoryOrder.RELEASE);
 }
 
 // A failed snapshot returns -1. A nonnegative result means the worker
 // joined the run and may need to park, after releasing all job borrows.
 @noThrow int workerJoin(struct BtrcRealtimePoolStorage* pool, struct RunJob* job, int index, long long budget) {
-	if (wpRunning(pool) == 0) { return -1; }
+	struct PoolSignals state = wpPoolSignals(pool);
+	if (state.graph[0].load(MemoryOrder.ACQUIRE) == null) { return -1; }
 	struct WorkerQueue* queue = wpHold(job);
 	int park = -1;
 	if (queue != null) {
-		uint64_t word = wpAcquire(queue->claim, 0);
+		uint64_t word = queue->claim[0].load(MemoryOrder.ACQUIRE);
 		if (workerIndex(word) < (uint32_t)queue->plan.taskCount) {
 			struct WorkerRange run = wpSnapshot(job);
+			if (job->task == (CFunction<void, void*, int, int>)null) { run.chunk = 0; }
 			run.sequence = workerSequence(word);
 			wpAcquireFence();
-			if (run.chunk > 0 && workerSequence(wpRelaxed(queue->claim, 0)) == run.sequence) {
+			if (run.chunk > 0 && workerSequence(queue->claim[0].load(MemoryOrder.RELAXED)) == run.sequence) {
 				struct WorkerProgress progress = workerDrive(queue, run, job, index, budget);
 				park = progress.stop;
-				if (progress.tasks > 0) { wpAddTasks(pool, index, progress.tasks); }
+				if (progress.tasks > 0) {
+					// Only this worker writes its count.
+					struct WorkerSignals signals = wpSignals(pool, index);
+					long long total = signals.tasks[0].load(MemoryOrder.RELAXED);
+					signals.tasks[0].store(total + progress.tasks, MemoryOrder.RELAXED);
+				}
 			}
 		}
 	}
@@ -623,7 +759,10 @@ struct WorkerProgress workerDrive(struct WorkerQueue* queue, struct WorkerRange 
 }
 
 @noThrow void workerLoop(struct BtrcRealtimePoolStorage* pool, struct BtrcRealtimePlatform* platform, struct RunJob* job, int index, long long budget) {
-	wpAnnounce(pool, index, btrcRealtimePlatformWorkerBegin(platform, index));
+	struct WorkerSignals signals = wpSignals(pool, index);
+	int promoted = btrcRealtimePlatformWorkerBegin(platform, index);
+	signals.promoted[0].store(promoted, MemoryOrder.RELAXED);
+	signals.began[0].store(1, MemoryOrder.RELEASE);
 	btrcRealtimePlatformWorkerIdle(platform, index);
 	long long idleSince = btrcRealtimePlatformNow();
 	unsigned int spins = 0U;
@@ -637,14 +776,14 @@ struct WorkerProgress workerDrive(struct WorkerQueue* queue, struct WorkerRange 
 					continue;
 				}
 				long long now = btrcRealtimePlatformNow();
-				wpYield(job, now);
+				btrcRealtimePlatformWorkerYield(wpPlatform(job->pool), now);
 				if (now - idleSince < budget) {
 					cpuRelax();
 					continue;
 				}
 			}
-			if (wpPromotion(pool, index) != 0 && btrcRealtimePlatformWorkerRealtime(platform) == 0) {
-				wpSetPromotion(pool, index, 0);
+			if (signals.promoted[0].load(MemoryOrder.RELAXED) != 0 && btrcRealtimePlatformWorkerRealtime(platform) == 0) {
+				signals.promoted[0].store(0, MemoryOrder.RELAXED);
 			}
 			btrcRealtimePlatformWorkerIdle(platform, index);
 		}
@@ -665,6 +804,11 @@ struct WorkerProgress workerDrive(struct WorkerQueue* queue, struct WorkerRange 
 @noThrow int workerLaunch(struct BtrcRealtimePoolStorage* pool, struct BtrcRealtimePlatform* platform, int workers) {
 	int started = 0;
 	for (int index = 1; index <= workers; index++) {
+		struct WorkerSignals signals = wpSignals(pool, index);
+		signals.began[0].init(0);
+		signals.promoted[0].init(0);
+		signals.holding[0].init(0);
+		signals.tasks[0].init(0LL);
 		if (wpStart(pool, index) != 0) { break; }
 		started++;
 	}
@@ -674,17 +818,19 @@ struct WorkerProgress workerDrive(struct WorkerQueue* queue, struct WorkerRange 
 	int promoted[WORKER_CAPACITY];
 	int ready = 0;
 	for (int index = 1; index <= started; index++) {
-		while (wpStarted(pool, index) == 0 && btrcRealtimePlatformNow() < until) {
+		struct WorkerSignals signals = wpSignals(pool, index);
+		while (signals.began[0].load(MemoryOrder.ACQUIRE) == 0 && btrcRealtimePlatformNow() < until) {
 			btrcRealtimePlatformSleep(100000LL);
 		}
-		if (wpStarted(pool, index) == 0) { break; }
-		promoted[ready] = wpPromotion(pool, index);
+		if (signals.began[0].load(MemoryOrder.ACQUIRE) == 0) { break; }
+		promoted[ready] = signals.promoted[0].load(MemoryOrder.RELAXED);
 		ready++;
 	}
 	if (ready > 0) {
 		btrcRealtimePlatformAfterStart(platform, ready, promoted);
 		for (int index = 1; index <= ready; index++) {
-			wpSetPromotion(pool, index, promoted[index - 1]);
+			struct WorkerSignals signals = wpSignals(pool, index);
+			signals.promoted[0].store(promoted[index - 1], MemoryOrder.RELAXED);
 		}
 	}
 	return started;
@@ -707,45 +853,136 @@ struct WorkerProgress workerDrive(struct WorkerQueue* queue, struct WorkerRange 
 		return null;
 	}
 	wpInitialize(pool, platform, period, workerSpinBudget(period));
+	struct PoolSignals signals = wpPoolSignals(pool);
+	signals.graph[0].init((struct BtrcRealtimeGraphStorage*)null);
+	signals.period[0].init(0);
+	signals.quit[0].init(0);
+	signals.wake[0].init((uint32_t)0);
+	signals.sleepers[0].init(0);
+	signals.runs[0].init(0LL);
+	signals.timeouts[0].init(0LL);
+	signals.skipped[0].init(0LL);
 	wpLaunched(pool, workerLaunch(pool, platform, workers));
 	return pool;
 }
 
-@noThrow int workerPromoted(struct BtrcRealtimePoolStorage* pool, int workers) {
+@noThrow int btrcRealtimePoolWorkers(struct BtrcRealtimePoolStorage* pool);
+@noThrow int btrcRealtimePlatformUseDevice(struct BtrcRealtimePlatform* platform, const char* deviceId);
+@noThrow int btrcRealtimePlatformUseInterval(struct BtrcRealtimePlatform* platform);
+@noThrow void btrcRealtimePlatformClearWorkgroup(struct BtrcRealtimePlatform* platform);
+@noThrow int btrcRealtimePlatformWorkgroupKind(struct BtrcRealtimePlatform* platform);
+@noThrow void btrcRealtimePlatformPeriodBegin(struct BtrcRealtimePlatform* platform, long long now);
+@noThrow void btrcRealtimePlatformPeriodEnd(struct BtrcRealtimePlatform* platform, long long now);
+@noThrow int btrcRealtimePlatformPromoteCurrent(long long period);
+@noThrow int btrcRealtimePlatformPerformanceCores();
+
+@noThrow int btrcRealtimePoolPromotedWorkers(struct BtrcRealtimePoolStorage* pool) {
+	int workers = btrcRealtimePoolWorkers(pool);
 	int count = 0;
-	for (int index = 1; index <= workers; index++) { count += wpPromotion(pool, index); }
-	return count;
-}
-
-@noThrow long long workerTasks(struct BtrcRealtimePoolStorage* pool, int workers) {
-	long long count = 0LL;
-	for (int index = 1; index <= workers; index++) { count += wpTasks(pool, index); }
-	return count;
-}
-
-@noThrow int workerIdle(struct BtrcRealtimePoolStorage* pool, int workers) {
-	if (pool == null) { return 1; }
-	if (wpPublished(pool) != 0) { return 0; }
 	for (int index = 1; index <= workers; index++) {
-		if (wpHolding(pool, index) != 0) { return 0; }
+		struct WorkerSignals signals = wpSignals(pool, index);
+		count += signals.promoted[0].load(MemoryOrder.RELAXED);
+	}
+	return count;
+}
+
+@noThrow long long btrcRealtimePoolWorkerTasks(struct BtrcRealtimePoolStorage* pool) {
+	int workers = btrcRealtimePoolWorkers(pool);
+	long long count = 0LL;
+	for (int index = 1; index <= workers; index++) {
+		struct WorkerSignals signals = wpSignals(pool, index);
+		count += signals.tasks[0].load(MemoryOrder.RELAXED);
+	}
+	return count;
+}
+
+@noThrow int btrcRealtimePoolIsIdle(struct BtrcRealtimePoolStorage* pool) {
+	int workers = btrcRealtimePoolWorkers(pool);
+	if (pool == null) { return 1; }
+	struct PoolSignals state = wpPoolSignals(pool);
+	if (state.graph[0].load(MemoryOrder.SEQ_CST) != null) { return 0; }
+	for (int index = 1; index <= workers; index++) {
+		struct WorkerSignals signals = wpSignals(pool, index);
+		if (signals.holding[0].load(MemoryOrder.SEQ_CST) != 0) { return 0; }
 	}
 	return 1;
 }
 
-@noThrow int workerWaitIdle(struct BtrcRealtimePoolStorage* pool, int workers, int milliseconds) {
-	if (pool == null || milliseconds <= 0) { return workerIdle(pool, workers); }
+@noThrow int btrcRealtimePoolWaitIdle(struct BtrcRealtimePoolStorage* pool, int milliseconds) {
+	if (pool == null || milliseconds <= 0) { return btrcRealtimePoolIsIdle(pool); }
 	wpNudge(pool, 0);
 	long long until = workerDeadline(btrcRealtimePlatformNow(), (long long)milliseconds * 1000000LL);
-	while (workerIdle(pool, workers) == 0) {
+	while (btrcRealtimePoolIsIdle(pool) == 0) {
 		if (btrcRealtimePlatformNow() >= until) { return 0; }
 		btrcRealtimePlatformSleep(200000LL);
 	}
 	return 1;
 }
 
-@noThrow void workerShutdown(struct BtrcRealtimePoolStorage* pool, struct BtrcRealtimePlatform* platform, int workers) {
+@noThrow void btrcRealtimePoolClose(struct BtrcRealtimePoolStorage* pool) {
+	if (pool == null) { return; }
+	struct BtrcRealtimePlatform* platform = wpPlatform(pool);
+	int workers = btrcRealtimePoolWorkers(pool);
 	wpNudge(pool, 1);
 	for (int index = 1; index <= workers; index++) { btrcRealtimePlatformJoin(platform, index); }
 	btrcRealtimePlatformClose(platform);
 	free(pool);
+}
+
+@noThrow
+int btrcRealtimePoolRun(struct BtrcRealtimePoolStorage* pool, struct BtrcRealtimeGraphStorage* graph,
+		int level, CFunction<void, void*, int, int> task, void* context, long long timeout) {
+	if (task == (CFunction<void, void*, int, int>)null) { return WORKER_INVALID; }
+	struct RunJob job = {};
+	job.pool = pool;
+	job.graph = graph;
+	job.task = task;
+	job.context = context;
+	return workerDispatch(graph, &job, btrcRealtimePoolWorkers(pool), level, timeout);
+}
+
+@noThrow
+int btrcRealtimePoolRunTimed(struct BtrcRealtimePoolStorage* pool, struct BtrcRealtimeGraphStorage* graph,
+		int level, CFunction<void, void*, int, int> task, void* context, long long timeout) {
+	if (timeout <= 0LL) { return WORKER_INVALID; }
+	return btrcRealtimePoolRun(pool, graph, level, task, context, timeout);
+}
+
+@noThrow void btrcRealtimePoolBeginPeriod(struct BtrcRealtimePoolStorage* pool) {
+	if (pool == null) { return; }
+	wpSetPeriod(pool, 1);
+	btrcRealtimePlatformPeriodBegin(wpPlatform(pool), btrcRealtimePlatformNow());
+}
+
+@noThrow void btrcRealtimePoolEndPeriod(struct BtrcRealtimePoolStorage* pool) {
+	if (pool == null) { return; }
+	wpSetPeriod(pool, 0);
+	btrcRealtimePlatformPeriodEnd(wpPlatform(pool), btrcRealtimePlatformNow());
+}
+
+@noThrow long long btrcRealtimeNowNanoseconds() { return btrcRealtimePlatformNow(); }
+
+@noThrow int btrcRealtimePoolJoinDeviceWorkgroup(struct BtrcRealtimePoolStorage* pool, const char* deviceId) {
+	return pool == null ? 0 : btrcRealtimePlatformUseDevice(wpPlatform(pool), deviceId);
+}
+
+@noThrow int btrcRealtimePoolJoinNewWorkInterval(struct BtrcRealtimePoolStorage* pool) {
+	return pool == null ? 0 : btrcRealtimePlatformUseInterval(wpPlatform(pool));
+}
+
+@noThrow void btrcRealtimePoolLeaveWorkgroup(struct BtrcRealtimePoolStorage* pool) {
+	if (pool != null) { btrcRealtimePlatformClearWorkgroup(wpPlatform(pool)); }
+}
+
+@noThrow int btrcRealtimePoolWorkgroup(struct BtrcRealtimePoolStorage* pool) {
+	return pool == null ? 0 : btrcRealtimePlatformWorkgroupKind(wpPlatform(pool));
+}
+
+@noThrow int btrcRealtimePromoteCurrentThread(long long period) {
+	return btrcRealtimePlatformPromoteCurrent(workerPeriod(period));
+}
+
+@noThrow int btrcRealtimePerformanceCores() {
+	int cores = btrcRealtimePlatformPerformanceCores();
+	return cores > 0 ? cores : 1;
 }

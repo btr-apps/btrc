@@ -399,19 +399,6 @@ static int __btrc_os_unset_env(const char* name) {
     return unsetenv(name) == 0 ? 1 : 0;
 }
 /* btrc-runtime-helper:end __btrc_os_unset_env */
-/* btrc-runtime-helper:begin __btrc_os_language_tag */
-struct BtrcLanguageSource {
-    const void* languages;
-    void (*dispose)(const void*);
-    const void* (*value)(const void*, long);
-    unsigned char (*convert)(const void*, char*, long, uint32_t);
-};
-static inline int __btrc_os_language_tag(void* source, long long index, char* tag, int capacity) {
-    struct BtrcLanguageSource* cf = source;
-    const void* item = cf->value(cf->languages, (long)index);
-    return item != NULL && cf->convert(item, tag, (long)capacity, 0x08000100u);
-}
-/* btrc-runtime-helper:end __btrc_os_language_tag */
 /* btrc-runtime-helper:begin __btrc_os_load_library */
 #include <dlfcn.h>
 static inline void* __btrc_os_load_library(const char* path) {
@@ -427,9 +414,8 @@ static inline void* __btrc_os_load_symbol(void* library, const char* name) {
 static inline void __btrc_os_close_library(void* library) { dlclose(library); }
 /* btrc-runtime-helper:end __btrc_os_close_library */
 /* btrc-runtime-helper:begin __btrc_os_language_bind */
-static inline long long __btrc_os_language_bind(void* opaque, void* copy, void* count,
+static inline long long __btrc_os_language_bind(struct BtrcLanguageSource* source, void* copy, void* count,
         void* value, void* convert, void* dispose) {
-    struct BtrcLanguageSource* source = opaque;
     const void* (*preferred)(void);
     long (*length)(const void*);
     memcpy(&preferred, &copy, sizeof(preferred));
@@ -441,12 +427,6 @@ static inline long long __btrc_os_language_bind(void* opaque, void* copy, void* 
     return source->languages ? (long long)length(source->languages) : -1LL;
 }
 /* btrc-runtime-helper:end __btrc_os_language_bind */
-/* btrc-runtime-helper:begin __btrc_os_language_finish */
-static inline void __btrc_os_language_finish(void* opaque) {
-    struct BtrcLanguageSource* source = opaque;
-    source->dispose(source->languages);
-}
-/* btrc-runtime-helper:end __btrc_os_language_finish */
 /* btrc-runtime-helper:begin __btrc_apple_preferred_languages */
 static size_t __btrc_apple_preferred_languages(char* buf, size_t cap) {
 #if defined(__APPLE__)
@@ -587,58 +567,13 @@ static inline int __btrc_os_bus_connect(void) {
 #endif
 }
 /* btrc-runtime-helper:end __btrc_os_bus_connect */
-/* btrc-runtime-helper:begin __btrc_os_workspace_class */
-struct BtrcWorkspace {
-    void* (*lookup)(const char*);
-    void* (*selector)(const char*);
-    void* (*id0)(void*, void*);
-    void* (*id1)(void*, void*, void*);
-    void* (*string)(void*, void*, const char*);
-    signed char (*bool0)(void*, void*);
-    signed char (*bool1)(void*, void*, void*);
-    void (*send0)(void*, void*);
-    void (*send1)(void*, void*, void*);
-};
-static inline void* __btrc_os_workspace_class(void* bridge, const char* name) {
-    return ((struct BtrcWorkspace*)bridge)->lookup(name);
-}
-/* btrc-runtime-helper:end __btrc_os_workspace_class */
-/* btrc-runtime-helper:begin __btrc_os_workspace_string */
-static inline void* __btrc_os_workspace_string(void* bridge, void* text_class, const char* text) {
-    struct BtrcWorkspace* api = bridge;
-    return api->string(text_class, api->selector("stringWithUTF8String:"), text);
-}
-/* btrc-runtime-helper:end __btrc_os_workspace_string */
-/* btrc-runtime-helper:begin __btrc_os_workspace_id */
-static inline void* __btrc_os_workspace_id(void* bridge, void* receiver, const char* selector, void* argument) {
-    struct BtrcWorkspace* api = bridge;
-    void* sel = api->selector(selector);
-    return argument ? api->id1(receiver, sel, argument) : api->id0(receiver, sel);
-}
-/* btrc-runtime-helper:end __btrc_os_workspace_id */
-/* btrc-runtime-helper:begin __btrc_os_workspace_bool */
-static inline int __btrc_os_workspace_bool(void* bridge, void* receiver, const char* selector, void* argument) {
-    struct BtrcWorkspace* api = bridge;
-    void* sel = api->selector(selector);
-    return (argument ? api->bool1(receiver, sel, argument) : api->bool0(receiver, sel)) != 0;
-}
-/* btrc-runtime-helper:end __btrc_os_workspace_bool */
-/* btrc-runtime-helper:begin __btrc_os_workspace_send */
-static inline void __btrc_os_workspace_send(void* bridge, void* receiver, const char* selector, void* argument) {
-    struct BtrcWorkspace* api = bridge;
-    void* sel = api->selector(selector);
-    if (argument) api->send1(receiver, sel, argument);
-    else api->send0(receiver, sel);
-}
-/* btrc-runtime-helper:end __btrc_os_workspace_send */
 /* btrc-runtime-helper:begin __btrc_os_workspace_bind */
-static inline void __btrc_os_workspace_bind(void* bridge, void* lookup, void* selector, void* send) {
-    struct BtrcWorkspace* api = bridge;
+static inline void __btrc_os_workspace_bind(struct BtrcWorkspace* api, void* lookup, void* selector, void* send) {
     memcpy(&api->lookup, &lookup, sizeof(api->lookup));
     memcpy(&api->selector, &selector, sizeof(api->selector));
     memcpy(&api->id0, &send, sizeof(api->id0));
     memcpy(&api->id1, &send, sizeof(api->id1));
-    memcpy(&api->string, &send, sizeof(api->string));
+    memcpy(&api->makeString, &send, sizeof(api->makeString));
     memcpy(&api->bool0, &send, sizeof(api->bool0));
     memcpy(&api->bool1, &send, sizeof(api->bool1));
     memcpy(&api->send0, &send, sizeof(api->send0));

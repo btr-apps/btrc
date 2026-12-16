@@ -3,9 +3,24 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <limits.h>
+#include <string.h>
 
+#ifndef BTRC_FWD_WebMidiOutput
+#define BTRC_FWD_WebMidiOutput
 typedef struct WebMidiOutput WebMidiOutput;
+#endif
+#ifndef BTRC_FWD_WebMidiPorts
+#define BTRC_FWD_WebMidiPorts
 typedef struct WebMidiPorts WebMidiPorts;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+typedef struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0;
+#endif
 
 enum {
     PORT_OK = 0,
@@ -31,6 +46,22 @@ enum {
     WEB_MIDI_ABSENT = 4
 };
 
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 {
+    unsigned char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 {
+    const unsigned char* data;
+    size_t length;
+};
+#endif
+
 struct WebMidiOutput {
     int handle;
     unsigned char* pending;
@@ -48,6 +79,7 @@ static inline int midiPortNumber(const char* id, int* at, int limit);
 static inline bool midiPortPrefix(const char* id, int* at, const char* prefix);
 static inline int midiPortAppend(void* inventory, const BtrcMidiDeviceRow* row);
 static inline int midiPortSend(void* output, const BtrcMidiRecord* records, unsigned int count, int flush);
+static inline void webMidiReset(WebMidiPorts* ports);
 static inline unsigned long long webMidiNanoseconds(double milliseconds);
 static inline void webMidiReceive(WebMidiPorts* ports, int handle, int length, double milliseconds);
 static inline int webMidiStart(void);
@@ -55,6 +87,8 @@ static inline int webMidiRows(void* inventory, const char* id, int input, BtrcMi
 static inline int webMidiOpen(WebMidiPorts* ports, const char* id, int input, void* owner, BtrcMidiDeviceRow* row, void** platform);
 static inline void webMidiClose(WebMidiPorts* ports, int input, void** platform);
 static inline int midiPortEmit(void* context, const BtrcMidiRecord* record);
+static inline bool WebMidiPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 dst, btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 src);
+static inline btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 WebMidiPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 span, size_t offset, size_t count, bool* ok);
 
 static inline int midiPortNumber(const char* id, int* at, int limit) {
     int first = (*at);
@@ -118,6 +152,16 @@ static inline int midiPortSend(void* output, const BtrcMidiRecord* records, unsi
     return __btrc_cond_value_1;
 }
 
+static inline void webMidiReset(WebMidiPorts* ports) {
+    {
+        int handle = 1;
+        for (; (handle < WEB_MIDI_PORTS); ((void)(handle++))) {
+            (void)(free(ports->outputs[handle].pending));
+        }
+    }
+    (void)(memset(ports, 0, sizeof(WebMidiPorts)));
+}
+
 static inline unsigned long long webMidiNanoseconds(double milliseconds) {
     return ((milliseconds > 0.0) ? ((unsigned long long)(milliseconds * 1000000.0)) : 0ULL);
 }
@@ -164,7 +208,7 @@ static inline int webMidiRows(void* inventory, const char* id, int input, BtrcMi
                 continue;
             }
             BtrcMidiDeviceRow row = (BtrcMidiDeviceRow){0};
-            (void)(memcpy(row.id, "web:", ((size_t)4)));
+            (void)(btrcMidiCopyText(row.id, sizeof(row.id), "web:"));
             (void)(btrcWebMidiJsPortText(index, 0, (row.id + 4), 200));
             if ((id != NULL) && (strcmp(id, row.id) != 0)) {
                 continue;
@@ -278,14 +322,51 @@ static inline int midiPortEmit(void* context, const BtrcMidiRecord* record) {
         (void)((output->capacity = capacity));
     }
     if (record->length != 0U) {
-        (void)(memcpy((output->pending + output->length), record->bytes, ((size_t)record->length)));
+        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 pending = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = output->pending, .length = output->capacity};
+        size_t length = ((size_t)record->length);
+        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_call_operand_2;
+        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 __btrc_call_operand_3;
+        bool __btrc_call_result_4;
+        (void)((__btrc_call_operand_2 = WebMidiPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(pending, output->length, length, NULL)));
+        (void)((__btrc_call_operand_3 = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0){.data = record->bytes, .length = length}));
+        (void)((__btrc_call_result_4 = WebMidiPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(__btrc_call_operand_2, __btrc_call_operand_3)));
+        if (!__btrc_call_result_4) {
+            return PORT_FAILED;
+        }
     }
     (void)((output->length = total));
     if (((unsigned int)(record->flags & PORT_END)) == ((unsigned int)0)) {
         return PORT_OK;
     }
     (void)((output->length = 0));
-    int __btrc_call_result_2;
-    (void)((__btrc_call_result_2 = btrcWebMidiJsSend(output->handle, output->pending, ((int)total))));
-    return __btrc_call_result_2;
+    int __btrc_call_result_5;
+    (void)((__btrc_call_result_5 = btrcWebMidiJsSend(output->handle, output->pending, ((int)total))));
+    return __btrc_call_result_5;
+}
+
+static inline bool WebMidiPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 dst, btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 src) {
+    if ((((dst.data == NULL) && (dst.length != 0)) || ((src.data == NULL) && (src.length != 0))) || (src.length > dst.length)) {
+        return false;
+    }
+    if (src.length == 0) {
+        return true;
+    }
+    if (src.length > (((size_t)(-1)) / sizeof(unsigned char))) {
+        return false;
+    }
+    (void)(memmove(dst.data, src.data, (src.length * sizeof(unsigned char))));
+    return true;
+}
+
+static inline btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 WebMidiPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 span, size_t offset, size_t count, bool* ok) {
+    if ((((span.data == NULL) && (span.length != 0)) || (offset > span.length)) || (count > (span.length - offset))) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = count};
 }

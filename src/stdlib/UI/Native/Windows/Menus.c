@@ -14,19 +14,15 @@ static void performStandardEdit(int action) {
     else if (action == 4) { SendMessageW(focused, EM_SETSEL, 0u, (LPARAM)-1); }
 }
 
-static int virtualKey(const char *key) {
-    if (!*key) return 0;
-    if (!key[1]) {
-        SHORT code = VkKeyScanW((wchar_t)(unsigned char)*key);
-        return code == -1 ? 0 : LOBYTE(code);
-    }
-    static const struct { const char *name; int code; } named[] = {
-        {"Escape", VK_ESCAPE}, {"Enter", VK_RETURN}, {"Space", VK_SPACE}, {"Tab", VK_TAB}, {"Backspace", VK_BACK},
-        {"Delete", VK_DELETE}, {"PageUp", VK_PRIOR}, {"PageDown", VK_NEXT}, {"Home", VK_HOME}, {"End", VK_END},
-        {"Left", VK_LEFT}, {"Right", VK_RIGHT}, {"Up", VK_UP}, {"Down", VK_DOWN}
-    };
-    for (size_t i = 0; i < sizeof named / sizeof named[0]; i++) if (!strcmp(key, named[i].name)) return named[i].code;
-    return 0;
+struct WinMenuKey;
+static const struct WinMenuKey *menuKeyNames(size_t *count);
+static int menuKeyCode(unsigned char key) {
+    SHORT code = VkKeyScanW((wchar_t)key);
+    return code == -1 ? 0 : LOBYTE(code);
+}
+
+static unsigned winTrackPopup(void *menu, int x, int y, void *window) {
+    return (UINT)TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, x, y, window, NULL);
 }
 
 static void *winMenuCreate(bool isBar, bool root, int token) {
@@ -73,6 +69,16 @@ static bool winMenuPost(void *window, int token, double x, double y, int *left, 
 
 #include "Win32MenusPolicy.generated.h"
 
+static const WinMenuKey *menuKeyNames(size_t *count) {
+    static const WinMenuKey named[] = {
+        {"Escape", VK_ESCAPE}, {"Enter", VK_RETURN}, {"Space", VK_SPACE}, {"Tab", VK_TAB}, {"Backspace", VK_BACK},
+        {"Delete", VK_DELETE}, {"PageUp", VK_PRIOR}, {"PageDown", VK_NEXT}, {"Home", VK_HOME}, {"End", VK_END},
+        {"Left", VK_LEFT}, {"Right", VK_RIGHT}, {"Up", VK_UP}, {"Down", VK_DOWN}
+    };
+    *count = sizeof named / sizeof named[0];
+    return named;
+}
+
 bool btrcWinMenuAttach(HWND window) { return winMenuAttach(bar, window); }
 void btrcWinMenuDetach(HWND window) { winMenuDetach(bar, window); }
 bool btrcShimHasContextMenus(void) { return true; }
@@ -86,13 +92,7 @@ void btrcShimMenuDismiss(BtrcShimMenu *tree) { winMenuDismiss(&bar, &popup, tree
 
 bool btrcWinMenuMessage(HWND window, UINT message, WPARAM w, LPARAM l) {
     if (message == TRACK_POPUP) {
-        BtrcShimMenu *tree = popup;
-        if (tree && (int)w == tree->token) {
-            WinMenu *native = tree->platform;
-            UINT id = (UINT)TrackPopupMenuEx(native->popup, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
-                                            native->x, native->y, window, NULL);
-            winMenuTrack(&popup, tree, id);
-        }
+        winMenuTrack(&popup, (int)w, window);
         return true;
     }
     if (!bar) return false;
@@ -101,10 +101,7 @@ bool btrcWinMenuMessage(HWND window, UINT message, WPARAM w, LPARAM l) {
         MENUITEMINFOW info = {.cbSize = sizeof info, .fMask = MIIM_DATA | MIIM_STATE};
         if (GetMenuInfo((HMENU)l, &owner) && owner.dwMenuData == (ULONG_PTR)bar->token &&
             GetMenuItemInfoW((HMENU)l, (UINT)w, TRUE, &info) && info.dwItemData && !(info.fState & MFS_DISABLED)) {
-            intptr_t payload = (intptr_t)info.dwItemData;
-            if (payload < 0) { performStandardEdit((int)(-payload)); }
-            else { winMenuEvent(bar->token, (int)payload); }
-            return true;
+            return winMenuDispatch(bar->token, (int)(intptr_t)info.dwItemData);
         }
     } else if (message == WM_COMMAND && HIWORD(w) == 1 && !l) {
         return winMenuCommand(bar, LOWORD(w));
@@ -114,10 +111,5 @@ bool btrcWinMenuMessage(HWND window, UINT message, WPARAM w, LPARAM l) {
 
 bool btrcWinMenuShortcut(MSG *message) {
     if (!bar || (message->message != WM_KEYDOWN && message->message != WM_SYSKEYDOWN)) return false;
-    HWND window = GetAncestor(message->hwnd, GA_ROOT);
-    if (!winMenuFind(bar, window)) return false;
-    WinMenu *native = bar->platform;
-    unsigned modifiers = btrcShimModState();
-    if (!(modifiers & BTRC_SHIM_MOD_GUI)) return native->shortcuts && TranslateAcceleratorW(window, native->shortcuts, message);
-    return winMenuChord(bar, modifiers, message->wParam);
+    return winMenuTranslate(bar, GetAncestor(message->hwnd, GA_ROOT), message, message->wParam);
 }

@@ -1,6 +1,11 @@
 //! WebView2 bundle, navigation, messaging and runtime path policy.
 //! The adapter owns COM references, windows, registry and file handles.
 
+struct BtrcShimControl;
+struct BtrcWinWeb;
+struct ICoreWebView2Controller;
+struct ICoreWebView2;
+
 @noThrow void* calloc(size_t count, size_t size);
 @noThrow void free(void* address);
 @noThrow void* malloc(size_t size);
@@ -12,7 +17,7 @@
 @noThrow size_t wcslen(const uint16_t* text);
 @noThrow int wcscmp(const uint16_t* first, const uint16_t* second);
 @noThrow uint16_t* btrcWinWide(const char* text);
-@noThrow void webPostJson(void* host, const uint16_t* json);
+@noThrow void webPostJson(struct BtrcWinWeb* host, const uint16_t* json);
 @noThrow uint32_t GetFullPathNameW(const uint16_t* input, uint32_t capacity, uint16_t* output, uint16_t** part);
 @noThrow int CompareStringOrdinal(const uint16_t* first, int firstLength, const uint16_t* second, int secondLength, int fold);
 @noThrow bool btrcWinWebIsDirectory(const uint16_t* path);
@@ -22,16 +27,22 @@
 @noThrow char* btrcWinNarrow(const uint16_t* text);
 @noThrow void btrcWinWebFailMissingDll(const uint16_t* path);
 @noThrow void* webRegistryKey(bool machine, bool alternate, bool state);
-@noThrow const uint16_t* webRegistryName(const char* name);
+@noThrow const uint16_t* webWideLiteral(const char* name);
 @noThrow uint32_t ExpandEnvironmentStringsW(const uint16_t* source, uint16_t* output, uint32_t capacity);
 @noThrow int RegCloseKey(void* key);
 @noThrow uint32_t webEnvironment(const char* name, uint16_t* output, uint32_t capacity);
 @noThrow const uint16_t* webApplicationFolder();
-@noThrow bool webLaunch(const uint16_t* dll, int runtime);
-@noThrow void btrcWinWebStart(void* web);
-@noThrow void webNavigate(void* web, const uint16_t* address);
+@noThrow int webLoadRuntime(const uint16_t* dll);
+@noThrow void webUnloadRuntime();
+@noThrow uint32_t webTempLimit();
+@noThrow uint32_t GetTempPathW(uint32_t capacity, uint16_t* path);
+@noThrow int webRequestEnvironment(int runtime, const uint16_t* folder);
+@noThrow void btrcWinWebStart(struct BtrcWinWeb* web);
+@noThrow void webNavigate(struct BtrcWinWeb* web, const uint16_t* address);
 @noThrow void webOpenExternal(const uint16_t* address);
-@noThrow void webReport(void* web, bool navigation, int outcome, const char* text);
+@noThrow void btrcWinControlPushText(struct BtrcShimControl* control, unsigned int type, int data, const char* text);
+@noThrow void* btrcWinControlExtension(struct BtrcShimControl* control);
+@noThrow void btrcShimControlDestroy(struct BtrcShimControl* control);
 @noThrow uint64_t GetTickCount64();
 
 enum {
@@ -75,7 +86,7 @@ struct WebEngine {
 };
 
 struct WinWebState {
-	void* host;
+	struct BtrcWinWeb* host;
 	bool closed;
 	uint16_t* directory;
 	struct WebFile* files;
@@ -89,6 +100,23 @@ struct WinWebState {
 	bool bridgeReady;
 	bool loaded;
 };
+
+// The window and the asynchronous COM handlers hold independent
+// references. Closing the window disposes its state before the last
+// completion releases the host.
+struct BtrcWinWeb {
+	long references;
+	struct BtrcShimControl* control;
+	void* host;
+	struct ICoreWebView2Controller* controller;
+	struct ICoreWebView2* view;
+	struct WinWebState state;
+};
+
+@noThrow struct WebEngine* webEngine();
+@noThrow const uint16_t* webDllSuffix();
+@noThrow bool webCreateHost(struct BtrcWinWeb* web, unsigned int id);
+@noThrow void btrcWinWebRelease(struct BtrcWinWeb* web);
 
 @noThrow
 void* web_reserve(void* storage, int count, int* capacity, size_t width) {
@@ -108,27 +136,27 @@ bool web_wait(struct WebViews* views, struct WinWebState* web) {
 	struct WinWebState** items = (struct WinWebState**)web_reserve(views->items, views->count, &views->capacity, sizeof(struct WinWebState*));
 	if (items == null) { return false; }
 	views->items = items;
-	items[views->count] = web;
+	if (!Span(items, (size_t)views->capacity).trySet((size_t)views->count, web)) { return false; }
 	views->count++;
 	return true;
 }
 
 @noThrow
 void web_cancel_wait(struct WebViews* views, struct WinWebState* web) {
-	for (int i = 0; i < views->count; i++) {
-		if (views->items[i] == web) {
+	var items = Span(views->items, (size_t)views->count);
+	for (size_t i = 0; i < items.length; i++) {
+		if (items.getOr(i, null) == web) {
 			views->count--;
-			views->items[i] = views->items[views->count];
+			items.trySet(i, items.getOr((size_t)views->count, null));
 			return;
 		}
 	}
 }
 
 @noThrow
-char* web_copy(const char* text) {
-	size_t bytes = strlen(text) + (size_t)1;
-	char* copy = (char*)malloc(bytes);
-	if (copy != null) { memcpy(copy, text, bytes); }
+char* webCopyText(Span<const char> terminated) {
+	char* copy = (char*)malloc(terminated.length);
+	if (copy != null && !Span(copy, terminated.length).copyFrom(terminated)) { free(copy); return null; }
 	return copy;
 }
 
@@ -138,16 +166,16 @@ void web_append(struct WebTexts* list, const char* text) {
 	char** items = (char**)web_reserve(list->items, list->count, &list->capacity, sizeof(char*));
 	if (items == null) { return; }
 	list->items = items;
-	char* copy = web_copy(text);
-	if (copy != null) {
-		items[list->count] = copy;
-		list->count++;
-	}
+	char* copy = webCopyText(Span(text, strlen(text) + (size_t)1));
+	if (copy == null) { return; }
+	if (Span(items, (size_t)list->capacity).trySet((size_t)list->count, copy)) { list->count++; }
+	else { free(copy); }
 }
 
 @noThrow
 void web_clear(struct WebTexts* list) {
-	for (int i = 0; i < list->count; i++) { free(list->items[i]); }
+	var items = Span(list->items, (size_t)list->count);
+	for (size_t i = 0; i < items.length; i++) { free(items.getOr(i, null)); }
 	list->count = 0;
 }
 
@@ -158,18 +186,22 @@ bool web_separator(uint16_t unit) {
 
 @noThrow
 void web_bundle(struct WinWebState* state, uint16_t* directory) {
-	for (int i = 0; i < state->fileCount; i++) {
-		free(state->files[i].path);
-		free(state->files[i].bytes);
+	var files = Span(state->files, (size_t)state->fileCount);
+	struct WebFile empty = {};
+	for (size_t i = 0; i < files.length; i++) {
+		var file = files.getOr(i, empty);
+		free(file.path);
+		free(file.bytes);
 	}
 	state->fileCount = 0;
 	free(state->directory);
 	state->directory = directory;
 	if (directory == null) { return; }
-	size_t length = wcslen(directory);
-	while (length > (size_t)0 && web_separator(directory[length - (size_t)1])) {
+	var path = Span(directory, wcslen(directory));
+	size_t length = path.length;
+	while (length > (size_t)0 && web_separator(path.getOr(length - (size_t)1, (uint16_t)0))) {
 		length--;
-		directory[length] = 0;
+		path.trySet(length, (uint16_t)0);
 	}
 }
 
@@ -189,26 +221,25 @@ void web_dispose(struct WinWebState* state) {
 }
 
 @noThrow
-void web_file(struct WinWebState* state, const char* path, const unsigned char* bytes, uint64_t length) {
-	// SHCreateMemStream accepts a UINT byte count.
-	if (path == null || length > (uint64_t)0xffffffffu || (length != (uint64_t)0 && bytes == null)) { return; }
-	while (*path == '/') { path = path + 1; }
+void webFile(struct WinWebState* state, const char* path, Span<const unsigned char> bytes) {
 	struct WebFile* files = (struct WebFile*)web_reserve(state->files, state->fileCount,
 		&state->fileCapacity, sizeof(struct WebFile));
 	if (files == null) { return; }
 	state->files = files;
-	char* name = web_copy(path);
+	var source = Span(path, strlen(path) + (size_t)1);
+	size_t skip = 0;
+	while (source.getOr(skip, (char)0) == '/') { skip++; }
+	char* name = webCopyText(source.sliceFromOrEmpty(skip));
 	if (name == null) { return; }
-	unsigned char* copy = (unsigned char*)malloc(length != (uint64_t)0 ? (size_t)length : (size_t)1);
-	if (copy == null) {
+	size_t capacity = bytes.length == (size_t)0 ? (size_t)1 : bytes.length;
+	unsigned char* copy = (unsigned char*)malloc(capacity);
+	struct WebFile file = {name, copy, (uint32_t)bytes.length};
+	if (copy == null || !Span(copy, capacity).copyFrom(bytes) ||
+			!Span(files, (size_t)state->fileCapacity).trySet((size_t)state->fileCount, file)) {
 		free(name);
+		free(copy);
 		return;
 	}
-	if (length != (uint64_t)0) { memcpy(copy, bytes, (size_t)length); }
-	struct WebFile* file = &files[state->fileCount];
-	file->path = name;
-	file->bytes = copy;
-	file->length = (uint32_t)length;
 	state->fileCount++;
 }
 
@@ -312,9 +343,13 @@ void web_complete(struct WinWebState* state) {
 	struct WebTexts waiting = state->waiting;
 	struct WebTexts empty = {};
 	state->waiting = empty;
-	for (int i = 0; i < waiting.count; i++) {
-		if (state->loaded) { webDeliver(state, waiting.items[i]); }
-		free(waiting.items[i]);
+	{
+		var messages = Span(waiting.items, (size_t)waiting.count);
+		for (size_t i = 0; i < messages.length; i++) {
+			char* message = messages.getOr(i, null);
+			if (state->loaded) { webDeliver(state, message); }
+			free(message);
+		}
 	}
 	free(waiting.items);
 }
@@ -536,25 +571,24 @@ bool web_version(const uint16_t* version) {
 }
 
 @noThrow
-bool web_join(const uint16_t* base, const uint16_t* suffix, uint16_t* output, size_t capacity) {
-	while (web_separator(*suffix)) { suffix = suffix + 1; }
-	size_t length = wcslen(base);
-	if (length >= capacity) { return false; }
-	bool slash = length != (size_t)0 && base[length - (size_t)1] != 92;
-	size_t position = length + (slash ? (size_t)1 : (size_t)0);
-	size_t rest = wcslen(suffix);
-	if (rest >= capacity - position) { return false; }
-	memcpy(output, base, length * sizeof(uint16_t));
-	if (slash) { output[length] = 92; }
-	memcpy(output + position, suffix, (rest + (size_t)1) * sizeof(uint16_t));
-	return true;
+bool webJoin(const uint16_t* base, const uint16_t* suffix, Span<uint16_t> output) {
+	var root = Span(base, wcslen(base));
+	var tail = Span(suffix, wcslen(suffix) + (size_t)1);
+	size_t skip = 0;
+	while (web_separator(tail.getOr(skip, (uint16_t)0))) { skip++; }
+	bool slash = root.length != (size_t)0 && root.getOr(root.length - (size_t)1, (uint16_t)0) != 92;
+	size_t position = root.length + (slash ? (size_t)1 : (size_t)0);
+	if (position >= output.length || tail.length - skip > output.length - position) { return false; }
+	if (!output.copyFrom(root)) { return false; }
+	if (slash) { output.trySet(root.length, (uint16_t)92); }
+	return output.sliceFromOrEmpty(position).copyFrom(tail.sliceFromOrEmpty(skip));
 }
 
 @noThrow
 bool web_resolve(struct BtrcWinWebDiscovery* scratch, const uint16_t* runtime, const uint16_t* root,
 		const uint16_t* suffix, uint16_t* dll, size_t capacity) {
 	if (!web_under(runtime, root) || !btrcWinWebIsDirectory(runtime)) { return false; }
-	if (!web_join(runtime, suffix, &scratch->joined[0], (size_t)BTRC_WIN_WEB_PATH_CAPACITY)) { return false; }
+	if (!webJoin(runtime, suffix, Span(scratch->joined))) { return false; }
 	if (!web_canonical(scratch, &scratch->joined[0], true, dll, capacity)) { return false; }
 	if (!web_under(dll, runtime) || !web_under(dll, root)) { return false; }
 	if (btrcWinWebIsRegularFile(dll)) { return true; }
@@ -572,7 +606,7 @@ bool web_version_under(struct BtrcWinWebDiscovery* scratch, const uint16_t* raw,
 		const uint16_t* suffix, uint16_t* dll, size_t capacity) {
 	size_t limit = (size_t)BTRC_WIN_WEB_PATH_CAPACITY;
 	if (!web_canonical(scratch, raw, true, &scratch->root[0], limit)) { return false; }
-	if (!web_join(&scratch->root[0], version, &scratch->joined[0], limit)) { return false; }
+	if (!webJoin(scratch->root, version, Span(scratch->joined))) { return false; }
 	if (!web_canonical(scratch, &scratch->joined[0], true, &scratch->runtime[0], limit)) { return false; }
 	return web_resolve(scratch, &scratch->runtime[0], &scratch->root[0], suffix, dll, capacity);
 }
@@ -594,7 +628,7 @@ bool webInstalledVersion(struct BtrcWinWebDiscovery* scratch, const uint16_t* su
 @noThrow
 bool webStandardFolder(struct BtrcWinWebDiscovery* scratch, uint32_t length, const uint16_t* suffix) {
 	if (length == 0u || length >= (uint32_t)BTRC_WIN_WEB_PATH_CAPACITY) { return false; }
-	if (!web_join(&scratch->env[0], webApplicationFolder(), &scratch->raw[0], (size_t)BTRC_WIN_WEB_PATH_CAPACITY)) { return false; }
+	if (!webJoin(scratch->env, webApplicationFolder(), Span(scratch->raw))) { return false; }
 	return webInstalledVersion(scratch, suffix);
 }
 
@@ -637,9 +671,9 @@ bool webRegistryValue(struct BtrcWinWebDiscovery* scratch, void* key, const uint
 
 @noThrow
 bool webVersionKey(struct BtrcWinWebDiscovery* scratch, void* key, bool machine, const uint16_t* suffix) {
-	if (!webRegistryValue(scratch, key, webRegistryName("pv"), true) ||
+	if (!webRegistryValue(scratch, key, webWideLiteral("pv"), true) ||
 		!web_version(&scratch->version[0])) { return false; }
-	if (webRegistryValue(scratch, key, webRegistryName("location"), false) &&
+	if (webRegistryValue(scratch, key, webWideLiteral("location"), false) &&
 		(webInstalledVersion(scratch, suffix) || webInstalledAt(scratch, suffix))) { return true; }
 
 	uint16_t* path = &scratch->env[0];
@@ -659,7 +693,7 @@ bool webHive(struct BtrcWinWebDiscovery* scratch, int location, const uint16_t* 
 		bool state = i == 0;
 		void* key = webRegistryKey(machine, alternate, state);
 		if (key == null) { continue; }
-		bool found = state && webRegistryValue(scratch, key, webRegistryName("EBWebView"), false) &&
+		bool found = state && webRegistryValue(scratch, key, webWideLiteral("EBWebView"), false) &&
 			webInstalledAt(scratch, suffix);
 		if (!found) { found = webVersionKey(scratch, key, machine, suffix); }
 		RegCloseKey(key);
@@ -696,6 +730,40 @@ int webDiscover(struct BtrcWinWebDiscovery* scratch, const uint16_t* suffix) {
 	return -1;
 }
 
+enum { WEB_LOAD_FAILED, WEB_NO_EXPORT, WEB_RUNTIME_LOADED };
+enum { WEB_NO_HANDLER, WEB_REQUEST_FAILED, WEB_REQUESTED };
+
+// Reuse the discovery buffers for the browser profile. The executable's
+// directory may be read-only. Keep the loader's existing MAX_PATH margin.
+@noThrow
+bool webLaunch(struct BtrcWinWebDiscovery* scratch, int runtime) {
+	int loaded = webLoadRuntime(scratch->dll);
+	if (loaded == WEB_LOAD_FAILED) { return false; }
+	if (loaded == WEB_NO_EXPORT) {
+		webUnloadRuntime();
+		btrcWinFail("EmbeddedBrowserWebView.dll has no CreateWebViewEnvironmentWithOptionsInternal export");
+		return false;
+	}
+	uint32_t limit = webTempLimit();
+	var folder = Span(scratch->joined);
+	var temp = Span(scratch->env);
+	if ((size_t)limit > temp.length) { limit = (uint32_t)temp.length; }
+	uint32_t length = GetTempPathW(limit, scratch->env);
+	if (length == 0U || limit <= 32U || length > limit - 32U ||
+		!webJoin(scratch->env, webWideLiteral("btrc-webview2"), folder)) {
+		webUnloadRuntime();
+		btrcWinFail("the user's temporary folder cannot be found");
+		return false;
+	}
+	int result = webRequestEnvironment(runtime, scratch->joined);
+	// Once WebView2 has received the request, its callbacks can still run.
+	if (result == WEB_NO_HANDLER) {
+		webUnloadRuntime();
+		btrcWinFail("out of memory");
+	}
+	return result == WEB_REQUESTED;
+}
+
 @noThrow
 bool webAsk(struct WebEngine* engine, const uint16_t* suffix) {
 	if (engine->phase != WEB_UNINITIALIZED) { return engine->phase == WEB_READY || engine->phase == WEB_WAITING; }
@@ -707,7 +775,7 @@ bool webAsk(struct WebEngine* engine, const uint16_t* suffix) {
 		return false;
 	}
 	int runtime = webDiscover(scratch, suffix);
-	bool requested = runtime >= 0 && webLaunch(&scratch->dll[0], runtime);
+	bool requested = runtime >= 0 && webLaunch(scratch, runtime);
 	free(scratch);
 	// A synchronous completion has already chosen READY or FAILED.
 	if (engine->phase == WEB_REQUESTING) { engine->phase = requested ? WEB_WAITING : WEB_FAILED; }
@@ -730,9 +798,10 @@ void webReady(struct WebEngine* engine, bool available) {
 	// Starting a controller can close another view. Keep unstarted entries
 	// in the live queue so cancellation can remove them before their turn.
 	for (int i = 0; available && i < waiting->count; i++) {
-		struct WinWebState* web = waiting->items[i];
-		waiting->items[i] = null;
-		btrcWinWebStart(web->host);
+		var items = Span(waiting->items, (size_t)waiting->count);
+		struct WinWebState* web = items.getOr((size_t)i, null);
+		items.trySet((size_t)i, null);
+		if (web != null) { btrcWinWebStart(web->host); }
 	}
 	free(waiting->items);
 	struct WebViews empty = {};
@@ -759,7 +828,7 @@ void webMessage(struct WinWebState* state, const uint16_t* message) {
 	if (web_click(state, message, GetTickCount64())) { return; }
 	char* text = btrcWinNarrow(message);
 	if (text != null) {
-		webReport(state->host, false, 0, text);
+		if (!state->closed) { btrcWinControlPushText(state->host->control, BTRC_SHIM_EVENT_CONTROL_WEB_MESSAGE, 0, text); }
 		free(text);
 	}
 }
@@ -770,7 +839,7 @@ bool webNavigation(struct WinWebState* state, const uint16_t* address, bool allo
 	int outcome = web_decide(state, address, uri, allowedKind, GetTickCount64());
 	if (outcome == WEB_EXTERNAL) { webOpenExternal(address); }
 	if (uri != null) {
-		if (!state->closed) { webReport(state->host, true, outcome, uri); }
+		if (!state->closed) { btrcWinControlPushText(state->host->control, BTRC_SHIM_EVENT_CONTROL_WEB_NAVIGATION, outcome, uri); }
 		free(uri);
 	}
 	return outcome == WEB_ALLOW;
@@ -793,16 +862,20 @@ enum {
 @noThrow void webReleaseStream(void* stream);
 @noThrow void webKeepEnvironment(void* environment);
 @noThrow void webEnvironmentFailure(int32_t result);
-@noThrow bool webAttachController(void* host, void* controller);
-@noThrow void webListen(void* host);
-@noThrow bool webInstallBridge(void* host);
-@noThrow void webShowController(void* host);
-@noThrow void btrcWinWebResize(void* host);
+@noThrow bool webAttachController(struct BtrcWinWeb* host, void* controller);
+@noThrow uint32_t webBrowserProcess(struct BtrcWinWeb* host);
+@noThrow void webIdentifyBrowser(struct BtrcWinWeb* host, uint32_t browser);
+@noThrow void webConfigureView(struct BtrcWinWeb* host);
+@noThrow void webListen(struct BtrcWinWeb* host, int kind);
+@noThrow void webFilterBundle(struct BtrcWinWeb* host);
+@noThrow bool webInstallBridge(struct BtrcWinWeb* host);
+@noThrow void webShowController(struct BtrcWinWeb* host);
+@noThrow void btrcWinWebResize(struct BtrcWinWeb* host);
 @noThrow void webBlockWindow(void* payload);
 @noThrow void webCancelNavigation(void* payload);
 @noThrow uint16_t* webEventText(int kind, void* payload);
 @noThrow void CoTaskMemFree(void* address);
-@noThrow void webDetach(void* host);
+@noThrow void webDetach(struct BtrcWinWeb* host);
 @noThrow bool webRegisterHost();
 
 @noThrow
@@ -844,7 +917,26 @@ void webServe(const struct WinWebState* state, void* payload, const uint16_t* ad
 @noThrow
 void webAttach(struct WinWebState* state, void* controller) {
 	if (controller == null || !webAttachController(state->host, controller) || state->closed) { return; }
-	webListen(state->host);
+	// Only a private UI test session needs to match a browser process
+	// to the view whose input window it owns.
+	uint16_t session[2];
+	var flag = Span(session);
+	if (webEnvironment("BTRC_UI_PRIVATE_SESSION", session, (uint32_t)flag.length) == 1U &&
+			flag.getOr(0, (uint16_t)0) == '1') {
+		uint32_t browser = webBrowserProcess(state->host);
+		if (state->closed) { return; }
+		if (browser != 0U) { webIdentifyBrowser(state->host, browser); }
+	}
+	if (state->closed) { return; }
+	webConfigureView(state->host);
+	int subscriptions[5] = {BTRC_WIN_MESSAGE, BTRC_WIN_STARTING, BTRC_WIN_COMPLETED, BTRC_WIN_NEW_WINDOW, BTRC_WIN_RESOURCE};
+	var events = Span(subscriptions);
+	for (size_t index = 0; index < events.length; index++) {
+		if (state->closed) { return; }
+		webListen(state->host, events.getOr(index, 0));
+	}
+	if (state->closed) { return; }
+	webFilterBundle(state->host);
 	if (state->closed || !webInstallBridge(state->host)) { return; }
 	if (state->closed) { return; }
 	webShowController(state->host);
@@ -914,6 +1006,66 @@ void webClose(struct WebEngine* engine, struct WinWebState* state) {
 }
 
 @noThrow
-void webLoad(struct WinWebState* state, const char* entry) {
-	if (web_load(state, entry)) { webBeginNavigation(state); }
+void webFree(void* data) {
+	struct BtrcWinWeb* web = (struct BtrcWinWeb*)data;
+	webClose(webEngine(), &web->state);
+	btrcWinWebRelease(web);
+}
+
+@noThrow
+struct BtrcShimControl* btrcShimWebCreate(unsigned int id) {
+	var engine = webEngine();
+	if (!webPrepare(engine, webDllSuffix())) { return null; }
+	struct BtrcWinWeb* web = (struct BtrcWinWeb*)calloc((size_t)1, sizeof(struct BtrcWinWeb));
+	if (web == null) { return null; }
+	web->references = 1;
+	web->state.host = web;
+	if (!webCreateHost(web, id)) { free(web); return null; }
+	struct BtrcShimControl* control = web->control;
+	if (!webOpen(engine, &web->state)) {
+		btrcShimControlDestroy(control);
+		btrcWinFail("out of memory");
+		return null;
+	}
+	return control;
+}
+
+@noThrow
+struct WinWebState* webState(struct BtrcShimControl* control) {
+	struct BtrcWinWeb* web = (struct BtrcWinWeb*)btrcWinControlExtension(control);
+	return &web->state;
+}
+
+@noThrow
+void btrcShimWebServeDirectory(struct BtrcShimControl* control, const char* directory) {
+	web_bundle(webState(control), btrcWinWide(directory));
+}
+
+@noThrow
+void btrcShimWebServeFiles(struct BtrcShimControl* control) {
+	web_bundle(webState(control), null);
+}
+
+@noThrow
+void btrcShimWebServeFile(struct BtrcShimControl* control, const char* path, const unsigned char* bytes, unsigned long long length) {
+	// SHCreateMemStream accepts a UINT byte count. Empty files still own
+	// storage, but need no input buffer from the caller.
+	if (path == null || length > 0xffffffffULL || (length != 0ULL && bytes == null)) { return; }
+	webFile(webState(control), path, Span(bytes, (size_t)length));
+}
+
+@noThrow
+void btrcShimWebAllowOrigin(struct BtrcShimControl* control, const char* origin) {
+	web_allow_origin(webState(control), origin);
+}
+
+@noThrow
+void btrcShimWebLoad(struct BtrcShimControl* control, const char* entryPath) {
+	var state = webState(control);
+	if (web_load(state, entryPath)) { webBeginNavigation(state); }
+}
+
+@noThrow
+void btrcShimWebPost(struct BtrcShimControl* control, const char* json) {
+	web_post(webState(control), json);
 }

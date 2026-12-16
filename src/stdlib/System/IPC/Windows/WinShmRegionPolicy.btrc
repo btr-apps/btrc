@@ -2,7 +2,6 @@
 //! section owns only a handle. Publish the mapping after every dependency
 //! has succeeded, and close each handle on the first failure.
 
-@noThrow int btrcShmPortableName(const char* name);
 @noThrow void* calloc(size_t count, size_t bytes);
 @noThrow void free(void* address);
 @noThrow void* winRegionCreate(const uint16_t* name, uint64_t bytes);

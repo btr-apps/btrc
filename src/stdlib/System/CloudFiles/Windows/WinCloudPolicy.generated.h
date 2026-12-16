@@ -3,9 +3,36 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <limits.h>
+#include <string.h>
 
+#ifndef BTRC_FWD_WinCloudTag
+#define BTRC_FWD_WinCloudTag
 typedef struct WinCloudTag WinCloudTag;
+#endif
+#ifndef BTRC_FWD_WinCloudFile
+#define BTRC_FWD_WinCloudFile
 typedef struct WinCloudFile WinCloudFile;
+#endif
+#ifndef BTRC_FWD_WinCloudInspection
+#define BTRC_FWD_WinCloudInspection
+typedef struct WinCloudInspection WinCloudInspection;
+#endif
+#ifndef BTRC_FWD_btrc_Span_char
+#define BTRC_FWD_btrc_Span_char
+typedef struct btrc_Span_char btrc_Span_char;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0
+typedef struct btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0;
+#endif
 
 enum {
     SNAPSHOT,
@@ -18,6 +45,38 @@ enum {
     WIN_CLOUD_IDENTITY = 4096,
     WIN_CLOUD_PROVIDER = 256
 };
+
+#ifndef BTRC_DECL_btrc_Span_char
+#define BTRC_DECL_btrc_Span_char
+struct btrc_Span_char {
+    char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 {
+    const char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0
+struct btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 {
+    uint16_t* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0 {
+    const uint16_t* data;
+    size_t length;
+};
+#endif
 
 struct WinCloudTag {
     bool directory;
@@ -36,13 +95,24 @@ struct WinCloudFile {
     bool reparse;
 };
 
+struct WinCloudInspection {
+    WinCloudFile file;
+    int identityLength;
+    bool dirty;
+};
+
 static inline bool winCloudMatches(void* handle, const uint16_t* path, int mode);
 static inline void* openChecked(const uint16_t* path, int mode);
 static inline bool winCloudRootMatches(void* handle, uint64_t rootId, const uint16_t* name, const void* value, uint32_t bytes, uint32_t available, const char* identity, int length, const uint16_t* provider);
 static inline int winCloudPlaceholder(const uint16_t* root, const uint16_t* path, void* item, int invalid);
 static inline int winCloudChanged(const uint16_t* root, const char* path, int* directory, long long* modified);
-static inline bool winCloudIdentity(const WinCloudFile* file, uint64_t id, uint32_t length, uint32_t available);
+static inline bool winCloudIdentity(WinCloudInspection* inspection, uint64_t id, uint32_t length, uint32_t available, const unsigned char* bytes, char* identity, bool inSync);
+static inline bool winCloudInspect(const uint16_t* path, WinCloudInspection* inspection, char* identity);
 static inline void* winCloudSnapshot(const uint16_t* path, long long fileId, long long size, long long modified);
+static inline bool WinCloudPolicy___btrc_span_copy_from_btrc_Span_char(btrc_Span_char dst, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 src);
+static inline bool WinCloudPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 dst, btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0 src);
+static inline btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 WinCloudPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 span, size_t offset, size_t count, bool* ok);
+static inline btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0 WinCloudPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0(btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0 span, size_t offset, size_t count, bool* ok);
 
 static inline bool winCloudMatches(void* handle, const uint16_t* path, int mode) {
     WinCloudTag tag = (WinCloudTag){0};
@@ -126,30 +196,60 @@ static inline int winCloudPlaceholder(const uint16_t* root, const uint16_t* path
     if (length >= ((size_t)WIN_CLOUD_PATH)) {
         return invalid;
     }
-    (void)(memcpy(parent, root, (length * sizeof(uint16_t))));
-    int leaf = 0;
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 target = (btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0){.data = parent, .length = ((size_t)4096)};
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 __btrc_call_operand_1;
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0 __btrc_call_operand_2;
+    bool __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = target));
+    (void)((__btrc_call_operand_2 = (btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0){.data = root, .length = length}));
+    (void)((__btrc_call_result_3 = WinCloudPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0(__btrc_call_operand_1, __btrc_call_operand_2)));
+    if (!__btrc_call_result_3) {
+        return invalid;
+    }
+    const uint16_t* __btrc_call_operand_4;
+    size_t __btrc_call_operand_5;
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0 __btrc_call_result_6;
+    (void)((__btrc_call_operand_4 = path));
+    (void)((__btrc_call_operand_5 = wcslen(path)));
+    (void)((__btrc_call_result_6 = (btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0){.data = __btrc_call_operand_4, .length = __btrc_call_operand_5}));
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0 relative = __btrc_call_result_6;
+    size_t leaf = 0;
     {
-        int i = 0;
-        for (; (((unsigned int)path[i]) != ((unsigned int)0)); ((void)(i++))) {
-            if (((unsigned int)path[i]) == ((unsigned int)92)) {
-                (void)((leaf = (i + 1)));
+        size_t index = 0;
+        for (; (index < relative.length); ((void)(index++))) {
+            btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0 __btrc_span_7;
+            uint64_t __btrc_span_index_8;
+            uint16_t __btrc_span_fallback_9;
+            if (((unsigned int)((__btrc_span_7 = relative), (__btrc_span_index_8 = index), (__btrc_span_fallback_9 = ((uint16_t)0)), (((__btrc_span_7.data != NULL) && (__btrc_span_index_8 < __btrc_span_7.length)) ? __btrc_span_7.data[__btrc_span_index_8] : __btrc_span_fallback_9))) == ((unsigned int)92)) {
+                (void)((leaf = (index + ((size_t)1))));
             }
         }
     }
-    if (leaf > 0) {
-        if (((size_t)leaf) >= (((size_t)WIN_CLOUD_PATH) - length)) {
+    if (leaf > ((size_t)0)) {
+        if (leaf >= (target.length - length)) {
             return invalid;
         }
-        size_t __btrc_storage_index_1;
-        (void)(((__btrc_storage_index_1 = length), (parent[__btrc_storage_index_1] = 92)));
-        (void)(memcpy(((parent + length) + 1), path, (((size_t)(leaf - 1)) * sizeof(uint16_t))));
-        size_t __btrc_update_old_2;
-        size_t __btrc_update_rhs_3;
-        size_t __btrc_update_new_4;
-        (void)(((__btrc_update_old_2 = length), (__btrc_update_rhs_3 = ((size_t)leaf)), (__btrc_update_new_4 = (__btrc_update_old_2 + __btrc_update_rhs_3)), (length = __btrc_update_new_4), __btrc_update_new_4));
+        btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 __btrc_span_10;
+        size_t __btrc_span_index_11;
+        (void)(((__btrc_span_10 = target), (__btrc_span_index_11 = length), (((__btrc_span_10.data != NULL) && (__btrc_span_index_11 < __btrc_span_10.length)) ? ((__btrc_span_10.data[__btrc_span_index_11] = ((uint16_t)92)), true) : false)));
+        size_t prefix = (leaf - ((size_t)1));
+        btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 __btrc_call_operand_12;
+        btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0 __btrc_call_operand_13;
+        bool __btrc_call_result_14;
+        (void)((__btrc_call_operand_12 = WinCloudPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0(target, (length + ((size_t)1)), prefix, NULL)));
+        (void)((__btrc_call_operand_13 = WinCloudPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0(relative, ((size_t)0), prefix, NULL)));
+        (void)((__btrc_call_result_14 = WinCloudPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0(__btrc_call_operand_12, __btrc_call_operand_13)));
+        if (!__btrc_call_result_14) {
+            return invalid;
+        }
+        size_t __btrc_update_old_15;
+        size_t __btrc_update_rhs_16;
+        size_t __btrc_update_new_17;
+        (void)(((__btrc_update_old_15 = length), (__btrc_update_rhs_16 = leaf), (__btrc_update_new_17 = (__btrc_update_old_15 + __btrc_update_rhs_16)), (length = __btrc_update_new_17), __btrc_update_new_17));
     }
-    size_t __btrc_storage_index_5;
-    (void)(((__btrc_storage_index_5 = length), (parent[__btrc_storage_index_5] = 0)));
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 __btrc_span_18;
+    size_t __btrc_span_index_19;
+    (void)(((__btrc_span_18 = target), (__btrc_span_index_19 = length), (((__btrc_span_18.data != NULL) && (__btrc_span_index_19 < __btrc_span_18.length)) ? ((__btrc_span_18.data[__btrc_span_index_19] = ((uint16_t)0)), true) : false)));
     void* handle = openChecked(parent, DIRECTORY_ONLY);
     if (handle == NULL) {
         return invalid;
@@ -165,31 +265,81 @@ static inline int winCloudChanged(const uint16_t* root, const char* path, int* d
     if (length >= (((size_t)WIN_CLOUD_PATH) - ((size_t)2))) {
         return 1;
     }
-    (void)(memcpy(full, root, (length * sizeof(uint16_t))));
-    size_t __btrc_storage_index_1;
-    (void)(((__btrc_storage_index_1 = length), (full[__btrc_storage_index_1] = 92)));
-    int start = (((int)length) + 1);
-    int __btrc_call_result_2;
-    (void)((__btrc_call_result_2 = cloudWide(path, (full + start), (WIN_CLOUD_PATH - start))));
-    if (__btrc_call_result_2 == 0) {
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 target = (btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0){.data = full, .length = ((size_t)4096)};
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 __btrc_call_operand_1;
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0 __btrc_call_operand_2;
+    bool __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = target));
+    (void)((__btrc_call_operand_2 = (btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0){.data = root, .length = length}));
+    (void)((__btrc_call_result_3 = WinCloudPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0(__btrc_call_operand_1, __btrc_call_operand_2)));
+    if (!__btrc_call_result_3) {
+        return 1;
+    }
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 __btrc_span_4;
+    size_t __btrc_span_index_5;
+    (void)(((__btrc_span_4 = target), (__btrc_span_index_5 = length), (((__btrc_span_4.data != NULL) && (__btrc_span_index_5 < __btrc_span_4.length)) ? ((__btrc_span_4.data[__btrc_span_index_5] = ((uint16_t)92)), true) : false)));
+    size_t start = (length + ((size_t)1));
+    int __btrc_call_result_6;
+    (void)((__btrc_call_result_6 = cloudWide(path, (full + start), ((int)(target.length - start)))));
+    if (__btrc_call_result_6 == 0) {
         return 1;
     }
     {
-        int i = start;
-        for (; (((unsigned int)full[i]) != ((unsigned int)0)); ((void)(i++))) {
-            if (((unsigned int)full[i]) == ((unsigned int)'/')) {
-                int __btrc_storage_index_3;
-                (void)(((__btrc_storage_index_3 = i), (full[__btrc_storage_index_3] = 92)));
+        size_t i = start;
+        for (; (i < target.length); ((void)(i++))) {
+            btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 __btrc_span_7;
+            uint64_t __btrc_span_index_8;
+            uint16_t __btrc_span_fallback_9;
+            uint16_t unit = ((__btrc_span_7 = target), (__btrc_span_index_8 = i), (__btrc_span_fallback_9 = ((uint16_t)0)), (((__btrc_span_7.data != NULL) && (__btrc_span_index_8 < __btrc_span_7.length)) ? __btrc_span_7.data[__btrc_span_index_8] : __btrc_span_fallback_9));
+            if (((unsigned int)unit) == ((unsigned int)0)) {
+                break;
+            }
+            if (((unsigned int)unit) == ((unsigned int)'/')) {
+                btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 __btrc_span_10;
+                size_t __btrc_span_index_11;
+                (void)(((__btrc_span_10 = target), (__btrc_span_index_11 = i), (((__btrc_span_10.data != NULL) && (__btrc_span_index_11 < __btrc_span_10.length)) ? ((__btrc_span_10.data[__btrc_span_index_11] = ((uint16_t)92)), true) : false)));
             }
         }
     }
-    int __btrc_call_result_4;
-    (void)((__btrc_call_result_4 = winCloudDirty(full, directory, modified)));
-    return __btrc_call_result_4;
+    int __btrc_call_result_12;
+    (void)((__btrc_call_result_12 = winCloudDirty(full, directory, modified)));
+    return __btrc_call_result_12;
 }
 
-static inline bool winCloudIdentity(const WinCloudFile* file, uint64_t id, uint32_t length, uint32_t available) {
-    return (((id == file->id) && (((unsigned int)length) <= ((unsigned int)WIN_CLOUD_IDENTITY))) && (length <= available));
+static inline bool winCloudIdentity(WinCloudInspection* inspection, uint64_t id, uint32_t length, uint32_t available, const unsigned char* bytes, char* identity, bool inSync) {
+    if (((id != inspection->file.id) || (((unsigned int)length) > ((unsigned int)WIN_CLOUD_IDENTITY))) || (length > available)) {
+        return false;
+    }
+    btrc_Span_char target = (btrc_Span_char){.data = identity, .length = ((size_t)WIN_CLOUD_IDENTITY)};
+    btrc_Span_char __btrc_call_operand_1;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_2;
+    bool __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = target));
+    (void)((__btrc_call_operand_2 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = ((const char*)bytes), .length = ((size_t)length)}));
+    (void)((__btrc_call_result_3 = WinCloudPolicy___btrc_span_copy_from_btrc_Span_char(__btrc_call_operand_1, __btrc_call_operand_2)));
+    if (!__btrc_call_result_3) {
+        return false;
+    }
+    (void)((inspection->identityLength = ((int)length)));
+    (void)((inspection->dirty = (!inSync)));
+    return true;
+}
+
+static inline bool winCloudInspect(const uint16_t* path, WinCloudInspection* inspection, char* identity) {
+    void* handle = openChecked(path, METADATA);
+    if (handle == NULL) {
+        return false;
+    }
+    bool ok = winCloudFile(handle, (&inspection->file));
+    (void)((inspection->dirty = true));
+    (void)((inspection->identityLength = 0));
+    if (ok && inspection->file.reparse) {
+        bool __btrc_call_result_1;
+        (void)((__btrc_call_result_1 = winCloudBasic(handle, inspection, identity)));
+        (void)((ok = __btrc_call_result_1));
+    }
+    (void)(CloseHandle(handle));
+    return ok;
 }
 
 static inline void* winCloudSnapshot(const uint16_t* path, long long fileId, long long size, long long modified) {
@@ -227,4 +377,58 @@ static inline void* winCloudSnapshot(const uint16_t* path, long long fileId, lon
     }
     (void)(CloseHandle(handle));
     return NULL;
+}
+
+static inline bool WinCloudPolicy___btrc_span_copy_from_btrc_Span_char(btrc_Span_char dst, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 src) {
+    if ((((dst.data == NULL) && (dst.length != 0)) || ((src.data == NULL) && (src.length != 0))) || (src.length > dst.length)) {
+        return false;
+    }
+    if (src.length == 0) {
+        return true;
+    }
+    if (src.length > (((size_t)(-1)) / sizeof(char))) {
+        return false;
+    }
+    (void)(memmove(dst.data, src.data, (src.length * sizeof(char))));
+    return true;
+}
+
+static inline bool WinCloudPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 dst, btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0 src) {
+    if ((((dst.data == NULL) && (dst.length != 0)) || ((src.data == NULL) && (src.length != 0))) || (src.length > dst.length)) {
+        return false;
+    }
+    if (src.length == 0) {
+        return true;
+    }
+    if (src.length > (((size_t)(-1)) / sizeof(uint16_t))) {
+        return false;
+    }
+    (void)(memmove(dst.data, src.data, (src.length * sizeof(uint16_t))));
+    return true;
+}
+
+static inline btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 WinCloudPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 span, size_t offset, size_t count, bool* ok) {
+    if ((((span.data == NULL) && (span.length != 0)) || (offset > span.length)) || (count > (span.length - offset))) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = count};
+}
+
+static inline btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0 WinCloudPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0(btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0 span, size_t offset, size_t count, bool* ok) {
+    if ((((span.data == NULL) && (span.length != 0)) || (offset > span.length)) || (count > (span.length - offset))) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = count};
 }

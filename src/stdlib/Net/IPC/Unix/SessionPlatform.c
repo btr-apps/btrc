@@ -75,12 +75,13 @@ static int listenerInspect(BtrcIpcListener *listener, int *systemError);
 static int listenerRemove(BtrcIpcListener *listener, int *systemError);
 static int listenerBind(BtrcIpcListener *listener, int64_t socketId, const char *path, int backlog, int *systemError);
 
-static int listenerProbe(const char *path, int *systemError) {
-	int probe = btrcIpcCreateSocket();
-	if (probe < 0) { return -1; }
-	int answered = btrcIpcProbe(probe, path, systemError);
-	close(probe);
-	return answered;
+static int64_t openProbe(int *systemError) {
+	(void)systemError;
+	return btrcIpcCreateSocket();
+}
+
+static int probeEndpoint(int64_t probe, const char *path, int *systemError) {
+	return btrcIpcProbe((int)probe, path, systemError);
 }
 
 static int64_t configureSocket(int descriptor, int *systemError) {
@@ -117,16 +118,10 @@ static int checkPeer(int64_t socketId, int *systemError) {
 		? BTRC_IPC_ENDPOINT_OK : BTRC_IPC_ENDPOINT_FOREIGN_PEER;
 }
 
-int btrcIpcSessionPairDescriptors(int *first, int *second, int *systemError) {
+static int openPair(int *first, int *second, int *systemError) {
 	int pair[2];
 	if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0) {
 		*systemError = errno;
-		return -1;
-	}
-	if (!configure(pair[0]) || !configure(pair[1])) {
-		*systemError = errno;
-		close(pair[0]);
-		close(pair[1]);
 		return -1;
 	}
 	*first = pair[0];
@@ -138,11 +133,13 @@ int btrcIpcSessionPairDescriptors(int *first, int *second, int *systemError) {
 
 int btrcIpcPlatformHandleBytes(void) { return 0; }
 
-void *btrcIpcPlatformPeerOpen(int descriptor, int *failed, int *systemError) {
-	*failed = !configure(descriptor);
-	if (*failed) { *systemError = errno; }
-	return NULL;
+static int configurePeer(int descriptor, int *systemError) {
+	if (configure(descriptor)) { return 0; }
+	*systemError = errno;
+	return 1;
 }
+
+static void *peerProcess(int descriptor) { (void)descriptor; return NULL; }
 
 void btrcIpcPlatformPeerClose(void *peer) { (void)peer; }
 
@@ -161,7 +158,16 @@ static int transferError(void) { return errno; }
 static bool transferInterrupted(int error) { return error == EINTR; }
 static bool transferBlocked(int error) { return error == EAGAIN || error == EWOULDBLOCK; }
 static bool transferEnded(int error) { (void)error; return false; }
-static inline bool keepDescriptor(int descriptor, long long *handles, int room, int *count);
+static void receivedDescriptor(int descriptor) {
+#if defined(MSG_CMSG_CLOEXEC)
+	(void)descriptor;
+#else
+	fcntl(descriptor, F_SETFD, FD_CLOEXEC);
+#endif
+}
+
+static inline bool packDescriptors(unsigned char *destination, const long long *handles, int count);
+static inline bool collectDescriptors(const unsigned char *data, size_t bytes, long long *handles, int room, int *count);
 
 #if defined(MSG_NOSIGNAL)
 #define SESSION_SEND_FLAGS MSG_NOSIGNAL
@@ -191,9 +197,10 @@ static int socketSend(int descriptor, const char *first, int firstLength, const 
 		header->cmsg_level = SOL_SOCKET;
 		header->cmsg_type = SCM_RIGHTS;
 		header->cmsg_len = CMSG_LEN(sizeof(int) * (size_t)handleCount);
-		int descriptors[BTRC_IPC_SESSION_HANDLE_LIMIT];
-		for (int i = 0; i < handleCount; i++) { descriptors[i] = (int)handles[i]; }
-		memcpy(CMSG_DATA(header), descriptors, sizeof(int) * (size_t)handleCount);
+		if (!packDescriptors(CMSG_DATA(header), handles, handleCount)) {
+			errno = EMSGSIZE;
+			return -1;
+		}
 	}
 	return (int)sendmsg(descriptor, &message, SESSION_SEND_FLAGS);
 }
@@ -223,14 +230,8 @@ static int socketReceive(int descriptor, char *buffer, int capacity, long long *
 	int overflow = (message.msg_flags & MSG_CTRUNC) != 0;
 	for (struct cmsghdr *header = CMSG_FIRSTHDR(&message); header != NULL; header = CMSG_NXTHDR(&message, header)) {
 		if (header->cmsg_level != SOL_SOCKET || header->cmsg_type != SCM_RIGHTS) { continue; }
-		size_t received = (header->cmsg_len - CMSG_LEN(0)) / sizeof(int);
-		for (size_t i = 0; i < received; i++) {
-			int descriptorIn;
-			memcpy(&descriptorIn, CMSG_DATA(header) + i * sizeof(int), sizeof descriptorIn);
-#if !defined(MSG_CMSG_CLOEXEC)
-			fcntl(descriptorIn, F_SETFD, FD_CLOEXEC);
-#endif
-			if (!keepDescriptor(descriptorIn, handles, handleRoom, handleCount)) { overflow = 1; }
+		if (!collectDescriptors(CMSG_DATA(header), header->cmsg_len - CMSG_LEN(0), handles, handleRoom, handleCount)) {
+			overflow = 1;
 		}
 	}
 	if (overflow) {

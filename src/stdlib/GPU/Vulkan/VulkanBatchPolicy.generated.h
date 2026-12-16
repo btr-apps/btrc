@@ -3,6 +3,8 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <limits.h>
+#include <stdatomic.h>
+#include <string.h>
 
 #ifndef BTRC_FWD_BvkTexelCopy
 #define BTRC_FWD_BvkTexelCopy
@@ -11,6 +13,10 @@ typedef struct BvkTexelCopy BvkTexelCopy;
 #ifndef BTRC_FWD_btrc_Span_BtrcGpuDamageRect
 #define BTRC_FWD_btrc_Span_BtrcGpuDamageRect
 typedef struct btrc_Span_BtrcGpuDamageRect btrc_Span_BtrcGpuDamageRect;
+#endif
+#ifndef BTRC_FWD_btrc_Span_BvkDescriptorBindingKey
+#define BTRC_FWD_btrc_Span_BvkDescriptorBindingKey
+typedef struct btrc_Span_BvkDescriptorBindingKey btrc_Span_BvkDescriptorBindingKey;
 #endif
 #ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t26_b10_666c6f6174p0n0o0a0q1k0
 #define BTRC_FWD_btrc_ZQgb8_5370616ek1t26_b10_666c6f6174p0n0o0a0q1k0
@@ -24,6 +30,22 @@ typedef struct btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 btrc_ZQ
 #define BTRC_FWD_btrc_ZQgb8_5370616ek1t50_b34_4274726347707544616d61676552656374p0n0o0a0q1k0
 typedef struct btrc_ZQgb8_5370616ek1t50_b34_4274726347707544616d61676552656374p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t50_b34_4274726347707544616d61676552656374p0n0o0a0q1k0;
 #endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t62_b46_42766b44657363726970746f7242696e64696e674b6579p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t62_b46_42766b44657363726970746f7242696e64696e674b6579p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t62_b46_42766b44657363726970746f7242696e64696e674b6579p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t62_b46_42766b44657363726970746f7242696e64696e674b6579p0n0o0a0q1k0;
+#endif
+
+enum {
+    VulkanBatchPolicy___btrc_atomic_lock_free_btrc_ZQgb12_41746f6d6963k1t32_b16_75696e7433325f74p0n0o0a0q0k0 = (1 / (_Generic((uint32_t)0, unsigned int: ATOMIC_INT_LOCK_FREE, unsigned long: ATOMIC_LONG_LOCK_FREE, unsigned long long: ATOMIC_LLONG_LOCK_FREE, default: 0) == 2))
+};
+
+enum {
+    VulkanBatchPolicy___btrc_atomic_lock_free_btrc_Atomic_bool = (1 / (ATOMIC_BOOL_LOCK_FREE == 2))
+};
+
+enum {
+    VulkanBatchPolicy___btrc_atomic_lock_free_btrc_ZQgb12_41746f6d6963k1t32_b16_75696e7436345f74p0n0o0a0q0k0 = (1 / (_Generic((uint64_t)0, unsigned int: ATOMIC_INT_LOCK_FREE, unsigned long: ATOMIC_LONG_LOCK_FREE, unsigned long long: ATOMIC_LLONG_LOCK_FREE, default: 0) == 2))
+};
 
 enum {
     BVK_DISPATCH = 1,
@@ -56,6 +78,14 @@ struct btrc_Span_BtrcGpuDamageRect {
 };
 #endif
 
+#ifndef BTRC_DECL_btrc_Span_BvkDescriptorBindingKey
+#define BTRC_DECL_btrc_Span_BvkDescriptorBindingKey
+struct btrc_Span_BvkDescriptorBindingKey {
+    BvkDescriptorBindingKey* data;
+    size_t length;
+};
+#endif
+
 #ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t26_b10_666c6f6174p0n0o0a0q1k0
 #define BTRC_DECL_btrc_ZQgb8_5370616ek1t26_b10_666c6f6174p0n0o0a0q1k0
 struct btrc_ZQgb8_5370616ek1t26_b10_666c6f6174p0n0o0a0q1k0 {
@@ -80,6 +110,14 @@ struct btrc_ZQgb8_5370616ek1t50_b34_4274726347707544616d61676552656374p0n0o0a0q1
 };
 #endif
 
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t62_b46_42766b44657363726970746f7242696e64696e674b6579p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t62_b46_42766b44657363726970746f7242696e64696e674b6579p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t62_b46_42766b44657363726970746f7242696e64696e674b6579p0n0o0a0q1k0 {
+    const BvkDescriptorBindingKey* data;
+    size_t length;
+};
+#endif
+
 struct BvkTexelCopy {
     uint32_t aspect;
     uint32_t texel;
@@ -87,6 +125,7 @@ struct BvkTexelCopy {
 
 static inline BtrcGpuBatch* bvk_batch_begin(BtrcGpuDevice* device, BtrcGpuError* error);
 static inline void bvk_batch_free(BtrcGpuBatch* batch);
+static inline bool bvk_read_stamps(BtrcGpuDevice* device, uint32_t slot, uint64_t generation, uint64_t* begin, uint64_t* end);
 static inline uint64_t bvk_elapsed(BtrcGpuDevice* device, uint64_t begin, uint64_t end, uint64_t previous);
 static inline void* bvk_batch_allocate(BtrcGpuBatch* batch, size_t size);
 static inline bool bvk_batch_reference(BtrcGpuBatch* batch, BvkObject* object);
@@ -136,7 +175,7 @@ static inline uint32_t bvk_pipeline_stage(uint32_t stage);
 static inline const BtrcGpuBoundResource* bvk_bound(const BvkBindings* bindings, uint32_t stage, uint32_t slot);
 static inline void bvk_use_bindings(BvkEncoder* encoder, const BvkBindings* bindings);
 static inline uint64_t bvk_hash_u64(uint64_t hash, uint64_t value);
-static inline uint64_t bvk_descriptor_key_hash(uint64_t layoutId, uint32_t stage, const BvkDescriptorBindingKey* keys, uint32_t count);
+static inline uint64_t bvk_descriptor_key_hash(uint64_t layoutId, uint32_t stage, btrc_ZQgb8_5370616ek1t62_b46_42766b44657363726970746f7242696e64696e674b6579p0n0o0a0q1k0 keys);
 static inline bool bvk_volume(const BtrcGpuTexture* texture);
 static inline void bvk_use_region(BvkEncoder* encoder, const BtrcGpuTextureRegion* region, uint32_t layout, uint32_t access);
 static inline uint32_t bvk_mip_extent(uint32_t extent, uint32_t level);
@@ -145,7 +184,8 @@ static inline void bvk_use_color(BvkEncoder* encoder, BtrcGpuTexture* texture, u
 static inline void bvk_pass_uses(BvkEncoder* encoder, uint32_t position);
 static inline void bvk_encode_uploads(BvkEncoder* encoder);
 static inline void bvk_encode_readbacks(BvkEncoder* encoder);
-static inline BvkDescriptorEntry* bvk_cache_slot(BtrcGpuDevice* device, BvkDescriptorEntry* entries, uint32_t ways, uint64_t hash, uint64_t layoutId, const void* layout, uint32_t stage, const BvkDescriptorBindingKey* keys, uint32_t keyCount, uint64_t submitValue, bool* hit);
+static inline bool bvk_binding_match(const BvkDescriptorEntry* entry, const BvkDescriptorRequest* request);
+static inline BvkDescriptorEntry* bvk_cache_slot(BtrcGpuDevice* device, const BvkDescriptorRequest* request, uint32_t buckets, uint32_t ways, uint64_t hash, uint64_t submitValue, bool* hit);
 static inline void bvk_retire_chunks(BtrcGpuBatch* batch);
 static inline void bvk_drop_references(BtrcGpuBatch* batch);
 static inline void bvk_recycle_batch(BtrcGpuBatch* batch);
@@ -170,6 +210,7 @@ static inline uint32_t bvk_poll_fence(BtrcGpuFence* fence);
 static inline uint32_t bvk_wait_fence(BtrcGpuFence* fence, uint64_t timeoutNanoseconds, BtrcGpuError* error);
 static inline void bvk_fence_destroy(BtrcGpuFence* fence);
 static inline bool bvk_finished_gpu_time(BtrcGpuFence* fence, uint64_t* nanoseconds);
+static inline void bvk_report_execution(BtrcGpuFence* fence, bool hadError);
 static inline bool bvk_fence_gpu_time(BtrcGpuFence* fence, uint64_t* nanoseconds);
 static inline void bvk_return_stamp(btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 slots, uint32_t* count, uint32_t slot);
 static inline uint32_t bvk_take_stamp(btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 slots, uint32_t* count);
@@ -182,7 +223,11 @@ static inline BtrcGpuFence* bvk_batch_submit(BtrcGpuBatch* batch, BtrcGpuError* 
 static inline void bvk_clear_color(VkClearColorValue* clear, btrc_ZQgb8_5370616ek1t26_b10_666c6f6174p0n0o0a0q1k0 channels, uint32_t numeric);
 static inline bool bvk_encode_render_begin(BvkEncoder* encoder, uint32_t position, BtrcGpuError* error);
 static inline void bvk_return_handles(BtrcGpuBatch* batch);
+static inline bool bvk_pool_full(int32_t result);
 static inline bool bvk_descriptor_set(BvkEncoder* encoder, BvkDescriptorRequest* request, BtrcGpuError* error);
+static inline bool bvk_transient_set(BvkEncoder* encoder, BvkDescriptorRequest* request, BtrcGpuError* error);
+static inline bool bvk_descriptor_cache_acquire(BvkEncoder* encoder, BvkDescriptorRequest* request, uint32_t buckets, uint32_t ways, BtrcGpuError* error);
+static inline bool VulkanBatchPolicy___btrc_span_copy_from_btrc_Span_BvkDescriptorBindingKey(btrc_Span_BvkDescriptorBindingKey dst, btrc_ZQgb8_5370616ek1t62_b46_42766b44657363726970746f7242696e64696e674b6579p0n0o0a0q1k0 src);
 static inline BtrcGpuDamageRect VulkanBatchPolicy___btrc_span_rt_get_btrc_Span_BtrcGpuDamageRect(btrc_Span_BtrcGpuDamageRect span, size_t index);
 static inline float VulkanBatchPolicy___btrc_span_rt_get_btrc_ZQgb8_5370616ek1t26_b10_666c6f6174p0n0o0a0q1k0(btrc_ZQgb8_5370616ek1t26_b10_666c6f6174p0n0o0a0q1k0 span, size_t index);
 static inline uint32_t VulkanBatchPolicy___btrc_span_rt_get_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 span, size_t index);
@@ -237,6 +282,47 @@ static inline void bvk_batch_free(BtrcGpuBatch* batch) {
     }
     (void)(free(batch->commands));
     (void)(free(batch));
+}
+
+static inline bool bvk_read_stamps(BtrcGpuDevice* device, uint32_t slot, uint64_t generation, uint64_t* begin, uint64_t* end) {
+    uint32_t __btrc_call_operand_1;
+    uint32_t __btrc_call_operand_2;
+    bool __btrc_call_result_3;
+    bool __btrc_cond_value_4;
+    (void)((__btrc_call_operand_1 = slot));
+    (void)((__btrc_call_operand_2 = bvk_query_capacity()));
+    (void)((__btrc_call_result_3 = (__btrc_call_operand_1 >= __btrc_call_operand_2)));
+    __btrc_cond_value_4 = (!(!__btrc_call_result_3));
+    if (!__btrc_cond_value_4) {
+        bool __btrc_call_result_5;
+        (void)((__btrc_call_result_5 = bvk_lost(device)));
+        __btrc_cond_value_4 = (!(!__btrc_call_result_5));
+    }
+    if (__btrc_cond_value_4) {
+        return false;
+    }
+    _Atomic(uint64_t)* current = bvk_query_word(device, slot);
+    uint64_t __btrc_call_operand_6;
+    uint64_t __btrc_call_operand_7;
+    bool __btrc_call_result_8;
+    if ((__btrc_call_operand_6 = atomic_load_explicit((&current[0]), memory_order_acquire)), (__btrc_call_operand_7 = generation), (__btrc_call_result_8 = (__btrc_call_operand_6 != __btrc_call_operand_7)), __btrc_call_result_8) {
+        return false;
+    }
+    uint64_t stamps[2];
+    bool __btrc_call_result_9;
+    (void)((__btrc_call_result_9 = bvk_query_stamps(device, slot, stamps)));
+    if (!__btrc_call_result_9) {
+        return false;
+    }
+    uint64_t __btrc_call_operand_10;
+    uint64_t __btrc_call_operand_11;
+    bool __btrc_call_result_12;
+    if ((__btrc_call_operand_10 = atomic_load_explicit((&current[0]), memory_order_acquire)), (__btrc_call_operand_11 = generation), (__btrc_call_result_12 = (__btrc_call_operand_10 != __btrc_call_operand_11)), __btrc_call_result_12) {
+        return false;
+    }
+    (void)(((*begin) = (stamps[0] & device->timestampMask)));
+    (void)(((*end) = (stamps[1] & device->timestampMask)));
+    return true;
 }
 
 static inline uint64_t bvk_elapsed(BtrcGpuDevice* device, uint64_t begin, uint64_t end, uint64_t previous) {
@@ -1623,7 +1709,7 @@ static inline uint64_t bvk_hash_u64(uint64_t hash, uint64_t value) {
     return hash;
 }
 
-static inline uint64_t bvk_descriptor_key_hash(uint64_t layoutId, uint32_t stage, const BvkDescriptorBindingKey* keys, uint32_t count) {
+static inline uint64_t bvk_descriptor_key_hash(uint64_t layoutId, uint32_t stage, btrc_ZQgb8_5370616ek1t62_b46_42766b44657363726970746f7242696e64696e674b6579p0n0o0a0q1k0 keys) {
     uint64_t hash = ((uint64_t)14695981039346656037ULL);
     uint64_t __btrc_call_result_1;
     (void)((__btrc_call_result_1 = bvk_hash_u64(hash, layoutId)));
@@ -1632,24 +1718,24 @@ static inline uint64_t bvk_descriptor_key_hash(uint64_t layoutId, uint32_t stage
     (void)((__btrc_call_result_2 = bvk_hash_u64(hash, stage)));
     (void)((hash = __btrc_call_result_2));
     uint64_t __btrc_call_result_3;
-    (void)((__btrc_call_result_3 = bvk_hash_u64(hash, count)));
+    (void)((__btrc_call_result_3 = bvk_hash_u64(hash, ((uint64_t)keys.length))));
     (void)((hash = __btrc_call_result_3));
-    {
-        uint32_t index = 0;
-        for (; (index < count); ((void)(index++))) {
-            uint64_t __btrc_call_result_4;
-            (void)((__btrc_call_result_4 = bvk_hash_u64(hash, (((unsigned long long)(((uint64_t)keys[index].slot) << 32)) | ((unsigned long long)((uint64_t)keys[index].kind))))));
-            (void)((hash = __btrc_call_result_4));
-            uint64_t __btrc_call_result_5;
-            (void)((__btrc_call_result_5 = bvk_hash_u64(hash, keys[index].primary)));
-            (void)((hash = __btrc_call_result_5));
-            uint64_t __btrc_call_result_6;
-            (void)((__btrc_call_result_6 = bvk_hash_u64(hash, keys[index].secondary)));
-            (void)((hash = __btrc_call_result_6));
-            uint64_t __btrc_call_result_7;
-            (void)((__btrc_call_result_7 = bvk_hash_u64(hash, keys[index].range)));
-            (void)((hash = __btrc_call_result_7));
-        }
+    btrc_ZQgb8_5370616ek1t62_b46_42766b44657363726970746f7242696e64696e674b6579p0n0o0a0q1k0 __span_4 = keys;
+    for (size_t __i_5 = 0; (__i_5 < __span_4.length); (__i_5++)) {
+        const BvkDescriptorBindingKey key = __span_4.data[__i_5];
+        (void)(key);
+        uint64_t __btrc_call_result_6;
+        (void)((__btrc_call_result_6 = bvk_hash_u64(hash, (((unsigned long long)(((uint64_t)key.slot) << 32)) | ((unsigned long long)((uint64_t)key.kind))))));
+        (void)((hash = __btrc_call_result_6));
+        uint64_t __btrc_call_result_7;
+        (void)((__btrc_call_result_7 = bvk_hash_u64(hash, key.primary)));
+        (void)((hash = __btrc_call_result_7));
+        uint64_t __btrc_call_result_8;
+        (void)((__btrc_call_result_8 = bvk_hash_u64(hash, key.secondary)));
+        (void)((hash = __btrc_call_result_8));
+        uint64_t __btrc_call_result_9;
+        (void)((__btrc_call_result_9 = bvk_hash_u64(hash, key.range)));
+        (void)((hash = __btrc_call_result_9));
     }
     return hash;
 }
@@ -1837,13 +1923,37 @@ static inline void bvk_encode_readbacks(BvkEncoder* encoder) {
     return;
 }
 
-static inline BvkDescriptorEntry* bvk_cache_slot(BtrcGpuDevice* device, BvkDescriptorEntry* entries, uint32_t ways, uint64_t hash, uint64_t layoutId, const void* layout, uint32_t stage, const BvkDescriptorBindingKey* keys, uint32_t keyCount, uint64_t submitValue, bool* hit) {
+static inline bool bvk_binding_match(const BvkDescriptorEntry* entry, const BvkDescriptorRequest* request) {
+    btrc_ZQgb8_5370616ek1t62_b46_42766b44657363726970746f7242696e64696e674b6579p0n0o0a0q1k0 keys = (btrc_ZQgb8_5370616ek1t62_b46_42766b44657363726970746f7242696e64696e674b6579p0n0o0a0q1k0){.data = request->keys, .length = request->count};
+    uint32_t index = 0U;
+    btrc_ZQgb8_5370616ek1t62_b46_42766b44657363726970746f7242696e64696e674b6579p0n0o0a0q1k0 __span_1 = keys;
+    for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
+        const BvkDescriptorBindingKey key = __span_1.data[__i_2];
+        (void)(key);
+        BvkDescriptorBindingKey saved = entry->bindings[index];
+        if (((((key.slot != saved.slot) || (key.kind != saved.kind)) || (key.primary != saved.primary)) || (key.secondary != saved.secondary)) || (key.range != saved.range)) {
+            return false;
+        }
+        (void)((index++));
+    }
+    return true;
+}
+
+static inline BvkDescriptorEntry* bvk_cache_slot(BtrcGpuDevice* device, const BvkDescriptorRequest* request, uint32_t buckets, uint32_t ways, uint64_t hash, uint64_t submitValue, bool* hit) {
+    uint32_t base = (((unsigned int)(((unsigned int)((uint32_t)hash)) & ((unsigned int)(((unsigned int)buckets) - ((unsigned int)1U))))) * ((unsigned int)ways));
     BvkDescriptorEntry* victim = NULL;
     {
         uint32_t way = 0;
         for (; (way < ways); ((void)(way++))) {
-            BvkDescriptorEntry* entry = (&entries[way]);
-            if (((((entry->used && (entry->hash == hash)) && (entry->layoutId == layoutId)) && (entry->stage == stage)) && (entry->bindingCount == keyCount)) && ((((unsigned int)keyCount) == ((unsigned int)0)) || (memcmp(entry->bindings, keys, (((size_t)keyCount) * sizeof(BvkDescriptorBindingKey))) == 0))) {
+            BvkDescriptorEntry* entry = (&device->descriptorCache[(base + way)]);
+            bool __btrc_cond_value_1;
+            __btrc_cond_value_1 = (!(!((((entry->used && (entry->hash == hash)) && (entry->layoutId == request->layoutId)) && (entry->stage == request->stage)) && (entry->bindingCount == request->count))));
+            if (__btrc_cond_value_1) {
+                bool __btrc_call_result_2;
+                (void)((__btrc_call_result_2 = bvk_binding_match(entry, request)));
+                __btrc_cond_value_1 = (!(!__btrc_call_result_2));
+            }
+            if (__btrc_cond_value_1) {
                 (void)((entry->lastValue = submitValue));
                 (void)(((*hit) = true));
                 return entry;
@@ -1851,26 +1961,26 @@ static inline BvkDescriptorEntry* bvk_cache_slot(BtrcGpuDevice* device, BvkDescr
             if (!entry->used) {
                 (void)((victim = entry));
             } else {
-                bool __btrc_cond_value_3;
-                __btrc_cond_value_3 = (!(!(victim == NULL)));
-                if (__btrc_cond_value_3) {
-                    bool __btrc_call_result_4;
-                    (void)((__btrc_call_result_4 = bvk_submission_complete(device, entry->lastValue)));
-                    __btrc_cond_value_3 = (!(!__btrc_call_result_4));
+                bool __btrc_cond_value_5;
+                __btrc_cond_value_5 = (!(!(victim == NULL)));
+                if (__btrc_cond_value_5) {
+                    bool __btrc_call_result_6;
+                    (void)((__btrc_call_result_6 = bvk_submission_complete(device, entry->lastValue)));
+                    __btrc_cond_value_5 = (!(!__btrc_call_result_6));
                 }
-                if (__btrc_cond_value_3) {
+                if (__btrc_cond_value_5) {
                     (void)((victim = entry));
                 } else {
-                    bool __btrc_cond_value_1;
-                    __btrc_cond_value_1 = (!(!((victim != NULL) && victim->used)));
-                    if (__btrc_cond_value_1) {
-                        bool __btrc_call_result_2;
-                        (void)((__btrc_call_result_2 = bvk_submission_complete(device, entry->lastValue)));
-                        __btrc_cond_value_1 = (!(!__btrc_call_result_2));
+                    bool __btrc_cond_value_3;
+                    __btrc_cond_value_3 = (!(!((victim != NULL) && victim->used)));
+                    if (__btrc_cond_value_3) {
+                        bool __btrc_call_result_4;
+                        (void)((__btrc_call_result_4 = bvk_submission_complete(device, entry->lastValue)));
+                        __btrc_cond_value_3 = (!(!__btrc_call_result_4));
                     }
-                    if (__btrc_cond_value_1) {
-                        bool entrySame = bvk_same_layout(entry, layout);
-                        bool victimSame = bvk_same_layout(victim, layout);
+                    if (__btrc_cond_value_3) {
+                        bool entrySame = bvk_same_layout(entry, request);
+                        bool victimSame = bvk_same_layout(victim, request);
                         if ((entrySame && (!victimSame)) || ((entrySame == victimSame) && (entry->lastValue < victim->lastValue))) {
                             (void)((victim = entry));
                         }
@@ -2407,7 +2517,15 @@ static inline BtrcGpuFence* bvk_fence_take(BtrcGpuDevice* device) {
     (void)((__btrc_call_result_3 = bvk_query_capacity()));
     (void)((__btrc_call_result_2 = (__btrc_call_operand_1->querySlot = __btrc_call_result_3)));
     (void)(__btrc_call_result_2);
-    (void)(bvk_init_fence(fence));
+    _Atomic(uint32_t)* __btrc_call_result_4;
+    (void)((__btrc_call_result_4 = bvk_fence_refs(fence)));
+    (void)(atomic_init((&__btrc_call_result_4[0]), 1U));
+    _Atomic(bool)* __btrc_call_result_5;
+    (void)((__btrc_call_result_5 = bvk_fence_report(fence)));
+    (void)(atomic_init((&__btrc_call_result_5[0]), false));
+    _Atomic(uint64_t)* __btrc_call_result_6;
+    (void)((__btrc_call_result_6 = bvk_fence_time(fence)));
+    (void)(atomic_init((&__btrc_call_result_6[0]), (~((uint64_t)0))));
     return fence;
 }
 
@@ -2415,9 +2533,9 @@ static inline void bvk_fence_give(BtrcGpuFence* fence) {
     bool __btrc_cond_value_1;
     __btrc_cond_value_1 = (!(!(fence == NULL)));
     if (!__btrc_cond_value_1) {
-        bool __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = bvk_last_fence_ref(fence)));
-        __btrc_cond_value_1 = (!(!(!__btrc_call_result_2)));
+        _Atomic(uint32_t)* __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = bvk_fence_refs(fence)));
+        __btrc_cond_value_1 = (!(!(((unsigned int)atomic_fetch_sub_explicit((&__btrc_call_result_2[0]), 1U, memory_order_acq_rel)) != ((unsigned int)1U))));
     }
     if (__btrc_cond_value_1) {
         return;
@@ -2448,19 +2566,23 @@ static inline void bvk_save_timestamps(BtrcGpuBatch* batch) {
     BtrcGpuDevice* device = batch->device;
     uint64_t begin = 0;
     uint64_t end = 0;
-    bool __btrc_cond_value_1;
-    __btrc_cond_value_1 = (!(!(fence != NULL)));
-    if (__btrc_cond_value_1) {
-        bool __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = bvk_read_stamps(device, fence->querySlot, fence->queryGeneration, (&begin), (&end))));
-        __btrc_cond_value_1 = (!(!__btrc_call_result_2));
+    bool __btrc_cond_value_3;
+    __btrc_cond_value_3 = (!(!(fence != NULL)));
+    if (__btrc_cond_value_3) {
+        bool __btrc_call_result_4;
+        (void)((__btrc_call_result_4 = bvk_read_stamps(device, fence->querySlot, fence->queryGeneration, (&begin), (&end))));
+        __btrc_cond_value_3 = (!(!__btrc_call_result_4));
     }
-    if (__btrc_cond_value_1) {
+    if (__btrc_cond_value_3) {
         uint64_t ns = bvk_elapsed(device, begin, end, device->lastStampEnd);
-        (void)(bvk_save_ns(fence, ns));
+        _Atomic(uint64_t)* __btrc_call_result_1;
+        (void)((__btrc_call_result_1 = bvk_fence_time(fence)));
+        (void)(atomic_store_explicit((&__btrc_call_result_1[0]), ns, memory_order_release));
         (void)((device->lastStampEnd = end));
         if ((batch->next != NULL) && (batch->next->submission != NULL)) {
-            (void)(bvk_save_previous(batch->next->submission, end));
+            _Atomic(uint64_t)* __btrc_call_result_2;
+            (void)((__btrc_call_result_2 = bvk_fence_previous(batch->next->submission)));
+            (void)(atomic_store_explicit((&__btrc_call_result_2[0]), end, memory_order_release));
         }
     }
     return;
@@ -2660,30 +2782,34 @@ static inline void bvk_fence_destroy(BtrcGpuFence* fence) {
 }
 
 static inline bool bvk_finished_gpu_time(BtrcGpuFence* fence, uint64_t* nanoseconds) {
-    uint64_t ns = bvk_elapsed_ns(fence);
+    _Atomic(uint64_t)* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = bvk_fence_time(fence)));
+    uint64_t ns = atomic_load_explicit((&__btrc_call_result_1[0]), memory_order_acquire);
     if (ns == (~((uint64_t)0))) {
         uint64_t begin = 0;
         uint64_t end = 0;
-        bool __btrc_call_result_5;
-        (void)((__btrc_call_result_5 = bvk_read_stamps(fence->device, fence->querySlot, fence->queryGeneration, (&begin), (&end))));
-        if (__btrc_call_result_5) {
+        bool __btrc_call_result_6;
+        (void)((__btrc_call_result_6 = bvk_read_stamps(fence->device, fence->querySlot, fence->queryGeneration, (&begin), (&end))));
+        if (__btrc_call_result_6) {
             uint64_t unused = 0;
             uint64_t previous = 0;
-            bool __btrc_call_result_2;
-            (void)((__btrc_call_result_2 = bvk_read_stamps(fence->device, fence->previousSlot, fence->previousGeneration, (&unused), (&previous))));
-            if (!__btrc_call_result_2) {
-                uint64_t __btrc_call_result_1;
-                (void)((__btrc_call_result_1 = bvk_previous_end(fence)));
-                (void)((previous = __btrc_call_result_1));
+            bool __btrc_call_result_3;
+            (void)((__btrc_call_result_3 = bvk_read_stamps(fence->device, fence->previousSlot, fence->previousGeneration, (&unused), (&previous))));
+            if (!__btrc_call_result_3) {
+                _Atomic(uint64_t)* __btrc_call_result_2;
+                (void)((__btrc_call_result_2 = bvk_fence_previous(fence)));
+                (void)((previous = atomic_load_explicit((&__btrc_call_result_2[0]), memory_order_acquire)));
             }
             uint64_t measured = bvk_elapsed(fence->device, begin, end, previous);
-            uint64_t __btrc_call_result_3;
-            (void)((__btrc_call_result_3 = bvk_publish_ns(fence, measured)));
-            (void)((ns = __btrc_call_result_3));
+            _Atomic(uint64_t)* __btrc_call_result_4;
+            (void)((__btrc_call_result_4 = bvk_fence_time(fence)));
+            if (atomic_compare_exchange_strong_explicit((&__btrc_call_result_4[0]), (&ns), measured, memory_order_seq_cst, memory_order_seq_cst)) {
+                (void)((ns = measured));
+            }
         } else {
-            uint64_t __btrc_call_result_4;
-            (void)((__btrc_call_result_4 = bvk_elapsed_ns(fence)));
-            (void)((ns = __btrc_call_result_4));
+            _Atomic(uint64_t)* __btrc_call_result_5;
+            (void)((__btrc_call_result_5 = bvk_fence_time(fence)));
+            (void)((ns = atomic_load_explicit((&__btrc_call_result_5[0]), memory_order_acquire)));
         }
     }
     if (ns == (~((uint64_t)0))) {
@@ -2691,6 +2817,20 @@ static inline bool bvk_finished_gpu_time(BtrcGpuFence* fence, uint64_t* nanoseco
     }
     (void)(((*nanoseconds) = ((uint64_t)ns)));
     return true;
+}
+
+static inline void bvk_report_execution(BtrcGpuFence* fence, bool hadError) {
+    _Atomic(bool)* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = bvk_fence_report(fence)));
+    if (!atomic_exchange_explicit((&__btrc_call_result_1[0]), false, memory_order_acq_rel)) {
+        return;
+    }
+    uint64_t ns = (~((uint64_t)0));
+    if (!hadError) {
+        (void)(bvk_finished_gpu_time(fence, (&ns)));
+    }
+    (void)(btrcGpuTelemetryEmitExecution(ns, hadError));
+    return;
 }
 
 static inline bool bvk_fence_gpu_time(BtrcGpuFence* fence, uint64_t* nanoseconds) {
@@ -2753,37 +2893,40 @@ static inline bool bvk_encode(BvkEncoder* encoder, BtrcGpuError* error) {
         (void)((__btrc_call_result_6 = bvk_take_stamp(__btrc_call_operand_4, __btrc_call_operand_5)));
         (void)((__btrc_call_result_7 = (__btrc_call_operand_3->querySlot = __btrc_call_result_6)));
         (void)(__btrc_call_result_7);
+        _Atomic(uint64_t)* __btrc_call_result_8;
+        (void)((__btrc_call_result_8 = bvk_query_word(device, batch->querySlot)));
+        (void)(atomic_fetch_add_explicit((&__btrc_call_result_8[0]), ((uint64_t)1), memory_order_acq_rel));
         (void)(bvk_start_stamp(encoder, batch->querySlot));
     }
     (void)(bvk_encode_uploads(encoder));
     {
         uint32_t position = 0;
         for (; (position < encoder->batch->commandCount); ((void)(position++))) {
-            bool __btrc_call_result_8;
-            (void)((__btrc_call_result_8 = bvk_encode_command(encoder, position, error)));
-            if (!__btrc_call_result_8) {
+            bool __btrc_call_result_9;
+            (void)((__btrc_call_result_9 = bvk_encode_command(encoder, position, error)));
+            if (!__btrc_call_result_9) {
                 return false;
             }
         }
     }
     (void)(bvk_encode_readbacks(encoder));
     (void)(bvk_host_barrier(encoder));
-    uint32_t __btrc_call_operand_9;
     uint32_t __btrc_call_operand_10;
-    bool __btrc_call_result_11;
-    (void)((__btrc_call_operand_9 = batch->querySlot));
-    (void)((__btrc_call_operand_10 = bvk_query_capacity()));
-    (void)((__btrc_call_result_11 = (__btrc_call_operand_9 < __btrc_call_operand_10)));
-    if (__btrc_call_result_11) {
+    uint32_t __btrc_call_operand_11;
+    bool __btrc_call_result_12;
+    (void)((__btrc_call_operand_10 = batch->querySlot));
+    (void)((__btrc_call_operand_11 = bvk_query_capacity()));
+    (void)((__btrc_call_result_12 = (__btrc_call_operand_10 < __btrc_call_operand_11)));
+    if (__btrc_call_result_12) {
         (void)(bvk_end_stamp(encoder, batch->querySlot));
     }
     if (encoder->exhausted) {
         (void)(bvk_batch_error(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory encoding a batch"));
         return false;
     }
-    bool __btrc_call_result_12;
-    (void)((__btrc_call_result_12 = bvk_end_commands(encoder, error)));
-    return __btrc_call_result_12;
+    bool __btrc_call_result_13;
+    (void)((__btrc_call_result_13 = bvk_end_commands(encoder, error)));
+    return __btrc_call_result_13;
 }
 
 static inline bool bvk_reserve_semaphores(BvkEncoder* encoder) {
@@ -2998,9 +3141,9 @@ static inline BtrcGpuFence* bvk_batch_submit(BtrcGpuBatch* batch, BtrcGpuError* 
     (void)((__btrc_call_operand_16 = bvk_query_capacity()));
     (void)((__btrc_call_result_17 = (__btrc_call_operand_15 < __btrc_call_operand_16)));
     if (__btrc_call_result_17) {
-        uint64_t __btrc_call_result_19;
-        (void)((__btrc_call_result_19 = bvk_stamp_generation(device, batch->querySlot)));
-        __btrc_cond_value_18 = __btrc_call_result_19;
+        _Atomic(uint64_t)* __btrc_call_result_19;
+        (void)((__btrc_call_result_19 = bvk_query_word(device, batch->querySlot)));
+        __btrc_cond_value_18 = atomic_load_explicit((&__btrc_call_result_19[0]), memory_order_seq_cst);
     } else {
         __btrc_cond_value_18 = ((uint64_t)0);
     }
@@ -3030,24 +3173,32 @@ static inline BtrcGpuFence* bvk_batch_submit(BtrcGpuBatch* batch, BtrcGpuError* 
     (void)((__btrc_call_result_25 = bvk_sync_retain(sync)));
     (void)((__btrc_call_result_24 = (__btrc_call_operand_23->sync = __btrc_call_result_25)));
     (void)(__btrc_call_result_24);
-    (void)(bvk_publish_fence(fence, report, device->lastStampEnd));
+    _Atomic(uint32_t)* __btrc_call_result_26;
+    (void)((__btrc_call_result_26 = bvk_fence_refs(fence)));
+    (void)(atomic_store_explicit((&__btrc_call_result_26[0]), 2U, memory_order_relaxed));
+    _Atomic(bool)* __btrc_call_result_27;
+    (void)((__btrc_call_result_27 = bvk_fence_report(fence)));
+    (void)(atomic_store_explicit((&__btrc_call_result_27[0]), report, memory_order_relaxed));
+    _Atomic(uint64_t)* __btrc_call_result_28;
+    (void)((__btrc_call_result_28 = bvk_fence_previous(fence)));
+    (void)(atomic_init((&__btrc_call_result_28[0]), device->lastStampEnd));
     (void)((batch->submission = fence));
     (void)((batch->submittedToQueue = true));
     (void)((batch->next = NULL));
     BtrcGpuFence* prior = ((device->pendingTail != NULL) ? device->pendingTail->submission : NULL);
-    BtrcGpuFence* __btrc_call_operand_26;
-    uint32_t __btrc_call_result_27;
-    (void)((__btrc_call_operand_26 = fence));
-    uint32_t __btrc_cond_value_28;
+    BtrcGpuFence* __btrc_call_operand_29;
+    uint32_t __btrc_call_result_30;
+    (void)((__btrc_call_operand_29 = fence));
+    uint32_t __btrc_cond_value_31;
     if (prior != NULL) {
-        __btrc_cond_value_28 = prior->querySlot;
+        __btrc_cond_value_31 = prior->querySlot;
     } else {
-        uint32_t __btrc_call_result_29;
-        (void)((__btrc_call_result_29 = bvk_query_capacity()));
-        __btrc_cond_value_28 = __btrc_call_result_29;
+        uint32_t __btrc_call_result_32;
+        (void)((__btrc_call_result_32 = bvk_query_capacity()));
+        __btrc_cond_value_31 = __btrc_call_result_32;
     }
-    (void)((__btrc_call_result_27 = (__btrc_call_operand_26->previousSlot = __btrc_cond_value_28)));
-    (void)(__btrc_call_result_27);
+    (void)((__btrc_call_result_30 = (__btrc_call_operand_29->previousSlot = __btrc_cond_value_31)));
+    (void)(__btrc_call_result_30);
     (void)((fence->previousGeneration = ((prior != NULL) ? prior->queryGeneration : ((uint64_t)0))));
     if (device->pendingTail != NULL) {
         (void)((device->pendingTail->next = batch));
@@ -3266,31 +3417,37 @@ static inline void bvk_return_handles(BtrcGpuBatch* batch) {
     return;
 }
 
+static inline bool bvk_pool_full(int32_t result) {
+    return ((((int)result) == ((int)VK_ERROR_OUT_OF_POOL_MEMORY)) || (((int)result) == ((int)VK_ERROR_FRAGMENTED_POOL)));
+}
+
 static inline bool bvk_descriptor_set(BvkEncoder* encoder, BvkDescriptorRequest* request, BtrcGpuError* error) {
     BtrcGpuBatch* batch = encoder->batch;
     BtrcGpuDevice* device = encoder->device;
     if (((unsigned int)batch->descriptorPoolCount) > ((unsigned int)0)) {
-        int32_t result = bvk_allocate_set(batch, request);
+        int32_t result = bvk_allocate_set(batch, request, false);
         if (((int)result) == ((int)0)) {
             return true;
         }
-        if ((((int)result) != ((int)VK_ERROR_OUT_OF_POOL_MEMORY)) && (((int)result) != ((int)VK_ERROR_FRAGMENTED_POOL))) {
+        bool __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = bvk_pool_full(result)));
+        if (!__btrc_call_result_2) {
             bool __btrc_call_result_1;
             (void)((__btrc_call_result_1 = bvk_check_set(device, result, error)));
             return __btrc_call_result_1;
         }
     }
-    void* __btrc_call_operand_2;
-    uint32_t* __btrc_call_operand_3;
-    unsigned int __btrc_call_operand_4;
-    size_t __btrc_call_operand_5;
-    void* __btrc_call_result_6;
-    (void)((__btrc_call_operand_2 = batch->descriptorPools));
-    (void)((__btrc_call_operand_3 = (&batch->descriptorPoolCapacity)));
-    (void)((__btrc_call_operand_4 = (((unsigned int)batch->descriptorPoolCount) + ((unsigned int)1U))));
-    (void)((__btrc_call_operand_5 = bvk_descriptor_pool_width()));
-    (void)((__btrc_call_result_6 = bvk_grow(__btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5)));
-    void* grown = __btrc_call_result_6;
+    void* __btrc_call_operand_3;
+    uint32_t* __btrc_call_operand_4;
+    unsigned int __btrc_call_operand_5;
+    size_t __btrc_call_operand_6;
+    void* __btrc_call_result_7;
+    (void)((__btrc_call_operand_3 = batch->descriptorPools));
+    (void)((__btrc_call_operand_4 = (&batch->descriptorPoolCapacity)));
+    (void)((__btrc_call_operand_5 = (((unsigned int)batch->descriptorPoolCount) + ((unsigned int)1U))));
+    (void)((__btrc_call_operand_6 = bvk_descriptor_pool_width()));
+    (void)((__btrc_call_result_7 = bvk_grow(__btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6)));
+    void* grown = __btrc_call_result_7;
     if (grown == NULL) {
         (void)(bvk_batch_error(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory taking a descriptor pool"));
         return false;
@@ -3300,22 +3457,138 @@ static inline bool bvk_descriptor_set(BvkEncoder* encoder, BvkDescriptorRequest*
         (void)((device->freeDescriptorPoolCount--));
         (void)(bvk_take_pool(batch, device->freeDescriptorPoolCount));
     } else {
-        bool __btrc_call_result_7;
-        (void)((__btrc_call_result_7 = bvk_create_pool(batch, error)));
-        if (!__btrc_call_result_7) {
+        BtrcGpuDevice* __btrc_call_operand_8;
+        int __btrc_call_operand_9;
+        char* __btrc_call_operand_10;
+        BtrcGpuError* __btrc_call_operand_11;
+        bool __btrc_call_result_12;
+        (void)((__btrc_call_operand_8 = device));
+        (void)((__btrc_call_operand_9 = bvk_create_pool(batch, false)));
+        (void)((__btrc_call_operand_10 = "vkCreateDescriptorPool"));
+        (void)((__btrc_call_operand_11 = error));
+        (void)((__btrc_call_result_12 = bvk_check(__btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11)));
+        if (!__btrc_call_result_12) {
             return false;
         }
     }
     (void)((batch->descriptorPoolCount++));
-    BtrcGpuDevice* __btrc_call_operand_8;
-    int32_t __btrc_call_operand_9;
-    BtrcGpuError* __btrc_call_operand_10;
-    bool __btrc_call_result_11;
-    (void)((__btrc_call_operand_8 = device));
-    (void)((__btrc_call_operand_9 = bvk_allocate_set(batch, request)));
-    (void)((__btrc_call_operand_10 = error));
-    (void)((__btrc_call_result_11 = bvk_check_set(__btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10)));
-    return __btrc_call_result_11;
+    BtrcGpuDevice* __btrc_call_operand_13;
+    int32_t __btrc_call_operand_14;
+    BtrcGpuError* __btrc_call_operand_15;
+    bool __btrc_call_result_16;
+    (void)((__btrc_call_operand_13 = device));
+    (void)((__btrc_call_operand_14 = bvk_allocate_set(batch, request, false)));
+    (void)((__btrc_call_operand_15 = error));
+    (void)((__btrc_call_result_16 = bvk_check_set(__btrc_call_operand_13, __btrc_call_operand_14, __btrc_call_operand_15)));
+    return __btrc_call_result_16;
+}
+
+static inline bool bvk_transient_set(BvkEncoder* encoder, BvkDescriptorRequest* request, BtrcGpuError* error) {
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = bvk_descriptor_set(encoder, request, error)));
+    if (!__btrc_call_result_1) {
+        return false;
+    }
+    (void)(bvk_write_set(encoder->device, request));
+    return true;
+}
+
+static inline bool bvk_descriptor_cache_acquire(BvkEncoder* encoder, BvkDescriptorRequest* request, uint32_t buckets, uint32_t ways, BtrcGpuError* error) {
+    BtrcGpuDevice* device = encoder->device;
+    if (device->descriptorCache == NULL) {
+        BtrcGpuDevice* __btrc_call_operand_1;
+        BvkDescriptorEntry* __btrc_call_result_2;
+        (void)(((__btrc_call_operand_1 = device), (__btrc_call_result_2 = (__btrc_call_operand_1->descriptorCache = ((BvkDescriptorEntry*)calloc((((size_t)buckets) * ((size_t)ways)), sizeof(BvkDescriptorEntry))))), __btrc_call_result_2));
+        if (device->descriptorCache == NULL) {
+            bool __btrc_call_result_3;
+            (void)((__btrc_call_result_3 = bvk_transient_set(encoder, request, error)));
+            return __btrc_call_result_3;
+        }
+    }
+    bool __btrc_call_result_6;
+    (void)((__btrc_call_result_6 = bvk_has_cache_pool(device)));
+    if (!__btrc_call_result_6) {
+        int result = bvk_create_pool(encoder->batch, true);
+        if (result == VK_ERROR_DEVICE_LOST) {
+            bool __btrc_call_result_4;
+            (void)((__btrc_call_result_4 = bvk_check(device, result, "vkCreateDescriptorPool", error)));
+            return __btrc_call_result_4;
+        }
+        if (result != VK_SUCCESS) {
+            bool __btrc_call_result_5;
+            (void)((__btrc_call_result_5 = bvk_transient_set(encoder, request, error)));
+            return __btrc_call_result_5;
+        }
+    }
+    btrc_ZQgb8_5370616ek1t62_b46_42766b44657363726970746f7242696e64696e674b6579p0n0o0a0q1k0 keys = (btrc_ZQgb8_5370616ek1t62_b46_42766b44657363726970746f7242696e64696e674b6579p0n0o0a0q1k0){.data = request->keys, .length = request->count};
+    uint64_t hash = bvk_descriptor_key_hash(request->layoutId, request->stage, keys);
+    uint64_t __btrc_call_result_7;
+    (void)((__btrc_call_result_7 = bvk_submitted(device)));
+    uint64_t submitValue = (__btrc_call_result_7 + ((uint64_t)1));
+    bool hit = false;
+    BvkDescriptorEntry* slot = bvk_cache_slot(device, request, buckets, ways, hash, submitValue, (&hit));
+    if (slot == NULL) {
+        bool __btrc_call_result_8;
+        (void)((__btrc_call_result_8 = bvk_transient_set(encoder, request, error)));
+        return __btrc_call_result_8;
+    }
+    if (hit) {
+        (void)(bvk_reuse_set(request, slot));
+        return true;
+    }
+    bool __btrc_cond_value_9;
+    __btrc_cond_value_9 = (!(!slot->used));
+    if (__btrc_cond_value_9) {
+        bool __btrc_call_result_10;
+        (void)((__btrc_call_result_10 = bvk_same_layout(slot, request)));
+        __btrc_cond_value_9 = (!(!(!__btrc_call_result_10)));
+    }
+    if (__btrc_cond_value_9) {
+        (void)(bvk_release_descriptor(device, slot));
+        (void)((slot->used = false));
+    }
+    if (slot->used) {
+        (void)(bvk_reuse_set(request, slot));
+    } else {
+        int32_t result = bvk_allocate_set(encoder->batch, request, true);
+        bool __btrc_call_result_12;
+        (void)((__btrc_call_result_12 = bvk_pool_full(result)));
+        if (__btrc_call_result_12) {
+            bool __btrc_call_result_11;
+            (void)((__btrc_call_result_11 = bvk_transient_set(encoder, request, error)));
+            return __btrc_call_result_11;
+        }
+        bool __btrc_call_result_13;
+        (void)((__btrc_call_result_13 = bvk_check_set(device, result, error)));
+        if (!__btrc_call_result_13) {
+            return false;
+        }
+    }
+    (void)(bvk_write_set(device, request));
+    (void)(bvk_cache_set(slot, request));
+    (void)((slot->hash = hash));
+    (void)((slot->layoutId = request->layoutId));
+    (void)((slot->stage = request->stage));
+    (void)((slot->bindingCount = request->count));
+    btrc_Span_BvkDescriptorBindingKey saved = (btrc_Span_BvkDescriptorBindingKey){.data = slot->bindings, .length = request->count};
+    (void)(VulkanBatchPolicy___btrc_span_copy_from_btrc_Span_BvkDescriptorBindingKey(saved, keys));
+    (void)((slot->lastValue = submitValue));
+    (void)((slot->used = true));
+    return true;
+}
+
+static inline bool VulkanBatchPolicy___btrc_span_copy_from_btrc_Span_BvkDescriptorBindingKey(btrc_Span_BvkDescriptorBindingKey dst, btrc_ZQgb8_5370616ek1t62_b46_42766b44657363726970746f7242696e64696e674b6579p0n0o0a0q1k0 src) {
+    if ((((dst.data == NULL) && (dst.length != 0)) || ((src.data == NULL) && (src.length != 0))) || (src.length > dst.length)) {
+        return false;
+    }
+    if (src.length == 0) {
+        return true;
+    }
+    if (src.length > (((size_t)(-1)) / sizeof(BvkDescriptorBindingKey))) {
+        return false;
+    }
+    (void)(memmove(dst.data, src.data, (src.length * sizeof(BvkDescriptorBindingKey))));
+    return true;
 }
 
 static inline BtrcGpuDamageRect VulkanBatchPolicy___btrc_span_rt_get_btrc_Span_BtrcGpuDamageRect(btrc_Span_BtrcGpuDamageRect span, size_t index) {

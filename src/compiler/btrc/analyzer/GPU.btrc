@@ -3380,8 +3380,8 @@ class GpuBodyTyper {
 	}
 
 	private GpuNode? atomicCall(Node call, GpuNode receiver, string name) {
-		if (name == "compareExchangeStrong") {
-			self.plainError("'compareExchangeStrong' is not available on a GPU Atomic", call);
+		if (name == "compareExchangeStrong" || name == "compareExchangeWeak") {
+			self.plainError("'" + name + "' is not available on a GPU Atomic", call);
 			return null;
 		}
 		string operation = GpuBodyTyper.atomicMethod(name);

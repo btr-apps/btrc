@@ -17,27 +17,28 @@
 #define BTRC_STATUS_ITEM_CHOOSE (WM_APP + 3)
 
 struct TrayNativeRow;
-static unsigned short* trayWide(const char* text);
 static void* trayNewHost(void* owner, bool simple);
 static void trayFreeHost(void* context);
 static bool trayNotify(void* context, bool show);
-static bool trayNativeTip(void* context, const unsigned short* text, bool shown);
-static bool trayPathIcon(void* context, const char* path, bool shown);
-static bool trayPixelIcon(void* context, const unsigned char* source, int width, int height, bool symbol, bool shown);
+static bool trayNativeTip(void* context, const unsigned short* text, size_t length, bool shown);
+static bool trayNativeIcon(void* context, void* icon, bool shown);
+static void* trayLoadIcon(const unsigned short* path);
+static void* trayPixelIcon(const unsigned char* source, int width, int height, bool symbol);
 static void* trayNewMenu(void);
 static void trayDeleteMenu(void* handle);
-static bool trayAppend(void* handle, void* submenu, int command, const char* label, bool enabled, bool checked);
+static bool trayAppendNative(void* handle, void* submenu, int command, const unsigned short* label, bool enabled, bool checked);
 static int trayMenuSize(void* handle);
 static bool trayRead(void* handle, int position, bool title, struct TrayNativeRow* row);
 static int trayPopup(void* context, void* handle);
 static void trayCancel(void* context);
-static void trayChosen(void* context, int id);
+static bool trayReadTitle(void* handle, int position, unsigned short* title, unsigned int capacity);
 static void trayPerform(void* context, int command);
 static void trayWait(int milliseconds);
 static int trayDispatch(void);
 
 #include "Win32TrayPolicy.generated.h"
 
+_Static_assert(TRAY_UTF8 == CP_UTF8, "Windows UTF-8 code page");
 _Static_assert((int)TRAY_ACTION == (int)BTRC_WIN32_STATUS_ROW_ACTION &&
 	(int)TRAY_SEPARATOR == (int)BTRC_WIN32_STATUS_ROW_SEPARATOR &&
 	(int)TRAY_OPEN == (int)BTRC_WIN32_STATUS_ROW_OPEN_SUBMENU &&
@@ -46,34 +47,8 @@ _Static_assert((int)TRAY_ACTION == (int)BTRC_WIN32_STATUS_ROW_ACTION &&
 typedef struct WinTrayHost {
 	void* owner;
 	NOTIFYICONDATAW nid;
-	HICON customIcon;
 	UINT taskbarCreated;
-	int token;
-	BtrcWin32StatusItemChosenFn chosen;
 } WinTrayHost;
-
-static unsigned short* trayWide(const char* text) {
-	if (text == NULL) { text = ""; }
-	int needed = MultiByteToWideChar(CP_UTF8, 0, text, -1, NULL, 0);
-	if (needed <= 0) { return NULL; }
-	wchar_t* wide = calloc((size_t)needed, sizeof *wide);
-	if (wide != NULL && !MultiByteToWideChar(CP_UTF8, 0, text, -1, wide, needed)) {
-		free(wide);
-		return NULL;
-	}
-	return wide;
-}
-
-static char* trayNarrow(const wchar_t* text) {
-	int needed = WideCharToMultiByte(CP_UTF8, 0, text, -1, NULL, 0, NULL, NULL);
-	if (needed <= 0) { return NULL; }
-	char* bytes = malloc((size_t)needed);
-	if (bytes != NULL && !WideCharToMultiByte(CP_UTF8, 0, text, -1, bytes, needed, NULL, NULL)) {
-		free(bytes);
-		return NULL;
-	}
-	return bytes;
-}
 
 static LRESULT CALLBACK trayWindow(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 	WinTrayHost* host = (WinTrayHost*)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
@@ -134,22 +109,10 @@ static void* trayNewHost(void* owner, bool simple) {
 	return host;
 }
 
-BtrcWin32StatusItem* btrcWin32StatusItemCreate(int token, BtrcWin32StatusItemChosenFn chosen) {
-	BtrcWin32StatusItem* item = calloc(1, sizeof *item);
-	if (item == NULL) { return NULL; }
-	WinTrayHost* host = trayNewHost(item, false);
-	if (host == NULL) { free(item); return NULL; }
-	host->token = token;
-	host->chosen = chosen;
-	item->state.host = host;
-	return item;
-}
-
 static void trayFreeHost(void* context) {
 	WinTrayHost* host = context;
 	SetWindowLongPtrW(host->nid.hWnd, GWLP_USERDATA, 0);
 	DestroyWindow(host->nid.hWnd);
-	if (host->customIcon != NULL) { DestroyIcon(host->customIcon); }
 	free(host);
 }
 
@@ -159,9 +122,9 @@ static bool trayNotify(void* context, bool show) {
 	return Shell_NotifyIconW(show ? NIM_ADD : NIM_DELETE, &host->nid) == TRUE;
 }
 
-static bool trayNativeTip(void* context, const unsigned short* text, bool shown) {
+static bool trayNativeTip(void* context, const unsigned short* text, size_t length, bool shown) {
 	WinTrayHost* host = context;
-	trayCopyTip(host->nid.szTip, sizeof host->nid.szTip / sizeof host->nid.szTip[0], text);
+	trayCopyTip(host->nid.szTip, sizeof host->nid.szTip / sizeof host->nid.szTip[0], text, length);
 	host->nid.uFlags = NIF_TIP;
 	return !shown || Shell_NotifyIconW(NIM_MODIFY, &host->nid) == TRUE;
 }
@@ -183,15 +146,11 @@ static void* trayNewMenu(void) { return CreatePopupMenu(); }
 static void trayDeleteMenu(void* handle) { DestroyMenu(handle); }
 static int trayMenuSize(void* handle) { return GetMenuItemCount(handle); }
 
-static bool trayAppend(void* handle, void* submenu, int command, const char* label, bool enabled, bool checked) {
-	if (submenu == NULL && command == 0) { return AppendMenuW(handle, MF_SEPARATOR, 0u, NULL) != 0; }
-	wchar_t* text = trayWide(label);
-	if (text == NULL) { return false; }
+static bool trayAppendNative(void* handle, void* submenu, int command, const unsigned short* label, bool enabled, bool checked) {
+	if (label == NULL) { return AppendMenuW(handle, MF_SEPARATOR, 0u, NULL) != 0; }
 	UINT flags = MF_STRING | (enabled ? MF_ENABLED : MF_GRAYED) | (checked ? MF_CHECKED : MF_UNCHECKED);
 	if (submenu != NULL) { flags |= MF_POPUP; }
-	bool appended = AppendMenuW(handle, flags, submenu != NULL ? (UINT_PTR)submenu : (UINT_PTR)command, text) != 0;
-	free(text);
-	return appended;
+	return AppendMenuW(handle, flags, submenu != NULL ? (UINT_PTR)submenu : (UINT_PTR)command, label) != 0;
 }
 
 static bool trayRead(void* handle, int position, bool title, TrayNativeRow* row) {
@@ -204,15 +163,17 @@ static bool trayRead(void* handle, int position, bool title, TrayNativeRow* row)
 	row->checked = (info.fState & MFS_CHECKED) != 0u;
 	row->command = info.wID;
 	row->submenu = info.hSubMenu;
-	if (!title || row->separator) { return true; }
-	if (info.cch == UINT_MAX) { return false; }
-	info.cch++;
+	row->titleUnits = info.cch;
+	return true;
+}
+
+static bool trayReadTitle(void* handle, int position, unsigned short* title, unsigned int capacity) {
+	MENUITEMINFOW info = {0};
+	info.cbSize = sizeof info;
 	info.fMask = MIIM_STRING;
-	info.dwTypeData = calloc((size_t)info.cch, sizeof(wchar_t));
-	if (info.dwTypeData == NULL) { return false; }
-	if (GetMenuItemInfoW(handle, (UINT)position, TRUE, &info)) { row->title = trayNarrow(info.dwTypeData); }
-	free(info.dwTypeData);
-	return row->title != NULL;
+	info.cch = capacity;
+	info.dwTypeData = title;
+	return GetMenuItemInfoW(handle, (UINT)position, TRUE, &info) != 0;
 }
 
 static int trayPopup(void* context, void* handle) {
@@ -230,36 +191,20 @@ static void trayCancel(void* context) {
 	SendMessageW(host->nid.hWnd, WM_CANCELMODE, 0, 0);
 }
 
-static void trayChosen(void* context, int id) {
-	WinTrayHost* host = context;
-	if (host->chosen != NULL) { host->chosen(host->token, id); }
-}
-
 static void trayPerform(void* context, int command) {
 	WinTrayHost* host = context;
 	SendMessageW(host->nid.hWnd, BTRC_STATUS_ITEM_CHOOSE, (WPARAM)command, 0);
 }
 
-static bool traySetIcon(WinTrayHost* host, HICON custom, bool shown) {
-	HICON previous = host->customIcon;
-	host->customIcon = custom;
-	host->nid.hIcon = custom != NULL ? custom : LoadIconW(NULL, IDI_APPLICATION);
+static bool trayNativeIcon(void* context, void* icon, bool shown) {
+	WinTrayHost* host = context;
+	host->nid.hIcon = icon != NULL ? (HICON)icon : LoadIconW(NULL, IDI_APPLICATION);
 	host->nid.uFlags = NIF_ICON;
-	bool changed = !shown || Shell_NotifyIconW(NIM_MODIFY, &host->nid) == TRUE;
-	if (previous != NULL) { DestroyIcon(previous); }
-	return changed;
+	return !shown || Shell_NotifyIconW(NIM_MODIFY, &host->nid) == TRUE;
 }
 
-static bool trayPathIcon(void* context, const char* path, bool shown) {
-	HICON icon = NULL;
-	if (path != NULL && path[0] != '\0') {
-		wchar_t* wide = trayWide(path);
-		if (wide != NULL) {
-			icon = (HICON)LoadImageW(NULL, wide, IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE);
-			free(wide);
-		}
-	}
-	return traySetIcon(context, icon, shown);
+static void* trayLoadIcon(const unsigned short* path) {
+	return LoadImageW(NULL, path, IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE);
 }
 
 /* The taskbar's own theme, which can differ from the apps' theme. */
@@ -269,8 +214,7 @@ static bool trayTaskbarIsLight(void) {
 	return RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"SystemUsesLightTheme", RRF_RT_REG_DWORD, NULL, &value, &size) == ERROR_SUCCESS && value != 0;
 }
 
-static bool trayPixelIcon(void* context, const unsigned char* source, int width, int height, bool symbol, bool shown) {
-	if (source == NULL) { return traySetIcon(context, NULL, shown); }
+static void* trayPixelIcon(const unsigned char* source, int width, int height, bool symbol) {
 	BITMAPV5HEADER header;
 	memset(&header, 0, sizeof(header));
 	header.bV5Size = sizeof(header);
@@ -289,11 +233,11 @@ static bool trayPixelIcon(void* context, const unsigned char* source, int width,
 	ReleaseDC(NULL, screen);
 	if (color == NULL || bits == NULL) {
 		if (color != NULL) { DeleteObject(color); }
-		return false;
+		return NULL;
 	}
 	HBITMAP mask = CreateBitmap(width, height, 1u, 1u, NULL);
-	if (mask == NULL) { DeleteObject(color); return false; }
-	trayDrawPixels(bits, source, width * height, symbol, symbol && trayTaskbarIsLight());
+	if (mask == NULL) { DeleteObject(color); return NULL; }
+	trayDrawPixels(bits, source, (size_t)width * (size_t)height, symbol, symbol && trayTaskbarIsLight());
 	ICONINFO info;
 	memset(&info, 0, sizeof(info));
 	info.fIcon = TRUE;
@@ -302,5 +246,5 @@ static bool trayPixelIcon(void* context, const unsigned char* source, int width,
 	HICON icon = CreateIconIndirect(&info);
 	DeleteObject(color);
 	DeleteObject(mask);
-	return icon != NULL && traySetIcon(context, icon, shown);
+	return icon;
 }

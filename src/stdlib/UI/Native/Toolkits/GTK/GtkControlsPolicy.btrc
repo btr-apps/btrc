@@ -23,18 +23,25 @@ void roundedRectangle(void* context, double x, double y, double width, double he
 	cairo_close_path(context);
 }
 
-// Convert tightly packed straight RGBA to Cairo's native-endian ARGB32.
+// Cairo owns the stride. Bound each row separately so padding is untouched.
+@noThrow @realtime
+void premultiplyRow(Span<const unsigned char> source, Span<uint32_t> pixels) {
+	for (size_t column = 0; column < pixels.length; column++) {
+		size_t start = column * (size_t)4;
+		unsigned int alpha = source[start + (size_t)3];
+		unsigned int red = (source[start] * alpha + 127u) / 255u;
+		unsigned int green = (source[start + (size_t)1] * alpha + 127u) / 255u;
+		unsigned int blue = (source[start + (size_t)2] * alpha + 127u) / 255u;
+		pixels[column] = (uint32_t)((alpha << 24) | (red << 16) | (green << 8) | blue);
+	}
+}
+
 @noThrow
 void premultiplyPicture(const unsigned char* source, unsigned char* base, int stride, int width, int height) {
+	if (width <= 0 || height <= 0 || stride <= 0 || (size_t)width > ((size_t)stride >> (size_t)2)) { return; }
+	size_t bytes = (size_t)width * (size_t)4;
 	for (int row = 0; row < height; row++) {
 		uint32_t* destination = (uint32_t*)(void*)(base + (size_t)row * (size_t)stride);
-		for (int column = 0; column < width; column++) {
-			unsigned int alpha = source[3];
-			unsigned int red = (source[0] * alpha + 127u) / 255u;
-			unsigned int green = (source[1] * alpha + 127u) / 255u;
-			unsigned int blue = (source[2] * alpha + 127u) / 255u;
-			destination[column] = (uint32_t)((alpha << 24) | (red << 16) | (green << 8) | blue);
-			source = source + 4;
-		}
+		premultiplyRow(Span(source + (size_t)row * bytes, bytes), Span(destination, (size_t)width));
 	}
 }

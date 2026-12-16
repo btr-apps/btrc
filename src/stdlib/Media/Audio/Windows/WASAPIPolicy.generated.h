@@ -4,15 +4,58 @@
 #include <stdbool.h>
 #include <limits.h>
 
+#ifndef BTRC_FWD_BtrcDuplexInput
+#define BTRC_FWD_BtrcDuplexInput
 typedef struct BtrcDuplexInput BtrcDuplexInput;
+#endif
+#ifndef BTRC_FWD_BtrcDuplexOutput
+#define BTRC_FWD_BtrcDuplexOutput
 typedef struct BtrcDuplexOutput BtrcDuplexOutput;
+#endif
+#ifndef BTRC_FWD_BtrcDuplexSelection
+#define BTRC_FWD_BtrcDuplexSelection
 typedef struct BtrcDuplexSelection BtrcDuplexSelection;
+#endif
+#ifndef BTRC_FWD_BtrcDuplexBlock
+#define BTRC_FWD_BtrcDuplexBlock
 typedef struct BtrcDuplexBlock BtrcDuplexBlock;
+#endif
+#ifndef BTRC_FWD_BtrcDuplexAttempt
+#define BTRC_FWD_BtrcDuplexAttempt
 typedef struct BtrcDuplexAttempt BtrcDuplexAttempt;
+#endif
+#ifndef BTRC_FWD_WasWave
+#define BTRC_FWD_WasWave
 typedef struct WasWave WasWave;
+#endif
+#ifndef BTRC_FWD_WasLayout
+#define BTRC_FWD_WasLayout
 typedef struct WasLayout WasLayout;
+#endif
+#ifndef BTRC_FWD_WasEndpoint
+#define BTRC_FWD_WasEndpoint
 typedef struct WasEndpoint WasEndpoint;
+#endif
+#ifndef BTRC_FWD_EndpointWatch
+#define BTRC_FWD_EndpointWatch
+typedef struct EndpointWatch EndpointWatch;
+#endif
+#ifndef BTRC_FWD_WasWatch
+#define BTRC_FWD_WasWatch
+typedef struct WasWatch WasWatch;
+#endif
+#ifndef BTRC_FWD_BtrcPlatformAudio
+#define BTRC_FWD_BtrcPlatformAudio
 typedef struct BtrcPlatformAudio BtrcPlatformAudio;
+#endif
+#ifndef BTRC_FWD_btrc_Span_int
+#define BTRC_FWD_btrc_Span_int
+typedef struct btrc_Span_int btrc_Span_int;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0;
+#endif
 
 enum {
     WAS_OK = 0,
@@ -29,6 +72,22 @@ enum {
     WAS_INPUT_GAP = 1,
     WAS_OUTPUT_GAP = 2
 };
+
+#ifndef BTRC_DECL_btrc_Span_int
+#define BTRC_DECL_btrc_Span_int
+struct btrc_Span_int {
+    int* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0 {
+    const int* data;
+    size_t length;
+};
+#endif
 
 struct BtrcDuplexInput {
     unsigned int channels;
@@ -112,6 +171,13 @@ struct WasEndpoint {
     int validBits;
 };
 
+struct WasWatch {
+    long refs;
+    uint16_t input[512];
+    uint16_t output[512];
+    void* removed;
+};
+
 struct BtrcPlatformAudio {
     void* session;
     int rate;
@@ -122,8 +188,7 @@ struct BtrcPlatformAudio {
     bool registered;
     bool started;
     void* devices;
-    void* watch;
-    void* removed;
+    EndpointWatch* watch;
     void* worker;
     void* stopEvent;
     void* startEvent;
@@ -171,8 +236,10 @@ static inline bool duplexMatches(const BtrcDuplexAttempt* attempt, int requested
 static inline int audioStatus(long result);
 static inline WasLayout wasLayout(const WasWave* source, int channels, int extension, bool hasMask, unsigned int mask);
 static inline unsigned int wasStreamFlags(bool convert);
-static inline int wasNewWatch(void** owner, const char* input, const char* output, void** removed);
-static inline bool wasWatching(const uint16_t* id, const uint16_t* input, const uint16_t* output);
+static inline int wasNewWatch(BtrcPlatformAudio* stream, const char* input, const char* output);
+static inline unsigned long wasRetainWatch(EndpointWatch* owner);
+static inline unsigned long wasReleaseWatch(EndpointWatch* owner);
+static inline void wasRemoved(EndpointWatch* owner, const uint16_t* id);
 static inline uint16_t* wasPreferred(void* devices, bool input);
 static inline void wasDescribePeriods(BtrcAudioDeviceRow* row, void* client, void* mix, int rate);
 static inline int wasDescribe(void* inventory, void* device, bool input, const uint16_t* preferred);
@@ -861,50 +928,82 @@ static inline unsigned int wasStreamFlags(bool convert) {
     return flags;
 }
 
-static inline int wasNewWatch(void** owner, const char* input, const char* output, void** removed) {
-    void* watch = wasAllocateWatch();
-    if (watch == NULL) {
+static inline int wasNewWatch(BtrcPlatformAudio* stream, const char* input, const char* output) {
+    BtrcPlatformAudio* __btrc_call_operand_1;
+    EndpointWatch* __btrc_call_result_2;
+    (void)((__btrc_call_operand_1 = stream));
+    EndpointWatch* __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = wasAllocateWatch()));
+    (void)((__btrc_call_result_2 = (__btrc_call_operand_1->watch = __btrc_call_result_3)));
+    (void)(__btrc_call_result_2);
+    if (stream->watch == NULL) {
         return WAS_FAILED;
     }
-    (void)(((*owner) = watch));
-    bool __btrc_cond_value_1;
-    bool __btrc_call_result_2;
-    (void)((__btrc_call_result_2 = wasWatchId(watch, false, output)));
-    __btrc_cond_value_1 = (!(!(!__btrc_call_result_2)));
-    if (!__btrc_cond_value_1) {
-        bool __btrc_call_result_3;
-        (void)((__btrc_call_result_3 = wasWatchId(watch, true, input)));
-        __btrc_cond_value_1 = (!(!(!__btrc_call_result_3)));
+    WasWatch* watch = wasWatchData(stream->watch);
+    (void)((watch->refs = 1L));
+    int capacity = ((int)(sizeof(watch->output) / sizeof(uint16_t)));
+    bool __btrc_cond_value_4;
+    bool __btrc_call_result_5;
+    (void)((__btrc_call_result_5 = wasWideId(output, watch->output, capacity)));
+    __btrc_cond_value_4 = (!(!(!__btrc_call_result_5)));
+    if (!__btrc_cond_value_4) {
+        bool __btrc_call_result_6;
+        (void)((__btrc_call_result_6 = wasWideId(input, watch->input, capacity)));
+        __btrc_cond_value_4 = (!(!(!__btrc_call_result_6)));
     }
-    if (__btrc_cond_value_1) {
+    if (__btrc_cond_value_4) {
         return WAS_INVALID;
     }
-    void* __btrc_call_result_4;
-    (void)((__btrc_call_result_4 = CreateEventW(NULL, 1, 0, NULL)));
-    (void)(((*removed) = __btrc_call_result_4));
-    if ((*removed) == NULL) {
-        return WAS_FAILED;
-    }
-    (void)(wasWatchEvent(watch, (*removed)));
-    return WAS_OK;
+    WasWatch* __btrc_call_operand_7;
+    void* __btrc_call_result_8;
+    (void)((__btrc_call_operand_7 = watch));
+    void* __btrc_call_result_9;
+    (void)((__btrc_call_result_9 = CreateEventW(NULL, 1, 0, NULL)));
+    (void)((__btrc_call_result_8 = (__btrc_call_operand_7->removed = __btrc_call_result_9)));
+    (void)(__btrc_call_result_8);
+    return ((watch->removed == NULL) ? WAS_FAILED : WAS_OK);
 }
 
-static inline bool wasWatching(const uint16_t* id, const uint16_t* input, const uint16_t* output) {
+static inline unsigned long wasRetainWatch(EndpointWatch* owner) {
+    WasWatch* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = wasWatchData(owner)));
+    long __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = InterlockedIncrement((&__btrc_call_result_1->refs))));
+    return ((unsigned long)__btrc_call_result_2);
+}
+
+static inline unsigned long wasReleaseWatch(EndpointWatch* owner) {
+    WasWatch* watch = wasWatchData(owner);
+    long refs = InterlockedDecrement((&watch->refs));
+    if (refs == 0L) {
+        if (watch->removed != NULL) {
+            (void)(CloseHandle(watch->removed));
+        }
+        (void)(free(owner));
+    }
+    return ((unsigned long)refs);
+}
+
+static inline void wasRemoved(EndpointWatch* owner, const uint16_t* id) {
+    WasWatch* watch = wasWatchData(owner);
     bool __btrc_cond_value_1;
     __btrc_cond_value_1 = (!(!(id != NULL)));
     if (__btrc_cond_value_1) {
         bool __btrc_cond_value_2;
         int __btrc_call_result_3;
-        (void)((__btrc_call_result_3 = wcscmp(id, output)));
+        (void)((__btrc_call_result_3 = wcscmp(id, watch->output)));
         __btrc_cond_value_2 = (!(!(__btrc_call_result_3 == 0)));
         if (!__btrc_cond_value_2) {
             int __btrc_call_result_4;
-            (void)((__btrc_call_result_4 = wcscmp(id, input)));
+            (void)((__btrc_call_result_4 = wcscmp(id, watch->input)));
             __btrc_cond_value_2 = (!(!(__btrc_call_result_4 == 0)));
         }
         __btrc_cond_value_1 = (!(!__btrc_cond_value_2));
     }
-    return __btrc_cond_value_1;
+    if (__btrc_cond_value_1) {
+        (void)(SetEvent(watch->removed));
+    }
+    return;
 }
 
 static inline uint16_t* wasPreferred(void* devices, bool input) {
@@ -953,39 +1052,50 @@ static inline void wasDescribePeriods(BtrcAudioDeviceRow* row, void* client, voi
     (void)((row->minimumFrames = 1));
     (void)((row->maximumFrames = ((row->currentFrames > 8192) ? row->currentFrames : 8192)));
     const int rates[14] = {8000, 11025, 16000, 22050, 32000, 44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000, 768000};
+    btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0 candidates = (btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0){.data = rates, .length = ((size_t)14)};
+    btrc_Span_int accepted = (btrc_Span_int){.data = row->rates, .length = ((size_t)64)};
     {
-        int i = 0;
-        for (; (i < 14); ((void)(i++))) {
-            WasWave wave = (WasWave){.mix = mix, .rate = rates[i], .bits = 32, .validBits = 32, .pcm = false, .legacy = false};
-            bool __btrc_cond_value_8;
+        size_t i = ((size_t)0);
+        for (; (i < candidates.length); ((void)(i++))) {
+            btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0 __btrc_span_6;
+            uint64_t __btrc_span_index_7;
+            int __btrc_span_fallback_8;
+            int candidate = ((__btrc_span_6 = candidates), (__btrc_span_index_7 = i), (__btrc_span_fallback_8 = 0), (((__btrc_span_6.data != NULL) && (__btrc_span_index_7 < __btrc_span_6.length)) ? __btrc_span_6.data[__btrc_span_index_7] : __btrc_span_fallback_8));
+            WasWave wave = (WasWave){.mix = mix, .rate = candidate, .bits = 32, .validBits = 32, .pcm = false, .legacy = false};
             bool __btrc_cond_value_9;
-            __btrc_cond_value_9 = (!(!(rates[i] == rate)));
-            if (!__btrc_cond_value_9) {
-                bool __btrc_call_result_10;
-                (void)((__btrc_call_result_10 = wasSupports(client, (&wave), false)));
-                __btrc_cond_value_9 = (!(!__btrc_call_result_10));
-            }
-            __btrc_cond_value_8 = (!(!__btrc_cond_value_9));
-            if (!__btrc_cond_value_8) {
+            bool __btrc_cond_value_10;
+            __btrc_cond_value_10 = (!(!(candidate != rate)));
+            if (__btrc_cond_value_10) {
                 bool __btrc_call_result_11;
-                (void)((__btrc_call_result_11 = wasSupports(client, (&wave), true)));
-                __btrc_cond_value_8 = (!(!__btrc_call_result_11));
+                (void)((__btrc_call_result_11 = wasSupports(client, (&wave), false)));
+                __btrc_cond_value_10 = (!(!(!__btrc_call_result_11)));
             }
-            if (__btrc_cond_value_8) {
-                int* __btrc_storage_receiver_6;
-                int __btrc_storage_index_7;
-                (void)(((__btrc_storage_receiver_6 = row->rates), (__btrc_storage_index_7 = row->rateCount), (__btrc_storage_receiver_6[__btrc_storage_index_7] = rates[i])));
+            __btrc_cond_value_9 = (!(!__btrc_cond_value_10));
+            if (__btrc_cond_value_9) {
+                bool __btrc_call_result_12;
+                (void)((__btrc_call_result_12 = wasSupports(client, (&wave), true)));
+                __btrc_cond_value_9 = (!(!(!__btrc_call_result_12)));
+            }
+            if (__btrc_cond_value_9) {
+                continue;
+            }
+            if ((((size_t)row->rateCount) + ((size_t)1)) >= accepted.length) {
+                break;
+            }
+            btrc_Span_int __btrc_span_13;
+            size_t __btrc_span_index_14;
+            if ((__btrc_span_13 = accepted), (__btrc_span_index_14 = ((size_t)row->rateCount)), (((__btrc_span_13.data != NULL) && (__btrc_span_index_14 < __btrc_span_13.length)) ? ((__btrc_span_13.data[__btrc_span_index_14] = candidate), true) : false)) {
                 (void)((row->rateCount++));
             }
         }
     }
-    BtrcAudioDeviceRow* __btrc_call_operand_12;
-    int __btrc_call_result_13;
-    (void)((__btrc_call_operand_12 = row));
-    int __btrc_call_result_14;
-    (void)((__btrc_call_result_14 = duplexIncludeRate(row->rates, row->rateCount, rate)));
-    (void)((__btrc_call_result_13 = (__btrc_call_operand_12->rateCount = __btrc_call_result_14)));
-    (void)(__btrc_call_result_13);
+    BtrcAudioDeviceRow* __btrc_call_operand_15;
+    int __btrc_call_result_16;
+    (void)((__btrc_call_operand_15 = row));
+    int __btrc_call_result_17;
+    (void)((__btrc_call_result_17 = duplexIncludeRate(row->rates, row->rateCount, rate)));
+    (void)((__btrc_call_result_16 = (__btrc_call_operand_15->rateCount = __btrc_call_result_17)));
+    (void)(__btrc_call_result_16);
     return;
 }
 
@@ -995,47 +1105,48 @@ static inline int wasDescribe(void* inventory, void* device, bool input, const u
     void* client = NULL;
     void* mix = NULL;
     int status = WAS_OK;
-    bool __btrc_cond_value_9;
-    int __btrc_call_result_10;
-    (void)((__btrc_call_result_10 = wasId(device, (&id))));
-    __btrc_cond_value_9 = (!(!(__btrc_call_result_10 == WAS_OK)));
-    if (__btrc_cond_value_9) {
-        bool __btrc_call_result_11;
-        (void)((__btrc_call_result_11 = wasUtf8(id, row.id)));
-        __btrc_cond_value_9 = (!(!__btrc_call_result_11));
+    bool __btrc_cond_value_10;
+    int __btrc_call_result_11;
+    (void)((__btrc_call_result_11 = wasId(device, (&id))));
+    __btrc_cond_value_10 = (!(!(__btrc_call_result_11 == WAS_OK)));
+    if (__btrc_cond_value_10) {
+        bool __btrc_call_result_12;
+        (void)((__btrc_call_result_12 = wasUtf8(id, row.id, ((int)sizeof(row.id)))));
+        __btrc_cond_value_10 = (!(!__btrc_call_result_12));
     }
-    if (__btrc_cond_value_9) {
-        (void)(wasName(device, row.name));
-        if (((int)row.name[0]) == ((int)0)) {
-            (void)(memcpy(row.name, row.id, ((size_t)512)));
+    if (__btrc_cond_value_10) {
+        bool __btrc_call_result_1;
+        (void)((__btrc_call_result_1 = wasName(device, row.name, ((int)sizeof(row.name)))));
+        if ((!__btrc_call_result_1) || (((int)row.name[0]) == ((int)0))) {
+            (void)(memcpy(row.name, row.id, sizeof(row.name)));
         }
         int channels = 0;
         int rate = 0;
-        bool __btrc_cond_value_4;
         bool __btrc_cond_value_5;
-        int __btrc_call_result_6;
-        (void)((__btrc_call_result_6 = wasActivate(device, (&client))));
-        __btrc_cond_value_5 = (!(!(__btrc_call_result_6 == WAS_OK)));
+        bool __btrc_cond_value_6;
+        int __btrc_call_result_7;
+        (void)((__btrc_call_result_7 = wasActivate(device, (&client))));
+        __btrc_cond_value_6 = (!(!(__btrc_call_result_7 == WAS_OK)));
+        if (__btrc_cond_value_6) {
+            int __btrc_call_result_8;
+            (void)((__btrc_call_result_8 = wasMix(client, (&mix), (&channels), (&rate))));
+            __btrc_cond_value_6 = (!(!(__btrc_call_result_8 == WAS_OK)));
+        }
+        __btrc_cond_value_5 = (!(!__btrc_cond_value_6));
         if (__btrc_cond_value_5) {
-            int __btrc_call_result_7;
-            (void)((__btrc_call_result_7 = wasMix(client, (&mix), (&channels), (&rate))));
-            __btrc_cond_value_5 = (!(!(__btrc_call_result_7 == WAS_OK)));
+            bool __btrc_call_result_9;
+            (void)((__btrc_call_result_9 = duplexChannels(channels)));
+            __btrc_cond_value_5 = (!(!__btrc_call_result_9));
         }
-        __btrc_cond_value_4 = (!(!__btrc_cond_value_5));
-        if (__btrc_cond_value_4) {
-            bool __btrc_call_result_8;
-            (void)((__btrc_call_result_8 = duplexChannels(channels)));
-            __btrc_cond_value_4 = (!(!__btrc_call_result_8));
-        }
-        if (__btrc_cond_value_4) {
-            bool __btrc_cond_value_1;
-            __btrc_cond_value_1 = (!(!(preferred != NULL)));
-            if (__btrc_cond_value_1) {
-                int __btrc_call_result_2;
-                (void)((__btrc_call_result_2 = wcscmp(preferred, id)));
-                __btrc_cond_value_1 = (!(!(__btrc_call_result_2 == 0)));
+        if (__btrc_cond_value_5) {
+            bool __btrc_cond_value_2;
+            __btrc_cond_value_2 = (!(!(preferred != NULL)));
+            if (__btrc_cond_value_2) {
+                int __btrc_call_result_3;
+                (void)((__btrc_call_result_3 = wcscmp(preferred, id)));
+                __btrc_cond_value_2 = (!(!(__btrc_call_result_3 == 0)));
             }
-            int primary = (__btrc_cond_value_1 ? 1 : 0);
+            int primary = (__btrc_cond_value_2 ? 1 : 0);
             if (input) {
                 (void)((row.inputs = channels));
                 (void)((row.defaultInput = primary));
@@ -1044,9 +1155,9 @@ static inline int wasDescribe(void* inventory, void* device, bool input, const u
                 (void)((row.defaultOutput = primary));
             }
             (void)(wasDescribePeriods((&row), client, mix, rate));
-            int __btrc_call_result_3;
-            (void)((__btrc_call_result_3 = btrcAudioAppend(inventory, (&row))));
-            (void)((status = __btrc_call_result_3));
+            int __btrc_call_result_4;
+            (void)((__btrc_call_result_4 = btrcAudioAppend(inventory, (&row))));
+            (void)((status = __btrc_call_result_4));
         }
     }
     (void)(CoTaskMemFree(mix));
@@ -1279,7 +1390,8 @@ static inline int wasOpenEndpoint(BtrcPlatformAudio* stream, WasEndpoint* endpoi
     void* mix = NULL;
     int channels = 0;
     int rate = 0;
-    int status = wasDevice(stream->devices, stream->watch, input, (&device));
+    WasWatch* watch = wasWatchData(stream->watch);
+    int status = wasDevice(stream->devices, (input ? watch->input : watch->output), (&device));
     if (status == WAS_OK) {
         int __btrc_call_result_1;
         (void)((__btrc_call_result_1 = wasActivate(device, (&endpoint->client))));
@@ -1456,7 +1568,7 @@ static inline int wasPlayback(BtrcPlatformAudio* stream) {
         uint64_t __btrc_call_operand_8;
         uint64_t __btrc_call_operand_9;
         uint64_t __btrc_call_result_10;
-        (void)((__btrc_call_operand_7 = wasCounter(false)));
+        (void)((__btrc_call_operand_7 = winPerformanceTicks()));
         (void)((__btrc_call_operand_8 = stream->counterFrequency));
         (void)((__btrc_call_operand_9 = ((uint64_t)10000000)));
         (void)((__btrc_call_result_10 = duplexScaleTime(__btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9)));
@@ -1509,7 +1621,17 @@ static inline int wasStartEndpoints(BtrcPlatformAudio* stream) {
 }
 
 static inline int wasPump(BtrcPlatformAudio* stream) {
-    void* wake[4] = {stream->stopEvent, stream->removed, stream->output.event, stream->input.event};
+    void* __btrc_call_operand_1;
+    void* __btrc_call_operand_2;
+    void* __btrc_call_operand_3;
+    void* __btrc_call_operand_4;
+    (void)((__btrc_call_operand_1 = stream->stopEvent));
+    WasWatch* __btrc_call_result_5;
+    (void)((__btrc_call_result_5 = wasWatchData(stream->watch)));
+    (void)((__btrc_call_operand_2 = __btrc_call_result_5->removed));
+    (void)((__btrc_call_operand_3 = stream->output.event));
+    (void)((__btrc_call_operand_4 = stream->input.event));
+    void* wake[4] = {__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4};
     bool duplex = (stream->inputs > 0);
     int status = WAS_OK;
     while (status == WAS_OK) {
@@ -1524,14 +1646,14 @@ static inline int wasPump(BtrcPlatformAudio* stream) {
             return WAS_UNAVAILABLE;
         }
         if (duplex) {
-            int __btrc_call_result_1;
-            (void)((__btrc_call_result_1 = wasCapture(stream)));
-            (void)((status = __btrc_call_result_1));
+            int __btrc_call_result_6;
+            (void)((__btrc_call_result_6 = wasCapture(stream)));
+            (void)((status = __btrc_call_result_6));
         }
         if ((status == WAS_OK) && (event == 2U)) {
-            int __btrc_call_result_2;
-            (void)((__btrc_call_result_2 = wasPlayback(stream)));
-            (void)((status = __btrc_call_result_2));
+            int __btrc_call_result_7;
+            (void)((__btrc_call_result_7 = wasPlayback(stream)));
+            (void)((status = __btrc_call_result_7));
         }
     }
     return status;
@@ -1619,7 +1741,7 @@ static inline int wasOpen(BtrcPlatformAudio** target, void* session, const char*
     (void)((stream->rate = rate));
     (void)((stream->frames = frames));
     (void)((stream->exclusive = exclusive));
-    int status = wasNewWatch((&stream->watch), inputId, outputId, (&stream->removed));
+    int status = wasNewWatch(stream, inputId, outputId);
     if (status != WAS_OK) {
         return status;
     }
@@ -1627,7 +1749,7 @@ static inline int wasOpen(BtrcPlatformAudio** target, void* session, const char*
     uint64_t __btrc_call_result_2;
     (void)((__btrc_call_operand_1 = stream));
     uint64_t __btrc_call_result_3;
-    (void)((__btrc_call_result_3 = wasCounter(true)));
+    (void)((__btrc_call_result_3 = winPerformanceRate()));
     (void)((__btrc_call_result_2 = (__btrc_call_operand_1->counterFrequency = __btrc_call_result_3)));
     (void)(__btrc_call_result_2);
     BtrcPlatformAudio* __btrc_call_operand_4;

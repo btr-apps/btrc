@@ -8,6 +8,12 @@ c_callee = "atomic_compare_exchange_strong_explicit"
 
 [[methods]]
 receiver = "Atomic"
+method = "compareExchangeWeak"
+realtime_effect = "safe"
+c_callee = "atomic_compare_exchange_weak_explicit"
+
+[[methods]]
+receiver = "Atomic"
 method = "exchange"
 realtime_effect = "safe"
 c_callee = "atomic_exchange_explicit"

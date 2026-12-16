@@ -5,6 +5,7 @@
 //! numbers), rejecting raw C leakage and enforcing `[checks].layers` import
 //! boundaries without any external scripts or per-repo `CheckPure.btrc`.
 
+import Library.Core.Data.TOML;
 import Library.Core.Text.Glob;
 import Library.Crypto.Hash.SHA256;
 import Library.System.FileSystem;
@@ -30,51 +31,46 @@ class PureCheckReport {
 }
 
 /// Audit source files independently of raw-token exclusions and layer roots.
-/// Application exceptions name a single file and freeze its exact bytes.
-/// The SDK pins the sorted set of native source paths and digests under src/.
+/// Apps cannot exempt foreign source or declare a native provider in a child
+/// package. Only the SDK fingerprints its remaining native boundary.
 class SourcePolicy {
-	class void check(WorkspaceManifest manifest, PureCheckReport report) {
-		var checks = manifest.checks;
-		bool app = checks.btrcOnly;
-		bool sdk = !checks.nativeSourceHash.isEmpty();
-		if (!app && !sdk) { return; }
-		Map<string, string> frozen = {};
-		for item in checks.legacySources {
-			if (item.key != WorkspacePackages.normalizeRelPath(item.key) || item.key.startsWith("/") || item.key.contains("..") || item.key.contains("*") || item.key.contains("?") || item.key.contains("[") || item.value.length != 64) {
-				report.violations.push(f"{item.key}: expected one relative legacy source path and a SHA-256 digest");
-				continue;
-			}
-			frozen.put(item.key, item.value);
-		}
+	class bool application(WorkspaceManifest manifest) {
+		return manifest.checks.btrcOnly || manifest.bundle != null || !manifest.bins.isEmpty();
+	}
+
+	// Return every application source discovered by the audit. Source roots
+	// and allow lists must never narrow the application safety boundary.
+	class Vector<string> check(WorkspaceManifest manifest, PureCheckReport report) {
+		bool app = SourcePolicy.application(manifest);
+		string expected = manifest.checks.nativeSourceHash;
+		if (!app && expected.isEmpty()) { return []; }
 		Vector<string> paths = [];
 		string output = WorkspacePackages.normalizeRelPath(manifest.workspace.buildDir);
 		SourcePolicy.collect(manifest.rootDir, app ? "." : "src", output, app, paths, report);
+		if (app) { return paths; }
 		paths.sort();
 		var snapshot = SHA256();
 		for path in paths {
 			string digest = SHA256.digestBytes(FileSystem.readBytes(PathTools.join(manifest.rootDir, path)));
-			if (app) {
-				if (!frozen.has(path)) {
-					report.violations.push(f"{path}: application source must be btrc");
-				} else {
-					if (frozen.get(path) != digest) {
-						report.violations.push(f"{path}: frozen legacy source changed; replace it in btrc");
-					}
-					frozen.remove(path);
-				}
-			}
-			if (sdk && path.startsWith("src/") && SourcePolicy.nativeFile(path)) {
-				snapshot.appendText(f"{digest}  {path}\n");
-			}
+			snapshot.appendText(f"{digest}  {path}\n");
 		}
-		// Deleting a provider also retires permission to bring it back.
-		for item in checks.legacySources {
-			if (frozen.has(item.key)) {
-				report.violations.push(f"{item.key}: remove the unused entry from [checks.legacy_sources]");
-			}
-		}
-		if (sdk && snapshot.finish() != checks.nativeSourceHash) {
+		if (snapshot.finish() != expected) {
 			report.violations.push("SDK native source changed. Review the runtime or platform boundary before updating native_source_hash.");
+		}
+		return [];
+	}
+
+	private class void checkPackage(string root, string rel, PureCheckReport report) {
+		try {
+			TOMLTable packageManifest = TOMLDocument.load(PathTools.join(root, rel));
+			if (packageManifest.has("native")) {
+				report.violations.push(f"{rel}: move native bindings and providers into the SDK");
+			}
+			if (packageManifest.has("checks.legacy_sources")) {
+				report.violations.push(f"{rel}: application code cannot exempt foreign sources");
+			}
+		} catch (string error) {
+			report.violations.push(f"{rel}: cannot audit application manifest ({error})");
 		}
 	}
 
@@ -84,7 +80,10 @@ class SourcePolicy {
 		int dot = Strings.rfind(lower, ".");
 		if (dot < 0) { return false; }
 		string ext = lower.substring(dot, lower.length - dot);
-		return "|.c|.cc|.cpp|.cxx|.c++|.h|.hh|.hpp|.hxx|.h++|.inc|.inl|.ipp|.m|.mm|.swift|.s|.asm|.cu|.cuh|.rs|.zig|.rc|".contains(f"|{ext}|");
+		if (ext == ".py") {
+			return !lower.startsWith("src/compiler/python/") && !lower.startsWith("src/compiler/codegen/");
+		}
+		return "|.c|.cc|.cpp|.cxx|.c++|.h|.hh|.hpp|.hxx|.h++|.inc|.inl|.ipp|.m|.mm|.swift|.s|.asm|.cu|.cuh|.rs|.zig|.rc|.java|.kt|.kts|.js|.jsx|.ts|.tsx|.go|.cs|.sh|.lua|.rb|.ps1|.bat|.cmd|.metal|.hlsl|.wgsl|.glsl|".contains(f"|{ext}|");
 	}
 
 	/* Application files are data or btrc. Unknown extensions, executable
@@ -96,7 +95,7 @@ class SourcePolicy {
 		int dot = Strings.rfind(lower, ".");
 		if (dot < 0) { return false; }
 		string ext = lower.substring(dot, lower.length - dot);
-		return "|.btrc|.toml|.lock|.nix|.md|.txt|.json|.xml|.plist|.entitlements|.yml|.yaml|.sha256|.desktop|.pc|.csv|".contains(f"|{ext}|") ||
+		return "|.toml|.lock|.nix|.md|.txt|.json|.xml|.plist|.entitlements|.yml|.yaml|.sha256|.desktop|.pc|.csv|".contains(f"|{ext}|") ||
 			"|.png|.jpeg|.jpg|.heic|.gif|.svg|.ppm|.icns|.ico|.dng|.arw|.cr3|.nef|.raf|.icc|.iccp|.ogg|.wav|.flac|.mp3|.psarc|.ttf|.otf|".contains(f"|{ext}|");
 	}
 
@@ -106,15 +105,24 @@ class SourcePolicy {
 		entries.sort();
 		for name in entries {
 			string rel = dir == "." ? name : f"{dir}/{name}";
-			if (rel == ".git" || rel == output || name == ".btrc-cache" || name == "__pycache__") { continue; }
+			if (rel == ".git") { continue; }
 			var info = FileSystem.stat(PathTools.join(root, rel));
 			if (info.isSymlink()) {
 				report.violations.push(f"{rel}: source links cannot be audited");
 			} else if (info.isDir()) {
+				if (rel == output || rel == ".btrc-cache") { continue; }
 				SourcePolicy.collect(root, rel, output, app, paths, report);
 			} else if (!info.isFile()) {
 				report.violations.push(f"{rel}: expected a regular source file");
-			} else if (app ? !SourcePolicy.appData(name) : SourcePolicy.nativeFile(name)) {
+			} else if (app) {
+				if (name.toLower() == "btrc.toml") {
+					SourcePolicy.checkPackage(root, rel, report);
+				} else if (name.toLower().endsWith(".btrc")) {
+					paths.push(rel);
+				} else if (!SourcePolicy.appData(name)) {
+					report.violations.push(f"{rel}: application source must be btrc");
+				}
+			} else if (SourcePolicy.nativeFile(rel)) {
 				paths.push(rel);
 			}
 		}
@@ -158,10 +166,12 @@ class PureChecker {
 	/// Runs the configured audit across all discovered `.btrc` source files.
 	public PureCheckReport run() {
 		PureCheckReport report = PureCheckReport();
-		if (self.checkPure) { SourcePolicy.check(self.manifest, report); }
-		Vector<string> files = PureChecker.collectSourceFiles(self.manifest);
+		bool app = SourcePolicy.application(self.manifest);
+		Vector<string> files = [];
+		if (self.checkPure) { files = SourcePolicy.check(self.manifest, report); }
+		if (!app || !self.checkPure) { files = PureChecker.collectSourceFiles(self.manifest); }
 		for rel in files {
-			bool skipPure = self.isPureAllowPath(rel);
+			bool skipPure = !app && self.isPureAllowPath(rel);
 			if (skipPure) { report.filesAllowedSkipped++; }
 			bool runClassLoc = self.checkClassLoc && self.manifest.checks.hasClassLocCheck() && !self.isClassLocAllowPath(rel);
 			self.auditFile(rel, !skipPure && self.checkPure, self.checkLayers, runClassLoc, report);
@@ -473,6 +483,7 @@ class PureChecker {
 		string fullPath = PathTools.join(self.manifest.rootDir, rel);
 		string raw = FileSystem.readText(fullPath);
 		string scrubbed = PureChecker.scrubSource(raw);
+		if (runPure) { PureChecker.checkUnsafeAnnotation(rel, scrubbed, report); }
 		if (runPure || runLayers) {
 			Vector<string> lines = Strings.split(scrubbed, "\n");
 			string ownerLayer = runLayers ? self.ownerLayerFor(rel) : "";
@@ -619,6 +630,24 @@ class PureChecker {
 		return p >= 0 && line[p] == '.';
 	}
 
+	// Look behind the name in scrubbed source so a comment or newline
+	// between the annotation marker and the name cannot hide the annotation.
+	private class void checkUnsafeAnnotation(string rel, string source, PureCheckReport report) {
+		int cursor = 0;
+		while (cursor < source.length) {
+			int hit = source.find("unsafe", cursor);
+			if (hit < 0) { return; }
+			cursor = hit + 6;
+			if (!PureChecker.hasWordBoundary(source, hit, 6)) { continue; }
+			int marker = hit - 1;
+			while (marker >= 0 && Strings.isSpace(source[marker])) { marker--; }
+			if (marker < 0 || source[marker] != '@') { continue; }
+			int line = Strings.split(source.substring(0, cursor), "\n").length;
+			report.violations.push(f"{rel}:{line}: @unsafe is forbidden in protected code");
+			return;
+		}
+	}
+
 	private void checkPureLine(string rel, int lineNo, string line, PureCheckReport report) {
 		int n = line.length;
 
@@ -690,7 +719,7 @@ class PureChecker {
 
 		// 4. Raw C pointer types.
 		Vector<string> ptrTypes = ["unsigned char", "char", "int", "float", "double", "short", "long", "void"];
-		int i = 0;
+		int i = line.contains("*") ? 0 : n;
 		while (i < n) {
 			bool matched = false;
 			for ty in ptrTypes {

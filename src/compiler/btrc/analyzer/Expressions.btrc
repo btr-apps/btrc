@@ -1096,7 +1096,7 @@ class ExpressionTypeResolver {
 					if (method == "load" || method == "exchange" || method == "fetchAdd" || method == "fetchSub" || method == "fetchAnd" || method == "fetchOr" || method == "fetchXor") {
 						return ot.genericArgs().get(0);
 					}
-					if (method == "compareExchangeStrong") {
+					if (method == "compareExchangeStrong" || method == "compareExchangeWeak") {
 						return SemanticTypeSystem.primitive("bool");
 					}
 					if (method == "init" || method == "store") {

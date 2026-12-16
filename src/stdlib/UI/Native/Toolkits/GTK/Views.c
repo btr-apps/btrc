@@ -10,12 +10,44 @@
 #include "Gtk.h"
 #include "../SymbolNames.h"
 struct Host;
+struct Split;
+struct SplitRows;
+struct ToolSpan;
+static struct ToolSpan nativeTools(void* items);
+static void nativeToolSignal(GtkWidget* widget, BtrcShimControl* control, int item, int kind);
+static GtkWidget* nativeToolGap(void) { return gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0); }
+static GtkWidget* nativeToolSeparator(void) { return gtk_separator_new(GTK_ORIENTATION_VERTICAL); }
+struct Popover;
+struct PopupArea;
+struct Dialog;
+static bool windowAlive(BtrcShimWindow* window);
+static GtkWidget* ownerContent(BtrcShimWindow* window) { return window->content; }
+static GtkWidget* ownerWidget(BtrcShimWindow* window) { return window->window; }
+static void watchPopover(struct Popover* popover);
+static void listenPopover(struct Popover* popover);
+static bool anchorBounds(BtrcShimControl* anchor, GtkWidget* content, struct PopupArea* area);
+static bool rightToLeft(GtkWidget* widget) { return gtk_widget_get_direction(widget) == GTK_TEXT_DIR_RTL; }
+static void pointPopover(void* widget, int x, int y, int width, int height, int side);
+static void watchDialog(struct Dialog* dialog);
+static void attachDialog(struct Dialog* dialog);
+static int suggestedAppearance(void) { return ADW_RESPONSE_SUGGESTED; }
+static void disconnectAlert(void* widget, BtrcShimControl* control) { g_signal_handlers_disconnect_by_data(widget, control); }
+static void redrawWindow(BtrcShimWindow* window);
+static void nativeSidebarWidths(void* sidebar, double minimum, double maximum, double fraction);
+static void nativeNavigationList(struct Split* split);
+static void* nativeNavigationRow(int item, int depth, const char* label, const char* symbol);
+static struct SplitRows nativeSplitRows(void* items);
 static struct Host* hostNew(BtrcShimControl* view, int index);
 static void reportHostFrame(struct Host* host);
 static void setAccessibleLabel(GtkWidget* widget, const char* label) {
 	gtk_accessible_update_property(GTK_ACCESSIBLE(widget), GTK_ACCESSIBLE_PROPERTY_LABEL, label, -1);
 }
 struct Table;
+struct ViewModel;
+static struct ViewModel viewModel(struct Table* table);
+static void* nativeSelection(struct Table* table);
+static void nativeScrollRow(struct Table* table, unsigned int row);
+static void settleWindow(BtrcShimWindow* window);
 struct RowChange;
 struct TableSelection;
 static void nativeChangeRows(struct Table* table, struct RowChange change);
@@ -31,7 +63,6 @@ static bool windowAlive(BtrcShimWindow* window) { return window != NULL && btrcG
 
 /* Hosts. */
 
-static void onSplitHostResized(Host* host);
 static bool resolveHostFrame(Host* host, int width, int height, GtkWidget** reference, int* exposed);
 static void reportSiblingHosts(Host* host);
 
@@ -99,69 +130,13 @@ static Host* hostNew(BtrcShimControl* view, int index) {
 	return host;
 }
 
-static Host* hostOf(BtrcShimControl* control) { return recordOf(control, KIND_HOST); }
-
-static BtrcShimWindow* hostWindow(Host* host) { return btrcGtkControlWindow(host->view); }
-
 static void redrawWindow(BtrcShimWindow* window) {
 	if (windowAlive(window)) { gtk_widget_queue_draw(window->content); }
-}
-
-void btrcShimHostBeginPlacement(BtrcShimControl* control) {
-	Host* host = hostOf(control);
-	if (host != NULL) { btrcGtkCanvasBegin(host->canvas); }
-}
-
-void btrcShimHostPlace(BtrcShimControl* control, BtrcShimControl* placed, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
-	Host* host = hostOf(control);
-	if (host == NULL || btrcGtkControlClosed(placed) || btrcGtkControlSlot(placed) == NULL) { return; }
-	btrcGtkControlSetWindow(placed, hostWindow(host));
-	btrcGtkCanvasPlace(host->canvas, btrcGtkControlSlot(placed), x, y, width, height, clipX, clipY, clipWidth, clipHeight);
-}
-
-void btrcShimHostPlaceHole(BtrcShimControl* control, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
-	Host* host = hostOf(control);
-	if (host != NULL) { btrcGtkCanvasPlaceHole(host->canvas, x, y, width, height, clipX, clipY, clipWidth, clipHeight); }
-}
-
-static void onDialogPlaced(Host* host);
-
-/* A control the placement left out no longer belongs to the host's window.
- * A dialog's content asks for the room its controls take. */
-void btrcShimHostEndPlacement(BtrcShimControl* control) {
-	Host* host = hostOf(control);
-	if (host == NULL) { return; }
-	viewEndPlacement(host);
-	onDialogPlaced(host);
-	redrawWindow(hostWindow(host));
-}
-
-double btrcShimHostWidth(BtrcShimControl* control) {
-	Host* host = hostOf(control);
-	return host == NULL ? 0.0 : (double)gtk_widget_get_width(host->canvas);
-}
-
-double btrcShimHostHeight(BtrcShimControl* control) {
-	Host* host = hostOf(control);
-	return host == NULL ? 0.0 : (double)gtk_widget_get_height(host->canvas);
 }
 
 /* The toolbar: GNOME puts a window's commands in its header bar, so the
  * items go there, at its start, and after a flexible space at its end. The
  * header bar is outside the content, which keeps all of its height. */
-
-typedef struct Toolbar {
-	int kind;
-	BtrcShimControl* control;
-	BtrcShimWindow* window;
-	GtkWidget* start;
-	GtkWidget* end;
-	bool trailing;
-	bool silent;
-	GArray* items;
-} Toolbar;
-
-static Toolbar* toolbarOf(BtrcShimControl* control) { return recordOf(control, KIND_TOOLBAR); }
 
 static void releaseToolbar(void* state) {
 	Toolbar* toolbar = state;
@@ -196,14 +171,9 @@ BtrcShimControl* btrcShimToolbarCreate(BtrcShimWindow* window, unsigned int id) 
 	return toolbar->control;
 }
 
-static void addItem(Toolbar* toolbar, int item, GtkWidget* widget, int kind, bool symbol) {
-	gtk_box_append(GTK_BOX(toolbar->trailing ? toolbar->end : toolbar->start), widget);
-	ToolItem entry = {item, widget, kind, symbol};
-	g_array_append_val(toolbar->items, entry);
-}
-
-static ToolItem* findItem(Toolbar* toolbar, int item) {
-	return toolbar == NULL ? NULL : viewTool((ToolSpan){(ToolItem*)toolbar->items->data, (int)toolbar->items->len}, item);
+static ToolSpan nativeTools(void* items) {
+	GArray* entries = items;
+	return (ToolSpan){(ToolItem*)entries->data, (int)entries->len};
 }
 
 static void onToolClicked(GtkButton* button, gpointer data) {
@@ -224,90 +194,13 @@ static void onToolSearch(GtkEditable* entry, gpointer data) {
 	viewSearch(data, GPOINTER_TO_INT(g_object_get_data(G_OBJECT(entry), "btrc-item")), gtk_editable_get_text(GTK_EDITABLE(entry)));
 }
 
-void btrcShimToolbarAddButton(BtrcShimControl* control, int item, const char* label, const char* symbol, const char* toolTip) {
-	Toolbar* toolbar = toolbarOf(control);
-	if (toolbar == NULL) { return; }
-	GtkWidget* button = gtk_button_new();
-	g_object_set_data(G_OBJECT(button), "btrc-item", GINT_TO_POINTER(item));
-	bool icon = labelButton(button, VIEW_BUTTON, label, symbol, toolTip);
-	g_signal_connect(button, "clicked", G_CALLBACK(onToolClicked), control);
-	addItem(toolbar, item, button, VIEW_BUTTON, icon);
-}
-
-void btrcShimToolbarAddToggle(BtrcShimControl* control, int item, const char* label, const char* symbol, bool checked) {
-	Toolbar* toolbar = toolbarOf(control);
-	if (toolbar == NULL) { return; }
-	GtkWidget* button = gtk_toggle_button_new();
-	g_object_set_data(G_OBJECT(button), "btrc-item", GINT_TO_POINTER(item));
-	bool icon = labelButton(button, VIEW_TOGGLE, label, symbol, NULL);
-	gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(button), checked);
-	g_signal_connect(button, "toggled", G_CALLBACK(onToolToggled), control);
-	addItem(toolbar, item, button, VIEW_TOGGLE, icon);
-}
-
-void btrcShimToolbarAddMenu(BtrcShimControl* control, int item, const char* label, const char* symbol, BtrcShimMenu* menu) {
-	Toolbar* toolbar = toolbarOf(control);
-	if (toolbar == NULL) { return; }
-	GtkWidget* button = btrcGtkMenuButton(menu, control);
-	bool icon = labelButton(button, VIEW_MENU, label, symbol, NULL);
-	addItem(toolbar, item, button, VIEW_MENU, icon);
-}
-
-void btrcShimToolbarAddSearch(BtrcShimControl* control, int item, const char* placeholder) {
-	Toolbar* toolbar = toolbarOf(control);
-	if (toolbar == NULL) { return; }
-	GtkWidget* entry = gtk_search_entry_new();
-	g_object_set_data(G_OBJECT(entry), "btrc-item", GINT_TO_POINTER(item));
-	gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(entry), placeholder == NULL || placeholder[0] == '\0' ? NULL : placeholder);
-	setAccessibleLabel(entry, textOf(placeholder));
-	g_signal_connect(entry, "changed", G_CALLBACK(onToolSearch), control);
-	addItem(toolbar, item, entry, VIEW_SEARCH, false);
-}
-
-/* A flexible space sends what follows to the bar's end; a fixed one is a gap. */
-void btrcShimToolbarAddSpace(BtrcShimControl* control, bool flexible) {
-	Toolbar* toolbar = toolbarOf(control);
-	if (toolbar == NULL) { return; }
-	if (flexible) {
-		toolbar->trailing = true;
-		return;
+static void nativeToolSignal(GtkWidget* widget, BtrcShimControl* control, int item, int kind) {
+	g_object_set_data(G_OBJECT(widget), "btrc-item", GINT_TO_POINTER(item));
+	switch (kind) {
+	case VIEW_BUTTON: g_signal_connect(widget, "clicked", G_CALLBACK(onToolClicked), control); break;
+	case VIEW_TOGGLE: g_signal_connect(widget, "toggled", G_CALLBACK(onToolToggled), control); break;
+	case VIEW_SEARCH: g_signal_connect(widget, "changed", G_CALLBACK(onToolSearch), control); break;
 	}
-	GtkWidget* gap = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-	gtk_widget_set_size_request(gap, 12, -1);
-	gtk_box_append(GTK_BOX(toolbar->trailing ? toolbar->end : toolbar->start), gap);
-}
-
-void btrcShimToolbarAddSeparator(BtrcShimControl* control) {
-	Toolbar* toolbar = toolbarOf(control);
-	if (toolbar != NULL) { gtk_box_append(GTK_BOX(toolbar->trailing ? toolbar->end : toolbar->start), gtk_separator_new(GTK_ORIENTATION_VERTICAL)); }
-}
-
-void btrcShimToolbarSetItemEnabled(BtrcShimControl* control, int item, bool enabled) {
-	ToolItem* entry = findItem(toolbarOf(control), item);
-	if (entry != NULL) { gtk_widget_set_sensitive(entry->widget, enabled); }
-}
-
-void btrcShimToolbarSetItemChecked(BtrcShimControl* control, int item, bool checked) {
-	Toolbar* toolbar = toolbarOf(control);
-	if (toolbar != NULL) { setToolCheck(findItem(toolbar, item), &toolbar->silent, checked); }
-}
-
-void btrcShimToolbarFocusSearch(BtrcShimControl* control, int item) {
-	focusToolSearch(findItem(toolbarOf(control), item));
-}
-
-void btrcShimToolbarSetSearchText(BtrcShimControl* control, int item, const char* text) {
-	Toolbar* toolbar = toolbarOf(control);
-	if (toolbar != NULL) { setToolSearch(findItem(toolbar, item), &toolbar->silent, text); }
-}
-
-void btrcShimToolbarSetItemLabel(BtrcShimControl* control, int item, const char* label) {
-	labelTool(findItem(toolbarOf(control), item), label);
-}
-
-double btrcShimToolbarContentInset(BtrcShimControl* control) {
-	(void)control;
-	return 0.0;
 }
 
 /* Split views: libadwaita's overlay split view, the sidebar at the start
@@ -317,41 +210,11 @@ double btrcShimToolbarContentInset(BtrcShimControl* control) {
  * views have no divider to drag, so a pane's width changes with the
  * window's. The split fills the window's content below its controls. */
 
-typedef struct Split {
-	int kind;
-	BtrcShimControl* control;
-	BtrcShimWindow* window;
-	int panes;
-	GtkWidget* outer;
-	GtkWidget* inner;
-	Host* hosts[3];
-	GPtrArray* canvases;
-	/* The sidebar's navigation list, once it has items. */
-	GtkWidget* list;
-	GtkWidget* scroller;
-	GArray* items;
-	bool silent;
-} Split;
-
-static Split* splitOf(BtrcShimControl* control) { return recordOf(control, KIND_SPLIT); }
-
-static void onSplitHostResized(Host* host) {
-	Split* split = splitOf(host->view);
-	if (split != NULL) { splitResized(split->control, host->index, host->frame.width); }
-}
-
-/* The split view whose sidebar is `pane`: the sidebar, or the inspector. */
-static AdwOverlaySplitView* sidebarOf(Split* split, int pane) {
-	if (pane == 0) { return ADW_OVERLAY_SPLIT_VIEW(split->outer); }
-	if (pane == 2 && split->inner != NULL) { return ADW_OVERLAY_SPLIT_VIEW(split->inner); }
-	return NULL;
-}
-
 static void onSidebarShown(GObject* object, GParamSpec* property, gpointer data) {
 	Split* split = splitOf(data);
 	(void)property;
 	if (split == NULL) { return; }
-	reportSplitHosts(split->hosts, split->panes, NULL);
+	reportSplitHosts(split, NULL);
 	if (split->silent) { return; }
 	int pane = object == G_OBJECT(split->outer) ? 0 : 2;
 	bool collapsed = !adw_overlay_split_view_get_show_sidebar(ADW_OVERLAY_SPLIT_VIEW(object));
@@ -414,44 +277,12 @@ BtrcShimControl* btrcShimSplitCreate(BtrcShimWindow* window, unsigned int id, in
 	return split->control;
 }
 
-BtrcShimControl* btrcShimSplitPane(BtrcShimControl* control, int pane) {
-	Split* split = splitOf(control);
-	return split == NULL || pane < 0 || pane >= split->panes ? NULL : split->hosts[pane]->control;
-}
-
-/* A sidebar's share follows the preferred width in the split's width now. */
-void btrcShimSplitSetWidths(BtrcShimControl* control, int pane, double minimum, double preferred, double maximum) {
-	Split* split = splitOf(control);
-	AdwOverlaySplitView* view = split == NULL ? NULL : sidebarOf(split, pane);
-	if (view == NULL) { return; }
-	SidebarWidths sizes = viewSidebarWidths(gtk_widget_get_width(GTK_WIDGET(view)), minimum, preferred, maximum);
+static void nativeSidebarWidths(void* sidebar, double minimum, double maximum, double fraction) {
+	AdwOverlaySplitView* view = ADW_OVERLAY_SPLIT_VIEW(sidebar);
 	adw_overlay_split_view_set_sidebar_width_unit(view, ADW_LENGTH_UNIT_PX);
-	adw_overlay_split_view_set_min_sidebar_width(view, sizes.minimum);
-	adw_overlay_split_view_set_max_sidebar_width(view, sizes.maximum);
-	if (sizes.fraction > 0.0) { adw_overlay_split_view_set_sidebar_width_fraction(view, sizes.fraction); }
-}
-
-void btrcShimSplitSetCollapsed(BtrcShimControl* control, int pane, bool collapsed) {
-	Split* split = splitOf(control);
-	AdwOverlaySplitView* view = split == NULL ? NULL : sidebarOf(split, pane);
-	if (view == NULL) { return; }
-	split->silent = true;
-	adw_overlay_split_view_set_show_sidebar(view, !collapsed);
-	split->silent = false;
-	reportSplitHosts(split->hosts, split->panes, NULL);
-}
-
-bool btrcShimSplitCollapsed(BtrcShimControl* control, int pane) {
-	Split* split = splitOf(control);
-	AdwOverlaySplitView* view = split == NULL ? NULL : sidebarOf(split, pane);
-	return view != NULL && !adw_overlay_split_view_get_show_sidebar(view);
-}
-
-double btrcShimSplitWidth(BtrcShimControl* control, int pane) {
-	Split* split = splitOf(control);
-	if (split == NULL || pane < 0 || pane >= split->panes) { return 0.0; }
-	if (pane == 0 && split->scroller != NULL) { return (double)gtk_widget_get_width(split->scroller); }
-	return (double)gtk_widget_get_width(split->hosts[pane]->canvas);
+	adw_overlay_split_view_set_min_sidebar_width(view, minimum);
+	adw_overlay_split_view_set_max_sidebar_width(view, maximum);
+	if (fraction > 0.0) { adw_overlay_split_view_set_sidebar_width_fraction(view, fraction); }
 }
 
 static void onSplitRow(GtkListBox* list, GtkListBoxRow* row, gpointer data) {
@@ -463,24 +294,26 @@ static void onSplitRow(GtkListBox* list, GtkListBoxRow* row, gpointer data) {
 
 /* The sidebar becomes GNOME's navigation sidebar: a list whose rows are
  * indented under their parents. */
-void btrcShimSplitAddItem(BtrcShimControl* control, int item, int parent, const char* label, const char* symbol) {
-	Split* split = splitOf(control);
-	if (split == NULL) { return; }
-	if (split->list == NULL) {
-		split->items = g_array_new(FALSE, TRUE, sizeof(SplitItem));
-		split->list = gtk_list_box_new();
-		gtk_widget_add_css_class(split->list, "navigation-sidebar");
-		gtk_list_box_set_selection_mode(GTK_LIST_BOX(split->list), GTK_SELECTION_SINGLE);
-		g_signal_connect(split->list, "row-selected", G_CALLBACK(onSplitRow), control);
-		split->scroller = gtk_scrolled_window_new();
-		gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(split->scroller), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
-		gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(split->scroller), split->list);
-		adw_overlay_split_view_set_sidebar(ADW_OVERLAY_SPLIT_VIEW(split->outer), split->scroller);
-	}
-	SplitItem entry = {.item = item};
-	viewSplitInsert((SplitItem*)split->items->data, (int)split->items->len, parent, &entry);
+static void nativeNavigationList(Split* split) {
+	split->items = g_array_new(FALSE, TRUE, sizeof(SplitItem));
+	split->list = gtk_list_box_new();
+	gtk_widget_add_css_class(split->list, "navigation-sidebar");
+	gtk_list_box_set_selection_mode(GTK_LIST_BOX(split->list), GTK_SELECTION_SINGLE);
+	g_signal_connect(split->list, "row-selected", G_CALLBACK(onSplitRow), split->control);
+	split->scroller = gtk_scrolled_window_new();
+	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(split->scroller), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(split->scroller), split->list);
+	adw_overlay_split_view_set_sidebar(ADW_OVERLAY_SPLIT_VIEW(split->outer), split->scroller);
+}
+
+static SplitRows nativeSplitRows(void* items) {
+	GArray* rows = items;
+	return (SplitRows){(const SplitItem*)rows->data, rows->len};
+}
+
+static void* nativeNavigationRow(int item, int depth, const char* label, const char* symbol) {
 	GtkWidget* box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-	gtk_widget_set_margin_start(box, 12 * entry.depth);
+	gtk_widget_set_margin_start(box, 12 * depth);
 	char* icon = iconName(symbol);
 	if (icon != NULL) { gtk_box_append(GTK_BOX(box), gtk_image_new_from_icon_name(icon)); }
 	g_free(icon);
@@ -491,21 +324,7 @@ void btrcShimSplitAddItem(BtrcShimControl* control, int item, int parent, const 
 	GtkWidget* row = gtk_list_box_row_new();
 	gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), box);
 	g_object_set_data(G_OBJECT(row), "btrc-item", GINT_TO_POINTER(item));
-	entry.row = row;
-	split->silent = true;
-	gtk_list_box_insert(GTK_LIST_BOX(split->list), row, entry.position);
-	split->silent = false;
-	g_array_append_val(split->items, entry);
-}
-
-void btrcShimSplitSelectItem(BtrcShimControl* control, int item) {
-	Split* split = splitOf(control);
-	if (split == NULL || split->list == NULL) { return; }
-	SplitItem* entry = viewSplitItem((SplitItem*)split->items->data, (int)split->items->len, item);
-	split->silent = true;
-	if (entry == NULL) { gtk_list_box_unselect_all(GTK_LIST_BOX(split->list)); }
-	else { gtk_list_box_select_row(GTK_LIST_BOX(split->list), GTK_LIST_BOX_ROW(entry->row)); }
-	split->silent = false;
+	return row;
 }
 
 /* Tables: a GtkColumnView over a list of row numbers. The rows' cells are
@@ -572,7 +391,11 @@ typedef struct Table {
 	bool silent;
 } Table;
 
-static Table* tableOf(BtrcShimControl* control) { return recordOf(control, KIND_TABLE); }
+static void* nativeSelection(Table* table) { return table->selection; }
+
+static void nativeScrollRow(Table* table, unsigned int row) {
+	gtk_column_view_scroll_to(GTK_COLUMN_VIEW(table->view), row, NULL, GTK_LIST_SCROLL_NONE, NULL);
+}
 
 static TableRows* tableCache(Table* table) { return &table->cache; }
 
@@ -799,17 +622,6 @@ void btrcShimTableAddColumn(BtrcShimControl* control, int column, const char* ti
 	g_object_unref(view);
 }
 
-void btrcShimTableSetRowCount(BtrcShimControl* control, int rows) {
-	changeModelRows(viewModel(tableOf(control)), rows);
-}
-
-void btrcShimTableSetCell(BtrcShimControl* control, int row, int column, const char* text, const char* symbol, bool checked) {
-	Table* table = tableOf(control);
-	int at = modelCell(viewModel(table), row, column);
-	if (at < 0) { return; }
-	setBoundCell(&table->cache, row, (int)table->columns->len, at, text, symbol, checked);
-}
-
 /* The rows' cells are forgotten, and those on screen asked for again. */
 void btrcShimTableReloadRows(BtrcShimControl* control, int first, int count) {
 	Table* table = tableOf(control);
@@ -822,40 +634,9 @@ void btrcShimTableReloadRows(BtrcShimControl* control, int first, int count) {
 	}
 }
 
-void btrcShimTableSetOutline(BtrcShimControl* control, int row, int depth, bool expandable, bool expanded) {
-	Table* table = tableOf(control);
-	if (table == NULL || !tableRow((int)table->rows->count, row)) { return; }
-	setBoundOutline(&table->cache, row, depth, expandable, expanded);
-}
-
-void btrcShimTableSetSelection(BtrcShimControl* control, int first, int count, bool extend) {
-	selectModelRows(viewModel(tableOf(control)), first, count, extend);
-}
-
-int btrcShimTableSelectedCount(BtrcShimControl* control) {
-	Table* table = tableOf(control);
-	return table == NULL ? 0 : selectedRowCount(table->selection);
-}
-
-int btrcShimTableSelected(BtrcShimControl* control, int index) {
-	Table* table = tableOf(control);
-	return table == NULL ? -1 : selectedRow(table->selection, index);
-}
-
-void btrcShimTableScrollToRow(BtrcShimControl* control, int row) {
-	Table* table = tableOf(control);
-	if (table != NULL && tableRow((int)table->rows->count, row)) { gtk_column_view_scroll_to(GTK_COLUMN_VIEW(table->view), (guint)row, NULL, GTK_LIST_SCROLL_NONE, NULL); }
-}
-
-void btrcShimTableSetSort(BtrcShimControl* control, int column, bool ascending) {
-	sortModelRows(viewModel(tableOf(control)), column, ascending);
-}
-
 /* Popovers: a GtkPopover holding the host, pointing at the anchor's frame
  * or a rectangle of the window. Its parent is the window's content, which
  * outlives any anchor. */
-
-static Popover* popoverOf(BtrcShimControl* control) { return recordOf(control, KIND_POPOVER); }
 
 static void onPopoverClosed(GtkPopover* widget, gpointer data) {
 	Popover* popover = popoverOf(data);
@@ -870,76 +651,28 @@ static void releasePopover(void* state) {
 	freePopover(popover);
 }
 
-BtrcShimControl* btrcShimPopoverCreate(unsigned int id) {
-	Popover* popover = g_new0(Popover, 1);
-	popover->kind = KIND_POPOVER;
-	popover->popover = gtk_popover_new();
-	popover->control = btrcGtkControlNewPart(id, popover->popover);
-	if (popover->control == NULL) {
-		g_free(popover);
-		return NULL;
-	}
+static void watchPopover(Popover* popover) {
 	btrcGtkControlOnDestroy(popover->control, releasePopover, popover);
-	popover->host = hostNew(popover->control, 0);
-	if (popover->host == NULL) {
-		btrcShimControlDestroy(popover->control);
-		return NULL;
-	}
-	gtk_popover_set_child(GTK_POPOVER(popover->popover), popover->host->canvas);
+}
+
+static void listenPopover(Popover* popover) {
 	g_signal_connect(popover->popover, "closed", G_CALLBACK(onPopoverClosed), popover->control);
-	return popover->control;
 }
 
-void btrcShimPopoverSetSize(BtrcShimControl* control, double width, double height) {
-	Popover* popover = popoverOf(control);
-	if (popover != NULL) { btrcGtkCanvasSetNatural(popover->host->canvas, (int)(width + 0.5), (int)(height + 0.5)); }
-}
-
-bool btrcShimPopoverShow(BtrcShimControl* control, BtrcShimControl* anchor, BtrcShimWindow* window, double x, double y, double width, double height, int edge) {
-	Popover* popover = popoverOf(control);
-	if (popover == NULL) { return false; }
-	BtrcShimWindow* owner = anchor != NULL && !btrcGtkControlClosed(anchor) ? btrcGtkControlWindow(anchor) : window;
-	if (!windowAlive(owner)) { return false; }
-	graphene_rect_t area = GRAPHENE_RECT_INIT((float)x, (float)y, (float)fmax(1.0, width), (float)fmax(1.0, height));
-	if (anchor != NULL && !gtk_widget_compute_bounds(btrcGtkControlWidget(anchor), owner->content, &area)) { return false; }
-	movePopover(popover, owner, owner->content);
-	GdkRectangle pointing = {(int)floor(area.origin.x), (int)floor(area.origin.y), MAX(1, (int)ceil(area.size.width)), MAX(1, (int)ceil(area.size.height))};
-	gtk_popover_set_pointing_to(GTK_POPOVER(popover->popover), &pointing);
-	bool rightToLeft = gtk_widget_get_direction(owner->content) == GTK_TEXT_DIR_RTL;
-	static const GtkPositionType positions[] = {
-		[POPUP_BOTTOM] = GTK_POS_BOTTOM, [POPUP_TOP] = GTK_POS_TOP, [POPUP_LEFT] = GTK_POS_LEFT, [POPUP_RIGHT] = GTK_POS_RIGHT
-	};
-	gtk_popover_set_position(GTK_POPOVER(popover->popover), positions[popupSide(edge, rightToLeft)]);
-	gtk_popover_popup(GTK_POPOVER(popover->popover));
+static bool anchorBounds(BtrcShimControl* anchor, GtkWidget* content, PopupArea* area) {
+	graphene_rect_t bounds;
+	if (!gtk_widget_compute_bounds(btrcGtkControlWidget(anchor), content, &bounds)) { return false; }
+	*area = (PopupArea){bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height};
 	return true;
 }
 
-void btrcShimPopoverClose(BtrcShimControl* control) {
-	closePopover(popoverOf(control));
-}
-
-/* Content dialogs: libadwaita's alert dialog with the host as its extra
- * child, which asks for the room its controls take. The dialog is shown
- * inside its window, which takes no input meanwhile. */
-
-typedef struct Dialog {
-	int kind;
-	BtrcShimControl* control;
-	BtrcShimWindow* window;
-	GtkWidget* dialog;
-	Host* host;
-	bool shown;
-	bool forced;
-} Dialog;
-
-static Dialog* dialogOf(BtrcShimControl* control) { return recordOf(control, KIND_DIALOG); }
-
-static void onDialogPlaced(Host* host) {
-	if (dialogOf(host->view) == NULL) { return; }
-	int width = 0;
-	int height = 0;
-	btrcGtkCanvasExtent(host->canvas, &width, &height);
-	btrcGtkCanvasSetNatural(host->canvas, width, height);
+static void pointPopover(void* widget, int x, int y, int width, int height, int side) {
+	GdkRectangle pointing = {x, y, width, height};
+	static const GtkPositionType positions[] = {
+		[POPUP_BOTTOM] = GTK_POS_BOTTOM, [POPUP_TOP] = GTK_POS_TOP, [POPUP_LEFT] = GTK_POS_LEFT, [POPUP_RIGHT] = GTK_POS_RIGHT
+	};
+	gtk_popover_set_pointing_to(GTK_POPOVER(widget), &pointing);
+	gtk_popover_set_position(GTK_POPOVER(widget), positions[side]);
 }
 
 static void onDialogResponse(AdwAlertDialog* widget, const char* response, gpointer data) {
@@ -977,75 +710,8 @@ static void releaseDialog(void* state) {
 	g_free(dialog);
 }
 
-BtrcShimControl* btrcShimDialogCreate(BtrcShimWindow* window, unsigned int id, const char* title) {
-	if (!windowAlive(window)) { return NULL; }
-	Dialog* dialog = g_new0(Dialog, 1);
-	dialog->kind = KIND_DIALOG;
-	dialog->window = window;
-	dialog->dialog = GTK_WIDGET(adw_alert_dialog_new(textOf(title), NULL));
-	dialog->control = btrcGtkControlNewPart(id, dialog->dialog);
-	if (dialog->control == NULL) {
-		g_free(dialog);
-		return NULL;
-	}
-	btrcGtkControlSetWindow(dialog->control, window);
+static void watchDialog(Dialog* dialog) {
 	btrcGtkControlOnDestroy(dialog->control, releaseDialog, dialog);
-	dialog->host = hostNew(dialog->control, 0);
-	if (dialog->host == NULL) {
-		btrcShimControlDestroy(dialog->control);
-		return NULL;
-	}
-	attachDialog(dialog);
-	return dialog->control;
-}
-
-/* Forcing a close during libadwaita's opening animation can leave that
- * alert unable to take keys. On the next show, keep the host and its
- * controls and give them a fresh alert. Disconnect the old one first so
- * a late close cannot dismiss the new presentation. */
-static void renewDialog(Dialog* dialog) {
-	AdwAlertDialog* old = ADW_ALERT_DIALOG(dialog->dialog);
-	AdwAlertDialog* next = ADW_ALERT_DIALOG(adw_alert_dialog_new(adw_alert_dialog_get_heading(old), NULL));
-	copyDialogResponses(old, next);
-	g_signal_handlers_disconnect_by_data(old, dialog->control);
-	adw_alert_dialog_set_extra_child(old, NULL);
-	dialog->dialog = GTK_WIDGET(next);
-	btrcGtkControlReplaceWidget(dialog->control, dialog->dialog);
-	attachDialog(dialog);
-	dialog->forced = false;
-}
-
-/* The responses in GNOME's order: close, secondary, then the primary one,
- * which is the suggested action. */
-void btrcShimDialogSetButtons(BtrcShimControl* control, const char* primary, const char* secondary, const char* close, int defaultButton) {
-	Dialog* dialog = dialogOf(control);
-	if (dialog == NULL) { return; }
-	const char* chosen = defaultButton == BTRC_SHIM_DIALOG_PRIMARY ? "primary" :
-		defaultButton == BTRC_SHIM_DIALOG_SECONDARY ? "secondary" : defaultButton == BTRC_SHIM_DIALOG_CLOSE ? "close" : NULL;
-	setDialogResponses(dialog->dialog, primary, secondary, close, chosen, ADW_RESPONSE_SUGGESTED);
-}
-
-BtrcShimControl* btrcShimDialogContent(BtrcShimControl* control) {
-	Dialog* dialog = dialogOf(control);
-	return dialog == NULL ? NULL : dialog->host->control;
-}
-
-bool btrcShimDialogShow(BtrcShimControl* control) {
-	Dialog* dialog = dialogOf(control);
-	if (dialog == NULL || !windowAlive(dialog->window)) { return false; }
-	if (dialog->shown) { return true; }
-	if (dialog->forced) { renewDialog(dialog); }
-	dialog->shown = true;
-	adw_dialog_present(ADW_DIALOG(dialog->dialog), dialog->window->window);
-	return true;
-}
-
-void btrcShimDialogClose(BtrcShimControl* control) {
-	Dialog* dialog = dialogOf(control);
-	if (dialog == NULL || !dialog->shown) { return; }
-	dialog->shown = false;
-	dialog->forced = true;
-	adw_dialog_force_close(ADW_DIALOG(dialog->dialog));
 }
 
 /* Tab views. Documents are libadwaita's tab view under its tab bar, which
@@ -1054,7 +720,9 @@ void btrcShimDialogClose(BtrcShimControl* control) {
  * draws a close button on every tab that is not pinned. Fixed pages are a
  * view stack under a view switcher. Each tab's content is a host. */
 
-static Tabs* tabsOf(BtrcShimControl* control) { return recordOf(control, KIND_TABS); }
+static void settleWindow(BtrcShimWindow* window) {
+	if (windowAlive(window)) { btrcGtkCanvasSettle(window->content); }
+}
 
 static bool resolveHostFrame(Host* host, int width, int height, GtkWidget** reference, int* exposed) {
 	Split* split = splitOf(host->view);
@@ -1077,7 +745,7 @@ static bool resolveHostFrame(Host* host, int width, int height, GtkWidget** refe
 
 static void reportSiblingHosts(Host* host) {
 	Split* split = splitOf(host->view);
-	if (split != NULL) { reportSplitHosts(split->hosts, split->panes, host); }
+	if (split != NULL) { reportSplitHosts(split, host); }
 	else { reportTabs(tabsOf(host->view), host); }
 }
 
@@ -1158,28 +826,6 @@ BtrcShimControl* btrcShimTabsCreate(unsigned int id, int style) {
 		g_signal_connect(tabs->view, "notify::visible-child", G_CALLBACK(onTabSelected), tabs->control);
 	}
 	return tabs->control;
-}
-
-BtrcShimControl* btrcShimTabsInsert(BtrcShimControl* control, int index, int number, const char* label, const char* symbol, bool closable) {
-	Tabs* tabs = tabsOf(control);
-	return insertTab(tabs, index, number, label, symbol, closable);
-}
-
-void btrcShimTabsRemove(BtrcShimControl* control, int number) {
-	if (removeTab(tabsOf(control), number)) { redrawWindow(btrcGtkControlWindow(control)); }
-}
-
-void btrcShimTabsSelect(BtrcShimControl* control, int number) {
-	Tabs* tabs = tabsOf(control);
-	if (!selectTab(tabs, number)) { return; }
-	BtrcShimWindow* window = btrcGtkControlWindow(control);
-	if (windowAlive(window)) { btrcGtkCanvasSettle(window->content); }
-	reportTabs(tabs, NULL);
-	redrawWindow(window);
-}
-
-void btrcShimTabsSetLabel(BtrcShimControl* control, int number, const char* label) {
-	labelTab(tabsOf(control), number, label);
 }
 
 void btrcShimTabsSetAddButton(BtrcShimControl* control, bool shown) {

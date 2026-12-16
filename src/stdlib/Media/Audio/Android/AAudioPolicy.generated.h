@@ -4,16 +4,58 @@
 #include <stdbool.h>
 #include <limits.h>
 
+#ifndef BTRC_FWD_BtrcDuplexInput
+#define BTRC_FWD_BtrcDuplexInput
 typedef struct BtrcDuplexInput BtrcDuplexInput;
+#endif
+#ifndef BTRC_FWD_BtrcDuplexOutput
+#define BTRC_FWD_BtrcDuplexOutput
 typedef struct BtrcDuplexOutput BtrcDuplexOutput;
+#endif
+#ifndef BTRC_FWD_BtrcDuplexSelection
+#define BTRC_FWD_BtrcDuplexSelection
 typedef struct BtrcDuplexSelection BtrcDuplexSelection;
+#endif
+#ifndef BTRC_FWD_BtrcDuplexBlock
+#define BTRC_FWD_BtrcDuplexBlock
 typedef struct BtrcDuplexBlock BtrcDuplexBlock;
+#endif
+#ifndef BTRC_FWD_BtrcDuplexAttempt
+#define BTRC_FWD_BtrcDuplexAttempt
 typedef struct BtrcDuplexAttempt BtrcDuplexAttempt;
+#endif
+#ifndef BTRC_FWD_AndroidRoute
+#define BTRC_FWD_AndroidRoute
 typedef struct AndroidRoute AndroidRoute;
+#endif
+#ifndef BTRC_FWD_AndroidObservation
+#define BTRC_FWD_AndroidObservation
 typedef struct AndroidObservation AndroidObservation;
+#endif
+#ifndef BTRC_FWD_AndroidCache
+#define BTRC_FWD_AndroidCache
 typedef struct AndroidCache AndroidCache;
+#endif
+#ifndef BTRC_FWD_AndroidEndpoint
+#define BTRC_FWD_AndroidEndpoint
 typedef struct AndroidEndpoint AndroidEndpoint;
+#endif
+#ifndef BTRC_FWD_AndroidStream
+#define BTRC_FWD_AndroidStream
 typedef struct AndroidStream AndroidStream;
+#endif
+#ifndef BTRC_FWD_btrc_Span_AndroidObservation
+#define BTRC_FWD_btrc_Span_AndroidObservation
+typedef struct btrc_Span_AndroidObservation btrc_Span_AndroidObservation;
+#endif
+#ifndef BTRC_FWD_btrc_Span_int
+#define BTRC_FWD_btrc_Span_int
+typedef struct btrc_Span_int btrc_Span_int;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0;
+#endif
 
 enum {
     AA_OK = 0,
@@ -29,6 +71,30 @@ enum {
     AA_INPUT_GAP = 1,
     AA_OUTPUT_GAP = 2
 };
+
+#ifndef BTRC_DECL_btrc_Span_AndroidObservation
+#define BTRC_DECL_btrc_Span_AndroidObservation
+struct btrc_Span_AndroidObservation {
+    AndroidObservation* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_Span_int
+#define BTRC_DECL_btrc_Span_int
+struct btrc_Span_int {
+    int* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0 {
+    const int* data;
+    size_t length;
+};
+#endif
 
 struct BtrcDuplexInput {
     unsigned int channels;
@@ -150,6 +216,7 @@ static inline uint32_t duplexSharedPeriod(uint32_t frames, uint32_t step, uint32
 static inline int duplexIncludeRate(int* rates, int count, int current);
 static inline bool duplexAttempt(BtrcDuplexAttempt* attempt, int index, bool exclusive, int frames);
 static inline bool duplexMatches(const BtrcDuplexAttempt* attempt, int requestedRate, int requestedChannels, int rate, int channels);
+static inline int aaLoad(int apiLevel, int flags);
 static inline int audioStatus(int result);
 static inline int aaBuilder(void** builder, bool input, int id, bool low);
 static inline int aaBuild(void* builder, void** device);
@@ -790,6 +857,23 @@ static inline bool duplexMatches(const BtrcDuplexAttempt* attempt, int requested
     return ((__btrc_cond_value_1 && ((!attempt->specifyRate) || (rate == requestedRate))) && ((!attempt->specifyChannels) || (channels == requestedChannels)));
 }
 
+static inline int aaLoad(int apiLevel, int flags) {
+    if (apiLevel < 26) {
+        return (-26);
+    }
+    void* library = dlopen("libaaudio.so", flags);
+    if (library == NULL) {
+        return AA_UNAVAILABLE;
+    }
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = aaBind(library)));
+    if (__btrc_call_result_1) {
+        return AA_OK;
+    }
+    (void)(dlclose(library));
+    return AA_UNAVAILABLE;
+}
+
 static inline int audioStatus(int result) {
     if (result == AAUDIO_OK) {
         return AA_OK;
@@ -880,30 +964,34 @@ static inline AndroidRoute aaProbeIdle(bool input, int id) {
 
 static inline AndroidRoute aaProbe(AndroidCache* cache, bool input, int id) {
     (void)(aaLock());
-    int i = 0;
-    while ((i < cache->count) && ((cache->entries[i].id != id) || (cache->entries[i].input != input))) {
-        (void)((i++));
-    }
-    AndroidRoute route = (AndroidRoute){0};
-    if (cache->streams == 0U) {
-        AndroidRoute __btrc_call_result_1;
-        (void)((__btrc_call_result_1 = aaProbeIdle(input, id)));
-        (void)((route = __btrc_call_result_1));
-        if (i < 514) {
-            (void)((cache->entries[i].input = input));
-            (void)((cache->entries[i].id = id));
-            (void)((cache->entries[i].route = route));
-            if (i == cache->count) {
-                (void)((cache->count++));
-            }
+    btrc_Span_AndroidObservation entries = (btrc_Span_AndroidObservation){.data = cache->entries, .length = ((size_t)514)};
+    AndroidObservation observation = (AndroidObservation){0};
+    (void)((observation.input = input));
+    (void)((observation.id = id));
+    size_t index = ((size_t)0);
+    while ((index < ((size_t)cache->count)) && (index < entries.length)) {
+        btrc_Span_AndroidObservation __btrc_span_1;
+        uint64_t __btrc_span_index_2;
+        AndroidObservation __btrc_span_fallback_3;
+        AndroidObservation item = ((__btrc_span_1 = entries), (__btrc_span_index_2 = index), (__btrc_span_fallback_3 = observation), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? __btrc_span_1.data[__btrc_span_index_2] : __btrc_span_fallback_3));
+        if ((item.id == id) && (item.input == input)) {
+            (void)((observation = item));
+            break;
         }
-    } else {
-        if (i < cache->count) {
-            (void)((route = cache->entries[i].route));
+        (void)((index++));
+    }
+    if (cache->streams == 0U) {
+        AndroidRoute __btrc_call_result_4;
+        (void)((__btrc_call_result_4 = aaProbeIdle(input, id)));
+        (void)((observation.route = __btrc_call_result_4));
+        btrc_Span_AndroidObservation __btrc_span_5;
+        size_t __btrc_span_index_6;
+        if (((__btrc_span_5 = entries), (__btrc_span_index_6 = index), (((__btrc_span_5.data != NULL) && (__btrc_span_index_6 < __btrc_span_5.length)) ? ((__btrc_span_5.data[__btrc_span_index_6] = observation), true) : false)) && (index == ((size_t)cache->count))) {
+            (void)((cache->count++));
         }
     }
     (void)(aaUnlock());
-    return route;
+    return observation.route;
 }
 
 static inline void aaDeviceId(int id, char* text) {
@@ -951,30 +1039,35 @@ static inline int aaRates(void* rows, void* device, BtrcAudioDeviceRow* row) {
         return AA_UNAVAILABLE;
     }
     const int standard[10] = {8000, 11025, 16000, 22050, 24000, 32000, 44100, 48000, 88200, 96000};
-    int total = ((count == 0) ? 10 : count);
+    btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0 fallback = (btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0){.data = standard, .length = ((size_t)10)};
+    btrc_Span_int rates = (btrc_Span_int){.data = row->rates, .length = ((size_t)64)};
+    int total = ((count == 0) ? ((int)fallback.length) : count);
     {
         int i = 0;
-        for (; ((i < total) && (row->rateCount < 64)); ((void)(i++))) {
+        for (; ((i < total) && (((size_t)row->rateCount) < rates.length)); ((void)(i++))) {
             int rate = 0;
             if (count == 0) {
-                (void)((rate = standard[i]));
+                btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0 __btrc_span_1;
+                uint64_t __btrc_span_index_2;
+                int __btrc_span_fallback_3;
+                (void)((rate = ((__btrc_span_1 = fallback), (__btrc_span_index_2 = ((size_t)i)), (__btrc_span_fallback_3 = 0), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? __btrc_span_1.data[__btrc_span_index_2] : __btrc_span_fallback_3))));
             } else {
-                bool __btrc_call_result_1;
-                (void)((__btrc_call_result_1 = btrcAAudioValue(rows, list, i, (&rate))));
-                if (!__btrc_call_result_1) {
+                bool __btrc_call_result_4;
+                (void)((__btrc_call_result_4 = btrcAAudioValue(rows, list, i, (&rate))));
+                if (!__btrc_call_result_4) {
                     return AA_UNAVAILABLE;
                 }
             }
-            bool __btrc_call_result_5;
-            (void)((__btrc_call_result_5 = duplexRate(rate)));
-            if (__btrc_call_result_5) {
-                BtrcAudioDeviceRow* __btrc_call_operand_2;
-                int __btrc_call_result_3;
-                (void)((__btrc_call_operand_2 = row));
-                int __btrc_call_result_4;
-                (void)((__btrc_call_result_4 = duplexIncludeRate(row->rates, row->rateCount, rate)));
-                (void)((__btrc_call_result_3 = (__btrc_call_operand_2->rateCount = __btrc_call_result_4)));
-                (void)(__btrc_call_result_3);
+            bool __btrc_call_result_8;
+            (void)((__btrc_call_result_8 = duplexRate(rate)));
+            if (__btrc_call_result_8) {
+                BtrcAudioDeviceRow* __btrc_call_operand_5;
+                int __btrc_call_result_6;
+                (void)((__btrc_call_operand_5 = row));
+                int __btrc_call_result_7;
+                (void)((__btrc_call_result_7 = duplexIncludeRate(row->rates, row->rateCount, rate)));
+                (void)((__btrc_call_result_6 = (__btrc_call_operand_5->rateCount = __btrc_call_result_7)));
+                (void)(__btrc_call_result_6);
             }
         }
     }
@@ -997,7 +1090,7 @@ static inline int aaDescribe(AndroidCache* cache, void* rows, int index, void* d
     bool __btrc_call_result_1;
     (void)((__btrc_call_result_1 = btrcAAudioTitle(rows, device, row.name)));
     if (!__btrc_call_result_1) {
-        (void)(memcpy(row.name, row.id, ((size_t)512)));
+        (void)(memcpy(row.name, row.id, sizeof(row.name)));
     }
     (void)((row.defaultInput = ((input && (preferredInput.id == id)) ? 1 : 0)));
     (void)((row.defaultOutput = ((output && (preferredOutput.id == id)) ? 1 : 0)));

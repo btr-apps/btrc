@@ -4,9 +4,34 @@
 #include <stdbool.h>
 #include <limits.h>
 
+#ifndef BTRC_FWD_BtrcWaylandModes
+#define BTRC_FWD_BtrcWaylandModes
 typedef struct BtrcWaylandModes BtrcWaylandModes;
+#endif
+#ifndef BTRC_FWD_BtrcKineticScroll
+#define BTRC_FWD_BtrcKineticScroll
 typedef struct BtrcKineticScroll BtrcKineticScroll;
+#endif
+#ifndef BTRC_FWD_ClipboardRead
+#define BTRC_FWD_ClipboardRead
 typedef struct ClipboardRead ClipboardRead;
+#endif
+#ifndef BTRC_FWD_GtkEventInbox
+#define BTRC_FWD_GtkEventInbox
+typedef struct GtkEventInbox GtkEventInbox;
+#endif
+#ifndef BTRC_FWD_WindowKeys
+#define BTRC_FWD_WindowKeys
+typedef struct WindowKeys WindowKeys;
+#endif
+#ifndef BTRC_FWD_btrc_Span_BtrcShimEvent
+#define BTRC_FWD_btrc_Span_BtrcShimEvent
+typedef struct btrc_Span_BtrcShimEvent btrc_Span_BtrcShimEvent;
+#endif
+#ifndef BTRC_FWD_btrc_Span_char
+#define BTRC_FWD_btrc_Span_char
+typedef struct btrc_Span_char btrc_Span_char;
+#endif
 
 enum {
     PAD_SWIPE = 1,
@@ -21,13 +46,39 @@ enum {
     PAD_GESTURE_CANCEL
 };
 
+#ifndef BTRC_DECL_btrc_Span_BtrcShimEvent
+#define BTRC_DECL_btrc_Span_BtrcShimEvent
+struct btrc_Span_BtrcShimEvent {
+    BtrcShimEvent* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_Span_char
+#define BTRC_DECL_btrc_Span_char
+struct btrc_Span_char {
+    char* data;
+    size_t length;
+};
+#endif
+
 struct ClipboardRead {
     bool done;
     bool abandoned;
     char* text;
 };
 
-static inline void gtkRequestWindowMode(BtrcShimWindow* window, int mode, bool on, void* surface);
+struct GtkEventInbox {
+    void* lock;
+    void* pending;
+    BtrcShimEvent* events;
+    size_t capacity;
+    char* takenText;
+};
+
+bool btrcShimWindowSupportsMode(BtrcShimWindow* window, int mode);
+bool btrcShimWindowModeActive(BtrcShimWindow* window, int mode);
+void btrcShimWindowRequestMode(BtrcShimWindow* window, int mode, bool on);
 static inline void shortcutsChanged(BtrcShimWindow* window, bool inhibited, bool focused);
 static inline void observeLocalPointer(BtrcShimWindow* window, double x, double y);
 static inline void scrollBegin(BtrcShimWindow* window, BtrcKineticScroll* kinetic, bool precise);
@@ -38,12 +89,66 @@ static inline void touchpadGesture(BtrcShimWindow* window, unsigned int kind, un
 static inline int windowProbeSize(int requested, int minimum);
 static inline void windowChrome(int width, int height, int contentWidth, int contentHeight, int* horizontal, int* vertical);
 static inline void syncChromeFromAllocation(BtrcShimWindow* window);
-static inline void sizeWindow(BtrcShimWindow* window, int width, int height);
+void btrcShimWindowSetSize(BtrcShimWindow* window, int width, int height);
 static inline const char* cursorName(int cursor);
 static inline void finishClipboardRead(ClipboardRead* read, char* text);
 static inline char* readClipboardText(void* display);
+bool btrcShimSetClipboardText(const char* text);
+bool btrcShimHasClipboardText(void);
+char* btrcShimGetClipboardText(void);
+bool btrcShimWindowShow(BtrcShimWindow* window);
+bool btrcShimWindowPresentSheet(BtrcShimWindow* window, BtrcShimWindow* parent);
+bool btrcShimWindowHide(BtrcShimWindow* window);
+bool btrcShimWindowIsHidden(BtrcShimWindow* window);
+void btrcShimWindowSetTitle(BtrcShimWindow* window, const char* title);
+void btrcShimWindowSetMinimumSize(BtrcShimWindow* window, int width, int height);
+void btrcShimWindowClearComposition(BtrcShimWindow* window);
+void btrcShimWindowShowPicture(BtrcShimWindow* window, const unsigned char* pixels, int width, int height);
+static inline BtrcShimWindow* windowWithId(unsigned int id);
+unsigned int btrcShimWindowNamed(const char* title);
+bool btrcShimApplicationActivate(void);
+double btrcShimWindowPixelDensity(BtrcShimWindow* window);
+static inline void* monitorOf(BtrcShimWindow* window);
+int btrcShimWindowRefreshRateMillihertz(BtrcShimWindow* window);
+long long btrcShimWindowDisplayId(BtrcShimWindow* window);
+void btrcShimWindowSetDisplayFrameActive(BtrcShimWindow* window, bool active);
+static inline bool pushGtkEvent(GtkEventInbox* inbox, const BtrcShimEvent* event, const char* text);
+static inline int popGtkEvent(GtkEventInbox* inbox, BtrcShimEvent* out);
+int btrcShimPollEvent(BtrcShimEvent* out);
+static inline void buildWindowContent(BtrcShimWindow* window);
+BtrcShimWindow* btrcShimWindowCreate(const char* title, int width, int height);
+void btrcShimWindowDestroy(BtrcShimWindow* window);
+int btrcShimAutomationTextFocused(unsigned int id);
+static inline bool nativeClickButton(BtrcShimWindow* window, double x, double y);
+static inline void holdCursor(BtrcShimWindow* window, void* cursor);
+static inline void hidePointer(void* owner, bool hidden);
+static inline void installCursor(BtrcShimWindow* window, void* cursor);
+void btrcShimWindowSetCursor(BtrcShimWindow* window, int cursor);
+static inline void nativePixelCursor(BtrcShimWindow* window, const unsigned char* rgba, int width, int height, int hotX, int hotY, double scale);
+static inline unsigned int unshiftedKey(BtrcShimWindow* window, void* event, unsigned int keycode);
+static inline bool handleKey(BtrcShimWindow* window, const WindowKeys* keys, void* event, unsigned int key, unsigned int keycode, bool down, bool chord, unsigned int* modifiers, unsigned int state);
+static inline void preeditChanged(BtrcShimWindow* window, void* input);
 
-static inline void gtkRequestWindowMode(BtrcShimWindow* window, int mode, bool on, void* surface) {
+bool btrcShimWindowSupportsMode(BtrcShimWindow* window, int mode) {
+    BtrcShimWindow* __btrc_call_operand_1;
+    int __btrc_call_operand_2;
+    bool __btrc_call_operand_3;
+    bool __btrc_call_result_4;
+    (void)((__btrc_call_operand_1 = window));
+    (void)((__btrc_call_operand_2 = mode));
+    (void)((__btrc_call_operand_3 = btrcShimWindowShowsPictures(window)));
+    (void)((__btrc_call_result_4 = supportsWindowMode(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3)));
+    return __btrc_call_result_4;
+}
+
+bool btrcShimWindowModeActive(BtrcShimWindow* window, int mode) {
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = activeWindowMode(window, mode, window->keyboardGrab)));
+    return __btrc_call_result_1;
+}
+
+void btrcShimWindowRequestMode(BtrcShimWindow* window, int mode, bool on) {
+    void* surface = nativeWindowSurface(window);
     bool __btrc_cond_value_1;
     __btrc_cond_value_1 = (!(!(((mode == BTRC_SHIM_WINDOW_MODE_KEYBOARD_GRAB) && (window->modes == NULL)) && (surface != NULL))));
     if (__btrc_cond_value_1) {
@@ -211,7 +316,7 @@ static inline void syncChromeFromAllocation(BtrcShimWindow* window) {
     return;
 }
 
-static inline void sizeWindow(BtrcShimWindow* window, int width, int height) {
+void btrcShimWindowSetSize(BtrcShimWindow* window, int width, int height) {
     if (((window == NULL) || (width <= 0)) || (height <= 0)) {
         return;
     }
@@ -363,4 +468,671 @@ static inline char* readClipboardText(void* display) {
     char* text = read->text;
     (void)(free(read));
     return text;
+}
+
+bool btrcShimSetClipboardText(const char* text) {
+    void* display = gdk_display_get_default();
+    if ((display == NULL) || (text == NULL)) {
+        return false;
+    }
+    void* __btrc_call_operand_1;
+    const char* __btrc_call_operand_2;
+    (void)((__btrc_call_operand_1 = gdk_display_get_clipboard(display)));
+    (void)((__btrc_call_operand_2 = text));
+    (void)(gdk_clipboard_set_text(__btrc_call_operand_1, __btrc_call_operand_2));
+    return true;
+}
+
+bool btrcShimHasClipboardText(void) {
+    void* display = gdk_display_get_default();
+    bool __btrc_cond_value_1;
+    __btrc_cond_value_1 = (!(!(display != NULL)));
+    if (__btrc_cond_value_1) {
+        bool __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = nativeClipboardHasText(display)));
+        __btrc_cond_value_1 = (!(!__btrc_call_result_2));
+    }
+    return __btrc_cond_value_1;
+}
+
+char* btrcShimGetClipboardText(void) {
+    void* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = gdk_display_get_default()));
+    char* __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = readClipboardText(__btrc_call_result_1)));
+    return __btrc_call_result_2;
+}
+
+bool btrcShimWindowShow(BtrcShimWindow* window) {
+    void* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = nativeTopLevel(window)));
+    (void)(gtk_window_present(__btrc_call_result_1));
+    return true;
+}
+
+bool btrcShimWindowPresentSheet(BtrcShimWindow* window, BtrcShimWindow* parent) {
+    if (parent != NULL) {
+        void* __btrc_call_operand_1;
+        void* __btrc_call_operand_2;
+        (void)((__btrc_call_operand_1 = nativeTopLevel(window)));
+        (void)((__btrc_call_operand_2 = nativeTopLevel(parent)));
+        (void)(gtk_window_set_transient_for(__btrc_call_operand_1, __btrc_call_operand_2));
+        void* __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = nativeTopLevel(window)));
+        (void)(gtk_window_set_modal(__btrc_call_result_3, true));
+    }
+    bool __btrc_call_result_4;
+    (void)((__btrc_call_result_4 = btrcShimWindowShow(window)));
+    return __btrc_call_result_4;
+}
+
+bool btrcShimWindowHide(BtrcShimWindow* window) {
+    (void)(gtk_widget_set_visible(window->window, false));
+    return true;
+}
+
+bool btrcShimWindowIsHidden(BtrcShimWindow* window) {
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = gtk_widget_get_visible(window->window)));
+    return (!__btrc_call_result_1);
+}
+
+void btrcShimWindowSetTitle(BtrcShimWindow* window, const char* title) {
+    void* __btrc_call_operand_1;
+    const char* __btrc_call_operand_2;
+    (void)((__btrc_call_operand_1 = nativeTopLevel(window)));
+    (void)((__btrc_call_operand_2 = title));
+    (void)(gtk_window_set_title(__btrc_call_operand_1, __btrc_call_operand_2));
+    return;
+}
+
+void btrcShimWindowSetMinimumSize(BtrcShimWindow* window, int width, int height) {
+    (void)((window->minimumWidth = width));
+    (void)((window->minimumHeight = height));
+    (void)(gtk_widget_set_size_request(window->content, width, height));
+    return;
+}
+
+void btrcShimWindowClearComposition(BtrcShimWindow* window) {
+    (void)(gtk_im_context_reset(window->input));
+    return;
+}
+
+void btrcShimWindowShowPicture(BtrcShimWindow* window, const unsigned char* pixels, int width, int height) {
+    const unsigned char* image = keepWindowPicture((&window->picture), (&window->pictureWidth), (&window->pictureHeight), pixels, width, height);
+    (void)(btrcGtkCanvasSetPicture(window->content, image, width, height));
+    return;
+}
+
+static inline BtrcShimWindow* windowWithId(unsigned int id) {
+    {
+        void* link = firstWindow();
+        bool __btrc_loop_first_1 = true;
+        for (; ; ) {
+            if (!__btrc_loop_first_1) {
+                void* __btrc_call_result_2;
+                (void)((__btrc_call_result_2 = nextWindow(link)));
+                (void)((link = __btrc_call_result_2));
+            }
+            __btrc_loop_first_1 = false;
+            if (!(link != NULL)) {
+                break;
+            }
+            {
+                BtrcShimWindow* window = listedWindow(link);
+                if (window->id == id) {
+                    return window;
+                }
+            }
+        }
+    }
+    return NULL;
+}
+
+unsigned int btrcShimWindowNamed(const char* title) {
+    if (title == NULL) {
+        return 0U;
+    }
+    {
+        void* link = firstWindow();
+        bool __btrc_loop_first_2 = true;
+        for (; ; ) {
+            if (!__btrc_loop_first_2) {
+                void* __btrc_call_result_3;
+                (void)((__btrc_call_result_3 = nextWindow(link)));
+                (void)((link = __btrc_call_result_3));
+            }
+            __btrc_loop_first_2 = false;
+            if (!(link != NULL)) {
+                break;
+            }
+            {
+                BtrcShimWindow* window = listedWindow(link);
+                void* __btrc_call_result_1;
+                (void)((__btrc_call_result_1 = nativeTopLevel(window)));
+                const char* candidate = gtk_window_get_title(__btrc_call_result_1);
+                if ((candidate != NULL) && (strcmp(candidate, title) == 0)) {
+                    return window->id;
+                }
+            }
+        }
+    }
+    return 0U;
+}
+
+bool btrcShimApplicationActivate(void) {
+    bool activated = false;
+    {
+        void* link = firstWindow();
+        bool __btrc_loop_first_3 = true;
+        for (; ; ) {
+            if (!__btrc_loop_first_3) {
+                void* __btrc_call_result_4;
+                (void)((__btrc_call_result_4 = nextWindow(link)));
+                (void)((link = __btrc_call_result_4));
+            }
+            __btrc_loop_first_3 = false;
+            if (!(link != NULL)) {
+                break;
+            }
+            {
+                BtrcShimWindow* window = listedWindow(link);
+                bool __btrc_cond_value_1;
+                __btrc_cond_value_1 = (!(!((window != NULL) && (window->window != NULL))));
+                if (__btrc_cond_value_1) {
+                    bool __btrc_call_result_2;
+                    (void)((__btrc_call_result_2 = btrcShimWindowIsHidden(window)));
+                    __btrc_cond_value_1 = (!(!(!__btrc_call_result_2)));
+                }
+                if (__btrc_cond_value_1) {
+                    (void)(btrcShimWindowShow(window));
+                    (void)((activated = true));
+                }
+            }
+        }
+    }
+    return activated;
+}
+
+double btrcShimWindowPixelDensity(BtrcShimWindow* window) {
+    void* surface = nativeWindowSurface(window);
+    double __btrc_cond_value_1;
+    if (surface == NULL) {
+        __btrc_cond_value_1 = 1.0;
+    } else {
+        double __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = gdk_surface_get_scale(surface)));
+        __btrc_cond_value_1 = __btrc_call_result_2;
+    }
+    return __btrc_cond_value_1;
+}
+
+static inline void* monitorOf(BtrcShimWindow* window) {
+    void* surface = nativeWindowSurface(window);
+    void* __btrc_call_operand_1;
+    void* __btrc_call_operand_2;
+    void* __btrc_call_result_3;
+    void* __btrc_cond_value_4;
+    if (surface == NULL) {
+        __btrc_cond_value_4 = NULL;
+    } else {
+        (void)((__btrc_call_operand_1 = gtk_widget_get_display(window->window)));
+        (void)((__btrc_call_operand_2 = surface));
+        (void)((__btrc_call_result_3 = gdk_display_get_monitor_at_surface(__btrc_call_operand_1, __btrc_call_operand_2)));
+        __btrc_cond_value_4 = __btrc_call_result_3;
+    }
+    return __btrc_cond_value_4;
+}
+
+int btrcShimWindowRefreshRateMillihertz(BtrcShimWindow* window) {
+    void* monitor = monitorOf(window);
+    int __btrc_cond_value_1;
+    if (monitor == NULL) {
+        __btrc_cond_value_1 = 0;
+    } else {
+        int __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = gdk_monitor_get_refresh_rate(monitor)));
+        __btrc_cond_value_1 = __btrc_call_result_2;
+    }
+    int __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = displayRate(__btrc_cond_value_1)));
+    return __btrc_call_result_3;
+}
+
+long long btrcShimWindowDisplayId(BtrcShimWindow* window) {
+    void* monitor = monitorOf(window);
+    if (monitor == NULL) {
+        return 0LL;
+    }
+    void* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = gtk_widget_get_display(window->window)));
+    void* monitors = gdk_display_get_monitors(__btrc_call_result_1);
+    unsigned int count = g_list_model_get_n_items(monitors);
+    {
+        unsigned int index = 0U;
+        for (; (index < count); ((void)(index++))) {
+            void* candidate = g_list_model_get_item(monitors, index);
+            if (candidate == NULL) {
+                continue;
+            }
+            bool found = (((const void*)candidate) == ((const void*)monitor));
+            (void)(g_object_unref(candidate));
+            if (found) {
+                return (((long long)index) + 1LL);
+            }
+        }
+    }
+    return 0LL;
+}
+
+void btrcShimWindowSetDisplayFrameActive(BtrcShimWindow* window, bool active) {
+    if (window != NULL) {
+        (void)(setDisplayActive(window, (&window->linked), active));
+    }
+    return;
+}
+
+static inline bool pushGtkEvent(GtkEventInbox* inbox, const BtrcShimEvent* event, const char* text) {
+    char* __btrc_cond_value_1;
+    if (text == NULL) {
+        __btrc_cond_value_1 = NULL;
+    } else {
+        char* __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = g_strdup(text)));
+        __btrc_cond_value_1 = __btrc_call_result_2;
+    }
+    char* copy = __btrc_cond_value_1;
+    BtrcShimEvent payload = (*event);
+    (void)((payload.text = NULL));
+    btrc_Span_BtrcShimEvent slots = (btrc_Span_BtrcShimEvent){.data = inbox->events, .length = inbox->capacity};
+    (void)(g_mutex_lock(inbox->lock));
+    int slot = reserveWindowEvent(inbox->pending, copy);
+    if (slot >= 0) {
+        btrc_Span_BtrcShimEvent __btrc_span_3;
+        size_t __btrc_span_index_4;
+        (void)(((__btrc_span_3 = slots), (__btrc_span_index_4 = ((size_t)slot)), (((__btrc_span_3.data != NULL) && (__btrc_span_index_4 < __btrc_span_3.length)) ? ((__btrc_span_3.data[__btrc_span_index_4] = payload), true) : false)));
+    }
+    (void)(g_mutex_unlock(inbox->lock));
+    if (slot < 0) {
+        (void)(g_free(copy));
+    }
+    (void)(g_main_context_wakeup(NULL));
+    return (slot >= 0);
+}
+
+static inline int popGtkEvent(GtkEventInbox* inbox, BtrcShimEvent* out) {
+    (void)(g_free(inbox->takenText));
+    btrc_Span_BtrcShimEvent slots = (btrc_Span_BtrcShimEvent){.data = inbox->events, .length = inbox->capacity};
+    (void)(g_mutex_lock(inbox->lock));
+    int slot = takeWindowEvent(inbox->pending, (&inbox->takenText));
+    if (slot >= 0) {
+        BtrcShimEvent empty = (BtrcShimEvent){0};
+        btrc_Span_BtrcShimEvent __btrc_span_1;
+        uint64_t __btrc_span_index_2;
+        BtrcShimEvent __btrc_span_fallback_3;
+        (void)(((*out) = ((__btrc_span_1 = slots), (__btrc_span_index_2 = ((size_t)slot)), (__btrc_span_fallback_3 = empty), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? __btrc_span_1.data[__btrc_span_index_2] : __btrc_span_fallback_3))));
+    }
+    (void)(g_mutex_unlock(inbox->lock));
+    if (slot < 0) {
+        return 0;
+    }
+    (void)((out->text = inbox->takenText));
+    return 1;
+}
+
+int btrcShimPollEvent(BtrcShimEvent* out) {
+    {
+        int step = 0;
+        for (; ; ((void)(step++))) {
+            bool __btrc_cond_value_1;
+            __btrc_cond_value_1 = (!(!(step < 64)));
+            if (__btrc_cond_value_1) {
+                bool __btrc_call_result_2;
+                (void)((__btrc_call_result_2 = g_main_context_pending(NULL)));
+                __btrc_cond_value_1 = (!(!__btrc_call_result_2));
+            }
+            if (!__btrc_cond_value_1) {
+                break;
+            }
+            {
+                (void)(g_main_context_iteration(NULL, false));
+            }
+        }
+    }
+    (void)(runPollers());
+    int __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = pop(out)));
+    return __btrc_call_result_3;
+}
+
+static inline void buildWindowContent(BtrcShimWindow* window) {
+    void* column = windowColumn();
+    (void)(gtk_widget_add_css_class(column, "btrc-content"));
+    BtrcShimWindow* __btrc_call_operand_1;
+    void* __btrc_call_result_2;
+    (void)((__btrc_call_operand_1 = window));
+    void* __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = adw_header_bar_new()));
+    (void)((__btrc_call_result_2 = (__btrc_call_operand_1->header = __btrc_call_result_3)));
+    (void)(__btrc_call_result_2);
+    void* __btrc_call_operand_4;
+    void* __btrc_call_operand_5;
+    (void)((__btrc_call_operand_4 = GTK_BOX(column)));
+    (void)((__btrc_call_operand_5 = window->header));
+    (void)(gtk_box_append(__btrc_call_operand_4, __btrc_call_operand_5));
+    BtrcShimWindow* __btrc_call_operand_6;
+    void* __btrc_call_result_7;
+    (void)((__btrc_call_operand_6 = window));
+    void* __btrc_call_result_8;
+    (void)((__btrc_call_result_8 = btrcGtkCanvasNew()));
+    (void)((__btrc_call_result_7 = (__btrc_call_operand_6->content = __btrc_call_result_8)));
+    (void)(__btrc_call_result_7);
+    (void)(gtk_widget_add_css_class(window->content, "btrc-canvas"));
+    (void)(gtk_widget_set_hexpand(window->content, true));
+    (void)(gtk_widget_set_vexpand(window->content, true));
+    (void)(gtk_widget_set_focusable(window->content, true));
+    BtrcShimWindow* __btrc_call_operand_9;
+    void* __btrc_call_result_10;
+    (void)((__btrc_call_operand_9 = window));
+    void* __btrc_call_result_11;
+    (void)((__btrc_call_result_11 = adw_toast_overlay_new()));
+    (void)((__btrc_call_result_10 = (__btrc_call_operand_9->toasts = __btrc_call_result_11)));
+    (void)(__btrc_call_result_10);
+    void* __btrc_call_operand_12;
+    void* __btrc_call_operand_13;
+    (void)((__btrc_call_operand_12 = ADW_TOAST_OVERLAY(window->toasts)));
+    (void)((__btrc_call_operand_13 = window->content));
+    (void)(adw_toast_overlay_set_child(__btrc_call_operand_12, __btrc_call_operand_13));
+    (void)(gtk_widget_set_vexpand(window->toasts, true));
+    void* __btrc_call_operand_14;
+    void* __btrc_call_operand_15;
+    (void)((__btrc_call_operand_14 = GTK_BOX(column)));
+    (void)((__btrc_call_operand_15 = window->toasts));
+    (void)(gtk_box_append(__btrc_call_operand_14, __btrc_call_operand_15));
+    void* __btrc_call_operand_16;
+    void* __btrc_call_operand_17;
+    (void)((__btrc_call_operand_16 = ADW_WINDOW(window->window)));
+    (void)((__btrc_call_operand_17 = column));
+    (void)(adw_window_set_content(__btrc_call_operand_16, __btrc_call_operand_17));
+    return;
+}
+
+BtrcShimWindow* btrcShimWindowCreate(const char* title, int width, int height) {
+    BtrcShimWindow* window = allocateWindow();
+    if (window == NULL) {
+        (void)(btrcGtkFail("out of memory"));
+        return NULL;
+    }
+    (void)((window->width = width));
+    (void)((window->height = height));
+    BtrcShimWindow* __btrc_call_operand_1;
+    void* __btrc_call_result_2;
+    (void)((__btrc_call_operand_1 = window));
+    void* __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = adw_window_new()));
+    (void)((__btrc_call_result_2 = (__btrc_call_operand_1->window = __btrc_call_result_3)));
+    (void)(__btrc_call_result_2);
+    (void)(gtk_widget_set_size_request(window->window, 1, 1));
+    (void)(gtk_widget_add_css_class(window->window, "btrc-surface"));
+    (void)(btrcShimWindowSetTitle(window, title));
+    (void)(buildWindowContent(window));
+    BtrcShimWindow* __btrc_call_operand_4;
+    void* __btrc_call_result_5;
+    (void)((__btrc_call_operand_4 = window));
+    void* __btrc_call_result_6;
+    (void)((__btrc_call_result_6 = gtk_im_multicontext_new()));
+    (void)((__btrc_call_result_5 = (__btrc_call_operand_4->input = __btrc_call_result_6)));
+    (void)(__btrc_call_result_5);
+    (void)(connectControllers(window));
+    (void)(gtk_widget_realize(window->window));
+    (void)(btrcShimWindowSetSize(window, width, height));
+    (void)(gtk_im_context_set_client_widget(window->input, window->content));
+    (void)(connectSurface(window));
+    (void)(registerWindow(window));
+    (void)(btrcGtkAttachMenuBar(window));
+    return window;
+}
+
+void btrcShimWindowDestroy(BtrcShimWindow* window) {
+    if (window == NULL) {
+        return;
+    }
+    (void)(unregisterWindow(window));
+    (void)(btrcGtkForgetWindowMenus(window));
+    (void)((window->linked = false));
+    if (window->tick != 0U) {
+        (void)(gtk_widget_remove_tick_callback(window->content, window->tick));
+    }
+    (void)((window->tick = 0U));
+    if (window->kineticTick != 0U) {
+        (void)(gtk_widget_remove_tick_callback(window->content, window->kineticTick));
+    }
+    (void)(g_signal_handlers_disconnect_by_data(window->window, window));
+    (void)(g_signal_handlers_disconnect_by_data(window->content, window));
+    (void)(g_signal_handlers_disconnect_by_data(window->input, window));
+    void* surface = nativeWindowSurface(window);
+    if (surface != NULL) {
+        (void)(g_signal_handlers_disconnect_by_data(surface, window));
+        if (window->keyboardGrab) {
+            (void)(nativeSetShortcuts(surface, false));
+        }
+    }
+    (void)(btrcWaylandModesFree(window->modes));
+    (void)(releaseHeldCursor(window));
+    (void)(btrcShimWindowBeginPlacement(window));
+    (void)(btrcShimWindowEndPlacement(window));
+    (void)(btrcGtkDestroySurface(window));
+    (void)(gtk_im_context_set_client_widget(window->input, NULL));
+    (void)(g_object_unref(window->input));
+    (void)(releaseCursorPicture(window));
+    (void)(free(window->picture));
+    void* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = nativeTopLevel(window)));
+    (void)(gtk_window_destroy(__btrc_call_result_1));
+    (void)(free(window));
+    return;
+}
+
+int btrcShimAutomationTextFocused(unsigned int id) {
+    BtrcShimWindow* window = windowWithId(id);
+    if (window == NULL) {
+        return 0;
+    }
+    void* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = nativeTopLevel(window)));
+    void* focus = gtk_window_get_focus(__btrc_call_result_1);
+    bool __btrc_cond_value_2;
+    __btrc_cond_value_2 = (!(!(focus != NULL)));
+    if (__btrc_cond_value_2) {
+        bool __btrc_cond_value_3;
+        bool __btrc_cond_value_4;
+        bool __btrc_call_result_5;
+        (void)((__btrc_call_result_5 = GTK_IS_TEXT(focus)));
+        __btrc_cond_value_4 = (!(!__btrc_call_result_5));
+        if (!__btrc_cond_value_4) {
+            bool __btrc_call_result_6;
+            (void)((__btrc_call_result_6 = GTK_IS_TEXT_VIEW(focus)));
+            __btrc_cond_value_4 = (!(!__btrc_call_result_6));
+        }
+        __btrc_cond_value_3 = (!(!__btrc_cond_value_4));
+        if (!__btrc_cond_value_3) {
+            bool __btrc_call_result_7;
+            (void)((__btrc_call_result_7 = insideEntry(focus)));
+            __btrc_cond_value_3 = (!(!__btrc_call_result_7));
+        }
+        __btrc_cond_value_2 = (!(!__btrc_cond_value_3));
+    }
+    return (__btrc_cond_value_2 ? 1 : 0);
+}
+
+static inline bool nativeClickButton(BtrcShimWindow* window, double x, double y) {
+    (void)(btrcGtkCanvasSettle(window->content));
+    void* hit = pickControl(window->content, x, y);
+    while ((hit != NULL) && (((const void*)hit) != ((const void*)window->content))) {
+        bool __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = GTK_IS_BUTTON(hit)));
+        if (__btrc_call_result_2) {
+            bool __btrc_call_result_1;
+            (void)((__btrc_call_result_1 = gtk_widget_is_sensitive(hit)));
+            if (__btrc_call_result_1) {
+                (void)(gtk_widget_activate(hit));
+            }
+            return true;
+        }
+        void* __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = gtk_widget_get_parent(hit)));
+        (void)((hit = __btrc_call_result_3));
+    }
+    return false;
+}
+
+static inline void holdCursor(BtrcShimWindow* window, void* cursor) {
+    void* __btrc_cond_value_1;
+    if (cursor == NULL) {
+        __btrc_cond_value_1 = NULL;
+    } else {
+        void* __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = g_object_ref(cursor)));
+        __btrc_cond_value_1 = __btrc_call_result_2;
+    }
+    void* retained = __btrc_cond_value_1;
+    (void)(releaseHeldCursor(window));
+    (void)((window->heldCursor = retained));
+    return;
+}
+
+static inline void hidePointer(void* owner, bool hidden) {
+    BtrcShimWindow* window = ((BtrcShimWindow*)owner);
+    if (hidden == window->pointerHidden) {
+        return;
+    }
+    (void)((window->pointerHidden = hidden));
+    if (hidden) {
+        BtrcShimWindow* __btrc_call_operand_1;
+        void* __btrc_call_operand_2;
+        (void)((__btrc_call_operand_1 = window));
+        (void)((__btrc_call_operand_2 = gtk_widget_get_cursor(window->content)));
+        (void)(holdCursor(__btrc_call_operand_1, __btrc_call_operand_2));
+        (void)(gtk_widget_set_cursor_from_name(window->content, "none"));
+    } else {
+        (void)(gtk_widget_set_cursor(window->content, window->heldCursor));
+        (void)(releaseHeldCursor(window));
+    }
+    return;
+}
+
+static inline void installCursor(BtrcShimWindow* window, void* cursor) {
+    if (window->pointerHidden) {
+        (void)(holdCursor(window, cursor));
+    } else {
+        (void)(gtk_widget_set_cursor(window->content, cursor));
+    }
+    if (cursor != NULL) {
+        (void)(g_object_unref(cursor));
+    }
+    return;
+}
+
+void btrcShimWindowSetCursor(BtrcShimWindow* window, int cursor) {
+    (void)(releaseCursorPicture(window));
+    BtrcShimWindow* __btrc_call_operand_1;
+    void* __btrc_call_operand_2;
+    (void)((__btrc_call_operand_1 = window));
+    const char* __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = cursorName(cursor)));
+    (void)((__btrc_call_operand_2 = gdk_cursor_new_from_name(__btrc_call_result_3, NULL)));
+    (void)(installCursor(__btrc_call_operand_1, __btrc_call_operand_2));
+    return;
+}
+
+static inline void nativePixelCursor(BtrcShimWindow* window, const unsigned char* rgba, int width, int height, int hotX, int hotY, double scale) {
+    size_t stride = (((size_t)width) * ((size_t)4));
+    void* bytes = g_bytes_new(rgba, (stride * ((size_t)height)));
+    void* texture = rgbaTexture(width, height, bytes, stride);
+    (void)(g_bytes_unref(bytes));
+    (void)(releaseCursorPicture(window));
+    (void)((window->cursorPicture = texture));
+    (void)((window->cursorScale = scale));
+    (void)((window->cursorHotX = hotX));
+    (void)((window->cursorHotY = hotY));
+    BtrcShimWindow* __btrc_call_operand_1;
+    void* __btrc_call_operand_2;
+    (void)((__btrc_call_operand_1 = window));
+    (void)((__btrc_call_operand_2 = pictureCursor(window)));
+    (void)(installCursor(__btrc_call_operand_1, __btrc_call_operand_2));
+    return;
+}
+
+static inline unsigned int unshiftedKey(BtrcShimWindow* window, void* event, unsigned int keycode) {
+    if (event == NULL) {
+        return 0U;
+    }
+    unsigned int key = 0U;
+    void* display = gtk_widget_get_display(window->window);
+    int layout = ((int)gdk_key_event_get_layout(event));
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = gdk_display_translate_key(display, keycode, 0U, layout, (&key), NULL, NULL, NULL)));
+    if (!__btrc_call_result_1) {
+        return 0U;
+    }
+    unsigned int __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = gdk_keyval_to_lower(key)));
+    return __btrc_call_result_2;
+}
+
+static inline bool handleKey(BtrcShimWindow* window, const WindowKeys* keys, void* event, unsigned int key, unsigned int keycode, bool down, bool chord, unsigned int* modifiers, unsigned int state) {
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = dialogShown(window)));
+    if (__btrc_call_result_1) {
+        return false;
+    }
+    (void)(((*modifiers) = state));
+    BtrcShimWindow* __btrc_call_operand_2;
+    const WindowKeys* __btrc_call_operand_3;
+    unsigned int __btrc_call_operand_4;
+    unsigned int __btrc_call_operand_5;
+    unsigned int __btrc_call_operand_6;
+    bool __btrc_call_operand_7;
+    bool __btrc_call_operand_8;
+    (void)((__btrc_call_operand_2 = window));
+    (void)((__btrc_call_operand_3 = keys));
+    (void)((__btrc_call_operand_4 = gdk_keyval_to_lower(key)));
+    (void)((__btrc_call_operand_5 = unshiftedKey(window, event, keycode)));
+    (void)((__btrc_call_operand_6 = keycode));
+    (void)((__btrc_call_operand_7 = down));
+    (void)((__btrc_call_operand_8 = false));
+    (void)(pushWindowKey(__btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8));
+    bool __btrc_cond_value_9;
+    __btrc_cond_value_9 = (!(!(event == NULL)));
+    if (!__btrc_cond_value_9) {
+        bool __btrc_call_result_10;
+        (void)((__btrc_call_result_10 = gtk_im_context_filter_keypress(window->input, event)));
+        __btrc_cond_value_9 = (!(!__btrc_call_result_10));
+    }
+    if (__btrc_cond_value_9 || (!down)) {
+        return true;
+    }
+    unsigned int character = gdk_keyval_to_unicode(key);
+    bool __btrc_call_result_13;
+    (void)((__btrc_call_result_13 = keyTypesText(character, chord)));
+    if (__btrc_call_result_13) {
+        char text[8] = {0};
+        btrc_Span_char bytes = (btrc_Span_char){.data = text, .length = ((size_t)8)};
+        int count = g_unichar_to_utf8(character, text);
+        btrc_Span_char __btrc_span_11;
+        size_t __btrc_span_index_12;
+        if ((count > 0) && ((__btrc_span_11 = bytes), (__btrc_span_index_12 = ((size_t)count)), (((__btrc_span_11.data != NULL) && (__btrc_span_index_12 < __btrc_span_11.length)) ? ((__btrc_span_11.data[__btrc_span_index_12] = ((char)0)), true) : false))) {
+            (void)(pushWindowText(window, text, false, 0));
+        }
+    }
+    return true;
+}
+
+static inline void preeditChanged(BtrcShimWindow* window, void* input) {
+    char* text = NULL;
+    int cursor = 0;
+    (void)(gtk_im_context_get_preedit_string(input, (&text), NULL, (&cursor)));
+    (void)(pushWindowText(window, text, true, cursor));
+    (void)(g_free(text));
+    return;
 }

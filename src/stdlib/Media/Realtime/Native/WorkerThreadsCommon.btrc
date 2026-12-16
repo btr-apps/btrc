@@ -3,10 +3,19 @@
 //! Only capacity and period are read on the worker and audio threads.
 
 struct BtrcRealtimePlatform;
-struct WorkerThreadStart;
+struct WorkerLayout {
+    size_t header;
+    size_t stride;
+};
+
+@noThrow struct WorkerLayout wtLayout();
+@noThrow struct WorkerThreads* wtRoster(struct BtrcRealtimePlatform* platform);
+@noThrow int wtPrepare(struct BtrcRealtimePlatform* platform);
+@noThrow void wtDispose(struct BtrcRealtimePlatform* platform);
+@noThrow void free(void* data);
 
 @noThrow void* calloc(size_t count, size_t bytes);
-@noThrow int wtCreate(struct BtrcRealtimePlatform* platform, int slot, struct WorkerThreadStart* start);
+@noThrow int wtCreate(struct BtrcRealtimePlatform* platform, int slot, CFunction<void*, void*> entry, void* argument);
 @noThrow void wtJoin(struct BtrcRealtimePlatform* platform, int slot);
 @noThrow void wtWake(struct BtrcRealtimePlatform* platform, void* word, int count);
 
@@ -39,36 +48,50 @@ struct WorkerThreads {
     return time;
 }
 
-@noThrow void workerThreadSleep(long long duration) {
+@noThrow void btrcRealtimePlatformSleep(long long duration) {
     struct WorkerSleep left = workerSleepTime(duration);
     while (left.seconds > 0LL || left.nanoseconds > 0) { left = wtNap(left); }
 }
 
-@noThrow struct BtrcRealtimePlatform* workerThreadStorage(int workers, size_t header, size_t stride) {
-    if (workers < 0 || workers > WORKER_THREADS || stride > ((~(size_t)0 - header) >> (size_t)6)) {
-        return null;
-    }
-    return (struct BtrcRealtimePlatform*)calloc((size_t)1, header + (size_t)workers * stride);
+@noThrow void btrcRealtimePlatformClose(struct BtrcRealtimePlatform* platform) {
+    if (platform == null) { return; }
+    wtDispose(platform);
+    free(platform);
 }
 
-@noThrow struct WorkerThreads workerThreads(int workers, long long period) {
-    struct WorkerThreads threads = {workers, period, (uint64_t)0};
-    return threads;
+@noThrow struct BtrcRealtimePlatform* btrcRealtimePlatformOpen(int workers, long long period) {
+    struct WorkerLayout layout = wtLayout();
+    if (workers < 0 || workers > WORKER_THREADS || layout.stride > ((~(size_t)0 - layout.header) >> (size_t)6)) {
+        return null;
+    }
+    size_t bytes = layout.header + (size_t)workers * layout.stride;
+    struct BtrcRealtimePlatform* platform = (struct BtrcRealtimePlatform*)calloc((size_t)1, bytes);
+    if (platform == null) { return null; }
+    struct WorkerThreads* threads = wtRoster(platform);
+    threads->capacity = workers;
+    threads->period = period;
+    if (wtPrepare(platform) == 0) {
+        btrcRealtimePlatformClose(platform);
+        return null;
+    }
+    return platform;
 }
 
 // The pool numbers workers from one. The owner publishes a live bit
 // only after creation succeeds, including during a partial launch.
-@noThrow int workerThreadStart(struct WorkerThreads* threads, struct BtrcRealtimePlatform* platform,
-        int index, struct WorkerThreadStart* start) {
+@noThrow int btrcRealtimePlatformStart(struct BtrcRealtimePlatform* platform,
+        int index, CFunction<void*, void*> entry, void* argument) {
+    struct WorkerThreads* threads = wtRoster(platform);
     if (index < 1 || index > threads->capacity) { return -1; }
     int slot = index - 1;
     uint64_t bit = (uint64_t)1 << (uint64_t)slot;
-    if ((threads->live & bit) != (uint64_t)0 || wtCreate(platform, slot, start) != 0) { return -1; }
+    if ((threads->live & bit) != (uint64_t)0 || wtCreate(platform, slot, entry, argument) != 0) { return -1; }
     threads->live |= bit;
     return 0;
 }
 
-@noThrow void workerThreadJoin(struct WorkerThreads* threads, struct BtrcRealtimePlatform* platform, int index) {
+@noThrow void btrcRealtimePlatformJoin(struct BtrcRealtimePlatform* platform, int index) {
+    struct WorkerThreads* threads = wtRoster(platform);
     if (index < 1 || index > threads->capacity) { return; }
     int slot = index - 1;
     uint64_t bit = (uint64_t)1 << (uint64_t)slot;

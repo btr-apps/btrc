@@ -77,7 +77,7 @@ class PackageArchiveManifest {
 	}
 
 	/// Returns the supported package archive manifest schema version.
-	class int schema() { return 2; }
+	class int schema() { return 3; }
 
 	/// Returns the maximum manifest file size in bytes.
 	class long long maxBytes() { return 16777216LL; }
@@ -90,7 +90,7 @@ class PackageArchiveManifest {
 
 	/// Returns every required top-level manifest key.
 	class Vector<string> allFields() {
-		Vector<string> names = ["artifacts", "error_return", "header_name", "impl_name", "link_plan_name", "macros", "package", "package_root", "package_source", "schema", "target", "target_spec", "toolchain"];
+		Vector<string> names = ["artifacts", "error_return", "safe_btrc", "header_name", "impl_name", "link_plan_name", "macros", "package", "package_root", "package_source", "schema", "target", "target_spec", "toolchain"];
 		names.extend(PackageArchiveManifest.listFields());
 		return names;
 	}
@@ -193,6 +193,7 @@ class PackageArchiveManifest {
 			if (!manifest.has(field)) { return false; }
 		}
 		if (!manifest.get("schema").isInt() || manifest.get("schema").asInt() != PackageArchiveManifest.schema()) { return false; }
+		if (!manifest.get("safe_btrc").isBool() || !manifest.get("safe_btrc").asBool()) { return false; }
 		if (!manifest.get("error_return").isBool() || !manifest.get("error_return").asBool()) { return false; }
 		if (!PackageArchiveManifest.validCIdentifier(manifest.get("package"))) { return false; }
 		if (!manifest.get("package_root").isString() || manifest.get("package_root").asString().isEmpty()) { return false; }
@@ -392,7 +393,7 @@ class StdlibArchiveManifest {
 	}
 
 	/// Returns the supported stdlib archive manifest schema version.
-	class int schema() { return 7; }
+	class int schema() { return 8; }
 
 	/// Returns the maximum stdlib manifest file size in bytes.
 	class long long maxBytes() { return 16777216LL; }
@@ -417,7 +418,7 @@ class StdlibArchiveManifest {
 
 	/// Returns every required top-level stdlib manifest key.
 	class Vector<string> allFields() {
-		Vector<string> names = ["artifacts", "error_return", "macros", "schema", "stdlib_source", "target", "target_spec", "toolchain"];
+		Vector<string> names = ["artifacts", "error_return", "safe_btrc", "macros", "schema", "stdlib_source", "target", "target_spec", "toolchain"];
 		names.extend(StdlibArchiveManifest.listFields());
 		return names;
 	}
@@ -429,6 +430,7 @@ class StdlibArchiveManifest {
 		for field in fields {
 			if (!manifest.has(field)) { return false; }
 		}
+		if (!manifest.get("safe_btrc").isBool() || !manifest.get("safe_btrc").asBool()) { return false; }
 		if (!manifest.get("error_return").isBool() || !manifest.get("error_return").asBool()) { return false; }
 		if (!manifest.get("schema").isInt() || manifest.get("schema").asInt() != StdlibArchiveManifest.schema()) { return false; }
 		if (!manifest.get("stdlib_source").isString()) { return false; }

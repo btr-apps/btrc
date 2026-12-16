@@ -13,30 +13,44 @@
 
 enum { SAMPLE_IDLE, SAMPLE_ARMED, SAMPLE_WRITING, SAMPLE_READY };
 
-@noThrow int telLinuxSampleState();
-@noThrow void telLinuxSetSample(int state);
-@noThrow int telLinuxDisarm();
+@noThrow Atomic<int>* telLinuxSample();
 @noThrow bool telLinuxSignal(const void* thread);
 @noThrow void telLinuxSleepMs();
 @noThrow void telLinuxCopyTrace(void* trace);
+
+// SIGPROF can interrupt any operation. Claim once without a retry loop
+// and publish the trace only after the last frame has been stored.
+@noThrow
+bool sampleLinuxClaim() {
+	int armed = SAMPLE_ARMED;
+	return telLinuxSample()[0].compareExchangeStrong(&armed, SAMPLE_WRITING, MemoryOrder.ACQUIRE, MemoryOrder.RELAXED);
+}
+
+@noThrow
+void sampleLinuxReady() {
+	telLinuxSample()[0].store(SAMPLE_READY, MemoryOrder.RELEASE);
+}
 
 // Only the watchdog arms a request. Cancel an unclaimed request on timeout
 // but leave a signal handler that has already claimed it free to finish.
 // A stale ready trace is discarded when arming the next request.
 @noThrow
 void sampleLinuxThread(const void* thread, void* trace, unsigned int waitMs) {
-	int state = telLinuxSampleState();
+	Atomic<int>* sample = telLinuxSample();
+	int state = sample[0].load(MemoryOrder.ACQUIRE);
 	if (state == SAMPLE_WRITING || state == SAMPLE_ARMED) { return; }
-	telLinuxSetSample(SAMPLE_ARMED);
+	sample[0].store(SAMPLE_ARMED, MemoryOrder.RELEASE);
 	if (telLinuxSignal(thread)) {
-		while (waitMs > 0U && telLinuxSampleState() != SAMPLE_READY) {
+		while (waitMs > 0U && sample[0].load(MemoryOrder.ACQUIRE) != SAMPLE_READY) {
 			telLinuxSleepMs();
 			waitMs--;
 		}
 	}
-	if (telLinuxDisarm() == SAMPLE_READY) {
+	int armed = SAMPLE_ARMED;
+	sample[0].compareExchangeStrong(&armed, SAMPLE_IDLE, MemoryOrder.ACQ_REL, MemoryOrder.ACQUIRE);
+	if (armed == SAMPLE_READY) {
 		telLinuxCopyTrace(trace);
-		telLinuxSetSample(SAMPLE_IDLE);
+		sample[0].store(SAMPLE_IDLE, MemoryOrder.RELEASE);
 	}
 }
 

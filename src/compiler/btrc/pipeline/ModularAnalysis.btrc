@@ -5688,7 +5688,7 @@ class ModularCompiler {
 		ModularCompileAttempt miss = ModularCompileAttempt();
 		FeResolvedSource resolved = input.source;
 		FeResolvedPackages packages = input.packages;
-		if (!resolved.strictImports || resolved.stdlibLineCount > 0 || !options.useCache || options.stdlibArchiveGiven) { return miss; }
+		if (!resolved.strictImports || resolved.stdlibLineCount > 0 || !options.cacheEnabled() || options.stdlibArchiveGiven) { return miss; }
 		bool forceAlways = !Environment.get("BTRC_MODULAR_ANALYSIS_ALWAYS", "").isEmpty();
 		FeSourcePathPolicy rootPaths = FeSourcePathPolicy();
 		string rootId = rootPaths.identity(resolved.rootSourcePath);
@@ -6138,6 +6138,7 @@ class ModularCompiler {
 			}
 			SemanticAnalyzer analyzer = SemanticAnalyzer(sourceRuntimeSymbols, self.macroRules, packages.linkPlan.target.row());
 			analyzer.configureSdkDirectory(self.stdlib.directory());
+			analyzer.configureUnsafe(options.unsafeEnabled);
 			analyzer.configureNativeDeclarations(closureNatives, generatedBindingOwners);
 			analyzer.configureVisibleTypeParameters(visChecked.visibleTypeParameters);
 			analyzer.configureUnmodeledIncludes(subProgram, resolved.stdlibLineCount, resolved.userLines);

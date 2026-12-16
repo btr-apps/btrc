@@ -78,7 +78,9 @@ int process_watch_event(int queue, int graceNanoseconds);
 @noThrow
 int process_watch_signal(int process, int force);
 @noThrow
-void process_watch_ack(int descriptor);
+int process_write_native(int descriptor, const void* buffer, int size);
+@noThrow
+int process_arm_parent_watch();
 @noThrow
 int process_wait_native(int child);
 @noThrow
@@ -137,8 +139,7 @@ int close_descriptors_except(int bound, int preserved) {
 int process_preserves_valid(int bound, const int* preserved, int count) {
 	if (bound < 3 || count < 0 || (count > 0 && preserved == (const int*)0)) { return 0; }
 	int previous = 2;
-	for (int i = 0; i < count; i++) {
-		int descriptor = preserved[i];
+	for descriptor in Span(preserved, (size_t)count) {
 		if (descriptor <= previous || descriptor >= bound) { return 0; }
 		previous = descriptor;
 	}
@@ -149,8 +150,8 @@ int process_preserves_valid(int bound, const int* preserved, int count) {
 int close_descriptors_except_many(int bound, const int* preserved, int count) {
 	if (process_preserves_valid(bound, preserved, count) == 0) { return process_bad_preservation(); }
 	unsigned int first = 3U;
-	for (int i = 0; i < count; i++) {
-		unsigned int descriptor = (unsigned int)preserved[i];
+	for value in Span(preserved, (size_t)count) {
+		unsigned int descriptor = (unsigned int)value;
 		if (close_descriptor_range(first, descriptor - 1U, bound) != 0) { return -1; }
 		first = descriptor + 1U;
 	}
@@ -189,8 +190,8 @@ int process_prepare_pipe(int* descriptors, const int* errorSlot) {
 			// A failed move may have released its old slot. Only close
 			// descriptors that still belong to us, preserving the first error.
 			int saved = *errorSlot;
-			for (int end = 0; end < 2; end++) {
-				if (descriptors[end] >= 0) { process_close_error(descriptors[end]); }
+			for descriptor in Span(descriptors, (size_t)2) {
+				if (descriptor >= 0) { process_close_error(descriptor); }
 			}
 			return process_restore_error(saved);
 		}
@@ -261,7 +262,8 @@ void process_watch_parent(int queue, int parent, int child, int acknowledgement)
 		process_terminate_group(queue, child);
 		return;
 	}
-	process_watch_ack(acknowledgement);
+	unsigned char ready = 1;
+	while (process_write_native(acknowledgement, &ready, (int)sizeof(ready)) == -2) {}
 	process_close_one(acknowledgement);
 	if (watching < 0) { return; }
 	int exited = process_watch_event(queue, -1);
@@ -392,22 +394,6 @@ int process_spawn_apple(const struct BtrcProcessLaunch* launch, void* actions, v
 	return child;
 }
 
-// Linux uses this fork path only for a parent-death signal. Return -2
-// before touching any descriptors when the regular launcher can be used.
-@noThrow
-int process_linux_prepare(const struct BtrcProcessLaunch* launch, int* bound, int* channel,
-		void* previous, const int* errorSlot) {
-	if (!process_watch_requested(launch)) { return -2; }
-	*bound = descriptor_close_bound();
-	if (*bound < 3) { *bound = 1024; }
-	if (process_launch_pipe(channel, errorSlot) != 0) { return -1; }
-	if (exec_signal_guard_begin(previous) == 0) { return 0; }
-	int saved = *errorSlot;
-	process_close_one(channel[0]);
-	process_close_one(channel[1]);
-	return process_restore_error(saved);
-}
-
 // Keep the error channel open until exec. Reset ignored signals before
 // restoring the calling thread's mask, including SIGINT and SIGQUIT.
 @noThrow
@@ -420,10 +406,45 @@ int process_linux_exec(const struct BtrcProcessLaunch* launch, int bound, int re
 	return process_exec_image(launch, previous);
 }
 
-// Restore the signal mask before waiting on the exec channel. On a
-// failed fork or exec the saved error takes priority over cleanup errors.
+// Only the parent-death contract requires a fork. Arm it before setting
+// up the child, then check whether the parent exited during that window.
+// Both status messages fit in a single atomic pipe write.
 @noThrow
-int process_linux_finish(int child, int* channel, const void* previous, int saved, int noExec) {
+int process_spawn_linux(const struct BtrcProcessLaunch* launch, void* previous,
+		const int* errorSlot, int signalLimit, int denied, int noExec) {
+	if (!process_watch_requested(launch)) { return -2; }
+	int bound = descriptor_close_bound();
+	if (bound < 3) { bound = 1024; }
+	int channel[2];
+	if (process_launch_pipe(channel, errorSlot) != 0) { return -1; }
+	if (exec_signal_guard_begin(previous) != 0) {
+		int failure = *errorSlot;
+		process_close_one(channel[0]);
+		process_close_one(channel[1]);
+		return process_restore_error(failure);
+	}
+	int parent = process_current_pid();
+	int child = process_fork();
+	if (child == 0) {
+		process_close_one(channel[0]);
+		int observed = process_arm_parent_watch();
+		if (observed >= 0) {
+			if (observed != parent) {
+				process_child_exit(143);
+				return -1;
+			}
+			process_linux_exec(launch, bound, channel[1], signalLimit, previous);
+		}
+		int failure = *errorSlot;
+		if (failure == 0) { failure = observed < 0 ? denied : noExec; }
+		while (process_write_native(channel[1], &failure, (int)sizeof(failure)) == -2) {}
+		process_child_exit(127);
+		return -1;
+	}
+
+	// Preserve fork errors across cleanup. Restore the mask before waiting
+	// on the pipe so a slow exec never blocks signals in the parent.
+	int saved = *errorSlot;
 	process_close_one(channel[1]);
 	exec_signal_guard_parent_end(previous);
 	if (child < 0) {

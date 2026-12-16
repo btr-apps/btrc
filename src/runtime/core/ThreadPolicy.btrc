@@ -9,6 +9,9 @@ struct BtrcThreadOutcome {
 };
 
 struct BtrcThreadState {
+	CFunction<void*, void*> entry;
+	CFunction<void, void*> disposeArgument;
+	CFunction<void, void*, void*> disposeValue;
 	void* argument;
 	void* context;
 	struct BtrcThreadOutcome worker;
@@ -25,31 +28,29 @@ void* storage_copy(void* destination, const void* source, size_t count);
 @noThrow
 void copy_error_message(char* destination, size_t capacity, const char* source);
 @noThrow
-void thread_dispose_argument(void* handle);
-@noThrow
-void thread_dispose_value(void* handle);
-@noThrow
 void arc_thread_state_cleanup();
 
 // The native handle starts with the portable state and has maximum
 // fundamental alignment. Its size includes all host fields and padding.
 // A saved descriptor in the tail has the same lifetime as the handle.
 @noThrow
-void* thread_prepare(size_t header, int hasEntry, void* argument, int dropsArgument,
-		const void* context, size_t bytes, int dropsValue, int raisesValue) {
-	if (hasEntry == 0) {
+void* thread_prepare(size_t header, CFunction<void*, void*> entry, void* argument,
+		CFunction<void, void*> disposeArgument, const void* context, size_t bytes,
+		CFunction<void, void*, void*> disposeValue, int raisesValue) {
+	if (entry == (CFunction<void*, void*>)null) {
 		runtime_fatal("btrc: cannot spawn a null thread function");
 		return null;
 	}
-	if (dropsArgument != 0 && argument == null) {
+	if (disposeArgument != (CFunction<void, void*>)null && argument == null) {
 		runtime_fatal("btrc: cannot dispose a null thread argument");
 		return null;
 	}
-	if ((context == null) != (bytes == (size_t)0) || (context != null && dropsValue == 0)) {
+	bool dropsValue = disposeValue != (CFunction<void, void*, void*>)null;
+	if ((context == null) != (bytes == (size_t)0) || (context != null && !dropsValue)) {
 		runtime_fatal("btrc: invalid thread result disposal context");
 		return null;
 	}
-	if (raisesValue != 0 && dropsValue == 0) {
+	if (raisesValue != 0 && !dropsValue) {
 		runtime_fatal("btrc: invalid thread result raise callback");
 		return null;
 	}
@@ -59,6 +60,9 @@ void* thread_prepare(size_t header, int hasEntry, void* argument, int dropsArgum
 	}
 	void* handle = safe_realloc(null, header + bytes);
 	struct BtrcThreadState* state = (struct BtrcThreadState*)handle;
+	state->entry = entry;
+	state->disposeArgument = disposeArgument;
+	state->disposeValue = disposeValue;
 	state->argument = argument;
 	state->worker.value = null;
 	state->context = null;
@@ -71,20 +75,36 @@ void* thread_prepare(size_t header, int hasEntry, void* argument, int dropsArgum
 	return handle;
 }
 
+// Cancellation and normal completion consume the same ownership slot.
+@noThrow
+void thread_dispose_argument(struct BtrcThreadState* state) {
+	if (state->disposeArgument != (CFunction<void, void*>)null) {
+		state->disposeArgument(state->argument);
+		state->disposeArgument = (CFunction<void, void*>)null;
+	}
+	state->argument = null;
+}
+
+@noThrow
+void thread_dispose_value(struct BtrcThreadState* state) {
+	if (state->disposeValue != (CFunction<void, void*, void*>)null) {
+		state->disposeValue(state->worker.value, state->context);
+	}
+}
+
 // The guarded entry has already captured the worker's exception. Release
 // its argument before the owning thread drains ARC and announces exit.
 @noThrow
 void thread_complete(void* handle, int failed) {
 	struct BtrcThreadState* state = (struct BtrcThreadState*)handle;
 	state->worker.failed = failed;
-	thread_dispose_argument(handle);
-	state->argument = null;
+	thread_dispose_argument(state);
 }
 
 // Creation failed before the worker could consume its transferred argument.
 @noThrow
 void thread_cancel_start(void* handle) {
-	thread_dispose_argument(handle);
+	thread_dispose_argument((struct BtrcThreadState*)handle);
 	storage_free(handle);
 }
 
@@ -99,7 +119,7 @@ void thread_take(void* handle, int discard, struct BtrcThreadOutcome* outcome) {
 	}
 	if (discard != 0 || state->worker.failed != 0) {
 		outcome->value = null;
-		thread_dispose_value(handle);
+		thread_dispose_value(state);
 	} else {
 		outcome->value = state->worker.value;
 	}

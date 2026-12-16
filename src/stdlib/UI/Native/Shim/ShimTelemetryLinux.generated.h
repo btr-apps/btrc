@@ -3,11 +3,16 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <limits.h>
+#include <stdatomic.h>
 
 typedef struct BtrcTelemetryImage BtrcTelemetryImage;
 typedef struct BtrcDebugSearch BtrcDebugSearch;
 typedef struct BtrcShimElfFile BtrcShimElfFile;
 typedef struct BtrcElfSection BtrcElfSection;
+
+enum {
+    ShimTelemetryLinux___btrc_atomic_lock_free_btrc_Atomic_int = (1 / (ATOMIC_INT_LOCK_FREE == 2))
+};
 
 enum {
     SAMPLE_IDLE,
@@ -60,21 +65,21 @@ struct BtrcElfSection {
 
 static inline void telLinuxClose(int fd);
 static inline void telLinuxCopyTrace(void* trace);
-static inline int telLinuxDisarm(void);
 static inline bool telLinuxFindImage(BtrcTelemetryImage* image);
 static inline bool telLinuxHeader(BtrcShimElfFile* file);
 static inline BtrcShimElfCache* telLinuxLockCache(void);
 static inline int telLinuxOpen(const char* path);
 static inline int telLinuxRead(int fd, uint64_t offset, void* out, size_t bytes);
 static inline int telLinuxReadLink(const char* path, char* exe, size_t capacity);
-static inline int telLinuxSampleState(void);
+static inline _Atomic(int)* telLinuxSample(void);
 static inline BtrcElfSection telLinuxSection(const void* sections, unsigned int index);
-static inline void telLinuxSetSample(int state);
 static inline bool telLinuxSignal(const void* thread);
 static inline void telLinuxSleepMs(void);
 static inline void telLinuxSort(BtrcShimElfSymbol* symbols, size_t count);
 static inline int telLinuxSymbol(const void* table, size_t index, BtrcShimElfSymbol* symbol);
 static inline void telLinuxUnlockCache(void);
+static inline bool sampleLinuxClaim(void);
+static inline void sampleLinuxReady(void);
 static inline void sampleLinuxThread(const void* thread, void* trace, unsigned int waitMs);
 static inline bool telemetrySelectImage(BtrcTelemetryImage* image, const char* path, uintptr_t bias, uintptr_t address, uintptr_t size);
 static inline bool telemetryDebugRoot(BtrcDebugSearch* search, const char* id);
@@ -91,37 +96,40 @@ static inline bool btrcShimElfLoadDebugFile(const BtrcShimElfFile* file, BtrcShi
 static inline void btrcShimElfLoadModule(BtrcShimElfModule* module);
 static inline bool btrcShimElfSymbolize(uintptr_t pc, char* out, size_t capacity);
 
+static inline bool sampleLinuxClaim(void) {
+    int armed = SAMPLE_ARMED;
+    _Atomic(int)* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = telLinuxSample()));
+    return atomic_compare_exchange_strong_explicit((&__btrc_call_result_1[0]), (&armed), SAMPLE_WRITING, memory_order_acquire, memory_order_relaxed);
+}
+
+static inline void sampleLinuxReady(void) {
+    _Atomic(int)* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = telLinuxSample()));
+    (void)(atomic_store_explicit((&__btrc_call_result_1[0]), SAMPLE_READY, memory_order_release));
+    return;
+}
+
 static inline void sampleLinuxThread(const void* thread, void* trace, unsigned int waitMs) {
-    int state = telLinuxSampleState();
+    _Atomic(int)* sample = telLinuxSample();
+    int state = atomic_load_explicit((&sample[0]), memory_order_acquire);
     if ((state == SAMPLE_WRITING) || (state == SAMPLE_ARMED)) {
         return;
     }
-    (void)(telLinuxSetSample(SAMPLE_ARMED));
-    bool __btrc_call_result_3;
-    (void)((__btrc_call_result_3 = telLinuxSignal(thread)));
-    if (__btrc_call_result_3) {
-        while (1) {
-            bool __btrc_cond_value_1;
-            __btrc_cond_value_1 = (!(!(waitMs > 0U)));
-            if (__btrc_cond_value_1) {
-                int __btrc_call_result_2;
-                (void)((__btrc_call_result_2 = telLinuxSampleState()));
-                __btrc_cond_value_1 = (!(!(__btrc_call_result_2 != SAMPLE_READY)));
-            }
-            if (!__btrc_cond_value_1) {
-                break;
-            }
-            {
-                (void)(telLinuxSleepMs());
-                (void)((waitMs--));
-            }
+    (void)(atomic_store_explicit((&sample[0]), SAMPLE_ARMED, memory_order_release));
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = telLinuxSignal(thread)));
+    if (__btrc_call_result_1) {
+        while ((waitMs > 0U) && (atomic_load_explicit((&sample[0]), memory_order_acquire) != SAMPLE_READY)) {
+            (void)(telLinuxSleepMs());
+            (void)((waitMs--));
         }
     }
-    int __btrc_call_result_4;
-    (void)((__btrc_call_result_4 = telLinuxDisarm()));
-    if (__btrc_call_result_4 == SAMPLE_READY) {
+    int armed = SAMPLE_ARMED;
+    (void)(atomic_compare_exchange_strong_explicit((&sample[0]), (&armed), SAMPLE_IDLE, memory_order_acq_rel, memory_order_acquire));
+    if (armed == SAMPLE_READY) {
         (void)(telLinuxCopyTrace(trace));
-        (void)(telLinuxSetSample(SAMPLE_IDLE));
+        (void)(atomic_store_explicit((&sample[0]), SAMPLE_IDLE, memory_order_release));
     }
     return;
 }

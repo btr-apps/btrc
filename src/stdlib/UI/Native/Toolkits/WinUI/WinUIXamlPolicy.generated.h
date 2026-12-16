@@ -8,6 +8,14 @@
 #define BTRC_FWD_XamlSession
 typedef struct XamlSession XamlSession;
 #endif
+#ifndef BTRC_FWD_btrc_Span_char
+#define BTRC_FWD_btrc_Span_char
+typedef struct btrc_Span_char btrc_Span_char;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0;
+#endif
 #ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0
 #define BTRC_FWD_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0
 typedef struct btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0;
@@ -20,6 +28,22 @@ typedef struct btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0 btrc_ZQ
 enum {
     XAML_FAILURE_SIZE = 512
 };
+
+#ifndef BTRC_DECL_btrc_Span_char
+#define BTRC_DECL_btrc_Span_char
+struct btrc_Span_char {
+    char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 {
+    const char* data;
+    size_t length;
+};
+#endif
 
 #ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0
 #define BTRC_DECL_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0
@@ -44,20 +68,46 @@ struct XamlSession {
     void* manager;
     void* application;
     void* styleMap;
+    void* brushes;
 };
 
+static inline void copyReason(btrc_Span_char destination, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 text);
 static inline bool buildOuter(void* provider);
 static inline bool writeSuffix(btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 path, size_t at, btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0 suffix);
 static inline bool resourceIndex(bool runtime, uint16_t* path, size_t capacity);
 static inline void giveRuntimeResources(void* args, uint16_t* path, size_t capacity);
 static inline bool offerRuntimeIndex(void* application, char* reason, size_t size);
 static inline bool mergeControlStyles(XamlSession* session, char* reason, size_t size);
+static inline int createOnThread(void* factory, int method, void** instance);
 static inline bool startOnce(XamlSession* session, uint16_t* path, size_t capacity, char* reason, size_t size);
 static inline bool startXaml(XamlSession* session, uint32_t thread, uint16_t* path, size_t capacity, char* reason, size_t size);
 static inline void closeIsland(BtrcXamlIsland* island);
 static inline bool openIsland(BtrcXamlIsland* island, void* host, void* content);
 static inline void setElementStyle(void* styleMap, void* element, const char* key);
 static inline void applyTheme(void* element);
+static inline void* sessionBrush(XamlSession* session, int red, int green, int blue, int alpha);
+
+static inline void copyReason(btrc_Span_char destination, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 text) {
+    if (destination.length == ((size_t)0)) {
+        return;
+    }
+    size_t written = 0;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __span_1 = text;
+    for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
+        const char unit = __span_1.data[__i_2];
+        (void)(unit);
+        if ((((int)unit) == ((int)0)) || ((written + ((size_t)1)) >= destination.length)) {
+            break;
+        }
+        btrc_Span_char __btrc_span_3;
+        size_t __btrc_span_index_4;
+        (void)(((__btrc_span_3 = destination), (__btrc_span_index_4 = written), (((__btrc_span_3.data != NULL) && (__btrc_span_index_4 < __btrc_span_3.length)) ? ((__btrc_span_3.data[__btrc_span_index_4] = unit), true) : false)));
+        (void)((written++));
+    }
+    btrc_Span_char __btrc_span_5;
+    size_t __btrc_span_index_6;
+    (void)(((__btrc_span_5 = destination), (__btrc_span_index_6 = written), (((__btrc_span_5.data != NULL) && (__btrc_span_index_6 < __btrc_span_5.length)) ? ((__btrc_span_5.data[__btrc_span_index_6] = ((char)0)), true) : false)));
+}
 
 static inline bool buildOuter(void* provider) {
     int type = btrcRtSlotOf(BTRC_RT_M_XamlMetadataProvider_GetXamlType);
@@ -165,17 +215,34 @@ static inline void giveRuntimeResources(void* args, uint16_t* path, size_t capac
     if (!__btrc_call_result_1) {
         return;
     }
+    void* factory = xamlFactory("Microsoft.Windows.ApplicationModel.Resources.ResourceManager", BTRC_RT_ResourceManagerFactory);
+    if (factory == NULL) {
+        return;
+    }
+    void* file = btrcRtWide(path);
     void* manager = NULL;
-    int result = createResourceManager(path, (&manager));
-    void* __btrc_cond_value_2;
-    if (result >= 0) {
-        void* __btrc_call_result_3;
-        (void)((__btrc_call_result_3 = btrcRtAs(manager, BTRC_RT_ResourceManager)));
+    int __btrc_cond_value_2;
+    if (file == NULL) {
+        int __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = outOfMemory()));
         __btrc_cond_value_2 = __btrc_call_result_3;
     } else {
-        __btrc_cond_value_2 = NULL;
+        int __btrc_call_result_4;
+        (void)((__btrc_call_result_4 = resourceManager(factory, BTRC_RT_M_ResourceManagerFactory_CreateInstance, file, (&manager))));
+        __btrc_cond_value_2 = __btrc_call_result_4;
     }
-    void* custom = __btrc_cond_value_2;
+    int result = __btrc_cond_value_2;
+    (void)(btrcRtDrop(file));
+    (void)(btrcRtRelease(factory));
+    void* __btrc_cond_value_5;
+    if (result >= 0) {
+        void* __btrc_call_result_6;
+        (void)((__btrc_call_result_6 = btrcRtAs(manager, BTRC_RT_ResourceManager)));
+        __btrc_cond_value_5 = __btrc_call_result_6;
+    } else {
+        __btrc_cond_value_5 = NULL;
+    }
+    void* custom = __btrc_cond_value_5;
     (void)(btrcRtRelease(manager));
     if (custom != NULL) {
         (void)(btrcRtSetObject(args, BTRC_RT_M_ResourceManagerRequestedEventArgs_put_CustomResourceManager, custom));
@@ -305,6 +372,17 @@ static inline bool mergeControlStyles(XamlSession* session, char* reason, size_t
     return true;
 }
 
+static inline int createOnThread(void* factory, int method, void** instance) {
+    if (factory == NULL) {
+        int __btrc_call_result_1;
+        (void)((__btrc_call_result_1 = noInterface()));
+        return __btrc_call_result_1;
+    }
+    int result = threadObject(factory, method, instance);
+    (void)(btrcRtRelease(factory));
+    return result;
+}
+
 static inline bool startOnce(XamlSession* session, uint16_t* path, size_t capacity, char* reason, size_t size) {
     bool __btrc_call_result_6;
     (void)((__btrc_call_result_6 = findWindowId()));
@@ -321,99 +399,113 @@ static inline bool startOnce(XamlSession* session, uint16_t* path, size_t capaci
         (void)((__btrc_call_result_5 = fail(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)));
         return __btrc_call_result_5;
     }
-    int result = createOnThread("Microsoft.UI.Dispatching.DispatcherQueueController", BTRC_RT_DispatcherQueueControllerStatics, BTRC_RT_M_DispatcherQueueControllerStatics_CreateOnCurrentThread, (&session->dispatcherQueue));
+    void* __btrc_call_operand_7;
+    int __btrc_call_operand_8;
+    void** __btrc_call_operand_9;
+    int __btrc_call_result_10;
+    (void)((__btrc_call_operand_7 = xamlFactory("Microsoft.UI.Dispatching.DispatcherQueueController", BTRC_RT_DispatcherQueueControllerStatics)));
+    (void)((__btrc_call_operand_8 = BTRC_RT_M_DispatcherQueueControllerStatics_CreateOnCurrentThread));
+    (void)((__btrc_call_operand_9 = (&session->dispatcherQueue)));
+    (void)((__btrc_call_result_10 = createOnThread(__btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9)));
+    int result = __btrc_call_result_10;
     if (result < 0) {
-        bool __btrc_call_result_7;
-        (void)((__btrc_call_result_7 = fail(reason, size, "a dispatcher queue cannot be made on this thread", result)));
-        return __btrc_call_result_7;
+        bool __btrc_call_result_11;
+        (void)((__btrc_call_result_11 = fail(reason, size, "a dispatcher queue cannot be made on this thread", result)));
+        return __btrc_call_result_11;
     }
     void* controlsProvider = xamlActivate("Microsoft.UI.Xaml.XamlTypeInfo.XamlControlsXamlMetaDataProvider");
     void* provider = btrcRtAs(controlsProvider, BTRC_RT_XamlMetadataProvider);
     (void)(btrcRtRelease(controlsProvider));
     if (provider == NULL) {
-        char* __btrc_call_operand_8;
-        size_t __btrc_call_operand_9;
-        char* __btrc_call_operand_10;
-        int __btrc_call_operand_11;
-        bool __btrc_call_result_12;
-        (void)((__btrc_call_operand_8 = reason));
-        (void)((__btrc_call_operand_9 = size));
-        (void)((__btrc_call_operand_10 = "the WinUI controls' metadata provider cannot be made"));
-        (void)((__btrc_call_operand_11 = noInterface()));
-        (void)((__btrc_call_result_12 = fail(__btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11)));
-        return __btrc_call_result_12;
+        char* __btrc_call_operand_12;
+        size_t __btrc_call_operand_13;
+        char* __btrc_call_operand_14;
+        int __btrc_call_operand_15;
+        bool __btrc_call_result_16;
+        (void)((__btrc_call_operand_12 = reason));
+        (void)((__btrc_call_operand_13 = size));
+        (void)((__btrc_call_operand_14 = "the WinUI controls' metadata provider cannot be made"));
+        (void)((__btrc_call_operand_15 = noInterface()));
+        (void)((__btrc_call_result_16 = fail(__btrc_call_operand_12, __btrc_call_operand_13, __btrc_call_operand_14, __btrc_call_operand_15)));
+        return __btrc_call_result_16;
     }
-    bool __btrc_call_result_18;
-    (void)((__btrc_call_result_18 = buildOuter(provider)));
-    if (!__btrc_call_result_18) {
+    bool __btrc_call_result_22;
+    (void)((__btrc_call_result_22 = buildOuter(provider)));
+    if (!__btrc_call_result_22) {
         (void)(btrcRtRelease(provider));
-        char* __btrc_call_operand_13;
-        size_t __btrc_call_operand_14;
-        char* __btrc_call_operand_15;
-        int __btrc_call_operand_16;
-        bool __btrc_call_result_17;
-        (void)((__btrc_call_operand_13 = reason));
-        (void)((__btrc_call_operand_14 = size));
-        (void)((__btrc_call_operand_15 = "IXamlMetadataProvider has methods this toolkit does not know"));
-        (void)((__btrc_call_operand_16 = notImplemented()));
-        (void)((__btrc_call_result_17 = fail(__btrc_call_operand_13, __btrc_call_operand_14, __btrc_call_operand_15, __btrc_call_operand_16)));
-        return __btrc_call_result_17;
+        char* __btrc_call_operand_17;
+        size_t __btrc_call_operand_18;
+        char* __btrc_call_operand_19;
+        int __btrc_call_operand_20;
+        bool __btrc_call_result_21;
+        (void)((__btrc_call_operand_17 = reason));
+        (void)((__btrc_call_operand_18 = size));
+        (void)((__btrc_call_operand_19 = "IXamlMetadataProvider has methods this toolkit does not know"));
+        (void)((__btrc_call_operand_20 = notImplemented()));
+        (void)((__btrc_call_result_21 = fail(__btrc_call_operand_17, __btrc_call_operand_18, __btrc_call_operand_19, __btrc_call_operand_20)));
+        return __btrc_call_result_21;
     }
-    XamlSession* __btrc_call_operand_19;
-    void* __btrc_call_result_20;
-    (void)((__btrc_call_operand_19 = session));
-    void* __btrc_call_result_21;
-    (void)((__btrc_call_result_21 = createApplication()));
-    (void)((__btrc_call_result_20 = (__btrc_call_operand_19->application = __btrc_call_result_21)));
-    (void)(__btrc_call_result_20);
+    XamlSession* __btrc_call_operand_23;
+    void* __btrc_call_result_24;
+    (void)((__btrc_call_operand_23 = session));
+    void* __btrc_call_result_25;
+    (void)((__btrc_call_result_25 = createApplication()));
+    (void)((__btrc_call_result_24 = (__btrc_call_operand_23->application = __btrc_call_result_25)));
+    (void)(__btrc_call_result_24);
     if (session->application == NULL) {
-        char* __btrc_call_operand_22;
-        size_t __btrc_call_operand_23;
-        char* __btrc_call_operand_24;
-        int __btrc_call_operand_25;
-        bool __btrc_call_result_26;
-        (void)((__btrc_call_operand_22 = reason));
-        (void)((__btrc_call_operand_23 = size));
-        (void)((__btrc_call_operand_24 = "the XAML application cannot be made"));
-        (void)((__btrc_call_operand_25 = failedOperation()));
-        (void)((__btrc_call_result_26 = fail(__btrc_call_operand_22, __btrc_call_operand_23, __btrc_call_operand_24, __btrc_call_operand_25)));
-        return __btrc_call_result_26;
+        char* __btrc_call_operand_26;
+        size_t __btrc_call_operand_27;
+        char* __btrc_call_operand_28;
+        int __btrc_call_operand_29;
+        bool __btrc_call_result_30;
+        (void)((__btrc_call_operand_26 = reason));
+        (void)((__btrc_call_operand_27 = size));
+        (void)((__btrc_call_operand_28 = "the XAML application cannot be made"));
+        (void)((__btrc_call_operand_29 = failedOperation()));
+        (void)((__btrc_call_result_30 = fail(__btrc_call_operand_26, __btrc_call_operand_27, __btrc_call_operand_28, __btrc_call_operand_29)));
+        return __btrc_call_result_30;
     }
-    bool __btrc_call_result_34;
-    (void)((__btrc_call_result_34 = resourceIndex(false, path, capacity)));
-    if (!__btrc_call_result_34) {
-        bool __btrc_call_result_32;
-        (void)((__btrc_call_result_32 = resourceIndex(true, path, capacity)));
-        if (!__btrc_call_result_32) {
-            char* __btrc_call_operand_27;
-            size_t __btrc_call_operand_28;
-            char* __btrc_call_operand_29;
-            int __btrc_call_operand_30;
-            bool __btrc_call_result_31;
-            (void)((__btrc_call_operand_27 = reason));
-            (void)((__btrc_call_operand_28 = size));
-            (void)((__btrc_call_operand_29 = "the program has no resources.pri and the Windows App Runtime has none beside Microsoft.UI.Xaml.dll"));
-            (void)((__btrc_call_operand_30 = failedOperation()));
-            (void)((__btrc_call_result_31 = fail(__btrc_call_operand_27, __btrc_call_operand_28, __btrc_call_operand_29, __btrc_call_operand_30)));
-            return __btrc_call_result_31;
+    bool __btrc_call_result_38;
+    (void)((__btrc_call_result_38 = resourceIndex(false, path, capacity)));
+    if (!__btrc_call_result_38) {
+        bool __btrc_call_result_36;
+        (void)((__btrc_call_result_36 = resourceIndex(true, path, capacity)));
+        if (!__btrc_call_result_36) {
+            char* __btrc_call_operand_31;
+            size_t __btrc_call_operand_32;
+            char* __btrc_call_operand_33;
+            int __btrc_call_operand_34;
+            bool __btrc_call_result_35;
+            (void)((__btrc_call_operand_31 = reason));
+            (void)((__btrc_call_operand_32 = size));
+            (void)((__btrc_call_operand_33 = "the program has no resources.pri and the Windows App Runtime has none beside Microsoft.UI.Xaml.dll"));
+            (void)((__btrc_call_operand_34 = failedOperation()));
+            (void)((__btrc_call_result_35 = fail(__btrc_call_operand_31, __btrc_call_operand_32, __btrc_call_operand_33, __btrc_call_operand_34)));
+            return __btrc_call_result_35;
         }
-        bool __btrc_call_result_33;
-        (void)((__btrc_call_result_33 = offerRuntimeIndex(session->application, reason, size)));
-        if (!__btrc_call_result_33) {
+        bool __btrc_call_result_37;
+        (void)((__btrc_call_result_37 = offerRuntimeIndex(session->application, reason, size)));
+        if (!__btrc_call_result_37) {
             return false;
         }
     }
-    int __btrc_call_result_35;
-    (void)((__btrc_call_result_35 = createOnThread("Microsoft.UI.Xaml.Hosting.WindowsXamlManager", BTRC_RT_WindowsXamlManagerStatics, BTRC_RT_M_WindowsXamlManagerStatics_InitializeForCurrentThread, (&session->manager))));
-    (void)((result = __btrc_call_result_35));
+    void* __btrc_call_operand_39;
+    int __btrc_call_operand_40;
+    void** __btrc_call_operand_41;
+    int __btrc_call_result_42;
+    (void)((__btrc_call_operand_39 = xamlFactory("Microsoft.UI.Xaml.Hosting.WindowsXamlManager", BTRC_RT_WindowsXamlManagerStatics)));
+    (void)((__btrc_call_operand_40 = BTRC_RT_M_WindowsXamlManagerStatics_InitializeForCurrentThread));
+    (void)((__btrc_call_operand_41 = (&session->manager)));
+    (void)((__btrc_call_result_42 = createOnThread(__btrc_call_operand_39, __btrc_call_operand_40, __btrc_call_operand_41)));
+    (void)((result = __btrc_call_result_42));
     if (result < 0) {
-        bool __btrc_call_result_36;
-        (void)((__btrc_call_result_36 = fail(reason, size, "XAML cannot start on this thread", result)));
-        return __btrc_call_result_36;
+        bool __btrc_call_result_43;
+        (void)((__btrc_call_result_43 = fail(reason, size, "XAML cannot start on this thread", result)));
+        return __btrc_call_result_43;
     }
-    bool __btrc_call_result_37;
-    (void)((__btrc_call_result_37 = mergeControlStyles(session, reason, size)));
-    return __btrc_call_result_37;
+    bool __btrc_call_result_44;
+    (void)((__btrc_call_result_44 = mergeControlStyles(session, reason, size)));
+    return __btrc_call_result_44;
 }
 
 static inline bool startXaml(XamlSession* session, uint32_t thread, uint16_t* path, size_t capacity, char* reason, size_t size) {
@@ -425,16 +517,28 @@ static inline bool startXaml(XamlSession* session, uint32_t thread, uint16_t* pa
         return false;
     }
     if (((int)session->failure[0]) != ((int)0)) {
-        (void)(copyReason(reason, size, (&session->failure[0])));
+        if (reason != NULL) {
+            btrc_Span_char __btrc_call_operand_1;
+            btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_2;
+            (void)((__btrc_call_operand_1 = (btrc_Span_char){.data = reason, .length = size}));
+            (void)((__btrc_call_operand_2 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = session->failure, .length = ((size_t)512)}));
+            (void)(copyReason(__btrc_call_operand_1, __btrc_call_operand_2));
+        }
         return false;
     }
-    bool __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = startOnce(session, path, capacity, reason, size)));
-    if (__btrc_call_result_1) {
+    bool __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = startOnce(session, path, capacity, reason, size)));
+    if (__btrc_call_result_3) {
         (void)((session->thread = thread));
         return true;
     }
-    (void)(copyReason((&session->failure[0]), ((size_t)XAML_FAILURE_SIZE), reason));
+    if (reason != NULL) {
+        btrc_Span_char __btrc_call_operand_4;
+        btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_5;
+        (void)((__btrc_call_operand_4 = (btrc_Span_char){.data = session->failure, .length = ((size_t)512)}));
+        (void)((__btrc_call_operand_5 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = ((const char*)reason), .length = size}));
+        (void)(copyReason(__btrc_call_operand_4, __btrc_call_operand_5));
+    }
     if (session->manager != NULL) {
         (void)(btrcRtCall(session->manager, BTRC_RT_M_Closable_Close));
     }
@@ -600,4 +704,22 @@ static inline void applyTheme(void* element) {
     (void)((__btrc_call_result_4 = btrcRtSetInt(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3)));
     (void)(__btrc_call_result_4);
     return;
+}
+
+static inline void* sessionBrush(XamlSession* session, int red, int green, int blue, int alpha) {
+    if (session->brushes == NULL) {
+        XamlSession* __btrc_call_operand_1;
+        void* __btrc_call_result_2;
+        (void)((__btrc_call_operand_1 = session));
+        void* __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = xamlFactory("Microsoft.UI.Xaml.Media.SolidColorBrush", BTRC_RT_SolidColorBrushFactory)));
+        (void)((__btrc_call_result_2 = (__btrc_call_operand_1->brushes = __btrc_call_result_3)));
+        (void)(__btrc_call_result_2);
+        if (session->brushes == NULL) {
+            return NULL;
+        }
+    }
+    void* __btrc_call_result_4;
+    (void)((__btrc_call_result_4 = createBrush(session->brushes, BTRC_RT_M_SolidColorBrushFactory_CreateInstanceWithColor, red, green, blue, alpha)));
+    return __btrc_call_result_4;
 }

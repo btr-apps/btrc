@@ -27,6 +27,7 @@
 #endif
 #endif
 #include <windows.h>
+#include "../../../System/Platform/Windows/PerformanceClock.h"
 #else
 #include <arpa/inet.h>
 #include <dlfcn.h>
@@ -88,11 +89,8 @@ static void btrcShimCondTimedWaitMs(BtrcShimCond* c, BtrcShimMutex* m, unsigned 
 }
 
 static uint64_t btrcShimNowNs(void) {
-	LARGE_INTEGER frequency, counter;
-	if (QueryPerformanceFrequency(&frequency) && frequency.QuadPart > 0 && QueryPerformanceCounter(&counter)) {
-		return telemetryCounterNs((uint64_t)counter.QuadPart, (uint64_t)frequency.QuadPart);
-	}
-	return telemetryCounterNs(GetTickCount64(), 1000u);
+	uint64_t now = winPerformanceNow();
+	return now ? now : winPerformanceNanos(GetTickCount64(), 1000u);
 }
 
 static int btrcShimPid(void) { return (int)GetCurrentProcessId(); }
@@ -133,81 +131,18 @@ static int btrcShimPid(void) { return (int)getpid(); }
 /* Thread-safe UI-thread posted work queue (`btrcShimPost`)            */
 /* ------------------------------------------------------------------ */
 
-typedef struct BtrcShimPostedItem {
-	BtrcShimPostedFn fn;
-	void* context;
-} BtrcShimPostedItem;
+static BtrcShimMutex gPostLock = BTRC_SHIM_MUTEX_INIT;
+static BtrcShimPostQueue gPostQueue;
 
-enum { BTRC_SHIM_POST_LIMIT = 65536 };
-
-typedef struct BtrcShimPostQueue {
-	BtrcShimMutex lock;
-	BtrcShimPostedItem items[BTRC_SHIM_POST_LIMIT];
-	BtrcShimPostRing ring;
-	BtrcShimWakeFn wakeFn;
-} BtrcShimPostQueue;
-
-static BtrcShimPostQueue gPostQueue = {
-	.lock = BTRC_SHIM_MUTEX_INIT,
-	.wakeFn = NULL,
-};
-
-void btrcShimTelemetrySetWakeFn(BtrcShimWakeFn wakeFn) {
-	btrcShimMutexLock(&gPostQueue.lock);
-	gPostQueue.wakeFn = wakeFn;
-	btrcShimMutexUnlock(&gPostQueue.lock);
+static BtrcShimPostQueue* telemetryPostLock(void) {
+	btrcShimMutexLock(&gPostLock);
+	return &gPostQueue;
 }
 
-bool btrcShimPost(BtrcShimPostedFn fn, void* context) {
-	if (fn == NULL) {
-		return false;
-	}
-	BtrcShimWakeFn wake = NULL;
-	btrcShimMutexLock(&gPostQueue.lock);
-	int slot = btrcShimPostSlot(&gPostQueue.ring, BTRC_SHIM_POST_LIMIT);
-	if (slot < 0) {
-		btrcShimMutexUnlock(&gPostQueue.lock);
-		return false;
-	}
-	gPostQueue.items[slot] = (BtrcShimPostedItem){fn, context};
-	wake = gPostQueue.wakeFn;
-	btrcShimMutexUnlock(&gPostQueue.lock);
-
-	if (wake != NULL) {
-		(void)wake();
-	}
-	return true;
-}
-
-int btrcShimPendingPostedCount(void) {
-	btrcShimMutexLock(&gPostQueue.lock);
-	int count = gPostQueue.ring.count;
-	btrcShimMutexUnlock(&gPostQueue.lock);
-	return count;
-}
-
-static bool telemetryRunPosted(void) {
-	BtrcShimPostedItem item = {NULL, NULL};
-	btrcShimMutexLock(&gPostQueue.lock);
-	int slot = btrcShimTakePost(&gPostQueue.ring, BTRC_SHIM_POST_LIMIT);
-	if (slot >= 0) { item = gPostQueue.items[slot]; }
-	btrcShimMutexUnlock(&gPostQueue.lock);
-	if (item.fn == NULL) { return false; }
-	item.fn(item.context);
-	return true;
-}
-
-void btrcShimUiDestroyDispatch(BtrcShimUiDestroyFn destroyFn, void* obj) {
-	if (destroyFn == NULL) {
-		return;
-	}
-	if (!btrcShimPost(destroyFn, obj)) {
-		destroyFn(obj);
-	}
-}
+static void telemetryPostUnlock(void) { btrcShimMutexUnlock(&gPostLock); }
 
 /* ------------------------------------------------------------------ */
-/* Portable Game-Dev Telemetry Engine                                 */
+/* Telemetry service and platform sampler handles                       */
 /* ------------------------------------------------------------------ */
 
 typedef struct BtrcShimTelemetryState {
@@ -217,6 +152,8 @@ typedef struct BtrcShimTelemetryState {
 	BtrcShimThread watchdogThread;
 	BtrcTelemetryService service;
 	atomic_int active;
+	_Atomic(uint64_t) gpuAllocatedBytes;
+	_Atomic(uint64_t) inputEventsReceived;
 
 	/* UI thread identity for mid-hitch stack sampling */
 #if defined(_WIN32)
@@ -228,17 +165,12 @@ typedef struct BtrcShimTelemetryState {
 	pthread_t mainPthread;
 	bool hasMainPthread;
 #endif
-
-	atomic_uint_fast64_t gpuAllocatedBytes;
-	atomic_uint_fast64_t inputEventsReceived;
-	BtrcShimRefreshHzFn refreshHzFn;
 } BtrcShimTelemetryState;
 
 static BtrcShimTelemetryState gTel = {
 	.lock = BTRC_SHIM_MUTEX_INIT,
 	.stopCond = BTRC_SHIM_COND_INIT,
 	.sampleDoneCond = BTRC_SHIM_COND_INIT,
-	.active = 0,
 #if defined(_WIN32)
 	.mainThreadHandle = NULL,
 	.mainThreadId = 0u,
@@ -247,14 +179,7 @@ static BtrcShimTelemetryState gTel = {
 #else
 	.hasMainPthread = false,
 #endif
-	.refreshHzFn = NULL,
 };
-
-void btrcShimTelemetrySetRefreshHzFn(BtrcShimRefreshHzFn refreshFn) {
-	btrcShimMutexLock(&gTel.lock);
-	gTel.refreshHzFn = refreshFn;
-	btrcShimMutexUnlock(&gTel.lock);
-}
 
 static void btrcShimTelCaptureCurrentUiThread(void) {
 	btrcShimMutexLock(&gTel.lock);
@@ -289,21 +214,13 @@ static void btrcShimTelCaptureCurrentUiThread(void) {
 	btrcShimMutexUnlock(&gTel.lock);
 }
 
-static double btrcShimTelQueryDisplayRefreshHz(void) {
-	btrcShimMutexLock(&gTel.lock);
-	BtrcShimRefreshHzFn fn = gTel.refreshHzFn;
-	btrcShimMutexUnlock(&gTel.lock);
-	double hz = fn != NULL ? fn() : 0.0;
+static double telemetrySystemRefreshHz(void) {
 #if defined(_WIN32)
-	if (!btrcShimReportedHz(hz)) {
-		DEVMODEW dm = {0};
-		dm.dmSize = (WORD)sizeof(dm);
-		if (EnumDisplaySettingsW(NULL, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency > 1u) {
-			return (double)dm.dmDisplayFrequency;
-		}
-	}
+	DEVMODEW dm = {0};
+	dm.dmSize = (WORD)sizeof(dm);
+	if (EnumDisplaySettingsW(NULL, ENUM_CURRENT_SETTINGS, &dm)) { return (double)dm.dmDisplayFrequency; }
 #endif
-	return hz;
+	return 0.0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -319,45 +236,33 @@ static struct sigaction gLinuxPrevSigAction;
 static void btrcShimLinuxSampleHandler(int signo, siginfo_t* info, void* uctxPtr) {
 	(void)signo;
 	(void)info;
-	int armed = SAMPLE_ARMED;
-	if (!atomic_compare_exchange_strong_explicit(&gSampleState, &armed, SAMPLE_WRITING,
-			memory_order_acquire, memory_order_relaxed)) { return; }
+	if (!sampleLinuxClaim()) { return; }
 	gSignalTrace.count = 0;
 	if (uctxPtr != NULL) {
 		const ucontext_t* uc = (const ucontext_t*)uctxPtr;
-		uintptr_t pc = 0u;
-		uintptr_t fp = 0u;
-		uintptr_t sp = 0u;
-		uintptr_t lr = 0u;
+		BtrcTelemetryRegisters regs = {0};
 #if defined(__x86_64__)
-		pc = (uintptr_t)uc->uc_mcontext.gregs[REG_RIP];
-		fp = (uintptr_t)uc->uc_mcontext.gregs[REG_RBP];
-		sp = (uintptr_t)uc->uc_mcontext.gregs[REG_RSP];
+		regs.pc = (uintptr_t)uc->uc_mcontext.gregs[REG_RIP];
+		regs.frame = (uintptr_t)uc->uc_mcontext.gregs[REG_RBP];
+		regs.stack = (uintptr_t)uc->uc_mcontext.gregs[REG_RSP];
 #elif defined(__aarch64__)
-		pc = (uintptr_t)uc->uc_mcontext.pc;
-		fp = (uintptr_t)uc->uc_mcontext.regs[29];
-		lr = (uintptr_t)uc->uc_mcontext.regs[30];
-		sp = (uintptr_t)uc->uc_mcontext.sp;
+		regs.pc = (uintptr_t)uc->uc_mcontext.pc;
+		regs.frame = (uintptr_t)uc->uc_mcontext.regs[29];
+		regs.link = (uintptr_t)uc->uc_mcontext.regs[30];
+		regs.stack = (uintptr_t)uc->uc_mcontext.sp;
 #elif defined(__i386__)
-		pc = (uintptr_t)uc->uc_mcontext.gregs[REG_EIP];
-		fp = (uintptr_t)uc->uc_mcontext.gregs[REG_EBP];
-		sp = (uintptr_t)uc->uc_mcontext.gregs[REG_ESP];
+		regs.pc = (uintptr_t)uc->uc_mcontext.gregs[REG_EIP];
+		regs.frame = (uintptr_t)uc->uc_mcontext.gregs[REG_EBP];
+		regs.stack = (uintptr_t)uc->uc_mcontext.gregs[REG_ESP];
 #else
 		(void)uc;
 #endif
-		telemetryWalk(&gSignalTrace, pc, lr, fp, sp, false);
+		telemetryWalk(&gSignalTrace, regs);
 	}
-	atomic_store_explicit(&gSampleState, SAMPLE_READY, memory_order_release);
+	sampleLinuxReady();
 }
 
-static int telLinuxSampleState(void) { return atomic_load_explicit(&gSampleState, memory_order_acquire); }
-static void telLinuxSetSample(int state) { atomic_store_explicit(&gSampleState, state, memory_order_release); }
-static int telLinuxDisarm(void) {
-	int state = SAMPLE_ARMED;
-	atomic_compare_exchange_strong_explicit(&gSampleState, &state, SAMPLE_IDLE, memory_order_acq_rel, memory_order_acquire);
-	return state;
-}
-
+static atomic_int* telLinuxSample(void) { return &gSampleState; }
 static bool telLinuxSignal(const void* thread) { return pthread_kill(*(const pthread_t*)thread, SIGPROF) == 0; }
 static void telLinuxSleepMs(void) {
 	const struct timespec delay = {0, 1000000L};
@@ -389,45 +294,28 @@ static void btrcShimLinuxUninstallSampler(void) {
 #endif
 
 #if defined(__APPLE__)
-static uint64_t btrcShimStripPtrAuth(uint64_t addr) {
-#if defined(__arm64__) || defined(__aarch64__)
-	if ((addr >> 48) != 0ULL) {
-		return addr & 0x00007FFFFFFFFFFFULL;
-	}
-#endif
-	return addr;
-}
-
 static void sampleAppleThread(thread_port_t thread, BtrcTelemetryTrace* trace) {
 	if (thread == MACH_PORT_NULL || thread_suspend(thread) != KERN_SUCCESS) { return; }
-	uint64_t pc = 0ULL;
-	uint64_t fp = 0ULL;
-	uint64_t lr = 0ULL;
-	bool haveState = false;
-
 #if defined(__arm64__) || defined(__aarch64__)
 	arm_thread_state64_t state;
 	mach_msg_type_number_t stateCount = ARM_THREAD_STATE64_COUNT;
 	if (thread_get_state(thread, ARM_THREAD_STATE64, (thread_state_t)&state, &stateCount) == KERN_SUCCESS) {
-		pc = btrcShimStripPtrAuth((uint64_t)arm_thread_state64_get_pc(state));
-		fp = btrcShimStripPtrAuth((uint64_t)arm_thread_state64_get_fp(state));
-		lr = btrcShimStripPtrAuth((uint64_t)arm_thread_state64_get_lr(state));
-		haveState = true;
+		telemetryWalk(trace, (BtrcTelemetryRegisters){
+			.pc = (uintptr_t)arm_thread_state64_get_pc(state),
+			.frame = (uintptr_t)arm_thread_state64_get_fp(state),
+			.link = (uintptr_t)arm_thread_state64_get_lr(state),
+			.mode = TRACE_MACH_ARM64,
+		});
 	}
 #elif defined(__x86_64__)
 	x86_thread_state64_t state;
 	mach_msg_type_number_t stateCount = x86_THREAD_STATE64_COUNT;
 	if (thread_get_state(thread, x86_THREAD_STATE64, (thread_state_t)&state, &stateCount) == KERN_SUCCESS) {
-		pc = (uint64_t)state.__rip;
-		fp = (uint64_t)state.__rbp;
-		haveState = true;
+		telemetryWalk(trace, (BtrcTelemetryRegisters){
+			.pc = (uintptr_t)state.__rip, .frame = (uintptr_t)state.__rbp, .mode = TRACE_MACH,
+		});
 	}
 #endif
-
-	if (haveState) {
-		telemetryWalk(trace, (uintptr_t)pc, (uintptr_t)lr, (uintptr_t)fp, 0, true);
-	}
-
 	thread_resume(thread);
 }
 #endif
@@ -446,25 +334,22 @@ static void sampleWinThread(HANDLE threadHandle, bool onSelf, BtrcTelemetryTrace
 	memset(&ctx, 0, sizeof(ctx));
 	ctx.ContextFlags = CONTEXT_CONTROL;
 	if (GetThreadContext(threadHandle, &ctx)) {
-		uintptr_t pc = 0u;
-		uintptr_t fp = 0u;
-		uintptr_t sp = 0u;
-		uintptr_t lr = 0u;
+		BtrcTelemetryRegisters regs = {0};
 #if defined(_M_AMD64) || defined(__x86_64__)
-		pc = (uintptr_t)ctx.Rip;
-		fp = (uintptr_t)ctx.Rbp;
-		sp = (uintptr_t)ctx.Rsp;
+		regs.pc = (uintptr_t)ctx.Rip;
+		regs.frame = (uintptr_t)ctx.Rbp;
+		regs.stack = (uintptr_t)ctx.Rsp;
 #elif defined(_M_ARM64) || defined(__aarch64__)
-		pc = (uintptr_t)ctx.Pc;
-		fp = (uintptr_t)ctx.Fp;
-		lr = (uintptr_t)ctx.Lr;
-		sp = (uintptr_t)ctx.Sp;
+		regs.pc = (uintptr_t)ctx.Pc;
+		regs.frame = (uintptr_t)ctx.Fp;
+		regs.link = (uintptr_t)ctx.Lr;
+		regs.stack = (uintptr_t)ctx.Sp;
 #elif defined(_M_IX86) || defined(__i386__)
-		pc = (uintptr_t)ctx.Eip;
-		fp = (uintptr_t)ctx.Ebp;
-		sp = (uintptr_t)ctx.Esp;
+		regs.pc = (uintptr_t)ctx.Eip;
+		regs.frame = (uintptr_t)ctx.Ebp;
+		regs.stack = (uintptr_t)ctx.Esp;
 #endif
-		telemetryWalk(trace, pc, lr, fp, sp, false);
+		telemetryWalk(trace, regs);
 	}
 	ResumeThread(threadHandle);
 }
@@ -477,11 +362,8 @@ static bool telemetryReadFrame(uintptr_t address, uintptr_t* pair) {
 		bytes == 2 * sizeof(*pair);
 #elif defined(__APPLE__)
 	vm_size_t bytes = 0;
-	if (vm_read_overwrite(mach_task_self(), (vm_address_t)address, 2 * sizeof(*pair),
-			(vm_address_t)pair, &bytes) != KERN_SUCCESS || bytes != 2 * sizeof(*pair)) { return false; }
-	pair[0] = (uintptr_t)btrcShimStripPtrAuth(pair[0]);
-	pair[1] = (uintptr_t)btrcShimStripPtrAuth(pair[1]);
-	return true;
+	return vm_read_overwrite(mach_task_self(), (vm_address_t)address, 2 * sizeof(*pair),
+		(vm_address_t)pair, &bytes) == KERN_SUCCESS && bytes == 2 * sizeof(*pair);
 #else
 	const uintptr_t* frame = (const uintptr_t*)address;
 	pair[0] = frame[0];
@@ -593,7 +475,7 @@ static void btrcShimFormatPc(uintptr_t pc, char* out, size_t outCap) {
 	telemetryLocation(out, outCap, NULL, pc, NULL);
 }
 
-static void telemetryCollect(bool onUiThread, BtrcTelemetryTrace* trace, unsigned int waitMs) {
+static uintptr_t telemetryCollect(bool onUiThread, BtrcTelemetryTrace* trace, unsigned int waitMs) {
 	btrcShimMutexLock(&gTel.lock);
 #if defined(_WIN32)
 	(void)waitMs;
@@ -611,8 +493,10 @@ static void telemetryCollect(bool onUiThread, BtrcTelemetryTrace* trace, unsigne
 	btrcShimMutexUnlock(&gTel.lock);
 	if (sample) { sampleLinuxThread(&target, trace, waitMs); }
 #endif
-#if !defined(_WIN32)
-	if (trace->count == 0) { trace->pcs[trace->count++] = (uintptr_t)__builtin_return_address(0); }
+#if defined(_WIN32)
+	return 0;
+#else
+	return (uintptr_t)__builtin_return_address(0);
 #endif
 }
 
@@ -658,7 +542,7 @@ static bool telemetryLaunch(void) {
 
 #if defined(_WIN32)
 	gTel.watchdogThread = CreateThread(NULL, 0u, btrcShimWatchdogThreadMain, NULL, 0u, NULL);
-	if (gTel.watchdogThread == NULL) { return false; }
+	return gTel.watchdogThread != NULL;
 #else
 	if (pthread_create(&gTel.watchdogThread, NULL, btrcShimWatchdogThreadMain, NULL) != 0) {
 #if defined(__linux__) || defined(__ANDROID__)
@@ -666,16 +550,14 @@ static bool telemetryLaunch(void) {
 #endif
 		return false;
 	}
-#endif
-	atomic_store_explicit(&gTel.active, 1, memory_order_release);
-	btrcGpuTelemetryRegister(&kShimGpuTelemetryHooks);
 	return true;
+#endif
 }
 
-static void telemetryInterrupt(void) {
-	btrcGpuTelemetryClear();
-	atomic_store_explicit(&gTel.active, 0, memory_order_release);
-}
+static void telemetryRegisterGpu(void) { btrcGpuTelemetryRegister(&kShimGpuTelemetryHooks); }
+static atomic_int* telemetryActive(void) { return &gTel.active; }
+static _Atomic(uint64_t)* telemetryGpuBytes(void) { return &gTel.gpuAllocatedBytes; }
+static _Atomic(uint64_t)* telemetryInputs(void) { return &gTel.inputEventsReceived; }
 
 static void joinThread(BtrcShimThread thread) {
 #if defined(_WIN32)
@@ -702,33 +584,6 @@ static void telemetryDetach(void) {
 		gTel.mainThreadId = 0u;
 	}
 #endif
-}
-
-bool btrcShimTelemetryIsRunning(void) {
-	return atomic_load_explicit(&gTel.active, memory_order_acquire) != 0;
-}
-
-static void telemetryResetInputs(void) {
-	atomic_store_explicit(&gTel.inputEventsReceived, 0ULL, memory_order_relaxed);
-}
-
-void btrcShimTelemetryRecordInputEvent(uint64_t count) {
-	if (count == 0ULL) {
-		return;
-	}
-	atomic_fetch_add_explicit(&gTel.inputEventsReceived, count, memory_order_relaxed);
-}
-
-uint64_t btrcShimTelemetryInputEventsReceived(void) {
-	return atomic_load_explicit(&gTel.inputEventsReceived, memory_order_relaxed);
-}
-
-static uint64_t telemetryAllocatedBytes(void) {
-	return atomic_load_explicit(&gTel.gpuAllocatedBytes, memory_order_relaxed);
-}
-
-void btrcShimTelemetryRecordGpuMemory(uint64_t allocatedBytes) {
-	atomic_store_explicit(&gTel.gpuAllocatedBytes, allocatedBytes, memory_order_relaxed);
 }
 
 /* ------------------------------------------------------------------ */

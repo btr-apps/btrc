@@ -136,23 +136,103 @@ enum {
 @noThrow void* xamlFactory(const char* name, int index);
 @noThrow void* eventHandler(struct BtrcXamlControl* xaml, int type, int callback);
 @noThrow int btrcRtListen(void* object, int method, void* handler, int64_t* token);
-@noThrow void* boxedPointerHandler(struct BtrcXamlControl* xaml, int callback);
 @noThrow void addHandled(void* element, void* event, void* handler);
-@noThrow void setAutomationName(void* element, const char* label);
 @noThrow void focusElement(void* element);
 @noThrow bool escapeDown();
 @noThrow void setWeight(void* element, int method, int weight);
 @noThrow void setThickness(void* element, int method, double width);
 @noThrow void setCorners(void* element, double radius);
-@noThrow void setTooltip(void* element, void* text);
-@noThrow void setNumerals(void* element, int alignment);
-@noThrow void setPosition(void* element, double left, double top);
 @noThrow void appendPoint(void* points, double x, double y);
-@noThrow int measureElement(struct BtrcXamlControl* xaml, int width, bool height);
 @noThrow double clientPixels(struct BtrcShimControl* control, int* width, int* height);
-@noThrow void* newBitmap(int width, int height);
+@noThrow unsigned int bufferCapacity(void* buffer);
 @noThrow unsigned char* bufferBytes(void* buffer, void** access);
-@noThrow bool sameXamlObject(void* first, void* second);
+
+@noThrow void* btrcRtString(const char* value);
+@noThrow void btrcRtDrop(void* text);
+@noThrow void attachObject(void* service, int method, void* target, void* object);
+@noThrow void attachText(void* service, int method, void* target, void* text);
+@noThrow void attachInt(void* service, int method, void* target, int value);
+@noThrow void attachDouble(void* service, int method, void* target, double value);
+@noThrow void* boxPointer(void* handler);
+@noThrow void* objectIdentity(void* object);
+@noThrow int createBitmap(void* factory, int method, int width, int height, void** bitmap);
+@noThrow bool desiredSize(void* element, int width, double* x, double* y);
+@noThrow double ceil(double value);
+
+// Attached properties belong to a service and act on a specific interface
+// of the target. Hold both references through the complete update.
+struct XamlAttachment {
+	void* service;
+	void* target;
+};
+
+@noThrow
+struct XamlAttachment attachment(void* service, void* element, int index) {
+	struct XamlAttachment pair = {};
+	if (service == null) { return pair; }
+	pair.target = btrcRtAs(element, index);
+	if (pair.target != null) { pair.service = service; }
+	else { btrcRtRelease(service); }
+	return pair;
+}
+
+@noThrow
+void releaseAttachment(struct XamlAttachment pair) {
+	btrcRtRelease(pair.target);
+	btrcRtRelease(pair.service);
+}
+
+@noThrow
+void setAutomationName(void* element, const char* label) {
+	void* service = xamlFactory("Microsoft.UI.Xaml.Automation.AutomationProperties", BTRC_RT_AutomationPropertiesStatics);
+	struct XamlAttachment pair = attachment(service, element, BTRC_RT_DependencyObject);
+	if (pair.target == null) { return; }
+	void* name = btrcRtString(label);
+	attachText(pair.service, BTRC_RT_M_AutomationPropertiesStatics_SetName, pair.target, name);
+	btrcRtDrop(name);
+	releaseAttachment(pair);
+}
+
+@noThrow
+void setTooltip(void* element, void* text) {
+	void* service = xamlFactory("Microsoft.UI.Xaml.Controls.ToolTipService", BTRC_RT_ToolTipServiceStatics);
+	struct XamlAttachment pair = attachment(service, element, BTRC_RT_DependencyObject);
+	if (pair.target == null) { return; }
+	attachObject(pair.service, BTRC_RT_M_ToolTipServiceStatics_SetToolTip, pair.target, text);
+	releaseAttachment(pair);
+}
+
+@noThrow
+void setNumerals(void* element, int alignment) {
+	void* service = xamlFactory("Microsoft.UI.Xaml.Documents.Typography", BTRC_RT_TypographyStatics);
+	struct XamlAttachment pair = attachment(service, element, BTRC_RT_DependencyObject);
+	if (pair.target == null) { return; }
+	attachInt(pair.service, BTRC_RT_M_TypographyStatics_SetNumeralAlignment, pair.target, alignment);
+	releaseAttachment(pair);
+}
+
+@noThrow
+void setPosition(void* element, double left, double top) {
+	void* service = xamlFactory("Microsoft.UI.Xaml.Controls.Canvas", BTRC_RT_CanvasStatics);
+	struct XamlAttachment pair = attachment(service, element, BTRC_RT_UIElement);
+	if (pair.target == null) { return; }
+	attachDouble(pair.service, BTRC_RT_M_CanvasStatics_SetLeft, pair.target, left);
+	attachDouble(pair.service, BTRC_RT_M_CanvasStatics_SetTop, pair.target, top);
+	releaseAttachment(pair);
+}
+
+@noThrow
+int measureElement(struct BtrcXamlControl* xaml, int width, bool height) {
+	void* element = btrcRtAs(xaml->element, BTRC_RT_UIElement);
+	if (element == null) { return 0; }
+	double x = 0.0;
+	double y = 0.0;
+	bool measured = desiredSize(element, width, &x, &y);
+	btrcRtRelease(element);
+	double points = height ? y : x;
+	if (!measured || !(points > 0.0 && points <= 2147483647.0)) { return 0; }
+	return (int)ceil(points);
+}
 
 @noThrow
 void push(struct BtrcXamlControl* xaml, int type, int data, double value, const char* text) {
@@ -209,7 +289,9 @@ void listenHandled(struct BtrcXamlControl* xaml, int getter, int callback) {
 	btrcRtGetObject(statics, getter, &event);
 	btrcRtRelease(statics);
 	if (event == null) { return; }
-	void* handler = boxedPointerHandler(xaml, callback);
+	void* delegate = eventHandler(xaml, BTRC_RT_PointerEventHandler, callback);
+	void* handler = delegate == null ? null : boxPointer(delegate);
+	btrcRtRelease(delegate);
 	void* element = handler == null ? null : btrcRtAs(xaml->element, BTRC_RT_UIElement);
 	if (element != null) { addHandled(element, event, handler); }
 	btrcRtRelease(element);
@@ -234,9 +316,8 @@ void onFocusLost(void* context, void* sender, void* args) {
 @noThrow
 void releaseSegButtons(struct BtrcXamlControl* xaml) {
 	if (xaml == null) { return; }
-	for (int i = 0; i < xaml->segCount; i++) {
-		btrcRtRelease(xaml->segments[i].button);
-	}
+	Span<struct XamlSegment> segments = Span(xaml->segments, (size_t)xaml->segCount);
+	for segment in segments { btrcRtRelease(segment.button); }
 	xaml->segCount = 0;
 	xaml->segSelected = -1;
 }
@@ -334,9 +415,9 @@ void btrcXamlControlSetEnabled(struct BtrcShimControl* control, bool enabled) {
 	if (xaml != null) {
 		xaml->controlEnabled = enabled;
 		if (xaml->kind == XAML_SEGMENTED) {
-			for (int i = 0; i < xaml->segCount; i++) {
-				bool allow = enabled && xaml->segments[i].enabled;
-				btrcRtSetBool(xaml->segments[i].button, BTRC_RT_M_Control_put_IsEnabled, allow);
+			Span<struct XamlSegment> segments = Span(xaml->segments, (size_t)xaml->segCount);
+			for segment in segments {
+				btrcRtSetBool(segment.button, BTRC_RT_M_Control_put_IsEnabled, enabled && segment.enabled);
 			}
 		} else {
 			btrcRtSetBool(xaml->element, BTRC_RT_M_Control_put_IsEnabled, enabled);
@@ -1054,15 +1135,24 @@ void btrcXamlPictureSet(struct BtrcShimControl* picture, const unsigned char* pi
 		btrcRtSetObject(xaml->pictureImage, BTRC_RT_M_Image_put_Source, null);
 		return;
 	}
-	void* bitmap = newBitmap(width, height);
+	// WinRT buffer lengths are unsigned 32-bit byte counts.
+	uint64_t required = (uint64_t)width * (uint64_t)height * (uint64_t)4;
+	if (required > (uint64_t)0xffffffffu) { return; }
+	void* factory = xamlFactory("Microsoft.UI.Xaml.Media.Imaging.WriteableBitmap", BTRC_RT_WriteableBitmapFactory);
+	if (factory == null) { return; }
+	void* bitmap = null;
+	int result = createBitmap(factory, BTRC_RT_M_WriteableBitmapFactory_CreateInstanceWithDimensions, width, height, &bitmap);
+	btrcRtRelease(factory);
+	if (result < 0 || bitmap == null) { return; }
 	void* buffer = null;
 	void* access = null;
 	unsigned char* bytes = null;
-	if (bitmap != null && btrcRtGetObject(bitmap, BTRC_RT_M_WriteableBitmap_get_PixelBuffer, &buffer) >= 0 && buffer != null) {
+	if (btrcRtGetObject(bitmap, BTRC_RT_M_WriteableBitmap_get_PixelBuffer, &buffer) >= 0 &&
+		buffer != null && (uint64_t)bufferCapacity(buffer) >= required) {
 		bytes = bufferBytes(buffer, &access);
 	}
 	if (bytes != null) {
-		size_t length = (size_t)width * (size_t)height * (size_t)4;
+		size_t length = (size_t)required;
 		writeBitmap(Span(pixels, length), Span(bytes, length));
 		btrcRtCall(bitmap, BTRC_RT_M_WriteableBitmap_Invalidate);
 		void* source = btrcRtAs(bitmap, BTRC_RT_ImageSource);
@@ -1200,20 +1290,43 @@ void selectSegment(struct BtrcXamlControl* xaml, int index) {
 	if (index >= 0) { btrcXamlSetStyle(xaml->segments[index].button, "AccentButtonStyle"); }
 }
 
+// An event may arrive on a different COM interface of the same button.
+// Check the common pointer case first, then query the sender identity once.
+@noThrow
+int clickedSegment(Span<struct XamlSegment> segments, void* sender) {
+	if (sender == null) { return -1; }
+	int index = 0;
+	for segment in segments {
+		if (sender == segment.button) { return segment.enabled ? index : -1; }
+		index++;
+	}
+	void* identity = objectIdentity(sender);
+	if (identity == null) { return -1; }
+	int found = -1;
+	index = 0;
+	for segment in segments {
+		void* candidate = objectIdentity(segment.button);
+		bool same = identity == candidate;
+		btrcRtRelease(candidate);
+		if (same) {
+			if (segment.enabled) { found = index; }
+			break;
+		}
+		index++;
+	}
+	btrcRtRelease(identity);
+	return found;
+}
+
 @noThrow
 void onSegmentedClick(void* context, void* sender, void* args) {
 	(void)args;
 	struct BtrcXamlControl* xaml = (struct BtrcXamlControl*)context;
 	if (xaml == null || xaml->quiet > 0 || !xaml->controlEnabled) { return; }
-	for (int i = 0; i < xaml->segCount; i++) {
-		if (sameXamlObject(sender, xaml->segments[i].button)) {
-			if (xaml->segments[i].enabled) {
-				selectSegment(xaml, i);
-				push(xaml, BTRC_SHIM_EVENT_CONTROL_ACTIVATED, i, 0.0, null);
-			}
-			return;
-		}
-	}
+	int index = clickedSegment(Span(xaml->segments, (size_t)xaml->segCount), sender);
+	if (index < 0) { return; }
+	selectSegment(xaml, index);
+	push(xaml, BTRC_SHIM_EVENT_CONTROL_ACTIVATED, index, 0.0, null);
 }
 
 @noThrow

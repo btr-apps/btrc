@@ -3,10 +3,85 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <limits.h>
+#include <stdatomic.h>
 
+#ifndef BTRC_FWD_BtrcDriverChannel
+#define BTRC_FWD_BtrcDriverChannel
 typedef struct BtrcDriverChannel BtrcDriverChannel;
+#endif
+#ifndef BTRC_FWD_BtrcTelemetryDisplay
+#define BTRC_FWD_BtrcTelemetryDisplay
+typedef struct BtrcTelemetryDisplay BtrcTelemetryDisplay;
+#endif
+#ifndef BTRC_FWD_BtrcTelemetryService
+#define BTRC_FWD_BtrcTelemetryService
 typedef struct BtrcTelemetryService BtrcTelemetryService;
+#endif
+#ifndef BTRC_FWD_BtrcTelemetryTrace
+#define BTRC_FWD_BtrcTelemetryTrace
 typedef struct BtrcTelemetryTrace BtrcTelemetryTrace;
+#endif
+#ifndef BTRC_FWD_BtrcShimPostedItem
+#define BTRC_FWD_BtrcShimPostedItem
+typedef struct BtrcShimPostedItem BtrcShimPostedItem;
+#endif
+#ifndef BTRC_FWD_BtrcShimNotifier
+#define BTRC_FWD_BtrcShimNotifier
+typedef struct BtrcShimNotifier BtrcShimNotifier;
+#endif
+#ifndef BTRC_FWD_BtrcShimPostQueue
+#define BTRC_FWD_BtrcShimPostQueue
+typedef struct BtrcShimPostQueue BtrcShimPostQueue;
+#endif
+#ifndef BTRC_FWD_BtrcTelemetryRegisters
+#define BTRC_FWD_BtrcTelemetryRegisters
+typedef struct BtrcTelemetryRegisters BtrcTelemetryRegisters;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t34_b18_75696e747074725f74p0n0o0a0q0k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t34_b18_75696e747074725f74p0n0o0a0q0k0
+typedef struct btrc_ZQgb8_5370616ek1t34_b18_75696e747074725f74p0n0o0a0q0k0 btrc_ZQgb8_5370616ek1t34_b18_75696e747074725f74p0n0o0a0q0k0;
+#endif
+
+enum {
+    ShimTelemetryHost___btrc_atomic_lock_free_btrc_Atomic_int = (1 / (ATOMIC_INT_LOCK_FREE == 2))
+};
+
+enum {
+    ShimTelemetryHost___btrc_atomic_lock_free_btrc_ZQgb12_41746f6d6963k1t32_b16_75696e7436345f74p0n0o0a0q0k0 = (1 / (_Generic((uint64_t)0, unsigned int: ATOMIC_INT_LOCK_FREE, unsigned long: ATOMIC_LONG_LOCK_FREE, unsigned long long: ATOMIC_LLONG_LOCK_FREE, default: 0) == 2))
+};
+
+enum {
+    TELEMETRY_POST_CAPACITY = 65536
+};
+
+enum {
+    TRACE_STACK = 0,
+    TRACE_MACH = 1,
+    TRACE_MACH_ARM64 = 2
+};
+
+#ifndef BTRC_DECL___btrc_fn_ZQfk2t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0
+#define BTRC_DECL___btrc_fn_ZQfk2t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0
+typedef void (*__btrc_fn_ZQfk2t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0)(void*);
+#endif
+
+#ifndef BTRC_DECL___btrc_fn_bool
+#define BTRC_DECL___btrc_fn_bool
+typedef bool (*__btrc_fn_bool)(void);
+#endif
+
+#ifndef BTRC_DECL___btrc_fn_double
+#define BTRC_DECL___btrc_fn_double
+typedef double (*__btrc_fn_double)(void);
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t34_b18_75696e747074725f74p0n0o0a0q0k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t34_b18_75696e747074725f74p0n0o0a0q0k0
+struct btrc_ZQgb8_5370616ek1t34_b18_75696e747074725f74p0n0o0a0q0k0 {
+    uintptr_t* data;
+    size_t length;
+};
+#endif
 
 struct BtrcDriverChannel {
     bool running;
@@ -18,7 +93,12 @@ struct BtrcDriverChannel {
     BtrcShimDriverReply reply;
 };
 
+struct BtrcTelemetryDisplay {
+    __btrc_fn_double refresh;
+};
+
 struct BtrcTelemetryService {
+    BtrcTelemetryDisplay display;
     BtrcShimWatchdog watch;
     BtrcShimMetrics metrics;
     bool running;
@@ -30,11 +110,33 @@ struct BtrcTelemetryTrace {
     size_t count;
 };
 
+struct BtrcShimPostedItem {
+    __btrc_fn_ZQfk2t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0 run;
+    void* context;
+};
+
+struct BtrcShimNotifier {
+    __btrc_fn_bool wake;
+};
+
+struct BtrcShimPostQueue {
+    BtrcShimPostRing ring;
+    BtrcShimNotifier notifier;
+    BtrcShimPostedItem items[65536];
+};
+
+struct BtrcTelemetryRegisters {
+    uintptr_t pc;
+    uintptr_t link;
+    uintptr_t frame;
+    uintptr_t stack;
+    int mode;
+};
+
 static inline void btrcShimFormatPc(uintptr_t address, char* text, size_t capacity);
 static inline uint64_t btrcShimNowNs(void);
 static inline int btrcShimPid(void);
 static inline void btrcShimTelCaptureCurrentUiThread(void);
-static inline double btrcShimTelQueryDisplayRefreshHz(void);
 static inline bool driverAccept(uintptr_t* socket);
 static inline bool driverBind(const char* name, unsigned short* port);
 static inline void driverClose(void);
@@ -50,19 +152,22 @@ static inline void driverSignal(void);
 static inline void driverUnlock(void);
 static inline void driverWait(void);
 static inline int driverWrite(uintptr_t socket, const char* data, int size);
-static inline uint64_t telemetryAllocatedBytes(void);
-static inline void telemetryCollect(bool onUiThread, BtrcTelemetryTrace* trace, unsigned int waitMs);
+static inline _Atomic(int)* telemetryActive(void);
+static inline uintptr_t telemetryCollect(bool onUiThread, BtrcTelemetryTrace* trace, unsigned int waitMs);
 static inline void telemetryDetach(void);
+static inline _Atomic(uint64_t)* telemetryGpuBytes(void);
 static inline void telemetryHostUsage(BtrcShimHostMetrics* host);
-static inline void telemetryInterrupt(void);
+static inline _Atomic(uint64_t)* telemetryInputs(void);
 static inline void telemetryJoin(void);
 static inline bool telemetryLaunch(void);
 static inline BtrcTelemetryService* telemetryLock(void);
 static inline void telemetryNotify(bool sampling);
 static inline bool telemetryPost(uintptr_t sequence);
+static inline BtrcShimPostQueue* telemetryPostLock(void);
+static inline void telemetryPostUnlock(void);
 static inline bool telemetryReadFrame(uintptr_t address, uintptr_t* pair);
-static inline void telemetryResetInputs(void);
-static inline bool telemetryRunPosted(void);
+static inline void telemetryRegisterGpu(void);
+static inline double telemetrySystemRefreshHz(void);
 static inline void telemetryUnlock(void);
 static inline void telemetryWait(bool sampling, unsigned int ms);
 static inline char* telemetryJsonText(BtrcJsonBuf* buffer);
@@ -88,10 +193,23 @@ static inline void driverLoop(uintptr_t listener);
 static inline size_t telemetryAppend(char* text, size_t capacity, size_t at, const char* value);
 static inline void telemetryLocation(char* text, size_t capacity, const char* symbol, uintptr_t offset, const char* path);
 static inline void telemetryResolvedPc(char* text, size_t capacity, uintptr_t pc, uintptr_t base, const char* symbol, const char* path);
+bool btrcShimTelemetryIsRunning(void);
+void btrcShimTelemetryRecordInputEvent(uint64_t count);
+uint64_t btrcShimTelemetryInputEventsReceived(void);
+void btrcShimTelemetryRecordGpuMemory(uint64_t allocatedBytes);
+static inline uint64_t telemetryAllocatedBytes(void);
+void btrcShimTelemetrySetWakeFn(__btrc_fn_bool wake);
+bool btrcShimPost(__btrc_fn_ZQfk2t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0 run, void* context);
+int btrcShimPendingPostedCount(void);
+static inline bool telemetryRunPosted(void);
+void btrcShimUiDestroyDispatch(__btrc_fn_ZQfk2t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0 destroy, void* object);
+void btrcShimTelemetrySetRefreshHzFn(__btrc_fn_double refresh);
+static inline double telemetryQueryRefreshHz(void);
 int btrcShimDrainPosted(int maxItems);
 static inline uint64_t telemetryClockNs(uint64_t seconds, uint64_t nanos);
 static inline uint64_t telemetryDeadlineNs(uint64_t seconds, uint64_t nanos, unsigned int waitMs);
-static inline void telemetryWalk(BtrcTelemetryTrace* trace, uintptr_t pc, uintptr_t link, uintptr_t frame, uintptr_t stack, bool mach);
+static inline uintptr_t telemetryAddress(uintptr_t address, int mode);
+static inline void telemetryWalk(BtrcTelemetryTrace* trace, BtrcTelemetryRegisters registers);
 static inline void telemetryCapture(double duration, bool onUiThread, unsigned long long start);
 static inline void telemetryAck(void* context);
 static inline void telemetryLoop(void);
@@ -111,7 +229,6 @@ static inline void telemetryGpuAcquire(uint64_t ns, bool retried);
 static inline void telemetryGpuPresent(uint64_t timestamp, uint64_t elapsed);
 static inline void telemetryGpuExecution(uint64_t ns, bool failed);
 static inline void telemetryGpuError(int32_t errorCode);
-static inline uint64_t telemetryCounterNs(uint64_t ticks, uint64_t rate);
 static inline void telemetryMemoryBytes(BtrcShimHostMetrics* host, unsigned long long physical, unsigned long long internalBytes, unsigned long long compressed);
 static inline void telemetryMemoryPages(BtrcShimHostMetrics* host, unsigned long long resident, unsigned long long sharedPages, long size);
 static inline const char* telemetryPageCount(const char* text, unsigned long long* result);
@@ -617,6 +734,158 @@ static inline void telemetryResolvedPc(char* text, size_t capacity, uintptr_t pc
     return;
 }
 
+bool btrcShimTelemetryIsRunning(void) {
+    _Atomic(int)* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = telemetryActive()));
+    return (atomic_load_explicit((&__btrc_call_result_1[0]), memory_order_acquire) != 0);
+}
+
+void btrcShimTelemetryRecordInputEvent(uint64_t count) {
+    if (count == ((uint64_t)0)) {
+        return;
+    }
+    _Atomic(uint64_t)* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = telemetryInputs()));
+    (void)(atomic_fetch_add_explicit((&__btrc_call_result_1[0]), count, memory_order_relaxed));
+    return;
+}
+
+uint64_t btrcShimTelemetryInputEventsReceived(void) {
+    _Atomic(uint64_t)* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = telemetryInputs()));
+    return atomic_load_explicit((&__btrc_call_result_1[0]), memory_order_relaxed);
+}
+
+void btrcShimTelemetryRecordGpuMemory(uint64_t allocatedBytes) {
+    _Atomic(uint64_t)* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = telemetryGpuBytes()));
+    (void)(atomic_store_explicit((&__btrc_call_result_1[0]), allocatedBytes, memory_order_relaxed));
+    return;
+}
+
+static inline uint64_t telemetryAllocatedBytes(void) {
+    _Atomic(uint64_t)* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = telemetryGpuBytes()));
+    return atomic_load_explicit((&__btrc_call_result_1[0]), memory_order_relaxed);
+}
+
+void btrcShimTelemetrySetWakeFn(__btrc_fn_bool wake) {
+    BtrcShimPostQueue* __btrc_call_operand_1;
+    __btrc_fn_bool __btrc_call_result_2;
+    (void)((__btrc_call_operand_1 = telemetryPostLock()));
+    (void)((__btrc_call_result_2 = (__btrc_call_operand_1->notifier.wake = wake)));
+    (void)(__btrc_call_result_2);
+    (void)(telemetryPostUnlock());
+    return;
+}
+
+bool btrcShimPost(__btrc_fn_ZQfk2t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0 run, void* context) {
+    __btrc_fn_ZQfk2t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0 __btrc_fn_left_1;
+    __btrc_fn_ZQfk2t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0 __btrc_fn_right_2;
+    if ((__btrc_fn_left_1 = run), (__btrc_fn_right_2 = ((__btrc_fn_ZQfk2t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0)NULL)), (__btrc_fn_left_1 == __btrc_fn_right_2)) {
+        return false;
+    }
+    BtrcShimPostedItem item = (BtrcShimPostedItem){0};
+    (void)((item.run = run));
+    (void)((item.context = context));
+    BtrcShimPostQueue* queue = telemetryPostLock();
+    int slot = btrcShimPostSlot((&queue->ring), TELEMETRY_POST_CAPACITY);
+    if (slot < 0) {
+        (void)(telemetryPostUnlock());
+        return false;
+    }
+    BtrcShimPostedItem* __btrc_storage_receiver_3;
+    int __btrc_storage_index_4;
+    (void)(((__btrc_storage_receiver_3 = queue->items), (__btrc_storage_index_4 = slot), (__btrc_storage_receiver_3[__btrc_storage_index_4] = item)));
+    BtrcShimNotifier notifier = queue->notifier;
+    (void)(telemetryPostUnlock());
+    __btrc_fn_bool __btrc_fn_left_5;
+    __btrc_fn_bool __btrc_fn_right_6;
+    if ((__btrc_fn_left_5 = notifier.wake), (__btrc_fn_right_6 = ((__btrc_fn_bool)NULL)), (__btrc_fn_left_5 != __btrc_fn_right_6)) {
+        (void)((notifier.wake)());
+    }
+    return true;
+}
+
+int btrcShimPendingPostedCount(void) {
+    BtrcShimPostQueue* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = telemetryPostLock()));
+    int count = __btrc_call_result_1->ring.count;
+    (void)(telemetryPostUnlock());
+    return count;
+}
+
+static inline bool telemetryRunPosted(void) {
+    BtrcShimPostQueue* queue = telemetryPostLock();
+    int slot = btrcShimTakePost((&queue->ring), TELEMETRY_POST_CAPACITY);
+    if (slot < 0) {
+        (void)(telemetryPostUnlock());
+        return false;
+    }
+    BtrcShimPostedItem empty = (BtrcShimPostedItem){0};
+    BtrcShimPostedItem item = queue->items[slot];
+    BtrcShimPostedItem* __btrc_storage_receiver_1;
+    int __btrc_storage_index_2;
+    (void)(((__btrc_storage_receiver_1 = queue->items), (__btrc_storage_index_2 = slot), (__btrc_storage_receiver_1[__btrc_storage_index_2] = empty)));
+    (void)(telemetryPostUnlock());
+    (void)((item.run)(item.context));
+    return true;
+}
+
+void btrcShimUiDestroyDispatch(__btrc_fn_ZQfk2t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0 destroy, void* object) {
+    __btrc_fn_ZQfk2t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0 __btrc_fn_left_1;
+    __btrc_fn_ZQfk2t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0 __btrc_fn_right_2;
+    bool __btrc_cond_value_3;
+    __btrc_cond_value_3 = (!(!((__btrc_fn_left_1 = destroy), (__btrc_fn_right_2 = ((__btrc_fn_ZQfk2t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0)NULL)), (__btrc_fn_left_1 == __btrc_fn_right_2))));
+    if (!__btrc_cond_value_3) {
+        bool __btrc_call_result_4;
+        (void)((__btrc_call_result_4 = btrcShimPost(destroy, object)));
+        __btrc_cond_value_3 = (!(!__btrc_call_result_4));
+    }
+    if (__btrc_cond_value_3) {
+        return;
+    }
+    BtrcShimPostedItem fallback = (BtrcShimPostedItem){0};
+    (void)((fallback.run = destroy));
+    (void)((fallback.run)(object));
+    return;
+}
+
+void btrcShimTelemetrySetRefreshHzFn(__btrc_fn_double refresh) {
+    BtrcTelemetryService* __btrc_call_operand_1;
+    __btrc_fn_double __btrc_call_result_2;
+    (void)((__btrc_call_operand_1 = telemetryLock()));
+    (void)((__btrc_call_result_2 = (__btrc_call_operand_1->display.refresh = refresh)));
+    (void)(__btrc_call_result_2);
+    (void)(telemetryUnlock());
+    return;
+}
+
+static inline double telemetryQueryRefreshHz(void) {
+    BtrcTelemetryService* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = telemetryLock()));
+    BtrcTelemetryDisplay display = __btrc_call_result_1->display;
+    (void)(telemetryUnlock());
+    __btrc_fn_double __btrc_fn_left_2;
+    __btrc_fn_double __btrc_fn_right_3;
+    double __btrc_cond_value_4;
+    if ((__btrc_fn_left_2 = display.refresh), (__btrc_fn_right_3 = ((__btrc_fn_double)NULL)), (__btrc_fn_left_2 == __btrc_fn_right_3)) {
+        __btrc_cond_value_4 = 0.0;
+    } else {
+        double __btrc_call_result_5;
+        (void)((__btrc_call_result_5 = (display.refresh)()));
+        __btrc_cond_value_4 = __btrc_call_result_5;
+    }
+    double hz = __btrc_cond_value_4;
+    bool __btrc_call_result_6;
+    (void)((__btrc_call_result_6 = btrcShimReportedHz(hz)));
+    if (__btrc_call_result_6) {
+        return hz;
+    }
+    double system = telemetrySystemRefreshHz();
+    return ((system > 1.0) ? system : hz);
+}
+
 int btrcShimDrainPosted(int maxItems) {
     (void)(btrcShimTelCaptureCurrentUiThread());
     int limit = ((maxItems <= 0) ? 64 : maxItems);
@@ -653,51 +922,64 @@ static inline uint64_t telemetryDeadlineNs(uint64_t seconds, uint64_t nanos, uns
     return __btrc_call_result_3;
 }
 
-static inline void telemetryWalk(BtrcTelemetryTrace* trace, uintptr_t pc, uintptr_t link, uintptr_t frame, uintptr_t stack, bool mach) {
-    uintptr_t* pcs = trace->pcs;
-    size_t capacity = (sizeof(trace->pcs) / sizeof(uintptr_t));
+static inline uintptr_t telemetryAddress(uintptr_t address, int mode) {
+    uint64_t bits = ((uint64_t)address);
+    if ((mode == TRACE_MACH_ARM64) && ((bits >> ((uint64_t)48)) != ((uint64_t)0))) {
+        return ((uintptr_t)(bits & ((uint64_t)0x00007FFFFFFFFFFFULL)));
+    }
+    return address;
+}
+
+static inline void telemetryWalk(BtrcTelemetryTrace* trace, BtrcTelemetryRegisters registers) {
+    btrc_ZQgb8_5370616ek1t34_b18_75696e747074725f74p0n0o0a0q0k0 pcs = (btrc_ZQgb8_5370616ek1t34_b18_75696e747074725f74p0n0o0a0q0k0){.data = trace->pcs, .length = (sizeof(trace->pcs) / sizeof(uintptr_t))};
+    uintptr_t pc = telemetryAddress(registers.pc, registers.mode);
+    uintptr_t link = telemetryAddress(registers.link, registers.mode);
+    uintptr_t frame = telemetryAddress(registers.frame, registers.mode);
     size_t count = ((size_t)0);
-    if ((pc != ((uintptr_t)0)) && (count < capacity)) {
-        uintptr_t* __btrc_call_operand_1;
-        size_t __btrc_call_operand_2;
-        uintptr_t __btrc_call_result_5;
-        uintptr_t* __btrc_storage_receiver_3;
-        size_t __btrc_storage_index_4;
-        (void)(((__btrc_call_operand_1 = pcs), (__btrc_call_operand_2 = (count++)), (__btrc_call_result_5 = ((__btrc_storage_receiver_3 = __btrc_call_operand_1), (__btrc_storage_index_4 = __btrc_call_operand_2), (__btrc_storage_receiver_3[__btrc_storage_index_4] = pc))), __btrc_call_result_5));
+    btrc_ZQgb8_5370616ek1t34_b18_75696e747074725f74p0n0o0a0q0k0 __btrc_span_1;
+    size_t __btrc_span_index_2;
+    if ((pc != ((uintptr_t)0)) && ((__btrc_span_1 = pcs), (__btrc_span_index_2 = count), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? ((__btrc_span_1.data[__btrc_span_index_2] = pc), true) : false))) {
+        (void)((count++));
     }
-    if (((link != ((uintptr_t)0)) && (link != pc)) && (count < capacity)) {
-        uintptr_t* __btrc_call_operand_6;
-        size_t __btrc_call_operand_7;
-        uintptr_t __btrc_call_result_10;
-        uintptr_t* __btrc_storage_receiver_8;
-        size_t __btrc_storage_index_9;
-        (void)(((__btrc_call_operand_6 = pcs), (__btrc_call_operand_7 = (count++)), (__btrc_call_result_10 = ((__btrc_storage_receiver_8 = __btrc_call_operand_6), (__btrc_storage_index_9 = __btrc_call_operand_7), (__btrc_storage_receiver_8[__btrc_storage_index_9] = link))), __btrc_call_result_10));
+    btrc_ZQgb8_5370616ek1t34_b18_75696e747074725f74p0n0o0a0q0k0 __btrc_span_3;
+    size_t __btrc_span_index_4;
+    if (((link != ((uintptr_t)0)) && (link != pc)) && ((__btrc_span_3 = pcs), (__btrc_span_index_4 = count), (((__btrc_span_3.data != NULL) && (__btrc_span_index_4 < __btrc_span_3.length)) ? ((__btrc_span_3.data[__btrc_span_index_4] = link), true) : false))) {
+        (void)((count++));
     }
-    uintptr_t base = ((stack != ((uintptr_t)0)) ? stack : frame);
+    uintptr_t base = ((registers.stack != ((uintptr_t)0)) ? registers.stack : frame);
     uintptr_t mask = (((uintptr_t)sizeof(uintptr_t)) - ((uintptr_t)1));
     uintptr_t limit = (((uintptr_t)524288) - (((uintptr_t)2) * ((uintptr_t)sizeof(uintptr_t))));
-    while (((count < capacity) && (frame != ((uintptr_t)0))) && ((frame & mask) == ((uintptr_t)0))) {
-        if ((!mach) && ((frame < base) || ((frame - base) > limit))) {
+    while (((count < pcs.length) && (frame != ((uintptr_t)0))) && ((frame & mask) == ((uintptr_t)0))) {
+        if ((registers.mode == TRACE_STACK) && ((frame < base) || ((frame - base) > limit))) {
             break;
         }
         uintptr_t pair[2];
+        bool __btrc_call_result_5;
+        (void)((__btrc_call_result_5 = telemetryReadFrame(frame, pair)));
+        if (!__btrc_call_result_5) {
+            break;
+        }
+        uintptr_t address = telemetryAddress(pair[1], registers.mode);
+        if (address == ((uintptr_t)0)) {
+            break;
+        }
+        uintptr_t __btrc_call_operand_9;
+        uintptr_t __btrc_call_operand_10;
         bool __btrc_call_result_11;
-        (void)((__btrc_call_result_11 = telemetryReadFrame(frame, pair)));
-        if ((!__btrc_call_result_11) || (pair[1] == ((uintptr_t)0))) {
+        btrc_ZQgb8_5370616ek1t34_b18_75696e747074725f74p0n0o0a0q0k0 __btrc_span_6;
+        uint64_t __btrc_span_index_7;
+        uintptr_t __btrc_span_fallback_8;
+        if ((count == ((size_t)0)) || ((__btrc_call_operand_9 = ((__btrc_span_6 = pcs), (__btrc_span_index_7 = (count - ((size_t)1))), (__btrc_span_fallback_8 = ((uintptr_t)0)), (((__btrc_span_6.data != NULL) && (__btrc_span_index_7 < __btrc_span_6.length)) ? __btrc_span_6.data[__btrc_span_index_7] : __btrc_span_fallback_8))), (__btrc_call_operand_10 = address), (__btrc_call_result_11 = (__btrc_call_operand_9 != __btrc_call_operand_10)), __btrc_call_result_11)) {
+            btrc_ZQgb8_5370616ek1t34_b18_75696e747074725f74p0n0o0a0q0k0 __btrc_span_12;
+            size_t __btrc_span_index_13;
+            (void)(((__btrc_span_12 = pcs), (__btrc_span_index_13 = count), (((__btrc_span_12.data != NULL) && (__btrc_span_index_13 < __btrc_span_12.length)) ? ((__btrc_span_12.data[__btrc_span_index_13] = address), true) : false)));
+            (void)((count++));
+        }
+        uintptr_t next = telemetryAddress(pair[0], registers.mode);
+        if ((next <= frame) || ((registers.mode != TRACE_STACK) && ((next - frame) > ((uintptr_t)8388608)))) {
             break;
         }
-        if ((count == ((size_t)0)) || (pcs[(count - ((size_t)1))] != pair[1])) {
-            uintptr_t* __btrc_call_operand_12;
-            size_t __btrc_call_operand_13;
-            uintptr_t __btrc_call_result_16;
-            uintptr_t* __btrc_storage_receiver_14;
-            size_t __btrc_storage_index_15;
-            (void)(((__btrc_call_operand_12 = pcs), (__btrc_call_operand_13 = (count++)), (__btrc_call_result_16 = ((__btrc_storage_receiver_14 = __btrc_call_operand_12), (__btrc_storage_index_15 = __btrc_call_operand_13), (__btrc_storage_receiver_14[__btrc_storage_index_15] = pair[1]))), __btrc_call_result_16));
-        }
-        if ((pair[0] <= frame) || (mach && ((pair[0] - frame) > ((uintptr_t)8388608)))) {
-            break;
-        }
-        (void)((frame = pair[0]));
+        (void)((frame = next));
     }
     (void)((trace->count = count));
     return;
@@ -706,28 +988,46 @@ static inline void telemetryWalk(BtrcTelemetryTrace* trace, uintptr_t pc, uintpt
 static inline void telemetryCapture(double duration, bool onUiThread, unsigned long long start) {
     BtrcTelemetryTrace trace;
     (void)((trace.count = ((size_t)0)));
-    (void)(telemetryCollect(onUiThread, (&trace), (onUiThread ? 0U : 20U)));
+    uintptr_t fallback = telemetryCollect(onUiThread, (&trace), (onUiThread ? 0U : 20U));
+    btrc_ZQgb8_5370616ek1t34_b18_75696e747074725f74p0n0o0a0q0k0 pcs = (btrc_ZQgb8_5370616ek1t34_b18_75696e747074725f74p0n0o0a0q0k0){.data = trace.pcs, .length = (sizeof(trace.pcs) / sizeof(uintptr_t))};
+    btrc_ZQgb8_5370616ek1t34_b18_75696e747074725f74p0n0o0a0q0k0 __btrc_span_1;
+    size_t __btrc_span_index_2;
+    if (((trace.count == ((size_t)0)) && (fallback != ((uintptr_t)0))) && ((__btrc_span_1 = pcs), (__btrc_span_index_2 = ((size_t)0)), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? ((__btrc_span_1.data[__btrc_span_index_2] = fallback), true) : false))) {
+        (void)((trace.count = ((size_t)1)));
+    }
     BtrcShimHitchSample sample;
     size_t capacity = (sizeof(sample.frames) / sizeof(BtrcShimStackLine));
-    size_t count = ((trace.count < capacity) ? trace.count : capacity);
+    size_t count = ((trace.count < pcs.length) ? trace.count : pcs.length);
+    if (count > capacity) {
+        (void)((count = capacity));
+    }
     (void)(memset((&sample), 0, sizeof(BtrcShimHitchSample)));
-    unsigned long long __btrc_call_operand_1;
-    unsigned long long __btrc_call_operand_2;
     unsigned long long __btrc_call_operand_3;
-    double __btrc_call_result_4;
-    (void)((__btrc_call_operand_1 = start));
-    uint64_t __btrc_call_result_5;
-    (void)((__btrc_call_result_5 = btrcShimNowNs()));
-    (void)((__btrc_call_operand_2 = ((unsigned long long)__btrc_call_result_5)));
-    (void)((__btrc_call_operand_3 = 0ULL));
-    (void)((__btrc_call_result_4 = btrcShimElapsedMs(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3)));
-    (void)((sample.timestampMs = __btrc_call_result_4));
+    unsigned long long __btrc_call_operand_4;
+    unsigned long long __btrc_call_operand_5;
+    double __btrc_call_result_6;
+    (void)((__btrc_call_operand_3 = start));
+    uint64_t __btrc_call_result_7;
+    (void)((__btrc_call_result_7 = btrcShimNowNs()));
+    (void)((__btrc_call_operand_4 = ((unsigned long long)__btrc_call_result_7)));
+    (void)((__btrc_call_operand_5 = 0ULL));
+    (void)((__btrc_call_result_6 = btrcShimElapsedMs(__btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5)));
+    (void)((sample.timestampMs = __btrc_call_result_6));
     (void)((sample.durationMs = duration));
     (void)((sample.frameCount = ((unsigned int)count)));
     {
         size_t i = ((size_t)0);
         for (; (i < count); ((void)(i++))) {
-            (void)(btrcShimFormatPc(trace.pcs[i], sample.frames[i].text, sizeof(sample.frames[i].text)));
+            uintptr_t __btrc_call_operand_11;
+            char* __btrc_call_operand_12;
+            size_t __btrc_call_operand_13;
+            btrc_ZQgb8_5370616ek1t34_b18_75696e747074725f74p0n0o0a0q0k0 __btrc_span_8;
+            uint64_t __btrc_span_index_9;
+            uintptr_t __btrc_span_fallback_10;
+            (void)((__btrc_call_operand_11 = ((__btrc_span_8 = pcs), (__btrc_span_index_9 = i), (__btrc_span_fallback_10 = ((uintptr_t)0)), (((__btrc_span_8.data != NULL) && (__btrc_span_index_9 < __btrc_span_8.length)) ? __btrc_span_8.data[__btrc_span_index_9] : __btrc_span_fallback_10))));
+            (void)((__btrc_call_operand_12 = sample.frames[i].text));
+            (void)((__btrc_call_operand_13 = sizeof(sample.frames[i].text)));
+            (void)(btrcShimFormatPc(__btrc_call_operand_11, __btrc_call_operand_12, __btrc_call_operand_13));
         }
     }
     BtrcTelemetryService* service = telemetryLock();
@@ -815,7 +1115,7 @@ bool btrcShimTelemetryStart(void) {
     if (__btrc_call_result_1) {
         return true;
     }
-    double hz = btrcShimTelQueryDisplayRefreshHz();
+    double hz = telemetryQueryRefreshHz();
     BtrcTelemetryService* service = telemetryLock();
     if ((!service->running) && (!service->stopping)) {
         BtrcTelemetryService* __btrc_call_operand_2;
@@ -834,6 +1134,12 @@ bool btrcShimTelemetryStart(void) {
         (void)((__btrc_call_result_7 = telemetryLaunch()));
         (void)((__btrc_call_result_6 = (__btrc_call_operand_5->running = __btrc_call_result_7)));
         (void)(__btrc_call_result_6);
+        if (service->running) {
+            _Atomic(int)* __btrc_call_result_8;
+            (void)((__btrc_call_result_8 = telemetryActive()));
+            (void)(atomic_store_explicit((&__btrc_call_result_8[0]), 1, memory_order_release));
+            (void)(telemetryRegisterGpu());
+        }
     }
     bool running = service->running;
     (void)(telemetryUnlock());
@@ -849,13 +1155,16 @@ void btrcShimTelemetryStop(void) {
     (void)((service->running = false));
     (void)((service->stopping = true));
     (void)((service->watch.pending = false));
-    (void)(telemetryInterrupt());
+    (void)(btrcGpuTelemetryClear());
+    _Atomic(int)* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = telemetryActive()));
+    (void)(atomic_store_explicit((&__btrc_call_result_1[0]), 0, memory_order_release));
     (void)(telemetryNotify(false));
     (void)(telemetryUnlock());
     (void)(telemetryJoin());
-    BtrcTelemetryService* __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = telemetryLock()));
-    (void)((service = __btrc_call_result_1));
+    BtrcTelemetryService* __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = telemetryLock()));
+    (void)((service = __btrc_call_result_2));
     (void)(telemetryDetach());
     (void)((service->stopping = false));
     (void)(telemetryUnlock());
@@ -874,7 +1183,7 @@ static inline BtrcTelemetryService* telemetrySnapshotLock(void) {
 }
 
 void btrcShimTelemetryReset(void) {
-    double hz = btrcShimTelQueryDisplayRefreshHz();
+    double hz = telemetryQueryRefreshHz();
     BtrcTelemetryService* service = telemetrySnapshotLock();
     BtrcShimMetrics* __btrc_call_operand_1;
     BtrcShimWatchdog* __btrc_call_operand_2;
@@ -887,7 +1196,9 @@ void btrcShimTelemetryReset(void) {
     (void)((__btrc_call_operand_3 = ((unsigned long long)__btrc_call_result_5)));
     (void)((__btrc_call_operand_4 = hz));
     (void)(btrcShimResetMetrics(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4));
-    (void)(telemetryResetInputs());
+    _Atomic(uint64_t)* __btrc_call_result_6;
+    (void)((__btrc_call_result_6 = telemetryInputs()));
+    (void)(atomic_store_explicit((&__btrc_call_result_6[0]), ((uint64_t)0), memory_order_relaxed));
     (void)(telemetryNotify(false));
     (void)(telemetryUnlock());
     return;
@@ -1021,15 +1332,6 @@ static inline void telemetryGpuError(int32_t errorCode) {
     return;
 }
 
-static inline uint64_t telemetryCounterNs(uint64_t ticks, uint64_t rate) {
-    uint64_t frequency = rate;
-    if (frequency == ((uint64_t)0)) {
-        return ((uint64_t)0);
-    }
-    uint64_t billion = ((uint64_t)1000000000);
-    return (((ticks / frequency) * billion) + (((ticks % frequency) * billion) / frequency));
-}
-
 static inline void telemetryMemoryBytes(BtrcShimHostMetrics* host, unsigned long long physical, unsigned long long internalBytes, unsigned long long compressed) {
     BtrcShimHostMetrics* __btrc_call_operand_1;
     double __btrc_call_result_2;
@@ -1114,7 +1416,7 @@ BtrcShimTelemetryBuffer* btrcShimTelemetrySnapshotJson(void) {
     BtrcShimMetrics snapshot;
     BtrcShimHostMetrics host;
     (void)(memset((&host), 0, sizeof(BtrcShimHostMetrics)));
-    double hz = btrcShimTelQueryDisplayRefreshHz();
+    double hz = telemetryQueryRefreshHz();
     BtrcTelemetryService* service = telemetrySnapshotLock();
     (void)(btrcShimSetHz((&service->metrics), hz));
     (void)((host.running = service->running));
@@ -1239,7 +1541,7 @@ uint64_t btrcShimTelemetryGpuErrorCount(void) {
 }
 
 double btrcShimTelemetryDisplayRefreshHz(void) {
-    double hz = btrcShimTelQueryDisplayRefreshHz();
+    double hz = telemetryQueryRefreshHz();
     BtrcTelemetryService* service = telemetryLock();
     (void)(btrcShimSetHz((&service->metrics), hz));
     double current = service->metrics.displayRefreshHz;

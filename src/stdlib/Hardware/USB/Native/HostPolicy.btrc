@@ -39,37 +39,45 @@ struct UsbHostState* usbOwn(void* device, void* primary, bool interfaceControls)
 
 @noThrow
 int usbClaim(struct UsbHostState* host, int number) {
-	if (number < 0 || number >= 256 || host->claims[number] != null) { return 0; }
+	Span<void*> claims = Span(host->claims);
+	Span<unsigned char> active = Span(host->active);
+	size_t slot = (size_t)number;
+	size_t index = (size_t)host->count;
+	if (slot >= claims.length || index >= active.length || claims.getOr(slot, null) != null) { return 0; }
 	void* claim = usbGetInterface(host->primary, number);
 	if (claim == null) { return 0; }
-	int index = host->count;
-	while (index > 0 && (int)host->active[index - 1] > number) {
-		host->active[index] = host->active[index - 1];
+	while (index > (size_t)0) {
+		unsigned char previous = active.getOr(index - (size_t)1, (unsigned char)0);
+		if ((int)previous <= number) { break; }
+		active.trySet(index, previous);
 		index--;
 	}
-	host->active[index] = (unsigned char)number;
-	host->claims[number] = claim;
+	active.trySet(index, (unsigned char)number);
+	claims.trySet(slot, claim);
 	host->count++;
 	return 1;
 }
 
 @noThrow
-bool usbRelease(struct UsbHostState* host, int number) {
-	void* claim = host->claims[number];
+bool usbRelease(struct UsbHostState* host, size_t slot) {
+	Span<void*> claims = Span(host->claims);
+	void* claim = claims.getOr(slot, null);
+	if (claim == null) { return false; }
 	// A WinUSB primary interface lives until device close.
 	if (claim != host->primary && !usbDropInterface(claim)) { return false; }
-	host->claims[number] = null;
+	claims.trySet(slot, null);
 	return true;
 }
 
 @noThrow
 int usbUnclaim(struct UsbHostState* host, int number) {
-	if (number < 0 || number >= 256 || host->claims[number] == null || !usbRelease(host, number)) { return 0; }
-	int index = 0;
-	while (index < host->count && (int)host->active[index] != number) { index++; }
+	if (!usbRelease(host, (size_t)number)) { return 0; }
+	Span<unsigned char> active = Span(host->active).sliceOrEmpty(0, (size_t)host->count);
+	size_t index = 0;
+	while (index < active.length && (int)active.getOr(index, (unsigned char)0) != number) { index++; }
 	host->count--;
-	while (index < host->count) {
-		host->active[index] = host->active[index + 1];
+	while (index < (size_t)host->count) {
+		active.trySet(index, active.getOr(index + (size_t)1, (unsigned char)0));
 		index++;
 	}
 	return 1;
@@ -78,7 +86,10 @@ int usbUnclaim(struct UsbHostState* host, int number) {
 @noThrow
 void usbClose(struct UsbHostState* host) {
 	if (host == null) { return; }
-	for (int i = 0; i < host->count; i++) { usbRelease(host, (int)host->active[i]); }
+	{
+		Span<unsigned char> active = Span(host->active).sliceOrEmpty(0, (size_t)host->count);
+		for (size_t i = 0; i < active.length; i++) { usbRelease(host, (size_t)active.getOr(i, (unsigned char)0)); }
+	}
 	usbEndHost(host->device, host->primary);
 	free(host);
 }
@@ -92,9 +103,10 @@ int usbCount(long long result, int length) {
 @noThrow
 int usbControl(struct UsbHostState* host, int type, int request, int value, int index,
 	unsigned char* data, int length, int timeout) {
+	if (length < 0 || (length > 0 && data == null)) { return usbInvalid(); }
 	void* target = host->primary;
 	if (host->interfaceControls && (type & 31) == 1) {
-		target = host->claims[index & 255];
+		target = Span(host->claims).getOr((size_t)(index & 255), null);
 		if (target == null) { return usbNoAccess(); }
 	}
 	return usbCount(usbRequest(host->device, host->primary, target, type, request, value, index, data, length, timeout), length);
@@ -102,9 +114,13 @@ int usbControl(struct UsbHostState* host, int type, int request, int value, int 
 
 @noThrow
 int usbTransfer(struct UsbHostState* host, int endpoint, unsigned char* data, int length, int timeout) {
-	for (int i = 0; i < host->count; i++) {
+	if (length < 0 || (length > 0 && data == null)) { return usbInvalid(); }
+	Span<unsigned char> active = Span(host->active).sliceOrEmpty(0, (size_t)host->count);
+	Span<void*> claims = Span(host->claims);
+	for (size_t i = 0; i < active.length; i++) {
+		size_t slot = (size_t)active.getOr(i, (unsigned char)0);
 		int kind = 0;
-		void* pipe = usbGetPipe(host->claims[(int)host->active[i]], endpoint, &kind);
+		void* pipe = usbGetPipe(claims.getOr(slot, null), endpoint, &kind);
 		if (pipe == null) { continue; }
 		int result = usbInvalid();
 		// Bulk and interrupt endpoints are the two synchronous pipe types.

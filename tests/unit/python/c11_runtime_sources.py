@@ -36,6 +36,14 @@ int identity(int value) { return value; }
 int negate(int value) { return -value; }
 int callback_order = 0;
 
+struct CallbackReader {
+    CFunction<int, int> read;
+};
+
+bool has_reader(const struct CallbackReader reader) {
+    return reader.read != (CFunction<int, int>)null;
+}
+
 __fn_ptr<int, int> callback_probe(
     __fn_ptr<int, int> callback, int marker
 ) {
@@ -152,6 +160,10 @@ int main() {
     assert(alias == child);
     assert(base != child);
     __fn_ptr<int, int> callback = identity;
+    struct CallbackReader reader = {callback};
+    assert(has_reader(reader));
+    reader.read = (CFunction<int, int>)null;
+    assert(!has_reader(reader));
     assert(callback == callback);
     assert(callback != null);
     assert(callback_probe(identity, 1) == callback_probe(identity, 2));

@@ -1,5 +1,5 @@
-// Fields borrowed from AndroidShimPrivate.h and Shim/Menu.h. The native
-// headers own their layout, including JNI resources and release callbacks.
+// Fields borrowed from AndroidShimPrivate.h. The native header
+// owns their layout, including JNI resources and release callbacks.
 struct BtrcShimWindow {
 	struct BtrcShimWindow* next;
 	unsigned int id;
@@ -30,24 +30,4 @@ struct BtrcShimControl {
 	bool* itemEnabled;
 	int itemCount;
 	bool itemsChanged;
-};
-
-struct BtrcShimMenuItem {
-	int parent;
-	int kind;
-	int id;
-	bool enabled;
-	bool checked;
-	char* title;
-	char* key;
-	char* shortcut;
-	unsigned int modifiers;
-};
-
-struct BtrcShimMenu {
-	int token;
-	int count;
-	bool bar;
-	struct BtrcShimMenuItem* items;
-	void* platform;
 };

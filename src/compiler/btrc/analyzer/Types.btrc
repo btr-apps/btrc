@@ -42,13 +42,15 @@ class SemanticTypeSystem {
 		return value;
 	}
 
-	class string atomicPayloadRequirement() { return "must be bool, int, uint, long long, or a raw pointer"; }
+	class string atomicPayloadRequirement() { return "must be bool, int, uint, long long, unsigned long long, uint32_t, uint64_t, or a raw pointer"; }
 
 	/* The C11 lock-free family for an admitted scalar payload. */
 	class string atomicScalarFamily(string base) {
 		if (base == "bool") { return "BOOL"; }
 		if (base == "int" || base == "signed" || base == "signed int" || base == "uint" || base == "unsigned" || base == "unsigned int") { return "INT"; }
-		if (base == "long long" || base == "long long int" || base == "signed long long" || base == "signed long long int") { return "LLONG"; }
+		if (base == "long long" || base == "long long int" || base == "signed long long" || base == "signed long long int"
+				|| base == "unsigned long long" || base == "unsigned long long int") { return "LLONG"; }
+		if (base == "uint32_t" || base == "uint64_t") { return base; }
 		return "";
 	}
 

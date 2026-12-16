@@ -25,7 +25,6 @@
 #define BTRC_WEB_KEEPALIVE
 #endif
 
-static void webDispatch(void);
 static void webJsonInt(void* output, int value) { btrcJsonAppendFmt(output, "%d", value); }
 static void webJsonFrame(void* output, double x, double y, double width, double height) {
 	btrcJsonAppendFmt(output, "{\"x\":%.2f,\"y\":%.2f,\"w\":%.2f,\"h\":%.2f}", x, y, width, height);
@@ -242,30 +241,6 @@ EM_JS(void, btrcJsInstallPickerFsHelpers, (void), {
 	var w = window.__btrcWebDom;
 	if (w.pickerFsReady) return;
 	w.pickerFsReady = true;
-	w.parseFilters = function(encoded) {
-		var types = [];
-		var exts = [];
-		if (!encoded) return { types: types, accept: "" };
-		var lines = encoded.split("\n");
-		for (var i = 0; i < lines.length; i++) {
-			var line = lines[i];
-			if (!line) continue;
-			var tab = line.indexOf("\t");
-			var desc = tab >= 0 ? line.slice(0, tab) : "Files";
-			var list = (tab >= 0 ? line.slice(tab + 1) : line).split(",");
-			var dotted = [];
-			for (var j = 0; j < list.length; j++) {
-				var ext = list[j].trim();
-				if (ext) {
-					var d = ext.charAt(0) === "." ? ext : ("." + ext);
-					dotted.push(d);
-					exts.push(d);
-				}
-			}
-			if (dotted.length > 0) types.push({ description: desc, accept: { "application/octet-stream": dotted } });
-		}
-		return { types: types, accept: exts.join(",") };
-	};
 	w.cleanSeg = function(name) {
 		var s = String(name || "file").split("/").join("_").split(String.fromCharCode(92)).join("_"); while (s.length > 0 && s.charAt(0) === ".") s = s.slice(1); return s || "file";
 	};
@@ -366,14 +341,21 @@ EM_JS(void, btrcJsInstallPickerFileApis, (void), {
 	};
 	w.pickFiles = async function(mode, defaultName, filtersEncoded) {
 		if (mode === 3) return w.pickDirectory();
-		var parsed = w.parseFilters(filtersEncoded);
+		var types = [], accept = [];
+		if (filtersEncoded) {
+			for (var line of filtersEncoded.split("\n")) {
+				var pair = line.split("\t");
+				types.push({ description: pair[0], accept: { "application/octet-stream": pair[1].split(",") } });
+				accept.push(pair[1]);
+			}
+		}
 		try {
 			if (mode === 6) {
 				var base = "/tmp/btrc-downloads/" + (++w.downloadSeq);
 				w.ensureDir(base);
 				if (typeof window.showSaveFilePicker === "function") {
 					var opts = { suggestedName: defaultName || undefined };
-					if (parsed.types.length > 0) opts.types = parsed.types;
+					if (types.length > 0) opts.types = types;
 					var handle = await window.showSaveFilePicker(opts);
 					var spath = base + "/" + w.cleanSeg(handle.name || defaultName || "download.bin");
 					w.saveHandles[spath] = { handle: handle, flushed: false };
@@ -386,7 +368,7 @@ EM_JS(void, btrcJsInstallPickerFileApis, (void), {
 			var multiple = mode === 2;
 			if (typeof window.showOpenFilePicker === "function") {
 				var openOpts = { multiple: multiple };
-				if (parsed.types.length > 0) openOpts.types = parsed.types;
+				if (types.length > 0) openOpts.types = types;
 				var handles = await window.showOpenFilePicker(openOpts);
 				var ubase = "/tmp/btrc-uploads/" + (++w.uploadSeq);
 				w.ensureDir(ubase);
@@ -399,7 +381,7 @@ EM_JS(void, btrcJsInstallPickerFileApis, (void), {
 				}
 				return { state: 1, paths: paths, error: "" };
 			}
-			return await w.pickInputFallback({ directory: false, multiple: multiple, accept: parsed.accept });
+			return await w.pickInputFallback({ directory: false, multiple: multiple, accept: accept.join(",") });
 		} catch (err) {
 			if (err && err.name === "AbortError") return { state: 2, paths: [], error: "" };
 			return { state: 3, paths: [], error: String(err && err.message || err) };
@@ -1947,81 +1929,36 @@ EM_JS(void, btrcJsElementSetOptionSymbol, (int elementId, int index, const char*
 	}
 });
 
-EM_JS(void, btrcJsElementSetImageRGBA, (int elementId, int width, int height, const unsigned char* pixelsPtr), {
+EM_JS(void, btrcJsElementDrawImage, (int elementId, const unsigned char* pixelsPtr, int bytes, int width, int height, double x, double y, double w, double h, int outW, int outH), {
 	if (typeof window === "undefined" || !window.__btrcWebDom) return;
 	var el = window.__btrcWebDom.nodes[elementId];
 	if (!el || el.tagName !== "CANVAS") return;
-	if (width <= 0 || height <= 0 || !pixelsPtr) {
+	if (!bytes) {
 		el.__btrcSourceCanvas = null;
-		el.width = 1;
-		el.height = 1;
-		var clearCtx = el.getContext("2d");
-		if (clearCtx) clearCtx.clearRect(0, 0, 1, 1);
+		el.width = el.height = 1;
 		return;
 	}
-	var srcCanvas = el.__btrcSourceCanvas;
-	if (!srcCanvas) {
-		srcCanvas = document.createElement("canvas");
-		el.__btrcSourceCanvas = srcCanvas;
+	var source = el.__btrcSourceCanvas;
+	if (pixelsPtr) {
+		if (!source) el.__btrcSourceCanvas = source = document.createElement("canvas");
+		if (source.width !== width) source.width = width;
+		if (source.height !== height) source.height = height;
+		var src = source.getContext("2d");
+		if (!src) return;
+		// putImageData copies synchronously. Shared wasm memory needs an
+		// unshared view because ImageData does not accept a shared buffer.
+		var pixels = HEAPU8.buffer instanceof ArrayBuffer
+			? new Uint8ClampedArray(HEAPU8.buffer, pixelsPtr, bytes)
+			: new Uint8ClampedArray(HEAPU8.subarray(pixelsPtr, pixelsPtr + bytes));
+		src.putImageData(new ImageData(pixels, width, height), 0, 0);
 	}
-	srcCanvas.width = width;
-	srcCanvas.height = height;
-	var srcCtx = srcCanvas.getContext("2d");
-	if (srcCtx) {
-		var byteLen = width * height * 4;
-		var copy = new Uint8ClampedArray(HEAPU8.subarray(pixelsPtr, pixelsPtr + byteLen));
-		srcCtx.putImageData(new ImageData(copy, width, height), 0, 0);
-	}
-	var crop = el.__btrcCrop;
-	if (crop && crop.active) {
-		var sw = Math.max(1, Math.round(width * crop.w));
-		var sh = Math.max(1, Math.round(height * crop.h));
-		el.width = sw;
-		el.height = sh;
-		var cropCtx = el.getContext("2d");
-		if (cropCtx) {
-			cropCtx.clearRect(0, 0, sw, sh);
-			cropCtx.drawImage(srcCanvas, crop.x * width, crop.y * height, crop.w * width, crop.h * height, 0, 0, sw, sh);
-		}
-		return;
-	}
-	el.width = width;
-	el.height = height;
+	if (!source) return;
+	if (el.width !== outW) el.width = outW;
+	if (el.height !== outH) el.height = outH;
 	var ctx = el.getContext("2d");
-	if (ctx) {
-		ctx.clearRect(0, 0, width, height);
-		ctx.drawImage(srcCanvas, 0, 0);
-	}
-});
-
-EM_JS(void, btrcJsElementSetImageSourceRect, (int elementId, int active, double x, double y, double width, double height), {
-	if (typeof window === "undefined" || !window.__btrcWebDom) return;
-	var el = window.__btrcWebDom.nodes[elementId];
-	if (!el || el.tagName !== "CANVAS") return;
-	el.__btrcCrop = active ? { active: true, x: x, y: y, w: width, h: height } : null;
-	var srcCanvas = el.__btrcSourceCanvas;
-	if (!srcCanvas || srcCanvas.width <= 0 || srcCanvas.height <= 0) return;
-	var iw = srcCanvas.width;
-	var ih = srcCanvas.height;
-	if (active) {
-		var sw = Math.max(1, Math.round(iw * width));
-		var sh = Math.max(1, Math.round(ih * height));
-		el.width = sw;
-		el.height = sh;
-		var ctx = el.getContext("2d");
-		if (ctx) {
-			ctx.clearRect(0, 0, sw, sh);
-			ctx.drawImage(srcCanvas, x * iw, y * ih, width * iw, height * ih, 0, 0, sw, sh);
-		}
-	} else {
-		el.width = iw;
-		el.height = ih;
-		var fullCtx = el.getContext("2d");
-		if (fullCtx) {
-			fullCtx.clearRect(0, 0, iw, ih);
-			fullCtx.drawImage(srcCanvas, 0, 0);
-		}
-	}
+	if (!ctx) return;
+	ctx.clearRect(0, 0, outW, outH);
+	ctx.drawImage(source, x, y, w, h, 0, 0, outW, outH);
 });
 
 EM_JS(void, btrcJsElementSetIframeSrcDoc, (int elementId, const char* htmlPtr), {
@@ -2660,6 +2597,8 @@ static bool webHasPage(void) { return false; }
 static double btrcJsWebLinearMemoryMb(void) { return 0.0; }
 static const char* webScratch(void) { return ""; }
 static void btrcJsDomInit(void) {}
+static void btrcJsDriverInstall(void) {}
+static void btrcJsDriverUninstall(void) {}
 static double btrcJsViewportWidth(void) { return 0; }
 static double btrcJsViewportHeight(void) { return 0; }
 static double btrcJsDevicePixelRatio(void) { return 0; }
@@ -2719,8 +2658,7 @@ static int btrcJsElementSetPixelCursor(int elementId, const unsigned char* pixel
 static struct BtrcWebDomState* webState(void);
 static struct WebTelemetry* webTelemetry(void);
 static struct BtrcWebDriverState* webDriver(void);
-static BtrcShimPostRing* webDestroyRing(void);
-static void webInvokeDestroy(int index);
+static struct WebDestroyQueue* webDestroyQueue(void);
 
 #include "WebDomPolicy.generated.h"
 #include "WebElements.generated.h"
@@ -2943,86 +2881,16 @@ static WebTelemetry* webTelemetry(void) {
 	return &telemetry;
 }
 
-bool btrcWebTelemetryWriteSnapshot(const char* path) {
-	if (path == NULL || path[0] == '\0') {
-		return false;
-	}
-	const char* json = btrcWebTelemetrySnapshotJson();
-	if (json == NULL) {
-		return false;
-	}
-	FILE* fp = fopen(path, "wb");
-	if (fp == NULL) {
-		return false;
-	}
-	size_t len = strlen(json);
-	bool ok = (len == 0u || fwrite(json, 1u, len, fp) == len) && fwrite("\n", 1u, 1u, fp) == 1u;
-	if (fclose(fp) != 0) {
-		ok = false;
-	}
-	return ok;
+static BtrcWebDriverState* webDriver(void) {
+	static BtrcWebDriverState driver;
+	return &driver;
 }
 
-/* ------------------------------------------------------------------ */
-/* Web Driver Host (window.__btrcDriver.send(jsonRpc))                 */
-/* ------------------------------------------------------------------ */
-
-static BtrcWebDriverState gWebDriver;
-static BtrcWebDriverCommandFn gWebDriverHandler;
-
-static void webDispatch(void) { gWebDriverHandler(); }
-
-bool btrcWebDriverStart(BtrcWebDriverCommandFn handler) {
-	if (handler == NULL) { return false; }
-	gWebDriverHandler = handler;
-#ifdef __EMSCRIPTEN__
-	btrcJsDriverInstall();
-#endif
-	return true;
+static WebDestroyQueue* webDestroyQueue(void) {
+	static WebDestroyQueue queue;
+	return &queue;
 }
-
-void btrcWebDriverStop(void) {
-#ifdef __EMSCRIPTEN__
-	if (gWebDriverHandler != NULL) { btrcJsDriverUninstall(); }
-#endif
-	gWebDriverHandler = NULL;
-	webDriverStop(&gWebDriver);
-}
-
-bool btrcWebDriverIsRunning(void) { return gWebDriverHandler != NULL; }
-
-static BtrcWebDriverState* webDriver(void) { return &gWebDriver; }
 
 BTRC_WEB_KEEPALIVE const char* btrcWebDriverHandleJs(const char* requestJson) {
 	return btrcWebDriverSendJson(requestJson);
-}
-
-/* Native callback pointers stay in the adapter. Remove each slot from
- * the ring before calling out because a destructor can post more work. */
-typedef struct BtrcWebUiDestroyItem {
-	BtrcWebUiDestroyFn fn;
-	void* obj;
-} BtrcWebUiDestroyItem;
-
-static BtrcWebUiDestroyItem gWebUiDestroyQueue[WEB_DESTROY_CAPACITY];
-
-static BtrcShimPostRing* webDestroyRing(void) {
-	static BtrcShimPostRing ring;
-	return &ring;
-}
-
-static void webInvokeDestroy(int index) {
-	BtrcWebUiDestroyItem item = gWebUiDestroyQueue[index];
-	item.fn(item.obj);
-}
-
-void btrcWebUiDestroyDispatch(BtrcWebUiDestroyFn destroyFn, void* obj) {
-	if (destroyFn == NULL) { return; }
-	int slot = btrcShimPostSlot(webDestroyRing(), WEB_DESTROY_CAPACITY);
-	if (slot < 0) {
-		destroyFn(obj);
-		return;
-	}
-	gWebUiDestroyQueue[slot] = (BtrcWebUiDestroyItem){destroyFn, obj};
-	(void)btrcWebDomRequestWake();
 }

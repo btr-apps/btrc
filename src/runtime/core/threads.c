@@ -5,34 +5,15 @@ typedef struct {
     /* ThreadPolicy owns this leading record and the copied descriptor
      * immediately after the handle. Keep both maximally aligned. */
     _Alignas(max_align_t) BtrcThreadState state;
-    void* (*fn)(void*);
-    __btrc_thread_arg_dispose dispose_arg;
-    __btrc_thread_result_dispose dispose_result;
-    __btrc_raise_fn raise_result;
     __btrc_raise_fn raise_worker;
     pthread_t handle;
 } __btrc_thread_t;
 /* btrc-runtime-helper:end __btrc_thread_types */
 
-/* btrc-runtime-helper:begin __btrc_thread_dispose_argument */
-static inline void __btrc_thread_dispose_argument(void* raw) {
-    __btrc_thread_t* t = raw;
-    if (t->dispose_arg) t->dispose_arg(t->state.argument);
-    t->dispose_arg = NULL;
-}
-/* btrc-runtime-helper:end __btrc_thread_dispose_argument */
-
-/* btrc-runtime-helper:begin __btrc_thread_dispose_value */
-static inline void __btrc_thread_dispose_value(void* raw) {
-    __btrc_thread_t* t = raw;
-    if (t->dispose_result) t->dispose_result(t->state.worker.value, t->state.context);
-}
-/* btrc-runtime-helper:end __btrc_thread_dispose_value */
-
 /* btrc-runtime-helper:begin __btrc_thread_spawn */
 static void __btrc_thread_entry_thunk(void* raw) {
     __btrc_thread_t* t = raw;
-    t->state.worker.value = t->fn(t->state.argument);
+    t->state.worker.value = t->state.entry(t->state.argument);
 }
 
 static void* __btrc_thread_wrapper(void* raw) {
@@ -53,13 +34,8 @@ static __btrc_thread_t* __btrc_thread_spawn(
         const void* result_context, size_t context_size,
         __btrc_thread_result_dispose dispose_result,
         __btrc_raise_fn raise_result) {
-    __btrc_thread_t* t = __btrc_thread_prepare(sizeof(__btrc_thread_t), fn != NULL,
-        arg, dispose_arg != NULL, result_context, context_size,
-        dispose_result != NULL, raise_result != NULL);
-    t->fn = fn;
-    t->dispose_arg = dispose_arg;
-    t->dispose_result = dispose_result;
-    t->raise_result = raise_result;
+    __btrc_thread_t* t = __btrc_thread_prepare(sizeof(__btrc_thread_t), fn, arg,
+        dispose_arg, result_context, context_size, dispose_result, raise_result != NULL);
     t->raise_worker = __btrc_error_raise;
     int err = pthread_create(&t->handle, NULL, __btrc_thread_wrapper, t);
     if (err != 0) {

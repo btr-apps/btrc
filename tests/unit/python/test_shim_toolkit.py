@@ -89,7 +89,7 @@ OPTIONAL = (
     "SEGMENTED",
     *TOOLBAR_EXTENSIONS,
 )
-# Shim/Menu.c builds menus the same way for every toolkit.
+# Shim/MenuPolicy.btrc builds the shared menu tree.
 GENERIC = {"btrcShimMenuCreate", "btrcShimMenuAdd", "btrcShimMenuDestroy"}
 # The hooks the element store calls in the toolkit that publishes for it.
 HOOKS = (
@@ -226,6 +226,7 @@ def test_linked_in_toolkit_sources_include_the_rename_header_first():
 
 def test_dispatcher_defines_every_optional_function():
     text = (SHIM / "ShimDispatch.c").read_text(encoding="utf-8")
+    policy = (SHIM / "ShimDispatchPolicy.btrc").read_text(encoding="utf-8")
     web = (SHIM / "ShimWebDispatch.c").read_text(encoding="utf-8")
     for family in OPTIONAL:
         if family in VIEWS or family == "WEB":
@@ -233,8 +234,13 @@ def test_dispatcher_defines_every_optional_function():
             assert f"BTRC_SHIM_{family}(BTRC_SHIM_FORWARD_{family}, BTRC_SHIM_FORWARD_{family}_VOID)" in source, family
             continue
         for function, member in listed(family):
-            assert re.search(rf"^[\w* ]+\b{function}\(", text, flags=re.M), function
-            assert f"->{member}(" in text, member
+            definition = re.search(
+                rf"^(?:@noThrow )?[\w* ]+\b{function}\([^\n]*\) \{{\n(.*?)^\}}",
+                text + "\n" + policy,
+                flags=re.M | re.S,
+            )
+            assert definition, function
+            assert f"->{member}(" in definition[1], member
 
 
 def test_manifest_builds_the_dispatcher_where_a_platform_has_several_toolkits():

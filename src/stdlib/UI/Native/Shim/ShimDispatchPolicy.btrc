@@ -1,9 +1,6 @@
 //! Choose one toolkit per process. A call before selection may use the
 //! linked-in toolkit without committing the application to that choice.
 
-struct BtrcShimToolkit;
-struct BtrcShimWebFamily;
-
 // Keep validation order independent of the order in which the ABI grew.
 enum {
 	DISPATCH_CORE, DISPATCH_CONTROLS, DISPATCH_SURFACE,
@@ -18,7 +15,6 @@ enum {
 
 @noThrow int strcmp(const char* left, const char* right);
 @noThrow size_t strlen(const char* text);
-@noThrow void* memcpy(void* destination, const void* source, size_t length);
 @noThrow const char* getenv(const char* variable);
 @noThrow int dispatchFormat(char* destination, size_t length, const char* format, const char* first, const char* second);
 @noThrow char* dispatchError();
@@ -26,15 +22,10 @@ enum {
 @noThrow const struct BtrcShimToolkit* dispatchChosen();
 @noThrow const struct BtrcShimToolkit* dispatchBuiltin();
 @noThrow void dispatchChoose(const struct BtrcShimToolkit* toolkit);
-@noThrow const char* dispatchName(const struct BtrcShimToolkit* toolkit);
-@noThrow const struct BtrcShimWebFamily* dispatchWeb(const struct BtrcShimToolkit* toolkit);
-@noThrow bool dispatchProbe(const struct BtrcShimToolkit* toolkit, char* reason, unsigned int length);
 @noThrow bool dispatchWindows();
 @noThrow bool executableDirectory(char* directory, size_t size);
 @noThrow const struct BtrcShimToolkit* dispatchLoad(const char* path, bool* tried);
-@noThrow unsigned int dispatchVersion(const struct BtrcShimToolkit* toolkit);
 @noThrow unsigned int dispatchAbi();
-@noThrow unsigned int dispatchSize(const struct BtrcShimToolkit* toolkit);
 @noThrow unsigned int dispatchMinimumSize();
 @noThrow const struct BtrcShimToolkit* dispatchAdopt(const struct BtrcShimToolkit* toolkit);
 @noThrow const char* dispatchFamilyName(int index);
@@ -57,7 +48,7 @@ enum {
 @noThrow const struct BtrcShimWebFamily* dispatchSelectedWeb(const struct BtrcShimWebFamily* builtin) {
 	const struct BtrcShimToolkit* toolkit = dispatchActive();
 	if (toolkit == dispatchBuiltin()) { return builtin; }
-	return dispatchWeb(toolkit);
+	return toolkit->web;
 }
 
 @noThrow bool dispatchValidName(const char* name) {
@@ -71,10 +62,10 @@ enum {
 
 // Check a family's extent before reading any of its function pointers.
 @noThrow bool dispatchValidTable(const struct BtrcShimToolkit* toolkit, const char* name) {
-	if (dispatchVersion(toolkit) != dispatchAbi()) {
+	if (toolkit->abiVersion != dispatchAbi()) {
 		return dispatchFail("the %s table has another ABI version%s", name, "");
 	}
-	const char* actual = dispatchName(toolkit);
+	const char* actual = toolkit->name;
 	if (actual == null) { return dispatchFail("the module for %s names itself %s", name, "nothing"); }
 	if (strcmp(actual, name) != 0) { return dispatchFail("the module for %s names itself %s", name, actual); }
 	for (int i = DISPATCH_CORE; i < DISPATCH_CANVAS; i++) {
@@ -112,7 +103,7 @@ enum {
 	if (count < 0 || (size_t)count >= sizeof(path)) { return (const struct BtrcShimToolkit*)0; }
 	const struct BtrcShimToolkit* toolkit = dispatchLoad(path, tried);
 	if (toolkit == null) { return (const struct BtrcShimToolkit*)0; }
-	if (dispatchSize(toolkit) < dispatchMinimumSize()) {
+	if (toolkit->size < dispatchMinimumSize()) {
 		dispatchFail("the %s table is older than this program's ABI%s", name, "");
 		return (const struct BtrcShimToolkit*)0;
 	}
@@ -134,8 +125,8 @@ enum {
 	while (start != null && *start != '\0') {
 		size_t length = 0;
 		while (start[length] != '\0' && start[length] != separator) { length++; }
-		if (length > (size_t)0 && length < sizeof(directory)) {
-			memcpy(directory, start, length);
+		if (length > (size_t)0 && length < sizeof(directory) &&
+			Span(directory, length).copyFrom(Span(start, length))) {
 			directory[length] = '\0';
 			const struct BtrcShimToolkit* found = dispatchModuleIn(directory, name, &tried);
 			if (tried) { return found; }
@@ -149,8 +140,8 @@ enum {
 		size_t length = strlen(directory);
 		const char* suffix = dispatchSiblingDirectory();
 		size_t bytes = strlen(suffix) + (size_t)1;
-		if (bytes <= sizeof(directory) - length) {
-			memcpy(directory + length, suffix, bytes);
+		if (bytes <= sizeof(directory) - length &&
+			Span(directory + length, bytes).copyFrom(Span(suffix, bytes))) {
 			found = dispatchModuleIn(directory, name, &tried);
 			if (tried) { return found; }
 		}
@@ -163,16 +154,16 @@ enum {
 	char* error = dispatchError();
 	error[0] = '\0';
 	const struct BtrcShimToolkit* chosen = dispatchChosen();
-	if (chosen != null) { return dispatchFail("the %s toolkit is already chosen%s", dispatchName(chosen), ""); }
+	if (chosen != null) { return dispatchFail("the %s toolkit is already chosen%s", chosen->name, ""); }
 	if (name == null) { return dispatchFail("'%s' is not a toolkit name%s", "", ""); }
 	if (!dispatchValidName(name)) { return dispatchFail("'%s' is not a toolkit name%s", name, ""); }
 	const struct BtrcShimToolkit* toolkit = dispatchBuiltin();
-	if (strcmp(name, dispatchName(toolkit)) != 0) {
+	if (strcmp(name, toolkit->name) != 0) {
 		toolkit = dispatchFindModule(name);
 		if (toolkit == null) { return false; }
 	}
 	char reason[384] = {0};
-	if (!dispatchProbe(toolkit, reason, (unsigned int)sizeof(reason))) {
+	if (toolkit->probe != (CFunction<bool, char*, unsigned int>)null && !toolkit->probe(reason, (unsigned int)sizeof(reason))) {
 		reason[sizeof(reason) - (size_t)1] = '\0';
 		if (reason[0] == '\0') { return dispatchFail("%s cannot start here: %s", name, "no reason given"); }
 		return dispatchFail("%s cannot start here: %s", name, reason);
@@ -184,10 +175,10 @@ enum {
 @noThrow const char* btrcShimToolkitName() {
 	const struct BtrcShimToolkit* chosen = dispatchChosen();
 	if (chosen == null) { return ""; }
-	return dispatchName(chosen);
+	return chosen->name;
 }
 
-@noThrow const char* btrcShimToolkitBuiltin() { return dispatchName(dispatchBuiltin()); }
+@noThrow const char* btrcShimToolkitBuiltin() { return dispatchBuiltin()->name; }
 @noThrow const char* btrcShimToolkitError() { return dispatchError(); }
 
 @noThrow bool btrcShimToolkitHas(const char* family) {
@@ -200,6 +191,344 @@ enum {
 }
 
 @noThrow const char* dispatchLimitation(char* text, size_t capacity, const char* feature) {
-	dispatchFormat(text, capacity, "the %s toolkit has no %s", dispatchName(dispatchActive()), feature);
+	dispatchFormat(text, capacity, "the %s toolkit has no %s", dispatchActive()->name, feature);
 	return text;
+}
+
+// Optional color.
+@noThrow bool btrcShimWindowShowColor(struct BtrcShimWindow* window, int width, int height, int red, int green, int blue, int alpha) {
+	var family = dispatchActive()->color;
+	return family != null && family->windowShowColor(window, width, height, red, green, blue, alpha);
+}
+
+// Optional canvas.
+@noThrow struct BtrcShimControl* btrcShimCanvasCreate(unsigned int id) {
+	var family = dispatchActive()->canvas;
+	return family == null ? null : family->canvasCreate(id);
+}
+@noThrow void btrcShimCanvasBegin(struct BtrcShimControl* canvas) {
+	var family = dispatchActive()->canvas;
+	if (family != null) { family->canvasBegin(canvas); }
+}
+@noThrow void btrcShimCanvasNumber(struct BtrcShimControl* canvas, double value) {
+	var family = dispatchActive()->canvas;
+	if (family != null) { family->canvasNumber(canvas, value); }
+}
+@noThrow void btrcShimCanvasImage(struct BtrcShimControl* canvas, const unsigned char* rgba, int width, int height) {
+	var family = dispatchActive()->canvas;
+	if (family != null) { family->canvasImage(canvas, rgba, width, height); }
+}
+@noThrow bool btrcShimCanvasEnd(struct BtrcShimControl* canvas) {
+	var family = dispatchActive()->canvas;
+	return family != null && family->canvasEnd(canvas);
+}
+
+// Optional material.
+@noThrow struct BtrcShimControl* btrcShimMaterialCreate(unsigned int id, int kind) {
+	var family = dispatchActive()->material;
+	return family == null ? null : family->materialCreate(id, kind);
+}
+@noThrow bool btrcShimMaterialIsGlass(struct BtrcShimControl* material) {
+	var family = dispatchActive()->material;
+	return family != null && family->materialIsGlass(material);
+}
+@noThrow bool btrcShimMaterialSetTint(struct BtrcShimControl* material, double red, double green, double blue, double alpha) {
+	var family = dispatchActive()->material;
+	return family != null && family->materialSetTint(material, red, green, blue, alpha);
+}
+@noThrow void btrcShimMaterialSetCornerRadius(struct BtrcShimControl* material, double radius) {
+	var family = dispatchActive()->material;
+	if (family != null) { family->materialSetCornerRadius(material, radius); }
+}
+
+// Optional shared frame.
+@noThrow const char* btrcShimFrameTransport() {
+	var family = dispatchActive()->sharedFrame;
+	return family == null ? "" : family->frameTransport();
+}
+@noThrow struct BtrcShimControl* btrcShimFrameCreate(unsigned int id) {
+	var family = dispatchActive()->sharedFrame;
+	return family == null ? null : family->frameCreate(id);
+}
+@noThrow const char* btrcShimFrameListen(struct BtrcShimControl* control, int producerPid) {
+	var family = dispatchActive()->sharedFrame;
+	return family == null ? null : family->frameListen(control, producerPid);
+}
+@noThrow void btrcShimFrameDisconnect(struct BtrcShimControl* control) {
+	var family = dispatchActive()->sharedFrame;
+	if (family != null) { family->frameDisconnect(control); }
+}
+@noThrow bool btrcShimFramePresent(struct BtrcShimControl* control) {
+	var family = dispatchActive()->sharedFrame;
+	return family != null && family->framePresent(control);
+}
+@noThrow void btrcShimFrameAnnounce(struct BtrcShimControl* control, bool announcing, unsigned int window) {
+	var family = dispatchActive()->sharedFrame;
+	if (family != null) { family->frameAnnounce(control, announcing, window); }
+}
+@noThrow bool btrcShimFrameTakeAnnouncement(struct BtrcShimControl* control) {
+	var family = dispatchActive()->sharedFrame;
+	return family != null && family->frameTakeAnnouncement(control);
+}
+@noThrow int btrcShimFrameWidth(struct BtrcShimControl* control) {
+	var family = dispatchActive()->sharedFrame;
+	return family == null ? 0 : family->frameWidth(control);
+}
+@noThrow int btrcShimFrameHeight(struct BtrcShimControl* control) {
+	var family = dispatchActive()->sharedFrame;
+	return family == null ? 0 : family->frameHeight(control);
+}
+
+// Optional accessibility.
+@noThrow void btrcShimAccessibilityBegin(struct BtrcShimWindow* window, unsigned int view, float x, float y, float width, float height) {
+	var family = dispatchActive()->accessibility;
+	if (family != null) { family->accessibilityBegin(window, view, x, y, width, height); }
+}
+@noThrow void btrcShimAccessibilityAdd(struct BtrcShimWindow* window, unsigned int view, long long key, long long parent, int role, const char* label, const char* value, const char* hint, float x, float y, float width, float height, unsigned int state, double minimum, double maximum, double current) {
+	var family = dispatchActive()->accessibility;
+	if (family != null) { family->accessibilityAdd(window, view, key, parent, role, label, value, hint, x, y, width, height, state, minimum, maximum, current); }
+}
+@noThrow bool btrcShimAccessibilityCommit(struct BtrcShimWindow* window, unsigned int view) {
+	var family = dispatchActive()->accessibility;
+	return family != null && family->accessibilityCommit(window, view);
+}
+@noThrow void btrcShimAccessibilityAnnounce(struct BtrcShimWindow* window, const char* text, bool assertive) {
+	var family = dispatchActive()->accessibility;
+	if (family != null) { family->accessibilityAnnounce(window, text, assertive); }
+}
+@noThrow void btrcShimAccessibilityRemove(struct BtrcShimWindow* window, unsigned int view) {
+	var family = dispatchActive()->accessibility;
+	if (family != null) { family->accessibilityRemove(window, view); }
+}
+@noThrow const char* btrcShimAccessibilityPlatformName() {
+	var family = dispatchActive()->accessibility;
+	return family == null ? "none" : family->accessibilityPlatformName();
+}
+@noThrow int btrcShimAccessibilityExposedCount(struct BtrcShimWindow* window, unsigned int view) {
+	var family = dispatchActive()->accessibility;
+	return family == null ? 0 : family->accessibilityExposedCount(window, view);
+}
+@noThrow bool btrcShimAccessibilityRead(struct BtrcShimWindow* window, unsigned int view, int index) {
+	var family = dispatchActive()->accessibility;
+	return family != null && family->accessibilityRead(window, view, index);
+}
+@noThrow const char* btrcShimAccessibilityReadRole() {
+	var family = dispatchActive()->accessibility;
+	return family == null ? "" : family->accessibilityReadRole();
+}
+@noThrow const char* btrcShimAccessibilityReadSubrole() {
+	var family = dispatchActive()->accessibility;
+	return family == null ? "" : family->accessibilityReadSubrole();
+}
+@noThrow const char* btrcShimAccessibilityReadLabel() {
+	var family = dispatchActive()->accessibility;
+	return family == null ? "" : family->accessibilityReadLabel();
+}
+@noThrow const char* btrcShimAccessibilityReadValue() {
+	var family = dispatchActive()->accessibility;
+	return family == null ? "" : family->accessibilityReadValue();
+}
+@noThrow int btrcShimAccessibilityReadDepth() {
+	var family = dispatchActive()->accessibility;
+	return family == null ? 0 : family->accessibilityReadDepth();
+}
+@noThrow bool btrcShimAccessibilityReadEnabled() {
+	var family = dispatchActive()->accessibility;
+	return family != null && family->accessibilityReadEnabled();
+}
+@noThrow bool btrcShimAccessibilityReadFocused() {
+	var family = dispatchActive()->accessibility;
+	return family != null && family->accessibilityReadFocused();
+}
+@noThrow double btrcShimAccessibilityReadX() {
+	var family = dispatchActive()->accessibility;
+	return family == null ? 0.0 : family->accessibilityReadX();
+}
+@noThrow double btrcShimAccessibilityReadY() {
+	var family = dispatchActive()->accessibility;
+	return family == null ? 0.0 : family->accessibilityReadY();
+}
+@noThrow double btrcShimAccessibilityReadWidth() {
+	var family = dispatchActive()->accessibility;
+	return family == null ? 0.0 : family->accessibilityReadWidth();
+}
+@noThrow double btrcShimAccessibilityReadHeight() {
+	var family = dispatchActive()->accessibility;
+	return family == null ? 0.0 : family->accessibilityReadHeight();
+}
+@noThrow bool btrcShimAccessibilityPerform(struct BtrcShimWindow* window, unsigned int view, int index, int action) {
+	var family = dispatchActive()->accessibility;
+	return family != null && family->accessibilityPerform(window, view, index, action);
+}
+@noThrow long long btrcShimAccessibilityKeyAt(struct BtrcShimWindow* window, unsigned int view, double x, double y) {
+	var family = dispatchActive()->accessibility;
+	return family == null ? -1LL : family->accessibilityKeyAt(window, view, x, y);
+}
+@noThrow bool btrcShimWindowDeliverText(struct BtrcShimWindow* window, const char* text) {
+	var family = dispatchActive()->accessibility;
+	return family != null && family->windowDeliverText(window, text);
+}
+@noThrow bool btrcShimWindowDeliverComposition(struct BtrcShimWindow* window, const char* text, int start, int length) {
+	var family = dispatchActive()->accessibility;
+	return family != null && family->windowDeliverComposition(window, text, start, length);
+}
+@noThrow bool btrcShimWindowDeliverCommand(struct BtrcShimWindow* window, const char* name) {
+	var family = dispatchActive()->accessibility;
+	return family != null && family->windowDeliverCommand(window, name);
+}
+@noThrow bool btrcShimWindowDeliverKey(struct BtrcShimWindow* window, const char* characters, int keyCode) {
+	var family = dispatchActive()->accessibility;
+	return family != null && family->windowDeliverKey(window, characters, keyCode);
+}
+@noThrow double btrcShimWindowTextInputCaret(struct BtrcShimWindow* window, int component) {
+	var family = dispatchActive()->accessibility;
+	return family == null ? 0.0 : family->windowTextInputCaret(window, component);
+}
+@noThrow const char* btrcShimTextInputPlatformName() {
+	var family = dispatchActive()->accessibility;
+	return family == null ? "none" : family->textInputPlatformName();
+}
+
+// Optional external.
+@noThrow struct BtrcShimControl* btrcShimExternalCreate(unsigned int id, void* state, const struct BtrcShimExternalMethods* methods) {
+	var family = dispatchActive()->external;
+	return family == null ? null : family->externalCreate(id, state, methods);
+}
+@noThrow void* btrcShimExternalState(struct BtrcShimControl* control) {
+	var family = dispatchActive()->external;
+	return family == null ? null : family->externalState(control);
+}
+@noThrow void btrcShimExternalMarkDirty(struct BtrcShimControl* control) {
+	var family = dispatchActive()->external;
+	if (family != null) { family->externalMarkDirty(control); }
+}
+@noThrow void btrcShimExternalPushText(struct BtrcShimControl* control, unsigned int type, int data, const char* text) {
+	var family = dispatchActive()->external;
+	if (family != null) { family->externalPushText(control, type, data, text); }
+}
+@noThrow bool btrcShimExternalAdoptWidget(struct BtrcShimControl* control, void* widget) {
+	var family = dispatchActive()->external;
+	return family != null && family->externalAdoptWidget(control, widget);
+}
+
+// Optional portal.
+@noThrow struct BtrcShimWindowExport* btrcShimPortalExport(struct BtrcShimWindow* window) {
+	var family = dispatchActive()->portal;
+	return family == null ? null : family->portalExport(window);
+}
+@noThrow const char* btrcShimPortalIdentifier(struct BtrcShimWindowExport* exported) {
+	var family = dispatchActive()->portal;
+	return family == null ? null : family->portalIdentifier(exported);
+}
+@noThrow void btrcShimPortalRelease(struct BtrcShimWindowExport* exported) {
+	var family = dispatchActive()->portal;
+	if (family != null) { family->portalRelease(exported); }
+}
+
+// Optional accessibility hooks.
+@noThrow void btrcShimAccessibilityPublished(struct BtrcShimWindow* window, struct BtrcShimAccessibleView* view, bool removed) {
+	var family = dispatchActive()->accessibilityHooks;
+	if (family != null) { family->accessibilityPublished(window, view, removed); }
+}
+@noThrow void btrcShimAccessibilitySpeak(struct BtrcShimWindow* window, const char* text, bool assertive) {
+	var family = dispatchActive()->accessibilityHooks;
+	if (family != null) { family->accessibilitySpeak(window, text, assertive); }
+}
+@noThrow bool btrcShimAccessibilityPushAction(struct BtrcShimWindow* window, unsigned int view, long long key, int action) {
+	var family = dispatchActive()->accessibilityHooks;
+	return family != null && family->accessibilityPushAction(window, view, key, action);
+}
+@noThrow int btrcShimAccessibilityPlatformCount(struct BtrcShimWindow* window, struct BtrcShimAccessibleView* view) {
+	var family = dispatchActive()->accessibilityHooks;
+	return family == null ? 0 : family->accessibilityPlatformCount(window, view);
+}
+@noThrow bool btrcShimAccessibilityPlatformRead(struct BtrcShimWindow* window, struct BtrcShimAccessibleView* view, int index, struct BtrcShimExposed* out) {
+	var family = dispatchActive()->accessibilityHooks;
+	return family != null && family->accessibilityPlatformRead(window, view, index, out);
+}
+@noThrow bool btrcShimAccessibilityPlatformPerform(struct BtrcShimWindow* window, struct BtrcShimAccessibleView* view, int index, int action) {
+	var family = dispatchActive()->accessibilityHooks;
+	return family != null && family->accessibilityPlatformPerform(window, view, index, action);
+}
+@noThrow long long btrcShimAccessibilityPlatformKeyAt(struct BtrcShimWindow* window, struct BtrcShimAccessibleView* view, double x, double y) {
+	var family = dispatchActive()->accessibilityHooks;
+	return family == null ? -1LL : family->accessibilityPlatformKeyAt(window, view, x, y);
+}
+
+// Optional toolbar focus.
+@noThrow void btrcShimToolbarFocusSearch(struct BtrcShimControl* toolbar, int item) {
+	var family = dispatchActive()->toolbarFocus;
+	if (family != null) { family->toolbarFocusSearch(toolbar, item); }
+}
+
+// Optional toolbar search.
+@noThrow void btrcShimToolbarSetSearchText(struct BtrcShimControl* toolbar, int item, const char* text) {
+	var family = dispatchActive()->toolbarSearch;
+	if (family != null) { family->toolbarSetSearchText(toolbar, item, text); }
+}
+
+// Optional child surface.
+@noThrow struct BtrcShimChildSurface* btrcShimChildSurfaceCreate(struct BtrcShimWindow* window) {
+	var family = dispatchActive()->childSurface;
+	return family == null ? null : family->childSurfaceCreate(window);
+}
+@noThrow bool btrcShimChildSurfaceSource(struct BtrcShimChildSurface* surface, struct BtrcGpuSurfaceSource* source) {
+	var family = dispatchActive()->childSurface;
+	return family != null && family->childSurfaceSource(surface, source);
+}
+@noThrow void btrcShimChildSurfacePlace(struct BtrcShimChildSurface* surface, double x, double y, double width, double height, bool visible) {
+	var family = dispatchActive()->childSurface;
+	if (family != null) { family->childSurfacePlace(surface, x, y, width, height, visible); }
+}
+@noThrow void btrcShimChildSurfaceDestroy(struct BtrcShimChildSurface* surface) {
+	var family = dispatchActive()->childSurface;
+	if (family != null) { family->childSurfaceDestroy(surface); }
+}
+
+// Optional switches.
+@noThrow struct BtrcShimControl* btrcShimSwitchCreate(unsigned int id, bool on) {
+	var family = dispatchActive()->switches;
+	return family == null ? null : family->switchCreate(id, on);
+}
+@noThrow void btrcShimSwitchSet(struct BtrcShimControl* control, bool on) {
+	var family = dispatchActive()->switches;
+	if (family != null) { family->switchSet(control, on); }
+}
+
+// Optional picture crop.
+@noThrow void btrcShimPictureSetSourceRect(struct BtrcShimControl* picture, bool active, double x, double y, double width, double height) {
+	var family = dispatchActive()->pictureCrop;
+	if (family != null) { family->pictureSetSourceRect(picture, active, x, y, width, height); }
+}
+
+// Optional segmented.
+@noThrow struct BtrcShimControl* btrcShimSegmentedCreate(unsigned int id) {
+	var family = dispatchActive()->segmented;
+	return family == null ? null : family->segmentedCreate(id);
+}
+@noThrow void btrcShimSegmentedClear(struct BtrcShimControl* control) {
+	var family = dispatchActive()->segmented;
+	if (family != null) { family->segmentedClear(control); }
+}
+@noThrow void btrcShimSegmentedAppend(struct BtrcShimControl* control, const char* label, const char* symbol, bool enabled) {
+	var family = dispatchActive()->segmented;
+	if (family != null) { family->segmentedAppend(control, label, symbol, enabled); }
+}
+@noThrow void btrcShimSegmentedSetSelected(struct BtrcShimControl* control, int index) {
+	var family = dispatchActive()->segmented;
+	if (family != null) { family->segmentedSetSelected(control, index); }
+}
+@noThrow void btrcShimSegmentedSetSegmentIcon(struct BtrcShimControl* control, int index, const char* symbol) {
+	var family = dispatchActive()->segmented;
+	if (family != null) { family->segmentedSetSegmentIcon(control, index, symbol); }
+}
+@noThrow void btrcShimSegmentedSetSegmentEnabled(struct BtrcShimControl* control, int index, bool enabled) {
+	var family = dispatchActive()->segmented;
+	if (family != null) { family->segmentedSetSegmentEnabled(control, index, enabled); }
+}
+
+// Optional backdrop.
+@noThrow bool btrcShimWindowSetBackdrop(struct BtrcShimWindow* window, int kind) {
+	var family = dispatchActive()->backdrop;
+	return family != null && family->windowSetBackdrop(window, kind);
 }

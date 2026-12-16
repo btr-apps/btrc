@@ -13,7 +13,6 @@ struct WinEnrollment {
 };
 
 @noThrow void* malloc(size_t bytes);
-@noThrow void free(void* data);
 @noThrow int wtOnline();
 @noThrow unsigned int wtTopology(unsigned char* records, unsigned int capacity);
 @noThrow struct WinCore wtCore(const unsigned char* records, unsigned int offset, unsigned int remaining);
@@ -32,6 +31,10 @@ struct WinThreadState {
     bool changed;
 };
 
+@noThrow uint64_t winPerformanceNow();
+@noThrow long long btrcRealtimePlatformNow() { return (long long)winPerformanceNow(); }
+@noThrow long long btrcRealtimeMonotonicNanoseconds() { return btrcRealtimePlatformNow(); }
+
 @noThrow uint64_t winFileTime(uint32_t high, uint32_t low) {
     return ((uint64_t)high << (uint64_t)32) | (uint64_t)low;
 }
@@ -47,7 +50,7 @@ struct WinThreadState {
     return (unsigned int)(ticks > 4294967294LL ? 4294967294LL : ticks);
 }
 
-@noThrow int winCores() {
+@noThrow int btrcRealtimePlatformPerformanceCores() {
     unsigned int capacity = wtTopology(null, 0U);
     if (capacity == 0U) {
         int processors = wtOnline();
@@ -120,6 +123,23 @@ struct WinThreadState {
     return enrollment;
 }
 
-@noThrow void winLeave(void* registration) {
-    if (registration != null) { wtRevert(registration); }
+struct WinWorker {
+    void* registration;
+};
+
+@noThrow struct WinWorker* wtWorker(struct BtrcRealtimePlatform* platform, int slot);
+
+@noThrow int btrcRealtimePlatformWorkerBegin(struct BtrcRealtimePlatform* platform, int index) {
+    struct WinEnrollment worker = winEnroll(platform, index);
+    struct WinWorker* slot = wtWorker(platform, index - 1);
+    slot->registration = worker.handle;
+    return worker.promoted;
+}
+
+@noThrow void btrcRealtimePlatformWorkerEnd(struct BtrcRealtimePlatform* platform, int index) {
+    struct WinWorker* slot = wtWorker(platform, index - 1);
+    if (slot->registration != null) {
+        wtRevert(slot->registration);
+        slot->registration = null;
+    }
 }

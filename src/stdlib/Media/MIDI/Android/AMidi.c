@@ -8,6 +8,7 @@
 #include <amidi/AMidi.h>
 #include <jni.h>
 #include <pthread.h>
+#include <stdbool.h>
 #include <time.h>
 
 static struct {
@@ -16,11 +17,6 @@ static struct {
     jclass type;
 } bridge = {.lock = PTHREAD_MUTEX_INITIALIZER};
 static atomic_ullong changes;
-
-typedef struct Call {
-    JNIEnv *env;
-    int attached;
-} Call;
 
 typedef struct AndroidPort {
     AMidiDevice *device;
@@ -45,66 +41,107 @@ JNIEXPORT void JNICALL Java_dev_btrc_media_MidiBridge_nativeChanged(JNIEnv *env,
 }
 
 /* Enters the VM from any thread; null until the activity has installed the bridge. */
-static JNIEnv *enter(Call *call) {
+static void *amEnter(bool *attached) {
     pthread_mutex_lock(&bridge.lock);
-    jclass type = bridge.type;
+    JavaVM *vm = bridge.type ? bridge.vm : NULL;
     pthread_mutex_unlock(&bridge.lock);
-    if (!type) return NULL;
-    JavaVM *vm = bridge.vm;
-    jint status = (*vm)->GetEnv(vm, (void **)&call->env, JNI_VERSION_1_6);
-    if (status == JNI_EDETACHED) {
-        status = (*vm)->AttachCurrentThread(vm, &call->env, NULL);
-        call->attached = status == JNI_OK;
-    }
+    if (!vm) return NULL;
+    JNIEnv *env = NULL;
+    jint status = (*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6);
+    *attached = status == JNI_EDETACHED;
+    if (*attached) status = (*vm)->AttachCurrentThread(vm, &env, NULL);
     if (status != JNI_OK) return NULL;
-    if ((*call->env)->PushLocalFrame(call->env, 16) != JNI_OK) {
-        (*call->env)->ExceptionClear(call->env);
-        if (call->attached) (*vm)->DetachCurrentThread(vm);
+    if ((*env)->PushLocalFrame(env, 16) != JNI_OK) {
+        (*env)->ExceptionClear(env);
+        if (*attached) (*vm)->DetachCurrentThread(vm);
         return NULL;
     }
-    return call->env;
+    return env;
 }
 
-static int leave(Call *call) {
-    JNIEnv *env = call->env;
-    int clean = !(*env)->ExceptionCheck(env);
+static bool amLeave(void *context, bool attached) {
+    JNIEnv *env = context;
+    bool clean = !(*env)->ExceptionCheck(env);
     if (!clean) (*env)->ExceptionClear(env);
     (*env)->PopLocalFrame(env, NULL);
-    if (call->attached) (*bridge.vm)->DetachCurrentThread(bridge.vm);
+    if (attached) (*bridge.vm)->DetachCurrentThread(bridge.vm);
     return clean;
 }
 
-int btrcPlatformMidiBackend(void) { return BTRC_MIDI_BACKEND_AMIDI; }
-int btrcPlatformMidiVirtualPorts(void) { return 0; }
-
-unsigned long long btrcPlatformMidiChanges(void) { return atomic_load(&changes); }
-
-int btrcPlatformMidiStart(void) {
-    Call call = {0};
-    JNIEnv *env = enter(&call);
-    if (!env) return BTRC_MIDI_UNAVAILABLE;
+static bool amStart(void *context) {
+    JNIEnv *env = context;
     jmethodID method = (*env)->GetStaticMethodID(env, bridge.type, "start", "()Z");
-    jboolean started = method && (*env)->CallStaticBooleanMethod(env, bridge.type, method);
-    return leave(&call) && started ? BTRC_MIDI_OK : BTRC_MIDI_UNAVAILABLE;
+    return method && (*env)->CallStaticBooleanMethod(env, bridge.type, method);
 }
 
-void btrcPlatformMidiStop(void) {
-    Call call = {0};
-    JNIEnv *env = enter(&call);
-    if (!env) return;
+static void amStopNotifications(void *context) {
+    JNIEnv *env = context;
     jmethodID method = (*env)->GetStaticMethodID(env, bridge.type, "stop", "()V");
     if (method) (*env)->CallStaticVoidMethod(env, bridge.type, method);
-    leave(&call);
 }
 
-/* ── devices ────────────────────────────────────────────────────────────── */
+static void *amList(void *context, int *count) {
+    JNIEnv *env = context;
+    jmethodID method = (*env)->GetStaticMethodID(env, bridge.type, "list", "()[Ljava/lang/String;");
+    jobjectArray list = method ? (*env)->CallStaticObjectMethod(env, bridge.type, method) : NULL;
+    if (!list || (*env)->ExceptionCheck(env)) return NULL;
+    *count = (*env)->GetArrayLength(env, list);
+    return list;
+}
 
-static int amRows(void *inventory, const char *id, BtrcMidiDeviceRow *found);
-static int amDevice(int deviceId, void *handle);
-static int amConnect(void *handle, int number, int input);
+static void *amOpen(void *context, int id) {
+    JNIEnv *env = context;
+    jmethodID method = (*env)->GetStaticMethodID(env, bridge.type, "open", "(I)Landroid/media/midi/MidiDevice;");
+    jobject device = method ? (*env)->CallStaticObjectMethod(env, bridge.type, method, (jint)id) : NULL;
+    return (*env)->ExceptionCheck(env) ? NULL : device;
+}
+
+static bool amRetain(void *context, void *handle, void *device) {
+    JNIEnv *env = context;
+    AndroidPort *port = handle;
+    port->java = (*env)->NewGlobalRef(env, device);
+    if (port->java) return true;
+    (*env)->ExceptionClear(env);
+    return false;
+}
+
+static bool amBind(void *context, void *handle) {
+    AndroidPort *port = handle;
+    atomic_init(&port->stopping, 0);
+    return AMidiDevice_fromJava(context, port->java, &port->device) == AMEDIA_OK;
+}
+
+static void amClose(void *context, void *device) {
+    JNIEnv *env = context;
+    jmethodID method = (*env)->GetStaticMethodID(env, bridge.type, "close", "(Landroid/media/midi/MidiDevice;)V");
+    if (method) (*env)->CallStaticVoidMethod(env, bridge.type, method, (jobject)device);
+}
+
+static void amDrop(void *context, void *device) {
+    JNIEnv *env = context;
+    (*env)->DeleteGlobalRef(env, device);
+}
+
+static void *amRelease(void *handle) {
+    AndroidPort *port = handle;
+    if (port->receiving) AMidiOutputPort_close(port->receiving);
+    if (port->sending) AMidiInputPort_close(port->sending);
+    if (port->device) AMidiDevice_release(port->device);
+    return port->java;
+}
+
+static bool amReceivePort(void *handle, int number) {
+    AndroidPort *port = handle;
+    return AMidiOutputPort_open(port->device, number, &port->receiving) == AMEDIA_OK;
+}
+
+static bool amSendPort(void *handle, int number) {
+    AndroidPort *port = handle;
+    return AMidiInputPort_open(port->device, number, &port->sending) == AMEDIA_OK;
+}
+
 static void amStop(void *handle);
-static void amRelease(void *port);
-static int amReader(void *port, void *owner);
+static int amReader(void *handle, void *owner);
 static int amStopping(void *port);
 static int amRead(void *port, unsigned char *bytes, size_t capacity, size_t *count, int64_t *stamp);
 static void amIdle(void);
@@ -133,64 +170,13 @@ unsigned long long btrcPlatformMidiNow(void) {
     return midiPortTime((unsigned long long)now.tv_sec, (unsigned long long)now.tv_nsec);
 }
 
-static int amRows(void *inventory, const char *id, BtrcMidiDeviceRow *found) {
-    Call call = {0};
-    JNIEnv *env = enter(&call);
-    if (!env) return BTRC_MIDI_UNAVAILABLE;
-    int status = BTRC_MIDI_UNAVAILABLE;
-    jmethodID method = (*env)->GetStaticMethodID(env, bridge.type, "list", "()[Ljava/lang/String;");
-    jobjectArray list = method ? (jobjectArray)(*env)->CallStaticObjectMethod(env, bridge.type, method) : NULL;
-    if (list && !(*env)->ExceptionCheck(env)) {
-        jsize count = (*env)->GetArrayLength(env, list);
-        status = androidMidiRows(env, list, count, inventory, id, found);
-    }
-    if (!leave(&call) && status == BTRC_MIDI_OK) status = BTRC_MIDI_FAILED;
-    return status;
-}
+int btrcPlatformMidiBackend(void) { return BTRC_MIDI_BACKEND_AMIDI; }
+int btrcPlatformMidiVirtualPorts(void) { return 0; }
+unsigned long long btrcPlatformMidiChanges(void) { return atomic_load(&changes); }
 
+int btrcPlatformMidiStart(void) { return androidMidiStart(); }
+void btrcPlatformMidiStop(void) { androidMidiStop(); }
 int btrcPlatformMidiEnumerate(BtrcMidiInventory inventory) { return amRows(inventory, NULL, NULL); }
-
-static void closeJava(jobject device) {
-    Call call = {0};
-    JNIEnv *env = enter(&call);
-    if (!env) return;
-    jmethodID method = (*env)->GetStaticMethodID(env, bridge.type, "close", "(Landroid/media/midi/MidiDevice;)V");
-    if (method) (*env)->CallStaticVoidMethod(env, bridge.type, method, device);
-    (*env)->DeleteGlobalRef(env, device);
-    leave(&call);
-}
-
-static void amRelease(void *handle) {
-    AndroidPort *port = handle;
-    if (port->receiving) AMidiOutputPort_close(port->receiving);
-    if (port->sending) AMidiInputPort_close(port->sending);
-    if (port->device) AMidiDevice_release(port->device);
-    if (port->java) closeJava(port->java);
-}
-
-static int amDevice(int deviceId, void *handle) {
-    AndroidPort *port = handle;
-    atomic_init(&port->stopping, 0);
-    Call call = {0};
-    JNIEnv *env = enter(&call);
-    if (!env) return BTRC_MIDI_UNAVAILABLE;
-    jmethodID method = (*env)->GetStaticMethodID(env, bridge.type, "open", "(I)Landroid/media/midi/MidiDevice;");
-    jobject device = method ? (*env)->CallStaticObjectMethod(env, bridge.type, method, (jint)deviceId) : NULL;
-    int status = BTRC_MIDI_MISSING;
-    if (device && !(*env)->ExceptionCheck(env)) {
-        port->java = (*env)->NewGlobalRef(env, device);
-        status = port->java && AMidiDevice_fromJava(env, port->java, &port->device) == AMEDIA_OK
-                     ? BTRC_MIDI_OK : BTRC_MIDI_FAILED;
-    }
-    if (!leave(&call) && status == BTRC_MIDI_OK) status = BTRC_MIDI_FAILED;
-    return status;
-}
-
-static int amConnect(void *handle, int number, int input) {
-    AndroidPort *port = handle;
-    return input ? AMidiOutputPort_open(port->device, number, &port->receiving) == AMEDIA_OK
-                 : AMidiInputPort_open(port->device, number, &port->sending) == AMEDIA_OK;
-}
 
 static void *readerThread(void *argument) {
     AndroidPort *port = argument;

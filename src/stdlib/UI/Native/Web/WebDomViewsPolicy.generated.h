@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <limits.h>
+#include <string.h>
 
 #ifndef BTRC_FWD_Item
 #define BTRC_FWD_Item
@@ -68,10 +69,6 @@ typedef struct Host Host;
 #define BTRC_FWD_WebRegistry
 typedef struct WebRegistry WebRegistry;
 #endif
-#ifndef BTRC_FWD_Json
-#define BTRC_FWD_Json
-typedef struct Json Json;
-#endif
 #ifndef BTRC_FWD_TableViewport
 #define BTRC_FWD_TableViewport
 typedef struct TableViewport TableViewport;
@@ -84,9 +81,25 @@ typedef struct btrc_Span_BoundCell btrc_Span_BoundCell;
 #define BTRC_FWD_btrc_Span_BoundRow
 typedef struct btrc_Span_BoundRow btrc_Span_BoundRow;
 #endif
+#ifndef BTRC_FWD_btrc_Span_Column
+#define BTRC_FWD_btrc_Span_Column
+typedef struct btrc_Span_Column btrc_Span_Column;
+#endif
+#ifndef BTRC_FWD_btrc_Span_NavItem
+#define BTRC_FWD_btrc_Span_NavItem
+typedef struct btrc_Span_NavItem btrc_Span_NavItem;
+#endif
 #ifndef BTRC_FWD_btrc_Span_Tab
 #define BTRC_FWD_btrc_Span_Tab
 typedef struct btrc_Span_Tab btrc_Span_Tab;
+#endif
+#ifndef BTRC_FWD_btrc_Span_char
+#define BTRC_FWD_btrc_Span_char
+typedef struct btrc_Span_char btrc_Span_char;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0;
 #endif
 
 enum {
@@ -107,6 +120,14 @@ enum {
     TABLE_CHECK_BOX = 8,
     TABLE_EDITABLE = 4,
     TABLE_SORTABLE = 2,
+    ROW_POSITION = 1,
+    ROW_SELECTED = 2,
+    ROW_OUTLINE = 4,
+    ROW_ANCHOR = 8,
+    ROW_CELLS = 16,
+    CELL_TEXT = 1,
+    CELL_DRAWING = 2,
+    CELL_CHECK = 4,
     MOD_SHIFT = 1,
     MOD_CTRL = 2,
     MOD_META = 8,
@@ -163,10 +184,42 @@ struct btrc_Span_BoundRow {
 };
 #endif
 
+#ifndef BTRC_DECL_btrc_Span_Column
+#define BTRC_DECL_btrc_Span_Column
+struct btrc_Span_Column {
+    Column* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_Span_NavItem
+#define BTRC_DECL_btrc_Span_NavItem
+struct btrc_Span_NavItem {
+    NavItem* data;
+    size_t length;
+};
+#endif
+
 #ifndef BTRC_DECL_btrc_Span_Tab
 #define BTRC_DECL_btrc_Span_Tab
 struct btrc_Span_Tab {
     Tab* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_Span_char
+#define BTRC_DECL_btrc_Span_char
+struct btrc_Span_char {
+    char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 {
+    const char* data;
     size_t length;
 };
 #endif
@@ -182,27 +235,27 @@ struct Item {
 
 struct NavItem {
     int id;
-    int parent;
-    char* label;
-    char* symbol;
+    bool mounted;
+    bool group;
 };
 
 struct Column {
     int id;
     unsigned int flags;
-    double width;
-    char* title;
 };
 
 struct Cell {
     char* text;
     char* symbol;
+    int changes;
     bool checked;
 };
 
 struct RowSlot {
     int row;
     bool stale;
+    bool cellsChanged;
+    bool resetCells;
     int depth;
     bool expandable;
     bool expanded;
@@ -236,18 +289,20 @@ struct BoundCell {
     const char* text;
     const char* drawing;
     int checked;
+    int changes;
 };
 
 struct BoundRow {
     double top;
     int row;
-    int slot;
+    int next;
     int selected;
     int level;
     int expanded;
     int indent;
     int anchored;
     unsigned int ariaIndex;
+    int changes;
 };
 
 struct RowBuffer {
@@ -267,10 +322,13 @@ struct TableFrame {
     int anchor;
     int first;
     int visible;
-    int updates;
+    int head;
     RowBuffer rows;
     CellBuffer cells;
     int start;
+    int columns;
+    int rowHeight;
+    bool reset;
     double top;
 };
 
@@ -295,10 +353,13 @@ struct View {
     double width;
     NavItem* nav;
     int navCount;
+    int navCapacity;
+    bool sparseNav;
     int selectedItem;
     bool outline;
     Column* columns;
     int columnCount;
+    double tableWidth;
     int rowCount;
     RowSlot* ring;
     int ringSize;
@@ -344,14 +405,7 @@ struct Host {
 struct WebRegistry {
     View views[256];
     Host hosts[512];
-    char limitation[160];
-};
-
-struct Json {
-    char* text;
-    size_t length;
-    size_t capacity;
-    bool failed;
+    const char* limitation;
 };
 
 struct TableViewport {
@@ -361,6 +415,7 @@ struct TableViewport {
     int size;
 };
 
+static inline void installViews(void);
 static inline void* growRecords(void* records, long long count, size_t width);
 static inline const char* webViewText(const char* text);
 static inline char* copied(const char* text);
@@ -405,11 +460,8 @@ static inline void splitCollapse(View* view, int pane, bool collapsed, bool pers
 void btrcWebDomSplitSetCollapsed(int split, int pane, bool collapsed);
 bool btrcWebDomSplitCollapsed(int split, int pane);
 double btrcWebDomSplitWidth(int split, int pane);
-static inline void jsonRoom(Json* json, size_t more);
-static inline void jsonRaw(Json* json, const char* raw);
-static inline void jsonNumber(Json* json, long long value);
-static inline void jsonString(Json* json, const char* text);
-static inline void splitNav(View* view);
+static inline int navIndex(btrc_Span_NavItem entries, int item, bool sparse);
+static inline int navSlot(View* view, int item);
 void btrcWebDomSplitAddItem(int split, int item, int parent, const char* label, const char* symbol);
 void btrcWebDomSplitSelectItem(int split, int item);
 void btrcWebDomSplitResized(int split, double width);
@@ -423,7 +475,7 @@ static inline bool ringGrow(View* view, int wanted);
 static inline int columnIndex(const View* view, int column);
 static inline RowSlot* slotOf(View* view, int row);
 static inline RowSlot* slotClaim(View* view, int row);
-static inline void tableColumns(View* view);
+static inline const char* columnSort(const View* view, Column column);
 int btrcWebDomTableCreate(bool outline);
 void btrcWebDomTableAddColumn(int table, int column, const char* title, double width, unsigned int flags);
 static inline void trimSelection(View* view);
@@ -447,10 +499,11 @@ int btrcWebDomTableRowHeight(int coarse);
 static inline bool reserveFrame(TableFrame* frame, int size, int columns);
 static inline TableViewport tableViewport(int rows, double top, int height, int rowHeight);
 static inline int frameSlot(int row, unsigned int size);
-static inline void bindFrameRow(View* view, int row, int rowHeight);
-const TableFrame* btrcWebDomTableFrame(int table, double top, int height, int rowHeight, int dirty, int editing);
+static inline void bindFrameCells(btrc_Span_BoundCell cells, RowSlot* slot, int base, int count, bool reset);
+static inline void bindFrameRow(View* view, int row, int rowHeight, bool reset);
+const TableFrame* btrcWebDomTableFrame(int table, double top, int height, int rowHeight, int editing);
 double btrcWebDomTableRevealTop(int row, int rowHeight, int height, double scroll);
-static inline void webTableClicked(int table, int row, int modifiers, int clicks);
+void btrcWebDomTableClicked(int table, int row, int column, int modifiers, int clicks);
 int btrcWebDomTableKey(int table, int key, int modifiers);
 void btrcWebDomTableToggled(int table, int row, int column);
 void btrcWebDomTableEdited(int table, int row, int column, const char* text);
@@ -497,6 +550,19 @@ static inline const char* webBackdropIssue(int window, int kind);
 bool btrcWebDomWindowSetBackdrop(int window, int kind);
 const char* btrcWebDomBackdropLimitation(void);
 void btrcWebDomViewDestroy(int element);
+static inline bool WebDomViewsPolicy___btrc_span_copy_from_btrc_Span_char(btrc_Span_char dst, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 src);
+
+static inline void installViews(void) {
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = btrcJsViewHelpers()));
+    if (__btrc_call_result_1 == 0) {
+        return;
+    }
+    (void)(btrcJsNavigationStyles());
+    (void)(btrcJsDataStyles());
+    (void)(btrcJsDialogStyles());
+    return;
+}
 
 static inline void* growRecords(void* records, long long count, size_t width) {
     if ((count <= 0LL) || (count > 2147483647LL)) {
@@ -522,8 +588,20 @@ static inline char* copied(const char* text) {
     }
     size_t length = (strlen(text) + ((size_t)1));
     char* copy = ((char*)malloc(length));
-    if (copy != NULL) {
-        (void)(memcpy(copy, text, length));
+    btrc_Span_char __btrc_call_operand_1;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_2;
+    bool __btrc_call_result_3;
+    bool __btrc_cond_value_4;
+    __btrc_cond_value_4 = (!(!(copy != NULL)));
+    if (__btrc_cond_value_4) {
+        (void)((__btrc_call_operand_1 = (btrc_Span_char){.data = copy, .length = length}));
+        (void)((__btrc_call_operand_2 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = text, .length = length}));
+        (void)((__btrc_call_result_3 = WebDomViewsPolicy___btrc_span_copy_from_btrc_Span_char(__btrc_call_operand_1, __btrc_call_operand_2)));
+        __btrc_cond_value_4 = (!(!(!__btrc_call_result_3)));
+    }
+    if (__btrc_cond_value_4) {
+        (void)(free(copy));
+        return NULL;
     }
     return copy;
 }
@@ -705,7 +783,7 @@ int btrcWebDomToolbarCreate(int window) {
             }
         }
     }
-    (void)(btrcJsViewsInstall());
+    (void)(installViews());
     View* view = viewNew(KIND_TOOLBAR);
     if (view == NULL) {
         return 0;
@@ -1199,7 +1277,7 @@ int btrcWebDomSplitCreate(int window, int panes) {
             }
         }
     }
-    (void)(btrcJsViewsInstall());
+    (void)(installViews());
     View* view = viewNew(KIND_SPLIT);
     if (view == NULL) {
         return 0;
@@ -1350,206 +1428,93 @@ double btrcWebDomSplitWidth(int split, int pane) {
     return view->laid[pane];
 }
 
-static inline void jsonRoom(Json* json, size_t more) {
-    if (json->failed) {
-        return;
+static inline int navIndex(btrc_Span_NavItem entries, int item, bool sparse) {
+    if (!sparse) {
+        return (((item > 0) && (((size_t)item) <= entries.length)) ? (item - 1) : (-1));
     }
-    size_t needed = (json->length + more);
-    if (needed < json->length) {
-        (void)((json->failed = true));
-        return;
-    }
-    if (needed < json->capacity) {
-        return;
-    }
-    size_t capacity = ((json->capacity == ((size_t)0)) ? ((size_t)256) : json->capacity);
-    while (needed >= capacity) {
-        size_t grownCapacity = (capacity * ((size_t)2));
-        if (grownCapacity <= capacity) {
-            (void)((json->failed = true));
-            return;
+    int index = 0;
+    btrc_Span_NavItem __span_1 = entries;
+    for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
+        NavItem entry = __span_1.data[__i_2];
+        (void)(entry);
+        if (entry.id == item) {
+            return index;
         }
-        (void)((capacity = grownCapacity));
+        (void)((index++));
     }
-    char* grown = ((char*)realloc(json->text, capacity));
-    if (grown == NULL) {
-        (void)((json->failed = true));
-        return;
-    }
-    (void)((json->text = grown));
-    (void)((json->capacity = capacity));
+    return (-1);
 }
 
-static inline void jsonRaw(Json* json, const char* raw) {
-    size_t length = strlen(raw);
-    (void)(jsonRoom(json, (length + ((size_t)1))));
-    if (json->failed) {
-        return;
+static inline int navSlot(View* view, int item) {
+    btrc_Span_NavItem __btrc_call_operand_1;
+    int __btrc_call_operand_2;
+    bool __btrc_call_operand_3;
+    int __btrc_call_result_4;
+    (void)((__btrc_call_operand_1 = (btrc_Span_NavItem){.data = view->nav, .length = ((size_t)view->navCount)}));
+    (void)((__btrc_call_operand_2 = item));
+    (void)((__btrc_call_operand_3 = view->sparseNav));
+    (void)((__btrc_call_result_4 = navIndex(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3)));
+    int found = __btrc_call_result_4;
+    if (found >= 0) {
+        return found;
     }
-    (void)(memcpy((json->text + json->length), raw, (length + ((size_t)1))));
-    size_t __btrc_update_old_1;
-    size_t __btrc_update_rhs_2;
-    size_t __btrc_update_new_3;
-    (void)(((__btrc_update_old_1 = json->length), (__btrc_update_rhs_2 = length), (__btrc_update_new_3 = (__btrc_update_old_1 + __btrc_update_rhs_2)), (json->length = __btrc_update_new_3), __btrc_update_new_3));
-    return;
-}
-
-static inline void jsonNumber(Json* json, long long value) {
-    char digits[12];
-    int at = 11;
-    int __btrc_storage_index_1;
-    (void)(((__btrc_storage_index_1 = at), (digits[__btrc_storage_index_1] = '\0')));
-    unsigned long long magnitude = ((unsigned long long)((value < 0LL) ? (-value) : value));
-    do {
-        (void)((at--));
-        int __btrc_storage_index_2;
-        (void)(((__btrc_storage_index_2 = at), (digits[__btrc_storage_index_2] = ((char)(48ULL + (magnitude % 10ULL))))));
-        (void)((magnitude = (magnitude / 10ULL)));
-    } while (magnitude != 0ULL);
-    if (value < 0LL) {
-        (void)((at--));
-        int __btrc_storage_index_3;
-        (void)(((__btrc_storage_index_3 = at), (digits[__btrc_storage_index_3] = '-')));
-    }
-    (void)(jsonRaw(json, (digits + at)));
-    return;
-}
-
-static inline void jsonString(Json* json, const char* text) {
-    const char* digits = ((const char*)"0123456789abcdef");
-    (void)(jsonRaw(json, "\""));
-    {
-        const unsigned char* at = ((const unsigned char*)webViewText(text));
-        for (; ((((unsigned int)(*at)) != ((unsigned int)0u)) && (!json->failed)); ((void)(at++))) {
-            (void)(jsonRoom(json, ((size_t)6)));
-            if (json->failed) {
-                return;
-            }
-            char* out = (json->text + json->length);
-            if ((((int)(*at)) == ((int)'"')) || (((int)(*at)) == ((int)'\\'))) {
-                char* __btrc_storage_receiver_1;
-                int __btrc_storage_index_2;
-                (void)(((__btrc_storage_receiver_1 = out), (__btrc_storage_index_2 = 0), (__btrc_storage_receiver_1[__btrc_storage_index_2] = '\\')));
-                char* __btrc_storage_receiver_3;
-                int __btrc_storage_index_4;
-                (void)(((__btrc_storage_receiver_3 = out), (__btrc_storage_index_4 = 1), (__btrc_storage_receiver_3[__btrc_storage_index_4] = ((char)(*at)))));
-                size_t __btrc_update_old_5;
-                size_t __btrc_update_rhs_6;
-                size_t __btrc_update_new_7;
-                (void)(((__btrc_update_old_5 = json->length), (__btrc_update_rhs_6 = ((size_t)2)), (__btrc_update_new_7 = (__btrc_update_old_5 + __btrc_update_rhs_6)), (json->length = __btrc_update_new_7), __btrc_update_new_7));
-            } else {
-                if (((unsigned int)(*at)) < ((unsigned int)0x20u)) {
-                    char* __btrc_storage_receiver_8;
-                    int __btrc_storage_index_9;
-                    (void)(((__btrc_storage_receiver_8 = out), (__btrc_storage_index_9 = 0), (__btrc_storage_receiver_8[__btrc_storage_index_9] = '\\')));
-                    char* __btrc_storage_receiver_10;
-                    int __btrc_storage_index_11;
-                    (void)(((__btrc_storage_receiver_10 = out), (__btrc_storage_index_11 = 1), (__btrc_storage_receiver_10[__btrc_storage_index_11] = 'u')));
-                    char* __btrc_storage_receiver_12;
-                    int __btrc_storage_index_13;
-                    (void)(((__btrc_storage_receiver_12 = out), (__btrc_storage_index_13 = 2), (__btrc_storage_receiver_12[__btrc_storage_index_13] = '0')));
-                    char* __btrc_storage_receiver_14;
-                    int __btrc_storage_index_15;
-                    (void)(((__btrc_storage_receiver_14 = out), (__btrc_storage_index_15 = 3), (__btrc_storage_receiver_14[__btrc_storage_index_15] = '0')));
-                    char* __btrc_storage_receiver_16;
-                    int __btrc_storage_index_17;
-                    (void)(((__btrc_storage_receiver_16 = out), (__btrc_storage_index_17 = 4), (__btrc_storage_receiver_16[__btrc_storage_index_17] = digits[((*at) >> 4)])));
-                    char* __btrc_storage_receiver_18;
-                    int __btrc_storage_index_19;
-                    (void)(((__btrc_storage_receiver_18 = out), (__btrc_storage_index_19 = 5), (__btrc_storage_receiver_18[__btrc_storage_index_19] = digits[((*at) & 15)])));
-                    size_t __btrc_update_old_20;
-                    size_t __btrc_update_rhs_21;
-                    size_t __btrc_update_new_22;
-                    (void)(((__btrc_update_old_20 = json->length), (__btrc_update_rhs_21 = ((size_t)6)), (__btrc_update_new_22 = (__btrc_update_old_20 + __btrc_update_rhs_21)), (json->length = __btrc_update_new_22), __btrc_update_new_22));
-                } else {
-                    char* __btrc_storage_receiver_23;
-                    int __btrc_storage_index_24;
-                    (void)(((__btrc_storage_receiver_23 = out), (__btrc_storage_index_24 = 0), (__btrc_storage_receiver_23[__btrc_storage_index_24] = ((char)(*at)))));
-                    (void)((json->length++));
-                }
-            }
+    int index = view->navCount;
+    if (index == view->navCapacity) {
+        long long capacity = ((index == 0) ? 8LL : (((long long)index) * 2LL));
+        NavItem* items = ((NavItem*)growRecords(view->nav, capacity, sizeof(NavItem)));
+        if (items == NULL) {
+            return (-1);
         }
+        (void)((view->nav = items));
+        (void)((view->navCapacity = ((int)capacity)));
     }
-    (void)(jsonRaw(json, "\""));
-    return;
-}
-
-static inline void splitNav(View* view) {
-    Json json = (Json){0};
-    (void)(jsonRaw((&json), "["));
-    {
-        int index = 0;
-        for (; (index < view->navCount); ((void)(index++))) {
-            const NavItem* item = (&view->nav[index]);
-            if (index != 0) {
-                (void)(jsonRaw((&json), ","));
-            }
-            (void)(jsonRaw((&json), "{\"id\":"));
-            (void)(jsonNumber((&json), ((long long)item->id)));
-            (void)(jsonRaw((&json), ",\"parent\":"));
-            (void)(jsonNumber((&json), ((long long)item->parent)));
-            (void)(jsonRaw((&json), ",\"label\":"));
-            (void)(jsonString((&json), item->label));
-            (void)(jsonRaw((&json), ",\"svg\":"));
-            const char* svg = btrcSymbolDrawing(item->symbol);
-            if (svg == NULL) {
-                (void)(jsonRaw((&json), "null"));
-            } else {
-                (void)(jsonString((&json), svg));
-            }
-            (void)(jsonRaw((&json), "}"));
-        }
+    NavItem entry = (NavItem){.id = item, .mounted = false, .group = false};
+    NavItem* __btrc_storage_receiver_5;
+    int __btrc_storage_index_6;
+    (void)(((__btrc_storage_receiver_5 = view->nav), (__btrc_storage_index_6 = index), (__btrc_storage_receiver_5[__btrc_storage_index_6] = entry)));
+    (void)((view->navCount++));
+    if (view->navCount != item) {
+        (void)((view->sparseNav = true));
     }
-    (void)(jsonRaw((&json), "]"));
-    if (!json.failed) {
-        (void)(btrcJsSplitNav(view->element, view->hosts[0], json.text, view->selectedItem));
-    }
-    (void)(free(json.text));
-    return;
+    return index;
 }
 
 void btrcWebDomSplitAddItem(int split, int item, int parent, const char* label, const char* symbol) {
     View* view = viewOf(split, KIND_SPLIT);
-    if (view == NULL) {
+    if (((view == NULL) || (item == (-1))) || (item == parent)) {
         return;
     }
-    {
-        int index = 0;
-        for (; (index < view->navCount); ((void)(index++))) {
-            if (view->nav[index].id == item) {
-                char** __btrc_call_operand_1;
-                const char* __btrc_call_operand_2;
-                (void)((__btrc_call_operand_1 = (&view->nav[index].label)));
-                (void)((__btrc_call_operand_2 = webViewText(label)));
-                (void)(replace(__btrc_call_operand_1, __btrc_call_operand_2));
-                (void)(splitNav(view));
-                return;
-            }
+    int index = navSlot(view, item);
+    if (index < 0) {
+        return;
+    }
+    int host = view->hosts[0];
+    if ((!view->nav[index].mounted) && (parent != (-1))) {
+        int group = navSlot(view, parent);
+        if (group < 0) {
+            return;
+        }
+        if (!view->nav[group].group) {
+            (void)((view->nav[group].group = true));
+            (void)(btrcJsSplitGroup(host, parent));
         }
     }
-    NavItem* nav = ((NavItem*)growRecords(view->nav, (((long long)view->navCount) + 1LL), sizeof(NavItem)));
-    if (nav == NULL) {
-        return;
-    }
-    (void)((view->nav = nav));
+    (void)((view->nav[index].mounted = true));
+    int __btrc_call_operand_1;
+    int __btrc_call_operand_2;
     int __btrc_call_operand_3;
     int __btrc_call_operand_4;
-    char* __btrc_call_operand_5;
-    char* __btrc_call_operand_6;
-    NavItem __btrc_call_result_7;
+    const char* __btrc_call_operand_5;
+    const char* __btrc_call_operand_6;
+    int __btrc_call_operand_7;
+    (void)((__btrc_call_operand_1 = split));
+    (void)((__btrc_call_operand_2 = host));
     (void)((__btrc_call_operand_3 = item));
     (void)((__btrc_call_operand_4 = parent));
-    const char* __btrc_call_result_8;
-    (void)((__btrc_call_result_8 = webViewText(label)));
-    (void)((__btrc_call_operand_5 = copied(__btrc_call_result_8)));
-    (void)((__btrc_call_operand_6 = copied(symbol)));
-    (void)((__btrc_call_result_7 = (NavItem){.id = __btrc_call_operand_3, .parent = __btrc_call_operand_4, .label = __btrc_call_operand_5, .symbol = __btrc_call_operand_6}));
-    NavItem entry = __btrc_call_result_7;
-    NavItem* __btrc_storage_receiver_9;
-    int __btrc_storage_index_10;
-    (void)(((__btrc_storage_receiver_9 = nav), (__btrc_storage_index_10 = view->navCount), (__btrc_storage_receiver_9[__btrc_storage_index_10] = entry)));
-    (void)((view->navCount++));
-    (void)(splitNav(view));
+    (void)((__btrc_call_operand_5 = webViewText(label)));
+    (void)((__btrc_call_operand_6 = btrcSymbolDrawing(symbol)));
+    (void)((__btrc_call_operand_7 = ((view->selectedItem == item) ? 1 : 0)));
+    (void)(btrcJsSplitItem(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7));
     return;
 }
 
@@ -1558,8 +1523,9 @@ void btrcWebDomSplitSelectItem(int split, int item) {
     if ((view == NULL) || (view->selectedItem == item)) {
         return;
     }
+    int previous = view->selectedItem;
     (void)((view->selectedItem = item));
-    (void)(splitNav(view));
+    (void)(btrcJsSplitSelect(view->hosts[0], previous, item));
     return;
 }
 
@@ -1769,6 +1735,7 @@ static inline RowSlot* slotClaim(View* view, int row) {
         (void)(clearCells(slot, false));
         (void)((slot->row = row));
         (void)((slot->stale = false));
+        (void)((slot->resetCells = true));
         (void)((slot->depth = 0));
         (void)((slot->expandable = false));
         (void)((slot->expanded = false));
@@ -1785,53 +1752,21 @@ static inline RowSlot* slotClaim(View* view, int row) {
     return slot;
 }
 
-static inline void tableColumns(View* view) {
-    Json json = (Json){0};
-    char width[320];
-    (void)(jsonRaw((&json), "["));
-    {
-        int index = 0;
-        for (; (index < view->columnCount); ((void)(index++))) {
-            const Column* column = (&view->columns[index]);
-            if (index != 0) {
-                (void)(jsonRaw((&json), ","));
-            }
-            (void)(jsonRaw((&json), "{\"id\":"));
-            (void)(jsonNumber((&json), ((long long)column->id)));
-            (void)(jsonRaw((&json), ",\"flags\":"));
-            (void)(jsonNumber((&json), ((long long)column->flags)));
-            (void)(jsonRaw((&json), ",\"width\":"));
-            int length = snprintf(width, sizeof(width), "%.3f", column->width);
-            if ((length < 0) || (((size_t)length) >= sizeof(width))) {
-                (void)((json.failed = true));
-                break;
-            }
-            (void)(jsonRaw((&json), width));
-            (void)(jsonRaw((&json), ",\"sort\":"));
-            if (column->id != view->sortColumn) {
-                (void)(jsonRaw((&json), "\"none\""));
-            } else {
-                if (view->ascending) {
-                    (void)(jsonRaw((&json), "\"ascending\""));
-                } else {
-                    (void)(jsonRaw((&json), "\"descending\""));
-                }
-            }
-            (void)(jsonRaw((&json), ",\"title\":"));
-            (void)(jsonString((&json), column->title));
-            (void)(jsonRaw((&json), "}"));
-        }
+static inline const char* columnSort(const View* view, Column column) {
+    if (((unsigned int)(column.flags & TABLE_SORTABLE)) == ((unsigned int)0u)) {
+        return NULL;
     }
-    (void)(jsonRaw((&json), "]"));
-    if (!json.failed) {
-        (void)(btrcJsTableColumns(view->element, json.text));
+    if (column.id != view->sortColumn) {
+        return "none";
     }
-    (void)(free(json.text));
-    return;
+    if (view->ascending) {
+        return "ascending";
+    }
+    return "descending";
 }
 
 int btrcWebDomTableCreate(bool outline) {
-    (void)(btrcJsViewsInstall());
+    (void)(installViews());
     View* view = viewNew(KIND_TABLE);
     if (view == NULL) {
         return 0;
@@ -1844,13 +1779,14 @@ int btrcWebDomTableCreate(bool outline) {
         (void)(btrcWebDomViewDestroy(view->element));
         return 0;
     }
+    (void)(btrcJsTableBuild(view->element, (outline ? 1 : 0)));
+    (void)(btrcJsTableActions(view->element));
     int __btrc_call_operand_2;
-    int __btrc_call_operand_3;
-    const char* __btrc_call_operand_4;
+    const char* __btrc_call_operand_3;
     (void)((__btrc_call_operand_2 = view->element));
-    (void)((__btrc_call_operand_3 = (outline ? 1 : 0)));
-    (void)((__btrc_call_operand_4 = btrcSymbolDrawing("chevron-right")));
-    (void)(btrcJsTableCreate(__btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4));
+    (void)((__btrc_call_operand_3 = btrcSymbolDrawing("chevron-right")));
+    (void)(btrcJsTableCells(__btrc_call_operand_2, __btrc_call_operand_3));
+    (void)(btrcJsTableFrames(view->element));
     return view->element;
 }
 
@@ -1871,24 +1807,33 @@ void btrcWebDomTableAddColumn(int table, int column, const char* title, double w
         return;
     }
     (void)((view->columns = columns));
-    int __btrc_call_operand_3;
-    unsigned int __btrc_call_operand_4;
-    double __btrc_call_operand_5;
-    char* __btrc_call_operand_6;
-    Column __btrc_call_result_7;
-    (void)((__btrc_call_operand_3 = column));
-    (void)((__btrc_call_operand_4 = flags));
-    (void)((__btrc_call_operand_5 = ((width > 0.0) ? width : 120.0)));
-    const char* __btrc_call_result_8;
-    (void)((__btrc_call_result_8 = webViewText(title)));
-    (void)((__btrc_call_operand_6 = copied(__btrc_call_result_8)));
-    (void)((__btrc_call_result_7 = (Column){.id = __btrc_call_operand_3, .flags = __btrc_call_operand_4, .width = __btrc_call_operand_5, .title = __btrc_call_operand_6}));
-    Column entry = __btrc_call_result_7;
-    Column* __btrc_storage_receiver_9;
-    int __btrc_storage_index_10;
-    (void)(((__btrc_storage_receiver_9 = columns), (__btrc_storage_index_10 = view->columnCount), (__btrc_storage_receiver_9[__btrc_storage_index_10] = entry)));
+    Column entry = (Column){.id = column, .flags = flags};
+    Column* __btrc_storage_receiver_3;
+    int __btrc_storage_index_4;
+    (void)(((__btrc_storage_receiver_3 = columns), (__btrc_storage_index_4 = view->columnCount), (__btrc_storage_receiver_3[__btrc_storage_index_4] = entry)));
     (void)((view->columnCount++));
-    (void)(tableColumns(view));
+    double extent = ((width > 0.0) ? width : 120.0);
+    double __btrc_update_old_5;
+    double __btrc_update_rhs_6;
+    double __btrc_update_new_7;
+    (void)(((__btrc_update_old_5 = view->tableWidth), (__btrc_update_rhs_6 = extent), (__btrc_update_new_7 = (__btrc_update_old_5 + __btrc_update_rhs_6)), (view->tableWidth = __btrc_update_new_7), __btrc_update_new_7));
+    int __btrc_call_operand_8;
+    int __btrc_call_operand_9;
+    const char* __btrc_call_operand_10;
+    double __btrc_call_operand_11;
+    int __btrc_call_operand_12;
+    int __btrc_call_operand_13;
+    double __btrc_call_operand_14;
+    const char* __btrc_call_operand_15;
+    (void)((__btrc_call_operand_8 = table));
+    (void)((__btrc_call_operand_9 = column));
+    (void)((__btrc_call_operand_10 = webViewText(title)));
+    (void)((__btrc_call_operand_11 = extent));
+    (void)((__btrc_call_operand_12 = ((((unsigned int)(flags & TABLE_EDITABLE)) != ((unsigned int)0u)) ? 1 : 0)));
+    (void)((__btrc_call_operand_13 = ((((unsigned int)(flags & TABLE_CHECK_BOX)) != ((unsigned int)0u)) ? 1 : 0)));
+    (void)((__btrc_call_operand_14 = view->tableWidth));
+    (void)((__btrc_call_operand_15 = columnSort(view, entry)));
+    (void)(btrcJsTableColumn(__btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11, __btrc_call_operand_12, __btrc_call_operand_13, __btrc_call_operand_14, __btrc_call_operand_15));
     return;
 }
 
@@ -2036,6 +1981,9 @@ void btrcWebDomTableSetRowCount(int table, int rows) {
         return;
     }
     (void)((view->rowCount = ((rows < 0) ? 0 : rows)));
+    if (view->rowCount < (view->frame.start + view->frame.size)) {
+        (void)((view->frame.reset = true));
+    }
     (void)(selectionResize(view));
     {
         int index = 0;
@@ -2085,26 +2033,47 @@ void btrcWebDomTableSetCell(int table, int row, int column, const char* text, co
     char* __btrc_call_operand_3;
     const char* __btrc_call_operand_4;
     int __btrc_call_result_5;
-    bool __btrc_cond_value_8;
-    __btrc_cond_value_8 = (!(!(cell->text == NULL)));
-    if (!__btrc_cond_value_8) {
+    bool __btrc_cond_value_11;
+    __btrc_cond_value_11 = (!(!(cell->text == NULL)));
+    if (!__btrc_cond_value_11) {
         (void)((__btrc_call_operand_3 = cell->text));
         (void)((__btrc_call_operand_4 = webViewText(text)));
         (void)((__btrc_call_result_5 = strcmp(__btrc_call_operand_3, __btrc_call_operand_4)));
-        __btrc_cond_value_8 = (!(!(__btrc_call_result_5 != 0)));
+        __btrc_cond_value_11 = (!(!(__btrc_call_result_5 != 0)));
     }
-    if (__btrc_cond_value_8) {
+    if (__btrc_cond_value_11) {
         char** __btrc_call_operand_6;
         const char* __btrc_call_operand_7;
         (void)((__btrc_call_operand_6 = (&cell->text)));
         (void)((__btrc_call_operand_7 = webViewText(text)));
         (void)(replace(__btrc_call_operand_6, __btrc_call_operand_7));
+        int __btrc_update_old_8;
+        int __btrc_update_rhs_9;
+        int __btrc_update_new_10;
+        (void)(((__btrc_update_old_8 = cell->changes), (__btrc_update_rhs_9 = CELL_TEXT), (__btrc_update_new_10 = (__btrc_update_old_8 | __btrc_update_rhs_9)), (cell->changes = __btrc_update_new_10), __btrc_update_new_10));
     }
     const char* wanted = (((symbol != NULL) && (symbol[0] != '\0')) ? symbol : NULL);
     if (((cell->symbol == NULL) != (wanted == NULL)) || ((wanted != NULL) && (strcmp(cell->symbol, wanted) != 0))) {
         (void)(replace((&cell->symbol), wanted));
+        int __btrc_update_old_12;
+        int __btrc_update_rhs_13;
+        int __btrc_update_new_14;
+        (void)(((__btrc_update_old_12 = cell->changes), (__btrc_update_rhs_13 = CELL_DRAWING), (__btrc_update_new_14 = (__btrc_update_old_12 | __btrc_update_rhs_13)), (cell->changes = __btrc_update_new_14), __btrc_update_new_14));
     }
-    (void)((cell->checked = checked));
+    if (cell->checked != checked) {
+        (void)((cell->checked = checked));
+        int __btrc_update_old_15;
+        int __btrc_update_rhs_16;
+        int __btrc_update_new_17;
+        (void)(((__btrc_update_old_15 = cell->changes), (__btrc_update_rhs_16 = CELL_CHECK), (__btrc_update_new_17 = (__btrc_update_old_15 | __btrc_update_rhs_16)), (cell->changes = __btrc_update_new_17), __btrc_update_new_17));
+    }
+    if (slot->stale) {
+        (void)((slot->resetCells = true));
+    }
+    if ((cell->changes == 0) && (!slot->resetCells)) {
+        return;
+    }
+    (void)((slot->cellsChanged = true));
     (void)((slot->stale = false));
     (void)(invalidateTable(view));
     return;
@@ -2123,6 +2092,7 @@ void btrcWebDomTableReloadRows(int table, int first, int count) {
                 RowSlot* slot = (&view->ring[index]);
                 if (((slot->row >= 0) && (slot->row >= first)) && (((long long)slot->row) < ((long long)end))) {
                     (void)((slot->stale = true));
+                    (void)((slot->resetCells = true));
                 }
             }
         }
@@ -2133,11 +2103,13 @@ void btrcWebDomTableReloadRows(int table, int first, int count) {
                 RowSlot* slot = slotOf(view, row);
                 if (slot != NULL) {
                     (void)((slot->stale = true));
+                    (void)((slot->resetCells = true));
                 }
             }
         }
     }
     (void)((view->askedFirst = (-1)));
+    (void)(invalidateTable(view));
     (void)(btrcWebDomTableShown(table, view->shownFirst, view->shownCount, 0));
     return;
 }
@@ -2244,9 +2216,23 @@ void btrcWebDomTableSetSort(int table, int column, bool ascending) {
     if ((view == NULL) || ((column == view->sortColumn) && (ascending == view->ascending))) {
         return;
     }
+    int previous = view->sortColumn;
     (void)((view->sortColumn = column));
     (void)((view->ascending = ascending));
-    (void)(btrcJsTableSort(table, column, (ascending ? 1 : 0)));
+    int index = 0;
+    btrc_Span_Column columns = (btrc_Span_Column){.data = view->columns, .length = ((size_t)view->columnCount)};
+    btrc_Span_Column __span_1 = columns;
+    for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
+        Column entry = __span_1.data[__i_2];
+        (void)(entry);
+        if ((entry.id == previous) || (entry.id == column)) {
+            const char* order = columnSort(view, entry);
+            if (order != NULL) {
+                (void)(btrcJsTableSort(table, index, order));
+            }
+        }
+        (void)((index++));
+    }
     return;
 }
 
@@ -2337,67 +2323,120 @@ static inline int frameSlot(int row, unsigned int size) {
     return ((int)(((uint32_t)row) % divisor));
 }
 
-static inline void bindFrameRow(View* view, int row, int rowHeight) {
+static inline void bindFrameCells(btrc_Span_BoundCell cells, RowSlot* slot, int base, int count, bool reset) {
+    {
+        int index = 0;
+        for (; (index < count); ((void)(index++))) {
+            Cell* cell = ((((slot == NULL) || slot->stale) || (index >= slot->cellCount)) ? NULL : (&slot->cells[index]));
+            BoundCell value;
+            (void)((value.changes = (reset ? ((CELL_TEXT | CELL_DRAWING) | CELL_CHECK) : ((cell == NULL) ? 0 : cell->changes))));
+            (void)((value.text = (((cell == NULL) || ((value.changes & CELL_TEXT) == 0)) ? NULL : cell->text)));
+            const char* __btrc_cond_value_1;
+            if (((cell == NULL) || (cell->symbol == NULL)) || ((value.changes & CELL_DRAWING) == 0)) {
+                __btrc_cond_value_1 = NULL;
+            } else {
+                const char* __btrc_call_result_2;
+                (void)((__btrc_call_result_2 = btrcSymbolDrawing(cell->symbol)));
+                __btrc_cond_value_1 = __btrc_call_result_2;
+            }
+            (void)((value.drawing = __btrc_cond_value_1));
+            (void)((value.checked = (((cell != NULL) && cell->checked) ? 1 : 0)));
+            btrc_Span_BoundCell __btrc_span_3;
+            size_t __btrc_span_index_4;
+            (void)(((__btrc_span_3 = cells), (__btrc_span_index_4 = ((size_t)(base + index))), (((__btrc_span_3.data != NULL) && (__btrc_span_index_4 < __btrc_span_3.length)) ? ((__btrc_span_3.data[__btrc_span_index_4] = value), true) : false)));
+            if (cell != NULL) {
+                (void)((cell->changes = 0));
+            }
+        }
+    }
+    if (slot != NULL) {
+        (void)((slot->cellsChanged = false));
+        (void)((slot->resetCells = false));
+    }
+    return;
+}
+
+static inline void bindFrameRow(View* view, int row, int rowHeight, bool reset) {
     TableFrame* frame = (&view->frame);
     btrc_Span_BoundRow rows = (btrc_Span_BoundRow){.data = frame->rows.data, .length = ((size_t)frame->rows.capacity)};
-    btrc_Span_BoundCell cells = (btrc_Span_BoundCell){.data = frame->cells.data, .length = ((size_t)frame->cells.capacity)};
-    BoundRow out;
-    const RowSlot* slot = slotOf(view, row);
+    int index = frameSlot(row, ((unsigned int)frame->size));
+    RowSlot* slot = slotOf(view, row);
     int depth = ((slot == NULL) ? 0 : (slot->depth & 65535));
+    BoundRow out;
     (void)((out.top = (((double)row) * ((double)rowHeight))));
     (void)((out.row = row));
-    int __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = frameSlot(row, ((unsigned int)frame->size))));
-    (void)((out.slot = __btrc_call_result_1));
-    bool __btrc_call_result_2;
-    (void)((__btrc_call_result_2 = selected(view, row)));
-    (void)((out.selected = (__btrc_call_result_2 ? 1 : 0)));
+    (void)((out.next = frame->head));
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = selected(view, row)));
+    (void)((out.selected = (__btrc_call_result_1 ? 1 : 0)));
     (void)((out.level = (depth + 1)));
     (void)((out.expanded = (((slot == NULL) || (!slot->expandable)) ? (-1) : (slot->expanded ? 1 : 0))));
     (void)((out.indent = (12 + (depth * 16))));
     (void)((out.anchored = ((view->anchor == row) ? 1 : 0)));
     (void)((out.ariaIndex = (((unsigned int)row) + 2u)));
-    btrc_Span_BoundRow __btrc_span_3;
-    size_t __btrc_span_index_4;
-    (void)(((__btrc_span_3 = rows), (__btrc_span_index_4 = ((size_t)frame->updates)), (((__btrc_span_3.data != NULL) && (__btrc_span_index_4 < __btrc_span_3.length)) ? ((__btrc_span_3.data[__btrc_span_index_4] = out), true) : false)));
-    int base = (frame->updates * view->columnCount);
-    {
-        int index = 0;
-        for (; (index < view->columnCount); ((void)(index++))) {
-            BoundCell value;
-            const Cell* cell = ((((slot == NULL) || slot->stale) || (index >= slot->cellCount)) ? NULL : (&slot->cells[index]));
-            (void)((value.text = ((cell == NULL) ? NULL : cell->text)));
-            const char* __btrc_cond_value_5;
-            if ((cell == NULL) || (cell->symbol == NULL)) {
-                __btrc_cond_value_5 = NULL;
-            } else {
-                const char* __btrc_call_result_6;
-                (void)((__btrc_call_result_6 = btrcSymbolDrawing(cell->symbol)));
-                __btrc_cond_value_5 = __btrc_call_result_6;
-            }
-            (void)((value.drawing = __btrc_cond_value_5));
-            (void)((value.checked = (((cell != NULL) && cell->checked) ? 1 : 0)));
-            btrc_Span_BoundCell __btrc_span_7;
-            size_t __btrc_span_index_8;
-            (void)(((__btrc_span_7 = cells), (__btrc_span_index_8 = ((size_t)(base + index))), (((__btrc_span_7.data != NULL) && (__btrc_span_index_8 < __btrc_span_7.length)) ? ((__btrc_span_7.data[__btrc_span_index_8] = value), true) : false)));
-        }
+    (void)((out.changes = 0));
+    BoundRow previous = out;
+    if (!reset) {
+        btrc_Span_BoundRow __btrc_span_2;
+        uint64_t __btrc_span_index_3;
+        BoundRow __btrc_span_fallback_4;
+        (void)((previous = ((__btrc_span_2 = rows), (__btrc_span_index_3 = ((size_t)index)), (__btrc_span_fallback_4 = out), (((__btrc_span_2.data != NULL) && (__btrc_span_index_3 < __btrc_span_2.length)) ? __btrc_span_2.data[__btrc_span_index_3] : __btrc_span_fallback_4))));
     }
-    (void)((frame->updates++));
+    if ((reset || (previous.row != row)) || (previous.top != out.top)) {
+        int __btrc_update_old_5;
+        int __btrc_update_rhs_6;
+        int __btrc_update_new_7;
+        (void)(((__btrc_update_old_5 = out.changes), (__btrc_update_rhs_6 = ROW_POSITION), (__btrc_update_new_7 = (__btrc_update_old_5 | __btrc_update_rhs_6)), (out.changes = __btrc_update_new_7), __btrc_update_new_7));
+    }
+    if (reset || (previous.selected != out.selected)) {
+        int __btrc_update_old_8;
+        int __btrc_update_rhs_9;
+        int __btrc_update_new_10;
+        (void)(((__btrc_update_old_8 = out.changes), (__btrc_update_rhs_9 = ROW_SELECTED), (__btrc_update_new_10 = (__btrc_update_old_8 | __btrc_update_rhs_9)), (out.changes = __btrc_update_new_10), __btrc_update_new_10));
+    }
+    if (reset || (previous.anchored != out.anchored)) {
+        int __btrc_update_old_11;
+        int __btrc_update_rhs_12;
+        int __btrc_update_new_13;
+        (void)(((__btrc_update_old_11 = out.changes), (__btrc_update_rhs_12 = ROW_ANCHOR), (__btrc_update_new_13 = (__btrc_update_old_11 | __btrc_update_rhs_12)), (out.changes = __btrc_update_new_13), __btrc_update_new_13));
+    }
+    if (view->outline && ((reset || (previous.level != out.level)) || (previous.expanded != out.expanded))) {
+        int __btrc_update_old_14;
+        int __btrc_update_rhs_15;
+        int __btrc_update_new_16;
+        (void)(((__btrc_update_old_14 = out.changes), (__btrc_update_rhs_15 = ROW_OUTLINE), (__btrc_update_new_16 = (__btrc_update_old_14 | __btrc_update_rhs_15)), (out.changes = __btrc_update_new_16), __btrc_update_new_16));
+    }
+    bool refresh = ((reset || (previous.row != row)) || ((slot != NULL) && slot->resetCells));
+    if (refresh || ((slot != NULL) && slot->cellsChanged)) {
+        int __btrc_update_old_17;
+        int __btrc_update_rhs_18;
+        int __btrc_update_new_19;
+        (void)(((__btrc_update_old_17 = out.changes), (__btrc_update_rhs_18 = ROW_CELLS), (__btrc_update_new_19 = (__btrc_update_old_17 | __btrc_update_rhs_18)), (out.changes = __btrc_update_new_19), __btrc_update_new_19));
+        btrc_Span_BoundCell cells = (btrc_Span_BoundCell){.data = frame->cells.data, .length = ((size_t)frame->cells.capacity)};
+        (void)(bindFrameCells(cells, slot, (index * view->columnCount), view->columnCount, refresh));
+    }
+    btrc_Span_BoundRow __btrc_span_20;
+    size_t __btrc_span_index_21;
+    if ((out.changes != 0) && ((__btrc_span_20 = rows), (__btrc_span_index_21 = ((size_t)index)), (((__btrc_span_20.data != NULL) && (__btrc_span_index_21 < __btrc_span_20.length)) ? ((__btrc_span_20.data[__btrc_span_index_21] = out), true) : false))) {
+        (void)((frame->head = index));
+    }
     return;
 }
 
-const TableFrame* btrcWebDomTableFrame(int table, double top, int height, int rowHeight, int dirty, int editing) {
+const TableFrame* btrcWebDomTableFrame(int table, double top, int height, int rowHeight, int editing) {
     View* view = viewOf(table, KIND_TABLE);
     if ((view == NULL) || ((rowHeight != 32) && (rowHeight != 48))) {
         return NULL;
     }
     TableFrame* frame = (&view->frame);
     TableViewport area = tableViewport(view->rowCount, top, height, rowHeight);
-    bool rebind = (((dirty != 0) || view->invalidated) || (frame->size != area.size));
+    bool reset = (((frame->reset || (frame->size != area.size)) || (frame->columns != view->columnCount)) || (frame->rowHeight != rowHeight));
+    bool rebind = (reset || view->invalidated);
     (void)((view->invalidated = false));
     bool __btrc_call_result_1;
     (void)((__btrc_call_result_1 = reserveFrame(frame, area.size, view->columnCount)));
     if (!__btrc_call_result_1) {
+        (void)((frame->reset = true));
         return NULL;
     }
     int direction = ((top > frame->top) ? 1 : ((top < frame->top) ? (-1) : 0));
@@ -2423,12 +2462,15 @@ const TableFrame* btrcWebDomTableFrame(int table, double top, int height, int ro
     (void)((__btrc_call_result_3 = (__btrc_call_operand_2->active = __btrc_cond_value_4)));
     (void)(__btrc_call_result_3);
     (void)((frame->size = area.size));
-    (void)((frame->updates = 0));
+    (void)((frame->columns = view->columnCount));
+    (void)((frame->rowHeight = rowHeight));
+    (void)((frame->reset = false));
+    (void)((frame->head = (-1)));
     {
         int row = area.start;
         for (; (row < end); ((void)(row++))) {
             if ((rebind || (row < frame->start)) || (row >= (frame->start + area.size))) {
-                (void)(bindFrameRow(view, row, rowHeight));
+                (void)(bindFrameRow(view, row, rowHeight, reset));
             }
         }
     }
@@ -2446,7 +2488,8 @@ double btrcWebDomTableRevealTop(int row, int rowHeight, int height, double scrol
     return ((bottom > (scroll + ((double)height))) ? (bottom - ((double)height)) : scroll);
 }
 
-static inline void webTableClicked(int table, int row, int modifiers, int clicks) {
+void btrcWebDomTableClicked(int table, int row, int column, int modifiers, int clicks) {
+    (void)(column);
     View* view = viewOf(table, KIND_TABLE);
     if (((view == NULL) || (row < 0)) || (row >= view->rowCount)) {
         return;
@@ -2597,6 +2640,11 @@ void btrcWebDomTableToggled(int table, int row, int column) {
     bool now = (!(((slot != NULL) && (index < slot->cellCount)) && slot->cells[index].checked));
     if ((slot != NULL) && (index < slot->cellCount)) {
         (void)((slot->cells[index].checked = now));
+        int __btrc_update_old_1;
+        int __btrc_update_rhs_2;
+        int __btrc_update_new_3;
+        (void)(((__btrc_update_old_1 = slot->cells[index].changes), (__btrc_update_rhs_2 = CELL_CHECK), (__btrc_update_new_3 = (__btrc_update_old_1 | __btrc_update_rhs_2)), (slot->cells[index].changes = __btrc_update_new_3), __btrc_update_new_3));
+        (void)((slot->cellsChanged = true));
     }
     (void)(invalidateTable(view));
     (void)(push(view, VIEW_TABLE_TOGGLED, row, column, 0.0, 0.0, (now ? 1 : 0), NULL));
@@ -2783,7 +2831,7 @@ const PopupPosition* btrcWebDomPopoverPosition(int popover, double x, double y, 
 }
 
 int btrcWebDomPopoverCreate(void) {
-    (void)(btrcJsViewsInstall());
+    (void)(installViews());
     View* view = viewNew(KIND_POPOVER);
     if (view == NULL) {
         return 0;
@@ -2857,7 +2905,7 @@ int btrcWebDomDialogCreate(int window, const char* title) {
     if (window <= 0) {
         return 0;
     }
-    (void)(btrcJsViewsInstall());
+    (void)(installViews());
     View* view = viewNew(KIND_DIALOG);
     if (view == NULL) {
         return 0;
@@ -2958,7 +3006,7 @@ static inline Tab* tabOf(View* view, int tab) {
 }
 
 int btrcWebDomTabsCreate(int style) {
-    (void)(btrcJsViewsInstall());
+    (void)(installViews());
     View* view = viewNew(KIND_TABS);
     if (view == NULL) {
         return 0;
@@ -3194,28 +3242,21 @@ static inline const char* webBackdropIssue(int window, int kind) {
 }
 
 bool btrcWebDomWindowSetBackdrop(int window, int kind) {
-    WebRegistry* __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = webRegistry()));
-    char* limitation = __btrc_call_result_1->limitation;
     const char* issue = webBackdropIssue(window, kind);
-    if (issue == NULL) {
-        char* __btrc_storage_receiver_2;
-        int __btrc_storage_index_3;
-        (void)(((__btrc_storage_receiver_2 = limitation), (__btrc_storage_index_3 = 0), (__btrc_storage_receiver_2[__btrc_storage_index_3] = 0)));
-        return true;
-    }
-    char* __btrc_call_operand_4;
-    const char* __btrc_call_operand_5;
-    size_t __btrc_call_operand_6;
-    void* __btrc_call_result_7;
-    (void)(((__btrc_call_operand_4 = limitation), (__btrc_call_operand_5 = issue), (__btrc_call_operand_6 = (strlen(issue) + ((size_t)1))), (__btrc_call_result_7 = memcpy(__btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6)), __btrc_call_result_7));
-    return false;
+    WebRegistry* __btrc_call_operand_1;
+    const char* __btrc_call_result_2;
+    (void)((__btrc_call_operand_1 = webRegistry()));
+    (void)((__btrc_call_result_2 = (__btrc_call_operand_1->limitation = issue)));
+    (void)(__btrc_call_result_2);
+    return (issue == NULL);
 }
 
 const char* btrcWebDomBackdropLimitation(void) {
     WebRegistry* __btrc_call_result_1;
     (void)((__btrc_call_result_1 = webRegistry()));
-    return __btrc_call_result_1->limitation;
+    const char* __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = webViewText(__btrc_call_result_1->limitation)));
+    return __btrc_call_result_2;
 }
 
 void btrcWebDomViewDestroy(int element) {
@@ -3231,20 +3272,7 @@ void btrcWebDomViewDestroy(int element) {
         }
     }
     (void)(free(view->items));
-    {
-        int index = 0;
-        for (; (index < view->navCount); ((void)(index++))) {
-            (void)(free(view->nav[index].label));
-            (void)(free(view->nav[index].symbol));
-        }
-    }
     (void)(free(view->nav));
-    {
-        int index = 0;
-        for (; (index < view->columnCount); ((void)(index++))) {
-            (void)(free(view->columns[index].title));
-        }
-    }
     (void)(free(view->columns));
     {
         int index = 0;
@@ -3279,4 +3307,18 @@ void btrcWebDomViewDestroy(int element) {
     (void)(memset(view, 0, sizeof(View)));
     (void)(btrcWebDomElementDestroy(element));
     return;
+}
+
+static inline bool WebDomViewsPolicy___btrc_span_copy_from_btrc_Span_char(btrc_Span_char dst, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 src) {
+    if ((((dst.data == NULL) && (dst.length != 0)) || ((src.data == NULL) && (src.length != 0))) || (src.length > dst.length)) {
+        return false;
+    }
+    if (src.length == 0) {
+        return true;
+    }
+    if (src.length > (((size_t)(-1)) / sizeof(char))) {
+        return false;
+    }
+    (void)(memmove(dst.data, src.data, (src.length * sizeof(char))));
+    return true;
 }

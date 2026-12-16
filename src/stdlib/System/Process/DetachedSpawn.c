@@ -67,8 +67,9 @@ static int detachedArgumentError(int memory) {
 	return detachedFail(DETACHED_ARGUMENTS, memory ? ERROR_NOT_ENOUGH_MEMORY : ERROR_INVALID_PARAMETER);
 }
 
-static int detachedNoMemory(void) { return ERROR_NOT_ENOUGH_MEMORY; }
-static bool detachedJobDenied(int error) { return error == ERROR_ACCESS_DENIED; }
+_Static_assert(DSW_DENIED == ERROR_ACCESS_DENIED && DSW_NO_MEMORY == ERROR_NOT_ENOUGH_MEMORY &&
+	DSW_DIRECTORY == FILE_ATTRIBUTE_DIRECTORY && DSW_NOT_DIRECTORY == ERROR_DIRECTORY,
+	"detached process Windows constants");
 
 static int detachedBuildEnvironment(unsigned short *inherited, DetachedLaunch *launch) {
 	BtrcWindowsEnvironment environment = {0};
@@ -78,27 +79,12 @@ static int detachedBuildEnvironment(unsigned short *inherited, DetachedLaunch *l
 	return reason;
 }
 
-static int detachedCheckDirectory(const unsigned short *directory) {
-	DWORD kind = GetFileAttributesW(directory);
-	if (kind == INVALID_FILE_ATTRIBUTES) { return (int)GetLastError(); }
-	return kind & FILE_ATTRIBUTE_DIRECTORY ? 0 : ERROR_DIRECTORY;
-}
-
-static uintptr_t detachedOpen(const char *path, int input) {
+static uintptr_t detachedFile(const unsigned short *path, bool input) {
 	SECURITY_ATTRIBUTES inherit = {sizeof(SECURITY_ATTRIBUTES), NULL, TRUE};
-	wchar_t *wide = NULL;
-	if (path[0] && wos_widen(path, &wide) != 0) {
-		SetLastError(ERROR_NOT_ENOUGH_MEMORY);
-		return 0;
-	}
-	HANDLE stream = CreateFileW(wide ? wide : L"NUL", input ? GENERIC_READ : FILE_APPEND_DATA | SYNCHRONIZE,
+	HANDLE stream = CreateFileW(path ? path : L"NUL", input ? GENERIC_READ : FILE_APPEND_DATA | SYNCHRONIZE,
 		FILE_SHARE_READ | FILE_SHARE_WRITE | (input ? 0 : FILE_SHARE_DELETE), &inherit,
 		input ? OPEN_EXISTING : OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-	DWORD saved = GetLastError();
-	free(wide);
-	if (stream != INVALID_HANDLE_VALUE) { return (uintptr_t)stream; }
-	SetLastError(saved);
-	return 0;
+	return stream == INVALID_HANDLE_VALUE ? 0 : (uintptr_t)stream;
 }
 
 static int detachedStreamError(void) { return (int)GetLastError(); }
@@ -170,28 +156,14 @@ static int detachedArgumentError(int memory) {
 	return detachedFail(DETACHED_ARGUMENTS, memory ? ENOMEM : EINVAL);
 }
 
-/* Moves a descriptor to 3 or above, close-on-exec, so a parent with a closed
- * standard stream cannot have it overwritten by dup2 in the child. */
-static int aboveStandard(int descriptor) {
-	if (descriptor < 0 || descriptor > 2) { return descriptor; }
-	int moved = fcntl(descriptor, F_DUPFD_CLOEXEC, 3);
-	int saved = errno;
-	close(descriptor);
-	errno = saved;
-	return moved;
-}
-
-static uintptr_t detachedOpen(const char *path, int input) {
-	int fd = path[0] ? open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600)
-		: open("/dev/null", (input ? O_RDONLY : O_WRONLY) | O_CLOEXEC);
-	fd = aboveStandard(fd);
-	return fd < 0 ? 0 : (uintptr_t)fd;
-}
-
-static int detachedStreamError(void) { return errno; }
 static void detachedClose(uintptr_t stream) { close((int)stream); }
 
 #if defined(__APPLE__) && TARGET_OS_IPHONE
+static DetachedStream detachedOpen(const char *path, bool input) {
+	(void)path;
+	(void)input;
+	return (DetachedStream){0, ENOTSUP};
+}
 static int detachedPrepare(DetachedLaunch *launch) {
 	(void)launch;
 	return detachedFail(DETACHED_START, ENOTSUP);
@@ -210,23 +182,30 @@ static int detachedMissingChild(void) { return ECHILD; }
 static bool detachedInterrupted(void) { return errno == EINTR; }
 static void detachedExit(int status) { _exit(status); }
 
-static int detachedPipe(DetachedPipe *reports) {
-	int pair[2];
+static int detachedStreamError(void) { return errno; }
+
+static int detachedFile(const char *path, bool input) {
+	return path[0] ? open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600)
+		: open("/dev/null", (input ? O_RDONLY : O_WRONLY) | O_CLOEXEC);
+}
+
+static int detachedDuplicate(int descriptor) { return fcntl(descriptor, F_DUPFD_CLOEXEC, 3); }
+
+static int detachedPipePair(int *pair) {
 #if defined(__linux__)
-	if (pipe2(pair, O_CLOEXEC) != 0) { return -1; }
+	return pipe2(pair, O_CLOEXEC);
 #else
-	if (pipe(pair) != 0) { return -1; }
+	return pipe(pair);
 #endif
-	reports->reader = pair[0];
-	reports->writer = pair[1];
-#if !defined(__linux__)
-	/* A leaked writer would make the caller wait until the program exits. */
-	if (fcntl(pair[0], F_SETFD, FD_CLOEXEC) < 0 || fcntl(pair[1], F_SETFD, FD_CLOEXEC) < 0) { return -1; }
+}
+
+static bool detachedSeal(int descriptor) {
+#if defined(__linux__)
+	(void)descriptor;
+	return true; /* pipe2 sets this atomically. */
+#else
+	return fcntl(descriptor, F_SETFD, FD_CLOEXEC) == 0;
 #endif
-	reports->reader = aboveStandard(pair[0]);
-	if (reports->reader < 0) { return -1; }
-	reports->writer = aboveStandard(pair[1]);
-	return reports->writer < 0 ? -1 : 0;
 }
 
 static uint64_t detachedLimit(void) {

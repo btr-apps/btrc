@@ -71,12 +71,12 @@ static int nativePath(BtrcIpcListener *listener, const char *path, size_t size, 
 static int listenerInspect(BtrcIpcListener *listener, int *systemError);
 static int listenerRemove(BtrcIpcListener *listener, int *systemError);
 
-static int listenerProbe(const char *path, int *systemError) {
-	SOCKET probe = newSocket();
-	if (probe == INVALID_SOCKET) {
-		*systemError = WSAGetLastError();
-		return -1;
-	}
+static int64_t openSocket(int *systemError);
+static int64_t openProbe(int *systemError) { return openSocket(systemError); }
+
+static int probeEndpoint(int64_t socketId, const char *path, int *systemError) {
+	(void)systemError;
+	SOCKET probe = (SOCKET)socketId;
 	SOCKADDR_UN address;
 	fillAddress(path, &address);
 	int connected = connect(probe, (struct sockaddr *)&address, (int)sizeof address) == 0;
@@ -84,7 +84,6 @@ static int listenerProbe(const char *path, int *systemError) {
 		WSAPOLLFD entry = {probe, POLLOUT, 0};
 		connected = WSAPoll(&entry, 1, 250) == 1 && (entry.revents & POLLOUT) != 0;
 	}
-	closesocket(probe);
 	return connected;
 }
 
@@ -164,14 +163,16 @@ static int checkPeer(int64_t socketId, int *systemError) {
 
 int btrcIpcPlatformHandleBytes(void) { return 8; }
 
-void *btrcIpcPlatformPeerOpen(int descriptor, int *failed, int *systemError) {
-	*failed = 0;
+static int configurePeer(int descriptor, int *systemError) {
 	u_long on = 1;
 	if (ioctlsocket((SOCKET)descriptor, FIONBIO, &on) != 0) {
-		*failed = 1;
 		*systemError = WSAGetLastError();
-		return NULL;
+		return 1;
 	}
+	return 0;
+}
+
+static void *peerProcess(int descriptor) {
 	/* Without the peer's process the session still carries bytes; only a
 	 * send with handles fails. */
 	int foreign = 0;
@@ -182,6 +183,7 @@ void btrcIpcPlatformPeerClose(void *peer) {
 	if (peer != NULL) { CloseHandle((HANDLE)peer); }
 }
 
+static void receivedDescriptor(int descriptor) { (void)descriptor; }
 static int shareDenied(void) { return ERROR_ACCESS_DENIED; }
 
 static int shareHandle(void *peer, long long handle, uint64_t *wire, int *systemError) {
@@ -293,6 +295,7 @@ static int pollEvents(void *entries, int index) { return ((WSAPOLLFD *)entries)[
 static int pollErrors(void) { return POLLERR | POLLHUP | POLLNVAL; }
 static int pollWritable(void) { return POLLWRNORM; }
 
+static int openPair(int *first, int *second, int *systemError);
 #include "../SessionPlatformPolicy.generated.h"
 
 static int nativePath(BtrcIpcListener *listener, const char *path, size_t size, int *systemError) {
@@ -316,7 +319,7 @@ static int listenerRemove(BtrcIpcListener *listener, int *systemError) {
 
 /* Windows has no socketpair: a listener at a fresh temporary path, one
  * connection to it, and the path removed at once. */
-int btrcIpcSessionPairDescriptors(int *first, int *second, int *systemError) {
+static int openPair(int *first, int *second, int *systemError) {
 	static _Atomic unsigned int counter;
 	char directory[MAX_PATH];
 	DWORD length = GetTempPathA((DWORD)sizeof directory, directory);
@@ -335,7 +338,7 @@ int btrcIpcSessionPairDescriptors(int *first, int *second, int *systemError) {
 	int bound = 0;
 	int result = temporaryPair(&entry, path, first, second, &bound, systemError);
 	if (bound) { DeleteFileA(path); }
-	return result;
+	return result == 0 ? 1 : -1;
 }
 
 int btrcIpcPlatformWait(int descriptor, int writing, int timeoutMilliseconds, int *systemError) {

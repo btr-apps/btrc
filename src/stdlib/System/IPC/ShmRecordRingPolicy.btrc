@@ -17,15 +17,14 @@
 @noThrow void btrcShmPlatformDoorbellDrain(int end);
 @noThrow uint64_t btrcShmPlatformNowMilliseconds();
 @noThrow int shmAttachRole(void* view, int consumer, int doorbell);
-@noThrow int shmRecordAbsent(void* base, size_t bytes);
+@noThrow Atomic<uint64_t>* shmRecordMagic(void* base, size_t bytes);
 @noThrow uint32_t shmRecordBytes(void* view);
 @noThrow int shmReadRecord(void* view, char* record);
-@noThrow int shmSlotKind(void* view, int index);
-@noThrow int shmClaimWake(void* view);
+@noThrow Atomic<uint64_t>* shmInactiveSlotState(void* view, int index);
+@noThrow Atomic<uint32_t>* shmParked(void* view);
 @noThrow void* calloc(size_t count, size_t width);
 @noThrow void free(void* address);
-@noThrow void* memcpy(void* destination, const void* source, size_t bytes);
-@noThrow void* memset(void* destination, int value, size_t bytes);
+@noThrow size_t btrcRecordRingRegionBytes(uint32_t recordBytes, uint32_t capacity);
 
 enum {
 	RECORD_ABSENT = 4, RECORD_SYSTEM = 6, RECORD_FORMAT = 7, RECORD_TAKEN = 8, RECORD_MEMORY = 9,
@@ -60,7 +59,8 @@ int recordBind(struct ShmRecordEndpoint* endpoint, void* base, size_t bytes, uin
 		endpoint->consumer = 1;
 	}
 	if (btrcRecordRingView(base, bytes, endpoint->view) == 0) {
-		return shmRecordAbsent(base, bytes) ? RECORD_ABSENT : RECORD_FORMAT;
+		var magic = shmRecordMagic(base, bytes);
+		return magic != null && magic[0].load(MemoryOrder.SEQ_CST) == 0 ? RECORD_ABSENT : RECORD_FORMAT;
 	}
 	if (endpoint->consumer == 0) {
 		endpoint->scratch = (char*)calloc((size_t)1, (size_t)shmRecordBytes(endpoint->view));
@@ -82,7 +82,9 @@ int recordBind(struct ShmRecordEndpoint* endpoint, void* base, size_t bytes, uin
 @noThrow
 void recordDetach(struct ShmRecordEndpoint* endpoint) {
 	btrcRecordRingDetach(endpoint->view);
-	if (endpoint->consumer == 0 && shmClaimWake(endpoint->view) != 0) {
+	if (endpoint->consumer != 0) { return; }
+	var parked = shmParked(endpoint->view);
+	if (parked[0].exchange(0U, MemoryOrder.SEQ_CST) != 0U) {
 		btrcRecordRingRingDoorbell((long long)endpoint->producerBell);
 	}
 }
@@ -101,7 +103,9 @@ int recordPeer(struct ShmRecordEndpoint* endpoint) {
 	int limit = endpoint->consumer ? RECORD_SLOT_COUNT : 0;
 	int state = RECORD_FREE;
 	for (int i = first; i < limit; i++) {
-		int kind = shmSlotKind(endpoint->view, i);
+		var slot = shmInactiveSlotState(endpoint->view, i);
+		if (slot == null) { return RECORD_ALIVE; }
+		int kind = (int)(slot[0].load(MemoryOrder.SEQ_CST) >> 32);
 		if (kind == RECORD_ALIVE || kind == RECORD_ATTACHING) { return RECORD_ALIVE; }
 		if (kind == RECORD_CLOSED && state == RECORD_FREE) { state = RECORD_CLOSED; }
 		if (kind != RECORD_FREE && kind != RECORD_CLOSED) { state = RECORD_GONE; }
@@ -116,8 +120,10 @@ int recordWrite(struct ShmRecordEndpoint* endpoint, const char* record, int leng
 	if (length < 0 || (uint32_t)length > bytes) { return RECORD_TOO_LARGE; }
 	const char* whole = record;
 	if ((uint32_t)length < bytes) {
-		if (length != 0) { memcpy(endpoint->scratch, record, (size_t)length); }
-		memset(endpoint->scratch + length, 0, (size_t)(bytes - (uint32_t)length));
+		var scratch = Span(endpoint->scratch, (size_t)bytes);
+		var payload = Span(record, (size_t)length);
+		if (!scratch.copyFrom(payload)) { return RECORD_TOO_LARGE; }
+		scratch.sliceFromOrEmpty(payload.length).fill((char)0);
 		whole = endpoint->scratch;
 	}
 	int written = btrcRecordRingTryWrite(endpoint->view, whole);
@@ -168,4 +174,83 @@ int recordRead(struct ShmRecordEndpoint* endpoint, char* record, int timeoutMill
 		}
 		btrcRecordRingUnpark(endpoint->view);
 	}
+}
+
+// The host embeds the endpoint beside its atomic reference count and
+// native view. The mapping outlives the endpoint until the last release.
+struct BtrcShmRecordRing;
+@noThrow struct ShmRecordEndpoint* shmEndpoint(struct BtrcShmRecordRing* ring);
+@noThrow void* shmRecordBase(struct BtrcShmRecordRing* ring, size_t* bytes);
+@noThrow Atomic<int>* shmReferences(struct BtrcShmRecordRing* ring);
+@noThrow void recordRelease(struct BtrcShmRecordRing* ring);
+
+@noThrow
+struct BtrcShmRecordRing* recordAttach(void* mapped, uint32_t recordBytes, uint32_t capacity, int multiProducer, int doorbell) {
+	if (mapped == null) { return null; }
+	var ring = (struct BtrcShmRecordRing*)mapped;
+	size_t bytes = 0;
+	var base = shmRecordBase(ring, &bytes);
+	int systemError = 0;
+	int error = recordBind(shmEndpoint(ring), base, bytes, recordBytes, capacity, multiProducer, doorbell, &systemError);
+	return (struct BtrcShmRecordRing*)shmFinish(ring, error, systemError);
+}
+
+@noThrow
+struct BtrcShmRecordRing* recordCreate(int operation, const char* name, int recordBytes, int capacity, int multiProducer, int doorbell) {
+	var width = (uint32_t)recordBytes;
+	var slots = (uint32_t)capacity;
+	var mapped = recordMap(operation, name, -1, btrcRecordRingRegionBytes(width, slots));
+	return recordAttach(mapped, width, slots, multiProducer, doorbell);
+}
+
+@noThrow
+struct BtrcShmRecordRing* btrcShmRecordRingCreate(int recordBytes, int capacity, int multiProducer, int doorbell) {
+	return recordCreate(RECORD_CREATE_SHARED, null, recordBytes, capacity, multiProducer, doorbell);
+}
+
+@noThrow
+struct BtrcShmRecordRing* btrcShmRecordRingCreateNamed(const char* name, int recordBytes, int capacity, int multiProducer, int doorbell) {
+	return recordCreate(RECORD_CREATE_NAMED, name, recordBytes, capacity, multiProducer, doorbell);
+}
+
+@noThrow
+struct BtrcShmRecordRing* btrcShmRecordRingOpenNamed(const char* name, int doorbell) {
+	return recordAttach(recordMap(RECORD_OPEN_NAMED, name, -1, (size_t)0), 0u, 0u, 0, doorbell);
+}
+
+@noThrow
+struct BtrcShmRecordRing* btrcShmRecordRingOpenProducer(int region, int doorbell) {
+	return recordAttach(recordMap(RECORD_OPEN_SHARED, null, region, (size_t)0), 0u, 0u, 0, doorbell);
+}
+
+@noThrow
+void btrcShmRecordRingRetain(struct BtrcShmRecordRing* ring) {
+	if (ring == null) { return; }
+	var references = shmReferences(ring);
+	references[0].fetchAdd(1, MemoryOrder.RELAXED);
+}
+
+@noThrow
+void btrcShmRecordRingClose(struct BtrcShmRecordRing* ring) {
+	if (ring == null) { return; }
+	var references = shmReferences(ring);
+	if (references[0].fetchSub(1, MemoryOrder.ACQ_REL) != 1) { return; }
+	recordDetach(shmEndpoint(ring));
+	recordRelease(ring);
+}
+
+@noThrow int btrcShmRecordRingProducerDoorbell(struct BtrcShmRecordRing* ring) { return shmEndpoint(ring)->producerBell; }
+@noThrow int btrcShmRecordRingConsumerDoorbell(struct BtrcShmRecordRing* ring) { return shmEndpoint(ring)->consumerBell; }
+@noThrow int btrcShmRecordRingPeerState(struct BtrcShmRecordRing* ring) { return recordPeer(shmEndpoint(ring)); }
+
+@noThrow int btrcShmRecordRingTryWrite(struct BtrcShmRecordRing* ring, const char* record, int length) {
+	return recordWrite(shmEndpoint(ring), record, length);
+}
+@noThrow int btrcShmRecordRingTryRead(struct BtrcShmRecordRing* ring, char* record) {
+	return recordTryRead(shmEndpoint(ring), record);
+}
+@noThrow int btrcShmRecordRingPrepareWait(struct BtrcShmRecordRing* ring) { return recordPrepareWait(shmEndpoint(ring)); }
+@noThrow void btrcShmRecordRingAcknowledgeWake(struct BtrcShmRecordRing* ring) { recordAcknowledge(shmEndpoint(ring)); }
+@noThrow int btrcShmRecordRingRead(struct BtrcShmRecordRing* ring, char* record, int timeoutMilliseconds) {
+	return recordRead(shmEndpoint(ring), record, timeoutMilliseconds);
 }

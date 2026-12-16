@@ -532,11 +532,11 @@ def test_mutex_selects_exact_managed_lifetime_callback_domain():
         }
     """)
 
-    assert "static void __btrc_mutex_arc_retain(" in class_generated
-    assert "static void __btrc_mutex_arc_release(" in class_generated
+    assert "static inline void __btrc_mutex_arc_retain(" in class_generated
+    assert "static inline void __btrc_mutex_arc_release(" in class_generated
     assert "__btrc_mutex_string_retain" not in class_generated
-    assert "static void __btrc_mutex_string_retain(" in string_generated
-    assert "static void __btrc_mutex_string_release(" in string_generated
+    assert "static inline void __btrc_mutex_string_retain(" in string_generated
+    assert "static inline void __btrc_mutex_string_release(" in string_generated
     assert "__btrc_mutex_arc_retain" not in string_generated
 
 

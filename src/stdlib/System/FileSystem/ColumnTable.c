@@ -63,6 +63,7 @@ _Static_assert(offsetof(TableHeader, data) + offsetof(ColumnData, columns) == 12
 _Static_assert(sizeof(TableHeader) <= TableFormatLimits_TABLE_HEADER_BYTES, "table header layout");
 
 _Static_assert((int)TABLE_OK == BTRC_COLUMN_ERROR_NONE && (int)TABLE_SCHEMA == BTRC_COLUMN_ERROR_SCHEMA &&
+	(int)TABLE_ABSENT == BTRC_COLUMN_ERROR_ABSENT &&
 	(int)TABLE_FORMAT == BTRC_COLUMN_ERROR_FORMAT && (int)TABLE_MISMATCH == BTRC_COLUMN_ERROR_MISMATCH &&
 	(int)TABLE_LOCKED == BTRC_COLUMN_ERROR_LOCKED && (int)TABLE_SYSTEM == BTRC_COLUMN_ERROR_SYSTEM &&
 	(int)TABLE_MEMORY == BTRC_COLUMN_ERROR_MEMORY && (int)TABLE_RANGE == BTRC_COLUMN_ERROR_RANGE,
@@ -87,21 +88,10 @@ static ColumnState *tableState(BtrcColumnTable *table) { return &table->state; }
 static char *tablePath(BtrcColumnTable *table) { return table->path; }
 static TableHeader *tableHeader(BtrcColumnTable *table) { return (TableHeader *)(void *)table->state.base; }
 
-static _Thread_local int tableLastError;
-static _Thread_local int tableSystemError;
+static _Thread_local ColumnFailure failure;
+static ColumnFailure *tableStatus(void) { return &failure; }
 
-static BtrcColumnTable *tableFail(int error, int systemError) {
-	tableLastError = error;
-	tableSystemError = systemError;
-	return NULL;
-}
-
-int btrcColumnTableLastError(void) { return tableLastError; }
-int btrcColumnTableSystemError(void) { return tableSystemError; }
-
-static int tableSystemCode(void) { return tableSystemError; }
-
-static int lastSystemError(void) {
+static int tableNativeError(void) {
 #if defined(_WIN32)
 	return (int)GetLastError();
 #else
@@ -149,84 +139,65 @@ static int tableOpenFile(ColumnState *state, const char *path, int create) {
 	DWORD error = GetLastError();
 	free(wide);
 	if (file == INVALID_HANDLE_VALUE) {
-		tableSystemError = (int)error;
-		if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) { return BTRC_COLUMN_ERROR_ABSENT; }
-		return error == ERROR_SHARING_VIOLATION ? BTRC_COLUMN_ERROR_LOCKED : BTRC_COLUMN_ERROR_SYSTEM;
+		if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) { return tableHostError(TABLE_ABSENT, (int)error); }
+		return tableHostError(error == ERROR_SHARING_VIOLATION ? TABLE_LOCKED : TABLE_SYSTEM, (int)error);
 	}
 	state->file.handle = file;
-	if (!create) {
-		LARGE_INTEGER size;
-		if (!GetFileSizeEx(state->file.handle, &size)) {
-			tableSystemError = lastSystemError();
-			return BTRC_COLUMN_ERROR_SYSTEM;
-		}
-		state->bytes = (uint64_t)size.QuadPart;
-	}
 #else
 	int flags = (writable ? O_RDWR : O_RDONLY) | O_CLOEXEC | (create ? O_CREAT | O_EXCL : 0);
 	state->file.descriptor = open(path, flags, 0644);
 	if (state->file.descriptor < 0) {
-		tableSystemError = errno;
-		return errno == ENOENT ? BTRC_COLUMN_ERROR_ABSENT : BTRC_COLUMN_ERROR_SYSTEM;
+		return tableHostError(errno == ENOENT ? TABLE_ABSENT : TABLE_SYSTEM, errno);
 	}
 	if (writable && flock(state->file.descriptor, LOCK_EX | LOCK_NB) != 0) {
-		tableSystemError = errno;
-		return errno == EWOULDBLOCK ? BTRC_COLUMN_ERROR_LOCKED : BTRC_COLUMN_ERROR_SYSTEM;
+		return tableHostError(errno == EWOULDBLOCK ? TABLE_LOCKED : TABLE_SYSTEM, errno);
 	}
-	if (create) {
-		if (ftruncate(state->file.descriptor, (off_t)state->bytes) != 0) {
-			tableSystemError = errno;
-			return BTRC_COLUMN_ERROR_SYSTEM;
-		}
-	} else {
-		struct stat status;
-		if (fstat(state->file.descriptor, &status) != 0) {
-			tableSystemError = errno;
-			return BTRC_COLUMN_ERROR_SYSTEM;
-		}
-		state->bytes = (uint64_t)status.st_size;
+	/* Windows extends a new file in CreateFileMappingW instead. */
+	if (create && ftruncate(state->file.descriptor, (off_t)state->bytes) != 0) {
+		return tableHostError(TABLE_SYSTEM, errno);
 	}
 #endif
-	return BTRC_COLUMN_ERROR_NONE;
+	return TABLE_OK;
 }
 
-static int tableMapView(ColumnState *state) {
+static bool tableFileSize(ColumnState *state) {
+#if defined(_WIN32)
+	LARGE_INTEGER size;
+	if (!GetFileSizeEx(state->file.handle, &size)) { return false; }
+	state->bytes = (uint64_t)size.QuadPart;
+#else
+	struct stat status;
+	if (fstat(state->file.descriptor, &status) != 0) { return false; }
+	state->bytes = (uint64_t)status.st_size;
+#endif
+	return true;
+}
+
+static bool tableMapView(ColumnState *state) {
 	uint64_t bytes = state->bytes;
 	int writable = state->writable;
 #if defined(_WIN32)
 	state->file.section = CreateFileMappingW(state->file.handle, NULL, writable ? PAGE_READWRITE : PAGE_READONLY, (DWORD)(bytes >> 32), (DWORD)bytes, NULL);
-	if (state->file.section == NULL) {
-		tableSystemError = (int)GetLastError();
-		return BTRC_COLUMN_ERROR_SYSTEM;
-	}
+	if (state->file.section == NULL) { return false; }
 	state->base = (unsigned char *)MapViewOfFile(state->file.section, writable ? FILE_MAP_WRITE : FILE_MAP_READ, 0, 0, (SIZE_T)bytes);
-	if (state->base == NULL) {
-		tableSystemError = (int)GetLastError();
-		return BTRC_COLUMN_ERROR_SYSTEM;
-	}
+	if (state->base == NULL) { return false; }
 #else
 	void *base = mmap(NULL, (size_t)bytes, PROT_READ | (writable ? PROT_WRITE : 0), MAP_SHARED, state->file.descriptor, 0);
-	if (base == MAP_FAILED) {
-		tableSystemError = errno;
-		return BTRC_COLUMN_ERROR_SYSTEM;
-	}
+	if (base == MAP_FAILED) { return false; }
 	state->base = (unsigned char *)base;
 #endif
 	TableHeader *header = (TableHeader *)(void *)state->base;
 	state->data = &header->data;
 	state->format = &header->format;
-	return BTRC_COLUMN_ERROR_NONE;
+	return true;
 }
 
-static int tableFlush(BtrcColumnTable *table) {
-	ColumnState *state = &table->state;
+static bool tableFlushView(ColumnState *state) {
 #if defined(_WIN32)
-	int result = FlushViewOfFile(state->base, 0) && FlushFileBuffers(state->file.handle) ? 0 : -1;
+	return FlushViewOfFile(state->base, 0) && FlushFileBuffers(state->file.handle);
 #else
-	int result = msync(state->base, (size_t)state->bytes, MS_SYNC);
+	return msync(state->base, (size_t)state->bytes, MS_SYNC) == 0;
 #endif
-	if (result != 0) { tableSystemError = lastSystemError(); }
-	return result;
 }
 
 #if defined(_WIN32)
@@ -251,9 +222,10 @@ typedef struct RenameRequest {
 static int tableReplace(BtrcColumnTable *from, const char *fromPath, const char *to) {
 #if defined(_WIN32)
 	wchar_t *target = widen(to);
-	if (target == NULL) { tableSystemError = ERROR_NOT_ENOUGH_MEMORY; return -1; }
+	if (target == NULL) { return ERROR_NOT_ENOUGH_MEMORY; }
 	size_t nameBytes = wcslen(target) * sizeof(wchar_t);
 	RenameRequest *request = (RenameRequest *)calloc(1, sizeof(RenameRequest) + nameBytes);
+	int error = 0;
 	BOOL renamed = FALSE;
 	if (request != NULL) {
 		request->flags = RENAME_REPLACE_IF_EXISTS | RENAME_POSIX_SEMANTICS;
@@ -265,16 +237,14 @@ static int tableReplace(BtrcColumnTable *from, const char *fromPath, const char 
 	if (!renamed) {
 		wchar_t *source = widen(fromPath);
 		renamed = source != NULL && MoveFileExW(source, target, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
-		if (!renamed) { tableSystemError = source == NULL ? ERROR_NOT_ENOUGH_MEMORY : lastSystemError(); }
+		if (!renamed) { error = source == NULL ? ERROR_NOT_ENOUGH_MEMORY : tableNativeError(); }
 		free(source);
 	}
 	free(target);
-	return renamed ? 0 : -1;
+	return error;
 #else
 	(void)from;
-	int result = rename(fromPath, to);
-	if (result != 0) { tableSystemError = lastSystemError(); }
-	return result;
+	return rename(fromPath, to) == 0 ? 0 : errno;
 #endif
 }
 
@@ -310,15 +280,20 @@ static uint64_t tablePublishedBlob(BtrcColumnTable *table) { return atomic_load(
 static uint64_t tableGeneration(BtrcColumnTable *table) { return atomic_load(&tableHeader(table)->generation); }
 static int tableReplaced(BtrcColumnTable *table) { return atomic_load(&tableHeader(table)->replaced) != 0u; }
 
-static void tablePublish(BtrcColumnTable *table, uint32_t rows, uint64_t used, uint64_t generation, int commit) {
-	TableHeader *header = tableHeader(table);
-	atomic_store_explicit(&header->blobUsed, used, memory_order_release);
-	atomic_store_explicit(&header->rows, rows, memory_order_release);
-	atomic_store_explicit(&header->generation, generation, memory_order_release);
+static void tableStoreBlob(BtrcColumnTable *table, uint64_t bytes) {
+	atomic_store_explicit(&tableHeader(table)->blobUsed, bytes, memory_order_release);
+}
+static void tableStoreRows(BtrcColumnTable *table, uint32_t rows) {
+	atomic_store_explicit(&tableHeader(table)->rows, rows, memory_order_release);
+}
+static void tableStoreGeneration(BtrcColumnTable *table, uint64_t generation) {
+	atomic_store_explicit(&tableHeader(table)->generation, generation, memory_order_release);
+}
+
+static bool tableMapsCopy(void) {
 #if defined(__EMSCRIPTEN__)
-	/* Emscripten maps a copy of the file and writes it back on msync. */
-	if (commit) { tableFlush(table); }
+	return true;
 #else
-	(void)commit;
+	return false;
 #endif
 }

@@ -166,16 +166,6 @@ __attribute__((constructor)) static void powerBegin(void) {
 
 /* --- WakeLock --- */
 
-int btrcWakeLockSupported(int kind) {
-	btrcJsPowerInit();
-	return kind == BTRC_WAKE_LOCK_DISPLAY && btrcJsPowerHasWakeLock() != 0;
-}
-
-static const char *powerLockError(int kind) {
-	if (kind != BTRC_WAKE_LOCK_DISPLAY) return "a browser has no such kind of wake lock";
-	return btrcWakeLockSupported(kind) ? NULL : "the browser has no Screen Wake Lock API for this page";
-}
-
 static bool powerHoldLock(BtrcWakeLock *lock, int kind, const char *reason, char **error) {
 	(void)reason;
 	(void)error;
@@ -191,7 +181,7 @@ static void powerDropLock(BtrcWakeLock *lock) {
 
 /* --- Power source --- */
 
-static BtrcPowerReading powerRead(void) {
+static BtrcPowerReading powerReadNow(void) {
 	btrcJsPowerInit();
 	btrcJsPowerAskBattery();
 	btrcJsPowerRead();
@@ -201,17 +191,23 @@ static BtrcPowerReading powerRead(void) {
 	return reading;
 }
 
-int btrcPowerSourceNow(void) { return powerRead().source; }
-
-int btrcPowerBatteryPercentNow(void) { return powerRead().percent; }
-
 /* --- Monitor --- */
 
-int btrcPowerMonitorReports(int kind) {
-	if (!powerBatteryEvent(kind)) return 0;
+static int powerHasScreen(void) {
+	btrcJsPowerInit();
+	return btrcJsPowerHasWakeLock();
+}
+
+static int powerHasBattery(void) {
 	btrcJsPowerInit();
 	return btrcJsPowerHasBattery();
 }
+
+static const BtrcPowerCapabilities powerProbes = {
+	.displayLock = powerHasScreen, .battery = powerHasBattery,
+	.unsupported = "a browser has no such kind of wake lock",
+	.unavailable = "the browser has no Screen Wake Lock API for this page",
+};
 
 static bool powerWatch(BtrcPowerMonitor *monitor, char **error) {
 	(void)monitor;

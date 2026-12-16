@@ -3,9 +3,36 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <limits.h>
+#include <string.h>
+
+#ifndef BTRC_FWD_btrc_Span_char
+#define BTRC_FWD_btrc_Span_char
+typedef struct btrc_Span_char btrc_Span_char;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0;
+#endif
+
+#ifndef BTRC_DECL_btrc_Span_char
+#define BTRC_DECL_btrc_Span_char
+struct btrc_Span_char {
+    char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 {
+    const char* data;
+    size_t length;
+};
+#endif
 
 static inline char* foundationCopy(const char* value);
 static inline const char* foundationMove(void* runtime, const char* path, char** destination, char** message);
+static inline bool FoundationTrashPolicy___btrc_span_copy_from_btrc_Span_char(btrc_Span_char dst, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 src);
 
 static inline char* foundationCopy(const char* value) {
     if (value == NULL) {
@@ -13,8 +40,18 @@ static inline char* foundationCopy(const char* value) {
     }
     size_t bytes = (strlen(value) + ((size_t)1));
     char* owned = ((char*)malloc(bytes));
-    if (owned != NULL) {
-        (void)(memcpy(owned, value, bytes));
+    if (owned == NULL) {
+        return ((char*)0);
+    }
+    btrc_Span_char __btrc_call_operand_1;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_2;
+    bool __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = (btrc_Span_char){.data = owned, .length = bytes}));
+    (void)((__btrc_call_operand_2 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = value, .length = bytes}));
+    (void)((__btrc_call_result_3 = FoundationTrashPolicy___btrc_span_copy_from_btrc_Span_char(__btrc_call_operand_1, __btrc_call_operand_2)));
+    if (!__btrc_call_result_3) {
+        (void)(free(owned));
+        return ((char*)0);
     }
     return owned;
 }
@@ -66,4 +103,18 @@ static inline const char* foundationMove(void* runtime, const char* path, char**
         (void)(((*message) = __btrc_call_result_6));
     }
     return "NSFileManager could not move the item to Trash";
+}
+
+static inline bool FoundationTrashPolicy___btrc_span_copy_from_btrc_Span_char(btrc_Span_char dst, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 src) {
+    if ((((dst.data == NULL) && (dst.length != 0)) || ((src.data == NULL) && (src.length != 0))) || (src.length > dst.length)) {
+        return false;
+    }
+    if (src.length == 0) {
+        return true;
+    }
+    if (src.length > (((size_t)(-1)) / sizeof(char))) {
+        return false;
+    }
+    (void)(memmove(dst.data, src.data, (src.length * sizeof(char))));
+    return true;
 }

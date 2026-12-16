@@ -38,7 +38,12 @@ class CompilerCommand:
         self._file_io = file_io or CompilerFileIO()
 
     def argument_parser(self) -> argparse.ArgumentParser:
-        parser = argparse.ArgumentParser(description="btrc transpiler")
+        parser = argparse.ArgumentParser(description="btrc transpiler", allow_abbrev=False)
+        parser.add_argument(
+            "--unsafe",
+            action="store_true",
+            help="Permit explicitly annotated @unsafe functions in external code",
+        )
         parser.add_argument("input", nargs="?", help="Input .btrc file")
         parser.add_argument(
             "--stdlib-dir",
@@ -355,6 +360,8 @@ class CompilerCommand:
         parser = self.argument_parser()
         args = parser.parse_args(argv)
 
+        if args.unsafe and (args.build_stdlib is not None or args.build_package is not None):
+            parser.error("--unsafe cannot be used to build archives")
         if args.runtime_import and not args.bootstrap_runtime:
             parser.error("--runtime-import requires --bootstrap-runtime")
         if (args.abi_atomic or args.abi_alias) and not args.emit_abi_header:
@@ -411,6 +418,7 @@ class CompilerCommand:
             output=output,
             include_stdlib=not args.no_stdlib,
             strict_imports=args.strict_imports,
+            unsafe=args.unsafe,
             stdlib_strict=args.stdlib_strict,
             report_ui_escapes=args.report_ui_escapes,
             warn_unmarked_blocking=args.warn_unmarked_blocking,

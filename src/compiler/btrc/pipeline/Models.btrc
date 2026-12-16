@@ -213,6 +213,11 @@ class BtrccOptions {
 	}
 
 	public bool useCache = true;
+	public bool unsafeEnabled = false;
+
+	/* Ownership can change without edits to an annotated source. Do not
+	 * restore or publish opted-in artifacts under a previous permission. */
+	public bool cacheEnabled() { return self.useCache && !self.unsafeEnabled; }
 	/* --build-stdlib [DIR] (or -o DIR): compile the stdlib into a linkable archive. */
 	public bool buildStdlibGiven = false;
 	public string buildStdlib = "";

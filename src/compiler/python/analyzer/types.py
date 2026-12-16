@@ -1340,7 +1340,7 @@ _INTRINSIC_REFERENCE_BASES = frozenset(
 class TypeSystem:
     """Canonical semantic types, inference, conversions, and operators."""
 
-    ATOMIC_PAYLOAD_REQUIREMENT = "must be bool, int, uint, long long, or a raw pointer"
+    ATOMIC_PAYLOAD_REQUIREMENT = "must be bool, int, uint, long long, unsigned long long, uint32_t, uint64_t, or a raw pointer"
 
     def __init__(
         self,
@@ -3141,8 +3141,13 @@ class TypeSystem:
             return "BOOL"
         if base in {"int", "signed", "signed int", "uint", "unsigned", "unsigned int"}:
             return "INT"
-        if base in {"long long", "long long int", "signed long long", "signed long long int"}:
+        if base in {
+            "long long", "long long int", "signed long long", "signed long long int",
+            "unsigned long long", "unsigned long long int",
+        }:
             return "LLONG"
+        if base in {"uint32_t", "uint64_t"}:
+            return base
         return None
 
     def is_atomic_payload(self, type_expr) -> bool:

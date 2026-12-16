@@ -6,6 +6,13 @@ enum {
 	DETACHED_START = 4, DETACHED_EXECUTE = 5, DETACHED_ARGUMENTS = 6
 };
 
+// Capture the error at the failed operation. Closing a descriptor or
+// releasing a converted path can change the native thread's error code.
+struct DetachedStream {
+	uintptr_t handle;
+	int error;
+};
+
 struct DetachedLaunch {
 	const char* path;
 	const char* directory;
@@ -31,8 +38,7 @@ struct DetachedLaunch {
 @noThrow int detachedFail(int stage, int error);
 @noThrow int detachedArgumentError(int memory);
 @noThrow int detachedPrepare(struct DetachedLaunch* launch);
-@noThrow uintptr_t detachedOpen(const char* path, int input);
-@noThrow int detachedStreamError();
+@noThrow struct DetachedStream detachedOpen(const char* path, bool input);
 @noThrow void detachedClose(uintptr_t stream);
 @noThrow int detachedStart(struct DetachedLaunch* launch);
 
@@ -81,15 +87,18 @@ bool detachedTables(struct DetachedLaunch* launch, const char* arguments, int ar
 int detachedRun(struct DetachedLaunch* launch, const char* outputPath, const char* errorPath) {
 	if (launch->argumentCount == (size_t)0) { return detachedArgumentError(0); }
 	if (detachedPrepare(launch) == 0) { return 0; }
-	launch->input = detachedOpen("", 1);
-	if (launch->input == (uintptr_t)0) { return detachedFail(DETACHED_START, detachedStreamError()); }
-	launch->output = detachedOpen(outputPath, 0);
-	if (launch->output == (uintptr_t)0) { return detachedFail(DETACHED_OUTPUT, detachedStreamError()); }
+	struct DetachedStream input = detachedOpen("", true);
+	if (input.handle == (uintptr_t)0) { return detachedFail(DETACHED_START, input.error); }
+	launch->input = input.handle;
+	struct DetachedStream output = detachedOpen(outputPath, false);
+	if (output.handle == (uintptr_t)0) { return detachedFail(DETACHED_OUTPUT, output.error); }
+	launch->output = output.handle;
 	if (strcmp(outputPath, errorPath) == 0) {
-		launch->error = launch->output;
+		launch->error = output.handle;
 	} else {
-		launch->error = detachedOpen(errorPath, 0);
-		if (launch->error == (uintptr_t)0) { return detachedFail(DETACHED_ERROR, detachedStreamError()); }
+		struct DetachedStream errors = detachedOpen(errorPath, false);
+		if (errors.handle == (uintptr_t)0) { return detachedFail(DETACHED_ERROR, errors.error); }
+		launch->error = errors.handle;
 	}
 	return detachedStart(launch);
 }

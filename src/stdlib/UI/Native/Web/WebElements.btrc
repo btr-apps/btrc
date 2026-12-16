@@ -6,7 +6,7 @@
 @noThrow const char* btrcWebDomCursorCss(int cursorKind);
 @noThrow int btrcWebDomClampByte(int value);
 @noThrow bool webImageSet(struct BtrcWebDomNode* node, int width, int height, const unsigned char* pixels);
-@noThrow void webImageCrop(struct BtrcWebDomNode* node, bool active, double x, double y, double width, double height);
+@noThrow size_t webRasterBytes(int width, int height);
 
 @noThrow
 void webSetColor(int* rgba, int red, int green, int blue, int alpha) {
@@ -523,18 +523,45 @@ void btrcWebDomElementSetOptionSymbol(int elementId, int index, const char* symb
 }
 
 @noThrow
+int webImageExtent(double pixels) {
+	if (!(pixels >= 1.0)) { return 1; }
+	if (pixels >= (double)WEB_MAX_RASTER_DIM) { return WEB_MAX_RASTER_DIM; }
+	return (int)(pixels + 0.5);
+}
+
+// A source rectangle survives image replacement. Recompute its pixel bounds
+// from the current raster for every draw, and upload only on replacement.
+@noThrow
+void webDrawImage(int elementId, const struct BtrcWebDomNode* node, bool upload) {
+	int width = node->image.width;
+	int height = node->image.height;
+	size_t bytes = webRasterBytes(width, height);
+	if (!upload && bytes == (size_t)0) { return; }
+	double x = node->imageCropX * (double)width;
+	double y = node->imageCropY * (double)height;
+	double w = node->imageCropActive ? node->imageCropW * (double)width : (double)width;
+	double h = node->imageCropActive ? node->imageCropH * (double)height : (double)height;
+	btrcJsElementDrawImage(elementId, upload ? node->image.pixels : null, (int)bytes,
+		width, height, x, y, w, h, webImageExtent(w), webImageExtent(h));
+}
+
+@noThrow
 void btrcWebDomElementSetImageRGBA(int elementId, int width, int height, const unsigned char* pixels) {
 	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
 	if (node == null || !webImageSet(node, width, height, pixels)) { return; }
-	btrcJsElementSetImageRGBA(elementId, node->pixelWidth, node->pixelHeight, node->image.pixels);
+	webDrawImage(elementId, node, true);
 }
 
 @noThrow
 void btrcWebDomElementSetImageSourceRect(int elementId, bool active, double x, double y, double width, double height) {
 	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
 	if (node == null) { return; }
-	webImageCrop(node, active, x, y, width, height);
-	btrcJsElementSetImageSourceRect(elementId, active ? 1 : 0, node->imageCropX, node->imageCropY, node->imageCropW, node->imageCropH);
+	node->imageCropActive = active;
+	node->imageCropX = active ? x : 0.0;
+	node->imageCropY = active ? y : 0.0;
+	node->imageCropW = active ? width : 1.0;
+	node->imageCropH = active ? height : 1.0;
+	webDrawImage(elementId, node, false);
 }
 
 @noThrow

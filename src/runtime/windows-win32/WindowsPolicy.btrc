@@ -2,6 +2,126 @@
 //! error records and ABI entry points. All lengths here count UTF-16
 //! units unless explicitly named bytes.
 
+// The policy determines the first diagnostic. The host writes its fields
+// to the launch ABI independently of changes to resource ownership.
+struct WosFailure {
+	uint32_t stage;
+	uint32_t domain;
+	uint32_t code;
+};
+
+enum {
+	BTRC_WOS_STAGE_NONE = 0,
+	BTRC_WOS_STAGE_VALIDATION = 1,
+	BTRC_WOS_STAGE_UTF = 2,
+	BTRC_WOS_STAGE_ALLOCATION = 3,
+	BTRC_WOS_STAGE_NOT_FOUND = 4,
+	BTRC_WOS_STAGE_REFUSED = 5,
+	BTRC_WOS_STAGE_STDIO = 6,
+	BTRC_WOS_STAGE_ATTRIBUTES = 7,
+	BTRC_WOS_STAGE_JOB = 8,
+	BTRC_WOS_STAGE_CREATE = 9,
+	BTRC_WOS_STAGE_ASSIGN = 10,
+	BTRC_WOS_STAGE_RESUME = 11,
+	BTRC_WOS_STAGE_PIPE = 12,
+	BTRC_WOS_STAGE_WAIT = 13,
+	BTRC_WOS_STAGE_TERMINATE = 14,
+	BTRC_WOS_STAGE_UNSUPPORTED = 15,
+	BTRC_WOS_STAGE_ENVIRONMENT = 16,
+	BTRC_WOS_STAGE_DIRECTORY = 17,
+	BTRC_WOS_STAGE_CAPACITY = 18
+};
+enum {
+	BTRC_WOS_DOMAIN_NONE = 0,
+	BTRC_WOS_DOMAIN_VALIDATION = 1,
+	BTRC_WOS_DOMAIN_WIN32 = 2,
+	BTRC_WOS_DOMAIN_NTSTATUS = 3,
+	BTRC_WOS_DOMAIN_REFUSAL = 4
+};
+// Native codes for validation failures.
+enum {
+	BTRC_WOS_REASON_ARGUMENT = 1,
+	BTRC_WOS_REASON_UTF8 = 2,
+	BTRC_WOS_REASON_QUOTED_PROGRAM = 3,
+	BTRC_WOS_REASON_TOO_LONG = 4,
+	BTRC_WOS_REASON_MODE = 5,
+	BTRC_WOS_REASON_ENVIRONMENT = 6,
+	BTRC_WOS_REASON_DRIVE_RELATIVE = 7,
+	BTRC_WOS_REASON_BATCH = 8,
+	BTRC_WOS_REASON_NOT_IMAGE = 9,
+	BTRC_WOS_REASON_MACHINE = 10,
+	BTRC_WOS_REASON_ALIAS = 11
+};
+
+// The Windows host checks the projected codes against the installed SDK.
+enum {
+	BTRC_WOS_ERROR_FILE_NOT_FOUND = 2,
+	BTRC_WOS_ERROR_PATH_NOT_FOUND = 3,
+	BTRC_WOS_ERROR_ACCESS_DENIED = 5,
+	BTRC_WOS_ERROR_INVALID_HANDLE = 6,
+	BTRC_WOS_ERROR_NOT_ENOUGH_MEMORY = 8,
+	BTRC_WOS_ERROR_INVALID_DATA = 13,
+	BTRC_WOS_ERROR_WRITE_FAULT = 29,
+	BTRC_WOS_ERROR_NOT_SUPPORTED = 50,
+	BTRC_WOS_ERROR_BROKEN_PIPE = 109,
+	BTRC_WOS_ERROR_OPEN_FAILED = 110,
+	BTRC_WOS_ERROR_BUFFER_OVERFLOW = 111,
+	BTRC_WOS_ERROR_INSUFFICIENT_BUFFER = 122,
+	BTRC_WOS_ERROR_INVALID_NAME = 123,
+	BTRC_WOS_ERROR_BAD_EXE_FORMAT = 193,
+	BTRC_WOS_ERROR_EXE_MACHINE_TYPE_MISMATCH = 216,
+	BTRC_WOS_ERROR_PIPE_BUSY = 231,
+	BTRC_WOS_WAIT_TIMEOUT = 258,
+	BTRC_WOS_ERROR_DIRECTORY = 267,
+	BTRC_WOS_ERROR_DELETE_PENDING = 303,
+	BTRC_WOS_ERROR_PIPE_CONNECTED = 535,
+	BTRC_WOS_ERROR_FILE_INVALID = 1006,
+	BTRC_WOS_ERROR_TIMEOUT = 1460,
+	BTRC_WOS_ERROR_CANT_ACCESS_FILE = 1920,
+	BTRC_WOS_ERROR_INVALID_STATE = 5023
+};
+
+@noThrow
+struct WosFailure wosFailure(uint32_t stage, uint32_t domain, uint32_t code) {
+	struct WosFailure failure = {stage, domain, code};
+	return failure;
+}
+
+@noThrow
+struct WosFailure wosNative(uint32_t stage, uint32_t code) {
+	return wosFailure(stage, BTRC_WOS_DOMAIN_WIN32, code);
+}
+
+@noThrow
+struct WosFailure wosArgument(uint32_t stage) {
+	return wosFailure(stage, BTRC_WOS_DOMAIN_VALIDATION, BTRC_WOS_REASON_ARGUMENT);
+}
+
+@noThrow
+struct WosFailure wosRefusal(uint32_t stage, uint32_t code) {
+	return wosFailure(stage, BTRC_WOS_DOMAIN_REFUSAL, code);
+}
+
+@noThrow
+struct WosFailure wosValidation(uint32_t stage, int reason) {
+	if (reason == BTRC_WOS_REASON_UTF8) { stage = BTRC_WOS_STAGE_UTF; }
+	return wosFailure(stage, BTRC_WOS_DOMAIN_VALIDATION, (uint32_t)reason);
+}
+
+@noThrow
+struct WosFailure wosQuoteDiagnostic(int reason, size_t required) {
+	if (reason < 0) {
+		return wosFailure(BTRC_WOS_STAGE_CAPACITY, BTRC_WOS_DOMAIN_VALIDATION, (uint32_t)required);
+	}
+	return wosValidation(BTRC_WOS_STAGE_VALIDATION, reason);
+}
+
+@noThrow
+struct WosFailure wosEnvironmentDiagnostic(uint32_t stage, int reason) {
+	if (reason < 0) { return wosNative(BTRC_WOS_STAGE_ALLOCATION, BTRC_WOS_ERROR_NOT_ENOUGH_MEMORY); }
+	return wosValidation(stage, reason);
+}
+
 @noThrow
 size_t windows_utf8_next(const unsigned char* text, size_t available, unsigned int* value);
 @noThrow
@@ -90,9 +210,9 @@ int wos_text(struct BtrcWindowsUnits* units, const char* text, bool program, boo
 	while (offset < bytes) {
 		unsigned int value = 0U;
 		size_t consumed = windows_utf8_next(input + offset, bytes - offset, &value);
-		if (consumed == (size_t)0) { return 2; }
+		if (consumed == (size_t)0) { return BTRC_WOS_REASON_UTF8; }
 		offset += consumed;
-		if (program && value == 34U) { return 3; }
+		if (program && value == 34U) { return BTRC_WOS_REASON_QUOTED_PROGRAM; }
 		if (quoted && !program) {
 			if (value == 92U) { slashes++; continue; }
 			if (value == 34U) { slashes = slashes * (size_t)2 + (size_t)1; }
@@ -122,20 +242,20 @@ bool wos_needs_quotes(const char* argument) {
 @noThrow
 int wos_quote(char** arguments, size_t count, unsigned short* output, size_t capacity, size_t* required, size_t limit) {
 	if (required != null) { *required = (size_t)0; }
-	if (arguments == null || count == (size_t)0 || required == null || (output == null && capacity != (size_t)0)) { return 1; }
+	if (arguments == null || count == (size_t)0 || required == null || (output == null && capacity != (size_t)0)) { return BTRC_WOS_REASON_ARGUMENT; }
 	struct BtrcWindowsUnits units = {};
 	for (int pass = 0; pass < 2; pass++) {
 		units.count = (size_t)0;
 		for (size_t i = 0; i < count; i++) {
 			const char* argument = arguments[i];
-			if (argument == null) { return 1; }
+			if (argument == null) { return BTRC_WOS_REASON_ARGUMENT; }
 			bool program = i == (size_t)0;
 			if (!program) { wos_put(&units, 32U); }
 			int reason = wos_text(&units, argument, program, program || wos_needs_quotes(argument));
 			if (reason != 0) { return reason; }
-			if (units.count > limit) { return 4; }
+			if (units.count > limit) { return BTRC_WOS_REASON_TOO_LONG; }
 		}
-		if (units.count >= limit) { return 4; }
+		if (units.count >= limit) { return BTRC_WOS_REASON_TOO_LONG; }
 		if (pass == 0) {
 			*required = units.count + (size_t)1;
 			if (output == null) { return 0; }
@@ -150,7 +270,7 @@ int wos_quote(char** arguments, size_t count, unsigned short* output, size_t cap
 @noThrow
 int wos_widen(const char* text, unsigned short** output) {
 	struct BtrcWindowsUnits units = {};
-	if (wos_text(&units, text, false, false) != 0) { return 2; }
+	if (wos_text(&units, text, false, false) != 0) { return BTRC_WOS_REASON_UTF8; }
 	units.data = (unsigned short*)calloc(units.count + (size_t)1, sizeof(unsigned short));
 	if (units.data == null) { return -1; }
 	units.count = (size_t)0;
@@ -166,20 +286,20 @@ int wos_validate_options(const char* executable, char** arguments, size_t count,
 	unsigned int inputMode, unsigned int outputMode, unsigned int errorMode,
 	const unsigned char* input, size_t inputBytes, char** overrides, size_t overrideCount,
 	char** unsets, size_t unsetCount) {
-	if (executable == null || *executable == '\0' || arguments == null || count == (size_t)0) { return 1; }
+	if (executable == null || *executable == '\0' || arguments == null || count == (size_t)0) { return BTRC_WOS_REASON_ARGUMENT; }
 	if (inputMode > 1U || outputMode > 3U || outputMode == 2U ||
 		errorMode > 3U || (errorMode == 2U && outputMode != 0U) ||
-		(inputBytes != (size_t)0 && (inputMode != 0U || input == null))) { return 5; }
+		(inputBytes != (size_t)0 && (inputMode != 0U || input == null))) { return BTRC_WOS_REASON_MODE; }
 	for (int group = 0; group < 2; group++) {
 		char** entries = group == 0 ? overrides : unsets;
 		size_t length = group == 0 ? overrideCount : unsetCount;
-		if (length != (size_t)0 && entries == null) { return 6; }
+		if (length != (size_t)0 && entries == null) { return BTRC_WOS_REASON_ENVIRONMENT; }
 		for (size_t i = 0; i < length; i++) {
 			const char* entry = entries[i];
-			if (entry == null || *entry == '\0' || *entry == '=') { return 6; }
+			if (entry == null || *entry == '\0' || *entry == '=') { return BTRC_WOS_REASON_ENVIRONMENT; }
 			size_t j = 1;
 			while (entry[j] != '\0' && entry[j] != '=') { j++; }
-			if ((group == 0) != (entry[j] == '=')) { return 6; }
+			if ((group == 0) != (entry[j] == '=')) { return BTRC_WOS_REASON_ENVIRONMENT; }
 		}
 	}
 	return 0;
@@ -344,7 +464,9 @@ size_t wos_wide_length(const unsigned short* text) {
 }
 
 @noThrow
-bool wos_batch(const unsigned short* path, const unsigned short* bat, const unsigned short* cmd) {
+bool wos_batch(const unsigned short* path) {
+	unsigned short bat[4] = {'.', 'b', 'a', 't'};
+	unsigned short cmd[4] = {'.', 'c', 'm', 'd'};
 	const unsigned short* extension = wos_extension(path);
 	if (extension == null) { return false; }
 	size_t length = wos_wide_length(extension);
@@ -413,47 +535,6 @@ unsigned long long wos_remaining(unsigned long long now, unsigned long long dead
 @noThrow
 unsigned int wos_wait_ms(unsigned long long now, unsigned long long deadline) {
 	return (unsigned int)wos_remaining(now, deadline, 0xfffffffeULL);
-}
-
-// The file owner reads the DOS prefix (64 bytes) and the PE signature,
-// COFF header and optional-header magic (26 bytes). Check the second
-// read's complete range before issuing it.
-@noThrow
-unsigned int wos_pe_offset(const unsigned char* dos, unsigned long long bytes) {
-	if (bytes < 64ULL || dos[0] != 'M' || dos[1] != 'Z') { return 0U; }
-	unsigned int offset = (unsigned int)dos[60] | ((unsigned int)dos[61] << 8) |
-		((unsigned int)dos[62] << 16) | ((unsigned int)dos[63] << 24);
-	if (offset < 4U || offset > 0x100000U || (unsigned long long)offset + 26ULL > bytes) { return 0U; }
-	return offset;
-}
-
-@noThrow
-unsigned int wos_word(const unsigned char* header, int offset) {
-	return (unsigned int)header[offset] | ((unsigned int)header[offset + 1] << 8);
-}
-
-// Return the refusal reason, negated for an unsupported host. A compatible
-// PE header is only a preflight. CreateProcessW remains the final loader.
-@noThrow
-int wos_image_reason(const unsigned char* header, unsigned long long available, unsigned int host) {
-	if (available < 26ULL || header[0] != 'P' || header[1] != 'E' || header[2] != 0 || header[3] != 0) { return 9; }
-	unsigned int machine = wos_word(header, 4);
-	unsigned int optional = wos_word(header, 20);
-	unsigned int flags = wos_word(header, 22);
-	unsigned int magic = wos_word(header, 24);
-	bool pe32 = magic == 0x010BU && optional >= 96U;
-	bool pe64 = magic == 0x020BU && optional >= 112U;
-	if ((unsigned long long)optional + 24ULL > available || (flags & 0x2002U) != 0x0002U || (!pe32 && !pe64)) {
-		return 9;
-	}
-	unsigned int amd64 = 0x8664U;
-	unsigned int arm64 = 0xaa64U;
-	if (host != amd64 && host != arm64) { return -10; }
-	if (pe32 && machine == 0x014cU) { return 0; }
-	if (pe64 && machine == amd64) { return 0; }
-	// ARM64 also runs ARM64EC and ARM64X images.
-	if (host == arm64 && pe64 && (machine == arm64 || machine == 0xa641U || machine == 0xa64eU)) { return 0; }
-	return 10;
 }
 
 // Inherited and snapshot entries borrow their text. Overridden and unset

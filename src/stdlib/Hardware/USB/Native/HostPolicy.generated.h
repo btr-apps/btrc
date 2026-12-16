@@ -4,7 +4,34 @@
 #include <stdbool.h>
 #include <limits.h>
 
+#ifndef BTRC_FWD_UsbHostState
+#define BTRC_FWD_UsbHostState
 typedef struct UsbHostState UsbHostState;
+#endif
+#ifndef BTRC_FWD_btrc_Span_void_p1
+#define BTRC_FWD_btrc_Span_void_p1
+typedef struct btrc_Span_void_p1 btrc_Span_void_p1;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+typedef struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0;
+#endif
+
+#ifndef BTRC_DECL_btrc_Span_void_p1
+#define BTRC_DECL_btrc_Span_void_p1
+struct btrc_Span_void_p1 {
+    void** data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 {
+    unsigned char* data;
+    size_t length;
+};
+#endif
 
 struct UsbHostState {
     void* device;
@@ -17,12 +44,13 @@ struct UsbHostState {
 
 static inline UsbHostState* usbOwn(void* device, void* primary, bool interfaceControls);
 static inline int usbClaim(UsbHostState* host, int number);
-static inline bool usbRelease(UsbHostState* host, int number);
+static inline bool usbRelease(UsbHostState* host, size_t slot);
 static inline int usbUnclaim(UsbHostState* host, int number);
 static inline void usbClose(UsbHostState* host);
 static inline int usbCount(long long result, int length);
 static inline int usbControl(UsbHostState* host, int type, int request, int value, int index, unsigned char* data, int length, int timeout);
 static inline int usbTransfer(UsbHostState* host, int endpoint, unsigned char* data, int length, int timeout);
+static inline btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 HostPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 span, size_t offset, size_t count, bool* ok);
 
 static inline UsbHostState* usbOwn(void* device, void* primary, bool interfaceControls) {
     UsbHostState* host = ((UsbHostState*)calloc(((size_t)1), sizeof(UsbHostState)));
@@ -37,68 +65,105 @@ static inline UsbHostState* usbOwn(void* device, void* primary, bool interfaceCo
 }
 
 static inline int usbClaim(UsbHostState* host, int number) {
-    if (((number < 0) || (number >= 256)) || (host->claims[number] != NULL)) {
+    btrc_Span_void_p1 claims = (btrc_Span_void_p1){.data = host->claims, .length = ((size_t)256)};
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 active = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = host->active, .length = ((size_t)256)};
+    size_t slot = ((size_t)number);
+    size_t index = ((size_t)host->count);
+    btrc_Span_void_p1 __btrc_span_1;
+    uint64_t __btrc_span_index_2;
+    void* __btrc_span_fallback_3;
+    if (((slot >= claims.length) || (index >= active.length)) || (((__btrc_span_1 = claims), (__btrc_span_index_2 = slot), (__btrc_span_fallback_3 = NULL), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? __btrc_span_1.data[__btrc_span_index_2] : __btrc_span_fallback_3)) != NULL)) {
         return 0;
     }
     void* claim = usbGetInterface(host->primary, number);
     if (claim == NULL) {
         return 0;
     }
-    int index = host->count;
-    while ((index > 0) && (((int)host->active[(index - 1)]) > number)) {
-        unsigned char* __btrc_storage_receiver_1;
-        int __btrc_storage_index_2;
-        (void)(((__btrc_storage_receiver_1 = host->active), (__btrc_storage_index_2 = index), (__btrc_storage_receiver_1[__btrc_storage_index_2] = host->active[(index - 1)])));
+    while (index > ((size_t)0)) {
+        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_span_4;
+        uint64_t __btrc_span_index_5;
+        unsigned char __btrc_span_fallback_6;
+        unsigned char previous = ((__btrc_span_4 = active), (__btrc_span_index_5 = (index - ((size_t)1))), (__btrc_span_fallback_6 = ((unsigned char)0)), (((__btrc_span_4.data != NULL) && (__btrc_span_index_5 < __btrc_span_4.length)) ? __btrc_span_4.data[__btrc_span_index_5] : __btrc_span_fallback_6));
+        if (((int)previous) <= number) {
+            break;
+        }
+        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_span_7;
+        size_t __btrc_span_index_8;
+        (void)(((__btrc_span_7 = active), (__btrc_span_index_8 = index), (((__btrc_span_7.data != NULL) && (__btrc_span_index_8 < __btrc_span_7.length)) ? ((__btrc_span_7.data[__btrc_span_index_8] = previous), true) : false)));
         (void)((index--));
     }
-    unsigned char* __btrc_storage_receiver_3;
-    int __btrc_storage_index_4;
-    (void)(((__btrc_storage_receiver_3 = host->active), (__btrc_storage_index_4 = index), (__btrc_storage_receiver_3[__btrc_storage_index_4] = ((unsigned char)number))));
-    void** __btrc_storage_receiver_5;
-    int __btrc_storage_index_6;
-    (void)(((__btrc_storage_receiver_5 = host->claims), (__btrc_storage_index_6 = number), (__btrc_storage_receiver_5[__btrc_storage_index_6] = claim)));
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_span_9;
+    size_t __btrc_span_index_10;
+    (void)(((__btrc_span_9 = active), (__btrc_span_index_10 = index), (((__btrc_span_9.data != NULL) && (__btrc_span_index_10 < __btrc_span_9.length)) ? ((__btrc_span_9.data[__btrc_span_index_10] = ((unsigned char)number)), true) : false)));
+    btrc_Span_void_p1 __btrc_span_11;
+    size_t __btrc_span_index_12;
+    (void)(((__btrc_span_11 = claims), (__btrc_span_index_12 = slot), (((__btrc_span_11.data != NULL) && (__btrc_span_index_12 < __btrc_span_11.length)) ? ((__btrc_span_11.data[__btrc_span_index_12] = claim), true) : false)));
     (void)((host->count++));
     return 1;
 }
 
-static inline bool usbRelease(UsbHostState* host, int number) {
-    void* claim = host->claims[number];
-    bool __btrc_cond_value_1;
-    __btrc_cond_value_1 = (!(!(((const void*)claim) != ((const void*)host->primary))));
-    if (__btrc_cond_value_1) {
-        bool __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = usbDropInterface(claim)));
-        __btrc_cond_value_1 = (!(!(!__btrc_call_result_2)));
-    }
-    if (__btrc_cond_value_1) {
+static inline bool usbRelease(UsbHostState* host, size_t slot) {
+    btrc_Span_void_p1 claims = (btrc_Span_void_p1){.data = host->claims, .length = ((size_t)256)};
+    btrc_Span_void_p1 __btrc_span_1;
+    uint64_t __btrc_span_index_2;
+    void* __btrc_span_fallback_3;
+    void* claim = ((__btrc_span_1 = claims), (__btrc_span_index_2 = slot), (__btrc_span_fallback_3 = NULL), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? __btrc_span_1.data[__btrc_span_index_2] : __btrc_span_fallback_3));
+    if (claim == NULL) {
         return false;
     }
-    void** __btrc_storage_receiver_3;
-    int __btrc_storage_index_4;
-    (void)(((__btrc_storage_receiver_3 = host->claims), (__btrc_storage_index_4 = number), (__btrc_storage_receiver_3[__btrc_storage_index_4] = NULL)));
+    bool __btrc_cond_value_4;
+    __btrc_cond_value_4 = (!(!(((const void*)claim) != ((const void*)host->primary))));
+    if (__btrc_cond_value_4) {
+        bool __btrc_call_result_5;
+        (void)((__btrc_call_result_5 = usbDropInterface(claim)));
+        __btrc_cond_value_4 = (!(!(!__btrc_call_result_5)));
+    }
+    if (__btrc_cond_value_4) {
+        return false;
+    }
+    btrc_Span_void_p1 __btrc_span_6;
+    size_t __btrc_span_index_7;
+    (void)(((__btrc_span_6 = claims), (__btrc_span_index_7 = slot), (((__btrc_span_6.data != NULL) && (__btrc_span_index_7 < __btrc_span_6.length)) ? ((__btrc_span_6.data[__btrc_span_index_7] = NULL), true) : false)));
     return true;
 }
 
 static inline int usbUnclaim(UsbHostState* host, int number) {
-    bool __btrc_cond_value_1;
-    __btrc_cond_value_1 = (!(!(((number < 0) || (number >= 256)) || (host->claims[number] == NULL))));
-    if (!__btrc_cond_value_1) {
-        bool __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = usbRelease(host, number)));
-        __btrc_cond_value_1 = (!(!(!__btrc_call_result_2)));
-    }
-    if (__btrc_cond_value_1) {
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = usbRelease(host, ((size_t)number))));
+    if (!__btrc_call_result_1) {
         return 0;
     }
-    int index = 0;
-    while ((index < host->count) && (((int)host->active[index]) != number)) {
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_call_operand_2;
+    int __btrc_call_operand_3;
+    size_t __btrc_call_operand_4;
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_call_result_5;
+    (void)((__btrc_call_operand_2 = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = host->active, .length = ((size_t)256)}));
+    (void)((__btrc_call_operand_3 = 0));
+    (void)((__btrc_call_operand_4 = ((size_t)host->count)));
+    (void)((__btrc_call_result_5 = HostPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(__btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, NULL)));
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 active = __btrc_call_result_5;
+    size_t index = 0;
+    int __btrc_call_operand_9;
+    int __btrc_call_operand_10;
+    bool __btrc_call_result_11;
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_span_6;
+    uint64_t __btrc_span_index_7;
+    unsigned char __btrc_span_fallback_8;
+    while ((index < active.length) && ((__btrc_call_operand_9 = ((int)((__btrc_span_6 = active), (__btrc_span_index_7 = index), (__btrc_span_fallback_8 = ((unsigned char)0)), (((__btrc_span_6.data != NULL) && (__btrc_span_index_7 < __btrc_span_6.length)) ? __btrc_span_6.data[__btrc_span_index_7] : __btrc_span_fallback_8)))), (__btrc_call_operand_10 = number), (__btrc_call_result_11 = (__btrc_call_operand_9 != __btrc_call_operand_10)), __btrc_call_result_11)) {
         (void)((index++));
     }
     (void)((host->count--));
-    while (index < host->count) {
-        unsigned char* __btrc_storage_receiver_3;
-        int __btrc_storage_index_4;
-        (void)(((__btrc_storage_receiver_3 = host->active), (__btrc_storage_index_4 = index), (__btrc_storage_receiver_3[__btrc_storage_index_4] = host->active[(index + 1)])));
+    while (index < ((size_t)host->count)) {
+        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_call_operand_12;
+        size_t __btrc_call_operand_13;
+        unsigned char __btrc_call_operand_17;
+        bool __btrc_call_result_20;
+        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_span_14;
+        uint64_t __btrc_span_index_15;
+        unsigned char __btrc_span_fallback_16;
+        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_span_18;
+        size_t __btrc_span_index_19;
+        (void)(((__btrc_call_operand_12 = active), (__btrc_call_operand_13 = index), (__btrc_call_operand_17 = ((__btrc_span_14 = active), (__btrc_span_index_15 = (index + ((size_t)1))), (__btrc_span_fallback_16 = ((unsigned char)0)), (((__btrc_span_14.data != NULL) && (__btrc_span_index_15 < __btrc_span_14.length)) ? __btrc_span_14.data[__btrc_span_index_15] : __btrc_span_fallback_16))), (__btrc_call_result_20 = ((__btrc_span_18 = __btrc_call_operand_12), (__btrc_span_index_19 = __btrc_call_operand_13), (((__btrc_span_18.data != NULL) && (__btrc_span_index_19 < __btrc_span_18.length)) ? ((__btrc_span_18.data[__btrc_span_index_19] = __btrc_call_operand_17), true) : false))), __btrc_call_result_20));
         (void)((index++));
     }
     return 1;
@@ -109,9 +174,29 @@ static inline void usbClose(UsbHostState* host) {
         return;
     }
     {
-        int i = 0;
-        for (; (i < host->count); ((void)(i++))) {
-            (void)(usbRelease(host, ((int)host->active[i])));
+        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_call_operand_1;
+        int __btrc_call_operand_2;
+        size_t __btrc_call_operand_3;
+        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_call_result_4;
+        (void)((__btrc_call_operand_1 = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = host->active, .length = ((size_t)256)}));
+        (void)((__btrc_call_operand_2 = 0));
+        (void)((__btrc_call_operand_3 = ((size_t)host->count)));
+        (void)((__btrc_call_result_4 = HostPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, NULL)));
+        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 active = __btrc_call_result_4;
+        {
+            size_t i = 0;
+            for (; (i < active.length); ((void)(i++))) {
+                UsbHostState* __btrc_call_operand_5;
+                size_t __btrc_call_operand_9;
+                bool __btrc_call_result_10;
+                btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_span_6;
+                uint64_t __btrc_span_index_7;
+                unsigned char __btrc_span_fallback_8;
+                (void)((__btrc_call_operand_5 = host));
+                (void)((__btrc_call_operand_9 = ((size_t)((__btrc_span_6 = active), (__btrc_span_index_7 = i), (__btrc_span_fallback_8 = ((unsigned char)0)), (((__btrc_span_6.data != NULL) && (__btrc_span_index_7 < __btrc_span_6.length)) ? __btrc_span_6.data[__btrc_span_index_7] : __btrc_span_fallback_8)))));
+                (void)((__btrc_call_result_10 = usbRelease(__btrc_call_operand_5, __btrc_call_operand_9)));
+                (void)(__btrc_call_result_10);
+            }
         }
     }
     (void)(usbEndHost(host->device, host->primary));
@@ -129,45 +214,100 @@ static inline int usbCount(long long result, int length) {
 }
 
 static inline int usbControl(UsbHostState* host, int type, int request, int value, int index, unsigned char* data, int length, int timeout) {
+    if ((length < 0) || ((length > 0) && (data == NULL))) {
+        int __btrc_call_result_1;
+        (void)((__btrc_call_result_1 = usbInvalid()));
+        return __btrc_call_result_1;
+    }
     void* target = host->primary;
     if (host->interfaceControls && ((type & 31) == 1)) {
-        (void)((target = host->claims[(index & 255)]));
+        btrc_Span_void_p1 __btrc_call_operand_2;
+        size_t __btrc_call_operand_3;
+        void* __btrc_call_operand_4;
+        void* __btrc_call_result_8;
+        btrc_Span_void_p1 __btrc_span_5;
+        uint64_t __btrc_span_index_6;
+        void* __btrc_span_fallback_7;
+        (void)((target = ((__btrc_call_operand_2 = (btrc_Span_void_p1){.data = host->claims, .length = ((size_t)256)}), (__btrc_call_operand_3 = ((size_t)(index & 255))), (__btrc_call_operand_4 = NULL), (__btrc_call_result_8 = ((__btrc_span_5 = __btrc_call_operand_2), (__btrc_span_index_6 = __btrc_call_operand_3), (__btrc_span_fallback_7 = __btrc_call_operand_4), (((__btrc_span_5.data != NULL) && (__btrc_span_index_6 < __btrc_span_5.length)) ? __btrc_span_5.data[__btrc_span_index_6] : __btrc_span_fallback_7))), __btrc_call_result_8)));
         if (target == NULL) {
-            int __btrc_call_result_1;
-            (void)((__btrc_call_result_1 = usbNoAccess()));
-            return __btrc_call_result_1;
+            int __btrc_call_result_9;
+            (void)((__btrc_call_result_9 = usbNoAccess()));
+            return __btrc_call_result_9;
         }
     }
-    long long __btrc_call_operand_2;
-    int __btrc_call_operand_3;
-    int __btrc_call_result_4;
-    (void)((__btrc_call_operand_2 = usbRequest(host->device, host->primary, target, type, request, value, index, data, length, timeout)));
-    (void)((__btrc_call_operand_3 = length));
-    (void)((__btrc_call_result_4 = usbCount(__btrc_call_operand_2, __btrc_call_operand_3)));
-    return __btrc_call_result_4;
+    long long __btrc_call_operand_10;
+    int __btrc_call_operand_11;
+    int __btrc_call_result_12;
+    (void)((__btrc_call_operand_10 = usbRequest(host->device, host->primary, target, type, request, value, index, data, length, timeout)));
+    (void)((__btrc_call_operand_11 = length));
+    (void)((__btrc_call_result_12 = usbCount(__btrc_call_operand_10, __btrc_call_operand_11)));
+    return __btrc_call_result_12;
 }
 
 static inline int usbTransfer(UsbHostState* host, int endpoint, unsigned char* data, int length, int timeout) {
+    if ((length < 0) || ((length > 0) && (data == NULL))) {
+        int __btrc_call_result_1;
+        (void)((__btrc_call_result_1 = usbInvalid()));
+        return __btrc_call_result_1;
+    }
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_call_operand_2;
+    int __btrc_call_operand_3;
+    size_t __btrc_call_operand_4;
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_call_result_5;
+    (void)((__btrc_call_operand_2 = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = host->active, .length = ((size_t)256)}));
+    (void)((__btrc_call_operand_3 = 0));
+    (void)((__btrc_call_operand_4 = ((size_t)host->count)));
+    (void)((__btrc_call_result_5 = HostPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(__btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, NULL)));
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 active = __btrc_call_result_5;
+    btrc_Span_void_p1 claims = (btrc_Span_void_p1){.data = host->claims, .length = ((size_t)256)};
     {
-        int i = 0;
-        for (; (i < host->count); ((void)(i++))) {
+        size_t i = 0;
+        for (; (i < active.length); ((void)(i++))) {
+            btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_span_6;
+            uint64_t __btrc_span_index_7;
+            unsigned char __btrc_span_fallback_8;
+            size_t slot = ((size_t)((__btrc_span_6 = active), (__btrc_span_index_7 = i), (__btrc_span_fallback_8 = ((unsigned char)0)), (((__btrc_span_6.data != NULL) && (__btrc_span_index_7 < __btrc_span_6.length)) ? __btrc_span_6.data[__btrc_span_index_7] : __btrc_span_fallback_8)));
             int kind = 0;
-            void* pipe = usbGetPipe(host->claims[((int)host->active[i])], endpoint, (&kind));
+            void* __btrc_call_operand_12;
+            int __btrc_call_operand_13;
+            int* __btrc_call_operand_14;
+            void* __btrc_call_result_15;
+            btrc_Span_void_p1 __btrc_span_9;
+            uint64_t __btrc_span_index_10;
+            void* __btrc_span_fallback_11;
+            (void)((__btrc_call_operand_12 = ((__btrc_span_9 = claims), (__btrc_span_index_10 = slot), (__btrc_span_fallback_11 = NULL), (((__btrc_span_9.data != NULL) && (__btrc_span_index_10 < __btrc_span_9.length)) ? __btrc_span_9.data[__btrc_span_index_10] : __btrc_span_fallback_11))));
+            (void)((__btrc_call_operand_13 = endpoint));
+            (void)((__btrc_call_operand_14 = (&kind)));
+            (void)((__btrc_call_result_15 = usbGetPipe(__btrc_call_operand_12, __btrc_call_operand_13, __btrc_call_operand_14)));
+            void* pipe = __btrc_call_result_15;
             if (pipe == NULL) {
                 continue;
             }
             int result = usbInvalid();
             if ((kind == 2) || (kind == 3)) {
                 long long count = usbSend(host->device, host->primary, pipe, endpoint, ((endpoint & 128) != 0), ((kind == 3) && (timeout > 0)), data, length, timeout);
-                int __btrc_call_result_1;
-                (void)((__btrc_call_result_1 = usbCount(count, length)));
-                (void)((result = __btrc_call_result_1));
+                int __btrc_call_result_16;
+                (void)((__btrc_call_result_16 = usbCount(count, length)));
+                (void)((result = __btrc_call_result_16));
             }
             (void)(usbDropPipe(pipe));
             return result;
         }
     }
-    int __btrc_call_result_2;
-    (void)((__btrc_call_result_2 = usbNoEndpoint()));
-    return __btrc_call_result_2;
+    int __btrc_call_result_17;
+    (void)((__btrc_call_result_17 = usbNoEndpoint()));
+    return __btrc_call_result_17;
+}
+
+static inline btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 HostPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 span, size_t offset, size_t count, bool* ok) {
+    if ((((span.data == NULL) && (span.length != 0)) || (offset > span.length)) || (count > (span.length - offset))) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = count};
 }

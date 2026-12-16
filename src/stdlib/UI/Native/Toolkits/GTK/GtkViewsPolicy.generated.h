@@ -3,29 +3,144 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <limits.h>
+#include <string.h>
 
+#ifndef BTRC_FWD_Table
+#define BTRC_FWD_Table
 typedef struct Table Table;
+#endif
+#ifndef BTRC_FWD_ViewFrame
+#define BTRC_FWD_ViewFrame
 typedef struct ViewFrame ViewFrame;
+#endif
+#ifndef BTRC_FWD_Column
+#define BTRC_FWD_Column
 typedef struct Column Column;
+#endif
+#ifndef BTRC_FWD_ColumnSpan
+#define BTRC_FWD_ColumnSpan
 typedef struct ColumnSpan ColumnSpan;
+#endif
+#ifndef BTRC_FWD_ColumnStyle
+#define BTRC_FWD_ColumnStyle
 typedef struct ColumnStyle ColumnStyle;
+#endif
+#ifndef BTRC_FWD_Outline
+#define BTRC_FWD_Outline
 typedef struct Outline Outline;
+#endif
+#ifndef BTRC_FWD_RowChange
+#define BTRC_FWD_RowChange
 typedef struct RowChange RowChange;
+#endif
+#ifndef BTRC_FWD_RowSpan
+#define BTRC_FWD_RowSpan
 typedef struct RowSpan RowSpan;
+#endif
+#ifndef BTRC_FWD_TableSelection
+#define BTRC_FWD_TableSelection
 typedef struct TableSelection TableSelection;
+#endif
+#ifndef BTRC_FWD_ToolItem
+#define BTRC_FWD_ToolItem
 typedef struct ToolItem ToolItem;
+#endif
+#ifndef BTRC_FWD_ToolSpan
+#define BTRC_FWD_ToolSpan
 typedef struct ToolSpan ToolSpan;
+#endif
+#ifndef BTRC_FWD_ViewModel
+#define BTRC_FWD_ViewModel
 typedef struct ViewModel ViewModel;
+#endif
+#ifndef BTRC_FWD_Host
+#define BTRC_FWD_Host
 typedef struct Host Host;
-typedef struct SidebarWidths SidebarWidths;
+#endif
+#ifndef BTRC_FWD_BtrcShimMenu
+#define BTRC_FWD_BtrcShimMenu
+typedef struct BtrcShimMenu BtrcShimMenu;
+#endif
+#ifndef BTRC_FWD_Toolbar
+#define BTRC_FWD_Toolbar
+typedef struct Toolbar Toolbar;
+#endif
+#ifndef BTRC_FWD_Split
+#define BTRC_FWD_Split
+typedef struct Split Split;
+#endif
+#ifndef BTRC_FWD_SplitItem
+#define BTRC_FWD_SplitItem
 typedef struct SplitItem SplitItem;
+#endif
+#ifndef BTRC_FWD_SplitRows
+#define BTRC_FWD_SplitRows
+typedef struct SplitRows SplitRows;
+#endif
+#ifndef BTRC_FWD_SplitPosition
+#define BTRC_FWD_SplitPosition
+typedef struct SplitPosition SplitPosition;
+#endif
+#ifndef BTRC_FWD_Cell
+#define BTRC_FWD_Cell
 typedef struct Cell Cell;
+#endif
+#ifndef BTRC_FWD_RowCells
+#define BTRC_FWD_RowCells
 typedef struct RowCells RowCells;
+#endif
+#ifndef BTRC_FWD_CellView
+#define BTRC_FWD_CellView
 typedef struct CellView CellView;
+#endif
+#ifndef BTRC_FWD_TableRows
+#define BTRC_FWD_TableRows
 typedef struct TableRows TableRows;
+#endif
+#ifndef BTRC_FWD_PopupArea
+#define BTRC_FWD_PopupArea
+typedef struct PopupArea PopupArea;
+#endif
+#ifndef BTRC_FWD_Popover
+#define BTRC_FWD_Popover
 typedef struct Popover Popover;
+#endif
+#ifndef BTRC_FWD_Dialog
+#define BTRC_FWD_Dialog
+typedef struct Dialog Dialog;
+#endif
+#ifndef BTRC_FWD_Tab
+#define BTRC_FWD_Tab
 typedef struct Tab Tab;
+#endif
+#ifndef BTRC_FWD_Tabs
+#define BTRC_FWD_Tabs
 typedef struct Tabs Tabs;
+#endif
+#ifndef BTRC_FWD_btrc_Span_Host_p1
+#define BTRC_FWD_btrc_Span_Host_p1
+typedef struct btrc_Span_Host_p1 btrc_Span_Host_p1;
+#endif
+#ifndef BTRC_FWD_btrc_Span_Tab_p1
+#define BTRC_FWD_btrc_Span_Tab_p1
+typedef struct btrc_Span_Tab_p1 btrc_Span_Tab_p1;
+#endif
+#ifndef BTRC_FWD_btrc_Span_char
+#define BTRC_FWD_btrc_Span_char
+typedef struct btrc_Span_char btrc_Span_char;
+#endif
+#ifndef BTRC_FWD_btrc_Span_int
+#define BTRC_FWD_btrc_Span_int
+typedef struct btrc_Span_int btrc_Span_int;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t34_b18_53706c69744974656dp0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t34_b18_53706c69744974656dp0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t34_b18_53706c69744974656dp0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t34_b18_53706c69744974656dp0n0o0a0q1k0;
+#endif
 
 enum {
     KIND_HOST = 0x484f5354,
@@ -55,6 +170,54 @@ enum {
     VIEW_MENU,
     VIEW_SEARCH
 };
+
+#ifndef BTRC_DECL_btrc_Span_Host_p1
+#define BTRC_DECL_btrc_Span_Host_p1
+struct btrc_Span_Host_p1 {
+    Host** data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_Span_Tab_p1
+#define BTRC_DECL_btrc_Span_Tab_p1
+struct btrc_Span_Tab_p1 {
+    Tab** data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_Span_char
+#define BTRC_DECL_btrc_Span_char
+struct btrc_Span_char {
+    char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_Span_int
+#define BTRC_DECL_btrc_Span_int
+struct btrc_Span_int {
+    int* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 {
+    const char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t34_b18_53706c69744974656dp0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t34_b18_53706c69744974656dp0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t34_b18_53706c69744974656dp0n0o0a0q1k0 {
+    const SplitItem* data;
+    size_t length;
+};
+#endif
 
 struct ViewFrame {
     int width;
@@ -136,17 +299,46 @@ struct Host {
     ViewFrame frame;
 };
 
-struct SidebarWidths {
-    double minimum;
-    double maximum;
-    double fraction;
+struct Toolbar {
+    int kind;
+    BtrcShimControl* control;
+    BtrcShimWindow* window;
+    void* start;
+    void* end;
+    bool trailing;
+    bool silent;
+    void* items;
+};
+
+struct Split {
+    int kind;
+    BtrcShimControl* control;
+    BtrcShimWindow* window;
+    int panes;
+    void* outer;
+    void* inner;
+    Host* hosts[3];
+    void* canvases;
+    void* list;
+    void* scroller;
+    void* items;
+    bool silent;
 };
 
 struct SplitItem {
     int item;
     int depth;
     void* row;
-    int position;
+};
+
+struct SplitRows {
+    const SplitItem* data;
+    unsigned int count;
+};
+
+struct SplitPosition {
+    int index;
+    int depth;
 };
 
 struct Cell {
@@ -186,12 +378,29 @@ struct TableRows {
     unsigned int asking;
 };
 
+struct PopupArea {
+    double x;
+    double y;
+    double width;
+    double height;
+};
+
 struct Popover {
     int kind;
-    void* control;
+    BtrcShimControl* control;
     void* popover;
     Host* host;
     bool closing;
+};
+
+struct Dialog {
+    int kind;
+    BtrcShimControl* control;
+    BtrcShimWindow* window;
+    void* dialog;
+    Host* host;
+    bool shown;
+    bool forced;
 };
 
 struct Tab {
@@ -251,11 +460,17 @@ static inline void selectModelRows(ViewModel model, int first, int count, bool e
 static inline void sortModelRows(ViewModel model, int column, bool ascending);
 static inline const char* textOf(const char* text);
 static inline void* recordOf(void* control, int kind);
+static inline char* iconWithSuffix(const char* symbol, const char* suffix);
 static inline char* iconName(const char* symbol);
 static inline void hostFree(Host* host);
 static inline void viewEndPlacement(Host* host);
-static inline SidebarWidths viewSidebarWidths(double whole, double minimum, double preferred, double maximum);
-static inline void reportSplitHosts(Host** hosts, int panes, Host* exceptHost);
+static inline Host* hostOf(BtrcShimControl* control);
+void btrcShimHostBeginPlacement(BtrcShimControl* control);
+void btrcShimHostPlace(BtrcShimControl* control, BtrcShimControl* placed, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight);
+void btrcShimHostPlaceHole(BtrcShimControl* control, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight);
+void btrcShimHostEndPlacement(BtrcShimControl* control);
+double btrcShimHostWidth(BtrcShimControl* control);
+double btrcShimHostHeight(BtrcShimControl* control);
 static inline bool labelButton(void* button, int kind, const char* label, const char* symbol, const char* hint);
 static inline void labelTool(ToolItem* item, const char* label);
 static inline void nativeToolCheck(ToolItem* item, bool checked);
@@ -264,8 +479,36 @@ static inline void nativeSearchFocus(ToolItem* item);
 static inline void nativeSearchFocus(ToolItem* item);
 static inline void nativeSearchText(ToolItem* item, const char* text);
 static inline void nativeSearchText(ToolItem* item, const char* text);
-static inline SplitItem* viewSplitItem(SplitItem* items, int count, int item);
-static inline void viewSplitInsert(SplitItem* items, int count, int parent, SplitItem* entry);
+static inline Toolbar* toolbarOf(BtrcShimControl* control);
+static inline ToolItem* findItem(Toolbar* toolbar, int item);
+static inline void appendToolbarWidget(Toolbar* toolbar, void* widget);
+static inline void registerTool(Toolbar* toolbar, int item, void* widget, int kind, bool symbolic);
+void btrcShimToolbarAddButton(BtrcShimControl* control, int item, const char* label, const char* symbol, const char* toolTip);
+void btrcShimToolbarAddToggle(BtrcShimControl* control, int item, const char* label, const char* symbol, bool checked);
+void btrcShimToolbarAddMenu(BtrcShimControl* control, int item, const char* label, const char* symbol, BtrcShimMenu* menu);
+void btrcShimToolbarAddSearch(BtrcShimControl* control, int item, const char* placeholder);
+void btrcShimToolbarAddSpace(BtrcShimControl* control, bool flexible);
+void btrcShimToolbarAddSeparator(BtrcShimControl* control);
+void btrcShimToolbarSetItemEnabled(BtrcShimControl* control, int item, bool enabled);
+void btrcShimToolbarSetItemChecked(BtrcShimControl* control, int item, bool checked);
+void btrcShimToolbarFocusSearch(BtrcShimControl* control, int item);
+void btrcShimToolbarSetSearchText(BtrcShimControl* control, int item, const char* text);
+void btrcShimToolbarSetItemLabel(BtrcShimControl* control, int item, const char* label);
+double btrcShimToolbarContentInset(BtrcShimControl* control);
+static inline Split* splitOf(void* control);
+static inline Host* splitHost(Split* split, int pane);
+static inline void reportSplitHosts(Split* split, Host* exceptHost);
+static inline void onSplitHostResized(Host* host);
+static inline void* sidebarOf(Split* split, int pane);
+BtrcShimControl* btrcShimSplitPane(BtrcShimControl* control, int pane);
+void btrcShimSplitSetWidths(BtrcShimControl* control, int pane, double minimum, double preferred, double maximum);
+void btrcShimSplitSetCollapsed(BtrcShimControl* control, int pane, bool collapsed);
+bool btrcShimSplitCollapsed(BtrcShimControl* control, int pane);
+double btrcShimSplitWidth(BtrcShimControl* control, int pane);
+static inline SplitPosition splitInsertion(btrc_ZQgb8_5370616ek1t34_b18_53706c69744974656dp0n0o0a0q1k0 rows, int parent);
+void btrcShimSplitAddItem(BtrcShimControl* control, int item, int parent, const char* label, const char* symbol);
+static inline void* splitItemRow(btrc_ZQgb8_5370616ek1t34_b18_53706c69744974656dp0n0o0a0q1k0 rows, int item);
+void btrcShimSplitSelectItem(BtrcShimControl* control, int item);
 static inline void clearCells(RowCells* row);
 static inline void freeRowCells(void* data);
 static inline bool viewKeepOutline(RowCells* row);
@@ -295,12 +538,34 @@ static inline const Column* sortedColumn(ColumnSpan columns, void* primary);
 static inline void setTableSelection(void* model, TableSelection selection);
 static inline int selectedRowCount(void* selection);
 static inline int selectedRow(void* selection, int index);
+static inline Table* tableOf(BtrcShimControl* control);
+void btrcShimTableSetRowCount(BtrcShimControl* control, int rows);
+void btrcShimTableSetCell(BtrcShimControl* control, int row, int column, const char* text, const char* symbol, bool checked);
+void btrcShimTableSetOutline(BtrcShimControl* control, int row, int depth, bool expandable, bool expanded);
+void btrcShimTableSetSelection(BtrcShimControl* control, int first, int count, bool extend);
+int btrcShimTableSelectedCount(BtrcShimControl* control);
+int btrcShimTableSelected(BtrcShimControl* control, int index);
+void btrcShimTableScrollToRow(BtrcShimControl* control, int row);
+void btrcShimTableSetSort(BtrcShimControl* control, int column, bool ascending);
 static inline void closePopover(Popover* popover);
 static inline void movePopover(Popover* popover, void* owner, void* content);
 static inline void freePopover(Popover* popover);
-static inline const char* dialogResponse(int position);
-static inline void copyDialogResponses(void* old, void* replacement);
+static inline Popover* popoverOf(BtrcShimControl* control);
+BtrcShimControl* btrcShimPopoverCreate(unsigned int id);
+void btrcShimPopoverSetSize(BtrcShimControl* control, double width, double height);
+bool btrcShimPopoverShow(BtrcShimControl* control, BtrcShimControl* anchor, BtrcShimWindow* window, double x, double y, double width, double height, int edge);
+void btrcShimPopoverClose(BtrcShimControl* control);
+static inline Dialog* dialogOf(void* control);
+static inline const char* dialogChoice(int button);
+static inline void transferResponses(void* old, void* replacement);
 static inline void setDialogResponses(void* alert, const char* primary, const char* secondary, const char* close, const char* chosen, int suggested);
+static inline void onDialogPlaced(Host* host);
+BtrcShimControl* btrcShimDialogCreate(BtrcShimWindow* window, unsigned int id, const char* title);
+static inline void renewDialog(Dialog* dialog);
+void btrcShimDialogSetButtons(BtrcShimControl* control, const char* primary, const char* secondary, const char* close, int defaultButton);
+BtrcShimControl* btrcShimDialogContent(BtrcShimControl* control);
+bool btrcShimDialogShow(BtrcShimControl* control);
+void btrcShimDialogClose(BtrcShimControl* control);
 static inline void reportTabs(Tabs* tabs, Host* exceptHost);
 static inline void* selectedCanvas(Tabs* tabs);
 static inline int tabIndex(Tabs* tabs, int number);
@@ -316,6 +581,14 @@ static inline bool removeTab(Tabs* tabs, int number);
 static inline bool selectTab(Tabs* tabs, int number);
 static inline void labelTab(Tabs* tabs, int number, const char* label);
 static inline void answerDialog(BtrcShimControl* view, bool* shown, const char* response);
+static inline Tabs* tabsOf(void* control);
+BtrcShimControl* btrcShimTabsInsert(BtrcShimControl* control, int index, int number, const char* label, const char* symbol, bool closable);
+void btrcShimTabsRemove(BtrcShimControl* control, int number);
+void btrcShimTabsSelect(BtrcShimControl* control, int number);
+void btrcShimTabsSetLabel(BtrcShimControl* control, int number, const char* label);
+static inline bool GtkViewsPolicy___btrc_span_copy_from_btrc_Span_char(btrc_Span_char dst, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 src);
+static inline btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 GtkViewsPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0(btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 span, size_t offset, size_t count, bool* ok);
+static inline btrc_Span_char GtkViewsPolicy___btrc_span_try_slice_from_btrc_Span_char(btrc_Span_char span, size_t offset, bool* ok);
 
 static inline void viewEvent(BtrcShimControl* view, unsigned int type, int item, int detail, bool down, const char* text) {
     BtrcShimEvent event;
@@ -657,43 +930,88 @@ static inline void* recordOf(void* control, int kind) {
     return (((record != NULL) && ((*record) == kind)) ? ((void*)record) : NULL);
 }
 
-static inline char* iconName(const char* symbol) {
+static inline char* iconWithSuffix(const char* symbol, const char* suffix) {
     const char* names = btrcToolkitSymbolNames(symbol);
-    if ((names == NULL) || (((int)names[0]) == ((int)0))) {
+    if (names == NULL) {
         return NULL;
     }
-    void* __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = gdk_display_get_default()));
-    void* theme = gtk_icon_theme_get_for_display(__btrc_call_result_1);
-    char* candidate = ((char*)g_malloc((strlen(names) + ((size_t)10))));
-    while (((int)(*names)) != ((int)0)) {
-        if ((*names) == ' ') {
-            (void)((names = (names + 1)));
+    const char* __btrc_call_operand_1;
+    size_t __btrc_call_operand_2;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_result_3;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 list = ((__btrc_call_operand_1 = names), (__btrc_call_operand_2 = strlen(names)), (__btrc_call_result_3 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = __btrc_call_operand_1, .length = __btrc_call_operand_2}), __btrc_call_result_3);
+    if (list.length == ((size_t)0)) {
+        return NULL;
+    }
+    const char* __btrc_call_operand_4;
+    size_t __btrc_call_operand_5;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_result_6;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 symbolic = ((__btrc_call_operand_4 = suffix), (__btrc_call_operand_5 = (strlen(suffix) + ((size_t)1))), (__btrc_call_result_6 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = __btrc_call_operand_4, .length = __btrc_call_operand_5}), __btrc_call_result_6);
+    size_t capacity = (list.length + symbolic.length);
+    if (capacity < list.length) {
+        return NULL;
+    }
+    void* __btrc_call_result_7;
+    (void)((__btrc_call_result_7 = gdk_display_get_default()));
+    void* theme = gtk_icon_theme_get_for_display(__btrc_call_result_7);
+    char* candidate = ((char*)g_malloc(capacity));
+    btrc_Span_char buffer = (btrc_Span_char){.data = candidate, .length = capacity};
+    size_t at = 0;
+    while (at < list.length) {
+        btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_span_8;
+        uint64_t __btrc_span_index_9;
+        char __btrc_span_fallback_10;
+        if (((__btrc_span_8 = list), (__btrc_span_index_9 = at), (__btrc_span_fallback_10 = ((char)0)), (((__btrc_span_8.data != NULL) && (__btrc_span_index_9 < __btrc_span_8.length)) ? __btrc_span_8.data[__btrc_span_index_9] : __btrc_span_fallback_10)) == ' ') {
+            (void)((at++));
             continue;
         }
-        size_t length = 0;
-        while ((((int)names[length]) != ((int)0)) && (names[length] != ' ')) {
-            (void)((length++));
+        size_t start = at;
+        btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_span_11;
+        uint64_t __btrc_span_index_12;
+        char __btrc_span_fallback_13;
+        while ((at < list.length) && (((__btrc_span_11 = list), (__btrc_span_index_12 = at), (__btrc_span_fallback_13 = ((char)0)), (((__btrc_span_11.data != NULL) && (__btrc_span_index_12 < __btrc_span_11.length)) ? __btrc_span_11.data[__btrc_span_index_12] : __btrc_span_fallback_13)) != ' ')) {
+            (void)((at++));
         }
-        (void)(memcpy(candidate, names, length));
-        (void)(memcpy((candidate + length), "-symbolic", ((size_t)10)));
-        int __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = gtk_icon_theme_has_icon(theme, candidate)));
-        if (__btrc_call_result_2 != 0) {
+        size_t length = (at - start);
+        btrc_Span_char __btrc_call_operand_14;
+        btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_15;
+        bool __btrc_call_result_16;
+        (void)((__btrc_call_operand_14 = buffer));
+        (void)((__btrc_call_operand_15 = GtkViewsPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0(list, start, length, NULL)));
+        (void)((__btrc_call_result_16 = GtkViewsPolicy___btrc_span_copy_from_btrc_Span_char(__btrc_call_operand_14, __btrc_call_operand_15)));
+        if (!__btrc_call_result_16) {
+            break;
+        }
+        btrc_Span_char __btrc_call_operand_17;
+        btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_18;
+        bool __btrc_call_result_19;
+        (void)((__btrc_call_operand_17 = GtkViewsPolicy___btrc_span_try_slice_from_btrc_Span_char(buffer, length, NULL)));
+        (void)((__btrc_call_operand_18 = symbolic));
+        (void)((__btrc_call_result_19 = GtkViewsPolicy___btrc_span_copy_from_btrc_Span_char(__btrc_call_operand_17, __btrc_call_operand_18)));
+        if (!__btrc_call_result_19) {
+            break;
+        }
+        int __btrc_call_result_20;
+        (void)((__btrc_call_result_20 = gtk_icon_theme_has_icon(theme, candidate)));
+        if (__btrc_call_result_20 != 0) {
             return candidate;
         }
-        char* __btrc_storage_receiver_3;
-        size_t __btrc_storage_index_4;
-        (void)(((__btrc_storage_receiver_3 = candidate), (__btrc_storage_index_4 = length), (__btrc_storage_receiver_3[__btrc_storage_index_4] = 0)));
-        int __btrc_call_result_5;
-        (void)((__btrc_call_result_5 = gtk_icon_theme_has_icon(theme, candidate)));
-        if (__btrc_call_result_5 != 0) {
+        btrc_Span_char __btrc_span_21;
+        size_t __btrc_span_index_22;
+        (void)(((__btrc_span_21 = buffer), (__btrc_span_index_22 = length), (((__btrc_span_21.data != NULL) && (__btrc_span_index_22 < __btrc_span_21.length)) ? ((__btrc_span_21.data[__btrc_span_index_22] = ((char)0)), true) : false)));
+        int __btrc_call_result_23;
+        (void)((__btrc_call_result_23 = gtk_icon_theme_has_icon(theme, candidate)));
+        if (__btrc_call_result_23 != 0) {
             return candidate;
         }
-        (void)((names = (names + length)));
     }
     (void)(g_free(candidate));
     return NULL;
+}
+
+static inline char* iconName(const char* symbol) {
+    char* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = iconWithSuffix(symbol, "-symbolic")));
+    return __btrc_call_result_1;
 }
 
 static inline void hostFree(Host* host) {
@@ -726,24 +1044,90 @@ static inline void viewEndPlacement(Host* host) {
     return;
 }
 
-static inline SidebarWidths viewSidebarWidths(double whole, double minimum, double preferred, double maximum) {
-    SidebarWidths sizes = (SidebarWidths){0};
-    (void)((sizes.minimum = fmax(0.0, minimum)));
-    (void)((sizes.maximum = fmax(sizes.minimum, maximum)));
-    (void)((sizes.fraction = (((whole > 0.0) && (preferred > 0.0)) ? fmin(1.0, (preferred / whole)) : 0.0)));
-    return sizes;
+static inline Host* hostOf(BtrcShimControl* control) {
+    void* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = recordOf(control, KIND_HOST)));
+    return ((Host*)__btrc_call_result_1);
 }
 
-static inline void reportSplitHosts(Host** hosts, int panes, Host* exceptHost) {
-    {
-        int pane = 0;
-        for (; (pane < panes); ((void)(pane++))) {
-            if ((hosts[pane] != NULL) && (((const void*)hosts[pane]) != ((const void*)exceptHost))) {
-                (void)(reportHostFrame(hosts[pane]));
-            }
-        }
+void btrcShimHostBeginPlacement(BtrcShimControl* control) {
+    Host* host = hostOf(control);
+    if (host != NULL) {
+        (void)(btrcGtkCanvasBegin(host->canvas));
     }
     return;
+}
+
+void btrcShimHostPlace(BtrcShimControl* control, BtrcShimControl* placed, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
+    Host* host = hostOf(control);
+    bool __btrc_cond_value_1;
+    __btrc_cond_value_1 = (!(!(host == NULL)));
+    if (!__btrc_cond_value_1) {
+        bool __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = btrcGtkControlClosed(placed)));
+        __btrc_cond_value_1 = (!(!__btrc_call_result_2));
+    }
+    if (__btrc_cond_value_1) {
+        return;
+    }
+    void* slot = btrcGtkControlSlot(placed);
+    if (slot == NULL) {
+        return;
+    }
+    BtrcShimControl* __btrc_call_operand_3;
+    BtrcShimWindow* __btrc_call_operand_4;
+    (void)((__btrc_call_operand_3 = placed));
+    (void)((__btrc_call_operand_4 = btrcGtkControlWindow(host->view)));
+    (void)(btrcGtkControlSetWindow(__btrc_call_operand_3, __btrc_call_operand_4));
+    (void)(btrcGtkCanvasPlace(host->canvas, slot, x, y, width, height, clipX, clipY, clipWidth, clipHeight));
+    return;
+}
+
+void btrcShimHostPlaceHole(BtrcShimControl* control, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
+    Host* host = hostOf(control);
+    if (host != NULL) {
+        (void)(btrcGtkCanvasPlaceHole(host->canvas, x, y, width, height, clipX, clipY, clipWidth, clipHeight));
+    }
+    return;
+}
+
+void btrcShimHostEndPlacement(BtrcShimControl* control) {
+    Host* host = hostOf(control);
+    if (host == NULL) {
+        return;
+    }
+    (void)(viewEndPlacement(host));
+    (void)(onDialogPlaced(host));
+    BtrcShimWindow* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = btrcGtkControlWindow(host->view)));
+    (void)(redrawWindow(__btrc_call_result_1));
+    return;
+}
+
+double btrcShimHostWidth(BtrcShimControl* control) {
+    Host* host = hostOf(control);
+    double __btrc_cond_value_1;
+    if (host == NULL) {
+        __btrc_cond_value_1 = 0.0;
+    } else {
+        int __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = gtk_widget_get_width(host->canvas)));
+        __btrc_cond_value_1 = ((double)__btrc_call_result_2);
+    }
+    return __btrc_cond_value_1;
+}
+
+double btrcShimHostHeight(BtrcShimControl* control) {
+    Host* host = hostOf(control);
+    double __btrc_cond_value_1;
+    if (host == NULL) {
+        __btrc_cond_value_1 = 0.0;
+    } else {
+        int __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = gtk_widget_get_height(host->canvas)));
+        __btrc_cond_value_1 = ((double)__btrc_call_result_2);
+    }
+    return __btrc_cond_value_1;
 }
 
 static inline bool labelButton(void* button, int kind, const char* label, const char* symbol, const char* hint) {
@@ -837,48 +1221,409 @@ static inline void nativeSearchText(ToolItem* item, const char* text) {
     return;
 }
 
-static inline SplitItem* viewSplitItem(SplitItem* items, int count, int item) {
-    {
-        int i = 0;
-        for (; (i < count); ((void)(i++))) {
-            if (items[i].item == item) {
-                return (&items[i]);
+static inline Toolbar* toolbarOf(BtrcShimControl* control) {
+    void* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = recordOf(control, KIND_TOOLBAR)));
+    return ((Toolbar*)__btrc_call_result_1);
+}
+
+static inline ToolItem* findItem(Toolbar* toolbar, int item) {
+    ToolSpan __btrc_call_operand_1;
+    int __btrc_call_operand_2;
+    ToolItem* __btrc_call_result_3;
+    ToolItem* __btrc_cond_value_4;
+    if (toolbar == NULL) {
+        __btrc_cond_value_4 = NULL;
+    } else {
+        (void)((__btrc_call_operand_1 = nativeTools(toolbar->items)));
+        (void)((__btrc_call_operand_2 = item));
+        (void)((__btrc_call_result_3 = viewTool(__btrc_call_operand_1, __btrc_call_operand_2)));
+        __btrc_cond_value_4 = __btrc_call_result_3;
+    }
+    return __btrc_cond_value_4;
+}
+
+static inline void appendToolbarWidget(Toolbar* toolbar, void* widget) {
+    (void)(gtk_box_append((toolbar->trailing ? toolbar->end : toolbar->start), widget));
+    return;
+}
+
+static inline void registerTool(Toolbar* toolbar, int item, void* widget, int kind, bool symbolic) {
+    if (kind != VIEW_MENU) {
+        (void)(nativeToolSignal(widget, toolbar->control, item, kind));
+    }
+    (void)(appendToolbarWidget(toolbar, widget));
+    ToolItem entry = (ToolItem){.item = item, .widget = widget, .kind = kind, .symbol = symbolic};
+    (void)(g_array_append_vals(toolbar->items, (&entry), 1U));
+    return;
+}
+
+void btrcShimToolbarAddButton(BtrcShimControl* control, int item, const char* label, const char* symbol, const char* toolTip) {
+    Toolbar* toolbar = toolbarOf(control);
+    if (toolbar == NULL) {
+        return;
+    }
+    void* button = gtk_button_new();
+    bool icon = labelButton(button, VIEW_BUTTON, label, symbol, toolTip);
+    (void)(registerTool(toolbar, item, button, VIEW_BUTTON, icon));
+    return;
+}
+
+void btrcShimToolbarAddToggle(BtrcShimControl* control, int item, const char* label, const char* symbol, bool checked) {
+    Toolbar* toolbar = toolbarOf(control);
+    if (toolbar == NULL) {
+        return;
+    }
+    void* button = gtk_toggle_button_new();
+    bool icon = labelButton(button, VIEW_TOGGLE, label, symbol, NULL);
+    (void)(gtk_toggle_button_set_active(button, checked));
+    (void)(registerTool(toolbar, item, button, VIEW_TOGGLE, icon));
+    return;
+}
+
+void btrcShimToolbarAddMenu(BtrcShimControl* control, int item, const char* label, const char* symbol, BtrcShimMenu* menu) {
+    Toolbar* toolbar = toolbarOf(control);
+    if (toolbar == NULL) {
+        return;
+    }
+    void* button = btrcGtkMenuButton(menu, control);
+    bool icon = labelButton(button, VIEW_MENU, label, symbol, NULL);
+    (void)(registerTool(toolbar, item, button, VIEW_MENU, icon));
+    return;
+}
+
+void btrcShimToolbarAddSearch(BtrcShimControl* control, int item, const char* placeholder) {
+    Toolbar* toolbar = toolbarOf(control);
+    if (toolbar == NULL) {
+        return;
+    }
+    void* entry = gtk_search_entry_new();
+    const char* label = textOf(placeholder);
+    (void)(gtk_search_entry_set_placeholder_text(entry, ((((int)label[0]) == ((int)0)) ? NULL : label)));
+    (void)(setAccessibleLabel(entry, label));
+    (void)(registerTool(toolbar, item, entry, VIEW_SEARCH, false));
+    return;
+}
+
+void btrcShimToolbarAddSpace(BtrcShimControl* control, bool flexible) {
+    Toolbar* toolbar = toolbarOf(control);
+    if (toolbar == NULL) {
+        return;
+    }
+    if (flexible) {
+        (void)((toolbar->trailing = true));
+        return;
+    }
+    void* gap = nativeToolGap();
+    (void)(gtk_widget_set_size_request(gap, 12, (-1)));
+    (void)(appendToolbarWidget(toolbar, gap));
+    return;
+}
+
+void btrcShimToolbarAddSeparator(BtrcShimControl* control) {
+    Toolbar* toolbar = toolbarOf(control);
+    if (toolbar != NULL) {
+        Toolbar* __btrc_call_operand_1;
+        void* __btrc_call_operand_2;
+        (void)((__btrc_call_operand_1 = toolbar));
+        (void)((__btrc_call_operand_2 = nativeToolSeparator()));
+        (void)(appendToolbarWidget(__btrc_call_operand_1, __btrc_call_operand_2));
+    }
+    return;
+}
+
+void btrcShimToolbarSetItemEnabled(BtrcShimControl* control, int item, bool enabled) {
+    Toolbar* __btrc_call_operand_1;
+    int __btrc_call_operand_2;
+    ToolItem* __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = toolbarOf(control)));
+    (void)((__btrc_call_operand_2 = item));
+    (void)((__btrc_call_result_3 = findItem(__btrc_call_operand_1, __btrc_call_operand_2)));
+    ToolItem* entry = __btrc_call_result_3;
+    if (entry != NULL) {
+        (void)(gtk_widget_set_sensitive(entry->widget, enabled));
+    }
+    return;
+}
+
+void btrcShimToolbarSetItemChecked(BtrcShimControl* control, int item, bool checked) {
+    Toolbar* toolbar = toolbarOf(control);
+    if (toolbar != NULL) {
+        ToolItem* __btrc_call_operand_1;
+        bool* __btrc_call_operand_2;
+        bool __btrc_call_operand_3;
+        (void)((__btrc_call_operand_1 = findItem(toolbar, item)));
+        (void)((__btrc_call_operand_2 = (&toolbar->silent)));
+        (void)((__btrc_call_operand_3 = checked));
+        (void)(setToolCheck(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3));
+    }
+    return;
+}
+
+void btrcShimToolbarFocusSearch(BtrcShimControl* control, int item) {
+    Toolbar* __btrc_call_operand_1;
+    int __btrc_call_operand_2;
+    ToolItem* __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = toolbarOf(control)));
+    (void)((__btrc_call_operand_2 = item));
+    (void)((__btrc_call_result_3 = findItem(__btrc_call_operand_1, __btrc_call_operand_2)));
+    (void)(focusToolSearch(__btrc_call_result_3));
+    return;
+}
+
+void btrcShimToolbarSetSearchText(BtrcShimControl* control, int item, const char* text) {
+    Toolbar* toolbar = toolbarOf(control);
+    if (toolbar != NULL) {
+        ToolItem* __btrc_call_operand_1;
+        bool* __btrc_call_operand_2;
+        const char* __btrc_call_operand_3;
+        (void)((__btrc_call_operand_1 = findItem(toolbar, item)));
+        (void)((__btrc_call_operand_2 = (&toolbar->silent)));
+        (void)((__btrc_call_operand_3 = text));
+        (void)(setToolSearch(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3));
+    }
+    return;
+}
+
+void btrcShimToolbarSetItemLabel(BtrcShimControl* control, int item, const char* label) {
+    ToolItem* __btrc_call_operand_4;
+    const char* __btrc_call_operand_5;
+    Toolbar* __btrc_call_operand_1;
+    int __btrc_call_operand_2;
+    ToolItem* __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = toolbarOf(control)));
+    (void)((__btrc_call_operand_2 = item));
+    (void)((__btrc_call_result_3 = findItem(__btrc_call_operand_1, __btrc_call_operand_2)));
+    (void)((__btrc_call_operand_4 = __btrc_call_result_3));
+    (void)((__btrc_call_operand_5 = label));
+    (void)(labelTool(__btrc_call_operand_4, __btrc_call_operand_5));
+    return;
+}
+
+double btrcShimToolbarContentInset(BtrcShimControl* control) {
+    (void)(((void)control));
+    return 0.0;
+}
+
+static inline Split* splitOf(void* control) {
+    void* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = recordOf(control, KIND_SPLIT)));
+    return ((Split*)__btrc_call_result_1);
+}
+
+static inline Host* splitHost(Split* split, int pane) {
+    if (((split == NULL) || (pane < 0)) || (pane >= split->panes)) {
+        return NULL;
+    }
+    btrc_Span_Host_p1 hosts = (btrc_Span_Host_p1){.data = split->hosts, .length = ((size_t)3)};
+    btrc_Span_Host_p1 __btrc_span_1;
+    uint64_t __btrc_span_index_2;
+    Host* __btrc_span_fallback_3;
+    return ((__btrc_span_1 = hosts), (__btrc_span_index_2 = ((size_t)pane)), (__btrc_span_fallback_3 = NULL), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? __btrc_span_1.data[__btrc_span_index_2] : __btrc_span_fallback_3));
+}
+
+static inline void reportSplitHosts(Split* split, Host* exceptHost) {
+    btrc_Span_Host_p1 hosts = (btrc_Span_Host_p1){.data = split->hosts, .length = ((size_t)3)};
+    btrc_Span_Host_p1 __span_1 = hosts;
+    for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
+        Host* host = __span_1.data[__i_2];
+        (void)(host);
+        if ((host != NULL) && (((const void*)host) != ((const void*)exceptHost))) {
+            (void)(reportHostFrame(host));
+        }
+    }
+    return;
+}
+
+static inline void onSplitHostResized(Host* host) {
+    Split* split = splitOf(host->view);
+    if (split != NULL) {
+        (void)(splitResized(split->control, host->index, host->frame.width));
+    }
+    return;
+}
+
+static inline void* sidebarOf(Split* split, int pane) {
+    if (split == NULL) {
+        return NULL;
+    }
+    if (pane == 0) {
+        return split->outer;
+    }
+    return ((pane == 2) ? split->inner : NULL);
+}
+
+BtrcShimControl* btrcShimSplitPane(BtrcShimControl* control, int pane) {
+    Split* __btrc_call_operand_1;
+    int __btrc_call_operand_2;
+    Host* __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = splitOf(control)));
+    (void)((__btrc_call_operand_2 = pane));
+    (void)((__btrc_call_result_3 = splitHost(__btrc_call_operand_1, __btrc_call_operand_2)));
+    Host* host = __btrc_call_result_3;
+    return ((host == NULL) ? NULL : ((BtrcShimControl*)host->control));
+}
+
+void btrcShimSplitSetWidths(BtrcShimControl* control, int pane, double minimum, double preferred, double maximum) {
+    Split* __btrc_call_operand_1;
+    int __btrc_call_operand_2;
+    void* __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = splitOf(control)));
+    (void)((__btrc_call_operand_2 = pane));
+    (void)((__btrc_call_result_3 = sidebarOf(__btrc_call_operand_1, __btrc_call_operand_2)));
+    void* sidebar = __btrc_call_result_3;
+    if (sidebar == NULL) {
+        return;
+    }
+    double whole = ((double)gtk_widget_get_width(sidebar));
+    double lower = fmax(0.0, minimum);
+    double fraction = (((whole > 0.0) && (preferred > 0.0)) ? fmin(1.0, (preferred / whole)) : 0.0);
+    void* __btrc_call_operand_4;
+    double __btrc_call_operand_5;
+    double __btrc_call_operand_6;
+    double __btrc_call_operand_7;
+    (void)((__btrc_call_operand_4 = sidebar));
+    (void)((__btrc_call_operand_5 = lower));
+    (void)((__btrc_call_operand_6 = fmax(lower, maximum)));
+    (void)((__btrc_call_operand_7 = fraction));
+    (void)(nativeSidebarWidths(__btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7));
+    return;
+}
+
+void btrcShimSplitSetCollapsed(BtrcShimControl* control, int pane, bool collapsed) {
+    Split* split = splitOf(control);
+    void* sidebar = sidebarOf(split, pane);
+    if (sidebar == NULL) {
+        return;
+    }
+    bool silent = split->silent;
+    (void)((split->silent = true));
+    (void)(adw_overlay_split_view_set_show_sidebar(sidebar, (!collapsed)));
+    (void)((split->silent = silent));
+    (void)(reportSplitHosts(split, NULL));
+    return;
+}
+
+bool btrcShimSplitCollapsed(BtrcShimControl* control, int pane) {
+    Split* __btrc_call_operand_1;
+    int __btrc_call_operand_2;
+    void* __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = splitOf(control)));
+    (void)((__btrc_call_operand_2 = pane));
+    (void)((__btrc_call_result_3 = sidebarOf(__btrc_call_operand_1, __btrc_call_operand_2)));
+    void* sidebar = __btrc_call_result_3;
+    bool __btrc_cond_value_4;
+    __btrc_cond_value_4 = (!(!(sidebar != NULL)));
+    if (__btrc_cond_value_4) {
+        int __btrc_call_result_5;
+        (void)((__btrc_call_result_5 = adw_overlay_split_view_get_show_sidebar(sidebar)));
+        __btrc_cond_value_4 = (!(!(__btrc_call_result_5 == 0)));
+    }
+    return __btrc_cond_value_4;
+}
+
+double btrcShimSplitWidth(BtrcShimControl* control, int pane) {
+    Split* split = splitOf(control);
+    Host* host = splitHost(split, pane);
+    if (host == NULL) {
+        return 0.0;
+    }
+    void* widget = (((pane == 0) && (split->scroller != NULL)) ? split->scroller : host->canvas);
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = gtk_widget_get_width(widget)));
+    return ((double)__btrc_call_result_1);
+}
+
+static inline SplitPosition splitInsertion(btrc_ZQgb8_5370616ek1t34_b18_53706c69744974656dp0n0o0a0q1k0 rows, int parent) {
+    SplitPosition position = (SplitPosition){0};
+    if (parent < 0) {
+        (void)((position.index = ((int)rows.length)));
+        return position;
+    }
+    btrc_ZQgb8_5370616ek1t34_b18_53706c69744974656dp0n0o0a0q1k0 __span_1 = rows;
+    for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
+        const SplitItem entry = __span_1.data[__i_2];
+        (void)(entry);
+        if (position.depth != 0) {
+            if (entry.depth < position.depth) {
+                break;
             }
+        } else {
+            if (entry.item == parent) {
+                (void)((position.depth = (entry.depth + 1)));
+            }
+        }
+        (void)((position.index++));
+    }
+    return position;
+}
+
+void btrcShimSplitAddItem(BtrcShimControl* control, int item, int parent, const char* label, const char* symbol) {
+    Split* split = splitOf(control);
+    if (split == NULL) {
+        return;
+    }
+    if (split->list == NULL) {
+        (void)(nativeNavigationList(split));
+    }
+    SplitRows rows = nativeSplitRows(split->items);
+    if (rows.count >= 2147483647U) {
+        return;
+    }
+    btrc_ZQgb8_5370616ek1t34_b18_53706c69744974656dp0n0o0a0q1k0 __btrc_call_operand_1;
+    int __btrc_call_operand_2;
+    SplitPosition __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = (btrc_ZQgb8_5370616ek1t34_b18_53706c69744974656dp0n0o0a0q1k0){.data = rows.data, .length = ((size_t)rows.count)}));
+    (void)((__btrc_call_operand_2 = parent));
+    (void)((__btrc_call_result_3 = splitInsertion(__btrc_call_operand_1, __btrc_call_operand_2)));
+    SplitPosition position = __btrc_call_result_3;
+    SplitItem entry = (SplitItem){0};
+    (void)((entry.item = item));
+    (void)((entry.depth = position.depth));
+    void* __btrc_call_result_4;
+    (void)((__btrc_call_result_4 = nativeNavigationRow(item, entry.depth, label, symbol)));
+    (void)((entry.row = __btrc_call_result_4));
+    bool silent = split->silent;
+    (void)((split->silent = true));
+    (void)(g_array_insert_vals(split->items, ((unsigned int)position.index), (&entry), 1U));
+    (void)(gtk_list_box_insert(split->list, entry.row, position.index));
+    (void)((split->silent = silent));
+    return;
+}
+
+static inline void* splitItemRow(btrc_ZQgb8_5370616ek1t34_b18_53706c69744974656dp0n0o0a0q1k0 rows, int item) {
+    btrc_ZQgb8_5370616ek1t34_b18_53706c69744974656dp0n0o0a0q1k0 __span_1 = rows;
+    for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
+        const SplitItem entry = __span_1.data[__i_2];
+        (void)(entry);
+        if (entry.item == item) {
+            return entry.row;
         }
     }
     return NULL;
 }
 
-static inline void viewSplitInsert(SplitItem* items, int count, int parent, SplitItem* entry) {
-    (void)((entry->position = count));
-    (void)((entry->depth = 0));
-    if (parent < 0) {
+void btrcShimSplitSelectItem(BtrcShimControl* control, int item) {
+    Split* split = splitOf(control);
+    if ((split == NULL) || (split->list == NULL)) {
         return;
     }
-    SplitItem* above = viewSplitItem(items, count, parent);
-    if (above == NULL) {
-        return;
+    SplitRows rows = nativeSplitRows(split->items);
+    btrc_ZQgb8_5370616ek1t34_b18_53706c69744974656dp0n0o0a0q1k0 __btrc_call_operand_1;
+    int __btrc_call_operand_2;
+    void* __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = (btrc_ZQgb8_5370616ek1t34_b18_53706c69744974656dp0n0o0a0q1k0){.data = rows.data, .length = ((size_t)rows.count)}));
+    (void)((__btrc_call_operand_2 = item));
+    (void)((__btrc_call_result_3 = splitItemRow(__btrc_call_operand_1, __btrc_call_operand_2)));
+    void* row = __btrc_call_result_3;
+    bool silent = split->silent;
+    (void)((split->silent = true));
+    if (row == NULL) {
+        (void)(gtk_list_box_unselect_all(split->list));
+    } else {
+        (void)(gtk_list_box_select_row(split->list, row));
     }
-    (void)((entry->depth = (above->depth + 1)));
-    {
-        int i = 0;
-        for (; (i < count); ((void)(i++))) {
-            if (((items[i].position > above->position) && (items[i].position < entry->position)) && (items[i].depth <= above->depth)) {
-                (void)((entry->position = items[i].position));
-            }
-        }
-    }
-    if (entry->position == count) {
-        return;
-    }
-    {
-        int i = 0;
-        for (; (i < count); ((void)(i++))) {
-            if (items[i].position >= entry->position) {
-                (void)((items[i].position++));
-            }
-        }
-    }
+    (void)((split->silent = silent));
     return;
 }
 
@@ -1319,6 +2064,144 @@ static inline int selectedRow(void* selection, int index) {
     return row;
 }
 
+static inline Table* tableOf(BtrcShimControl* control) {
+    void* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = recordOf(control, KIND_TABLE)));
+    return ((Table*)__btrc_call_result_1);
+}
+
+void btrcShimTableSetRowCount(BtrcShimControl* control, int rows) {
+    ViewModel __btrc_call_operand_1;
+    int __btrc_call_operand_2;
+    Table* __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = tableOf(control)));
+    (void)((__btrc_call_operand_1 = viewModel(__btrc_call_result_3)));
+    (void)((__btrc_call_operand_2 = rows));
+    (void)(changeModelRows(__btrc_call_operand_1, __btrc_call_operand_2));
+    return;
+}
+
+void btrcShimTableSetCell(BtrcShimControl* control, int row, int column, const char* text, const char* symbol, bool checked) {
+    Table* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = tableOf(control)));
+    ViewModel model = viewModel(__btrc_call_result_1);
+    int at = modelCell(model, row, column);
+    if (at < 0) {
+        return;
+    }
+    TableRows* __btrc_call_operand_2;
+    int __btrc_call_operand_3;
+    int __btrc_call_operand_4;
+    int __btrc_call_operand_5;
+    const char* __btrc_call_operand_6;
+    const char* __btrc_call_operand_7;
+    bool __btrc_call_operand_8;
+    (void)((__btrc_call_operand_2 = tableCache(model.table)));
+    (void)((__btrc_call_operand_3 = row));
+    (void)((__btrc_call_operand_4 = model.columns.count));
+    (void)((__btrc_call_operand_5 = at));
+    (void)((__btrc_call_operand_6 = text));
+    (void)((__btrc_call_operand_7 = symbol));
+    (void)((__btrc_call_operand_8 = checked));
+    (void)(setBoundCell(__btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8));
+    return;
+}
+
+void btrcShimTableSetOutline(BtrcShimControl* control, int row, int depth, bool expandable, bool expanded) {
+    Table* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = tableOf(control)));
+    ViewModel model = viewModel(__btrc_call_result_1);
+    bool __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = tableRow(model.rows, row)));
+    if (!__btrc_call_result_2) {
+        return;
+    }
+    TableRows* __btrc_call_operand_3;
+    int __btrc_call_operand_4;
+    int __btrc_call_operand_5;
+    bool __btrc_call_operand_6;
+    bool __btrc_call_operand_7;
+    (void)((__btrc_call_operand_3 = tableCache(model.table)));
+    (void)((__btrc_call_operand_4 = row));
+    (void)((__btrc_call_operand_5 = depth));
+    (void)((__btrc_call_operand_6 = expandable));
+    (void)((__btrc_call_operand_7 = expanded));
+    (void)(setBoundOutline(__btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7));
+    return;
+}
+
+void btrcShimTableSetSelection(BtrcShimControl* control, int first, int count, bool extend) {
+    ViewModel __btrc_call_operand_1;
+    int __btrc_call_operand_2;
+    int __btrc_call_operand_3;
+    bool __btrc_call_operand_4;
+    Table* __btrc_call_result_5;
+    (void)((__btrc_call_result_5 = tableOf(control)));
+    (void)((__btrc_call_operand_1 = viewModel(__btrc_call_result_5)));
+    (void)((__btrc_call_operand_2 = first));
+    (void)((__btrc_call_operand_3 = count));
+    (void)((__btrc_call_operand_4 = extend));
+    (void)(selectModelRows(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4));
+    return;
+}
+
+int btrcShimTableSelectedCount(BtrcShimControl* control) {
+    Table* table = tableOf(control);
+    int __btrc_cond_value_1;
+    if (table == NULL) {
+        __btrc_cond_value_1 = 0;
+    } else {
+        void* __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = nativeSelection(table)));
+        int __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = selectedRowCount(__btrc_call_result_2)));
+        __btrc_cond_value_1 = __btrc_call_result_3;
+    }
+    return __btrc_cond_value_1;
+}
+
+int btrcShimTableSelected(BtrcShimControl* control, int index) {
+    Table* table = tableOf(control);
+    void* __btrc_call_operand_1;
+    int __btrc_call_operand_2;
+    int __btrc_call_result_3;
+    int __btrc_cond_value_4;
+    if (table == NULL) {
+        __btrc_cond_value_4 = (-1);
+    } else {
+        (void)((__btrc_call_operand_1 = nativeSelection(table)));
+        (void)((__btrc_call_operand_2 = index));
+        (void)((__btrc_call_result_3 = selectedRow(__btrc_call_operand_1, __btrc_call_operand_2)));
+        __btrc_cond_value_4 = __btrc_call_result_3;
+    }
+    return __btrc_cond_value_4;
+}
+
+void btrcShimTableScrollToRow(BtrcShimControl* control, int row) {
+    Table* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = tableOf(control)));
+    ViewModel model = viewModel(__btrc_call_result_1);
+    bool __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = tableRow(model.rows, row)));
+    if (__btrc_call_result_2) {
+        (void)(nativeScrollRow(model.table, ((unsigned int)row)));
+    }
+    return;
+}
+
+void btrcShimTableSetSort(BtrcShimControl* control, int column, bool ascending) {
+    ViewModel __btrc_call_operand_1;
+    int __btrc_call_operand_2;
+    bool __btrc_call_operand_3;
+    Table* __btrc_call_result_4;
+    (void)((__btrc_call_result_4 = tableOf(control)));
+    (void)((__btrc_call_operand_1 = viewModel(__btrc_call_result_4)));
+    (void)((__btrc_call_operand_2 = column));
+    (void)((__btrc_call_operand_3 = ascending));
+    (void)(sortModelRows(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3));
+    return;
+}
+
 static inline void closePopover(Popover* popover) {
     if (popover == NULL) {
         return;
@@ -1354,62 +2237,195 @@ static inline void freePopover(Popover* popover) {
     return;
 }
 
-static inline const char* dialogResponse(int position) {
-    if (position == 0) {
-        return "close";
-    }
-    if (position == 1) {
-        return "secondary";
-    }
-    return "primary";
+static inline Popover* popoverOf(BtrcShimControl* control) {
+    void* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = recordOf(control, KIND_POPOVER)));
+    return ((Popover*)__btrc_call_result_1);
 }
 
-static inline void copyDialogResponses(void* old, void* replacement) {
-    {
-        int index = 0;
-        for (; (index < 3); ((void)(index++))) {
-            const char* id = dialogResponse(index);
-            int __btrc_call_result_1;
-            (void)((__btrc_call_result_1 = adw_alert_dialog_has_response(old, id)));
-            if (__btrc_call_result_1 == 0) {
-                continue;
-            }
-            void* __btrc_call_operand_2;
-            const char* __btrc_call_operand_3;
-            const char* __btrc_call_operand_4;
-            (void)((__btrc_call_operand_2 = replacement));
-            (void)((__btrc_call_operand_3 = id));
-            (void)((__btrc_call_operand_4 = adw_alert_dialog_get_response_label(old, id)));
-            (void)(adw_alert_dialog_add_response(__btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4));
-            void* __btrc_call_operand_5;
+BtrcShimControl* btrcShimPopoverCreate(unsigned int id) {
+    Popover* popover = ((Popover*)g_malloc0(sizeof(Popover)));
+    (void)((popover->kind = KIND_POPOVER));
+    Popover* __btrc_call_operand_1;
+    void* __btrc_call_result_2;
+    (void)((__btrc_call_operand_1 = popover));
+    void* __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = gtk_popover_new()));
+    (void)((__btrc_call_result_2 = (__btrc_call_operand_1->popover = __btrc_call_result_3)));
+    (void)(__btrc_call_result_2);
+    Popover* __btrc_call_operand_4;
+    BtrcShimControl* __btrc_call_result_5;
+    (void)((__btrc_call_operand_4 = popover));
+    BtrcShimControl* __btrc_call_result_6;
+    (void)((__btrc_call_result_6 = btrcGtkControlNewPart(id, popover->popover)));
+    (void)((__btrc_call_result_5 = (__btrc_call_operand_4->control = __btrc_call_result_6)));
+    (void)(__btrc_call_result_5);
+    if (popover->control == NULL) {
+        (void)(g_free(popover));
+        return NULL;
+    }
+    (void)(watchPopover(popover));
+    Popover* __btrc_call_operand_7;
+    Host* __btrc_call_result_8;
+    (void)((__btrc_call_operand_7 = popover));
+    Host* __btrc_call_result_9;
+    (void)((__btrc_call_result_9 = hostNew(popover->control, 0)));
+    (void)((__btrc_call_result_8 = (__btrc_call_operand_7->host = __btrc_call_result_9)));
+    (void)(__btrc_call_result_8);
+    if (popover->host == NULL) {
+        (void)(btrcShimControlDestroy(popover->control));
+        return NULL;
+    }
+    (void)(gtk_popover_set_child(popover->popover, popover->host->canvas));
+    (void)(listenPopover(popover));
+    return popover->control;
+}
+
+void btrcShimPopoverSetSize(BtrcShimControl* control, double width, double height) {
+    Popover* popover = popoverOf(control);
+    if (popover != NULL) {
+        (void)(btrcGtkCanvasSetNatural(popover->host->canvas, ((int)(width + 0.5)), ((int)(height + 0.5))));
+    }
+    return;
+}
+
+bool btrcShimPopoverShow(BtrcShimControl* control, BtrcShimControl* anchor, BtrcShimWindow* window, double x, double y, double width, double height, int edge) {
+    Popover* popover = popoverOf(control);
+    bool __btrc_cond_value_1;
+    __btrc_cond_value_1 = (!(!(popover == NULL)));
+    if (!__btrc_cond_value_1) {
+        bool __btrc_cond_value_2;
+        __btrc_cond_value_2 = (!(!(anchor != NULL)));
+        if (__btrc_cond_value_2) {
+            bool __btrc_call_result_3;
+            (void)((__btrc_call_result_3 = btrcGtkControlClosed(anchor)));
+            __btrc_cond_value_2 = (!(!__btrc_call_result_3));
+        }
+        __btrc_cond_value_1 = (!(!__btrc_cond_value_2));
+    }
+    if (__btrc_cond_value_1) {
+        return false;
+    }
+    BtrcShimWindow* __btrc_cond_value_4;
+    if (anchor == NULL) {
+        __btrc_cond_value_4 = window;
+    } else {
+        BtrcShimWindow* __btrc_call_result_5;
+        (void)((__btrc_call_result_5 = btrcGtkControlWindow(anchor)));
+        __btrc_cond_value_4 = __btrc_call_result_5;
+    }
+    BtrcShimWindow* owner = __btrc_cond_value_4;
+    bool __btrc_call_result_6;
+    (void)((__btrc_call_result_6 = windowAlive(owner)));
+    if (!__btrc_call_result_6) {
+        return false;
+    }
+    void* content = ownerContent(owner);
+    PopupArea area = (PopupArea){.x = x, .y = y, .width = width, .height = height};
+    bool __btrc_cond_value_7;
+    __btrc_cond_value_7 = (!(!(anchor != NULL)));
+    if (__btrc_cond_value_7) {
+        bool __btrc_call_result_8;
+        (void)((__btrc_call_result_8 = anchorBounds(anchor, content, (&area))));
+        __btrc_cond_value_7 = (!(!(!__btrc_call_result_8)));
+    }
+    if (__btrc_cond_value_7) {
+        return false;
+    }
+    (void)(movePopover(popover, owner, content));
+    int __btrc_call_operand_9;
+    bool __btrc_call_operand_10;
+    int __btrc_call_result_11;
+    (void)((__btrc_call_operand_9 = edge));
+    (void)((__btrc_call_operand_10 = rightToLeft(content)));
+    (void)((__btrc_call_result_11 = popupSide(__btrc_call_operand_9, __btrc_call_operand_10)));
+    int side = __btrc_call_result_11;
+    void* __btrc_call_operand_12;
+    int __btrc_call_operand_13;
+    int __btrc_call_operand_14;
+    int __btrc_call_operand_15;
+    int __btrc_call_operand_16;
+    int __btrc_call_operand_17;
+    (void)((__btrc_call_operand_12 = popover->popover));
+    (void)((__btrc_call_operand_13 = ((int)floor(area.x))));
+    (void)((__btrc_call_operand_14 = ((int)floor(area.y))));
+    (void)((__btrc_call_operand_15 = ((int)ceil(fmax(1.0, area.width)))));
+    (void)((__btrc_call_operand_16 = ((int)ceil(fmax(1.0, area.height)))));
+    (void)((__btrc_call_operand_17 = side));
+    (void)(pointPopover(__btrc_call_operand_12, __btrc_call_operand_13, __btrc_call_operand_14, __btrc_call_operand_15, __btrc_call_operand_16, __btrc_call_operand_17));
+    (void)(gtk_popover_popup(popover->popover));
+    return true;
+}
+
+void btrcShimPopoverClose(BtrcShimControl* control) {
+    Popover* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = popoverOf(control)));
+    (void)(closePopover(__btrc_call_result_1));
+    return;
+}
+
+static inline Dialog* dialogOf(void* control) {
+    void* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = recordOf(control, KIND_DIALOG)));
+    return ((Dialog*)__btrc_call_result_1);
+}
+
+static inline const char* dialogChoice(int button) {
+    if (button == BTRC_SHIM_DIALOG_PRIMARY) {
+        return "primary";
+    }
+    if (button == BTRC_SHIM_DIALOG_SECONDARY) {
+        return "secondary";
+    }
+    if (button == BTRC_SHIM_DIALOG_CLOSE) {
+        return "close";
+    }
+    return ((const char*)0);
+}
+
+static inline void transferResponses(void* old, void* replacement) {
+    int order[3] = {BTRC_SHIM_DIALOG_CLOSE, BTRC_SHIM_DIALOG_SECONDARY, BTRC_SHIM_DIALOG_PRIMARY};
+    btrc_Span_int __span_1 = (btrc_Span_int){.data = order, .length = ((size_t)3)};
+    for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
+        int button = __span_1.data[__i_2];
+        (void)(button);
+        const char* id = dialogChoice(button);
+        int __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = adw_alert_dialog_has_response(old, id)));
+        if (__btrc_call_result_3 == 0) {
+            continue;
+        }
+        if (replacement == NULL) {
+            (void)(adw_alert_dialog_remove_response(old, id));
+        } else {
+            void* __btrc_call_operand_4;
+            const char* __btrc_call_operand_5;
             const char* __btrc_call_operand_6;
-            int __btrc_call_operand_7;
-            (void)((__btrc_call_operand_5 = replacement));
-            (void)((__btrc_call_operand_6 = id));
-            (void)((__btrc_call_operand_7 = adw_alert_dialog_get_response_appearance(old, id)));
-            (void)(adw_alert_dialog_set_response_appearance(__btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7));
+            (void)((__btrc_call_operand_4 = replacement));
+            (void)((__btrc_call_operand_5 = id));
+            (void)((__btrc_call_operand_6 = adw_alert_dialog_get_response_label(old, id)));
+            (void)(adw_alert_dialog_add_response(__btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6));
+            void* __btrc_call_operand_7;
+            const char* __btrc_call_operand_8;
+            int __btrc_call_operand_9;
+            (void)((__btrc_call_operand_7 = replacement));
+            (void)((__btrc_call_operand_8 = id));
+            (void)((__btrc_call_operand_9 = adw_alert_dialog_get_response_appearance(old, id)));
+            (void)(adw_alert_dialog_set_response_appearance(__btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9));
         }
     }
-    void* __btrc_call_operand_8;
-    const char* __btrc_call_operand_9;
-    (void)((__btrc_call_operand_8 = replacement));
-    (void)((__btrc_call_operand_9 = adw_alert_dialog_get_default_response(old)));
-    (void)(adw_alert_dialog_set_default_response(__btrc_call_operand_8, __btrc_call_operand_9));
+    if (replacement != NULL) {
+        void* __btrc_call_operand_10;
+        const char* __btrc_call_operand_11;
+        (void)((__btrc_call_operand_10 = replacement));
+        (void)((__btrc_call_operand_11 = adw_alert_dialog_get_default_response(old)));
+        (void)(adw_alert_dialog_set_default_response(__btrc_call_operand_10, __btrc_call_operand_11));
+    }
     return;
 }
 
 static inline void setDialogResponses(void* alert, const char* primary, const char* secondary, const char* close, const char* chosen, int suggested) {
-    {
-        int index = 0;
-        for (; (index < 3); ((void)(index++))) {
-            const char* id = dialogResponse(index);
-            int __btrc_call_result_1;
-            (void)((__btrc_call_result_1 = adw_alert_dialog_has_response(alert, id)));
-            if (__btrc_call_result_1 != 0) {
-                (void)(adw_alert_dialog_remove_response(alert, id));
-            }
-        }
-    }
+    (void)(transferResponses(alert, NULL));
     if (close != NULL) {
         (void)(adw_alert_dialog_add_response(alert, "close", close));
     }
@@ -1420,18 +2436,157 @@ static inline void setDialogResponses(void* alert, const char* primary, const ch
         (void)(adw_alert_dialog_add_response(alert, "primary", primary));
         (void)(adw_alert_dialog_set_response_appearance(alert, "primary", suggested));
     }
-    void* __btrc_call_operand_2;
-    const char* __btrc_call_operand_3;
-    (void)((__btrc_call_operand_2 = alert));
-    bool __btrc_cond_value_4;
-    __btrc_cond_value_4 = (!(!(chosen != NULL)));
-    if (__btrc_cond_value_4) {
-        int __btrc_call_result_5;
-        (void)((__btrc_call_result_5 = adw_alert_dialog_has_response(alert, chosen)));
-        __btrc_cond_value_4 = (!(!(__btrc_call_result_5 != 0)));
+    void* __btrc_call_operand_1;
+    const char* __btrc_call_operand_2;
+    (void)((__btrc_call_operand_1 = alert));
+    bool __btrc_cond_value_3;
+    __btrc_cond_value_3 = (!(!(chosen != NULL)));
+    if (__btrc_cond_value_3) {
+        int __btrc_call_result_4;
+        (void)((__btrc_call_result_4 = adw_alert_dialog_has_response(alert, chosen)));
+        __btrc_cond_value_3 = (!(!(__btrc_call_result_4 != 0)));
     }
-    (void)((__btrc_call_operand_3 = (__btrc_cond_value_4 ? chosen : NULL)));
-    (void)(adw_alert_dialog_set_default_response(__btrc_call_operand_2, __btrc_call_operand_3));
+    (void)((__btrc_call_operand_2 = (__btrc_cond_value_3 ? chosen : NULL)));
+    (void)(adw_alert_dialog_set_default_response(__btrc_call_operand_1, __btrc_call_operand_2));
+    return;
+}
+
+static inline void onDialogPlaced(Host* host) {
+    Dialog* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = dialogOf(host->view)));
+    if (__btrc_call_result_1 == NULL) {
+        return;
+    }
+    int width = 0;
+    int height = 0;
+    (void)(btrcGtkCanvasExtent(host->canvas, (&width), (&height)));
+    (void)(btrcGtkCanvasSetNatural(host->canvas, width, height));
+    return;
+}
+
+BtrcShimControl* btrcShimDialogCreate(BtrcShimWindow* window, unsigned int id, const char* title) {
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = windowAlive(window)));
+    if (!__btrc_call_result_1) {
+        return NULL;
+    }
+    Dialog* dialog = ((Dialog*)g_malloc0(sizeof(Dialog)));
+    (void)((dialog->kind = KIND_DIALOG));
+    (void)((dialog->window = window));
+    Dialog* __btrc_call_operand_2;
+    void* __btrc_call_result_3;
+    (void)((__btrc_call_operand_2 = dialog));
+    const char* __btrc_call_result_4;
+    (void)((__btrc_call_result_4 = textOf(title)));
+    void* __btrc_call_result_5;
+    (void)((__btrc_call_result_5 = adw_alert_dialog_new(__btrc_call_result_4, NULL)));
+    (void)((__btrc_call_result_3 = (__btrc_call_operand_2->dialog = __btrc_call_result_5)));
+    (void)(__btrc_call_result_3);
+    Dialog* __btrc_call_operand_6;
+    BtrcShimControl* __btrc_call_result_7;
+    (void)((__btrc_call_operand_6 = dialog));
+    BtrcShimControl* __btrc_call_result_8;
+    (void)((__btrc_call_result_8 = btrcGtkControlNewPart(id, dialog->dialog)));
+    (void)((__btrc_call_result_7 = (__btrc_call_operand_6->control = __btrc_call_result_8)));
+    (void)(__btrc_call_result_7);
+    if (dialog->control == NULL) {
+        (void)(g_free(dialog));
+        return NULL;
+    }
+    (void)(btrcGtkControlSetWindow(dialog->control, window));
+    (void)(watchDialog(dialog));
+    Dialog* __btrc_call_operand_9;
+    Host* __btrc_call_result_10;
+    (void)((__btrc_call_operand_9 = dialog));
+    Host* __btrc_call_result_11;
+    (void)((__btrc_call_result_11 = hostNew(dialog->control, 0)));
+    (void)((__btrc_call_result_10 = (__btrc_call_operand_9->host = __btrc_call_result_11)));
+    (void)(__btrc_call_result_10);
+    if (dialog->host == NULL) {
+        (void)(btrcShimControlDestroy(dialog->control));
+        return NULL;
+    }
+    (void)(attachDialog(dialog));
+    return dialog->control;
+}
+
+static inline void renewDialog(Dialog* dialog) {
+    void* old = dialog->dialog;
+    const char* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = adw_alert_dialog_get_heading(old)));
+    void* next = adw_alert_dialog_new(__btrc_call_result_1, NULL);
+    (void)(transferResponses(old, next));
+    (void)(disconnectAlert(old, dialog->control));
+    (void)(adw_alert_dialog_set_extra_child(old, NULL));
+    (void)((dialog->dialog = next));
+    (void)(btrcGtkControlReplaceWidget(dialog->control, dialog->dialog));
+    (void)(attachDialog(dialog));
+    (void)((dialog->forced = false));
+    return;
+}
+
+void btrcShimDialogSetButtons(BtrcShimControl* control, const char* primary, const char* secondary, const char* close, int defaultButton) {
+    Dialog* dialog = dialogOf(control);
+    if (dialog == NULL) {
+        return;
+    }
+    const char* chosen = dialogChoice(defaultButton);
+    void* __btrc_call_operand_1;
+    const char* __btrc_call_operand_2;
+    const char* __btrc_call_operand_3;
+    const char* __btrc_call_operand_4;
+    const char* __btrc_call_operand_5;
+    int __btrc_call_operand_6;
+    (void)((__btrc_call_operand_1 = dialog->dialog));
+    (void)((__btrc_call_operand_2 = primary));
+    (void)((__btrc_call_operand_3 = secondary));
+    (void)((__btrc_call_operand_4 = close));
+    (void)((__btrc_call_operand_5 = chosen));
+    (void)((__btrc_call_operand_6 = suggestedAppearance()));
+    (void)(setDialogResponses(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6));
+    return;
+}
+
+BtrcShimControl* btrcShimDialogContent(BtrcShimControl* control) {
+    Dialog* dialog = dialogOf(control);
+    return ((dialog == NULL) ? NULL : ((BtrcShimControl*)dialog->host->control));
+}
+
+bool btrcShimDialogShow(BtrcShimControl* control) {
+    Dialog* dialog = dialogOf(control);
+    bool __btrc_cond_value_1;
+    __btrc_cond_value_1 = (!(!(dialog == NULL)));
+    if (!__btrc_cond_value_1) {
+        bool __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = windowAlive(dialog->window)));
+        __btrc_cond_value_1 = (!(!(!__btrc_call_result_2)));
+    }
+    if (__btrc_cond_value_1) {
+        return false;
+    }
+    if (dialog->shown) {
+        return true;
+    }
+    if (dialog->forced) {
+        (void)(renewDialog(dialog));
+    }
+    (void)((dialog->shown = true));
+    void* __btrc_call_operand_3;
+    void* __btrc_call_operand_4;
+    (void)((__btrc_call_operand_3 = dialog->dialog));
+    (void)((__btrc_call_operand_4 = ownerWidget(dialog->window)));
+    (void)(adw_dialog_present(__btrc_call_operand_3, __btrc_call_operand_4));
+    return true;
+}
+
+void btrcShimDialogClose(BtrcShimControl* control) {
+    Dialog* dialog = dialogOf(control);
+    if ((dialog == NULL) || (!dialog->shown)) {
+        return;
+    }
+    (void)((dialog->shown = false));
+    (void)((dialog->forced = true));
+    (void)(adw_dialog_force_close(dialog->dialog));
     return;
 }
 
@@ -1439,13 +2594,14 @@ static inline void reportTabs(Tabs* tabs, Host* exceptHost) {
     if (tabs == NULL) {
         return;
     }
-    {
-        int index = 0;
-        for (; (index < tabs->count); ((void)(index++))) {
-            Host* host = tabs->entries[index]->host;
-            if (((const void*)host) != ((const void*)exceptHost)) {
-                (void)(reportHostFrame(host));
-            }
+    btrc_Span_Tab_p1 entries = (btrc_Span_Tab_p1){.data = tabs->entries, .length = ((size_t)tabs->count)};
+    btrc_Span_Tab_p1 __span_1 = entries;
+    for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
+        Tab* tab = __span_1.data[__i_2];
+        (void)(tab);
+        Host* host = tab->host;
+        if (((const void*)host) != ((const void*)exceptHost)) {
+            (void)(reportHostFrame(host));
         }
     }
     return;
@@ -1473,13 +2629,16 @@ static inline int tabIndex(Tabs* tabs, int number) {
     if (tabs == NULL) {
         return (-1);
     }
-    {
-        int index = 0;
-        for (; (index < tabs->count); ((void)(index++))) {
-            if (tabs->entries[index]->tab == number) {
-                return index;
-            }
+    btrc_Span_Tab_p1 entries = (btrc_Span_Tab_p1){.data = tabs->entries, .length = ((size_t)tabs->count)};
+    int index = 0;
+    btrc_Span_Tab_p1 __span_1 = entries;
+    for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
+        Tab* tab = __span_1.data[__i_2];
+        (void)(tab);
+        if (tab->tab == number) {
+            return index;
         }
+        (void)((index++));
     }
     return (-1);
 }
@@ -1488,13 +2647,13 @@ static inline Tab* tabOfHost(Tabs* tabs, void* canvas) {
     if ((tabs == NULL) || (canvas == NULL)) {
         return NULL;
     }
-    {
-        int index = 0;
-        for (; (index < tabs->count); ((void)(index++))) {
-            Tab* tab = tabs->entries[index];
-            if (((const void*)tab->host->canvas) == ((const void*)canvas)) {
-                return tab;
-            }
+    btrc_Span_Tab_p1 entries = (btrc_Span_Tab_p1){.data = tabs->entries, .length = ((size_t)tabs->count)};
+    btrc_Span_Tab_p1 __span_1 = entries;
+    for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
+        Tab* tab = __span_1.data[__i_2];
+        (void)(tab);
+        if (((const void*)tab->host->canvas) == ((const void*)canvas)) {
+            return tab;
         }
     }
     return NULL;
@@ -1510,11 +2669,12 @@ static inline void freeTab(Tab* tab) {
 
 static inline void freeTabs(Tabs* tabs) {
     (void)((tabs->removing = true));
-    {
-        int index = 0;
-        for (; (index < tabs->count); ((void)(index++))) {
-            (void)(freeTab(tabs->entries[index]));
-        }
+    btrc_Span_Tab_p1 entries = (btrc_Span_Tab_p1){.data = tabs->entries, .length = ((size_t)tabs->count)};
+    btrc_Span_Tab_p1 __span_1 = entries;
+    for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
+        Tab* tab = __span_1.data[__i_2];
+        (void)(tab);
+        (void)(freeTab(tab));
     }
     (void)(g_free(tabs->entries));
     (void)(g_free(tabs));
@@ -1743,4 +2903,108 @@ static inline void answerDialog(BtrcShimControl* view, bool* shown, const char* 
     }
     (void)(viewAction(view, BTRC_SHIM_EVENT_DIALOG_CLOSED, button));
     return;
+}
+
+static inline Tabs* tabsOf(void* control) {
+    void* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = recordOf(control, KIND_TABS)));
+    return ((Tabs*)__btrc_call_result_1);
+}
+
+BtrcShimControl* btrcShimTabsInsert(BtrcShimControl* control, int index, int number, const char* label, const char* symbol, bool closable) {
+    Tabs* __btrc_call_operand_1;
+    int __btrc_call_operand_2;
+    int __btrc_call_operand_3;
+    const char* __btrc_call_operand_4;
+    const char* __btrc_call_operand_5;
+    bool __btrc_call_operand_6;
+    void* __btrc_call_result_7;
+    (void)((__btrc_call_operand_1 = tabsOf(control)));
+    (void)((__btrc_call_operand_2 = index));
+    (void)((__btrc_call_operand_3 = number));
+    (void)((__btrc_call_operand_4 = label));
+    (void)((__btrc_call_operand_5 = symbol));
+    (void)((__btrc_call_operand_6 = closable));
+    (void)((__btrc_call_result_7 = insertTab(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6)));
+    return ((BtrcShimControl*)__btrc_call_result_7);
+}
+
+void btrcShimTabsRemove(BtrcShimControl* control, int number) {
+    Tabs* __btrc_call_operand_1;
+    int __btrc_call_operand_2;
+    bool __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = tabsOf(control)));
+    (void)((__btrc_call_operand_2 = number));
+    (void)((__btrc_call_result_3 = removeTab(__btrc_call_operand_1, __btrc_call_operand_2)));
+    if (__btrc_call_result_3) {
+        BtrcShimWindow* __btrc_call_result_4;
+        (void)((__btrc_call_result_4 = btrcGtkControlWindow(control)));
+        (void)(redrawWindow(__btrc_call_result_4));
+    }
+    return;
+}
+
+void btrcShimTabsSelect(BtrcShimControl* control, int number) {
+    Tabs* tabs = tabsOf(control);
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = selectTab(tabs, number)));
+    if (!__btrc_call_result_1) {
+        return;
+    }
+    BtrcShimWindow* window = btrcGtkControlWindow(control);
+    (void)(settleWindow(window));
+    (void)(reportTabs(tabs, NULL));
+    (void)(redrawWindow(window));
+    return;
+}
+
+void btrcShimTabsSetLabel(BtrcShimControl* control, int number, const char* label) {
+    Tabs* __btrc_call_operand_1;
+    int __btrc_call_operand_2;
+    const char* __btrc_call_operand_3;
+    (void)((__btrc_call_operand_1 = tabsOf(control)));
+    (void)((__btrc_call_operand_2 = number));
+    (void)((__btrc_call_operand_3 = label));
+    (void)(labelTab(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3));
+    return;
+}
+
+static inline bool GtkViewsPolicy___btrc_span_copy_from_btrc_Span_char(btrc_Span_char dst, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 src) {
+    if ((((dst.data == NULL) && (dst.length != 0)) || ((src.data == NULL) && (src.length != 0))) || (src.length > dst.length)) {
+        return false;
+    }
+    if (src.length == 0) {
+        return true;
+    }
+    if (src.length > (((size_t)(-1)) / sizeof(char))) {
+        return false;
+    }
+    (void)(memmove(dst.data, src.data, (src.length * sizeof(char))));
+    return true;
+}
+
+static inline btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 GtkViewsPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0(btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 span, size_t offset, size_t count, bool* ok) {
+    if ((((span.data == NULL) && (span.length != 0)) || (offset > span.length)) || (count > (span.length - offset))) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = count};
+}
+
+static inline btrc_Span_char GtkViewsPolicy___btrc_span_try_slice_from_btrc_Span_char(btrc_Span_char span, size_t offset, bool* ok) {
+    if (((span.data == NULL) && (span.length != 0)) || (offset > span.length)) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_Span_char){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_Span_char){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = (span.length - offset)};
 }

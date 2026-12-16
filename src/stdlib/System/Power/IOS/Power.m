@@ -104,17 +104,12 @@ struct BtrcPowerMonitor {
 /* Main thread: how many display locks are held, and the idle timer's setting before the first. */
 static BtrcPowerHolders powerDisplay;
 
-int btrcWakeLockSupported(int kind) {
-	if (kind != BTRC_WAKE_LOCK_DISPLAY) return 0;
+static int powerApplication(void) {
 	__block int running = 0;
 	(void)powerOnMain(^{
 		running = UIApplication.sharedApplication != nil ? 1 : 0;
 	});
 	return running;
-}
-
-static const char *powerLockError(int kind) {
-	return kind == BTRC_WAKE_LOCK_DISPLAY ? NULL : "iOS has no such kind of wake lock";
 }
 
 static bool powerHoldLock(BtrcWakeLock *lock, int kind, const char *reason, char **error) {
@@ -177,19 +172,17 @@ static BtrcPowerReading powerReadNow(void) {
 	return reading;
 }
 
-int btrcPowerSourceNow(void) { return powerReadNow().source; }
-
-int btrcPowerBatteryPercentNow(void) { return powerReadNow().percent; }
-
 /* --- Monitor --- */
 
 /* A device that tells its battery state delivers the battery events. The
  * Simulator tells nothing: its state is "unknown" and it posts no
  * notification. */
-int btrcPowerMonitorReports(int kind) {
-	if (!powerBatteryEvent(kind)) return 0;
-	return btrcPowerSourceNow() != BTRC_POWER_SOURCE_UNKNOWN;
-}
+static int powerHasBattery(void) { return btrcPowerSourceNow() != BTRC_POWER_SOURCE_UNKNOWN; }
+
+static const BtrcPowerCapabilities powerProbes = {
+	.displayLock = powerApplication, .battery = powerHasBattery,
+	.unsupported = "iOS has no such kind of wake lock",
+};
 
 /* Main thread: UIKit posts both battery notifications there. */
 static void powerBatteryChanged(BtrcPowerMonitor *monitor) {

@@ -79,6 +79,9 @@
 #include "../../../runtime/gpu/btrc_gpu_driver.h"
 #include "../../../runtime/gpu/btrc_gpu_spirv_fuse.h"
 #include "../../../runtime/gpu/gpu_telemetry_bridge.h"
+#if defined(_WIN32)
+#include "../../System/Platform/Windows/PerformanceClock.h"
+#endif
 static uint32_t bvk_push_limit(void* physical) {
     VkPhysicalDevicePushDescriptorPropertiesKHR push = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PUSH_DESCRIPTOR_PROPERTIES_KHR,
@@ -260,9 +263,9 @@ struct BtrcGpuDevice {
     VkSampler defaultSampler;
     /* One timeline semaphore when `hasTimeline` is true: submission N signals value N. */
     VkSemaphore timeline;
-    atomic_uint_fast64_t submitted;
-    atomic_uint_fast64_t completed;
-    atomic_uint_fast64_t allocatedBytes;
+    _Atomic(uint64_t) submitted;
+    _Atomic(uint64_t) completed;
+    _Atomic(uint64_t) allocatedBytes;
     atomic_bool lost;
 #if defined(_WIN32)
     CRITICAL_SECTION fenceLock;
@@ -303,7 +306,7 @@ struct BtrcGpuDevice {
     uint64_t timestampMask;
     uint32_t queryFree[BVK_QUERY_SLOTS];
     uint32_t queryFreeCount;
-    atomic_uint_fast64_t queryGeneration[BVK_QUERY_SLOTS];
+    _Atomic(uint64_t) queryGeneration[BVK_QUERY_SLOTS];
     /* The end timestamp of the last retired batch, masked: a batch's time
      * starts no earlier, so overlapping batches count the overlap once. */
     uint64_t lastStampEnd;
@@ -443,10 +446,10 @@ struct BtrcGpuFence {
     BvkSync* sync;             /* non-NULL when !device->hasTimeline */
     atomic_uint refs; /* shared by the caller and the submitted batch */
     atomic_bool reportExecution; /* the first observer emits the sample */
-    atomic_uint_fast64_t gpuNs; /* survives reuse of the timestamp slot */
+    _Atomic(uint64_t) gpuNs; /* survives reuse of the timestamp slot */
     uint32_t previousSlot; /* pending predecessor, if any */
     uint64_t previousGeneration;
-    atomic_uint_fast64_t previousEnd; /* published when the predecessor retires */
+    _Atomic(uint64_t) previousEnd; /* published when the predecessor retires */
     BtrcGpuFence* nextFree;
     uint32_t querySlot;        /* BVK_QUERY_SLOTS when the batch has no timestamps */
     uint64_t queryGeneration;
@@ -496,14 +499,7 @@ static void bvk_fail(BtrcGpuError* error, BtrcGpuStatus status, const char* form
 
 static uint64_t bvk_now_ns(void) {
 #if defined(_WIN32)
-    LARGE_INTEGER frequency;
-    LARGE_INTEGER counter;
-    QueryPerformanceFrequency(&frequency);
-    QueryPerformanceCounter(&counter);
-    uint64_t ticks = (uint64_t)counter.QuadPart;
-    uint64_t rate = (uint64_t)frequency.QuadPart;
-    if (rate == 0ull) { return 0ull; }
-    return (ticks / rate) * 1000000000ull + ((ticks % rate) * 1000000000ull) / rate;
+    return winPerformanceNow();
 #elif defined(CLOCK_MONOTONIC)
     struct timespec now;
     if (clock_gettime(CLOCK_MONOTONIC, &now) == 0) {
@@ -519,18 +515,15 @@ static uint64_t bvk_now_ns(void) {
 #endif
 }
 
-static void bvk_fence_give(BtrcGpuFence* fence);
-static bool bvk_finished_gpu_time(BtrcGpuFence* fence, uint64_t* nanoseconds);
+static inline _Atomic(uint64_t)* bvk_word_submitted(BtrcGpuDevice* owner) { return &owner->submitted; }
+static inline _Atomic(uint64_t)* bvk_word_completed(BtrcGpuDevice* owner) { return &owner->completed; }
+static inline _Atomic(uint64_t)* bvk_word_allocated(BtrcGpuDevice* owner) { return &owner->allocatedBytes; }
+static inline _Atomic(bool)* bvk_word_lost(BtrcGpuDevice* owner) { return &owner->lost; }
+static inline _Atomic(bool)* bvk_word_cache_dirty(BtrcGpuDevice* owner) { return &owner->pipelineCacheDirty; }
+static inline _Atomic(uint32_t)* bvk_word_refs(BvkSync* owner) { return &owner->refs; }
 
-/* Waiting on a fence and retiring its batch can race. The pooled fence
- * carries the sample until both release it. Only one reports completion. */
-static void bvk_report_execution(BtrcGpuFence* fence, bool hadError) {
-    if (!atomic_exchange_explicit(&fence->reportExecution, false, memory_order_acq_rel)) { return; }
-    uint64_t ns = BTRC_GPU_EXECUTION_UNAVAILABLE;
-    if (!hadError) { (void)bvk_finished_gpu_time(fence, &ns); }
-    btrcGpuTelemetryEmitExecution(ns, hadError);
-}
-
+static inline void bvk_record_allocation(BtrcGpuDevice* device, uint64_t bytes);
+static inline void bvk_record_release(BtrcGpuDevice* device, uint64_t bytes);
 static inline bool bvk_check(BtrcGpuDevice* device, int result, const char* action, BtrcGpuError* error);
 
 static VkResult bvk_memory_allocate(BtrcGpuDevice* device, const VkMemoryAllocateInfo* info, VkDeviceMemory* memory, uint64_t* outSize) {
@@ -538,8 +531,7 @@ static VkResult bvk_memory_allocate(BtrcGpuDevice* device, const VkMemoryAllocat
     if (result == VK_SUCCESS) {
         uint64_t bytes = (uint64_t)info->allocationSize;
         if (outSize != NULL) { *outSize = bytes; }
-        uint64_t live = (uint64_t)atomic_fetch_add_explicit(&device->allocatedBytes, (uint_fast64_t)bytes, memory_order_relaxed) + bytes;
-        btrcGpuTelemetryEmitMemory(live);
+        bvk_record_allocation(device, bytes);
     } else if (outSize != NULL) {
         *outSize = 0ull;
     }
@@ -549,46 +541,7 @@ static VkResult bvk_memory_allocate(BtrcGpuDevice* device, const VkMemoryAllocat
 static void bvk_memory_free(BtrcGpuDevice* device, VkDeviceMemory memory, uint64_t bytes) {
     if (memory == VK_NULL_HANDLE) { return; }
     device->vk.FreeMemory(device->device, memory, NULL);
-    if (bytes > 0ull) {
-        uint_fast64_t current = atomic_load_explicit(&device->allocatedBytes, memory_order_relaxed);
-        uint_fast64_t next = 0u;
-        do {
-            next = current >= (uint_fast64_t)bytes ? (current - (uint_fast64_t)bytes) : 0u;
-        } while (!atomic_compare_exchange_weak_explicit(&device->allocatedBytes, &current, next, memory_order_relaxed, memory_order_relaxed));
-        btrcGpuTelemetryEmitMemory((uint64_t)next);
-    }
-}
-
-static const BvkFormat bvk_formats[] = {
-    [BTRC_GPU_FORMAT_UNDEFINED] = {VK_FORMAT_UNDEFINED, 0u, 0, 0u},
-    [BTRC_GPU_FORMAT_R8_UNORM] = {VK_FORMAT_R8_UNORM, 1u, VK_IMAGE_ASPECT_COLOR_BIT, 0u},
-    [BTRC_GPU_FORMAT_RG8_UNORM] = {VK_FORMAT_R8G8_UNORM, 2u, VK_IMAGE_ASPECT_COLOR_BIT, 0u},
-    [BTRC_GPU_FORMAT_RGBA8_UNORM] = {VK_FORMAT_R8G8B8A8_UNORM, 4u, VK_IMAGE_ASPECT_COLOR_BIT, 0u},
-    [BTRC_GPU_FORMAT_RGBA8_UNORM_SRGB] = {VK_FORMAT_R8G8B8A8_SRGB, 4u, VK_IMAGE_ASPECT_COLOR_BIT, 0u},
-    [BTRC_GPU_FORMAT_BGRA8_UNORM] = {VK_FORMAT_B8G8R8A8_UNORM, 4u, VK_IMAGE_ASPECT_COLOR_BIT, 0u},
-    [BTRC_GPU_FORMAT_BGRA8_UNORM_SRGB] = {VK_FORMAT_B8G8R8A8_SRGB, 4u, VK_IMAGE_ASPECT_COLOR_BIT, 0u},
-    [BTRC_GPU_FORMAT_RGB10A2_UNORM] = {VK_FORMAT_A2B10G10R10_UNORM_PACK32, 4u, VK_IMAGE_ASPECT_COLOR_BIT, 0u},
-    [BTRC_GPU_FORMAT_R16_UINT] = {VK_FORMAT_R16_UINT, 2u, VK_IMAGE_ASPECT_COLOR_BIT, 1u},
-    [BTRC_GPU_FORMAT_R16_FLOAT] = {VK_FORMAT_R16_SFLOAT, 2u, VK_IMAGE_ASPECT_COLOR_BIT, 0u},
-    [BTRC_GPU_FORMAT_RG16_FLOAT] = {VK_FORMAT_R16G16_SFLOAT, 4u, VK_IMAGE_ASPECT_COLOR_BIT, 0u},
-    [BTRC_GPU_FORMAT_RGBA16_FLOAT] = {VK_FORMAT_R16G16B16A16_SFLOAT, 8u, VK_IMAGE_ASPECT_COLOR_BIT, 0u},
-    [BTRC_GPU_FORMAT_R32_UINT] = {VK_FORMAT_R32_UINT, 4u, VK_IMAGE_ASPECT_COLOR_BIT, 1u},
-    [BTRC_GPU_FORMAT_R32_SINT] = {VK_FORMAT_R32_SINT, 4u, VK_IMAGE_ASPECT_COLOR_BIT, 2u},
-    [BTRC_GPU_FORMAT_R32_FLOAT] = {VK_FORMAT_R32_SFLOAT, 4u, VK_IMAGE_ASPECT_COLOR_BIT, 0u},
-    [BTRC_GPU_FORMAT_RG32_FLOAT] = {VK_FORMAT_R32G32_SFLOAT, 8u, VK_IMAGE_ASPECT_COLOR_BIT, 0u},
-    [BTRC_GPU_FORMAT_RGBA32_FLOAT] = {VK_FORMAT_R32G32B32A32_SFLOAT, 16u, VK_IMAGE_ASPECT_COLOR_BIT, 0u},
-    [BTRC_GPU_FORMAT_DEPTH32_FLOAT] = {VK_FORMAT_D32_SFLOAT, 4u, VK_IMAGE_ASPECT_DEPTH_BIT, 0u},
-    [BTRC_GPU_FORMAT_DEPTH32_FLOAT_STENCIL8] = {VK_FORMAT_D32_SFLOAT_S8_UINT, 4u, VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT, 0u},
-};
-
-#define BVK_FORMAT_COUNT (sizeof bvk_formats / sizeof bvk_formats[0])
-
-static const BvkFormat* bvk_format(uint32_t format) {
-    return bvk_lookup_format(bvk_formats, BVK_FORMAT_COUNT, format);
-}
-
-static uint32_t bvk_format_of(VkFormat format) {
-    return bvk_reverse_format(bvk_formats, BVK_FORMAT_COUNT, format);
+    if (bytes > 0) { bvk_record_release(device, bytes); }
 }
 
 /* ------------------------------------------------------------------ */
@@ -601,12 +554,6 @@ static void bvk_records_free(BtrcGpuDevice* device);
 
 static bool bvk_available(void) { return bvk_instance_ready(); }
 
-/* The memory type among `typeBits` with the `required` properties,
- * preferring one that also has `preferred`; UINT32_MAX when there is none. */
-static uint32_t bvk_memory_type(BtrcGpuDevice* device, uint32_t typeBits, VkMemoryPropertyFlags required, VkMemoryPropertyFlags preferred) {
-    return bvk_select_flags(device->memory.memoryTypes, sizeof(VkMemoryType), offsetof(VkMemoryType, propertyFlags),
-        device->memory.memoryTypeCount, typeBits, required, preferred);
-}
 
 #if defined(BVK_PLATFORM_SURFACE_EXTENSION)
 /* Creates the VkSurfaceKHR of a window system object. */
@@ -698,16 +645,9 @@ static void bvk_fence_unlock(BtrcGpuDevice* device) {
 #endif
 }
 
-static BvkSync* bvk_sync_retain(BvkSync* sync) {
-    if (sync != NULL) { atomic_fetch_add(&sync->refs, 1u); }
-    return sync;
-}
-
-static bool bvk_last_sync_ref(BvkSync* sync) { return atomic_fetch_sub(&sync->refs, 1u) == 1u; }
 static bool bvk_sync_valid(const BvkSync* sync) { return sync->fence != VK_NULL_HANDLE; }
 
 static bool bvk_prepare_sync(BtrcGpuDevice* device, BvkSync* sync, bool reused, BtrcGpuError* error) {
-    atomic_init(&sync->refs, 1u);
     if (reused) {
         return bvk_check(device, device->vk.ResetFences(device->device, 1, &sync->fence), "vkResetFences", error);
     }
@@ -715,17 +655,8 @@ static bool bvk_prepare_sync(BtrcGpuDevice* device, BvkSync* sync, bool reused, 
     return bvk_check(device, device->vk.CreateFence(device->device, &create, NULL, &sync->fence), "vkCreateFence", error);
 }
 
-static void bvk_mark_completed(BtrcGpuDevice* device, uint64_t value) {
-    uint64_t current = atomic_load(&device->completed);
-    while (current < value && !atomic_compare_exchange_weak(&device->completed, &current, value)) {}
-}
-
 /* Shared with the batch provider. */
 static uint32_t bvk_batch_capacity(void);
-static uint64_t bvk_completed(const BtrcGpuDevice* device);
-static uint64_t bvk_submitted(const BtrcGpuDevice* device);
-static bool bvk_lost(const BtrcGpuDevice* device);
-static void bvk_mark_lost(BtrcGpuDevice* device);
 static int bvk_timeline_counter(BtrcGpuDevice* device, uint64_t* done);
 static int bvk_sync_status(BtrcGpuDevice* device, BvkSync* sync);
 
@@ -749,21 +680,15 @@ static void* bvk_adapter(uint32_t index, VkPhysicalDeviceProperties* properties)
     return physical;
 }
 
-static bool bvk_find_queue(BvkDeviceChoice* candidate, const void* surface) {
-    VkQueueFamilyProperties families[32];
-    uint32_t count = 32;
-    bvk.GetPhysicalDeviceQueueFamilyProperties(candidate->physical, &count, families);
-    uint32_t family = bvk_select_flags(families, sizeof(VkQueueFamilyProperties), offsetof(VkQueueFamilyProperties, queueFlags),
-        count, UINT32_MAX, VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT, 0u);
-    if (family == UINT32_MAX) { return false; }
-    if (surface != NULL) {
-        VkBool32 presents = VK_FALSE;
-        bvk.GetPhysicalDeviceSurfaceSupportKHR(candidate->physical, family, *(const VkSurfaceKHR*)surface, &presents);
-        if (presents != VK_TRUE) { return false; }
-    }
-    candidate->queueFamily = family;
-    candidate->timestampBits = families[family].timestampValidBits;
-    return true;
+static uint32_t bvk_queue_families(void* physical, VkQueueFamilyProperties* families, uint32_t capacity) {
+    bvk.GetPhysicalDeviceQueueFamilyProperties(physical, &capacity, families);
+    return capacity;
+}
+
+static bool bvk_can_present(void* physical, uint32_t family, const void* surface) {
+    VkBool32 presents = VK_FALSE;
+    return bvk.GetPhysicalDeviceSurfaceSupportKHR(physical, family, *(const VkSurfaceKHR*)surface, &presents) == VK_SUCCESS
+        && presents == VK_TRUE;
 }
 
 static uint32_t bvk_enumerate_extensions(void* physical, VkExtensionProperties* list, uint32_t capacity) {
@@ -772,11 +697,6 @@ static uint32_t bvk_enumerate_extensions(void* physical, VkExtensionProperties* 
 }
 
 static bool bvk_init_device(BtrcGpuDevice* device) {
-    atomic_init(&device->submitted, 0);
-    atomic_init(&device->completed, 0);
-    atomic_init(&device->allocatedBytes, 0);
-    atomic_init(&device->lost, false);
-    atomic_init(&device->pipelineCacheDirty, false);
 #if defined(_WIN32)
     InitializeCriticalSection(&device->fenceLock);
     return true;
@@ -793,9 +713,13 @@ static void bvk_destroy_sync(BtrcGpuDevice* device, BvkSync* sync) {
     if (sync->fence != VK_NULL_HANDLE) { device->vk.DestroyFence(device->device, sync->fence, NULL); }
 }
 
+static void bvk_drop_storage(BtrcGpuDevice* device, VkBuffer buffer, VkDeviceMemory memory, uint64_t bytes) {
+    if (buffer != VK_NULL_HANDLE) { device->vk.DestroyBuffer(device->device, buffer, NULL); }
+    bvk_memory_free(device, memory, bytes);
+}
+
 static void bvk_destroy_chunk(BtrcGpuDevice* device, BvkChunk* chunk) {
-    device->vk.DestroyBuffer(device->device, chunk->buffer, NULL);
-    bvk_memory_free(device, chunk->memory, chunk->memorySize);
+    bvk_drop_storage(device, chunk->buffer, chunk->memory, chunk->memorySize);
 }
 
 static void bvk_destroy_descriptor_cache(BtrcGpuDevice* device) {
@@ -946,9 +870,74 @@ static bool bvk_host_aligned(const void* bytes, uint64_t size, uint64_t alignmen
 
 static bool bvk_has_mirror(const BtrcGpuBuffer* buffer) { return buffer->mirror != VK_NULL_HANDLE; }
 
-static bool bvk_buffer_storage(BtrcGpuBuffer* buffer, uint32_t usage, uint32_t required, uint32_t preferred,
-                               bool mirror, bool map, BtrcGpuError* error);
-static bool bvk_bind_host(BtrcGpuBuffer* buffer, uint32_t usage, BtrcGpuError* error);
+/* Temporary ownership until the complete binding can be published. */
+typedef struct BvkStorage {
+    VkBuffer buffer;
+    VkDeviceMemory memory;
+    uint64_t bytes;
+    void* contents;
+    uint32_t types;
+} BvkStorage;
+
+static int bvk_open_storage(BtrcGpuDevice* device, BvkStorage* storage, uint64_t size, uint32_t usage) {
+    const VkExternalMemoryHandleTypeFlagBits host = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
+    VkExternalMemoryBufferCreateInfo external = {
+        .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO, .handleTypes = host,
+    };
+    VkBufferCreateInfo create = {
+        .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .pNext = storage->contents != NULL ? &external : NULL,
+        .size = size, .usage = usage, .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+    };
+    VkBuffer handle = VK_NULL_HANDLE;
+    VkResult result = device->vk.CreateBuffer(device->device, &create, NULL, &handle);
+    if (result != VK_SUCCESS) { return result; }
+    storage->buffer = handle;
+    VkMemoryRequirements requirements;
+    device->vk.GetBufferMemoryRequirements(device->device, handle, &requirements);
+    storage->bytes = requirements.size;
+    storage->types = requirements.memoryTypeBits;
+    if (storage->contents != NULL) {
+        VkMemoryHostPointerPropertiesEXT props = {.sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
+        result = device->vk.GetMemoryHostPointerPropertiesEXT(device->device, host, storage->contents, &props);
+        if (result == VK_SUCCESS) { storage->types &= props.memoryTypeBits; }
+    }
+    return result;
+}
+
+static int bvk_allocate_storage(BtrcGpuDevice* device, BvkStorage* storage, uint32_t type) {
+    VkImportMemoryHostPointerInfoEXT import = {
+        .sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT,
+        .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, .pHostPointer = storage->contents,
+    };
+    VkMemoryAllocateInfo allocate = {
+        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = storage->contents != NULL ? &import : NULL,
+        .allocationSize = storage->bytes, .memoryTypeIndex = type,
+    };
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    VkResult result = bvk_memory_allocate(device, &allocate, &memory, NULL);
+    if (result == VK_SUCCESS) { storage->memory = memory; }
+    return result;
+}
+
+static int bvk_bind_storage(BtrcGpuDevice* device, BvkStorage* storage) {
+    return device->vk.BindBufferMemory(device->device, storage->buffer, storage->memory, 0);
+}
+
+static int bvk_map_storage(BtrcGpuDevice* device, BvkStorage* storage) {
+    return device->vk.MapMemory(device->device, storage->memory, 0, VK_WHOLE_SIZE, 0, &storage->contents);
+}
+
+static void bvk_abandon_storage(BtrcGpuDevice* device, BvkStorage* storage) {
+    bvk_drop_storage(device, storage->buffer, storage->memory, storage->bytes);
+}
+
+static void bvk_publish_storage(BtrcGpuBuffer* buffer, const BvkStorage* storage, bool mirror) {
+    *(mirror ? &buffer->mirror : &buffer->buffer) = storage->buffer;
+    *(mirror ? &buffer->mirrorMemory : &buffer->memory) = storage->memory;
+    *(mirror ? &buffer->mirrorMemorySize : &buffer->memorySize) = storage->bytes;
+    buffer->contents = storage->contents;
+}
+
 static void bvk_destroy_buffer(BtrcGpuBuffer* buffer);
 static bool bvk_local_image(BtrcGpuTexture* texture, const BvkImagePlan* plan, BtrcGpuError* error);
 static bool bvk_attachment_view(BtrcGpuTexture* texture, BvkView* slot, uint32_t type, BtrcGpuError* error);
@@ -958,6 +947,14 @@ static bool bvk_create_queries(BtrcGpuOcclusionPool* pool, BtrcGpuError* error);
 static void bvk_destroy_queries(BtrcGpuOcclusionPool* pool);
 static bool bvk_read_queries(BtrcGpuDevice* device, BtrcGpuOcclusionPool* pool, uint32_t first, uint32_t count,
                              uint64_t* samples, BtrcGpuError* error);
+
+static int bvk_external_image(BtrcGpuTexture* texture, const BtrcGpuDmaBufDescriptor* image,
+                              const uint64_t* modifiers, uint32_t count, uint32_t flags, uint32_t tiling, uint32_t usage);
+static bool bvk_import_plane(BtrcGpuTexture* texture, int fd, uint32_t index, uint32_t aspect, BtrcGpuError* error);
+static int bvk_bind_planes(BtrcGpuTexture* texture, uint32_t count);
+static int bvk_export_fd(BtrcGpuTexture* texture);
+static int bvk_export_modifier(BtrcGpuTexture* texture, uint64_t* modifier);
+static VkSubresourceLayout bvk_export_layout(BtrcGpuTexture* texture, uint32_t aspect);
 
 static bool bvk_same_buffer(int first, int second) {
     if (first == second) { return true; }
@@ -1155,9 +1152,6 @@ static bool bvk_activate_device(BtrcGpuDevice* device, const BvkDeviceChoice* ch
     device->vk.GetDeviceQueue(device->device, queueFamily, 0, &device->queue);
     bvk_device_support(device, plan, &support, &properties.properties, choice->timestampBits,
                        subgroupOperations, subgroupStages, maxAllocationSize);
-    BtrcGpuDeviceInfo* info = &device->info;
-    bvk_memory_limits(info, device->memory.memoryHeaps, sizeof(VkMemoryHeap), device->memory.memoryHeapCount,
-        offsetof(VkMemoryHeap, size), offsetof(VkMemoryHeap, flags), VK_MEMORY_HEAP_DEVICE_LOCAL_BIT);
     return bvk_ready_device(device, descriptor, &properties.properties, BTRC_GPU_CACHE_FNV_OFFSET, error);
 }
 
@@ -1205,84 +1199,17 @@ static void bvk_timestamp_queries(BtrcGpuDevice* device, bool enabled) {
 /* Buffers                                                             */
 /* ------------------------------------------------------------------ */
 
-/* Creates a buffer with its own memory. A host-visible one is mapped for
- * its whole life and `*mapped` receives the address. */
-static bool bvk_buffer_allocate(BtrcGpuDevice* device, VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags required, VkMemoryPropertyFlags preferred, VkBuffer* buffer, VkDeviceMemory* memory, uint64_t* allocatedSize, void** mapped, BtrcGpuError* error) {
-    VkBufferCreateInfo create = {
-        .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-        .size = size,
-        .usage = usage,
-        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
-    };
-    if (!bvk_check(device, device->vk.CreateBuffer(device->device, &create, NULL, buffer), "vkCreateBuffer", error)) { return false; }
-    VkMemoryRequirements requirements;
-    device->vk.GetBufferMemoryRequirements(device->device, *buffer, &requirements);
-    uint32_t type = bvk_buffer_memory_type(device, requirements.memoryTypeBits, required, preferred);
-    VkMemoryAllocateInfo allocate = {
-        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-        .allocationSize = requirements.size,
-        .memoryTypeIndex = type,
-    };
-    uint64_t memBytes = 0ull;
-    VkResult result = type == UINT32_MAX ? VK_ERROR_FEATURE_NOT_PRESENT : bvk_memory_allocate(device, &allocate, memory, &memBytes);
-    if (result == VK_SUCCESS) { result = device->vk.BindBufferMemory(device->device, *buffer, *memory, 0); }
-    if (result == VK_SUCCESS && mapped != NULL) { result = device->vk.MapMemory(device->device, *memory, 0, VK_WHOLE_SIZE, 0, mapped); }
-    if (result != VK_SUCCESS) {
-        device->vk.DestroyBuffer(device->device, *buffer, NULL);
-        if (*memory != VK_NULL_HANDLE) { bvk_memory_free(device, *memory, memBytes); }
-        *buffer = VK_NULL_HANDLE;
-        *memory = VK_NULL_HANDLE;
-        if (allocatedSize != NULL) { *allocatedSize = 0ull; }
-        return bvk_check(device, result, "allocating buffer memory", error);
-    }
-    if (allocatedSize != NULL) { *allocatedSize = memBytes; }
+/* Staging chunks share the same allocation and rollback as ordinary buffers. */
+static bool bvk_buffer_allocate(BtrcGpuDevice* device, VkDeviceSize size, VkBufferUsageFlags usage,
+                                VkMemoryPropertyFlags required, VkMemoryPropertyFlags preferred, VkBuffer* buffer,
+                                VkDeviceMemory* memory, uint64_t* allocatedSize, void** mapped, BtrcGpuError* error) {
+    BvkStorage storage = {0};
+    if (!bvk_prepare_storage(device, &storage, size, usage, required, preferred, true, error)) { return false; }
+    *buffer = storage.buffer;
+    *memory = storage.memory;
+    *allocatedSize = storage.bytes;
+    *mapped = storage.contents;
     return true;
-}
-
-static bool bvk_buffer_storage(BtrcGpuBuffer* buffer, uint32_t usage, uint32_t required, uint32_t preferred,
-                               bool mirror, bool map, BtrcGpuError* error) {
-    return bvk_buffer_allocate(buffer->device, buffer->size, usage, required, preferred,
-        mirror ? &buffer->mirror : &buffer->buffer, mirror ? &buffer->mirrorMemory : &buffer->memory,
-        mirror ? &buffer->mirrorMemorySize : &buffer->memorySize, map ? &buffer->contents : NULL, error);
-}
-
-static bool bvk_bind_host(BtrcGpuBuffer* buffer, uint32_t usage, BtrcGpuError* error) {
-    BtrcGpuDevice* device = buffer->device;
-    void* bytes = buffer->contents;
-    const VkExternalMemoryHandleTypeFlagBits handle = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
-    VkExternalMemoryBufferCreateInfo external = {
-        .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
-        .handleTypes = (VkExternalMemoryHandleTypeFlags)handle,
-    };
-    VkBufferCreateInfo create = {
-        .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-        .pNext = &external,
-        .size = buffer->size,
-        .usage = usage,
-        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
-    };
-    VkMemoryHostPointerPropertiesEXT pointer = {.sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
-    VkResult result = device->vk.CreateBuffer(device->device, &create, NULL, &buffer->buffer);
-    if (result == VK_SUCCESS) { result = device->vk.GetMemoryHostPointerPropertiesEXT(device->device, handle, bytes, &pointer); }
-    if (result == VK_SUCCESS) {
-        VkMemoryRequirements requirements;
-        device->vk.GetBufferMemoryRequirements(device->device, buffer->buffer, &requirements);
-        uint32_t type = bvk_memory_type(device, requirements.memoryTypeBits & pointer.memoryTypeBits, 0, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
-        VkImportMemoryHostPointerInfoEXT import = {
-            .sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT,
-            .handleType = handle,
-            .pHostPointer = bytes,
-        };
-        VkMemoryAllocateInfo allocate = {
-            .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-            .pNext = &import,
-            .allocationSize = buffer->size,
-            .memoryTypeIndex = type,
-        };
-        result = type == UINT32_MAX ? VK_ERROR_FEATURE_NOT_PRESENT : bvk_memory_allocate(device, &allocate, &buffer->memory, &buffer->memorySize);
-    }
-    if (result == VK_SUCCESS) { result = device->vk.BindBufferMemory(device->device, buffer->buffer, buffer->memory, 0); }
-    return bvk_check(device, result, "importing host memory", error);
 }
 
 static BtrcGpuBuffer* bvk_buffer_wrap_host(BtrcGpuDevice* device, const BtrcGpuBufferDescriptor* descriptor, void* bytes, BtrcGpuHostRelease release, void* context, BtrcGpuError* error) {
@@ -1296,12 +1223,8 @@ static BtrcGpuBuffer* bvk_buffer_wrap_host(BtrcGpuDevice* device, const BtrcGpuB
 
 static void bvk_destroy_buffer(BtrcGpuBuffer* buffer) {
     BtrcGpuDevice* device = buffer->device;
-    if (buffer->buffer != VK_NULL_HANDLE) { device->vk.DestroyBuffer(device->device, buffer->buffer, NULL); }
-    bvk_memory_free(device, buffer->memory, buffer->memorySize);
-    if (buffer->mirror != VK_NULL_HANDLE) {
-        device->vk.DestroyBuffer(device->device, buffer->mirror, NULL);
-        bvk_memory_free(device, buffer->mirrorMemory, buffer->mirrorMemorySize);
-    }
+    bvk_drop_storage(device, buffer->buffer, buffer->memory, buffer->memorySize);
+    bvk_drop_storage(device, buffer->mirror, buffer->mirrorMemory, buffer->mirrorMemorySize);
     if (buffer->release != NULL) { buffer->release(buffer->hostBytes, buffer->size, buffer->releaseContext); }
 }
 
@@ -1413,13 +1336,13 @@ static VkImageView bvk_texture_view(BtrcGpuTexture* texture, uint32_t layer, uin
     return slot != NULL ? slot->view : VK_NULL_HANDLE;
 }
 
-#if defined(__linux__) && !defined(__ANDROID__)
 /* ---- DMA-BUF import ------------------------------------------------ */
 
 /* Imports one buffer of the image: the whole image, or with `aspect` one
  * memory plane of a disjoint image. The descriptor is duplicated; Vulkan
  * owns the copy once the import succeeds. */
-static bool bvk_import_plane(BtrcGpuTexture* texture, int fd, VkImageAspectFlagBits aspect, VkDeviceMemory* memory, uint64_t* size, BtrcGpuError* error) {
+static bool bvk_import_plane(BtrcGpuTexture* texture, int fd, uint32_t index, uint32_t aspect, BtrcGpuError* error) {
+#if defined(__linux__) && !defined(__ANDROID__)
     BtrcGpuDevice* device = texture->device;
     VkMemoryFdPropertiesKHR fdProperties = {.sType = VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR};
     VkResult result = device->vk.GetMemoryFdPropertiesKHR(device->device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, fd, &fdProperties);
@@ -1466,133 +1389,107 @@ static bool bvk_import_plane(BtrcGpuTexture* texture, int fd, VkImageAspectFlagB
         .allocationSize = requirements.memoryRequirements.size,
         .memoryTypeIndex = type,
     };
+    VkDeviceMemory* memory = index == 0 ? &texture->memory : &texture->planeMemory[index - 1];
+    uint64_t* size = index == 0 ? &texture->memorySize : &texture->planeMemorySize[index - 1];
     result = bvk_memory_allocate(device, &allocate, memory, size);
     if (result != VK_SUCCESS) { close(copy); }
     return bvk_check(device, result, "importing a DMA-BUF", error);
+#else
+    (void)texture; (void)fd; (void)index; (void)aspect; (void)error;
+    return false;
+#endif
 }
 
-static BtrcGpuTexture* bvk_texture_import_dmabuf(BtrcGpuDevice* device, const BtrcGpuTextureDescriptor* descriptor, const BtrcGpuDmaBufDescriptor* image, BtrcGpuError* error) {
-    BvkDmaImport plan;
-    BtrcGpuTexture* texture = bvk_import_record(device, descriptor, image, &plan, error);
-    if (texture == NULL) { return NULL; }
-    VkSubresourceLayout layouts[4];
-    memset(layouts, 0, sizeof layouts);
-    for (uint32_t plane = 0; plane < image->planeCount; plane++) {
-        layouts[plane].offset = image->planes[plane].offset;
-        layouts[plane].rowPitch = image->planes[plane].stride;
-    }
-    VkImageDrmFormatModifierExplicitCreateInfoEXT layout = {
-        .sType = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT,
-        .drmFormatModifier = image->modifier,
-        .drmFormatModifierPlaneCount = image->planeCount,
-        .pPlaneLayouts = layouts,
-    };
+/* An import describes the producer's layout. An export supplies the list
+ * of acceptable modifiers, or no extension for linear images. */
+static int bvk_external_image(BtrcGpuTexture* texture, const BtrcGpuDmaBufDescriptor* image,
+                              const uint64_t* modifiers, uint32_t count, uint32_t flags, uint32_t tiling, uint32_t usage) {
+    BtrcGpuDevice* device = texture->device;
     VkExternalMemoryImageCreateInfo external = {
         .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
-        .pNext = &layout,
         .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
     };
+    VkImageDrmFormatModifierListCreateInfoEXT list = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT,
+        .drmFormatModifierCount = count,
+        .pDrmFormatModifiers = modifiers,
+    };
+    VkSubresourceLayout planes[4] = {0};
+    VkImageDrmFormatModifierExplicitCreateInfoEXT layout = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT,
+        .pPlaneLayouts = planes,
+    };
+    if (image != NULL) {
+        for (uint32_t i = 0; i < image->planeCount; i++) {
+            planes[i].offset = image->planes[i].offset;
+            planes[i].rowPitch = image->planes[i].stride;
+        }
+        layout.drmFormatModifier = image->modifier;
+        layout.drmFormatModifierPlaneCount = image->planeCount;
+        external.pNext = &layout;
+    } else if (count != 0u) {
+        external.pNext = &list;
+    }
     VkImageCreateInfo create = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
         .pNext = &external,
-        .flags = plan.disjoint ? VK_IMAGE_CREATE_DISJOINT_BIT : 0,
+        .flags = flags,
         .imageType = VK_IMAGE_TYPE_2D,
         .format = texture->format,
-        .extent = {image->width, image->height, 1u},
+        .extent = {texture->descriptor.width, texture->descriptor.height, 1u},
         .mipLevels = 1,
         .arrayLayers = 1,
         .samples = VK_SAMPLE_COUNT_1_BIT,
-        .tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
-        .usage = plan.usage,
+        .tiling = tiling,
+        .usage = usage,
         .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
-        /* External memory starts UNDEFINED (VUID-VkImageCreateInfo-pNext-01443);
-         * the producer's contents are kept by the first barrier, which
-         * acquires the image from the foreign queue family in GENERAL. */
+        /* External memory starts UNDEFINED (VUID-VkImageCreateInfo-pNext-01443).
+         * The first barrier acquires the producer's contents in GENERAL. */
         .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
     };
-    bool imported = bvk_check(device, device->vk.CreateImage(device->device, &create, NULL, &texture->image), "creating a DMA-BUF image", error);
-    if (imported && !plan.disjoint) {
-        imported = bvk_import_plane(texture, image->planes[0].fd, 0, &texture->memory, &texture->memorySize, error)
-            && bvk_check(device, device->vk.BindImageMemory(device->device, texture->image, texture->memory, 0), "binding a DMA-BUF", error);
-    } else if (imported) {
-        static const VkImageAspectFlagBits aspects[4] = {
-            VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT, VK_IMAGE_ASPECT_MEMORY_PLANE_1_BIT_EXT,
-            VK_IMAGE_ASPECT_MEMORY_PLANE_2_BIT_EXT, VK_IMAGE_ASPECT_MEMORY_PLANE_3_BIT_EXT,
-        };
-        VkBindImagePlaneMemoryInfo planes[4];
-        VkBindImageMemoryInfo binds[4];
-        for (uint32_t plane = 0; imported && plane < image->planeCount; plane++) {
-            VkDeviceMemory* memory = plane == 0 ? &texture->memory : &texture->planeMemory[plane - 1];
-            uint64_t* size = plane == 0 ? &texture->memorySize : &texture->planeMemorySize[plane - 1];
-            imported = bvk_import_plane(texture, image->planes[plane].fd, aspects[plane], memory, size, error);
-            if (imported && plane > 0) { texture->planeMemoryCount = plane; }
-            planes[plane] = (VkBindImagePlaneMemoryInfo){.sType = VK_STRUCTURE_TYPE_BIND_IMAGE_PLANE_MEMORY_INFO, .planeAspect = aspects[plane]};
-            binds[plane] = (VkBindImageMemoryInfo){.sType = VK_STRUCTURE_TYPE_BIND_IMAGE_MEMORY_INFO, .pNext = &planes[plane], .image = texture->image, .memory = *memory};
-        }
-        imported = imported && bvk_check(device, device->vk.BindImageMemory2(device->device, image->planeCount, binds), "binding a DMA-BUF's planes", error);
-    }
-    return bvk_texture_commit(texture, imported, error);
+    if (image == NULL) { return bvk_allocate_image(texture, &create); }
+    return device->vk.CreateImage(device->device, &create, NULL, &texture->image);
 }
 
-/* ---- DMA-BUF export (texture_create_shared) ------------------------ */
-
-static BtrcGpuTexture* bvk_texture_create_shared(BtrcGpuDevice* device, const BtrcGpuTextureDescriptor* descriptor, BtrcGpuSharedTexture* shared, BtrcGpuError* error) {
-    BvkDmaExport plan;
-    BtrcGpuTexture* texture = bvk_export_record(device, descriptor, &plan, error);
-    if (texture == NULL) { return NULL; }
-    bool useDrmModifier = plan.layouts.count != 0u;
-    VkImageDrmFormatModifierListCreateInfoEXT modList = {
-        .sType = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT,
-        .drmFormatModifierCount = plan.layouts.count,
-        .pDrmFormatModifiers = plan.layouts.modifiers,
-    };
-    VkExternalMemoryImageCreateInfo external = {
-        .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
-        .pNext = useDrmModifier ? &modList : NULL,
-        .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
-    };
-    VkImageCreateInfo create = {
-        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-        .pNext = &external,
-        .imageType = VK_IMAGE_TYPE_2D,
-        .format = texture->format,
-        .extent = {descriptor->width, descriptor->height, 1u},
-        .mipLevels = 1u,
-        .arrayLayers = 1u,
-        .samples = VK_SAMPLE_COUNT_1_BIT,
-        .tiling = useDrmModifier ? VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT : VK_IMAGE_TILING_LINEAR,
-        .usage = plan.usage,
-        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
-        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-    };
-    VkResult result = bvk_allocate_image(texture, &create);
-    int fd = -1;
-    if (result == VK_SUCCESS) {
-        VkMemoryGetFdInfoKHR getFd = {
-            .sType = VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR,
-            .memory = texture->memory,
-            .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
+static int bvk_bind_planes(BtrcGpuTexture* texture, uint32_t count) {
+    BtrcGpuDevice* device = texture->device;
+    if (count == 1u) { return device->vk.BindImageMemory(device->device, texture->image, texture->memory, 0); }
+    VkBindImagePlaneMemoryInfo planes[4];
+    VkBindImageMemoryInfo binds[4];
+    for (uint32_t i = 0; i < count; i++) {
+        planes[i] = (VkBindImagePlaneMemoryInfo){
+            .sType = VK_STRUCTURE_TYPE_BIND_IMAGE_PLANE_MEMORY_INFO, .planeAspect = bvk_plane_aspect(i),
         };
-        result = device->vk.GetMemoryFdKHR(device->device, &getFd, &fd);
+        binds[i] = (VkBindImageMemoryInfo){
+            .sType = VK_STRUCTURE_TYPE_BIND_IMAGE_MEMORY_INFO, .pNext = &planes[i],
+            .image = texture->image, .memory = i == 0 ? texture->memory : texture->planeMemory[i - 1],
+        };
     }
-    if (result == VK_SUCCESS) { bvk_own_export(texture, fd); }
-    uint64_t modifier = 0;
+    return device->vk.BindImageMemory2(device->device, count, binds);
+}
+
+static int bvk_export_fd(BtrcGpuTexture* texture) {
+    VkMemoryGetFdInfoKHR getFd = {
+        .sType = VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR,
+        .memory = texture->memory,
+        .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
+    };
+    return texture->device->vk.GetMemoryFdKHR(texture->device->device, &getFd, &texture->exportedFd);
+}
+
+static int bvk_export_modifier(BtrcGpuTexture* texture, uint64_t* modifier) {
+    VkImageDrmFormatModifierPropertiesEXT properties = {.sType = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_PROPERTIES_EXT};
+    VkResult result = texture->device->vk.GetImageDrmFormatModifierPropertiesEXT(texture->device->device, texture->image, &properties);
+    if (result == VK_SUCCESS) { *modifier = properties.drmFormatModifier; }
+    return result;
+}
+
+static VkSubresourceLayout bvk_export_layout(BtrcGpuTexture* texture, uint32_t aspect) {
+    VkImageSubresource sub = {.aspectMask = aspect};
     VkSubresourceLayout layout = {0};
-    if (result == VK_SUCCESS && useDrmModifier) {
-        VkImageDrmFormatModifierPropertiesEXT properties = {.sType = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_PROPERTIES_EXT};
-        result = device->vk.GetImageDrmFormatModifierPropertiesEXT(device->device, texture->image, &properties);
-        modifier = properties.drmFormatModifier;
-    }
-    if (result == VK_SUCCESS) {
-        VkImageSubresource sub = {.aspectMask = useDrmModifier ? VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT : VK_IMAGE_ASPECT_COLOR_BIT};
-        device->vk.GetImageSubresourceLayout(device->device, texture->image, &sub, &layout);
-    }
-    bool bound = bvk_check(device, result, "creating a shared DMA-BUF texture", error);
-    texture = bvk_texture_commit(texture, bound, error);
-    if (texture != NULL) { bvk_share_image(shared, texture, plan.fourcc, layout.rowPitch, layout.offset, modifier); }
-    return texture;
+    texture->device->vk.GetImageSubresourceLayout(texture->device->device, texture->image, &sub, &layout);
+    return layout;
 }
-#endif
 
 static bool bvk_create_sampler(BtrcGpuSampler* sampler, const BtrcGpuSamplerDescriptor* descriptor, BtrcGpuError* error) {
     BtrcGpuDevice* device = sampler->device;
@@ -1763,7 +1660,7 @@ static bool bvk_render_pipeline_build(BtrcGpuPipeline* pipeline, BvkVariant* slo
     const BtrcGpuRenderPipelineDescriptor* descriptor = &pipeline->render;
     BvkPassKey key;
     memset(&key, 0, sizeof key);
-    bvk_compatible_pass(&key, descriptor, slot->resolveMask, bvk_formats, BVK_FORMAT_COUNT);
+    bvk_compatible_pass(&key, descriptor, slot->resolveMask);
     VkRenderPass pass = bvk_render_pass(device, &key, error);
     if (pass == VK_NULL_HANDLE) { return false; }
     uint32_t stageCount = 0u;

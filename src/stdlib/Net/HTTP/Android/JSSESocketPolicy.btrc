@@ -22,7 +22,9 @@
 @noThrow int jsseSelectRoute(void* state);
 @noThrow int jsseReadRoute(void* routes, int index, char** host, int* port);
 @noThrow int jsseConnectAddress(void* state, const char* name, int port, bool* opened);
-@noThrow int jsseTryAddress(void* addresses, int index, int milliseconds);
+@noThrow void* jsseEndpoint(void* addresses, int index);
+@noThrow bool jsseDial(void* addresses, void* endpoint, int milliseconds);
+@noThrow void jsseDiscardSocket(void* state);
 @noThrow int jsseSetTimeout(void* addresses, int milliseconds);
 @noThrow bool jsseHasProxy(void* state);
 @noThrow void* jsseEngine(void* state);
@@ -31,10 +33,12 @@
 @noThrow int btrcJSSEEngineRead(void* engine, char* data, int count);
 @noThrow int btrcJSSEEngineWrite(void* engine, char* data, int count);
 @noThrow int jsseWriteChunk(void* state, const char* bytes, int count);
-@noThrow int jsseReadChunk(void* state, char* bytes, int count);
+@noThrow int jsseReadChunk(void* state, int limit);
+@noThrow int jsseCopyChunk(void* state, char* bytes, int count);
 
 enum { IDLE = 0, CONNECT = 1, PROXY_HANDSHAKE = 2, HANDSHAKE = 3, READ = 4, WRITE = 5 };
 enum { BLOCK = 16384, MAX_CONNECTIONS = 32, TIMEOUT = -1, ERROR = -2 };
+enum { JSSE_NO_SELECTOR = 1 };
 enum { JSSE_DIRECT = 0, JSSE_HTTP = 1, JSSE_SOCKS = 2, JSSE_UNKNOWN = 3 };
 
 struct Connection {
@@ -115,23 +119,25 @@ void jsseReleasePublishedSocket(struct Connection* c, void* state) {
 }
 
 @noThrow
-void jsseUnpublishSocket(struct Connection* c, void* state) {
+void jsseAbandonSocket(struct Connection* c, void* state) {
+    jsseDiscardSocket(state);
     jsseLock();
     jsseReleasePublishedSocket(c, state);
     jsseUnlock();
 }
 
 @noThrow
-int jsseTryAddresses(struct Connection* c, void* addresses, int count) {
+int jsseTryAddresses(struct Connection* c, void* state, void* addresses, int count) {
     for (int i = 0; i < count; i++) {
         int remaining = timeLeft(c);
         if (remaining == 0) { return TIMEOUT; }
-        int status = jsseTryAddress(addresses, i, remaining);
-        if (status < 0) { return status; }
-        if (status == 0) {
+        var endpoint = jsseEndpoint(addresses, i);
+        if (endpoint == null || !jssePublishSocket(c, state)) { return ERROR; }
+        if (jsseDial(addresses, endpoint, remaining)) {
             int left = timeLeft(c);
             return left == 0 ? TIMEOUT : jsseSetTimeout(addresses, left);
         }
+        jsseAbandonSocket(c, state);
     }
     return ERROR;
 }
@@ -167,9 +173,10 @@ int jsseConnectDirect(struct Connection* c, void* state) {
 @noThrow
 int socketRead(void* state, char* data, int count) {
     int limit = count < BLOCK ? count : BLOCK;
-    int n = jsseReadChunk(state, data, limit);
+    int n = jsseReadChunk(state, limit);
     if (n == -1) { return 0; }
-    return n > 0 && n <= limit ? n : ERROR;
+    if (n <= 0 || n > limit) { return ERROR; }
+    return jsseCopyChunk(state, data, n);
 }
 
 @noThrow
@@ -191,8 +198,11 @@ int jssePerform(struct Connection* c, void* state, bool proxy, void* engine, int
     if (command == CONNECT) {
         int status = jsseLoadTrust(state);
         if (status != 0) { return status; }
-        if (c->proxySelectionUrl[0] == 0) { return jsseConnectDirect(c, state); }
-        return jsseSelectRoute(state);
+        if (c->proxySelectionUrl[0] != 0) {
+            status = jsseSelectRoute(state);
+            if (status != JSSE_NO_SELECTOR) { return status; }
+        }
+        return jsseConnectDirect(c, state);
     }
     if (command == PROXY_HANDSHAKE) {
         if (proxy) { return ERROR; }
@@ -308,12 +318,14 @@ int btrcJSSEConnect(const char* endpoint, int port, const char* identity, int tl
 
 @noThrow
 int jsseOperation(struct Connection* c, int command, char* data, int count) {
-    if (c == null || count < 0 || count > BLOCK || (count != 0 && data == null)) { return ERROR; }
+    if (c == null || count < 0) { return ERROR; }
+    var exchange = Span(c->data);
+    var caller = Span(data, (size_t)count);
+    if (!caller.isValid() || caller.length > exchange.length) { return ERROR; }
     jsseLock();
     if (timeLeft(c) == 0) { jsseUnlock(); return TIMEOUT; }
     if (c->stopped || c->closed || c->command != IDLE) { jsseUnlock(); return ERROR; }
-    var exchange = Span(c->data);
-    if (command == WRITE && count > 0 && !exchange.copyFrom(Span((const char*)data, (size_t)count))) {
+    if (command == WRITE && !exchange.copyFrom(caller)) {
         jsseUnlock();
         return ERROR;
     }
@@ -322,8 +334,7 @@ int jsseOperation(struct Connection* c, int command, char* data, int count) {
     jsseNotify();
     int result = jsseAwait(c);
     if (command == READ && result > 0) {
-        var target = Span(data, (size_t)count);
-        if (result > count || !target.copyFrom(Span((const char*)c->data, (size_t)result))) { result = ERROR; }
+        if (result > count || !caller.copyFrom(exchange.sliceOrEmpty(0, (size_t)result))) { result = ERROR; }
     }
     jsseUnlock();
     return result;

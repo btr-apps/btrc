@@ -8,6 +8,7 @@
 @noThrow void cloudSignalSet(int* pair, int ready);
 @noThrow void* memset(void* buffer, int value, size_t bytes);
 
+enum { CLOUD_INVALID = -2147024809, CLOUD_UNAVAILABLE = -2147024846, CLOUD_NO_MEMORY = -2147024882 };
 enum { FETCH = 1, CANCEL, CLOSED, RENAMED, DELETED, RESCAN };
 enum { CLOUD_SLOTS = 64, CLOUD_PATH_LIMIT = 4096, CLOUD_ID_LIMIT = 4096 };
 
@@ -59,7 +60,7 @@ struct CloudQueue {
 @noThrow
 bool cloudValidPath(void* path, int start) {
 	int component = start;
-	for (int index = start; ; index++) {
+	for (int index = start; index < CLOUD_PATH_LIMIT; index++) {
 		int c = cloudUnit(path, index);
 		if (c == '/') {
 			cloudSeparator(path, index);
@@ -75,6 +76,7 @@ bool cloudValidPath(void* path, int start) {
 			return false;
 		}
 	}
+	return false;
 }
 
 @noThrow
@@ -91,10 +93,22 @@ bool cloudRootPath(void* root) {
 
 @noThrow
 bool cloudRelative(char* path) {
-	for (int i = 0; path[i] != 0; i++) {
-		if (path[i] == 92) { path[i] = '/'; }
+	Span<char> bytes = Span(path, (size_t)CLOUD_PATH_LIMIT);
+	for (size_t index = 0; index < bytes.length; index++) {
+		char value = bytes.getOr(index, (char)0);
+		if (value == 0) { return index != (size_t)0; }
+		if (value == 92) { bytes.trySet(index, '/'); }
 	}
-	return path[0] != 0;
+	return false;
+}
+
+@noThrow
+bool cloudEventIdentity(struct CloudEvent* event, const char* source, uint32_t length) {
+	if (length == 0U) { return true; }
+	if (source == null || length > CLOUD_ID_LIMIT) { return false; }
+	if (!Span(event->identity).copyFrom(Span(source, (size_t)length))) { return false; }
+	event->identityLength = (int)length;
+	return true;
 }
 
 @noThrow
@@ -165,7 +179,7 @@ bool cloudEnqueue(struct CloudQueue* queue, struct CloudEvent* event, const stru
 // later slot must never cause a new token to be cancelled in the same pass.
 @noThrow
 int cloudCancel(struct CloudQueue* queue, struct CloudEvent* event, const struct CloudPending* cut,
-		bool valid, struct CloudPending* failed) {
+		bool valid, Span<struct CloudPending> failed) {
 	long long frontier = cloudToken(0);
 	int failures = 0;
 	event->flags = 0;
@@ -181,7 +195,7 @@ int cloudCancel(struct CloudQueue* queue, struct CloudEvent* event, const struct
 			cloudPages(&left);
 			through = left.end;
 			if (!valid || !cloudEnqueue(queue, event, &left)) {
-				failed[failures] = left;
+				failed.trySet((size_t)failures, left);
 				failures++;
 			}
 		}
@@ -191,7 +205,7 @@ int cloudCancel(struct CloudQueue* queue, struct CloudEvent* event, const struct
 			cloudPages(&right);
 			if (right.next < through) { right.next = through; }
 			if (right.next < right.end && (!valid || !cloudEnqueue(queue, event, &right))) {
-				failed[failures] = right;
+				failed.trySet((size_t)failures, right);
 				failures++;
 			}
 		}
@@ -200,7 +214,7 @@ int cloudCancel(struct CloudQueue* queue, struct CloudEvent* event, const struct
 }
 
 @noThrow
-int cloudRoute(struct CloudQueue* queue, struct CloudEvent* event, bool valid, struct CloudPending* failed) {
+int cloudRoute(struct CloudQueue* queue, struct CloudEvent* event, bool valid, Span<struct CloudPending> failed) {
 	int kind = event->kind;
 	struct CloudPending part = {};
 	if (kind == FETCH || kind == CANCEL) {
@@ -217,7 +231,7 @@ int cloudRoute(struct CloudQueue* queue, struct CloudEvent* event, bool valid, s
 		cloudPages(&part);
 		if (queue->closing || !valid || part.end <= part.next || !cloudEnqueue(queue, event, &part)) {
 			if (part.end <= part.next) { part.end = event->offset + event->length; }
-			failed[0] = part;
+			failed.trySet((size_t)0, part);
 			return 1;
 		}
 	} else if (!queue->closing) {
@@ -232,7 +246,7 @@ void cloudReceive(struct CloudQueue* queue, long long connection, struct CloudEv
 	// Each active range can split into at most two failed transfers.
 	struct CloudPending failed[CLOUD_SLOTS * 2];
 	pthread_mutex_lock(queue->lock);
-	int failures = cloudRoute(queue, event, valid, failed);
+	int failures = cloudRoute(queue, event, valid, Span(failed));
 	pthread_mutex_unlock(queue->lock);
 	for (int i = 0; i < failures; i++) {
 		struct CloudPending* part = &failed[i];
@@ -321,6 +335,10 @@ int cloudDisconnect(struct CloudQueue* queue, long long connection) {
 		pthread_mutex_unlock(queue->lock);
 		return 0;
 	}
+	if (queue->closing) {
+		pthread_mutex_unlock(queue->lock);
+		return CLOUD_INVALID;
+	}
 	queue->closing = true;
 	pthread_mutex_unlock(queue->lock);
 	int status = cloudDisconnectRoot(connection);
@@ -333,4 +351,76 @@ int cloudDisconnect(struct CloudQueue* queue, long long connection) {
 	}
 	pthread_mutex_unlock(queue->lock);
 	return status < 0 ? status : 0;
+}
+
+struct BtrcCloudSession;
+
+@noThrow int btrcCloudSupported();
+@noThrow int cloudWide(const char* value, void* path, int limit);
+@noThrow int cloudRoot(const void* path, const char* identity, int length, const void* provider);
+@noThrow size_t cloudHostBytes();
+@noThrow struct CloudQueue* cloudPrepare(struct BtrcCloudSession* host, const void* path);
+@noThrow int cloudAttach(struct BtrcCloudSession* host);
+@noThrow int cloudSignalOpen(int* pair);
+@noThrow void cloudSignalClose(int* pair);
+@noThrow int pthread_mutex_init(void* lock, const void* options);
+@noThrow int pthread_mutex_destroy(void* lock);
+@noThrow void* calloc(size_t count, size_t bytes);
+@noThrow void free(void* pointer);
+
+@noThrow
+int cloudCheckRoot(const char* root, const char* identity, int length, void* path) {
+	if (btrcCloudSupported() == 0) { return CLOUD_UNAVAILABLE; }
+	if (root == null || !cloudRootIdentity(identity, length) ||
+		cloudWide(root, path, CLOUD_PATH_LIMIT) == 0 || !cloudRootPath(path)) { return CLOUD_INVALID; }
+	return 0;
+}
+
+// A callback may arrive during attach. The queue, lock and notification
+// sockets must all be usable before publishing the callback target.
+@noThrow
+int cloudStartSession(struct BtrcCloudSession* host, struct CloudQueue* queue) {
+	if (pthread_mutex_init(queue->lock, null) != 0) { return CLOUD_NO_MEMORY; }
+	if (cloudSignalOpen(queue->signal) == 0) {
+		pthread_mutex_destroy(queue->lock);
+		return CLOUD_NO_MEMORY;
+	}
+	int status = cloudAttach(host);
+	if (status < 0) {
+		cloudSignalClose(queue->signal);
+		pthread_mutex_destroy(queue->lock);
+	} else {
+		queue->connected = true;
+	}
+	return status;
+}
+
+@noThrow
+struct BtrcCloudSession* cloudConnect(const char* root, const char* identity, int length, void* path, int* status) {
+	if (status == null) { return null; }
+	*status = cloudCheckRoot(root, identity, length, path);
+	if (*status != 0) { return null; }
+	*status = cloudRoot(path, identity, length, null);
+	if (*status != 0) { return null; }
+	struct BtrcCloudSession* host = (struct BtrcCloudSession*)calloc((size_t)1, cloudHostBytes());
+	if (host == null) {
+		*status = CLOUD_NO_MEMORY;
+		return null;
+	}
+	struct CloudQueue* queue = cloudPrepare(host, path);
+	*status = cloudStartSession(host, queue);
+	if (*status < 0) {
+		free(host);
+		return null;
+	}
+	return host;
+}
+
+@noThrow
+void cloudRelease(struct BtrcCloudSession* host, struct CloudQueue* queue, long long connection) {
+	// Failed disconnects retain the callback context, including both signals.
+	if (cloudDisconnect(queue, connection) != 0) { return; }
+	cloudSignalClose(queue->signal);
+	pthread_mutex_destroy(queue->lock);
+	free(host);
 }

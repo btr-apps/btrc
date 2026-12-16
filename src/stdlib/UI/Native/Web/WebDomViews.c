@@ -5,7 +5,6 @@
 #include "WebDom.h"
 #include "../SymbolDrawings.h"
 
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -31,9 +30,10 @@ EMSCRIPTEN_KEEPALIVE void btrcWebDomSplitToggled(int split, int pane, bool colla
 EMSCRIPTEN_KEEPALIVE void btrcWebDomSplitChose(int split, int item);
 struct TableFrame;
 EMSCRIPTEN_KEEPALIVE int btrcWebDomTableRowHeight(int coarse);
-EMSCRIPTEN_KEEPALIVE const struct TableFrame* btrcWebDomTableFrame(int table, double top, int height, int rowHeight, int dirty, int editing);
+EMSCRIPTEN_KEEPALIVE const struct TableFrame* btrcWebDomTableFrame(int table, double top, int height, int rowHeight, int editing);
 EMSCRIPTEN_KEEPALIVE double btrcWebDomTableRevealTop(int row, int rowHeight, int height, double scroll);
 EMSCRIPTEN_KEEPALIVE int btrcWebDomTableKey(int table, int key, int modifiers);
+EMSCRIPTEN_KEEPALIVE void btrcWebDomTableClicked(int table, int row, int column, int modifiers, int clicks);
 EMSCRIPTEN_KEEPALIVE void btrcWebDomTableToggled(int table, int row, int column);
 EMSCRIPTEN_KEEPALIVE void btrcWebDomTableExpandAsked(int table, int row);
 EMSCRIPTEN_KEEPALIVE void btrcWebDomTableHeaderClicked(int table, int column);
@@ -155,13 +155,6 @@ EM_JS(int, btrcJsViewHelpers, (void), {
 	w.views = v;
 	return 1;
 });
-
-static void btrcJsViewsInstall(void) {
-	if (!btrcJsViewHelpers()) { return; }
-	btrcJsNavigationStyles();
-	btrcJsDataStyles();
-	btrcJsDialogStyles();
-}
 
 EM_JS(double, btrcJsElementSize, (int element, int which), {
 	var w = window.__btrcWebDom;
@@ -350,64 +343,63 @@ EM_JS(void, btrcJsSplitApply, (int split, int overlay, const void* frames, int c
 	el.btrcScrim.hidden = !scrim;
 });
 
-/* The sidebar's navigation: a <nav> of <details> sections, each a list of buttons; the chosen one is aria-current="page". */
-EM_JS(void, btrcJsSplitNav, (int split, int host, const char* json, int selected), {
+/* A detached details element holds children until its parent arrives. */
+EM_JS(void, btrcJsSplitGroup, (int host, int item), {
+	var pane = window.__btrcWebDom.nodes[host];
+	if (!pane) return;
+	var nodes = pane.btrcNav || (pane.btrcNav = new Map());
+	var li = nodes.get(item) || document.createElement("li");
+	var details = document.createElement("details");
+	details.open = true;
+	var summary = document.createElement("summary");
+	summary.textContent = li.btrcLabel ? li.btrcLabel.textContent : "";
+	details.appendChild(summary);
+	li.btrcList = details.appendChild(document.createElement("ul"));
+	li.btrcLabel = summary;
+	li.btrcButton = null;
+	li.replaceChildren(details);
+	nodes.set(item, li);
+});
+
+EM_JS(void, btrcJsSplitItem, (int split, int host, int item, int parent, const char* label, const char* svg, int selected), {
 	var w = window.__btrcWebDom;
 	var pane = w.nodes[host];
 	if (!pane) return;
-	var items = JSON.parse(UTF8ToString(json));
-	var nav = pane.querySelector(".btrc-nav");
-	if (!nav) {
-		nav = document.createElement("nav");
+	var nodes = pane.btrcNav || (pane.btrcNav = new Map());
+	var li = nodes.get(item);
+	if (!li) {
+		li = document.createElement("li");
+		var button = document.createElement("button");
+		button.type = "button";
+		var icon = w.views.svg(svg);
+		if (icon) button.appendChild(icon);
+		li.btrcLabel = button.appendChild(document.createElement("span"));
+		if (selected) button.setAttribute("aria-current", "page");
+		button.addEventListener("click", function() { Module._btrcWebDomSplitChose(split, item); });
+		li.btrcButton = li.appendChild(button);
+		nodes.set(item, li);
+	}
+	li.btrcLabel.textContent = w.views.text(label);
+	if (li.parentNode) return;
+	if (parent === -1 && !pane.btrcList) {
+		var nav = document.createElement("nav");
 		nav.className = "btrc-nav";
 		nav.setAttribute("aria-label", "Sidebar");
+		pane.btrcList = nav.appendChild(document.createElement("ul"));
 		pane.appendChild(nav);
 	}
-	nav.textContent = "";
-	var parents = Object.create(null);
-	items.forEach(function(it) { parents[it.parent] = true; });
-	function entry(it) {
-		var li = document.createElement("li");
-		var b = document.createElement("button");
-		b.type = "button";
-		var icon = null;
-		if (it.svg) {
-			var t = document.createElement("template");
-			t.innerHTML = it.svg;
-			icon = t.content.firstElementChild;
-			if (icon) icon.setAttribute("aria-hidden", "true");
-		}
-		if (icon) b.appendChild(icon);
-		var s = document.createElement("span");
-		s.textContent = it.label;
-		b.appendChild(s);
-		if (it.id === selected) b.setAttribute("aria-current", "page");
-		b.addEventListener("click", function() { Module._btrcWebDomSplitChose(split, it.id); });
-		li.appendChild(b);
-		return li;
-	}
-	function list(parent) {
-		var ul = document.createElement("ul");
-		items.forEach(function(it) {
-			if (it.parent !== parent) return;
-			if (parents[it.id]) {
-				var li = document.createElement("li");
-				var d = document.createElement("details");
-				d.open = true;
-				var sm = document.createElement("summary");
-				sm.textContent = it.label;
-				d.appendChild(sm);
-				d.appendChild(list(it.id));
-				li.appendChild(d);
-				ul.appendChild(li);
-			} else ul.appendChild(entry(it));
-		});
-		return ul;
-	}
-	nav.appendChild(list(-1));
+	var list = (parent === -1 ? pane : nodes.get(parent)).btrcList;
+	if (!li.contains(list)) list.appendChild(li);
 });
 
-/* Table: a <table role="grid"> in a scroller; the <tbody> is as tall as every row, and a pool of <tr>s is placed by transform. */
+EM_JS(void, btrcJsSplitSelect, (int host, int previous, int item), {
+	var pane = window.__btrcWebDom.nodes[host];
+	if (!pane || !pane.btrcNav) return;
+	var old = pane.btrcNav.get(previous), next = pane.btrcNav.get(item);
+	if (old && old.btrcButton) old.btrcButton.removeAttribute("aria-current");
+	if (next && next.btrcButton) next.btrcButton.setAttribute("aria-current", "page");
+});
+
 EM_JS(void, btrcJsTableBuild, (int table, int outline), {
 	var w = window.__btrcWebDom;
 	var v = w.views;
@@ -431,7 +423,7 @@ EM_JS(void, btrcJsTableBuild, (int table, int outline), {
 	t.appendChild(head);
 	t.appendChild(body);
 	el.appendChild(t);
-	var s = { id: table, outline: !!outline, el: el, table: t, headRow: headRow, body: body, rows: 0, columns: [], pool: [], rowHeight: 0, first: -1, scheduled: false, dirty: true, binds: 0, made: 0 };
+	var s = { id: table, outline: !!outline, el: el, table: t, headRow: headRow, body: body, columns: [], pool: [], rowHeight: 0, first: -1, scheduled: false, binds: 0, made: 0 };
 	v.tables[table] = s;
 	s.measure = function() {
 		var coarse = window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
@@ -448,7 +440,7 @@ EM_JS(void, btrcJsTableActions, (int table), {
 		var tr = document.createElement("tr");
 		tr.setAttribute("role", "row");
 		tr.style.height = s.rowHeight + "px";
-		tr.btrc = { row: -1, fields: [], selected: null, level: 0, expanded: -2 };
+		tr.btrc = { row: -1, fields: [] };
 		s.made++;
 		tr.addEventListener("click", function(ev) {
 			var td = ev.target.closest("td");
@@ -462,7 +454,7 @@ EM_JS(void, btrcJsTableActions, (int table), {
 		tr.addEventListener("dblclick", function(ev) {
 			var td = ev.target.closest("td");
 			var col = td ? Number(td.dataset.col) : 0;
-			if (!td || ev.target.tagName === "INPUT" || !s.columns[col] || !(s.columns[col].flags & 4)) return;
+			if (!td || ev.target.tagName === "INPUT" || !s.columns[col] || !s.columns[col].editable) return;
 			if (s.editor) s.editor.finish(true);
 			var row = tr.btrc.row;
 			var column = s.columns[col].id;
@@ -478,7 +470,7 @@ EM_JS(void, btrcJsTableActions, (int table), {
 			function finish(keep) {
 				if (s.editor !== editor) return;
 				s.editor = null;
-				if (keep && v.tables[table] === s && row < s.rows) { v.scratch(input.value); Module._btrcWebDomTableEditedFromPage(table, row, column); }
+				if (keep && v.tables[table] === s) { v.scratch(input.value); Module._btrcWebDomTableEditedFromPage(table, row, column); }
 				input.remove();
 			}
 			s.editor = editor;
@@ -502,90 +494,72 @@ EM_JS(void, btrcJsTableActions, (int table), {
 EM_JS(void, btrcJsTableCells, (int table, const char* chevron), {
 	var v = window.__btrcWebDom.views;
 	var s = v.tables[table];
-	s.cells = function(tr) {
-		tr.textContent = "";
-		tr.btrc = { row: -1, fields: [], selected: null, level: 0, expanded: -2 };
-		s.columns.forEach(function(c, i) {
-			var td = document.createElement("td");
-			td.setAttribute("role", "gridcell");
-			td.dataset.col = String(i);
-			td.style.width = c.width + "px";
-			var ex = null, box = null;
-			if (i === 0 && s.outline) {
-				ex = document.createElement("button");
-				ex.className = "btrc-expander";
-				ex.type = "button";
-				ex.tabIndex = -1;
-				ex.setAttribute("aria-hidden", "true");
-				var glyph = v.svg(chevron);
-				if (glyph) ex.appendChild(glyph);
-				td.appendChild(ex);
-			}
-			if (c.flags & 8) {
-				box = document.createElement("input");
-				box.type = "checkbox";
-				box.tabIndex = -1;
-				td.appendChild(box);
-			}
-			var icon = document.createElement("span");
-			icon.className = "btrc-cell-icon";
-			td.appendChild(icon);
-			var label = document.createElement("span");
-			label.className = "btrc-cell-text";
-			td.appendChild(label);
-			tr.appendChild(td);
-			tr.btrc.fields.push({ label: label, icon: icon, check: box, expander: ex, text: null, symbol: -1, checked: -1 });
-		});
+	s.appendCell = function(tr, c, i) {
+		var td = document.createElement("td");
+		td.setAttribute("role", "gridcell");
+		td.dataset.col = String(i);
+		td.style.width = c.width + "px";
+		var ex = null, box = null;
+		if (i === 0 && s.outline) {
+			ex = document.createElement("button");
+			ex.className = "btrc-expander";
+			ex.type = "button";
+			ex.tabIndex = -1;
+			ex.setAttribute("aria-hidden", "true");
+			var glyph = v.svg(chevron);
+			if (glyph) ex.appendChild(glyph);
+			td.appendChild(ex);
+		}
+		if (c.checkbox) {
+			box = document.createElement("input");
+			box.type = "checkbox";
+			box.tabIndex = -1;
+			td.appendChild(box);
+		}
+		var icon = document.createElement("span");
+		icon.className = "btrc-cell-icon";
+		td.appendChild(icon);
+		var label = document.createElement("span");
+		label.className = "btrc-cell-text";
+		td.appendChild(label);
+		tr.appendChild(td);
+		tr.btrc.fields.push({ label: label, icon: icon, check: box, expander: ex });
 	};
-	s.bind = function(record, cells) {
-		var row = HEAP32[record + 2];
-		var tr = s.pool[HEAP32[record + 3]];
+	s.bind = function(tr, record, cells) {
 		var b = tr.btrc;
-		if (b.row !== row) {
-			b.row = row;
-			tr.id = "btrc-table-" + table + "-row-" + row;
+		var changes = HEAP32[record + 10];
+		if (changes & 1) {
+			b.row = HEAP32[record + 2];
+			tr.id = "btrc-table-" + table + "-row-" + b.row;
 			tr.style.transform = "translateY(" + HEAPF64[record >> 1] + "px)";
 			tr.setAttribute("aria-rowindex", String(HEAPU32[record + 9]));
 		}
+		if (changes & 2) tr.setAttribute("aria-selected", HEAP32[record + 4] ? "true" : "false");
+		if (changes & 4) {
+			var expanded = HEAP32[record + 6];
+			tr.setAttribute("aria-level", String(HEAP32[record + 5]));
+			if (tr.firstChild) tr.firstChild.style.paddingInlineStart = HEAP32[record + 7] + "px";
+			if (expanded < 0) tr.removeAttribute("aria-expanded");
+			else tr.setAttribute("aria-expanded", expanded ? "true" : "false");
+			if (b.fields.length) b.fields[0].expander.style.visibility = expanded < 0 ? "hidden" : "";
+		}
+		if (changes & 8) tr.classList.toggle("btrc-anchor", !!HEAP32[record + 8]);
 		s.binds++;
-		for (var i = 0; i < b.fields.length; i++, cells += 3) {
-			var field = b.fields[i];
-			var text = v.text(HEAPU32[cells]);
-			if (field.text !== text) {
-				field.text = text;
+		if (!(changes & 16)) return;
+		for (var i = 0; i < b.fields.length; i++, cells += 4) {
+			var field = b.fields[i], changed = HEAP32[cells + 3];
+			if (changed & 1) {
+				var text = v.text(HEAPU32[cells]);
 				field.label.textContent = text;
 				if (field.check) field.check.setAttribute("aria-label", text || s.columns[i].title || "Check");
 			}
-			var symbol = HEAPU32[cells + 1];
-			if (field.symbol !== symbol) {
-				field.symbol = symbol;
+			if (changed & 2) {
 				field.icon.textContent = "";
-				var icon = v.svg(symbol);
+				var icon = v.svg(HEAPU32[cells + 1]);
 				if (icon) field.icon.appendChild(icon);
 			}
-			var checked = HEAP32[cells + 2];
-			if (field.check && field.checked !== checked) {
-				field.checked = checked;
-				field.check.checked = !!checked;
-			}
+			if (field.check && (changed & 4)) field.check.checked = !!HEAP32[cells + 2];
 		}
-		var selected = HEAP32[record + 4];
-		if (b.selected !== selected) { b.selected = selected; tr.setAttribute("aria-selected", selected ? "true" : "false"); }
-		if (s.outline) {
-			var level = HEAP32[record + 5], expanded = HEAP32[record + 6];
-			if (b.level !== level) {
-				b.level = level;
-				tr.setAttribute("aria-level", String(level));
-				if (tr.firstChild) tr.firstChild.style.paddingInlineStart = HEAP32[record + 7] + "px";
-			}
-			if (b.expanded !== expanded) {
-				b.expanded = expanded;
-				if (expanded < 0) tr.removeAttribute("aria-expanded");
-				else tr.setAttribute("aria-expanded", expanded ? "true" : "false");
-				if (b.fields.length) b.fields[0].expander.style.visibility = expanded < 0 ? "hidden" : "";
-			}
-		}
-		tr.classList.toggle("btrc-anchor", !!HEAP32[record + 8]);
 	};
 });
 
@@ -599,32 +573,38 @@ EM_JS(void, btrcJsTableFrames, (int table), {
 		s.scheduled = false;
 		if (v.tables[table] !== s) return;
 		var height = el.clientHeight - (s.headRow.parentNode.offsetHeight || 0);
-		var frame = Module._btrcWebDomTableFrame(table, el.scrollTop, height, s.rowHeight, s.dirty ? 1 : 0, s.editor ? s.editor.row : -1) >>> 2;
+		var frame = Module._btrcWebDomTableFrame(table, el.scrollTop, height, s.rowHeight, s.editor ? s.editor.row : -1) >>> 2;
 		if (!frame) return;
 		var size = HEAP32[frame], activeSlot = HEAP32[frame + 1];
 		if (HEAP32[frame + 2] && s.editor) s.editor.finish(true);
-		while (s.pool.length < size) { var tr = s.slot(); s.cells(tr); s.pool.push(tr); }
+		while (s.pool.length < size) {
+			var tr = s.slot();
+			for (var col = 0; col < s.columns.length; col++) s.appendCell(tr, s.columns[col], col);
+			s.pool.push(tr);
+		}
 		while (s.pool.length > size) s.pool.pop().remove();
 		s.anchor = HEAP32[frame + 3];
 		s.first = HEAP32[frame + 4];
 		s.visible = HEAP32[frame + 5];
-		var count = HEAP32[frame + 6];
+		var slot = HEAP32[frame + 6];
 		var records = HEAPU32[frame + 7] >>> 2;
 		var cells = HEAPU32[frame + 9] >>> 2;
-		for (var i = 0; i < count; i++) s.bind(records + i * 10, cells + i * s.columns.length * 3);
+		while (slot >= 0) {
+			var record = records + slot * 12;
+			s.bind(s.pool[slot], record, cells + slot * s.columns.length * 4);
+			slot = HEAP32[record + 3];
+		}
 		var active = activeSlot < 0 ? "" : s.pool[activeSlot].id;
 		if (active !== s.active) {
 			s.active = active;
 			if (active) s.table.setAttribute("aria-activedescendant", active);
 			else s.table.removeAttribute("aria-activedescendant");
 		}
-		s.dirty = false;
 	};
-	s.schedule = function(dirty) {
-		if (dirty) s.dirty = true;
+	s.schedule = function() {
 		if (!s.scheduled && v.tables[table] === s) { s.scheduled = true; s.request = requestAnimationFrame(s.frame); }
 	};
-	el.addEventListener("scroll", function() { s.schedule(false); }, { passive: true });
+	el.addEventListener("scroll", function() { s.schedule(); }, { passive: true });
 	el.addEventListener("keydown", function(ev) {
 		/* Enter and Space activate the focused control, not the selected row. */
 		if ((ev.key === "Enter" || ev.key === " ") && ev.target.closest("button,input")) return;
@@ -639,7 +619,7 @@ EM_JS(void, btrcJsTableFrames, (int table), {
 		var height = el.clientHeight - (s.headRow.parentNode.offsetHeight || 0);
 		var target = Module._btrcWebDomTableRevealTop(row, s.rowHeight, height, el.scrollTop);
 		if (target !== el.scrollTop) el.scrollTop = target;
-		s.schedule(true);
+		s.schedule();
 	};
 	if (v.observer) {
 		s.observer = new ResizeObserver(function() {
@@ -652,70 +632,50 @@ EM_JS(void, btrcJsTableFrames, (int table), {
 	}
 });
 
-static void btrcJsTableCreate(int table, int outline, const char* chevron) {
-	btrcJsTableBuild(table, outline);
-	btrcJsTableActions(table);
-	btrcJsTableCells(table, chevron);
-	btrcJsTableFrames(table);
-}
-
-EM_JS(void, btrcJsTableColumns, (int table, const char* json), {
+EM_JS(void, btrcJsTableColumn, (int table, int column, const char* title, double width, int editable, int checkbox, double total, const char* order), {
 	var w = window.__btrcWebDom;
 	var s = w.views.tables[table];
 	if (!s) return;
-	if (s.editor) s.editor.finish(true);
-	s.columns = JSON.parse(UTF8ToString(json));
-	s.headRow.textContent = "";
-	var total = 0;
-	s.columns.forEach(function(c) {
-		var th = document.createElement("th");
-		th.setAttribute("role", "columnheader");
-		th.scope = "col";
-		th.style.width = c.width + "px";
-		total += c.width;
-		if (c.flags & 2) {
-			var b = document.createElement("button");
-			b.type = "button";
-			b.textContent = c.title;
-			b.addEventListener("click", function() { Module._btrcWebDomTableHeaderClicked(table, c.id); });
-			th.appendChild(b);
-			th.setAttribute("aria-sort", c.sort || "none");
-		} else th.textContent = c.title;
-		s.headRow.appendChild(th);
-	});
+	var c = { id: column, title: w.views.text(title), width: width, editable: editable, checkbox: checkbox };
+	var th = document.createElement("th");
+	th.setAttribute("role", "columnheader");
+	th.scope = "col";
+	th.style.width = width + "px";
+	if (order) {
+		var b = document.createElement("button");
+		b.type = "button";
+		b.textContent = c.title;
+		b.addEventListener("click", function() { Module._btrcWebDomTableHeaderClicked(table, column); });
+		th.appendChild(b);
+		th.setAttribute("aria-sort", UTF8ToString(order));
+	} else th.textContent = c.title;
+	s.headRow.appendChild(th);
+	var index = s.columns.length;
+	s.columns.push(c);
 	s.table.setAttribute("aria-colcount", String(s.columns.length));
 	s.table.style.width = total + "px";
 	s.body.style.width = total + "px";
-	s.pool.forEach(function(tr) { s.cells(tr); });
-	s.schedule(true);
+	s.pool.forEach(function(tr) { s.appendCell(tr, c, index); });
+	s.schedule();
 });
 
-/* A sort indicator changes no cells. Keep the focused header and row pool. */
-EM_JS(void, btrcJsTableSort, (int table, int column, int ascending), {
+EM_JS(void, btrcJsTableSort, (int table, int index, const char* order), {
 	var s = window.__btrcWebDom.views.tables[table];
-	if (!s) return;
-	s.columns.forEach(function(c, index) {
-		if (!(c.flags & 2)) return;
-		var order = c.id !== column ? "none" : ascending ? "ascending" : "descending";
-		if (c.sort === order) return;
-		c.sort = order;
-		s.headRow.children[index].setAttribute("aria-sort", order);
-	});
+	if (s && s.headRow.children[index]) s.headRow.children[index].setAttribute("aria-sort", UTF8ToString(order));
 });
 
 EM_JS(void, btrcJsTableRows, (int table, int rows), {
 	var s = window.__btrcWebDom.views.tables[table];
 	if (!s) return;
-	s.rows = rows;
 	if (s.editor && s.editor.row >= rows) s.editor.finish(false);
 	s.table.setAttribute("aria-rowcount", String(rows + 1));
 	s.body.style.height = rows * s.rowHeight + "px";
-	s.schedule(true);
+	s.schedule();
 });
 
 EM_JS(void, btrcJsTableInvalidate, (int table), {
 	var s = window.__btrcWebDom.views && window.__btrcWebDom.views.tables[table];
-	if (s) s.schedule(true);
+	if (s) s.schedule();
 });
 
 EM_JS(void, btrcJsTableReveal, (int table, int row), {
@@ -1003,7 +963,10 @@ EM_JS(void, btrcJsViewForget, (int view), {
 
 #else
 
-static void btrcJsViewsInstall(void) {}
+static int btrcJsViewHelpers(void) { return 0; }
+static void btrcJsNavigationStyles(void) {}
+static void btrcJsDataStyles(void) {}
+static void btrcJsDialogStyles(void) {}
 static double btrcJsElementSize(int element, int which) { (void)element; (void)which; return 0.0; }
 static void btrcJsToolbarCreate(int toolbar) { (void)toolbar; }
 static void btrcJsToolbarAdd(int toolbar, int kind, int item, const char* label, const char* svg, const char* extra, int flag) {
@@ -1014,10 +977,19 @@ static void btrcJsSplitCreate(int split, int panes, int h0, int h1, int h2, doub
 static void btrcJsSplitApply(int split, int overlay, const void* frames, int count, int scrim) {
 	(void)split; (void)overlay; (void)frames; (void)count; (void)scrim;
 }
-static void btrcJsSplitNav(int split, int host, const char* json, int selected) { (void)split; (void)host; (void)json; (void)selected; }
-static void btrcJsTableCreate(int table, int outline, const char* chevron) { (void)table; (void)outline; (void)chevron; }
-static void btrcJsTableColumns(int table, const char* json) { (void)table; (void)json; }
-static void btrcJsTableSort(int table, int column, int ascending) { (void)table; (void)column; (void)ascending; }
+static void btrcJsSplitGroup(int host, int item) { (void)host; (void)item; }
+static void btrcJsSplitItem(int split, int host, int item, int parent, const char* label, const char* svg, int selected) {
+	(void)split; (void)host; (void)item; (void)parent; (void)label; (void)svg; (void)selected;
+}
+static void btrcJsSplitSelect(int host, int previous, int item) { (void)host; (void)previous; (void)item; }
+static void btrcJsTableBuild(int table, int outline) { (void)table; (void)outline; }
+static void btrcJsTableActions(int table) { (void)table; }
+static void btrcJsTableCells(int table, const char* chevron) { (void)table; (void)chevron; }
+static void btrcJsTableFrames(int table) { (void)table; }
+static void btrcJsTableColumn(int table, int column, const char* title, double width, int editable, int checkbox, double total, const char* order) {
+	(void)table; (void)column; (void)title; (void)width; (void)editable; (void)checkbox; (void)total; (void)order;
+}
+static void btrcJsTableSort(int table, int index, const char* order) { (void)table; (void)index; (void)order; }
 static void btrcJsTableRows(int table, int rows) { (void)table; (void)rows; }
 static void btrcJsTableInvalidate(int table) { (void)table; }
 static void btrcJsTableReveal(int table, int row) { (void)table; (void)row; }
@@ -1073,8 +1045,8 @@ static void webPushEvent(int element, int type, int data1, int data2, double x, 
 _Static_assert(sizeof(PaneFrame) == 40 && offsetof(PaneFrame, host) == 24 && offsetof(PaneFrame, value) == 36, "web pane layout");
 _Static_assert(sizeof(Tab) == 24 && offsetof(Tab, midpoint) == 16, "web tab layout");
 _Static_assert(sizeof(PopupPosition) == 16 && offsetof(PopupPosition, y) == 8, "web popover layout");
-_Static_assert(sizeof(BoundCell) == 12 && offsetof(BoundCell, checked) == 8, "web cell layout");
-_Static_assert(sizeof(BoundRow) == 40 && offsetof(BoundRow, row) == 8 && offsetof(BoundRow, ariaIndex) == 36, "web row layout");
+_Static_assert(sizeof(BoundCell) == 16 && offsetof(BoundCell, changes) == 12, "web cell layout");
+_Static_assert(sizeof(BoundRow) == 48 && offsetof(BoundRow, next) == 12 && offsetof(BoundRow, changes) == 40, "web row layout");
 _Static_assert(offsetof(TableFrame, rows) == 28 && offsetof(TableFrame, cells) == 36, "web frame layout");
 #endif
 
@@ -1094,10 +1066,4 @@ EMSCRIPTEN_KEEPALIVE void btrcWebDomToolbarSearchedFromPage(int toolbar, int ele
 EMSCRIPTEN_KEEPALIVE void btrcWebDomTableEditedFromPage(int table, int row, int column) {
 	btrcWebDomTableEdited(table, row, column, btrcWebDomJsScratchPtr());
 }
-
-EMSCRIPTEN_KEEPALIVE
 #endif
-void btrcWebDomTableClicked(int table, int row, int column, int modifiers, int clicks) {
-	(void)column;
-	webTableClicked(table, row, modifiers, clicks);
-}

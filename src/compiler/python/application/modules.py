@@ -600,10 +600,17 @@ class StdlibArchivePartition:
     macros: frozenset[tuple[str, tuple[str, ...] | None, str]]
     effect_clauses: tuple[ErrorClause, ...]
 
-    @classmethod
-    def from_manifest(cls, manifest: dict, header_name: str) -> StdlibArchivePartition:
+    @staticmethod
+    def require_compatible(manifest: dict) -> None:
+        """Validate the safety and exception contract before using archive records."""
+        if manifest.get("safe_btrc") is not True:
+            raise CodegenError("precompiled archive lacks safe btrc metadata; rebuild it for this compilation")
         if manifest.get("error_return") is not True:
             raise CodegenError("precompiled archive uses a different exception ABI; rebuild it for this compilation")
+
+    @classmethod
+    def from_manifest(cls, manifest: dict, header_name: str) -> StdlibArchivePartition:
+        cls.require_compatible(manifest)
         macros = frozenset(
             (
                 record["name"],
@@ -1576,9 +1583,12 @@ class ProgramInterface:
     def context(options: CompilerOptions, target: str) -> str:
         flags = [
             "true" if value else "false"
-            for value in (options.strict_imports, options.include_stdlib, options.stdlib_strict)
+            for value in (options.strict_imports, options.include_stdlib, options.stdlib_strict, options.unsafe)
         ]
-        return f"validation-record-v16;target={target};strict={flags[0]};stdlib={flags[1]};stdlib-strict={flags[2]}"
+        return (
+            f"validation-record-v17;target={target};strict={flags[0]};stdlib={flags[1]}"
+            f";stdlib-strict={flags[2]};unsafe={flags[3]}"
+        )
 
     @staticmethod
     def cache_key(context: str, group: str, source: str) -> str:
@@ -3452,6 +3462,7 @@ class ModuleUnitCompiler:
             options.gpu_unchecked,
             options.gpu_metallib,
             options.batch_runtime,
+            options.unsafe,
         ):
             cls._append_key_field(digest, "1" if flag else "0")
         for value in (

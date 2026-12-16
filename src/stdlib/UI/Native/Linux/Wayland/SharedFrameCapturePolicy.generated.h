@@ -3,11 +3,44 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <limits.h>
+#include <string.h>
 
+#ifndef BTRC_FWD_BtrcGpuDevice
+#define BTRC_FWD_BtrcGpuDevice
 typedef struct BtrcGpuDevice BtrcGpuDevice;
+#endif
+#ifndef BTRC_FWD_BtrcGpuTexture
+#define BTRC_FWD_BtrcGpuTexture
 typedef struct BtrcGpuTexture BtrcGpuTexture;
+#endif
+#ifndef BTRC_FWD_BtrcGpuBuffer
+#define BTRC_FWD_BtrcGpuBuffer
+typedef struct BtrcGpuBuffer BtrcGpuBuffer;
+#endif
+#ifndef BTRC_FWD_BtrcGpuBatch
+#define BTRC_FWD_BtrcGpuBatch
+typedef struct BtrcGpuBatch BtrcGpuBatch;
+#endif
+#ifndef BTRC_FWD_BtrcGpuFence
+#define BTRC_FWD_BtrcGpuFence
+typedef struct BtrcGpuFence BtrcGpuFence;
+#endif
+#ifndef BTRC_FWD_CaptureRoute
+#define BTRC_FWD_CaptureRoute
 typedef struct CaptureRoute CaptureRoute;
+#endif
+#ifndef BTRC_FWD_FrameCapture
+#define BTRC_FWD_FrameCapture
 typedef struct FrameCapture FrameCapture;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+typedef struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0;
+#endif
 
 enum {
     FRAME_XRGB8888 = 0x34325258,
@@ -40,6 +73,22 @@ enum {
     FRAME_BLOCKING = 3
 };
 
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 {
+    unsigned char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 {
+    const unsigned char* data;
+    size_t length;
+};
+#endif
+
 struct CaptureRoute {
     uint32_t fourcc;
     uint64_t modifier;
@@ -59,17 +108,23 @@ struct FrameCapture {
 static inline bool frameEightBit(uint32_t fourcc);
 static inline bool frameHasAlpha(uint32_t fourcc);
 static inline BtrcGpuTexture* captureImport(FrameCapture* capture, const BtrcGpuDmaBufDescriptor* image);
-static inline unsigned char* captureVulkan(FrameCapture* capture, const BtrcDmaBufFrame* frame);
+static inline BtrcGpuFence* captureSubmitCopy(BtrcGpuDevice* device, BtrcGpuTexture* texture, BtrcGpuBuffer* buffer, uint32_t width, uint32_t height);
+static inline unsigned char* captureSnapshot(BtrcGpuBuffer* buffer, size_t bytes);
+static inline unsigned char* captureReadback(BtrcGpuDevice* device, BtrcGpuTexture* texture, const BtrcGpuDmaBufDescriptor* image, size_t bytes);
+static inline unsigned char* captureVulkan(FrameCapture* capture, const BtrcDmaBufFrame* frame, size_t bytes);
 static inline bool frameWritten(const BtrcDmaBufFrame* frame);
 static inline CaptureRoute* captureRoute(FrameCapture* capture, const BtrcDmaBufHeader* header);
 static inline CaptureRoute* captureRemember(FrameCapture* capture, const BtrcDmaBufHeader* header);
-static inline void swapRedBlue(unsigned char* rows, size_t count);
+static inline void swapRedBlue(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 rows);
 static inline unsigned char* captureRows(FrameCapture* capture, const BtrcDmaBufFrame* frame);
 static inline const char* frameWaitName(int wait);
 static inline const char* frameRouteName(int route);
 static inline const char* frameJsonBool(bool enabled);
 static inline const char* frameComma(int index);
 static inline void frameTelemetry(const FrameCapture* capture, char* text, size_t capacity);
+static inline bool SharedFrameCapturePolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 dst, btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 src);
+static inline unsigned char SharedFrameCapturePolicy___btrc_span_rt_get_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 span, size_t index);
+static inline void SharedFrameCapturePolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 span, size_t index, unsigned char value);
 
 static inline bool frameEightBit(uint32_t fourcc) {
     return ((((((unsigned int)fourcc) == ((unsigned int)FRAME_XRGB8888)) || (((unsigned int)fourcc) == ((unsigned int)FRAME_ARGB8888))) || (((unsigned int)fourcc) == ((unsigned int)FRAME_XBGR8888))) || (((unsigned int)fourcc) == ((unsigned int)FRAME_ABGR8888)));
@@ -108,14 +163,83 @@ static inline BtrcGpuTexture* captureImport(FrameCapture* capture, const BtrcGpu
     return NULL;
 }
 
-static inline unsigned char* captureVulkan(FrameCapture* capture, const BtrcDmaBufFrame* frame) {
+static inline BtrcGpuFence* captureSubmitCopy(BtrcGpuDevice* device, BtrcGpuTexture* texture, BtrcGpuBuffer* buffer, uint32_t width, uint32_t height) {
+    BtrcGpuBatch* batch = captureBegin(device);
+    if (!batch) {
+        return NULL;
+    }
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = captureCopy(batch, texture, buffer, width, height, (((unsigned int)width) * ((unsigned int)4U)))));
+    if (!__btrc_call_result_1) {
+        (void)(captureDiscard(batch));
+        return NULL;
+    }
+    BtrcGpuFence* __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = captureSubmit(batch)));
+    return __btrc_call_result_2;
+}
+
+static inline unsigned char* captureSnapshot(BtrcGpuBuffer* buffer, size_t bytes) {
+    uint64_t __btrc_call_operand_1;
+    uint64_t __btrc_call_operand_2;
+    bool __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = captureBufferSize(buffer)));
+    (void)((__btrc_call_operand_2 = ((uint64_t)bytes)));
+    (void)((__btrc_call_result_3 = (__btrc_call_operand_1 < __btrc_call_operand_2)));
+    if (__btrc_call_result_3) {
+        return NULL;
+    }
+    const unsigned char* contents = captureContents(buffer);
+    if (!contents) {
+        return NULL;
+    }
+    unsigned char* rows = ((unsigned char*)malloc(bytes));
+    if (!rows) {
+        return NULL;
+    }
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 source = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0){.data = contents, .length = bytes};
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_call_operand_4;
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 __btrc_call_operand_5;
+    bool __btrc_call_result_6;
+    (void)((__btrc_call_operand_4 = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = rows, .length = bytes}));
+    (void)((__btrc_call_operand_5 = source));
+    (void)((__btrc_call_result_6 = SharedFrameCapturePolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(__btrc_call_operand_4, __btrc_call_operand_5)));
+    if (!__btrc_call_result_6) {
+        (void)(free(rows));
+        return NULL;
+    }
+    return rows;
+}
+
+static inline unsigned char* captureReadback(BtrcGpuDevice* device, BtrcGpuTexture* texture, const BtrcGpuDmaBufDescriptor* image, size_t bytes) {
+    BtrcGpuBuffer* buffer = captureBuffer(device, bytes);
+    if (!buffer) {
+        return NULL;
+    }
+    BtrcGpuFence* fence = captureSubmitCopy(device, texture, buffer, image->width, image->height);
+    unsigned char* rows = NULL;
+    if (fence) {
+        bool __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = captureSignaled(fence, (((unsigned long long)((uint64_t)CAPTURE_WAIT_MS)) * ((unsigned long long)1000000ULL)))));
+        if (__btrc_call_result_2) {
+            unsigned char* __btrc_call_result_1;
+            (void)((__btrc_call_result_1 = captureSnapshot(buffer, bytes)));
+            (void)((rows = __btrc_call_result_1));
+        }
+        (void)(captureDestroyFence(fence));
+    }
+    (void)(captureDestroyBuffer(buffer));
+    return rows;
+}
+
+static inline unsigned char* captureVulkan(FrameCapture* capture, const BtrcDmaBufFrame* frame, size_t bytes) {
     BtrcGpuDmaBufDescriptor image;
     (void)(describeFrame(frame, (&image)));
     BtrcGpuTexture* texture = captureImport(capture, (&image));
     if (texture == NULL) {
         return NULL;
     }
-    unsigned char* rows = copyOut(capture->device, texture, image.width, image.height, CAPTURE_WAIT_MS);
+    unsigned char* rows = captureReadback(capture->device, texture, (&image), bytes);
     (void)(destroyTexture(texture));
     return rows;
 }
@@ -175,24 +299,34 @@ static inline CaptureRoute* captureRemember(FrameCapture* capture, const BtrcDma
     return pair;
 }
 
-static inline void swapRedBlue(unsigned char* rows, size_t count) {
+static inline void swapRedBlue(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 rows) {
+    size_t pixels = (rows.length >> ((size_t)2));
     {
-        size_t i = ((size_t)0);
-        for (; (i < count); ((void)(i++))) {
-            unsigned char* pixel = (rows + (i * ((size_t)4)));
-            unsigned char first = pixel[0];
-            unsigned char* __btrc_storage_receiver_1;
-            int __btrc_storage_index_2;
-            (void)(((__btrc_storage_receiver_1 = pixel), (__btrc_storage_index_2 = 0), (__btrc_storage_receiver_1[__btrc_storage_index_2] = pixel[2])));
-            unsigned char* __btrc_storage_receiver_3;
-            int __btrc_storage_index_4;
-            (void)(((__btrc_storage_receiver_3 = pixel), (__btrc_storage_index_4 = 2), (__btrc_storage_receiver_3[__btrc_storage_index_4] = first)));
+        size_t i = 0;
+        for (; (i < pixels); ((void)(i++))) {
+            size_t at = (i << ((size_t)2));
+            unsigned char first = SharedFrameCapturePolicy___btrc_span_rt_get_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(rows, at);
+            btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_storage_receiver_1;
+            size_t __btrc_storage_index_2;
+            unsigned char __btrc_store_value_3;
+            (void)(((__btrc_storage_receiver_1 = rows), (__btrc_storage_index_2 = at), ((__btrc_store_value_3 = SharedFrameCapturePolicy___btrc_span_rt_get_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(rows, (at + ((size_t)2)))), SharedFrameCapturePolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(__btrc_storage_receiver_1, __btrc_storage_index_2, __btrc_store_value_3), __btrc_store_value_3)));
+            btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_storage_receiver_4;
+            size_t __btrc_storage_index_5;
+            unsigned char __btrc_store_value_6;
+            (void)(((__btrc_storage_receiver_4 = rows), (__btrc_storage_index_5 = (at + ((size_t)2))), ((__btrc_store_value_6 = first), SharedFrameCapturePolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(__btrc_storage_receiver_4, __btrc_storage_index_5, __btrc_store_value_6), __btrc_store_value_6)));
         }
     }
 }
 
 static inline unsigned char* captureRows(FrameCapture* capture, const BtrcDmaBufFrame* frame) {
     const BtrcDmaBufHeader* header = (&frame->header);
+    if (((((unsigned int)header->width) == ((unsigned int)0U)) || (((unsigned int)header->width) > ((unsigned int)0x3fffffffU))) || (((unsigned int)header->height) == ((unsigned int)0U))) {
+        return NULL;
+    }
+    uint64_t size = (((unsigned long long)(((uint64_t)header->width) * ((uint64_t)header->height))) * ((unsigned long long)4ULL));
+    if (((uint64_t)((size_t)size)) != size) {
+        return NULL;
+    }
     bool __btrc_cond_value_1;
     __btrc_cond_value_1 = (!(!((((unsigned int)header->planes) < ((unsigned int)1U)) || (((unsigned int)header->planes) > ((unsigned int)4U)))));
     if (!__btrc_cond_value_1) {
@@ -214,7 +348,7 @@ static inline unsigned char* captureRows(FrameCapture* capture, const BtrcDmaBuf
     }
     if (__btrc_cond_value_4) {
         unsigned char* __btrc_call_result_3;
-        (void)((__btrc_call_result_3 = captureVulkan(capture, frame)));
+        (void)((__btrc_call_result_3 = captureVulkan(capture, frame, ((size_t)size))));
         (void)((rows = __btrc_call_result_3));
     }
     bool swap = true;
@@ -241,7 +375,7 @@ static inline unsigned char* captureRows(FrameCapture* capture, const BtrcDmaBuf
     }
     (void)((pair->route = route));
     if (swap) {
-        (void)(swapRedBlue(rows, (((size_t)header->width) * ((size_t)header->height))));
+        (void)(swapRedBlue((btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = rows, .length = ((size_t)size)}));
     }
     return rows;
 }
@@ -362,4 +496,32 @@ static inline void frameTelemetry(const FrameCapture* capture, char* text, size_
         }
     }
     return;
+}
+
+static inline bool SharedFrameCapturePolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 dst, btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 src) {
+    if ((((dst.data == NULL) && (dst.length != 0)) || ((src.data == NULL) && (src.length != 0))) || (src.length > dst.length)) {
+        return false;
+    }
+    if (src.length == 0) {
+        return true;
+    }
+    if (src.length > (((size_t)(-1)) / sizeof(unsigned char))) {
+        return false;
+    }
+    (void)(memmove(dst.data, src.data, (src.length * sizeof(unsigned char))));
+    return true;
+}
+
+static inline unsigned char SharedFrameCapturePolicy___btrc_span_rt_get_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 span, size_t index) {
+    if ((span.data == NULL) || (index >= span.length)) {
+        (void)(__builtin_trap());
+    }
+    return span.data[index];
+}
+
+static inline void SharedFrameCapturePolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 span, size_t index, unsigned char value) {
+    if ((span.data == NULL) || (index >= span.length)) {
+        (void)(__builtin_trap());
+    }
+    (void)((span.data[index] = value));
 }

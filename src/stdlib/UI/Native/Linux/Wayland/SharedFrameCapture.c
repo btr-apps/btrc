@@ -59,31 +59,21 @@ static int pollPlane(int fd, int timeout) {
     return ready < 0 && errno == EINTR ? -1 : ready > 0;
 }
 
-/* The image's rows, through a readback buffer. */
-static unsigned char *copyOut(BtrcGpuDevice *device, BtrcGpuTexture *texture, uint32_t width, uint32_t height, int timeout) {
-    uint64_t rowBytes = (uint64_t)width * 4u, size = rowBytes * height;
-    if (size > SIZE_MAX) { return NULL; }
-    BtrcGpuBufferDescriptor wanted = {.size = size, .usage = BTRC_GPU_BUFFER_COPY_DESTINATION, .storage = BTRC_GPU_STORAGE_READBACK, .label = "shared frame capture"};
-    BtrcGpuBuffer *buffer = btrc_gpu_buffer_create(device, &wanted, NULL);
-    if (!buffer) { return NULL; }
-    unsigned char *rows = NULL;
-    BtrcGpuBatch *batch = btrc_gpu_batch_begin(device, NULL);
+static BtrcGpuBuffer *captureBuffer(BtrcGpuDevice *device, size_t size) {
+    BtrcGpuBufferDescriptor wanted = {.size = size, .usage = BTRC_GPU_BUFFER_COPY_DESTINATION,
+        .storage = BTRC_GPU_STORAGE_READBACK, .label = "shared frame capture"};
+    return btrc_gpu_buffer_create(device, &wanted, NULL);
+}
+
+static bool captureCopy(BtrcGpuBatch *batch, BtrcGpuTexture *texture, BtrcGpuBuffer *buffer,
+                        uint32_t width, uint32_t height, uint32_t rowBytes) {
     BtrcGpuTextureRegion region = {.texture = texture, .width = width, .height = height, .depth = 1};
-    BtrcGpuTexelLayout layout = {.bytesPerRow = (uint32_t)rowBytes, .rowsPerImage = height};
-    BtrcGpuFence *fence = NULL;
-    if (batch && btrc_gpu_batch_copy_texture_to_buffer(batch, &region, buffer, &layout, NULL)) {
-        fence = btrc_gpu_batch_submit(batch, NULL);
-        batch = NULL;
-    }
-    if (batch) { btrc_gpu_batch_discard(batch); }
-    if (fence && btrc_gpu_fence_wait(fence, (uint64_t)timeout * 1000000u, NULL) == BTRC_GPU_FENCE_SIGNALED) {
-        const unsigned char *contents = btrc_gpu_buffer_contents(buffer);
-        rows = contents ? malloc((size_t)size) : NULL;
-        if (rows) { memcpy(rows, contents, (size_t)size); }
-    }
-    if (fence) { btrc_gpu_fence_destroy(fence); }
-    btrc_gpu_buffer_destroy(buffer);
-    return rows;
+    BtrcGpuTexelLayout layout = {.bytesPerRow = rowBytes, .rowsPerImage = height};
+    return btrc_gpu_batch_copy_texture_to_buffer(batch, &region, buffer, &layout, NULL);
+}
+
+static bool captureSignaled(BtrcGpuFence *fence, uint64_t timeoutNs) {
+    return btrc_gpu_fence_wait(fence, timeoutNs, NULL) == BTRC_GPU_FENCE_SIGNALED;
 }
 
 static void describeFrame(const BtrcDmaBufFrame *frame, BtrcGpuDmaBufDescriptor *image) {
@@ -101,6 +91,14 @@ static void describeFrame(const BtrcDmaBufFrame *frame, BtrcGpuDmaBufDescriptor 
         image->planes[i] = (BtrcGpuDmaBufPlane){.fd = frame->fd[i], .offset = header->plane[i].offset, .stride = header->plane[i].stride};
     }
 }
+
+static BtrcGpuBatch *captureBegin(BtrcGpuDevice *device) { return btrc_gpu_batch_begin(device, NULL); }
+static BtrcGpuFence *captureSubmit(BtrcGpuBatch *batch) { return btrc_gpu_batch_submit(batch, NULL); }
+static void captureDiscard(BtrcGpuBatch *batch) { btrc_gpu_batch_discard(batch); }
+static void captureDestroyFence(BtrcGpuFence *fence) { btrc_gpu_fence_destroy(fence); }
+static void captureDestroyBuffer(BtrcGpuBuffer *buffer) { btrc_gpu_buffer_destroy(buffer); }
+static uint64_t captureBufferSize(BtrcGpuBuffer *buffer) { return btrc_gpu_buffer_size(buffer); }
+static const unsigned char *captureContents(BtrcGpuBuffer *buffer) { return btrc_gpu_buffer_contents(buffer); }
 
 #define closeVulkan btrc_gpu_device_close
 #define destroyTexture btrc_gpu_texture_destroy

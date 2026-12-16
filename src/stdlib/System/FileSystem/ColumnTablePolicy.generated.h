@@ -37,6 +37,10 @@ typedef struct ColumnFile ColumnFile;
 #define BTRC_FWD_ColumnState
 typedef struct ColumnState ColumnState;
 #endif
+#ifndef BTRC_FWD_ColumnFailure
+#define BTRC_FWD_ColumnFailure
+typedef struct ColumnFailure ColumnFailure;
+#endif
 #ifndef BTRC_FWD_ColumnString
 #define BTRC_FWD_ColumnString
 typedef struct ColumnString ColumnString;
@@ -106,6 +110,7 @@ typedef enum TableFormatLimits {
 enum {
     TABLE_OK = 0,
     TABLE_SCHEMA = 1,
+    TABLE_ABSENT = 2,
     TABLE_FORMAT = 3,
     TABLE_MISMATCH = 4,
     TABLE_LOCKED = 5,
@@ -254,39 +259,54 @@ struct ColumnState {
     uint64_t generation;
 };
 
+struct ColumnFailure {
+    int error;
+    int system;
+};
+
 struct ColumnString {
     ColumnPlace place;
     bool valid;
 };
 
 static inline void tableCloseFile(ColumnState* state);
-static inline BtrcColumnTable* tableFail(int error, int systemError);
-static inline int tableFlush(BtrcColumnTable* table);
+static inline bool tableFileSize(ColumnState* state);
+static inline bool tableFlushView(ColumnState* state);
 static inline uint64_t tableGeneration(BtrcColumnTable* table);
 static inline bool tableLastReference(BtrcColumnTable* table);
-static inline int tableMapView(ColumnState* state);
+static inline bool tableMapView(ColumnState* state);
+static inline bool tableMapsCopy(void);
 static inline void tableMarkReplaced(BtrcColumnTable* table);
+static inline int tableNativeError(void);
 static inline BtrcColumnTable* tableNew(size_t pathBytes);
 static inline int tableOpenFile(ColumnState* state, const char* path, int create);
 static inline char* tablePath(BtrcColumnTable* table);
 static inline uint32_t tableProcess(void);
-static inline void tablePublish(BtrcColumnTable* table, uint32_t rows, uint64_t used, uint64_t generation, int commit);
 static inline uint64_t tablePublishedBlob(BtrcColumnTable* table);
 static inline uint32_t tablePublishedRows(BtrcColumnTable* table);
 static inline void tableRemove(const char* path);
 static inline int tableReplace(BtrcColumnTable* table, const char* temporary, const char* path);
 static inline int tableReplaced(BtrcColumnTable* table);
 static inline ColumnState* tableState(BtrcColumnTable* table);
-static inline int tableSystemCode(void);
+static inline ColumnFailure* tableStatus(void);
+static inline void tableStoreBlob(BtrcColumnTable* table, uint64_t bytes);
+static inline void tableStoreGeneration(BtrcColumnTable* table, uint64_t generation);
+static inline void tableStoreRows(BtrcColumnTable* table, uint32_t rows);
 static inline const char* TableStorage_toString(TableStorage val);
 static inline const char* TableFormatLimits_toString(TableFormatLimits val);
+int btrcColumnTableLastError(void);
+int btrcColumnTableSystemError(void);
+static inline int tableHostError(int error, int system);
+static inline BtrcColumnTable* tableFail(int error, int system);
+static inline int tableFlush(BtrcColumnTable* table);
+static inline void tablePublish(BtrcColumnTable* table, uint32_t rows, uint64_t used, uint64_t generation);
 static inline BtrcColumnTable* tableAllocate(const char* path, int writable);
 static inline int tableMap(BtrcColumnTable* table, const char* path, int create, uint64_t bytes);
 static inline void tableUnmap(BtrcColumnTable* table);
 void btrcColumnTableClose(BtrcColumnTable* table);
 static inline BtrcColumnTable* tableRelease(BtrcColumnTable* table, int error);
 static inline void tableAdopt(BtrcColumnTable* table, BtrcColumnTable* fresh, bool markReplaced);
-static inline char* tableRewritePath(const char* path);
+static inline char* tableRewritePath(const char* path, const char* marker);
 static inline uint32_t column_width(uint32_t kind);
 static inline uint32_t column_kind(btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 text);
 static inline int column_index(const ColumnData* data, uint32_t count, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 name);
@@ -355,10 +375,10 @@ static inline btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k
 static inline btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 ColumnTablePolicy___btrc_span_rt_as_bytes_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 span);
 static inline btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 ColumnTablePolicy___btrc_span_rt_as_bytes_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 span);
 static inline char ColumnTablePolicy___btrc_span_rt_get_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0(btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 span, size_t index);
-static inline btrc_Span_char ColumnTablePolicy___btrc_span_try_slice_btrc_Span_char(btrc_Span_char span, size_t offset, size_t count, bool* ok);
 static inline btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 ColumnTablePolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0(btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 span, size_t offset, size_t count, bool* ok);
 static inline btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 ColumnTablePolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 span, size_t offset, size_t count, bool* ok);
 static inline btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 ColumnTablePolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 span, size_t offset, size_t count, bool* ok);
+static inline btrc_Span_char ColumnTablePolicy___btrc_span_try_slice_from_btrc_Span_char(btrc_Span_char span, size_t offset, bool* ok);
 
 static inline const char* TableStorage_toString(TableStorage val) {
     if (val == TableStorage_TABLE_U8) {
@@ -401,6 +421,53 @@ static inline const char* TableFormatLimits_toString(TableFormatLimits val) {
     return "unknown";
 }
 
+int btrcColumnTableLastError(void) {
+    ColumnFailure* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = tableStatus()));
+    return __btrc_call_result_1->error;
+}
+
+int btrcColumnTableSystemError(void) {
+    ColumnFailure* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = tableStatus()));
+    return __btrc_call_result_1->system;
+}
+
+static inline int tableHostError(int error, int system) {
+    ColumnFailure failure = (ColumnFailure){.error = error, .system = system};
+    ColumnFailure* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = tableStatus()));
+    (void)(((*__btrc_call_result_1) = failure));
+    return error;
+}
+
+static inline BtrcColumnTable* tableFail(int error, int system) {
+    (void)(tableHostError(error, system));
+    return NULL;
+}
+
+static inline int tableFlush(BtrcColumnTable* table) {
+    ColumnState* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = tableState(table)));
+    bool __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = tableFlushView(__btrc_call_result_1)));
+    if (__btrc_call_result_2) {
+        return TABLE_OK;
+    }
+    int __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = tableNativeError()));
+    int __btrc_call_result_4;
+    (void)((__btrc_call_result_4 = tableHostError(TABLE_SYSTEM, __btrc_call_result_3)));
+    return __btrc_call_result_4;
+}
+
+static inline void tablePublish(BtrcColumnTable* table, uint32_t rows, uint64_t used, uint64_t generation) {
+    (void)(tableStoreBlob(table, used));
+    (void)(tableStoreRows(table, rows));
+    (void)(tableStoreGeneration(table, generation));
+    return;
+}
+
 static inline BtrcColumnTable* tableAllocate(const char* path, int writable) {
     size_t bytes = (strlen(path) + ((size_t)1));
     BtrcColumnTable* table = tableNew(bytes);
@@ -436,12 +503,33 @@ static inline int tableMap(BtrcColumnTable* table, const char* path, int create,
     if (status != TABLE_OK) {
         return status;
     }
+    bool __btrc_cond_value_3;
+    __btrc_cond_value_3 = (!(!(create == 0)));
+    if (__btrc_cond_value_3) {
+        bool __btrc_call_result_4;
+        (void)((__btrc_call_result_4 = tableFileSize(state)));
+        __btrc_cond_value_3 = (!(!(!__btrc_call_result_4)));
+    }
+    if (__btrc_cond_value_3) {
+        int __btrc_call_result_1;
+        (void)((__btrc_call_result_1 = tableNativeError()));
+        int __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = tableHostError(TABLE_SYSTEM, __btrc_call_result_1)));
+        return __btrc_call_result_2;
+    }
     if ((state->bytes < ((uint64_t)TableFormatLimits_TABLE_HEADER_BYTES)) || (((uint64_t)((size_t)state->bytes)) != state->bytes)) {
         return TABLE_FORMAT;
     }
-    int __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = tableMapView(state)));
-    return __btrc_call_result_1;
+    bool __btrc_call_result_7;
+    (void)((__btrc_call_result_7 = tableMapView(state)));
+    if (!__btrc_call_result_7) {
+        int __btrc_call_result_5;
+        (void)((__btrc_call_result_5 = tableNativeError()));
+        int __btrc_call_result_6;
+        (void)((__btrc_call_result_6 = tableHostError(TABLE_SYSTEM, __btrc_call_result_5)));
+        return __btrc_call_result_6;
+    }
+    return TABLE_OK;
 }
 
 static inline void tableUnmap(BtrcColumnTable* table) {
@@ -473,11 +561,19 @@ void btrcColumnTableClose(BtrcColumnTable* table) {
 }
 
 static inline BtrcColumnTable* tableRelease(BtrcColumnTable* table, int error) {
-    int system = tableSystemCode();
+    int __btrc_cond_value_1;
+    if (((error == TABLE_SYSTEM) || (error == TABLE_LOCKED)) || (error == TABLE_ABSENT)) {
+        int __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = btrcColumnTableSystemError()));
+        __btrc_cond_value_1 = __btrc_call_result_2;
+    } else {
+        __btrc_cond_value_1 = 0;
+    }
+    int system = __btrc_cond_value_1;
     (void)(btrcColumnTableClose(table));
-    BtrcColumnTable* __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = tableFail(error, system)));
-    return __btrc_call_result_1;
+    BtrcColumnTable* __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = tableFail(error, system)));
+    return __btrc_call_result_3;
 }
 
 static inline void tableAdopt(BtrcColumnTable* table, BtrcColumnTable* fresh, bool markReplaced) {
@@ -493,30 +589,32 @@ static inline void tableAdopt(BtrcColumnTable* table, BtrcColumnTable* fresh, bo
     return;
 }
 
-static inline char* tableRewritePath(const char* path) {
-    size_t length = strlen(path);
-    char suffix[20];
-    char* __btrc_call_operand_1;
-    size_t __btrc_call_operand_2;
-    char* __btrc_call_operand_3;
-    unsigned int __btrc_call_operand_4;
-    int __btrc_call_result_5;
-    (void)((__btrc_call_operand_1 = suffix));
-    (void)((__btrc_call_operand_2 = sizeof(suffix)));
-    (void)((__btrc_call_operand_3 = ".rewrite-%u"));
-    uint32_t __btrc_call_result_6;
-    (void)((__btrc_call_result_6 = tableProcess()));
-    (void)((__btrc_call_operand_4 = ((unsigned int)__btrc_call_result_6)));
-    (void)((__btrc_call_result_5 = snprintf(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)));
-    int count = __btrc_call_result_5;
-    if ((count <= 0) || (((size_t)count) >= sizeof(suffix))) {
+static inline char* tableRewritePath(const char* path, const char* marker) {
+    char digits[11] = {0};
+    btrc_Span_char buffer = (btrc_Span_char){.data = digits, .length = ((size_t)11)};
+    size_t first = (buffer.length - ((size_t)1));
+    uint32_t process = tableProcess();
+    do {
+        (void)((first--));
+        btrc_Span_char __btrc_span_1;
+        size_t __btrc_span_index_2;
+        (void)(((__btrc_span_1 = buffer), (__btrc_span_index_2 = first), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? ((__btrc_span_1.data[__btrc_span_index_2] = ((char)(((unsigned int)((uint32_t)'0')) + ((unsigned int)(((unsigned int)process) % ((unsigned int)10U)))))), true) : false)));
+        (void)((process = (((unsigned int)process) / ((unsigned int)10U))));
+    } while (((unsigned int)process) != ((unsigned int)0U));
+    btrc_Span_char tail = ColumnTablePolicy___btrc_span_try_slice_from_btrc_Span_char(buffer, first, NULL);
+    const char* __btrc_call_operand_3;
+    size_t __btrc_call_operand_4;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_result_5;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 prefix = ((__btrc_call_operand_3 = path), (__btrc_call_operand_4 = strlen(path)), (__btrc_call_result_5 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = __btrc_call_operand_3, .length = __btrc_call_operand_4}), __btrc_call_result_5);
+    const char* __btrc_call_operand_6;
+    size_t __btrc_call_operand_7;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_result_8;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 separator = ((__btrc_call_operand_6 = marker), (__btrc_call_operand_7 = strlen(marker)), (__btrc_call_result_8 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = __btrc_call_operand_6, .length = __btrc_call_operand_7}), __btrc_call_result_8);
+    size_t extra = (separator.length + tail.length);
+    if ((extra < separator.length) || (prefix.length > ((~((size_t)0)) - extra))) {
         return NULL;
     }
-    size_t extra = (((size_t)count) + ((size_t)1));
-    if (length > ((~((size_t)0)) - extra)) {
-        return NULL;
-    }
-    size_t total = (length + extra);
+    size_t total = (prefix.length + extra);
     char* pathCopy = ((char*)malloc(total));
     if (pathCopy == NULL) {
         return NULL;
@@ -524,34 +622,31 @@ static inline char* tableRewritePath(const char* path) {
     bool written = false;
     {
         btrc_Span_char output = (btrc_Span_char){.data = pathCopy, .length = total};
-        btrc_Span_char __btrc_call_operand_7;
-        btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_8;
-        bool __btrc_call_result_9;
-        btrc_Span_char __btrc_call_operand_10;
-        btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_16;
+        btrc_Span_char __btrc_call_operand_9;
+        btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_10;
+        bool __btrc_call_result_11;
+        btrc_Span_char __btrc_call_operand_12;
+        btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_13;
+        bool __btrc_call_result_14;
+        bool __btrc_cond_value_15;
+        bool __btrc_cond_value_16;
         bool __btrc_call_result_17;
-        btrc_Span_char __btrc_span_ro_15;
-        btrc_Span_char __btrc_call_operand_11;
-        size_t __btrc_call_operand_12;
-        size_t __btrc_call_operand_13;
-        btrc_Span_char __btrc_call_result_14;
-        bool __btrc_cond_value_18;
-        (void)((__btrc_call_operand_7 = ColumnTablePolicy___btrc_span_try_slice_btrc_Span_char(output, ((size_t)0), length, NULL)));
-        (void)((__btrc_call_operand_8 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = path, .length = length}));
-        (void)((__btrc_call_result_9 = ColumnTablePolicy___btrc_span_copy_from_btrc_Span_char(__btrc_call_operand_7, __btrc_call_operand_8)));
-        __btrc_cond_value_18 = (!(!__btrc_call_result_9));
-        if (__btrc_cond_value_18) {
-            (void)((__btrc_call_operand_10 = ColumnTablePolicy___btrc_span_try_slice_btrc_Span_char(output, length, extra, NULL)));
-            (void)((__btrc_call_operand_11 = (btrc_Span_char){.data = suffix, .length = ((size_t)20)}));
-            (void)((__btrc_call_operand_12 = ((size_t)0)));
-            (void)((__btrc_call_operand_13 = extra));
-            (void)((__btrc_call_result_14 = ColumnTablePolicy___btrc_span_try_slice_btrc_Span_char(__btrc_call_operand_11, __btrc_call_operand_12, __btrc_call_operand_13, NULL)));
-            (void)((__btrc_span_ro_15 = __btrc_call_result_14));
-            (void)((__btrc_call_operand_16 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = __btrc_span_ro_15.data, .length = __btrc_span_ro_15.length}));
-            (void)((__btrc_call_result_17 = ColumnTablePolicy___btrc_span_copy_from_btrc_Span_char(__btrc_call_operand_10, __btrc_call_operand_16)));
-            __btrc_cond_value_18 = (!(!__btrc_call_result_17));
+        (void)((__btrc_call_result_17 = ColumnTablePolicy___btrc_span_copy_from_btrc_Span_char(output, prefix)));
+        __btrc_cond_value_16 = (!(!__btrc_call_result_17));
+        if (__btrc_cond_value_16) {
+            (void)((__btrc_call_operand_9 = ColumnTablePolicy___btrc_span_try_slice_from_btrc_Span_char(output, prefix.length, NULL)));
+            (void)((__btrc_call_operand_10 = separator));
+            (void)((__btrc_call_result_11 = ColumnTablePolicy___btrc_span_copy_from_btrc_Span_char(__btrc_call_operand_9, __btrc_call_operand_10)));
+            __btrc_cond_value_16 = (!(!__btrc_call_result_11));
         }
-        (void)((written = __btrc_cond_value_18));
+        __btrc_cond_value_15 = (!(!__btrc_cond_value_16));
+        if (__btrc_cond_value_15) {
+            (void)((__btrc_call_operand_12 = ColumnTablePolicy___btrc_span_try_slice_from_btrc_Span_char(output, (prefix.length + separator.length), NULL)));
+            (void)((__btrc_call_operand_13 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = tail.data, .length = tail.length}));
+            (void)((__btrc_call_result_14 = ColumnTablePolicy___btrc_span_copy_from_btrc_Span_char(__btrc_call_operand_12, __btrc_call_operand_13)));
+            __btrc_cond_value_15 = (!(!__btrc_call_result_14));
+        }
+        (void)((written = __btrc_cond_value_15));
     }
     if (!written) {
         (void)(free(pathCopy));
@@ -1313,7 +1408,7 @@ static inline int tableWrite(BtrcColumnTable* into, const ColumnFormat* schema, 
     ColumnState* state = tableState(into);
     char* __btrc_call_result_1;
     (void)((__btrc_call_result_1 = tablePath(into)));
-    char* temporary = tableRewritePath(__btrc_call_result_1);
+    char* temporary = tableRewritePath(__btrc_call_result_1, ".rewrite-");
     if (temporary == NULL) {
         return TABLE_MEMORY;
     }
@@ -1335,24 +1430,25 @@ static inline int tableWrite(BtrcColumnTable* into, const ColumnFormat* schema, 
         }
     }
     if (error == TABLE_OK) {
-        (void)(tablePublish(into, published, state->blobUsed, generation, 0));
-        BtrcColumnTable* __btrc_call_operand_4;
-        char* __btrc_call_operand_5;
-        char* __btrc_call_operand_6;
-        int __btrc_call_result_7;
-        bool __btrc_cond_value_8;
-        int __btrc_call_result_9;
-        (void)((__btrc_call_result_9 = tableFlush(into)));
-        __btrc_cond_value_8 = (!(!(__btrc_call_result_9 != 0)));
-        if (!__btrc_cond_value_8) {
-            (void)((__btrc_call_operand_4 = into));
-            (void)((__btrc_call_operand_5 = temporary));
-            (void)((__btrc_call_operand_6 = tablePath(into)));
-            (void)((__btrc_call_result_7 = tableReplace(__btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6)));
-            __btrc_cond_value_8 = (!(!(__btrc_call_result_7 != 0)));
-        }
-        if (__btrc_cond_value_8) {
-            (void)((error = TABLE_SYSTEM));
+        (void)(tablePublish(into, published, state->blobUsed, generation));
+        int __btrc_call_result_4;
+        (void)((__btrc_call_result_4 = tableFlush(into)));
+        (void)((error = __btrc_call_result_4));
+        if (error == TABLE_OK) {
+            BtrcColumnTable* __btrc_call_operand_5;
+            char* __btrc_call_operand_6;
+            char* __btrc_call_operand_7;
+            int __btrc_call_result_8;
+            (void)((__btrc_call_operand_5 = into));
+            (void)((__btrc_call_operand_6 = temporary));
+            (void)((__btrc_call_operand_7 = tablePath(into)));
+            (void)((__btrc_call_result_8 = tableReplace(__btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7)));
+            int system = __btrc_call_result_8;
+            if (system != 0) {
+                int __btrc_call_result_9;
+                (void)((__btrc_call_result_9 = tableHostError(TABLE_SYSTEM, system)));
+                (void)((error = __btrc_call_result_9));
+            }
         }
     }
     if (error != TABLE_OK) {
@@ -1755,7 +1851,7 @@ static inline int tableError(int error) {
     int __btrc_cond_value_4;
     if (error == TABLE_SYSTEM) {
         int __btrc_call_result_5;
-        (void)((__btrc_call_result_5 = tableSystemCode()));
+        (void)((__btrc_call_result_5 = btrcColumnTableSystemError()));
         __btrc_cond_value_4 = __btrc_call_result_5;
     } else {
         __btrc_cond_value_4 = 0;
@@ -1824,7 +1920,12 @@ void btrcColumnTableTruncate(BtrcColumnTable* table, int rows) {
 long long btrcColumnTableCommit(BtrcColumnTable* table) {
     ColumnState* state = tableState(table);
     (void)((state->generation++));
-    (void)(tablePublish(table, state->rows, state->blobUsed, state->generation, 1));
+    (void)(tablePublish(table, state->rows, state->blobUsed, state->generation));
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = tableMapsCopy()));
+    if (__btrc_call_result_1) {
+        (void)(tableFlush(table));
+    }
     return ((long long)state->generation);
 }
 
@@ -2010,19 +2111,6 @@ static inline char ColumnTablePolicy___btrc_span_rt_get_btrc_ZQgb8_5370616ek1t23
     return span.data[index];
 }
 
-static inline btrc_Span_char ColumnTablePolicy___btrc_span_try_slice_btrc_Span_char(btrc_Span_char span, size_t offset, size_t count, bool* ok) {
-    if ((((span.data == NULL) && (span.length != 0)) || (offset > span.length)) || (count > (span.length - offset))) {
-        if (ok != NULL) {
-            (*ok) = false;
-        }
-        return (btrc_Span_char){.data = NULL, .length = 0};
-    }
-    if (ok != NULL) {
-        (*ok) = true;
-    }
-    return (btrc_Span_char){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = count};
-}
-
 static inline btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 ColumnTablePolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0(btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 span, size_t offset, size_t count, bool* ok) {
     if ((((span.data == NULL) && (span.length != 0)) || (offset > span.length)) || (count > (span.length - offset))) {
         if (ok != NULL) {
@@ -2060,4 +2148,17 @@ static inline btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k
         (*ok) = true;
     }
     return (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = count};
+}
+
+static inline btrc_Span_char ColumnTablePolicy___btrc_span_try_slice_from_btrc_Span_char(btrc_Span_char span, size_t offset, bool* ok) {
+    if (((span.data == NULL) && (span.length != 0)) || (offset > span.length)) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_Span_char){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_Span_char){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = (span.length - offset)};
 }

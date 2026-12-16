@@ -5,8 +5,9 @@
 #include "Gtk.h"
 
 static BtrcShimMenu* applicationBar;
-static void appendAction(void* section, const BtrcShimMenuItem* row, int index, unsigned int window, int token, const char* prefix, void* group, void* shortcuts, unsigned int keyval);
-static unsigned long connectPopup(BtrcShimWindow* window, void* popover, int token, int x, int y);
+static void connectAction(void* action, void* choice);
+static GdkModifierType gdkModifiersOf(unsigned int modifiers);
+static unsigned long connectPopup(BtrcShimWindow* window, void* popover, void* context, int x, int y);
 static void refreshMenuBars(void);
 
 static guint namedKey(const char* name) {
@@ -42,33 +43,9 @@ static GdkModifierType gdkModifiersOf(unsigned int modifiers) {
 	return mask;
 }
 
-static void appendAction(void* section, const BtrcShimMenuItem* row, int index, unsigned int window, int token, const char* prefix, void* group, void* shortcuts, unsigned int keyval) {
-	char name[32];
-	g_snprintf(name, sizeof name, "item%d", index);
-	GSimpleAction* action = row->checked ? g_simple_action_new_stateful(name, NULL, g_variant_new_boolean(TRUE)) : g_simple_action_new(name, NULL);
-	g_simple_action_set_enabled(action, row->enabled);
-	Choice* choice = g_new0(Choice, 1);
-	*choice = (Choice){window, token, row->id, row->kind};
+static void connectAction(void* action, void* choice) {
 	g_signal_connect_data(action, "activate", G_CALLBACK(onActivate), choice, freeClosureData, 0);
-	g_action_map_add_action(G_ACTION_MAP(group), G_ACTION(action));
-	g_object_unref(action);
-	char* detailed = g_strdup_printf("%s.%s", prefix, name);
-	GMenuItem* item = g_menu_item_new(row->title, detailed);
-	if (keyval != 0) {
-		GdkModifierType mask = gdkModifiersOf(row->modifiers);
-		char* accel = gtk_accelerator_name(keyval, mask);
-		g_menu_item_set_attribute(item, "accel", "s", accel);
-		g_free(accel);
-		if (shortcuts != NULL) { gtk_shortcut_controller_add_shortcut(shortcuts, gtk_shortcut_new(gtk_keyval_trigger_new(keyval, mask), gtk_named_action_new(detailed))); }
-	}
-	g_menu_append_item(section, item);
-	g_object_unref(item);
-	g_free(detailed);
 }
-
-bool btrcShimHasMenuBar(void) { return true; }
-
-bool btrcShimHasContextMenus(void) { return true; }
 
 void btrcGtkAttachMenuBar(BtrcShimWindow* window) { attachMenuBar(window, applicationBar); }
 
@@ -83,22 +60,17 @@ static gboolean afterClose(gpointer data) {
 
 static void onPopupClosed(GtkPopover* popover, gpointer data) {
 	(void)popover;
-	Popup* popup = g_new0(Popup, 1);
-	*popup = *(Popup*)data;
-	g_object_ref(popup->popover);
-	g_idle_add(afterClose, popup);
+	g_idle_add(afterClose, retainedPopup(data));
 }
 
-static unsigned long connectPopup(BtrcShimWindow* window, void* popover, int token, int x, int y) {
+static unsigned long connectPopup(BtrcShimWindow* window, void* popover, void* context, int x, int y) {
 	gtk_widget_set_parent(popover, window->content);
 	gtk_popover_set_has_arrow(GTK_POPOVER(popover), FALSE);
 	gtk_widget_set_halign(popover, GTK_ALIGN_START);
 	GdkRectangle at = {x, y, 1, 1};
 	gtk_popover_set_pointing_to(GTK_POPOVER(popover), &at);
 	gtk_popover_set_position(GTK_POPOVER(popover), GTK_POS_BOTTOM);
-	Popup* popup = g_new0(Popup, 1);
-	*popup = (Popup){window->id, token, popover};
-	return g_signal_connect_data(popover, "closed", G_CALLBACK(onPopupClosed), popup, freeClosureData, 0);
+	return g_signal_connect_data(popover, "closed", G_CALLBACK(onPopupClosed), context, freeClosureData, 0);
 }
 
 bool btrcShimMenuPresent(BtrcShimMenu* tree, BtrcShimWindow* window, double x, double y) {
@@ -123,13 +95,7 @@ static void onButtonMenuClosed(GtkPopover* popover, gpointer data) {
 }
 
 static void buildButtonMenu(GtkMenuButton* button, gpointer data) {
-	BtrcShimMenu* tree = data;
-	BtrcShimControl* owner = g_object_get_data(G_OBJECT(button), "btrc-owner");
-	BtrcShimWindow* window = owner == NULL || btrcGtkControlClosed(owner) ? NULL : btrcGtkControlWindow(owner);
-	GMenu* model = installMenu(tree, window == NULL ? 0u : window->id, button, "btrctool", NULL);
-	gtk_menu_button_set_menu_model(button, G_MENU_MODEL(model));
-	g_object_unref(model);
-	GtkPopover* popover = gtk_menu_button_get_popover(button);
+	GtkPopover* popover = buttonPopup(button, data);
 	if (popover != NULL) { g_signal_connect_object(popover, "closed", G_CALLBACK(onButtonMenuClosed), button, 0); }
 }
 

@@ -155,6 +155,9 @@ void btrcShimButtonSymbolLine(BtrcShimControl* button, double x0, double y0, dou
 void btrcShimButtonSymbolTriangle(BtrcShimControl* button, double x0, double y0, double x1, double y1, double x2, double y2);
 void btrcShimButtonSymbolRectangle(BtrcShimControl* button, double x, double y, double width, double height, double radius, double stroke);
 void btrcShimButtonSymbolCircle(BtrcShimControl* button, double centerX, double centerY, double radius, double stroke);
+static inline void freeRecord(void* data);
+static inline BtrcShimControl* newControl(unsigned int id, void* widget, bool placed);
+static inline void replaceControlWidget(BtrcShimControl* control, void* widget);
 bool btrcGtkControlClosed(BtrcShimControl* control);
 void* btrcGtkControlState(BtrcShimControl* control);
 unsigned int btrcGtkControlId(BtrcShimControl* control);
@@ -163,6 +166,15 @@ void btrcGtkControlPushEvent(BtrcShimControl* control, BtrcShimEvent* event, con
 void btrcGtkControlPushText(BtrcShimControl* control, unsigned int type, int data, const char* text);
 static inline void pushData(BtrcShimControl* control, unsigned int type, int data);
 static inline void push(BtrcShimControl* control, unsigned int type);
+static inline void controlFocusChanged(BtrcShimControl* control, bool entered);
+static inline int naturalWidth(void* widget);
+int btrcShimControlNaturalWidth(BtrcShimControl* control);
+int btrcShimControlNaturalHeight(BtrcShimControl* control);
+int btrcShimControlNaturalHeightFor(BtrcShimControl* control, int width);
+static inline GdkRGBA rgbaOf(int red, int green, int blue, int alpha);
+static inline void* fontAttributes(double size, bool bold, bool entry);
+static inline void restyleLabel(void* label, const BtrcShimControl* control);
+static inline void restyleEntry(void* widget, double size, bool bold);
 void btrcShimControlDestroy(BtrcShimControl* control);
 void btrcShimControlSetEnabled(BtrcShimControl* control, bool enabled);
 void btrcShimControlSetToolTip(BtrcShimControl* control, const char* text);
@@ -175,11 +187,17 @@ void btrcShimWindowEndPlacement(BtrcShimWindow* window);
 static inline void compositeControls(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 pixels, btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 over);
 bool btrcShimWindowDrawControls(BtrcShimWindow* window, unsigned char* pixels, int pixelWidth, int pixelHeight);
 static inline void drawControlSymbol(void* context, const SymbolShape* data, size_t count);
+BtrcShimControl* btrcShimButtonCreate(unsigned int id, const char* title);
+void btrcShimButtonSetTitle(BtrcShimControl* button, const char* title);
+void btrcShimButtonSetCentered(BtrcShimControl* button, bool centered);
 void btrcShimButtonBeginSymbol(BtrcShimControl* button, double size);
 void btrcShimButtonSetBordered(BtrcShimControl* button, bool bordered);
 void btrcShimButtonSetTransparent(BtrcShimControl* button, bool transparent);
 static inline const char* buttonRole(int role);
 void btrcShimButtonSetRole(BtrcShimControl* button, int role);
+BtrcShimControl* btrcShimLabelCreate(unsigned int id, const char* text);
+void btrcShimLabelSetColor(BtrcShimControl* label, bool custom, int red, int green, int blue, int alpha);
+BtrcShimControl* btrcShimSpinnerCreate(unsigned int id);
 void btrcShimLabelSetText(BtrcShimControl* label, const char* text);
 void btrcShimLabelSetSecondary(BtrcShimControl* label, bool secondary);
 static inline float textAlignment(int alignment);
@@ -190,16 +208,22 @@ void btrcShimLabelSetMonospacedDigits(BtrcShimControl* label, bool enabled);
 void btrcShimSpinnerSetRunning(BtrcShimControl* spinner, bool running);
 BtrcShimControl* btrcShimLevelCreate(unsigned int id, double warning, double critical);
 void btrcShimLevelSetValue(BtrcShimControl* level, double value);
+BtrcShimControl* btrcShimSliderCreate(unsigned int id);
 static inline void sliderChanged(BtrcShimControl* control, int action, int start, int end, const SliderSteps* steps, size_t count, double value);
 static inline bool configureSliderRange(SliderRange* range, double lower, double upper, double increment, double minimum, double maximum, double step);
+void btrcShimSliderSetAccentColor(BtrcShimControl* slider, bool custom, int red, int green, int blue, int alpha);
+void btrcShimSliderSetTrackColor(BtrcShimControl* slider, bool custom, int red, int green, int blue, int alpha);
 void btrcShimSliderSet(BtrcShimControl* slider, double minimum, double maximum, double step, double value);
+BtrcShimControl* btrcShimSelectCreate(unsigned int id);
 static inline void showSelection(BtrcShimControl* control);
 static inline void previewSelection(BtrcShimControl* control, void* row);
 static inline void chooseSelection(BtrcShimControl* control, void* row);
+void btrcShimSelectAppend(BtrcShimControl* select, const char* title, bool enabled);
 void btrcShimSelectClear(BtrcShimControl* select);
 void btrcShimSelectShow(BtrcShimControl* select, int selected, const char* shown, bool available);
 void btrcShimSelectDismiss(BtrcShimControl* select);
 int btrcShimSelectNaturalWidth(BtrcShimControl* select);
+BtrcShimControl* btrcShimTextCreate(unsigned int id, const char* text, const char* placeholder);
 static inline bool composing(const BtrcShimControl* control);
 static inline void reportText(BtrcShimControl* control);
 static inline void updatePreedit(BtrcShimControl* control, const char* preedit);
@@ -207,12 +231,22 @@ void btrcShimTextSet(BtrcShimControl* field, const char* text);
 void btrcShimTextSetPlaceholder(BtrcShimControl* field, const char* placeholder);
 void btrcShimTextSetAlignment(BtrcShimControl* field, int alignment);
 void btrcShimTextSetBorderless(BtrcShimControl* field, bool borderless);
+static inline BtrcShimControl* passiveCanvas(unsigned int id, bool picture);
+BtrcShimControl* btrcShimPictureCreate(unsigned int id);
+BtrcShimControl* btrcShimFillCreate(unsigned int id);
+void btrcShimFillSet(BtrcShimControl* fill, int red, int green, int blue, int alpha, double radius);
+void btrcShimFillSetBorder(BtrcShimControl* fill, int red, int green, int blue, int alpha, double width);
 void btrcShimPictureSet(BtrcShimControl* picture, const unsigned char* pixels, int width, int height);
+BtrcShimControl* btrcShimScrollbarCreate(unsigned int id, bool vertical);
 static inline void scrollbarChanged(BtrcShimControl* control, void* adjustment, bool vertical);
 void btrcShimScrollbarSet(BtrcShimControl* bar, double offset, double viewport, double content);
+static inline void switchChanged(BtrcShimControl* control, bool active);
+BtrcShimControl* btrcShimSwitchCreate(unsigned int id, bool on);
 void btrcShimSwitchSet(BtrcShimControl* control, bool on);
 static inline void* gtkSegmentAt(BtrcShimControl* control, int index);
 static inline void segmentToggled(BtrcShimControl* control, void* toggled);
+static inline void applyGtkSegmentContent(void* button, const char* label, const char* symbol);
+BtrcShimControl* btrcShimSegmentedCreate(unsigned int id);
 void btrcShimSegmentedClear(BtrcShimControl* control);
 void btrcShimSegmentedAppend(BtrcShimControl* control, const char* label, const char* symbol, bool enabled);
 void btrcShimSegmentedSetSelected(BtrcShimControl* control, int index);
@@ -409,6 +443,72 @@ void btrcShimButtonSymbolCircle(BtrcShimControl* button, double centerX, double 
     return;
 }
 
+static inline void freeRecord(void* data) {
+    BtrcShimControl* control = ((BtrcShimControl*)data);
+    if (control->shapes != NULL) {
+        (void)(g_array_unref(control->shapes));
+    }
+    if (control->pictureSurface != NULL) {
+        (void)(cairo_surface_destroy(control->pictureSurface));
+    }
+    (void)(g_free(control->preedit));
+    (void)(free(control));
+    return;
+}
+
+static inline BtrcShimControl* newControl(unsigned int id, void* widget, bool placed) {
+    BtrcShimControl* control = allocateControl();
+    if (control == NULL) {
+        (void)(g_object_ref_sink(widget));
+        (void)(g_object_unref(widget));
+        (void)(btrcGtkFail("out of memory"));
+        return NULL;
+    }
+    (void)((control->id = id));
+    (void)((control->widget = widget));
+    if (placed) {
+        BtrcShimControl* __btrc_call_operand_1;
+        void* __btrc_call_result_2;
+        (void)((__btrc_call_operand_1 = control));
+        void* __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = btrcGtkSlotNew(widget)));
+        void* __btrc_call_result_4;
+        (void)((__btrc_call_result_4 = g_object_ref_sink(__btrc_call_result_3)));
+        (void)((__btrc_call_result_2 = (__btrc_call_operand_1->slot = __btrc_call_result_4)));
+        (void)(__btrc_call_result_2);
+        void* __btrc_call_operand_5;
+        char* __btrc_call_operand_6;
+        BtrcShimControl* __btrc_call_operand_7;
+        (void)((__btrc_call_operand_5 = G_OBJECT(control->slot)));
+        (void)((__btrc_call_operand_6 = "btrc-control"));
+        (void)((__btrc_call_operand_7 = control));
+        (void)(g_object_set_data(__btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7));
+    } else {
+        (void)(g_object_ref_sink(widget));
+    }
+    (void)(attachRecord(control));
+    return control;
+}
+
+static inline void replaceControlWidget(BtrcShimControl* control, void* widget) {
+    void* old = control->widget;
+    if (control->slot == NULL) {
+        (void)(g_object_ref_sink(widget));
+    } else {
+        (void)(g_object_ref(old));
+    }
+    void* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = G_OBJECT(old)));
+    (void)(g_object_steal_data(__btrc_call_result_1, "btrc-control-record"));
+    (void)((control->widget = widget));
+    (void)(attachRecord(control));
+    if (control->slot != NULL) {
+        (void)(btrcGtkSlotSetChild(control->slot, widget));
+    }
+    (void)(g_object_unref(old));
+    return;
+}
+
 bool btrcGtkControlClosed(BtrcShimControl* control) {
     return ((control == NULL) || control->destroyed);
 }
@@ -450,6 +550,123 @@ static inline void pushData(BtrcShimControl* control, unsigned int type, int dat
 
 static inline void push(BtrcShimControl* control, unsigned int type) {
     (void)(pushData(control, type, 0));
+    return;
+}
+
+static inline void controlFocusChanged(BtrcShimControl* control, bool entered) {
+    unsigned int event = focusTransition((&control->focused), entered, false);
+    if (event != 0u) {
+        (void)(push(control, event));
+    }
+    return;
+}
+
+static inline int naturalWidth(void* widget) {
+    int width = 0;
+    (void)(measureControl(widget, false, (-1), NULL, (&width)));
+    return width;
+}
+
+int btrcShimControlNaturalWidth(BtrcShimControl* control) {
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = naturalWidth(control->widget)));
+    return __btrc_call_result_1;
+}
+
+int btrcShimControlNaturalHeight(BtrcShimControl* control) {
+    int height = 0;
+    (void)(measureControl(control->widget, true, (-1), NULL, (&height)));
+    return height;
+}
+
+int btrcShimControlNaturalHeightFor(BtrcShimControl* control, int width) {
+    int minimum = 0;
+    int height = 0;
+    (void)(measureControl(control->widget, false, (-1), (&minimum), NULL));
+    (void)(measureControl(control->widget, true, ((width < minimum) ? minimum : width), NULL, (&height)));
+    return height;
+}
+
+static inline GdkRGBA rgbaOf(int red, int green, int blue, int alpha) {
+    GdkRGBA color;
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = colorChannel(red)));
+    (void)((color.red = (((float)__btrc_call_result_1) / 255.0f)));
+    int __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = colorChannel(green)));
+    (void)((color.green = (((float)__btrc_call_result_2) / 255.0f)));
+    int __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = colorChannel(blue)));
+    (void)((color.blue = (((float)__btrc_call_result_3) / 255.0f)));
+    int __btrc_call_result_4;
+    (void)((__btrc_call_result_4 = colorChannel(alpha)));
+    (void)((color.alpha = (((float)__btrc_call_result_4) / 255.0f)));
+    return color;
+}
+
+static inline void* fontAttributes(double size, bool bold, bool entry) {
+    void* attributes = pango_attr_list_new();
+    if (entry || (size > 0.0)) {
+        void* __btrc_call_operand_1;
+        void* __btrc_call_operand_2;
+        (void)((__btrc_call_operand_1 = attributes));
+        (void)((__btrc_call_operand_2 = controlFontSize(size)));
+        (void)(pango_attr_list_insert(__btrc_call_operand_1, __btrc_call_operand_2));
+    }
+    if (bold) {
+        void* __btrc_call_operand_3;
+        void* __btrc_call_operand_4;
+        (void)((__btrc_call_operand_3 = attributes));
+        (void)((__btrc_call_operand_4 = controlBold()));
+        (void)(pango_attr_list_insert(__btrc_call_operand_3, __btrc_call_operand_4));
+    }
+    return attributes;
+}
+
+static inline void restyleLabel(void* label, const BtrcShimControl* control) {
+    void* attributes = fontAttributes(control->fontSize, control->fontBold, false);
+    if (control->tabularDigits) {
+        void* __btrc_call_operand_1;
+        void* __btrc_call_operand_2;
+        (void)((__btrc_call_operand_1 = attributes));
+        (void)((__btrc_call_operand_2 = pango_attr_font_features_new("tnum")));
+        (void)(pango_attr_list_insert(__btrc_call_operand_1, __btrc_call_operand_2));
+    }
+    if (control->colored) {
+        GdkRGBA color = control->color;
+        void* __btrc_call_operand_3;
+        void* __btrc_call_operand_4;
+        (void)((__btrc_call_operand_3 = attributes));
+        (void)((__btrc_call_operand_4 = pango_attr_foreground_new(((unsigned short)(color.red * 65535.0f)), ((unsigned short)(color.green * 65535.0f)), ((unsigned short)(color.blue * 65535.0f)))));
+        (void)(pango_attr_list_insert(__btrc_call_operand_3, __btrc_call_operand_4));
+        void* __btrc_call_operand_5;
+        void* __btrc_call_operand_6;
+        (void)((__btrc_call_operand_5 = attributes));
+        (void)((__btrc_call_operand_6 = pango_attr_foreground_alpha_new(((unsigned short)(color.alpha * 65535.0f)))));
+        (void)(pango_attr_list_insert(__btrc_call_operand_5, __btrc_call_operand_6));
+    }
+    void* __btrc_call_operand_7;
+    void* __btrc_call_operand_8;
+    (void)((__btrc_call_operand_7 = GTK_LABEL(label)));
+    (void)((__btrc_call_operand_8 = attributes));
+    (void)(gtk_label_set_attributes(__btrc_call_operand_7, __btrc_call_operand_8));
+    (void)(pango_attr_list_unref(attributes));
+    return;
+}
+
+static inline void restyleEntry(void* widget, double size, bool bold) {
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = GTK_IS_ENTRY(widget)));
+    if (!__btrc_call_result_1) {
+        return;
+    }
+    void* attributes = fontAttributes(size, bold, true);
+    void* __btrc_call_operand_2;
+    void* __btrc_call_operand_3;
+    (void)((__btrc_call_operand_2 = GTK_ENTRY(widget)));
+    (void)((__btrc_call_operand_3 = attributes));
+    (void)(gtk_entry_set_attributes(__btrc_call_operand_2, __btrc_call_operand_3));
+    (void)(pango_attr_list_unref(attributes));
     return;
 }
 
@@ -715,6 +932,100 @@ static inline void drawControlSymbol(void* context, const SymbolShape* data, siz
     return;
 }
 
+BtrcShimControl* btrcShimButtonCreate(unsigned int id, const char* title) {
+    unsigned int __btrc_call_operand_1;
+    void* __btrc_call_operand_2;
+    BtrcShimControl* __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = id));
+    (void)((__btrc_call_operand_2 = gtk_button_new()));
+    (void)((__btrc_call_result_3 = btrcGtkControlNew(__btrc_call_operand_1, __btrc_call_operand_2)));
+    BtrcShimControl* control = __btrc_call_result_3;
+    if (control == NULL) {
+        return NULL;
+    }
+    void* content = gtkControlRow(6);
+    BtrcShimControl* __btrc_call_operand_4;
+    void* __btrc_call_result_5;
+    (void)((__btrc_call_operand_4 = control));
+    void* __btrc_call_result_6;
+    (void)((__btrc_call_result_6 = newControlShapes()));
+    (void)((__btrc_call_result_5 = (__btrc_call_operand_4->shapes = __btrc_call_result_6)));
+    (void)(__btrc_call_result_5);
+    BtrcShimControl* __btrc_call_operand_7;
+    void* __btrc_call_result_8;
+    (void)((__btrc_call_operand_7 = control));
+    void* __btrc_call_result_9;
+    (void)((__btrc_call_result_9 = gtk_drawing_area_new()));
+    (void)((__btrc_call_result_8 = (__btrc_call_operand_7->symbol = __btrc_call_result_9)));
+    (void)(__btrc_call_result_8);
+    (void)(centerVertically(control->symbol));
+    (void)(gtk_widget_set_visible(control->symbol, false));
+    BtrcShimControl* __btrc_call_operand_10;
+    void* __btrc_call_result_11;
+    (void)((__btrc_call_operand_10 = control));
+    const char* __btrc_call_result_12;
+    (void)((__btrc_call_result_12 = controlText(title)));
+    void* __btrc_call_result_13;
+    (void)((__btrc_call_result_13 = gtk_label_new(__btrc_call_result_12)));
+    (void)((__btrc_call_result_11 = (__btrc_call_operand_10->title = __btrc_call_result_13)));
+    (void)(__btrc_call_result_11);
+    void* __btrc_call_result_14;
+    (void)((__btrc_call_result_14 = GTK_LABEL(control->title)));
+    (void)(gtk_label_set_single_line_mode(__btrc_call_result_14, true));
+    (void)(ellipsizeControl(control->title));
+    void* __btrc_call_operand_15;
+    bool __btrc_call_operand_16;
+    (void)((__btrc_call_operand_15 = control->title));
+    (void)((__btrc_call_operand_16 = textPresent(title)));
+    (void)(gtk_widget_set_visible(__btrc_call_operand_15, __btrc_call_operand_16));
+    void* __btrc_call_operand_17;
+    void* __btrc_call_operand_18;
+    (void)((__btrc_call_operand_17 = GTK_BOX(content)));
+    (void)((__btrc_call_operand_18 = control->symbol));
+    (void)(gtk_box_append(__btrc_call_operand_17, __btrc_call_operand_18));
+    void* __btrc_call_operand_19;
+    void* __btrc_call_operand_20;
+    (void)((__btrc_call_operand_19 = GTK_BOX(content)));
+    (void)((__btrc_call_operand_20 = control->title));
+    (void)(gtk_box_append(__btrc_call_operand_19, __btrc_call_operand_20));
+    (void)(centerControl(content));
+    void* __btrc_call_operand_21;
+    void* __btrc_call_operand_22;
+    (void)((__btrc_call_operand_21 = GTK_BUTTON(control->widget)));
+    (void)((__btrc_call_operand_22 = content));
+    (void)(gtk_button_set_child(__btrc_call_operand_21, __btrc_call_operand_22));
+    (void)(connectButton(control));
+    (void)(reportFocus(control));
+    return control;
+}
+
+void btrcShimButtonSetTitle(BtrcShimControl* button, const char* title) {
+    void* __btrc_call_operand_1;
+    const char* __btrc_call_operand_2;
+    (void)((__btrc_call_operand_1 = GTK_LABEL(button->title)));
+    (void)((__btrc_call_operand_2 = controlText(title)));
+    (void)(gtk_label_set_text(__btrc_call_operand_1, __btrc_call_operand_2));
+    void* __btrc_call_operand_3;
+    bool __btrc_call_operand_4;
+    (void)((__btrc_call_operand_3 = button->title));
+    (void)((__btrc_call_operand_4 = textPresent(title)));
+    (void)(gtk_widget_set_visible(__btrc_call_operand_3, __btrc_call_operand_4));
+    (void)(btrcShimControlSetAccessibilityLabel(button, title));
+    return;
+}
+
+void btrcShimButtonSetCentered(BtrcShimControl* button, bool centered) {
+    void* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = GTK_BUTTON(button->widget)));
+    void* child = gtk_button_get_child(__btrc_call_result_1);
+    if (centered) {
+        (void)(centerControl(child));
+    } else {
+        (void)(startControl(child));
+    }
+    return;
+}
+
 void btrcShimButtonBeginSymbol(BtrcShimControl* button, double size) {
     int side = symbolPixels(size, 1.0);
     (void)(g_array_set_size(button->shapes, 0));
@@ -785,6 +1096,45 @@ void btrcShimButtonSetRole(BtrcShimControl* button, int role) {
         (void)(gtk_widget_add_css_class(button->widget, after));
     }
     return;
+}
+
+BtrcShimControl* btrcShimLabelCreate(unsigned int id, const char* text) {
+    void* label = gtk_label_new(text);
+    BtrcShimControl* control = btrcGtkControlNew(id, label);
+    if (control == NULL) {
+        return NULL;
+    }
+    (void)((control->title = label));
+    void* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = GTK_LABEL(label)));
+    (void)(gtk_label_set_xalign(__btrc_call_result_1, 0.0f));
+    (void)(ellipsizeControl(label));
+    (void)(gtk_widget_set_can_target(label, false));
+    return control;
+}
+
+void btrcShimLabelSetColor(BtrcShimControl* label, bool custom, int red, int green, int blue, int alpha) {
+    (void)((label->colored = custom));
+    BtrcShimControl* __btrc_call_operand_1;
+    GdkRGBA __btrc_call_result_2;
+    (void)((__btrc_call_operand_1 = label));
+    GdkRGBA __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = rgbaOf(red, green, blue, alpha)));
+    (void)((__btrc_call_result_2 = (__btrc_call_operand_1->color = __btrc_call_result_3)));
+    (void)(__btrc_call_result_2);
+    (void)(restyleLabel(label->widget, label));
+    return;
+}
+
+BtrcShimControl* btrcShimSpinnerCreate(unsigned int id) {
+    void* spinner = adw_spinner_new();
+    BtrcShimControl* control = btrcGtkControlNew(id, spinner);
+    if (control == NULL) {
+        return NULL;
+    }
+    (void)(gtk_widget_set_can_target(spinner, false));
+    (void)(gtk_widget_set_opacity(spinner, 0.0));
+    return control;
 }
 
 void btrcShimLabelSetText(BtrcShimControl* label, const char* text) {
@@ -896,6 +1246,25 @@ void btrcShimLevelSetValue(BtrcShimControl* level, double value) {
     return;
 }
 
+BtrcShimControl* btrcShimSliderCreate(unsigned int id) {
+    unsigned int __btrc_call_operand_1;
+    void* __btrc_call_operand_2;
+    BtrcShimControl* __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = id));
+    (void)((__btrc_call_operand_2 = horizontalScale()));
+    (void)((__btrc_call_result_3 = btrcGtkControlNew(__btrc_call_operand_1, __btrc_call_operand_2)));
+    BtrcShimControl* control = __btrc_call_result_3;
+    if (control == NULL) {
+        return NULL;
+    }
+    void* __btrc_call_result_4;
+    (void)((__btrc_call_result_4 = GTK_SCALE(control->widget)));
+    (void)(gtk_scale_set_draw_value(__btrc_call_result_4, false));
+    (void)(connectSlider(control));
+    (void)(reportFocus(control));
+    return control;
+}
+
 static inline void sliderChanged(BtrcShimControl* control, int action, int start, int end, const SliderSteps* steps, size_t count, double value) {
     BtrcShimEvent event = (BtrcShimEvent){0};
     BtrcShimEvent* __btrc_call_operand_1;
@@ -935,6 +1304,32 @@ static inline bool configureSliderRange(SliderRange* range, double lower, double
         }
     }
     return true;
+}
+
+void btrcShimSliderSetAccentColor(BtrcShimControl* slider, bool custom, int red, int green, int blue, int alpha) {
+    (void)((slider->accented = custom));
+    BtrcShimControl* __btrc_call_operand_1;
+    GdkRGBA __btrc_call_result_2;
+    (void)((__btrc_call_operand_1 = slider));
+    GdkRGBA __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = rgbaOf(red, green, blue, alpha)));
+    (void)((__btrc_call_result_2 = (__btrc_call_operand_1->accent = __btrc_call_result_3)));
+    (void)(__btrc_call_result_2);
+    (void)(restyleSlider(slider));
+    return;
+}
+
+void btrcShimSliderSetTrackColor(BtrcShimControl* slider, bool custom, int red, int green, int blue, int alpha) {
+    (void)((slider->tracked = custom));
+    BtrcShimControl* __btrc_call_operand_1;
+    GdkRGBA __btrc_call_result_2;
+    (void)((__btrc_call_operand_1 = slider));
+    GdkRGBA __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = rgbaOf(red, green, blue, alpha)));
+    (void)((__btrc_call_result_2 = (__btrc_call_operand_1->track = __btrc_call_result_3)));
+    (void)(__btrc_call_result_2);
+    (void)(restyleSlider(slider));
+    return;
 }
 
 void btrcShimSliderSet(BtrcShimControl* slider, double minimum, double maximum, double step, double value) {
@@ -980,6 +1375,82 @@ void btrcShimSliderSet(BtrcShimControl* slider, double minimum, double maximum, 
         }
     }
     return;
+}
+
+BtrcShimControl* btrcShimSelectCreate(unsigned int id) {
+    unsigned int __btrc_call_operand_1;
+    void* __btrc_call_operand_2;
+    BtrcShimControl* __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = id));
+    (void)((__btrc_call_operand_2 = gtk_menu_button_new()));
+    (void)((__btrc_call_result_3 = btrcGtkControlNew(__btrc_call_operand_1, __btrc_call_operand_2)));
+    BtrcShimControl* control = __btrc_call_result_3;
+    if (control == NULL) {
+        return NULL;
+    }
+    void* content = gtkControlRow(6);
+    BtrcShimControl* __btrc_call_operand_4;
+    void* __btrc_call_result_5;
+    (void)((__btrc_call_operand_4 = control));
+    void* __btrc_call_result_6;
+    (void)((__btrc_call_result_6 = gtk_label_new("")));
+    (void)((__btrc_call_result_5 = (__btrc_call_operand_4->title = __btrc_call_result_6)));
+    (void)(__btrc_call_result_5);
+    void* __btrc_call_result_7;
+    (void)((__btrc_call_result_7 = GTK_LABEL(control->title)));
+    (void)(gtk_label_set_xalign(__btrc_call_result_7, 0.0f));
+    (void)(ellipsizeControl(control->title));
+    (void)(gtk_widget_set_hexpand(control->title, true));
+    void* __btrc_call_operand_8;
+    void* __btrc_call_operand_9;
+    (void)((__btrc_call_operand_8 = GTK_BOX(content)));
+    (void)((__btrc_call_operand_9 = control->title));
+    (void)(gtk_box_append(__btrc_call_operand_8, __btrc_call_operand_9));
+    void* __btrc_call_operand_10;
+    void* __btrc_call_operand_11;
+    (void)((__btrc_call_operand_10 = GTK_BOX(content)));
+    (void)((__btrc_call_operand_11 = gtk_image_new_from_icon_name("pan-down-symbolic")));
+    (void)(gtk_box_append(__btrc_call_operand_10, __btrc_call_operand_11));
+    void* __btrc_call_operand_12;
+    void* __btrc_call_operand_13;
+    (void)((__btrc_call_operand_12 = GTK_MENU_BUTTON(control->widget)));
+    (void)((__btrc_call_operand_13 = content));
+    (void)(gtk_menu_button_set_child(__btrc_call_operand_12, __btrc_call_operand_13));
+    BtrcShimControl* __btrc_call_operand_14;
+    void* __btrc_call_result_15;
+    (void)((__btrc_call_operand_14 = control));
+    void* __btrc_call_result_16;
+    (void)((__btrc_call_result_16 = gtk_list_box_new()));
+    (void)((__btrc_call_result_15 = (__btrc_call_operand_14->list = __btrc_call_result_16)));
+    (void)(__btrc_call_result_15);
+    (void)(browseRows(control->list));
+    void* __btrc_call_result_17;
+    (void)((__btrc_call_result_17 = GTK_LIST_BOX(control->list)));
+    (void)(gtk_list_box_set_activate_on_single_click(__btrc_call_result_17, true));
+    BtrcShimControl* __btrc_call_operand_18;
+    void* __btrc_call_result_19;
+    (void)((__btrc_call_operand_18 = control));
+    void* __btrc_call_result_20;
+    (void)((__btrc_call_result_20 = gtk_popover_new()));
+    (void)((__btrc_call_result_19 = (__btrc_call_operand_18->popover = __btrc_call_result_20)));
+    (void)(__btrc_call_result_19);
+    void* __btrc_call_result_21;
+    (void)((__btrc_call_result_21 = GTK_POPOVER(control->popover)));
+    (void)(gtk_popover_set_has_arrow(__btrc_call_result_21, false));
+    (void)(gtk_widget_add_css_class(control->popover, "menu"));
+    void* __btrc_call_operand_22;
+    void* __btrc_call_operand_23;
+    (void)((__btrc_call_operand_22 = GTK_POPOVER(control->popover)));
+    (void)((__btrc_call_operand_23 = control->list));
+    (void)(gtk_popover_set_child(__btrc_call_operand_22, __btrc_call_operand_23));
+    (void)(connectSelect(control));
+    void* __btrc_call_operand_24;
+    void* __btrc_call_operand_25;
+    (void)((__btrc_call_operand_24 = GTK_MENU_BUTTON(control->widget)));
+    (void)((__btrc_call_operand_25 = control->popover));
+    (void)(gtk_menu_button_set_popover(__btrc_call_operand_24, __btrc_call_operand_25));
+    (void)(reportFocus(control));
+    return control;
 }
 
 static inline void showSelection(BtrcShimControl* control) {
@@ -1032,6 +1503,40 @@ static inline void chooseSelection(BtrcShimControl* control, void* row) {
     void* __btrc_call_result_4;
     (void)((__btrc_call_result_4 = GTK_POPOVER(control->popover)));
     (void)(gtk_popover_popdown(__btrc_call_result_4));
+    return;
+}
+
+void btrcShimSelectAppend(BtrcShimControl* select, const char* title, bool enabled) {
+    const char* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = controlText(title)));
+    void* label = gtk_label_new(__btrc_call_result_1);
+    void* __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = GTK_LABEL(label)));
+    (void)(gtk_label_set_xalign(__btrc_call_result_2, 0.0f));
+    (void)(restyleLabel(label, select));
+    void* row = gtk_list_box_row_new();
+    void* __btrc_call_operand_3;
+    void* __btrc_call_operand_4;
+    (void)((__btrc_call_operand_3 = GTK_LIST_BOX_ROW(row)));
+    (void)((__btrc_call_operand_4 = label));
+    (void)(gtk_list_box_row_set_child(__btrc_call_operand_3, __btrc_call_operand_4));
+    void* __btrc_call_operand_5;
+    bool __btrc_call_operand_6;
+    (void)((__btrc_call_operand_5 = GTK_LIST_BOX_ROW(row)));
+    (void)((__btrc_call_operand_6 = enabled));
+    (void)(gtk_list_box_row_set_activatable(__btrc_call_operand_5, __btrc_call_operand_6));
+    void* __btrc_call_operand_7;
+    bool __btrc_call_operand_8;
+    (void)((__btrc_call_operand_7 = GTK_LIST_BOX_ROW(row)));
+    (void)((__btrc_call_operand_8 = enabled));
+    (void)(gtk_list_box_row_set_selectable(__btrc_call_operand_7, __btrc_call_operand_8));
+    (void)(gtk_widget_set_sensitive(row, enabled));
+    (void)(watchSelectRow(row, select->list));
+    void* __btrc_call_operand_9;
+    void* __btrc_call_operand_10;
+    (void)((__btrc_call_operand_9 = GTK_LIST_BOX(select->list)));
+    (void)((__btrc_call_operand_10 = row));
+    (void)(gtk_list_box_append(__btrc_call_operand_9, __btrc_call_operand_10));
     return;
 }
 
@@ -1115,6 +1620,27 @@ int btrcShimSelectNaturalWidth(BtrcShimControl* select) {
         }
     }
     return (button + (widest - shown));
+}
+
+BtrcShimControl* btrcShimTextCreate(unsigned int id, const char* text, const char* placeholder) {
+    void* entry = gtk_entry_new();
+    BtrcShimControl* control = btrcGtkControlNew(id, entry);
+    if (control == NULL) {
+        return NULL;
+    }
+    void* __btrc_call_operand_1;
+    const char* __btrc_call_operand_2;
+    (void)((__btrc_call_operand_1 = GTK_EDITABLE(entry)));
+    (void)((__btrc_call_operand_2 = text));
+    (void)(gtk_editable_set_text(__btrc_call_operand_1, __btrc_call_operand_2));
+    void* __btrc_call_operand_3;
+    const char* __btrc_call_operand_4;
+    (void)((__btrc_call_operand_3 = GTK_ENTRY(entry)));
+    (void)((__btrc_call_operand_4 = placeholder));
+    (void)(gtk_entry_set_placeholder_text(__btrc_call_operand_3, __btrc_call_operand_4));
+    (void)(connectText(control));
+    (void)(reportFocus(control));
+    return control;
 }
 
 static inline bool composing(const BtrcShimControl* control) {
@@ -1210,6 +1736,65 @@ void btrcShimTextSetBorderless(BtrcShimControl* field, bool borderless) {
     return;
 }
 
+static inline BtrcShimControl* passiveCanvas(unsigned int id, bool picture) {
+    void* __btrc_cond_value_1;
+    if (picture) {
+        void* __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = pictureArea()));
+        __btrc_cond_value_1 = __btrc_call_result_2;
+    } else {
+        void* __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = gtk_drawing_area_new()));
+        __btrc_cond_value_1 = __btrc_call_result_3;
+    }
+    void* area = __btrc_cond_value_1;
+    BtrcShimControl* control = btrcGtkControlNew(id, area);
+    if (control == NULL) {
+        return NULL;
+    }
+    (void)(connectCanvas(control, picture));
+    (void)(gtk_widget_set_can_target(area, false));
+    return control;
+}
+
+BtrcShimControl* btrcShimPictureCreate(unsigned int id) {
+    BtrcShimControl* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = passiveCanvas(id, true)));
+    return __btrc_call_result_1;
+}
+
+BtrcShimControl* btrcShimFillCreate(unsigned int id) {
+    BtrcShimControl* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = passiveCanvas(id, false)));
+    return __btrc_call_result_1;
+}
+
+void btrcShimFillSet(BtrcShimControl* fill, int red, int green, int blue, int alpha, double radius) {
+    BtrcShimControl* __btrc_call_operand_1;
+    GdkRGBA __btrc_call_result_2;
+    (void)((__btrc_call_operand_1 = fill));
+    GdkRGBA __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = rgbaOf(red, green, blue, alpha)));
+    (void)((__btrc_call_result_2 = (__btrc_call_operand_1->fill = __btrc_call_result_3)));
+    (void)(__btrc_call_result_2);
+    (void)((fill->radius = radius));
+    (void)(gtk_widget_queue_draw(fill->widget));
+    return;
+}
+
+void btrcShimFillSetBorder(BtrcShimControl* fill, int red, int green, int blue, int alpha, double width) {
+    BtrcShimControl* __btrc_call_operand_1;
+    GdkRGBA __btrc_call_result_2;
+    (void)((__btrc_call_operand_1 = fill));
+    GdkRGBA __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = rgbaOf(red, green, blue, alpha)));
+    (void)((__btrc_call_result_2 = (__btrc_call_operand_1->border = __btrc_call_result_3)));
+    (void)(__btrc_call_result_2);
+    (void)((fill->borderWidth = width));
+    (void)(gtk_widget_queue_draw(fill->widget));
+    return;
+}
+
 void btrcShimPictureSet(BtrcShimControl* picture, const unsigned char* pixels, int width, int height) {
     if (picture->pictureSurface != NULL) {
         (void)(cairo_surface_destroy(picture->pictureSurface));
@@ -1247,6 +1832,21 @@ void btrcShimPictureSet(BtrcShimControl* picture, const unsigned char* pixels, i
     return;
 }
 
+BtrcShimControl* btrcShimScrollbarCreate(unsigned int id, bool vertical) {
+    void* adjustment = gtk_adjustment_new(0.0, 0.0, 0.0, 48.0, 48.0, 0.0);
+    unsigned int __btrc_call_operand_1;
+    void* __btrc_call_operand_2;
+    BtrcShimControl* __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = id));
+    (void)((__btrc_call_operand_2 = newScrollbar(vertical, adjustment)));
+    (void)((__btrc_call_result_3 = btrcGtkControlNew(__btrc_call_operand_1, __btrc_call_operand_2)));
+    BtrcShimControl* control = __btrc_call_result_3;
+    if (control != NULL) {
+        (void)(connectScrollbar(control, adjustment));
+    }
+    return control;
+}
+
 static inline void scrollbarChanged(BtrcShimControl* control, void* adjustment, bool vertical) {
     BtrcShimEvent event = (BtrcShimEvent){0};
     if (control->destroyed || control->silent) {
@@ -1274,6 +1874,31 @@ void btrcShimScrollbarSet(BtrcShimControl* bar, double offset, double viewport, 
     (void)(gtk_adjustment_configure(adjustment, offset, 0.0, content, 48.0, ((page > 48.0) ? (page - 48.0) : page), page));
     (void)((bar->silent = false));
     return;
+}
+
+static inline void switchChanged(BtrcShimControl* control, bool active) {
+    if ((!control->destroyed) && (!control->silent)) {
+        (void)(pushData(control, BTRC_SHIM_EVENT_CONTROL_ACTIVATED, (active ? 1 : 0)));
+    }
+    return;
+}
+
+BtrcShimControl* btrcShimSwitchCreate(unsigned int id, bool on) {
+    void* widget = gtk_switch_new();
+    void* __btrc_call_operand_1;
+    bool __btrc_call_operand_2;
+    (void)((__btrc_call_operand_1 = GTK_SWITCH(widget)));
+    (void)((__btrc_call_operand_2 = on));
+    (void)(gtk_switch_set_active(__btrc_call_operand_1, __btrc_call_operand_2));
+    (void)(startControl(widget));
+    (void)(centerVertically(widget));
+    BtrcShimControl* control = btrcGtkControlNew(id, widget);
+    if (control == NULL) {
+        return NULL;
+    }
+    (void)(reportFocus(control));
+    (void)(connectSwitch(control));
+    return control;
 }
 
 void btrcShimSwitchSet(BtrcShimControl* control, bool on) {
@@ -1392,6 +2017,56 @@ static inline void segmentToggled(BtrcShimControl* control, void* toggled) {
     (void)((control->silent = false));
     (void)(btrcGtkControlPushText(control, BTRC_SHIM_EVENT_CONTROL_ACTIVATED, chosen, NULL));
     return;
+}
+
+static inline void applyGtkSegmentContent(void* button, const char* label, const char* symbol) {
+    const char* text = controlText(label);
+    bool __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = textPresent(symbol)));
+    if (!__btrc_call_result_3) {
+        void* __btrc_call_operand_1;
+        const char* __btrc_call_operand_2;
+        (void)((__btrc_call_operand_1 = GTK_BUTTON(button)));
+        (void)((__btrc_call_operand_2 = text));
+        (void)(gtk_button_set_label(__btrc_call_operand_1, __btrc_call_operand_2));
+        return;
+    }
+    void* row = gtkControlRow(4);
+    (void)(centerControl(row));
+    void* __btrc_call_operand_4;
+    void* __btrc_call_operand_5;
+    (void)((__btrc_call_operand_4 = GTK_BOX(row)));
+    (void)((__btrc_call_operand_5 = gtk_image_new_from_icon_name(symbol)));
+    (void)(gtk_box_append(__btrc_call_operand_4, __btrc_call_operand_5));
+    bool __btrc_call_result_8;
+    (void)((__btrc_call_result_8 = textPresent(text)));
+    if (__btrc_call_result_8) {
+        void* __btrc_call_operand_6;
+        void* __btrc_call_operand_7;
+        (void)((__btrc_call_operand_6 = GTK_BOX(row)));
+        (void)((__btrc_call_operand_7 = gtk_label_new(text)));
+        (void)(gtk_box_append(__btrc_call_operand_6, __btrc_call_operand_7));
+    }
+    void* __btrc_call_operand_9;
+    void* __btrc_call_operand_10;
+    (void)((__btrc_call_operand_9 = GTK_BUTTON(button)));
+    (void)((__btrc_call_operand_10 = row));
+    (void)(gtk_button_set_child(__btrc_call_operand_9, __btrc_call_operand_10));
+    return;
+}
+
+BtrcShimControl* btrcShimSegmentedCreate(unsigned int id) {
+    void* box = gtkControlRow(0);
+    (void)(gtk_widget_add_css_class(box, "linked"));
+    void* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = GTK_BOX(box)));
+    (void)(gtk_box_set_homogeneous(__btrc_call_result_1, true));
+    (void)(gtk_widget_set_size_request(box, (-1), SEGMENT_HEIGHT));
+    BtrcShimControl* control = btrcGtkControlNew(id, box);
+    if (control != NULL) {
+        (void)(reportFocus(control));
+    }
+    return control;
 }
 
 void btrcShimSegmentedClear(BtrcShimControl* control) {

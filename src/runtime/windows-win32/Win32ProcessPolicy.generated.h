@@ -4,12 +4,42 @@
 #include <stdbool.h>
 #include <limits.h>
 
+#ifndef BTRC_FWD_WinLaunch
+#define BTRC_FWD_WinLaunch
 typedef struct WinLaunch WinLaunch;
+#endif
+#ifndef BTRC_FWD_WinChild
+#define BTRC_FWD_WinChild
 typedef struct WinChild WinChild;
+#endif
+#ifndef BTRC_FWD_WinStreams
+#define BTRC_FWD_WinStreams
 typedef struct WinStreams WinStreams;
+#endif
+#ifndef BTRC_FWD_WinPipe
+#define BTRC_FWD_WinPipe
 typedef struct WinPipe WinPipe;
+#endif
+#ifndef BTRC_FWD_WinChildren
+#define BTRC_FWD_WinChildren
 typedef struct WinChildren WinChildren;
+#endif
+#ifndef BTRC_FWD_WinRemoval
+#define BTRC_FWD_WinRemoval
 typedef struct WinRemoval WinRemoval;
+#endif
+#ifndef BTRC_FWD_btrc_Span_char
+#define BTRC_FWD_btrc_Span_char
+typedef struct btrc_Span_char btrc_Span_char;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0
+typedef struct btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0 btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0;
+#endif
 
 enum {
     WOS_FS_READONLY = 1,
@@ -38,6 +68,30 @@ enum {
     WOS_FS_MKDIR = 1,
     WOS_FS_UNLINK = 2
 };
+
+#ifndef BTRC_DECL_btrc_Span_char
+#define BTRC_DECL_btrc_Span_char
+struct btrc_Span_char {
+    char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0
+struct btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0 {
+    unsigned short* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0 {
+    const unsigned short* data;
+    size_t length;
+};
+#endif
 
 struct WinLaunch {
     unsigned short* image;
@@ -77,6 +131,12 @@ struct WinRemoval {
     void* cursor;
 };
 
+static inline char* winReadHostname(bool dns);
+static inline char* winHostname(void);
+static inline size_t winJoinLanguages(const unsigned short* names, size_t units, char* buffer, size_t capacity);
+static inline size_t winReadLanguages(bool preferred, char* buffer, size_t capacity);
+static inline size_t winPreferredLanguages(char* buffer, size_t capacity);
+static inline int winDesktopOpen(const char* path, bool reveal);
 static inline bool winFile(const unsigned short* name);
 static inline void winDiscardLaunch(WinLaunch* launch);
 static inline const unsigned short* winExtensions(const unsigned short* entry);
@@ -122,6 +182,172 @@ static inline bool winMissing(int status);
 static inline int winRemoveTree(void* child);
 static inline int winRemoveRelative(char* full);
 static inline int winRemovePath(const char* path);
+
+static inline char* winReadHostname(bool dns) {
+    unsigned int capacity = winComputerName(dns, ((unsigned short*)0), 0U);
+    if (capacity == 0U) {
+        return ((char*)0);
+    }
+    unsigned short* name = ((unsigned short*)calloc(((size_t)capacity), sizeof(unsigned short)));
+    if (name == NULL) {
+        return ((char*)0);
+    }
+    unsigned int count = winComputerName(dns, name, capacity);
+    char* result = NULL;
+    if (count > 0U) {
+        btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0 units = (btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0){.data = name, .length = ((size_t)capacity)};
+        btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0 __btrc_span_1;
+        size_t __btrc_span_index_2;
+        if ((__btrc_span_1 = units), (__btrc_span_index_2 = ((size_t)count)), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? ((__btrc_span_1.data[__btrc_span_index_2] = ((unsigned short)0)), true) : false)) {
+            char* __btrc_call_result_3;
+            (void)((__btrc_call_result_3 = winWideToUtf8(name)));
+            (void)((result = __btrc_call_result_3));
+        }
+    }
+    (void)(free(name));
+    return result;
+}
+
+static inline char* winHostname(void) {
+    char* name = winReadHostname(true);
+    if (name != NULL) {
+        return name;
+    }
+    char* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = winReadHostname(false)));
+    return __btrc_call_result_1;
+}
+
+static inline size_t winJoinLanguages(const unsigned short* names, size_t units, char* buffer, size_t capacity) {
+    btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0 list = (btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0){.data = names, .length = units};
+    btrc_Span_char output = (btrc_Span_char){.data = buffer, .length = capacity};
+    size_t used = 0;
+    size_t first = 0;
+    size_t end = 0;
+    btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0 __span_1 = list;
+    for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
+        const unsigned short unit = __span_1.data[__i_2];
+        (void)(unit);
+        if (((int)unit) == ((int)0)) {
+            if (first == end) {
+                break;
+            }
+            int length = ((int)(end - first));
+            int bytes = winEncodeTag((names + first), length, ((char*)0), 0);
+            if (bytes > 0) {
+                size_t start = ((used == ((size_t)0)) ? used : (used + ((size_t)1)));
+                if (((size_t)bytes) >= (output.length - start)) {
+                    break;
+                }
+                int __btrc_call_operand_3;
+                int __btrc_call_operand_4;
+                bool __btrc_call_result_5;
+                (void)((__btrc_call_operand_3 = winEncodeTag((names + first), length, (buffer + start), bytes)));
+                (void)((__btrc_call_operand_4 = bytes));
+                (void)((__btrc_call_result_5 = (__btrc_call_operand_3 != __btrc_call_operand_4)));
+                if (__btrc_call_result_5) {
+                    btrc_Span_char __btrc_span_6;
+                    size_t __btrc_span_index_7;
+                    (void)(((__btrc_span_6 = output), (__btrc_span_index_7 = used), (((__btrc_span_6.data != NULL) && (__btrc_span_index_7 < __btrc_span_6.length)) ? ((__btrc_span_6.data[__btrc_span_index_7] = '\0'), true) : false)));
+                    break;
+                }
+                if (used > ((size_t)0)) {
+                    btrc_Span_char __btrc_span_8;
+                    size_t __btrc_span_index_9;
+                    (void)(((__btrc_span_8 = output), (__btrc_span_index_9 = used), (((__btrc_span_8.data != NULL) && (__btrc_span_index_9 < __btrc_span_8.length)) ? ((__btrc_span_8.data[__btrc_span_index_9] = '\n'), true) : false)));
+                }
+                (void)((used = (start + ((size_t)bytes))));
+                btrc_Span_char __btrc_span_10;
+                size_t __btrc_span_index_11;
+                (void)(((__btrc_span_10 = output), (__btrc_span_index_11 = used), (((__btrc_span_10.data != NULL) && (__btrc_span_index_11 < __btrc_span_10.length)) ? ((__btrc_span_10.data[__btrc_span_index_11] = '\0'), true) : false)));
+            }
+            (void)((first = (end + ((size_t)1))));
+        }
+        (void)((end++));
+    }
+    return used;
+}
+
+static inline size_t winReadLanguages(bool preferred, char* buffer, size_t capacity) {
+    unsigned int needed = winLanguageList(preferred, ((unsigned short*)0), 0U);
+    if ((needed < 2U) || (needed > 0x7fffffffU)) {
+        return ((size_t)0);
+    }
+    unsigned short* names = ((unsigned short*)calloc(((size_t)needed), sizeof(unsigned short)));
+    if (names == NULL) {
+        return ((size_t)0);
+    }
+    unsigned int count = winLanguageList(preferred, names, needed);
+    size_t used = 0;
+    if ((count > 0U) && (count <= needed)) {
+        size_t __btrc_call_result_1;
+        (void)((__btrc_call_result_1 = winJoinLanguages(names, ((size_t)count), buffer, capacity)));
+        (void)((used = __btrc_call_result_1));
+    }
+    (void)(free(names));
+    return used;
+}
+
+static inline size_t winPreferredLanguages(char* buffer, size_t capacity) {
+    if ((buffer == NULL) || (capacity == ((size_t)0))) {
+        return ((size_t)0);
+    }
+    (void)(((*buffer) = '\0'));
+    size_t used = winReadLanguages(true, buffer, capacity);
+    if (used != ((size_t)0)) {
+        return used;
+    }
+    size_t __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = winReadLanguages(false, buffer, capacity)));
+    return __btrc_call_result_1;
+}
+
+static inline int winDesktopOpen(const char* path, bool reveal) {
+    if ((path == NULL) || ((*path) == '\0')) {
+        return 0;
+    }
+    unsigned short* wide = NULL;
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = wos_widen(path, (&wide))));
+    if (__btrc_call_result_1 != 0) {
+        return 0;
+    }
+    unsigned short* __btrc_cond_value_2;
+    if (reveal) {
+        unsigned short* __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = winFullPath(wide)));
+        __btrc_cond_value_2 = __btrc_call_result_3;
+    } else {
+        __btrc_cond_value_2 = wide;
+    }
+    unsigned short* target = __btrc_cond_value_2;
+    int opened = 0;
+    bool __btrc_cond_value_7;
+    __btrc_cond_value_7 = (!(!(target != NULL)));
+    if (__btrc_cond_value_7) {
+        unsigned int __btrc_call_result_8;
+        (void)((__btrc_call_result_8 = GetFileAttributesW(target)));
+        __btrc_cond_value_7 = (!(!(__btrc_call_result_8 != (~0U))));
+    }
+    if (__btrc_cond_value_7) {
+        int __btrc_cond_value_4;
+        if (reveal) {
+            int __btrc_call_result_5;
+            (void)((__btrc_call_result_5 = winShellReveal(target)));
+            __btrc_cond_value_4 = __btrc_call_result_5;
+        } else {
+            int __btrc_call_result_6;
+            (void)((__btrc_call_result_6 = winShellOpen(target)));
+            __btrc_cond_value_4 = __btrc_call_result_6;
+        }
+        (void)((opened = __btrc_cond_value_4));
+    }
+    if (reveal) {
+        (void)(free(target));
+    }
+    (void)(free(wide));
+    return opened;
+}
 
 static inline bool winFile(const unsigned short* name) {
     unsigned int attributes = GetFileAttributesW(name);
@@ -495,7 +721,7 @@ static inline int winPipeConnect(WinPipe* session, WinStreams* streams, const ch
     void* __btrc_call_result_10;
     (void)((__btrc_call_operand_9 = streams));
     void* __btrc_call_result_11;
-    (void)((__btrc_call_result_11 = winChannel(2, false)));
+    (void)((__btrc_call_result_11 = launchStandard(2, true)));
     (void)((__btrc_call_result_10 = (__btrc_call_operand_9->errors = __btrc_call_result_11)));
     (void)(__btrc_call_result_10);
     return ((streams->errors != NULL) ? 0 : 3);
@@ -898,7 +1124,7 @@ static inline int winBackgroundStreams(WinStreams* streams, int outMode, int err
         __btrc_cond_value_3 = __btrc_call_result_4;
     } else {
         void* __btrc_call_result_5;
-        (void)((__btrc_call_result_5 = winChannel(0, ((inMode & 255) == 0))));
+        (void)((__btrc_call_result_5 = launchStandard(0, ((inMode & 255) != 0))));
         __btrc_cond_value_3 = __btrc_call_result_5;
     }
     (void)((__btrc_call_result_2 = (__btrc_call_operand_1->input = __btrc_cond_value_3)));
@@ -916,7 +1142,7 @@ static inline int winBackgroundStreams(WinStreams* streams, int outMode, int err
         __btrc_cond_value_8 = __btrc_call_result_9;
     } else {
         void* __btrc_call_result_10;
-        (void)((__btrc_call_result_10 = winChannel(1, (outMode == 3))));
+        (void)((__btrc_call_result_10 = launchStandard(1, (outMode != 3))));
         __btrc_cond_value_8 = __btrc_call_result_10;
     }
     (void)((__btrc_call_result_7 = (__btrc_call_operand_6->output = __btrc_cond_value_8)));
@@ -935,7 +1161,7 @@ static inline int winBackgroundStreams(WinStreams* streams, int outMode, int err
             __btrc_cond_value_13 = __btrc_call_result_14;
         } else {
             void* __btrc_call_result_15;
-            (void)((__btrc_call_result_15 = winChannel(2, (errMode == 3))));
+            (void)((__btrc_call_result_15 = launchStandard(2, (errMode != 3))));
             __btrc_cond_value_13 = __btrc_call_result_15;
         }
         (void)((__btrc_call_result_12 = (__btrc_call_operand_11->errors = __btrc_cond_value_13)));

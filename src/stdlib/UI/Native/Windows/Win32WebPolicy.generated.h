@@ -3,16 +3,96 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <limits.h>
+#include <string.h>
 
+#ifndef BTRC_FWD_BtrcWinWeb
+#define BTRC_FWD_BtrcWinWeb
+typedef struct BtrcWinWeb BtrcWinWeb;
+#endif
+#ifndef BTRC_FWD_ICoreWebView2Controller
+#define BTRC_FWD_ICoreWebView2Controller
+typedef struct ICoreWebView2Controller ICoreWebView2Controller;
+#endif
+#ifndef BTRC_FWD_ICoreWebView2
+#define BTRC_FWD_ICoreWebView2
+typedef struct ICoreWebView2 ICoreWebView2;
+#endif
+#ifndef BTRC_FWD_WebFile
+#define BTRC_FWD_WebFile
 typedef struct WebFile WebFile;
+#endif
+#ifndef BTRC_FWD_WebTexts
+#define BTRC_FWD_WebTexts
 typedef struct WebTexts WebTexts;
+#endif
+#ifndef BTRC_FWD_WinWebState
+#define BTRC_FWD_WinWebState
 typedef struct WinWebState WinWebState;
+#endif
+#ifndef BTRC_FWD_WebViews
+#define BTRC_FWD_WebViews
 typedef struct WebViews WebViews;
+#endif
+#ifndef BTRC_FWD_WebEngine
+#define BTRC_FWD_WebEngine
 typedef struct WebEngine WebEngine;
+#endif
+#ifndef BTRC_FWD_WebResource
+#define BTRC_FWD_WebResource
 typedef struct WebResource WebResource;
+#endif
+#ifndef BTRC_FWD_BtrcWinWebDiscovery
+#define BTRC_FWD_BtrcWinWebDiscovery
 typedef struct BtrcWinWebDiscovery BtrcWinWebDiscovery;
+#endif
+#ifndef BTRC_FWD_WebWideSpan
+#define BTRC_FWD_WebWideSpan
 typedef struct WebWideSpan WebWideSpan;
+#endif
+#ifndef BTRC_FWD_WebRegistryRead
+#define BTRC_FWD_WebRegistryRead
 typedef struct WebRegistryRead WebRegistryRead;
+#endif
+#ifndef BTRC_FWD_btrc_Span_WebFile
+#define BTRC_FWD_btrc_Span_WebFile
+typedef struct btrc_Span_WebFile btrc_Span_WebFile;
+#endif
+#ifndef BTRC_FWD_btrc_Span_WinWebState_p1
+#define BTRC_FWD_btrc_Span_WinWebState_p1
+typedef struct btrc_Span_WinWebState_p1 btrc_Span_WinWebState_p1;
+#endif
+#ifndef BTRC_FWD_btrc_Span_char
+#define BTRC_FWD_btrc_Span_char
+typedef struct btrc_Span_char btrc_Span_char;
+#endif
+#ifndef BTRC_FWD_btrc_Span_char_p1
+#define BTRC_FWD_btrc_Span_char_p1
+typedef struct btrc_Span_char_p1 btrc_Span_char_p1;
+#endif
+#ifndef BTRC_FWD_btrc_Span_int
+#define BTRC_FWD_btrc_Span_int
+typedef struct btrc_Span_int btrc_Span_int;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0
+typedef struct btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+typedef struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0;
+#endif
 
 enum {
     WEB_ALLOW = 0,
@@ -42,6 +122,18 @@ enum {
 };
 
 enum {
+    WEB_LOAD_FAILED,
+    WEB_NO_EXPORT,
+    WEB_RUNTIME_LOADED
+};
+
+enum {
+    WEB_NO_HANDLER,
+    WEB_REQUEST_FAILED,
+    WEB_REQUESTED
+};
+
+enum {
     BTRC_WIN_ENVIRONMENT = 1,
     BTRC_WIN_CONTROLLER,
     BTRC_WIN_BRIDGE,
@@ -51,6 +143,86 @@ enum {
     BTRC_WIN_NEW_WINDOW,
     BTRC_WIN_RESOURCE
 };
+
+#ifndef BTRC_DECL_btrc_Span_WebFile
+#define BTRC_DECL_btrc_Span_WebFile
+struct btrc_Span_WebFile {
+    WebFile* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_Span_WinWebState_p1
+#define BTRC_DECL_btrc_Span_WinWebState_p1
+struct btrc_Span_WinWebState_p1 {
+    WinWebState** data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_Span_char
+#define BTRC_DECL_btrc_Span_char
+struct btrc_Span_char {
+    char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_Span_char_p1
+#define BTRC_DECL_btrc_Span_char_p1
+struct btrc_Span_char_p1 {
+    char** data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_Span_int
+#define BTRC_DECL_btrc_Span_int
+struct btrc_Span_int {
+    int* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 {
+    const char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0
+struct btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 {
+    uint16_t* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0 {
+    const uint16_t* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 {
+    unsigned char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 {
+    const unsigned char* data;
+    size_t length;
+};
+#endif
 
 struct WebFile {
     char* path;
@@ -76,7 +248,7 @@ struct WebEngine {
 };
 
 struct WinWebState {
-    void* host;
+    BtrcWinWeb* host;
     bool closed;
     uint16_t* directory;
     WebFile* files;
@@ -89,6 +261,15 @@ struct WinWebState {
     uint64_t clickedAt;
     bool bridgeReady;
     bool loaded;
+};
+
+struct BtrcWinWeb {
+    long references;
+    BtrcShimControl* control;
+    void* host;
+    ICoreWebView2Controller* controller;
+    ICoreWebView2* view;
+    WinWebState state;
 };
 
 struct WebResource {
@@ -122,13 +303,13 @@ struct WebRegistryRead {
 static inline void* web_reserve(void* storage, int count, int* capacity, size_t width);
 static inline bool web_wait(WebViews* views, WinWebState* web);
 static inline void web_cancel_wait(WebViews* views, WinWebState* web);
-static inline char* web_copy(const char* text);
+static inline char* webCopyText(btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 terminated);
 static inline void web_append(WebTexts* list, const char* text);
 static inline void web_clear(WebTexts* list);
 static inline bool web_separator(uint16_t unit);
 static inline void web_bundle(WinWebState* state, uint16_t* directory);
 static inline void web_dispose(WinWebState* state);
-static inline void web_file(WinWebState* state, const char* path, const unsigned char* bytes, uint64_t length);
+static inline void webFile(WinWebState* state, const char* path, btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 bytes);
 static inline void web_allow_origin(WinWebState* state, const char* origin);
 static inline bool web_reaches(const WinWebState* state, const char* uri);
 static inline bool web_click(WinWebState* state, const uint16_t* message, uint64_t tick);
@@ -150,7 +331,7 @@ static inline bool web_traversal(const uint16_t* path);
 static inline bool web_canonical(BtrcWinWebDiscovery* scratch, const uint16_t* input, bool requireAbsolute, uint16_t* output, size_t capacity);
 static inline bool web_under(const uint16_t* candidate, const uint16_t* root);
 static inline bool web_version(const uint16_t* version);
-static inline bool web_join(const uint16_t* base, const uint16_t* suffix, uint16_t* output, size_t capacity);
+static inline bool webJoin(const uint16_t* base, const uint16_t* suffix, btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 output);
 static inline bool web_resolve(BtrcWinWebDiscovery* scratch, const uint16_t* runtime, const uint16_t* root, const uint16_t* suffix, uint16_t* dll, size_t capacity);
 static inline bool web_version_under(BtrcWinWebDiscovery* scratch, const uint16_t* raw, const uint16_t* version, const uint16_t* suffix, uint16_t* dll, size_t capacity);
 static inline bool webInstalledAt(BtrcWinWebDiscovery* scratch, const uint16_t* suffix);
@@ -161,6 +342,7 @@ static inline bool webRegistryValue(BtrcWinWebDiscovery* scratch, void* key, con
 static inline bool webVersionKey(BtrcWinWebDiscovery* scratch, void* key, bool machine, const uint16_t* suffix);
 static inline bool webHive(BtrcWinWebDiscovery* scratch, int location, const uint16_t* suffix);
 static inline int webDiscover(BtrcWinWebDiscovery* scratch, const uint16_t* suffix);
+static inline bool webLaunch(BtrcWinWebDiscovery* scratch, int runtime);
 static inline bool webAsk(WebEngine* engine, const uint16_t* suffix);
 static inline bool webOpen(WebEngine* engine, WinWebState* web);
 static inline void webReady(WebEngine* engine, bool available);
@@ -174,7 +356,21 @@ static inline void webAttach(WinWebState* state, void* controller);
 static inline void webEvent(WebEngine* engine, WinWebState* state, int kind, int32_t result, void* payload);
 static inline bool webPrepare(WebEngine* engine, const uint16_t* suffix);
 static inline void webClose(WebEngine* engine, WinWebState* state);
-static inline void webLoad(WinWebState* state, const char* entry);
+static inline void webFree(void* data);
+BtrcShimControl* btrcShimWebCreate(unsigned int id);
+static inline WinWebState* webState(BtrcShimControl* control);
+void btrcShimWebServeDirectory(BtrcShimControl* control, const char* directory);
+void btrcShimWebServeFiles(BtrcShimControl* control);
+void btrcShimWebServeFile(BtrcShimControl* control, const char* path, const unsigned char* bytes, unsigned long long length);
+void btrcShimWebAllowOrigin(BtrcShimControl* control, const char* origin);
+void btrcShimWebLoad(BtrcShimControl* control, const char* entryPath);
+void btrcShimWebPost(BtrcShimControl* control, const char* json);
+static inline bool Win32WebPolicy___btrc_span_copy_from_btrc_Span_char(btrc_Span_char dst, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 src);
+static inline bool Win32WebPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 dst, btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0 src);
+static inline bool Win32WebPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 dst, btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 src);
+static inline btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 Win32WebPolicy___btrc_span_try_slice_from_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0(btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 span, size_t offset, bool* ok);
+static inline btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 Win32WebPolicy___btrc_span_try_slice_from_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 span, size_t offset, bool* ok);
+static inline btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0 Win32WebPolicy___btrc_span_try_slice_from_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0(btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0 span, size_t offset, bool* ok);
 
 static inline void* web_reserve(void* storage, int count, int* capacity, size_t width) {
     if (count < (*capacity)) {
@@ -202,33 +398,64 @@ static inline bool web_wait(WebViews* views, WinWebState* web) {
         return false;
     }
     (void)((views->items = items));
-    WinWebState** __btrc_storage_receiver_1;
-    int __btrc_storage_index_2;
-    (void)(((__btrc_storage_receiver_1 = items), (__btrc_storage_index_2 = views->count), (__btrc_storage_receiver_1[__btrc_storage_index_2] = web)));
+    btrc_Span_WinWebState_p1 __btrc_call_operand_1;
+    size_t __btrc_call_operand_2;
+    WinWebState* __btrc_call_operand_3;
+    bool __btrc_call_result_6;
+    btrc_Span_WinWebState_p1 __btrc_span_4;
+    size_t __btrc_span_index_5;
+    if (!((__btrc_call_operand_1 = (btrc_Span_WinWebState_p1){.data = items, .length = ((size_t)views->capacity)}), (__btrc_call_operand_2 = ((size_t)views->count)), (__btrc_call_operand_3 = web), (__btrc_call_result_6 = ((__btrc_span_4 = __btrc_call_operand_1), (__btrc_span_index_5 = __btrc_call_operand_2), (((__btrc_span_4.data != NULL) && (__btrc_span_index_5 < __btrc_span_4.length)) ? ((__btrc_span_4.data[__btrc_span_index_5] = __btrc_call_operand_3), true) : false))), __btrc_call_result_6)) {
+        return false;
+    }
     (void)((views->count++));
     return true;
 }
 
 static inline void web_cancel_wait(WebViews* views, WinWebState* web) {
+    btrc_Span_WinWebState_p1 items = (btrc_Span_WinWebState_p1){.data = views->items, .length = ((size_t)views->count)};
     {
-        int i = 0;
-        for (; (i < views->count); ((void)(i++))) {
-            if (((const void*)views->items[i]) == ((const void*)web)) {
+        size_t i = 0;
+        for (; (i < items.length); ((void)(i++))) {
+            WinWebState* __btrc_call_operand_4;
+            WinWebState* __btrc_call_operand_5;
+            bool __btrc_call_result_6;
+            btrc_Span_WinWebState_p1 __btrc_span_1;
+            uint64_t __btrc_span_index_2;
+            WinWebState* __btrc_span_fallback_3;
+            if ((__btrc_call_operand_4 = ((__btrc_span_1 = items), (__btrc_span_index_2 = i), (__btrc_span_fallback_3 = NULL), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? __btrc_span_1.data[__btrc_span_index_2] : __btrc_span_fallback_3))), (__btrc_call_operand_5 = web), (__btrc_call_result_6 = (((const void*)__btrc_call_operand_4) == ((const void*)__btrc_call_operand_5))), __btrc_call_result_6) {
                 (void)((views->count--));
-                WinWebState** __btrc_storage_receiver_1;
-                int __btrc_storage_index_2;
-                (void)(((__btrc_storage_receiver_1 = views->items), (__btrc_storage_index_2 = i), (__btrc_storage_receiver_1[__btrc_storage_index_2] = views->items[views->count])));
+                btrc_Span_WinWebState_p1 __btrc_call_operand_7;
+                size_t __btrc_call_operand_8;
+                WinWebState* __btrc_call_operand_12;
+                bool __btrc_call_result_15;
+                btrc_Span_WinWebState_p1 __btrc_span_9;
+                uint64_t __btrc_span_index_10;
+                WinWebState* __btrc_span_fallback_11;
+                btrc_Span_WinWebState_p1 __btrc_span_13;
+                size_t __btrc_span_index_14;
+                (void)(((__btrc_call_operand_7 = items), (__btrc_call_operand_8 = i), (__btrc_call_operand_12 = ((__btrc_span_9 = items), (__btrc_span_index_10 = ((size_t)views->count)), (__btrc_span_fallback_11 = NULL), (((__btrc_span_9.data != NULL) && (__btrc_span_index_10 < __btrc_span_9.length)) ? __btrc_span_9.data[__btrc_span_index_10] : __btrc_span_fallback_11))), (__btrc_call_result_15 = ((__btrc_span_13 = __btrc_call_operand_7), (__btrc_span_index_14 = __btrc_call_operand_8), (((__btrc_span_13.data != NULL) && (__btrc_span_index_14 < __btrc_span_13.length)) ? ((__btrc_span_13.data[__btrc_span_index_14] = __btrc_call_operand_12), true) : false))), __btrc_call_result_15));
                 return;
             }
         }
     }
 }
 
-static inline char* web_copy(const char* text) {
-    size_t bytes = (strlen(text) + ((size_t)1));
-    char* copy = ((char*)malloc(bytes));
-    if (copy != NULL) {
-        (void)(memcpy(copy, text, bytes));
+static inline char* webCopyText(btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 terminated) {
+    char* copy = ((char*)malloc(terminated.length));
+    btrc_Span_char __btrc_call_operand_1;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_2;
+    bool __btrc_call_result_3;
+    bool __btrc_cond_value_4;
+    __btrc_cond_value_4 = (!(!(copy != NULL)));
+    if (__btrc_cond_value_4) {
+        (void)((__btrc_call_operand_1 = (btrc_Span_char){.data = copy, .length = terminated.length}));
+        (void)((__btrc_call_operand_2 = terminated));
+        (void)((__btrc_call_result_3 = Win32WebPolicy___btrc_span_copy_from_btrc_Span_char(__btrc_call_operand_1, __btrc_call_operand_2)));
+        __btrc_cond_value_4 = (!(!(!__btrc_call_result_3)));
+    }
+    if (__btrc_cond_value_4) {
+        (void)(free(copy));
+        return NULL;
     }
     return copy;
 }
@@ -242,21 +469,36 @@ static inline void web_append(WebTexts* list, const char* text) {
         return;
     }
     (void)((list->items = items));
-    char* copy = web_copy(text);
-    if (copy != NULL) {
-        char** __btrc_storage_receiver_1;
-        int __btrc_storage_index_2;
-        (void)(((__btrc_storage_receiver_1 = items), (__btrc_storage_index_2 = list->count), (__btrc_storage_receiver_1[__btrc_storage_index_2] = copy)));
+    const char* __btrc_call_operand_1;
+    size_t __btrc_call_operand_2;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_result_3;
+    char* copy = webCopyText(((__btrc_call_operand_1 = text), (__btrc_call_operand_2 = (strlen(text) + ((size_t)1))), (__btrc_call_result_3 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = __btrc_call_operand_1, .length = __btrc_call_operand_2}), __btrc_call_result_3));
+    if (copy == NULL) {
+        return;
+    }
+    btrc_Span_char_p1 __btrc_call_operand_4;
+    size_t __btrc_call_operand_5;
+    char* __btrc_call_operand_6;
+    bool __btrc_call_result_9;
+    btrc_Span_char_p1 __btrc_span_7;
+    size_t __btrc_span_index_8;
+    if ((__btrc_call_operand_4 = (btrc_Span_char_p1){.data = items, .length = ((size_t)list->capacity)}), (__btrc_call_operand_5 = ((size_t)list->count)), (__btrc_call_operand_6 = copy), (__btrc_call_result_9 = ((__btrc_span_7 = __btrc_call_operand_4), (__btrc_span_index_8 = __btrc_call_operand_5), (((__btrc_span_7.data != NULL) && (__btrc_span_index_8 < __btrc_span_7.length)) ? ((__btrc_span_7.data[__btrc_span_index_8] = __btrc_call_operand_6), true) : false))), __btrc_call_result_9) {
         (void)((list->count++));
+    } else {
+        (void)(free(copy));
     }
     return;
 }
 
 static inline void web_clear(WebTexts* list) {
+    btrc_Span_char_p1 items = (btrc_Span_char_p1){.data = list->items, .length = ((size_t)list->count)};
     {
-        int i = 0;
-        for (; (i < list->count); ((void)(i++))) {
-            (void)(free(list->items[i]));
+        size_t i = 0;
+        for (; (i < items.length); ((void)(i++))) {
+            btrc_Span_char_p1 __btrc_span_1;
+            uint64_t __btrc_span_index_2;
+            char* __btrc_span_fallback_3;
+            (void)(free(((__btrc_span_1 = items), (__btrc_span_index_2 = i), (__btrc_span_fallback_3 = NULL), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? __btrc_span_1.data[__btrc_span_index_2] : __btrc_span_fallback_3))));
         }
     }
     (void)((list->count = 0));
@@ -267,11 +509,17 @@ static inline bool web_separator(uint16_t unit) {
 }
 
 static inline void web_bundle(WinWebState* state, uint16_t* directory) {
+    btrc_Span_WebFile files = (btrc_Span_WebFile){.data = state->files, .length = ((size_t)state->fileCount)};
+    WebFile empty = (WebFile){0};
     {
-        int i = 0;
-        for (; (i < state->fileCount); ((void)(i++))) {
-            (void)(free(state->files[i].path));
-            (void)(free(state->files[i].bytes));
+        size_t i = 0;
+        for (; (i < files.length); ((void)(i++))) {
+            btrc_Span_WebFile __btrc_span_1;
+            uint64_t __btrc_span_index_2;
+            WebFile __btrc_span_fallback_3;
+            WebFile file = ((__btrc_span_1 = files), (__btrc_span_index_2 = i), (__btrc_span_fallback_3 = empty), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? __btrc_span_1.data[__btrc_span_index_2] : __btrc_span_fallback_3));
+            (void)(free(file.path));
+            (void)(free(file.bytes));
         }
     }
     (void)((state->fileCount = 0));
@@ -280,23 +528,33 @@ static inline void web_bundle(WinWebState* state, uint16_t* directory) {
     if (directory == NULL) {
         return;
     }
-    size_t length = wcslen(directory);
+    uint16_t* __btrc_call_operand_4;
+    size_t __btrc_call_operand_5;
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 __btrc_call_result_6;
+    (void)((__btrc_call_operand_4 = directory));
+    (void)((__btrc_call_operand_5 = wcslen(directory)));
+    (void)((__btrc_call_result_6 = (btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0){.data = __btrc_call_operand_4, .length = __btrc_call_operand_5}));
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 path = __btrc_call_result_6;
+    size_t length = path.length;
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 __btrc_span_7;
+    uint64_t __btrc_span_index_8;
+    uint16_t __btrc_span_fallback_9;
     while (1) {
-        bool __btrc_cond_value_3;
-        __btrc_cond_value_3 = (!(!(length > ((size_t)0))));
-        if (__btrc_cond_value_3) {
-            bool __btrc_call_result_4;
-            (void)((__btrc_call_result_4 = web_separator(directory[(length - ((size_t)1))])));
-            __btrc_cond_value_3 = (!(!__btrc_call_result_4));
+        bool __btrc_cond_value_12;
+        __btrc_cond_value_12 = (!(!(length > ((size_t)0))));
+        if (__btrc_cond_value_12) {
+            bool __btrc_call_result_13;
+            (void)((__btrc_call_result_13 = web_separator(((__btrc_span_7 = path), (__btrc_span_index_8 = (length - ((size_t)1))), (__btrc_span_fallback_9 = ((uint16_t)0)), (((__btrc_span_7.data != NULL) && (__btrc_span_index_8 < __btrc_span_7.length)) ? __btrc_span_7.data[__btrc_span_index_8] : __btrc_span_fallback_9)))));
+            __btrc_cond_value_12 = (!(!__btrc_call_result_13));
         }
-        if (!__btrc_cond_value_3) {
+        if (!__btrc_cond_value_12) {
             break;
         }
         {
             (void)((length--));
-            uint16_t* __btrc_storage_receiver_1;
-            size_t __btrc_storage_index_2;
-            (void)(((__btrc_storage_receiver_1 = directory), (__btrc_storage_index_2 = length), (__btrc_storage_receiver_1[__btrc_storage_index_2] = 0)));
+            btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 __btrc_span_10;
+            size_t __btrc_span_index_11;
+            (void)(((__btrc_span_10 = path), (__btrc_span_index_11 = length), (((__btrc_span_10.data != NULL) && (__btrc_span_index_11 < __btrc_span_10.length)) ? ((__btrc_span_10.data[__btrc_span_index_11] = ((uint16_t)0)), true) : false)));
         }
     }
     return;
@@ -317,34 +575,54 @@ static inline void web_dispose(WinWebState* state) {
     return;
 }
 
-static inline void web_file(WinWebState* state, const char* path, const unsigned char* bytes, uint64_t length) {
-    if (((path == NULL) || (length > ((uint64_t)0xffffffffu))) || ((length != ((uint64_t)0)) && (bytes == NULL))) {
-        return;
-    }
-    while ((*path) == '/') {
-        (void)((path = (path + 1)));
-    }
+static inline void webFile(WinWebState* state, const char* path, btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 bytes) {
     WebFile* files = ((WebFile*)web_reserve(state->files, state->fileCount, (&state->fileCapacity), sizeof(WebFile)));
     if (files == NULL) {
         return;
     }
     (void)((state->files = files));
-    char* name = web_copy(path);
+    const char* __btrc_call_operand_1;
+    size_t __btrc_call_operand_2;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_result_3;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 source = ((__btrc_call_operand_1 = path), (__btrc_call_operand_2 = (strlen(path) + ((size_t)1))), (__btrc_call_result_3 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = __btrc_call_operand_1, .length = __btrc_call_operand_2}), __btrc_call_result_3);
+    size_t skip = 0;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_span_4;
+    uint64_t __btrc_span_index_5;
+    char __btrc_span_fallback_6;
+    while (((__btrc_span_4 = source), (__btrc_span_index_5 = skip), (__btrc_span_fallback_6 = ((char)0)), (((__btrc_span_4.data != NULL) && (__btrc_span_index_5 < __btrc_span_4.length)) ? __btrc_span_4.data[__btrc_span_index_5] : __btrc_span_fallback_6)) == '/') {
+        (void)((skip++));
+    }
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_result_7;
+    (void)((__btrc_call_result_7 = Win32WebPolicy___btrc_span_try_slice_from_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0(source, skip, NULL)));
+    char* name = webCopyText(__btrc_call_result_7);
     if (name == NULL) {
         return;
     }
-    unsigned char* copy = ((unsigned char*)malloc(((length != ((uint64_t)0)) ? ((size_t)length) : ((size_t)1))));
-    if (copy == NULL) {
+    size_t capacity = ((bytes.length == ((size_t)0)) ? ((size_t)1) : bytes.length);
+    unsigned char* copy = ((unsigned char*)malloc(capacity));
+    WebFile file = (WebFile){.path = name, .bytes = copy, .length = ((uint32_t)bytes.length)};
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_call_operand_8;
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 __btrc_call_operand_9;
+    bool __btrc_call_result_10;
+    btrc_Span_WebFile __btrc_call_operand_11;
+    size_t __btrc_call_operand_12;
+    WebFile __btrc_call_operand_13;
+    bool __btrc_call_result_16;
+    btrc_Span_WebFile __btrc_span_14;
+    size_t __btrc_span_index_15;
+    bool __btrc_cond_value_17;
+    __btrc_cond_value_17 = (!(!(copy == NULL)));
+    if (!__btrc_cond_value_17) {
+        (void)((__btrc_call_operand_8 = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = copy, .length = capacity}));
+        (void)((__btrc_call_operand_9 = bytes));
+        (void)((__btrc_call_result_10 = Win32WebPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(__btrc_call_operand_8, __btrc_call_operand_9)));
+        __btrc_cond_value_17 = (!(!(!__btrc_call_result_10)));
+    }
+    if (__btrc_cond_value_17 || (!((__btrc_call_operand_11 = (btrc_Span_WebFile){.data = files, .length = ((size_t)state->fileCapacity)}), (__btrc_call_operand_12 = ((size_t)state->fileCount)), (__btrc_call_operand_13 = file), (__btrc_call_result_16 = ((__btrc_span_14 = __btrc_call_operand_11), (__btrc_span_index_15 = __btrc_call_operand_12), (((__btrc_span_14.data != NULL) && (__btrc_span_index_15 < __btrc_span_14.length)) ? ((__btrc_span_14.data[__btrc_span_index_15] = __btrc_call_operand_13), true) : false))), __btrc_call_result_16))) {
         (void)(free(name));
+        (void)(free(copy));
         return;
     }
-    if (length != ((uint64_t)0)) {
-        (void)(memcpy(copy, bytes, ((size_t)length)));
-    }
-    WebFile* file = (&files[state->fileCount]);
-    (void)((file->path = name));
-    (void)((file->bytes = copy));
-    (void)((file->length = ((uint32_t)length)));
     (void)((state->fileCount++));
     return;
 }
@@ -497,12 +775,19 @@ static inline void web_complete(WinWebState* state) {
     WebTexts empty = (WebTexts){0};
     (void)((state->waiting = empty));
     {
-        int i = 0;
-        for (; (i < waiting.count); ((void)(i++))) {
-            if (state->loaded) {
-                (void)(webDeliver(state, waiting.items[i]));
+        btrc_Span_char_p1 messages = (btrc_Span_char_p1){.data = waiting.items, .length = ((size_t)waiting.count)};
+        {
+            size_t i = 0;
+            for (; (i < messages.length); ((void)(i++))) {
+                btrc_Span_char_p1 __btrc_span_1;
+                uint64_t __btrc_span_index_2;
+                char* __btrc_span_fallback_3;
+                char* message = ((__btrc_span_1 = messages), (__btrc_span_index_2 = i), (__btrc_span_fallback_3 = NULL), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? __btrc_span_1.data[__btrc_span_index_2] : __btrc_span_fallback_3));
+                if (state->loaded) {
+                    (void)(webDeliver(state, message));
+                }
+                (void)(free(message));
             }
-            (void)(free(waiting.items[i]));
         }
     }
     (void)(free(waiting.items));
@@ -926,35 +1211,62 @@ static inline bool web_version(const uint16_t* version) {
     return (((unsigned int)(*version)) == ((unsigned int)0));
 }
 
-static inline bool web_join(const uint16_t* base, const uint16_t* suffix, uint16_t* output, size_t capacity) {
+static inline bool webJoin(const uint16_t* base, const uint16_t* suffix, btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 output) {
+    const uint16_t* __btrc_call_operand_1;
+    size_t __btrc_call_operand_2;
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0 __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = base));
+    (void)((__btrc_call_operand_2 = wcslen(base)));
+    (void)((__btrc_call_result_3 = (btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0){.data = __btrc_call_operand_1, .length = __btrc_call_operand_2}));
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0 root = __btrc_call_result_3;
+    const uint16_t* __btrc_call_operand_4;
+    size_t __btrc_call_operand_5;
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0 __btrc_call_result_6;
+    (void)((__btrc_call_operand_4 = suffix));
+    size_t __btrc_call_result_7;
+    (void)((__btrc_call_result_7 = wcslen(suffix)));
+    (void)((__btrc_call_operand_5 = (__btrc_call_result_7 + ((size_t)1))));
+    (void)((__btrc_call_result_6 = (btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0){.data = __btrc_call_operand_4, .length = __btrc_call_operand_5}));
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0 tail = __btrc_call_result_6;
+    size_t skip = 0;
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0 __btrc_span_8;
+    uint64_t __btrc_span_index_9;
+    uint16_t __btrc_span_fallback_10;
     while (1) {
-        bool __btrc_call_result_1;
-        (void)((__btrc_call_result_1 = web_separator((*suffix))));
-        if (!__btrc_call_result_1) {
+        bool __btrc_call_result_11;
+        (void)((__btrc_call_result_11 = web_separator(((__btrc_span_8 = tail), (__btrc_span_index_9 = skip), (__btrc_span_fallback_10 = ((uint16_t)0)), (((__btrc_span_8.data != NULL) && (__btrc_span_index_9 < __btrc_span_8.length)) ? __btrc_span_8.data[__btrc_span_index_9] : __btrc_span_fallback_10)))));
+        if (!__btrc_call_result_11) {
             break;
         }
         {
-            (void)((suffix = (suffix + 1)));
+            (void)((skip++));
         }
     }
-    size_t length = wcslen(base);
-    if (length >= capacity) {
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0 __btrc_span_12;
+    uint64_t __btrc_span_index_13;
+    uint16_t __btrc_span_fallback_14;
+    bool slash = ((root.length != ((size_t)0)) && (((unsigned int)((__btrc_span_12 = root), (__btrc_span_index_13 = (root.length - ((size_t)1))), (__btrc_span_fallback_14 = ((uint16_t)0)), (((__btrc_span_12.data != NULL) && (__btrc_span_index_13 < __btrc_span_12.length)) ? __btrc_span_12.data[__btrc_span_index_13] : __btrc_span_fallback_14))) != ((unsigned int)92)));
+    size_t position = (root.length + (slash ? ((size_t)1) : ((size_t)0)));
+    if ((position >= output.length) || ((tail.length - skip) > (output.length - position))) {
         return false;
     }
-    bool slash = ((length != ((size_t)0)) && (((unsigned int)base[(length - ((size_t)1))]) != ((unsigned int)92)));
-    size_t position = (length + (slash ? ((size_t)1) : ((size_t)0)));
-    size_t rest = wcslen(suffix);
-    if (rest >= (capacity - position)) {
+    bool __btrc_call_result_15;
+    (void)((__btrc_call_result_15 = Win32WebPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0(output, root)));
+    if (!__btrc_call_result_15) {
         return false;
     }
-    (void)(memcpy(output, base, (length * sizeof(uint16_t))));
     if (slash) {
-        uint16_t* __btrc_storage_receiver_2;
-        size_t __btrc_storage_index_3;
-        (void)(((__btrc_storage_receiver_2 = output), (__btrc_storage_index_3 = length), (__btrc_storage_receiver_2[__btrc_storage_index_3] = 92)));
+        btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 __btrc_span_16;
+        size_t __btrc_span_index_17;
+        (void)(((__btrc_span_16 = output), (__btrc_span_index_17 = root.length), (((__btrc_span_16.data != NULL) && (__btrc_span_index_17 < __btrc_span_16.length)) ? ((__btrc_span_16.data[__btrc_span_index_17] = ((uint16_t)92)), true) : false)));
     }
-    (void)(memcpy((output + position), suffix, ((rest + ((size_t)1)) * sizeof(uint16_t))));
-    return true;
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 __btrc_call_operand_18;
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0 __btrc_call_operand_19;
+    bool __btrc_call_result_20;
+    (void)((__btrc_call_operand_18 = Win32WebPolicy___btrc_span_try_slice_from_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0(output, position, NULL)));
+    (void)((__btrc_call_operand_19 = Win32WebPolicy___btrc_span_try_slice_from_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0(tail, skip, NULL)));
+    (void)((__btrc_call_result_20 = Win32WebPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0(__btrc_call_operand_18, __btrc_call_operand_19)));
+    return __btrc_call_result_20;
 }
 
 static inline bool web_resolve(BtrcWinWebDiscovery* scratch, const uint16_t* runtime, const uint16_t* root, const uint16_t* suffix, uint16_t* dll, size_t capacity) {
@@ -970,31 +1282,37 @@ static inline bool web_resolve(BtrcWinWebDiscovery* scratch, const uint16_t* run
     if (__btrc_cond_value_1) {
         return false;
     }
-    bool __btrc_call_result_4;
-    (void)((__btrc_call_result_4 = web_join(runtime, suffix, (&scratch->joined[0]), ((size_t)BTRC_WIN_WEB_PATH_CAPACITY))));
-    if (!__btrc_call_result_4) {
-        return false;
-    }
-    bool __btrc_call_result_5;
-    (void)((__btrc_call_result_5 = web_canonical(scratch, (&scratch->joined[0]), true, dll, capacity)));
-    if (!__btrc_call_result_5) {
-        return false;
-    }
-    bool __btrc_cond_value_6;
+    const uint16_t* __btrc_call_operand_4;
+    const uint16_t* __btrc_call_operand_5;
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 __btrc_call_operand_6;
     bool __btrc_call_result_7;
-    (void)((__btrc_call_result_7 = web_under(dll, runtime)));
-    __btrc_cond_value_6 = (!(!(!__btrc_call_result_7)));
-    if (!__btrc_cond_value_6) {
-        bool __btrc_call_result_8;
-        (void)((__btrc_call_result_8 = web_under(dll, root)));
-        __btrc_cond_value_6 = (!(!(!__btrc_call_result_8)));
-    }
-    if (__btrc_cond_value_6) {
+    (void)((__btrc_call_operand_4 = runtime));
+    (void)((__btrc_call_operand_5 = suffix));
+    (void)((__btrc_call_operand_6 = (btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0){.data = scratch->joined, .length = ((size_t)4096)}));
+    (void)((__btrc_call_result_7 = webJoin(__btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6)));
+    if (!__btrc_call_result_7) {
         return false;
     }
-    bool __btrc_call_result_9;
-    (void)((__btrc_call_result_9 = btrcWinWebIsRegularFile(dll)));
-    if (__btrc_call_result_9) {
+    bool __btrc_call_result_8;
+    (void)((__btrc_call_result_8 = web_canonical(scratch, (&scratch->joined[0]), true, dll, capacity)));
+    if (!__btrc_call_result_8) {
+        return false;
+    }
+    bool __btrc_cond_value_9;
+    bool __btrc_call_result_10;
+    (void)((__btrc_call_result_10 = web_under(dll, runtime)));
+    __btrc_cond_value_9 = (!(!(!__btrc_call_result_10)));
+    if (!__btrc_cond_value_9) {
+        bool __btrc_call_result_11;
+        (void)((__btrc_call_result_11 = web_under(dll, root)));
+        __btrc_cond_value_9 = (!(!(!__btrc_call_result_11)));
+    }
+    if (__btrc_cond_value_9) {
+        return false;
+    }
+    bool __btrc_call_result_12;
+    (void)((__btrc_call_result_12 = btrcWinWebIsRegularFile(dll)));
+    if (__btrc_call_result_12) {
         return true;
     }
     if (((unsigned int)scratch->missing[0]) == ((unsigned int)0)) {
@@ -1013,19 +1331,25 @@ static inline bool web_version_under(BtrcWinWebDiscovery* scratch, const uint16_
     if (!__btrc_call_result_1) {
         return false;
     }
-    bool __btrc_call_result_2;
-    (void)((__btrc_call_result_2 = web_join((&scratch->root[0]), version, (&scratch->joined[0]), limit)));
-    if (!__btrc_call_result_2) {
+    uint16_t* __btrc_call_operand_2;
+    const uint16_t* __btrc_call_operand_3;
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 __btrc_call_operand_4;
+    bool __btrc_call_result_5;
+    (void)((__btrc_call_operand_2 = scratch->root));
+    (void)((__btrc_call_operand_3 = version));
+    (void)((__btrc_call_operand_4 = (btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0){.data = scratch->joined, .length = ((size_t)4096)}));
+    (void)((__btrc_call_result_5 = webJoin(__btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)));
+    if (!__btrc_call_result_5) {
         return false;
     }
-    bool __btrc_call_result_3;
-    (void)((__btrc_call_result_3 = web_canonical(scratch, (&scratch->joined[0]), true, (&scratch->runtime[0]), limit)));
-    if (!__btrc_call_result_3) {
+    bool __btrc_call_result_6;
+    (void)((__btrc_call_result_6 = web_canonical(scratch, (&scratch->joined[0]), true, (&scratch->runtime[0]), limit)));
+    if (!__btrc_call_result_6) {
         return false;
     }
-    bool __btrc_call_result_4;
-    (void)((__btrc_call_result_4 = web_resolve(scratch, (&scratch->runtime[0]), (&scratch->root[0]), suffix, dll, capacity)));
-    return __btrc_call_result_4;
+    bool __btrc_call_result_7;
+    (void)((__btrc_call_result_7 = web_resolve(scratch, (&scratch->runtime[0]), (&scratch->root[0]), suffix, dll, capacity)));
+    return __btrc_call_result_7;
 }
 
 static inline bool webInstalledAt(BtrcWinWebDiscovery* scratch, const uint16_t* suffix) {
@@ -1055,20 +1379,18 @@ static inline bool webStandardFolder(BtrcWinWebDiscovery* scratch, uint32_t leng
     }
     uint16_t* __btrc_call_operand_1;
     const uint16_t* __btrc_call_operand_2;
-    uint16_t* __btrc_call_operand_3;
-    size_t __btrc_call_operand_4;
-    bool __btrc_call_result_5;
-    (void)((__btrc_call_operand_1 = (&scratch->env[0])));
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 __btrc_call_operand_3;
+    bool __btrc_call_result_4;
+    (void)((__btrc_call_operand_1 = scratch->env));
     (void)((__btrc_call_operand_2 = webApplicationFolder()));
-    (void)((__btrc_call_operand_3 = (&scratch->raw[0])));
-    (void)((__btrc_call_operand_4 = ((size_t)BTRC_WIN_WEB_PATH_CAPACITY)));
-    (void)((__btrc_call_result_5 = web_join(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)));
-    if (!__btrc_call_result_5) {
+    (void)((__btrc_call_operand_3 = (btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0){.data = scratch->raw, .length = ((size_t)4096)}));
+    (void)((__btrc_call_result_4 = webJoin(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3)));
+    if (!__btrc_call_result_4) {
         return false;
     }
-    bool __btrc_call_result_6;
-    (void)((__btrc_call_result_6 = webInstalledVersion(scratch, suffix)));
-    return __btrc_call_result_6;
+    bool __btrc_call_result_5;
+    (void)((__btrc_call_result_5 = webInstalledVersion(scratch, suffix)));
+    return __btrc_call_result_5;
 }
 
 static inline WebWideSpan webRegistryBuffer(BtrcWinWebDiscovery* scratch, bool version) {
@@ -1111,7 +1433,7 @@ static inline bool webVersionKey(BtrcWinWebDiscovery* scratch, void* key, bool m
     bool __btrc_cond_value_6;
     (void)((__btrc_call_operand_1 = scratch));
     (void)((__btrc_call_operand_2 = key));
-    (void)((__btrc_call_operand_3 = webRegistryName("pv")));
+    (void)((__btrc_call_operand_3 = webWideLiteral("pv")));
     (void)((__btrc_call_operand_4 = true));
     (void)((__btrc_call_result_5 = webRegistryValue(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)));
     __btrc_cond_value_6 = (!(!(!__btrc_call_result_5)));
@@ -1131,7 +1453,7 @@ static inline bool webVersionKey(BtrcWinWebDiscovery* scratch, void* key, bool m
     bool __btrc_cond_value_13;
     (void)((__btrc_call_operand_8 = scratch));
     (void)((__btrc_call_operand_9 = key));
-    (void)((__btrc_call_operand_10 = webRegistryName("location")));
+    (void)((__btrc_call_operand_10 = webWideLiteral("location")));
     (void)((__btrc_call_operand_11 = false));
     (void)((__btrc_call_result_12 = webRegistryValue(__btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11)));
     __btrc_cond_value_13 = (!(!__btrc_call_result_12));
@@ -1209,7 +1531,7 @@ static inline bool webHive(BtrcWinWebDiscovery* scratch, int location, const uin
             if (__btrc_cond_value_7) {
                 (void)((__btrc_call_operand_1 = scratch));
                 (void)((__btrc_call_operand_2 = key));
-                (void)((__btrc_call_operand_3 = webRegistryName("EBWebView")));
+                (void)((__btrc_call_operand_3 = webWideLiteral("EBWebView")));
                 (void)((__btrc_call_operand_4 = false));
                 (void)((__btrc_call_result_5 = webRegistryValue(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)));
                 __btrc_cond_value_7 = (!(!__btrc_call_result_5));
@@ -1301,6 +1623,49 @@ static inline int webDiscover(BtrcWinWebDiscovery* scratch, const uint16_t* suff
     return (-1);
 }
 
+static inline bool webLaunch(BtrcWinWebDiscovery* scratch, int runtime) {
+    int loaded = webLoadRuntime(scratch->dll);
+    if (loaded == WEB_LOAD_FAILED) {
+        return false;
+    }
+    if (loaded == WEB_NO_EXPORT) {
+        (void)(webUnloadRuntime());
+        (void)(btrcWinFail("EmbeddedBrowserWebView.dll has no CreateWebViewEnvironmentWithOptionsInternal export"));
+        return false;
+    }
+    uint32_t limit = webTempLimit();
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 folder = (btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0){.data = scratch->joined, .length = ((size_t)4096)};
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 temp = (btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0){.data = scratch->env, .length = ((size_t)4096)};
+    if (((size_t)limit) > temp.length) {
+        (void)((limit = ((uint32_t)temp.length)));
+    }
+    uint32_t length = GetTempPathW(limit, scratch->env);
+    uint16_t* __btrc_call_operand_1;
+    const uint16_t* __btrc_call_operand_2;
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 __btrc_call_operand_3;
+    bool __btrc_call_result_4;
+    bool __btrc_cond_value_5;
+    __btrc_cond_value_5 = (!(!(((((unsigned int)length) == ((unsigned int)0U)) || (((unsigned int)limit) <= ((unsigned int)32U))) || (((unsigned int)length) > ((unsigned int)(((unsigned int)limit) - ((unsigned int)32U)))))));
+    if (!__btrc_cond_value_5) {
+        (void)((__btrc_call_operand_1 = scratch->env));
+        (void)((__btrc_call_operand_2 = webWideLiteral("btrc-webview2")));
+        (void)((__btrc_call_operand_3 = folder));
+        (void)((__btrc_call_result_4 = webJoin(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3)));
+        __btrc_cond_value_5 = (!(!(!__btrc_call_result_4)));
+    }
+    if (__btrc_cond_value_5) {
+        (void)(webUnloadRuntime());
+        (void)(btrcWinFail("the user's temporary folder cannot be found"));
+        return false;
+    }
+    int result = webRequestEnvironment(runtime, scratch->joined);
+    if (result == WEB_NO_HANDLER) {
+        (void)(webUnloadRuntime());
+        (void)(btrcWinFail("out of memory"));
+    }
+    return (result == WEB_REQUESTED);
+}
+
 static inline bool webAsk(WebEngine* engine, const uint16_t* suffix) {
     if (engine->phase != WEB_UNINITIALIZED) {
         return ((engine->phase == WEB_READY) || (engine->phase == WEB_WAITING));
@@ -1317,7 +1682,7 @@ static inline bool webAsk(WebEngine* engine, const uint16_t* suffix) {
     __btrc_cond_value_1 = (!(!(runtime >= 0)));
     if (__btrc_cond_value_1) {
         bool __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = webLaunch((&scratch->dll[0]), runtime)));
+        (void)((__btrc_call_result_2 = webLaunch(scratch, runtime)));
         __btrc_cond_value_1 = (!(!__btrc_call_result_2));
     }
     bool requested = __btrc_cond_value_1;
@@ -1349,11 +1714,17 @@ static inline void webReady(WebEngine* engine, bool available) {
     {
         int i = 0;
         for (; (available && (i < waiting->count)); ((void)(i++))) {
-            WinWebState* web = waiting->items[i];
-            WinWebState** __btrc_storage_receiver_1;
-            int __btrc_storage_index_2;
-            (void)(((__btrc_storage_receiver_1 = waiting->items), (__btrc_storage_index_2 = i), (__btrc_storage_receiver_1[__btrc_storage_index_2] = NULL)));
-            (void)(btrcWinWebStart(web->host));
+            btrc_Span_WinWebState_p1 items = (btrc_Span_WinWebState_p1){.data = waiting->items, .length = ((size_t)waiting->count)};
+            btrc_Span_WinWebState_p1 __btrc_span_1;
+            uint64_t __btrc_span_index_2;
+            WinWebState* __btrc_span_fallback_3;
+            WinWebState* web = ((__btrc_span_1 = items), (__btrc_span_index_2 = ((size_t)i)), (__btrc_span_fallback_3 = NULL), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? __btrc_span_1.data[__btrc_span_index_2] : __btrc_span_fallback_3));
+            btrc_Span_WinWebState_p1 __btrc_span_4;
+            size_t __btrc_span_index_5;
+            (void)(((__btrc_span_4 = items), (__btrc_span_index_5 = ((size_t)i)), (((__btrc_span_4.data != NULL) && (__btrc_span_index_5 < __btrc_span_4.length)) ? ((__btrc_span_4.data[__btrc_span_index_5] = NULL), true) : false)));
+            if (web != NULL) {
+                (void)(btrcWinWebStart(web->host));
+            }
         }
     }
     (void)(free(waiting->items));
@@ -1396,7 +1767,9 @@ static inline void webMessage(WinWebState* state, const uint16_t* message) {
     }
     char* text = btrcWinNarrow(message);
     if (text != NULL) {
-        (void)(webReport(state->host, false, 0, text));
+        if (!state->closed) {
+            (void)(btrcWinControlPushText(state->host->control, BTRC_SHIM_EVENT_CONTROL_WEB_MESSAGE, 0, text));
+        }
         (void)(free(text));
     }
     return;
@@ -1422,7 +1795,7 @@ static inline bool webNavigation(WinWebState* state, const uint16_t* address, bo
     }
     if (uri != NULL) {
         if (!state->closed) {
-            (void)(webReport(state->host, true, outcome, uri));
+            (void)(btrcWinControlPushText(state->host->control, BTRC_SHIM_EVENT_CONTROL_WEB_NAVIGATION, outcome, uri));
         }
         (void)(free(uri));
     }
@@ -1492,15 +1865,56 @@ static inline void webAttach(WinWebState* state, void* controller) {
     if (__btrc_cond_value_1 || state->closed) {
         return;
     }
-    (void)(webListen(state->host));
-    bool __btrc_cond_value_3;
-    __btrc_cond_value_3 = (!(!state->closed));
-    if (!__btrc_cond_value_3) {
-        bool __btrc_call_result_4;
-        (void)((__btrc_call_result_4 = webInstallBridge(state->host)));
-        __btrc_cond_value_3 = (!(!(!__btrc_call_result_4)));
+    uint16_t session[2];
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 flag = (btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0){.data = session, .length = ((size_t)2)};
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 __btrc_span_3;
+    uint64_t __btrc_span_index_4;
+    uint16_t __btrc_span_fallback_5;
+    uint32_t __btrc_call_result_6;
+    (void)((__btrc_call_result_6 = webEnvironment("BTRC_UI_PRIVATE_SESSION", session, ((uint32_t)flag.length))));
+    if ((((unsigned int)__btrc_call_result_6) == ((unsigned int)1U)) && (((unsigned int)((__btrc_span_3 = flag), (__btrc_span_index_4 = 0), (__btrc_span_fallback_5 = ((uint16_t)0)), (((__btrc_span_3.data != NULL) && (__btrc_span_index_4 < __btrc_span_3.length)) ? __btrc_span_3.data[__btrc_span_index_4] : __btrc_span_fallback_5))) == ((unsigned int)'1'))) {
+        uint32_t browser = webBrowserProcess(state->host);
+        if (state->closed) {
+            return;
+        }
+        if (((unsigned int)browser) != ((unsigned int)0U)) {
+            (void)(webIdentifyBrowser(state->host, browser));
+        }
     }
-    if (__btrc_cond_value_3) {
+    if (state->closed) {
+        return;
+    }
+    (void)(webConfigureView(state->host));
+    int subscriptions[5] = {BTRC_WIN_MESSAGE, BTRC_WIN_STARTING, BTRC_WIN_COMPLETED, BTRC_WIN_NEW_WINDOW, BTRC_WIN_RESOURCE};
+    btrc_Span_int events = (btrc_Span_int){.data = subscriptions, .length = ((size_t)5)};
+    {
+        size_t index = 0;
+        for (; (index < events.length); ((void)(index++))) {
+            if (state->closed) {
+                return;
+            }
+            BtrcWinWeb* __btrc_call_operand_7;
+            int __btrc_call_operand_11;
+            btrc_Span_int __btrc_span_8;
+            uint64_t __btrc_span_index_9;
+            int __btrc_span_fallback_10;
+            (void)((__btrc_call_operand_7 = state->host));
+            (void)((__btrc_call_operand_11 = ((__btrc_span_8 = events), (__btrc_span_index_9 = index), (__btrc_span_fallback_10 = 0), (((__btrc_span_8.data != NULL) && (__btrc_span_index_9 < __btrc_span_8.length)) ? __btrc_span_8.data[__btrc_span_index_9] : __btrc_span_fallback_10))));
+            (void)(webListen(__btrc_call_operand_7, __btrc_call_operand_11));
+        }
+    }
+    if (state->closed) {
+        return;
+    }
+    (void)(webFilterBundle(state->host));
+    bool __btrc_cond_value_12;
+    __btrc_cond_value_12 = (!(!state->closed));
+    if (!__btrc_cond_value_12) {
+        bool __btrc_call_result_13;
+        (void)((__btrc_call_result_13 = webInstallBridge(state->host)));
+        __btrc_cond_value_12 = (!(!(!__btrc_call_result_13)));
+    }
+    if (__btrc_cond_value_12) {
         return;
     }
     if (state->closed) {
@@ -1620,11 +2034,191 @@ static inline void webClose(WebEngine* engine, WinWebState* state) {
     return;
 }
 
-static inline void webLoad(WinWebState* state, const char* entry) {
+static inline void webFree(void* data) {
+    BtrcWinWeb* web = ((BtrcWinWeb*)data);
+    WebEngine* __btrc_call_operand_1;
+    WinWebState* __btrc_call_operand_2;
+    (void)((__btrc_call_operand_1 = webEngine()));
+    (void)((__btrc_call_operand_2 = (&web->state)));
+    (void)(webClose(__btrc_call_operand_1, __btrc_call_operand_2));
+    (void)(btrcWinWebRelease(web));
+    return;
+}
+
+BtrcShimControl* btrcShimWebCreate(unsigned int id) {
+    WebEngine* engine = webEngine();
+    WebEngine* __btrc_call_operand_1;
+    const uint16_t* __btrc_call_operand_2;
+    bool __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = engine));
+    (void)((__btrc_call_operand_2 = webDllSuffix()));
+    (void)((__btrc_call_result_3 = webPrepare(__btrc_call_operand_1, __btrc_call_operand_2)));
+    if (!__btrc_call_result_3) {
+        return NULL;
+    }
+    BtrcWinWeb* web = ((BtrcWinWeb*)calloc(((size_t)1), sizeof(BtrcWinWeb)));
+    if (web == NULL) {
+        return NULL;
+    }
+    (void)((web->references = 1));
+    (void)((web->state.host = web));
+    bool __btrc_call_result_4;
+    (void)((__btrc_call_result_4 = webCreateHost(web, id)));
+    if (!__btrc_call_result_4) {
+        (void)(free(web));
+        return NULL;
+    }
+    BtrcShimControl* control = web->control;
+    bool __btrc_call_result_5;
+    (void)((__btrc_call_result_5 = webOpen(engine, (&web->state))));
+    if (!__btrc_call_result_5) {
+        (void)(btrcShimControlDestroy(control));
+        (void)(btrcWinFail("out of memory"));
+        return NULL;
+    }
+    return control;
+}
+
+static inline WinWebState* webState(BtrcShimControl* control) {
+    BtrcWinWeb* web = ((BtrcWinWeb*)btrcWinControlExtension(control));
+    return (&web->state);
+}
+
+void btrcShimWebServeDirectory(BtrcShimControl* control, const char* directory) {
+    WinWebState* __btrc_call_operand_1;
+    uint16_t* __btrc_call_operand_2;
+    (void)((__btrc_call_operand_1 = webState(control)));
+    (void)((__btrc_call_operand_2 = btrcWinWide(directory)));
+    (void)(web_bundle(__btrc_call_operand_1, __btrc_call_operand_2));
+    return;
+}
+
+void btrcShimWebServeFiles(BtrcShimControl* control) {
+    WinWebState* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = webState(control)));
+    (void)(web_bundle(__btrc_call_result_1, NULL));
+    return;
+}
+
+void btrcShimWebServeFile(BtrcShimControl* control, const char* path, const unsigned char* bytes, unsigned long long length) {
+    if (((path == NULL) || (length > 0xffffffffULL)) || ((length != 0ULL) && (bytes == NULL))) {
+        return;
+    }
+    WinWebState* __btrc_call_operand_1;
+    const char* __btrc_call_operand_2;
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 __btrc_call_operand_3;
+    (void)((__btrc_call_operand_1 = webState(control)));
+    (void)((__btrc_call_operand_2 = path));
+    (void)((__btrc_call_operand_3 = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0){.data = bytes, .length = ((size_t)length)}));
+    (void)(webFile(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3));
+    return;
+}
+
+void btrcShimWebAllowOrigin(BtrcShimControl* control, const char* origin) {
+    WinWebState* __btrc_call_operand_1;
+    const char* __btrc_call_operand_2;
+    (void)((__btrc_call_operand_1 = webState(control)));
+    (void)((__btrc_call_operand_2 = origin));
+    (void)(web_allow_origin(__btrc_call_operand_1, __btrc_call_operand_2));
+    return;
+}
+
+void btrcShimWebLoad(BtrcShimControl* control, const char* entryPath) {
+    WinWebState* state = webState(control);
     bool __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = web_load(state, entry)));
+    (void)((__btrc_call_result_1 = web_load(state, entryPath)));
     if (__btrc_call_result_1) {
         (void)(webBeginNavigation(state));
     }
     return;
+}
+
+void btrcShimWebPost(BtrcShimControl* control, const char* json) {
+    WinWebState* __btrc_call_operand_1;
+    const char* __btrc_call_operand_2;
+    (void)((__btrc_call_operand_1 = webState(control)));
+    (void)((__btrc_call_operand_2 = json));
+    (void)(web_post(__btrc_call_operand_1, __btrc_call_operand_2));
+    return;
+}
+
+static inline bool Win32WebPolicy___btrc_span_copy_from_btrc_Span_char(btrc_Span_char dst, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 src) {
+    if ((((dst.data == NULL) && (dst.length != 0)) || ((src.data == NULL) && (src.length != 0))) || (src.length > dst.length)) {
+        return false;
+    }
+    if (src.length == 0) {
+        return true;
+    }
+    if (src.length > (((size_t)(-1)) / sizeof(char))) {
+        return false;
+    }
+    (void)(memmove(dst.data, src.data, (src.length * sizeof(char))));
+    return true;
+}
+
+static inline bool Win32WebPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 dst, btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0 src) {
+    if ((((dst.data == NULL) && (dst.length != 0)) || ((src.data == NULL) && (src.length != 0))) || (src.length > dst.length)) {
+        return false;
+    }
+    if (src.length == 0) {
+        return true;
+    }
+    if (src.length > (((size_t)(-1)) / sizeof(uint16_t))) {
+        return false;
+    }
+    (void)(memmove(dst.data, src.data, (src.length * sizeof(uint16_t))));
+    return true;
+}
+
+static inline bool Win32WebPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 dst, btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 src) {
+    if ((((dst.data == NULL) && (dst.length != 0)) || ((src.data == NULL) && (src.length != 0))) || (src.length > dst.length)) {
+        return false;
+    }
+    if (src.length == 0) {
+        return true;
+    }
+    if (src.length > (((size_t)(-1)) / sizeof(unsigned char))) {
+        return false;
+    }
+    (void)(memmove(dst.data, src.data, (src.length * sizeof(unsigned char))));
+    return true;
+}
+
+static inline btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 Win32WebPolicy___btrc_span_try_slice_from_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0(btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 span, size_t offset, bool* ok) {
+    if (((span.data == NULL) && (span.length != 0)) || (offset > span.length)) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = (span.length - offset)};
+}
+
+static inline btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 Win32WebPolicy___btrc_span_try_slice_from_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 span, size_t offset, bool* ok) {
+    if (((span.data == NULL) && (span.length != 0)) || (offset > span.length)) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = (span.length - offset)};
+}
+
+static inline btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0 Win32WebPolicy___btrc_span_try_slice_from_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0(btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0 span, size_t offset, bool* ok) {
+    if (((span.data == NULL) && (span.length != 0)) || (offset > span.length)) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = (span.length - offset)};
 }

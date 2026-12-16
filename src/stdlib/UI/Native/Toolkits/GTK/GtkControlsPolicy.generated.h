@@ -4,8 +4,36 @@
 #include <stdbool.h>
 #include <limits.h>
 
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0
+typedef struct btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0;
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0
+struct btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 {
+    uint32_t* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 {
+    const unsigned char* data;
+    size_t length;
+};
+#endif
+
 static inline void roundedRectangle(void* context, double x, double y, double width, double height, double radius);
+static inline void premultiplyRow(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 source, btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 pixels);
 static inline void premultiplyPicture(const unsigned char* source, unsigned char* base, int stride, int width, int height);
+static inline unsigned char GtkControlsPolicy___btrc_span_rt_get_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 span, size_t index);
+static inline void GtkControlsPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 span, size_t index, uint32_t value);
 
 static inline void roundedRectangle(void* context, double x, double y, double width, double height, double radius) {
     double __btrc_call_operand_1;
@@ -26,24 +54,66 @@ static inline void roundedRectangle(void* context, double x, double y, double wi
     return;
 }
 
+static inline void premultiplyRow(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 source, btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 pixels) {
+    {
+        size_t column = 0;
+        if (pixels.data != NULL) {
+            uint32_t* __btrc_loop_data_4 = pixels.data;
+            for (; (column < pixels.length); ((void)(column++))) {
+                size_t start = (column * ((size_t)4));
+                unsigned int alpha = GtkControlsPolicy___btrc_span_rt_get_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0(source, (start + ((size_t)3)));
+                unsigned int red = (((GtkControlsPolicy___btrc_span_rt_get_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0(source, start) * alpha) + 127u) / 255u);
+                unsigned int green = (((GtkControlsPolicy___btrc_span_rt_get_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0(source, (start + ((size_t)1))) * alpha) + 127u) / 255u);
+                unsigned int blue = (((GtkControlsPolicy___btrc_span_rt_get_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0(source, (start + ((size_t)2))) * alpha) + 127u) / 255u);
+                size_t __btrc_storage_index_2;
+                uint32_t __btrc_store_value_3;
+                (void)(((__btrc_storage_index_2 = column), ((__btrc_store_value_3 = ((uint32_t)((((alpha << 24) | (red << 16)) | (green << 8)) | blue))), (__btrc_loop_data_4[__btrc_storage_index_2] = __btrc_store_value_3), __btrc_store_value_3)));
+            }
+        } else {
+            for (; (column < pixels.length); ((void)(column++))) {
+                size_t start = (column * ((size_t)4));
+                unsigned int alpha = GtkControlsPolicy___btrc_span_rt_get_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0(source, (start + ((size_t)3)));
+                unsigned int red = (((GtkControlsPolicy___btrc_span_rt_get_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0(source, start) * alpha) + 127u) / 255u);
+                unsigned int green = (((GtkControlsPolicy___btrc_span_rt_get_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0(source, (start + ((size_t)1))) * alpha) + 127u) / 255u);
+                unsigned int blue = (((GtkControlsPolicy___btrc_span_rt_get_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0(source, (start + ((size_t)2))) * alpha) + 127u) / 255u);
+                btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_storage_receiver_1;
+                size_t __btrc_storage_index_2;
+                uint32_t __btrc_store_value_3;
+                (void)(((__btrc_storage_receiver_1 = pixels), (__btrc_storage_index_2 = column), ((__btrc_store_value_3 = ((uint32_t)((((alpha << 24) | (red << 16)) | (green << 8)) | blue))), GtkControlsPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_storage_receiver_1, __btrc_storage_index_2, __btrc_store_value_3), __btrc_store_value_3)));
+            }
+        }
+    }
+}
+
 static inline void premultiplyPicture(const unsigned char* source, unsigned char* base, int stride, int width, int height) {
+    if ((((width <= 0) || (height <= 0)) || (stride <= 0)) || (((size_t)width) > (((size_t)stride) >> ((size_t)2)))) {
+        return;
+    }
+    size_t bytes = (((size_t)width) * ((size_t)4));
     {
         int row = 0;
         for (; (row < height); ((void)(row++))) {
             uint32_t* destination = ((uint32_t*)((void*)(base + (((size_t)row) * ((size_t)stride)))));
-            {
-                int column = 0;
-                for (; (column < width); ((void)(column++))) {
-                    unsigned int alpha = source[3];
-                    unsigned int red = (((source[0] * alpha) + 127u) / 255u);
-                    unsigned int green = (((source[1] * alpha) + 127u) / 255u);
-                    unsigned int blue = (((source[2] * alpha) + 127u) / 255u);
-                    uint32_t* __btrc_storage_receiver_1;
-                    int __btrc_storage_index_2;
-                    (void)(((__btrc_storage_receiver_1 = destination), (__btrc_storage_index_2 = column), (__btrc_storage_receiver_1[__btrc_storage_index_2] = ((uint32_t)((((alpha << 24) | (red << 16)) | (green << 8)) | blue)))));
-                    (void)((source = (source + 4)));
-                }
-            }
+            btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 __btrc_call_operand_1;
+            btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_call_operand_2;
+            (void)((__btrc_call_operand_1 = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0){.data = (source + (((size_t)row) * bytes)), .length = bytes}));
+            (void)((__btrc_call_operand_2 = (btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0){.data = destination, .length = ((size_t)width)}));
+            (void)(premultiplyRow(__btrc_call_operand_1, __btrc_call_operand_2));
         }
     }
+    return;
+}
+
+static inline unsigned char GtkControlsPolicy___btrc_span_rt_get_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 span, size_t index) {
+    if ((span.data == NULL) || (index >= span.length)) {
+        (void)(__builtin_trap());
+    }
+    return span.data[index];
+}
+
+static inline void GtkControlsPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 span, size_t index, uint32_t value) {
+    if ((span.data == NULL) || (index >= span.length)) {
+        (void)(__builtin_trap());
+    }
+    (void)((span.data[index] = value));
 }

@@ -18,12 +18,21 @@ struct BtrcCycleEdge {
 	int next;
 };
 
+// Each slot borrows a field from its owner for one uninterrupted pass.
+// The field accessor preserves the compiler's volatile storage ABI.
+struct BtrcCycleSlot {
+	volatile void* storage;
+	CFunction<void*, volatile void*, void*, void*, int> access;
+};
+
 // The graph grows the vertex and queue arrays together with the host
-// callback rows. Each edge has a corresponding host slot.
+// callback rows. Each edge owns one slot row.
 // No pointer into the vertex array survives a call to an object visitor.
 struct BtrcCycleGraph {
 	struct BtrcCycleVertex* vertices;
 	struct BtrcCycleEdge* edges;
+	struct BtrcCycleSlot* slots;
+	void* callbacks;
 	int* queue;
 	int vertex_cap;
 	int edge_cap;
@@ -44,35 +53,31 @@ size_t cycle_capacity_bytes(int capacity, size_t width, const char* message);
 @noThrow
 void runtime_fatal(const char* message);
 
-// Callback table and slot rows have target-specific alignment and width.
-// Keep the pointers to the tables opaque, never the function pointers.
+// The field visitor takes a pointer to the compiler's recursive type
+// descriptor. Only the host needs the layout of that callback pair.
 @noThrow
-void* cycle_grow_vertices(struct BtrcCycleGraph* graph, int additional,
-		void* callbacks, size_t width) {
+void cycle_grow_vertices(struct BtrcCycleGraph* graph, int additional, size_t width) {
 	int cap = cycle_reserve_capacity(graph->vertex_cap, graph->vertex_count, additional, "btrc: cycle vertex overflow");
-	if (cap == graph->vertex_cap) { return callbacks; }
+	if (cap == graph->vertex_cap) { return; }
 	size_t bytes = cycle_capacity_bytes(cap, sizeof(struct BtrcCycleVertex), "btrc: cycle vertex size overflow");
 	graph->vertices = (struct BtrcCycleVertex*)safe_realloc(graph->vertices, bytes);
 	bytes = cycle_capacity_bytes(cap, width, "btrc: cycle callbacks size overflow");
-	callbacks = safe_realloc(callbacks, bytes);
+	graph->callbacks = safe_realloc(graph->callbacks, bytes);
 	// Discovery, marking and destruction share one queue entry per vertex.
 	bytes = cycle_capacity_bytes(cap, sizeof(int), "btrc: cycle queue size overflow");
 	graph->queue = (int*)safe_realloc(graph->queue, bytes);
 	graph->vertex_cap = cap;
-	return callbacks;
 }
 
 @noThrow
-void* cycle_grow_edges(struct BtrcCycleGraph* graph, int additional,
-		void* slots, size_t width) {
+void cycle_grow_edges(struct BtrcCycleGraph* graph, int additional) {
 	int cap = cycle_reserve_capacity(graph->edge_cap, graph->edge_count, additional, "btrc: cycle edge overflow");
-	if (cap == graph->edge_cap) { return slots; }
+	if (cap == graph->edge_cap) { return; }
 	size_t bytes = cycle_capacity_bytes(cap, sizeof(struct BtrcCycleEdge), "btrc: cycle edge size overflow");
 	graph->edges = (struct BtrcCycleEdge*)safe_realloc(graph->edges, bytes);
-	bytes = cycle_capacity_bytes(cap, width, "btrc: cycle slots size overflow");
-	slots = safe_realloc(slots, bytes);
+	bytes = cycle_capacity_bytes(cap, sizeof(struct BtrcCycleSlot), "btrc: cycle slots size overflow");
+	graph->slots = (struct BtrcCycleSlot*)safe_realloc(graph->slots, bytes);
 	graph->edge_cap = cap;
-	return slots;
 }
 
 @noThrow
@@ -141,6 +146,27 @@ int cycle_connect(struct BtrcCycleGraph* graph, int target, bool live) {
 	graph->edge_count++;
 	cycle_discover(graph, target, live);
 	return index;
+}
+
+// The observer supplies a temporary slot. Copy it into the row reserved
+// for this edge before a visitor can grow the graph again.
+@noThrow
+int cycle_capture_link(void* rawGraph, int target, const void* rawSlot, int live) {
+	struct BtrcCycleGraph* graph = (struct BtrcCycleGraph*)rawGraph;
+	const struct BtrcCycleSlot* slot = (const struct BtrcCycleSlot*)rawSlot;
+	cycle_grow_edges(graph, 1);
+	int edge = cycle_connect(graph, target, live != 0);
+	if (edge < 0) { return 0; }
+	graph->slots[edge] = *slot;
+	return 1;
+}
+
+@noThrow
+void* cycle_partial_clear(void* rawGraph, int index, void* object) {
+	struct BtrcCycleGraph* graph = (struct BtrcCycleGraph*)rawGraph;
+	if (index < 0 || index >= graph->edge_count) { return null; }
+	struct BtrcCycleSlot slot = graph->slots[index];
+	return slot.access(slot.storage, object, null, 1);
 }
 
 // A queued object can acquire an external reference while the walk is
@@ -400,7 +426,9 @@ void cycle_publish_witness(void* object, int live);
 @noThrow
 void cycle_invalidate_epoch();
 @noThrow
-void cycle_detach_slot(void* context, int index, void* owner, void* target);
+void cycle_detach_counts(void* object);
+@noThrow
+void arc_unregister_incoming(void* object, void* owner);
 @noThrow
 void cycle_queue_dead(void* object);
 @noThrow
@@ -492,9 +520,9 @@ int cycle_plan(struct BtrcCycleGraph* graph, struct BtrcCycleCursor* cursor,
 
 @noThrow
 void cycle_publish(struct BtrcCycleGraph* graph) {
-	for (int i = 0; i < graph->seed_count; i++) { forget_suspect(graph->vertices[i].object); }
-	for (int i = 0; i < graph->vertex_count; i++) {
-		cycle_publish_witness(graph->vertices[i].object, graph->vertices[i].live);
+	for seed in Span(graph->vertices, (size_t)graph->seed_count) { forget_suspect(seed.object); }
+	for vertex in Span(graph->vertices, (size_t)graph->vertex_count) {
+		cycle_publish_witness(vertex.object, vertex.live);
 	}
 }
 
@@ -512,14 +540,25 @@ int cycle_commit(struct BtrcCycleGraph* graph, struct BtrcCycleCursor* cursor,
 	return dead;
 }
 
+// Validate the old value before removing the incoming edge. Both the
+// saved slot and a newly visited field follow the same transition.
+@noThrow
+void cycle_detach_slot(const struct BtrcCycleSlot* slot, void* owner, void* target) {
+	if (slot->access(slot->storage, target, null, 1) != target) {
+		runtime_fatal("btrc: managed graph changed during cycle collection");
+		return;
+	}
+	arc_unregister_incoming(target, owner);
+	cycle_detach_counts(target);
+}
+
 // Slot addresses may have moved while the collector was suspended. In
 // that case the host supplies the current-slot visitor. Never dereference
 // a slot cached before suspension, including a partially built detach list.
 @noThrow
 void cycle_reclaim(struct BtrcCycleGraph* graph, struct BtrcCycleCursor* cursor, void* context) {
 	if (cursor->slot_start != 0) {
-		for (int n = 0; n < cursor->dead; n++) {
-			int index = graph->queue[n];
+		for index in Span(graph->queue, (size_t)cursor->dead) {
 			graph->source = index;
 			cycle_visit_fields(context, index);
 		}
@@ -527,11 +566,11 @@ void cycle_reclaim(struct BtrcCycleGraph* graph, struct BtrcCycleCursor* cursor,
 		for (int i = cursor->first_detach; i >= 0; i = graph->edges[i].next) {
 			int source = graph->edges[i].source;
 			int target = graph->edges[i].target;
-			cycle_detach_slot(context, i, graph->vertices[source].object, graph->vertices[target].object);
+			cycle_detach_slot(&graph->slots[i], graph->vertices[source].object, graph->vertices[target].object);
 		}
 	}
-	for (int i = 0; i < cursor->dead; i++) {
-		cycle_queue_dead(graph->vertices[graph->queue[i]].object);
+	for index in Span(graph->queue, (size_t)cursor->dead) {
+		cycle_queue_dead(graph->vertices[index].object);
 	}
 }
 
@@ -569,7 +608,11 @@ struct BtrcCycleSnapshot {
 };
 
 @noThrow
-int cycle_try_gate();
+void cycle_gate_check(int locked);
+@noThrow
+int cycle_gate_busy();
+@noThrow
+int cycle_is_collecting();
 @noThrow
 int cycle_candidates(int acquire);
 @noThrow
@@ -583,15 +626,28 @@ int cycle_close_gate();
 @noThrow
 void cycle_leave_gate(int closed);
 @noThrow
-void cycle_exclude_mutators();
+void cycle_set_collecting(int value);
+@noThrow
+void cycle_wait_mutators();
 @noThrow
 void cycle_borrow_snapshot(struct BtrcCycleSnapshot* snapshot);
 @noThrow
-void cycle_finish_snapshot();
+void cycle_gate_lock();
 @noThrow
 int cycle_topology_open();
 @noThrow
 void cycle_defer_frame(int clearFlush);
+
+// Success transfers the raw gate to the collector. An active collector or
+// pending snapshot retains priority and the caller backs off without a lock.
+@noThrow
+int cycle_try_gate() {
+	cycle_gate_lock();
+	cycle_gate_check(1);
+	if (cycle_is_collecting() == 0 && cycle_gate_busy() == 0) { return 1; }
+	cycle_leave_gate(0);
+	return 0;
+}
 
 // A contended pass returns -1 with no lock held. A frame or topology
 // scope defers collection until its owner leaves. The second topology
@@ -620,7 +676,10 @@ int collect_cycles_once(long long start, long long budget) {
 			return 2;
 		}
 	}
-	cycle_exclude_mutators();
+	cycle_set_collecting(1);
+	cycle_set_flush(0);
+	cycle_leave_gate(0);
+	cycle_wait_mutators();
 	struct BtrcCycleSnapshot snapshot;
 	cycle_borrow_snapshot(&snapshot);
 	int dead = cycle_collect_pass(snapshot.graph, snapshot.cursor, snapshot.context,
@@ -628,26 +687,26 @@ int collect_cycles_once(long long start, long long budget) {
 	// The pass reacquired the raw lock. The owner list cannot change
 	// until the snapshot gate opens again.
 	int finished = dead != -1 && (dead > 0 || cycle_owner_ready(1) != 0) ? 1 : 0;
-	cycle_finish_snapshot();
+	cycle_set_collecting(0);
+	cycle_leave_gate(1);
 	return finished;
 }
 
 // The host clears the enclosing context after releasing both indexes.
-// Callback and slot storage are opaque arrays, never function pointers.
 @noThrow
-void cycle_release_graph(struct BtrcCycleGraph* graph, void* callbacks, void* slots) {
+void cycle_release_graph(struct BtrcCycleGraph* graph) {
 	safe_realloc(graph->vertices, (size_t)0);
 	safe_realloc(graph->edges, (size_t)0);
-	safe_realloc(callbacks, (size_t)0);
-	safe_realloc(slots, (size_t)0);
+	safe_realloc(graph->callbacks, (size_t)0);
+	safe_realloc(graph->slots, (size_t)0);
 	safe_realloc(graph->queue, (size_t)0);
 }
 
 @noThrow
 void cycle_construction_plan(struct BtrcCycleGraph* graph, struct BtrcCycleCursor* cursor,
 		void* context, void** roots, int rootCount) {
-	for (int i = 0; i < rootCount; i++) {
-		int index = cycle_construction_add(context, roots[i]);
+	for root in Span(roots, (size_t)rootCount) {
+		int index = cycle_construction_add(context, root);
 		if (!cycle_construction_root(graph, index)) {
 			runtime_fatal("btrc: duplicate construction root");
 			return;
@@ -682,7 +741,7 @@ struct BtrcCycleExits {
 @noThrow
 int cycle_invalidate_witness(void* object);
 @noThrow
-void* cycle_construction_drop(void* context, int slot, void* owner, void* object, int suppress);
+void* cycle_drop_partial(void* graph, int slot, void* owner, void* object, int suppress);
 @noThrow
 int cycle_construction_dead(void* object, int live);
 @noThrow
@@ -708,21 +767,20 @@ void cycle_defer_exit(struct BtrcCycleExits* exits, void* owner) {
 // for its destructor. Queue only after validating the entire detached graph.
 @noThrow
 void cycle_construction_reclaim(struct BtrcCycleGraph* graph, struct BtrcCycleCursor* cursor,
-		void* context, struct BtrcCycleExits* exits) {
+		struct BtrcCycleExits* exits) {
 	bool changed = false;
-	for (int i = 0; i < cursor->unreachable; i++) {
-		if (cycle_invalidate_witness(graph->vertices[graph->queue[i]].object) != 0) { changed = true; }
+	for index in Span(graph->queue, (size_t)cursor->unreachable) {
+		if (cycle_invalidate_witness(graph->vertices[index].object) != 0) { changed = true; }
 	}
 	if (changed) { cycle_invalidate_epoch(); }
 	for (int i = cursor->first_detach; i >= 0; i = graph->edges[i].next) {
 		void* owner = graph->vertices[graph->edges[i].source].object;
 		void* object = graph->vertices[graph->edges[i].target].object;
-		cycle_defer_exit(exits, cycle_construction_drop(context, i, owner, object, 0));
+		cycle_defer_exit(exits, cycle_drop_partial(graph, i, owner, object, 0));
 	}
-	for (int i = 0; i < graph->vertex_count; i++) {
-		struct BtrcCycleVertex* vertex = &graph->vertices[i];
-		if (vertex->root != 0) {
-			cycle_defer_exit(exits, cycle_construction_drop(context, -1, (void*)0, vertex->object, vertex->live));
+	for vertex in Span(graph->vertices, (size_t)graph->vertex_count) {
+		if (vertex.root != 0) {
+			cycle_defer_exit(exits, cycle_drop_partial(graph, -1, null, vertex.object, vertex.live));
 		}
 	}
 	for (int i = 0; i < graph->vertex_count; i++) {
@@ -730,8 +788,8 @@ void cycle_construction_reclaim(struct BtrcCycleGraph* graph, struct BtrcCycleCu
 		if (cycle_construction_dead(vertex->object, vertex->live) != 0) { forget_suspect(vertex->object); }
 		else { vertex->live = 1; }
 	}
-	for (int i = 0; i < cursor->unreachable; i++) {
-		struct BtrcCycleVertex* vertex = &graph->vertices[graph->queue[i]];
+	for index in Span(graph->queue, (size_t)cursor->unreachable) {
+		struct BtrcCycleVertex* vertex = &graph->vertices[index];
 		if (vertex->live != 1) { cycle_enqueue_partial(vertex->object, vertex->root); }
 	}
 }
@@ -740,7 +798,6 @@ void cycle_construction_reclaim(struct BtrcCycleGraph* graph, struct BtrcCycleCu
 @noThrow void cycle_dispose_prepare(void* context, int count);
 @noThrow void cycle_snapshot_enter(const int* depth, int threaded);
 @noThrow int cycle_locked_threaded();
-@noThrow void cycle_gate_lock();
 @noThrow void cycle_snapshot_leave();
 
 @noThrow
@@ -750,7 +807,7 @@ void cycle_dispose_snapshot(const int* depth, void* context, struct BtrcCycleGra
 	cycle_dispose_prepare(context, count);
 	cycle_construction_plan(graph, cursor, context, roots, count);
 	cycle_gate_lock();
-	cycle_construction_reclaim(graph, cursor, context, exits);
+	cycle_construction_reclaim(graph, cursor, exits);
 	cycle_leave_gate(0);
 	cycle_snapshot_leave();
 }

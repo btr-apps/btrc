@@ -80,6 +80,16 @@ _RUNTIME_GENERIC_TYPES = {
 _FnPtrSignature = tuple[str, tuple[str, ...]]
 
 
+def fixed_atomic_lock_free(base: str) -> str:
+    """Select the C11 family for the target typedef, independent of host widths."""
+    if base not in ("uint32_t", "uint64_t"):
+        raise CodegenError(f"Unsupported fixed-width atomic payload '{base}'")
+    return (
+        f"_Generic(({base})0, unsigned int: ATOMIC_INT_LOCK_FREE, "
+        "unsigned long: ATOMIC_LONG_LOCK_FREE, unsigned long long: ATOMIC_LLONG_LOCK_FREE, default: 0)"
+    )
+
+
 class CodegenError(RuntimeError):
     """Raised when analyzed source cannot be represented by structured IR."""
 
@@ -615,7 +625,10 @@ class CTypeLowerer:
             family = "POINTER" if canonical.pointer_depth > 0 else TypeSystem.atomic_scalar_family(canonical.base)
         if family is None:
             raise CodegenError(f"Atomic payload '{spelling}' has no lock-free proof")
-        macro = IRVar(name=f"ATOMIC_{family}_LOCK_FREE")
+        if family in ("uint32_t", "uint64_t"):
+            macro = IRLiteral(text=fixed_atomic_lock_free(family))
+        else:
+            macro = IRVar(name=f"ATOMIC_{family}_LOCK_FREE")
         always = IRBinOp(left=macro, op="==", right=IRLiteral(text="2"))
         return IREnumDef(
             name=None,
@@ -1148,7 +1161,9 @@ class CTypeLowerer:
             right_name = self._session.fresh_temp("__btrc_fn_right")
             left_var = IRVar(name=left_name)
             right_var = IRVar(name=right_name)
-            pointer_type = CType(text=self.render(left_type))
+            # A const field yields a copied callback. The temporary is
+            # assigned once in operand order, so it needs writable storage.
+            pointer_type = CType(text=self.temporary_c_type(left_type))
             return IRStmtExpr(
                 stmts=[IRVarDecl(c_type=pointer_type, name=left_name), IRVarDecl(c_type=pointer_type, name=right_name)],
                 result=IRCommaExpr(
@@ -1426,6 +1441,13 @@ class CTypeLowerer:
     def canonical_value_type(self, type_expr: TypeExpr | None) -> TypeExpr | None:
         """Resolve typedefs while preserving use-site pointer and qualifiers."""
         return self.canonical_type(type_expr)
+
+    def temporary_c_type(self, type_expr: TypeExpr) -> str:
+        """Drop qualifiers on a scalar copy while preserving pointee qualifiers."""
+        canonical = self.canonical_type(type_expr)
+        if canonical is not None and canonical.pointer_depth == 0 and not canonical.is_array:
+            return self.value_storage_c_type(canonical)
+        return self.render(type_expr)
 
     def value_storage_c_type(self, type_expr: TypeExpr) -> str:
         """Return one assignable local-storage spelling for ``type_expr``."""

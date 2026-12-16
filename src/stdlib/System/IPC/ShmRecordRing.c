@@ -13,8 +13,8 @@ static int shmAttachRole(BtrcRecordRingView *view, int consumer, int doorbell) {
 	                : btrcRecordRingAttachProducer(view, pid, token, doorbell, btrcShmPlatformProcessToken);
 }
 
-static int shmRecordAbsent(void *base, size_t bytes) {
-	return bytes >= BTRC_RECORD_RING_HEADER_BYTES && atomic_load(&((BtrcRecordRingHeader *)base)->magic) == 0;
+static _Atomic uint64_t *shmRecordMagic(void *base, size_t bytes) {
+	return bytes >= BTRC_RECORD_RING_HEADER_BYTES ? &((BtrcRecordRingHeader *)base)->magic : NULL;
 }
 
 static uint32_t shmRecordBytes(BtrcRecordRingView *view) { return view->recordBytes; }
@@ -23,15 +23,20 @@ static int shmReadRecord(BtrcRecordRingView *view, char *record) {
 	return btrcRecordRingTryRead(view, record, btrcShmPlatformProcessToken);
 }
 
-static int shmSlotKind(BtrcRecordRingView *view, int index) {
+static _Atomic uint64_t *shmInactiveSlotState(BtrcRecordRingView *view, int index) {
 	BtrcRecordRingSlot *slot = index < 0 ? &view->header->consumer : &view->header->producers[index];
-	if (btrcRecordRingSlotLive(slot, btrcShmPlatformProcessToken)) { return BTRC_RECORD_SLOT_ATTACHED; }
-	return (int)(atomic_load(&slot->state) >> 32);
+	return btrcRecordRingSlotLive(slot, btrcShmPlatformProcessToken) ? NULL : &slot->state;
 }
 
-static int shmClaimWake(BtrcRecordRingView *view) {
-	return atomic_exchange(&view->header->parked, 0u) != 0u;
-}
+static _Atomic uint32_t *shmParked(BtrcRecordRingView *view) { return &view->header->parked; }
+
+struct ShmRecordEndpoint;
+static void *shmAllocate(void **mapping);
+static void *shmFinish(BtrcShmRecordRingRef ring, int error, int systemError);
+static void recordRelease(BtrcShmRecordRingRef ring);
+static struct ShmRecordEndpoint *shmEndpoint(BtrcShmRecordRingRef ring);
+static void *shmRecordBase(BtrcShmRecordRingRef ring, size_t *bytes);
+static atomic_int *shmReferences(BtrcShmRecordRingRef ring);
 
 #include "ShmRecordRingPolicy.generated.h"
 
@@ -81,66 +86,19 @@ static void *shmFinish(BtrcShmRecordRingRef ring, int error, int systemError) {
 	return NULL;
 }
 
-#include "ShmRecordPolicy.generated.h"
+static ShmRecordEndpoint *shmEndpoint(BtrcShmRecordRingRef ring) { return &ring->endpoint; }
 
-static BtrcShmRecordRingRef recordAttach(BtrcShmRecordRingRef ring, int recordBytes, int capacity, int multiProducer, int doorbell) {
-	if (ring == NULL) { return NULL; }
-	int systemError = 0;
-	int error = recordBind(&ring->endpoint, ring->mapping.base, ring->mapping.bytes, (uint32_t)recordBytes,
-	                       (uint32_t)capacity, multiProducer, doorbell, &systemError);
-	return shmFinish(ring, error, systemError);
+static void *shmRecordBase(BtrcShmRecordRingRef ring, size_t *bytes) {
+	*bytes = ring->mapping.bytes;
+	return ring->mapping.base;
 }
 
-static BtrcShmRecordRingRef recordCreate(int operation, const char *name, int recordBytes, int capacity, int multiProducer, int doorbell) {
-	size_t bytes = btrcRecordRingRegionBytes((uint32_t)recordBytes, (uint32_t)capacity);
-	return recordAttach(recordMap(operation, name, -1, bytes), recordBytes, capacity, multiProducer, doorbell);
-}
-
-BtrcShmRecordRingRef btrcShmRecordRingCreate(int recordBytes, int capacity, int multiProducer, int doorbell) {
-	return recordCreate(RECORD_CREATE_SHARED, NULL, recordBytes, capacity, multiProducer, doorbell);
-}
-
-BtrcShmRecordRingRef btrcShmRecordRingCreateNamed(const char *name, int recordBytes, int capacity, int multiProducer, int doorbell) {
-	return recordCreate(RECORD_CREATE_NAMED, name, recordBytes, capacity, multiProducer, doorbell);
-}
-
-BtrcShmRecordRingRef btrcShmRecordRingOpenNamed(const char *name, int doorbell) {
-	return recordAttach(recordMap(RECORD_OPEN_NAMED, name, -1, 0), 0, 0, 0, doorbell);
-}
-
-BtrcShmRecordRingRef btrcShmRecordRingOpenProducer(int region, int doorbell) {
-	return recordAttach(recordMap(RECORD_OPEN_SHARED, NULL, region, 0), 0, 0, 0, doorbell);
-}
-
-void btrcShmRecordRingRetain(BtrcShmRecordRingRef ring) {
-	if (ring != NULL) { atomic_fetch_add_explicit(&ring->references, 1, memory_order_relaxed); }
-}
-
-void btrcShmRecordRingClose(BtrcShmRecordRingRef ring) {
-	if (ring == NULL || atomic_fetch_sub_explicit(&ring->references, 1, memory_order_acq_rel) != 1) { return; }
-	recordDetach(&ring->endpoint);
-	recordRelease(ring);
-}
+static atomic_int *shmReferences(BtrcShmRecordRingRef ring) { return &ring->references; }
 
 int btrcShmRecordRingRegion(BtrcShmRecordRingRef ring) { return ring->mapping.descriptor; }
-int btrcShmRecordRingProducerDoorbell(BtrcShmRecordRingRef ring) { return ring->endpoint.producerBell; }
-int btrcShmRecordRingConsumerDoorbell(BtrcShmRecordRingRef ring) { return ring->endpoint.consumerBell; }
 int btrcShmRecordRingRecordBytes(BtrcShmRecordRingRef ring) { return (int)ring->view.recordBytes; }
 int btrcShmRecordRingCapacity(BtrcShmRecordRingRef ring) { return (int)(ring->view.mask + 1u); }
 int btrcShmRecordRingIsConsumer(BtrcShmRecordRingRef ring) { return ring->view.consumer; }
 int btrcShmRecordRingIsMultiProducer(BtrcShmRecordRingRef ring) { return ring->view.mode == BTRC_RECORD_RING_MULTI; }
 int btrcShmRecordRingPending(BtrcShmRecordRingRef ring) { return recordPending(&ring->view, ring->view.mask + 1u); }
 int btrcShmRecordRingEpoch(BtrcShmRecordRingRef ring) { return (int)btrcRecordRingEpoch(&ring->view); }
-int btrcShmRecordRingPeerState(BtrcShmRecordRingRef ring) { return recordPeer(&ring->endpoint); }
-
-int btrcShmRecordRingTryWrite(BtrcShmRecordRingRef ring, const char *record, int length) {
-	return recordWrite(&ring->endpoint, record, length);
-}
-int btrcShmRecordRingTryRead(BtrcShmRecordRingRef ring, char *record) {
-	return recordTryRead(&ring->endpoint, record);
-}
-int btrcShmRecordRingPrepareWait(BtrcShmRecordRingRef ring) { return recordPrepareWait(&ring->endpoint); }
-void btrcShmRecordRingAcknowledgeWake(BtrcShmRecordRingRef ring) { recordAcknowledge(&ring->endpoint); }
-int btrcShmRecordRingRead(BtrcShmRecordRingRef ring, char *record, int timeoutMilliseconds) {
-	return recordRead(&ring->endpoint, record, timeoutMilliseconds);
-}

@@ -5,6 +5,10 @@
 #include <limits.h>
 #include <string.h>
 
+#ifndef BTRC_FWD_WosOpenMode
+#define BTRC_FWD_WosOpenMode
+typedef struct WosOpenMode WosOpenMode;
+#endif
 #ifndef BTRC_FWD_WosAncestor
 #define BTRC_FWD_WosAncestor
 typedef struct WosAncestor WosAncestor;
@@ -75,6 +79,31 @@ enum {
     WS_UNSUPPORTED
 };
 
+enum {
+    WS_READ_DATA = 1,
+    WS_WRITE_DATA = 2,
+    WS_APPEND_DATA = 4,
+    WS_TRAVERSE = 32,
+    WS_DELETE = 65536,
+    WS_OPEN_EXISTING = 1,
+    WS_CREATE_NEW = 2,
+    WS_OPEN_OR_CREATE = 3,
+    WS_ANY_SHAPE = 0,
+    WS_DIRECTORY_SHAPE = 1,
+    WS_FILE_SHAPE = 2
+};
+
+enum {
+    WS_CONTROL_PATH,
+    WS_CONTROL_CHILD,
+    WS_LOG_PATH,
+    WS_DIRECTORY_PATH
+};
+
+enum {
+    WS_RECORD_CAPACITY = ((((15 + 32) + 2) + 10) + 1)
+};
+
 #ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t34_b18_6c6f6e67206c6f6e67p0n0o0a0q0k0
 #define BTRC_DECL_btrc_ZQgb8_5370616ek1t34_b18_6c6f6e67206c6f6e67p0n0o0a0q0k0
 struct btrc_ZQgb8_5370616ek1t34_b18_6c6f6e67206c6f6e67p0n0o0a0q0k0 {
@@ -107,6 +136,13 @@ struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 {
 };
 #endif
 
+struct WosOpenMode {
+    int shape;
+    int rights;
+    int disposition;
+    bool shareWrites;
+};
+
 struct WosAncestor {
     void* handle;
     long long identity[14];
@@ -134,10 +170,15 @@ struct WosEntry {
     unsigned char id[16];
 };
 
+static inline WosFailure storageStatus(int status, uint32_t nativeCode);
+static inline WosFailure storageDiagnostic(int reason, int status, uint32_t lastError);
+static inline WosOpenMode storageMode(int mode);
+static inline int storagePathHandle(void* parent, const char* name, int mode, void** output, void* error);
 static inline uint32_t storageClaim(const WosStorage* file);
 static inline int storageReject(const WosStorage* file, void* error, int reason);
 static inline int storageRelease(WosStorage* file, void* error);
 static inline bool storageSameIdentity(const long long* a, const long long* b);
+static inline int storageMatchImage(void* verified, void* observed, void* error);
 static inline int storageInspect(void* handle, long long* fields, bool directory, bool leaf, void* error);
 static inline int storageCheck(WosStorage* file, void* error);
 static inline bool storageSeparator(char value);
@@ -147,6 +188,7 @@ static inline int storageInherit(WosStorage* file, const WosStorage* directory, 
 static inline int storageMatch(void* handle, uint64_t expectedVolume, const unsigned char* expectedId, void* error);
 static inline int storageLeaf(WosStorage* file, const char* name, const WosEntry* expected, void* error);
 static inline int storageOpen(WosStorage* directory, const unsigned char* name, size_t size, uint32_t access, const WosEntry* expected, WosStorage** result, void* error);
+static inline int storageRequest(int kind, WosStorage* directory, const unsigned char* name, size_t size, uint32_t access, const WosEntry* expected, WosStorage** output, void* error);
 static inline int storagePath(WosStorage* directory, unsigned char* buffer, size_t capacity, size_t* required, void* error);
 static inline int storageIdentity(WosStorage* file, WosEntry* entry, void* error);
 static inline int storagePending(WosStorage* directory, bool restart, void* error);
@@ -154,10 +196,201 @@ static inline bool storageCloseProbe(WosStorage* directory);
 static inline int storageProbe(WosStorage* directory, unsigned char* buffer, size_t capacity, size_t* required, WosEntry* entry, void* error);
 static inline int storageNext(WosStorage* directory, uint32_t restart, unsigned char* buffer, size_t capacity, size_t* required, WosEntry* entry, void* error);
 static inline int storageTransfer(WosStorage* file, uint64_t offset, unsigned char* destination, const unsigned char* source, size_t size, size_t* transferred, bool writing, void* error);
+static inline bool storageSameRecord(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 expected, btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 received);
+static inline int storageOpenRecord(const unsigned char* path, size_t size, const unsigned char* token, uint32_t pid, WosStorage** output, void* error);
 static inline int storageFlush(WosStorage* file, void* error);
 static inline int storageDispose(WosStorage* file, uint32_t* state, unsigned int readOnly, void* error);
 static inline bool WindowsStoragePolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t34_b18_6c6f6e67206c6f6e67p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t34_b18_6c6f6e67206c6f6e67p0n0o0a0q0k0 dst, btrc_ZQgb8_5370616ek1t34_b18_6c6f6e67206c6f6e67p0n0o0a0q1k0 src);
 static inline bool WindowsStoragePolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 dst, btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 src);
+
+static inline WosFailure storageStatus(int status, uint32_t nativeCode) {
+    if (((unsigned int)nativeCode) != ((unsigned int)0U)) {
+        WosFailure __btrc_call_result_1;
+        (void)((__btrc_call_result_1 = wosFailure(BTRC_WOS_STAGE_DIRECTORY, BTRC_WOS_DOMAIN_NTSTATUS, nativeCode)));
+        return __btrc_call_result_1;
+    }
+    if (status > 0) {
+        WosFailure __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = wosNative(BTRC_WOS_STAGE_DIRECTORY, ((uint32_t)status))));
+        return __btrc_call_result_2;
+    }
+    WosFailure __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = wosArgument(BTRC_WOS_STAGE_DIRECTORY)));
+    return __btrc_call_result_3;
+}
+
+static inline WosFailure storageDiagnostic(int reason, int status, uint32_t lastError) {
+    uint32_t stage = BTRC_WOS_STAGE_DIRECTORY;
+    switch (reason) {
+        case WS_NATIVE:
+        {
+            WosFailure __btrc_call_result_1;
+            (void)((__btrc_call_result_1 = storageStatus(status, 0U)));
+            return __btrc_call_result_1;
+        }
+        case WS_LAST_ERROR:
+        {
+            WosFailure __btrc_call_result_2;
+            (void)((__btrc_call_result_2 = wosNative(stage, lastError)));
+            return __btrc_call_result_2;
+        }
+        case WS_INVALID:
+        {
+            WosFailure __btrc_call_result_3;
+            (void)((__btrc_call_result_3 = wosArgument(stage)));
+            return __btrc_call_result_3;
+        }
+        case WS_NO_MEMORY:
+        {
+            WosFailure __btrc_call_result_4;
+            (void)((__btrc_call_result_4 = wosNative(stage, BTRC_WOS_ERROR_NOT_ENOUGH_MEMORY)));
+            return __btrc_call_result_4;
+        }
+        case WS_ALLOCATION:
+        {
+            WosFailure __btrc_call_result_5;
+            (void)((__btrc_call_result_5 = wosNative(BTRC_WOS_STAGE_ALLOCATION, BTRC_WOS_ERROR_NOT_ENOUGH_MEMORY)));
+            return __btrc_call_result_5;
+        }
+        case WS_POISONED:
+        {
+            WosFailure __btrc_call_result_6;
+            (void)((__btrc_call_result_6 = wosNative(stage, BTRC_WOS_ERROR_INVALID_HANDLE)));
+            return __btrc_call_result_6;
+        }
+        case WS_SMALL:
+        {
+            WosFailure __btrc_call_result_7;
+            (void)((__btrc_call_result_7 = wosNative(stage, BTRC_WOS_ERROR_INSUFFICIENT_BUFFER)));
+            return __btrc_call_result_7;
+        }
+        case WS_MISMATCH:
+        {
+            WosFailure __btrc_call_result_8;
+            (void)((__btrc_call_result_8 = wosNative(stage, BTRC_WOS_ERROR_FILE_INVALID)));
+            return __btrc_call_result_8;
+        }
+        case WS_DELETED:
+        {
+            WosFailure __btrc_call_result_9;
+            (void)((__btrc_call_result_9 = wosNative(stage, BTRC_WOS_ERROR_DELETE_PENDING)));
+            return __btrc_call_result_9;
+        }
+        case WS_CLOSED:
+        {
+            WosFailure __btrc_call_result_10;
+            (void)((__btrc_call_result_10 = wosRefusal(stage, BTRC_WOS_ERROR_INVALID_HANDLE)));
+            return __btrc_call_result_10;
+        }
+        case WS_DISPOSED:
+        {
+            WosFailure __btrc_call_result_11;
+            (void)((__btrc_call_result_11 = wosRefusal(stage, BTRC_WOS_ERROR_DELETE_PENDING)));
+            return __btrc_call_result_11;
+        }
+        case WS_INACCESSIBLE:
+        {
+            WosFailure __btrc_call_result_12;
+            (void)((__btrc_call_result_12 = wosRefusal(stage, BTRC_WOS_ERROR_CANT_ACCESS_FILE)));
+            return __btrc_call_result_12;
+        }
+        case WS_CHANGED:
+        {
+            WosFailure __btrc_call_result_13;
+            (void)((__btrc_call_result_13 = wosRefusal(stage, BTRC_WOS_ERROR_FILE_INVALID)));
+            return __btrc_call_result_13;
+        }
+        case WS_DENIED:
+        {
+            WosFailure __btrc_call_result_14;
+            (void)((__btrc_call_result_14 = wosRefusal(stage, BTRC_WOS_ERROR_ACCESS_DENIED)));
+            return __btrc_call_result_14;
+        }
+        case WS_UNSUPPORTED:
+        {
+            WosFailure __btrc_call_result_15;
+            (void)((__btrc_call_result_15 = wosRefusal(stage, BTRC_WOS_ERROR_NOT_SUPPORTED)));
+            return __btrc_call_result_15;
+        }
+        default:
+        {
+            WosFailure __btrc_call_result_16;
+            (void)((__btrc_call_result_16 = wosRefusal(stage, ((uint32_t)status))));
+            return __btrc_call_result_16;
+        }
+    }
+}
+
+static inline WosOpenMode storageMode(int mode) {
+    WosOpenMode plan = (WosOpenMode){.shape = WS_ANY_SHAPE, .rights = 0, .disposition = WS_OPEN_EXISTING, .shareWrites = true};
+    if (mode == WS_PROBE) {
+        return plan;
+    }
+    if (((mode == WS_ANCESTOR) || (mode == WS_MKDIR)) || (mode == WS_DIRECTORY)) {
+        (void)((plan.shape = WS_DIRECTORY_SHAPE));
+        (void)((plan.rights = WS_TRAVERSE));
+        if (mode != WS_ANCESTOR) {
+            int __btrc_update_old_1;
+            int __btrc_update_rhs_2;
+            int __btrc_update_new_3;
+            (void)(((__btrc_update_old_1 = plan.rights), (__btrc_update_rhs_2 = WS_READ_DATA), (__btrc_update_new_3 = (__btrc_update_old_1 | __btrc_update_rhs_2)), (plan.rights = __btrc_update_new_3), __btrc_update_new_3));
+        }
+        if (mode == WS_MKDIR) {
+            (void)((plan.disposition = WS_OPEN_OR_CREATE));
+        }
+        return plan;
+    }
+    (void)((plan.shape = WS_FILE_SHAPE));
+    if (mode == WS_LOG) {
+        (void)((plan.rights = WS_APPEND_DATA));
+        (void)((plan.disposition = WS_OPEN_OR_CREATE));
+        return plan;
+    }
+    (void)((plan.shareWrites = false));
+    (void)((plan.rights = WS_READ_DATA));
+    if ((mode == WS_CREATE) || (mode == WS_REMOVE)) {
+        int __btrc_update_old_4;
+        int __btrc_update_rhs_5;
+        int __btrc_update_new_6;
+        (void)(((__btrc_update_old_4 = plan.rights), (__btrc_update_rhs_5 = WS_DELETE), (__btrc_update_new_6 = (__btrc_update_old_4 | __btrc_update_rhs_5)), (plan.rights = __btrc_update_new_6), __btrc_update_new_6));
+    }
+    if (mode == WS_CREATE) {
+        int __btrc_update_old_7;
+        int __btrc_update_rhs_8;
+        int __btrc_update_new_9;
+        (void)(((__btrc_update_old_7 = plan.rights), (__btrc_update_rhs_8 = WS_WRITE_DATA), (__btrc_update_new_9 = (__btrc_update_old_7 | __btrc_update_rhs_8)), (plan.rights = __btrc_update_new_9), __btrc_update_new_9));
+        (void)((plan.disposition = WS_CREATE_NEW));
+    }
+    return plan;
+}
+
+static inline int storagePathHandle(void* parent, const char* name, int mode, void** output, void* error) {
+    WosOpenMode plan = storageMode(mode);
+    void* descriptor = NULL;
+    int status = 0;
+    if (plan.disposition != WS_OPEN_EXISTING) {
+        int __btrc_call_result_1;
+        (void)((__btrc_call_result_1 = btrcWinPrivateDescriptor(((plan.shape == WS_DIRECTORY_SHAPE) ? 1 : 0), (&descriptor))));
+        (void)((status = __btrc_call_result_1));
+    }
+    void* __btrc_call_operand_2;
+    WosFailure __btrc_call_operand_3;
+    int __btrc_call_result_4;
+    int __btrc_cond_value_5;
+    if (status == 0) {
+        int __btrc_call_result_6;
+        (void)((__btrc_call_result_6 = storageNativeOpen(parent, name, plan, descriptor, output, error)));
+        __btrc_cond_value_5 = __btrc_call_result_6;
+    } else {
+        (void)((__btrc_call_operand_2 = error));
+        (void)((__btrc_call_operand_3 = storageStatus(status, 0U)));
+        (void)((__btrc_call_result_4 = wosPublish(__btrc_call_operand_2, __btrc_call_operand_3)));
+        __btrc_cond_value_5 = __btrc_call_result_4;
+    }
+    int result = __btrc_cond_value_5;
+    (void)(free(descriptor));
+    return result;
+}
 
 static inline uint32_t storageClaim(const WosStorage* file) {
     if (file == NULL) {
@@ -220,6 +453,43 @@ static inline int storageRelease(WosStorage* file, void* error) {
 
 static inline bool storageSameIdentity(const long long* a, const long long* b) {
     return ((((a[WS_VOLUME] == b[WS_VOLUME]) && (a[WS_ID] == b[WS_ID])) && (a[WS_HIGH] == b[WS_HIGH])) && (a[WS_TAG] == b[WS_TAG]));
+}
+
+static inline int storageMatchImage(void* verified, void* observed, void* error) {
+    long long expected[14];
+    long long actual[14];
+    int status = btrcWinDescribeHandle(verified, expected);
+    if (status == 0) {
+        int __btrc_call_result_1;
+        (void)((__btrc_call_result_1 = btrcWinDescribeHandle(observed, actual)));
+        (void)((status = __btrc_call_result_1));
+    }
+    if (status != 0) {
+        void* __btrc_call_operand_2;
+        WosFailure __btrc_call_operand_3;
+        int __btrc_call_result_4;
+        (void)((__btrc_call_operand_2 = error));
+        (void)((__btrc_call_operand_3 = storageStatus(status, 0U)));
+        (void)((__btrc_call_result_4 = wosPublish(__btrc_call_operand_2, __btrc_call_operand_3)));
+        return __btrc_call_result_4;
+    }
+    bool __btrc_cond_value_8;
+    __btrc_cond_value_8 = (!(!((((expected[WS_KIND] != 0LL) || (actual[WS_KIND] != 0LL)) || (expected[WS_PENDING] != 0LL)) || (actual[WS_PENDING] != 0LL))));
+    if (!__btrc_cond_value_8) {
+        bool __btrc_call_result_9;
+        (void)((__btrc_call_result_9 = storageSameIdentity(expected, actual)));
+        __btrc_cond_value_8 = (!(!(!__btrc_call_result_9)));
+    }
+    if (__btrc_cond_value_8) {
+        void* __btrc_call_operand_5;
+        WosFailure __btrc_call_operand_6;
+        int __btrc_call_result_7;
+        (void)((__btrc_call_operand_5 = error));
+        (void)((__btrc_call_operand_6 = wosRefusal(BTRC_WOS_STAGE_REFUSED, BTRC_WOS_ERROR_FILE_INVALID)));
+        (void)((__btrc_call_result_7 = wosPublish(__btrc_call_operand_5, __btrc_call_operand_6)));
+        return __btrc_call_result_7;
+    }
+    return 0;
 }
 
 static inline int storageInspect(void* handle, long long* fields, bool directory, bool leaf, void* error) {
@@ -621,6 +891,64 @@ static inline int storageOpen(WosStorage* directory, const unsigned char* name, 
     return status;
 }
 
+static inline int storageRequest(int kind, WosStorage* directory, const unsigned char* name, size_t size, uint32_t access, const WosEntry* expected, WosStorage** output, void* error) {
+    if (output != NULL) {
+        (void)(((*output) = NULL));
+    }
+    if (kind == WS_DIRECTORY_PATH) {
+        if (((unsigned int)access) > ((unsigned int)1U)) {
+            int __btrc_call_result_1;
+            (void)((__btrc_call_result_1 = storageError(error, WS_INVALID, 0, 0U)));
+            return __btrc_call_result_1;
+        }
+        (void)((access = ((((unsigned int)access) == ((unsigned int)0U)) ? WS_DIRECTORY : WS_MKDIR)));
+    } else {
+        if (kind == WS_LOG_PATH) {
+            (void)((access = WS_LOG));
+        } else {
+            if (((unsigned int)access) > ((unsigned int)WS_REMOVE)) {
+                int __btrc_call_result_2;
+                (void)((__btrc_call_result_2 = storageError(error, WS_INVALID, 0, 0U)));
+                return __btrc_call_result_2;
+            }
+        }
+    }
+    if (kind == WS_CONTROL_CHILD) {
+        bool __btrc_cond_value_4;
+        __btrc_cond_value_4 = (!(!((output == NULL) || (directory == NULL))));
+        if (!__btrc_cond_value_4) {
+            bool __btrc_call_result_5;
+            (void)((__btrc_call_result_5 = daemonPathValid(name, size)));
+            __btrc_cond_value_4 = (!(!(!__btrc_call_result_5)));
+        }
+        if (__btrc_cond_value_4 || ((expected != NULL) && (((((unsigned int)access) == ((unsigned int)WS_CREATE)) || (((unsigned int)expected->present) != ((unsigned int)1U))) || (((unsigned int)expected->kind) != ((unsigned int)0U))))) {
+            int __btrc_call_result_3;
+            (void)((__btrc_call_result_3 = storageError(error, WS_INVALID, 0, 0U)));
+            return __btrc_call_result_3;
+        }
+    } else {
+        bool __btrc_cond_value_9;
+        __btrc_cond_value_9 = (!(!(output == NULL)));
+        if (!__btrc_cond_value_9) {
+            bool __btrc_call_result_10;
+            (void)((__btrc_call_result_10 = daemonPathValid(name, size)));
+            __btrc_cond_value_9 = (!(!(!__btrc_call_result_10)));
+        }
+        if (__btrc_cond_value_9) {
+            void* __btrc_call_operand_6;
+            WosFailure __btrc_call_operand_7;
+            int __btrc_call_result_8;
+            (void)((__btrc_call_operand_6 = error));
+            (void)((__btrc_call_operand_7 = wosArgument(BTRC_WOS_STAGE_VALIDATION)));
+            (void)((__btrc_call_result_8 = wosPublish(__btrc_call_operand_6, __btrc_call_operand_7)));
+            return __btrc_call_result_8;
+        }
+    }
+    int __btrc_call_result_11;
+    (void)((__btrc_call_result_11 = storageOpen(directory, name, size, access, expected, output, error)));
+    return __btrc_call_result_11;
+}
+
 static inline int storagePath(WosStorage* directory, unsigned char* buffer, size_t capacity, size_t* required, void* error) {
     if (required != NULL) {
         (void)(((*required) = ((size_t)0)));
@@ -875,6 +1203,108 @@ static inline int storageTransfer(WosStorage* file, uint64_t offset, unsigned ch
         return __btrc_call_result_7;
     }
     return 0;
+}
+
+static inline bool storageSameRecord(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 expected, btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 received) {
+    if (received.length != expected.length) {
+        return false;
+    }
+    unsigned int difference = 0U;
+    size_t index = 0;
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 __span_1 = expected;
+    for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
+        const unsigned char value = __span_1.data[__i_2];
+        (void)(value);
+        unsigned int __btrc_update_old_9;
+        unsigned int __btrc_update_rhs_10;
+        unsigned int __btrc_update_new_11;
+        unsigned int __btrc_call_operand_3;
+        unsigned int __btrc_call_operand_7;
+        unsigned int __btrc_call_result_8;
+        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 __btrc_span_4;
+        uint64_t __btrc_span_index_5;
+        unsigned char __btrc_span_fallback_6;
+        (void)(((__btrc_update_old_9 = difference), (__btrc_update_rhs_10 = ((__btrc_call_operand_3 = ((unsigned int)value)), (__btrc_call_operand_7 = ((unsigned int)((__btrc_span_4 = received), (__btrc_span_index_5 = index), (__btrc_span_fallback_6 = ((unsigned char)0)), (((__btrc_span_4.data != NULL) && (__btrc_span_index_5 < __btrc_span_4.length)) ? __btrc_span_4.data[__btrc_span_index_5] : __btrc_span_fallback_6)))), (__btrc_call_result_8 = (__btrc_call_operand_3 ^ __btrc_call_operand_7)), __btrc_call_result_8)), (__btrc_update_new_11 = (__btrc_update_old_9 | __btrc_update_rhs_10)), (difference = __btrc_update_new_11), __btrc_update_new_11));
+        (void)((index++));
+    }
+    return (difference == 0U);
+}
+
+static inline int storageOpenRecord(const unsigned char* path, size_t size, const unsigned char* token, uint32_t pid, WosStorage** output, void* error) {
+    if (output != NULL) {
+        (void)(((*output) = NULL));
+    }
+    bool __btrc_cond_value_4;
+    __btrc_cond_value_4 = (!(!((output == NULL) || (token == NULL))));
+    if (!__btrc_cond_value_4) {
+        bool __btrc_call_result_5;
+        (void)((__btrc_call_result_5 = daemonValidPid(pid)));
+        __btrc_cond_value_4 = (!(!(!__btrc_call_result_5)));
+    }
+    if (__btrc_cond_value_4) {
+        void* __btrc_call_operand_1;
+        WosFailure __btrc_call_operand_2;
+        int __btrc_call_result_3;
+        (void)((__btrc_call_operand_1 = error));
+        (void)((__btrc_call_operand_2 = wosArgument(BTRC_WOS_STAGE_VALIDATION)));
+        (void)((__btrc_call_result_3 = wosPublish(__btrc_call_operand_1, __btrc_call_operand_2)));
+        return __btrc_call_result_3;
+    }
+    int __btrc_call_result_6;
+    (void)((__btrc_call_result_6 = storageRequest(WS_CONTROL_PATH, NULL, path, size, WS_READ, NULL, output, error)));
+    if (__btrc_call_result_6 != 0) {
+        return (-1);
+    }
+    unsigned char expected[60];
+    unsigned char received[60];
+    size_t length = daemonRecord(expected, sizeof(expected), token, pid);
+    size_t got = 0;
+    int status = 0;
+    if ((length > ((size_t)0)) && (length < sizeof(received))) {
+        int __btrc_call_result_7;
+        (void)((__btrc_call_result_7 = storageTransfer((*output), 0ULL, received, NULL, (length + ((size_t)1)), (&got), false, error)));
+        (void)((status = __btrc_call_result_7));
+    }
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 __btrc_call_operand_8;
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 __btrc_call_operand_9;
+    bool __btrc_call_result_10;
+    bool __btrc_cond_value_14;
+    __btrc_cond_value_14 = (!(!(status == 0)));
+    if (__btrc_cond_value_14) {
+        bool __btrc_cond_value_15;
+        __btrc_cond_value_15 = (!(!(((length == ((size_t)0)) || (length >= sizeof(received))) || (got != length))));
+        if (!__btrc_cond_value_15) {
+            (void)((__btrc_call_operand_8 = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0){.data = ((const unsigned char*)expected), .length = length}));
+            (void)((__btrc_call_operand_9 = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0){.data = ((const unsigned char*)received), .length = got}));
+            (void)((__btrc_call_result_10 = storageSameRecord(__btrc_call_operand_8, __btrc_call_operand_9)));
+            __btrc_cond_value_15 = (!(!(!__btrc_call_result_10)));
+        }
+        __btrc_cond_value_14 = (!(!__btrc_cond_value_15));
+    }
+    if (__btrc_cond_value_14) {
+        void* __btrc_call_operand_11;
+        WosFailure __btrc_call_operand_12;
+        int __btrc_call_result_13;
+        (void)((__btrc_call_operand_11 = error));
+        (void)((__btrc_call_operand_12 = wosRefusal(BTRC_WOS_STAGE_DIRECTORY, BTRC_WOS_ERROR_INVALID_DATA)));
+        (void)((__btrc_call_result_13 = wosPublish(__btrc_call_operand_11, __btrc_call_operand_12)));
+        (void)((status = __btrc_call_result_13));
+    }
+    (void)(bootstrapWipe(expected, sizeof(expected)));
+    (void)(bootstrapWipe(received, sizeof(received)));
+    if (status != 0) {
+        int __btrc_call_result_16;
+        (void)((__btrc_call_result_16 = storageRelease((*output), NULL)));
+        if (__btrc_call_result_16 == 0) {
+            (void)(((*output) = NULL));
+        }
+        void* __btrc_call_operand_17;
+        uint32_t __btrc_call_operand_18;
+        (void)((__btrc_call_operand_17 = error));
+        (void)((__btrc_call_operand_18 = storageClaim((*output))));
+        (void)(storageOwnership(__btrc_call_operand_17, __btrc_call_operand_18));
+    }
+    return status;
 }
 
 static inline int storageFlush(WosStorage* file, void* error) {

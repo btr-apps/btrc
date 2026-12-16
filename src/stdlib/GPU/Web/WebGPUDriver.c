@@ -105,8 +105,8 @@ EM_JS_DEPS(btrc_webgpu_driver, "$UTF8ToString,$stringToUTF8")
 /* JavaScript: the object table, the device and its resources          */
 /* ------------------------------------------------------------------ */
 
-EM_JS(void, btrcWgInstallDevice, (void), {
-	if (Module.btrcGpu) { return; }
+EM_JS(int, btrcWgInstallDevice, (void), {
+	if (Module.btrcGpu) { return 0; }
 	var G = { objects: [null], free: [] };
 	Module.btrcGpu = G;
 	G.formats = [null, "r8unorm", "rg8unorm", "rgba8unorm", "rgba8unorm-srgb", "bgra8unorm", "bgra8unorm-srgb", "rgb10a2unorm", "r16uint", "r16float", "rg16float", "rgba16float", "r32uint", "r32sint", "r32float", "rg32float", "rgba32float", "depth32float", "depth32float-stencil8"];
@@ -154,6 +154,7 @@ EM_JS(void, btrcWgInstallDevice, (void), {
 			return 1;
 		} catch (error) { return 0; }
 	};
+	return 1;
 })
 
 EM_JS(void, btrcWgInstallDeviceOpen, (void), {
@@ -226,23 +227,20 @@ EM_JS(void, btrcWgInstallDeviceOpen, (void), {
 
 EM_JS(void, btrcWgInstallResources, (void), {
 	var G = Module.btrcGpu;
-	G.bufferCreate = function(devId, size, aligned, usage, mirror, dirtyPtr, labelPtr, errorPtr) {
+	G.bufferCreate = function(devId, size, aligned, usage, mirror, transferPtr, labelPtr, errorPtr) {
 		var dev = G.get(devId);
 		if (dev.lost) { return G.fail(errorPtr, 6, dev.lost); }
-		var flags = GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST;
-		if (usage & 1) { flags |= GPUBufferUsage.STORAGE; }
-		if (usage & 2) { flags |= GPUBufferUsage.VERTEX; }
-		if (usage & 4) { flags |= GPUBufferUsage.INDEX; }
-		if (usage & 8) { flags |= GPUBufferUsage.INDIRECT; }
 		var gpu = null;
-		try { gpu = dev.device.createBuffer({ label: G.text(labelPtr), size: aligned, usage: flags }); }
+		try { gpu = dev.device.createBuffer({ label: G.text(labelPtr), size: aligned, usage: usage }); }
 		catch (error) { return G.fail(errorPtr, 4, "WebGPU: cannot create a buffer of " + size + " bytes: " + G.reason(error)); }
-		return G.put({ kind: "buffer", dev: dev, gpu: gpu, size: size, aligned: aligned, mirror: mirror, dirtyPtr: dirtyPtr, alive: true, holds: 0, doomed: false });
+		var buffer = { kind: "buffer", dev: dev, gpu: gpu, mirror: mirror, transferPtr: transferPtr, alive: true, holds: 0, doomed: false };
+		buffer.id = G.put(buffer);
+		return buffer.id;
 	};
 	/* Sends the host's changes to a mirrored buffer's bytes to the device. */
 	G.flush = function(buffer) {
 		if (!buffer.mirror) { return; }
-		var words = buffer.dirtyPtr >> 2;
+		var words = buffer.transferPtr >>> 2;
 		var begin = HEAPU32[words];
 		var end = HEAPU32[words + 1];
 		HEAPU32[words] = 0;
@@ -266,17 +264,11 @@ EM_JS(void, btrcWgInstallResources, (void), {
 	};
 	G.textureCreate = function(devId, dimension, format, width, height, depth, mips, samples, usage, depthFormat, stencil, labelPtr, errorPtr) {
 		var dev = G.get(devId);
-		var flags = 0;
-		if (usage & 1) { flags |= GPUTextureUsage.TEXTURE_BINDING; }
-		if (usage & 2) { flags |= GPUTextureUsage.STORAGE_BINDING; }
-		if (usage & 4) { flags |= GPUTextureUsage.RENDER_ATTACHMENT; }
-		if (usage & 8) { flags |= GPUTextureUsage.COPY_SRC; }
-		if (usage & 16) { flags |= GPUTextureUsage.COPY_DST; }
 		var gpu = null;
 		try {
 			gpu = dev.device.createTexture({
 				label: G.text(labelPtr), dimension: dimension === 3 ? "3d" : dimension === 4 ? "1d" : "2d", format: G.format(dev, format),
-				size: { width: width, height: height, depthOrArrayLayers: depth }, mipLevelCount: mips, sampleCount: samples, usage: flags
+				size: { width: width, height: height, depthOrArrayLayers: depth }, mipLevelCount: mips, sampleCount: samples, usage: usage
 			});
 		} catch (error) { return G.fail(errorPtr, 2, "WebGPU: cannot create the texture: " + G.reason(error)); }
 		return G.put({ kind: "texture", dev: dev, gpu: gpu, surface: null, format: format, dimension: dimension, width: width, height: height, layers: depth, mips: mips, depth: !!depthFormat, stencil: !!stencil, views: {}, holds: 0, doomed: false });
@@ -329,16 +321,22 @@ EM_JS(void, btrcWgInstallViews, (void), {
 
 EM_JS(void, btrcWgInstallPipelines, (void), {
 	var G = Module.btrcGpu;
-	/* Shader words: code, entry, name, bindings, binding count, constants,
-	 * constant count, uniform size. Binding words: slot, kind, access,
-	 * dimension, sample type, format. Constants: one double per override. */
-	G.shader = function(pointer) {
-		var at = pointer >> 2;
-		var shader = { codePtr: HEAPU32[at], entry: UTF8ToString(HEAPU32[at + 1]), name: G.text(HEAPU32[at + 2]), bindings: [], constants: {}, uniformSize: HEAPU32[at + 7] };
-		var bindings = HEAPU32[at + 3] >> 2;
+	/* Layout records are already expanded to individual WebGPU entries. */
+	G.sampleTypes = ["unfilterable-float", "float", "sint", "uint"];
+	G.storageAccess = [null, "read-only", "write-only", "read-write"];
+	G.shader = function(pointer, visibility) {
+		var at = pointer >>> 2;
+		var shader = { codePtr: HEAPU32[at], entry: UTF8ToString(HEAPU32[at + 1]), name: G.text(HEAPU32[at + 2]), entries: [], constants: {}, uniformSize: HEAPU32[at + 7], uniformSlot: HEAPU32[at + 8] | 0 };
+		var bindings = HEAPU32[at + 3] >>> 2;
 		for (var index = 0; index < HEAPU32[at + 4]; index++) {
-			var b = bindings + index * 6;
-			shader.bindings.push({ slot: HEAPU32[b], kind: HEAPU32[b + 1], access: HEAPU32[b + 2], dimension: HEAPU32[b + 3], sampleType: HEAPU32[b + 4], format: HEAPU32[b + 5] });
+			var b = bindings + index * 5;
+			var entry = { binding: HEAPU32[b], visibility: visibility };
+			var kind = HEAPU32[b + 1], type = HEAPU32[b + 2];
+			if (kind === 2) { entry.buffer = { type: type ? "storage" : "read-only-storage" }; }
+			else if (kind === 6) { entry.sampler = { type: type ? "filtering" : "non-filtering" }; }
+			else if (kind === 4) { entry.storageTexture = { access: G.storageAccess[type], format: G.formats[HEAPU32[b + 4]], viewDimension: G.viewDimensions[HEAPU32[b + 3]] }; }
+			else { entry.texture = { sampleType: G.sampleTypes[type], viewDimension: G.viewDimensions[HEAPU32[b + 3]], multisampled: !!HEAPU32[b + 4] }; }
+			shader.entries.push(entry);
 		}
 		var constants = HEAPU32[at + 5] >>> 3;
 		for (var slot = 0; slot < HEAPU32[at + 6]; slot++) {
@@ -346,31 +344,9 @@ EM_JS(void, btrcWgInstallPipelines, (void), {
 		}
 		return shader;
 	};
-	/* The bind group layout of one stage, built from its binding slots. */
-	G.group = function(dev, shader, visibility) {
-		var group = { layout: null, uniformSlot: -1, uniformSize: shader.uniformSize, entryCount: 0 };
-		var entries = [];
-		shader.bindings.forEach(function(binding) {
-			var entry = { binding: binding.slot, visibility: visibility };
-			if (binding.kind === 1) {
-				group.uniformSlot = binding.slot;
-				entry.buffer = { type: "read-only-storage" };
-			} else if (binding.kind === 2 || binding.kind === 8) {
-				entry.buffer = { type: binding.kind === 2 ? "read-only-storage" : "storage" };
-			} else if (binding.kind === 6) {
-				entry.sampler = { type: "filtering" };
-			} else if (binding.kind === 4) {
-				entry.storageTexture = { access: binding.access === 1 ? "read-only" : binding.access === 2 ? "write-only" : "read-write", format: G.formats[binding.format], viewDimension: G.viewDimensions[binding.dimension] };
-			} else {
-				var sampleType = binding.sampleType === 2 ? "sint" : binding.sampleType === 3 ? "uint" : binding.kind === 7 ? "float" : "unfilterable-float";
-				entry.texture = { sampleType: sampleType, viewDimension: G.viewDimensions[binding.dimension], multisampled: binding.dimension === 8 };
-				if (binding.kind === 5 || binding.kind === 7) { entries.push({ binding: binding.slot + 1, visibility: visibility, sampler: { type: binding.kind === 7 ? "filtering" : "non-filtering" } }); }
-			}
-			entries.push(entry);
-		});
-		group.entryCount = entries.length;
-		group.layout = dev.device.createBindGroupLayout({ entries: entries });
-		return group;
+	G.group = function(dev, shader) {
+		var layout = dev.device.createBindGroupLayout({ entries: shader.entries });
+		return { layout: layout, uniformSlot: shader.uniformSlot, uniformSize: shader.uniformSize, entryCount: shader.entries.length };
 	};
 	G.module = async function(dev, shader, errorPtr) {
 		var cached = dev.modules.get(shader.codePtr);
@@ -394,7 +370,7 @@ EM_JS(void, btrcWgInstallCompute, (void), {
 	G.computePipeline = async function(devId, shaderPtr, errorPtr) {
 		var dev = G.get(devId);
 		if (dev.lost) { return G.fail(errorPtr, 6, dev.lost); }
-		var shader = G.shader(shaderPtr);
+		var shader = G.shader(shaderPtr, GPUShaderStage.COMPUTE);
 		var module = await G.module(dev, shader, errorPtr);
 		if (!module) { return 0; }
 		dev.device.pushErrorScope("validation");
@@ -402,7 +378,7 @@ EM_JS(void, btrcWgInstallCompute, (void), {
 		var gpu = null;
 		var reason = null;
 		try {
-			group = G.group(dev, shader, GPUShaderStage.COMPUTE);
+			group = G.group(dev, shader);
 			gpu = await dev.device.createComputePipelineAsync({
 				label: shader.name, layout: dev.device.createPipelineLayout({ bindGroupLayouts: [group.layout] }),
 				compute: { module: module, entryPoint: shader.entry, constants: shader.constants }
@@ -474,9 +450,9 @@ EM_JS(void, btrcWgInstallRender, (void), {
 		var dev = G.get(devId);
 		if (dev.lost) { return G.fail(errorPtr, 6, dev.lost); }
 		var at = wordsPtr >> 2;
-		var vertex = G.shader(HEAPU32[at]);
+		var vertex = G.shader(HEAPU32[at], GPUShaderStage.VERTEX);
 		var pixelPtr = HEAPU32[at + 1];
-		var pixel = pixelPtr ? G.shader(pixelPtr) : null;
+		var pixel = pixelPtr ? G.shader(pixelPtr, GPUShaderStage.FRAGMENT) : null;
 		var parts = G.renderParts(dev, at);
 		var label = G.text(HEAPU32[at + 26]) || (vertex.name + (pixel ? " + " + pixel.name : ""));
 		var vertexModule = await G.module(dev, vertex, errorPtr);
@@ -488,7 +464,7 @@ EM_JS(void, btrcWgInstallRender, (void), {
 		var gpu = null;
 		var reason = null;
 		try {
-			pipeline.groups = pixel ? [G.group(dev, vertex, GPUShaderStage.VERTEX), G.group(dev, pixel, GPUShaderStage.FRAGMENT)] : [G.group(dev, vertex, GPUShaderStage.VERTEX)];
+			pipeline.groups = pixel ? [G.group(dev, vertex), G.group(dev, pixel)] : [G.group(dev, vertex)];
 			var layout = dev.device.createPipelineLayout({ bindGroupLayouts: pipeline.groups.map(function(g) { return g.layout; }) });
 			pipeline.empty = pipeline.groups.map(function(group) { return group.entryCount === 0 ? dev.device.createBindGroup({ layout: group.layout, entries: [] }) : null; });
 			var describe = function(stripFormat) {
@@ -556,7 +532,7 @@ EM_JS(void, btrcWgInstallBatches, (void), {
 	G.batchBegin = function(devId, errorPtr) {
 		var dev = G.get(devId);
 		if (dev.lost) { return G.fail(errorPtr, 6, dev.lost); }
-		return G.put({ kind: "batch", dev: dev, commands: [], uses: new Map(), occlusions: new Map(), held: new Set(), chunks: [], chunk: null, dedicated: [] });
+		return G.put({ kind: "batch", dev: dev, commands: [], uses: new Map(), writes: null, occlusions: new Map(), held: new Set(), chunks: [], chunk: null, dedicated: [] });
 	};
 	/* Keeps a buffer or texture the batch records alive until the batch is
 	 * discarded or its work is done, whenever the caller destroys it. */
@@ -584,24 +560,21 @@ EM_JS(void, btrcWgInstallBatches, (void), {
 		G.drop(id);
 		G.recycle(batch);
 	};
-	/* Notes that the batch names `buffer`, and that it writes [begin, end)
-	 * on the device when the range is not empty. */
+	/* Device-only buffers need a hold but no mirror bookkeeping. */
 	G.use = function(batch, buffer, begin, end) {
+		if (!buffer.mirror) { G.hold(batch, buffer); return; }
 		var use = batch.uses.get(buffer);
 		if (!use) {
-			use = { begin: 0, end: 0 };
-			batch.uses.set(buffer, use);
 			G.hold(batch, buffer);
+			use = { buffer: buffer, begin: Infinity, end: 0, explicit: false, next: null };
+			batch.uses.set(buffer, use);
 		}
-		if (end > begin) {
-			if (use.end <= use.begin) {
-				use.begin = begin;
-				use.end = end;
-			} else {
-				use.begin = Math.min(use.begin, begin);
-				use.end = Math.max(use.end, end);
-			}
+		if (end > begin && !use.explicit) {
+			if (!use.end) { use.next = batch.writes; batch.writes = use; }
+			use.begin = Math.min(use.begin, begin);
+			use.end = Math.max(use.end, end);
 		}
+		return use;
 	};
 	/* The stage packet gives the byte range and allocation, if any.
 	 * UINT32_MAX requests a dedicated buffer. */
@@ -647,22 +620,19 @@ EM_JS(void, btrcWgInstallBindings, (void), {
 			var at = header + 5 + index * 6;
 			var slot = HEAPU32[at];
 			var kind = HEAPU32[at + 1];
-			var object = G.get(HEAPU32[at + 2]);
-			if (kind === 2 || kind === 8) {
+			var id = HEAPU32[at + 2];
+			var object = G.get(id);
+			if (kind === 2) {
 				var offset = HEAPU32[at + 3];
-				G.use(batch, object, offset, kind === 8 ? offset + HEAPU32[at + 4] : offset);
+				G.use(batch, object, offset, offset + HEAPU32[at + 4]);
 				entries.push({ binding: slot, resource: { buffer: object.gpu, offset: offset, size: HEAPU32[at + 5] * 4 } });
 			} else if (kind === 6) {
-				entries.push({ binding: slot, resource: object.gpu });
+				entries.push({ binding: slot, resource: id ? object.gpu : (HEAPU32[at + 3] ? dev.linear : dev.nearest) });
 			} else {
 				G.hold(batch, object);
 				if (!views) { views = []; }
 				views.push({ entry: entries.length, texture: object, storage: kind === 4 });
 				entries.push({ binding: slot, resource: null });
-				if (kind === 5 || kind === 7) {
-					var sampler = HEAPU32[at + 3];
-					entries.push({ binding: slot + 1, resource: sampler ? G.get(sampler).gpu : kind === 7 ? dev.linear : dev.nearest });
-				}
 			}
 		}
 		return function() {
@@ -955,31 +925,14 @@ EM_JS(void, btrcWgInstallEncode, (void), {
 		batch.commands.forEach(function(command) { command(E); });
 		E.endCompute();
 		G.resolveOcclusions(E, batch, downloads);
-		/* What the commands wrote goes back to the mirrors after them. */
-		var hinted = new Set();
-		if (batch.readbackHints) {
-			batch.readbackHints.forEach(function(h) {
-				var buffer = h.buffer;
-				if (!buffer || !buffer.mirror) { return; }
-				hinted.add(buffer);
-				if (!h.length) { return; }
-				var staging = G.staging(dev, h.length);
-				E.commands().copyBufferToBuffer(buffer.gpu, h.begin, staging, 0, h.length);
-				downloads.push({ buffer: buffer, staging: staging, begin: h.begin, end: h.end, length: h.length, mapped: false });
+		if (batch.readbacks) {
+			batch.readbacks.forEach(function(copy) {
+				if (!copy.buffer.mirror) { return; }
+				copy.staging = G.staging(dev, copy.length);
+				E.commands().copyBufferToBuffer(copy.buffer.gpu, copy.offset, copy.staging, 0, copy.length);
+				downloads.push(copy);
 			});
 		}
-		batch.uses.forEach(function(use, buffer) {
-			if (!buffer.mirror || hinted.has(buffer)) { return; }
-			var limit = buffer.readbackLimit !== undefined ? buffer.readbackLimit : buffer.size;
-			var capped = Math.min(use.end, limit);
-			if (capped <= use.begin) { return; }
-			var begin = Math.floor(use.begin / 4) * 4;
-			var end = Math.min(buffer.aligned, Math.ceil(capped / 4) * 4);
-			if (end <= begin) { return; }
-			var staging = G.staging(dev, end - begin);
-			E.commands().copyBufferToBuffer(buffer.gpu, begin, staging, 0, end - begin);
-			downloads.push({ buffer: buffer, staging: staging, begin: begin, end: Math.min(buffer.size, capped), length: end - begin, mapped: false });
-		});
 		if (E.encoder) { dev.queue.submit([E.encoder.finish()]); }
 		if (E.scratch) { E.scratch.destroy(); }
 		return downloads;
@@ -1008,7 +961,7 @@ EM_JS(void, btrcWgInstallSubmit, (void), {
 				return;
 			}
 			if (!failure && download.buffer.alive) {
-				var bytes = new Uint8Array(download.staging.getMappedRange(0, download.length), 0, download.end - download.begin);
+				var bytes = new Uint8Array(download.staging.getMappedRange(0, download.length), download.begin - download.offset, download.end - download.begin);
 				HEAPU8.set(bytes, download.buffer.mirror + download.begin);
 			}
 			download.staging.unmap();
@@ -1222,10 +1175,12 @@ EM_JS(void, btrcWgInstallOcclusion, (void), {
 				while (i < slots.length && slots[i] === end) { end++; i++; }
 				var begin = start * 8;
 				var length = (end - start) * 8;
-				E.commands().resolveQuerySet(pool.gpu, start, end - start, pool.resolveBuffer, begin);
+				/* Resolve destinations must be 256-byte aligned. The immediate
+				 * staging copy frees offset zero for the next run. */
+				E.commands().resolveQuerySet(pool.gpu, start, end - start, pool.resolveBuffer, 0);
 				var staging = G.staging(batch.dev, length);
-				E.commands().copyBufferToBuffer(pool.resolveBuffer, begin, staging, 0, length);
-				downloads.push({ buffer: pool, staging: staging, begin: begin, end: begin + length, length: length, mapped: false });
+				E.commands().copyBufferToBuffer(pool.resolveBuffer, 0, staging, 0, length);
+				downloads.push({ buffer: pool, staging: staging, offset: begin, begin: begin, end: begin + length, length: length, mapped: false });
 			}
 		});
 	};
@@ -1246,7 +1201,7 @@ EM_JS(int, btrcWgDeviceLost, (int device, BtrcGpuError* error), {
 	Module.btrcGpu.fail(error, 6, dev.lost);
 	return 1;
 })
-EM_JS(int, btrcWgBufferCreate, (int device, double size, double aligned, int usage, unsigned char* mirror, uint32_t* dirty, const char* label, BtrcGpuError* error), { return Module.btrcGpu.bufferCreate(device, size, aligned, usage, mirror, dirty, label, error); })
+EM_JS(int, btrcWgBufferCreate, (int device, double size, double aligned, int usage, unsigned char* mirror, uint32_t* transfer, const char* label, BtrcGpuError* error), { return Module.btrcGpu.bufferCreate(device, size, aligned, usage, mirror, transfer, label, error); })
 EM_JS(void, btrcWgBufferDestroy, (int buffer), { Module.btrcGpu.bufferDestroy(buffer); })
 EM_JS(int, btrcWgTextureCreate, (int device, int dimension, int format, int width, int height, int depth, int mips, int samples, int usage, int depthFormat, int stencil, const char* label, BtrcGpuError* error), { return Module.btrcGpu.textureCreate(device, dimension, format, width, height, depth, mips, samples, usage, depthFormat, stencil, label, error); })
 EM_JS(void, btrcWgTextureDestroy, (int texture), { Module.btrcGpu.textureDestroy(texture); })
@@ -1284,19 +1239,32 @@ EM_JS(void, btrcWgBatchOcclusionReset, (int batch, int pool, int first, int coun
 EM_JS(void, btrcWgBatchOcclusionBegin, (int batch, int pool, int slot), { Module.btrcGpu.batchOcclusionBegin(batch, pool, slot); })
 EM_JS(void, btrcWgBatchOcclusionEnd, (int batch), { Module.btrcGpu.batchOcclusionEnd(batch); })
 
-EM_JS(void, btrcWgBufferSetReadbackLimit, (int bufferId, double limitBytes), {
-	var buffer = Module.btrcGpu.get(bufferId);
-	if (buffer) { buffer.readbackLimit = limitBytes; }
+/* Only the first write links a buffer. Drain the list synchronously without
+ * retaining the stack packet or reading IDs recycled since recording. */
+struct WgWrite;
+EM_JS(int, btrcWgTakeWrites, (int batchId, struct WgWrite* records, int capacity), {
+	var batch = Module.btrcGpu.get(batchId);
+	var count = 0, at = records >>> 2;
+	while (batch.writes && count < capacity) {
+		var use = batch.writes, buffer = use.buffer;
+		batch.writes = use.next;
+		if (use.explicit || !buffer.mirror) { continue; }
+		HEAPU32[at++] = buffer.id;
+		HEAPU32[at++] = use.begin;
+		HEAPU32[at++] = use.end;
+		HEAPU32[at++] = HEAPU32[(buffer.transferPtr >>> 2) + 2];
+		count++;
+	}
+	return count;
 })
 
-EM_JS(void, btrcWgBatchNoteReadbackRange, (int batchId, int bufferId, double begin, double end, double length), {
+EM_JS(void, btrcWgReadback, (int batchId, int bufferId, double offset, double begin, double end, double length), {
 	var G = Module.btrcGpu;
-	var batch = G.get(batchId);
-	var buffer = G.get(bufferId);
-	if (!batch || !buffer || !buffer.mirror) { return; }
-	G.hold(batch, buffer);
-	if (!batch.readbackHints) { batch.readbackHints = []; }
-	batch.readbackHints.push({ buffer: buffer, begin: begin, end: end, length: length });
+	var batch = G.get(batchId), buffer = G.get(bufferId);
+	G.use(batch, buffer, 0, 0).explicit = true;
+	if (!length) { return; }
+	if (!batch.readbacks) { batch.readbacks = []; }
+	batch.readbacks.push({ buffer: buffer, offset: offset, begin: begin, end: end, length: length, mapped: false });
 })
 
 /* ------------------------------------------------------------------ */
@@ -1318,32 +1286,6 @@ static bool wg_fail(BtrcGpuError* error, BtrcGpuStatus status, const char* forma
     return false;
 }
 
-static void wg_install(void) {
-    static bool installed = false;
-    if (installed) { return; }
-    btrcWgInstallDevice();
-    btrcWgInstallDeviceOpen();
-    btrcWgInstallResources();
-    btrcWgInstallViews();
-    btrcWgInstallPipelines();
-    btrcWgInstallCompute();
-    btrcWgInstallRenderParts();
-    btrcWgInstallRender();
-    btrcWgInstallMipmapPipeline();
-    btrcWgInstallBatches();
-    btrcWgInstallBindings();
-    btrcWgInstallCopies();
-    btrcWgInstallPasses();
-    btrcWgInstallDraws();
-    btrcWgInstallEncode();
-    btrcWgInstallSubmit();
-    btrcWgInstallFences();
-    btrcWgInstallSurfaces();
-    btrcWgInstallSurfaceConfigure();
-    btrcWgInstallOcclusion();
-    installed = true;
-}
-
 /* Every variadic call in the policy has a fixed, checked signature. */
 #define wg_format_texel_size btrc_gpu_format_texel_size
 #define wg_fail_d wg_fail
@@ -1357,6 +1299,7 @@ static void wg_install(void) {
 #define wg_fail_uuu wg_fail
 #define wg_fail_uu wg_fail
 #include "WebGPUPolicy.generated.h"
+_Static_assert(sizeof(struct WgWrite) == 4 * sizeof(uint32_t), "WebGPU write interval packet");
 #undef wg_fail_d
 #undef wg_fail_l
 #undef wg_fail_lll
@@ -1374,14 +1317,10 @@ static bool wg_available(void) {
     return wg_probe(&known);
 }
 
+/* The host callback belongs to the caller when wrapping is unsupported. */
 static BtrcGpuBuffer* wg_buffer_wrap_host(BtrcGpuDevice* device, const BtrcGpuBufferDescriptor* descriptor, void* bytes, BtrcGpuHostRelease release, void* context, BtrcGpuError* error) {
-    (void)device;
-    (void)descriptor;
-    (void)bytes;
-    (void)release;
-    (void)context;
-    wg_fail(error, BTRC_GPU_UNSUPPORTED, "WebGPU: a browser cannot share host memory with the GPU without a copy");
-    return NULL;
+    (void)device; (void)descriptor; (void)bytes; (void)release; (void)context;
+    return wg_unsupported_host_buffer(error);
 }
 
 static BtrcGpuFenceState wg_fence_state(BtrcGpuFence* fence) { return (BtrcGpuFenceState)wg_observe_fence(fence, 0, NULL); }

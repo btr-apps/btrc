@@ -1,0 +1,23 @@
+//! Each portable name fits in the 30 bytes left after the leading slash
+//! of a POSIX shared-memory name on macOS.
+
+enum { REGION_NAME_LIMIT = 30 };
+
+@noThrow
+bool regionNameByte(char c) {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+		(c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+}
+
+// The ABI supplies a terminated string. Stop at the first invalid byte
+// and inspect at most one more byte than a valid name can contain.
+@noThrow
+int btrcShmPortableName(const char* name) {
+	if (name == null) { return 0; }
+	for (int i = 0; i < REGION_NAME_LIMIT; i++) {
+		char c = name[i];
+		if (c == 0) { return i > 0 ? 1 : 0; }
+		if (!regionNameByte(c)) { return 0; }
+	}
+	return name[REGION_NAME_LIMIT] == 0 ? 1 : 0;
+}

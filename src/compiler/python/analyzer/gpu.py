@@ -2832,8 +2832,8 @@ class GpuBodyTyper:
         return GpuNode("texture", returns, values, index=receiver.index, text=op_name, extra=sampler, line=call.line)
 
     def atomic_call(self, call: CallExpr, receiver: GpuNode, name: str) -> GpuNode | None:
-        if name == "compareExchangeStrong":
-            self.plain_error("'compareExchangeStrong' is not available on a GPU Atomic", call)
+        if name in ("compareExchangeStrong", "compareExchangeWeak"):
+            self.plain_error(f"'{name}' is not available on a GPU Atomic", call)
             return None
         operation = GpuAnalyzer.ATOMIC_METHODS.get(name)
         expected = 0 if name == "load" else 1

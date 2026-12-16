@@ -4,7 +4,26 @@
 #include <stdbool.h>
 #include <limits.h>
 
+#ifndef BTRC_FWD_MidiPortRequest
+#define BTRC_FWD_MidiPortRequest
 typedef struct MidiPortRequest MidiPortRequest;
+#endif
+#ifndef BTRC_FWD_MidiBridgeFrame
+#define BTRC_FWD_MidiBridgeFrame
+typedef struct MidiBridgeFrame MidiBridgeFrame;
+#endif
+#ifndef BTRC_FWD_btrc_Span_char
+#define BTRC_FWD_btrc_Span_char
+typedef struct btrc_Span_char btrc_Span_char;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+typedef struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0;
+#endif
 
 enum {
     PORT_OK = 0,
@@ -23,6 +42,34 @@ enum {
     PORT_TEXT = 256
 };
 
+enum {
+    ANDROID_MIDI_FIELDS = 5
+};
+
+#ifndef BTRC_DECL_btrc_Span_char
+#define BTRC_DECL_btrc_Span_char
+struct btrc_Span_char {
+    char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 {
+    unsigned char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 {
+    const unsigned char* data;
+    size_t length;
+};
+#endif
+
 struct MidiPortRequest {
     const char* id;
     int input;
@@ -30,6 +77,11 @@ struct MidiPortRequest {
     BtrcMidiDeviceRow* row;
     size_t bytes;
     void* handle;
+};
+
+struct MidiBridgeFrame {
+    void* env;
+    bool attached;
 };
 
 static inline int midiPortNumber(const char* id, int* at, int limit);
@@ -45,11 +97,19 @@ static inline unsigned long long midiPortTime(unsigned long long seconds, unsign
 static inline int midiPortShortLength(int status);
 static inline int midiPortText(char* target, int at, const char* text, int limit);
 static inline int midiPortDecimal(char* target, int at, unsigned int value);
+static inline MidiBridgeFrame androidMidiEnter(void);
+static inline int androidMidiFinish(MidiBridgeFrame frame, int status);
+static inline int androidMidiStart(void);
+static inline void androidMidiStop(void);
 static inline int androidMidiRows(void* env, void* list, int count, void* inventory, const char* id, BtrcMidiDeviceRow* found);
+static inline int amRows(void* inventory, const char* id, BtrcMidiDeviceRow* found);
+static inline int amDevice(int id, void* port);
+static inline void androidMidiClose(void* device);
 static inline int midiPortConnect(MidiPortRequest* request);
 static inline void midiPortDispose(void* port, int input);
 static inline void androidMidiRead(void* port, void* owner);
 static inline int midiPortEmit(void* output, const BtrcMidiRecord* record);
+static inline btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 AMidiPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 span, size_t offset, size_t count, bool* ok);
 
 static inline int midiPortNumber(const char* id, int* at, int limit) {
     int first = (*at);
@@ -211,17 +271,68 @@ static inline int midiPortDecimal(char* target, int at, unsigned int value) {
     return at;
 }
 
+static inline MidiBridgeFrame androidMidiEnter(void) {
+    MidiBridgeFrame frame = (MidiBridgeFrame){0};
+    void* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = amEnter((&frame.attached))));
+    (void)((frame.env = __btrc_call_result_1));
+    return frame;
+}
+
+static inline int androidMidiFinish(MidiBridgeFrame frame, int status) {
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = amLeave(frame.env, frame.attached)));
+    if ((!__btrc_call_result_1) && (status == PORT_OK)) {
+        return PORT_FAILED;
+    }
+    return status;
+}
+
+static inline int androidMidiStart(void) {
+    MidiBridgeFrame frame = androidMidiEnter();
+    if (frame.env == NULL) {
+        return PORT_UNAVAILABLE;
+    }
+    bool started = amStart(frame.env);
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = amLeave(frame.env, frame.attached)));
+    return ((__btrc_call_result_1 && started) ? PORT_OK : PORT_UNAVAILABLE);
+}
+
+static inline void androidMidiStop(void) {
+    MidiBridgeFrame frame = androidMidiEnter();
+    if (frame.env == NULL) {
+        return;
+    }
+    (void)(amStopNotifications(frame.env));
+    (void)(amLeave(frame.env, frame.attached));
+    return;
+}
+
 static inline int androidMidiRows(void* env, void* list, int count, void* inventory, const char* id, BtrcMidiDeviceRow* found) {
+    if (count < 0) {
+        return PORT_FAILED;
+    }
     {
         int index = 0;
-        int __btrc_update_old_10;
-        int __btrc_update_rhs_11;
-        int __btrc_update_new_12;
-        for (; (index <= (count - 5)); ((void)((__btrc_update_old_10 = index), (__btrc_update_rhs_11 = 5), (__btrc_update_new_12 = (__btrc_update_old_10 + __btrc_update_rhs_11)), (index = __btrc_update_new_12), __btrc_update_new_12))) {
+        int __btrc_update_old_35;
+        int __btrc_update_rhs_36;
+        int __btrc_update_new_37;
+        for (; (index <= (count - ANDROID_MIDI_FIELDS)); ((void)((__btrc_update_old_35 = index), (__btrc_update_rhs_36 = ANDROID_MIDI_FIELDS), (__btrc_update_new_37 = (__btrc_update_old_35 + __btrc_update_rhs_36)), (index = __btrc_update_new_37), __btrc_update_new_37))) {
             BtrcMidiDeviceRow row = (BtrcMidiDeviceRow){0};
-            int __btrc_call_result_1;
-            (void)((__btrc_call_result_1 = amElement(env, list, index, row.id, PORT_TEXT)));
-            if (__btrc_call_result_1 == 0) {
+            void* __btrc_call_operand_1;
+            void* __btrc_call_operand_2;
+            int __btrc_call_operand_3;
+            char* __btrc_call_operand_4;
+            size_t __btrc_call_operand_5;
+            int __btrc_call_result_6;
+            (void)((__btrc_call_operand_1 = env));
+            (void)((__btrc_call_operand_2 = list));
+            (void)((__btrc_call_operand_3 = index));
+            (void)((__btrc_call_operand_4 = row.id));
+            (void)((__btrc_call_operand_5 = (btrc_Span_char){.data = row.id, .length = ((size_t)256)}.length));
+            (void)((__btrc_call_result_6 = amElement(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5)));
+            if (__btrc_call_result_6 == 0) {
                 return PORT_FAILED;
             }
             if ((id != NULL) && (strcmp(id, row.id) != 0)) {
@@ -229,30 +340,70 @@ static inline int androidMidiRows(void* env, void* list, int count, void* invent
             }
             char direction[8];
             char virtualFlag[8];
-            bool __btrc_cond_value_2;
-            bool __btrc_cond_value_3;
-            bool __btrc_cond_value_4;
-            int __btrc_call_result_5;
-            (void)((__btrc_call_result_5 = amElement(env, list, (index + 1), row.name, PORT_TEXT)));
-            __btrc_cond_value_4 = (!(!(__btrc_call_result_5 == 0)));
-            if (!__btrc_cond_value_4) {
-                int __btrc_call_result_6;
-                (void)((__btrc_call_result_6 = amElement(env, list, (index + 2), row.manufacturer, PORT_TEXT)));
-                __btrc_cond_value_4 = (!(!(__btrc_call_result_6 == 0)));
+            void* __btrc_call_operand_7;
+            void* __btrc_call_operand_8;
+            int __btrc_call_operand_9;
+            char* __btrc_call_operand_10;
+            size_t __btrc_call_operand_11;
+            int __btrc_call_result_12;
+            void* __btrc_call_operand_13;
+            void* __btrc_call_operand_14;
+            int __btrc_call_operand_15;
+            char* __btrc_call_operand_16;
+            size_t __btrc_call_operand_17;
+            int __btrc_call_result_18;
+            void* __btrc_call_operand_19;
+            void* __btrc_call_operand_20;
+            int __btrc_call_operand_21;
+            char* __btrc_call_operand_22;
+            size_t __btrc_call_operand_23;
+            int __btrc_call_result_24;
+            void* __btrc_call_operand_25;
+            void* __btrc_call_operand_26;
+            int __btrc_call_operand_27;
+            char* __btrc_call_operand_28;
+            size_t __btrc_call_operand_29;
+            int __btrc_call_result_30;
+            bool __btrc_cond_value_31;
+            bool __btrc_cond_value_32;
+            bool __btrc_cond_value_33;
+            (void)((__btrc_call_operand_7 = env));
+            (void)((__btrc_call_operand_8 = list));
+            (void)((__btrc_call_operand_9 = (index + 1)));
+            (void)((__btrc_call_operand_10 = row.name));
+            (void)((__btrc_call_operand_11 = (btrc_Span_char){.data = row.name, .length = ((size_t)256)}.length));
+            (void)((__btrc_call_result_12 = amElement(__btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11)));
+            __btrc_cond_value_33 = (!(!(__btrc_call_result_12 == 0)));
+            if (!__btrc_cond_value_33) {
+                (void)((__btrc_call_operand_13 = env));
+                (void)((__btrc_call_operand_14 = list));
+                (void)((__btrc_call_operand_15 = (index + 2)));
+                (void)((__btrc_call_operand_16 = row.manufacturer));
+                (void)((__btrc_call_operand_17 = (btrc_Span_char){.data = row.manufacturer, .length = ((size_t)256)}.length));
+                (void)((__btrc_call_result_18 = amElement(__btrc_call_operand_13, __btrc_call_operand_14, __btrc_call_operand_15, __btrc_call_operand_16, __btrc_call_operand_17)));
+                __btrc_cond_value_33 = (!(!(__btrc_call_result_18 == 0)));
             }
-            __btrc_cond_value_3 = (!(!__btrc_cond_value_4));
-            if (!__btrc_cond_value_3) {
-                int __btrc_call_result_7;
-                (void)((__btrc_call_result_7 = amElement(env, list, (index + 3), direction, 8)));
-                __btrc_cond_value_3 = (!(!(__btrc_call_result_7 == 0)));
+            __btrc_cond_value_32 = (!(!__btrc_cond_value_33));
+            if (!__btrc_cond_value_32) {
+                (void)((__btrc_call_operand_19 = env));
+                (void)((__btrc_call_operand_20 = list));
+                (void)((__btrc_call_operand_21 = (index + 3)));
+                (void)((__btrc_call_operand_22 = direction));
+                (void)((__btrc_call_operand_23 = (btrc_Span_char){.data = direction, .length = ((size_t)8)}.length));
+                (void)((__btrc_call_result_24 = amElement(__btrc_call_operand_19, __btrc_call_operand_20, __btrc_call_operand_21, __btrc_call_operand_22, __btrc_call_operand_23)));
+                __btrc_cond_value_32 = (!(!(__btrc_call_result_24 == 0)));
             }
-            __btrc_cond_value_2 = (!(!__btrc_cond_value_3));
-            if (!__btrc_cond_value_2) {
-                int __btrc_call_result_8;
-                (void)((__btrc_call_result_8 = amElement(env, list, (index + 4), virtualFlag, 8)));
-                __btrc_cond_value_2 = (!(!(__btrc_call_result_8 == 0)));
+            __btrc_cond_value_31 = (!(!__btrc_cond_value_32));
+            if (!__btrc_cond_value_31) {
+                (void)((__btrc_call_operand_25 = env));
+                (void)((__btrc_call_operand_26 = list));
+                (void)((__btrc_call_operand_27 = (index + 4)));
+                (void)((__btrc_call_operand_28 = virtualFlag));
+                (void)((__btrc_call_operand_29 = (btrc_Span_char){.data = virtualFlag, .length = ((size_t)8)}.length));
+                (void)((__btrc_call_result_30 = amElement(__btrc_call_operand_25, __btrc_call_operand_26, __btrc_call_operand_27, __btrc_call_operand_28, __btrc_call_operand_29)));
+                __btrc_cond_value_31 = (!(!(__btrc_call_result_30 == 0)));
             }
-            if (__btrc_cond_value_2) {
+            if (__btrc_cond_value_31) {
                 return PORT_FAILED;
             }
             (void)((row.input = ((strcmp(direction, "in") == 0) ? 1 : 0)));
@@ -262,14 +413,75 @@ static inline int androidMidiRows(void* env, void* list, int count, void* invent
                 (void)(((*found) = row));
                 return PORT_OK;
             }
-            int __btrc_call_result_9;
-            (void)((__btrc_call_result_9 = midiPortAppend(inventory, (&row))));
-            if (__btrc_call_result_9 != PORT_OK) {
+            int __btrc_call_result_34;
+            (void)((__btrc_call_result_34 = midiPortAppend(inventory, (&row))));
+            if (__btrc_call_result_34 != PORT_OK) {
                 return PORT_FAILED;
             }
         }
     }
     return ((id == NULL) ? PORT_OK : PORT_MISSING);
+}
+
+static inline int amRows(void* inventory, const char* id, BtrcMidiDeviceRow* found) {
+    MidiBridgeFrame frame = androidMidiEnter();
+    if (frame.env == NULL) {
+        return PORT_UNAVAILABLE;
+    }
+    int count = 0;
+    void* list = amList(frame.env, (&count));
+    int __btrc_cond_value_1;
+    if (list == NULL) {
+        __btrc_cond_value_1 = PORT_UNAVAILABLE;
+    } else {
+        int __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = androidMidiRows(frame.env, list, count, inventory, id, found)));
+        __btrc_cond_value_1 = __btrc_call_result_2;
+    }
+    int status = __btrc_cond_value_1;
+    int __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = androidMidiFinish(frame, status)));
+    return __btrc_call_result_3;
+}
+
+static inline int amDevice(int id, void* port) {
+    MidiBridgeFrame frame = androidMidiEnter();
+    if (frame.env == NULL) {
+        return PORT_UNAVAILABLE;
+    }
+    void* device = amOpen(frame.env, id);
+    int status = PORT_MISSING;
+    if (device != NULL) {
+        (void)((status = PORT_FAILED));
+        bool __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = amRetain(frame.env, port, device)));
+        if (!__btrc_call_result_2) {
+            (void)(amClose(frame.env, device));
+        } else {
+            bool __btrc_call_result_1;
+            (void)((__btrc_call_result_1 = amBind(frame.env, port)));
+            if (__btrc_call_result_1) {
+                (void)((status = PORT_OK));
+            }
+        }
+    }
+    int __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = androidMidiFinish(frame, status)));
+    return __btrc_call_result_3;
+}
+
+static inline void androidMidiClose(void* device) {
+    if (device == NULL) {
+        return;
+    }
+    MidiBridgeFrame frame = androidMidiEnter();
+    if (frame.env == NULL) {
+        return;
+    }
+    (void)(amClose(frame.env, device));
+    (void)(amDrop(frame.env, device));
+    (void)(amLeave(frame.env, frame.attached));
+    return;
 }
 
 static inline int midiPortConnect(MidiPortRequest* request) {
@@ -324,35 +536,35 @@ static inline int midiPortConnect(MidiPortRequest* request) {
     if (status != PORT_OK) {
         return status;
     }
-    int __btrc_call_result_7;
-    (void)((__btrc_call_result_7 = amConnect(request->handle, number, input)));
-    if (__btrc_call_result_7 == 0) {
-        return ((input != 0) ? PORT_FAILED : PORT_BUSY);
+    if (input == 0) {
+        bool __btrc_call_result_7;
+        (void)((__btrc_call_result_7 = amSendPort(request->handle, number)));
+        return (__btrc_call_result_7 ? PORT_OK : PORT_BUSY);
     }
-    bool __btrc_cond_value_8;
-    __btrc_cond_value_8 = (!(!(input != 0)));
-    if (__btrc_cond_value_8) {
-        int __btrc_call_result_9;
-        (void)((__btrc_call_result_9 = amReader(request->handle, request->owner)));
-        __btrc_cond_value_8 = (!(!(__btrc_call_result_9 != 0)));
-    }
-    if (__btrc_cond_value_8) {
+    bool __btrc_call_result_8;
+    (void)((__btrc_call_result_8 = amReceivePort(request->handle, number)));
+    if (!__btrc_call_result_8) {
         return PORT_FAILED;
     }
-    return PORT_OK;
+    int __btrc_call_result_9;
+    (void)((__btrc_call_result_9 = amReader(request->handle, request->owner)));
+    return ((__btrc_call_result_9 == 0) ? PORT_OK : PORT_FAILED);
 }
 
 static inline void midiPortDispose(void* port, int input) {
     if (input != 0) {
         (void)(amStop(port));
     }
-    (void)(amRelease(port));
+    void* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = amRelease(port)));
+    (void)(androidMidiClose(__btrc_call_result_1));
     (void)(free(port));
     return;
 }
 
 static inline void androidMidiRead(void* port, void* owner) {
     unsigned char bytes[1024];
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 buffer = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = bytes, .length = ((size_t)1024)};
     while (1) {
         int __btrc_call_result_4;
         (void)((__btrc_call_result_4 = amStopping(port)));
@@ -363,11 +575,11 @@ static inline void androidMidiRead(void* port, void* owner) {
             size_t count = 0;
             int64_t stamp = 0;
             int __btrc_call_result_3;
-            (void)((__btrc_call_result_3 = amRead(port, bytes, ((size_t)1024), (&count), (&stamp))));
+            (void)((__btrc_call_result_3 = amRead(port, bytes, buffer.length, (&count), (&stamp))));
             if (__btrc_call_result_3 == 0) {
                 (void)(amIdle());
             } else {
-                if ((count > ((size_t)0)) && (count <= ((size_t)1024))) {
+                if ((count > ((size_t)0)) && (count <= buffer.length)) {
                     unsigned long long __btrc_cond_value_1;
                     if (stamp > ((int64_t)0)) {
                         __btrc_cond_value_1 = ((unsigned long long)stamp);
@@ -389,7 +601,32 @@ static inline int midiPortEmit(void* output, const BtrcMidiRecord* record) {
     if ((record == NULL) || (record->length == 0U)) {
         return PORT_OK;
     }
-    int __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = amSend(output, record->bytes, ((size_t)record->length))));
-    return ((__btrc_call_result_1 < 0) ? PORT_FAILED : PORT_OK);
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 __btrc_call_operand_1;
+    int __btrc_call_operand_2;
+    size_t __btrc_call_operand_3;
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 __btrc_call_result_4;
+    (void)((__btrc_call_operand_1 = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0){.data = record->bytes, .length = ((size_t)16)}));
+    (void)((__btrc_call_operand_2 = 0));
+    (void)((__btrc_call_operand_3 = ((size_t)record->length)));
+    (void)((__btrc_call_result_4 = AMidiPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, NULL)));
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 payload = __btrc_call_result_4;
+    if (payload.length == ((size_t)0)) {
+        return PORT_INVALID;
+    }
+    int __btrc_call_result_5;
+    (void)((__btrc_call_result_5 = amSend(output, record->bytes, payload.length)));
+    return ((__btrc_call_result_5 < 0) ? PORT_FAILED : PORT_OK);
+}
+
+static inline btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 AMidiPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 span, size_t offset, size_t count, bool* ok) {
+    if ((((span.data == NULL) && (span.length != 0)) || (offset > span.length)) || (count > (span.length - offset))) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = count};
 }

@@ -3,11 +3,39 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <limits.h>
+#include <string.h>
+
+#ifndef BTRC_FWD_btrc_Span_char
+#define BTRC_FWD_btrc_Span_char
+typedef struct btrc_Span_char btrc_Span_char;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0;
+#endif
+
+#ifndef BTRC_DECL_btrc_Span_char
+#define BTRC_DECL_btrc_Span_char
+struct btrc_Span_char {
+    char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 {
+    const char* data;
+    size_t length;
+};
+#endif
 
 static inline char* shellDestination(const unsigned short* path);
-static inline char* shellFailure(unsigned int code);
+static inline char* shellFailure(unsigned int code, const char* prefix);
 static inline const char* shellRecycle(void* host, const unsigned short* path, char** message, int aborted);
 static inline const char* shellMove(const char* path, void* result);
+static inline bool ShellTrashPolicy___btrc_span_copy_from_btrc_Span_char(btrc_Span_char dst, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 src);
+static inline btrc_Span_char ShellTrashPolicy___btrc_span_try_slice_from_btrc_Span_char(btrc_Span_char span, size_t offset, bool* ok);
 
 static inline char* shellDestination(const unsigned short* path) {
     int bytes = shellUtf8(path, ((char*)0), 0);
@@ -33,19 +61,38 @@ static inline char* shellDestination(const unsigned short* path) {
     return text;
 }
 
-static inline char* shellFailure(unsigned int code) {
-    char* message = ((char*)malloc(((size_t)64)));
-    bool __btrc_cond_value_1;
-    __btrc_cond_value_1 = (!(!(message != NULL)));
-    if (__btrc_cond_value_1) {
-        int __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = shellMessage(message, ((size_t)64), code)));
-        __btrc_cond_value_1 = (!(!(__btrc_call_result_2 < 0)));
-    }
-    if (__btrc_cond_value_1) {
-        (void)(free(message));
+static inline char* shellFailure(unsigned int code, const char* prefix) {
+    const char* __btrc_call_operand_1;
+    size_t __btrc_call_operand_2;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_result_3;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 label = ((__btrc_call_operand_1 = prefix), (__btrc_call_operand_2 = strlen(prefix)), (__btrc_call_result_3 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = __btrc_call_operand_1, .length = __btrc_call_operand_2}), __btrc_call_result_3);
+    size_t capacity = (label.length + ((size_t)10));
+    if (capacity < label.length) {
         return ((char*)0);
     }
+    char* message = ((char*)malloc(capacity));
+    if (message == NULL) {
+        return ((char*)0);
+    }
+    btrc_Span_char output = (btrc_Span_char){.data = message, .length = capacity};
+    (void)(ShellTrashPolicy___btrc_span_copy_from_btrc_Span_char(output, label));
+    btrc_Span_char suffix = ShellTrashPolicy___btrc_span_try_slice_from_btrc_Span_char(output, label.length, NULL);
+    {
+        size_t i = 8;
+        for (; (i > ((size_t)0)); ((void)(i--))) {
+            int digit = ((int)(code & 15U));
+            btrc_Span_char __btrc_span_4;
+            size_t __btrc_span_index_5;
+            (void)(((__btrc_span_4 = suffix), (__btrc_span_index_5 = (i - ((size_t)1))), (((__btrc_span_4.data != NULL) && (__btrc_span_index_5 < __btrc_span_4.length)) ? ((__btrc_span_4.data[__btrc_span_index_5] = ((char)((digit < 10) ? (((int)'0') + digit) : ((((int)'a') + digit) - 10)))), true) : false)));
+            (void)((code = (code >> 4)));
+        }
+    }
+    btrc_Span_char __btrc_span_6;
+    size_t __btrc_span_index_7;
+    (void)(((__btrc_span_6 = suffix), (__btrc_span_index_7 = 8), (((__btrc_span_6.data != NULL) && (__btrc_span_index_7 < __btrc_span_6.length)) ? ((__btrc_span_6.data[__btrc_span_index_7] = ')'), true) : false)));
+    btrc_Span_char __btrc_span_8;
+    size_t __btrc_span_index_9;
+    (void)(((__btrc_span_8 = suffix), (__btrc_span_index_9 = 9), (((__btrc_span_8.data != NULL) && (__btrc_span_index_9 < __btrc_span_8.length)) ? ((__btrc_span_8.data[__btrc_span_index_9] = ((char)0)), true) : false)));
     return message;
 }
 
@@ -97,7 +144,7 @@ static inline const char* shellRecycle(void* host, const unsigned short* path, c
         return ((const char*)0);
     }
     char* __btrc_call_result_7;
-    (void)((__btrc_call_result_7 = shellFailure(((unsigned int)status))));
+    (void)((__btrc_call_result_7 = shellFailure(((unsigned int)status), "IFileOperation failed (HRESULT 0x")));
     (void)(((*message) = __btrc_call_result_7));
     return "The shell could not recycle the item";
 }
@@ -150,4 +197,31 @@ static inline const char* shellMove(const char* path, void* result) {
         return "Could not start the shell recycle operation";
     }
     return ((const char*)0);
+}
+
+static inline bool ShellTrashPolicy___btrc_span_copy_from_btrc_Span_char(btrc_Span_char dst, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 src) {
+    if ((((dst.data == NULL) && (dst.length != 0)) || ((src.data == NULL) && (src.length != 0))) || (src.length > dst.length)) {
+        return false;
+    }
+    if (src.length == 0) {
+        return true;
+    }
+    if (src.length > (((size_t)(-1)) / sizeof(char))) {
+        return false;
+    }
+    (void)(memmove(dst.data, src.data, (src.length * sizeof(char))));
+    return true;
+}
+
+static inline btrc_Span_char ShellTrashPolicy___btrc_span_try_slice_from_btrc_Span_char(btrc_Span_char span, size_t offset, bool* ok) {
+    if (((span.data == NULL) && (span.length != 0)) || (offset > span.length)) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_Span_char){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_Span_char){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = (span.length - offset)};
 }

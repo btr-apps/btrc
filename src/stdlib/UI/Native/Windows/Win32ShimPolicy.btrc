@@ -6,6 +6,7 @@ struct BtrcShimWindow {
 	struct BtrcShimWindow* next;
 	unsigned int id;
 	void* handle;
+	void* content;
 	int width;
 	int height;
 	int minimumWidth;
@@ -36,11 +37,11 @@ struct BtrcShimWindow {
 	unsigned long long displayFrameSeq;
 };
 
+@noThrow struct BtrcShimWindow* btrcWinFirstWindow();
 @noThrow void* calloc(size_t count, size_t width);
 @noThrow void* malloc(size_t bytes);
 @noThrow void* realloc(void* ptr, size_t bytes);
 @noThrow void free(void* ptr);
-@noThrow void* memcpy(void* dst, const void* src, size_t bytes);
 @noThrow size_t strlen(const char* text);
 @noThrow bool btrcWinPush(const struct BtrcShimEvent* event, const char* text);
 @noThrow unsigned int btrcShimModState();
@@ -48,12 +49,11 @@ struct BtrcShimWindow {
 @noThrow bool btrcShimPushWake();
 @noThrow int MultiByteToWideChar(unsigned int codePage, unsigned int flags, const char* text, int bytes, unsigned short* output, int units);
 @noThrow int WideCharToMultiByte(unsigned int codePage, unsigned int flags, const unsigned short* text, int units, char* output, int bytes, const char* fallback, int* used);
-@noThrow void btrcShimWindowSetSize(struct BtrcShimWindow* window, int width, int height);
 @noThrow void btrcWinLockBegin(struct BtrcShimWindow* window);
 @noThrow void btrcWinLockEnd(bool report, int reason);
 @noThrow void btrcWinGrabBegin(struct BtrcShimWindow* window);
 @noThrow void btrcWinGrabEnd(bool report, int reason);
-@noThrow void btrcWinResized(struct BtrcShimWindow* window);
+@noThrow void btrcWinViewsResized(struct BtrcShimWindow* window);
 @noThrow void winLiveResize(struct BtrcShimWindow* window);
 @noThrow bool btrcWinPumpOne();
 @noThrow int btrcWinPop(struct BtrcShimEvent* out);
@@ -312,10 +312,8 @@ int winFileConfigure(struct WinFileSelection* file, int mode, const char* title,
 
 @noThrow
 void winFileClearPaths(struct WinFileSelection* file) {
-	while (file->pathCount > 0) {
-		file->pathCount--;
-		free(file->paths[file->pathCount]);
-	}
+	for path in Span(file->paths, (size_t)file->pathCount) { free(path); }
+	file->pathCount = 0;
 }
 
 @noThrow
@@ -356,8 +354,10 @@ int winFileResult(struct WinFileSelection* file, bool cancelled, bool collected)
 
 @noThrow
 const char* winFilePath(const struct WinFileSelection* file, int index) {
-	if (index < 0 || index >= file->pathCount) { return ""; }
-	return file->paths[index];
+	if (index < 0) { return ""; }
+	char* path = Span(file->paths, (size_t)file->pathCount).getOr((size_t)index, (char*)null);
+	if (path == null) { return ""; }
+	return path;
 }
 
 @noThrow
@@ -429,7 +429,12 @@ bool winFilterRow(struct WinFilters* filters, const char* line, size_t length) {
 				if (used != (size_t)0) { pattern[used++] = ';'; }
 				pattern[used++] = '*';
 				pattern[used++] = '.';
-				memcpy(pattern + used, line + start, bytes);
+				if (!Span(pattern + used, bytes).copyFrom(Span(line + start, bytes))) {
+					free(label);
+					free(pattern);
+					free(extension);
+					return false;
+				}
 				used += bytes;
 			}
 			cursor++;
@@ -476,17 +481,6 @@ void winApplyFilters(void* picker, const char* filters, bool save) {
 	free(list.firstExtension);
 	winDropFilterNames(Span(list.items, (size_t)list.count));
 	free(list.items);
-}
-
-// Dialog labels use ASCII unit separators. The caller owns each copy.
-@noThrow
-char* winButtonLabel(const char** next) {
-	const char* start = *next;
-	size_t length = (size_t)0;
-	while (start[length] != 0 && start[length] != 31) { length++; }
-	if (start[length] == 0) { *next = null; }
-	else { *next = start + length + (size_t)1; }
-	return winCopyRange(start, length);
 }
 
 // The window list is owned by the thread which dispatches native messages.
@@ -544,7 +538,7 @@ int winWindowCount(struct BtrcShimWindow* first) {
 }
 
 @noThrow
-void winMinimumSize(struct BtrcShimWindow* window, int width, int height) {
+void btrcShimWindowSetMinimumSize(struct BtrcShimWindow* window, int width, int height) {
 	window->minimumWidth = width;
 	window->minimumHeight = height;
 	int w = window->width < width ? width : window->width;
@@ -572,7 +566,8 @@ void winModeEvent(struct BtrcShimWindow* window, int mode, bool on, int reason) 
 }
 
 @noThrow
-bool winSupportsMode(int mode) {
+bool btrcShimWindowSupportsMode(struct BtrcShimWindow* window, int mode) {
+	(void)window;
 	return mode == BTRC_SHIM_WINDOW_MODE_FULL_SCREEN || mode == BTRC_SHIM_WINDOW_MODE_POINTER_LOCK ||
 		mode == BTRC_SHIM_WINDOW_MODE_KEYBOARD_GRAB;
 }
@@ -637,6 +632,67 @@ void winSizeMove(struct BtrcShimWindow* window, bool moving) {
 	winWindowEvent(window, moving ? BTRC_SHIM_EVENT_WINDOW_LIVE_RESIZE_START : BTRC_SHIM_EVENT_WINDOW_LIVE_RESIZE_END);
 }
 
+struct WinScreenRect {
+	int left;
+	int top;
+	int right;
+	int bottom;
+};
+
+struct WinExtent {
+	int width;
+	int height;
+};
+
+enum { WIN_SWP_NOSIZE = 1, WIN_SWP_NOMOVE = 2, WIN_SWP_NOZORDER = 4, WIN_SWP_NOACTIVATE = 16 };
+@noThrow unsigned int GetDpiForSystem();
+@noThrow double btrcWinScale(void* handle);
+@noThrow bool winReadBounds(void* handle, bool client, struct WinScreenRect* rect);
+@noThrow int MoveWindow(void* handle, int x, int y, int width, int height, int repaint);
+@noThrow int SetWindowPos(void* handle, void* after, int x, int y, int width, int height, unsigned int flags);
+@noThrow struct WinExtent winAdjustFrame(void* handle, unsigned int dpi, int width, int height, bool initial, bool minimum);
+@noThrow void winSetMinimum(intptr_t limits, struct WinExtent frame);
+
+// Creation starts at the system DPI. Once a handle exists the monitor
+// determines the scale. Minimum tracking sizes truncate fractional pixels.
+@noThrow
+struct WinExtent winFrame(void* handle, int width, int height, bool initial, bool minimum) {
+	unsigned int dpi = handle == null ? GetDpiForSystem() : GetDpiForWindow(handle);
+	if (dpi == 0U) { dpi = 96U; }
+	double scale = winDensity(dpi);
+	double rounding = minimum ? 0.0 : 0.5;
+	return winAdjustFrame(handle, dpi, (int)((double)width * scale + rounding),
+		(int)((double)height * scale + rounding), initial, minimum);
+}
+
+@noThrow
+void winSizeFrame(void* handle, int width, int height, bool initial) {
+	struct WinExtent frame = winFrame(handle, width, height, initial, false);
+	SetWindowPos(handle, null, 0, 0, frame.width, frame.height,
+		(unsigned int)(WIN_SWP_NOMOVE | WIN_SWP_NOZORDER | WIN_SWP_NOACTIVATE));
+}
+
+@noThrow
+struct WinExtent winClientExtent(void* handle) {
+	struct WinScreenRect rect = {};
+	struct WinExtent size = {};
+	if (winReadBounds(handle, true, &rect)) {
+		size.width = rect.right - rect.left;
+		size.height = rect.bottom - rect.top;
+	}
+	return size;
+}
+
+@noThrow
+int btrcShimWindowPixelWidth(struct BtrcShimWindow* window) {
+	return winClientExtent(window->handle).width;
+}
+
+@noThrow
+int btrcShimWindowPixelHeight(struct BtrcShimWindow* window) {
+	return winClientExtent(window->handle).height;
+}
+
 @noThrow
 void winSizeChanged(struct BtrcShimWindow* window, bool minimized) {
 	if (minimized != window->minimized) {
@@ -644,7 +700,14 @@ void winSizeChanged(struct BtrcShimWindow* window, bool minimized) {
 		winWindowEvent(window, minimized ? BTRC_SHIM_EVENT_WINDOW_MINIMIZED : BTRC_SHIM_EVENT_WINDOW_RESTORED);
 	}
 	if (minimized) { return; }
-	btrcWinResized(window);
+	struct WinScreenRect client = {};
+	if (!winReadBounds(window->handle, true, &client)) { return; }
+	int width = client.right - client.left;
+	int height = client.bottom - client.top;
+	double scale = btrcWinScale(window->handle);
+	if (window->content != null) { MoveWindow(window->content, 0, 0, width, height, 0); }
+	btrcWinViewsResized(window);
+	winClientSize(window, width, height, scale);
 	if (window->inSizeMove && !window->programmaticResize && window->width > 0 && window->height > 0) {
 		winLiveResize(window);
 	}
@@ -807,16 +870,6 @@ int winInputModality(bool touch, bool pointer) {
 	return touch ? (pointer ? 2 : 1) : 0;
 }
 
-// Divide out whole seconds first to keep the counter conversion in range.
-@noThrow
-@realtime
-unsigned long long winTicksNs(long long counter, long long frequency) {
-	uint64_t ticks = (uint64_t)counter;
-	uint64_t rate = (uint64_t)frequency;
-	if (rate == 0) { return 0ULL; }
-	return ticks / rate * 1000000000ULL + ticks % rate * 1000000000ULL / rate;
-}
-
 enum { WIN_FALLBACK_MILLIHERTZ = 120000 };
 
 @noThrow
@@ -860,16 +913,16 @@ void winDisplayFrame(struct BtrcShimWindow* window, unsigned long long now, int 
 }
 
 @noThrow
-int winPoll(struct BtrcShimEvent* out) {
+int btrcShimPollEvent(struct BtrcShimEvent* out) {
 	while (btrcWinPumpOne()) {}
 	return btrcWinPop(out);
 }
 
 @noThrow
-int winWait(struct BtrcShimEvent* out, int timeout) {
-	if (winPoll(out) != 0) { return 1; }
+int btrcShimWaitEvent(struct BtrcShimEvent* out, int timeout) {
+	if (btrcShimPollEvent(out) != 0) { return 1; }
 	winWaitMessages(true, timeout);
-	return winPoll(out);
+	return btrcShimPollEvent(out);
 }
 
 @noThrow
@@ -882,7 +935,7 @@ bool winWake() {
 // After the first change, allow a burst of messages to settle. The caller's
 // timeout still bounds the entire wait, including continuous dispatch.
 @noThrow
-int winAwait(unsigned long serial, int timeout) {
+int btrcShimAutomationAwait(unsigned long serial, int timeout) {
 	unsigned long long deadline = btrcShimTicksNS() + (unsigned long long)(timeout < 0 ? 0 : timeout) * 1000000ULL;
 	unsigned long seen = btrcShimAutomationSerial();
 	while (true) {
@@ -946,40 +999,51 @@ char* winPromptFinish(struct WinPrompt* prompt, bool accepted) {
 	return null;
 }
 
-enum { WIN_FIRST_BUTTON = 1000 };
+enum {
+	WIN_FIRST_BUTTON = 1000,
+	WIN_LABEL_SEPARATOR = 31,
+	WIN_IDYES = 6,
+	WIN_IDNO = 7,
+	WIN_MB_OKCANCEL = 1,
+	WIN_MB_YESNOCANCEL = 3,
+	WIN_MB_QUESTION = 32,
+	WIN_MB_INFORMATION = 64
+};
 
+@noThrow size_t wcslen(const unsigned short* text);
+@noThrow void* winTaskButtons(int count);
+@noThrow void winSetTaskButton(void* buttons, int index, int id, const unsigned short* labels, size_t offset);
+@noThrow bool winTaskDialog(void* owner, const unsigned short* title, const unsigned short* message,
+		const void* buttons, int count, int* pressed);
+@noThrow int MessageBoxW(void* owner, const unsigned short* message, const unsigned short* title, unsigned int flags);
+
+// Only reserve slots for labels present in the packed string. The button
+// IDs must fit in a signed int even if the caller supplied a larger limit.
 @noThrow
-int winButtonLabels(unsigned short** labels, const char* packed, int count) {
-	int parsed = 0;
-	const char* next = packed;
-	while (parsed < count && next != null) {
-		char* chunk = winButtonLabel(&next);
-		labels[parsed] = chunk != null ? winWide(chunk) : null;
-		free(chunk);
-		parsed++;
+int winButtonCount(Span<unsigned short> labels, int limit) {
+	int count = 1;
+	for unit in labels {
+		if (count >= limit || count >= 2147483647 - WIN_FIRST_BUTTON) { break; }
+		if (unit == WIN_LABEL_SEPARATOR) { count++; }
 	}
-	return parsed;
+	return count;
 }
 
+// All button captions borrow one UTF-16 conversion through the modal call.
+// Terminate the last requested label even when more were supplied.
 @noThrow
-void winDropLabels(unsigned short** labels, int count) {
-	for (int i = 0; i < count; i++) { free(labels[i]); }
-	free(labels);
+void winSplitButtons(void* buttons, int count, unsigned short* packed, size_t length) {
+	Span<unsigned short> labels = Span(packed, length);
+	int index = 0;
+	winSetTaskButton(buttons, index, WIN_FIRST_BUTTON, packed, (size_t)0);
+	for (size_t i = 0; i < labels.length; i++) {
+		if (labels.getOr(i, (unsigned short)0) != WIN_LABEL_SEPARATOR) { continue; }
+		labels.trySet(i, (unsigned short)0);
+		index++;
+		if (index >= count) { break; }
+		winSetTaskButton(buttons, index, WIN_FIRST_BUTTON + index, packed, i + (size_t)1);
+	}
 }
-
-@noThrow
-int winButtonIndex(int pressed, int count) {
-	if (pressed < WIN_FIRST_BUTTON || pressed - WIN_FIRST_BUTTON >= count) { return -1; }
-	return pressed - WIN_FIRST_BUTTON;
-}
-
-@noThrow
-int winMessageChoice(int count, bool yes, bool no, bool cancel) {
-	if (yes) { return 0; }
-	if (no || (count == 2 && cancel)) { return 1; }
-	return count >= 3 && cancel ? 2 : -1;
-}
-
 
 struct WinAppearance {
 	bool dark;
@@ -1222,7 +1286,6 @@ bool winObserve(struct BtrcShimWindow* window, void* source, unsigned int messag
 @noThrow void winInvalidateRate(struct BtrcShimWindow* window);
 @noThrow void btrcWinControlsRescaled(struct BtrcShimWindow* window);
 @noThrow void btrcWinLockMotion(struct BtrcShimWindow* window, void* input);
-@noThrow void winTrackSize(struct BtrcShimWindow* window, intptr_t limits);
 @noThrow int IsChild(void* handle, void* child);
 @noThrow void* SetCursor(void* cursor);
 @noThrow void* btrcWinResolveCursor(const struct BtrcShimWindow* window);
@@ -1292,7 +1355,7 @@ intptr_t winWindowMessage(struct BtrcShimWindow* window, void* handle, unsigned 
 		if (((unsigned int)wide & 0xfff0U) == WIN_SC_KEYMENU && *grabOwner == window) { return 0; }
 		break;
 	case WIN_WM_GETMINMAXINFO:
-		winTrackSize(window, value);
+		winSetMinimum(value, winFrame(handle, window->minimumWidth, window->minimumHeight, false, true));
 		return 0;
 	case WIN_WM_ACTIVATE: {
 		bool active = ((unsigned int)wide & 0xffffU) != 0;
@@ -1331,11 +1394,10 @@ enum { WIN_IDOK = 1, WIN_IDCANCEL = 2, WIN_PROMPT_LABEL = 2001, WIN_PROMPT_EDIT 
 @noThrow int SetDlgItemTextW(void* dialog, int id, const unsigned short* text);
 @noThrow void winPromptHint(void* edit, const unsigned short* placeholder);
 @noThrow void winPromptSelect(void* edit);
-@noThrow void winPromptButton(void* dialog, int id, const unsigned short* text);
 @noThrow int EndDialog(void* dialog, intptr_t result);
 
 @noThrow
-void winSetTitle(struct BtrcShimWindow* window, const char* title) {
+void btrcShimWindowSetTitle(struct BtrcShimWindow* window, const char* title) {
 	unsigned short* name = winWide(title);
 	if (name == null) { return; }
 	SetWindowTextW(window->handle, name);
@@ -1354,8 +1416,8 @@ void winPromptOpen(void* dialog, struct WinPrompt* prompt) {
 		winPromptSelect(edit);
 		SetFocus(edit);
 	}
-	winPromptButton(dialog, WIN_IDOK, prompt->confirmLabel);
-	winPromptButton(dialog, WIN_IDCANCEL, prompt->cancelLabel);
+	SetDlgItemTextW(dialog, WIN_IDOK, prompt->confirmLabel);
+	SetDlgItemTextW(dialog, WIN_IDCANCEL, prompt->cancelLabel);
 }
 
 @noThrow
@@ -1385,53 +1447,72 @@ bool winPromptMessage(void* dialog, struct WinPrompt* prompt, unsigned int messa
 	return true;
 }
 
-@noThrow void btrcShimWindowShowMessage(struct BtrcShimWindow* window, const char* title, const char* message);
-@noThrow int winTaskDialog(void* owner, const unsigned short* title, const unsigned short* message, unsigned short** labels, int count);
+@noThrow
+int winConfirm(void* owner, const unsigned short* heading, const unsigned short* body, unsigned short* labels, int limit) {
+	if (heading == null || body == null || labels == null) { return -1; }
+	size_t length = wcslen(labels);
+	int count = winButtonCount(Span(labels, length), limit);
+	void* buttons = winTaskButtons(count);
+	if (buttons == null) { return -1; }
+	winSplitButtons(buttons, count, labels, length);
+	int pressed = 0;
+	bool available = winTaskDialog(owner, heading, body, buttons, count, &pressed);
+	free(buttons);
+	if (available) {
+		if (pressed < WIN_FIRST_BUTTON || pressed - WIN_FIRST_BUTTON >= count) { return -1; }
+		return pressed - WIN_FIRST_BUTTON;
+	}
+	int flags = count >= 3 ? WIN_MB_YESNOCANCEL : (count == 2 ? WIN_MB_OKCANCEL : 0);
+	int answer = MessageBoxW(owner, body, heading, (unsigned int)(flags | WIN_MB_QUESTION));
+	if (answer == WIN_IDOK || answer == WIN_IDYES) { return 0; }
+	if (answer == WIN_IDNO || (count == 2 && answer == WIN_IDCANCEL)) { return 1; }
+	return count >= 3 && answer == WIN_IDCANCEL ? 2 : -1;
+}
 
 @noThrow
-int winConfirm(struct BtrcShimWindow* window, const char* title, const char* message, const char* packed, int count) {
+int btrcShimWindowConfirm(struct BtrcShimWindow* window, const char* title, const char* message, const char* packed, int count) {
 	if (count <= 0 || packed == null) {
 		btrcShimWindowShowMessage(window, title, message);
 		return 0;
 	}
 	unsigned short* heading = winWide(title);
 	unsigned short* body = winWide(message);
-	unsigned short** labels = (unsigned short**)calloc((size_t)count, sizeof(unsigned short*));
-	int parsed = labels == null ? 0 : winButtonLabels(labels, packed, count);
+	unsigned short* labels = winWide(packed);
 	void* owner = window == null ? null : window->handle;
-	int chosen = winTaskDialog(owner, heading, body, labels, parsed);
-	winDropLabels(labels, parsed);
+	int chosen = winConfirm(owner, heading, body, labels, count);
+	free(labels);
 	free(heading);
 	free(body);
 	return chosen;
 }
 
-@noThrow size_t wcslen(const unsigned short* text);
 @noThrow void* winClipboardBlock(size_t bytes);
 @noThrow void* winClipboardText();
 @noThrow bool winClipboardPublish(void* memory);
 @noThrow void* GlobalLock(void* memory);
+@noThrow size_t GlobalSize(void* memory);
 @noThrow int GlobalUnlock(void* memory);
 @noThrow void* GlobalFree(void* memory);
 @noThrow int CloseClipboard();
 
 // The clipboard takes ownership of the global block only after publication.
 @noThrow
-bool winSetClipboard(struct BtrcShimWindow* first, const char* text) {
+bool btrcShimSetClipboardText(const char* text) {
+	struct BtrcShimWindow* first = btrcWinFirstWindow();
 	if (text == null) { return false; }
 	unsigned short* wide = winWide(text);
 	if (wide == null) { return false; }
 	void* owner = first == null ? null : first->handle;
 	if (!btrcWinOpenClipboardWithRetry(owner)) { free(wide); return false; }
-	size_t bytes = (wcslen(wide) + (size_t)1) * sizeof(unsigned short);
-	void* memory = winClipboardBlock(bytes);
+	size_t units = wcslen(wide) + (size_t)1;
+	void* memory = winClipboardBlock(units * sizeof(unsigned short));
 	bool published = false;
 	if (memory != null) {
 		void* target = GlobalLock(memory);
 		if (target != null) {
-			memcpy(target, wide, bytes);
+			bool copied = Span((unsigned short*)target, units).copyFrom(Span((const unsigned short*)wide, units));
 			GlobalUnlock(memory);
-			published = winClipboardPublish(memory);
+			if (copied) { published = winClipboardPublish(memory); }
 		}
 		if (!published) { GlobalFree(memory); }
 	}
@@ -1440,8 +1521,20 @@ bool winSetClipboard(struct BtrcShimWindow* first, const char* text) {
 	return published;
 }
 
+// Another process owns this block. Only pass it to the null-terminated
+// Windows conversion routine after finding a terminator inside the allocation.
 @noThrow
-char* winGetClipboard(struct BtrcShimWindow* first) {
+char* winClipboardRead(const unsigned short* wide, size_t bytes) {
+	Span<const unsigned short> units = Span(wide, bytes >> (size_t)1);
+	for unit in units {
+		if (unit == 0) { return winNarrow(wide); }
+	}
+	return null;
+}
+
+@noThrow
+char* btrcShimGetClipboardText() {
+	struct BtrcShimWindow* first = btrcWinFirstWindow();
 	void* owner = first == null ? null : first->handle;
 	if (!btrcWinOpenClipboardWithRetry(owner)) { return null; }
 	void* memory = winClipboardText();
@@ -1449,7 +1542,7 @@ char* winGetClipboard(struct BtrcShimWindow* first) {
 	if (memory != null) {
 		const unsigned short* wide = (const unsigned short*)GlobalLock(memory);
 		if (wide != null) {
-			text = winNarrow(wide);
+			text = winClipboardRead(wide, GlobalSize(memory));
 			GlobalUnlock(memory);
 		}
 	}
@@ -1469,8 +1562,6 @@ char* winGetClipboard(struct BtrcShimWindow* first) {
 @noThrow void winTextDraw(void* dc, const unsigned short* text, int length, int top);
 @noThrow void* winDib(void* dc, int width, int height, unsigned char** bits);
 @noThrow void* memset(void* ptr, int value, size_t bytes);
-@noThrow int btrcShimWindowPixelWidth(struct BtrcShimWindow* window);
-@noThrow int btrcShimWindowPixelHeight(struct BtrcShimWindow* window);
 @noThrow bool btrcShimWindowDrawControls(struct BtrcShimWindow* window, unsigned char* pixels, int width, int height);
 @noThrow bool winPrintClient(void* handle, void* dc, bool full);
 @noThrow bool winCopyClient(void* dc, void* source, int width, int height);
@@ -1503,7 +1594,7 @@ unsigned char* winDrawLine(void* dc, const unsigned short* text, int lineHeight,
 }
 
 @noThrow
-unsigned char* winRasterize(const char* text, double pixelSize, bool bold, int lineHeight, int* width, int* height) {
+unsigned char* btrcShimRasterizeText(const char* text, double pixelSize, bool bold, int lineHeight, int* width, int* height) {
 	if (text == null || width == null || height == null || !(pixelSize > 0.0 && pixelSize <= 2147483647.0)) {
 		btrcWinFail("invalid text run");
 		return null;
@@ -1527,7 +1618,9 @@ unsigned char* winRasterize(const char* text, double pixelSize, bool bold, int l
 }
 
 @noThrow
-bool winCaptureClient(void* handle, void* source, int width, int height, unsigned char* rgba) {
+bool winCaptureClient(void* handle, void* source, int width, int height, Span<unsigned char> rgba) {
+	size_t bytes = winPixelBytes(width, height);
+	if (bytes == (size_t)0 || bytes != rgba.length) { return false; }
 	void* dc = CreateCompatibleDC(source);
 	if (dc == null) { return false; }
 	unsigned char* bits = null;
@@ -1537,8 +1630,7 @@ bool winCaptureClient(void* handle, void* source, int width, int height, unsigne
 		void* previous = SelectObject(dc, bitmap);
 		captured = winPrintClient(handle, dc, true) || winPrintClient(handle, dc, false) || winCopyClient(dc, source, width, height);
 		if (captured) {
-			size_t bytes = winPixelBytes(width, height);
-			winSwapRedBlue(Span(rgba, bytes), Span((const unsigned char*)bits, bytes), true);
+			winSwapRedBlue(rgba, Span((const unsigned char*)bits, bytes), true);
 		}
 		SelectObject(dc, previous);
 		DeleteObject(bitmap);
@@ -1548,14 +1640,16 @@ bool winCaptureClient(void* handle, void* source, int width, int height, unsigne
 }
 
 @noThrow
-unsigned char* winCapture(struct BtrcShimWindow* first, unsigned int id, int* width, int* height) {
+unsigned char* btrcShimCaptureWindowRgba(unsigned int id, int* width, int* height) {
+	struct BtrcShimWindow* first = btrcWinFirstWindow();
 	if (width == null || height == null) { return null; }
 	*width = 0;
 	*height = 0;
 	struct BtrcShimWindow* window = winWindowById(first, id);
 	if (window == null || window->handle == null) { return null; }
-	int w = btrcShimWindowPixelWidth(window);
-	int h = btrcShimWindowPixelHeight(window);
+	struct WinExtent size = winClientExtent(window->handle);
+	int w = size.width;
+	int h = size.height;
 	size_t bytes = winPixelBytes(w, h);
 	if (bytes == (size_t)0) { return null; }
 	unsigned char* rgba = (unsigned char*)calloc((size_t)1, bytes);
@@ -1563,7 +1657,7 @@ unsigned char* winCapture(struct BtrcShimWindow* first, unsigned int id, int* wi
 	void* source = GetDC(window->handle);
 	bool captured = false;
 	if (source != null) {
-		captured = winCaptureClient(window->handle, source, w, h, rgba);
+		captured = winCaptureClient(window->handle, source, w, h, Span(rgba, bytes));
 		ReleaseDC(window->handle, source);
 	}
 	if (!captured) {
@@ -1579,9 +1673,6 @@ unsigned char* winCapture(struct BtrcShimWindow* first, unsigned int id, int* wi
 @noThrow int EnableWindow(void* handle, int enabled);
 @noThrow int SetForegroundWindow(void* handle);
 @noThrow void winSheetOwner(void* handle, void* parent);
-@noThrow void winCenterSheet(void* handle, void* parent);
-@noThrow bool btrcShimWindowShow(struct BtrcShimWindow* window);
-@noThrow void btrcShimWindowSetDisplayFrameActive(struct BtrcShimWindow* window, bool active);
 @noThrow void btrcShimAccessibilityForget(struct BtrcShimWindow* window);
 @noThrow void btrcWinViewsWindowGone(struct BtrcShimWindow* window);
 @noThrow void btrcShimWindowBeginPlacement(struct BtrcShimWindow* window);
@@ -1608,12 +1699,18 @@ void winUnparent(struct BtrcShimWindow* window, bool destroying) {
 }
 
 @noThrow
-bool winPresentSheet(struct BtrcShimWindow* window, struct BtrcShimWindow* parent) {
+bool btrcShimWindowPresentSheet(struct BtrcShimWindow* window, struct BtrcShimWindow* parent) {
 	if (window == null || parent == null || window == parent || window->handle == null || parent->handle == null) { return false; }
 	if (window->sheetParent != parent) { winEnableParent(window->sheetParent, false); }
 	window->sheetParent = parent;
 	winSheetOwner(window->handle, parent->handle);
-	winCenterSheet(window->handle, parent->handle);
+	struct WinScreenRect owner = {};
+	struct WinScreenRect sheet = {};
+	if (winReadBounds(parent->handle, false, &owner) && winReadBounds(window->handle, false, &sheet)) {
+		int x = winSheetOrigin(owner.left, owner.right, sheet.right - sheet.left);
+		int y = winSheetOrigin(owner.top, owner.bottom, sheet.bottom - sheet.top);
+		SetWindowPos(window->handle, null, x, y, 0, 0, (unsigned int)(WIN_SWP_NOSIZE | WIN_SWP_NOZORDER | WIN_SWP_NOACTIVATE));
+	}
 	EnableWindow(parent->handle, 0);
 	return btrcShimWindowShow(window);
 }
@@ -1643,7 +1740,8 @@ void winDestroy(struct BtrcShimWindow** first, struct BtrcShimWindow* window, st
 }
 
 @noThrow
-unsigned int winNamed(struct BtrcShimWindow* first, const char* title) {
+unsigned int btrcShimWindowNamed(const char* title) {
+	struct BtrcShimWindow* first = btrcWinFirstWindow();
 	unsigned short* wanted = winWide(title);
 	if (wanted == null) { return 0; }
 	unsigned int found = 0;
@@ -1689,8 +1787,7 @@ bool winInitialize(unsigned long* thread) {
 }
 
 @noThrow void* winCreateTop(const unsigned short* title, int width, int height);
-@noThrow void winCreateContent(struct BtrcShimWindow* window);
-@noThrow void winSizeFrame(void* handle, int width, int height, bool initial);
+@noThrow void winCreateContent(struct BtrcShimWindow* window, struct WinExtent size);
 @noThrow void btrcWinTouchAttach(struct BtrcShimWindow* window);
 @noThrow bool btrcWinMenuAttach(void* handle);
 @noThrow void btrcShimWindowDestroy(struct BtrcShimWindow* window);
@@ -1709,7 +1806,8 @@ struct BtrcShimWindow* winCreate(struct BtrcShimWindow** first, unsigned int* ne
 	}
 	winAttach(first, window, *nextId, width, height);
 	*nextId += 1U;
-	window->handle = winCreateTop(name, width, height);
+	struct WinExtent frame = winFrame(null, width, height, true, false);
+	window->handle = winCreateTop(name, frame.width, frame.height);
 	free(name);
 	if (window->handle == null) {
 		winDetach(first, window);
@@ -1717,7 +1815,7 @@ struct BtrcShimWindow* winCreate(struct BtrcShimWindow** first, unsigned int* ne
 		btrcWinFail("the window cannot be created");
 		return null;
 	}
-	winCreateContent(window);
+	winCreateContent(window, winClientExtent(window->handle));
 	btrcWinLookWindow(window->handle, winWindowIsDark(appearance, window));
 	// The window's monitor can have a different scale from the system default.
 	winSizeFrame(window->handle, width, height, true);
@@ -1734,7 +1832,7 @@ struct BtrcShimWindow* winCreate(struct BtrcShimWindow** first, unsigned int* ne
 }
 
 @noThrow
-void winResize(struct BtrcShimWindow* window, int width, int height) {
+void btrcShimWindowSetSize(struct BtrcShimWindow* window, int width, int height) {
 	window->width = width;
 	window->height = height;
 	window->programmaticResize = true;
@@ -1906,14 +2004,13 @@ void winBeginGrab(struct WinKeyboard* keyboard, struct BtrcShimWindow* window) {
 @noThrow int CloseHandle(void* handle);
 @noThrow unsigned long WaitForSingleObject(void* handle, unsigned long milliseconds);
 @noThrow long DwmFlush();
-@noThrow double btrcWinScale(void* handle);
 @noThrow unsigned int winReadHertz(void* monitor);
 @noThrow void winStoreRate(struct BtrcShimWindow* window, int rate);
 
 enum { WIN_TIMEOUT = 258 };
 
 @noThrow
-int winWindowRate(struct BtrcShimWindow* window) {
+int btrcShimWindowRefreshRateMillihertz(struct BtrcShimWindow* window) {
 	if (window == null || window->handle == null) { return 0; }
 	int rate = (int)window->refreshMillihertz;
 	if (rate != 0) { return rate; }
@@ -1928,17 +2025,17 @@ void winRunDisplay(struct BtrcShimWindow* window) {
 	if (window == null) { return; }
 	void* stop = window->displayStopEvent;
 	while (WaitForSingleObject(stop, 0UL) == WIN_TIMEOUT) {
-		unsigned int wait = DwmFlush() < 0 ? winDisplayWait(winWindowRate(window)) : 0U;
+		unsigned int wait = DwmFlush() < 0 ? winDisplayWait(btrcShimWindowRefreshRateMillihertz(window)) : 0U;
 		if (WaitForSingleObject(stop, (unsigned long)wait) != WIN_TIMEOUT) { break; }
 		unsigned long long now = btrcShimTicksNS();
-		int rate = winWindowRate(window);
+		int rate = btrcShimWindowRefreshRateMillihertz(window);
 		double scale = window->handle == null ? 1.0 : btrcWinScale(window->handle);
 		winDisplayFrame(window, now, rate, scale);
 	}
 }
 
 @noThrow
-void winDisplayActive(struct BtrcShimWindow* window, bool active) {
+void btrcShimWindowSetDisplayFrameActive(struct BtrcShimWindow* window, bool active) {
 	if (window == null) { return; }
 	if (active) {
 		if (window->displayFrameActive && window->displayThread != null) { return; }
@@ -2017,7 +2114,25 @@ enum { WIN_PICKER_FAILED, WIN_PICKER_ACCEPTED, WIN_PICKER_CANCELLED };
 @noThrow void winPickerTitle(void* picker, const unsigned short* title);
 @noThrow void winPickerDirectory(void* picker, const unsigned short* directory);
 @noThrow void winPickerName(void* picker, const unsigned short* name);
-@noThrow bool winPickerCancelled(void* dialog);
+// One caller reference, plus one worker reference while the picker runs.
+// Publish the terminal state only after the COM apartment is released.
+struct BtrcShimFileDialog {
+	long refCount;
+	long state;
+	long cancelled;
+	struct WinFileSelection file;
+};
+
+@noThrow long InterlockedCompareExchange(long* field, long value, long expected);
+@noThrow long InterlockedDecrement(long* field);
+@noThrow long InterlockedExchange(long* field, long value);
+@noThrow void* winStartPicker(struct BtrcShimFileDialog* dialog);
+
+@noThrow
+bool winPickerCancelled(struct BtrcShimFileDialog* dialog) {
+	return InterlockedCompareExchange(&dialog->cancelled, 0L, 0L) != 0L;
+}
+
 @noThrow int winPickerShow(void* picker);
 @noThrow void* winPickerResults(void* picker);
 @noThrow unsigned int winPickerCount(void* items);
@@ -2063,7 +2178,7 @@ bool winCollectPaths(void* picker, struct WinFileSelection* file) {
 }
 
 @noThrow
-int winChooseFiles(void* dialog, struct WinFileSelection* file) {
+int winChooseFiles(struct BtrcShimFileDialog* dialog, struct WinFileSelection* file) {
 	void* picker = winPickerCreate(file->save);
 	if (picker == null) { return 3; }
 	winPreparePicker(picker, file);
@@ -2083,13 +2198,6 @@ struct WinPoint {
 	bool valid;
 };
 
-struct WinScreenRect {
-	int left;
-	int top;
-	int right;
-	int bottom;
-};
-
 // A monitor change repositions the window without changing its mode.
 // Fitting can synchronously dispatch another placement message.
 struct WinFullScreen {
@@ -2103,7 +2211,9 @@ enum {
 	WIN_MINIMIZED = 2,
 	WIN_MAXIMIZED = 3,
 	WIN_NOACTIVATE = 4,
-	WIN_MINNOACTIVE = 7
+	WIN_SHOW = 5,
+	WIN_MINNOACTIVE = 7,
+	WIN_RESTORE = 9
 };
 
 @noThrow int IsIconic(void* handle);
@@ -2256,22 +2366,197 @@ void* winResolveCursor(const struct BtrcShimWindow* window, const struct WinPoin
 }
 
 @noThrow bool winShowPrompt(void* owner, struct WinPrompt* prompt);
-@noThrow void winMessageBox(void* owner, const unsigned short* title, const unsigned short* message);
 
 @noThrow
-char* winPrompt(struct BtrcShimWindow* window, const char* title, const char* message, const char* defaultValue,
+char* btrcShimWindowPrompt(struct BtrcShimWindow* window, const char* title, const char* message, const char* defaultValue,
 		const char* placeholder, const char* confirmLabel, const char* cancelLabel) {
 	struct WinPrompt state;
 	winPromptPrepare(&state, title, message, defaultValue, placeholder, confirmLabel, cancelLabel);
-	bool accepted = winShowPrompt(window != null ? window->handle : null, &state);
+	bool accepted = state.confirmLabel != null && state.cancelLabel != null && winShowPrompt(window != null ? window->handle : null, &state);
 	return winPromptFinish(&state, accepted);
 }
 
 @noThrow
-void winMessage(struct BtrcShimWindow* window, const char* title, const char* message) {
+void btrcShimWindowShowMessage(struct BtrcShimWindow* window, const char* title, const char* message) {
 	unsigned short* heading = winWide(title);
 	unsigned short* body = winWide(message);
-	if (heading != null && body != null) { winMessageBox(window != null ? window->handle : null, heading, body); }
+	if (heading != null && body != null) { MessageBoxW(window != null ? window->handle : null, body, heading, (unsigned int)WIN_MB_INFORMATION); }
 	free(heading);
 	free(body);
+}
+
+@noThrow
+void winPickerDrop(struct BtrcShimFileDialog* dialog) {
+	if (InterlockedDecrement(&dialog->refCount) > 0L) { return; }
+	winFileDrop(&dialog->file);
+	free(dialog);
+}
+
+@noThrow
+void winPickerFinish(struct BtrcShimFileDialog* dialog, int result) {
+	InterlockedExchange(&dialog->state, (long)result);
+	btrcShimPushWake();
+	winPickerDrop(dialog);
+}
+
+@noThrow
+struct BtrcShimFileDialog* btrcShimFileDialogOpen(struct BtrcShimWindow* window, int mode, const char* title,
+		const char* initialDirectory, const char* defaultName, const char* filters, bool canCreateDirectories) {
+	(void)window;
+	(void)canCreateDirectories;
+	struct BtrcShimFileDialog* dialog = (struct BtrcShimFileDialog*)calloc((size_t)1, sizeof(struct BtrcShimFileDialog));
+	if (dialog == null) { return null; }
+	dialog->refCount = 1L;
+	int state = winFileConfigure(&dialog->file, mode, title, initialDirectory, defaultName, filters);
+	if (state != 0) {
+		if (state == 4) { btrcWinFail("Windows file dialogs cannot select files and folders together"); }
+		else { btrcWinFail("invalid file picker mode"); }
+		dialog->state = (long)state;
+		return dialog;
+	}
+	dialog->refCount = 2L;
+	void* thread = winStartPicker(dialog);
+	if (thread == null) {
+		dialog->refCount = 1L;
+		dialog->state = 3L;
+		btrcWinFail("cannot start file dialog thread");
+	} else {
+		CloseHandle(thread);
+	}
+	return dialog;
+}
+
+@noThrow
+int btrcShimFileDialogState(struct BtrcShimFileDialog* dialog) {
+	return dialog == null ? 3 : (int)InterlockedCompareExchange(&dialog->state, 0L, 0L);
+}
+
+@noThrow
+int btrcShimFileDialogPathCount(const struct BtrcShimFileDialog* dialog) {
+	return dialog == null ? 0 : dialog->file.pathCount;
+}
+
+@noThrow
+const char* btrcShimFileDialogPathAt(const struct BtrcShimFileDialog* dialog, int index) {
+	if (dialog == null) { return ""; }
+	return winFilePath(&dialog->file, index);
+}
+
+@noThrow
+void btrcShimFileDialogRelease(struct BtrcShimFileDialog* dialog) {
+	if (dialog == null) { return; }
+	InterlockedExchange(&dialog->cancelled, 1L);
+	winPickerDrop(dialog);
+}
+
+@noThrow int ShowWindow(void* handle, int mode);
+@noThrow int UpdateWindow(void* handle);
+@noThrow void* winFrontWindow();
+@noThrow int winDigitizer();
+@noThrow bool winMousePresent();
+
+@noThrow
+bool btrcShimApplicationActivate() {
+	void* front = winFrontWindow();
+	if (front == null) { return false; }
+	if (IsIconic(front) != 0) { ShowWindow(front, WIN_RESTORE); }
+	SetForegroundWindow(front);
+	return true;
+}
+
+@noThrow
+bool btrcShimWindowShow(struct BtrcShimWindow* window) {
+	ShowWindow(window->handle, window->minimized ? WIN_RESTORE : WIN_SHOW);
+	SetForegroundWindow(window->handle);
+	UpdateWindow(window->handle);
+	return true;
+}
+
+@noThrow
+bool btrcShimWindowHide(struct BtrcShimWindow* window) {
+	winUnparent(window, false);
+	ShowWindow(window->handle, WIN_HIDE);
+	return true;
+}
+
+@noThrow bool btrcShimWindowIsHidden(struct BtrcShimWindow* window) { return IsWindowVisible(window->handle) == 0; }
+@noThrow bool btrcShimWindowIsMinimized(struct BtrcShimWindow* window) { return IsIconic(window->handle) != 0; }
+@noThrow unsigned int btrcShimWindowId(struct BtrcShimWindow* window) { return window->id; }
+@noThrow int btrcShimWindowWidth(struct BtrcShimWindow* window) { return window->width; }
+@noThrow int btrcShimWindowHeight(struct BtrcShimWindow* window) { return window->height; }
+@noThrow double btrcShimWindowPixelDensity(struct BtrcShimWindow* window) { return btrcWinScale(window->handle); }
+@noThrow long long btrcShimWindowDisplayId(struct BtrcShimWindow* window) {
+	if (window == null || window->handle == null) { return 0LL; }
+	return (long long)(intptr_t)winMonitor(window->handle);
+}
+
+@noThrow
+void btrcShimWindowSafeAreaInsets(struct BtrcShimWindow* window, double* top, double* bottom, double* left, double* right) {
+	(void)window;
+	if (top != null) { *top = 0.0; }
+	if (bottom != null) { *bottom = 0.0; }
+	if (left != null) { *left = 0.0; }
+	if (right != null) { *right = 0.0; }
+}
+
+@noThrow
+int btrcShimInputModality() {
+	int digitizer = winDigitizer();
+	bool touch = (digitizer & 3) != 0 && (digitizer & 128) != 0;
+	return winInputModality(touch, winMousePresent());
+}
+
+@noThrow
+void btrcShimWindowSetExtendedDynamicRange(struct BtrcShimWindow* window, bool enabled) {
+	if (window != null) { window->edrEnabled = enabled; }
+}
+
+// The swapchain carries the color space. The window tracks headroom above SDR white.
+@noThrow
+void btrcShimWindowSetColorSpace(struct BtrcShimWindow* window, int colorSpace) {
+	if (window != null) { window->extendedSpace = colorSpace == 3; }
+}
+
+@noThrow double btrcShimWindowCurrentEdrHeadroom(struct BtrcShimWindow* window) { return winDisplayHeadroom(window, false); }
+@noThrow double btrcShimWindowPotentialEdrHeadroom(struct BtrcShimWindow* window) { return winDisplayHeadroom(window, true); }
+
+// Frames are presented on the content window's surface.
+@noThrow bool btrcShimWindowSupportsSoftware(struct BtrcShimWindow* window) { (void)window; return false; }
+@noThrow bool btrcShimWindowShowsPictures(struct BtrcShimWindow* window) { (void)window; return false; }
+@noThrow
+void btrcShimWindowShowPicture(struct BtrcShimWindow* window, const unsigned char* pixels, int pixelWidth, int pixelHeight) {
+	(void)window;
+	(void)pixels;
+	(void)pixelWidth;
+	(void)pixelHeight;
+}
+
+@noThrow void btrcShimFree(char* text) { free(text); }
+@noThrow void btrcShimFreePixels(unsigned char* pixels) { free(pixels); }
+
+@noThrow struct WinPoint winClientPointer(void* handle);
+@noThrow void* GetFocus();
+@noThrow bool winIsTextEdit(void* focus);
+
+@noThrow int btrcShimAutomationDisplay() { return BTRC_SHIM_DISPLAY_WIN32; }
+@noThrow int btrcShimAutomationWindows() { return winWindowCount(btrcWinFirstWindow()); }
+
+@noThrow
+int btrcShimAutomationPointer(unsigned int id, double* x, double* y) {
+	struct BtrcShimWindow* window = winWindowById(btrcWinFirstWindow(), id);
+	if (window == null || x == null || y == null) { return 0; }
+	struct WinPoint point = winClientPointer(window->handle);
+	if (!point.valid) { return 0; }
+	double scale = btrcWinScale(window->handle);
+	*x = (double)point.x / scale;
+	*y = (double)point.y / scale;
+	return 1;
+}
+
+@noThrow
+int btrcShimAutomationTextFocused(unsigned int id) {
+	struct BtrcShimWindow* window = winWindowById(btrcWinFirstWindow(), id);
+	if (window == null) { return 0; }
+	void* focus = GetFocus();
+	return focus != null && IsChild(window->handle, focus) != 0 && winIsTextEdit(focus) ? 1 : 0;
 }

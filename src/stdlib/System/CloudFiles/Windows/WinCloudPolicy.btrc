@@ -21,6 +21,13 @@ struct WinCloudFile {
 	bool reparse;
 };
 
+struct WinCloudInspection {
+	struct WinCloudFile file;
+	int identityLength;
+	bool dirty;
+};
+
+@noThrow bool winCloudBasic(void* handle, struct WinCloudInspection* inspection, char* identity);
 @noThrow void* winCloudOpen(const uint16_t* path, bool snapshot);
 @noThrow bool winCloudTag(void* handle, struct WinCloudTag* tag);
 @noThrow bool winCloudFile(void* handle, struct WinCloudFile* file);
@@ -36,7 +43,6 @@ struct WinCloudFile {
 @noThrow size_t wcslen(const uint16_t* path);
 @noThrow int wcsncmp(const uint16_t* first, const uint16_t* second, size_t length);
 @noThrow int memcmp(const void* first, const void* second, size_t bytes);
-@noThrow void* memcpy(void* target, const void* source, size_t bytes);
 
 // GetFinalPathNameByHandleW adds the four-unit DOS device prefix. Compare
 // the entire remaining path with Windows' ordinal case folding.
@@ -82,18 +88,23 @@ int winCloudPlaceholder(const uint16_t* root, const uint16_t* path, void* item, 
 	uint16_t parent[WIN_CLOUD_PATH];
 	size_t length = wcslen(root);
 	if (length >= (size_t)WIN_CLOUD_PATH) { return invalid; }
-	memcpy(parent, root, length * sizeof(uint16_t));
-	int leaf = 0;
-	for (int i = 0; path[i] != 0; i++) {
-		if (path[i] == 92) { leaf = i + 1; }
+	Span<uint16_t> target = Span(parent);
+	if (!target.copyFrom(Span(root, length))) { return invalid; }
+	Span<const uint16_t> relative = Span(path, wcslen(path));
+	size_t leaf = 0;
+	for (size_t index = 0; index < relative.length; index++) {
+		if (relative.getOr(index, (uint16_t)0) == 92) { leaf = index + (size_t)1; }
 	}
-	if (leaf > 0) {
-		if ((size_t)leaf >= (size_t)WIN_CLOUD_PATH - length) { return invalid; }
-		parent[length] = 92;
-		memcpy(parent + length + 1, path, (size_t)(leaf - 1) * sizeof(uint16_t));
-		length += (size_t)leaf;
+	if (leaf > (size_t)0) {
+		if (leaf >= target.length - length) { return invalid; }
+		target.trySet(length, (uint16_t)92);
+		size_t prefix = leaf - (size_t)1;
+		if (!target.sliceOrEmpty(length + (size_t)1, prefix).copyFrom(relative.sliceOrEmpty((size_t)0, prefix))) {
+			return invalid;
+		}
+		length += leaf;
 	}
-	parent[length] = 0;
+	target.trySet(length, (uint16_t)0);
 	void* handle = openChecked(parent, DIRECTORY_ONLY);
 	if (handle == null) { return invalid; }
 	int status = winCloudCreate(parent, path + leaf, item);
@@ -106,19 +117,42 @@ int winCloudChanged(const uint16_t* root, const char* path, int* directory, long
 	uint16_t full[WIN_CLOUD_PATH];
 	size_t length = wcslen(root);
 	if (length >= (size_t)WIN_CLOUD_PATH - (size_t)2) { return 1; }
-	memcpy(full, root, length * sizeof(uint16_t));
-	full[length] = 92;
-	int start = (int)length + 1;
-	if (cloudWide(path, full + start, WIN_CLOUD_PATH - start) == 0) { return 1; }
-	for (int i = start; full[i] != 0; i++) {
-		if (full[i] == '/') { full[i] = 92; }
+	Span<uint16_t> target = Span(full);
+	if (!target.copyFrom(Span(root, length))) { return 1; }
+	target.trySet(length, (uint16_t)92);
+	size_t start = length + (size_t)1;
+	if (cloudWide(path, full + start, (int)(target.length - start)) == 0) { return 1; }
+	for (size_t i = start; i < target.length; i++) {
+		uint16_t unit = target.getOr(i, (uint16_t)0);
+		if (unit == 0) { break; }
+		if (unit == '/') { target.trySet(i, (uint16_t)92); }
 	}
 	return winCloudDirty(full, directory, modified);
 }
 
+// Only publish an identity obtained from the same file and completely
+// contained in the returned native record.
 @noThrow
-bool winCloudIdentity(const struct WinCloudFile* file, uint64_t id, uint32_t length, uint32_t available) {
-	return id == file->id && length <= WIN_CLOUD_IDENTITY && length <= available;
+bool winCloudIdentity(struct WinCloudInspection* inspection, uint64_t id, uint32_t length,
+		uint32_t available, const unsigned char* bytes, char* identity, bool inSync) {
+	if (id != inspection->file.id || length > WIN_CLOUD_IDENTITY || length > available) { return false; }
+	Span<char> target = Span(identity, (size_t)WIN_CLOUD_IDENTITY);
+	if (!target.copyFrom(Span((const char*)bytes, (size_t)length))) { return false; }
+	inspection->identityLength = (int)length;
+	inspection->dirty = !inSync;
+	return true;
+}
+
+@noThrow
+bool winCloudInspect(const uint16_t* path, struct WinCloudInspection* inspection, char* identity) {
+	void* handle = openChecked(path, METADATA);
+	if (handle == null) { return false; }
+	bool ok = winCloudFile(handle, &inspection->file);
+	inspection->dirty = true;
+	inspection->identityLength = 0;
+	if (ok && inspection->file.reparse) { ok = winCloudBasic(handle, inspection, identity); }
+	CloseHandle(handle);
+	return ok;
 }
 
 @noThrow

@@ -23,6 +23,27 @@ struct BtrcFileObservation {
 	unsigned long long changedNanos;
 };
 
+// The loader binds these typed entry points for the lifetime of one
+// framework handle. No object or callback outlives that handle.
+struct BtrcLanguageSource {
+	const void* languages;
+	CFunction<void, const void*> dispose;
+	CFunction<const void*, const void*, long> value;
+	CFunction<unsigned char, const void*, char*, long, uint32_t> convert;
+};
+
+struct BtrcWorkspace {
+	CFunction<void*, const char*> lookup;
+	CFunction<void*, const char*> selector;
+	CFunction<void*, void*, void*> id0;
+	CFunction<void*, void*, void*, void*> id1;
+	CFunction<void*, void*, void*, const char*> makeString;
+	CFunction<signed char, void*, void*> bool0;
+	CFunction<signed char, void*, void*, void*> bool1;
+	CFunction<void, void*, void*> send0;
+	CFunction<void, void*, void*, void*> send1;
+};
+
 @noThrow
 int os_stream_observe(void* stream, struct BtrcFileObservation* info, int* nativeError);
 @noThrow
@@ -38,11 +59,9 @@ void* os_load_symbol(void* library, const char* name);
 @noThrow
 void os_close_library(void* library);
 @noThrow
-void os_workspace_bind(void* bridge, void* lookup, void* selector, void* send);
+void os_workspace_bind(struct BtrcWorkspace* bridge, void* lookup, void* selector, void* send);
 @noThrow
-long long os_language_bind(void* source, void* copy, void* count, void* value, void* convert, void* dispose);
-@noThrow
-void os_language_finish(void* source);
+long long os_language_bind(struct BtrcLanguageSource* source, void* copy, void* count, void* value, void* convert, void* dispose);
 
 @noThrow
 void storage_free(void* address);
@@ -68,24 +87,11 @@ int os_apple_executable(char* path, unsigned int* length);
 int os_stat_probe(const char* path, int follow, int* nativeError, int* mode,
 	long long* bytes, int* uid, int* gid, long long* mtime);
 @noThrow
-int os_language_tag(void* source, long long index, char* tag, int capacity);
-@noThrow
 int os_bus_connect();
 @noThrow
 int os_bus_send(int fd, const unsigned char* bytes, size_t count, int attachment);
 @noThrow
 int os_bus_recv(int fd, unsigned char* bytes, size_t count);
-@noThrow
-void* os_workspace_class(void* bridge, const char* name);
-@noThrow
-void* os_workspace_string(void* bridge, void* textClass, const char* text);
-@noThrow
-void* os_workspace_id(void* bridge, void* receiver, const char* selector, void* argument);
-@noThrow
-int os_workspace_bool(void* bridge, void* receiver, const char* selector, void* argument);
-@noThrow
-void os_workspace_send(void* bridge, void* receiver, const char* selector, void* argument);
-
 @noThrow
 size_t unicodeDecode(const unsigned char* text, size_t remaining, unsigned int* value);
 
@@ -354,10 +360,23 @@ int os_append_language(char* buffer, size_t capacity, size_t* used, const char* 
 	return 1;
 }
 
+@noThrow
+int os_language_tag(struct BtrcLanguageSource* source, long long index, char* tag, int capacity) {
+	const void* item = source->value(source->languages, (long)index);
+	if (item == null) { return 0; }
+	// kCFStringEncodingUTF8, shared by all CoreFoundation targets.
+	return source->convert(item, tag, (long)capacity, 0x08000100U) == 0 ? 0 : 1;
+}
+
+@noThrow
+void os_language_finish(struct BtrcLanguageSource* source) {
+	source->dispose(source->languages);
+}
+
 // A failed tag conversion skips just that item. Stop at the first
 // complete tag that will not fit, preserving order and a final NUL.
 @noThrow
-size_t os_language_list(void* source, long long count, char* buffer, size_t capacity) {
+size_t os_language_list(struct BtrcLanguageSource* source, long long count, char* buffer, size_t capacity) {
 	if (buffer == null || capacity == (size_t)0) { return (size_t)0; }
 	buffer[0] = (char)0;
 	size_t used = 0;
@@ -691,10 +710,42 @@ int os_linux_desktop(const char* path, int reveal, unsigned int uid) {
 	return ok;
 }
 
+@noThrow
+void* os_workspace_class(struct BtrcWorkspace* bridge, const char* name) {
+	return bridge->lookup(name);
+}
+
+@noThrow
+void* os_workspace_string(struct BtrcWorkspace* bridge, void* textClass, const char* text) {
+	void* selector = bridge->selector("stringWithUTF8String:");
+	return bridge->makeString(textClass, selector, text);
+}
+
+@noThrow
+void* os_workspace_id(struct BtrcWorkspace* bridge, void* receiver, const char* name, void* argument) {
+	void* selector = bridge->selector(name);
+	if (argument == null) { return bridge->id0(receiver, selector); }
+	return bridge->id1(receiver, selector, argument);
+}
+
+@noThrow
+int os_workspace_bool(struct BtrcWorkspace* bridge, void* receiver, const char* name, void* argument) {
+	void* selector = bridge->selector(name);
+	signed char result = argument == null ? bridge->bool0(receiver, selector) : bridge->bool1(receiver, selector, argument);
+	return result == 0 ? 0 : 1;
+}
+
+@noThrow
+void os_workspace_send(struct BtrcWorkspace* bridge, void* receiver, const char* name, void* argument) {
+	void* selector = bridge->selector(name);
+	if (argument == null) { bridge->send0(receiver, selector); }
+	else { bridge->send1(receiver, selector, argument); }
+}
+
 // The bridge borrows the dynamic runtime for one call. Every temporary
 // object, including those created while loading AppKit, belongs to the pool.
 @noThrow
-int os_workspace_open(void* bridge, const char* path, int reveal) {
+int os_workspace_open(struct BtrcWorkspace* bridge, const char* path, int reveal) {
 	void* poolClass = os_workspace_class(bridge, "NSAutoreleasePool");
 	void* textClass = os_workspace_class(bridge, "NSString");
 	void* urlClass = os_workspace_class(bridge, "NSURL");
@@ -739,7 +790,7 @@ int os_workspace_open(void* bridge, const char* path, int reveal) {
 // The loader returns untyped addresses. The host binds them to native
 // function pointers only after the whole interface has been found.
 @noThrow
-size_t os_preferred_languages(void* source, char* buffer, size_t capacity) {
+size_t os_preferred_languages(struct BtrcLanguageSource* source, char* buffer, size_t capacity) {
 	if (buffer == null || capacity == (size_t)0) { return (size_t)0; }
 	buffer[0] = (char)0;
 	void* library = os_load_library("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation");
@@ -770,7 +821,7 @@ int os_desktop_path(const char* path, char* resolved) {
 // The workspace and its autorelease pool must finish before unloading
 // Foundation. Close both libraries even if a selector is unavailable.
 @noThrow
-int os_apple_desktop(void* bridge, const char* path, int reveal) {
+int os_apple_desktop(struct BtrcWorkspace* bridge, const char* path, int reveal) {
 	if (posix_path_exists(path) == 0) { return 0; }
 	void* objc = os_load_library("/usr/lib/libobjc.A.dylib");
 	if (objc == null) { return 0; }

@@ -15,15 +15,9 @@
 
 _Static_assert(TRASH_INVALID == EINVAL && TRASH_MEMORY == ENOMEM && TRASH_EXISTS == EEXIST,
     "Linux trash error codes");
-_Static_assert(TRASH_NAME == NAME_MAX, "Linux trash name limit");
+_Static_assert(TRASH_NAME == NAME_MAX && TRASH_TOO_LONG == ENAMETOOLONG, "Linux trash name limit");
 
 static int trashError(void) { return errno; }
-
-static char *trashJoin(const char *dir, const char *leaf) {
-    char *joined = NULL;
-    if (asprintf(&joined, "%s%s%s", dir, strcmp(dir, "/") ? "/" : "", leaf) < 0) return NULL;
-    return joined;
-}
 
 static int trashMake(const char *path) {
     return mkdir(path, 0700) == 0 || errno == EEXIST ? 0 : -1;
@@ -47,10 +41,6 @@ static int trashShared(int directory) {
     if (fstat(fd, &st) == 0 && (st.st_mode & S_ISVTX)) return fd;
     close(fd);
     return -1;
-}
-
-static void trashUserName(char *name, const char *prefix) {
-    snprintf(name, 80, "%s%lu", prefix, (unsigned long)geteuid());
 }
 
 static int trashPrivate(int parent, const char *name) {
@@ -78,30 +68,16 @@ static int trashSameMount(int left, int right) {
     return l.st_dev == r.st_dev;
 }
 
-static int trashCandidate(char *name, char *record, const char *stem, int index) {
-    int length = index ? snprintf(name, NAME_MAX + 1, "%s.%d", stem, index)
-                       : snprintf(name, NAME_MAX + 1, "%s", stem);
-    if (length < 0 || (size_t)length + sizeof ".trashinfo" > NAME_MAX + 1) return ENAMETOOLONG;
-    memcpy(record, name, (size_t)length);
-    memcpy(record + length, ".trashinfo", sizeof ".trashinfo");
-    return 0;
+static int trashReserve(int directory, const char *record) {
+    return openat(directory, record, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
 }
 
-static int trashInfo(int directory, const char *record, const char *escaped, int *created) {
-    int fd = openat(directory, record, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
-    if (fd < 0) return errno;
-    *created = 1;
-    FILE *out = fdopen(fd, "w");
-    if (!out) { int error = errno; close(fd); return error; }
+static int trashWriteInfo(int fd, const char *escaped) {
     time_t now = time(NULL);
     struct tm local;
     char stamp[32];
-    int error = 0;
-    if (!localtime_r(&now, &local) || !strftime(stamp, sizeof stamp, "%Y-%m-%dT%H:%M:%S", &local)) error = EOVERFLOW;
-    if (!error && (fprintf(out, "[Trash Info]\nPath=%s\nDeletionDate=%s\n", escaped, stamp) < 0 ||
-                   fflush(out) < 0 || fsync(fd) < 0)) error = errno;
-    if (fclose(out) < 0 && !error) error = errno;
-    return error;
+    if (!localtime_r(&now, &local) || !strftime(stamp, sizeof stamp, "%Y-%m-%dT%H:%M:%S", &local)) return EOVERFLOW;
+    return dprintf(fd, "[Trash Info]\nPath=%s\nDeletionDate=%s\n", escaped, stamp) < 0 ? errno : 0;
 }
 
 static int trashRename(int parent, const char *leaf, int files, const char *name) {
@@ -110,17 +86,8 @@ static int trashRename(int parent, const char *leaf, int files, const char *name
 
 static int trashRemove(int directory, const char *name) { return unlinkat(directory, name, 0); }
 
-static void trashFinish(void *storage, char *destination, int error) {
-    BtrcTrashResult result = storage;
-    result->destination = destination;
-    if (error) {
-        result->fallback = "Could not move item to the freedesktop trash";
-        result->message = strdup(strerror(error));
-    }
-}
-
 BtrcTrashResult btrcMoveToTrash(const char *input) {
     BtrcTrashResult result = calloc(1, sizeof *result);
-    if (result) trashExecute(input, result);
+    if (result) result->fallback = trashExecute(input, &result->destination, &result->message);
     return result;
 }

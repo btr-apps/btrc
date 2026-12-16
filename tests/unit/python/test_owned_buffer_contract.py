@@ -292,6 +292,6 @@ def test_atomic_buffer_cannot_express_owner_copying() -> None:
         "import Library.Media.Realtime.OwnedBuffer;\nint main() { AtomicBuffer<string> values; return 0; }"
     )
     assert any(
-        "AtomicBuffer<T> payload must be bool, int, uint, long long, or a raw pointer" in error
+        "AtomicBuffer<T> payload must be bool, int, uint, long long, unsigned long long, uint32_t, uint64_t, or a raw pointer" in error
         for error in invalid_payload
     )

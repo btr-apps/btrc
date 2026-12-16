@@ -3,6 +3,9 @@
 
 struct BtrcGpuDevice;
 struct BtrcGpuTexture;
+struct BtrcGpuBuffer;
+struct BtrcGpuBatch;
+struct BtrcGpuFence;
 enum { CAPTURE_WAIT_MS = 2000, ROUTE_LIMIT = 32 };
 enum { ROUTE_VULKAN, ROUTE_GLES, ROUTE_GLES_PLANES };
 enum { FRAME_SIGNALED = 1, FRAME_EVENTFD = 2, FRAME_BLOCKING = 3 };
@@ -29,7 +32,19 @@ struct FrameCapture {
 @noThrow void closeVulkan(struct BtrcGpuDevice* device);
 @noThrow void describeFrame(const struct BtrcDmaBufFrame* frame, struct BtrcGpuDmaBufDescriptor* image);
 @noThrow struct BtrcGpuTexture* importOn(struct BtrcGpuDevice* device, const struct BtrcGpuDmaBufDescriptor* image, bool* unsupported);
-@noThrow unsigned char* copyOut(struct BtrcGpuDevice* device, struct BtrcGpuTexture* texture, uint32_t width, uint32_t height, int timeout);
+@noThrow struct BtrcGpuBuffer* captureBuffer(struct BtrcGpuDevice* device, size_t size);
+@noThrow struct BtrcGpuBatch* captureBegin(struct BtrcGpuDevice* device);
+@noThrow bool captureCopy(struct BtrcGpuBatch* batch, struct BtrcGpuTexture* texture, struct BtrcGpuBuffer* buffer,
+	uint32_t width, uint32_t height, uint32_t rowBytes);
+@noThrow struct BtrcGpuFence* captureSubmit(struct BtrcGpuBatch* batch);
+@noThrow void captureDiscard(struct BtrcGpuBatch* batch);
+@noThrow bool captureSignaled(struct BtrcGpuFence* fence, uint64_t timeoutNs);
+@noThrow void captureDestroyFence(struct BtrcGpuFence* fence);
+@noThrow uint64_t captureBufferSize(struct BtrcGpuBuffer* buffer);
+@noThrow const unsigned char* captureContents(struct BtrcGpuBuffer* buffer);
+@noThrow void captureDestroyBuffer(struct BtrcGpuBuffer* buffer);
+@noThrow void* malloc(size_t size);
+@noThrow void free(void* memory);
 @noThrow void destroyTexture(struct BtrcGpuTexture* texture);
 @noThrow unsigned char* btrcLinuxFrameReadGles(const struct BtrcDmaBufFrame* frame, bool* planes);
 @noThrow void btrcDmaBufStatistics(struct BtrcDmaBufStatistics* counts);
@@ -64,13 +79,56 @@ struct BtrcGpuTexture* captureImport(struct FrameCapture* capture, const struct 
 	return null;
 }
 
+// Submission consumes the batch even if the driver cannot return a fence.
 @noThrow
-unsigned char* captureVulkan(struct FrameCapture* capture, const struct BtrcDmaBufFrame* frame) {
+struct BtrcGpuFence* captureSubmitCopy(struct BtrcGpuDevice* device, struct BtrcGpuTexture* texture,
+		struct BtrcGpuBuffer* buffer, uint32_t width, uint32_t height) {
+	var batch = captureBegin(device);
+	if (!batch) { return null; }
+	if (!captureCopy(batch, texture, buffer, width, height, width * 4U)) {
+		captureDiscard(batch);
+		return null;
+	}
+	return captureSubmit(batch);
+}
+
+// The scene owns its rows after the readback buffer goes away.
+@noThrow
+unsigned char* captureSnapshot(struct BtrcGpuBuffer* buffer, size_t bytes) {
+	if (captureBufferSize(buffer) < (uint64_t)bytes) { return null; }
+	var contents = captureContents(buffer);
+	if (!contents) { return null; }
+	var rows = (unsigned char*)malloc(bytes);
+	if (!rows) { return null; }
+	Span<const unsigned char> source = Span(contents, bytes);
+	if (!Span(rows, bytes).copyFrom(source)) { free(rows); return null; }
+	return rows;
+}
+
+@noThrow
+unsigned char* captureReadback(struct BtrcGpuDevice* device, struct BtrcGpuTexture* texture,
+		const struct BtrcGpuDmaBufDescriptor* image, size_t bytes) {
+	var buffer = captureBuffer(device, bytes);
+	if (!buffer) { return null; }
+	var fence = captureSubmitCopy(device, texture, buffer, image->width, image->height);
+	unsigned char* rows = null;
+	if (fence) {
+		if (captureSignaled(fence, (uint64_t)CAPTURE_WAIT_MS * 1000000ULL)) {
+			rows = captureSnapshot(buffer, bytes);
+		}
+		captureDestroyFence(fence);
+	}
+	captureDestroyBuffer(buffer);
+	return rows;
+}
+
+@noThrow
+unsigned char* captureVulkan(struct FrameCapture* capture, const struct BtrcDmaBufFrame* frame, size_t bytes) {
 	struct BtrcGpuDmaBufDescriptor image;
 	describeFrame(frame, &image);
 	struct BtrcGpuTexture* texture = captureImport(capture, &image);
 	if (texture == null) { return null; }
-	unsigned char* rows = copyOut(capture->device, texture, image.width, image.height, CAPTURE_WAIT_MS);
+	unsigned char* rows = captureReadback(capture->device, texture, &image, bytes);
 	destroyTexture(texture);
 	return rows;
 }
@@ -111,24 +169,29 @@ struct CaptureRoute* captureRemember(struct FrameCapture* capture, const struct 
 	return pair;
 }
 
-@noThrow
-void swapRedBlue(unsigned char* rows, size_t count) {
-	for (size_t i = (size_t)0; i < count; i++) {
-		unsigned char* pixel = rows + i * (size_t)4;
-		unsigned char first = pixel[0];
-		pixel[0] = pixel[2];
-		pixel[2] = first;
+@noThrow @realtime
+void swapRedBlue(Span<unsigned char> rows) {
+	size_t pixels = rows.length >> (size_t)2;
+	for (size_t i = 0; i < pixels; i++) {
+		size_t at = i << (size_t)2;
+		unsigned char first = rows[at];
+		rows[at] = rows[at + (size_t)2];
+		rows[at + (size_t)2] = first;
 	}
 }
 
 @noThrow
 unsigned char* captureRows(struct FrameCapture* capture, const struct BtrcDmaBufFrame* frame) {
 	const struct BtrcDmaBufHeader* header = &frame->header;
+	// The GPU row pitch is a uint32_t. The whole snapshot must fit size_t.
+	if (header->width == 0U || header->width > 0x3fffffffU || header->height == 0U) { return null; }
+	uint64_t size = (uint64_t)header->width * (uint64_t)header->height * 4ULL;
+	if ((uint64_t)(size_t)size != size) { return null; }
 	if (header->planes < 1U || header->planes > 4U || !frameWritten(frame)) { return null; }
 	struct CaptureRoute* pair = captureRoute(capture, header);
 	unsigned char* rows = null;
 	if ((pair == null || pair->route == ROUTE_VULKAN) && frameEightBit(header->fourcc)) {
-		rows = captureVulkan(capture, frame);
+		rows = captureVulkan(capture, frame, (size_t)size);
 	}
 	// The scene reads BGRA. Vulkan preserves producer order and GLES returns RGBA.
 	bool swap = true;
@@ -145,7 +208,7 @@ unsigned char* captureRows(struct FrameCapture* capture, const struct BtrcDmaBuf
 	}
 	if (pair == null) { pair = captureRemember(capture, header); }
 	pair->route = route;
-	if (swap) { swapRedBlue(rows, (size_t)header->width * (size_t)header->height); }
+	if (swap) { swapRedBlue(Span(rows, (size_t)size)); }
 	return rows;
 }
 

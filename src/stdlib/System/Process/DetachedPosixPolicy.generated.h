@@ -28,6 +28,10 @@ typedef struct btrc_Span_DetachedDescriptor btrc_Span_DetachedDescriptor;
 #define BTRC_FWD_btrc_Span_char_p1
 typedef struct btrc_Span_char_p1 btrc_Span_char_p1;
 #endif
+#ifndef BTRC_FWD_btrc_Span_int
+#define BTRC_FWD_btrc_Span_int
+typedef struct btrc_Span_int btrc_Span_int;
+#endif
 
 #ifndef BTRC_DECL_btrc_Span_DetachedDescriptor
 #define BTRC_DECL_btrc_Span_DetachedDescriptor
@@ -41,6 +45,14 @@ struct btrc_Span_DetachedDescriptor {
 #define BTRC_DECL_btrc_Span_char_p1
 struct btrc_Span_char_p1 {
     char** data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_Span_int
+#define BTRC_DECL_btrc_Span_int
+struct btrc_Span_int {
+    int* data;
     size_t length;
 };
 #endif
@@ -69,16 +81,22 @@ struct DetachedInventory {
 static inline int detachedArgumentError(int memory);
 static inline bool detachedCloseRange(uint32_t first, uint32_t last);
 static inline int detachedDescriptors(DetachedDescriptor* entries, int bytes);
+static inline int detachedDuplicate(int descriptor);
 static inline void detachedExit(int status);
 static inline int detachedFail(int stage, int error);
+static inline int detachedFile(const char* path, bool input);
 static inline int detachedFork(void);
 static inline char** detachedInherited(void);
 static inline bool detachedInterrupted(void);
 static inline uint64_t detachedLimit(void);
 static inline int detachedMissingChild(void);
-static inline int detachedPipe(DetachedPipe* pipe);
+static inline int detachedPipePair(int* pair);
 static inline void detachedResetSignals(void);
+static inline bool detachedSeal(int descriptor);
 static inline int detachedStreamError(void);
+static inline DetachedStream detachedRelocate(int descriptor);
+static inline DetachedStream detachedOpen(const char* path, bool input);
+static inline int detachedPipe(DetachedPipe* reports);
 static inline bool detachedKeep(const char* entry, btrc_Span_char_p1 unset, btrc_Span_char_p1 overrides);
 static inline int detachedPrepare(DetachedLaunch* launch);
 static inline DetachedInventory detachedInventory(void);
@@ -89,6 +107,86 @@ static inline void detachedChild(DetachedLaunch* launch, DetachedPipe* reports, 
 static inline void detachedReap(int pid);
 static inline int detachedCollect(int reader);
 static inline int detachedStart(DetachedLaunch* launch);
+
+static inline DetachedStream detachedRelocate(int descriptor) {
+    DetachedStream stream = (DetachedStream){0};
+    if (descriptor < 0) {
+        int __btrc_call_result_1;
+        (void)((__btrc_call_result_1 = detachedStreamError()));
+        (void)((stream.error = __btrc_call_result_1));
+    } else {
+        if (descriptor > 2) {
+            (void)((stream.handle = ((uintptr_t)descriptor)));
+        } else {
+            int moved = detachedDuplicate(descriptor);
+            if (moved < 0) {
+                int __btrc_call_result_2;
+                (void)((__btrc_call_result_2 = detachedStreamError()));
+                (void)((stream.error = __btrc_call_result_2));
+            } else {
+                (void)((stream.handle = ((uintptr_t)moved)));
+            }
+            (void)(close(descriptor));
+        }
+    }
+    return stream;
+}
+
+static inline DetachedStream detachedOpen(const char* path, bool input) {
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = detachedFile(path, input)));
+    DetachedStream __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = detachedRelocate(__btrc_call_result_1)));
+    return __btrc_call_result_2;
+}
+
+static inline int detachedPipe(DetachedPipe* reports) {
+    int pair[2];
+    int __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = detachedPipePair(pair)));
+    if (__btrc_call_result_2 != 0) {
+        int __btrc_call_result_1;
+        (void)((__btrc_call_result_1 = detachedStreamError()));
+        return __btrc_call_result_1;
+    }
+    btrc_Span_int descriptors = (btrc_Span_int){.data = pair, .length = ((size_t)2)};
+    btrc_Span_int __btrc_span_3;
+    uint64_t __btrc_span_index_4;
+    int __btrc_span_fallback_5;
+    int readEnd = ((__btrc_span_3 = descriptors), (__btrc_span_index_4 = ((size_t)0)), (__btrc_span_fallback_5 = (-1)), (((__btrc_span_3.data != NULL) && (__btrc_span_index_4 < __btrc_span_3.length)) ? __btrc_span_3.data[__btrc_span_index_4] : __btrc_span_fallback_5));
+    btrc_Span_int __btrc_span_6;
+    uint64_t __btrc_span_index_7;
+    int __btrc_span_fallback_8;
+    int writeEnd = ((__btrc_span_6 = descriptors), (__btrc_span_index_7 = ((size_t)1)), (__btrc_span_fallback_8 = (-1)), (((__btrc_span_6.data != NULL) && (__btrc_span_index_7 < __btrc_span_6.length)) ? __btrc_span_6.data[__btrc_span_index_7] : __btrc_span_fallback_8));
+    bool __btrc_cond_value_9;
+    bool __btrc_call_result_10;
+    (void)((__btrc_call_result_10 = detachedSeal(readEnd)));
+    __btrc_cond_value_9 = (!(!(!__btrc_call_result_10)));
+    if (!__btrc_cond_value_9) {
+        bool __btrc_call_result_11;
+        (void)((__btrc_call_result_11 = detachedSeal(writeEnd)));
+        __btrc_cond_value_9 = (!(!(!__btrc_call_result_11)));
+    }
+    if (__btrc_cond_value_9) {
+        int error = detachedStreamError();
+        (void)(close(readEnd));
+        (void)(close(writeEnd));
+        return error;
+    }
+    DetachedStream reader = detachedRelocate(readEnd);
+    if (reader.error != 0) {
+        (void)(close(writeEnd));
+        return reader.error;
+    }
+    DetachedStream writer = detachedRelocate(writeEnd);
+    if (writer.error != 0) {
+        (void)(close(((int)reader.handle)));
+        return writer.error;
+    }
+    (void)((reports->reader = ((int)reader.handle)));
+    (void)((reports->writer = ((int)writer.handle)));
+    return 0;
+}
 
 static inline bool detachedKeep(const char* entry, btrc_Span_char_p1 unset, btrc_Span_char_p1 overrides) {
     size_t length = strcspn(entry, "=");
@@ -389,20 +487,10 @@ static inline int detachedCollect(int reader) {
 
 static inline int detachedStart(DetachedLaunch* launch) {
     DetachedPipe reports = (DetachedPipe){0};
-    (void)((reports.reader = (-1)));
-    (void)((reports.writer = (-1)));
-    int __btrc_call_result_2;
-    (void)((__btrc_call_result_2 = detachedPipe((&reports))));
-    if (__btrc_call_result_2 != 0) {
-        int error = detachedStreamError();
-        if (reports.reader >= 0) {
-            (void)(close(reports.reader));
-        }
-        if (reports.writer >= 0) {
-            (void)(close(reports.writer));
-        }
+    int pipeError = detachedPipe((&reports));
+    if (pipeError != 0) {
         int __btrc_call_result_1;
-        (void)((__btrc_call_result_1 = detachedFail(DETACHED_START, error)));
+        (void)((__btrc_call_result_1 = detachedFail(DETACHED_START, pipeError)));
         return __btrc_call_result_1;
     }
     DetachedInventory inventory = detachedInventory();
@@ -417,9 +505,9 @@ static inline int detachedStart(DetachedLaunch* launch) {
         (void)(detachedFail(DETACHED_START, error));
     } else {
         (void)(detachedReap(intermediate));
-        int __btrc_call_result_3;
-        (void)((__btrc_call_result_3 = detachedCollect(reports.reader)));
-        (void)((pid = __btrc_call_result_3));
+        int __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = detachedCollect(reports.reader)));
+        (void)((pid = __btrc_call_result_2));
     }
     (void)(close(reports.reader));
     (void)(free(inventory.entries));

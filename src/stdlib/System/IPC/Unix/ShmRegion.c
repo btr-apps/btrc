@@ -51,6 +51,16 @@
 /* ---- regions ---- */
 
 static int regionStyle(void);
+static int regionProcessStart(uint32_t processId, uint64_t *start);
+static int regionPoll(int consumerEnd, int timeout);
+static void regionTemporary(char *name, size_t capacity) {
+	static _Atomic unsigned counter;
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	snprintf(name, capacity, "/btrc-%x-%x-%05x", (unsigned)getpid(),
+		atomic_fetch_add(&counter, 1u) & 0xffffu, (unsigned)(now.tv_nsec & 0xfffff));
+}
+
 static int regionSize(int descriptor, size_t bytes, int *systemError);
 static int regionAcquire(const char *path, int create, size_t bytes, int *descriptor, int *systemError);
 static int regionRemove(const char *path, int *systemError);
@@ -67,6 +77,7 @@ _Static_assert(REGION_NAME_LIMIT == BTRC_SHM_NAME_LIMIT, "shared memory name lim
 _Static_assert(REGION_PATH_BYTES == BTRC_SHM_NAME_LIMIT + 4, "shared memory path capacity");
 #define REGION_CHECK(name) _Static_assert((int)REGION_##name == (int)BTRC_SHM_RING_##name, "shared memory ABI: " #name)
 REGION_CHECK(ERROR_NONE);
+REGION_CHECK(ERROR_NAME);
 REGION_CHECK(ERROR_EXISTS);
 REGION_CHECK(ERROR_ABSENT);
 REGION_CHECK(ERROR_UNSUPPORTED);
@@ -132,25 +143,13 @@ static int regionAcquire(const char *path, int create, size_t bytes, int *descri
 	}
 #else
 	(void)bytes;
-	/* Anonymous objects lose their name immediately. Only the descriptor
-	 * can be used to attach another process. */
-	char temporary[REGION_PATH_BYTES];
-	if (path == NULL) {
-		static _Atomic unsigned counter;
-		struct timespec now;
-		clock_gettime(CLOCK_MONOTONIC, &now);
-		snprintf(temporary, sizeof temporary, "/btrc-%x-%x-%05x", (unsigned)getpid(),
-			atomic_fetch_add(&counter, 1u) & 0xffffu, (unsigned)(now.tv_nsec & 0xfffff));
-	}
-	const char *name = path != NULL ? path : temporary;
-	*descriptor = shm_open(name, create ? O_CREAT | O_EXCL | O_RDWR : O_RDWR, create ? 0600 : 0);
+	*descriptor = shm_open(path, create ? O_CREAT | O_EXCL | O_RDWR : O_RDWR, create ? 0600 : 0);
 	if (*descriptor < 0) {
 		*systemError = errno;
 		if (create && *systemError == EEXIST) { return BTRC_SHM_RING_ERROR_EXISTS; }
 		if (!create && *systemError == ENOENT) { return BTRC_SHM_RING_ERROR_ABSENT; }
 		return BTRC_SHM_RING_ERROR_SYSTEM;
 	}
-	if (path == NULL) { shm_unlink(name); }
 #endif
 	fcntl(*descriptor, F_SETFD, FD_CLOEXEC);
 	return BTRC_SHM_RING_ERROR_NONE;
@@ -190,28 +189,22 @@ static int regionRemove(const char *path, int *systemError) {
 
 uint32_t btrcShmPlatformProcessId(void) { return (uint32_t)getpid(); }
 
-uint64_t btrcShmPlatformProcessToken(uint32_t processId) {
-	if (processId == 0u || processId > (uint32_t)INT_MAX) { return 0; }
-	if (kill((pid_t)processId, 0) != 0 && errno == ESRCH) { return 0; }
+static int regionProcessStart(uint32_t processId, uint64_t *start) {
+	if (kill((pid_t)processId, 0) != 0 && errno == ESRCH) { return REGION_PROCESS_ABSENT; }
 #if defined(__APPLE__)
-	/* kill reports a zombie as present; the process table tells it apart. */
+	/* kill reports a zombie as present. The process table tells it apart. */
 	struct kinfo_proc entry;
 	size_t length = sizeof entry;
 	int query[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, (int)processId};
-	if (sysctl(query, 4, &entry, &length, NULL, 0) != 0 || length != sizeof entry) { return 1; }
-	if (entry.kp_proc.p_stat == SZOMB) { return 0; }
-	return (uint64_t)entry.kp_proc.p_starttime.tv_sec * UINT64_C(1000000) + (uint64_t)entry.kp_proc.p_starttime.tv_usec + 2u;
+	if (sysctl(query, 4, &entry, &length, NULL, 0) != 0 || length != sizeof entry) { return REGION_PROCESS_UNKNOWN; }
+	if (entry.kp_proc.p_stat == SZOMB) { return REGION_PROCESS_ABSENT; }
+	*start = (uint64_t)entry.kp_proc.p_starttime.tv_sec * UINT64_C(1000000) + (uint64_t)entry.kp_proc.p_starttime.tv_usec;
+	return REGION_PROCESS_KNOWN;
 #else
 	char path[40];
-	char text[1024];
 	snprintf(path, sizeof path, "/proc/%u/stat", (unsigned)processId);
 	int descriptor = open(path, O_RDONLY | O_CLOEXEC);
-	if (descriptor < 0) { return 1; }
-	ssize_t count = read(descriptor, text, sizeof text - 1);
-	close(descriptor);
-	if (count <= 0) { return 1; }
-	text[count] = '\0';
-	return regionStatToken(text);
+	return descriptor < 0 ? REGION_PROCESS_UNKNOWN : regionReadStat(descriptor, start);
 #endif
 }
 
@@ -303,28 +296,15 @@ static int regionNonblocking(int descriptor, int *systemError) {
 static int regionDoorbell(int *ends, int *systemError) {
 #if defined(__linux__)
 	ends[0] = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
-	if (ends[0] < 0) {
-		*systemError = errno;
-		return 0;
-	}
-	ends[1] = regionDuplicate(ends[0], systemError);
-	return ends[1] >= 0;
+	if (ends[0] >= 0) { return REGION_EVENTFD; }
 #else
-	if (pipe(ends) != 0) {
-		*systemError = errno;
-		return 0;
-	}
-	return regionNonblocking(ends[0], systemError) && regionNonblocking(ends[1], systemError);
+	if (pipe(ends) == 0) { return REGION_PIPE; }
 #endif
+	*systemError = errno;
+	return REGION_NO_BELL;
 }
 
-int btrcShmPlatformDoorbellWait(int consumerEnd, int milliseconds) {
+static int regionPoll(int consumerEnd, int timeout) {
 	struct pollfd entry = {consumerEnd, POLLIN, 0};
-	int ready = poll(&entry, 1, milliseconds < 0 ? -1 : milliseconds);
-	return ready > 0 ? 1 : 0;
-}
-
-void btrcShmPlatformDoorbellDrain(int consumerEnd) {
-	uint64_t taken[8];
-	while (read(consumerEnd, taken, sizeof taken) > 0) {}
+	return poll(&entry, 1, timeout);
 }

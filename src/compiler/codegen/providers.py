@@ -104,27 +104,38 @@ def _driver_types(root: Path, *, front: bool = True) -> tuple[str, set[str]]:
     return "\n".join(types) + "\n", records | opaque
 
 
+def _callback_type(
+    result: str, parameters: str, aliases: dict[str, str] | None = None
+) -> str:
+    def project(spelling: str) -> str:
+        if aliases and spelling in aliases:
+            return aliases[spelling]
+        if spelling == "BtrcGpuFenceState":
+            return "uint32_t"
+        return re.sub(r"\b(Btrc(?:Gpu|Shim)\w+)", r"struct \1", spelling)
+
+    signature = [project(result)]
+    if parameters != "void":
+        for param in parameters.split(","):
+            spelling, _ = param.strip().rsplit(None, 1)
+            signature.append(project(spelling))
+    return f"CFunction<{', '.join(signature)}>"
+
+
 def _dispatch_record(header: str, name: str) -> str:
     """Import a flat host dispatch table. Callback types come from its C ABI."""
     record = re.sub(r"/\*.*?\*/", "", _native_record(header, name), flags=re.S)
 
-    def project_type(spelling: str) -> str:
-        if spelling == "BtrcGpuFenceState":
-            return "uint32_t"
-        return re.sub(r"\b(BtrcGpu\w+)", r"struct \1", spelling)
+    aliases = {}
+    for result, alias, parameters in re.findall(
+        r"typedef (\w+\*?) \(\*(\w+)\)\(([^()]*)\);", header
+    ):
+        if alias in record:
+            aliases[alias] = _callback_type(result, parameters)
 
     def callback(match: re.Match[str]) -> str:
         result, field, parameters = match.groups()
-        # The release argument is itself a callback supplied by the host.
-        # Its transfer with the mapping stays at the ABI boundary.
-        if "BtrcGpuHostRelease" in parameters:
-            return ""
-        signature = [project_type(result)]
-        if parameters != "void":
-            for param in parameters.split(","):
-                spelling, _ = param.strip().rsplit(None, 1)
-                signature.append(project_type(spelling))
-        return f"CFunction<{', '.join(signature)}> {field};"
+        return f"{_callback_type(result, parameters, aliases)} {field};"
 
     fields = re.sub(r"(\w+\*?) \(\*(\w+)\)\(([^()]*)\);", callback, record)
     return fields.replace("BtrcGpuDriver base;", "struct BtrcGpuDriver base;")
@@ -132,7 +143,7 @@ def _dispatch_record(header: str, name: str) -> str:
 
 def _native_record(header: str, name: str) -> str:
     """Project a flat ABI record into the provider's restricted grammar."""
-    record = re.search(rf"typedef (struct {name} \{{[^{{}}]*\}}) {name};", header)
+    record = re.search(rf"(struct {name} \{{[^{{}}]*\}})(?: {name})?;", header)
     if not record:
         raise GeneratedSourceError(f"missing native ABI record {name}")
     # The provider grammar declares one field per statement.
@@ -146,6 +157,22 @@ def _native_record(header: str, name: str) -> str:
             flags=re.MULTILINE,
         )
         + ";"
+    )
+
+
+def _menu_types(native: Path) -> str:
+    """All toolkits borrow the same rows, including the capacity and platform fields."""
+    header = (native / "Shim/Menu.h").read_text(encoding="utf-8")
+    kinds = re.search(r"enum \{\s*BTRC_MENU_ACTION[^{}]*\};", header)
+    if not kinds:
+        raise GeneratedSourceError("missing menu item kinds")
+    return "\n".join(
+        (
+            kinds[0],
+            _native_record(header, "BtrcShimMenuItem"),
+            _native_record(header, "BtrcShimMenu"),
+            "",
+        )
     )
 
 
@@ -281,6 +308,44 @@ _WAYLAND_TYPES = {
 }
 
 
+def _toolkit_types(folder: Path, implementation: str) -> str:
+    """Read the optional callback signatures from the toolkit's own ABI lists."""
+    header = (folder / "ShimToolkit.h").read_text(encoding="utf-8")
+    toolkit = _dispatch_record(header, "BtrcShimToolkit")
+    toolkit = re.sub(r"const (BtrcShim\w+Family)\*", r"const struct \1*", toolkit)
+    fields = set(re.findall(r"->\s*(\w+)", implementation))
+    records = []
+    for tag, field in re.findall(r"const struct (BtrcShim\w+Family)\* (\w+);", toolkit):
+        if field not in fields or field == "web":
+            continue
+        listing = re.search(
+            r"(BTRC_SHIM_\w+)\(BTRC_SHIM_MEMBER,", _native_record(header, tag)
+        )
+        if listing is None:
+            raise GeneratedSourceError(f"missing dispatch list for {tag}")
+        rows = re.search(
+            rf"^#define {listing[1]}\(F, V\) (.+)$", header.replace("\\\n", ""), re.M
+        )
+        if rows is None:
+            raise GeneratedSourceError(f"missing toolkit ABI list {listing[1]}")
+        records.append(f"struct {tag} {{")
+        # The host keeps nested callback registration, such as the external
+        # poller. Only project flat callbacks used by the provider.
+        for result, member, parameters in re.findall(
+            r"(?:F\(([^,]+), |V\()btrcShim\w+, (\w+), \(([^()]*)\), \([^()]*\)", rows[1]
+        ):
+            if member in fields:
+                records.append(
+                    f"{_callback_type(result or 'void', parameters)} {member};"
+                )
+        records.append("};")
+    text = "\n".join((*records, toolkit))
+    opaque = sorted(
+        set(re.findall(r"struct (Btrc\w+)\*", text)) - _external_records(text)
+    )
+    return "".join(f"struct {tag};\n" for tag in opaque) + text + "\n"
+
+
 def _external_records(types: str) -> set[str]:
     return set(re.findall(r"^struct (\w+)[ ;]", types, re.MULTILINE))
 
@@ -291,6 +356,23 @@ def _translation_unit(root: Path, path: str) -> tuple[str, set[str]]:
     source = root / path
     folder, stem = source.parent, source.stem
     native = root / "src/stdlib/UI/Native"
+    if stem in {
+        "WindowsLaunchPolicy",
+        "WindowsBootstrapPolicy",
+        "WindowsStoragePolicy",
+    }:
+        types = (
+            (folder / "WindowsPolicy.btrc")
+            .read_text(encoding="utf-8")
+            .partition("@noThrow")[0]
+        )
+        return types + implementation, _external_records(types)
+    if stem == "MenuPolicy":
+        types = _menu_types(native)
+        return types + implementation, _external_records(types)
+    if stem == "ShimDispatchPolicy":
+        types = _toolkit_types(folder, implementation)
+        return types + implementation, _external_records(types)
     if stem == "WorkerThreadsPolicy":
         common = folder.parent / "Native/WorkerThreadsCommon.btrc"
         return common.read_text(encoding="utf-8") + "\n" + implementation, set()
@@ -402,13 +484,27 @@ def _translation_unit(root: Path, path: str) -> tuple[str, set[str]]:
                 )
             )
         return "\n".join([*types, implementation]), set(names)
-    if stem in {"WinShmRegionPolicy", "WebShmRegionPolicy", "ShmRegionPolicy"}:
-        header = (folder.parent / "ShmRingPlatform.h").read_text(encoding="utf-8")
+    if stem == "ShmRecordRingPolicy":
+        common = (folder / "ShmRecordPolicy.btrc").read_text(encoding="utf-8")
+        return common + "\n" + implementation, set()
+    if stem in {
+        "ShmRingPolicy",
+        "WinShmRegionPolicy",
+        "WebShmRegionPolicy",
+        "ShmRegionPolicy",
+    }:
+        platform = folder if stem == "ShmRingPolicy" else folder.parent
+        if stem != "ShmRingPolicy":
+            names = (platform / "ShmName.btrc").read_text(encoding="utf-8")
+            implementation = names + "\n" + implementation
+        header = (platform / "ShmRingPlatform.h").read_text(encoding="utf-8")
         return _native_record(header, "BtrcShmMapping") + "\n" + implementation, {
             "BtrcShmMapping"
         }
     if folder == native / "Linux/Wayland" and stem in _WAYLAND_TYPES:
         types = (folder / (_WAYLAND_TYPES[stem] + ".btrc")).read_text(encoding="utf-8")
+        if _WAYLAND_TYPES[stem] == "ControlTypes":
+            types = _menu_types(native) + types
         if _WAYLAND_TYPES[stem] == "SharedFrameTypes":
             types = (
                 (folder.parent / "DmaBufReceiverTypes.btrc").read_text(encoding="utf-8")
@@ -451,6 +547,8 @@ def _translation_unit(root: Path, path: str) -> tuple[str, set[str]]:
         implementation = "\n".join((channel, location, implementation))
         types, external = _telemetry_declarations(shim, implementation)
         return types + implementation, external
+    if stem == "GtkWebPolicy":
+        return _shim_constants(native, implementation) + implementation, set()
     if folder == native / "Toolkits/WinUI":
         types = _shim_constants(native, implementation) + _winrt_constants(folder)
         return types + implementation, {"BtrcXamlIsland"}
@@ -466,6 +564,7 @@ def _translation_unit(root: Path, path: str) -> tuple[str, set[str]]:
         native / "Toolkits/GTK/GtkMenusPolicy.btrc",
         native / "Toolkits/GTK/GtkExternalPolicy.btrc",
         native / "Windows/Win32TouchesPolicy.btrc",
+        native / "Windows/Win32WebPolicy.btrc",
         native / "Windows/Win32MenusPolicy.btrc",
         native / "Windows/Win32SharedFramePolicy.btrc",
         native / "Windows/Win32ControlsPolicy.btrc",
@@ -499,10 +598,22 @@ def _translation_unit(root: Path, path: str) -> tuple[str, set[str]]:
                 + "\n"
                 + implementation
             )
-            external.update(("BtrcShimControl", "BtrcShimMenu", "BtrcShimMenuItem"))
-        if shared or stem in {"GtkExternalPolicy", "Win32ViewsPolicy"}:
             external.add("BtrcShimControl")
-        if stem in {"Win32MenusPolicy", "GtkMenusPolicy"}:
+        if stem == "GtkWidgetPolicy":
+            external.add("GdkRGBA")
+        if shared or stem in {
+            "GtkExternalPolicy",
+            "Win32ViewsPolicy",
+            "Win32WebPolicy",
+        }:
+            external.add("BtrcShimControl")
+        if stem in {
+            "Win32MenusPolicy",
+            "GtkMenusPolicy",
+            "AndroidShimPolicy",
+            "AndroidViewsPolicy",
+        }:
+            types += _menu_types(native)
             external.update(("BtrcShimMenuItem", "BtrcShimMenu"))
         if stem == "Win32ShimPolicy":
             external.add("COMDLG_FILTERSPEC")
@@ -664,6 +775,11 @@ def _translation_unit(root: Path, path: str) -> tuple[str, set[str]]:
             )
             external.add("BtrcShimEvent")
         return prelude + implementation, external
+    if stem == "MidiPolicy":
+        header = (folder / "MidiCorePrivate.h").read_text(encoding="utf-8")
+        return _native_record(header, "BtrcMidiRecord") + "\n" + implementation, {
+            "BtrcMidiRecord"
+        }
     if path in {
         "src/stdlib/Media/MIDI/Windows/WinMMPolicy.btrc",
         "src/stdlib/Media/MIDI/Web/WebMidiPolicy.btrc",
@@ -680,7 +796,10 @@ def _translation_unit(root: Path, path: str) -> tuple[str, set[str]]:
         prefix.append((native / "MidiPortPolicy.btrc").read_text(encoding="utf-8"))
         if stem != "WebMidiPolicy":
             prefix.append((native / "MidiHostPolicy.btrc").read_text(encoding="utf-8"))
-        return "\n".join((*prefix, implementation)), set(records)
+        external = set(records)
+        if stem == "AlsaSequencerPolicy":
+            external.update(("BtrcMidiInputStorage", "BtrcMidiOutputStorage"))
+        return "\n".join((*prefix, implementation)), external
     if path not in {
         "src/runtime/gpu/DriverPolicy.btrc",
         "src/stdlib/GPU/Vulkan/VulkanPolicy.btrc",
@@ -703,7 +822,7 @@ def _translation_unit(root: Path, path: str) -> tuple[str, set[str]]:
         prelude += _native_record(header, "BtrcGpuCudaStatistics") + "\n"
         external.add("BtrcGpuCudaStatistics")
         api = (folder / "CudaApi.h").read_text(encoding="utf-8")
-        for tag in ("CUresult", "cublasStatus_t"):
+        for tag in ("CUresult", "cublasStatus_t", "cublasOperation_t", "cudaDataType"):
             constants = re.search(
                 rf"typedef enum {tag}\s*(\{{[^{{}}]*\}})\s*{tag};", api
             )
@@ -767,23 +886,48 @@ def native_provider_source(
 _PUBLIC_ENTRY_POINTS: dict[str, str | tuple[str, ...]] = {
     "SQLitePolicy": "btrcSQLite",
     "ShimAccessibilityPolicy": "btrcShim",
-    "ShimTelemetryHost": ("btrcShimTelemetry", "btrcShimDriver", "btrcShimDrainPosted"),
+    "ShimTelemetryHost": (
+        "btrcShimTelemetry",
+        "btrcShimDriver",
+        "btrcShimDrainPosted",
+        "btrcShimPost",
+        "btrcShimPendingPostedCount",
+        "btrcShimUiDestroyDispatch",
+    ),
     "CollectivePolicy": "btrcCudaCollective",
     "ColumnTablePolicy": "btrcColumnTable",
     "FileTransferPolicy": "btrcFile",
     "DirectoryEnumeratorPolicy": "btrcDirEnum",
     "SessionPolicy": "btrcIpc",
+    "PowerLifecyclePolicy": "btrc",
+    "ShmRingPolicy": "btrcShmRing",
+    "ShmRecordRingPolicy": "btrcShmRecordRing",
     "SessionPlatformPolicy": "btrcIpc",
     "WinUIControlsPolicy": "btrcXaml",
-    "Win32ControlsPolicy": "btrcShim",
+    "Win32ControlsPolicy": (
+        "btrcShim",
+        "btrcWinPlacement",
+        "btrcWinControlId",
+        "btrcWinControlWindow",
+        "btrcWinControlExtension",
+        "btrcWinControlPushText",
+        "btrcWinControlPushEvent",
+    ),
+    "Win32ShimPolicy": "btrcShim",
     "Win32ViewsPolicy": "btrcShim",
+    "Win32WebPolicy": "btrcShimWeb",
+    "Win32AccessibilityPolicy": "btrcShim",
+    "GtkViewsPolicy": "btrcShim",
+    "GtkWindowPolicy": "btrcShim",
     "JSSESocketPolicy": "btrcJSSE",
     "DmaBufReceiverPolicy": "btrcDmaBuf",
     "Win32Canvas2DPolicy": "btrcShim",
     "ToolkitWindow": "btrcShim",
     "Win32TrayPolicy": "btrcWin32",
     "Win32SocketsPolicy": "btrcWinSocket",
-    "ShimDispatchPolicy": "btrcShimToolkit",
+    "WinRTPolicy": "btrcRt",
+    "MenuPolicy": "btrcShimMenu",
+    "ShimDispatchPolicy": "btrcShim",
     "WebElements": "btrcWebDom",
     "WebDomPolicy": ("btrcWebDom", "btrcWebTelemetry", "btrcWebDriver", "btrcWebUi"),
     "ExecutableMemoryPolicy": "btrcExecMem",
@@ -814,6 +958,9 @@ _PUBLIC_ENTRY_POINTS: dict[str, str | tuple[str, ...]] = {
     "AndroidViewsPolicy": ("btrcShim", "btrcAndroid"),
     "GtkMenusPolicy": "btrc",
     "RealtimeKitPolicy": "btrcRealtimeKit",
+    "WorkerPoolPolicy": "btrcRealtime",
+    "WorkerThreadsPolicy": "btrcRealtime",
+    "AlsaSequencerPolicy": "btrcPlatformMidi",
     "GamepadSlotsPolicy": "btrcGamepad",
     "XInputPolicy": "btrcGamepad",
     "WebGamepadPolicy": "btrcGamepad",
@@ -847,23 +994,37 @@ def native_provider(root: Path, path: str) -> GeneratedArtifact:
     from src.compiler.python.ir.nodes import IRCall
 
     driver = path == "src/runtime/gpu/DriverPolicy.btrc"
+    public = _PUBLIC_ENTRY_POINTS.get(source.stem)
+    prefix = ""
+    if path == "src/stdlib/UI/Native/Linux/Wayland/SharedFramePolicy.btrc":
+        public = "btrcLinux"
+    if driver:
+        public, prefix = "gpu_", "btrc_"
+    elif source.stem == "CudaPolicy":
+        public, prefix = "gpu_cuda_", "btrc_"
+    # Two providers in one translation unit may prove the same payload.
+    # The assertion names have no users outside their enum declarations.
+    for proof in module.enum_defs:
+        if proof.atomic_payload:
+            for entry in proof.values:
+                entry.name = source.stem + "_" + entry.name
     private = {
         fn.name: source.stem + "_" + fn.name
         for fn in module.function_defs
         if fn.name.startswith("__btrc_span_")
     }
-    if driver or private:
+    if prefix or private:
         for fn in module.function_defs:
             for node in fn.body.walk():
                 if not isinstance(node, IRCall) or not isinstance(node.callee, str):
                     continue
                 if node.callee in private:
                     node.callee = private[node.callee]
-                elif driver and node.callee.startswith("gpu_"):
-                    node.callee = "btrc_" + node.callee
+                elif prefix and public and node.callee.startswith(public):
+                    node.callee = prefix + node.callee
                 elif driver and node.callee.startswith("front_error_"):
                     node.callee = "front_fail"
-    if external:
+    if external or source.stem == "GtkWebPolicy":
         # These records and constants already have definitions in the host headers.
         # Only the prefix is imported. Backends can still define private enums.
         imported = {
@@ -875,6 +1036,7 @@ def native_provider(root: Path, path: str) -> GeneratedArtifact:
                     (
                         "BTRC_GPU_",
                         "BTRC_FS_",
+                        "BTRC_WOS_",
                         "DETACHED_",
                         "BTRC_ASSET_",
                         "REG_",
@@ -890,6 +1052,8 @@ def native_provider(root: Path, path: str) -> GeneratedArtifact:
                         "SPEAKER_",
                         "CUDA_SUCCESS",
                         "CUBLAS_STATUS_SUCCESS",
+                        "CUBLAS_OP_",
+                        "CUDA_R_",
                         "BTRC_RT_",
                         "BTRC_XAML_",
                         "BTRC_TEXT_",
@@ -939,6 +1103,7 @@ def native_provider(root: Path, path: str) -> GeneratedArtifact:
     host_prefixes = {
         "AppKitTelemetryPolicy": ("driver", "telNative"),
         "Win32ShimPolicy": "win",
+        "Win32SocketsPolicy": "ws",
         "AndroidShimPolicy": "android",
         "AndroidViewsPolicy": "android",
         "DmaBufReceiverPolicy": ("dmaReadMessage", "dmaDevice"),
@@ -978,12 +1143,6 @@ def native_provider(root: Path, path: str) -> GeneratedArtifact:
     ]
     # Public entry points retain their platform ABI. Keep helpers private
     # even when several providers share the same native translation unit.
-    public = _PUBLIC_ENTRY_POINTS.get(source.stem)
-    prefix = ""
-    if path == "src/stdlib/UI/Native/Linux/Wayland/SharedFramePolicy.btrc":
-        public = "btrcLinux"
-    if path == "src/runtime/gpu/DriverPolicy.btrc":
-        public, prefix = "gpu_", "btrc_"
     for fn in [*module.function_decls, *module.function_defs]:
         fn.is_static = True
         if fn.name in private:
@@ -1152,6 +1311,7 @@ NATIVE_PROVIDERS = (
     "src/stdlib/System/IPC/Web/WebShmRegionPolicy.btrc",
     "src/stdlib/System/IPC/Windows/WinShmRegionPolicy.btrc",
     "src/stdlib/System/Memory/ExecutableMemoryPolicy.btrc",
+    "src/stdlib/System/Platform/Windows/PerformanceClockPolicy.btrc",
     "src/stdlib/System/Power/Native/PowerLifecyclePolicy.btrc",
     "src/stdlib/System/Power/Native/PowerPolicy.btrc",
     "src/stdlib/System/Process/DetachedPosixPolicy.btrc",
@@ -1208,6 +1368,7 @@ NATIVE_PROVIDERS = (
     "src/stdlib/UI/Native/MacOS/AppKitWindowModesPolicy.btrc",
     "src/stdlib/UI/Native/SharedFramePolicy.btrc",
     "src/stdlib/UI/Native/Shim/JsonBuffer.btrc",
+    "src/stdlib/UI/Native/Shim/MenuPolicy.btrc",
     "src/stdlib/UI/Native/Shim/ShimAccessibilityPolicy.btrc",
     "src/stdlib/UI/Native/Shim/ShimDispatchPolicy.btrc",
     "src/stdlib/UI/Native/Shim/ShimEventQueuePolicy.btrc",

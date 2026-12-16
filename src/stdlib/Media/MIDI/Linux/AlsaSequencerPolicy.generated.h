@@ -4,11 +4,38 @@
 #include <stdbool.h>
 #include <limits.h>
 
+#ifndef BTRC_FWD_MidiPortRequest
+#define BTRC_FWD_MidiPortRequest
 typedef struct MidiPortRequest MidiPortRequest;
+#endif
+#ifndef BTRC_FWD_AlsaCodes
+#define BTRC_FWD_AlsaCodes
 typedef struct AlsaCodes AlsaCodes;
+#endif
+#ifndef BTRC_FWD_AlsaMessage
+#define BTRC_FWD_AlsaMessage
 typedef struct AlsaMessage AlsaMessage;
+#endif
+#ifndef BTRC_FWD_AlsaOutput
+#define BTRC_FWD_AlsaOutput
 typedef struct AlsaOutput AlsaOutput;
+#endif
+#ifndef BTRC_FWD_AlsaPacket
+#define BTRC_FWD_AlsaPacket
 typedef struct AlsaPacket AlsaPacket;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+typedef struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0;
+#endif
 
 enum {
     PORT_OK = 0,
@@ -32,6 +59,30 @@ enum {
     ALSA_WOULD_BLOCK = (-2)
 };
 
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 {
+    const char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 {
+    unsigned char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 {
+    const unsigned char* data;
+    size_t length;
+};
+#endif
+
 struct MidiPortRequest {
     const char* id;
     int input;
@@ -42,6 +93,14 @@ struct MidiPortRequest {
 };
 
 struct AlsaCodes {
+    unsigned int source;
+    unsigned int sink;
+    unsigned int subscribeSource;
+    unsigned int subscribeSink;
+    unsigned int privatePort;
+    int system;
+    int announce;
+    int subscribers;
     int noteOn;
     int noteOff;
     int keyPress;
@@ -99,19 +158,30 @@ static inline unsigned long long midiPortTime(unsigned long long seconds, unsign
 static inline int midiPortShortLength(int status);
 static inline int midiPortText(char* target, int at, const char* text, int limit);
 static inline int midiPortDecimal(char* target, int at, unsigned int value);
-static inline int alsaStart(int system, int announce);
+static inline int alsaCreate(const char* name, int input, int shared);
+int btrcPlatformMidiStart(void);
+void btrcPlatformMidiStop(void);
 static inline bool alsaNoteEvent(int kind);
 static inline size_t alsaPadded(size_t bytes, size_t header);
-static inline int alsaController(unsigned char* bytes, int channel, unsigned int number, int value);
-static inline int alsaEventBytes(const AlsaMessage* message, unsigned char* bytes);
+static inline int alsaController(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 bytes, int channel, unsigned int number, int value);
+static inline int alsaEventBytes(AlsaMessage message, btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 bytes);
 static inline void alsaReceive(const unsigned char* buffer, size_t count, size_t header, int announce, unsigned long long stamp);
 static inline void alsaReader(unsigned char* buffer, size_t capacity, size_t header, int announce);
 static inline int midiPortEmit(void* output, const BtrcMidiRecord* record);
 static inline int alsaSendWire(const unsigned char* bytes, size_t length);
 static inline void alsaDescribe(BtrcMidiDeviceRow* row, int client, int port, int input, int output, int isVirtual, const char* clientName, const char* portName);
+static inline bool alsaVisible(unsigned int capabilities);
+static inline void alsaDescribePort(BtrcMidiDeviceRow* row, int client, int port, unsigned int capabilities, int isVirtual, const char* clientName, const char* portName);
 static inline int alsaList(void* inventory, void* cursor, int systemClient);
 static inline int midiPortConnect(MidiPortRequest* request);
 static inline void midiPortDispose(void* handle, int input);
+int btrcPlatformMidiInputOpen(BtrcMidiInputStorage* input, const char* id);
+void btrcPlatformMidiInputClose(BtrcMidiInputStorage* input);
+int btrcPlatformMidiOutputOpen(BtrcMidiOutputStorage* output, const char* id);
+void btrcPlatformMidiOutputClose(BtrcMidiOutputStorage* output);
+int btrcPlatformMidiOutputSend(BtrcMidiOutputStorage* output, const BtrcMidiRecord* records, unsigned int count, int flush);
+static inline btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 AlsaSequencerPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 span, size_t offset, size_t count, bool* ok);
+static inline btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 AlsaSequencerPolicy___btrc_span_try_slice_from_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 span, size_t offset, bool* ok);
 
 static inline int midiPortNumber(const char* id, int* at, int limit) {
     int first = (*at);
@@ -273,16 +343,42 @@ static inline int midiPortDecimal(char* target, int at, unsigned int value) {
     return at;
 }
 
-static inline int alsaStart(int system, int announce) {
-    int status = alsaOpenClient();
-    if (status == PORT_OK) {
+static inline int alsaCreate(const char* name, int input, int shared) {
+    const AlsaCodes* codes = alsaCodes();
+    unsigned int capability = ((input != 0) ? codes->sink : codes->source);
+    if (shared == 0) {
+        unsigned int __btrc_update_old_1;
+        unsigned int __btrc_update_rhs_2;
+        unsigned int __btrc_update_new_3;
+        (void)(((__btrc_update_old_1 = capability), (__btrc_update_rhs_2 = codes->privatePort), (__btrc_update_new_3 = (__btrc_update_old_1 | __btrc_update_rhs_2)), (capability = __btrc_update_new_3), __btrc_update_new_3));
+    } else {
+        unsigned int __btrc_update_old_4;
+        unsigned int __btrc_update_rhs_5;
+        unsigned int __btrc_update_new_6;
+        (void)(((__btrc_update_old_4 = capability), (__btrc_update_rhs_5 = ((input != 0) ? codes->subscribeSink : codes->subscribeSource)), (__btrc_update_new_6 = (__btrc_update_old_4 | __btrc_update_rhs_5)), (capability = __btrc_update_new_6), __btrc_update_new_6));
+    }
+    int __btrc_call_result_7;
+    (void)((__btrc_call_result_7 = createPort(name, capability)));
+    return __btrc_call_result_7;
+}
+
+int btrcPlatformMidiStart(void) {
+    int status = alsaOpenDevice();
+    if (status != PORT_OK) {
+        return status;
+    }
+    int __btrc_call_result_5;
+    (void)((__btrc_call_result_5 = alsaIdentifyClient()));
+    if (__btrc_call_result_5 != 0) {
+        (void)(alsaNameClient("btrc MIDI"));
+        const AlsaCodes* codes = alsaCodes();
         int port = alsaCreate("announcements", 1, 0);
         bool __btrc_cond_value_1;
         bool __btrc_cond_value_2;
         __btrc_cond_value_2 = (!(!(port >= 0)));
         if (__btrc_cond_value_2) {
             int __btrc_call_result_3;
-            (void)((__btrc_call_result_3 = alsaSubscribe(system, announce, port)));
+            (void)((__btrc_call_result_3 = alsaSubscribe(codes->system, codes->announce, port)));
             __btrc_cond_value_2 = (!(!(__btrc_call_result_3 == PORT_OK)));
         }
         __btrc_cond_value_1 = (!(!__btrc_cond_value_2));
@@ -294,10 +390,15 @@ static inline int alsaStart(int system, int announce) {
         if (__btrc_cond_value_1) {
             return PORT_OK;
         }
-        (void)((status = PORT_FAILED));
     }
     (void)(alsaCloseClient());
-    return status;
+    return PORT_FAILED;
+}
+
+void btrcPlatformMidiStop(void) {
+    (void)(alsaJoinReader());
+    (void)(alsaCloseClient());
+    return;
 }
 
 static inline bool alsaNoteEvent(int kind) {
@@ -313,38 +414,38 @@ static inline size_t alsaPadded(size_t bytes, size_t header) {
     return ((((bytes + width) - ((size_t)1)) / width) * width);
 }
 
-static inline int alsaController(unsigned char* bytes, int channel, unsigned int number, int value) {
-    unsigned char* __btrc_storage_receiver_1;
-    int __btrc_storage_index_2;
-    (void)(((__btrc_storage_receiver_1 = bytes), (__btrc_storage_index_2 = 0), (__btrc_storage_receiver_1[__btrc_storage_index_2] = ((unsigned char)(0xB0 | channel)))));
-    unsigned char* __btrc_storage_receiver_3;
-    int __btrc_storage_index_4;
-    (void)(((__btrc_storage_receiver_3 = bytes), (__btrc_storage_index_4 = 1), (__btrc_storage_receiver_3[__btrc_storage_index_4] = ((unsigned char)(number & 127U)))));
-    unsigned char* __btrc_storage_receiver_5;
-    int __btrc_storage_index_6;
-    (void)(((__btrc_storage_receiver_5 = bytes), (__btrc_storage_index_6 = 2), (__btrc_storage_receiver_5[__btrc_storage_index_6] = ((unsigned char)(value & 127)))));
+static inline int alsaController(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 bytes, int channel, unsigned int number, int value) {
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_span_1;
+    size_t __btrc_span_index_2;
+    (void)(((__btrc_span_1 = bytes), (__btrc_span_index_2 = 0), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? ((__btrc_span_1.data[__btrc_span_index_2] = ((unsigned char)(0xB0 | channel))), true) : false)));
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_span_3;
+    size_t __btrc_span_index_4;
+    (void)(((__btrc_span_3 = bytes), (__btrc_span_index_4 = 1), (((__btrc_span_3.data != NULL) && (__btrc_span_index_4 < __btrc_span_3.length)) ? ((__btrc_span_3.data[__btrc_span_index_4] = ((unsigned char)(number & 127U))), true) : false)));
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_span_5;
+    size_t __btrc_span_index_6;
+    (void)(((__btrc_span_5 = bytes), (__btrc_span_index_6 = 2), (((__btrc_span_5.data != NULL) && (__btrc_span_index_6 < __btrc_span_5.length)) ? ((__btrc_span_5.data[__btrc_span_index_6] = ((unsigned char)(value & 127))), true) : false)));
     return 3;
 }
 
-static inline int alsaEventBytes(const AlsaMessage* message, unsigned char* bytes) {
+static inline int alsaEventBytes(AlsaMessage message, btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 bytes) {
     const AlsaCodes* codes = alsaCodes();
-    int kind = message->kind;
-    int channel = (message->channel & 15);
-    int value = message->value;
-    unsigned int parameter = message->parameter;
+    int kind = message.kind;
+    int channel = (message.channel & 15);
+    int value = message.value;
+    unsigned int parameter = message.parameter;
     bool __btrc_call_result_7;
     (void)((__btrc_call_result_7 = alsaNoteEvent(kind)));
     if (__btrc_call_result_7) {
         int status = ((kind == codes->noteOn) ? 0x90 : ((kind == codes->noteOff) ? 0x80 : 0xA0));
-        unsigned char* __btrc_storage_receiver_1;
-        int __btrc_storage_index_2;
-        (void)(((__btrc_storage_receiver_1 = bytes), (__btrc_storage_index_2 = 0), (__btrc_storage_receiver_1[__btrc_storage_index_2] = ((unsigned char)(status | channel)))));
-        unsigned char* __btrc_storage_receiver_3;
-        int __btrc_storage_index_4;
-        (void)(((__btrc_storage_receiver_3 = bytes), (__btrc_storage_index_4 = 1), (__btrc_storage_receiver_3[__btrc_storage_index_4] = ((unsigned char)(parameter & 127U)))));
-        unsigned char* __btrc_storage_receiver_5;
-        int __btrc_storage_index_6;
-        (void)(((__btrc_storage_receiver_5 = bytes), (__btrc_storage_index_6 = 2), (__btrc_storage_receiver_5[__btrc_storage_index_6] = ((unsigned char)(value & 127)))));
+        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_span_1;
+        size_t __btrc_span_index_2;
+        (void)(((__btrc_span_1 = bytes), (__btrc_span_index_2 = 0), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? ((__btrc_span_1.data[__btrc_span_index_2] = ((unsigned char)(status | channel))), true) : false)));
+        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_span_3;
+        size_t __btrc_span_index_4;
+        (void)(((__btrc_span_3 = bytes), (__btrc_span_index_4 = 1), (((__btrc_span_3.data != NULL) && (__btrc_span_index_4 < __btrc_span_3.length)) ? ((__btrc_span_3.data[__btrc_span_index_4] = ((unsigned char)(parameter & 127U))), true) : false)));
+        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_span_5;
+        size_t __btrc_span_index_6;
+        (void)(((__btrc_span_5 = bytes), (__btrc_span_index_6 = 2), (((__btrc_span_5.data != NULL) && (__btrc_span_index_6 < __btrc_span_5.length)) ? ((__btrc_span_5.data[__btrc_span_index_6] = ((unsigned char)(value & 127))), true) : false)));
         return 3;
     }
     if (kind == codes->controller) {
@@ -353,12 +454,12 @@ static inline int alsaEventBytes(const AlsaMessage* message, unsigned char* byte
         return __btrc_call_result_8;
     }
     if ((kind == codes->program) || (kind == codes->pressure)) {
-        unsigned char* __btrc_storage_receiver_9;
-        int __btrc_storage_index_10;
-        (void)(((__btrc_storage_receiver_9 = bytes), (__btrc_storage_index_10 = 0), (__btrc_storage_receiver_9[__btrc_storage_index_10] = ((unsigned char)(((kind == codes->program) ? 0xC0 : 0xD0) | channel)))));
-        unsigned char* __btrc_storage_receiver_11;
-        int __btrc_storage_index_12;
-        (void)(((__btrc_storage_receiver_11 = bytes), (__btrc_storage_index_12 = 1), (__btrc_storage_receiver_11[__btrc_storage_index_12] = ((unsigned char)(value & 127)))));
+        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_span_9;
+        size_t __btrc_span_index_10;
+        (void)(((__btrc_span_9 = bytes), (__btrc_span_index_10 = 0), (((__btrc_span_9.data != NULL) && (__btrc_span_index_10 < __btrc_span_9.length)) ? ((__btrc_span_9.data[__btrc_span_index_10] = ((unsigned char)(((kind == codes->program) ? 0xC0 : 0xD0) | channel))), true) : false)));
+        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_span_11;
+        size_t __btrc_span_index_12;
+        (void)(((__btrc_span_11 = bytes), (__btrc_span_index_12 = 1), (((__btrc_span_11.data != NULL) && (__btrc_span_index_12 < __btrc_span_11.length)) ? ((__btrc_span_11.data[__btrc_span_index_12] = ((unsigned char)(value & 127))), true) : false)));
         return 2;
     }
     if ((kind == codes->bend) || (kind == codes->songPosition)) {
@@ -366,15 +467,15 @@ static inline int alsaEventBytes(const AlsaMessage* message, unsigned char* byte
         if (kind == codes->bend) {
             (void)((word = ((value < (-8192)) ? 0 : ((value > 8191) ? 16383 : (value + 8192)))));
         }
-        unsigned char* __btrc_storage_receiver_13;
-        int __btrc_storage_index_14;
-        (void)(((__btrc_storage_receiver_13 = bytes), (__btrc_storage_index_14 = 0), (__btrc_storage_receiver_13[__btrc_storage_index_14] = ((unsigned char)((kind == codes->bend) ? (0xE0 | channel) : 0xF2)))));
-        unsigned char* __btrc_storage_receiver_15;
-        int __btrc_storage_index_16;
-        (void)(((__btrc_storage_receiver_15 = bytes), (__btrc_storage_index_16 = 1), (__btrc_storage_receiver_15[__btrc_storage_index_16] = ((unsigned char)(word & 127)))));
-        unsigned char* __btrc_storage_receiver_17;
-        int __btrc_storage_index_18;
-        (void)(((__btrc_storage_receiver_17 = bytes), (__btrc_storage_index_18 = 2), (__btrc_storage_receiver_17[__btrc_storage_index_18] = ((unsigned char)((word >> 7) & 127)))));
+        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_span_13;
+        size_t __btrc_span_index_14;
+        (void)(((__btrc_span_13 = bytes), (__btrc_span_index_14 = 0), (((__btrc_span_13.data != NULL) && (__btrc_span_index_14 < __btrc_span_13.length)) ? ((__btrc_span_13.data[__btrc_span_index_14] = ((unsigned char)((kind == codes->bend) ? (0xE0 | channel) : 0xF2))), true) : false)));
+        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_span_15;
+        size_t __btrc_span_index_16;
+        (void)(((__btrc_span_15 = bytes), (__btrc_span_index_16 = 1), (((__btrc_span_15.data != NULL) && (__btrc_span_index_16 < __btrc_span_15.length)) ? ((__btrc_span_15.data[__btrc_span_index_16] = ((unsigned char)(word & 127))), true) : false)));
+        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_span_17;
+        size_t __btrc_span_index_18;
+        (void)(((__btrc_span_17 = bytes), (__btrc_span_index_18 = 2), (((__btrc_span_17.data != NULL) && (__btrc_span_index_18 < __btrc_span_17.length)) ? ((__btrc_span_17.data[__btrc_span_index_18] = ((unsigned char)((word >> 7) & 127))), true) : false)));
         return 3;
     }
     if (kind == codes->control14) {
@@ -384,62 +485,98 @@ static inline int alsaEventBytes(const AlsaMessage* message, unsigned char* byte
             return __btrc_call_result_19;
         }
         (void)(alsaController(bytes, channel, parameter, (value >> 7)));
-        int __btrc_call_result_20;
-        (void)((__btrc_call_result_20 = alsaController((bytes + 3), channel, (parameter + 32U), value)));
-        return (3 + __btrc_call_result_20);
+        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_call_operand_20;
+        int __btrc_call_operand_21;
+        unsigned int __btrc_call_operand_22;
+        int __btrc_call_operand_23;
+        int __btrc_call_result_24;
+        (void)((__btrc_call_operand_20 = AlsaSequencerPolicy___btrc_span_try_slice_from_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(bytes, 3, NULL)));
+        (void)((__btrc_call_operand_21 = channel));
+        (void)((__btrc_call_operand_22 = (parameter + 32U)));
+        (void)((__btrc_call_operand_23 = value));
+        (void)((__btrc_call_result_24 = alsaController(__btrc_call_operand_20, __btrc_call_operand_21, __btrc_call_operand_22, __btrc_call_operand_23)));
+        return (3 + __btrc_call_result_24);
     }
     if ((kind == codes->nonRegistered) || (kind == codes->registered)) {
         unsigned int high = ((kind == codes->nonRegistered) ? 99U : 101U);
         (void)(alsaController(bytes, channel, high, ((int)(parameter >> 7))));
-        (void)(alsaController((bytes + 3), channel, (high - 1U), ((int)(parameter & 127U))));
-        (void)(alsaController((bytes + 6), channel, 6U, (value >> 7)));
-        int __btrc_call_result_21;
-        (void)((__btrc_call_result_21 = alsaController((bytes + 9), channel, 38U, value)));
-        return (9 + __btrc_call_result_21);
+        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_call_operand_25;
+        int __btrc_call_operand_26;
+        unsigned int __btrc_call_operand_27;
+        int __btrc_call_operand_28;
+        int __btrc_call_result_29;
+        (void)((__btrc_call_operand_25 = AlsaSequencerPolicy___btrc_span_try_slice_from_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(bytes, 3, NULL)));
+        (void)((__btrc_call_operand_26 = channel));
+        (void)((__btrc_call_operand_27 = (high - 1U)));
+        (void)((__btrc_call_operand_28 = ((int)(parameter & 127U))));
+        (void)((__btrc_call_result_29 = alsaController(__btrc_call_operand_25, __btrc_call_operand_26, __btrc_call_operand_27, __btrc_call_operand_28)));
+        (void)(__btrc_call_result_29);
+        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_call_operand_30;
+        int __btrc_call_operand_31;
+        unsigned int __btrc_call_operand_32;
+        int __btrc_call_operand_33;
+        int __btrc_call_result_34;
+        (void)((__btrc_call_operand_30 = AlsaSequencerPolicy___btrc_span_try_slice_from_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(bytes, 6, NULL)));
+        (void)((__btrc_call_operand_31 = channel));
+        (void)((__btrc_call_operand_32 = 6U));
+        (void)((__btrc_call_operand_33 = (value >> 7)));
+        (void)((__btrc_call_result_34 = alsaController(__btrc_call_operand_30, __btrc_call_operand_31, __btrc_call_operand_32, __btrc_call_operand_33)));
+        (void)(__btrc_call_result_34);
+        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_call_operand_35;
+        int __btrc_call_operand_36;
+        unsigned int __btrc_call_operand_37;
+        int __btrc_call_operand_38;
+        int __btrc_call_result_39;
+        (void)((__btrc_call_operand_35 = AlsaSequencerPolicy___btrc_span_try_slice_from_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(bytes, 9, NULL)));
+        (void)((__btrc_call_operand_36 = channel));
+        (void)((__btrc_call_operand_37 = 38U));
+        (void)((__btrc_call_operand_38 = value));
+        (void)((__btrc_call_result_39 = alsaController(__btrc_call_operand_35, __btrc_call_operand_36, __btrc_call_operand_37, __btrc_call_operand_38)));
+        return (9 + __btrc_call_result_39);
     }
     if ((kind == codes->songSelect) || (kind == codes->quarterFrame)) {
-        unsigned char* __btrc_storage_receiver_22;
-        int __btrc_storage_index_23;
-        (void)(((__btrc_storage_receiver_22 = bytes), (__btrc_storage_index_23 = 0), (__btrc_storage_receiver_22[__btrc_storage_index_23] = ((unsigned char)((kind == codes->songSelect) ? 0xF3 : 0xF1)))));
-        unsigned char* __btrc_storage_receiver_24;
-        int __btrc_storage_index_25;
-        (void)(((__btrc_storage_receiver_24 = bytes), (__btrc_storage_index_25 = 1), (__btrc_storage_receiver_24[__btrc_storage_index_25] = ((unsigned char)(value & 127)))));
+        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_span_40;
+        size_t __btrc_span_index_41;
+        (void)(((__btrc_span_40 = bytes), (__btrc_span_index_41 = 0), (((__btrc_span_40.data != NULL) && (__btrc_span_index_41 < __btrc_span_40.length)) ? ((__btrc_span_40.data[__btrc_span_index_41] = ((unsigned char)((kind == codes->songSelect) ? 0xF3 : 0xF1))), true) : false)));
+        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_span_42;
+        size_t __btrc_span_index_43;
+        (void)(((__btrc_span_42 = bytes), (__btrc_span_index_43 = 1), (((__btrc_span_42.data != NULL) && (__btrc_span_index_43 < __btrc_span_42.length)) ? ((__btrc_span_42.data[__btrc_span_index_43] = ((unsigned char)(value & 127))), true) : false)));
         return 2;
     }
     if (kind == codes->tune) {
-        unsigned char* __btrc_storage_receiver_26;
-        int __btrc_storage_index_27;
-        (void)(((__btrc_storage_receiver_26 = bytes), (__btrc_storage_index_27 = 0), (__btrc_storage_receiver_26[__btrc_storage_index_27] = 0xF6)));
+        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_span_44;
+        size_t __btrc_span_index_45;
+        (void)(((__btrc_span_44 = bytes), (__btrc_span_index_45 = 0), (((__btrc_span_44.data != NULL) && (__btrc_span_index_45 < __btrc_span_44.length)) ? ((__btrc_span_44.data[__btrc_span_index_45] = ((unsigned char)0xF6)), true) : false)));
     } else {
         if (kind == codes->clock) {
-            unsigned char* __btrc_storage_receiver_28;
-            int __btrc_storage_index_29;
-            (void)(((__btrc_storage_receiver_28 = bytes), (__btrc_storage_index_29 = 0), (__btrc_storage_receiver_28[__btrc_storage_index_29] = 0xF8)));
+            btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_span_46;
+            size_t __btrc_span_index_47;
+            (void)(((__btrc_span_46 = bytes), (__btrc_span_index_47 = 0), (((__btrc_span_46.data != NULL) && (__btrc_span_index_47 < __btrc_span_46.length)) ? ((__btrc_span_46.data[__btrc_span_index_47] = ((unsigned char)0xF8)), true) : false)));
         } else {
             if (kind == codes->start) {
-                unsigned char* __btrc_storage_receiver_30;
-                int __btrc_storage_index_31;
-                (void)(((__btrc_storage_receiver_30 = bytes), (__btrc_storage_index_31 = 0), (__btrc_storage_receiver_30[__btrc_storage_index_31] = 0xFA)));
+                btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_span_48;
+                size_t __btrc_span_index_49;
+                (void)(((__btrc_span_48 = bytes), (__btrc_span_index_49 = 0), (((__btrc_span_48.data != NULL) && (__btrc_span_index_49 < __btrc_span_48.length)) ? ((__btrc_span_48.data[__btrc_span_index_49] = ((unsigned char)0xFA)), true) : false)));
             } else {
                 if (kind == codes->resume) {
-                    unsigned char* __btrc_storage_receiver_32;
-                    int __btrc_storage_index_33;
-                    (void)(((__btrc_storage_receiver_32 = bytes), (__btrc_storage_index_33 = 0), (__btrc_storage_receiver_32[__btrc_storage_index_33] = 0xFB)));
+                    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_span_50;
+                    size_t __btrc_span_index_51;
+                    (void)(((__btrc_span_50 = bytes), (__btrc_span_index_51 = 0), (((__btrc_span_50.data != NULL) && (__btrc_span_index_51 < __btrc_span_50.length)) ? ((__btrc_span_50.data[__btrc_span_index_51] = ((unsigned char)0xFB)), true) : false)));
                 } else {
                     if (kind == codes->stop) {
-                        unsigned char* __btrc_storage_receiver_34;
-                        int __btrc_storage_index_35;
-                        (void)(((__btrc_storage_receiver_34 = bytes), (__btrc_storage_index_35 = 0), (__btrc_storage_receiver_34[__btrc_storage_index_35] = 0xFC)));
+                        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_span_52;
+                        size_t __btrc_span_index_53;
+                        (void)(((__btrc_span_52 = bytes), (__btrc_span_index_53 = 0), (((__btrc_span_52.data != NULL) && (__btrc_span_index_53 < __btrc_span_52.length)) ? ((__btrc_span_52.data[__btrc_span_index_53] = ((unsigned char)0xFC)), true) : false)));
                     } else {
                         if (kind == codes->sensing) {
-                            unsigned char* __btrc_storage_receiver_36;
-                            int __btrc_storage_index_37;
-                            (void)(((__btrc_storage_receiver_36 = bytes), (__btrc_storage_index_37 = 0), (__btrc_storage_receiver_36[__btrc_storage_index_37] = 0xFE)));
+                            btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_span_54;
+                            size_t __btrc_span_index_55;
+                            (void)(((__btrc_span_54 = bytes), (__btrc_span_index_55 = 0), (((__btrc_span_54.data != NULL) && (__btrc_span_index_55 < __btrc_span_54.length)) ? ((__btrc_span_54.data[__btrc_span_index_55] = ((unsigned char)0xFE)), true) : false)));
                         } else {
                             if (kind == codes->reset) {
-                                unsigned char* __btrc_storage_receiver_38;
-                                int __btrc_storage_index_39;
-                                (void)(((__btrc_storage_receiver_38 = bytes), (__btrc_storage_index_39 = 0), (__btrc_storage_receiver_38[__btrc_storage_index_39] = 0xFF)));
+                                btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_span_56;
+                                size_t __btrc_span_index_57;
+                                (void)(((__btrc_span_56 = bytes), (__btrc_span_index_57 = 0), (((__btrc_span_56.data != NULL) && (__btrc_span_index_57 < __btrc_span_56.length)) ? ((__btrc_span_56.data[__btrc_span_index_57] = ((unsigned char)0xFF)), true) : false)));
                             } else {
                                 return 0;
                             }
@@ -487,9 +624,13 @@ static inline void alsaReceive(const unsigned char* buffer, size_t count, size_t
         unsigned char bytes[12];
         size_t length = packet.payload;
         if (kind != codes->sysex) {
-            int __btrc_call_result_3;
-            (void)((__btrc_call_result_3 = alsaEventBytes((&packet.message), bytes)));
-            (void)((length = ((size_t)__btrc_call_result_3)));
+            AlsaMessage __btrc_call_operand_3;
+            btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_call_operand_4;
+            int __btrc_call_result_5;
+            (void)((__btrc_call_operand_3 = packet.message));
+            (void)((__btrc_call_operand_4 = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = bytes, .length = ((size_t)12)}));
+            (void)((__btrc_call_result_5 = alsaEventBytes(__btrc_call_operand_3, __btrc_call_operand_4)));
+            (void)((length = ((size_t)__btrc_call_result_5)));
             (void)((payload = bytes));
         }
         if (length == ((size_t)0)) {
@@ -539,9 +680,36 @@ static inline int midiPortEmit(void* output, const BtrcMidiRecord* record) {
         (void)((__btrc_call_result_1 = alsaEncode(output, (&event), record->bytes, record->length)));
         return __btrc_call_result_1;
     }
-    int status = ((int)record->bytes[0]);
-    int first = ((int)record->bytes[1]);
-    int second = ((int)record->bytes[2]);
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 __btrc_call_operand_2;
+    int __btrc_call_operand_3;
+    size_t __btrc_call_operand_4;
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 __btrc_call_result_5;
+    (void)((__btrc_call_operand_2 = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0){.data = record->bytes, .length = ((size_t)16)}));
+    (void)((__btrc_call_operand_3 = 0));
+    (void)((__btrc_call_operand_4 = ((size_t)record->length)));
+    (void)((__btrc_call_result_5 = AlsaSequencerPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0(__btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, NULL)));
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 bytes = __btrc_call_result_5;
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 __btrc_span_6;
+    uint64_t __btrc_span_index_7;
+    unsigned char __btrc_span_fallback_8;
+    int status = ((int)((__btrc_span_6 = bytes), (__btrc_span_index_7 = 0), (__btrc_span_fallback_8 = ((unsigned char)0)), (((__btrc_span_6.data != NULL) && (__btrc_span_index_7 < __btrc_span_6.length)) ? __btrc_span_6.data[__btrc_span_index_7] : __btrc_span_fallback_8)));
+    int __btrc_call_operand_9;
+    int __btrc_call_operand_10;
+    bool __btrc_call_result_11;
+    (void)((__btrc_call_operand_9 = ((int)bytes.length)));
+    (void)((__btrc_call_operand_10 = midiPortShortLength(status)));
+    (void)((__btrc_call_result_11 = (__btrc_call_operand_9 < __btrc_call_operand_10)));
+    if (__btrc_call_result_11) {
+        return PORT_INVALID;
+    }
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 __btrc_span_12;
+    uint64_t __btrc_span_index_13;
+    unsigned char __btrc_span_fallback_14;
+    int first = ((int)((__btrc_span_12 = bytes), (__btrc_span_index_13 = 1), (__btrc_span_fallback_14 = ((unsigned char)0)), (((__btrc_span_12.data != NULL) && (__btrc_span_index_13 < __btrc_span_12.length)) ? __btrc_span_12.data[__btrc_span_index_13] : __btrc_span_fallback_14)));
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 __btrc_span_15;
+    uint64_t __btrc_span_index_16;
+    unsigned char __btrc_span_fallback_17;
+    int second = ((int)((__btrc_span_15 = bytes), (__btrc_span_index_16 = 2), (__btrc_span_fallback_17 = ((unsigned char)0)), (((__btrc_span_15.data != NULL) && (__btrc_span_index_16 < __btrc_span_15.length)) ? __btrc_span_15.data[__btrc_span_index_16] : __btrc_span_fallback_17)));
     if (status < 0xF0) {
         (void)((event.channel = (status & 15)));
         int operation = (status & 0xF0);
@@ -615,9 +783,9 @@ static inline int midiPortEmit(void* output, const BtrcMidiRecord* record) {
             }
         }
     }
-    int __btrc_call_result_2;
-    (void)((__btrc_call_result_2 = alsaEncode(output, (&event), NULL, 0U)));
-    return __btrc_call_result_2;
+    int __btrc_call_result_18;
+    (void)((__btrc_call_result_18 = alsaEncode(output, (&event), NULL, 0U)));
+    return __btrc_call_result_18;
 }
 
 static inline int alsaSendWire(const unsigned char* bytes, size_t length) {
@@ -653,18 +821,37 @@ static inline void alsaDescribe(BtrcMidiDeviceRow* row, int client, int port, in
         if (isVirtual != 0) {
             (void)(midiPortText(value.name, 0, portName, 64));
         } else {
-            int prefix = 0;
-            while (((prefix < 64) && (((int)clientName[prefix]) != ((int)0))) && (clientName[prefix] == portName[prefix])) {
+            btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 clientText = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = clientName, .length = ((size_t)64)};
+            btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 portText = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = portName, .length = ((size_t)64)};
+            size_t prefix = 0;
+            bool prepend = false;
+            btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __span_3 = clientText;
+            for (size_t __i_4 = 0; (__i_4 < __span_3.length); (__i_4++)) {
+                const char letter = __span_3.data[__i_4];
+                (void)(letter);
+                if (((int)letter) == ((int)0)) {
+                    break;
+                }
+                char __btrc_call_operand_5;
+                char __btrc_call_operand_9;
+                bool __btrc_call_result_10;
+                btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_span_6;
+                uint64_t __btrc_span_index_7;
+                char __btrc_span_fallback_8;
+                if ((__btrc_call_operand_5 = letter), (__btrc_call_operand_9 = ((__btrc_span_6 = portText), (__btrc_span_index_7 = prefix), (__btrc_span_fallback_8 = ((char)0)), (((__btrc_span_6.data != NULL) && (__btrc_span_index_7 < __btrc_span_6.length)) ? __btrc_span_6.data[__btrc_span_index_7] : __btrc_span_fallback_8))), (__btrc_call_result_10 = (__btrc_call_operand_5 != __btrc_call_operand_9)), __btrc_call_result_10) {
+                    (void)((prepend = true));
+                    break;
+                }
                 (void)((prefix++));
             }
             int start = 0;
-            if ((prefix < 64) && (((int)clientName[prefix]) != ((int)0))) {
-                int __btrc_call_result_3;
-                (void)((__btrc_call_result_3 = midiPortText(value.name, 0, clientName, 64)));
-                (void)((start = __btrc_call_result_3));
-                int __btrc_call_result_4;
-                (void)((__btrc_call_result_4 = midiPortText(value.name, start, " ", 1)));
-                (void)((start = __btrc_call_result_4));
+            if (prepend) {
+                int __btrc_call_result_11;
+                (void)((__btrc_call_result_11 = midiPortText(value.name, 0, clientName, 64)));
+                (void)((start = __btrc_call_result_11));
+                int __btrc_call_result_12;
+                (void)((__btrc_call_result_12 = midiPortText(value.name, start, " ", 1)));
+                (void)((start = __btrc_call_result_12));
             }
             (void)(midiPortText(value.name, start, portName, 64));
         }
@@ -673,6 +860,28 @@ static inline void alsaDescribe(BtrcMidiDeviceRow* row, int client, int port, in
     (void)((value.output = output));
     (void)((value.isVirtual = isVirtual));
     (void)(((*row) = value));
+    return;
+}
+
+static inline bool alsaVisible(unsigned int capabilities) {
+    unsigned int __btrc_call_operand_1;
+    unsigned int __btrc_call_operand_2;
+    unsigned int __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = capabilities));
+    const AlsaCodes* __btrc_call_result_4;
+    (void)((__btrc_call_result_4 = alsaCodes()));
+    (void)((__btrc_call_operand_2 = __btrc_call_result_4->privatePort));
+    (void)((__btrc_call_result_3 = (__btrc_call_operand_1 & __btrc_call_operand_2)));
+    return (((unsigned int)__btrc_call_result_3) == ((unsigned int)0U));
+}
+
+static inline void alsaDescribePort(BtrcMidiDeviceRow* row, int client, int port, unsigned int capabilities, int isVirtual, const char* clientName, const char* portName) {
+    const AlsaCodes* codes = alsaCodes();
+    unsigned int source = (codes->source | codes->subscribeSource);
+    unsigned int sink = (codes->sink | codes->subscribeSink);
+    int readable = ((((unsigned int)(capabilities & source)) == ((unsigned int)source)) ? 1 : 0);
+    int writable = ((((unsigned int)(capabilities & sink)) == ((unsigned int)sink)) ? 1 : 0);
+    (void)(alsaDescribe(row, client, port, readable, writable, isVirtual, clientName, portName));
     return;
 }
 
@@ -779,9 +988,9 @@ static inline int midiPortConnect(MidiPortRequest* request) {
         (void)((__btrc_call_operand_10 = target));
         int __btrc_cond_value_12;
         if (client < 0) {
-            int __btrc_call_result_13;
-            (void)((__btrc_call_result_13 = alsaSubscribers()));
-            __btrc_cond_value_12 = __btrc_call_result_13;
+            const AlsaCodes* __btrc_call_result_13;
+            (void)((__btrc_call_result_13 = alsaCodes()));
+            __btrc_cond_value_12 = __btrc_call_result_13->subscribers;
         } else {
             __btrc_cond_value_12 = client;
         }
@@ -822,4 +1031,58 @@ static inline void midiPortDispose(void* handle, int input) {
         (void)(free(target));
     }
     return;
+}
+
+int btrcPlatformMidiInputOpen(BtrcMidiInputStorage* input, const char* id) {
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = midiPortOpen(id, 1, input, (&input->row), (&input->platform), 0)));
+    return __btrc_call_result_1;
+}
+
+void btrcPlatformMidiInputClose(BtrcMidiInputStorage* input) {
+    (void)(midiPortClose((&input->platform), 1));
+    return;
+}
+
+int btrcPlatformMidiOutputOpen(BtrcMidiOutputStorage* output, const char* id) {
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = midiPortOpen(id, 0, output, (&output->row), (&output->platform), sizeof(AlsaOutput))));
+    return __btrc_call_result_1;
+}
+
+void btrcPlatformMidiOutputClose(BtrcMidiOutputStorage* output) {
+    (void)(midiPortClose((&output->platform), 0));
+    return;
+}
+
+int btrcPlatformMidiOutputSend(BtrcMidiOutputStorage* output, const BtrcMidiRecord* records, unsigned int count, int flush) {
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = midiPortSend(output->platform, records, count, flush)));
+    return __btrc_call_result_1;
+}
+
+static inline btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 AlsaSequencerPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 span, size_t offset, size_t count, bool* ok) {
+    if ((((span.data == NULL) && (span.length != 0)) || (offset > span.length)) || (count > (span.length - offset))) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = count};
+}
+
+static inline btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 AlsaSequencerPolicy___btrc_span_try_slice_from_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 span, size_t offset, bool* ok) {
+    if (((span.data == NULL) && (span.length != 0)) || (offset > span.length)) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = (span.length - offset)};
 }

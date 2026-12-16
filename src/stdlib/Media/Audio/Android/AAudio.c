@@ -7,31 +7,27 @@
 
 struct BtrcAAudio btrcAAudio;
 static pthread_once_t loadOnce = PTHREAD_ONCE_INIT;
+static inline int aaLoad(int apiLevel, int flags);
 static int available = AudioUnavailable;
-static void loadAAudio(void) {
-    if (android_get_device_api_level() < 26) {
-        available = -26;
-        return;
-    }
-    void *library = dlopen("libaaudio.so", RTLD_LOCAL | RTLD_NOW);
-    if (!library)
-        return;
+static void loadAAudio(void) { available = aaLoad(android_get_device_api_level(), RTLD_LOCAL | RTLD_NOW); }
+
+/* Only this adapter knows the native function pointer representations.
+   Publish the table after every required symbol has been resolved. */
+static bool aaBind(void *library) {
     struct BtrcAAudio loaded;
 #define RESOLVE(result, name, args)                                                                                    \
     {                                                                                                                  \
         void *entry = dlsym(library, #name);                                                                           \
-        if (!entry) {                                                                                                  \
-            dlclose(library);                                                                                          \
-            return;                                                                                                    \
-        }                                                                                                              \
+        if (!entry) return false;                                                                                      \
         _Static_assert(sizeof(entry) == sizeof(loaded.name), "Android function pointer representation");               \
         memcpy(&loaded.name, &entry, sizeof(entry));                                                                   \
     }
     BTRC_AAUDIO_FUNCTIONS(RESOLVE)
 #undef RESOLVE
     btrcAAudio = loaded;
-    available = AudioOK;
+    return true;
 }
+
 int btrcAAudioAvailable(void) {
     pthread_once(&loadOnce, loadAAudio);
     return available;

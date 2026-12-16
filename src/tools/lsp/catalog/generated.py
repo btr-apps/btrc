@@ -217,6 +217,7 @@ ATOMIC_MEMBERS: tuple[BuiltinMemberSpec, ...] = (
     BuiltinMemberSpec("fetchOr", "T", "method", (("T", "value"), ("MemoryOrder", "order"),), "Atomically OR and return the previous value"),
     BuiltinMemberSpec("fetchXor", "T", "method", (("T", "value"), ("MemoryOrder", "order"),), "Atomically XOR and return the previous value"),
     BuiltinMemberSpec("compareExchangeStrong", "bool", "method", (("T*", "expected"), ("T", "desired"), ("MemoryOrder", "successOrder"), ("MemoryOrder", "failureOrder"),), "Strong compare-exchange with exact C11 ordering"),
+    BuiltinMemberSpec("compareExchangeWeak", "bool", "method", (("T*", "expected"), ("T", "desired"), ("MemoryOrder", "successOrder"), ("MemoryOrder", "failureOrder"),), "Compare and exchange in a retry loop. A failed attempt updates expected and may fail even on a match."),
 )
 
 # Span is a compiler intrinsic (not defined in stdlib source)

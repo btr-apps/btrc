@@ -9,18 +9,29 @@ from src.compiler.python.lexer.lexer import Lexer
 from src.compiler.python.parser.parser import Parser
 
 
-def _errors(source: str) -> list[str]:
+def _errors(source: str, *, unsafe: bool = False) -> list[str]:
     program = Parser(Lexer(source, "<realtime-primitives>").tokenize()).parse()
-    return SemanticAnalyzer().analyze(program).errors
+    return SemanticAnalyzer().analyze(program, unsafe=unsafe).errors
 
 
 def test_raw_pointers_and_calls_require_a_marked_caller() -> None:
     function = "int read(int* p) { return *p; }"
     assert any("Raw pointer use requires @unsafe" in e for e in _errors(function + " int main() { return 0; }"))
     caller = "int main() { int value = 42; return read(&value); }"
-    assert _errors("@unsafe " + function + " @unsafe " + caller) == []
-    errors = _errors("@unsafe int load() { return 42; } int main() { return load(); }")
+    marked = "@unsafe " + function + " @unsafe " + caller
+    assert any("@unsafe requires --unsafe" in e for e in _errors(marked))
+    assert _errors(marked, unsafe=True) == []
+    assert any("Raw pointer use requires @unsafe" in e for e in _errors(function + caller, unsafe=True))
+    errors = _errors("@unsafe int load() { return 42; } int main() { return load(); }", unsafe=True)
     assert any("Use of an @unsafe callable requires @unsafe" in e for e in errors)
+
+
+def test_provider_abi_does_not_authorize_unsafe_calls() -> None:
+    source = "@unsafe int load() { return 42; } int main() { return load(); }"
+    program = Parser(Lexer(source, "<provider>").tokenize()).parse()
+    errors = SemanticAnalyzer().analyze(program, unsafe=True, provider_abi=True).errors
+    assert any("@unsafe is forbidden in the standard library" in error for error in errors)
+    assert any("Use of an @unsafe callable requires @unsafe" in error for error in errors)
 
 
 def test_standard_library_cannot_mark_a_function_unsafe(tmp_path) -> None:
@@ -29,8 +40,33 @@ def test_standard_library_cannot_mark_a_function_unsafe(tmp_path) -> None:
     program = Parser(Lexer(source, path).tokenize()).parse()
     for decl in program.declarations:
         decl.source_file = path
-    errors = SemanticAnalyzer().analyze(program, stdlib_root=str(tmp_path)).errors
+    errors = SemanticAnalyzer().analyze(program, stdlib_root=str(tmp_path), unsafe=True).errors
     assert any("@unsafe is forbidden in the standard library" in e for e in errors)
+
+
+@pytest.mark.parametrize("owner", [
+    '[package]\nname = "btrc"',
+    '[package]\nname = "btrc_stdlib_runtime"',
+    '[bin.editor]\nentry = "Main.btrc"',
+    '[bundle]\nname = "Editor"',
+    '[checks]\nbtrc_only = true',
+    '[checks]\npure_btrc = true',
+    '[checks]\nnative_source_hash = "pin"',
+])
+def test_nested_package_cannot_override_safe_owner(tmp_path, owner) -> None:
+    app = tmp_path / "project"
+    nested = app / "packages" / "nested"
+    nested.mkdir(parents=True)
+    (app / "btrc.toml").write_text(owner)
+    (nested / "btrc.toml").write_text('[package]\nname = "nested"\n')
+    file = nested / "Entry.btrc"
+    source = "@unsafe int main() { return 0; }"
+    file.write_text(source)
+    program = Parser(Lexer(source, str(file)).tokenize()).parse()
+    for declaration in program.declarations:
+        declaration.source_file = str(file)
+    errors = SemanticAnalyzer().analyze(program, unsafe=True).errors
+    assert any("@unsafe is forbidden in protected code" in e for e in errors)
 
 
 def test_valid_atomic_and_span_surface_is_accepted() -> None:
@@ -140,7 +176,8 @@ def test_atomic_owner_can_be_used_through_an_explicit_pointer() -> None:
             Atomic<uint> value = Atomic(1u);
             return readAtomic(&value) == 1u && advanceAtomic(&value) ? 0 : 1;
         }
-        """
+        """,
+        unsafe=True,
     )
     assert errors == []
 
@@ -155,7 +192,8 @@ def test_atomic_raw_pointer_payload_may_point_to_const_data() -> None:
                 pointer.store((const int*)&value, MemoryOrder.RELEASE);
                 return *pointer.load(MemoryOrder.ACQUIRE) == 7 ? 0 : 1;
             }
-            """
+            """,
+            unsafe=True,
         )
         == []
     )
@@ -195,7 +233,8 @@ def test_atomic_pointer_inside_generic_storage_is_not_an_owner_copy() -> None:
                 Box<Atomic<int>*> box = new Box<Atomic<int>*>(&value);
                 return box.value->load(MemoryOrder.RELAXED);
             }
-            """
+            """,
+            unsafe=True,
         )
         == []
     )
@@ -222,19 +261,19 @@ def test_atomic_pointer_inside_generic_storage_is_not_an_owner_copy() -> None:
         ),
         (
             "int main() { Atomic<string> value; return 0; }",
-            "Atomic<T> payload must be bool, int, uint, long long, or a raw pointer",
+            "Atomic<T> payload must be bool, int, uint, long long, unsigned long long, uint32_t, uint64_t, or a raw pointer",
         ),
         (
             "int main() { Atomic<const int> value; return 0; }",
-            "Atomic<T> payload must be bool, int, uint, long long, or a raw pointer",
+            "Atomic<T> payload must be bool, int, uint, long long, unsigned long long, uint32_t, uint64_t, or a raw pointer",
         ),
         (
-            "int main() { Atomic<unsigned long long> value; return 0; }",
-            "Atomic<T> payload must be bool, int, uint, long long, or a raw pointer",
+            "int main() { Atomic<volatile unsigned long long> value; return 0; }",
+            "Atomic<T> payload must be bool, int, uint, long long, unsigned long long, uint32_t, uint64_t, or a raw pointer",
         ),
         (
             "int main() { Atomic<const long long> value; return 0; }",
-            "Atomic<T> payload must be bool, int, uint, long long, or a raw pointer",
+            "Atomic<T> payload must be bool, int, uint, long long, unsigned long long, uint32_t, uint64_t, or a raw pointer",
         ),
         (
             "Atomic<int> copy(Atomic<int> value) { return value; }",

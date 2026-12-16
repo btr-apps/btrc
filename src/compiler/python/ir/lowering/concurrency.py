@@ -322,11 +322,12 @@ class ConcurrencyLowerer:
         definition = self._runtime_catalog.intrinsic_definition("Atomic", method_name)
         if definition is None or definition.c_callee is None:
             raise CodegenError(f"unsupported Atomic<T> method '{method_name}'")
-        provenance = definition.provenance if definition.realtime_effect == "safe" else ""
+        # Preserve the typed origin of init too. The realtime verifier still
+        # requires a separate entry in the safe intrinsic target table.
         return IRCall(
             callee=definition.c_callee,
             args=[address, *args],
-            realtime_provenance=provenance,
+            realtime_provenance=definition.provenance,
         )
 
     def managed_capture_type(self, capture):

@@ -109,24 +109,6 @@ void* bvk_grow(void* items, uint32_t* capacity, uint32_t needed, size_t itemSize
 	return moved;
 }
 
-// Memory types and queue families keep device order. The first eligible
-// candidate is the fallback if none of them also has the preferred flags.
-@noThrow
-uint32_t bvk_select_flags(const void* records, size_t stride, size_t offset, uint32_t count,
-		uint32_t allowed, uint32_t required, uint32_t preferred) {
-	const unsigned char* bytes = (const unsigned char*)records;
-	uint32_t fallback = ~0U;
-	for (uint32_t i = 0U; i < count && i < 32U; i++) {
-		if ((allowed & (1U << i)) == 0U) { continue; }
-		uint32_t flags = 0U;
-		memcpy(&flags, bytes + (size_t)i * stride + offset, sizeof(uint32_t));
-		if ((flags & required) != required) { continue; }
-		if ((flags & preferred) == preferred) { return i; }
-		if (fallback == ~0U) { fallback = i; }
-	}
-	return fallback;
-}
-
 @noThrow
 int bvk_rank(uint32_t type, bool lowPower) {
 	if (type == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) { return lowPower ? 3 : 4; }
@@ -314,8 +296,7 @@ uint32_t bvk_store(uint32_t action) {
 	return action == BTRC_GPU_STORE_KEEP ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
 }
 
-// The native table is indexed by the public texture format. The undefined
-// entry is also the fallback for an unknown swapchain format.
+// Textures, passes and swapchains use the same value description.
 struct BvkFormat {
 	uint32_t format;
 	uint32_t texelSize;
@@ -324,14 +305,47 @@ struct BvkFormat {
 };
 
 @noThrow
-const struct BvkFormat* bvk_lookup_format(const struct BvkFormat* table, uint32_t count, uint32_t format) {
-	return &table[format < count ? format : BTRC_GPU_FORMAT_UNDEFINED];
+struct BvkFormat bvk_format_value(uint32_t format, uint32_t bytes, uint32_t aspect, uint32_t numeric) {
+	struct BvkFormat result = {format, bytes, aspect, numeric};
+	return result;
 }
 
 @noThrow
-uint32_t bvk_reverse_format(const struct BvkFormat* table, uint32_t count, uint32_t format) {
-	for (uint32_t i = 1U; i < count; i++) {
-		if (table[i].format == format) { return i; }
+struct BvkFormat bvk_color_format(uint32_t format, uint32_t bytes, uint32_t numeric) {
+	return bvk_format_value(format, bytes, VK_IMAGE_ASPECT_COLOR_BIT, numeric);
+}
+
+@noThrow
+struct BvkFormat bvk_format(uint32_t format) {
+	switch (format) {
+	case BTRC_GPU_FORMAT_R8_UNORM: return bvk_color_format(VK_FORMAT_R8_UNORM, 1U, 0U);
+	case BTRC_GPU_FORMAT_RG8_UNORM: return bvk_color_format(VK_FORMAT_R8G8_UNORM, 2U, 0U);
+	case BTRC_GPU_FORMAT_RGBA8_UNORM: return bvk_color_format(VK_FORMAT_R8G8B8A8_UNORM, 4U, 0U);
+	case BTRC_GPU_FORMAT_RGBA8_UNORM_SRGB: return bvk_color_format(VK_FORMAT_R8G8B8A8_SRGB, 4U, 0U);
+	case BTRC_GPU_FORMAT_BGRA8_UNORM: return bvk_color_format(VK_FORMAT_B8G8R8A8_UNORM, 4U, 0U);
+	case BTRC_GPU_FORMAT_BGRA8_UNORM_SRGB: return bvk_color_format(VK_FORMAT_B8G8R8A8_SRGB, 4U, 0U);
+	case BTRC_GPU_FORMAT_RGB10A2_UNORM: return bvk_color_format(VK_FORMAT_A2B10G10R10_UNORM_PACK32, 4U, 0U);
+	case BTRC_GPU_FORMAT_R16_UINT: return bvk_color_format(VK_FORMAT_R16_UINT, 2U, 1U);
+	case BTRC_GPU_FORMAT_R16_FLOAT: return bvk_color_format(VK_FORMAT_R16_SFLOAT, 2U, 0U);
+	case BTRC_GPU_FORMAT_RG16_FLOAT: return bvk_color_format(VK_FORMAT_R16G16_SFLOAT, 4U, 0U);
+	case BTRC_GPU_FORMAT_RGBA16_FLOAT: return bvk_color_format(VK_FORMAT_R16G16B16A16_SFLOAT, 8U, 0U);
+	case BTRC_GPU_FORMAT_R32_UINT: return bvk_color_format(VK_FORMAT_R32_UINT, 4U, 1U);
+	case BTRC_GPU_FORMAT_R32_SINT: return bvk_color_format(VK_FORMAT_R32_SINT, 4U, 2U);
+	case BTRC_GPU_FORMAT_R32_FLOAT: return bvk_color_format(VK_FORMAT_R32_SFLOAT, 4U, 0U);
+	case BTRC_GPU_FORMAT_RG32_FLOAT: return bvk_color_format(VK_FORMAT_R32G32_SFLOAT, 8U, 0U);
+	case BTRC_GPU_FORMAT_RGBA32_FLOAT: return bvk_color_format(VK_FORMAT_R32G32B32A32_SFLOAT, 16U, 0U);
+	case BTRC_GPU_FORMAT_DEPTH32_FLOAT: return bvk_format_value(VK_FORMAT_D32_SFLOAT, 4U, VK_IMAGE_ASPECT_DEPTH_BIT, 0U);
+	case BTRC_GPU_FORMAT_DEPTH32_FLOAT_STENCIL8: return bvk_format_value(VK_FORMAT_D32_SFLOAT_S8_UINT, 4U, VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT, 0U);
+	default: return bvk_format_value(VK_FORMAT_UNDEFINED, 0U, 0U, 0U);
+	}
+}
+
+// Swapchain negotiation is infrequent. Reuse the forward mapping so a
+// supported surface format cannot drift from its texture definition.
+@noThrow
+uint32_t bvk_format_of(uint32_t format) {
+	for (uint32_t i = 1U; i <= BTRC_GPU_FORMAT_DEPTH32_FLOAT_STENCIL8; i++) {
+		if (bvk_format(i).format == format) { return i; }
 	}
 	return BTRC_GPU_FORMAT_UNDEFINED;
 }
@@ -361,18 +375,18 @@ uint32_t bvk_initial_resolves(uint32_t samples, uint32_t colors) {
 	return samples > 1U && colors < 32U ? (1U << colors) - 1U : 0U;
 }
 
-// The caller zeroes the key and supplies device formats. Load and store
+// The caller zeroes the key. Load and store
 // actions do not affect pipeline compatibility, so always use KEEP here.
 @noThrow
 void bvk_compatible_pass(struct BvkPassKey* key, const struct BtrcGpuRenderPipelineDescriptor* pipeline,
-		uint32_t resolveMask, const struct BvkFormat* table, uint32_t count) {
+		uint32_t resolveMask) {
 	uint8_t loadKeep = (uint8_t)BTRC_GPU_LOAD_KEEP;
 	uint8_t storeKeep = (uint8_t)BTRC_GPU_STORE_KEEP;
 	key->colorCount = pipeline->colorTargetCount;
 	key->samples = pipeline->sampleCount;
-	key->depth = bvk_lookup_format(table, count, pipeline->depthStencilFormat)->format;
+	key->depth = bvk_format(pipeline->depthStencilFormat).format;
 	for (uint32_t i = 0U; i < key->colorCount; i++) {
-		key->colors[i] = bvk_lookup_format(table, count, pipeline->colorFormats[i])->format;
+		key->colors[i] = bvk_format(pipeline->colorFormats[i]).format;
 		key->colorLoad[i] = loadKeep;
 		key->colorStore[i] = storeKeep;
 		key->resolve[i] = (uint8_t)((resolveMask >> i) & 1U);
@@ -825,24 +839,6 @@ void bvk_device_limits(struct BtrcGpuDeviceInfo* info, const char* name, const s
 	if (groups[1] < groupLimit) { groupLimit = groups[1]; }
 	if (groups[2] < groupLimit) { groupLimit = groups[2]; }
 	info->maxWorkgroupsPerDimension = groupLimit;
-}
-
-@noThrow
-void bvk_memory_limits(struct BtrcGpuDeviceInfo* info, const void* heaps, size_t stride, uint32_t count,
-		size_t sizeOffset, size_t flagsOffset, uint32_t localBit) {
-	const unsigned char* records = (const unsigned char*)heaps;
-	uint64_t largest = 0;
-	info->totalMemory = 0;
-	for (uint32_t i = 0U; i < count; i++) {
-		const unsigned char* heap = records + (size_t)i * stride;
-		uint64_t bytes = 0;
-		uint32_t flags = 0U;
-		memcpy(&bytes, heap + sizeOffset, sizeof(uint64_t));
-		memcpy(&flags, heap + flagsOffset, sizeof(uint32_t));
-		if (bytes > largest) { largest = bytes; }
-		if ((flags & localBit) != 0U) { info->totalMemory += bytes; }
-	}
-	if (info->maxBufferSize == (uint64_t)0 || info->maxBufferSize > largest) { info->maxBufferSize = largest; }
 }
 
 // Timestamps are optional. Reverse the initial free list so the first

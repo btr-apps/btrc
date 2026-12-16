@@ -240,59 +240,25 @@ int __btrc_win_fs_write_all(void *handle, const char *data, int count) {
 
 /* --- Platform and Locale --- */
 
-char *__btrc_win_hostname(void) {
-    DWORD wide_len = 0;
-    COMPUTER_NAME_FORMAT fmt = ComputerNameDnsHostname;
-    (void)GetComputerNameExW(fmt, NULL, &wide_len);
-    if (wide_len == 0) {
-        fmt = ComputerNamePhysicalNetBIOS;
-        (void)GetComputerNameExW(fmt, NULL, &wide_len);
-        if (wide_len == 0) return NULL;
-    }
-    wchar_t *wide = (wchar_t *)malloc(((size_t)wide_len + 1u) * sizeof(wchar_t));
-    if (wide == NULL) return NULL;
-    DWORD cap = wide_len + 1u;
-    if (!GetComputerNameExW(fmt, wide, &cap)) {
-        if (fmt == ComputerNameDnsHostname) {
-            fmt = ComputerNamePhysicalNetBIOS;
-            wide_len = 0;
-            (void)GetComputerNameExW(fmt, NULL, &wide_len);
-            if (wide_len == 0) { free(wide); return NULL; }
-            wchar_t *grown = (wchar_t *)realloc(wide, ((size_t)wide_len + 1u) * sizeof(wchar_t));
-            if (grown == NULL) { free(wide); return NULL; }
-            wide = grown;
-            cap = wide_len + 1u;
-            if (!GetComputerNameExW(fmt, wide, &cap)) { free(wide); return NULL; }
-        } else {
-            free(wide);
-            return NULL;
-        }
-    }
-    wide[cap] = L'\0';
-    int utf8_len = WideCharToMultiByte(CP_UTF8, 0, wide, -1, NULL, 0, NULL, NULL);
-    if (utf8_len <= 1) { free(wide); return NULL; }
-    char *utf8 = (char *)malloc((size_t)utf8_len);
-    if (utf8 == NULL) { free(wide); return NULL; }
-    if (WideCharToMultiByte(CP_UTF8, 0, wide, -1, utf8, utf8_len, NULL, NULL) != utf8_len) {
-        free(utf8);
-        free(wide);
-        return NULL;
-    }
-    free(wide);
-    return utf8;
+/* A size query includes the terminator. A successful read reports only
+ * the number of characters in the name. */
+static unsigned int winComputerName(bool dns, unsigned short *name, unsigned int capacity) {
+    DWORD count = capacity;
+    BOOL ok = GetComputerNameExW(dns ? ComputerNameDnsHostname : ComputerNamePhysicalNetBIOS,
+        name, &count);
+    return name == NULL || ok ? count : 0;
 }
 
-static wchar_t *btrc_wos_platform_to_wide(const char *utf8) {
-    if (utf8 == NULL || utf8[0] == '\0') return NULL;
-    int needed = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
-    if (needed <= 0) return NULL;
-    wchar_t *wide = (wchar_t *)malloc((size_t)needed * sizeof(wchar_t));
-    if (wide == NULL) return NULL;
-    if (MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide, needed) <= 0) {
-        free(wide);
-        return NULL;
+static unsigned int winLanguageList(bool preferred, unsigned short *names, unsigned int capacity) {
+    if (!preferred) {
+        return names == NULL ? LOCALE_NAME_MAX_LENGTH : (unsigned int)GetUserDefaultLocaleName(names, (int)capacity);
     }
-    return wide;
+    ULONG count = 0, units = capacity;
+    return GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &count, names, &units) ? units : 0;
+}
+
+static int winEncodeTag(const unsigned short *tag, int units, char *target, int capacity) {
+    return WideCharToMultiByte(CP_UTF8, 0, tag, units, target, capacity, NULL, NULL);
 }
 
 int __btrc_win_cpu_count(void) {
@@ -315,63 +281,34 @@ unsigned long long __btrc_win_total_memory_bytes(void) {
     return 0ULL;
 }
 
-int __btrc_win_desktop_open(const char *path, int reveal) {
+static int winShellOpen(const unsigned short *path) {
     typedef HINSTANCE (WINAPI *BtrcShellExecuteWFn)(HWND, LPCWSTR, LPCWSTR, LPCWSTR, LPCWSTR, INT);
+    HMODULE shell = LoadLibraryW(L"shell32.dll");
+    if (shell == NULL) return 0;
+    FARPROC sym = GetProcAddress(shell, "ShellExecuteW");
+    int ok = 0;
+    if (sym != NULL) {
+        BtrcShellExecuteWFn shell_exec = NULL;
+        memcpy(&shell_exec, &sym, sizeof(shell_exec));
+        HINSTANCE res = shell_exec(NULL, L"open", path, NULL, NULL, SW_SHOWNORMAL);
+        ok = ((INT_PTR)res) > 32 ? 1 : 0;
+    }
+    FreeLibrary(shell);
+    return ok;
+}
+
+static int winShellReveal(const unsigned short *full) {
     typedef HRESULT (WINAPI *BtrcSHParseDisplayNameFn)(LPCWSTR, void *, void **, ULONG, ULONG *);
     typedef HRESULT (WINAPI *BtrcSHOpenFolderAndSelectItemsFn)(const void *, UINT, const void *const *, DWORD);
     typedef HRESULT (WINAPI *BtrcCoInitializeExFn)(LPVOID, DWORD);
     typedef void (WINAPI *BtrcCoUninitializeFn)(void);
     typedef void (WINAPI *BtrcCoTaskMemFreeFn)(LPVOID);
 
-    wchar_t *wide = btrc_wos_platform_to_wide(path);
-    if (wide == NULL) return 0;
-    if (!reveal) {
-        if (GetFileAttributesW(wide) == INVALID_FILE_ATTRIBUTES) {
-            free(wide);
-            return 0;
-        }
-        HMODULE shell = LoadLibraryW(L"shell32.dll");
-        if (shell == NULL) {
-            free(wide);
-            return 0;
-        }
-        FARPROC sym = GetProcAddress(shell, "ShellExecuteW");
-        int ok = 0;
-        if (sym != NULL) {
-            BtrcShellExecuteWFn shell_exec = NULL;
-            memcpy(&shell_exec, &sym, sizeof(shell_exec));
-            HINSTANCE res = shell_exec(NULL, L"open", wide, NULL, NULL, SW_SHOWNORMAL);
-            ok = ((INT_PTR)res) > 32 ? 1 : 0;
-        }
-        FreeLibrary(shell);
-        free(wide);
-        return ok;
-    }
-
-    DWORD full_len = GetFullPathNameW(wide, 0, NULL, NULL);
-    if (full_len == 0u) {
-        free(wide);
-        return 0;
-    }
-    wchar_t *full = (wchar_t *)malloc(((size_t)full_len + 1u) * sizeof(wchar_t));
-    if (full == NULL) {
-        free(wide);
-        return 0;
-    }
-    if (GetFullPathNameW(wide, full_len + 1u, full, NULL) == 0u
-            || GetFileAttributesW(full) == INVALID_FILE_ATTRIBUTES) {
-        free(full);
-        free(wide);
-        return 0;
-    }
-    free(wide);
-
     HMODULE ole = LoadLibraryW(L"ole32.dll");
     HMODULE shell = LoadLibraryW(L"shell32.dll");
     if (ole == NULL || shell == NULL) {
         if (shell != NULL) FreeLibrary(shell);
         if (ole != NULL) FreeLibrary(ole);
-        free(full);
         return 0;
     }
 
@@ -407,44 +344,7 @@ int __btrc_win_desktop_open(const char *path, int reveal) {
 
     FreeLibrary(shell);
     FreeLibrary(ole);
-    free(full);
     return ok;
-}
-
-size_t __btrc_win_preferred_languages(char *buf, size_t cap) {
-    if (buf == NULL || cap == 0u) return 0u;
-    buf[0] = '\0';
-    ULONG num_langs = 0;
-    ULONG wlen = 0;
-    if (GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &num_langs, NULL, &wlen) && wlen > 1 && wlen < 4096) {
-        WCHAR wbuf[4096];
-        if (GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &num_langs, wbuf, &wlen)) {
-            size_t used = 0u;
-            const WCHAR *p = wbuf;
-            while (*p != 0) {
-                char utf8[128];
-                int conv = WideCharToMultiByte(CP_UTF8, 0, p, -1, utf8, (int)sizeof(utf8), NULL, NULL);
-                if (conv > 1) {
-                    size_t tlen = (size_t)(conv - 1);
-                    size_t need = tlen + (used > 0u ? 1u : 0u);
-                    if (used + need + 1u > cap) break;
-                    if (used > 0u) buf[used++] = '\n';
-                    memcpy(buf + used, utf8, tlen);
-                    used += tlen;
-                    buf[used] = '\0';
-                }
-                while (*p != 0) p++;
-                p++;
-            }
-            if (used > 0u) return used;
-        }
-    }
-    WCHAR def_name[LOCALE_NAME_MAX_LENGTH];
-    if (GetUserDefaultLocaleName(def_name, LOCALE_NAME_MAX_LENGTH) > 0) {
-        int conv = WideCharToMultiByte(CP_UTF8, 0, def_name, -1, buf, (int)cap, NULL, NULL);
-        if (conv > 1) return (size_t)(conv - 1);
-    }
-    return 0u;
 }
 
 /* --- Executable resolution, PipeProcess, and BackgroundProcess --- */
@@ -465,14 +365,7 @@ static unsigned short *winEnvironment(char **overrides, size_t count, char **uns
 }
 
 static char *winWideToUtf8(const unsigned short *name) {
-    return btrc_wos_startup_utf8(name, NULL);
-}
-
-/* The spawn lock in btrc_wos_spawn covers the only inheritable copies. */
-static HANDLE winChannel(int stream, bool suppress) {
-    DWORD which = stream == 0 ? STD_INPUT_HANDLE : stream == 1 ? STD_OUTPUT_HANDLE : STD_ERROR_HANDLE;
-    HANDLE channel = suppress ? btrc_wos_null(stream != 0) : btrc_wos_parent_stream(which, stream != 0);
-    return channel == INVALID_HANDLE_VALUE ? NULL : channel;
+    return bootstrapUtf8(name, NULL);
 }
 
 static bool winMakePipe(HANDLE *reader, HANDLE *writer) {
@@ -631,6 +524,18 @@ _Static_assert(WOS_FS_READONLY == FILE_ATTRIBUTE_READONLY && WOS_FS_DIR_ATTRIBUT
     WOS_FS_REPARSE == FILE_ATTRIBUTE_REPARSE_POINT && WOS_FS_MISSING_FILE == ERROR_FILE_NOT_FOUND &&
     WOS_FS_MISSING_PATH == ERROR_PATH_NOT_FOUND && WOS_FS_DENIED == ERROR_ACCESS_DENIED &&
     WOS_FS_REPLACE == (MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH), "Win32 path constants");
+
+char *__btrc_win_hostname(void) {
+    return winHostname();
+}
+
+int __btrc_win_desktop_open(const char *path, int reveal) {
+    return winDesktopOpen(path, reveal != 0);
+}
+
+size_t __btrc_win_preferred_languages(char *buf, size_t cap) {
+    return winPreferredLanguages(buf, cap);
+}
 
 static int winPathResult(int status) {
     if (status == 0) return 0;

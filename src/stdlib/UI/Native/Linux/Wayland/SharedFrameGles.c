@@ -97,6 +97,7 @@ static struct {
     void (*BindAttribLocation)(GLuint, GLuint, const GLchar *);
     void (*LinkProgram)(GLuint);
     void (*GetProgramiv)(GLuint, GLenum, GLint *);
+    void (*DeleteProgram)(GLuint);
     void (*UseProgram)(GLuint);
     GLint (*GetUniformLocation)(GLuint, const GLchar *);
     void (*Uniform1i)(GLint, GLint);
@@ -168,6 +169,7 @@ static bool loadAll(void) {
     LOAD(api.gles, BindAttribLocation, "glBindAttribLocation");
     LOAD(api.gles, LinkProgram, "glLinkProgram");
     LOAD(api.gles, GetProgramiv, "glGetProgramiv");
+    LOAD(api.gles, DeleteProgram, "glDeleteProgram");
     LOAD(api.gles, UseProgram, "glUseProgram");
     LOAD(api.gles, GetUniformLocation, "glGetUniformLocation");
     LOAD(api.gles, Uniform1i, "glUniform1i");
@@ -205,48 +207,9 @@ static void *createImage(void *display, const int32_t *attributes) {
 
 static void destroyImage(void *display, void *image) { api.DestroyImage(display, image); }
 
-typedef struct Device Device;
-typedef struct FrameConversion FrameConversion;
-typedef struct Previous Previous;
-static Device *captureDevice(void);
-static void *openDisplay(void *handle);
-static const char *displayExtensions(void *display) { return api.QueryString(display, EGL_EXTENSIONS); }
-static void *openContext(void *display);
-static void closeContext(void *display, void *context) { api.DestroyContext(display, context); }
-static void closeDisplay(void *display) { api.Terminate(display); }
-static bool activate(const Device *device, Previous *previous);
-static void restore(const Previous *previous, EGLDisplay ours);
-static const char *textureExtensions(int *limit);
-static GLuint buildProgram(bool conversion);
-static void useProgram(GLuint program, uint32_t width, uint32_t height, const FrameConversion *conversion);
-static bool draw(EGLImage *images, int count, uint32_t width, uint32_t height, unsigned char *rows);
-
-#include "SharedFrameGlesPolicy.generated.h"
-
-_Static_assert((int)FRAME_BT601 == (int)BTRC_DMABUF_BT601 &&
-               (int)FRAME_BT2020 == (int)BTRC_DMABUF_BT2020 &&
-               (int)FRAME_FULL == (int)BTRC_DMABUF_FULL, "DMA-BUF color codes");
-
-static Device *captureDevice(void) {
-    static Device device;
-    return &device;
-}
-
-static bool activate(const Device *device, Previous *previous) {
-    previous->display = api.GetCurrentDisplay();
-    previous->draw = api.GetCurrentSurface(EGL_DRAW);
-    previous->read = api.GetCurrentSurface(EGL_READ);
-    previous->context = api.GetCurrentContext();
-    return api.MakeCurrent(device->display, NULL, NULL, device->context);
-}
-
-static void restore(const Previous *previous, EGLDisplay ours) {
-    if (previous->display) { api.MakeCurrent(previous->display, previous->draw, previous->read, previous->context); }
-    else { api.MakeCurrent(ours, NULL, NULL, NULL); }
-}
-
 static GLuint compile(GLenum kind, const char *source) {
     GLuint shader = api.CreateShader(kind);
+    if (!shader) { return 0; }
     GLint done = 0;
     api.ShaderSource(shader, 1, &source, NULL);
     api.CompileShader(shader);
@@ -295,21 +258,118 @@ static const char *CONVERT =
     "  gl_FragColor = vec4(clamp(vec3(r, g, b), 0.0, 1.0), 1.0);\n"
     "}\n";
 
-static GLuint linkProgram(const char *fragment) {
-    GLuint v = compile(GL_VERTEX_SHADER, VERTEX), f = compile(GL_FRAGMENT_SHADER, fragment);
-    GLuint program = v && f ? api.CreateProgram() : 0;
+static GLuint vertexShader(void) { return compile(GL_VERTEX_SHADER, VERTEX); }
+static GLuint fragmentShader(bool conversion) { return compile(GL_FRAGMENT_SHADER, conversion ? CONVERT : SAMPLE); }
+static void deleteShader(GLuint shader) { api.DeleteShader(shader); }
+static GLuint createProgram(void) { return api.CreateProgram(); }
+static void deleteProgram(GLuint program) { api.DeleteProgram(program); }
+static void selectProgram(GLuint program) { api.UseProgram(program); }
+static void bindSampler(GLuint program, const char *name, int unit) {
+    api.Uniform1i(api.GetUniformLocation(program, name), unit);
+}
+
+static void uniformFloat(GLuint program, const char *name, GLfloat value) {
+    api.Uniform1f(api.GetUniformLocation(program, name), value);
+}
+
+static void uniformPair(GLuint program, const char *name, GLfloat x, GLfloat y) {
+    api.Uniform2f(api.GetUniformLocation(program, name), x, y);
+}
+
+static bool linkProgram(GLuint program, GLuint vertex, GLuint fragment) {
     GLint linked = 0;
-    if (program) {
-        api.AttachShader(program, v);
-        api.AttachShader(program, f);
-        api.BindAttribLocation(program, 0, "position");
-        api.LinkProgram(program);
-        api.GetProgramiv(program, GL_LINK_STATUS, &linked);
-    }
-    if (v) { api.DeleteShader(v); }
-    if (f) { api.DeleteShader(f); }
-    if (program && !linked) { program = 0; }
-    return program;
+    api.AttachShader(program, vertex);
+    api.AttachShader(program, fragment);
+    api.BindAttribLocation(program, 0, "position");
+    api.LinkProgram(program);
+    api.GetProgramiv(program, GL_LINK_STATUS, &linked);
+    return linked != 0;
+}
+
+static void createTextures(int count, GLuint *textures) {
+    while (api.GetError() != GL_NO_ERROR) {}
+    api.GenTextures(count, textures);
+}
+
+static void bindInput(int unit, GLuint texture, EGLImage image) {
+    api.ActiveTexture(GL_TEXTURE0 + (GLenum)unit);
+    api.BindTexture(GL_TEXTURE_EXTERNAL_OES, texture);
+    api.TexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    api.TexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    api.TexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    api.TexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    api.ImageTargetTexture(GL_TEXTURE_EXTERNAL_OES, image);
+}
+
+static GLuint bindTarget(int unit, GLuint target, uint32_t width, uint32_t height) {
+    GLuint framebuffer = 0;
+    api.ActiveTexture(GL_TEXTURE0 + (GLenum)unit);
+    api.BindTexture(GL_TEXTURE_2D, target);
+    api.TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, (GLsizei)width, (GLsizei)height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    api.GenFramebuffers(1, &framebuffer);
+    api.BindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    api.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target, 0);
+    return framebuffer;
+}
+
+static bool targetComplete(void) { return api.CheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE; }
+
+static bool readTarget(uint32_t width, uint32_t height, unsigned char *rows) {
+    static const GLfloat corners[] = {-1.0f, -1.0f, 1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f};
+    api.Disable(GL_BLEND);
+    api.Disable(GL_SCISSOR_TEST);
+    api.Disable(GL_DITHER);
+    api.BindBuffer(GL_ARRAY_BUFFER, 0);
+    api.VertexAttribPointer(0, 2, GL_FLOAT, 0, 0, corners);
+    api.EnableVertexAttribArray(0);
+    api.Viewport(0, 0, (GLsizei)width, (GLsizei)height);
+    api.DrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    api.PixelStorei(GL_PACK_ALIGNMENT, 4);
+    api.ReadPixels(0, 0, (GLsizei)width, (GLsizei)height, GL_RGBA, GL_UNSIGNED_BYTE, rows);
+    return api.GetError() == GL_NO_ERROR;
+}
+
+static void releaseTarget(GLuint framebuffer, int count, const GLuint *textures) {
+    api.BindFramebuffer(GL_FRAMEBUFFER, 0);
+    api.DeleteFramebuffers(1, &framebuffer);
+    api.DeleteTextures(count, textures);
+    api.ActiveTexture(GL_TEXTURE0);
+}
+
+typedef struct Device Device;
+typedef struct Previous Previous;
+static Device *captureDevice(void);
+static void *openDisplay(void *handle);
+static const char *displayExtensions(void *display) { return api.QueryString(display, EGL_EXTENSIONS); }
+static void *openContext(void *display);
+static void closeContext(void *display, void *context) { api.DestroyContext(display, context); }
+static void closeDisplay(void *display) { api.Terminate(display); }
+static bool activate(const Device *device, Previous *previous);
+static void restore(const Previous *previous, EGLDisplay ours);
+static const char *textureExtensions(int *limit);
+
+#include "SharedFrameGlesPolicy.generated.h"
+
+_Static_assert((int)FRAME_BT601 == (int)BTRC_DMABUF_BT601 &&
+               (int)FRAME_BT2020 == (int)BTRC_DMABUF_BT2020 &&
+               (int)FRAME_FULL == (int)BTRC_DMABUF_FULL, "DMA-BUF color codes");
+
+static Device *captureDevice(void) {
+    static Device device;
+    return &device;
+}
+
+static bool activate(const Device *device, Previous *previous) {
+    previous->display = api.GetCurrentDisplay();
+    previous->draw = api.GetCurrentSurface(EGL_DRAW);
+    previous->read = api.GetCurrentSurface(EGL_READ);
+    previous->context = api.GetCurrentContext();
+    return api.MakeCurrent(device->display, NULL, NULL, device->context);
+}
+
+static void restore(const Previous *previous, EGLDisplay ours) {
+    if (previous->display) { api.MakeCurrent(previous->display, previous->draw, previous->read, previous->context); }
+    else { api.MakeCurrent(ours, NULL, NULL, NULL); }
 }
 
 static void *openDisplay(void *handle) {
@@ -329,69 +389,4 @@ static const char *textureExtensions(int *limit) {
     const char *extensions = (const char *)api.GetString(GL_EXTENSIONS);
     api.GetIntegerv(GL_MAX_TEXTURE_SIZE, limit);
     return extensions;
-}
-
-static GLuint buildProgram(bool conversion) {
-    GLuint program = linkProgram(conversion ? CONVERT : SAMPLE);
-    if (program) {
-        api.UseProgram(program);
-        api.Uniform1i(api.GetUniformLocation(program, conversion ? "luma" : "image"), 0);
-        if (conversion) { api.Uniform1i(api.GetUniformLocation(program, "chroma"), 1); }
-    }
-    return program;
-}
-
-/* Draws the images, bound to texture units 0 on, into an RGBA8 framebuffer
- * with the program in use, and reads it. The context is current. */
-static bool draw(EGLImage *images, int count, uint32_t width, uint32_t height, unsigned char *rows) {
-    static const GLfloat corners[] = {-1.0f, -1.0f, 1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f};
-    while (api.GetError() != GL_NO_ERROR) {}
-    GLuint textures[3] = {0, 0, 0}, framebuffer = 0, target = 0;
-    api.GenTextures(count + 1, textures);
-    for (int i = 0; i < count; i++) {
-        api.ActiveTexture(GL_TEXTURE0 + (GLenum)i);
-        api.BindTexture(GL_TEXTURE_EXTERNAL_OES, textures[i]);
-        api.TexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-        api.TexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-        api.TexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        api.TexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        api.ImageTargetTexture(GL_TEXTURE_EXTERNAL_OES, images[i]);
-    }
-    target = textures[count];
-    api.ActiveTexture(GL_TEXTURE0 + (GLenum)count);
-    api.BindTexture(GL_TEXTURE_2D, target);
-    api.TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, (GLsizei)width, (GLsizei)height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
-    api.GenFramebuffers(1, &framebuffer);
-    api.BindFramebuffer(GL_FRAMEBUFFER, framebuffer);
-    api.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target, 0);
-    bool ok = api.CheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
-    if (ok) {
-        api.Disable(GL_BLEND);
-        api.Disable(GL_SCISSOR_TEST);
-        api.Disable(GL_DITHER);
-        api.BindBuffer(GL_ARRAY_BUFFER, 0);
-        api.VertexAttribPointer(0, 2, GL_FLOAT, 0, 0, corners);
-        api.EnableVertexAttribArray(0);
-        api.Viewport(0, 0, (GLsizei)width, (GLsizei)height);
-        api.DrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-        api.PixelStorei(GL_PACK_ALIGNMENT, 4);
-        api.ReadPixels(0, 0, (GLsizei)width, (GLsizei)height, GL_RGBA, GL_UNSIGNED_BYTE, rows);
-        ok = api.GetError() == GL_NO_ERROR;
-    }
-    api.BindFramebuffer(GL_FRAMEBUFFER, 0);
-    api.DeleteFramebuffers(1, &framebuffer);
-    api.DeleteTextures(count + 1, textures);
-    api.ActiveTexture(GL_TEXTURE0);
-    return ok;
-}
-
-static void useProgram(GLuint program, uint32_t width, uint32_t height, const FrameConversion *conversion) {
-    api.UseProgram(program);
-    if (conversion) {
-        api.Uniform1f(api.GetUniformLocation(program, "scale"), conversion->scale);
-        api.Uniform2f(api.GetUniformLocation(program, "size"), (GLfloat)width, (GLfloat)height);
-        api.Uniform2f(api.GetUniformLocation(program, "offsets"), conversion->black, conversion->center);
-        api.Uniform2f(api.GetUniformLocation(program, "ranges"), conversion->luma, conversion->chroma);
-        api.Uniform2f(api.GetUniformLocation(program, "weights"), conversion->kr, conversion->kb);
-    }
 }

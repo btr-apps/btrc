@@ -1,0 +1,37 @@
+//! Monotonic Windows timestamps. Counter frequency is fixed during boot.
+//! A zero result leaves the frequency uncached so a later call may retry.
+
+@noThrow long long winPerformanceSample(bool frequency);
+@noThrow Atomic<uint64_t>* winPerformanceCache();
+
+@noThrow uint64_t winPerformanceRate() {
+    Atomic<uint64_t>* cached = winPerformanceCache();
+    uint64_t rate = cached[0].load(MemoryOrder.RELAXED);
+    if (rate == 0U) {
+        long long sample = winPerformanceSample(true);
+        if (sample <= 0LL) { return (uint64_t)0; }
+        rate = (uint64_t)sample;
+        cached[0].store(rate, MemoryOrder.RELAXED);
+    }
+    return rate;
+}
+
+@noThrow uint64_t winPerformanceTicks() {
+    long long ticks = winPerformanceSample(false);
+    return ticks > 0LL ? (uint64_t)ticks : (uint64_t)0;
+}
+
+// Convert only the fractional second at the counter rate. Multiplying
+// the entire tick count by a billion would overflow on long uptimes.
+@noThrow @realtime
+uint64_t winPerformanceNanos(uint64_t ticks, uint64_t frequency) {
+    uint64_t rate = frequency;
+    if (rate == 0) { return (uint64_t)0; }
+    uint64_t billion = (uint64_t)1000000000;
+    return (ticks / rate) * billion + (ticks % rate) * billion / rate;
+}
+
+@noThrow uint64_t winPerformanceNow() {
+    uint64_t rate = winPerformanceRate();
+    return winPerformanceNanos(winPerformanceTicks(), rate);
+}

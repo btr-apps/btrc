@@ -21,6 +21,14 @@ enum {
 	TABLE_CHECK_BOX = 8,
 	TABLE_EDITABLE = 4,
 	TABLE_SORTABLE = 2,
+	ROW_POSITION = 1,
+	ROW_SELECTED = 2,
+	ROW_OUTLINE = 4,
+	ROW_ANCHOR = 8,
+	ROW_CELLS = 16,
+	CELL_TEXT = 1,
+	CELL_DRAWING = 2,
+	CELL_CHECK = 4,
 	MOD_SHIFT = 1,
 	MOD_CTRL = 2,
 	MOD_META = 8,
@@ -47,29 +55,31 @@ struct Item {
 	char* label;
 };
 
+// Labels and images are consumed synchronously by the page. Only identifiers
+// and interaction state survive the browser call.
 struct NavItem {
 	int id;
-	int parent;
-	char* label;
-	char* symbol;
+	bool mounted;
+	bool group;
 };
 
 struct Column {
 	int id;
 	unsigned int flags;
-	double width;
-	char* title;
 };
 
 struct Cell {
 	char* text;
 	char* symbol;
+	int changes;
 	bool checked;
 };
 
 struct RowSlot {
 	int row;
 	bool stale;
+	bool cellsChanged;
+	bool resetCells;
 	int depth;
 	bool expandable;
 	bool expanded;
@@ -105,18 +115,20 @@ struct BoundCell {
 	const char* text;
 	const char* drawing;
 	int checked;
+	int changes;
 };
 
 struct BoundRow {
 	double top;
 	int row;
-	int slot;
+	int next;
 	int selected;
 	int level;
 	int expanded;
 	int indent;
 	int anchored;
 	unsigned int ariaIndex;
+	int changes;
 };
 
 struct RowBuffer {
@@ -136,10 +148,13 @@ struct TableFrame {
 	int anchor;
 	int first;
 	int visible;
-	int updates;
+	int head;
 	struct RowBuffer rows;
 	struct CellBuffer cells;
 	int start;
+	int columns;
+	int rowHeight;
+	bool reset;
 	double top;
 };
 
@@ -166,11 +181,14 @@ struct View {
 	double width;
 	struct NavItem* nav;
 	int navCount;
+	int navCapacity;
+	bool sparseNav;
 	int selectedItem;
 	/* Table. */
 	bool outline;
 	struct Column* columns;
 	int columnCount;
+	double tableWidth;
 	int rowCount;
 	struct RowSlot* ring;
 	int ringSize;
@@ -242,7 +260,7 @@ enum {
 struct WebRegistry {
 	struct View views[VIEW_LIMIT];
 	struct Host hosts[HOST_LIMIT];
-	char limitation[160];
+	const char* limitation;
 };
 
 @noThrow struct WebRegistry* webRegistry();
@@ -251,9 +269,7 @@ struct WebRegistry {
 @noThrow void* calloc(size_t count, size_t size);
 @noThrow void free(void* storage);
 @noThrow void* memset(void* slot, int value, size_t bytes);
-@noThrow void* memcpy(void* slot, const void* source, size_t bytes);
 @noThrow void* memmove(void* slot, const void* source, size_t bytes);
-@noThrow int snprintf(char* output, size_t capacity, const char* format, double value);
 @noThrow size_t strlen(const char* text);
 @noThrow int strcmp(const char* left, const char* right);
 @noThrow int webCreateContainer();
@@ -263,17 +279,25 @@ struct WebRegistry {
 @noThrow bool btrcWebDomMenuShowContext(int menu, int anchor, double x, double y);
 @noThrow const char* btrcSymbolDrawing(const char* name);
 @noThrow bool webHasPage();
-@noThrow void btrcJsViewsInstall();
+@noThrow int btrcJsViewHelpers();
+@noThrow void btrcJsNavigationStyles();
+@noThrow void btrcJsDataStyles();
+@noThrow void btrcJsDialogStyles();
 @noThrow double btrcJsElementSize(int element, int which);
 @noThrow void btrcJsToolbarCreate(int toolbar);
 @noThrow void btrcJsToolbarAdd(int toolbar, int kind, int item, const char* label, const char* svg, const char* extra, int flag);
 @noThrow void btrcJsToolbarSet(int toolbar, int item, int what, int flag, const char* label);
 @noThrow void btrcJsSplitCreate(int split, int panes, int h0, int h1, int h2, double top);
 @noThrow void btrcJsSplitApply(int split, int overlay, const void* frames, int count, int scrim);
-@noThrow void btrcJsSplitNav(int split, int host, const char* json, int selected);
-@noThrow void btrcJsTableCreate(int table, int outline, const char* chevron);
-@noThrow void btrcJsTableColumns(int table, const char* json);
-@noThrow void btrcJsTableSort(int table, int column, int ascending);
+@noThrow void btrcJsSplitGroup(int host, int item);
+@noThrow void btrcJsSplitItem(int split, int host, int item, int parent, const char* label, const char* svg, int selected);
+@noThrow void btrcJsSplitSelect(int host, int previous, int item);
+@noThrow void btrcJsTableBuild(int table, int outline);
+@noThrow void btrcJsTableActions(int table);
+@noThrow void btrcJsTableCells(int table, const char* chevron);
+@noThrow void btrcJsTableFrames(int table);
+@noThrow void btrcJsTableColumn(int table, int column, const char* title, double width, int editable, int checkbox, double total, const char* order);
+@noThrow void btrcJsTableSort(int table, int index, const char* order);
 @noThrow void btrcJsTableRows(int table, int rows);
 @noThrow void btrcJsTableInvalidate(int table);
 @noThrow void btrcJsTableReveal(int table, int row);
@@ -292,6 +316,14 @@ struct WebRegistry {
 @noThrow void btrcJsTabsLabel(int tabs, int tab, const char* label);
 @noThrow void btrcJsTabsAddButton(int tabs, int shown);
 @noThrow void btrcJsViewForget(int view);
+
+@noThrow
+void installViews() {
+	if (btrcJsViewHelpers() == 0) { return; }
+	btrcJsNavigationStyles();
+	btrcJsDataStyles();
+	btrcJsDialogStyles();
+}
 
 // DOM counts are signed. Check the exact byte count before passing it
 // to a wasm32 allocator so a wrapped byte count cannot shrink a live array.
@@ -314,7 +346,7 @@ char* copied(const char* text) {
 	if (text == null) { return null; }
 	size_t length = strlen(text) + (size_t)1;
 	char* copy = (char*)malloc(length);
-	if (copy != null) { memcpy(copy, text, length); }
+	if (copy != null && !Span(copy, length).copyFrom(Span(text, length))) { free(copy); return null; }
 	return copy;
 }
 
@@ -433,7 +465,7 @@ int btrcWebDomToolbarCreate(int window) {
 	for (int index = 0; index < VIEW_LIMIT; index++) {
 		if (views[index].element != 0 && views[index].kind == KIND_TOOLBAR && views[index].window == window) { return 0; }
 	}
-	btrcJsViewsInstall();
+	installViews();
 	struct View* view = viewNew(KIND_TOOLBAR);
 	if (view == null) { return 0; }
 	view->window = window;
@@ -676,7 +708,7 @@ int btrcWebDomSplitCreate(int window, int panes) {
 	for (int index = 0; index < VIEW_LIMIT; index++) {
 		if (views[index].element != 0 && views[index].kind == KIND_SPLIT && views[index].window == window) { return 0; }
 	}
-	btrcJsViewsInstall();
+	installViews();
 	struct View* view = viewNew(KIND_SPLIT);
 	if (view == null) { return 0; }
 	view->window = window;
@@ -753,141 +785,67 @@ double btrcWebDomSplitWidth(int split, int pane) {
 	return view->laid[pane];
 }
 
-/* JSON for the page, grown as it is written; null when memory ran out. */
-struct Json {
-	char* text;
-	size_t length;
-	size_t capacity;
-	bool failed;
-};
-
+// CompositeItemIds numbers items in insertion order, starting at one.
+// Direct host calls can supply arbitrary identifiers.
 @noThrow
-void jsonRoom(struct Json* json, size_t more) {
-	if (json->failed) { return; }
-	size_t needed = json->length + more;
-	if (needed < json->length) { json->failed = true; return; }
-	if (needed < json->capacity) { return; }
-	size_t capacity = json->capacity == (size_t)0 ? (size_t)256 : json->capacity;
-	while (needed >= capacity) {
-		size_t grownCapacity = capacity * (size_t)2;
-		if (grownCapacity <= capacity) { json->failed = true; return; }
-		capacity = grownCapacity;
+int navIndex(Span<struct NavItem> entries, int item, bool sparse) {
+	if (!sparse) { return item > 0 && (size_t)item <= entries.length ? item - 1 : -1; }
+	int index = 0;
+	for entry in entries {
+		if (entry.id == item) { return index; }
+		index++;
 	}
-	char* grown = (char*)realloc(json->text, capacity);
-	if (grown == null) {
-		json->failed = true;
-		return;
-	}
-	json->text = grown;
-	json->capacity = capacity;
+	return -1;
 }
 
+// A child can arrive first. Reserve its parent's identity without mounting
+// that parent until the caller supplies its label and position.
 @noThrow
-void jsonRaw(struct Json* json, const char* raw) {
-	size_t length = strlen(raw);
-	jsonRoom(json, length + (size_t)1);
-	if (json->failed) { return; }
-	memcpy(json->text + json->length, raw, length + (size_t)1);
-	json->length += length;
-}
-
-// IDs and flags are 32-bit, signed and unsigned respectively.
-@noThrow
-void jsonNumber(struct Json* json, long long value) {
-	char digits[12];
-	int at = 11;
-	digits[at] = '\0';
-	unsigned long long magnitude = (unsigned long long)(value < 0LL ? -value : value);
-	do {
-		at--;
-		digits[at] = (char)(48ULL + magnitude % 10ULL);
-		magnitude = magnitude / 10ULL;
-	} while (magnitude != 0ULL);
-	if (value < 0LL) {
-		at--;
-		digits[at] = '-';
+int navSlot(struct View* view, int item) {
+	int found = navIndex(Span(view->nav, (size_t)view->navCount), item, view->sparseNav);
+	if (found >= 0) { return found; }
+	int index = view->navCount;
+	if (index == view->navCapacity) {
+		long long capacity = index == 0 ? 8LL : (long long)index * 2LL;
+		struct NavItem* items = (struct NavItem*)growRecords(view->nav, capacity, sizeof(struct NavItem));
+		if (items == null) { return -1; }
+		view->nav = items;
+		view->navCapacity = (int)capacity;
 	}
-	jsonRaw(json, digits + at);
-}
-
-@noThrow
-void jsonString(struct Json* json, const char* text) {
-	const char* digits = (const char*)"0123456789abcdef";
-	jsonRaw(json, "\"");
-	for (const unsigned char* at = (const unsigned char*)(webViewText(text)); *at != 0u && !json->failed; at++) {
-		jsonRoom(json, (size_t)6);
-		if (json->failed) { return; }
-		char* out = json->text + json->length;
-		if (*at == '"' || *at == '\\') {
-			out[0] = '\\';
-			out[1] = (char)*at;
-			json->length += (size_t)2;
-		} else if (*at < 0x20u) {
-			out[0] = '\\';
-			out[1] = 'u';
-			out[2] = '0';
-			out[3] = '0';
-			out[4] = digits[*at >> 4];
-			out[5] = digits[*at & 15];
-			json->length += (size_t)6;
-		} else {
-			out[0] = (char)*at;
-			json->length++;
-		}
-	}
-	jsonRaw(json, "\"");
-}
-
-@noThrow
-void splitNav(struct View* view) {
-	struct Json json = {};
-	jsonRaw(&json, "[");
-	for (int index = 0; index < view->navCount; index++) {
-		const struct NavItem* item = &view->nav[index];
-		if (index != 0) { jsonRaw(&json, ","); }
-		jsonRaw(&json, "{\"id\":");
-		jsonNumber(&json, (long long)item->id);
-		jsonRaw(&json, ",\"parent\":");
-		jsonNumber(&json, (long long)item->parent);
-		jsonRaw(&json, ",\"label\":");
-		jsonString(&json, item->label);
-		jsonRaw(&json, ",\"svg\":");
-		const char* svg = btrcSymbolDrawing(item->symbol);
-		if (svg == null) { jsonRaw(&json, "null"); }
-		else { jsonString(&json, svg); }
-		jsonRaw(&json, "}");
-	}
-	jsonRaw(&json, "]");
-	if (!json.failed) { btrcJsSplitNav(view->element, view->hosts[0], json.text, view->selectedItem); }
-	free(json.text);
+	struct NavItem entry = {item, false, false};
+	view->nav[index] = entry;
+	view->navCount++;
+	if (view->navCount != item) { view->sparseNav = true; }
+	return index;
 }
 
 @noThrow
 void btrcWebDomSplitAddItem(int split, int item, int parent, const char* label, const char* symbol) {
 	struct View* view = viewOf(split, KIND_SPLIT);
-	if (view == null) { return; }
-	for (int index = 0; index < view->navCount; index++) {
-		if (view->nav[index].id == item) {
-			replace(&view->nav[index].label, webViewText(label));
-			splitNav(view);
-			return;
+	if (view == null || item == -1 || item == parent) { return; }
+	int index = navSlot(view, item);
+	if (index < 0) { return; }
+	int host = view->hosts[0];
+	if (!view->nav[index].mounted && parent != -1) {
+		int group = navSlot(view, parent);
+		if (group < 0) { return; }
+		if (!view->nav[group].group) {
+			view->nav[group].group = true;
+			btrcJsSplitGroup(host, parent);
 		}
 	}
-	struct NavItem* nav = (struct NavItem*)growRecords(view->nav, (long long)view->navCount + 1LL, sizeof(struct NavItem));
-	if (nav == null) { return; }
-	view->nav = nav;
-	struct NavItem entry = {item, parent, copied(webViewText(label)), copied(symbol)};
-	nav[view->navCount] = entry;
-	view->navCount++;
-	splitNav(view);
+	// navSlot can move the records. Reacquire the item by index.
+	view->nav[index].mounted = true;
+	btrcJsSplitItem(split, host, item, parent, webViewText(label), btrcSymbolDrawing(symbol), view->selectedItem == item ? 1 : 0);
 }
 
 @noThrow
 void btrcWebDomSplitSelectItem(int split, int item) {
 	struct View* view = viewOf(split, KIND_SPLIT);
 	if (view == null || view->selectedItem == item) { return; }
+	int previous = view->selectedItem;
 	view->selectedItem = item;
-	splitNav(view);
+	btrcJsSplitSelect(view->hosts[0], previous, item);
 }
 
 @noThrow
@@ -1012,6 +970,7 @@ struct RowSlot* slotClaim(struct View* view, int row) {
 		clearCells(slot, false);
 		slot->row = row;
 		slot->stale = false;
+		slot->resetCells = true;
 		slot->depth = 0;
 		slot->expandable = false;
 		slot->expanded = false;
@@ -1027,37 +986,16 @@ struct RowSlot* slotClaim(struct View* view, int row) {
 }
 
 @noThrow
-void tableColumns(struct View* view) {
-	struct Json json = {};
-	char width[320];
-	jsonRaw(&json, "[");
-	for (int index = 0; index < view->columnCount; index++) {
-		const struct Column* column = &view->columns[index];
-		if (index != 0) { jsonRaw(&json, ","); }
-		jsonRaw(&json, "{\"id\":");
-		jsonNumber(&json, (long long)column->id);
-		jsonRaw(&json, ",\"flags\":");
-		jsonNumber(&json, (long long)column->flags);
-		jsonRaw(&json, ",\"width\":");
-		int length = snprintf(width, sizeof(width), "%.3f", column->width);
-		if (length < 0 || (size_t)length >= sizeof(width)) { json.failed = true; break; }
-		jsonRaw(&json, width);
-		jsonRaw(&json, ",\"sort\":");
-		if (column->id != view->sortColumn) { jsonRaw(&json, "\"none\""); }
-		else if (view->ascending) { jsonRaw(&json, "\"ascending\""); }
-		else { jsonRaw(&json, "\"descending\""); }
-		jsonRaw(&json, ",\"title\":");
-		jsonString(&json, column->title);
-		jsonRaw(&json, "}");
-	}
-	jsonRaw(&json, "]");
-	if (!json.failed) { btrcJsTableColumns(view->element, json.text); }
-	free(json.text);
+const char* columnSort(const struct View* view, struct Column column) {
+	if ((column.flags & TABLE_SORTABLE) == 0u) { return null; }
+	if (column.id != view->sortColumn) { return "none"; }
+	if (view->ascending) { return "ascending"; }
+	return "descending";
 }
 
 @noThrow
 int btrcWebDomTableCreate(bool outline) {
-	btrcJsViewsInstall();
+	installViews();
 	struct View* view = viewNew(KIND_TABLE);
 	if (view == null) { return 0; }
 	view->outline = outline;
@@ -1066,7 +1004,10 @@ int btrcWebDomTableCreate(bool outline) {
 		btrcWebDomViewDestroy(view->element);
 		return 0;
 	}
-	btrcJsTableCreate(view->element, outline ? 1 : 0, btrcSymbolDrawing("chevron-right"));
+	btrcJsTableBuild(view->element, outline ? 1 : 0);
+	btrcJsTableActions(view->element);
+	btrcJsTableCells(view->element, btrcSymbolDrawing("chevron-right"));
+	btrcJsTableFrames(view->element);
 	return view->element;
 }
 
@@ -1077,10 +1018,14 @@ void btrcWebDomTableAddColumn(int table, int column, const char* title, double w
 	struct Column* columns = (struct Column*)growRecords(view->columns, (long long)view->columnCount + 1LL, sizeof(struct Column));
 	if (columns == null) { return; }
 	view->columns = columns;
-	struct Column entry = {column, flags, width > 0.0 ? width : 120.0, copied(webViewText(title))};
+	struct Column entry = {column, flags};
 	columns[view->columnCount] = entry;
 	view->columnCount++;
-	tableColumns(view);
+	double extent = width > 0.0 ? width : 120.0;
+	view->tableWidth += extent;
+	btrcJsTableColumn(table, column, webViewText(title), extent,
+		(flags & TABLE_EDITABLE) != 0u ? 1 : 0, (flags & TABLE_CHECK_BOX) != 0u ? 1 : 0,
+		view->tableWidth, columnSort(view, entry));
 }
 
 @noThrow
@@ -1162,6 +1107,8 @@ void btrcWebDomTableSetRowCount(int table, int rows) {
 	struct View* view = viewOf(table, KIND_TABLE);
 	if (view == null) { return; }
 	view->rowCount = rows < 0 ? 0 : rows;
+	// A shrink and regrowth can reuse the same indices before the next paint.
+	if (view->rowCount < view->frame.start + view->frame.size) { view->frame.reset = true; }
 	selectionResize(view);
 	for (int index = 0; index < view->ringSize; index++) {
 		if (view->ring[index].row >= view->rowCount) {
@@ -1190,10 +1137,22 @@ void btrcWebDomTableSetCell(int table, int row, int column, const char* text, co
 	struct RowSlot* slot = index < 0 ? null : slotClaim(view, row);
 	if (slot == null) { return; }
 	struct Cell* cell = &slot->cells[index];
-	if (cell->text == null || strcmp(cell->text, webViewText(text)) != 0) { replace(&cell->text, webViewText(text)); }
+	if (cell->text == null || strcmp(cell->text, webViewText(text)) != 0) {
+		replace(&cell->text, webViewText(text));
+		cell->changes |= CELL_TEXT;
+	}
 	const char* wanted = symbol != null && symbol[0] != '\0' ? symbol : null;
-	if ((cell->symbol == null) != (wanted == null) || (wanted != null && strcmp(cell->symbol, wanted) != 0)) { replace(&cell->symbol, wanted); }
-	cell->checked = checked;
+	if ((cell->symbol == null) != (wanted == null) || (wanted != null && strcmp(cell->symbol, wanted) != 0)) {
+		replace(&cell->symbol, wanted);
+		cell->changes |= CELL_DRAWING;
+	}
+	if (cell->checked != checked) {
+		cell->checked = checked;
+		cell->changes |= CELL_CHECK;
+	}
+	if (slot->stale) { slot->resetCells = true; }
+	if (cell->changes == 0 && !slot->resetCells) { return; }
+	slot->cellsChanged = true;
 	slot->stale = false;
 	invalidateTable(view);
 }
@@ -1208,15 +1167,16 @@ void btrcWebDomTableReloadRows(int table, int first, int count) {
 	if (count >= view->ringSize) {
 		for (int index = 0; index < view->ringSize; index++) {
 			struct RowSlot* slot = &view->ring[index];
-			if (slot->row >= 0 && slot->row >= first && slot->row < end) { slot->stale = true; }
+			if (slot->row >= 0 && slot->row >= first && slot->row < end) { slot->stale = true; slot->resetCells = true; }
 		}
 	} else {
 		for (int row = first < 0 ? 0 : first; row < end && row < view->rowCount; row++) {
 			struct RowSlot* slot = slotOf(view, row);
-			if (slot != null) { slot->stale = true; }
+			if (slot != null) { slot->stale = true; slot->resetCells = true; }
 		}
 	}
 	view->askedFirst = -1;
+	invalidateTable(view);
 	btrcWebDomTableShown(table, view->shownFirst, view->shownCount, 0);
 }
 
@@ -1284,9 +1244,18 @@ void btrcWebDomTableScrollToRow(int table, int row) {
 void btrcWebDomTableSetSort(int table, int column, bool ascending) {
 	struct View* view = viewOf(table, KIND_TABLE);
 	if (view == null || (column == view->sortColumn && ascending == view->ascending)) { return; }
+	int previous = view->sortColumn;
 	view->sortColumn = column;
 	view->ascending = ascending;
-	btrcJsTableSort(table, column, ascending ? 1 : 0);
+	int index = 0;
+	Span<struct Column> columns = Span(view->columns, (size_t)view->columnCount);
+	for entry in columns {
+		if (entry.id == previous || entry.id == column) {
+			const char* order = columnSort(view, entry);
+			if (order != null) { btrcJsTableSort(table, index, order); }
+		}
+		index++;
+	}
 }
 
 /* Asks BTRC for the rows on screen and a screenful ahead, when one of them is missing or stale. */
@@ -1366,47 +1335,73 @@ int frameSlot(int row, unsigned int size) {
 	return (int)((uint32_t)row % divisor);
 }
 
+// The page consumes these pointers synchronously. A clean field never
+// carries a borrowed string across the next delivery from the data source.
 @noThrow
-void bindFrameRow(struct View* view, int row, int rowHeight) {
+void bindFrameCells(Span<struct BoundCell> cells, struct RowSlot* slot, int base, int count, bool reset) {
+	for (int index = 0; index < count; index++) {
+		struct Cell* cell = slot == null || slot->stale || index >= slot->cellCount ? null : &slot->cells[index];
+		struct BoundCell value;
+		value.changes = reset ? CELL_TEXT | CELL_DRAWING | CELL_CHECK : cell == null ? 0 : cell->changes;
+		value.text = cell == null || (value.changes & CELL_TEXT) == 0 ? null : cell->text;
+		value.drawing = cell == null || cell->symbol == null || (value.changes & CELL_DRAWING) == 0 ? null : btrcSymbolDrawing(cell->symbol);
+		value.checked = cell != null && cell->checked ? 1 : 0;
+		cells.trySet((size_t)(base + index), value);
+		if (cell != null) { cell->changes = 0; }
+	}
+	if (slot != null) {
+		slot->cellsChanged = false;
+		slot->resetCells = false;
+	}
+}
+
+// Keep the last scalar projection in its DOM slot. Link changed slots in
+// place so the page visits only those rows and keeps no second value cache.
+@noThrow
+void bindFrameRow(struct View* view, int row, int rowHeight, bool reset) {
 	struct TableFrame* frame = &view->frame;
 	Span<struct BoundRow> rows = Span(frame->rows.data, (size_t)frame->rows.capacity);
-	Span<struct BoundCell> cells = Span(frame->cells.data, (size_t)frame->cells.capacity);
-	struct BoundRow out;
-	const struct RowSlot* slot = slotOf(view, row);
+	int index = frameSlot(row, (unsigned int)frame->size);
+	struct RowSlot* slot = slotOf(view, row);
 	int depth = slot == null ? 0 : slot->depth & 65535;
+	struct BoundRow out;
 	out.top = (double)row * (double)rowHeight;
 	out.row = row;
-	out.slot = frameSlot(row, (unsigned int)frame->size);
+	out.next = frame->head;
 	out.selected = selected(view, row) ? 1 : 0;
 	out.level = depth + 1;
 	out.expanded = slot == null || !slot->expandable ? -1 : slot->expanded ? 1 : 0;
 	out.indent = 12 + depth * 16;
 	out.anchored = view->anchor == row ? 1 : 0;
 	out.ariaIndex = (unsigned int)row + 2u;
-	rows.trySet((size_t)frame->updates, out);
-	int base = frame->updates * view->columnCount;
-	for (int index = 0; index < view->columnCount; index++) {
-		struct BoundCell value;
-		const struct Cell* cell = slot == null || slot->stale || index >= slot->cellCount ? null : &slot->cells[index];
-		value.text = cell == null ? null : cell->text;
-		value.drawing = cell == null || cell->symbol == null ? null : btrcSymbolDrawing(cell->symbol);
-		value.checked = cell != null && cell->checked ? 1 : 0;
-		cells.trySet((size_t)(base + index), value);
+	out.changes = 0;
+	struct BoundRow previous = out;
+	if (!reset) { previous = rows.getOr((size_t)index, out); }
+	if (reset || previous.row != row || previous.top != out.top) { out.changes |= ROW_POSITION; }
+	if (reset || previous.selected != out.selected) { out.changes |= ROW_SELECTED; }
+	if (reset || previous.anchored != out.anchored) { out.changes |= ROW_ANCHOR; }
+	if (view->outline && (reset || previous.level != out.level || previous.expanded != out.expanded)) { out.changes |= ROW_OUTLINE; }
+	bool refresh = reset || previous.row != row || (slot != null && slot->resetCells);
+	if (refresh || (slot != null && slot->cellsChanged)) {
+		out.changes |= ROW_CELLS;
+		Span<struct BoundCell> cells = Span(frame->cells.data, (size_t)frame->cells.capacity);
+		bindFrameCells(cells, slot, index * view->columnCount, view->columnCount, refresh);
 	}
-	frame->updates++;
+	if (out.changes != 0 && rows.trySet((size_t)index, out)) { frame->head = index; }
 }
 
 // During a scroll the modulo slot of an overlapping row does not change.
 // Only rows newly entering the resident interval cross the WASM boundary.
 @noThrow
-const struct TableFrame* btrcWebDomTableFrame(int table, double top, int height, int rowHeight, int dirty, int editing) {
+const struct TableFrame* btrcWebDomTableFrame(int table, double top, int height, int rowHeight, int editing) {
 	struct View* view = viewOf(table, KIND_TABLE);
 	if (view == null || (rowHeight != 32 && rowHeight != 48)) { return null; }
 	struct TableFrame* frame = &view->frame;
 	struct TableViewport area = tableViewport(view->rowCount, top, height, rowHeight);
-	bool rebind = dirty != 0 || view->invalidated || frame->size != area.size;
+	bool reset = frame->reset || frame->size != area.size || frame->columns != view->columnCount || frame->rowHeight != rowHeight;
+	bool rebind = reset || view->invalidated;
 	view->invalidated = false;
-	if (!reserveFrame(frame, area.size, view->columnCount)) { return null; }
+	if (!reserveFrame(frame, area.size, view->columnCount)) { frame->reset = true; return null; }
 	int direction = top > frame->top ? 1 : top < frame->top ? -1 : 0;
 	if (area.first != frame->first || area.visible != frame->visible || direction == 0) {
 		btrcWebDomTableShown(table, area.first, area.visible, direction);
@@ -1418,9 +1413,12 @@ const struct TableFrame* btrcWebDomTableFrame(int table, double top, int height,
 	frame->anchor = view->anchor;
 	frame->active = view->anchor >= area.start && view->anchor < end ? frameSlot(view->anchor, (unsigned int)area.size) : -1;
 	frame->size = area.size;
-	frame->updates = 0;
+	frame->columns = view->columnCount;
+	frame->rowHeight = rowHeight;
+	frame->reset = false;
+	frame->head = -1;
 	for (int row = area.start; row < end; row++) {
-		if (rebind || row < frame->start || row >= frame->start + area.size) { bindFrameRow(view, row, rowHeight); }
+		if (rebind || row < frame->start || row >= frame->start + area.size) { bindFrameRow(view, row, rowHeight, reset); }
 	}
 	frame->start = area.start;
 	frame->top = top;
@@ -1437,7 +1435,7 @@ double btrcWebDomTableRevealTop(int row, int rowHeight, int height, double scrol
 
 /* A click selects the row alone, extends to it with Shift and adds or removes it with Ctrl or Command; a double click activates it. */
 @noThrow
-void webTableClicked(int table, int row, int modifiers, int clicks) {
+void btrcWebDomTableClicked(int table, int row, int column, int modifiers, int clicks) {
 	struct View* view = viewOf(table, KIND_TABLE);
 	if (view == null || row < 0 || row >= view->rowCount) { return; }
 	bool changed;
@@ -1505,7 +1503,11 @@ void btrcWebDomTableToggled(int table, int row, int column) {
 	if (index < 0 || (view->columns[index].flags & TABLE_CHECK_BOX) == 0u) { return; }
 	struct RowSlot* slot = slotOf(view, row);
 	bool now = !(slot != null && index < slot->cellCount && slot->cells[index].checked);
-	if (slot != null && index < slot->cellCount) { slot->cells[index].checked = now; }
+	if (slot != null && index < slot->cellCount) {
+		slot->cells[index].checked = now;
+		slot->cells[index].changes |= CELL_CHECK;
+		slot->cellsChanged = true;
+	}
 	invalidateTable(view);
 	push(view, VIEW_TABLE_TOGGLED, row, column, 0.0, 0.0, now ? 1 : 0, null);
 }
@@ -1625,7 +1627,7 @@ const struct PopupPosition* btrcWebDomPopoverPosition(int popover, double x, dou
 
 @noThrow
 int btrcWebDomPopoverCreate() {
-	btrcJsViewsInstall();
+	installViews();
 	struct View* view = viewNew(KIND_POPOVER);
 	if (view == null) { return 0; }
 	view->popoverWidth = 320.0;
@@ -1683,7 +1685,7 @@ void btrcWebDomPopoverClosedFromPage(int popover) { btrcWebDomPopoverDismissed(p
 @noThrow
 int btrcWebDomDialogCreate(int window, const char* title) {
 	if (window <= 0) { return 0; }
-	btrcJsViewsInstall();
+	installViews();
 	struct View* view = viewNew(KIND_DIALOG);
 	if (view == null) { return 0; }
 	view->window = window;
@@ -1752,7 +1754,7 @@ struct Tab* tabOf(struct View* view, int tab) {
 
 @noThrow
 int btrcWebDomTabsCreate(int style) {
-	btrcJsViewsInstall();
+	installViews();
 	struct View* view = viewNew(KIND_TABS);
 	if (view == null) { return 0; }
 	view->style = style == 1 ? 1 : 0;
@@ -1895,18 +1897,13 @@ const char* webBackdropIssue(int window, int kind) {
 
 @noThrow
 bool btrcWebDomWindowSetBackdrop(int window, int kind) {
-	char* limitation = webRegistry()->limitation;
 	const char* issue = webBackdropIssue(window, kind);
-	if (issue == null) {
-		limitation[0] = 0;
-		return true;
-	}
-	memcpy(limitation, issue, strlen(issue) + (size_t)1);
-	return false;
+	webRegistry()->limitation = issue;
+	return issue == null;
 }
 
 @noThrow
-const char* btrcWebDomBackdropLimitation() { return webRegistry()->limitation; }
+const char* btrcWebDomBackdropLimitation() { return webViewText(webRegistry()->limitation); }
 
 @noThrow
 void btrcWebDomViewDestroy(int element) {
@@ -1915,12 +1912,7 @@ void btrcWebDomViewDestroy(int element) {
 	btrcJsViewForget(element);
 	for (int index = 0; index < view->itemCount; index++) { free(view->items[index].label); }
 	free(view->items);
-	for (int index = 0; index < view->navCount; index++) {
-		free(view->nav[index].label);
-		free(view->nav[index].symbol);
-	}
 	free(view->nav);
-	for (int index = 0; index < view->columnCount; index++) { free(view->columns[index].title); }
 	free(view->columns);
 	for (int index = 0; index < view->ringSize; index++) { clearCells(&view->ring[index], true); }
 	free(view->ring);

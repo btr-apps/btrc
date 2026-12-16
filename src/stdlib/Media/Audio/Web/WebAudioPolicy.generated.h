@@ -4,14 +4,42 @@
 #include <stdbool.h>
 #include <limits.h>
 
+#ifndef BTRC_FWD_BtrcDuplexInput
+#define BTRC_FWD_BtrcDuplexInput
 typedef struct BtrcDuplexInput BtrcDuplexInput;
+#endif
+#ifndef BTRC_FWD_BtrcDuplexOutput
+#define BTRC_FWD_BtrcDuplexOutput
 typedef struct BtrcDuplexOutput BtrcDuplexOutput;
+#endif
+#ifndef BTRC_FWD_BtrcDuplexSelection
+#define BTRC_FWD_BtrcDuplexSelection
 typedef struct BtrcDuplexSelection BtrcDuplexSelection;
+#endif
+#ifndef BTRC_FWD_BtrcDuplexBlock
+#define BTRC_FWD_BtrcDuplexBlock
 typedef struct BtrcDuplexBlock BtrcDuplexBlock;
+#endif
+#ifndef BTRC_FWD_BtrcDuplexAttempt
+#define BTRC_FWD_BtrcDuplexAttempt
 typedef struct BtrcDuplexAttempt BtrcDuplexAttempt;
+#endif
+#ifndef BTRC_FWD_BtrcWebAudioSession
+#define BTRC_FWD_BtrcWebAudioSession
 typedef struct BtrcWebAudioSession BtrcWebAudioSession;
+#endif
+#ifndef BTRC_FWD_WebRegistry
+#define BTRC_FWD_WebRegistry
 typedef struct WebRegistry WebRegistry;
+#endif
+#ifndef BTRC_FWD_WebWorklet
+#define BTRC_FWD_WebWorklet
 typedef struct WebWorklet WebWorklet;
+#endif
+#ifndef BTRC_FWD_btrc_Span_float
+#define BTRC_FWD_btrc_Span_float
+typedef struct btrc_Span_float btrc_Span_float;
+#endif
 
 enum {
     WEB_OK = 0,
@@ -22,8 +50,18 @@ enum {
     WEB_FAILED = 9,
     WEB_SLOTS = 16,
     WEB_CONTROL_WORDS = 8,
-    WEB_CHUNKS = 6
+    WEB_CHUNKS = 6,
+    WEB_INPUT_GAP = 1,
+    WEB_OUTPUT_GAP = 2
 };
+
+#ifndef BTRC_DECL_btrc_Span_float
+#define BTRC_DECL_btrc_Span_float
+struct btrc_Span_float {
+    float* data;
+    size_t length;
+};
+#endif
 
 struct BtrcDuplexInput {
     unsigned int channels;
@@ -85,6 +123,8 @@ struct BtrcWebAudioSession {
     int outputs;
     int rate;
     int frames;
+    int ringMask;
+    int targetLead;
     int inputLatency;
     int outputLatency;
     unsigned long long epoch;
@@ -101,7 +141,6 @@ struct WebRegistry {
 
 struct WebWorklet {
     int ringFrames;
-    int targetLead;
     int intervalMs;
     int chunks;
     int controlBytes;
@@ -158,10 +197,12 @@ int btrcWebAudioInputLatencyFrames(BtrcWebAudioSession* session);
 int btrcWebAudioOutputLatencyFrames(BtrcWebAudioSession* session);
 int btrcWebAudioStop(BtrcWebAudioSession* session);
 int btrcWebAudioClose(BtrcWebAudioSession* session);
-static inline float* webScratch(int slot, bool input);
+static inline int webRefillBlocks(const BtrcWebAudioSession* session, int write, int read);
 static inline void webReport(BtrcWebAudioSession* session, int status);
 int btrcWebAudioDriveQuantum(BtrcWebAudioSession* session, const float* input, float* output, int frames, double seconds, unsigned int flags);
-static inline int webDriveScratch(BtrcWebAudioSession* session, int frames, double seconds, unsigned int flags);
+static inline int webDriveScratch(BtrcWebAudioSession* session, double seconds, int captured, int overruns, int underruns);
+static inline void WebAudioPolicy___btrc_span_fill_btrc_Span_float(btrc_Span_float span, float value);
+static inline btrc_Span_float WebAudioPolicy___btrc_span_try_slice_from_btrc_Span_float(btrc_Span_float span, size_t offset, bool* ok);
 
 static inline bool duplexPrepareInput(BtrcDuplexInput* input, unsigned int channels, unsigned int frames, unsigned int capacity, bool independent) {
     (void)((input->channels = channels));
@@ -1000,7 +1041,6 @@ static inline WebWorklet webPlan(const BtrcWebAudioSession* session) {
         int __btrc_update_new_3;
         (void)(((__btrc_update_old_1 = plan.ringFrames), (__btrc_update_rhs_2 = 2), (__btrc_update_new_3 = (__btrc_update_old_1 * __btrc_update_rhs_2)), (plan.ringFrames = __btrc_update_new_3), __btrc_update_new_3));
     }
-    (void)((plan.targetLead = (((frames * 2) < 512) ? 512 : (frames * 2))));
     int interval = ((int)duplexScaleTime(((uint64_t)frames), ((uint64_t)session->rate), ((uint64_t)500)));
     (void)((plan.intervalMs = ((interval < 2) ? 2 : interval)));
     (void)((plan.chunks = WEB_CHUNKS));
@@ -1030,6 +1070,8 @@ int btrcWebAudioStart(BtrcWebAudioSession* session) {
         return WEB_WRONG_STATE;
     }
     WebWorklet plan = webPlan(session);
+    (void)((session->ringMask = (plan.ringFrames - 1)));
+    (void)((session->targetLead = (((session->frames * 2) < 512) ? 512 : (session->frames * 2))));
     int status = webStartWorklet(session, (&plan));
     if (status != WEB_OK) {
         (void)(btrcWebAudioStop(session));
@@ -1100,18 +1142,22 @@ int btrcWebAudioClose(BtrcWebAudioSession* session) {
     return WEB_OK;
 }
 
-static inline float* webScratch(int slot, bool input) {
-    WebRegistry* __btrc_call_operand_1;
-    int __btrc_call_operand_2;
-    BtrcWebAudioSession* __btrc_call_result_3;
-    (void)((__btrc_call_operand_1 = webRegistry()));
-    (void)((__btrc_call_operand_2 = slot));
-    (void)((__btrc_call_result_3 = webLookup(__btrc_call_operand_1, __btrc_call_operand_2)));
-    BtrcWebAudioSession* session = __btrc_call_result_3;
-    if (session == NULL) {
-        return NULL;
+static inline int webRefillBlocks(const BtrcWebAudioSession* session, int write, int read) {
+    if (((((session == NULL) || (write < 0)) || (read < 0)) || (write > session->ringMask)) || (read > session->ringMask)) {
+        return 0;
     }
-    return (input ? session->input : session->output);
+    int queued = ((write - read) & session->ringMask);
+    if (queued >= session->targetLead) {
+        return 0;
+    }
+    uint64_t block = ((uint64_t)session->frames);
+    if (block == ((uint64_t)0)) {
+        return 0;
+    }
+    int freeFrames = (session->ringMask - queued);
+    int requested = (((session->targetLead - queued) + session->frames) - 1);
+    uint64_t frames = ((uint64_t)((requested < freeFrames) ? requested : freeFrames));
+    return ((int)(frames / block));
 }
 
 static inline void webReport(BtrcWebAudioSession* session, int status) {
@@ -1129,7 +1175,7 @@ int btrcWebAudioDriveQuantum(BtrcWebAudioSession* session, const float* input, f
     (void)(webEnter(gate));
     int inputs = session->inputs;
     int outputs = session->outputs;
-    (void)(memset(output, 0, ((((size_t)frames) * ((size_t)outputs)) * sizeof(float))));
+    (void)(WebAudioPolicy___btrc_span_fill_btrc_Span_float((btrc_Span_float){.data = output, .length = (((size_t)frames) * ((size_t)outputs))}, 0.0f));
     int offset = 0;
     bool __btrc_cond_value_8;
     bool __btrc_cond_value_9;
@@ -1180,11 +1226,51 @@ int btrcWebAudioDriveQuantum(BtrcWebAudioSession* session, const float* input, f
     return offset;
 }
 
-static inline int webDriveScratch(BtrcWebAudioSession* session, int frames, double seconds, unsigned int flags) {
-    if (((session == NULL) || (frames <= 0)) || (frames > session->frames)) {
+static inline int webDriveScratch(BtrcWebAudioSession* session, double seconds, int captured, int overruns, int underruns) {
+    if (((session == NULL) || (captured < 0)) || (captured > session->frames)) {
         return 0;
     }
-    int __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = btrcWebAudioDriveQuantum(session, session->input, session->output, frames, seconds, flags)));
-    return __btrc_call_result_1;
+    unsigned int flags = ((underruns > 0) ? ((unsigned int)WEB_OUTPUT_GAP) : 0U);
+    if (session->inputs > 0) {
+        if ((overruns > 0) || (captured < session->frames)) {
+            unsigned int __btrc_update_old_1;
+            unsigned int __btrc_update_rhs_2;
+            unsigned int __btrc_update_new_3;
+            (void)(((__btrc_update_old_1 = flags), (__btrc_update_rhs_2 = ((unsigned int)WEB_INPUT_GAP)), (__btrc_update_new_3 = (__btrc_update_old_1 | __btrc_update_rhs_2)), (flags = __btrc_update_new_3), __btrc_update_new_3));
+        }
+        if (captured < session->frames) {
+            size_t channels = ((size_t)session->inputs);
+            btrc_Span_float input = (btrc_Span_float){.data = session->input, .length = (((size_t)session->frames) * channels)};
+            btrc_Span_float __btrc_call_result_4;
+            (void)((__btrc_call_result_4 = WebAudioPolicy___btrc_span_try_slice_from_btrc_Span_float(input, (((size_t)captured) * channels), NULL)));
+            (void)(WebAudioPolicy___btrc_span_fill_btrc_Span_float(__btrc_call_result_4, 0.0f));
+        }
+    }
+    int __btrc_call_result_5;
+    (void)((__btrc_call_result_5 = btrcWebAudioDriveQuantum(session, session->input, session->output, session->frames, seconds, flags)));
+    return __btrc_call_result_5;
+}
+
+static inline void WebAudioPolicy___btrc_span_fill_btrc_Span_float(btrc_Span_float span, float value) {
+    if (span.data == NULL) {
+        return;
+    }
+    float* __p = span.data;
+    size_t __n = span.length;
+    for (size_t __i = 0; (__i < __n); (__i++)) {
+        __p[__i] = value;
+    }
+}
+
+static inline btrc_Span_float WebAudioPolicy___btrc_span_try_slice_from_btrc_Span_float(btrc_Span_float span, size_t offset, bool* ok) {
+    if (((span.data == NULL) && (span.length != 0)) || (offset > span.length)) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_Span_float){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_Span_float){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = (span.length - offset)};
 }

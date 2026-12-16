@@ -44,6 +44,13 @@ struct BvkExtensions {
 	bool foreignQueue;
 };
 
+// Native buffer and memory handles stay opaque while the binding is prepared.
+struct BvkStorage {
+	uint64_t bytes;
+	void* contents;
+	uint32_t types;
+};
+
 struct BvkBufferPlan {
 	bool local;
 	bool mirror;
@@ -96,6 +103,29 @@ struct BvkDescriptorEntry {
 
 struct BvkImageUse {
 	uint32_t layout;
+};
+
+// The array bounds are VK_MAX_MEMORY_TYPES and VK_MAX_MEMORY_HEAPS.
+// Only the prefix reported by the physical device is populated.
+struct VkMemoryType {
+	uint32_t propertyFlags;
+};
+
+struct VkMemoryHeap {
+	uint64_t size;
+	uint32_t flags;
+};
+
+struct VkPhysicalDeviceMemoryProperties {
+	uint32_t memoryTypeCount;
+	struct VkMemoryType memoryTypes[32];
+	uint32_t memoryHeapCount;
+	struct VkMemoryHeap memoryHeaps[16];
+};
+
+struct VkQueueFamilyProperties {
+	uint32_t queueFlags;
+	uint32_t timestampValidBits;
 };
 
 struct VkPhysicalDeviceLimits {
@@ -170,6 +200,7 @@ struct BtrcGpuDevice {
 	uint32_t queueFamily;
 	struct BtrcGpuDeviceInfo info;
 	struct VkPhysicalDeviceLimits limits;
+	struct VkPhysicalDeviceMemoryProperties memory;
 	bool mirrorShared;
 	bool multiDrawIndirect;
 	bool independentBlend;
@@ -234,6 +265,11 @@ struct BtrcGpuOcclusionPool {
 	uint8_t* written;
 };
 
+struct VkSubresourceLayout {
+	uint64_t offset;
+	uint64_t rowPitch;
+};
+
 struct BtrcGpuTexture {
 	struct BvkObject object;
 	struct BtrcGpuDevice* device;
@@ -251,6 +287,7 @@ struct BtrcGpuTexture {
 	bool exported;
 	bool hasExportedFd;
 	int exportedFd;
+	uint32_t planeMemoryCount;
 };
 
 struct VkDescriptorSetLayoutBinding {

@@ -108,16 +108,14 @@ INTRINSIC_TYPE_MEMBERS = MappingProxyType(
             ("fetchAnd", "T", "method", (("T", "value"), ("MemoryOrder", "order"))),
             ("fetchOr", "T", "method", (("T", "value"), ("MemoryOrder", "order"))),
             ("fetchXor", "T", "method", (("T", "value"), ("MemoryOrder", "order"))),
-            (
-                "compareExchangeStrong",
-                "bool",
-                "method",
-                (
+            *(
+                (method, "bool", "method", (
                     ("T*", "expected"),
                     ("T", "desired"),
                     ("MemoryOrder", "successOrder"),
                     ("MemoryOrder", "failureOrder"),
-                ),
+                ))
+                for method in ("compareExchangeStrong", "compareExchangeWeak")
             ),
         ),
         "Span": (

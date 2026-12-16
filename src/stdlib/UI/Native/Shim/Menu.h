@@ -4,19 +4,22 @@
 
 /* Nodes are in display order, depth first. Their one-based index names the
  * parent of a child; zero is the root. key is KeyChord.keyName (for example
- * "PageDown"), shortcut its display text and modifiers the BtrcShimModifier mask. */
+ * "PageDown"), shortcut its display text and modifiers the BtrcShimModifier mask.
+ * Each row owns a single allocation beginning at title. The key and
+ * shortcut borrow storage within that allocation until dismissal. */
 enum { BTRC_MENU_ACTION, BTRC_MENU_SEPARATOR, BTRC_MENU_SUBMENU, BTRC_MENU_STANDARD_EDIT };
 typedef struct BtrcShimMenuItem {
     int parent, kind, id;
-    bool enabled, checked;
+    bool enabled;
+    bool checked;
     char *title, *key, *shortcut;
-    unsigned modifiers;
+    unsigned int modifiers;
 } BtrcShimMenuItem;
 
 struct BtrcShimMenu {
     int token, count, capacity;
     bool bar;
-    BtrcShimMenuItem *items;
+    struct BtrcShimMenuItem *items;
     void *platform;
 };
 

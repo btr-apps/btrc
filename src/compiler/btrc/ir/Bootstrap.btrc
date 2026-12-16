@@ -10,11 +10,14 @@ class BootstrapFunction implements IIRNodeVisitor {
 	public Map<string, bool> targets = {};
 	public bool valid = true;
 	public bool hasBoundTrap = false;
+	public Map<string, string> atomicTargets = {};
 
 	public void visit(IRNode node) {
 		if (node.kind == IRK_CALL) {
 			var call = (IRCallPayload)node.payload;
 			if (node.expr != null || !call.helperRef.isEmpty()) { self.valid = false; }
+			// Only the typed lowering carries a matching intrinsic certificate.
+			if (call.realtimeProvenance.startsWith("Atomic.") && self.atomicTargets.has(call.callee) && self.atomicTargets.get(call.callee) == call.realtimeProvenance) { return; }
 			// A failed realtime span bound ends in a compiler instruction.
 			if (self.hasBoundTrap && call.callee == "__builtin_trap" && call.neverReturns && node.args().length == 0) { return; }
 			self.targets.put(call.callee, true);
@@ -50,11 +53,26 @@ class BootstrapProvider {
 			required.remove(name);
 		}
 		Map<string, bool> constants = {};
+		bool atomicTypes = false;
 		for definition in module.enumDefs {
+			if (!definition.atomicPayload.isEmpty()) { atomicTypes = true; }
 			for item in definition.values { constants.put(item.name, true); }
+		}
+		Map<string, string> atomicTargets = {};
+		if (atomicTypes) {
+			// Initialization is a bootstrap operation only. Never add it to
+			// the realtime allowlist shared by other passes.
+			for name in module.realtimeIntrinsicTargets.keys() {
+				atomicTargets.put(name, module.realtimeIntrinsicTargets.get(name));
+			}
+			atomicTargets.put("atomic_init", "Atomic.init");
+			for name in ["memory_order_relaxed", "memory_order_acquire", "memory_order_release", "memory_order_acq_rel", "memory_order_seq_cst"] {
+				constants.put(name, true);
+			}
 		}
 		for fn in module.functions {
 			BootstrapFunction facts = BootstrapFunction();
+			facts.atomicTargets = atomicTargets;
 			facts.hasBoundTrap = module.realtimeSafeExternals.has("__builtin_trap");
 			for parameter in fn.params { facts.locals.put(parameter.name, true); }
 			fn.body.walkPreorder(facts);
@@ -89,6 +107,7 @@ class BootstrapProvider {
 		for header in ["stddef.h", "stdint.h", "stdbool.h", "limits.h"] {
 			module.appendPreprocessorDecl(IRPreprocessorDecl.include(header, true));
 		}
+		if (atomicTypes) { module.appendPreprocessorDecl(IRPreprocessorDecl.include("stdatomic.h", true)); }
 		return "";
 	}
 }

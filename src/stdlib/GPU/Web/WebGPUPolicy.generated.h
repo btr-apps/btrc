@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <limits.h>
+#include <string.h>
 
 #ifndef BTRC_FWD_BtrcGpuBatch
 #define BTRC_FWD_BtrcGpuBatch
@@ -44,6 +45,10 @@ typedef struct BtrcGpuTexture BtrcGpuTexture;
 #define BTRC_FWD_WgStageLayout
 typedef struct WgStageLayout WgStageLayout;
 #endif
+#ifndef BTRC_FWD_WgWrite
+#define BTRC_FWD_WgWrite
+typedef struct WgWrite WgWrite;
+#endif
 #ifndef BTRC_FWD_WgShaderPack
 #define BTRC_FWD_WgShaderPack
 typedef struct WgShaderPack WgShaderPack;
@@ -56,6 +61,10 @@ typedef struct WgGroupPacket WgGroupPacket;
 #define BTRC_FWD_WgCall
 typedef struct WgCall WgCall;
 #endif
+#ifndef BTRC_FWD_btrc_Span_WgWrite
+#define BTRC_FWD_btrc_Span_WgWrite
+typedef struct btrc_Span_WgWrite btrc_Span_WgWrite;
+#endif
 #ifndef BTRC_FWD_btrc_Span_float
 #define BTRC_FWD_btrc_Span_float
 typedef struct btrc_Span_float btrc_Span_float;
@@ -64,10 +73,44 @@ typedef struct btrc_Span_float btrc_Span_float;
 #define BTRC_FWD_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0
 typedef struct btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0;
 #endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q0k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q0k0
+typedef struct btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q0k0 btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q0k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q1k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t56_b40_42747263477075426f756e645265736f75726365p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t56_b40_42747263477075426f756e645265736f75726365p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t56_b40_42747263477075426f756e645265736f75726365p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t56_b40_42747263477075426f756e645265736f75726365p0n0o0a0q1k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t56_b40_427472634770755368616465725061796c6f6164p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t56_b40_427472634770755368616465725061796c6f6164p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t56_b40_427472634770755368616465725061796c6f6164p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t56_b40_427472634770755368616465725061796c6f6164p0n0o0a0q1k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t64_b48_4274726347707542696e64696e6744657363726970746f72p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t64_b48_4274726347707542696e64696e6744657363726970746f72p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t64_b48_4274726347707542696e64696e6744657363726970746f72p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t64_b48_4274726347707542696e64696e6744657363726970746f72p0n0o0a0q1k0;
+#endif
 
 enum {
-    WG_SHADER_WORDS = 8,
-    WG_BINDING_WORDS = 6,
+    WG_BUFFER_COPY_SRC = 0x04,
+    WG_BUFFER_COPY_DST = 0x08,
+    WG_BUFFER_INDEX = 0x10,
+    WG_BUFFER_VERTEX = 0x20,
+    WG_BUFFER_STORAGE = 0x80,
+    WG_BUFFER_INDIRECT = 0x100,
+    WG_TEXTURE_COPY_SRC = 0x01,
+    WG_TEXTURE_COPY_DST = 0x02,
+    WG_TEXTURE_BINDING = 0x04,
+    WG_TEXTURE_STORAGE_BINDING = 0x08,
+    WG_TEXTURE_RENDER_ATTACHMENT = 0x10
+};
+
+enum {
+    WG_SHADER_WORDS = 9,
+    WG_BINDING_WORDS = 5,
     WG_RENDER_WORDS = 27,
     WG_TARGET_WORDS = 9,
     WG_RESOURCE_WORDS = 6,
@@ -76,6 +119,18 @@ enum {
     WG_FILTERED_TEXTURE = 7,
     WG_WRITABLE_BUFFER = 8
 };
+
+enum {
+    WG_WRITE_CHUNK = 32
+};
+
+#ifndef BTRC_DECL_btrc_Span_WgWrite
+#define BTRC_DECL_btrc_Span_WgWrite
+struct btrc_Span_WgWrite {
+    WgWrite* data;
+    size_t length;
+};
+#endif
 
 #ifndef BTRC_DECL_btrc_Span_float
 #define BTRC_DECL_btrc_Span_float
@@ -93,6 +148,46 @@ struct btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 {
 };
 #endif
 
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q0k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q0k0
+struct btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q0k0 {
+    uint64_t* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q1k0 {
+    const uint64_t* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t56_b40_42747263477075426f756e645265736f75726365p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t56_b40_42747263477075426f756e645265736f75726365p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t56_b40_42747263477075426f756e645265736f75726365p0n0o0a0q1k0 {
+    const BtrcGpuBoundResource* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t56_b40_427472634770755368616465725061796c6f6164p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t56_b40_427472634770755368616465725061796c6f6164p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t56_b40_427472634770755368616465725061796c6f6164p0n0o0a0q1k0 {
+    const BtrcGpuShaderPayload* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t64_b48_4274726347707542696e64696e6744657363726970746f72p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t64_b48_4274726347707542696e64696e6744657363726970746f72p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t64_b48_4274726347707542696e64696e6744657363726970746f72p0n0o0a0q1k0 {
+    const BtrcGpuBindingDescriptor* data;
+    size_t length;
+};
+#endif
+
 struct BtrcGpuDevice {
     int id;
     BtrcGpuDeviceInfo info;
@@ -104,7 +199,7 @@ struct BtrcGpuBuffer {
     int id;
     uint64_t size;
     unsigned char* mirror;
-    uint32_t dirty[2];
+    uint32_t transfer[3];
 };
 
 struct BtrcGpuTexture {
@@ -158,10 +253,17 @@ struct BtrcGpuOcclusionPool {
     uint64_t* mirror;
 };
 
+struct WgWrite {
+    uint32_t buffer;
+    uint32_t begin;
+    uint32_t end;
+    uint32_t limit;
+};
+
 struct WgShaderPack {
     WgStageLayout layout;
-    uint32_t words[8];
-    uint32_t bindings[192];
+    uint32_t words[9];
+    uint32_t bindings[160];
     double* constants;
 };
 
@@ -176,13 +278,17 @@ struct WgCall {
 };
 
 static inline double wg_milliseconds(uint64_t nanoseconds);
+static inline void wg_install(void);
 static inline bool wg_probe(int* known);
 static inline BtrcGpuDevice* wg_device_open(const BtrcGpuDeviceDescriptor* descriptor, BtrcGpuError* error);
 static inline void wg_device_close(BtrcGpuDevice* device);
 static inline void wg_device_info(BtrcGpuDevice* device, BtrcGpuDeviceInfo* info);
 static inline bool wg_device_wait_idle(BtrcGpuDevice* device, uint64_t timeoutNanoseconds, BtrcGpuError* error);
 static inline uint64_t wg_word_size(uint64_t bytes);
+static inline int wg_buffer_usage(uint32_t usage);
+static inline int wg_texture_usage(uint32_t usage);
 static inline BtrcGpuBuffer* wg_buffer_create(BtrcGpuDevice* device, const BtrcGpuBufferDescriptor* descriptor, BtrcGpuError* error);
+static inline BtrcGpuBuffer* wg_unsupported_host_buffer(BtrcGpuError* error);
 static inline void wg_buffer_destroy(BtrcGpuBuffer* buffer);
 static inline void* wg_buffer_contents(BtrcGpuBuffer* buffer);
 static inline void wg_buffer_did_modify(BtrcGpuBuffer* buffer, uint64_t offset, uint64_t size);
@@ -197,8 +303,10 @@ static inline bool wg_query_range(BtrcGpuDevice* device, BtrcGpuOcclusionPool* p
 static inline bool wg_occlusion_pool_reset(BtrcGpuDevice* device, BtrcGpuOcclusionPool* pool, uint32_t first, uint32_t count, BtrcGpuError* error);
 static inline bool wg_occlusion_pool_read(BtrcGpuDevice* device, BtrcGpuOcclusionPool* pool, uint32_t first, uint32_t count, uint64_t* outSamples, BtrcGpuError* error);
 static inline const char* wg_label(const char* name);
-static inline uint32_t wg_binding_kind(const BtrcGpuBindingDescriptor* binding);
-static inline void wg_pack_binding(btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 words, uint32_t index, const BtrcGpuBindingDescriptor* binding, uint32_t kind);
+static inline uint32_t wg_binding_kind(BtrcGpuBindingDescriptor binding);
+static inline uint32_t wg_binding_width(uint32_t kind);
+static inline uint32_t wg_texture_sample(uint32_t kind, uint32_t sample);
+static inline void wg_pack_binding(btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 words, BtrcGpuBindingDescriptor binding, uint32_t kind);
 static inline bool wg_pack_shader(BtrcGpuDevice* device, const BtrcGpuShaderDescriptor* shader, WgShaderPack* pack, BtrcGpuError* error);
 static inline BtrcGpuPipeline* wg_pipeline_wrap(BtrcGpuDevice* device, int id, const WgStageLayout* primary, const WgStageLayout* pixel, BtrcGpuError* error);
 static inline BtrcGpuPipeline* wg_compute_pipeline_create(BtrcGpuDevice* device, const BtrcGpuShaderDescriptor* shader, BtrcGpuError* error);
@@ -210,9 +318,13 @@ static inline BtrcGpuPipeline* wg_render_pipeline_create(BtrcGpuDevice* device, 
 static inline void wg_pipeline_destroy(BtrcGpuPipeline* pipeline);
 static inline BtrcGpuBatch* wg_batch_begin(BtrcGpuDevice* device, BtrcGpuError* error);
 static inline void wg_batch_discard(BtrcGpuBatch* batch);
+static inline void wg_buffer_set_readback_limit(BtrcGpuBuffer* buffer, uint64_t limitBytes);
+static inline void wg_readback(int batch, int buffer, uint32_t begin, uint32_t end);
+static inline void wg_batch_note_readback_range(BtrcGpuBatch* batch, BtrcGpuBuffer* buffer, uint64_t offset, uint64_t size);
+static inline void wg_prepare_readbacks(int batch);
 static inline BtrcGpuFence* wg_batch_submit(BtrcGpuBatch* batch, BtrcGpuError* error);
 static inline void wg_place_uniform(BtrcGpuBatch* batch, const WgStageLayout* layout, const void* image, btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 words);
-static inline void wg_pack_resource(btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 words, uint32_t kind, const BtrcGpuBoundResource* resource, uint64_t size);
+static inline void wg_pack_resource(btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 words, uint32_t kind, BtrcGpuBoundResource resource, uint64_t size);
 static inline bool wg_pack_call(BtrcGpuBatch* batch, const BtrcGpuPipeline* pipeline, const BtrcGpuArguments* arguments, const BtrcGpuBuffer* indirect, WgCall* call, BtrcGpuError* error);
 static inline bool wg_batch_dispatch(BtrcGpuBatch* batch, BtrcGpuPipeline* pipeline, const BtrcGpuArguments* arguments, uint32_t x, uint32_t y, uint32_t z, BtrcGpuError* error);
 static inline bool wg_batch_dispatch_indirect(BtrcGpuBatch* batch, BtrcGpuPipeline* pipeline, const BtrcGpuArguments* arguments, BtrcGpuBuffer* indirect, uint64_t offset, BtrcGpuError* error);
@@ -250,14 +362,45 @@ static inline bool wg_surface_acquire(BtrcGpuSurface* surface, BtrcGpuSurfaceFra
 static inline void wg_surface_discard(BtrcGpuSurface* surface);
 static inline void wg_surface_destroy(BtrcGpuSurface* surface);
 static inline bool wg_surface_capabilities(BtrcGpuSurface* surface, BtrcGpuSurfaceCapabilities* capabilities, BtrcGpuError* error);
-static inline void wg_buffer_set_readback_limit(BtrcGpuBuffer* buffer, uint64_t limitBytes);
-static inline void wg_batch_note_readback_range(BtrcGpuBatch* batch, BtrcGpuBuffer* buffer, uint64_t offset, uint64_t size);
+static inline bool WebGPUPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q0k0 dst, btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q1k0 src);
+static inline void WebGPUPolicy___btrc_span_fill_btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q0k0 span, uint64_t value);
 static inline uint32_t WebGPUPolicy___btrc_span_rt_get_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 span, size_t index);
 static inline void WebGPUPolicy___btrc_span_rt_set_btrc_Span_float(btrc_Span_float span, size_t index, float value);
 static inline void WebGPUPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 span, size_t index, uint32_t value);
+static inline btrc_Span_WgWrite WebGPUPolicy___btrc_span_try_slice_btrc_Span_WgWrite(btrc_Span_WgWrite span, size_t offset, size_t count, bool* ok);
+static inline btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 WebGPUPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 span, size_t offset, size_t count, bool* ok);
+static inline btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q0k0 WebGPUPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q0k0 span, size_t offset, size_t count, bool* ok);
 
 static inline double wg_milliseconds(uint64_t nanoseconds) {
     return ((nanoseconds == (~((uint64_t)0))) ? (-1.0) : (((double)nanoseconds) / 1000000.0));
+}
+
+static inline void wg_install(void) {
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = btrcWgInstallDevice()));
+    if (__btrc_call_result_1 == 0) {
+        return;
+    }
+    (void)(btrcWgInstallDeviceOpen());
+    (void)(btrcWgInstallResources());
+    (void)(btrcWgInstallViews());
+    (void)(btrcWgInstallPipelines());
+    (void)(btrcWgInstallCompute());
+    (void)(btrcWgInstallRenderParts());
+    (void)(btrcWgInstallRender());
+    (void)(btrcWgInstallMipmapPipeline());
+    (void)(btrcWgInstallBatches());
+    (void)(btrcWgInstallBindings());
+    (void)(btrcWgInstallCopies());
+    (void)(btrcWgInstallPasses());
+    (void)(btrcWgInstallDraws());
+    (void)(btrcWgInstallEncode());
+    (void)(btrcWgInstallSubmit());
+    (void)(btrcWgInstallFences());
+    (void)(btrcWgInstallSurfaces());
+    (void)(btrcWgInstallSurfaceConfigure());
+    (void)(btrcWgInstallOcclusion());
+    return;
 }
 
 static inline bool wg_probe(int* known) {
@@ -344,6 +487,70 @@ static inline uint64_t wg_word_size(uint64_t bytes) {
     return ((bytes + ((uint64_t)3)) & (~((uint64_t)3)));
 }
 
+static inline int wg_buffer_usage(uint32_t usage) {
+    int flags = (WG_BUFFER_COPY_SRC | WG_BUFFER_COPY_DST);
+    if (((unsigned int)(((unsigned int)usage) & ((unsigned int)BTRC_GPU_BUFFER_STORAGE))) != ((unsigned int)0u)) {
+        int __btrc_update_old_1;
+        int __btrc_update_rhs_2;
+        int __btrc_update_new_3;
+        (void)(((__btrc_update_old_1 = flags), (__btrc_update_rhs_2 = WG_BUFFER_STORAGE), (__btrc_update_new_3 = (__btrc_update_old_1 | __btrc_update_rhs_2)), (flags = __btrc_update_new_3), __btrc_update_new_3));
+    }
+    if (((unsigned int)(((unsigned int)usage) & ((unsigned int)BTRC_GPU_BUFFER_VERTEX))) != ((unsigned int)0u)) {
+        int __btrc_update_old_4;
+        int __btrc_update_rhs_5;
+        int __btrc_update_new_6;
+        (void)(((__btrc_update_old_4 = flags), (__btrc_update_rhs_5 = WG_BUFFER_VERTEX), (__btrc_update_new_6 = (__btrc_update_old_4 | __btrc_update_rhs_5)), (flags = __btrc_update_new_6), __btrc_update_new_6));
+    }
+    if (((unsigned int)(((unsigned int)usage) & ((unsigned int)BTRC_GPU_BUFFER_INDEX))) != ((unsigned int)0u)) {
+        int __btrc_update_old_7;
+        int __btrc_update_rhs_8;
+        int __btrc_update_new_9;
+        (void)(((__btrc_update_old_7 = flags), (__btrc_update_rhs_8 = WG_BUFFER_INDEX), (__btrc_update_new_9 = (__btrc_update_old_7 | __btrc_update_rhs_8)), (flags = __btrc_update_new_9), __btrc_update_new_9));
+    }
+    if (((unsigned int)(((unsigned int)usage) & ((unsigned int)BTRC_GPU_BUFFER_INDIRECT))) != ((unsigned int)0u)) {
+        int __btrc_update_old_10;
+        int __btrc_update_rhs_11;
+        int __btrc_update_new_12;
+        (void)(((__btrc_update_old_10 = flags), (__btrc_update_rhs_11 = WG_BUFFER_INDIRECT), (__btrc_update_new_12 = (__btrc_update_old_10 | __btrc_update_rhs_11)), (flags = __btrc_update_new_12), __btrc_update_new_12));
+    }
+    return flags;
+}
+
+static inline int wg_texture_usage(uint32_t usage) {
+    int flags = 0;
+    if (((unsigned int)(((unsigned int)usage) & ((unsigned int)BTRC_GPU_TEXTURE_SAMPLED))) != ((unsigned int)0u)) {
+        int __btrc_update_old_1;
+        int __btrc_update_rhs_2;
+        int __btrc_update_new_3;
+        (void)(((__btrc_update_old_1 = flags), (__btrc_update_rhs_2 = WG_TEXTURE_BINDING), (__btrc_update_new_3 = (__btrc_update_old_1 | __btrc_update_rhs_2)), (flags = __btrc_update_new_3), __btrc_update_new_3));
+    }
+    if (((unsigned int)(((unsigned int)usage) & ((unsigned int)BTRC_GPU_TEXTURE_STORAGE))) != ((unsigned int)0u)) {
+        int __btrc_update_old_4;
+        int __btrc_update_rhs_5;
+        int __btrc_update_new_6;
+        (void)(((__btrc_update_old_4 = flags), (__btrc_update_rhs_5 = WG_TEXTURE_STORAGE_BINDING), (__btrc_update_new_6 = (__btrc_update_old_4 | __btrc_update_rhs_5)), (flags = __btrc_update_new_6), __btrc_update_new_6));
+    }
+    if (((unsigned int)(((unsigned int)usage) & ((unsigned int)BTRC_GPU_TEXTURE_RENDER_TARGET))) != ((unsigned int)0u)) {
+        int __btrc_update_old_7;
+        int __btrc_update_rhs_8;
+        int __btrc_update_new_9;
+        (void)(((__btrc_update_old_7 = flags), (__btrc_update_rhs_8 = WG_TEXTURE_RENDER_ATTACHMENT), (__btrc_update_new_9 = (__btrc_update_old_7 | __btrc_update_rhs_8)), (flags = __btrc_update_new_9), __btrc_update_new_9));
+    }
+    if (((unsigned int)(((unsigned int)usage) & ((unsigned int)BTRC_GPU_TEXTURE_COPY_SOURCE))) != ((unsigned int)0u)) {
+        int __btrc_update_old_10;
+        int __btrc_update_rhs_11;
+        int __btrc_update_new_12;
+        (void)(((__btrc_update_old_10 = flags), (__btrc_update_rhs_11 = WG_TEXTURE_COPY_SRC), (__btrc_update_new_12 = (__btrc_update_old_10 | __btrc_update_rhs_11)), (flags = __btrc_update_new_12), __btrc_update_new_12));
+    }
+    if (((unsigned int)(((unsigned int)usage) & ((unsigned int)BTRC_GPU_TEXTURE_COPY_DESTINATION))) != ((unsigned int)0u)) {
+        int __btrc_update_old_13;
+        int __btrc_update_rhs_14;
+        int __btrc_update_new_15;
+        (void)(((__btrc_update_old_13 = flags), (__btrc_update_rhs_14 = WG_TEXTURE_COPY_DST), (__btrc_update_new_15 = (__btrc_update_old_13 | __btrc_update_rhs_14)), (flags = __btrc_update_new_15), __btrc_update_new_15));
+    }
+    return flags;
+}
+
 static inline BtrcGpuBuffer* wg_buffer_create(BtrcGpuDevice* device, const BtrcGpuBufferDescriptor* descriptor, BtrcGpuError* error) {
     if (descriptor->size > ((~((uint64_t)0)) - ((uint64_t)3))) {
         (void)(wg_fail(error, BTRC_GPU_OUT_OF_MEMORY, "WebGPU: buffer size exceeds the aligned address range"));
@@ -369,19 +576,45 @@ static inline BtrcGpuBuffer* wg_buffer_create(BtrcGpuDevice* device, const BtrcG
             return ((BtrcGpuBuffer*)0);
         }
     }
-    BtrcGpuBuffer* __btrc_call_operand_3;
-    int __btrc_call_result_4;
-    (void)((__btrc_call_operand_3 = buffer));
-    int __btrc_call_result_5;
-    (void)((__btrc_call_result_5 = btrcWgBufferCreate(device->id, ((double)buffer->size), ((double)aligned), ((int)descriptor->usage), buffer->mirror, buffer->dirty, descriptor->label, error)));
-    (void)((__btrc_call_result_4 = (__btrc_call_operand_3->id = __btrc_call_result_5)));
-    (void)(__btrc_call_result_4);
+    if (buffer->mirror != NULL) {
+        uint32_t* __btrc_storage_receiver_3;
+        int __btrc_storage_index_4;
+        (void)(((__btrc_storage_receiver_3 = buffer->transfer), (__btrc_storage_index_4 = 2), (__btrc_storage_receiver_3[__btrc_storage_index_4] = ((uint32_t)buffer->size))));
+    }
+    BtrcGpuBuffer* __btrc_call_operand_5;
+    int __btrc_call_result_15;
+    int __btrc_call_operand_6;
+    double __btrc_call_operand_7;
+    double __btrc_call_operand_8;
+    int __btrc_call_operand_9;
+    unsigned char* __btrc_call_operand_10;
+    uint32_t* __btrc_call_operand_11;
+    const char* __btrc_call_operand_12;
+    BtrcGpuError* __btrc_call_operand_13;
+    int __btrc_call_result_14;
+    (void)((__btrc_call_operand_5 = buffer));
+    (void)((__btrc_call_operand_6 = device->id));
+    (void)((__btrc_call_operand_7 = ((double)buffer->size)));
+    (void)((__btrc_call_operand_8 = ((double)aligned)));
+    (void)((__btrc_call_operand_9 = wg_buffer_usage(descriptor->usage)));
+    (void)((__btrc_call_operand_10 = buffer->mirror));
+    (void)((__btrc_call_operand_11 = buffer->transfer));
+    (void)((__btrc_call_operand_12 = descriptor->label));
+    (void)((__btrc_call_operand_13 = error));
+    (void)((__btrc_call_result_14 = btrcWgBufferCreate(__btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11, __btrc_call_operand_12, __btrc_call_operand_13)));
+    (void)((__btrc_call_result_15 = (__btrc_call_operand_5->id = __btrc_call_result_14)));
+    (void)(__btrc_call_result_15);
     if (buffer->id == 0) {
         (void)(free(buffer->mirror));
         (void)(free(buffer));
         return ((BtrcGpuBuffer*)0);
     }
     return buffer;
+}
+
+static inline BtrcGpuBuffer* wg_unsupported_host_buffer(BtrcGpuError* error) {
+    (void)(wg_fail(error, BTRC_GPU_UNSUPPORTED, "WebGPU: a browser cannot share host memory with the GPU without a copy"));
+    return NULL;
 }
 
 static inline void wg_buffer_destroy(BtrcGpuBuffer* buffer) {
@@ -403,7 +636,7 @@ static inline void wg_buffer_did_modify(BtrcGpuBuffer* buffer, uint64_t offset, 
     btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_call_operand_1;
     unsigned int __btrc_call_operand_2;
     uint32_t __btrc_call_operand_3;
-    (void)((__btrc_call_operand_1 = (btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0){.data = buffer->dirty, .length = ((size_t)2)}));
+    (void)((__btrc_call_operand_1 = (btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0){.data = buffer->transfer, .length = ((size_t)3)}));
     (void)((__btrc_call_operand_2 = (((unsigned int)((uint32_t)offset)) & ((unsigned int)(~3u)))));
     uint64_t __btrc_call_result_4;
     (void)((__btrc_call_result_4 = wg_word_size(end)));
@@ -461,12 +694,38 @@ static inline BtrcGpuTexture* wg_texture_create(BtrcGpuDevice* device, const Btr
     (void)((texture->device = device));
     (void)((texture->format = descriptor->format));
     BtrcGpuTexture* __btrc_call_operand_5;
-    int __btrc_call_result_6;
+    int __btrc_call_result_20;
+    int __btrc_call_operand_6;
+    int __btrc_call_operand_7;
+    int __btrc_call_operand_8;
+    int __btrc_call_operand_9;
+    int __btrc_call_operand_10;
+    int __btrc_call_operand_11;
+    int __btrc_call_operand_12;
+    int __btrc_call_operand_13;
+    int __btrc_call_operand_14;
+    int __btrc_call_operand_15;
+    int __btrc_call_operand_16;
+    const char* __btrc_call_operand_17;
+    BtrcGpuError* __btrc_call_operand_18;
+    int __btrc_call_result_19;
     (void)((__btrc_call_operand_5 = texture));
-    int __btrc_call_result_7;
-    (void)((__btrc_call_result_7 = btrcWgTextureCreate(device->id, ((int)descriptor->dimension), ((int)descriptor->format), ((int)descriptor->width), ((int)descriptor->height), ((int)descriptor->depthOrLayers), ((int)descriptor->mipLevels), ((int)descriptor->sampleCount), ((int)usage), (depth ? 1 : 0), (stencil ? 1 : 0), descriptor->label, error)));
-    (void)((__btrc_call_result_6 = (__btrc_call_operand_5->id = __btrc_call_result_7)));
-    (void)(__btrc_call_result_6);
+    (void)((__btrc_call_operand_6 = device->id));
+    (void)((__btrc_call_operand_7 = ((int)descriptor->dimension)));
+    (void)((__btrc_call_operand_8 = ((int)descriptor->format)));
+    (void)((__btrc_call_operand_9 = ((int)descriptor->width)));
+    (void)((__btrc_call_operand_10 = ((int)descriptor->height)));
+    (void)((__btrc_call_operand_11 = ((int)descriptor->depthOrLayers)));
+    (void)((__btrc_call_operand_12 = ((int)descriptor->mipLevels)));
+    (void)((__btrc_call_operand_13 = ((int)descriptor->sampleCount)));
+    (void)((__btrc_call_operand_14 = wg_texture_usage(usage)));
+    (void)((__btrc_call_operand_15 = (depth ? 1 : 0)));
+    (void)((__btrc_call_operand_16 = (stencil ? 1 : 0)));
+    (void)((__btrc_call_operand_17 = descriptor->label));
+    (void)((__btrc_call_operand_18 = error));
+    (void)((__btrc_call_result_19 = btrcWgTextureCreate(__btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11, __btrc_call_operand_12, __btrc_call_operand_13, __btrc_call_operand_14, __btrc_call_operand_15, __btrc_call_operand_16, __btrc_call_operand_17, __btrc_call_operand_18)));
+    (void)((__btrc_call_result_20 = (__btrc_call_operand_5->id = __btrc_call_result_19)));
+    (void)(__btrc_call_result_20);
     if (texture->id == 0) {
         (void)(free(texture));
         return ((BtrcGpuTexture*)0);
@@ -565,7 +824,10 @@ static inline bool wg_occlusion_pool_reset(BtrcGpuDevice* device, BtrcGpuOcclusi
     if (!__btrc_call_result_1) {
         return false;
     }
-    (void)(memset((pool->mirror + first), 0, (((size_t)count) * sizeof(uint64_t))));
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q0k0 samples = (btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q0k0){.data = pool->mirror, .length = ((size_t)pool->count)};
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q0k0 __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = WebGPUPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q0k0(samples, ((size_t)first), ((size_t)count), NULL)));
+    (void)(WebGPUPolicy___btrc_span_fill_btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q0k0(__btrc_call_result_2, ((uint64_t)0)));
     return true;
 }
 
@@ -580,8 +842,24 @@ static inline bool wg_occlusion_pool_read(BtrcGpuDevice* device, BtrcGpuOcclusio
     if (__btrc_call_result_2 != 0) {
         return false;
     }
-    (void)(memcpy(outSamples, (pool->mirror + first), (((size_t)count) * sizeof(uint64_t))));
-    return true;
+    if (((unsigned int)count) == ((unsigned int)0u)) {
+        return true;
+    }
+    if (outSamples == NULL) {
+        bool __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = wg_fail(error, BTRC_GPU_INVALID_ARGUMENT, "WebGPU: missing occlusion query destination")));
+        return __btrc_call_result_3;
+    }
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q0k0 samples = (btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q0k0){.data = pool->mirror, .length = ((size_t)pool->count)};
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q0k0 __btrc_call_operand_4;
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q1k0 __btrc_call_operand_6;
+    bool __btrc_call_result_7;
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q0k0 __btrc_span_ro_5;
+    (void)((__btrc_call_operand_4 = (btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q0k0){.data = outSamples, .length = ((size_t)count)}));
+    (void)((__btrc_span_ro_5 = WebGPUPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q0k0(samples, ((size_t)first), ((size_t)count), NULL)));
+    (void)((__btrc_call_operand_6 = (btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q1k0){.data = __btrc_span_ro_5.data, .length = __btrc_span_ro_5.length}));
+    (void)((__btrc_call_result_7 = WebGPUPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q0k0(__btrc_call_operand_4, __btrc_call_operand_6)));
+    return __btrc_call_result_7;
 }
 
 static inline const char* wg_label(const char* name) {
@@ -591,137 +869,206 @@ static inline const char* wg_label(const char* name) {
     return name;
 }
 
-static inline uint32_t wg_binding_kind(const BtrcGpuBindingDescriptor* binding) {
-    if ((((unsigned int)binding->kind) == ((unsigned int)BTRC_GPU_BINDING_BUFFER)) && (((unsigned int)binding->access) != ((unsigned int)BTRC_GPU_ACCESS_READ))) {
+static inline uint32_t wg_binding_kind(BtrcGpuBindingDescriptor binding) {
+    if ((((unsigned int)binding.kind) == ((unsigned int)BTRC_GPU_BINDING_BUFFER)) && (((unsigned int)binding.access) != ((unsigned int)BTRC_GPU_ACCESS_READ))) {
         return WG_WRITABLE_BUFFER;
     }
-    if (((((unsigned int)binding->kind) == ((unsigned int)BTRC_GPU_BINDING_SAMPLED_TEXTURE)) && (((unsigned int)binding->sampleType) == ((unsigned int)BTRC_GPU_SAMPLE_FLOAT))) && (((unsigned int)binding->dimension) != ((unsigned int)BTRC_GPU_TEXTURE_2D_MS))) {
+    if (((((unsigned int)binding.kind) == ((unsigned int)BTRC_GPU_BINDING_SAMPLED_TEXTURE)) && (((unsigned int)binding.sampleType) == ((unsigned int)BTRC_GPU_SAMPLE_FLOAT))) && (((unsigned int)binding.dimension) != ((unsigned int)BTRC_GPU_TEXTURE_2D_MS))) {
         return WG_FILTERED_TEXTURE;
     }
-    return binding->kind;
+    return binding.kind;
 }
 
-static inline void wg_pack_binding(btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 words, uint32_t index, const BtrcGpuBindingDescriptor* binding, uint32_t kind) {
-    uint32_t at = (((unsigned int)index) * ((unsigned int)WG_BINDING_WORDS));
+static inline uint32_t wg_binding_width(uint32_t kind) {
+    return (((((unsigned int)kind) == ((unsigned int)WG_FILTERED_TEXTURE)) || (((unsigned int)kind) == ((unsigned int)BTRC_GPU_BINDING_SAMPLED_TEXTURE))) ? 2u : 1u);
+}
+
+static inline uint32_t wg_texture_sample(uint32_t kind, uint32_t sample) {
+    if (((unsigned int)kind) == ((unsigned int)WG_FILTERED_TEXTURE)) {
+        return BTRC_GPU_SAMPLE_FLOAT;
+    }
+    if ((((unsigned int)sample) == ((unsigned int)BTRC_GPU_SAMPLE_INT)) || (((unsigned int)sample) == ((unsigned int)BTRC_GPU_SAMPLE_UINT))) {
+        return sample;
+    }
+    return 0u;
+}
+
+static inline void wg_pack_binding(btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 words, BtrcGpuBindingDescriptor binding, uint32_t kind) {
     btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_storage_receiver_1;
     size_t __btrc_storage_index_2;
     uint32_t __btrc_store_value_3;
-    (void)(((__btrc_storage_receiver_1 = words), (__btrc_storage_index_2 = at), ((__btrc_store_value_3 = binding->slot), WebGPUPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_storage_receiver_1, __btrc_storage_index_2, __btrc_store_value_3), __btrc_store_value_3)));
-    btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_storage_receiver_4;
-    size_t __btrc_storage_index_5;
-    uint32_t __btrc_store_value_6;
-    (void)(((__btrc_storage_receiver_4 = words), (__btrc_storage_index_5 = (((unsigned int)at) + ((unsigned int)1u))), ((__btrc_store_value_6 = kind), WebGPUPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_storage_receiver_4, __btrc_storage_index_5, __btrc_store_value_6), __btrc_store_value_6)));
-    btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_storage_receiver_7;
-    size_t __btrc_storage_index_8;
-    uint32_t __btrc_store_value_9;
-    (void)(((__btrc_storage_receiver_7 = words), (__btrc_storage_index_8 = (((unsigned int)at) + ((unsigned int)2u))), ((__btrc_store_value_9 = binding->access), WebGPUPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_storage_receiver_7, __btrc_storage_index_8, __btrc_store_value_9), __btrc_store_value_9)));
-    btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_storage_receiver_10;
-    size_t __btrc_storage_index_11;
-    uint32_t __btrc_store_value_12;
-    (void)(((__btrc_storage_receiver_10 = words), (__btrc_storage_index_11 = (((unsigned int)at) + ((unsigned int)3u))), ((__btrc_store_value_12 = binding->dimension), WebGPUPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_storage_receiver_10, __btrc_storage_index_11, __btrc_store_value_12), __btrc_store_value_12)));
-    btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_storage_receiver_13;
-    size_t __btrc_storage_index_14;
-    uint32_t __btrc_store_value_15;
-    (void)(((__btrc_storage_receiver_13 = words), (__btrc_storage_index_14 = (((unsigned int)at) + ((unsigned int)4u))), ((__btrc_store_value_15 = binding->sampleType), WebGPUPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_storage_receiver_13, __btrc_storage_index_14, __btrc_store_value_15), __btrc_store_value_15)));
-    btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_storage_receiver_16;
-    size_t __btrc_storage_index_17;
-    uint32_t __btrc_store_value_18;
-    (void)(((__btrc_storage_receiver_16 = words), (__btrc_storage_index_17 = (((unsigned int)at) + ((unsigned int)5u))), ((__btrc_store_value_18 = binding->format), WebGPUPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_storage_receiver_16, __btrc_storage_index_17, __btrc_store_value_18), __btrc_store_value_18)));
+    (void)(((__btrc_storage_receiver_1 = words), (__btrc_storage_index_2 = 0), ((__btrc_store_value_3 = binding.slot), WebGPUPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_storage_receiver_1, __btrc_storage_index_2, __btrc_store_value_3), __btrc_store_value_3)));
+    if (((((unsigned int)kind) == ((unsigned int)BTRC_GPU_BINDING_UNIFORM_BLOCK)) || (((unsigned int)kind) == ((unsigned int)BTRC_GPU_BINDING_BUFFER))) || (((unsigned int)kind) == ((unsigned int)WG_WRITABLE_BUFFER))) {
+        btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_storage_receiver_4;
+        size_t __btrc_storage_index_5;
+        uint32_t __btrc_store_value_6;
+        (void)(((__btrc_storage_receiver_4 = words), (__btrc_storage_index_5 = 1), ((__btrc_store_value_6 = BTRC_GPU_BINDING_BUFFER), WebGPUPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_storage_receiver_4, __btrc_storage_index_5, __btrc_store_value_6), __btrc_store_value_6)));
+        btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_storage_receiver_7;
+        size_t __btrc_storage_index_8;
+        uint32_t __btrc_store_value_9;
+        (void)(((__btrc_storage_receiver_7 = words), (__btrc_storage_index_8 = 2), ((__btrc_store_value_9 = ((((unsigned int)kind) == ((unsigned int)WG_WRITABLE_BUFFER)) ? 1u : 0u)), WebGPUPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_storage_receiver_7, __btrc_storage_index_8, __btrc_store_value_9), __btrc_store_value_9)));
+    } else {
+        if (((unsigned int)kind) == ((unsigned int)BTRC_GPU_BINDING_SAMPLER)) {
+            btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_storage_receiver_10;
+            size_t __btrc_storage_index_11;
+            uint32_t __btrc_store_value_12;
+            (void)(((__btrc_storage_receiver_10 = words), (__btrc_storage_index_11 = 1), ((__btrc_store_value_12 = BTRC_GPU_BINDING_SAMPLER), WebGPUPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_storage_receiver_10, __btrc_storage_index_11, __btrc_store_value_12), __btrc_store_value_12)));
+            btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_storage_receiver_13;
+            size_t __btrc_storage_index_14;
+            uint32_t __btrc_store_value_15;
+            (void)(((__btrc_storage_receiver_13 = words), (__btrc_storage_index_14 = 2), ((__btrc_store_value_15 = 1u), WebGPUPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_storage_receiver_13, __btrc_storage_index_14, __btrc_store_value_15), __btrc_store_value_15)));
+        } else {
+            if (((unsigned int)kind) == ((unsigned int)BTRC_GPU_BINDING_STORAGE_TEXTURE)) {
+                btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_storage_receiver_16;
+                size_t __btrc_storage_index_17;
+                uint32_t __btrc_store_value_18;
+                (void)(((__btrc_storage_receiver_16 = words), (__btrc_storage_index_17 = 1), ((__btrc_store_value_18 = BTRC_GPU_BINDING_STORAGE_TEXTURE), WebGPUPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_storage_receiver_16, __btrc_storage_index_17, __btrc_store_value_18), __btrc_store_value_18)));
+                btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_storage_receiver_19;
+                size_t __btrc_storage_index_20;
+                uint32_t __btrc_store_value_21;
+                (void)(((__btrc_storage_receiver_19 = words), (__btrc_storage_index_20 = 2), ((__btrc_store_value_21 = binding.access), WebGPUPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_storage_receiver_19, __btrc_storage_index_20, __btrc_store_value_21), __btrc_store_value_21)));
+                btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_storage_receiver_22;
+                size_t __btrc_storage_index_23;
+                uint32_t __btrc_store_value_24;
+                (void)(((__btrc_storage_receiver_22 = words), (__btrc_storage_index_23 = 3), ((__btrc_store_value_24 = binding.dimension), WebGPUPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_storage_receiver_22, __btrc_storage_index_23, __btrc_store_value_24), __btrc_store_value_24)));
+                btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_storage_receiver_25;
+                size_t __btrc_storage_index_26;
+                uint32_t __btrc_store_value_27;
+                (void)(((__btrc_storage_receiver_25 = words), (__btrc_storage_index_26 = 4), ((__btrc_store_value_27 = binding.format), WebGPUPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_storage_receiver_25, __btrc_storage_index_26, __btrc_store_value_27), __btrc_store_value_27)));
+            } else {
+                btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_storage_receiver_28;
+                size_t __btrc_storage_index_29;
+                uint32_t __btrc_store_value_30;
+                (void)(((__btrc_storage_receiver_28 = words), (__btrc_storage_index_29 = 1), ((__btrc_store_value_30 = BTRC_GPU_BINDING_TEXTURE), WebGPUPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_storage_receiver_28, __btrc_storage_index_29, __btrc_store_value_30), __btrc_store_value_30)));
+                btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_storage_receiver_31;
+                size_t __btrc_storage_index_32;
+                uint32_t __btrc_store_value_33;
+                (void)(((__btrc_storage_receiver_31 = words), (__btrc_storage_index_32 = 2), ((__btrc_store_value_33 = wg_texture_sample(kind, binding.sampleType)), WebGPUPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_storage_receiver_31, __btrc_storage_index_32, __btrc_store_value_33), __btrc_store_value_33)));
+                btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_storage_receiver_34;
+                size_t __btrc_storage_index_35;
+                uint32_t __btrc_store_value_36;
+                (void)(((__btrc_storage_receiver_34 = words), (__btrc_storage_index_35 = 3), ((__btrc_store_value_36 = binding.dimension), WebGPUPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_storage_receiver_34, __btrc_storage_index_35, __btrc_store_value_36), __btrc_store_value_36)));
+                btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_storage_receiver_37;
+                size_t __btrc_storage_index_38;
+                uint32_t __btrc_store_value_39;
+                (void)(((__btrc_storage_receiver_37 = words), (__btrc_storage_index_38 = 4), ((__btrc_store_value_39 = ((((unsigned int)binding.dimension) == ((unsigned int)BTRC_GPU_TEXTURE_2D_MS)) ? 1u : 0u)), WebGPUPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_storage_receiver_37, __btrc_storage_index_38, __btrc_store_value_39), __btrc_store_value_39)));
+                if (((unsigned int)wg_binding_width(kind)) == ((unsigned int)2u)) {
+                    btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_storage_receiver_40;
+                    size_t __btrc_storage_index_41;
+                    uint32_t __btrc_store_value_42;
+                    (void)(((__btrc_storage_receiver_40 = words), (__btrc_storage_index_41 = WG_BINDING_WORDS), ((__btrc_store_value_42 = (((unsigned int)binding.slot) + ((unsigned int)1u))), WebGPUPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_storage_receiver_40, __btrc_storage_index_41, __btrc_store_value_42), __btrc_store_value_42)));
+                    btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_storage_receiver_43;
+                    size_t __btrc_storage_index_44;
+                    uint32_t __btrc_store_value_45;
+                    (void)(((__btrc_storage_receiver_43 = words), (__btrc_storage_index_44 = (WG_BINDING_WORDS + 1u)), ((__btrc_store_value_45 = BTRC_GPU_BINDING_SAMPLER), WebGPUPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_storage_receiver_43, __btrc_storage_index_44, __btrc_store_value_45), __btrc_store_value_45)));
+                    btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_storage_receiver_46;
+                    size_t __btrc_storage_index_47;
+                    uint32_t __btrc_store_value_48;
+                    (void)(((__btrc_storage_receiver_46 = words), (__btrc_storage_index_47 = (WG_BINDING_WORDS + 2u)), ((__btrc_store_value_48 = ((((unsigned int)kind) == ((unsigned int)WG_FILTERED_TEXTURE)) ? 1u : 0u)), WebGPUPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_storage_receiver_46, __btrc_storage_index_47, __btrc_store_value_48), __btrc_store_value_48)));
+                }
+            }
+        }
+    }
 }
 
 static inline bool wg_pack_shader(BtrcGpuDevice* device, const BtrcGpuShaderDescriptor* shader, WgShaderPack* pack, BtrcGpuError* error) {
-    const BtrcGpuShaderPayload* payload = ((const BtrcGpuShaderPayload*)0);
+    BtrcGpuShaderPayload payload = (BtrcGpuShaderPayload){0};
     const char* name = wg_label(shader->name);
-    (void)(memset(pack, 0, sizeof(WgShaderPack)));
     (void)((pack->layout.stage = shader->stage));
-    {
-        uint32_t index = 0u;
-        for (; (index < shader->payloadCount); ((void)(index++))) {
-            if (((unsigned int)shader->payloads[index].format) == ((unsigned int)BTRC_GPU_PAYLOAD_WGSL)) {
-                (void)((payload = (&shader->payloads[index])));
-            }
+    btrc_ZQgb8_5370616ek1t56_b40_427472634770755368616465725061796c6f6164p0n0o0a0q1k0 __span_1 = (btrc_ZQgb8_5370616ek1t56_b40_427472634770755368616465725061796c6f6164p0n0o0a0q1k0){.data = shader->payloads, .length = ((size_t)shader->payloadCount)};
+    for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
+        const BtrcGpuShaderPayload candidate = __span_1.data[__i_2];
+        (void)(candidate);
+        if (((unsigned int)candidate.format) == ((unsigned int)BTRC_GPU_PAYLOAD_WGSL)) {
+            (void)((payload = candidate));
         }
     }
-    if (((payload == NULL) || (payload->data == NULL)) || (payload->entry == NULL)) {
-        bool __btrc_call_result_1;
-        (void)((__btrc_call_result_1 = wg_fail_s(error, BTRC_GPU_SHADER_REJECTED, "WebGPU: shader '%.80s' carries no WGSL payload; compile it with --gpu-target wgsl", name)));
-        return __btrc_call_result_1;
+    if ((payload.data == NULL) || (payload.entry == NULL)) {
+        bool __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = wg_fail_s(error, BTRC_GPU_SHADER_REJECTED, "WebGPU: shader '%.80s' carries no WGSL payload; compile it with --gpu-target wgsl", name)));
+        return __btrc_call_result_3;
     }
     if (((unsigned int)shader->bindingCount) > ((unsigned int)BTRC_GPU_MAX_BINDING_SLOTS)) {
-        bool __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = wg_fail_suu(error, BTRC_GPU_SHADER_REJECTED, "WebGPU: shader '%.80s' declares %u bindings; at most %u exist", name, ((uint32_t)shader->bindingCount), ((uint32_t)BTRC_GPU_MAX_BINDING_SLOTS))));
-        return __btrc_call_result_2;
+        bool __btrc_call_result_4;
+        (void)((__btrc_call_result_4 = wg_fail_suu(error, BTRC_GPU_SHADER_REJECTED, "WebGPU: shader '%.80s' declares %u bindings; at most %u exist", name, ((uint32_t)shader->bindingCount), ((uint32_t)BTRC_GPU_MAX_BINDING_SLOTS))));
+        return __btrc_call_result_4;
     }
-    {
-        uint32_t index = 0u;
-        for (; (index < shader->bindingCount); ((void)(index++))) {
-            const BtrcGpuBindingDescriptor* binding = (&shader->bindings[index]);
-            if ((((unsigned int)binding->kind) == ((unsigned int)BTRC_GPU_BINDING_STORAGE_TEXTURE)) && (((unsigned int)binding->format) == ((unsigned int)BTRC_GPU_FORMAT_UNDEFINED))) {
-                BtrcGpuError* __btrc_call_operand_3;
-                int __btrc_call_operand_4;
-                char* __btrc_call_operand_5;
-                const char* __btrc_call_operand_6;
-                const char* __btrc_call_operand_7;
-                bool __btrc_call_result_8;
-                (void)((__btrc_call_operand_3 = error));
-                (void)((__btrc_call_operand_4 = BTRC_GPU_UNSUPPORTED));
-                (void)((__btrc_call_operand_5 = "WebGPU: shader '%.80s': the write texture '%.60s' names no format, which WGSL requires"));
-                (void)((__btrc_call_operand_6 = name));
-                (void)((__btrc_call_operand_7 = wg_label(binding->name)));
-                (void)((__btrc_call_result_8 = wg_fail_ss(__btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7)));
-                return __btrc_call_result_8;
-            }
-            if (((unsigned int)binding->slot) >= ((unsigned int)BTRC_GPU_MAX_BINDING_SLOTS)) {
-                bool __btrc_call_result_9;
-                (void)((__btrc_call_result_9 = wg_fail_su(error, BTRC_GPU_SHADER_REJECTED, "WebGPU: shader '%.80s' has an invalid binding slot %u", name, binding->slot)));
-                return __btrc_call_result_9;
-            }
-            uint32_t kind = wg_binding_kind(binding);
-            if (((unsigned int)kind) == ((unsigned int)BTRC_GPU_BINDING_UNIFORM_BLOCK)) {
-                if (((unsigned int)shader->uniformSize) > ((unsigned int)(~3u))) {
-                    bool __btrc_call_result_10;
-                    (void)((__btrc_call_result_10 = wg_fail_s(error, BTRC_GPU_SHADER_REJECTED, "WebGPU: shader '%.80s' has an oversized uniform block", name)));
-                    return __btrc_call_result_10;
-                }
-                unsigned int __btrc_cond_value_11;
-                if (((unsigned int)shader->uniformSize) == ((unsigned int)0u)) {
-                    __btrc_cond_value_11 = ((unsigned int)4u);
-                } else {
-                    uint64_t __btrc_call_result_12;
-                    (void)((__btrc_call_result_12 = wg_word_size(shader->uniformSize)));
-                    __btrc_cond_value_11 = ((unsigned int)((uint32_t)__btrc_call_result_12));
-                }
-                uint32_t bytes = __btrc_cond_value_11;
-                (void)((pack->layout.uniformBytes = bytes));
-                (void)((pack->layout.uniformStride = ((bytes + device->alignmentMask) & (~device->alignmentMask))));
-            }
-            uint32_t* __btrc_storage_receiver_13;
-            uint32_t __btrc_storage_index_14;
-            (void)(((__btrc_storage_receiver_13 = pack->layout.slots), (__btrc_storage_index_14 = binding->slot), (__btrc_storage_receiver_13[__btrc_storage_index_14] = kind)));
-            btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_call_operand_15;
-            uint32_t __btrc_call_operand_16;
-            const BtrcGpuBindingDescriptor* __btrc_call_operand_17;
-            uint32_t __btrc_call_operand_18;
-            (void)((__btrc_call_operand_15 = (btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0){.data = pack->bindings, .length = ((size_t)192)}));
-            (void)((__btrc_call_operand_16 = index));
-            (void)((__btrc_call_operand_17 = binding));
-            (void)((__btrc_call_operand_18 = kind));
-            (void)(wg_pack_binding(__btrc_call_operand_15, __btrc_call_operand_16, __btrc_call_operand_17, __btrc_call_operand_18));
+    uint32_t entries = 0u;
+    uint32_t uniformSlot = (~0u);
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 records = (btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0){.data = pack->bindings, .length = ((size_t)160)};
+    btrc_ZQgb8_5370616ek1t64_b48_4274726347707542696e64696e6744657363726970746f72p0n0o0a0q1k0 __span_5 = (btrc_ZQgb8_5370616ek1t64_b48_4274726347707542696e64696e6744657363726970746f72p0n0o0a0q1k0){.data = shader->bindings, .length = ((size_t)shader->bindingCount)};
+    for (size_t __i_6 = 0; (__i_6 < __span_5.length); (__i_6++)) {
+        const BtrcGpuBindingDescriptor binding = __span_5.data[__i_6];
+        (void)(binding);
+        if ((((unsigned int)binding.kind) == ((unsigned int)BTRC_GPU_BINDING_STORAGE_TEXTURE)) && (((unsigned int)binding.format) == ((unsigned int)BTRC_GPU_FORMAT_UNDEFINED))) {
+            BtrcGpuError* __btrc_call_operand_7;
+            int __btrc_call_operand_8;
+            char* __btrc_call_operand_9;
+            const char* __btrc_call_operand_10;
+            const char* __btrc_call_operand_11;
+            bool __btrc_call_result_12;
+            (void)((__btrc_call_operand_7 = error));
+            (void)((__btrc_call_operand_8 = BTRC_GPU_UNSUPPORTED));
+            (void)((__btrc_call_operand_9 = "WebGPU: shader '%.80s': the write texture '%.60s' names no format, which WGSL requires"));
+            (void)((__btrc_call_operand_10 = name));
+            (void)((__btrc_call_operand_11 = wg_label(binding.name)));
+            (void)((__btrc_call_result_12 = wg_fail_ss(__btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11)));
+            return __btrc_call_result_12;
         }
+        uint32_t kind = wg_binding_kind(binding);
+        uint32_t width = wg_binding_width(kind);
+        if ((((unsigned int)binding.slot) > ((unsigned int)(((unsigned int)BTRC_GPU_MAX_BINDING_SLOTS) - ((unsigned int)width)))) || (((unsigned int)entries) > ((unsigned int)(((unsigned int)BTRC_GPU_MAX_BINDING_SLOTS) - ((unsigned int)width))))) {
+            bool __btrc_call_result_13;
+            (void)((__btrc_call_result_13 = wg_fail_su(error, BTRC_GPU_SHADER_REJECTED, "WebGPU: shader '%.80s' has an invalid binding slot %u", name, binding.slot)));
+            return __btrc_call_result_13;
+        }
+        if (((unsigned int)kind) == ((unsigned int)BTRC_GPU_BINDING_UNIFORM_BLOCK)) {
+            if (((unsigned int)shader->uniformSize) > ((unsigned int)(~3u))) {
+                bool __btrc_call_result_14;
+                (void)((__btrc_call_result_14 = wg_fail_s(error, BTRC_GPU_SHADER_REJECTED, "WebGPU: shader '%.80s' has an oversized uniform block", name)));
+                return __btrc_call_result_14;
+            }
+            unsigned int __btrc_cond_value_15;
+            if (((unsigned int)shader->uniformSize) == ((unsigned int)0u)) {
+                __btrc_cond_value_15 = ((unsigned int)4u);
+            } else {
+                uint64_t __btrc_call_result_16;
+                (void)((__btrc_call_result_16 = wg_word_size(shader->uniformSize)));
+                __btrc_cond_value_15 = ((unsigned int)((uint32_t)__btrc_call_result_16));
+            }
+            uint32_t bytes = __btrc_cond_value_15;
+            (void)((uniformSlot = binding.slot));
+            (void)((pack->layout.uniformBytes = bytes));
+            (void)((pack->layout.uniformStride = ((bytes + device->alignmentMask) & (~device->alignmentMask))));
+        }
+        uint32_t* __btrc_storage_receiver_17;
+        uint32_t __btrc_storage_index_18;
+        (void)(((__btrc_storage_receiver_17 = pack->layout.slots), (__btrc_storage_index_18 = binding.slot), (__btrc_storage_receiver_17[__btrc_storage_index_18] = kind)));
+        btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_call_operand_19;
+        BtrcGpuBindingDescriptor __btrc_call_operand_20;
+        uint32_t __btrc_call_operand_21;
+        (void)((__btrc_call_operand_19 = WebGPUPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(records, (((unsigned int)entries) * ((unsigned int)WG_BINDING_WORDS)), (((unsigned int)width) * ((unsigned int)WG_BINDING_WORDS)), NULL)));
+        (void)((__btrc_call_operand_20 = binding));
+        (void)((__btrc_call_operand_21 = kind));
+        (void)(wg_pack_binding(__btrc_call_operand_19, __btrc_call_operand_20, __btrc_call_operand_21));
+        uint32_t __btrc_update_old_22;
+        uint32_t __btrc_update_rhs_23;
+        uint32_t __btrc_update_new_24;
+        (void)(((__btrc_update_old_22 = entries), (__btrc_update_rhs_23 = width), (__btrc_update_new_24 = (__btrc_update_old_22 + __btrc_update_rhs_23)), (entries = __btrc_update_new_24), __btrc_update_new_24));
     }
     if (((unsigned int)shader->specializationCount) != ((unsigned int)0u)) {
         if (shader->specializationTypes == NULL) {
-            bool __btrc_call_result_19;
-            (void)((__btrc_call_result_19 = wg_fail_s(error, BTRC_GPU_SHADER_REJECTED, "WebGPU: shader '%.80s' declares constants without types", name)));
-            return __btrc_call_result_19;
+            bool __btrc_call_result_25;
+            (void)((__btrc_call_result_25 = wg_fail_s(error, BTRC_GPU_SHADER_REJECTED, "WebGPU: shader '%.80s' declares constants without types", name)));
+            return __btrc_call_result_25;
         }
-        WgShaderPack* __btrc_call_operand_20;
-        double* __btrc_call_result_21;
-        (void)(((__btrc_call_operand_20 = pack), (__btrc_call_result_21 = (__btrc_call_operand_20->constants = ((double*)calloc(((size_t)shader->specializationCount), sizeof(double))))), __btrc_call_result_21));
+        WgShaderPack* __btrc_call_operand_26;
+        double* __btrc_call_result_27;
+        (void)(((__btrc_call_operand_26 = pack), (__btrc_call_result_27 = (__btrc_call_operand_26->constants = ((double*)calloc(((size_t)shader->specializationCount), sizeof(double))))), __btrc_call_result_27));
         if (pack->constants == NULL) {
-            bool __btrc_call_result_22;
-            (void)((__btrc_call_result_22 = wg_fail_s(error, BTRC_GPU_OUT_OF_MEMORY, "WebGPU: out of memory packing the constants of shader '%.80s'", name)));
-            return __btrc_call_result_22;
+            bool __btrc_call_result_28;
+            (void)((__btrc_call_result_28 = wg_fail_s(error, BTRC_GPU_OUT_OF_MEMORY, "WebGPU: out of memory packing the constants of shader '%.80s'", name)));
+            return __btrc_call_result_28;
         }
         {
             uint32_t index = 0u;
@@ -731,53 +1078,56 @@ static inline bool wg_pack_shader(BtrcGpuDevice* device, const BtrcGpuShaderDesc
                 if ((((((unsigned int)type) == ((unsigned int)BTRC_GPU_SPECIALIZE_I64)) || (((unsigned int)type) == ((unsigned int)BTRC_GPU_SPECIALIZE_U64))) || (((unsigned int)type) == ((unsigned int)BTRC_GPU_SPECIALIZE_F16))) || (((unsigned int)type) == ((unsigned int)BTRC_GPU_SPECIALIZE_BF16))) {
                     (void)(free(pack->constants));
                     (void)((pack->constants = NULL));
-                    bool __btrc_call_result_23;
-                    (void)((__btrc_call_result_23 = wg_fail_su(error, BTRC_GPU_UNSUPPORTED, "WebGPU: shader '%.80s': constant %u has a 64-bit or 16-bit float type, which WGSL does not have", name, ((uint32_t)index))));
-                    return __btrc_call_result_23;
+                    bool __btrc_call_result_29;
+                    (void)((__btrc_call_result_29 = wg_fail_su(error, BTRC_GPU_UNSUPPORTED, "WebGPU: shader '%.80s': constant %u has a 64-bit or 16-bit float type, which WGSL does not have", name, ((uint32_t)index))));
+                    return __btrc_call_result_29;
                 }
                 uint32_t low = ((uint32_t)value);
                 if (((unsigned int)type) == ((unsigned int)BTRC_GPU_SPECIALIZE_I32)) {
-                    double* __btrc_storage_receiver_24;
-                    uint32_t __btrc_storage_index_25;
-                    (void)(((__btrc_storage_receiver_24 = pack->constants), (__btrc_storage_index_25 = index), (__btrc_storage_receiver_24[__btrc_storage_index_25] = ((double)((int32_t)low)))));
+                    double* __btrc_storage_receiver_30;
+                    uint32_t __btrc_storage_index_31;
+                    (void)(((__btrc_storage_receiver_30 = pack->constants), (__btrc_storage_index_31 = index), (__btrc_storage_receiver_30[__btrc_storage_index_31] = ((double)((int32_t)low)))));
                 } else {
                     if (((unsigned int)type) == ((unsigned int)BTRC_GPU_SPECIALIZE_BOOL)) {
-                        double* __btrc_storage_receiver_26;
-                        uint32_t __btrc_storage_index_27;
-                        (void)(((__btrc_storage_receiver_26 = pack->constants), (__btrc_storage_index_27 = index), (__btrc_storage_receiver_26[__btrc_storage_index_27] = ((((unsigned int)low) != ((unsigned int)0u)) ? 1.0 : 0.0))));
+                        double* __btrc_storage_receiver_32;
+                        uint32_t __btrc_storage_index_33;
+                        (void)(((__btrc_storage_receiver_32 = pack->constants), (__btrc_storage_index_33 = index), (__btrc_storage_receiver_32[__btrc_storage_index_33] = ((((unsigned int)low) != ((unsigned int)0u)) ? 1.0 : 0.0))));
                     } else {
-                        double* __btrc_storage_receiver_28;
-                        uint32_t __btrc_storage_index_29;
-                        (void)(((__btrc_storage_receiver_28 = pack->constants), (__btrc_storage_index_29 = index), (__btrc_storage_receiver_28[__btrc_storage_index_29] = ((double)low))));
+                        double* __btrc_storage_receiver_34;
+                        uint32_t __btrc_storage_index_35;
+                        (void)(((__btrc_storage_receiver_34 = pack->constants), (__btrc_storage_index_35 = index), (__btrc_storage_receiver_34[__btrc_storage_index_35] = ((double)low))));
                     }
                 }
             }
         }
     }
-    uint32_t* __btrc_storage_receiver_30;
-    int __btrc_storage_index_31;
-    (void)(((__btrc_storage_receiver_30 = pack->words), (__btrc_storage_index_31 = 0), (__btrc_storage_receiver_30[__btrc_storage_index_31] = ((uint32_t)((uintptr_t)payload->data)))));
-    uint32_t* __btrc_storage_receiver_32;
-    int __btrc_storage_index_33;
-    (void)(((__btrc_storage_receiver_32 = pack->words), (__btrc_storage_index_33 = 1), (__btrc_storage_receiver_32[__btrc_storage_index_33] = ((uint32_t)((uintptr_t)payload->entry)))));
-    uint32_t* __btrc_storage_receiver_34;
-    int __btrc_storage_index_35;
-    (void)(((__btrc_storage_receiver_34 = pack->words), (__btrc_storage_index_35 = 2), (__btrc_storage_receiver_34[__btrc_storage_index_35] = ((uint32_t)((uintptr_t)shader->name)))));
     uint32_t* __btrc_storage_receiver_36;
     int __btrc_storage_index_37;
-    (void)(((__btrc_storage_receiver_36 = pack->words), (__btrc_storage_index_37 = 3), (__btrc_storage_receiver_36[__btrc_storage_index_37] = ((uint32_t)((uintptr_t)pack->bindings)))));
+    (void)(((__btrc_storage_receiver_36 = pack->words), (__btrc_storage_index_37 = 0), (__btrc_storage_receiver_36[__btrc_storage_index_37] = ((uint32_t)((uintptr_t)payload.data)))));
     uint32_t* __btrc_storage_receiver_38;
     int __btrc_storage_index_39;
-    (void)(((__btrc_storage_receiver_38 = pack->words), (__btrc_storage_index_39 = 4), (__btrc_storage_receiver_38[__btrc_storage_index_39] = shader->bindingCount)));
+    (void)(((__btrc_storage_receiver_38 = pack->words), (__btrc_storage_index_39 = 1), (__btrc_storage_receiver_38[__btrc_storage_index_39] = ((uint32_t)((uintptr_t)payload.entry)))));
     uint32_t* __btrc_storage_receiver_40;
     int __btrc_storage_index_41;
-    (void)(((__btrc_storage_receiver_40 = pack->words), (__btrc_storage_index_41 = 5), (__btrc_storage_receiver_40[__btrc_storage_index_41] = ((uint32_t)((uintptr_t)pack->constants)))));
+    (void)(((__btrc_storage_receiver_40 = pack->words), (__btrc_storage_index_41 = 2), (__btrc_storage_receiver_40[__btrc_storage_index_41] = ((uint32_t)((uintptr_t)shader->name)))));
     uint32_t* __btrc_storage_receiver_42;
     int __btrc_storage_index_43;
-    (void)(((__btrc_storage_receiver_42 = pack->words), (__btrc_storage_index_43 = 6), (__btrc_storage_receiver_42[__btrc_storage_index_43] = shader->specializationCount)));
+    (void)(((__btrc_storage_receiver_42 = pack->words), (__btrc_storage_index_43 = 3), (__btrc_storage_receiver_42[__btrc_storage_index_43] = ((uint32_t)((uintptr_t)pack->bindings)))));
     uint32_t* __btrc_storage_receiver_44;
     int __btrc_storage_index_45;
-    (void)(((__btrc_storage_receiver_44 = pack->words), (__btrc_storage_index_45 = 7), (__btrc_storage_receiver_44[__btrc_storage_index_45] = shader->uniformSize)));
+    (void)(((__btrc_storage_receiver_44 = pack->words), (__btrc_storage_index_45 = 4), (__btrc_storage_receiver_44[__btrc_storage_index_45] = entries)));
+    uint32_t* __btrc_storage_receiver_46;
+    int __btrc_storage_index_47;
+    (void)(((__btrc_storage_receiver_46 = pack->words), (__btrc_storage_index_47 = 5), (__btrc_storage_receiver_46[__btrc_storage_index_47] = ((uint32_t)((uintptr_t)pack->constants)))));
+    uint32_t* __btrc_storage_receiver_48;
+    int __btrc_storage_index_49;
+    (void)(((__btrc_storage_receiver_48 = pack->words), (__btrc_storage_index_49 = 6), (__btrc_storage_receiver_48[__btrc_storage_index_49] = shader->specializationCount)));
+    uint32_t* __btrc_storage_receiver_50;
+    int __btrc_storage_index_51;
+    (void)(((__btrc_storage_receiver_50 = pack->words), (__btrc_storage_index_51 = 7), (__btrc_storage_receiver_50[__btrc_storage_index_51] = shader->uniformSize)));
+    uint32_t* __btrc_storage_receiver_52;
+    int __btrc_storage_index_53;
+    (void)(((__btrc_storage_receiver_52 = pack->words), (__btrc_storage_index_53 = 8), (__btrc_storage_receiver_52[__btrc_storage_index_53] = uniformSlot)));
     return true;
 }
 
@@ -802,7 +1152,7 @@ static inline BtrcGpuPipeline* wg_pipeline_wrap(BtrcGpuDevice* device, int id, c
 }
 
 static inline BtrcGpuPipeline* wg_compute_pipeline_create(BtrcGpuDevice* device, const BtrcGpuShaderDescriptor* shader, BtrcGpuError* error) {
-    WgShaderPack pack;
+    WgShaderPack pack = (WgShaderPack){0};
     int id;
     bool __btrc_call_result_1;
     (void)((__btrc_call_result_1 = wg_pack_shader(device, shader, (&pack), error)));
@@ -914,14 +1264,13 @@ static inline void wg_pack_targets(const BtrcGpuRenderPipelineDescriptor* descri
 }
 
 static inline BtrcGpuPipeline* wg_render_pipeline_create(BtrcGpuDevice* device, const BtrcGpuRenderPipelineDescriptor* descriptor, BtrcGpuError* error) {
-    WgShaderPack vertex;
-    WgShaderPack pixel;
+    WgShaderPack vertex = (WgShaderPack){0};
+    WgShaderPack pixel = (WgShaderPack){0};
     uint32_t attributes[64];
     uint32_t buffers[16];
     uint32_t targets[72];
-    uint32_t words[27];
+    uint32_t words[27] = {0};
     int id;
-    (void)(memset((&pixel), 0, sizeof(WgShaderPack)));
     if (((unsigned int)descriptor->colorTargetCount) > ((unsigned int)BTRC_GPU_MAX_COLOR_TARGETS)) {
         (void)(wg_fail(error, BTRC_GPU_SHADER_REJECTED, "WebGPU: the pipeline declares too many color targets"));
         return ((BtrcGpuPipeline*)0);
@@ -953,7 +1302,6 @@ static inline BtrcGpuPipeline* wg_render_pipeline_create(BtrcGpuDevice* device, 
     (void)((__btrc_call_operand_5 = (btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0){.data = attributes, .length = ((size_t)64)}));
     (void)((__btrc_call_operand_6 = (btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0){.data = buffers, .length = ((size_t)16)}));
     (void)(wg_pack_vertex_layout(__btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6));
-    (void)(memset(words, 0, (((size_t)WG_RENDER_WORDS) * sizeof(uint32_t))));
     int __btrc_storage_index_7;
     (void)(((__btrc_storage_index_7 = 0), (words[__btrc_storage_index_7] = ((uint32_t)((uintptr_t)vertex.words)))));
     int __btrc_storage_index_8;
@@ -1057,6 +1405,69 @@ static inline void wg_batch_discard(BtrcGpuBatch* batch) {
     return;
 }
 
+static inline void wg_buffer_set_readback_limit(BtrcGpuBuffer* buffer, uint64_t limitBytes) {
+    if ((buffer == NULL) || (buffer->mirror == NULL)) {
+        return;
+    }
+    uint32_t* __btrc_storage_receiver_1;
+    int __btrc_storage_index_2;
+    (void)(((__btrc_storage_receiver_1 = buffer->transfer), (__btrc_storage_index_2 = 2), (__btrc_storage_receiver_1[__btrc_storage_index_2] = ((uint32_t)((limitBytes < buffer->size) ? limitBytes : buffer->size)))));
+}
+
+static inline void wg_readback(int batch, int buffer, uint32_t begin, uint32_t end) {
+    uint32_t offset = (((unsigned int)begin) & ((unsigned int)(~3u)));
+    uint64_t __btrc_call_operand_1;
+    uint32_t __btrc_call_operand_2;
+    unsigned long long __btrc_call_result_3;
+    unsigned long long __btrc_cond_value_4;
+    if (end > begin) {
+        (void)((__btrc_call_operand_1 = wg_word_size(((uint64_t)end))));
+        (void)((__btrc_call_operand_2 = offset));
+        (void)((__btrc_call_result_3 = (((unsigned long long)__btrc_call_operand_1) - ((unsigned long long)__btrc_call_operand_2))));
+        __btrc_cond_value_4 = ((unsigned long long)__btrc_call_result_3);
+    } else {
+        __btrc_cond_value_4 = ((unsigned long long)((uint64_t)0));
+    }
+    uint64_t length = __btrc_cond_value_4;
+    (void)(btrcWgReadback(batch, buffer, ((double)offset), ((double)begin), ((double)end), ((double)length)));
+    return;
+}
+
+static inline void wg_batch_note_readback_range(BtrcGpuBatch* batch, BtrcGpuBuffer* buffer, uint64_t offset, uint64_t size) {
+    if ((((batch == NULL) || (buffer == NULL)) || (buffer->mirror == NULL)) || (offset > buffer->size)) {
+        return;
+    }
+    if (size > (buffer->size - offset)) {
+        (void)((size = (buffer->size - offset)));
+    }
+    (void)(wg_readback(batch->id, buffer->id, ((uint32_t)offset), ((uint32_t)(offset + size))));
+    return;
+}
+
+static inline void wg_prepare_readbacks(int batch) {
+    WgWrite records[32];
+    btrc_Span_WgWrite writes = (btrc_Span_WgWrite){.data = records, .length = ((size_t)32)};
+    int count = btrcWgTakeWrites(batch, records, WG_WRITE_CHUNK);
+    while (count > 0) {
+        btrc_Span_WgWrite __span_1 = WebGPUPolicy___btrc_span_try_slice_btrc_Span_WgWrite(writes, 0, ((size_t)count), NULL);
+        for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
+            WgWrite interval = __span_1.data[__i_2];
+            (void)(interval);
+            uint32_t end = ((interval.end < interval.limit) ? interval.end : interval.limit);
+            if (end > interval.begin) {
+                (void)(wg_readback(batch, ((int)interval.buffer), interval.begin, end));
+            }
+        }
+        if (count < WG_WRITE_CHUNK) {
+            break;
+        }
+        int __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = btrcWgTakeWrites(batch, records, WG_WRITE_CHUNK)));
+        (void)((count = __btrc_call_result_3));
+    }
+    return;
+}
+
 static inline BtrcGpuFence* wg_batch_submit(BtrcGpuBatch* batch, BtrcGpuError* error) {
     BtrcGpuFence* fence = ((BtrcGpuFence*)calloc(((size_t)1), sizeof(BtrcGpuFence)));
     if (fence == NULL) {
@@ -1064,6 +1475,7 @@ static inline BtrcGpuFence* wg_batch_submit(BtrcGpuBatch* batch, BtrcGpuError* e
         (void)(wg_fail(error, BTRC_GPU_OUT_OF_MEMORY, "WebGPU: out of memory submitting a batch"));
         return ((BtrcGpuFence*)0);
     }
+    (void)(wg_prepare_readbacks(batch->id));
     BtrcGpuFence* __btrc_call_operand_1;
     int __btrc_call_result_2;
     (void)((__btrc_call_operand_1 = fence));
@@ -1114,30 +1526,30 @@ static inline void wg_place_uniform(BtrcGpuBatch* batch, const WgStageLayout* la
     (void)(((__btrc_storage_receiver_10 = words), (__btrc_storage_index_11 = 3), ((__btrc_store_value_12 = allocation), WebGPUPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_storage_receiver_10, __btrc_storage_index_11, __btrc_store_value_12), __btrc_store_value_12)));
 }
 
-static inline void wg_pack_resource(btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 words, uint32_t kind, const BtrcGpuBoundResource* resource, uint64_t size) {
+static inline void wg_pack_resource(btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 words, uint32_t kind, BtrcGpuBoundResource resource, uint64_t size) {
     uint32_t count = WebGPUPolicy___btrc_span_rt_get_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(words, 4);
     uint32_t at = (WG_GROUP_HEADER + (((unsigned int)count) * ((unsigned int)WG_RESOURCE_WORDS)));
     btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_storage_receiver_1;
     size_t __btrc_storage_index_2;
     uint32_t __btrc_store_value_3;
-    (void)(((__btrc_storage_receiver_1 = words), (__btrc_storage_index_2 = at), ((__btrc_store_value_3 = resource->slot), WebGPUPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_storage_receiver_1, __btrc_storage_index_2, __btrc_store_value_3), __btrc_store_value_3)));
-    btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_storage_receiver_4;
-    size_t __btrc_storage_index_5;
-    uint32_t __btrc_store_value_6;
-    (void)(((__btrc_storage_receiver_4 = words), (__btrc_storage_index_5 = (((unsigned int)at) + ((unsigned int)1u))), ((__btrc_store_value_6 = kind), WebGPUPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_storage_receiver_4, __btrc_storage_index_5, __btrc_store_value_6), __btrc_store_value_6)));
+    (void)(((__btrc_storage_receiver_1 = words), (__btrc_storage_index_2 = at), ((__btrc_store_value_3 = resource.slot), WebGPUPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_storage_receiver_1, __btrc_storage_index_2, __btrc_store_value_3), __btrc_store_value_3)));
     if ((((unsigned int)kind) == ((unsigned int)BTRC_GPU_BINDING_BUFFER)) || (((unsigned int)kind) == ((unsigned int)WG_WRITABLE_BUFFER))) {
+        btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_storage_receiver_4;
+        size_t __btrc_storage_index_5;
+        uint32_t __btrc_store_value_6;
+        (void)(((__btrc_storage_receiver_4 = words), (__btrc_storage_index_5 = (((unsigned int)at) + ((unsigned int)1u))), ((__btrc_store_value_6 = BTRC_GPU_BINDING_BUFFER), WebGPUPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_storage_receiver_4, __btrc_storage_index_5, __btrc_store_value_6), __btrc_store_value_6)));
         btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_storage_receiver_7;
         size_t __btrc_storage_index_8;
         uint32_t __btrc_store_value_9;
-        (void)(((__btrc_storage_receiver_7 = words), (__btrc_storage_index_8 = (((unsigned int)at) + ((unsigned int)2u))), ((__btrc_store_value_9 = ((uint32_t)resource->buffer->id)), WebGPUPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_storage_receiver_7, __btrc_storage_index_8, __btrc_store_value_9), __btrc_store_value_9)));
+        (void)(((__btrc_storage_receiver_7 = words), (__btrc_storage_index_8 = (((unsigned int)at) + ((unsigned int)2u))), ((__btrc_store_value_9 = ((uint32_t)resource.buffer->id)), WebGPUPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_storage_receiver_7, __btrc_storage_index_8, __btrc_store_value_9), __btrc_store_value_9)));
         btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_storage_receiver_10;
         size_t __btrc_storage_index_11;
         uint32_t __btrc_store_value_12;
-        (void)(((__btrc_storage_receiver_10 = words), (__btrc_storage_index_11 = (((unsigned int)at) + ((unsigned int)3u))), ((__btrc_store_value_12 = ((uint32_t)resource->offset)), WebGPUPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_storage_receiver_10, __btrc_storage_index_11, __btrc_store_value_12), __btrc_store_value_12)));
+        (void)(((__btrc_storage_receiver_10 = words), (__btrc_storage_index_11 = (((unsigned int)at) + ((unsigned int)3u))), ((__btrc_store_value_12 = ((uint32_t)resource.offset)), WebGPUPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_storage_receiver_10, __btrc_storage_index_11, __btrc_store_value_12), __btrc_store_value_12)));
         btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_storage_receiver_13;
         size_t __btrc_storage_index_14;
         uint32_t __btrc_store_value_15;
-        (void)(((__btrc_storage_receiver_13 = words), (__btrc_storage_index_14 = (((unsigned int)at) + ((unsigned int)4u))), ((__btrc_store_value_15 = ((uint32_t)size)), WebGPUPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_storage_receiver_13, __btrc_storage_index_14, __btrc_store_value_15), __btrc_store_value_15)));
+        (void)(((__btrc_storage_receiver_13 = words), (__btrc_storage_index_14 = (((unsigned int)at) + ((unsigned int)4u))), ((__btrc_store_value_15 = ((((unsigned int)kind) == ((unsigned int)WG_WRITABLE_BUFFER)) ? ((unsigned int)((uint32_t)size)) : ((unsigned int)0u))), WebGPUPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_storage_receiver_13, __btrc_storage_index_14, __btrc_store_value_15), __btrc_store_value_15)));
         unsigned int __btrc_call_operand_16;
         uint32_t __btrc_call_result_20;
         btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_storage_receiver_17;
@@ -1149,22 +1561,48 @@ static inline void wg_pack_resource(btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f7
             btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_storage_receiver_21;
             size_t __btrc_storage_index_22;
             uint32_t __btrc_store_value_23;
-            (void)(((__btrc_storage_receiver_21 = words), (__btrc_storage_index_22 = (((unsigned int)at) + ((unsigned int)2u))), ((__btrc_store_value_23 = ((uint32_t)resource->sampler->id)), WebGPUPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_storage_receiver_21, __btrc_storage_index_22, __btrc_store_value_23), __btrc_store_value_23)));
-        } else {
+            (void)(((__btrc_storage_receiver_21 = words), (__btrc_storage_index_22 = (((unsigned int)at) + ((unsigned int)1u))), ((__btrc_store_value_23 = BTRC_GPU_BINDING_SAMPLER), WebGPUPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_storage_receiver_21, __btrc_storage_index_22, __btrc_store_value_23), __btrc_store_value_23)));
             btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_storage_receiver_24;
             size_t __btrc_storage_index_25;
             uint32_t __btrc_store_value_26;
-            (void)(((__btrc_storage_receiver_24 = words), (__btrc_storage_index_25 = (((unsigned int)at) + ((unsigned int)2u))), ((__btrc_store_value_26 = ((uint32_t)resource->texture->id)), WebGPUPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_storage_receiver_24, __btrc_storage_index_25, __btrc_store_value_26), __btrc_store_value_26)));
+            (void)(((__btrc_storage_receiver_24 = words), (__btrc_storage_index_25 = (((unsigned int)at) + ((unsigned int)2u))), ((__btrc_store_value_26 = ((uint32_t)resource.sampler->id)), WebGPUPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_storage_receiver_24, __btrc_storage_index_25, __btrc_store_value_26), __btrc_store_value_26)));
+        } else {
             btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_storage_receiver_27;
             size_t __btrc_storage_index_28;
             uint32_t __btrc_store_value_29;
-            (void)(((__btrc_storage_receiver_27 = words), (__btrc_storage_index_28 = (((unsigned int)at) + ((unsigned int)3u))), ((__btrc_store_value_29 = ((resource->sampler != NULL) ? ((unsigned int)((uint32_t)resource->sampler->id)) : ((unsigned int)0u))), WebGPUPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_storage_receiver_27, __btrc_storage_index_28, __btrc_store_value_29), __btrc_store_value_29)));
+            (void)(((__btrc_storage_receiver_27 = words), (__btrc_storage_index_28 = (((unsigned int)at) + ((unsigned int)1u))), ((__btrc_store_value_29 = ((((unsigned int)kind) == ((unsigned int)BTRC_GPU_BINDING_STORAGE_TEXTURE)) ? BTRC_GPU_BINDING_STORAGE_TEXTURE : BTRC_GPU_BINDING_TEXTURE)), WebGPUPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_storage_receiver_27, __btrc_storage_index_28, __btrc_store_value_29), __btrc_store_value_29)));
+            btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_storage_receiver_30;
+            size_t __btrc_storage_index_31;
+            uint32_t __btrc_store_value_32;
+            (void)(((__btrc_storage_receiver_30 = words), (__btrc_storage_index_31 = (((unsigned int)at) + ((unsigned int)2u))), ((__btrc_store_value_32 = ((uint32_t)resource.texture->id)), WebGPUPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_storage_receiver_30, __btrc_storage_index_31, __btrc_store_value_32), __btrc_store_value_32)));
+            if (((unsigned int)wg_binding_width(kind)) == ((unsigned int)2u)) {
+                uint32_t sampler = (((unsigned int)at) + ((unsigned int)WG_RESOURCE_WORDS));
+                btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_storage_receiver_33;
+                size_t __btrc_storage_index_34;
+                uint32_t __btrc_store_value_35;
+                (void)(((__btrc_storage_receiver_33 = words), (__btrc_storage_index_34 = sampler), ((__btrc_store_value_35 = (((unsigned int)resource.slot) + ((unsigned int)1u))), WebGPUPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_storage_receiver_33, __btrc_storage_index_34, __btrc_store_value_35), __btrc_store_value_35)));
+                btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_storage_receiver_36;
+                size_t __btrc_storage_index_37;
+                uint32_t __btrc_store_value_38;
+                (void)(((__btrc_storage_receiver_36 = words), (__btrc_storage_index_37 = (((unsigned int)sampler) + ((unsigned int)1u))), ((__btrc_store_value_38 = BTRC_GPU_BINDING_SAMPLER), WebGPUPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_storage_receiver_36, __btrc_storage_index_37, __btrc_store_value_38), __btrc_store_value_38)));
+                btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_storage_receiver_39;
+                size_t __btrc_storage_index_40;
+                uint32_t __btrc_store_value_41;
+                (void)(((__btrc_storage_receiver_39 = words), (__btrc_storage_index_40 = (((unsigned int)sampler) + ((unsigned int)2u))), ((__btrc_store_value_41 = ((resource.sampler != NULL) ? ((unsigned int)((uint32_t)resource.sampler->id)) : ((unsigned int)0u))), WebGPUPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_storage_receiver_39, __btrc_storage_index_40, __btrc_store_value_41), __btrc_store_value_41)));
+                btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_storage_receiver_42;
+                size_t __btrc_storage_index_43;
+                uint32_t __btrc_store_value_44;
+                (void)(((__btrc_storage_receiver_42 = words), (__btrc_storage_index_43 = (((unsigned int)sampler) + ((unsigned int)3u))), ((__btrc_store_value_44 = ((((unsigned int)kind) == ((unsigned int)WG_FILTERED_TEXTURE)) ? 1u : 0u)), WebGPUPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_storage_receiver_42, __btrc_storage_index_43, __btrc_store_value_44), __btrc_store_value_44)));
+            }
         }
     }
-    btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_storage_receiver_30;
-    size_t __btrc_storage_index_31;
-    uint32_t __btrc_store_value_32;
-    (void)(((__btrc_storage_receiver_30 = words), (__btrc_storage_index_31 = 4), ((__btrc_store_value_32 = (((unsigned int)count) + ((unsigned int)1u))), WebGPUPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_storage_receiver_30, __btrc_storage_index_31, __btrc_store_value_32), __btrc_store_value_32)));
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_storage_receiver_45;
+    size_t __btrc_storage_index_46;
+    uint32_t __btrc_store_value_50;
+    uint32_t __btrc_call_operand_47;
+    uint32_t __btrc_call_operand_48;
+    uint32_t __btrc_call_result_49;
+    (void)(((__btrc_storage_receiver_45 = words), (__btrc_storage_index_46 = 4), ((__btrc_store_value_50 = ((__btrc_call_operand_47 = count), (__btrc_call_operand_48 = wg_binding_width(kind)), (__btrc_call_result_49 = (__btrc_call_operand_47 + __btrc_call_operand_48)), __btrc_call_result_49)), WebGPUPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_storage_receiver_45, __btrc_storage_index_46, __btrc_store_value_50), __btrc_store_value_50)));
 }
 
 static inline bool wg_pack_call(BtrcGpuBatch* batch, const BtrcGpuPipeline* pipeline, const BtrcGpuArguments* arguments, const BtrcGpuBuffer* indirect, WgCall* call, BtrcGpuError* error) {
@@ -1181,87 +1619,95 @@ static inline bool wg_pack_call(BtrcGpuBatch* batch, const BtrcGpuPipeline* pipe
     int __btrc_storage_index_5;
     (void)(((__btrc_storage_receiver_4 = call->pixel.words), (__btrc_storage_index_5 = 4), (__btrc_storage_receiver_4[__btrc_storage_index_5] = 0u)));
     (void)((call->aliased = false));
-    {
-        uint32_t index = 0u;
-        for (; (index < arguments->resourceCount); ((void)(index++))) {
-            const BtrcGpuBoundResource* resource = (&arguments->resources[index]);
-            bool pixel = (((unsigned int)resource->stage) == ((unsigned int)BTRC_GPU_STAGE_PIXEL));
-            const WgStageLayout* stage = (pixel ? (&pipeline->pixel) : (&pipeline->primary));
-            if ((resource->stage != stage->stage) || (((unsigned int)resource->slot) >= ((unsigned int)BTRC_GPU_MAX_BINDING_SLOTS))) {
-                continue;
-            }
-            uint32_t kind = stage->slots[resource->slot];
-            if ((((unsigned int)kind) == ((unsigned int)0u)) || (((unsigned int)kind) == ((unsigned int)BTRC_GPU_BINDING_UNIFORM_BLOCK))) {
-                continue;
-            }
-            WgGroupPacket* group = (pixel ? (&call->pixel) : (&call->primary));
-            if (((unsigned int)group->words[4]) >= ((unsigned int)BTRC_GPU_MAX_BINDING_SLOTS)) {
-                bool __btrc_call_result_6;
-                (void)((__btrc_call_result_6 = wg_fail(error, BTRC_GPU_INVALID_ARGUMENT, "WebGPU: too many resources in one shader stage")));
-                return __btrc_call_result_6;
-            }
-            uint64_t size = resource->size;
-            if ((((unsigned int)kind) == ((unsigned int)BTRC_GPU_BINDING_BUFFER)) || (((unsigned int)kind) == ((unsigned int)WG_WRITABLE_BUFFER))) {
-                const BtrcGpuBuffer* buffer = resource->buffer;
-                if (((buffer == NULL) || (resource->offset > buffer->size)) || (size > (buffer->size - resource->offset))) {
-                    bool __btrc_call_result_7;
-                    (void)((__btrc_call_result_7 = wg_fail_u(error, BTRC_GPU_INVALID_ARGUMENT, "WebGPU: binding %u exceeds its buffer", resource->slot)));
-                    return __btrc_call_result_7;
-                }
-                if (((unsigned long long)size) == ((unsigned long long)0u)) {
-                    (void)((size = (buffer->size - resource->offset)));
-                }
-                if ((((unsigned long long)size) > ((unsigned long long)4294967295ULL)) || (((unsigned long long)resource->offset) > ((unsigned long long)4294967295ULL))) {
-                    bool __btrc_call_result_8;
-                    (void)((__btrc_call_result_8 = wg_fail_u(error, BTRC_GPU_UNSUPPORTED, "WebGPU: binding %u exceeds the 32-bit browser packet", resource->slot)));
-                    return __btrc_call_result_8;
-                }
-                uint32_t mask = batch->device->alignmentMask;
-                if (((unsigned int)(((uint32_t)resource->offset) & mask)) != ((unsigned int)0u)) {
-                    bool __btrc_call_result_9;
-                    (void)((__btrc_call_result_9 = wg_fail_uuu(error, BTRC_GPU_UNSUPPORTED, "WebGPU: a buffer binds at a multiple of %u bytes; slot %u is bound at byte %u", (((unsigned int)mask) + ((unsigned int)1u)), resource->slot, ((uint32_t)resource->offset))));
-                    return __btrc_call_result_9;
-                }
-                if ((((const void*)buffer) == ((const void*)indirect)) && (((unsigned int)kind) == ((unsigned int)WG_WRITABLE_BUFFER))) {
-                    (void)((call->aliased = true));
-                }
-            } else {
-                if ((((unsigned int)kind) == ((unsigned int)BTRC_GPU_BINDING_SAMPLER)) ? (resource->sampler == NULL) : (resource->texture == NULL)) {
-                    bool __btrc_call_result_10;
-                    (void)((__btrc_call_result_10 = wg_fail_u(error, BTRC_GPU_INVALID_ARGUMENT, "WebGPU: binding %u has no resource", resource->slot)));
-                    return __btrc_call_result_10;
-                }
-            }
-            btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_call_operand_11;
-            uint32_t __btrc_call_operand_12;
-            const BtrcGpuBoundResource* __btrc_call_operand_13;
-            uint64_t __btrc_call_operand_14;
-            (void)((__btrc_call_operand_11 = (btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0){.data = group->words, .length = ((size_t)197)}));
-            (void)((__btrc_call_operand_12 = kind));
-            (void)((__btrc_call_operand_13 = resource));
-            (void)((__btrc_call_operand_14 = size));
-            (void)(wg_pack_resource(__btrc_call_operand_11, __btrc_call_operand_12, __btrc_call_operand_13, __btrc_call_operand_14));
+    btrc_ZQgb8_5370616ek1t56_b40_42747263477075426f756e645265736f75726365p0n0o0a0q1k0 resources = (btrc_ZQgb8_5370616ek1t56_b40_42747263477075426f756e645265736f75726365p0n0o0a0q1k0){.data = arguments->resources, .length = ((size_t)arguments->resourceCount)};
+    btrc_ZQgb8_5370616ek1t56_b40_42747263477075426f756e645265736f75726365p0n0o0a0q1k0 __span_6 = resources;
+    for (size_t __i_7 = 0; (__i_7 < __span_6.length); (__i_7++)) {
+        const BtrcGpuBoundResource resource = __span_6.data[__i_7];
+        (void)(resource);
+        bool pixel = (((unsigned int)resource.stage) == ((unsigned int)BTRC_GPU_STAGE_PIXEL));
+        const WgStageLayout* stage = (pixel ? (&pipeline->pixel) : (&pipeline->primary));
+        if ((resource.stage != stage->stage) || (((unsigned int)resource.slot) >= ((unsigned int)BTRC_GPU_MAX_BINDING_SLOTS))) {
+            continue;
         }
+        uint32_t kind = stage->slots[resource.slot];
+        if ((((unsigned int)kind) == ((unsigned int)0u)) || (((unsigned int)kind) == ((unsigned int)BTRC_GPU_BINDING_UNIFORM_BLOCK))) {
+            continue;
+        }
+        WgGroupPacket* group = (pixel ? (&call->pixel) : (&call->primary));
+        uint32_t __btrc_call_operand_8;
+        unsigned int __btrc_call_operand_9;
+        bool __btrc_call_result_10;
+        (void)((__btrc_call_operand_8 = group->words[4]));
+        uint32_t __btrc_call_result_12;
+        (void)((__btrc_call_result_12 = wg_binding_width(kind)));
+        (void)((__btrc_call_operand_9 = (((unsigned int)BTRC_GPU_MAX_BINDING_SLOTS) - ((unsigned int)__btrc_call_result_12))));
+        (void)((__btrc_call_result_10 = (((unsigned int)__btrc_call_operand_8) > ((unsigned int)__btrc_call_operand_9))));
+        if (__btrc_call_result_10) {
+            bool __btrc_call_result_11;
+            (void)((__btrc_call_result_11 = wg_fail(error, BTRC_GPU_INVALID_ARGUMENT, "WebGPU: too many resources in one shader stage")));
+            return __btrc_call_result_11;
+        }
+        uint64_t size = resource.size;
+        if ((((unsigned int)kind) == ((unsigned int)BTRC_GPU_BINDING_BUFFER)) || (((unsigned int)kind) == ((unsigned int)WG_WRITABLE_BUFFER))) {
+            const BtrcGpuBuffer* buffer = resource.buffer;
+            if (((buffer == NULL) || (resource.offset > buffer->size)) || (size > (buffer->size - resource.offset))) {
+                bool __btrc_call_result_13;
+                (void)((__btrc_call_result_13 = wg_fail_u(error, BTRC_GPU_INVALID_ARGUMENT, "WebGPU: binding %u exceeds its buffer", resource.slot)));
+                return __btrc_call_result_13;
+            }
+            if (((unsigned long long)size) == ((unsigned long long)0u)) {
+                (void)((size = (buffer->size - resource.offset)));
+            }
+            if ((((unsigned long long)size) > ((unsigned long long)4294967295ULL)) || (((unsigned long long)resource.offset) > ((unsigned long long)4294967295ULL))) {
+                bool __btrc_call_result_14;
+                (void)((__btrc_call_result_14 = wg_fail_u(error, BTRC_GPU_UNSUPPORTED, "WebGPU: binding %u exceeds the 32-bit browser packet", resource.slot)));
+                return __btrc_call_result_14;
+            }
+            uint32_t mask = batch->device->alignmentMask;
+            if (((unsigned int)(((uint32_t)resource.offset) & mask)) != ((unsigned int)0u)) {
+                bool __btrc_call_result_15;
+                (void)((__btrc_call_result_15 = wg_fail_uuu(error, BTRC_GPU_UNSUPPORTED, "WebGPU: a buffer binds at a multiple of %u bytes; slot %u is bound at byte %u", (((unsigned int)mask) + ((unsigned int)1u)), resource.slot, ((uint32_t)resource.offset))));
+                return __btrc_call_result_15;
+            }
+            if ((((const void*)buffer) == ((const void*)indirect)) && (((unsigned int)kind) == ((unsigned int)WG_WRITABLE_BUFFER))) {
+                (void)((call->aliased = true));
+            }
+        } else {
+            if ((((unsigned int)kind) == ((unsigned int)BTRC_GPU_BINDING_SAMPLER)) ? (resource.sampler == NULL) : (resource.texture == NULL)) {
+                bool __btrc_call_result_16;
+                (void)((__btrc_call_result_16 = wg_fail_u(error, BTRC_GPU_INVALID_ARGUMENT, "WebGPU: binding %u has no resource", resource.slot)));
+                return __btrc_call_result_16;
+            }
+        }
+        btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_call_operand_17;
+        uint32_t __btrc_call_operand_18;
+        BtrcGpuBoundResource __btrc_call_operand_19;
+        uint64_t __btrc_call_operand_20;
+        (void)((__btrc_call_operand_17 = (btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0){.data = group->words, .length = ((size_t)197)}));
+        (void)((__btrc_call_operand_18 = kind));
+        (void)((__btrc_call_operand_19 = resource));
+        (void)((__btrc_call_operand_20 = size));
+        (void)(wg_pack_resource(__btrc_call_operand_17, __btrc_call_operand_18, __btrc_call_operand_19, __btrc_call_operand_20));
     }
-    BtrcGpuBatch* __btrc_call_operand_15;
-    const WgStageLayout* __btrc_call_operand_16;
-    void* __btrc_call_operand_17;
-    btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_call_operand_18;
-    (void)((__btrc_call_operand_15 = batch));
-    (void)((__btrc_call_operand_16 = (&pipeline->primary)));
-    (void)((__btrc_call_operand_17 = arguments->uniforms[0]));
-    (void)((__btrc_call_operand_18 = (btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0){.data = call->primary.words, .length = ((size_t)197)}));
-    (void)(wg_place_uniform(__btrc_call_operand_15, __btrc_call_operand_16, __btrc_call_operand_17, __btrc_call_operand_18));
+    BtrcGpuBatch* __btrc_call_operand_21;
+    const WgStageLayout* __btrc_call_operand_22;
+    void* __btrc_call_operand_23;
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_call_operand_24;
+    (void)((__btrc_call_operand_21 = batch));
+    (void)((__btrc_call_operand_22 = (&pipeline->primary)));
+    (void)((__btrc_call_operand_23 = arguments->uniforms[0]));
+    (void)((__btrc_call_operand_24 = (btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0){.data = call->primary.words, .length = ((size_t)197)}));
+    (void)(wg_place_uniform(__btrc_call_operand_21, __btrc_call_operand_22, __btrc_call_operand_23, __btrc_call_operand_24));
     if (((unsigned int)pipeline->pixel.uniformBytes) != ((unsigned int)0u)) {
-        BtrcGpuBatch* __btrc_call_operand_19;
-        const WgStageLayout* __btrc_call_operand_20;
-        void* __btrc_call_operand_21;
-        btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_call_operand_22;
-        (void)((__btrc_call_operand_19 = batch));
-        (void)((__btrc_call_operand_20 = (&pipeline->pixel)));
-        (void)((__btrc_call_operand_21 = arguments->uniforms[1]));
-        (void)((__btrc_call_operand_22 = (btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0){.data = call->pixel.words, .length = ((size_t)197)}));
-        (void)(wg_place_uniform(__btrc_call_operand_19, __btrc_call_operand_20, __btrc_call_operand_21, __btrc_call_operand_22));
+        BtrcGpuBatch* __btrc_call_operand_25;
+        const WgStageLayout* __btrc_call_operand_26;
+        void* __btrc_call_operand_27;
+        btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_call_operand_28;
+        (void)((__btrc_call_operand_25 = batch));
+        (void)((__btrc_call_operand_26 = (&pipeline->pixel)));
+        (void)((__btrc_call_operand_27 = arguments->uniforms[1]));
+        (void)((__btrc_call_operand_28 = (btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0){.data = call->pixel.words, .length = ((size_t)197)}));
+        (void)(wg_place_uniform(__btrc_call_operand_25, __btrc_call_operand_26, __btrc_call_operand_27, __btrc_call_operand_28));
     }
     return true;
 }
@@ -1545,15 +1991,21 @@ static inline bool wg_batch_occlusion_reset(BtrcGpuBatch* batch, BtrcGpuOcclusio
 
 static inline bool wg_batch_occlusion_begin(BtrcGpuBatch* batch, BtrcGpuOcclusionPool* pool, uint32_t slot, bool precise, BtrcGpuError* error) {
     (void)(((void)precise));
-    (void)(((void)error));
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = wg_query_range(batch->device, pool, slot, 1u, error)));
+    if (!__btrc_call_result_1) {
+        return false;
+    }
     (void)(btrcWgBatchOcclusionBegin(batch->id, pool->id, ((int)slot)));
     return true;
 }
 
 static inline bool wg_batch_occlusion_end(BtrcGpuBatch* batch, BtrcGpuOcclusionPool* pool, uint32_t slot, BtrcGpuError* error) {
-    (void)(((void)pool));
-    (void)(((void)slot));
-    (void)(((void)error));
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = wg_query_range(batch->device, pool, slot, 1u, error)));
+    if (!__btrc_call_result_1) {
+        return false;
+    }
     (void)(btrcWgBatchOcclusionEnd(batch->id));
     return true;
 }
@@ -1784,41 +2236,29 @@ static inline bool wg_surface_capabilities(BtrcGpuSurface* surface, BtrcGpuSurfa
     return true;
 }
 
-static inline void wg_buffer_set_readback_limit(BtrcGpuBuffer* buffer, uint64_t limitBytes) {
-    if (buffer == NULL) {
-        return;
+static inline bool WebGPUPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q0k0 dst, btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q1k0 src) {
+    if ((((dst.data == NULL) && (dst.length != 0)) || ((src.data == NULL) && (src.length != 0))) || (src.length > dst.length)) {
+        return false;
     }
-    if (limitBytes > buffer->size) {
-        (void)((limitBytes = buffer->size));
+    if (src.length == 0) {
+        return true;
     }
-    (void)(btrcWgBufferSetReadbackLimit(buffer->id, ((double)limitBytes)));
-    return;
+    if (src.length > (((size_t)(-1)) / sizeof(uint64_t))) {
+        return false;
+    }
+    (void)(memmove(dst.data, src.data, (src.length * sizeof(uint64_t))));
+    return true;
 }
 
-static inline void wg_batch_note_readback_range(BtrcGpuBatch* batch, BtrcGpuBuffer* buffer, uint64_t offset, uint64_t size) {
-    if ((((batch == NULL) || (buffer == NULL)) || (buffer->mirror == NULL)) || (offset > buffer->size)) {
+static inline void WebGPUPolicy___btrc_span_fill_btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q0k0 span, uint64_t value) {
+    if (span.data == NULL) {
         return;
     }
-    if (size > (buffer->size - offset)) {
-        (void)((size = (buffer->size - offset)));
+    uint64_t* __p = span.data;
+    size_t __n = span.length;
+    for (size_t __i = 0; (__i < __n); (__i++)) {
+        __p[__i] = value;
     }
-    uint64_t begin = (offset & (~((uint64_t)3)));
-    uint64_t end = (offset + size);
-    uint64_t __btrc_call_operand_1;
-    uint64_t __btrc_call_operand_2;
-    uint64_t __btrc_call_result_3;
-    uint64_t __btrc_cond_value_4;
-    if (((unsigned long long)size) == ((unsigned long long)0u)) {
-        __btrc_cond_value_4 = ((uint64_t)0);
-    } else {
-        (void)((__btrc_call_operand_1 = wg_word_size(end)));
-        (void)((__btrc_call_operand_2 = begin));
-        (void)((__btrc_call_result_3 = (__btrc_call_operand_1 - __btrc_call_operand_2)));
-        __btrc_cond_value_4 = __btrc_call_result_3;
-    }
-    uint64_t length = __btrc_cond_value_4;
-    (void)(btrcWgBatchNoteReadbackRange(batch->id, buffer->id, ((double)begin), ((double)end), ((double)length)));
-    return;
 }
 
 static inline uint32_t WebGPUPolicy___btrc_span_rt_get_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 span, size_t index) {
@@ -1840,4 +2280,43 @@ static inline void WebGPUPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_
         (void)(__builtin_trap());
     }
     (void)((span.data[index] = value));
+}
+
+static inline btrc_Span_WgWrite WebGPUPolicy___btrc_span_try_slice_btrc_Span_WgWrite(btrc_Span_WgWrite span, size_t offset, size_t count, bool* ok) {
+    if ((((span.data == NULL) && (span.length != 0)) || (offset > span.length)) || (count > (span.length - offset))) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_Span_WgWrite){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_Span_WgWrite){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = count};
+}
+
+static inline btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 WebGPUPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 span, size_t offset, size_t count, bool* ok) {
+    if ((((span.data == NULL) && (span.length != 0)) || (offset > span.length)) || (count > (span.length - offset))) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = count};
+}
+
+static inline btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q0k0 WebGPUPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q0k0 span, size_t offset, size_t count, bool* ok) {
+    if ((((span.data == NULL) && (span.length != 0)) || (offset > span.length)) || (count > (span.length - offset))) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q0k0){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q0k0){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = count};
 }

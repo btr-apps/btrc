@@ -4,9 +4,42 @@
 #include <stdbool.h>
 #include <limits.h>
 
+#ifndef BTRC_FWD_Choice
+#define BTRC_FWD_Choice
 typedef struct Choice Choice;
+#endif
+#ifndef BTRC_FWD_Popup
+#define BTRC_FWD_Popup
 typedef struct Popup Popup;
+#endif
+#ifndef BTRC_FWD_MenuLevel
+#define BTRC_FWD_MenuLevel
 typedef struct MenuLevel MenuLevel;
+#endif
+#ifndef BTRC_FWD_btrc_Span_BtrcShimMenuItem
+#define BTRC_FWD_btrc_Span_BtrcShimMenuItem
+typedef struct btrc_Span_BtrcShimMenuItem btrc_Span_BtrcShimMenuItem;
+#endif
+#ifndef BTRC_FWD_btrc_Span_MenuLevel
+#define BTRC_FWD_btrc_Span_MenuLevel
+typedef struct btrc_Span_MenuLevel btrc_Span_MenuLevel;
+#endif
+
+#ifndef BTRC_DECL_btrc_Span_BtrcShimMenuItem
+#define BTRC_DECL_btrc_Span_BtrcShimMenuItem
+struct btrc_Span_BtrcShimMenuItem {
+    BtrcShimMenuItem* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_Span_MenuLevel
+#define BTRC_DECL_btrc_Span_MenuLevel
+struct btrc_Span_MenuLevel {
+    MenuLevel* data;
+    size_t length;
+};
+#endif
 
 struct Choice {
     unsigned int window;
@@ -29,9 +62,16 @@ struct MenuLevel {
 static inline void pushMenu(unsigned int window, int token, int id, bool chosen);
 static inline void chooseMenuItem(const Choice* choice);
 static inline unsigned int keyvalOf(const char* key);
+static inline void appendAction(void* section, BtrcShimMenuItem row, int index, unsigned int window, int token, const char* prefix, void* group, void* shortcuts);
+static inline void fillMenu(btrc_Span_MenuLevel levels, btrc_Span_BtrcShimMenuItem rows, int token, unsigned int window, const char* prefix, void* group, void* shortcuts);
 static inline void* installMenu(const BtrcShimMenu* tree, unsigned int window, void* target, const char* prefix, void* shortcuts);
+bool btrcShimHasMenuBar(void);
+bool btrcShimHasContextMenus(void);
+static inline void* buttonPopup(void* button, BtrcShimMenu* tree);
 static inline void attachMenuBar(BtrcShimWindow* window, BtrcShimMenu* bar);
 void btrcGtkForgetWindowMenus(BtrcShimWindow* window);
+static inline Popup* popupContext(unsigned int window, int token, void* popover);
+static inline Popup* retainedPopup(const Popup* popup);
 static inline void closeMenuPopup(Popup* popup);
 static inline void dismissMenu(BtrcShimMenu* tree, BtrcShimMenu** bar);
 static inline int menuPoint(double value);
@@ -250,63 +290,170 @@ static inline unsigned int keyvalOf(const char* key) {
     return __btrc_call_result_45;
 }
 
-static inline void* installMenu(const BtrcShimMenu* tree, unsigned int window, void* target, const char* prefix, void* shortcuts) {
-    void* group = g_simple_action_group_new();
-    MenuLevel* levels = ((MenuLevel*)g_malloc0_n((((size_t)tree->count) + ((size_t)1)), sizeof(MenuLevel)));
-    void* root = g_menu_new();
-    (void)((levels[0].menu = root));
-    {
-        int index = 0;
-        for (; (index < tree->count); ((void)(index++))) {
-            const BtrcShimMenuItem* row = (&tree->items[index]);
-            MenuLevel* level = (&levels[row->parent]);
-            if (row->kind == BTRC_MENU_SEPARATOR) {
-                (void)((level->section = NULL));
-                continue;
-            }
-            if (level->section == NULL) {
-                MenuLevel* __btrc_call_operand_1;
-                void* __btrc_call_result_2;
-                (void)((__btrc_call_operand_1 = level));
-                void* __btrc_call_result_3;
-                (void)((__btrc_call_result_3 = g_menu_new()));
-                (void)((__btrc_call_result_2 = (__btrc_call_operand_1->section = __btrc_call_result_3)));
-                (void)(__btrc_call_result_2);
-                (void)(g_menu_append_section(level->menu, NULL, level->section));
-                (void)(g_object_unref(level->section));
-            }
-            if (row->kind == BTRC_MENU_SUBMENU) {
-                void* submenu = g_menu_new();
-                (void)((levels[(index + 1)].menu = submenu));
-                (void)(g_menu_append_submenu(level->section, row->title, submenu));
-                (void)(g_object_unref(submenu));
-            } else {
-                void* __btrc_call_operand_4;
-                const BtrcShimMenuItem* __btrc_call_operand_5;
-                int __btrc_call_operand_6;
-                unsigned int __btrc_call_operand_7;
-                int __btrc_call_operand_8;
-                const char* __btrc_call_operand_9;
-                void* __btrc_call_operand_10;
-                void* __btrc_call_operand_11;
-                unsigned int __btrc_call_operand_12;
-                (void)((__btrc_call_operand_4 = level->section));
-                (void)((__btrc_call_operand_5 = row));
-                (void)((__btrc_call_operand_6 = index));
-                (void)((__btrc_call_operand_7 = window));
-                (void)((__btrc_call_operand_8 = tree->token));
-                (void)((__btrc_call_operand_9 = prefix));
-                (void)((__btrc_call_operand_10 = group));
-                (void)((__btrc_call_operand_11 = shortcuts));
-                (void)((__btrc_call_operand_12 = keyvalOf(row->key)));
-                (void)(appendAction(__btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11, __btrc_call_operand_12));
-            }
+static inline void appendAction(void* section, BtrcShimMenuItem row, int index, unsigned int window, int token, const char* prefix, void* group, void* shortcuts) {
+    char name[32];
+    (void)(g_snprintf(name, sizeof(name), "item%d", index));
+    char* __btrc_call_operand_1;
+    void* __btrc_call_operand_2;
+    void* __btrc_call_operand_3;
+    void* __btrc_call_result_4;
+    void* __btrc_cond_value_5;
+    if (row.checked) {
+        (void)((__btrc_call_operand_1 = name));
+        (void)((__btrc_call_operand_2 = NULL));
+        (void)((__btrc_call_operand_3 = g_variant_new_boolean(1)));
+        (void)((__btrc_call_result_4 = g_simple_action_new_stateful(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3)));
+        __btrc_cond_value_5 = __btrc_call_result_4;
+    } else {
+        void* __btrc_call_result_6;
+        (void)((__btrc_call_result_6 = g_simple_action_new(name, NULL)));
+        __btrc_cond_value_5 = __btrc_call_result_6;
+    }
+    void* action = __btrc_cond_value_5;
+    (void)(g_simple_action_set_enabled(action, (row.enabled ? 1 : 0)));
+    Choice* choice = ((Choice*)g_malloc0_n(((size_t)1), sizeof(Choice)));
+    Choice value = (Choice){.window = window, .token = token, .id = row.id, .kind = row.kind};
+    (void)(((*choice) = value));
+    (void)(connectAction(action, choice));
+    (void)(g_action_map_add_action(group, action));
+    (void)(g_object_unref(action));
+    char* detailed = g_strdup_printf("%s.%s", prefix, name);
+    void* item = g_menu_item_new(row.title, detailed);
+    unsigned int key = keyvalOf(row.key);
+    if (key != 0U) {
+        unsigned int mask = gdkModifiersOf(row.modifiers);
+        char* accel = gtk_accelerator_name(key, mask);
+        (void)(g_menu_item_set_attribute(item, "accel", "s", accel));
+        (void)(g_free(accel));
+        if (shortcuts != NULL) {
+            void* trigger = gtk_keyval_trigger_new(key, mask);
+            void* __btrc_call_operand_7;
+            void* __btrc_call_operand_11;
+            void* __btrc_call_operand_8;
+            void* __btrc_call_operand_9;
+            void* __btrc_call_result_10;
+            (void)((__btrc_call_operand_7 = shortcuts));
+            (void)((__btrc_call_operand_8 = trigger));
+            (void)((__btrc_call_operand_9 = gtk_named_action_new(detailed)));
+            (void)((__btrc_call_result_10 = gtk_shortcut_new(__btrc_call_operand_8, __btrc_call_operand_9)));
+            (void)((__btrc_call_operand_11 = __btrc_call_result_10));
+            (void)(gtk_shortcut_controller_add_shortcut(__btrc_call_operand_7, __btrc_call_operand_11));
         }
     }
+    (void)(g_menu_append_item(section, item));
+    (void)(g_object_unref(item));
+    (void)(g_free(detailed));
+    return;
+}
+
+static inline void fillMenu(btrc_Span_MenuLevel levels, btrc_Span_BtrcShimMenuItem rows, int token, unsigned int window, const char* prefix, void* group, void* shortcuts) {
+    MenuLevel empty = (MenuLevel){0};
+    size_t index = 0;
+    btrc_Span_BtrcShimMenuItem __span_1 = rows;
+    for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
+        BtrcShimMenuItem row = __span_1.data[__i_2];
+        (void)(row);
+        size_t parent = ((size_t)row.parent);
+        btrc_Span_MenuLevel __btrc_span_3;
+        uint64_t __btrc_span_index_4;
+        MenuLevel __btrc_span_fallback_5;
+        MenuLevel level = ((__btrc_span_3 = levels), (__btrc_span_index_4 = parent), (__btrc_span_fallback_5 = empty), (((__btrc_span_3.data != NULL) && (__btrc_span_index_4 < __btrc_span_3.length)) ? __btrc_span_3.data[__btrc_span_index_4] : __btrc_span_fallback_5));
+        if (level.menu == NULL) {
+            return;
+        }
+        if (row.kind == BTRC_MENU_SEPARATOR) {
+            (void)((level.section = NULL));
+            btrc_Span_MenuLevel __btrc_span_6;
+            size_t __btrc_span_index_7;
+            (void)(((__btrc_span_6 = levels), (__btrc_span_index_7 = parent), (((__btrc_span_6.data != NULL) && (__btrc_span_index_7 < __btrc_span_6.length)) ? ((__btrc_span_6.data[__btrc_span_index_7] = level), true) : false)));
+        } else {
+            if (level.section == NULL) {
+                void* __btrc_call_result_8;
+                (void)((__btrc_call_result_8 = g_menu_new()));
+                (void)((level.section = __btrc_call_result_8));
+                (void)(g_menu_append_section(level.menu, NULL, level.section));
+                (void)(g_object_unref(level.section));
+                btrc_Span_MenuLevel __btrc_span_9;
+                size_t __btrc_span_index_10;
+                (void)(((__btrc_span_9 = levels), (__btrc_span_index_10 = parent), (((__btrc_span_9.data != NULL) && (__btrc_span_index_10 < __btrc_span_9.length)) ? ((__btrc_span_9.data[__btrc_span_index_10] = level), true) : false)));
+            }
+            if (row.kind == BTRC_MENU_SUBMENU) {
+                void* __btrc_call_result_11;
+                (void)((__btrc_call_result_11 = g_menu_new()));
+                MenuLevel submenu = (MenuLevel){.menu = __btrc_call_result_11, .section = NULL};
+                btrc_Span_MenuLevel __btrc_span_12;
+                size_t __btrc_span_index_13;
+                (void)(((__btrc_span_12 = levels), (__btrc_span_index_13 = (index + ((size_t)1))), (((__btrc_span_12.data != NULL) && (__btrc_span_index_13 < __btrc_span_12.length)) ? ((__btrc_span_12.data[__btrc_span_index_13] = submenu), true) : false)));
+                (void)(g_menu_append_submenu(level.section, row.title, submenu.menu));
+                (void)(g_object_unref(submenu.menu));
+            } else {
+                (void)(appendAction(level.section, row, ((int)index), window, token, prefix, group, shortcuts));
+            }
+        }
+        (void)((index++));
+    }
+    return;
+}
+
+static inline void* installMenu(const BtrcShimMenu* tree, unsigned int window, void* target, const char* prefix, void* shortcuts) {
+    void* group = g_simple_action_group_new();
+    size_t count = ((size_t)tree->count);
+    MenuLevel* levels = ((MenuLevel*)g_malloc0_n((count + ((size_t)1)), sizeof(MenuLevel)));
+    void* root = g_menu_new();
+    (void)((levels->menu = root));
+    btrc_Span_MenuLevel __btrc_call_operand_1;
+    btrc_Span_BtrcShimMenuItem __btrc_call_operand_2;
+    int __btrc_call_operand_3;
+    unsigned int __btrc_call_operand_4;
+    const char* __btrc_call_operand_5;
+    void* __btrc_call_operand_6;
+    void* __btrc_call_operand_7;
+    (void)((__btrc_call_operand_1 = (btrc_Span_MenuLevel){.data = levels, .length = (count + ((size_t)1))}));
+    (void)((__btrc_call_operand_2 = (btrc_Span_BtrcShimMenuItem){.data = tree->items, .length = count}));
+    (void)((__btrc_call_operand_3 = tree->token));
+    (void)((__btrc_call_operand_4 = window));
+    (void)((__btrc_call_operand_5 = prefix));
+    (void)((__btrc_call_operand_6 = group));
+    (void)((__btrc_call_operand_7 = shortcuts));
+    (void)(fillMenu(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7));
     (void)(g_free(levels));
     (void)(gtk_widget_insert_action_group(target, prefix, group));
     (void)(g_object_unref(group));
     return root;
+}
+
+bool btrcShimHasMenuBar(void) {
+    return true;
+}
+
+bool btrcShimHasContextMenus(void) {
+    return true;
+}
+
+static inline void* buttonPopup(void* button, BtrcShimMenu* tree) {
+    void* owner = g_object_get_data(button, "btrc-owner");
+    BtrcShimWindow* __btrc_cond_value_1;
+    bool __btrc_cond_value_2;
+    __btrc_cond_value_2 = (!(!(owner == NULL)));
+    if (!__btrc_cond_value_2) {
+        bool __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = btrcGtkControlClosed(owner)));
+        __btrc_cond_value_2 = (!(!__btrc_call_result_3));
+    }
+    if (__btrc_cond_value_2) {
+        __btrc_cond_value_1 = NULL;
+    } else {
+        BtrcShimWindow* __btrc_call_result_4;
+        (void)((__btrc_call_result_4 = btrcGtkControlWindow(owner)));
+        __btrc_cond_value_1 = __btrc_call_result_4;
+    }
+    BtrcShimWindow* window = __btrc_cond_value_1;
+    void* model = installMenu(tree, ((window == NULL) ? 0U : window->id), button, "btrctool", NULL);
+    (void)(gtk_menu_button_set_menu_model(button, model));
+    (void)(g_object_unref(model));
+    void* __btrc_call_result_5;
+    (void)((__btrc_call_result_5 = gtk_menu_button_get_popover(button)));
+    return __btrc_call_result_5;
 }
 
 static inline void attachMenuBar(BtrcShimWindow* window, BtrcShimMenu* bar) {
@@ -360,6 +507,25 @@ void btrcGtkForgetWindowMenus(BtrcShimWindow* window) {
     (void)(gtk_widget_unparent(popover));
     (void)(gtk_widget_insert_action_group(window->content, "btrcpopup", NULL));
     return;
+}
+
+static inline Popup* popupContext(unsigned int window, int token, void* popover) {
+    Popup* popup = ((Popup*)g_malloc0_n(((size_t)1), sizeof(Popup)));
+    Popup value = (Popup){.windowId = window, .token = token, .popover = popover};
+    (void)(((*popup) = value));
+    return popup;
+}
+
+static inline Popup* retainedPopup(const Popup* popup) {
+    unsigned int __btrc_call_operand_1;
+    int __btrc_call_operand_2;
+    void* __btrc_call_operand_3;
+    Popup* __btrc_call_result_4;
+    (void)((__btrc_call_operand_1 = popup->windowId));
+    (void)((__btrc_call_operand_2 = popup->token));
+    (void)((__btrc_call_operand_3 = g_object_ref(popup->popover)));
+    (void)((__btrc_call_result_4 = popupContext(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3)));
+    return __btrc_call_result_4;
 }
 
 static inline void closeMenuPopup(Popup* popup) {
@@ -430,18 +596,19 @@ static inline bool presentMenu(BtrcShimMenu* tree, BtrcShimMenu** bar, BtrcShimW
     void* model = installMenu(tree, window->id, window->content, "btrcpopup", NULL);
     void* popover = gtk_popover_menu_new_from_model(model);
     (void)(g_object_unref(model));
+    Popup* context = popupContext(window->id, tree->token, popover);
     BtrcShimWindow* __btrc_call_operand_5;
     unsigned long __btrc_call_result_12;
     BtrcShimWindow* __btrc_call_operand_6;
     void* __btrc_call_operand_7;
-    int __btrc_call_operand_8;
+    Popup* __btrc_call_operand_8;
     int __btrc_call_operand_9;
     int __btrc_call_operand_10;
     unsigned long __btrc_call_result_11;
     (void)((__btrc_call_operand_5 = window));
     (void)((__btrc_call_operand_6 = window));
     (void)((__btrc_call_operand_7 = popover));
-    (void)((__btrc_call_operand_8 = tree->token));
+    (void)((__btrc_call_operand_8 = context));
     (void)((__btrc_call_operand_9 = menuPoint(x)));
     (void)((__btrc_call_operand_10 = menuPoint(y)));
     (void)((__btrc_call_result_11 = connectPopup(__btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10)));

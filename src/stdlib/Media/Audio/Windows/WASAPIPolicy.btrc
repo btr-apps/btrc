@@ -91,6 +91,16 @@ struct WasEndpoint {
 	int validBits;
 };
 
+// The native COM object embeds this payload. The enumerator may keep it
+// after the worker exits, so it must never borrow the stream or its IDs.
+struct EndpointWatch;
+struct WasWatch {
+	long refs;
+	uint16_t input[512];
+	uint16_t output[512];
+	void* removed;
+};
+
 struct BtrcPlatformAudio {
 	void* session;
 	int rate;
@@ -101,8 +111,7 @@ struct BtrcPlatformAudio {
 	bool registered;
 	bool started;
 	void* devices;
-	void* watch;
-	void* removed;
+	struct EndpointWatch* watch;
 	void* worker;
 	void* stopEvent;
 	void* startEvent;
@@ -137,8 +146,8 @@ struct BtrcPlatformAudio {
 @noThrow int wasCount(void* devicesInFlow, unsigned int* count);
 @noThrow int wasItem(void* devicesInFlow, unsigned int index, void** device);
 @noThrow int wasId(void* device, uint16_t** id);
-@noThrow bool wasUtf8(const uint16_t* text, char* output);
-@noThrow void wasName(void* device, char* name);
+@noThrow bool wasUtf8(const uint16_t* text, char* output, int capacity);
+@noThrow bool wasName(void* device, char* name, int capacity);
 @noThrow int wasActivate(void* device, void** client);
 @noThrow int wasMix(void* client, void** mix, int* channels, int* rate);
 @noThrow long long wasPeriod(void* client);
@@ -156,20 +165,22 @@ struct BtrcPlatformAudio {
 @noThrow int wasRenderService(void* client, void** render);
 @noThrow int wasClockService(void* client, void** clock);
 @noThrow int wasFrequency(void* clock, uint64_t* frequency);
-@noThrow int wasDevice(void* devices, void* watch, bool input, void** device);
-@noThrow void* wasAllocateWatch();
-@noThrow bool wasWatchId(void* watch, bool input, const char* id);
-@noThrow void wasWatchEvent(void* watch, void* removed);
-@noThrow void wasReleaseWatch(void* watch);
-@noThrow int wasRegister(void* devices, void* watch);
-@noThrow bool wasUnregister(void* devices, void* watch);
+@noThrow int wasDevice(void* devices, const uint16_t* id, void** device);
+@noThrow struct EndpointWatch* wasAllocateWatch();
+@noThrow struct WasWatch* wasWatchData(struct EndpointWatch* watch);
+@noThrow bool wasWideId(const char* id, uint16_t* output, int capacity);
+@noThrow long InterlockedIncrement(long* target);
+@noThrow long InterlockedDecrement(long* target);
+@noThrow int wasRegister(void* devices, struct EndpointWatch* watch);
+@noThrow bool wasUnregister(void* devices, struct EndpointWatch* watch);
 @noThrow long wasGetInput(void* capture, void** bytes, unsigned int* frames, uint64_t* position, unsigned int* flags);
 @noThrow int wasReleaseInput(void* capture, unsigned int frames);
 @noThrow int wasPadding(void* client, unsigned int* frames);
 @noThrow int wasGetOutput(void* render, unsigned int frames, void** bytes);
 @noThrow int wasReleaseOutput(void* render, unsigned int frames, bool silent);
 @noThrow bool wasPosition(void* clock, uint64_t* position, uint64_t* ticks);
-@noThrow uint64_t wasCounter(bool frequency);
+@noThrow uint64_t winPerformanceRate();
+@noThrow uint64_t winPerformanceTicks();
 @noThrow void wasRender(void* session, const float* input, float* output, int frames, unsigned int gaps,
 	unsigned long long inputFrame, unsigned long long outputFrame, unsigned long long host);
 @noThrow int wasStartClient(void* client);
@@ -179,23 +190,44 @@ struct BtrcPlatformAudio {
 @noThrow void* wasThread(void* context);
 
 
-// The session owns a partial watch even if decoding an endpoint ID fails.
-// The last COM release closes the event after callbacks have finished.
+// Publish only after both IDs and the event are valid. A failed open
+// leaves one owner, which follows the same release path as a live stream.
 @noThrow
-int wasNewWatch(void** owner, const char* input, const char* output, void** removed) {
-	void* watch = wasAllocateWatch();
-	if (watch == null) { return WAS_FAILED; }
-	*owner = watch;
-	if (!wasWatchId(watch, false, output) || !wasWatchId(watch, true, input)) { return WAS_INVALID; }
-	*removed = CreateEventW(null, 1, 0, null);
-	if (*removed == null) { return WAS_FAILED; }
-	wasWatchEvent(watch, *removed);
-	return WAS_OK;
+int wasNewWatch(struct BtrcPlatformAudio* stream, const char* input, const char* output) {
+	stream->watch = wasAllocateWatch();
+	if (stream->watch == null) { return WAS_FAILED; }
+	struct WasWatch* watch = wasWatchData(stream->watch);
+	watch->refs = 1L;
+	int capacity = (int)(sizeof(watch->output) / sizeof(uint16_t));
+	if (!wasWideId(output, watch->output, capacity) || !wasWideId(input, watch->input, capacity)) {
+		return WAS_INVALID;
+	}
+	watch->removed = CreateEventW(null, 1, 0, null);
+	return watch->removed == null ? WAS_FAILED : WAS_OK;
 }
 
 @noThrow
-bool wasWatching(const uint16_t* id, const uint16_t* input, const uint16_t* output) {
-	return id != null && (wcscmp(id, output) == 0 || wcscmp(id, input) == 0);
+unsigned long wasRetainWatch(struct EndpointWatch* owner) {
+	return (unsigned long)InterlockedIncrement(&wasWatchData(owner)->refs);
+}
+
+@noThrow
+unsigned long wasReleaseWatch(struct EndpointWatch* owner) {
+	struct WasWatch* watch = wasWatchData(owner);
+	long refs = InterlockedDecrement(&watch->refs);
+	if (refs == 0L) {
+		if (watch->removed != null) { CloseHandle(watch->removed); }
+		free(owner);
+	}
+	return (unsigned long)refs;
+}
+
+@noThrow
+void wasRemoved(struct EndpointWatch* owner, const uint16_t* id) {
+	struct WasWatch* watch = wasWatchData(owner);
+	if (id != null && (wcscmp(id, watch->output) == 0 || wcscmp(id, watch->input) == 0)) {
+		SetEvent(watch->removed);
+	}
 }
 
 @noThrow
@@ -231,12 +263,15 @@ void wasDescribePeriods(struct BtrcAudioDeviceRow* row, void* client, void* mix,
 	row->maximumFrames = row->currentFrames > 8192 ? row->currentFrames : 8192;
 	const int rates[14] = {8000, 11025, 16000, 22050, 32000, 44100, 48000,
 		88200, 96000, 176400, 192000, 352800, 384000, 768000};
-	for (int i = 0; i < 14; i++) {
-		struct WasWave wave = {mix, rates[i], 32, 32, false, false};
-		if (rates[i] == rate || wasSupports(client, &wave, false) || wasSupports(client, &wave, true)) {
-			row->rates[row->rateCount] = rates[i];
-			row->rateCount++;
-		}
+	Span<const int> candidates = Span(rates);
+	Span<int> accepted = Span(row->rates);
+	for (size_t i = (size_t)0; i < candidates.length; i++) {
+		int candidate = candidates.getOr(i, 0);
+		struct WasWave wave = {mix, candidate, 32, 32, false, false};
+		if (candidate != rate && !wasSupports(client, &wave, false) && !wasSupports(client, &wave, true)) { continue; }
+		// Reserve one slot for the device's current rate.
+		if ((size_t)row->rateCount + (size_t)1 >= accepted.length) { break; }
+		if (accepted.trySet((size_t)row->rateCount, candidate)) { row->rateCount++; }
 	}
 	row->rateCount = duplexIncludeRate(row->rates, row->rateCount, rate);
 }
@@ -250,9 +285,10 @@ int wasDescribe(void* inventory, void* device, bool input, const uint16_t* prefe
 	void* client = null;
 	void* mix = null;
 	int status = WAS_OK;
-	if (wasId(device, &id) == WAS_OK && wasUtf8(id, row.id)) {
-		wasName(device, row.name);
-		if (row.name[0] == 0) { memcpy(row.name, row.id, (size_t)512); }
+	if (wasId(device, &id) == WAS_OK && wasUtf8(id, row.id, (int)sizeof(row.id))) {
+		if (!wasName(device, row.name, (int)sizeof(row.name)) || row.name[0] == 0) {
+			memcpy(row.name, row.id, sizeof(row.name));
+		}
 		int channels = 0;
 		int rate = 0;
 		if (wasActivate(device, &client) == WAS_OK && wasMix(client, &mix, &channels, &rate) == WAS_OK &&
@@ -392,7 +428,8 @@ int wasOpenEndpoint(struct BtrcPlatformAudio* stream, struct WasEndpoint* endpoi
 	void* mix = null;
 	int channels = 0;
 	int rate = 0;
-	int status = wasDevice(stream->devices, stream->watch, input, &device);
+	struct WasWatch* watch = wasWatchData(stream->watch);
+	int status = wasDevice(stream->devices, input ? watch->input : watch->output, &device);
 	if (status == WAS_OK) { status = wasActivate(device, &endpoint->client); }
 	if (status == WAS_OK) { status = wasMix(endpoint->client, &mix, &channels, &rate); }
 	if (status == WAS_OK && channels != (input ? stream->inputs : stream->outputs)) { status = WAS_STALE; }
@@ -488,7 +525,7 @@ int wasPlayback(struct BtrcPlatformAudio* stream) {
 		gaps |= (unsigned int)WAS_OUTPUT_GAP;
 	}
 	if (ticks == (uint64_t)0) {
-		ticks = duplexScaleTime(wasCounter(false), stream->counterFrequency, (uint64_t)10000000);
+		ticks = duplexScaleTime(winPerformanceTicks(), stream->counterFrequency, (uint64_t)10000000);
 	}
 	struct BtrcDuplexBlock block = duplexBegin(&stream->playback, bytes, 0U, frames, (unsigned long long)ticks * 100ULL);
 	struct BtrcDuplexSelection input = duplexSelect(&stream->capture, block.frames, stream->playback.first, 0U, 0U);
@@ -520,7 +557,7 @@ int wasStartEndpoints(struct BtrcPlatformAudio* stream) {
 @noThrow
 int wasPump(struct BtrcPlatformAudio* stream) {
 	// Stop and endpoint removal take precedence over either audio event.
-	void* wake[4] = {stream->stopEvent, stream->removed, stream->output.event, stream->input.event};
+	void* wake[4] = {stream->stopEvent, wasWatchData(stream->watch)->removed, stream->output.event, stream->input.event};
 	bool duplex = stream->inputs > 0;
 	int status = WAS_OK;
 	while (status == WAS_OK) {
@@ -582,9 +619,9 @@ int wasOpen(struct BtrcPlatformAudio** target, void* session, const char* inputI
 	stream->rate = rate;
 	stream->frames = frames;
 	stream->exclusive = exclusive;
-	int status = wasNewWatch(&stream->watch, inputId, outputId, &stream->removed);
+	int status = wasNewWatch(stream, inputId, outputId);
 	if (status != WAS_OK) { return status; }
-	stream->counterFrequency = wasCounter(true);
+	stream->counterFrequency = winPerformanceRate();
 	stream->ready = CreateEventW(null, 1, 0, null);
 	stream->startedEvent = CreateEventW(null, 1, 0, null);
 	stream->startEvent = CreateEventW(null, 0, 0, null);

@@ -10,7 +10,9 @@ enum {
 	WEB_FAILED = 9,
 	WEB_SLOTS = 16,
 	WEB_CONTROL_WORDS = 8,
-	WEB_CHUNKS = 6
+	WEB_CHUNKS = 6,
+	WEB_INPUT_GAP = 1,
+	WEB_OUTPUT_GAP = 2
 };
 
 struct BtrcWebAudioSession {
@@ -20,6 +22,8 @@ struct BtrcWebAudioSession {
 	int outputs;
 	int rate;
 	int frames;
+	int ringMask;
+	int targetLead;
 	int inputLatency;
 	int outputLatency;
 	unsigned long long epoch;
@@ -38,7 +42,6 @@ struct WebRegistry {
 // control words precede the interleaved output and optional input planes.
 struct WebWorklet {
 	int ringFrames;
-	int targetLead;
 	int intervalMs;
 	int chunks;
 	int controlBytes;
@@ -187,7 +190,6 @@ struct WebWorklet webPlan(const struct BtrcWebAudioSession* session) {
 	int frames = session->frames;
 	plan.ringFrames = 2048;
 	while (plan.ringFrames < frames * 4) { plan.ringFrames *= 2; }
-	plan.targetLead = frames * 2 < 512 ? 512 : frames * 2;
 	int interval = (int)duplexScaleTime((uint64_t)frames, (uint64_t)session->rate, (uint64_t)500);
 	plan.intervalMs = interval < 2 ? 2 : interval;
 	plan.chunks = WEB_CHUNKS;
@@ -202,6 +204,8 @@ struct WebWorklet webPlan(const struct BtrcWebAudioSession* session) {
 int btrcWebAudioStart(struct BtrcWebAudioSession* session) {
 	if (session == null || !webBound(session->gate) || !webAdmit(session->gate)) { return WEB_WRONG_STATE; }
 	struct WebWorklet plan = webPlan(session);
+	session->ringMask = plan.ringFrames - 1;
+	session->targetLead = session->frames * 2 < 512 ? 512 : session->frames * 2;
 	int status = webStartWorklet(session, &plan);
 	if (status != WEB_OK) { btrcWebAudioStop(session); }
 	return status;
@@ -246,11 +250,20 @@ int btrcWebAudioClose(struct BtrcWebAudioSession* session) {
 	return WEB_OK;
 }
 
+// Snapshot both cursors once per pump. Reserve a frame to distinguish
+// a full ring from an empty one and publish only complete callback blocks.
 @noThrow
-float* webScratch(int slot, bool input) {
-	struct BtrcWebAudioSession* session = webLookup(webRegistry(), slot);
-	if (session == null) { return null; }
-	return input ? session->input : session->output;
+@realtime
+int webRefillBlocks(const struct BtrcWebAudioSession* session, int write, int read) {
+	if (session == null || write < 0 || read < 0 || write > session->ringMask || read > session->ringMask) { return 0; }
+	int queued = (write - read) & session->ringMask;
+	if (queued >= session->targetLead) { return 0; }
+	uint64_t block = (uint64_t)session->frames;
+	if (block == (uint64_t)0) { return 0; }
+	int freeFrames = session->ringMask - queued;
+	int requested = session->targetLead - queued + session->frames - 1;
+	uint64_t frames = (uint64_t)(requested < freeFrames ? requested : freeFrames);
+	return (int)(frames / block);
 }
 
 @noThrow
@@ -268,7 +281,7 @@ int btrcWebAudioDriveQuantum(struct BtrcWebAudioSession* session, const float* i
 	webEnter(gate);
 	int inputs = session->inputs;
 	int outputs = session->outputs;
-	memset(output, 0, (size_t)frames * (size_t)outputs * sizeof(float));
+	Span(output, (size_t)frames * (size_t)outputs).fill(0.0f);
 	int offset = 0;
 	if (webRunning(gate) && webBound(gate) && webFault(gate) == WEB_OK) {
 		double ns = seconds * 1000000000.0;
@@ -289,8 +302,19 @@ int btrcWebAudioDriveQuantum(struct BtrcWebAudioSession* session, const float* i
 	return offset;
 }
 
+// Shared rings can deliver a partial microphone block. A transferable
+// MessagePort has no capture channel, so it supplies zero frames.
 @noThrow
-int webDriveScratch(struct BtrcWebAudioSession* session, int frames, double seconds, unsigned int flags) {
-	if (session == null || frames <= 0 || frames > session->frames) { return 0; }
-	return btrcWebAudioDriveQuantum(session, session->input, session->output, frames, seconds, flags);
+int webDriveScratch(struct BtrcWebAudioSession* session, double seconds, int captured, int overruns, int underruns) {
+	if (session == null || captured < 0 || captured > session->frames) { return 0; }
+	unsigned int flags = underruns > 0 ? (unsigned int)WEB_OUTPUT_GAP : 0U;
+	if (session->inputs > 0) {
+		if (overruns > 0 || captured < session->frames) { flags |= (unsigned int)WEB_INPUT_GAP; }
+		if (captured < session->frames) {
+			size_t channels = (size_t)session->inputs;
+			Span<float> input = Span(session->input, (size_t)session->frames * channels);
+			input.sliceFromOrEmpty((size_t)captured * channels).fill(0.0f);
+		}
+	}
+	return btrcWebAudioDriveQuantum(session, session->input, session->output, session->frames, seconds, flags);
 }

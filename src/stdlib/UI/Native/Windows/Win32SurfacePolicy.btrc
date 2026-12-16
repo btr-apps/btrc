@@ -2,11 +2,105 @@
 //! until teardown, when all native resources must be released together.
 
 @noThrow long long llround(double value);
-@noThrow void releaseChildNative(void* child);
+@noThrow void* winCreateDevice();
+@noThrow void* winCreateTarget(void* device, void* handle);
+@noThrow void* winCreateVisual(void* device);
+@noThrow bool winSetRoot(void* target, void* root);
+@noThrow bool winAddVisual(void* root, void* visual, void* above);
+@noThrow void winRemoveVisual(void* root, void* visual);
+@noThrow void winVisualContent(void* visual, void* content);
+@noThrow void winVisualClip(void* visual, float width, float height);
+@noThrow void winVisualOffset(void* visual, float x, float y);
+@noThrow bool winCommitVisuals(void* device);
+@noThrow void winDropVisualObject(void* object);
+@noThrow void winPositionChild(void* handle, int x, int y, int width, int height, bool shown);
+@noThrow int DestroyWindow(void* handle);
+
+// A window owns a root and its content visual. A child either borrows
+// that root or owns a target on its own window, with its visual as root.
+struct WinVisual {
+	void* device;
+	void* target;
+	void* root;
+	void* visual;
+};
+
+@noThrow
+void winVisualClear(struct WinVisual* tree) {
+	winDropVisualObject(tree->visual);
+	if (tree->target != null) {
+		winDropVisualObject(tree->root);
+		winDropVisualObject(tree->target);
+		winDropVisualObject(tree->device);
+	}
+	struct WinVisual empty = {};
+	*tree = empty;
+}
+
+@noThrow
+bool winVisualCreate(struct WinVisual* tree, void* handle, bool window) {
+	tree->device = winCreateDevice();
+	if (tree->device == null) { return false; }
+	tree->target = winCreateTarget(tree->device, handle);
+	if (tree->target == null) {
+		winDropVisualObject(tree->device);
+		tree->device = null;
+		return false;
+	}
+	if (window) {
+		tree->root = winCreateVisual(tree->device);
+		if (tree->root == null) { winVisualClear(tree); return false; }
+	}
+	tree->visual = winCreateVisual(tree->device);
+	if (tree->visual == null || (window && !winAddVisual(tree->root, tree->visual, null)) ||
+		!winSetRoot(tree->target, window ? tree->root : tree->visual) || !winCommitVisuals(tree->device)) {
+		winVisualClear(tree);
+		return false;
+	}
+	return true;
+}
+
+@noThrow
+void winVisualChild(struct WinVisual* tree, const struct WinVisual* parent, void* handle) {
+	if (parent == null) {
+		winVisualCreate(tree, handle, false);
+		return;
+	}
+	void* visual = winCreateVisual(parent->device);
+	if (visual == null) { return; }
+	winVisualClip(visual, 0.0f, 0.0f);
+	bool attached = winAddVisual(parent->root, visual, parent->visual);
+	if (!attached || !winCommitVisuals(parent->device)) {
+		if (attached) { winRemoveVisual(parent->root, visual); }
+		winDropVisualObject(visual);
+		return;
+	}
+	tree->device = parent->device;
+	tree->root = parent->root;
+	tree->visual = visual;
+}
+
+@noThrow
+void winVisualAttach(struct WinVisual* tree, void* swapChain) {
+	if (tree == null || tree->visual == null) { return; }
+	winVisualContent(tree->visual, swapChain);
+	winCommitVisuals(tree->device);
+}
+
+@noThrow
+void winVisualDetach(struct WinVisual* tree) {
+	if (tree->visual == null) { return; }
+	winVisualContent(tree->visual, null);
+	if (tree->root != null) { winRemoveVisual(tree->root, tree->visual); }
+	winCommitVisuals(tree->device);
+	winVisualClear(tree);
+}
 
 struct WinSurface {
 	struct WinSurface* next;
 	void* window;
+	void* handle;
+	struct WinVisual tree;
 	int x;
 	int y;
 	int width;
@@ -33,19 +127,28 @@ void winSurfaceRemove(void** head, struct WinSurface* child) {
 }
 
 @noThrow
+void winSurfaceRelease(struct WinSurface* child) {
+	winVisualDetach(&child->tree);
+	if (child->handle != null) {
+		DestroyWindow(child->handle);
+		child->handle = null;
+	}
+}
+
+@noThrow
 void winSurfaceDetachAll(void** head) {
 	while (*head != null) {
 		struct WinSurface* child = (struct WinSurface*)*head;
 		*head = child->next;
 		child->next = null;
 		child->window = null;
-		releaseChildNative(child);
+		winSurfaceRelease(child);
 	}
 }
 
 // Skip redundant compositor commits. Geometry is immaterial while hidden.
 @noThrow
-bool winSurfacePlace(struct WinSurface* surface, double x, double y, double width, double height, bool visible, double density) {
+void winSurfacePlace(struct WinSurface* surface, double x, double y, double width, double height, bool visible, double density) {
 	double scale = density > 0.0 ? density : 1.0;
 	int px = (int)llround(x * scale);
 	int py = (int)llround(y * scale);
@@ -54,7 +157,7 @@ bool winSurfacePlace(struct WinSurface* surface, double x, double y, double widt
 	bool shown = visible && pw > 0 && ph > 0;
 	if (surface->placed && surface->visible == shown && (!shown ||
 		(surface->x == px && surface->y == py && surface->width == pw && surface->height == ph))) {
-		return false;
+		return;
 	}
 	surface->x = px;
 	surface->y = py;
@@ -62,5 +165,10 @@ bool winSurfacePlace(struct WinSurface* surface, double x, double y, double widt
 	surface->height = ph;
 	surface->visible = shown;
 	surface->placed = true;
-	return true;
+	winPositionChild(surface->handle, px, py, shown ? pw : 1, shown ? ph : 1, shown);
+	struct WinVisual* tree = &surface->tree;
+	if (tree->visual == null) { return; }
+	if (tree->target == null) { winVisualOffset(tree->visual, (float)px, (float)py); }
+	winVisualClip(tree->visual, shown ? (float)pw : 0.0f, shown ? (float)ph : 0.0f);
+	winCommitVisuals(tree->device);
 }

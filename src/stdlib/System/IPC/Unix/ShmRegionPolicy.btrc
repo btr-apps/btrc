@@ -2,7 +2,10 @@
 //! A failed map closes that descriptor and leaves the caller's mapping alone.
 
 @noThrow int regionStyle();
-@noThrow int btrcShmPortableName(const char* name);
+@noThrow void regionTemporary(char* name, size_t capacity);
+@noThrow int regionProcessStart(uint32_t processId, uint64_t* start);
+@noThrow int regionPoll(int consumerEnd, int timeout);
+@noThrow intptr_t read(int descriptor, void* target, size_t length);
 @noThrow int regionSize(int descriptor, size_t bytes, int* systemError);
 @noThrow int regionAcquire(const char* path, int create, size_t bytes, int* descriptor, int* systemError);
 @noThrow int regionRemove(const char* path, int* systemError);
@@ -15,13 +18,14 @@
 @noThrow int munmap(void* base, size_t bytes);
 @noThrow int close(int descriptor);
 @noThrow const char* strchr(const char* text, int ch);
-@noThrow const char* strrchr(const char* text, int ch);
-@noThrow unsigned long long strtoull(const char* text, char** end, int base);
+@noThrow size_t strnlen(const char* text, size_t limit);
 
+enum { REGION_PROCESS_ABSENT, REGION_PROCESS_UNKNOWN, REGION_PROCESS_KNOWN };
+enum { REGION_NO_BELL, REGION_EVENTFD, REGION_PIPE };
 enum { REGION_DESCRIPTOR_ONLY, REGION_NAMED, REGION_GROUPS };
-enum { REGION_NAME_LIMIT = 30, REGION_PATH_BYTES = 34 };
+enum { REGION_PATH_BYTES = 34 };
 enum {
-	REGION_ERROR_NONE = 0, REGION_ERROR_EXISTS = 3, REGION_ERROR_ABSENT = 4,
+	REGION_ERROR_NONE = 0, REGION_ERROR_NAME = 1, REGION_ERROR_EXISTS = 3, REGION_ERROR_ABSENT = 4,
 	REGION_ERROR_UNSUPPORTED = 5, REGION_ERROR_SYSTEM = 6, REGION_ERROR_FORMAT = 7
 };
 enum {
@@ -37,41 +41,46 @@ int btrcShmPlatformCapabilities() {
 	return result;
 }
 
+@noThrow
+bool regionNamePart(Span<const char> bytes) {
+	if (bytes.length == (size_t)0 || bytes.length > (size_t)REGION_NAME_LIMIT) { return false; }
+	for (size_t i = 0; i < bytes.length; i++) {
+		if (!regionNameByte(bytes.getOr(i, (char)0))) { return false; }
+	}
+	return true;
+}
+
 // On an iOS device a group id and one slash may precede the object name.
 // The slash takes the byte normally reserved for the leading POSIX slash.
 @noThrow
 int btrcShmPlatformNameValid(const char* name) {
 	if (btrcShmPortableName(name) != 0) { return 1; }
 	if (name == null || regionStyle() != REGION_GROUPS) { return 0; }
-	char group[REGION_PATH_BYTES];
-	int length = 0;
-	while (name[length] != '/') {
-		if (name[length] == 0 || length >= REGION_NAME_LIMIT) { return 0; }
-		group[length] = name[length];
-		length++;
+	size_t limit = (size_t)REGION_NAME_LIMIT + (size_t)1;
+	size_t length = strnlen(name, limit + (size_t)1);
+	if (length > limit) { return 0; }
+	Span<const char> bytes = Span(name, length);
+	for (size_t i = 0; i < bytes.length; i++) {
+		if (bytes.getOr(i, (char)0) != '/') { continue; }
+		size_t object = i + (size_t)1;
+		return regionNamePart(bytes.sliceOrEmpty((size_t)0, i)) &&
+			regionNamePart(bytes.sliceOrEmpty(object, bytes.length - object)) ? 1 : 0;
 	}
-	group[length] = 0;
-	const char* object = name + length + 1;
-	if (btrcShmPortableName(group) == 0 || btrcShmPortableName(object) == 0) { return 0; }
-	for (int i = 0; object[i] != 0; i++) {
-		length++;
-		if (length > REGION_NAME_LIMIT) { return 0; }
-	}
-	return 1;
+	return 0;
 }
 
 @noThrow
-void regionPath(const char* name, char* path) {
-	int used = 0;
+bool regionPath(const char* name, Span<char> path) {
+	if (!name) { return false; }
+	size_t length = strnlen(name, path.length);
+	if (length >= path.length) { return false; }
+	size_t used = 0;
 	if (strchr(name, '/') == null) {
-		path[0] = '/';
+		if (!path.trySet(0, (char)'/')) { return false; }
 		used++;
 	}
-	for (int i = 0; name[i] != 0 && used < REGION_PATH_BYTES - 1; i++) {
-		path[used] = name[i];
-		used++;
-	}
-	path[used] = 0;
+	Span<const char> terminated = Span(name, length + (size_t)1);
+	return path.sliceOrEmpty(used, terminated.length).copyFrom(terminated);
 }
 
 @noThrow
@@ -120,7 +129,7 @@ int btrcShmPlatformOpenShared(int handle, struct BtrcShmMapping* mapping, int* s
 int btrcShmPlatformOpen(const char* name, struct BtrcShmMapping* mapping, int* systemError) {
 	if (regionStyle() == REGION_DESCRIPTOR_ONLY) { return REGION_ERROR_UNSUPPORTED; }
 	char path[REGION_PATH_BYTES];
-	regionPath(name, path);
+	if (!regionPath(name, Span(path))) { return REGION_ERROR_NAME; }
 	int descriptor = -1;
 	int error = regionAcquire(path, 0, 0, &descriptor, systemError);
 	if (error != REGION_ERROR_NONE) { return error; }
@@ -131,15 +140,24 @@ int btrcShmPlatformOpen(const char* name, struct BtrcShmMapping* mapping, int* s
 int btrcShmPlatformRemove(const char* name, int* systemError) {
 	if (regionStyle() == REGION_DESCRIPTOR_ONLY) { return REGION_ERROR_UNSUPPORTED; }
 	char path[REGION_PATH_BYTES];
-	regionPath(name, path);
+	if (!regionPath(name, Span(path))) { return REGION_ERROR_NAME; }
 	return regionRemove(path, systemError);
 }
 
 @noThrow
 int regionCreate(const char* path, size_t bytes, struct BtrcShmMapping* mapping, int* systemError) {
 	int descriptor = -1;
-	int error = regionAcquire(path, 1, bytes, &descriptor, systemError);
+	// POSIX anonymous objects have a name only until acquisition. Android
+	// creates an unnamed descriptor directly.
+	char temporary[REGION_PATH_BYTES];
+	bool anonymous = path == null && regionStyle() != REGION_DESCRIPTOR_ONLY;
+	if (anonymous) { regionTemporary(temporary, sizeof(temporary)); }
+	int error = regionAcquire(anonymous ? temporary : path, 1, bytes, &descriptor, systemError);
 	if (error != REGION_ERROR_NONE) { return error; }
+	if (anonymous) {
+		int ignored = 0;
+		regionRemove(temporary, &ignored);
+	}
 	if (regionStyle() != REGION_DESCRIPTOR_ONLY && regionSize(descriptor, bytes, systemError) == 0) {
 		close(descriptor);
 		error = REGION_ERROR_SYSTEM;
@@ -157,7 +175,7 @@ int regionCreate(const char* path, size_t bytes, struct BtrcShmMapping* mapping,
 int btrcShmPlatformCreate(const char* name, size_t bytes, struct BtrcShmMapping* mapping, int* systemError) {
 	if (regionStyle() == REGION_DESCRIPTOR_ONLY) { return REGION_ERROR_UNSUPPORTED; }
 	char path[REGION_PATH_BYTES];
-	regionPath(name, path);
+	if (!regionPath(name, Span(path))) { return REGION_ERROR_NAME; }
 	return regionCreate(path, bytes, mapping, systemError);
 }
 
@@ -186,17 +204,56 @@ void btrcShmPlatformUnmap(struct BtrcShmMapping* mapping) {
 // Linux /proc/<pid>/stat starts with "pid (name) state". The name can
 // contain spaces and parentheses. Count to field 22 from the last ')'.
 @noThrow
-uint64_t regionStatToken(const char* text) {
-	const char* field = strrchr(text, ')');
-	if (field == null || field[1] != ' ') { return 1; }
-	field = field + 2;
-	if (*field == 'Z' || *field == 'X') { return 0; }
+int regionStatStart(Span<const char> text, uint64_t* start) {
+	size_t at = text.length;
+	while (at > (size_t)0 && text.getOr(at - (size_t)1, (char)0) != ')') { at--; }
+	if (at == (size_t)0 || text.getOr(at, (char)0) != ' ') { return REGION_PROCESS_UNKNOWN; }
+	at++;
+	char state = text.getOr(at, (char)0);
+	if (state == 'Z' || state == 'X') { return REGION_PROCESS_ABSENT; }
 	for (int skipped = 0; skipped < 19; skipped++) {
-		field = strchr(field, ' ');
-		if (field == null) { return 1; }
-		field = field + 1;
+		while (at < text.length && text.getOr(at, (char)0) != ' ') { at++; }
+		if (at == text.length) { return REGION_PROCESS_UNKNOWN; }
+		at++;
 	}
-	return (uint64_t)strtoull(field, null, 10) + (uint64_t)2;
+	size_t first = at;
+	uint64_t ticks = 0;
+	while (at < text.length) {
+		char c = text.getOr(at, (char)0);
+		if (c == ' ' || c == '\n') { break; }
+		if (c < '0' || c > '9') { return REGION_PROCESS_UNKNOWN; }
+		uint64_t digit = (uint64_t)(c - '0');
+		if (ticks > 1844674407370955161ULL || (ticks == 1844674407370955161ULL && digit > 5ULL)) {
+			return REGION_PROCESS_UNKNOWN;
+		}
+		ticks = ticks * 10ULL + digit;
+		at++;
+	}
+	// A short read can split the start time. Only use a complete field.
+	if (at == first || at == text.length) { return REGION_PROCESS_UNKNOWN; }
+	*start = ticks;
+	return REGION_PROCESS_KNOWN;
+}
+
+@noThrow
+int regionReadStat(int descriptor, uint64_t* start) {
+	char text[1024];
+	var count = read(descriptor, text, sizeof(text));
+	close(descriptor);
+	if (count <= 0) { return REGION_PROCESS_UNKNOWN; }
+	Span<const char> record = Span(text);
+	return regionStatStart(record.sliceOrEmpty((size_t)0, (size_t)count), start);
+}
+
+// Reserve 0 for a dead peer and 1 for a live peer with no readable start time.
+@noThrow
+uint64_t btrcShmPlatformProcessToken(uint32_t processId) {
+	if (processId == 0U || processId > 0x7fffffffU) { return 0; }
+	uint64_t start = 0;
+	int state = regionProcessStart(processId, &start);
+	if (state == REGION_PROCESS_ABSENT) { return 0; }
+	if (state != REGION_PROCESS_KNOWN || start > ~(uint64_t)0 - (uint64_t)2) { return 1; }
+	return start + (uint64_t)2;
 }
 
 @noThrow
@@ -209,7 +266,15 @@ int btrcShmPlatformDoorbellOpen(int* consumerEnd, int* producerEnd, int* systemE
 	int ends[2];
 	ends[0] = -1;
 	ends[1] = -1;
-	if (regionDoorbell(ends, systemError) == 0) {
+	int kind = regionDoorbell(ends, systemError);
+	if (kind == REGION_EVENTFD) {
+		ends[1] = regionDuplicate(ends[0], systemError);
+	} else if (kind == REGION_PIPE) {
+		if (regionNonblocking(ends[0], systemError) == 0 || regionNonblocking(ends[1], systemError) == 0) {
+			kind = REGION_NO_BELL;
+		}
+	}
+	if (kind == REGION_NO_BELL || ends[1] < 0) {
 		btrcShmPlatformDoorbellClose(ends[0]);
 		btrcShmPlatformDoorbellClose(ends[1]);
 		return REGION_ERROR_SYSTEM;
@@ -228,4 +293,15 @@ int btrcShmPlatformDoorbellAdopt(int producerEnd, int* systemError) {
 		return -1;
 	}
 	return own;
+}
+
+@noThrow
+int btrcShmPlatformDoorbellWait(int consumerEnd, int milliseconds) {
+	return regionPoll(consumerEnd, milliseconds < 0 ? -1 : milliseconds) > 0 ? 1 : 0;
+}
+
+@noThrow
+void btrcShmPlatformDoorbellDrain(int consumerEnd) {
+	uint64_t taken[8];
+	while (read(consumerEnd, taken, sizeof(taken)) > 0) {}
 }

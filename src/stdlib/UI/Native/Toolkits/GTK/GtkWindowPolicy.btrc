@@ -1,4 +1,4 @@
-//! GTK window measurements, touchpad input and clipboard reads.
+//! GTK window lifecycle, display metrics, input delivery and clipboard reads.
 
 struct BtrcWaylandModes;
 struct BtrcShimWindow {
@@ -6,12 +6,26 @@ struct BtrcShimWindow {
 	unsigned int id;
 	void* window;
 	void* header;
+	void* toasts;
+	unsigned int tick;
+	unsigned int kineticTick;
 	void* content;
+	void* input;
+	bool linked;
+	unsigned char* picture;
+	int pictureWidth;
+	int pictureHeight;
 	bool mapped;
 	bool scrolling;
 	bool lifted;
 	bool keyboardGrab;
 	bool keyboardGrabAsked;
+	void* heldCursor;
+	bool pointerHidden;
+	void* cursorPicture;
+	double cursorScale;
+	int cursorHotX;
+	int cursorHotY;
 	bool pointerInside;
 	double pointerX;
 	double pointerY;
@@ -44,12 +58,28 @@ struct BtrcKineticScroll;
 @noThrow void defaultSize(void* widget, int width, int height);
 
 @noThrow void nativeSetShortcuts(void* surface, bool on);
-@noThrow bool btrcShimWindowSupportsMode(struct BtrcShimWindow* window, int mode);
+@noThrow bool supportsWindowMode(struct BtrcShimWindow* window, int mode, bool nativeGrab);
+@noThrow bool activeWindowMode(struct BtrcShimWindow* window, int mode, bool nativeGrab);
+@noThrow bool btrcShimWindowShowsPictures(struct BtrcShimWindow* window);
+@noThrow void* nativeWindowSurface(struct BtrcShimWindow* window);
+@noThrow void* nativeTopLevel(struct BtrcShimWindow* window);
+
+@noThrow
+bool btrcShimWindowSupportsMode(struct BtrcShimWindow* window, int mode) {
+	return supportsWindowMode(window, mode, btrcShimWindowShowsPictures(window));
+}
+
+@noThrow
+bool btrcShimWindowModeActive(struct BtrcShimWindow* window, int mode) {
+	return activeWindowMode(window, mode, window->keyboardGrab);
+}
+
 @noThrow void requestWindowMode(struct BtrcShimWindow* window, int mode, bool on);
 
 // On X11 the GDK toplevel owns the grab.
 @noThrow
-void gtkRequestWindowMode(struct BtrcShimWindow* window, int mode, bool on, void* surface) {
+void btrcShimWindowRequestMode(struct BtrcShimWindow* window, int mode, bool on) {
+	void* surface = nativeWindowSurface(window);
 	if (mode == BTRC_SHIM_WINDOW_MODE_KEYBOARD_GRAB && window->modes == null && surface != null && btrcShimWindowSupportsMode(window, mode)) {
 		if (on == window->keyboardGrab) { return; }
 		window->keyboardGrabAsked = true;
@@ -159,7 +189,7 @@ void syncChromeFromAllocation(struct BtrcShimWindow* window) {
 // A live Wayland surface can blank if its size request is changed for
 // measurement. Probe only before mapping, then follow the real allocation.
 @noThrow
-void sizeWindow(struct BtrcShimWindow* window, int width, int height) {
+void btrcShimWindowSetSize(struct BtrcShimWindow* window, int width, int height) {
 	if (window == null || width <= 0 || height <= 0) { return; }
 	bool mapped = window->mapped || gtk_widget_get_mapped(window->window);
 	if (mapped) {
@@ -253,4 +283,497 @@ char* readClipboardText(void* display) {
 	char* text = read->text;
 	free(read);
 	return text;
+}
+
+@noThrow void* gdk_display_get_default();
+@noThrow void* gdk_display_get_clipboard(void* display);
+@noThrow void gdk_clipboard_set_text(void* clipboard, const char* text);
+@noThrow bool nativeClipboardHasText(void* display);
+
+@noThrow
+bool btrcShimSetClipboardText(const char* text) {
+	void* display = gdk_display_get_default();
+	if (display == null || text == null) { return false; }
+	gdk_clipboard_set_text(gdk_display_get_clipboard(display), text);
+	return true;
+}
+
+@noThrow
+bool btrcShimHasClipboardText() {
+	void* display = gdk_display_get_default();
+	return display != null && nativeClipboardHasText(display);
+}
+
+@noThrow
+char* btrcShimGetClipboardText() { return readClipboardText(gdk_display_get_default()); }
+
+@noThrow void gtk_window_present(void* widget);
+@noThrow void gtk_window_set_transient_for(void* widget, void* parent);
+@noThrow void gtk_window_set_modal(void* widget, bool modal);
+@noThrow void gtk_widget_set_visible(void* widget, bool visible);
+@noThrow bool gtk_widget_get_visible(void* widget);
+@noThrow void gtk_window_set_title(void* widget, const char* title);
+@noThrow const char* gtk_window_get_title(void* widget);
+@noThrow void gtk_im_context_reset(void* input);
+@noThrow const unsigned char* keepWindowPicture(unsigned char** saved, int* keptWidth, int* keptHeight,
+		const unsigned char* pixels, int width, int height);
+@noThrow void btrcGtkCanvasSetPicture(void* canvas, const unsigned char* pixels, int width, int height);
+
+@noThrow
+bool btrcShimWindowShow(struct BtrcShimWindow* window) {
+	gtk_window_present(nativeTopLevel(window));
+	return true;
+}
+
+@noThrow
+bool btrcShimWindowPresentSheet(struct BtrcShimWindow* window, struct BtrcShimWindow* parent) {
+	if (parent != null) {
+		gtk_window_set_transient_for(nativeTopLevel(window), nativeTopLevel(parent));
+		gtk_window_set_modal(nativeTopLevel(window), true);
+	}
+	return btrcShimWindowShow(window);
+}
+
+@noThrow
+bool btrcShimWindowHide(struct BtrcShimWindow* window) {
+	gtk_widget_set_visible(window->window, false);
+	return true;
+}
+
+@noThrow
+bool btrcShimWindowIsHidden(struct BtrcShimWindow* window) { return !gtk_widget_get_visible(window->window); }
+
+@noThrow
+void btrcShimWindowSetTitle(struct BtrcShimWindow* window, const char* title) {
+	gtk_window_set_title(nativeTopLevel(window), title);
+}
+
+@noThrow
+void btrcShimWindowSetMinimumSize(struct BtrcShimWindow* window, int width, int height) {
+	window->minimumWidth = width;
+	window->minimumHeight = height;
+	gtk_widget_set_size_request(window->content, width, height);
+}
+
+@noThrow
+void btrcShimWindowClearComposition(struct BtrcShimWindow* window) {
+	gtk_im_context_reset(window->input);
+}
+
+@noThrow
+void btrcShimWindowShowPicture(struct BtrcShimWindow* window, const unsigned char* pixels, int width, int height) {
+	const unsigned char* image = keepWindowPicture(&window->picture, &window->pictureWidth,
+		&window->pictureHeight, pixels, width, height);
+	btrcGtkCanvasSetPicture(window->content, image, width, height);
+}
+
+@noThrow void* firstWindow();
+@noThrow void* nextWindow(void* link);
+@noThrow struct BtrcShimWindow* listedWindow(void* link);
+@noThrow int strcmp(const char* left, const char* right);
+
+@noThrow
+struct BtrcShimWindow* windowWithId(unsigned int id) {
+	for (void* link = firstWindow(); link != null; link = nextWindow(link)) {
+		struct BtrcShimWindow* window = listedWindow(link);
+		if (window->id == id) { return window; }
+	}
+	return null;
+}
+
+@noThrow
+unsigned int btrcShimWindowNamed(const char* title) {
+	if (title == null) { return 0U; }
+	for (void* link = firstWindow(); link != null; link = nextWindow(link)) {
+		struct BtrcShimWindow* window = listedWindow(link);
+		const char* candidate = gtk_window_get_title(nativeTopLevel(window));
+		if (candidate != null && strcmp(candidate, title) == 0) { return window->id; }
+	}
+	return 0U;
+}
+
+@noThrow
+bool btrcShimApplicationActivate() {
+	bool activated = false;
+	for (void* link = firstWindow(); link != null; link = nextWindow(link)) {
+		struct BtrcShimWindow* window = listedWindow(link);
+		if (window != null && window->window != null && !btrcShimWindowIsHidden(window)) {
+			btrcShimWindowShow(window);
+			activated = true;
+		}
+	}
+	return activated;
+}
+
+@noThrow void* gtk_widget_get_display(void* widget);
+@noThrow double gdk_surface_get_scale(void* surface);
+@noThrow void* gdk_display_get_monitor_at_surface(void* display, void* surface);
+@noThrow int gdk_monitor_get_refresh_rate(void* monitor);
+@noThrow void* gdk_display_get_monitors(void* display);
+@noThrow unsigned int g_list_model_get_n_items(void* model);
+@noThrow void* g_list_model_get_item(void* model, unsigned int index);
+@noThrow void g_object_unref(void* value);
+@noThrow int displayRate(int millihertz);
+@noThrow void setDisplayActive(struct BtrcShimWindow* window, bool* linked, bool active);
+
+@noThrow
+double btrcShimWindowPixelDensity(struct BtrcShimWindow* window) {
+	void* surface = nativeWindowSurface(window);
+	return surface == null ? 1.0 : gdk_surface_get_scale(surface);
+}
+
+@noThrow
+void* monitorOf(struct BtrcShimWindow* window) {
+	void* surface = nativeWindowSurface(window);
+	return surface == null ? null : gdk_display_get_monitor_at_surface(gtk_widget_get_display(window->window), surface);
+}
+
+@noThrow
+int btrcShimWindowRefreshRateMillihertz(struct BtrcShimWindow* window) {
+	void* monitor = monitorOf(window);
+	return displayRate(monitor == null ? 0 : gdk_monitor_get_refresh_rate(monitor));
+}
+
+// Monitor IDs are one-based. Zero means the window has no display yet.
+@noThrow
+long long btrcShimWindowDisplayId(struct BtrcShimWindow* window) {
+	void* monitor = monitorOf(window);
+	if (monitor == null) { return 0LL; }
+	void* monitors = gdk_display_get_monitors(gtk_widget_get_display(window->window));
+	unsigned int count = g_list_model_get_n_items(monitors);
+	for (unsigned int index = 0U; index < count; index++) {
+		void* candidate = g_list_model_get_item(monitors, index);
+		if (candidate == null) { continue; }
+		bool found = candidate == monitor;
+		g_object_unref(candidate);
+		if (found) { return (long long)index + 1LL; }
+	}
+	return 0LL;
+}
+
+@noThrow
+void btrcShimWindowSetDisplayFrameActive(struct BtrcShimWindow* window, bool active) {
+	if (window != null) { setDisplayActive(window, &window->linked, active); }
+}
+
+// The shared queue reserves the same slot for an event and its optional text.
+// Keep the text alive until the next poll. Never free or duplicate it under
+// the queue lock, which is shared with cross-thread wake notifications.
+struct GtkEventInbox {
+	void* lock;
+	void* pending;
+	struct BtrcShimEvent* events;
+	size_t capacity;
+	char* takenText;
+};
+
+@noThrow void g_mutex_lock(void* lock);
+@noThrow void g_mutex_unlock(void* lock);
+@noThrow char* g_strdup(const char* text);
+@noThrow void g_main_context_wakeup(void* context);
+@noThrow bool g_main_context_pending(void* context);
+@noThrow bool g_main_context_iteration(void* context, bool wait);
+@noThrow int reserveWindowEvent(void* pending, char* copy);
+@noThrow int takeWindowEvent(void* pending, char** taken);
+@noThrow int pop(struct BtrcShimEvent* out);
+@noThrow int runPollers();
+
+@noThrow
+bool pushGtkEvent(struct GtkEventInbox* inbox, const struct BtrcShimEvent* event, const char* text) {
+	char* copy = text == null ? null : g_strdup(text);
+	struct BtrcShimEvent payload = *event;
+	payload.text = null;
+	Span<struct BtrcShimEvent> slots = Span(inbox->events, inbox->capacity);
+	g_mutex_lock(inbox->lock);
+	int slot = reserveWindowEvent(inbox->pending, copy);
+	if (slot >= 0) { slots.trySet((size_t)slot, payload); }
+	g_mutex_unlock(inbox->lock);
+	if (slot < 0) { g_free(copy); }
+	g_main_context_wakeup(null);
+	return slot >= 0;
+}
+
+@noThrow
+int popGtkEvent(struct GtkEventInbox* inbox, struct BtrcShimEvent* out) {
+	g_free(inbox->takenText);
+	Span<struct BtrcShimEvent> slots = Span(inbox->events, inbox->capacity);
+	g_mutex_lock(inbox->lock);
+	int slot = takeWindowEvent(inbox->pending, &inbox->takenText);
+	if (slot >= 0) {
+		struct BtrcShimEvent empty = {};
+		*out = slots.getOr((size_t)slot, empty);
+	}
+	g_mutex_unlock(inbox->lock);
+	if (slot < 0) { return 0; }
+	out->text = inbox->takenText;
+	return 1;
+}
+
+@noThrow
+int btrcShimPollEvent(struct BtrcShimEvent* out) {
+	for (int step = 0; step < 64 && g_main_context_pending(null); step++) {
+		g_main_context_iteration(null, false);
+	}
+	runPollers();
+	return pop(out);
+}
+
+@noThrow struct BtrcShimWindow* allocateWindow();
+@noThrow void registerWindow(struct BtrcShimWindow* window);
+@noThrow void unregisterWindow(struct BtrcShimWindow* window);
+@noThrow void connectControllers(struct BtrcShimWindow* window);
+@noThrow void connectSurface(struct BtrcShimWindow* window);
+@noThrow void btrcGtkFail(const char* reason);
+@noThrow void* adw_window_new();
+@noThrow void* windowColumn();
+@noThrow void* adw_header_bar_new();
+@noThrow void* adw_toast_overlay_new();
+@noThrow void* btrcGtkCanvasNew();
+@noThrow void* GTK_BOX(void* widget);
+@noThrow void* ADW_TOAST_OVERLAY(void* widget);
+@noThrow void* ADW_WINDOW(void* widget);
+@noThrow void gtk_box_append(void* box, void* widget);
+@noThrow void gtk_widget_add_css_class(void* widget, const char* name);
+@noThrow void gtk_widget_set_hexpand(void* widget, bool expand);
+@noThrow void gtk_widget_set_vexpand(void* widget, bool expand);
+@noThrow void gtk_widget_set_focusable(void* widget, bool focusable);
+@noThrow void adw_toast_overlay_set_child(void* overlay, void* widget);
+@noThrow void adw_window_set_content(void* window, void* widget);
+@noThrow void* gtk_im_multicontext_new();
+@noThrow void gtk_widget_realize(void* widget);
+@noThrow void gtk_im_context_set_client_widget(void* input, void* widget);
+@noThrow void btrcGtkAttachMenuBar(struct BtrcShimWindow* window);
+
+@noThrow
+void buildWindowContent(struct BtrcShimWindow* window) {
+	void* column = windowColumn();
+	gtk_widget_add_css_class(column, "btrc-content");
+	window->header = adw_header_bar_new();
+	gtk_box_append(GTK_BOX(column), window->header);
+	window->content = btrcGtkCanvasNew();
+	gtk_widget_add_css_class(window->content, "btrc-canvas");
+	gtk_widget_set_hexpand(window->content, true);
+	gtk_widget_set_vexpand(window->content, true);
+	gtk_widget_set_focusable(window->content, true);
+	window->toasts = adw_toast_overlay_new();
+	adw_toast_overlay_set_child(ADW_TOAST_OVERLAY(window->toasts), window->content);
+	gtk_widget_set_vexpand(window->toasts, true);
+	gtk_box_append(GTK_BOX(column), window->toasts);
+	adw_window_set_content(ADW_WINDOW(window->window), column);
+}
+
+@noThrow
+struct BtrcShimWindow* btrcShimWindowCreate(const char* title, int width, int height) {
+	struct BtrcShimWindow* window = allocateWindow();
+	if (window == null) {
+		btrcGtkFail("out of memory");
+		return null;
+	}
+	window->width = width;
+	window->height = height;
+	window->window = adw_window_new();
+	// Let the content determine the minimum instead of Adwaita's 360 by 200.
+	gtk_widget_set_size_request(window->window, 1, 1);
+	gtk_widget_add_css_class(window->window, "btrc-surface");
+	btrcShimWindowSetTitle(window, title);
+	buildWindowContent(window);
+	window->input = gtk_im_multicontext_new();
+	connectControllers(window);
+	gtk_widget_realize(window->window);
+	btrcShimWindowSetSize(window, width, height);
+	gtk_im_context_set_client_widget(window->input, window->content);
+	connectSurface(window);
+	registerWindow(window);
+	btrcGtkAttachMenuBar(window);
+	return window;
+}
+
+@noThrow void btrcGtkForgetWindowMenus(struct BtrcShimWindow* window);
+@noThrow void gtk_widget_remove_tick_callback(void* widget, unsigned int id);
+@noThrow void g_signal_handlers_disconnect_by_data(void* instance, struct BtrcShimWindow* window);
+@noThrow void btrcWaylandModesFree(struct BtrcWaylandModes* modes);
+@noThrow void releaseHeldCursor(struct BtrcShimWindow* window);
+@noThrow void releaseCursorPicture(struct BtrcShimWindow* window);
+@noThrow void btrcShimWindowBeginPlacement(struct BtrcShimWindow* window);
+@noThrow void btrcShimWindowEndPlacement(struct BtrcShimWindow* window);
+@noThrow void btrcGtkDestroySurface(struct BtrcShimWindow* window);
+@noThrow void gtk_window_destroy(void* window);
+
+@noThrow
+void btrcShimWindowDestroy(struct BtrcShimWindow* window) {
+	if (window == null) { return; }
+	unregisterWindow(window);
+	btrcGtkForgetWindowMenus(window);
+	window->linked = false;
+	if (window->tick != 0U) { gtk_widget_remove_tick_callback(window->content, window->tick); }
+	window->tick = 0U;
+	if (window->kineticTick != 0U) { gtk_widget_remove_tick_callback(window->content, window->kineticTick); }
+	g_signal_handlers_disconnect_by_data(window->window, window);
+	g_signal_handlers_disconnect_by_data(window->content, window);
+	g_signal_handlers_disconnect_by_data(window->input, window);
+	void* surface = nativeWindowSurface(window);
+	if (surface != null) {
+		g_signal_handlers_disconnect_by_data(surface, window);
+		if (window->keyboardGrab) { nativeSetShortcuts(surface, false); }
+	}
+	btrcWaylandModesFree(window->modes);
+	releaseHeldCursor(window);
+	// Detach every control before destroying the surface it references.
+	btrcShimWindowBeginPlacement(window);
+	btrcShimWindowEndPlacement(window);
+	btrcGtkDestroySurface(window);
+	gtk_im_context_set_client_widget(window->input, null);
+	g_object_unref(window->input);
+	releaseCursorPicture(window);
+	free(window->picture);
+	gtk_window_destroy(nativeTopLevel(window));
+	free(window);
+}
+
+@noThrow void* gtk_window_get_focus(void* window);
+@noThrow bool GTK_IS_TEXT(void* widget);
+@noThrow bool GTK_IS_TEXT_VIEW(void* widget);
+@noThrow bool insideEntry(void* widget);
+@noThrow void btrcGtkCanvasSettle(void* canvas);
+@noThrow void* pickControl(void* canvas, double x, double y);
+@noThrow void* gtk_widget_get_parent(void* widget);
+@noThrow bool GTK_IS_BUTTON(void* widget);
+@noThrow bool gtk_widget_is_sensitive(void* widget);
+@noThrow bool gtk_widget_activate(void* widget);
+
+@noThrow
+int btrcShimAutomationTextFocused(unsigned int id) {
+	struct BtrcShimWindow* window = windowWithId(id);
+	if (window == null) { return 0; }
+	void* focus = gtk_window_get_focus(nativeTopLevel(window));
+	return focus != null && (GTK_IS_TEXT(focus) || GTK_IS_TEXT_VIEW(focus) || insideEntry(focus)) ? 1 : 0;
+}
+
+@noThrow
+bool nativeClickButton(struct BtrcShimWindow* window, double x, double y) {
+	btrcGtkCanvasSettle(window->content);
+	void* hit = pickControl(window->content, x, y);
+	while (hit != null && hit != window->content) {
+		if (GTK_IS_BUTTON(hit)) {
+			if (gtk_widget_is_sensitive(hit)) { gtk_widget_activate(hit); }
+			return true;
+		}
+		hit = gtk_widget_get_parent(hit);
+	}
+	return false;
+}
+
+@noThrow void* gtk_widget_get_cursor(void* widget);
+@noThrow void gtk_widget_set_cursor(void* widget, void* cursor);
+@noThrow void gtk_widget_set_cursor_from_name(void* widget, const char* name);
+@noThrow void* gdk_cursor_new_from_name(const char* name, void* fallback);
+@noThrow void* g_object_ref(void* value);
+@noThrow void* g_bytes_new(const void* data, size_t length);
+@noThrow void g_bytes_unref(void* bytes);
+@noThrow void* rgbaTexture(int width, int height, void* bytes, size_t stride);
+@noThrow void* pictureCursor(struct BtrcShimWindow* window);
+
+// Pointer lock hides the cursor. Remember any replacement until unlock.
+// Retain first in case the replacement is the same cursor.
+@noThrow
+void holdCursor(struct BtrcShimWindow* window, void* cursor) {
+	void* retained = cursor == null ? null : g_object_ref(cursor);
+	releaseHeldCursor(window);
+	window->heldCursor = retained;
+}
+
+@noThrow
+void hidePointer(void* owner, bool hidden) {
+	struct BtrcShimWindow* window = (struct BtrcShimWindow*)owner;
+	if (hidden == window->pointerHidden) { return; }
+	window->pointerHidden = hidden;
+	if (hidden) {
+		holdCursor(window, gtk_widget_get_cursor(window->content));
+		gtk_widget_set_cursor_from_name(window->content, "none");
+	} else {
+		gtk_widget_set_cursor(window->content, window->heldCursor);
+		releaseHeldCursor(window);
+	}
+}
+
+@noThrow
+void installCursor(struct BtrcShimWindow* window, void* cursor) {
+	if (window->pointerHidden) { holdCursor(window, cursor); }
+	else { gtk_widget_set_cursor(window->content, cursor); }
+	if (cursor != null) { g_object_unref(cursor); }
+}
+
+@noThrow
+void btrcShimWindowSetCursor(struct BtrcShimWindow* window, int cursor) {
+	releaseCursorPicture(window);
+	installCursor(window, gdk_cursor_new_from_name(cursorName(cursor), null));
+}
+
+// ToolkitWindow has already validated both dimensions and the RGBA source.
+@noThrow
+void nativePixelCursor(struct BtrcShimWindow* window, const unsigned char* rgba, int width, int height,
+		int hotX, int hotY, double scale) {
+	size_t stride = (size_t)width * (size_t)4;
+	void* bytes = g_bytes_new(rgba, stride * (size_t)height);
+	void* texture = rgbaTexture(width, height, bytes, stride);
+	g_bytes_unref(bytes);
+	releaseCursorPicture(window);
+	window->cursorPicture = texture;
+	window->cursorScale = scale;
+	window->cursorHotX = hotX;
+	window->cursorHotY = hotY;
+	installCursor(window, pictureCursor(window));
+}
+
+struct WindowKeys;
+@noThrow bool dialogShown(struct BtrcShimWindow* window);
+@noThrow unsigned int gdk_key_event_get_layout(void* event);
+@noThrow unsigned int gdk_keyval_to_lower(unsigned int key);
+@noThrow unsigned int gdk_keyval_to_unicode(unsigned int key);
+@noThrow bool gdk_display_translate_key(void* display, unsigned int keycode, unsigned int state, int layout,
+		unsigned int* key, int* group, int* level, void* consumed);
+@noThrow bool gtk_im_context_filter_keypress(void* input, void* event);
+@noThrow void gtk_im_context_get_preedit_string(void* input, char** text, void* attributes, int* cursor);
+@noThrow int g_unichar_to_utf8(unsigned int character, char* text);
+@noThrow bool keyTypesText(unsigned int character, bool chord);
+@noThrow void pushWindowKey(struct BtrcShimWindow* window, const struct WindowKeys* keys, unsigned int key,
+		unsigned int base, unsigned int physical, bool down, bool repeat);
+@noThrow void pushWindowText(struct BtrcShimWindow* window, const char* text, bool editing, int cursor);
+
+@noThrow
+unsigned int unshiftedKey(struct BtrcShimWindow* window, void* event, unsigned int keycode) {
+	if (event == null) { return 0U; }
+	unsigned int key = 0U;
+	void* display = gtk_widget_get_display(window->window);
+	int layout = (int)gdk_key_event_get_layout(event);
+	if (!gdk_display_translate_key(display, keycode, 0U, layout, &key, null, null, null)) { return 0U; }
+	return gdk_keyval_to_lower(key);
+}
+
+// Queue the key before the input method can commit its text. Both edges
+// reach the input method, but only an unhandled press can type directly.
+@noThrow
+bool handleKey(struct BtrcShimWindow* window, const struct WindowKeys* keys, void* event, unsigned int key,
+		unsigned int keycode, bool down, bool chord, unsigned int* modifiers, unsigned int state) {
+	if (dialogShown(window)) { return false; }
+	*modifiers = state;
+	pushWindowKey(window, keys, gdk_keyval_to_lower(key), unshiftedKey(window, event, keycode), keycode, down, false);
+	if (event == null || gtk_im_context_filter_keypress(window->input, event) || !down) { return true; }
+	unsigned int character = gdk_keyval_to_unicode(key);
+	if (keyTypesText(character, chord)) {
+		char text[8] = {};
+		Span<char> bytes = Span(text);
+		int count = g_unichar_to_utf8(character, text);
+		if (count > 0 && bytes.trySet((size_t)count, (char)0)) { pushWindowText(window, text, false, 0); }
+	}
+	return true;
+}
+
+@noThrow
+void preeditChanged(struct BtrcShimWindow* window, void* input) {
+	char* text = null;
+	int cursor = 0;
+	gtk_im_context_get_preedit_string(input, &text, null, &cursor);
+	pushWindowText(window, text, true, cursor);
+	g_free(text);
 }

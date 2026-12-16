@@ -7,17 +7,21 @@ import ../generated/ast/Node.btrc;
 import ../syntax/Identity.btrc;
 import ./HostedAbi.btrc;
 import ./Models.btrc;
+import ../frontend/Protected.btrc;
 import ./Types.btrc;
 
 class UnsafeSource {
 	private Analyzed analyzed;
 	private HostedAbiRepository hostedAbi;
 	private string sdkDirectory;
+	private bool unsafeEnabled;
+	private ProtectedSource protection = ProtectedSource();
 	private int stdlibLineCount;
 	private Vector<FeLine> userLines;
 	private FeSourcePathPolicy? paths = null;
 
-	public UnsafeSource(Analyzed analyzed, HostedAbiRepository hostedAbi, string sdkDirectory, int stdlibLineCount, Vector<FeLine> userLines) {
+	public UnsafeSource(Analyzed analyzed, HostedAbiRepository hostedAbi, string sdkDirectory, int stdlibLineCount, Vector<FeLine> userLines, bool unsafeEnabled) {
+		self.unsafeEnabled = unsafeEnabled;
 		self.analyzed = analyzed;
 		self.hostedAbi = hostedAbi;
 		self.sdkDirectory = sdkDirectory;
@@ -25,16 +29,19 @@ class UnsafeSource {
 		self.userLines = userLines;
 	}
 
-	private bool inStandardLibrary(Node owner) {
+	private string declaringFile(Node owner) {
+		int index = owner.line - self.stdlibLineCount - 1;
+		if (index < 0 || index >= self.userLines.length) { return ""; }
+		return self.userLines.get(index).sourceFile;
+	}
+
+	private bool inStandardLibrary(Node owner, string file) {
 		if (self.hostedAbi.compilerStdlibNode(owner)) { return true; }
 		if (owner.line <= 0) { return false; }
 		if (owner.line <= self.stdlibLineCount) { return true; }
 		/* The hosted marker deliberately excludes the entry file. A direct
 		 * compile of an SDK module must still enforce the library rule. */
-		int index = owner.line - self.stdlibLineCount - 1;
-		if (self.sdkDirectory.isEmpty() || index >= self.userLines.length) { return false; }
-		string file = self.userLines.get(index).sourceFile;
-		if (file.isEmpty()) { return false; }
+		if (self.sdkDirectory.isEmpty() || file.isEmpty()) { return false; }
 		FeSourcePathPolicy? paths = self.paths;
 		if (paths == null) { paths = FeSourcePathPolicy(); self.paths = paths; }
 		return FeSourcePathPolicy.rootOwns(paths.identity(file), paths.identity(self.sdkDirectory));
@@ -56,7 +63,10 @@ class UnsafeSource {
 		bool marked = false;
 		for dec in target.decorators() {
 			if (dec.name != "unsafe") { continue; }
-			if (self.inStandardLibrary(owner)) { FeDiagnosticSources.fail("@unsafe is forbidden in the standard library", dec.line, dec.col); }
+			string file = self.declaringFile(owner);
+			if (self.inStandardLibrary(owner, file)) { FeDiagnosticSources.fail("@unsafe is forbidden in the standard library", dec.line, dec.col); }
+			if (self.protection.contains(file)) { FeDiagnosticSources.fail("@unsafe is forbidden in protected code", dec.line, dec.col); }
+			if (!self.unsafeEnabled) { FeDiagnosticSources.fail("@unsafe requires --unsafe", dec.line, dec.col); }
 			if (!UnsafeSource.allowedTarget(owner, target)) {
 				FeDiagnosticSources.fail("@unsafe applies only to functions and methods", dec.line, dec.col);
 			}
@@ -76,10 +86,24 @@ class UnsafeSource {
 		return SemanticTypeSystem.rawPointerValue(resolved, self.analyzed);
 	}
 
+	// Binding projection permits ABI types only. It cannot grant an unsafe
+	// callable to a generated wrapper or a declaration read from a header.
+	private class void checkBinding(Node node) {
+		if (node.decoratorsStorage == null) { return; }
+		for dec in node.decorators() {
+			if (dec.name == "unsafe") { FeDiagnosticSources.fail("@unsafe is forbidden in protected code", dec.line, dec.col); }
+		}
+	}
+
 	public void validate(Node program) {
 		Vector<Node> pending = [];
 		for owner in program.declarations() {
-			if (self.analyzed.bindingOwner(owner)) { continue; }
+			if (self.analyzed.bindingOwner(owner)) {
+				UnsafeSource.checkBinding(owner);
+				for member in owner.members() { UnsafeSource.checkBinding(member); }
+				for method in owner.methods() { UnsafeSource.checkBinding(method); }
+				continue;
+			}
 			if (owner.name == "unsafe" && (owner.kind == NK_ANNOTATION_DECL || (owner.kind == NK_CLASS_DECL && owner.isAspect))) {
 				FeDiagnosticSources.fail("Cannot redeclare built-in annotation @unsafe", owner.line, owner.col);
 			}

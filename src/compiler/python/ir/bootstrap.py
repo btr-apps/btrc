@@ -29,6 +29,24 @@ def prepare_bootstrap_provider(module: IRModule, imports: tuple[str, ...] = (), 
     ):
         raise CodegenError(_DEPENDENCY)
     constants = {item.name for enum in module.enum_defs for item in enum.values}
+    # Typed atomics are compiler intrinsics. A C function with a matching
+    # name has no lowering certificate and remains an ordinary dependency.
+    atomic_types = any(enum.atomic_payload for enum in module.enum_defs)
+    atomic_targets = {}
+    if atomic_types:
+        # Initialization is allowed before publication, never in realtime code.
+        # Keep the compiler's realtime allowlist unchanged.
+        atomic_targets.update(module.realtime_intrinsic_targets)
+        atomic_targets["atomic_init"] = "Atomic.init"
+        constants.update(
+            (
+                "memory_order_relaxed",
+                "memory_order_acquire",
+                "memory_order_release",
+                "memory_order_acq_rel",
+                "memory_order_seq_cst",
+            )
+        )
     allowed = defined | required
     calls = TopologicalSorter()
     uses_memory = False
@@ -44,6 +62,12 @@ def prepare_bootstrap_provider(module: IRModule, imports: tuple[str, ...] = (), 
                     continue
                 if not isinstance(node.callee, str) or node.helper_ref:
                     raise CodegenError(_DEPENDENCY)
+                if (
+                    atomic_types
+                    and node.realtime_provenance.startswith("Atomic.")
+                    and atomic_targets.get(node.callee) == node.realtime_provenance
+                ):
+                    continue
                 # The compiler emits this terminal instruction for a failed
                 # realtime span bound. It has no host or runtime dependency.
                 if (
@@ -86,5 +110,7 @@ def prepare_bootstrap_provider(module: IRModule, imports: tuple[str, ...] = (), 
     # here, since that seam refers to the providers being compiled.
     for header in ("stddef.h", "stdint.h", "stdbool.h", "limits.h"):
         module.preprocessor_decls.append(IRInclude(header))
+    if atomic_types:
+        module.preprocessor_decls.append(IRInclude("stdatomic.h"))
     if uses_memory:
         module.preprocessor_decls.append(IRInclude("string.h"))

@@ -6,7 +6,6 @@
 @noThrow void* realloc(void* ptr, size_t bytes);
 @noThrow void free(void* ptr);
 @noThrow char* strdup(const char* text);
-@noThrow char* androidReadPath(void* env, void* method, int id, int index);
 
 @noThrow int strcmp(const char* left, const char* right);
 @noThrow int setenv(const char* name, const char* value, int overwrite);
@@ -14,8 +13,8 @@
 @noThrow int androidRunMain(int argc, char** argv);
 @noThrow unsigned long long androidWallTime();
 @noThrow bool androidWaitUntil(unsigned long long deadline);
-@noThrow bool btrcAndroidPublish(const struct BtrcShimEvent* events, unsigned int count, const char* text, bool touch);
-@noThrow bool btrcAndroidPush(const struct BtrcShimEvent* event, const char* text);
+@noThrow unsigned long long btrcShimTicksNS();
+@noThrow void btrcAndroidViewsFlush();
 @noThrow void btrcAndroidFail(const char* message);
 @noThrow void btrcAndroidFlushPlacement(struct BtrcShimWindow* window);
 @noThrow int androidCreateControl(int kind, unsigned int id, const char* text, const char* more, bool flag);
@@ -24,10 +23,117 @@
 @noThrow bool androidSendItems(struct BtrcShimControl* control);
 @noThrow struct BtrcShimWindow** androidWindows();
 @noThrow void androidReadPixelSize(struct BtrcShimWindow* window, int* size);
-@noThrow bool btrcShimWindowDrawControls(struct BtrcShimWindow* window, unsigned char* pixels, int width, int height);
+@noThrow bool androidAttached();
 @noThrow double btrcAndroidDensity();
 
 enum { ANDROID_MAX_CONTACTS = 32 };
+
+// The shared queue owns ring indices and copied text. The Android host owns
+// the fixed event storage, the condition variable and the application filter.
+struct AndroidQueueState {
+	struct BtrcShimEvent* events;
+	size_t capacity;
+	const unsigned int* count;
+	unsigned long serial;
+};
+
+struct AndroidEventBatch {
+	const struct BtrcShimEvent* events;
+	unsigned int count;
+};
+
+@noThrow struct AndroidQueueState* androidQueueState();
+@noThrow void androidQueueLock();
+@noThrow void androidQueueUnlock();
+@noThrow void androidNotify();
+@noThrow bool androidAccepts(const struct BtrcShimEvent* event);
+@noThrow bool androidEnqueue(const struct AndroidEventBatch* batch, const char* text, bool touch);
+@noThrow int androidPop(struct BtrcShimEvent* event);
+@noThrow int androidQueued(unsigned int first, unsigned int last);
+@noThrow void androidDiscard(unsigned int user);
+
+@noThrow
+bool shimEventAllowed(const struct AndroidEventBatch* batch, unsigned int index) {
+	if (index >= batch->count) { return false; }
+	return androidAccepts(batch->events + index);
+}
+
+@noThrow
+struct BtrcShimEvent androidEventAt(unsigned int slot) {
+	struct AndroidQueueState* queue = androidQueueState();
+	Span<struct BtrcShimEvent> events = Span(queue->events, queue->capacity);
+	struct BtrcShimEvent empty = {};
+	return events.getOr((size_t)slot, empty);
+}
+
+@noThrow
+void androidStoreEvent(unsigned int slot, struct BtrcShimEvent event) {
+	struct AndroidQueueState* queue = androidQueueState();
+	Span<struct BtrcShimEvent> events = Span(queue->events, queue->capacity);
+	events.trySet((size_t)slot, event);
+}
+
+@noThrow
+void shimWriteEvent(unsigned int slot, const struct AndroidEventBatch* batch, unsigned int index, bool stamp) {
+	Span<const struct BtrcShimEvent> events = Span(batch->events, (size_t)batch->count);
+	struct BtrcShimEvent empty = {};
+	struct BtrcShimEvent event = events.getOr((size_t)index, empty);
+	if (stamp && event.timestampNs == 0ULL) { event.timestampNs = btrcShimTicksNS(); }
+	event.text = null;
+	androidStoreEvent(slot, event);
+}
+
+@noThrow
+void shimReadEvent(unsigned int slot, struct BtrcShimEvent* output, const char* text) {
+	*output = androidEventAt(slot);
+	output->text = text;
+}
+
+@noThrow
+unsigned int shimEventType(unsigned int slot) { return androidEventAt(slot).type; }
+
+@noThrow
+unsigned int shimEventWindow(unsigned int slot) { return androidEventAt(slot).window; }
+
+@noThrow
+void shimShiftEvent(unsigned int from, unsigned int to) { androidStoreEvent(to, androidEventAt(from)); }
+
+@noThrow
+bool androidPublish(const struct BtrcShimEvent* events, unsigned int count, const char* text, bool touch) {
+	struct AndroidEventBatch batch = {};
+	batch.events = events;
+	batch.count = count;
+	androidQueueLock();
+	bool queued = androidEnqueue(&batch, text, touch);
+	if (queued || !touch) {
+		struct AndroidQueueState* queue = androidQueueState();
+		queue->serial++;
+		androidNotify();
+	}
+	androidQueueUnlock();
+	return queued;
+}
+
+@noThrow
+bool btrcAndroidPush(const struct BtrcShimEvent* event, const char* text) {
+	return androidPublish(event, 1U, text, false);
+}
+
+@noThrow
+int btrcAndroidQueued(unsigned int firstType, unsigned int lastType) {
+	androidQueueLock();
+	int found = androidQueued(firstType, lastType);
+	androidQueueUnlock();
+	return found;
+}
+
+@noThrow
+void btrcAndroidQueueFlush() {
+	androidQueueLock();
+	androidDiscard(BTRC_SHIM_EVENT_USER);
+	androidQueueUnlock();
+}
+
 
 @noThrow
 const char* androidLabel(const char* label, const char* fallback) {
@@ -122,38 +228,76 @@ void androidTouchFrame(int window, const int* ids, const float* positions, int c
 		event.touchRemaining = (unsigned int)(count - i - 1);
 		events[i] = event;
 	}
-	btrcAndroidPublish(events, (unsigned int)count, null, true);
+	androidPublish(events, (unsigned int)count, null, true);
 }
 
 @noThrow int androidPixelBytes(int width, int height);
 
+@noThrow bool androidSendCursor(int id, const unsigned char* rgba, int bytes, int width, int height, int hotX, int hotY, double scale);
+@noThrow bool androidDrawControls(int id, unsigned char* pixels, int width, int height, int length);
+@noThrow unsigned char* androidRasterize(const char* text, double pixelSize, bool bold, int lineHeight, int* width, int* height);
+
 @noThrow
-int androidCursorBytes(int width, int height, double scale) {
-	if (width > 256 || height > 256 || !(scale > 0.0)) { return 0; }
-	return androidPixelBytes(width, height);
+bool btrcShimWindowSetPixelCursor(struct BtrcShimWindow* window, const unsigned char* rgba, int width, int height, int hotX, int hotY, double scale) {
+	if (window == null || !androidAttached()) { return false; }
+	int bytes = androidPixelBytes(width, height);
+	// A null picture restores the platform cursor, independent of the dimensions.
+	if (rgba != null && (bytes == 0 || width > 256 || height > 256 || !(scale > 0.0))) { return false; }
+	return androidSendCursor((int)window->id, rgba, bytes, width, height, hotX, hotY, scale);
 }
 
 @noThrow
-int androidReadDimension(const unsigned char* bytes) {
-	return (int)(((unsigned int)bytes[0] << 24) | ((unsigned int)bytes[1] << 16) |
-		((unsigned int)bytes[2] << 8) | (unsigned int)bytes[3]);
+bool btrcShimWindowDrawControls(struct BtrcShimWindow* window, unsigned char* pixels, int width, int height) {
+	int length = androidPixelBytes(width, height);
+	if (window == null || pixels == null || length == 0 || !androidAttached()) { return false; }
+	return androidDrawControls((int)window->id, pixels, width, height, length);
+}
+
+@noThrow
+unsigned char* btrcShimRasterizeText(const char* text, double pixelSize, bool bold, int lineHeight, int* width, int* height) {
+	if (text == null || width == null || height == null || !(pixelSize > 0.0)) {
+		btrcAndroidFail("invalid text run");
+		return null;
+	}
+	unsigned char* pixels = androidRasterize(text, pixelSize, bold, lineHeight, width, height);
+	if (pixels == null) { btrcAndroidFail("the text run cannot be drawn"); }
+	return pixels;
+}
+
+@noThrow
+void btrcShimFreePixels(unsigned char* pixels) { free(pixels); }
+
+@noThrow
+void btrcShimFree(char* text) { free(text); }
+
+@noThrow
+int androidReadDimension(Span<const unsigned char> bytes, size_t offset) {
+	unsigned int value = 0;
+	for (size_t i = 0; i < (size_t)4; i++) {
+		value = (value << 8) | (unsigned int)bytes.getOr(offset + i, (unsigned char)0);
+	}
+	return (int)value;
 }
 
 // Shim.rasterizeText returns two big-endian integers and one coverage byte per pixel.
 @noThrow
 unsigned char* androidTextMask(const unsigned char* raw, int length, int* width, int* height) {
 	if (length < 8) { return null; }
-	int w = androidReadDimension(raw);
-	int h = androidReadDimension(raw + 4);
+	Span<const unsigned char> run = Span(raw, (size_t)length);
+	int w = androidReadDimension(run, (size_t)0);
+	int h = androidReadDimension(run, (size_t)4);
 	int bytes = androidPixelBytes(w, h);
 	if (bytes == 0 || bytes / 4 > length - 8) { return null; }
 	unsigned char* pixels = (unsigned char*)malloc((size_t)bytes);
 	if (pixels == null) { return null; }
-	for (int i = 0; i < bytes; i += 4) {
-		pixels[i] = 255;
-		pixels[i + 1] = 255;
-		pixels[i + 2] = 255;
-		pixels[i + 3] = raw[8 + i / 4];
+	Span<unsigned char> rgba = Span(pixels, (size_t)bytes);
+	size_t coverage = 8;
+	for (size_t i = 0; i < rgba.length; i += (size_t)4) {
+		rgba.trySet(i, (unsigned char)255);
+		rgba.trySet(i + (size_t)1, (unsigned char)255);
+		rgba.trySet(i + (size_t)2, (unsigned char)255);
+		rgba.trySet(i + (size_t)3, run.getOr(coverage, (unsigned char)0));
+		coverage++;
 	}
 	*width = w;
 	*height = h;
@@ -166,17 +310,20 @@ unsigned char* androidBlackFrame(int width, int height) {
 	if (bytes == 0) { return null; }
 	unsigned char* pixels = (unsigned char*)calloc((size_t)1, (size_t)bytes);
 	if (pixels == null) { return null; }
-	for (int i = 0; i < bytes; i += 4) { pixels[i + 3] = 255; }
+	Span<unsigned char> rgba = Span(pixels, (size_t)bytes);
+	for (size_t i = 3; i < rgba.length; i += (size_t)4) { rgba.trySet(i, (unsigned char)255); }
 	return pixels;
 }
 
 @noThrow
 void androidComposite(unsigned char* pixels, const unsigned char* over, int length) {
-	for (int i = 0; i < length; i += 4) {
-		unsigned int uncovered = 255U - (unsigned int)over[i + 3];
-		for (int channel = i; channel < i + 4; channel++) {
-			unsigned int value = ((unsigned int)pixels[channel] * uncovered + 127U) / 255U;
-			pixels[channel] = (unsigned char)((unsigned int)over[channel] + value);
+	Span<unsigned char> dst = Span(pixels, (size_t)length);
+	Span<const unsigned char> src = Span(over, (size_t)length);
+	for (size_t i = 0; i < src.length; i += (size_t)4) {
+		unsigned int uncovered = 255U - (unsigned int)src.getOr(i + (size_t)3, (unsigned char)0);
+		for (size_t channel = i; channel < i + (size_t)4; channel++) {
+			unsigned int value = ((unsigned int)dst.getOr(channel, (unsigned char)0) * uncovered + 127U) / 255U;
+			dst.trySet(channel, (unsigned char)((unsigned int)src.getOr(channel, (unsigned char)0) + value));
 		}
 	}
 }
@@ -188,43 +335,108 @@ struct BtrcShimFileDialog {
 	bool pathsLoaded;
 };
 
-@noThrow
-void androidFreeStrings(char** items, int count) {
-	for (int i = 0; i < count; i++) { free(items[i]); }
-}
+enum { PICKER_SELECTED = 1, PICKER_FAILED = 3, PICKER_UNAVAILABLE = 4 };
+
+@noThrow bool androidPickerReady();
+@noThrow int androidOpenPicker(int mode, const char* title, const char* filters);
+@noThrow int androidPickerState(int id);
+@noThrow int androidPickerCount(int id);
+@noThrow char* androidPickerError(int id);
+@noThrow char* androidReadPath(int id, int index);
+@noThrow void androidClosePicker(int id);
 
 @noThrow
-struct BtrcShimFileDialog* androidCreateDialog(int id) {
+void androidFreeStrings(char** items, int count) {
+	if (count <= 0) { return; }
+	Span<char*> owned = Span(items, (size_t)count);
+	for item in owned { free(item); }
+}
+
+// Android's system picker owns the initial directory and naming UI. Reserve
+// the native result before opening so an allocation failure never orphans it.
+@noThrow
+struct BtrcShimFileDialog* btrcShimFileDialogOpen(struct BtrcShimWindow* window, int mode, const char* title,
+		const char* initialDirectory, const char* defaultName, const char* filters, bool canCreateDirectories) {
+	if (!androidPickerReady()) { btrcAndroidFail("Android UI is not attached"); return null; }
 	struct BtrcShimFileDialog* dialog = (struct BtrcShimFileDialog*)calloc((size_t)1, sizeof(struct BtrcShimFileDialog));
-	if (dialog != null) { dialog->id = id; }
+	if (dialog == null) { btrcAndroidFail("out of memory"); return null; }
+	dialog->id = androidOpenPicker(mode, title, filters);
+	if (dialog->id <= 0) {
+		free(dialog);
+		btrcAndroidFail("Android file picker failed to open");
+		return null;
+	}
 	return dialog;
 }
 
 @noThrow
-void androidLoadPaths(struct BtrcShimFileDialog* dialog, void* env, void* method, int count) {
-	if (dialog->pathsLoaded || count < 0) { return; }
-	if (count > 0) {
-		dialog->paths = (char**)calloc((size_t)count, sizeof(char*));
-		if (dialog->paths == null) { return; }
-		for (int i = 0; i < count; i++) {
-			char* path = androidReadPath(env, method, dialog->id, i);
-			if (path != null) {
-				dialog->paths[dialog->pathCount] = path;
-				dialog->pathCount++;
-			}
+bool androidReadSelection(int id, Span<char*> paths) {
+	for (size_t i = 0; i < paths.length; i++) {
+		char* path = androidReadPath(id, (int)i);
+		if (path == null || !paths.trySet(i, path)) {
+			free(path);
+			// The caller zero-initialized any remaining entries.
+			for item in paths { free(item); }
+			return false;
 		}
 	}
+	return true;
+}
+
+// Publish the paths together. A failed JNI conversion must not turn a
+// multi-selection into a successful partial import.
+@noThrow
+bool androidLoadPaths(struct BtrcShimFileDialog* dialog) {
+	if (dialog->pathsLoaded) { return true; }
+	int count = androidPickerCount(dialog->id);
+	if (count < 0) { return false; }
+	if (count > 0) {
+		char** storage = (char**)calloc((size_t)count, sizeof(char*));
+		if (storage == null) { return false; }
+		if (!androidReadSelection(dialog->id, Span(storage, (size_t)count))) {
+			free(storage);
+			return false;
+		}
+		dialog->paths = storage;
+	}
+	dialog->pathCount = count;
 	dialog->pathsLoaded = true;
+	return true;
 }
 
 @noThrow
-const char* androidDialogPath(const struct BtrcShimFileDialog* dialog, int index) {
+int btrcShimFileDialogState(struct BtrcShimFileDialog* dialog) {
+	if (dialog == null || !androidPickerReady()) { return PICKER_FAILED; }
+	int state = androidPickerState(dialog->id);
+	if (state < 0) { return PICKER_FAILED; }
+	if (state == PICKER_SELECTED && !androidLoadPaths(dialog)) {
+		btrcAndroidFail("Android file picker could not read the selection");
+		return PICKER_FAILED;
+	}
+	if (state == PICKER_FAILED || state == PICKER_UNAVAILABLE) {
+		char* error = androidPickerError(dialog->id);
+		if (error != null && error[0] != 0) { btrcAndroidFail(error); }
+		free(error);
+	}
+	return state;
+}
+
+@noThrow
+int btrcShimFileDialogPathCount(const struct BtrcShimFileDialog* dialog) {
+	return dialog == null ? 0 : dialog->pathCount;
+}
+
+@noThrow
+const char* btrcShimFileDialogPathAt(const struct BtrcShimFileDialog* dialog, int index) {
 	if (dialog == null || index < 0 || index >= dialog->pathCount) { return ""; }
-	return dialog->paths[index];
+	Span<char*> paths = Span(dialog->paths, (size_t)dialog->pathCount);
+	return paths.getOr((size_t)index, null);
 }
 
 @noThrow
-void androidFreeDialog(struct BtrcShimFileDialog* dialog) {
+void btrcShimFileDialogRelease(struct BtrcShimFileDialog* dialog) {
+	if (dialog == null) { return; }
+	if (androidPickerReady()) { androidClosePicker(dialog->id); }
 	androidFreeStrings(dialog->paths, dialog->pathCount);
 	free(dialog->paths);
 	free(dialog);
@@ -303,6 +515,240 @@ struct BtrcShimControl* btrcShimSegmentedCreate(unsigned int id) { return btrcAn
 void btrcAndroidSettle(struct BtrcShimControl* control) {
 	if (control->shapesChanged && androidSendSymbol(control)) { control->shapesChanged = false; }
 	if (control->itemsChanged && androidSendItems(control)) { control->itemsChanged = false; }
+}
+
+// Keep the JNI cache index beside the Java method name. The cache
+// holds method IDs, never control handles or references to a View.
+enum {
+	ANDROID_CONTROL_SET_ENABLED, ANDROID_CONTROL_SET_TOOL_TIP, ANDROID_CONTROL_SET_ACCESSIBILITY_LABEL,
+	ANDROID_CONTROL_FOCUS, ANDROID_CONTROL_SET_FONT, ANDROID_BUTTON_SET_TITLE,
+	ANDROID_BUTTON_SET_CENTERED, ANDROID_BUTTON_SET_BORDERED, ANDROID_BUTTON_SET_SELECTED,
+	ANDROID_BUTTON_SET_TRANSPARENT, ANDROID_BUTTON_SET_ROLE, ANDROID_LABEL_SET_TEXT,
+	ANDROID_LABEL_SET_SECONDARY, ANDROID_LABEL_SET_CENTERED, ANDROID_LABEL_SET_WRAPPING,
+	ANDROID_LABEL_SET_MONOSPACED_DIGITS, ANDROID_LABEL_SET_COLOR, ANDROID_LABEL_SET_ALIGNMENT,
+	ANDROID_SPINNER_SET_RUNNING, ANDROID_SPINNER_SET_COLOR, ANDROID_LEVEL_SET,
+	ANDROID_SLIDER_SET, ANDROID_SLIDER_SET_ACCENT_COLOR, ANDROID_SLIDER_SET_TRACK_COLOR,
+	ANDROID_SELECT_SHOW, ANDROID_SELECT_DISMISS, ANDROID_TEXT_SET,
+	ANDROID_TEXT_SET_PLACEHOLDER, ANDROID_TEXT_SET_ALIGNMENT, ANDROID_TEXT_SET_BORDERLESS,
+	ANDROID_FILL_SET, ANDROID_FILL_SET_BORDER, ANDROID_SCROLLBAR_SET,
+	ANDROID_SWITCH_SET_ON, ANDROID_SEGMENTED_CLEAR, ANDROID_SEGMENTED_SET_SELECTED,
+	ANDROID_PROPERTY_COUNT
+};
+
+@noThrow void androidSetFlag(int handle, int slot, const char* name, bool flag);
+@noThrow void androidSetValue(int handle, int slot, const char* name, int value);
+@noThrow void androidSetAction(int handle, int slot, const char* name);
+@noThrow void androidSetColor(int handle, int slot, const char* name, bool custom, int red, int green, int blue, int alpha);
+@noThrow void androidSetRange(int handle, int slot, const char* name, double first, double second, double third);
+@noThrow void androidSetFill(int handle, int slot, const char* name, int red, int green, int blue, int alpha, double value);
+@noThrow void androidSetFont(int handle, int slot, const char* name, double size, bool bold);
+@noThrow void androidSetText(int handle, int slot, const char* name, const char* text);
+@noThrow void androidSetSelect(int handle, int slot, const char* name, int selected, const char* shown, bool available);
+
+@noThrow
+void btrcShimControlSetEnabled(struct BtrcShimControl* control, bool enabled) {
+	androidSetFlag(control->handle, ANDROID_CONTROL_SET_ENABLED, "controlSetEnabled", enabled);
+}
+
+@noThrow
+void btrcShimControlSetToolTip(struct BtrcShimControl* control, const char* text) {
+	androidSetText(control->handle, ANDROID_CONTROL_SET_TOOL_TIP, "controlSetToolTip", text);
+}
+
+@noThrow
+void btrcShimControlSetAccessibilityLabel(struct BtrcShimControl* control, const char* label) {
+	androidSetText(control->handle, ANDROID_CONTROL_SET_ACCESSIBILITY_LABEL, "controlSetAccessibilityLabel", label);
+}
+
+@noThrow
+void btrcShimControlFocus(struct BtrcShimControl* control) {
+	androidSetAction(control->handle, ANDROID_CONTROL_FOCUS, "controlFocus");
+}
+
+@noThrow
+void btrcShimControlSetFont(struct BtrcShimControl* control, double size, bool bold) {
+	androidSetFont(control->handle, ANDROID_CONTROL_SET_FONT, "controlSetFont", size, bold);
+}
+
+@noThrow
+void btrcShimButtonSetTitle(struct BtrcShimControl* button, const char* title) {
+	androidSetText(button->handle, ANDROID_BUTTON_SET_TITLE, "buttonSetTitle", title);
+}
+
+@noThrow
+void btrcShimButtonSetCentered(struct BtrcShimControl* button, bool centered) {
+	androidSetFlag(button->handle, ANDROID_BUTTON_SET_CENTERED, "buttonSetCentered", centered);
+}
+
+@noThrow
+void btrcShimButtonSetBordered(struct BtrcShimControl* button, bool bordered) {
+	androidSetFlag(button->handle, ANDROID_BUTTON_SET_BORDERED, "buttonSetBordered", bordered);
+}
+
+@noThrow
+void btrcShimButtonSetSelected(struct BtrcShimControl* button, bool selected) {
+	androidSetFlag(button->handle, ANDROID_BUTTON_SET_SELECTED, "buttonSetSelected", selected);
+}
+
+@noThrow
+void btrcShimButtonSetTransparent(struct BtrcShimControl* button, bool transparent) {
+	androidSetFlag(button->handle, ANDROID_BUTTON_SET_TRANSPARENT, "buttonSetTransparent", transparent);
+}
+
+@noThrow
+void btrcShimButtonSetRole(struct BtrcShimControl* button, int role) {
+	androidSetValue(button->handle, ANDROID_BUTTON_SET_ROLE, "buttonSetRole", role);
+}
+
+@noThrow
+void btrcShimLabelSetText(struct BtrcShimControl* label, const char* text) {
+	androidSetText(label->handle, ANDROID_LABEL_SET_TEXT, "labelSetText", text);
+}
+
+@noThrow
+void btrcShimLabelSetSecondary(struct BtrcShimControl* label, bool secondary) {
+	androidSetFlag(label->handle, ANDROID_LABEL_SET_SECONDARY, "labelSetSecondary", secondary);
+}
+
+@noThrow
+void btrcShimLabelSetCentered(struct BtrcShimControl* label, bool centered) {
+	androidSetFlag(label->handle, ANDROID_LABEL_SET_CENTERED, "labelSetCentered", centered);
+}
+
+@noThrow
+void btrcShimLabelSetWrapping(struct BtrcShimControl* label, bool wrapping) {
+	androidSetFlag(label->handle, ANDROID_LABEL_SET_WRAPPING, "labelSetWrapping", wrapping);
+}
+
+@noThrow
+void btrcShimLabelSetMonospacedDigits(struct BtrcShimControl* label, bool enabled) {
+	androidSetFlag(label->handle, ANDROID_LABEL_SET_MONOSPACED_DIGITS, "labelSetMonospacedDigits", enabled);
+}
+
+@noThrow
+void btrcShimLabelSetColor(struct BtrcShimControl* label, bool custom, int red, int green, int blue, int alpha) {
+	androidSetColor(label->handle, ANDROID_LABEL_SET_COLOR, "labelSetColor", custom, red, green, blue, alpha);
+}
+
+@noThrow
+void btrcShimLabelSetAlignment(struct BtrcShimControl* label, int alignment) {
+	androidSetValue(label->handle, ANDROID_LABEL_SET_ALIGNMENT, "labelSetAlignment", alignment);
+}
+
+@noThrow
+void btrcShimSpinnerSetRunning(struct BtrcShimControl* spinner, bool running) {
+	androidSetFlag(spinner->handle, ANDROID_SPINNER_SET_RUNNING, "spinnerSetRunning", running);
+}
+
+@noThrow
+void btrcShimSpinnerSetColor(struct BtrcShimControl* spinner, bool custom, int red, int green, int blue, int alpha) {
+	androidSetColor(spinner->handle, ANDROID_SPINNER_SET_COLOR, "spinnerSetColor", custom, red, green, blue, alpha);
+}
+
+@noThrow
+void btrcShimLevelSetValue(struct BtrcShimControl* level, double value) {
+	androidSetRange(level->handle, ANDROID_LEVEL_SET, "levelSet", level->warning, level->critical, value);
+}
+
+@noThrow
+void btrcShimSliderSet(struct BtrcShimControl* slider, double minimum, double maximum, double step, double value) {
+	androidSetRange(slider->handle, ANDROID_SLIDER_SET, "sliderSet", minimum, maximum, value);
+}
+
+@noThrow
+void btrcShimSliderSetAccentColor(struct BtrcShimControl* slider, bool custom, int red, int green, int blue, int alpha) {
+	androidSetColor(slider->handle, ANDROID_SLIDER_SET_ACCENT_COLOR, "sliderSetAccentColor", custom, red, green, blue, alpha);
+}
+
+@noThrow
+void btrcShimSliderSetTrackColor(struct BtrcShimControl* slider, bool custom, int red, int green, int blue, int alpha) {
+	androidSetColor(slider->handle, ANDROID_SLIDER_SET_TRACK_COLOR, "sliderSetTrackColor", custom, red, green, blue, alpha);
+}
+
+@noThrow
+void btrcShimSelectShow(struct BtrcShimControl* select, int selected, const char* shown, bool available) {
+	btrcAndroidSettle(select);
+	androidSetSelect(select->handle, ANDROID_SELECT_SHOW, "selectShow", selected, shown, available);
+}
+
+@noThrow
+void btrcShimSelectDismiss(struct BtrcShimControl* select) {
+	androidSetAction(select->handle, ANDROID_SELECT_DISMISS, "selectDismiss");
+}
+
+@noThrow
+void btrcShimTextSet(struct BtrcShimControl* field, const char* text) {
+	androidSetText(field->handle, ANDROID_TEXT_SET, "textSet", text);
+}
+
+@noThrow
+void btrcShimTextSetPlaceholder(struct BtrcShimControl* field, const char* placeholder) {
+	androidSetText(field->handle, ANDROID_TEXT_SET_PLACEHOLDER, "textSetPlaceholder", placeholder);
+}
+
+@noThrow
+void btrcShimTextSetAlignment(struct BtrcShimControl* field, int alignment) {
+	androidSetValue(field->handle, ANDROID_TEXT_SET_ALIGNMENT, "textSetAlignment", alignment);
+}
+
+@noThrow
+void btrcShimTextSetBorderless(struct BtrcShimControl* field, bool borderless) {
+	androidSetFlag(field->handle, ANDROID_TEXT_SET_BORDERLESS, "textSetBorderless", borderless);
+}
+
+@noThrow
+void btrcShimFillSet(struct BtrcShimControl* fill, int red, int green, int blue, int alpha, double radius) {
+	androidSetFill(fill->handle, ANDROID_FILL_SET, "fillSet", red, green, blue, alpha, radius);
+}
+
+@noThrow
+void btrcShimFillSetBorder(struct BtrcShimControl* fill, int red, int green, int blue, int alpha, double width) {
+	androidSetFill(fill->handle, ANDROID_FILL_SET_BORDER, "fillSetBorder", red, green, blue, alpha, width);
+}
+
+@noThrow
+void btrcShimScrollbarSet(struct BtrcShimControl* bar, double offset, double viewport, double content) {
+	androidSetRange(bar->handle, ANDROID_SCROLLBAR_SET, "scrollbarSet", offset, viewport, content);
+}
+
+@noThrow
+void btrcShimSwitchSet(struct BtrcShimControl* control, bool on) {
+	androidSetFlag(control->handle, ANDROID_SWITCH_SET_ON, "switchSetOn", on);
+}
+
+@noThrow
+void btrcShimSegmentedClear(struct BtrcShimControl* control) {
+	androidSetAction(control->handle, ANDROID_SEGMENTED_CLEAR, "segmentedClear");
+}
+
+@noThrow
+void btrcShimSegmentedSetSelected(struct BtrcShimControl* control, int index) {
+	androidSetValue(control->handle, ANDROID_SEGMENTED_SET_SELECTED, "segmentedSetSelected", index);
+}
+
+struct AndroidMeasurement { int width; int height; };
+@noThrow struct AndroidMeasurement androidMeasure(int handle, int forWidth);
+
+@noThrow
+int btrcShimControlNaturalWidth(struct BtrcShimControl* control) {
+	btrcAndroidSettle(control);
+	return androidMeasure(control->handle, 0).width;
+}
+
+@noThrow
+int btrcShimControlNaturalHeightFor(struct BtrcShimControl* control, int forWidth) {
+	btrcAndroidSettle(control);
+	return androidMeasure(control->handle, forWidth).height;
+}
+
+@noThrow
+int btrcShimControlNaturalHeight(struct BtrcShimControl* control) {
+	return btrcShimControlNaturalHeightFor(control, 0);
+}
+
+@noThrow
+int btrcShimSelectNaturalWidth(struct BtrcShimControl* select) {
+	return btrcShimControlNaturalWidth(select);
 }
 
 // Reserve before publishing the new count. If a second allocation fails,
@@ -447,13 +893,39 @@ void btrcShimSelectAppend(struct BtrcShimControl* select, const char* title, boo
 	select->itemsChanged = true;
 }
 
+enum { ANDROID_LAUNCH_FAILED = 127 };
+@noThrow size_t strlen(const char* text);
+@noThrow int chdir(const char* path);
+@noThrow bool androidRedirect(bool errorStream, const char* path);
+@noThrow int androidPinDirectory();
+@noThrow void androidFinishProgram(int directory, const char* path, int result);
+@noThrow bool androidHasThread();
+@noThrow bool androidCurrentThread();
+@noThrow bool androidHasEnv();
+@noThrow void androidBindThread();
+
+@noThrow
+bool btrcShimIsMainThread() { return !androidHasThread() || androidCurrentThread(); }
+
+@noThrow
+bool btrcShimInit() {
+	if (androidHasThread()) { return androidCurrentThread(); }
+	if (!androidHasEnv() || !androidAttached()) {
+		btrcAndroidFail("the program is not running in an activity of dev.btrc.shim");
+		return false;
+	}
+	androidBindThread();
+	return true;
+}
+
 // Android's launcher passes environment assignments before the first
 // positional argument. An explicit "--" ends the assignments immediately.
 @noThrow
 bool androidApplyAssignment(char* argument) {
-	for (size_t i = (size_t)0; argument[i] != 0; i++) {
-		if (argument[i] == '=') {
-			argument[i] = 0;
+	Span<char> bytes = Span(argument, strlen(argument));
+	for (size_t i = 0; i < bytes.length; i++) {
+		if (bytes.getOr(i, (char)0) == '=') {
+			bytes.trySet(i, (char)0);
 			setenv(argument, argument + i + (size_t)1, 1);
 			return true;
 		}
@@ -462,16 +934,11 @@ bool androidApplyAssignment(char* argument) {
 }
 
 @noThrow
-int androidStartProgram(void* env, void* arguments, int given) {
-	if (given < 0 || given == 2147483647) { return 127; }
-	// main may reorder argv. Keep a separate list of the buffers to release.
-	size_t slots = (size_t)given + (size_t)2;
-	char** argv = (char**)calloc(slots, sizeof(char*) * (size_t)2);
-	if (argv == null) { return 127; }
-	char** owned = argv + slots;
-	owned[0] = strdup("program");
-	if (owned[0] == null) { free(argv); return 127; }
-	argv[0] = owned[0];
+int androidArguments(void* env, void* arguments, int given, Span<char*> argv, Span<char*> owned) {
+	char* name = strdup("program");
+	if (name == null) { return 0; }
+	owned.trySet((size_t)0, name);
+	argv.trySet((size_t)0, name);
 	int count = 1;
 	bool environment = true;
 	for (int i = 0; i < given; i++) {
@@ -484,14 +951,39 @@ int androidStartProgram(void* env, void* arguments, int given) {
 			free(text);
 		} else {
 			environment = false;
-			owned[count] = text;
-			argv[count] = text;
+			owned.trySet((size_t)count, text);
+			argv.trySet((size_t)count, text);
 			count++;
 		}
 	}
-	int result = androidRunMain(count, argv);
+	return count;
+}
+
+@noThrow
+int androidStartProgram(void* env, void* arguments, int given) {
+	if (given < 0 || given == 2147483647) { return ANDROID_LAUNCH_FAILED; }
+	// main may reorder argv. Keep a separate list of the buffers to release.
+	size_t slots = (size_t)given + (size_t)2;
+	char** argv = (char**)calloc(slots, sizeof(char*) * (size_t)2);
+	if (argv == null) { return ANDROID_LAUNCH_FAILED; }
+	char** owned = argv + slots;
+	int count = androidArguments(env, arguments, given, Span(argv, slots), Span(owned, slots));
+	int result = count == 0 ? ANDROID_LAUNCH_FAILED : androidRunMain(count, argv);
 	androidFreeStrings(owned, count);
 	free(argv);
+	return result;
+}
+
+@noThrow
+int androidLaunch(void* env, char* home, void* arguments, int given) {
+	bool ready = chdir(home) == 0 && setenv("HOME", home, 1) == 0 && setenv("TMPDIR", home, 0) == 0 &&
+		androidRedirect(false, "stdout.txt") && androidRedirect(true, "stderr.txt");
+	free(home);
+	if (!ready) { return ANDROID_LAUNCH_FAILED; }
+	// main may change directories before it returns.
+	int directory = androidPinDirectory();
+	int result = androidStartProgram(env, arguments, given);
+	androidFinishProgram(directory, "exit.txt", result);
 	return result;
 }
 
@@ -522,6 +1014,38 @@ int androidAwaitInput(const unsigned long* arrivals, unsigned long serial, int m
 		}
 	}
 	return 1;
+}
+
+@noThrow
+int btrcShimWaitEvent(struct BtrcShimEvent* out, int timeoutMilliseconds) {
+	btrcAndroidViewsFlush();
+	androidQueueLock();
+	struct AndroidQueueState* queue = androidQueueState();
+	androidWaitForEvent(queue->count, timeoutMilliseconds);
+	int popped = androidPop(out);
+	androidQueueUnlock();
+	return popped;
+}
+
+@noThrow
+int btrcShimPollEvent(struct BtrcShimEvent* out) { return btrcShimWaitEvent(out, 0); }
+
+@noThrow
+unsigned long btrcShimAutomationSerial() {
+	androidQueueLock();
+	struct AndroidQueueState* queue = androidQueueState();
+	unsigned long serial = queue->serial;
+	androidQueueUnlock();
+	return serial;
+}
+
+@noThrow
+int btrcShimAutomationAwait(unsigned long serial, int timeoutMilliseconds) {
+	androidQueueLock();
+	struct AndroidQueueState* queue = androidQueueState();
+	int arrived = androidAwaitInput(&queue->serial, serial, timeoutMilliseconds);
+	androidQueueUnlock();
+	return arrived;
 }
 
 // A requested size is meaningful only before the activity's first layout.
@@ -692,15 +1216,55 @@ double androidHeadroom(double measured) {
 	return measured >= 1.0 ? measured : 1.0;
 }
 
+struct AndroidInsets { float top; float bottom; float left; float right; };
+@noThrow struct AndroidInsets androidReadInsets(int id);
+@noThrow int androidInputModality();
+@noThrow int androidConfirm(const char* title, const char* message, const char* packedButtons, int count);
+@noThrow char* androidPrompt(const char* title, const char* message, const char* defaultValue, const char* placeholder, const char* confirmLabel, const char* cancelLabel);
+
 @noThrow
-void androidInsets(const float* raw, double* top, double* bottom, double* left, double* right) {
-	if (top != null) { *top = raw == null ? 0.0 : (double)raw[0]; }
-	if (bottom != null) { *bottom = raw == null ? 0.0 : (double)raw[1]; }
-	if (left != null) { *left = raw == null ? 0.0 : (double)raw[2]; }
-	if (right != null) { *right = raw == null ? 0.0 : (double)raw[3]; }
+void btrcShimWindowSafeAreaInsets(struct BtrcShimWindow* window, double* top, double* bottom, double* left, double* right) {
+	struct AndroidInsets insets = {};
+	if (window != null && androidAttached()) { insets = androidReadInsets((int)window->id); }
+	if (top != null) { *top = (double)insets.top; }
+	if (bottom != null) { *bottom = (double)insets.bottom; }
+	if (left != null) { *left = (double)insets.left; }
+	if (right != null) { *right = (double)insets.right; }
 }
 
-@noThrow bool androidAttached();
+@noThrow
+int btrcShimInputModality() { return androidAttached() ? androidInputModality() : 1; }
+
+@noThrow
+int btrcShimWindowConfirm(struct BtrcShimWindow* window, const char* title, const char* message, const char* packedButtons, int count) {
+	if (!androidAttached()) { return -1; }
+	return androidConfirm(title, message, packedButtons, count);
+}
+
+@noThrow
+char* btrcShimWindowPrompt(struct BtrcShimWindow* window, const char* title, const char* message, const char* defaultValue, const char* placeholder, const char* confirmLabel, const char* cancelLabel) {
+	if (!androidAttached()) { return null; }
+	return androidPrompt(title, message, defaultValue, placeholder, androidLabel(confirmLabel, "OK"), androidLabel(cancelLabel, "Cancel"));
+}
+
+@noThrow
+double btrcShimWindowPixelDensity(struct BtrcShimWindow* window) { return btrcAndroidDensity(); }
+
+@noThrow
+bool btrcShimWindowIsMinimized(struct BtrcShimWindow* window) { return false; }
+
+@noThrow
+void btrcShimWindowSetMinimumSize(struct BtrcShimWindow* window, int width, int height) {}
+
+@noThrow
+bool btrcShimWindowSupportsSoftware(struct BtrcShimWindow* window) { return false; }
+
+@noThrow
+bool btrcShimWindowShowsPictures(struct BtrcShimWindow* window) { return false; }
+
+@noThrow
+void btrcShimWindowShowPicture(struct BtrcShimWindow* window, const unsigned char* pixels, int width, int height) {}
+
 @noThrow int androidWindowCreate(const char* title);
 @noThrow void androidWindowDestroy(int id);
 @noThrow void btrcAndroidReleaseNativeWindow(struct BtrcShimWindow* window);

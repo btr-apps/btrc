@@ -104,11 +104,73 @@ struct PosixDriver {
     return seen == demotions ? 1 : pxRealtime();
 }
 
-@noThrow bool posixHintEnabled(int workers, long long period) {
-    return workers > 0 && period > 0LL;
+@noThrow bool pxMobile();
+@noThrow int* pxThreadIds(struct BtrcRealtimePlatform* platform);
+struct PosixHints {
+    Atomic<void*>* session;
+    Atomic<long long>* unreported;
+    long long periodStart;
+    CFunction<int, void*, int64_t> report;
+    CFunction<void, void*> closeSession;
+};
+
+@noThrow struct PosixHints* pxHints(struct BtrcRealtimePlatform* platform);
+@noThrow void* pxOpenHints(struct BtrcRealtimePlatform* platform, int workers);
+
+@noThrow void posixInitHints(struct PosixHints* hints, Atomic<void*>* session, Atomic<long long>* unreported) {
+    hints->session = session;
+    hints->unreported = unreported;
+    session[0].init((void*)null);
+    unreported[0].init(0LL);
 }
 
-@noThrow long long posixDuration(long long first, long long end) {
-    if (first <= 0LL || end <= first) { return 0LL; }
-    return end - first;
+@noThrow void posixCloseHints(struct PosixHints* hints) {
+    void* session = hints->session[0].load(MemoryOrder.ACQUIRE);
+    if (session != null) { hints->closeSession(session); }
+}
+
+@noThrow int posixBegin(struct BtrcRealtimePlatform* platform, int index, int tid, int low, int high) {
+    Span<int> ids = Span(pxThreadIds(platform), (size_t)wtRoster(platform)->capacity);
+    if (index < 1 || !ids.trySet((size_t)(index - 1), tid)) { return 0; }
+    return posixPromote(null, tid, pxMobile(), low, high);
+}
+
+// A partial launch provides only the ready prefix to either service.
+@noThrow void btrcRealtimePlatformAfterStart(struct BtrcRealtimePlatform* platform, int workers, int* promoted) {
+    struct WorkerThreads* threads = wtRoster(platform);
+    if (workers <= 0 || workers > threads->capacity) { return; }
+    struct PosixHints* hints = pxHints(platform);
+    if (hints == null) {
+        posixGrant(pxThreadIds(platform), workers, promoted);
+    } else if (threads->period > 0LL) {
+        // Worker one may already be idle. Publish the report callback
+        // and its associated session in the same release.
+        void* session = pxOpenHints(platform, workers);
+        hints->session[0].store(session, MemoryOrder.RELEASE);
+    }
+}
+
+// The audio thread posts only the latest duration. Worker one reports
+// it while idle, so no ADPF service call can delay the next audio block.
+@noThrow void btrcRealtimePlatformPeriodBegin(struct BtrcRealtimePlatform* platform, long long now) {
+    struct PosixHints* hints = pxHints(platform);
+    if (hints != null) { hints->periodStart = now; }
+}
+
+@noThrow void btrcRealtimePlatformPeriodEnd(struct BtrcRealtimePlatform* platform, long long now) {
+    struct PosixHints* hints = pxHints(platform);
+    if (hints == null || hints->periodStart <= 0LL || now <= hints->periodStart) { return; }
+    if (hints->session[0].load(MemoryOrder.ACQUIRE) != null) {
+        hints->unreported[0].store(now - hints->periodStart, MemoryOrder.RELEASE);
+    }
+}
+
+@noThrow void btrcRealtimePlatformWorkerIdle(struct BtrcRealtimePlatform* platform, int index) {
+    if (index != 1) { return; }
+    struct PosixHints* hints = pxHints(platform);
+    if (hints == null) { return; }
+    void* session = hints->session[0].load(MemoryOrder.ACQUIRE);
+    if (session == null) { return; }
+    long long duration = hints->unreported[0].exchange(0LL, MemoryOrder.ACQUIRE);
+    if (duration > 0LL) { hints->report(session, (int64_t)duration); }
 }

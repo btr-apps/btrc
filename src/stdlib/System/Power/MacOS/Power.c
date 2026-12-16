@@ -39,14 +39,6 @@ struct BtrcPowerMonitor {
 
 /* --- WakeLock --- */
 
-int btrcWakeLockSupported(int kind) {
-	return powerLockKind(kind);
-}
-
-static const char *powerLockError(int kind) {
-	return powerLockKind(kind) ? NULL : "no such kind of wake lock";
-}
-
 static bool powerHoldLock(BtrcWakeLock *lock, int kind, const char *reason, char **error) {
 	CFStringRef name = CFStringCreateWithCString(kCFAllocatorDefault, reason, kCFStringEncodingUTF8);
 	if (name == NULL) {
@@ -71,7 +63,7 @@ static void powerDropLock(BtrcWakeLock *lock) {
 
 /* --- Power source --- */
 
-static BtrcPowerReading powerRead(void) {
+static BtrcPowerReading powerReadNow(void) {
 	CFTypeRef info = IOPSCopyPowerSourcesInfo();
 	if (info == NULL) return powerUnknown();
 	CFStringRef providing = IOPSGetProvidingPowerSourceType(info);
@@ -98,10 +90,6 @@ static BtrcPowerReading powerRead(void) {
 	CFRelease(info);
 	return reading;
 }
-
-int btrcPowerSourceNow(void) { return powerRead().source; }
-
-int btrcPowerBatteryPercentNow(void) { return powerRead().percent; }
 
 /* --- Monitor --- */
 
@@ -131,11 +119,11 @@ static int powerHasDisplayWrangler(void) {
 	return 1;
 }
 
-int btrcPowerMonitorReports(int kind) {
-	if (powerDisplayEvent(kind)) return powerHasDisplayWrangler();
-	if (powerLidEvent(kind)) return powerHasLid();
-	return powerSleepEvent(kind) || powerBatteryEvent(kind);
-}
+static const BtrcPowerCapabilities powerProbes = {
+	.displayLock = powerAvailable, .systemLock = powerAvailable,
+	.sleep = powerAvailable, .display = powerHasDisplayWrangler,
+	.lid = powerHasLid, .battery = powerAvailable,
+};
 
 static void powerSystemChanged(void *context, io_service_t service, natural_t message, void *argument) {
 	BtrcPowerMonitor *monitor = (BtrcPowerMonitor *)context;
@@ -174,7 +162,7 @@ static void powerDisplayChanged(void *context, io_service_t service, natural_t m
 
 static void powerSourcesChanged(void *context) {
 	BtrcPowerMonitor *monitor = (BtrcPowerMonitor *)context;
-	powerUpdateReading(&monitor->queue, &monitor->state.reading, powerRead());
+	powerUpdateReading(&monitor->queue, &monitor->state.reading, powerReadNow());
 }
 
 static void powerStopRequested(void *context) {
@@ -237,7 +225,7 @@ static void *powerThread(void *context) {
 
 	CFRunLoopSourceRef sources = IOPSNotificationCreateRunLoopSource(powerSourcesChanged, monitor);
 	if (sources != NULL) CFRunLoopAddSource(loop, sources, kCFRunLoopDefaultMode);
-	monitor->state.reading = powerRead();
+	monitor->state.reading = powerReadNow();
 
 	monitor->loop = loop;
 	monitor->stopSource = stopSource;

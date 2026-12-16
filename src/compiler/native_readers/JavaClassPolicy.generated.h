@@ -3,21 +3,88 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <limits.h>
+#include <string.h>
 
+#ifndef BTRC_FWD_Buffer
+#define BTRC_FWD_Buffer
 typedef struct Buffer Buffer;
+#endif
+#ifndef BTRC_FWD_Sha256
+#define BTRC_FWD_Sha256
 typedef struct Sha256 Sha256;
+#endif
+#ifndef BTRC_FWD_TypePosition
+#define BTRC_FWD_TypePosition
 typedef struct TypePosition TypePosition;
+#endif
+#ifndef BTRC_FWD_Nullability
+#define BTRC_FWD_Nullability
 typedef struct Nullability Nullability;
+#endif
+#ifndef BTRC_FWD_Jar
+#define BTRC_FWD_Jar
 typedef struct Jar Jar;
+#endif
+#ifndef BTRC_FWD_Constant
+#define BTRC_FWD_Constant
 typedef struct Constant Constant;
+#endif
+#ifndef BTRC_FWD_Member
+#define BTRC_FWD_Member
 typedef struct Member Member;
+#endif
+#ifndef BTRC_FWD_InnerClass
+#define BTRC_FWD_InnerClass
 typedef struct InnerClass InnerClass;
+#endif
+#ifndef BTRC_FWD_ClassFile
+#define BTRC_FWD_ClassFile
 typedef struct ClassFile ClassFile;
+#endif
+#ifndef BTRC_FWD_Cursor
+#define BTRC_FWD_Cursor
 typedef struct Cursor Cursor;
+#endif
+#ifndef BTRC_FWD_Symbol
+#define BTRC_FWD_Symbol
 typedef struct Symbol Symbol;
+#endif
+#ifndef BTRC_FWD_ClasspathEntry
+#define BTRC_FWD_ClasspathEntry
 typedef struct ClasspathEntry ClasspathEntry;
+#endif
+#ifndef BTRC_FWD_Reader
+#define BTRC_FWD_Reader
 typedef struct Reader Reader;
+#endif
+#ifndef BTRC_FWD_AnnotationLevel
+#define BTRC_FWD_AnnotationLevel
 typedef struct AnnotationLevel AnnotationLevel;
+#endif
+#ifndef BTRC_FWD_btrc_Span_char
+#define BTRC_FWD_btrc_Span_char
+typedef struct btrc_Span_char btrc_Span_char;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q0k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q0k0
+typedef struct btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q0k0 btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q0k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q1k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+typedef struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0;
+#endif
 
 typedef enum AnnotationMark {
     AnnotationMark_MARK_NULLABLE = 1,
@@ -68,6 +135,54 @@ typedef enum AnnotationForm {
     AnnotationForm_FORM_PARAMETERS,
     AnnotationForm_FORM_TYPE
 } AnnotationForm;
+
+#ifndef BTRC_DECL_btrc_Span_char
+#define BTRC_DECL_btrc_Span_char
+struct btrc_Span_char {
+    char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 {
+    const char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q0k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q0k0
+struct btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q0k0 {
+    unsigned int* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q1k0 {
+    const unsigned int* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 {
+    unsigned char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 {
+    const unsigned char* data;
+    size_t length;
+};
+#endif
 
 struct Buffer {
     char* data;
@@ -196,10 +311,12 @@ static inline const char* AnnotationForm_toString(AnnotationForm val);
 static inline void fail(const char* message);
 static inline void failOne(const char* format, const char* value);
 static inline void failTwo(const char* format, const char* first, const char* second);
+static inline void* reallocate(void* address, size_t size);
+static inline void* allocate(size_t bytes);
 static inline char* copyText(const char* text, size_t length);
 static inline void appendBytes(Buffer* buffer, const void* bytes, size_t length);
 static inline void appendText(Buffer* buffer, const char* text);
-static inline int isUtf8(const char* text, size_t length);
+static inline bool isUtf8(const char* text, size_t length);
 static inline char* toModifiedUtf8(const char* text, size_t* length);
 static inline int isBinaryName(const char* name, char separator);
 static inline int isMemberName(const char* name, bool method);
@@ -223,6 +340,7 @@ static inline void appendPrimitive(Buffer* buffer, char code);
 static inline size_t appendDescriptorType(Buffer* buffer, const char* descriptor, size_t start, const TypePosition* type);
 static inline void appendMethodType(Buffer* buffer, const char* descriptor, const Nullability* nullability);
 static inline size_t maximumClassBytes(void);
+static inline unsigned char* readClassFile(const char* path, size_t* size);
 static inline void malformedJar(const Jar* jar, const char* problem);
 static inline unsigned int littleU2(const unsigned char* bytes);
 static inline unsigned int littleU4(const unsigned char* bytes);
@@ -282,6 +400,9 @@ static inline void appendClass(Buffer* buffer, const ClassFile* file);
 static inline void appendMember(Buffer* buffer, const ClassFile* file, const Symbol* symbol, const Member* member);
 static inline const char* optionValue(const char* argument, const char* option);
 static inline Buffer javaDocument(int argc, char** argv);
+static inline bool JavaClassPolicy___btrc_span_copy_from_btrc_Span_char(btrc_Span_char dst, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 src);
+static inline bool JavaClassPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q0k0 dst, btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q1k0 src);
+static inline bool JavaClassPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 dst, btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 src);
 
 static inline const char* AnnotationMark_toString(AnnotationMark val) {
     if (val == AnnotationMark_MARK_NULLABLE) {
@@ -423,14 +544,37 @@ static inline void failTwo(const char* format, const char* first, const char* se
     return;
 }
 
+static inline void* reallocate(void* address, size_t size) {
+    void* grown = realloc(address, ((size == ((size_t)0)) ? ((size_t)1) : size));
+    if (grown == NULL) {
+        (void)(fail("out of memory"));
+    }
+    return grown;
+}
+
+static inline void* allocate(size_t bytes) {
+    void* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = reallocate(NULL, bytes)));
+    return __btrc_call_result_1;
+}
+
 static inline char* copyText(const char* text, size_t length) {
+    if (length == (~((size_t)0))) {
+        (void)(fail("out of memory"));
+    }
     char* copy = ((char*)allocate((length + ((size_t)1))));
     if (length) {
-        (void)(memcpy(copy, text, length));
+        btrc_Span_char __btrc_call_operand_1;
+        btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_2;
+        bool __btrc_call_result_3;
+        (void)((__btrc_call_operand_1 = (btrc_Span_char){.data = copy, .length = length}));
+        (void)((__btrc_call_operand_2 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = text, .length = length}));
+        (void)((__btrc_call_result_3 = JavaClassPolicy___btrc_span_copy_from_btrc_Span_char(__btrc_call_operand_1, __btrc_call_operand_2)));
+        (void)(__btrc_call_result_3);
     }
-    char* __btrc_storage_receiver_1;
-    size_t __btrc_storage_index_2;
-    (void)(((__btrc_storage_receiver_1 = copy), (__btrc_storage_index_2 = length), (__btrc_storage_receiver_1[__btrc_storage_index_2] = '\0')));
+    char* __btrc_storage_receiver_4;
+    size_t __btrc_storage_index_5;
+    (void)(((__btrc_storage_receiver_4 = copy), (__btrc_storage_index_5 = length), (__btrc_storage_receiver_4[__btrc_storage_index_5] = '\0')));
     return copy;
 }
 
@@ -454,15 +598,21 @@ static inline void appendBytes(Buffer* buffer, const void* bytes, size_t length)
         (void)((buffer->capacity = capacity));
     }
     if (length) {
-        (void)(memcpy((buffer->data + buffer->length), bytes, length));
+        btrc_Span_char __btrc_call_operand_4;
+        btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_5;
+        bool __btrc_call_result_6;
+        (void)((__btrc_call_operand_4 = (btrc_Span_char){.data = (buffer->data + buffer->length), .length = (buffer->capacity - buffer->length)}));
+        (void)((__btrc_call_operand_5 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = ((const char*)bytes), .length = length}));
+        (void)((__btrc_call_result_6 = JavaClassPolicy___btrc_span_copy_from_btrc_Span_char(__btrc_call_operand_4, __btrc_call_operand_5)));
+        (void)(__btrc_call_result_6);
     }
-    size_t __btrc_update_old_4;
-    size_t __btrc_update_rhs_5;
-    size_t __btrc_update_new_6;
-    (void)(((__btrc_update_old_4 = buffer->length), (__btrc_update_rhs_5 = length), (__btrc_update_new_6 = (__btrc_update_old_4 + __btrc_update_rhs_5)), (buffer->length = __btrc_update_new_6), __btrc_update_new_6));
-    char* __btrc_storage_receiver_7;
-    size_t __btrc_storage_index_8;
-    (void)(((__btrc_storage_receiver_7 = buffer->data), (__btrc_storage_index_8 = buffer->length), (__btrc_storage_receiver_7[__btrc_storage_index_8] = '\0')));
+    size_t __btrc_update_old_7;
+    size_t __btrc_update_rhs_8;
+    size_t __btrc_update_new_9;
+    (void)(((__btrc_update_old_7 = buffer->length), (__btrc_update_rhs_8 = length), (__btrc_update_new_9 = (__btrc_update_old_7 + __btrc_update_rhs_8)), (buffer->length = __btrc_update_new_9), __btrc_update_new_9));
+    char* __btrc_storage_receiver_10;
+    size_t __btrc_storage_index_11;
+    (void)(((__btrc_storage_receiver_10 = buffer->data), (__btrc_storage_index_11 = buffer->length), (__btrc_storage_receiver_10[__btrc_storage_index_11] = '\0')));
     return;
 }
 
@@ -477,59 +627,51 @@ static inline void appendText(Buffer* buffer, const char* text) {
     return;
 }
 
-static inline int isUtf8(const char* text, size_t length) {
-    const unsigned char* bytes = ((const unsigned char*)text);
-    size_t index = 0;
-    while (index < length) {
-        unsigned int lead = bytes[index];
-        size_t extra;
-        unsigned int minimum;
-        unsigned int value;
-        if (((unsigned int)lead) < ((unsigned int)0x80)) {
-            (void)((++index));
-            continue;
-        }
-        if (((unsigned int)(lead & 0xE0)) == ((unsigned int)0xC0)) {
-            (void)((extra = 1));
-            (void)((minimum = 0x80));
-            (void)((value = (lead & 0x1F)));
+static inline bool isUtf8(const char* text, size_t length) {
+    unsigned int value = 0;
+    unsigned int minimum = 0;
+    int remaining = 0;
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 __span_1 = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0){.data = ((const unsigned char*)text), .length = length};
+    for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
+        const unsigned char byte = __span_1.data[__i_2];
+        (void)(byte);
+        unsigned int unit = byte;
+        if (remaining != 0) {
+            if (((unsigned int)(unit & 0xC0)) != ((unsigned int)0x80)) {
+                return false;
+            }
+            (void)((value = ((value << 6) | (unit & 0x3F))));
+            (void)((--remaining));
+            if ((remaining == 0) && (((value < minimum) || (((unsigned int)value) > ((unsigned int)0x10FFFF))) || ((((unsigned int)value) >= ((unsigned int)0xD800)) && (((unsigned int)value) <= ((unsigned int)0xDFFF))))) {
+                return false;
+            }
         } else {
-            if (((unsigned int)(lead & 0xF0)) == ((unsigned int)0xE0)) {
-                (void)((extra = 2));
-                (void)((minimum = 0x800));
-                (void)((value = (lead & 0x0F)));
+            if (((unsigned int)unit) < ((unsigned int)0x80)) {
+                continue;
             } else {
-                if (((unsigned int)(lead & 0xF8)) == ((unsigned int)0xF0)) {
-                    (void)((extra = 3));
-                    (void)((minimum = 0x10000));
-                    (void)((value = (lead & 0x07)));
+                if (((unsigned int)(unit & 0xE0)) == ((unsigned int)0xC0)) {
+                    (void)((remaining = 1));
+                    (void)((minimum = 0x80));
+                    (void)((value = (unit & 0x1F)));
                 } else {
-                    return 0;
+                    if (((unsigned int)(unit & 0xF0)) == ((unsigned int)0xE0)) {
+                        (void)((remaining = 2));
+                        (void)((minimum = 0x800));
+                        (void)((value = (unit & 0x0F)));
+                    } else {
+                        if (((unsigned int)(unit & 0xF8)) == ((unsigned int)0xF0)) {
+                            (void)((remaining = 3));
+                            (void)((minimum = 0x10000));
+                            (void)((value = (unit & 0x07)));
+                        } else {
+                            return false;
+                        }
+                    }
                 }
             }
         }
-        if (extra > ((length - index) - ((size_t)1))) {
-            return 0;
-        }
-        {
-            size_t offset = 1;
-            for (; (offset <= extra); ((void)(++offset))) {
-                unsigned int next = bytes[(index + offset)];
-                if (((unsigned int)(next & 0xC0)) != ((unsigned int)0x80)) {
-                    return 0;
-                }
-                (void)((value = ((value << 6) | (next & 0x3F))));
-            }
-        }
-        if (((value < minimum) || (((unsigned int)value) > ((unsigned int)0x10FFFF))) || ((((unsigned int)value) >= ((unsigned int)0xD800)) && (((unsigned int)value) <= ((unsigned int)0xDFFF)))) {
-            return 0;
-        }
-        size_t __btrc_update_old_1;
-        size_t __btrc_update_rhs_2;
-        size_t __btrc_update_new_3;
-        (void)(((__btrc_update_old_1 = index), (__btrc_update_rhs_2 = (extra + ((size_t)1))), (__btrc_update_new_3 = (__btrc_update_old_1 + __btrc_update_rhs_2)), (index = __btrc_update_new_3), __btrc_update_new_3));
     }
-    return 1;
+    return (remaining == 0);
 }
 
 static inline char* toModifiedUtf8(const char* text, size_t* length) {
@@ -862,9 +1004,16 @@ static inline void sha256Block(Sha256* hash, const unsigned char* block) {
 
 static inline void sha256Start(Sha256* hash) {
     const unsigned int initial[8] = {0x6a09e667U, 0xbb67ae85U, 0x3c6ef372U, 0xa54ff53aU, 0x510e527fU, 0x9b05688cU, 0x1f83d9abU, 0x5be0cd19U};
-    (void)(memcpy(hash->state, initial, sizeof(initial)));
+    btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q0k0 __btrc_call_operand_1;
+    btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q1k0 __btrc_call_operand_2;
+    bool __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = (btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q0k0){.data = hash->state, .length = ((size_t)8)}));
+    (void)((__btrc_call_operand_2 = (btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q1k0){.data = initial, .length = ((size_t)8)}));
+    (void)((__btrc_call_result_3 = JavaClassPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q0k0(__btrc_call_operand_1, __btrc_call_operand_2)));
+    (void)(__btrc_call_result_3);
     (void)((hash->length = 0));
     (void)((hash->used = 0));
+    return;
 }
 
 static inline void sha256Update(Sha256* hash, const unsigned char* bytes, size_t length) {
@@ -877,16 +1026,22 @@ static inline void sha256Update(Sha256* hash, const unsigned char* bytes, size_t
         if (take > length) {
             (void)((take = length));
         }
-        (void)(memcpy((hash->block + hash->used), bytes, take));
-        size_t __btrc_update_old_4;
-        size_t __btrc_update_rhs_5;
-        size_t __btrc_update_new_6;
-        (void)(((__btrc_update_old_4 = hash->used), (__btrc_update_rhs_5 = take), (__btrc_update_new_6 = (__btrc_update_old_4 + __btrc_update_rhs_5)), (hash->used = __btrc_update_new_6), __btrc_update_new_6));
-        (void)((bytes = (bytes + take)));
+        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_call_operand_4;
+        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 __btrc_call_operand_5;
+        bool __btrc_call_result_6;
+        (void)((__btrc_call_operand_4 = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = (hash->block + hash->used), .length = (sizeof(hash->block) - hash->used)}));
+        (void)((__btrc_call_operand_5 = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0){.data = bytes, .length = take}));
+        (void)((__btrc_call_result_6 = JavaClassPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(__btrc_call_operand_4, __btrc_call_operand_5)));
+        (void)(__btrc_call_result_6);
         size_t __btrc_update_old_7;
         size_t __btrc_update_rhs_8;
         size_t __btrc_update_new_9;
-        (void)(((__btrc_update_old_7 = length), (__btrc_update_rhs_8 = take), (__btrc_update_new_9 = (__btrc_update_old_7 - __btrc_update_rhs_8)), (length = __btrc_update_new_9), __btrc_update_new_9));
+        (void)(((__btrc_update_old_7 = hash->used), (__btrc_update_rhs_8 = take), (__btrc_update_new_9 = (__btrc_update_old_7 + __btrc_update_rhs_8)), (hash->used = __btrc_update_new_9), __btrc_update_new_9));
+        (void)((bytes = (bytes + take)));
+        size_t __btrc_update_old_10;
+        size_t __btrc_update_rhs_11;
+        size_t __btrc_update_new_12;
+        (void)(((__btrc_update_old_10 = length), (__btrc_update_rhs_11 = take), (__btrc_update_new_12 = (__btrc_update_old_10 - __btrc_update_rhs_11)), (length = __btrc_update_new_12), __btrc_update_new_12));
         if (hash->used == ((size_t)64)) {
             (void)(sha256Block(hash, hash->block));
             (void)((hash->used = 0));
@@ -1143,6 +1298,43 @@ static inline size_t maximumClassBytes(void) {
     return ((size_t)67108864);
 }
 
+static inline unsigned char* readClassFile(const char* path, size_t* size) {
+    void* stream = fopen(path, "rb");
+    if (stream == NULL) {
+        return NULL;
+    }
+    size_t limit = maximumClassBytes();
+    size_t capacity = 4096;
+    unsigned char* bytes = ((unsigned char*)allocate(capacity));
+    size_t length = 0;
+    while (true) {
+        if (length == capacity) {
+            (void)((capacity = ((capacity > (limit >> ((size_t)1))) ? (limit + ((size_t)1)) : (capacity * ((size_t)2)))));
+            void* __btrc_call_result_1;
+            (void)((__btrc_call_result_1 = reallocate(bytes, capacity)));
+            (void)((bytes = ((unsigned char*)__btrc_call_result_1)));
+        }
+        size_t count = fread((bytes + length), ((size_t)1), (capacity - length), stream);
+        if (count == ((size_t)0)) {
+            break;
+        }
+        size_t __btrc_update_old_2;
+        size_t __btrc_update_rhs_3;
+        size_t __btrc_update_new_4;
+        (void)(((__btrc_update_old_2 = length), (__btrc_update_rhs_3 = count), (__btrc_update_new_4 = (__btrc_update_old_2 + __btrc_update_rhs_3)), (length = __btrc_update_new_4), __btrc_update_new_4));
+        if (length > limit) {
+            (void)(failOne("%s is too large to be a class file", path));
+        }
+    }
+    int failed = ferror(stream);
+    (void)(fclose(stream));
+    if (failed) {
+        (void)(failOne("cannot read %s", path));
+    }
+    (void)(((*size) = length));
+    return bytes;
+}
+
 static inline void malformedJar(const Jar* jar, const char* problem) {
     (void)(failTwo("malformed jar %s: %s", jar->path, problem));
     return;
@@ -1160,14 +1352,15 @@ static inline void readJarBytes(const Jar* jar, unsigned long long offset, void*
     if ((offset > jar->size) || (((unsigned long long)length) > (jar->size - offset))) {
         (void)(malformedJar(jar, "a record extends past the end of the archive"));
     }
-    bool __btrc_cond_value_1;
-    __btrc_cond_value_1 = (!(!(length != ((size_t)0))));
-    if (__btrc_cond_value_1) {
-        int __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = javaReadAt(jar->stream, offset, destination, length)));
-        __btrc_cond_value_1 = (!(!(__btrc_call_result_2 != 0)));
+    if (length == ((size_t)0)) {
+        return;
     }
-    if (__btrc_cond_value_1) {
+    size_t __btrc_call_operand_1;
+    size_t __btrc_call_operand_2;
+    bool __btrc_call_result_3;
+    int __btrc_call_result_4;
+    (void)((__btrc_call_result_4 = javaSeekAbsolute(jar->stream, offset)));
+    if ((__btrc_call_result_4 != 0) || ((__btrc_call_operand_1 = fread(destination, ((size_t)1), length, jar->stream)), (__btrc_call_operand_2 = length), (__btrc_call_result_3 = (__btrc_call_operand_1 != __btrc_call_operand_2)), __btrc_call_result_3)) {
         (void)(failOne("cannot read %s", jar->path));
     }
     return;
@@ -1200,11 +1393,20 @@ static inline Jar* openJar(const char* path) {
     (void)((jar->path = path));
     Jar* __btrc_call_operand_1;
     void* __btrc_call_result_2;
-    (void)((__btrc_call_operand_1 = jar));
-    void* __btrc_call_result_3;
-    (void)((__btrc_call_result_3 = javaOpenArchive(path, (&jar->size))));
-    (void)((__btrc_call_result_2 = (__btrc_call_operand_1->stream = __btrc_call_result_3)));
-    (void)(__btrc_call_result_2);
+    (void)(((__btrc_call_operand_1 = jar), (__btrc_call_result_2 = (__btrc_call_operand_1->stream = fopen(path, "rb"))), __btrc_call_result_2));
+    if (jar->stream == NULL) {
+        (void)(failOne("cannot open classpath entry %s", path));
+    }
+    int __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = javaSeekEnd(jar->stream)));
+    if (__btrc_call_result_3 != 0) {
+        (void)(failOne("cannot read %s", path));
+    }
+    long archiveEnd = ftell(jar->stream);
+    if (((long)archiveEnd) < ((long)0)) {
+        (void)(failOne("cannot read %s", path));
+    }
+    (void)((jar->size = ((unsigned long long)archiveEnd)));
     size_t tail = ((jar->size < 65557ULL) ? ((size_t)jar->size) : ((size_t)65557));
     if (tail < ((size_t)22)) {
         (void)(malformedJar(jar, "too short to be a zip archive"));
@@ -1581,15 +1783,21 @@ static inline char* decodeName(const ClassFile* file, const unsigned char* bytes
                         size_t __btrc_update_new_20;
                         (void)(((__btrc_update_old_18 = index), (__btrc_update_rhs_19 = ((size_t)6)), (__btrc_update_new_20 = (__btrc_update_old_18 + __btrc_update_rhs_19)), (index = __btrc_update_new_20), __btrc_update_new_20));
                     } else {
-                        (void)(memcpy((text + out), (bytes + index), 3));
-                        size_t __btrc_update_old_21;
-                        size_t __btrc_update_rhs_22;
-                        size_t __btrc_update_new_23;
-                        (void)(((__btrc_update_old_21 = out), (__btrc_update_rhs_22 = ((size_t)3)), (__btrc_update_new_23 = (__btrc_update_old_21 + __btrc_update_rhs_22)), (out = __btrc_update_new_23), __btrc_update_new_23));
+                        btrc_Span_char __btrc_call_operand_21;
+                        btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_22;
+                        bool __btrc_call_result_23;
+                        (void)((__btrc_call_operand_21 = (btrc_Span_char){.data = (text + out), .length = (length - out)}));
+                        (void)((__btrc_call_operand_22 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = (((const char*)bytes) + index), .length = ((size_t)3)}));
+                        (void)((__btrc_call_result_23 = JavaClassPolicy___btrc_span_copy_from_btrc_Span_char(__btrc_call_operand_21, __btrc_call_operand_22)));
+                        (void)(__btrc_call_result_23);
                         size_t __btrc_update_old_24;
                         size_t __btrc_update_rhs_25;
                         size_t __btrc_update_new_26;
-                        (void)(((__btrc_update_old_24 = index), (__btrc_update_rhs_25 = ((size_t)3)), (__btrc_update_new_26 = (__btrc_update_old_24 + __btrc_update_rhs_25)), (index = __btrc_update_new_26), __btrc_update_new_26));
+                        (void)(((__btrc_update_old_24 = out), (__btrc_update_rhs_25 = ((size_t)3)), (__btrc_update_new_26 = (__btrc_update_old_24 + __btrc_update_rhs_25)), (out = __btrc_update_new_26), __btrc_update_new_26));
+                        size_t __btrc_update_old_27;
+                        size_t __btrc_update_rhs_28;
+                        size_t __btrc_update_new_29;
+                        (void)(((__btrc_update_old_27 = index), (__btrc_update_rhs_28 = ((size_t)3)), (__btrc_update_new_29 = (__btrc_update_old_27 + __btrc_update_rhs_28)), (index = __btrc_update_new_29), __btrc_update_new_29));
                     }
                 } else {
                     (void)(malformedClass(file, "malformed modified UTF-8"));
@@ -1597,9 +1805,9 @@ static inline char* decodeName(const ClassFile* file, const unsigned char* bytes
             }
         }
     }
-    char* __btrc_storage_receiver_27;
-    size_t __btrc_storage_index_28;
-    (void)(((__btrc_storage_receiver_27 = text), (__btrc_storage_index_28 = out), (__btrc_storage_receiver_27[__btrc_storage_index_28] = '\0')));
+    char* __btrc_storage_receiver_30;
+    size_t __btrc_storage_index_31;
+    (void)(((__btrc_storage_receiver_30 = text), (__btrc_storage_index_31 = out), (__btrc_storage_receiver_30[__btrc_storage_index_31] = '\0')));
     return text;
 }
 
@@ -1933,7 +2141,7 @@ static inline void parseSymbol(Symbol* symbol, const char* text, bool registrati
     (void)((symbol->text = text));
     (void)((symbol->registration = registration));
     size_t length = strlen(text);
-    int __btrc_call_result_1;
+    bool __btrc_call_result_1;
     (void)((__btrc_call_result_1 = isUtf8(text, length)));
     if (!__btrc_call_result_1) {
         (void)(invalidSymbol(text, "not UTF-8"));
@@ -2132,7 +2340,7 @@ static inline void addClasspath(Reader* reader, const char* value) {
                 (void)(failOne("empty classpath entry in --classpath=%s", value));
             }
             char* path = copyText((value + start), length);
-            int __btrc_call_result_1;
+            bool __btrc_call_result_1;
             (void)((__btrc_call_result_1 = isUtf8(path, length)));
             if (!__btrc_call_result_1) {
                 (void)(failOne("classpath entry %s is not UTF-8", path));
@@ -2201,15 +2409,9 @@ static inline ClassFile* readClass(ClasspathEntry* entry, const char* binaryName
             (void)(appendText((&path), "/"));
         }
         (void)(appendText((&path), entryName));
-        char* __btrc_call_operand_8;
-        size_t* __btrc_call_operand_9;
-        size_t __btrc_call_operand_10;
-        unsigned char* __btrc_call_result_11;
-        (void)((__btrc_call_operand_8 = path.data));
-        (void)((__btrc_call_operand_9 = (&size)));
-        (void)((__btrc_call_operand_10 = maximumClassBytes()));
-        (void)((__btrc_call_result_11 = javaReadFile(__btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10)));
-        (void)((bytes = __btrc_call_result_11));
+        unsigned char* __btrc_call_result_8;
+        (void)((__btrc_call_result_8 = readClassFile(path.data, (&size))));
+        (void)((bytes = __btrc_call_result_8));
         (void)(free(path.data));
     }
     if (bytes == NULL) {
@@ -2217,17 +2419,17 @@ static inline ClassFile* readClass(ClasspathEntry* entry, const char* binaryName
     }
     ClassFile* file = ((ClassFile*)allocate(sizeof(ClassFile)));
     (void)(memset(file, 0, sizeof(ClassFile)));
-    ClassFile* __btrc_call_operand_12;
-    char* __btrc_call_result_16;
-    const char* __btrc_call_operand_13;
-    size_t __btrc_call_operand_14;
-    char* __btrc_call_result_15;
-    (void)((__btrc_call_operand_12 = file));
-    (void)((__btrc_call_operand_13 = binaryName));
-    (void)((__btrc_call_operand_14 = strlen(binaryName)));
-    (void)((__btrc_call_result_15 = copyText(__btrc_call_operand_13, __btrc_call_operand_14)));
-    (void)((__btrc_call_result_16 = (__btrc_call_operand_12->binaryName = __btrc_call_result_15)));
-    (void)(__btrc_call_result_16);
+    ClassFile* __btrc_call_operand_9;
+    char* __btrc_call_result_13;
+    const char* __btrc_call_operand_10;
+    size_t __btrc_call_operand_11;
+    char* __btrc_call_result_12;
+    (void)((__btrc_call_operand_9 = file));
+    (void)((__btrc_call_operand_10 = binaryName));
+    (void)((__btrc_call_operand_11 = strlen(binaryName)));
+    (void)((__btrc_call_result_12 = copyText(__btrc_call_operand_10, __btrc_call_operand_11)));
+    (void)((__btrc_call_result_13 = (__btrc_call_operand_9->binaryName = __btrc_call_result_12)));
+    (void)(__btrc_call_result_13);
     (void)((file->bytes = bytes));
     (void)((file->size = size));
     Buffer source = (Buffer){0};
@@ -2238,14 +2440,14 @@ static inline ClassFile* readClass(ClasspathEntry* entry, const char* binaryName
     (void)(parseClass(file));
     char* declared = className(file, file->thisClass, "bad this_class index");
     bool matches = (strcmp(declared, binaryName) == 0);
-    bool __btrc_cond_value_17;
-    __btrc_cond_value_17 = (!(!(!matches)));
-    if (__btrc_cond_value_17) {
-        bool __btrc_call_result_18;
-        (void)((__btrc_call_result_18 = equalsIgnoringAsciiCase(declared, binaryName)));
-        __btrc_cond_value_17 = (!(!(!__btrc_call_result_18)));
+    bool __btrc_cond_value_14;
+    __btrc_cond_value_14 = (!(!(!matches)));
+    if (__btrc_cond_value_14) {
+        bool __btrc_call_result_15;
+        (void)((__btrc_call_result_15 = equalsIgnoringAsciiCase(declared, binaryName)));
+        __btrc_cond_value_14 = (!(!(!__btrc_call_result_15)));
     }
-    if (__btrc_cond_value_17) {
+    if (__btrc_cond_value_14) {
         (void)(failTwo("class file %s declares %s", file->source, declared));
     }
     (void)(free(declared));
@@ -3171,7 +3373,7 @@ static inline Buffer javaDocument(int argc, char** argv) {
                 }
                 const char* __btrc_call_operand_1;
                 size_t __btrc_call_operand_2;
-                int __btrc_call_result_3;
+                bool __btrc_call_result_3;
                 bool __btrc_cond_value_4;
                 __btrc_cond_value_4 = (!(!((*value) == '\0')));
                 if (!__btrc_cond_value_4) {
@@ -3261,4 +3463,46 @@ static inline Buffer javaDocument(int argc, char** argv) {
     (void)(appendText((&document), "],\"records\":[],\"interfaces\":[]}\n"));
     (void)(free(declarations.data));
     return document;
+}
+
+static inline bool JavaClassPolicy___btrc_span_copy_from_btrc_Span_char(btrc_Span_char dst, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 src) {
+    if ((((dst.data == NULL) && (dst.length != 0)) || ((src.data == NULL) && (src.length != 0))) || (src.length > dst.length)) {
+        return false;
+    }
+    if (src.length == 0) {
+        return true;
+    }
+    if (src.length > (((size_t)(-1)) / sizeof(char))) {
+        return false;
+    }
+    (void)(memmove(dst.data, src.data, (src.length * sizeof(char))));
+    return true;
+}
+
+static inline bool JavaClassPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q0k0 dst, btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q1k0 src) {
+    if ((((dst.data == NULL) && (dst.length != 0)) || ((src.data == NULL) && (src.length != 0))) || (src.length > dst.length)) {
+        return false;
+    }
+    if (src.length == 0) {
+        return true;
+    }
+    if (src.length > (((size_t)(-1)) / sizeof(unsigned int))) {
+        return false;
+    }
+    (void)(memmove(dst.data, src.data, (src.length * sizeof(unsigned int))));
+    return true;
+}
+
+static inline bool JavaClassPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 dst, btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 src) {
+    if ((((dst.data == NULL) && (dst.length != 0)) || ((src.data == NULL) && (src.length != 0))) || (src.length > dst.length)) {
+        return false;
+    }
+    if (src.length == 0) {
+        return true;
+    }
+    if (src.length > (((size_t)(-1)) / sizeof(unsigned char))) {
+        return false;
+    }
+    (void)(memmove(dst.data, src.data, (src.length * sizeof(unsigned char))));
+    return true;
 }

@@ -7,6 +7,10 @@
 typedef struct WebRegion WebRegion;
 
 enum {
+    REGION_NAME_LIMIT = 30
+};
+
+enum {
     WEB_REGION_NAME_BYTES = 31
 };
 
@@ -35,6 +39,8 @@ struct WebRegion {
     WebRegion* next;
 };
 
+static inline bool regionNameByte(char c);
+static inline int btrcShmPortableName(const char* name);
 static inline WebRegion** webRegionLink(WebRegion** link, const char* name);
 static inline void webRegionFree(WebRegion* entry);
 static inline void webRegionAttach(WebRegion* entry, BtrcShmMapping* mapping);
@@ -56,6 +62,31 @@ int btrcShmPlatformDoorbellAdopt(int producerEnd, int* systemError);
 void btrcShmPlatformDoorbellClose(int end);
 void btrcShmPlatformDoorbellDrain(int consumerEnd);
 int btrcShmPlatformDoorbellWait(int consumerEnd, int milliseconds);
+
+static inline bool regionNameByte(char c) {
+    return (((((((c >= 'a') && (c <= 'z')) || ((c >= 'A') && (c <= 'Z'))) || ((c >= '0') && (c <= '9'))) || (c == '.')) || (c == '_')) || (c == '-'));
+}
+
+static inline int btrcShmPortableName(const char* name) {
+    if (name == NULL) {
+        return 0;
+    }
+    {
+        int i = 0;
+        for (; (i < REGION_NAME_LIMIT); ((void)(i++))) {
+            char c = name[i];
+            if (((int)c) == ((int)0)) {
+                return ((i > 0) ? 1 : 0);
+            }
+            bool __btrc_call_result_1;
+            (void)((__btrc_call_result_1 = regionNameByte(c)));
+            if (!__btrc_call_result_1) {
+                return 0;
+            }
+        }
+    }
+    return ((((int)name[REGION_NAME_LIMIT]) == ((int)0)) ? 1 : 0);
+}
 
 static inline WebRegion** webRegionLink(WebRegion** link, const char* name) {
     while ((*link) != NULL) {

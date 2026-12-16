@@ -394,7 +394,7 @@ class BuildRunner {
 	/// `btrc-build check [--format] [--pure] [--sources] [--layers] [--class-loc] [--strict-warnings]`
 	public int cmdCheck(bool onlyFormat, bool onlyPure, bool onlySources, bool onlyLayers, bool onlyClassLoc, bool strictWarnings, bool dryRun, bool verbose) {
 		bool explicitSelection = onlyFormat || onlyPure || onlySources || onlyLayers || onlyClassLoc;
-		bool runPure = explicitSelection ? onlyPure : self.manifest.checks.pureBtrc;
+		bool runPure = explicitSelection ? onlyPure : (self.manifest.checks.pureBtrc || SourcePolicy.application(self.manifest));
 		bool runLayers = explicitSelection ? onlyLayers : self.manifest.checks.hasLayers();
 		bool runClassLoc = explicitSelection ? onlyClassLoc : self.manifest.checks.hasClassLocCheck();
 		bool runFormat = explicitSelection ? onlyFormat : self.manifest.checks.format;
@@ -680,11 +680,14 @@ class BuildRunner {
 		return 0;
 	}
 
-	/* Keep the file boundary independently enforceable while a workspace
-	 * still has raw-pointer findings in existing btrc modules. */
+	/* Check the whole source tree before dispatching compile workers. */
 	private bool checkSources() {
 		var report = PureCheckReport();
-		SourcePolicy.check(self.manifest, report);
+		if (SourcePolicy.application(self.manifest)) {
+			report = PureChecker(self.manifest, true, false, false).run();
+		} else {
+			SourcePolicy.check(self.manifest, report);
+		}
 		for violation in report.violations { Console.error(f"  {violation}"); }
 		return report.ok();
 	}

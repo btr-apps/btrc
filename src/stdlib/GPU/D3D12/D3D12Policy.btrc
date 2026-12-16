@@ -9,8 +9,51 @@
 @noThrow void free(void* storage);
 @noThrow void* memset(void* destination, int byte, size_t length);
 @noThrow void bdx_fail(struct BtrcGpuError* error, uint32_t status, const char* message);
-@noThrow void bdx_memory_add(struct BtrcGpuDevice* device, uint64_t bytes);
-@noThrow void bdx_memory_remove(struct BtrcGpuDevice* device, uint64_t bytes);
+// The native device has a stable address. Borrow its atomic words rather
+// than copying them into the batch or a transient projection.
+@noThrow Atomic<uint64_t>* bdx_allocation_word(struct BtrcGpuDevice* device);
+@noThrow Atomic<uint64_t>* bdx_submission_word(struct BtrcGpuDevice* device);
+@noThrow Atomic<bool>* bdx_loss_word(struct BtrcGpuDevice* device);
+@noThrow Atomic<bool>* bdx_fence_guard(struct BtrcGpuDevice* device);
+@noThrow Atomic<uint64_t>* bdx_query_word(struct BtrcGpuDevice* device, uint32_t slot);
+@noThrow void btrcGpuTelemetryEmitMemory(uint64_t bytes);
+
+@noThrow
+void bdx_memory_add(struct BtrcGpuDevice* device, uint64_t bytes) {
+	if (bytes == 0U) { return; }
+	uint64_t previous = bdx_allocation_word(device)[0].fetchAdd(bytes, MemoryOrder.RELAXED);
+	btrcGpuTelemetryEmitMemory(previous + bytes);
+}
+
+@noThrow
+void bdx_memory_remove(struct BtrcGpuDevice* device, uint64_t bytes) {
+	if (bytes == 0U) { return; }
+	Atomic<uint64_t>* total = bdx_allocation_word(device);
+	uint64_t current = total[0].load(MemoryOrder.RELAXED);
+	while (true) {
+		uint64_t next = current >= bytes ? current - bytes : (uint64_t)0;
+		if (total[0].compareExchangeWeak(&current, next, MemoryOrder.RELAXED, MemoryOrder.RELAXED)) {
+			btrcGpuTelemetryEmitMemory(next);
+			return;
+		}
+	}
+}
+
+@noThrow
+uint64_t bdx_submitted(struct BtrcGpuDevice* device) {
+	return bdx_submission_word(device)[0].load(MemoryOrder.SEQ_CST);
+}
+
+@noThrow
+bool bdx_device_lost(struct BtrcGpuDevice* device) {
+	return bdx_loss_word(device)[0].load(MemoryOrder.SEQ_CST);
+}
+
+@noThrow
+void bdx_mark_lost(struct BtrcGpuDevice* device) {
+	bdx_loss_word(device)[0].store(true, MemoryOrder.SEQ_CST);
+}
+
 @noThrow void bdx_fail_name(struct BtrcGpuError* error, uint32_t status, const char* message, const char* name);
 @noThrow void bdx_fail_named_value(struct BtrcGpuError* error, uint32_t status, const char* message, const char* name, uint32_t value);
 
@@ -80,22 +123,69 @@ struct BdxStage {
 	uint8_t resourceRows[BTRC_GPU_MAX_BINDING_SLOTS];
 };
 
-struct BdxRegister {
+// Tables refer to contiguous ranges by index until D3D12 serializes the
+// signature. Each of the two stages can need a view and a sampler per slot.
+enum {
+	BDX_ROOT_TABLE,
+	BDX_ROOT_CONSTANTS,
+	BDX_ROOT_READ,
+	BDX_ROOT_WRITE,
+	BDX_ROOT_SAMPLER
+};
+
+struct BdxRootParameter {
+	uint32_t first; // Register for buffers or first descriptor range for tables.
+	uint8_t kind;
+	uint8_t visibility;
+	uint16_t count;
+};
+
+struct BdxRootRange {
+	uint32_t kind;
 	uint32_t slot;
-	bool writable;
 };
 
-struct BdxStageLayout {
-	uint32_t bufferCount;
-	struct BdxRegister buffers[BTRC_GPU_MAX_BINDING_SLOTS];
-	struct BdxRegister views[BTRC_GPU_MAX_BINDING_SLOTS];
-	struct BdxRegister samplers[BTRC_GPU_MAX_BINDING_SLOTS];
-};
-
-struct BdxRootBudget {
-	uint32_t params;
+struct BdxRootPlan {
+	struct BdxRootParameter params[BDX_ROOT_DWORDS];
+	struct BdxRootRange ranges[4 * BTRC_GPU_MAX_BINDING_SLOTS];
+	uint32_t paramCount;
+	uint32_t rangeCount;
 	uint32_t words;
 };
+
+@noThrow
+bool bdx_root_parameter(struct BdxRootPlan* plan, uint32_t visibility, uint32_t kind, uint32_t first, uint32_t count) {
+	uint32_t cost = kind == BDX_ROOT_CONSTANTS ? count : (kind == BDX_ROOT_TABLE ? 1U : 2U);
+	if (cost > (uint32_t)BDX_ROOT_DWORDS - plan->words) { return false; }
+	struct BdxRootParameter param = {};
+	param.kind = (uint8_t)kind;
+	param.visibility = (uint8_t)visibility;
+	param.first = first;
+	param.count = (uint16_t)count;
+	if (!Span(plan->params).trySet(plan->paramCount, param)) { return false; }
+	plan->paramCount++;
+	plan->words += cost;
+	return true;
+}
+
+@noThrow
+bool bdx_root_range(struct BdxRootPlan* plan, uint32_t kind, uint32_t slot) {
+	struct BdxRootRange range = {};
+	range.kind = kind;
+	range.slot = slot;
+	if (!Span(plan->ranges).trySet(plan->rangeCount, range)) { return false; }
+	plan->rangeCount++;
+	return true;
+}
+
+// The mip shader reads t0 with a static sampler at s0. Its four constants
+// and single texture table share the same layout rules as user shaders.
+@noThrow
+bool bdx_mip_plan(struct BdxRootPlan* plan) {
+	return bdx_root_parameter(plan, BTRC_GPU_STAGE_PIXEL, BDX_ROOT_CONSTANTS, 0U, 4U)
+		&& bdx_root_range(plan, BDX_ROOT_READ, 0U)
+		&& bdx_root_parameter(plan, BTRC_GPU_STAGE_PIXEL, BDX_ROOT_TABLE, 0U, 1U);
+}
 
 @noThrow
 const struct BtrcGpuShaderPayload* bdx_dxbc(const struct BtrcGpuShaderDescriptor* shader) {
@@ -111,58 +201,30 @@ const struct BtrcGpuShaderPayload* bdx_dxbc(const struct BtrcGpuShaderDescriptor
 // Rows remain in source order for the command encoder. Plan root parameters
 // in register order, preserving the old tie order for equal slots.
 @noThrow
-void bdx_order_bindings(struct BdxStage* stage, const struct BtrcGpuShaderDescriptor* shader, Span<uint32_t> order) {
-	stage->bindingCount = shader->bindingCount;
-	stage->uniformSize = shader->uniformSize;
-	for (uint32_t row = 0U; row < stage->bindingCount; row++) {
-		struct BtrcGpuBindingDescriptor* binding = &stage->bindings[row];
-		*binding = shader->bindings[row];
-		binding->name = null;
-		if (binding->kind == BTRC_GPU_BINDING_UNIFORM_BLOCK) {
+void bdx_order_bindings(struct BdxStage* stage, Span<const struct BtrcGpuBindingDescriptor> source, Span<uint32_t> order) {
+	Span<struct BtrcGpuBindingDescriptor> bindings = Span(stage->bindings);
+	Span<uint8_t> resources = Span(stage->resourceRows);
+	uint32_t row = 0U;
+	for item in source {
+		struct BtrcGpuBindingDescriptor binding = item;
+		binding.name = null;
+		bindings.trySet(row, binding);
+		if (binding.kind == BTRC_GPU_BINDING_UNIFORM_BLOCK) {
 			stage->hasUniforms = true;
-		} else if (binding->slot < BTRC_GPU_MAX_BINDING_SLOTS && stage->resourceRows[binding->slot] == 0U) {
-			stage->resourceRows[binding->slot] = (uint8_t)(row + 1U);
+		} else if (resources.getOr(binding.slot, (uint8_t)0) == 0U) {
+			resources.trySet(binding.slot, (uint8_t)(row + 1U));
 		}
 		uint32_t at = row;
 		while (at > 0U) {
 			uint32_t previous = order.getOr(at - 1U, row);
-			if (stage->bindings[previous].slot <= binding->slot) { break; }
+			if (bindings.getOr(previous, binding).slot <= binding.slot) { break; }
 			order.trySet(at, previous);
 			at--;
 		}
 		order.trySet(at, row);
+		row++;
 	}
-}
-
-@noThrow
-void bdx_registers(struct BdxStage* stage, struct BdxStageLayout* layout, uint32_t index) {
-	const struct BtrcGpuBindingDescriptor* binding = &stage->bindings[index];
-	struct BdxRow* row = &stage->rows[index];
-	uint32_t kind = binding->kind;
-	if (kind == BTRC_GPU_BINDING_UNIFORM_BLOCK || kind == BTRC_GPU_BINDING_BUFFER) {
-		struct BdxRegister* buffer = &layout->buffers[layout->bufferCount];
-		buffer->slot = binding->slot;
-		buffer->writable = kind == BTRC_GPU_BINDING_BUFFER && binding->access != BTRC_GPU_ACCESS_READ;
-		row->param = stage->constantParam + 1U + layout->bufferCount;
-		layout->bufferCount++;
-		return;
-	}
-	if (kind == BTRC_GPU_BINDING_TEXTURE || kind == BTRC_GPU_BINDING_STORAGE_TEXTURE
-			|| kind == BTRC_GPU_BINDING_SAMPLED_TEXTURE) {
-		struct BdxRegister* view = &layout->views[stage->tableCount];
-		view->slot = binding->slot;
-		view->writable = kind == BTRC_GPU_BINDING_STORAGE_TEXTURE;
-		row->table = stage->tableCount;
-		stage->tableCount++;
-	}
-	if (kind == BTRC_GPU_BINDING_SAMPLER || kind == BTRC_GPU_BINDING_SAMPLED_TEXTURE) {
-		// A combined texture at slot s is sampled with sampler s + 1.
-		struct BdxRegister* sampler = &layout->samplers[stage->samplerCount];
-		sampler->slot = binding->slot + (kind == BTRC_GPU_BINDING_SAMPLED_TEXTURE ? 1U : 0U);
-		sampler->writable = false;
-		row->sampler = stage->samplerCount;
-		stage->samplerCount++;
-	}
+	stage->bindingCount = row;
 }
 
 @noThrow
@@ -178,36 +240,58 @@ void bdx_specialize(Span<uint32_t> constants, Span<const uint64_t> values, Span<
 // Specializations follow in groups of four. Each root buffer costs two
 // words and each nonempty descriptor table costs one.
 @noThrow
-bool bdx_plan_stage(struct BdxRootBudget* budget, struct BdxStage* stage,
-		const struct BtrcGpuShaderDescriptor* shader, struct BdxStageLayout* layout) {
-	uint32_t limit = (uint32_t)BDX_ROOT_DWORDS;
-	if (shader->bindingCount > BTRC_GPU_MAX_BINDING_SLOTS || shader->specializationCount > limit - 4U) {
-		return false;
-	}
+bool bdx_plan_stage(struct BdxRootPlan* plan, struct BdxStage* stage,
+		const struct BtrcGpuShaderDescriptor* shader, uint32_t visibility) {
+	if (shader->bindingCount > BTRC_GPU_MAX_BINDING_SLOTS ||
+			shader->specializationCount > (uint32_t)BDX_ROOT_DWORDS - 4U) { return false; }
 	stage->constantCount = 4U + ((shader->specializationCount + 3U) & ~3U);
-	stage->constantParam = budget->params;
+	stage->constantParam = plan->paramCount;
+	if (!bdx_root_parameter(plan, visibility, BDX_ROOT_CONSTANTS, 0U, stage->constantCount)) { return false; }
+
+	// Buffer parameters precede both tables. Emit views in register order
+	// and defer sampler slots so each table occupies one contiguous range.
 	uint32_t order[BTRC_GPU_MAX_BINDING_SLOTS];
-	bdx_order_bindings(stage, shader, Span(order));
-	for (uint32_t i = 0U; i < stage->bindingCount; i++) {
-		bdx_registers(stage, layout, order[i]);
+	uint32_t samplerSlots[BTRC_GPU_MAX_BINDING_SLOTS];
+	Span<uint32_t> samplers = Span(samplerSlots);
+	stage->uniformSize = shader->uniformSize;
+	bdx_order_bindings(stage, Span(shader->bindings, shader->bindingCount), Span(order));
+	uint32_t viewStart = plan->rangeCount;
+	for index in Span(order).sliceOrEmpty(0U, stage->bindingCount) {
+		const struct BtrcGpuBindingDescriptor* binding = &stage->bindings[index];
+		struct BdxRow row = {};
+		uint32_t kind = binding->kind;
+		if (kind == BTRC_GPU_BINDING_UNIFORM_BLOCK || kind == BTRC_GPU_BINDING_BUFFER) {
+			bool writable = kind == BTRC_GPU_BINDING_BUFFER && binding->access != BTRC_GPU_ACCESS_READ;
+			row.param = plan->paramCount;
+			if (!bdx_root_parameter(plan, visibility, writable ? BDX_ROOT_WRITE : BDX_ROOT_READ, binding->slot, 1U)) { return false; }
+		}
+		if (kind == BTRC_GPU_BINDING_TEXTURE || kind == BTRC_GPU_BINDING_STORAGE_TEXTURE || kind == BTRC_GPU_BINDING_SAMPLED_TEXTURE) {
+			bool writable = kind == BTRC_GPU_BINDING_STORAGE_TEXTURE;
+			if (!bdx_root_range(plan, writable ? BDX_ROOT_WRITE : BDX_ROOT_READ, binding->slot)) { return false; }
+			row.table = stage->tableCount;
+			stage->tableCount++;
+		}
+		if (kind == BTRC_GPU_BINDING_SAMPLER || kind == BTRC_GPU_BINDING_SAMPLED_TEXTURE) {
+			uint32_t slot = binding->slot + (kind == BTRC_GPU_BINDING_SAMPLED_TEXTURE ? 1U : 0U);
+			row.sampler = stage->samplerCount;
+			if (!samplers.trySet(row.sampler, slot)) { return false; }
+			stage->samplerCount++;
+		}
+		if (!Span(stage->rows).trySet(index, row)) { return false; }
 	}
-	uint32_t cost = stage->constantCount + 2U * layout->bufferCount;
-	uint32_t next = stage->constantParam + 1U + layout->bufferCount;
 	stage->tableParam = ~0U;
 	stage->samplerParam = ~0U;
 	if (stage->tableCount > 0U) {
-		stage->tableParam = next;
-		next++;
-		cost++;
+		stage->tableParam = plan->paramCount;
+		if (!bdx_root_parameter(plan, visibility, BDX_ROOT_TABLE, viewStart, stage->tableCount)) { return false; }
 	}
 	if (stage->samplerCount > 0U) {
-		stage->samplerParam = next;
-		next++;
-		cost++;
+		stage->samplerParam = plan->paramCount;
+		if (!bdx_root_parameter(plan, visibility, BDX_ROOT_TABLE, plan->rangeCount, stage->samplerCount)) { return false; }
+		for slot in samplers.sliceOrEmpty(0U, stage->samplerCount) {
+			if (!bdx_root_range(plan, BDX_ROOT_SAMPLER, slot)) { return false; }
+		}
 	}
-	if (cost > limit - budget->words) { return false; }
-	budget->words += cost;
-	budget->params = next;
 	if (shader->specializationValues != null) {
 		bdx_specialize(Span(stage->constants), Span(shader->specializationValues, shader->specializationCount),
 			Span(shader->specializationTypes, shader->specializationTypes == null ? 0U : shader->specializationCount));
@@ -314,7 +398,21 @@ void bdx_read_queries(Span<const uint8_t> written, Span<const uint64_t> values,
 	}
 }
 
+// A cube is sampled as a cube but rendered one face at a time. Keep the
+// attachment shape with the allocation so depth and color use the same rule.
+enum {
+	BDX_VIEW_LINE,
+	BDX_VIEW_LINES,
+	BDX_VIEW_PLANE,
+	BDX_VIEW_PLANES,
+	BDX_VIEW_MS,
+	BDX_VIEW_MS_ARRAY,
+	BDX_VIEW_VOLUME
+};
+
 struct BdxTexturePlan {
+	uint32_t attachment;
+	uint32_t cubeCount;
 	uint32_t layers;
 	uint32_t planes;
 	uint32_t samples;
@@ -344,6 +442,15 @@ bool bdx_multisampled(const struct BtrcGpuTextureDescriptor* texture) {
 	return texture->sampleCount > 1U || texture->dimension == BTRC_GPU_TEXTURE_2D_MS;
 }
 
+@noThrow
+uint32_t bdx_attachment_kind(uint32_t dimension, bool depth, bool multisampled, bool arrayView) {
+	if (dimension == BTRC_GPU_TEXTURE_1D) { return BDX_VIEW_LINE; }
+	if (dimension == BTRC_GPU_TEXTURE_1D_ARRAY) { return BDX_VIEW_LINES; }
+	if (dimension == BTRC_GPU_TEXTURE_3D && !depth) { return BDX_VIEW_VOLUME; }
+	if (multisampled) { return arrayView ? BDX_VIEW_MS_ARRAY : BDX_VIEW_MS; }
+	return arrayView ? BDX_VIEW_PLANES : BDX_VIEW_PLANE;
+}
+
 // Cube faces are array slices for writes. A 3D image has a single array
 // layer whose slice count shrinks with each successive mip.
 @noThrow
@@ -354,6 +461,8 @@ struct BdxTexturePlan bdx_texture_plan(const struct BtrcGpuTextureDescriptor* te
 	plan.volume = texture->dimension == BTRC_GPU_TEXTURE_3D;
 	plan.arrayView = bdx_array_view(texture->dimension);
 	plan.multisampled = bdx_multisampled(texture);
+	plan.attachment = bdx_attachment_kind(texture->dimension, depth, plan.multisampled, plan.arrayView);
+	if (texture->dimension == BTRC_GPU_TEXTURE_CUBE_ARRAY) { plan.cubeCount = texture->depthOrLayers / 6U; }
 	plan.height = plan.line ? 1U : texture->height;
 	plan.layers = plan.volume ? 1U : texture->depthOrLayers;
 	plan.planes = stencil ? 2U : 1U;
@@ -428,15 +537,16 @@ struct BtrcGpuBlendState bdx_target_blend(const struct BtrcGpuRenderPipelineDesc
 	state.colorOp = BTRC_GPU_BLEND_OP_ADD;
 	state.alphaOp = BTRC_GPU_BLEND_OP_ADD;
 	state.colorWriteMask = BTRC_GPU_COLOR_WRITE_ALL;
-	if (pipeline == null || index >= pipeline->colorTargetCount) { return state; }
+	if (pipeline == null || index >= pipeline->colorTargetCount || index >= BTRC_GPU_MAX_COLOR_TARGETS) { return state; }
 	if (pipeline->blendStates != null) {
-		const struct BtrcGpuBlendState* source = &pipeline->blendStates[index];
-		if (source->blendEnable) {
-			state = *source;
-			state.srcAlpha = bdx_alpha_factor(source->srcAlpha);
-			state.dstAlpha = bdx_alpha_factor(source->dstAlpha);
+		Span<const struct BtrcGpuBlendState> targets = Span(pipeline->blendStates, pipeline->colorTargetCount);
+		var source = targets.getOr(index, state);
+		if (source.blendEnable) {
+			state = source;
+			state.srcAlpha = bdx_alpha_factor(source.srcAlpha);
+			state.dstAlpha = bdx_alpha_factor(source.dstAlpha);
 		}
-		state.colorWriteMask = source->colorWriteMask;
+		state.colorWriteMask = source.colorWriteMask & BTRC_GPU_COLOR_WRITE_ALL;
 		return state;
 	}
 	uint32_t preset = pipeline->blend[index];
@@ -447,6 +557,43 @@ struct BtrcGpuBlendState bdx_target_blend(const struct BtrcGpuRenderPipelineDesc
 		state.dstAlpha = state.dstColor;
 	}
 	return state;
+}
+
+// Direct3D has one shared constant blend factor for both channels.
+// The ABI table maps only canonical factors to native enum values.
+@noThrow
+uint32_t bdx_blend_factor(uint32_t factor) {
+	if (factor == BTRC_GPU_BLEND_FACTOR_CONSTANT_ALPHA) { return BTRC_GPU_BLEND_FACTOR_CONSTANT_COLOR; }
+	if (factor == BTRC_GPU_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA) { return BTRC_GPU_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR; }
+	if (factor == BTRC_GPU_BLEND_FACTOR_SRC_ALPHA_SATURATE) { return factor; }
+	return factor >= BTRC_GPU_BLEND_FACTOR_ZERO && factor <= BTRC_GPU_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR
+		? factor : BTRC_GPU_BLEND_FACTOR_ONE;
+}
+
+// Comparison, stencil and blend operations share their ABI ordering with
+// D3D12. Unused fields still need valid values when the feature is disabled.
+@noThrow
+uint32_t bdx_compare(uint32_t compare) {
+	return compare >= BTRC_GPU_COMPARE_NEVER && compare <= BTRC_GPU_COMPARE_ALWAYS ? compare : BTRC_GPU_COMPARE_ALWAYS;
+}
+
+@noThrow
+uint32_t bdx_stencil_operation(uint32_t op) {
+	return op >= BTRC_GPU_STENCIL_KEEP && op <= BTRC_GPU_STENCIL_DECREMENT_WRAP ? op : BTRC_GPU_STENCIL_KEEP;
+}
+
+@noThrow
+struct BtrcGpuStencilFace bdx_stencil_face(struct BtrcGpuStencilFace face) {
+	face.compare = bdx_compare(face.compare);
+	face.fail = bdx_stencil_operation(face.fail);
+	face.depthFail = bdx_stencil_operation(face.depthFail);
+	face.pass = bdx_stencil_operation(face.pass);
+	return face;
+}
+
+@noThrow
+uint32_t bdx_blend_op(uint32_t op) {
+	return op >= BTRC_GPU_BLEND_OP_ADD && op <= BTRC_GPU_BLEND_OP_MAX ? op : BTRC_GPU_BLEND_OP_ADD;
 }
 
 struct BdxVertexInput {
@@ -462,10 +609,20 @@ struct BdxVertexInput bdx_vertex_input(const struct BtrcGpuShaderDescriptor* ver
 	input.attributeCount = vertex->attributeCount;
 	if ((size_t)input.bufferCount > strides.length) { input.bufferCount = (uint32_t)strides.length; }
 	if (input.attributeCount > BTRC_GPU_MAX_VERTEX_ATTRIBUTES) { input.attributeCount = BTRC_GPU_MAX_VERTEX_ATTRIBUTES; }
-	for (uint32_t i = 0U; i < input.bufferCount; i++) { strides.trySet(i, vertex->vertexBuffers[i].stride); }
-	for (uint32_t i = 0U; i < input.attributeCount; i++) {
-		uint32_t slot = vertex->attributes[i].buffer;
-		input.instanced[i] = slot < input.bufferCount && vertex->vertexBuffers[slot].step == BTRC_GPU_STEP_INSTANCE;
+	Span<const struct BtrcGpuVertexBufferLayout> layouts = Span(vertex->vertexBuffers, input.bufferCount);
+	Span<const struct BtrcGpuVertexAttribute> attributes = Span(vertex->attributes, input.attributeCount);
+	uint32_t slot = 0U;
+	for layout in layouts {
+		strides.trySet(slot, layout.stride);
+		slot++;
+	}
+	struct BtrcGpuVertexBufferLayout empty = {};
+	uint32_t index = 0U;
+	Span<bool> instances = Span(input.instanced);
+	for attribute in attributes {
+		var layout = layouts.getOr(attribute.buffer, empty);
+		instances.trySet(index, layout.step == BTRC_GPU_STEP_INSTANCE);
+		index++;
 	}
 	return input;
 }
@@ -633,6 +790,14 @@ struct BtrcGpuSampler {
 	struct ID3D12DescriptorHeap* heap; /* one CPU-only sampler descriptor */
 };
 
+// A query heap and its mapped readback buffer share one lifetime.
+// Keep a partial result so failed allocations can unwind in reverse order.
+struct BdxQueryStorage {
+	struct ID3D12QueryHeap* heap;
+	struct ID3D12Resource* readback;
+	const uint64_t* values;
+};
+
 struct BtrcGpuOcclusionPool {
 	struct BdxObject object;
 	struct BtrcGpuDevice* device;
@@ -664,8 +829,8 @@ struct BtrcGpuPipeline {
 @noThrow bool bdx_buffer_allocate(struct BtrcGpuBuffer* buffer, uint64_t size, struct BtrcGpuError* error);
 @noThrow bool bdx_texture_allocate(struct BtrcGpuTexture* texture, struct BtrcGpuError* error);
 @noThrow bool bdx_texture_views(struct BtrcGpuTexture* texture, struct BtrcGpuError* error);
-@noThrow bool bdx_sampler_allocate(struct BtrcGpuSampler* sampler, const struct BtrcGpuSamplerDescriptor* descriptor, uint32_t anisotropy, struct BtrcGpuError* error);
-@noThrow bool bdx_occlusion_allocate(struct BtrcGpuOcclusionPool* pool, struct BtrcGpuError* error);
+@noThrow struct BdxQueryStorage bdx_query_storage(struct BtrcGpuDevice* device, uint32_t count, bool timestamps,
+		struct BtrcGpuError* error);
 @noThrow void bdx_unmap(struct ID3D12Resource* resource, bool readOnly);
 @noThrow uint32_t ID3D12Resource_Release(struct ID3D12Resource* resource);
 @noThrow uint32_t ID3D12DescriptorHeap_Release(struct ID3D12DescriptorHeap* heap);
@@ -701,12 +866,27 @@ void bdx_sampler_free(struct BtrcGpuSampler* sampler) {
 }
 
 @noThrow
-void bdx_occlusion_pool_free(struct BtrcGpuOcclusionPool* pool) {
-	if (pool->readback != null) {
-		if (pool->values != null) { bdx_unmap(pool->readback, true); }
-		ID3D12Resource_Release(pool->readback);
+void bdx_release_queries(struct ID3D12QueryHeap* heap, struct ID3D12Resource* readback, const uint64_t* values) {
+	if (readback != null) {
+		if (values != null) { bdx_unmap(readback, true); }
+		ID3D12Resource_Release(readback);
 	}
-	if (pool->heap != null) { ID3D12QueryHeap_Release(pool->heap); }
+	if (heap != null) { ID3D12QueryHeap_Release(heap); }
+}
+
+@noThrow
+struct BdxQueryStorage bdx_open_queries(struct BtrcGpuDevice* device, uint32_t count, bool timestamps,
+		struct BtrcGpuError* error) {
+	var storage = bdx_query_storage(device, count, timestamps, error);
+	if (storage.values != null) { return storage; }
+	bdx_release_queries(storage.heap, storage.readback, storage.values);
+	struct BdxQueryStorage empty = {};
+	return empty;
+}
+
+@noThrow
+void bdx_occlusion_pool_free(struct BtrcGpuOcclusionPool* pool) {
+	bdx_release_queries(pool->heap, pool->readback, pool->values);
 	free(pool);
 }
 
@@ -821,6 +1001,37 @@ uint32_t bdx_target_slot(const struct BtrcGpuTexture* texture, uint32_t layer, u
 	return bdx_first_target(texture, mip) + layer;
 }
 
+@noThrow bool bdx_allocate_targets(struct BtrcGpuTexture* texture, struct BtrcGpuError* error);
+@noThrow size_t bdx_target_address(struct BtrcGpuTexture* texture, uint32_t slot);
+@noThrow void bdx_write_target(struct BtrcGpuTexture* texture, uint32_t layer, uint32_t mip, size_t address);
+
+struct BdxAttachment {
+	size_t address;
+	bool valid;
+};
+
+// The CPU heap is lazy. The texture owns both the heap and the residency
+// bytes. Publish a slot only after its native descriptor is initialized.
+@noThrow
+struct BdxAttachment bdx_attachment(struct BtrcGpuTexture* texture, uint32_t layer, uint32_t mip,
+		struct BtrcGpuError* error) {
+	struct BdxAttachment view = {};
+	uint32_t slot = bdx_target_slot(texture, layer, mip);
+	Span<uint8_t> ready = Span(texture->targetReady, texture->targetCount);
+	if ((size_t)slot >= ready.length) {
+		bdx_fail(error, BTRC_GPU_INVALID_ARGUMENT, "Direct3D 12: attachment view outside texture");
+		return view;
+	}
+	if (texture->targets == null && !bdx_allocate_targets(texture, error)) { return view; }
+	view.address = bdx_target_address(texture, slot);
+	if (ready.getOr(slot, (uint8_t)0) == 0U) {
+		bdx_write_target(texture, layer, mip, view.address);
+		ready.trySet(slot, (uint8_t)1);
+	}
+	view.valid = true;
+	return view;
+}
+
 // Swapchain images enter here after DXGI has supplied the resource.
 // State snapshots copy only the tracks. Descriptor residency follows
 // the tracks in the same allocation and survives a command rollback.
@@ -873,7 +1084,56 @@ struct BtrcGpuTexture* bdx_texture_create(struct BtrcGpuDevice* device,
 	return texture;
 }
 
-enum { BDX_MAX_ANISOTROPY = 16 };
+// Direct3D filter and addressing codes, checked against the platform SDK.
+enum {
+	BDX_ADDRESS_WRAP = 1,
+	BDX_ADDRESS_MIRROR = 2,
+	BDX_ADDRESS_CLAMP = 3,
+	BDX_FILTER_ANISOTROPIC = 85,
+	BDX_MAX_ANISOTROPY = 16
+};
+
+struct BdxSamplerPlan {
+	uint32_t filter;
+	uint32_t u;
+	uint32_t v;
+	uint32_t w;
+	uint32_t anisotropy;
+};
+
+@noThrow
+uint32_t bdx_address(uint32_t mode) {
+	if (mode == BTRC_GPU_ADDRESS_REPEAT) { return BDX_ADDRESS_WRAP; }
+	if (mode == BTRC_GPU_ADDRESS_MIRROR_REPEAT) { return BDX_ADDRESS_MIRROR; }
+	return BDX_ADDRESS_CLAMP;
+}
+
+@noThrow
+struct BdxSamplerPlan bdx_sampler_plan(const struct BtrcGpuSamplerDescriptor* descriptor) {
+	struct BdxSamplerPlan plan = {};
+	plan.anisotropy = descriptor->maxAnisotropy;
+	if (plan.anisotropy == 0U) { plan.anisotropy = 1U; }
+	if (plan.anisotropy > BDX_MAX_ANISOTROPY) { plan.anisotropy = BDX_MAX_ANISOTROPY; }
+	plan.filter = plan.anisotropy > 1U ? BDX_FILTER_ANISOTROPIC : bdx_filter(descriptor);
+	plan.u = bdx_address(descriptor->addressU);
+	plan.v = bdx_address(descriptor->addressV);
+	plan.w = bdx_address(descriptor->addressW);
+	return plan;
+}
+
+@noThrow struct ID3D12DescriptorHeap* bdx_make_sampler(struct BtrcGpuDevice* device, struct BdxSamplerPlan plan,
+		struct BtrcGpuError* error);
+
+// A texture bound without a sampler gets the same linear clamp behavior
+// as an explicit sampler with these filters and default addressing.
+@noThrow
+struct ID3D12DescriptorHeap* bdx_default_sampler(struct BtrcGpuDevice* device, struct BtrcGpuError* error) {
+	struct BtrcGpuSamplerDescriptor descriptor = {};
+	descriptor.minFilter = BTRC_GPU_FILTER_LINEAR;
+	descriptor.magFilter = BTRC_GPU_FILTER_LINEAR;
+	descriptor.mipFilter = BTRC_GPU_FILTER_LINEAR;
+	return bdx_make_sampler(device, bdx_sampler_plan(&descriptor), error);
+}
 
 @noThrow
 struct BtrcGpuSampler* bdx_sampler_create(struct BtrcGpuDevice* device,
@@ -885,10 +1145,8 @@ struct BtrcGpuSampler* bdx_sampler_create(struct BtrcGpuDevice* device,
 	}
 	sampler->object.kind = BDX_KIND_SAMPLER;
 	sampler->device = device;
-	uint32_t anisotropy = descriptor->maxAnisotropy;
-	if (anisotropy == 0U) { anisotropy = 1U; }
-	if (anisotropy > BDX_MAX_ANISOTROPY) { anisotropy = BDX_MAX_ANISOTROPY; }
-	if (!bdx_sampler_allocate(sampler, descriptor, anisotropy, error)) {
+	sampler->heap = bdx_make_sampler(device, bdx_sampler_plan(descriptor), error);
+	if (sampler->heap == null) {
 		bdx_sampler_free(sampler);
 		return null;
 	}
@@ -898,8 +1156,12 @@ struct BtrcGpuSampler* bdx_sampler_create(struct BtrcGpuDevice* device,
 @noThrow
 struct BtrcGpuOcclusionPool* bdx_occlusion_pool_create(struct BtrcGpuDevice* device,
 		uint32_t count, struct BtrcGpuError* error) {
-	struct BtrcGpuOcclusionPool* pool = (struct BtrcGpuOcclusionPool*)calloc((size_t)1,
-		sizeof(struct BtrcGpuOcclusionPool) + (size_t)count);
+	size_t bytes = sizeof(struct BtrcGpuOcclusionPool) + (size_t)count;
+	if (bytes < (size_t)count) {
+		bdx_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: occlusion query count exceeds addressable memory");
+		return null;
+	}
+	struct BtrcGpuOcclusionPool* pool = (struct BtrcGpuOcclusionPool*)calloc((size_t)1, bytes);
 	if (pool == null) {
 		bdx_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory creating an occlusion query pool");
 		return null;
@@ -908,10 +1170,14 @@ struct BtrcGpuOcclusionPool* bdx_occlusion_pool_create(struct BtrcGpuDevice* dev
 	pool->device = device;
 	pool->count = count;
 	pool->written = (uint8_t*)pool + sizeof(struct BtrcGpuOcclusionPool);
-	if (!bdx_occlusion_allocate(pool, error)) {
-		bdx_occlusion_pool_free(pool);
+	var storage = bdx_open_queries(device, count, false, error);
+	if (storage.values == null) {
+		free(pool);
 		return null;
 	}
+	pool->heap = storage.heap;
+	pool->readback = storage.readback;
+	pool->values = storage.values;
 	return pool;
 }
 
@@ -929,7 +1195,8 @@ bool bdx_query_range(struct BtrcGpuDevice* device, struct BtrcGpuOcclusionPool* 
 bool bdx_occlusion_pool_reset(struct BtrcGpuDevice* device, struct BtrcGpuOcclusionPool* pool,
 		uint32_t first, uint32_t count, struct BtrcGpuError* error) {
 	if (!bdx_query_range(device, pool, first, count, error)) { return false; }
-	memset(pool->written + first, 0, (size_t)count);
+	Span<uint8_t> written = Span(pool->written, pool->count);
+	written.sliceOrEmpty(first, count).fill((uint8_t)0);
 	return true;
 }
 
@@ -1059,9 +1326,29 @@ struct BdxEvents {
 
 @noThrow struct BdxEvents* bdx_lock_events(struct BtrcGpuDevice* device);
 @noThrow void bdx_unlock_events(struct BtrcGpuDevice* device);
-@noThrow uint64_t bdx_now_ns();
-@noThrow uint64_t bdx_submitted(struct BtrcGpuDevice* device);
-@noThrow bool bdx_completed(struct BtrcGpuDevice* device, uint64_t* completed);
+@noThrow uint64_t winPerformanceNow();
+@noThrow uint64_t bdx_fence_value(struct BtrcGpuDevice* device);
+@noThrow bool bdx_removed(struct BtrcGpuDevice* device);
+
+struct BdxCompletion {
+	bool valid;
+	uint64_t value;
+};
+
+// A removed device reports all bits set. Confirm removal before treating a
+// legitimate fence value as a failure, then share that loss with all waiters.
+@noThrow
+struct BdxCompletion bdx_completed(struct BtrcGpuDevice* device) {
+	struct BdxCompletion result = {};
+	if (bdx_device_lost(device)) { return result; }
+	result.value = bdx_fence_value(device);
+	if (result.value == ~(uint64_t)0 && bdx_removed(device)) {
+		bdx_mark_lost(device);
+		return result;
+	}
+	result.valid = true;
+	return result;
+}
 @noThrow uint32_t bdx_lost(struct BtrcGpuDevice* device, struct BtrcGpuError* error);
 @noThrow void* bdx_create_event(struct BtrcGpuError* error);
 @noThrow bool bdx_signal_event(struct BtrcGpuDevice* device, uint64_t value, void* event, struct BtrcGpuError* error);
@@ -1147,9 +1434,9 @@ struct BdxEvent* bdx_take_event(struct BtrcGpuDevice* device, struct BtrcGpuErro
 
 @noThrow
 uint32_t bdx_wait_value(struct BtrcGpuDevice* device, uint64_t value, uint64_t timeout, struct BtrcGpuError* error) {
-	uint64_t completed = 0;
-	if (!bdx_completed(device, &completed)) { return bdx_lost(device, error); }
-	if (completed >= value) { return BTRC_GPU_FENCE_SIGNALED; }
+	var completed = bdx_completed(device);
+	if (!completed.valid) { return bdx_lost(device, error); }
+	if (completed.value >= value) { return BTRC_GPU_FENCE_SIGNALED; }
 	if (timeout == (uint64_t)0) { return BTRC_GPU_FENCE_PENDING; }
 	struct BdxEvent* event = bdx_take_event(device, error);
 	if (event == null) { return BTRC_GPU_FENCE_FAILED; }
@@ -1161,13 +1448,13 @@ uint32_t bdx_wait_value(struct BtrcGpuDevice* device, uint64_t value, uint64_t t
 		return BTRC_GPU_FENCE_FAILED;
 	}
 	bool infinite = timeout == ~(uint64_t)0;
-	uint64_t start = infinite ? (uint64_t)0 : bdx_now_ns();
+	uint64_t start = infinite ? (uint64_t)0 : winPerformanceNow();
 	uint64_t elapsed = 0;
 	uint32_t state = BTRC_GPU_FENCE_PENDING;
 	while (state == BTRC_GPU_FENCE_PENDING) {
 		state = bdx_wait_event(event->handle, bdx_wait_millis(timeout, elapsed), error);
 		if (state == BTRC_GPU_FENCE_PENDING && !infinite) {
-			elapsed = bdx_now_ns() - start;
+			elapsed = winPerformanceNow() - start;
 			if (elapsed >= timeout) { break; }
 		}
 	}
@@ -1179,7 +1466,7 @@ uint32_t bdx_wait_value(struct BtrcGpuDevice* device, uint64_t value, uint64_t t
 		events->pending = event;
 	}
 	bdx_unlock_events(device);
-	if (state == BTRC_GPU_FENCE_SIGNALED && !bdx_completed(device, &completed)) { return bdx_lost(device, error); }
+	if (state == BTRC_GPU_FENCE_SIGNALED && !bdx_completed(device).valid) { return bdx_lost(device, error); }
 	return state;
 }
 
@@ -1199,13 +1486,6 @@ void bdx_missing_shader(const struct BtrcGpuShaderDescriptor* shader, struct Btr
 		shader->name != null ? shader->name : "");
 }
 
-// Descriptor ranges refer to native storage only during serialization.
-// Keep the per-stage register layouts together until both fit the budget.
-struct BdxRootPlan {
-	struct BdxRootBudget budget;
-	struct BdxStageLayout layouts[2];
-};
-
 @noThrow bool bdx_create_root(struct BtrcGpuPipeline* pipeline, const struct BdxRootPlan* plan, struct BtrcGpuError* error);
 
 @noThrow
@@ -1214,7 +1494,12 @@ bool bdx_build_root(struct BtrcGpuPipeline* pipeline, const struct BtrcGpuShader
 	struct BdxRootPlan plan = {};
 	for (uint32_t i = 0U; i < pipeline->stageCount; i++) {
 		const struct BtrcGpuShaderDescriptor* shader = i == 0U ? first : pixel;
-		if (!bdx_plan_stage(&plan.budget, &pipeline->stages[i], shader, &plan.layouts[i])) {
+		uint32_t visibility = pipeline->render ? (i == 0U ? BTRC_GPU_STAGE_VERTEX : BTRC_GPU_STAGE_PIXEL) : BTRC_GPU_STAGE_COMPUTE;
+		if (shader->bindingCount != 0U && shader->bindings == null) {
+			bdx_fail(error, BTRC_GPU_INVALID_ARGUMENT, "Direct3D 12: missing shader binding descriptors");
+			return false;
+		}
+		if (!bdx_plan_stage(&plan, &pipeline->stages[i], shader, visibility)) {
 			bdx_fail_named_value(error, BTRC_GPU_UNSUPPORTED,
 				"Direct3D 12: shader '%s' needs a root signature larger than %u DWORDs",
 				shader->name != null ? shader->name : "", (uint32_t)BDX_ROOT_DWORDS);
@@ -1361,22 +1646,50 @@ struct BtrcGpuPipeline* bdx_compute_pipeline_create(struct BtrcGpuDevice* device
 	return pipeline;
 }
 
-struct BdxDepthState {
+// Bake the fixed-function state once at pipeline creation. The native
+// descriptor builder only projects these values onto D3D12 records.
+struct BdxRasterPlan {
+	struct BdxVertexInput input;
 	bool test;
 	bool write;
 	bool stencil;
+	uint32_t depthFormat;
+	uint32_t compare;
+	struct BtrcGpuStencilFace front;
+	struct BtrcGpuStencilFace back;
+	uint8_t readMask;
+	uint8_t writeMask;
+	uint32_t cull;
+	bool counterClockwise;
+	uint32_t samples;
+	uint32_t topology;
 };
 
 @noThrow
-struct BdxDepthState bdx_depth_state(const struct BtrcGpuRenderPipelineDescriptor* pipeline, const struct BdxFormat* format) {
-	struct BdxDepthState state = {};
-	state.write = format->depth && pipeline->depthWrite;
-	state.test = state.write || (format->depth && pipeline->depthCompare != BTRC_GPU_COMPARE_ALWAYS);
-	state.stencil = format->stencil && pipeline->stencilEnabled;
-	return state;
+struct BdxRasterPlan bdx_raster_plan(const struct BtrcGpuRenderPipelineDescriptor* pipeline, Span<uint32_t> strides) {
+	struct BdxRasterPlan plan = {};
+	plan.input = bdx_vertex_input(pipeline->vertex, strides);
+	const struct BdxFormat* format = bdx_format(pipeline->depthStencilFormat);
+	plan.write = format->depth && pipeline->depthWrite;
+	plan.test = plan.write || (format->depth && pipeline->depthCompare != BTRC_GPU_COMPARE_ALWAYS);
+	plan.stencil = format->stencil && pipeline->stencilEnabled;
+	plan.depthFormat = format->depth ? format->typed : 0U;
+	plan.compare = bdx_compare(pipeline->depthCompare);
+	plan.front = bdx_stencil_face(pipeline->stencilFront);
+	plan.back = bdx_stencil_face(pipeline->stencilBack);
+	plan.readMask = (uint8_t)(pipeline->stencilReadMask & 0xFFU);
+	plan.writeMask = (uint8_t)(pipeline->stencilWriteMask & 0xFFU);
+	plan.cull = pipeline->cullMode == BTRC_GPU_CULL_FRONT || pipeline->cullMode == BTRC_GPU_CULL_BACK
+		? pipeline->cullMode : BTRC_GPU_CULL_NONE;
+	// Clip-space Y points up and the target origin is top left, so winding is unchanged.
+	plan.counterClockwise = pipeline->frontFace == BTRC_GPU_FRONT_COUNTER_CLOCKWISE;
+	plan.samples = bdx_samples(pipeline->sampleCount);
+	plan.topology = pipeline->topology >= BTRC_GPU_TOPOLOGY_TRIANGLE_LIST && pipeline->topology <= BTRC_GPU_TOPOLOGY_POINT_LIST
+		? pipeline->topology : BTRC_GPU_TOPOLOGY_TRIANGLE_LIST;
+	return plan;
 }
 
-@noThrow bool bdx_render_state(struct BtrcGpuPipeline* pipeline, const struct BtrcGpuRenderPipelineDescriptor* descriptor, const struct BtrcGpuShaderPayload* vertex, const struct BtrcGpuShaderPayload* pixel, const struct BdxVertexInput* input, struct BtrcGpuError* error);
+@noThrow bool bdx_render_state(struct BtrcGpuPipeline* pipeline, const struct BtrcGpuRenderPipelineDescriptor* descriptor, const struct BtrcGpuShaderPayload* vertex, const struct BtrcGpuShaderPayload* pixel, const struct BdxRasterPlan* plan, struct BtrcGpuError* error);
 
 @noThrow
 struct BtrcGpuPipeline* bdx_render_pipeline_create(struct BtrcGpuDevice* device,
@@ -1400,9 +1713,9 @@ struct BtrcGpuPipeline* bdx_render_pipeline_create(struct BtrcGpuDevice* device,
 		bdx_pipeline_free(pipeline);
 		return null;
 	}
-	struct BdxVertexInput input = bdx_vertex_input(descriptor->vertex, Span(pipeline->strides));
-	pipeline->vertexBufferCount = input.bufferCount;
-	if (!bdx_render_state(pipeline, descriptor, vertex, pixel, &input, error)) {
+	struct BdxRasterPlan plan = bdx_raster_plan(descriptor, Span(pipeline->strides));
+	pipeline->vertexBufferCount = plan.input.bufferCount;
+	if (!bdx_render_state(pipeline, descriptor, vertex, pixel, &plan, error)) {
 		bdx_pipeline_free(pipeline);
 		return null;
 	}
@@ -1488,7 +1801,6 @@ struct BtrcGpuSurface {
 @noThrow bool bdx_is_window(void* window);
 @noThrow bool bdx_valid_target(const void* target);
 @noThrow bool bdx_tearable(struct BtrcGpuDevice* device);
-@noThrow bool bdx_device_lost(struct BtrcGpuDevice* device);
 @noThrow bool bdx_surface_make(struct BtrcGpuSurface* surface, uint32_t format, struct BtrcGpuError* error);
 @noThrow bool bdx_surface_resize(struct BtrcGpuSurface* surface, uint32_t format, struct BtrcGpuError* error);
 @noThrow bool bdx_surface_buffer(struct BtrcGpuTexture* texture, uint32_t index, struct BtrcGpuError* error);
@@ -1705,9 +2017,9 @@ bool bdx_surface_acquire(struct BtrcGpuSurface* surface, struct BtrcGpuSurfaceFr
 	}
 	if (!surface->holding) {
 		bool telemetry = btrcGpuTelemetryIsActive();
-		uint64_t start = telemetry ? bdx_now_ns() : 0u;
+		uint64_t start = telemetry ? winPerformanceNow() : 0u;
 		uint32_t status = bdx_surface_poll(surface, error);
-		uint64_t waitNs = telemetry ? bdx_now_ns() - start : (uint64_t)0;
+		uint64_t waitNs = telemetry ? winPerformanceNow() - start : (uint64_t)0;
 		if (status != BTRC_GPU_OK) {
 			btrcGpuTelemetryEmitAcquire(waitNs, true);
 			if (status == BTRC_GPU_TIMEOUT) {
@@ -1765,7 +2077,7 @@ void bdx_surface_presented(struct BtrcGpuSurface* surface, const struct BtrcGpuD
 	}
 	surface->hasPresented = true;
 	if (btrcGpuTelemetryIsActive()) {
-		uint64_t now = bdx_now_ns();
+		uint64_t now = winPerformanceNow();
 		uint64_t last = surface->lastPresentNs;
 		surface->lastPresentNs = now;
 		btrcGpuTelemetryEmitPresent(now, last != (uint64_t)0 && now >= last ? now - last : (uint64_t)0);
@@ -1859,7 +2171,7 @@ struct BdxCall {
 	struct BtrcGpuPipeline* pipeline;
 	/* Each stage's uniform block in the ring; zero when the stage has none. */
 	uint64_t uniforms[2];
-	struct BdxBind* binds;
+	const struct BdxBind* binds;
 	uint32_t bindCount;
 };
 
@@ -2023,6 +2335,7 @@ struct BdxBatchPool {
 	uint32_t queryFree[BDX_QUERY_SLOTS];
 	uint32_t queryFreeCount;
 	double timestampPeriod;
+	const uint64_t* timestampValues;
 	uint64_t lastStampEnd;
 	uint8_t* savedTracks;
 	size_t savedCapacity;
@@ -2222,33 +2535,44 @@ bool bdx_call_record(struct BtrcGpuBatch* batch, struct BdxCall* call, struct Bt
 		if (call->uniforms[stage] == 0) { return false; }
 	}
 	uint32_t count = arguments != null ? arguments->resourceCount : 0u;
-	if (count > 0) {
-		call->binds = (struct BdxBind*)bdx_batch_allocate(batch, (size_t)count * sizeof(struct BdxBind));
-		if (call->binds == null) {
-			bdx_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory recording a call");
-			return false;
-		}
+	if (count == 0U) { return bdx_reference(batch, &pipeline->object, error); }
+	if (arguments->resources == null) {
+		bdx_fail(error, BTRC_GPU_INVALID_ARGUMENT, "Direct3D 12: missing call resources");
+		return false;
+	}
+	size_t bytes = (size_t)count * sizeof(struct BdxBind);
+	if (bytes / sizeof(struct BdxBind) != (size_t)count) {
+		bdx_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: call resources exceed addressable memory");
+		return false;
+	}
+	struct BdxBind* storage = (struct BdxBind*)bdx_batch_allocate(batch, bytes);
+	if (storage == null) {
+		bdx_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory recording a call");
+		return false;
 	}
 	if (!bdx_reference(batch, &pipeline->object, error)) { return false; }
-	for (uint32_t index = 0; index < count; index++) {
-		const struct BtrcGpuBoundResource* resource = &arguments->resources[index];
-		uint32_t stage = 0;
-		if (pipeline->render) { stage = resource->stage == BTRC_GPU_STAGE_PIXEL ? 1u : 0u; }
-		uint32_t binding = bdx_binding_index(&pipeline->stages[stage], resource->slot);
+	Span<struct BdxBind> binds = Span(storage, count);
+	Span<const struct BtrcGpuBoundResource> resources = Span(arguments->resources, count);
+	for resource in resources {
+		uint32_t stage = pipeline->render && resource.stage == BTRC_GPU_STAGE_PIXEL ? 1U : 0U;
+		if (stage >= pipeline->stageCount) { continue; }
+		uint32_t binding = bdx_binding_index(&pipeline->stages[stage], resource.slot);
 		if (binding == 0U) { continue; }
-		struct BdxBind* bind = &call->binds[call->bindCount];
-		call->bindCount++;
-		bind->stage = stage;
-		bind->row = binding - 1U;
-		bind->buffer = resource->buffer;
-		bind->texture = resource->texture;
-		bind->sampler = resource->sampler;
-		bind->offset = resource->offset;
-		bool referenced = bdx_reference(batch, resource->buffer != null ? &resource->buffer->object : null, error)
-			&& bdx_reference(batch, resource->texture != null ? &resource->texture->object : null, error)
-			&& bdx_reference(batch, resource->sampler != null ? &resource->sampler->object : null, error);
+		struct BdxBind bind = {};
+		bind.stage = stage;
+		bind.row = binding - 1U;
+		bind.buffer = resource.buffer;
+		bind.texture = resource.texture;
+		bind.sampler = resource.sampler;
+		bind.offset = resource.offset;
+		bool referenced = bdx_reference(batch, bind.buffer != null ? &bind.buffer->object : null, error)
+			&& bdx_reference(batch, bind.texture != null ? &bind.texture->object : null, error)
+			&& bdx_reference(batch, bind.sampler != null ? &bind.sampler->object : null, error);
 		if (!referenced) { return false; }
+		binds.trySet(call->bindCount, bind);
+		call->bindCount++;
 	}
+	call->binds = storage;
 	return true;
 }
 
@@ -2701,11 +3025,11 @@ void bdx_tracks_restore(struct BtrcGpuBatch* batch) {
 }
 
 @noThrow struct BdxFenceInfo* bdx_fence_info(struct BtrcGpuFence* fence);
-@noThrow void bdx_fence_lock(struct BtrcGpuDevice* device);
-@noThrow void bdx_fence_unlock(struct BtrcGpuDevice* device);
 @noThrow struct BtrcGpuFence* bdx_new_fence();
-@noThrow void bdx_fence_destroy(struct BtrcGpuFence* fence);
-@noThrow void bdx_publish_fence(struct BtrcGpuFence* fence, uint64_t previousEnd, bool telemetry);
+@noThrow Atomic<uint32_t>* bdx_fence_refs(struct BtrcGpuFence* fence);
+@noThrow Atomic<bool>* bdx_fence_report(struct BtrcGpuFence* fence);
+@noThrow Atomic<uint64_t>* bdx_fence_time(struct BtrcGpuFence* fence);
+@noThrow Atomic<uint64_t>* bdx_fence_previous(struct BtrcGpuFence* fence);
 @noThrow struct BdxCommands* bdx_commands_take(struct BtrcGpuDevice* device, struct BtrcGpuError* error);
 @noThrow bool bdx_record_list(struct BtrcGpuBatch* batch, struct BdxFenceInfo* info, struct BtrcGpuError* error);
 @noThrow void bdx_execute_list(struct BtrcGpuBatch* batch);
@@ -2713,12 +3037,63 @@ void bdx_tracks_restore(struct BtrcGpuBatch* batch) {
 @noThrow void btrcGpuTelemetryEmitExecution(uint64_t nanoseconds, bool failed);
 
 @noThrow
-void bdx_enable_timestamps(struct BdxBatchPool* pool, double period) {
-	pool->timestampPeriod = period;
-	for (uint32_t i = 0U; i < BDX_QUERY_SLOTS; i++) {
-		pool->queryFree[i] = BDX_QUERY_SLOTS - 1U - i;
+void bdx_device_init(struct BtrcGpuDevice* device) {
+	bdx_submission_word(device)[0].init((uint64_t)0);
+	bdx_allocation_word(device)[0].init((uint64_t)0);
+	bdx_loss_word(device)[0].init(false);
+	bdx_fence_guard(device)[0].init(false);
+	for (uint32_t slot = 0U; slot < BDX_QUERY_SLOTS; slot++) {
+		bdx_query_word(device, slot)[0].init((uint64_t)0);
 	}
-	pool->queryFreeCount = BDX_QUERY_SLOTS;
+}
+
+@noThrow
+void bdx_fence_lock(struct BtrcGpuDevice* device) {
+	Atomic<bool>* guard = bdx_fence_guard(device);
+	while (guard[0].exchange(true, MemoryOrder.ACQUIRE)) {}
+}
+
+@noThrow
+void bdx_fence_unlock(struct BtrcGpuDevice* device) {
+	bdx_fence_guard(device)[0].store(false, MemoryOrder.RELEASE);
+}
+
+// The caller and the pending batch hold one reference each. No other
+// thread sees the fence until both the timing data and refs are initialized.
+@noThrow
+void bdx_publish_fence(struct BtrcGpuFence* fence, uint64_t previousEnd, bool telemetry) {
+	struct BdxFenceInfo* info = bdx_fence_info(fence);
+	bdx_fence_refs(fence)[0].init(2U);
+	bdx_fence_report(fence)[0].init(telemetry);
+	bdx_fence_time(fence)[0].init(~(uint64_t)0);
+	bdx_fence_previous(fence)[0].init(previousEnd);
+	bdx_submission_word(info->device)[0].store(info->value, MemoryOrder.SEQ_CST);
+}
+
+@noThrow
+void bdx_fence_destroy(struct BtrcGpuFence* fence) {
+	if (fence != null && bdx_fence_refs(fence)[0].fetchSub(1U, MemoryOrder.ACQ_REL) == 1U) {
+		bdx_recycle_fence(fence);
+	}
+}
+
+// Timing is optional. Publish slots only after both timestamps per fence
+// have mapped readback storage. A missing clock never disables the queue.
+@noThrow
+struct BdxQueryStorage bdx_open_timestamps(struct BtrcGpuDevice* device, uint64_t frequency) {
+	struct BdxQueryStorage empty = {};
+	if (frequency == 0U) { return empty; }
+	var storage = bdx_open_queries(device, 2U * BDX_QUERY_SLOTS, true, null);
+	if (storage.values == null) { return empty; }
+	struct BdxBatchPool* pool = bdx_batch_pool(device);
+	Span<uint32_t> slots = Span(pool->queryFree);
+	for (size_t i = 0; i < slots.length; i++) {
+		slots.trySet(i, (uint32_t)(slots.length - (size_t)1 - i));
+	}
+	pool->timestampValues = storage.values;
+	pool->timestampPeriod = 1e9 / (double)frequency;
+	pool->queryFreeCount = (uint32_t)slots.length;
+	return storage;
 }
 
 // Only the free stack is shared. A caller can retain fences for longer
@@ -2807,6 +3182,9 @@ struct BtrcGpuFence* bdx_batch_submit(struct BtrcGpuBatch* batch, struct BtrcGpu
 	struct BdxFenceInfo* info = bdx_fence_info(fence);
 	info->slot = batch->querySlot;
 	info->generation = 0;
+	if (info->slot < BDX_QUERY_SLOTS) {
+		info->generation = bdx_query_word(device, info->slot)[0].fetchAdd((uint64_t)1, MemoryOrder.ACQ_REL) + (uint64_t)1;
+	}
 	if (!bdx_record_list(batch, info, error)) {
 		bdx_tracks_restore(batch);
 		bdx_recycle_fence(fence);
@@ -2828,66 +3206,85 @@ struct BtrcGpuFence* bdx_batch_submit(struct BtrcGpuBatch* batch, struct BtrcGpu
 	return fence;
 }
 
-@noThrow bool bdx_read_stamps(struct BtrcGpuDevice* device, uint32_t slot, uint64_t generation, uint64_t* begin, uint64_t* end);
-@noThrow uint64_t bdx_previous_end(struct BtrcGpuFence* fence);
-@noThrow uint64_t bdx_cached_time(struct BtrcGpuFence* fence);
-@noThrow uint64_t bdx_cache_time(struct BtrcGpuFence* fence, uint64_t measured);
-@noThrow void bdx_publish_time(struct BtrcGpuFence* fence, uint64_t ns, struct BtrcGpuFence* next, uint64_t end);
-@noThrow void bdx_report_execution(struct BtrcGpuFence* fence, bool hadError);
+// A slot holds two GPU timestamps. If a new batch claims it during
+// the read, use the value already published by the retiring batch.
+struct BdxStamps {
+	uint64_t begin;
+	uint64_t end;
+	bool valid;
+};
 
-// Retirement publishes the preceding end before either query can be reused.
+@noThrow
+struct BdxStamps bdx_read_stamps(struct BtrcGpuDevice* device, uint32_t slot, uint64_t generation) {
+	struct BdxStamps stamps = {};
+	if (slot >= BDX_QUERY_SLOTS || bdx_device_lost(device)) { return stamps; }
+	Atomic<uint64_t>* owner = bdx_query_word(device, slot);
+	if (owner[0].load(MemoryOrder.ACQUIRE) != generation) { return stamps; }
+	const uint64_t* values = bdx_batch_pool(device)->timestampValues;
+	if (values == null) { return stamps; }
+	Span<const uint64_t> times = Span(values, 2U * BDX_QUERY_SLOTS);
+	stamps.begin = times.getOr(2U * slot, (uint64_t)0);
+	stamps.end = times.getOr(2U * slot + 1U, (uint64_t)0);
+	stamps.valid = stamps.end >= stamps.begin && owner[0].load(MemoryOrder.ACQUIRE) == generation;
+	return stamps;
+}
+
+// A waiter may reach the GPU before retirement. Cache the first completed
+// measurement and reuse the winner when another observer publishes first.
+@noThrow
+uint64_t bdx_finished_gpu_time(struct BtrcGpuFence* fence) {
+	Atomic<uint64_t>* cache = bdx_fence_time(fence);
+	uint64_t ns = cache[0].load(MemoryOrder.ACQUIRE);
+	if (ns != ~(uint64_t)0) { return ns; }
+	struct BdxFenceInfo* info = bdx_fence_info(fence);
+	var stamps = bdx_read_stamps(info->device, info->slot, info->generation);
+	if (!stamps.valid) { return cache[0].load(MemoryOrder.ACQUIRE); }
+	var prior = bdx_read_stamps(info->device, info->previousSlot, info->previousGeneration);
+	uint64_t previous = prior.valid ? prior.end : bdx_fence_previous(fence)[0].load(MemoryOrder.ACQUIRE);
+	double period = bdx_batch_pool(info->device)->timestampPeriod;
+	uint64_t measured = bdx_elapsed(period, stamps.begin, stamps.end, previous);
+	if (cache[0].compareExchangeStrong(&ns, measured, MemoryOrder.SEQ_CST, MemoryOrder.SEQ_CST)) { return measured; }
+	return ns;
+}
+
+@noThrow
+void bdx_report_execution(struct BtrcGpuFence* fence, bool hadError) {
+	if (!bdx_fence_report(fence)[0].exchange(false, MemoryOrder.ACQ_REL)) { return; }
+	uint64_t ns = hadError ? ~(uint64_t)0 : bdx_finished_gpu_time(fence);
+	btrcGpuTelemetryEmitExecution(ns, hadError);
+}
+
 @noThrow
 void bdx_finish_submission(struct BdxBatchPool* pool, struct BtrcGpuBatch* batch) {
 	struct BtrcGpuFence* fence = batch->submission;
 	struct BdxFenceInfo* info = bdx_fence_info(fence);
-	uint64_t begin = 0;
-	uint64_t end = 0;
-	if (bdx_read_stamps(info->device, info->slot, info->generation, &begin, &end)) {
-		uint64_t ns = bdx_elapsed(pool->timestampPeriod, begin, end, pool->lastStampEnd);
-		pool->lastStampEnd = end;
-		struct BtrcGpuFence* next = batch->next != null ? batch->next->submission : null;
-		bdx_publish_time(fence, ns, next, end);
+	var stamps = bdx_read_stamps(info->device, info->slot, info->generation);
+	if (stamps.valid) {
+		uint64_t ns = bdx_elapsed(pool->timestampPeriod, stamps.begin, stamps.end, pool->lastStampEnd);
+		pool->lastStampEnd = stamps.end;
+		bdx_fence_time(fence)[0].store(ns, MemoryOrder.RELEASE);
+		if (batch->next != null && batch->next->submission != null) {
+			bdx_fence_previous(batch->next->submission)[0].store(stamps.end, MemoryOrder.RELEASE);
+		}
 	}
 	bdx_report_execution(fence, bdx_device_lost(info->device));
 	bdx_fence_destroy(fence);
 }
 
-// A completion observer can beat retirement. If either query has been
-// recycled, its retiring batch already published the corresponding value.
-@noThrow
-bool bdx_finished_gpu_time(struct BtrcGpuFence* fence, uint64_t* nanoseconds) {
-	uint64_t ns = bdx_cached_time(fence);
-	if (ns == ~(uint64_t)0) {
-		struct BdxFenceInfo* info = bdx_fence_info(fence);
-		uint64_t begin = 0;
-		uint64_t end = 0;
-		if (bdx_read_stamps(info->device, info->slot, info->generation, &begin, &end)) {
-			uint64_t unused = 0;
-			uint64_t previous = 0;
-			if (!bdx_read_stamps(info->device, info->previousSlot, info->previousGeneration, &unused, &previous)) {
-				previous = bdx_previous_end(fence);
-			}
-			double period = bdx_batch_pool(info->device)->timestampPeriod;
-			ns = bdx_cache_time(fence, bdx_elapsed(period, begin, end, previous));
-		} else {
-			ns = bdx_cached_time(fence);
-		}
-	}
-	if (ns == ~(uint64_t)0) { return false; }
-	*nanoseconds = ns;
-	return true;
-}
-
 @noThrow
 uint32_t bdx_poll_fence(struct BdxFenceInfo* info) {
-	uint64_t completed = 0;
-	if (!bdx_completed(info->device, &completed)) { return BTRC_GPU_FENCE_FAILED; }
-	return completed < info->value ? BTRC_GPU_FENCE_PENDING : BTRC_GPU_FENCE_SIGNALED;
+	var completed = bdx_completed(info->device);
+	if (!completed.valid) { return BTRC_GPU_FENCE_FAILED; }
+	return completed.value < info->value ? BTRC_GPU_FENCE_PENDING : BTRC_GPU_FENCE_SIGNALED;
 }
 
 @noThrow
 bool bdx_fence_gpu_time(struct BtrcGpuFence* fence, uint64_t* nanoseconds) {
-	return bdx_poll_fence(bdx_fence_info(fence)) == BTRC_GPU_FENCE_SIGNALED && bdx_finished_gpu_time(fence, nanoseconds);
+	if (bdx_poll_fence(bdx_fence_info(fence)) != BTRC_GPU_FENCE_SIGNALED) { return false; }
+	uint64_t ns = bdx_finished_gpu_time(fence);
+	if (ns == ~(uint64_t)0) { return false; }
+	*nanoseconds = ns;
+	return true;
 }
 
 @noThrow
@@ -2901,9 +3298,14 @@ uint32_t bdx_observe_fence(struct BtrcGpuFence* fence, bool wait, uint64_t timeo
 @noThrow
 void bdx_retire_ready(struct BtrcGpuDevice* device, bool all) {
 	struct BdxBatchPool* pool = bdx_batch_pool(device);
-	uint64_t completed = 0;
-	if (!all && pool->pendingHead != null && !bdx_completed(device, &completed)) { return; }
-	while (pool->pendingHead != null && (all || pool->pendingHead->value <= completed)) {
+	if (pool->pendingHead == null) { return; }
+	uint64_t through = ~(uint64_t)0;
+	if (!all) {
+		var completed = bdx_completed(device);
+		if (!completed.valid) { return; }
+		through = completed.value;
+	}
+	while (pool->pendingHead != null && pool->pendingHead->value <= through) {
 		struct BtrcGpuBatch* batch = pool->pendingHead;
 		pool->pendingHead = batch->next;
 		if (pool->pendingHead == null) { pool->pendingTail = null; }
@@ -2994,39 +3396,144 @@ void bdx_texture_use_all(struct BdxEncoder* encoder, struct BtrcGpuTexture* text
 	if (texture != null) { bdx_texture_use(encoder, texture, 0, texture->mips, 0, texture->layers, wanted, access); }
 }
 
-/* Layers a region covers: its array layers, or the one 3D subresource. */
+// A volume has one subresource per mip. Array layers are separate
+// subresources. Split a volume copy into slices only at an array boundary.
+struct BdxRegionLayers {
+	uint32_t first;
+	uint32_t count;
+	uint32_t z;
+	bool volume;
+};
+
 @noThrow
-void bdx_region_layers(const struct BtrcGpuTextureRegion* region, uint32_t* first, uint32_t* count) {
-	if (bdx_volume(region->texture)) {
-		*first = 0;
-		*count = 1;
+struct BdxRegionLayers bdx_region_layers(const struct BtrcGpuTextureRegion* region) {
+	struct BdxRegionLayers layers = {};
+	layers.volume = bdx_volume(region->texture);
+	if (layers.volume) {
+		layers.count = 1U;
+		layers.z = region->z;
 	} else {
-		*first = region->z;
-		*count = region->depth > 0u ? region->depth : 1u;
+		layers.first = region->z;
+		layers.count = region->depth > 0U ? region->depth : 1U;
 	}
+	return layers;
 }
 
-/* The barriers a call's bound resources need. */
+struct BdxRegionCopy {
+	struct BdxRegionLayers source;
+	struct BdxRegionLayers destination;
+	uint32_t copies;
+	uint32_t slices;
+};
+
 @noThrow
-void bdx_call_barriers(struct BdxEncoder* encoder, const struct BdxCall* call) {
-	for (uint32_t index = 0; index < call->bindCount; index++) {
-		const struct BdxBind* bind = &call->binds[index];
-		const struct BtrcGpuBindingDescriptor* row = &call->pipeline->stages[bind->stage].bindings[bind->row];
+struct BdxRegionCopy bdx_copy_regions(struct BdxEncoder* encoder, const struct BdxTextures* data,
+		uint32_t sourceState, uint32_t destinationState) {
+	struct BdxRegionCopy plan = {};
+	plan.source = bdx_region_layers(&data->source);
+	plan.destination = bdx_region_layers(&data->destination);
+	uint32_t depth = data->source.depth > 0U ? data->source.depth : 1U;
+	bool contiguous = plan.source.volume && plan.destination.volume;
+	plan.copies = contiguous ? 1U : depth;
+	plan.slices = contiguous ? depth : 1U;
+	bdx_texture_use(encoder, data->source.texture, data->source.mipLevel, 1U, plan.source.first, plan.source.count, sourceState, 0);
+	bdx_texture_use(encoder, data->destination.texture, data->destination.mipLevel, 1U, plan.destination.first, plan.destination.count, destinationState, 0);
+	return plan;
+}
+
+struct BdxCopyPoint {
+	uint32_t subresource;
+	uint32_t z;
+};
+
+@noThrow
+struct BdxCopyPoint bdx_copy_point(const struct BtrcGpuTextureRegion* region, struct BdxRegionLayers layers,
+		uint32_t plane, uint32_t index) {
+	struct BdxCopyPoint point = {};
+	uint32_t layer = layers.volume ? 0U : layers.first + index;
+	point.subresource = bdx_subresource(region->texture, region->mipLevel, layer, plane);
+	point.z = layers.volume ? layers.z + index : 0U;
+	return point;
+}
+
+// Index the compact resource list while its barriers are being recorded.
+// Zero is an unbound row. Each duplicate replaces the previous index,
+// preserving last-binding wins without allocating a second lookup table.
+struct BdxCallIndex {
+	uint32_t rows[2 * BTRC_GPU_MAX_BINDING_SLOTS];
+};
+
+@noThrow
+struct BdxCallIndex bdx_call_barriers(struct BdxEncoder* encoder, const struct BdxCall* call) {
+	struct BdxCallIndex result = {};
+	Span<uint32_t> rows = Span(result.rows);
+	Span<const struct BdxBind> binds = Span(call->binds, call->bindCount);
+	uint32_t index = 0U;
+	for bind in binds {
+		index++;
+		if (bind.stage >= call->pipeline->stageCount || bind.row >= BTRC_GPU_MAX_BINDING_SLOTS) { continue; }
+		rows.trySet(bind.stage * BTRC_GPU_MAX_BINDING_SLOTS + bind.row, index);
+		const struct BtrcGpuBindingDescriptor* row = &call->pipeline->stages[bind.stage].bindings[bind.row];
 		uint8_t access = row->access == BTRC_GPU_ACCESS_READ ? BDX_UAV_READ : row->access == BTRC_GPU_ACCESS_READ_WRITE ? (uint8_t)(BDX_UAV_READ | BDX_UAV_WRITE) : BDX_UAV_WRITE;
 		switch (row->kind) {
 			case BTRC_GPU_BINDING_BUFFER:
 				if (row->access == BTRC_GPU_ACCESS_READ) {
-					bdx_buffer_use(encoder, bind->buffer, bdx_shader_read(), 0);
+					bdx_buffer_use(encoder, bind.buffer, bdx_shader_read(), 0);
 				} else {
-					bdx_buffer_use(encoder, bind->buffer, bdx_unordered(), access);
+					bdx_buffer_use(encoder, bind.buffer, bdx_unordered(), access);
 				}
 				break;
 			case BTRC_GPU_BINDING_TEXTURE:
-			case BTRC_GPU_BINDING_SAMPLED_TEXTURE: bdx_texture_use_all(encoder, bind->texture, bdx_shader_read(), 0); break;
+			case BTRC_GPU_BINDING_SAMPLED_TEXTURE: bdx_texture_use_all(encoder, bind.texture, bdx_shader_read(), 0); break;
 			case BTRC_GPU_BINDING_STORAGE_TEXTURE:
-				if (bind->texture != null) { bdx_texture_use(encoder, bind->texture, 0, 1, 0, bind->texture->layers, bdx_unordered(), access); }
+				if (bind.texture != null) { bdx_texture_use(encoder, bind.texture, 0, 1, 0, bind.texture->layers, bdx_unordered(), access); }
 				break;
 			default: break;
 		}
 	}
+	return result;
+}
+
+// The native encoder writes only the descriptors selected by the plan.
+// A missing sampler uses the device default, including for sampled textures.
+struct BdxArgument {
+	uint64_t address;
+	bool setAddress;
+	bool writable;
+	struct ID3D12DescriptorHeap* views;
+	uint32_t viewIndex;
+	bool needsSampler;
+	struct ID3D12DescriptorHeap* sampler;
+};
+
+@noThrow
+struct BdxArgument bdx_argument(const struct BdxCall* call, const struct BdxCallIndex* lookup,
+		uint32_t stage, uint32_t row) {
+	struct BdxArgument argument = {};
+	if (stage >= call->pipeline->stageCount || row >= BTRC_GPU_MAX_BINDING_SLOTS) { return argument; }
+	Span<const uint32_t> rows = Span(lookup->rows);
+	uint32_t index = rows.getOr(stage * BTRC_GPU_MAX_BINDING_SLOTS + row, 0U);
+	const struct BtrcGpuBindingDescriptor* binding = &call->pipeline->stages[stage].bindings[row];
+	if (binding->kind == BTRC_GPU_BINDING_UNIFORM_BLOCK) {
+		argument.address = call->uniforms[stage];
+		argument.setAddress = true;
+		return argument;
+	}
+	argument.needsSampler = binding->kind == BTRC_GPU_BINDING_SAMPLED_TEXTURE || binding->kind == BTRC_GPU_BINDING_SAMPLER;
+	if (index == 0U) { return argument; }
+	Span<const struct BdxBind> binds = Span(call->binds, call->bindCount);
+	struct BdxBind empty = {};
+	var bind = binds.getOr(index - 1U, empty);
+	if (binding->kind == BTRC_GPU_BINDING_BUFFER && bind.buffer != null) {
+		argument.address = bind.buffer->address + bind.offset;
+		argument.setAddress = argument.address != 0;
+		argument.writable = binding->access != BTRC_GPU_ACCESS_READ;
+	}
+	bool storage = binding->kind == BTRC_GPU_BINDING_STORAGE_TEXTURE;
+	if (bind.texture != null && (binding->kind == BTRC_GPU_BINDING_TEXTURE || binding->kind == BTRC_GPU_BINDING_SAMPLED_TEXTURE || storage)) {
+		argument.views = bind.texture->views;
+		argument.viewIndex = storage ? 1U : 0U;
+	}
+	if (argument.needsSampler && bind.sampler != null) { argument.sampler = bind.sampler->heap; }
+	return argument;
 }

@@ -9,6 +9,13 @@
 typedef struct btrc_Span_char btrc_Span_char;
 #endif
 
+enum {
+    DSW_DENIED = 5,
+    DSW_NO_MEMORY = 8,
+    DSW_DIRECTORY = 16,
+    DSW_NOT_DIRECTORY = 267
+};
+
 #ifndef BTRC_DECL_btrc_Span_char
 #define BTRC_DECL_btrc_Span_char
 struct btrc_Span_char {
@@ -21,17 +28,53 @@ static inline int detachedArgumentError(int memory);
 static inline bool detachedAttach(void* attributes, uintptr_t* streams, size_t count);
 static inline size_t detachedAttributeBytes(void);
 static inline int detachedBuildEnvironment(unsigned short* inherited, DetachedLaunch* launch);
-static inline int detachedCheckDirectory(const unsigned short* directory);
 static inline bool detachedCreate(DetachedLaunch* launch, void* attributes, bool breakaway, int* pid);
 static inline void detachedDelete(void* attributes);
 static inline int detachedFail(int stage, int error);
+static inline uintptr_t detachedFile(const unsigned short* path, bool input);
 static inline bool detachedInitialize(void* attributes, size_t bytes);
-static inline bool detachedJobDenied(int error);
-static inline int detachedNoMemory(void);
 static inline int detachedStreamError(void);
+static inline DetachedStream detachedOpen(const char* path, bool input);
+static inline int detachedCheckDirectory(const unsigned short* directory);
 static inline bool detachedTrim(char* message, size_t length);
 static inline int detachedPrepare(DetachedLaunch* launch);
 static inline int detachedStart(DetachedLaunch* launch);
+
+static inline DetachedStream detachedOpen(const char* path, bool input) {
+    DetachedStream stream = (DetachedStream){0};
+    unsigned short* wide = NULL;
+    bool __btrc_cond_value_1;
+    __btrc_cond_value_1 = (!(!(((int)(*path)) != ((int)0))));
+    if (__btrc_cond_value_1) {
+        int __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = wos_widen(path, (&wide))));
+        __btrc_cond_value_1 = (!(!(__btrc_call_result_2 != 0)));
+    }
+    if (__btrc_cond_value_1) {
+        (void)((stream.error = DSW_NO_MEMORY));
+        return stream;
+    }
+    uintptr_t __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = detachedFile(wide, input)));
+    (void)((stream.handle = __btrc_call_result_3));
+    if (stream.handle == ((uintptr_t)0)) {
+        int __btrc_call_result_4;
+        (void)((__btrc_call_result_4 = detachedStreamError()));
+        (void)((stream.error = __btrc_call_result_4));
+    }
+    (void)(free(wide));
+    return stream;
+}
+
+static inline int detachedCheckDirectory(const unsigned short* directory) {
+    unsigned int attributes = GetFileAttributesW(directory);
+    if (attributes == (~0U)) {
+        int __btrc_call_result_1;
+        (void)((__btrc_call_result_1 = detachedStreamError()));
+        return __btrc_call_result_1;
+    }
+    return ((((unsigned int)(attributes & ((unsigned int)DSW_DIRECTORY))) != ((unsigned int)0U)) ? 0 : DSW_NOT_DIRECTORY);
+}
 
 static inline bool detachedTrim(char* message, size_t length) {
     btrc_Span_char text = (btrc_Span_char){.data = message, .length = length};
@@ -136,47 +179,43 @@ static inline int detachedStart(DetachedLaunch* launch) {
     void* attributes = malloc(bytes);
     if (attributes == NULL) {
         int __btrc_call_result_4;
-        (void)((__btrc_call_result_4 = detachedNoMemory()));
-        int __btrc_call_result_5;
-        (void)((__btrc_call_result_5 = detachedFail(DETACHED_START, __btrc_call_result_4)));
-        return __btrc_call_result_5;
+        (void)((__btrc_call_result_4 = detachedFail(DETACHED_START, DSW_NO_MEMORY)));
+        return __btrc_call_result_4;
     }
-    bool __btrc_call_result_7;
-    (void)((__btrc_call_result_7 = detachedInitialize(attributes, bytes)));
-    if (!__btrc_call_result_7) {
+    bool __btrc_call_result_6;
+    (void)((__btrc_call_result_6 = detachedInitialize(attributes, bytes)));
+    if (!__btrc_call_result_6) {
         int error = detachedStreamError();
         (void)(free(attributes));
-        int __btrc_call_result_6;
-        (void)((__btrc_call_result_6 = detachedFail(DETACHED_START, error)));
-        return __btrc_call_result_6;
+        int __btrc_call_result_5;
+        (void)((__btrc_call_result_5 = detachedFail(DETACHED_START, error)));
+        return __btrc_call_result_5;
     }
     int pid = 0;
-    bool __btrc_call_result_14;
-    (void)((__btrc_call_result_14 = detachedAttach(attributes, streams, count)));
-    if (!__btrc_call_result_14) {
-        int __btrc_call_result_8;
-        (void)((__btrc_call_result_8 = detachedStreamError()));
-        (void)(detachedFail(DETACHED_START, __btrc_call_result_8));
+    bool __btrc_call_result_12;
+    (void)((__btrc_call_result_12 = detachedAttach(attributes, streams, count)));
+    if (!__btrc_call_result_12) {
+        int __btrc_call_result_7;
+        (void)((__btrc_call_result_7 = detachedStreamError()));
+        (void)(detachedFail(DETACHED_START, __btrc_call_result_7));
     } else {
         bool started = detachedCreate(launch, attributes, true, (&pid));
-        bool __btrc_cond_value_10;
-        __btrc_cond_value_10 = (!(!(!started)));
-        if (__btrc_cond_value_10) {
-            int __btrc_call_result_11;
-            (void)((__btrc_call_result_11 = detachedStreamError()));
-            bool __btrc_call_result_12;
-            (void)((__btrc_call_result_12 = detachedJobDenied(__btrc_call_result_11)));
-            __btrc_cond_value_10 = (!(!__btrc_call_result_12));
+        bool __btrc_cond_value_9;
+        __btrc_cond_value_9 = (!(!(!started)));
+        if (__btrc_cond_value_9) {
+            int __btrc_call_result_10;
+            (void)((__btrc_call_result_10 = detachedStreamError()));
+            __btrc_cond_value_9 = (!(!(__btrc_call_result_10 == DSW_DENIED)));
         }
-        if (__btrc_cond_value_10) {
-            bool __btrc_call_result_9;
-            (void)((__btrc_call_result_9 = detachedCreate(launch, attributes, false, (&pid))));
-            (void)((started = __btrc_call_result_9));
+        if (__btrc_cond_value_9) {
+            bool __btrc_call_result_8;
+            (void)((__btrc_call_result_8 = detachedCreate(launch, attributes, false, (&pid))));
+            (void)((started = __btrc_call_result_8));
         }
         if (!started) {
-            int __btrc_call_result_13;
-            (void)((__btrc_call_result_13 = detachedStreamError()));
-            (void)(detachedFail(DETACHED_EXECUTE, __btrc_call_result_13));
+            int __btrc_call_result_11;
+            (void)((__btrc_call_result_11 = detachedStreamError()));
+            (void)(detachedFail(DETACHED_EXECUTE, __btrc_call_result_11));
         }
     }
     (void)(detachedDelete(attributes));

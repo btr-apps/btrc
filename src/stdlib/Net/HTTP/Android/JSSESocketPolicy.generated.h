@@ -35,6 +35,10 @@ enum {
 };
 
 enum {
+    JSSE_NO_SELECTOR = 1
+};
+
+enum {
     JSSE_DIRECT = 0,
     JSSE_HTTP = 1,
     JSSE_SOCKS = 2,
@@ -81,8 +85,8 @@ static inline void jsseDispose(Connection* connection);
 static inline Connection* jsseCreate(const char* endpoint, int port, const char* identity, int tlsPort, const char* proxySelectionUrl, const char* bundle, const char* directories, long long deadline);
 static inline bool jssePublishSocket(Connection* c, void* state);
 static inline void jsseReleasePublishedSocket(Connection* c, void* state);
-static inline void jsseUnpublishSocket(Connection* c, void* state);
-static inline int jsseTryAddresses(Connection* c, void* addresses, int count);
+static inline void jsseAbandonSocket(Connection* c, void* state);
+static inline int jsseTryAddresses(Connection* c, void* state, void* addresses, int count);
 static inline int jsseConnectRoutes(Connection* c, void* state, void* routes, int count);
 static inline int jsseConnectDirect(Connection* c, void* state);
 static inline int socketRead(void* state, char* data, int count);
@@ -98,6 +102,7 @@ int btrcJSSEHandshake(void* connection, int proxy);
 int btrcJSSESend(void* connection, char* data, int length);
 int btrcJSSERead(void* connection, char* data, int length);
 static inline bool JSSESocketPolicy___btrc_span_copy_from_btrc_Span_char(btrc_Span_char dst, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 src);
+static inline btrc_Span_char JSSESocketPolicy___btrc_span_try_slice_btrc_Span_char(btrc_Span_char span, size_t offset, size_t count, bool* ok);
 
 static inline int timeLeft(const Connection* connection) {
     long long now = jsseNowMillis();
@@ -178,14 +183,15 @@ static inline void jsseReleasePublishedSocket(Connection* c, void* state) {
     return;
 }
 
-static inline void jsseUnpublishSocket(Connection* c, void* state) {
+static inline void jsseAbandonSocket(Connection* c, void* state) {
+    (void)(jsseDiscardSocket(state));
     (void)(jsseLock());
     (void)(jsseReleasePublishedSocket(c, state));
     (void)(jsseUnlock());
     return;
 }
 
-static inline int jsseTryAddresses(Connection* c, void* addresses, int count) {
+static inline int jsseTryAddresses(Connection* c, void* state, void* addresses, int count) {
     {
         int i = 0;
         for (; (i < count); ((void)(i++))) {
@@ -193,22 +199,32 @@ static inline int jsseTryAddresses(Connection* c, void* addresses, int count) {
             if (remaining == 0) {
                 return TIMEOUT;
             }
-            int status = jsseTryAddress(addresses, i, remaining);
-            if (status < 0) {
-                return status;
+            void* endpoint = jsseEndpoint(addresses, i);
+            bool __btrc_cond_value_1;
+            __btrc_cond_value_1 = (!(!(endpoint == NULL)));
+            if (!__btrc_cond_value_1) {
+                bool __btrc_call_result_2;
+                (void)((__btrc_call_result_2 = jssePublishSocket(c, state)));
+                __btrc_cond_value_1 = (!(!(!__btrc_call_result_2)));
             }
-            if (status == 0) {
+            if (__btrc_cond_value_1) {
+                return ERROR;
+            }
+            bool __btrc_call_result_5;
+            (void)((__btrc_call_result_5 = jsseDial(addresses, endpoint, remaining)));
+            if (__btrc_call_result_5) {
                 int left = timeLeft(c);
-                int __btrc_cond_value_1;
+                int __btrc_cond_value_3;
                 if (left == 0) {
-                    __btrc_cond_value_1 = TIMEOUT;
+                    __btrc_cond_value_3 = TIMEOUT;
                 } else {
-                    int __btrc_call_result_2;
-                    (void)((__btrc_call_result_2 = jsseSetTimeout(addresses, left)));
-                    __btrc_cond_value_1 = __btrc_call_result_2;
+                    int __btrc_call_result_4;
+                    (void)((__btrc_call_result_4 = jsseSetTimeout(addresses, left)));
+                    __btrc_cond_value_3 = __btrc_call_result_4;
                 }
-                return __btrc_cond_value_1;
+                return __btrc_cond_value_3;
             }
+            (void)(jsseAbandonSocket(c, state));
         }
     }
     return ERROR;
@@ -262,11 +278,16 @@ static inline int jsseConnectDirect(Connection* c, void* state) {
 
 static inline int socketRead(void* state, char* data, int count) {
     int limit = ((count < BLOCK) ? count : BLOCK);
-    int n = jsseReadChunk(state, data, limit);
+    int n = jsseReadChunk(state, limit);
     if (n == (-1)) {
         return 0;
     }
-    return (((n > 0) && (n <= limit)) ? n : ERROR);
+    if ((n <= 0) || (n > limit)) {
+        return ERROR;
+    }
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = jsseCopyChunk(state, data, n)));
+    return __btrc_call_result_1;
 }
 
 static inline int socketWrite(void* state, char* data, int count) {
@@ -293,13 +314,16 @@ static inline int jssePerform(Connection* c, void* state, bool proxy, void* engi
         if (status != 0) {
             return status;
         }
-        if (((int)c->proxySelectionUrl[0]) == ((int)0)) {
+        if (((int)c->proxySelectionUrl[0]) != ((int)0)) {
             int __btrc_call_result_1;
-            (void)((__btrc_call_result_1 = jsseConnectDirect(c, state)));
-            return __btrc_call_result_1;
+            (void)((__btrc_call_result_1 = jsseSelectRoute(state)));
+            (void)((status = __btrc_call_result_1));
+            if (status != JSSE_NO_SELECTOR) {
+                return status;
+            }
         }
         int __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = jsseSelectRoute(state)));
+        (void)((__btrc_call_result_2 = jsseConnectDirect(c, state)));
         return __btrc_call_result_2;
     }
     if (command == PROXY_HANDSHAKE) {
@@ -508,13 +532,19 @@ int btrcJSSEConnect(const char* endpoint, int port, const char* identity, int tl
 }
 
 static inline int jsseOperation(Connection* c, int command, char* data, int count) {
-    if ((((c == NULL) || (count < 0)) || (count > BLOCK)) || ((count != 0) && (data == NULL))) {
+    if ((c == NULL) || (count < 0)) {
+        return ERROR;
+    }
+    btrc_Span_char exchange = (btrc_Span_char){.data = c->data, .length = ((size_t)16384)};
+    btrc_Span_char caller = (btrc_Span_char){.data = data, .length = ((size_t)count)};
+    btrc_Span_char __btrc_span_1;
+    if ((!((__btrc_span_1 = caller), ((__btrc_span_1.data != NULL) || (__btrc_span_1.length == 0)))) || (caller.length > exchange.length)) {
         return ERROR;
     }
     (void)(jsseLock());
-    int __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = timeLeft(c)));
-    if (__btrc_call_result_1 == 0) {
+    int __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = timeLeft(c)));
+    if (__btrc_call_result_2 == 0) {
         (void)(jsseUnlock());
         return TIMEOUT;
     }
@@ -522,19 +552,14 @@ static inline int jsseOperation(Connection* c, int command, char* data, int coun
         (void)(jsseUnlock());
         return ERROR;
     }
-    btrc_Span_char exchange = (btrc_Span_char){.data = c->data, .length = ((size_t)16384)};
-    btrc_Span_char __btrc_call_operand_2;
-    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_3;
-    bool __btrc_call_result_4;
-    bool __btrc_cond_value_5;
-    __btrc_cond_value_5 = (!(!((command == WRITE) && (count > 0))));
-    if (__btrc_cond_value_5) {
-        (void)((__btrc_call_operand_2 = exchange));
-        (void)((__btrc_call_operand_3 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = ((const char*)data), .length = ((size_t)count)}));
-        (void)((__btrc_call_result_4 = JSSESocketPolicy___btrc_span_copy_from_btrc_Span_char(__btrc_call_operand_2, __btrc_call_operand_3)));
-        __btrc_cond_value_5 = (!(!(!__btrc_call_result_4)));
+    bool __btrc_cond_value_3;
+    __btrc_cond_value_3 = (!(!(command == WRITE)));
+    if (__btrc_cond_value_3) {
+        bool __btrc_call_result_4;
+        (void)((__btrc_call_result_4 = JSSESocketPolicy___btrc_span_copy_from_btrc_Span_char(exchange, (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = caller.data, .length = caller.length})));
+        __btrc_cond_value_3 = (!(!(!__btrc_call_result_4)));
     }
-    if (__btrc_cond_value_5) {
+    if (__btrc_cond_value_3) {
         (void)(jsseUnlock());
         return ERROR;
     }
@@ -543,16 +568,17 @@ static inline int jsseOperation(Connection* c, int command, char* data, int coun
     (void)(jsseNotify());
     int result = jsseAwait(c);
     if ((command == READ) && (result > 0)) {
-        btrc_Span_char target = (btrc_Span_char){.data = data, .length = ((size_t)count)};
-        btrc_Span_char __btrc_call_operand_6;
+        btrc_Span_char __btrc_call_operand_5;
         btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_7;
         bool __btrc_call_result_8;
+        btrc_Span_char __btrc_span_ro_6;
         bool __btrc_cond_value_9;
         __btrc_cond_value_9 = (!(!(result > count)));
         if (!__btrc_cond_value_9) {
-            (void)((__btrc_call_operand_6 = target));
-            (void)((__btrc_call_operand_7 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = ((const char*)c->data), .length = ((size_t)result)}));
-            (void)((__btrc_call_result_8 = JSSESocketPolicy___btrc_span_copy_from_btrc_Span_char(__btrc_call_operand_6, __btrc_call_operand_7)));
+            (void)((__btrc_call_operand_5 = caller));
+            (void)((__btrc_span_ro_6 = JSSESocketPolicy___btrc_span_try_slice_btrc_Span_char(exchange, 0, ((size_t)result), NULL)));
+            (void)((__btrc_call_operand_7 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = __btrc_span_ro_6.data, .length = __btrc_span_ro_6.length}));
+            (void)((__btrc_call_result_8 = JSSESocketPolicy___btrc_span_copy_from_btrc_Span_char(__btrc_call_operand_5, __btrc_call_operand_7)));
             __btrc_cond_value_9 = (!(!(!__btrc_call_result_8)));
         }
         if (__btrc_cond_value_9) {
@@ -593,4 +619,17 @@ static inline bool JSSESocketPolicy___btrc_span_copy_from_btrc_Span_char(btrc_Sp
     }
     (void)(memmove(dst.data, src.data, (src.length * sizeof(char))));
     return true;
+}
+
+static inline btrc_Span_char JSSESocketPolicy___btrc_span_try_slice_btrc_Span_char(btrc_Span_char span, size_t offset, size_t count, bool* ok) {
+    if ((((span.data == NULL) && (span.length != 0)) || (offset > span.length)) || (count > (span.length - offset))) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_Span_char){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_Span_char){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = count};
 }

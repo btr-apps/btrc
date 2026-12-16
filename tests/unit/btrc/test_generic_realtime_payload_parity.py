@@ -147,7 +147,7 @@ REFUSED = (
         "}\n\n"
         'int main() {\n    var cell = new Cell<string>("x");\n    return 0;\n}\n',
         "Generic specialization 'Cell<string>' is invalid: "
-        "Atomic<T> payload 'string' must be bool, int, uint, long long, or a raw pointer",
+        "Atomic<T> payload 'string' must be bool, int, uint, long long, unsigned long long, uint32_t, uint64_t, or a raw pointer",
         (41, 20),
     ),
 )

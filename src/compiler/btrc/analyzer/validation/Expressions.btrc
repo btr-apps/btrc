@@ -797,7 +797,7 @@ class ExpressionValidator implements ICallInitializerValidator {
 		}
 		if (receiver.base == "Atomic") {
 			string member = expression.field;
-			if (member != "init" && member != "load" && member != "store" && member != "exchange" && member != "fetchAdd" && member != "fetchSub" && member != "fetchAnd" && member != "fetchOr" && member != "fetchXor" && member != "compareExchangeStrong") {
+			if (!ExpressionValidator.atomicMember(member)) {
 				TypeValidator.fail("Atomic<T> has no method '" + member + "'", expression);
 			}
 			TypeValidator.fail("Instance method 'Atomic." + member + "' cannot be used as a value without a call", expression);
@@ -1268,7 +1268,7 @@ class ExpressionValidator implements ICallInitializerValidator {
 			return;
 		}
 		if (receiver.base == "Atomic") {
-			if (member != "init" && member != "load" && member != "store" && member != "exchange" && member != "fetchAdd" && member != "fetchSub" && member != "fetchAnd" && member != "fetchOr" && member != "fetchXor" && member != "compareExchangeStrong") {
+			if (!ExpressionValidator.atomicMember(member)) {
 				TypeValidator.fail("Atomic<T> has no method '" + member + "'", callee);
 			}
 			return;
@@ -1380,6 +1380,12 @@ class ExpressionValidator implements ICallInitializerValidator {
 		if (lambdaType != null && lambdaType.genericArgs().length > 0) {
 			self.types.validateFlexibleArrayValue(lambdaType.genericArgs().get(0), "Lambda return type", expression);
 		}
+	}
+
+	class bool atomicMember(string member) {
+		return member == "init" || member == "load" || member == "store" || member == "exchange"
+			|| member == "fetchAdd" || member == "fetchSub" || member == "fetchAnd" || member == "fetchOr"
+			|| member == "fetchXor" || member == "compareExchangeStrong" || member == "compareExchangeWeak";
 	}
 
 	class bool spanMember(string member) {

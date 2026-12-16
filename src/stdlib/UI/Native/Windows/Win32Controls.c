@@ -33,10 +33,13 @@ static void winRaiseToolbar(void* window, void* toolbar);
 struct WinRect;
 struct WinControlFrame;
 struct WinCapture;
-static void* winBeginRegion(const struct WinRect* local, int width, int height, int corner);
-static void winCutRegion(void* region, const struct WinRect* area);
-static void winCutDescendants(void* region, void* handle);
-static bool winInstallRegion(void* handle, void* region);
+struct WinHoleSearch;
+static BtrcShimControl* btrcWinControlOf(HWND handle);
+static bool winChildStyle(void* handle) { return (GetWindowLongPtrW(handle, GWL_STYLE) & WS_CHILD) != 0; }
+static bool winVisibleStyle(void* handle) { return (GetWindowLongPtrW(handle, GWL_STYLE) & WS_VISIBLE) != 0; }
+static struct WinRect winMappedHole(void* handle, void* top, const BtrcWinHole* hole);
+static void* winClientRegion(void* handle);
+static void winVisitHoles(struct WinHoleSearch* search);
 static bool winReadFrame(void* window, void* handle, struct WinRect* frame, struct WinRect* client);
 static bool winPrintControl(void* drawing, const struct WinControlFrame* item, const struct WinCapture* capture);
 static void winInvalidate(void* handle);
@@ -78,7 +81,23 @@ static bool winMenuAdd(void* handle, void* label);
 static void winMenuShow(void* handle, int index, void* cue, bool available);
 static void winApplyText(void* handle, void* text);
 static bool winDifferentText(const void* text, const void* present);
+static uint32_t btrcWinTextColour(void);
+static uint32_t winDisabledColour(void);
+static void winFillBackground(void* drawing, const struct WinRect* area);
+static void winDrawFigure(void* drawing, const struct WinRect* area, int radius, uint32_t fill, bool outline, uint32_t border, bool ellipse);
+static void winDrawDivider(void* drawing, int x, int top, int bottom, uint32_t colour);
+static void winDrawCaption(void* drawing, const struct WinRect* area, const void* title, uint32_t colour, bool left);
+static bool winLeftAligned(void* handle);
+static bool winBeginSymbol(void* drawing, const struct WinRect* area, uint32_t colour);
+static struct WinRect winThumbBounds(void* handle);
 #include "Win32ControlsPolicy.generated.h"
+
+_Static_assert(WIN_REGION_AND == RGN_AND && WIN_REGION_DIFF == RGN_DIFF, "Win32 region operations");
+_Static_assert(WIN_DRAW_PRE == CDDS_PREPAINT && WIN_DRAW_ITEM == CDDS_ITEMPREPAINT &&
+	WIN_DRAW_ERASE == CDDS_PREERASE && WIN_DRAW_POST == CDDS_POSTPAINT &&
+	WIN_DRAW_DEFAULT == CDRF_DODEFAULT && WIN_DRAW_SKIP == CDRF_SKIPDEFAULT &&
+	WIN_DRAW_ITEMS == CDRF_NOTIFYITEMDRAW && WIN_DRAW_AFTER == CDRF_NOTIFYPOSTPAINT &&
+	WIN_CHANNEL == TBCD_CHANNEL && WIN_THUMB == TBCD_THUMB, "Win32 custom draw");
 
 _Static_assert((int)WIN_THEME_NONE == (int)BTRC_WIN_THEME_NONE &&
 	(int)WIN_THEME_EXPLORER == (int)BTRC_WIN_THEME_EXPLORER &&
@@ -172,76 +191,64 @@ static void winSliderShow(void* handle, int position) {
 	SendMessageW(handle, TBM_SETPOS, TRUE, position);
 }
 
-/* A button's symbol, antialiased, over what the button already drew in
- * `area` of `drawing`. Shapes are in points from the symbol's corner at
- * (originX, originY), device pixels from the area's corner. */
-static void btrcWinDrawShapes(const BtrcShimControl* button, HDC drawing, const RECT* area, double originX, double originY, double scale, COLORREF colour) {
-	if (!btrcWinPaintBegin(drawing, area, false, colour)) { return; }
-	double x = (double)area->left + originX;
-	double y = (double)area->top + originY;
-	winPaintShapes(button, x, y, scale, colour);
-	btrcWinPaintEnd();
+static RECT nativeRect(WinRect rect) { return (RECT){rect.left, rect.top, rect.right, rect.bottom}; }
+static WinRect winBounds(RECT rect) { return (WinRect){rect.left, rect.top, rect.right, rect.bottom}; }
+static uint32_t btrcWinTextColour(void) { return btrcWinIsDark() ? RGB(240, 240, 240) : GetSysColor(COLOR_BTNTEXT); }
+static uint32_t winDisabledColour(void) { return GetSysColor(COLOR_GRAYTEXT); }
+static bool winLeftAligned(void* handle) { return (GetWindowLongPtrW(handle, GWL_STYLE) & BS_LEFT) != 0; }
+
+static WinRect winThumbBounds(void* handle) {
+	RECT thumb = {0};
+	SendMessageW(handle, TBM_GETTHUMBRECT, 0u, (LPARAM)&thumb);
+	return winBounds(thumb);
 }
 
-static COLORREF btrcWinTextColour(void) { return btrcWinIsDark() ? RGB(240, 240, 240) : GetSysColor(COLOR_BTNTEXT); }
+static bool winBeginSymbol(void* drawing, const WinRect* area, uint32_t colour) {
+	RECT bounds = nativeRect(*area);
+	return btrcWinPaintBegin(drawing, &bounds, false, colour);
+}
 
-static void btrcWinPaintSegmented(BtrcShimControl* control, HDC drawing, const RECT* client) {
-	double scale = btrcWinControlScale(control);
-	bool dark = btrcWinIsDark();
-	bool enabled = IsWindowEnabled(control->handle) != 0;
-	int width = client->right - client->left;
-	int height = client->bottom - client->top;
-	if (width <= 0 || height <= 0) { return; }
-	FillRect(drawing, client, btrcWinBackgroundBrush());
-	WinSegmentStyle style = winSegmentStyle(scale, dark);
-	HBRUSH trackBrush = CreateSolidBrush(style.background);
-	HPEN borderPen = CreatePen(PS_SOLID, 1, style.border);
-	HGDIOBJ prevBrush = SelectObject(drawing, trackBrush);
-	HGDIOBJ prevPen = SelectObject(drawing, borderPen);
-	RoundRect(drawing, client->left, client->top, client->right, client->bottom, style.radius, style.radius);
-	SelectObject(drawing, prevPen);
-	SelectObject(drawing, prevBrush);
-	DeleteObject(borderPen);
-	DeleteObject(trackBrush);
-	if (control->segments.count <= 0) { return; }
-	HGDIOBJ prevFont = SelectObject(drawing, btrcWinControlFont(control));
+static void winFillBackground(void* drawing, const WinRect* area) {
+	RECT bounds = nativeRect(*area);
+	FillRect(drawing, &bounds, btrcWinBackgroundBrush());
+}
+
+/* Stock objects belong to the DC. Restore both the caller's selection
+ * and its colours without allocating a brush or pen for each segment. */
+static void winDrawFigure(void* drawing, const WinRect* area, int radius, uint32_t fill, bool outline, uint32_t border, bool ellipse) {
+	HGDIOBJ brush = SelectObject(drawing, GetStockObject(DC_BRUSH));
+	HGDIOBJ pen = SelectObject(drawing, GetStockObject(outline ? DC_PEN : NULL_PEN));
+	COLORREF oldFill = SetDCBrushColor(drawing, fill);
+	COLORREF oldBorder = outline ? SetDCPenColor(drawing, border) : 0;
+	if (ellipse) { Ellipse(drawing, area->left, area->top, area->right, area->bottom); }
+	else { RoundRect(drawing, area->left, area->top, area->right, area->bottom, radius, radius); }
+	if (outline) { SetDCPenColor(drawing, oldBorder); }
+	SetDCBrushColor(drawing, oldFill);
+	SelectObject(drawing, pen);
+	SelectObject(drawing, brush);
+}
+
+static void winDrawDivider(void* drawing, int x, int top, int bottom, uint32_t colour) {
+	HGDIOBJ pen = SelectObject(drawing, GetStockObject(DC_PEN));
+	COLORREF previous = SetDCPenColor(drawing, colour);
+	MoveToEx(drawing, x, top, NULL);
+	LineTo(drawing, x, bottom);
+	SetDCPenColor(drawing, previous);
+	SelectObject(drawing, pen);
+}
+
+static void winDrawCaption(void* drawing, const WinRect* area, const void* title, uint32_t colour, bool left) {
+	RECT bounds = nativeRect(*area);
 	SetBkMode(drawing, TRANSPARENT);
-	int pad = style.padding;
-	for (int i = 0; i < control->segments.count; i++) {
-		WinSegmentLayout cell = win_segment_layout(&control->segments, i, client->left, width, enabled);
-		int x0 = cell.left;
-		int x1 = cell.right;
-		if (cell.active) {
-			HBRUSH pillBrush = CreateSolidBrush(style.pill);
-			HPEN nullPen = (HPEN)GetStockObject(NULL_PEN);
-			HGDIOBJ oldB = SelectObject(drawing, pillBrush);
-			HGDIOBJ oldP = SelectObject(drawing, nullPen);
-			RoundRect(drawing, x0 + pad, client->top + pad, x1 - pad + 1, client->bottom - pad + 1, style.pillRadius, style.pillRadius);
-			SelectObject(drawing, oldP);
-			SelectObject(drawing, oldB);
-			DeleteObject(pillBrush);
-		} else if (cell.divider) {
-			HPEN divPen = CreatePen(PS_SOLID, 1, style.border);
-			HGDIOBJ oldP = SelectObject(drawing, divPen);
-			int inset = style.inset;
-			MoveToEx(drawing, x0, client->top + inset, NULL);
-			LineTo(drawing, x0, client->bottom - inset);
-			SelectObject(drawing, oldP);
-			DeleteObject(divPen);
-		}
-		RECT textRect = {x0 + pad, client->top, x1 - pad, client->bottom};
-		SetTextColor(drawing, cell.enabled ? btrcWinTextColour() : GetSysColor(COLOR_GRAYTEXT));
-		const wchar_t* label = control->segments.items[i].label;
-		DrawTextW(drawing, label, -1, &textRect, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
-	}
-	SelectObject(drawing, prevFont);
+	SetTextColor(drawing, colour);
+	DrawTextW(drawing, title, -1, &bounds, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS | (left ? DT_LEFT : DT_CENTER));
 }
 
 static void btrcWinPaintDrawn(BtrcShimControl* control, HDC drawing) {
 	RECT client;
 	GetClientRect(control->handle, &client);
 	if (control->kind == BTRC_WIN_SEGMENTED) {
-		btrcWinPaintSegmented(control, drawing, &client);
+		winPaintSegments(control, drawing, winBounds(client));
 		return;
 	}
 	if (!btrcWinPaintBegin(drawing, &client, true, winControlBackground(control, btrcWinIsDark()))) {
@@ -375,105 +382,10 @@ bool btrcWinControlMessage(BtrcShimWindow* window, HWND handle, UINT message, WP
 		BtrcShimControl* control = btrcWinControlOf(header->hwndFrom);
 		if (control == NULL || header->code != NM_CUSTOMDRAW) { return false; }
 		const NMCUSTOMDRAW* draw = (const NMCUSTOMDRAW*)value;
-		if (control->kind == BTRC_WIN_SLIDER && (control->hasAccentColor || control->hasTrackColor)) {
-			if (draw->dwDrawStage == CDDS_PREPAINT) { *result = CDRF_NOTIFYITEMDRAW; return true; }
-			if (draw->dwDrawStage == CDDS_ITEMPREPAINT) {
-				if (draw->dwItemSpec == TBCD_CHANNEL) {
-					RECT track = draw->rc;
-					RECT thumb;
-					SendMessageW(control->handle, TBM_GETTHUMBRECT, 0u, (LPARAM)&thumb);
-					WinSliderTrack plan = winSliderTrack(control, track.top, track.bottom, track.right,
-						thumb.left, thumb.right, btrcWinIsDark());
-					HBRUSH trackBrush = CreateSolidBrush(plan.track);
-					HPEN nullPen = (HPEN)GetStockObject(NULL_PEN);
-					HGDIOBJ prevBrush = SelectObject(draw->hdc, trackBrush);
-					HGDIOBJ prevPen = SelectObject(draw->hdc, nullPen);
-					RoundRect(draw->hdc, track.left, plan.top, track.right + 1, plan.bottom + 1, plan.height, plan.height);
-					if (plan.fillRight > track.left) {
-						HBRUSH accentBrush = CreateSolidBrush(plan.accent);
-						SelectObject(draw->hdc, accentBrush);
-						RoundRect(draw->hdc, track.left, plan.top, plan.fillRight + 1, plan.bottom + 1, plan.height, plan.height);
-						SelectObject(draw->hdc, trackBrush);
-						DeleteObject(accentBrush);
-					}
-					SelectObject(draw->hdc, prevPen);
-					SelectObject(draw->hdc, prevBrush);
-					DeleteObject(trackBrush);
-					*result = CDRF_SKIPDEFAULT;
-					return true;
-				}
-				if (draw->dwItemSpec == TBCD_THUMB && control->hasAccentColor) {
-					RECT rc = draw->rc;
-					HBRUSH thumbBrush = CreateSolidBrush(control->accentColor);
-					HPEN borderPen = CreatePen(PS_SOLID, 1, btrcWinIsDark() ? RGB(230, 230, 235) : RGB(255, 255, 255));
-					HGDIOBJ prevBrush = SelectObject(draw->hdc, thumbBrush);
-					HGDIOBJ prevPen = SelectObject(draw->hdc, borderPen);
-					Ellipse(draw->hdc, rc.left, rc.top, rc.right, rc.bottom);
-					SelectObject(draw->hdc, prevPen);
-					SelectObject(draw->hdc, prevBrush);
-					DeleteObject(borderPen);
-					DeleteObject(thumbBrush);
-					*result = CDRF_SKIPDEFAULT;
-					return true;
-				}
-			}
-			*result = CDRF_DODEFAULT;
-			return true;
-		}
-		if (control->kind != BTRC_WIN_BUTTON) { return false; }
-		if (draw->dwDrawStage == CDDS_PREERASE && (control->transparent || !control->bordered || control->role != 0)) {
-			/* An unbordered button is its title and symbol alone; a
-			 * transparent one is nothing at all; semantic roles tint the fill. */
-			if (!control->transparent) {
-				RECT client = draw->rc;
-				bool enabled = IsWindowEnabled(control->handle) != 0;
-				bool pressed = (draw->uItemState & CDIS_SELECTED) != 0;
-				bool hot = (draw->uItemState & CDIS_HOT) != 0;
-				WinButtonStyle style = win_button_style(control->role, enabled, pressed, hot, control->chosen,
-					btrcWinIsDark(), enabled ? btrcWinTextColour() : GetSysColor(COLOR_GRAYTEXT));
-				COLORREF fg = style.foreground;
-				WinButtonLayout layout = winButtonLayout(control, client.right - client.left, client.bottom - client.top,
-					control->shapes.count > 0 && GetWindowTextLengthW(control->handle) == 0, false);
-				if (style.pill) {
-					HBRUSH fillBrush = CreateSolidBrush(style.background);
-					HPEN nullPen = (HPEN)GetStockObject(NULL_PEN);
-					HGDIOBJ prevBrush = SelectObject(draw->hdc, fillBrush);
-					HGDIOBJ prevPen = SelectObject(draw->hdc, nullPen);
-					int r = layout.radius;
-					RoundRect(draw->hdc, client.left, client.top, client.right + 1, client.bottom + 1, r, r);
-					SelectObject(draw->hdc, prevPen);
-					SelectObject(draw->hdc, prevBrush);
-					DeleteObject(fillBrush);
-				} else {
-					FillRect(draw->hdc, &client, btrcWinBackgroundBrush());
-				}
-				wchar_t* title = btrcWinControlText(control->handle);
-				HGDIOBJ previous = SelectObject(draw->hdc, btrcWinControlFont(control));
-				SetBkMode(draw->hdc, TRANSPARENT);
-				SetTextColor(draw->hdc, fg);
-				RECT text = client;
-				text.left += layout.margin;
-				text.right -= layout.inset;
-				bool left = (GetWindowLongPtrW(control->handle, GWL_STYLE) & BS_LEFT) != 0;
-				if (title != NULL) { DrawTextW(draw->hdc, title, -1, &text, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS | (left ? DT_LEFT : DT_CENTER)); }
-				SelectObject(draw->hdc, previous);
-				free(title);
-				if (control->shapes.count > 0) {
-					btrcWinDrawShapes(control, draw->hdc, &client, layout.x, layout.y, layout.scale, fg);
-				}
-			}
-			*result = CDRF_SKIPDEFAULT;
-			return true;
-		}
-		if (draw->dwDrawStage == CDDS_PREPAINT && control->shapes.count > 0) { *result = CDRF_NOTIFYPOSTPAINT; return true; }
-		if (draw->dwDrawStage == CDDS_POSTPAINT && control->shapes.count > 0) {
-			RECT client = draw->rc;
-			WinButtonLayout layout = winButtonLayout(control, client.right - client.left, client.bottom - client.top,
-				GetWindowTextLengthW(control->handle) == 0, true);
-			btrcWinDrawShapes(control, draw->hdc, &client, layout.x, layout.y, layout.scale,
-				IsWindowEnabled(control->handle) ? btrcWinTextColour() : GetSysColor(COLOR_GRAYTEXT));
-		}
-		*result = CDRF_DODEFAULT;
+		int action = winCustomDraw(control, draw->hdc, winBounds(draw->rc), draw->dwDrawStage,
+			(uint32_t)draw->dwItemSpec, (draw->uItemState & CDIS_SELECTED) != 0, (draw->uItemState & CDIS_HOT) != 0);
+		if (action < 0) { return false; }
+		*result = action;
 		return true;
 	}
 	default:
@@ -509,6 +421,7 @@ static LRESULT CALLBACK btrcWinControlProcedure(HWND handle, UINT message, WPARA
 		return 1;
 	}
 	LRESULT result = DefSubclassProc(handle, message, wide, value);
+	if (message == WM_SETTEXT && result != 0) { winCaptionChanged(control, (const void*)value); }
 	winControlAfter(control, message, metrics);
 	return result;
 }
@@ -562,12 +475,6 @@ BtrcShimControl* btrcWinControlHost(unsigned int id, const wchar_t* class, void*
 }
 
 HWND btrcWinControlHandle(BtrcShimControl* control) { return control->handle; }
-
-void* btrcWinControlExtension(BtrcShimControl* control) { return control->extension; }
-
-void btrcWinControlPushText(BtrcShimControl* control, unsigned int type, int data, const char* text) { btrcWinControlPush(control, type, data, 0.0, text); }
-
-void btrcWinControlPushEvent(BtrcShimControl* control, unsigned int type, int data, double value, const char* text) { btrcWinControlPush(control, type, data, value, text); }
 
 static void winReleaseHost(BtrcShimControl* control) {
 	WinNativeControl* native = (WinNativeControl*)control;
@@ -702,118 +609,36 @@ void btrcWinControlAdopt(BtrcShimControl* control, BtrcShimWindow* window) {
 	if (native->adopt != NULL) { native->adopt(control, window); }
 }
 
-BtrcShimWindow* btrcWinControlWindow(BtrcShimControl* control) { return control->window; }
-
-unsigned int btrcWinControlId(BtrcShimControl* control) { return control->id; }
-
-void btrcWinPlacementAdopt(BtrcWinPlacement* placement, BtrcShimWindow* window) {
-	winPlacementAdopt(placement, window);
-}
-
-void btrcWinPlacementBegin(BtrcWinPlacement* placement) {
-	winPlacementBegin(placement);
-}
-
-void btrcWinPlacementPlace(BtrcWinPlacement* placement, BtrcShimControl* control, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
-	winPlacementPlace(placement, control, x, y, width, height, clipX, clipY, clipWidth, clipHeight);
-}
-
-void btrcWinPlacementHole(BtrcWinPlacement* placement, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
-	winPlacementHole(placement, x, y, width, height, clipX, clipY, clipWidth, clipHeight);
-}
-
 static void winRaiseToolbar(void* window, void* toolbar) {
 	if (GetWindow(window, GW_CHILD) != toolbar) {
 		SetWindowPos(toolbar, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 	}
 }
 
-/* The holes placed in hosts below `handle`, and in `handle` itself when it
- * is one, in its client coordinates; NULL when there are none. */
-typedef struct BtrcWinHoleSearch {
-	HWND top;
-	HRGN region;
-} BtrcWinHoleSearch;
+static WinRect winMappedHole(void* handle, void* top, const BtrcWinHole* hole) {
+	RECT area = hole->area;
+	MapWindowPoints(handle, top, (POINT*)&area, 2u);
+	return winBounds(area);
+}
 
-static void btrcWinAddHoles(BtrcWinHoleSearch* search, HWND handle) {
-	const BtrcWinPlacement* placement = GetPropW(handle, L"BtrcWinPlacement");
-	if (placement == NULL || placement->holeCount == 0) { return; }
-	/* A host needs its region before it is shown. Only hidden descendants
-	 * such as an inactive tab suppress their holes inside that region. */
-	for (HWND at = handle; at != search->top && at != NULL; at = GetParent(at)) {
-		if (!(GetWindowLongPtrW(at, GWL_STYLE) & WS_VISIBLE)) { return; }
-	}
-	for (int index = 0; index < placement->holeCount; index++) {
-		RECT area = placement->holes[index].area;
-		MapWindowPoints(handle, search->top, (POINT*)&area, 2u);
-		HRGN hole = CreateRectRgnIndirect(&area);
-		if (search->region == NULL) { search->region = hole; continue; }
-		CombineRgn(search->region, search->region, hole, RGN_OR);
-		DeleteObject(hole);
-	}
+static void* winClientRegion(void* handle) {
+	RECT client;
+	return GetClientRect(handle, &client) ? CreateRectRgnIndirect(&client) : NULL;
 }
 
 static BOOL CALLBACK btrcWinFindHoles(HWND handle, LPARAM data) {
-	btrcWinAddHoles((BtrcWinHoleSearch*)data, handle);
-	return TRUE;
+	WinHoleSearch* search = (WinHoleSearch*)data;
+	winAddHoles(search, handle, GetPropW(handle, L"BtrcWinPlacement"));
+	return !search->failed;
 }
 
-static HRGN btrcWinHolesBelow(HWND handle) {
-	BtrcWinHoleSearch search = {handle, NULL};
-	btrcWinAddHoles(&search, handle);
-	EnumChildWindows(handle, btrcWinFindHoles, (LPARAM)&search);
-	return search.region;
-}
-
-static void* winBeginRegion(const WinRect* local, int width, int height, int corner) {
-	HRGN region = CreateRectRgn(local->left, local->top, local->right, local->bottom);
-	if (region != NULL && corner > 0) {
-		HRGN rounded = CreateRoundRectRgn(0, 0, width + 1, height + 1, corner, corner);
-		CombineRgn(region, region, rounded, RGN_AND);
-		DeleteObject(rounded);
-	}
-	return region;
-}
-
-static void winCutRegion(void* region, const WinRect* area) {
-	HRGN cut = CreateRectRgn(area->left, area->top, area->right, area->bottom);
-	CombineRgn(region, region, cut, RGN_DIFF);
-	DeleteObject(cut);
-}
-
-static void winCutDescendants(void* region, void* handle) {
-	HRGN inner = btrcWinHolesBelow(handle);
-	if (inner == NULL) { return; }
-	CombineRgn(region, region, inner, RGN_DIFF);
-	DeleteObject(inner);
-}
-
-static bool winInstallRegion(void* handle, void* region) { return SetWindowRgn(handle, region, TRUE) != 0; }
-
-/* After the holes in a host changed: the host and each window above it up
- * to the top-level one leave out the holes below them. A placed control
- * keeps the region its placement gives it besides. */
-void btrcWinReshapeAbove(HWND handle) {
-	for (HWND at = handle; at != NULL && (GetWindowLongPtrW(at, GWL_STYLE) & WS_CHILD) != 0; at = GetParent(at)) {
-		BtrcShimControl* control = btrcWinControlOf(at);
-		if (control != NULL && control->handle == at && control->placement != NULL) {
-			control->shapeValid = false;
-			if (control->placed) { btrcWinShape(control->placement, control); }
-			continue;
-		}
-		HRGN holes = btrcWinHolesBelow(at);
-		if (holes == NULL) {
-			SetWindowRgn(at, NULL, TRUE);
-			continue;
-		}
-		RECT client;
-		GetClientRect(at, &client);
-		HRGN region = CreateRectRgnIndirect(&client);
-		CombineRgn(region, region, holes, RGN_DIFF);
-		DeleteObject(holes);
-		SetWindowRgn(at, region, TRUE);
+static void winVisitHoles(WinHoleSearch* search) {
+	if (btrcWinFindHoles(search->top, (LPARAM)search)) {
+		EnumChildWindows(search->top, btrcWinFindHoles, (LPARAM)search);
 	}
 }
+
+void btrcWinReshapeAbove(HWND handle) { winReshapeAbove(handle); }
 
 static bool winPosition(void** batch, const BtrcShimControl* control, void* above, bool restack) {
 	const WinPosition* plan = &control->position;
@@ -834,8 +659,6 @@ static void winControlVisible(void* handle, bool visible) {
 
 static void* winSiblingAbove(void* handle) { return GetWindow(handle, GW_HWNDPREV); }
 
-void btrcWinPlacementEnd(BtrcWinPlacement* placement) { winPlacementEnd(placement); }
-
 static void winRedrawEnabled(void* handle, bool enabled) {
 	SendMessageW(handle, WM_SETREDRAW, enabled ? TRUE : FALSE, 0);
 }
@@ -852,8 +675,6 @@ static bool winReadFrame(void* window, void* handle, WinRect* frame, WinRect* cl
 	*client = (WinRect){bounds.left, bounds.top, bounds.right, bounds.bottom};
 	return true;
 }
-
-static RECT nativeRect(WinRect rect) { return (RECT){rect.left, rect.top, rect.right, rect.bottom}; }
 
 bool btrcWinEachPlacedControl(BtrcShimWindow* window, bool (*each)(void* context, HWND handle, const RECT* frame, const RECT* visible, HRGN region), void* context) {
 	WinControlCursor cursor = {.window = window};

@@ -20,6 +20,10 @@ typedef struct BtrcPowerListener BtrcPowerListener;
 #define BTRC_FWD_BtrcPowerRing
 typedef struct BtrcPowerRing BtrcPowerRing;
 #endif
+#ifndef BTRC_FWD_BtrcPowerCapabilities
+#define BTRC_FWD_BtrcPowerCapabilities
+typedef struct BtrcPowerCapabilities BtrcPowerCapabilities;
+#endif
 #ifndef BTRC_FWD_BtrcPowerSetting
 #define BTRC_FWD_BtrcPowerSetting
 typedef struct BtrcPowerSetting BtrcPowerSetting;
@@ -44,12 +48,16 @@ struct BtrcPowerSetting {
 
 static inline void powerFail(char** error, const char* text);
 static inline void* powerAllocate(size_t bytes, char** error);
-static inline BtrcWakeLock* powerAcquire(size_t bytes, int kind, const char* reason, char** error);
-static inline void powerRelease(BtrcWakeLock* lock);
+int btrcWakeLockSupported(int kind);
+int btrcPowerMonitorReports(int kind);
+int btrcPowerSourceNow(void);
+int btrcPowerBatteryPercentNow(void);
+BtrcWakeLock* btrcWakeLockAcquire(int kind, const char* reason, char** error);
+void btrcWakeLockRelease(BtrcWakeLock* lock);
 static inline void powerRetire(BtrcPowerListener** head, BtrcPowerMonitor* monitor);
-static inline BtrcPowerMonitor* powerSubscribe(BtrcPowerListener** head, size_t bytes, char** error);
-static inline void powerUnsubscribe(BtrcPowerListener** head, BtrcPowerMonitor* monitor);
-static inline int powerNext(BtrcPowerMonitor* monitor, int* kind, int* percent);
+BtrcPowerMonitor* btrcPowerMonitorStart(char** error);
+void btrcPowerMonitorStop(BtrcPowerMonitor* monitor);
+int btrcPowerMonitorNext(BtrcPowerMonitor* monitor, int* kind, int* percent);
 static inline BtrcPowerSetting powerSettingValue(const unsigned char* bytes, size_t length);
 
 static inline void powerFail(char** error, const char* text) {
@@ -75,26 +83,74 @@ static inline void* powerAllocate(size_t bytes, char** error) {
     return value;
 }
 
-static inline BtrcWakeLock* powerAcquire(size_t bytes, int kind, const char* reason, char** error) {
-    const char* unsupported = powerLockError(kind);
+int btrcWakeLockSupported(int kind) {
+    const BtrcPowerCapabilities* __btrc_call_operand_1;
+    int __btrc_call_operand_2;
+    int __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = powerCapabilities()));
+    (void)((__btrc_call_operand_2 = kind));
+    (void)((__btrc_call_result_3 = powerSupportsLock(__btrc_call_operand_1, __btrc_call_operand_2)));
+    return __btrc_call_result_3;
+}
+
+int btrcPowerMonitorReports(int kind) {
+    const BtrcPowerCapabilities* __btrc_call_operand_1;
+    int __btrc_call_operand_2;
+    int __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = powerCapabilities()));
+    (void)((__btrc_call_operand_2 = kind));
+    (void)((__btrc_call_result_3 = powerReports(__btrc_call_operand_1, __btrc_call_operand_2)));
+    return __btrc_call_result_3;
+}
+
+int btrcPowerSourceNow(void) {
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = powerMeasure(false)));
+    int __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = powerKnownSource(__btrc_call_result_1)));
+    return __btrc_call_result_2;
+}
+
+int btrcPowerBatteryPercentNow(void) {
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = powerMeasure(true)));
+    int __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = powerKnownPercent(__btrc_call_result_1)));
+    return __btrc_call_result_2;
+}
+
+BtrcWakeLock* btrcWakeLockAcquire(int kind, const char* reason, char** error) {
+    const BtrcPowerCapabilities* __btrc_call_operand_1;
+    int __btrc_call_operand_2;
+    const char* __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = powerCapabilities()));
+    (void)((__btrc_call_operand_2 = kind));
+    (void)((__btrc_call_result_3 = powerLockProblem(__btrc_call_operand_1, __btrc_call_operand_2)));
+    const char* unsupported = __btrc_call_result_3;
     if (unsupported != NULL) {
         (void)(powerFail(error, unsupported));
         return NULL;
     }
-    BtrcWakeLock* lock = ((BtrcWakeLock*)powerAllocate(bytes, error));
+    size_t __btrc_call_operand_4;
+    char** __btrc_call_operand_5;
+    void* __btrc_call_result_6;
+    (void)((__btrc_call_operand_4 = powerLockBytes()));
+    (void)((__btrc_call_operand_5 = error));
+    (void)((__btrc_call_result_6 = powerAllocate(__btrc_call_operand_4, __btrc_call_operand_5)));
+    BtrcWakeLock* lock = ((BtrcWakeLock*)__btrc_call_result_6);
     if (lock == NULL) {
         return NULL;
     }
-    bool __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = powerHoldLock(lock, kind, ((reason == NULL) ? "" : reason), error)));
-    if (__btrc_call_result_1) {
+    bool __btrc_call_result_7;
+    (void)((__btrc_call_result_7 = powerHoldLock(lock, kind, ((reason == NULL) ? "" : reason), error)));
+    if (__btrc_call_result_7) {
         return lock;
     }
     (void)(free(lock));
     return NULL;
 }
 
-static inline void powerRelease(BtrcWakeLock* lock) {
+void btrcWakeLockRelease(BtrcWakeLock* lock) {
     if (lock == NULL) {
         return;
     }
@@ -118,49 +174,60 @@ static inline void powerRetire(BtrcPowerListener** head, BtrcPowerMonitor* monit
     return;
 }
 
-static inline BtrcPowerMonitor* powerSubscribe(BtrcPowerListener** head, size_t bytes, char** error) {
-    BtrcPowerMonitor* monitor = ((BtrcPowerMonitor*)powerAllocate(bytes, error));
+BtrcPowerMonitor* btrcPowerMonitorStart(char** error) {
+    BtrcPowerListener** head = powerListeners();
+    size_t __btrc_call_operand_1;
+    char** __btrc_call_operand_2;
+    void* __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = powerMonitorBytes()));
+    (void)((__btrc_call_operand_2 = error));
+    (void)((__btrc_call_result_3 = powerAllocate(__btrc_call_operand_1, __btrc_call_operand_2)));
+    BtrcPowerMonitor* monitor = ((BtrcPowerMonitor*)__btrc_call_result_3);
     if (monitor == NULL) {
         return NULL;
     }
     (void)(powerPrepare(monitor));
     if (head != NULL) {
         BtrcPowerRing* queue = powerEnterQueue(monitor);
-        BtrcPowerListener** __btrc_call_operand_1;
-        BtrcPowerListener* __btrc_call_operand_2;
-        BtrcPowerMonitor* __btrc_call_operand_3;
-        BtrcPowerRing* __btrc_call_operand_4;
-        (void)((__btrc_call_operand_1 = head));
-        (void)((__btrc_call_operand_2 = powerListener(monitor)));
-        (void)((__btrc_call_operand_3 = monitor));
-        (void)((__btrc_call_operand_4 = queue));
-        (void)(powerListen(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4));
+        BtrcPowerListener** __btrc_call_operand_4;
+        BtrcPowerListener* __btrc_call_operand_5;
+        BtrcPowerMonitor* __btrc_call_operand_6;
+        BtrcPowerRing* __btrc_call_operand_7;
+        (void)((__btrc_call_operand_4 = head));
+        (void)((__btrc_call_operand_5 = powerListener(monitor)));
+        (void)((__btrc_call_operand_6 = monitor));
+        (void)((__btrc_call_operand_7 = queue));
+        (void)(powerListen(__btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7));
         (void)(powerLeaveQueue(monitor));
     }
-    bool __btrc_call_result_5;
-    (void)((__btrc_call_result_5 = powerWatch(monitor, error)));
-    if (__btrc_call_result_5) {
+    bool __btrc_call_result_8;
+    (void)((__btrc_call_result_8 = powerWatch(monitor, error)));
+    if (__btrc_call_result_8) {
         return monitor;
     }
     (void)(powerRetire(head, monitor));
     return NULL;
 }
 
-static inline void powerUnsubscribe(BtrcPowerListener** head, BtrcPowerMonitor* monitor) {
-    bool __btrc_cond_value_1;
-    __btrc_cond_value_1 = (!(!(monitor != NULL)));
-    if (__btrc_cond_value_1) {
-        bool __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = powerUnwatch(monitor)));
-        __btrc_cond_value_1 = (!(!__btrc_call_result_2));
+void btrcPowerMonitorStop(BtrcPowerMonitor* monitor) {
+    bool __btrc_cond_value_3;
+    __btrc_cond_value_3 = (!(!(monitor != NULL)));
+    if (__btrc_cond_value_3) {
+        bool __btrc_call_result_4;
+        (void)((__btrc_call_result_4 = powerUnwatch(monitor)));
+        __btrc_cond_value_3 = (!(!__btrc_call_result_4));
     }
-    if (__btrc_cond_value_1) {
-        (void)(powerRetire(head, monitor));
+    if (__btrc_cond_value_3) {
+        BtrcPowerListener** __btrc_call_operand_1;
+        BtrcPowerMonitor* __btrc_call_operand_2;
+        (void)((__btrc_call_operand_1 = powerListeners()));
+        (void)((__btrc_call_operand_2 = monitor));
+        (void)(powerRetire(__btrc_call_operand_1, __btrc_call_operand_2));
     }
     return;
 }
 
-static inline int powerNext(BtrcPowerMonitor* monitor, int* kind, int* percent) {
+int btrcPowerMonitorNext(BtrcPowerMonitor* monitor, int* kind, int* percent) {
     if (monitor == NULL) {
         return 0;
     }

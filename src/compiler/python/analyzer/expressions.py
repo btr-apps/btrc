@@ -3864,6 +3864,7 @@ class ExpressionAnalyzer:
                 "fetchOr",
                 "fetchXor",
                 "compareExchangeStrong",
+                "compareExchangeWeak",
             }:
                 self.session.error(f"Atomic<T> has no method '{expr.field}'", expr.line, expr.col)
             elif not call_target:

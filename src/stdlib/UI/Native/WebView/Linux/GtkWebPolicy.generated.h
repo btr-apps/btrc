@@ -4,9 +4,36 @@
 #include <stdbool.h>
 #include <limits.h>
 
+#ifndef BTRC_FWD_WebStrings
+#define BTRC_FWD_WebStrings
 typedef struct WebStrings WebStrings;
+#endif
+#ifndef BTRC_FWD_BtrcGtkWeb
+#define BTRC_FWD_BtrcGtkWeb
 typedef struct BtrcGtkWeb BtrcGtkWeb;
+#endif
+#ifndef BTRC_FWD_WebModifiers
+#define BTRC_FWD_WebModifiers
 typedef struct WebModifiers WebModifiers;
+#endif
+#ifndef BTRC_FWD_btrc_Span_char_p1
+#define BTRC_FWD_btrc_Span_char_p1
+typedef struct btrc_Span_char_p1 btrc_Span_char_p1;
+#endif
+
+enum {
+    WEB_LOAD_START,
+    WEB_LOAD_COMMIT,
+    WEB_LOAD_FINISH
+};
+
+#ifndef BTRC_DECL_btrc_Span_char_p1
+#define BTRC_DECL_btrc_Span_char_p1
+struct btrc_Span_char_p1 {
+    char** data;
+    size_t length;
+};
+#endif
 
 struct WebStrings {
     char** items;
@@ -79,6 +106,17 @@ static inline void webScroll(BtrcGtkWeb* web, double x, double y, double dx, dou
 static inline void webKey(BtrcGtkWeb* web, bool down, const char* name, unsigned int scancode, const WebModifiers* modifiers, bool repeat);
 static inline void btrcGtkWebHostText(void* state, const char* utf8);
 static inline void btrcGtkWebHostFocus(void* state, bool focused);
+static inline WebModifiers webModifiers(unsigned int mask);
+static inline void btrcGtkWebHostPointer(void* state, unsigned int type, double x, double y, unsigned int button, unsigned int modifiers);
+static inline void btrcGtkWebHostScroll(void* state, double x, double y, double dx, double dy, bool precise, unsigned int modifiers);
+static inline const char* btrcGtkWebKeyName(unsigned int key);
+static inline void btrcGtkWebHostKey(void* state, unsigned int type, unsigned int key, unsigned int scancode, unsigned int modifiers, bool repeat);
+static inline bool decideWebNavigation(BtrcGtkWeb* web, void* decision, const char* uri, bool newWindow, bool clicked, bool gesture);
+static inline void webLoadChanged(BtrcGtkWeb* web, int stage);
+static inline void receiveWebMessage(BtrcGtkWeb* web, void* value);
+static inline void destroyWeb(BtrcGtkWeb* web, int* active);
+static inline void hostWebSnapshots(BtrcGtkWeb* web);
+static inline void* createWeb(unsigned int id, int* active);
 
 static inline int pollWeb(int active) {
     if (active <= 0) {
@@ -104,10 +142,14 @@ static inline int pollWeb(int active) {
 }
 
 static inline void clearWebStrings(WebStrings* list) {
+    btrc_Span_char_p1 items = (btrc_Span_char_p1){.data = list->items, .length = ((size_t)list->count)};
     {
-        unsigned int i = 0;
-        for (; (i < list->count); ((void)(i++))) {
-            (void)(g_free(list->items[i]));
+        size_t i = 0;
+        for (; (i < items.length); ((void)(i++))) {
+            btrc_Span_char_p1 __btrc_span_1;
+            uint64_t __btrc_span_index_2;
+            char* __btrc_span_fallback_3;
+            (void)(g_free(((__btrc_span_1 = items), (__btrc_span_index_2 = i), (__btrc_span_fallback_3 = NULL), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? __btrc_span_1.data[__btrc_span_index_2] : __btrc_span_fallback_3))));
         }
     }
     (void)((list->count = 0));
@@ -115,7 +157,13 @@ static inline void clearWebStrings(WebStrings* list) {
 }
 
 static inline void appendWebString(WebStrings* list, const char* text) {
+    if (text == NULL) {
+        return;
+    }
     if (list->count == list->capacity) {
+        if (list->count > 2147483647u) {
+            return;
+        }
         (void)((list->capacity = ((list->count == 0u) ? 4u : (list->count * 2u))));
         WebStrings* __btrc_call_operand_1;
         char** __btrc_call_result_2;
@@ -125,20 +173,15 @@ static inline void appendWebString(WebStrings* list, const char* text) {
         (void)((__btrc_call_result_2 = (__btrc_call_operand_1->items = ((char**)__btrc_call_result_3))));
         (void)(__btrc_call_result_2);
     }
-    WebStrings* __btrc_call_operand_4;
-    unsigned int __btrc_call_operand_5;
-    char* __btrc_call_result_8;
-    char** __btrc_storage_receiver_6;
-    unsigned int __btrc_storage_index_7;
-    (void)((__btrc_call_operand_4 = list));
-    (void)((__btrc_call_operand_5 = list->count));
-    (void)((__btrc_storage_receiver_6 = __btrc_call_operand_4->items));
-    (void)((__btrc_storage_index_7 = __btrc_call_operand_5));
-    char* __btrc_call_result_9;
-    (void)((__btrc_call_result_9 = g_strdup(text)));
-    (void)((__btrc_call_result_8 = (__btrc_storage_receiver_6[__btrc_storage_index_7] = __btrc_call_result_9)));
-    (void)(__btrc_call_result_8);
-    (void)((list->count++));
+    btrc_Span_char_p1 items = (btrc_Span_char_p1){.data = list->items, .length = ((size_t)list->capacity)};
+    char* copy = g_strdup(text);
+    btrc_Span_char_p1 __btrc_span_4;
+    size_t __btrc_span_index_5;
+    if ((__btrc_span_4 = items), (__btrc_span_index_5 = ((size_t)list->count)), (((__btrc_span_4.data != NULL) && (__btrc_span_index_5 < __btrc_span_4.length)) ? ((__btrc_span_4.data[__btrc_span_index_5] = copy), true) : false)) {
+        (void)((list->count++));
+    } else {
+        (void)(g_free(copy));
+    }
     return;
 }
 
@@ -563,16 +606,26 @@ static inline const char* btrcGtkWebType(const char* path) {
 
 static inline char* btrcGtkWebPolicy(const BtrcGtkWeb* web) {
     void* policy = g_string_new("default-src app://bundle 'unsafe-inline' 'unsafe-eval' data: blob:");
+    btrc_Span_char_p1 origins = (btrc_Span_char_p1){.data = web->origins.items, .length = ((size_t)web->origins.count)};
     {
-        unsigned int index = 0;
-        for (; (index < web->origins.count); ((void)(index++))) {
+        size_t index = 0;
+        for (; (index < origins.length); ((void)(index++))) {
             (void)(g_string_append(policy, " "));
-            (void)(g_string_append(policy, web->origins.items[index]));
+            void* __btrc_call_operand_1;
+            char* __btrc_call_operand_5;
+            void* __btrc_call_result_6;
+            btrc_Span_char_p1 __btrc_span_2;
+            uint64_t __btrc_span_index_3;
+            char* __btrc_span_fallback_4;
+            (void)((__btrc_call_operand_1 = policy));
+            (void)((__btrc_call_operand_5 = ((__btrc_span_2 = origins), (__btrc_span_index_3 = index), (__btrc_span_fallback_4 = NULL), (((__btrc_span_2.data != NULL) && (__btrc_span_index_3 < __btrc_span_2.length)) ? __btrc_span_2.data[__btrc_span_index_3] : __btrc_span_fallback_4))));
+            (void)((__btrc_call_result_6 = g_string_append(__btrc_call_operand_1, __btrc_call_operand_5)));
+            (void)(__btrc_call_result_6);
         }
     }
-    char* __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = g_string_free(policy, false)));
-    return __btrc_call_result_1;
+    char* __btrc_call_result_7;
+    (void)((__btrc_call_result_7 = g_string_free(policy, false)));
+    return __btrc_call_result_7;
 }
 
 static inline bool btrcGtkWebReaches(const BtrcGtkWeb* web, const char* uri) {
@@ -581,19 +634,23 @@ static inline bool btrcGtkWebReaches(const BtrcGtkWeb* web, const char* uri) {
     if ((__btrc_call_result_1 != 0) || (strcmp(uri, "about:blank") == 0)) {
         return true;
     }
+    btrc_Span_char_p1 origins = (btrc_Span_char_p1){.data = web->origins.items, .length = ((size_t)web->origins.count)};
     {
-        unsigned int index = 0;
-        for (; (index < web->origins.count); ((void)(index++))) {
-            const char* origin = web->origins.items[index];
-            int __btrc_call_result_2;
-            (void)((__btrc_call_result_2 = g_str_has_prefix(uri, origin)));
-            if (__btrc_call_result_2 == 0) {
+        size_t index = 0;
+        for (; (index < origins.length); ((void)(index++))) {
+            btrc_Span_char_p1 __btrc_span_2;
+            uint64_t __btrc_span_index_3;
+            char* __btrc_span_fallback_4;
+            const char* origin = ((__btrc_span_2 = origins), (__btrc_span_index_3 = index), (__btrc_span_fallback_4 = NULL), (((__btrc_span_2.data != NULL) && (__btrc_span_index_3 < __btrc_span_2.length)) ? __btrc_span_2.data[__btrc_span_index_3] : __btrc_span_fallback_4));
+            int __btrc_call_result_5;
+            (void)((__btrc_call_result_5 = g_str_has_prefix(uri, origin)));
+            if (__btrc_call_result_5 == 0) {
                 continue;
             }
-            const char* __btrc_call_operand_3;
-            size_t __btrc_call_operand_4;
-            char __btrc_call_result_5;
-            char delimiter = ((__btrc_call_operand_3 = uri), (__btrc_call_operand_4 = strlen(origin)), (__btrc_call_result_5 = __btrc_call_operand_3[__btrc_call_operand_4]), __btrc_call_result_5);
+            const char* __btrc_call_operand_6;
+            size_t __btrc_call_operand_7;
+            char __btrc_call_result_8;
+            char delimiter = ((__btrc_call_operand_6 = uri), (__btrc_call_operand_7 = strlen(origin)), (__btrc_call_result_8 = __btrc_call_operand_6[__btrc_call_operand_7]), __btrc_call_result_8);
             if ((delimiter == '/') || (((int)delimiter) == ((int)0))) {
                 return true;
             }
@@ -667,10 +724,18 @@ static inline void postWebMessage(BtrcGtkWeb* web, const char* json) {
 
 static inline void finishWebLoad(BtrcGtkWeb* web) {
     (void)((web->loaded = true));
+    btrc_Span_char_p1 waiting = (btrc_Span_char_p1){.data = web->waiting.items, .length = ((size_t)web->waiting.count)};
     {
-        unsigned int index = 0;
-        for (; (index < web->waiting.count); ((void)(index++))) {
-            (void)(postWebMessage(web, web->waiting.items[index]));
+        size_t index = 0;
+        for (; (index < waiting.length); ((void)(index++))) {
+            BtrcGtkWeb* __btrc_call_operand_1;
+            char* __btrc_call_operand_5;
+            btrc_Span_char_p1 __btrc_span_2;
+            uint64_t __btrc_span_index_3;
+            char* __btrc_span_fallback_4;
+            (void)((__btrc_call_operand_1 = web));
+            (void)((__btrc_call_operand_5 = ((__btrc_span_2 = waiting), (__btrc_span_index_3 = index), (__btrc_span_fallback_4 = NULL), (((__btrc_span_2.data != NULL) && (__btrc_span_index_3 < __btrc_span_2.length)) ? __btrc_span_2.data[__btrc_span_index_3] : __btrc_span_fallback_4))));
+            (void)(postWebMessage(__btrc_call_operand_1, __btrc_call_operand_5));
         }
     }
     (void)(clearWebStrings((&web->waiting)));
@@ -881,4 +946,252 @@ static inline void btrcGtkWebHostFocus(void* state, bool focused) {
         (void)(requestWebSnapshot(web));
     }
     return;
+}
+
+static inline WebModifiers webModifiers(unsigned int mask) {
+    WebModifiers keys = (WebModifiers){.shift = (((unsigned int)(mask & BTRC_SHIM_MOD_SHIFT)) != ((unsigned int)0)), .control = (((unsigned int)(mask & BTRC_SHIM_MOD_CTRL)) != ((unsigned int)0)), .alt = (((unsigned int)(mask & BTRC_SHIM_MOD_ALT)) != ((unsigned int)0)), .meta = (((unsigned int)(mask & BTRC_SHIM_MOD_GUI)) != ((unsigned int)0))};
+    return keys;
+}
+
+static inline void btrcGtkWebHostPointer(void* state, unsigned int type, double x, double y, unsigned int button, unsigned int modifiers) {
+    WebModifiers keys = webModifiers(modifiers);
+    (void)(webPointer(((BtrcGtkWeb*)state), (((unsigned int)type) == ((unsigned int)BTRC_SHIM_EVENT_MOUSE_BUTTON_DOWN)), (((unsigned int)type) == ((unsigned int)BTRC_SHIM_EVENT_MOUSE_BUTTON_UP)), (((unsigned int)type) == ((unsigned int)BTRC_SHIM_EVENT_MOUSE_MOTION)), x, y, button, (&keys)));
+    return;
+}
+
+static inline void btrcGtkWebHostScroll(void* state, double x, double y, double dx, double dy, bool precise, unsigned int modifiers) {
+    WebModifiers keys = webModifiers(modifiers);
+    (void)(webScroll(((BtrcGtkWeb*)state), x, y, dx, dy, precise, (&keys)));
+    return;
+}
+
+static inline const char* btrcGtkWebKeyName(unsigned int key) {
+    switch (key) {
+        case BTRC_SHIM_KEY_ESCAPE:
+        {
+            return "Escape";
+        }
+        case BTRC_SHIM_KEY_RETURN:
+        {
+            return "Enter";
+        }
+        case BTRC_SHIM_KEY_KP_ENTER:
+        {
+            return "Enter";
+        }
+        case BTRC_SHIM_KEY_SPACE:
+        {
+            return " ";
+        }
+        case BTRC_SHIM_KEY_LEFT:
+        {
+            return "ArrowLeft";
+        }
+        case BTRC_SHIM_KEY_RIGHT:
+        {
+            return "ArrowRight";
+        }
+        case BTRC_SHIM_KEY_UP:
+        {
+            return "ArrowUp";
+        }
+        case BTRC_SHIM_KEY_DOWN:
+        {
+            return "ArrowDown";
+        }
+        case BTRC_SHIM_KEY_TAB:
+        {
+            return "Tab";
+        }
+        case BTRC_SHIM_KEY_BACKSPACE:
+        {
+            return "Backspace";
+        }
+        case BTRC_SHIM_KEY_DELETE:
+        {
+            return "Delete";
+        }
+        case BTRC_SHIM_KEY_HOME:
+        {
+            return "Home";
+        }
+        case BTRC_SHIM_KEY_END:
+        {
+            return "End";
+        }
+    }
+    return NULL;
+}
+
+static inline void btrcGtkWebHostKey(void* state, unsigned int type, unsigned int key, unsigned int scancode, unsigned int modifiers, bool repeat) {
+    WebModifiers keys = webModifiers(modifiers);
+    BtrcGtkWeb* __btrc_call_operand_1;
+    bool __btrc_call_operand_2;
+    const char* __btrc_call_operand_3;
+    unsigned int __btrc_call_operand_4;
+    WebModifiers* __btrc_call_operand_5;
+    bool __btrc_call_operand_6;
+    (void)((__btrc_call_operand_1 = ((BtrcGtkWeb*)state)));
+    (void)((__btrc_call_operand_2 = (((unsigned int)type) == ((unsigned int)BTRC_SHIM_EVENT_KEY_DOWN))));
+    (void)((__btrc_call_operand_3 = btrcGtkWebKeyName(key)));
+    (void)((__btrc_call_operand_4 = scancode));
+    (void)((__btrc_call_operand_5 = (&keys)));
+    (void)((__btrc_call_operand_6 = repeat));
+    (void)(webKey(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6));
+    return;
+}
+
+static inline bool decideWebNavigation(BtrcGtkWeb* web, void* decision, const char* uri, bool newWindow, bool clicked, bool gesture) {
+    if (web->destroyed) {
+        return false;
+    }
+    bool __btrc_cond_value_1;
+    __btrc_cond_value_1 = (!(!(!newWindow)));
+    if (__btrc_cond_value_1) {
+        bool __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = btrcGtkWebReaches(web, uri)));
+        __btrc_cond_value_1 = (!(!__btrc_call_result_2));
+    }
+    bool allowed = __btrc_cond_value_1;
+    bool __btrc_cond_value_3;
+    __btrc_cond_value_3 = (!(!(!allowed)));
+    if (__btrc_cond_value_3) {
+        bool __btrc_call_result_4;
+        (void)((__btrc_call_result_4 = webExternalLink(uri, clicked, gesture)));
+        __btrc_cond_value_3 = (!(!__btrc_call_result_4));
+    }
+    bool external = __btrc_cond_value_3;
+    if (allowed) {
+        (void)(webkit_policy_decision_use(decision));
+    } else {
+        (void)(webkit_policy_decision_ignore(decision));
+        if (external) {
+            void* launcher = gtk_uri_launcher_new(uri);
+            void* root = gtk_widget_get_root(web->view);
+            void* __btrc_cond_value_5;
+            bool __btrc_call_result_6;
+            (void)((__btrc_call_result_6 = GTK_IS_WINDOW(root)));
+            if (__btrc_call_result_6) {
+                void* __btrc_call_result_7;
+                (void)((__btrc_call_result_7 = GTK_WINDOW(root)));
+                __btrc_cond_value_5 = __btrc_call_result_7;
+            } else {
+                __btrc_cond_value_5 = NULL;
+            }
+            void* parent = __btrc_cond_value_5;
+            (void)(gtk_uri_launcher_launch(launcher, parent, NULL, NULL, NULL));
+            (void)(g_object_unref(launcher));
+        }
+    }
+    (void)(reportWebNavigation(web, uri, allowed, external));
+    return true;
+}
+
+static inline void webLoadChanged(BtrcGtkWeb* web, int stage) {
+    if (web->destroyed) {
+        return;
+    }
+    if (stage == WEB_LOAD_START) {
+        (void)((web->loaded = false));
+    }
+    if (stage == WEB_LOAD_COMMIT) {
+        (void)(gtk_widget_queue_draw(web->view));
+    }
+    if (stage == WEB_LOAD_FINISH) {
+        (void)(finishWebLoad(web));
+    }
+    return;
+}
+
+static inline void receiveWebMessage(BtrcGtkWeb* web, void* value) {
+    if (web->destroyed) {
+        return;
+    }
+    char* json = jsc_value_to_string(value);
+    (void)(btrcShimExternalPushText(web->control, BTRC_SHIM_EVENT_CONTROL_WEB_MESSAGE, 0, json));
+    (void)(g_free(json));
+    return;
+}
+
+static inline void destroyWeb(BtrcGtkWeb* web, int* active) {
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = stopWeb(web, active)));
+    if (!__btrc_call_result_1) {
+        return;
+    }
+    if (web->manager != NULL) {
+        (void)(g_signal_handlers_disconnect_by_data(web->manager, web));
+    }
+    if (web->view != NULL) {
+        (void)(g_signal_handlers_disconnect_by_data(web->view, web));
+    }
+    if (web->window != NULL) {
+        (void)(g_signal_handlers_disconnect_by_data(web->window, web));
+        void* __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = GTK_WINDOW(web->window)));
+        (void)(gtk_window_destroy(__btrc_call_result_2));
+        (void)((web->window = NULL));
+    }
+    (void)((web->view = NULL));
+    (void)(btrcGtkWebUnref(web));
+    return;
+}
+
+static inline void hostWebSnapshots(BtrcGtkWeb* web) {
+    BtrcGtkWeb* __btrc_call_operand_1;
+    void* __btrc_call_result_2;
+    (void)((__btrc_call_operand_1 = web));
+    void* __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = gtk_window_new()));
+    (void)((__btrc_call_result_2 = (__btrc_call_operand_1->window = __btrc_call_result_3)));
+    (void)(__btrc_call_result_2);
+    void* host = GTK_WINDOW(web->window);
+    (void)(gtk_window_set_decorated(host, false));
+    (void)(gtk_window_set_resizable(host, true));
+    (void)(gtk_window_set_default_size(host, web->placedWidth, web->placedHeight));
+    (void)(gtk_widget_set_opacity(web->window, 0.005));
+    (void)(gtk_widget_set_can_target(web->window, false));
+    (void)(gtk_widget_set_focusable(web->window, false));
+    (void)(gtk_window_set_child(host, web->view));
+    (void)(connectWebHost(web));
+    (void)(gtk_widget_set_visible(web->window, true));
+    (void)(btrcGtkWebClearInputRegion(web->window));
+    return;
+}
+
+static inline void* createWeb(unsigned int id, int* active) {
+    BtrcGtkWeb* web = allocateWeb();
+    (void)((web->refs = 2));
+    BtrcGtkWeb* __btrc_call_operand_1;
+    void* __btrc_call_result_2;
+    (void)((__btrc_call_operand_1 = web));
+    void* __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = g_cancellable_new()));
+    (void)((__btrc_call_result_2 = (__btrc_call_operand_1->snapshotCancel = __btrc_call_result_3)));
+    (void)(__btrc_call_result_2);
+    (void)(createWebView(web));
+    (void)((web->placedWidth = 320));
+    (void)((web->placedHeight = 240));
+    BtrcGtkWeb* __btrc_call_operand_4;
+    void* __btrc_call_result_5;
+    (void)((__btrc_call_operand_4 = web));
+    void* __btrc_call_result_6;
+    (void)((__btrc_call_result_6 = createWebControl(id, web)));
+    (void)((__btrc_call_result_5 = (__btrc_call_operand_4->control = __btrc_call_result_6)));
+    (void)(__btrc_call_result_5);
+    (void)(((*active)++));
+    if (web->control == NULL) {
+        (void)(g_object_ref_sink(web->view));
+        (void)(g_object_unref(web->view));
+        (void)((web->view = NULL));
+        (void)(destroyWeb(web, active));
+        return NULL;
+    }
+    bool __btrc_call_result_7;
+    (void)((__btrc_call_result_7 = btrcShimExternalAdoptWidget(web->control, web->view)));
+    if (!__btrc_call_result_7) {
+        (void)(hostWebSnapshots(web));
+    }
+    (void)(connectWebView(web));
+    return web->control;
 }

@@ -3,14 +3,76 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <limits.h>
+#include <string.h>
 
+#ifndef BTRC_FWD_TrayNativeRow
+#define BTRC_FWD_TrayNativeRow
 typedef struct TrayNativeRow TrayNativeRow;
+#endif
+#ifndef BTRC_FWD_TrayMenu
+#define BTRC_FWD_TrayMenu
 typedef struct TrayMenu TrayMenu;
+#endif
+#ifndef BTRC_FWD_TrayState
+#define BTRC_FWD_TrayState
 typedef struct TrayState TrayState;
+#endif
+#ifndef BTRC_FWD_BtrcWin32Tray
+#define BTRC_FWD_BtrcWin32Tray
 typedef struct BtrcWin32Tray BtrcWin32Tray;
+#endif
+#ifndef BTRC_FWD_TrayRow
+#define BTRC_FWD_TrayRow
 typedef struct TrayRow TrayRow;
+#endif
+#ifndef BTRC_FWD_TrayText
+#define BTRC_FWD_TrayText
+typedef struct TrayText TrayText;
+#endif
+#ifndef BTRC_FWD_BtrcWin32StatusItem
+#define BTRC_FWD_BtrcWin32StatusItem
 typedef struct BtrcWin32StatusItem BtrcWin32StatusItem;
+#endif
+#ifndef BTRC_FWD_TrayLevel
+#define BTRC_FWD_TrayLevel
 typedef struct TrayLevel TrayLevel;
+#endif
+#ifndef BTRC_FWD_btrc_Span_TrayLevel
+#define BTRC_FWD_btrc_Span_TrayLevel
+typedef struct btrc_Span_TrayLevel btrc_Span_TrayLevel;
+#endif
+#ifndef BTRC_FWD_btrc_Span_TrayRow
+#define BTRC_FWD_btrc_Span_TrayRow
+typedef struct btrc_Span_TrayRow btrc_Span_TrayRow;
+#endif
+#ifndef BTRC_FWD_btrc_Span_int
+#define BTRC_FWD_btrc_Span_int
+typedef struct btrc_Span_int btrc_Span_int;
+#endif
+#ifndef BTRC_FWD_btrc_Span_void_p1
+#define BTRC_FWD_btrc_Span_void_p1
+typedef struct btrc_Span_void_p1 btrc_Span_void_p1;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+typedef struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0
+typedef struct btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0 btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0;
+#endif
+
+enum {
+    TRAY_UTF8 = 65001
+};
 
 enum {
     TRAY_NO_EVENT = (-1),
@@ -29,9 +91,78 @@ enum {
     TRAY_LAST_COMMAND = 65535
 };
 
+#ifndef BTRC_DECL___btrc_fn_void_int_int
+#define BTRC_DECL___btrc_fn_void_int_int
+typedef void (*__btrc_fn_void_int_int)(int, int);
+#endif
+
+#ifndef BTRC_DECL_btrc_Span_TrayLevel
+#define BTRC_DECL_btrc_Span_TrayLevel
+struct btrc_Span_TrayLevel {
+    TrayLevel* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_Span_TrayRow
+#define BTRC_DECL_btrc_Span_TrayRow
+struct btrc_Span_TrayRow {
+    TrayRow* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_Span_int
+#define BTRC_DECL_btrc_Span_int
+struct btrc_Span_int {
+    int* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_Span_void_p1
+#define BTRC_DECL_btrc_Span_void_p1
+struct btrc_Span_void_p1 {
+    void** data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 {
+    unsigned char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 {
+    const unsigned char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0
+struct btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0 {
+    unsigned short* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0 {
+    const unsigned short* data;
+    size_t length;
+};
+#endif
+
 struct TrayNativeRow {
     void* submenu;
-    char* title;
+    unsigned int titleUnits;
     unsigned int command;
     bool separator;
     bool enabled;
@@ -47,6 +178,7 @@ struct TrayMenu {
 
 struct TrayState {
     void* host;
+    void* icon;
     TrayMenu* menu;
     TrayMenu* tracked;
     bool wanted;
@@ -69,10 +201,17 @@ struct TrayRow {
     char* title;
 };
 
+struct TrayText {
+    unsigned short* units;
+    size_t length;
+};
+
 struct BtrcWin32StatusItem {
     TrayState state;
-    unsigned short* title;
-    unsigned short* tooltip;
+    int token;
+    __btrc_fn_void_int_int chosen;
+    TrayText title;
+    TrayText tooltip;
     unsigned char* coverage;
     int width;
     int height;
@@ -91,6 +230,10 @@ struct TrayLevel {
     int count;
 };
 
+static inline TrayText trayWide(const char* text);
+static inline char* trayNarrow(const unsigned short* text);
+static inline bool trayAppend(void* handle, void* submenu, int command, const char* label, bool enabled, bool checked);
+static inline char* trayRowTitle(void* menu, int position, unsigned int units);
 static inline void* trayReserve(void* records, int count, int* capacity, size_t stride);
 static inline TrayMenu* trayMenuCreate(void);
 static inline void trayMenuFree(TrayMenu* menu);
@@ -100,7 +243,9 @@ static inline int trayTrack(TrayState* state);
 static inline void trayUntrack(TrayState* state);
 static inline bool trayVisible(TrayState* state, bool visible);
 static inline void trayStop(TrayState* state);
-static inline void trayCopyTip(unsigned short* target, size_t capacity, const unsigned short* source);
+static inline void trayCopyTip(unsigned short* buffer, size_t capacity, const unsigned short* text, size_t units);
+static inline bool traySetIcon(TrayState* state, void* icon);
+static inline void trayReleaseHost(TrayState* state);
 bool btrcWin32TraySetTip(BtrcWin32Tray* tray, const char* tooltip);
 bool btrcWin32TraySetIcon(BtrcWin32Tray* tray, const char* iconPath);
 BtrcWin32Tray* btrcWin32TrayCreate(const char* title, const char* tooltip, const char* iconPath);
@@ -108,13 +253,15 @@ void btrcWin32TrayClearMenu(BtrcWin32Tray* tray);
 bool btrcWin32TrayAddMenuItem(BtrcWin32Tray* tray, int itemId, const char* label, bool enabled, bool checked);
 static inline void trayFinish(BtrcWin32Tray* tray);
 void btrcWin32TrayDestroy(BtrcWin32Tray* tray);
+static inline int trayCommandId(const TrayMenu* menu, unsigned int command);
 static inline void trayClick(BtrcWin32Tray* tray, bool primary);
 void btrcWin32TrayQuit(BtrcWin32Tray* tray);
 bool btrcWin32TrayIsRunning(const BtrcWin32Tray* tray);
 int btrcWin32TrayPump(BtrcWin32Tray* tray, int timeoutMs);
+BtrcWin32StatusItem* btrcWin32StatusItemCreate(int token, __btrc_fn_void_int_int chosen);
 void btrcWin32StatusItemMenuDiscard(BtrcWin32StatusItem* item);
 void btrcWin32StatusItemMenuBegin(BtrcWin32StatusItem* item);
-static inline void* trayCurrent(const BtrcWin32StatusItem* item);
+static inline void* trayCurrent(BtrcWin32StatusItem* item);
 bool btrcWin32StatusItemMenuAction(BtrcWin32StatusItem* item, int id, const char* title, bool enabled, bool checked);
 bool btrcWin32StatusItemMenuSeparator(BtrcWin32StatusItem* item);
 bool btrcWin32StatusItemMenuOpenSubmenu(BtrcWin32StatusItem* item, const char* title, bool enabled);
@@ -126,7 +273,7 @@ static inline bool trayAddRow(BtrcWin32StatusItem* item, TrayRow row);
 static inline bool trayValidCommand(const TrayMenu* menu, unsigned int command);
 static inline int trayWalkMenu(BtrcWin32StatusItem* item, bool snapshot, int id);
 int btrcWin32StatusItemRowCount(BtrcWin32StatusItem* item);
-static inline const TrayRow* trayRowAt(const BtrcWin32StatusItem* item, int row);
+static inline TrayRow trayRowAt(const BtrcWin32StatusItem* item, int row);
 int btrcWin32StatusItemRowKind(const BtrcWin32StatusItem* item, int row);
 int btrcWin32StatusItemRowId(const BtrcWin32StatusItem* item, int row);
 bool btrcWin32StatusItemRowEnabled(const BtrcWin32StatusItem* item, int row);
@@ -137,17 +284,96 @@ static inline void trayChoose(BtrcWin32StatusItem* item, const TrayMenu* menu, u
 static inline void trayFreeStatus(BtrcWin32StatusItem* item);
 void btrcWin32StatusItemDestroy(BtrcWin32StatusItem* item);
 static inline void trayShowMenu(BtrcWin32StatusItem* item);
-static inline bool trayChangeText(BtrcWin32StatusItem* item, unsigned short** slot, const char* text);
+static inline bool trayChangeText(BtrcWin32StatusItem* item, TrayText* slot, const char* text);
 bool btrcWin32StatusItemSetTitle(BtrcWin32StatusItem* item, const char* title);
 bool btrcWin32StatusItemSetToolTip(BtrcWin32StatusItem* item, const char* toolTip);
 bool btrcWin32StatusItemSetVisible(BtrcWin32StatusItem* item, bool visible);
 bool btrcWin32StatusItemIsVisible(const BtrcWin32StatusItem* item);
 static inline void trayRestore(BtrcWin32StatusItem* item);
 static inline bool trayValidImage(int width, int height);
-static inline void trayDrawPixels(unsigned char* dest, const unsigned char* source, int count, bool symbol, bool light);
+static inline void trayDrawPixels(unsigned char* buffer, const unsigned char* source, size_t count, bool symbol, bool light);
 bool btrcWin32StatusItemSetIcon(BtrcWin32StatusItem* item, const unsigned char* rgba, int width, int height);
 static inline bool trayDrawSymbol(BtrcWin32StatusItem* item);
 bool btrcWin32StatusItemSetSymbol(BtrcWin32StatusItem* item, const unsigned char* mask, int width, int height);
+static inline bool Win32TrayPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0 dst, btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0 src);
+static inline btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0 Win32TrayPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0(btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0 span, size_t offset, size_t count, bool* ok);
+
+static inline TrayText trayWide(const char* text) {
+    TrayText result = (TrayText){0};
+    if (text == NULL) {
+        (void)((text = ""));
+    }
+    int needed = MultiByteToWideChar(TRAY_UTF8, 0U, text, (-1), NULL, 0);
+    if (needed <= 0) {
+        return result;
+    }
+    unsigned short* units = ((unsigned short*)calloc(((size_t)needed), sizeof(unsigned short)));
+    if (units == NULL) {
+        return result;
+    }
+    int written = MultiByteToWideChar(TRAY_UTF8, 0U, text, (-1), units, needed);
+    if (written <= 0) {
+        (void)(free(units));
+        return result;
+    }
+    (void)((result.units = units));
+    (void)((result.length = ((size_t)(written - 1))));
+    return result;
+}
+
+static inline char* trayNarrow(const unsigned short* text) {
+    int needed = WideCharToMultiByte(TRAY_UTF8, 0U, text, (-1), NULL, 0, NULL, NULL);
+    if (needed <= 0) {
+        return NULL;
+    }
+    char* bytes = ((char*)calloc(((size_t)needed), sizeof(char)));
+    if (bytes == NULL) {
+        return NULL;
+    }
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = WideCharToMultiByte(TRAY_UTF8, 0U, text, (-1), bytes, needed, NULL, NULL)));
+    if (__btrc_call_result_1 <= 0) {
+        (void)(free(bytes));
+        return NULL;
+    }
+    return bytes;
+}
+
+static inline bool trayAppend(void* handle, void* submenu, int command, const char* label, bool enabled, bool checked) {
+    if ((submenu == NULL) && (command == 0)) {
+        bool __btrc_call_result_1;
+        (void)((__btrc_call_result_1 = trayAppendNative(handle, NULL, 0, NULL, false, false)));
+        return __btrc_call_result_1;
+    }
+    TrayText text = trayWide(label);
+    if (text.units == NULL) {
+        return false;
+    }
+    bool appended = trayAppendNative(handle, submenu, command, text.units, enabled, checked);
+    (void)(free(text.units));
+    return appended;
+}
+
+static inline char* trayRowTitle(void* menu, int position, unsigned int units) {
+    if (units == 0xffffffffU) {
+        return NULL;
+    }
+    unsigned int capacity = (units + 1U);
+    unsigned short* title = ((unsigned short*)calloc(((size_t)capacity), sizeof(unsigned short)));
+    if (title == NULL) {
+        return NULL;
+    }
+    char* text = NULL;
+    bool __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = trayReadTitle(menu, position, title, capacity)));
+    if (__btrc_call_result_2) {
+        char* __btrc_call_result_1;
+        (void)((__btrc_call_result_1 = trayNarrow(title)));
+        (void)((text = __btrc_call_result_1));
+    }
+    (void)(free(title));
+    return text;
+}
 
 static inline void* trayReserve(void* records, int count, int* capacity, size_t stride) {
     if (count < (*capacity)) {
@@ -211,9 +437,13 @@ static inline bool trayAddAction(TrayMenu* menu, void* handle, int id, const cha
     if (!__btrc_call_result_1) {
         return false;
     }
-    int* __btrc_storage_receiver_2;
-    int __btrc_storage_index_3;
-    (void)(((__btrc_storage_receiver_2 = ids), (__btrc_storage_index_3 = menu->count), (__btrc_storage_receiver_2[__btrc_storage_index_3] = id)));
+    btrc_Span_int __btrc_call_operand_2;
+    size_t __btrc_call_operand_3;
+    int __btrc_call_operand_4;
+    bool __btrc_call_result_7;
+    btrc_Span_int __btrc_span_5;
+    size_t __btrc_span_index_6;
+    (void)(((__btrc_call_operand_2 = (btrc_Span_int){.data = ids, .length = ((size_t)menu->capacity)}), (__btrc_call_operand_3 = ((size_t)menu->count)), (__btrc_call_operand_4 = id), (__btrc_call_result_7 = ((__btrc_span_5 = __btrc_call_operand_2), (__btrc_span_index_6 = __btrc_call_operand_3), (((__btrc_span_5.data != NULL) && (__btrc_span_index_6 < __btrc_span_5.length)) ? ((__btrc_span_5.data[__btrc_span_index_6] = __btrc_call_operand_4), true) : false))), __btrc_call_result_7));
     (void)((menu->count++));
     return true;
 }
@@ -271,52 +501,86 @@ static inline void trayStop(TrayState* state) {
     return;
 }
 
-static inline void trayCopyTip(unsigned short* target, size_t capacity, const unsigned short* source) {
+static inline void trayCopyTip(unsigned short* buffer, size_t capacity, const unsigned short* text, size_t units) {
     if (capacity == ((size_t)0)) {
         return;
     }
-    size_t length = 0;
-    if (source != NULL) {
-        while (((length + ((size_t)1)) < capacity) && (((int)source[length]) != ((int)0))) {
-            unsigned short* __btrc_storage_receiver_1;
-            size_t __btrc_storage_index_2;
-            (void)(((__btrc_storage_receiver_1 = target), (__btrc_storage_index_2 = length), (__btrc_storage_receiver_1[__btrc_storage_index_2] = source[length])));
-            (void)((length++));
-        }
-        if (((length > ((size_t)0)) && (((int)target[(length - ((size_t)1))]) >= ((int)0xD800))) && (((int)target[(length - ((size_t)1))]) <= ((int)0xDBFF))) {
+    btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0 target = (btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0){.data = buffer, .length = capacity};
+    btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0 source = (btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0){.data = text, .length = units};
+    size_t length = ((units < capacity) ? units : (capacity - ((size_t)1)));
+    if (length > ((size_t)0)) {
+        btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0 __btrc_span_1;
+        uint64_t __btrc_span_index_2;
+        unsigned short __btrc_span_fallback_3;
+        unsigned short last = ((__btrc_span_1 = source), (__btrc_span_index_2 = (length - ((size_t)1))), (__btrc_span_fallback_3 = ((unsigned short)0)), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? __btrc_span_1.data[__btrc_span_index_2] : __btrc_span_fallback_3));
+        if ((((int)last) >= ((int)0xD800)) && (((int)last) <= ((int)0xDBFF))) {
             (void)((length--));
         }
+        btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0 __btrc_call_operand_4;
+        btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0 __btrc_call_operand_5;
+        bool __btrc_call_result_6;
+        (void)((__btrc_call_operand_4 = target));
+        (void)((__btrc_call_operand_5 = Win32TrayPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0(source, ((size_t)0), length, NULL)));
+        (void)((__btrc_call_result_6 = Win32TrayPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0(__btrc_call_operand_4, __btrc_call_operand_5)));
+        (void)(__btrc_call_result_6);
     }
-    while (length < capacity) {
-        unsigned short* __btrc_storage_receiver_3;
-        size_t __btrc_storage_index_4;
-        (void)(((__btrc_storage_receiver_3 = target), (__btrc_storage_index_4 = length), (__btrc_storage_receiver_3[__btrc_storage_index_4] = ((unsigned short)0))));
+    while (length < target.length) {
+        btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0 __btrc_span_7;
+        size_t __btrc_span_index_8;
+        (void)(((__btrc_span_7 = target), (__btrc_span_index_8 = length), (((__btrc_span_7.data != NULL) && (__btrc_span_index_8 < __btrc_span_7.length)) ? ((__btrc_span_7.data[__btrc_span_index_8] = ((unsigned short)0)), true) : false)));
         (void)((length++));
     }
+    return;
+}
+
+static inline bool traySetIcon(TrayState* state, void* icon) {
+    void* previous = state->icon;
+    (void)((state->icon = icon));
+    bool changed = trayNativeIcon(state->host, icon, state->shown);
+    if (previous != NULL) {
+        (void)(DestroyIcon(previous));
+    }
+    return changed;
+}
+
+static inline void trayReleaseHost(TrayState* state) {
+    (void)(trayFreeHost(state->host));
+    if (state->icon != NULL) {
+        (void)(DestroyIcon(state->icon));
+    }
+    return;
 }
 
 bool btrcWin32TraySetTip(BtrcWin32Tray* tray, const char* tooltip) {
     if ((tray == NULL) || tray->state.closing) {
         return false;
     }
-    unsigned short* text = trayWide(tooltip);
-    if (text == NULL) {
+    TrayText text = trayWide(tooltip);
+    if (text.units == NULL) {
         return false;
     }
-    bool changed = trayNativeTip(tray->state.host, text, tray->state.shown);
-    (void)(free(text));
+    bool changed = trayNativeTip(tray->state.host, text.units, text.length, tray->state.shown);
+    (void)(free(text.units));
     return changed;
 }
 
 bool btrcWin32TraySetIcon(BtrcWin32Tray* tray, const char* iconPath) {
-    bool __btrc_cond_value_1;
-    __btrc_cond_value_1 = (!(!((tray != NULL) && (!tray->state.closing))));
-    if (__btrc_cond_value_1) {
-        bool __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = trayPathIcon(tray->state.host, iconPath, tray->state.shown)));
-        __btrc_cond_value_1 = (!(!__btrc_call_result_2));
+    if ((tray == NULL) || tray->state.closing) {
+        return false;
     }
-    return __btrc_cond_value_1;
+    void* icon = NULL;
+    if ((iconPath != NULL) && (((int)iconPath[0]) != ((int)0))) {
+        TrayText path = trayWide(iconPath);
+        if (path.units != NULL) {
+            void* __btrc_call_result_1;
+            (void)((__btrc_call_result_1 = trayLoadIcon(path.units)));
+            (void)((icon = __btrc_call_result_1));
+            (void)(free(path.units));
+        }
+    }
+    bool __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = traySetIcon((&tray->state), icon)));
+    return __btrc_call_result_2;
 }
 
 BtrcWin32Tray* btrcWin32TrayCreate(const char* title, const char* tooltip, const char* iconPath) {
@@ -379,7 +643,7 @@ static inline void trayFinish(BtrcWin32Tray* tray) {
         return;
     }
     (void)(trayMenuFree(tray->state.menu));
-    (void)(trayFreeHost(tray->state.host));
+    (void)(trayReleaseHost((&tray->state)));
     (void)(free(tray));
     return;
 }
@@ -392,6 +656,17 @@ void btrcWin32TrayDestroy(BtrcWin32Tray* tray) {
     (void)(trayStop((&tray->state)));
     (void)(trayFinish(tray));
     return;
+}
+
+static inline int trayCommandId(const TrayMenu* menu, unsigned int command) {
+    btrc_Span_int __btrc_call_operand_1;
+    size_t __btrc_call_operand_2;
+    int __btrc_call_operand_3;
+    int __btrc_call_result_7;
+    btrc_Span_int __btrc_span_4;
+    uint64_t __btrc_span_index_5;
+    int __btrc_span_fallback_6;
+    return ((__btrc_call_operand_1 = (btrc_Span_int){.data = menu->ids, .length = ((size_t)menu->count)}), (__btrc_call_operand_2 = ((size_t)(command - 1U))), (__btrc_call_operand_3 = 0), (__btrc_call_result_7 = ((__btrc_span_4 = __btrc_call_operand_1), (__btrc_span_index_5 = __btrc_call_operand_2), (__btrc_span_fallback_6 = __btrc_call_operand_3), (((__btrc_span_4.data != NULL) && (__btrc_span_index_5 < __btrc_span_4.length)) ? __btrc_span_4.data[__btrc_span_index_5] : __btrc_span_fallback_6))), __btrc_call_result_7);
 }
 
 static inline void trayClick(BtrcWin32Tray* tray, bool primary) {
@@ -408,7 +683,13 @@ static inline void trayClick(BtrcWin32Tray* tray, bool primary) {
     }
     TrayMenu* menu = tray->state.tracked;
     if ((command > 0) && (command <= menu->count)) {
-        (void)((tray->pendingEvent = menu->ids[(command - 1)]));
+        BtrcWin32Tray* __btrc_call_operand_1;
+        int __btrc_call_result_2;
+        (void)((__btrc_call_operand_1 = tray));
+        int __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = trayCommandId(menu, ((unsigned int)command))));
+        (void)((__btrc_call_result_2 = (__btrc_call_operand_1->pendingEvent = __btrc_call_result_3)));
+        (void)(__btrc_call_result_2);
     }
     (void)(trayUntrack((&tray->state)));
     (void)(trayFinish(tray));
@@ -451,6 +732,27 @@ int btrcWin32TrayPump(BtrcWin32Tray* tray, int timeoutMs) {
     return event;
 }
 
+BtrcWin32StatusItem* btrcWin32StatusItemCreate(int token, __btrc_fn_void_int_int chosen) {
+    BtrcWin32StatusItem* item = ((BtrcWin32StatusItem*)calloc(((size_t)1), sizeof(BtrcWin32StatusItem)));
+    if (item == NULL) {
+        return NULL;
+    }
+    (void)((item->token = token));
+    (void)((item->chosen = chosen));
+    BtrcWin32StatusItem* __btrc_call_operand_1;
+    void* __btrc_call_result_2;
+    (void)((__btrc_call_operand_1 = item));
+    void* __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = trayNewHost(item, false)));
+    (void)((__btrc_call_result_2 = (__btrc_call_operand_1->state.host = __btrc_call_result_3)));
+    (void)(__btrc_call_result_2);
+    if (item->state.host == NULL) {
+        (void)(free(item));
+        return NULL;
+    }
+    return item;
+}
+
 void btrcWin32StatusItemMenuDiscard(BtrcWin32StatusItem* item) {
     if (item == NULL) {
         return;
@@ -477,18 +779,29 @@ void btrcWin32StatusItemMenuBegin(BtrcWin32StatusItem* item) {
     if (item->pending == NULL) {
         return;
     }
-    void** __btrc_storage_receiver_4;
-    int __btrc_storage_index_5;
-    (void)(((__btrc_storage_receiver_4 = item->open), (__btrc_storage_index_5 = 0), (__btrc_storage_receiver_4[__btrc_storage_index_5] = item->pending->handle)));
+    btrc_Span_void_p1 __btrc_call_operand_4;
+    int __btrc_call_operand_5;
+    void* __btrc_call_operand_6;
+    bool __btrc_call_result_9;
+    btrc_Span_void_p1 __btrc_span_7;
+    size_t __btrc_span_index_8;
+    (void)(((__btrc_call_operand_4 = (btrc_Span_void_p1){.data = item->open, .length = ((size_t)16)}), (__btrc_call_operand_5 = 0), (__btrc_call_operand_6 = item->pending->handle), (__btrc_call_result_9 = ((__btrc_span_7 = __btrc_call_operand_4), (__btrc_span_index_8 = __btrc_call_operand_5), (((__btrc_span_7.data != NULL) && (__btrc_span_index_8 < __btrc_span_7.length)) ? ((__btrc_span_7.data[__btrc_span_index_8] = __btrc_call_operand_6), true) : false))), __btrc_call_result_9));
     (void)((item->depth = 1));
     return;
 }
 
-static inline void* trayCurrent(const BtrcWin32StatusItem* item) {
+static inline void* trayCurrent(BtrcWin32StatusItem* item) {
     if ((((item == NULL) || item->failed) || (item->depth < 1)) || item->state.closing) {
         return NULL;
     }
-    return item->open[(item->depth - 1)];
+    btrc_Span_void_p1 __btrc_call_operand_1;
+    size_t __btrc_call_operand_2;
+    void* __btrc_call_operand_3;
+    void* __btrc_call_result_7;
+    btrc_Span_void_p1 __btrc_span_4;
+    uint64_t __btrc_span_index_5;
+    void* __btrc_span_fallback_6;
+    return ((__btrc_call_operand_1 = (btrc_Span_void_p1){.data = item->open, .length = ((size_t)16)}), (__btrc_call_operand_2 = ((size_t)(item->depth - 1))), (__btrc_call_operand_3 = NULL), (__btrc_call_result_7 = ((__btrc_span_4 = __btrc_call_operand_1), (__btrc_span_index_5 = __btrc_call_operand_2), (__btrc_span_fallback_6 = __btrc_call_operand_3), (((__btrc_span_4.data != NULL) && (__btrc_span_index_5 < __btrc_span_4.length)) ? __btrc_span_4.data[__btrc_span_index_5] : __btrc_span_fallback_6))), __btrc_call_result_7);
 }
 
 bool btrcWin32StatusItemMenuAction(BtrcWin32StatusItem* item, int id, const char* title, bool enabled, bool checked) {
@@ -545,9 +858,13 @@ bool btrcWin32StatusItemMenuOpenSubmenu(BtrcWin32StatusItem* item, const char* t
         (void)((item->failed = true));
         return false;
     }
-    void** __btrc_storage_receiver_3;
-    int __btrc_storage_index_4;
-    (void)(((__btrc_storage_receiver_3 = item->open), (__btrc_storage_index_4 = item->depth), (__btrc_storage_receiver_3[__btrc_storage_index_4] = child)));
+    btrc_Span_void_p1 __btrc_call_operand_3;
+    size_t __btrc_call_operand_4;
+    void* __btrc_call_operand_5;
+    bool __btrc_call_result_8;
+    btrc_Span_void_p1 __btrc_span_6;
+    size_t __btrc_span_index_7;
+    (void)(((__btrc_call_operand_3 = (btrc_Span_void_p1){.data = item->open, .length = ((size_t)16)}), (__btrc_call_operand_4 = ((size_t)item->depth)), (__btrc_call_operand_5 = child), (__btrc_call_result_8 = ((__btrc_span_6 = __btrc_call_operand_3), (__btrc_span_index_7 = __btrc_call_operand_4), (((__btrc_span_6.data != NULL) && (__btrc_span_index_7 < __btrc_span_6.length)) ? ((__btrc_span_6.data[__btrc_span_index_7] = __btrc_call_operand_5), true) : false))), __btrc_call_result_8));
     (void)((item->depth++));
     return true;
 }
@@ -590,10 +907,16 @@ void btrcWin32StatusItemMenuClear(BtrcWin32StatusItem* item) {
 }
 
 static inline void trayClearRows(BtrcWin32StatusItem* item) {
+    btrc_Span_TrayRow rows = (btrc_Span_TrayRow){.data = item->rows, .length = ((size_t)item->rowCount)};
+    TrayRow empty = (TrayRow){0};
     {
-        int i = 0;
-        for (; (i < item->rowCount); ((void)(i++))) {
-            (void)(free(item->rows[i].title));
+        size_t i = 0;
+        for (; (i < rows.length); ((void)(i++))) {
+            btrc_Span_TrayRow __btrc_span_1;
+            uint64_t __btrc_span_index_2;
+            TrayRow __btrc_span_fallback_3;
+            TrayRow row = ((__btrc_span_1 = rows), (__btrc_span_index_2 = i), (__btrc_span_fallback_3 = empty), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? __btrc_span_1.data[__btrc_span_index_2] : __btrc_span_fallback_3));
+            (void)(free(row.title));
         }
     }
     (void)((item->rowCount = 0));
@@ -606,9 +929,13 @@ static inline bool trayAddRow(BtrcWin32StatusItem* item, TrayRow row) {
         return false;
     }
     (void)((item->rows = rows));
-    TrayRow* __btrc_storage_receiver_1;
-    int __btrc_storage_index_2;
-    (void)(((__btrc_storage_receiver_1 = rows), (__btrc_storage_index_2 = item->rowCount), (__btrc_storage_receiver_1[__btrc_storage_index_2] = row)));
+    btrc_Span_TrayRow __btrc_call_operand_1;
+    size_t __btrc_call_operand_2;
+    TrayRow __btrc_call_operand_3;
+    bool __btrc_call_result_6;
+    btrc_Span_TrayRow __btrc_span_4;
+    size_t __btrc_span_index_5;
+    (void)(((__btrc_call_operand_1 = (btrc_Span_TrayRow){.data = rows, .length = ((size_t)item->rowCapacity)}), (__btrc_call_operand_2 = ((size_t)item->rowCount)), (__btrc_call_operand_3 = row), (__btrc_call_result_6 = ((__btrc_span_4 = __btrc_call_operand_1), (__btrc_span_index_5 = __btrc_call_operand_2), (((__btrc_span_4.data != NULL) && (__btrc_span_index_5 < __btrc_span_4.length)) ? ((__btrc_span_4.data[__btrc_span_index_5] = __btrc_call_operand_3), true) : false))), __btrc_call_result_6));
     (void)((item->rowCount++));
     return true;
 }
@@ -619,26 +946,27 @@ static inline bool trayValidCommand(const TrayMenu* menu, unsigned int command) 
 
 static inline int trayWalkMenu(BtrcWin32StatusItem* item, bool snapshot, int id) {
     TrayMenu* owner = item->state.menu;
-    TrayLevel levels[16];
-    int depth = 0;
-    (void)((levels[0].menu = owner->handle));
-    (void)((levels[0].position = 0));
-    TrayLevel* __btrc_call_operand_1;
+    TrayLevel parents[15];
+    btrc_Span_TrayLevel stack = (btrc_Span_TrayLevel){.data = parents, .length = ((size_t)15)};
+    size_t depth = 0;
+    void* __btrc_call_operand_1;
     int __btrc_call_operand_2;
-    int __btrc_call_result_3;
-    (void)((__btrc_call_operand_1 = levels));
+    int __btrc_call_operand_3;
+    TrayLevel __btrc_call_result_4;
+    (void)((__btrc_call_operand_1 = owner->handle));
     (void)((__btrc_call_operand_2 = 0));
-    int __btrc_call_result_4;
-    (void)((__btrc_call_result_4 = trayMenuSize(owner->handle)));
-    (void)((__btrc_call_result_3 = (__btrc_call_operand_1[__btrc_call_operand_2].count = __btrc_call_result_4)));
-    (void)(__btrc_call_result_3);
-    while (depth >= 0) {
-        TrayLevel* level = (&levels[depth]);
-        if ((level->count < 0) && snapshot) {
+    (void)((__btrc_call_operand_3 = trayMenuSize(owner->handle)));
+    (void)((__btrc_call_result_4 = (TrayLevel){.menu = __btrc_call_operand_1, .position = __btrc_call_operand_2, .count = __btrc_call_operand_3}));
+    TrayLevel level = __btrc_call_result_4;
+    while (true) {
+        if ((level.count < 0) && snapshot) {
             return (-1);
         }
-        if (level->position >= level->count) {
-            if (snapshot && (depth > 0)) {
+        if (level.position >= level.count) {
+            if (depth == ((size_t)0)) {
+                return 0;
+            }
+            if (snapshot) {
                 TrayRow end = (TrayRow){0};
                 (void)((end.kind = TRAY_CLOSE));
                 bool __btrc_call_result_5;
@@ -648,14 +976,18 @@ static inline int trayWalkMenu(BtrcWin32StatusItem* item, bool snapshot, int id)
                 }
             }
             (void)((depth--));
+            btrc_Span_TrayLevel __btrc_span_6;
+            uint64_t __btrc_span_index_7;
+            TrayLevel __btrc_span_fallback_8;
+            (void)((level = ((__btrc_span_6 = stack), (__btrc_span_index_7 = depth), (__btrc_span_fallback_8 = level), (((__btrc_span_6.data != NULL) && (__btrc_span_index_7 < __btrc_span_6.length)) ? __btrc_span_6.data[__btrc_span_index_7] : __btrc_span_fallback_8))));
             continue;
         }
         TrayNativeRow entry = (TrayNativeRow){0};
-        int position = level->position;
-        (void)((level->position++));
-        bool __btrc_call_result_6;
-        (void)((__btrc_call_result_6 = trayRead(level->menu, position, snapshot, (&entry))));
-        if (!__btrc_call_result_6) {
+        int position = level.position;
+        (void)((level.position++));
+        bool __btrc_call_result_9;
+        (void)((__btrc_call_result_9 = trayRead(level.menu, position, snapshot, (&entry))));
+        if (!__btrc_call_result_9) {
             if (snapshot) {
                 return (-1);
             }
@@ -665,9 +997,9 @@ static inline int trayWalkMenu(BtrcWin32StatusItem* item, bool snapshot, int id)
             if (snapshot) {
                 TrayRow separator = (TrayRow){0};
                 (void)((separator.kind = TRAY_SEPARATOR));
-                bool __btrc_call_result_7;
-                (void)((__btrc_call_result_7 = trayAddRow(item, separator)));
-                if (!__btrc_call_result_7) {
+                bool __btrc_call_result_10;
+                (void)((__btrc_call_result_10 = trayAddRow(item, separator)));
+                if (!__btrc_call_result_10) {
                     return (-1);
                 }
             }
@@ -675,21 +1007,28 @@ static inline int trayWalkMenu(BtrcWin32StatusItem* item, bool snapshot, int id)
         }
         if (snapshot) {
             TrayRow row = (TrayRow){0};
-            (void)((row.title = entry.title));
+            char* __btrc_call_result_11;
+            (void)((__btrc_call_result_11 = trayRowTitle(level.menu, position, entry.titleUnits)));
+            (void)((row.title = __btrc_call_result_11));
+            if (row.title == NULL) {
+                return (-1);
+            }
             (void)((row.enabled = entry.enabled));
             (void)((row.checked = entry.checked));
             if (entry.submenu != NULL) {
                 (void)((row.kind = TRAY_OPEN));
             } else {
-                bool __btrc_call_result_8;
-                (void)((__btrc_call_result_8 = trayValidCommand(owner, entry.command)));
-                if (__btrc_call_result_8) {
-                    (void)((row.id = owner->ids[(entry.command - 1U)]));
+                bool __btrc_call_result_13;
+                (void)((__btrc_call_result_13 = trayValidCommand(owner, entry.command)));
+                if (__btrc_call_result_13) {
+                    int __btrc_call_result_12;
+                    (void)((__btrc_call_result_12 = trayCommandId(owner, entry.command)));
+                    (void)((row.id = __btrc_call_result_12));
                 }
             }
-            bool __btrc_call_result_9;
-            (void)((__btrc_call_result_9 = trayAddRow(item, row)));
-            if (!__btrc_call_result_9) {
+            bool __btrc_call_result_14;
+            (void)((__btrc_call_result_14 = trayAddRow(item, row)));
+            if (!__btrc_call_result_14) {
                 return (-1);
             }
         }
@@ -697,37 +1036,44 @@ static inline int trayWalkMenu(BtrcWin32StatusItem* item, bool snapshot, int id)
             if ((!snapshot) && (!entry.enabled)) {
                 continue;
             }
-            if ((depth + 1) >= TRAY_DEPTH) {
+            btrc_Span_TrayLevel __btrc_span_15;
+            size_t __btrc_span_index_16;
+            if (!((__btrc_span_15 = stack), (__btrc_span_index_16 = depth), (((__btrc_span_15.data != NULL) && (__btrc_span_index_16 < __btrc_span_15.length)) ? ((__btrc_span_15.data[__btrc_span_index_16] = level), true) : false))) {
                 if (snapshot) {
                     return (-1);
                 }
                 continue;
             }
             (void)((depth++));
-            (void)((levels[depth].menu = entry.submenu));
-            (void)((levels[depth].position = 0));
-            TrayLevel* __btrc_call_operand_10;
-            int __btrc_call_operand_11;
-            int __btrc_call_result_12;
-            (void)((__btrc_call_operand_10 = levels));
-            (void)((__btrc_call_operand_11 = depth));
-            int __btrc_call_result_13;
-            (void)((__btrc_call_result_13 = trayMenuSize(entry.submenu)));
-            (void)((__btrc_call_result_12 = (__btrc_call_operand_10[__btrc_call_operand_11].count = __btrc_call_result_13)));
-            (void)(__btrc_call_result_12);
+            (void)((level.menu = entry.submenu));
+            (void)((level.position = 0));
+            int __btrc_call_result_17;
+            (void)((__btrc_call_result_17 = trayMenuSize(entry.submenu)));
+            (void)((level.count = __btrc_call_result_17));
         } else {
-            bool __btrc_cond_value_14;
-            __btrc_cond_value_14 = (!(!(!snapshot)));
-            if (__btrc_cond_value_14) {
-                bool __btrc_call_result_15;
-                (void)((__btrc_call_result_15 = trayValidCommand(owner, entry.command)));
-                __btrc_cond_value_14 = (!(!__btrc_call_result_15));
+            int __btrc_call_operand_18;
+            int __btrc_call_operand_19;
+            bool __btrc_call_result_20;
+            bool __btrc_cond_value_21;
+            bool __btrc_cond_value_22;
+            __btrc_cond_value_22 = (!(!(!snapshot)));
+            if (__btrc_cond_value_22) {
+                bool __btrc_call_result_23;
+                (void)((__btrc_call_result_23 = trayValidCommand(owner, entry.command)));
+                __btrc_cond_value_22 = (!(!__btrc_call_result_23));
             }
-            if (__btrc_cond_value_14 && (owner->ids[(entry.command - 1U)] == id)) {
+            __btrc_cond_value_21 = (!(!__btrc_cond_value_22));
+            if (__btrc_cond_value_21) {
+                (void)((__btrc_call_operand_18 = trayCommandId(owner, entry.command)));
+                (void)((__btrc_call_operand_19 = id));
+                (void)((__btrc_call_result_20 = (__btrc_call_operand_18 == __btrc_call_operand_19)));
+                __btrc_cond_value_21 = (!(!__btrc_call_result_20));
+            }
+            if (__btrc_cond_value_21) {
                 if (entry.enabled) {
                     return ((int)entry.command);
                 }
-                (void)((level->position = level->count));
+                (void)((level.position = level.count));
             }
         }
     }
@@ -752,39 +1098,52 @@ int btrcWin32StatusItemRowCount(BtrcWin32StatusItem* item) {
     return item->rowCount;
 }
 
-static inline const TrayRow* trayRowAt(const BtrcWin32StatusItem* item, int row) {
-    if (((item == NULL) || (row < 0)) || (row >= item->rowCount)) {
-        return NULL;
+static inline TrayRow trayRowAt(const BtrcWin32StatusItem* item, int row) {
+    TrayRow missing = (TrayRow){0};
+    (void)((missing.kind = (-1)));
+    if ((item == NULL) || (row < 0)) {
+        return missing;
     }
-    return (item->rows + row);
+    btrc_Span_TrayRow __btrc_call_operand_1;
+    size_t __btrc_call_operand_2;
+    TrayRow __btrc_call_operand_3;
+    TrayRow __btrc_call_result_7;
+    btrc_Span_TrayRow __btrc_span_4;
+    uint64_t __btrc_span_index_5;
+    TrayRow __btrc_span_fallback_6;
+    return ((__btrc_call_operand_1 = (btrc_Span_TrayRow){.data = item->rows, .length = ((size_t)item->rowCount)}), (__btrc_call_operand_2 = ((size_t)row)), (__btrc_call_operand_3 = missing), (__btrc_call_result_7 = ((__btrc_span_4 = __btrc_call_operand_1), (__btrc_span_index_5 = __btrc_call_operand_2), (__btrc_span_fallback_6 = __btrc_call_operand_3), (((__btrc_span_4.data != NULL) && (__btrc_span_index_5 < __btrc_span_4.length)) ? __btrc_span_4.data[__btrc_span_index_5] : __btrc_span_fallback_6))), __btrc_call_result_7);
 }
 
 int btrcWin32StatusItemRowKind(const BtrcWin32StatusItem* item, int row) {
-    const TrayRow* found = trayRowAt(item, row);
-    return ((found != NULL) ? found->kind : (-1));
+    TrayRow __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = trayRowAt(item, row)));
+    return __btrc_call_result_1.kind;
 }
 
 int btrcWin32StatusItemRowId(const BtrcWin32StatusItem* item, int row) {
-    const TrayRow* found = trayRowAt(item, row);
-    return ((found != NULL) ? found->id : 0);
+    TrayRow __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = trayRowAt(item, row)));
+    return __btrc_call_result_1.id;
 }
 
 bool btrcWin32StatusItemRowEnabled(const BtrcWin32StatusItem* item, int row) {
-    const TrayRow* found = trayRowAt(item, row);
-    return ((found != NULL) && found->enabled);
+    TrayRow __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = trayRowAt(item, row)));
+    return __btrc_call_result_1.enabled;
 }
 
 bool btrcWin32StatusItemRowChecked(const BtrcWin32StatusItem* item, int row) {
-    const TrayRow* found = trayRowAt(item, row);
-    return ((found != NULL) && found->checked);
+    TrayRow __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = trayRowAt(item, row)));
+    return __btrc_call_result_1.checked;
 }
 
 const char* btrcWin32StatusItemRowTitle(const BtrcWin32StatusItem* item, int row) {
-    const TrayRow* found = trayRowAt(item, row);
-    if ((found == NULL) || (found->title == NULL)) {
+    TrayRow found = trayRowAt(item, row);
+    if (found.title == NULL) {
         return "";
     }
-    return found->title;
+    return found.title;
 }
 
 bool btrcWin32StatusItemPerform(BtrcWin32StatusItem* item, int id) {
@@ -810,7 +1169,12 @@ static inline void trayChoose(BtrcWin32StatusItem* item, const TrayMenu* menu, u
     if (__btrc_cond_value_1) {
         return;
     }
-    (void)(trayChosen(item->state.host, menu->ids[(command - 1U)]));
+    __btrc_fn_void_int_int __btrc_fn_left_3;
+    __btrc_fn_void_int_int __btrc_fn_right_4;
+    if ((__btrc_fn_left_3 = item->chosen), (__btrc_fn_right_4 = ((__btrc_fn_void_int_int)NULL)), (__btrc_fn_left_3 != __btrc_fn_right_4)) {
+        int id = trayCommandId(menu, command);
+        (void)((item->chosen)(item->token, id));
+    }
     return;
 }
 
@@ -818,10 +1182,10 @@ static inline void trayFreeStatus(BtrcWin32StatusItem* item) {
     (void)(btrcWin32StatusItemMenuClear(item));
     (void)(trayClearRows(item));
     (void)(free(item->rows));
-    (void)(free(item->title));
-    (void)(free(item->tooltip));
+    (void)(free(item->title.units));
+    (void)(free(item->tooltip.units));
     (void)(free(item->coverage));
-    (void)(trayFreeHost(item->state.host));
+    (void)(trayReleaseHost((&item->state)));
     (void)(free(item));
     return;
 }
@@ -850,19 +1214,16 @@ static inline void trayShowMenu(BtrcWin32StatusItem* item) {
     return;
 }
 
-static inline bool trayChangeText(BtrcWin32StatusItem* item, unsigned short** slot, const char* text) {
-    unsigned short* wide = trayWide(text);
-    if (wide == NULL) {
+static inline bool trayChangeText(BtrcWin32StatusItem* item, TrayText* slot, const char* text) {
+    TrayText wide = trayWide(text);
+    if (wide.units == NULL) {
         return false;
     }
-    (void)(free((*slot)));
+    (void)(free(slot->units));
     (void)(((*slot) = wide));
-    const unsigned short* tip = item->tooltip;
-    if ((tip == NULL) || (((int)tip[0]) == ((int)0))) {
-        (void)((tip = item->title));
-    }
+    TrayText tip = ((item->tooltip.length == ((size_t)0)) ? item->title : item->tooltip);
     bool __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = trayNativeTip(item->state.host, tip, item->state.shown)));
+    (void)((__btrc_call_result_1 = trayNativeTip(item->state.host, tip.units, tip.length, item->state.shown)));
     return __btrc_call_result_1;
 }
 
@@ -915,43 +1276,85 @@ static inline bool trayValidImage(int width, int height) {
     return ((((width > 0) && (height > 0)) && (width <= 1024)) && (height <= 1024));
 }
 
-static inline void trayDrawPixels(unsigned char* dest, const unsigned char* source, int count, bool symbol, bool light) {
+static inline void trayDrawPixels(unsigned char* buffer, const unsigned char* source, size_t count, bool symbol, bool light) {
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 pixels = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = buffer, .length = (count * ((size_t)4))};
     if (symbol) {
+        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 coverage = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0){.data = source, .length = count};
         unsigned char ink = (light ? ((unsigned char)0) : ((unsigned char)255));
         {
-            int i = 0;
-            for (; (i < count); ((void)(i++))) {
-                unsigned char* __btrc_storage_receiver_1;
-                int __btrc_storage_index_2;
-                (void)(((__btrc_storage_receiver_1 = dest), (__btrc_storage_index_2 = (4 * i)), (__btrc_storage_receiver_1[__btrc_storage_index_2] = ink)));
-                unsigned char* __btrc_storage_receiver_3;
-                int __btrc_storage_index_4;
-                (void)(((__btrc_storage_receiver_3 = dest), (__btrc_storage_index_4 = ((4 * i) + 1)), (__btrc_storage_receiver_3[__btrc_storage_index_4] = ink)));
-                unsigned char* __btrc_storage_receiver_5;
-                int __btrc_storage_index_6;
-                (void)(((__btrc_storage_receiver_5 = dest), (__btrc_storage_index_6 = ((4 * i) + 2)), (__btrc_storage_receiver_5[__btrc_storage_index_6] = ink)));
-                unsigned char* __btrc_storage_receiver_7;
-                int __btrc_storage_index_8;
-                (void)(((__btrc_storage_receiver_7 = dest), (__btrc_storage_index_8 = ((4 * i) + 3)), (__btrc_storage_receiver_7[__btrc_storage_index_8] = source[i])));
+            size_t i = 0;
+            for (; (i < coverage.length); ((void)(i++))) {
+                size_t offset = (i * ((size_t)4));
+                btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_span_1;
+                size_t __btrc_span_index_2;
+                (void)(((__btrc_span_1 = pixels), (__btrc_span_index_2 = offset), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? ((__btrc_span_1.data[__btrc_span_index_2] = ink), true) : false)));
+                btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_span_3;
+                size_t __btrc_span_index_4;
+                (void)(((__btrc_span_3 = pixels), (__btrc_span_index_4 = (offset + ((size_t)1))), (((__btrc_span_3.data != NULL) && (__btrc_span_index_4 < __btrc_span_3.length)) ? ((__btrc_span_3.data[__btrc_span_index_4] = ink), true) : false)));
+                btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_span_5;
+                size_t __btrc_span_index_6;
+                (void)(((__btrc_span_5 = pixels), (__btrc_span_index_6 = (offset + ((size_t)2))), (((__btrc_span_5.data != NULL) && (__btrc_span_index_6 < __btrc_span_5.length)) ? ((__btrc_span_5.data[__btrc_span_index_6] = ink), true) : false)));
+                btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_call_operand_7;
+                size_t __btrc_call_operand_8;
+                unsigned char __btrc_call_operand_12;
+                bool __btrc_call_result_15;
+                btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 __btrc_span_9;
+                uint64_t __btrc_span_index_10;
+                unsigned char __btrc_span_fallback_11;
+                btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_span_13;
+                size_t __btrc_span_index_14;
+                (void)(((__btrc_call_operand_7 = pixels), (__btrc_call_operand_8 = (offset + ((size_t)3))), (__btrc_call_operand_12 = ((__btrc_span_9 = coverage), (__btrc_span_index_10 = i), (__btrc_span_fallback_11 = ((unsigned char)0)), (((__btrc_span_9.data != NULL) && (__btrc_span_index_10 < __btrc_span_9.length)) ? __btrc_span_9.data[__btrc_span_index_10] : __btrc_span_fallback_11))), (__btrc_call_result_15 = ((__btrc_span_13 = __btrc_call_operand_7), (__btrc_span_index_14 = __btrc_call_operand_8), (((__btrc_span_13.data != NULL) && (__btrc_span_index_14 < __btrc_span_13.length)) ? ((__btrc_span_13.data[__btrc_span_index_14] = __btrc_call_operand_12), true) : false))), __btrc_call_result_15));
             }
         }
         return;
     }
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 rgba = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0){.data = source, .length = pixels.length};
     {
-        int i = 0;
-        for (; (i < count); ((void)(i++))) {
-            unsigned char* __btrc_storage_receiver_9;
-            int __btrc_storage_index_10;
-            (void)(((__btrc_storage_receiver_9 = dest), (__btrc_storage_index_10 = (4 * i)), (__btrc_storage_receiver_9[__btrc_storage_index_10] = source[((4 * i) + 2)])));
-            unsigned char* __btrc_storage_receiver_11;
-            int __btrc_storage_index_12;
-            (void)(((__btrc_storage_receiver_11 = dest), (__btrc_storage_index_12 = ((4 * i) + 1)), (__btrc_storage_receiver_11[__btrc_storage_index_12] = source[((4 * i) + 1)])));
-            unsigned char* __btrc_storage_receiver_13;
-            int __btrc_storage_index_14;
-            (void)(((__btrc_storage_receiver_13 = dest), (__btrc_storage_index_14 = ((4 * i) + 2)), (__btrc_storage_receiver_13[__btrc_storage_index_14] = source[(4 * i)])));
-            unsigned char* __btrc_storage_receiver_15;
-            int __btrc_storage_index_16;
-            (void)(((__btrc_storage_receiver_15 = dest), (__btrc_storage_index_16 = ((4 * i) + 3)), (__btrc_storage_receiver_15[__btrc_storage_index_16] = source[((4 * i) + 3)])));
+        size_t i = 0;
+        size_t __btrc_update_old_52;
+        size_t __btrc_update_rhs_53;
+        size_t __btrc_update_new_54;
+        for (; (i < rgba.length); ((void)((__btrc_update_old_52 = i), (__btrc_update_rhs_53 = ((size_t)4)), (__btrc_update_new_54 = (__btrc_update_old_52 + __btrc_update_rhs_53)), (i = __btrc_update_new_54), __btrc_update_new_54))) {
+            btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_call_operand_16;
+            size_t __btrc_call_operand_17;
+            unsigned char __btrc_call_operand_21;
+            bool __btrc_call_result_24;
+            btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 __btrc_span_18;
+            uint64_t __btrc_span_index_19;
+            unsigned char __btrc_span_fallback_20;
+            btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_span_22;
+            size_t __btrc_span_index_23;
+            (void)(((__btrc_call_operand_16 = pixels), (__btrc_call_operand_17 = i), (__btrc_call_operand_21 = ((__btrc_span_18 = rgba), (__btrc_span_index_19 = (i + ((size_t)2))), (__btrc_span_fallback_20 = ((unsigned char)0)), (((__btrc_span_18.data != NULL) && (__btrc_span_index_19 < __btrc_span_18.length)) ? __btrc_span_18.data[__btrc_span_index_19] : __btrc_span_fallback_20))), (__btrc_call_result_24 = ((__btrc_span_22 = __btrc_call_operand_16), (__btrc_span_index_23 = __btrc_call_operand_17), (((__btrc_span_22.data != NULL) && (__btrc_span_index_23 < __btrc_span_22.length)) ? ((__btrc_span_22.data[__btrc_span_index_23] = __btrc_call_operand_21), true) : false))), __btrc_call_result_24));
+            btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_call_operand_25;
+            size_t __btrc_call_operand_26;
+            unsigned char __btrc_call_operand_30;
+            bool __btrc_call_result_33;
+            btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 __btrc_span_27;
+            uint64_t __btrc_span_index_28;
+            unsigned char __btrc_span_fallback_29;
+            btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_span_31;
+            size_t __btrc_span_index_32;
+            (void)(((__btrc_call_operand_25 = pixels), (__btrc_call_operand_26 = (i + ((size_t)1))), (__btrc_call_operand_30 = ((__btrc_span_27 = rgba), (__btrc_span_index_28 = (i + ((size_t)1))), (__btrc_span_fallback_29 = ((unsigned char)0)), (((__btrc_span_27.data != NULL) && (__btrc_span_index_28 < __btrc_span_27.length)) ? __btrc_span_27.data[__btrc_span_index_28] : __btrc_span_fallback_29))), (__btrc_call_result_33 = ((__btrc_span_31 = __btrc_call_operand_25), (__btrc_span_index_32 = __btrc_call_operand_26), (((__btrc_span_31.data != NULL) && (__btrc_span_index_32 < __btrc_span_31.length)) ? ((__btrc_span_31.data[__btrc_span_index_32] = __btrc_call_operand_30), true) : false))), __btrc_call_result_33));
+            btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_call_operand_34;
+            size_t __btrc_call_operand_35;
+            unsigned char __btrc_call_operand_39;
+            bool __btrc_call_result_42;
+            btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 __btrc_span_36;
+            uint64_t __btrc_span_index_37;
+            unsigned char __btrc_span_fallback_38;
+            btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_span_40;
+            size_t __btrc_span_index_41;
+            (void)(((__btrc_call_operand_34 = pixels), (__btrc_call_operand_35 = (i + ((size_t)2))), (__btrc_call_operand_39 = ((__btrc_span_36 = rgba), (__btrc_span_index_37 = i), (__btrc_span_fallback_38 = ((unsigned char)0)), (((__btrc_span_36.data != NULL) && (__btrc_span_index_37 < __btrc_span_36.length)) ? __btrc_span_36.data[__btrc_span_index_37] : __btrc_span_fallback_38))), (__btrc_call_result_42 = ((__btrc_span_40 = __btrc_call_operand_34), (__btrc_span_index_41 = __btrc_call_operand_35), (((__btrc_span_40.data != NULL) && (__btrc_span_index_41 < __btrc_span_40.length)) ? ((__btrc_span_40.data[__btrc_span_index_41] = __btrc_call_operand_39), true) : false))), __btrc_call_result_42));
+            btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_call_operand_43;
+            size_t __btrc_call_operand_44;
+            unsigned char __btrc_call_operand_48;
+            bool __btrc_call_result_51;
+            btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 __btrc_span_45;
+            uint64_t __btrc_span_index_46;
+            unsigned char __btrc_span_fallback_47;
+            btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_span_49;
+            size_t __btrc_span_index_50;
+            (void)(((__btrc_call_operand_43 = pixels), (__btrc_call_operand_44 = (i + ((size_t)3))), (__btrc_call_operand_48 = ((__btrc_span_45 = rgba), (__btrc_span_index_46 = (i + ((size_t)3))), (__btrc_span_fallback_47 = ((unsigned char)0)), (((__btrc_span_45.data != NULL) && (__btrc_span_index_46 < __btrc_span_45.length)) ? __btrc_span_45.data[__btrc_span_index_46] : __btrc_span_fallback_47))), (__btrc_call_result_51 = ((__btrc_span_49 = __btrc_call_operand_43), (__btrc_span_index_50 = __btrc_call_operand_44), (((__btrc_span_49.data != NULL) && (__btrc_span_index_50 < __btrc_span_49.length)) ? ((__btrc_span_49.data[__btrc_span_index_50] = __btrc_call_operand_48), true) : false))), __btrc_call_result_51));
         }
     }
 }
@@ -974,18 +1377,35 @@ bool btrcWin32StatusItemSetIcon(BtrcWin32StatusItem* item, const unsigned char* 
     }
     (void)(free(item->coverage));
     (void)((item->coverage = NULL));
-    bool __btrc_call_result_4;
-    (void)((__btrc_call_result_4 = trayPixelIcon(item->state.host, rgba, width, height, false, item->state.shown)));
-    return __btrc_call_result_4;
+    if (rgba == NULL) {
+        bool __btrc_call_result_4;
+        (void)((__btrc_call_result_4 = traySetIcon((&item->state), NULL)));
+        return __btrc_call_result_4;
+    }
+    void* icon = trayPixelIcon(rgba, width, height, false);
+    bool __btrc_cond_value_5;
+    __btrc_cond_value_5 = (!(!(icon != NULL)));
+    if (__btrc_cond_value_5) {
+        bool __btrc_call_result_6;
+        (void)((__btrc_call_result_6 = traySetIcon((&item->state), icon)));
+        __btrc_cond_value_5 = (!(!__btrc_call_result_6));
+    }
+    return __btrc_cond_value_5;
 }
 
 static inline bool trayDrawSymbol(BtrcWin32StatusItem* item) {
     if (item->state.closing || (item->coverage == NULL)) {
         return false;
     }
-    bool __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = trayPixelIcon(item->state.host, item->coverage, item->width, item->height, true, item->state.shown)));
-    return __btrc_call_result_1;
+    void* icon = trayPixelIcon(item->coverage, item->width, item->height, true);
+    bool __btrc_cond_value_1;
+    __btrc_cond_value_1 = (!(!(icon != NULL)));
+    if (__btrc_cond_value_1) {
+        bool __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = traySetIcon((&item->state), icon)));
+        __btrc_cond_value_1 = (!(!__btrc_call_result_2));
+    }
+    return __btrc_cond_value_1;
 }
 
 bool btrcWin32StatusItemSetSymbol(BtrcWin32StatusItem* item, const unsigned char* mask, int width, int height) {
@@ -1007,17 +1427,53 @@ bool btrcWin32StatusItemSetSymbol(BtrcWin32StatusItem* item, const unsigned char
         }
         (void)((item->coverage = coverage));
     }
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 output = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = item->coverage, .length = ((size_t)count)};
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 pixels = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0){.data = mask, .length = (output.length * ((size_t)4))};
     {
-        int i = 0;
-        for (; (i < count); ((void)(i++))) {
-            unsigned char* __btrc_storage_receiver_3;
-            int __btrc_storage_index_4;
-            (void)(((__btrc_storage_receiver_3 = item->coverage), (__btrc_storage_index_4 = i), (__btrc_storage_receiver_3[__btrc_storage_index_4] = mask[((4 * i) + 3)])));
+        size_t i = 0;
+        for (; (i < output.length); ((void)(i++))) {
+            btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_call_operand_3;
+            size_t __btrc_call_operand_4;
+            unsigned char __btrc_call_operand_8;
+            bool __btrc_call_result_11;
+            btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 __btrc_span_5;
+            uint64_t __btrc_span_index_6;
+            unsigned char __btrc_span_fallback_7;
+            btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_span_9;
+            size_t __btrc_span_index_10;
+            (void)(((__btrc_call_operand_3 = output), (__btrc_call_operand_4 = i), (__btrc_call_operand_8 = ((__btrc_span_5 = pixels), (__btrc_span_index_6 = ((((size_t)4) * i) + ((size_t)3))), (__btrc_span_fallback_7 = ((unsigned char)0)), (((__btrc_span_5.data != NULL) && (__btrc_span_index_6 < __btrc_span_5.length)) ? __btrc_span_5.data[__btrc_span_index_6] : __btrc_span_fallback_7))), (__btrc_call_result_11 = ((__btrc_span_9 = __btrc_call_operand_3), (__btrc_span_index_10 = __btrc_call_operand_4), (((__btrc_span_9.data != NULL) && (__btrc_span_index_10 < __btrc_span_9.length)) ? ((__btrc_span_9.data[__btrc_span_index_10] = __btrc_call_operand_8), true) : false))), __btrc_call_result_11));
         }
     }
     (void)((item->width = width));
     (void)((item->height = height));
-    bool __btrc_call_result_5;
-    (void)((__btrc_call_result_5 = trayDrawSymbol(item)));
-    return __btrc_call_result_5;
+    bool __btrc_call_result_12;
+    (void)((__btrc_call_result_12 = trayDrawSymbol(item)));
+    return __btrc_call_result_12;
+}
+
+static inline bool Win32TrayPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0 dst, btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0 src) {
+    if ((((dst.data == NULL) && (dst.length != 0)) || ((src.data == NULL) && (src.length != 0))) || (src.length > dst.length)) {
+        return false;
+    }
+    if (src.length == 0) {
+        return true;
+    }
+    if (src.length > (((size_t)(-1)) / sizeof(unsigned short))) {
+        return false;
+    }
+    (void)(memmove(dst.data, src.data, (src.length * sizeof(unsigned short))));
+    return true;
+}
+
+static inline btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0 Win32TrayPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0(btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0 span, size_t offset, size_t count, bool* ok) {
+    if ((((span.data == NULL) && (span.length != 0)) || (offset > span.length)) || (count > (span.length - offset))) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = count};
 }

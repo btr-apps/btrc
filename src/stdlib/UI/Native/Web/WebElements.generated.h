@@ -1,6 +1,7 @@
 #ifndef __EMSCRIPTEN__
 #define btrcJsElementAddOption(a0, a1, a2, a3) ((void)(a0), (void)(a1), (void)(a2), (void)(a3))
 #define btrcJsElementClearOptions(a0) ((void)(a0))
+#define btrcJsElementDrawImage(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10) ((void)(a0), (void)(a1), (void)(a2), (void)(a3), (void)(a4), (void)(a5), (void)(a6), (void)(a7), (void)(a8), (void)(a9), (void)(a10))
 #define btrcJsElementPostIframeMessage(a0, a1) ((void)(a0), (void)(a1))
 #define btrcJsElementSetAccessibilityLabel(a0, a1) ((void)(a0), (void)(a1))
 #define btrcJsElementSetAlignment(a0, a1) ((void)(a0), (void)(a1))
@@ -15,8 +16,6 @@
 #define btrcJsElementSetGridTracks(a0, a1, a2) ((void)(a0), (void)(a1), (void)(a2))
 #define btrcJsElementSetIframeAllowedOrigins(a0, a1) ((void)(a0), (void)(a1))
 #define btrcJsElementSetIframeSrcDoc(a0, a1) ((void)(a0), (void)(a1))
-#define btrcJsElementSetImageRGBA(a0, a1, a2, a3) ((void)(a0), (void)(a1), (void)(a2), (void)(a3))
-#define btrcJsElementSetImageSourceRect(a0, a1, a2, a3, a4, a5) ((void)(a0), (void)(a1), (void)(a2), (void)(a3), (void)(a4), (void)(a5))
 #define btrcJsElementSetInputTransparent(a0, a1) ((void)(a0), (void)(a1))
 #define btrcJsElementSetMonospacedDigits(a0, a1) ((void)(a0), (void)(a1))
 #define btrcJsElementSetOptionEnabled(a0, a1, a2) ((void)(a0), (void)(a1), (void)(a2))
@@ -111,6 +110,8 @@ void btrcWebDomElementAddOption(int elementId, const char* key, const char* titl
 void btrcWebDomElementSetSelectedIndex(int elementId, int index);
 void btrcWebDomElementSetOptionEnabled(int elementId, int index, bool enabled);
 void btrcWebDomElementSetOptionSymbol(int elementId, int index, const char* symbolName, const char* svgMarkup);
+static inline int webImageExtent(double pixels);
+static inline void webDrawImage(int elementId, const BtrcWebDomNode* node, bool upload);
 void btrcWebDomElementSetImageRGBA(int elementId, int width, int height, const unsigned char* pixels);
 void btrcWebDomElementSetImageSourceRect(int elementId, bool active, double x, double y, double width, double height);
 void btrcWebDomElementSetIframeSrcDoc(int elementId, const char* htmlDocument);
@@ -701,6 +702,53 @@ void btrcWebDomElementSetOptionSymbol(int elementId, int index, const char* symb
     return;
 }
 
+static inline int webImageExtent(double pixels) {
+    if (!(pixels >= 1.0)) {
+        return 1;
+    }
+    if (pixels >= ((double)WEB_MAX_RASTER_DIM)) {
+        return WEB_MAX_RASTER_DIM;
+    }
+    return ((int)(pixels + 0.5));
+}
+
+static inline void webDrawImage(int elementId, const BtrcWebDomNode* node, bool upload) {
+    int width = node->image.width;
+    int height = node->image.height;
+    size_t bytes = webRasterBytes(width, height);
+    if ((!upload) && (bytes == ((size_t)0))) {
+        return;
+    }
+    double x = (node->imageCropX * ((double)width));
+    double y = (node->imageCropY * ((double)height));
+    double w = (node->imageCropActive ? (node->imageCropW * ((double)width)) : ((double)width));
+    double h = (node->imageCropActive ? (node->imageCropH * ((double)height)) : ((double)height));
+    int __btrc_call_operand_1;
+    unsigned char* __btrc_call_operand_2;
+    int __btrc_call_operand_3;
+    int __btrc_call_operand_4;
+    int __btrc_call_operand_5;
+    double __btrc_call_operand_6;
+    double __btrc_call_operand_7;
+    double __btrc_call_operand_8;
+    double __btrc_call_operand_9;
+    int __btrc_call_operand_10;
+    int __btrc_call_operand_11;
+    (void)((__btrc_call_operand_1 = elementId));
+    (void)((__btrc_call_operand_2 = (upload ? node->image.pixels : NULL)));
+    (void)((__btrc_call_operand_3 = ((int)bytes)));
+    (void)((__btrc_call_operand_4 = width));
+    (void)((__btrc_call_operand_5 = height));
+    (void)((__btrc_call_operand_6 = x));
+    (void)((__btrc_call_operand_7 = y));
+    (void)((__btrc_call_operand_8 = w));
+    (void)((__btrc_call_operand_9 = h));
+    (void)((__btrc_call_operand_10 = webImageExtent(w)));
+    (void)((__btrc_call_operand_11 = webImageExtent(h)));
+    (void)(btrcJsElementDrawImage(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11));
+    return;
+}
+
 void btrcWebDomElementSetImageRGBA(int elementId, int width, int height, const unsigned char* pixels) {
     BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
     bool __btrc_cond_value_1;
@@ -713,7 +761,7 @@ void btrcWebDomElementSetImageRGBA(int elementId, int width, int height, const u
     if (__btrc_cond_value_1) {
         return;
     }
-    (void)(btrcJsElementSetImageRGBA(elementId, node->pixelWidth, node->pixelHeight, node->image.pixels));
+    (void)(webDrawImage(elementId, node, true));
     return;
 }
 
@@ -722,8 +770,12 @@ void btrcWebDomElementSetImageSourceRect(int elementId, bool active, double x, d
     if (node == NULL) {
         return;
     }
-    (void)(webImageCrop(node, active, x, y, width, height));
-    (void)(btrcJsElementSetImageSourceRect(elementId, (active ? 1 : 0), node->imageCropX, node->imageCropY, node->imageCropW, node->imageCropH));
+    (void)((node->imageCropActive = active));
+    (void)((node->imageCropX = (active ? x : 0.0)));
+    (void)((node->imageCropY = (active ? y : 0.0)));
+    (void)((node->imageCropW = (active ? width : 1.0)));
+    (void)((node->imageCropH = (active ? height : 1.0)));
+    (void)(webDrawImage(elementId, node, false));
     return;
 }
 
@@ -804,8 +856,7 @@ void btrcWebDomElementPostIframeMessage(int elementId, const char* json) {
 #undef btrcJsElementSetSelectedIndex
 #undef btrcJsElementSetOptionEnabled
 #undef btrcJsElementSetOptionSymbol
-#undef btrcJsElementSetImageRGBA
-#undef btrcJsElementSetImageSourceRect
+#undef btrcJsElementDrawImage
 #undef btrcJsElementSetIframeSrcDoc
 #undef btrcJsElementSetIframeAllowedOrigins
 #undef btrcJsElementPostIframeMessage

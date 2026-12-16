@@ -4,12 +4,82 @@
 #include <stdbool.h>
 #include <limits.h>
 
+#ifndef BTRC_FWD_WindowBar
+#define BTRC_FWD_WindowBar
 typedef struct WindowBar WindowBar;
+#endif
+#ifndef BTRC_FWD_WinMenu
+#define BTRC_FWD_WinMenu
 typedef struct WinMenu WinMenu;
+#endif
+#ifndef BTRC_FWD_WinMenuKey
+#define BTRC_FWD_WinMenuKey
+typedef struct WinMenuKey WinMenuKey;
+#endif
+#ifndef BTRC_FWD_btrc_Span_BtrcShimMenuItem
+#define BTRC_FWD_btrc_Span_BtrcShimMenuItem
+typedef struct btrc_Span_BtrcShimMenuItem btrc_Span_BtrcShimMenuItem;
+#endif
+#ifndef BTRC_FWD_btrc_Span_char
+#define BTRC_FWD_btrc_Span_char
+typedef struct btrc_Span_char btrc_Span_char;
+#endif
+#ifndef BTRC_FWD_btrc_Span_int
+#define BTRC_FWD_btrc_Span_int
+typedef struct btrc_Span_int btrc_Span_int;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t36_b20_57696e4d656e754b6579p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t36_b20_57696e4d656e754b6579p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t36_b20_57696e4d656e754b6579p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t36_b20_57696e4d656e754b6579p0n0o0a0q1k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q0k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q0k0
+typedef struct btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q0k0 btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q0k0;
+#endif
 
 enum {
     WIN_EDIT_BASE = 0x7fff0000
 };
+
+#ifndef BTRC_DECL_btrc_Span_BtrcShimMenuItem
+#define BTRC_DECL_btrc_Span_BtrcShimMenuItem
+struct btrc_Span_BtrcShimMenuItem {
+    BtrcShimMenuItem* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_Span_char
+#define BTRC_DECL_btrc_Span_char
+struct btrc_Span_char {
+    char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_Span_int
+#define BTRC_DECL_btrc_Span_int
+struct btrc_Span_int {
+    int* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t36_b20_57696e4d656e754b6579p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t36_b20_57696e4d656e754b6579p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t36_b20_57696e4d656e754b6579p0n0o0a0q1k0 {
+    const WinMenuKey* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q0k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q0k0
+struct btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q0k0 {
+    unsigned int* data;
+    size_t length;
+};
+#endif
 
 struct WindowBar {
     WindowBar* next;
@@ -29,8 +99,15 @@ struct WinMenu {
     int y;
 };
 
+struct WinMenuKey {
+    const char* name;
+    int code;
+};
+
+static inline int virtualKey(const char* key);
+static inline void writeMenuLabel(btrc_Span_char target, btrc_Span_char title, btrc_Span_char shortcut);
 static inline unsigned short* winMenuText(const BtrcShimMenuItem* row);
-static inline bool winMenuEnabled(const BtrcShimMenu* tree, int index);
+static inline bool winMenuEnabled(btrc_Span_BtrcShimMenuItem rows, size_t index);
 static inline bool winMenuAction(int kind);
 static inline bool winMenuPrepareShortcuts(const BtrcShimMenu* tree, WinMenu* native);
 static inline bool winMenuAdd(const BtrcShimMenu* tree, void* menu, void** children, int index);
@@ -43,80 +120,152 @@ static inline void winMenuEvent(int token, int action);
 static inline bool winMenuInstall(BtrcShimMenu* tree, BtrcShimMenu* bar, WinMenu* native);
 static inline bool winMenuPresent(BtrcShimMenu** bar, BtrcShimMenu** popup, BtrcShimMenu* tree, BtrcShimWindow* window, double x, double y);
 static inline void winMenuDismiss(BtrcShimMenu** bar, BtrcShimMenu** popup, BtrcShimMenu* tree);
-static inline void winMenuTrack(BtrcShimMenu** popup, BtrcShimMenu* tree, unsigned int id);
-static inline void winMenuChoose(const BtrcShimMenu* tree, const BtrcShimMenuItem* row);
+static inline void winMenuTrack(BtrcShimMenu** popup, int token, void* window);
+static inline bool winMenuDispatch(int token, int payload);
+static inline bool winMenuChoose(int token, BtrcShimMenuItem row);
 static inline bool winMenuCommand(const BtrcShimMenu* tree, unsigned int slot);
-static inline bool winMenuChord(const BtrcShimMenu* tree, unsigned int modifiers, unsigned long long key);
+static inline bool winMenuTranslate(const BtrcShimMenu* tree, void* window, void* message, unsigned long long key);
 
-static inline unsigned short* winMenuText(const BtrcShimMenuItem* row) {
-    size_t length = strlen(row->title);
-    size_t suffix = strlen(row->shortcut);
-    size_t amps = 0;
-    {
-        size_t i = 0;
-        for (; (i < length); ((void)(i++))) {
-            if (row->title[i] == '&') {
-                (void)((amps++));
-            }
-        }
+static inline int virtualKey(const char* key) {
+    if ((key == NULL) || (((int)key[0]) == ((int)0))) {
+        return 0;
     }
-    if ((amps == ((size_t)0)) && (suffix == ((size_t)0))) {
-        unsigned short* __btrc_call_result_1;
-        (void)((__btrc_call_result_1 = btrcWinWide(row->title)));
+    if (((int)key[1]) == ((int)0)) {
+        int __btrc_call_result_1;
+        (void)((__btrc_call_result_1 = menuKeyCode(((unsigned char)key[0]))));
         return __btrc_call_result_1;
     }
-    size_t bytes = (((length + amps) + suffix) + ((size_t)2));
-    if ((bytes < length) || (bytes < suffix)) {
+    size_t count = 0;
+    const WinMenuKey* names = menuKeyNames((&count));
+    btrc_ZQgb8_5370616ek1t36_b20_57696e4d656e754b6579p0n0o0a0q1k0 keys = (btrc_ZQgb8_5370616ek1t36_b20_57696e4d656e754b6579p0n0o0a0q1k0){.data = names, .length = count};
+    btrc_ZQgb8_5370616ek1t36_b20_57696e4d656e754b6579p0n0o0a0q1k0 __span_2 = keys;
+    for (size_t __i_3 = 0; (__i_3 < __span_2.length); (__i_3++)) {
+        const WinMenuKey entry = __span_2.data[__i_3];
+        (void)(entry);
+        if (strcmp(key, entry.name) == 0) {
+            return entry.code;
+        }
+    }
+    return 0;
+}
+
+static inline void writeMenuLabel(btrc_Span_char target, btrc_Span_char title, btrc_Span_char shortcut) {
+    size_t used = 0;
+    btrc_Span_char __span_1 = title;
+    for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
+        char letter = __span_1.data[__i_2];
+        (void)(letter);
+        if (letter == '&') {
+            btrc_Span_char __btrc_call_operand_3;
+            size_t __btrc_call_operand_4;
+            char __btrc_call_operand_5;
+            bool __btrc_call_result_8;
+            btrc_Span_char __btrc_span_6;
+            size_t __btrc_span_index_7;
+            (void)(((__btrc_call_operand_3 = target), (__btrc_call_operand_4 = (used++)), (__btrc_call_operand_5 = '&'), (__btrc_call_result_8 = ((__btrc_span_6 = __btrc_call_operand_3), (__btrc_span_index_7 = __btrc_call_operand_4), (((__btrc_span_6.data != NULL) && (__btrc_span_index_7 < __btrc_span_6.length)) ? ((__btrc_span_6.data[__btrc_span_index_7] = __btrc_call_operand_5), true) : false))), __btrc_call_result_8));
+        }
+        btrc_Span_char __btrc_call_operand_9;
+        size_t __btrc_call_operand_10;
+        char __btrc_call_operand_11;
+        bool __btrc_call_result_14;
+        btrc_Span_char __btrc_span_12;
+        size_t __btrc_span_index_13;
+        (void)(((__btrc_call_operand_9 = target), (__btrc_call_operand_10 = (used++)), (__btrc_call_operand_11 = letter), (__btrc_call_result_14 = ((__btrc_span_12 = __btrc_call_operand_9), (__btrc_span_index_13 = __btrc_call_operand_10), (((__btrc_span_12.data != NULL) && (__btrc_span_index_13 < __btrc_span_12.length)) ? ((__btrc_span_12.data[__btrc_span_index_13] = __btrc_call_operand_11), true) : false))), __btrc_call_result_14));
+    }
+    if (shortcut.length == ((size_t)0)) {
+        return;
+    }
+    btrc_Span_char __btrc_call_operand_15;
+    size_t __btrc_call_operand_16;
+    char __btrc_call_operand_17;
+    bool __btrc_call_result_20;
+    btrc_Span_char __btrc_span_18;
+    size_t __btrc_span_index_19;
+    (void)(((__btrc_call_operand_15 = target), (__btrc_call_operand_16 = (used++)), (__btrc_call_operand_17 = '\t'), (__btrc_call_result_20 = ((__btrc_span_18 = __btrc_call_operand_15), (__btrc_span_index_19 = __btrc_call_operand_16), (((__btrc_span_18.data != NULL) && (__btrc_span_index_19 < __btrc_span_18.length)) ? ((__btrc_span_18.data[__btrc_span_index_19] = __btrc_call_operand_17), true) : false))), __btrc_call_result_20));
+    btrc_Span_char __span_21 = shortcut;
+    for (size_t __i_22 = 0; (__i_22 < __span_21.length); (__i_22++)) {
+        char letter = __span_21.data[__i_22];
+        (void)(letter);
+        btrc_Span_char __btrc_call_operand_23;
+        size_t __btrc_call_operand_24;
+        char __btrc_call_operand_25;
+        bool __btrc_call_result_28;
+        btrc_Span_char __btrc_span_26;
+        size_t __btrc_span_index_27;
+        (void)(((__btrc_call_operand_23 = target), (__btrc_call_operand_24 = (used++)), (__btrc_call_operand_25 = letter), (__btrc_call_result_28 = ((__btrc_span_26 = __btrc_call_operand_23), (__btrc_span_index_27 = __btrc_call_operand_24), (((__btrc_span_26.data != NULL) && (__btrc_span_index_27 < __btrc_span_26.length)) ? ((__btrc_span_26.data[__btrc_span_index_27] = __btrc_call_operand_25), true) : false))), __btrc_call_result_28));
+    }
+}
+
+static inline unsigned short* winMenuText(const BtrcShimMenuItem* row) {
+    char* __btrc_call_operand_1;
+    size_t __btrc_call_operand_2;
+    btrc_Span_char __btrc_call_result_3;
+    btrc_Span_char title = ((__btrc_call_operand_1 = row->title), (__btrc_call_operand_2 = strlen(row->title)), (__btrc_call_result_3 = (btrc_Span_char){.data = __btrc_call_operand_1, .length = __btrc_call_operand_2}), __btrc_call_result_3);
+    char* __btrc_call_operand_4;
+    size_t __btrc_call_operand_5;
+    btrc_Span_char __btrc_call_result_6;
+    btrc_Span_char shortcut = ((__btrc_call_operand_4 = row->shortcut), (__btrc_call_operand_5 = strlen(row->shortcut)), (__btrc_call_result_6 = (btrc_Span_char){.data = __btrc_call_operand_4, .length = __btrc_call_operand_5}), __btrc_call_result_6);
+    size_t amps = 0;
+    btrc_Span_char __span_7 = title;
+    for (size_t __i_8 = 0; (__i_8 < __span_7.length); (__i_8++)) {
+        char letter = __span_7.data[__i_8];
+        (void)(letter);
+        if (letter == '&') {
+            (void)((amps++));
+        }
+    }
+    if ((amps == ((size_t)0)) && (shortcut.length == ((size_t)0))) {
+        unsigned short* __btrc_call_result_9;
+        (void)((__btrc_call_result_9 = btrcWinWide(row->title)));
+        return __btrc_call_result_9;
+    }
+    size_t bytes = (title.length + amps);
+    if (bytes < title.length) {
         return NULL;
     }
-    char* label = ((char*)calloc(bytes, ((size_t)1)));
+    size_t capacity = (bytes + shortcut.length);
+    if ((capacity < bytes) || ((capacity + ((size_t)2)) < capacity)) {
+        return NULL;
+    }
+    size_t __btrc_update_old_10;
+    size_t __btrc_update_rhs_11;
+    size_t __btrc_update_new_12;
+    (void)(((__btrc_update_old_10 = capacity), (__btrc_update_rhs_11 = ((size_t)2)), (__btrc_update_new_12 = (__btrc_update_old_10 + __btrc_update_rhs_11)), (capacity = __btrc_update_new_12), __btrc_update_new_12));
+    char* label = ((char*)calloc(capacity, ((size_t)1)));
     if (label == NULL) {
         return NULL;
     }
-    size_t used = 0;
-    {
-        size_t i = 0;
-        for (; (i < length); ((void)(i++))) {
-            if (row->title[i] == '&') {
-                char* __btrc_call_operand_2;
-                size_t __btrc_call_operand_3;
-                char __btrc_call_result_6;
-                char* __btrc_storage_receiver_4;
-                size_t __btrc_storage_index_5;
-                (void)(((__btrc_call_operand_2 = label), (__btrc_call_operand_3 = (used++)), (__btrc_call_result_6 = ((__btrc_storage_receiver_4 = __btrc_call_operand_2), (__btrc_storage_index_5 = __btrc_call_operand_3), (__btrc_storage_receiver_4[__btrc_storage_index_5] = '&'))), __btrc_call_result_6));
-            }
-            char* __btrc_call_operand_7;
-            size_t __btrc_call_operand_8;
-            char __btrc_call_result_11;
-            char* __btrc_storage_receiver_9;
-            size_t __btrc_storage_index_10;
-            (void)(((__btrc_call_operand_7 = label), (__btrc_call_operand_8 = (used++)), (__btrc_call_result_11 = ((__btrc_storage_receiver_9 = __btrc_call_operand_7), (__btrc_storage_index_10 = __btrc_call_operand_8), (__btrc_storage_receiver_9[__btrc_storage_index_10] = row->title[i]))), __btrc_call_result_11));
-        }
-    }
-    if (suffix != ((size_t)0)) {
-        char* __btrc_call_operand_12;
-        size_t __btrc_call_operand_13;
-        char __btrc_call_result_16;
-        char* __btrc_storage_receiver_14;
-        size_t __btrc_storage_index_15;
-        (void)(((__btrc_call_operand_12 = label), (__btrc_call_operand_13 = (used++)), (__btrc_call_result_16 = ((__btrc_storage_receiver_14 = __btrc_call_operand_12), (__btrc_storage_index_15 = __btrc_call_operand_13), (__btrc_storage_receiver_14[__btrc_storage_index_15] = '\t'))), __btrc_call_result_16));
-        (void)(memcpy((label + used), row->shortcut, suffix));
-    }
+    btrc_Span_char __btrc_call_operand_13;
+    btrc_Span_char __btrc_call_operand_14;
+    btrc_Span_char __btrc_call_operand_15;
+    (void)((__btrc_call_operand_13 = (btrc_Span_char){.data = label, .length = capacity}));
+    (void)((__btrc_call_operand_14 = title));
+    (void)((__btrc_call_operand_15 = shortcut));
+    (void)(writeMenuLabel(__btrc_call_operand_13, __btrc_call_operand_14, __btrc_call_operand_15));
     unsigned short* text = btrcWinWide(label);
     (void)(free(label));
     return text;
 }
 
-static inline bool winMenuEnabled(const BtrcShimMenu* tree, int index) {
-    {
-        int row = (index + 1);
-        for (; (row > 0); ((void)(row = tree->items[(row - 1)].parent))) {
-            if (!tree->items[(row - 1)].enabled) {
-                return false;
-            }
+static inline bool winMenuEnabled(btrc_Span_BtrcShimMenuItem rows, size_t index) {
+    BtrcShimMenuItem empty = (BtrcShimMenuItem){0};
+    while (index < rows.length) {
+        btrc_Span_BtrcShimMenuItem __btrc_span_1;
+        uint64_t __btrc_span_index_2;
+        BtrcShimMenuItem __btrc_span_fallback_3;
+        BtrcShimMenuItem row = ((__btrc_span_1 = rows), (__btrc_span_index_2 = index), (__btrc_span_fallback_3 = empty), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? __btrc_span_1.data[__btrc_span_index_2] : __btrc_span_fallback_3));
+        if (!row.enabled) {
+            return false;
         }
+        if (row.parent == 0) {
+            return true;
+        }
+        if (((size_t)row.parent) > index) {
+            return false;
+        }
+        (void)((index = (((size_t)row.parent) - ((size_t)1))));
     }
-    return true;
+    return false;
 }
 
 static inline bool winMenuAction(int kind) {
@@ -140,26 +289,33 @@ static inline bool winMenuPrepareShortcuts(const BtrcShimMenu* tree, WinMenu* na
     if (entries == NULL) {
         return false;
     }
+    btrc_Span_BtrcShimMenuItem rows = (btrc_Span_BtrcShimMenuItem){.data = tree->items, .length = ((size_t)tree->count)};
+    btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q0k0 commands = (btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q0k0){.data = native->commands, .length = rows.length};
+    btrc_Span_int indices = (btrc_Span_int){.data = native->indices, .length = rows.length};
+    BtrcShimMenuItem empty = (BtrcShimMenuItem){0};
     {
-        int i = 0;
-        for (; (i < tree->count); ((void)(i++))) {
-            const BtrcShimMenuItem* row = (&tree->items[i]);
-            unsigned int* __btrc_storage_receiver_5;
-            int __btrc_storage_index_6;
-            (void)(((__btrc_storage_receiver_5 = native->commands), (__btrc_storage_index_6 = i), (__btrc_storage_receiver_5[__btrc_storage_index_6] = (65536U + ((unsigned int)i)))));
-            bool __btrc_cond_value_7;
-            bool __btrc_call_result_8;
-            (void)((__btrc_call_result_8 = winMenuAction(row->kind)));
-            __btrc_cond_value_7 = (!(!((!__btrc_call_result_8) || (((unsigned int)(row->modifiers & BTRC_SHIM_MOD_GUI)) != ((unsigned int)0)))));
-            if (!__btrc_cond_value_7) {
-                bool __btrc_call_result_9;
-                (void)((__btrc_call_result_9 = winMenuEnabled(tree, i)));
-                __btrc_cond_value_7 = (!(!(!__btrc_call_result_9)));
+        size_t i = 0;
+        for (; (i < rows.length); ((void)(i++))) {
+            btrc_Span_BtrcShimMenuItem __btrc_span_5;
+            uint64_t __btrc_span_index_6;
+            BtrcShimMenuItem __btrc_span_fallback_7;
+            BtrcShimMenuItem row = ((__btrc_span_5 = rows), (__btrc_span_index_6 = i), (__btrc_span_fallback_7 = empty), (((__btrc_span_5.data != NULL) && (__btrc_span_index_6 < __btrc_span_5.length)) ? __btrc_span_5.data[__btrc_span_index_6] : __btrc_span_fallback_7));
+            btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q0k0 __btrc_span_8;
+            size_t __btrc_span_index_9;
+            (void)(((__btrc_span_8 = commands), (__btrc_span_index_9 = i), (((__btrc_span_8.data != NULL) && (__btrc_span_index_9 < __btrc_span_8.length)) ? ((__btrc_span_8.data[__btrc_span_index_9] = (65536U + ((unsigned int)i))), true) : false)));
+            bool __btrc_cond_value_10;
+            bool __btrc_call_result_11;
+            (void)((__btrc_call_result_11 = winMenuAction(row.kind)));
+            __btrc_cond_value_10 = (!(!((!__btrc_call_result_11) || (((unsigned int)(row.modifiers & BTRC_SHIM_MOD_GUI)) != ((unsigned int)0)))));
+            if (!__btrc_cond_value_10) {
+                bool __btrc_call_result_12;
+                (void)((__btrc_call_result_12 = winMenuEnabled(rows, i)));
+                __btrc_cond_value_10 = (!(!(!__btrc_call_result_12)));
             }
-            if (__btrc_cond_value_7) {
+            if (__btrc_cond_value_10) {
                 continue;
             }
-            int key = virtualKey(row->key);
+            int key = virtualKey(row.key);
             if (key == 0) {
                 continue;
             }
@@ -168,24 +324,24 @@ static inline bool winMenuPrepareShortcuts(const BtrcShimMenu* tree, WinMenu* na
                 (void)(free(entries));
                 return false;
             }
-            (void)(winMenuShortcut(entries, slot, key, row->modifiers));
-            int* __btrc_storage_receiver_10;
-            int __btrc_storage_index_11;
-            (void)(((__btrc_storage_receiver_10 = native->indices), (__btrc_storage_index_11 = slot), (__btrc_storage_receiver_10[__btrc_storage_index_11] = i)));
-            unsigned int* __btrc_storage_receiver_12;
-            int __btrc_storage_index_13;
-            (void)(((__btrc_storage_receiver_12 = native->commands), (__btrc_storage_index_13 = i), (__btrc_storage_receiver_12[__btrc_storage_index_13] = ((unsigned int)(slot + 1)))));
+            (void)(winMenuShortcut(entries, slot, key, row.modifiers));
+            btrc_Span_int __btrc_span_13;
+            size_t __btrc_span_index_14;
+            (void)(((__btrc_span_13 = indices), (__btrc_span_index_14 = ((size_t)slot)), (((__btrc_span_13.data != NULL) && (__btrc_span_index_14 < __btrc_span_13.length)) ? ((__btrc_span_13.data[__btrc_span_index_14] = ((int)i)), true) : false)));
+            btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q0k0 __btrc_span_15;
+            size_t __btrc_span_index_16;
+            (void)(((__btrc_span_15 = commands), (__btrc_span_index_16 = i), (((__btrc_span_15.data != NULL) && (__btrc_span_index_16 < __btrc_span_15.length)) ? ((__btrc_span_15.data[__btrc_span_index_16] = ((unsigned int)(slot + 1))), true) : false)));
             (void)((native->shortcutCount++));
         }
     }
     if (native->shortcutCount > 0) {
-        WinMenu* __btrc_call_operand_14;
-        void* __btrc_call_result_15;
-        (void)((__btrc_call_operand_14 = native));
-        void* __btrc_call_result_16;
-        (void)((__btrc_call_result_16 = winMenuAccelerators(entries, native->shortcutCount)));
-        (void)((__btrc_call_result_15 = (__btrc_call_operand_14->shortcuts = __btrc_call_result_16)));
-        (void)(__btrc_call_result_15);
+        WinMenu* __btrc_call_operand_17;
+        void* __btrc_call_result_18;
+        (void)((__btrc_call_operand_17 = native));
+        void* __btrc_call_result_19;
+        (void)((__btrc_call_result_19 = winMenuAccelerators(entries, native->shortcutCount)));
+        (void)((__btrc_call_result_18 = (__btrc_call_operand_17->shortcuts = __btrc_call_result_19)));
+        (void)(__btrc_call_result_18);
     }
     (void)(free(entries));
     return ((native->shortcutCount == 0) || (native->shortcuts != NULL));
@@ -459,6 +615,9 @@ static inline bool winMenuPresent(BtrcShimMenu** bar, BtrcShimMenu** popup, Btrc
 }
 
 static inline void winMenuDismiss(BtrcShimMenu** bar, BtrcShimMenu** popup, BtrcShimMenu* tree) {
+    if (tree == NULL) {
+        return;
+    }
     WinMenu* native = ((WinMenu*)tree->platform);
     if (native == NULL) {
         return;
@@ -505,12 +664,17 @@ static inline void winMenuDismiss(BtrcShimMenu** bar, BtrcShimMenu** popup, Btrc
     return;
 }
 
-static inline void winMenuTrack(BtrcShimMenu** popup, BtrcShimMenu* tree, unsigned int id) {
-    if (((const void*)(*popup)) != ((const void*)tree)) {
+static inline void winMenuTrack(BtrcShimMenu** popup, int token, void* window) {
+    BtrcShimMenu* tree = (*popup);
+    if (((tree == NULL) || (tree->token != token)) || (tree->platform == NULL)) {
+        return;
+    }
+    WinMenu* native = ((WinMenu*)tree->platform);
+    unsigned int id = winTrackPopup(native->popup, native->x, native->y, window);
+    if ((((const void*)(*popup)) != ((const void*)tree)) || (tree->token != token)) {
         return;
     }
     (void)(((*popup) = NULL));
-    int token = tree->token;
     if ((((unsigned int)id) > ((unsigned int)WIN_EDIT_BASE)) && (((unsigned int)id) <= ((unsigned int)(WIN_EDIT_BASE + 4U)))) {
         (void)(performStandardEdit(((int)(id - WIN_EDIT_BASE))));
     } else {
@@ -522,54 +686,113 @@ static inline void winMenuTrack(BtrcShimMenu** popup, BtrcShimMenu* tree, unsign
     return;
 }
 
-static inline void winMenuChoose(const BtrcShimMenu* tree, const BtrcShimMenuItem* row) {
-    if (row->kind == BTRC_MENU_STANDARD_EDIT) {
-        (void)(performStandardEdit(row->id));
-    } else {
-        (void)(winMenuEvent(tree->token, row->id));
+static inline bool winMenuDispatch(int token, int payload) {
+    if ((payload < (-4)) || (payload == 0)) {
+        return false;
     }
-    return;
+    if (payload < 0) {
+        (void)(performStandardEdit((-payload)));
+    } else {
+        (void)(winMenuEvent(token, payload));
+    }
+    return true;
+}
+
+static inline bool winMenuChoose(int token, BtrcShimMenuItem row) {
+    if (row.kind == BTRC_MENU_STANDARD_EDIT) {
+        (void)(performStandardEdit(row.id));
+    } else {
+        if (row.kind == BTRC_MENU_ACTION) {
+            (void)(winMenuEvent(token, row.id));
+        } else {
+            return false;
+        }
+    }
+    return true;
 }
 
 static inline bool winMenuCommand(const BtrcShimMenu* tree, unsigned int slot) {
     const WinMenu* native = ((const WinMenu*)tree->platform);
-    if ((((unsigned int)slot) == ((unsigned int)0)) || (slot > ((unsigned int)native->shortcutCount))) {
+    if (((native == NULL) || (((unsigned int)slot) == ((unsigned int)0))) || (slot > ((unsigned int)native->shortcutCount))) {
         return false;
     }
-    (void)(winMenuChoose(tree, (&tree->items[native->indices[(slot - 1U)]])));
-    return true;
+    btrc_Span_int indices = (btrc_Span_int){.data = native->indices, .length = ((size_t)native->shortcutCount)};
+    btrc_Span_int __btrc_span_1;
+    uint64_t __btrc_span_index_2;
+    int __btrc_span_fallback_3;
+    int index = ((__btrc_span_1 = indices), (__btrc_span_index_2 = ((size_t)(slot - 1U))), (__btrc_span_fallback_3 = (-1)), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? __btrc_span_1.data[__btrc_span_index_2] : __btrc_span_fallback_3));
+    btrc_Span_BtrcShimMenuItem rows = (btrc_Span_BtrcShimMenuItem){.data = tree->items, .length = ((size_t)tree->count)};
+    bool __btrc_call_result_4;
+    (void)((__btrc_call_result_4 = winMenuEnabled(rows, ((size_t)index))));
+    if (!__btrc_call_result_4) {
+        return false;
+    }
+    BtrcShimMenuItem empty = (BtrcShimMenuItem){0};
+    int __btrc_call_operand_5;
+    BtrcShimMenuItem __btrc_call_operand_9;
+    bool __btrc_call_result_10;
+    btrc_Span_BtrcShimMenuItem __btrc_span_6;
+    uint64_t __btrc_span_index_7;
+    BtrcShimMenuItem __btrc_span_fallback_8;
+    (void)((__btrc_call_operand_5 = tree->token));
+    (void)((__btrc_call_operand_9 = ((__btrc_span_6 = rows), (__btrc_span_index_7 = ((size_t)index)), (__btrc_span_fallback_8 = empty), (((__btrc_span_6.data != NULL) && (__btrc_span_index_7 < __btrc_span_6.length)) ? __btrc_span_6.data[__btrc_span_index_7] : __btrc_span_fallback_8))));
+    (void)((__btrc_call_result_10 = winMenuChoose(__btrc_call_operand_5, __btrc_call_operand_9)));
+    return __btrc_call_result_10;
 }
 
-static inline bool winMenuChord(const BtrcShimMenu* tree, unsigned int modifiers, unsigned long long key) {
+static inline bool winMenuTranslate(const BtrcShimMenu* tree, void* window, void* message, unsigned long long key) {
+    WindowBar* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = winMenuFind(tree, window)));
+    if (__btrc_call_result_1 == NULL) {
+        return false;
+    }
+    const WinMenu* native = ((const WinMenu*)tree->platform);
+    unsigned int modifiers = btrcShimModState();
+    if (((unsigned int)(modifiers & BTRC_SHIM_MOD_GUI)) == ((unsigned int)0U)) {
+        bool __btrc_cond_value_2;
+        __btrc_cond_value_2 = (!(!(native->shortcuts != NULL)));
+        if (__btrc_cond_value_2) {
+            int __btrc_call_result_3;
+            (void)((__btrc_call_result_3 = TranslateAcceleratorW(window, native->shortcuts, message)));
+            __btrc_cond_value_2 = (!(!(__btrc_call_result_3 != 0)));
+        }
+        return __btrc_cond_value_2;
+    }
+    btrc_Span_BtrcShimMenuItem rows = (btrc_Span_BtrcShimMenuItem){.data = tree->items, .length = ((size_t)tree->count)};
+    BtrcShimMenuItem empty = (BtrcShimMenuItem){0};
     {
-        int i = 0;
-        for (; (i < tree->count); ((void)(i++))) {
-            const BtrcShimMenuItem* row = (&tree->items[i]);
-            unsigned long long __btrc_call_operand_1;
-            unsigned long long __btrc_call_operand_2;
-            bool __btrc_call_result_3;
-            bool __btrc_cond_value_4;
-            bool __btrc_cond_value_5;
-            bool __btrc_call_result_6;
-            (void)((__btrc_call_result_6 = winMenuAction(row->kind)));
-            __btrc_cond_value_5 = (!(!(__btrc_call_result_6 && (row->modifiers == modifiers))));
-            if (__btrc_cond_value_5) {
-                int __btrc_call_result_7;
-                (void)((__btrc_call_result_7 = virtualKey(row->key)));
-                (void)((__btrc_call_operand_1 = ((unsigned long long)__btrc_call_result_7)));
-                (void)((__btrc_call_operand_2 = key));
-                (void)((__btrc_call_result_3 = (__btrc_call_operand_1 == __btrc_call_operand_2)));
-                __btrc_cond_value_5 = (!(!__btrc_call_result_3));
+        size_t i = 0;
+        for (; (i < rows.length); ((void)(i++))) {
+            btrc_Span_BtrcShimMenuItem __btrc_span_4;
+            uint64_t __btrc_span_index_5;
+            BtrcShimMenuItem __btrc_span_fallback_6;
+            BtrcShimMenuItem row = ((__btrc_span_4 = rows), (__btrc_span_index_5 = i), (__btrc_span_fallback_6 = empty), (((__btrc_span_4.data != NULL) && (__btrc_span_index_5 < __btrc_span_4.length)) ? __btrc_span_4.data[__btrc_span_index_5] : __btrc_span_fallback_6));
+            unsigned long long __btrc_call_operand_7;
+            unsigned long long __btrc_call_operand_8;
+            bool __btrc_call_result_9;
+            bool __btrc_cond_value_11;
+            bool __btrc_cond_value_12;
+            bool __btrc_call_result_13;
+            (void)((__btrc_call_result_13 = winMenuAction(row.kind)));
+            __btrc_cond_value_12 = (!(!(__btrc_call_result_13 && (row.modifiers == modifiers))));
+            if (__btrc_cond_value_12) {
+                int __btrc_call_result_14;
+                (void)((__btrc_call_result_14 = virtualKey(row.key)));
+                (void)((__btrc_call_operand_7 = ((unsigned long long)__btrc_call_result_14)));
+                (void)((__btrc_call_operand_8 = key));
+                (void)((__btrc_call_result_9 = (__btrc_call_operand_7 == __btrc_call_operand_8)));
+                __btrc_cond_value_12 = (!(!__btrc_call_result_9));
             }
-            __btrc_cond_value_4 = (!(!__btrc_cond_value_5));
-            if (__btrc_cond_value_4) {
-                bool __btrc_call_result_8;
-                (void)((__btrc_call_result_8 = winMenuEnabled(tree, i)));
-                __btrc_cond_value_4 = (!(!__btrc_call_result_8));
+            __btrc_cond_value_11 = (!(!__btrc_cond_value_12));
+            if (__btrc_cond_value_11) {
+                bool __btrc_call_result_15;
+                (void)((__btrc_call_result_15 = winMenuEnabled(rows, i)));
+                __btrc_cond_value_11 = (!(!__btrc_call_result_15));
             }
-            if (__btrc_cond_value_4) {
-                (void)(winMenuChoose(tree, row));
-                return true;
+            if (__btrc_cond_value_11) {
+                bool __btrc_call_result_10;
+                (void)((__btrc_call_result_10 = winMenuChoose(tree->token, row)));
+                return __btrc_call_result_10;
             }
         }
     }

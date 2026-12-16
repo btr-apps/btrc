@@ -1,6 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define COBJMACROS
 #include <windows.h>
+#include "../../../System/Platform/Windows/PerformanceClock.h"
 #include <initguid.h>
 #include <mmdeviceapi.h>
 #include <audioclient.h>
@@ -41,18 +42,19 @@ static int wasItem(void *list, unsigned index, void **device) {
     return audioStatus(IMMDeviceCollection_Item((IMMDeviceCollection *)list, index, (IMMDevice **)device));
 }
 static int wasId(void *device, WCHAR **id) { return audioStatus(IMMDevice_GetId((IMMDevice *)device, id)); }
-static bool wasUtf8(const WCHAR *wide, char *out) {
-    return wide && WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, -1, out, 512, NULL, NULL) > 0;
+static bool wasUtf8(const WCHAR *wide, char *out, int capacity) {
+    return wide && WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, -1, out, capacity, NULL, NULL) > 0;
 }
-static void wasName(void *device, char *out) {
+static bool wasName(void *device, char *out, int capacity) {
     IPropertyStore *props = NULL;
     PROPVARIANT name;
     PropVariantInit(&name);
-    if (SUCCEEDED(IMMDevice_OpenPropertyStore((IMMDevice *)device, STGM_READ, &props)) &&
-        SUCCEEDED(IPropertyStore_GetValue(props, &PKEY_Device_FriendlyName, &name)) && name.vt == VT_LPWSTR)
-        wasUtf8(name.pwszVal, out);
+    bool found = SUCCEEDED(IMMDevice_OpenPropertyStore((IMMDevice *)device, STGM_READ, &props)) &&
+        SUCCEEDED(IPropertyStore_GetValue(props, &PKEY_Device_FriendlyName, &name)) &&
+        name.vt == VT_LPWSTR && wasUtf8(name.pwszVal, out, capacity);
     PropVariantClear(&name);
     if (props) IPropertyStore_Release(props);
+    return found;
 }
 static int wasActivate(void *device, void **client) {
     return audioStatus(IMMDevice_Activate((IMMDevice *)device, &IID_IAudioClient, CLSCTX_ALL, NULL, client));
@@ -109,88 +111,17 @@ static int wasFrequency(void *clock, uint64_t *frequency) {
     return audioStatus(IAudioClock_GetFrequency((IAudioClock *)clock, frequency));
 }
 
-static inline bool wasWatching(const uint16_t *id, const uint16_t *input, const uint16_t *output);
-typedef struct {
-    IMMNotificationClient iface;
-    LONG refs;
-    WCHAR input[512], output[512];
-    HANDLE removed;
-} EndpointWatch;
-static ULONG STDMETHODCALLTYPE watchAdd(IMMNotificationClient *self) {
-    return (ULONG)InterlockedIncrement(&((EndpointWatch *)self)->refs);
+static int wasDevice(void *devices, const WCHAR *id, void **device) {
+    return audioStatus(IMMDeviceEnumerator_GetDevice((IMMDeviceEnumerator *)devices, id, (IMMDevice **)device));
 }
-static ULONG STDMETHODCALLTYPE watchRelease(IMMNotificationClient *self) {
-    EndpointWatch *watch = (EndpointWatch *)self;
-    LONG refs = InterlockedDecrement(&watch->refs);
-    if (!refs) {
-        if (watch->removed) CloseHandle(watch->removed);
-        free(watch);
-    }
-    return (ULONG)refs;
+static bool wasWideId(const char *id, WCHAR *output, int capacity) {
+    return MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, id, -1, output, capacity) > 0;
 }
-static HRESULT STDMETHODCALLTYPE watchQuery(IMMNotificationClient *self, REFIID iid, void **object) {
-    if (!object)
-        return E_POINTER;
-    *object = NULL;
-    if (!IsEqualIID(iid, &IID_IUnknown) && !IsEqualIID(iid, &IID_IMMNotificationClient))
-        return E_NOINTERFACE;
-    watchAdd(self);
-    *object = self;
-    return S_OK;
-}
-static HRESULT STDMETHODCALLTYPE watchRemoved(IMMNotificationClient *self, LPCWSTR id) {
-    EndpointWatch *watch = (EndpointWatch *)self;
-    if (wasWatching(id, watch->input, watch->output))
-        SetEvent(watch->removed);
-    return S_OK;
-}
-static HRESULT STDMETHODCALLTYPE watchState(IMMNotificationClient *self, LPCWSTR id, DWORD state) {
-    return (state & DEVICE_STATE_ACTIVE) ? S_OK : watchRemoved(self, id);
-}
-static HRESULT STDMETHODCALLTYPE watchAdded(IMMNotificationClient *self, LPCWSTR id) {
-    (void)self;
-    (void)id;
-    return S_OK;
-}
-static HRESULT STDMETHODCALLTYPE watchDefault(IMMNotificationClient *self, EDataFlow flow, ERole role, LPCWSTR id) {
-    (void)self;
-    (void)flow;
-    (void)role;
-    (void)id;
-    return S_OK;
-}
-static HRESULT STDMETHODCALLTYPE watchProperty(IMMNotificationClient *self, LPCWSTR id, const PROPERTYKEY key) {
-    (void)self;
-    (void)id;
-    (void)key;
-    return S_OK;
-}
-static IMMNotificationClientVtbl watchMethods = {watchQuery, watchAdd,     watchRelease, watchState,
-                                                 watchAdded, watchRemoved, watchDefault, watchProperty};
-
-static int wasDevice(void *devices, EndpointWatch *watch, bool input, void **device) {
-    return audioStatus(IMMDeviceEnumerator_GetDevice((IMMDeviceEnumerator *)devices,
-                       input ? watch->input : watch->output, (IMMDevice **)device));
-}
-static EndpointWatch *wasAllocateWatch(void) {
-    EndpointWatch *watch = calloc(1, sizeof(*watch));
-    if (watch) {
-        watch->iface.lpVtbl = &watchMethods;
-        watch->refs = 1;
-    }
-    return watch;
-}
-static bool wasWatchId(EndpointWatch *watch, bool input, const char *id) {
-    return MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, id, -1, input ? watch->input : watch->output, 512) > 0;
-}
-static void wasWatchEvent(EndpointWatch *watch, HANDLE removed) { watch->removed = removed; }
-static void wasReleaseWatch(EndpointWatch *watch) { watchRelease(&watch->iface); }
-static int wasRegister(void *devices, EndpointWatch *watch) {
-    return audioStatus(IMMDeviceEnumerator_RegisterEndpointNotificationCallback((IMMDeviceEnumerator *)devices, &watch->iface));
-}
-static bool wasUnregister(void *devices, EndpointWatch *watch) {
-    return SUCCEEDED(IMMDeviceEnumerator_UnregisterEndpointNotificationCallback((IMMDeviceEnumerator *)devices, &watch->iface));
-}
+struct EndpointWatch;
+static struct EndpointWatch *wasAllocateWatch(void);
+static struct WasWatch *wasWatchData(struct EndpointWatch *watch);
+static int wasRegister(void *devices, struct EndpointWatch *watch);
+static bool wasUnregister(void *devices, struct EndpointWatch *watch);
 
 static HRESULT wasGetInput(void *capture, void **bytes, unsigned *frames, uint64_t *position, unsigned *flags) {
     DWORD nativeFlags = 0;
@@ -215,12 +146,7 @@ static int wasReleaseOutput(void *render, unsigned frames, bool silent) {
 static bool wasPosition(void *clock, uint64_t *position, uint64_t *ticks) {
     return IAudioClock_GetPosition((IAudioClock *)clock, position, ticks) == S_OK;
 }
-static uint64_t wasCounter(bool frequency) {
-    LARGE_INTEGER value = {0};
-    if (frequency) QueryPerformanceFrequency(&value);
-    else QueryPerformanceCounter(&value);
-    return (uint64_t)value.QuadPart;
-}
+
 static void wasRender(BtrcAudioSession session, const float *input, float *output, int frames, unsigned gaps,
                       unsigned long long inputFrame, unsigned long long outputFrame, unsigned long long host) {
     BtrcAudioPeriod period = {input, output, frames, session->inputs, session->outputs, gaps, inputFrame, outputFrame, host};
@@ -248,6 +174,64 @@ _Static_assert((int)WAS_OK == AudioOK && (int)WAS_INVALID == AudioInvalid && (in
                (int)WAS_BUSY == AudioBusy && (int)WAS_FAILED == AudioFailed &&
                (int)WAS_INDETERMINATE == AudioIndeterminate && (int)WAS_INPUT_GAP == AudioInputGap &&
                (int)WAS_OUTPUT_GAP == AudioOutputGap && WAIT_OBJECT_0 == 0, "WASAPI status ABI");
+
+struct EndpointWatch {
+    IMMNotificationClient iface;
+    WasWatch data;
+};
+
+static WasWatch *wasWatchData(EndpointWatch *watch) { return &watch->data; }
+static ULONG STDMETHODCALLTYPE watchAdd(IMMNotificationClient *self) { return wasRetainWatch((EndpointWatch *)self); }
+static ULONG STDMETHODCALLTYPE watchRelease(IMMNotificationClient *self) { return wasReleaseWatch((EndpointWatch *)self); }
+static HRESULT STDMETHODCALLTYPE watchQuery(IMMNotificationClient *self, REFIID iid, void **object) {
+    if (!object)
+        return E_POINTER;
+    *object = NULL;
+    if (!IsEqualIID(iid, &IID_IUnknown) && !IsEqualIID(iid, &IID_IMMNotificationClient))
+        return E_NOINTERFACE;
+    watchAdd(self);
+    *object = self;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE watchRemoved(IMMNotificationClient *self, LPCWSTR id) {
+    wasRemoved((EndpointWatch *)self, id);
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE watchState(IMMNotificationClient *self, LPCWSTR id, DWORD state) {
+    return (state & DEVICE_STATE_ACTIVE) ? S_OK : watchRemoved(self, id);
+}
+static HRESULT STDMETHODCALLTYPE watchAdded(IMMNotificationClient *self, LPCWSTR id) {
+    (void)self;
+    (void)id;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE watchDefault(IMMNotificationClient *self, EDataFlow flow, ERole role, LPCWSTR id) {
+    (void)self;
+    (void)flow;
+    (void)role;
+    (void)id;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE watchProperty(IMMNotificationClient *self, LPCWSTR id, const PROPERTYKEY key) {
+    (void)self;
+    (void)id;
+    (void)key;
+    return S_OK;
+}
+static IMMNotificationClientVtbl watchMethods = {watchQuery, watchAdd,     watchRelease, watchState,
+                                                 watchAdded, watchRemoved, watchDefault, watchProperty};
+
+static EndpointWatch *wasAllocateWatch(void) {
+    EndpointWatch *watch = calloc(1, sizeof(*watch));
+    if (watch) watch->iface.lpVtbl = &watchMethods;
+    return watch;
+}
+static int wasRegister(void *devices, EndpointWatch *watch) {
+    return audioStatus(IMMDeviceEnumerator_RegisterEndpointNotificationCallback((IMMDeviceEnumerator *)devices, &watch->iface));
+}
+static bool wasUnregister(void *devices, EndpointWatch *watch) {
+    return SUCCEEDED(IMMDeviceEnumerator_UnregisterEndpointNotificationCallback((IMMDeviceEnumerator *)devices, &watch->iface));
+}
 
 /* Pack the selected native format without allocating or altering the driver's mix format. */
 static WAVEFORMATEXTENSIBLE wasFormat(const WasWave *source) {

@@ -1,6 +1,10 @@
 //! Bootstrap owns every in-flight byte until the native operation completes.
 //! A timed-out endpoint admits only close. A failed native close is terminal.
 
+@noThrow struct WosFailure wosNative(uint32_t stage, uint32_t code);
+@noThrow struct WosFailure wosArgument(uint32_t stage);
+@noThrow struct WosFailure wosRefusal(uint32_t stage, uint32_t code);
+
 @noThrow void* malloc(size_t bytes);
 @noThrow void free(void* address);
 @noThrow unsigned long long GetTickCount64();
@@ -28,6 +32,33 @@ enum {
 	BOOT_BAD_NAME, BOOT_BAD_HANDLE, BOOT_BAD_STREAM, BOOT_ATTRIBUTES, BOOT_NAME_OVERFLOW, BOOT_UNTRUSTED,
 	BOOT_RELEASE, BOOT_BAD_START, BOOT_LATE, BOOT_SMALL
 };
+
+@noThrow
+struct WosFailure bootstrapDiagnostic(int reason, uint32_t code) {
+	uint32_t pipe = BTRC_WOS_STAGE_PIPE;
+	switch (reason) {
+	case BOOT_INVALID: return wosArgument(BTRC_WOS_STAGE_VALIDATION);
+	case BOOT_REJECTED: return wosRefusal(pipe, BTRC_WOS_ERROR_INVALID_DATA);
+	case BOOT_NO_MEMORY: return wosNative(BTRC_WOS_STAGE_ALLOCATION, BTRC_WOS_ERROR_NOT_ENOUGH_MEMORY);
+	case BOOT_POISONED: return wosNative(pipe, BTRC_WOS_ERROR_INVALID_HANDLE);
+	case BOOT_STATE: return wosNative(pipe, BTRC_WOS_ERROR_INVALID_STATE);
+	case BOOT_TIMEOUT: return wosNative(BTRC_WOS_STAGE_WAIT, BTRC_WOS_ERROR_TIMEOUT);
+	case BOOT_WAIT_ERROR: return wosNative(BTRC_WOS_STAGE_WAIT, code);
+	case BOOT_EOF: return wosNative(pipe, BTRC_WOS_ERROR_BROKEN_PIPE);
+	case BOOT_WRITE_FAULT: return wosNative(pipe, BTRC_WOS_ERROR_WRITE_FAULT);
+	case BOOT_BAD_NAME: return wosRefusal(BTRC_WOS_STAGE_VALIDATION, BTRC_WOS_ERROR_INVALID_NAME);
+	case BOOT_BAD_HANDLE: return wosRefusal(BTRC_WOS_STAGE_VALIDATION, BTRC_WOS_ERROR_INVALID_HANDLE);
+	case BOOT_BAD_STREAM: return wosRefusal(BTRC_WOS_STAGE_STDIO, BTRC_WOS_ERROR_INVALID_HANDLE);
+	case BOOT_ATTRIBUTES: return wosNative(BTRC_WOS_STAGE_ATTRIBUTES, code);
+	case BOOT_NAME_OVERFLOW: return wosNative(pipe, BTRC_WOS_ERROR_BUFFER_OVERFLOW);
+	case BOOT_UNTRUSTED: return wosRefusal(pipe, BTRC_WOS_ERROR_ACCESS_DENIED);
+	case BOOT_RELEASE: return wosRefusal(pipe, BTRC_WOS_ERROR_INVALID_HANDLE);
+	case BOOT_BAD_START: return wosRefusal(BTRC_WOS_STAGE_VALIDATION, BTRC_WOS_ERROR_INVALID_DATA);
+	case BOOT_LATE: return wosNative(pipe, BTRC_WOS_ERROR_TIMEOUT);
+	case BOOT_SMALL: return wosArgument(BTRC_WOS_STAGE_CAPACITY);
+	default: return wosNative(pipe, code);
+	}
+}
 
 struct WosBootstrap {
 	void* endpoint;
@@ -572,9 +603,25 @@ struct BootstrapDrain bootstrapClosePipes(void* owner, uint64_t deadline, void* 
 	return result;
 }
 
+// Borrow the ABI owner's embedded protocol records. The supervisor retains
+// the entire allocation until every pending operation has released it.
+struct BootstrapSupervisor {
+	void* state;
+	void* startup;
+	uint64_t* deadline;
+	const uint64_t* budget;
+	int* closing;
+	int* poisoned;
+};
+
+@noThrow struct BootstrapSupervisor bootstrapView(void* owner);
+@noThrow unsigned long long wos_deadline(unsigned long long now, unsigned long long timeout);
+
 @noThrow
-int bootstrapShutdown(void* owner, void* state, int* poisoned, uint64_t deadline, void* error, void* cleanup) {
-	if (*poisoned != 0) { return bootstrapError(error, BOOT_RELEASE, 2U, (const void*)0); }
+int bootstrapShutdown(void* owner, struct BootstrapSupervisor session, size_t width,
+	uint64_t deadline, void* error, void* cleanup) {
+	*session.closing = 1;
+	if (*session.poisoned != 0) { return bootstrapError(error, BOOT_RELEASE, 2U, (const void*)0); }
 	struct BootstrapDrain result = bootstrapClosePipes(owner, deadline, error, cleanup);
 	bootstrapClear(cleanup);
 	if (bootstrapStopService(owner, deadline, cleanup) != 0 || bootstrapReleaseService(owner, cleanup) != 0) {
@@ -582,26 +629,63 @@ int bootstrapShutdown(void* owner, void* state, int* poisoned, uint64_t deadline
 	}
 	// Pending IO only references its own independent buffers.
 	bootstrapForget(owner);
-	daemonHandshakeClear(state);
+	daemonHandshakeClear(session.state);
 	if (result.status != 0) {
-		*poisoned = result.ownership == 2U ? 1 : 0;
+		*session.poisoned = result.ownership == 2U ? 1 : 0;
 		storageOwnership(error, result.ownership);
+		return -1;
 	}
-	return result.status;
+	bootstrapWipe(owner, width);
+	free(owner);
+	return 0;
 }
 
 @noThrow
-int bootstrapAccept(void* owner, void* state, uint32_t supervisorRole, void* startup,
-	uint64_t* deadline, const uint64_t* startupBudget, void* error) {
+int bootstrapAccept(void* owner, struct BootstrapSupervisor session, uint32_t role, void* error) {
 	if (bootstrapAdmission(owner, error) != 0) { return -1; }
-	if (daemonHandshakeStart(state, supervisorRole, GetCurrentProcessId(), 0U, (const unsigned char*)0) != 0) {
+	if (daemonHandshakeStart(session.state, role, GetCurrentProcessId(), 0U, (const unsigned char*)0) != 0) {
 		return bootstrapRefuse(error, BOOT_BAD_START);
 	}
-	if (bootstrapMessage(owner, startup, error) != 0) { return -1; }
+	if (bootstrapMessage(owner, session.startup, error) != 0) { return -1; }
 	uint64_t now = GetTickCount64();
-	if (now >= *deadline) { return bootstrapRefuse(error, BOOT_LATE); }
-	*deadline = now + wos_remaining(now, *deadline, *startupBudget);
+	if (now >= *session.deadline) { return bootstrapRefuse(error, BOOT_LATE); }
+	*session.deadline = now + wos_remaining(now, *session.deadline, *session.budget);
 	return 0;
+}
+
+@noThrow
+int bootstrapOpenSupervisor(void** output, size_t width, uint32_t role, uint64_t timeout,
+	void* error, void* rollback, void* cleanup) {
+	bootstrapClear(error);
+	if (output == null) { return bootstrapRefuse(error, BOOT_INVALID); }
+	*output = null;
+	uint64_t deadline = wos_deadline(GetTickCount64(), timeout);
+	if (deadline == 0ULL) { return bootstrapRefuse(error, BOOT_INVALID); }
+	void* owner = calloc((size_t)1, width);
+	if (owner == null) { return bootstrapRefuse(error, BOOT_NO_MEMORY); }
+	struct BootstrapSupervisor session = bootstrapView(owner);
+	*session.deadline = deadline;
+	int status = bootstrapAccept(owner, session, role, error);
+	if (status != 0) {
+		// Preserve the admission error even if cleanup also fails. Return an
+		// owner only when an outstanding operation still needs its storage.
+		if (bootstrapShutdown(owner, session, width, deadline, rollback, cleanup) == 0) { return status; }
+		storageOwnership(error, bootstrapHeld(rollback));
+	}
+	*output = owner;
+	return status;
+}
+
+@noThrow
+int bootstrapCloseSupervisor(void* owner, size_t width, uint64_t timeout, void* error, void* cleanup) {
+	bootstrapClear(error);
+	if (owner == null) { return 0; }
+	struct BootstrapSupervisor session = bootstrapView(owner);
+	uint64_t deadline = wos_deadline(GetTickCount64(), timeout);
+	if (deadline == 0ULL) {
+		return bootstrapError(error, BOOT_INVALID, *session.poisoned != 0 ? 2U : 1U, (const void*)0);
+	}
+	return bootstrapShutdown(owner, session, width, deadline, error, cleanup);
 }
 
 @noThrow

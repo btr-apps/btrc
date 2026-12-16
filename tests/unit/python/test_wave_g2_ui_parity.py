@@ -1114,9 +1114,10 @@ def test_shim_clipboard_and_manifest_parity_across_all_platforms() -> None:
 
     # 2. Win32: OpenClipboard with owner window + retry + CF_UNICODETEXT + NULL guard
     win_shim = (UI_NATIVE / "Windows/Win32Shim.c").read_text(encoding="utf-8")
-    assert "btrcWinOpenClipboardWithRetry" in win_shim
+    win_policy = (UI_NATIVE / "Windows/Win32ShimPolicy.btrc").read_text(encoding="utf-8")
+    assert "btrcWinOpenClipboardWithRetry" in win_policy
     assert "CF_UNICODETEXT" in win_shim and "EmptyClipboard()" in win_shim
-    assert "btrcShimInjectClick" in win_shim and "btrcShimCaptureWindowRgba" in win_shim
+    assert "btrcShimInjectClick" in win_shim and "btrcShimCaptureWindowRgba" in win_policy
 
     # 3. iOS: UIPasteboard.generalPasteboard + NULL guard
     ios_shim = (UI_NATIVE / "IOS/UIKitShim.m").read_text(encoding="utf-8")

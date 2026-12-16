@@ -62,50 +62,6 @@ static inline int wos_ordinal(const unsigned short *left, size_t left_length,
 #endif
 }
 
-/* Error stages, domains and validation reasons (windows_os.h). */
-enum {
-    BTRC_WOS_STAGE_NONE = 0,
-    BTRC_WOS_STAGE_VALIDATION = 1,
-    BTRC_WOS_STAGE_UTF = 2,
-    BTRC_WOS_STAGE_ALLOCATION = 3,
-    BTRC_WOS_STAGE_NOT_FOUND = 4,
-    BTRC_WOS_STAGE_REFUSED = 5,
-    BTRC_WOS_STAGE_STDIO = 6,
-    BTRC_WOS_STAGE_ATTRIBUTES = 7,
-    BTRC_WOS_STAGE_JOB = 8,
-    BTRC_WOS_STAGE_CREATE = 9,
-    BTRC_WOS_STAGE_ASSIGN = 10,
-    BTRC_WOS_STAGE_RESUME = 11,
-    BTRC_WOS_STAGE_PIPE = 12,
-    BTRC_WOS_STAGE_WAIT = 13,
-    BTRC_WOS_STAGE_TERMINATE = 14,
-    BTRC_WOS_STAGE_UNSUPPORTED = 15,
-    BTRC_WOS_STAGE_ENVIRONMENT = 16,
-    BTRC_WOS_STAGE_DIRECTORY = 17,
-    BTRC_WOS_STAGE_CAPACITY = 18
-};
-enum {
-    BTRC_WOS_DOMAIN_NONE = 0,
-    BTRC_WOS_DOMAIN_VALIDATION = 1,
-    BTRC_WOS_DOMAIN_WIN32 = 2,
-    BTRC_WOS_DOMAIN_NTSTATUS = 3,
-    BTRC_WOS_DOMAIN_REFUSAL = 4
-};
-/* native_code values of the validation domain. */
-enum {
-    BTRC_WOS_REASON_ARGUMENT = 1,
-    BTRC_WOS_REASON_UTF8 = 2,
-    BTRC_WOS_REASON_QUOTED_PROGRAM = 3,
-    BTRC_WOS_REASON_TOO_LONG = 4,
-    BTRC_WOS_REASON_MODE = 5,
-    BTRC_WOS_REASON_ENVIRONMENT = 6,
-    BTRC_WOS_REASON_DRIVE_RELATIVE = 7,
-    BTRC_WOS_REASON_BATCH = 8,
-    BTRC_WOS_REASON_NOT_IMAGE = 9,
-    BTRC_WOS_REASON_MACHINE = 10,
-    BTRC_WOS_REASON_ALIAS = 11
-};
-
 /* The longest command line CreateProcessW accepts, its NUL included. */
 #define BTRC_WOS_COMMAND_LINE_UNITS 32767u
 #define BTRC_WOS_BOOTSTRAP_SUFFIX "\" --btrc-daemon-bootstrap-v1 "
@@ -130,20 +86,47 @@ static int btrc_wos_fail(__btrc_windows_launch_error_t *error, uint32_t stage,
     return -1;
 }
 
+static int wosPublish(__btrc_windows_launch_error_t *error, WosFailure failure) {
+    return btrc_wos_fail(error, failure.stage, failure.domain, failure.code);
+}
+
 int __btrc_windows_quote_argv_utf8(char **argv, size_t argc,
         uint16_t *buffer, size_t capacity_units, size_t *required_units,
         __btrc_windows_launch_error_t *error) {
     btrc_wos_clear(error);
     int reason = wos_quote(argv, argc, buffer, capacity_units, required_units, BTRC_WOS_COMMAND_LINE_UNITS);
     if (reason == 0) return 0;
-    if (reason < 0)
-        return btrc_wos_fail(error, BTRC_WOS_STAGE_CAPACITY, BTRC_WOS_DOMAIN_VALIDATION,
-            (uint32_t)*required_units);
-    return btrc_wos_fail(error, reason == BTRC_WOS_REASON_UTF8 ? BTRC_WOS_STAGE_UTF
-        : BTRC_WOS_STAGE_VALIDATION, BTRC_WOS_DOMAIN_VALIDATION, (uint32_t)reason);
+    return wosPublish(error, wosQuoteDiagnostic(reason, required_units != NULL ? *required_units : 0));
 }
 
 #if defined(_WIN32)
+
+#define WOS_VERIFY_CODE(name) _Static_assert(BTRC_WOS_##name == name, "Windows error ABI: " #name)
+WOS_VERIFY_CODE(ERROR_FILE_NOT_FOUND);
+WOS_VERIFY_CODE(ERROR_PATH_NOT_FOUND);
+WOS_VERIFY_CODE(ERROR_ACCESS_DENIED);
+WOS_VERIFY_CODE(ERROR_INVALID_HANDLE);
+WOS_VERIFY_CODE(ERROR_NOT_ENOUGH_MEMORY);
+WOS_VERIFY_CODE(ERROR_INVALID_DATA);
+WOS_VERIFY_CODE(ERROR_WRITE_FAULT);
+WOS_VERIFY_CODE(ERROR_NOT_SUPPORTED);
+WOS_VERIFY_CODE(ERROR_BROKEN_PIPE);
+WOS_VERIFY_CODE(ERROR_OPEN_FAILED);
+WOS_VERIFY_CODE(ERROR_BUFFER_OVERFLOW);
+WOS_VERIFY_CODE(ERROR_INSUFFICIENT_BUFFER);
+WOS_VERIFY_CODE(ERROR_INVALID_NAME);
+WOS_VERIFY_CODE(ERROR_BAD_EXE_FORMAT);
+WOS_VERIFY_CODE(ERROR_EXE_MACHINE_TYPE_MISMATCH);
+WOS_VERIFY_CODE(WAIT_TIMEOUT);
+WOS_VERIFY_CODE(ERROR_DIRECTORY);
+WOS_VERIFY_CODE(ERROR_DELETE_PENDING);
+WOS_VERIFY_CODE(ERROR_FILE_INVALID);
+WOS_VERIFY_CODE(ERROR_TIMEOUT);
+WOS_VERIFY_CODE(ERROR_CANT_ACCESS_FILE);
+WOS_VERIFY_CODE(ERROR_INVALID_STATE);
+WOS_VERIFY_CODE(ERROR_PIPE_BUSY);
+WOS_VERIFY_CODE(ERROR_PIPE_CONNECTED);
+#undef WOS_VERIFY_CODE
 
 /* The application-execution alias reparse tag (winnt.h). */
 #define BTRC_WOS_REPARSE_APPEXECLINK 0x8000001Bu
@@ -174,7 +157,8 @@ static bool transferInherit(void *handle, void **output);
 static int transferSpawn(struct WosTransfer *state, const unsigned short *image, unsigned short *command,
     size_t capacity, bool breakaway, uint32_t *pid, void *error);
 static int transferInJob(void *process);
-static int transferImage(struct WosTransfer *state, void *verified, void *error);
+static HANDLE transferObserve(HANDLE process, wchar_t *path, size_t capacity);
+static inline int storageMatchImage(void *verified, void *observed, void *error);
 struct WosPlan;
 static int launchFail(void *error, int reason);
 static int launchSpawn(struct WosLaunch *owner, struct WosPlan *plan, bool set_directory, void *error);
@@ -198,18 +182,13 @@ static int launchAssignProcess(struct WosManaged *child, PROCESS_INFORMATION *in
 static void launchPreferError(void *error, const void *cleanup);
 static HANDLE launchLogHandle(__btrc_windows_supervisor_owner *owner, __btrc_windows_launch_error_t *error);
 static int launchJobActive(HANDLE job);
-static wchar_t *btrc_wos_widen(const char *text, __btrc_windows_launch_error_t *error);
-static unsigned int launchDirectoryStatus(const wchar_t *path);
-static unsigned int launchPathFailure(bool allocation) {
-    return allocation ? ERROR_NOT_ENOUGH_MEMORY : ERROR_INSUFFICIENT_BUFFER;
-}
-static int launchPathError(void *error, int reason, unsigned int code);
-static int launchProbe(const wchar_t *candidate, USHORT native_machine, __btrc_windows_launch_error_t *error);
+static HANDLE launchImageOpen(const wchar_t *path, bool inspect_link);
+static int launchImageAlias(HANDLE link);
+static long long launchImageBytes(HANDLE file);
 static int launchReadImage(HANDLE file, uint64_t offset, unsigned char *buffer, DWORD count);
 static unsigned int launchSerial(void);
 static HANDLE launchPipeServer(const wchar_t *name, bool reading);
 static HANDLE launchPipeClient(const wchar_t *name, bool reading);
-static bool launchRetryPipe(unsigned int code);
 static unsigned int bootstrapClientPid(HANDLE server);
 static inline int storageRoot(char *path, size_t size);
 static void bootstrapWipe(void *bytes, size_t length);
@@ -234,17 +213,17 @@ static bool launchCreate(const wchar_t *application, wchar_t *command, wchar_t *
 #define launchUnlock() ReleaseSRWLockExclusive(&btrc_wos_spawn_lock)
 #define launchCloseHandle btrc_wos_close
 #define launchQuote __btrc_windows_quote_argv_utf8
-#define launchWide btrc_wos_widen
 #define launchWipe bootstrapWipe
 #define launchDup _dup
 #define launchDupTo _dup2
 #define launchCloseFd _close
 #include "WindowsLaunchPolicy.generated.h"
+_Static_assert(WL_ATTR_DIRECTORY == FILE_ATTRIBUTE_DIRECTORY &&
+    WL_ATTR_LINK == FILE_ATTRIBUTE_REPARSE_POINT, "Windows file attributes");
 #undef launchLock
 #undef launchUnlock
 #undef launchCloseHandle
 #undef launchQuote
-#undef launchWide
 #undef launchWipe
 #undef launchDup
 #undef launchDupTo
@@ -255,50 +234,10 @@ struct __btrc_windows_launch_owner_t {
     OVERLAPPED operations[WL_STREAMS];
 };
 
-static uint32_t launchStage(int reason) {
-    switch (reason) {
-        case WL_STDIO: return BTRC_WOS_STAGE_STDIO;
-        case WL_ASSIGN: return BTRC_WOS_STAGE_ASSIGN;
-        case WL_RESUME: return BTRC_WOS_STAGE_RESUME;
-        case WL_JOB: return BTRC_WOS_STAGE_JOB;
-        case WL_TERMINATE: return BTRC_WOS_STAGE_TERMINATE;
-        default: return BTRC_WOS_STAGE_WAIT;
-    }
-}
-
 static int launchFail(void *error, int reason) {
-    switch (reason) {
-        case WL_BAD_ARGUMENT:
-            return btrc_wos_fail(error, BTRC_WOS_STAGE_VALIDATION, BTRC_WOS_DOMAIN_VALIDATION, BTRC_WOS_REASON_ARGUMENT);
-        case WL_ALLOCATION:
-            return btrc_wos_fail(error, BTRC_WOS_STAGE_ALLOCATION, BTRC_WOS_DOMAIN_WIN32, ERROR_NOT_ENOUGH_MEMORY);
-        case WL_BAD_ROOT:
-            return btrc_wos_fail(error, BTRC_WOS_STAGE_DIRECTORY, BTRC_WOS_DOMAIN_VALIDATION, BTRC_WOS_REASON_ARGUMENT);
-        case WL_REDIRECT:
-            return btrc_wos_fail(error, BTRC_WOS_STAGE_STDIO, BTRC_WOS_DOMAIN_REFUSAL, ERROR_OPEN_FAILED);
-        case WL_RESTORE:
-            if (error != NULL) ((__btrc_windows_launch_error_t *)error)->ownership_state = 2;
-            return btrc_wos_fail(error, BTRC_WOS_STAGE_STDIO, BTRC_WOS_DOMAIN_REFUSAL, ERROR_INVALID_HANDLE);
-        case WL_BAD_LIST:
-            return btrc_wos_fail(error, BTRC_WOS_STAGE_ATTRIBUTES, BTRC_WOS_DOMAIN_VALIDATION, BTRC_WOS_REASON_ARGUMENT);
-        case WL_LIST_MEMORY:
-            return btrc_wos_fail(error, BTRC_WOS_STAGE_ATTRIBUTES, BTRC_WOS_DOMAIN_WIN32, ERROR_NOT_ENOUGH_MEMORY);
-        case WL_ATTRIBUTES: return btrc_wos_win32(error, BTRC_WOS_STAGE_ATTRIBUTES);
-        case WL_CREATE: {
-            DWORD code = GetLastError();
-            uint32_t stage = BTRC_WOS_STAGE_CREATE;
-            if (code == ERROR_DIRECTORY) stage = BTRC_WOS_STAGE_DIRECTORY;
-            else if (code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND) stage = BTRC_WOS_STAGE_NOT_FOUND;
-            else if (code == ERROR_BAD_EXE_FORMAT || code == ERROR_EXE_MACHINE_TYPE_MISMATCH) stage = BTRC_WOS_STAGE_REFUSED;
-            return btrc_wos_fail(error, stage, BTRC_WOS_DOMAIN_WIN32, (uint32_t)code);
-        }
-        case WL_REAP_TIMEOUT:
-            return btrc_wos_fail(error, BTRC_WOS_STAGE_WAIT, BTRC_WOS_DOMAIN_WIN32, ERROR_TIMEOUT);
-        case WL_CLOSE_TIMEOUT:
-            return btrc_wos_fail(error, BTRC_WOS_STAGE_TERMINATE, BTRC_WOS_DOMAIN_WIN32, WAIT_TIMEOUT);
-        default:
-            return btrc_wos_win32(error, launchStage(reason));
-    }
+    WosFailure failure = launchDiagnostic(reason, GetLastError());
+    if (reason == WL_RESTORE) storageOwnership(error, 2);
+    return wosPublish(error, failure);
 }
 
 /* ---- Bounded daemon bootstrap transport -------------------------------- */
@@ -335,6 +274,8 @@ static int bootstrapDropPipe(__btrc_windows_supervisor_owner *owner, bool reply,
 static uint32_t bootstrapHeld(const __btrc_windows_launch_error_t *error);
 static int bootstrapStopService(__btrc_windows_supervisor_owner *owner, uint64_t deadline, __btrc_windows_launch_error_t *error);
 static int bootstrapReleaseService(__btrc_windows_supervisor_owner *owner, __btrc_windows_launch_error_t *error);
+struct BootstrapSupervisor;
+static struct BootstrapSupervisor bootstrapView(void *owner);
 static int bootstrapAdmission(__btrc_windows_supervisor_owner *owner, void *error);
 static int bootstrapMessage(__btrc_windows_supervisor_owner *owner, btrc_wos_bootstrap_message *message, void *error);
 static int bootstrapCloseRecord(__btrc_windows_supervisor_owner *owner, __btrc_windows_launch_error_t *error);
@@ -376,56 +317,12 @@ static WosBootstrap *bootstrapFlow(btrc_wos_bootstrap_pipe *pipe) {
 }
 
 static int bootstrapError(void *raw, int reason, uint32_t ownership, const void *frame) {
-    __btrc_windows_launch_error_t *error = raw;
     const btrc_daemon_frame *peer = frame;
-    uint32_t stage = BTRC_WOS_STAGE_PIPE, domain = BTRC_WOS_DOMAIN_WIN32;
-    uint32_t code = GetLastError();
-    switch (reason) {
-        case BOOT_INVALID:
-            stage = BTRC_WOS_STAGE_VALIDATION;
-            domain = BTRC_WOS_DOMAIN_VALIDATION;
-            code = BTRC_WOS_REASON_ARGUMENT;
-            break;
-        case BOOT_REJECTED:
-            domain = BTRC_WOS_DOMAIN_REFUSAL;
-            code = ERROR_INVALID_DATA;
-            break;
-        case BOOT_PEER_ERROR:
-            stage = peer->stage;
-            domain = peer->domain;
-            code = peer->native_code;
-            break;
-        case BOOT_NO_MEMORY: stage = BTRC_WOS_STAGE_ALLOCATION; code = ERROR_NOT_ENOUGH_MEMORY; break;
-        case BOOT_POISONED: code = ERROR_INVALID_HANDLE; break;
-        case BOOT_STATE: code = ERROR_INVALID_STATE; break;
-        case BOOT_TIMEOUT: stage = BTRC_WOS_STAGE_WAIT; code = ERROR_TIMEOUT; break;
-        case BOOT_WAIT_ERROR: stage = BTRC_WOS_STAGE_WAIT; break;
-        case BOOT_EOF: code = ERROR_BROKEN_PIPE; break;
-        case BOOT_WRITE_FAULT: code = ERROR_WRITE_FAULT; break;
-        case BOOT_BAD_NAME:
-            stage = BTRC_WOS_STAGE_VALIDATION; domain = BTRC_WOS_DOMAIN_REFUSAL; code = ERROR_INVALID_NAME;
-            break;
-        case BOOT_BAD_HANDLE:
-        case BOOT_BAD_STREAM:
-            stage = reason == BOOT_BAD_HANDLE ? BTRC_WOS_STAGE_VALIDATION : BTRC_WOS_STAGE_STDIO;
-            domain = BTRC_WOS_DOMAIN_REFUSAL; code = ERROR_INVALID_HANDLE;
-            break;
-        case BOOT_ATTRIBUTES: stage = BTRC_WOS_STAGE_ATTRIBUTES; break;
-        case BOOT_NAME_OVERFLOW: code = ERROR_BUFFER_OVERFLOW; break;
-        case BOOT_UNTRUSTED: domain = BTRC_WOS_DOMAIN_REFUSAL; code = ERROR_ACCESS_DENIED; break;
-        case BOOT_RELEASE: domain = BTRC_WOS_DOMAIN_REFUSAL; code = ERROR_INVALID_HANDLE; break;
-        case BOOT_BAD_START:
-            stage = BTRC_WOS_STAGE_VALIDATION; domain = BTRC_WOS_DOMAIN_REFUSAL; code = ERROR_INVALID_DATA;
-            break;
-        case BOOT_LATE: code = ERROR_TIMEOUT; break;
-        case BOOT_SMALL:
-            stage = BTRC_WOS_STAGE_CAPACITY; domain = BTRC_WOS_DOMAIN_VALIDATION; code = BTRC_WOS_REASON_ARGUMENT;
-            break;
-        case BOOT_PIPE_ERROR: break;
-    }
-    btrc_wos_fail(error, stage, domain, code);
-    if (error != NULL) error->ownership_state = ownership;
-    return -1;
+    WosFailure failure = reason == BOOT_PEER_ERROR
+        ? wosFailure(peer->stage, peer->domain, peer->native_code)
+        : bootstrapDiagnostic(reason, GetLastError());
+    storageOwnership(raw, ownership);
+    return wosPublish(raw, failure);
 }
 
 static int bootstrapPost(void *endpoint, bool reading, unsigned char *bytes, unsigned int length,
@@ -680,14 +577,10 @@ struct __btrc_windows_supervisor_owner {
     int closing, poisoned;
 };
 
-static int btrc_wos_supervisor_deadline(uint64_t timeout, uint64_t *deadline,
-        __btrc_windows_launch_error_t *error) {
-    uint64_t end = wos_deadline(GetTickCount64(), timeout);
-    if (end == 0)
-        return btrc_wos_fail(error, BTRC_WOS_STAGE_VALIDATION,
-            BTRC_WOS_DOMAIN_VALIDATION, BTRC_WOS_REASON_ARGUMENT);
-    *deadline = end;
-    return 0;
+static BootstrapSupervisor bootstrapView(void *raw) {
+    __btrc_windows_supervisor_owner *owner = raw;
+    return (BootstrapSupervisor){&owner->handshake, &owner->startup, &owner->deadline,
+        &owner->startup.frame.remaining_startup_ms, &owner->closing, &owner->poisoned};
 }
 
 static int bootstrapDropPipe(__btrc_windows_supervisor_owner *owner, bool reply,
@@ -698,6 +591,7 @@ static int bootstrapDropPipe(__btrc_windows_supervisor_owner *owner, bool reply,
 static uint32_t bootstrapHeld(const __btrc_windows_launch_error_t *error) { return error->ownership_state; }
 
 static int bootstrapAdmission(__btrc_windows_supervisor_owner *owner, void *error) {
+    launchDiagnosticsInit(&owner->diagnostics);
     return btrc_wos_bootstrap_admit(&owner->request, &owner->reply, error);
 }
 
@@ -705,42 +599,13 @@ static int bootstrapMessage(__btrc_windows_supervisor_owner *owner, btrc_wos_boo
     return btrc_wos_bootstrap_receive(owner->request, &owner->handshake, message, owner->deadline, error);
 }
 
-static int btrc_wos_supervisor_release(__btrc_windows_supervisor_owner **slot,
-        uint64_t deadline, __btrc_windows_launch_error_t *error) {
-    __btrc_windows_supervisor_owner *owner = *slot;
-    owner->closing = 1;
-    __btrc_windows_launch_error_t cleanup = {0};
-    if (bootstrapShutdown(owner, &owner->handshake, &owner->poisoned, deadline, error, &cleanup) != 0) return -1;
-    SecureZeroMemory(owner, sizeof(*owner));
-    free(owner);
-    *slot = NULL;
-    return 0;
-}
-
 int __btrc_windows_supervisor_accept(uint64_t startup_timeout_ms,
         __btrc_windows_supervisor_owner **out, __btrc_windows_launch_error_t *error) {
-    btrc_wos_clear(error);
-    if (out != NULL) *out = NULL;
-    uint64_t deadline = 0;
-    if (out == NULL)
-        return btrc_wos_fail(error, BTRC_WOS_STAGE_VALIDATION,
-            BTRC_WOS_DOMAIN_VALIDATION, BTRC_WOS_REASON_ARGUMENT);
-    if (btrc_wos_supervisor_deadline(startup_timeout_ms, &deadline, error) != 0) return -1;
-    __btrc_windows_supervisor_owner *owner = calloc(1, sizeof(*owner));
-    if (owner == NULL)
-        return btrc_wos_fail(error, BTRC_WOS_STAGE_ALLOCATION,
-            BTRC_WOS_DOMAIN_WIN32, ERROR_NOT_ENOUGH_MEMORY);
-    owner->deadline = deadline;
-    launchDiagnosticsInit(&owner->diagnostics);
-    int status = bootstrapAccept(owner, &owner->handshake, BTRC_DAEMON_SUPERVISOR, &owner->startup,
-        &owner->deadline, &owner->startup.frame.remaining_startup_ms, error);
-    if (status != 0) {
-        __btrc_windows_launch_error_t cleanup;
-        btrc_wos_clear(&cleanup);
-        if (btrc_wos_supervisor_release(&owner, deadline, &cleanup) != 0 && error != NULL)
-            error->ownership_state = cleanup.ownership_state;
-    }
-    *out = owner;
+    __btrc_windows_launch_error_t rollback = {0}, cleanup = {0};
+    void *owner = NULL;
+    int status = bootstrapOpenSupervisor(out == NULL ? NULL : &owner, sizeof(**out),
+        BTRC_DAEMON_SUPERVISOR, startup_timeout_ms, error, &rollback, &cleanup);
+    if (out != NULL) *out = owner;
     return status;
 }
 
@@ -758,14 +623,11 @@ int __btrc_windows_supervisor_copy_startup(__btrc_windows_supervisor_owner *owne
 
 int __btrc_windows_supervisor_close(__btrc_windows_supervisor_owner **owner,
         uint64_t timeout_ms, __btrc_windows_launch_error_t *error) {
-    btrc_wos_clear(error);
-    if (owner == NULL || *owner == NULL) return 0;
-    uint64_t deadline = 0;
-    if (btrc_wos_supervisor_deadline(timeout_ms, &deadline, error) != 0) {
-        if (error != NULL) error->ownership_state = (*owner)->poisoned ? 2 : 1;
-        return -1;
-    }
-    return btrc_wos_supervisor_release(owner, deadline, error);
+    __btrc_windows_launch_error_t cleanup = {0};
+    int status = bootstrapCloseSupervisor(owner == NULL ? NULL : *owner,
+        sizeof(**owner), timeout_ms, error, &cleanup);
+    if (status == 0 && owner != NULL) *owner = NULL;
+    return status;
 }
 
 /* ---- Held daemon log and control files --------------------------------- */
@@ -773,7 +635,9 @@ int __btrc_windows_supervisor_close(__btrc_windows_supervisor_owner **owner,
 static int storageError(void *error, int reason, int status, uint32_t ownership);
 static bool storageDeleteRefused(int status);
 static bool storageSurrogate(long long tag);
-static int storagePathHandle(void *parent, const char *name, int mode, void **output, void *error);
+struct WosOpenMode;
+static int storageNativeOpen(void *parent, const char *name, struct WosOpenMode plan,
+    void *descriptor, void **output, void *error);
 static int storageCloneHandle(void *source, void **output, void *error);
 static int storageNativeIdentity(void *handle, uint64_t *volume, unsigned char *id, void *error);
 #include "WindowsStoragePolicy.generated.h"
@@ -795,11 +659,7 @@ static WosStorage *storageOwner(__btrc_windows_daemon_file_owner *file) {
 }
 
 static int btrc_wos_daemon_file_error(__btrc_windows_launch_error_t *error, int status, NTSTATUS native) {
-    if (native != 0)
-        return btrc_wos_fail(error, BTRC_WOS_STAGE_DIRECTORY, BTRC_WOS_DOMAIN_NTSTATUS, (uint32_t)native);
-    return btrc_wos_fail(error, BTRC_WOS_STAGE_DIRECTORY,
-        status > 0 ? BTRC_WOS_DOMAIN_WIN32 : BTRC_WOS_DOMAIN_VALIDATION,
-        status > 0 ? (uint32_t)status : BTRC_WOS_REASON_ARGUMENT);
+    return wosPublish(error, storageStatus(status, (uint32_t)native));
 }
 
 static void storageOwnership(void *raw, uint32_t ownership) {
@@ -808,25 +668,9 @@ static void storageOwnership(void *raw, uint32_t ownership) {
 }
 
 static int storageError(void *error, int reason, int status, uint32_t ownership) {
+    WosFailure failure = storageDiagnostic(reason, status, GetLastError());
     storageOwnership(error, ownership);
-    switch (reason) {
-        case WS_NATIVE: return btrc_wos_daemon_file_error(error, status, 0);
-        case WS_LAST_ERROR: return btrc_wos_win32(error, BTRC_WOS_STAGE_DIRECTORY);
-        case WS_INVALID: return btrc_wos_daemon_file_error(error, BTRC_WIN_STATUS_INVALID, 0);
-        case WS_NO_MEMORY: return btrc_wos_daemon_file_error(error, ERROR_NOT_ENOUGH_MEMORY, 0);
-        case WS_ALLOCATION: return launchFail(error, WL_ALLOCATION);
-        case WS_POISONED: return btrc_wos_daemon_file_error(error, ERROR_INVALID_HANDLE, 0);
-        case WS_SMALL: return btrc_wos_daemon_file_error(error, ERROR_INSUFFICIENT_BUFFER, 0);
-        case WS_MISMATCH: return btrc_wos_daemon_file_error(error, ERROR_FILE_INVALID, 0);
-        case WS_DELETED: return btrc_wos_daemon_file_error(error, ERROR_DELETE_PENDING, 0);
-        case WS_CLOSED: status = ERROR_INVALID_HANDLE; break;
-        case WS_DISPOSED: status = ERROR_DELETE_PENDING; break;
-        case WS_INACCESSIBLE: status = ERROR_CANT_ACCESS_FILE; break;
-        case WS_CHANGED: status = ERROR_FILE_INVALID; break;
-        case WS_DENIED: status = ERROR_ACCESS_DENIED; break;
-        case WS_UNSUPPORTED: status = ERROR_NOT_SUPPORTED; break;
-    }
-    return btrc_wos_fail(error, BTRC_WOS_STAGE_DIRECTORY, BTRC_WOS_DOMAIN_REFUSAL, (uint32_t)status);
+    return wosPublish(error, failure);
 }
 
 static bool storageSurrogate(long long tag) {
@@ -852,43 +696,24 @@ static int storageNativeIdentity(void *handle, uint64_t *volume, unsigned char *
     return 0;
 }
 
-static int storagePathHandle(void *parent, const char *name, int mode, void **output, void *error) {
-    void *descriptor = NULL;
-    if (mode == WS_LOG || mode == WS_CREATE || mode == WS_MKDIR) {
-        int secured = btrcWinPrivateDescriptor(mode == WS_MKDIR, &descriptor);
-        if (secured != 0) {
-            free(descriptor);
-            return btrc_wos_daemon_file_error(error, secured, 0);
-        }
-    }
+_Static_assert(WS_READ_DATA == FILE_READ_DATA && WS_READ_DATA == FILE_LIST_DIRECTORY &&
+    WS_WRITE_DATA == FILE_WRITE_DATA && WS_APPEND_DATA == FILE_APPEND_DATA &&
+    WS_TRAVERSE == FILE_TRAVERSE && WS_DELETE == DELETE, "daemon access rights ABI");
+_Static_assert(WS_OPEN_EXISTING == FILE_OPEN && WS_CREATE_NEW == FILE_CREATE &&
+    WS_OPEN_OR_CREATE == FILE_OPEN_IF && WS_ANY_SHAPE == BTRC_WIN_SHAPE_ANY &&
+    WS_DIRECTORY_SHAPE == BTRC_WIN_SHAPE_DIRECTORY && WS_FILE_SHAPE == BTRC_WIN_SHAPE_FILE,
+    "daemon open disposition ABI");
+
+static int storageNativeOpen(void *parent, const char *name, WosOpenMode plan,
+        void *descriptor, void **output, void *error) {
     BtrcWinFileOpen policy = {
-        FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE,
-        FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_OPEN, BTRC_WIN_SHAPE_ANY, descriptor
+        FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE | (ACCESS_MASK)plan.rights,
+        FILE_SHARE_READ | (plan.shareWrites ? FILE_SHARE_WRITE : 0),
+        (ULONG)plan.disposition, plan.shape, descriptor
     };
-    if (mode == WS_ANCESTOR || mode == WS_MKDIR || mode == WS_DIRECTORY) {
-        policy.access |= FILE_TRAVERSE;
-        if (mode != WS_ANCESTOR) policy.access |= FILE_LIST_DIRECTORY;
-        if (mode == WS_MKDIR) policy.disposition = FILE_OPEN_IF;
-        policy.shape = BTRC_WIN_SHAPE_DIRECTORY;
-    } else if (mode != WS_PROBE) {
-        policy.shape = BTRC_WIN_SHAPE_FILE;
-        if (mode == WS_LOG) {
-            policy.access |= FILE_APPEND_DATA;
-            policy.disposition = FILE_OPEN_IF;
-        } else {
-            policy.access |= FILE_READ_DATA;
-            policy.share = FILE_SHARE_READ;
-            if (mode == WS_CREATE || mode == WS_REMOVE) policy.access |= DELETE;
-            if (mode == WS_CREATE) {
-                policy.access |= FILE_WRITE_DATA;
-                policy.disposition = FILE_CREATE;
-            }
-        }
-    }
     NTSTATUS native = 0;
     int opened = parent == NULL ? btrcWinOpenPathOptions(name, &policy, output)
         : btrcWinOpenAtOptions(parent, name, &policy, output, &native);
-    free(descriptor);
     return opened == 0 ? 0 : btrc_wos_daemon_file_error(error, opened, native);
 }
 
@@ -901,63 +726,40 @@ int __btrc_windows_daemon_file_close(__btrc_windows_daemon_file_owner **slot,
     return status;
 }
 
-static int btrc_wos_daemon_file_open(const unsigned char *path, size_t size, uint32_t access,
+static int storageRequestABI(int kind, __btrc_windows_daemon_file_owner *directory,
+        const unsigned char *path, size_t size, uint32_t access, const WosEntry *expected,
         __btrc_windows_daemon_file_owner **out, __btrc_windows_launch_error_t *error) {
     btrc_wos_clear(error);
-    if (out != NULL) *out = NULL;
-    btrc_daemon_text text = { path, size };
-    if (out == NULL || size == 0 || access > WS_MKDIR || !btrc_daemon_text_valid(text))
-        return launchFail(error, WL_BAD_ARGUMENT);
     WosStorage *result = NULL;
-    int status = storageOpen(NULL, path, size, access, NULL, &result, error);
-    *out = (__btrc_windows_daemon_file_owner *)result;
+    int status = storageRequest(kind, storageOwner(directory), path, size, access, expected,
+        out == NULL ? NULL : &result, error);
+    if (out != NULL) *out = (__btrc_windows_daemon_file_owner *)result;
     return status;
 }
 
 int __btrc_windows_daemon_log_open(const unsigned char *path, size_t size,
         __btrc_windows_daemon_file_owner **out, __btrc_windows_launch_error_t *error) {
-    return btrc_wos_daemon_file_open(path, size, WS_LOG, out, error);
+    return storageRequestABI(WS_LOG_PATH, NULL, path, size, 0, NULL, out, error);
 }
 
 int __btrc_windows_daemon_control_open(const unsigned char *path, size_t size, uint32_t access,
         __btrc_windows_daemon_file_owner **out, __btrc_windows_launch_error_t *error) {
-    if (access > BTRC_WOS_CONTROL_REMOVE) {
-        btrc_wos_clear(error);
-        if (out != NULL) *out = NULL;
-        return btrc_wos_daemon_file_error(error, BTRC_WIN_STATUS_INVALID, 0);
-    }
-    return btrc_wos_daemon_file_open(path, size, access, out, error);
+    return storageRequestABI(WS_CONTROL_PATH, NULL, path, size, access, NULL, out, error);
 }
 
 int __btrc_windows_daemon_control_open_at(__btrc_windows_daemon_file_owner *directory,
         const unsigned char *name, size_t size, uint32_t access,
         const __btrc_windows_daemon_directory_entry *expected,
         __btrc_windows_daemon_file_owner **out, __btrc_windows_launch_error_t *error) {
-    btrc_wos_clear(error);
-    if (out != NULL) *out = NULL;
-    btrc_daemon_text text = { name, size };
-    if (out == NULL || size == 0 || access > BTRC_WOS_CONTROL_REMOVE || !btrc_daemon_text_valid(text)
-            || (expected != NULL && (access == BTRC_WOS_CONTROL_CREATE || expected->present != 1 || expected->kind != 0)))
-        return btrc_wos_daemon_file_error(error, BTRC_WIN_STATUS_INVALID, 0);
-    if (directory == NULL) return storageError(error, WS_INVALID, 0, 0);
     WosEntry match;
     if (expected != NULL) memcpy(&match, expected, sizeof(match));
-    WosStorage *result = NULL;
-    int status = storageOpen(storageOwner(directory), name, size, access, expected == NULL ? NULL : &match,
-        &result, error);
-    *out = (__btrc_windows_daemon_file_owner *)result;
-    return status;
+    return storageRequestABI(WS_CONTROL_CHILD, directory, name, size, access,
+        expected == NULL ? NULL : &match, out, error);
 }
 
 int __btrc_windows_daemon_directory_open(const unsigned char *path, size_t size, uint32_t create,
         __btrc_windows_daemon_file_owner **out, __btrc_windows_launch_error_t *error) {
-    if (create > 1) {
-        btrc_wos_clear(error);
-        if (out != NULL) *out = NULL;
-        return btrc_wos_daemon_file_error(error, BTRC_WIN_STATUS_INVALID, 0);
-    }
-    return btrc_wos_daemon_file_open(path, size,
-        create ? WS_MKDIR : WS_DIRECTORY, out, error);
+    return storageRequestABI(WS_DIRECTORY_PATH, NULL, path, size, create, NULL, out, error);
 }
 
 int __btrc_windows_daemon_directory_path(__btrc_windows_daemon_file_owner *directory,
@@ -1017,44 +819,13 @@ int __btrc_windows_daemon_record_open(const unsigned char *path, size_t size,
         const unsigned char token[16], uint32_t supervisor_pid,
         __btrc_windows_daemon_file_owner **out, __btrc_windows_launch_error_t *error) {
     btrc_wos_clear(error);
-    if (out != NULL) *out = NULL;
-    if (out == NULL || token == NULL || !daemonValidPid(supervisor_pid))
-        return btrc_wos_fail(error, BTRC_WOS_STAGE_VALIDATION, BTRC_WOS_DOMAIN_VALIDATION, BTRC_WOS_REASON_ARGUMENT);
-    __btrc_windows_daemon_file_owner *file = NULL;
-    if (__btrc_windows_daemon_control_open(path, size, BTRC_WOS_CONTROL_READ, &file, error) != 0) { *out = file; return -1; }
-    unsigned char expected[80];
-    size_t length = daemonRecord(expected, sizeof(expected), token, supervisor_pid);
-    unsigned char received[sizeof(expected)];
-    size_t got = 0;
-    int status = 0;
-    if (length == 0)
-        status = btrc_wos_fail(error, BTRC_WOS_STAGE_DIRECTORY, BTRC_WOS_DOMAIN_REFUSAL, ERROR_INVALID_DATA);
-    if (status == 0 && __btrc_windows_daemon_file_read(file, 0, received, sizeof(received), &got, error) != 0)
-        status = -1;
-    else if (status == 0 && (got != length || memcmp(received, expected, length) != 0))
-        status = btrc_wos_fail(error, BTRC_WOS_STAGE_DIRECTORY, BTRC_WOS_DOMAIN_REFUSAL, ERROR_INVALID_DATA);
-    SecureZeroMemory(expected, sizeof(expected));
-    SecureZeroMemory(received, sizeof(received));
-    if (status != 0) {
-        __btrc_windows_launch_error_t cleanup;
-        int closed = __btrc_windows_daemon_file_close(&file, &cleanup);
-        if (error != NULL) error->ownership_state = closed == 0 ? 0 : cleanup.ownership_state;
-    }
-    *out = file;
+    WosStorage *result = NULL;
+    int status = storageOpenRecord(path, size, token, supervisor_pid, out == NULL ? NULL : &result, error);
+    if (out != NULL) *out = (__btrc_windows_daemon_file_owner *)result;
     return status;
 }
 
 /* ---- Wide strings ------------------------------------------------------ */
-
-static wchar_t *btrc_wos_widen(const char *text, __btrc_windows_launch_error_t *error) {
-    unsigned short *result = NULL;
-    int status = wos_widen(text, &result);
-    if (status == BTRC_WOS_REASON_UTF8)
-        btrc_wos_fail(error, BTRC_WOS_STAGE_UTF, BTRC_WOS_DOMAIN_VALIDATION, BTRC_WOS_REASON_UTF8);
-    else if (status != 0)
-        btrc_wos_fail(error, BTRC_WOS_STAGE_ALLOCATION, BTRC_WOS_DOMAIN_WIN32, ERROR_NOT_ENOUGH_MEMORY);
-    return (wchar_t *)result;
-}
 
 static wchar_t *btrc_wos_full_path(const wchar_t *path) {
     LaunchPath result = launchAbsolute(path);
@@ -1066,10 +837,7 @@ static wchar_t *btrc_wos_full_path(const wchar_t *path) {
 
 static int btrc_wos_environment_result(int reason, uint32_t stage, __btrc_windows_launch_error_t *error) {
     if (reason == 0) return 0;
-    if (reason < 0)
-        return btrc_wos_fail(error, BTRC_WOS_STAGE_ALLOCATION, BTRC_WOS_DOMAIN_WIN32, ERROR_NOT_ENOUGH_MEMORY);
-    if (reason == BTRC_WOS_REASON_UTF8) stage = BTRC_WOS_STAGE_UTF;
-    return btrc_wos_fail(error, stage, BTRC_WOS_DOMAIN_VALIDATION, (uint32_t)reason);
+    return wosPublish(error, wosEnvironmentDiagnostic(stage, reason));
 }
 
 static int btrc_wos_environment_build(const __btrc_windows_launch_options_t *options,
@@ -1094,86 +862,23 @@ static int launchReadImage(HANDLE file, uint64_t offset, unsigned char *buffer, 
     return ReadFile(file, buffer, count, &transferred, &position) && transferred == count ? 0 : -1;
 }
 
-/* Keep the file and all positioned reads local to this provider. */
-static int btrc_wos_validate_image(HANDLE file, USHORT native_machine,
-        __btrc_windows_launch_error_t *error) {
-    LARGE_INTEGER size;
-    if (!GetFileSizeEx(file, &size)) return btrc_wos_win32(error, BTRC_WOS_STAGE_REFUSED);
-    int reason = launchImageReason(file, (uint64_t)size.QuadPart, native_machine, BTRC_WOS_REASON_NOT_IMAGE);
-    if (reason == 0) return 0;
-    return btrc_wos_fail(error, reason < 0 ? BTRC_WOS_STAGE_UNSUPPORTED : BTRC_WOS_STAGE_REFUSED,
-        BTRC_WOS_DOMAIN_REFUSAL, (uint32_t)(reason < 0 ? -reason : reason));
-}
-
-/* 1 when the candidate exists and validates, 0 when it is absent (so the
- * search continues), -1 when it exists but is refused. */
-static int launchProbe(const wchar_t *candidate, USHORT native_machine,
-        __btrc_windows_launch_error_t *error) {
-    DWORD attributes = GetFileAttributesW(candidate);
-    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
-        return 0;
-    if (wos_batch(candidate, L".bat", L".cmd")) {
-        btrc_wos_fail(error, BTRC_WOS_STAGE_REFUSED, BTRC_WOS_DOMAIN_REFUSAL,
-            BTRC_WOS_REASON_BATCH);
-        return -1;
-    }
-    /* An application-execution alias is a reparse point, not an image; it is
-     * inspected before anything follows it. */
-    if ((attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
-        HANDLE link = CreateFileW(candidate, FILE_READ_ATTRIBUTES,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
-            FILE_FLAG_OPEN_REPARSE_POINT, NULL);
-        if (link == INVALID_HANDLE_VALUE) {
-            btrc_wos_win32(error, BTRC_WOS_STAGE_REFUSED);
-            return -1;
-        }
-        FILE_ATTRIBUTE_TAG_INFO tag;
-        BOOL tagged = GetFileInformationByHandleEx(link, FileAttributeTagInfo, &tag, sizeof(tag));
-        DWORD tag_error = GetLastError();
-        CloseHandle(link);
-        if (!tagged) {
-            btrc_wos_fail(error, BTRC_WOS_STAGE_REFUSED, BTRC_WOS_DOMAIN_WIN32, (uint32_t)tag_error);
-            return -1;
-        }
-        if ((tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0
-                && tag.ReparseTag == BTRC_WOS_REPARSE_APPEXECLINK) {
-            btrc_wos_fail(error, BTRC_WOS_STAGE_REFUSED, BTRC_WOS_DOMAIN_REFUSAL,
-                BTRC_WOS_REASON_ALIAS);
-            return -1;
-        }
-    }
-    HANDLE file = CreateFileW(candidate, GENERIC_READ,
+static HANDLE launchImageOpen(const wchar_t *path, bool inspect_link) {
+    HANDLE handle = CreateFileW(path, inspect_link ? FILE_READ_ATTRIBUTES : GENERIC_READ,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
-        FILE_ATTRIBUTE_NORMAL, NULL);
-    if (file == INVALID_HANDLE_VALUE) {
-        btrc_wos_win32(error, BTRC_WOS_STAGE_REFUSED);
-        return -1;
-    }
-    int validated = btrc_wos_validate_image(file, native_machine, error);
-    CloseHandle(file);
-    return validated == 0 ? 1 : -1;
+        inspect_link ? FILE_FLAG_OPEN_REPARSE_POINT : FILE_ATTRIBUTE_NORMAL, NULL);
+    return handle == INVALID_HANDLE_VALUE ? NULL : handle;
 }
 
-static int launchPathError(void *error, int reason, unsigned int code) {
-    uint32_t stage = BTRC_WOS_STAGE_STDIO;
-    switch (reason) {
-        case WL_LOCATION: stage = BTRC_WOS_STAGE_DIRECTORY; break;
-        case WL_RESOLUTION: stage = BTRC_WOS_STAGE_NOT_FOUND; break;
-        case WL_MACHINE: stage = BTRC_WOS_STAGE_UNSUPPORTED; break;
-        case WL_DRIVE: return btrc_wos_fail(error, BTRC_WOS_STAGE_VALIDATION,
-            BTRC_WOS_DOMAIN_VALIDATION, BTRC_WOS_REASON_DRIVE_RELATIVE);
-        case WL_NOT_FOUND: stage = BTRC_WOS_STAGE_NOT_FOUND; code = ERROR_FILE_NOT_FOUND; break;
-        case WL_PIPE_BUSY: code = ERROR_PIPE_BUSY; break;
-        case WL_PIPE_PEER: code = ERROR_PIPE_CONNECTED; break;
-        case WL_PIPE_OPEN: break;
-    }
-    return btrc_wos_fail(error, stage, BTRC_WOS_DOMAIN_WIN32, code);
+static int launchImageAlias(HANDLE link) {
+    FILE_ATTRIBUTE_TAG_INFO tag;
+    if (!GetFileInformationByHandleEx(link, FileAttributeTagInfo, &tag, sizeof(tag))) return -1;
+    return (tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 &&
+        tag.ReparseTag == BTRC_WOS_REPARSE_APPEXECLINK;
 }
 
-static unsigned int launchDirectoryStatus(const wchar_t *path) {
-    DWORD attributes = GetFileAttributesW(path);
-    if (attributes == INVALID_FILE_ATTRIBUTES) return GetLastError();
-    return (attributes & FILE_ATTRIBUTE_DIRECTORY) ? 0 : ERROR_DIRECTORY;
+static long long launchImageBytes(HANDLE file) {
+    LARGE_INTEGER size;
+    return GetFileSizeEx(file, &size) ? size.QuadPart : -1;
 }
 
 /* The parent uses overlapped transfers and the child uses synchronous I/O. */
@@ -1195,10 +900,6 @@ static HANDLE launchPipeClient(const wchar_t *name, bool reading) {
         reading ? (GENERIC_WRITE | FILE_READ_ATTRIBUTES) : (GENERIC_READ | FILE_WRITE_ATTRIBUTES),
         0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     return pipe == INVALID_HANDLE_VALUE ? NULL : pipe;
-}
-
-static bool launchRetryPipe(unsigned int code) {
-    return code == ERROR_ACCESS_DENIED || code == ERROR_PIPE_BUSY;
 }
 
 /* Opens a NUL device handle the launch owns, readable or writable. */
@@ -1702,26 +1403,10 @@ struct btrc_wos_transfer {
     btrc_wos_bootstrap_pipe *request, *reply, *child_request, *child_reply;
 };
 
-static int transferFault(void *raw, int reason, uint32_t code, uint32_t ownership) {
-    __btrc_windows_launch_error_t *error = raw;
-    uint32_t stage = BTRC_WOS_STAGE_WAIT, domain = BTRC_WOS_DOMAIN_WIN32;
-    switch (reason) {
-        case WT_INVALID:
-            stage = BTRC_WOS_STAGE_VALIDATION;
-            domain = BTRC_WOS_DOMAIN_REFUSAL;
-            code = ERROR_INVALID_STATE;
-            break;
-        case WT_CLOSE:
-            btrc_wos_clear(error);
-            stage = BTRC_WOS_STAGE_CREATE;
-            break;
-        case WT_TERMINATE: stage = BTRC_WOS_STAGE_TERMINATE; break;
-        case WT_TIMEOUT: code = ERROR_TIMEOUT; break;
-        case WT_RESUME: stage = BTRC_WOS_STAGE_RESUME; break;
-        case WT_JOB: stage = BTRC_WOS_STAGE_JOB; break;
-    }
+static int transferFault(void *error, int reason, uint32_t code, uint32_t ownership) {
+    if (reason == WT_CLOSE) btrc_wos_clear(error);
     storageOwnership(error, ownership);
-    return btrc_wos_fail(error, stage, domain, code);
+    return wosPublish(error, transferDiagnostic(reason, code));
 }
 
 static bool transferCommitJob(void *job) {
@@ -1785,35 +1470,12 @@ int btrc_wos_transfer_close(btrc_wos_transfer **slot, uint64_t deadline,
     return 0;
 }
 
-/* Match the still-suspended child's actual image to the held, hashed file.
- * Filename equality alone would not establish identity after path replacement. */
-static int transferImage(WosTransfer *owner, void *verified, void *error) {
-    wchar_t *path = calloc(32768, sizeof(*path));
-    if (path == NULL)
-        return btrc_wos_fail(error, BTRC_WOS_STAGE_ALLOCATION, BTRC_WOS_DOMAIN_WIN32, ERROR_NOT_ENOUGH_MEMORY);
-    DWORD units = 32768;
-    if (!QueryFullProcessImageNameW(owner->process, 0, path, &units)) {
-        DWORD failure = GetLastError(); free(path);
-        return btrc_wos_fail(error, BTRC_WOS_STAGE_REFUSED, BTRC_WOS_DOMAIN_WIN32, failure);
-    }
-    owner->observedImage = CreateFileW(path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
+static HANDLE transferObserve(HANDLE process, wchar_t *path, size_t capacity) {
+    DWORD units = (DWORD)capacity;
+    if (!QueryFullProcessImageNameW(process, 0, path, &units)) return NULL;
+    HANDLE file = CreateFileW(path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
         NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
-    DWORD failure = GetLastError();
-    free(path);
-    if (owner->observedImage == INVALID_HANDLE_VALUE) {
-        owner->observedImage = NULL;
-        return btrc_wos_fail(error, BTRC_WOS_STAGE_REFUSED, BTRC_WOS_DOMAIN_WIN32, failure);
-    }
-    long long expected[BTRC_WIN_FIELD_COUNT], actual[BTRC_WIN_FIELD_COUNT];
-    int status = btrcWinDescribeHandle(verified, expected);
-    if (status == 0) status = btrcWinDescribeHandle(owner->observedImage, actual);
-    if (status != 0) return btrc_wos_daemon_file_error(error, status, 0);
-    if (expected[BTRC_WIN_FIELD_KIND] != BTRC_WIN_KIND_REGULAR
-            || actual[BTRC_WIN_FIELD_KIND] != BTRC_WIN_KIND_REGULAR
-            || expected[BTRC_WIN_FIELD_DELETE_PENDING] || actual[BTRC_WIN_FIELD_DELETE_PENDING]
-            || !storageSameIdentity(expected, actual))
-        return btrc_wos_fail(error, BTRC_WOS_STAGE_REFUSED, BTRC_WOS_DOMAIN_REFUSAL, ERROR_FILE_INVALID);
-    return transferDrop(owner, &owner->observedImage, error);
+    return file == INVALID_HANDLE_VALUE ? NULL : file;
 }
 
 static WosTransfer *transferAllocate(void **slot) {

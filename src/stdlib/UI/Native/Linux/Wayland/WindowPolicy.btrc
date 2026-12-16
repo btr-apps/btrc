@@ -31,14 +31,24 @@ void* memmove(void* destination, const void* source, size_t count);
 @noThrow void btrcWaylandRetire(struct BtrcWaylandWire* wire, uint32_t object);
 
 @noThrow unsigned long long monotonicTicksNS();
-@noThrow void freeBuffer(struct BtrcWaylandBuffer* buffer);
-@noThrow struct BtrcWaylandBuffer* newBuffer(struct BtrcWaylandWindow* window, int width, int height);
-@noThrow bool sizeBuffer(struct BtrcWaylandBuffer* buffer, int width, int height);
+@noThrow int windowMapPixels(size_t capacity, void** memory);
+@noThrow int munmap(void* address, size_t bytes);
+@noThrow bool windowSendBuffer(struct BtrcWaylandWire* wire, uint32_t pool, uint32_t id, int width, int height);
+@noThrow bool windowSendPool(struct BtrcWaylandWire* wire, uint32_t shm, uint32_t pool, int fd, int bytes);
 @noThrow bool paintWindowBar(struct BtrcWaylandWindow* window, void* pixels, int width, int height);
 @noThrow void windowAccessibilityChanged(struct BtrcWaylandDisplay* display);
 @noThrow void windowLiveResize(struct BtrcWaylandWindow* window);
 @noThrow bool dismissWindowMenu(const struct BtrcWaylandMenuEvents* events, void* target);
 @noThrow bool deliverWindowMenu(const struct BtrcWaylandMenuEvents* events, void* target, const struct BtrcShimEvent* event);
+@noThrow int btrcWaylandFd(struct BtrcWaylandEvent* event);
+@noThrow int close(int fd);
+@noThrow int strcmp(const char* left, const char* right);
+@noThrow bool btrcWaylandSeatBind(struct BtrcWaylandDisplay* display, uint32_t name, uint32_t version);
+@noThrow void btrcWaylandSeatRemove(struct BtrcWaylandDisplay* display, uint32_t name);
+@noThrow bool btrcWaylandBindGestures(struct BtrcWaylandDisplay* display);
+@noThrow bool btrcWaylandBindTextInputs(struct BtrcWaylandDisplay* display);
+@noThrow bool btrcWaylandBindClipboards(struct BtrcWaylandDisplay* display);
+@noThrow uint32_t windowBindGlobal(struct BtrcWaylandDisplay* d, uint32_t name, const char* protocol, uint32_t version, void* owner, int kind);
 @noThrow uint32_t windowBind(struct BtrcWaylandDisplay* display, uint32_t name, const char* protocol);
 @noThrow uint32_t windowObject(struct BtrcWaylandWire* wire, void* owner, int kind);
 @noThrow bool windowSend(struct BtrcWaylandWire* wire, uint32_t object, unsigned int opcode);
@@ -78,7 +88,21 @@ enum {
 	WINDOW_CHILD_SURFACE_EVENT,
 	WINDOW_POPUP_CONFIGURE,
 	WINDOW_POPUP_ROLE_EVENT,
-	WINDOW_WL_SUBSURFACE
+	WINDOW_WL_SUBSURFACE,
+	WINDOW_COLOR_OUTPUT,
+	WINDOW_IMAGE_DESCRIPTION,
+	WINDOW_IMAGE_INFO,
+	WINDOW_BUFFER,
+	WINDOW_BUFFER_POOL
+};
+
+enum {
+	GLOBAL_PLAIN,
+	GLOBAL_OUTPUT,
+	GLOBAL_SHM,
+	GLOBAL_SHELL,
+	GLOBAL_COLOR,
+	GLOBAL_EFFECT
 };
 
 @noThrow
@@ -291,8 +315,10 @@ int windowClipDamage(struct BtrcWaylandPixelRect* areas, int capacity, const str
 	struct BtrcWaylandPixelRect full = windowArea(0, 0, width, height);
 	if (first) { areas[0] = full; return 1; }
 	int used = 0;
-	for (int i = 0; i < count; i++) {
-		struct BtrcWaylandPixelRect area = windowIntersection(full, incoming[i]);
+	if (count <= 0) { return used; }
+	Span<const struct BtrcWaylandPixelRect> damage = Span(incoming, (size_t)count);
+	for rect in damage {
+		struct BtrcWaylandPixelRect area = windowIntersection(full, rect);
 		used = windowAddDamage(areas, used, capacity, area);
 	}
 	return used;
@@ -301,8 +327,9 @@ int windowClipDamage(struct BtrcWaylandPixelRect* areas, int capacity, const str
 @noThrow
 int windowCopyDamage(uint32_t* pixels, const uint32_t* incoming, int width, size_t stride,
 	const struct BtrcWaylandPixelRect* areas, int count, struct BtrcWaylandPixelRect* committed, int used, int capacity) {
-	for (int i = 0; i < count; i++) {
-		struct BtrcWaylandPixelRect area = areas[i];
+	if (count <= 0) { return used; }
+	Span<const struct BtrcWaylandPixelRect> damage = Span(areas, (size_t)count);
+	for area in damage {
 		if (pixels != incoming) {
 			size_t bytes = (size_t)(area.right - area.left) * (size_t)4;
 			for (int y = area.top; y < area.bottom; y++) {
@@ -717,6 +744,67 @@ void destroyRequest(struct BtrcWaylandWire* wire, uint32_t object, unsigned int 
 }
 
 @noThrow
+void freeBuffer(struct BtrcWaylandBuffer* buffer) {
+	struct BtrcWaylandWire* wire = buffer->window->display->wire;
+	destroyRequest(wire, buffer->object, 0);
+	destroyRequest(wire, buffer->pool, 1);
+	munmap(buffer->memory, buffer->capacity);
+	free(buffer);
+}
+
+// A released mapping can back a new wl_buffer with a different stride.
+// Keep the old object until the replacement request succeeds.
+@noThrow
+bool sizeBuffer(struct BtrcWaylandBuffer* buffer, int width, int height) {
+	if (buffer->busy || buffer->popup || !dimensions(width, height, 1)) { return false; }
+	size_t size = (size_t)width * (size_t)height * sizeof(uint32_t);
+	if (size > buffer->capacity) { return false; }
+	struct BtrcWaylandWire* wire = buffer->window->display->wire;
+	uint32_t object = windowObject(wire, buffer, WINDOW_BUFFER);
+	if (object == 0U) { return false; }
+	if (!windowSendBuffer(wire, buffer->pool, object, width, height)) {
+		btrcWaylandRetire(wire, object);
+		return false;
+	}
+	destroyRequest(wire, buffer->object, 0);
+	buffer->object = object;
+	buffer->width = width;
+	buffer->height = height;
+	buffer->size = size;
+	buffer->painted = 0;
+	buffer->bar = 0;
+	return true;
+}
+
+@noThrow
+struct BtrcWaylandBuffer* newBuffer(struct BtrcWaylandWindow* window, int width, int height) {
+	if (!dimensions(width, height, 1)) { return null; }
+	size_t bytes = (size_t)width * (size_t)height * sizeof(uint32_t);
+	size_t capacity = btrcWaylandFrameCapacity((size_t)0, bytes);
+	if (capacity < bytes || capacity > (size_t)2147483647) { return null; }
+	struct BtrcWaylandBuffer* buffer = (struct BtrcWaylandBuffer*)calloc((size_t)1, sizeof(struct BtrcWaylandBuffer));
+	if (buffer == null) { return null; }
+	int fd = windowMapPixels(capacity, &buffer->memory);
+	if (fd < 0) { free(buffer); return null; }
+	buffer->window = window;
+	buffer->capacity = capacity;
+	struct BtrcWaylandDisplay* display = window->display;
+	uint32_t pool = windowObject(display->wire, null, WINDOW_BUFFER_POOL);
+	bool made = pool != 0U && windowSendPool(display->wire, display->shm, pool, fd, (int)capacity);
+	close(fd);
+	if (!made) {
+		if (pool != 0U) { btrcWaylandRetire(display->wire, pool); }
+		freeBuffer(buffer);
+		return null;
+	}
+	buffer->pool = pool;
+	if (!sizeBuffer(buffer, width, height)) { freeBuffer(buffer); return null; }
+	buffer->next = window->buffers;
+	window->buffers = buffer;
+	return buffer;
+}
+
+@noThrow
 void discardOldBuffers(struct BtrcWaylandWindow* w) {
 	int wantW = scaledPixels(w, w->width);
 	int wantH = scaledPixels(w, w->height) + scaledPixels(w, w->barHeight);
@@ -852,8 +940,7 @@ void removeOutput(struct BtrcWaylandDisplay* display, uint32_t name) {
 		}
 	}
 	struct BtrcWaylandWire* wire = display->wire;
-	if (out->imageDescInfo != 0U) { btrcWaylandRetire(wire, out->imageDescInfo); }
-	destroyRequest(wire, out->imageDesc, 0);
+	releaseDescription(out);
 	destroyRequest(wire, out->colorOutput, 0);
 	if (out->version >= 3U) { destroyRequest(wire, out->object, 0); }
 	else { btrcWaylandRetire(wire, out->object); }
@@ -930,6 +1017,300 @@ bool outputEvent(void* owner, uint32_t object, unsigned int opcode, struct BtrcW
 }
 
 @noThrow
+bool shellEvent(void* owner, uint32_t object, unsigned int opcode, struct BtrcWaylandEvent* event) {
+	(void)owner;
+	return opcode == 0U && windowSendId(event->wire, object, 3, btrcWaylandUint(event));
+}
+
+@noThrow
+bool shmEvent(void* owner, uint32_t object, unsigned int opcode, struct BtrcWaylandEvent* event) {
+	(void)owner;
+	(void)object;
+	if (opcode != 0U) { return false; }
+	btrcWaylandUint(event); // ARGB8888 and XRGB8888 are mandatory.
+	return event->valid;
+}
+
+@noThrow
+bool effectManagerEvent(void* owner, uint32_t object, unsigned int opcode, struct BtrcWaylandEvent* event) {
+	(void)object;
+	if (opcode != 0U) { return false; }
+	struct BtrcWaylandDisplay* display = (struct BtrcWaylandDisplay*)owner;
+	display->effectCapabilities = btrcWaylandUint(event);
+	return event->valid;
+}
+
+@noThrow
+bool colorManagerEvent(void* owner, uint32_t object, unsigned int opcode, struct BtrcWaylandEvent* event) {
+	(void)owner;
+	(void)object;
+	if (opcode < 4U) { btrcWaylandUint(event); }
+	return opcode <= 4U && event->valid;
+}
+
+@noThrow
+void releaseDescription(struct BtrcWaylandOutput* out) {
+	struct BtrcWaylandWire* wire = out->display->wire;
+	if (out->imageDescInfo != 0U) {
+		btrcWaylandRetire(wire, out->imageDescInfo);
+		out->imageDescInfo = 0;
+	}
+	destroyRequest(wire, out->imageDesc, 0);
+	out->imageDesc = 0;
+}
+
+// Both the description and its information object use request 1 with a
+// single new id. Retire an unsent id without sending a destructor for it.
+@noThrow
+uint32_t requestDescription(struct BtrcWaylandOutput* out, uint32_t parent, int kind) {
+	struct BtrcWaylandWire* wire = out->display->wire;
+	uint32_t object = windowObject(wire, out, kind);
+	if (object == 0U || windowSendId(wire, parent, 1, object)) { return object; }
+	btrcWaylandRetire(wire, object);
+	return 0;
+}
+
+@noThrow
+bool queryOutputImageDescription(struct BtrcWaylandOutput* out) {
+	releaseDescription(out);
+	out->imageDesc = requestDescription(out, out->colorOutput, WINDOW_IMAGE_DESCRIPTION);
+	return out->imageDesc != 0U;
+}
+
+@noThrow
+bool colorOutputEvent(void* owner, uint32_t object, unsigned int opcode, struct BtrcWaylandEvent* event) {
+	(void)object;
+	(void)event;
+	return opcode == 0U && queryOutputImageDescription((struct BtrcWaylandOutput*)owner);
+}
+
+@noThrow
+bool bindColorOutput(struct BtrcWaylandOutput* out) {
+	struct BtrcWaylandDisplay* d = out->display;
+	if (d->colorManager == 0U || out->colorOutput != 0U) { return true; }
+	uint32_t id = windowObject(d->wire, out, WINDOW_COLOR_OUTPUT);
+	if (id == 0U) { return false; }
+	if (!windowSendPair(d->wire, d->colorManager, 1, id, out->object)) {
+		btrcWaylandRetire(d->wire, id);
+		return false;
+	}
+	out->colorOutput = id;
+	return queryOutputImageDescription(out);
+}
+
+// Publish only complete description data. A compositor can supersede an
+// outstanding request before its done event arrives.
+@noThrow
+void publishLuminance(struct BtrcWaylandOutput* out, double maximum, double reference) {
+	bool changed = out->maxLuminance != maximum || out->referenceLuminance != reference;
+	out->maxLuminance = maximum;
+	out->referenceLuminance = reference;
+	for (struct BtrcWaylandWindow* w = out->display->windows; w != null; w = w->next) {
+		if (windowPrimaryOutput(w) != out) { continue; }
+		w->edrHeadroom = outputHeadroom(out);
+		if (changed) { windowEvent(w, BTRC_SHIM_EVENT_WINDOW_SCREEN_CHANGED, 0, 0); }
+	}
+}
+
+@noThrow
+bool imageDescEvent(void* owner, uint32_t object, unsigned int opcode, struct BtrcWaylandEvent* event) {
+	struct BtrcWaylandOutput* out = (struct BtrcWaylandOutput*)owner;
+	if (opcode > 2U) { return false; }
+	btrcWaylandUint(event); // failure cause, identity or high word
+	if (opcode == 0U) { btrcWaylandString(event); }
+	if (opcode == 2U) { btrcWaylandUint(event); }
+	if (!event->valid) { return false; }
+	if (out->imageDesc != object) { destroyRequest(event->wire, object, 0); return true; }
+	if (opcode == 0U) {
+		releaseDescription(out);
+		publishLuminance(out, 0.0, 0.0);
+		return true;
+	}
+	out->pendingMaxLuminance = 0.0;
+	out->pendingReferenceLuminance = 0.0;
+	if (out->imageDescInfo != 0U) { btrcWaylandRetire(event->wire, out->imageDescInfo); }
+	out->imageDescInfo = requestDescription(out, object, WINDOW_IMAGE_INFO);
+	return out->imageDescInfo != 0U;
+}
+
+@noThrow
+bool imageDescInfoEvent(void* owner, uint32_t object, unsigned int opcode, struct BtrcWaylandEvent* event) {
+	struct BtrcWaylandOutput* out = (struct BtrcWaylandOutput*)owner;
+	bool current = out->imageDescInfo == object;
+	if (opcode == 0U) {
+		if (current) {
+			releaseDescription(out);
+			publishLuminance(out, out->pendingMaxLuminance, out->pendingReferenceLuminance);
+		} else { btrcWaylandRetire(event->wire, object); }
+	} else if (opcode == 1U) {
+		int fd = btrcWaylandFd(event);
+		btrcWaylandUint(event);
+		if (fd >= 0) { close(fd); }
+	} else if (opcode == 2U || opcode == 7U) {
+		// Primaries and target primaries each contain four xy pairs.
+		for (int i = 0; i < 8; i++) { btrcWaylandInt(event); }
+	} else if (opcode == 6U || opcode == 8U) {
+		btrcWaylandUint(event); // minimum luminance
+		uint32_t maximum = btrcWaylandUint(event);
+		if (opcode == 6U) {
+			uint32_t reference = btrcWaylandUint(event);
+			if (current && event->valid) {
+				out->pendingMaxLuminance = (double)maximum;
+				out->pendingReferenceLuminance = (double)reference;
+			}
+		}
+	} else if (opcode <= 10U) {
+		btrcWaylandUint(event); // named primaries, transfer function or content light level
+	} else { return false; }
+	return event->valid;
+}
+
+@noThrow
+bool removeWindowGlobal(struct BtrcWaylandDisplay* d, uint32_t name) {
+	if (name == d->gesturesName) {
+		uint32_t manager = d->gestures;
+		d->gestures = 0;
+		d->gesturesName = 0;
+		if (!btrcWaylandBindGestures(d)) { return false; }
+		if (d->gestureVersion >= 2U) { destroyRequest(d->wire, manager, 2); }
+		else { btrcWaylandRetire(d->wire, manager); }
+	}
+	if (name == d->dialogManagerName) { d->dialogManagerName = 0; }
+	if (name == d->effectManagerName) {
+		destroyRequest(d->wire, d->effectManager, 0);
+		d->effectManager = 0;
+		d->effectManagerName = 0;
+		d->effectCapabilities = 0;
+	}
+	if (name == d->blurManagerName) {
+		btrcWaylandRetire(d->wire, d->blurManager);
+		d->blurManager = 0;
+		d->blurManagerName = 0;
+	}
+	if (name == d->subcompositorName) { d->subcompositorName = 0; }
+	for (int i = 0; i < 2; i++) {
+		if (name != d->exporterName[i]) { continue; }
+		d->exporterName[i] = 0;
+		destroyRequest(d->wire, d->exporter[i], 0);
+		d->exporter[i] = 0;
+	}
+	removeOutput(d, name);
+	btrcWaylandSeatRemove(d, name);
+	return true;
+}
+
+@noThrow
+bool bindWindowOutput(struct BtrcWaylandDisplay* d, uint32_t name, uint32_t version) {
+	struct BtrcWaylandOutput* out = (struct BtrcWaylandOutput*)calloc((size_t)1, sizeof(struct BtrcWaylandOutput));
+	if (out == null) { return false; }
+	out->display = d;
+	out->name = name;
+	out->version = version < 4U ? version : 4U;
+	out->scale = 1;
+	out->pendingScale = 1;
+	out->object = windowBindGlobal(d, name, "wl_output", out->version, out, GLOBAL_OUTPUT);
+	if (out->object == 0U) { free(out); return false; }
+	out->next = d->outputs;
+	d->outputs = out;
+	return bindColorOutput(out);
+}
+
+// The dispatcher stores the interface name for the object's lifetime.
+// Never pass it a protocol string borrowed from the registry event.
+@noThrow
+bool registryEvent(void* owner, uint32_t object, unsigned int opcode, struct BtrcWaylandEvent* event) {
+	(void)object;
+	struct BtrcWaylandDisplay* d = (struct BtrcWaylandDisplay*)owner;
+	uint32_t name = btrcWaylandUint(event);
+	if (opcode == 1U) { return event->valid && removeWindowGlobal(d, name); }
+	if (opcode != 0U) { return false; }
+	const char* protocol = btrcWaylandString(event);
+	uint32_t version = btrcWaylandUint(event);
+	if (!event->valid || protocol == null || version == 0U) { return false; }
+	if (strcmp(protocol, "wl_output") == 0) { return bindWindowOutput(d, name, version); }
+	if (strcmp(protocol, "wl_seat") == 0) { return btrcWaylandSeatBind(d, name, version); }
+	if (strcmp(protocol, "zxdg_exporter_v2") == 0) { d->exporterName[1] = name; return true; }
+	if (strcmp(protocol, "zxdg_exporter_v1") == 0) { d->exporterName[0] = name; return true; }
+	if (strcmp(protocol, "wl_subcompositor") == 0) { d->subcompositorName = name; return true; }
+	if (strcmp(protocol, "xdg_wm_dialog_v1") == 0) { d->dialogManagerName = name; return true; }
+	if (d->compositor == 0U && strcmp(protocol, "wl_compositor") == 0) {
+		d->compositorVersion = version < 6U ? version : 6U;
+		d->compositor = windowBindGlobal(d, name, "wl_compositor", d->compositorVersion, d, GLOBAL_PLAIN);
+		return d->compositor != 0U;
+	}
+	if (d->shell == 0U && strcmp(protocol, "xdg_wm_base") == 0) {
+		d->shell = windowBindGlobal(d, name, "xdg_wm_base", version < 6U ? version : 6U, d, GLOBAL_SHELL);
+		return d->shell != 0U;
+	}
+	if (d->shm == 0U && strcmp(protocol, "wl_shm") == 0) {
+		d->shm = windowBindGlobal(d, name, "wl_shm", 1, d, GLOBAL_SHM);
+		return d->shm != 0U;
+	}
+	if (d->colorManager == 0U && strcmp(protocol, "wp_color_manager_v1") == 0) {
+		d->colorManager = windowBindGlobal(d, name, "wp_color_manager_v1", 1, d, GLOBAL_COLOR);
+		if (d->colorManager == 0U) { return false; }
+		for (struct BtrcWaylandOutput* out = d->outputs; out != null; out = out->next) {
+			if (!bindColorOutput(out)) { return false; }
+		}
+		return true;
+	}
+	if (d->gestures == 0U && strcmp(protocol, "zwp_pointer_gestures_v1") == 0) {
+		d->gestureVersion = version < 3U ? version : 3U;
+		d->gesturesName = name;
+		d->gestures = windowBindGlobal(d, name, "zwp_pointer_gestures_v1", d->gestureVersion, d, GLOBAL_PLAIN);
+		return d->gestures != 0U && btrcWaylandBindGestures(d);
+	}
+	if (d->dataManager == 0U && strcmp(protocol, "wl_data_device_manager") == 0) {
+		d->dataVersion = version < 3U ? version : 3U;
+		d->dataManager = windowBindGlobal(d, name, "wl_data_device_manager", d->dataVersion, d, GLOBAL_PLAIN);
+		return d->dataManager != 0U && btrcWaylandBindClipboards(d);
+	}
+	if (d->textManager == 0U && strcmp(protocol, "zwp_text_input_manager_v3") == 0) {
+		d->textManager = windowBind(d, name, "zwp_text_input_manager_v3");
+		return d->textManager != 0U && btrcWaylandBindTextInputs(d);
+	}
+	if (d->effectManager == 0U && strcmp(protocol, "ext_background_effect_manager_v1") == 0) {
+		d->effectManagerName = name;
+		d->effectManager = windowBindGlobal(d, name, "ext_background_effect_manager_v1", 1, d, GLOBAL_EFFECT);
+		return d->effectManager != 0U;
+	}
+	if (d->blurManager == 0U && strcmp(protocol, "org_kde_kwin_blur_manager") == 0) {
+		d->blurManagerName = name;
+		d->blurManager = windowBind(d, name, "org_kde_kwin_blur_manager");
+		return d->blurManager != 0U;
+	}
+	if (d->cursorManager == 0U && strcmp(protocol, "wp_cursor_shape_manager_v1") == 0) {
+		d->cursorManager = windowBind(d, name, "wp_cursor_shape_manager_v1");
+		return d->cursorManager != 0U;
+	}
+	if (d->fractionalScaleManager == 0U && strcmp(protocol, "wp_fractional_scale_manager_v1") == 0) {
+		d->fractionalScaleManager = windowBind(d, name, "wp_fractional_scale_manager_v1");
+		return d->fractionalScaleManager != 0U;
+	}
+	if (d->activation == 0U && strcmp(protocol, "xdg_activation_v1") == 0) {
+		d->activation = windowBind(d, name, "xdg_activation_v1");
+		return d->activation != 0U;
+	}
+	if (d->viewporter == 0U && strcmp(protocol, "wp_viewporter") == 0) {
+		d->viewporter = windowBind(d, name, "wp_viewporter");
+		return d->viewporter != 0U;
+	}
+	if (d->pointerConstraints == 0U && strcmp(protocol, "zwp_pointer_constraints_v1") == 0) {
+		d->pointerConstraints = windowBind(d, name, "zwp_pointer_constraints_v1");
+		return d->pointerConstraints != 0U;
+	}
+	if (d->relativePointerManager == 0U && strcmp(protocol, "zwp_relative_pointer_manager_v1") == 0) {
+		d->relativePointerManager = windowBind(d, name, "zwp_relative_pointer_manager_v1");
+		return d->relativePointerManager != 0U;
+	}
+	if (d->shortcutsInhibitManager == 0U && strcmp(protocol, "zwp_keyboard_shortcuts_inhibit_manager_v1") == 0) {
+		d->shortcutsInhibitManager = windowBind(d, name, "zwp_keyboard_shortcuts_inhibit_manager_v1");
+		return d->shortcutsInhibitManager != 0U;
+	}
+	return true;
+}
+
+@noThrow
 int btrcWaylandDisplayBlur(const struct BtrcWaylandDisplay* d) {
 	if (d == null) { return 0; }
 	if (d->effectManager != 0U && (d->effectCapabilities & 1u) != 0U) { return 2; }
@@ -967,7 +1348,8 @@ bool btrcWaylandWindowSetBlur(struct BtrcWaylandWindow* w, const int* rectangles
 	if (protocol == 0) { return false; }
 	int* kept = (int*)malloc(bytes);
 	if (kept == null) { return false; }
-	memcpy(kept, rectangles, bytes);
+	size_t coordinates = count * (size_t)4;
+	if (!Span(kept, coordinates).copyFrom(Span(rectangles, coordinates))) { free(kept); return false; }
 	/* The region is in the surface's points, below the title bar this client draws. */
 	uint32_t region = windowObject(wire, null, WINDOW_WL_REGION);
 	bool ok = region != 0U && windowSendId(wire, d->compositor, 1, region);
@@ -1728,7 +2110,11 @@ bool showPopup(struct BtrcWaylandWindow* w, int x, int y, int anchorWidth, int a
 	 * It never enters the parent's frame-reuse or resize path. */
 	w->buffers = popup->buffer->next;
 	popup->buffer->popup = true;
-	memcpy(popup->buffer->memory, pixels, popup->buffer->size);
+	size_t pixelCount = popup->buffer->size >> (size_t)2;
+	if (!Span((uint32_t*)popup->buffer->memory, pixelCount).copyFrom(Span(pixels, pixelCount))) {
+		btrcWaylandWindowCloseMenuLevel(w);
+		return false;
+	}
 	struct BtrcWaylandDisplay* d = w->display;
 	struct BtrcWaylandWire* wire = d->wire;
 	windowPopupAxis(&x, &anchorWidth, nested ? popup->previous->width : w->width, 0);
@@ -1780,7 +2166,10 @@ bool btrcWaylandWindowUpdateMenu(struct BtrcWaylandWindow* w, const uint32_t* pi
 	if (next == null) { return false; }
 	w->buffers = next->next;
 	next->popup = true;
-	memcpy(next->memory, pixels, next->size);
+	if (!Span((uint32_t*)next->memory, next->size >> (size_t)2).copyFrom(Span(pixels, pixelCount))) {
+		freeBuffer(next);
+		return false;
+	}
 	struct BtrcWaylandWire* wire = w->display->wire;
 	bool ok = !popup->configured || (windowAttach(wire, popup->surface, next->object) &&
 		windowSendRect(wire, popup->surface, 2, 0, 0, popup->width, popup->height) &&

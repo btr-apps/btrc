@@ -3,9 +3,37 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <limits.h>
+#include <stdatomic.h>
+#include <string.h>
 
+#ifndef BTRC_FWD_ShmRingFormat
+#define BTRC_FWD_ShmRingFormat
 typedef struct ShmRingFormat ShmRingFormat;
+#endif
+#ifndef BTRC_FWD_ShmRingEndpoint
+#define BTRC_FWD_ShmRingEndpoint
 typedef struct ShmRingEndpoint ShmRingEndpoint;
+#endif
+#ifndef BTRC_FWD_BtrcShmRing
+#define BTRC_FWD_BtrcShmRing
+typedef struct BtrcShmRing BtrcShmRing;
+#endif
+#ifndef BTRC_FWD_btrc_Span_char
+#define BTRC_FWD_btrc_Span_char
+typedef struct btrc_Span_char btrc_Span_char;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0;
+#endif
+
+enum {
+    ShmRingPolicy___btrc_atomic_lock_free_btrc_ZQgb12_41746f6d6963k1t32_b16_75696e7436345f74p0n0o0a0q0k0 = (1 / (_Generic((uint64_t)0, unsigned int: ATOMIC_INT_LOCK_FREE, unsigned long: ATOMIC_LONG_LOCK_FREE, unsigned long long: ATOMIC_LLONG_LOCK_FREE, default: 0) == 2))
+};
+
+enum {
+    ShmRingPolicy___btrc_atomic_lock_free_btrc_ZQgb12_41746f6d6963k1t32_b16_75696e7433325f74p0n0o0a0q0k0 = (1 / (_Generic((uint32_t)0, unsigned int: ATOMIC_INT_LOCK_FREE, unsigned long: ATOMIC_LONG_LOCK_FREE, unsigned long long: ATOMIC_LLONG_LOCK_FREE, default: 0) == 2))
+};
 
 enum {
     RING_VERSION = 1,
@@ -47,6 +75,32 @@ enum {
     SHM_CAN_BLOCK = 8
 };
 
+enum {
+    SHM_ERROR_NONE = 0,
+    SHM_ERROR_NAME = 1,
+    SHM_ERROR_CAPACITY = 2,
+    SHM_ERROR_ABSENT = 4,
+    SHM_ERROR_FORMAT = 7,
+    SHM_ERROR_ROLE_TAKEN = 8,
+    SHM_ERROR_MEMORY = 9
+};
+
+#ifndef BTRC_DECL_btrc_Span_char
+#define BTRC_DECL_btrc_Span_char
+struct btrc_Span_char {
+    char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 {
+    const char* data;
+    size_t length;
+};
+#endif
+
 struct ShmRingFormat {
     uint32_t version;
     uint32_t headerBytes;
@@ -61,12 +115,12 @@ struct ShmRingEndpoint {
     void* header;
     char* words;
     void* slot;
-    void* writePosition;
-    void* readPosition;
-    void* dataSequence;
-    void* dataWaiters;
-    void* spaceSequence;
-    void* spaceWaiters;
+    _Atomic(uint64_t)* writePosition;
+    _Atomic(uint64_t)* readPosition;
+    _Atomic(uint32_t)* dataSequence;
+    _Atomic(uint32_t)* dataWaiters;
+    _Atomic(uint32_t)* spaceSequence;
+    _Atomic(uint32_t)* spaceWaiters;
     uint32_t capacity;
     uint32_t mask;
     uint32_t maxMessage;
@@ -81,6 +135,14 @@ struct ShmRingEndpoint {
     int messageLength;
 };
 
+struct BtrcShmRing {
+    BtrcShmMapping mapping;
+    ShmRingEndpoint endpoint;
+};
+
+static inline uint64_t shmLoad(_Atomic(uint64_t)* word);
+static inline void shmStore(_Atomic(uint64_t)* word, uint64_t value);
+static inline bool shmReplace(_Atomic(uint64_t)* word, uint64_t* expected, uint64_t value);
 static inline uint32_t roundCapacity(int capacityBytes);
 static inline void ringFormat(ShmRingFormat* format, uint32_t capacity, int multiProducer);
 static inline int ringFormatValid(ShmRingFormat* format, size_t mappedBytes);
@@ -94,7 +156,7 @@ static inline int ringPeerState(ShmRingEndpoint* ring);
 static inline uint32_t alignWord(uint32_t bytes);
 static inline uint64_t recordHeader(uint64_t kind, uint32_t length);
 static inline uint64_t claimedHeader(uint32_t processId, uint32_t length);
-static inline char* wordAt(ShmRingEndpoint* ring, uint64_t position);
+static inline _Atomic(uint64_t)* wordAt(ShmRingEndpoint* ring, uint64_t position);
 static inline void ringSignal(ShmRingEndpoint* ring, int which);
 static inline int ringBind(ShmRingEndpoint* ring, ShmRingFormat* format, int consumer, uint32_t processId);
 static inline void ringDetach(ShmRingEndpoint* ring);
@@ -115,6 +177,47 @@ static inline int ringTryRead(ShmRingEndpoint* ring);
 static inline int ringTryReadTo(ShmRingEndpoint* ring, char* destination, int room);
 static inline int takenStatus(int taken);
 static inline int ringRead(ShmRingEndpoint* ring, char* destination, size_t room, int internal, int timeoutMilliseconds);
+static inline uint64_t ringMagic(void);
+static inline int headerValid(const BtrcShmMapping* mapping);
+static inline BtrcShmRing* ringAttach(BtrcShmMapping* mapping, int consumer);
+static inline BtrcShmRing* ringCreate(const char* name, int capacityBytes, int multiProducer, int consumer);
+static inline bool ringNameValid(const char* name);
+BtrcShmRing* btrcShmRingCreate(const char* name, int capacityBytes, int multiProducer, int consumer);
+BtrcShmRing* btrcShmRingCreateAnonymous(int capacityBytes, int multiProducer, int consumer);
+static inline BtrcShmRing* ringOpenMapped(const char* name, int descriptor, int consumer);
+BtrcShmRing* btrcShmRingOpen(const char* name, int consumer);
+BtrcShmRing* btrcShmRingOpenDescriptor(int descriptor, int consumer);
+int btrcShmRingRemove(const char* name);
+void btrcShmRingClose(BtrcShmRing* ring);
+int btrcShmRingDescriptor(const BtrcShmRing* ring);
+int btrcShmRingCapacity(const BtrcShmRing* ring);
+int btrcShmRingMaxMessage(const BtrcShmRing* ring);
+int btrcShmRingIsMultiProducer(const BtrcShmRing* ring);
+int btrcShmRingIsConsumer(const BtrcShmRing* ring);
+int btrcShmRingPendingBytes(const BtrcShmRing* ring);
+int btrcShmRingPeerState(BtrcShmRing* ring);
+int btrcShmRingTryWrite(BtrcShmRing* ring, const char* data, int length);
+int btrcShmRingWrite(BtrcShmRing* ring, const char* data, int length, int timeoutMilliseconds);
+int btrcShmRingAbandonClaim(BtrcShmRing* ring, int payloadBytes, int headerWritten);
+int btrcShmRingTryRead(BtrcShmRing* ring);
+int btrcShmRingTryReadTo(BtrcShmRing* ring, char* destination, int room);
+int btrcShmRingRead(BtrcShmRing* ring, int timeoutMilliseconds);
+int btrcShmRingReadTo(BtrcShmRing* ring, char* destination, int room, int timeoutMilliseconds);
+const void* btrcShmRingMessage(BtrcShmRing* ring);
+int btrcShmRingMessageLength(BtrcShmRing* ring);
+static inline bool ShmRingPolicy___btrc_span_copy_from_btrc_Span_char(btrc_Span_char dst, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 src);
+
+static inline uint64_t shmLoad(_Atomic(uint64_t)* word) {
+    return atomic_load_explicit((&word[0]), memory_order_seq_cst);
+}
+
+static inline void shmStore(_Atomic(uint64_t)* word, uint64_t value) {
+    (void)(atomic_store_explicit((&word[0]), value, memory_order_seq_cst));
+}
+
+static inline bool shmReplace(_Atomic(uint64_t)* word, uint64_t* expected, uint64_t value) {
+    return atomic_compare_exchange_strong_explicit((&word[0]), expected, value, memory_order_seq_cst, memory_order_seq_cst);
+}
 
 static inline uint32_t roundCapacity(int capacityBytes) {
     if ((capacityBytes < RING_MINIMUM_CAPACITY) || (capacityBytes > RING_MAXIMUM_CAPACITY)) {
@@ -166,7 +269,7 @@ static inline uint32_t slotProcess(uint64_t state) {
 }
 
 static inline int slotLive(void* slot) {
-    void* __btrc_call_result_1;
+    _Atomic(uint64_t)* __btrc_call_result_1;
     (void)((__btrc_call_result_1 = shmState(slot)));
     uint64_t state = shmLoad(__btrc_call_result_1);
     uint32_t kind = slotKind(state);
@@ -180,7 +283,7 @@ static inline int slotLive(void* slot) {
         if (((unsigned int)kind) == ((unsigned int)SLOT_ATTACHING)) {
             return 1;
         }
-        void* __btrc_call_result_3;
+        _Atomic(uint64_t)* __btrc_call_result_3;
         (void)((__btrc_call_result_3 = shmToken(slot)));
         uint64_t recorded = shmLoad(__btrc_call_result_3);
         if (((((unsigned long long)token) == ((unsigned long long)1)) || (((unsigned long long)recorded) == ((unsigned long long)1))) || (token == recorded)) {
@@ -188,10 +291,10 @@ static inline int slotLive(void* slot) {
         }
     }
     if (((unsigned int)kind) == ((unsigned int)SLOT_ATTACHED)) {
-        void* __btrc_call_operand_4;
+        _Atomic(uint64_t)* __btrc_call_operand_4;
         uint64_t* __btrc_call_operand_5;
         uint64_t __btrc_call_operand_6;
-        int __btrc_call_result_7;
+        bool __btrc_call_result_7;
         (void)((__btrc_call_operand_4 = shmState(slot)));
         (void)((__btrc_call_operand_5 = (&state)));
         uint32_t __btrc_call_result_8;
@@ -212,7 +315,7 @@ static inline int slotAttach(void* slot, uint32_t processId) {
             if (__btrc_call_result_1) {
                 return 0;
             }
-            void* __btrc_call_result_2;
+            _Atomic(uint64_t)* __btrc_call_result_2;
             (void)((__btrc_call_result_2 = shmState(slot)));
             uint64_t state = shmLoad(__btrc_call_result_2);
             uint32_t kind = slotKind(state);
@@ -231,10 +334,10 @@ static inline int slotAttach(void* slot, uint32_t processId) {
             if (__btrc_cond_value_3) {
                 return 0;
             }
-            void* __btrc_call_operand_6;
+            _Atomic(uint64_t)* __btrc_call_operand_6;
             uint64_t* __btrc_call_operand_7;
             uint64_t __btrc_call_operand_8;
-            int __btrc_call_result_9;
+            bool __btrc_call_result_9;
             (void)((__btrc_call_operand_6 = shmState(slot)));
             (void)((__btrc_call_operand_7 = (&state)));
             (void)((__btrc_call_operand_8 = slotState(SLOT_ATTACHING, processId)));
@@ -242,15 +345,15 @@ static inline int slotAttach(void* slot, uint32_t processId) {
             if (!__btrc_call_result_9) {
                 continue;
             }
-            void* __btrc_call_operand_10;
+            _Atomic(uint64_t)* __btrc_call_operand_10;
             uint64_t __btrc_call_operand_11;
             (void)((__btrc_call_operand_10 = shmToken(slot)));
             (void)((__btrc_call_operand_11 = btrcShmPlatformProcessToken(processId)));
             (void)(shmStore(__btrc_call_operand_10, __btrc_call_operand_11));
-            void* __btrc_call_result_12;
+            _Atomic(uint64_t)* __btrc_call_result_12;
             (void)((__btrc_call_result_12 = shmClaim(slot)));
             (void)(shmStore(__btrc_call_result_12, (~((uint64_t)0))));
-            void* __btrc_call_operand_13;
+            _Atomic(uint64_t)* __btrc_call_operand_13;
             uint64_t __btrc_call_operand_14;
             (void)((__btrc_call_operand_13 = shmState(slot)));
             (void)((__btrc_call_operand_14 = slotState(SLOT_ATTACHED, processId)));
@@ -267,7 +370,7 @@ static inline int slotPeerState(void* slot) {
     if (__btrc_call_result_1) {
         return SHM_PEER_ALIVE;
     }
-    void* __btrc_call_result_2;
+    _Atomic(uint64_t)* __btrc_call_result_2;
     (void)((__btrc_call_result_2 = shmState(slot)));
     uint64_t __btrc_call_result_3;
     (void)((__btrc_call_result_3 = shmLoad(__btrc_call_result_2)));
@@ -322,17 +425,15 @@ static inline uint64_t claimedHeader(uint32_t processId, uint32_t length) {
     return (((unsigned long long)(((uint64_t)processId) << 32)) | ((unsigned long long)((uint32_t)(-((int32_t)length)))));
 }
 
-static inline char* wordAt(ShmRingEndpoint* ring, uint64_t position) {
-    return (ring->words + (((unsigned long long)position) & ((unsigned long long)ring->mask)));
+static inline _Atomic(uint64_t)* wordAt(ShmRingEndpoint* ring, uint64_t position) {
+    return ((_Atomic(uint64_t)*)(ring->words + (((unsigned long long)position) & ((unsigned long long)ring->mask))));
 }
 
 static inline void ringSignal(ShmRingEndpoint* ring, int which) {
-    void* sequence = ((which == SHM_WAIT_DATA) ? ring->dataSequence : ring->spaceSequence);
-    void* waiters = ((which == SHM_WAIT_DATA) ? ring->dataWaiters : ring->spaceWaiters);
-    (void)(shmAdd(sequence, 1U));
-    uint32_t __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = shmSequence(waiters)));
-    if (((unsigned int)__btrc_call_result_1) != ((unsigned int)0U)) {
+    _Atomic(uint32_t)* sequence = ((which == SHM_WAIT_DATA) ? ring->dataSequence : ring->spaceSequence);
+    _Atomic(uint32_t)* waiters = ((which == SHM_WAIT_DATA) ? ring->dataWaiters : ring->spaceWaiters);
+    (void)(atomic_fetch_add_explicit((&sequence[0]), 1U, memory_order_seq_cst));
+    if (((unsigned int)atomic_load_explicit((&waiters[0]), memory_order_seq_cst)) != ((unsigned int)0U)) {
         (void)(btrcShmPlatformWake(ring->mapping, which, sequence));
     }
     return;
@@ -371,10 +472,10 @@ static inline int ringBind(ShmRingEndpoint* ring, ShmRingFormat* format, int con
 
 static inline void ringDetach(ShmRingEndpoint* ring) {
     uint64_t mine = slotState(SLOT_ATTACHED, ring->processId);
-    void* __btrc_call_operand_1;
+    _Atomic(uint64_t)* __btrc_call_operand_1;
     uint64_t* __btrc_call_operand_2;
     uint64_t __btrc_call_operand_3;
-    int __btrc_call_result_4;
+    bool __btrc_call_result_4;
     (void)((__btrc_call_operand_1 = shmState(ring->slot)));
     (void)((__btrc_call_operand_2 = (&mine)));
     (void)((__btrc_call_operand_3 = slotState(SLOT_CLOSED, ring->processId)));
@@ -401,7 +502,7 @@ static inline int ringClaim(ShmRingEndpoint* ring, const char* data, uint32_t le
         uint64_t write = shmLoad(ring->writePosition);
         uint32_t padding;
         while (true) {
-            void* __btrc_call_operand_1;
+            _Atomic(uint64_t)* __btrc_call_operand_1;
             uint64_t __btrc_call_operand_2;
             (void)((__btrc_call_operand_1 = shmClaim(slot)));
             (void)((__btrc_call_operand_2 = write));
@@ -424,7 +525,7 @@ static inline int ringClaim(ShmRingEndpoint* ring, const char* data, uint32_t le
                     continue;
                 }
                 if (((unsigned long long)needed) > ((unsigned long long)(((unsigned long long)ring->capacity) - ((unsigned long long)(write - ring->cachedRead))))) {
-                    void* __btrc_call_result_6;
+                    _Atomic(uint64_t)* __btrc_call_result_6;
                     (void)((__btrc_call_result_6 = shmClaim(slot)));
                     (void)(shmStore(__btrc_call_result_6, (~((uint64_t)0))));
                     return 0;
@@ -434,7 +535,7 @@ static inline int ringClaim(ShmRingEndpoint* ring, const char* data, uint32_t le
                 (void)(shmStore(ring->writePosition, (write + needed)));
                 break;
             }
-            int __btrc_call_result_7;
+            bool __btrc_call_result_7;
             (void)((__btrc_call_result_7 = shmReplace(ring->writePosition, (&write), (write + needed))));
             if (__btrc_call_result_7) {
                 break;
@@ -445,10 +546,10 @@ static inline int ringClaim(ShmRingEndpoint* ring, const char* data, uint32_t le
         }
         uint64_t recordPosition = (((unsigned long long)write) + ((unsigned long long)padding));
         uint64_t expected = 0;
-        char* __btrc_call_operand_8;
+        _Atomic(uint64_t)* __btrc_call_operand_8;
         uint64_t* __btrc_call_operand_9;
         uint64_t __btrc_call_operand_10;
-        int __btrc_call_result_11;
+        bool __btrc_call_result_11;
         bool __btrc_cond_value_12;
         __btrc_cond_value_12 = (!(!(((unsigned int)padding) != ((unsigned int)0u))));
         if (__btrc_cond_value_12) {
@@ -463,10 +564,10 @@ static inline int ringClaim(ShmRingEndpoint* ring, const char* data, uint32_t le
         }
         uint64_t claimed = claimedHeader(ring->processId, recordLength);
         (void)((expected = 0));
-        char* __btrc_call_operand_13;
+        _Atomic(uint64_t)* __btrc_call_operand_13;
         uint64_t* __btrc_call_operand_14;
         uint64_t __btrc_call_operand_15;
-        int __btrc_call_result_16;
+        bool __btrc_call_result_16;
         (void)((__btrc_call_operand_13 = wordAt(ring, recordPosition)));
         (void)((__btrc_call_operand_14 = (&expected)));
         (void)((__btrc_call_operand_15 = claimed));
@@ -474,7 +575,7 @@ static inline int ringClaim(ShmRingEndpoint* ring, const char* data, uint32_t le
         if (!__btrc_call_result_16) {
             continue;
         }
-        void* __btrc_call_result_17;
+        _Atomic(uint64_t)* __btrc_call_result_17;
         (void)((__btrc_call_result_17 = shmClaim(slot)));
         (void)(shmStore(__btrc_call_result_17, (~((uint64_t)0))));
         if (stop == WRITE_STOP_AFTER_HEADER) {
@@ -482,26 +583,31 @@ static inline int ringClaim(ShmRingEndpoint* ring, const char* data, uint32_t le
         }
         if (((unsigned int)length) != ((unsigned int)0u)) {
             char* __btrc_call_operand_18;
-            const char* __btrc_call_operand_19;
-            uint32_t __btrc_call_operand_20;
-            void* __btrc_call_result_21;
-            char* __btrc_call_result_22;
-            (void)((__btrc_call_result_22 = wordAt(ring, recordPosition)));
-            (void)((__btrc_call_operand_18 = (__btrc_call_result_22 + RING_WORD)));
-            (void)((__btrc_call_operand_19 = data));
-            (void)((__btrc_call_operand_20 = length));
-            (void)((__btrc_call_result_21 = memcpy(__btrc_call_operand_18, __btrc_call_operand_19, __btrc_call_operand_20)));
-            (void)(__btrc_call_result_21);
+            size_t __btrc_call_operand_19;
+            btrc_Span_char __btrc_call_result_20;
+            _Atomic(uint64_t)* __btrc_call_result_21;
+            (void)((__btrc_call_result_21 = wordAt(ring, recordPosition)));
+            (void)((__btrc_call_operand_18 = (((char*)__btrc_call_result_21) + RING_WORD)));
+            (void)((__btrc_call_operand_19 = ((size_t)length)));
+            (void)((__btrc_call_result_20 = (btrc_Span_char){.data = __btrc_call_operand_18, .length = __btrc_call_operand_19}));
+            btrc_Span_char target = __btrc_call_result_20;
+            btrc_Span_char __btrc_call_operand_22;
+            btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_23;
+            bool __btrc_call_result_24;
+            (void)((__btrc_call_operand_22 = target));
+            (void)((__btrc_call_operand_23 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = data, .length = ((size_t)length)}));
+            (void)((__btrc_call_result_24 = ShmRingPolicy___btrc_span_copy_from_btrc_Span_char(__btrc_call_operand_22, __btrc_call_operand_23)));
+            (void)(__btrc_call_result_24);
         }
-        char* __btrc_call_operand_23;
-        uint64_t* __btrc_call_operand_24;
-        uint64_t __btrc_call_operand_25;
-        int __btrc_call_result_26;
-        (void)((__btrc_call_operand_23 = wordAt(ring, recordPosition)));
-        (void)((__btrc_call_operand_24 = (&claimed)));
-        (void)((__btrc_call_operand_25 = recordHeader(RECORD_MESSAGE, recordLength)));
-        (void)((__btrc_call_result_26 = shmReplace(__btrc_call_operand_23, __btrc_call_operand_24, __btrc_call_operand_25)));
-        if (!__btrc_call_result_26) {
+        _Atomic(uint64_t)* __btrc_call_operand_25;
+        uint64_t* __btrc_call_operand_26;
+        uint64_t __btrc_call_operand_27;
+        bool __btrc_call_result_28;
+        (void)((__btrc_call_operand_25 = wordAt(ring, recordPosition)));
+        (void)((__btrc_call_operand_26 = (&claimed)));
+        (void)((__btrc_call_operand_27 = recordHeader(RECORD_MESSAGE, recordLength)));
+        (void)((__btrc_call_result_28 = shmReplace(__btrc_call_operand_25, __btrc_call_operand_26, __btrc_call_operand_27)));
+        if (!__btrc_call_result_28) {
             continue;
         }
         (void)(ringSignal(ring, SHM_WAIT_DATA));
@@ -527,6 +633,9 @@ static inline int ringTryWrite(ShmRingEndpoint* ring, const char* data, int leng
     int fault = writeFault(ring, length);
     if (fault != 0) {
         return fault;
+    }
+    if ((length > 0) && (data == NULL)) {
+        return SHM_FAULT_MEMORY;
     }
     int __btrc_call_result_1;
     (void)((__btrc_call_result_1 = ringClaim(ring, data, ((uint32_t)length), WRITE_WHOLE)));
@@ -582,9 +691,12 @@ static inline int ringWrite(ShmRingEndpoint* ring, const char* data, int length,
     if (fault != 0) {
         return fault;
     }
+    if ((length > 0) && (data == NULL)) {
+        return SHM_FAULT_MEMORY;
+    }
     uint64_t deadline = waitDeadline(timeoutMilliseconds);
     while (true) {
-        uint32_t sequence = shmSequence(ring->spaceSequence);
+        uint32_t sequence = atomic_load_explicit((&ring->spaceSequence[0]), memory_order_seq_cst);
         int __btrc_call_result_1;
         (void)((__btrc_call_result_1 = ringClaim(ring, data, ((uint32_t)length), WRITE_WHOLE)));
         if (__btrc_call_result_1) {
@@ -600,14 +712,12 @@ static inline int ringWrite(ShmRingEndpoint* ring, const char* data, int length,
         if (slice <= 0) {
             return ((slice == 0) ? SHM_TIMEOUT : slice);
         }
-        (void)(shmAdd(ring->spaceWaiters, 1u));
+        (void)(atomic_fetch_add_explicit((&ring->spaceWaiters[0]), 1U, memory_order_seq_cst));
         int written = ringClaim(ring, data, ((uint32_t)length), WRITE_WHOLE);
         if (!written) {
             (void)(btrcShmPlatformWait(ring->mapping, SHM_WAIT_SPACE, ring->spaceSequence, sequence, slice));
         }
-        uint32_t __btrc_call_result_3;
-        (void)((__btrc_call_result_3 = shmAdd(ring->spaceWaiters, (~0U))));
-        uint32_t others = (((unsigned int)__btrc_call_result_3) - ((unsigned int)1u));
+        uint32_t others = (((unsigned int)atomic_fetch_sub_explicit((&ring->spaceWaiters[0]), 1U, memory_order_seq_cst)) - ((unsigned int)1u));
         if (written) {
             if (((unsigned int)others) != ((unsigned int)0u)) {
                 (void)(btrcShmPlatformWake(ring->mapping, SHM_WAIT_SPACE, ring->spaceSequence));
@@ -627,7 +737,7 @@ static inline int claimPending(ShmRingEndpoint* ring, uint64_t position) {
             uint64_t __btrc_call_operand_2;
             bool __btrc_call_result_3;
             bool __btrc_cond_value_4;
-            void* __btrc_call_result_5;
+            _Atomic(uint64_t)* __btrc_call_result_5;
             (void)((__btrc_call_result_5 = shmClaim(slot)));
             (void)((__btrc_call_operand_1 = shmLoad(__btrc_call_result_5)));
             (void)((__btrc_call_operand_2 = position));
@@ -651,7 +761,7 @@ static inline int claimantLive(ShmRingEndpoint* ring, uint32_t processId) {
         uint32_t i = 0;
         for (; (((unsigned int)i) < ((unsigned int)RING_PRODUCER_SLOTS)); ((void)(i++))) {
             void* slot = shmSlot(ring->header, ((int)i));
-            void* __btrc_call_result_1;
+            _Atomic(uint64_t)* __btrc_call_result_1;
             (void)((__btrc_call_result_1 = shmState(slot)));
             uint64_t state = shmLoad(__btrc_call_result_1);
             uint32_t __btrc_call_operand_2;
@@ -683,11 +793,11 @@ static inline int claimantLive(ShmRingEndpoint* ring, uint32_t processId) {
 }
 
 static inline void ringRelease(ShmRingEndpoint* ring, uint64_t position, uint32_t bytes) {
-    char* record = wordAt(ring, position);
+    _Atomic(uint64_t)* record = wordAt(ring, position);
     {
         uint32_t i = (bytes >> 3);
         for (; (((unsigned int)(i--)) > ((unsigned int)1u)); ) {
-            (void)(shmClear((record + (((unsigned int)i) * ((unsigned int)RING_WORD)))));
+            (void)(atomic_store_explicit((&record[i]), ((uint64_t)0), memory_order_relaxed));
         }
     }
     (void)(shmStore(record, 0));
@@ -707,7 +817,7 @@ static inline void ringSkipDeadClaim(ShmRingEndpoint* ring, uint64_t position, u
         for (; (((unsigned int)i) < ((unsigned int)RING_PRODUCER_SLOTS)); ((void)(i++))) {
             void* __btrc_call_result_1;
             (void)((__btrc_call_result_1 = shmSlot(ring->header, ((int)i))));
-            void* __btrc_call_result_2;
+            _Atomic(uint64_t)* __btrc_call_result_2;
             (void)((__btrc_call_result_2 = shmClaim(__btrc_call_result_1)));
             uint64_t claim = shmLoad(__btrc_call_result_2);
             if ((claim > position) && (claim < limit)) {
@@ -720,7 +830,7 @@ static inline void ringSkipDeadClaim(ShmRingEndpoint* ring, uint64_t position, u
         bool __btrc_cond_value_6;
         __btrc_cond_value_6 = (!(!(end < limit)));
         if (__btrc_cond_value_6) {
-            char* __btrc_call_result_7;
+            _Atomic(uint64_t)* __btrc_call_result_7;
             (void)((__btrc_call_result_7 = wordAt(ring, end)));
             uint64_t __btrc_call_result_8;
             (void)((__btrc_call_result_8 = shmLoad(__btrc_call_result_7)));
@@ -737,10 +847,10 @@ static inline void ringSkipDeadClaim(ShmRingEndpoint* ring, uint64_t position, u
         }
     }
     uint64_t expected = 0;
-    char* __btrc_call_operand_9;
+    _Atomic(uint64_t)* __btrc_call_operand_9;
     uint64_t* __btrc_call_operand_10;
     uint64_t __btrc_call_operand_11;
-    int __btrc_call_result_12;
+    bool __btrc_call_result_12;
     (void)((__btrc_call_operand_9 = wordAt(ring, position)));
     (void)((__btrc_call_operand_10 = (&expected)));
     (void)((__btrc_call_operand_11 = recordHeader(RECORD_PADDING, ((uint32_t)(end - position)))));
@@ -752,7 +862,7 @@ static inline void ringSkipDeadClaim(ShmRingEndpoint* ring, uint64_t position, u
 static inline int ringTake(ShmRingEndpoint* ring, char* destination, size_t room, int internal) {
     while (true) {
         uint64_t position = ring->readLocal;
-        char* record = wordAt(ring, position);
+        _Atomic(uint64_t)* record = wordAt(ring, position);
         uint64_t word = shmLoad(record);
         if (((unsigned long long)word) == ((unsigned long long)0)) {
             uint64_t write = shmLoad(ring->writePosition);
@@ -781,10 +891,10 @@ static inline int ringTake(ShmRingEndpoint* ring, char* destination, size_t room
             if (__btrc_call_result_3) {
                 return 0;
             }
-            char* __btrc_call_operand_4;
+            _Atomic(uint64_t)* __btrc_call_operand_4;
             uint64_t* __btrc_call_operand_5;
             uint64_t __btrc_call_operand_6;
-            int __btrc_call_result_7;
+            bool __btrc_call_result_7;
             (void)((__btrc_call_operand_4 = record));
             (void)((__btrc_call_operand_5 = (&word)));
             uint32_t __btrc_call_result_8;
@@ -817,18 +927,24 @@ static inline int ringTake(ShmRingEndpoint* ring, char* destination, size_t room
             (void)((ring->message = grown));
             (void)((ring->messageCapacity = capacity));
         }
-        if (internal) {
-            (void)((destination = ring->message));
-        }
         if (payload != ((size_t)0)) {
-            (void)(memcpy(destination, (record + RING_WORD), payload));
+            btrc_Span_char target = (internal ? (btrc_Span_char){.data = ring->message, .length = ring->messageCapacity} : (btrc_Span_char){.data = destination, .length = room});
+            btrc_Span_char __btrc_call_operand_9;
+            btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_10;
+            bool __btrc_call_result_11;
+            (void)((__btrc_call_operand_9 = target));
+            (void)((__btrc_call_operand_10 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = (((const char*)record) + RING_WORD), .length = payload}));
+            (void)((__btrc_call_result_11 = ShmRingPolicy___btrc_span_copy_from_btrc_Span_char(__btrc_call_operand_9, __btrc_call_operand_10)));
+            if (!__btrc_call_result_11) {
+                return SHM_FAULT_MEMORY;
+            }
         }
         (void)((ring->messageLength = ((int)payload)));
-        char* __btrc_call_operand_9;
-        uint64_t __btrc_call_operand_10;
-        (void)((__btrc_call_operand_9 = record));
-        (void)((__btrc_call_operand_10 = recordHeader(RECORD_PADDING, bytes)));
-        (void)(shmStore(__btrc_call_operand_9, __btrc_call_operand_10));
+        _Atomic(uint64_t)* __btrc_call_operand_12;
+        uint64_t __btrc_call_operand_13;
+        (void)((__btrc_call_operand_12 = record));
+        (void)((__btrc_call_operand_13 = recordHeader(RECORD_PADDING, bytes)));
+        (void)(shmStore(__btrc_call_operand_12, __btrc_call_operand_13));
         (void)(ringRelease(ring, position, bytes));
         return 1;
     }
@@ -869,7 +985,7 @@ static inline int ringRead(ShmRingEndpoint* ring, char* destination, size_t room
     }
     uint64_t deadline = waitDeadline(timeoutMilliseconds);
     while (true) {
-        uint32_t sequence = shmSequence(ring->dataSequence);
+        uint32_t sequence = atomic_load_explicit((&ring->dataSequence[0]), memory_order_seq_cst);
         int taken = ringTake(ring, destination, room, internal);
         if (taken != 0) {
             int __btrc_call_result_1;
@@ -892,14 +1008,14 @@ static inline int ringRead(ShmRingEndpoint* ring, char* destination, size_t room
         if (slice <= 0) {
             return ((slice == 0) ? SHM_TIMEOUT : slice);
         }
-        (void)(shmAdd(ring->dataWaiters, 1u));
+        (void)(atomic_fetch_add_explicit((&ring->dataWaiters[0]), 1U, memory_order_seq_cst));
         int __btrc_call_result_4;
         (void)((__btrc_call_result_4 = ringTake(ring, destination, room, internal)));
         (void)((taken = __btrc_call_result_4));
         if (taken == 0) {
             (void)(btrcShmPlatformWait(ring->mapping, SHM_WAIT_DATA, ring->dataSequence, sequence, slice));
         }
-        (void)(shmAdd(ring->dataWaiters, (~0U)));
+        (void)(atomic_fetch_sub_explicit((&ring->dataWaiters[0]), 1U, memory_order_seq_cst));
         if (taken != 0) {
             int __btrc_call_result_5;
             (void)((__btrc_call_result_5 = takenStatus(taken)));
@@ -907,4 +1023,306 @@ static inline int ringRead(ShmRingEndpoint* ring, char* destination, size_t room
         }
     }
     return 0;
+}
+
+static inline uint64_t ringMagic(void) {
+    return 0x3147524D48535442ULL;
+}
+
+static inline int headerValid(const BtrcShmMapping* mapping) {
+    if (mapping->bytes < ((size_t)RING_HEADER_BYTES)) {
+        return SHM_ERROR_ABSENT;
+    }
+    uint64_t magic = shmLoad(((_Atomic(uint64_t)*)mapping->base));
+    if (((unsigned long long)magic) == ((unsigned long long)0)) {
+        return SHM_ERROR_ABSENT;
+    }
+    uint64_t __btrc_call_operand_1;
+    uint64_t __btrc_call_operand_2;
+    bool __btrc_call_result_3;
+    ShmRingFormat* __btrc_call_operand_4;
+    size_t __btrc_call_operand_5;
+    int __btrc_call_result_6;
+    bool __btrc_cond_value_7;
+    (void)((__btrc_call_operand_1 = magic));
+    (void)((__btrc_call_operand_2 = ringMagic()));
+    (void)((__btrc_call_result_3 = (__btrc_call_operand_1 != __btrc_call_operand_2)));
+    __btrc_cond_value_7 = (!(!__btrc_call_result_3));
+    if (!__btrc_cond_value_7) {
+        (void)((__btrc_call_operand_4 = shmFormat(mapping->base)));
+        (void)((__btrc_call_operand_5 = mapping->bytes));
+        (void)((__btrc_call_result_6 = ringFormatValid(__btrc_call_operand_4, __btrc_call_operand_5)));
+        __btrc_cond_value_7 = (!(!(!__btrc_call_result_6)));
+    }
+    if (__btrc_cond_value_7) {
+        return SHM_ERROR_FORMAT;
+    }
+    return SHM_ERROR_NONE;
+}
+
+static inline BtrcShmRing* ringAttach(BtrcShmMapping* mapping, int consumer) {
+    BtrcShmRing* ring = ((BtrcShmRing*)calloc(((size_t)1), sizeof(BtrcShmRing)));
+    if (ring == NULL) {
+        (void)(btrcShmPlatformUnmap(mapping));
+        (void)(shmResult(SHM_ERROR_MEMORY, 0));
+        return NULL;
+    }
+    (void)((ring->mapping = (*mapping)));
+    (void)((ring->endpoint.mapping = (&ring->mapping)));
+    (void)((ring->endpoint.header = mapping->base));
+    (void)((ring->endpoint.words = (((char*)mapping->base) + RING_HEADER_BYTES)));
+    (void)(shmBindWords((&ring->endpoint)));
+    ShmRingEndpoint* __btrc_call_operand_1;
+    ShmRingFormat* __btrc_call_operand_2;
+    int __btrc_call_operand_3;
+    uint32_t __btrc_call_operand_4;
+    int __btrc_call_result_5;
+    (void)((__btrc_call_operand_1 = (&ring->endpoint)));
+    (void)((__btrc_call_operand_2 = shmFormat(mapping->base)));
+    (void)((__btrc_call_operand_3 = consumer));
+    (void)((__btrc_call_operand_4 = btrcShmPlatformProcessId()));
+    (void)((__btrc_call_result_5 = ringBind(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)));
+    if (!__btrc_call_result_5) {
+        (void)(btrcShmPlatformUnmap((&ring->mapping)));
+        (void)(free(ring));
+        (void)(shmResult(SHM_ERROR_ROLE_TAKEN, 0));
+        return NULL;
+    }
+    (void)(shmResult(SHM_ERROR_NONE, 0));
+    return ring;
+}
+
+static inline BtrcShmRing* ringCreate(const char* name, int capacityBytes, int multiProducer, int consumer) {
+    uint32_t capacity = roundCapacity(capacityBytes);
+    if (((unsigned int)capacity) == ((unsigned int)0u)) {
+        (void)(shmResult(SHM_ERROR_CAPACITY, 0));
+        return NULL;
+    }
+    BtrcShmMapping mapping = (BtrcShmMapping){.base = NULL, .bytes = ((size_t)0), .descriptor = (-1), .system = NULL};
+    int systemError = 0;
+    size_t bytes = (((size_t)RING_HEADER_BYTES) + ((size_t)capacity));
+    int __btrc_cond_value_1;
+    if (name != NULL) {
+        int __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = btrcShmPlatformCreate(name, bytes, (&mapping), (&systemError))));
+        __btrc_cond_value_1 = __btrc_call_result_2;
+    } else {
+        int __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = btrcShmPlatformCreateAnonymous(bytes, (&mapping), (&systemError))));
+        __btrc_cond_value_1 = __btrc_call_result_3;
+    }
+    int error = __btrc_cond_value_1;
+    if (error != SHM_ERROR_NONE) {
+        (void)(shmResult(error, systemError));
+        return NULL;
+    }
+    ShmRingFormat* __btrc_call_operand_4;
+    uint32_t __btrc_call_operand_5;
+    int __btrc_call_operand_6;
+    (void)((__btrc_call_operand_4 = shmFormat(mapping.base)));
+    (void)((__btrc_call_operand_5 = capacity));
+    (void)((__btrc_call_operand_6 = multiProducer));
+    (void)(ringFormat(__btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6));
+    _Atomic(uint64_t)* __btrc_call_operand_7;
+    uint64_t __btrc_call_operand_8;
+    (void)((__btrc_call_operand_7 = ((_Atomic(uint64_t)*)mapping.base)));
+    (void)((__btrc_call_operand_8 = ringMagic()));
+    (void)(shmStore(__btrc_call_operand_7, __btrc_call_operand_8));
+    BtrcShmRing* __btrc_call_result_9;
+    (void)((__btrc_call_result_9 = ringAttach((&mapping), consumer)));
+    return __btrc_call_result_9;
+}
+
+static inline bool ringNameValid(const char* name) {
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = btrcShmPlatformNameValid(name)));
+    if (__btrc_call_result_1) {
+        return true;
+    }
+    (void)(shmResult(SHM_ERROR_NAME, 0));
+    return false;
+}
+
+BtrcShmRing* btrcShmRingCreate(const char* name, int capacityBytes, int multiProducer, int consumer) {
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = ringNameValid(name)));
+    if (!__btrc_call_result_1) {
+        return NULL;
+    }
+    BtrcShmRing* __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = ringCreate(name, capacityBytes, multiProducer, consumer)));
+    return __btrc_call_result_2;
+}
+
+BtrcShmRing* btrcShmRingCreateAnonymous(int capacityBytes, int multiProducer, int consumer) {
+    BtrcShmRing* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = ringCreate(NULL, capacityBytes, multiProducer, consumer)));
+    return __btrc_call_result_1;
+}
+
+static inline BtrcShmRing* ringOpenMapped(const char* name, int descriptor, int consumer) {
+    BtrcShmMapping mapping = (BtrcShmMapping){.base = NULL, .bytes = ((size_t)0), .descriptor = (-1), .system = NULL};
+    int systemError = 0;
+    int __btrc_cond_value_1;
+    if (name != NULL) {
+        int __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = btrcShmPlatformOpen(name, (&mapping), (&systemError))));
+        __btrc_cond_value_1 = __btrc_call_result_2;
+    } else {
+        int __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = btrcShmPlatformOpenDescriptor(descriptor, (&mapping), (&systemError))));
+        __btrc_cond_value_1 = __btrc_call_result_3;
+    }
+    int error = __btrc_cond_value_1;
+    if (error != SHM_ERROR_NONE) {
+        (void)(shmResult(error, systemError));
+        return NULL;
+    }
+    int __btrc_call_result_4;
+    (void)((__btrc_call_result_4 = headerValid((&mapping))));
+    (void)((error = __btrc_call_result_4));
+    if (error != SHM_ERROR_NONE) {
+        (void)(btrcShmPlatformUnmap((&mapping)));
+        (void)(shmResult(error, 0));
+        return NULL;
+    }
+    BtrcShmRing* __btrc_call_result_5;
+    (void)((__btrc_call_result_5 = ringAttach((&mapping), consumer)));
+    return __btrc_call_result_5;
+}
+
+BtrcShmRing* btrcShmRingOpen(const char* name, int consumer) {
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = ringNameValid(name)));
+    if (!__btrc_call_result_1) {
+        return NULL;
+    }
+    BtrcShmRing* __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = ringOpenMapped(name, (-1), consumer)));
+    return __btrc_call_result_2;
+}
+
+BtrcShmRing* btrcShmRingOpenDescriptor(int descriptor, int consumer) {
+    BtrcShmRing* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = ringOpenMapped(NULL, descriptor, consumer)));
+    return __btrc_call_result_1;
+}
+
+int btrcShmRingRemove(const char* name) {
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = ringNameValid(name)));
+    if (!__btrc_call_result_1) {
+        return 0;
+    }
+    int systemError = 0;
+    int error = btrcShmPlatformRemove(name, (&systemError));
+    (void)(shmResult(error, systemError));
+    return ((error == SHM_ERROR_NONE) ? 1 : 0);
+}
+
+void btrcShmRingClose(BtrcShmRing* ring) {
+    if (ring == NULL) {
+        return;
+    }
+    (void)(ringDetach((&ring->endpoint)));
+    (void)(btrcShmPlatformUnmap((&ring->mapping)));
+    (void)(free(ring->endpoint.message));
+    (void)(free(ring));
+    return;
+}
+
+int btrcShmRingDescriptor(const BtrcShmRing* ring) {
+    return ring->mapping.descriptor;
+}
+
+int btrcShmRingCapacity(const BtrcShmRing* ring) {
+    return ((int)ring->endpoint.capacity);
+}
+
+int btrcShmRingMaxMessage(const BtrcShmRing* ring) {
+    return ((int)ring->endpoint.maxMessage);
+}
+
+int btrcShmRingIsMultiProducer(const BtrcShmRing* ring) {
+    return ring->endpoint.multiProducer;
+}
+
+int btrcShmRingIsConsumer(const BtrcShmRing* ring) {
+    return ring->endpoint.consumer;
+}
+
+int btrcShmRingPendingBytes(const BtrcShmRing* ring) {
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = ringPendingBytes((&ring->endpoint))));
+    return __btrc_call_result_1;
+}
+
+int btrcShmRingPeerState(BtrcShmRing* ring) {
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = ringPeerState((&ring->endpoint))));
+    return __btrc_call_result_1;
+}
+
+int btrcShmRingTryWrite(BtrcShmRing* ring, const char* data, int length) {
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = ringTryWrite((&ring->endpoint), data, length)));
+    return __btrc_call_result_1;
+}
+
+int btrcShmRingWrite(BtrcShmRing* ring, const char* data, int length, int timeoutMilliseconds) {
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = ringWrite((&ring->endpoint), data, length, timeoutMilliseconds)));
+    return __btrc_call_result_1;
+}
+
+int btrcShmRingAbandonClaim(BtrcShmRing* ring, int payloadBytes, int headerWritten) {
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = ringAbandonClaim((&ring->endpoint), payloadBytes, headerWritten)));
+    return __btrc_call_result_1;
+}
+
+int btrcShmRingTryRead(BtrcShmRing* ring) {
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = ringTryRead((&ring->endpoint))));
+    return __btrc_call_result_1;
+}
+
+int btrcShmRingTryReadTo(BtrcShmRing* ring, char* destination, int room) {
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = ringTryReadTo((&ring->endpoint), destination, room)));
+    return __btrc_call_result_1;
+}
+
+int btrcShmRingRead(BtrcShmRing* ring, int timeoutMilliseconds) {
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = ringRead((&ring->endpoint), NULL, 0, 1, timeoutMilliseconds)));
+    return __btrc_call_result_1;
+}
+
+int btrcShmRingReadTo(BtrcShmRing* ring, char* destination, int room, int timeoutMilliseconds) {
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = ringRead((&ring->endpoint), destination, ((room > 0) ? ((size_t)room) : ((size_t)0)), 0, timeoutMilliseconds)));
+    return __btrc_call_result_1;
+}
+
+const void* btrcShmRingMessage(BtrcShmRing* ring) {
+    return ring->endpoint.message;
+}
+
+int btrcShmRingMessageLength(BtrcShmRing* ring) {
+    return ring->endpoint.messageLength;
+}
+
+static inline bool ShmRingPolicy___btrc_span_copy_from_btrc_Span_char(btrc_Span_char dst, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 src) {
+    if ((((dst.data == NULL) && (dst.length != 0)) || ((src.data == NULL) && (src.length != 0))) || (src.length > dst.length)) {
+        return false;
+    }
+    if (src.length == 0) {
+        return true;
+    }
+    if (src.length > (((size_t)(-1)) / sizeof(char))) {
+        return false;
+    }
+    (void)(memmove(dst.data, src.data, (src.length * sizeof(char))));
+    return true;
 }

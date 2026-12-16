@@ -16,9 +16,21 @@ struct XamlSession {
 	void* manager;
 	void* application;
 	void* styleMap;
+	void* brushes;
 };
 
-@noThrow void copyReason(char* destination, size_t size, const char* text);
+@noThrow
+void copyReason(Span<char> destination, Span<const char> text) {
+	if (destination.length == (size_t)0) { return; }
+	size_t written = 0;
+	for unit in text {
+		if (unit == 0 || written + (size_t)1 >= destination.length) { break; }
+		destination.trySet(written, unit);
+		written++;
+	}
+	destination.trySet(written, (char)0);
+}
+
 @noThrow void threadFailure(char* reason, size_t size, uint32_t thread);
 @noThrow bool fail(char* reason, size_t size, const char* step, int result);
 @noThrow int notImplemented();
@@ -27,12 +39,16 @@ struct XamlSession {
 @noThrow int failedOperation();
 @noThrow bool exists(const uint16_t* path);
 @noThrow size_t modulePath(bool runtime, uint16_t* path, size_t capacity);
-@noThrow int createResourceManager(const uint16_t* path, void** manager);
+@noThrow void* xamlFactory(const char* name, int index);
+@noThrow void* btrcRtWide(const uint16_t* path);
+@noThrow void btrcRtDrop(void* text);
+@noThrow int resourceManager(void* factory, int method, void* file, void** manager);
+@noThrow void* createBrush(void* factory, int method, int red, int green, int blue, int alpha);
 @noThrow bool resourceHandler(const char* eventClass, int eventInterface, void** handler);
 @noThrow int btrcRtListen(void* object, int method, void* handler, int64_t* token);
 @noThrow int outOfMemory();
 @noThrow bool findWindowId();
-@noThrow int createOnThread(const char* name, int index, int method, void** instance);
+@noThrow int threadObject(void* factory, int method, void** instance);
 @noThrow int btrcRtSlotOf(int method);
 @noThrow void publishOuter(void* provider, int typeSlot, int byNameSlot, int xmlnsSlot);
 @noThrow void* createApplication();
@@ -109,8 +125,13 @@ bool resourceIndex(bool runtime, uint16_t* path, size_t capacity) {
 @noThrow
 void giveRuntimeResources(void* args, uint16_t* path, size_t capacity) {
 	if (!resourceIndex(true, path, capacity)) { return; }
+	void* factory = xamlFactory("Microsoft.Windows.ApplicationModel.Resources.ResourceManager", BTRC_RT_ResourceManagerFactory);
+	if (factory == null) { return; }
+	void* file = btrcRtWide(path);
 	void* manager = null;
-	int result = createResourceManager(path, &manager);
+	int result = file == null ? outOfMemory() : resourceManager(factory, BTRC_RT_M_ResourceManagerFactory_CreateInstance, file, &manager);
+	btrcRtDrop(file);
+	btrcRtRelease(factory);
 	void* custom = result >= 0 ? btrcRtAs(manager, BTRC_RT_ResourceManager) : null;
 	btrcRtRelease(manager);
 	if (custom != null) {
@@ -159,9 +180,17 @@ bool mergeControlStyles(struct XamlSession* session, char* reason, size_t size) 
 }
 
 @noThrow
+int createOnThread(void* factory, int method, void** instance) {
+	if (factory == null) { return noInterface(); }
+	int result = threadObject(factory, method, instance);
+	btrcRtRelease(factory);
+	return result;
+}
+
+@noThrow
 bool startOnce(struct XamlSession* session, uint16_t* path, size_t capacity, char* reason, size_t size) {
 	if (!findWindowId()) { return fail(reason, size, "the Windows App Runtime has no Windowing_GetWindowIdFromWindow in Microsoft.Internal.FrameworkUdk.dll", notImplemented()); }
-	int result = createOnThread("Microsoft.UI.Dispatching.DispatcherQueueController", BTRC_RT_DispatcherQueueControllerStatics,
+	int result = createOnThread(xamlFactory("Microsoft.UI.Dispatching.DispatcherQueueController", BTRC_RT_DispatcherQueueControllerStatics),
 		BTRC_RT_M_DispatcherQueueControllerStatics_CreateOnCurrentThread, &session->dispatcherQueue);
 	if (result < 0) { return fail(reason, size, "a dispatcher queue cannot be made on this thread", result); }
 
@@ -181,7 +210,7 @@ bool startOnce(struct XamlSession* session, uint16_t* path, size_t capacity, cha
 		}
 		if (!offerRuntimeIndex(session->application, reason, size)) { return false; }
 	}
-	result = createOnThread("Microsoft.UI.Xaml.Hosting.WindowsXamlManager", BTRC_RT_WindowsXamlManagerStatics,
+	result = createOnThread(xamlFactory("Microsoft.UI.Xaml.Hosting.WindowsXamlManager", BTRC_RT_WindowsXamlManagerStatics),
 		BTRC_RT_M_WindowsXamlManagerStatics_InitializeForCurrentThread, &session->manager);
 	if (result < 0) { return fail(reason, size, "XAML cannot start on this thread", result); }
 	return mergeControlStyles(session, reason, size);
@@ -195,14 +224,14 @@ bool startXaml(struct XamlSession* session, uint32_t thread, uint16_t* path, siz
 		return false;
 	}
 	if (session->failure[0] != 0) {
-		copyReason(reason, size, &session->failure[0]);
+		if (reason != null) { copyReason(Span(reason, size), Span(session->failure)); }
 		return false;
 	}
 	if (startOnce(session, path, capacity, reason, size)) {
 		session->thread = thread;
 		return true;
 	}
-	copyReason(&session->failure[0], (size_t)XAML_FAILURE_SIZE, reason);
+	if (reason != null) { copyReason(Span(session->failure), Span((const char*)reason, size)); }
 	/* What was made is let go; the runtime stays in the package graph,
 	 * because its libraries are loaded and may still run. */
 	if (session->manager != null) { btrcRtCall(session->manager, BTRC_RT_M_Closable_Close); }
@@ -278,4 +307,13 @@ void setElementStyle(void* styleMap, void* element, const char* key) {
 @noThrow
 void applyTheme(void* element) {
 	btrcRtSetInt(element, BTRC_RT_M_FrameworkElement_put_RequestedTheme, btrcWinIsDark() ? BTRC_XAML_THEME_DARK : BTRC_XAML_THEME_LIGHT);
+}
+
+@noThrow
+void* sessionBrush(struct XamlSession* session, int red, int green, int blue, int alpha) {
+	if (session->brushes == null) {
+		session->brushes = xamlFactory("Microsoft.UI.Xaml.Media.SolidColorBrush", BTRC_RT_SolidColorBrushFactory);
+		if (session->brushes == null) { return null; }
+	}
+	return createBrush(session->brushes, BTRC_RT_M_SolidColorBrushFactory_CreateInstanceWithColor, red, green, blue, alpha);
 }

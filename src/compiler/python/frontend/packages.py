@@ -26,6 +26,7 @@ from types import MappingProxyType
 
 from ..abi.generated import HOSTED_FUNCTION_ROWS, TARGET_ENVIRONMENTS, TARGET_ROWS, GeneratedTargetRow
 from ..abi.hosted import TargetRepository, TargetSelectionError
+from .protected import protected_source
 
 
 class IncludeResolutionError(Exception):
@@ -5027,6 +5028,12 @@ class PackageUniverse:
             refresh=refresh,
         )
         nodes = {node.name: node for node in nodes_by_root.values()}
+        # SDK providers enter through the compiler's standard-library plan
+        # later. A dependency alias cannot grant that privilege to an app.
+        if any(node.native or node.bindings for node in nodes.values()) and protected_source(
+            manifest_path, applications_only=True
+        ):
+            raise ValueError("application packages cannot declare native bindings or providers")
         # The stdlib lock inventories all owned packages. Import resolution and
         # native selection still see only the root's actual dependency closure.
         lock_nodes = nodes

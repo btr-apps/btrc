@@ -140,7 +140,7 @@ class CallValidator {
 		} else if (method == "store" || method == "exchange" || method == "fetchAdd" || method == "fetchSub" || method == "fetchAnd" || method == "fetchOr" || method == "fetchXor") {
 			expected.push(payload);
 			expected.push(order);
-		} else if (method == "compareExchangeStrong") {
+		} else if (method == "compareExchangeStrong" || method == "compareExchangeWeak") {
 			expected.push(TypeShape.withOuterPointer(payload));
 			expected.push(payload);
 			expected.push(order);
@@ -164,11 +164,11 @@ class CallValidator {
 			}
 		} else if (method == "exchange" || method.startsWith("fetch")) {
 			self.literalMemoryOrder(call.args().get(1), "Atomic." + method);
-		} else if (method == "compareExchangeStrong") {
-			string success = self.literalMemoryOrder(call.args().get(2), "Atomic.compareExchangeStrong");
-			string failure = self.literalMemoryOrder(call.args().get(3), "Atomic.compareExchangeStrong");
+		} else if (method == "compareExchangeStrong" || method == "compareExchangeWeak") {
+			string success = self.literalMemoryOrder(call.args().get(2), "Atomic." + method);
+			string failure = self.literalMemoryOrder(call.args().get(3), "Atomic." + method);
 			if (!self.compareExchangeFailureAllowed(success, failure)) {
-				TypeValidator.fail("Atomic.compareExchangeStrong failure order MemoryOrder." + failure + " is not allowed with success order MemoryOrder." + success, call);
+				TypeValidator.fail("Atomic." + method + " failure order MemoryOrder." + failure + " is not allowed with success order MemoryOrder." + success, call);
 			}
 		}
 	}

@@ -9,17 +9,41 @@
 @noThrow int detachedArgumentError(int memory);
 @noThrow int detachedFail(int stage, int error);
 @noThrow int detachedStreamError();
-@noThrow int detachedNoMemory();
-@noThrow bool detachedJobDenied(int error);
+@noThrow uintptr_t detachedFile(const unsigned short* path, bool input);
+@noThrow unsigned int GetFileAttributesW(const unsigned short* path);
 @noThrow unsigned short* GetEnvironmentStringsW();
 @noThrow int FreeEnvironmentStringsW(unsigned short* inherited);
 @noThrow int detachedBuildEnvironment(unsigned short* inherited, struct DetachedLaunch* launch);
-@noThrow int detachedCheckDirectory(const unsigned short* directory);
 @noThrow size_t detachedAttributeBytes();
 @noThrow bool detachedInitialize(void* attributes, size_t bytes);
 @noThrow bool detachedAttach(void* attributes, uintptr_t* streams, size_t count);
 @noThrow void detachedDelete(void* attributes);
 @noThrow bool detachedCreate(struct DetachedLaunch* launch, void* attributes, bool breakaway, int* pid);
+
+enum {
+	DSW_DENIED = 5, DSW_NO_MEMORY = 8, DSW_DIRECTORY = 16, DSW_NOT_DIRECTORY = 267
+};
+
+@noThrow
+struct DetachedStream detachedOpen(const char* path, bool input) {
+	struct DetachedStream stream = {};
+	unsigned short* wide = null;
+	if (*path != 0 && wos_widen(path, &wide) != 0) {
+		stream.error = DSW_NO_MEMORY;
+		return stream;
+	}
+	stream.handle = detachedFile(wide, input);
+	if (stream.handle == (uintptr_t)0) { stream.error = detachedStreamError(); }
+	free(wide);
+	return stream;
+}
+
+@noThrow
+int detachedCheckDirectory(const unsigned short* directory) {
+	unsigned int attributes = GetFileAttributesW(directory);
+	if (attributes == ~0U) { return detachedStreamError(); }
+	return (attributes & (unsigned int)DSW_DIRECTORY) != 0U ? 0 : DSW_NOT_DIRECTORY;
+}
 
 @noThrow
 bool detachedTrim(char* message, size_t length) {
@@ -70,7 +94,7 @@ int detachedStart(struct DetachedLaunch* launch) {
 	size_t count = launch->error == launch->output ? (size_t)2 : (size_t)3;
 	size_t bytes = detachedAttributeBytes();
 	void* attributes = malloc(bytes);
-	if (attributes == null) { return detachedFail(DETACHED_START, detachedNoMemory()); }
+	if (attributes == null) { return detachedFail(DETACHED_START, DSW_NO_MEMORY); }
 	if (!detachedInitialize(attributes, bytes)) {
 		int error = detachedStreamError();
 		free(attributes);
@@ -83,7 +107,7 @@ int detachedStart(struct DetachedLaunch* launch) {
 		// Leave the parent's job when allowed so its close cannot kill
 		// the program. Only an access denial permits a retry inside it.
 		bool started = detachedCreate(launch, attributes, true, &pid);
-		if (!started && detachedJobDenied(detachedStreamError())) {
+		if (!started && detachedStreamError() == DSW_DENIED) {
 			started = detachedCreate(launch, attributes, false, &pid);
 		}
 		if (!started) { detachedFail(DETACHED_EXECUTE, detachedStreamError()); }

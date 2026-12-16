@@ -65,7 +65,7 @@ static bool front_fail(BtrcGpuError* error, BtrcGpuStatus status, const char* fo
 typedef struct {
     FrontDevice device;
     atomic_uint refs;
-    atomic_flag uploadLock;
+    atomic_bool uploadLock;
 #if defined(BTRC_GPU_THREADS_WIN32)
     CRITICAL_SECTION computeLock;
     CONDITION_VARIABLE computeCond;
@@ -81,7 +81,7 @@ typedef struct {
     FrontBuffer buffer;
     atomic_uint refs;
     atomic_uint uploadPending;
-    atomic_flag writeLock;
+    atomic_bool writeLock;
 } FrontNativeBuffer;
 
 typedef struct {
@@ -91,48 +91,23 @@ typedef struct {
 
 typedef struct {
     FrontPool records;
-    atomic_flag lock;
+    atomic_bool lock;
 } FrontNativePool;
 
-static FrontNativePool front_batch_pool = {{NULL, 0u}, ATOMIC_FLAG_INIT};
-static FrontNativePool front_fence_pool = {{NULL, 0u}, ATOMIC_FLAG_INIT};
+static FrontNativePool front_batch_pool;
+static FrontNativePool front_fence_pool;
 
 static FrontNativeDevice* front_native_device(FrontDevice* device) { return (FrontNativeDevice*)device; }
-
-static void front_lock(atomic_flag* lock) {
-    while (atomic_flag_test_and_set_explicit(lock, memory_order_acquire)) {}
-}
-
-static void front_unlock(atomic_flag* lock) {
-    atomic_flag_clear_explicit(lock, memory_order_release);
-}
-
-static FrontPool* front_pool_lock(bool fences) {
-    FrontNativePool* pool = fences ? &front_fence_pool : &front_batch_pool;
-    front_lock(&pool->lock);
-    return &pool->records;
-}
-
-static void front_pool_unlock(FrontPool* pool) { front_unlock(&((FrontNativePool*)pool)->lock); }
+static FrontPool* front_pool(bool fences) { return fences ? &front_fence_pool.records : &front_batch_pool.records; }
+static atomic_bool* front_pool_gate(FrontPool* pool) { return &((FrontNativePool*)pool)->lock; }
+static atomic_bool* front_write_gate(FrontBuffer* buffer) { return &((FrontNativeBuffer*)buffer)->writeLock; }
+static atomic_bool* front_upload_gate(FrontDevice* device) { return &front_native_device(device)->uploadLock; }
+static atomic_uint* front_device_refs(FrontDevice* device) { return &front_native_device(device)->refs; }
+static atomic_uint* front_fence_refs(FrontFence* fence) { return &((FrontNativeFence*)fence)->refs; }
+static atomic_uint* front_buffer_refs(FrontBuffer* buffer) { return &((FrontNativeBuffer*)buffer)->refs; }
+static atomic_uint* front_upload_count(FrontBuffer* buffer) { return &((FrontNativeBuffer*)buffer)->uploadPending; }
 static size_t front_fence_size(void) { return sizeof(FrontNativeFence); }
-static void front_fence_retain(FrontFence* fence) {
-    atomic_fetch_add_explicit(&((FrontNativeFence*)fence)->refs, 1u, memory_order_relaxed);
-}
-
-static bool front_fence_release(FrontFence* fence) {
-    return atomic_fetch_sub_explicit(&((FrontNativeFence*)fence)->refs, 1u, memory_order_acq_rel) == 1u;
-}
-
-static void front_buffer_lock(FrontBuffer* buffer) { front_lock(&((FrontNativeBuffer*)buffer)->writeLock); }
-static void front_buffer_unlock(FrontBuffer* buffer) { front_unlock(&((FrontNativeBuffer*)buffer)->writeLock); }
-
-static void front_buffer_retain(FrontBuffer* buffer) {
-    atomic_fetch_add_explicit(&((FrontNativeBuffer*)buffer)->refs, 1u, memory_order_relaxed);
-}
-
-static bool front_buffer_release_ref(FrontBuffer* buffer) {
-    return atomic_fetch_sub_explicit(&((FrontNativeBuffer*)buffer)->refs, 1u, memory_order_acq_rel) == 1u;
-}
+static size_t front_buffer_size(void) { return sizeof(FrontNativeBuffer); }
 
 /* Fills the caller's record, when there is one, and returns false. */
 static bool front_fail(BtrcGpuError* error, BtrcGpuStatus status, const char* format, ...) {
@@ -146,80 +121,44 @@ static bool front_fail(BtrcGpuError* error, BtrcGpuStatus status, const char* fo
     return false;
 }
 
-static size_t front_swizzle_simd(unsigned char* destination, const unsigned char* source, size_t pixelCount) {
-    size_t initial = pixelCount;
+/* One register shuffle. Only the provider advances through the image. */
+static inline bool front_shuffle_rgba4(unsigned char* destination, const unsigned char* source) {
 #if defined(__aarch64__) && defined(__ARM_NEON)
-    while (pixelCount >= 16u) {
-        uint8x16x4_t pixels = vld4q_u8(source);
-        uint8x16_t blue = pixels.val[0];
-        pixels.val[0] = pixels.val[2];
-        pixels.val[2] = blue;
-        vst4q_u8(destination, pixels);
-        source += 64;
-        destination += 64;
-        pixelCount -= 16u;
-    }
-    if (pixelCount >= 4u) {
-        static const uint8_t kShuffle[16] = {
-            2u, 1u, 0u, 3u,
-            6u, 5u, 4u, 7u,
-            10u, 9u, 8u, 11u,
-            14u, 13u, 12u, 15u,
-        };
-        const uint8x16_t mask = vld1q_u8(kShuffle);
-        while (pixelCount >= 4u) {
-            uint8x16_t chunk = vld1q_u8(source);
-            vst1q_u8(destination, vqtbl1q_u8(chunk, mask));
-            source += 16;
-            destination += 16;
-            pixelCount -= 4u;
-        }
-    }
+    static const uint8_t order[16] = {2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15};
+    vst1q_u8(destination, vqtbl1q_u8(vld1q_u8(source), vld1q_u8(order)));
 #elif defined(__SSSE3__)
-    if (pixelCount >= 4u) {
-        const __m128i mask = _mm_setr_epi8(
-            2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15);
-        while (pixelCount >= 16u) {
-            __m128i v0 = _mm_loadu_si128((const __m128i*)(const void*)(source));
-            __m128i v1 = _mm_loadu_si128((const __m128i*)(const void*)(source + 16));
-            __m128i v2 = _mm_loadu_si128((const __m128i*)(const void*)(source + 32));
-            __m128i v3 = _mm_loadu_si128((const __m128i*)(const void*)(source + 48));
-            _mm_storeu_si128((__m128i*)(void*)(destination),      _mm_shuffle_epi8(v0, mask));
-            _mm_storeu_si128((__m128i*)(void*)(destination + 16), _mm_shuffle_epi8(v1, mask));
-            _mm_storeu_si128((__m128i*)(void*)(destination + 32), _mm_shuffle_epi8(v2, mask));
-            _mm_storeu_si128((__m128i*)(void*)(destination + 48), _mm_shuffle_epi8(v3, mask));
-            source += 64;
-            destination += 64;
-            pixelCount -= 16u;
-        }
-        while (pixelCount >= 4u) {
-            __m128i v = _mm_loadu_si128((const __m128i*)(const void*)source);
-            _mm_storeu_si128((__m128i*)(void*)destination, _mm_shuffle_epi8(v, mask));
-            source += 16;
-            destination += 16;
-            pixelCount -= 4u;
-        }
-    }
+    const __m128i order = _mm_setr_epi8(2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15);
+    __m128i pixels = _mm_loadu_si128((const __m128i*)(const void*)source);
+    _mm_storeu_si128((__m128i*)(void*)destination, _mm_shuffle_epi8(pixels, order));
 #elif defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
-    if (pixelCount >= 4u) {
-        const __m128i agMask = _mm_set1_epi32((int)0xFF00FF00u);
-        const __m128i rbMask = _mm_set1_epi32(0x00FF00FF);
-        while (pixelCount >= 4u) {
-            __m128i v = _mm_loadu_si128((const __m128i*)(const void*)source);
-            __m128i ag = _mm_and_si128(v, agMask);
-            __m128i rb = _mm_and_si128(v, rbMask);
-            rb = _mm_shufflelo_epi16(rb, _MM_SHUFFLE(2, 3, 0, 1));
-            rb = _mm_shufflehi_epi16(rb, _MM_SHUFFLE(2, 3, 0, 1));
-            _mm_storeu_si128((__m128i*)(void*)destination, _mm_or_si128(ag, rb));
-            source += 16;
-            destination += 16;
-            pixelCount -= 4u;
-        }
-    }
-#endif
+    __m128i pixels = _mm_loadu_si128((const __m128i*)(const void*)source);
+    __m128i ag = _mm_and_si128(pixels, _mm_set1_epi32((int)0xFF00FF00u));
+    __m128i rb = _mm_and_si128(pixels, _mm_set1_epi32(0x00FF00FF));
+    rb = _mm_shufflelo_epi16(rb, _MM_SHUFFLE(2, 3, 0, 1));
+    rb = _mm_shufflehi_epi16(rb, _MM_SHUFFLE(2, 3, 0, 1));
+    _mm_storeu_si128((__m128i*)(void*)destination, _mm_or_si128(ag, rb));
+#else
     (void)source;
     (void)destination;
-    return initial - pixelCount;
+    return false;
+#endif
+    return true;
+}
+
+/* NEON can deinterleave a full cache line in one load. */
+static inline bool front_shuffle_rgba16(unsigned char* destination, const unsigned char* source) {
+#if defined(__aarch64__) && defined(__ARM_NEON)
+    uint8x16x4_t pixels = vld4q_u8(source);
+    uint8x16_t blue = pixels.val[0];
+    pixels.val[0] = pixels.val[2];
+    pixels.val[2] = blue;
+    vst4q_u8(destination, pixels);
+    return true;
+#else
+    (void)source;
+    (void)destination;
+    return false;
+#endif
 }
 
 /* ------------------------------------------------------------------ */
@@ -231,10 +170,8 @@ static FrontBackendOrder front_order = {0u, (uint32_t)BTRC_GPU_DEFAULT_BACKEND};
 static atomic_uint front_environment = 0u;
 
 static uint32_t front_backend_count(void) {
-    uint32_t count = 0u;
-    if (front_order.overrideCount != 0u) { return front_order.overrideCount; }
-    while (btrc_gpu_platform_backends[count] != NULL) { count++; }
-    return count;
+    const size_t rows = sizeof btrc_gpu_platform_backends / sizeof btrc_gpu_platform_backends[0];
+    return front_order.overrideCount ? front_order.overrideCount : (uint32_t)(rows - 1u);
 }
 
 /* The table at an index, or NULL when the row has none. */
@@ -244,25 +181,17 @@ static const BtrcGpuDriver* front_backend_at(uint32_t index) {
 }
 
 static uint32_t front_default_kind(void) { return front_order.preferred; }
-static uint32_t front_env_load(void) { return atomic_load_explicit(&front_environment, memory_order_acquire); }
-static void front_env_store(uint32_t state) { atomic_store_explicit(&front_environment, state, memory_order_release); }
+static atomic_uint* front_environment_word(void) { return &front_environment; }
 
-static bool front_read_env(const char* name, char* out, size_t cap) {
-    if (out == NULL || cap == 0u) { return false; }
-    out[0] = '\0';
+static const char* front_read_env(const char* name, char* scratch, size_t capacity) {
 #if defined(_WIN32)
-    DWORD length = GetEnvironmentVariableA(name, out, (DWORD)cap);
-    if (length == 0u) { return false; }
-    if (length >= (DWORD)cap) { (void)snprintf(out, cap, "<too long>"); }
-    return out[0] != '\0';
+    DWORD length = GetEnvironmentVariableA(name, scratch, (DWORD)capacity);
+    if (length == 0u) return NULL;
+    return length < capacity ? scratch : "<too long>";
 #else
-    const char* value = getenv(name);
-    if (value == NULL || value[0] == '\0') { return false; }
-    size_t length = strlen(value);
-    if (length >= cap) { length = cap - 1u; }
-    memcpy(out, value, length);
-    out[length] = '\0';
-    return true;
+    (void)scratch;
+    (void)capacity;
+    return getenv(name);
 #endif
 }
 
@@ -280,8 +209,6 @@ void btrc_gpu_override_default_backend(uint32_t backend) { front_order.preferred
 static FrontDevice* front_init_device(void) {
     FrontNativeDevice* native = (FrontNativeDevice*)calloc(1u, sizeof *native);
     if (native == NULL) { return NULL; }
-    atomic_init(&native->refs, 1u);
-    atomic_flag_clear(&native->uploadLock);
 #if defined(BTRC_GPU_THREADS_WIN32)
     InitializeCriticalSection(&native->computeLock);
     InitializeConditionVariable(&native->computeCond);
@@ -299,12 +226,6 @@ static FrontDevice* front_init_device(void) {
     return &native->device;
 }
 
-static void front_device_retain(FrontDevice* device) {
-    atomic_fetch_add_explicit(&front_native_device(device)->refs, 1u, memory_order_relaxed);
-}
-static bool front_device_release(FrontDevice* device) {
-    return atomic_fetch_sub_explicit(&front_native_device(device)->refs, 1u, memory_order_acq_rel) == 1u;
-}
 static void front_join_worker(FrontDevice* device) {
 #if defined(BTRC_GPU_THREADS_WIN32)
     WaitForSingleObject(front_native_device(device)->prepareThread, INFINITE);
@@ -403,35 +324,6 @@ static bool front_start_worker(FrontDevice* device) {
 #endif
 }
 
-/* ------------------------------------------------------------------ */
-/* Buffers                                                             */
-/* ------------------------------------------------------------------ */
-
-static FrontBuffer* front_init_buffer(void) {
-    FrontNativeBuffer* native = (FrontNativeBuffer*)calloc(1u, sizeof *native);
-    if (native == NULL) { return NULL; }
-    atomic_init(&native->refs, 1u);
-    atomic_init(&native->uploadPending, 0u);
-    atomic_flag_clear(&native->writeLock);
-    return &native->buffer;
-}
-
-struct FrontHostRelease {
-    BtrcGpuHostRelease callback;
-    void* context;
-};
-
-BtrcGpuBuffer* btrc_gpu_buffer_wrap_host(BtrcGpuDevice* handle, const BtrcGpuBufferDescriptor* descriptor, void* bytes, BtrcGpuHostRelease release, void* context, BtrcGpuError* error) {
-    const FrontHostRelease owner = {release, context};
-    return front_host_buffer((FrontDevice*)(void*)handle, descriptor, bytes, &owner, error);
-}
-static BtrcGpuBuffer* front_native_wrap_host(FrontDevice* device, const BtrcGpuBufferDescriptor* descriptor, void* bytes, const FrontHostRelease* release, BtrcGpuError* error) {
-    return device->driver->buffer_wrap_host(device->backend, descriptor, bytes, release->callback, release->context, error);
-}
-static bool front_has_uploads(FrontBuffer* buffer) {
-    return atomic_load_explicit(&((FrontNativeBuffer*)buffer)->uploadPending, memory_order_acquire) != 0u;
-}
-
 /* ---- Mapped files -------------------------------------------------- */
 #if defined(_WIN32)
 /* Opens `path`, UTF-8, for reading; the file may be read, written or
@@ -484,53 +376,44 @@ static void front_file_close(FrontFile* file) {
     (void)close((int)file->handle);
 #endif
 }
-static void* front_file_view(FrontFile* file, uint64_t base, size_t size) {
+static void* front_file_view(FrontFile* file, uint64_t base, size_t size, bool writable) {
 #if defined(_WIN32)
+    if (writable) return NULL;
     HANDLE mapping = CreateFileMappingW((HANDLE)file->handle, NULL, PAGE_READONLY, 0, 0, NULL);
     if (mapping == NULL) { return NULL; }
     void* view = MapViewOfFile(mapping, FILE_MAP_READ, (DWORD)(base >> 32), (DWORD)base, size);
     (void)CloseHandle(mapping);
     return view;
 #else
-    /* Some drivers require a writable VMA. Private writes never touch the file. */
-    void* view = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE, (int)file->handle, (off_t)base);
-    if (view == MAP_FAILED) { view = mmap(NULL, size, PROT_READ, MAP_PRIVATE, (int)file->handle, (off_t)base); }
+    int protection = writable ? PROT_READ | PROT_WRITE : PROT_READ;
+    void* view = mmap(NULL, size, protection, MAP_PRIVATE, (int)file->handle, (off_t)base);
     return view == MAP_FAILED ? NULL : view;
 #endif
 }
-static void front_file_unmap(FrontMapping* owner) {
+static void front_unmap_view(FrontMapping* owner) {
 #if defined(_WIN32)
     (void)UnmapViewOfFile(owner->view);
 #else
     (void)munmap(owner->view, owner->length);
 #endif
-    free(owner);
 }
-static uint32_t front_file_read(FrontFile* file, uint64_t offset, unsigned char* bytes, uint32_t size, const char* path, BtrcGpuError* error) {
+static int front_file_read(FrontFile* file, uint64_t offset, btrc_Span_char bytes, const char* path, BtrcGpuError* error) {
 #if defined(_WIN32)
     LARGE_INTEGER start;
     start.QuadPart = (LONGLONG)offset;
     DWORD got = 0;
-    if (SetFilePointerEx((HANDLE)file->handle, start, NULL, FILE_BEGIN) && ReadFile((HANDLE)file->handle, bytes, size, &got, NULL) && got > 0u) { return got; }
+    if (SetFilePointerEx((HANDLE)file->handle, start, NULL, FILE_BEGIN) && ReadFile((HANDLE)file->handle, bytes.data, (DWORD)bytes.length, &got, NULL)) { return (int)got; }
     front_fail(error, BTRC_GPU_INTERNAL, "cannot read '%.120s': Win32 error %lu", path, (unsigned long)GetLastError());
 #else
     ssize_t got;
-    do { got = pread((int)file->handle, bytes, size, (off_t)offset); } while (got < 0 && errno == EINTR);
-    if (got > 0) { return (uint32_t)got; }
-    front_fail(error, BTRC_GPU_INTERNAL, "cannot read '%.120s': %.60s", path, got < 0 ? strerror(errno) : "the file ended early");
+    do { got = pread((int)file->handle, bytes.data, bytes.length, (off_t)offset); } while (got < 0 && errno == EINTR);
+    if (got >= 0) { return (int)got; }
+    front_fail(error, BTRC_GPU_INTERNAL, "cannot read '%.120s': %.60s", path, strerror(errno));
 #endif
-    return 0u;
+    return -1;
 }
 static BtrcGpuBuffer* front_file_import(FrontDevice* device, const BtrcGpuBufferDescriptor* descriptor, void* bytes, FrontMapping* owner) {
     return device->driver->buffer_wrap_host(device->backend, descriptor, bytes, front_release_mapping, owner, NULL);
-}
-
-/* ------------------------------------------------------------------ */
-/* Fence reference count                                               */
-/* ------------------------------------------------------------------ */
-
-static void front_fence_init(FrontFence* fence) {
-    atomic_init(&((FrontNativeFence*)fence)->refs, 1u);
 }
 
 /* ---- Render passes ------------------------------------------------- */
@@ -548,17 +431,4 @@ BtrcGpuFenceState btrc_gpu_fence_state(BtrcGpuFence* handle) {
 }
 BtrcGpuFenceState btrc_gpu_fence_wait(BtrcGpuFence* handle, uint64_t timeoutNanoseconds, BtrcGpuError* error) {
     return (BtrcGpuFenceState)front_fence_wait(handle, timeoutNanoseconds, error);
-}
-
-/* ------------------------------------------------------------------ */
-/* The upload ring                                                     */
-/* ------------------------------------------------------------------ */
-
-static void front_upload_lock(FrontDevice* device) { front_lock(&front_native_device(device)->uploadLock); }
-static void front_upload_unlock(FrontDevice* device) { front_unlock(&front_native_device(device)->uploadLock); }
-
-static void front_upload_pending(BtrcGpuBuffer* handle, bool add) {
-    FrontNativeBuffer* buffer = (FrontNativeBuffer*)(void*)handle;
-    if (add) { atomic_fetch_add_explicit(&buffer->uploadPending, 1u, memory_order_release); }
-    else { atomic_fetch_sub_explicit(&buffer->uploadPending, 1u, memory_order_release); }
 }

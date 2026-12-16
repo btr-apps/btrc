@@ -250,8 +250,6 @@ struct BvkCommandSet {
 	void* buffer;
 };
 
-struct BvkDescriptorRequest;
-
 struct BtrcGpuBatch {
 	struct BvkCommandSet commandSet;
 	uint32_t descriptorPoolCount;
@@ -289,6 +287,13 @@ struct BvkDescriptorBindingKey {
 	uint64_t primary;
 	uint64_t secondary;
 	uint64_t range;
+};
+
+struct BvkDescriptorRequest {
+	struct BvkDescriptorBindingKey keys[BTRC_GPU_MAX_BINDING_SLOTS];
+	uint64_t layoutId;
+	uint32_t stage;
+	uint32_t count;
 };
 
 struct BvkDescriptorEntry {
@@ -364,6 +369,7 @@ struct BvkEncoder {
 };
 
 struct BtrcGpuDevice {
+	struct BvkDescriptorEntry* descriptorCache;
 	struct BvkCommandSet* freeCommandSets;
 	uint32_t freeCommandSetCount;
 	uint32_t freeCommandSetCapacity;

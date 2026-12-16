@@ -3,6 +3,32 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <limits.h>
+#include <string.h>
+
+#ifndef BTRC_FWD_btrc_Span_char
+#define BTRC_FWD_btrc_Span_char
+typedef struct btrc_Span_char btrc_Span_char;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0;
+#endif
+
+enum {
+    REGION_NAME_LIMIT = 30
+};
+
+enum {
+    REGION_PROCESS_ABSENT,
+    REGION_PROCESS_UNKNOWN,
+    REGION_PROCESS_KNOWN
+};
+
+enum {
+    REGION_NO_BELL,
+    REGION_EVENTFD,
+    REGION_PIPE
+};
 
 enum {
     REGION_DESCRIPTOR_ONLY,
@@ -11,12 +37,12 @@ enum {
 };
 
 enum {
-    REGION_NAME_LIMIT = 30,
     REGION_PATH_BYTES = 34
 };
 
 enum {
     REGION_ERROR_NONE = 0,
+    REGION_ERROR_NAME = 1,
     REGION_ERROR_EXISTS = 3,
     REGION_ERROR_ABSENT = 4,
     REGION_ERROR_UNSUPPORTED = 5,
@@ -34,9 +60,28 @@ enum {
     REGION_CAN_KERNEL_WAIT = 64
 };
 
+#ifndef BTRC_DECL_btrc_Span_char
+#define BTRC_DECL_btrc_Span_char
+struct btrc_Span_char {
+    char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 {
+    const char* data;
+    size_t length;
+};
+#endif
+
+static inline bool regionNameByte(char c);
+static inline int btrcShmPortableName(const char* name);
 int btrcShmPlatformCapabilities(void);
+static inline bool regionNamePart(btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 bytes);
 int btrcShmPlatformNameValid(const char* name);
-static inline void regionPath(const char* name, char* path);
+static inline bool regionPath(const char* name, btrc_Span_char path);
 static inline int regionAttach(int descriptor, size_t bytes, BtrcShmMapping* mapping, int* systemError);
 static inline int regionOpen(int descriptor, int emptyError, BtrcShmMapping* mapping, int* systemError);
 int btrcShmPlatformOpenDescriptor(int descriptor, BtrcShmMapping* mapping, int* systemError);
@@ -48,10 +93,42 @@ int btrcShmPlatformCreate(const char* name, size_t bytes, BtrcShmMapping* mappin
 int btrcShmPlatformCreateAnonymous(size_t bytes, BtrcShmMapping* mapping, int* systemError);
 int btrcShmPlatformCreateShared(size_t bytes, BtrcShmMapping* mapping, int* systemError);
 void btrcShmPlatformUnmap(BtrcShmMapping* mapping);
-static inline uint64_t regionStatToken(const char* text);
+static inline int regionStatStart(btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 text, uint64_t* start);
+static inline int regionReadStat(int descriptor, uint64_t* start);
+uint64_t btrcShmPlatformProcessToken(uint32_t processId);
 void btrcShmPlatformDoorbellClose(int end);
 int btrcShmPlatformDoorbellOpen(int* consumerEnd, int* producerEnd, int* systemError);
 int btrcShmPlatformDoorbellAdopt(int producerEnd, int* systemError);
+int btrcShmPlatformDoorbellWait(int consumerEnd, int milliseconds);
+void btrcShmPlatformDoorbellDrain(int consumerEnd);
+static inline bool ShmRegionPolicy___btrc_span_copy_from_btrc_Span_char(btrc_Span_char dst, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 src);
+static inline btrc_Span_char ShmRegionPolicy___btrc_span_try_slice_btrc_Span_char(btrc_Span_char span, size_t offset, size_t count, bool* ok);
+static inline btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 ShmRegionPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0(btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 span, size_t offset, size_t count, bool* ok);
+
+static inline bool regionNameByte(char c) {
+    return (((((((c >= 'a') && (c <= 'z')) || ((c >= 'A') && (c <= 'Z'))) || ((c >= '0') && (c <= '9'))) || (c == '.')) || (c == '_')) || (c == '-'));
+}
+
+static inline int btrcShmPortableName(const char* name) {
+    if (name == NULL) {
+        return 0;
+    }
+    {
+        int i = 0;
+        for (; (i < REGION_NAME_LIMIT); ((void)(i++))) {
+            char c = name[i];
+            if (((int)c) == ((int)0)) {
+                return ((i > 0) ? 1 : 0);
+            }
+            bool __btrc_call_result_1;
+            (void)((__btrc_call_result_1 = regionNameByte(c)));
+            if (!__btrc_call_result_1) {
+                return 0;
+            }
+        }
+    }
+    return ((((int)name[REGION_NAME_LIMIT]) == ((int)0)) ? 1 : 0);
+}
 
 int btrcShmPlatformCapabilities(void) {
     int result = (((REGION_CAN_CROSS_PROCESS | REGION_CAN_DESCRIPTOR) | REGION_CAN_BLOCK) | REGION_CAN_DETECT_CRASH);
@@ -74,6 +151,26 @@ int btrcShmPlatformCapabilities(void) {
     return result;
 }
 
+static inline bool regionNamePart(btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 bytes) {
+    if ((bytes.length == ((size_t)0)) || (bytes.length > ((size_t)REGION_NAME_LIMIT))) {
+        return false;
+    }
+    {
+        size_t i = 0;
+        for (; (i < bytes.length); ((void)(i++))) {
+            btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_span_1;
+            uint64_t __btrc_span_index_2;
+            char __btrc_span_fallback_3;
+            bool __btrc_call_result_4;
+            (void)((__btrc_call_result_4 = regionNameByte(((__btrc_span_1 = bytes), (__btrc_span_index_2 = i), (__btrc_span_fallback_3 = ((char)0)), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? __btrc_span_1.data[__btrc_span_index_2] : __btrc_span_fallback_3)))));
+            if (!__btrc_call_result_4) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 int btrcShmPlatformNameValid(const char* name) {
     int __btrc_call_result_1;
     (void)((__btrc_call_result_1 = btrcShmPortableName(name)));
@@ -90,63 +187,66 @@ int btrcShmPlatformNameValid(const char* name) {
     if (__btrc_cond_value_2) {
         return 0;
     }
-    char group[34];
-    int length = 0;
-    while (name[length] != '/') {
-        if ((((int)name[length]) == ((int)0)) || (length >= REGION_NAME_LIMIT)) {
-            return 0;
-        }
-        int __btrc_storage_index_4;
-        (void)(((__btrc_storage_index_4 = length), (group[__btrc_storage_index_4] = name[length])));
-        (void)((length++));
-    }
-    int __btrc_storage_index_5;
-    (void)(((__btrc_storage_index_5 = length), (group[__btrc_storage_index_5] = 0)));
-    const char* object = ((name + length) + 1);
-    bool __btrc_cond_value_6;
-    int __btrc_call_result_7;
-    (void)((__btrc_call_result_7 = btrcShmPortableName(group)));
-    __btrc_cond_value_6 = (!(!(__btrc_call_result_7 == 0)));
-    if (!__btrc_cond_value_6) {
-        int __btrc_call_result_8;
-        (void)((__btrc_call_result_8 = btrcShmPortableName(object)));
-        __btrc_cond_value_6 = (!(!(__btrc_call_result_8 == 0)));
-    }
-    if (__btrc_cond_value_6) {
+    size_t limit = (((size_t)REGION_NAME_LIMIT) + ((size_t)1));
+    size_t length = strnlen(name, (limit + ((size_t)1)));
+    if (length > limit) {
         return 0;
     }
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 bytes = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = name, .length = length};
     {
-        int i = 0;
-        for (; (((int)object[i]) != ((int)0)); ((void)(i++))) {
-            (void)((length++));
-            if (length > REGION_NAME_LIMIT) {
-                return 0;
+        size_t i = 0;
+        for (; (i < bytes.length); ((void)(i++))) {
+            btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_span_4;
+            uint64_t __btrc_span_index_5;
+            char __btrc_span_fallback_6;
+            if (((__btrc_span_4 = bytes), (__btrc_span_index_5 = i), (__btrc_span_fallback_6 = ((char)0)), (((__btrc_span_4.data != NULL) && (__btrc_span_index_5 < __btrc_span_4.length)) ? __btrc_span_4.data[__btrc_span_index_5] : __btrc_span_fallback_6)) != '/') {
+                continue;
             }
+            size_t object = (i + ((size_t)1));
+            bool __btrc_cond_value_7;
+            btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_result_8;
+            (void)((__btrc_call_result_8 = ShmRegionPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0(bytes, ((size_t)0), i, NULL)));
+            bool __btrc_call_result_9;
+            (void)((__btrc_call_result_9 = regionNamePart(__btrc_call_result_8)));
+            __btrc_cond_value_7 = (!(!__btrc_call_result_9));
+            if (__btrc_cond_value_7) {
+                btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_result_10;
+                (void)((__btrc_call_result_10 = ShmRegionPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0(bytes, object, (bytes.length - object), NULL)));
+                bool __btrc_call_result_11;
+                (void)((__btrc_call_result_11 = regionNamePart(__btrc_call_result_10)));
+                __btrc_cond_value_7 = (!(!__btrc_call_result_11));
+            }
+            return (__btrc_cond_value_7 ? 1 : 0);
         }
     }
-    return 1;
+    return 0;
 }
 
-static inline void regionPath(const char* name, char* path) {
-    int used = 0;
+static inline bool regionPath(const char* name, btrc_Span_char path) {
+    if (!name) {
+        return false;
+    }
+    size_t length = strnlen(name, path.length);
+    if (length >= path.length) {
+        return false;
+    }
+    size_t used = 0;
     if (strchr(name, '/') == NULL) {
-        char* __btrc_storage_receiver_1;
-        int __btrc_storage_index_2;
-        (void)(((__btrc_storage_receiver_1 = path), (__btrc_storage_index_2 = 0), (__btrc_storage_receiver_1[__btrc_storage_index_2] = '/')));
+        btrc_Span_char __btrc_span_1;
+        size_t __btrc_span_index_2;
+        if (!((__btrc_span_1 = path), (__btrc_span_index_2 = 0), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? ((__btrc_span_1.data[__btrc_span_index_2] = ((char)'/')), true) : false))) {
+            return false;
+        }
         (void)((used++));
     }
-    {
-        int i = 0;
-        for (; ((((int)name[i]) != ((int)0)) && (used < (REGION_PATH_BYTES - 1))); ((void)(i++))) {
-            char* __btrc_storage_receiver_3;
-            int __btrc_storage_index_4;
-            (void)(((__btrc_storage_receiver_3 = path), (__btrc_storage_index_4 = used), (__btrc_storage_receiver_3[__btrc_storage_index_4] = name[i])));
-            (void)((used++));
-        }
-    }
-    char* __btrc_storage_receiver_5;
-    int __btrc_storage_index_6;
-    (void)(((__btrc_storage_receiver_5 = path), (__btrc_storage_index_6 = used), (__btrc_storage_receiver_5[__btrc_storage_index_6] = 0)));
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 terminated = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = name, .length = (length + ((size_t)1))};
+    btrc_Span_char __btrc_call_operand_3;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_4;
+    bool __btrc_call_result_5;
+    (void)((__btrc_call_operand_3 = ShmRegionPolicy___btrc_span_try_slice_btrc_Span_char(path, used, terminated.length, NULL)));
+    (void)((__btrc_call_operand_4 = terminated));
+    (void)((__btrc_call_result_5 = ShmRegionPolicy___btrc_span_copy_from_btrc_Span_char(__btrc_call_operand_3, __btrc_call_operand_4)));
+    return __btrc_call_result_5;
 }
 
 static inline int regionAttach(int descriptor, size_t bytes, BtrcShmMapping* mapping, int* systemError) {
@@ -204,15 +304,23 @@ int btrcShmPlatformOpen(const char* name, BtrcShmMapping* mapping, int* systemEr
         return REGION_ERROR_UNSUPPORTED;
     }
     char path[34];
-    (void)(regionPath(name, path));
+    const char* __btrc_call_operand_2;
+    btrc_Span_char __btrc_call_operand_3;
+    bool __btrc_call_result_4;
+    (void)((__btrc_call_operand_2 = name));
+    (void)((__btrc_call_operand_3 = (btrc_Span_char){.data = path, .length = ((size_t)34)}));
+    (void)((__btrc_call_result_4 = regionPath(__btrc_call_operand_2, __btrc_call_operand_3)));
+    if (!__btrc_call_result_4) {
+        return REGION_ERROR_NAME;
+    }
     int descriptor = (-1);
     int error = regionAcquire(path, 0, 0, (&descriptor), systemError);
     if (error != REGION_ERROR_NONE) {
         return error;
     }
-    int __btrc_call_result_2;
-    (void)((__btrc_call_result_2 = regionOpen(descriptor, REGION_ERROR_ABSENT, mapping, systemError)));
-    return __btrc_call_result_2;
+    int __btrc_call_result_5;
+    (void)((__btrc_call_result_5 = regionOpen(descriptor, REGION_ERROR_ABSENT, mapping, systemError)));
+    return __btrc_call_result_5;
 }
 
 int btrcShmPlatformRemove(const char* name, int* systemError) {
@@ -222,34 +330,58 @@ int btrcShmPlatformRemove(const char* name, int* systemError) {
         return REGION_ERROR_UNSUPPORTED;
     }
     char path[34];
-    (void)(regionPath(name, path));
-    int __btrc_call_result_2;
-    (void)((__btrc_call_result_2 = regionRemove(path, systemError)));
-    return __btrc_call_result_2;
+    const char* __btrc_call_operand_2;
+    btrc_Span_char __btrc_call_operand_3;
+    bool __btrc_call_result_4;
+    (void)((__btrc_call_operand_2 = name));
+    (void)((__btrc_call_operand_3 = (btrc_Span_char){.data = path, .length = ((size_t)34)}));
+    (void)((__btrc_call_result_4 = regionPath(__btrc_call_operand_2, __btrc_call_operand_3)));
+    if (!__btrc_call_result_4) {
+        return REGION_ERROR_NAME;
+    }
+    int __btrc_call_result_5;
+    (void)((__btrc_call_result_5 = regionRemove(path, systemError)));
+    return __btrc_call_result_5;
 }
 
 static inline int regionCreate(const char* path, size_t bytes, BtrcShmMapping* mapping, int* systemError) {
     int descriptor = (-1);
-    int error = regionAcquire(path, 1, bytes, (&descriptor), systemError);
+    char temporary[34];
+    bool __btrc_cond_value_1;
+    __btrc_cond_value_1 = (!(!(path == NULL)));
+    if (__btrc_cond_value_1) {
+        int __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = regionStyle()));
+        __btrc_cond_value_1 = (!(!(__btrc_call_result_2 != REGION_DESCRIPTOR_ONLY)));
+    }
+    bool anonymous = __btrc_cond_value_1;
+    if (anonymous) {
+        (void)(regionTemporary(temporary, sizeof(temporary)));
+    }
+    int error = regionAcquire((anonymous ? temporary : path), 1, bytes, (&descriptor), systemError);
     if (error != REGION_ERROR_NONE) {
         return error;
     }
-    bool __btrc_cond_value_2;
-    int __btrc_call_result_3;
-    (void)((__btrc_call_result_3 = regionStyle()));
-    __btrc_cond_value_2 = (!(!(__btrc_call_result_3 != REGION_DESCRIPTOR_ONLY)));
-    if (__btrc_cond_value_2) {
-        int __btrc_call_result_4;
-        (void)((__btrc_call_result_4 = regionSize(descriptor, bytes, systemError)));
-        __btrc_cond_value_2 = (!(!(__btrc_call_result_4 == 0)));
+    if (anonymous) {
+        int ignored = 0;
+        (void)(regionRemove(temporary, (&ignored)));
     }
-    if (__btrc_cond_value_2) {
+    bool __btrc_cond_value_4;
+    int __btrc_call_result_5;
+    (void)((__btrc_call_result_5 = regionStyle()));
+    __btrc_cond_value_4 = (!(!(__btrc_call_result_5 != REGION_DESCRIPTOR_ONLY)));
+    if (__btrc_cond_value_4) {
+        int __btrc_call_result_6;
+        (void)((__btrc_call_result_6 = regionSize(descriptor, bytes, systemError)));
+        __btrc_cond_value_4 = (!(!(__btrc_call_result_6 == 0)));
+    }
+    if (__btrc_cond_value_4) {
         (void)(close(descriptor));
         (void)((error = REGION_ERROR_SYSTEM));
     } else {
-        int __btrc_call_result_1;
-        (void)((__btrc_call_result_1 = regionAttach(descriptor, bytes, mapping, systemError)));
-        (void)((error = __btrc_call_result_1));
+        int __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = regionAttach(descriptor, bytes, mapping, systemError)));
+        (void)((error = __btrc_call_result_3));
     }
     if ((error != REGION_ERROR_NONE) && (path != NULL)) {
         int ignored = 0;
@@ -265,10 +397,18 @@ int btrcShmPlatformCreate(const char* name, size_t bytes, BtrcShmMapping* mappin
         return REGION_ERROR_UNSUPPORTED;
     }
     char path[34];
-    (void)(regionPath(name, path));
-    int __btrc_call_result_2;
-    (void)((__btrc_call_result_2 = regionCreate(path, bytes, mapping, systemError)));
-    return __btrc_call_result_2;
+    const char* __btrc_call_operand_2;
+    btrc_Span_char __btrc_call_operand_3;
+    bool __btrc_call_result_4;
+    (void)((__btrc_call_operand_2 = name));
+    (void)((__btrc_call_operand_3 = (btrc_Span_char){.data = path, .length = ((size_t)34)}));
+    (void)((__btrc_call_result_4 = regionPath(__btrc_call_operand_2, __btrc_call_operand_3)));
+    if (!__btrc_call_result_4) {
+        return REGION_ERROR_NAME;
+    }
+    int __btrc_call_result_5;
+    (void)((__btrc_call_result_5 = regionCreate(path, bytes, mapping, systemError)));
+    return __btrc_call_result_5;
 }
 
 int btrcShmPlatformCreateAnonymous(size_t bytes, BtrcShmMapping* mapping, int* systemError) {
@@ -302,26 +442,100 @@ void btrcShmPlatformUnmap(BtrcShmMapping* mapping) {
     return;
 }
 
-static inline uint64_t regionStatToken(const char* text) {
-    const char* field = strrchr(text, ')');
-    if ((field == NULL) || (field[1] != ' ')) {
-        return 1;
+static inline int regionStatStart(btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 text, uint64_t* start) {
+    size_t at = text.length;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_span_1;
+    uint64_t __btrc_span_index_2;
+    char __btrc_span_fallback_3;
+    while ((at > ((size_t)0)) && (((__btrc_span_1 = text), (__btrc_span_index_2 = (at - ((size_t)1))), (__btrc_span_fallback_3 = ((char)0)), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? __btrc_span_1.data[__btrc_span_index_2] : __btrc_span_fallback_3)) != ')')) {
+        (void)((at--));
     }
-    (void)((field = (field + 2)));
-    if (((*field) == 'Z') || ((*field) == 'X')) {
-        return 0;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_span_4;
+    uint64_t __btrc_span_index_5;
+    char __btrc_span_fallback_6;
+    if ((at == ((size_t)0)) || (((__btrc_span_4 = text), (__btrc_span_index_5 = at), (__btrc_span_fallback_6 = ((char)0)), (((__btrc_span_4.data != NULL) && (__btrc_span_index_5 < __btrc_span_4.length)) ? __btrc_span_4.data[__btrc_span_index_5] : __btrc_span_fallback_6)) != ' ')) {
+        return REGION_PROCESS_UNKNOWN;
+    }
+    (void)((at++));
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_span_7;
+    uint64_t __btrc_span_index_8;
+    char __btrc_span_fallback_9;
+    char state = ((__btrc_span_7 = text), (__btrc_span_index_8 = at), (__btrc_span_fallback_9 = ((char)0)), (((__btrc_span_7.data != NULL) && (__btrc_span_index_8 < __btrc_span_7.length)) ? __btrc_span_7.data[__btrc_span_index_8] : __btrc_span_fallback_9));
+    if ((state == 'Z') || (state == 'X')) {
+        return REGION_PROCESS_ABSENT;
     }
     {
         int skipped = 0;
         for (; (skipped < 19); ((void)(skipped++))) {
-            (void)((field = strchr(field, ' ')));
-            if (field == NULL) {
-                return 1;
+            btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_span_10;
+            uint64_t __btrc_span_index_11;
+            char __btrc_span_fallback_12;
+            while ((at < text.length) && (((__btrc_span_10 = text), (__btrc_span_index_11 = at), (__btrc_span_fallback_12 = ((char)0)), (((__btrc_span_10.data != NULL) && (__btrc_span_index_11 < __btrc_span_10.length)) ? __btrc_span_10.data[__btrc_span_index_11] : __btrc_span_fallback_12)) != ' ')) {
+                (void)((at++));
             }
-            (void)((field = (field + 1)));
+            if (at == text.length) {
+                return REGION_PROCESS_UNKNOWN;
+            }
+            (void)((at++));
         }
     }
-    return (((uint64_t)strtoull(field, NULL, 10)) + ((uint64_t)2));
+    size_t first = at;
+    uint64_t ticks = 0;
+    while (at < text.length) {
+        btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_span_13;
+        uint64_t __btrc_span_index_14;
+        char __btrc_span_fallback_15;
+        char c = ((__btrc_span_13 = text), (__btrc_span_index_14 = at), (__btrc_span_fallback_15 = ((char)0)), (((__btrc_span_13.data != NULL) && (__btrc_span_index_14 < __btrc_span_13.length)) ? __btrc_span_13.data[__btrc_span_index_14] : __btrc_span_fallback_15));
+        if ((c == ' ') || (c == '\n')) {
+            break;
+        }
+        if ((c < '0') || (c > '9')) {
+            return REGION_PROCESS_UNKNOWN;
+        }
+        uint64_t digit = ((uint64_t)(c - '0'));
+        if ((((unsigned long long)ticks) > ((unsigned long long)1844674407370955161ULL)) || ((((unsigned long long)ticks) == ((unsigned long long)1844674407370955161ULL)) && (((unsigned long long)digit) > ((unsigned long long)5ULL)))) {
+            return REGION_PROCESS_UNKNOWN;
+        }
+        (void)((ticks = (((unsigned long long)(((unsigned long long)ticks) * ((unsigned long long)10ULL))) + ((unsigned long long)digit))));
+        (void)((at++));
+    }
+    if ((at == first) || (at == text.length)) {
+        return REGION_PROCESS_UNKNOWN;
+    }
+    (void)(((*start) = ticks));
+    return REGION_PROCESS_KNOWN;
+}
+
+static inline int regionReadStat(int descriptor, uint64_t* start) {
+    char text[1024];
+    intptr_t count = read(descriptor, text, sizeof(text));
+    (void)(close(descriptor));
+    if (((intptr_t)count) <= ((intptr_t)0)) {
+        return REGION_PROCESS_UNKNOWN;
+    }
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 record = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = text, .length = ((size_t)1024)};
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_1;
+    uint64_t* __btrc_call_operand_2;
+    int __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = ShmRegionPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0(record, ((size_t)0), ((size_t)count), NULL)));
+    (void)((__btrc_call_operand_2 = start));
+    (void)((__btrc_call_result_3 = regionStatStart(__btrc_call_operand_1, __btrc_call_operand_2)));
+    return __btrc_call_result_3;
+}
+
+uint64_t btrcShmPlatformProcessToken(uint32_t processId) {
+    if ((((unsigned int)processId) == ((unsigned int)0U)) || (((unsigned int)processId) > ((unsigned int)0x7fffffffU))) {
+        return 0;
+    }
+    uint64_t start = 0;
+    int state = regionProcessStart(processId, (&start));
+    if (state == REGION_PROCESS_ABSENT) {
+        return 0;
+    }
+    if ((state != REGION_PROCESS_KNOWN) || (start > ((~((uint64_t)0)) - ((uint64_t)2)))) {
+        return 1;
+    }
+    return (start + ((uint64_t)2));
 }
 
 void btrcShmPlatformDoorbellClose(int end) {
@@ -336,9 +550,38 @@ int btrcShmPlatformDoorbellOpen(int* consumerEnd, int* producerEnd, int* systemE
     (void)(((__btrc_storage_index_1 = 0), (ends[__btrc_storage_index_1] = (-1))));
     int __btrc_storage_index_2;
     (void)(((__btrc_storage_index_2 = 1), (ends[__btrc_storage_index_2] = (-1))));
-    int __btrc_call_result_3;
-    (void)((__btrc_call_result_3 = regionDoorbell(ends, systemError)));
-    if (__btrc_call_result_3 == 0) {
+    int kind = regionDoorbell(ends, systemError);
+    if (kind == REGION_EVENTFD) {
+        int* __btrc_call_operand_3;
+        int __btrc_call_operand_4;
+        int __btrc_call_result_7;
+        int* __btrc_storage_receiver_5;
+        int __btrc_storage_index_6;
+        (void)((__btrc_call_operand_3 = ends));
+        (void)((__btrc_call_operand_4 = 1));
+        (void)((__btrc_storage_receiver_5 = __btrc_call_operand_3));
+        (void)((__btrc_storage_index_6 = __btrc_call_operand_4));
+        int __btrc_call_result_8;
+        (void)((__btrc_call_result_8 = regionDuplicate(ends[0], systemError)));
+        (void)((__btrc_call_result_7 = (__btrc_storage_receiver_5[__btrc_storage_index_6] = __btrc_call_result_8)));
+        (void)(__btrc_call_result_7);
+    } else {
+        if (kind == REGION_PIPE) {
+            bool __btrc_cond_value_9;
+            int __btrc_call_result_10;
+            (void)((__btrc_call_result_10 = regionNonblocking(ends[0], systemError)));
+            __btrc_cond_value_9 = (!(!(__btrc_call_result_10 == 0)));
+            if (!__btrc_cond_value_9) {
+                int __btrc_call_result_11;
+                (void)((__btrc_call_result_11 = regionNonblocking(ends[1], systemError)));
+                __btrc_cond_value_9 = (!(!(__btrc_call_result_11 == 0)));
+            }
+            if (__btrc_cond_value_9) {
+                (void)((kind = REGION_NO_BELL));
+            }
+        }
+    }
+    if ((kind == REGION_NO_BELL) || (ends[1] < 0)) {
         (void)(btrcShmPlatformDoorbellClose(ends[0]));
         (void)(btrcShmPlatformDoorbellClose(ends[1]));
         return REGION_ERROR_SYSTEM;
@@ -360,4 +603,56 @@ int btrcShmPlatformDoorbellAdopt(int producerEnd, int* systemError) {
         return (-1);
     }
     return own;
+}
+
+int btrcShmPlatformDoorbellWait(int consumerEnd, int milliseconds) {
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = regionPoll(consumerEnd, ((milliseconds < 0) ? (-1) : milliseconds))));
+    return ((__btrc_call_result_1 > 0) ? 1 : 0);
+}
+
+void btrcShmPlatformDoorbellDrain(int consumerEnd) {
+    uint64_t taken[8];
+    while (((intptr_t)read(consumerEnd, taken, sizeof(taken))) > ((intptr_t)0)) {
+    }
+}
+
+static inline bool ShmRegionPolicy___btrc_span_copy_from_btrc_Span_char(btrc_Span_char dst, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 src) {
+    if ((((dst.data == NULL) && (dst.length != 0)) || ((src.data == NULL) && (src.length != 0))) || (src.length > dst.length)) {
+        return false;
+    }
+    if (src.length == 0) {
+        return true;
+    }
+    if (src.length > (((size_t)(-1)) / sizeof(char))) {
+        return false;
+    }
+    (void)(memmove(dst.data, src.data, (src.length * sizeof(char))));
+    return true;
+}
+
+static inline btrc_Span_char ShmRegionPolicy___btrc_span_try_slice_btrc_Span_char(btrc_Span_char span, size_t offset, size_t count, bool* ok) {
+    if ((((span.data == NULL) && (span.length != 0)) || (offset > span.length)) || (count > (span.length - offset))) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_Span_char){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_Span_char){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = count};
+}
+
+static inline btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 ShmRegionPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0(btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 span, size_t offset, size_t count, bool* ok) {
+    if ((((span.data == NULL) && (span.length != 0)) || (offset > span.length)) || (count > (span.length - offset))) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = count};
 }

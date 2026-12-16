@@ -1,6 +1,10 @@
 //! Ownership and progress for ordinary launches and supervised process trees.
 //! The Win32 host owns the OVERLAPPED records, job calls and ABI diagnostics.
 
+@noThrow struct WosFailure wosNative(uint32_t stage, uint32_t code);
+@noThrow struct WosFailure wosArgument(uint32_t stage);
+@noThrow struct WosFailure wosRefusal(uint32_t stage, uint32_t code);
+
 @noThrow void* malloc(size_t bytes);
 @noThrow void* calloc(size_t count, size_t width);
 @noThrow void free(void* memory);
@@ -26,10 +30,57 @@ enum { WL_COLLECT, WL_INHERIT, WL_COMBINE, WL_SUPPRESS };
 enum { WL_POLL, WL_BOUNDED, WL_FOREVER };
 enum { WL_CHUNK = 65536, WL_REAP_MS = 10000 };
 
+@noThrow
+uint32_t launchCreateStage(uint32_t code) {
+	switch (code) {
+	case BTRC_WOS_ERROR_DIRECTORY: return BTRC_WOS_STAGE_DIRECTORY;
+	case BTRC_WOS_ERROR_FILE_NOT_FOUND: return BTRC_WOS_STAGE_NOT_FOUND;
+	case BTRC_WOS_ERROR_PATH_NOT_FOUND: return BTRC_WOS_STAGE_NOT_FOUND;
+	case BTRC_WOS_ERROR_BAD_EXE_FORMAT: return BTRC_WOS_STAGE_REFUSED;
+	case BTRC_WOS_ERROR_EXE_MACHINE_TYPE_MISMATCH: return BTRC_WOS_STAGE_REFUSED;
+	default: return BTRC_WOS_STAGE_CREATE;
+	}
+}
+
+@noThrow
+struct WosFailure launchDiagnostic(int reason, uint32_t code) {
+	switch (reason) {
+	case WL_BAD_ARGUMENT: return wosArgument(BTRC_WOS_STAGE_VALIDATION);
+	case WL_ALLOCATION: return wosNative(BTRC_WOS_STAGE_ALLOCATION, BTRC_WOS_ERROR_NOT_ENOUGH_MEMORY);
+	case WL_BAD_ROOT: return wosArgument(BTRC_WOS_STAGE_DIRECTORY);
+	case WL_REDIRECT: return wosRefusal(BTRC_WOS_STAGE_STDIO, BTRC_WOS_ERROR_OPEN_FAILED);
+	case WL_RESTORE: return wosRefusal(BTRC_WOS_STAGE_STDIO, BTRC_WOS_ERROR_INVALID_HANDLE);
+	case WL_BAD_LIST: return wosArgument(BTRC_WOS_STAGE_ATTRIBUTES);
+	case WL_LIST_MEMORY: return wosNative(BTRC_WOS_STAGE_ATTRIBUTES, BTRC_WOS_ERROR_NOT_ENOUGH_MEMORY);
+	case WL_ATTRIBUTES: return wosNative(BTRC_WOS_STAGE_ATTRIBUTES, code);
+	case WL_CREATE: return wosNative(launchCreateStage(code), code);
+	case WL_REAP_TIMEOUT: return wosNative(BTRC_WOS_STAGE_WAIT, BTRC_WOS_ERROR_TIMEOUT);
+	case WL_CLOSE_TIMEOUT: return wosNative(BTRC_WOS_STAGE_TERMINATE, BTRC_WOS_WAIT_TIMEOUT);
+	case WL_STDIO: return wosNative(BTRC_WOS_STAGE_STDIO, code);
+	case WL_ASSIGN: return wosNative(BTRC_WOS_STAGE_ASSIGN, code);
+	case WL_RESUME: return wosNative(BTRC_WOS_STAGE_RESUME, code);
+	case WL_JOB: return wosNative(BTRC_WOS_STAGE_JOB, code);
+	case WL_TERMINATE: return wosNative(BTRC_WOS_STAGE_TERMINATE, code);
+	default: return wosNative(BTRC_WOS_STAGE_WAIT, code);
+	}
+}
+
 @noThrow int launchFail(void* error, int reason);
 @noThrow void launchCloseHandle(void** handle);
 @noThrow int launchQuote(char** argv, size_t count, unsigned short* line, size_t capacity, size_t* required, void* error);
-@noThrow unsigned short* launchWide(const char* text, void* error);
+@noThrow int wos_widen(const char* text, unsigned short** output);
+@noThrow int wosPublish(void* error, struct WosFailure failure);
+@noThrow struct WosFailure wosValidation(uint32_t stage, int reason);
+@noThrow struct WosFailure wosEnvironmentDiagnostic(uint32_t stage, int reason);
+
+@noThrow
+unsigned short* launchWide(const char* text, void* error) {
+	unsigned short* result = null;
+	int reason = wos_widen(text, &result);
+	if (reason != 0) { wosPublish(error, wosEnvironmentDiagnostic(BTRC_WOS_STAGE_UTF, reason)); }
+	return result;
+}
+
 @noThrow int launchEnvironment(const void* options, unsigned short** block, const unsigned short** path, void* error);
 @noThrow void* launchStandard(int index, bool inherit);
 @noThrow void* launchEvent(void* operation);
@@ -606,6 +657,19 @@ int launchManagedClose(struct WosManaged* child, void* supervisor, unsigned long
 enum { WT_INVALID, WT_CLOSE, WT_TERMINATE, WT_TIMEOUT, WT_RESUME, WT_JOB };
 enum { WT_REQUEST = 3, WT_REPLY, WT_INHERITED, WT_COMMAND_RESERVE = 96 };
 
+@noThrow
+struct WosFailure transferDiagnostic(int reason, uint32_t code) {
+	switch (reason) {
+	case WT_INVALID: return wosRefusal(BTRC_WOS_STAGE_VALIDATION, BTRC_WOS_ERROR_INVALID_STATE);
+	case WT_CLOSE: return wosNative(BTRC_WOS_STAGE_CREATE, code);
+	case WT_TERMINATE: return wosNative(BTRC_WOS_STAGE_TERMINATE, code);
+	case WT_TIMEOUT: return wosNative(BTRC_WOS_STAGE_WAIT, BTRC_WOS_ERROR_TIMEOUT);
+	case WT_RESUME: return wosNative(BTRC_WOS_STAGE_RESUME, code);
+	case WT_JOB: return wosNative(BTRC_WOS_STAGE_JOB, code);
+	default: return wosNative(BTRC_WOS_STAGE_WAIT, code);
+	}
+}
+
 struct WosTransfer {
 	void* process;
 	void* thread;
@@ -630,7 +694,8 @@ struct WosTransfer {
 @noThrow int transferSpawn(struct WosTransfer* state, const unsigned short* image, unsigned short* command,
 	size_t capacity, bool breakaway, uint32_t* pid, void* error);
 @noThrow int transferInJob(void* process);
-@noThrow int transferImage(struct WosTransfer* state, void* verified, void* error);
+@noThrow void* transferObserve(void* process, unsigned short* path, size_t capacity);
+@noThrow int storageMatchImage(void* verified, void* observed, void* error);
 
 @noThrow
 int transferInvalid(const struct WosTransfer* state, void* error) {
@@ -705,7 +770,14 @@ int transferStart(struct WosTransfer* state, const unsigned short* image, unsign
 	*lifetime = inheritedJob != 0 ? 1U : 0U;
 	if (AssignProcessToJobObject(state->job, state->process) == 0) { return launchFail(error, WL_ASSIGN); }
 	state->assigned = true;
-	return transferImage(state, verified, error);
+	// CreateProcess has finished reading the command. Reuse its storage for
+	// the resolved image path, keeping the observed file owned until close.
+	state->observedImage = transferObserve(state->process, command, capacity);
+	if (state->observedImage == null) {
+		return wosPublish(error, wosNative(BTRC_WOS_STAGE_REFUSED, GetLastError()));
+	}
+	if (storageMatchImage(verified, state->observedImage, error) != 0) { return -1; }
+	return transferDrop(state, &state->observedImage, error);
 }
 
 @noThrow
@@ -900,7 +972,8 @@ int transferOpen(const unsigned short* image, size_t commandLimit, void* verifie
 		if (units + (size_t)WT_COMMAND_RESERVE >= commandLimit) { return transferInvalid(null, error); }
 	}
 	if (units == (size_t)0) { return transferInvalid(null, error); }
-	size_t capacity = units + (size_t)WT_COMMAND_RESERVE;
+	// A resolved image path may be longer than the input name.
+	size_t capacity = commandLimit + (size_t)1;
 	unsigned short* command = (unsigned short*)calloc(capacity, sizeof(unsigned short));
 	if (command == null) { return launchFail(error, WL_ALLOCATION); }
 	void* owner = null;
@@ -926,27 +999,48 @@ int transferOpen(const unsigned short* image, size_t commandLimit, void* verifie
 	size_t baseLength, const unsigned short* search, size_t* cursor, unsigned short** result);
 @noThrow bool wos_drive_relative(const unsigned short* path, size_t length);
 @noThrow bool wos_probe_suffix(unsigned short* path, size_t length, int attempt);
-@noThrow unsigned int wos_pe_offset(const unsigned char* dos, unsigned long long bytes);
-@noThrow int wos_image_reason(const unsigned char* header, unsigned long long available, unsigned int host);
 @noThrow unsigned short* wos_put_number(unsigned short* cursor, unsigned long long value);
 @noThrow unsigned int GetFullPathNameW(const unsigned short* name, unsigned int capacity, unsigned short* path, unsigned short** leaf);
 @noThrow unsigned int GetCurrentDirectoryW(unsigned int capacity, unsigned short* directory);
 @noThrow int IsWow64Process2(void* process, unsigned short* processMachine, unsigned short* nativeMachine);
-@noThrow unsigned int launchDirectoryStatus(const unsigned short* directory);
-@noThrow unsigned int launchPathFailure(bool allocation);
-@noThrow int launchPathError(void* error, int reason, unsigned int code);
-@noThrow int launchProbe(const unsigned short* candidate, unsigned short machine, void* error);
+@noThrow unsigned int GetFileAttributesW(const unsigned short* path);
+@noThrow bool wos_batch(const unsigned short* name);
+@noThrow void* launchImageOpen(const unsigned short* path, bool inspectLink);
+@noThrow int launchImageAlias(void* link);
+@noThrow long long launchImageBytes(void* file);
 @noThrow int launchReadImage(void* file, uint64_t offset, unsigned char* dest, unsigned int bytes);
 @noThrow unsigned int GetCurrentProcessId();
 @noThrow unsigned int launchSerial();
 @noThrow void* launchPipeServer(const unsigned short* name, bool reading);
 @noThrow void* launchPipeClient(const unsigned short* name, bool reading);
-@noThrow bool launchRetryPipe(unsigned int code);
 @noThrow unsigned int bootstrapClientPid(void* server);
 
 enum {
 	WL_LOCATION, WL_RESOLUTION, WL_MACHINE, WL_DRIVE, WL_NOT_FOUND, WL_PIPE_BUSY, WL_PIPE_PEER, WL_PIPE_OPEN
 };
+
+enum { WL_ATTR_DIRECTORY = 16, WL_ATTR_LINK = 1024 };
+
+@noThrow
+int launchPathError(void* error, int reason, unsigned int code) {
+	switch (reason) {
+	case WL_LOCATION: return wosPublish(error, wosNative(BTRC_WOS_STAGE_DIRECTORY, code));
+	case WL_RESOLUTION: return wosPublish(error, wosNative(BTRC_WOS_STAGE_NOT_FOUND, code));
+	case WL_MACHINE: return wosPublish(error, wosNative(BTRC_WOS_STAGE_UNSUPPORTED, code));
+	case WL_DRIVE: return wosPublish(error, wosValidation(BTRC_WOS_STAGE_VALIDATION, BTRC_WOS_REASON_DRIVE_RELATIVE));
+	case WL_NOT_FOUND: return wosPublish(error, wosNative(BTRC_WOS_STAGE_NOT_FOUND, BTRC_WOS_ERROR_FILE_NOT_FOUND));
+	case WL_PIPE_BUSY: return wosPublish(error, wosNative(BTRC_WOS_STAGE_STDIO, BTRC_WOS_ERROR_PIPE_BUSY));
+	case WL_PIPE_PEER: return wosPublish(error, wosNative(BTRC_WOS_STAGE_STDIO, BTRC_WOS_ERROR_PIPE_CONNECTED));
+	default: return wosPublish(error, wosNative(BTRC_WOS_STAGE_STDIO, code));
+	}
+}
+
+@noThrow
+unsigned int launchDirectoryStatus(const unsigned short* directory) {
+	unsigned int attributes = GetFileAttributesW(directory);
+	if (attributes == ~0U) { return GetLastError(); }
+	return (attributes & (unsigned int)WL_ATTR_DIRECTORY) != 0U ? 0U : (unsigned int)BTRC_WOS_ERROR_DIRECTORY;
+}
 
 // Preserve the native error through deallocation. A captured path includes
 // the terminating NUL only on success, even if the cwd changed between calls.
@@ -962,19 +1056,19 @@ struct LaunchPath launchAbsolute(const unsigned short* path) {
 	unsigned int needed = current ? GetCurrentDirectoryW(0U, (unsigned short*)0) :
 		GetFullPathNameW(path, 0U, (unsigned short*)0, (unsigned short**)0);
 	if (needed == 0U || needed == ~0U) {
-		result.failure = needed == 0U ? GetLastError() : launchPathFailure(false);
+		result.failure = needed == 0U ? GetLastError() : (unsigned int)BTRC_WOS_ERROR_INSUFFICIENT_BUFFER;
 		return result;
 	}
 	unsigned int capacity = current ? needed : needed + 1U;
 	unsigned short* text = (unsigned short*)calloc((size_t)capacity, sizeof(unsigned short));
 	if (text == null) {
-		result.failure = launchPathFailure(true);
+		result.failure = (unsigned int)BTRC_WOS_ERROR_NOT_ENOUGH_MEMORY;
 		return result;
 	}
 	unsigned int written = current ? GetCurrentDirectoryW(capacity, text) :
 		GetFullPathNameW(path, capacity, text, (unsigned short**)0);
 	if (written == 0U || written >= capacity) {
-		result.failure = written == 0U ? GetLastError() : launchPathFailure(false);
+		result.failure = written == 0U ? GetLastError() : (unsigned int)BTRC_WOS_ERROR_INSUFFICIENT_BUFFER;
 		free(text);
 		return result;
 	}
@@ -1013,6 +1107,100 @@ unsigned short* launchDirectory(const char* cwd, void* error) {
 	return result.text;
 }
 
+// The file owner reads the DOS prefix (64 bytes) and the PE signature,
+// COFF header and optional-header magic (26 bytes). Check the second
+// read's complete range before issuing it.
+@noThrow
+unsigned int launchImageWord(Span<const unsigned char> bytes, size_t offset) {
+	return (unsigned int)bytes.getOr(offset, (unsigned char)0) |
+		((unsigned int)bytes.getOr(offset + (size_t)1, (unsigned char)0) << 8);
+}
+
+@noThrow
+unsigned int launchPeOffset(Span<const unsigned char> dos, uint64_t bytes) {
+	if (dos.length < (size_t)64 || launchImageWord(dos, (size_t)0) != 0x5a4dU) { return 0U; }
+	unsigned int offset = launchImageWord(dos, (size_t)60) | (launchImageWord(dos, (size_t)62) << 16);
+	if (offset < 4U || offset > 0x100000U || (uint64_t)offset + 26ULL > bytes) { return 0U; }
+	return offset;
+}
+
+// Return the refusal reason, negated for an unsupported host. A compatible
+// PE header is only a preflight. CreateProcessW remains the final loader.
+@noThrow
+int launchPeReason(Span<const unsigned char> header, uint64_t available, unsigned int host) {
+	if (header.length < (size_t)26 || available < 26ULL ||
+		launchImageWord(header, (size_t)0) != 0x4550U || launchImageWord(header, (size_t)2) != 0U) {
+		return BTRC_WOS_REASON_NOT_IMAGE;
+	}
+	unsigned int machine = launchImageWord(header, (size_t)4);
+	unsigned int optional = launchImageWord(header, (size_t)20);
+	unsigned int flags = launchImageWord(header, (size_t)22);
+	unsigned int magic = launchImageWord(header, (size_t)24);
+	bool pe32 = magic == 0x010BU && optional >= 96U;
+	bool pe64 = magic == 0x020BU && optional >= 112U;
+	if ((unsigned long long)optional + 24ULL > available || (flags & 0x2002U) != 0x0002U || (!pe32 && !pe64)) {
+		return BTRC_WOS_REASON_NOT_IMAGE;
+	}
+	unsigned int amd64 = 0x8664U;
+	unsigned int arm64 = 0xaa64U;
+	if (host != amd64 && host != arm64) { return -BTRC_WOS_REASON_MACHINE; }
+	if (pe32 && machine == 0x014cU) { return 0; }
+	if (pe64 && machine == amd64) { return 0; }
+	// ARM64 also runs ARM64EC and ARM64X images.
+	if (host == arm64 && pe64 && (machine == arm64 || machine == 0xa641U || machine == 0xa64eU)) { return 0; }
+	return BTRC_WOS_REASON_MACHINE;
+}
+
+@noThrow
+int launchImageReason(void* file, uint64_t size, unsigned short machine) {
+	unsigned char dos[64];
+	unsigned char header[26];
+	if (size < (uint64_t)sizeof(dos) || launchReadImage(file, 0ULL, dos, (unsigned int)sizeof(dos)) != 0) {
+		return BTRC_WOS_REASON_NOT_IMAGE;
+	}
+	unsigned int offset = launchPeOffset(Span((const unsigned char*)dos, sizeof(dos)), size);
+	if (offset == 0U || launchReadImage(file, (uint64_t)offset, header, (unsigned int)sizeof(header)) != 0) {
+		return BTRC_WOS_REASON_NOT_IMAGE;
+	}
+	return launchPeReason(Span((const unsigned char*)header, sizeof(header)), size - (uint64_t)offset, (unsigned int)machine);
+}
+
+@noThrow
+int launchProbeError(void* error) {
+	return wosPublish(error, wosNative(BTRC_WOS_STAGE_REFUSED, GetLastError()));
+}
+
+// Skip unreadable attributes and directories. Inspect a reparse point before
+// opening the image and preserve failures across handle cleanup.
+@noThrow
+int launchProbe(const unsigned short* name, unsigned short machine, void* error) {
+	unsigned int attributes = GetFileAttributesW(name);
+	if (attributes == ~0U || (attributes & (unsigned int)WL_ATTR_DIRECTORY) != 0U) { return 0; }
+	if (wos_batch(name)) { return wosPublish(error, wosRefusal(BTRC_WOS_STAGE_REFUSED, BTRC_WOS_REASON_BATCH)); }
+	if ((attributes & (unsigned int)WL_ATTR_LINK) != 0U) {
+		void* link = launchImageOpen(name, true);
+		if (link == null) { return launchProbeError(error); }
+		int alias = launchImageAlias(link);
+		unsigned int code = GetLastError();
+		CloseHandle(link);
+		if (alias < 0) { return wosPublish(error, wosNative(BTRC_WOS_STAGE_REFUSED, code)); }
+		if (alias != 0) { return wosPublish(error, wosRefusal(BTRC_WOS_STAGE_REFUSED, BTRC_WOS_REASON_ALIAS)); }
+	}
+	void* file = launchImageOpen(name, false);
+	if (file == null) { return launchProbeError(error); }
+	long long size = launchImageBytes(file);
+	if (size < 0L) {
+		unsigned int code = GetLastError();
+		CloseHandle(file);
+		return wosPublish(error, wosNative(BTRC_WOS_STAGE_REFUSED, code));
+	}
+	int reason = launchImageReason(file, (uint64_t)size, machine);
+	CloseHandle(file);
+	if (reason == 0) { return 1; }
+	if (reason < 0) { return wosPublish(error, wosRefusal(BTRC_WOS_STAGE_UNSUPPORTED, (uint32_t)(-reason))); }
+	return wosPublish(error, wosRefusal(BTRC_WOS_STAGE_REFUSED, (uint32_t)reason));
+}
+
 // A qualified executable has one location. Bare names try the child's
 // nonempty PATH entries, stopping immediately on an existing refused file.
 @noThrow
@@ -1046,20 +1234,6 @@ int launchResolve(const unsigned short* executable, const unsigned short* direct
 		candidate = null;
 	}
 	return launchPathError(error, WL_NOT_FOUND, 0U);
-}
-
-@noThrow
-int launchImageReason(void* file, uint64_t size, unsigned short machine, int notImage) {
-	unsigned char dos[64];
-	unsigned char header[26];
-	if (size < (uint64_t)sizeof(dos) || launchReadImage(file, 0ULL, dos, (unsigned int)sizeof(dos)) != 0) {
-		return notImage;
-	}
-	unsigned int offset = wos_pe_offset(dos, size);
-	if (offset == 0U || launchReadImage(file, (uint64_t)offset, header, (unsigned int)sizeof(header)) != 0) {
-		return notImage;
-	}
-	return wos_image_reason(header, size - (uint64_t)offset, (unsigned int)machine);
 }
 
 @noThrow
@@ -1097,7 +1271,7 @@ int launchChannel(bool reading, void** server, void** client, void* error) {
 		void* created = launchPipeServer(name, reading);
 		if (created == null) {
 			unsigned int code = GetLastError();
-			if (launchRetryPipe(code)) { continue; }
+			if (code == BTRC_WOS_ERROR_ACCESS_DENIED || code == BTRC_WOS_ERROR_PIPE_BUSY) { continue; }
 			return launchPathError(error, WL_PIPE_OPEN, code);
 		}
 		void* opened = launchPipeClient(name, reading);

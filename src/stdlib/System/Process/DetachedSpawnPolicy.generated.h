@@ -4,6 +4,10 @@
 #include <stdbool.h>
 #include <limits.h>
 
+#ifndef BTRC_FWD_DetachedStream
+#define BTRC_FWD_DetachedStream
+typedef struct DetachedStream DetachedStream;
+#endif
 #ifndef BTRC_FWD_DetachedLaunch
 #define BTRC_FWD_DetachedLaunch
 typedef struct DetachedLaunch DetachedLaunch;
@@ -43,6 +47,11 @@ struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 {
 };
 #endif
 
+struct DetachedStream {
+    uintptr_t handle;
+    int error;
+};
+
 struct DetachedLaunch {
     const char* path;
     const char* directory;
@@ -65,10 +74,9 @@ struct DetachedLaunch {
 static inline int detachedArgumentError(int memory);
 static inline void detachedClose(uintptr_t stream);
 static inline int detachedFail(int stage, int error);
-static inline uintptr_t detachedOpen(const char* path, int input);
+static inline DetachedStream detachedOpen(const char* path, bool input);
 static inline int detachedPrepare(DetachedLaunch* launch);
 static inline int detachedStart(DetachedLaunch* launch);
-static inline int detachedStreamError(void);
 static inline size_t detachedList(const char* packed, int length, btrc_Span_char_p1 entries);
 static inline bool detachedTables(DetachedLaunch* launch, const char* arguments, int argumentsLength, const char* overrides, int overridesLength, const char* unset, int unsetLength);
 static inline int detachedRun(DetachedLaunch* launch, const char* outputPath, const char* errorPath);
@@ -178,55 +186,34 @@ static inline int detachedRun(DetachedLaunch* launch, const char* outputPath, co
     if (__btrc_call_result_2 == 0) {
         return 0;
     }
-    DetachedLaunch* __btrc_call_operand_3;
-    uintptr_t __btrc_call_result_4;
-    (void)((__btrc_call_operand_3 = launch));
-    uintptr_t __btrc_call_result_5;
-    (void)((__btrc_call_result_5 = detachedOpen("", 1)));
-    (void)((__btrc_call_result_4 = (__btrc_call_operand_3->input = __btrc_call_result_5)));
-    (void)(__btrc_call_result_4);
-    if (launch->input == ((uintptr_t)0)) {
-        int __btrc_call_result_6;
-        (void)((__btrc_call_result_6 = detachedStreamError()));
-        int __btrc_call_result_7;
-        (void)((__btrc_call_result_7 = detachedFail(DETACHED_START, __btrc_call_result_6)));
-        return __btrc_call_result_7;
+    DetachedStream input = detachedOpen("", true);
+    if (input.handle == ((uintptr_t)0)) {
+        int __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = detachedFail(DETACHED_START, input.error)));
+        return __btrc_call_result_3;
     }
-    DetachedLaunch* __btrc_call_operand_8;
-    uintptr_t __btrc_call_result_9;
-    (void)((__btrc_call_operand_8 = launch));
-    uintptr_t __btrc_call_result_10;
-    (void)((__btrc_call_result_10 = detachedOpen(outputPath, 0)));
-    (void)((__btrc_call_result_9 = (__btrc_call_operand_8->output = __btrc_call_result_10)));
-    (void)(__btrc_call_result_9);
-    if (launch->output == ((uintptr_t)0)) {
-        int __btrc_call_result_11;
-        (void)((__btrc_call_result_11 = detachedStreamError()));
-        int __btrc_call_result_12;
-        (void)((__btrc_call_result_12 = detachedFail(DETACHED_OUTPUT, __btrc_call_result_11)));
-        return __btrc_call_result_12;
+    (void)((launch->input = input.handle));
+    DetachedStream output = detachedOpen(outputPath, false);
+    if (output.handle == ((uintptr_t)0)) {
+        int __btrc_call_result_4;
+        (void)((__btrc_call_result_4 = detachedFail(DETACHED_OUTPUT, output.error)));
+        return __btrc_call_result_4;
     }
+    (void)((launch->output = output.handle));
     if (strcmp(outputPath, errorPath) == 0) {
-        (void)((launch->error = launch->output));
+        (void)((launch->error = output.handle));
     } else {
-        DetachedLaunch* __btrc_call_operand_13;
-        uintptr_t __btrc_call_result_14;
-        (void)((__btrc_call_operand_13 = launch));
-        uintptr_t __btrc_call_result_15;
-        (void)((__btrc_call_result_15 = detachedOpen(errorPath, 0)));
-        (void)((__btrc_call_result_14 = (__btrc_call_operand_13->error = __btrc_call_result_15)));
-        (void)(__btrc_call_result_14);
-        if (launch->error == ((uintptr_t)0)) {
-            int __btrc_call_result_16;
-            (void)((__btrc_call_result_16 = detachedStreamError()));
-            int __btrc_call_result_17;
-            (void)((__btrc_call_result_17 = detachedFail(DETACHED_ERROR, __btrc_call_result_16)));
-            return __btrc_call_result_17;
+        DetachedStream errors = detachedOpen(errorPath, false);
+        if (errors.handle == ((uintptr_t)0)) {
+            int __btrc_call_result_5;
+            (void)((__btrc_call_result_5 = detachedFail(DETACHED_ERROR, errors.error)));
+            return __btrc_call_result_5;
         }
+        (void)((launch->error = errors.handle));
     }
-    int __btrc_call_result_18;
-    (void)((__btrc_call_result_18 = detachedStart(launch)));
-    return __btrc_call_result_18;
+    int __btrc_call_result_6;
+    (void)((__btrc_call_result_6 = detachedStart(launch)));
+    return __btrc_call_result_6;
 }
 
 int btrcDetachedSpawn(const char* path, const char* arguments, int argumentsLength, const char* overrides, int overridesLength, const char* unset, int unsetLength, const char* directory, const char* outputPath, const char* errorPath) {

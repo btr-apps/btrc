@@ -116,11 +116,14 @@ static int jsseLoadTrust(void *state);
 static int jsseSelectRoute(void *state);
 static int jsseReadRoute(void *routes, int index, char **host, int *port);
 static int jsseConnectAddress(void *state, const char *name, int port, bool *opened);
-static int jsseTryAddress(void *addresses, int index, int milliseconds);
+static void *jsseEndpoint(void *addresses, int index);
+static bool jsseDial(void *addresses, void *endpoint, int milliseconds);
+static void jsseDiscardSocket(void *state);
 static int jsseLayer(void *state, bool proxy, const char *hostname, int port, bool platformTrust);
 static int jsseOpenEngine(void *state);
 static int jsseWriteChunk(void *state, const char *bytes, int count);
-static int jsseReadChunk(void *state, char *bytes, int count);
+static int jsseReadChunk(void *state, int limit);
+static int jsseCopyChunk(void *state, char *bytes, int count);
 #include "JSSESocketPolicy.generated.h"
 
 static int jsseWait(long long deadline) {
@@ -159,29 +162,34 @@ static int jsseSetTimeout(void *opaque, int milliseconds) {
     return (*env)->ExceptionCheck(env) ? ERROR : 0;
 }
 
-static int jsseTryAddress(void *opaque, int index, int milliseconds) {
+static void *jsseEndpoint(void *opaque, int index) {
     struct Addresses *a = opaque;
     struct SocketState *s = a->state;
-    struct Connection *c = s->connection;
     JNIEnv *env = s->env;
     jobject ip = (*env)->GetObjectArrayElement(env, a->addresses, index);
-    if (!ip) return ERROR;
+    if (!ip) return NULL;
     jobject endpoint = (*env)->NewObject(env, a->socketAddress, a->initAddress, ip, a->port);
-    if ((*env)->ExceptionCheck(env) || !endpoint) return ERROR;
+    (*env)->DeleteLocalRef(env, ip);
+    if ((*env)->ExceptionCheck(env) || !endpoint) return NULL;
     s->raw = (*env)->NewObject(env, a->socketClass, a->initSocket, a->direct);
-    if ((*env)->ExceptionCheck(env) || !s->raw) return ERROR;
-    if (!jssePublishSocket(c, s)) return ERROR;
-    (*env)->CallVoidMethod(env, s->raw, a->connect, endpoint, milliseconds);
+    return (*env)->ExceptionCheck(env) || !s->raw ? NULL : endpoint;
+}
+
+static bool jsseDial(void *opaque, void *endpoint, int milliseconds) {
+    struct Addresses *a = opaque;
+    JNIEnv *env = a->state->env;
+    (*env)->CallVoidMethod(env, a->state->raw, a->connect, (jobject)endpoint, milliseconds);
     bool failed = (*env)->ExceptionCheck(env);
     if (failed) (*env)->ExceptionClear(env);
-    (*env)->DeleteLocalRef(env, ip);
     (*env)->DeleteLocalRef(env, endpoint);
-    if (!failed) return 0;
-    quietClose(env, s->raw, s->close);
-    (*env)->DeleteLocalRef(env, s->raw);
+    return !failed;
+}
+
+static void jsseDiscardSocket(void *state) {
+    struct SocketState *s = state;
+    quietClose(s->env, s->raw, s->close);
+    (*s->env)->DeleteLocalRef(s->env, s->raw);
     s->raw = NULL;
-    jsseUnpublishSocket(c, s);
-    return 1;
 }
 
 static int connectCandidate(struct Connection *c, struct SocketState *s, const char *name, int port) {
@@ -215,7 +223,7 @@ static int connectCandidate(struct Connection *c, struct SocketState *s, const c
     jobjectArray addresses = (*env)->CallStaticObjectMethod(env, address, resolve, host);
     if ((*env)->ExceptionCheck(env) || !addresses) return ERROR;
     struct Addresses candidates = {s, addresses, socketAddress, sock, direct, initAddress, initSocket, connect, timeout, port};
-    return jsseTryAddresses(c, &candidates, (*env)->GetArrayLength(env, addresses));
+    return jsseTryAddresses(c, s, &candidates, (*env)->GetArrayLength(env, addresses));
 }
 
 static int jsseConnectAddress(void *state, const char *name, int port, bool *opened) {
@@ -225,11 +233,8 @@ static int jsseConnectAddress(void *state, const char *name, int port, bool *ope
     if ((*env)->PushLocalFrame(env, 32) != JNI_OK) return ERROR;
     int result = connectCandidate(c, s, name, port);
     jsseClearException(s);
-    if (result != 0 && s->raw) {
-        quietClose(env, s->raw, s->close);
-        jsseUnpublishSocket(c, s);
-    }
-    s->raw = (*env)->PopLocalFrame(env, result == 0 ? s->raw : NULL);
+    if (result != 0 && s->raw) jsseAbandonSocket(c, s);
+    s->raw = (*env)->PopLocalFrame(env, s->raw);
     *opened = s->raw != NULL;
     if (result == 0) result = s->raw ? openStreams(s, s->raw) : ERROR;
     jsseClearException(s);
@@ -278,7 +283,7 @@ static int jsseSelectRoute(void *state) {
     if (!getPolicy) return ERROR;
     jobject selector = (*env)->CallStaticObjectMethod(env, policy, getPolicy);
     if ((*env)->ExceptionCheck(env)) return ERROR;
-    if (!selector) return jsseConnectDirect(c, s);
+    if (!selector) return JSSE_NO_SELECTOR;
     jclass uri = (*env)->FindClass(env, "java/net/URI");
     if (!uri) return ERROR;
     jmethodID initURI = (*env)->GetMethodID(env, uri, "<init>", "(Ljava/lang/String;)V");
@@ -369,13 +374,18 @@ static int jsseWriteChunk(void *state, const char *bytes, int count) {
     return (*env)->ExceptionCheck(env) ? ERROR : 0;
 }
 
-static int jsseReadChunk(void *state, char *data, int limit) {
+static int jsseReadChunk(void *state, int limit) {
     struct SocketState *s = state;
     JNIEnv *env = s->env;
     jint n = (*env)->CallIntMethod(env, s->input, s->read, s->bytes, 0, limit);
-    if ((*env)->ExceptionCheck(env)) return ERROR;
-    if (n > 0 && n <= limit) (*env)->GetByteArrayRegion(env, s->bytes, 0, n, (jbyte *)data);
     return (*env)->ExceptionCheck(env) ? ERROR : n;
+}
+
+static int jsseCopyChunk(void *state, char *data, int count) {
+    struct SocketState *s = state;
+    JNIEnv *env = s->env;
+    (*env)->GetByteArrayRegion(env, s->bytes, 0, count, (jbyte *)data);
+    return (*env)->ExceptionCheck(env) ? ERROR : count;
 }
 
 static int socketTime(void *state) {

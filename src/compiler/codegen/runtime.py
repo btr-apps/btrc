@@ -1215,6 +1215,23 @@ def _hosted_sections(
         )
         for fn in module.function_decls
     }
+    # An application and several runtime providers can all instantiate the
+    # same Span. Its private layout must not redeclare an application type.
+    # Qualify only the compiler-owned record identifiers, never user text.
+    structural = {
+        record.name: f"__btrc_{Path(filename).stem}_{record.name}"
+        for record in module.struct_defs
+        if record.is_structural or CEmitter.is_structural_type_name(record.name)
+    }
+
+    def qualify(text: str) -> str:
+        if not structural:
+            return text
+        return re.sub(
+            f"{RuntimeManifest._C_NON_CODE.pattern}|{RuntimeManifest._C_IDENTIFIER.pattern}",
+            lambda match: structural.get(match[0], match[0]), text, flags=re.DOTALL,
+        )
+
     unit = copy(module)
     unit.function_defs = []
     declarations = CEmitter().emit(unit, validated=True)
@@ -1228,14 +1245,14 @@ def _hosted_sections(
         first = layout.find("typedef struct ")
         if first < 0:
             raise GeneratedSourceError(f"{filename}: missing provider record declarations")
-        sections.append(RuntimeSourceSection(f"__btrc_{Path(filename).stem}_types", layout[first:].strip()))
+        sections.append(RuntimeSourceSection(f"__btrc_{Path(filename).stem}_types", qualify(layout[first:].strip())))
     for fn in module.function_defs:
         name = bindings[fn.name].name
         if selected is not None and name not in selected:
             continue
         used = {fn.name: bindings[fn.name]}
         for node in fn.body.walk():
-            if isinstance(node, IRCall) and node.callee in bindings:
+            if isinstance(node, IRCall) and isinstance(node.callee, str) and node.callee in bindings:
                 target = bindings[node.callee]
                 if node.callee in imports:
                     used[node.callee] = target
@@ -1247,7 +1264,7 @@ def _hosted_sections(
                 f"{filename}: inconsistent declarations for {name}"
             )
         body = "static inline " + emitted[len(declarations) :].strip()
-        sections.append(RuntimeSourceSection(name, body, tuple(used.values())))
+        sections.append(RuntimeSourceSection(name, qualify(body), tuple(used.values())))
     return tuple(sections)
 
 

@@ -4,11 +4,21 @@
 #include <stdbool.h>
 #include <limits.h>
 
+typedef struct WinVisual WinVisual;
 typedef struct WinSurface WinSurface;
+
+struct WinVisual {
+    void* device;
+    void* target;
+    void* root;
+    void* visual;
+};
 
 struct WinSurface {
     WinSurface* next;
     void* window;
+    void* handle;
+    WinVisual tree;
     int x;
     int y;
     int width;
@@ -17,10 +27,157 @@ struct WinSurface {
     bool placed;
 };
 
+static inline void winVisualClear(WinVisual* tree);
+static inline bool winVisualCreate(WinVisual* tree, void* handle, bool window);
+static inline void winVisualChild(WinVisual* tree, const WinVisual* parent, void* handle);
+static inline void winVisualAttach(WinVisual* tree, void* swapChain);
+static inline void winVisualDetach(WinVisual* tree);
 static inline void winSurfaceInsert(void** head, WinSurface* child, void* window);
 static inline void winSurfaceRemove(void** head, WinSurface* child);
+static inline void winSurfaceRelease(WinSurface* child);
 static inline void winSurfaceDetachAll(void** head);
-static inline bool winSurfacePlace(WinSurface* surface, double x, double y, double width, double height, bool visible, double density);
+static inline void winSurfacePlace(WinSurface* surface, double x, double y, double width, double height, bool visible, double density);
+
+static inline void winVisualClear(WinVisual* tree) {
+    (void)(winDropVisualObject(tree->visual));
+    if (tree->target != NULL) {
+        (void)(winDropVisualObject(tree->root));
+        (void)(winDropVisualObject(tree->target));
+        (void)(winDropVisualObject(tree->device));
+    }
+    WinVisual empty = (WinVisual){0};
+    (void)(((*tree) = empty));
+    return;
+}
+
+static inline bool winVisualCreate(WinVisual* tree, void* handle, bool window) {
+    WinVisual* __btrc_call_operand_1;
+    void* __btrc_call_result_2;
+    (void)((__btrc_call_operand_1 = tree));
+    void* __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = winCreateDevice()));
+    (void)((__btrc_call_result_2 = (__btrc_call_operand_1->device = __btrc_call_result_3)));
+    (void)(__btrc_call_result_2);
+    if (tree->device == NULL) {
+        return false;
+    }
+    WinVisual* __btrc_call_operand_4;
+    void* __btrc_call_result_5;
+    (void)((__btrc_call_operand_4 = tree));
+    void* __btrc_call_result_6;
+    (void)((__btrc_call_result_6 = winCreateTarget(tree->device, handle)));
+    (void)((__btrc_call_result_5 = (__btrc_call_operand_4->target = __btrc_call_result_6)));
+    (void)(__btrc_call_result_5);
+    if (tree->target == NULL) {
+        (void)(winDropVisualObject(tree->device));
+        (void)((tree->device = NULL));
+        return false;
+    }
+    if (window) {
+        WinVisual* __btrc_call_operand_7;
+        void* __btrc_call_result_8;
+        (void)((__btrc_call_operand_7 = tree));
+        void* __btrc_call_result_9;
+        (void)((__btrc_call_result_9 = winCreateVisual(tree->device)));
+        (void)((__btrc_call_result_8 = (__btrc_call_operand_7->root = __btrc_call_result_9)));
+        (void)(__btrc_call_result_8);
+        if (tree->root == NULL) {
+            (void)(winVisualClear(tree));
+            return false;
+        }
+    }
+    WinVisual* __btrc_call_operand_10;
+    void* __btrc_call_result_11;
+    (void)((__btrc_call_operand_10 = tree));
+    void* __btrc_call_result_12;
+    (void)((__btrc_call_result_12 = winCreateVisual(tree->device)));
+    (void)((__btrc_call_result_11 = (__btrc_call_operand_10->visual = __btrc_call_result_12)));
+    (void)(__btrc_call_result_11);
+    bool __btrc_cond_value_13;
+    bool __btrc_cond_value_14;
+    bool __btrc_cond_value_15;
+    __btrc_cond_value_15 = (!(!(tree->visual == NULL)));
+    if (!__btrc_cond_value_15) {
+        bool __btrc_cond_value_16;
+        __btrc_cond_value_16 = (!(!window));
+        if (__btrc_cond_value_16) {
+            bool __btrc_call_result_17;
+            (void)((__btrc_call_result_17 = winAddVisual(tree->root, tree->visual, NULL)));
+            __btrc_cond_value_16 = (!(!(!__btrc_call_result_17)));
+        }
+        __btrc_cond_value_15 = (!(!__btrc_cond_value_16));
+    }
+    __btrc_cond_value_14 = (!(!__btrc_cond_value_15));
+    if (!__btrc_cond_value_14) {
+        bool __btrc_call_result_18;
+        (void)((__btrc_call_result_18 = winSetRoot(tree->target, (window ? tree->root : tree->visual))));
+        __btrc_cond_value_14 = (!(!(!__btrc_call_result_18)));
+    }
+    __btrc_cond_value_13 = (!(!__btrc_cond_value_14));
+    if (!__btrc_cond_value_13) {
+        bool __btrc_call_result_19;
+        (void)((__btrc_call_result_19 = winCommitVisuals(tree->device)));
+        __btrc_cond_value_13 = (!(!(!__btrc_call_result_19)));
+    }
+    if (__btrc_cond_value_13) {
+        (void)(winVisualClear(tree));
+        return false;
+    }
+    return true;
+}
+
+static inline void winVisualChild(WinVisual* tree, const WinVisual* parent, void* handle) {
+    if (parent == NULL) {
+        (void)(winVisualCreate(tree, handle, false));
+        return;
+    }
+    void* visual = winCreateVisual(parent->device);
+    if (visual == NULL) {
+        return;
+    }
+    (void)(winVisualClip(visual, 0.0f, 0.0f));
+    bool attached = winAddVisual(parent->root, visual, parent->visual);
+    bool __btrc_cond_value_1;
+    __btrc_cond_value_1 = (!(!(!attached)));
+    if (!__btrc_cond_value_1) {
+        bool __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = winCommitVisuals(parent->device)));
+        __btrc_cond_value_1 = (!(!(!__btrc_call_result_2)));
+    }
+    if (__btrc_cond_value_1) {
+        if (attached) {
+            (void)(winRemoveVisual(parent->root, visual));
+        }
+        (void)(winDropVisualObject(visual));
+        return;
+    }
+    (void)((tree->device = parent->device));
+    (void)((tree->root = parent->root));
+    (void)((tree->visual = visual));
+    return;
+}
+
+static inline void winVisualAttach(WinVisual* tree, void* swapChain) {
+    if ((tree == NULL) || (tree->visual == NULL)) {
+        return;
+    }
+    (void)(winVisualContent(tree->visual, swapChain));
+    (void)(winCommitVisuals(tree->device));
+    return;
+}
+
+static inline void winVisualDetach(WinVisual* tree) {
+    if (tree->visual == NULL) {
+        return;
+    }
+    (void)(winVisualContent(tree->visual, NULL));
+    if (tree->root != NULL) {
+        (void)(winRemoveVisual(tree->root, tree->visual));
+    }
+    (void)(winCommitVisuals(tree->device));
+    (void)(winVisualClear(tree));
+    return;
+}
 
 static inline void winSurfaceInsert(void** head, WinSurface* child, void* window) {
     (void)((child->window = window));
@@ -41,18 +198,27 @@ static inline void winSurfaceRemove(void** head, WinSurface* child) {
     (void)((child->window = NULL));
 }
 
+static inline void winSurfaceRelease(WinSurface* child) {
+    (void)(winVisualDetach((&child->tree)));
+    if (child->handle != NULL) {
+        (void)(DestroyWindow(child->handle));
+        (void)((child->handle = NULL));
+    }
+    return;
+}
+
 static inline void winSurfaceDetachAll(void** head) {
     while ((*head) != NULL) {
         WinSurface* child = ((WinSurface*)(*head));
         (void)(((*head) = child->next));
         (void)((child->next = NULL));
         (void)((child->window = NULL));
-        (void)(releaseChildNative(child));
+        (void)(winSurfaceRelease(child));
     }
     return;
 }
 
-static inline bool winSurfacePlace(WinSurface* surface, double x, double y, double width, double height, bool visible, double density) {
+static inline void winSurfacePlace(WinSurface* surface, double x, double y, double width, double height, bool visible, double density) {
     double scale = ((density > 0.0) ? density : 1.0);
     int px = ((int)llround((x * scale)));
     int py = ((int)llround((y * scale)));
@@ -76,7 +242,7 @@ static inline bool winSurfacePlace(WinSurface* surface, double x, double y, doub
     int ph = __btrc_cond_value_3;
     bool shown = ((visible && (pw > 0)) && (ph > 0));
     if ((surface->placed && (surface->visible == shown)) && ((!shown) || ((((surface->x == px) && (surface->y == py)) && (surface->width == pw)) && (surface->height == ph)))) {
-        return false;
+        return;
     }
     (void)((surface->x = px));
     (void)((surface->y = py));
@@ -84,5 +250,15 @@ static inline bool winSurfacePlace(WinSurface* surface, double x, double y, doub
     (void)((surface->height = ph));
     (void)((surface->visible = shown));
     (void)((surface->placed = true));
-    return true;
+    (void)(winPositionChild(surface->handle, px, py, (shown ? pw : 1), (shown ? ph : 1), shown));
+    WinVisual* tree = (&surface->tree);
+    if (tree->visual == NULL) {
+        return;
+    }
+    if (tree->target == NULL) {
+        (void)(winVisualOffset(tree->visual, ((float)px), ((float)py)));
+    }
+    (void)(winVisualClip(tree->visual, (shown ? ((float)pw) : 0.0f), (shown ? ((float)ph) : 0.0f)));
+    (void)(winCommitVisuals(tree->device));
+    return;
 }

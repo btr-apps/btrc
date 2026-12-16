@@ -3,31 +3,136 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <limits.h>
+#include <string.h>
 
+#ifndef BTRC_FWD_WinRect
+#define BTRC_FWD_WinRect
 typedef struct WinRect WinRect;
+#endif
+#ifndef BTRC_FWD_BtrcShimControl
+#define BTRC_FWD_BtrcShimControl
 typedef struct BtrcShimControl BtrcShimControl;
+#endif
+#ifndef BTRC_FWD_WinSegment
+#define BTRC_FWD_WinSegment
 typedef struct WinSegment WinSegment;
+#endif
+#ifndef BTRC_FWD_WinSegments
+#define BTRC_FWD_WinSegments
 typedef struct WinSegments WinSegments;
+#endif
+#ifndef BTRC_FWD_WinSegmentLayout
+#define BTRC_FWD_WinSegmentLayout
 typedef struct WinSegmentLayout WinSegmentLayout;
+#endif
+#ifndef BTRC_FWD_WinSelect
+#define BTRC_FWD_WinSelect
 typedef struct WinSelect WinSelect;
+#endif
+#ifndef BTRC_FWD_WinSelectAction
+#define BTRC_FWD_WinSelectAction
 typedef struct WinSelectAction WinSelectAction;
+#endif
+#ifndef BTRC_FWD_WinPicture
+#define BTRC_FWD_WinPicture
 typedef struct WinPicture WinPicture;
+#endif
+#ifndef BTRC_FWD_WinShape
+#define BTRC_FWD_WinShape
 typedef struct WinShape WinShape;
+#endif
+#ifndef BTRC_FWD_WinShapes
+#define BTRC_FWD_WinShapes
 typedef struct WinShapes WinShapes;
+#endif
+#ifndef BTRC_FWD_WinButtonStyle
+#define BTRC_FWD_WinButtonStyle
 typedef struct WinButtonStyle WinButtonStyle;
+#endif
+#ifndef BTRC_FWD_WinLevel
+#define BTRC_FWD_WinLevel
 typedef struct WinLevel WinLevel;
+#endif
+#ifndef BTRC_FWD_WinScroll
+#define BTRC_FWD_WinScroll
 typedef struct WinScroll WinScroll;
+#endif
+#ifndef BTRC_FWD_WinScrollInfo
+#define BTRC_FWD_WinScrollInfo
 typedef struct WinScrollInfo WinScrollInfo;
+#endif
+#ifndef BTRC_FWD_WinSize
+#define BTRC_FWD_WinSize
 typedef struct WinSize WinSize;
+#endif
+#ifndef BTRC_FWD_WinRegion
+#define BTRC_FWD_WinRegion
 typedef struct WinRegion WinRegion;
+#endif
+#ifndef BTRC_FWD_WinPosition
+#define BTRC_FWD_WinPosition
 typedef struct WinPosition WinPosition;
+#endif
+#ifndef BTRC_FWD_WinTextSelection
+#define BTRC_FWD_WinTextSelection
 typedef struct WinTextSelection WinTextSelection;
+#endif
+#ifndef BTRC_FWD_WinHoleSearch
+#define BTRC_FWD_WinHoleSearch
+typedef struct WinHoleSearch WinHoleSearch;
+#endif
+#ifndef BTRC_FWD_WinSegmentStyle
+#define BTRC_FWD_WinSegmentStyle
 typedef struct WinSegmentStyle WinSegmentStyle;
+#endif
+#ifndef BTRC_FWD_WinSliderTrack
+#define BTRC_FWD_WinSliderTrack
 typedef struct WinSliderTrack WinSliderTrack;
+#endif
+#ifndef BTRC_FWD_WinButtonLayout
+#define BTRC_FWD_WinButtonLayout
 typedef struct WinButtonLayout WinButtonLayout;
+#endif
+#ifndef BTRC_FWD_WinControlCursor
+#define BTRC_FWD_WinControlCursor
 typedef struct WinControlCursor WinControlCursor;
+#endif
+#ifndef BTRC_FWD_WinControlFrame
+#define BTRC_FWD_WinControlFrame
 typedef struct WinControlFrame WinControlFrame;
+#endif
+#ifndef BTRC_FWD_WinCapture
+#define BTRC_FWD_WinCapture
 typedef struct WinCapture WinCapture;
+#endif
+#ifndef BTRC_FWD_btrc_Span_BtrcWinHole
+#define BTRC_FWD_btrc_Span_BtrcWinHole
+typedef struct btrc_Span_BtrcWinHole btrc_Span_BtrcWinHole;
+#endif
+#ifndef BTRC_FWD_btrc_Span_WinSegment
+#define BTRC_FWD_btrc_Span_WinSegment
+typedef struct btrc_Span_WinSegment btrc_Span_WinSegment;
+#endif
+#ifndef BTRC_FWD_btrc_Span_WinShape
+#define BTRC_FWD_btrc_Span_WinShape
+typedef struct btrc_Span_WinShape btrc_Span_WinShape;
+#endif
+#ifndef BTRC_FWD_btrc_Span_char
+#define BTRC_FWD_btrc_Span_char
+typedef struct btrc_Span_char btrc_Span_char;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+typedef struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0;
+#endif
 
 enum {
     BTRC_WIN_BUTTON = 1,
@@ -113,6 +218,24 @@ enum {
 };
 
 enum {
+    WIN_REGION_AND = 1,
+    WIN_REGION_DIFF = 4
+};
+
+enum {
+    WIN_DRAW_PRE = 1,
+    WIN_DRAW_POST = 2,
+    WIN_DRAW_ERASE = 3,
+    WIN_DRAW_ITEM = 0x10001,
+    WIN_DRAW_DEFAULT = 0,
+    WIN_DRAW_SKIP = 4,
+    WIN_DRAW_ITEMS = 32,
+    WIN_DRAW_AFTER = 16,
+    WIN_CHANNEL = 3,
+    WIN_THUMB = 2
+};
+
+enum {
     WIN_CLICKED = 0,
     WIN_EDIT_CHANGE = 0x300
 };
@@ -123,6 +246,62 @@ enum {
     WIN_FRAME_PLACED,
     WIN_FRAME_DONE
 };
+
+#ifndef BTRC_DECL_btrc_Span_BtrcWinHole
+#define BTRC_DECL_btrc_Span_BtrcWinHole
+struct btrc_Span_BtrcWinHole {
+    BtrcWinHole* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_Span_WinSegment
+#define BTRC_DECL_btrc_Span_WinSegment
+struct btrc_Span_WinSegment {
+    WinSegment* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_Span_WinShape
+#define BTRC_DECL_btrc_Span_WinShape
+struct btrc_Span_WinShape {
+    WinShape* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_Span_char
+#define BTRC_DECL_btrc_Span_char
+struct btrc_Span_char {
+    char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 {
+    const char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 {
+    unsigned char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 {
+    const unsigned char* data;
+    size_t length;
+};
+#endif
 
 struct WinRect {
     int left;
@@ -265,6 +444,7 @@ struct BtrcShimControl {
     uint32_t shape;
     bool shapeValid;
     bool shownOnce;
+    void* caption;
     bool chosen;
     bool bordered;
     bool transparent;
@@ -311,6 +491,13 @@ struct BtrcShimControl {
 struct WinTextSelection {
     uint32_t first;
     uint32_t end;
+};
+
+struct WinHoleSearch {
+    void* top;
+    void* region;
+    void* scratch;
+    bool failed;
 };
 
 struct WinSegmentStyle {
@@ -377,7 +564,7 @@ static inline void win_picture_set(WinPicture* picture, const unsigned char* pix
 static inline bool win_picture_crop(WinPicture* picture, bool active, double x, double y, double width, double height);
 static inline WinRect win_picture_area(const WinPicture* picture, int width, int height);
 static inline bool win_add_shape(WinShapes* shapes, int kind, double a, double b, double c, double d, double e, double f);
-static inline WinShape win_project_shape(const WinShape* item, double x, double y, double scale);
+static inline WinShape win_project_shape(WinShape item, double x, double y, double scale);
 static inline int win_channel(int color, int base, int alpha);
 static inline uint32_t win_rgb(int red, int green, int blue);
 static inline uint32_t win_fill_rgb(int red, int green, int blue, int alpha, bool dark);
@@ -415,18 +602,23 @@ static inline void winControlDispose(BtrcShimControl* control);
 static inline void* winControlUnlink(BtrcShimControl* control);
 void btrcShimControlDestroy(BtrcShimControl* control);
 static inline BtrcShimControl* winLowestControl(const BtrcWinPlacement* placement);
-static inline void winPlacementAdopt(BtrcWinPlacement* placement, BtrcShimWindow* window);
-static inline void winPlacementBegin(BtrcWinPlacement* placement);
-static inline void winPlacementPlace(BtrcWinPlacement* placement, BtrcShimControl* control, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight);
-static inline void winPlacementHole(BtrcWinPlacement* placement, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight);
+void btrcWinPlacementAdopt(BtrcWinPlacement* placement, BtrcShimWindow* window);
+void btrcWinPlacementBegin(BtrcWinPlacement* placement);
+void btrcWinPlacementPlace(BtrcWinPlacement* placement, BtrcShimControl* control, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight);
+void btrcWinPlacementHole(BtrcWinPlacement* placement, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight);
 static inline bool winPositionControls(BtrcWinPlacement* placement, bool restack, void* batch);
 static inline bool winApplyPositions(BtrcWinPlacement* placement, int changes, bool restack);
-static inline void winPlacementEnd(BtrcWinPlacement* placement);
+void btrcWinPlacementEnd(BtrcWinPlacement* placement);
 void btrcShimWindowBeginPlacement(BtrcShimWindow* window);
 void btrcShimWindowPlace(BtrcShimWindow* window, BtrcShimControl* control, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight);
 void btrcShimWindowPlaceHole(BtrcShimWindow* window, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight);
 void btrcShimWindowEndPlacement(BtrcShimWindow* window);
 static inline void btrcWinControlPush(BtrcShimControl* control, unsigned int type, int data, double value, const char* text);
+void* btrcWinControlExtension(BtrcShimControl* control);
+BtrcShimWindow* btrcWinControlWindow(BtrcShimControl* control);
+unsigned int btrcWinControlId(BtrcShimControl* control);
+void btrcWinControlPushText(BtrcShimControl* control, unsigned int type, int data, const char* text);
+void btrcWinControlPushEvent(BtrcShimControl* control, unsigned int type, int data, double value, const char* text);
 static inline int winSliderKey(uint32_t key);
 static inline void winSliderEnd(BtrcShimControl* control, bool cancelled, bool releasePointer);
 static inline bool winSliderInput(BtrcShimControl* control, uint32_t message, uint32_t key, int x);
@@ -434,7 +626,8 @@ static inline bool winControlInput(BtrcShimControl* control, uint32_t message, u
 static inline bool winRestoreButton(const BtrcShimControl* control, uint32_t message);
 void btrcShimWindowBeginBatchUpdates(BtrcShimWindow* window);
 void btrcShimWindowEndBatchUpdates(BtrcShimWindow* window);
-static inline void winSetControlText(void* handle, const char* text);
+static inline void winSetControlText(BtrcShimControl* control, const char* text);
+static inline void winCaptionChanged(BtrcShimControl* control, const void* supplied);
 void btrcShimControlSetToolTip(BtrcShimControl* control, const char* text);
 void btrcShimButtonSetCentered(BtrcShimControl* button, bool centered);
 void btrcShimSpinnerSetRunning(BtrcShimControl* spinner, bool running);
@@ -488,12 +681,21 @@ int btrcShimControlNaturalWidth(BtrcShimControl* control);
 int btrcShimControlNaturalHeightFor(BtrcShimControl* control, int width);
 int btrcShimControlNaturalHeight(BtrcShimControl* control);
 static inline bool winHoleCut(WinRect* cut, const WinRegion* region, const BtrcShimControl* control, const BtrcWinHole* hole);
+static inline size_t winHoleCount(const BtrcWinPlacement* placement);
+static inline void winCutHole(WinHoleSearch* search, WinRect area);
+static inline void winAddHoles(WinHoleSearch* search, void* handle, const BtrcWinPlacement* placement);
+static inline bool winInstallRegion(WinHoleSearch* search);
 static inline bool winRegionChanged(WinRegion* plan, const BtrcWinPlacement* placement, const BtrcShimControl* control);
 static inline void btrcWinShape(BtrcWinPlacement* placement, BtrcShimControl* control);
+static inline void winReshapeAbove(void* handle);
 static inline WinSegmentStyle winSegmentStyle(double scale, bool dark);
 static inline WinSliderTrack winSliderTrack(const BtrcShimControl* control, int top, int bottom, int right, int thumbLeft, int thumbRight, bool dark);
 static inline void winPaintBorder(const BtrcShimControl* control, int width, int height);
 static inline WinButtonLayout winButtonLayout(const BtrcShimControl* control, int width, int height, bool alone, bool nativeFrame);
+static inline void winPaintSegments(const BtrcShimControl* control, void* drawing, WinRect area);
+static inline int winPaintSlider(const BtrcShimControl* control, void* drawing, WinRect area, uint32_t stage, uint32_t part);
+static inline void winPaintButton(const BtrcShimControl* control, void* drawing, WinRect area, bool nativeFrame, bool pressed, bool hot);
+static inline int winCustomDraw(const BtrcShimControl* control, void* drawing, WinRect area, uint32_t stage, uint32_t part, bool pressed, bool hot);
 static inline void winSelectCommand(BtrcShimControl* control, uint32_t code);
 static inline bool winControlCommand(BtrcShimControl* control, uint32_t code);
 static inline bool winScrollCommand(BtrcShimControl* control, uint32_t code);
@@ -519,6 +721,8 @@ BtrcShimControl* btrcShimSegmentedCreate(unsigned int id);
 static inline bool winWindowFrame(WinControlFrame* item, BtrcShimWindow* window, BtrcShimControl* control);
 static inline bool winNextFrame(WinControlCursor* cursor, WinControlFrame* item, bool printing);
 bool btrcShimWindowDrawControls(BtrcShimWindow* window, unsigned char* pixels, int pixelWidth, int pixelHeight);
+static inline bool Win32ControlsPolicy___btrc_span_copy_from_btrc_Span_char(btrc_Span_char dst, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 src);
+static inline bool Win32ControlsPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 dst, btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 src);
 
 static inline void* win_reserve(void* items, int count, int* capacity, size_t width) {
     if (count < (*capacity)) {
@@ -543,19 +747,31 @@ static inline char* win_copy_symbol(const char* symbol) {
     const char* text = ((symbol == NULL) ? "" : symbol);
     size_t bytes = (strlen(text) + ((size_t)1));
     char* copy = ((char*)malloc(bytes));
-    if (copy != NULL) {
-        (void)(memcpy(copy, text, bytes));
+    btrc_Span_char __btrc_call_operand_1;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_2;
+    bool __btrc_call_result_3;
+    bool __btrc_cond_value_4;
+    __btrc_cond_value_4 = (!(!(copy != NULL)));
+    if (__btrc_cond_value_4) {
+        (void)((__btrc_call_operand_1 = (btrc_Span_char){.data = copy, .length = bytes}));
+        (void)((__btrc_call_operand_2 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = text, .length = bytes}));
+        (void)((__btrc_call_result_3 = Win32ControlsPolicy___btrc_span_copy_from_btrc_Span_char(__btrc_call_operand_1, __btrc_call_operand_2)));
+        __btrc_cond_value_4 = (!(!(!__btrc_call_result_3)));
+    }
+    if (__btrc_cond_value_4) {
+        (void)(free(copy));
+        return NULL;
     }
     return copy;
 }
 
 static inline void win_clear_segments(WinSegments* segments) {
-    {
-        int i = 0;
-        for (; (i < segments->count); ((void)(i++))) {
-            (void)(free(segments->items[i].label));
-            (void)(free(segments->items[i].symbol));
-        }
+    btrc_Span_WinSegment __span_1 = (btrc_Span_WinSegment){.data = segments->items, .length = ((size_t)segments->count)};
+    for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
+        WinSegment item = __span_1.data[__i_2];
+        (void)(item);
+        (void)(free(item.label));
+        (void)(free(item.symbol));
     }
     (void)((segments->count = 0));
     (void)((segments->selected = (-1)));
@@ -648,7 +864,7 @@ static inline WinSegmentLayout win_segment_layout(const WinSegments* segments, i
     (void)((cell.right = (left + ((int)((((double)(index + 1)) * ((double)width)) / ((double)segments->count))))));
     (void)((cell.active = (index == segments->selected)));
     (void)((cell.divider = (((!cell.active) && (index > 0)) && ((index - 1) != segments->selected))));
-    (void)((cell.enabled = (enabled && segments->items[index].enabled)));
+    (void)((cell.enabled = enabled));
     return cell;
 }
 
@@ -745,9 +961,18 @@ static inline void win_picture_set(WinPicture* picture, const unsigned char* pix
         (void)((picture->pixels = moved));
         (void)((picture->capacity = ((size_t)bytes)));
     }
-    (void)(memcpy(picture->pixels, pixels, ((size_t)bytes)));
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_call_operand_1;
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 __btrc_call_operand_2;
+    bool __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = picture->pixels, .length = ((size_t)bytes)}));
+    (void)((__btrc_call_operand_2 = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0){.data = pixels, .length = ((size_t)bytes)}));
+    (void)((__btrc_call_result_3 = Win32ControlsPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(__btrc_call_operand_1, __btrc_call_operand_2)));
+    if (!__btrc_call_result_3) {
+        return;
+    }
     (void)((picture->width = width));
     (void)((picture->height = height));
+    return;
 }
 
 static inline bool win_picture_crop(WinPicture* picture, bool active, double x, double y, double width, double height) {
@@ -802,16 +1027,16 @@ static inline bool win_add_shape(WinShapes* shapes, int kind, double a, double b
     return true;
 }
 
-static inline WinShape win_project_shape(const WinShape* item, double x, double y, double scale) {
+static inline WinShape win_project_shape(WinShape item, double x, double y, double scale) {
     WinShape projected = (WinShape){0};
-    (void)((projected.kind = item->kind));
-    (void)((projected.a = (x + (item->a * scale))));
-    (void)((projected.b = (y + (item->b * scale))));
-    (void)((projected.c = (item->c * scale)));
-    (void)((projected.d = (item->d * scale)));
-    (void)((projected.e = (item->e * scale)));
-    (void)((projected.f = (item->f * scale)));
-    if ((item->kind == BTRC_WIN_SHAPE_LINE) || (item->kind == BTRC_WIN_SHAPE_TRIANGLE)) {
+    (void)((projected.kind = item.kind));
+    (void)((projected.a = (x + (item.a * scale))));
+    (void)((projected.b = (y + (item.b * scale))));
+    (void)((projected.c = (item.c * scale)));
+    (void)((projected.d = (item.d * scale)));
+    (void)((projected.e = (item.e * scale)));
+    (void)((projected.f = (item.f * scale)));
+    if ((item.kind == BTRC_WIN_SHAPE_LINE) || (item.kind == BTRC_WIN_SHAPE_TRIANGLE)) {
         double __btrc_update_old_1;
         double __btrc_update_rhs_2;
         double __btrc_update_new_3;
@@ -821,7 +1046,7 @@ static inline WinShape win_project_shape(const WinShape* item, double x, double 
         double __btrc_update_new_6;
         (void)(((__btrc_update_old_4 = projected.d), (__btrc_update_rhs_5 = y), (__btrc_update_new_6 = (__btrc_update_old_4 + __btrc_update_rhs_5)), (projected.d = __btrc_update_new_6), __btrc_update_new_6));
     }
-    if (item->kind == BTRC_WIN_SHAPE_TRIANGLE) {
+    if (item.kind == BTRC_WIN_SHAPE_TRIANGLE) {
         double __btrc_update_old_7;
         double __btrc_update_rhs_8;
         double __btrc_update_new_9;
@@ -1508,10 +1733,15 @@ static inline BtrcShimControl* winControlNew(unsigned int id, int kind, const ch
     (void)((__btrc_call_result_5 = winCreateHandle(control, wide, hostClass)));
     (void)((__btrc_call_result_4 = (__btrc_call_operand_3->handle = __btrc_call_result_5)));
     (void)(__btrc_call_result_4);
-    (void)(free(wide));
     if (control->handle == NULL) {
+        (void)(free(wide));
         (void)(free(control));
         return NULL;
+    }
+    if ((kind == BTRC_WIN_BUTTON) || (kind == BTRC_WIN_LABEL)) {
+        (void)((control->caption = wide));
+    } else {
+        (void)(free(wide));
     }
     (void)(winPrepareHandle(control, control->handle));
     (void)(winSubclass(control, control->handle));
@@ -1531,6 +1761,7 @@ void btrcShimControlFocus(BtrcShimControl* control) {
 }
 
 static inline void winControlDispose(BtrcShimControl* control) {
+    (void)(free(control->caption));
     (void)(free(control->shapes.items));
     (void)(free(control->select.enabled));
     (void)(free(control->picture.pixels));
@@ -1584,7 +1815,7 @@ void btrcShimControlDestroy(BtrcShimControl* control) {
     (void)(btrcWinForget(control));
     (void)(winDestroyHandle(control->handle));
     if (reshape != NULL) {
-        (void)(btrcWinReshapeAbove(reshape));
+        (void)(winReshapeAbove(reshape));
     }
     if (control->font != NULL) {
         (void)(DeleteObject(control->font));
@@ -1601,7 +1832,7 @@ static inline BtrcShimControl* winLowestControl(const BtrcWinPlacement* placemen
     return control;
 }
 
-static inline void winPlacementAdopt(BtrcWinPlacement* placement, BtrcShimWindow* window) {
+void btrcWinPlacementAdopt(BtrcWinPlacement* placement, BtrcShimWindow* window) {
     (void)((placement->window = window));
     {
         BtrcShimControl* control = placement->placed;
@@ -1612,7 +1843,7 @@ static inline void winPlacementAdopt(BtrcWinPlacement* placement, BtrcShimWindow
     return;
 }
 
-static inline void winPlacementBegin(BtrcWinPlacement* placement) {
+void btrcWinPlacementBegin(BtrcWinPlacement* placement) {
     {
         BtrcShimControl* control = placement->placed;
         for (; (control != NULL); ((void)(control = control->nextPlaced))) {
@@ -1632,7 +1863,7 @@ static inline void winPlacementBegin(BtrcWinPlacement* placement) {
     return;
 }
 
-static inline void winPlacementPlace(BtrcWinPlacement* placement, BtrcShimControl* control, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
+void btrcWinPlacementPlace(BtrcWinPlacement* placement, BtrcShimControl* control, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
     if (((const void*)control->placement) != ((const void*)placement)) {
         void* reshape = NULL;
         if (control->placement != NULL) {
@@ -1647,7 +1878,7 @@ static inline void winPlacementPlace(BtrcWinPlacement* placement, BtrcShimContro
         (void)((control->shownOnce = false));
         (void)(SetParent(control->handle, placement->parent));
         if (reshape != NULL) {
-            (void)(btrcWinReshapeAbove(reshape));
+            (void)(winReshapeAbove(reshape));
         }
         (void)(btrcWinControlAdopt(control, placement->window));
         (void)(btrcWinControlRefont(control));
@@ -1683,7 +1914,7 @@ static inline void winPlacementPlace(BtrcWinPlacement* placement, BtrcShimContro
     return;
 }
 
-static inline void winPlacementHole(BtrcWinPlacement* placement, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
+void btrcWinPlacementHole(BtrcWinPlacement* placement, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
     WinRect frame = win_pixels(placement->scale, x, y, width, height);
     WinRect clip = win_pixels(placement->scale, clipX, clipY, clipWidth, clipHeight);
     WinRect area = (WinRect){0};
@@ -1758,7 +1989,7 @@ static inline bool winApplyPositions(BtrcWinPlacement* placement, int changes, b
     return __btrc_call_result_3;
 }
 
-static inline void winPlacementEnd(BtrcWinPlacement* placement) {
+void btrcWinPlacementEnd(BtrcWinPlacement* placement) {
     BtrcShimControl** link = (&placement->placed);
     bool hostsMoved = false;
     void* lowest = NULL;
@@ -1870,7 +2101,7 @@ static inline void winPlacementEnd(BtrcWinPlacement* placement) {
     (void)((placement->stackChanged = false));
     BtrcShimWindow* window = placement->window;
     if (hostsMoved && ((window == NULL) || (((const void*)placement->parent) != ((const void*)window->handle)))) {
-        (void)(btrcWinReshapeAbove(placement->parent));
+        (void)(winReshapeAbove(placement->parent));
     }
     if ((window != NULL) && (window->batchDepth > 0)) {
         (void)((window->batchRedrawPending = true));
@@ -1879,22 +2110,22 @@ static inline void winPlacementEnd(BtrcWinPlacement* placement) {
 }
 
 void btrcShimWindowBeginPlacement(BtrcShimWindow* window) {
-    (void)(winPlacementBegin((&window->placement)));
+    (void)(btrcWinPlacementBegin((&window->placement)));
     return;
 }
 
 void btrcShimWindowPlace(BtrcShimWindow* window, BtrcShimControl* control, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
-    (void)(winPlacementPlace((&window->placement), control, x, y, width, height, clipX, clipY, clipWidth, clipHeight));
+    (void)(btrcWinPlacementPlace((&window->placement), control, x, y, width, height, clipX, clipY, clipWidth, clipHeight));
     return;
 }
 
 void btrcShimWindowPlaceHole(BtrcShimWindow* window, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
-    (void)(winPlacementHole((&window->placement), x, y, width, height, clipX, clipY, clipWidth, clipHeight));
+    (void)(btrcWinPlacementHole((&window->placement), x, y, width, height, clipX, clipY, clipWidth, clipHeight));
     return;
 }
 
 void btrcShimWindowEndPlacement(BtrcShimWindow* window) {
-    (void)(winPlacementEnd((&window->placement)));
+    (void)(btrcWinPlacementEnd((&window->placement)));
     if (window->toolbar != NULL) {
         (void)(winRaiseToolbar(window->handle, window->toolbar->handle));
     }
@@ -1909,6 +2140,28 @@ static inline void btrcWinControlPush(BtrcShimControl* control, unsigned int typ
     (void)((event.data1 = data));
     (void)((event.value = value));
     (void)(btrcWinPush((&event), text));
+    return;
+}
+
+void* btrcWinControlExtension(BtrcShimControl* control) {
+    return control->extension;
+}
+
+BtrcShimWindow* btrcWinControlWindow(BtrcShimControl* control) {
+    return control->window;
+}
+
+unsigned int btrcWinControlId(BtrcShimControl* control) {
+    return control->id;
+}
+
+void btrcWinControlPushText(BtrcShimControl* control, unsigned int type, int data, const char* text) {
+    (void)(btrcWinControlPush(control, type, data, 0.0, text));
+    return;
+}
+
+void btrcWinControlPushEvent(BtrcShimControl* control, unsigned int type, int data, double value, const char* text) {
+    (void)(btrcWinControlPush(control, type, data, value, text));
     return;
 }
 
@@ -2164,13 +2417,34 @@ void btrcShimWindowEndBatchUpdates(BtrcShimWindow* window) {
     return;
 }
 
-static inline void winSetControlText(void* handle, const char* text) {
+static inline void winSetControlText(BtrcShimControl* control, const char* text) {
     void* wide = btrcWinWide(text);
     if (wide == NULL) {
         return;
     }
-    (void)(SetWindowTextW(handle, wide));
-    (void)(free(wide));
+    void* old = control->caption;
+    (void)((control->caption = wide));
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = SetWindowTextW(control->handle, wide)));
+    if ((__btrc_call_result_1 == 0) && (((const void*)control->caption) == ((const void*)wide))) {
+        (void)((control->caption = old));
+        (void)(free(wide));
+    } else {
+        (void)(free(old));
+    }
+    return;
+}
+
+static inline void winCaptionChanged(BtrcShimControl* control, const void* supplied) {
+    if ((control->kind != BTRC_WIN_BUTTON) && (control->kind != BTRC_WIN_LABEL)) {
+        return;
+    }
+    if (((const void*)control->caption) == ((const void*)supplied)) {
+        return;
+    }
+    void* replacement = btrcWinControlText(control->handle);
+    (void)(free(control->caption));
+    (void)((control->caption = replacement));
     return;
 }
 
@@ -2217,12 +2491,12 @@ void btrcShimSelectDismiss(BtrcShimControl* select) {
 }
 
 void btrcShimButtonSetTitle(BtrcShimControl* button, const char* title) {
-    (void)(winSetControlText(button->handle, title));
+    (void)(winSetControlText(button, title));
     return;
 }
 
 void btrcShimLabelSetText(BtrcShimControl* label, const char* text) {
-    (void)(winSetControlText(label->handle, text));
+    (void)(winSetControlText(label, text));
     return;
 }
 
@@ -2644,35 +2918,35 @@ void btrcShimSegmentedSetSegmentEnabled(BtrcShimControl* control, int index, boo
 }
 
 static inline void winPaintShapes(const BtrcShimControl* button, double x, double y, double scale, uint32_t colour) {
-    {
-        int index = 0;
-        for (; (index < button->shapes.count); ((void)(index++))) {
-            WinShape shape = win_project_shape((&button->shapes.items[index]), x, y, scale);
-            switch (shape.kind) {
-                case BTRC_WIN_SHAPE_LINE:
-                {
-                    (void)(btrcWinPaintLine(shape.a, shape.b, shape.c, shape.d, shape.e, colour));
-                    break;
-                }
-                case BTRC_WIN_SHAPE_TRIANGLE:
-                {
-                    (void)(btrcWinPaintTriangle(shape.a, shape.b, shape.c, shape.d, shape.e, shape.f, colour));
-                    break;
-                }
-                case BTRC_WIN_SHAPE_RECTANGLE:
-                {
-                    (void)(btrcWinPaintRectangle(shape.a, shape.b, shape.c, shape.d, shape.e, colour, 255, shape.f));
-                    break;
-                }
-                case BTRC_WIN_SHAPE_CIRCLE:
-                {
-                    (void)(btrcWinPaintCircle(shape.a, shape.b, shape.c, colour, shape.d));
-                    break;
-                }
-                default:
-                {
-                    break;
-                }
+    btrc_Span_WinShape __span_1 = (btrc_Span_WinShape){.data = button->shapes.items, .length = ((size_t)button->shapes.count)};
+    for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
+        WinShape item = __span_1.data[__i_2];
+        (void)(item);
+        WinShape shape = win_project_shape(item, x, y, scale);
+        switch (shape.kind) {
+            case BTRC_WIN_SHAPE_LINE:
+            {
+                (void)(btrcWinPaintLine(shape.a, shape.b, shape.c, shape.d, shape.e, colour));
+                break;
+            }
+            case BTRC_WIN_SHAPE_TRIANGLE:
+            {
+                (void)(btrcWinPaintTriangle(shape.a, shape.b, shape.c, shape.d, shape.e, shape.f, colour));
+                break;
+            }
+            case BTRC_WIN_SHAPE_RECTANGLE:
+            {
+                (void)(btrcWinPaintRectangle(shape.a, shape.b, shape.c, shape.d, shape.e, colour, 255, shape.f));
+                break;
+            }
+            case BTRC_WIN_SHAPE_CIRCLE:
+            {
+                (void)(btrcWinPaintCircle(shape.a, shape.b, shape.c, colour, shape.d));
+                break;
+            }
+            default:
+            {
+                break;
             }
         }
     }
@@ -2789,29 +3063,27 @@ static inline WinSize winNatural(BtrcShimControl* control, int width) {
                     (void)((metric = __btrc_call_result_1));
                 }
                 int wrap = (((control->kind == BTRC_WIN_LABEL) && (width > 0)) ? ((int)(((double)width) * scale)) : 0);
-                void* title = btrcWinControlText(control->handle);
                 int __btrc_call_result_2;
-                (void)((__btrc_call_result_2 = winMeasureLabel(control, title, wrap, (&height))));
+                (void)((__btrc_call_result_2 = winMeasureLabel(control, control->caption, wrap, (&height))));
                 (void)((measured = __btrc_call_result_2));
-                (void)(free(title));
                 break;
             }
         }
         case BTRC_WIN_SEGMENTED:
         {
-            {
-                int i = 0;
-                for (; (i < control->segments.count); ((void)(i++))) {
-                    int label = winMeasureLabel(control, control->segments.items[i].label, 0, (&height));
-                    int __btrc_update_old_3;
-                    int __btrc_update_rhs_4;
-                    int __btrc_update_new_5;
-                    (void)((__btrc_update_old_3 = measured));
-                    (void)((__btrc_update_rhs_4 = win_segment_width(label, scale)));
-                    (void)((__btrc_update_new_5 = (__btrc_update_old_3 + __btrc_update_rhs_4)));
-                    (void)((measured = __btrc_update_new_5));
-                    (void)(__btrc_update_new_5);
-                }
+            btrc_Span_WinSegment __span_3 = (btrc_Span_WinSegment){.data = control->segments.items, .length = ((size_t)control->segments.count)};
+            for (size_t __i_4 = 0; (__i_4 < __span_3.length); (__i_4++)) {
+                WinSegment item = __span_3.data[__i_4];
+                (void)(item);
+                int label = winMeasureLabel(control, item.label, 0, (&height));
+                int __btrc_update_old_5;
+                int __btrc_update_rhs_6;
+                int __btrc_update_new_7;
+                (void)((__btrc_update_old_5 = measured));
+                (void)((__btrc_update_rhs_6 = win_segment_width(label, scale)));
+                (void)((__btrc_update_new_7 = (__btrc_update_old_5 + __btrc_update_rhs_6)));
+                (void)((measured = __btrc_update_new_7));
+                (void)(__btrc_update_new_7);
             }
             break;
         }
@@ -2823,23 +3095,23 @@ static inline WinSize winNatural(BtrcShimControl* control, int width) {
         {
             (void)(winMeasureLabel(control, NULL, 0, (&height)));
             if (control->kind == BTRC_WIN_SELECT) {
-                int __btrc_call_result_6;
-                (void)((__btrc_call_result_6 = btrcShimSelectNaturalWidth(control)));
-                (void)((metric = __btrc_call_result_6));
+                int __btrc_call_result_8;
+                (void)((__btrc_call_result_8 = btrcShimSelectNaturalWidth(control)));
+                (void)((metric = __btrc_call_result_8));
             }
             break;
         }
         case BTRC_WIN_SCROLLBAR:
         {
-            int __btrc_call_result_7;
-            (void)((__btrc_call_result_7 = winScrollThickness(control->vertical)));
-            (void)((metric = __btrc_call_result_7));
+            int __btrc_call_result_9;
+            (void)((__btrc_call_result_9 = winScrollThickness(control->vertical)));
+            (void)((metric = __btrc_call_result_9));
             break;
         }
     }
-    WinSize __btrc_call_result_8;
-    (void)((__btrc_call_result_8 = win_natural_size(control->kind, scale, measured, height, metric, control->symbolSize, control->vertical)));
-    return __btrc_call_result_8;
+    WinSize __btrc_call_result_10;
+    (void)((__btrc_call_result_10 = win_natural_size(control->kind, scale, measured, height, metric, control->symbolSize, control->vertical)));
+    return __btrc_call_result_10;
 }
 
 int btrcShimControlNaturalWidth(BtrcShimControl* control) {
@@ -2869,24 +3141,149 @@ static inline bool winHoleCut(WinRect* cut, const WinRegion* region, const BtrcS
     return __btrc_call_result_1;
 }
 
+static inline size_t winHoleCount(const BtrcWinPlacement* placement) {
+    int count = placement->holeCount;
+    if (((count < 0) || (count > placement->holeCapacity)) || (placement->holes == NULL)) {
+        (void)((count = 0));
+    }
+    return ((size_t)count);
+}
+
+static inline void winCutHole(WinHoleSearch* search, WinRect area) {
+    if (search->region == NULL) {
+        WinHoleSearch* __btrc_call_operand_1;
+        void* __btrc_call_result_2;
+        (void)((__btrc_call_operand_1 = search));
+        void* __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = winClientRegion(search->top)));
+        (void)((__btrc_call_result_2 = (__btrc_call_operand_1->region = __btrc_call_result_3)));
+        (void)(__btrc_call_result_2);
+    }
+    if (search->scratch == NULL) {
+        WinHoleSearch* __btrc_call_operand_4;
+        void* __btrc_call_result_5;
+        (void)((__btrc_call_operand_4 = search));
+        void* __btrc_call_result_6;
+        (void)((__btrc_call_result_6 = CreateRectRgn(area.left, area.top, area.right, area.bottom)));
+        (void)((__btrc_call_result_5 = (__btrc_call_operand_4->scratch = __btrc_call_result_6)));
+        (void)(__btrc_call_result_5);
+    } else {
+        int __btrc_call_result_7;
+        (void)((__btrc_call_result_7 = SetRectRgn(search->scratch, area.left, area.top, area.right, area.bottom)));
+        if (__btrc_call_result_7 == 0) {
+            (void)((search->failed = true));
+            return;
+        }
+    }
+    WinHoleSearch* __btrc_call_operand_8;
+    bool __btrc_call_result_9;
+    (void)((__btrc_call_operand_8 = search));
+    bool __btrc_cond_value_10;
+    __btrc_cond_value_10 = (!(!((search->region == NULL) || (search->scratch == NULL))));
+    if (!__btrc_cond_value_10) {
+        int __btrc_call_result_11;
+        (void)((__btrc_call_result_11 = CombineRgn(search->region, search->region, search->scratch, WIN_REGION_DIFF)));
+        __btrc_cond_value_10 = (!(!(__btrc_call_result_11 == 0)));
+    }
+    (void)((__btrc_call_result_9 = (__btrc_call_operand_8->failed = __btrc_cond_value_10)));
+    (void)(__btrc_call_result_9);
+    return;
+}
+
+static inline void winAddHoles(WinHoleSearch* search, void* handle, const BtrcWinPlacement* placement) {
+    if ((placement == NULL) || (placement->holeCount <= 0)) {
+        return;
+    }
+    {
+        void* at = handle;
+        bool __btrc_loop_first_2 = true;
+        for (; ; ) {
+            if (!__btrc_loop_first_2) {
+                void* __btrc_call_result_3;
+                (void)((__btrc_call_result_3 = GetParent(at)));
+                (void)((at = __btrc_call_result_3));
+            }
+            __btrc_loop_first_2 = false;
+            if (!((((const void*)at) != ((const void*)search->top)) && (at != NULL))) {
+                break;
+            }
+            {
+                bool __btrc_call_result_1;
+                (void)((__btrc_call_result_1 = winVisibleStyle(at)));
+                if (!__btrc_call_result_1) {
+                    return;
+                }
+            }
+        }
+    }
+    BtrcWinHole* __btrc_call_operand_4;
+    size_t __btrc_call_operand_5;
+    btrc_Span_BtrcWinHole __btrc_call_result_6;
+    (void)((__btrc_call_operand_4 = placement->holes));
+    (void)((__btrc_call_operand_5 = winHoleCount(placement)));
+    (void)((__btrc_call_result_6 = (btrc_Span_BtrcWinHole){.data = __btrc_call_operand_4, .length = __btrc_call_operand_5}));
+    btrc_Span_BtrcWinHole __span_7 = __btrc_call_result_6;
+    for (size_t __i_8 = 0; (__i_8 < __span_7.length); (__i_8++)) {
+        BtrcWinHole hole = __span_7.data[__i_8];
+        (void)(hole);
+        WinHoleSearch* __btrc_call_operand_9;
+        WinRect __btrc_call_operand_10;
+        (void)((__btrc_call_operand_9 = search));
+        (void)((__btrc_call_operand_10 = winMappedHole(handle, search->top, (&hole))));
+        (void)(winCutHole(__btrc_call_operand_9, __btrc_call_operand_10));
+        if (search->failed) {
+            return;
+        }
+    }
+    return;
+}
+
+static inline bool winInstallRegion(WinHoleSearch* search) {
+    if (search->scratch != NULL) {
+        (void)(DeleteObject(search->scratch));
+    }
+    bool __btrc_cond_value_1;
+    __btrc_cond_value_1 = (!(!(!search->failed)));
+    if (__btrc_cond_value_1) {
+        int __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = SetWindowRgn(search->top, search->region, 1)));
+        __btrc_cond_value_1 = (!(!(__btrc_call_result_2 != 0)));
+    }
+    if (__btrc_cond_value_1) {
+        return true;
+    }
+    if (search->region != NULL) {
+        (void)(DeleteObject(search->region));
+    }
+    return false;
+}
+
 static inline bool winRegionChanged(WinRegion* plan, const BtrcWinPlacement* placement, const BtrcShimControl* control) {
     WinRegion __btrc_call_result_1;
     (void)((__btrc_call_result_1 = win_region((&control->frame), (&control->clip), placement->scale, ((control->kind == BTRC_WIN_FILL) ? control->radius : 0.0))));
     (void)(((*plan) = __btrc_call_result_1));
-    {
-        int index = 0;
-        for (; (plan->shown && (index < placement->holeCount)); ((void)(index++))) {
+    if (plan->shown) {
+        BtrcWinHole* __btrc_call_operand_2;
+        size_t __btrc_call_operand_3;
+        btrc_Span_BtrcWinHole __btrc_call_result_4;
+        (void)((__btrc_call_operand_2 = placement->holes));
+        (void)((__btrc_call_operand_3 = winHoleCount(placement)));
+        (void)((__btrc_call_result_4 = (btrc_Span_BtrcWinHole){.data = __btrc_call_operand_2, .length = __btrc_call_operand_3}));
+        btrc_Span_BtrcWinHole __span_5 = __btrc_call_result_4;
+        for (size_t __i_6 = 0; (__i_6 < __span_5.length); (__i_6++)) {
+            BtrcWinHole hole = __span_5.data[__i_6];
+            (void)(hole);
             WinRect cut = (WinRect){0};
-            bool __btrc_call_result_5;
-            (void)((__btrc_call_result_5 = winHoleCut((&cut), plan, control, (&placement->holes[index]))));
-            if (__btrc_call_result_5) {
-                WinRegion* __btrc_call_operand_2;
-                uint32_t __btrc_call_result_3;
-                (void)((__btrc_call_operand_2 = plan));
-                uint32_t __btrc_call_result_4;
-                (void)((__btrc_call_result_4 = win_region_part(plan->shape, (&cut))));
-                (void)((__btrc_call_result_3 = (__btrc_call_operand_2->shape = __btrc_call_result_4)));
-                (void)(__btrc_call_result_3);
+            bool __btrc_call_result_10;
+            (void)((__btrc_call_result_10 = winHoleCut((&cut), plan, control, (&hole))));
+            if (__btrc_call_result_10) {
+                WinRegion* __btrc_call_operand_7;
+                uint32_t __btrc_call_result_8;
+                (void)((__btrc_call_operand_7 = plan));
+                uint32_t __btrc_call_result_9;
+                (void)((__btrc_call_result_9 = win_region_part(plan->shape, (&cut))));
+                (void)((__btrc_call_result_8 = (__btrc_call_operand_7->shape = __btrc_call_result_9)));
+                (void)(__btrc_call_result_8);
             }
         }
     }
@@ -2900,35 +3297,100 @@ static inline void btrcWinShape(BtrcWinPlacement* placement, BtrcShimControl* co
     if (!__btrc_call_result_1) {
         return;
     }
-    int width = (control->frame.right - control->frame.left);
-    int height = (control->frame.bottom - control->frame.top);
-    void* region = winBeginRegion((&plan.local), width, height, plan.corner);
-    if (region == NULL) {
+    WinHoleSearch search = (WinHoleSearch){0};
+    (void)((search.top = control->handle));
+    void* __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = CreateRectRgn(plan.local.left, plan.local.top, plan.local.right, plan.local.bottom)));
+    (void)((search.region = __btrc_call_result_2));
+    if (search.region == NULL) {
         return;
     }
-    if (plan.shown) {
-        {
-            int index = 0;
-            for (; (index < placement->holeCount); ((void)(index++))) {
-                WinRect cut = (WinRect){0};
-                bool __btrc_call_result_2;
-                (void)((__btrc_call_result_2 = winHoleCut((&cut), (&plan), control, (&placement->holes[index]))));
-                if (__btrc_call_result_2) {
-                    (void)(winCutRegion(region, (&cut)));
+    if (plan.corner > 0) {
+        int width = (control->frame.right - control->frame.left);
+        int height = (control->frame.bottom - control->frame.top);
+        void* rounded = CreateRoundRectRgn(0, 0, (width + 1), (height + 1), plan.corner, plan.corner);
+        bool __btrc_cond_value_3;
+        __btrc_cond_value_3 = (!(!(rounded == NULL)));
+        if (!__btrc_cond_value_3) {
+            int __btrc_call_result_4;
+            (void)((__btrc_call_result_4 = CombineRgn(search.region, search.region, rounded, WIN_REGION_AND)));
+            __btrc_cond_value_3 = (!(!(__btrc_call_result_4 == 0)));
+        }
+        (void)((search.failed = __btrc_cond_value_3));
+        if (rounded != NULL) {
+            (void)(DeleteObject(rounded));
+        }
+    }
+    if (plan.shown && (!search.failed)) {
+        BtrcWinHole* __btrc_call_operand_5;
+        size_t __btrc_call_operand_6;
+        btrc_Span_BtrcWinHole __btrc_call_result_7;
+        (void)((__btrc_call_operand_5 = placement->holes));
+        (void)((__btrc_call_operand_6 = winHoleCount(placement)));
+        (void)((__btrc_call_result_7 = (btrc_Span_BtrcWinHole){.data = __btrc_call_operand_5, .length = __btrc_call_operand_6}));
+        btrc_Span_BtrcWinHole __span_8 = __btrc_call_result_7;
+        for (size_t __i_9 = 0; (__i_9 < __span_8.length); (__i_9++)) {
+            BtrcWinHole hole = __span_8.data[__i_9];
+            (void)(hole);
+            WinRect cut = (WinRect){0};
+            bool __btrc_call_result_10;
+            (void)((__btrc_call_result_10 = winHoleCut((&cut), (&plan), control, (&hole))));
+            if (__btrc_call_result_10) {
+                (void)(winCutHole((&search), cut));
+            }
+            if (search.failed) {
+                break;
+            }
+        }
+        if (control->containsHosts && (!search.failed)) {
+            (void)(winVisitHoles((&search)));
+        }
+    }
+    bool __btrc_call_result_11;
+    (void)((__btrc_call_result_11 = winInstallRegion((&search))));
+    if (__btrc_call_result_11) {
+        (void)((control->shape = plan.shape));
+        (void)((control->shapeValid = true));
+    }
+    return;
+}
+
+static inline void winReshapeAbove(void* handle) {
+    {
+        void* at = handle;
+        bool __btrc_loop_first_1 = true;
+        for (; ; ) {
+            if (!__btrc_loop_first_1) {
+                void* __btrc_call_result_2;
+                (void)((__btrc_call_result_2 = GetParent(at)));
+                (void)((at = __btrc_call_result_2));
+            }
+            __btrc_loop_first_1 = false;
+            bool __btrc_cond_value_3;
+            __btrc_cond_value_3 = (!(!(at != NULL)));
+            if (__btrc_cond_value_3) {
+                bool __btrc_call_result_4;
+                (void)((__btrc_call_result_4 = winChildStyle(at)));
+                __btrc_cond_value_3 = (!(!__btrc_call_result_4));
+            }
+            if (!__btrc_cond_value_3) {
+                break;
+            }
+            {
+                BtrcShimControl* control = btrcWinControlOf(at);
+                if (((control != NULL) && (((const void*)control->handle) == ((const void*)at))) && (control->placement != NULL)) {
+                    (void)((control->shapeValid = false));
+                    if (control->placed) {
+                        (void)(btrcWinShape(control->placement, control));
+                    }
+                } else {
+                    WinHoleSearch search = (WinHoleSearch){0};
+                    (void)((search.top = at));
+                    (void)(winVisitHoles((&search)));
+                    (void)(winInstallRegion((&search)));
                 }
             }
         }
-        if (control->containsHosts) {
-            (void)(winCutDescendants(region, control->handle));
-        }
-    }
-    bool __btrc_call_result_3;
-    (void)((__btrc_call_result_3 = winInstallRegion(control->handle, region)));
-    if (__btrc_call_result_3) {
-        (void)((control->shape = plan.shape));
-        (void)((control->shapeValid = true));
-    } else {
-        (void)(DeleteObject(region));
     }
     return;
 }
@@ -3050,6 +3512,241 @@ static inline WinButtonLayout winButtonLayout(const BtrcShimControl* control, in
     }
     (void)((layout.margin = __btrc_cond_value_1));
     return layout;
+}
+
+static inline void winPaintSegments(const BtrcShimControl* control, void* drawing, WinRect area) {
+    int width = (area.right - area.left);
+    if ((width <= 0) || (area.bottom <= area.top)) {
+        return;
+    }
+    double __btrc_call_operand_1;
+    bool __btrc_call_operand_2;
+    WinSegmentStyle __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = btrcWinControlScale(control)));
+    (void)((__btrc_call_operand_2 = btrcWinIsDark()));
+    (void)((__btrc_call_result_3 = winSegmentStyle(__btrc_call_operand_1, __btrc_call_operand_2)));
+    WinSegmentStyle style = __btrc_call_result_3;
+    (void)(winFillBackground(drawing, (&area)));
+    (void)(winDrawFigure(drawing, (&area), style.radius, style.background, true, style.border, false));
+    if (control->segments.count <= 0) {
+        return;
+    }
+    int __btrc_call_result_4;
+    (void)((__btrc_call_result_4 = IsWindowEnabled(control->handle)));
+    bool enabled = (__btrc_call_result_4 != 0);
+    void* __btrc_call_operand_5;
+    void* __btrc_call_operand_6;
+    void* __btrc_call_result_7;
+    (void)((__btrc_call_operand_5 = drawing));
+    (void)((__btrc_call_operand_6 = btrcWinControlFont(control)));
+    (void)((__btrc_call_result_7 = SelectObject(__btrc_call_operand_5, __btrc_call_operand_6)));
+    void* previous = __btrc_call_result_7;
+    uint32_t normal = btrcWinTextColour();
+    uint32_t disabled = winDisabledColour();
+    int index = 0;
+    btrc_Span_WinSegment __span_8 = (btrc_Span_WinSegment){.data = control->segments.items, .length = ((size_t)control->segments.count)};
+    for (size_t __i_9 = 0; (__i_9 < __span_8.length); (__i_9++)) {
+        WinSegment item = __span_8.data[__i_9];
+        (void)(item);
+        WinSegmentLayout cell = win_segment_layout((&control->segments), index, area.left, width, (enabled && item.enabled));
+        WinRect text = area;
+        (void)((text.left = (cell.left + style.padding)));
+        (void)((text.right = (cell.right - style.padding)));
+        if (cell.active) {
+            WinRect pill = text;
+            int __btrc_update_old_10;
+            int __btrc_update_rhs_11;
+            int __btrc_update_new_12;
+            (void)(((__btrc_update_old_10 = pill.top), (__btrc_update_rhs_11 = style.padding), (__btrc_update_new_12 = (__btrc_update_old_10 + __btrc_update_rhs_11)), (pill.top = __btrc_update_new_12), __btrc_update_new_12));
+            int __btrc_update_old_13;
+            int __btrc_update_rhs_14;
+            int __btrc_update_new_15;
+            (void)(((__btrc_update_old_13 = pill.bottom), (__btrc_update_rhs_14 = (1 - style.padding)), (__btrc_update_new_15 = (__btrc_update_old_13 + __btrc_update_rhs_14)), (pill.bottom = __btrc_update_new_15), __btrc_update_new_15));
+            (void)((pill.right++));
+            (void)(winDrawFigure(drawing, (&pill), style.pillRadius, style.pill, false, 0u, false));
+        } else {
+            if (cell.divider) {
+                (void)(winDrawDivider(drawing, cell.left, (area.top + style.inset), (area.bottom - style.inset), style.border));
+            }
+        }
+        (void)(winDrawCaption(drawing, (&text), item.label, (cell.enabled ? normal : disabled), false));
+        (void)((index++));
+    }
+    (void)(SelectObject(drawing, previous));
+    return;
+}
+
+static inline int winPaintSlider(const BtrcShimControl* control, void* drawing, WinRect area, uint32_t stage, uint32_t part) {
+    if (((unsigned int)stage) == ((unsigned int)WIN_DRAW_PRE)) {
+        return WIN_DRAW_ITEMS;
+    }
+    if (((unsigned int)stage) != ((unsigned int)WIN_DRAW_ITEM)) {
+        return WIN_DRAW_DEFAULT;
+    }
+    bool dark = btrcWinIsDark();
+    if ((((unsigned int)part) == ((unsigned int)WIN_THUMB)) && control->hasAccentColor) {
+        uint32_t __btrc_cond_value_1;
+        if (dark) {
+            uint32_t __btrc_call_result_2;
+            (void)((__btrc_call_result_2 = win_rgb(230, 230, 235)));
+            __btrc_cond_value_1 = __btrc_call_result_2;
+        } else {
+            uint32_t __btrc_call_result_3;
+            (void)((__btrc_call_result_3 = win_rgb(255, 255, 255)));
+            __btrc_cond_value_1 = __btrc_call_result_3;
+        }
+        uint32_t edge = __btrc_cond_value_1;
+        (void)(winDrawFigure(drawing, (&area), 0, control->accentColor, true, edge, true));
+        return WIN_DRAW_SKIP;
+    }
+    if (((unsigned int)part) != ((unsigned int)WIN_CHANNEL)) {
+        return WIN_DRAW_DEFAULT;
+    }
+    WinRect thumb = winThumbBounds(control->handle);
+    WinSliderTrack track = winSliderTrack(control, area.top, area.bottom, area.right, thumb.left, thumb.right, dark);
+    (void)((area.top = track.top));
+    (void)((area.bottom = (track.bottom + 1)));
+    (void)((area.right++));
+    (void)(winDrawFigure(drawing, (&area), track.height, track.track, false, 0u, false));
+    if (track.fillRight > area.left) {
+        (void)((area.right = (track.fillRight + 1)));
+        (void)(winDrawFigure(drawing, (&area), track.height, track.accent, false, 0u, false));
+    }
+    return WIN_DRAW_SKIP;
+}
+
+static inline void winPaintButton(const BtrcShimControl* control, void* drawing, WinRect area, bool nativeFrame, bool pressed, bool hot) {
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = IsWindowEnabled(control->handle)));
+    bool enabled = (__btrc_call_result_1 != 0);
+    uint32_t __btrc_cond_value_2;
+    if (enabled) {
+        uint32_t __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = btrcWinTextColour()));
+        __btrc_cond_value_2 = __btrc_call_result_3;
+    } else {
+        uint32_t __btrc_call_result_4;
+        (void)((__btrc_call_result_4 = winDisabledColour()));
+        __btrc_cond_value_2 = __btrc_call_result_4;
+    }
+    uint32_t colour = __btrc_cond_value_2;
+    bool symbol = (control->shapes.count > 0);
+    const BtrcShimControl* __btrc_call_operand_5;
+    int __btrc_call_operand_6;
+    int __btrc_call_operand_7;
+    bool __btrc_call_operand_8;
+    bool __btrc_call_operand_9;
+    WinButtonLayout __btrc_call_result_10;
+    (void)((__btrc_call_operand_5 = control));
+    (void)((__btrc_call_operand_6 = (area.right - area.left)));
+    (void)((__btrc_call_operand_7 = (area.bottom - area.top)));
+    bool __btrc_cond_value_11;
+    __btrc_cond_value_11 = (!(!symbol));
+    if (__btrc_cond_value_11) {
+        int __btrc_call_result_12;
+        (void)((__btrc_call_result_12 = GetWindowTextLengthW(control->handle)));
+        __btrc_cond_value_11 = (!(!(__btrc_call_result_12 == 0)));
+    }
+    (void)((__btrc_call_operand_8 = __btrc_cond_value_11));
+    (void)((__btrc_call_operand_9 = nativeFrame));
+    (void)((__btrc_call_result_10 = winButtonLayout(__btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9)));
+    WinButtonLayout layout = __btrc_call_result_10;
+    if (!nativeFrame) {
+        int __btrc_call_operand_13;
+        bool __btrc_call_operand_14;
+        bool __btrc_call_operand_15;
+        bool __btrc_call_operand_16;
+        bool __btrc_call_operand_17;
+        bool __btrc_call_operand_18;
+        uint32_t __btrc_call_operand_19;
+        WinButtonStyle __btrc_call_result_20;
+        (void)((__btrc_call_operand_13 = control->role));
+        (void)((__btrc_call_operand_14 = enabled));
+        (void)((__btrc_call_operand_15 = pressed));
+        (void)((__btrc_call_operand_16 = hot));
+        (void)((__btrc_call_operand_17 = control->chosen));
+        (void)((__btrc_call_operand_18 = btrcWinIsDark()));
+        (void)((__btrc_call_operand_19 = colour));
+        (void)((__btrc_call_result_20 = win_button_style(__btrc_call_operand_13, __btrc_call_operand_14, __btrc_call_operand_15, __btrc_call_operand_16, __btrc_call_operand_17, __btrc_call_operand_18, __btrc_call_operand_19)));
+        WinButtonStyle style = __btrc_call_result_20;
+        (void)((colour = style.foreground));
+        if (style.pill) {
+            WinRect fill = area;
+            (void)((fill.right++));
+            (void)((fill.bottom++));
+            (void)(winDrawFigure(drawing, (&fill), layout.radius, style.background, false, 0u, false));
+        } else {
+            (void)(winFillBackground(drawing, (&area)));
+        }
+        if (control->caption != NULL) {
+            WinRect text = area;
+            int __btrc_update_old_21;
+            int __btrc_update_rhs_22;
+            int __btrc_update_new_23;
+            (void)(((__btrc_update_old_21 = text.left), (__btrc_update_rhs_22 = layout.margin), (__btrc_update_new_23 = (__btrc_update_old_21 + __btrc_update_rhs_22)), (text.left = __btrc_update_new_23), __btrc_update_new_23));
+            int __btrc_update_old_24;
+            int __btrc_update_rhs_25;
+            int __btrc_update_new_26;
+            (void)(((__btrc_update_old_24 = text.right), (__btrc_update_rhs_25 = layout.inset), (__btrc_update_new_26 = (__btrc_update_old_24 - __btrc_update_rhs_25)), (text.right = __btrc_update_new_26), __btrc_update_new_26));
+            void* __btrc_call_operand_27;
+            void* __btrc_call_operand_28;
+            void* __btrc_call_result_29;
+            (void)((__btrc_call_operand_27 = drawing));
+            (void)((__btrc_call_operand_28 = btrcWinControlFont(control)));
+            (void)((__btrc_call_result_29 = SelectObject(__btrc_call_operand_27, __btrc_call_operand_28)));
+            void* previous = __btrc_call_result_29;
+            void* __btrc_call_operand_30;
+            WinRect* __btrc_call_operand_31;
+            void* __btrc_call_operand_32;
+            uint32_t __btrc_call_operand_33;
+            bool __btrc_call_operand_34;
+            (void)((__btrc_call_operand_30 = drawing));
+            (void)((__btrc_call_operand_31 = (&text)));
+            (void)((__btrc_call_operand_32 = control->caption));
+            (void)((__btrc_call_operand_33 = colour));
+            (void)((__btrc_call_operand_34 = winLeftAligned(control->handle)));
+            (void)(winDrawCaption(__btrc_call_operand_30, __btrc_call_operand_31, __btrc_call_operand_32, __btrc_call_operand_33, __btrc_call_operand_34));
+            (void)(SelectObject(drawing, previous));
+        }
+    }
+    bool __btrc_cond_value_35;
+    __btrc_cond_value_35 = (!(!symbol));
+    if (__btrc_cond_value_35) {
+        bool __btrc_call_result_36;
+        (void)((__btrc_call_result_36 = winBeginSymbol(drawing, (&area), colour)));
+        __btrc_cond_value_35 = (!(!__btrc_call_result_36));
+    }
+    if (__btrc_cond_value_35) {
+        (void)(winPaintShapes(control, (((double)area.left) + layout.x), (((double)area.top) + layout.y), layout.scale, colour));
+        (void)(btrcWinPaintEnd());
+    }
+    return;
+}
+
+static inline int winCustomDraw(const BtrcShimControl* control, void* drawing, WinRect area, uint32_t stage, uint32_t part, bool pressed, bool hot) {
+    if ((control->kind == BTRC_WIN_SLIDER) && (control->hasAccentColor || control->hasTrackColor)) {
+        int __btrc_call_result_1;
+        (void)((__btrc_call_result_1 = winPaintSlider(control, drawing, area, stage, part)));
+        return __btrc_call_result_1;
+    }
+    if (control->kind != BTRC_WIN_BUTTON) {
+        return (-1);
+    }
+    if ((((unsigned int)stage) == ((unsigned int)WIN_DRAW_ERASE)) && ((control->transparent || (!control->bordered)) || (control->role != 0))) {
+        if (!control->transparent) {
+            (void)(winPaintButton(control, drawing, area, false, pressed, hot));
+        }
+        return WIN_DRAW_SKIP;
+    }
+    if (control->shapes.count > 0) {
+        if (((unsigned int)stage) == ((unsigned int)WIN_DRAW_PRE)) {
+            return WIN_DRAW_AFTER;
+        }
+        if (((unsigned int)stage) == ((unsigned int)WIN_DRAW_POST)) {
+            (void)(winPaintButton(control, drawing, area, true, pressed, hot));
+        }
+    }
+    return WIN_DRAW_DEFAULT;
 }
 
 static inline void winSelectCommand(BtrcShimControl* control, uint32_t code) {
@@ -3422,4 +4119,32 @@ bool btrcShimWindowDrawControls(BtrcShimWindow* window, unsigned char* pixels, i
     }
     (void)(ReleaseDC(NULL, screen));
     return drawn;
+}
+
+static inline bool Win32ControlsPolicy___btrc_span_copy_from_btrc_Span_char(btrc_Span_char dst, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 src) {
+    if ((((dst.data == NULL) && (dst.length != 0)) || ((src.data == NULL) && (src.length != 0))) || (src.length > dst.length)) {
+        return false;
+    }
+    if (src.length == 0) {
+        return true;
+    }
+    if (src.length > (((size_t)(-1)) / sizeof(char))) {
+        return false;
+    }
+    (void)(memmove(dst.data, src.data, (src.length * sizeof(char))));
+    return true;
+}
+
+static inline bool Win32ControlsPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 dst, btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 src) {
+    if ((((dst.data == NULL) && (dst.length != 0)) || ((src.data == NULL) && (src.length != 0))) || (src.length > dst.length)) {
+        return false;
+    }
+    if (src.length == 0) {
+        return true;
+    }
+    if (src.length > (((size_t)(-1)) / sizeof(unsigned char))) {
+        return false;
+    }
+    (void)(memmove(dst.data, src.data, (src.length * sizeof(unsigned char))));
+    return true;
 }

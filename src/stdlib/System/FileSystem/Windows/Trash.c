@@ -1,4 +1,3 @@
-#include <stdio.h>
 #define COBJMACROS
 #include <windows.h>
 #include <shobjidl.h>
@@ -193,10 +192,6 @@ static int shellUtf8(const unsigned short *text, char *output, int capacity) {
 
 static unsigned int shellFull(const unsigned short *name, unsigned short *output, unsigned int capacity) {
     return GetFullPathNameW(name, capacity, output, NULL);
-}
-
-static int shellMessage(char *text, size_t capacity, unsigned int code) {
-    return snprintf(text, capacity, "IFileOperation failed (HRESULT 0x%08x)", code);
 }
 
 static bool shellDispatch(const unsigned short *path, void *result);

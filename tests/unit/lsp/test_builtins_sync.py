@@ -48,6 +48,7 @@ def test_realtime_primitive_surfaces_are_in_the_builtin_catalog():
         "fetchOr",
         "fetchXor",
         "compareExchangeStrong",
+        "compareExchangeWeak",
     }
     assert {member.name for member in catalog.members("Span<int>")} == {
         "length",

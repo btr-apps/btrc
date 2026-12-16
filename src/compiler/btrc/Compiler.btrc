@@ -34,9 +34,9 @@ class Compiler {
 	 * spelling: every alias of one row, and the inferred host, share a key. */
 	private string artifactIdentity(string rootSource, BtrccResolvedCompilation input, BtrccOptions options) {
 		var digest = SHA256();
-		/* Preserve both fields of the v1 key. Without a prepended stdlib,
+		/* Hash both source views. Without a prepended stdlib,
 		 * resolution uses the same text for the combined and user source. */
-		for value in ["btrcc-artifacts-v1", rootSource, input.sourcePath] {
+		for value in ["btrcc-artifacts-v2", rootSource, input.sourcePath] {
 			digest.appendText(self.sourceFiles.contentDigest(value));
 		}
 		string userDigest = self.sourceFiles.contentDigest(input.source.userSource);
@@ -47,7 +47,7 @@ class Compiler {
 			self.stdlibDirectory, Platform.currentDirectory(), input.packages.linkPlan.target.label(),
 			options.outputPath, options.unitsPrefix, options.linkPlanPath,
 			Environment.get("BTRC_UNIT_LINES", "40000"),
-			f"{options.debug}:{options.irDump}:{options.runDce}:{options.strictImports}:{options.includeStdlib}:{options.stdlibStrict}:{options.moduleUnits}:{options.gpuUnchecked}:{options.gpuTarget}:{options.gpuMetallib}:{options.batchRuntime}"] {
+			f"{options.debug}:{options.irDump}:{options.runDce}:{options.strictImports}:{options.includeStdlib}:{options.stdlibStrict}:{options.moduleUnits}:{options.gpuUnchecked}:{options.gpuTarget}:{options.gpuMetallib}:{options.batchRuntime}:{options.unsafeEnabled}"] {
 			digest.appendText(self.sourceFiles.contentDigest(value));
 		}
 		return digest.finish();
@@ -60,7 +60,7 @@ class Compiler {
 	public BtrccCompilationResult compile(string source, string sourcePath, BtrccOptions options) {
 		var cache = self.cache;
 		/* A stored generation does not know the archives a compile links. */
-		if (cache == null || !options.useCache || options.packageArchives.length > 0 || options.reportUiEscapes || options.warnUnmarkedBlocking || options.errorUnmarkedBlocking || options.warnNullable || options.verifyOpt) { return self.pipeline.compile(source, sourcePath, options); }
+		if (cache == null || !options.cacheEnabled() || options.stdlibArchiveGiven || options.packageArchives.length > 0 || options.reportUiEscapes || options.warnUnmarkedBlocking || options.errorUnmarkedBlocking || options.warnNullable || options.verifyOpt) { return self.pipeline.compile(source, sourcePath, options); }
 		var input = self.pipeline.resolve(source, sourcePath, options);
 		BtrccPhaseTimer.mark("h-resolve");
 		if (input.nativeIdentity.isEmpty()) { return self.pipeline.compileResolved(input, options); }

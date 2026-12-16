@@ -3,14 +3,11 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <limits.h>
+#include <stdatomic.h>
 
 #ifndef BTRC_FWD_FrontDevice
 #define BTRC_FWD_FrontDevice
 typedef struct FrontDevice FrontDevice;
-#endif
-#ifndef BTRC_FWD_FrontHostRelease
-#define BTRC_FWD_FrontHostRelease
-typedef struct FrontHostRelease FrontHostRelease;
 #endif
 #ifndef BTRC_FWD_FrontFence
 #define BTRC_FWD_FrontFence
@@ -120,6 +117,10 @@ typedef struct FrontFile FrontFile;
 #define BTRC_FWD_FrontMapping
 typedef struct FrontMapping FrontMapping;
 #endif
+#ifndef BTRC_FWD_btrc_Span_char
+#define BTRC_FWD_btrc_Span_char
+typedef struct btrc_Span_char btrc_Span_char;
+#endif
 #ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q1k0
 #define BTRC_FWD_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q1k0
 typedef struct btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q1k0;
@@ -140,6 +141,14 @@ typedef struct btrc_ZQgb8_5370616ek1t64_b48_4274726347707542696e64696e6744657363
 #define BTRC_FWD_btrc_ZQgb8_5370616ek1t66_b50_427472634770755665727465784275666665724c61796f7574p0n0o0a0q1k0
 typedef struct btrc_ZQgb8_5370616ek1t66_b50_427472634770755665727465784275666665724c61796f7574p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t66_b50_427472634770755665727465784275666665724c61796f7574p0n0o0a0q1k0;
 #endif
+
+enum {
+    DriverPolicy___btrc_atomic_lock_free_btrc_ZQgb12_41746f6d6963k1t40_b24_756e7369676e656420696e74p0n0o0a0q0k0 = (1 / (ATOMIC_INT_LOCK_FREE == 2))
+};
+
+enum {
+    DriverPolicy___btrc_atomic_lock_free_btrc_Atomic_bool = (1 / (ATOMIC_BOOL_LOCK_FREE == 2))
+};
 
 enum {
     FRONT_FUSED_CACHE_MAX = 64
@@ -308,6 +317,11 @@ typedef bool (*__btrc_fn_ZQfk4t23_b8_626f6f6cp0n0o0a0q0k0t44_b28_427472634770755
 typedef bool (*__btrc_fn_ZQfk4t23_b8_626f6f6cp0n0o0a0q0k0t44_b28_4274726347707553757266616365p1n0o0a0q0k0t70_b54_4274726347707553757266616365436f6e66696775726174696f6ep1n0o0a0q1k0t40_b24_427472634770754572726f72p1n0o0a0q0k0)(BtrcGpuSurface*, const BtrcGpuSurfaceConfiguration*, BtrcGpuError*);
 #endif
 
+#ifndef BTRC_DECL___btrc_fn_ZQfk4t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0t32_b16_75696e7436345f74p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0
+#define BTRC_DECL___btrc_fn_ZQfk4t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0t32_b16_75696e7436345f74p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0
+typedef void (*__btrc_fn_ZQfk4t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0t32_b16_75696e7436345f74p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0)(void*, uint64_t, void*);
+#endif
+
 #ifndef BTRC_DECL___btrc_fn_ZQfk4t23_b8_766f6964p0n0o0a0q0k0t40_b24_427472634770754261746368p1n0o0a0q0k0t32_b16_75696e7433325f74p0n0o0a0q0k0t32_b16_75696e7433325f74p0n0o0a0q0k0
 #define BTRC_DECL___btrc_fn_ZQfk4t23_b8_766f6964p0n0o0a0q0k0t40_b24_427472634770754261746368p1n0o0a0q0k0t32_b16_75696e7433325f74p0n0o0a0q0k0t32_b16_75696e7433325f74p0n0o0a0q0k0
 typedef void (*__btrc_fn_ZQfk4t23_b8_766f6964p0n0o0a0q0k0t40_b24_427472634770754261746368p1n0o0a0q0k0t32_b16_75696e7433325f74p0n0o0a0q0k0t32_b16_75696e7433325f74p0n0o0a0q0k0)(BtrcGpuBatch*, uint32_t, uint32_t);
@@ -463,6 +477,11 @@ typedef bool (*__btrc_fn_ZQfk7t23_b8_626f6f6cp0n0o0a0q0k0t42_b26_427472634770754
 typedef void (*__btrc_fn_ZQfk7t23_b8_766f6964p0n0o0a0q0k0t32_b16_75696e7433325f74p0n0o0a0q0k0t32_b16_75696e7433325f74p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0t23_b8_766f6964p1n0o0a0q1k0t56_b40_42747263477075426f756e645265736f75726365p1n0o0a0q1k0t32_b16_75696e7433325f74p0n0o0a0q0k0)(uint32_t, uint32_t, void*, const void*, const BtrcGpuBoundResource*, uint32_t);
 #endif
 
+#ifndef BTRC_DECL___btrc_fn_ZQfk7t42_b26_42747263477075427566666572p1n0o0a0q0k0t42_b26_42747263477075446576696365p1n0o0a0q0k0t62_b46_4274726347707542756666657244657363726970746f72p1n0o0a0q1k0t23_b8_766f6964p1n0o0a0q0k0t149_b16_5f5f666e5f707472p0n0o0a0q0k4t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0t32_b16_75696e7436345f74p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0t40_b24_427472634770754572726f72p1n0o0a0q0k0
+#define BTRC_DECL___btrc_fn_ZQfk7t42_b26_42747263477075427566666572p1n0o0a0q0k0t42_b26_42747263477075446576696365p1n0o0a0q0k0t62_b46_4274726347707542756666657244657363726970746f72p1n0o0a0q1k0t23_b8_766f6964p1n0o0a0q0k0t149_b16_5f5f666e5f707472p0n0o0a0q0k4t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0t32_b16_75696e7436345f74p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0t40_b24_427472634770754572726f72p1n0o0a0q0k0
+typedef BtrcGpuBuffer* (*__btrc_fn_ZQfk7t42_b26_42747263477075427566666572p1n0o0a0q0k0t42_b26_42747263477075446576696365p1n0o0a0q0k0t62_b46_4274726347707542756666657244657363726970746f72p1n0o0a0q1k0t23_b8_766f6964p1n0o0a0q0k0t149_b16_5f5f666e5f707472p0n0o0a0q0k4t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0t32_b16_75696e7436345f74p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0t40_b24_427472634770754572726f72p1n0o0a0q0k0)(BtrcGpuDevice*, const BtrcGpuBufferDescriptor*, void*, __btrc_fn_ZQfk4t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0t32_b16_75696e7436345f74p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0, void*, BtrcGpuError*);
+#endif
+
 #ifndef BTRC_DECL___btrc_fn_ZQfk8t23_b8_626f6f6cp0n0o0a0q0k0t40_b24_427472634770754261746368p1n0o0a0q0k0t42_b26_42747263477075427566666572p1n0o0a0q0k0t32_b16_75696e7436345f74p0n0o0a0q0k0t42_b26_42747263477075427566666572p1n0o0a0q0k0t32_b16_75696e7436345f74p0n0o0a0q0k0t32_b16_75696e7436345f74p0n0o0a0q0k0t40_b24_427472634770754572726f72p1n0o0a0q0k0
 #define BTRC_DECL___btrc_fn_ZQfk8t23_b8_626f6f6cp0n0o0a0q0k0t40_b24_427472634770754261746368p1n0o0a0q0k0t42_b26_42747263477075427566666572p1n0o0a0q0k0t32_b16_75696e7436345f74p0n0o0a0q0k0t42_b26_42747263477075427566666572p1n0o0a0q0k0t32_b16_75696e7436345f74p0n0o0a0q0k0t32_b16_75696e7436345f74p0n0o0a0q0k0t40_b24_427472634770754572726f72p1n0o0a0q0k0
 typedef bool (*__btrc_fn_ZQfk8t23_b8_626f6f6cp0n0o0a0q0k0t40_b24_427472634770754261746368p1n0o0a0q0k0t42_b26_42747263477075427566666572p1n0o0a0q0k0t32_b16_75696e7436345f74p0n0o0a0q0k0t42_b26_42747263477075427566666572p1n0o0a0q0k0t32_b16_75696e7436345f74p0n0o0a0q0k0t32_b16_75696e7436345f74p0n0o0a0q0k0t40_b24_427472634770754572726f72p1n0o0a0q0k0)(BtrcGpuBatch*, BtrcGpuBuffer*, uint64_t, BtrcGpuBuffer*, uint64_t, uint64_t, BtrcGpuError*);
@@ -491,6 +510,14 @@ typedef bool (*__btrc_fn_ZQfk9t23_b8_626f6f6cp0n0o0a0q0k0t40_b24_427472634770754
 #ifndef BTRC_DECL___btrc_fn_bool
 #define BTRC_DECL___btrc_fn_bool
 typedef bool (*__btrc_fn_bool)(void);
+#endif
+
+#ifndef BTRC_DECL_btrc_Span_char
+#define BTRC_DECL_btrc_Span_char
+struct btrc_Span_char {
+    char* data;
+    size_t length;
+};
 #endif
 
 #ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q1k0
@@ -769,45 +796,37 @@ struct FrontMapping {
 
 static inline const BtrcGpuDriver* front_backend_at(uint32_t index);
 static inline uint32_t front_backend_count(void);
-static inline void front_buffer_lock(FrontBuffer* buffer);
-static inline bool front_buffer_release_ref(FrontBuffer* buffer);
-static inline void front_buffer_retain(FrontBuffer* buffer);
-static inline void front_buffer_unlock(FrontBuffer* buffer);
+static inline _Atomic(unsigned int)* front_buffer_refs(FrontBuffer* buffer);
+static inline size_t front_buffer_size(void);
 static inline bool front_can_prepare_async(void);
 static inline void front_compute_broadcast(FrontDevice* device);
 static inline void front_compute_lock(FrontDevice* device);
 static inline void front_compute_unlock(FrontDevice* device);
 static inline void front_compute_wait(FrontDevice* device);
 static inline uint32_t front_default_kind(void);
-static inline bool front_device_release(FrontDevice* device);
-static inline void front_device_retain(FrontDevice* device);
-static inline uint32_t front_env_load(void);
-static inline void front_env_store(uint32_t state);
-static inline void front_fence_init(FrontFence* fence);
-static inline bool front_fence_release(FrontFence* fence);
-static inline void front_fence_retain(FrontFence* fence);
+static inline _Atomic(unsigned int)* front_device_refs(FrontDevice* device);
+static inline _Atomic(unsigned int)* front_environment_word(void);
+static inline _Atomic(unsigned int)* front_fence_refs(FrontFence* fence);
 static inline size_t front_fence_size(void);
 static inline void front_file_close(FrontFile* file);
 static inline BtrcGpuBuffer* front_file_import(FrontDevice* device, const BtrcGpuBufferDescriptor* descriptor, void* bytes, FrontMapping* owner);
 static inline bool front_file_open(FrontFile* file, const char* path, BtrcGpuError* error);
-static inline uint32_t front_file_read(FrontFile* file, uint64_t offset, unsigned char* bytes, uint32_t size, const char* path, BtrcGpuError* error);
-static inline void front_file_unmap(FrontMapping* owner);
-static inline void* front_file_view(FrontFile* file, uint64_t base, size_t size);
+static inline int front_file_read(FrontFile* file, uint64_t offset, btrc_Span_char bytes, const char* path, BtrcGpuError* error);
+static inline void* front_file_view(FrontFile* file, uint64_t base, size_t size, bool writable);
 static inline void front_fini_device(FrontDevice* device);
-static inline bool front_has_uploads(FrontBuffer* buffer);
 static inline size_t front_indirect_offset(void);
-static inline FrontBuffer* front_init_buffer(void);
 static inline FrontDevice* front_init_device(void);
 static inline void front_join_worker(FrontDevice* device);
-static inline BtrcGpuBuffer* front_native_wrap_host(FrontDevice* device, const BtrcGpuBufferDescriptor* descriptor, void* bytes, const FrontHostRelease* owner, BtrcGpuError* error);
-static inline FrontPool* front_pool_lock(bool fences);
-static inline void front_pool_unlock(FrontPool* pool);
-static inline bool front_read_env(const char* name, char* out, size_t cap);
+static inline FrontPool* front_pool(bool fences);
+static inline _Atomic(bool)* front_pool_gate(FrontPool* pool);
+static inline const char* front_read_env(const char* name, char* scratch, size_t capacity);
+static inline bool front_shuffle_rgba16(unsigned char* destination, const unsigned char* source);
+static inline bool front_shuffle_rgba4(unsigned char* destination, const unsigned char* source);
 static inline bool front_start_worker(FrontDevice* device);
-static inline size_t front_swizzle_simd(unsigned char* destination, const unsigned char* source, size_t pixelCount);
-static inline void front_upload_lock(FrontDevice* device);
-static inline void front_upload_pending(BtrcGpuBuffer* handle, bool add);
-static inline void front_upload_unlock(FrontDevice* device);
+static inline void front_unmap_view(FrontMapping* owner);
+static inline _Atomic(unsigned int)* front_upload_count(FrontBuffer* buffer);
+static inline _Atomic(bool)* front_upload_gate(FrontDevice* device);
+static inline _Atomic(bool)* front_write_gate(FrontBuffer* buffer);
 static inline bool front_in_range(uint32_t value, uint32_t first, uint32_t last);
 static inline bool front_range_fits(uint64_t offset, uint64_t size, uint64_t total);
 static inline bool front_ranges_overlap(uint64_t firstOffset, uint64_t firstSize, uint64_t secondOffset, uint64_t secondSize);
@@ -875,6 +894,11 @@ static inline bool front_bind_arguments(FrontCall* call, BtrcGpuError* error);
 static inline const BtrcGpuShaderDescriptor* front_extra_stage(const BtrcGpuRenderStages* stages);
 static inline bool front_validate_render(const BtrcGpuDeviceInfo* info, uint32_t backend, const BtrcGpuRenderPipelineDescriptor* descriptor, const BtrcGpuRenderStages* stages, const BtrcGpuShaderDescriptor* input, const BtrcGpuShaderDescriptor* extra, bool mesh, BtrcGpuError* error);
 static inline bool front_out_of_memory(BtrcGpuError* error);
+static inline void front_retain(_Atomic(unsigned int)* refs);
+static inline bool front_release(_Atomic(unsigned int)* refs);
+static inline void front_lock(_Atomic(bool)* gate);
+static inline void front_unlock(_Atomic(bool)* gate);
+static inline void front_upload_pending(BtrcGpuBuffer* handle, bool add);
 static inline void front_upload_reclaim(FrontDevice* device);
 static inline FrontUploadPage* front_upload_page(FrontDevice* device, uint64_t size, BtrcGpuError* error);
 void* btrc_gpu_upload_reserve(BtrcGpuDevice* handle, uint64_t size, uint64_t alignment, BtrcGpuUploadSpan* span, BtrcGpuError* error);
@@ -1021,15 +1045,17 @@ void btrc_gpu_buffer_did_modify(BtrcGpuBuffer* handle, uint64_t offset, uint64_t
 void btrc_gpu_buffer_set_readback_limit(BtrcGpuBuffer* handle, uint64_t limitBytes);
 void btrc_gpu_batch_note_readback_range(BtrcGpuBatch* batchHandle, BtrcGpuBuffer* bufferHandle, uint64_t offset, uint64_t size);
 BtrcGpuBuffer* btrc_gpu_backend_buffer(BtrcGpuBuffer* handle, uint32_t backend);
+static inline void front_file_unmap(FrontMapping* owner);
 static inline const char* front_path_tail(const char* path);
-static inline bool front_read_source(FrontFile* source, const char* path, uint64_t offset, uint64_t size, unsigned char* destination, BtrcGpuError* error);
+static inline bool front_read_source(FrontFile* source, const char* path, uint64_t offset, btrc_Span_char destination, BtrcGpuError* error);
 static inline BtrcGpuBuffer* front_upload_file(BtrcGpuDevice* handle, const char* path, uint64_t size, uint32_t usage, FrontFile* source, uint64_t offset, BtrcGpuError* error);
 static inline BtrcGpuBuffer* front_map_source(FrontDevice* device, FrontFile* file, BtrcGpuBufferDescriptor* descriptor, uint64_t offset);
 BtrcGpuBuffer* btrc_gpu_buffer_map_file(BtrcGpuDevice* handle, const char* path, uint64_t offset, uint64_t size, uint32_t usage, BtrcGpuError* error);
-static inline BtrcGpuBuffer* front_host_buffer(FrontDevice* device, const BtrcGpuBufferDescriptor* descriptor, void* bytes, const FrontHostRelease* owner, BtrcGpuError* error);
+BtrcGpuBuffer* btrc_gpu_buffer_wrap_host(BtrcGpuDevice* handle, const BtrcGpuBufferDescriptor* descriptor, void* bytes, __btrc_fn_ZQfk4t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0t32_b16_75696e7436345f74p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0 onRelease, void* context, BtrcGpuError* error);
 bool btrc_gpu_buffer_wait(BtrcGpuBuffer* handle, uint64_t timeoutNanoseconds, BtrcGpuError* error);
 uint32_t btrc_gpu_format_texel_size(uint32_t format);
 void btrc_gpu_swizzle_rb_u8(unsigned char* destination, const unsigned char* source, size_t pixelCount);
+static inline btrc_Span_char DriverPolicy___btrc_span_try_slice_btrc_Span_char(btrc_Span_char span, size_t offset, size_t count, bool* ok);
 
 static inline bool front_in_range(uint32_t value, uint32_t first, uint32_t last) {
     return ((value >= first) && (value <= last));
@@ -3837,6 +3863,35 @@ static inline bool front_out_of_memory(BtrcGpuError* error) {
     return __btrc_call_result_1;
 }
 
+static inline void front_retain(_Atomic(unsigned int)* refs) {
+    (void)(atomic_fetch_add_explicit((&refs[0]), 1u, memory_order_relaxed));
+}
+
+static inline bool front_release(_Atomic(unsigned int)* refs) {
+    return (atomic_fetch_sub_explicit((&refs[0]), 1u, memory_order_acq_rel) == 1u);
+}
+
+static inline void front_lock(_Atomic(bool)* gate) {
+    while (atomic_exchange_explicit((&gate[0]), true, memory_order_acquire)) {
+        while (atomic_load_explicit((&gate[0]), memory_order_relaxed)) {
+        }
+    }
+}
+
+static inline void front_unlock(_Atomic(bool)* gate) {
+    (void)(atomic_store_explicit((&gate[0]), false, memory_order_release));
+}
+
+static inline void front_upload_pending(BtrcGpuBuffer* handle, bool add) {
+    _Atomic(unsigned int)* pending = front_upload_count(((FrontBuffer*)((void*)handle)));
+    if (add) {
+        (void)(atomic_fetch_add_explicit((&pending[0]), 1u, memory_order_release));
+    } else {
+        (void)(atomic_fetch_sub_explicit((&pending[0]), 1u, memory_order_release));
+    }
+    return;
+}
+
 static inline void front_upload_reclaim(FrontDevice* device) {
     FrontUploadRing* ring = (&device->upload);
     uint32_t finished = 0u;
@@ -3944,17 +3999,21 @@ void* btrc_gpu_upload_reserve(BtrcGpuDevice* handle, uint64_t size, uint64_t ali
         (void)(front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "upload ring alignment %llu is not a power of two up to 65536", ((unsigned long long)alignment)));
         return NULL;
     }
-    (void)(front_upload_lock(device));
+    _Atomic(bool)* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = front_upload_gate(device)));
+    (void)(front_lock(__btrc_call_result_1));
     FrontUploadRing* ring = (&device->upload);
     (void)(front_upload_reclaim(device));
     FrontUploadPage* page = ring->current;
     uint64_t at = 0u;
-    bool __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = front_upload_fit(page, size, alignment, ring->completed, (&at))));
-    if (!__btrc_call_result_1) {
+    bool __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = front_upload_fit(page, size, alignment, ring->completed, (&at))));
+    if (!__btrc_call_result_3) {
         FrontUploadPage* next = front_upload_page(device, size, error);
         if (next == NULL) {
-            (void)(front_upload_unlock(device));
+            _Atomic(bool)* __btrc_call_result_2;
+            (void)((__btrc_call_result_2 = front_upload_gate(device)));
+            (void)(front_unlock(__btrc_call_result_2));
             return NULL;
         }
         if (page != NULL) {
@@ -3971,11 +4030,13 @@ void* btrc_gpu_upload_reserve(BtrcGpuDevice* handle, uint64_t size, uint64_t ali
     (void)((span->buffer = page->buffer));
     (void)((span->offset = at));
     (void)((span->size = size));
-    uint64_t __btrc_update_old_2;
-    uint64_t __btrc_update_rhs_3;
-    uint64_t __btrc_update_new_4;
-    (void)(((__btrc_update_old_2 = ring->statistics.bytes), (__btrc_update_rhs_3 = size), (__btrc_update_new_4 = (__btrc_update_old_2 + __btrc_update_rhs_3)), (ring->statistics.bytes = __btrc_update_new_4), __btrc_update_new_4));
-    (void)(front_upload_unlock(device));
+    uint64_t __btrc_update_old_4;
+    uint64_t __btrc_update_rhs_5;
+    uint64_t __btrc_update_new_6;
+    (void)(((__btrc_update_old_4 = ring->statistics.bytes), (__btrc_update_rhs_5 = size), (__btrc_update_new_6 = (__btrc_update_old_4 + __btrc_update_rhs_5)), (ring->statistics.bytes = __btrc_update_new_6), __btrc_update_new_6));
+    _Atomic(bool)* __btrc_call_result_7;
+    (void)((__btrc_call_result_7 = front_upload_gate(device)));
+    (void)(front_unlock(__btrc_call_result_7));
     return span->bytes;
 }
 
@@ -3998,7 +4059,9 @@ static inline FrontUploadCopy* front_upload_copy(FrontDevice* device, BtrcGpuErr
 }
 
 static inline void front_upload_forget(FrontDevice* device, const BtrcGpuBuffer* buffer, const BtrcGpuTexture* texture) {
-    (void)(front_upload_lock(device));
+    _Atomic(bool)* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = front_upload_gate(device)));
+    (void)(front_lock(__btrc_call_result_1));
     FrontUploadRing* ring = (&device->upload);
     uint32_t kept = 0u;
     {
@@ -4011,16 +4074,18 @@ static inline void front_upload_forget(FrontDevice* device, const BtrcGpuBuffer*
                 }
                 continue;
             }
-            FrontUploadRing* __btrc_call_operand_1;
-            uint32_t __btrc_call_operand_2;
-            FrontUploadCopy __btrc_call_result_5;
-            FrontUploadCopy* __btrc_storage_receiver_3;
-            uint32_t __btrc_storage_index_4;
-            (void)(((__btrc_call_operand_1 = ring), (__btrc_call_operand_2 = (kept++)), (__btrc_call_result_5 = ((__btrc_storage_receiver_3 = __btrc_call_operand_1->copies), (__btrc_storage_index_4 = __btrc_call_operand_2), (__btrc_storage_receiver_3[__btrc_storage_index_4] = (*copy)))), __btrc_call_result_5));
+            FrontUploadRing* __btrc_call_operand_2;
+            uint32_t __btrc_call_operand_3;
+            FrontUploadCopy __btrc_call_result_6;
+            FrontUploadCopy* __btrc_storage_receiver_4;
+            uint32_t __btrc_storage_index_5;
+            (void)(((__btrc_call_operand_2 = ring), (__btrc_call_operand_3 = (kept++)), (__btrc_call_result_6 = ((__btrc_storage_receiver_4 = __btrc_call_operand_2->copies), (__btrc_storage_index_5 = __btrc_call_operand_3), (__btrc_storage_receiver_4[__btrc_storage_index_5] = (*copy)))), __btrc_call_result_6));
         }
     }
     (void)((ring->copyCount = kept));
-    (void)(front_upload_unlock(device));
+    _Atomic(bool)* __btrc_call_result_7;
+    (void)((__btrc_call_result_7 = front_upload_gate(device)));
+    (void)(front_unlock(__btrc_call_result_7));
     return;
 }
 
@@ -4058,19 +4123,21 @@ bool btrc_gpu_upload_commit_buffer(BtrcGpuDevice* handle, const BtrcGpuUploadSpa
         (void)((__btrc_call_result_2 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "committing a buffer upload needs the destination")));
         return __btrc_call_result_2;
     }
-    (void)(front_upload_lock(device));
+    _Atomic(bool)* __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = front_upload_gate(device)));
+    (void)(front_lock(__btrc_call_result_3));
     FrontUploadRing* ring = (&device->upload);
-    FrontUploadCopy* __btrc_cond_value_3;
-    bool __btrc_call_result_4;
-    (void)((__btrc_call_result_4 = front_upload_span(device, span, error)));
-    if (__btrc_call_result_4) {
-        FrontUploadCopy* __btrc_call_result_5;
-        (void)((__btrc_call_result_5 = front_upload_copy(device, error)));
-        __btrc_cond_value_3 = __btrc_call_result_5;
+    FrontUploadCopy* __btrc_cond_value_4;
+    bool __btrc_call_result_5;
+    (void)((__btrc_call_result_5 = front_upload_span(device, span, error)));
+    if (__btrc_call_result_5) {
+        FrontUploadCopy* __btrc_call_result_6;
+        (void)((__btrc_call_result_6 = front_upload_copy(device, error)));
+        __btrc_cond_value_4 = __btrc_call_result_6;
     } else {
-        __btrc_cond_value_3 = NULL;
+        __btrc_cond_value_4 = NULL;
     }
-    FrontUploadCopy* copy = __btrc_cond_value_3;
+    FrontUploadCopy* copy = __btrc_cond_value_4;
     if (copy != NULL) {
         (void)((copy->source = span->buffer));
         (void)((copy->sourceOffset = span->offset));
@@ -4080,7 +4147,9 @@ bool btrc_gpu_upload_commit_buffer(BtrcGpuDevice* handle, const BtrcGpuUploadSpa
         (void)(front_upload_pending(destination, true));
         (void)((ring->statistics.copies++));
     }
-    (void)(front_upload_unlock(device));
+    _Atomic(bool)* __btrc_call_result_7;
+    (void)((__btrc_call_result_7 = front_upload_gate(device)));
+    (void)(front_unlock(__btrc_call_result_7));
     return (copy != NULL);
 }
 
@@ -4096,31 +4165,35 @@ bool btrc_gpu_upload_commit_texture(BtrcGpuDevice* handle, const BtrcGpuUploadSp
         (void)((__btrc_call_result_2 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "committing a texture upload needs the destination")));
         return __btrc_call_result_2;
     }
-    (void)(front_upload_lock(device));
+    _Atomic(bool)* __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = front_upload_gate(device)));
+    (void)(front_lock(__btrc_call_result_3));
     FrontUploadRing* ring = (&device->upload);
-    FrontUploadCopy* __btrc_cond_value_3;
-    bool __btrc_call_result_4;
-    (void)((__btrc_call_result_4 = front_upload_span(device, span, error)));
-    if (__btrc_call_result_4) {
-        FrontUploadCopy* __btrc_call_result_5;
-        (void)((__btrc_call_result_5 = front_upload_copy(device, error)));
-        __btrc_cond_value_3 = __btrc_call_result_5;
+    FrontUploadCopy* __btrc_cond_value_4;
+    bool __btrc_call_result_5;
+    (void)((__btrc_call_result_5 = front_upload_span(device, span, error)));
+    if (__btrc_call_result_5) {
+        FrontUploadCopy* __btrc_call_result_6;
+        (void)((__btrc_call_result_6 = front_upload_copy(device, error)));
+        __btrc_cond_value_4 = __btrc_call_result_6;
     } else {
-        __btrc_cond_value_3 = NULL;
+        __btrc_cond_value_4 = NULL;
     }
-    FrontUploadCopy* copy = __btrc_cond_value_3;
+    FrontUploadCopy* copy = __btrc_cond_value_4;
     if (copy != NULL) {
         (void)((copy->source = span->buffer));
         (void)((copy->texture = destination->texture));
         (void)((copy->layout = (*layout)));
-        uint64_t __btrc_update_old_6;
-        uint64_t __btrc_update_rhs_7;
-        uint64_t __btrc_update_new_8;
-        (void)(((__btrc_update_old_6 = copy->layout.offset), (__btrc_update_rhs_7 = span->offset), (__btrc_update_new_8 = (__btrc_update_old_6 + __btrc_update_rhs_7)), (copy->layout.offset = __btrc_update_new_8), __btrc_update_new_8));
+        uint64_t __btrc_update_old_7;
+        uint64_t __btrc_update_rhs_8;
+        uint64_t __btrc_update_new_9;
+        (void)(((__btrc_update_old_7 = copy->layout.offset), (__btrc_update_rhs_8 = span->offset), (__btrc_update_new_9 = (__btrc_update_old_7 + __btrc_update_rhs_8)), (copy->layout.offset = __btrc_update_new_9), __btrc_update_new_9));
         (void)((copy->region = (*destination)));
         (void)((ring->statistics.copies++));
     }
-    (void)(front_upload_unlock(device));
+    _Atomic(bool)* __btrc_call_result_10;
+    (void)((__btrc_call_result_10 = front_upload_gate(device)));
+    (void)(front_unlock(__btrc_call_result_10));
     return (copy != NULL);
 }
 
@@ -4201,13 +4274,17 @@ void btrc_gpu_upload_cancel(BtrcGpuDevice* handle, const BtrcGpuUploadSpan* span
     if ((device == NULL) || (span == NULL)) {
         return;
     }
-    (void)(front_upload_lock(device));
+    _Atomic(bool)* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = front_upload_gate(device)));
+    (void)(front_lock(__btrc_call_result_1));
     FrontUploadRing* ring = (&device->upload);
     FrontUploadPage* page = front_upload_find(ring->current, ring->pages, span->buffer);
     if (((page != NULL) && (span->offset <= page->size)) && ((page->size - span->offset) >= span->size)) {
         (void)(front_upload_close_span(page, span->offset, span->size));
     }
-    (void)(front_upload_unlock(device));
+    _Atomic(bool)* __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = front_upload_gate(device)));
+    (void)(front_unlock(__btrc_call_result_2));
     return;
 }
 
@@ -4218,20 +4295,26 @@ bool btrc_gpu_upload_flush(BtrcGpuDevice* handle, BtrcGpuError* error) {
         (void)((__btrc_call_result_1 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "flushing uploads needs the device")));
         return __btrc_call_result_1;
     }
-    (void)(front_upload_lock(device));
+    _Atomic(bool)* __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = front_upload_gate(device)));
+    (void)(front_lock(__btrc_call_result_2));
     FrontUploadRing* ring = (&device->upload);
     if (((unsigned int)ring->copyCount) == ((unsigned int)0u)) {
-        (void)(front_upload_unlock(device));
+        _Atomic(bool)* __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = front_upload_gate(device)));
+        (void)(front_unlock(__btrc_call_result_3));
         return true;
     }
     if (ring->flushCount == ring->flushCapacity) {
         uint32_t capacity = ((((unsigned int)ring->flushCapacity) == ((unsigned int)0u)) ? 16u : (((unsigned int)ring->flushCapacity) * ((unsigned int)2u)));
         FrontUploadFlush* grown = ((FrontUploadFlush*)realloc(ring->flushes, (((size_t)capacity) * sizeof(FrontUploadFlush))));
         if (grown == NULL) {
-            (void)(front_upload_unlock(device));
-            bool __btrc_call_result_2;
-            (void)((__btrc_call_result_2 = front_out_of_memory(error)));
-            return __btrc_call_result_2;
+            _Atomic(bool)* __btrc_call_result_4;
+            (void)((__btrc_call_result_4 = front_upload_gate(device)));
+            (void)(front_unlock(__btrc_call_result_4));
+            bool __btrc_call_result_5;
+            (void)((__btrc_call_result_5 = front_out_of_memory(error)));
+            return __btrc_call_result_5;
         }
         (void)((ring->flushes = grown));
         (void)((ring->flushCapacity = capacity));
@@ -4245,13 +4328,13 @@ bool btrc_gpu_upload_flush(BtrcGpuDevice* handle, BtrcGpuError* error) {
         for (; (recorded && (index < count)); ((void)(index++))) {
             const FrontUploadCopy* copy = (&ring->copies[index]);
             if (copy->texture != NULL) {
-                bool __btrc_call_result_3;
-                (void)((__btrc_call_result_3 = btrc_gpu_batch_copy_buffer_to_texture(batch, copy->source, (&copy->layout), (&copy->region), error)));
-                (void)((recorded = __btrc_call_result_3));
+                bool __btrc_call_result_6;
+                (void)((__btrc_call_result_6 = btrc_gpu_batch_copy_buffer_to_texture(batch, copy->source, (&copy->layout), (&copy->region), error)));
+                (void)((recorded = __btrc_call_result_6));
             } else {
-                bool __btrc_call_result_4;
-                (void)((__btrc_call_result_4 = btrc_gpu_batch_copy_buffer(batch, copy->source, copy->sourceOffset, copy->buffer, copy->bufferOffset, copy->size, error)));
-                (void)((recorded = __btrc_call_result_4));
+                bool __btrc_call_result_7;
+                (void)((__btrc_call_result_7 = btrc_gpu_batch_copy_buffer(batch, copy->source, copy->sourceOffset, copy->buffer, copy->bufferOffset, copy->size, error)));
+                (void)((recorded = __btrc_call_result_7));
             }
         }
     }
@@ -4267,7 +4350,9 @@ bool btrc_gpu_upload_flush(BtrcGpuDevice* handle, BtrcGpuError* error) {
         if (batch != NULL) {
             (void)(btrc_gpu_batch_discard(batch));
         }
-        (void)(front_upload_unlock(device));
+        _Atomic(bool)* __btrc_call_result_8;
+        (void)((__btrc_call_result_8 = front_upload_gate(device)));
+        (void)(front_unlock(__btrc_call_result_8));
         return false;
     }
     BtrcGpuFence* fence = front_batch_submit(batch, error);
@@ -4285,7 +4370,9 @@ bool btrc_gpu_upload_flush(BtrcGpuDevice* handle, BtrcGpuError* error) {
     (void)((submitted->fence = fence));
     (void)((ring->nextFlush++));
     (void)((ring->statistics.flushes++));
-    (void)(front_upload_unlock(device));
+    _Atomic(bool)* __btrc_call_result_9;
+    (void)((__btrc_call_result_9 = front_upload_gate(device)));
+    (void)(front_unlock(__btrc_call_result_9));
     return (fence != NULL);
 }
 
@@ -4298,10 +4385,14 @@ void btrc_gpu_upload_statistics(BtrcGpuDevice* handle, BtrcGpuUploadStatistics* 
         (void)(memset(statistics, 0, sizeof(BtrcGpuUploadStatistics)));
         return;
     }
-    (void)(front_upload_lock(device));
+    _Atomic(bool)* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = front_upload_gate(device)));
+    (void)(front_lock(__btrc_call_result_1));
     FrontUploadRing* ring = (&device->upload);
     (void)(((*statistics) = ring->statistics));
-    (void)(front_upload_unlock(device));
+    _Atomic(bool)* __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = front_upload_gate(device)));
+    (void)(front_unlock(__btrc_call_result_2));
     return;
 }
 
@@ -5389,7 +5480,9 @@ bool btrc_gpu_device_is_prepared(BtrcGpuDevice* handle, const BtrcGpuShaderDescr
 static inline void front_set_backend_order(FrontBackendOrder* order, uint32_t count, uint32_t platformDefault) {
     (void)((order->overrideCount = count));
     (void)((order->preferred = ((((unsigned int)count) == ((unsigned int)0u)) ? platformDefault : ((uint32_t)BTRC_GPU_BACKEND_AUTO))));
-    (void)(front_env_store(0u));
+    _Atomic(unsigned int)* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = front_environment_word()));
+    (void)(atomic_store_explicit((&__btrc_call_result_1[0]), 0u, memory_order_release));
     return;
 }
 
@@ -5411,19 +5504,19 @@ static inline const BtrcGpuDriver* front_find_backend(uint32_t backend, uint32_t
 }
 
 static inline uint32_t front_environment_backend(bool* invalid) {
-    uint32_t state = front_env_load();
+    _Atomic(unsigned int)* word = front_environment_word();
+    uint32_t state = atomic_load_explicit((&word[0]), memory_order_acquire);
     if (((unsigned int)state) == ((unsigned int)0u)) {
-        char value[64];
-        bool __btrc_call_result_4;
-        (void)((__btrc_call_result_4 = front_read_env("BTRC_GPU_BACKEND", value, ((size_t)64))));
-        if (!__btrc_call_result_4) {
+        char scratch[64];
+        const char* value = front_read_env("BTRC_GPU_BACKEND", scratch, sizeof(scratch));
+        if ((value == NULL) || (value[0] == '\0')) {
             (void)((state = 1u));
         } else {
             (void)((state = 2u));
             {
                 uint32_t backend = BTRC_GPU_BACKEND_METAL;
                 for (; (((unsigned int)backend) <= ((unsigned int)BTRC_GPU_BACKEND_D3D12)); ((void)(backend++))) {
-                    char* __btrc_call_operand_1;
+                    const char* __btrc_call_operand_1;
                     const char* __btrc_call_operand_2;
                     int __btrc_call_result_3;
                     (void)((__btrc_call_operand_1 = value));
@@ -5436,7 +5529,7 @@ static inline uint32_t front_environment_backend(bool* invalid) {
                 }
             }
         }
-        (void)(front_env_store(state));
+        (void)(atomic_store_explicit((&word[0]), state, memory_order_release));
     }
     (void)(((*invalid) = (((unsigned int)state) == ((unsigned int)2u))));
     return ((((unsigned int)state) >= ((unsigned int)3u)) ? ((uint32_t)(((unsigned int)state) - ((unsigned int)3u))) : ((uint32_t)BTRC_GPU_BACKEND_AUTO));
@@ -5451,8 +5544,10 @@ static inline const BtrcGpuDriver* front_select(const BtrcGpuDeviceDescriptor* d
         (void)((__btrc_call_result_1 = front_environment_backend((&invalid))));
         (void)((requested = __btrc_call_result_1));
         if (invalid) {
-            char value[64];
-            (void)(front_read_env("BTRC_GPU_BACKEND", value, ((size_t)64)));
+            char scratch[64];
+            const char* __btrc_call_result_2;
+            (void)((__btrc_call_result_2 = front_read_env("BTRC_GPU_BACKEND", scratch, sizeof(scratch))));
+            const char* value = front_text(__btrc_call_result_2, "");
             (void)(front_fail(error, BTRC_GPU_UNAVAILABLE, "BTRC_GPU_BACKEND is '%.60s'; the accepted values are metal, vulkan, cuda, webgpu and d3d12", value));
             return NULL;
         }
@@ -5460,90 +5555,90 @@ static inline const BtrcGpuDriver* front_select(const BtrcGpuDeviceDescriptor* d
     if (((unsigned int)requested) != ((unsigned int)BTRC_GPU_BACKEND_AUTO)) {
         const BtrcGpuDriver* driver = front_find_backend(requested, count);
         if (driver == NULL) {
-            BtrcGpuError* __btrc_call_operand_2;
-            int __btrc_call_operand_3;
-            char* __btrc_call_operand_4;
-            const char* __btrc_call_operand_5;
-            bool __btrc_call_result_6;
-            (void)((__btrc_call_operand_2 = error));
-            (void)((__btrc_call_operand_3 = BTRC_GPU_UNAVAILABLE));
-            (void)((__btrc_call_operand_4 = "the %s GPU backend is not part of this build"));
-            (void)((__btrc_call_operand_5 = front_backend_name(requested)));
-            (void)((__btrc_call_result_6 = front_fail(__btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5)));
-            (void)(__btrc_call_result_6);
+            BtrcGpuError* __btrc_call_operand_3;
+            int __btrc_call_operand_4;
+            char* __btrc_call_operand_5;
+            const char* __btrc_call_operand_6;
+            bool __btrc_call_result_7;
+            (void)((__btrc_call_operand_3 = error));
+            (void)((__btrc_call_operand_4 = BTRC_GPU_UNAVAILABLE));
+            (void)((__btrc_call_operand_5 = "the %s GPU backend is not part of this build"));
+            (void)((__btrc_call_operand_6 = front_backend_name(requested)));
+            (void)((__btrc_call_result_7 = front_fail(__btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6)));
+            (void)(__btrc_call_result_7);
             return NULL;
         }
         if (((unsigned int)driver->abi) != ((unsigned int)BTRC_GPU_DRIVER_ABI)) {
-            BtrcGpuError* __btrc_call_operand_7;
-            int __btrc_call_operand_8;
-            char* __btrc_call_operand_9;
-            const char* __btrc_call_operand_10;
-            unsigned int __btrc_call_operand_11;
+            BtrcGpuError* __btrc_call_operand_8;
+            int __btrc_call_operand_9;
+            char* __btrc_call_operand_10;
+            const char* __btrc_call_operand_11;
             unsigned int __btrc_call_operand_12;
-            bool __btrc_call_result_13;
-            (void)((__btrc_call_operand_7 = error));
-            (void)((__btrc_call_operand_8 = BTRC_GPU_UNAVAILABLE));
-            (void)((__btrc_call_operand_9 = "the %s GPU backend implements driver ABI %u; this runtime implements %u"));
-            (void)((__btrc_call_operand_10 = front_backend_name(requested)));
-            (void)((__btrc_call_operand_11 = ((unsigned int)driver->abi)));
-            (void)((__btrc_call_operand_12 = ((unsigned int)BTRC_GPU_DRIVER_ABI)));
-            (void)((__btrc_call_result_13 = front_fail(__btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11, __btrc_call_operand_12)));
-            (void)(__btrc_call_result_13);
+            unsigned int __btrc_call_operand_13;
+            bool __btrc_call_result_14;
+            (void)((__btrc_call_operand_8 = error));
+            (void)((__btrc_call_operand_9 = BTRC_GPU_UNAVAILABLE));
+            (void)((__btrc_call_operand_10 = "the %s GPU backend implements driver ABI %u; this runtime implements %u"));
+            (void)((__btrc_call_operand_11 = front_backend_name(requested)));
+            (void)((__btrc_call_operand_12 = ((unsigned int)driver->abi)));
+            (void)((__btrc_call_operand_13 = ((unsigned int)BTRC_GPU_DRIVER_ABI)));
+            (void)((__btrc_call_result_14 = front_fail(__btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11, __btrc_call_operand_12, __btrc_call_operand_13)));
+            (void)(__btrc_call_result_14);
             return NULL;
         }
-        bool __btrc_cond_value_19;
-        bool __btrc_call_result_20;
-        (void)((__btrc_call_result_20 = front_driver_usable(driver)));
-        __btrc_cond_value_19 = (!(!(!__btrc_call_result_20)));
-        if (!__btrc_cond_value_19) {
-            bool __btrc_call_result_21;
-            (void)((__btrc_call_result_21 = (driver->available)()));
-            __btrc_cond_value_19 = (!(!(!__btrc_call_result_21)));
+        bool __btrc_cond_value_20;
+        bool __btrc_call_result_21;
+        (void)((__btrc_call_result_21 = front_driver_usable(driver)));
+        __btrc_cond_value_20 = (!(!(!__btrc_call_result_21)));
+        if (!__btrc_cond_value_20) {
+            bool __btrc_call_result_22;
+            (void)((__btrc_call_result_22 = (driver->available)()));
+            __btrc_cond_value_20 = (!(!(!__btrc_call_result_22)));
         }
-        if (__btrc_cond_value_19) {
-            BtrcGpuError* __btrc_call_operand_14;
-            int __btrc_call_operand_15;
-            char* __btrc_call_operand_16;
-            const char* __btrc_call_operand_17;
-            bool __btrc_call_result_18;
-            (void)((__btrc_call_operand_14 = error));
-            (void)((__btrc_call_operand_15 = BTRC_GPU_UNAVAILABLE));
-            (void)((__btrc_call_operand_16 = "the %s GPU backend cannot open a device on this machine"));
-            (void)((__btrc_call_operand_17 = front_backend_name(requested)));
-            (void)((__btrc_call_result_18 = front_fail(__btrc_call_operand_14, __btrc_call_operand_15, __btrc_call_operand_16, __btrc_call_operand_17)));
-            (void)(__btrc_call_result_18);
+        if (__btrc_cond_value_20) {
+            BtrcGpuError* __btrc_call_operand_15;
+            int __btrc_call_operand_16;
+            char* __btrc_call_operand_17;
+            const char* __btrc_call_operand_18;
+            bool __btrc_call_result_19;
+            (void)((__btrc_call_operand_15 = error));
+            (void)((__btrc_call_operand_16 = BTRC_GPU_UNAVAILABLE));
+            (void)((__btrc_call_operand_17 = "the %s GPU backend cannot open a device on this machine"));
+            (void)((__btrc_call_operand_18 = front_backend_name(requested)));
+            (void)((__btrc_call_result_19 = front_fail(__btrc_call_operand_15, __btrc_call_operand_16, __btrc_call_operand_17, __btrc_call_operand_18)));
+            (void)(__btrc_call_result_19);
             return NULL;
         }
         return driver;
     }
     if (descriptor->preferCompute && (descriptor->compatibleSurface == NULL)) {
         const BtrcGpuDriver* cuda = front_find_backend(BTRC_GPU_BACKEND_CUDA, count);
-        bool __btrc_cond_value_22;
-        bool __btrc_call_result_23;
-        (void)((__btrc_call_result_23 = front_driver_usable(cuda)));
-        __btrc_cond_value_22 = (!(!__btrc_call_result_23));
-        if (__btrc_cond_value_22) {
-            bool __btrc_call_result_24;
-            (void)((__btrc_call_result_24 = (cuda->available)()));
-            __btrc_cond_value_22 = (!(!__btrc_call_result_24));
+        bool __btrc_cond_value_23;
+        bool __btrc_call_result_24;
+        (void)((__btrc_call_result_24 = front_driver_usable(cuda)));
+        __btrc_cond_value_23 = (!(!__btrc_call_result_24));
+        if (__btrc_cond_value_23) {
+            bool __btrc_call_result_25;
+            (void)((__btrc_call_result_25 = (cuda->available)()));
+            __btrc_cond_value_23 = (!(!__btrc_call_result_25));
         }
-        if (__btrc_cond_value_22) {
+        if (__btrc_cond_value_23) {
             return cuda;
         }
     }
     uint32_t defaultBackend = front_default_kind();
     if ((((unsigned int)defaultBackend) != ((unsigned int)BTRC_GPU_BACKEND_AUTO)) && (((unsigned int)defaultBackend) != ((unsigned int)BTRC_GPU_BACKEND_CUDA))) {
         const BtrcGpuDriver* preferred = front_find_backend(defaultBackend, count);
-        bool __btrc_cond_value_25;
-        bool __btrc_call_result_26;
-        (void)((__btrc_call_result_26 = front_driver_usable(preferred)));
-        __btrc_cond_value_25 = (!(!__btrc_call_result_26));
-        if (__btrc_cond_value_25) {
-            bool __btrc_call_result_27;
-            (void)((__btrc_call_result_27 = (preferred->available)()));
-            __btrc_cond_value_25 = (!(!__btrc_call_result_27));
+        bool __btrc_cond_value_26;
+        bool __btrc_call_result_27;
+        (void)((__btrc_call_result_27 = front_driver_usable(preferred)));
+        __btrc_cond_value_26 = (!(!__btrc_call_result_27));
+        if (__btrc_cond_value_26) {
+            bool __btrc_call_result_28;
+            (void)((__btrc_call_result_28 = (preferred->available)()));
+            __btrc_cond_value_26 = (!(!__btrc_call_result_28));
         }
-        if (__btrc_cond_value_25) {
+        if (__btrc_cond_value_26) {
             return preferred;
         }
     }
@@ -5551,14 +5646,14 @@ static inline const BtrcGpuDriver* front_select(const BtrcGpuDeviceDescriptor* d
         uint32_t index = 0u;
         for (; (index < count); ((void)(index++))) {
             const BtrcGpuDriver* driver = front_backend_at(index);
-            bool __btrc_call_result_28;
-            (void)((__btrc_call_result_28 = front_driver_usable(driver)));
-            if ((!__btrc_call_result_28) || (((unsigned int)driver->backend) == ((unsigned int)BTRC_GPU_BACKEND_CUDA))) {
+            bool __btrc_call_result_29;
+            (void)((__btrc_call_result_29 = front_driver_usable(driver)));
+            if ((!__btrc_call_result_29) || (((unsigned int)driver->backend) == ((unsigned int)BTRC_GPU_BACKEND_CUDA))) {
                 continue;
             }
-            bool __btrc_call_result_29;
-            (void)((__btrc_call_result_29 = (driver->available)()));
-            if (__btrc_call_result_29) {
+            bool __btrc_call_result_30;
+            (void)((__btrc_call_result_30 = (driver->available)()));
+            if (__btrc_call_result_30) {
                 return driver;
             }
         }
@@ -5734,10 +5829,12 @@ static inline void front_batch_note_buffer_write(FrontBatch* batch, FrontBuffer*
             (void)((batch->writtenCapacity = nextCapacity));
         }
     }
-    (void)(front_buffer_retain(buffer));
-    FrontBuffer** __btrc_storage_receiver_1;
-    uint32_t __btrc_storage_index_2;
-    (void)(((__btrc_storage_receiver_1 = batch->written), (__btrc_storage_index_2 = batch->writtenCount), (__btrc_storage_receiver_1[__btrc_storage_index_2] = buffer)));
+    _Atomic(unsigned int)* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = front_buffer_refs(buffer)));
+    (void)(front_retain(__btrc_call_result_1));
+    FrontBuffer** __btrc_storage_receiver_2;
+    uint32_t __btrc_storage_index_3;
+    (void)(((__btrc_storage_receiver_2 = batch->written), (__btrc_storage_index_3 = batch->writtenCount), (__btrc_storage_receiver_2[__btrc_storage_index_3] = buffer)));
     (void)((batch->writtenCount++));
     return;
 }
@@ -7770,6 +7867,12 @@ BtrcGpuDevice* btrc_gpu_device_adopt(const BtrcGpuDriver* driver, BtrcGpuDevice*
         (void)(front_out_of_memory(error));
         return NULL;
     }
+    _Atomic(unsigned int)* __btrc_call_result_9;
+    (void)((__btrc_call_result_9 = front_device_refs(device)));
+    (void)(atomic_init((&__btrc_call_result_9[0]), 1u));
+    _Atomic(bool)* __btrc_call_result_10;
+    (void)((__btrc_call_result_10 = front_upload_gate(device)));
+    (void)(atomic_init((&__btrc_call_result_10[0]), false));
     (void)((device->driver = driver));
     (void)((device->backend = backendDevice));
     (void)((device->upload.nextFlush = 1u));
@@ -7780,7 +7883,9 @@ BtrcGpuDevice* btrc_gpu_device_adopt(const BtrcGpuDriver* driver, BtrcGpuDevice*
 
 void btrc_gpu_device_retain(BtrcGpuDevice* handle) {
     if (handle != NULL) {
-        (void)(front_device_retain(((FrontDevice*)((void*)handle))));
+        _Atomic(unsigned int)* __btrc_call_result_1;
+        (void)((__btrc_call_result_1 = front_device_refs(((FrontDevice*)((void*)handle)))));
+        (void)(front_retain(__btrc_call_result_1));
     }
     return;
 }
@@ -7790,17 +7895,19 @@ void btrc_gpu_device_close(BtrcGpuDevice* handle) {
     bool __btrc_cond_value_1;
     __btrc_cond_value_1 = (!(!(device == NULL)));
     if (!__btrc_cond_value_1) {
-        bool __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = front_device_release(device)));
-        __btrc_cond_value_1 = (!(!(!__btrc_call_result_2)));
+        _Atomic(unsigned int)* __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = front_device_refs(device)));
+        bool __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = front_release(__btrc_call_result_2)));
+        __btrc_cond_value_1 = (!(!(!__btrc_call_result_3)));
     }
     if (__btrc_cond_value_1) {
         return;
     }
     FrontComputeCache* cache = (&device->cache);
-    bool __btrc_call_result_3;
-    (void)((__btrc_call_result_3 = front_can_prepare_async()));
-    if (__btrc_call_result_3) {
+    bool __btrc_call_result_4;
+    (void)((__btrc_call_result_4 = front_can_prepare_async()));
+    if (__btrc_call_result_4) {
         (void)(front_compute_lock(device));
         (void)((cache->prepareStop = true));
         (void)((cache->prepareHead = 0u));
@@ -7877,13 +7984,18 @@ BtrcGpuDevice* btrc_gpu_backend_device(BtrcGpuDevice* handle, uint32_t backend) 
 }
 
 static inline void* front_pool_take(bool fences, size_t size) {
-    FrontPool* pool = front_pool_lock(fences);
+    FrontPool* pool = front_pool(fences);
+    _Atomic(bool)* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = front_pool_gate(pool)));
+    (void)(front_lock(__btrc_call_result_1));
     void* record = pool->head;
     if (record != NULL) {
         (void)(memcpy((&pool->head), record, sizeof(void*)));
         (void)((pool->count--));
     }
-    (void)(front_pool_unlock(pool));
+    _Atomic(bool)* __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = front_pool_gate(pool)));
+    (void)(front_unlock(__btrc_call_result_2));
     if (record == NULL) {
         return calloc(1u, size);
     }
@@ -7892,14 +8004,19 @@ static inline void* front_pool_take(bool fences, size_t size) {
 }
 
 static inline void front_pool_give(bool fences, void* record) {
-    FrontPool* pool = front_pool_lock(fences);
+    FrontPool* pool = front_pool(fences);
+    _Atomic(bool)* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = front_pool_gate(pool)));
+    (void)(front_lock(__btrc_call_result_1));
     if (((unsigned int)pool->count) < ((unsigned int)FRONT_POOL_LIMIT)) {
         (void)(memcpy(record, (&pool->head), sizeof(void*)));
         (void)((pool->head = record));
         (void)((pool->count++));
         (void)((record = NULL));
     }
-    (void)(front_pool_unlock(pool));
+    _Atomic(bool)* __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = front_pool_gate(pool)));
+    (void)(front_unlock(__btrc_call_result_2));
     if (record != NULL) {
         (void)(free(record));
     }
@@ -7963,9 +8080,11 @@ static inline void front_fence_unref(FrontFence* fence) {
     bool __btrc_cond_value_1;
     __btrc_cond_value_1 = (!(!(fence == NULL)));
     if (!__btrc_cond_value_1) {
-        bool __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = front_fence_release(fence)));
-        __btrc_cond_value_1 = (!(!(!__btrc_call_result_2)));
+        _Atomic(unsigned int)* __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = front_fence_refs(fence)));
+        bool __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = front_release(__btrc_call_result_2)));
+        __btrc_cond_value_1 = (!(!(!__btrc_call_result_3)));
     }
     if (__btrc_cond_value_1) {
         return;
@@ -8060,14 +8179,16 @@ static inline BtrcGpuFence* front_batch_submit(BtrcGpuBatch* handle, BtrcGpuErro
         return NULL;
     }
     (void)((fence->driver = batch->device->driver));
-    (void)(front_fence_init(fence));
-    FrontFence* __btrc_call_operand_2;
-    BtrcGpuFence* __btrc_call_result_3;
-    (void)((__btrc_call_operand_2 = fence));
+    _Atomic(unsigned int)* __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = front_fence_refs(fence)));
+    (void)(atomic_init((&__btrc_call_result_2[0]), 1u));
+    FrontFence* __btrc_call_operand_3;
     BtrcGpuFence* __btrc_call_result_4;
-    (void)((__btrc_call_result_4 = (fence->driver->batch_submit)(batch->backend, error)));
-    (void)((__btrc_call_result_3 = (__btrc_call_operand_2->backend = __btrc_call_result_4)));
-    (void)(__btrc_call_result_3);
+    (void)((__btrc_call_operand_3 = fence));
+    BtrcGpuFence* __btrc_call_result_5;
+    (void)((__btrc_call_result_5 = (fence->driver->batch_submit)(batch->backend, error)));
+    (void)((__btrc_call_result_4 = (__btrc_call_operand_3->backend = __btrc_call_result_5)));
+    (void)(__btrc_call_result_4);
     if (fence->backend != NULL) {
         {
             uint32_t i = 0u;
@@ -8093,12 +8214,23 @@ static inline BtrcGpuBuffer* front_wrap_buffer(FrontDevice* device, BtrcGpuBuffe
     if (backend == NULL) {
         return NULL;
     }
-    FrontBuffer* buffer = front_init_buffer();
+    size_t __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = front_buffer_size()));
+    FrontBuffer* buffer = ((FrontBuffer*)calloc(1u, __btrc_call_result_1));
     if (buffer == NULL) {
         (void)((device->driver->buffer_destroy)(backend));
         (void)(front_out_of_memory(error));
         return NULL;
     }
+    _Atomic(unsigned int)* __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = front_buffer_refs(buffer)));
+    (void)(atomic_init((&__btrc_call_result_2[0]), 1u));
+    _Atomic(unsigned int)* __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = front_upload_count(buffer)));
+    (void)(atomic_init((&__btrc_call_result_3[0]), 0u));
+    _Atomic(bool)* __btrc_call_result_4;
+    (void)((__btrc_call_result_4 = front_write_gate(buffer)));
+    (void)(atomic_init((&__btrc_call_result_4[0]), false));
     (void)((buffer->device = device));
     (void)((buffer->backend = backend));
     (void)((buffer->size = descriptor->size));
@@ -8111,9 +8243,11 @@ static inline void front_buffer_unref(FrontBuffer* buffer) {
     bool __btrc_cond_value_1;
     __btrc_cond_value_1 = (!(!(buffer != NULL)));
     if (__btrc_cond_value_1) {
-        bool __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = front_buffer_release_ref(buffer)));
-        __btrc_cond_value_1 = (!(!__btrc_call_result_2));
+        _Atomic(unsigned int)* __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = front_buffer_refs(buffer)));
+        bool __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = front_release(__btrc_call_result_2)));
+        __btrc_cond_value_1 = (!(!__btrc_call_result_3));
     }
     if (__btrc_cond_value_1) {
         (void)(free(buffer));
@@ -8123,13 +8257,19 @@ static inline void front_buffer_unref(FrontBuffer* buffer) {
 
 static inline void front_publish_fence(FrontBuffer* buffer, FrontFence* fence) {
     FrontFence* old = NULL;
-    (void)(front_buffer_lock(buffer));
+    _Atomic(bool)* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = front_write_gate(buffer)));
+    (void)(front_lock(__btrc_call_result_1));
     if (!buffer->destroyed) {
         (void)((old = buffer->lastWrite));
         (void)((buffer->lastWrite = fence));
-        (void)(front_fence_retain(fence));
+        _Atomic(unsigned int)* __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = front_fence_refs(fence)));
+        (void)(front_retain(__btrc_call_result_2));
     }
-    (void)(front_buffer_unlock(buffer));
+    _Atomic(bool)* __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = front_write_gate(buffer)));
+    (void)(front_unlock(__btrc_call_result_3));
     (void)(front_fence_unref(old));
     return;
 }
@@ -8139,11 +8279,15 @@ static inline void front_buffer_release(BtrcGpuBuffer* handle) {
     if (buffer == NULL) {
         return;
     }
-    (void)(front_buffer_lock(buffer));
+    _Atomic(bool)* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = front_write_gate(buffer)));
+    (void)(front_lock(__btrc_call_result_1));
     (void)((buffer->destroyed = true));
     FrontFence* old = buffer->lastWrite;
     (void)((buffer->lastWrite = NULL));
-    (void)(front_buffer_unlock(buffer));
+    _Atomic(bool)* __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = front_write_gate(buffer)));
+    (void)(front_unlock(__btrc_call_result_2));
     (void)(front_fence_unref(old));
     (void)((buffer->device->driver->buffer_destroy)(buffer->backend));
     (void)((buffer->backend = NULL));
@@ -8263,29 +8407,64 @@ BtrcGpuBuffer* btrc_gpu_backend_buffer(BtrcGpuBuffer* handle, uint32_t backend) 
     return (((buffer != NULL) && (buffer->device->driver->backend == backend)) ? buffer->backend : NULL);
 }
 
+static inline void front_file_unmap(FrontMapping* owner) {
+    (void)(front_unmap_view(owner));
+    (void)(free(owner));
+    return;
+}
+
 static inline const char* front_path_tail(const char* path) {
     size_t length = strlen(path);
     return ((length > ((size_t)120)) ? (path + (length - ((size_t)120))) : path);
 }
 
-static inline bool front_read_source(FrontFile* source, const char* path, uint64_t offset, uint64_t size, unsigned char* destination, BtrcGpuError* error) {
-    uint64_t done = 0u;
-    while (done < size) {
-        uint64_t remaining = (size - done);
-        uint32_t chunk = ((((unsigned long long)remaining) > ((unsigned long long)(1u << 30u))) ? ((unsigned int)(1u << 30u)) : ((unsigned int)((uint32_t)remaining)));
-        uint32_t count = front_file_read(source, (offset + done), (destination + done), chunk, path, error);
-        if (((unsigned int)count) == ((unsigned int)0u)) {
+static inline bool front_read_source(FrontFile* source, const char* path, uint64_t offset, btrc_Span_char destination, BtrcGpuError* error) {
+    size_t done = 0;
+    while (done < destination.length) {
+        size_t remaining = (destination.length - done);
+        size_t chunk = ((remaining > ((size_t)(1u << 30u))) ? ((size_t)(1u << 30u)) : remaining);
+        FrontFile* __btrc_call_operand_1;
+        uint64_t __btrc_call_operand_2;
+        btrc_Span_char __btrc_call_operand_3;
+        const char* __btrc_call_operand_4;
+        BtrcGpuError* __btrc_call_operand_5;
+        int __btrc_call_result_6;
+        (void)((__btrc_call_operand_1 = source));
+        (void)((__btrc_call_operand_2 = (offset + ((uint64_t)done))));
+        (void)((__btrc_call_operand_3 = DriverPolicy___btrc_span_try_slice_btrc_Span_char(destination, done, chunk, NULL)));
+        (void)((__btrc_call_operand_4 = path));
+        (void)((__btrc_call_operand_5 = error));
+        (void)((__btrc_call_result_6 = front_file_read(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5)));
+        int count = __btrc_call_result_6;
+        if (count < 0) {
             return false;
         }
-        uint64_t __btrc_update_old_1;
-        uint32_t __btrc_update_rhs_2;
-        uint64_t __btrc_update_new_3;
-        (void)(((__btrc_update_old_1 = done), (__btrc_update_rhs_2 = count), (__btrc_update_new_3 = (((unsigned long long)__btrc_update_old_1) + ((unsigned long long)__btrc_update_rhs_2))), (done = __btrc_update_new_3), __btrc_update_new_3));
+        if (count == 0) {
+            BtrcGpuError* __btrc_call_operand_7;
+            int __btrc_call_operand_8;
+            char* __btrc_call_operand_9;
+            const char* __btrc_call_operand_10;
+            bool __btrc_call_result_11;
+            (void)((__btrc_call_operand_7 = error));
+            (void)((__btrc_call_operand_8 = BTRC_GPU_INTERNAL));
+            (void)((__btrc_call_operand_9 = "cannot read '%.120s': the file ended early"));
+            (void)((__btrc_call_operand_10 = front_path_tail(path)));
+            (void)((__btrc_call_result_11 = front_fail(__btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10)));
+            return __btrc_call_result_11;
+        }
+        size_t __btrc_update_old_12;
+        size_t __btrc_update_rhs_13;
+        size_t __btrc_update_new_14;
+        (void)(((__btrc_update_old_12 = done), (__btrc_update_rhs_13 = ((size_t)count)), (__btrc_update_new_14 = (__btrc_update_old_12 + __btrc_update_rhs_13)), (done = __btrc_update_new_14), __btrc_update_new_14));
     }
     return true;
 }
 
 static inline BtrcGpuBuffer* front_upload_file(BtrcGpuDevice* handle, const char* path, uint64_t size, uint32_t usage, FrontFile* source, uint64_t offset, BtrcGpuError* error) {
+    if (((uint64_t)((size_t)size)) != size) {
+        (void)(front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "the GPU upload does not fit in host address space"));
+        return NULL;
+    }
     BtrcGpuBufferDescriptor target = (BtrcGpuBufferDescriptor){.size = size, .usage = (((unsigned int)usage) | ((unsigned int)BTRC_GPU_BUFFER_COPY_DESTINATION)), .storage = BTRC_GPU_STORAGE_DEVICE, .label = path};
     BtrcGpuBufferDescriptor staging = (BtrcGpuBufferDescriptor){.size = size, .usage = 0u, .storage = BTRC_GPU_STORAGE_UPLOAD, .label = "btrc mapped file staging"};
     BtrcGpuBuffer* buffer = btrc_gpu_buffer_create(handle, (&target), error);
@@ -8313,46 +8492,56 @@ static inline BtrcGpuBuffer* front_upload_file(BtrcGpuDevice* handle, const char
     if ((upload != NULL) && (bytes == NULL)) {
         (void)(front_fail(error, BTRC_GPU_INTERNAL, "the GPU backend exposes no host address for an UPLOAD buffer"));
     }
-    bool __btrc_cond_value_12;
-    __btrc_cond_value_12 = (!(!(bytes != NULL)));
-    if (__btrc_cond_value_12) {
-        bool __btrc_call_result_13;
-        (void)((__btrc_call_result_13 = front_read_source(source, path, offset, size, bytes, error)));
-        __btrc_cond_value_12 = (!(!__btrc_call_result_13));
+    FrontFile* __btrc_call_operand_5;
+    const char* __btrc_call_operand_6;
+    uint64_t __btrc_call_operand_7;
+    btrc_Span_char __btrc_call_operand_8;
+    BtrcGpuError* __btrc_call_operand_9;
+    bool __btrc_call_result_10;
+    bool __btrc_cond_value_18;
+    __btrc_cond_value_18 = (!(!(bytes != NULL)));
+    if (__btrc_cond_value_18) {
+        (void)((__btrc_call_operand_5 = source));
+        (void)((__btrc_call_operand_6 = path));
+        (void)((__btrc_call_operand_7 = offset));
+        (void)((__btrc_call_operand_8 = (btrc_Span_char){.data = ((char*)bytes), .length = ((size_t)size)}));
+        (void)((__btrc_call_operand_9 = error));
+        (void)((__btrc_call_result_10 = front_read_source(__btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9)));
+        __btrc_cond_value_18 = (!(!__btrc_call_result_10));
     }
-    if (__btrc_cond_value_12) {
+    if (__btrc_cond_value_18) {
         (void)(btrc_gpu_buffer_did_modify(upload, 0u, size));
-        BtrcGpuBatch* __btrc_call_result_5;
-        (void)((__btrc_call_result_5 = btrc_gpu_batch_begin(handle, error)));
-        (void)((batch = __btrc_call_result_5));
-        bool __btrc_cond_value_6;
-        __btrc_cond_value_6 = (!(!(batch != NULL)));
-        if (__btrc_cond_value_6) {
-            bool __btrc_call_result_7;
-            (void)((__btrc_call_result_7 = btrc_gpu_batch_copy_buffer(batch, upload, 0u, buffer, 0u, size, error)));
-            __btrc_cond_value_6 = (!(!(!__btrc_call_result_7)));
+        BtrcGpuBatch* __btrc_call_result_11;
+        (void)((__btrc_call_result_11 = btrc_gpu_batch_begin(handle, error)));
+        (void)((batch = __btrc_call_result_11));
+        bool __btrc_cond_value_12;
+        __btrc_cond_value_12 = (!(!(batch != NULL)));
+        if (__btrc_cond_value_12) {
+            bool __btrc_call_result_13;
+            (void)((__btrc_call_result_13 = btrc_gpu_batch_copy_buffer(batch, upload, 0u, buffer, 0u, size, error)));
+            __btrc_cond_value_12 = (!(!(!__btrc_call_result_13)));
         }
-        if (__btrc_cond_value_6) {
+        if (__btrc_cond_value_12) {
             (void)(btrc_gpu_batch_discard(batch));
             (void)((batch = NULL));
         }
-        BtrcGpuFence* __btrc_cond_value_8;
+        BtrcGpuFence* __btrc_cond_value_14;
         if (batch != NULL) {
-            BtrcGpuFence* __btrc_call_result_9;
-            (void)((__btrc_call_result_9 = btrc_gpu_batch_submit(batch, error)));
-            __btrc_cond_value_8 = __btrc_call_result_9;
+            BtrcGpuFence* __btrc_call_result_15;
+            (void)((__btrc_call_result_15 = btrc_gpu_batch_submit(batch, error)));
+            __btrc_cond_value_14 = __btrc_call_result_15;
         } else {
-            __btrc_cond_value_8 = NULL;
+            __btrc_cond_value_14 = NULL;
         }
-        (void)((fence = __btrc_cond_value_8));
-        bool __btrc_cond_value_10;
-        __btrc_cond_value_10 = (!(!(fence != NULL)));
-        if (__btrc_cond_value_10) {
-            uint32_t __btrc_call_result_11;
-            (void)((__btrc_call_result_11 = front_fence_wait(fence, (~((uint64_t)0)), error)));
-            __btrc_cond_value_10 = (!(!(((unsigned int)__btrc_call_result_11) == ((unsigned int)BTRC_GPU_FENCE_SIGNALED))));
+        (void)((fence = __btrc_cond_value_14));
+        bool __btrc_cond_value_16;
+        __btrc_cond_value_16 = (!(!(fence != NULL)));
+        if (__btrc_cond_value_16) {
+            uint32_t __btrc_call_result_17;
+            (void)((__btrc_call_result_17 = front_fence_wait(fence, (~((uint64_t)0)), error)));
+            __btrc_cond_value_16 = (!(!(((unsigned int)__btrc_call_result_17) == ((unsigned int)BTRC_GPU_FENCE_SIGNALED))));
         }
-        (void)((done = __btrc_cond_value_10));
+        (void)((done = __btrc_cond_value_16));
         (void)(btrc_gpu_fence_destroy(fence));
     }
     (void)(btrc_gpu_buffer_destroy(upload));
@@ -8398,9 +8587,18 @@ static inline BtrcGpuBuffer* front_map_source(FrontDevice* device, FrontFile* fi
     void* __btrc_call_result_2;
     (void)((__btrc_call_operand_1 = owner));
     void* __btrc_call_result_3;
-    (void)((__btrc_call_result_3 = front_file_view(file, (offset - delta), owner->length)));
+    (void)((__btrc_call_result_3 = front_file_view(file, (offset - delta), owner->length, true)));
     (void)((__btrc_call_result_2 = (__btrc_call_operand_1->view = __btrc_call_result_3)));
     (void)(__btrc_call_result_2);
+    if (owner->view == NULL) {
+        FrontMapping* __btrc_call_operand_4;
+        void* __btrc_call_result_5;
+        (void)((__btrc_call_operand_4 = owner));
+        void* __btrc_call_result_6;
+        (void)((__btrc_call_result_6 = front_file_view(file, (offset - delta), owner->length, false)));
+        (void)((__btrc_call_result_5 = (__btrc_call_operand_4->view = __btrc_call_result_6)));
+        (void)(__btrc_call_result_5);
+    }
     if (owner->view == NULL) {
         (void)(free(owner));
         return NULL;
@@ -8470,7 +8668,8 @@ BtrcGpuBuffer* btrc_gpu_buffer_map_file(BtrcGpuDevice* handle, const char* path,
     return result;
 }
 
-static inline BtrcGpuBuffer* front_host_buffer(FrontDevice* device, const BtrcGpuBufferDescriptor* descriptor, void* bytes, const FrontHostRelease* owner, BtrcGpuError* error) {
+BtrcGpuBuffer* btrc_gpu_buffer_wrap_host(BtrcGpuDevice* handle, const BtrcGpuBufferDescriptor* descriptor, void* bytes, __btrc_fn_ZQfk4t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0t32_b16_75696e7436345f74p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0 onRelease, void* context, BtrcGpuError* error) {
+    FrontDevice* device = ((FrontDevice*)((void*)handle));
     const BtrcGpuDeviceInfo* info = ((device == NULL) ? NULL : (&device->info));
     bool __btrc_call_result_1;
     (void)((__btrc_call_result_1 = front_validate_buffer(info, descriptor, error)));
@@ -8512,7 +8711,7 @@ static inline BtrcGpuBuffer* front_host_buffer(FrontDevice* device, const BtrcGp
     uint32_t __btrc_call_result_13;
     (void)((__btrc_call_result_13 = front_effective_buffer_usage(descriptor)));
     (void)((forwarded.usage = __btrc_call_result_13));
-    BtrcGpuBuffer* backend = front_native_wrap_host(device, (&forwarded), bytes, owner, error);
+    BtrcGpuBuffer* backend = (device->driver->buffer_wrap_host)(device->backend, (&forwarded), bytes, onRelease, context, error);
     BtrcGpuBuffer* __btrc_call_result_14;
     (void)((__btrc_call_result_14 = front_wrap_buffer(device, backend, (&forwarded), error)));
     return __btrc_call_result_14;
@@ -8529,9 +8728,9 @@ bool btrc_gpu_buffer_wait(BtrcGpuBuffer* handle, uint64_t timeoutNanoseconds, Bt
         return true;
     }
     bool __btrc_cond_value_2;
-    bool __btrc_call_result_3;
-    (void)((__btrc_call_result_3 = front_has_uploads(buffer)));
-    __btrc_cond_value_2 = (!(!__btrc_call_result_3));
+    _Atomic(unsigned int)* __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = front_upload_count(buffer)));
+    __btrc_cond_value_2 = (!(!(atomic_load_explicit((&__btrc_call_result_3[0]), memory_order_acquire) != 0u)));
     if (__btrc_cond_value_2) {
         bool __btrc_call_result_4;
         (void)((__btrc_call_result_4 = btrc_gpu_upload_flush(((BtrcGpuDevice*)((void*)buffer->device)), error)));
@@ -8540,32 +8739,42 @@ bool btrc_gpu_buffer_wait(BtrcGpuBuffer* handle, uint64_t timeoutNanoseconds, Bt
     if (__btrc_cond_value_2) {
         return false;
     }
-    (void)(front_buffer_lock(buffer));
+    _Atomic(bool)* __btrc_call_result_5;
+    (void)((__btrc_call_result_5 = front_write_gate(buffer)));
+    (void)(front_lock(__btrc_call_result_5));
     FrontFence* fence = buffer->lastWrite;
     if (fence != NULL) {
-        (void)(front_fence_retain(fence));
+        _Atomic(unsigned int)* __btrc_call_result_6;
+        (void)((__btrc_call_result_6 = front_fence_refs(fence)));
+        (void)(front_retain(__btrc_call_result_6));
     }
-    (void)(front_buffer_unlock(buffer));
+    _Atomic(bool)* __btrc_call_result_7;
+    (void)((__btrc_call_result_7 = front_write_gate(buffer)));
+    (void)(front_unlock(__btrc_call_result_7));
     if (fence == NULL) {
         return true;
     }
     uint32_t state = front_backend_fence_wait(fence, timeoutNanoseconds, error);
     if (((unsigned int)state) == ((unsigned int)BTRC_GPU_FENCE_SIGNALED)) {
-        (void)(front_buffer_lock(buffer));
+        _Atomic(bool)* __btrc_call_result_8;
+        (void)((__btrc_call_result_8 = front_write_gate(buffer)));
+        (void)(front_lock(__btrc_call_result_8));
         bool matched = (((const void*)buffer->lastWrite) == ((const void*)fence));
         if (matched) {
             (void)((buffer->lastWrite = NULL));
         }
-        (void)(front_buffer_unlock(buffer));
+        _Atomic(bool)* __btrc_call_result_9;
+        (void)((__btrc_call_result_9 = front_write_gate(buffer)));
+        (void)(front_unlock(__btrc_call_result_9));
         if (matched) {
             (void)(front_fence_unref(fence));
         }
     }
     (void)(front_fence_unref(fence));
     if (((unsigned int)state) == ((unsigned int)BTRC_GPU_FENCE_PENDING)) {
-        bool __btrc_call_result_5;
-        (void)((__btrc_call_result_5 = front_fail(error, BTRC_GPU_TIMEOUT, "waiting for GPU writes to complete timed out")));
-        return __btrc_call_result_5;
+        bool __btrc_call_result_10;
+        (void)((__btrc_call_result_10 = front_fail(error, BTRC_GPU_TIMEOUT, "waiting for GPU writes to complete timed out")));
+        return __btrc_call_result_10;
     }
     return (((unsigned int)state) == ((unsigned int)BTRC_GPU_FENCE_SIGNALED));
 }
@@ -8577,16 +8786,45 @@ uint32_t btrc_gpu_format_texel_size(uint32_t format) {
 }
 
 void btrc_gpu_swizzle_rb_u8(unsigned char* destination, const unsigned char* source, size_t pixelCount) {
-    if (((destination == NULL) || (source == NULL)) || (pixelCount == ((size_t)0))) {
+    if (((destination == NULL) || (source == NULL)) || (pixelCount > ((~((size_t)0)) >> ((size_t)2)))) {
         return;
     }
-    size_t count = front_swizzle_simd(destination, source, pixelCount);
-    (void)((source = (source + (count * ((size_t)4)))));
-    (void)((destination = (destination + (count * ((size_t)4)))));
-    size_t __btrc_update_old_1;
-    size_t __btrc_update_rhs_2;
-    size_t __btrc_update_new_3;
-    (void)(((__btrc_update_old_1 = pixelCount), (__btrc_update_rhs_2 = count), (__btrc_update_new_3 = (__btrc_update_old_1 - __btrc_update_rhs_2)), (pixelCount = __btrc_update_new_3), __btrc_update_new_3));
+    while (pixelCount >= ((size_t)16)) {
+        bool __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = front_shuffle_rgba16(destination, source)));
+        if (!__btrc_call_result_2) {
+            bool __btrc_call_result_1;
+            (void)((__btrc_call_result_1 = front_shuffle_rgba4(destination, source)));
+            if (!__btrc_call_result_1) {
+                break;
+            }
+            (void)(front_shuffle_rgba4((destination + 16), (source + 16)));
+            (void)(front_shuffle_rgba4((destination + 32), (source + 32)));
+            (void)(front_shuffle_rgba4((destination + 48), (source + 48)));
+        }
+        (void)((destination = (destination + 64)));
+        (void)((source = (source + 64)));
+        size_t __btrc_update_old_3;
+        size_t __btrc_update_rhs_4;
+        size_t __btrc_update_new_5;
+        (void)(((__btrc_update_old_3 = pixelCount), (__btrc_update_rhs_4 = ((size_t)16)), (__btrc_update_new_5 = (__btrc_update_old_3 - __btrc_update_rhs_4)), (pixelCount = __btrc_update_new_5), __btrc_update_new_5));
+    }
+    while (pixelCount >= ((size_t)4)) {
+        bool __btrc_call_result_6;
+        (void)((__btrc_call_result_6 = front_shuffle_rgba4(destination, source)));
+        if (!__btrc_call_result_6) {
+            break;
+        }
+        (void)((destination = (destination + 16)));
+        (void)((source = (source + 16)));
+        size_t __btrc_update_old_7;
+        size_t __btrc_update_rhs_8;
+        size_t __btrc_update_new_9;
+        (void)(((__btrc_update_old_7 = pixelCount), (__btrc_update_rhs_8 = ((size_t)4)), (__btrc_update_new_9 = (__btrc_update_old_7 - __btrc_update_rhs_8)), (pixelCount = __btrc_update_new_9), __btrc_update_new_9));
+    }
+    if (pixelCount == ((size_t)0)) {
+        return;
+    }
     uint32_t one = 1u;
     bool little = (((unsigned int)(*((const unsigned char*)((const void*)(&one))))) == ((unsigned int)1u));
     uint64_t mask = (little ? 0x000000ff000000ffULL : 0x0000ff000000ff00ULL);
@@ -8598,28 +8836,41 @@ void btrc_gpu_swizzle_rb_u8(unsigned char* destination, const unsigned char* sou
         (void)(memcpy(destination, (&swapped), sizeof(uint64_t)));
         (void)((source = (source + 8)));
         (void)((destination = (destination + 8)));
-        size_t __btrc_update_old_4;
-        size_t __btrc_update_rhs_5;
-        size_t __btrc_update_new_6;
-        (void)(((__btrc_update_old_4 = pixelCount), (__btrc_update_rhs_5 = ((size_t)2)), (__btrc_update_new_6 = (__btrc_update_old_4 - __btrc_update_rhs_5)), (pixelCount = __btrc_update_new_6), __btrc_update_new_6));
+        size_t __btrc_update_old_10;
+        size_t __btrc_update_rhs_11;
+        size_t __btrc_update_new_12;
+        (void)(((__btrc_update_old_10 = pixelCount), (__btrc_update_rhs_11 = ((size_t)2)), (__btrc_update_new_12 = (__btrc_update_old_10 - __btrc_update_rhs_11)), (pixelCount = __btrc_update_new_12), __btrc_update_new_12));
     }
     if (pixelCount != ((size_t)0)) {
         unsigned char b = source[0];
         unsigned char g = source[1];
         unsigned char r = source[2];
         unsigned char a = source[3];
-        unsigned char* __btrc_storage_receiver_7;
-        int __btrc_storage_index_8;
-        (void)(((__btrc_storage_receiver_7 = destination), (__btrc_storage_index_8 = 0), (__btrc_storage_receiver_7[__btrc_storage_index_8] = r)));
-        unsigned char* __btrc_storage_receiver_9;
-        int __btrc_storage_index_10;
-        (void)(((__btrc_storage_receiver_9 = destination), (__btrc_storage_index_10 = 1), (__btrc_storage_receiver_9[__btrc_storage_index_10] = g)));
-        unsigned char* __btrc_storage_receiver_11;
-        int __btrc_storage_index_12;
-        (void)(((__btrc_storage_receiver_11 = destination), (__btrc_storage_index_12 = 2), (__btrc_storage_receiver_11[__btrc_storage_index_12] = b)));
         unsigned char* __btrc_storage_receiver_13;
         int __btrc_storage_index_14;
-        (void)(((__btrc_storage_receiver_13 = destination), (__btrc_storage_index_14 = 3), (__btrc_storage_receiver_13[__btrc_storage_index_14] = a)));
+        (void)(((__btrc_storage_receiver_13 = destination), (__btrc_storage_index_14 = 0), (__btrc_storage_receiver_13[__btrc_storage_index_14] = r)));
+        unsigned char* __btrc_storage_receiver_15;
+        int __btrc_storage_index_16;
+        (void)(((__btrc_storage_receiver_15 = destination), (__btrc_storage_index_16 = 1), (__btrc_storage_receiver_15[__btrc_storage_index_16] = g)));
+        unsigned char* __btrc_storage_receiver_17;
+        int __btrc_storage_index_18;
+        (void)(((__btrc_storage_receiver_17 = destination), (__btrc_storage_index_18 = 2), (__btrc_storage_receiver_17[__btrc_storage_index_18] = b)));
+        unsigned char* __btrc_storage_receiver_19;
+        int __btrc_storage_index_20;
+        (void)(((__btrc_storage_receiver_19 = destination), (__btrc_storage_index_20 = 3), (__btrc_storage_receiver_19[__btrc_storage_index_20] = a)));
     }
     return;
+}
+
+static inline btrc_Span_char DriverPolicy___btrc_span_try_slice_btrc_Span_char(btrc_Span_char span, size_t offset, size_t count, bool* ok) {
+    if ((((span.data == NULL) && (span.length != 0)) || (offset > span.length)) || (count > (span.length - offset))) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_Span_char){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_Span_char){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = count};
 }

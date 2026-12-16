@@ -71,7 +71,7 @@ def _compile_pair(
         ),
         (
             "void inspect(Atomic<string>* value) {} int main() { return 0; }",
-            "Atomic<T> payload must be bool, int, uint, long long, or a raw pointer",
+            "Atomic<T> payload must be bool, int, uint, long long, unsigned long long, uint32_t, uint64_t, or a raw pointer",
         ),
         (
             "int main() { Atomic<int> value = Atomic(0); value.load(MemoryOrder.RELEASE); return 0; }",
@@ -82,6 +82,13 @@ def _compile_pair(
             "value.compareExchangeStrong(&expected, 1, MemoryOrder.RELEASE, "
             "MemoryOrder.ACQUIRE); return 0; }",
             "Atomic.compareExchangeStrong failure order MemoryOrder.ACQUIRE "
+            "is not allowed with success order MemoryOrder.RELEASE",
+        ),
+        (
+            "int main() { Atomic<int> value = Atomic(0); int expected = 0; "
+            "value.compareExchangeWeak(&expected, 1, MemoryOrder.RELEASE, "
+            "MemoryOrder.ACQUIRE); return 0; }",
+            "Atomic.compareExchangeWeak failure order MemoryOrder.ACQUIRE "
             "is not allowed with success order MemoryOrder.RELEASE",
         ),
         (
@@ -269,6 +276,37 @@ def test_invalid_contract_diagnostics_are_exactly_equal(
     selfhost_identity = diagnostic_identity(selfhost.stderr)
     assert diagnostic in reference_identity[0]
     assert selfhost_identity == reference_identity
+
+
+@pytest.mark.parametrize(
+    ("payload", "proof"),
+    [
+        ("unsigned long long", "ATOMIC_LLONG_LOCK_FREE == 2"),
+        ("uint32_t", "_Generic((uint32_t)0"),
+        ("uint64_t", "_Generic((uint64_t)0"),
+    ],
+)
+def test_unsigned_atomic_uses_target_proof_and_weak_retry(semantic_btrcc, tmp_path, payload, proof):
+    reference, reference_c, selfhost, selfhost_c = _compile_pair(
+        semantic_btrcc,
+        tmp_path,
+        """
+        int main() {
+            Atomic<PAYLOAD> counter = Atomic((PAYLOAD)0);
+            PAYLOAD expected = (PAYLOAD)0;
+            while (!counter.compareExchangeWeak(&expected, (PAYLOAD)1,
+                    MemoryOrder.ACQ_REL, MemoryOrder.ACQUIRE)) {}
+            return counter.load(MemoryOrder.ACQUIRE) == (PAYLOAD)1 ? 0 : 1;
+        }
+        """.replace("PAYLOAD", payload),
+    )
+    assert reference.returncode == 0, reference.stderr
+    assert selfhost.returncode == 0, selfhost.stderr
+    assert reference_c.read_bytes() == selfhost_c.read_bytes()
+    emitted = reference_c.read_text()
+    assert proof in emitted
+    assert "atomic_compare_exchange_weak_explicit" in emitted
+    strict_c11_matrix(("unsigned_counter", reference_c), tmp_path)
 
 
 def test_signed_frame_atomic_proves_the_alias_and_rejects_conditional_lock_freedom(

@@ -61,6 +61,7 @@ if TYPE_CHECKING:
 
 _CONTEXT_SENSITIVE_PREDEFINED = frozenset({"__func__", "__LINE__", "__FILE__"})
 _MEMORY_ORDERS = frozenset({"RELAXED", "ACQUIRE", "RELEASE", "ACQ_REL", "SEQ_CST"})
+_COMPARE_EXCHANGE = ("compareExchangeStrong", "compareExchangeWeak")
 _ATOMIC_METHODS = frozenset(
     {
         "init",
@@ -72,7 +73,7 @@ _ATOMIC_METHODS = frozenset(
         "fetchAnd",
         "fetchOr",
         "fetchXor",
-        "compareExchangeStrong",
+        *_COMPARE_EXCHANGE,
     }
 )
 _ATOMIC_ORDER_DOMAINS = {
@@ -447,7 +448,7 @@ class CallAnalyzer:
             "fetchAnd": [payload, order],
             "fetchOr": [payload, order],
             "fetchXor": [payload, order],
-            "compareExchangeStrong": [self.types.add_outer_pointer(payload), payload, order, order],
+            **dict.fromkeys(_COMPARE_EXCHANGE, [self.types.add_outer_pointer(payload), payload, order, order]),
         }
         self._validate_builtin_signature(f"Atomic.{method}", signatures[method], expression)
         if method.startswith("fetch") and not self.types.is_integral_value(payload):
@@ -461,7 +462,7 @@ class CallAnalyzer:
             "fetchAnd": (1,),
             "fetchOr": (1,),
             "fetchXor": (1,),
-            "compareExchangeStrong": (2, 3),
+            **dict.fromkeys(_COMPARE_EXCHANGE, (2, 3)),
         }.get(method, ())
         names = [
             self._literal_memory_order(expression.args[index], f"Atomic.{method}")
@@ -476,11 +477,11 @@ class CallAnalyzer:
                     expression.line,
                     expression.col,
                 )
-        if method == "compareExchangeStrong" and len(names) == 2 and all(name is not None for name in names):
+        if method in _COMPARE_EXCHANGE and len(names) == 2 and all(name is not None for name in names):
             success, failure = names
             if failure not in _CAS_FAILURE_ORDERS[success]:
                 self.session.error(
-                    f"Atomic.compareExchangeStrong failure order MemoryOrder.{failure} is not allowed with success order MemoryOrder.{success}",
+                    f"Atomic.{method} failure order MemoryOrder.{failure} is not allowed with success order MemoryOrder.{success}",
                     expression.line,
                     expression.col,
                 )
@@ -1075,7 +1076,7 @@ class CallAnalyzer:
         if object_type and object_type.base == "Atomic" and object_type.generic_args:
             if callee.field in {"load", "exchange", "fetchAdd", "fetchSub", "fetchAnd", "fetchOr", "fetchXor"}:
                 return object_type.generic_args[0]
-            if callee.field == "compareExchangeStrong":
+            if callee.field in _COMPARE_EXCHANGE:
                 return TypeExpr(base="bool")
             if callee.field in {"init", "store"}:
                 return TypeExpr(base="void")

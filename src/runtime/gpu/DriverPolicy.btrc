@@ -4,7 +4,6 @@
 //! The host owns synchronization, native handles and SIMD instructions.
 
 struct FrontDevice;
-struct FrontHostRelease;
 
 struct FrontFence {
     const struct BtrcGpuDriver* driver;
@@ -1396,9 +1395,43 @@ struct FrontDevice {
 @noThrow bool front_out_of_memory(struct BtrcGpuError* error) {
     return front_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "the GPU driver front is out of host memory");
 }
-@noThrow void front_upload_lock(struct FrontDevice* device);
-@noThrow void front_upload_unlock(struct FrontDevice* device);
-@noThrow void front_upload_pending(struct BtrcGpuBuffer* handle, bool add);
+// The native allocation owns each atomic word. Its address is stable
+// until the last reference releases the object or returns it to the pool.
+@noThrow Atomic<unsigned int>* front_device_refs(struct FrontDevice* device);
+@noThrow Atomic<unsigned int>* front_buffer_refs(struct FrontBuffer* buffer);
+@noThrow Atomic<unsigned int>* front_fence_refs(struct FrontFence* fence);
+@noThrow Atomic<unsigned int>* front_upload_count(struct FrontBuffer* buffer);
+@noThrow Atomic<bool>* front_upload_gate(struct FrontDevice* device);
+@noThrow Atomic<bool>* front_write_gate(struct FrontBuffer* buffer);
+@noThrow Atomic<unsigned int>* front_environment_word();
+@noThrow size_t front_buffer_size();
+
+@noThrow void front_retain(Atomic<unsigned int>* refs) {
+    refs[0].fetchAdd(1u, MemoryOrder.RELAXED);
+}
+
+@noThrow bool front_release(Atomic<unsigned int>* refs) {
+    return refs[0].fetchSub(1u, MemoryOrder.ACQ_REL) == 1u;
+}
+
+// Wait on ordinary loads while the owner is busy. Only a successful
+// exchange acquires the contents protected by the gate.
+@noThrow void front_lock(Atomic<bool>* gate) {
+    while (gate[0].exchange(true, MemoryOrder.ACQUIRE)) {
+        while (gate[0].load(MemoryOrder.RELAXED)) {}
+    }
+}
+
+@noThrow void front_unlock(Atomic<bool>* gate) {
+    gate[0].store(false, MemoryOrder.RELEASE);
+}
+
+@noThrow void front_upload_pending(struct BtrcGpuBuffer* handle, bool add) {
+    Atomic<unsigned int>* pending = front_upload_count((struct FrontBuffer*)(void*)handle);
+    if (add) { pending[0].fetchAdd(1u, MemoryOrder.RELEASE); }
+    else { pending[0].fetchSub(1u, MemoryOrder.RELEASE); }
+}
+
 @noThrow void* calloc(size_t count, size_t bytes);
 @noThrow void* realloc(void* memory, size_t bytes);
 @noThrow void free(void* memory);
@@ -1482,7 +1515,7 @@ struct FrontDevice {
         front_error_l(error, BTRC_GPU_INVALID_ARGUMENT, "upload ring alignment %llu is not a power of two up to 65536", (unsigned long long)alignment);
         return null;
     }
-    front_upload_lock(device);
+    front_lock(front_upload_gate(device));
     struct FrontUploadRing* ring = &device->upload;
     front_upload_reclaim(device);
     struct FrontUploadPage* page = ring->current;
@@ -1490,7 +1523,7 @@ struct FrontDevice {
     if (!front_upload_fit(page, size, alignment, ring->completed, &at)) {
         struct FrontUploadPage* next = front_upload_page(device, size, error);
         if (next == null) {
-            front_upload_unlock(device);
+            front_unlock(front_upload_gate(device));
             return null;
         }
         if (page != null) { front_upload_park(&ring->pages, page); }
@@ -1506,7 +1539,7 @@ struct FrontDevice {
     span->offset = at;
     span->size = size;
     ring->statistics.bytes += size;
-    front_upload_unlock(device);
+    front_unlock(front_upload_gate(device));
     return span->bytes;
 }
 
@@ -1531,7 +1564,7 @@ struct FrontDevice {
 
 /* Forgets the committed copies into a buffer or texture being destroyed. */
 @noThrow void front_upload_forget(struct FrontDevice* device, const struct BtrcGpuBuffer* buffer, const struct BtrcGpuTexture* texture) {
-    front_upload_lock(device);
+    front_lock(front_upload_gate(device));
     struct FrontUploadRing* ring = &device->upload;
     uint32_t kept = 0u;
     for (uint32_t index = 0u; index < ring->copyCount; index++) {
@@ -1543,7 +1576,7 @@ struct FrontDevice {
         ring->copies[kept++] = *copy;
     }
     ring->copyCount = kept;
-    front_upload_unlock(device);
+    front_unlock(front_upload_gate(device));
 }
 
 /* Checks a span against the ring, closes it and marks its page as the
@@ -1564,7 +1597,7 @@ struct FrontDevice {
     struct FrontDevice* device = (struct FrontDevice*)(void*)handle;
     if (device == null) { return front_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "committing an upload needs the device"); }
     if (destination == null) { return front_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "committing a buffer upload needs the destination"); }
-    front_upload_lock(device);
+    front_lock(front_upload_gate(device));
     struct FrontUploadRing* ring = &device->upload;
     struct FrontUploadCopy* copy = front_upload_span(device, span, error) ? front_upload_copy(device, error) : null;
     if (copy != null) {
@@ -1576,7 +1609,7 @@ struct FrontDevice {
         front_upload_pending(destination, true);
         ring->statistics.copies++;
     }
-    front_upload_unlock(device);
+    front_unlock(front_upload_gate(device));
     return copy != null;
 }
 
@@ -1584,7 +1617,7 @@ struct FrontDevice {
     struct FrontDevice* device = (struct FrontDevice*)(void*)handle;
     if (device == null || layout == null) { return front_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "committing a texture upload needs the device and a layout"); }
     if (destination == null || destination->texture == null) { return front_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "committing a texture upload needs the destination"); }
-    front_upload_lock(device);
+    front_lock(front_upload_gate(device));
     struct FrontUploadRing* ring = &device->upload;
     struct FrontUploadCopy* copy = front_upload_span(device, span, error) ? front_upload_copy(device, error) : null;
     if (copy != null) {
@@ -1595,7 +1628,7 @@ struct FrontDevice {
         copy->region = *destination;
         ring->statistics.copies++;
     }
-    front_upload_unlock(device);
+    front_unlock(front_upload_gate(device));
     return copy != null;
 }
 
@@ -1646,29 +1679,29 @@ struct FrontDevice {
 @noThrow void gpu_upload_cancel(struct BtrcGpuDevice* handle, const struct BtrcGpuUploadSpan* span) {
     struct FrontDevice* device = (struct FrontDevice*)(void*)handle;
     if (device == null || span == null) { return; }
-    front_upload_lock(device);
+    front_lock(front_upload_gate(device));
     struct FrontUploadRing* ring = &device->upload;
     struct FrontUploadPage* page = front_upload_find(ring->current, ring->pages, span->buffer);
     if (page != null && span->offset <= page->size && page->size - span->offset >= span->size) {
         front_upload_close_span(page, span->offset, span->size);
     }
-    front_upload_unlock(device);
+    front_unlock(front_upload_gate(device));
 }
 
 @noThrow bool gpu_upload_flush(struct BtrcGpuDevice* handle, struct BtrcGpuError* error) {
     struct FrontDevice* device = (struct FrontDevice*)(void*)handle;
     if (device == null) { return front_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "flushing uploads needs the device"); }
-    front_upload_lock(device);
+    front_lock(front_upload_gate(device));
     struct FrontUploadRing* ring = &device->upload;
     if (ring->copyCount == 0u) {
-        front_upload_unlock(device);
+        front_unlock(front_upload_gate(device));
         return true;
     }
     if (ring->flushCount == ring->flushCapacity) {
         uint32_t capacity = ring->flushCapacity == 0u ? 16u : ring->flushCapacity * 2u;
         struct FrontUploadFlush* grown = (struct FrontUploadFlush*)realloc(ring->flushes, (size_t)capacity * sizeof(struct FrontUploadFlush));
         if (grown == null) {
-            front_upload_unlock(device);
+            front_unlock(front_upload_gate(device));
             return front_out_of_memory(error);
         }
         ring->flushes = grown;
@@ -1696,7 +1729,7 @@ struct FrontDevice {
             }
         }
         if (batch != null) { gpu_batch_discard(batch); }
-        front_upload_unlock(device);
+        front_unlock(front_upload_gate(device));
         return false;
     }
     struct BtrcGpuFence* fence = front_batch_submit(batch, error);
@@ -1712,7 +1745,7 @@ struct FrontDevice {
     submitted->fence = fence;
     ring->nextFlush++;
     ring->statistics.flushes++;
-    front_upload_unlock(device);
+    front_unlock(front_upload_gate(device));
     return fence != null;
 }
 
@@ -1723,10 +1756,10 @@ struct FrontDevice {
         memset(statistics, 0, sizeof(struct BtrcGpuUploadStatistics));
         return;
     }
-    front_upload_lock(device);
+    front_lock(front_upload_gate(device));
     struct FrontUploadRing* ring = &device->upload;
     *statistics = ring->statistics;
-    front_upload_unlock(device);
+    front_unlock(front_upload_gate(device));
 }
 
 /* Drops unflushed copies and frees the pages. The backend's device_close
@@ -2394,7 +2427,7 @@ struct FrontBackendOrder {
     // table restores the default used by --gpu-target auto.
     order->overrideCount = count;
     order->preferred = count == 0u ? platformDefault : (uint32_t)BTRC_GPU_BACKEND_AUTO;
-    front_env_store(0u);
+    front_environment_word()[0].store(0u, MemoryOrder.RELEASE);
 }
 
 @noThrow bool front_driver_usable(const struct BtrcGpuDriver* driver) {
@@ -2402,11 +2435,9 @@ struct FrontBackendOrder {
 }
 
 @noThrow uint32_t front_default_kind();
-@noThrow uint32_t front_env_load();
-@noThrow void front_env_store(uint32_t state);
 @noThrow uint32_t front_backend_count();
 @noThrow const struct BtrcGpuDriver* front_backend_at(uint32_t index);
-@noThrow bool front_read_env(const char* name, char* out, size_t cap);
+@noThrow const char* front_read_env(const char* name, char* scratch, size_t capacity);
 @noThrow int strcmp(const char* a, const char* b);
 @noThrow bool front_error_d(struct BtrcGpuError* error, uint32_t status, const char* format, int value);
 
@@ -2421,10 +2452,12 @@ struct FrontBackendOrder {
 // Cache BTRC_GPU_BACKEND as one atomic word. Zero means unread, one means
 // unset, two means unknown, and other values encode the backend plus three.
 @noThrow uint32_t front_environment_backend(bool* invalid) {
-    uint32_t state = front_env_load();
+    Atomic<unsigned int>* word = front_environment_word();
+    uint32_t state = word[0].load(MemoryOrder.ACQUIRE);
     if (state == 0u) {
-        char value[64];
-        if (!front_read_env("BTRC_GPU_BACKEND", value, (size_t)64)) {
+        char scratch[64];
+        const char* value = front_read_env("BTRC_GPU_BACKEND", scratch, sizeof(scratch));
+        if (value == null || value[0] == '\0') {
             state = 1u;
         } else {
             state = 2u;
@@ -2435,7 +2468,7 @@ struct FrontBackendOrder {
                 }
             }
         }
-        front_env_store(state);
+        word[0].store(state, MemoryOrder.RELEASE);
     }
     *invalid = state == 2u;
     return state >= 3u ? (uint32_t)(state - 3u) : (uint32_t)BTRC_GPU_BACKEND_AUTO;
@@ -2451,8 +2484,8 @@ struct FrontBackendOrder {
         bool invalid = false;
         requested = front_environment_backend(&invalid);
         if (invalid) {
-            char value[64];
-            (void)front_read_env("BTRC_GPU_BACKEND", value, (size_t)64);
+            char scratch[64];
+            const char* value = front_text(front_read_env("BTRC_GPU_BACKEND", scratch, sizeof(scratch)), "");
             front_error_s(error, BTRC_GPU_UNAVAILABLE, "BTRC_GPU_BACKEND is '%.60s'; the accepted values are metal, vulkan, cuda, webgpu and d3d12", value);
             return null;
         }
@@ -2560,8 +2593,6 @@ struct FrontBackendOrder {
     return handle;
 }
 
-@noThrow void front_buffer_retain(struct FrontBuffer* buffer);
-
 @noThrow void* malloc(size_t size);
 @noThrow bool front_error_slu(struct BtrcGpuError* error, uint32_t status, const char* format, const char* arg0, unsigned long long arg1, unsigned int arg2);
 @noThrow bool front_error_slllu(struct BtrcGpuError* error, uint32_t status, const char* format, const char* arg0, unsigned long long arg1, unsigned long long arg2, unsigned long long arg3, unsigned int arg4);
@@ -2592,7 +2623,7 @@ struct FrontBackendOrder {
             batch->writtenCapacity = nextCapacity;
         }
     }
-    front_buffer_retain(buffer);
+    front_retain(front_buffer_refs(buffer));
     batch->written[batch->writtenCount] = buffer;
     batch->writtenCount++;
 }
@@ -3019,7 +3050,6 @@ struct FrontSurface {
     front_retire_frame(surface, false);
     return true;
 }
-
 
 /* Checks one operand and reports the byte range all its matrices span. */
 @noThrow bool gpu_blas_gemm(struct BtrcGpuBatch* handle, const struct BtrcGpuBlasGemm* gemm, struct BtrcGpuError* error) {
@@ -3479,7 +3509,6 @@ enum { FRONT_MAX_OCCLUSION_QUERIES = 65536 };
         && driver->draw_mesh_indirect != null;
 }
 
-
 struct FrontRenderStage {
     const struct BtrcGpuShaderDescriptor* shader;
     const uint64_t* values;
@@ -3712,9 +3741,6 @@ struct FrontRenderStage {
     device->driver->device_info(device->backend, &device->info);
     device->info.name[sizeof(device->info.name) - (size_t)1] = '\0';
 }
-@noThrow void front_device_retain(struct FrontDevice* device);
-
-@noThrow bool front_device_release(struct FrontDevice* device);
 
 @noThrow void front_join_worker(struct FrontDevice* device);
 @noThrow void front_fini_device(struct FrontDevice* device);
@@ -3735,6 +3761,8 @@ struct FrontRenderStage {
         front_out_of_memory(error);
         return null;
     }
+    front_device_refs(device)[0].init(1u);
+    front_upload_gate(device)[0].init(false);
     device->driver = driver;
     device->backend = backendDevice;
     device->upload.nextFlush = 1u;
@@ -3744,12 +3772,12 @@ struct FrontRenderStage {
 }
 
 @noThrow void gpu_device_retain(struct BtrcGpuDevice* handle) {
-    if (handle != null) { front_device_retain((struct FrontDevice*)(void*)handle); }
+    if (handle != null) { front_retain(front_device_refs((struct FrontDevice*)(void*)handle)); }
 }
 
 @noThrow void gpu_device_close(struct BtrcGpuDevice* handle) {
     struct FrontDevice* device = (struct FrontDevice*)(void*)handle;
-    if (device == null || !front_device_release(device)) { return; }
+    if (device == null || !front_release(front_device_refs(device))) { return; }
     struct FrontComputeCache* cache = &device->cache;
     if (front_can_prepare_async()) {
         front_compute_lock(device);
@@ -3810,37 +3838,37 @@ struct FrontPool {
     uint32_t count;
 };
 
-@noThrow struct FrontPool* front_pool_lock(bool fences);
-@noThrow void front_pool_unlock(struct FrontPool* pool);
+@noThrow struct FrontPool* front_pool(bool fences);
+@noThrow Atomic<bool>* front_pool_gate(struct FrontPool* pool);
 @noThrow size_t front_fence_size();
 
 @noThrow void* front_pool_take(bool fences, size_t size) {
-    struct FrontPool* pool = front_pool_lock(fences);
+    struct FrontPool* pool = front_pool(fences);
+    front_lock(front_pool_gate(pool));
     void* record = pool->head;
     if (record != null) {
         memcpy(&pool->head, record, sizeof(void*));
         pool->count--;
     }
-    front_pool_unlock(pool);
+    front_unlock(front_pool_gate(pool));
     if (record == null) { return calloc(1u, size); }
     memset(record, 0, size);
     return record;
 }
 
 @noThrow void front_pool_give(bool fences, void* record) {
-    struct FrontPool* pool = front_pool_lock(fences);
+    struct FrontPool* pool = front_pool(fences);
+    front_lock(front_pool_gate(pool));
     if (pool->count < FRONT_POOL_LIMIT) {
         memcpy(record, &pool->head, sizeof(void*));
         pool->head = record;
         pool->count++;
         record = null;
     }
-    front_pool_unlock(pool);
+    front_unlock(front_pool_gate(pool));
     if (record != null) { free(record); }
 }
 
-@noThrow void front_fence_retain(struct FrontFence* fence);
-@noThrow bool front_fence_release(struct FrontFence* fence);
 @noThrow uint32_t front_backend_fence_state(struct FrontFence* fence) {
     return (uint32_t)fence->driver->fence_state(fence->backend);
 }
@@ -3869,7 +3897,7 @@ struct FrontPool {
 }
 
 @noThrow void front_fence_unref(struct FrontFence* fence) {
-    if (fence == null || !front_fence_release(fence)) { return; }
+    if (fence == null || !front_release(front_fence_refs(fence))) { return; }
     fence->driver->fence_destroy(fence->backend);
     front_pool_give(true, fence);
 }
@@ -3877,8 +3905,6 @@ struct FrontPool {
 @noThrow void gpu_fence_destroy(struct BtrcGpuFence* handle) {
     front_fence_unref((struct FrontFence*)(void*)handle);
 }
-
-@noThrow void front_fence_init(struct FrontFence* fence);
 
 @noThrow struct BtrcGpuBatch* gpu_batch_begin(struct BtrcGpuDevice* handle, struct BtrcGpuError* error) {
     struct FrontDevice* device = (struct FrontDevice*)(void*)handle;
@@ -3943,7 +3969,7 @@ struct FrontPool {
         return null;
     }
     fence->driver = batch->device->driver;
-    front_fence_init(fence);
+    front_fence_refs(fence)[0].init(1u);
     fence->backend = fence->driver->batch_submit(batch->backend, error);
     if (fence->backend != null) {
         for (uint32_t i = 0u; i < batch->writtenCount; i++) {
@@ -3963,21 +3989,18 @@ struct FrontPool {
     return batch != null && batch->device->driver->backend == backend ? batch->backend : null;
 }
 
-@noThrow struct FrontBuffer* front_init_buffer();
-
-@noThrow void front_buffer_lock(struct FrontBuffer* buffer);
-@noThrow void front_buffer_unlock(struct FrontBuffer* buffer);
-@noThrow bool front_buffer_release_ref(struct FrontBuffer* buffer);
-
 @noThrow struct BtrcGpuBuffer* front_wrap_buffer(struct FrontDevice* device, struct BtrcGpuBuffer* backend,
         const struct BtrcGpuBufferDescriptor* descriptor, struct BtrcGpuError* error) {
     if (backend == null) { return null; }
-    struct FrontBuffer* buffer = front_init_buffer();
+    struct FrontBuffer* buffer = (struct FrontBuffer*)calloc(1u, front_buffer_size());
     if (buffer == null) {
         device->driver->buffer_destroy(backend);
         front_out_of_memory(error);
         return null;
     }
+    front_buffer_refs(buffer)[0].init(1u);
+    front_upload_count(buffer)[0].init(0u);
+    front_write_gate(buffer)[0].init(false);
     buffer->device = device;
     buffer->backend = backend;
     buffer->size = descriptor->size;
@@ -3989,29 +4012,29 @@ struct FrontPool {
 // An open batch holds a reference until it publishes its writes or is
 // discarded. The caller can destroy the backend buffer in the meantime.
 @noThrow void front_buffer_unref(struct FrontBuffer* buffer) {
-    if (buffer != null && front_buffer_release_ref(buffer)) { free(buffer); }
+    if (buffer != null && front_release(front_buffer_refs(buffer))) { free(buffer); }
 }
 
 @noThrow void front_publish_fence(struct FrontBuffer* buffer, struct FrontFence* fence) {
     struct FrontFence* old = null;
-    front_buffer_lock(buffer);
+    front_lock(front_write_gate(buffer));
     if (!buffer->destroyed) {
         old = buffer->lastWrite;
         buffer->lastWrite = fence;
-        front_fence_retain(fence);
+        front_retain(front_fence_refs(fence));
     }
-    front_buffer_unlock(buffer);
+    front_unlock(front_write_gate(buffer));
     front_fence_unref(old);
 }
 
 @noThrow void front_buffer_release(struct BtrcGpuBuffer* handle) {
     struct FrontBuffer* buffer = (struct FrontBuffer*)(void*)handle;
     if (buffer == null) { return; }
-    front_buffer_lock(buffer);
+    front_lock(front_write_gate(buffer));
     buffer->destroyed = true;
     struct FrontFence* old = buffer->lastWrite;
     buffer->lastWrite = null;
-    front_buffer_unlock(buffer);
+    front_unlock(front_write_gate(buffer));
     front_fence_unref(old);
     buffer->device->driver->buffer_destroy(buffer->backend);
     buffer->backend = null;
@@ -4098,9 +4121,15 @@ struct FrontMapping {
 @noThrow bool front_error_lls(struct BtrcGpuError* error, uint32_t status, const char* format, unsigned long long first, unsigned long long last, const char* path);
 @noThrow bool front_file_open(struct FrontFile* file, const char* path, struct BtrcGpuError* error);
 @noThrow void front_file_close(struct FrontFile* file);
-@noThrow void* front_file_view(struct FrontFile* file, uint64_t base, size_t size);
-@noThrow void front_file_unmap(struct FrontMapping* owner);
-@noThrow uint32_t front_file_read(struct FrontFile* file, uint64_t offset, unsigned char* bytes, uint32_t size, const char* path, struct BtrcGpuError* error);
+@noThrow void* front_file_view(struct FrontFile* file, uint64_t base, size_t size, bool writable);
+@noThrow void front_unmap_view(struct FrontMapping* owner);
+
+@noThrow void front_file_unmap(struct FrontMapping* owner) {
+    front_unmap_view(owner);
+    free(owner);
+}
+
+@noThrow int front_file_read(struct FrontFile* file, uint64_t offset, Span<char> bytes, const char* path, struct BtrcGpuError* error);
 @noThrow struct BtrcGpuBuffer* front_file_import(struct FrontDevice* device, const struct BtrcGpuBufferDescriptor* descriptor, void* bytes, struct FrontMapping* owner);
 
 @noThrow const char* front_path_tail(const char* path) {
@@ -4108,14 +4137,20 @@ struct FrontMapping {
     return length > (size_t)120 ? path + (length - (size_t)120) : path;
 }
 
-@noThrow bool front_read_source(struct FrontFile* source, const char* path, uint64_t offset, uint64_t size, unsigned char* destination, struct BtrcGpuError* error) {
-    uint64_t done = 0u;
-    while (done < size) {
-        uint64_t remaining = size - done;
-        uint32_t chunk = remaining > (1u << 30u) ? 1u << 30u : (uint32_t)remaining;
-        uint32_t count = front_file_read(source, offset + done, destination + done, chunk, path, error);
-        if (count == 0u) { return false; }
-        done += count;
+// Keep every native request in the common ReadFile and pread range.
+// A short positive read advances by the actual count. Zero means the
+// file shrank after the initial size check.
+@noThrow bool front_read_source(struct FrontFile* source, const char* path, uint64_t offset, Span<char> destination, struct BtrcGpuError* error) {
+    size_t done = 0;
+    while (done < destination.length) {
+        size_t remaining = destination.length - done;
+        size_t chunk = remaining > (size_t)(1u << 30u) ? (size_t)(1u << 30u) : remaining;
+        int count = front_file_read(source, offset + (uint64_t)done, destination.sliceOrEmpty(done, chunk), path, error);
+        if (count < 0) { return false; }
+        if (count == 0) {
+            return front_error_s(error, BTRC_GPU_INTERNAL, "cannot read '%.120s': the file ended early", front_path_tail(path));
+        }
+        done += (size_t)count;
     }
     return true;
 }
@@ -4123,6 +4158,10 @@ struct FrontMapping {
 /* The upload path of map_file: the bytes go through an UPLOAD buffer into
  * DEVICE storage, in one batch whose fence is waited for without a limit. */
 @noThrow struct BtrcGpuBuffer* front_upload_file(struct BtrcGpuDevice* handle, const char* path, uint64_t size, uint32_t usage, struct FrontFile* source, uint64_t offset, struct BtrcGpuError* error) {
+    if ((uint64_t)(size_t)size != size) {
+        front_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "the GPU upload does not fit in host address space");
+        return null;
+    }
     struct BtrcGpuBufferDescriptor target = {size, usage | BTRC_GPU_BUFFER_COPY_DESTINATION, BTRC_GPU_STORAGE_DEVICE, path};
     struct BtrcGpuBufferDescriptor staging = {size, 0u, BTRC_GPU_STORAGE_UPLOAD, "btrc mapped file staging"};
     struct BtrcGpuBuffer* buffer = gpu_buffer_create(handle, &target, error);
@@ -4132,7 +4171,7 @@ struct FrontMapping {
     unsigned char* bytes = upload != null ? (unsigned char*)gpu_buffer_contents(upload) : null;
     bool done = false;
     if (upload != null && bytes == null) { front_error_plain(error, BTRC_GPU_INTERNAL, "the GPU backend exposes no host address for an UPLOAD buffer"); }
-    if (bytes != null && front_read_source(source, path, offset, size, bytes, error)) {
+    if (bytes != null && front_read_source(source, path, offset, Span((char*)bytes, (size_t)size), error)) {
         gpu_buffer_did_modify(upload, 0u, size);
         batch = gpu_batch_begin(handle, error);
         if (batch != null && !gpu_batch_copy_buffer(batch, upload, 0u, buffer, 0u, size, error)) {
@@ -4175,7 +4214,10 @@ struct FrontMapping {
     // Windows maps the exact file range with a page-rounded backing.
     // On POSIX the kernel rounds both mmap and munmap to entire pages.
     owner->length = (size_t)extent;
-    owner->view = front_file_view(file, offset - delta, owner->length);
+    // A driver may require a writable private view. Read-only mappings
+    // remain usable on targets that cannot supply one.
+    owner->view = front_file_view(file, offset - delta, owner->length, true);
+    if (owner->view == null) { owner->view = front_file_view(file, offset - delta, owner->length, false); }
     if (owner->view == null) { free(owner); return null; }
     descriptor->size = rounded;
     struct BtrcGpuBuffer* backend = front_file_import(device, descriptor, (unsigned char*)owner->view + delta, owner);
@@ -4211,12 +4253,10 @@ struct FrontMapping {
     return result;
 }
 
-@noThrow struct BtrcGpuBuffer* front_native_wrap_host(struct FrontDevice* device, const struct BtrcGpuBufferDescriptor* descriptor,
-        void* bytes, const struct FrontHostRelease* owner, struct BtrcGpuError* error);
-
 // The caller owns the bytes until the backend receives the release callback.
-@noThrow struct BtrcGpuBuffer* front_host_buffer(struct FrontDevice* device, const struct BtrcGpuBufferDescriptor* descriptor,
-        void* bytes, const struct FrontHostRelease* owner, struct BtrcGpuError* error) {
+@noThrow struct BtrcGpuBuffer* gpu_buffer_wrap_host(struct BtrcGpuDevice* handle, const struct BtrcGpuBufferDescriptor* descriptor,
+        void* bytes, CFunction<void, void*, uint64_t, void*> onRelease, void* context, struct BtrcGpuError* error) {
+    struct FrontDevice* device = (struct FrontDevice*)(void*)handle;
     const struct BtrcGpuDeviceInfo* info = device == null ? null : &device->info;
     if (!front_validate_buffer(info, descriptor, error)) { return null; }
     if (bytes == null) {
@@ -4230,29 +4270,27 @@ struct FrontMapping {
     }
     struct BtrcGpuBufferDescriptor forwarded = *descriptor;
     forwarded.usage = front_effective_buffer_usage(descriptor);
-    struct BtrcGpuBuffer* backend = front_native_wrap_host(device, &forwarded, bytes, owner, error);
+    struct BtrcGpuBuffer* backend = device->driver->buffer_wrap_host(device->backend, &forwarded, bytes, onRelease, context, error);
     return front_wrap_buffer(device, backend, &forwarded, error);
 }
-
-@noThrow bool front_has_uploads(struct FrontBuffer* buffer);
 
 @noThrow bool gpu_buffer_wait(struct BtrcGpuBuffer* handle, uint64_t timeoutNanoseconds, struct BtrcGpuError* error) {
     struct FrontBuffer* buffer = (struct FrontBuffer*)(void*)handle;
     if (buffer == null) { return front_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "waiting for a GPU buffer needs the buffer"); }
     if (buffer->storage == BTRC_GPU_STORAGE_UPLOAD) { return true; }
-    if (front_has_uploads(buffer) && !gpu_upload_flush((struct BtrcGpuDevice*)(void*)buffer->device, error)) { return false; }
-    front_buffer_lock(buffer);
+    if (front_upload_count(buffer)[0].load(MemoryOrder.ACQUIRE) != 0u && !gpu_upload_flush((struct BtrcGpuDevice*)(void*)buffer->device, error)) { return false; }
+    front_lock(front_write_gate(buffer));
     struct FrontFence* fence = buffer->lastWrite;
-    if (fence != null) { front_fence_retain(fence); }
-    front_buffer_unlock(buffer);
+    if (fence != null) { front_retain(front_fence_refs(fence)); }
+    front_unlock(front_write_gate(buffer));
     if (fence == null) { return true; }
     uint32_t state = front_backend_fence_wait(fence, timeoutNanoseconds, error);
     if (state == BTRC_GPU_FENCE_SIGNALED) {
         // A later submission may have published a different writer while we waited.
-        front_buffer_lock(buffer);
+        front_lock(front_write_gate(buffer));
         bool matched = buffer->lastWrite == fence;
         if (matched) { buffer->lastWrite = null; }
-        front_buffer_unlock(buffer);
+        front_unlock(front_write_gate(buffer));
         if (matched) { front_fence_unref(fence); }
     }
     front_fence_unref(fence);
@@ -4263,16 +4301,31 @@ struct FrontMapping {
 }
 
 @noThrow uint32_t gpu_format_texel_size(uint32_t format) { return front_texel_size(format); }
-@noThrow size_t front_swizzle_simd(unsigned char* destination, const unsigned char* source, size_t pixelCount);
+// Each adapter either consumes exactly one block or leaves it untouched.
+// The input and output may coincide, so every block reads before storing.
+@noThrow bool front_shuffle_rgba16(unsigned char* destination, const unsigned char* source);
+@noThrow bool front_shuffle_rgba4(unsigned char* destination, const unsigned char* source);
 
-// The SIMD provider consumes a whole number of blocks. Load each pair
-// completely before storing it so the same buffer can serve both roles.
 @noThrow void gpu_swizzle_rb_u8(unsigned char* destination, const unsigned char* source, size_t pixelCount) {
-    if (destination == null || source == null || pixelCount == (size_t)0) { return; }
-    size_t count = front_swizzle_simd(destination, source, pixelCount);
-    source = source + count * (size_t)4;
-    destination = destination + count * (size_t)4;
-    pixelCount -= count;
+    if (destination == null || source == null || pixelCount > ((~(size_t)0) >> (size_t)2)) { return; }
+    while (pixelCount >= (size_t)16) {
+        if (!front_shuffle_rgba16(destination, source)) {
+            if (!front_shuffle_rgba4(destination, source)) { break; }
+            front_shuffle_rgba4(destination + 16, source + 16);
+            front_shuffle_rgba4(destination + 32, source + 32);
+            front_shuffle_rgba4(destination + 48, source + 48);
+        }
+        destination = destination + 64;
+        source = source + 64;
+        pixelCount -= (size_t)16;
+    }
+    while (pixelCount >= (size_t)4) {
+        if (!front_shuffle_rgba4(destination, source)) { break; }
+        destination = destination + 16;
+        source = source + 16;
+        pixelCount -= (size_t)4;
+    }
+    if (pixelCount == (size_t)0) { return; }
     uint32_t one = 1u;
     bool little = *(const unsigned char*)(const void*)&one == 1u;
     uint64_t mask = little ? 0x000000ff000000ffULL : 0x0000ff000000ff00ULL;

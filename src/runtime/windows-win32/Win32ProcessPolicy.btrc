@@ -20,6 +20,106 @@
 
 enum { WOS_FS_READONLY = 1, WOS_FS_DIR_ATTRIBUTE = 16, WOS_FS_REPARSE = 1024 };
 
+@noThrow unsigned int winComputerName(bool dns, unsigned short* name, unsigned int capacity);
+@noThrow unsigned int winLanguageList(bool preferred, unsigned short* names, unsigned int capacity);
+@noThrow int winEncodeTag(const unsigned short* tag, int units, char* target, int capacity);
+@noThrow int winShellOpen(const unsigned short* path);
+@noThrow int winShellReveal(const unsigned short* path);
+
+@noThrow
+char* winReadHostname(bool dns) {
+	unsigned int capacity = winComputerName(dns, (unsigned short*)0, 0U);
+	if (capacity == 0U) { return (char*)0; }
+	unsigned short* name = (unsigned short*)calloc((size_t)capacity, sizeof(unsigned short));
+	if (name == null) { return (char*)0; }
+	unsigned int count = winComputerName(dns, name, capacity);
+	char* result = null;
+	if (count > 0U) {
+		Span<unsigned short> units = Span(name, (size_t)capacity);
+		if (units.trySet((size_t)count, (unsigned short)0)) { result = winWideToUtf8(name); }
+	}
+	free(name);
+	return result;
+}
+
+@noThrow
+char* winHostname() {
+	char* name = winReadHostname(true);
+	if (name != null) { return name; }
+	return winReadHostname(false);
+}
+
+// Consume only complete, nonempty entries in the returned MULTI_SZ. Commit
+// the separator only after the entire UTF-8 tag fits with its trailing NUL.
+@noThrow
+size_t winJoinLanguages(const unsigned short* names, size_t units, char* buffer, size_t capacity) {
+	Span<const unsigned short> list = Span(names, units);
+	Span<char> output = Span(buffer, capacity);
+	size_t used = 0;
+	size_t first = 0;
+	size_t end = 0;
+	for unit in list {
+		if (unit == 0) {
+			if (first == end) { break; }
+			int length = (int)(end - first);
+			int bytes = winEncodeTag(names + first, length, (char*)0, 0);
+			if (bytes > 0) {
+				size_t start = used == (size_t)0 ? used : used + (size_t)1;
+				if ((size_t)bytes >= output.length - start) { break; }
+				if (winEncodeTag(names + first, length, buffer + start, bytes) != bytes) {
+					output.trySet(used, '\0');
+					break;
+				}
+				if (used > (size_t)0) { output.trySet(used, '\n'); }
+				used = start + (size_t)bytes;
+				output.trySet(used, '\0');
+			}
+			first = end + (size_t)1;
+		}
+		end++;
+	}
+	return used;
+}
+
+@noThrow
+size_t winReadLanguages(bool preferred, char* buffer, size_t capacity) {
+	unsigned int needed = winLanguageList(preferred, (unsigned short*)0, 0U);
+	if (needed < 2U || needed > 0x7fffffffU) { return (size_t)0; }
+	unsigned short* names = (unsigned short*)calloc((size_t)needed, sizeof(unsigned short));
+	if (names == null) { return (size_t)0; }
+	unsigned int count = winLanguageList(preferred, names, needed);
+	size_t used = 0;
+	if (count > 0U && count <= needed) {
+		used = winJoinLanguages(names, (size_t)count, buffer, capacity);
+	}
+	free(names);
+	return used;
+}
+
+@noThrow
+size_t winPreferredLanguages(char* buffer, size_t capacity) {
+	if (buffer == null || capacity == (size_t)0) { return (size_t)0; }
+	*buffer = '\0';
+	size_t used = winReadLanguages(true, buffer, capacity);
+	if (used != (size_t)0) { return used; }
+	return winReadLanguages(false, buffer, capacity);
+}
+
+@noThrow
+int winDesktopOpen(const char* path, bool reveal) {
+	if (path == null || *path == '\0') { return 0; }
+	unsigned short* wide = null;
+	if (wos_widen(path, &wide) != 0) { return 0; }
+	unsigned short* target = reveal ? winFullPath(wide) : wide;
+	int opened = 0;
+	if (target != null && GetFileAttributesW(target) != ~0U) {
+		opened = reveal ? winShellReveal(target) : winShellOpen(target);
+	}
+	if (reveal) { free(target); }
+	free(wide);
+	return opened;
+}
+
 @noThrow
 bool winFile(const unsigned short* name) {
 	unsigned int attributes = GetFileAttributesW(name);
@@ -186,7 +286,7 @@ struct WinPipe {
 
 @noThrow void* malloc(size_t size);
 @noThrow void winClose(void** handle);
-@noThrow void* winChannel(int stream, bool suppress);
+@noThrow void* launchStandard(int stream, bool inherit);
 @noThrow bool winMakePipe(void** reader, void** writer);
 @noThrow void* winErrorLog(const unsigned short* path);
 @noThrow bool winCreateSuspended(struct WinLaunch* launch, struct WinStreams* streams, struct WinChild* child, void** thread);
@@ -258,7 +358,7 @@ int winPipeConnect(struct WinPipe* session, struct WinStreams* streams, const ch
 		free(wide);
 		return streams->errors != null ? 0 : 2;
 	}
-	streams->errors = winChannel(2, false);
+	streams->errors = launchStandard(2, true);
 	return streams->errors != null ? 0 : 3;
 }
 
@@ -500,12 +600,12 @@ int winBackgroundStreams(struct WinStreams* streams, int outMode, int errMode, i
 	bool fileOut = winHasPath(outPath);
 	bool fileErr = winHasPath(errPath);
 	if ((!fileIn && offset != 0LL) || offset < 0LL) { return 2; }
-	streams->input = fileIn ? winRedirectFile(inPath, false, offset) : winChannel(0, (inMode & 255) == 0);
+	streams->input = fileIn ? winRedirectFile(inPath, false, offset) : launchStandard(0, (inMode & 255) != 0);
 	if (streams->input == null) { return fileIn ? 2 : 3; }
-	streams->output = fileOut ? winRedirectFile(outPath, true, 0LL) : winChannel(1, outMode == 3);
+	streams->output = fileOut ? winRedirectFile(outPath, true, 0LL) : launchStandard(1, outMode != 3);
 	if (streams->output == null) { return fileOut ? 2 : 3; }
 	if (fileErr || errMode != 2) {
-		streams->errors = fileErr ? winRedirectFile(errPath, true, 0LL) : winChannel(2, errMode == 3);
+		streams->errors = fileErr ? winRedirectFile(errPath, true, 0LL) : launchStandard(2, errMode != 3);
 		if (streams->errors == null) { return fileErr ? 2 : 3; }
 	}
 	if ((fileOut && SetEndOfFile(streams->output) == 0) || (fileErr && SetEndOfFile(streams->errors) == 0)) { return 2; }

@@ -7,6 +7,10 @@
 typedef struct WinRegionEvents WinRegionEvents;
 
 enum {
+    REGION_NAME_LIMIT = 30
+};
+
+enum {
     WIN_REGION_OK = 0,
     WIN_REGION_NAME = 1,
     WIN_REGION_EXISTS = 3,
@@ -39,6 +43,8 @@ struct WinRegionEvents {
     void* wake[2];
 };
 
+static inline bool regionNameByte(char c);
+static inline int btrcShmPortableName(const char* name);
 int btrcShmPlatformNameValid(const char* name);
 static inline int winRegionAppend(uint16_t* output, int index, const char* text);
 static inline void winRegionName(uint16_t* output, const char* name, const char* suffix);
@@ -63,6 +69,31 @@ int btrcShmPlatformDoorbellAdopt(int producerEnd, int* systemError);
 void btrcShmPlatformDoorbellClose(int end);
 int btrcShmPlatformDoorbellWait(int consumerEnd, int milliseconds);
 void btrcShmPlatformDoorbellDrain(int consumerEnd);
+
+static inline bool regionNameByte(char c) {
+    return (((((((c >= 'a') && (c <= 'z')) || ((c >= 'A') && (c <= 'Z'))) || ((c >= '0') && (c <= '9'))) || (c == '.')) || (c == '_')) || (c == '-'));
+}
+
+static inline int btrcShmPortableName(const char* name) {
+    if (name == NULL) {
+        return 0;
+    }
+    {
+        int i = 0;
+        for (; (i < REGION_NAME_LIMIT); ((void)(i++))) {
+            char c = name[i];
+            if (((int)c) == ((int)0)) {
+                return ((i > 0) ? 1 : 0);
+            }
+            bool __btrc_call_result_1;
+            (void)((__btrc_call_result_1 = regionNameByte(c)));
+            if (!__btrc_call_result_1) {
+                return 0;
+            }
+        }
+    }
+    return ((((int)name[REGION_NAME_LIMIT]) == ((int)0)) ? 1 : 0);
+}
 
 int btrcShmPlatformNameValid(const char* name) {
     int __btrc_call_result_1;

@@ -33,6 +33,8 @@ int btrcPlatformMidiVirtualPorts(void) { return 1; }
 
 unsigned long long btrcPlatformMidiChanges(void) { return atomic_load(&changes); }
 
+typedef struct BtrcMidiInputStorage BtrcMidiInputStorage;
+typedef struct BtrcMidiOutputStorage BtrcMidiOutputStorage;
 struct AlsaCodes;
 struct AlsaPacket;
 struct AlsaMessage;
@@ -48,15 +50,18 @@ static inline int alsaEncode(void* output, const struct AlsaMessage* message, co
 static inline int alsaWrite(const unsigned char* wire, size_t length);
 static inline void alsaWaitWritable(void);
 static inline int alsaLookup(int client, int port, struct BtrcMidiDeviceRow* row);
-static inline int alsaCreate(const char* name, int input, int shared);
+static int createPort(const char* name, unsigned int capability);
 static inline void alsaDrop(int port);
 static inline void alsaBind(int port, void* input);
 static inline int alsaSubscribe(int client, int source, int port);
-static int alsaOpenClient(void);
+static int alsaOpenDevice(void);
+static int alsaIdentifyClient(void);
+static void alsaNameClient(const char* name);
+static void alsaJoinReader(void);
 static void alsaCloseClient(void);
 static int alsaStartReader(int port);
 static inline int alsaOwnClient(void) { return alsa.client; }
-static inline int alsaSubscribers(void) { return SNDRV_SEQ_ADDRESS_SUBSCRIBERS; }
+
 #include "AlsaSequencerPolicy.generated.h"
 
 unsigned long long btrcPlatformMidiNow(void) {
@@ -67,6 +72,14 @@ unsigned long long btrcPlatformMidiNow(void) {
 
 static inline const AlsaCodes *alsaCodes(void) {
     static const AlsaCodes codes = {
+        .source = SNDRV_SEQ_PORT_CAP_READ,
+        .sink = SNDRV_SEQ_PORT_CAP_WRITE,
+        .subscribeSource = SNDRV_SEQ_PORT_CAP_SUBS_READ,
+        .subscribeSink = SNDRV_SEQ_PORT_CAP_SUBS_WRITE,
+        .privatePort = SNDRV_SEQ_PORT_CAP_NO_EXPORT,
+        .system = SNDRV_SEQ_CLIENT_SYSTEM,
+        .announce = SNDRV_SEQ_PORT_SYSTEM_ANNOUNCE,
+        .subscribers = SNDRV_SEQ_ADDRESS_SUBSCRIBERS,
         .noteOn = SNDRV_SEQ_EVENT_NOTEON,
         .noteOff = SNDRV_SEQ_EVENT_NOTEOFF,
         .keyPress = SNDRV_SEQ_EVENT_KEYPRESS,
@@ -182,20 +195,22 @@ static void alsaCloseClient(void) {
     alsa.fd = alsa.wake[0] = alsa.wake[1] = -1;
 }
 
-static int alsaOpenClient(void) {
+static int alsaOpenDevice(void) {
     alsa.fd = open("/dev/snd/seq", O_RDWR | O_NONBLOCK | O_CLOEXEC);
     if (alsa.fd < 0) return errno == EACCES || errno == EPERM ? BTRC_MIDI_DENIED : BTRC_MIDI_UNAVAILABLE;
-    struct snd_seq_client_info client;
-    memset(&client, 0, sizeof client);
-    if (pipe(alsa.wake) != 0 || ioctl(alsa.fd, SNDRV_SEQ_IOCTL_CLIENT_ID, &alsa.client) != 0) {
-        return BTRC_MIDI_FAILED;
-    }
-    client.client = alsa.client;
+    return BTRC_MIDI_OK;
+}
+
+static int alsaIdentifyClient(void) {
+    return pipe(alsa.wake) == 0 && ioctl(alsa.fd, SNDRV_SEQ_IOCTL_CLIENT_ID, &alsa.client) == 0;
+}
+
+static void alsaNameClient(const char *name) {
+    struct snd_seq_client_info client = {.client = alsa.client};
     if (ioctl(alsa.fd, SNDRV_SEQ_IOCTL_GET_CLIENT_INFO, &client) == 0) {
-        btrcMidiCopyText(client.name, sizeof client.name, "btrc MIDI");
+        btrcMidiCopyText(client.name, sizeof client.name, name);
         ioctl(alsa.fd, SNDRV_SEQ_IOCTL_SET_CLIENT_INFO, &client);
     }
-    return BTRC_MIDI_OK;
 }
 
 static int alsaStartReader(int port) {
@@ -203,28 +218,14 @@ static int alsaStartReader(int port) {
     return pthread_create(&alsa.reader, NULL, readerThread, NULL);
 }
 
-int btrcPlatformMidiStart(void) {
-    return alsaStart(SNDRV_SEQ_CLIENT_SYSTEM, SNDRV_SEQ_PORT_SYSTEM_ANNOUNCE);
-}
-
-void btrcPlatformMidiStop(void) {
+static void alsaJoinReader(void) {
     char byte = 0;
     while (write(alsa.wake[1], &byte, 1) < 0 && errno == EINTR) {
     }
     pthread_join(alsa.reader, NULL);
-    alsaCloseClient();
 }
 
 /* ── ports of other clients ─────────────────────────────────────────────── */
-
-static void describe(const struct snd_seq_client_info *client, const struct snd_seq_port_info *port,
-                     BtrcMidiDeviceRow *row) {
-    unsigned readable = SNDRV_SEQ_PORT_CAP_READ | SNDRV_SEQ_PORT_CAP_SUBS_READ;
-    unsigned writable = SNDRV_SEQ_PORT_CAP_WRITE | SNDRV_SEQ_PORT_CAP_SUBS_WRITE;
-    alsaDescribe(row, port->addr.client, port->addr.port, (port->capability & readable) == readable,
-                 (port->capability & writable) == writable, client->type != KERNEL_CLIENT,
-                 client->name, port->name);
-}
 
 typedef struct AlsaCursor {
     struct snd_seq_client_info client;
@@ -243,8 +244,9 @@ static inline int alsaClient(void *context) {
 static inline int alsaPort(void *context, BtrcMidiDeviceRow *row) {
     AlsaCursor *cursor = context;
     if (ioctl(alsa.fd, SNDRV_SEQ_IOCTL_QUERY_NEXT_PORT, &cursor->port) != 0) return -1;
-    if (cursor->port.capability & SNDRV_SEQ_PORT_CAP_NO_EXPORT) return 0;
-    describe(&cursor->client, &cursor->port, row);
+    if (!alsaVisible(cursor->port.capability)) return 0;
+    alsaDescribePort(row, cursor->port.addr.client, cursor->port.addr.port, cursor->port.capability,
+                     cursor->client.type != KERNEL_CLIENT, cursor->client.name, cursor->port.name);
     return 1;
 }
 
@@ -262,15 +264,9 @@ static inline int alsaLookup(int client, int port, BtrcMidiDeviceRow *row) {
     source.addr.port = (unsigned char)port;
     if (ioctl(alsa.fd, SNDRV_SEQ_IOCTL_GET_CLIENT_INFO, &owner) != 0 ||
         ioctl(alsa.fd, SNDRV_SEQ_IOCTL_GET_PORT_INFO, &source) != 0) return BTRC_MIDI_MISSING;
-    describe(&owner, &source, row);
+    alsaDescribePort(row, source.addr.client, source.addr.port, source.capability,
+                     owner.type != KERNEL_CLIENT, owner.name, source.name);
     return BTRC_MIDI_OK;
-}
-
-static inline int alsaCreate(const char *name, int input, int shared) {
-    unsigned capability = input ? SNDRV_SEQ_PORT_CAP_WRITE : SNDRV_SEQ_PORT_CAP_READ;
-    if (shared) capability |= input ? SNDRV_SEQ_PORT_CAP_SUBS_WRITE : SNDRV_SEQ_PORT_CAP_SUBS_READ;
-    else capability |= SNDRV_SEQ_PORT_CAP_NO_EXPORT;
-    return createPort(name, capability);
 }
 
 static inline int alsaSubscribe(int client, int source, int port) {
@@ -281,22 +277,6 @@ static inline int alsaSubscribe(int client, int source, int port) {
     link.dest.port = (unsigned char)port;
     if (ioctl(alsa.fd, SNDRV_SEQ_IOCTL_SUBSCRIBE_PORT, &link) == 0) return BTRC_MIDI_OK;
     return errno == EPERM || errno == EACCES ? BTRC_MIDI_DENIED : errno == EBUSY ? BTRC_MIDI_BUSY : BTRC_MIDI_FAILED;
-}
-
-int btrcPlatformMidiInputOpen(struct BtrcMidiInputStorage *input, const char *id) {
-    return midiPortOpen(id, 1, input, &input->row, &input->platform, 0);
-}
-
-void btrcPlatformMidiInputClose(struct BtrcMidiInputStorage *input) {
-    midiPortClose(&input->platform, 1);
-}
-
-int btrcPlatformMidiOutputOpen(struct BtrcMidiOutputStorage *output, const char *id) {
-    return midiPortOpen(id, 0, output, &output->row, &output->platform, sizeof(AlsaOutput));
-}
-
-void btrcPlatformMidiOutputClose(struct BtrcMidiOutputStorage *output) {
-    midiPortClose(&output->platform, 0);
 }
 
 static inline int alsaWrite(const unsigned char *wire, size_t length) {
@@ -339,9 +319,4 @@ static inline int alsaEncode(void *output, const AlsaMessage *message, const uns
     }
     memcpy(wire, &event, sizeof event);
     return alsaSendWire(wire, sizeof event + length);
-}
-
-int btrcPlatformMidiOutputSend(struct BtrcMidiOutputStorage *output, const BtrcMidiRecord *records, unsigned count,
-                               int flush) {
-    return midiPortSend(output->platform, records, count, flush);
 }

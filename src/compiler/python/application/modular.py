@@ -5832,6 +5832,7 @@ class ModularCompiler:
                     None,
                     source.native_plan.target,
                     verification_runner=ForkedVerificationChecks(options.module_jobs, profile),
+                    unsafe=options.unsafe,
                     prune_stdlib=options.dce and not options.stdlib_strict and not own_is_stdlib,
                     report_ui_escapes=options.report_ui_escapes,
                     warn_unmarked_blocking=options.warn_unmarked_blocking,

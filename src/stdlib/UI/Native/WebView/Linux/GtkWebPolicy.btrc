@@ -80,18 +80,23 @@ int pollWeb(int active) {
 
 @noThrow
 void clearWebStrings(struct WebStrings* list) {
-	for (unsigned int i = 0; i < list->count; i++) { g_free(list->items[i]); }
+	Span<char*> items = Span(list->items, (size_t)list->count);
+	for (size_t i = 0; i < items.length; i++) { g_free(items.getOr(i, null)); }
 	list->count = 0;
 }
 
 @noThrow
 void appendWebString(struct WebStrings* list, const char* text) {
+	if (text == null) { return; }
 	if (list->count == list->capacity) {
+		if (list->count > 2147483647u) { return; }
 		list->capacity = list->count == 0u ? 4u : list->count * 2u;
 		list->items = (char**)g_realloc_n(list->items, (size_t)list->capacity, sizeof(char*));
 	}
-	list->items[list->count] = g_strdup(text);
-	list->count++;
+	Span<char*> items = Span(list->items, (size_t)list->capacity);
+	char* copy = g_strdup(text);
+	if (items.trySet((size_t)list->count, copy)) { list->count++; }
+	else { g_free(copy); }
 }
 
 @noThrow
@@ -326,9 +331,10 @@ const char* btrcGtkWebType(const char* path) {
 @noThrow
 char* btrcGtkWebPolicy(const struct BtrcGtkWeb* web) {
 	void* policy = g_string_new("default-src app://bundle 'unsafe-inline' 'unsafe-eval' data: blob:");
-	for (unsigned int index = 0; index < web->origins.count; index++) {
+	Span<char*> origins = Span(web->origins.items, (size_t)web->origins.count);
+	for (size_t index = 0; index < origins.length; index++) {
 		g_string_append(policy, " ");
-		g_string_append(policy, web->origins.items[index]);
+		g_string_append(policy, origins.getOr(index, null));
 	}
 	return g_string_free(policy, false);
 }
@@ -336,8 +342,9 @@ char* btrcGtkWebPolicy(const struct BtrcGtkWeb* web) {
 @noThrow
 bool btrcGtkWebReaches(const struct BtrcGtkWeb* web, const char* uri) {
 	if (g_str_has_prefix(uri, "app://bundle/") != 0 || strcmp(uri, "about:blank") == 0) { return true; }
-	for (unsigned int index = 0; index < web->origins.count; index++) {
-		const char* origin = web->origins.items[index];
+	Span<char*> origins = Span(web->origins.items, (size_t)web->origins.count);
+	for (size_t index = 0; index < origins.length; index++) {
+		const char* origin = origins.getOr(index, null);
 		if (g_str_has_prefix(uri, origin) == 0) { continue; }
 		char delimiter = uri[strlen(origin)];
 		if (delimiter == '/' || delimiter == 0) { return true; }
@@ -386,8 +393,9 @@ void postWebMessage(struct BtrcGtkWeb* web, const char* json) {
 @noThrow
 void finishWebLoad(struct BtrcGtkWeb* web) {
 	web->loaded = true;
-	for (unsigned int index = 0; index < web->waiting.count; index++) {
-		postWebMessage(web, web->waiting.items[index]);
+	Span<char*> waiting = Span(web->waiting.items, (size_t)web->waiting.count);
+	for (size_t index = 0; index < waiting.length; index++) {
+		postWebMessage(web, waiting.getOr(index, null));
 	}
 	clearWebStrings(&web->waiting);
 	gtk_widget_queue_draw(web->view);
@@ -560,4 +568,182 @@ void btrcGtkWebHostText(void* state, const char* utf8) {
 void btrcGtkWebHostFocus(void* state, bool focused) {
 	struct BtrcGtkWeb* web = (struct BtrcGtkWeb*)state;
 	if (web != null && focused && web->loaded) { requestWebSnapshot(web); }
+}
+
+@noThrow
+struct WebModifiers webModifiers(unsigned int mask) {
+	struct WebModifiers keys = {
+		.shift = (mask & BTRC_SHIM_MOD_SHIFT) != 0,
+		.control = (mask & BTRC_SHIM_MOD_CTRL) != 0,
+		.alt = (mask & BTRC_SHIM_MOD_ALT) != 0,
+		.meta = (mask & BTRC_SHIM_MOD_GUI) != 0,
+	};
+	return keys;
+}
+
+@noThrow
+void btrcGtkWebHostPointer(void* state, unsigned int type, double x, double y, unsigned int button, unsigned int modifiers) {
+	struct WebModifiers keys = webModifiers(modifiers);
+	webPointer((struct BtrcGtkWeb*)state, type == BTRC_SHIM_EVENT_MOUSE_BUTTON_DOWN, type == BTRC_SHIM_EVENT_MOUSE_BUTTON_UP,
+	           type == BTRC_SHIM_EVENT_MOUSE_MOTION, x, y, button, &keys);
+}
+
+@noThrow
+void btrcGtkWebHostScroll(void* state, double x, double y, double dx, double dy, bool precise, unsigned int modifiers) {
+	struct WebModifiers keys = webModifiers(modifiers);
+	webScroll((struct BtrcGtkWeb*)state, x, y, dx, dy, precise, &keys);
+}
+
+@noThrow
+const char* btrcGtkWebKeyName(unsigned int key) {
+	switch (key) {
+	case BTRC_SHIM_KEY_ESCAPE: return "Escape";
+	case BTRC_SHIM_KEY_RETURN: return "Enter";
+	case BTRC_SHIM_KEY_KP_ENTER: return "Enter";
+	case BTRC_SHIM_KEY_SPACE: return " ";
+	case BTRC_SHIM_KEY_LEFT: return "ArrowLeft";
+	case BTRC_SHIM_KEY_RIGHT: return "ArrowRight";
+	case BTRC_SHIM_KEY_UP: return "ArrowUp";
+	case BTRC_SHIM_KEY_DOWN: return "ArrowDown";
+	case BTRC_SHIM_KEY_TAB: return "Tab";
+	case BTRC_SHIM_KEY_BACKSPACE: return "Backspace";
+	case BTRC_SHIM_KEY_DELETE: return "Delete";
+	case BTRC_SHIM_KEY_HOME: return "Home";
+	case BTRC_SHIM_KEY_END: return "End";
+	}
+	return null;
+}
+
+@noThrow
+void btrcGtkWebHostKey(void* state, unsigned int type, unsigned int key, unsigned int scancode, unsigned int modifiers, bool repeat) {
+	struct WebModifiers keys = webModifiers(modifiers);
+	webKey((struct BtrcGtkWeb*)state, type == BTRC_SHIM_EVENT_KEY_DOWN, btrcGtkWebKeyName(key), scancode, &keys, repeat);
+}
+
+@noThrow void webkit_policy_decision_use(void* decision);
+@noThrow void webkit_policy_decision_ignore(void* decision);
+@noThrow void* gtk_uri_launcher_new(const char* uri);
+@noThrow void* gtk_widget_get_root(void* widget);
+@noThrow bool GTK_IS_WINDOW(void* widget);
+@noThrow void* GTK_WINDOW(void* widget);
+@noThrow void gtk_uri_launcher_launch(void* launcher, void* parent, void* cancel, void* callback, void* data);
+@noThrow void reportWebNavigation(struct BtrcGtkWeb* web, const char* uri, bool allowed, bool external);
+@noThrow char* jsc_value_to_string(void* value);
+@noThrow void btrcShimExternalPushText(void* control, unsigned int event, int data, const char* text);
+
+// Never open a second embedded window. Only a direct link gesture can
+// send a refused navigation to the system browser.
+@noThrow
+bool decideWebNavigation(struct BtrcGtkWeb* web, void* decision, const char* uri, bool newWindow, bool clicked, bool gesture) {
+	if (web->destroyed) { return false; }
+	bool allowed = !newWindow && btrcGtkWebReaches(web, uri);
+	bool external = !allowed && webExternalLink(uri, clicked, gesture);
+	if (allowed) {
+		webkit_policy_decision_use(decision);
+	} else {
+		webkit_policy_decision_ignore(decision);
+		if (external) {
+			void* launcher = gtk_uri_launcher_new(uri);
+			void* root = gtk_widget_get_root(web->view);
+			void* parent = GTK_IS_WINDOW(root) ? GTK_WINDOW(root) : null;
+			gtk_uri_launcher_launch(launcher, parent, null, null, null);
+			g_object_unref(launcher);
+		}
+	}
+	reportWebNavigation(web, uri, allowed, external);
+	return true;
+}
+
+enum { WEB_LOAD_START, WEB_LOAD_COMMIT, WEB_LOAD_FINISH };
+
+@noThrow
+void webLoadChanged(struct BtrcGtkWeb* web, int stage) {
+	if (web->destroyed) { return; }
+	if (stage == WEB_LOAD_START) { web->loaded = false; }
+	if (stage == WEB_LOAD_COMMIT) { gtk_widget_queue_draw(web->view); }
+	if (stage == WEB_LOAD_FINISH) { finishWebLoad(web); }
+}
+
+@noThrow
+void receiveWebMessage(struct BtrcGtkWeb* web, void* value) {
+	if (web->destroyed) { return; }
+	char* json = jsc_value_to_string(value);
+	btrcShimExternalPushText(web->control, BTRC_SHIM_EVENT_CONTROL_WEB_MESSAGE, 0, json);
+	g_free(json);
+}
+
+@noThrow struct BtrcGtkWeb* allocateWeb();
+@noThrow void* createWebControl(unsigned int id, struct BtrcGtkWeb* web);
+@noThrow void createWebView(struct BtrcGtkWeb* web);
+@noThrow void connectWebHost(struct BtrcGtkWeb* web);
+@noThrow void connectWebView(struct BtrcGtkWeb* web);
+@noThrow void* g_cancellable_new();
+@noThrow void* g_object_ref_sink(void* object);
+@noThrow void g_signal_handlers_disconnect_by_data(void* object, struct BtrcGtkWeb* web);
+@noThrow bool btrcShimExternalAdoptWidget(void* control, void* widget);
+@noThrow void* gtk_window_new();
+@noThrow void gtk_window_destroy(void* window);
+@noThrow void gtk_window_set_decorated(void* window, bool decorated);
+@noThrow void gtk_window_set_resizable(void* window, bool resizable);
+@noThrow void gtk_widget_set_opacity(void* widget, double opacity);
+@noThrow void gtk_widget_set_can_target(void* widget, bool target);
+@noThrow void gtk_widget_set_focusable(void* widget, bool focusable);
+@noThrow void gtk_window_set_child(void* window, void* child);
+@noThrow void gtk_widget_set_visible(void* widget, bool visible);
+
+@noThrow
+void destroyWeb(struct BtrcGtkWeb* web, int* active) {
+	if (!stopWeb(web, active)) { return; }
+	if (web->manager != null) { g_signal_handlers_disconnect_by_data(web->manager, web); }
+	if (web->view != null) { g_signal_handlers_disconnect_by_data(web->view, web); }
+	if (web->window != null) {
+		g_signal_handlers_disconnect_by_data(web->window, web);
+		gtk_window_destroy(GTK_WINDOW(web->window));
+		web->window = null;
+	}
+	// An adopted view belongs to the toolkit.
+	web->view = null;
+	btrcGtkWebUnref(web);
+}
+
+// GTK skips snapshot and frame-clock updates at zero opacity. A backing
+// window must stay mapped while the visible toolkit owns focus and input.
+@noThrow
+void hostWebSnapshots(struct BtrcGtkWeb* web) {
+	web->window = gtk_window_new();
+	void* host = GTK_WINDOW(web->window);
+	gtk_window_set_decorated(host, false);
+	gtk_window_set_resizable(host, true);
+	gtk_window_set_default_size(host, web->placedWidth, web->placedHeight);
+	gtk_widget_set_opacity(web->window, 0.005);
+	gtk_widget_set_can_target(web->window, false);
+	gtk_widget_set_focusable(web->window, false);
+	gtk_window_set_child(host, web->view);
+	connectWebHost(web);
+	gtk_widget_set_visible(web->window, true);
+	btrcGtkWebClearInputRegion(web->window);
+}
+
+@noThrow
+void* createWeb(unsigned int id, int* active) {
+	struct BtrcGtkWeb* web = allocateWeb();
+	// The external control and the app scheme handler each own a reference.
+	// The handler may outlive the control when GTK adopts the view.
+	web->refs = 2;
+	web->snapshotCancel = g_cancellable_new();
+	createWebView(web);
+	web->placedWidth = 320;
+	web->placedHeight = 240;
+	web->control = createWebControl(id, web);
+	(*active)++;
+	if (web->control == null) {
+		g_object_ref_sink(web->view);
+		g_object_unref(web->view);
+		web->view = null;
+		destroyWeb(web, active);
+		return null;
+	}
+	if (!btrcShimExternalAdoptWidget(web->control, web->view)) { hostWebSnapshots(web); }
+	connectWebView(web);
+	return web->control;
 }

@@ -4,14 +4,57 @@
 #include <stdbool.h>
 #include <limits.h>
 
-typedef struct UiaPick UiaPick;
-typedef struct UiaChanges UiaChanges;
-typedef struct UiaIndex UiaIndex;
-typedef struct UiaKey UiaKey;
-typedef struct UiaBox UiaBox;
+#ifndef BTRC_FWD_ImeRect
+#define BTRC_FWD_ImeRect
 typedef struct ImeRect ImeRect;
+#endif
+#ifndef BTRC_FWD_UiaPick
+#define BTRC_FWD_UiaPick
+typedef struct UiaPick UiaPick;
+#endif
+#ifndef BTRC_FWD_UiaChanges
+#define BTRC_FWD_UiaChanges
+typedef struct UiaChanges UiaChanges;
+#endif
+#ifndef BTRC_FWD_UiaTarget
+#define BTRC_FWD_UiaTarget
 typedef struct UiaTarget UiaTarget;
+#endif
+#ifndef BTRC_FWD_UiaIndex
+#define BTRC_FWD_UiaIndex
+typedef struct UiaIndex UiaIndex;
+#endif
+#ifndef BTRC_FWD_UiaKey
+#define BTRC_FWD_UiaKey
+typedef struct UiaKey UiaKey;
+#endif
+#ifndef BTRC_FWD_UiaBox
+#define BTRC_FWD_UiaBox
+typedef struct UiaBox UiaBox;
+#endif
+#ifndef BTRC_FWD_UiaProperty
+#define BTRC_FWD_UiaProperty
 typedef struct UiaProperty UiaProperty;
+#endif
+#ifndef BTRC_FWD_btrc_Span_BtrcShimAccessible
+#define BTRC_FWD_btrc_Span_BtrcShimAccessible
+typedef struct btrc_Span_BtrcShimAccessible btrc_Span_BtrcShimAccessible;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0
+typedef struct btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0;
+#endif
+
+enum {
+    UIA_PICK_NONE,
+    UIA_PICK_NODE,
+    UIA_PICK_ROOT,
+    UIA_PICK_GONE
+};
 
 enum {
     UIA_WALK_PARENT = 0,
@@ -71,10 +114,41 @@ enum {
     IME_COMPOSITION = 0x010f
 };
 
+#ifndef BTRC_DECL_btrc_Span_BtrcShimAccessible
+#define BTRC_DECL_btrc_Span_BtrcShimAccessible
+struct btrc_Span_BtrcShimAccessible {
+    BtrcShimAccessible* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0
+struct btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 {
+    uint16_t* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0 {
+    const uint16_t* data;
+    size_t length;
+};
+#endif
+
+struct ImeRect {
+    int left;
+    int top;
+    int right;
+    int bottom;
+};
+
 struct UiaPick {
-    BtrcShimAccessibleView* view;
-    BtrcShimAccessible* element;
-    bool root;
+    int kind;
+    unsigned int view;
+    long long key;
 };
 
 struct UiaChanges {
@@ -84,6 +158,13 @@ struct UiaChanges {
     bool name;
     int oldToggle;
     int newToggle;
+};
+
+struct UiaTarget {
+    BtrcShimWindow* window;
+    BtrcShimAccessibleView* view;
+    BtrcShimAccessible* element;
+    bool available;
 };
 
 struct UiaIndex {
@@ -104,78 +185,131 @@ struct UiaBox {
     double height;
 };
 
-struct ImeRect {
-    int left;
-    int top;
-    int right;
-    int bottom;
-};
-
-struct UiaTarget {
-    BtrcShimWindow* window;
-    BtrcShimAccessibleView* view;
-    BtrcShimAccessible* element;
-    bool available;
-};
-
 struct UiaProperty {
     int kind;
     int number;
     const char* text;
 };
 
-static inline UiaPick uia_navigate(BtrcShimWindow* window, BtrcShimAccessibleView* first, BtrcShimAccessibleView* source, BtrcShimAccessible* element, int direction);
+static inline UiaTarget uiaResolve(void* handle, bool root, unsigned int id, long long key);
+static inline int uiaAvailablePattern(UiaTarget target);
+static inline UiaPick uiaPickNode(unsigned int view, long long key);
+static inline UiaPick uiaNavigate(UiaTarget target, int direction);
 static inline bool uia_focused(const BtrcShimAccessible* element);
-static inline UiaPick uia_find(BtrcShimWindow* window, BtrcShimAccessibleView* first, bool focus, double x, double y);
 static inline uint32_t uia_hash(long long key);
 static inline void uia_index(UiaIndex* table, BtrcShimAccessibleView* view, int count);
 static inline int uia_previous(UiaIndex* table, BtrcShimAccessibleView* view, int index, int count);
 static inline void uia_publish(BtrcShimWindow* window, BtrcShimAccessibleView* view, bool removed, int togglePattern, int rangePattern);
 static inline UiaKey uia_split_key(long long key);
-static inline UiaBox uia_screen(double scale, int x, int y, double left, double top, double width, double height);
-static inline UiaBox uia_local(double scale, int x, int y, double left, double top, double width, double height);
+static inline UiaBox uia_screen(void* handle, double left, double top, double width, double height);
+static inline UiaBox uia_local(void* handle, double left, double top, double width, double height);
+static inline UiaPick uiaFind(void* handle, bool focus, double x, double y);
+void btrcShimAccessibilitySpeak(BtrcShimWindow* window, const char* text, bool assertive);
+int btrcShimAccessibilityPlatformCount(BtrcShimWindow* window, BtrcShimAccessibleView* view);
+long long btrcShimAccessibilityPlatformKeyAt(BtrcShimWindow* window, BtrcShimAccessibleView* view, double x, double y);
 static inline bool uia_low_surrogate(uint16_t unit);
-static inline int uia_characters(const uint16_t* text, int caret);
-static inline int uia_units(const uint16_t* text, int characters);
-static inline bool uiaRead(void* node, const BtrcShimAccessible* element, int count, BtrcShimExposed* out);
-static inline ImeRect imeArea(double scale, int x, int y, int width, int height);
-static inline double imeComponent(int component, int x, int y, int left, int top, int right, int bottom);
+static inline int uia_characters(btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0 text, int caret);
+static inline bool uiaRead(void* handle, void* node, const BtrcShimAccessible* element, int count, BtrcShimExposed* out);
+static inline void btrcWinImePlace(BtrcShimWindow* window);
+void btrcShimWindowSetTextInputArea(BtrcShimWindow* window, int x, int y, int width, int height);
+double btrcShimWindowTextInputCaret(BtrcShimWindow* window, int component);
 static inline void imePush(BtrcShimWindow* window, bool editing, int offset, const char* text);
 static inline void imeEnd(BtrcShimWindow* window);
-static inline void imeText(BtrcShimWindow* window, const uint16_t* text, bool result, int caret);
+static inline void imeText(BtrcShimWindow* window, const uint16_t* text, bool result, int offset);
 static inline bool imeDeliver(BtrcShimWindow* window, const char* text, bool result, int start);
 static inline void imeReadText(BtrcShimWindow* window, void* context, bool result, bool cursor);
 static inline void imeUpdate(BtrcShimWindow* window, void* context, bool result, bool composition, bool cursor);
-static inline UiaTarget uiaResolve(void* handle, bool root, unsigned int id, long long key);
 static inline bool uiaEnabled(const BtrcShimAccessible* element);
 static inline UiaProperty uiaProperty(const BtrcShimAccessible* element, int property);
 static inline int uiaRequest(UiaTarget target, int request, double value);
-static inline bool uiaPushAction(BtrcShimWindow* window, unsigned int view, long long key, int action);
-static inline bool uiaReadAt(BtrcShimWindow* window, BtrcShimAccessibleView* view, int index, BtrcShimExposed* out);
-static inline bool uiaPerform(BtrcShimWindow* window, BtrcShimAccessibleView* view, int index, int action);
-static inline void imeClear(BtrcShimWindow* window);
+bool btrcShimAccessibilityPushAction(BtrcShimWindow* window, unsigned int view, long long key, int action);
+bool btrcShimAccessibilityPlatformRead(BtrcShimWindow* window, BtrcShimAccessibleView* view, int index, BtrcShimExposed* out);
+bool btrcShimAccessibilityPlatformPerform(BtrcShimWindow* window, BtrcShimAccessibleView* view, int index, int action);
+void btrcShimWindowClearComposition(BtrcShimWindow* window);
 static inline void imeActive(BtrcShimWindow* window, bool active);
+void btrcShimWindowStartTextInput(BtrcShimWindow* window);
+void btrcShimWindowStopTextInput(BtrcShimWindow* window);
+bool btrcShimWindowTextInputActive(BtrcShimWindow* window);
 static inline bool imeMessage(BtrcShimWindow* window, unsigned int message, bool result, bool composition, bool cursor);
-static inline bool imeCommand(BtrcShimWindow* window, const char* name);
-static inline bool imeDeliverKey(BtrcShimWindow* window, const char* characters, int keyCode);
+bool btrcShimWindowDeliverText(BtrcShimWindow* window, const char* text);
+bool btrcShimWindowDeliverComposition(BtrcShimWindow* window, const char* text, int start, int length);
+bool btrcShimWindowDeliverCommand(BtrcShimWindow* window, const char* name);
+bool btrcShimWindowDeliverKey(BtrcShimWindow* window, const char* characters, int keyCode);
 
-static inline UiaPick uia_navigate(BtrcShimWindow* window, BtrcShimAccessibleView* first, BtrcShimAccessibleView* source, BtrcShimAccessible* element, int direction) {
+static inline UiaTarget uiaResolve(void* handle, bool root, unsigned int id, long long key) {
+    UiaTarget target = (UiaTarget){0};
+    BtrcShimWindow* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = btrcWinWindowOf(handle)));
+    (void)((target.window = __btrc_call_result_1));
+    if (target.window == NULL) {
+        return target;
+    }
+    if (root) {
+        (void)((target.available = true));
+        return target;
+    }
+    BtrcShimAccessibleView* __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = btrcShimAccessibleViewOf(target.window, id)));
+    (void)((target.view = __btrc_call_result_2));
+    if (target.view != NULL) {
+        BtrcShimAccessible* __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = btrcShimAccessibleNode(target.view, key)));
+        (void)((target.element = __btrc_call_result_3));
+    }
+    (void)((target.available = (target.element != NULL)));
+    return target;
+}
+
+static inline int uiaAvailablePattern(UiaTarget target) {
+    if (!target.available) {
+        return (-1);
+    }
+    int __btrc_cond_value_1;
+    if (target.element == NULL) {
+        __btrc_cond_value_1 = 0;
+    } else {
+        int __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = btrcUiaPatternFor(target.element->role)));
+        __btrc_cond_value_1 = __btrc_call_result_2;
+    }
+    return __btrc_cond_value_1;
+}
+
+static inline UiaPick uiaPickNode(unsigned int view, long long key) {
     UiaPick pick = (UiaPick){0};
+    (void)((pick.kind = UIA_PICK_NODE));
+    (void)((pick.view = view));
+    (void)((pick.key = key));
+    return pick;
+}
+
+static inline UiaPick uiaNavigate(UiaTarget target, int direction) {
+    UiaPick pick = (UiaPick){0};
+    if (!target.available) {
+        (void)((pick.kind = UIA_PICK_GONE));
+        return pick;
+    }
+    BtrcShimAccessible* element = target.element;
     bool children = ((direction == UIA_WALK_FIRST) || (direction == UIA_WALK_LAST));
     if ((element == NULL) && (!children)) {
         return pick;
     }
     long long parent = ((element == NULL) ? (-1LL) : element->parent);
     if (direction == UIA_WALK_PARENT) {
-        if (parent >= 0LL) {
-            BtrcShimAccessible* __btrc_call_result_1;
-            (void)((__btrc_call_result_1 = btrcShimAccessibleNode(source, parent)));
-            (void)((pick.element = __btrc_call_result_1));
+        bool __btrc_cond_value_2;
+        __btrc_cond_value_2 = (!(!(parent >= 0LL)));
+        if (__btrc_cond_value_2) {
+            BtrcShimAccessible* __btrc_call_result_3;
+            (void)((__btrc_call_result_3 = btrcShimAccessibleNode(target.view, parent)));
+            __btrc_cond_value_2 = (!(!(__btrc_call_result_3 != NULL)));
         }
-        (void)((pick.root = (pick.element == NULL)));
-        if (!pick.root) {
-            (void)((pick.view = source));
+        if (__btrc_cond_value_2) {
+            UiaPick __btrc_call_result_1;
+            (void)((__btrc_call_result_1 = uiaPickNode(target.view->view, parent)));
+            return __btrc_call_result_1;
         }
+        (void)((pick.kind = UIA_PICK_ROOT));
+        (void)((pick.key = (-1LL)));
         return pick;
     }
     if (children && (element != NULL)) {
@@ -183,14 +317,22 @@ static inline UiaPick uia_navigate(BtrcShimWindow* window, BtrcShimAccessibleVie
     }
     bool local = (parent >= 0LL);
     bool after = false;
-    BtrcShimAccessibleView* view = (local ? source : first);
+    BtrcShimAccessibleView* __btrc_cond_value_4;
+    if (local) {
+        __btrc_cond_value_4 = target.view;
+    } else {
+        BtrcShimAccessibleView* __btrc_call_result_5;
+        (void)((__btrc_call_result_5 = btrcShimAccessibleViews(target.window)));
+        __btrc_cond_value_4 = __btrc_call_result_5;
+    }
+    BtrcShimAccessibleView* view = __btrc_cond_value_4;
     while (view != NULL) {
-        int count = ((((const void*)view->window) == ((const void*)window)) ? view->count : 0);
-        {
-            int i = 0;
-            for (; (i < count); ((void)(i++))) {
-                BtrcShimAccessible* candidate = (&view->nodes[i]);
-                if (((const void*)candidate) == ((const void*)element)) {
+        if ((((const void*)view->window) == ((const void*)target.window)) && (view->count > 0)) {
+            btrc_Span_BtrcShimAccessible __span_6 = (btrc_Span_BtrcShimAccessible){.data = view->nodes, .length = ((size_t)view->count)};
+            for (size_t __i_7 = 0; (__i_7 < __span_6.length); (__i_7++)) {
+                BtrcShimAccessible candidate = __span_6.data[__i_7];
+                (void)(candidate);
+                if (((((const void*)view) == ((const void*)target.view)) && (element != NULL)) && (candidate.key == element->key)) {
                     if (direction == UIA_WALK_PREVIOUS) {
                         return pick;
                     }
@@ -200,11 +342,12 @@ static inline UiaPick uia_navigate(BtrcShimWindow* window, BtrcShimAccessibleVie
                 if ((direction == UIA_WALK_NEXT) && (!after)) {
                     continue;
                 }
-                if (local ? (candidate->parent != parent) : (candidate->parent >= 0LL)) {
+                if (local ? (candidate.parent != parent) : (candidate.parent >= 0LL)) {
                     continue;
                 }
-                (void)((pick.view = view));
-                (void)((pick.element = candidate));
+                UiaPick __btrc_call_result_8;
+                (void)((__btrc_call_result_8 = uiaPickNode(view->view, candidate.key)));
+                (void)((pick = __btrc_call_result_8));
                 if ((direction == UIA_WALK_FIRST) || (direction == UIA_WALK_NEXT)) {
                     return pick;
                 }
@@ -217,40 +360,6 @@ static inline UiaPick uia_navigate(BtrcShimWindow* window, BtrcShimAccessibleVie
 
 static inline bool uia_focused(const BtrcShimAccessible* element) {
     return (((unsigned int)(element->state & ((unsigned int)BTRC_SHIM_ACCESSIBLE_FOCUSED))) != ((unsigned int)0u));
-}
-
-static inline UiaPick uia_find(BtrcShimWindow* window, BtrcShimAccessibleView* first, bool focus, double x, double y) {
-    UiaPick pick = (UiaPick){0};
-    {
-        BtrcShimAccessibleView* view = first;
-        for (; (view != NULL); ((void)(view = view->next))) {
-            if (((const void*)view->window) != ((const void*)window)) {
-                continue;
-            }
-            if (focus) {
-                {
-                    int i = 0;
-                    for (; (i < view->count); ((void)(i++))) {
-                        bool __btrc_call_result_1;
-                        (void)((__btrc_call_result_1 = uia_focused((&view->nodes[i]))));
-                        if (__btrc_call_result_1) {
-                            (void)((pick.element = (&view->nodes[i])));
-                            break;
-                        }
-                    }
-                }
-            } else {
-                BtrcShimAccessible* __btrc_call_result_2;
-                (void)((__btrc_call_result_2 = btrcShimAccessibleHit(view, x, y)));
-                (void)((pick.element = __btrc_call_result_2));
-            }
-            if (pick.element != NULL) {
-                (void)((pick.view = view));
-                break;
-            }
-        }
-    }
-    return pick;
 }
 
 static inline uint32_t uia_hash(long long key) {
@@ -432,7 +541,11 @@ static inline UiaKey uia_split_key(long long key) {
     return pair;
 }
 
-static inline UiaBox uia_screen(double scale, int x, int y, double left, double top, double width, double height) {
+static inline UiaBox uia_screen(void* handle, double left, double top, double width, double height) {
+    int x = 0;
+    int y = 0;
+    (void)(uiaOrigin(handle, (&x), (&y)));
+    double scale = btrcWinScale(handle);
     UiaBox box = (UiaBox){0};
     (void)((box.left = (((double)x) + (left * scale))));
     (void)((box.top = (((double)y) + (top * scale))));
@@ -441,7 +554,11 @@ static inline UiaBox uia_screen(double scale, int x, int y, double left, double 
     return box;
 }
 
-static inline UiaBox uia_local(double scale, int x, int y, double left, double top, double width, double height) {
+static inline UiaBox uia_local(void* handle, double left, double top, double width, double height) {
+    int x = 0;
+    int y = 0;
+    (void)(uiaOrigin(handle, (&x), (&y)));
+    double scale = btrcWinScale(handle);
     UiaBox box = (UiaBox){0};
     (void)((box.left = ((left - ((double)x)) / scale)));
     (void)((box.top = ((top - ((double)y)) / scale)));
@@ -450,18 +567,105 @@ static inline UiaBox uia_local(double scale, int x, int y, double left, double t
     return box;
 }
 
+static inline UiaPick uiaFind(void* handle, bool focus, double x, double y) {
+    UiaPick pick = (UiaPick){0};
+    BtrcShimWindow* window = btrcWinWindowOf(handle);
+    if (window == NULL) {
+        if (!focus) {
+            (void)((pick.kind = UIA_PICK_GONE));
+        }
+        return pick;
+    }
+    UiaBox point = (UiaBox){0};
+    if (!focus) {
+        UiaBox __btrc_call_result_1;
+        (void)((__btrc_call_result_1 = uia_local(handle, x, y, 0.0, 0.0)));
+        (void)((point = __btrc_call_result_1));
+    }
+    {
+        BtrcShimAccessibleView* view = btrcShimAccessibleViews(window);
+        for (; (view != NULL); ((void)(view = view->next))) {
+            if ((((const void*)view->window) != ((const void*)window)) || (view->count <= 0)) {
+                continue;
+            }
+            if (focus) {
+                btrc_Span_BtrcShimAccessible __span_2 = (btrc_Span_BtrcShimAccessible){.data = view->nodes, .length = ((size_t)view->count)};
+                for (size_t __i_3 = 0; (__i_3 < __span_2.length); (__i_3++)) {
+                    BtrcShimAccessible node = __span_2.data[__i_3];
+                    (void)(node);
+                    bool __btrc_call_result_5;
+                    (void)((__btrc_call_result_5 = uia_focused((&node))));
+                    if (__btrc_call_result_5) {
+                        UiaPick __btrc_call_result_4;
+                        (void)((__btrc_call_result_4 = uiaPickNode(view->view, node.key)));
+                        return __btrc_call_result_4;
+                    }
+                }
+            } else {
+                BtrcShimAccessible* hit = btrcShimAccessibleHit(view, point.left, point.top);
+                if (hit != NULL) {
+                    UiaPick __btrc_call_result_6;
+                    (void)((__btrc_call_result_6 = uiaPickNode(view->view, hit->key)));
+                    return __btrc_call_result_6;
+                }
+            }
+        }
+    }
+    return pick;
+}
+
+void btrcShimAccessibilitySpeak(BtrcShimWindow* window, const char* text, bool assertive) {
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = UiaClientsAreListening()));
+    if (__btrc_call_result_1 == 0) {
+        return;
+    }
+    void* root = btrcUiaMake(window->handle, true, 0U, (-1LL));
+    if (root == NULL) {
+        return;
+    }
+    (void)(uiaNotify(root, text, assertive));
+    (void)(btrcUiaRelease(root));
+    return;
+}
+
+int btrcShimAccessibilityPlatformCount(BtrcShimWindow* window, BtrcShimAccessibleView* view) {
+    (void)(((void)window));
+    return view->count;
+}
+
+long long btrcShimAccessibilityPlatformKeyAt(BtrcShimWindow* window, BtrcShimAccessibleView* view, double x, double y) {
+    void* root = btrcUiaMake(window->handle, true, 0U, (-1LL));
+    if (root == NULL) {
+        return (-1LL);
+    }
+    UiaBox screen = uia_screen(window->handle, x, y, 0.0, 0.0);
+    unsigned int hitView = 0U;
+    long long key = (-1LL);
+    bool found = uiaHitAt(root, (screen.left + 0.5), (screen.top + 0.5), (&hitView), (&key));
+    (void)(btrcUiaRelease(root));
+    return ((found && (hitView == view->view)) ? key : (-1LL));
+}
+
 static inline bool uia_low_surrogate(uint16_t unit) {
     return ((((unsigned int)unit) >= ((unsigned int)0xdc00)) && (((unsigned int)unit) <= ((unsigned int)0xdfff)));
 }
 
-static inline int uia_characters(const uint16_t* text, int caret) {
+static inline int uia_characters(btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0 text, int caret) {
     int count = 0;
     {
-        int i = 0;
-        for (; ((i < caret) && (((unsigned int)text[i]) != ((unsigned int)0))); ((void)(i++))) {
-            bool __btrc_call_result_1;
-            (void)((__btrc_call_result_1 = uia_low_surrogate(text[i])));
-            if (!__btrc_call_result_1) {
+        size_t i = 0;
+        for (; ((i < text.length) && ((caret < 0) || (i < ((size_t)caret)))); ((void)(i++))) {
+            btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0 __btrc_span_1;
+            uint64_t __btrc_span_index_2;
+            uint16_t __btrc_span_fallback_3;
+            uint16_t unit = ((__btrc_span_1 = text), (__btrc_span_index_2 = i), (__btrc_span_fallback_3 = ((uint16_t)0)), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? __btrc_span_1.data[__btrc_span_index_2] : __btrc_span_fallback_3));
+            if (((unsigned int)unit) == ((unsigned int)0)) {
+                break;
+            }
+            bool __btrc_call_result_4;
+            (void)((__btrc_call_result_4 = uia_low_surrogate(unit)));
+            if (!__btrc_call_result_4) {
                 (void)((count++));
             }
         }
@@ -469,29 +673,7 @@ static inline int uia_characters(const uint16_t* text, int caret) {
     return count;
 }
 
-static inline int uia_units(const uint16_t* text, int characters) {
-    int units = 0;
-    {
-        int i = 0;
-        for (; ((((unsigned int)text[units]) != ((unsigned int)0)) && (i < characters)); ((void)(i++))) {
-            uint16_t unit = text[units];
-            (void)((units++));
-            bool __btrc_cond_value_1;
-            __btrc_cond_value_1 = (!(!((((unsigned int)unit) >= ((unsigned int)0xd800)) && (((unsigned int)unit) <= ((unsigned int)0xdbff)))));
-            if (__btrc_cond_value_1) {
-                bool __btrc_call_result_2;
-                (void)((__btrc_call_result_2 = uia_low_surrogate(text[units])));
-                __btrc_cond_value_1 = (!(!__btrc_call_result_2));
-            }
-            if (__btrc_cond_value_1) {
-                (void)((units++));
-            }
-        }
-    }
-    return units;
-}
-
-static inline bool uiaRead(void* node, const BtrcShimAccessible* element, int count, BtrcShimExposed* out) {
+static inline bool uiaRead(void* handle, void* node, const BtrcShimAccessible* element, int count, BtrcShimExposed* out) {
     int type = uiaControlType(node);
     if (type < 0) {
         return false;
@@ -533,26 +715,35 @@ static inline bool uiaRead(void* node, const BtrcShimAccessible* element, int co
     if (__btrc_cond_value_12) {
         (void)(btrcShimAccessibleCopy(out->value, sizeof(out->value), element->value));
     }
-    (void)(uiaBounds(node, out));
+    UiaBox rect = (UiaBox){0};
+    bool __btrc_call_result_14;
+    (void)((__btrc_call_result_14 = uiaNativeBounds(node, (&rect))));
+    if (__btrc_call_result_14) {
+        UiaBox local = uia_local(handle, rect.left, rect.top, rect.width, rect.height);
+        (void)((out->x = local.left));
+        (void)((out->y = local.top));
+        (void)((out->width = local.width));
+        (void)((out->height = local.height));
+    }
     int depth = 0;
     void* walk = uiaParent(node);
     while (walk != NULL) {
-        bool __btrc_call_result_14;
-        (void)((__btrc_call_result_14 = uiaIsRoot(walk)));
-        if (__btrc_call_result_14) {
+        bool __btrc_call_result_15;
+        (void)((__btrc_call_result_15 = uiaIsRoot(walk)));
+        if (__btrc_call_result_15) {
             (void)(btrcUiaRelease(walk));
             break;
         }
         (void)((depth++));
-        void* __btrc_cond_value_15;
+        void* __btrc_cond_value_16;
         if (depth < count) {
-            void* __btrc_call_result_16;
-            (void)((__btrc_call_result_16 = uiaParent(walk)));
-            __btrc_cond_value_15 = __btrc_call_result_16;
+            void* __btrc_call_result_17;
+            (void)((__btrc_call_result_17 = uiaParent(walk)));
+            __btrc_cond_value_16 = __btrc_call_result_17;
         } else {
-            __btrc_cond_value_15 = NULL;
+            __btrc_cond_value_16 = NULL;
         }
-        void* parent = __btrc_cond_value_15;
+        void* parent = __btrc_cond_value_16;
         (void)(btrcUiaRelease(walk));
         (void)((walk = parent));
     }
@@ -560,26 +751,42 @@ static inline bool uiaRead(void* node, const BtrcShimAccessible* element, int co
     return true;
 }
 
-static inline ImeRect imeArea(double scale, int x, int y, int width, int height) {
-    ImeRect area = (ImeRect){0};
-    (void)((area.left = ((int)(((double)x) * scale))));
-    (void)((area.top = ((int)(((double)y) * scale))));
-    (void)((area.right = ((int)((((double)x) + ((double)width)) * scale))));
-    (void)((area.bottom = ((int)((((double)y) + ((double)height)) * scale))));
-    return area;
+static inline void btrcWinImePlace(BtrcShimWindow* window) {
+    void* context = ImmGetContext(window->handle);
+    if (context == NULL) {
+        return;
+    }
+    (void)(imePosition(context, window));
+    (void)(ImmReleaseContext(window->handle, context));
+    return;
 }
 
-static inline double imeComponent(int component, int x, int y, int left, int top, int right, int bottom) {
-    if (component == 0) {
-        return (((double)x) + ((double)left));
+void btrcShimWindowSetTextInputArea(BtrcShimWindow* window, int x, int y, int width, int height) {
+    double scale = btrcWinScale(window->handle);
+    (void)((window->textArea.left = ((int)(((double)x) * scale))));
+    (void)((window->textArea.top = ((int)(((double)y) * scale))));
+    (void)((window->textArea.right = ((int)((((double)x) + ((double)width)) * scale))));
+    (void)((window->textArea.bottom = ((int)((((double)y) + ((double)height)) * scale))));
+    if (window->textInput) {
+        (void)(btrcWinImePlace(window));
     }
-    if (component == 1) {
-        return (((double)y) + ((double)top));
-    }
+    return;
+}
+
+double btrcShimWindowTextInputCaret(BtrcShimWindow* window, int component) {
     if (component == 2) {
-        return (((double)right) - ((double)left));
+        return (((double)window->textArea.right) - ((double)window->textArea.left));
     }
-    return (((double)bottom) - ((double)top));
+    if ((component != 0) && (component != 1)) {
+        return (((double)window->textArea.bottom) - ((double)window->textArea.top));
+    }
+    int x = 0;
+    int y = 0;
+    (void)(uiaOrigin(window->handle, (&x), (&y)));
+    if (component == 0) {
+        return (((double)x) + ((double)window->textArea.left));
+    }
+    return (((double)y) + ((double)window->textArea.top));
 }
 
 static inline void imePush(BtrcShimWindow* window, bool editing, int offset, const char* text) {
@@ -600,7 +807,7 @@ static inline void imeEnd(BtrcShimWindow* window) {
     return;
 }
 
-static inline void imeText(BtrcShimWindow* window, const uint16_t* text, bool result, int caret) {
+static inline void imeText(BtrcShimWindow* window, const uint16_t* text, bool result, int offset) {
     if (result) {
         (void)(imeEnd(window));
     }
@@ -622,24 +829,7 @@ static inline void imeText(BtrcShimWindow* window, const uint16_t* text, bool re
         }
     } else {
         (void)((window->composing = (((int)narrow[0]) != ((int)0))));
-        int __btrc_cond_value_3;
-        if (caret < 0) {
-            size_t __btrc_call_result_4;
-            (void)((__btrc_call_result_4 = wcslen(text)));
-            __btrc_cond_value_3 = ((int)__btrc_call_result_4);
-        } else {
-            __btrc_cond_value_3 = caret;
-        }
-        int units = __btrc_cond_value_3;
-        BtrcShimWindow* __btrc_call_operand_5;
-        bool __btrc_call_operand_6;
-        int __btrc_call_operand_7;
-        char* __btrc_call_operand_8;
-        (void)((__btrc_call_operand_5 = window));
-        (void)((__btrc_call_operand_6 = true));
-        (void)((__btrc_call_operand_7 = uia_characters(text, units)));
-        (void)((__btrc_call_operand_8 = narrow));
-        (void)(imePush(__btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8));
+        (void)(imePush(window, true, offset, narrow));
     }
     if (((const void*)narrow) != ((const void*)(&local[0]))) {
         (void)(free(narrow));
@@ -655,16 +845,19 @@ static inline bool imeDeliver(BtrcShimWindow* window, const char* text, bool res
     if (wide == NULL) {
         return false;
     }
-    int __btrc_cond_value_1;
-    if (result) {
-        __btrc_cond_value_1 = 0;
-    } else {
-        int __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = uia_units(wide, start)));
-        __btrc_cond_value_1 = __btrc_call_result_2;
+    int offset = 0;
+    if ((!result) && (start > 0)) {
+        const uint16_t* __btrc_call_operand_1;
+        size_t __btrc_call_operand_2;
+        btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0 __btrc_call_result_3;
+        (void)((__btrc_call_operand_1 = ((const uint16_t*)wide)));
+        (void)((__btrc_call_operand_2 = wcslen(wide)));
+        (void)((__btrc_call_result_3 = (btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0){.data = __btrc_call_operand_1, .length = __btrc_call_operand_2}));
+        btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0 units = __btrc_call_result_3;
+        int count = uia_characters(units, (-1));
+        (void)((offset = ((start < count) ? start : count)));
     }
-    int caret = __btrc_cond_value_1;
-    (void)(imeText(window, wide, result, caret));
+    (void)(imeText(window, wide, result, offset));
     (void)(free(wide));
     return true;
 }
@@ -693,9 +886,11 @@ static inline void imeReadText(BtrcShimWindow* window, void* context, bool resul
     }
     int written = __btrc_cond_value_1;
     if (((written >= 0) && (written <= bytes)) && ((written & 1) == 0)) {
-        uint16_t* __btrc_storage_receiver_3;
-        int __btrc_storage_index_4;
-        (void)(((__btrc_storage_receiver_3 = text), (__btrc_storage_index_4 = (written / 2)), (__btrc_storage_receiver_3[__btrc_storage_index_4] = 0)));
+        btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 buffer = (btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0){.data = text, .length = (units + ((size_t)1))};
+        size_t length = (((size_t)written) / sizeof(uint16_t));
+        btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 __btrc_span_3;
+        size_t __btrc_span_index_4;
+        (void)(((__btrc_span_3 = buffer), (__btrc_span_index_4 = length), (((__btrc_span_3.data != NULL) && (__btrc_span_index_4 < __btrc_span_3.length)) ? ((__btrc_span_3.data[__btrc_span_index_4] = ((uint16_t)0)), true) : false)));
         int __btrc_cond_value_5;
         if (cursor) {
             int __btrc_call_result_6;
@@ -705,7 +900,20 @@ static inline void imeReadText(BtrcShimWindow* window, void* context, bool resul
             __btrc_cond_value_5 = (-1);
         }
         int caret = __btrc_cond_value_5;
-        (void)(imeText(window, text, result, caret));
+        btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0 __btrc_call_operand_7;
+        int __btrc_call_operand_8;
+        int __btrc_call_result_9;
+        int __btrc_cond_value_10;
+        if (result) {
+            __btrc_cond_value_10 = 0;
+        } else {
+            (void)((__btrc_call_operand_7 = (btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0){.data = ((const uint16_t*)text), .length = length}));
+            (void)((__btrc_call_operand_8 = caret));
+            (void)((__btrc_call_result_9 = uia_characters(__btrc_call_operand_7, __btrc_call_operand_8)));
+            __btrc_cond_value_10 = __btrc_call_result_9;
+        }
+        int offset = __btrc_cond_value_10;
+        (void)(imeText(window, text, result, offset));
     }
     if (((const void*)text) != ((const void*)(&local[0]))) {
         (void)(free(text));
@@ -721,30 +929,6 @@ static inline void imeUpdate(BtrcShimWindow* window, void* context, bool result,
         (void)(imeReadText(window, context, false, cursor));
     }
     return;
-}
-
-static inline UiaTarget uiaResolve(void* handle, bool root, unsigned int id, long long key) {
-    UiaTarget target = (UiaTarget){0};
-    BtrcShimWindow* __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = btrcWinWindowOf(handle)));
-    (void)((target.window = __btrc_call_result_1));
-    if (target.window == NULL) {
-        return target;
-    }
-    if (root) {
-        (void)((target.available = true));
-        return target;
-    }
-    BtrcShimAccessibleView* __btrc_call_result_2;
-    (void)((__btrc_call_result_2 = btrcShimAccessibleViewOf(target.window, id)));
-    (void)((target.view = __btrc_call_result_2));
-    if (target.view != NULL) {
-        BtrcShimAccessible* __btrc_call_result_3;
-        (void)((__btrc_call_result_3 = btrcShimAccessibleNode(target.view, key)));
-        (void)((target.element = __btrc_call_result_3));
-    }
-    (void)((target.available = (target.element != NULL)));
-    return target;
 }
 
 static inline bool uiaEnabled(const BtrcShimAccessible* element) {
@@ -879,7 +1063,7 @@ static inline int uiaRequest(UiaTarget target, int request, double value) {
     return (__btrc_call_result_4 ? UIA_DONE : UIA_DISABLED);
 }
 
-static inline bool uiaPushAction(BtrcShimWindow* window, unsigned int view, long long key, int action) {
+bool btrcShimAccessibilityPushAction(BtrcShimWindow* window, unsigned int view, long long key, int action) {
     UiaKey bits = uia_split_key(key);
     BtrcShimEvent event = (BtrcShimEvent){0};
     (void)((event.type = BTRC_SHIM_EVENT_ACCESSIBILITY_ACTION));
@@ -893,7 +1077,7 @@ static inline bool uiaPushAction(BtrcShimWindow* window, unsigned int view, long
     return __btrc_call_result_1;
 }
 
-static inline bool uiaReadAt(BtrcShimWindow* window, BtrcShimAccessibleView* view, int index, BtrcShimExposed* out) {
+bool btrcShimAccessibilityPlatformRead(BtrcShimWindow* window, BtrcShimAccessibleView* view, int index, BtrcShimExposed* out) {
     if ((index < 0) || (index >= view->count)) {
         return false;
     }
@@ -902,12 +1086,12 @@ static inline bool uiaReadAt(BtrcShimWindow* window, BtrcShimAccessibleView* vie
     if (node == NULL) {
         return false;
     }
-    bool read = uiaRead(node, element, view->count, out);
+    bool read = uiaRead(window->handle, node, element, view->count, out);
     (void)(btrcUiaRelease(node));
     return read;
 }
 
-static inline bool uiaPerform(BtrcShimWindow* window, BtrcShimAccessibleView* view, int index, int action) {
+bool btrcShimAccessibilityPlatformPerform(BtrcShimWindow* window, BtrcShimAccessibleView* view, int index, int action) {
     if ((index < 0) || (index >= view->count)) {
         return false;
     }
@@ -944,7 +1128,7 @@ static inline bool uiaPerform(BtrcShimWindow* window, BtrcShimAccessibleView* vi
     return done;
 }
 
-static inline void imeClear(BtrcShimWindow* window) {
+void btrcShimWindowClearComposition(BtrcShimWindow* window) {
     void* context = ImmGetContext(window->handle);
     if (context != NULL) {
         (void)(imeCancel(context));
@@ -956,7 +1140,7 @@ static inline void imeClear(BtrcShimWindow* window) {
 
 static inline void imeActive(BtrcShimWindow* window, bool active) {
     if (!active) {
-        (void)(imeClear(window));
+        (void)(btrcShimWindowClearComposition(window));
     }
     (void)((window->textInput = active));
     (void)(imeAssociate(window->handle, active));
@@ -964,6 +1148,20 @@ static inline void imeActive(BtrcShimWindow* window, bool active) {
         (void)(btrcWinImePlace(window));
     }
     return;
+}
+
+void btrcShimWindowStartTextInput(BtrcShimWindow* window) {
+    (void)(imeActive(window, true));
+    return;
+}
+
+void btrcShimWindowStopTextInput(BtrcShimWindow* window) {
+    (void)(imeActive(window, false));
+    return;
+}
+
+bool btrcShimWindowTextInputActive(BtrcShimWindow* window) {
+    return window->textInput;
 }
 
 static inline bool imeMessage(BtrcShimWindow* window, unsigned int message, bool result, bool composition, bool cursor) {
@@ -1001,7 +1199,20 @@ static inline bool imeMessage(BtrcShimWindow* window, unsigned int message, bool
     return false;
 }
 
-static inline bool imeCommand(BtrcShimWindow* window, const char* name) {
+bool btrcShimWindowDeliverText(BtrcShimWindow* window, const char* text) {
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = imeDeliver(window, text, true, 0)));
+    return __btrc_call_result_1;
+}
+
+bool btrcShimWindowDeliverComposition(BtrcShimWindow* window, const char* text, int start, int length) {
+    (void)(((void)length));
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = imeDeliver(window, text, false, start)));
+    return __btrc_call_result_1;
+}
+
+bool btrcShimWindowDeliverCommand(BtrcShimWindow* window, const char* name) {
     if ((window == NULL) || (!window->textInput)) {
         return false;
     }
@@ -1013,7 +1224,7 @@ static inline bool imeCommand(BtrcShimWindow* window, const char* name) {
     return __btrc_call_result_1;
 }
 
-static inline bool imeDeliverKey(BtrcShimWindow* window, const char* characters, int keyCode) {
+bool btrcShimWindowDeliverKey(BtrcShimWindow* window, const char* characters, int keyCode) {
     if (((window == NULL) || (keyCode <= 0)) || (keyCode > 0xfe)) {
         return false;
     }
@@ -1025,9 +1236,18 @@ static inline bool imeDeliverKey(BtrcShimWindow* window, const char* characters,
     uint16_t* wide = btrcWinWide(characters);
     if (wide != NULL) {
         {
-            size_t i = ((size_t)0);
-            for (; (((unsigned int)wide[i]) != ((unsigned int)0)); ((void)(i++))) {
-                (void)(imeUnit(window->handle, wide[i], flags));
+            uint16_t* __btrc_call_operand_2;
+            size_t __btrc_call_operand_3;
+            btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 __btrc_call_result_4;
+            (void)((__btrc_call_operand_2 = wide));
+            (void)((__btrc_call_operand_3 = wcslen(wide)));
+            (void)((__btrc_call_result_4 = (btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0){.data = __btrc_call_operand_2, .length = __btrc_call_operand_3}));
+            btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 units = __btrc_call_result_4;
+            btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 __span_5 = units;
+            for (size_t __i_6 = 0; (__i_6 < __span_5.length); (__i_6++)) {
+                uint16_t unit = __span_5.data[__i_6];
+                (void)(unit);
+                (void)(imeUnit(window->handle, unit, flags));
             }
         }
         (void)(free(wide));

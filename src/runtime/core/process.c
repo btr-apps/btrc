@@ -150,13 +150,12 @@ static int __btrc_process_watch_signal(int process, int force) {
     return kill((pid_t)process, force ? SIGKILL : SIGTERM) != 0 && errno == ESRCH;
 }
 /* btrc-runtime-helper:end __btrc_process_watch_signal */
-/* btrc-runtime-helper:begin __btrc_process_watch_ack */
-static void __btrc_process_watch_ack(int descriptor) {
-    unsigned char ack = 1u;
-    ssize_t written = write(descriptor, &ack, sizeof(ack));
-    (void)written;
+/* btrc-runtime-helper:begin __btrc_process_write_native */
+static int __btrc_process_write_native(int descriptor, const void* buffer, int size) {
+    ssize_t written = write(descriptor, buffer, (size_t)size);
+    return written < 0 && errno == EINTR ? -2 : (int)written;
 }
-/* btrc-runtime-helper:end __btrc_process_watch_ack */
+/* btrc-runtime-helper:end __btrc_process_write_native */
 /* btrc-runtime-helper:begin __btrc_process_wait_native */
 static int __btrc_process_wait_native(int child) {
     return waitpid((pid_t)child, NULL, 0) < (pid_t)0 && errno == EINTR;
@@ -241,6 +240,12 @@ static int __btrc_process_set_group(int process) {
     return setpgid((pid_t)process, (pid_t)process);
 }
 /* btrc-runtime-helper:end __btrc_process_set_group */
+/* btrc-runtime-helper:begin __btrc_process_arm_parent_watch */
+#include <sys/prctl.h>
+static int __btrc_process_arm_parent_watch(void) {
+    return prctl(PR_SET_PDEATHSIG, SIGTERM) == 0 ? (int)getppid() : -1;
+}
+/* btrc-runtime-helper:end __btrc_process_arm_parent_watch */
 /* btrc-runtime-helper:begin __btrc_process_exec_image */
 static int __btrc_process_exec_image(const BtrcProcessLaunch* launch, const void* previous) {
     if (sigprocmask(SIG_SETMASK, (const sigset_t*)previous, NULL) != 0) return -1;
@@ -250,8 +255,6 @@ static int __btrc_process_exec_image(const BtrcProcessLaunch* launch, const void
 /* btrc-runtime-helper:begin __btrc_posix_spawn_cloexec */
 #if defined(__APPLE__)
 #include <spawn.h>
-#elif defined(__linux__)
-#include <sys/prctl.h>
 #endif
 static pid_t __btrc_posix_spawn_cloexec(
         const char* executable, char** argv, char** envp,
@@ -265,27 +268,8 @@ static pid_t __btrc_posix_spawn_cloexec(
     posix_spawnattr_t attributes;
     return (pid_t)__btrc_process_spawn_apple(&launch, &actions, &attributes, &errno);
 #elif defined(__linux__)
-    int bound;
-    int channel[2];
     sigset_t previous;
-    int status = __btrc_process_linux_prepare(&launch, &bound, channel, &previous, &errno);
-    if (status != 0) return (pid_t)status;
-    pid_t parent = getpid();
-    pid_t child = fork();
-    if (child == (pid_t)0) {
-        (void)close(channel[0]);
-        int fallback = EPERM;
-        if (prctl(PR_SET_PDEATHSIG, SIGTERM) == 0) {
-            if (getppid() != parent) _exit(143);
-            (void)__btrc_process_linux_exec(&launch, bound, channel[1], NSIG, &previous);
-            fallback = ENOEXEC;
-        }
-        int fail = errno != 0 ? errno : fallback;
-        ssize_t written = write(channel[1], &fail, sizeof(fail));
-        (void)written;
-        _exit(127);
-    }
-    return (pid_t)__btrc_process_linux_finish(child, channel, &previous, errno, ENOEXEC);
+    return (pid_t)__btrc_process_spawn_linux(&launch, &previous, &errno, NSIG, EPERM, ENOEXEC);
 #else
     (void)launch;
     return (pid_t)-2;

@@ -38,7 +38,11 @@ class SemanticValidationState {
 	public void useCallable(Node? target, Node site, bool direct) {
 		if (!DeclaredEffects.requiresUnsafe(target)) { return; }
 		if (!direct) { TypeValidator.fail("An @unsafe callable must be called directly", site); }
-		if (!self.allowUnsafe) { TypeValidator.fail("Use of an @unsafe callable requires @unsafe", site); }
+		// Binding owners can describe raw storage. They cannot authorize
+		// calls to unsafe code. A lambda also loses its caller's permission.
+		if (!self.allowUnsafe || !DeclaredEffects.requiresUnsafe(self.callable)) {
+			TypeValidator.fail("Use of an @unsafe callable requires @unsafe", site);
+		}
 	}
 
 	public void checkPointerValue(Node? typeExpr, Node site) {

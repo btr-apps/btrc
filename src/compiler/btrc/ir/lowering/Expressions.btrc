@@ -1988,7 +1988,7 @@ class ExpressionLowerer {
 			string rightName = self.context.freshTemporary("__btrc_fn_right");
 			IRNode leftVar = IRNode.variable(leftName);
 			IRNode rightVar = IRNode.variable(rightName);
-			string pointerType = self.cTypes.lower(leftType);
+			string pointerType = self.storageTemporaryCType(leftType);
 			Vector<IRNode> declarations = [];
 			declarations.push(IRNode.variableDeclaration(pointerType, leftName, null));
 			declarations.push(IRNode.variableDeclaration(pointerType, rightName, null));

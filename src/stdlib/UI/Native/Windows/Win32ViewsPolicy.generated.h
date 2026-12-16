@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <limits.h>
+#include <string.h>
 
 #ifndef BTRC_FWD_WinRect
 #define BTRC_FWD_WinRect
@@ -144,6 +145,10 @@ typedef struct WinTabLayout WinTabLayout;
 #define BTRC_FWD_WinTabDrawing
 typedef struct WinTabDrawing WinTabDrawing;
 #endif
+#ifndef BTRC_FWD_WinBackdrop
+#define BTRC_FWD_WinBackdrop
+typedef struct WinBackdrop WinBackdrop;
+#endif
 #ifndef BTRC_FWD_Host
 #define BTRC_FWD_Host
 typedef struct Host Host;
@@ -164,9 +169,21 @@ typedef struct btrc_Span_Tab btrc_Span_Tab;
 #define BTRC_FWD_btrc_Span_ToolItem
 typedef struct btrc_Span_ToolItem btrc_Span_ToolItem;
 #endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t34_b18_57696e53796d626f6cp0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t34_b18_57696e53796d626f6cp0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t34_b18_57696e53796d626f6cp0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t34_b18_57696e53796d626f6cp0n0o0a0q1k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q0k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q0k0
+typedef struct btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q0k0 btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q0k0;
+#endif
 #ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
 #define BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
 typedef struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0
+typedef struct btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0 btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0;
 #endif
 
 enum {
@@ -232,6 +249,12 @@ enum {
     WIN_TAB_DOCUMENTS = 0
 };
 
+enum {
+    WIN_KEY_TAB = 9,
+    WIN_KEY_RETURN = 13,
+    WIN_KEY_ESCAPE = 27
+};
+
 #ifndef BTRC_DECL_btrc_Span_BtrcWinHole
 #define BTRC_DECL_btrc_Span_BtrcWinHole
 struct btrc_Span_BtrcWinHole {
@@ -264,10 +287,34 @@ struct btrc_Span_ToolItem {
 };
 #endif
 
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t34_b18_57696e53796d626f6cp0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t34_b18_57696e53796d626f6cp0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t34_b18_57696e53796d626f6cp0n0o0a0q1k0 {
+    const WinSymbol* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q0k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q0k0
+struct btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q0k0 {
+    unsigned int* data;
+    size_t length;
+};
+#endif
+
 #ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
 #define BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
 struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 {
     unsigned char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0
+struct btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0 {
+    unsigned short* data;
     size_t length;
 };
 #endif
@@ -533,9 +580,21 @@ struct WinTabLayout {
 };
 
 struct WinTabDrawing {
+    bool valid;
     WinRect text;
+    WinRect close;
+    void* label;
+    int titleLength;
+    void* closeFont;
+    void* images;
+    int image;
     int iconX;
     int iconY;
+};
+
+struct WinBackdrop {
+    char reason[160];
+    bool missingWindow;
 };
 
 struct Host {
@@ -556,11 +615,17 @@ static inline void pushFrame(BtrcShimWindow* window, unsigned int control, int p
 static inline void pushEditorText(void* editor, BtrcShimWindow* window, unsigned int id, unsigned int type, int first, int second);
 static inline int viewPixels(double scale, double points);
 static inline void* viewReserve(void* records, int count, int* capacity, size_t stride);
-static inline unsigned int winSymbol(const WinSymbol* symbols, int count, const char* symbol);
+static inline void* winExactGlyphFont(void* context, int height, bool legacy);
+static inline void* winGlyphFont(void* context, int height);
+static inline void* glyphFont(int height);
 static inline void winTintMask(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 pixels, unsigned int red, unsigned int green, unsigned int blue);
-static inline void winTintGlyph(unsigned char* pixels, int side, unsigned int red, unsigned int green, unsigned int blue);
+static inline bool winRasterGlyph(void* context, void* font, void* bitmap, btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 pixels, int side, unsigned int code);
+static inline int winGlyphAppend(void* list, unsigned int code, int side);
+static inline bool glyphsInit(Glyphs* glyphs, void* owner);
+static inline void glyphsFree(Glyphs* glyphs);
 static inline int glyphAdd(Glyphs* glyphs, unsigned int code);
-static inline void winRebuildGlyphs(Glyphs* glyphs);
+static inline int glyphIndex(Glyphs* glyphs, const char* symbol);
+static inline void glyphsRedraw(Glyphs* glyphs, void* owner);
 static inline int winExposure(bool active, bool visible, bool attached, int width, int height);
 static inline bool winFrameChanged(WinFrame* last, int across, int down, int left, int top, int exposed, double scale);
 static inline unsigned int winHoleShape(btrc_Span_BtrcWinHole holes);
@@ -570,6 +635,7 @@ static inline bool winToolAction(Toolbar* toolbar, int command, void* sender, bo
 static inline void winOpenToolMenu(Toolbar* toolbar, int command);
 static inline void* winToolTip(const WinTools* tools, int command, void* fallback);
 static inline int toolbarIndex(const WinTools* tools, int item);
+static inline void winFreeToolText(btrc_Span_ToolItem items);
 static inline void winFreeTools(WinTools* tools);
 static inline WinBarLayout winArrangeBar(WinTools* tools, void* bar, int width, int barHeight, double scale);
 static inline double clampWidth(const Pane* pane, double width);
@@ -610,6 +676,7 @@ static inline void tableRequest(Table* table, WinRange range);
 static inline void tableAskShown(Table* table);
 static inline WinCellDisplay winDisplayCell(Table* table, int number, int index, bool image, bool indent, int noImage);
 static inline void tableEditEnd(Table* table, bool save);
+static inline void tableEditBegin(Table* table, int row, int index, int column);
 static inline void tableToggleExpanded(Table* table, int number, int direction);
 static inline bool winClick(Table* table, int number, int index, bool twice, bool icon);
 static inline void winActivateRow(Table* table, int row);
@@ -636,13 +703,16 @@ static inline WinBox winDialogPosition(WinRect owner, WinRect frame);
 static inline void winTabsInit(WinTabs* tabs, int style);
 static inline BtrcShimControl* winActivePage(const WinTabs* tabs);
 static inline WinTabSwitch winSelectPage(WinTabs* tabs, int index);
+static inline Tab winTabAt(Tabs* tabs, int index);
+static inline void tabsSetText(Tabs* tabs, int index);
 static inline bool winSwitchTab(Tabs* tabs, int index, bool userAction);
 static inline bool winTabPress(Tabs* tabs, int x, int y, bool middle);
 static inline void winTabRelease(WinTabs* tabs, bool mouseUp);
 static inline int winTabHeight(double scale);
 static inline WinTabLayout winTabLayout(WinTabs* tabs, int width, int height, double scale);
 static inline WinRect winCloseRect(WinRect item, double scale);
-static inline WinTabDrawing winTabDrawing(const Tab* tab, WinRect rect, int side, double scale);
+static inline bool winCloseHit(Tabs* tabs, int index, int x, int y);
+static inline WinTabDrawing winTabDrawing(Tabs* tabs, int index, WinRect rect);
 static inline void winTabTitle(Tab* tab, void* label, size_t length);
 static inline void winFreeTabs(WinTabs* tabs);
 static inline int tabIndex(const WinTabs* tabs, int tab);
@@ -653,6 +723,9 @@ static inline WinRange winMoveTab(WinTabs* tabs, int target);
 static inline bool winTabDrag(Tabs* tabs, int x, int y);
 static inline void winTabRemoved(Tabs* tabs, int index);
 static inline int winBackdropType(int kind);
+bool btrcShimWindowSetBackdrop(BtrcShimWindow* window, int kind);
+const char* btrcShimBackdropLimitation(void);
+static inline bool winFrameKey(void* root, void* target, int key, void* message);
 static inline void* copyWide(const char* text);
 static inline void* controlHandle(BtrcShimControl* control);
 static inline int pixels(void* handle, double points);
@@ -717,6 +790,8 @@ double btrcShimSplitWidth(BtrcShimControl* control, int pane);
 void btrcShimSplitAddItem(BtrcShimControl* control, int item, int parent, const char* label, const char* symbol);
 void btrcShimSplitSelectItem(BtrcShimControl* control, int item);
 static inline void hostReportFrame(Host* host);
+static inline void winRefreshTheme(View* view, void* owner);
+static inline void winResizeViews(BtrcShimWindow* window);
 static inline void hostRelease(void* extension);
 static inline void toolbarRelease(void* extension);
 static inline void tableRelease(void* extension);
@@ -740,6 +815,7 @@ static inline void winRetireControl(BtrcShimControl* control, void* nursery);
 static inline void winRetireViews(BtrcShimWindow* window);
 static inline void tabsShowPage(Tabs* tabs, BtrcShimControl* previous, BtrcShimControl* current);
 static inline void tabsLayout(Tabs* tabs, BtrcShimControl* inserted);
+static inline void Win32ViewsPolicy___btrc_span_fill_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 span, unsigned char value);
 static inline unsigned char Win32ViewsPolicy___btrc_span_rt_get_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 span, size_t index);
 static inline void Win32ViewsPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 span, size_t index, unsigned char value);
 
@@ -826,24 +902,44 @@ static inline void* viewReserve(void* records, int count, int* capacity, size_t 
     return grown;
 }
 
-static inline unsigned int winSymbol(const WinSymbol* symbols, int count, const char* symbol) {
-    if ((symbol == NULL) || (symbol[0] == '\0')) {
-        return 0U;
+static inline void* winExactGlyphFont(void* context, int height, bool legacy) {
+    void* font = winSymbolFont(height, legacy);
+    if (font == NULL) {
+        return NULL;
     }
-    int first = 0;
-    while (first < count) {
-        int middle = (first + ((count - first) / 2));
-        int order = strcmp(symbols[middle].name, symbol);
-        if (order == 0) {
-            return symbols[middle].code;
-        }
-        if (order < 0) {
-            (void)((first = (middle + 1)));
-        } else {
-            (void)((count = middle));
+    void* previous = SelectObject(context, font);
+    if (previous != NULL) {
+        bool exact = winSymbolMatches(context, legacy);
+        (void)(SelectObject(context, previous));
+        if (exact) {
+            return font;
         }
     }
-    return 0U;
+    (void)(DeleteObject(font));
+    return NULL;
+}
+
+static inline void* winGlyphFont(void* context, int height) {
+    void* font = winExactGlyphFont(context, height, false);
+    void* __btrc_cond_value_1;
+    if (font != NULL) {
+        __btrc_cond_value_1 = font;
+    } else {
+        void* __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = winExactGlyphFont(context, height, true)));
+        __btrc_cond_value_1 = __btrc_call_result_2;
+    }
+    return __btrc_cond_value_1;
+}
+
+static inline void* glyphFont(int height) {
+    void* context = CreateCompatibleDC(NULL);
+    if (context == NULL) {
+        return NULL;
+    }
+    void* font = winGlyphFont(context, height);
+    (void)(DeleteDC(context));
+    return font;
 }
 
 static inline void winTintMask(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 pixels, unsigned int red, unsigned int green, unsigned int blue) {
@@ -881,16 +977,109 @@ static inline void winTintMask(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063
     }
 }
 
-static inline void winTintGlyph(unsigned char* pixels, int side, unsigned int red, unsigned int green, unsigned int blue) {
-    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_call_operand_1;
-    unsigned int __btrc_call_operand_2;
-    unsigned int __btrc_call_operand_3;
-    unsigned int __btrc_call_operand_4;
-    (void)((__btrc_call_operand_1 = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = pixels, .length = ((((size_t)side) * ((size_t)side)) * ((size_t)4))}));
-    (void)((__btrc_call_operand_2 = red));
-    (void)((__btrc_call_operand_3 = green));
-    (void)((__btrc_call_operand_4 = blue));
-    (void)(winTintMask(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4));
+static inline bool winRasterGlyph(void* context, void* font, void* bitmap, btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 pixels, int side, unsigned int code) {
+    (void)(Win32ViewsPolicy___btrc_span_fill_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(pixels, ((unsigned char)0)));
+    void* previousBitmap = SelectObject(context, bitmap);
+    if (previousBitmap == NULL) {
+        return false;
+    }
+    void* previousFont = SelectObject(context, font);
+    bool __btrc_cond_value_1;
+    __btrc_cond_value_1 = (!(!(previousFont != NULL)));
+    if (__btrc_cond_value_1) {
+        bool __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = winDrawGlyph(context, side, code)));
+        __btrc_cond_value_1 = (!(!__btrc_call_result_2));
+    }
+    bool drawn = __btrc_cond_value_1;
+    if (previousFont != NULL) {
+        (void)(SelectObject(context, previousFont));
+    }
+    (void)(SelectObject(context, previousBitmap));
+    if (!drawn) {
+        return false;
+    }
+    unsigned int color = textColour();
+    (void)(winTintMask(pixels, (color & 255U), ((color >> 8U) & 255U), ((color >> 16U) & 255U)));
+    return true;
+}
+
+static inline int winGlyphAppend(void* list, unsigned int code, int side) {
+    if (side <= 0) {
+        return (-1);
+    }
+    unsigned long long bytes = ((((unsigned long long)side) * ((unsigned long long)side)) * 4ULL);
+    if (((unsigned long long)((size_t)bytes)) != bytes) {
+        return (-1);
+    }
+    void* context = CreateCompatibleDC(NULL);
+    if (context == NULL) {
+        return (-1);
+    }
+    void* font = winGlyphFont(context, side);
+    if (font == NULL) {
+        (void)(DeleteDC(context));
+        return (-1);
+    }
+    unsigned char* data = NULL;
+    void* bitmap = winGlyphBitmap(context, side, (&data));
+    int index = (-1);
+    if (bitmap != NULL) {
+        void* __btrc_call_operand_1;
+        void* __btrc_call_operand_2;
+        void* __btrc_call_operand_3;
+        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_call_operand_4;
+        int __btrc_call_operand_5;
+        unsigned int __btrc_call_operand_6;
+        bool __btrc_call_result_7;
+        bool __btrc_cond_value_9;
+        __btrc_cond_value_9 = (!(!(data != NULL)));
+        if (__btrc_cond_value_9) {
+            (void)((__btrc_call_operand_1 = context));
+            (void)((__btrc_call_operand_2 = font));
+            (void)((__btrc_call_operand_3 = bitmap));
+            (void)((__btrc_call_operand_4 = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = data, .length = ((size_t)bytes)}));
+            (void)((__btrc_call_operand_5 = side));
+            (void)((__btrc_call_operand_6 = code));
+            (void)((__btrc_call_result_7 = winRasterGlyph(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6)));
+            __btrc_cond_value_9 = (!(!__btrc_call_result_7));
+        }
+        if (__btrc_cond_value_9) {
+            int __btrc_call_result_8;
+            (void)((__btrc_call_result_8 = ImageList_Add(list, bitmap, NULL)));
+            (void)((index = __btrc_call_result_8));
+        }
+        (void)(DeleteObject(bitmap));
+    }
+    (void)(DeleteObject(font));
+    (void)(DeleteDC(context));
+    return index;
+}
+
+static inline bool glyphsInit(Glyphs* glyphs, void* owner) {
+    Glyphs* __btrc_call_operand_1;
+    int __btrc_call_result_2;
+    (void)((__btrc_call_operand_1 = glyphs));
+    int __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = pixels(owner, 16.0)));
+    (void)((__btrc_call_result_2 = (__btrc_call_operand_1->side = __btrc_call_result_3)));
+    (void)(__btrc_call_result_2);
+    Glyphs* __btrc_call_operand_4;
+    void* __btrc_call_result_5;
+    (void)((__btrc_call_operand_4 = glyphs));
+    void* __btrc_call_result_6;
+    (void)((__btrc_call_result_6 = winCreateImages(glyphs->side)));
+    (void)((__btrc_call_result_5 = (__btrc_call_operand_4->list = __btrc_call_result_6)));
+    (void)(__btrc_call_result_5);
+    return (glyphs->list != NULL);
+}
+
+static inline void glyphsFree(Glyphs* glyphs) {
+    if (glyphs->list != NULL) {
+        (void)(ImageList_Destroy(glyphs->list));
+    }
+    (void)((glyphs->list = NULL));
+    (void)((glyphs->count = 0));
     return;
 }
 
@@ -898,41 +1087,105 @@ static inline int glyphAdd(Glyphs* glyphs, unsigned int code) {
     if ((code == 0U) || (glyphs->list == NULL)) {
         return (-1);
     }
+    btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q0k0 codes = (btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q0k0){.data = glyphs->codes, .length = ((size_t)96)};
+    size_t used = ((size_t)glyphs->count);
+    if (used > codes.length) {
+        return (-1);
+    }
     {
-        int index = 0;
-        for (; (index < glyphs->count); ((void)(index++))) {
-            if (glyphs->codes[index] == code) {
-                return index;
+        size_t i = 0;
+        for (; (i < used); ((void)(i++))) {
+            unsigned int __btrc_call_operand_4;
+            unsigned int __btrc_call_operand_5;
+            bool __btrc_call_result_6;
+            btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q0k0 __btrc_span_1;
+            uint64_t __btrc_span_index_2;
+            unsigned int __btrc_span_fallback_3;
+            if ((__btrc_call_operand_4 = ((__btrc_span_1 = codes), (__btrc_span_index_2 = i), (__btrc_span_fallback_3 = 0U), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? __btrc_span_1.data[__btrc_span_index_2] : __btrc_span_fallback_3))), (__btrc_call_operand_5 = code), (__btrc_call_result_6 = (__btrc_call_operand_4 == __btrc_call_operand_5)), __btrc_call_result_6) {
+                return ((int)i);
             }
         }
     }
-    if (glyphs->count == ((int)(sizeof(glyphs->codes) / sizeof(unsigned int)))) {
+    if (used == codes.length) {
         return (-1);
     }
     int index = winGlyphAppend(glyphs->list, code, glyphs->side);
     if (index != glyphs->count) {
         return (-1);
     }
-    unsigned int* __btrc_storage_receiver_1;
-    int __btrc_storage_index_2;
-    (void)(((__btrc_storage_receiver_1 = glyphs->codes), (__btrc_storage_index_2 = index), (__btrc_storage_receiver_1[__btrc_storage_index_2] = code)));
+    btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q0k0 __btrc_span_7;
+    size_t __btrc_span_index_8;
+    (void)(((__btrc_span_7 = codes), (__btrc_span_index_8 = used), (((__btrc_span_7.data != NULL) && (__btrc_span_index_8 < __btrc_span_7.length)) ? ((__btrc_span_7.data[__btrc_span_index_8] = code), true) : false)));
     (void)((glyphs->count++));
     return index;
 }
 
-static inline void winRebuildGlyphs(Glyphs* glyphs) {
-    int count = glyphs->count;
+static inline int glyphIndex(Glyphs* glyphs, const char* symbol) {
+    if ((symbol == NULL) || (symbol[0] == '\0')) {
+        return (-1);
+    }
+    size_t count = 0;
+    const WinSymbol* names = winGlyphNames((&count));
+    btrc_ZQgb8_5370616ek1t34_b18_57696e53796d626f6cp0n0o0a0q1k0 entries = (btrc_ZQgb8_5370616ek1t34_b18_57696e53796d626f6cp0n0o0a0q1k0){.data = names, .length = count};
+    WinSymbol empty = (WinSymbol){0};
+    size_t first = 0;
+    size_t end = entries.length;
+    while (first < end) {
+        size_t middle = (first + ((end - first) >> ((size_t)1)));
+        btrc_ZQgb8_5370616ek1t34_b18_57696e53796d626f6cp0n0o0a0q1k0 __btrc_span_1;
+        uint64_t __btrc_span_index_2;
+        WinSymbol __btrc_span_fallback_3;
+        WinSymbol entry = ((__btrc_span_1 = entries), (__btrc_span_index_2 = middle), (__btrc_span_fallback_3 = empty), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? __btrc_span_1.data[__btrc_span_index_2] : __btrc_span_fallback_3));
+        int order = strcmp(entry.name, symbol);
+        if (order == 0) {
+            int __btrc_call_result_4;
+            (void)((__btrc_call_result_4 = glyphAdd(glyphs, entry.code)));
+            return __btrc_call_result_4;
+        }
+        if (order < 0) {
+            (void)((first = (middle + ((size_t)1))));
+        } else {
+            (void)((end = middle));
+        }
+    }
+    return (-1);
+}
+
+static inline void glyphsRedraw(Glyphs* glyphs, void* owner) {
+    if (glyphs->list == NULL) {
+        return;
+    }
+    int side = pixels(owner, 16.0);
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = winResizeImages(glyphs->list, side)));
+    if (!__btrc_call_result_1) {
+        return;
+    }
+    (void)((glyphs->side = side));
+    btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q0k0 codes = (btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q0k0){.data = glyphs->codes, .length = ((size_t)96)};
+    size_t used = ((size_t)glyphs->count);
     (void)((glyphs->count = 0));
     {
-        int index = 0;
-        for (; (index < count); ((void)(index++))) {
-            int __btrc_call_operand_1;
-            int __btrc_call_operand_2;
-            bool __btrc_call_result_3;
-            (void)((__btrc_call_operand_1 = winGlyphAppend(glyphs->list, glyphs->codes[index], glyphs->side)));
-            (void)((__btrc_call_operand_2 = index));
-            (void)((__btrc_call_result_3 = (__btrc_call_operand_1 != __btrc_call_operand_2)));
-            if (__btrc_call_result_3) {
+        size_t i = 0;
+        for (; ((i < used) && (i < codes.length)); ((void)(i++))) {
+            int __btrc_call_operand_9;
+            int __btrc_call_operand_10;
+            bool __btrc_call_result_11;
+            void* __btrc_call_operand_2;
+            unsigned int __btrc_call_operand_6;
+            int __btrc_call_operand_7;
+            int __btrc_call_result_8;
+            btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q0k0 __btrc_span_3;
+            uint64_t __btrc_span_index_4;
+            unsigned int __btrc_span_fallback_5;
+            (void)((__btrc_call_operand_2 = glyphs->list));
+            (void)((__btrc_call_operand_6 = ((__btrc_span_3 = codes), (__btrc_span_index_4 = i), (__btrc_span_fallback_5 = 0U), (((__btrc_span_3.data != NULL) && (__btrc_span_index_4 < __btrc_span_3.length)) ? __btrc_span_3.data[__btrc_span_index_4] : __btrc_span_fallback_5))));
+            (void)((__btrc_call_operand_7 = side));
+            (void)((__btrc_call_result_8 = winGlyphAppend(__btrc_call_operand_2, __btrc_call_operand_6, __btrc_call_operand_7)));
+            (void)((__btrc_call_operand_9 = __btrc_call_result_8));
+            (void)((__btrc_call_operand_10 = ((int)i)));
+            (void)((__btrc_call_result_11 = (__btrc_call_operand_9 != __btrc_call_operand_10)));
+            if (__btrc_call_result_11) {
                 break;
             }
             (void)((glyphs->count++));
@@ -1075,15 +1328,20 @@ static inline int toolbarIndex(const WinTools* tools, int item) {
     return (-1);
 }
 
-static inline void winFreeTools(WinTools* tools) {
-    {
-        int index = 0;
-        for (; (index < tools->count); ((void)(index++))) {
-            (void)(free(tools->items[index].label));
-            (void)(free(tools->items[index].tip));
-        }
+static inline void winFreeToolText(btrc_Span_ToolItem items) {
+    btrc_Span_ToolItem __span_1 = items;
+    for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
+        ToolItem item = __span_1.data[__i_2];
+        (void)(item);
+        (void)(free(item.label));
+        (void)(free(item.tip));
     }
+}
+
+static inline void winFreeTools(WinTools* tools) {
+    (void)(winFreeToolText((btrc_Span_ToolItem){.data = tools->items, .length = ((size_t)tools->count)}));
     (void)(free(tools->items));
+    return;
 }
 
 static inline WinBarLayout winArrangeBar(WinTools* tools, void* bar, int width, int barHeight, double scale) {
@@ -1091,13 +1349,19 @@ static inline WinBarLayout winArrangeBar(WinTools* tools, void* bar, int width, 
     int inside = ((width > (pad * 2)) ? (width - (pad * 2)) : 0);
     int remaining = inside;
     int flexible = 0;
+    btrc_Span_ToolItem items = (btrc_Span_ToolItem){.data = tools->items, .length = ((size_t)tools->count)};
+    ToolItem empty = (ToolItem){0};
     {
-        int index = 0;
-        for (; (index < tools->count); ((void)(index++))) {
-            if (tools->items[index].flexible) {
+        size_t i = 0;
+        for (; (i < items.length); ((void)(i++))) {
+            btrc_Span_ToolItem __btrc_span_1;
+            uint64_t __btrc_span_index_2;
+            ToolItem __btrc_span_fallback_3;
+            ToolItem item = ((__btrc_span_1 = items), (__btrc_span_index_2 = i), (__btrc_span_fallback_3 = empty), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? __btrc_span_1.data[__btrc_span_index_2] : __btrc_span_fallback_3));
+            if (item.flexible) {
                 (void)((flexible++));
             } else {
-                int used = winToolWidth(bar, index);
+                int used = winToolWidth(bar, ((int)i));
                 (void)((remaining = ((used < remaining) ? (remaining - used) : 0)));
             }
         }
@@ -1105,10 +1369,14 @@ static inline WinBarLayout winArrangeBar(WinTools* tools, void* bar, int width, 
     if (flexible > 0) {
         int share = ((int)(((double)remaining) / ((double)flexible)));
         {
-            int index = 0;
-            for (; (index < tools->count); ((void)(index++))) {
-                if (tools->items[index].flexible) {
-                    (void)(winSetToolWidth(bar, index, share));
+            size_t i = 0;
+            for (; (i < items.length); ((void)(i++))) {
+                btrc_Span_ToolItem __btrc_span_4;
+                uint64_t __btrc_span_index_5;
+                ToolItem __btrc_span_fallback_6;
+                ToolItem item = ((__btrc_span_4 = items), (__btrc_span_index_5 = i), (__btrc_span_fallback_6 = empty), (((__btrc_span_4.data != NULL) && (__btrc_span_index_5 < __btrc_span_4.length)) ? __btrc_span_4.data[__btrc_span_index_5] : __btrc_span_fallback_6));
+                if (item.flexible) {
+                    (void)(winSetToolWidth(bar, ((int)i), share));
                 }
             }
         }
@@ -1833,6 +2101,41 @@ static inline void tableEditEnd(Table* table, bool save) {
     return;
 }
 
+static inline void tableEditBegin(Table* table, int row, int index, int column) {
+    (void)(tableEditEnd(table, true));
+    WinRows* __btrc_call_operand_1;
+    Row* __btrc_call_operand_2;
+    int __btrc_call_operand_3;
+    Cell* __btrc_call_result_4;
+    (void)((__btrc_call_operand_1 = (&table->model)));
+    (void)((__btrc_call_operand_2 = winRow((&table->model), row)));
+    (void)((__btrc_call_operand_3 = index));
+    (void)((__btrc_call_result_4 = winCell(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3)));
+    Cell* source = __btrc_call_result_4;
+    void* text = ((source == NULL) ? NULL : source->text);
+    void* __btrc_call_operand_5;
+    void* __btrc_call_operand_6;
+    int __btrc_call_operand_7;
+    int __btrc_call_operand_8;
+    void* __btrc_call_operand_9;
+    void* __btrc_call_result_10;
+    (void)((__btrc_call_operand_5 = table->list));
+    (void)((__btrc_call_operand_6 = controlHandle(table->head.control)));
+    (void)((__btrc_call_operand_7 = row));
+    (void)((__btrc_call_operand_8 = index));
+    (void)((__btrc_call_operand_9 = text));
+    (void)((__btrc_call_result_10 = winCreateEditor(__btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9)));
+    void* editor = __btrc_call_result_10;
+    if (editor == NULL) {
+        return;
+    }
+    (void)((table->editor = editor));
+    (void)((table->editRow = row));
+    (void)((table->editColumn = column));
+    (void)(winActivateEditor(table));
+    return;
+}
+
 static inline void tableToggleExpanded(Table* table, int number, int direction) {
     WinOutline facts = winOutlineAt((&table->model), number);
     if (((!facts.expandable) || ((direction < 0) && (!facts.expanded))) || ((direction > 0) && facts.expanded)) {
@@ -2255,6 +2558,23 @@ static inline WinTabSwitch winSelectPage(WinTabs* tabs, int index) {
     return change;
 }
 
+static inline Tab winTabAt(Tabs* tabs, int index) {
+    Tab empty = (Tab){0};
+    btrc_Span_Tab entries = (btrc_Span_Tab){.data = tabs->model.tabs, .length = ((size_t)tabs->model.count)};
+    btrc_Span_Tab __btrc_span_1;
+    uint64_t __btrc_span_index_2;
+    Tab __btrc_span_fallback_3;
+    return ((__btrc_span_1 = entries), (__btrc_span_index_2 = ((size_t)index)), (__btrc_span_fallback_3 = empty), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? __btrc_span_1.data[__btrc_span_index_2] : __btrc_span_fallback_3));
+}
+
+static inline void tabsSetText(Tabs* tabs, int index) {
+    Tab tab = winTabAt(tabs, index);
+    if (tab.host != NULL) {
+        (void)(winTabText(tabs->strip, index, tab.label, tab.image, tab.tab));
+    }
+    return;
+}
+
 static inline bool winSwitchTab(Tabs* tabs, int index, bool userAction) {
     WinTabSwitch change = winSelectPage((&tabs->model), index);
     if (change.current == NULL) {
@@ -2272,12 +2592,12 @@ static inline bool winSwitchTab(Tabs* tabs, int index, bool userAction) {
 
 static inline bool winTabPress(Tabs* tabs, int x, int y, bool middle) {
     int index = winTabHit(tabs->strip, x, y);
-    if ((index < 0) || (index >= tabs->model.count)) {
+    Tab tab = winTabAt(tabs, index);
+    if (tab.host == NULL) {
         return false;
     }
-    Tab* tab = (&tabs->model.tabs[index]);
     bool __btrc_cond_value_1;
-    __btrc_cond_value_1 = (!(!tab->closable));
+    __btrc_cond_value_1 = (!(!tab.closable));
     if (__btrc_cond_value_1) {
         bool __btrc_cond_value_2;
         __btrc_cond_value_2 = (!(!middle));
@@ -2289,7 +2609,7 @@ static inline bool winTabPress(Tabs* tabs, int x, int y, bool middle) {
         __btrc_cond_value_1 = (!(!__btrc_cond_value_2));
     }
     if (__btrc_cond_value_1) {
-        (void)(winViewEvent((&tabs->head), BTRC_SHIM_EVENT_TAB_CLOSE_REQUESTED, tab->tab, 0, 0));
+        (void)(winViewEvent((&tabs->head), BTRC_SHIM_EVENT_TAB_CLOSE_REQUESTED, tab.tab, 0, 0));
         return true;
     }
     if ((!middle) && (tabs->model.style == WIN_TAB_DOCUMENTS)) {
@@ -2336,8 +2656,31 @@ static inline WinRect winCloseRect(WinRect item, double scale) {
     return box;
 }
 
-static inline WinTabDrawing winTabDrawing(const Tab* tab, WinRect rect, int side, double scale) {
+static inline bool winCloseHit(Tabs* tabs, int index, int x, int y) {
+    WinRect item = (WinRect){0};
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = winTabBounds(tabs->strip, index, (&item))));
+    if (!__btrc_call_result_1) {
+        return false;
+    }
+    WinRect __btrc_call_operand_2;
+    double __btrc_call_operand_3;
+    WinRect __btrc_call_result_4;
+    (void)((__btrc_call_operand_2 = item));
+    (void)((__btrc_call_operand_3 = btrcWinScale(tabs->strip)));
+    (void)((__btrc_call_result_4 = winCloseRect(__btrc_call_operand_2, __btrc_call_operand_3)));
+    WinRect rect = __btrc_call_result_4;
+    return ((((x >= rect.left) && (x < rect.right)) && (y >= rect.top)) && (y < rect.bottom));
+}
+
+static inline WinTabDrawing winTabDrawing(Tabs* tabs, int index, WinRect rect) {
     WinTabDrawing drawing = (WinTabDrawing){0};
+    Tab tab = winTabAt(tabs, index);
+    if (tab.host == NULL) {
+        return drawing;
+    }
+    double scale = btrcWinScale(tabs->strip);
+    (void)((drawing.valid = true));
     (void)((drawing.text = rect));
     int __btrc_update_old_1;
     int __btrc_update_rhs_2;
@@ -2347,9 +2690,13 @@ static inline WinTabDrawing winTabDrawing(const Tab* tab, WinRect rect, int side
     (void)((__btrc_update_new_3 = (__btrc_update_old_1 + __btrc_update_rhs_2)));
     (void)((drawing.text.left = __btrc_update_new_3));
     (void)(__btrc_update_new_3);
-    if (tab->image >= 0) {
+    (void)((drawing.label = tab.label));
+    (void)((drawing.titleLength = tab.titleLength));
+    if (tab.image >= 0) {
+        (void)((drawing.images = tabs->glyphs.list));
+        (void)((drawing.image = tab.image));
         (void)((drawing.iconX = drawing.text.left));
-        (void)((drawing.iconY = (((rect.top + rect.bottom) - side) / 2)));
+        (void)((drawing.iconY = (((rect.top + rect.bottom) - tabs->glyphs.side) / 2)));
         int __btrc_update_old_7;
         int __btrc_update_rhs_8;
         int __btrc_update_new_9;
@@ -2357,7 +2704,7 @@ static inline WinTabDrawing winTabDrawing(const Tab* tab, WinRect rect, int side
         int __btrc_call_operand_5;
         int __btrc_call_result_6;
         (void)((__btrc_update_old_7 = drawing.text.left));
-        (void)((__btrc_call_operand_4 = side));
+        (void)((__btrc_call_operand_4 = tabs->glyphs.side));
         (void)((__btrc_call_operand_5 = viewPixels(scale, 6.0)));
         (void)((__btrc_call_result_6 = (__btrc_call_operand_4 + __btrc_call_operand_5)));
         (void)((__btrc_update_rhs_8 = __btrc_call_result_6));
@@ -2365,9 +2712,12 @@ static inline WinTabDrawing winTabDrawing(const Tab* tab, WinRect rect, int side
         (void)((drawing.text.left = __btrc_update_new_9));
         (void)(__btrc_update_new_9);
     }
-    if (tab->closable) {
-        WinRect close = winCloseRect(rect, scale);
-        (void)((drawing.text.right = close.left));
+    if (tab.closable) {
+        (void)((drawing.closeFont = tabs->closeFont));
+        WinRect __btrc_call_result_10;
+        (void)((__btrc_call_result_10 = winCloseRect(rect, scale)));
+        (void)((drawing.close = __btrc_call_result_10));
+        (void)((drawing.text.right = drawing.close.left));
     }
     if (drawing.text.right < drawing.text.left) {
         (void)((drawing.text.right = drawing.text.left));
@@ -2386,17 +2736,18 @@ static inline void winTabTitle(Tab* tab, void* label, size_t length) {
     if (text == NULL) {
         return;
     }
+    btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0 padded = (btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0){.data = text, .length = (length + ((size_t)7))};
     {
-        int i = 0;
-        for (; (i < 6); ((void)(i++))) {
-            unsigned short* __btrc_storage_receiver_1;
-            size_t __btrc_storage_index_2;
-            (void)(((__btrc_storage_receiver_1 = text), (__btrc_storage_index_2 = (length + ((size_t)i))), (__btrc_storage_receiver_1[__btrc_storage_index_2] = ((unsigned short)32))));
+        size_t i = length;
+        for (; (i < (length + ((size_t)6))); ((void)(i++))) {
+            btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0 __btrc_span_1;
+            size_t __btrc_span_index_2;
+            (void)(((__btrc_span_1 = padded), (__btrc_span_index_2 = i), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? ((__btrc_span_1.data[__btrc_span_index_2] = ((unsigned short)32)), true) : false)));
         }
     }
-    unsigned short* __btrc_storage_receiver_3;
-    size_t __btrc_storage_index_4;
-    (void)(((__btrc_storage_receiver_3 = text), (__btrc_storage_index_4 = (length + ((size_t)6))), (__btrc_storage_receiver_3[__btrc_storage_index_4] = ((unsigned short)0))));
+    btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0 __btrc_span_3;
+    size_t __btrc_span_index_4;
+    (void)(((__btrc_span_3 = padded), (__btrc_span_index_4 = (length + ((size_t)6))), (((__btrc_span_3.data != NULL) && (__btrc_span_index_4 < __btrc_span_3.length)) ? ((__btrc_span_3.data[__btrc_span_index_4] = ((unsigned short)0)), true) : false)));
     (void)((tab->label = text));
 }
 
@@ -2579,6 +2930,76 @@ static inline void winTabRemoved(Tabs* tabs, int index) {
 static inline int winBackdropType(int kind) {
     int materials[4] = {1, 2, 4, 3};
     return (((kind >= 0) && (kind < 4)) ? materials[kind] : 0);
+}
+
+bool btrcShimWindowSetBackdrop(BtrcShimWindow* window, int kind) {
+    WinBackdrop* state = winBackdropState();
+    (void)((state->missingWindow = (window == NULL)));
+    if (state->missingWindow) {
+        return false;
+    }
+    unsigned int build = btrcWinBuild();
+    if (build < 22621U) {
+        (void)(snprintf(state->reason, sizeof(state->reason), "Windows 11 22H2 (build 22621) or later draws system backdrops; this is build %u", build));
+        return false;
+    }
+    int material = winBackdropType(kind);
+    if (material == 0) {
+        if (kind < 0) {
+            (void)(snprintf(state->reason, sizeof(state->reason), "backdrop -%u is not one of BtrcShimBackdrop", (0U - ((unsigned int)kind))));
+        } else {
+            (void)(snprintf(state->reason, sizeof(state->reason), "backdrop %u is not one of BtrcShimBackdrop", ((unsigned int)kind)));
+        }
+        return false;
+    }
+    int result = winApplyBackdrop(window->handle, material);
+    if (result < 0) {
+        (void)(snprintf(state->reason, sizeof(state->reason), "the desktop window manager refused the backdrop (0x%08x)", ((unsigned int)result)));
+        return false;
+    }
+    char* __btrc_storage_receiver_1;
+    int __btrc_storage_index_2;
+    (void)(((__btrc_storage_receiver_1 = state->reason), (__btrc_storage_index_2 = 0), (__btrc_storage_receiver_1[__btrc_storage_index_2] = '\0')));
+    return true;
+}
+
+const char* btrcShimBackdropLimitation(void) {
+    WinBackdrop* state = winBackdropState();
+    if (state->missingWindow) {
+        return "there is no window";
+    }
+    return state->reason;
+}
+
+static inline bool winFrameKey(void* root, void* target, int key, void* message) {
+    if (((key != WIN_KEY_TAB) && (key != WIN_KEY_ESCAPE)) && (key != WIN_KEY_RETURN)) {
+        return false;
+    }
+    View* view = viewOf(root);
+    if ((view == NULL) || ((view->kind != VIEW_HOST) && (view->kind != VIEW_DIALOG))) {
+        return false;
+    }
+    if (key == WIN_KEY_TAB) {
+        int __btrc_call_result_1;
+        (void)((__btrc_call_result_1 = IsDialogMessageW(root, message)));
+        return (__btrc_call_result_1 != 0);
+    }
+    if (key == WIN_KEY_ESCAPE) {
+        (void)(winSendCancel(root));
+        return true;
+    }
+    if (view->kind != VIEW_DIALOG) {
+        return false;
+    }
+    Dialog* __btrc_call_operand_2;
+    void* __btrc_call_operand_3;
+    bool __btrc_call_operand_4;
+    bool __btrc_call_result_5;
+    (void)((__btrc_call_operand_2 = ((Dialog*)view)));
+    (void)((__btrc_call_operand_3 = target));
+    (void)((__btrc_call_operand_4 = winControlTakesReturn(target)));
+    (void)((__btrc_call_result_5 = winDialogAction(__btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)));
+    return __btrc_call_result_5;
 }
 
 static inline void* copyWide(const char* text) {
@@ -3169,7 +3590,7 @@ static inline void toolbarLayout(Toolbar* toolbar) {
             ToolItem __btrc_span_fallback_3;
             ToolItem item = ((__btrc_span_1 = items), (__btrc_span_index_2 = i), (__btrc_span_fallback_3 = empty), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? __btrc_span_1.data[__btrc_span_index_2] : __btrc_span_fallback_3));
             if (item.search != NULL) {
-                (void)(winSearchPlace(toolbar, ((int)i), container, (&layout)));
+                (void)(winSearchPlace(toolbar->bar, ((int)i), item.search, container, (&layout)));
             }
         }
     }
@@ -3643,21 +4064,33 @@ void btrcShimSplitAddItem(BtrcShimControl* control, int item, int parent, const 
     void* container = btrcWinControlHandle(control);
     if (split->list == NULL) {
         bool __btrc_call_result_3;
-        (void)((__btrc_call_result_3 = winTreeCreate(split, container)));
+        (void)((__btrc_call_result_3 = glyphsInit((&split->glyphs), container)));
         if (!__btrc_call_result_3) {
+            return;
+        }
+        Split* __btrc_call_operand_4;
+        void* __btrc_call_operand_5;
+        int __btrc_call_operand_6;
+        bool __btrc_call_result_7;
+        (void)((__btrc_call_operand_4 = split));
+        (void)((__btrc_call_operand_5 = container));
+        (void)((__btrc_call_operand_6 = pixels(container, 36.0)));
+        (void)((__btrc_call_result_7 = winTreeCreate(__btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6)));
+        if (!__btrc_call_result_7) {
+            (void)(glyphsFree((&split->glyphs)));
             return;
         }
         (void)(splitLayout(split));
     }
-    void* __btrc_cond_value_4;
+    void* __btrc_cond_value_8;
     if (parent < 0) {
-        __btrc_cond_value_4 = NULL;
+        __btrc_cond_value_8 = NULL;
     } else {
-        void* __btrc_call_result_5;
-        (void)((__btrc_call_result_5 = winTreeNode((&split->model), parent)));
-        __btrc_cond_value_4 = __btrc_call_result_5;
+        void* __btrc_call_result_9;
+        (void)((__btrc_call_result_9 = winTreeNode((&split->model), parent)));
+        __btrc_cond_value_8 = __btrc_call_result_9;
     }
-    void* parentNode = __btrc_cond_value_4;
+    void* parentNode = __btrc_cond_value_8;
     void* text = copyWide(label);
     if (text == NULL) {
         return;
@@ -3765,6 +4198,59 @@ static inline void hostReportFrame(Host* host) {
     (void)((__btrc_call_result_19 = winFrameChanged(frame, width, height, x, y, exposed, scale)));
     if (__btrc_call_result_19) {
         (void)(pushFrame(host->placement.window, host->view, host->part, exposed, frame->width, frame->height, frame->x, frame->y));
+    }
+    return;
+}
+
+static inline void winRefreshTheme(View* view, void* owner) {
+    if (view->kind == VIEW_TABLE) {
+        Table* table = tableOf(view->control);
+        if ((table == NULL) || (table->list == NULL)) {
+            return;
+        }
+        (void)(tableColours(table));
+        (void)(glyphsRedraw((&table->glyphs), owner));
+    } else {
+        if (view->kind == VIEW_SPLIT) {
+            Split* split = splitOf(view->control);
+            if ((split == NULL) || (split->list == NULL)) {
+                return;
+            }
+            (void)(splitListColours(split));
+            (void)(glyphsRedraw((&split->glyphs), owner));
+        } else {
+            if (view->kind == VIEW_TABS) {
+                Tabs* tabs = tabsOf(view->control);
+                if (((tabs == NULL) || (tabs->strip == NULL)) || (tabs->add == NULL)) {
+                    return;
+                }
+                (void)(glyphsRedraw((&tabs->glyphs), owner));
+                (void)(winExplorerLook(tabs->add));
+                (void)(InvalidateRect(tabs->strip, NULL, 1));
+            } else {
+                if (view->kind == VIEW_TOOLBAR) {
+                    Toolbar* toolbar = toolbarOf(view->control);
+                    if ((toolbar == NULL) || (toolbar->bar == NULL)) {
+                        return;
+                    }
+                    (void)(glyphsRedraw((&toolbar->glyphs), owner));
+                    (void)(winExplorerLook(toolbar->bar));
+                    (void)(InvalidateRect(toolbar->bar, NULL, 1));
+                }
+            }
+        }
+    }
+    return;
+}
+
+static inline void winResizeViews(BtrcShimWindow* window) {
+    Toolbar* toolbar = toolbarOf(window->toolbar);
+    if (toolbar != NULL) {
+        (void)(toolbarLayout(toolbar));
+    }
+    Split* split = splitOf(window->split);
+    if (split != NULL) {
+        (void)(splitLayout(split));
     }
     return;
 }
@@ -3911,14 +4397,21 @@ BtrcShimControl* btrcShimToolbarCreate(BtrcShimWindow* window, unsigned int id) 
     void* container = btrcWinControlHandle(control);
     (void)(SetParent(container, window->handle));
     (void)(btrcWinControlAdopt(control, window));
-    bool __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = winCreateToolbar(toolbar, container)));
-    if (!__btrc_call_result_1) {
+    bool __btrc_cond_value_1;
+    bool __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = glyphsInit((&toolbar->glyphs), container)));
+    __btrc_cond_value_1 = (!(!(!__btrc_call_result_2)));
+    if (!__btrc_cond_value_1) {
+        bool __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = winCreateToolbar(toolbar, container)));
+        __btrc_cond_value_1 = (!(!(!__btrc_call_result_3)));
+    }
+    if (__btrc_cond_value_1) {
         (void)(btrcShimControlDestroy(control));
         return NULL;
     }
     (void)((window->toolbar = control));
-    (void)(btrcWinViewsResized(window));
+    (void)(winResizeViews(window));
     return control;
 }
 
@@ -3935,9 +4428,16 @@ BtrcShimControl* btrcShimTableCreate(unsigned int id, bool outline) {
         return NULL;
     }
     void* container = btrcWinControlHandle(control);
-    bool __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = winCreateTable(table, container)));
-    if (!__btrc_call_result_1) {
+    bool __btrc_cond_value_1;
+    bool __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = glyphsInit((&table->glyphs), container)));
+    __btrc_cond_value_1 = (!(!(!__btrc_call_result_2)));
+    if (!__btrc_cond_value_1) {
+        bool __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = winCreateTable(table, container)));
+        __btrc_cond_value_1 = (!(!(!__btrc_call_result_3)));
+    }
+    if (__btrc_cond_value_1) {
         (void)(btrcShimControlDestroy(control));
         return NULL;
     }
@@ -3957,9 +4457,16 @@ BtrcShimControl* btrcShimTabsCreate(unsigned int id, int style) {
         return NULL;
     }
     void* container = btrcWinControlHandle(control);
-    bool __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = winCreateTabs(tabs, container)));
-    if (!__btrc_call_result_1) {
+    bool __btrc_cond_value_1;
+    bool __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = glyphsInit((&tabs->glyphs), container)));
+    __btrc_cond_value_1 = (!(!(!__btrc_call_result_2)));
+    if (!__btrc_cond_value_1) {
+        bool __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = winCreateTabs(tabs, container)));
+        __btrc_cond_value_1 = (!(!(!__btrc_call_result_3)));
+    }
+    if (__btrc_cond_value_1) {
         (void)(btrcShimControlDestroy(control));
         return NULL;
     }
@@ -4308,7 +4815,23 @@ static inline void tabsLayout(Tabs* tabs, BtrcShimControl* inserted) {
     (void)((__btrc_call_operand_5 = btrcWinScale(tabs->strip)));
     (void)((__btrc_call_result_6 = winTabLayout(__btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5)));
     WinTabLayout layout = __btrc_call_result_6;
-    (void)(winArrangeStrip(tabs, (&layout)));
+    if (layout.refreshFont) {
+        if (tabs->closeFont != NULL) {
+            (void)(DeleteObject(tabs->closeFont));
+        }
+        Tabs* __btrc_call_operand_7;
+        void* __btrc_call_result_8;
+        (void)((__btrc_call_operand_7 = tabs));
+        void* __btrc_call_result_9;
+        (void)((__btrc_call_result_9 = glyphFont(tabs->model.closeSize)));
+        (void)((__btrc_call_result_8 = (__btrc_call_operand_7->closeFont = __btrc_call_result_9)));
+        (void)(__btrc_call_result_8);
+    }
+    WinBox strip = (WinBox){.x = 0, .y = 0, .width = layout.strip, .height = layout.row};
+    (void)(winPlaceBox(tabs->strip, (&strip)));
+    if (tabs->add != NULL) {
+        (void)(winPlaceAddButton(tabs->add, (&layout)));
+    }
     BtrcShimControl* active = winActivePage((&tabs->model));
     btrc_Span_Tab entries = (btrc_Span_Tab){.data = tabs->model.tabs, .length = ((size_t)tabs->model.count)};
     size_t count = ((inserted == NULL) ? entries.length : ((size_t)1));
@@ -4318,32 +4841,38 @@ static inline void tabsLayout(Tabs* tabs, BtrcShimControl* inserted) {
         for (; (i < count); ((void)(i++))) {
             BtrcShimControl* page = inserted;
             if (page == NULL) {
-                btrc_Span_Tab __btrc_span_7;
-                uint64_t __btrc_span_index_8;
-                Tab __btrc_span_fallback_9;
-                Tab entry = ((__btrc_span_7 = entries), (__btrc_span_index_8 = i), (__btrc_span_fallback_9 = empty), (((__btrc_span_7.data != NULL) && (__btrc_span_index_8 < __btrc_span_7.length)) ? __btrc_span_7.data[__btrc_span_index_8] : __btrc_span_fallback_9));
+                btrc_Span_Tab __btrc_span_10;
+                uint64_t __btrc_span_index_11;
+                Tab __btrc_span_fallback_12;
+                Tab entry = ((__btrc_span_10 = entries), (__btrc_span_index_11 = i), (__btrc_span_fallback_12 = empty), (((__btrc_span_10.data != NULL) && (__btrc_span_index_11 < __btrc_span_10.length)) ? __btrc_span_10.data[__btrc_span_index_11] : __btrc_span_fallback_12));
                 (void)((page = entry.host));
             }
-            void* __btrc_call_operand_10;
-            int __btrc_call_operand_11;
-            int __btrc_call_operand_12;
-            int __btrc_call_operand_13;
+            void* __btrc_call_operand_13;
             int __btrc_call_operand_14;
-            bool __btrc_call_operand_15;
-            (void)((__btrc_call_operand_10 = controlHandle(page)));
-            (void)((__btrc_call_operand_11 = 0));
-            (void)((__btrc_call_operand_12 = layout.row));
-            (void)((__btrc_call_operand_13 = width));
-            (void)((__btrc_call_operand_14 = layout.body));
-            (void)((__btrc_call_operand_15 = (((const void*)page) == ((const void*)active))));
-            (void)(winPlacePage(__btrc_call_operand_10, __btrc_call_operand_11, __btrc_call_operand_12, __btrc_call_operand_13, __btrc_call_operand_14, __btrc_call_operand_15));
-            Host* __btrc_call_result_16;
-            (void)((__btrc_call_result_16 = hostOf(page)));
-            (void)(hostReportFrame(__btrc_call_result_16));
+            int __btrc_call_operand_15;
+            int __btrc_call_operand_16;
+            int __btrc_call_operand_17;
+            bool __btrc_call_operand_18;
+            (void)((__btrc_call_operand_13 = controlHandle(page)));
+            (void)((__btrc_call_operand_14 = 0));
+            (void)((__btrc_call_operand_15 = layout.row));
+            (void)((__btrc_call_operand_16 = width));
+            (void)((__btrc_call_operand_17 = layout.body));
+            (void)((__btrc_call_operand_18 = (((const void*)page) == ((const void*)active))));
+            (void)(winPlacePage(__btrc_call_operand_13, __btrc_call_operand_14, __btrc_call_operand_15, __btrc_call_operand_16, __btrc_call_operand_17, __btrc_call_operand_18));
+            Host* __btrc_call_result_19;
+            (void)((__btrc_call_result_19 = hostOf(page)));
+            (void)(hostReportFrame(__btrc_call_result_19));
         }
     }
     (void)(btrcWinReshapeAbove(container));
     return;
+}
+
+static inline void Win32ViewsPolicy___btrc_span_fill_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 span, unsigned char value) {
+    if ((span.data != NULL) && (span.length > 0)) {
+        (void)(memset(span.data, ((unsigned char)value), span.length));
+    }
 }
 
 static inline unsigned char Win32ViewsPolicy___btrc_span_rt_get_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 span, size_t index) {

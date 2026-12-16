@@ -48,7 +48,12 @@ int forced = 0;
 @noThrow
 int process_watch_register(int queue, int process) { return queue == process ? -1 : 0; }
 @noThrow
-void process_watch_ack(int descriptor) { acknowledged = descriptor; }
+int process_write_native(int descriptor, const void* buffer, int size) {
+	if (size == 1 && *(const unsigned char*)buffer == 1) { acknowledged = descriptor; }
+	return size;
+}
+@noThrow
+int process_arm_parent_watch() { return 41; }
 @noThrow
 int process_watch_event(int queue, int graceNanoseconds) {
 	if (graceNanoseconds >= 0) { return queue == 1 ? 42 : -1; }
@@ -191,5 +196,18 @@ int main() {
 	tasks[0] = 0;
 	tasks[4] = -1;
 	if (process_count_threads(tasks) != -1) { return 27; }
+
+	// No watcher leaves the regular launcher in charge. A failed signal
+	// guard must preserve errno without reading the child's status pipe.
+	struct BtrcProcessLaunch launch = {null, null, null, null, -1, -1, -1, 0, 0, 0, 0};
+	int mask = 0;
+	int before = reads;
+	if (process_spawn_linux(&launch, &mask, &errorSlot, 8, 1, 8) != -2) { return 28; }
+	launch.flags = 2;
+	if (process_spawn_linux(&launch, null, &errorSlot, 8, 1, 8) != -13 || reads != before) { return 29; }
+	// The child reports a launch error. Reap it before returning the error.
+	int reaped = waits;
+	if (process_spawn_linux(&launch, &mask, &errorSlot, 8, 1, 8) != -13 ||
+		waits != reaped + 1 || reads != before + 1) { return 30; }
 	return 0;
 }

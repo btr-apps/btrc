@@ -54,6 +54,7 @@
  * Strict C11; compiles with -pedantic-errors -Wall -Wextra -Werror.
  */
 #include "D3D12Api.h"
+#include "../../System/Platform/Windows/PerformanceClock.h"
 #include "D3D12Shaders.h"
 
 #include "../../../runtime/gpu/btrc_gpu_cache.h"
@@ -61,16 +62,19 @@
 #include "../../../runtime/gpu/gpu_telemetry_bridge.h"
 
 static void bdx_fail(BtrcGpuError* error, BtrcGpuStatus status, const char* format, ...);
-static void bdx_memory_add(BtrcGpuDevice* device, uint64_t bytes);
 struct BdxFormat;
 static const struct BdxFormat* bdx_format(uint32_t format);
 static bool bdx_buffer_allocate(BtrcGpuBuffer* buffer, uint64_t size, BtrcGpuError* error);
 static bool bdx_texture_allocate(BtrcGpuTexture* texture, BtrcGpuError* error);
 static bool bdx_texture_views(BtrcGpuTexture* texture, BtrcGpuError* error);
-static bool bdx_sampler_allocate(BtrcGpuSampler* sampler, const BtrcGpuSamplerDescriptor* descriptor, uint32_t anisotropy, BtrcGpuError* error);
-static bool bdx_occlusion_allocate(BtrcGpuOcclusionPool* pool, BtrcGpuError* error);
+static bool bdx_allocate_targets(BtrcGpuTexture* texture, BtrcGpuError* error);
+static size_t bdx_target_address(BtrcGpuTexture* texture, uint32_t slot);
+static void bdx_write_target(BtrcGpuTexture* texture, uint32_t layer, uint32_t mip, size_t address);
+struct BdxSamplerPlan;
+static ID3D12DescriptorHeap* bdx_make_sampler(BtrcGpuDevice* device, struct BdxSamplerPlan plan, BtrcGpuError* error);
+struct BdxQueryStorage;
+static struct BdxQueryStorage bdx_query_storage(BtrcGpuDevice* device, uint32_t count, bool timestamps, BtrcGpuError* error);
 static void bdx_unmap(ID3D12Resource* resource, bool readOnly);
-static void bdx_memory_remove(BtrcGpuDevice* device, uint64_t bytes);
 struct BdxDeviceMetadata;
 struct BdxAdapter;
 static BtrcGpuDevice* bdx_allocate_device(void);
@@ -90,15 +94,14 @@ static bool bdx_supports_samples(BtrcGpuDevice* device, uint32_t format, uint32_
 struct BdxEvents;
 static struct BdxEvents* bdx_lock_events(BtrcGpuDevice* device);
 static void bdx_unlock_events(BtrcGpuDevice* device);
-static uint64_t bdx_now_ns(void);
-static uint64_t bdx_submitted(BtrcGpuDevice* device);
-static bool bdx_completed(BtrcGpuDevice* device, uint64_t* completed);
+static uint64_t bdx_fence_value(BtrcGpuDevice* device);
+static bool bdx_removed(BtrcGpuDevice* device);
 static BtrcGpuFenceState bdx_lost(BtrcGpuDevice* device, BtrcGpuError* error);
 static void* bdx_create_event(BtrcGpuError* error);
 static bool bdx_signal_event(BtrcGpuDevice* device, uint64_t value, void* event, BtrcGpuError* error);
 static uint32_t bdx_wait_event(void* event, uint32_t milliseconds, BtrcGpuError* error);
 struct BdxRootPlan;
-struct BdxVertexInput;
+struct BdxRasterPlan;
 static bool bdx_create_root(BtrcGpuPipeline* pipeline, const struct BdxRootPlan* plan, BtrcGpuError* error);
 static bool bdx_compute_state(BtrcGpuPipeline* pipeline, const BtrcGpuShaderDescriptor* shader, const BtrcGpuShaderPayload* payload, const void* bytes, size_t size, BtrcGpuError* error);
 static void bdx_save_state(BtrcGpuPipeline* pipeline, const char* path, size_t limit);
@@ -107,11 +110,10 @@ struct BdxMipCache;
 static struct BdxMipCache* bdx_mip_cache(BtrcGpuDevice* device);
 static ID3D12PipelineState* bdx_mip_state(BtrcGpuDevice* device, uint32_t format, uint32_t variant, BtrcGpuError* error);
 static bool bdx_render_state(BtrcGpuPipeline* pipeline, const BtrcGpuRenderPipelineDescriptor* descriptor,
-    const BtrcGpuShaderPayload* vertexPayload, const BtrcGpuShaderPayload* pixelPayload, const struct BdxVertexInput* input, BtrcGpuError* error);
+    const BtrcGpuShaderPayload* vertexPayload, const BtrcGpuShaderPayload* pixelPayload, const struct BdxRasterPlan* plan, BtrcGpuError* error);
 
 static bool bdx_valid_target(const void* target);
 static bool bdx_tearable(BtrcGpuDevice* device);
-static bool bdx_device_lost(BtrcGpuDevice* device);
 static bool bdx_surface_make(BtrcGpuSurface* surface, uint32_t format, BtrcGpuError* error);
 static bool bdx_surface_resize(BtrcGpuSurface* surface, uint32_t format, BtrcGpuError* error);
 static bool bdx_surface_buffer(BtrcGpuTexture* texture, uint32_t index, BtrcGpuError* error);
@@ -137,22 +139,21 @@ static void bdx_transition(struct BdxEncoder* encoder, ID3D12Resource* resource,
 static void bdx_uav_barrier(struct BdxEncoder* encoder, ID3D12Resource* resource);
 struct BdxFenceInfo;
 struct BdxCommands;
+static inline _Atomic(uint64_t)* bdx_allocation_word(BtrcGpuDevice* owner);
+static inline _Atomic(uint64_t)* bdx_submission_word(BtrcGpuDevice* owner);
+static inline _Atomic(bool)* bdx_loss_word(BtrcGpuDevice* owner);
+static inline _Atomic(bool)* bdx_fence_guard(BtrcGpuDevice* owner);
+static inline _Atomic(uint64_t)* bdx_query_word(BtrcGpuDevice* owner, uint32_t slot);
+static inline _Atomic(uint32_t)* bdx_fence_refs(BtrcGpuFence* owner);
+static inline _Atomic(bool)* bdx_fence_report(BtrcGpuFence* owner);
+static inline _Atomic(uint64_t)* bdx_fence_time(BtrcGpuFence* owner);
+static inline _Atomic(uint64_t)* bdx_fence_previous(BtrcGpuFence* owner);
 static struct BdxFenceInfo* bdx_fence_info(BtrcGpuFence* fence);
-static void bdx_fence_lock(BtrcGpuDevice* device);
-static void bdx_fence_unlock(BtrcGpuDevice* device);
 static BtrcGpuFence* bdx_new_fence(void);
-static void bdx_fence_destroy(BtrcGpuFence* fence);
-static void bdx_publish_fence(BtrcGpuFence* fence, uint64_t previousEnd, bool telemetry);
 static struct BdxCommands* bdx_commands_take(BtrcGpuDevice* device, BtrcGpuError* error);
 static bool bdx_record_list(BtrcGpuBatch* batch, struct BdxFenceInfo* info, BtrcGpuError* error);
 static void bdx_execute_list(BtrcGpuBatch* batch);
 static bool bdx_signal_queue(BtrcGpuDevice* device, uint64_t value, BtrcGpuError* error);
-static bool bdx_read_stamps(BtrcGpuDevice* device, uint32_t slot, uint64_t generation, uint64_t* begin, uint64_t* end);
-static uint64_t bdx_previous_end(BtrcGpuFence* fence);
-static uint64_t bdx_cached_time(BtrcGpuFence* fence);
-static uint64_t bdx_cache_time(BtrcGpuFence* fence, uint64_t measured);
-static void bdx_publish_time(BtrcGpuFence* fence, uint64_t ns, BtrcGpuFence* next, uint64_t end);
-static void bdx_report_execution(BtrcGpuFence* fence, bool hadError);
 
 #define bdx_read_mask() (D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_INDEX_BUFFER \
     | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE \
@@ -225,10 +226,10 @@ typedef struct BdxCommands {
 
 struct BtrcGpuFence {
     BdxFenceInfo info;
-    atomic_uint refs; /* shared by the caller and the submitted batch */
+    _Atomic(uint32_t) refs; /* shared by the caller and the submitted batch */
     atomic_bool reportExecution; /* the first observer emits the sample */
-    atomic_uint_fast64_t gpuNs; /* survives reuse of the timestamp slot */
-    atomic_uint_fast64_t previousEnd; /* published when the predecessor retires */
+    _Atomic(uint64_t) gpuNs; /* survives reuse of the timestamp slot */
+    _Atomic(uint64_t) previousEnd; /* published when the predecessor retires */
 };
 
 struct BtrcGpuDevice {
@@ -249,8 +250,8 @@ struct BtrcGpuDevice {
     /* What batch_generate_mipmaps draws with, made on first use. */
     ID3D12RootSignature* mipRoot;
     BdxMipCache mipCache;
-    atomic_uint_fast64_t submitted;
-    atomic_uint_fast64_t allocatedBytes;
+    _Atomic(uint64_t) submitted;
+    _Atomic(uint64_t) allocatedBytes;
     atomic_bool lost;
     CRITICAL_SECTION eventLock;
     BdxEvents events;
@@ -262,16 +263,26 @@ struct BtrcGpuDevice {
      * it, which tells the encoder a buffer starts this batch in COMMON. */
     uint64_t encodings;
     /* Fence records for reuse; any thread destroys a fence. */
-    atomic_flag fenceLock;
+    atomic_bool fenceLock;
     BtrcGpuFence fences[BDX_RECORD_POOL];
     /* GPU timestamps: slot s owns queries 2s and 2s+1, resolved into the
      * mapped readback buffer at the end of the batch's list. A slot's
      * generation changes each time a batch takes it. */
     ID3D12QueryHeap* timestamps;
     ID3D12Resource* timestampReadback;
-    const uint64_t* timestampValues;
-    atomic_uint_fast64_t queryGeneration[BDX_QUERY_SLOTS];
+    _Atomic(uint64_t) queryGeneration[BDX_QUERY_SLOTS];
 };
+
+/* Borrow stable storage. The btrc policy owns all ordering and lifetimes. */
+static inline _Atomic(uint64_t)* bdx_allocation_word(BtrcGpuDevice* owner) { return &owner->allocatedBytes; }
+static inline _Atomic(uint64_t)* bdx_submission_word(BtrcGpuDevice* owner) { return &owner->submitted; }
+static inline _Atomic(bool)* bdx_loss_word(BtrcGpuDevice* owner) { return &owner->lost; }
+static inline _Atomic(bool)* bdx_fence_guard(BtrcGpuDevice* owner) { return &owner->fenceLock; }
+static inline _Atomic(uint64_t)* bdx_query_word(BtrcGpuDevice* owner, uint32_t slot) { return &owner->queryGeneration[slot]; }
+static inline _Atomic(uint32_t)* bdx_fence_refs(BtrcGpuFence* owner) { return &owner->refs; }
+static inline _Atomic(bool)* bdx_fence_report(BtrcGpuFence* owner) { return &owner->reportExecution; }
+static inline _Atomic(uint64_t)* bdx_fence_time(BtrcGpuFence* owner) { return &owner->gpuNs; }
+static inline _Atomic(uint64_t)* bdx_fence_previous(BtrcGpuFence* owner) { return &owner->previousEnd; }
 
 /* ------------------------------------------------------------------ */
 /* Errors and small helpers                                            */
@@ -292,46 +303,10 @@ static bool bdx_check(BtrcGpuDevice* device, HRESULT result, const char* what, B
     if (SUCCEEDED(result)) { return true; }
     BdxFailure failure = bdx_hresult((uint32_t)result);
     BtrcGpuStatus status = (BtrcGpuStatus)failure.status;
-    if (device != NULL && status == BTRC_GPU_DEVICE_LOST) { atomic_store(&device->lost, true); }
+    if (device != NULL && status == BTRC_GPU_DEVICE_LOST) { bdx_mark_lost(device); }
     if (status != BTRC_GPU_TIMEOUT) { btrcGpuTelemetryEmitError((int32_t)status); }
     bdx_fail(error, status, "Direct3D 12: %s failed: HRESULT 0x%08X (%s)", what, (unsigned)result, failure.name);
     return false;
-}
-
-static uint64_t bdx_now_ns(void) {
-    LARGE_INTEGER frequency;
-    LARGE_INTEGER counter;
-    QueryPerformanceFrequency(&frequency);
-    QueryPerformanceCounter(&counter);
-    uint64_t ticks = (uint64_t)counter.QuadPart;
-    uint64_t rate = (uint64_t)frequency.QuadPart;
-    if (rate == 0ull) { return 0ull; }
-    return (ticks / rate) * 1000000000ull + ((ticks % rate) * 1000000000ull) / rate;
-}
-
-/* Waiting on a fence and retiring its batch can race. The pooled fence
- * carries the sample until both release it. Only one reports completion. */
-static void bdx_report_execution(BtrcGpuFence* fence, bool hadError) {
-    if (!atomic_exchange_explicit(&fence->reportExecution, false, memory_order_acq_rel)) { return; }
-    uint64_t ns = BTRC_GPU_EXECUTION_UNAVAILABLE;
-    if (!hadError) { (void)bdx_finished_gpu_time(fence, &ns); }
-    btrcGpuTelemetryEmitExecution(ns, hadError);
-}
-
-static void bdx_memory_add(BtrcGpuDevice* device, uint64_t bytes) {
-    if (bytes == 0u) { return; }
-    uint64_t live = (uint64_t)atomic_fetch_add_explicit(&device->allocatedBytes, (uint_fast64_t)bytes, memory_order_relaxed) + bytes;
-    btrcGpuTelemetryEmitMemory(live);
-}
-
-static void bdx_memory_remove(BtrcGpuDevice* device, uint64_t bytes) {
-    if (bytes == 0u) { return; }
-    uint_fast64_t current = atomic_load_explicit(&device->allocatedBytes, memory_order_relaxed);
-    uint_fast64_t next = 0u;
-    do {
-        next = current >= (uint_fast64_t)bytes ? current - (uint_fast64_t)bytes : 0u;
-    } while (!atomic_compare_exchange_weak_explicit(&device->allocatedBytes, &current, next, memory_order_relaxed, memory_order_relaxed));
-    btrcGpuTelemetryEmitMemory((uint64_t)next);
 }
 
 /* The start of a descriptor heap. The C vtable returns the handle through
@@ -398,19 +373,6 @@ static const BdxFormat* bdx_format(uint32_t format) {
     return &bdx_formats[format];
 }
 
-static D3D12_COMPARISON_FUNC bdx_compare(uint32_t compare) {
-    switch (compare) {
-        case BTRC_GPU_COMPARE_NEVER: return D3D12_COMPARISON_FUNC_NEVER;
-        case BTRC_GPU_COMPARE_LESS: return D3D12_COMPARISON_FUNC_LESS;
-        case BTRC_GPU_COMPARE_EQUAL: return D3D12_COMPARISON_FUNC_EQUAL;
-        case BTRC_GPU_COMPARE_LESS_EQUAL: return D3D12_COMPARISON_FUNC_LESS_EQUAL;
-        case BTRC_GPU_COMPARE_GREATER: return D3D12_COMPARISON_FUNC_GREATER;
-        case BTRC_GPU_COMPARE_NOT_EQUAL: return D3D12_COMPARISON_FUNC_NOT_EQUAL;
-        case BTRC_GPU_COMPARE_GREATER_EQUAL: return D3D12_COMPARISON_FUNC_GREATER_EQUAL;
-        default: return D3D12_COMPARISON_FUNC_ALWAYS;
-    }
-}
-
 /* ------------------------------------------------------------------ */
 /* Device                                                              */
 /* ------------------------------------------------------------------ */
@@ -470,9 +432,7 @@ static BdxDeviceMetadata* bdx_metadata(BtrcGpuDevice* device) { return &device->
 static BtrcGpuDevice* bdx_allocate_device(void) {
     BtrcGpuDevice* device = calloc(1, sizeof *device);
     if (device == NULL) { return NULL; }
-    atomic_init(&device->submitted, 0);
-    atomic_init(&device->allocatedBytes, 0);
-    atomic_init(&device->lost, false);
+    bdx_device_init(device);
     InitializeCriticalSection(&device->eventLock);
     bdx_events_init(&device->events);
     return device;
@@ -489,47 +449,25 @@ static bool bdx_create_queue(BtrcGpuDevice* device, BtrcGpuError* error) {
     D3D12_COMMAND_SIGNATURE_DESC signature = {.ByteStride = 12u, .NumArgumentDescs = 1, .pArgumentDescs = &dispatch};
     bool created = bdx_check(device, ID3D12Device_CreateCommandQueue(device->device, &queue, &bdx_IID_ID3D12CommandQueue, (void**)&device->queue), "ID3D12Device::CreateCommandQueue", error)
         && bdx_check(device, ID3D12Device_CreateFence(device->device, 0, D3D12_FENCE_FLAG_NONE, &bdx_IID_ID3D12Fence, (void**)&device->fence), "ID3D12Device::CreateFence", error)
-        && bdx_check(device, ID3D12Device_CreateCommandSignature(device->device, &signature, NULL, &bdx_IID_ID3D12CommandSignature, (void**)&device->dispatchSignature), "ID3D12Device::CreateCommandSignature", error)
-        && bdx_descriptor_heap(device, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, 1, false, &device->defaultSampler, error);
+        && bdx_check(device, ID3D12Device_CreateCommandSignature(device->device, &signature, NULL, &bdx_IID_ID3D12CommandSignature, (void**)&device->dispatchSignature), "ID3D12Device::CreateCommandSignature", error);
     if (!created) { return false; }
+    device->defaultSampler = bdx_default_sampler(device, error);
+    if (device->defaultSampler == NULL) { return false; }
     device->viewIncrement = ID3D12Device_GetDescriptorHandleIncrementSize(device->device, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     device->samplerIncrement = ID3D12Device_GetDescriptorHandleIncrementSize(device->device, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
     device->rtvIncrement = ID3D12Device_GetDescriptorHandleIncrementSize(device->device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
     device->dsvIncrement = ID3D12Device_GetDescriptorHandleIncrementSize(device->device, D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
-    D3D12_SAMPLER_DESC linear = {
-        .Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR,
-        .AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
-        .AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
-        .AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
-        .MaxAnisotropy = 1,
-        .ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER,
-        .MaxLOD = D3D12_FLOAT32_MAX,
-    };
-    ID3D12Device_CreateSampler(device->device, &linear, bdx_heap_cpu(device->defaultSampler));
-
-    atomic_flag_clear(&device->fenceLock);
     for (uint32_t i = 0; i < BDX_RECORD_POOL; i++) {
         device->batches.fences[i] = &device->fences[i];
     }
     device->batches.fenceCount = BDX_RECORD_POOL;
 
     /* Timestamps are optional: without them fence_gpu_time reports nothing. */
-    for (uint32_t slot = 0; slot < BDX_QUERY_SLOTS; slot++) {
-        atomic_init(&device->queryGeneration[slot], 0u);
-    }
     UINT64 frequency = 0;
-    if (SUCCEEDED(ID3D12CommandQueue_GetTimestampFrequency(device->queue, &frequency)) && frequency > 0) {
-        D3D12_QUERY_HEAP_DESC queries = {.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP, .Count = 2u * BDX_QUERY_SLOTS};
-        D3D12_HEAP_PROPERTIES readback = {.Type = D3D12_HEAP_TYPE_READBACK};
-        D3D12_RESOURCE_DESC desc = bdx_buffer_desc(2u * BDX_QUERY_SLOTS * sizeof(uint64_t), D3D12_RESOURCE_FLAG_NONE);
-        void* mapped = NULL;
-        bool made = SUCCEEDED(ID3D12Device_CreateQueryHeap(device->device, &queries, &bdx_IID_ID3D12QueryHeap, (void**)&device->timestamps))
-            && SUCCEEDED(ID3D12Device_CreateCommittedResource(device->device, &readback, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, NULL, &bdx_IID_ID3D12Resource, (void**)&device->timestampReadback))
-            && SUCCEEDED(ID3D12Resource_Map(device->timestampReadback, 0, NULL, &mapped));
-        if (made) {
-            device->timestampValues = mapped;
-            bdx_enable_timestamps(&device->batches, 1e9 / (double)frequency);
-        }
+    if (SUCCEEDED(ID3D12CommandQueue_GetTimestampFrequency(device->queue, &frequency))) {
+        BdxQueryStorage timing = bdx_open_timestamps(device, frequency);
+        device->timestamps = timing.heap;
+        device->timestampReadback = timing.readback;
     }
 
     IDXGIFactory5* factory5 = NULL;
@@ -580,7 +518,6 @@ static BdxEvents* bdx_lock_events(BtrcGpuDevice* device) {
 }
 
 static void bdx_unlock_events(BtrcGpuDevice* device) { LeaveCriticalSection(&device->eventLock); }
-static uint64_t bdx_submitted(BtrcGpuDevice* device) { return atomic_load(&device->submitted); }
 
 static void bdx_pages_free(BdxPage* page) {
     while (page != NULL) {
@@ -604,8 +541,7 @@ static void bdx_release_device(BtrcGpuDevice* device) {
         free(commands);
     }
     if (device->dispatchSignature != NULL) { ID3D12CommandSignature_Release(device->dispatchSignature); }
-    if (device->timestampReadback != NULL) { ID3D12Resource_Release(device->timestampReadback); }
-    if (device->timestamps != NULL) { ID3D12QueryHeap_Release(device->timestamps); }
+    bdx_release_queries(device->timestamps, device->timestampReadback, device->batches.timestampValues);
     if (device->mipRoot != NULL) { ID3D12RootSignature_Release(device->mipRoot); }
     if (device->defaultSampler != NULL) { ID3D12DescriptorHeap_Release(device->defaultSampler); }
     if (device->fence != NULL) { ID3D12Fence_Release(device->fence); }
@@ -620,18 +556,8 @@ static void bdx_dispose_device(BtrcGpuDevice* device) {
     free(device);
 }
 
-/* The fence's completed value, or false when the device was removed (the
- * fence then reads UINT64_MAX). */
-static bool bdx_completed(BtrcGpuDevice* device, uint64_t* completed) {
-    if (atomic_load(&device->lost)) { return false; }
-    uint64_t value = ID3D12Fence_GetCompletedValue(device->fence);
-    if (value == UINT64_MAX && FAILED(ID3D12Device_GetDeviceRemovedReason(device->device))) {
-        atomic_store(&device->lost, true);
-        return false;
-    }
-    *completed = value;
-    return true;
-}
+static uint64_t bdx_fence_value(BtrcGpuDevice* device) { return ID3D12Fence_GetCompletedValue(device->fence); }
+static bool bdx_removed(BtrcGpuDevice* device) { return FAILED(ID3D12Device_GetDeviceRemovedReason(device->device)); }
 
 static BtrcGpuFenceState bdx_lost(BtrcGpuDevice* device, BtrcGpuError* error) {
     HRESULT reason = ID3D12Device_GetDeviceRemovedReason(device->device);
@@ -773,7 +699,7 @@ static bool bdx_texture_views(BtrcGpuTexture* texture, BtrcGpuError* error) {
         } else if (descriptor->dimension == BTRC_GPU_TEXTURE_CUBE_ARRAY) {
             srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBEARRAY;
             srv.TextureCubeArray.MipLevels = texture->mips;
-            srv.TextureCubeArray.NumCubes = texture->layers / 6u;
+            srv.TextureCubeArray.NumCubes = texture->plan.cubeCount;
         } else if (texture->plan.multisampled) {
             srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DMS;
         } else {
@@ -830,194 +756,159 @@ static bool bdx_texture_allocate(BtrcGpuTexture* texture, BtrcGpuError* error) {
     return bdx_check(device, result, "ID3D12Device::CreateCommittedResource (texture)", error);
 }
 
-/* The render-target or depth-stencil view of one mip of one layer (or one
- * slice of a 3D texture). Views are made once and kept with the texture. */
+static bool bdx_allocate_targets(BtrcGpuTexture* texture, BtrcGpuError* error) {
+    D3D12_DESCRIPTOR_HEAP_TYPE type = texture->format->depth ? D3D12_DESCRIPTOR_HEAP_TYPE_DSV : D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+    return bdx_descriptor_heap(texture->device, type, texture->targetCount, false, &texture->targets, error);
+}
+
+static size_t bdx_target_address(BtrcGpuTexture* texture, uint32_t slot) {
+    UINT stride = texture->format->depth ? texture->device->dsvIncrement : texture->device->rtvIncrement;
+    return bdx_cpu_offset(bdx_heap_cpu(texture->targets), slot, stride).ptr;
+}
+
+static void bdx_write_target(BtrcGpuTexture* texture, uint32_t layer, uint32_t mip, size_t address) {
+    D3D12_CPU_DESCRIPTOR_HANDLE handle = {.ptr = address};
+    ID3D12Device* device = texture->device->device;
+    static const struct {
+        D3D12_RTV_DIMENSION color;
+        D3D12_DSV_DIMENSION depth;
+    } dimensions[] = {
+        [BDX_VIEW_LINE] = {D3D12_RTV_DIMENSION_TEXTURE1D, D3D12_DSV_DIMENSION_TEXTURE1D},
+        [BDX_VIEW_LINES] = {D3D12_RTV_DIMENSION_TEXTURE1DARRAY, D3D12_DSV_DIMENSION_TEXTURE1DARRAY},
+        [BDX_VIEW_PLANE] = {D3D12_RTV_DIMENSION_TEXTURE2D, D3D12_DSV_DIMENSION_TEXTURE2D},
+        [BDX_VIEW_PLANES] = {D3D12_RTV_DIMENSION_TEXTURE2DARRAY, D3D12_DSV_DIMENSION_TEXTURE2DARRAY},
+        [BDX_VIEW_MS] = {D3D12_RTV_DIMENSION_TEXTURE2DMS, D3D12_DSV_DIMENSION_TEXTURE2DMS},
+        [BDX_VIEW_MS_ARRAY] = {D3D12_RTV_DIMENSION_TEXTURE2DMSARRAY, D3D12_DSV_DIMENSION_TEXTURE2DMSARRAY},
+        [BDX_VIEW_VOLUME] = {D3D12_RTV_DIMENSION_TEXTURE3D, D3D12_DSV_DIMENSION_UNKNOWN},
+    };
+    uint32_t kind = texture->plan.attachment;
+    if (texture->format->depth) {
+        D3D12_DEPTH_STENCIL_VIEW_DESC dsv = {.Format = texture->format->typed, .ViewDimension = dimensions[kind].depth};
+        switch (kind) {
+            case BDX_VIEW_LINE: dsv.Texture1D.MipSlice = mip; break;
+            case BDX_VIEW_LINES: dsv.Texture1DArray = (D3D12_TEX1D_ARRAY_DSV){mip, layer, 1}; break;
+            case BDX_VIEW_PLANE: dsv.Texture2D.MipSlice = mip; break;
+            case BDX_VIEW_PLANES: dsv.Texture2DArray = (D3D12_TEX2D_ARRAY_DSV){mip, layer, 1}; break;
+            case BDX_VIEW_MS_ARRAY: dsv.Texture2DMSArray = (D3D12_TEX2DMS_ARRAY_DSV){layer, 1}; break;
+        }
+        ID3D12Device_CreateDepthStencilView(device, texture->resource, &dsv, handle);
+        return;
+    }
+    D3D12_RENDER_TARGET_VIEW_DESC rtv = {.Format = texture->format->typed, .ViewDimension = dimensions[kind].color};
+    switch (kind) {
+        case BDX_VIEW_LINE: rtv.Texture1D.MipSlice = mip; break;
+        case BDX_VIEW_LINES: rtv.Texture1DArray = (D3D12_TEX1D_ARRAY_RTV){mip, layer, 1}; break;
+        case BDX_VIEW_PLANE: rtv.Texture2D.MipSlice = mip; break;
+        case BDX_VIEW_PLANES: rtv.Texture2DArray = (D3D12_TEX2D_ARRAY_RTV){mip, layer, 1, 0}; break;
+        case BDX_VIEW_MS_ARRAY: rtv.Texture2DMSArray = (D3D12_TEX2DMS_ARRAY_RTV){layer, 1}; break;
+        case BDX_VIEW_VOLUME: rtv.Texture3D = (D3D12_TEX3D_RTV){mip, layer, 1}; break;
+    }
+    ID3D12Device_CreateRenderTargetView(device, texture->resource, &rtv, handle);
+}
+
 static bool bdx_texture_target(BtrcGpuTexture* texture, uint32_t layer, uint32_t mip, D3D12_CPU_DESCRIPTOR_HANDLE* handle, BtrcGpuError* error) {
-    uint32_t slot = bdx_target_slot(texture, layer, mip);
-    if (slot >= texture->targetCount) {
-        bdx_fail(error, BTRC_GPU_INVALID_ARGUMENT, "Direct3D 12: attachment view outside texture");
-        return false;
-    }
-    BtrcGpuDevice* device = texture->device;
-    bool depth = texture->format->depth;
-    if (texture->targets == NULL && !bdx_descriptor_heap(device,
-            depth ? D3D12_DESCRIPTOR_HEAP_TYPE_DSV : D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
-            texture->targetCount, false, &texture->targets, error)) { return false; }
-    *handle = bdx_cpu_offset(bdx_heap_cpu(texture->targets), slot, depth ? device->dsvIncrement : device->rtvIncrement);
-    if (texture->targetReady[slot]) { return true; }
-    bool multisampled = texture->plan.multisampled;
-    bool is1D = texture->descriptor.dimension == BTRC_GPU_TEXTURE_1D;
-    bool is1DArray = texture->descriptor.dimension == BTRC_GPU_TEXTURE_1D_ARRAY;
-    bool array = texture->plan.arrayView;
-    if (depth) {
-        D3D12_DEPTH_STENCIL_VIEW_DESC dsv;
-        memset(&dsv, 0, sizeof dsv);
-        dsv.Format = texture->format->typed;
-        if (is1D) {
-            dsv.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE1D;
-            dsv.Texture1D.MipSlice = mip;
-        } else if (is1DArray) {
-            dsv.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE1DARRAY;
-            dsv.Texture1DArray.MipSlice = mip;
-            dsv.Texture1DArray.FirstArraySlice = layer;
-            dsv.Texture1DArray.ArraySize = 1;
-        } else if (multisampled && array) {
-            dsv.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2DMSARRAY;
-            dsv.Texture2DMSArray.FirstArraySlice = layer;
-            dsv.Texture2DMSArray.ArraySize = 1;
-        } else if (multisampled) {
-            dsv.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2DMS;
-        } else if (array) {
-            dsv.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2DARRAY;
-            dsv.Texture2DArray.MipSlice = mip;
-            dsv.Texture2DArray.FirstArraySlice = layer;
-            dsv.Texture2DArray.ArraySize = 1;
-        } else {
-            dsv.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
-            dsv.Texture2D.MipSlice = mip;
-        }
-        ID3D12Device_CreateDepthStencilView(device->device, texture->resource, &dsv, *handle);
-    } else {
-        D3D12_RENDER_TARGET_VIEW_DESC rtv;
-        memset(&rtv, 0, sizeof rtv);
-        rtv.Format = texture->format->typed;
-        if (is1D) {
-            rtv.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE1D;
-            rtv.Texture1D.MipSlice = mip;
-        } else if (is1DArray) {
-            rtv.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE1DARRAY;
-            rtv.Texture1DArray.MipSlice = mip;
-            rtv.Texture1DArray.FirstArraySlice = layer;
-            rtv.Texture1DArray.ArraySize = 1;
-        } else if (bdx_volume(texture)) {
-            rtv.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE3D;
-            rtv.Texture3D.MipSlice = mip;
-            rtv.Texture3D.FirstWSlice = layer;
-            rtv.Texture3D.WSize = 1;
-        } else if (multisampled && array) {
-            rtv.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2DMSARRAY;
-            rtv.Texture2DMSArray.FirstArraySlice = layer;
-            rtv.Texture2DMSArray.ArraySize = 1;
-        } else if (multisampled) {
-            rtv.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2DMS;
-        } else if (array) {
-            rtv.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2DARRAY;
-            rtv.Texture2DArray.MipSlice = mip;
-            rtv.Texture2DArray.FirstArraySlice = layer;
-            rtv.Texture2DArray.ArraySize = 1;
-        } else {
-            rtv.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
-            rtv.Texture2D.MipSlice = mip;
-        }
-        ID3D12Device_CreateRenderTargetView(device->device, texture->resource, &rtv, *handle);
-    }
-    texture->targetReady[slot] = 1;
-    return true;
+    BdxAttachment view = bdx_attachment(texture, layer, mip, error);
+    handle->ptr = view.address;
+    return view.valid;
 }
 
 _Static_assert(BDX_MAX_ANISOTROPY == D3D12_MAX_MAXANISOTROPY, "D3D12 anisotropy limit");
+_Static_assert((int)BDX_FILTER_ANISOTROPIC == (int)D3D12_FILTER_ANISOTROPIC, "D3D12 filter");
+_Static_assert((int)BDX_ADDRESS_WRAP == (int)D3D12_TEXTURE_ADDRESS_MODE_WRAP, "D3D12 wrap");
+_Static_assert((int)BDX_ADDRESS_MIRROR == (int)D3D12_TEXTURE_ADDRESS_MODE_MIRROR, "D3D12 mirror");
+_Static_assert((int)BDX_ADDRESS_CLAMP == (int)D3D12_TEXTURE_ADDRESS_MODE_CLAMP, "D3D12 clamp");
 
-static D3D12_TEXTURE_ADDRESS_MODE bdx_address(uint32_t mode) {
-    if (mode == BTRC_GPU_ADDRESS_REPEAT) { return D3D12_TEXTURE_ADDRESS_MODE_WRAP; }
-    if (mode == BTRC_GPU_ADDRESS_MIRROR_REPEAT) { return D3D12_TEXTURE_ADDRESS_MODE_MIRROR; }
-    return D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-}
-
-static bool bdx_sampler_allocate(BtrcGpuSampler* sampler, const BtrcGpuSamplerDescriptor* descriptor, uint32_t anisotropy, BtrcGpuError* error) {
-    BtrcGpuDevice* device = sampler->device;
-    if (!bdx_descriptor_heap(device, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, 1, false, &sampler->heap, error)) { return false; }
+static ID3D12DescriptorHeap* bdx_make_sampler(BtrcGpuDevice* device, BdxSamplerPlan plan, BtrcGpuError* error) {
+    ID3D12DescriptorHeap* heap = NULL;
+    if (!bdx_descriptor_heap(device, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, 1, false, &heap, error)) { return NULL; }
     D3D12_SAMPLER_DESC desc = {
-        .Filter = anisotropy > 1u ? D3D12_FILTER_ANISOTROPIC : (D3D12_FILTER)bdx_filter(descriptor),
-        .AddressU = bdx_address(descriptor->addressU),
-        .AddressV = bdx_address(descriptor->addressV),
-        .AddressW = bdx_address(descriptor->addressW),
-        .MaxAnisotropy = anisotropy,
+        .Filter = (D3D12_FILTER)plan.filter,
+        .AddressU = (D3D12_TEXTURE_ADDRESS_MODE)plan.u,
+        .AddressV = (D3D12_TEXTURE_ADDRESS_MODE)plan.v,
+        .AddressW = (D3D12_TEXTURE_ADDRESS_MODE)plan.w,
+        .MaxAnisotropy = plan.anisotropy,
         .ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER,
         .MaxLOD = D3D12_FLOAT32_MAX,
     };
-    ID3D12Device_CreateSampler(device->device, &desc, bdx_heap_cpu(sampler->heap));
-    return true;
+    ID3D12Device_CreateSampler(device->device, &desc, bdx_heap_cpu(heap));
+    return heap;
 }
 
 /* ------------------------------------------------------------------ */
-/* Occlusion query pools                                               */
+/* Mapped query storage                                                */
 /* ------------------------------------------------------------------ */
 
-static bool bdx_occlusion_allocate(BtrcGpuOcclusionPool* pool, BtrcGpuError* error) {
-    BtrcGpuDevice* device = pool->device;
-    uint32_t count = pool->count;
-    D3D12_QUERY_HEAP_DESC queries = {.Type = D3D12_QUERY_HEAP_TYPE_OCCLUSION, .Count = count};
-    HRESULT result = ID3D12Device_CreateQueryHeap(device->device, &queries, &bdx_IID_ID3D12QueryHeap, (void**)&pool->heap);
-    if (!bdx_check(device, result, "ID3D12Device::CreateQueryHeap (occlusion)", error)) {
-        return false;
+static BdxQueryStorage bdx_query_storage(BtrcGpuDevice* device, uint32_t count, bool timestamps, BtrcGpuError* error) {
+    BdxQueryStorage storage = {0};
+    D3D12_QUERY_HEAP_DESC queries = {
+        .Type = timestamps ? D3D12_QUERY_HEAP_TYPE_TIMESTAMP : D3D12_QUERY_HEAP_TYPE_OCCLUSION,
+        .Count = count,
+    };
+    const char* operation = "ID3D12Device::CreateQueryHeap (occlusion)";
+    HRESULT result = ID3D12Device_CreateQueryHeap(device->device, &queries, &bdx_IID_ID3D12QueryHeap, (void**)&storage.heap);
+    if (SUCCEEDED(result)) {
+        D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_READBACK};
+        D3D12_RESOURCE_DESC desc = bdx_buffer_desc((uint64_t)count * sizeof(uint64_t), D3D12_RESOURCE_FLAG_NONE);
+        operation = "ID3D12Device::CreateCommittedResource (occlusion readback)";
+        result = ID3D12Device_CreateCommittedResource(device->device, &heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, NULL, &bdx_IID_ID3D12Resource, (void**)&storage.readback);
     }
-    D3D12_HEAP_PROPERTIES readback = {.Type = D3D12_HEAP_TYPE_READBACK};
-    D3D12_RESOURCE_DESC desc = bdx_buffer_desc((uint64_t)count * sizeof(uint64_t), D3D12_RESOURCE_FLAG_NONE);
-    result = ID3D12Device_CreateCommittedResource(device->device, &readback, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, NULL, &bdx_IID_ID3D12Resource, (void**)&pool->readback);
-    if (!bdx_check(device, result, "ID3D12Device::CreateCommittedResource (occlusion readback)", error)) {
-        return false;
+    if (SUCCEEDED(result)) {
+        void* mapped = NULL;
+        operation = "ID3D12Resource::Map (occlusion readback)";
+        result = ID3D12Resource_Map(storage.readback, 0, NULL, &mapped);
+        if (SUCCEEDED(result)) { storage.values = mapped; }
     }
-    void* mapped = NULL;
-    result = ID3D12Resource_Map(pool->readback, 0, NULL, &mapped);
-    if (!bdx_check(device, result, "ID3D12Resource::Map (occlusion readback)", error)) { return false; }
-    pool->values = mapped;
-    return true;
+    if (!timestamps) { bdx_check(device, result, operation, error); }
+    return storage;
 }
 
 /* ------------------------------------------------------------------ */
 /* Pipelines                                                           */
 /* ------------------------------------------------------------------ */
 
-/* Native range pointers must stay valid until the root signature is serialized.
- * Two stages can each contribute a view and a sampler per binding. */
-typedef struct BdxRootBuilder {
-    D3D12_ROOT_PARAMETER params[BDX_ROOT_DWORDS];
-    D3D12_DESCRIPTOR_RANGE ranges[4u * BTRC_GPU_MAX_BINDING_SLOTS];
-    uint32_t paramCount;
-    uint32_t rangeCount;
-} BdxRootBuilder;
-
-static void bdx_root_table(BdxRootBuilder* builder, uint32_t paramIndex, const BdxRegister* registers,
-    uint32_t count, bool samplers, D3D12_SHADER_VISIBILITY visibility) {
-    if (count == 0u) { return; }
-    D3D12_ROOT_PARAMETER* param = &builder->params[paramIndex];
-    param->ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    param->DescriptorTable.NumDescriptorRanges = count;
-    param->DescriptorTable.pDescriptorRanges = &builder->ranges[builder->rangeCount];
-    param->ShaderVisibility = visibility;
-    for (uint32_t i = 0; i < count; i++) {
-        builder->ranges[builder->rangeCount++] = (D3D12_DESCRIPTOR_RANGE){
-            .RangeType = samplers ? D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER
-                : registers[i].writable ? D3D12_DESCRIPTOR_RANGE_TYPE_UAV : D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
+/* Keep the native projection alive until serialization. The root plan already
+ * contains the final slot order and checked offsets, including both stages. */
+static bool bdx_root_signature(BtrcGpuDevice* device, const BdxRootPlan* plan, D3D12_ROOT_SIGNATURE_FLAGS flags,
+    const D3D12_STATIC_SAMPLER_DESC* samplers, uint32_t samplerCount, ID3D12RootSignature** root, BtrcGpuError* error) {
+    static const D3D12_SHADER_VISIBILITY visibility[] = {
+        [BTRC_GPU_STAGE_COMPUTE] = D3D12_SHADER_VISIBILITY_ALL,
+        [BTRC_GPU_STAGE_VERTEX] = D3D12_SHADER_VISIBILITY_VERTEX,
+        [BTRC_GPU_STAGE_PIXEL] = D3D12_SHADER_VISIBILITY_PIXEL,
+    };
+    static const D3D12_DESCRIPTOR_RANGE_TYPE types[] = {
+        [BDX_ROOT_READ] = D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
+        [BDX_ROOT_WRITE] = D3D12_DESCRIPTOR_RANGE_TYPE_UAV,
+        [BDX_ROOT_SAMPLER] = D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER,
+    };
+    D3D12_DESCRIPTOR_RANGE ranges[sizeof plan->ranges / sizeof plan->ranges[0]];
+    D3D12_ROOT_PARAMETER params[BDX_ROOT_DWORDS] = {0};
+    for (uint32_t i = 0; i < plan->rangeCount; i++) {
+        ranges[i] = (D3D12_DESCRIPTOR_RANGE){
+            .RangeType = types[plan->ranges[i].kind],
             .NumDescriptors = 1,
-            .BaseShaderRegister = registers[i].slot,
+            .BaseShaderRegister = plan->ranges[i].slot,
             .OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND,
         };
     }
-}
-
-static void bdx_root_stage(BdxRootBuilder* builder, const BdxStage* stage,
-    const BdxStageLayout* layout, D3D12_SHADER_VISIBILITY visibility) {
-    D3D12_ROOT_PARAMETER* constants = &builder->params[stage->constantParam];
-    constants->ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-    constants->Constants.Num32BitValues = stage->constantCount;
-    constants->ShaderVisibility = visibility;
-    for (uint32_t i = 0; i < layout->bufferCount; i++) {
-        D3D12_ROOT_PARAMETER* param = &builder->params[stage->constantParam + 1u + i];
-        param->ParameterType = layout->buffers[i].writable ? D3D12_ROOT_PARAMETER_TYPE_UAV : D3D12_ROOT_PARAMETER_TYPE_SRV;
-        param->Descriptor.ShaderRegister = layout->buffers[i].slot;
-        param->ShaderVisibility = visibility;
+    for (uint32_t i = 0; i < plan->paramCount; i++) {
+        const BdxRootParameter* source = &plan->params[i];
+        D3D12_ROOT_PARAMETER* param = &params[i];
+        param->ShaderVisibility = visibility[source->visibility];
+        if (source->kind == BDX_ROOT_TABLE) {
+            param->ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+            param->DescriptorTable.NumDescriptorRanges = source->count;
+            param->DescriptorTable.pDescriptorRanges = &ranges[source->first];
+        } else if (source->kind == BDX_ROOT_CONSTANTS) {
+            param->ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+            param->Constants.Num32BitValues = source->count;
+        } else {
+            param->ParameterType = source->kind == BDX_ROOT_WRITE ? D3D12_ROOT_PARAMETER_TYPE_UAV : D3D12_ROOT_PARAMETER_TYPE_SRV;
+            param->Descriptor.ShaderRegister = source->first;
+        }
     }
-    bdx_root_table(builder, stage->tableParam, layout->views, stage->tableCount, false, visibility);
-    bdx_root_table(builder, stage->samplerParam, layout->samplers, stage->samplerCount, true, visibility);
-}
-
-/* Serializes the collected parameters (root signature version 1.0) and
- * creates the root signature. */
-static bool bdx_root_signature(BtrcGpuDevice* device, const BdxRootBuilder* builder, D3D12_ROOT_SIGNATURE_FLAGS flags, const D3D12_STATIC_SAMPLER_DESC* samplers, uint32_t samplerCount, ID3D12RootSignature** root, BtrcGpuError* error) {
     D3D12_ROOT_SIGNATURE_DESC desc = {
-        .NumParameters = builder->paramCount,
-        .pParameters = builder->params,
+        .NumParameters = plan->paramCount,
+        .pParameters = params,
         .NumStaticSamplers = samplerCount,
         .pStaticSamplers = samplers,
         .Flags = flags,
@@ -1050,16 +941,9 @@ static bool bdx_check_pipeline(BtrcGpuDevice* device, HRESULT result, const char
 }
 
 static bool bdx_create_root(BtrcGpuPipeline* pipeline, const BdxRootPlan* plan, BtrcGpuError* error) {
-    BdxRootBuilder builder = {0};
-    builder.paramCount = plan->budget.params;
-    for (uint32_t i = 0; i < pipeline->stageCount; i++) {
-        D3D12_SHADER_VISIBILITY visibility = !pipeline->render ? D3D12_SHADER_VISIBILITY_ALL
-            : i == 0 ? D3D12_SHADER_VISIBILITY_VERTEX : D3D12_SHADER_VISIBILITY_PIXEL;
-        bdx_root_stage(&builder, &pipeline->stages[i], &plan->layouts[i], visibility);
-    }
     D3D12_ROOT_SIGNATURE_FLAGS flags = pipeline->render
         ? D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT : D3D12_ROOT_SIGNATURE_FLAG_NONE;
-    return bdx_root_signature(pipeline->device, &builder, flags, NULL, 0, &pipeline->root, error);
+    return bdx_root_signature(pipeline->device, plan, flags, NULL, 0, &pipeline->root, error);
 }
 
 static bool bdx_compute_state(BtrcGpuPipeline* pipeline, const BtrcGpuShaderDescriptor* shader,
@@ -1107,86 +991,66 @@ static DXGI_FORMAT bdx_vertex_format(uint32_t format) {
     return formats[format];
 }
 
-static D3D12_STENCIL_OP bdx_stencil_operation(uint32_t operation) {
-    switch (operation) {
-        case BTRC_GPU_STENCIL_ZERO: return D3D12_STENCIL_OP_ZERO;
-        case BTRC_GPU_STENCIL_REPLACE: return D3D12_STENCIL_OP_REPLACE;
-        case BTRC_GPU_STENCIL_INCREMENT_CLAMP: return D3D12_STENCIL_OP_INCR_SAT;
-        case BTRC_GPU_STENCIL_DECREMENT_CLAMP: return D3D12_STENCIL_OP_DECR_SAT;
-        case BTRC_GPU_STENCIL_INVERT: return D3D12_STENCIL_OP_INVERT;
-        case BTRC_GPU_STENCIL_INCREMENT_WRAP: return D3D12_STENCIL_OP_INCR;
-        case BTRC_GPU_STENCIL_DECREMENT_WRAP: return D3D12_STENCIL_OP_DECR;
-        default: return D3D12_STENCIL_OP_KEEP;
-    }
-}
+/* Shared ABI values. Blend factors have a different order on D3D12. */
+_Static_assert((int)BTRC_GPU_COMPARE_ALWAYS == (int)D3D12_COMPARISON_FUNC_ALWAYS, "comparison ABI");
+_Static_assert((int)BTRC_GPU_STENCIL_DECREMENT_WRAP == (int)D3D12_STENCIL_OP_DECR, "stencil ABI");
+_Static_assert((int)BTRC_GPU_BLEND_OP_MAX == (int)D3D12_BLEND_OP_MAX, "blend operation ABI");
+_Static_assert((int)BTRC_GPU_COLOR_WRITE_ALL == (int)D3D12_COLOR_WRITE_ENABLE_ALL, "color channels ABI");
+_Static_assert((int)BTRC_GPU_CULL_BACK == (int)D3D12_CULL_MODE_BACK, "cull ABI");
+static const D3D12_BLEND bdx_factors[] = {
+    [BTRC_GPU_BLEND_FACTOR_ZERO] = D3D12_BLEND_ZERO,
+    [BTRC_GPU_BLEND_FACTOR_ONE] = D3D12_BLEND_ONE,
+    [BTRC_GPU_BLEND_FACTOR_SRC_COLOR] = D3D12_BLEND_SRC_COLOR,
+    [BTRC_GPU_BLEND_FACTOR_ONE_MINUS_SRC_COLOR] = D3D12_BLEND_INV_SRC_COLOR,
+    [BTRC_GPU_BLEND_FACTOR_DST_COLOR] = D3D12_BLEND_DEST_COLOR,
+    [BTRC_GPU_BLEND_FACTOR_ONE_MINUS_DST_COLOR] = D3D12_BLEND_INV_DEST_COLOR,
+    [BTRC_GPU_BLEND_FACTOR_SRC_ALPHA] = D3D12_BLEND_SRC_ALPHA,
+    [BTRC_GPU_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA] = D3D12_BLEND_INV_SRC_ALPHA,
+    [BTRC_GPU_BLEND_FACTOR_DST_ALPHA] = D3D12_BLEND_DEST_ALPHA,
+    [BTRC_GPU_BLEND_FACTOR_ONE_MINUS_DST_ALPHA] = D3D12_BLEND_INV_DEST_ALPHA,
+    [BTRC_GPU_BLEND_FACTOR_CONSTANT_COLOR] = D3D12_BLEND_BLEND_FACTOR,
+    [BTRC_GPU_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR] = D3D12_BLEND_INV_BLEND_FACTOR,
+    [BTRC_GPU_BLEND_FACTOR_SRC_ALPHA_SATURATE] = D3D12_BLEND_SRC_ALPHA_SAT,
+};
 
-static D3D12_DEPTH_STENCILOP_DESC bdx_stencil_face(const BtrcGpuStencilFace* face) {
+static const struct {
+    D3D12_PRIMITIVE_TOPOLOGY_TYPE type;
+    D3D_PRIMITIVE_TOPOLOGY topology;
+} bdx_topologies[] = {
+    [BTRC_GPU_TOPOLOGY_TRIANGLE_LIST] = {D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST},
+    [BTRC_GPU_TOPOLOGY_TRIANGLE_STRIP] = {D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE, D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP},
+    [BTRC_GPU_TOPOLOGY_LINE_LIST] = {D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE, D3D_PRIMITIVE_TOPOLOGY_LINELIST},
+    [BTRC_GPU_TOPOLOGY_POINT_LIST] = {D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT, D3D_PRIMITIVE_TOPOLOGY_POINTLIST},
+};
+
+static D3D12_DEPTH_STENCILOP_DESC bdx_native_face(BtrcGpuStencilFace face) {
     return (D3D12_DEPTH_STENCILOP_DESC){
-        .StencilFailOp = bdx_stencil_operation(face->fail),
-        .StencilDepthFailOp = bdx_stencil_operation(face->depthFail),
-        .StencilPassOp = bdx_stencil_operation(face->pass),
-        .StencilFunc = bdx_compare(face->compare),
+        .StencilFailOp = (D3D12_STENCIL_OP)face.fail,
+        .StencilDepthFailOp = (D3D12_STENCIL_OP)face.depthFail,
+        .StencilPassOp = (D3D12_STENCIL_OP)face.pass,
+        .StencilFunc = (D3D12_COMPARISON_FUNC)face.compare,
     };
-}
-
-static D3D12_BLEND bdx_blend_factor(uint32_t factor) {
-    switch (factor) {
-        case BTRC_GPU_BLEND_FACTOR_ZERO: return D3D12_BLEND_ZERO;
-        case BTRC_GPU_BLEND_FACTOR_ONE: return D3D12_BLEND_ONE;
-        case BTRC_GPU_BLEND_FACTOR_SRC_COLOR: return D3D12_BLEND_SRC_COLOR;
-        case BTRC_GPU_BLEND_FACTOR_ONE_MINUS_SRC_COLOR: return D3D12_BLEND_INV_SRC_COLOR;
-        case BTRC_GPU_BLEND_FACTOR_DST_COLOR: return D3D12_BLEND_DEST_COLOR;
-        case BTRC_GPU_BLEND_FACTOR_ONE_MINUS_DST_COLOR: return D3D12_BLEND_INV_DEST_COLOR;
-        case BTRC_GPU_BLEND_FACTOR_SRC_ALPHA: return D3D12_BLEND_SRC_ALPHA;
-        case BTRC_GPU_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA: return D3D12_BLEND_INV_SRC_ALPHA;
-        case BTRC_GPU_BLEND_FACTOR_DST_ALPHA: return D3D12_BLEND_DEST_ALPHA;
-        case BTRC_GPU_BLEND_FACTOR_ONE_MINUS_DST_ALPHA: return D3D12_BLEND_INV_DEST_ALPHA;
-        case BTRC_GPU_BLEND_FACTOR_CONSTANT_COLOR:
-        case BTRC_GPU_BLEND_FACTOR_CONSTANT_ALPHA: return D3D12_BLEND_BLEND_FACTOR;
-        case BTRC_GPU_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR:
-        case BTRC_GPU_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA: return D3D12_BLEND_INV_BLEND_FACTOR;
-        case BTRC_GPU_BLEND_FACTOR_SRC_ALPHA_SATURATE: return D3D12_BLEND_SRC_ALPHA_SAT;
-        default: return D3D12_BLEND_ONE;
-    }
-}
-
-static D3D12_BLEND_OP bdx_blend_op(uint32_t op) {
-    switch (op) {
-        case BTRC_GPU_BLEND_OP_SUBTRACT: return D3D12_BLEND_OP_SUBTRACT;
-        case BTRC_GPU_BLEND_OP_REVERSE_SUBTRACT: return D3D12_BLEND_OP_REV_SUBTRACT;
-        case BTRC_GPU_BLEND_OP_MIN: return D3D12_BLEND_OP_MIN;
-        case BTRC_GPU_BLEND_OP_MAX: return D3D12_BLEND_OP_MAX;
-        default: return D3D12_BLEND_OP_ADD;
-    }
-}
-
-static UINT8 bdx_color_write_mask(uint32_t mask) {
-    UINT8 out = 0;
-    if ((mask & BTRC_GPU_COLOR_WRITE_R) != 0u) { out |= D3D12_COLOR_WRITE_ENABLE_RED; }
-    if ((mask & BTRC_GPU_COLOR_WRITE_G) != 0u) { out |= D3D12_COLOR_WRITE_ENABLE_GREEN; }
-    if ((mask & BTRC_GPU_COLOR_WRITE_B) != 0u) { out |= D3D12_COLOR_WRITE_ENABLE_BLUE; }
-    if ((mask & BTRC_GPU_COLOR_WRITE_A) != 0u) { out |= D3D12_COLOR_WRITE_ENABLE_ALPHA; }
-    return out;
 }
 
 static D3D12_RENDER_TARGET_BLEND_DESC bdx_blend_state(const BtrcGpuRenderPipelineDescriptor* descriptor, uint32_t index) {
     BtrcGpuBlendState state = bdx_target_blend(descriptor, index);
     return (D3D12_RENDER_TARGET_BLEND_DESC){
         .BlendEnable = state.blendEnable ? TRUE : FALSE,
-        .SrcBlend = bdx_blend_factor(state.srcColor),
-        .DestBlend = bdx_blend_factor(state.dstColor),
-        .BlendOp = bdx_blend_op(state.colorOp),
-        .SrcBlendAlpha = bdx_blend_factor(state.srcAlpha),
-        .DestBlendAlpha = bdx_blend_factor(state.dstAlpha),
-        .BlendOpAlpha = bdx_blend_op(state.alphaOp),
+        .SrcBlend = bdx_factors[bdx_blend_factor(state.srcColor)],
+        .DestBlend = bdx_factors[bdx_blend_factor(state.dstColor)],
+        .BlendOp = (D3D12_BLEND_OP)bdx_blend_op(state.colorOp),
+        .SrcBlendAlpha = bdx_factors[bdx_blend_factor(state.srcAlpha)],
+        .DestBlendAlpha = bdx_factors[bdx_blend_factor(state.dstAlpha)],
+        .BlendOpAlpha = (D3D12_BLEND_OP)bdx_blend_op(state.alphaOp),
         .LogicOp = D3D12_LOGIC_OP_NOOP,
-        .RenderTargetWriteMask = bdx_color_write_mask(state.colorWriteMask),
+        .RenderTargetWriteMask = (UINT8)state.colorWriteMask,
     };
 }
 
 static bool bdx_render_state(BtrcGpuPipeline* pipeline, const BtrcGpuRenderPipelineDescriptor* descriptor,
     const BtrcGpuShaderPayload* vertexPayload, const BtrcGpuShaderPayload* pixelPayload,
-    const BdxVertexInput* input, BtrcGpuError* error) {
+    const BdxRasterPlan* plan, BtrcGpuError* error) {
+    const BdxVertexInput* input = &plan->input;
     BtrcGpuDevice* device = pipeline->device;
     /* Vertex attribute n is TEXCOORDn in the stage's input signature. */
     const BtrcGpuShaderDescriptor* vertex = descriptor->vertex;
@@ -1216,48 +1080,28 @@ static bool bdx_render_state(BtrcGpuPipeline* pipeline, const BtrcGpuRenderPipel
     for (uint32_t index = 0; index < BTRC_GPU_MAX_COLOR_TARGETS; index++) { desc.BlendState.RenderTarget[index] = bdx_blend_state(descriptor, index); }
     desc.SampleMask = UINT32_MAX;
     desc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
-    desc.RasterizerState.CullMode = descriptor->cullMode == BTRC_GPU_CULL_FRONT ? D3D12_CULL_MODE_FRONT : descriptor->cullMode == BTRC_GPU_CULL_BACK ? D3D12_CULL_MODE_BACK : D3D12_CULL_MODE_NONE;
-    /* Clip-space Y up and a top-left origin are native: winding on the target
-     * reads as the source wrote it, one to one. */
-    desc.RasterizerState.FrontCounterClockwise = descriptor->frontFace == BTRC_GPU_FRONT_COUNTER_CLOCKWISE ? TRUE : FALSE;
+    desc.RasterizerState.CullMode = (D3D12_CULL_MODE)plan->cull;
+    desc.RasterizerState.FrontCounterClockwise = plan->counterClockwise;
     desc.RasterizerState.DepthClipEnable = TRUE;
-    desc.RasterizerState.MultisampleEnable = descriptor->sampleCount > 1u ? TRUE : FALSE;
+    desc.RasterizerState.MultisampleEnable = plan->samples > 1u;
     desc.RasterizerState.ConservativeRaster = D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF;
-    const BdxFormat* depthFormat = bdx_format(descriptor->depthStencilFormat);
-    BdxDepthState depth = bdx_depth_state(descriptor, depthFormat);
-    desc.DepthStencilState.DepthEnable = depth.test ? TRUE : FALSE;
-    desc.DepthStencilState.DepthWriteMask = depth.write ? D3D12_DEPTH_WRITE_MASK_ALL : D3D12_DEPTH_WRITE_MASK_ZERO;
-    desc.DepthStencilState.DepthFunc = bdx_compare(descriptor->depthCompare);
-    desc.DepthStencilState.StencilEnable = depth.stencil ? TRUE : FALSE;
-    desc.DepthStencilState.StencilReadMask = (UINT8)(descriptor->stencilReadMask & 0xFFu);
-    desc.DepthStencilState.StencilWriteMask = (UINT8)(descriptor->stencilWriteMask & 0xFFu);
-    desc.DepthStencilState.FrontFace = bdx_stencil_face(&descriptor->stencilFront);
-    desc.DepthStencilState.BackFace = bdx_stencil_face(&descriptor->stencilBack);
+    desc.DepthStencilState.DepthEnable = plan->test;
+    desc.DepthStencilState.DepthWriteMask = plan->write ? D3D12_DEPTH_WRITE_MASK_ALL : D3D12_DEPTH_WRITE_MASK_ZERO;
+    desc.DepthStencilState.DepthFunc = (D3D12_COMPARISON_FUNC)plan->compare;
+    desc.DepthStencilState.StencilEnable = plan->stencil;
+    desc.DepthStencilState.StencilReadMask = plan->readMask;
+    desc.DepthStencilState.StencilWriteMask = plan->writeMask;
+    desc.DepthStencilState.FrontFace = bdx_native_face(plan->front);
+    desc.DepthStencilState.BackFace = bdx_native_face(plan->back);
     desc.InputLayout.pInputElementDescs = attributeCount > 0 ? elements : NULL;
     desc.InputLayout.NumElements = attributeCount;
     desc.IBStripCutValue = D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_DISABLED;
-    switch (descriptor->topology) {
-        case BTRC_GPU_TOPOLOGY_LINE_LIST:
-            desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE;
-            pipeline->topology = D3D_PRIMITIVE_TOPOLOGY_LINELIST;
-            break;
-        case BTRC_GPU_TOPOLOGY_POINT_LIST:
-            desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT;
-            pipeline->topology = D3D_PRIMITIVE_TOPOLOGY_POINTLIST;
-            break;
-        case BTRC_GPU_TOPOLOGY_TRIANGLE_STRIP:
-            desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-            pipeline->topology = D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP;
-            break;
-        default:
-            desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-            pipeline->topology = D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
-            break;
-    }
+    desc.PrimitiveTopologyType = bdx_topologies[plan->topology].type;
+    pipeline->topology = bdx_topologies[plan->topology].topology;
     desc.NumRenderTargets = descriptor->colorTargetCount;
     for (uint32_t index = 0; index < descriptor->colorTargetCount && index < BTRC_GPU_MAX_COLOR_TARGETS; index++) { desc.RTVFormats[index] = bdx_format(descriptor->colorFormats[index])->typed; }
-    desc.DSVFormat = depthFormat->depth ? depthFormat->typed : DXGI_FORMAT_UNKNOWN;
-    desc.SampleDesc.Count = bdx_samples(descriptor->sampleCount);
+    desc.DSVFormat = (DXGI_FORMAT)plan->depthFormat;
+    desc.SampleDesc.Count = plan->samples;
     desc.SampleDesc.Quality = 0;
     HRESULT result = ID3D12Device_CreateGraphicsPipelineState(device->device, &desc, &bdx_IID_ID3D12PipelineState, (void**)&pipeline->state);
     char names[200];
@@ -1286,17 +1130,11 @@ static ID3D12CommandSignature* bdx_create_draw_signature(BtrcGpuPipeline* pipeli
  * static linear clamp sampler at s0, all for the pixel stage. */
 static bool bdx_mip_root(BtrcGpuDevice* device, BtrcGpuError* error) {
     if (device->mipRoot != NULL) { return true; }
-    BdxRootBuilder builder;
-    memset(&builder, 0, sizeof builder);
-    builder.paramCount = 2;
-    builder.params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-    builder.params[0].Constants.Num32BitValues = 4;
-    builder.params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-    builder.ranges[0] = (D3D12_DESCRIPTOR_RANGE){.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND};
-    builder.params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    builder.params[1].DescriptorTable.NumDescriptorRanges = 1;
-    builder.params[1].DescriptorTable.pDescriptorRanges = builder.ranges;
-    builder.params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    BdxRootPlan plan = {0};
+    if (!bdx_mip_plan(&plan)) {
+        bdx_fail(error, BTRC_GPU_INTERNAL, "Direct3D 12: mipmap root signature exceeds the device limit");
+        return false;
+    }
     D3D12_STATIC_SAMPLER_DESC sampler = {
         .Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR,
         .AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
@@ -1308,7 +1146,7 @@ static bool bdx_mip_root(BtrcGpuDevice* device, BtrcGpuError* error) {
         .MaxLOD = D3D12_FLOAT32_MAX,
         .ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL,
     };
-    return bdx_root_signature(device, &builder, D3D12_ROOT_SIGNATURE_FLAG_NONE, &sampler, 1, &device->mipRoot, error);
+    return bdx_root_signature(device, &plan, D3D12_ROOT_SIGNATURE_FLAG_NONE, &sampler, 1, &device->mipRoot, error);
 }
 
 static BdxMipCache* bdx_mip_cache(BtrcGpuDevice* device) { return &device->mipCache; }

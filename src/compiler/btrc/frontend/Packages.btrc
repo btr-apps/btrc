@@ -12,6 +12,7 @@ import Library.Core.Data.TOML;
 import ../generated/hosted_abi/Tables.btrc;
 import ./Timing.btrc;
 import ./SourceIo.btrc;
+import ./Protected.btrc;
 import ./Models.btrc;
 
 class FePackageFailure {
@@ -5221,18 +5222,24 @@ class FePackageGraphResolver {
 		Map<string, FePackageNode> nodes = {};
 		Vector<FePackageNode> packages = [];
 		Vector<FeNativeDeclaration> declarations = [];
+		bool hasBindings = false;
 		Vector<string> roots = self.nodesByRoot.keys();
 		int index = 0;
 		while (index < roots.length) {
 			FePackageNode node = self.nodesByRoot.get(roots.get(index));
 			nodes.put(node.name, node);
 			packages.push(node);
+			if (!node.bindings.isEmpty()) { hasBindings = true; }
 			int nativeIndex = 0;
 			while (nativeIndex < node.nativeDeclarations.length) {
 				declarations.push(node.nativeDeclarations.get(nativeIndex));
 				nativeIndex++;
 			}
 			index++;
+		}
+		// SDK providers enter later through the standard-library plan.
+		if ((hasBindings || !declarations.isEmpty()) && ProtectedSource(true).contains(manifestPath)) {
+			FePackageFailure.fail("application packages cannot declare native bindings or providers");
 		}
 		FeNativeLinkPlan plan = FeNativeLinkPlan(target, packages, declarations);
 		/* Inventory all owned packages without making them importable or linked. */

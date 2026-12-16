@@ -3,15 +3,60 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <limits.h>
+#include <string.h>
 
+#ifndef BTRC_FWD_BtrcWaylandPopup
+#define BTRC_FWD_BtrcWaylandPopup
 typedef struct BtrcWaylandPopup BtrcWaylandPopup;
+#endif
+#ifndef BTRC_FWD_BtrcWaylandEntered
+#define BTRC_FWD_BtrcWaylandEntered
 typedef struct BtrcWaylandEntered BtrcWaylandEntered;
+#endif
+#ifndef BTRC_FWD_BtrcWaylandBuffer
+#define BTRC_FWD_BtrcWaylandBuffer
 typedef struct BtrcWaylandBuffer BtrcWaylandBuffer;
+#endif
+#ifndef BTRC_FWD_BtrcWaylandGPUView
+#define BTRC_FWD_BtrcWaylandGPUView
 typedef struct BtrcWaylandGPUView BtrcWaylandGPUView;
+#endif
+#ifndef BTRC_FWD_BtrcWaylandOutput
+#define BTRC_FWD_BtrcWaylandOutput
 typedef struct BtrcWaylandOutput BtrcWaylandOutput;
+#endif
+#ifndef BTRC_FWD_BtrcWaylandExport
+#define BTRC_FWD_BtrcWaylandExport
 typedef struct BtrcWaylandExport BtrcWaylandExport;
+#endif
+#ifndef BTRC_FWD_BtrcFullscreenUpdate
+#define BTRC_FWD_BtrcFullscreenUpdate
 typedef struct BtrcFullscreenUpdate BtrcFullscreenUpdate;
+#endif
+#ifndef BTRC_FWD_BtrcWindowRing
+#define BTRC_FWD_BtrcWindowRing
 typedef struct BtrcWindowRing BtrcWindowRing;
+#endif
+#ifndef BTRC_FWD_btrc_Span_int
+#define BTRC_FWD_btrc_Span_int
+typedef struct btrc_Span_int btrc_Span_int;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0
+typedef struct btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q1k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t56_b40_427472635761796c616e64506978656c52656374p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t56_b40_427472635761796c616e64506978656c52656374p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t56_b40_427472635761796c616e64506978656c52656374p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t56_b40_427472635761796c616e64506978656c52656374p0n0o0a0q1k0;
+#endif
 
 enum {
     WINDOW_MODE_COUNT = 3,
@@ -39,8 +84,62 @@ enum {
     WINDOW_CHILD_SURFACE_EVENT,
     WINDOW_POPUP_CONFIGURE,
     WINDOW_POPUP_ROLE_EVENT,
-    WINDOW_WL_SUBSURFACE
+    WINDOW_WL_SUBSURFACE,
+    WINDOW_COLOR_OUTPUT,
+    WINDOW_IMAGE_DESCRIPTION,
+    WINDOW_IMAGE_INFO,
+    WINDOW_BUFFER,
+    WINDOW_BUFFER_POOL
 };
+
+enum {
+    GLOBAL_PLAIN,
+    GLOBAL_OUTPUT,
+    GLOBAL_SHM,
+    GLOBAL_SHELL,
+    GLOBAL_COLOR,
+    GLOBAL_EFFECT
+};
+
+#ifndef BTRC_DECL_btrc_Span_int
+#define BTRC_DECL_btrc_Span_int
+struct btrc_Span_int {
+    int* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0 {
+    const int* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0
+struct btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 {
+    uint32_t* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q1k0 {
+    const uint32_t* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t56_b40_427472635761796c616e64506978656c52656374p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t56_b40_427472635761796c616e64506978656c52656374p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t56_b40_427472635761796c616e64506978656c52656374p0n0o0a0q1k0 {
+    const BtrcWaylandPixelRect* data;
+    size_t length;
+};
+#endif
 
 struct BtrcFullscreenUpdate {
     bool changed;
@@ -179,6 +278,9 @@ static inline bool applyFullscreen(BtrcWaylandWindow* w);
 void btrcWaylandWindowRequestMode(BtrcWaylandWindow* w, int mode, bool on);
 static inline int scaledPixels(const BtrcWaylandWindow* w, int logical);
 static inline void destroyRequest(BtrcWaylandWire* wire, uint32_t object, unsigned int opcode);
+static inline void freeBuffer(BtrcWaylandBuffer* buffer);
+static inline bool sizeBuffer(BtrcWaylandBuffer* buffer, int width, int height);
+static inline BtrcWaylandBuffer* newBuffer(BtrcWaylandWindow* window, int width, int height);
 static inline void discardOldBuffers(BtrcWaylandWindow* w);
 static inline bool changeSize(BtrcWaylandWindow* w, int width, int height, int scale);
 static inline bool outputScale(BtrcWaylandWindow* w);
@@ -188,6 +290,21 @@ static inline void leaveOutput(BtrcWaylandEntered** link);
 static inline void removeOutput(BtrcWaylandDisplay* display, uint32_t name);
 static inline bool surfaceEvent(void* owner, uint32_t object, unsigned int opcode, BtrcWaylandEvent* event);
 static inline bool outputEvent(void* owner, uint32_t object, unsigned int opcode, BtrcWaylandEvent* event);
+static inline bool shellEvent(void* owner, uint32_t object, unsigned int opcode, BtrcWaylandEvent* event);
+static inline bool shmEvent(void* owner, uint32_t object, unsigned int opcode, BtrcWaylandEvent* event);
+static inline bool effectManagerEvent(void* owner, uint32_t object, unsigned int opcode, BtrcWaylandEvent* event);
+static inline bool colorManagerEvent(void* owner, uint32_t object, unsigned int opcode, BtrcWaylandEvent* event);
+static inline void releaseDescription(BtrcWaylandOutput* out);
+static inline uint32_t requestDescription(BtrcWaylandOutput* out, uint32_t parent, int kind);
+static inline bool queryOutputImageDescription(BtrcWaylandOutput* out);
+static inline bool colorOutputEvent(void* owner, uint32_t object, unsigned int opcode, BtrcWaylandEvent* event);
+static inline bool bindColorOutput(BtrcWaylandOutput* out);
+static inline void publishLuminance(BtrcWaylandOutput* out, double maximum, double reference);
+static inline bool imageDescEvent(void* owner, uint32_t object, unsigned int opcode, BtrcWaylandEvent* event);
+static inline bool imageDescInfoEvent(void* owner, uint32_t object, unsigned int opcode, BtrcWaylandEvent* event);
+static inline bool removeWindowGlobal(BtrcWaylandDisplay* d, uint32_t name);
+static inline bool bindWindowOutput(BtrcWaylandDisplay* d, uint32_t name, uint32_t version);
+static inline bool registryEvent(void* owner, uint32_t object, unsigned int opcode, BtrcWaylandEvent* event);
 int btrcWaylandDisplayBlur(const BtrcWaylandDisplay* d);
 static inline void releaseBlur(BtrcWaylandWindow* w);
 bool btrcWaylandWindowSetBlur(BtrcWaylandWindow* w, const int* rectangles, size_t count);
@@ -264,6 +381,8 @@ double btrcWaylandWindowPotentialEdrHeadroom(const BtrcWaylandWindow* w);
 double btrcWaylandWindowCurrentEdrHeadroom(const BtrcWaylandWindow* w);
 static inline void windowDetach(BtrcWaylandWindow* w);
 static inline void windowReleaseSurface(BtrcWaylandWindow* w);
+static inline bool WindowPolicy___btrc_span_copy_from_btrc_Span_int(btrc_Span_int dst, btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0 src);
+static inline bool WindowPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 dst, btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q1k0 src);
 
 static inline BtrcWaylandPixelRect windowArea(int left, int top, int right, int bottom) {
     BtrcWaylandPixelRect area;
@@ -670,38 +789,45 @@ static inline int windowClipDamage(BtrcWaylandPixelRect* areas, int capacity, co
         return 1;
     }
     int used = 0;
-    {
-        int i = 0;
-        for (; (i < count); ((void)(i++))) {
-            BtrcWaylandPixelRect area = windowIntersection(full, incoming[i]);
-            int __btrc_call_result_3;
-            (void)((__btrc_call_result_3 = windowAddDamage(areas, used, capacity, area)));
-            (void)((used = __btrc_call_result_3));
-        }
+    if (count <= 0) {
+        return used;
+    }
+    btrc_ZQgb8_5370616ek1t56_b40_427472635761796c616e64506978656c52656374p0n0o0a0q1k0 damage = (btrc_ZQgb8_5370616ek1t56_b40_427472635761796c616e64506978656c52656374p0n0o0a0q1k0){.data = incoming, .length = ((size_t)count)};
+    btrc_ZQgb8_5370616ek1t56_b40_427472635761796c616e64506978656c52656374p0n0o0a0q1k0 __span_3 = damage;
+    for (size_t __i_4 = 0; (__i_4 < __span_3.length); (__i_4++)) {
+        const BtrcWaylandPixelRect rect = __span_3.data[__i_4];
+        (void)(rect);
+        BtrcWaylandPixelRect area = windowIntersection(full, rect);
+        int __btrc_call_result_5;
+        (void)((__btrc_call_result_5 = windowAddDamage(areas, used, capacity, area)));
+        (void)((used = __btrc_call_result_5));
     }
     return used;
 }
 
 static inline int windowCopyDamage(uint32_t* pixels, const uint32_t* incoming, int width, size_t stride, const BtrcWaylandPixelRect* areas, int count, BtrcWaylandPixelRect* committed, int used, int capacity) {
-    {
-        int i = 0;
-        for (; (i < count); ((void)(i++))) {
-            BtrcWaylandPixelRect area = areas[i];
-            if (((const void*)pixels) != ((const void*)incoming)) {
-                size_t bytes = (((size_t)(area.right - area.left)) * ((size_t)4));
-                {
-                    int y = area.top;
-                    for (; (y < area.bottom); ((void)(y++))) {
-                        const unsigned char* row = (((const unsigned char*)incoming) + (((size_t)y) * stride));
-                        (void)(memcpy(((pixels + (y * width)) + area.left), (row + (area.left * 4)), bytes));
-                    }
+    if (count <= 0) {
+        return used;
+    }
+    btrc_ZQgb8_5370616ek1t56_b40_427472635761796c616e64506978656c52656374p0n0o0a0q1k0 damage = (btrc_ZQgb8_5370616ek1t56_b40_427472635761796c616e64506978656c52656374p0n0o0a0q1k0){.data = areas, .length = ((size_t)count)};
+    btrc_ZQgb8_5370616ek1t56_b40_427472635761796c616e64506978656c52656374p0n0o0a0q1k0 __span_1 = damage;
+    for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
+        const BtrcWaylandPixelRect area = __span_1.data[__i_2];
+        (void)(area);
+        if (((const void*)pixels) != ((const void*)incoming)) {
+            size_t bytes = (((size_t)(area.right - area.left)) * ((size_t)4));
+            {
+                int y = area.top;
+                for (; (y < area.bottom); ((void)(y++))) {
+                    const unsigned char* row = (((const unsigned char*)incoming) + (((size_t)y) * stride));
+                    (void)(memcpy(((pixels + (y * width)) + area.left), (row + (area.left * 4)), bytes));
                 }
             }
-            if (committed != NULL) {
-                int __btrc_call_result_1;
-                (void)((__btrc_call_result_1 = windowAddDamage(committed, used, capacity, area)));
-                (void)((used = __btrc_call_result_1));
-            }
+        }
+        if (committed != NULL) {
+            int __btrc_call_result_3;
+            (void)((__btrc_call_result_3 = windowAddDamage(committed, used, capacity, area)));
+            (void)((used = __btrc_call_result_3));
         }
     }
     return used;
@@ -1187,6 +1313,103 @@ static inline void destroyRequest(BtrcWaylandWire* wire, uint32_t object, unsign
     return;
 }
 
+static inline void freeBuffer(BtrcWaylandBuffer* buffer) {
+    BtrcWaylandWire* wire = buffer->window->display->wire;
+    (void)(destroyRequest(wire, buffer->object, 0));
+    (void)(destroyRequest(wire, buffer->pool, 1));
+    (void)(munmap(buffer->memory, buffer->capacity));
+    (void)(free(buffer));
+    return;
+}
+
+static inline bool sizeBuffer(BtrcWaylandBuffer* buffer, int width, int height) {
+    bool __btrc_cond_value_1;
+    __btrc_cond_value_1 = (!(!(buffer->busy || buffer->popup)));
+    if (!__btrc_cond_value_1) {
+        bool __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = dimensions(width, height, 1)));
+        __btrc_cond_value_1 = (!(!(!__btrc_call_result_2)));
+    }
+    if (__btrc_cond_value_1) {
+        return false;
+    }
+    size_t size = ((((size_t)width) * ((size_t)height)) * sizeof(uint32_t));
+    if (size > buffer->capacity) {
+        return false;
+    }
+    BtrcWaylandWire* wire = buffer->window->display->wire;
+    uint32_t object = windowObject(wire, buffer, WINDOW_BUFFER);
+    if (((unsigned int)object) == ((unsigned int)0U)) {
+        return false;
+    }
+    bool __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = windowSendBuffer(wire, buffer->pool, object, width, height)));
+    if (!__btrc_call_result_3) {
+        (void)(btrcWaylandRetire(wire, object));
+        return false;
+    }
+    (void)(destroyRequest(wire, buffer->object, 0));
+    (void)((buffer->object = object));
+    (void)((buffer->width = width));
+    (void)((buffer->height = height));
+    (void)((buffer->size = size));
+    (void)((buffer->painted = 0));
+    (void)((buffer->bar = 0));
+    return true;
+}
+
+static inline BtrcWaylandBuffer* newBuffer(BtrcWaylandWindow* window, int width, int height) {
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = dimensions(width, height, 1)));
+    if (!__btrc_call_result_1) {
+        return NULL;
+    }
+    size_t bytes = ((((size_t)width) * ((size_t)height)) * sizeof(uint32_t));
+    size_t capacity = btrcWaylandFrameCapacity(((size_t)0), bytes);
+    if ((capacity < bytes) || (capacity > ((size_t)2147483647))) {
+        return NULL;
+    }
+    BtrcWaylandBuffer* buffer = ((BtrcWaylandBuffer*)calloc(((size_t)1), sizeof(BtrcWaylandBuffer)));
+    if (buffer == NULL) {
+        return NULL;
+    }
+    int fd = windowMapPixels(capacity, (&buffer->memory));
+    if (fd < 0) {
+        (void)(free(buffer));
+        return NULL;
+    }
+    (void)((buffer->window = window));
+    (void)((buffer->capacity = capacity));
+    BtrcWaylandDisplay* display = window->display;
+    uint32_t pool = windowObject(display->wire, NULL, WINDOW_BUFFER_POOL);
+    bool __btrc_cond_value_2;
+    __btrc_cond_value_2 = (!(!(((unsigned int)pool) != ((unsigned int)0U))));
+    if (__btrc_cond_value_2) {
+        bool __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = windowSendPool(display->wire, display->shm, pool, fd, ((int)capacity))));
+        __btrc_cond_value_2 = (!(!__btrc_call_result_3));
+    }
+    bool made = __btrc_cond_value_2;
+    (void)(close(fd));
+    if (!made) {
+        if (((unsigned int)pool) != ((unsigned int)0U)) {
+            (void)(btrcWaylandRetire(display->wire, pool));
+        }
+        (void)(freeBuffer(buffer));
+        return NULL;
+    }
+    (void)((buffer->pool = pool));
+    bool __btrc_call_result_4;
+    (void)((__btrc_call_result_4 = sizeBuffer(buffer, width, height)));
+    if (!__btrc_call_result_4) {
+        (void)(freeBuffer(buffer));
+        return NULL;
+    }
+    (void)((buffer->next = window->buffers));
+    (void)((window->buffers = buffer));
+    return buffer;
+}
+
 static inline void discardOldBuffers(BtrcWaylandWindow* w) {
     int wantW = scaledPixels(w, w->width);
     int __btrc_call_operand_1;
@@ -1448,10 +1671,7 @@ static inline void removeOutput(BtrcWaylandDisplay* display, uint32_t name) {
         }
     }
     BtrcWaylandWire* wire = display->wire;
-    if (((unsigned int)out->imageDescInfo) != ((unsigned int)0U)) {
-        (void)(btrcWaylandRetire(wire, out->imageDescInfo));
-    }
-    (void)(destroyRequest(wire, out->imageDesc, 0));
+    (void)(releaseDescription(out));
     (void)(destroyRequest(wire, out->colorOutput, 0));
     if (((unsigned int)out->version) >= ((unsigned int)3U)) {
         (void)(destroyRequest(wire, out->object, 0));
@@ -1596,6 +1816,590 @@ static inline bool outputEvent(void* owner, uint32_t object, unsigned int opcode
     return false;
 }
 
+static inline bool shellEvent(void* owner, uint32_t object, unsigned int opcode, BtrcWaylandEvent* event) {
+    (void)(((void)owner));
+    BtrcWaylandWire* __btrc_call_operand_1;
+    uint32_t __btrc_call_operand_2;
+    int __btrc_call_operand_3;
+    uint32_t __btrc_call_operand_4;
+    bool __btrc_call_result_5;
+    bool __btrc_cond_value_6;
+    __btrc_cond_value_6 = (!(!(opcode == 0U)));
+    if (__btrc_cond_value_6) {
+        (void)((__btrc_call_operand_1 = event->wire));
+        (void)((__btrc_call_operand_2 = object));
+        (void)((__btrc_call_operand_3 = 3));
+        (void)((__btrc_call_operand_4 = btrcWaylandUint(event)));
+        (void)((__btrc_call_result_5 = windowSendId(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)));
+        __btrc_cond_value_6 = (!(!__btrc_call_result_5));
+    }
+    return __btrc_cond_value_6;
+}
+
+static inline bool shmEvent(void* owner, uint32_t object, unsigned int opcode, BtrcWaylandEvent* event) {
+    (void)(((void)owner));
+    (void)(((void)object));
+    if (opcode != 0U) {
+        return false;
+    }
+    (void)(btrcWaylandUint(event));
+    return event->valid;
+}
+
+static inline bool effectManagerEvent(void* owner, uint32_t object, unsigned int opcode, BtrcWaylandEvent* event) {
+    (void)(((void)object));
+    if (opcode != 0U) {
+        return false;
+    }
+    BtrcWaylandDisplay* display = ((BtrcWaylandDisplay*)owner);
+    BtrcWaylandDisplay* __btrc_call_operand_1;
+    uint32_t __btrc_call_result_2;
+    (void)((__btrc_call_operand_1 = display));
+    uint32_t __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = btrcWaylandUint(event)));
+    (void)((__btrc_call_result_2 = (__btrc_call_operand_1->effectCapabilities = __btrc_call_result_3)));
+    (void)(__btrc_call_result_2);
+    return event->valid;
+}
+
+static inline bool colorManagerEvent(void* owner, uint32_t object, unsigned int opcode, BtrcWaylandEvent* event) {
+    (void)(((void)owner));
+    (void)(((void)object));
+    if (opcode < 4U) {
+        (void)(btrcWaylandUint(event));
+    }
+    return ((opcode <= 4U) && event->valid);
+}
+
+static inline void releaseDescription(BtrcWaylandOutput* out) {
+    BtrcWaylandWire* wire = out->display->wire;
+    if (((unsigned int)out->imageDescInfo) != ((unsigned int)0U)) {
+        (void)(btrcWaylandRetire(wire, out->imageDescInfo));
+        (void)((out->imageDescInfo = 0));
+    }
+    (void)(destroyRequest(wire, out->imageDesc, 0));
+    (void)((out->imageDesc = 0));
+    return;
+}
+
+static inline uint32_t requestDescription(BtrcWaylandOutput* out, uint32_t parent, int kind) {
+    BtrcWaylandWire* wire = out->display->wire;
+    uint32_t object = windowObject(wire, out, kind);
+    bool __btrc_cond_value_1;
+    __btrc_cond_value_1 = (!(!(((unsigned int)object) == ((unsigned int)0U))));
+    if (!__btrc_cond_value_1) {
+        bool __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = windowSendId(wire, parent, 1, object)));
+        __btrc_cond_value_1 = (!(!__btrc_call_result_2));
+    }
+    if (__btrc_cond_value_1) {
+        return object;
+    }
+    (void)(btrcWaylandRetire(wire, object));
+    return 0;
+}
+
+static inline bool queryOutputImageDescription(BtrcWaylandOutput* out) {
+    (void)(releaseDescription(out));
+    BtrcWaylandOutput* __btrc_call_operand_1;
+    uint32_t __btrc_call_result_2;
+    (void)((__btrc_call_operand_1 = out));
+    uint32_t __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = requestDescription(out, out->colorOutput, WINDOW_IMAGE_DESCRIPTION)));
+    (void)((__btrc_call_result_2 = (__btrc_call_operand_1->imageDesc = __btrc_call_result_3)));
+    (void)(__btrc_call_result_2);
+    return (((unsigned int)out->imageDesc) != ((unsigned int)0U));
+}
+
+static inline bool colorOutputEvent(void* owner, uint32_t object, unsigned int opcode, BtrcWaylandEvent* event) {
+    (void)(((void)object));
+    (void)(((void)event));
+    bool __btrc_cond_value_1;
+    __btrc_cond_value_1 = (!(!(opcode == 0U)));
+    if (__btrc_cond_value_1) {
+        bool __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = queryOutputImageDescription(((BtrcWaylandOutput*)owner))));
+        __btrc_cond_value_1 = (!(!__btrc_call_result_2));
+    }
+    return __btrc_cond_value_1;
+}
+
+static inline bool bindColorOutput(BtrcWaylandOutput* out) {
+    BtrcWaylandDisplay* d = out->display;
+    if ((((unsigned int)d->colorManager) == ((unsigned int)0U)) || (((unsigned int)out->colorOutput) != ((unsigned int)0U))) {
+        return true;
+    }
+    uint32_t id = windowObject(d->wire, out, WINDOW_COLOR_OUTPUT);
+    if (((unsigned int)id) == ((unsigned int)0U)) {
+        return false;
+    }
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = windowSendPair(d->wire, d->colorManager, 1, id, out->object)));
+    if (!__btrc_call_result_1) {
+        (void)(btrcWaylandRetire(d->wire, id));
+        return false;
+    }
+    (void)((out->colorOutput = id));
+    bool __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = queryOutputImageDescription(out)));
+    return __btrc_call_result_2;
+}
+
+static inline void publishLuminance(BtrcWaylandOutput* out, double maximum, double reference) {
+    bool changed = ((out->maxLuminance != maximum) || (out->referenceLuminance != reference));
+    (void)((out->maxLuminance = maximum));
+    (void)((out->referenceLuminance = reference));
+    {
+        BtrcWaylandWindow* w = out->display->windows;
+        for (; (w != NULL); ((void)(w = w->next))) {
+            const BtrcWaylandOutput* __btrc_call_operand_1;
+            BtrcWaylandOutput* __btrc_call_operand_2;
+            bool __btrc_call_result_3;
+            (void)((__btrc_call_operand_1 = windowPrimaryOutput(w)));
+            (void)((__btrc_call_operand_2 = out));
+            (void)((__btrc_call_result_3 = (((const void*)__btrc_call_operand_1) != ((const void*)__btrc_call_operand_2))));
+            if (__btrc_call_result_3) {
+                continue;
+            }
+            BtrcWaylandWindow* __btrc_call_operand_4;
+            double __btrc_call_result_5;
+            (void)((__btrc_call_operand_4 = w));
+            double __btrc_call_result_6;
+            (void)((__btrc_call_result_6 = outputHeadroom(out)));
+            (void)((__btrc_call_result_5 = (__btrc_call_operand_4->edrHeadroom = __btrc_call_result_6)));
+            (void)(__btrc_call_result_5);
+            if (changed) {
+                (void)(windowEvent(w, BTRC_SHIM_EVENT_WINDOW_SCREEN_CHANGED, 0, 0));
+            }
+        }
+    }
+    return;
+}
+
+static inline bool imageDescEvent(void* owner, uint32_t object, unsigned int opcode, BtrcWaylandEvent* event) {
+    BtrcWaylandOutput* out = ((BtrcWaylandOutput*)owner);
+    if (opcode > 2U) {
+        return false;
+    }
+    (void)(btrcWaylandUint(event));
+    if (opcode == 0U) {
+        (void)(btrcWaylandString(event));
+    }
+    if (opcode == 2U) {
+        (void)(btrcWaylandUint(event));
+    }
+    if (!event->valid) {
+        return false;
+    }
+    if (out->imageDesc != object) {
+        (void)(destroyRequest(event->wire, object, 0));
+        return true;
+    }
+    if (opcode == 0U) {
+        (void)(releaseDescription(out));
+        (void)(publishLuminance(out, 0.0, 0.0));
+        return true;
+    }
+    (void)((out->pendingMaxLuminance = 0.0));
+    (void)((out->pendingReferenceLuminance = 0.0));
+    if (((unsigned int)out->imageDescInfo) != ((unsigned int)0U)) {
+        (void)(btrcWaylandRetire(event->wire, out->imageDescInfo));
+    }
+    BtrcWaylandOutput* __btrc_call_operand_1;
+    uint32_t __btrc_call_result_2;
+    (void)((__btrc_call_operand_1 = out));
+    uint32_t __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = requestDescription(out, object, WINDOW_IMAGE_INFO)));
+    (void)((__btrc_call_result_2 = (__btrc_call_operand_1->imageDescInfo = __btrc_call_result_3)));
+    (void)(__btrc_call_result_2);
+    return (((unsigned int)out->imageDescInfo) != ((unsigned int)0U));
+}
+
+static inline bool imageDescInfoEvent(void* owner, uint32_t object, unsigned int opcode, BtrcWaylandEvent* event) {
+    BtrcWaylandOutput* out = ((BtrcWaylandOutput*)owner);
+    bool current = (out->imageDescInfo == object);
+    if (opcode == 0U) {
+        if (current) {
+            (void)(releaseDescription(out));
+            (void)(publishLuminance(out, out->pendingMaxLuminance, out->pendingReferenceLuminance));
+        } else {
+            (void)(btrcWaylandRetire(event->wire, object));
+        }
+    } else {
+        if (opcode == 1U) {
+            int fd = btrcWaylandFd(event);
+            (void)(btrcWaylandUint(event));
+            if (fd >= 0) {
+                (void)(close(fd));
+            }
+        } else {
+            if ((opcode == 2U) || (opcode == 7U)) {
+                {
+                    int i = 0;
+                    for (; (i < 8); ((void)(i++))) {
+                        (void)(btrcWaylandInt(event));
+                    }
+                }
+            } else {
+                if ((opcode == 6U) || (opcode == 8U)) {
+                    (void)(btrcWaylandUint(event));
+                    uint32_t maximum = btrcWaylandUint(event);
+                    if (opcode == 6U) {
+                        uint32_t reference = btrcWaylandUint(event);
+                        if (current && event->valid) {
+                            (void)((out->pendingMaxLuminance = ((double)maximum)));
+                            (void)((out->pendingReferenceLuminance = ((double)reference)));
+                        }
+                    }
+                } else {
+                    if (opcode <= 10U) {
+                        (void)(btrcWaylandUint(event));
+                    } else {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    return event->valid;
+}
+
+static inline bool removeWindowGlobal(BtrcWaylandDisplay* d, uint32_t name) {
+    if (name == d->gesturesName) {
+        uint32_t manager = d->gestures;
+        (void)((d->gestures = 0));
+        (void)((d->gesturesName = 0));
+        bool __btrc_call_result_1;
+        (void)((__btrc_call_result_1 = btrcWaylandBindGestures(d)));
+        if (!__btrc_call_result_1) {
+            return false;
+        }
+        if (((unsigned int)d->gestureVersion) >= ((unsigned int)2U)) {
+            (void)(destroyRequest(d->wire, manager, 2));
+        } else {
+            (void)(btrcWaylandRetire(d->wire, manager));
+        }
+    }
+    if (name == d->dialogManagerName) {
+        (void)((d->dialogManagerName = 0));
+    }
+    if (name == d->effectManagerName) {
+        (void)(destroyRequest(d->wire, d->effectManager, 0));
+        (void)((d->effectManager = 0));
+        (void)((d->effectManagerName = 0));
+        (void)((d->effectCapabilities = 0));
+    }
+    if (name == d->blurManagerName) {
+        (void)(btrcWaylandRetire(d->wire, d->blurManager));
+        (void)((d->blurManager = 0));
+        (void)((d->blurManagerName = 0));
+    }
+    if (name == d->subcompositorName) {
+        (void)((d->subcompositorName = 0));
+    }
+    {
+        int i = 0;
+        for (; (i < 2); ((void)(i++))) {
+            if (name != d->exporterName[i]) {
+                continue;
+            }
+            uint32_t* __btrc_storage_receiver_2;
+            int __btrc_storage_index_3;
+            (void)(((__btrc_storage_receiver_2 = d->exporterName), (__btrc_storage_index_3 = i), (__btrc_storage_receiver_2[__btrc_storage_index_3] = 0)));
+            (void)(destroyRequest(d->wire, d->exporter[i], 0));
+            uint32_t* __btrc_storage_receiver_4;
+            int __btrc_storage_index_5;
+            (void)(((__btrc_storage_receiver_4 = d->exporter), (__btrc_storage_index_5 = i), (__btrc_storage_receiver_4[__btrc_storage_index_5] = 0)));
+        }
+    }
+    (void)(removeOutput(d, name));
+    (void)(btrcWaylandSeatRemove(d, name));
+    return true;
+}
+
+static inline bool bindWindowOutput(BtrcWaylandDisplay* d, uint32_t name, uint32_t version) {
+    BtrcWaylandOutput* out = ((BtrcWaylandOutput*)calloc(((size_t)1), sizeof(BtrcWaylandOutput)));
+    if (out == NULL) {
+        return false;
+    }
+    (void)((out->display = d));
+    (void)((out->name = name));
+    (void)((out->version = ((((unsigned int)version) < ((unsigned int)4U)) ? ((unsigned int)version) : ((unsigned int)4U))));
+    (void)((out->scale = 1));
+    (void)((out->pendingScale = 1));
+    BtrcWaylandOutput* __btrc_call_operand_1;
+    uint32_t __btrc_call_result_2;
+    (void)((__btrc_call_operand_1 = out));
+    uint32_t __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = windowBindGlobal(d, name, "wl_output", out->version, out, GLOBAL_OUTPUT)));
+    (void)((__btrc_call_result_2 = (__btrc_call_operand_1->object = __btrc_call_result_3)));
+    (void)(__btrc_call_result_2);
+    if (((unsigned int)out->object) == ((unsigned int)0U)) {
+        (void)(free(out));
+        return false;
+    }
+    (void)((out->next = d->outputs));
+    (void)((d->outputs = out));
+    bool __btrc_call_result_4;
+    (void)((__btrc_call_result_4 = bindColorOutput(out)));
+    return __btrc_call_result_4;
+}
+
+static inline bool registryEvent(void* owner, uint32_t object, unsigned int opcode, BtrcWaylandEvent* event) {
+    (void)(((void)object));
+    BtrcWaylandDisplay* d = ((BtrcWaylandDisplay*)owner);
+    uint32_t name = btrcWaylandUint(event);
+    if (opcode == 1U) {
+        bool __btrc_cond_value_1;
+        __btrc_cond_value_1 = (!(!event->valid));
+        if (__btrc_cond_value_1) {
+            bool __btrc_call_result_2;
+            (void)((__btrc_call_result_2 = removeWindowGlobal(d, name)));
+            __btrc_cond_value_1 = (!(!__btrc_call_result_2));
+        }
+        return __btrc_cond_value_1;
+    }
+    if (opcode != 0U) {
+        return false;
+    }
+    const char* protocol = btrcWaylandString(event);
+    uint32_t version = btrcWaylandUint(event);
+    if (((!event->valid) || (protocol == NULL)) || (((unsigned int)version) == ((unsigned int)0U))) {
+        return false;
+    }
+    if (strcmp(protocol, "wl_output") == 0) {
+        bool __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = bindWindowOutput(d, name, version)));
+        return __btrc_call_result_3;
+    }
+    if (strcmp(protocol, "wl_seat") == 0) {
+        bool __btrc_call_result_4;
+        (void)((__btrc_call_result_4 = btrcWaylandSeatBind(d, name, version)));
+        return __btrc_call_result_4;
+    }
+    if (strcmp(protocol, "zxdg_exporter_v2") == 0) {
+        uint32_t* __btrc_storage_receiver_5;
+        int __btrc_storage_index_6;
+        (void)(((__btrc_storage_receiver_5 = d->exporterName), (__btrc_storage_index_6 = 1), (__btrc_storage_receiver_5[__btrc_storage_index_6] = name)));
+        return true;
+    }
+    if (strcmp(protocol, "zxdg_exporter_v1") == 0) {
+        uint32_t* __btrc_storage_receiver_7;
+        int __btrc_storage_index_8;
+        (void)(((__btrc_storage_receiver_7 = d->exporterName), (__btrc_storage_index_8 = 0), (__btrc_storage_receiver_7[__btrc_storage_index_8] = name)));
+        return true;
+    }
+    if (strcmp(protocol, "wl_subcompositor") == 0) {
+        (void)((d->subcompositorName = name));
+        return true;
+    }
+    if (strcmp(protocol, "xdg_wm_dialog_v1") == 0) {
+        (void)((d->dialogManagerName = name));
+        return true;
+    }
+    if ((((unsigned int)d->compositor) == ((unsigned int)0U)) && (strcmp(protocol, "wl_compositor") == 0)) {
+        (void)((d->compositorVersion = ((((unsigned int)version) < ((unsigned int)6U)) ? ((unsigned int)version) : ((unsigned int)6U))));
+        BtrcWaylandDisplay* __btrc_call_operand_9;
+        uint32_t __btrc_call_result_10;
+        (void)((__btrc_call_operand_9 = d));
+        uint32_t __btrc_call_result_11;
+        (void)((__btrc_call_result_11 = windowBindGlobal(d, name, "wl_compositor", d->compositorVersion, d, GLOBAL_PLAIN)));
+        (void)((__btrc_call_result_10 = (__btrc_call_operand_9->compositor = __btrc_call_result_11)));
+        (void)(__btrc_call_result_10);
+        return (((unsigned int)d->compositor) != ((unsigned int)0U));
+    }
+    if ((((unsigned int)d->shell) == ((unsigned int)0U)) && (strcmp(protocol, "xdg_wm_base") == 0)) {
+        BtrcWaylandDisplay* __btrc_call_operand_12;
+        uint32_t __btrc_call_result_13;
+        (void)((__btrc_call_operand_12 = d));
+        uint32_t __btrc_call_result_14;
+        (void)((__btrc_call_result_14 = windowBindGlobal(d, name, "xdg_wm_base", ((((unsigned int)version) < ((unsigned int)6U)) ? ((unsigned int)version) : ((unsigned int)6U)), d, GLOBAL_SHELL)));
+        (void)((__btrc_call_result_13 = (__btrc_call_operand_12->shell = __btrc_call_result_14)));
+        (void)(__btrc_call_result_13);
+        return (((unsigned int)d->shell) != ((unsigned int)0U));
+    }
+    if ((((unsigned int)d->shm) == ((unsigned int)0U)) && (strcmp(protocol, "wl_shm") == 0)) {
+        BtrcWaylandDisplay* __btrc_call_operand_15;
+        uint32_t __btrc_call_result_16;
+        (void)((__btrc_call_operand_15 = d));
+        uint32_t __btrc_call_result_17;
+        (void)((__btrc_call_result_17 = windowBindGlobal(d, name, "wl_shm", 1, d, GLOBAL_SHM)));
+        (void)((__btrc_call_result_16 = (__btrc_call_operand_15->shm = __btrc_call_result_17)));
+        (void)(__btrc_call_result_16);
+        return (((unsigned int)d->shm) != ((unsigned int)0U));
+    }
+    if ((((unsigned int)d->colorManager) == ((unsigned int)0U)) && (strcmp(protocol, "wp_color_manager_v1") == 0)) {
+        BtrcWaylandDisplay* __btrc_call_operand_18;
+        uint32_t __btrc_call_result_19;
+        (void)((__btrc_call_operand_18 = d));
+        uint32_t __btrc_call_result_20;
+        (void)((__btrc_call_result_20 = windowBindGlobal(d, name, "wp_color_manager_v1", 1, d, GLOBAL_COLOR)));
+        (void)((__btrc_call_result_19 = (__btrc_call_operand_18->colorManager = __btrc_call_result_20)));
+        (void)(__btrc_call_result_19);
+        if (((unsigned int)d->colorManager) == ((unsigned int)0U)) {
+            return false;
+        }
+        {
+            BtrcWaylandOutput* out = d->outputs;
+            for (; (out != NULL); ((void)(out = out->next))) {
+                bool __btrc_call_result_21;
+                (void)((__btrc_call_result_21 = bindColorOutput(out)));
+                if (!__btrc_call_result_21) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+    if ((((unsigned int)d->gestures) == ((unsigned int)0U)) && (strcmp(protocol, "zwp_pointer_gestures_v1") == 0)) {
+        (void)((d->gestureVersion = ((((unsigned int)version) < ((unsigned int)3U)) ? ((unsigned int)version) : ((unsigned int)3U))));
+        (void)((d->gesturesName = name));
+        BtrcWaylandDisplay* __btrc_call_operand_22;
+        uint32_t __btrc_call_result_23;
+        (void)((__btrc_call_operand_22 = d));
+        uint32_t __btrc_call_result_24;
+        (void)((__btrc_call_result_24 = windowBindGlobal(d, name, "zwp_pointer_gestures_v1", d->gestureVersion, d, GLOBAL_PLAIN)));
+        (void)((__btrc_call_result_23 = (__btrc_call_operand_22->gestures = __btrc_call_result_24)));
+        (void)(__btrc_call_result_23);
+        bool __btrc_cond_value_25;
+        __btrc_cond_value_25 = (!(!(((unsigned int)d->gestures) != ((unsigned int)0U))));
+        if (__btrc_cond_value_25) {
+            bool __btrc_call_result_26;
+            (void)((__btrc_call_result_26 = btrcWaylandBindGestures(d)));
+            __btrc_cond_value_25 = (!(!__btrc_call_result_26));
+        }
+        return __btrc_cond_value_25;
+    }
+    if ((((unsigned int)d->dataManager) == ((unsigned int)0U)) && (strcmp(protocol, "wl_data_device_manager") == 0)) {
+        (void)((d->dataVersion = ((((unsigned int)version) < ((unsigned int)3U)) ? ((unsigned int)version) : ((unsigned int)3U))));
+        BtrcWaylandDisplay* __btrc_call_operand_27;
+        uint32_t __btrc_call_result_28;
+        (void)((__btrc_call_operand_27 = d));
+        uint32_t __btrc_call_result_29;
+        (void)((__btrc_call_result_29 = windowBindGlobal(d, name, "wl_data_device_manager", d->dataVersion, d, GLOBAL_PLAIN)));
+        (void)((__btrc_call_result_28 = (__btrc_call_operand_27->dataManager = __btrc_call_result_29)));
+        (void)(__btrc_call_result_28);
+        bool __btrc_cond_value_30;
+        __btrc_cond_value_30 = (!(!(((unsigned int)d->dataManager) != ((unsigned int)0U))));
+        if (__btrc_cond_value_30) {
+            bool __btrc_call_result_31;
+            (void)((__btrc_call_result_31 = btrcWaylandBindClipboards(d)));
+            __btrc_cond_value_30 = (!(!__btrc_call_result_31));
+        }
+        return __btrc_cond_value_30;
+    }
+    if ((((unsigned int)d->textManager) == ((unsigned int)0U)) && (strcmp(protocol, "zwp_text_input_manager_v3") == 0)) {
+        BtrcWaylandDisplay* __btrc_call_operand_32;
+        uint32_t __btrc_call_result_33;
+        (void)((__btrc_call_operand_32 = d));
+        uint32_t __btrc_call_result_34;
+        (void)((__btrc_call_result_34 = windowBind(d, name, "zwp_text_input_manager_v3")));
+        (void)((__btrc_call_result_33 = (__btrc_call_operand_32->textManager = __btrc_call_result_34)));
+        (void)(__btrc_call_result_33);
+        bool __btrc_cond_value_35;
+        __btrc_cond_value_35 = (!(!(((unsigned int)d->textManager) != ((unsigned int)0U))));
+        if (__btrc_cond_value_35) {
+            bool __btrc_call_result_36;
+            (void)((__btrc_call_result_36 = btrcWaylandBindTextInputs(d)));
+            __btrc_cond_value_35 = (!(!__btrc_call_result_36));
+        }
+        return __btrc_cond_value_35;
+    }
+    if ((((unsigned int)d->effectManager) == ((unsigned int)0U)) && (strcmp(protocol, "ext_background_effect_manager_v1") == 0)) {
+        (void)((d->effectManagerName = name));
+        BtrcWaylandDisplay* __btrc_call_operand_37;
+        uint32_t __btrc_call_result_38;
+        (void)((__btrc_call_operand_37 = d));
+        uint32_t __btrc_call_result_39;
+        (void)((__btrc_call_result_39 = windowBindGlobal(d, name, "ext_background_effect_manager_v1", 1, d, GLOBAL_EFFECT)));
+        (void)((__btrc_call_result_38 = (__btrc_call_operand_37->effectManager = __btrc_call_result_39)));
+        (void)(__btrc_call_result_38);
+        return (((unsigned int)d->effectManager) != ((unsigned int)0U));
+    }
+    if ((((unsigned int)d->blurManager) == ((unsigned int)0U)) && (strcmp(protocol, "org_kde_kwin_blur_manager") == 0)) {
+        (void)((d->blurManagerName = name));
+        BtrcWaylandDisplay* __btrc_call_operand_40;
+        uint32_t __btrc_call_result_41;
+        (void)((__btrc_call_operand_40 = d));
+        uint32_t __btrc_call_result_42;
+        (void)((__btrc_call_result_42 = windowBind(d, name, "org_kde_kwin_blur_manager")));
+        (void)((__btrc_call_result_41 = (__btrc_call_operand_40->blurManager = __btrc_call_result_42)));
+        (void)(__btrc_call_result_41);
+        return (((unsigned int)d->blurManager) != ((unsigned int)0U));
+    }
+    if ((((unsigned int)d->cursorManager) == ((unsigned int)0U)) && (strcmp(protocol, "wp_cursor_shape_manager_v1") == 0)) {
+        BtrcWaylandDisplay* __btrc_call_operand_43;
+        uint32_t __btrc_call_result_44;
+        (void)((__btrc_call_operand_43 = d));
+        uint32_t __btrc_call_result_45;
+        (void)((__btrc_call_result_45 = windowBind(d, name, "wp_cursor_shape_manager_v1")));
+        (void)((__btrc_call_result_44 = (__btrc_call_operand_43->cursorManager = __btrc_call_result_45)));
+        (void)(__btrc_call_result_44);
+        return (((unsigned int)d->cursorManager) != ((unsigned int)0U));
+    }
+    if ((((unsigned int)d->fractionalScaleManager) == ((unsigned int)0U)) && (strcmp(protocol, "wp_fractional_scale_manager_v1") == 0)) {
+        BtrcWaylandDisplay* __btrc_call_operand_46;
+        uint32_t __btrc_call_result_47;
+        (void)((__btrc_call_operand_46 = d));
+        uint32_t __btrc_call_result_48;
+        (void)((__btrc_call_result_48 = windowBind(d, name, "wp_fractional_scale_manager_v1")));
+        (void)((__btrc_call_result_47 = (__btrc_call_operand_46->fractionalScaleManager = __btrc_call_result_48)));
+        (void)(__btrc_call_result_47);
+        return (((unsigned int)d->fractionalScaleManager) != ((unsigned int)0U));
+    }
+    if ((((unsigned int)d->activation) == ((unsigned int)0U)) && (strcmp(protocol, "xdg_activation_v1") == 0)) {
+        BtrcWaylandDisplay* __btrc_call_operand_49;
+        uint32_t __btrc_call_result_50;
+        (void)((__btrc_call_operand_49 = d));
+        uint32_t __btrc_call_result_51;
+        (void)((__btrc_call_result_51 = windowBind(d, name, "xdg_activation_v1")));
+        (void)((__btrc_call_result_50 = (__btrc_call_operand_49->activation = __btrc_call_result_51)));
+        (void)(__btrc_call_result_50);
+        return (((unsigned int)d->activation) != ((unsigned int)0U));
+    }
+    if ((((unsigned int)d->viewporter) == ((unsigned int)0U)) && (strcmp(protocol, "wp_viewporter") == 0)) {
+        BtrcWaylandDisplay* __btrc_call_operand_52;
+        uint32_t __btrc_call_result_53;
+        (void)((__btrc_call_operand_52 = d));
+        uint32_t __btrc_call_result_54;
+        (void)((__btrc_call_result_54 = windowBind(d, name, "wp_viewporter")));
+        (void)((__btrc_call_result_53 = (__btrc_call_operand_52->viewporter = __btrc_call_result_54)));
+        (void)(__btrc_call_result_53);
+        return (((unsigned int)d->viewporter) != ((unsigned int)0U));
+    }
+    if ((((unsigned int)d->pointerConstraints) == ((unsigned int)0U)) && (strcmp(protocol, "zwp_pointer_constraints_v1") == 0)) {
+        BtrcWaylandDisplay* __btrc_call_operand_55;
+        uint32_t __btrc_call_result_56;
+        (void)((__btrc_call_operand_55 = d));
+        uint32_t __btrc_call_result_57;
+        (void)((__btrc_call_result_57 = windowBind(d, name, "zwp_pointer_constraints_v1")));
+        (void)((__btrc_call_result_56 = (__btrc_call_operand_55->pointerConstraints = __btrc_call_result_57)));
+        (void)(__btrc_call_result_56);
+        return (((unsigned int)d->pointerConstraints) != ((unsigned int)0U));
+    }
+    if ((((unsigned int)d->relativePointerManager) == ((unsigned int)0U)) && (strcmp(protocol, "zwp_relative_pointer_manager_v1") == 0)) {
+        BtrcWaylandDisplay* __btrc_call_operand_58;
+        uint32_t __btrc_call_result_59;
+        (void)((__btrc_call_operand_58 = d));
+        uint32_t __btrc_call_result_60;
+        (void)((__btrc_call_result_60 = windowBind(d, name, "zwp_relative_pointer_manager_v1")));
+        (void)((__btrc_call_result_59 = (__btrc_call_operand_58->relativePointerManager = __btrc_call_result_60)));
+        (void)(__btrc_call_result_59);
+        return (((unsigned int)d->relativePointerManager) != ((unsigned int)0U));
+    }
+    if ((((unsigned int)d->shortcutsInhibitManager) == ((unsigned int)0U)) && (strcmp(protocol, "zwp_keyboard_shortcuts_inhibit_manager_v1") == 0)) {
+        BtrcWaylandDisplay* __btrc_call_operand_61;
+        uint32_t __btrc_call_result_62;
+        (void)((__btrc_call_operand_61 = d));
+        uint32_t __btrc_call_result_63;
+        (void)((__btrc_call_result_63 = windowBind(d, name, "zwp_keyboard_shortcuts_inhibit_manager_v1")));
+        (void)((__btrc_call_result_62 = (__btrc_call_operand_61->shortcutsInhibitManager = __btrc_call_result_63)));
+        (void)(__btrc_call_result_62);
+        return (((unsigned int)d->shortcutsInhibitManager) != ((unsigned int)0U));
+    }
+    return true;
+}
+
 int btrcWaylandDisplayBlur(const BtrcWaylandDisplay* d) {
     if (d == NULL) {
         return 0;
@@ -1648,23 +2452,33 @@ bool btrcWaylandWindowSetBlur(BtrcWaylandWindow* w, const int* rectangles, size_
     if (kept == NULL) {
         return false;
     }
-    (void)(memcpy(kept, rectangles, bytes));
-    uint32_t region = windowObject(wire, NULL, WINDOW_WL_REGION);
-    bool __btrc_cond_value_2;
-    __btrc_cond_value_2 = (!(!(((unsigned int)region) != ((unsigned int)0U))));
-    if (__btrc_cond_value_2) {
-        bool __btrc_call_result_3;
-        (void)((__btrc_call_result_3 = windowSendId(wire, d->compositor, 1, region)));
-        __btrc_cond_value_2 = (!(!__btrc_call_result_3));
+    size_t coordinates = (count * ((size_t)4));
+    btrc_Span_int __btrc_call_operand_2;
+    btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0 __btrc_call_operand_3;
+    bool __btrc_call_result_4;
+    (void)((__btrc_call_operand_2 = (btrc_Span_int){.data = kept, .length = coordinates}));
+    (void)((__btrc_call_operand_3 = (btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0){.data = rectangles, .length = coordinates}));
+    (void)((__btrc_call_result_4 = WindowPolicy___btrc_span_copy_from_btrc_Span_int(__btrc_call_operand_2, __btrc_call_operand_3)));
+    if (!__btrc_call_result_4) {
+        (void)(free(kept));
+        return false;
     }
-    bool ok = __btrc_cond_value_2;
+    uint32_t region = windowObject(wire, NULL, WINDOW_WL_REGION);
+    bool __btrc_cond_value_5;
+    __btrc_cond_value_5 = (!(!(((unsigned int)region) != ((unsigned int)0U))));
+    if (__btrc_cond_value_5) {
+        bool __btrc_call_result_6;
+        (void)((__btrc_call_result_6 = windowSendId(wire, d->compositor, 1, region)));
+        __btrc_cond_value_5 = (!(!__btrc_call_result_6));
+    }
+    bool ok = __btrc_cond_value_5;
     {
         size_t i = 0;
         for (; (ok && (i < count)); ((void)(i++))) {
             const int* r = (rectangles + (i * ((size_t)4)));
-            bool __btrc_call_result_4;
-            (void)((__btrc_call_result_4 = windowSendRect(wire, region, 1, r[0], (r[1] + w->barHeight), r[2], r[3])));
-            (void)((ok = __btrc_call_result_4));
+            bool __btrc_call_result_7;
+            (void)((__btrc_call_result_7 = windowSendRect(wire, region, 1, r[0], (r[1] + w->barHeight), r[2], r[3])));
+            (void)((ok = __btrc_call_result_7));
         }
     }
     if (ok && (protocol == 2)) {
@@ -1673,30 +2487,30 @@ bool btrcWaylandWindowSetBlur(BtrcWaylandWindow* w, const int* rectangles, size_
             (void)((w->blur = 0));
         }
         if (((unsigned int)w->backgroundEffect) == ((unsigned int)0U)) {
-            BtrcWaylandWindow* __btrc_call_operand_5;
-            uint32_t __btrc_call_result_6;
-            (void)((__btrc_call_operand_5 = w));
-            uint32_t __btrc_call_result_7;
-            (void)((__btrc_call_result_7 = windowObject(wire, NULL, WINDOW_EXT_BACKGROUND_EFFECT_SURFACE_V1)));
-            (void)((__btrc_call_result_6 = (__btrc_call_operand_5->backgroundEffect = __btrc_call_result_7)));
-            (void)(__btrc_call_result_6);
-            bool __btrc_cond_value_8;
-            __btrc_cond_value_8 = (!(!(((unsigned int)w->backgroundEffect) != ((unsigned int)0U))));
-            if (__btrc_cond_value_8) {
-                bool __btrc_call_result_9;
-                (void)((__btrc_call_result_9 = windowSendPair(wire, d->effectManager, 1, w->backgroundEffect, w->surface)));
-                __btrc_cond_value_8 = (!(!__btrc_call_result_9));
+            BtrcWaylandWindow* __btrc_call_operand_8;
+            uint32_t __btrc_call_result_9;
+            (void)((__btrc_call_operand_8 = w));
+            uint32_t __btrc_call_result_10;
+            (void)((__btrc_call_result_10 = windowObject(wire, NULL, WINDOW_EXT_BACKGROUND_EFFECT_SURFACE_V1)));
+            (void)((__btrc_call_result_9 = (__btrc_call_operand_8->backgroundEffect = __btrc_call_result_10)));
+            (void)(__btrc_call_result_9);
+            bool __btrc_cond_value_11;
+            __btrc_cond_value_11 = (!(!(((unsigned int)w->backgroundEffect) != ((unsigned int)0U))));
+            if (__btrc_cond_value_11) {
+                bool __btrc_call_result_12;
+                (void)((__btrc_call_result_12 = windowSendPair(wire, d->effectManager, 1, w->backgroundEffect, w->surface)));
+                __btrc_cond_value_11 = (!(!__btrc_call_result_12));
             }
-            (void)((ok = __btrc_cond_value_8));
+            (void)((ok = __btrc_cond_value_11));
         }
-        bool __btrc_cond_value_10;
-        __btrc_cond_value_10 = (!(!ok));
-        if (__btrc_cond_value_10) {
-            bool __btrc_call_result_11;
-            (void)((__btrc_call_result_11 = windowSendId(wire, w->backgroundEffect, 1, region)));
-            __btrc_cond_value_10 = (!(!__btrc_call_result_11));
+        bool __btrc_cond_value_13;
+        __btrc_cond_value_13 = (!(!ok));
+        if (__btrc_cond_value_13) {
+            bool __btrc_call_result_14;
+            (void)((__btrc_call_result_14 = windowSendId(wire, w->backgroundEffect, 1, region)));
+            __btrc_cond_value_13 = (!(!__btrc_call_result_14));
         }
-        (void)((ok = __btrc_cond_value_10));
+        (void)((ok = __btrc_cond_value_13));
     } else {
         if (ok) {
             if (((unsigned int)w->backgroundEffect) != ((unsigned int)0U)) {
@@ -1704,50 +2518,50 @@ bool btrcWaylandWindowSetBlur(BtrcWaylandWindow* w, const int* rectangles, size_
                 (void)((w->backgroundEffect = 0));
             }
             if (((unsigned int)w->blur) == ((unsigned int)0U)) {
-                BtrcWaylandWindow* __btrc_call_operand_12;
-                uint32_t __btrc_call_result_13;
-                (void)((__btrc_call_operand_12 = w));
-                uint32_t __btrc_call_result_14;
-                (void)((__btrc_call_result_14 = windowObject(wire, NULL, WINDOW_ORG_KDE_KWIN_BLUR)));
-                (void)((__btrc_call_result_13 = (__btrc_call_operand_12->blur = __btrc_call_result_14)));
-                (void)(__btrc_call_result_13);
-                bool __btrc_cond_value_15;
-                __btrc_cond_value_15 = (!(!(((unsigned int)w->blur) != ((unsigned int)0U))));
-                if (__btrc_cond_value_15) {
-                    bool __btrc_call_result_16;
-                    (void)((__btrc_call_result_16 = windowSendPair(wire, d->blurManager, 0, w->blur, w->surface)));
-                    __btrc_cond_value_15 = (!(!__btrc_call_result_16));
+                BtrcWaylandWindow* __btrc_call_operand_15;
+                uint32_t __btrc_call_result_16;
+                (void)((__btrc_call_operand_15 = w));
+                uint32_t __btrc_call_result_17;
+                (void)((__btrc_call_result_17 = windowObject(wire, NULL, WINDOW_ORG_KDE_KWIN_BLUR)));
+                (void)((__btrc_call_result_16 = (__btrc_call_operand_15->blur = __btrc_call_result_17)));
+                (void)(__btrc_call_result_16);
+                bool __btrc_cond_value_18;
+                __btrc_cond_value_18 = (!(!(((unsigned int)w->blur) != ((unsigned int)0U))));
+                if (__btrc_cond_value_18) {
+                    bool __btrc_call_result_19;
+                    (void)((__btrc_call_result_19 = windowSendPair(wire, d->blurManager, 0, w->blur, w->surface)));
+                    __btrc_cond_value_18 = (!(!__btrc_call_result_19));
                 }
-                (void)((ok = __btrc_cond_value_15));
+                (void)((ok = __btrc_cond_value_18));
             }
-            bool __btrc_cond_value_17;
-            bool __btrc_cond_value_18;
-            __btrc_cond_value_18 = (!(!ok));
-            if (__btrc_cond_value_18) {
-                bool __btrc_call_result_19;
-                (void)((__btrc_call_result_19 = windowSendId(wire, w->blur, 1, region)));
-                __btrc_cond_value_18 = (!(!__btrc_call_result_19));
+            bool __btrc_cond_value_20;
+            bool __btrc_cond_value_21;
+            __btrc_cond_value_21 = (!(!ok));
+            if (__btrc_cond_value_21) {
+                bool __btrc_call_result_22;
+                (void)((__btrc_call_result_22 = windowSendId(wire, w->blur, 1, region)));
+                __btrc_cond_value_21 = (!(!__btrc_call_result_22));
             }
-            __btrc_cond_value_17 = (!(!__btrc_cond_value_18));
-            if (__btrc_cond_value_17) {
-                bool __btrc_call_result_20;
-                (void)((__btrc_call_result_20 = windowSend(wire, w->blur, 0)));
-                __btrc_cond_value_17 = (!(!__btrc_call_result_20));
+            __btrc_cond_value_20 = (!(!__btrc_cond_value_21));
+            if (__btrc_cond_value_20) {
+                bool __btrc_call_result_23;
+                (void)((__btrc_call_result_23 = windowSend(wire, w->blur, 0)));
+                __btrc_cond_value_20 = (!(!__btrc_call_result_23));
             }
-            (void)((ok = __btrc_cond_value_17));
+            (void)((ok = __btrc_cond_value_20));
         }
     }
     if (((unsigned int)region) != ((unsigned int)0U)) {
         (void)(destroyRequest(wire, region, 0));
     }
-    bool __btrc_cond_value_21;
-    __btrc_cond_value_21 = (!(!ok));
-    if (__btrc_cond_value_21) {
-        bool __btrc_call_result_22;
-        (void)((__btrc_call_result_22 = windowSend(wire, w->surface, 6)));
-        __btrc_cond_value_21 = (!(!__btrc_call_result_22));
+    bool __btrc_cond_value_24;
+    __btrc_cond_value_24 = (!(!ok));
+    if (__btrc_cond_value_24) {
+        bool __btrc_call_result_25;
+        (void)((__btrc_call_result_25 = windowSend(wire, w->surface, 6)));
+        __btrc_cond_value_24 = (!(!__btrc_call_result_25));
     }
-    (void)((ok = __btrc_cond_value_21));
+    (void)((ok = __btrc_cond_value_24));
     (void)(free(w->blurRectangles));
     (void)((w->blurRectangles = (ok ? kept : NULL)));
     (void)((w->blurCount = (ok ? count : ((size_t)0))));
@@ -3234,153 +4048,163 @@ static inline bool showPopup(BtrcWaylandWindow* w, int x, int y, int anchorWidth
     }
     (void)((w->buffers = popup->buffer->next));
     (void)((popup->buffer->popup = true));
-    (void)(memcpy(popup->buffer->memory, pixels, popup->buffer->size));
+    size_t pixelCount = (popup->buffer->size >> ((size_t)2));
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_call_operand_6;
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q1k0 __btrc_call_operand_7;
+    bool __btrc_call_result_8;
+    (void)((__btrc_call_operand_6 = (btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0){.data = ((uint32_t*)popup->buffer->memory), .length = pixelCount}));
+    (void)((__btrc_call_operand_7 = (btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q1k0){.data = pixels, .length = pixelCount}));
+    (void)((__btrc_call_result_8 = WindowPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_call_operand_6, __btrc_call_operand_7)));
+    if (!__btrc_call_result_8) {
+        (void)(btrcWaylandWindowCloseMenuLevel(w));
+        return false;
+    }
     BtrcWaylandDisplay* d = w->display;
     BtrcWaylandWire* wire = d->wire;
     (void)(windowPopupAxis((&x), (&anchorWidth), (nested ? popup->previous->width : w->width), 0));
     (void)(windowPopupAxis((&y), (&anchorHeight), (nested ? popup->previous->height : (w->height + w->barHeight)), (nested ? 0 : w->barHeight)));
     uint32_t position = windowObject(wire, NULL, WINDOW_XDG_POSITIONER);
-    bool __btrc_cond_value_7;
-    __btrc_cond_value_7 = (!(!(((unsigned int)position) == ((unsigned int)0U))));
-    if (!__btrc_cond_value_7) {
-        bool __btrc_call_result_8;
-        (void)((__btrc_call_result_8 = windowSendId(wire, d->shell, 1, position)));
-        __btrc_cond_value_7 = (!(!(!__btrc_call_result_8)));
+    bool __btrc_cond_value_10;
+    __btrc_cond_value_10 = (!(!(((unsigned int)position) == ((unsigned int)0U))));
+    if (!__btrc_cond_value_10) {
+        bool __btrc_call_result_11;
+        (void)((__btrc_call_result_11 = windowSendId(wire, d->shell, 1, position)));
+        __btrc_cond_value_10 = (!(!(!__btrc_call_result_11)));
     }
-    if (__btrc_cond_value_7) {
-        bool __btrc_call_result_6;
-        (void)((__btrc_call_result_6 = cancelPopup(w, position)));
-        return __btrc_call_result_6;
+    if (__btrc_cond_value_10) {
+        bool __btrc_call_result_9;
+        (void)((__btrc_call_result_9 = cancelPopup(w, position)));
+        return __btrc_call_result_9;
     }
-    BtrcWaylandPopup* __btrc_call_operand_9;
-    uint32_t __btrc_call_result_10;
-    (void)((__btrc_call_operand_9 = popup));
-    uint32_t __btrc_call_result_11;
-    (void)((__btrc_call_result_11 = windowObject(wire, popup, WINDOW_CHILD_SURFACE_EVENT)));
-    (void)((__btrc_call_result_10 = (__btrc_call_operand_9->surface = __btrc_call_result_11)));
-    (void)(__btrc_call_result_10);
-    bool __btrc_cond_value_13;
-    bool __btrc_cond_value_14;
-    __btrc_cond_value_14 = (!(!(((unsigned int)popup->surface) == ((unsigned int)0U))));
-    if (!__btrc_cond_value_14) {
-        bool __btrc_call_result_15;
-        (void)((__btrc_call_result_15 = windowSendId(wire, d->compositor, 0, popup->surface)));
-        __btrc_cond_value_14 = (!(!(!__btrc_call_result_15)));
+    BtrcWaylandPopup* __btrc_call_operand_12;
+    uint32_t __btrc_call_result_13;
+    (void)((__btrc_call_operand_12 = popup));
+    uint32_t __btrc_call_result_14;
+    (void)((__btrc_call_result_14 = windowObject(wire, popup, WINDOW_CHILD_SURFACE_EVENT)));
+    (void)((__btrc_call_result_13 = (__btrc_call_operand_12->surface = __btrc_call_result_14)));
+    (void)(__btrc_call_result_13);
+    bool __btrc_cond_value_16;
+    bool __btrc_cond_value_17;
+    __btrc_cond_value_17 = (!(!(((unsigned int)popup->surface) == ((unsigned int)0U))));
+    if (!__btrc_cond_value_17) {
+        bool __btrc_call_result_18;
+        (void)((__btrc_call_result_18 = windowSendId(wire, d->compositor, 0, popup->surface)));
+        __btrc_cond_value_17 = (!(!(!__btrc_call_result_18)));
     }
-    __btrc_cond_value_13 = (!(!__btrc_cond_value_14));
-    if (!__btrc_cond_value_13) {
-        bool __btrc_cond_value_16;
-        __btrc_cond_value_16 = (!(!(events == NULL)));
-        if (__btrc_cond_value_16) {
-            bool __btrc_call_result_17;
-            (void)((__btrc_call_result_17 = transparentInput(d, popup->surface)));
-            __btrc_cond_value_16 = (!(!(!__btrc_call_result_17)));
+    __btrc_cond_value_16 = (!(!__btrc_cond_value_17));
+    if (!__btrc_cond_value_16) {
+        bool __btrc_cond_value_19;
+        __btrc_cond_value_19 = (!(!(events == NULL)));
+        if (__btrc_cond_value_19) {
+            bool __btrc_call_result_20;
+            (void)((__btrc_call_result_20 = transparentInput(d, popup->surface)));
+            __btrc_cond_value_19 = (!(!(!__btrc_call_result_20)));
         }
-        __btrc_cond_value_13 = (!(!__btrc_cond_value_16));
+        __btrc_cond_value_16 = (!(!__btrc_cond_value_19));
     }
-    if (__btrc_cond_value_13) {
-        bool __btrc_call_result_12;
-        (void)((__btrc_call_result_12 = cancelPopup(w, position)));
-        return __btrc_call_result_12;
+    if (__btrc_cond_value_16) {
+        bool __btrc_call_result_15;
+        (void)((__btrc_call_result_15 = cancelPopup(w, position)));
+        return __btrc_call_result_15;
     }
-    BtrcWaylandPopup* __btrc_call_operand_18;
-    uint32_t __btrc_call_result_19;
-    (void)((__btrc_call_operand_18 = popup));
-    uint32_t __btrc_call_result_20;
-    (void)((__btrc_call_result_20 = windowObject(wire, popup, WINDOW_POPUP_CONFIGURE)));
-    (void)((__btrc_call_result_19 = (__btrc_call_operand_18->xdg = __btrc_call_result_20)));
-    (void)(__btrc_call_result_19);
-    bool __btrc_cond_value_22;
-    bool __btrc_cond_value_23;
-    bool __btrc_cond_value_24;
+    BtrcWaylandPopup* __btrc_call_operand_21;
+    uint32_t __btrc_call_result_22;
+    (void)((__btrc_call_operand_21 = popup));
+    uint32_t __btrc_call_result_23;
+    (void)((__btrc_call_result_23 = windowObject(wire, popup, WINDOW_POPUP_CONFIGURE)));
+    (void)((__btrc_call_result_22 = (__btrc_call_operand_21->xdg = __btrc_call_result_23)));
+    (void)(__btrc_call_result_22);
     bool __btrc_cond_value_25;
     bool __btrc_cond_value_26;
     bool __btrc_cond_value_27;
     bool __btrc_cond_value_28;
-    __btrc_cond_value_28 = (!(!(((unsigned int)popup->xdg) == ((unsigned int)0U))));
+    bool __btrc_cond_value_29;
+    bool __btrc_cond_value_30;
+    bool __btrc_cond_value_31;
+    __btrc_cond_value_31 = (!(!(((unsigned int)popup->xdg) == ((unsigned int)0U))));
+    if (!__btrc_cond_value_31) {
+        bool __btrc_call_result_32;
+        (void)((__btrc_call_result_32 = windowSendPair(wire, d->shell, 2, popup->xdg, popup->surface)));
+        __btrc_cond_value_31 = (!(!(!__btrc_call_result_32)));
+    }
+    __btrc_cond_value_30 = (!(!__btrc_cond_value_31));
+    if (!__btrc_cond_value_30) {
+        bool __btrc_call_result_33;
+        (void)((__btrc_call_result_33 = windowSendPoint(wire, position, 1, width, height)));
+        __btrc_cond_value_30 = (!(!(!__btrc_call_result_33)));
+    }
+    __btrc_cond_value_29 = (!(!__btrc_cond_value_30));
+    if (!__btrc_cond_value_29) {
+        bool __btrc_call_result_34;
+        (void)((__btrc_call_result_34 = windowSendRect(wire, position, 2, x, y, anchorWidth, anchorHeight)));
+        __btrc_cond_value_29 = (!(!(!__btrc_call_result_34)));
+    }
+    __btrc_cond_value_28 = (!(!__btrc_cond_value_29));
     if (!__btrc_cond_value_28) {
-        bool __btrc_call_result_29;
-        (void)((__btrc_call_result_29 = windowSendPair(wire, d->shell, 2, popup->xdg, popup->surface)));
-        __btrc_cond_value_28 = (!(!(!__btrc_call_result_29)));
+        bool __btrc_call_result_35;
+        (void)((__btrc_call_result_35 = windowSendId(wire, position, 3, (nested ? 7u : ((events != NULL) ? 6u : 8u)))));
+        __btrc_cond_value_28 = (!(!(!__btrc_call_result_35)));
     }
     __btrc_cond_value_27 = (!(!__btrc_cond_value_28));
     if (!__btrc_cond_value_27) {
-        bool __btrc_call_result_30;
-        (void)((__btrc_call_result_30 = windowSendPoint(wire, position, 1, width, height)));
-        __btrc_cond_value_27 = (!(!(!__btrc_call_result_30)));
+        bool __btrc_call_result_36;
+        (void)((__btrc_call_result_36 = windowSendId(wire, position, 4, 8u)));
+        __btrc_cond_value_27 = (!(!(!__btrc_call_result_36)));
     }
     __btrc_cond_value_26 = (!(!__btrc_cond_value_27));
     if (!__btrc_cond_value_26) {
-        bool __btrc_call_result_31;
-        (void)((__btrc_call_result_31 = windowSendRect(wire, position, 2, x, y, anchorWidth, anchorHeight)));
-        __btrc_cond_value_26 = (!(!(!__btrc_call_result_31)));
+        bool __btrc_call_result_37;
+        (void)((__btrc_call_result_37 = windowSendId(wire, position, 5, (((1u | 2u) | 4u) | 8u))));
+        __btrc_cond_value_26 = (!(!(!__btrc_call_result_37)));
     }
     __btrc_cond_value_25 = (!(!__btrc_cond_value_26));
     if (!__btrc_cond_value_25) {
-        bool __btrc_call_result_32;
-        (void)((__btrc_call_result_32 = windowSendId(wire, position, 3, (nested ? 7u : ((events != NULL) ? 6u : 8u)))));
-        __btrc_cond_value_25 = (!(!(!__btrc_call_result_32)));
+        bool __btrc_call_result_38;
+        (void)((__btrc_call_result_38 = windowSendPoint(wire, position, 6, 0, ((events != NULL) ? 0 : 12))));
+        __btrc_cond_value_25 = (!(!(!__btrc_call_result_38)));
     }
-    __btrc_cond_value_24 = (!(!__btrc_cond_value_25));
-    if (!__btrc_cond_value_24) {
-        bool __btrc_call_result_33;
-        (void)((__btrc_call_result_33 = windowSendId(wire, position, 4, 8u)));
-        __btrc_cond_value_24 = (!(!(!__btrc_call_result_33)));
+    if (__btrc_cond_value_25) {
+        bool __btrc_call_result_24;
+        (void)((__btrc_call_result_24 = cancelPopup(w, position)));
+        return __btrc_call_result_24;
     }
-    __btrc_cond_value_23 = (!(!__btrc_cond_value_24));
-    if (!__btrc_cond_value_23) {
-        bool __btrc_call_result_34;
-        (void)((__btrc_call_result_34 = windowSendId(wire, position, 5, (((1u | 2u) | 4u) | 8u))));
-        __btrc_cond_value_23 = (!(!(!__btrc_call_result_34)));
-    }
-    __btrc_cond_value_22 = (!(!__btrc_cond_value_23));
-    if (!__btrc_cond_value_22) {
-        bool __btrc_call_result_35;
-        (void)((__btrc_call_result_35 = windowSendPoint(wire, position, 6, 0, ((events != NULL) ? 0 : 12))));
-        __btrc_cond_value_22 = (!(!(!__btrc_call_result_35)));
-    }
-    if (__btrc_cond_value_22) {
-        bool __btrc_call_result_21;
-        (void)((__btrc_call_result_21 = cancelPopup(w, position)));
-        return __btrc_call_result_21;
-    }
-    BtrcWaylandPopup* __btrc_call_operand_36;
-    uint32_t __btrc_call_result_37;
-    (void)((__btrc_call_operand_36 = popup));
-    uint32_t __btrc_call_result_38;
-    (void)((__btrc_call_result_38 = windowObject(wire, popup, WINDOW_POPUP_ROLE_EVENT)));
-    (void)((__btrc_call_result_37 = (__btrc_call_operand_36->role = __btrc_call_result_38)));
-    (void)(__btrc_call_result_37);
-    bool __btrc_cond_value_40;
-    bool __btrc_cond_value_41;
-    bool __btrc_cond_value_42;
-    __btrc_cond_value_42 = (!(!(((unsigned int)popup->role) == ((unsigned int)0U))));
-    if (!__btrc_cond_value_42) {
-        bool __btrc_call_result_43;
-        (void)((__btrc_call_result_43 = windowSendTriple(wire, popup->xdg, 2, popup->role, (nested ? popup->previous->xdg : w->xdg), position)));
-        __btrc_cond_value_42 = (!(!(!__btrc_call_result_43)));
-    }
-    __btrc_cond_value_41 = (!(!__btrc_cond_value_42));
-    if (!__btrc_cond_value_41) {
-        bool __btrc_cond_value_44;
-        __btrc_cond_value_44 = (!(!(events != NULL)));
-        if (__btrc_cond_value_44) {
-            bool __btrc_call_result_45;
-            (void)((__btrc_call_result_45 = windowSendPair(wire, popup->role, 1, w->activationSeat, w->activationSerial)));
-            __btrc_cond_value_44 = (!(!(!__btrc_call_result_45)));
-        }
-        __btrc_cond_value_41 = (!(!__btrc_cond_value_44));
-    }
-    __btrc_cond_value_40 = (!(!__btrc_cond_value_41));
-    if (!__btrc_cond_value_40) {
+    BtrcWaylandPopup* __btrc_call_operand_39;
+    uint32_t __btrc_call_result_40;
+    (void)((__btrc_call_operand_39 = popup));
+    uint32_t __btrc_call_result_41;
+    (void)((__btrc_call_result_41 = windowObject(wire, popup, WINDOW_POPUP_ROLE_EVENT)));
+    (void)((__btrc_call_result_40 = (__btrc_call_operand_39->role = __btrc_call_result_41)));
+    (void)(__btrc_call_result_40);
+    bool __btrc_cond_value_43;
+    bool __btrc_cond_value_44;
+    bool __btrc_cond_value_45;
+    __btrc_cond_value_45 = (!(!(((unsigned int)popup->role) == ((unsigned int)0U))));
+    if (!__btrc_cond_value_45) {
         bool __btrc_call_result_46;
-        (void)((__btrc_call_result_46 = windowSend(wire, popup->surface, 6)));
-        __btrc_cond_value_40 = (!(!(!__btrc_call_result_46)));
+        (void)((__btrc_call_result_46 = windowSendTriple(wire, popup->xdg, 2, popup->role, (nested ? popup->previous->xdg : w->xdg), position)));
+        __btrc_cond_value_45 = (!(!(!__btrc_call_result_46)));
     }
-    if (__btrc_cond_value_40) {
-        bool __btrc_call_result_39;
-        (void)((__btrc_call_result_39 = cancelPopup(w, position)));
-        return __btrc_call_result_39;
+    __btrc_cond_value_44 = (!(!__btrc_cond_value_45));
+    if (!__btrc_cond_value_44) {
+        bool __btrc_cond_value_47;
+        __btrc_cond_value_47 = (!(!(events != NULL)));
+        if (__btrc_cond_value_47) {
+            bool __btrc_call_result_48;
+            (void)((__btrc_call_result_48 = windowSendPair(wire, popup->role, 1, w->activationSeat, w->activationSerial)));
+            __btrc_cond_value_47 = (!(!(!__btrc_call_result_48)));
+        }
+        __btrc_cond_value_44 = (!(!__btrc_cond_value_47));
+    }
+    __btrc_cond_value_43 = (!(!__btrc_cond_value_44));
+    if (!__btrc_cond_value_43) {
+        bool __btrc_call_result_49;
+        (void)((__btrc_call_result_49 = windowSend(wire, popup->surface, 6)));
+        __btrc_cond_value_43 = (!(!(!__btrc_call_result_49)));
+    }
+    if (__btrc_cond_value_43) {
+        bool __btrc_call_result_42;
+        (void)((__btrc_call_result_42 = cancelPopup(w, position)));
+        return __btrc_call_result_42;
     }
     (void)(destroyRequest(wire, position, 0));
     return true;
@@ -3435,30 +4259,39 @@ bool btrcWaylandWindowUpdateMenu(BtrcWaylandWindow* w, const uint32_t* pixels, s
     }
     (void)((w->buffers = next->next));
     (void)((next->popup = true));
-    (void)(memcpy(next->memory, pixels, next->size));
-    BtrcWaylandWire* wire = w->display->wire;
-    bool __btrc_cond_value_1;
-    __btrc_cond_value_1 = (!(!(!popup->configured)));
-    if (!__btrc_cond_value_1) {
-        bool __btrc_cond_value_2;
-        bool __btrc_cond_value_3;
-        bool __btrc_call_result_4;
-        (void)((__btrc_call_result_4 = windowAttach(wire, popup->surface, next->object)));
-        __btrc_cond_value_3 = (!(!__btrc_call_result_4));
-        if (__btrc_cond_value_3) {
-            bool __btrc_call_result_5;
-            (void)((__btrc_call_result_5 = windowSendRect(wire, popup->surface, 2, 0, 0, popup->width, popup->height)));
-            __btrc_cond_value_3 = (!(!__btrc_call_result_5));
-        }
-        __btrc_cond_value_2 = (!(!__btrc_cond_value_3));
-        if (__btrc_cond_value_2) {
-            bool __btrc_call_result_6;
-            (void)((__btrc_call_result_6 = windowSend(wire, popup->surface, 6)));
-            __btrc_cond_value_2 = (!(!__btrc_call_result_6));
-        }
-        __btrc_cond_value_1 = (!(!__btrc_cond_value_2));
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_call_operand_1;
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q1k0 __btrc_call_operand_2;
+    bool __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = (btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0){.data = ((uint32_t*)next->memory), .length = (next->size >> ((size_t)2))}));
+    (void)((__btrc_call_operand_2 = (btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q1k0){.data = pixels, .length = pixelCount}));
+    (void)((__btrc_call_result_3 = WindowPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_call_operand_1, __btrc_call_operand_2)));
+    if (!__btrc_call_result_3) {
+        (void)(freeBuffer(next));
+        return false;
     }
-    bool ok = __btrc_cond_value_1;
+    BtrcWaylandWire* wire = w->display->wire;
+    bool __btrc_cond_value_4;
+    __btrc_cond_value_4 = (!(!(!popup->configured)));
+    if (!__btrc_cond_value_4) {
+        bool __btrc_cond_value_5;
+        bool __btrc_cond_value_6;
+        bool __btrc_call_result_7;
+        (void)((__btrc_call_result_7 = windowAttach(wire, popup->surface, next->object)));
+        __btrc_cond_value_6 = (!(!__btrc_call_result_7));
+        if (__btrc_cond_value_6) {
+            bool __btrc_call_result_8;
+            (void)((__btrc_call_result_8 = windowSendRect(wire, popup->surface, 2, 0, 0, popup->width, popup->height)));
+            __btrc_cond_value_6 = (!(!__btrc_call_result_8));
+        }
+        __btrc_cond_value_5 = (!(!__btrc_cond_value_6));
+        if (__btrc_cond_value_5) {
+            bool __btrc_call_result_9;
+            (void)((__btrc_call_result_9 = windowSend(wire, popup->surface, 6)));
+            __btrc_cond_value_5 = (!(!__btrc_call_result_9));
+        }
+        __btrc_cond_value_4 = (!(!__btrc_cond_value_5));
+    }
+    bool ok = __btrc_cond_value_4;
     if (!ok) {
         (void)(freeBuffer(next));
         return false;
@@ -3725,4 +4558,32 @@ static inline void windowReleaseSurface(BtrcWaylandWindow* w) {
     (void)(free(w->title));
     (void)(free(w));
     return;
+}
+
+static inline bool WindowPolicy___btrc_span_copy_from_btrc_Span_int(btrc_Span_int dst, btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0 src) {
+    if ((((dst.data == NULL) && (dst.length != 0)) || ((src.data == NULL) && (src.length != 0))) || (src.length > dst.length)) {
+        return false;
+    }
+    if (src.length == 0) {
+        return true;
+    }
+    if (src.length > (((size_t)(-1)) / sizeof(int))) {
+        return false;
+    }
+    (void)(memmove(dst.data, src.data, (src.length * sizeof(int))));
+    return true;
+}
+
+static inline bool WindowPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 dst, btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q1k0 src) {
+    if ((((dst.data == NULL) && (dst.length != 0)) || ((src.data == NULL) && (src.length != 0))) || (src.length > dst.length)) {
+        return false;
+    }
+    if (src.length == 0) {
+        return true;
+    }
+    if (src.length > (((size_t)(-1)) / sizeof(uint32_t))) {
+        return false;
+    }
+    (void)(memmove(dst.data, src.data, (src.length * sizeof(uint32_t))));
+    return true;
 }

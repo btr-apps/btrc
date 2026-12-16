@@ -159,28 +159,11 @@ static void onResourceManagerRequested(void* context, void* sender, void* args) 
 	giveRuntimeResources(args, path, MAX_PATH);
 }
 
-static HRESULT createResourceManager(const wchar_t* path, void** manager) {
-	void* managers = btrcRtFactory(L"Microsoft.Windows.ApplicationModel.Resources.ResourceManager", BTRC_RT_ResourceManagerFactory);
-	HSTRING file = btrcRtWide(path);
-	HRESULT result = managers == NULL || file == NULL ? E_FAIL : ((BtrcXamlManagerFn)btrcRtMethod(managers, BTRC_RT_M_ResourceManagerFactory_CreateInstance))(managers, file, manager);
-	btrcRtDrop(file);
-	btrcRtRelease(managers);
-	return result;
-}
-
 static bool resourceHandler(const char* eventClass, int eventInterface, void** handler) {
 	IID type;
 	if (!btrcRtTypedObjectHandler(eventClass, eventInterface, &type)) { return false; }
 	*handler = btrcRtDelegate(&type, onResourceManagerRequested, NULL);
 	return true;
-}
-
-static HRESULT createThreadObject(const wchar_t* name, int index, int method, void** instance) {
-	void* factory = btrcRtFactory(name, index);
-	if (factory == NULL) { return E_NOINTERFACE; }
-	HRESULT result = ((BtrcXamlOutFn)btrcRtMethod(factory, method))(factory, instance);
-	btrcRtRelease(factory);
-	return result;
 }
 
 static void* createApplication(void) {
@@ -189,10 +172,6 @@ static void* createApplication(void) {
 		BTRC_RT_M_ApplicationFactory_CreateInstance, &outer, &inner);
 	outer.inner = inner;
 	return application;
-}
-
-static void copyReason(char* destination, size_t size, const char* text) {
-	(void)snprintf(destination, size, "%s", text);
 }
 
 static void threadFailure(char* reason, size_t size, uint32_t thread) {
@@ -257,7 +236,10 @@ static void islandFailure(HRESULT result) {
 #define noPointer() E_POINTER
 #define failedOperation() E_FAIL
 #define outOfMemory() E_OUTOFMEMORY
-#define createOnThread(name, index, method, instance) createThreadObject(L##name, index, method, instance)
+static void* createBrush(void* factory, int method, int red, int green, int blue, int alpha);
+#define threadObject(factory, method, instance) ((BtrcXamlOutFn)btrcRtMethod(factory, method))(factory, instance)
+#define resourceManager(factory, method, file, manager) ((BtrcXamlManagerFn)btrcRtMethod(factory, method))(factory, file, manager)
+#define xamlFactory(name, index) btrcRtFactory(L##name, index)
 #define xamlActivate(name) btrcRtActivate(L##name)
 #define xamlCompose(name, factory, method) btrcRtCompose(L##name, factory, method)
 #include "WinUIXamlPolicy.generated.h"
@@ -267,7 +249,9 @@ static void islandFailure(HRESULT result) {
 #undef noPointer
 #undef outOfMemory
 #undef failedOperation
-#undef createOnThread
+#undef threadObject
+#undef resourceManager
+#undef xamlFactory
 #undef xamlActivate
 #undef xamlCompose
 
@@ -288,14 +272,14 @@ void btrcXamlApplyTheme(void* element) { applyTheme(element); }
 
 typedef HRESULT(STDMETHODCALLTYPE* BtrcXamlBrushFn)(void* self, BtrcRtColor color, void** brush);
 
-void* btrcXamlBrush(int red, int green, int blue, int alpha) {
-	static void* brushes;
-	if (brushes == NULL) { brushes = btrcRtFactory(L"Microsoft.UI.Xaml.Media.SolidColorBrush", BTRC_RT_SolidColorBrushFactory); }
-	if (brushes == NULL) { return NULL; }
+static void* createBrush(void* factory, int method, int red, int green, int blue, int alpha) {
 	BtrcRtColor color = {(BYTE)alpha, (BYTE)red, (BYTE)green, (BYTE)blue};
 	void* brush = NULL;
-	if (FAILED(((BtrcXamlBrushFn)btrcRtMethod(brushes, BTRC_RT_M_SolidColorBrushFactory_CreateInstanceWithColor))(brushes, color, &brush))) { return NULL; }
-	return brush;
+	return SUCCEEDED(((BtrcXamlBrushFn)btrcRtMethod(factory, method))(factory, color, &brush)) ? brush : NULL;
+}
+
+void* btrcXamlBrush(int red, int green, int blue, int alpha) {
+	return sessionBrush(&session, red, green, blue, alpha);
 }
 
 BtrcRtThickness btrcXamlThickness(double width) { return (BtrcRtThickness){width, width, width, width}; }

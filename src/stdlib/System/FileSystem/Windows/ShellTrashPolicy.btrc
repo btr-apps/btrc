@@ -3,7 +3,7 @@
 
 @noThrow void* malloc(size_t bytes);
 @noThrow void free(void* allocation);
-@noThrow int shellMessage(char* text, size_t capacity, unsigned int code);
+@noThrow size_t strlen(const char* text);
 @noThrow int shellWide(const char* text, unsigned short* output, int capacity);
 @noThrow int shellUtf8(const unsigned short* text, char* output, int capacity);
 @noThrow unsigned int shellFull(const unsigned short* name, unsigned short* output, unsigned int capacity);
@@ -30,12 +30,23 @@ char* shellDestination(const unsigned short* path) {
 }
 
 @noThrow
-char* shellFailure(unsigned int code) {
-	char* message = (char*)malloc((size_t)64);
-	if (message != null && shellMessage(message, (size_t)64, code) < 0) {
-		free(message);
-		return (char*)0;
+char* shellFailure(unsigned int code, const char* prefix) {
+	var label = Span(prefix, strlen(prefix));
+	// HRESULT is exactly eight hex digits, followed by ')' and the terminator.
+	size_t capacity = label.length + (size_t)10;
+	if (capacity < label.length) { return (char*)0; }
+	char* message = (char*)malloc(capacity);
+	if (message == null) { return (char*)0; }
+	var output = Span(message, capacity);
+	output.copyFrom(label);
+	var suffix = output.sliceFromOrEmpty(label.length);
+	for (size_t i = 8; i > (size_t)0; i--) {
+		int digit = (int)(code & 15U);
+		suffix.trySet(i - (size_t)1, (char)(digit < 10 ? (int)'0' + digit : (int)'a' + digit - 10));
+		code = code >> 4;
 	}
+	suffix.trySet(8, ')');
+	suffix.trySet(9, (char)0);
 	return message;
 }
 
@@ -57,7 +68,7 @@ const char* shellRecycle(void* host, const unsigned short* path, char** message,
 		if (status >= 0 && (stopped || item != 0)) { status = item < 0 ? item : aborted; }
 	}
 	if (status >= 0) { return (const char*)0; }
-	*message = shellFailure((unsigned int)status);
+	*message = shellFailure((unsigned int)status, "IFileOperation failed (HRESULT 0x");
 	return "The shell could not recycle the item";
 }
 

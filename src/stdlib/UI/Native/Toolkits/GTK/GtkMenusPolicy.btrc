@@ -1,28 +1,6 @@
 //! GTK menu models, accelerators and popup lifetime. Each window has a
 //! private action group, even when the application shares one menu tree.
 
-enum { BTRC_MENU_ACTION, BTRC_MENU_SEPARATOR, BTRC_MENU_SUBMENU, BTRC_MENU_STANDARD_EDIT };
-
-struct BtrcShimMenuItem {
-	int parent;
-	int kind;
-	int id;
-	bool enabled;
-	bool checked;
-	char* title;
-	char* key;
-	char* shortcut;
-	unsigned int modifiers;
-};
-
-struct BtrcShimMenu {
-	int token;
-	int count;
-	bool bar;
-	struct BtrcShimMenuItem* items;
-	void* platform;
-};
-
 struct BtrcShimWindow {
 	unsigned int id;
 	void* window;
@@ -71,7 +49,28 @@ struct MenuLevel {
 @noThrow void* g_simple_action_group_new();
 @noThrow void g_object_unref(void* object);
 @noThrow void gtk_widget_insert_action_group(void* widget, const char* prefix, void* group);
-@noThrow void appendAction(void* section, const struct BtrcShimMenuItem* row, int index, unsigned int window, int token, const char* prefix, void* group, void* shortcuts, unsigned int keyval);
+@noThrow void connectAction(void* action, struct Choice* choice);
+@noThrow unsigned int gdkModifiersOf(unsigned int modifiers);
+@noThrow int g_snprintf(char* name, size_t capacity, const char* format, int index);
+@noThrow char* g_strdup_printf(const char* format, const char* prefix, const char* name);
+@noThrow void* g_variant_new_boolean(int checked);
+@noThrow void* g_simple_action_new_stateful(const char* name, const void* type, void* state);
+@noThrow void* g_simple_action_new(const char* name, const void* type);
+@noThrow void g_simple_action_set_enabled(void* action, int enabled);
+@noThrow void g_action_map_add_action(void* group, void* action);
+@noThrow void* g_menu_item_new(const char* label, const char* detailed);
+@noThrow char* gtk_accelerator_name(unsigned int key, unsigned int mask);
+@noThrow void g_menu_item_set_attribute(void* item, const char* name, const char* format, const char* value);
+@noThrow void* gtk_keyval_trigger_new(unsigned int key, unsigned int mask);
+@noThrow void* gtk_named_action_new(const char* name);
+@noThrow void* gtk_shortcut_new(void* trigger, void* action);
+@noThrow void gtk_shortcut_controller_add_shortcut(void* controller, void* shortcut);
+@noThrow void g_menu_append_item(void* section, void* item);
+@noThrow void* g_object_ref(void* object);
+@noThrow void* g_object_get_data(void* object, const char* key);
+@noThrow bool btrcGtkControlClosed(void* owner);
+@noThrow struct BtrcShimWindow* btrcGtkControlWindow(void* owner);
+@noThrow void* gtk_menu_button_get_popover(void* button);
 @noThrow void adw_header_bar_remove(void* header, void* button);
 @noThrow void gtk_widget_remove_controller(void* widget, void* controller);
 @noThrow void* menuShortcuts();
@@ -88,7 +87,7 @@ struct MenuLevel {
 @noThrow void refreshMenuBars();
 @noThrow bool isfinite(double value);
 @noThrow void* gtk_popover_menu_new_from_model(void* model);
-@noThrow unsigned long connectPopup(struct BtrcShimWindow* window, void* popover, int token, int x, int y);
+@noThrow unsigned long connectPopup(struct BtrcShimWindow* window, void* popover, struct Popup* context, int x, int y);
 @noThrow void gtk_popover_popup(void* popover);
 
 @noThrow
@@ -148,40 +147,101 @@ unsigned int keyvalOf(const char* key) {
 	return namedKey(key);
 }
 
-// MenuAdd guarantees each parent precedes its children. Keep one open
-// section per parent so consecutive separators never create empty groups.
-// GMenu retains each linked model. The level table only borrows them.
+@noThrow
+void appendAction(void* section, struct BtrcShimMenuItem row, int index, unsigned int window, int token,
+		const char* prefix, void* group, void* shortcuts) {
+	char name[32];
+	g_snprintf(name, sizeof(name), "item%d", index);
+	void* action = row.checked ? g_simple_action_new_stateful(name, null, g_variant_new_boolean(1)) : g_simple_action_new(name, null);
+	g_simple_action_set_enabled(action, row.enabled ? 1 : 0);
+	// The signal owns a copy of the identifiers, never a borrowed menu row.
+	struct Choice* choice = (struct Choice*)g_malloc0_n((size_t)1, sizeof(struct Choice));
+	struct Choice value = {window, token, row.id, row.kind};
+	*choice = value;
+	connectAction(action, choice);
+	g_action_map_add_action(group, action);
+	g_object_unref(action);
+
+	char* detailed = g_strdup_printf("%s.%s", prefix, name);
+	void* item = g_menu_item_new(row.title, detailed);
+	unsigned int key = keyvalOf(row.key);
+	if (key != 0U) {
+		unsigned int mask = gdkModifiersOf(row.modifiers);
+		char* accel = gtk_accelerator_name(key, mask);
+		g_menu_item_set_attribute(item, "accel", "s", accel);
+		g_free(accel);
+		if (shortcuts != null) {
+			void* trigger = gtk_keyval_trigger_new(key, mask);
+			gtk_shortcut_controller_add_shortcut(shortcuts, gtk_shortcut_new(trigger, gtk_named_action_new(detailed)));
+		}
+	}
+	g_menu_append_item(section, item);
+	g_object_unref(item);
+	g_free(detailed);
+}
+
+// MenuAdd guarantees each parent precedes its children. GMenu retains each
+// linked model. The temporary table only borrows the open sections.
+@noThrow
+void fillMenu(Span<struct MenuLevel> levels, Span<struct BtrcShimMenuItem> rows, int token,
+		unsigned int window, const char* prefix, void* group, void* shortcuts) {
+	struct MenuLevel empty = {};
+	size_t index = 0;
+	for row in rows {
+		size_t parent = (size_t)row.parent;
+		struct MenuLevel level = levels.getOr(parent, empty);
+		if (level.menu == null) { return; }
+		if (row.kind == BTRC_MENU_SEPARATOR) {
+			level.section = null;
+			levels.trySet(parent, level);
+		} else {
+			if (level.section == null) {
+				level.section = g_menu_new();
+				g_menu_append_section(level.menu, null, level.section);
+				g_object_unref(level.section);
+				levels.trySet(parent, level);
+			}
+			if (row.kind == BTRC_MENU_SUBMENU) {
+				struct MenuLevel submenu = {g_menu_new(), null};
+				levels.trySet(index + (size_t)1, submenu);
+				g_menu_append_submenu(level.section, row.title, submenu.menu);
+				g_object_unref(submenu.menu);
+			} else {
+				appendAction(level.section, row, (int)index, window, token, prefix, group, shortcuts);
+			}
+		}
+		index++;
+	}
+}
+
 @noThrow
 void* installMenu(const struct BtrcShimMenu* tree, unsigned int window, void* target, const char* prefix, void* shortcuts) {
 	void* group = g_simple_action_group_new();
-	struct MenuLevel* levels = (struct MenuLevel*)g_malloc0_n((size_t)tree->count + (size_t)1, sizeof(struct MenuLevel));
+	size_t count = (size_t)tree->count;
+	struct MenuLevel* levels = (struct MenuLevel*)g_malloc0_n(count + (size_t)1, sizeof(struct MenuLevel));
 	void* root = g_menu_new();
-	levels[0].menu = root;
-	for (int index = 0; index < tree->count; index++) {
-		const struct BtrcShimMenuItem* row = &tree->items[index];
-		struct MenuLevel* level = &levels[row->parent];
-		if (row->kind == BTRC_MENU_SEPARATOR) {
-			level->section = null;
-			continue;
-		}
-		if (level->section == null) {
-			level->section = g_menu_new();
-			g_menu_append_section(level->menu, null, level->section);
-			g_object_unref(level->section);
-		}
-		if (row->kind == BTRC_MENU_SUBMENU) {
-			void* submenu = g_menu_new();
-			levels[index + 1].menu = submenu;
-			g_menu_append_submenu(level->section, row->title, submenu);
-			g_object_unref(submenu);
-		} else {
-			appendAction(level->section, row, index, window, tree->token, prefix, group, shortcuts, keyvalOf(row->key));
-		}
-	}
+	levels->menu = root;
+	fillMenu(Span(levels, count + (size_t)1), Span(tree->items, count), tree->token, window, prefix, group, shortcuts);
 	g_free(levels);
 	gtk_widget_insert_action_group(target, prefix, group);
 	g_object_unref(group);
 	return root;
+}
+
+@noThrow
+bool btrcShimHasMenuBar() { return true; }
+
+@noThrow
+bool btrcShimHasContextMenus() { return true; }
+
+@noThrow
+void* buttonPopup(void* button, struct BtrcShimMenu* tree) {
+	void* owner = g_object_get_data(button, "btrc-owner");
+	struct BtrcShimWindow* window = owner == null || btrcGtkControlClosed(owner) ? null : btrcGtkControlWindow(owner);
+	void* model = installMenu(tree, window == null ? 0U : window->id, button, "btrctool", null);
+	gtk_menu_button_set_menu_model(button, model);
+	g_object_unref(model);
+	return gtk_menu_button_get_popover(button);
 }
 
 @noThrow
@@ -223,6 +283,19 @@ void btrcGtkForgetWindowMenus(struct BtrcShimWindow* window) {
 	gtk_popover_popdown(popover);
 	gtk_widget_unparent(popover);
 	gtk_widget_insert_action_group(window->content, "btrcpopup", null);
+}
+
+@noThrow
+struct Popup* popupContext(unsigned int window, int token, void* popover) {
+	struct Popup* popup = (struct Popup*)g_malloc0_n((size_t)1, sizeof(struct Popup));
+	struct Popup value = {window, token, popover};
+	*popup = value;
+	return popup;
+}
+
+@noThrow
+struct Popup* retainedPopup(const struct Popup* popup) {
+	return popupContext(popup->windowId, popup->token, g_object_ref(popup->popover));
 }
 
 // The idle callback can outlive the window or its popup. Dismiss only
@@ -271,7 +344,8 @@ bool presentMenu(struct BtrcShimMenu* tree, struct BtrcShimMenu** bar, struct Bt
 	void* model = installMenu(tree, window->id, window->content, "btrcpopup", null);
 	void* popover = gtk_popover_menu_new_from_model(model);
 	g_object_unref(model);
-	window->popupClosed = connectPopup(window, popover, tree->token, menuPoint(x), menuPoint(y));
+	struct Popup* context = popupContext(window->id, tree->token, popover);
+	window->popupClosed = connectPopup(window, popover, context, menuPoint(x), menuPoint(y));
 	window->popup = popover;
 	window->popupMenu = tree;
 	tree->platform = window;

@@ -2,31 +2,75 @@
 //! looks up its row in place without building another full inventory.
 
 @noThrow int amElement(void* env, void* list, int index, char* target, size_t bytes);
-@noThrow int amRows(void* inventory, const char* id, struct BtrcMidiDeviceRow* found);
-@noThrow int amDevice(int device, void* port);
+@noThrow void* amEnter(bool* attached);
+@noThrow bool amLeave(void* env, bool attached);
+@noThrow bool amStart(void* env);
+@noThrow void amStopNotifications(void* env);
+@noThrow void* amList(void* env, int* count);
+@noThrow void* amOpen(void* env, int device);
+@noThrow bool amRetain(void* env, void* port, void* device);
+@noThrow bool amBind(void* env, void* port);
+@noThrow void amClose(void* env, void* device);
+@noThrow void amDrop(void* env, void* device);
 @noThrow int amReader(void* port, void* owner);
-@noThrow void amRelease(void* port);
+@noThrow void* amRelease(void* port);
 @noThrow int amStopping(void* port);
 @noThrow int amRead(void* port, unsigned char* bytes, size_t capacity, size_t* count, int64_t* stamp);
 @noThrow void amIdle();
 @noThrow unsigned long long btrcPlatformMidiNow();
 @noThrow int amSend(void* port, const unsigned char* bytes, size_t length);
 
-@noThrow int amConnect(void* port, int number, int input);
+@noThrow bool amReceivePort(void* port, int number);
+@noThrow bool amSendPort(void* port, int number);
 @noThrow void amStop(void* port);
+
+// Every successful entry owns a local reference frame. Only the thread
+// attached by that call detaches when the frame closes.
+struct MidiBridgeFrame {
+    void* env;
+    bool attached;
+};
+
+@noThrow struct MidiBridgeFrame androidMidiEnter() {
+    struct MidiBridgeFrame frame = {};
+    frame.env = amEnter(&frame.attached);
+    return frame;
+}
+
+@noThrow int androidMidiFinish(struct MidiBridgeFrame frame, int status) {
+    if (!amLeave(frame.env, frame.attached) && status == PORT_OK) { return PORT_FAILED; }
+    return status;
+}
+
+@noThrow int androidMidiStart() {
+    struct MidiBridgeFrame frame = androidMidiEnter();
+    if (frame.env == null) { return PORT_UNAVAILABLE; }
+    bool started = amStart(frame.env);
+    return amLeave(frame.env, frame.attached) && started ? PORT_OK : PORT_UNAVAILABLE;
+}
+
+@noThrow void androidMidiStop() {
+    struct MidiBridgeFrame frame = androidMidiEnter();
+    if (frame.env == null) { return; }
+    amStopNotifications(frame.env);
+    amLeave(frame.env, frame.attached);
+}
+
+enum { ANDROID_MIDI_FIELDS = 5 };
 
 @noThrow int androidMidiRows(void* env, void* list, int count, void* inventory,
     const char* id, struct BtrcMidiDeviceRow* found) {
-    for (int index = 0; index <= count - 5; index += 5) {
+    if (count < 0) { return PORT_FAILED; }
+    for (int index = 0; index <= count - ANDROID_MIDI_FIELDS; index += ANDROID_MIDI_FIELDS) {
         struct BtrcMidiDeviceRow row = {};
-        if (amElement(env, list, index, row.id, PORT_TEXT) == 0) { return PORT_FAILED; }
+        if (amElement(env, list, index, row.id, Span(row.id).length) == 0) { return PORT_FAILED; }
         if (id != null && strcmp(id, row.id) != 0) { continue; }
         char direction[8];
         char virtualFlag[8];
-        if (amElement(env, list, index + 1, row.name, PORT_TEXT) == 0 ||
-            amElement(env, list, index + 2, row.manufacturer, PORT_TEXT) == 0 ||
-            amElement(env, list, index + 3, direction, 8) == 0 ||
-            amElement(env, list, index + 4, virtualFlag, 8) == 0) { return PORT_FAILED; }
+        if (amElement(env, list, index + 1, row.name, Span(row.name).length) == 0 ||
+            amElement(env, list, index + 2, row.manufacturer, Span(row.manufacturer).length) == 0 ||
+            amElement(env, list, index + 3, direction, Span(direction).length) == 0 ||
+            amElement(env, list, index + 4, virtualFlag, Span(virtualFlag).length) == 0) { return PORT_FAILED; }
         row.input = strcmp(direction, "in") == 0 ? 1 : 0;
         row.output = 1 - row.input;
         row.isVirtual = virtualFlag[0] == '1' ? 1 : 0;
@@ -37,6 +81,39 @@
         if (midiPortAppend(inventory, &row) != PORT_OK) { return PORT_FAILED; }
     }
     return id == null ? PORT_OK : PORT_MISSING;
+}
+
+@noThrow int amRows(void* inventory, const char* id, struct BtrcMidiDeviceRow* found) {
+    struct MidiBridgeFrame frame = androidMidiEnter();
+    if (frame.env == null) { return PORT_UNAVAILABLE; }
+    int count = 0;
+    void* list = amList(frame.env, &count);
+    int status = list == null ? PORT_UNAVAILABLE : androidMidiRows(frame.env, list, count, inventory, id, found);
+    return androidMidiFinish(frame, status);
+}
+
+// Until the global reference is acquired, this frame owns the open
+// device. After that, even a failed NDK bind goes through midiPortDispose.
+@noThrow int amDevice(int id, void* port) {
+    struct MidiBridgeFrame frame = androidMidiEnter();
+    if (frame.env == null) { return PORT_UNAVAILABLE; }
+    void* device = amOpen(frame.env, id);
+    int status = PORT_MISSING;
+    if (device != null) {
+        status = PORT_FAILED;
+        if (!amRetain(frame.env, port, device)) { amClose(frame.env, device); }
+        else if (amBind(frame.env, port)) { status = PORT_OK; }
+    }
+    return androidMidiFinish(frame, status);
+}
+
+@noThrow void androidMidiClose(void* device) {
+    if (device == null) { return; }
+    struct MidiBridgeFrame frame = androidMidiEnter();
+    if (frame.env == null) { return; }
+    amClose(frame.env, device);
+    amDrop(frame.env, device);
+    amLeave(frame.env, frame.attached);
 }
 
 @noThrow int midiPortConnect(struct MidiPortRequest* request) {
@@ -58,14 +135,14 @@
     status = amDevice(device, request->handle);
     if (status != PORT_OK) { return status; }
     // A device's input port admits one writer at a time.
-    if (amConnect(request->handle, number, input) == 0) { return input != 0 ? PORT_FAILED : PORT_BUSY; }
-    if (input != 0 && amReader(request->handle, request->owner) != 0) { return PORT_FAILED; }
-    return PORT_OK;
+    if (input == 0) { return amSendPort(request->handle, number) ? PORT_OK : PORT_BUSY; }
+    if (!amReceivePort(request->handle, number)) { return PORT_FAILED; }
+    return amReader(request->handle, request->owner) == 0 ? PORT_OK : PORT_FAILED;
 }
 
 @noThrow void midiPortDispose(void* port, int input) {
     if (input != 0) { amStop(port); }
-    amRelease(port);
+    androidMidiClose(amRelease(port));
     free(port);
 }
 
@@ -73,12 +150,13 @@
 // framework, even if the packet was waiting when the thread woke up.
 @noThrow void androidMidiRead(void* port, void* owner) {
     unsigned char bytes[1024];
+    Span<unsigned char> buffer = Span(bytes);
     while (amStopping(port) == 0) {
         size_t count = 0;
         int64_t stamp = 0;
-        if (amRead(port, bytes, (size_t)1024, &count, &stamp) == 0) {
+        if (amRead(port, bytes, buffer.length, &count, &stamp) == 0) {
             amIdle();
-        } else if (count > (size_t)0 && count <= (size_t)1024) {
+        } else if (count > (size_t)0 && count <= buffer.length) {
             unsigned long long time = stamp > (int64_t)0 ? (unsigned long long)stamp : btrcPlatformMidiNow();
             btrcMidiDeliverBytes(owner, bytes, count, time);
         }
@@ -87,5 +165,7 @@
 
 @noThrow int midiPortEmit(void* output, const struct BtrcMidiRecord* record) {
     if (record == null || record->length == 0U) { return PORT_OK; }
-    return amSend(output, record->bytes, (size_t)record->length) < 0 ? PORT_FAILED : PORT_OK;
+    Span<const unsigned char> payload = Span(record->bytes).sliceOrEmpty(0, (size_t)record->length);
+    if (payload.length == (size_t)0) { return PORT_INVALID; }
+    return amSend(output, record->bytes, payload.length) < 0 ? PORT_FAILED : PORT_OK;
 }

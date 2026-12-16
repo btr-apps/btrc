@@ -1,0 +1,56 @@
+//! An inner package cannot opt out of an enclosing application or SDK.
+//! Cache ownership only for this analysis. A subsequent build may see a
+//! different manifest or a symlink pointing at another workspace.
+
+import Library.Core.Data.TOML;
+import Library.System.FileSystem;
+import ./SourceIo.btrc;
+
+class ProtectedSource {
+	private Map<string, bool> owners = {};
+
+	private bool applicationsOnly;
+
+	public ProtectedSource(bool applicationsOnly = false) {
+		self.applicationsOnly = applicationsOnly;
+	}
+
+	private bool protectedManifest(string path) {
+		if (!FileSystem.exists(path)) { return false; }
+		try {
+			TOMLTable manifest = TOMLDocument.load(path);
+			string name = manifest.optionalString("package.name", "");
+			bool sdk = name == "btrc" || name == "btrc_stdlib_runtime" || manifest.has("checks.native_source_hash");
+			return (sdk && !self.applicationsOnly) || manifest.has("bin") || manifest.has("bundle") ||
+				manifest.optionalBool("checks.btrc_only", false) ||
+				manifest.optionalBool("checks.pure_btrc", false);
+		} catch (string error) {
+			// An unreadable owner cannot authorize an unsafe compilation.
+			return true;
+		}
+	}
+
+	private bool owned(string file) {
+		string dir = PathTools.dirname(file);
+		while (!dir.isEmpty()) {
+			if (!self.owners.has(dir)) {
+				self.owners.put(dir, self.protectedManifest(PathTools.join(dir, "btrc.toml")));
+			}
+			if (self.owners.get(dir)) { return true; }
+			string parent = PathTools.dirname(dir);
+			if (parent == dir) { break; }
+			dir = parent;
+		}
+		return false;
+	}
+
+	public bool contains(string source) {
+		if (source.isEmpty() || (source.startsWith("<") && source.endsWith(">"))) { return false; }
+		// A link can point into a protected tree or take a source out of one.
+		var paths = FeSourcePathPolicy();
+		string lexical = paths.absolute(source);
+		if (self.owned(lexical)) { return true; }
+		string canonical = paths.identity(source);
+		return canonical != lexical && self.owned(canonical);
+	}
+}

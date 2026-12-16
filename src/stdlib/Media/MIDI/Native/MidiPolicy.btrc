@@ -14,11 +14,6 @@
 @noThrow int btrcPlatformMidiVirtualPorts();
 @noThrow int btrcPlatformMidiEnumerate(void* rows);
 @noThrow void btrcMidiInventoryFree(void* rows);
-@noThrow unsigned int midiQueueOwn(void* word);
-@noThrow unsigned int midiQueuePublished(void* word);
-@noThrow void midiQueueAdvance(void* word, unsigned int value);
-@noThrow void midiQueueDropped(void* word);
-@noThrow void midiStoreRecord(void* slots, unsigned int at, const void* record, unsigned int flags);
 @noThrow void midiSendRecord(void* sink, unsigned long long timestamp, unsigned int length,
 	unsigned int flags, const unsigned char* bytes);
 @noThrow int midiSendBatch(void* port, void* records, unsigned int count, int flush);
@@ -92,34 +87,49 @@ unsigned int midiCapacity(unsigned int requested) {
 	return slots;
 }
 
-// One producer, one consumer. Publish the new cursor only after the
-// complete record has been written or copied out of its slot.
+// One producer, one consumer. Acquire the opposite cursor before
+// reading or reusing a slot, and release only after the record copy.
 @noThrow
-void midiPush(void* slots, unsigned int mask, void* head, void* tail, void* dropped, int* overflow,
-		const void* record, unsigned int flags) {
-	unsigned int next = midiQueueOwn(tail);
-	unsigned int first = midiQueuePublished(head);
+void midiPush(struct BtrcMidiRecord* slots, unsigned int mask, Atomic<unsigned int>* head,
+		Atomic<unsigned int>* tail, Atomic<unsigned long long>* dropped, int* overflow,
+		const struct BtrcMidiRecord* record) {
+	unsigned int next = tail[0].load(MemoryOrder.RELAXED);
+	unsigned int first = head[0].load(MemoryOrder.ACQUIRE);
 	if (next - first > mask) {
-		midiQueueDropped(dropped);
+		dropped[0].fetchAdd(1ULL, MemoryOrder.RELAXED);
 		*overflow = 1;
 		return;
 	}
+	struct BtrcMidiRecord message = *record;
 	if (*overflow != 0) {
-		flags = flags | MIDI_AFTER_OVERFLOW;
+		message.flags |= MIDI_AFTER_OVERFLOW;
 		*overflow = 0;
 	}
-	midiStoreRecord(slots, next & mask, record, flags);
-	midiQueueAdvance(tail, next + 1U);
+	if (!Span(slots, (size_t)mask + (size_t)1).trySet((size_t)(next & mask), message)) { return; }
+	tail[0].store(next + 1U, MemoryOrder.RELEASE);
 }
 
 @noThrow
-int midiPop(unsigned char* slots, unsigned int mask, void* head, void* tail, void* destination) {
-	unsigned int first = midiQueueOwn(head);
-	if (first == midiQueuePublished(tail)) { return 0; }
-	size_t offset = (size_t)(first & mask) * (size_t)MIDI_RECORD_BYTES;
-	memcpy(destination, slots + offset, (size_t)MIDI_RECORD_BYTES);
-	midiQueueAdvance(head, first + 1U);
+int midiPop(const struct BtrcMidiRecord* slots, unsigned int mask, Atomic<unsigned int>* head,
+		Atomic<unsigned int>* tail, void* destination) {
+	unsigned int first = head[0].load(MemoryOrder.RELAXED);
+	if (first == tail[0].load(MemoryOrder.ACQUIRE)) { return 0; }
+	struct BtrcMidiRecord message;
+	if (!Span(slots, (size_t)mask + (size_t)1).tryGet((size_t)(first & mask), &message)) { return 0; }
+	memcpy(destination, &message, sizeof(struct BtrcMidiRecord));
+	head[0].store(first + 1U, MemoryOrder.RELEASE);
 	return 1;
+}
+
+@noThrow
+unsigned long long midiQueueDropped(Atomic<unsigned long long>* dropped) {
+	return dropped[0].load(MemoryOrder.RELAXED);
+}
+
+@noThrow
+unsigned int midiQueueLength(Atomic<unsigned int>* head, Atomic<unsigned int>* tail) {
+	unsigned int first = head[0].load(MemoryOrder.ACQUIRE);
+	return tail[0].load(MemoryOrder.ACQUIRE) - first;
 }
 
 @noThrow

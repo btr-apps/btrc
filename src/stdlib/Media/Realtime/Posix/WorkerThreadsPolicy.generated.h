@@ -3,13 +3,48 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <limits.h>
+#include <stdatomic.h>
 
+#ifndef BTRC_FWD_BtrcRealtimePlatform
+#define BTRC_FWD_BtrcRealtimePlatform
 typedef struct BtrcRealtimePlatform BtrcRealtimePlatform;
-typedef struct WorkerThreadStart WorkerThreadStart;
+#endif
+#ifndef BTRC_FWD_WorkerLayout
+#define BTRC_FWD_WorkerLayout
+typedef struct WorkerLayout WorkerLayout;
+#endif
+#ifndef BTRC_FWD_WorkerPriority
+#define BTRC_FWD_WorkerPriority
 typedef struct WorkerPriority WorkerPriority;
+#endif
+#ifndef BTRC_FWD_WorkerSleep
+#define BTRC_FWD_WorkerSleep
 typedef struct WorkerSleep WorkerSleep;
+#endif
+#ifndef BTRC_FWD_WorkerThreads
+#define BTRC_FWD_WorkerThreads
 typedef struct WorkerThreads WorkerThreads;
+#endif
+#ifndef BTRC_FWD_PosixDriver
+#define BTRC_FWD_PosixDriver
 typedef struct PosixDriver PosixDriver;
+#endif
+#ifndef BTRC_FWD_PosixHints
+#define BTRC_FWD_PosixHints
+typedef struct PosixHints PosixHints;
+#endif
+#ifndef BTRC_FWD_btrc_Span_int
+#define BTRC_FWD_btrc_Span_int
+typedef struct btrc_Span_int btrc_Span_int;
+#endif
+
+enum {
+    WorkerThreadsPolicy___btrc_atomic_lock_free_btrc_Atomic_void_p1 = (1 / (ATOMIC_POINTER_LOCK_FREE == 2))
+};
+
+enum {
+    WorkerThreadsPolicy___btrc_atomic_lock_free_btrc_ZQgb12_41746f6d6963k1t34_b18_6c6f6e67206c6f6e67p0n0o0a0q0k0 = (1 / (ATOMIC_LLONG_LOCK_FREE == 2))
+};
 
 enum {
     WORKER_THREADS = 64,
@@ -22,6 +57,34 @@ enum {
 enum {
     POSIX_AUDIO = 75,
     POSIX_URGENT = (-19)
+};
+
+#ifndef BTRC_DECL___btrc_fn_ZQfk2t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0
+#define BTRC_DECL___btrc_fn_ZQfk2t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0
+typedef void (*__btrc_fn_ZQfk2t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0)(void*);
+#endif
+
+#ifndef BTRC_DECL___btrc_fn_ZQfk2t23_b8_766f6964p1n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0
+#define BTRC_DECL___btrc_fn_ZQfk2t23_b8_766f6964p1n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0
+typedef void* (*__btrc_fn_ZQfk2t23_b8_766f6964p1n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0)(void*);
+#endif
+
+#ifndef BTRC_DECL___btrc_fn_ZQfk3t21_b6_696e74p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0t30_b14_696e7436345f74p0n0o0a0q0k0
+#define BTRC_DECL___btrc_fn_ZQfk3t21_b6_696e74p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0t30_b14_696e7436345f74p0n0o0a0q0k0
+typedef int (*__btrc_fn_ZQfk3t21_b6_696e74p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0t30_b14_696e7436345f74p0n0o0a0q0k0)(void*, int64_t);
+#endif
+
+#ifndef BTRC_DECL_btrc_Span_int
+#define BTRC_DECL_btrc_Span_int
+struct btrc_Span_int {
+    int* data;
+    size_t length;
+};
+#endif
+
+struct WorkerLayout {
+    size_t header;
+    size_t stride;
 };
 
 struct WorkerPriority {
@@ -45,12 +108,20 @@ struct PosixDriver {
     bool changed;
 };
 
+struct PosixHints {
+    _Atomic(void*)* session;
+    _Atomic(long long)* unreported;
+    long long periodStart;
+    __btrc_fn_ZQfk3t21_b6_696e74p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0t30_b14_696e7436345f74p0n0o0a0q0k0 report;
+    __btrc_fn_ZQfk2t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0 closeSession;
+};
+
 static inline WorkerSleep workerSleepTime(long long duration);
-static inline void workerThreadSleep(long long duration);
-static inline BtrcRealtimePlatform* workerThreadStorage(int workers, size_t header, size_t stride);
-static inline WorkerThreads workerThreads(int workers, long long period);
-static inline int workerThreadStart(WorkerThreads* threads, BtrcRealtimePlatform* platform, int index, WorkerThreadStart* start);
-static inline void workerThreadJoin(WorkerThreads* threads, BtrcRealtimePlatform* platform, int index);
+void btrcRealtimePlatformSleep(long long duration);
+void btrcRealtimePlatformClose(BtrcRealtimePlatform* platform);
+BtrcRealtimePlatform* btrcRealtimePlatformOpen(int workers, long long period);
+int btrcRealtimePlatformStart(BtrcRealtimePlatform* platform, int index, __btrc_fn_ZQfk2t23_b8_766f6964p1n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0 entry, void* argument);
+void btrcRealtimePlatformJoin(BtrcRealtimePlatform* platform, int index);
 static inline void workerThreadWake(BtrcRealtimePlatform* platform, void* word, int requested, int workers, int mode);
 static inline uint64_t posixLimit(uint64_t current, uint64_t hard, uint64_t unlimited);
 static inline int posixFifo(int low, int high);
@@ -61,8 +132,13 @@ static inline int posixRestore(PosixDriver* state, int tid);
 static inline int posixCores(int online);
 static inline long long posixYield(long long lastBlocked, long long now);
 static inline int posixCheck(long long seen, long long demotions);
-static inline bool posixHintEnabled(int workers, long long period);
-static inline long long posixDuration(long long first, long long end);
+static inline void posixInitHints(PosixHints* hints, _Atomic(void*)* session, _Atomic(long long)* unreported);
+static inline void posixCloseHints(PosixHints* hints);
+static inline int posixBegin(BtrcRealtimePlatform* platform, int index, int tid, int low, int high);
+void btrcRealtimePlatformAfterStart(BtrcRealtimePlatform* platform, int workers, int* promoted);
+void btrcRealtimePlatformPeriodBegin(BtrcRealtimePlatform* platform, long long now);
+void btrcRealtimePlatformPeriodEnd(BtrcRealtimePlatform* platform, long long now);
+void btrcRealtimePlatformWorkerIdle(BtrcRealtimePlatform* platform, int index);
 
 static inline WorkerSleep workerSleepTime(long long duration) {
     if (duration < 0LL) {
@@ -73,7 +149,7 @@ static inline WorkerSleep workerSleepTime(long long duration) {
     return time;
 }
 
-static inline void workerThreadSleep(long long duration) {
+void btrcRealtimePlatformSleep(long long duration) {
     WorkerSleep left = workerSleepTime(duration);
     while ((left.seconds > 0LL) || (left.nanoseconds > 0)) {
         WorkerSleep __btrc_call_result_1;
@@ -83,19 +159,39 @@ static inline void workerThreadSleep(long long duration) {
     return;
 }
 
-static inline BtrcRealtimePlatform* workerThreadStorage(int workers, size_t header, size_t stride) {
-    if (((workers < 0) || (workers > WORKER_THREADS)) || (stride > (((~((size_t)0)) - header) >> ((size_t)6)))) {
+void btrcRealtimePlatformClose(BtrcRealtimePlatform* platform) {
+    if (platform == NULL) {
+        return;
+    }
+    (void)(wtDispose(platform));
+    (void)(free(platform));
+    return;
+}
+
+BtrcRealtimePlatform* btrcRealtimePlatformOpen(int workers, long long period) {
+    WorkerLayout layout = wtLayout();
+    if (((workers < 0) || (workers > WORKER_THREADS)) || (layout.stride > (((~((size_t)0)) - layout.header) >> ((size_t)6)))) {
         return NULL;
     }
-    return ((BtrcRealtimePlatform*)calloc(((size_t)1), (header + (((size_t)workers) * stride))));
+    size_t bytes = (layout.header + (((size_t)workers) * layout.stride));
+    BtrcRealtimePlatform* platform = ((BtrcRealtimePlatform*)calloc(((size_t)1), bytes));
+    if (platform == NULL) {
+        return NULL;
+    }
+    WorkerThreads* threads = wtRoster(platform);
+    (void)((threads->capacity = workers));
+    (void)((threads->period = period));
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = wtPrepare(platform)));
+    if (__btrc_call_result_1 == 0) {
+        (void)(btrcRealtimePlatformClose(platform));
+        return NULL;
+    }
+    return platform;
 }
 
-static inline WorkerThreads workerThreads(int workers, long long period) {
-    WorkerThreads threads = (WorkerThreads){.capacity = workers, .period = period, .live = ((uint64_t)0)};
-    return threads;
-}
-
-static inline int workerThreadStart(WorkerThreads* threads, BtrcRealtimePlatform* platform, int index, WorkerThreadStart* start) {
+int btrcRealtimePlatformStart(BtrcRealtimePlatform* platform, int index, __btrc_fn_ZQfk2t23_b8_766f6964p1n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0 entry, void* argument) {
+    WorkerThreads* threads = wtRoster(platform);
     if ((index < 1) || (index > threads->capacity)) {
         return (-1);
     }
@@ -105,7 +201,7 @@ static inline int workerThreadStart(WorkerThreads* threads, BtrcRealtimePlatform
     __btrc_cond_value_1 = (!(!((threads->live & bit) != ((uint64_t)0))));
     if (!__btrc_cond_value_1) {
         int __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = wtCreate(platform, slot, start)));
+        (void)((__btrc_call_result_2 = wtCreate(platform, slot, entry, argument)));
         __btrc_cond_value_1 = (!(!(__btrc_call_result_2 != 0)));
     }
     if (__btrc_cond_value_1) {
@@ -118,7 +214,8 @@ static inline int workerThreadStart(WorkerThreads* threads, BtrcRealtimePlatform
     return 0;
 }
 
-static inline void workerThreadJoin(WorkerThreads* threads, BtrcRealtimePlatform* platform, int index) {
+void btrcRealtimePlatformJoin(BtrcRealtimePlatform* platform, int index) {
+    WorkerThreads* threads = wtRoster(platform);
     if ((index < 1) || (index > threads->capacity)) {
         return;
     }
@@ -307,13 +404,110 @@ static inline int posixCheck(long long seen, long long demotions) {
     return __btrc_cond_value_1;
 }
 
-static inline bool posixHintEnabled(int workers, long long period) {
-    return ((workers > 0) && (period > 0LL));
+static inline void posixInitHints(PosixHints* hints, _Atomic(void*)* session, _Atomic(long long)* unreported) {
+    (void)((hints->session = session));
+    (void)((hints->unreported = unreported));
+    (void)(atomic_init((&session[0]), ((void*)NULL)));
+    (void)(atomic_init((&unreported[0]), 0LL));
 }
 
-static inline long long posixDuration(long long first, long long end) {
-    if ((first <= 0LL) || (end <= first)) {
-        return 0LL;
+static inline void posixCloseHints(PosixHints* hints) {
+    void* session = atomic_load_explicit((&hints->session[0]), memory_order_acquire);
+    if (session != NULL) {
+        (void)((hints->closeSession)(session));
     }
-    return (end - first);
+    return;
+}
+
+static inline int posixBegin(BtrcRealtimePlatform* platform, int index, int tid, int low, int high) {
+    int* __btrc_call_operand_1;
+    size_t __btrc_call_operand_2;
+    btrc_Span_int __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = pxThreadIds(platform)));
+    WorkerThreads* __btrc_call_result_4;
+    (void)((__btrc_call_result_4 = wtRoster(platform)));
+    (void)((__btrc_call_operand_2 = ((size_t)__btrc_call_result_4->capacity)));
+    (void)((__btrc_call_result_3 = (btrc_Span_int){.data = __btrc_call_operand_1, .length = __btrc_call_operand_2}));
+    btrc_Span_int ids = __btrc_call_result_3;
+    btrc_Span_int __btrc_span_5;
+    size_t __btrc_span_index_6;
+    if ((index < 1) || (!((__btrc_span_5 = ids), (__btrc_span_index_6 = ((size_t)(index - 1))), (((__btrc_span_5.data != NULL) && (__btrc_span_index_6 < __btrc_span_5.length)) ? ((__btrc_span_5.data[__btrc_span_index_6] = tid), true) : false)))) {
+        return 0;
+    }
+    void* __btrc_call_operand_7;
+    int __btrc_call_operand_8;
+    bool __btrc_call_operand_9;
+    int __btrc_call_operand_10;
+    int __btrc_call_operand_11;
+    int __btrc_call_result_12;
+    (void)((__btrc_call_operand_7 = NULL));
+    (void)((__btrc_call_operand_8 = tid));
+    (void)((__btrc_call_operand_9 = pxMobile()));
+    (void)((__btrc_call_operand_10 = low));
+    (void)((__btrc_call_operand_11 = high));
+    (void)((__btrc_call_result_12 = posixPromote(__btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11)));
+    return __btrc_call_result_12;
+}
+
+void btrcRealtimePlatformAfterStart(BtrcRealtimePlatform* platform, int workers, int* promoted) {
+    WorkerThreads* threads = wtRoster(platform);
+    if ((workers <= 0) || (workers > threads->capacity)) {
+        return;
+    }
+    PosixHints* hints = pxHints(platform);
+    if (hints == NULL) {
+        int* __btrc_call_operand_1;
+        int __btrc_call_operand_2;
+        int* __btrc_call_operand_3;
+        int __btrc_call_result_4;
+        (void)((__btrc_call_operand_1 = pxThreadIds(platform)));
+        (void)((__btrc_call_operand_2 = workers));
+        (void)((__btrc_call_operand_3 = promoted));
+        (void)((__btrc_call_result_4 = posixGrant(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3)));
+        (void)(__btrc_call_result_4);
+    } else {
+        if (threads->period > 0LL) {
+            void* session = pxOpenHints(platform, workers);
+            (void)(atomic_store_explicit((&hints->session[0]), session, memory_order_release));
+        }
+    }
+    return;
+}
+
+void btrcRealtimePlatformPeriodBegin(BtrcRealtimePlatform* platform, long long now) {
+    PosixHints* hints = pxHints(platform);
+    if (hints != NULL) {
+        (void)((hints->periodStart = now));
+    }
+    return;
+}
+
+void btrcRealtimePlatformPeriodEnd(BtrcRealtimePlatform* platform, long long now) {
+    PosixHints* hints = pxHints(platform);
+    if (((hints == NULL) || (hints->periodStart <= 0LL)) || (now <= hints->periodStart)) {
+        return;
+    }
+    if (atomic_load_explicit((&hints->session[0]), memory_order_acquire) != NULL) {
+        (void)(atomic_store_explicit((&hints->unreported[0]), (now - hints->periodStart), memory_order_release));
+    }
+    return;
+}
+
+void btrcRealtimePlatformWorkerIdle(BtrcRealtimePlatform* platform, int index) {
+    if (index != 1) {
+        return;
+    }
+    PosixHints* hints = pxHints(platform);
+    if (hints == NULL) {
+        return;
+    }
+    void* session = atomic_load_explicit((&hints->session[0]), memory_order_acquire);
+    if (session == NULL) {
+        return;
+    }
+    long long duration = atomic_exchange_explicit((&hints->unreported[0]), 0LL, memory_order_acquire);
+    if (duration > 0LL) {
+        (void)((hints->report)(session, ((int64_t)duration)));
+    }
+    return;
 }

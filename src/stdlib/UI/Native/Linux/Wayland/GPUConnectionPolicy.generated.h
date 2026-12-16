@@ -3,6 +3,36 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <limits.h>
+#include <string.h>
+
+#ifndef BTRC_FWD_ProxyCall
+#define BTRC_FWD_ProxyCall
+typedef struct ProxyCall ProxyCall;
+#endif
+#ifndef BTRC_FWD_ProxySymbol
+#define BTRC_FWD_ProxySymbol
+typedef struct ProxySymbol ProxySymbol;
+#endif
+#ifndef BTRC_FWD_btrc_Span_char
+#define BTRC_FWD_btrc_Span_char
+typedef struct btrc_Span_char btrc_Span_char;
+#endif
+#ifndef BTRC_FWD_btrc_Span_int
+#define BTRC_FWD_btrc_Span_int
+typedef struct btrc_Span_int btrc_Span_int;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+typedef struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0;
+#endif
 
 enum {
     WIRE_MESSAGE_LIMIT = 65532,
@@ -11,6 +41,52 @@ enum {
     WIRE_FD_LIMIT = 64
 };
 
+#ifndef BTRC_DECL_btrc_Span_char
+#define BTRC_DECL_btrc_Span_char
+struct btrc_Span_char {
+    char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_Span_int
+#define BTRC_DECL_btrc_Span_int
+struct btrc_Span_int {
+    int* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 {
+    const char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 {
+    unsigned char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 {
+    const unsigned char* data;
+    size_t length;
+};
+#endif
+
+struct ProxySymbol {
+    char text[80];
+};
+
+static inline bool proxySymbol(ProxySymbol* symbol, const char* name, const char* suffix);
+static inline const void* typeNamed(BtrcWaylandGPUWire* gpu, const char* name);
 static inline Proxy* proxySlot(BtrcWaylandGPUWire* gpu, uint32_t id, bool grow);
 void* btrcWaylandGPUDisplay(BtrcWaylandGPUWire* gpu);
 void* btrcWaylandGPUProxy(BtrcWaylandGPUWire* gpu, uint32_t id);
@@ -28,7 +104,8 @@ static inline bool proxyArray(BtrcWaylandWire* wire, size_t* size, const void* d
 static inline bool proxyDescriptor(BtrcWaylandWire* wire, int fd);
 static inline int proxyForward(BtrcWaylandGPUWire* gpu, uint32_t id, uint32_t opcode, size_t size, bool valid);
 static inline bool proxyModifier(char kind);
-static inline bool proxyArgument(char kind, char given);
+static inline bool proxyArgument(BtrcWaylandGPUWire* gpu, ProxyCall* call, size_t index, char kind, char given);
+static inline bool proxySend(BtrcWaylandGPUWire* gpu, uint32_t id, unsigned int opcode, const char* signature, ProxyCall* call, size_t capacity);
 static inline int proxyWait(BtrcWaylandGPUWire* gpu, int timeout);
 bool btrcWaylandGPUFlush(BtrcWaylandGPUWire* gpu);
 int btrcWaylandGPUPoll(BtrcWaylandGPUWire* gpu, int timeout);
@@ -36,6 +113,72 @@ void btrcWaylandGPUWireClose(BtrcWaylandGPUWire* gpu);
 static inline bool transferWire(BtrcWaylandGPUWire* gpu, int copy, int peer, size_t offers);
 bool btrcWaylandEnableGPUWire(BtrcWaylandWire* wire);
 static inline int proxyEvent(BtrcWaylandGPUWire* gpu, void* target, uint32_t opcode, const char* signature, const void* message, const void* values);
+static inline bool GPUConnectionPolicy___btrc_span_copy_from_btrc_Span_char(btrc_Span_char dst, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 src);
+static inline bool GPUConnectionPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 dst, btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 src);
+static inline btrc_Span_char GPUConnectionPolicy___btrc_span_try_slice_btrc_Span_char(btrc_Span_char span, size_t offset, size_t count, bool* ok);
+static inline btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 GPUConnectionPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 span, size_t offset, size_t count, bool* ok);
+
+static inline bool proxySymbol(ProxySymbol* symbol, const char* name, const char* suffix) {
+    btrc_Span_char text = (btrc_Span_char){.data = symbol->text, .length = ((size_t)80)};
+    size_t tail = (strlen(suffix) + ((size_t)1));
+    size_t length = strnlen(name, text.length);
+    if ((tail > text.length) || (length > (text.length - tail))) {
+        return false;
+    }
+    btrc_Span_char __btrc_call_operand_1;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_2;
+    bool __btrc_call_result_3;
+    btrc_Span_char __btrc_call_operand_4;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_5;
+    bool __btrc_call_result_6;
+    bool __btrc_cond_value_7;
+    (void)((__btrc_call_operand_1 = GPUConnectionPolicy___btrc_span_try_slice_btrc_Span_char(text, ((size_t)0), length, NULL)));
+    (void)((__btrc_call_operand_2 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = name, .length = length}));
+    (void)((__btrc_call_result_3 = GPUConnectionPolicy___btrc_span_copy_from_btrc_Span_char(__btrc_call_operand_1, __btrc_call_operand_2)));
+    __btrc_cond_value_7 = (!(!(!__btrc_call_result_3)));
+    if (!__btrc_cond_value_7) {
+        (void)((__btrc_call_operand_4 = GPUConnectionPolicy___btrc_span_try_slice_btrc_Span_char(text, length, tail, NULL)));
+        (void)((__btrc_call_operand_5 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = suffix, .length = tail}));
+        (void)((__btrc_call_result_6 = GPUConnectionPolicy___btrc_span_copy_from_btrc_Span_char(__btrc_call_operand_4, __btrc_call_operand_5)));
+        __btrc_cond_value_7 = (!(!(!__btrc_call_result_6)));
+    }
+    if (__btrc_cond_value_7) {
+        return false;
+    }
+    return true;
+}
+
+static inline const void* typeNamed(BtrcWaylandGPUWire* gpu, const char* name) {
+    if (!name) {
+        return NULL;
+    }
+    size_t count = proxyShellCount();
+    {
+        size_t i = 0;
+        for (; (i < count); ((void)(i++))) {
+            const char* __btrc_call_operand_1;
+            const char* __btrc_call_operand_2;
+            int __btrc_call_result_3;
+            (void)((__btrc_call_operand_1 = name));
+            (void)((__btrc_call_operand_2 = proxyShellName(i)));
+            (void)((__btrc_call_result_3 = strcmp(__btrc_call_operand_1, __btrc_call_operand_2)));
+            if (__btrc_call_result_3 == 0) {
+                const void* __btrc_call_result_4;
+                (void)((__btrc_call_result_4 = proxyShellType(i)));
+                return __btrc_call_result_4;
+            }
+        }
+    }
+    ProxySymbol symbol;
+    bool __btrc_call_result_5;
+    (void)((__btrc_call_result_5 = proxySymbol((&symbol), name, "_interface")));
+    if (!__btrc_call_result_5) {
+        return NULL;
+    }
+    const void* __btrc_call_result_6;
+    (void)((__btrc_call_result_6 = proxyCoreType(gpu, (&symbol))));
+    return __btrc_call_result_6;
+}
 
 static inline Proxy* proxySlot(BtrcWaylandGPUWire* gpu, uint32_t id, bool grow) {
     bool offer = (((unsigned int)id) >= ((unsigned int)0xff000000U));
@@ -221,26 +364,40 @@ static inline bool replayOffer(BtrcWaylandGPUWire* gpu, int peer, uint32_t devic
     int __btrc_storage_index_1;
     (void)(((__btrc_storage_index_1 = 0), (message[__btrc_storage_index_1] = device)));
     int __btrc_storage_index_2;
-    (void)(((__btrc_storage_index_2 = 1), (message[__btrc_storage_index_2] = (12U << 16))));
+    (void)(((__btrc_storage_index_2 = 1), (message[__btrc_storage_index_2] = (((uint32_t)sizeof(message)) << 16))));
     int __btrc_storage_index_3;
     (void)(((__btrc_storage_index_3 = 2), (message[__btrc_storage_index_3] = id)));
-    bool __btrc_cond_value_4;
-    bool __btrc_cond_value_5;
-    bool __btrc_call_result_6;
-    (void)((__btrc_call_result_6 = sendOffer(peer, message, sizeof(message))));
-    __btrc_cond_value_5 = (!(!__btrc_call_result_6));
-    if (__btrc_cond_value_5) {
-        int __btrc_call_result_7;
-        (void)((__btrc_call_result_7 = dispatchOffer(gpu)));
-        __btrc_cond_value_5 = (!(!(__btrc_call_result_7 >= 0)));
+    intptr_t sent = sendOffer(peer, message, sizeof(message));
+    while (1) {
+        bool __btrc_cond_value_5;
+        __btrc_cond_value_5 = (!(!(((intptr_t)sent) < ((intptr_t)0))));
+        if (__btrc_cond_value_5) {
+            bool __btrc_call_result_6;
+            (void)((__btrc_call_result_6 = proxyInterrupted()));
+            __btrc_cond_value_5 = (!(!__btrc_call_result_6));
+        }
+        if (!__btrc_cond_value_5) {
+            break;
+        }
+        {
+            intptr_t __btrc_call_result_4;
+            (void)((__btrc_call_result_4 = sendOffer(peer, message, sizeof(message))));
+            (void)((sent = __btrc_call_result_4));
+        }
     }
-    __btrc_cond_value_4 = (!(!__btrc_cond_value_5));
-    if (__btrc_cond_value_4) {
-        void* __btrc_call_result_8;
-        (void)((__btrc_call_result_8 = btrcWaylandGPUProxy(gpu, id)));
-        __btrc_cond_value_4 = (!(!(__btrc_call_result_8 != NULL)));
+    if (sent != ((intptr_t)sizeof(message))) {
+        return false;
     }
-    return __btrc_cond_value_4;
+    bool __btrc_cond_value_7;
+    int __btrc_call_result_8;
+    (void)((__btrc_call_result_8 = dispatchOffer(gpu)));
+    __btrc_cond_value_7 = (!(!(__btrc_call_result_8 >= 0)));
+    if (__btrc_cond_value_7) {
+        void* __btrc_call_result_9;
+        (void)((__btrc_call_result_9 = btrcWaylandGPUProxy(gpu, id)));
+        __btrc_cond_value_7 = (!(!(__btrc_call_result_9 != NULL)));
+    }
+    return __btrc_cond_value_7;
 }
 
 static inline bool proxyRestore(BtrcWaylandGPUWire* gpu, int peer, size_t count) {
@@ -292,7 +449,7 @@ static inline bool proxyRestore(BtrcWaylandGPUWire* gpu, int peer, size_t count)
 }
 
 static inline bool proxyAppend(BtrcWaylandWire* wire, size_t* size, const void* data, size_t length) {
-    if (length > ((size_t)WIRE_MESSAGE_LIMIT)) {
+    if ((length > ((size_t)WIRE_MESSAGE_LIMIT)) || ((*size) > ((size_t)WIRE_MESSAGE_LIMIT))) {
         return false;
     }
     size_t padded = ((length + ((size_t)3)) & (~((size_t)3)));
@@ -300,12 +457,25 @@ static inline bool proxyAppend(BtrcWaylandWire* wire, size_t* size, const void* 
         return false;
     }
     if (length != ((size_t)0)) {
-        (void)(memcpy((wire->input + (*size)), data, length));
+        if (!data) {
+            return false;
+        }
+        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 input = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = wire->input, .length = ((size_t)131064)};
+        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 bytes = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0){.data = ((const unsigned char*)data), .length = length};
+        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_call_operand_1;
+        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 __btrc_call_operand_2;
+        bool __btrc_call_result_3;
+        (void)((__btrc_call_operand_1 = GPUConnectionPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(input, (*size), length, NULL)));
+        (void)((__btrc_call_operand_2 = bytes));
+        (void)((__btrc_call_result_3 = GPUConnectionPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(__btrc_call_operand_1, __btrc_call_operand_2)));
+        if (!__btrc_call_result_3) {
+            return false;
+        }
     }
-    size_t __btrc_update_old_1;
-    size_t __btrc_update_rhs_2;
-    size_t __btrc_update_new_3;
-    (void)(((__btrc_update_old_1 = (*size)), (__btrc_update_rhs_2 = padded), (__btrc_update_new_3 = (__btrc_update_old_1 + __btrc_update_rhs_2)), ((*size) = __btrc_update_new_3), __btrc_update_new_3));
+    size_t __btrc_update_old_4;
+    size_t __btrc_update_rhs_5;
+    size_t __btrc_update_new_6;
+    (void)(((__btrc_update_old_4 = (*size)), (__btrc_update_rhs_5 = padded), (__btrc_update_new_6 = (__btrc_update_old_4 + __btrc_update_rhs_5)), ((*size) = __btrc_update_new_6), __btrc_update_new_6));
     return true;
 }
 
@@ -329,16 +499,14 @@ static inline bool proxyArray(BtrcWaylandWire* wire, size_t* size, const void* d
 }
 
 static inline bool proxyDescriptor(BtrcWaylandWire* wire, int fd) {
-    if (wire->fdCount == ((size_t)WIRE_FD_LIMIT)) {
+    btrc_Span_int descriptors = (btrc_Span_int){.data = wire->fds, .length = ((size_t)64)};
+    btrc_Span_int __btrc_span_1;
+    size_t __btrc_span_index_2;
+    if (!((__btrc_span_1 = descriptors), (__btrc_span_index_2 = wire->fdCount), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? ((__btrc_span_1.data[__btrc_span_index_2] = fd), true) : false))) {
         (void)(close(fd));
         return false;
     }
-    BtrcWaylandWire* __btrc_call_operand_1;
-    size_t __btrc_call_operand_2;
-    int __btrc_call_result_5;
-    int* __btrc_storage_receiver_3;
-    size_t __btrc_storage_index_4;
-    (void)(((__btrc_call_operand_1 = wire), (__btrc_call_operand_2 = (wire->fdCount++)), (__btrc_call_result_5 = ((__btrc_storage_receiver_3 = __btrc_call_operand_1->fds), (__btrc_storage_index_4 = __btrc_call_operand_2), (__btrc_storage_receiver_3[__btrc_storage_index_4] = fd))), __btrc_call_result_5));
+    (void)((wire->fdCount++));
     return true;
 }
 
@@ -365,14 +533,116 @@ static inline bool proxyModifier(char kind) {
     return ((kind == '?') || ((kind >= '0') && (kind <= '9')));
 }
 
-static inline bool proxyArgument(char kind, char given) {
+static inline bool proxyArgument(BtrcWaylandGPUWire* gpu, ProxyCall* call, size_t index, char kind, char given) {
     if ((kind == 'n') || (kind == 'o')) {
-        return (given == 'u');
+        if (given != 'u') {
+            return false;
+        }
+        uint32_t object = proxyObjectId(call);
+        void* handle = btrcWaylandGPUProxy(gpu, object);
+        if ((((unsigned int)object) != ((unsigned int)0U)) && (!handle)) {
+            return false;
+        }
+        (void)(proxySetObject(call, index, handle));
+    } else {
+        if (kind == 'f') {
+            if (given != 'i') {
+                return false;
+            }
+            (void)(proxySetFixed(call, index));
+        } else {
+            if (kind != given) {
+                return false;
+            } else {
+                if (kind == 'i') {
+                    (void)(proxySetInteger(call, index));
+                } else {
+                    if (kind == 'u') {
+                        (void)(proxySetUnsigned(call, index));
+                    } else {
+                        if (kind == 'h') {
+                            (void)(proxySetFd(call, index));
+                        } else {
+                            if (kind == 's') {
+                                (void)(proxySetText(call, index));
+                            } else {
+                                return false;
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
-    if (kind == 'f') {
-        return (given == 'i');
+    return true;
+}
+
+static inline bool proxySend(BtrcWaylandGPUWire* gpu, uint32_t id, unsigned int opcode, const char* signature, ProxyCall* call, size_t capacity) {
+    Proxy* slot = proxySlot(gpu, id, false);
+    if ((((!slot) || (!slot->handle)) || (!slot->type)) || (!signature)) {
+        return false;
     }
-    return ((kind == given) && ((((kind == 'u') || (kind == 'i')) || (kind == 's')) || (kind == 'h')));
+    const char* spec = proxyMethod(slot->type, opcode);
+    if (!spec) {
+        return false;
+    }
+    const char* __btrc_call_operand_1;
+    size_t __btrc_call_operand_2;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_result_3;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 given = ((__btrc_call_operand_1 = signature), (__btrc_call_operand_2 = strnlen(signature, (capacity + ((size_t)1)))), (__btrc_call_result_3 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = __btrc_call_operand_1, .length = __btrc_call_operand_2}), __btrc_call_result_3);
+    if (given.length > capacity) {
+        return false;
+    }
+    size_t index = 0;
+    {
+        const char* cursor = spec;
+        for (; (*cursor); ((void)(cursor++))) {
+            char kind = (*cursor);
+            bool __btrc_call_result_4;
+            (void)((__btrc_call_result_4 = proxyModifier(kind)));
+            if (__btrc_call_result_4) {
+                continue;
+            }
+            BtrcWaylandGPUWire* __btrc_call_operand_5;
+            ProxyCall* __btrc_call_operand_6;
+            size_t __btrc_call_operand_7;
+            char __btrc_call_operand_8;
+            char __btrc_call_operand_12;
+            bool __btrc_call_result_13;
+            btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_span_9;
+            uint64_t __btrc_span_index_10;
+            char __btrc_span_fallback_11;
+            bool __btrc_cond_value_14;
+            __btrc_cond_value_14 = (!(!(index >= given.length)));
+            if (!__btrc_cond_value_14) {
+                (void)((__btrc_call_operand_5 = gpu));
+                (void)((__btrc_call_operand_6 = call));
+                (void)((__btrc_call_operand_7 = index));
+                (void)((__btrc_call_operand_8 = kind));
+                (void)((__btrc_call_operand_12 = ((__btrc_span_9 = given), (__btrc_span_index_10 = index), (__btrc_span_fallback_11 = ((char)0)), (((__btrc_span_9.data != NULL) && (__btrc_span_index_10 < __btrc_span_9.length)) ? __btrc_span_9.data[__btrc_span_index_10] : __btrc_span_fallback_11))));
+                (void)((__btrc_call_result_13 = proxyArgument(__btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_12)));
+                __btrc_cond_value_14 = (!(!(!__btrc_call_result_13)));
+            }
+            if (__btrc_cond_value_14) {
+                return false;
+            }
+            (void)((index++));
+        }
+    }
+    if (index != given.length) {
+        return false;
+    }
+    (void)(proxyMarshal(gpu, slot->handle, opcode, call));
+    bool __btrc_cond_value_15;
+    int __btrc_call_result_16;
+    (void)((__btrc_call_result_16 = proxyError(gpu)));
+    __btrc_cond_value_15 = (!(!(__btrc_call_result_16 == 0)));
+    if (__btrc_cond_value_15) {
+        bool __btrc_call_result_17;
+        (void)((__btrc_call_result_17 = btrcWaylandGPUFlush(gpu)));
+        __btrc_cond_value_15 = (!(!__btrc_call_result_17));
+    }
+    return __btrc_cond_value_15;
 }
 
 static inline int proxyWait(BtrcWaylandGPUWire* gpu, int timeout) {
@@ -417,35 +687,51 @@ int btrcWaylandGPUPoll(BtrcWaylandGPUWire* gpu, int timeout) {
     if (dispatched > 0) {
         return 1;
     }
-    int prepared = proxyPrepare(gpu);
-    if (prepared != 0) {
-        return prepared;
+    int __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = proxyPrepare(gpu)));
+    if (__btrc_call_result_2 != 0) {
+        int __btrc_call_result_1;
+        (void)((__btrc_call_result_1 = proxyError(gpu)));
+        return ((__btrc_call_result_1 != 0) ? (-1) : 1);
     }
     int ready = proxyWait(gpu, timeout);
     if (ready <= 0) {
         return ready;
     }
-    bool __btrc_cond_value_1;
-    int __btrc_call_result_2;
-    (void)((__btrc_call_result_2 = proxyDispatch(gpu)));
-    __btrc_cond_value_1 = (!(!((__btrc_call_result_2 < 0) || (((int)wire->error[0]) != ((int)0)))));
-    if (!__btrc_cond_value_1) {
-        bool __btrc_call_result_3;
-        (void)((__btrc_call_result_3 = btrcWaylandGPUFlush(gpu)));
-        __btrc_cond_value_1 = (!(!(!__btrc_call_result_3)));
-    }
-    if (__btrc_cond_value_1) {
-        return (-1);
-    }
-    bool __btrc_cond_value_4;
-    __btrc_cond_value_4 = (!(!(ready == 2)));
-    if (__btrc_cond_value_4) {
+    bool __btrc_cond_value_3;
+    int __btrc_call_result_4;
+    (void)((__btrc_call_result_4 = proxyDispatch(gpu)));
+    __btrc_cond_value_3 = (!(!((__btrc_call_result_4 < 0) || (((int)wire->error[0]) != ((int)0)))));
+    if (!__btrc_cond_value_3) {
         bool __btrc_call_result_5;
-        (void)((__btrc_call_result_5 = proxyWake(wire->wake)));
-        __btrc_cond_value_4 = (!(!(!__btrc_call_result_5)));
+        (void)((__btrc_call_result_5 = btrcWaylandGPUFlush(gpu)));
+        __btrc_cond_value_3 = (!(!(!__btrc_call_result_5)));
     }
-    if (__btrc_cond_value_4) {
+    if (__btrc_cond_value_3) {
         return (-1);
+    }
+    if (ready == 2) {
+        intptr_t received = proxyReadWake(wire->wake);
+        while (1) {
+            bool __btrc_cond_value_7;
+            __btrc_cond_value_7 = (!(!(((intptr_t)received) < ((intptr_t)0))));
+            if (__btrc_cond_value_7) {
+                bool __btrc_call_result_8;
+                (void)((__btrc_call_result_8 = proxyInterrupted()));
+                __btrc_cond_value_7 = (!(!__btrc_call_result_8));
+            }
+            if (!__btrc_cond_value_7) {
+                break;
+            }
+            {
+                intptr_t __btrc_call_result_6;
+                (void)((__btrc_call_result_6 = proxyReadWake(wire->wake)));
+                (void)((received = __btrc_call_result_6));
+            }
+        }
+        if (received != ((intptr_t)sizeof(uint64_t))) {
+            return (-1);
+        }
     }
     return ready;
 }
@@ -455,7 +741,12 @@ void btrcWaylandGPUWireClose(BtrcWaylandGPUWire* gpu) {
         return;
     }
     (void)(proxyCloseAll(gpu));
-    (void)(proxyDisconnect(gpu));
+    if (gpu->queue) {
+        (void)(proxyDestroyQueue(gpu));
+    }
+    if (gpu->display) {
+        (void)(proxyDisconnect(gpu));
+    }
     if (gpu->library) {
         (void)(dlclose(gpu->library));
     }
@@ -464,40 +755,53 @@ void btrcWaylandGPUWireClose(BtrcWaylandGPUWire* gpu) {
 }
 
 static inline bool transferWire(BtrcWaylandGPUWire* gpu, int copy, int peer, size_t offers) {
-    bool __btrc_cond_value_1;
-    __btrc_cond_value_1 = (!(!(copy < 0)));
-    if (!__btrc_cond_value_1) {
-        bool __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = proxyConnect(gpu, copy)));
-        __btrc_cond_value_1 = (!(!(!__btrc_call_result_2)));
-    }
-    if (__btrc_cond_value_1) {
+    if (copy < 0) {
         return false;
     }
-    BtrcWaylandGPUWire* __btrc_call_operand_3;
-    void* __btrc_call_operand_4;
-    const void* __btrc_call_operand_5;
-    uint32_t __btrc_call_result_6;
-    (void)((__btrc_call_operand_3 = gpu));
-    (void)((__btrc_call_operand_4 = gpu->display));
-    (void)((__btrc_call_operand_5 = typeNamed(gpu, "wl_display")));
-    (void)((__btrc_call_result_6 = remember(__btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5)));
-    if (((unsigned int)__btrc_call_result_6) != ((unsigned int)1U)) {
+    BtrcWaylandGPUWire* __btrc_call_operand_1;
+    void* __btrc_call_result_2;
+    (void)((__btrc_call_operand_1 = gpu));
+    void* __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = proxyConnect(gpu, copy)));
+    (void)((__btrc_call_result_2 = (__btrc_call_operand_1->display = __btrc_call_result_3)));
+    (void)(__btrc_call_result_2);
+    if (!gpu->display) {
         return false;
     }
-    bool __btrc_call_result_7;
-    (void)((__btrc_call_result_7 = proxyRestore(gpu, peer, offers)));
-    if (!__btrc_call_result_7) {
+    BtrcWaylandGPUWire* __btrc_call_operand_4;
+    void* __btrc_call_result_5;
+    (void)((__btrc_call_operand_4 = gpu));
+    void* __btrc_call_result_6;
+    (void)((__btrc_call_result_6 = proxyCreateQueue(gpu)));
+    (void)((__btrc_call_result_5 = (__btrc_call_operand_4->queue = __btrc_call_result_6)));
+    (void)(__btrc_call_result_5);
+    if (!gpu->queue) {
         return false;
     }
-    bool __btrc_cond_value_8;
-    __btrc_cond_value_8 = (!(!(offers == ((size_t)0))));
-    if (!__btrc_cond_value_8) {
-        bool __btrc_call_result_9;
-        (void)((__btrc_call_result_9 = proxyReplace(gpu->wire->socket, copy)));
-        __btrc_cond_value_8 = (!(!__btrc_call_result_9));
+    BtrcWaylandGPUWire* __btrc_call_operand_7;
+    void* __btrc_call_operand_8;
+    const void* __btrc_call_operand_9;
+    uint32_t __btrc_call_result_10;
+    (void)((__btrc_call_operand_7 = gpu));
+    (void)((__btrc_call_operand_8 = gpu->display));
+    (void)((__btrc_call_operand_9 = typeNamed(gpu, "wl_display")));
+    (void)((__btrc_call_result_10 = remember(__btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9)));
+    if (((unsigned int)__btrc_call_result_10) != ((unsigned int)1U)) {
+        return false;
     }
-    return __btrc_cond_value_8;
+    bool __btrc_call_result_11;
+    (void)((__btrc_call_result_11 = proxyRestore(gpu, peer, offers)));
+    if (!__btrc_call_result_11) {
+        return false;
+    }
+    bool __btrc_cond_value_12;
+    __btrc_cond_value_12 = (!(!(offers == ((size_t)0))));
+    if (!__btrc_cond_value_12) {
+        bool __btrc_call_result_13;
+        (void)((__btrc_call_result_13 = proxyReplace(gpu->wire->socket, copy)));
+        __btrc_cond_value_12 = (!(!__btrc_call_result_13));
+    }
+    return __btrc_cond_value_12;
 }
 
 bool btrcWaylandEnableGPUWire(BtrcWaylandWire* wire) {
@@ -672,4 +976,58 @@ static inline int proxyEvent(BtrcWaylandGPUWire* gpu, void* target, uint32_t opc
     (void)((__btrc_call_operand_20 = valid));
     (void)((__btrc_call_result_21 = proxyForward(__btrc_call_operand_16, __btrc_call_operand_17, __btrc_call_operand_18, __btrc_call_operand_19, __btrc_call_operand_20)));
     return __btrc_call_result_21;
+}
+
+static inline bool GPUConnectionPolicy___btrc_span_copy_from_btrc_Span_char(btrc_Span_char dst, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 src) {
+    if ((((dst.data == NULL) && (dst.length != 0)) || ((src.data == NULL) && (src.length != 0))) || (src.length > dst.length)) {
+        return false;
+    }
+    if (src.length == 0) {
+        return true;
+    }
+    if (src.length > (((size_t)(-1)) / sizeof(char))) {
+        return false;
+    }
+    (void)(memmove(dst.data, src.data, (src.length * sizeof(char))));
+    return true;
+}
+
+static inline bool GPUConnectionPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 dst, btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 src) {
+    if ((((dst.data == NULL) && (dst.length != 0)) || ((src.data == NULL) && (src.length != 0))) || (src.length > dst.length)) {
+        return false;
+    }
+    if (src.length == 0) {
+        return true;
+    }
+    if (src.length > (((size_t)(-1)) / sizeof(unsigned char))) {
+        return false;
+    }
+    (void)(memmove(dst.data, src.data, (src.length * sizeof(unsigned char))));
+    return true;
+}
+
+static inline btrc_Span_char GPUConnectionPolicy___btrc_span_try_slice_btrc_Span_char(btrc_Span_char span, size_t offset, size_t count, bool* ok) {
+    if ((((span.data == NULL) && (span.length != 0)) || (offset > span.length)) || (count > (span.length - offset))) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_Span_char){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_Span_char){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = count};
+}
+
+static inline btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 GPUConnectionPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 span, size_t offset, size_t count, bool* ok) {
+    if ((((span.data == NULL) && (span.length != 0)) || (offset > span.length)) || (count > (span.length - offset))) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = count};
 }

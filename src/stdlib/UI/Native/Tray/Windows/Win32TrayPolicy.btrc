@@ -3,7 +3,7 @@
 
 struct TrayNativeRow {
 	void* submenu;
-	char* title;
+	unsigned int titleUnits;
 	unsigned int command;
 	bool separator;
 	bool enabled;
@@ -13,25 +13,29 @@ struct TrayNativeRow {
 @noThrow void* calloc(size_t count, size_t bytes);
 @noThrow void* realloc(void* data, size_t bytes);
 @noThrow void free(void* data);
-@noThrow unsigned short* trayWide(const char* text);
+@noThrow int MultiByteToWideChar(unsigned int page, unsigned int flags, const char* text, int bytes, unsigned short* output, int units);
+@noThrow int WideCharToMultiByte(unsigned int page, unsigned int flags, const unsigned short* text, int units, char* output, int bytes, const char* fallback, int* used);
 @noThrow void* trayNewHost(void* owner, bool simple);
 @noThrow void trayFreeHost(void* host);
 @noThrow bool trayNotify(void* host, bool show);
-@noThrow bool trayNativeTip(void* host, const unsigned short* text, bool shown);
-@noThrow bool trayPathIcon(void* host, const char* path, bool shown);
-@noThrow bool trayPixelIcon(void* host, const unsigned char* source, int width, int height, bool symbol, bool shown);
+@noThrow bool trayNativeTip(void* host, const unsigned short* text, size_t length, bool shown);
+@noThrow bool trayNativeIcon(void* host, void* icon, bool shown);
+@noThrow void* trayLoadIcon(const unsigned short* path);
+@noThrow void* trayPixelIcon(const unsigned char* source, int width, int height, bool symbol);
+@noThrow int DestroyIcon(void* icon);
 @noThrow void* trayNewMenu();
 @noThrow void trayDeleteMenu(void* handle);
-@noThrow bool trayAppend(void* handle, void* submenu, int command, const char* label, bool enabled, bool checked);
+@noThrow bool trayAppendNative(void* handle, void* submenu, int command, const unsigned short* label, bool enabled, bool checked);
 @noThrow int trayMenuSize(void* handle);
 @noThrow bool trayRead(void* handle, int position, bool title, struct TrayNativeRow* row);
 @noThrow int trayPopup(void* host, void* handle);
 @noThrow void trayCancel(void* host);
-@noThrow void trayChosen(void* host, int id);
+@noThrow bool trayReadTitle(void* handle, int position, unsigned short* title, unsigned int capacity);
 @noThrow void trayPerform(void* host, int command);
 @noThrow void trayWait(int milliseconds);
 @noThrow int trayDispatch();
 
+enum { TRAY_UTF8 = 65001 };
 enum { TRAY_NO_EVENT = -1, TRAY_CLICK = -2 };
 enum { TRAY_ACTION, TRAY_SEPARATOR, TRAY_OPEN, TRAY_CLOSE };
 enum { TRAY_DEPTH = 16, TRAY_LAST_COMMAND = 65535 };
@@ -45,6 +49,7 @@ struct TrayMenu {
 
 struct TrayState {
 	void* host;
+	void* icon;
 	struct TrayMenu* menu;
 	struct TrayMenu* tracked;
 	bool wanted;
@@ -67,21 +72,80 @@ struct TrayRow {
 	char* title;
 };
 
+struct TrayText {
+	unsigned short* units;
+	size_t length;
+};
+
 struct BtrcWin32StatusItem {
 	struct TrayState state;
-	unsigned short* title;
-	unsigned short* tooltip;
+	int token;
+	CFunction<void, int, int> chosen;
+	struct TrayText title;
+	struct TrayText tooltip;
 	unsigned char* coverage;
 	int width;
 	int height;
 	struct TrayMenu* pending;
-	void* open[16];
+	void* open[TRAY_DEPTH];
 	int depth;
 	bool failed;
 	struct TrayRow* rows;
 	int rowCount;
 	int rowCapacity;
 };
+
+// Conversion counts include the terminator. Keep the content length so
+// changing a tooltip never needs a second scan of a long label.
+@noThrow
+struct TrayText trayWide(const char* text) {
+	struct TrayText result = {};
+	if (text == null) { text = ""; }
+	int needed = MultiByteToWideChar(TRAY_UTF8, 0U, text, -1, null, 0);
+	if (needed <= 0) { return result; }
+	unsigned short* units = (unsigned short*)calloc((size_t)needed, sizeof(unsigned short));
+	if (units == null) { return result; }
+	int written = MultiByteToWideChar(TRAY_UTF8, 0U, text, -1, units, needed);
+	if (written <= 0) { free(units); return result; }
+	result.units = units;
+	result.length = (size_t)(written - 1);
+	return result;
+}
+
+@noThrow
+char* trayNarrow(const unsigned short* text) {
+	int needed = WideCharToMultiByte(TRAY_UTF8, 0U, text, -1, null, 0, null, null);
+	if (needed <= 0) { return null; }
+	char* bytes = (char*)calloc((size_t)needed, sizeof(char));
+	if (bytes == null) { return null; }
+	if (WideCharToMultiByte(TRAY_UTF8, 0U, text, -1, bytes, needed, null, null) <= 0) {
+		free(bytes);
+		return null;
+	}
+	return bytes;
+}
+
+@noThrow
+bool trayAppend(void* handle, void* submenu, int command, const char* label, bool enabled, bool checked) {
+	if (submenu == null && command == 0) { return trayAppendNative(handle, null, 0, null, false, false); }
+	var text = trayWide(label);
+	if (text.units == null) { return false; }
+	bool appended = trayAppendNative(handle, submenu, command, text.units, enabled, checked);
+	free(text.units);
+	return appended;
+}
+
+@noThrow
+char* trayRowTitle(void* menu, int position, unsigned int units) {
+	if (units == 0xffffffffU) { return null; }
+	unsigned int capacity = units + 1U;
+	unsigned short* title = (unsigned short*)calloc((size_t)capacity, sizeof(unsigned short));
+	if (title == null) { return null; }
+	char* text = null;
+	if (trayReadTitle(menu, position, title, capacity)) { text = trayNarrow(title); }
+	free(title);
+	return text;
+}
 
 @noThrow
 void* trayReserve(void* records, int count, int* capacity, size_t stride) {
@@ -120,7 +184,7 @@ bool trayAddAction(struct TrayMenu* menu, void* handle, int id, const char* titl
 	if (ids == null) { return false; }
 	menu->ids = ids;
 	if (!trayAppend(handle, null, menu->count + 1, title, enabled, checked)) { return false; }
-	ids[menu->count] = id;
+	Span(ids, (size_t)menu->capacity).trySet((size_t)menu->count, id);
 	menu->count++;
 	return true;
 }
@@ -162,21 +226,37 @@ void trayStop(struct TrayState* state) {
 }
 
 @noThrow
-void trayCopyTip(unsigned short* target, size_t capacity, const unsigned short* source) {
+void trayCopyTip(unsigned short* buffer, size_t capacity, const unsigned short* text, size_t units) {
 	if (capacity == (size_t)0) { return; }
-	size_t length = 0;
-	if (source != null) {
-		while (length + (size_t)1 < capacity && source[length] != 0) {
-			target[length] = source[length];
-			length++;
-		}
-		// A truncated UTF-16 pair is not a complete character.
-		if (length > (size_t)0 && target[length - (size_t)1] >= 0xD800 && target[length - (size_t)1] <= 0xDBFF) { length--; }
+	var target = Span(buffer, capacity);
+	var source = Span(text, units);
+	size_t length = units < capacity ? units : capacity - (size_t)1;
+	if (length > (size_t)0) {
+		// Never leave a high surrogate at the end of a truncated tip.
+		unsigned short last = source.getOr(length - (size_t)1, (unsigned short)0);
+		if (last >= 0xD800 && last <= 0xDBFF) { length--; }
+		target.copyFrom(source.sliceOrEmpty((size_t)0, length));
 	}
-	while (length < capacity) {
-		target[length] = (unsigned short)0;
+	while (length < target.length) {
+		target.trySet(length, (unsigned short)0);
 		length++;
 	}
+}
+
+// The item owns custom icons. The shell lends the default application icon.
+@noThrow
+bool traySetIcon(struct TrayState* state, void* icon) {
+	void* previous = state->icon;
+	state->icon = icon;
+	bool changed = trayNativeIcon(state->host, icon, state->shown);
+	if (previous != null) { DestroyIcon(previous); }
+	return changed;
+}
+
+@noThrow
+void trayReleaseHost(struct TrayState* state) {
+	trayFreeHost(state->host);
+	if (state->icon != null) { DestroyIcon(state->icon); }
 }
 
 // Simple tray: the native menu is built when the application changes it,
@@ -184,16 +264,25 @@ void trayCopyTip(unsigned short* target, size_t capacity, const unsigned short* 
 @noThrow
 bool btrcWin32TraySetTip(struct BtrcWin32Tray* tray, const char* tooltip) {
 	if (tray == null || tray->state.closing) { return false; }
-	unsigned short* text = trayWide(tooltip);
-	if (text == null) { return false; }
-	bool changed = trayNativeTip(tray->state.host, text, tray->state.shown);
-	free(text);
+	var text = trayWide(tooltip);
+	if (text.units == null) { return false; }
+	bool changed = trayNativeTip(tray->state.host, text.units, text.length, tray->state.shown);
+	free(text.units);
 	return changed;
 }
 
 @noThrow
 bool btrcWin32TraySetIcon(struct BtrcWin32Tray* tray, const char* iconPath) {
-	return tray != null && !tray->state.closing && trayPathIcon(tray->state.host, iconPath, tray->state.shown);
+	if (tray == null || tray->state.closing) { return false; }
+	void* icon = null;
+	if (iconPath != null && iconPath[0] != 0) {
+		var path = trayWide(iconPath);
+		if (path.units != null) {
+			icon = trayLoadIcon(path.units);
+			free(path.units);
+		}
+	}
+	return traySetIcon(&tray->state, icon);
 }
 
 @noThrow
@@ -227,7 +316,7 @@ bool btrcWin32TrayAddMenuItem(struct BtrcWin32Tray* tray, int itemId, const char
 void trayFinish(struct BtrcWin32Tray* tray) {
 	if (!tray->state.closing || tray->state.tracked != null || tray->pumping != 0) { return; }
 	trayMenuFree(tray->state.menu);
-	trayFreeHost(tray->state.host);
+	trayReleaseHost(&tray->state);
 	free(tray);
 }
 
@@ -240,13 +329,18 @@ void btrcWin32TrayDestroy(struct BtrcWin32Tray* tray) {
 }
 
 @noThrow
+int trayCommandId(const struct TrayMenu* menu, unsigned int command) {
+	return Span(menu->ids, (size_t)menu->count).getOr((size_t)(command - 1U), 0);
+}
+
+@noThrow
 void trayClick(struct BtrcWin32Tray* tray, bool primary) {
 	if (tray->state.closing) { return; }
 	if (primary) { tray->pendingEvent = TRAY_CLICK; return; }
 	int command = trayTrack(&tray->state);
 	if (command < 0) { return; }
 	struct TrayMenu* menu = tray->state.tracked;
-	if (command > 0 && command <= menu->count) { tray->pendingEvent = menu->ids[command - 1]; }
+	if (command > 0 && command <= menu->count) { tray->pendingEvent = trayCommandId(menu, (unsigned int)command); }
 	trayUntrack(&tray->state);
 	trayFinish(tray);
 }
@@ -278,6 +372,17 @@ int btrcWin32TrayPump(struct BtrcWin32Tray* tray, int timeoutMs) {
 	return event;
 }
 
+@noThrow
+struct BtrcWin32StatusItem* btrcWin32StatusItemCreate(int token, CFunction<void, int, int> chosen) {
+	struct BtrcWin32StatusItem* item = (struct BtrcWin32StatusItem*)calloc((size_t)1, sizeof(struct BtrcWin32StatusItem));
+	if (item == null) { return null; }
+	item->token = token;
+	item->chosen = chosen;
+	item->state.host = trayNewHost(item, false);
+	if (item->state.host == null) { free(item); return null; }
+	return item;
+}
+
 // Typed menus are transactions. Failed or unfinished trees never replace
 // the menu that the shell is displaying.
 @noThrow
@@ -295,14 +400,14 @@ void btrcWin32StatusItemMenuBegin(struct BtrcWin32StatusItem* item) {
 	btrcWin32StatusItemMenuDiscard(item);
 	item->pending = trayMenuCreate();
 	if (item->pending == null) { return; }
-	item->open[0] = item->pending->handle;
+	Span(item->open).trySet(0, item->pending->handle);
 	item->depth = 1;
 }
 
 @noThrow
-void* trayCurrent(const struct BtrcWin32StatusItem* item) {
+void* trayCurrent(struct BtrcWin32StatusItem* item) {
 	if (item == null || item->failed || item->depth < 1 || item->state.closing) { return null; }
-	return item->open[item->depth - 1];
+	return Span(item->open).getOr((size_t)(item->depth - 1), null);
 }
 
 @noThrow
@@ -332,7 +437,7 @@ bool btrcWin32StatusItemMenuOpenSubmenu(struct BtrcWin32StatusItem* item, const 
 		item->failed = true;
 		return false;
 	}
-	item->open[item->depth] = child;
+	Span(item->open).trySet((size_t)item->depth, child);
 	item->depth++;
 	return true;
 }
@@ -369,7 +474,12 @@ void btrcWin32StatusItemMenuClear(struct BtrcWin32StatusItem* item) {
 // RowCount, including across menu replacements.
 @noThrow
 void trayClearRows(struct BtrcWin32StatusItem* item) {
-	for (int i = 0; i < item->rowCount; i++) { free(item->rows[i].title); }
+	var rows = Span(item->rows, (size_t)item->rowCount);
+	struct TrayRow empty = {};
+	for (size_t i = 0; i < rows.length; i++) {
+		var row = rows.getOr(i, empty);
+		free(row.title);
+	}
 	item->rowCount = 0;
 }
 
@@ -378,7 +488,7 @@ bool trayAddRow(struct BtrcWin32StatusItem* item, struct TrayRow row) {
 	struct TrayRow* rows = (struct TrayRow*)trayReserve(item->rows, item->rowCount, &item->rowCapacity, sizeof(struct TrayRow));
 	if (rows == null) { free(row.title); return false; }
 	item->rows = rows;
-	rows[item->rowCount] = row;
+	Span(rows, (size_t)item->rowCapacity).trySet((size_t)item->rowCount, row);
 	item->rowCount++;
 	return true;
 }
@@ -399,27 +509,27 @@ struct TrayLevel {
 @noThrow
 int trayWalkMenu(struct BtrcWin32StatusItem* item, bool snapshot, int id) {
 	struct TrayMenu* owner = item->state.menu;
-	struct TrayLevel levels[16];
-	int depth = 0;
-	levels[0].menu = owner->handle;
-	levels[0].position = 0;
-	levels[0].count = trayMenuSize(owner->handle);
-	while (depth >= 0) {
-		struct TrayLevel* level = &levels[depth];
-		if (level->count < 0 && snapshot) { return -1; }
-		if (level->position >= level->count) {
-			if (snapshot && depth > 0) {
+	struct TrayLevel parents[TRAY_DEPTH - 1];
+	var stack = Span(parents);
+	size_t depth = 0;
+	struct TrayLevel level = {owner->handle, 0, trayMenuSize(owner->handle)};
+	while (true) {
+		if (level.count < 0 && snapshot) { return -1; }
+		if (level.position >= level.count) {
+			if (depth == (size_t)0) { return 0; }
+			if (snapshot) {
 				struct TrayRow end = {};
 				end.kind = TRAY_CLOSE;
 				if (!trayAddRow(item, end)) { return -1; }
 			}
 			depth--;
+			level = stack.getOr(depth, level);
 			continue;
 		}
 		struct TrayNativeRow entry = {};
-		int position = level->position;
-		level->position++;
-		if (!trayRead(level->menu, position, snapshot, &entry)) {
+		int position = level.position;
+		level.position++;
+		if (!trayRead(level.menu, position, snapshot, &entry)) {
 			if (snapshot) { return -1; }
 			continue;
 		}
@@ -433,29 +543,29 @@ int trayWalkMenu(struct BtrcWin32StatusItem* item, bool snapshot, int id) {
 		}
 		if (snapshot) {
 			struct TrayRow row = {};
-			row.title = entry.title;
+			row.title = trayRowTitle(level.menu, position, entry.titleUnits);
+			if (row.title == null) { return -1; }
 			row.enabled = entry.enabled;
 			row.checked = entry.checked;
 			if (entry.submenu != null) { row.kind = TRAY_OPEN; }
-			else if (trayValidCommand(owner, entry.command)) { row.id = owner->ids[entry.command - 1U]; }
+			else if (trayValidCommand(owner, entry.command)) { row.id = trayCommandId(owner, entry.command); }
 			if (!trayAddRow(item, row)) { return -1; }
 		}
 		if (entry.submenu != null) {
 			if (!snapshot && !entry.enabled) { continue; }
-			if (depth + 1 >= TRAY_DEPTH) {
+			if (!stack.trySet(depth, level)) {
 				if (snapshot) { return -1; }
 				continue;
 			}
 			depth++;
-			levels[depth].menu = entry.submenu;
-			levels[depth].position = 0;
-			levels[depth].count = trayMenuSize(entry.submenu);
-		} else if (!snapshot && trayValidCommand(owner, entry.command) && owner->ids[entry.command - 1U] == id) {
+			level.menu = entry.submenu;
+			level.position = 0;
+			level.count = trayMenuSize(entry.submenu);
+		} else if (!snapshot && trayValidCommand(owner, entry.command) && trayCommandId(owner, entry.command) == id) {
 			if (entry.enabled) { return (int)entry.command; }
-			level->position = level->count;
+			level.position = level.count;
 		}
 	}
-	return 0;
 }
 
 @noThrow
@@ -472,40 +582,38 @@ int btrcWin32StatusItemRowCount(struct BtrcWin32StatusItem* item) {
 }
 
 @noThrow
-const struct TrayRow* trayRowAt(const struct BtrcWin32StatusItem* item, int row) {
-	if (item == null || row < 0 || row >= item->rowCount) { return null; }
-	return item->rows + row;
+struct TrayRow trayRowAt(const struct BtrcWin32StatusItem* item, int row) {
+	struct TrayRow missing = {};
+	missing.kind = -1;
+	if (item == null || row < 0) { return missing; }
+	return Span(item->rows, (size_t)item->rowCount).getOr((size_t)row, missing);
 }
 
 @noThrow
 int btrcWin32StatusItemRowKind(const struct BtrcWin32StatusItem* item, int row) {
-	const struct TrayRow* found = trayRowAt(item, row);
-	return found != null ? found->kind : -1;
+	return trayRowAt(item, row).kind;
 }
 
 @noThrow
 int btrcWin32StatusItemRowId(const struct BtrcWin32StatusItem* item, int row) {
-	const struct TrayRow* found = trayRowAt(item, row);
-	return found != null ? found->id : 0;
+	return trayRowAt(item, row).id;
 }
 
 @noThrow
 bool btrcWin32StatusItemRowEnabled(const struct BtrcWin32StatusItem* item, int row) {
-	const struct TrayRow* found = trayRowAt(item, row);
-	return found != null && found->enabled;
+	return trayRowAt(item, row).enabled;
 }
 
 @noThrow
 bool btrcWin32StatusItemRowChecked(const struct BtrcWin32StatusItem* item, int row) {
-	const struct TrayRow* found = trayRowAt(item, row);
-	return found != null && found->checked;
+	return trayRowAt(item, row).checked;
 }
 
 @noThrow
 const char* btrcWin32StatusItemRowTitle(const struct BtrcWin32StatusItem* item, int row) {
-	const struct TrayRow* found = trayRowAt(item, row);
-	if (found == null || found->title == null) { return ""; }
-	return found->title;
+	var found = trayRowAt(item, row);
+	if (found.title == null) { return ""; }
+	return found.title;
 }
 
 @noThrow
@@ -520,7 +628,10 @@ bool btrcWin32StatusItemPerform(struct BtrcWin32StatusItem* item, int id) {
 @noThrow
 void trayChoose(struct BtrcWin32StatusItem* item, const struct TrayMenu* menu, unsigned int command) {
 	if (item->state.closing || !trayValidCommand(menu, command)) { return; }
-	trayChosen(item->state.host, menu->ids[command - 1U]);
+	if (item->chosen != (CFunction<void, int, int>)null) {
+		int id = trayCommandId(menu, command);
+		item->chosen(item->token, id);
+	}
 }
 
 // Status item and symbol lifetime.
@@ -529,10 +640,10 @@ void trayFreeStatus(struct BtrcWin32StatusItem* item) {
 	btrcWin32StatusItemMenuClear(item);
 	trayClearRows(item);
 	free(item->rows);
-	free(item->title);
-	free(item->tooltip);
+	free(item->title.units);
+	free(item->tooltip.units);
 	free(item->coverage);
-	trayFreeHost(item->state.host);
+	trayReleaseHost(&item->state);
 	free(item);
 }
 
@@ -555,14 +666,13 @@ void trayShowMenu(struct BtrcWin32StatusItem* item) {
 }
 
 @noThrow
-bool trayChangeText(struct BtrcWin32StatusItem* item, unsigned short** slot, const char* text) {
-	unsigned short* wide = trayWide(text);
-	if (wide == null) { return false; }
-	free(*slot);
+bool trayChangeText(struct BtrcWin32StatusItem* item, struct TrayText* slot, const char* text) {
+	var wide = trayWide(text);
+	if (wide.units == null) { return false; }
+	free(slot->units);
 	*slot = wide;
-	const unsigned short* tip = item->tooltip;
-	if (tip == null || tip[0] == 0) { tip = item->title; }
-	return trayNativeTip(item->state.host, tip, item->state.shown);
+	struct TrayText tip = item->tooltip.length == (size_t)0 ? item->title : item->tooltip;
+	return trayNativeTip(item->state.host, tip.units, tip.length, item->state.shown);
 }
 
 @noThrow
@@ -599,22 +709,26 @@ bool trayValidImage(int width, int height) {
 // Fill the shell's BGRA bitmap directly. A symbol only needs one byte of
 // coverage per pixel and no temporary RGBA buffer on a theme change.
 @noThrow
-void trayDrawPixels(unsigned char* dest, const unsigned char* source, int count, bool symbol, bool light) {
+void trayDrawPixels(unsigned char* buffer, const unsigned char* source, size_t count, bool symbol, bool light) {
+	var pixels = Span(buffer, count * (size_t)4);
 	if (symbol) {
+		var coverage = Span(source, count);
 		unsigned char ink = light ? (unsigned char)0 : (unsigned char)255;
-		for (int i = 0; i < count; i++) {
-			dest[4 * i] = ink;
-			dest[4 * i + 1] = ink;
-			dest[4 * i + 2] = ink;
-			dest[4 * i + 3] = source[i];
+		for (size_t i = 0; i < coverage.length; i++) {
+			size_t offset = i * (size_t)4;
+			pixels.trySet(offset, ink);
+			pixels.trySet(offset + (size_t)1, ink);
+			pixels.trySet(offset + (size_t)2, ink);
+			pixels.trySet(offset + (size_t)3, coverage.getOr(i, (unsigned char)0));
 		}
 		return;
 	}
-	for (int i = 0; i < count; i++) {
-		dest[4 * i] = source[4 * i + 2];
-		dest[4 * i + 1] = source[4 * i + 1];
-		dest[4 * i + 2] = source[4 * i];
-		dest[4 * i + 3] = source[4 * i + 3];
+	var rgba = Span(source, pixels.length);
+	for (size_t i = 0; i < rgba.length; i += (size_t)4) {
+		pixels.trySet(i, rgba.getOr(i + (size_t)2, (unsigned char)0));
+		pixels.trySet(i + (size_t)1, rgba.getOr(i + (size_t)1, (unsigned char)0));
+		pixels.trySet(i + (size_t)2, rgba.getOr(i, (unsigned char)0));
+		pixels.trySet(i + (size_t)3, rgba.getOr(i + (size_t)3, (unsigned char)0));
 	}
 }
 
@@ -623,13 +737,16 @@ bool btrcWin32StatusItemSetIcon(struct BtrcWin32StatusItem* item, const unsigned
 	if (item == null || item->state.closing || (rgba != null && !trayValidImage(width, height))) { return false; }
 	free(item->coverage);
 	item->coverage = null;
-	return trayPixelIcon(item->state.host, rgba, width, height, false, item->state.shown);
+	if (rgba == null) { return traySetIcon(&item->state, null); }
+	void* icon = trayPixelIcon(rgba, width, height, false);
+	return icon != null && traySetIcon(&item->state, icon);
 }
 
 @noThrow
 bool trayDrawSymbol(struct BtrcWin32StatusItem* item) {
 	if (item->state.closing || item->coverage == null) { return false; }
-	return trayPixelIcon(item->state.host, item->coverage, item->width, item->height, true, item->state.shown);
+	void* icon = trayPixelIcon(item->coverage, item->width, item->height, true);
+	return icon != null && traySetIcon(&item->state, icon);
 }
 
 @noThrow
@@ -641,7 +758,11 @@ bool btrcWin32StatusItemSetSymbol(struct BtrcWin32StatusItem* item, const unsign
 		if (coverage == null) { return false; }
 		item->coverage = coverage;
 	}
-	for (int i = 0; i < count; i++) { item->coverage[i] = mask[4 * i + 3]; }
+	var output = Span(item->coverage, (size_t)count);
+	var pixels = Span(mask, output.length * (size_t)4);
+	for (size_t i = 0; i < output.length; i++) {
+		output.trySet(i, pixels.getOr((size_t)4 * i + (size_t)3, (unsigned char)0));
+	}
 	item->width = width;
 	item->height = height;
 	return trayDrawSymbol(item);

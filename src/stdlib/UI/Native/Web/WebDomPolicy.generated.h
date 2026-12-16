@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <limits.h>
+#include <string.h>
 
 #ifndef BTRC_FWD_WebRaster
 #define BTRC_FWD_WebRaster
@@ -96,6 +97,14 @@ typedef struct WebTextBounds WebTextBounds;
 #define BTRC_FWD_WebTelemetry
 typedef struct WebTelemetry WebTelemetry;
 #endif
+#ifndef BTRC_FWD_WebDestroyItem
+#define BTRC_FWD_WebDestroyItem
+typedef struct WebDestroyItem WebDestroyItem;
+#endif
+#ifndef BTRC_FWD_WebDestroyQueue
+#define BTRC_FWD_WebDestroyQueue
+typedef struct WebDestroyQueue WebDestroyQueue;
+#endif
 #ifndef BTRC_FWD_btrc_Span_WebContact
 #define BTRC_FWD_btrc_Span_WebContact
 typedef struct btrc_Span_WebContact btrc_Span_WebContact;
@@ -115,6 +124,10 @@ typedef struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 btrc_ZQgb8_53706
 #ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
 #define BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
 typedef struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0;
 #endif
 
 enum {
@@ -228,6 +241,16 @@ enum {
     WEB_DESTROY_CAPACITY = 1024
 };
 
+#ifndef BTRC_DECL___btrc_fn_ZQfk2t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0
+#define BTRC_DECL___btrc_fn_ZQfk2t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0
+typedef void (*__btrc_fn_ZQfk2t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0)(void*);
+#endif
+
+#ifndef BTRC_DECL___btrc_fn_void
+#define BTRC_DECL___btrc_fn_void
+typedef void (*__btrc_fn_void)(void);
+#endif
+
 #ifndef BTRC_DECL_btrc_Span_WebContact
 #define BTRC_DECL_btrc_Span_WebContact
 struct btrc_Span_WebContact {
@@ -264,6 +287,14 @@ struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 {
 #define BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
 struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 {
     unsigned char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 {
+    const unsigned char* data;
     size_t length;
 };
 #endif
@@ -379,6 +410,7 @@ struct BtrcWebDomNode {
 };
 
 struct BtrcWebDriverState {
+    __btrc_fn_void handler;
     const char* currentRequest;
     char* lastResponse;
     char* inspectBuf;
@@ -590,8 +622,19 @@ struct WebTelemetry {
     char* snapshot;
 };
 
+struct WebDestroyItem {
+    __btrc_fn_ZQfk2t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0 destroy;
+    void* object;
+};
+
+struct WebDestroyQueue {
+    BtrcShimPostRing ring;
+    WebDestroyItem items[1024];
+};
+
 static inline const char* WebMenuKeyAction_toString(WebMenuKeyAction val);
-static inline char* webDupString(const char* src, size_t length);
+static inline char* webDupRange(btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 text);
+static inline char* webDupString(const char* text);
 static inline BtrcWebDomNode* webNode(BtrcWebDomNode* nodes, int id);
 static inline bool webCanInsert(BtrcWebDomNode* nodes, int parentId, int childId);
 static inline void webLinkChild(BtrcWebDomNode* nodes, int parentId, int childId, int index);
@@ -629,9 +672,11 @@ static inline int btrcWebMenuCapacity(BtrcWebDomMenu* menu, int parentRow, int s
 static inline void btrcWebAppendMenuRow(BtrcWebDomMenu* menu, int parentRow, int kind, int actionId, const char* title, bool enabled, bool checked, const char* key, int modifiers, const char* shortcut, int standardAction);
 static inline bool webMenuRowEffectivelyEnabled(const BtrcWebDomMenu* menu, int index);
 static inline int btrcWebShortcutRow(const BtrcWebDomMenu* menu, int keyCode, int modifiers, int actionKind, int editKind);
-static inline void webDriverStop(BtrcWebDriverState* driver);
+bool btrcWebDriverIsRunning(void);
+bool btrcWebDriverStart(__btrc_fn_void handler);
+void btrcWebDriverStop(void);
 static inline void webSetResponse(BtrcWebDriverState* driver, const char* json);
-static inline const char* webSend(BtrcWebDriverState* driver, const char* request, bool running);
+const char* btrcWebDriverSendJson(const char* request);
 static inline int webWindow(BtrcWebDomNode* nodes, int windowIndex);
 static inline int webNext(BtrcWebDomNode* nodes, int root, int id, bool descend, double* x, double* y);
 static inline int webTarget(BtrcWebDomNode* nodes, int windowIndex, double x, double y);
@@ -657,7 +702,6 @@ static inline size_t webRasterFootprint(BtrcWebDomNode* nodes, WebCaptureLayers*
 static inline void webRasterClear(WebRaster* image);
 static inline bool webRasterStore(WebRaster* image, int width, int height, const unsigned char* source);
 static inline bool webImageSet(BtrcWebDomNode* node, int width, int height, const unsigned char* pixels);
-static inline void webImageCrop(BtrcWebDomNode* node, bool active, double x, double y, double width, double height);
 static inline void webCanvasResize(BtrcWebDomNode* node, int width, int height, int minimum);
 static inline bool webCanvasClear(BtrcWebDomNode* node, int r, int g, int b, int a);
 static inline bool webLayerSet(WebCaptureLayers* layers, BtrcWebDomNode* nodes, int id, int width, int height, const unsigned char* pixels);
@@ -674,7 +718,7 @@ static inline BtrcWebDomNode* btrcWebDomNodeLookup(int elementId);
 static inline BtrcWebDomMenu* webMenuLookup(int menuId);
 static inline BtrcWebDomPickerSlot* webPickerLookup(int requestId);
 static inline void webPickerClearSlotPaths(BtrcWebDomPickerSlot* slot);
-static inline bool webPickerAppendPathRange(BtrcWebDomPickerSlot* slot, const char* start, size_t length);
+static inline bool webPickerAppendPathRange(BtrcWebDomPickerSlot* slot, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 path);
 static inline void webPickerPopulatePackedPaths(BtrcWebDomPickerSlot* slot, const char* packedPaths);
 static inline int webPickerAllocateSlot(bool isDirectory);
 static inline bool webActivateItem(const BtrcWebDomMenu* menu, int index, int keyCode, int modifiers);
@@ -794,6 +838,10 @@ bool btrcWebDomMenuTriggerShortcut(int keyCode, int modifiers);
 bool btrcWebDomPerformStandardEdit(int standardAction);
 static inline void webRecordPickerRequest(int mode, const char* title, const char* initialDirectory, const char* defaultName, const char* filters, bool canCreateDirectories);
 static inline void webPickerFinish(int requestId, bool isDirectory, bool notify, int state, const char* packedPaths, const char* error);
+static inline void webFilterAppend(BtrcJsonBuf* output, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 text);
+static inline size_t webFilterEnd(btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 text, size_t at, char separator);
+static inline void webFilterLine(BtrcJsonBuf* output, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 line);
+static inline void webPickerFilters(BtrcJsonBuf* output, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 filters);
 static inline int webPickerMode(int mode);
 static inline int webChoose(int mode, const char* title, const char* initialDirectory, const char* defaultName, const char* filters, bool canCreateDirectories, bool notify);
 int btrcWebDomChooseFileSync(int mode, const char* title, const char* initialDirectory, const char* defaultName, const char* filters, bool canCreateDirectories);
@@ -880,10 +928,11 @@ uint64_t btrcWebTelemetryFrameCount(void);
 uint64_t btrcWebTelemetryGpuErrorCount(void);
 uint64_t btrcWebTelemetryInputEventsReceived(void);
 static inline const char* webReplaceJson(char** slot, BtrcJsonBuf* json, const char* fallback);
+static inline BtrcJsonBuf webBuildSnapshot(void);
 const char* btrcWebTelemetrySnapshotJson(void);
+bool btrcWebTelemetryWriteSnapshot(const char* path);
 const char* btrcWebDriverCurrentRequest(void);
 void btrcWebDriverSetResponse(const char* responseJson);
-const char* btrcWebDriverSendJson(const char* requestJson);
 const char* btrcWebDriverInspectWindowsJson(void);
 bool btrcWebDriverInjectPointer(int windowIndex, int action, int button, double x, double y, int clickCount, unsigned int modifiers);
 bool btrcWebDriverInjectScroll(int windowIndex, double x, double y, double deltaX, double deltaY, bool precise, unsigned int modifiers);
@@ -891,14 +940,19 @@ bool btrcWebDriverInjectMagnify(int windowIndex, double x, double y, double magn
 bool btrcWebDriverInjectTwoFingerTouch(int windowIndex, double x, double y, int touchPhase, long long id1, double normX1, double normY1, long long id2, double normX2, double normY2, double surfaceWidth, double surfaceHeight, unsigned int modifiers, double timestampSec);
 bool btrcWebDriverInjectKey(int windowIndex, const char* keyName, unsigned int modifiers, const char* text);
 bool btrcWebDriverWritePng(const char* path, const unsigned char* rgba, int width, int height, uint64_t* outHash);
+void btrcWebUiDestroyDispatch(__btrc_fn_ZQfk2t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0 destroy, void* object);
 int btrcWebUiDrainDestructors(int maxItems);
 int btrcWebUiPendingDestructorCount(void);
+static inline bool WebDomPolicy___btrc_span_copy_from_btrc_Span_char(btrc_Span_char dst, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 src);
+static inline bool WebDomPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 dst, btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 src);
 static inline WebContact WebDomPolicy___btrc_span_rt_get_btrc_Span_WebContact(btrc_Span_WebContact span, size_t index);
 static inline char WebDomPolicy___btrc_span_rt_get_btrc_Span_char(btrc_Span_char span, size_t index);
 static inline double WebDomPolicy___btrc_span_rt_get_btrc_Span_double(btrc_Span_double span, size_t index);
 static inline char WebDomPolicy___btrc_span_rt_get_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0(btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 span, size_t index);
 static inline void WebDomPolicy___btrc_span_rt_set_btrc_Span_char(btrc_Span_char span, size_t index, char value);
 static inline void WebDomPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 span, size_t index, unsigned char value);
+static inline btrc_Span_char WebDomPolicy___btrc_span_try_slice_btrc_Span_char(btrc_Span_char span, size_t offset, size_t count, bool* ok);
+static inline btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 WebDomPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0(btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 span, size_t offset, size_t count, bool* ok);
 
 static inline const char* WebMenuKeyAction_toString(WebMenuKeyAction val) {
     if (val == WebMenuKeyAction_WEB_MENU_PASS) {
@@ -919,18 +973,37 @@ static inline const char* WebMenuKeyAction_toString(WebMenuKeyAction val) {
     return "unknown";
 }
 
-static inline char* webDupString(const char* src, size_t length) {
-    char* copy = ((char*)malloc((length + ((size_t)1))));
+static inline char* webDupRange(btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 text) {
+    if (text.length == (~((size_t)0))) {
+        return NULL;
+    }
+    char* copy = ((char*)malloc((text.length + ((size_t)1))));
     if (copy == NULL) {
         return NULL;
     }
-    if ((length > ((size_t)0)) && (src != NULL)) {
-        (void)(memcpy(copy, src, length));
+    btrc_Span_char __btrc_call_operand_1;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_2;
+    bool __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = (btrc_Span_char){.data = copy, .length = text.length}));
+    (void)((__btrc_call_operand_2 = text));
+    (void)((__btrc_call_result_3 = WebDomPolicy___btrc_span_copy_from_btrc_Span_char(__btrc_call_operand_1, __btrc_call_operand_2)));
+    if (!__btrc_call_result_3) {
+        (void)(free(copy));
+        return NULL;
     }
-    char* __btrc_storage_receiver_1;
-    size_t __btrc_storage_index_2;
-    (void)(((__btrc_storage_receiver_1 = copy), (__btrc_storage_index_2 = length), (__btrc_storage_receiver_1[__btrc_storage_index_2] = 0)));
+    char* __btrc_storage_receiver_4;
+    size_t __btrc_storage_index_5;
+    (void)(((__btrc_storage_receiver_4 = copy), (__btrc_storage_index_5 = text.length), (__btrc_storage_receiver_4[__btrc_storage_index_5] = 0)));
     return copy;
+}
+
+static inline char* webDupString(const char* text) {
+    const char* __btrc_call_operand_1;
+    size_t __btrc_call_operand_2;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_result_3;
+    char* __btrc_call_result_4;
+    (void)((__btrc_call_result_4 = webDupRange(((__btrc_call_operand_1 = text), (__btrc_call_operand_2 = strlen(text)), (__btrc_call_result_3 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = __btrc_call_operand_1, .length = __btrc_call_operand_2}), __btrc_call_result_3))));
+    return __btrc_call_result_4;
 }
 
 static inline BtrcWebDomNode* webNode(BtrcWebDomNode* nodes, int id) {
@@ -2202,30 +2275,60 @@ static inline int btrcWebShortcutRow(const BtrcWebDomMenu* menu, int keyCode, in
     return (-1);
 }
 
-static inline void webDriverStop(BtrcWebDriverState* driver) {
+bool btrcWebDriverIsRunning(void) {
+    __btrc_fn_void __btrc_fn_left_1;
+    __btrc_fn_void __btrc_fn_right_2;
+    BtrcWebDriverState* __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = webDriver()));
+    (void)((__btrc_fn_left_1 = __btrc_call_result_3->handler));
+    (void)((__btrc_fn_right_2 = ((__btrc_fn_void)NULL)));
+    return (__btrc_fn_left_1 != __btrc_fn_right_2);
+}
+
+bool btrcWebDriverStart(__btrc_fn_void handler) {
+    __btrc_fn_void __btrc_fn_left_1;
+    __btrc_fn_void __btrc_fn_right_2;
+    if ((__btrc_fn_left_1 = handler), (__btrc_fn_right_2 = ((__btrc_fn_void)NULL)), (__btrc_fn_left_1 == __btrc_fn_right_2)) {
+        return false;
+    }
+    BtrcWebDriverState* __btrc_call_operand_3;
+    __btrc_fn_void __btrc_call_result_4;
+    (void)((__btrc_call_operand_3 = webDriver()));
+    (void)((__btrc_call_result_4 = (__btrc_call_operand_3->handler = handler)));
+    (void)(__btrc_call_result_4);
+    (void)(btrcJsDriverInstall());
+    return true;
+}
+
+void btrcWebDriverStop(void) {
+    BtrcWebDriverState* driver = webDriver();
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = btrcWebDriverIsRunning()));
+    if (__btrc_call_result_1) {
+        (void)(btrcJsDriverUninstall());
+    }
+    (void)((driver->handler = ((__btrc_fn_void)NULL)));
     (void)((driver->currentRequest = NULL));
     (void)(free(driver->lastResponse));
     (void)((driver->lastResponse = NULL));
     (void)(free(driver->inspectBuf));
     (void)((driver->inspectBuf = NULL));
+    return;
 }
 
 static inline void webSetResponse(BtrcWebDriverState* driver, const char* json) {
     const char* response = ((json != NULL) ? json : "{\"ok\":true}");
-    const char* __btrc_call_operand_1;
-    size_t __btrc_call_operand_2;
-    char* __btrc_call_result_3;
-    (void)((__btrc_call_operand_1 = response));
-    (void)((__btrc_call_operand_2 = strlen(response)));
-    (void)((__btrc_call_result_3 = webDupString(__btrc_call_operand_1, __btrc_call_operand_2)));
-    char* copy = __btrc_call_result_3;
+    char* copy = webDupString(response);
     (void)(free(driver->lastResponse));
     (void)((driver->lastResponse = copy));
     return;
 }
 
-static inline const char* webSend(BtrcWebDriverState* driver, const char* request, bool running) {
-    if (!running) {
+const char* btrcWebDriverSendJson(const char* request) {
+    BtrcWebDriverState* driver = webDriver();
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = btrcWebDriverIsRunning()));
+    if (!__btrc_call_result_1) {
         return "{\"ok\":false,\"error\":\"web app driver is not running\"}";
     }
     if ((request == NULL) || (((int)request[0]) == ((int)0))) {
@@ -2235,7 +2338,7 @@ static inline const char* webSend(BtrcWebDriverState* driver, const char* reques
     char* previous = driver->lastResponse;
     (void)((driver->lastResponse = NULL));
     (void)((driver->currentRequest = request));
-    (void)(webDispatch());
+    (void)((driver->handler)());
     (void)((driver->currentRequest = parent));
     (void)(free(previous));
     return ((driver->lastResponse != NULL) ? driver->lastResponse : "{\"ok\":false,\"error\":\"no response from web driver\"}");
@@ -2858,8 +2961,22 @@ static inline bool webRasterStore(WebRaster* image, int width, int height, const
             return false;
         }
     }
-    if ((source != NULL) && (((const void*)source) != ((const void*)pixels))) {
-        (void)(memcpy(pixels, source, bytes));
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_call_operand_1;
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 __btrc_call_operand_2;
+    bool __btrc_call_result_3;
+    bool __btrc_cond_value_4;
+    __btrc_cond_value_4 = (!(!((source != NULL) && (((const void*)source) != ((const void*)pixels)))));
+    if (__btrc_cond_value_4) {
+        (void)((__btrc_call_operand_1 = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = pixels, .length = bytes}));
+        (void)((__btrc_call_operand_2 = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0){.data = source, .length = bytes}));
+        (void)((__btrc_call_result_3 = WebDomPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(__btrc_call_operand_1, __btrc_call_operand_2)));
+        __btrc_cond_value_4 = (!(!(!__btrc_call_result_3)));
+    }
+    if (__btrc_cond_value_4) {
+        if (((const void*)pixels) != ((const void*)image->pixels)) {
+            (void)(free(pixels));
+        }
+        return false;
     }
     if (((const void*)pixels) != ((const void*)image->pixels)) {
         (void)(free(image->pixels));
@@ -2892,14 +3009,6 @@ static inline bool webImageSet(BtrcWebDomNode* node, int width, int height, cons
     (void)((node->pixelWidth = width));
     (void)((node->pixelHeight = height));
     return true;
-}
-
-static inline void webImageCrop(BtrcWebDomNode* node, bool active, double x, double y, double width, double height) {
-    (void)((node->imageCropActive = active));
-    (void)((node->imageCropX = (active ? x : 0.0)));
-    (void)((node->imageCropY = (active ? y : 0.0)));
-    (void)((node->imageCropW = (active ? width : 1.0)));
-    (void)((node->imageCropH = (active ? height : 1.0)));
 }
 
 static inline void webCanvasResize(BtrcWebDomNode* node, int width, int height, int minimum) {
@@ -3487,8 +3596,8 @@ static inline void webPickerClearSlotPaths(BtrcWebDomPickerSlot* slot) {
     (void)((slot->pathCapacity = 0));
 }
 
-static inline bool webPickerAppendPathRange(BtrcWebDomPickerSlot* slot, const char* start, size_t length) {
-    if (((slot == NULL) || (start == NULL)) || (length == ((size_t)0))) {
+static inline bool webPickerAppendPathRange(BtrcWebDomPickerSlot* slot, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 path) {
+    if ((slot == NULL) || (path.length == ((size_t)0))) {
         return false;
     }
     if (slot->pathCount >= slot->pathCapacity) {
@@ -3506,7 +3615,7 @@ static inline bool webPickerAppendPathRange(BtrcWebDomPickerSlot* slot, const ch
         (void)((slot->paths = grown));
         (void)((slot->pathCapacity = nextCap));
     }
-    char* copy = webDupString(start, length);
+    char* copy = webDupRange(path);
     if (copy == NULL) {
         return false;
     }
@@ -3533,7 +3642,13 @@ static inline void webPickerPopulatePackedPaths(BtrcWebDomPickerSlot* slot, cons
             (void)((length--));
         }
         if (length > ((size_t)0)) {
-            (void)(webPickerAppendPathRange(slot, cursor, length));
+            BtrcWebDomPickerSlot* __btrc_call_operand_1;
+            btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_2;
+            bool __btrc_call_result_3;
+            (void)((__btrc_call_operand_1 = slot));
+            (void)((__btrc_call_operand_2 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = cursor, .length = length}));
+            (void)((__btrc_call_result_3 = webPickerAppendPathRange(__btrc_call_operand_1, __btrc_call_operand_2)));
+            (void)(__btrc_call_result_3);
         }
         if ((*next) == '\0') {
             break;
@@ -5358,45 +5473,33 @@ int btrcWebDomConfirmButtons(const char* title, const char* message, const char*
 char* btrcWebDomPrompt(const char* title, const char* message, const char* defaultValue, const char* placeholder, const char* confirmLabel, const char* cancelLabel) {
     BtrcWebDomState* dom = webState();
     (void)(btrcWebDomCopyString(dom->mock.lastPromptDefault, sizeof(dom->mock.lastPromptDefault), ((defaultValue != NULL) ? defaultValue : "")));
-    bool __btrc_call_result_5;
-    (void)((__btrc_call_result_5 = webHasPage()));
-    if (__btrc_call_result_5) {
+    bool __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = webHasPage()));
+    if (__btrc_call_result_3) {
         const char* ok = (((confirmLabel != NULL) && (((int)confirmLabel[0]) != ((int)0))) ? confirmLabel : "OK");
         const char* cancel = (((cancelLabel != NULL) && (((int)cancelLabel[0]) != ((int)0))) ? cancelLabel : "Cancel");
         int chosen = btrcJsDialog(((title != NULL) ? title : ""), ((message != NULL) ? message : ""), ok, 2, cancel, ((defaultValue != NULL) ? defaultValue : ""), ((placeholder != NULL) ? placeholder : ""));
         if (chosen != 0) {
             return NULL;
         }
-        const char* __btrc_call_operand_1;
-        size_t __btrc_call_operand_2;
-        char* __btrc_call_result_3;
-        (void)((__btrc_call_operand_1 = webScratch()));
-        const char* __btrc_call_result_4;
-        (void)((__btrc_call_result_4 = webScratch()));
-        (void)((__btrc_call_operand_2 = strlen(__btrc_call_result_4)));
-        (void)((__btrc_call_result_3 = webDupString(__btrc_call_operand_1, __btrc_call_operand_2)));
-        return __btrc_call_result_3;
+        const char* __btrc_call_result_1;
+        (void)((__btrc_call_result_1 = webScratch()));
+        char* __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = webDupString(__btrc_call_result_1)));
+        return __btrc_call_result_2;
     }
     if (dom->mock.dialogConfigured) {
         if (!dom->mock.promptConfirmed) {
             return NULL;
         }
-        char* __btrc_call_operand_6;
-        size_t __btrc_call_operand_7;
-        char* __btrc_call_result_8;
-        (void)((__btrc_call_operand_6 = dom->mock.promptText));
-        (void)((__btrc_call_operand_7 = strlen(dom->mock.promptText)));
-        (void)((__btrc_call_result_8 = webDupString(__btrc_call_operand_6, __btrc_call_operand_7)));
-        return __btrc_call_result_8;
+        char* __btrc_call_result_4;
+        (void)((__btrc_call_result_4 = webDupString(dom->mock.promptText)));
+        return __btrc_call_result_4;
     }
     const char* fallback = ((defaultValue != NULL) ? defaultValue : "");
-    const char* __btrc_call_operand_9;
-    size_t __btrc_call_operand_10;
-    char* __btrc_call_result_11;
-    (void)((__btrc_call_operand_9 = fallback));
-    (void)((__btrc_call_operand_10 = strlen(fallback)));
-    (void)((__btrc_call_result_11 = webDupString(__btrc_call_operand_9, __btrc_call_operand_10)));
-    return __btrc_call_result_11;
+    char* __btrc_call_result_5;
+    (void)((__btrc_call_result_5 = webDupString(fallback)));
+    return __btrc_call_result_5;
 }
 
 void btrcWebDomFreeString(char* text) {
@@ -5657,6 +5760,125 @@ static inline void webPickerFinish(int requestId, bool isDirectory, bool notify,
     return;
 }
 
+static inline void webFilterAppend(BtrcJsonBuf* output, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 text) {
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = btrcJsonReserve(output, text.length)));
+    if (!__btrc_call_result_1) {
+        return;
+    }
+    btrc_Span_char buffer = (btrc_Span_char){.data = output->data, .length = output->cap};
+    btrc_Span_char __btrc_call_operand_2;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_3;
+    bool __btrc_call_result_4;
+    (void)((__btrc_call_operand_2 = WebDomPolicy___btrc_span_try_slice_btrc_Span_char(buffer, output->len, text.length, NULL)));
+    (void)((__btrc_call_operand_3 = text));
+    (void)((__btrc_call_result_4 = WebDomPolicy___btrc_span_copy_from_btrc_Span_char(__btrc_call_operand_2, __btrc_call_operand_3)));
+    if (!__btrc_call_result_4) {
+        (void)((output->failed = true));
+        return;
+    }
+    size_t __btrc_update_old_5;
+    size_t __btrc_update_rhs_6;
+    size_t __btrc_update_new_7;
+    (void)(((__btrc_update_old_5 = output->len), (__btrc_update_rhs_6 = text.length), (__btrc_update_new_7 = (__btrc_update_old_5 + __btrc_update_rhs_6)), (output->len = __btrc_update_new_7), __btrc_update_new_7));
+    char* __btrc_storage_receiver_8;
+    size_t __btrc_storage_index_9;
+    (void)(((__btrc_storage_receiver_8 = output->data), (__btrc_storage_index_9 = output->len), (__btrc_storage_receiver_8[__btrc_storage_index_9] = 0)));
+    return;
+}
+
+static inline size_t webFilterEnd(btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 text, size_t at, char separator) {
+    {
+        size_t i = at;
+        if (text.data != NULL) {
+            const char* __btrc_loop_data_1 = text.data;
+            for (; (i < text.length); ((void)(i++))) {
+                if (__btrc_loop_data_1[i] == separator) {
+                    return i;
+                }
+            }
+        } else {
+            for (; (i < text.length); ((void)(i++))) {
+                if (WebDomPolicy___btrc_span_rt_get_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0(text, i) == separator) {
+                    return i;
+                }
+            }
+        }
+    }
+    return text.length;
+}
+
+static inline void webFilterLine(BtrcJsonBuf* output, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 line) {
+    size_t tab = webFilterEnd(line, ((size_t)0), '\t');
+    size_t at = ((tab < line.length) ? (tab + ((size_t)1)) : ((size_t)0));
+    bool first = true;
+    while ((at < line.length) && (!output->failed)) {
+        size_t end = webFilterEnd(line, at, ',');
+        size_t start = at;
+        (void)((at = (end + ((size_t)1))));
+        btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_span_1;
+        uint64_t __btrc_span_index_2;
+        char __btrc_span_fallback_3;
+        while ((start < end) && (((__btrc_span_1 = line), (__btrc_span_index_2 = start), (__btrc_span_fallback_3 = ((char)0)), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? __btrc_span_1.data[__btrc_span_index_2] : __btrc_span_fallback_3)) <= ' ')) {
+            (void)((start++));
+        }
+        btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_span_4;
+        uint64_t __btrc_span_index_5;
+        char __btrc_span_fallback_6;
+        while ((end > start) && (((__btrc_span_4 = line), (__btrc_span_index_5 = (end - ((size_t)1))), (__btrc_span_fallback_6 = ((char)0)), (((__btrc_span_4.data != NULL) && (__btrc_span_index_5 < __btrc_span_4.length)) ? __btrc_span_4.data[__btrc_span_index_5] : __btrc_span_fallback_6)) <= ' ')) {
+            (void)((end--));
+        }
+        if (start == end) {
+            continue;
+        }
+        if (first) {
+            if (output->len != ((size_t)0)) {
+                (void)(btrcJsonAppendStr(output, "\n"));
+            }
+            if (tab == line.length) {
+                (void)(btrcJsonAppendStr(output, "Files"));
+            } else {
+                BtrcJsonBuf* __btrc_call_operand_7;
+                btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_8;
+                (void)((__btrc_call_operand_7 = output));
+                (void)((__btrc_call_operand_8 = WebDomPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0(line, ((size_t)0), tab, NULL)));
+                (void)(webFilterAppend(__btrc_call_operand_7, __btrc_call_operand_8));
+            }
+            (void)(btrcJsonAppendStr(output, "\t"));
+            (void)((first = false));
+        } else {
+            (void)(btrcJsonAppendStr(output, ","));
+        }
+        btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_span_9;
+        uint64_t __btrc_span_index_10;
+        char __btrc_span_fallback_11;
+        if (((__btrc_span_9 = line), (__btrc_span_index_10 = start), (__btrc_span_fallback_11 = ((char)0)), (((__btrc_span_9.data != NULL) && (__btrc_span_index_10 < __btrc_span_9.length)) ? __btrc_span_9.data[__btrc_span_index_10] : __btrc_span_fallback_11)) != '.') {
+            (void)(btrcJsonAppendStr(output, "."));
+        }
+        BtrcJsonBuf* __btrc_call_operand_12;
+        btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_13;
+        (void)((__btrc_call_operand_12 = output));
+        (void)((__btrc_call_operand_13 = WebDomPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0(line, start, (end - start), NULL)));
+        (void)(webFilterAppend(__btrc_call_operand_12, __btrc_call_operand_13));
+    }
+    return;
+}
+
+static inline void webPickerFilters(BtrcJsonBuf* output, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 filters) {
+    (void)(btrcWebJsonInit(output, filters.length));
+    size_t at = ((size_t)0);
+    while ((at < filters.length) && (!output->failed)) {
+        size_t end = webFilterEnd(filters, at, '\n');
+        BtrcJsonBuf* __btrc_call_operand_1;
+        btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_2;
+        (void)((__btrc_call_operand_1 = output));
+        (void)((__btrc_call_operand_2 = WebDomPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0(filters, at, (end - at), NULL)));
+        (void)(webFilterLine(__btrc_call_operand_1, __btrc_call_operand_2));
+        (void)((at = (end + ((size_t)1))));
+    }
+    return;
+}
+
 static inline int webPickerMode(int mode) {
     if ((mode == 3) || (mode == 4)) {
         return 3;
@@ -5685,18 +5907,35 @@ static inline int webChoose(int mode, const char* title, const char* initialDire
         return requestId;
     }
     const char* name = ((defaultName != NULL) ? defaultName : "");
-    const char* types = ((filters != NULL) ? filters : "");
-    int __btrc_cond_value_3;
-    if (notify) {
-        int __btrc_call_result_4;
-        (void)((__btrc_call_result_4 = btrcJsChooseFileAsync(requestId, control, name, types)));
-        __btrc_cond_value_3 = __btrc_call_result_4;
-    } else {
-        int __btrc_call_result_5;
-        (void)((__btrc_call_result_5 = btrcJsChooseFileSync(requestId, control, name, types)));
-        __btrc_cond_value_3 = __btrc_call_result_5;
+    BtrcJsonBuf encoded = (BtrcJsonBuf){0};
+    if (((!directory) && (filters != NULL)) && (((int)filters[0]) != ((int)0))) {
+        BtrcJsonBuf* __btrc_call_operand_3;
+        btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_7;
+        const char* __btrc_call_operand_4;
+        size_t __btrc_call_operand_5;
+        btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_result_6;
+        (void)((__btrc_call_operand_3 = (&encoded)));
+        (void)((__btrc_call_operand_7 = ((__btrc_call_operand_4 = filters), (__btrc_call_operand_5 = strlen(filters)), (__btrc_call_result_6 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = __btrc_call_operand_4, .length = __btrc_call_operand_5}), __btrc_call_result_6)));
+        (void)(webPickerFilters(__btrc_call_operand_3, __btrc_call_operand_7));
+        if (encoded.failed) {
+            (void)(free(encoded.data));
+            (void)(webPickerFinish(requestId, false, notify, WEB_PICKER_FAILED, "", "Could not prepare file filters"));
+            return requestId;
+        }
     }
-    int started = __btrc_cond_value_3;
+    const char* types = ((encoded.data != NULL) ? encoded.data : "");
+    int __btrc_cond_value_8;
+    if (notify) {
+        int __btrc_call_result_9;
+        (void)((__btrc_call_result_9 = btrcJsChooseFileAsync(requestId, control, name, types)));
+        __btrc_cond_value_8 = __btrc_call_result_9;
+    } else {
+        int __btrc_call_result_10;
+        (void)((__btrc_call_result_10 = btrcJsChooseFileSync(requestId, control, name, types)));
+        __btrc_cond_value_8 = __btrc_call_result_10;
+    }
+    int started = __btrc_cond_value_8;
+    (void)(free(encoded.data));
     if (started == 0) {
         (void)(webPickerFinish(requestId, directory, notify, WEB_PICKER_UNAVAILABLE, "", ""));
     }
@@ -6686,7 +6925,7 @@ static inline const char* webReplaceJson(char** slot, BtrcJsonBuf* json, const c
     return (*slot);
 }
 
-const char* btrcWebTelemetrySnapshotJson(void) {
+static inline BtrcJsonBuf webBuildSnapshot(void) {
     WebTelemetry* tel = webTelemetry();
     BtrcShimHostMetrics host;
     (void)(memset((&host), 0, sizeof(BtrcShimHostMetrics)));
@@ -6705,9 +6944,40 @@ const char* btrcWebTelemetrySnapshotJson(void) {
     BtrcJsonBuf json;
     (void)(btrcWebJsonInit((&json), ((size_t)2048)));
     (void)(btrcShimWriteSnapshot((&json), (&tel->copy), (&host)));
-    const char* __btrc_call_result_3;
-    (void)((__btrc_call_result_3 = webReplaceJson((&tel->snapshot), (&json), "{}")));
-    return __btrc_call_result_3;
+    return json;
+}
+
+const char* btrcWebTelemetrySnapshotJson(void) {
+    BtrcJsonBuf json = webBuildSnapshot();
+    char** __btrc_call_operand_1;
+    BtrcJsonBuf* __btrc_call_operand_2;
+    char* __btrc_call_operand_3;
+    const char* __btrc_call_result_4;
+    WebTelemetry* __btrc_call_result_5;
+    (void)((__btrc_call_result_5 = webTelemetry()));
+    (void)((__btrc_call_operand_1 = (&__btrc_call_result_5->snapshot)));
+    (void)((__btrc_call_operand_2 = (&json)));
+    (void)((__btrc_call_operand_3 = "{}"));
+    (void)((__btrc_call_result_4 = webReplaceJson(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3)));
+    return __btrc_call_result_4;
+}
+
+bool btrcWebTelemetryWriteSnapshot(const char* path) {
+    if ((path == NULL) || (((int)path[0]) == ((int)0))) {
+        return false;
+    }
+    BtrcJsonBuf json = webBuildSnapshot();
+    (void)(btrcJsonAppendStr((&json), "\n"));
+    bool __btrc_cond_value_1;
+    __btrc_cond_value_1 = (!(!(!json.failed)));
+    if (__btrc_cond_value_1) {
+        bool __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = btrcShimTelemetryWriteBytes(path, json.data, json.len)));
+        __btrc_cond_value_1 = (!(!__btrc_call_result_2));
+    }
+    bool written = __btrc_cond_value_1;
+    (void)(free(json.data));
+    return written;
 }
 
 const char* btrcWebDriverCurrentRequest(void) {
@@ -6724,18 +6994,6 @@ void btrcWebDriverSetResponse(const char* responseJson) {
     (void)((__btrc_call_operand_2 = responseJson));
     (void)(webSetResponse(__btrc_call_operand_1, __btrc_call_operand_2));
     return;
-}
-
-const char* btrcWebDriverSendJson(const char* requestJson) {
-    BtrcWebDriverState* __btrc_call_operand_1;
-    const char* __btrc_call_operand_2;
-    bool __btrc_call_operand_3;
-    const char* __btrc_call_result_4;
-    (void)((__btrc_call_operand_1 = webDriver()));
-    (void)((__btrc_call_operand_2 = requestJson));
-    (void)((__btrc_call_operand_3 = btrcWebDriverIsRunning()));
-    (void)((__btrc_call_result_4 = webSend(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3)));
-    return __btrc_call_result_4;
 }
 
 const char* btrcWebDriverInspectWindowsJson(void) {
@@ -6923,25 +7181,80 @@ bool btrcWebDriverWritePng(const char* path, const unsigned char* rgba, int widt
     return ok;
 }
 
+void btrcWebUiDestroyDispatch(__btrc_fn_ZQfk2t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0 destroy, void* object) {
+    __btrc_fn_ZQfk2t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0 __btrc_fn_left_1;
+    __btrc_fn_ZQfk2t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0 __btrc_fn_right_2;
+    if ((__btrc_fn_left_1 = destroy), (__btrc_fn_right_2 = ((__btrc_fn_ZQfk2t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0)NULL)), (__btrc_fn_left_1 == __btrc_fn_right_2)) {
+        return;
+    }
+    WebDestroyItem item = (WebDestroyItem){0};
+    (void)((item.destroy = destroy));
+    (void)((item.object = object));
+    WebDestroyQueue* queue = webDestroyQueue();
+    int slot = btrcShimPostSlot((&queue->ring), WEB_DESTROY_CAPACITY);
+    if (slot < 0) {
+        (void)((item.destroy)(item.object));
+        return;
+    }
+    WebDestroyItem* __btrc_storage_receiver_3;
+    int __btrc_storage_index_4;
+    (void)(((__btrc_storage_receiver_3 = queue->items), (__btrc_storage_index_4 = slot), (__btrc_storage_receiver_3[__btrc_storage_index_4] = item)));
+    (void)(btrcWebDomRequestWake());
+    return;
+}
+
 int btrcWebUiDrainDestructors(int maxItems) {
     int limit = ((maxItems > 0) ? maxItems : WEB_DESTROY_CAPACITY);
-    BtrcShimPostRing* ring = webDestroyRing();
+    WebDestroyQueue* queue = webDestroyQueue();
     int drained = 0;
     while (drained < limit) {
-        int slot = btrcShimTakePost(ring, WEB_DESTROY_CAPACITY);
+        int slot = btrcShimTakePost((&queue->ring), WEB_DESTROY_CAPACITY);
         if (slot < 0) {
             break;
         }
-        (void)(webInvokeDestroy(slot));
+        WebDestroyItem item = queue->items[slot];
+        WebDestroyItem empty = (WebDestroyItem){0};
+        WebDestroyItem* __btrc_storage_receiver_1;
+        int __btrc_storage_index_2;
+        (void)(((__btrc_storage_receiver_1 = queue->items), (__btrc_storage_index_2 = slot), (__btrc_storage_receiver_1[__btrc_storage_index_2] = empty)));
+        (void)((item.destroy)(item.object));
         (void)((drained++));
     }
     return drained;
 }
 
 int btrcWebUiPendingDestructorCount(void) {
-    BtrcShimPostRing* __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = webDestroyRing()));
-    return __btrc_call_result_1->count;
+    WebDestroyQueue* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = webDestroyQueue()));
+    return __btrc_call_result_1->ring.count;
+}
+
+static inline bool WebDomPolicy___btrc_span_copy_from_btrc_Span_char(btrc_Span_char dst, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 src) {
+    if ((((dst.data == NULL) && (dst.length != 0)) || ((src.data == NULL) && (src.length != 0))) || (src.length > dst.length)) {
+        return false;
+    }
+    if (src.length == 0) {
+        return true;
+    }
+    if (src.length > (((size_t)(-1)) / sizeof(char))) {
+        return false;
+    }
+    (void)(memmove(dst.data, src.data, (src.length * sizeof(char))));
+    return true;
+}
+
+static inline bool WebDomPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 dst, btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 src) {
+    if ((((dst.data == NULL) && (dst.length != 0)) || ((src.data == NULL) && (src.length != 0))) || (src.length > dst.length)) {
+        return false;
+    }
+    if (src.length == 0) {
+        return true;
+    }
+    if (src.length > (((size_t)(-1)) / sizeof(unsigned char))) {
+        return false;
+    }
+    (void)(memmove(dst.data, src.data, (src.length * sizeof(unsigned char))));
+    return true;
 }
 
 static inline WebContact WebDomPolicy___btrc_span_rt_get_btrc_Span_WebContact(btrc_Span_WebContact span, size_t index) {
@@ -6984,4 +7297,30 @@ static inline void WebDomPolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t42_b26_
         (void)(__builtin_trap());
     }
     (void)((span.data[index] = value));
+}
+
+static inline btrc_Span_char WebDomPolicy___btrc_span_try_slice_btrc_Span_char(btrc_Span_char span, size_t offset, size_t count, bool* ok) {
+    if ((((span.data == NULL) && (span.length != 0)) || (offset > span.length)) || (count > (span.length - offset))) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_Span_char){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_Span_char){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = count};
+}
+
+static inline btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 WebDomPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0(btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 span, size_t offset, size_t count, bool* ok) {
+    if ((((span.data == NULL) && (span.length != 0)) || (offset > span.length)) || (count > (span.length - offset))) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = count};
 }

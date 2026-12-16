@@ -8,7 +8,7 @@
 @noThrow int btrcWebMidiJsOpen(const char* id, int input, int handle);
 @noThrow void btrcWebMidiJsClose(int handle, int input);
 @noThrow int btrcWebMidiJsSend(int handle, const unsigned char* bytes, int length);
-@noThrow void* memcpy(void* target, const void* source, size_t size);
+@noThrow void* memset(void* target, int value, size_t size);
 @noThrow void* realloc(void* buffer, size_t capacity);
 @noThrow void free(void* buffer);
 
@@ -24,10 +24,15 @@ struct WebMidiOutput {
 };
 
 struct WebMidiPorts {
-    unsigned char scratch[1024];
-    void* inputs[64];
-    struct WebMidiOutput outputs[64];
+    unsigned char scratch[WEB_MIDI_SCRATCH];
+    void* inputs[WEB_MIDI_PORTS];
+    struct WebMidiOutput outputs[WEB_MIDI_PORTS];
 };
+
+@noThrow void webMidiReset(struct WebMidiPorts* ports) {
+    for (int handle = 1; handle < WEB_MIDI_PORTS; handle++) { free(ports->outputs[handle].pending); }
+    memset(ports, 0, sizeof(struct WebMidiPorts));
+}
 
 @noThrow unsigned long long webMidiNanoseconds(double milliseconds) {
     return milliseconds > 0.0 ? (unsigned long long)(milliseconds * 1000000.0) : 0ULL;
@@ -54,7 +59,7 @@ struct WebMidiPorts {
         int direction = btrcWebMidiJsPortIsInput(index) != 0 ? 1 : 0;
         if (id != null && direction != input) { continue; }
         struct BtrcMidiDeviceRow row = {};
-        memcpy(row.id, "web:", (size_t)4);
+        btrcMidiCopyText(row.id, sizeof(row.id), "web:");
         btrcWebMidiJsPortText(index, 0, row.id + 4, 200);
         if (id != null && strcmp(id, row.id) != 0) { continue; }
         btrcWebMidiJsPortText(index, 1, row.name, PORT_TEXT);
@@ -132,7 +137,11 @@ struct WebMidiPorts {
         output->capacity = capacity;
     }
     if (record->length != 0U) {
-        memcpy(output->pending + output->length, record->bytes, (size_t)record->length);
+        Span<unsigned char> pending = Span(output->pending, output->capacity);
+        size_t length = (size_t)record->length;
+        if (!pending.sliceOrEmpty(output->length, length).copyFrom(Span(record->bytes, length))) {
+            return PORT_FAILED;
+        }
     }
     output->length = total;
     if ((record->flags & PORT_END) == 0) { return PORT_OK; }

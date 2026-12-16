@@ -2402,10 +2402,18 @@ class StdlibArchivePartition {
 	public Map<string, bool> macros = {};
 	public Vector<ErrorClause> effectClauses = [];
 
+	// Custom archive adapters must enforce the same contract as the file repository.
+	class void requireCompatible(JSONValue manifest) {
+		if (!manifest.has("safe_btrc") || !manifest.get("safe_btrc").isBool() || !manifest.get("safe_btrc").asBool()) {
+			throw "precompiled archive lacks safe btrc metadata; rebuild it for this compilation";
+		}
+		if (!manifest.get("error_return").asBool()) { throw "precompiled archive uses a different exception ABI; rebuild it for this compilation"; }
+	}
+
 	public StdlibArchivePartition(JSONValue manifest, string headerName, string digest) {
 		self.headerName = headerName;
 		self.digest = digest;
-		if (!manifest.get("error_return").asBool()) { throw "precompiled archive uses a different exception ABI; rebuild it for this compilation"; }
+		StdlibArchivePartition.requireCompatible(manifest);
 		StdlibArchivePartition.loadNameSet(manifest.get("types"), self.types);
 		StdlibArchivePartition.loadNameSet(manifest.get("functions"), self.functions);
 		StdlibArchivePartition.loadNameSet(manifest.get("function_declarations"), self.functionDeclarations);
@@ -2944,7 +2952,7 @@ class ModuleUnitCompiler {
 	public ModuleUnitCompiler(ModuleUnitProgram input, BtrccOptions options, IBtrccArtifactCache? store, IWorkerPoolFactory? pools) {
 		self.input = input;
 		self.options = options;
-		self.store = store;
+		self.store = options.cacheEnabled() ? store : null;
 		self.pools = pools;
 		self.workers = options.moduleJobs;
 		if (self.workers < 1) {
@@ -3074,7 +3082,7 @@ class ModuleUnitCompiler {
 		bool debugOutput = options.debug && !syntaxOnly;
 		StringBuilder digest = StringBuilder();
 		digest.append("btrc-module-context-v1\n");
-		for flag in [debugOutput, options.runDce, options.strictImports, options.includeStdlib, options.stdlibStrict, options.gpuUnchecked, options.gpuMetallib, options.batchRuntime] {
+		for flag in [debugOutput, options.runDce, options.strictImports, options.includeStdlib, options.stdlibStrict, options.gpuUnchecked, options.gpuMetallib, options.batchRuntime, options.unsafeEnabled] {
 			ModuleUnitCompiler.appendKeyField(digest, flag ? "1" : "0");
 		}
 		ModuleUnitCompiler.appendKeyField(digest, options.gpuTarget);
@@ -6924,12 +6932,12 @@ class ModuleUnitInterfaces {
 
 	/// Builds declaration-to-group maps and interface digests for `program`.
 	public ModuleUnitInterfaces(Node program, Vector<Node> sourceDeclarations, FeResolvedSource resolved, BtrccOptions options, IBtrccArtifactCache? store, string nativeIdentity, string target, bool requestFiles = false, IWorkerPoolFactory? pools = null, ModuleSourceInputs? inputs = null) {
-		self.store = options.useCache ? store : null;
+		self.store = options.cacheEnabled() ? store : null;
 		self.remaining = ModuleUnitInterfaces.maxSnapshotBytes();
 		FeSourcePathPolicy paths = FeSourcePathPolicy();
 		FeCompilationGroups groups = inputs != null ? inputs.groups : resolved.dependencies.compilationGroups(paths.identity(resolved.rootSourcePath));
 		bool summaryBuild = !options.summariesDir.isEmpty();
-		bool captureFiles = requestFiles && options.useCache && summaryBuild && groups.names().length < ModuleUnitInterfaces.maxSnapshotGroups();
+		bool captureFiles = requestFiles && options.cacheEnabled() && summaryBuild && groups.names().length < ModuleUnitInterfaces.maxSnapshotGroups();
 		GroupLineNumbers? numbers = captureFiles && inputs != null ? inputs.lineNumbers : null;
 		if (inputs != null && (!captureFiles || numbers != null)) {
 			self.sources = inputs;
@@ -7067,7 +7075,7 @@ class ModuleUnitInterfaces {
 	}
 
 	/// Builds the versioned validation cache context key for `options` and `target`.
-	class string context(BtrccOptions options, string target) { return f"validation-record-v16;target={target};strict={options.strictImports};stdlib={options.includeStdlib};stdlib-strict={options.stdlibStrict}"; }
+	class string context(BtrccOptions options, string target) { return f"validation-record-v17;target={target};strict={options.strictImports};stdlib={options.includeStdlib};stdlib-strict={options.stdlibStrict};unsafe={options.unsafeEnabled}"; }
 
 	/// Returns the version header prefix for cached module-interface text.
 	class string headerPrefix() { return "btrc-module-interface-v1\n"; }

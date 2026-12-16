@@ -2,19 +2,19 @@
 //! group announces its borrow before retaining it. Only the control thread
 //! changes membership or releases retired publisher references.
 
-@noThrow void free(void* data);
 @noThrow int strncmp(const char* text, const char* prefix, size_t length);
 @noThrow int awCpuCount(const char* key);
-@noThrow void* awExchange(struct BtrcRealtimePlatform* platform, void* group);
-@noThrow void* awCurrent(struct BtrcRealtimePlatform* platform);
-@noThrow uint32_t awGeneration(struct BtrcRealtimePlatform* platform);
-@noThrow void awPublish(struct BtrcRealtimePlatform* platform, int kind);
-@noThrow void awProtect(struct BtrcRealtimePlatform* platform, int index, void* group);
-@noThrow void* awProtected(struct BtrcRealtimePlatform* platform, int index);
-@noThrow void awLeave(struct BtrcRealtimePlatform* platform, int index);
-@noThrow int awJoin(struct BtrcRealtimePlatform* platform, int index, void* group);
+@noThrow struct AppleMember* awBind(struct BtrcRealtimePlatform* platform, int index);
+@noThrow struct AppleMember* awMember(struct BtrcRealtimePlatform* platform, int index);
+@noThrow struct AppleGroups* awGroups(struct BtrcRealtimePlatform* platform);
+@noThrow uint64_t mach_absolute_time();
+@noThrow void awStart(void* group, uint64_t start, uint64_t deadline);
+@noThrow void awFinish(void* group);
+@noThrow void os_workgroup_leave(void* group, void* token);
+@noThrow int os_workgroup_join(void* group, void* token);
 @noThrow void awRetain(void* group);
 @noThrow void awRelease(void* group);
+@noThrow int awSupportsDevices();
 @noThrow unsigned int awDeviceCount();
 @noThrow unsigned int awDevices(uint32_t* devices, unsigned int capacity);
 @noThrow int awUid(uint32_t device, char* text, int capacity);
@@ -25,11 +25,33 @@
 
 enum { APPLE_NO_GROUP = 0, APPLE_DEVICE = 1, APPLE_INTERVAL = 2 };
 
+struct AppleMember {
+    void* token;
+    void* joined;
+    Atomic<void*>* pin;
+    uint32_t generation;
+};
+
 struct AppleGroups {
+    Atomic<void*>* current;
+    Atomic<uint32_t>* generation;
+    struct AppleMember caller;
     int workers;
+    int kind;
+    uint64_t periodTicks;
     int count;
     void* retired[WORKER_THREADS];
 };
+
+@noThrow void appleInit(struct BtrcRealtimePlatform* platform, struct AppleGroups* groups) {
+    groups->workers = wtRoster(platform)->capacity;
+    groups->current[0].init((void*)null);
+    groups->generation[0].init((uint32_t)0);
+    for (int i = 0; i < groups->workers; i++) {
+        struct AppleMember* member = awBind(platform, i);
+        member->pin[0].init((void*)null);
+    }
+}
 
 @noThrow uint64_t appleTicks(long long duration, uint32_t numerator, uint32_t denominator) {
     if (duration <= 0LL || numerator == 0U) { return (uint64_t)0; }
@@ -56,29 +78,47 @@ struct AppleSchedule {
     return schedule;
 }
 
-@noThrow int appleCores() {
+@noThrow int btrcRealtimePlatformPerformanceCores() {
     int count = awCpuCount("hw.perflevel0.physicalcpu");
     if (count <= 0) { count = awCpuCount("hw.physicalcpu"); }
     return count > 0 ? count : 1;
 }
 
-// The idle worker owns its current join and its announcement slot. A
-// changed group during the borrow is picked up on the next idle pass.
-@noThrow uint32_t appleRefresh(struct BtrcRealtimePlatform* platform, int index, uint32_t previous) {
-    uint32_t generation = awGeneration(platform);
-    if (generation == previous) { return previous; }
-    awLeave(platform, index);
-    void* group = awCurrent(platform);
-    if (group == null) { return generation; }
-    awProtect(platform, index, group);
-    if (awCurrent(platform) != group) {
-        awProtect(platform, index, null);
-        return previous;
+// The caller borrows the publisher's interval. A worker retains its
+// membership independently until its own idle pass or final exit.
+@noThrow void appleLeave(struct AppleMember* member) {
+    if (member->joined == null) { return; }
+    os_workgroup_leave(member->joined, member->token);
+    if (member->pin != null) { awRelease(member->joined); }
+    member->joined = null;
+}
+
+@noThrow bool appleJoin(struct AppleMember* member, void* group) {
+    if (os_workgroup_join(group, member->token) != 0) { return false; }
+    member->joined = group;
+    return true;
+}
+
+// A change during the borrow leaves the old generation intact so the
+// worker retries at its next idle pass.
+@noThrow void btrcRealtimePlatformWorkerIdle(struct BtrcRealtimePlatform* platform, int index) {
+    struct AppleMember* member = awMember(platform, index - 1);
+    struct AppleGroups* groups = awGroups(platform);
+    uint32_t generation = groups->generation[0].load(MemoryOrder.ACQUIRE);
+    if (generation == member->generation) { return; }
+    appleLeave(member);
+    void* group = groups->current[0].load(MemoryOrder.SEQ_CST);
+    if (group != null) {
+        member->pin[0].store(group, MemoryOrder.SEQ_CST);
+        if (groups->current[0].load(MemoryOrder.SEQ_CST) != group) {
+            member->pin[0].store((void*)null, MemoryOrder.SEQ_CST);
+            return;
+        }
+        awRetain(group);
+        member->pin[0].store((void*)null, MemoryOrder.SEQ_CST);
+        if (!appleJoin(member, group)) { awRelease(group); }
     }
-    awRetain(group);
-    awProtect(platform, index, null);
-    if (awJoin(platform, index, group) == 0) { awRelease(group); }
-    return generation;
+    member->generation = generation;
 }
 
 @noThrow bool appleBorrowed(Span<void*> pins, void* group) {
@@ -92,17 +132,22 @@ struct AppleSchedule {
 // consistent. Keep at most one retired reference per distinct pin. Repeated
 // replacement of the same object cannot consume a second slot.
 @noThrow void applePublish(struct BtrcRealtimePlatform* platform, struct AppleGroups* groups, void* next, int kind) {
-    void* old = awExchange(platform, next);
-    awPublish(platform, next == null ? APPLE_NO_GROUP : kind);
+    void* old = groups->current[0].exchange(next, MemoryOrder.SEQ_CST);
+    groups->kind = next == null ? APPLE_NO_GROUP : kind;
+    groups->generation[0].fetchAdd((uint32_t)1, MemoryOrder.ACQ_REL);
     void* pins[WORKER_THREADS];
-    for (int i = 0; i < groups->workers; i++) { pins[i] = awProtected(platform, i); }
     Span<void*> held = Span(pins, (size_t)groups->workers);
+    Span<void*> retired = Span(groups->retired, (size_t)WORKER_THREADS);
+    for (size_t i = (size_t)0; i < held.length; i++) {
+        struct AppleMember* member = awMember(platform, (int)i);
+        held.trySet(i, member->pin[0].load(MemoryOrder.SEQ_CST));
+    }
     int kept = 0;
     bool duplicate = false;
     for (int i = 0; i < groups->count; i++) {
-        void* candidate = groups->retired[i];
+        void* candidate = retired.getOr((size_t)i, null);
         if (appleBorrowed(held, candidate)) {
-            groups->retired[kept] = candidate;
+            retired.trySet((size_t)kept, candidate);
             kept++;
             if (candidate == old) { duplicate = true; }
         } else {
@@ -111,7 +156,7 @@ struct AppleSchedule {
     }
     if (old != null) {
         if (!duplicate && appleBorrowed(held, old)) {
-            groups->retired[kept] = old;
+            retired.trySet((size_t)kept, old);
             kept++;
         } else {
             awRelease(old);
@@ -120,9 +165,10 @@ struct AppleSchedule {
     groups->count = kept;
 }
 
-@noThrow void appleClear(struct BtrcRealtimePlatform* platform, struct AppleGroups* groups) {
-    awLeave(platform, -1);
-    if (awCurrent(platform) != null || groups->count != 0) {
+@noThrow void btrcRealtimePlatformClearWorkgroup(struct BtrcRealtimePlatform* platform) {
+    struct AppleGroups* groups = awGroups(platform);
+    appleLeave(&groups->caller);
+    if (groups->current[0].load(MemoryOrder.SEQ_CST) != null || groups->count != 0) {
         applePublish(platform, groups, null, APPLE_NO_GROUP);
     }
 }
@@ -151,21 +197,50 @@ struct AppleSchedule {
     return found;
 }
 
-@noThrow int appleDevice(struct BtrcRealtimePlatform* platform, struct AppleGroups* groups, const char* uid) {
+@noThrow int btrcRealtimePlatformUseDevice(struct BtrcRealtimePlatform* platform, const char* uid) {
+    struct AppleGroups* groups = awGroups(platform);
+    if (awSupportsDevices() == 0) { return 0; }
     uint32_t device = appleDuplex();
     if (device == 0U && uid != null && uid[0] != 0) { device = awFindDevice(uid); }
     if (device == 0U) { device = awDefaultDevice(); }
     void* group = device == 0U ? null : awDeviceGroup(device);
-    awLeave(platform, -1);
+    appleLeave(&groups->caller);
     applePublish(platform, groups, group, APPLE_DEVICE);
     return group != null ? 1 : 0;
 }
 
-@noThrow int appleInterval(struct BtrcRealtimePlatform* platform, struct AppleGroups* groups) {
+@noThrow int btrcRealtimePlatformUseInterval(struct BtrcRealtimePlatform* platform) {
+    struct AppleGroups* groups = awGroups(platform);
     void* interval = awNewInterval();
     if (interval == null) { return 0; }
-    awLeave(platform, -1);
+    appleLeave(&groups->caller);
     applePublish(platform, groups, interval, APPLE_INTERVAL);
-    awJoin(platform, -1, interval);
+    appleJoin(&groups->caller, interval);
     return 1;
+}
+
+@noThrow void btrcRealtimePlatformWorkerEnd(struct BtrcRealtimePlatform* platform, int index) {
+    appleLeave(awMember(platform, index - 1));
+}
+
+@noThrow int btrcRealtimePlatformWorkgroupKind(struct BtrcRealtimePlatform* platform) {
+    return awGroups(platform)->kind;
+}
+
+// The audio interval clock uses absolute Mach ticks, independent of the
+// monotonic nanoseconds supplied by the pool.
+@noThrow void btrcRealtimePlatformPeriodBegin(struct BtrcRealtimePlatform* platform, long long now) {
+    struct AppleGroups* groups = awGroups(platform);
+    if (groups->kind != APPLE_INTERVAL || groups->periodTicks == (uint64_t)0) { return; }
+    void* group = groups->current[0].load(MemoryOrder.SEQ_CST);
+    if (group == null) { return; }
+    uint64_t start = mach_absolute_time();
+    awStart(group, start, start + groups->periodTicks);
+}
+
+@noThrow void btrcRealtimePlatformPeriodEnd(struct BtrcRealtimePlatform* platform, long long now) {
+    struct AppleGroups* groups = awGroups(platform);
+    if (groups->kind != APPLE_INTERVAL) { return; }
+    void* group = groups->current[0].load(MemoryOrder.SEQ_CST);
+    if (group != null) { awFinish(group); }
 }

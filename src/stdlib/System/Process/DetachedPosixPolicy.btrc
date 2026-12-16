@@ -35,7 +35,10 @@ struct DetachedInventory {
 @noThrow int detachedMissingChild();
 @noThrow bool detachedInterrupted();
 @noThrow char** detachedInherited();
-@noThrow int detachedPipe(struct DetachedPipe* pipe);
+@noThrow int detachedPipePair(int* pair);
+@noThrow bool detachedSeal(int descriptor);
+@noThrow int detachedDuplicate(int descriptor);
+@noThrow int detachedFile(const char* path, bool input);
 @noThrow uint64_t detachedLimit();
 @noThrow int detachedDescriptors(struct DetachedDescriptor* entries, int bytes);
 @noThrow bool detachedCloseRange(uint32_t first, uint32_t last);
@@ -51,6 +54,59 @@ struct DetachedInventory {
 @noThrow intptr_t read(int descriptor, void* target, size_t length);
 @noThrow intptr_t write(int descriptor, const void* source, size_t length);
 @noThrow void detachedExit(int status);
+
+// A parent may have closed a standard stream. Move both redirections
+// and report descriptors out of the range overwritten by the child's dup2.
+@noThrow
+struct DetachedStream detachedRelocate(int descriptor) {
+	struct DetachedStream stream = {};
+	if (descriptor < 0) {
+		stream.error = detachedStreamError();
+	} else if (descriptor > 2) {
+		stream.handle = (uintptr_t)descriptor;
+	} else {
+		int moved = detachedDuplicate(descriptor);
+		if (moved < 0) { stream.error = detachedStreamError(); }
+		else { stream.handle = (uintptr_t)moved; }
+		close(descriptor);
+	}
+	return stream;
+}
+
+@noThrow
+struct DetachedStream detachedOpen(const char* path, bool input) {
+	return detachedRelocate(detachedFile(path, input));
+}
+
+// A leaked report writer would keep the parent waiting past exec.
+// Publish the pair only after both ends are sealed and relocated.
+@noThrow
+int detachedPipe(struct DetachedPipe* reports) {
+	int pair[2];
+	if (detachedPipePair(pair) != 0) { return detachedStreamError(); }
+	Span<int> descriptors = Span(pair);
+	int readEnd = descriptors.getOr((size_t)0, -1);
+	int writeEnd = descriptors.getOr((size_t)1, -1);
+	if (!detachedSeal(readEnd) || !detachedSeal(writeEnd)) {
+		int error = detachedStreamError();
+		close(readEnd);
+		close(writeEnd);
+		return error;
+	}
+	struct DetachedStream reader = detachedRelocate(readEnd);
+	if (reader.error != 0) {
+		close(writeEnd);
+		return reader.error;
+	}
+	struct DetachedStream writer = detachedRelocate(writeEnd);
+	if (writer.error != 0) {
+		close((int)reader.handle);
+		return writer.error;
+	}
+	reports->reader = (int)reader.handle;
+	reports->writer = (int)writer.handle;
+	return 0;
+}
 
 @noThrow
 bool detachedKeep(const char* entry, Span<char*> unset, Span<char*> overrides) {
@@ -209,14 +265,8 @@ int detachedCollect(int reader) {
 @noThrow
 int detachedStart(struct DetachedLaunch* launch) {
 	struct DetachedPipe reports = {};
-	reports.reader = -1;
-	reports.writer = -1;
-	if (detachedPipe(&reports) != 0) {
-		int error = detachedStreamError();
-		if (reports.reader >= 0) { close(reports.reader); }
-		if (reports.writer >= 0) { close(reports.writer); }
-		return detachedFail(DETACHED_START, error);
-	}
+	int pipeError = detachedPipe(&reports);
+	if (pipeError != 0) { return detachedFail(DETACHED_START, pipeError); }
 	struct DetachedInventory inventory = detachedInventory();
 	int intermediate = detachedFork();
 	if (intermediate == 0) { detachedChild(launch, &reports, &inventory); }

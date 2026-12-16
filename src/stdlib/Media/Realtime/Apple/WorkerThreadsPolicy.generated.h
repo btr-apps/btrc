@@ -3,14 +3,15 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <limits.h>
+#include <stdatomic.h>
 
 #ifndef BTRC_FWD_BtrcRealtimePlatform
 #define BTRC_FWD_BtrcRealtimePlatform
 typedef struct BtrcRealtimePlatform BtrcRealtimePlatform;
 #endif
-#ifndef BTRC_FWD_WorkerThreadStart
-#define BTRC_FWD_WorkerThreadStart
-typedef struct WorkerThreadStart WorkerThreadStart;
+#ifndef BTRC_FWD_WorkerLayout
+#define BTRC_FWD_WorkerLayout
+typedef struct WorkerLayout WorkerLayout;
 #endif
 #ifndef BTRC_FWD_WorkerPriority
 #define BTRC_FWD_WorkerPriority
@@ -23,6 +24,10 @@ typedef struct WorkerSleep WorkerSleep;
 #ifndef BTRC_FWD_WorkerThreads
 #define BTRC_FWD_WorkerThreads
 typedef struct WorkerThreads WorkerThreads;
+#endif
+#ifndef BTRC_FWD_AppleMember
+#define BTRC_FWD_AppleMember
+typedef struct AppleMember AppleMember;
 #endif
 #ifndef BTRC_FWD_AppleGroups
 #define BTRC_FWD_AppleGroups
@@ -42,6 +47,14 @@ typedef struct btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 btrc_ZQ
 #endif
 
 enum {
+    WorkerThreadsPolicy___btrc_atomic_lock_free_btrc_Atomic_void_p1 = (1 / (ATOMIC_POINTER_LOCK_FREE == 2))
+};
+
+enum {
+    WorkerThreadsPolicy___btrc_atomic_lock_free_btrc_ZQgb12_41746f6d6963k1t32_b16_75696e7433325f74p0n0o0a0q0k0 = (1 / (_Generic((uint32_t)0, unsigned int: ATOMIC_INT_LOCK_FREE, unsigned long: ATOMIC_LONG_LOCK_FREE, unsigned long long: ATOMIC_LLONG_LOCK_FREE, default: 0) == 2))
+};
+
+enum {
     WORKER_THREADS = 64,
     WORKER_BROADCAST = 0,
     WORKER_FUTEX = 0,
@@ -54,6 +67,11 @@ enum {
     APPLE_DEVICE = 1,
     APPLE_INTERVAL = 2
 };
+
+#ifndef BTRC_DECL___btrc_fn_ZQfk2t23_b8_766f6964p1n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0
+#define BTRC_DECL___btrc_fn_ZQfk2t23_b8_766f6964p1n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0
+typedef void* (*__btrc_fn_ZQfk2t23_b8_766f6964p1n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0)(void*);
+#endif
 
 #ifndef BTRC_DECL_btrc_Span_void_p1
 #define BTRC_DECL_btrc_Span_void_p1
@@ -71,6 +89,11 @@ struct btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 {
 };
 #endif
 
+struct WorkerLayout {
+    size_t header;
+    size_t stride;
+};
+
 struct WorkerPriority {
     int value;
     bool valid;
@@ -87,8 +110,20 @@ struct WorkerThreads {
     uint64_t live;
 };
 
+struct AppleMember {
+    void* token;
+    void* joined;
+    _Atomic(void*)* pin;
+    uint32_t generation;
+};
+
 struct AppleGroups {
+    _Atomic(void*)* current;
+    _Atomic(uint32_t)* generation;
+    AppleMember caller;
     int workers;
+    int kind;
+    uint64_t periodTicks;
     int count;
     void* retired[64];
 };
@@ -99,24 +134,31 @@ struct AppleSchedule {
 };
 
 static inline WorkerSleep workerSleepTime(long long duration);
-static inline void workerThreadSleep(long long duration);
-static inline BtrcRealtimePlatform* workerThreadStorage(int workers, size_t header, size_t stride);
-static inline WorkerThreads workerThreads(int workers, long long period);
-static inline int workerThreadStart(WorkerThreads* threads, BtrcRealtimePlatform* platform, int index, WorkerThreadStart* start);
-static inline void workerThreadJoin(WorkerThreads* threads, BtrcRealtimePlatform* platform, int index);
+void btrcRealtimePlatformSleep(long long duration);
+void btrcRealtimePlatformClose(BtrcRealtimePlatform* platform);
+BtrcRealtimePlatform* btrcRealtimePlatformOpen(int workers, long long period);
+int btrcRealtimePlatformStart(BtrcRealtimePlatform* platform, int index, __btrc_fn_ZQfk2t23_b8_766f6964p1n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0 entry, void* argument);
+void btrcRealtimePlatformJoin(BtrcRealtimePlatform* platform, int index);
 static inline void workerThreadWake(BtrcRealtimePlatform* platform, void* word, int requested, int workers, int mode);
+static inline void appleInit(BtrcRealtimePlatform* platform, AppleGroups* groups);
 static inline uint64_t appleTicks(long long duration, uint32_t numerator, uint32_t denominator);
 static inline long long applePeriod(long long requested);
 static inline AppleSchedule appleSchedule(long long requested, uint32_t numerator, uint32_t denominator);
-static inline int appleCores(void);
-static inline uint32_t appleRefresh(BtrcRealtimePlatform* platform, int index, uint32_t previous);
+int btrcRealtimePlatformPerformanceCores(void);
+static inline void appleLeave(AppleMember* member);
+static inline bool appleJoin(AppleMember* member, void* group);
+void btrcRealtimePlatformWorkerIdle(BtrcRealtimePlatform* platform, int index);
 static inline bool appleBorrowed(btrc_Span_void_p1 pins, void* group);
 static inline void applePublish(BtrcRealtimePlatform* platform, AppleGroups* groups, void* next, int kind);
-static inline void appleClear(BtrcRealtimePlatform* platform, AppleGroups* groups);
+void btrcRealtimePlatformClearWorkgroup(BtrcRealtimePlatform* platform);
 static inline uint32_t appleDuplexIn(btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 inventory);
 static inline uint32_t appleDuplex(void);
-static inline int appleDevice(BtrcRealtimePlatform* platform, AppleGroups* groups, const char* uid);
-static inline int appleInterval(BtrcRealtimePlatform* platform, AppleGroups* groups);
+int btrcRealtimePlatformUseDevice(BtrcRealtimePlatform* platform, const char* uid);
+int btrcRealtimePlatformUseInterval(BtrcRealtimePlatform* platform);
+void btrcRealtimePlatformWorkerEnd(BtrcRealtimePlatform* platform, int index);
+int btrcRealtimePlatformWorkgroupKind(BtrcRealtimePlatform* platform);
+void btrcRealtimePlatformPeriodBegin(BtrcRealtimePlatform* platform, long long now);
+void btrcRealtimePlatformPeriodEnd(BtrcRealtimePlatform* platform, long long now);
 
 static inline WorkerSleep workerSleepTime(long long duration) {
     if (duration < 0LL) {
@@ -127,7 +169,7 @@ static inline WorkerSleep workerSleepTime(long long duration) {
     return time;
 }
 
-static inline void workerThreadSleep(long long duration) {
+void btrcRealtimePlatformSleep(long long duration) {
     WorkerSleep left = workerSleepTime(duration);
     while ((left.seconds > 0LL) || (left.nanoseconds > 0)) {
         WorkerSleep __btrc_call_result_1;
@@ -137,19 +179,39 @@ static inline void workerThreadSleep(long long duration) {
     return;
 }
 
-static inline BtrcRealtimePlatform* workerThreadStorage(int workers, size_t header, size_t stride) {
-    if (((workers < 0) || (workers > WORKER_THREADS)) || (stride > (((~((size_t)0)) - header) >> ((size_t)6)))) {
+void btrcRealtimePlatformClose(BtrcRealtimePlatform* platform) {
+    if (platform == NULL) {
+        return;
+    }
+    (void)(wtDispose(platform));
+    (void)(free(platform));
+    return;
+}
+
+BtrcRealtimePlatform* btrcRealtimePlatformOpen(int workers, long long period) {
+    WorkerLayout layout = wtLayout();
+    if (((workers < 0) || (workers > WORKER_THREADS)) || (layout.stride > (((~((size_t)0)) - layout.header) >> ((size_t)6)))) {
         return NULL;
     }
-    return ((BtrcRealtimePlatform*)calloc(((size_t)1), (header + (((size_t)workers) * stride))));
+    size_t bytes = (layout.header + (((size_t)workers) * layout.stride));
+    BtrcRealtimePlatform* platform = ((BtrcRealtimePlatform*)calloc(((size_t)1), bytes));
+    if (platform == NULL) {
+        return NULL;
+    }
+    WorkerThreads* threads = wtRoster(platform);
+    (void)((threads->capacity = workers));
+    (void)((threads->period = period));
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = wtPrepare(platform)));
+    if (__btrc_call_result_1 == 0) {
+        (void)(btrcRealtimePlatformClose(platform));
+        return NULL;
+    }
+    return platform;
 }
 
-static inline WorkerThreads workerThreads(int workers, long long period) {
-    WorkerThreads threads = (WorkerThreads){.capacity = workers, .period = period, .live = ((uint64_t)0)};
-    return threads;
-}
-
-static inline int workerThreadStart(WorkerThreads* threads, BtrcRealtimePlatform* platform, int index, WorkerThreadStart* start) {
+int btrcRealtimePlatformStart(BtrcRealtimePlatform* platform, int index, __btrc_fn_ZQfk2t23_b8_766f6964p1n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0 entry, void* argument) {
+    WorkerThreads* threads = wtRoster(platform);
     if ((index < 1) || (index > threads->capacity)) {
         return (-1);
     }
@@ -159,7 +221,7 @@ static inline int workerThreadStart(WorkerThreads* threads, BtrcRealtimePlatform
     __btrc_cond_value_1 = (!(!((threads->live & bit) != ((uint64_t)0))));
     if (!__btrc_cond_value_1) {
         int __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = wtCreate(platform, slot, start)));
+        (void)((__btrc_call_result_2 = wtCreate(platform, slot, entry, argument)));
         __btrc_cond_value_1 = (!(!(__btrc_call_result_2 != 0)));
     }
     if (__btrc_cond_value_1) {
@@ -172,7 +234,8 @@ static inline int workerThreadStart(WorkerThreads* threads, BtrcRealtimePlatform
     return 0;
 }
 
-static inline void workerThreadJoin(WorkerThreads* threads, BtrcRealtimePlatform* platform, int index) {
+void btrcRealtimePlatformJoin(BtrcRealtimePlatform* platform, int index) {
+    WorkerThreads* threads = wtRoster(platform);
     if ((index < 1) || (index > threads->capacity)) {
         return;
     }
@@ -202,6 +265,26 @@ static inline void workerThreadWake(BtrcRealtimePlatform* platform, void* word, 
         int i = 0;
         for (; (i < count); ((void)(i++))) {
             (void)(wtWake(platform, word, 1));
+        }
+    }
+    return;
+}
+
+static inline void appleInit(BtrcRealtimePlatform* platform, AppleGroups* groups) {
+    AppleGroups* __btrc_call_operand_1;
+    int __btrc_call_result_2;
+    (void)((__btrc_call_operand_1 = groups));
+    WorkerThreads* __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = wtRoster(platform)));
+    (void)((__btrc_call_result_2 = (__btrc_call_operand_1->workers = __btrc_call_result_3->capacity)));
+    (void)(__btrc_call_result_2);
+    (void)(atomic_init((&groups->current[0]), ((void*)NULL)));
+    (void)(atomic_init((&groups->generation[0]), ((uint32_t)0)));
+    {
+        int i = 0;
+        for (; (i < groups->workers); ((void)(i++))) {
+            AppleMember* member = awBind(platform, i);
+            (void)(atomic_init((&member->pin[0]), ((void*)NULL)));
         }
     }
     return;
@@ -240,7 +323,7 @@ static inline AppleSchedule appleSchedule(long long requested, uint32_t numerato
     return schedule;
 }
 
-static inline int appleCores(void) {
+int btrcRealtimePlatformPerformanceCores(void) {
     int count = awCpuCount("hw.perflevel0.physicalcpu");
     if (count <= 0) {
         int __btrc_call_result_1;
@@ -250,35 +333,56 @@ static inline int appleCores(void) {
     return ((count > 0) ? count : 1);
 }
 
-static inline uint32_t appleRefresh(BtrcRealtimePlatform* platform, int index, uint32_t previous) {
-    uint32_t generation = awGeneration(platform);
-    if (generation == previous) {
-        return previous;
+static inline void appleLeave(AppleMember* member) {
+    if (member->joined == NULL) {
+        return;
     }
-    (void)(awLeave(platform, index));
-    void* group = awCurrent(platform);
-    if (group == NULL) {
-        return generation;
+    (void)(os_workgroup_leave(member->joined, member->token));
+    if (member->pin != NULL) {
+        (void)(awRelease(member->joined));
     }
-    (void)(awProtect(platform, index, group));
-    void* __btrc_call_operand_1;
-    void* __btrc_call_operand_2;
-    bool __btrc_call_result_3;
-    (void)((__btrc_call_operand_1 = awCurrent(platform)));
-    (void)((__btrc_call_operand_2 = group));
-    (void)((__btrc_call_result_3 = (((const void*)__btrc_call_operand_1) != ((const void*)__btrc_call_operand_2))));
-    if (__btrc_call_result_3) {
-        (void)(awProtect(platform, index, NULL));
-        return previous;
+    (void)((member->joined = NULL));
+    return;
+}
+
+static inline bool appleJoin(AppleMember* member, void* group) {
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = os_workgroup_join(group, member->token)));
+    if (__btrc_call_result_1 != 0) {
+        return false;
     }
-    (void)(awRetain(group));
-    (void)(awProtect(platform, index, NULL));
-    int __btrc_call_result_4;
-    (void)((__btrc_call_result_4 = awJoin(platform, index, group)));
-    if (__btrc_call_result_4 == 0) {
-        (void)(awRelease(group));
+    (void)((member->joined = group));
+    return true;
+}
+
+void btrcRealtimePlatformWorkerIdle(BtrcRealtimePlatform* platform, int index) {
+    AppleMember* member = awMember(platform, (index - 1));
+    AppleGroups* groups = awGroups(platform);
+    uint32_t generation = atomic_load_explicit((&groups->generation[0]), memory_order_acquire);
+    if (generation == member->generation) {
+        return;
     }
-    return generation;
+    (void)(appleLeave(member));
+    void* group = atomic_load_explicit((&groups->current[0]), memory_order_seq_cst);
+    if (group != NULL) {
+        (void)(atomic_store_explicit((&member->pin[0]), group, memory_order_seq_cst));
+        void* __btrc_call_operand_1;
+        void* __btrc_call_operand_2;
+        bool __btrc_call_result_3;
+        if ((__btrc_call_operand_1 = atomic_load_explicit((&groups->current[0]), memory_order_seq_cst)), (__btrc_call_operand_2 = group), (__btrc_call_result_3 = (((const void*)__btrc_call_operand_1) != ((const void*)__btrc_call_operand_2))), __btrc_call_result_3) {
+            (void)(atomic_store_explicit((&member->pin[0]), ((void*)NULL), memory_order_seq_cst));
+            return;
+        }
+        (void)(awRetain(group));
+        (void)(atomic_store_explicit((&member->pin[0]), ((void*)NULL), memory_order_seq_cst));
+        bool __btrc_call_result_4;
+        (void)((__btrc_call_result_4 = appleJoin(member, group)));
+        if (!__btrc_call_result_4) {
+            (void)(awRelease(group));
+        }
+    }
+    (void)((member->generation = generation));
+    return;
 }
 
 static inline bool appleBorrowed(btrc_Span_void_p1 pins, void* group) {
@@ -300,40 +404,40 @@ static inline bool appleBorrowed(btrc_Span_void_p1 pins, void* group) {
 }
 
 static inline void applePublish(BtrcRealtimePlatform* platform, AppleGroups* groups, void* next, int kind) {
-    void* old = awExchange(platform, next);
-    (void)(awPublish(platform, ((next == NULL) ? APPLE_NO_GROUP : kind)));
+    void* old = atomic_exchange_explicit((&groups->current[0]), next, memory_order_seq_cst);
+    (void)((groups->kind = ((next == NULL) ? APPLE_NO_GROUP : kind)));
+    (void)(atomic_fetch_add_explicit((&groups->generation[0]), ((uint32_t)1), memory_order_acq_rel));
     void* pins[64];
+    btrc_Span_void_p1 held = (btrc_Span_void_p1){.data = pins, .length = ((size_t)groups->workers)};
+    btrc_Span_void_p1 retired = (btrc_Span_void_p1){.data = groups->retired, .length = ((size_t)WORKER_THREADS)};
     {
-        int i = 0;
-        for (; (i < groups->workers); ((void)(i++))) {
-            void** __btrc_call_operand_1;
-            int __btrc_call_operand_2;
-            void* __btrc_call_result_5;
-            void** __btrc_storage_receiver_3;
-            int __btrc_storage_index_4;
-            (void)((__btrc_call_operand_1 = pins));
-            (void)((__btrc_call_operand_2 = i));
-            (void)((__btrc_storage_receiver_3 = __btrc_call_operand_1));
-            (void)((__btrc_storage_index_4 = __btrc_call_operand_2));
-            void* __btrc_call_result_6;
-            (void)((__btrc_call_result_6 = awProtected(platform, i)));
-            (void)((__btrc_call_result_5 = (__btrc_storage_receiver_3[__btrc_storage_index_4] = __btrc_call_result_6)));
-            (void)(__btrc_call_result_5);
+        size_t i = ((size_t)0);
+        for (; (i < held.length); ((void)(i++))) {
+            AppleMember* member = awMember(platform, ((int)i));
+            btrc_Span_void_p1 __btrc_call_operand_1;
+            size_t __btrc_call_operand_2;
+            void* __btrc_call_operand_3;
+            bool __btrc_call_result_6;
+            btrc_Span_void_p1 __btrc_span_4;
+            size_t __btrc_span_index_5;
+            (void)(((__btrc_call_operand_1 = held), (__btrc_call_operand_2 = i), (__btrc_call_operand_3 = atomic_load_explicit((&member->pin[0]), memory_order_seq_cst)), (__btrc_call_result_6 = ((__btrc_span_4 = __btrc_call_operand_1), (__btrc_span_index_5 = __btrc_call_operand_2), (((__btrc_span_4.data != NULL) && (__btrc_span_index_5 < __btrc_span_4.length)) ? ((__btrc_span_4.data[__btrc_span_index_5] = __btrc_call_operand_3), true) : false))), __btrc_call_result_6));
         }
     }
-    btrc_Span_void_p1 held = (btrc_Span_void_p1){.data = pins, .length = ((size_t)groups->workers)};
     int kept = 0;
     bool duplicate = false;
     {
         int i = 0;
         for (; (i < groups->count); ((void)(i++))) {
-            void* candidate = groups->retired[i];
-            bool __btrc_call_result_9;
-            (void)((__btrc_call_result_9 = appleBorrowed(held, candidate)));
-            if (__btrc_call_result_9) {
-                void** __btrc_storage_receiver_7;
-                int __btrc_storage_index_8;
-                (void)(((__btrc_storage_receiver_7 = groups->retired), (__btrc_storage_index_8 = kept), (__btrc_storage_receiver_7[__btrc_storage_index_8] = candidate)));
+            btrc_Span_void_p1 __btrc_span_7;
+            uint64_t __btrc_span_index_8;
+            void* __btrc_span_fallback_9;
+            void* candidate = ((__btrc_span_7 = retired), (__btrc_span_index_8 = ((size_t)i)), (__btrc_span_fallback_9 = NULL), (((__btrc_span_7.data != NULL) && (__btrc_span_index_8 < __btrc_span_7.length)) ? __btrc_span_7.data[__btrc_span_index_8] : __btrc_span_fallback_9));
+            bool __btrc_call_result_12;
+            (void)((__btrc_call_result_12 = appleBorrowed(held, candidate)));
+            if (__btrc_call_result_12) {
+                btrc_Span_void_p1 __btrc_span_10;
+                size_t __btrc_span_index_11;
+                (void)(((__btrc_span_10 = retired), (__btrc_span_index_11 = ((size_t)kept)), (((__btrc_span_10.data != NULL) && (__btrc_span_index_11 < __btrc_span_10.length)) ? ((__btrc_span_10.data[__btrc_span_index_11] = candidate), true) : false)));
                 (void)((kept++));
                 if (((const void*)candidate) == ((const void*)old)) {
                     (void)((duplicate = true));
@@ -344,17 +448,17 @@ static inline void applePublish(BtrcRealtimePlatform* platform, AppleGroups* gro
         }
     }
     if (old != NULL) {
-        bool __btrc_cond_value_12;
-        __btrc_cond_value_12 = (!(!(!duplicate)));
-        if (__btrc_cond_value_12) {
-            bool __btrc_call_result_13;
-            (void)((__btrc_call_result_13 = appleBorrowed(held, old)));
-            __btrc_cond_value_12 = (!(!__btrc_call_result_13));
+        bool __btrc_cond_value_15;
+        __btrc_cond_value_15 = (!(!(!duplicate)));
+        if (__btrc_cond_value_15) {
+            bool __btrc_call_result_16;
+            (void)((__btrc_call_result_16 = appleBorrowed(held, old)));
+            __btrc_cond_value_15 = (!(!__btrc_call_result_16));
         }
-        if (__btrc_cond_value_12) {
-            void** __btrc_storage_receiver_10;
-            int __btrc_storage_index_11;
-            (void)(((__btrc_storage_receiver_10 = groups->retired), (__btrc_storage_index_11 = kept), (__btrc_storage_receiver_10[__btrc_storage_index_11] = old)));
+        if (__btrc_cond_value_15) {
+            btrc_Span_void_p1 __btrc_span_13;
+            size_t __btrc_span_index_14;
+            (void)(((__btrc_span_13 = retired), (__btrc_span_index_14 = ((size_t)kept)), (((__btrc_span_13.data != NULL) && (__btrc_span_index_14 < __btrc_span_13.length)) ? ((__btrc_span_13.data[__btrc_span_index_14] = old), true) : false)));
             (void)((kept++));
         } else {
             (void)(awRelease(old));
@@ -364,11 +468,10 @@ static inline void applePublish(BtrcRealtimePlatform* platform, AppleGroups* gro
     return;
 }
 
-static inline void appleClear(BtrcRealtimePlatform* platform, AppleGroups* groups) {
-    (void)(awLeave(platform, (-1)));
-    void* __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = awCurrent(platform)));
-    if ((__btrc_call_result_1 != NULL) || (groups->count != 0)) {
+void btrcRealtimePlatformClearWorkgroup(BtrcRealtimePlatform* platform) {
+    AppleGroups* groups = awGroups(platform);
+    (void)(appleLeave((&groups->caller)));
+    if ((atomic_load_explicit((&groups->current[0]), memory_order_seq_cst) != NULL) || (groups->count != 0)) {
         (void)(applePublish(platform, groups, NULL, APPLE_NO_GROUP));
     }
     return;
@@ -408,39 +511,87 @@ static inline uint32_t appleDuplex(void) {
     return found;
 }
 
-static inline int appleDevice(BtrcRealtimePlatform* platform, AppleGroups* groups, const char* uid) {
+int btrcRealtimePlatformUseDevice(BtrcRealtimePlatform* platform, const char* uid) {
+    AppleGroups* groups = awGroups(platform);
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = awSupportsDevices()));
+    if (__btrc_call_result_1 == 0) {
+        return 0;
+    }
     uint32_t device = appleDuplex();
     if (((((unsigned int)device) == ((unsigned int)0U)) && (uid != NULL)) && (((int)uid[0]) != ((int)0))) {
-        uint32_t __btrc_call_result_1;
-        (void)((__btrc_call_result_1 = awFindDevice(uid)));
-        (void)((device = __btrc_call_result_1));
-    }
-    if (((unsigned int)device) == ((unsigned int)0U)) {
         uint32_t __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = awDefaultDevice()));
+        (void)((__btrc_call_result_2 = awFindDevice(uid)));
         (void)((device = __btrc_call_result_2));
     }
-    void* __btrc_cond_value_3;
     if (((unsigned int)device) == ((unsigned int)0U)) {
-        __btrc_cond_value_3 = NULL;
-    } else {
-        void* __btrc_call_result_4;
-        (void)((__btrc_call_result_4 = awDeviceGroup(device)));
-        __btrc_cond_value_3 = __btrc_call_result_4;
+        uint32_t __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = awDefaultDevice()));
+        (void)((device = __btrc_call_result_3));
     }
-    void* group = __btrc_cond_value_3;
-    (void)(awLeave(platform, (-1)));
+    void* __btrc_cond_value_4;
+    if (((unsigned int)device) == ((unsigned int)0U)) {
+        __btrc_cond_value_4 = NULL;
+    } else {
+        void* __btrc_call_result_5;
+        (void)((__btrc_call_result_5 = awDeviceGroup(device)));
+        __btrc_cond_value_4 = __btrc_call_result_5;
+    }
+    void* group = __btrc_cond_value_4;
+    (void)(appleLeave((&groups->caller)));
     (void)(applePublish(platform, groups, group, APPLE_DEVICE));
     return ((group != NULL) ? 1 : 0);
 }
 
-static inline int appleInterval(BtrcRealtimePlatform* platform, AppleGroups* groups) {
+int btrcRealtimePlatformUseInterval(BtrcRealtimePlatform* platform) {
+    AppleGroups* groups = awGroups(platform);
     void* interval = awNewInterval();
     if (interval == NULL) {
         return 0;
     }
-    (void)(awLeave(platform, (-1)));
+    (void)(appleLeave((&groups->caller)));
     (void)(applePublish(platform, groups, interval, APPLE_INTERVAL));
-    (void)(awJoin(platform, (-1), interval));
+    (void)(appleJoin((&groups->caller), interval));
     return 1;
+}
+
+void btrcRealtimePlatformWorkerEnd(BtrcRealtimePlatform* platform, int index) {
+    AppleMember* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = awMember(platform, (index - 1))));
+    (void)(appleLeave(__btrc_call_result_1));
+    return;
+}
+
+int btrcRealtimePlatformWorkgroupKind(BtrcRealtimePlatform* platform) {
+    AppleGroups* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = awGroups(platform)));
+    return __btrc_call_result_1->kind;
+}
+
+void btrcRealtimePlatformPeriodBegin(BtrcRealtimePlatform* platform, long long now) {
+    (void)(now);
+    AppleGroups* groups = awGroups(platform);
+    if ((groups->kind != APPLE_INTERVAL) || (groups->periodTicks == ((uint64_t)0))) {
+        return;
+    }
+    void* group = atomic_load_explicit((&groups->current[0]), memory_order_seq_cst);
+    if (group == NULL) {
+        return;
+    }
+    uint64_t start = mach_absolute_time();
+    (void)(awStart(group, start, (start + groups->periodTicks)));
+    return;
+}
+
+void btrcRealtimePlatformPeriodEnd(BtrcRealtimePlatform* platform, long long now) {
+    (void)(now);
+    AppleGroups* groups = awGroups(platform);
+    if (groups->kind != APPLE_INTERVAL) {
+        return;
+    }
+    void* group = atomic_load_explicit((&groups->current[0]), memory_order_seq_cst);
+    if (group != NULL) {
+        (void)(awFinish(group));
+    }
+    return;
 }

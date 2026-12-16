@@ -69,6 +69,9 @@ struct AndroidStream {
 @noThrow int strncmp(const char* a, const char* b, size_t count);
 @noThrow int btrcAudioAppend(void* devices, const struct BtrcAudioDeviceRow* row);
 @noThrow int btrcAAudioAvailable();
+@noThrow void* dlopen(const char* path, int flags);
+@noThrow int dlclose(void* library);
+@noThrow bool aaBind(void* library);
 @noThrow int btrcAudioAndroidCanRecord();
 @noThrow bool btrcAAudioPush(void* rows);
 @noThrow void btrcAAudioPop(void* rows);
@@ -113,6 +116,18 @@ struct AndroidStream {
 @noThrow int aaState(void* device);
 @noThrow int aaWait(void* device, int state, uint64_t timeout);
 @noThrow int aaCloseDevice(void* device);
+
+// The successful binding stays live for every future stream. A missing
+// symbol must not expose a partial table to another caller of pthread_once.
+@noThrow
+int aaLoad(int apiLevel, int flags) {
+	if (apiLevel < 26) { return -26; }
+	void* library = dlopen("libaaudio.so", flags);
+	if (library == null) { return AA_UNAVAILABLE; }
+	if (aaBind(library)) { return AA_OK; }
+	dlclose(library);
+	return AA_UNAVAILABLE;
+}
 
 @noThrow
 int audioStatus(int result) {
@@ -175,22 +190,25 @@ struct AndroidRoute aaProbeIdle(bool input, int id) {
 @noThrow
 struct AndroidRoute aaProbe(struct AndroidCache* cache, bool input, int id) {
 	aaLock();
-	int i = 0;
-	while (i < cache->count && (cache->entries[i].id != id || cache->entries[i].input != input)) { i++; }
-	struct AndroidRoute route = {};
-	if (cache->streams == 0U) {
-		route = aaProbeIdle(input, id);
-		if (i < 514) {
-			cache->entries[i].input = input;
-			cache->entries[i].id = id;
-			cache->entries[i].route = route;
-			if (i == cache->count) { cache->count++; }
+	Span<struct AndroidObservation> entries = Span(cache->entries);
+	struct AndroidObservation observation = {};
+	observation.input = input;
+	observation.id = id;
+	size_t index = (size_t)0;
+	while (index < (size_t)cache->count && index < entries.length) {
+		struct AndroidObservation item = entries.getOr(index, observation);
+		if (item.id == id && item.input == input) {
+			observation = item;
+			break;
 		}
-	} else if (i < cache->count) {
-		route = cache->entries[i].route;
+		index++;
+	}
+	if (cache->streams == 0U) {
+		observation.route = aaProbeIdle(input, id);
+		if (entries.trySet(index, observation) && index == (size_t)cache->count) { cache->count++; }
 	}
 	aaUnlock();
-	return route;
+	return observation.route;
 }
 
 @noThrow
@@ -226,10 +244,12 @@ int aaRates(void* rows, void* device, struct BtrcAudioDeviceRow* row) {
 	if (list == null) { return AA_UNAVAILABLE; }
 	// AudioDeviceInfo uses an empty array for arbitrary rates.
 	const int standard[10] = {8000, 11025, 16000, 22050, 24000, 32000, 44100, 48000, 88200, 96000};
-	int total = count == 0 ? 10 : count;
-	for (int i = 0; i < total && row->rateCount < 64; i++) {
+	Span<const int> fallback = Span(standard);
+	Span<int> rates = Span(row->rates);
+	int total = count == 0 ? (int)fallback.length : count;
+	for (int i = 0; i < total && (size_t)row->rateCount < rates.length; i++) {
 		int rate = 0;
-		if (count == 0) { rate = standard[i]; }
+		if (count == 0) { rate = fallback.getOr((size_t)i, 0); }
 		else if (!btrcAAudioValue(rows, list, i, &rate)) { return AA_UNAVAILABLE; }
 		if (duplexRate(rate)) { row->rateCount = duplexIncludeRate(row->rates, row->rateCount, rate); }
 	}
@@ -247,7 +267,7 @@ int aaDescribe(struct AndroidCache* cache, void* rows, int index, void* devices,
 	if (!input && !output) { return AA_OK; }
 	struct BtrcAudioDeviceRow row = {};
 	aaDeviceId(id, row.id);
-	if (!btrcAAudioTitle(rows, device, row.name)) { memcpy(row.name, row.id, (size_t)512); }
+	if (!btrcAAudioTitle(rows, device, row.name)) { memcpy(row.name, row.id, sizeof(row.name)); }
 	row.defaultInput = input && preferredInput.id == id ? 1 : 0;
 	row.defaultOutput = output && preferredOutput.id == id ? 1 : 0;
 	struct AndroidRoute route = {};

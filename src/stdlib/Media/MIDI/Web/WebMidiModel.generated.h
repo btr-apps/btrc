@@ -3,10 +3,28 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <limits.h>
+#include <string.h>
 
+#ifndef BTRC_FWD_ModelSend
+#define BTRC_FWD_ModelSend
 typedef struct ModelSend ModelSend;
+#endif
+#ifndef BTRC_FWD_ModelPort
+#define BTRC_FWD_ModelPort
 typedef struct ModelPort ModelPort;
+#endif
+#ifndef BTRC_FWD_WebMidiModel
+#define BTRC_FWD_WebMidiModel
 typedef struct WebMidiModel WebMidiModel;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+typedef struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0;
+#endif
 
 enum {
     MODEL_PORTS = 8,
@@ -20,6 +38,22 @@ enum {
     MODEL_CLOSED = 7,
     MODEL_FAILED = 8
 };
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 {
+    unsigned char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 {
+    const unsigned char* data;
+    size_t length;
+};
+#endif
 
 struct ModelSend {
     unsigned char bytes[8192];
@@ -49,6 +83,7 @@ struct WebMidiModel {
     int snapshotCount;
 };
 
+static inline void modelReset(WebMidiModel* model);
 static inline ModelPort* modelPort(WebMidiModel* model, const char* id);
 static inline int modelAdd(WebMidiModel* model, const char* id, const char* name, const char* maker, int input);
 static inline int modelRemove(WebMidiModel* model, const char* id);
@@ -61,6 +96,15 @@ static inline int modelText(WebMidiModel* model, int index, int field, char* tex
 static inline int modelOpen(WebMidiModel* model, const char* id, int input, int handle);
 static inline void modelClose(WebMidiModel* model, int handle, int input);
 static inline int modelSend(WebMidiModel* model, int handle, const unsigned char* bytes, int length);
+static inline bool WebMidiModel___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 dst, btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 src);
+static inline btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 WebMidiModel___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 span, size_t offset, size_t count, bool* ok);
+static inline btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 WebMidiModel___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 span, size_t offset, size_t count, bool* ok);
+
+static inline void modelReset(WebMidiModel* model) {
+    (void)(memset(model, 0, sizeof(WebMidiModel)));
+    (void)((model->answer = MODEL_GRANTED));
+    (void)((model->sysex = 1));
+}
 
 static inline ModelPort* modelPort(WebMidiModel* model, const char* id) {
     {
@@ -117,15 +161,29 @@ static inline int modelReceive(WebMidiModel* model, const char* id, const unsign
     if (((port == NULL) || (port->input == 0)) || (port->handle == 0)) {
         return 0;
     }
-    int at = 0;
-    while (at < length) {
-        int piece = (((length - at) < capacity) ? (length - at) : capacity);
-        (void)(memcpy(scratch, (bytes + at), ((size_t)piece)));
-        (void)(btrcWebMidiDeliverFromJs(port->handle, piece, milliseconds));
-        int __btrc_update_old_1;
-        int __btrc_update_rhs_2;
-        int __btrc_update_new_3;
-        (void)(((__btrc_update_old_1 = at), (__btrc_update_rhs_2 = piece), (__btrc_update_new_3 = (__btrc_update_old_1 + __btrc_update_rhs_2)), (at = __btrc_update_new_3), __btrc_update_new_3));
+    if ((((length <= 0) || (bytes == NULL)) || (scratch == NULL)) || (capacity <= 0)) {
+        return 0;
+    }
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 source = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0){.data = bytes, .length = ((size_t)length)};
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 buffer = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = scratch, .length = ((size_t)capacity)};
+    size_t at = ((size_t)0);
+    while (at < source.length) {
+        size_t remaining = (source.length - at);
+        size_t piece = ((remaining < buffer.length) ? remaining : buffer.length);
+        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_call_operand_1;
+        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 __btrc_call_operand_2;
+        bool __btrc_call_result_3;
+        (void)((__btrc_call_operand_1 = WebMidiModel___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(buffer, ((size_t)0), piece, NULL)));
+        (void)((__btrc_call_operand_2 = WebMidiModel___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0(source, at, piece, NULL)));
+        (void)((__btrc_call_result_3 = WebMidiModel___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(__btrc_call_operand_1, __btrc_call_operand_2)));
+        if (!__btrc_call_result_3) {
+            return 0;
+        }
+        (void)(btrcWebMidiDeliverFromJs(port->handle, ((int)piece), milliseconds));
+        size_t __btrc_update_old_4;
+        size_t __btrc_update_rhs_5;
+        size_t __btrc_update_new_6;
+        (void)(((__btrc_update_old_4 = at), (__btrc_update_rhs_5 = piece), (__btrc_update_new_6 = (__btrc_update_old_4 + __btrc_update_rhs_5)), (at = __btrc_update_new_6), __btrc_update_new_6));
     }
     return 1;
 }
@@ -137,8 +195,24 @@ static inline int modelSent(WebMidiModel* model, const char* id, unsigned char* 
     }
     ModelSend* sent = (&port->sent[port->first]);
     int length = ((sent->length < size) ? sent->length : size);
-    if (length > 0) {
-        (void)(memcpy(bytes, sent->bytes, ((size_t)length)));
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_call_operand_1;
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 __btrc_call_operand_2;
+    bool __btrc_call_result_3;
+    bool __btrc_cond_value_4;
+    __btrc_cond_value_4 = (!(!(length > 0)));
+    if (__btrc_cond_value_4) {
+        bool __btrc_cond_value_5;
+        __btrc_cond_value_5 = (!(!(bytes == NULL)));
+        if (!__btrc_cond_value_5) {
+            (void)((__btrc_call_operand_1 = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = bytes, .length = ((size_t)size)}));
+            (void)((__btrc_call_operand_2 = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0){.data = sent->bytes, .length = ((size_t)length)}));
+            (void)((__btrc_call_result_3 = WebMidiModel___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(__btrc_call_operand_1, __btrc_call_operand_2)));
+            __btrc_cond_value_5 = (!(!(!__btrc_call_result_3)));
+        }
+        __btrc_cond_value_4 = (!(!__btrc_cond_value_5));
+    }
+    if (__btrc_cond_value_4) {
+        return (-1);
     }
     (void)((port->first = ((port->first + 1) & (MODEL_SENDS - 1))));
     (void)((port->count--));
@@ -234,6 +308,9 @@ static inline int modelSend(WebMidiModel* model, int handle, const unsigned char
             if (((port->present == 0) || (port->input != 0)) || (port->handle != handle)) {
                 continue;
             }
+            if ((length > 0) && (bytes == NULL)) {
+                return MODEL_FAILED;
+            }
             if (((length > 0) && (((int)bytes[0]) == ((int)0xF0))) && (model->sysex == 0)) {
                 return MODEL_DENIED;
             }
@@ -241,8 +318,19 @@ static inline int modelSend(WebMidiModel* model, int handle, const unsigned char
                 return MODEL_FAILED;
             }
             ModelSend* sent = (&port->sent[((port->first + port->count) & (MODEL_SENDS - 1))]);
-            if (length > 0) {
-                (void)(memcpy(sent->bytes, bytes, ((size_t)length)));
+            btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_call_operand_1;
+            btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 __btrc_call_operand_2;
+            bool __btrc_call_result_3;
+            bool __btrc_cond_value_4;
+            __btrc_cond_value_4 = (!(!(length > 0)));
+            if (__btrc_cond_value_4) {
+                (void)((__btrc_call_operand_1 = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = sent->bytes, .length = ((size_t)8192)}));
+                (void)((__btrc_call_operand_2 = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0){.data = bytes, .length = ((size_t)length)}));
+                (void)((__btrc_call_result_3 = WebMidiModel___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(__btrc_call_operand_1, __btrc_call_operand_2)));
+                __btrc_cond_value_4 = (!(!(!__btrc_call_result_3)));
+            }
+            if (__btrc_cond_value_4) {
+                return MODEL_FAILED;
             }
             (void)((sent->length = length));
             (void)((port->count++));
@@ -250,4 +338,44 @@ static inline int modelSend(WebMidiModel* model, int handle, const unsigned char
         }
     }
     return MODEL_CLOSED;
+}
+
+static inline bool WebMidiModel___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 dst, btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 src) {
+    if ((((dst.data == NULL) && (dst.length != 0)) || ((src.data == NULL) && (src.length != 0))) || (src.length > dst.length)) {
+        return false;
+    }
+    if (src.length == 0) {
+        return true;
+    }
+    if (src.length > (((size_t)(-1)) / sizeof(unsigned char))) {
+        return false;
+    }
+    (void)(memmove(dst.data, src.data, (src.length * sizeof(unsigned char))));
+    return true;
+}
+
+static inline btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 WebMidiModel___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 span, size_t offset, size_t count, bool* ok) {
+    if ((((span.data == NULL) && (span.length != 0)) || (offset > span.length)) || (count > (span.length - offset))) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = count};
+}
+
+static inline btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 WebMidiModel___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 span, size_t offset, size_t count, bool* ok) {
+    if ((((span.data == NULL) && (span.length != 0)) || (offset > span.length)) || (count > (span.length - offset))) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = count};
 }

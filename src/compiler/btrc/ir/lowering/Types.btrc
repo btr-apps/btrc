@@ -9,6 +9,7 @@ import ../../generated/gpu/Tables.btrc;
 import ../../syntax/Identity.btrc;
 import ../../syntax/Types.btrc;
 import ../Model.btrc;
+import ../AbiHeader.btrc;
 import ../gpu/Catalog.btrc;
 import ../../analyzer/Reachability.btrc;
 
@@ -542,7 +543,9 @@ class CTypeLowerer {
 		IREnumDef proof = IREnumDef("");
 		proof.isPrivate = true;
 		proof.atomicPayload = spelling;
-		IRNode macro = IRNode.variable("ATOMIC_" + family + "_LOCK_FREE");
+		IRNode macro = family == "uint32_t" || family == "uint64_t"
+			? IRNode.literal(AbiHeader.fixedAtomicLockFree(family))
+			: IRNode.variable("ATOMIC_" + family + "_LOCK_FREE");
 		IRNode always = IRNode.binary(macro, "==", IRNode.literal("2"));
 		proof.values.push(IREnumValue("__btrc_atomic_lock_free_" + name, IRNode.binary(IRNode.literal("1"), "/", always)));
 		return proof;

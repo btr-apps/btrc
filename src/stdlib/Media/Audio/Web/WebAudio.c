@@ -229,14 +229,11 @@ const char *btrcWebAudioWorkletSource(void) { return (const char *)&worklet; }
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 
-EMSCRIPTEN_KEEPALIVE float *btrcWebAudioInputScratchPtr(int slot) {
-    return webScratch(slot, true);
+EMSCRIPTEN_KEEPALIVE int btrcWebAudioRefillForJs(int slot, int write, int read) {
+    return webRefillBlocks(webLookup(&registry, slot), write, read);
 }
-EMSCRIPTEN_KEEPALIVE float *btrcWebAudioOutputScratchPtr(int slot) {
-    return webScratch(slot, false);
-}
-EMSCRIPTEN_KEEPALIVE int btrcWebAudioRenderForJs(int slot, int frames, double seconds, unsigned flags) {
-    return webDriveScratch(webLookup(&registry, slot), frames, seconds, flags);
+EMSCRIPTEN_KEEPALIVE int btrcWebAudioRenderForJs(int slot, double seconds, int captured, int overruns, int underruns) {
+    return webDriveScratch(webLookup(&registry, slot), seconds, captured, overruns, underruns);
 }
 EMSCRIPTEN_KEEPALIVE void btrcWebAudioReportFaultFromJs(int slot, int code) {
     webReport(webLookup(&registry, slot), code);
@@ -263,7 +260,7 @@ EM_JS(int, btrcWebAudioJsInputSupported, (void), {
             typeof navigator.mediaDevices.getUserMedia === "function") ? 1 : 0;
 });
 
-EM_JS(int, btrcWebAudioJsStartSession, (int slot, int inputs, int outputs, int rate, int blockFrames, int ringFrames, int targetLead, int intervalMs, int chunks, int controlBytes, int inputOffset, int totalBytes, const char *workletSrcPtr), {
+EM_JS(int, btrcWebAudioJsStartSession, (int slot, int inputs, int outputs, int rate, int blockFrames, int ringFrames, float *inPtr, float *outPtr, int intervalMs, int chunks, int controlBytes, int inputOffset, int totalBytes, const char *workletSrcPtr), {
     var Ctor = typeof AudioContext !== "undefined" ? AudioContext
         : (typeof webkitAudioContext !== "undefined" ? webkitAudioContext : null);
     if (!Ctor)
@@ -329,62 +326,39 @@ EM_JS(int, btrcWebAudioJsStartSession, (int slot, int inputs, int outputs, int r
                 return;
             if (ctx.state === "suspended" && typeof ctx.resume === "function")
                 ctx.resume().catch(function() {});
-            var outPtr = Module._btrcWebAudioOutputScratchPtr(slot);
-            if (!outPtr)
-                return;
-            var inPtr = inputs > 0 ? Module._btrcWebAudioInputScratchPtr(slot) : 0;
-
-            if (state.mode === "sab") {
-                var mask = state.ringFrames - 1;
-                var w = Atomics.load(state.ctrl, 0);
-                var r = Atomics.load(state.ctrl, 1);
-                var queued = (w - r) & mask;
-                var free = (r - w - 1) & mask;
-                while (queued < targetLead && free >= blockFrames && state.active) {
-                    var flags = 0;
-                    var u = Atomics.exchange(state.ctrl, 2, 0);
-                    if (u > 0) flags |= 2;
-                    if (inputs > 0 && state.inRing && inPtr) {
-                        var inW = Atomics.load(state.ctrl, 4);
-                        var inR = Atomics.load(state.ctrl, 5);
-                        var inAvail = (inW - inR) & mask;
-                        var ov = Atomics.exchange(state.ctrl, 6, 0);
-                        if (ov > 0 || inAvail < blockFrames) flags |= 1;
-                        var inBase = inPtr >>> 2;
-                        var copyIn = inAvail < blockFrames ? inAvail : blockFrames;
-                        for (var f = 0; f < copyIn; f++) {
-                            var srcOff = ((inR + f) & mask) * inputs;
-                            for (var c = 0; c < inputs; c++)
-                                HEAPF32[inBase + f * inputs + c] = state.inRing[srcOff + c];
-                        }
-                        if (copyIn < blockFrames)
-                            HEAPF32.fill(0, inBase + copyIn * inputs, inBase + blockFrames * inputs);
-                        if (copyIn > 0)
-                            Atomics.store(state.ctrl, 5, (inR + copyIn) & mask);
+            var ctrl = state.ctrl;
+            var mask = ringFrames - 1;
+            var w = ctrl ? Atomics.load(ctrl, 0) : 0;
+            var blocks = ctrl ? Module._btrcWebAudioRefillForJs(slot, w, Atomics.load(ctrl, 1)) : state.pool.length;
+            var inBase = inPtr >>> 2, outBase = outPtr >>> 2;
+            while (blocks-- > 0 && state.active) {
+                var underruns = ctrl ? Atomics.exchange(ctrl, 2, 0) : state.underruns;
+                state.underruns = 0;
+                var copied = 0, overruns = 0;
+                if (state.inRing) {
+                    var inW = Atomics.load(ctrl, 4), inR = Atomics.load(ctrl, 5);
+                    overruns = Atomics.exchange(ctrl, 6, 0);
+                    copied = Math.min(blockFrames, (inW - inR) & mask);
+                    for (var f = 0; f < copied; f++) {
+                        var src = ((inR + f) & mask) * inputs;
+                        for (var c = 0; c < inputs; c++)
+                            HEAPF32[inBase + f * inputs + c] = state.inRing[src + c];
                     }
-                    if (!Module._btrcWebAudioRenderForJs(slot, blockFrames, ctx.currentTime || 0, flags))
-                        break;
-                    var outBase = outPtr >>> 2;
-                    for (var f2 = 0; f2 < blockFrames; f2++) {
-                        var dstOff = ((w + f2) & mask) * outputs;
-                        for (var c2 = 0; c2 < outputs; c2++)
-                            state.outRing[dstOff + c2] = HEAPF32[outBase + f2 * outputs + c2];
+                    if (copied) Atomics.store(ctrl, 5, (inR + copied) & mask);
+                }
+                if (!Module._btrcWebAudioRenderForJs(slot, ctx.currentTime || 0, copied, overruns, underruns) || !state.active)
+                    break;
+                if (ctrl) {
+                    for (var frame = 0; frame < blockFrames; frame++) {
+                        var dst = ((w + frame) & mask) * outputs;
+                        for (var ch = 0; ch < outputs; ch++)
+                            state.outRing[dst + ch] = HEAPF32[outBase + frame * outputs + ch];
                     }
                     w = (w + blockFrames) & mask;
-                    Atomics.store(state.ctrl, 0, w);
-                    queued += blockFrames;
-                    free -= blockFrames;
-                }
-            } else {
-                while (state.pool.length > 0 && state.active) {
-                    var flags2 = state.underruns > 0 ? 2 : 0;
-                    state.underruns = 0;
-                    if (inputs > 0) flags2 |= 1;
-                    if (!Module._btrcWebAudioRenderForJs(slot, blockFrames, ctx.currentTime || 0, flags2))
-                        break;
+                    Atomics.store(ctrl, 0, w);
+                } else {
                     var chunk = state.pool.pop();
-                    var src = outPtr >>> 2;
-                    for (var i = 0; i < chunk.length; i++) chunk[i] = HEAPF32[src + i];
+                    for (var i = 0; i < chunk.length; i++) chunk[i] = HEAPF32[outBase + i];
                     state.post.pcm = chunk;
                     state.transfer[0] = chunk.buffer;
                     state.node.port.postMessage(state.post, state.transfer);
@@ -492,7 +466,7 @@ EM_JS(void, btrcWebAudioJsStopSession, (int slot), {
 static int webStartWorklet(const BtrcWebAudioSession *session, const WebWorklet *plan) {
 #ifdef __EMSCRIPTEN__
     return btrcWebAudioJsStartSession(session->slot, session->inputs, session->outputs, session->rate,
-                                      session->frames, plan->ringFrames, plan->targetLead, plan->intervalMs,
+                                      session->frames, plan->ringFrames, session->input, session->output, plan->intervalMs,
                                       plan->chunks, plan->controlBytes, plan->inputOffset, plan->totalBytes,
                                       btrcWebAudioWorkletSource());
 #else

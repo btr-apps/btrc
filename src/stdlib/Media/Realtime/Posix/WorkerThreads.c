@@ -55,6 +55,11 @@
 #endif
 #include <stdbool.h>
 
+static inline bool pxMobile(void);
+static inline int *pxThreadIds(BtrcRealtimePlatform *platform);
+struct PosixHints;
+static inline struct PosixHints *pxHints(BtrcRealtimePlatform *platform);
+static inline void *pxOpenHints(BtrcRealtimePlatform *platform, int workers);
 static inline int pxSetFifo(int priority);
 static inline int pxAllowed(void);
 struct WorkerPriority;
@@ -65,9 +70,15 @@ static inline long long pxFrequency(int cpu);
 static inline int pxNap(int nanoseconds);
 static inline int pxRealtime(void);
 
+struct WorkerLayout;
+struct WorkerThreads;
+static inline struct WorkerLayout wtLayout(void);
+static inline struct WorkerThreads *wtRoster(BtrcRealtimePlatform *platform);
+static inline int wtPrepare(BtrcRealtimePlatform *platform);
+static inline void wtDispose(BtrcRealtimePlatform *platform);
 struct WorkerSleep;
 static inline struct WorkerSleep wtNap(struct WorkerSleep duration);
-static inline int wtCreate(BtrcRealtimePlatform *platform, int slot, struct WorkerThreadStart *start);
+static inline int wtCreate(BtrcRealtimePlatform *platform, int slot, void *(*entry)(void *), void *argument);
 static inline void wtJoin(BtrcRealtimePlatform *platform, int slot);
 static inline void wtWake(BtrcRealtimePlatform *platform, void *word, int count);
 
@@ -76,16 +87,14 @@ static inline void wtWake(BtrcRealtimePlatform *platform, void *word, int count)
 _Static_assert(WORKER_THREADS == BTRC_REALTIME_MAX_WORKERS, "worker slot capacity");
 
 #if defined(__ANDROID__)
-#define BTRC_WORKER_ANDROID true
+static inline bool pxMobile(void) { return true; }
 #else
-#define BTRC_WORKER_ANDROID false
+static inline bool pxMobile(void) { return false; }
 #endif
 
 #if defined(__ANDROID__)
 typedef void *(*HintManagerGet)(void);
 typedef void *(*HintSessionCreate)(void *manager, const int32_t *threadIds, size_t count, int64_t targetNanoseconds);
-typedef int (*HintSessionReport)(void *session, int64_t actualNanoseconds);
-typedef void (*HintSessionClose)(void *session);
 #endif
 
 struct BtrcRealtimePlatform {
@@ -95,9 +104,7 @@ struct BtrcRealtimePlatform {
 #if defined(__ANDROID__)
     void *hintLibrary;
     _Atomic(void *) hintSession;
-    HintSessionReport report;
-    HintSessionClose closeSession;
-    long long periodStart;
+    PosixHints hints;
     _Atomic long long unreported;
 #endif
     pthread_t threads[];
@@ -122,8 +129,6 @@ static inline WorkerSleep wtNap(WorkerSleep duration) {
     }
     return (WorkerSleep){0};
 }
-
-void btrcRealtimePlatformSleep(long long nanoseconds) { workerThreadSleep(nanoseconds); }
 
 static int currentThreadId(void) { return (int)syscall(SYS_gettid); }
 
@@ -240,7 +245,7 @@ int btrcRealtimeDemoteCurrentThread(void) {
 
 int btrcRealtimePlatformPromoteCurrent(long long periodNanoseconds) {
     (void)periodNanoseconds;
-    return posixPromote(&driver, currentThreadId(), BTRC_WORKER_ANDROID,
+    return posixPromote(&driver, currentThreadId(), pxMobile(),
                         sched_get_priority_min(SCHED_FIFO), sched_get_priority_max(SCHED_FIFO));
 }
 
@@ -259,53 +264,44 @@ int btrcRealtimePlatformPerformanceCores(void) {
     return posixCores((int)sysconf(_SC_NPROCESSORS_ONLN));
 }
 
-BtrcRealtimePlatform *btrcRealtimePlatformOpen(int workers, long long periodNanoseconds) {
+static inline WorkerLayout wtLayout(void) {
+    return (WorkerLayout){sizeof(BtrcRealtimePlatform), sizeof(pthread_t)};
+}
+
+static inline WorkerThreads *wtRoster(BtrcRealtimePlatform *platform) { return &platform->roster; }
+
+static inline int wtPrepare(BtrcRealtimePlatform *platform) {
 #if !defined(__ANDROID__)
+    (void)platform;
     guardCpuLimit();
+#else
+    posixInitHints(&platform->hints, &platform->hintSession, &platform->unreported);
 #endif
-    BtrcRealtimePlatform *platform = workerThreadStorage(workers, sizeof *platform, sizeof(pthread_t));
-    if (platform == NULL) { return NULL; }
-#if defined(__ANDROID__)
-    atomic_init(&platform->hintSession, NULL);
-    atomic_init(&platform->unreported, 0LL);
-#endif
-    platform->roster = workerThreads(workers, periodNanoseconds);
-    return platform;
+    return 1;
 }
 
-void btrcRealtimePlatformClose(BtrcRealtimePlatform *platform) {
-    if (platform == NULL) { return; }
+static inline void wtDispose(BtrcRealtimePlatform *platform) {
 #if defined(__ANDROID__)
-    void *session = atomic_load_explicit(&platform->hintSession, memory_order_acquire);
-    if (session != NULL) { platform->closeSession(session); }
+    posixCloseHints(&platform->hints);
     if (platform->hintLibrary != NULL) { dlclose(platform->hintLibrary); }
+#else
+    (void)platform;
 #endif
-    free(platform);
 }
 
-static inline int wtCreate(BtrcRealtimePlatform *platform, int slot, struct WorkerThreadStart *start) {
-    return pthread_create(&platform->threads[slot], NULL, start->entry, start->argument);
+static inline int wtCreate(BtrcRealtimePlatform *platform, int slot, void *(*entry)(void *), void *argument) {
+    return pthread_create(&platform->threads[slot], NULL, entry, argument);
 }
 
 static inline void wtJoin(BtrcRealtimePlatform *platform, int slot) {
     pthread_join(platform->threads[slot], NULL);
 }
 
-int btrcRealtimePlatformStart(BtrcRealtimePlatform *platform, int index, void *(*entry)(void *), void *argument) {
-    struct WorkerThreadStart start = {entry, argument};
-    return workerThreadStart(&platform->roster, platform, index, &start);
-}
-
-void btrcRealtimePlatformJoin(BtrcRealtimePlatform *platform, int index) {
-    workerThreadJoin(&platform->roster, platform, index);
-}
-
 int btrcRealtimePlatformWorkerBegin(BtrcRealtimePlatform *platform, int index) {
     char name[16];
     snprintf(name, sizeof name, "btrc-rt-%d", index);
     pthread_setname_np(pthread_self(), name);
-    platform->threadIds[index - 1] = currentThreadId();
-    return posixPromote(NULL, platform->threadIds[index - 1], BTRC_WORKER_ANDROID,
+    return posixBegin(platform, index, currentThreadId(),
                         sched_get_priority_min(SCHED_FIFO), sched_get_priority_max(SCHED_FIFO));
 }
 
@@ -314,12 +310,21 @@ void btrcRealtimePlatformWorkerEnd(BtrcRealtimePlatform *platform, int index) {
     (void)index;
 }
 
-void btrcRealtimePlatformAfterStart(BtrcRealtimePlatform *platform, int workers, int *promoted) {
+static inline int *pxThreadIds(BtrcRealtimePlatform *platform) { return platform->threadIds; }
+
+static inline PosixHints *pxHints(BtrcRealtimePlatform *platform) {
 #if defined(__ANDROID__)
-    (void)promoted;
-    if (!posixHintEnabled(workers, platform->roster.period)) { return; }
+    return &platform->hints;
+#else
+    (void)platform;
+    return NULL;
+#endif
+}
+
+static inline void *pxOpenHints(BtrcRealtimePlatform *platform, int workers) {
+#if defined(__ANDROID__)
     platform->hintLibrary = dlopen("libandroid.so", RTLD_NOW | RTLD_LOCAL);
-    if (platform->hintLibrary == NULL) { return; }
+    if (platform->hintLibrary == NULL) { return NULL; }
     /* dlsym returns an object pointer; ISO C has no cast from it to a function
      * pointer, so the bits are copied. */
     void *symbols[4] = {
@@ -328,34 +333,19 @@ void btrcRealtimePlatformAfterStart(BtrcRealtimePlatform *platform, int workers,
         dlsym(platform->hintLibrary, "APerformanceHint_reportActualWorkDuration"),
         dlsym(platform->hintLibrary, "APerformanceHint_closeSession"),
     };
-    if (symbols[0] == NULL || symbols[1] == NULL || symbols[2] == NULL || symbols[3] == NULL) { return; }
+    if (symbols[0] == NULL || symbols[1] == NULL || symbols[2] == NULL || symbols[3] == NULL) { return NULL; }
     HintManagerGet getManager;
     HintSessionCreate createSession;
     memcpy(&getManager, &symbols[0], sizeof getManager);
     memcpy(&createSession, &symbols[1], sizeof createSession);
-    memcpy(&platform->report, &symbols[2], sizeof platform->report);
-    memcpy(&platform->closeSession, &symbols[3], sizeof platform->closeSession);
+    memcpy(&platform->hints.report, &symbols[2], sizeof platform->hints.report);
+    memcpy(&platform->hints.closeSession, &symbols[3], sizeof platform->hints.closeSession);
     void *manager = getManager();
-    if (manager != NULL) {
-        void *session = createSession(manager, platform->threadIds, (size_t)workers, (int64_t)platform->roster.period);
-        /* Worker one may already be idle. Publish the report function with the session. */
-        atomic_store_explicit(&platform->hintSession, session, memory_order_release);
-    }
-#else
-    posixGrant(platform->threadIds, workers, promoted);
-#endif
-}
-
-void btrcRealtimePlatformWorkerIdle(BtrcRealtimePlatform *platform, int index) {
-#if defined(__ANDROID__)
-    if (index != 1) { return; }
-    void *session = atomic_load_explicit(&platform->hintSession, memory_order_acquire);
-    if (session == NULL) { return; }
-    long long duration = atomic_exchange_explicit(&platform->unreported, 0LL, memory_order_acquire);
-    if (duration > 0) { platform->report(session, (int64_t)duration); }
+    return manager ? createSession(manager, platform->threadIds, (size_t)workers, (int64_t)platform->roster.period) : NULL;
 #else
     (void)platform;
-    (void)index;
+    (void)workers;
+    return NULL;
 #endif
 }
 
@@ -424,25 +414,4 @@ void btrcRealtimePlatformClearWorkgroup(BtrcRealtimePlatform *platform) { (void)
 int btrcRealtimePlatformWorkgroupKind(BtrcRealtimePlatform *platform) {
     (void)platform;
     return BTRC_REALTIME_WORKGROUP_NONE;
-}
-
-void btrcRealtimePlatformPeriodBegin(BtrcRealtimePlatform *platform, long long now) {
-#if defined(__ANDROID__)
-    platform->periodStart = now;
-#else
-    (void)platform;
-    (void)now;
-#endif
-}
-
-void btrcRealtimePlatformPeriodEnd(BtrcRealtimePlatform *platform, long long now) {
-#if defined(__ANDROID__)
-    if (atomic_load_explicit(&platform->hintSession, memory_order_acquire) != NULL) {
-        long long duration = posixDuration(platform->periodStart, now);
-        if (duration > 0) { atomic_store_explicit(&platform->unreported, duration, memory_order_release); }
-    }
-#else
-    (void)platform;
-    (void)now;
-#endif
 }

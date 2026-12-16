@@ -1,0 +1,98 @@
+//! Nodes stay in display order. A nonzero parent names a previously
+//! inserted submenu by its one-based row number.
+
+@noThrow void* malloc(size_t bytes);
+@noThrow void* calloc(size_t count, size_t bytes);
+@noThrow void* realloc(void* address, size_t bytes);
+@noThrow void free(void* address);
+@noThrow size_t strlen(const char* text);
+@noThrow void btrcShimMenuDismiss(struct BtrcShimMenu* menu);
+
+@noThrow
+struct BtrcShimMenu* btrcShimMenuCreate(int token, bool bar) {
+	struct BtrcShimMenu* menu = (struct BtrcShimMenu*)calloc((size_t)1, sizeof(struct BtrcShimMenu));
+	if (menu != null) {
+		menu->token = token;
+		menu->bar = bar;
+	}
+	return menu;
+}
+
+@noThrow
+bool menuReserve(struct BtrcShimMenu* menu) {
+	if (menu->count < menu->capacity) { return true; }
+	unsigned int capacity = menu->capacity == 0 ? 8U : (unsigned int)menu->capacity * 2U;
+	if (capacity > (~0U >> 1U) || (size_t)capacity > ~(size_t)0 / sizeof(struct BtrcShimMenuItem)) {
+		return false;
+	}
+	size_t bytes = (size_t)capacity * sizeof(struct BtrcShimMenuItem);
+	void* items = realloc(menu->items, bytes);
+	if (items == null) { return false; }
+	menu->items = (struct BtrcShimMenuItem*)items;
+	menu->capacity = (int)capacity;
+	return true;
+}
+
+// Each row owns its three terminated strings together. The pointers
+// stay valid when the array of rows grows.
+@noThrow
+bool menuText(struct BtrcShimMenuItem* row, const char* title, const char* key, const char* shortcut) {
+	if (title == null) { title = ""; }
+	if (key == null) { key = ""; }
+	if (shortcut == null) { shortcut = ""; }
+	size_t labelBytes = strlen(title) + (size_t)1;
+	size_t keyBytes = strlen(key) + (size_t)1;
+	size_t shortcutBytes = strlen(shortcut) + (size_t)1;
+	if (keyBytes > ~(size_t)0 - labelBytes) { return false; }
+	size_t prefix = labelBytes + keyBytes;
+	if (shortcutBytes > ~(size_t)0 - prefix) { return false; }
+	size_t total = prefix + shortcutBytes;
+	char* text = (char*)malloc(total);
+	if (text == null) { return false; }
+	if (!Span(text, labelBytes).copyFrom(Span(title, labelBytes))
+			|| !Span(text + labelBytes, keyBytes).copyFrom(Span(key, keyBytes))
+			|| !Span(text + prefix, shortcutBytes).copyFrom(Span(shortcut, shortcutBytes))) {
+		free(text);
+		return false;
+	}
+	row->title = text;
+	row->key = text + labelBytes;
+	row->shortcut = text + prefix;
+	return true;
+}
+
+@noThrow
+int btrcShimMenuAdd(struct BtrcShimMenu* menu, int parent, int kind, int id, const char* title,
+		bool enabled, bool checked, const char* key, unsigned int modifiers, const char* shortcut) {
+	if (menu == null || parent < 0 || parent > menu->count
+			|| kind < BTRC_MENU_ACTION || kind > BTRC_MENU_STANDARD_EDIT) { return 0; }
+	if (parent != 0) {
+		struct BtrcShimMenuItem owner;
+		if (!Span(menu->items, (size_t)menu->count).tryGet((size_t)(parent - 1), &owner)
+				|| owner.kind != BTRC_MENU_SUBMENU) { return 0; }
+	}
+	if (!menuReserve(menu)) { return 0; }
+	struct BtrcShimMenuItem row = {};
+	row.parent = parent;
+	row.kind = kind;
+	row.id = id;
+	row.enabled = enabled;
+	row.checked = checked;
+	row.modifiers = modifiers;
+	if (!menuText(&row, title, key, shortcut)) { return 0; }
+	if (!Span(menu->items, (size_t)menu->capacity).trySet((size_t)menu->count, row)) {
+		free(row.title);
+		return 0;
+	}
+	menu->count++;
+	return menu->count;
+}
+
+@noThrow
+void btrcShimMenuDestroy(struct BtrcShimMenu* menu) {
+	if (menu == null) { return; }
+	btrcShimMenuDismiss(menu);
+	for row in Span(menu->items, (size_t)menu->count) { free(row.title); }
+	free(menu->items);
+	free(menu);
+}

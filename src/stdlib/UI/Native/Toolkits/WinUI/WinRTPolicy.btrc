@@ -9,7 +9,7 @@
 @noThrow void say(char* reason, size_t size, const char* text, const char* detail, int code);
 @noThrow const char* interfaceName(int index);
 @noThrow const char* requiredMethod(int method);
-@noThrow int btrcRtInterfaceOf(int method);
+
 struct BtrcRtScan;
 enum { RT_INVALID_NAME = -1, RT_SEARCH_INSTALLED = 0, RT_TYPE_FOUND = 1 };
 @noThrow int systemType(struct BtrcRtScan* scan, const char* full);
@@ -20,9 +20,96 @@ enum { RT_INVALID_NAME = -1, RT_SEARCH_INSTALLED = 0, RT_TYPE_FOUND = 1 };
 @noThrow void closeType(struct BtrcRtScan* scan);
 @noThrow void missingMethod(int index, int method, char* reason, size_t size);
 @noThrow bool btrcRtResolve(const char* prefix, char* reason, size_t size);
-@noThrow void* btrcRtBoxText(const char* text);
-@noThrow int btrcRtGetText(void* object, int method, char** text);
+
 @noThrow void btrcRtRelease(void* object);
+
+@noThrow void* malloc(size_t size);
+@noThrow int rtWideLength(const char* text, uint16_t* output, int capacity);
+@noThrow int rtBytes(const uint16_t* text, int length, char* output, int capacity);
+@noThrow void* btrcRtWide(const uint16_t* text);
+@noThrow void btrcRtDrop(void* text);
+
+// Windows represents an empty HSTRING with a null handle. Borrow a stack
+// buffer for short conversions. WindowsCreateString copies the UTF-16 units.
+@noThrow
+void* rtString(const char* text) {
+	if (text == null || text[0] == 0) { return null; }
+	int length = rtWideLength(text, null, 0);
+	if (length <= 0) { return null; }
+	uint16_t local[128];
+	uint16_t* wide = &local[0];
+	if ((size_t)length > sizeof(local) / sizeof(uint16_t)) {
+		wide = (uint16_t*)malloc((size_t)length * sizeof(uint16_t));
+		if (wide == null) { return null; }
+	}
+	void* result = null;
+	if (rtWideLength(text, wide, length) == length) { result = btrcRtWide(wide); }
+	if (wide != &local[0]) { free(wide); }
+	return result;
+}
+
+// HSTRING lengths are explicit and may include embedded zeros.
+@noThrow
+char* rtNarrow(const uint16_t* text, uint32_t length) {
+	if (length > 0x7fffffffu) { return null; }
+	int bytes = length == 0u ? 0 : rtBytes(text, (int)length, null, 0);
+	if (length > 0u && bytes <= 0) { return null; }
+	size_t capacity = (size_t)bytes + (size_t)1;
+	char* output = (char*)malloc(capacity);
+	if (output == null) { return null; }
+	if (bytes > 0 && rtBytes(text, (int)length, output, bytes) != bytes) {
+		free(output);
+		return null;
+	}
+	Span<char> buffer = Span(output, capacity);
+	buffer.trySet((size_t)bytes, (char)0);
+	return output;
+}
+
+@noThrow void* rtDispenser();
+@noThrow void* rtFindFirst(const uint16_t* pattern, void* data);
+@noThrow const uint16_t* rtFileName(void* data);
+@noThrow int FindNextFileW(void* search, void* data);
+@noThrow int FindClose(void* search);
+@noThrow bool rtOpenScope(void* dispenser, const uint16_t* path, int index);
+@noThrow size_t wcslen(const uint16_t* text);
+
+// Keep the module directory intact and replace only the final component.
+// Leave room for a terminator even for a full-length Win32 path.
+@noThrow
+bool rtLeaf(Span<uint16_t> path, size_t start, Span<const uint16_t> leaf) {
+	if (start >= path.length || leaf.length >= path.length - start) { return false; }
+	for unit in leaf {
+		path.trySet(start, unit);
+		start++;
+	}
+	return path.trySet(start, (uint16_t)0);
+}
+
+@noThrow
+int rtCollectScopes(uint16_t* path, size_t capacity, size_t length, void* data, int limit) {
+	if (length == (size_t)0 || length >= capacity) { return 0; }
+	Span<uint16_t> buffer = Span(path, capacity);
+	size_t start = length;
+	while (start > (size_t)0 && buffer.getOr(start - (size_t)1, (uint16_t)0) != 92) { start--; }
+	uint16_t pattern[7] = {'*', '.', 'w', 'i', 'n', 'm', 'd'};
+	if (start == (size_t)0 || !rtLeaf(buffer, start, Span(pattern))) { return 0; }
+	void* dispenser = rtDispenser();
+	if (dispenser == null) { return 0; }
+	int count = 0;
+	void* search = rtFindFirst(path, data);
+	if (search != null) {
+		do {
+			const uint16_t* name = rtFileName(data);
+			if (rtLeaf(buffer, start, Span(name, wcslen(name))) && rtOpenScope(dispenser, path, count)) {
+				count++;
+			}
+		} while (count < limit && FindNextFileW(search, data) != 0);
+		FindClose(search);
+	}
+	btrcRtRelease(dispenser);
+	return count;
+}
 
 // The first two bytes are the custom attribute prolog. The next 16 bytes
 // already use the native little-endian IID layout.
@@ -58,6 +145,39 @@ struct RtMetadata {
 	int next[BTRC_RT_METHOD_COUNT];
 	int slots[BTRC_RT_METHOD_COUNT];
 };
+
+@noThrow struct RtMetadata* rtCatalog();
+@noThrow int rtMethodOwner(int method);
+
+@noThrow
+bool rtResolved(int index) {
+	if (index < 0 || index >= BTRC_RT_INTERFACE_COUNT) { return false; }
+	return rtCatalog()->resolved[index];
+}
+
+@noThrow
+int btrcRtInterfaceOf(int method) {
+	return method >= 0 && method < BTRC_RT_METHOD_COUNT ? rtMethodOwner(method) : -1;
+}
+
+@noThrow
+int btrcRtSlotOf(int method) {
+	if (method < 0 || method >= BTRC_RT_METHOD_COUNT) { return 0; }
+	return rtCatalog()->slots[method];
+}
+
+@noThrow
+bool btrcRtHas(int method) {
+	return btrcRtSlotOf(method) != 0;
+}
+
+@noThrow void* btrcRtAs(void* object, int index);
+
+@noThrow
+void* owner(void* object, int method) {
+	if (object == null || !btrcRtHas(method)) { return null; }
+	return btrcRtAs(object, btrcRtInterfaceOf(method));
+}
 
 // Group methods by interface once. Prepending in reverse order keeps the
 // first missing method deterministic even when declarations interleave.
@@ -265,6 +385,71 @@ bool typedObjectHandler(const char* argsClass, const void* args, void* type) {
 	return true;
 }
 
+@noThrow void* btrcRtFactory(const uint16_t* name, int index);
+@noThrow long rtCompose(void* factory, int method, void* outer, void** inner, void** instance);
+@noThrow long rtSetString(void* receiver, int method, void* text);
+@noThrow long rtGetString(void* receiver, int method, void** text);
+@noThrow char* btrcRtNarrow(void* text);
+@noThrow void* propertyValues();
+@noThrow void* rtBoxString(void* statics, void* text);
+@noThrow long rtNoInterface();
+@noThrow long rtOutOfMemory();
+
+@noThrow
+void* btrcRtComposeWith(const uint16_t* name, int index, int method, void* outer, void** inner) {
+	if (!btrcRtHas(method) || btrcRtInterfaceOf(method) != index) { return null; }
+	void* factory = btrcRtFactory(name, index);
+	if (factory == null) { return null; }
+	void* instance = null;
+	void* nested = null;
+	long made = rtCompose(factory, method, outer, &nested, &instance);
+	btrcRtRelease(factory);
+	if (made < 0) { return null; }
+	if (inner != null) { *inner = nested; }
+	else { btrcRtRelease(nested); }
+	return instance;
+}
+
+@noThrow
+void* btrcRtCompose(const uint16_t* name, int index, int method) {
+	return btrcRtComposeWith(name, index, method, null, null);
+}
+
+@noThrow
+long btrcRtSetText(void* object, int method, const char* utf8) {
+	void* text = rtString(utf8);
+	if (text == null && utf8 != null && utf8[0] != 0) { return rtOutOfMemory(); }
+	void* receiver = owner(object, method);
+	long result = receiver == null ? rtNoInterface() : rtSetString(receiver, method, text);
+	btrcRtRelease(receiver);
+	btrcRtDrop(text);
+	return result;
+}
+
+@noThrow
+long btrcRtGetText(void* object, int method, char** value) {
+	*value = null;
+	void* receiver = owner(object, method);
+	if (receiver == null) { return rtNoInterface(); }
+	void* text = null;
+	long result = rtGetString(receiver, method, &text);
+	btrcRtRelease(receiver);
+	if (result >= 0) { *value = btrcRtNarrow(text); }
+	btrcRtDrop(text);
+	return result;
+}
+
+@noThrow
+void* btrcRtBoxText(const char* utf8) {
+	void* statics = propertyValues();
+	if (statics == null) { return null; }
+	void* text = rtString(utf8);
+	if (text == null && utf8 != null && utf8[0] != 0) { return null; }
+	void* boxed = rtBoxString(statics, text);
+	btrcRtDrop(text);
+	return boxed;
+}
+
 @noThrow
 bool checkRuntime(const void* objectHandler, char* reason, size_t size) {
 	uint8_t derived[16];
@@ -277,10 +462,10 @@ bool checkRuntime(const void* objectHandler, char* reason, size_t size) {
 	void* boxed = btrcRtBoxText("btrc");
 	if (boxed == null) { say(reason, size, "Windows.Foundation.PropertyValue does not box a string through its resolved slot", "", 0); return false; }
 	char* back = null;
-	int read = btrcRtGetText(boxed, BTRC_RT_M_PropertyValue_GetString, &back);
+	long read = btrcRtGetText(boxed, BTRC_RT_M_PropertyValue_GetString, &back);
 	btrcRtRelease(boxed);
 	bool same = read >= 0 && back != null && strcmp(back, "btrc") == 0;
 	free(back);
-	if (!same) { say(reason, size, "a string boxed by Windows.Foundation.PropertyValue does not read back", "", read); }
+	if (!same) { say(reason, size, "a string boxed by Windows.Foundation.PropertyValue does not read back", "", (int)read); }
 	return same;
 }

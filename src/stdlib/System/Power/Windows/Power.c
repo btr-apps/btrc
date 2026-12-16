@@ -25,8 +25,7 @@ struct BtrcWakeLock {
 struct BtrcPowerMonitor {
 	BtrcPowerRing ring;
 	BtrcPowerListener listener;
-	PVOID suspendResume;
-	PVOID settings[POWER_SETTING_COUNT];
+	BtrcPowerSubscriptions subscriptions;
 	BtrcPowerDesktop state;
 };
 
@@ -116,14 +115,6 @@ static int powerHasLid(void) {
 
 /* --- WakeLock --- */
 
-int btrcWakeLockSupported(int kind) {
-	return powerLockKind(kind);
-}
-
-static const char *powerLockError(int kind) {
-	return powerLockKind(kind) ? NULL : "no such kind of wake lock";
-}
-
 static bool powerHoldLock(BtrcWakeLock *lock, int kind, const char *reason, char **error) {
 	int units = MultiByteToWideChar(CP_UTF8, 0, reason, -1, NULL, 0);
 	if (units <= 0) {
@@ -169,22 +160,22 @@ static void powerDropLock(BtrcWakeLock *lock) {
 
 /* --- Power source --- */
 
-static BtrcPowerReading powerRead(void) {
+static BtrcPowerReading powerReadNow(void) {
 	SYSTEM_POWER_STATUS status;
 	if (!GetSystemPowerStatus(&status)) return powerUnknown();
 	return powerWindowsStatus(status.ACLineStatus, status.BatteryFlag, status.BatteryLifePercent);
 }
 
-int btrcPowerSourceNow(void) { return powerRead().source; }
-
-int btrcPowerBatteryPercentNow(void) { return powerRead().percent; }
-
 /* --- Monitor --- */
 
-int btrcPowerMonitorReports(int kind) {
-	bool settings = powerHasSettings();
-	return powerWindowsReports(kind, powerHasSuspendResume(), settings, settings && powerLidEvent(kind) && powerHasLid());
-}
+static int powerReportsDisplay(void) { return powerHasSettings() && powerHasSuspendResume(); }
+static int powerReportsLid(void) { return powerHasSettings() && powerHasLid(); }
+
+static const BtrcPowerCapabilities powerProbes = {
+	.displayLock = powerAvailable, .systemLock = powerAvailable,
+	.sleep = powerHasSuspendResume, .display = powerReportsDisplay,
+	.lid = powerReportsLid, .battery = powerHasSettings,
+};
 
 /* The settings the monitor follows, with the values winnt.h gives them. They
  * are spelled out here so nothing links the toolchain's table of identifiers. */
@@ -226,44 +217,36 @@ static ULONG CALLBACK powerNotified(PVOID context, ULONG type, PVOID setting) {
 	return ERROR_SUCCESS;
 }
 
-static bool powerUnwatch(BtrcPowerMonitor *monitor) {
+/* Windows copies the subscription before returning. */
+static uint32_t powerRegister(BtrcPowerMonitor *monitor, int setting, void **handle) {
 	const PowerProfile *profile = powerProfile();
-	for (int index = 0; index < POWER_SETTING_COUNT; index++) {
-		if (monitor->settings[index] != NULL) (void)profile->unregisterSetting(monitor->settings[index]);
-		monitor->settings[index] = NULL;
+	PowerNotifySubscription subscription = {powerNotified, monitor};
+	if (setting == POWER_SUSPEND) {
+		return profile->registerSuspendResume(POWER_NOTIFY_CALLBACK, (HANDLE)&subscription, handle);
 	}
-	if (monitor->suspendResume != NULL) (void)profile->unregisterSuspendResume(monitor->suspendResume);
-	monitor->suspendResume = NULL;
+	return profile->registerSetting(powerSettings[setting], POWER_NOTIFY_CALLBACK, (HANDLE)&subscription, handle);
+}
+
+static void powerUnregister(int setting, void *handle) {
+	const PowerProfile *profile = powerProfile();
+	if (setting == POWER_SUSPEND) (void)profile->unregisterSuspendResume(handle);
+	else (void)profile->unregisterSetting(handle);
+}
+
+static bool powerUnwatch(BtrcPowerMonitor *monitor) {
+	powerCancelSubscriptions(&monitor->subscriptions);
 	return true;
 }
 
 static bool powerWatch(BtrcPowerMonitor *monitor, char **error) {
-	const PowerProfile *profile = powerProfile();
-	powerDesktopInit(&monitor->state, btrcPowerMonitorReports(BTRC_POWER_EVENT_LID_CLOSED),
-		btrcPowerMonitorReports(BTRC_POWER_EVENT_DISPLAY_OFF));
-	monitor->state.reading = powerRead();
-	/* The system copies the subscription while it registers. */
-	PowerNotifySubscription subscription;
-	subscription.callback = powerNotified;
-	subscription.context = monitor;
-	DWORD status = ERROR_SUCCESS;
-	const char *failed = NULL;
-	if (powerHasSuspendResume()) {
-		status = profile->registerSuspendResume(POWER_NOTIFY_CALLBACK, (HANDLE)&subscription, &monitor->suspendResume);
-		if (status != ERROR_SUCCESS) failed = "PowerRegisterSuspendResumeNotification";
-	}
-	if (failed == NULL && powerHasSettings()) {
-		for (int index = 0; index < POWER_SETTING_COUNT; index++) {
-			if (!powerWantsSetting(&monitor->state, index)) continue;
-			status = profile->registerSetting(powerSettings[index], POWER_NOTIFY_CALLBACK, (HANDLE)&subscription, &monitor->settings[index]);
-			if (status != ERROR_SUCCESS) {
-				failed = "PowerSettingRegisterNotification";
-				break;
-			}
-		}
-	}
-	if (failed == NULL) return true;
-	powerFailCode(error, failed, (unsigned long)status);
-	(void)powerUnwatch(monitor);
+	powerDesktopInit(&monitor->state, powerReportsLid(), powerReportsDisplay());
+	monitor->state.reading = powerReadNow();
+	monitor->subscriptions.subscribe = powerRegister;
+	monitor->subscriptions.unsubscribe = powerUnregister;
+	BtrcPowerRegistration failure = powerRegisterNotifications(&monitor->subscriptions, monitor,
+		&monitor->state, powerHasSuspendResume(), powerHasSettings());
+	if (!failure.status) return true;
+	powerFailCode(error, failure.setting == POWER_SUSPEND ?
+		"PowerRegisterSuspendResumeNotification" : "PowerSettingRegisterNotification", failure.status);
 	return false;
 }

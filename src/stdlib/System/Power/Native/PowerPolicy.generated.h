@@ -4,13 +4,50 @@
 #include <stdbool.h>
 #include <limits.h>
 
+#ifndef BTRC_FWD_BtrcPowerQueued
+#define BTRC_FWD_BtrcPowerQueued
 typedef struct BtrcPowerQueued BtrcPowerQueued;
+#endif
+#ifndef BTRC_FWD_BtrcPowerRing
+#define BTRC_FWD_BtrcPowerRing
 typedef struct BtrcPowerRing BtrcPowerRing;
+#endif
+#ifndef BTRC_FWD_BtrcPowerHolders
+#define BTRC_FWD_BtrcPowerHolders
 typedef struct BtrcPowerHolders BtrcPowerHolders;
+#endif
+#ifndef BTRC_FWD_BtrcPowerReading
+#define BTRC_FWD_BtrcPowerReading
 typedef struct BtrcPowerReading BtrcPowerReading;
+#endif
+#ifndef BTRC_FWD_BtrcPowerDesktop
+#define BTRC_FWD_BtrcPowerDesktop
 typedef struct BtrcPowerDesktop BtrcPowerDesktop;
+#endif
+#ifndef BTRC_FWD_BtrcPowerMonitor
+#define BTRC_FWD_BtrcPowerMonitor
 typedef struct BtrcPowerMonitor BtrcPowerMonitor;
+#endif
+#ifndef BTRC_FWD_BtrcPowerListener
+#define BTRC_FWD_BtrcPowerListener
 typedef struct BtrcPowerListener BtrcPowerListener;
+#endif
+#ifndef BTRC_FWD_BtrcPowerCapabilities
+#define BTRC_FWD_BtrcPowerCapabilities
+typedef struct BtrcPowerCapabilities BtrcPowerCapabilities;
+#endif
+#ifndef BTRC_FWD_BtrcPowerSubscriptions
+#define BTRC_FWD_BtrcPowerSubscriptions
+typedef struct BtrcPowerSubscriptions BtrcPowerSubscriptions;
+#endif
+#ifndef BTRC_FWD_BtrcPowerRegistration
+#define BTRC_FWD_BtrcPowerRegistration
+typedef struct BtrcPowerRegistration BtrcPowerRegistration;
+#endif
+#ifndef BTRC_FWD_btrc_Span_void_p1
+#define BTRC_FWD_btrc_Span_void_p1
+typedef struct btrc_Span_void_p1 btrc_Span_void_p1;
+#endif
 
 enum {
     BTRC_WAKE_LOCK_DISPLAY = 0,
@@ -48,6 +85,33 @@ enum {
     POWER_SETTING_COUNT = 4
 };
 
+enum {
+    POWER_SUSPEND = (-1)
+};
+
+#ifndef BTRC_DECL___btrc_fn_ZQfk3t23_b8_766f6964p0n0o0a0q0k0t21_b6_696e74p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0
+#define BTRC_DECL___btrc_fn_ZQfk3t23_b8_766f6964p0n0o0a0q0k0t21_b6_696e74p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0
+typedef void (*__btrc_fn_ZQfk3t23_b8_766f6964p0n0o0a0q0k0t21_b6_696e74p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0)(int, void*);
+#endif
+
+#ifndef BTRC_DECL___btrc_fn_ZQfk4t32_b16_75696e7433325f74p0n0o0a0q0k0t48_b32_42747263506f7765724d6f6e69746f72p1n0o0a0q0k0t21_b6_696e74p0n0o0a0q0k0t23_b8_766f6964p2n0o0a0q0k0
+#define BTRC_DECL___btrc_fn_ZQfk4t32_b16_75696e7433325f74p0n0o0a0q0k0t48_b32_42747263506f7765724d6f6e69746f72p1n0o0a0q0k0t21_b6_696e74p0n0o0a0q0k0t23_b8_766f6964p2n0o0a0q0k0
+typedef uint32_t (*__btrc_fn_ZQfk4t32_b16_75696e7433325f74p0n0o0a0q0k0t48_b32_42747263506f7765724d6f6e69746f72p1n0o0a0q0k0t21_b6_696e74p0n0o0a0q0k0t23_b8_766f6964p2n0o0a0q0k0)(BtrcPowerMonitor*, int, void**);
+#endif
+
+#ifndef BTRC_DECL___btrc_fn_int
+#define BTRC_DECL___btrc_fn_int
+typedef int (*__btrc_fn_int)(void);
+#endif
+
+#ifndef BTRC_DECL_btrc_Span_void_p1
+#define BTRC_DECL_btrc_Span_void_p1
+struct btrc_Span_void_p1 {
+    void** data;
+    size_t length;
+};
+#endif
+
 struct BtrcPowerQueued {
     int kind;
     int batteryPercent;
@@ -84,6 +148,28 @@ struct BtrcPowerListener {
     BtrcPowerRing* ring;
 };
 
+struct BtrcPowerCapabilities {
+    __btrc_fn_int displayLock;
+    __btrc_fn_int systemLock;
+    __btrc_fn_int sleep;
+    __btrc_fn_int display;
+    __btrc_fn_int lid;
+    __btrc_fn_int battery;
+    const char* unsupported;
+    const char* unavailable;
+};
+
+struct BtrcPowerSubscriptions {
+    void* handles[5];
+    __btrc_fn_ZQfk4t32_b16_75696e7433325f74p0n0o0a0q0k0t48_b32_42747263506f7765724d6f6e69746f72p1n0o0a0q0k0t21_b6_696e74p0n0o0a0q0k0t23_b8_766f6964p2n0o0a0q0k0 subscribe;
+    __btrc_fn_ZQfk3t23_b8_766f6964p0n0o0a0q0k0t21_b6_696e74p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0 unsubscribe;
+};
+
+struct BtrcPowerRegistration {
+    int setting;
+    uint32_t status;
+};
+
 static inline int powerSlot(int offset);
 static inline void powerPush(BtrcPowerRing* ring, int kind, int percent);
 static inline int powerPop(BtrcPowerRing* ring, int* kind, int* percent);
@@ -112,9 +198,15 @@ static inline bool powerListening(BtrcPowerListener* head, BtrcPowerMonitor* mon
 static inline void powerUnlisten(BtrcPowerListener** head, BtrcPowerListener* entry);
 static inline void powerBroadcast(BtrcPowerListener* head, int kind, int percent);
 static inline void powerBrowserReading(BtrcPowerListener* head, BtrcPowerReading* reading, int charging, double level, int changed);
-static inline bool powerWindowsReports(int kind, bool suspend, bool settings, bool lid);
 static inline bool powerWantsSetting(BtrcPowerDesktop* state, int setting);
 static inline void powerWindowsSetting(BtrcPowerRing* ring, BtrcPowerDesktop* state, int setting, uint32_t value, bool present);
+static inline int powerAvailable(void);
+static inline bool powerMissing(__btrc_fn_int probe);
+static inline int powerSupportsLock(const BtrcPowerCapabilities* caps, int kind);
+static inline const char* powerLockProblem(const BtrcPowerCapabilities* caps, int kind);
+static inline int powerReports(const BtrcPowerCapabilities* caps, int kind);
+static inline void powerCancelSubscriptions(BtrcPowerSubscriptions* batch);
+static inline BtrcPowerRegistration powerRegisterNotifications(BtrcPowerSubscriptions* batch, BtrcPowerMonitor* monitor, BtrcPowerDesktop* state, bool suspend, bool settings);
 
 static inline int powerSlot(int offset) {
     return ((offset < BTRC_POWER_QUEUE_SIZE) ? offset : (offset - BTRC_POWER_QUEUE_SIZE));
@@ -381,30 +473,6 @@ static inline void powerBrowserReading(BtrcPowerListener* head, BtrcPowerReading
     return;
 }
 
-static inline bool powerWindowsReports(int kind, bool suspend, bool settings, bool lid) {
-    bool __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = powerSleepEvent(kind)));
-    if (__btrc_call_result_1) {
-        return suspend;
-    }
-    if (!settings) {
-        return false;
-    }
-    bool __btrc_call_result_2;
-    (void)((__btrc_call_result_2 = powerDisplayEvent(kind)));
-    if (__btrc_call_result_2) {
-        return suspend;
-    }
-    bool __btrc_call_result_3;
-    (void)((__btrc_call_result_3 = powerLidEvent(kind)));
-    if (__btrc_call_result_3) {
-        return lid;
-    }
-    bool __btrc_call_result_4;
-    (void)((__btrc_call_result_4 = powerBatteryEvent(kind)));
-    return __btrc_call_result_4;
-}
-
 static inline bool powerWantsSetting(BtrcPowerDesktop* state, int setting) {
     if (setting == POWER_SETTING_LID) {
         return state->reportsLid;
@@ -426,4 +494,212 @@ static inline void powerWindowsSetting(BtrcPowerRing* ring, BtrcPowerDesktop* st
         (void)(powerSwitchChanged(ring, state, (setting == POWER_SETTING_LID), ((((unsigned int)value) == ((unsigned int)0U)) ? 1 : 0), true));
     }
     return;
+}
+
+static inline int powerAvailable(void) {
+    return 1;
+}
+
+static inline bool powerMissing(__btrc_fn_int probe) {
+    __btrc_fn_int __btrc_fn_left_1;
+    __btrc_fn_int __btrc_fn_right_2;
+    return ((__btrc_fn_left_1 = probe), (__btrc_fn_right_2 = ((__btrc_fn_int)NULL)), (__btrc_fn_left_1 == __btrc_fn_right_2));
+}
+
+static inline int powerSupportsLock(const BtrcPowerCapabilities* caps, int kind) {
+    if (kind == BTRC_WAKE_LOCK_DISPLAY) {
+        int __btrc_cond_value_1;
+        bool __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = powerMissing(caps->displayLock)));
+        if (__btrc_call_result_2) {
+            __btrc_cond_value_1 = 0;
+        } else {
+            int __btrc_call_result_3;
+            (void)((__btrc_call_result_3 = (caps->displayLock)()));
+            __btrc_cond_value_1 = __btrc_call_result_3;
+        }
+        return __btrc_cond_value_1;
+    }
+    if (kind == BTRC_WAKE_LOCK_SYSTEM) {
+        int __btrc_cond_value_4;
+        bool __btrc_call_result_5;
+        (void)((__btrc_call_result_5 = powerMissing(caps->systemLock)));
+        if (__btrc_call_result_5) {
+            __btrc_cond_value_4 = 0;
+        } else {
+            int __btrc_call_result_6;
+            (void)((__btrc_call_result_6 = (caps->systemLock)()));
+            __btrc_cond_value_4 = __btrc_call_result_6;
+        }
+        return __btrc_cond_value_4;
+    }
+    return 0;
+}
+
+static inline const char* powerLockProblem(const BtrcPowerCapabilities* caps, int kind) {
+    bool __btrc_cond_value_1;
+    bool __btrc_cond_value_2;
+    bool __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = powerLockKind(kind)));
+    __btrc_cond_value_2 = (!(!(!__btrc_call_result_3)));
+    if (!__btrc_cond_value_2) {
+        bool __btrc_cond_value_4;
+        __btrc_cond_value_4 = (!(!(kind == BTRC_WAKE_LOCK_DISPLAY)));
+        if (__btrc_cond_value_4) {
+            bool __btrc_call_result_5;
+            (void)((__btrc_call_result_5 = powerMissing(caps->displayLock)));
+            __btrc_cond_value_4 = (!(!__btrc_call_result_5));
+        }
+        __btrc_cond_value_2 = (!(!__btrc_cond_value_4));
+    }
+    __btrc_cond_value_1 = (!(!__btrc_cond_value_2));
+    if (!__btrc_cond_value_1) {
+        bool __btrc_cond_value_6;
+        __btrc_cond_value_6 = (!(!(kind == BTRC_WAKE_LOCK_SYSTEM)));
+        if (__btrc_cond_value_6) {
+            bool __btrc_call_result_7;
+            (void)((__btrc_call_result_7 = powerMissing(caps->systemLock)));
+            __btrc_cond_value_6 = (!(!__btrc_call_result_7));
+        }
+        __btrc_cond_value_1 = (!(!__btrc_cond_value_6));
+    }
+    if (__btrc_cond_value_1) {
+        return ((caps->unsupported != NULL) ? caps->unsupported : "no such kind of wake lock");
+    }
+    bool __btrc_cond_value_8;
+    __btrc_cond_value_8 = (!(!(caps->unavailable != NULL)));
+    if (__btrc_cond_value_8) {
+        int __btrc_call_result_9;
+        (void)((__btrc_call_result_9 = powerSupportsLock(caps, kind)));
+        __btrc_cond_value_8 = (!(!(__btrc_call_result_9 == 0)));
+    }
+    if (__btrc_cond_value_8) {
+        return caps->unavailable;
+    }
+    return NULL;
+}
+
+static inline int powerReports(const BtrcPowerCapabilities* caps, int kind) {
+    bool __btrc_call_result_4;
+    (void)((__btrc_call_result_4 = powerSleepEvent(kind)));
+    if (__btrc_call_result_4) {
+        int __btrc_cond_value_1;
+        bool __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = powerMissing(caps->sleep)));
+        if (__btrc_call_result_2) {
+            __btrc_cond_value_1 = 0;
+        } else {
+            int __btrc_call_result_3;
+            (void)((__btrc_call_result_3 = (caps->sleep)()));
+            __btrc_cond_value_1 = __btrc_call_result_3;
+        }
+        return __btrc_cond_value_1;
+    }
+    bool __btrc_call_result_8;
+    (void)((__btrc_call_result_8 = powerDisplayEvent(kind)));
+    if (__btrc_call_result_8) {
+        int __btrc_cond_value_5;
+        bool __btrc_call_result_6;
+        (void)((__btrc_call_result_6 = powerMissing(caps->display)));
+        if (__btrc_call_result_6) {
+            __btrc_cond_value_5 = 0;
+        } else {
+            int __btrc_call_result_7;
+            (void)((__btrc_call_result_7 = (caps->display)()));
+            __btrc_cond_value_5 = __btrc_call_result_7;
+        }
+        return __btrc_cond_value_5;
+    }
+    bool __btrc_call_result_12;
+    (void)((__btrc_call_result_12 = powerLidEvent(kind)));
+    if (__btrc_call_result_12) {
+        int __btrc_cond_value_9;
+        bool __btrc_call_result_10;
+        (void)((__btrc_call_result_10 = powerMissing(caps->lid)));
+        if (__btrc_call_result_10) {
+            __btrc_cond_value_9 = 0;
+        } else {
+            int __btrc_call_result_11;
+            (void)((__btrc_call_result_11 = (caps->lid)()));
+            __btrc_cond_value_9 = __btrc_call_result_11;
+        }
+        return __btrc_cond_value_9;
+    }
+    bool __btrc_call_result_16;
+    (void)((__btrc_call_result_16 = powerBatteryEvent(kind)));
+    if (__btrc_call_result_16) {
+        int __btrc_cond_value_13;
+        bool __btrc_call_result_14;
+        (void)((__btrc_call_result_14 = powerMissing(caps->battery)));
+        if (__btrc_call_result_14) {
+            __btrc_cond_value_13 = 0;
+        } else {
+            int __btrc_call_result_15;
+            (void)((__btrc_call_result_15 = (caps->battery)()));
+            __btrc_cond_value_13 = __btrc_call_result_15;
+        }
+        return __btrc_cond_value_13;
+    }
+    return 0;
+}
+
+static inline void powerCancelSubscriptions(BtrcPowerSubscriptions* batch) {
+    btrc_Span_void_p1 handles = (btrc_Span_void_p1){.data = batch->handles, .length = ((size_t)(POWER_SETTING_COUNT + 1))};
+    {
+        size_t i = handles.length;
+        for (; (i > ((size_t)0)); ((void)(i--))) {
+            size_t slot = (i - ((size_t)1));
+            btrc_Span_void_p1 __btrc_span_1;
+            uint64_t __btrc_span_index_2;
+            void* __btrc_span_fallback_3;
+            void* handle = ((__btrc_span_1 = handles), (__btrc_span_index_2 = slot), (__btrc_span_fallback_3 = NULL), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? __btrc_span_1.data[__btrc_span_index_2] : __btrc_span_fallback_3));
+            if (handle == NULL) {
+                continue;
+            }
+            (void)((batch->unsubscribe)((((int)slot) - 1), handle));
+            btrc_Span_void_p1 __btrc_span_4;
+            size_t __btrc_span_index_5;
+            (void)(((__btrc_span_4 = handles), (__btrc_span_index_5 = slot), (((__btrc_span_4.data != NULL) && (__btrc_span_index_5 < __btrc_span_4.length)) ? ((__btrc_span_4.data[__btrc_span_index_5] = NULL), true) : false)));
+        }
+    }
+    return;
+}
+
+static inline BtrcPowerRegistration powerRegisterNotifications(BtrcPowerSubscriptions* batch, BtrcPowerMonitor* monitor, BtrcPowerDesktop* state, bool suspend, bool settings) {
+    BtrcPowerRegistration failure = (BtrcPowerRegistration){0};
+    btrc_Span_void_p1 handles = (btrc_Span_void_p1){.data = batch->handles, .length = ((size_t)(POWER_SETTING_COUNT + 1))};
+    {
+        size_t slot = ((size_t)0);
+        for (; (slot < handles.length); ((void)(slot++))) {
+            int setting = (((int)slot) - 1);
+            bool __btrc_cond_value_1;
+            if (setting == POWER_SUSPEND) {
+                __btrc_cond_value_1 = (!suspend);
+            } else {
+                bool __btrc_cond_value_2;
+                __btrc_cond_value_2 = (!(!(!settings)));
+                if (!__btrc_cond_value_2) {
+                    bool __btrc_call_result_3;
+                    (void)((__btrc_call_result_3 = powerWantsSetting(state, setting)));
+                    __btrc_cond_value_2 = (!(!(!__btrc_call_result_3)));
+                }
+                __btrc_cond_value_1 = __btrc_cond_value_2;
+            }
+            if (__btrc_cond_value_1) {
+                continue;
+            }
+            void* handle = NULL;
+            uint32_t status = (batch->subscribe)(monitor, setting, (&handle));
+            if (((unsigned int)status) != ((unsigned int)0U)) {
+                (void)((failure.setting = setting));
+                (void)((failure.status = status));
+                (void)(powerCancelSubscriptions(batch));
+                return failure;
+            }
+            btrc_Span_void_p1 __btrc_span_4;
+            size_t __btrc_span_index_5;
+            (void)(((__btrc_span_4 = handles), (__btrc_span_index_5 = slot), (((__btrc_span_4.data != NULL) && (__btrc_span_index_5 < __btrc_span_4.length)) ? ((__btrc_span_4.data[__btrc_span_index_5] = handle), true) : false)));
+        }
+    }
+    return failure;
 }

@@ -3,11 +3,8 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <limits.h>
+#include <stdatomic.h>
 
-#ifndef BTRC_FWD_WorkerWord
-#define BTRC_FWD_WorkerWord
-typedef struct WorkerWord WorkerWord;
-#endif
 #ifndef BTRC_FWD_BtrcRealtimePoolStorage
 #define BTRC_FWD_BtrcRealtimePoolStorage
 typedef struct BtrcRealtimePoolStorage BtrcRealtimePoolStorage;
@@ -24,9 +21,13 @@ typedef struct BtrcRealtimePlatform BtrcRealtimePlatform;
 #define BTRC_FWD_RunJob
 typedef struct RunJob RunJob;
 #endif
-#ifndef BTRC_FWD_WorkerExchange
-#define BTRC_FWD_WorkerExchange
-typedef struct WorkerExchange WorkerExchange;
+#ifndef BTRC_FWD_WorkerSignals
+#define BTRC_FWD_WorkerSignals
+typedef struct WorkerSignals WorkerSignals;
+#endif
+#ifndef BTRC_FWD_PoolSignals
+#define BTRC_FWD_PoolSignals
+typedef struct PoolSignals PoolSignals;
 #endif
 #ifndef BTRC_FWD_WorkerPlan
 #define BTRC_FWD_WorkerPlan
@@ -50,6 +51,26 @@ typedef struct btrc_Span_int btrc_Span_int;
 #endif
 
 enum {
+    WorkerPoolPolicy___btrc_atomic_lock_free_btrc_ZQgb12_41746f6d6963k1t32_b16_75696e7436345f74p0n0o0a0q0k0 = (1 / (_Generic((uint64_t)0, unsigned int: ATOMIC_INT_LOCK_FREE, unsigned long: ATOMIC_LONG_LOCK_FREE, unsigned long long: ATOMIC_LLONG_LOCK_FREE, default: 0) == 2))
+};
+
+enum {
+    WorkerPoolPolicy___btrc_atomic_lock_free_btrc_Atomic_int = (1 / (ATOMIC_INT_LOCK_FREE == 2))
+};
+
+enum {
+    WorkerPoolPolicy___btrc_atomic_lock_free_btrc_ZQgb12_41746f6d6963k1t34_b18_6c6f6e67206c6f6e67p0n0o0a0q0k0 = (1 / (ATOMIC_LLONG_LOCK_FREE == 2))
+};
+
+enum {
+    WorkerPoolPolicy___btrc_atomic_lock_free_btrc_Atomic_BtrcRealtimeGraphStorage_p1 = (1 / (ATOMIC_POINTER_LOCK_FREE == 2))
+};
+
+enum {
+    WorkerPoolPolicy___btrc_atomic_lock_free_btrc_ZQgb12_41746f6d6963k1t32_b16_75696e7433325f74p0n0o0a0q0k0 = (1 / (_Generic((uint32_t)0, unsigned int: ATOMIC_INT_LOCK_FREE, unsigned long: ATOMIC_LONG_LOCK_FREE, unsigned long long: ATOMIC_LLONG_LOCK_FREE, default: 0) == 2))
+};
+
+enum {
     WORKER_GRAPH_OK = 0,
     WORKER_GRAPH_INVALID = 1,
     WORKER_GRAPH_SEALED = 2,
@@ -66,6 +87,11 @@ enum {
     WORKER_TASKS = 1048576
 };
 
+#ifndef BTRC_DECL___btrc_fn_ZQfk4t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0t21_b6_696e74p0n0o0a0q0k0t21_b6_696e74p0n0o0a0q0k0
+#define BTRC_DECL___btrc_fn_ZQfk4t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0t21_b6_696e74p0n0o0a0q0k0t21_b6_696e74p0n0o0a0q0k0
+typedef void (*__btrc_fn_ZQfk4t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0t21_b6_696e74p0n0o0a0q0k0t21_b6_696e74p0n0o0a0q0k0)(void*, int, int);
+#endif
+
 #ifndef BTRC_DECL_btrc_Span_int
 #define BTRC_DECL_btrc_Span_int
 struct btrc_Span_int {
@@ -74,9 +100,30 @@ struct btrc_Span_int {
 };
 #endif
 
-struct WorkerExchange {
-    uint64_t observed;
-    int exchanged;
+struct RunJob {
+    BtrcRealtimePoolStorage* pool;
+    BtrcRealtimeGraphStorage* graph;
+    __btrc_fn_ZQfk4t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0t21_b6_696e74p0n0o0a0q0k0t21_b6_696e74p0n0o0a0q0k0 task;
+    void* context;
+    _Atomic(int)* holding;
+};
+
+struct WorkerSignals {
+    _Atomic(int)* began;
+    _Atomic(int)* promoted;
+    _Atomic(int)* holding;
+    _Atomic(long long)* tasks;
+};
+
+struct PoolSignals {
+    _Atomic(int)* period;
+    _Atomic(int)* quit;
+    _Atomic(long long)* runs;
+    _Atomic(long long)* timeouts;
+    _Atomic(long long)* skipped;
+    _Atomic(BtrcRealtimeGraphStorage*)* graph;
+    _Atomic(uint32_t)* wake;
+    _Atomic(int)* sleepers;
 };
 
 struct WorkerPlan {
@@ -107,11 +154,12 @@ struct WorkerRange {
 
 struct WorkerQueue {
     WorkerPlan plan;
-    WorkerWord* pending;
-    WorkerWord* ready;
-    WorkerWord* claim;
-    WorkerWord* tail;
-    WorkerWord* done;
+    _Atomic(uint64_t)* pending;
+    _Atomic(int)* busy;
+    _Atomic(uint64_t)* ready;
+    _Atomic(uint64_t)* claim;
+    _Atomic(uint64_t)* tail;
+    _Atomic(uint64_t)* done;
 };
 
 struct WorkerProgress {
@@ -119,13 +167,18 @@ struct WorkerProgress {
     int stop;
 };
 
+static inline void workerCountRun(RunJob* job, int timeout);
+long long btrcRealtimePoolRuns(BtrcRealtimePoolStorage* pool);
+long long btrcRealtimePoolTimeouts(BtrcRealtimePoolStorage* pool);
+long long btrcRealtimePoolSkippedTasks(BtrcRealtimePoolStorage* pool);
+static inline int wpStopping(BtrcRealtimePoolStorage* pool);
+static inline int wpActive(BtrcRealtimePoolStorage* pool);
+static inline void wpSetPeriod(BtrcRealtimePoolStorage* pool, int active);
 static inline int workerDepend(WorkerPlan* plan, int task, int prerequisite);
 static inline void workerDropEdges(WorkerPlan* plan);
 static inline void workerDropOrder(WorkerPlan* plan);
 static inline int workerLevels(WorkerPlan* plan, btrc_Span_int left);
 static inline int workerSeal(WorkerPlan* plan);
-static inline int workerLevelSize(WorkerPlan* plan, int level);
-static inline int workerTaskAt(WorkerPlan* plan, int level, int index);
 static inline uint64_t workerTag(uint32_t sequence);
 static inline uint32_t workerSequence(uint64_t word);
 static inline uint32_t workerIndex(uint64_t word);
@@ -136,20 +189,32 @@ static inline int workerRangeValid(WorkerPlan* plan, int level);
 static inline WorkerRange workerNextRange(WorkerPlan* plan, int level, int workers);
 static inline void workerSeed(WorkerQueue* queue, WorkerRange run);
 static inline int workerClaim(WorkerQueue* queue, WorkerRange run, btrc_Span_int out);
-static inline int workerFinished(WorkerRange run, WorkerWord* done);
-static inline void workerComplete(WorkerWord* done, uint32_t sequence, int count);
-static inline int workerLastDependency(WorkerWord* pending, uint32_t sequence, int task);
+static inline int workerFinished(WorkerRange run, _Atomic(uint64_t)* done);
+static inline void workerComplete(_Atomic(uint64_t)* done, uint32_t sequence, int count);
+static inline int workerLastDependency(_Atomic(uint64_t)* pending, uint32_t sequence, int task);
 static inline void workerPush(WorkerQueue* queue, uint32_t sequence, int task);
+static inline void workerFreeSlots(WorkerQueue* queue);
+static inline bool workerAllocateSlots(WorkerQueue* queue, size_t count);
 static inline BtrcRealtimeGraphStorage* workerGraphOpen(int taskCount, size_t bytes);
-static inline void workerGraphClose(BtrcRealtimeGraphStorage* graph);
-static inline int workerPrepare(BtrcRealtimeGraphStorage* graph);
-static inline int workerLevelOf(WorkerPlan* plan, int task);
+void btrcRealtimeGraphClose(BtrcRealtimeGraphStorage* graph);
+int btrcRealtimeGraphSeal(BtrcRealtimeGraphStorage* graph);
+int btrcRealtimeGraphDepend(BtrcRealtimeGraphStorage* graph, int task, int prerequisite);
+int btrcRealtimeGraphSealed(BtrcRealtimeGraphStorage* graph);
+int btrcRealtimeGraphTaskCount(BtrcRealtimeGraphStorage* graph);
+int btrcRealtimeGraphDependencyCount(BtrcRealtimeGraphStorage* graph);
+int btrcRealtimeGraphLevelCount(BtrcRealtimeGraphStorage* graph);
+int btrcRealtimeGraphLevelOf(BtrcRealtimeGraphStorage* graph, int task);
+int btrcRealtimeGraphLevelSize(BtrcRealtimeGraphStorage* graph, int level);
+int btrcRealtimeGraphTaskAt(BtrcRealtimeGraphStorage* graph, int level, int index);
 static inline void workerWake(RunJob* job, int want);
+static inline void wpNudge(BtrcRealtimePoolStorage* pool, int quit);
 static inline void workerInvoke(RunJob* job, int task, int worker);
 static inline void workerExecute(WorkerQueue* queue, WorkerRange run, RunJob* job, int task, int worker, bool holdingMore);
 static inline void workerSerial(WorkerPlan* plan, RunJob* job, int level);
 static inline WorkerProgress workerDrive(WorkerQueue* queue, WorkerRange run, RunJob* job, int worker, long long limit);
 static inline int workerDispatch(BtrcRealtimeGraphStorage* graph, RunJob* job, int workers, int level, long long timeout);
+static inline WorkerQueue* wpHold(RunJob* job);
+static inline void wpDrop(RunJob* job);
 static inline int workerReady(RunJob* job);
 static inline void workerPark(BtrcRealtimePoolStorage* pool, RunJob* job);
 static inline int workerJoin(BtrcRealtimePoolStorage* pool, RunJob* job, int index, long long budget);
@@ -158,11 +223,74 @@ static inline int workerCount(int requested);
 static inline long long workerPeriod(long long duration);
 static inline int workerLaunch(BtrcRealtimePoolStorage* pool, BtrcRealtimePlatform* platform, int workers);
 static inline BtrcRealtimePoolStorage* workerOpen(int requested, long long duration, size_t header, size_t stride);
-static inline int workerPromoted(BtrcRealtimePoolStorage* pool, int workers);
-static inline long long workerTasks(BtrcRealtimePoolStorage* pool, int workers);
-static inline int workerIdle(BtrcRealtimePoolStorage* pool, int workers);
-static inline int workerWaitIdle(BtrcRealtimePoolStorage* pool, int workers, int milliseconds);
-static inline void workerShutdown(BtrcRealtimePoolStorage* pool, BtrcRealtimePlatform* platform, int workers);
+int btrcRealtimePoolPromotedWorkers(BtrcRealtimePoolStorage* pool);
+long long btrcRealtimePoolWorkerTasks(BtrcRealtimePoolStorage* pool);
+int btrcRealtimePoolIsIdle(BtrcRealtimePoolStorage* pool);
+int btrcRealtimePoolWaitIdle(BtrcRealtimePoolStorage* pool, int milliseconds);
+void btrcRealtimePoolClose(BtrcRealtimePoolStorage* pool);
+int btrcRealtimePoolRun(BtrcRealtimePoolStorage* pool, BtrcRealtimeGraphStorage* graph, int level, __btrc_fn_ZQfk4t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0t21_b6_696e74p0n0o0a0q0k0t21_b6_696e74p0n0o0a0q0k0 task, void* context, long long timeout);
+int btrcRealtimePoolRunTimed(BtrcRealtimePoolStorage* pool, BtrcRealtimeGraphStorage* graph, int level, __btrc_fn_ZQfk4t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0t21_b6_696e74p0n0o0a0q0k0t21_b6_696e74p0n0o0a0q0k0 task, void* context, long long timeout);
+void btrcRealtimePoolBeginPeriod(BtrcRealtimePoolStorage* pool);
+void btrcRealtimePoolEndPeriod(BtrcRealtimePoolStorage* pool);
+long long btrcRealtimeNowNanoseconds(void);
+int btrcRealtimePoolJoinDeviceWorkgroup(BtrcRealtimePoolStorage* pool, const char* deviceId);
+int btrcRealtimePoolJoinNewWorkInterval(BtrcRealtimePoolStorage* pool);
+void btrcRealtimePoolLeaveWorkgroup(BtrcRealtimePoolStorage* pool);
+int btrcRealtimePoolWorkgroup(BtrcRealtimePoolStorage* pool);
+int btrcRealtimePromoteCurrentThread(long long period);
+int btrcRealtimePerformanceCores(void);
+
+static inline void workerCountRun(RunJob* job, int timeout) {
+    if (job->pool == NULL) {
+        return;
+    }
+    PoolSignals signals = wpPoolSignals(job->pool);
+    (void)(atomic_fetch_add_explicit((&signals.runs[0]), 1LL, memory_order_relaxed));
+    if (timeout != 0) {
+        (void)(atomic_fetch_add_explicit((&signals.timeouts[0]), 1LL, memory_order_relaxed));
+    }
+    return;
+}
+
+long long btrcRealtimePoolRuns(BtrcRealtimePoolStorage* pool) {
+    if (pool == NULL) {
+        return 0LL;
+    }
+    PoolSignals signals = wpPoolSignals(pool);
+    return atomic_load_explicit((&signals.runs[0]), memory_order_relaxed);
+}
+
+long long btrcRealtimePoolTimeouts(BtrcRealtimePoolStorage* pool) {
+    if (pool == NULL) {
+        return 0LL;
+    }
+    PoolSignals signals = wpPoolSignals(pool);
+    return atomic_load_explicit((&signals.timeouts[0]), memory_order_relaxed);
+}
+
+long long btrcRealtimePoolSkippedTasks(BtrcRealtimePoolStorage* pool) {
+    if (pool == NULL) {
+        return 0LL;
+    }
+    PoolSignals signals = wpPoolSignals(pool);
+    return atomic_load_explicit((&signals.skipped[0]), memory_order_relaxed);
+}
+
+static inline int wpStopping(BtrcRealtimePoolStorage* pool) {
+    PoolSignals signals = wpPoolSignals(pool);
+    return atomic_load_explicit((&signals.quit[0]), memory_order_seq_cst);
+}
+
+static inline int wpActive(BtrcRealtimePoolStorage* pool) {
+    PoolSignals signals = wpPoolSignals(pool);
+    return atomic_load_explicit((&signals.period[0]), memory_order_acquire);
+}
+
+static inline void wpSetPeriod(BtrcRealtimePoolStorage* pool, int active) {
+    PoolSignals signals = wpPoolSignals(pool);
+    (void)(atomic_store_explicit((&signals.period[0]), active, memory_order_release));
+    return;
+}
 
 static inline int workerDepend(WorkerPlan* plan, int task, int prerequisite) {
     if (((((task < 0) || (task >= plan->taskCount)) || (prerequisite < 0)) || (prerequisite >= plan->taskCount)) || (task == prerequisite)) {
@@ -417,31 +545,6 @@ static inline int workerSeal(WorkerPlan* plan) {
     return WORKER_GRAPH_OK;
 }
 
-static inline int workerLevelSize(WorkerPlan* plan, int level) {
-    if (((plan->sealed == 0) || (level < 0)) || (level >= plan->levelCount)) {
-        return 0;
-    }
-    return (plan->levelStart[(level + 1)] - plan->levelStart[level]);
-}
-
-static inline int workerTaskAt(WorkerPlan* plan, int level, int index) {
-    int __btrc_call_operand_1;
-    int __btrc_call_operand_2;
-    bool __btrc_call_result_3;
-    bool __btrc_cond_value_4;
-    __btrc_cond_value_4 = (!(!(index < 0)));
-    if (!__btrc_cond_value_4) {
-        (void)((__btrc_call_operand_1 = index));
-        (void)((__btrc_call_operand_2 = workerLevelSize(plan, level)));
-        (void)((__btrc_call_result_3 = (__btrc_call_operand_1 >= __btrc_call_operand_2)));
-        __btrc_cond_value_4 = (!(!__btrc_call_result_3));
-    }
-    if (__btrc_cond_value_4) {
-        return (-1);
-    }
-    return plan->order[(plan->levelStart[level] + index)];
-}
-
 static inline uint64_t workerTag(uint32_t sequence) {
     return (((uint64_t)sequence) << ((uint64_t)32));
 }
@@ -500,14 +603,14 @@ static inline void workerSeed(WorkerQueue* queue, WorkerRange run) {
         {
             int t = 0;
             for (; (t < queue->plan.taskCount); ((void)(t++))) {
-                (void)(wpStore(queue->pending, t, (tag | ((uint64_t)queue->plan.indegree[t]))));
+                (void)(atomic_store_explicit((&queue->pending[t]), (tag | ((uint64_t)queue->plan.indegree[t])), memory_order_relaxed));
             }
         }
     }
     {
         int i = 0;
         for (; (i < run.roots); ((void)(i++))) {
-            (void)(wpStore(queue->ready, i, (tag | ((uint64_t)queue->plan.order[(run.first + i)]))));
+            (void)(atomic_store_explicit((&queue->ready[i]), (tag | ((uint64_t)queue->plan.order[(run.first + i)])), memory_order_relaxed));
         }
     }
     return;
@@ -515,7 +618,7 @@ static inline void workerSeed(WorkerQueue* queue, WorkerRange run) {
 
 static inline int workerClaim(WorkerQueue* queue, WorkerRange run, btrc_Span_int out) {
     while (true) {
-        uint64_t word = wpAcquire(queue->claim, 0);
+        uint64_t word = atomic_load_explicit((&queue->claim[0]), memory_order_acquire);
         uint32_t __btrc_call_operand_1;
         uint32_t __btrc_call_operand_2;
         bool __btrc_call_result_3;
@@ -539,7 +642,7 @@ static inline int workerClaim(WorkerQueue* queue, WorkerRange run, btrc_Span_int
         int head = ((int)workerIndex(word));
         int take = 0;
         while ((take < run.chunk) && ((head + take) < run.target)) {
-            uint64_t value = wpAcquire(queue->ready, (head + take));
+            uint64_t value = atomic_load_explicit((&queue->ready[(head + take)]), memory_order_acquire);
             uint32_t __btrc_call_operand_8;
             uint32_t __btrc_call_operand_9;
             bool __btrc_call_result_10;
@@ -561,25 +664,20 @@ static inline int workerClaim(WorkerQueue* queue, WorkerRange run, btrc_Span_int
             (void)((__btrc_call_result_17 = workerIndex(value)));
             (void)((__btrc_call_operand_13 = ((int)__btrc_call_result_17)));
             (void)((__btrc_call_result_16 = ((__btrc_span_14 = __btrc_call_operand_11), (__btrc_span_index_15 = __btrc_call_operand_12), (((__btrc_span_14.data != NULL) && (__btrc_span_index_15 < __btrc_span_14.length)) ? ((__btrc_span_14.data[__btrc_span_index_15] = __btrc_call_operand_13), true) : false))));
-            (void)(__btrc_call_result_16);
+            if (!__btrc_call_result_16) {
+                break;
+            }
             (void)((take++));
         }
-        bool __btrc_cond_value_18;
-        __btrc_cond_value_18 = (!(!(take == 0)));
-        if (!__btrc_cond_value_18) {
-            int __btrc_call_result_19;
-            (void)((__btrc_call_result_19 = wpTake(queue->claim, word, (word + ((uint64_t)take)))));
-            __btrc_cond_value_18 = (!(!(__btrc_call_result_19 != 0)));
-        }
-        if (__btrc_cond_value_18) {
+        if ((take == 0) || atomic_compare_exchange_weak_explicit((&queue->claim[0]), (&word), (word + ((uint64_t)take)), memory_order_acq_rel, memory_order_acquire)) {
             return take;
         }
     }
     return (-1);
 }
 
-static inline int workerFinished(WorkerRange run, WorkerWord* done) {
-    uint64_t value = wpAcquire(done, 0);
+static inline int workerFinished(WorkerRange run, _Atomic(uint64_t)* done) {
+    uint64_t value = atomic_load_explicit((&done[0]), memory_order_acquire);
     uint32_t __btrc_call_operand_1;
     uint32_t __btrc_call_operand_2;
     bool __btrc_call_result_3;
@@ -600,8 +698,8 @@ static inline int workerFinished(WorkerRange run, WorkerWord* done) {
     return (__btrc_cond_value_7 ? 1 : 0);
 }
 
-static inline void workerComplete(WorkerWord* done, uint32_t sequence, int count) {
-    uint64_t value = wpRelaxed(done, 0);
+static inline void workerComplete(_Atomic(uint64_t)* done, uint32_t sequence, int count) {
+    uint64_t value = atomic_load_explicit((&done[0]), memory_order_relaxed);
     uint32_t __btrc_call_operand_1;
     uint32_t __btrc_call_operand_2;
     bool __btrc_call_result_3;
@@ -613,18 +711,16 @@ static inline void workerComplete(WorkerWord* done, uint32_t sequence, int count
             break;
         }
         {
-            WorkerExchange update = wpUpdate(done, 0, value, (value + ((uint64_t)count)));
-            if (update.exchanged != 0) {
+            if (atomic_compare_exchange_weak_explicit((&done[0]), (&value), (value + ((uint64_t)count)), memory_order_acq_rel, memory_order_relaxed)) {
                 return;
             }
-            (void)((value = update.observed));
         }
     }
     return;
 }
 
-static inline int workerLastDependency(WorkerWord* pending, uint32_t sequence, int task) {
-    uint64_t value = wpRelaxed(pending, task);
+static inline int workerLastDependency(_Atomic(uint64_t)* pending, uint32_t sequence, int task) {
+    uint64_t value = atomic_load_explicit((&pending[task]), memory_order_relaxed);
     uint32_t __btrc_call_operand_1;
     uint32_t __btrc_call_operand_2;
     bool __btrc_call_result_3;
@@ -643,13 +739,11 @@ static inline int workerLastDependency(WorkerWord* pending, uint32_t sequence, i
             break;
         }
         {
-            WorkerExchange update = wpUpdate(pending, task, value, (value - ((uint64_t)1)));
-            if (update.exchanged != 0) {
+            if (atomic_compare_exchange_weak_explicit((&pending[task]), (&value), (value - ((uint64_t)1)), memory_order_acq_rel, memory_order_relaxed)) {
                 uint32_t __btrc_call_result_4;
                 (void)((__btrc_call_result_4 = workerIndex(value)));
                 return ((((unsigned int)__btrc_call_result_4) == ((unsigned int)1U)) ? 1 : 0);
             }
-            (void)((value = update.observed));
         }
     }
     return 0;
@@ -664,7 +758,7 @@ static inline void workerPush(WorkerQueue* queue, uint32_t sequence, int task) {
     (void)((__btrc_call_result_3 = (__btrc_call_operand_1 | __btrc_call_operand_2)));
     uint64_t mine = __btrc_call_result_3;
     while (true) {
-        uint64_t cursor = wpAcquire(queue->tail, 0);
+        uint64_t cursor = atomic_load_explicit((&queue->tail[0]), memory_order_acquire);
         uint32_t __btrc_call_operand_4;
         uint32_t __btrc_call_operand_5;
         bool __btrc_call_result_6;
@@ -686,10 +780,9 @@ static inline void workerPush(WorkerQueue* queue, uint32_t sequence, int task) {
             return;
         }
         int at = ((int)workerIndex(cursor));
-        uint64_t old = wpRelaxed(queue->ready, at);
+        uint64_t old = atomic_load_explicit((&queue->ready[at]), memory_order_relaxed);
         (void)(wpAcquireFence());
-        WorkerExchange advance = wpUpdate(queue->tail, 0, cursor, (cursor + ((uint64_t)1)));
-        if (advance.exchanged == 0) {
+        if (!atomic_compare_exchange_weak_explicit((&queue->tail[0]), (&cursor), (cursor + ((uint64_t)1)), memory_order_acq_rel, memory_order_relaxed)) {
             continue;
         }
         uint32_t __btrc_call_operand_11;
@@ -703,16 +796,48 @@ static inline void workerPush(WorkerQueue* queue, uint32_t sequence, int task) {
                 break;
             }
             {
-                WorkerExchange publish = wpPublish(queue->ready, at, old, mine);
-                if (publish.exchanged != 0) {
+                if (atomic_compare_exchange_weak_explicit((&queue->ready[at]), (&old), mine, memory_order_release, memory_order_relaxed)) {
                     return;
                 }
-                (void)((old = publish.observed));
             }
         }
         return;
     }
     return;
+}
+
+static inline void workerFreeSlots(WorkerQueue* queue) {
+    (void)(free(queue->pending));
+    (void)(free(queue->busy));
+    (void)(free(queue->ready));
+    (void)((queue->pending = NULL));
+    (void)((queue->busy = NULL));
+    (void)((queue->ready = NULL));
+}
+
+static inline bool workerAllocateSlots(WorkerQueue* queue, size_t count) {
+    WorkerQueue* __btrc_call_operand_1;
+    _Atomic(uint64_t)* __btrc_call_result_2;
+    (void)(((__btrc_call_operand_1 = queue), (__btrc_call_result_2 = (__btrc_call_operand_1->pending = ((_Atomic(uint64_t)*)calloc(count, sizeof(_Atomic(uint64_t)))))), __btrc_call_result_2));
+    WorkerQueue* __btrc_call_operand_3;
+    _Atomic(uint64_t)* __btrc_call_result_4;
+    (void)(((__btrc_call_operand_3 = queue), (__btrc_call_result_4 = (__btrc_call_operand_3->ready = ((_Atomic(uint64_t)*)calloc(count, sizeof(_Atomic(uint64_t)))))), __btrc_call_result_4));
+    WorkerQueue* __btrc_call_operand_5;
+    _Atomic(int)* __btrc_call_result_6;
+    (void)(((__btrc_call_operand_5 = queue), (__btrc_call_result_6 = (__btrc_call_operand_5->busy = ((_Atomic(int)*)calloc(count, sizeof(_Atomic(int)))))), __btrc_call_result_6));
+    if (((queue->pending == NULL) || (queue->busy == NULL)) || (queue->ready == NULL)) {
+        (void)(workerFreeSlots(queue));
+        return false;
+    }
+    {
+        size_t i = 0;
+        for (; (i < count); ((void)(i++))) {
+            (void)(atomic_init((&queue->pending[i]), ((uint64_t)0)));
+            (void)(atomic_init((&queue->busy[i]), 0));
+            (void)(atomic_init((&queue->ready[i]), ((uint64_t)0)));
+        }
+    }
+    return true;
 }
 
 static inline BtrcRealtimeGraphStorage* workerGraphOpen(int taskCount, size_t bytes) {
@@ -722,24 +847,27 @@ static inline BtrcRealtimeGraphStorage* workerGraphOpen(int taskCount, size_t by
     BtrcRealtimeGraphStorage* graph = ((BtrcRealtimeGraphStorage*)calloc(((size_t)1), bytes));
     if (graph != NULL) {
         WorkerQueue* queue = wpGraphInit(graph);
+        (void)(atomic_init((&queue->claim[0]), ((uint64_t)0xffffffffU)));
+        (void)(atomic_init((&queue->tail[0]), ((uint64_t)0xffffffffU)));
+        (void)(atomic_init((&queue->done[0]), ((uint64_t)0)));
         (void)((queue->plan.taskCount = taskCount));
     }
     return graph;
 }
 
-static inline void workerGraphClose(BtrcRealtimeGraphStorage* graph) {
+void btrcRealtimeGraphClose(BtrcRealtimeGraphStorage* graph) {
     if (graph == NULL) {
         return;
     }
     WorkerQueue* queue = wpGraphQueue(graph);
-    (void)(wpFreeSlots(graph));
+    (void)(workerFreeSlots(queue));
     (void)(workerDropOrder((&queue->plan)));
     (void)(workerDropEdges((&queue->plan)));
     (void)(free(graph));
     return;
 }
 
-static inline int workerPrepare(BtrcRealtimeGraphStorage* graph) {
+int btrcRealtimeGraphSeal(BtrcRealtimeGraphStorage* graph) {
     if (graph == NULL) {
         return WORKER_GRAPH_INVALID;
     }
@@ -749,43 +877,186 @@ static inline int workerPrepare(BtrcRealtimeGraphStorage* graph) {
         return WORKER_GRAPH_SEALED;
     }
     size_t count = ((size_t)((plan->taskCount > 0) ? plan->taskCount : 1));
-    int __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = wpSlots(graph, count)));
-    if (__btrc_call_result_1 == 0) {
-        (void)(wpFreeSlots(graph));
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = workerAllocateSlots(queue, count)));
+    if (!__btrc_call_result_1) {
         return WORKER_GRAPH_MEMORY;
     }
     int status = workerSeal(plan);
     if (status != WORKER_GRAPH_OK) {
-        (void)(wpFreeSlots(graph));
+        (void)(workerFreeSlots(queue));
     }
     return status;
 }
 
-static inline int workerLevelOf(WorkerPlan* plan, int task) {
-    if ((((plan == NULL) || (plan->sealed == 0)) || (task < 0)) || (task >= plan->taskCount)) {
+int btrcRealtimeGraphDepend(BtrcRealtimeGraphStorage* graph, int task, int prerequisite) {
+    if (graph == NULL) {
+        return WORKER_GRAPH_INVALID;
+    }
+    WorkerPlan* __btrc_call_operand_1;
+    int __btrc_call_operand_2;
+    int __btrc_call_operand_3;
+    int __btrc_call_result_4;
+    WorkerQueue* __btrc_call_result_5;
+    (void)((__btrc_call_result_5 = wpGraphQueue(graph)));
+    (void)((__btrc_call_operand_1 = (&__btrc_call_result_5->plan)));
+    (void)((__btrc_call_operand_2 = task));
+    (void)((__btrc_call_operand_3 = prerequisite));
+    (void)((__btrc_call_result_4 = workerDepend(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3)));
+    return __btrc_call_result_4;
+}
+
+int btrcRealtimeGraphSealed(BtrcRealtimeGraphStorage* graph) {
+    int __btrc_cond_value_1;
+    if (graph == NULL) {
+        __btrc_cond_value_1 = 0;
+    } else {
+        WorkerQueue* __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = wpGraphQueue(graph)));
+        __btrc_cond_value_1 = __btrc_call_result_2->plan.sealed;
+    }
+    return __btrc_cond_value_1;
+}
+
+int btrcRealtimeGraphTaskCount(BtrcRealtimeGraphStorage* graph) {
+    int __btrc_cond_value_1;
+    if (graph == NULL) {
+        __btrc_cond_value_1 = 0;
+    } else {
+        WorkerQueue* __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = wpGraphQueue(graph)));
+        __btrc_cond_value_1 = __btrc_call_result_2->plan.taskCount;
+    }
+    return __btrc_cond_value_1;
+}
+
+int btrcRealtimeGraphDependencyCount(BtrcRealtimeGraphStorage* graph) {
+    int __btrc_cond_value_1;
+    if (graph == NULL) {
+        __btrc_cond_value_1 = 0;
+    } else {
+        WorkerQueue* __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = wpGraphQueue(graph)));
+        __btrc_cond_value_1 = __btrc_call_result_2->plan.edgeCount;
+    }
+    return __btrc_cond_value_1;
+}
+
+int btrcRealtimeGraphLevelCount(BtrcRealtimeGraphStorage* graph) {
+    int __btrc_cond_value_1;
+    if (graph == NULL) {
+        __btrc_cond_value_1 = 0;
+    } else {
+        WorkerQueue* __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = wpGraphQueue(graph)));
+        __btrc_cond_value_1 = __btrc_call_result_2->plan.levelCount;
+    }
+    return __btrc_cond_value_1;
+}
+
+int btrcRealtimeGraphLevelOf(BtrcRealtimeGraphStorage* graph, int task) {
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = btrcRealtimeGraphSealed(graph)));
+    if ((__btrc_call_result_1 == 0) || (task < 0)) {
         return (-1);
     }
-    return plan->level[task];
+    WorkerQueue* __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = wpGraphQueue(graph)));
+    WorkerPlan* plan = (&__btrc_call_result_2->plan);
+    btrc_Span_int levels = (btrc_Span_int){.data = plan->level, .length = ((size_t)plan->taskCount)};
+    btrc_Span_int __btrc_span_3;
+    uint64_t __btrc_span_index_4;
+    int __btrc_span_fallback_5;
+    return ((__btrc_span_3 = levels), (__btrc_span_index_4 = ((size_t)task)), (__btrc_span_fallback_5 = (-1)), (((__btrc_span_3.data != NULL) && (__btrc_span_index_4 < __btrc_span_3.length)) ? __btrc_span_3.data[__btrc_span_index_4] : __btrc_span_fallback_5));
+}
+
+int btrcRealtimeGraphLevelSize(BtrcRealtimeGraphStorage* graph, int level) {
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = btrcRealtimeGraphSealed(graph)));
+    if ((__btrc_call_result_1 == 0) || (level < 0)) {
+        return 0;
+    }
+    WorkerQueue* __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = wpGraphQueue(graph)));
+    WorkerPlan* plan = (&__btrc_call_result_2->plan);
+    if (level >= plan->levelCount) {
+        return 0;
+    }
+    return (plan->levelStart[(level + 1)] - plan->levelStart[level]);
+}
+
+int btrcRealtimeGraphTaskAt(BtrcRealtimeGraphStorage* graph, int level, int index) {
+    int __btrc_call_operand_1;
+    int __btrc_call_operand_2;
+    bool __btrc_call_result_3;
+    bool __btrc_cond_value_4;
+    __btrc_cond_value_4 = (!(!(index < 0)));
+    if (!__btrc_cond_value_4) {
+        (void)((__btrc_call_operand_1 = index));
+        (void)((__btrc_call_operand_2 = btrcRealtimeGraphLevelSize(graph, level)));
+        (void)((__btrc_call_result_3 = (__btrc_call_operand_1 >= __btrc_call_operand_2)));
+        __btrc_cond_value_4 = (!(!__btrc_call_result_3));
+    }
+    if (__btrc_cond_value_4) {
+        return (-1);
+    }
+    WorkerQueue* __btrc_call_result_5;
+    (void)((__btrc_call_result_5 = wpGraphQueue(graph)));
+    WorkerPlan* plan = (&__btrc_call_result_5->plan);
+    btrc_Span_int order = (btrc_Span_int){.data = plan->order, .length = ((size_t)plan->taskCount)};
+    btrc_Span_int __btrc_span_6;
+    uint64_t __btrc_span_index_7;
+    int __btrc_span_fallback_8;
+    return ((__btrc_span_6 = order), (__btrc_span_index_7 = (((size_t)plan->levelStart[level]) + ((size_t)index))), (__btrc_span_fallback_8 = (-1)), (((__btrc_span_6.data != NULL) && (__btrc_span_index_7 < __btrc_span_6.length)) ? __btrc_span_6.data[__btrc_span_index_7] : __btrc_span_fallback_8));
 }
 
 static inline void workerWake(RunJob* job, int want) {
-    int sleeping = wpSleepers(job);
-    if ((want > 0) && (sleeping > 0)) {
-        (void)(wpWake(job, ((sleeping < want) ? sleeping : want)));
+    PoolSignals signals = wpPoolSignals(job->pool);
+    (void)(wpWakeFence());
+    int sleeping = atomic_load_explicit((&signals.sleepers[0]), memory_order_relaxed);
+    if ((want <= 0) || (sleeping <= 0)) {
+        return;
     }
+    (void)(atomic_fetch_add_explicit((&signals.wake[0]), ((uint32_t)1), memory_order_release));
+    BtrcRealtimePlatform* __btrc_call_operand_1;
+    _Atomic(uint32_t)* __btrc_call_operand_2;
+    int __btrc_call_operand_3;
+    (void)((__btrc_call_operand_1 = wpPlatform(job->pool)));
+    (void)((__btrc_call_operand_2 = signals.wake));
+    (void)((__btrc_call_operand_3 = ((sleeping < want) ? sleeping : want)));
+    (void)(btrcRealtimePlatformWake(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3));
+    return;
+}
+
+static inline void wpNudge(BtrcRealtimePoolStorage* pool, int quit) {
+    PoolSignals signals = wpPoolSignals(pool);
+    if (quit != 0) {
+        (void)(atomic_store_explicit((&signals.quit[0]), 1, memory_order_seq_cst));
+    }
+    (void)(atomic_fetch_add_explicit((&signals.wake[0]), ((uint32_t)1), memory_order_seq_cst));
+    BtrcRealtimePlatform* __btrc_call_operand_1;
+    _Atomic(uint32_t)* __btrc_call_operand_2;
+    int __btrc_call_operand_3;
+    (void)((__btrc_call_operand_1 = wpPlatform(pool)));
+    (void)((__btrc_call_operand_2 = signals.wake));
+    (void)((__btrc_call_operand_3 = ((int)((~0U) >> 1U))));
+    (void)(btrcRealtimePlatformWake(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3));
     return;
 }
 
 static inline void workerInvoke(RunJob* job, int task, int worker) {
-    int __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = wpBusy(job, task)));
-    if (__btrc_call_result_1 != 0) {
-        (void)(wpSkipped(job));
+    WorkerQueue* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = wpGraphQueue(job->graph)));
+    _Atomic(int)* busy = __btrc_call_result_1->busy;
+    if (atomic_exchange_explicit((&busy[task]), 1, memory_order_acq_rel) != 0) {
+        if (job->pool != NULL) {
+            PoolSignals signals = wpPoolSignals(job->pool);
+            (void)(atomic_fetch_add_explicit((&signals.skipped[0]), 1LL, memory_order_relaxed));
+        }
         return;
     }
-    (void)(wpInvoke(job, task, worker));
-    (void)(wpRelease(job, task));
+    (void)((job->task)(job->context, task, worker));
+    (void)(atomic_store_explicit((&busy[task]), 0, memory_order_release));
     return;
 }
 
@@ -849,7 +1120,7 @@ static inline WorkerProgress workerDrive(WorkerQueue* queue, WorkerRange run, Ru
                 int i = 0;
                 for (; (i < count); ((void)(i++))) {
                     if (worker != 0) {
-                        uint64_t word = wpAcquire(queue->claim, 0);
+                        uint64_t word = atomic_load_explicit((&queue->claim[0]), memory_order_acquire);
                         uint32_t __btrc_call_operand_5;
                         uint32_t __btrc_call_operand_6;
                         bool __btrc_call_result_7;
@@ -870,11 +1141,11 @@ static inline WorkerProgress workerDrive(WorkerQueue* queue, WorkerRange run, Ru
                     (void)(workerExecute(queue, run, job, batch[i], worker, ((i + 1) < count)));
                     (void)((progress.tasks++));
                     if ((worker != 0) && ((progress.tasks & 63) == 0)) {
-                        RunJob* __btrc_call_operand_10;
+                        BtrcRealtimePlatform* __btrc_call_operand_10;
                         long long __btrc_call_operand_11;
-                        (void)((__btrc_call_operand_10 = job));
+                        (void)((__btrc_call_operand_10 = wpPlatform(job->pool)));
                         (void)((__btrc_call_operand_11 = btrcRealtimePlatformNow()));
-                        (void)(wpYield(__btrc_call_operand_10, __btrc_call_operand_11));
+                        (void)(btrcRealtimePlatformWorkerYield(__btrc_call_operand_10, __btrc_call_operand_11));
                     }
                 }
             }
@@ -899,7 +1170,11 @@ static inline WorkerProgress workerDrive(WorkerQueue* queue, WorkerRange run, Ru
                     break;
                 }
             } else {
-                (void)(wpYield(job, now));
+                BtrcRealtimePlatform* __btrc_call_operand_14;
+                long long __btrc_call_operand_15;
+                (void)((__btrc_call_operand_14 = wpPlatform(job->pool)));
+                (void)((__btrc_call_operand_15 = now));
+                (void)(btrcRealtimePlatformWorkerYield(__btrc_call_operand_14, __btrc_call_operand_15));
                 if (spinStart == 0LL) {
                     (void)((spinStart = now));
                 } else {
@@ -936,7 +1211,7 @@ static inline int workerDispatch(BtrcRealtimeGraphStorage* graph, RunJob* job, i
     }
     if (workers == 0) {
         (void)(workerSerial(plan, job, level));
-        (void)(wpCountRun(job, 0));
+        (void)(workerCountRun(job, 0));
         return WORKER_COMPLETE;
     }
     long long __btrc_call_operand_3;
@@ -960,23 +1235,49 @@ static inline int workerDispatch(BtrcRealtimeGraphStorage* graph, RunJob* job, i
     WorkerRange run = workerNextRange(plan, level, workers);
     uint64_t tag = workerTag(run.sequence);
     uint64_t closed = (tag | ((uint64_t)0xffffffffU));
-    (void)(wpArm(job, run, closed));
+    (void)(atomic_store_explicit((&queue->claim[0]), closed, memory_order_relaxed));
+    (void)(atomic_store_explicit((&queue->tail[0]), closed, memory_order_relaxed));
+    (void)(wpArm(job, run));
     (void)(workerSeed(queue, run));
-    (void)(wpStore(queue->done, 0, tag));
-    (void)(wpStore(queue->tail, 0, (tag | ((uint64_t)run.roots))));
-    (void)(wpCommit(job, tag));
+    (void)(atomic_store_explicit((&queue->done[0]), tag, memory_order_relaxed));
+    (void)(atomic_store_explicit((&queue->tail[0]), (tag | ((uint64_t)run.roots)), memory_order_relaxed));
+    PoolSignals signals = wpPoolSignals(job->pool);
+    (void)(atomic_store_explicit((&signals.graph[0]), job->graph, memory_order_release));
+    (void)(atomic_store_explicit((&queue->claim[0]), tag, memory_order_release));
     (void)(workerWake(job, (run.roots - 1)));
     WorkerProgress progress = workerDrive(queue, run, job, 0, deadline);
-    (void)(wpWithdraw(job, closed));
-    (void)(wpCountRun(job, progress.stop));
+    (void)(atomic_store_explicit((&queue->claim[0]), closed, memory_order_release));
+    (void)(atomic_store_explicit((&signals.graph[0]), ((BtrcRealtimeGraphStorage*)NULL), memory_order_seq_cst));
+    (void)(workerCountRun(job, progress.stop));
     return ((progress.stop != 0) ? WORKER_TIMED_OUT : WORKER_COMPLETE);
+}
+
+static inline WorkerQueue* wpHold(RunJob* job) {
+    PoolSignals signals = wpPoolSignals(job->pool);
+    (void)(atomic_store_explicit((&job->holding[0]), 1, memory_order_seq_cst));
+    RunJob* __btrc_call_operand_1;
+    BtrcRealtimeGraphStorage* __btrc_call_result_2;
+    (void)(((__btrc_call_operand_1 = job), (__btrc_call_result_2 = (__btrc_call_operand_1->graph = atomic_load_explicit((&signals.graph[0]), memory_order_seq_cst))), __btrc_call_result_2));
+    WorkerQueue* __btrc_cond_value_3;
+    if (job->graph == NULL) {
+        __btrc_cond_value_3 = NULL;
+    } else {
+        WorkerQueue* __btrc_call_result_4;
+        (void)((__btrc_call_result_4 = wpGraphQueue(job->graph)));
+        __btrc_cond_value_3 = __btrc_call_result_4;
+    }
+    return __btrc_cond_value_3;
+}
+
+static inline void wpDrop(RunJob* job) {
+    (void)(atomic_store_explicit((&job->holding[0]), 0, memory_order_release));
 }
 
 static inline int workerReady(RunJob* job) {
     WorkerQueue* queue = wpHold(job);
     int ready = 0;
     if (queue != NULL) {
-        uint64_t word = wpOrdered(queue->claim, 0);
+        uint64_t word = atomic_load_explicit((&queue->claim[0]), memory_order_seq_cst);
         uint32_t head = workerIndex(word);
         uint32_t __btrc_call_operand_1;
         uint32_t __btrc_call_operand_2;
@@ -984,9 +1285,7 @@ static inline int workerReady(RunJob* job) {
         bool __btrc_cond_value_4;
         __btrc_cond_value_4 = (!(!(head < ((uint32_t)queue->plan.taskCount))));
         if (__btrc_cond_value_4) {
-            uint64_t __btrc_call_result_5;
-            (void)((__btrc_call_result_5 = wpOrdered(queue->ready, ((int)head))));
-            (void)((__btrc_call_operand_1 = workerSequence(__btrc_call_result_5)));
+            (void)((__btrc_call_operand_1 = workerSequence(atomic_load_explicit((&queue->ready[((int)head)]), memory_order_seq_cst))));
             (void)((__btrc_call_operand_2 = workerSequence(word)));
             (void)((__btrc_call_result_3 = (__btrc_call_operand_1 == __btrc_call_operand_2)));
             __btrc_cond_value_4 = (!(!__btrc_call_result_3));
@@ -1000,63 +1299,77 @@ static inline int workerReady(RunJob* job) {
 }
 
 static inline void workerPark(BtrcRealtimePoolStorage* pool, RunJob* job) {
-    uint32_t seen = wpRegisterWait(pool);
-    bool __btrc_cond_value_1;
-    int __btrc_call_result_2;
-    (void)((__btrc_call_result_2 = wpStopping(pool)));
-    __btrc_cond_value_1 = (!(!(__btrc_call_result_2 == 0)));
-    if (__btrc_cond_value_1) {
-        int __btrc_call_result_3;
-        (void)((__btrc_call_result_3 = workerReady(job)));
-        __btrc_cond_value_1 = (!(!(__btrc_call_result_3 == 0)));
+    PoolSignals signals = wpPoolSignals(pool);
+    uint32_t seen = atomic_load_explicit((&signals.wake[0]), memory_order_acquire);
+    (void)(atomic_fetch_add_explicit((&signals.sleepers[0]), 1, memory_order_seq_cst));
+    bool __btrc_cond_value_5;
+    int __btrc_call_result_6;
+    (void)((__btrc_call_result_6 = wpStopping(pool)));
+    __btrc_cond_value_5 = (!(!(__btrc_call_result_6 == 0)));
+    if (__btrc_cond_value_5) {
+        int __btrc_call_result_7;
+        (void)((__btrc_call_result_7 = workerReady(job)));
+        __btrc_cond_value_5 = (!(!(__btrc_call_result_7 == 0)));
     }
-    if (__btrc_cond_value_1) {
-        (void)(wpWait(pool, seen, 200000000LL));
+    if (__btrc_cond_value_5) {
+        BtrcRealtimePlatform* __btrc_call_operand_1;
+        _Atomic(uint32_t)* __btrc_call_operand_2;
+        uint32_t __btrc_call_operand_3;
+        long long __btrc_call_operand_4;
+        (void)((__btrc_call_operand_1 = wpPlatform(pool)));
+        (void)((__btrc_call_operand_2 = signals.wake));
+        (void)((__btrc_call_operand_3 = seen));
+        (void)((__btrc_call_operand_4 = 200000000LL));
+        (void)(btrcRealtimePlatformWait(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4));
     }
-    (void)(wpUnregisterWait(pool));
+    (void)(atomic_fetch_sub_explicit((&signals.sleepers[0]), 1, memory_order_release));
     return;
 }
 
 static inline int workerJoin(BtrcRealtimePoolStorage* pool, RunJob* job, int index, long long budget) {
-    int __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = wpRunning(pool)));
-    if (__btrc_call_result_1 == 0) {
+    PoolSignals state = wpPoolSignals(pool);
+    if (atomic_load_explicit((&state.graph[0]), memory_order_acquire) == NULL) {
         return (-1);
     }
     WorkerQueue* queue = wpHold(job);
     int park = (-1);
     if (queue != NULL) {
-        uint64_t word = wpAcquire(queue->claim, 0);
+        uint64_t word = atomic_load_explicit((&queue->claim[0]), memory_order_acquire);
+        uint32_t __btrc_call_operand_1;
         uint32_t __btrc_call_operand_2;
-        uint32_t __btrc_call_operand_3;
-        bool __btrc_call_result_4;
-        (void)((__btrc_call_operand_2 = workerIndex(word)));
-        (void)((__btrc_call_operand_3 = ((uint32_t)queue->plan.taskCount)));
-        (void)((__btrc_call_result_4 = (__btrc_call_operand_2 < __btrc_call_operand_3)));
-        if (__btrc_call_result_4) {
+        bool __btrc_call_result_3;
+        (void)((__btrc_call_operand_1 = workerIndex(word)));
+        (void)((__btrc_call_operand_2 = ((uint32_t)queue->plan.taskCount)));
+        (void)((__btrc_call_result_3 = (__btrc_call_operand_1 < __btrc_call_operand_2)));
+        if (__btrc_call_result_3) {
             WorkerRange run = wpSnapshot(job);
-            uint32_t __btrc_call_result_5;
-            (void)((__btrc_call_result_5 = workerSequence(word)));
-            (void)((run.sequence = __btrc_call_result_5));
-            (void)(wpAcquireFence());
-            uint32_t __btrc_call_operand_6;
-            uint32_t __btrc_call_operand_7;
-            bool __btrc_call_result_8;
-            bool __btrc_cond_value_9;
-            __btrc_cond_value_9 = (!(!(run.chunk > 0)));
-            if (__btrc_cond_value_9) {
-                uint64_t __btrc_call_result_10;
-                (void)((__btrc_call_result_10 = wpRelaxed(queue->claim, 0)));
-                (void)((__btrc_call_operand_6 = workerSequence(__btrc_call_result_10)));
-                (void)((__btrc_call_operand_7 = run.sequence));
-                (void)((__btrc_call_result_8 = (__btrc_call_operand_6 == __btrc_call_operand_7)));
-                __btrc_cond_value_9 = (!(!__btrc_call_result_8));
+            __btrc_fn_ZQfk4t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0t21_b6_696e74p0n0o0a0q0k0t21_b6_696e74p0n0o0a0q0k0 __btrc_fn_left_4;
+            __btrc_fn_ZQfk4t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0t21_b6_696e74p0n0o0a0q0k0t21_b6_696e74p0n0o0a0q0k0 __btrc_fn_right_5;
+            if ((__btrc_fn_left_4 = job->task), (__btrc_fn_right_5 = ((__btrc_fn_ZQfk4t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0t21_b6_696e74p0n0o0a0q0k0t21_b6_696e74p0n0o0a0q0k0)NULL)), (__btrc_fn_left_4 == __btrc_fn_right_5)) {
+                (void)((run.chunk = 0));
             }
-            if (__btrc_cond_value_9) {
+            uint32_t __btrc_call_result_6;
+            (void)((__btrc_call_result_6 = workerSequence(word)));
+            (void)((run.sequence = __btrc_call_result_6));
+            (void)(wpAcquireFence());
+            uint32_t __btrc_call_operand_7;
+            uint32_t __btrc_call_operand_8;
+            bool __btrc_call_result_9;
+            bool __btrc_cond_value_10;
+            __btrc_cond_value_10 = (!(!(run.chunk > 0)));
+            if (__btrc_cond_value_10) {
+                (void)((__btrc_call_operand_7 = workerSequence(atomic_load_explicit((&queue->claim[0]), memory_order_relaxed))));
+                (void)((__btrc_call_operand_8 = run.sequence));
+                (void)((__btrc_call_result_9 = (__btrc_call_operand_7 == __btrc_call_operand_8)));
+                __btrc_cond_value_10 = (!(!__btrc_call_result_9));
+            }
+            if (__btrc_cond_value_10) {
                 WorkerProgress progress = workerDrive(queue, run, job, index, budget);
                 (void)((park = progress.stop));
                 if (progress.tasks > 0) {
-                    (void)(wpAddTasks(pool, index, progress.tasks));
+                    WorkerSignals signals = wpSignals(pool, index);
+                    long long total = atomic_load_explicit((&signals.tasks[0]), memory_order_relaxed);
+                    (void)(atomic_store_explicit((&signals.tasks[0]), (total + progress.tasks), memory_order_relaxed));
                 }
             }
         }
@@ -1066,60 +1379,59 @@ static inline int workerJoin(BtrcRealtimePoolStorage* pool, RunJob* job, int ind
 }
 
 static inline void workerLoop(BtrcRealtimePoolStorage* pool, BtrcRealtimePlatform* platform, RunJob* job, int index, long long budget) {
-    BtrcRealtimePoolStorage* __btrc_call_operand_1;
-    int __btrc_call_operand_2;
-    int __btrc_call_operand_3;
-    (void)((__btrc_call_operand_1 = pool));
-    (void)((__btrc_call_operand_2 = index));
-    (void)((__btrc_call_operand_3 = btrcRealtimePlatformWorkerBegin(platform, index)));
-    (void)(wpAnnounce(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3));
+    WorkerSignals signals = wpSignals(pool, index);
+    int promoted = btrcRealtimePlatformWorkerBegin(platform, index);
+    (void)(atomic_store_explicit((&signals.promoted[0]), promoted, memory_order_relaxed));
+    (void)(atomic_store_explicit((&signals.began[0]), 1, memory_order_release));
     (void)(btrcRealtimePlatformWorkerIdle(platform, index));
     long long idleSince = btrcRealtimePlatformNow();
     unsigned int spins = 0U;
     while (1) {
-        int __btrc_call_result_9;
-        (void)((__btrc_call_result_9 = wpStopping(pool)));
-        if (!(__btrc_call_result_9 == 0)) {
+        int __btrc_call_result_7;
+        (void)((__btrc_call_result_7 = wpStopping(pool)));
+        if (!(__btrc_call_result_7 == 0)) {
             break;
         }
         {
             int park = workerJoin(pool, job, index, budget);
             if (park < 0) {
-                int __btrc_call_result_4;
-                (void)((__btrc_call_result_4 = wpActive(pool)));
-                if (__btrc_call_result_4 != 0) {
+                int __btrc_call_result_3;
+                (void)((__btrc_call_result_3 = wpActive(pool)));
+                if (__btrc_call_result_3 != 0) {
                     (void)((spins++));
                     if (((unsigned int)(spins & 63U)) != ((unsigned int)0U)) {
                         (void)(cpuRelax());
                         continue;
                     }
                     long long now = btrcRealtimePlatformNow();
-                    (void)(wpYield(job, now));
+                    BtrcRealtimePlatform* __btrc_call_operand_1;
+                    long long __btrc_call_operand_2;
+                    (void)((__btrc_call_operand_1 = wpPlatform(job->pool)));
+                    (void)((__btrc_call_operand_2 = now));
+                    (void)(btrcRealtimePlatformWorkerYield(__btrc_call_operand_1, __btrc_call_operand_2));
                     if ((now - idleSince) < budget) {
                         (void)(cpuRelax());
                         continue;
                     }
                 }
-                bool __btrc_cond_value_5;
-                int __btrc_call_result_6;
-                (void)((__btrc_call_result_6 = wpPromotion(pool, index)));
-                __btrc_cond_value_5 = (!(!(__btrc_call_result_6 != 0)));
-                if (__btrc_cond_value_5) {
-                    int __btrc_call_result_7;
-                    (void)((__btrc_call_result_7 = btrcRealtimePlatformWorkerRealtime(platform)));
-                    __btrc_cond_value_5 = (!(!(__btrc_call_result_7 == 0)));
+                bool __btrc_cond_value_4;
+                __btrc_cond_value_4 = (!(!(atomic_load_explicit((&signals.promoted[0]), memory_order_relaxed) != 0)));
+                if (__btrc_cond_value_4) {
+                    int __btrc_call_result_5;
+                    (void)((__btrc_call_result_5 = btrcRealtimePlatformWorkerRealtime(platform)));
+                    __btrc_cond_value_4 = (!(!(__btrc_call_result_5 == 0)));
                 }
-                if (__btrc_cond_value_5) {
-                    (void)(wpSetPromotion(pool, index, 0));
+                if (__btrc_cond_value_4) {
+                    (void)(atomic_store_explicit((&signals.promoted[0]), 0, memory_order_relaxed));
                 }
                 (void)(btrcRealtimePlatformWorkerIdle(platform, index));
             }
             if (park != 0) {
                 (void)(workerPark(pool, job));
             }
-            long long __btrc_call_result_8;
-            (void)((__btrc_call_result_8 = btrcRealtimePlatformNow()));
-            (void)((idleSince = __btrc_call_result_8));
+            long long __btrc_call_result_6;
+            (void)((__btrc_call_result_6 = btrcRealtimePlatformNow()));
+            (void)((idleSince = __btrc_call_result_6));
             (void)((spins = 0U));
         }
     }
@@ -1143,6 +1455,11 @@ static inline int workerLaunch(BtrcRealtimePoolStorage* pool, BtrcRealtimePlatfo
     {
         int index = 1;
         for (; (index <= workers); ((void)(index++))) {
+            WorkerSignals signals = wpSignals(pool, index);
+            (void)(atomic_init((&signals.began[0]), 0));
+            (void)(atomic_init((&signals.promoted[0]), 0));
+            (void)(atomic_init((&signals.holding[0]), 0));
+            (void)(atomic_init((&signals.tasks[0]), 0LL));
             int __btrc_call_result_1;
             (void)((__btrc_call_result_1 = wpStart(pool, index)));
             if (__btrc_call_result_1 != 0) {
@@ -1159,14 +1476,13 @@ static inline int workerLaunch(BtrcRealtimePoolStorage* pool, BtrcRealtimePlatfo
     {
         int index = 1;
         for (; (index <= started); ((void)(index++))) {
+            WorkerSignals signals = wpSignals(pool, index);
             long long __btrc_call_operand_3;
             long long __btrc_call_operand_4;
             bool __btrc_call_result_5;
             while (1) {
                 bool __btrc_cond_value_6;
-                int __btrc_call_result_7;
-                (void)((__btrc_call_result_7 = wpStarted(pool, index)));
-                __btrc_cond_value_6 = (!(!(__btrc_call_result_7 == 0)));
+                __btrc_cond_value_6 = (!(!(atomic_load_explicit((&signals.began[0]), memory_order_acquire) == 0)));
                 if (__btrc_cond_value_6) {
                     (void)((__btrc_call_operand_3 = btrcRealtimePlatformNow()));
                     (void)((__btrc_call_operand_4 = until));
@@ -1180,24 +1496,15 @@ static inline int workerLaunch(BtrcRealtimePoolStorage* pool, BtrcRealtimePlatfo
                     (void)(btrcRealtimePlatformSleep(100000LL));
                 }
             }
-            int __btrc_call_result_8;
-            (void)((__btrc_call_result_8 = wpStarted(pool, index)));
-            if (__btrc_call_result_8 == 0) {
+            if (atomic_load_explicit((&signals.began[0]), memory_order_acquire) == 0) {
                 break;
             }
-            int* __btrc_call_operand_9;
-            int __btrc_call_operand_10;
-            int __btrc_call_result_13;
-            int* __btrc_storage_receiver_11;
-            int __btrc_storage_index_12;
-            (void)((__btrc_call_operand_9 = promoted));
-            (void)((__btrc_call_operand_10 = ready));
-            (void)((__btrc_storage_receiver_11 = __btrc_call_operand_9));
-            (void)((__btrc_storage_index_12 = __btrc_call_operand_10));
-            int __btrc_call_result_14;
-            (void)((__btrc_call_result_14 = wpPromotion(pool, index)));
-            (void)((__btrc_call_result_13 = (__btrc_storage_receiver_11[__btrc_storage_index_12] = __btrc_call_result_14)));
-            (void)(__btrc_call_result_13);
+            int* __btrc_call_operand_7;
+            int __btrc_call_operand_8;
+            int __btrc_call_result_11;
+            int* __btrc_storage_receiver_9;
+            int __btrc_storage_index_10;
+            (void)(((__btrc_call_operand_7 = promoted), (__btrc_call_operand_8 = ready), (__btrc_call_result_11 = ((__btrc_storage_receiver_9 = __btrc_call_operand_7), (__btrc_storage_index_10 = __btrc_call_operand_8), (__btrc_storage_receiver_9[__btrc_storage_index_10] = atomic_load_explicit((&signals.promoted[0]), memory_order_relaxed)))), __btrc_call_result_11));
             (void)((ready++));
         }
     }
@@ -1206,7 +1513,8 @@ static inline int workerLaunch(BtrcRealtimePoolStorage* pool, BtrcRealtimePlatfo
         {
             int index = 1;
             for (; (index <= ready); ((void)(index++))) {
-                (void)(wpSetPromotion(pool, index, promoted[(index - 1)]));
+                WorkerSignals signals = wpSignals(pool, index);
+                (void)(atomic_store_explicit((&signals.promoted[0]), promoted[(index - 1)], memory_order_relaxed));
             }
         }
     }
@@ -1234,6 +1542,15 @@ static inline BtrcRealtimePoolStorage* workerOpen(int requested, long long durat
     (void)((__btrc_call_operand_3 = period));
     (void)((__btrc_call_operand_4 = workerSpinBudget(period)));
     (void)(wpInitialize(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4));
+    PoolSignals signals = wpPoolSignals(pool);
+    (void)(atomic_init((&signals.graph[0]), ((BtrcRealtimeGraphStorage*)NULL)));
+    (void)(atomic_init((&signals.period[0]), 0));
+    (void)(atomic_init((&signals.quit[0]), 0));
+    (void)(atomic_init((&signals.wake[0]), ((uint32_t)0)));
+    (void)(atomic_init((&signals.sleepers[0]), 0));
+    (void)(atomic_init((&signals.runs[0]), 0LL));
+    (void)(atomic_init((&signals.timeouts[0]), 0LL));
+    (void)(atomic_init((&signals.skipped[0]), 0LL));
     BtrcRealtimePoolStorage* __btrc_call_operand_5;
     int __btrc_call_operand_6;
     (void)((__btrc_call_operand_5 = pool));
@@ -1242,57 +1559,52 @@ static inline BtrcRealtimePoolStorage* workerOpen(int requested, long long durat
     return pool;
 }
 
-static inline int workerPromoted(BtrcRealtimePoolStorage* pool, int workers) {
+int btrcRealtimePoolPromotedWorkers(BtrcRealtimePoolStorage* pool) {
+    int workers = btrcRealtimePoolWorkers(pool);
     int count = 0;
     {
         int index = 1;
         for (; (index <= workers); ((void)(index++))) {
+            WorkerSignals signals = wpSignals(pool, index);
             int __btrc_update_old_1;
             int __btrc_update_rhs_2;
             int __btrc_update_new_3;
-            (void)((__btrc_update_old_1 = count));
-            (void)((__btrc_update_rhs_2 = wpPromotion(pool, index)));
-            (void)((__btrc_update_new_3 = (__btrc_update_old_1 + __btrc_update_rhs_2)));
-            (void)((count = __btrc_update_new_3));
-            (void)(__btrc_update_new_3);
+            (void)(((__btrc_update_old_1 = count), (__btrc_update_rhs_2 = atomic_load_explicit((&signals.promoted[0]), memory_order_relaxed)), (__btrc_update_new_3 = (__btrc_update_old_1 + __btrc_update_rhs_2)), (count = __btrc_update_new_3), __btrc_update_new_3));
         }
     }
     return count;
 }
 
-static inline long long workerTasks(BtrcRealtimePoolStorage* pool, int workers) {
+long long btrcRealtimePoolWorkerTasks(BtrcRealtimePoolStorage* pool) {
+    int workers = btrcRealtimePoolWorkers(pool);
     long long count = 0LL;
     {
         int index = 1;
         for (; (index <= workers); ((void)(index++))) {
+            WorkerSignals signals = wpSignals(pool, index);
             long long __btrc_update_old_1;
             long long __btrc_update_rhs_2;
             long long __btrc_update_new_3;
-            (void)((__btrc_update_old_1 = count));
-            (void)((__btrc_update_rhs_2 = wpTasks(pool, index)));
-            (void)((__btrc_update_new_3 = (__btrc_update_old_1 + __btrc_update_rhs_2)));
-            (void)((count = __btrc_update_new_3));
-            (void)(__btrc_update_new_3);
+            (void)(((__btrc_update_old_1 = count), (__btrc_update_rhs_2 = atomic_load_explicit((&signals.tasks[0]), memory_order_relaxed)), (__btrc_update_new_3 = (__btrc_update_old_1 + __btrc_update_rhs_2)), (count = __btrc_update_new_3), __btrc_update_new_3));
         }
     }
     return count;
 }
 
-static inline int workerIdle(BtrcRealtimePoolStorage* pool, int workers) {
+int btrcRealtimePoolIsIdle(BtrcRealtimePoolStorage* pool) {
+    int workers = btrcRealtimePoolWorkers(pool);
     if (pool == NULL) {
         return 1;
     }
-    int __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = wpPublished(pool)));
-    if (__btrc_call_result_1 != 0) {
+    PoolSignals state = wpPoolSignals(pool);
+    if (atomic_load_explicit((&state.graph[0]), memory_order_seq_cst) != NULL) {
         return 0;
     }
     {
         int index = 1;
         for (; (index <= workers); ((void)(index++))) {
-            int __btrc_call_result_2;
-            (void)((__btrc_call_result_2 = wpHolding(pool, index)));
-            if (__btrc_call_result_2 != 0) {
+            WorkerSignals signals = wpSignals(pool, index);
+            if (atomic_load_explicit((&signals.holding[0]), memory_order_seq_cst) != 0) {
                 return 0;
             }
         }
@@ -1300,10 +1612,10 @@ static inline int workerIdle(BtrcRealtimePoolStorage* pool, int workers) {
     return 1;
 }
 
-static inline int workerWaitIdle(BtrcRealtimePoolStorage* pool, int workers, int milliseconds) {
+int btrcRealtimePoolWaitIdle(BtrcRealtimePoolStorage* pool, int milliseconds) {
     if ((pool == NULL) || (milliseconds <= 0)) {
         int __btrc_call_result_1;
-        (void)((__btrc_call_result_1 = workerIdle(pool, workers)));
+        (void)((__btrc_call_result_1 = btrcRealtimePoolIsIdle(pool)));
         return __btrc_call_result_1;
     }
     (void)(wpNudge(pool, 0));
@@ -1316,7 +1628,7 @@ static inline int workerWaitIdle(BtrcRealtimePoolStorage* pool, int workers, int
     long long until = __btrc_call_result_4;
     while (1) {
         int __btrc_call_result_8;
-        (void)((__btrc_call_result_8 = workerIdle(pool, workers)));
+        (void)((__btrc_call_result_8 = btrcRealtimePoolIsIdle(pool)));
         if (!(__btrc_call_result_8 == 0)) {
             break;
         }
@@ -1336,7 +1648,12 @@ static inline int workerWaitIdle(BtrcRealtimePoolStorage* pool, int workers, int
     return 1;
 }
 
-static inline void workerShutdown(BtrcRealtimePoolStorage* pool, BtrcRealtimePlatform* platform, int workers) {
+void btrcRealtimePoolClose(BtrcRealtimePoolStorage* pool) {
+    if (pool == NULL) {
+        return;
+    }
+    BtrcRealtimePlatform* platform = wpPlatform(pool);
+    int workers = btrcRealtimePoolWorkers(pool);
     (void)(wpNudge(pool, 1));
     {
         int index = 1;
@@ -1347,4 +1664,137 @@ static inline void workerShutdown(BtrcRealtimePoolStorage* pool, BtrcRealtimePla
     (void)(btrcRealtimePlatformClose(platform));
     (void)(free(pool));
     return;
+}
+
+int btrcRealtimePoolRun(BtrcRealtimePoolStorage* pool, BtrcRealtimeGraphStorage* graph, int level, __btrc_fn_ZQfk4t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0t21_b6_696e74p0n0o0a0q0k0t21_b6_696e74p0n0o0a0q0k0 task, void* context, long long timeout) {
+    __btrc_fn_ZQfk4t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0t21_b6_696e74p0n0o0a0q0k0t21_b6_696e74p0n0o0a0q0k0 __btrc_fn_left_1;
+    __btrc_fn_ZQfk4t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0t21_b6_696e74p0n0o0a0q0k0t21_b6_696e74p0n0o0a0q0k0 __btrc_fn_right_2;
+    if ((__btrc_fn_left_1 = task), (__btrc_fn_right_2 = ((__btrc_fn_ZQfk4t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0t21_b6_696e74p0n0o0a0q0k0t21_b6_696e74p0n0o0a0q0k0)NULL)), (__btrc_fn_left_1 == __btrc_fn_right_2)) {
+        return WORKER_INVALID;
+    }
+    RunJob job = (RunJob){0};
+    (void)((job.pool = pool));
+    (void)((job.graph = graph));
+    (void)((job.task = task));
+    (void)((job.context = context));
+    BtrcRealtimeGraphStorage* __btrc_call_operand_3;
+    RunJob* __btrc_call_operand_4;
+    int __btrc_call_operand_5;
+    int __btrc_call_operand_6;
+    long long __btrc_call_operand_7;
+    int __btrc_call_result_8;
+    (void)((__btrc_call_operand_3 = graph));
+    (void)((__btrc_call_operand_4 = (&job)));
+    (void)((__btrc_call_operand_5 = btrcRealtimePoolWorkers(pool)));
+    (void)((__btrc_call_operand_6 = level));
+    (void)((__btrc_call_operand_7 = timeout));
+    (void)((__btrc_call_result_8 = workerDispatch(__btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7)));
+    return __btrc_call_result_8;
+}
+
+int btrcRealtimePoolRunTimed(BtrcRealtimePoolStorage* pool, BtrcRealtimeGraphStorage* graph, int level, __btrc_fn_ZQfk4t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0t21_b6_696e74p0n0o0a0q0k0t21_b6_696e74p0n0o0a0q0k0 task, void* context, long long timeout) {
+    if (timeout <= 0LL) {
+        return WORKER_INVALID;
+    }
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = btrcRealtimePoolRun(pool, graph, level, task, context, timeout)));
+    return __btrc_call_result_1;
+}
+
+void btrcRealtimePoolBeginPeriod(BtrcRealtimePoolStorage* pool) {
+    if (pool == NULL) {
+        return;
+    }
+    (void)(wpSetPeriod(pool, 1));
+    BtrcRealtimePlatform* __btrc_call_operand_1;
+    long long __btrc_call_operand_2;
+    (void)((__btrc_call_operand_1 = wpPlatform(pool)));
+    (void)((__btrc_call_operand_2 = btrcRealtimePlatformNow()));
+    (void)(btrcRealtimePlatformPeriodBegin(__btrc_call_operand_1, __btrc_call_operand_2));
+    return;
+}
+
+void btrcRealtimePoolEndPeriod(BtrcRealtimePoolStorage* pool) {
+    if (pool == NULL) {
+        return;
+    }
+    (void)(wpSetPeriod(pool, 0));
+    BtrcRealtimePlatform* __btrc_call_operand_1;
+    long long __btrc_call_operand_2;
+    (void)((__btrc_call_operand_1 = wpPlatform(pool)));
+    (void)((__btrc_call_operand_2 = btrcRealtimePlatformNow()));
+    (void)(btrcRealtimePlatformPeriodEnd(__btrc_call_operand_1, __btrc_call_operand_2));
+    return;
+}
+
+long long btrcRealtimeNowNanoseconds(void) {
+    long long __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = btrcRealtimePlatformNow()));
+    return __btrc_call_result_1;
+}
+
+int btrcRealtimePoolJoinDeviceWorkgroup(BtrcRealtimePoolStorage* pool, const char* deviceId) {
+    BtrcRealtimePlatform* __btrc_call_operand_1;
+    const char* __btrc_call_operand_2;
+    int __btrc_call_result_3;
+    int __btrc_cond_value_4;
+    if (pool == NULL) {
+        __btrc_cond_value_4 = 0;
+    } else {
+        (void)((__btrc_call_operand_1 = wpPlatform(pool)));
+        (void)((__btrc_call_operand_2 = deviceId));
+        (void)((__btrc_call_result_3 = btrcRealtimePlatformUseDevice(__btrc_call_operand_1, __btrc_call_operand_2)));
+        __btrc_cond_value_4 = __btrc_call_result_3;
+    }
+    return __btrc_cond_value_4;
+}
+
+int btrcRealtimePoolJoinNewWorkInterval(BtrcRealtimePoolStorage* pool) {
+    int __btrc_cond_value_1;
+    if (pool == NULL) {
+        __btrc_cond_value_1 = 0;
+    } else {
+        BtrcRealtimePlatform* __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = wpPlatform(pool)));
+        int __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = btrcRealtimePlatformUseInterval(__btrc_call_result_2)));
+        __btrc_cond_value_1 = __btrc_call_result_3;
+    }
+    return __btrc_cond_value_1;
+}
+
+void btrcRealtimePoolLeaveWorkgroup(BtrcRealtimePoolStorage* pool) {
+    if (pool != NULL) {
+        BtrcRealtimePlatform* __btrc_call_result_1;
+        (void)((__btrc_call_result_1 = wpPlatform(pool)));
+        (void)(btrcRealtimePlatformClearWorkgroup(__btrc_call_result_1));
+    }
+    return;
+}
+
+int btrcRealtimePoolWorkgroup(BtrcRealtimePoolStorage* pool) {
+    int __btrc_cond_value_1;
+    if (pool == NULL) {
+        __btrc_cond_value_1 = 0;
+    } else {
+        BtrcRealtimePlatform* __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = wpPlatform(pool)));
+        int __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = btrcRealtimePlatformWorkgroupKind(__btrc_call_result_2)));
+        __btrc_cond_value_1 = __btrc_call_result_3;
+    }
+    return __btrc_cond_value_1;
+}
+
+int btrcRealtimePromoteCurrentThread(long long period) {
+    long long __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = workerPeriod(period)));
+    int __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = btrcRealtimePlatformPromoteCurrent(__btrc_call_result_1)));
+    return __btrc_call_result_2;
+}
+
+int btrcRealtimePerformanceCores(void) {
+    int cores = btrcRealtimePlatformPerformanceCores();
+    return ((cores > 0) ? cores : 1);
 }

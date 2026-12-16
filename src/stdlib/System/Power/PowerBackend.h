@@ -6,7 +6,20 @@
  * live list and its rings together so callbacks cannot race retirement. */
 #include "PowerQueue.h"
 
-static const char *powerLockError(int kind);
+static const BtrcPowerCapabilities powerProbes;
+static const BtrcPowerCapabilities *powerCapabilities(void) { return &powerProbes; }
+static size_t powerLockBytes(void) { return sizeof(BtrcWakeLock); }
+static size_t powerMonitorBytes(void) { return sizeof(BtrcPowerMonitor); }
+
+#if defined(BTRC_POWER_SEPARATE_FIELDS)
+static int powerMeasure(bool percent);
+#else
+static BtrcPowerReading powerReadNow(void);
+static int powerMeasure(bool percent) {
+	BtrcPowerReading reading = powerReadNow();
+	return percent ? reading.percent : reading.source;
+}
+#endif
 static bool powerHoldLock(BtrcWakeLock *lock, int kind, const char *reason, char **error);
 static void powerDropLock(BtrcWakeLock *lock);
 static bool powerWatch(BtrcPowerMonitor *monitor, char **error);
@@ -44,23 +57,5 @@ static void powerLeaveQueue(BtrcPowerMonitor *monitor) {
 #endif
 
 #include "Native/PowerLifecyclePolicy.generated.h"
-
-BtrcWakeLock *btrcWakeLockAcquire(int kind, const char *reason, char **error) {
-	return powerAcquire(sizeof(BtrcWakeLock), kind, reason, error);
-}
-
-void btrcWakeLockRelease(BtrcWakeLock *lock) { powerRelease(lock); }
-
-BtrcPowerMonitor *btrcPowerMonitorStart(char **error) {
-	return powerSubscribe(powerListeners(), sizeof(BtrcPowerMonitor), error);
-}
-
-int btrcPowerMonitorNext(BtrcPowerMonitor *monitor, int *kind, int *percent) {
-	return powerNext(monitor, kind, percent);
-}
-
-void btrcPowerMonitorStop(BtrcPowerMonitor *monitor) {
-	powerUnsubscribe(powerListeners(), monitor);
-}
 
 #endif

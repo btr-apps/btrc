@@ -178,7 +178,6 @@ class ChecksConfig {
 	public bool format;
 	public bool pureBtrc;
 	public bool btrcOnly = false;
-	public Vector<KeyValueEntry> legacySources = [];
 	public string nativeSourceHash = "";
 	public Vector<string> pureRoots;
 	public Vector<string> pureAllowPaths;
@@ -858,7 +857,6 @@ class WorkspaceManifest {
 				"format",
 				"pure_btrc",
 				"btrc_only",
-				"legacy_sources",
 				"native_source_hash",
 				"pure_roots",
 				"pure_allow_paths",
@@ -874,9 +872,7 @@ class WorkspaceManifest {
 			manifest.checks.format = ManifestToml.optionalBool(checksTable, "format", true);
 			manifest.checks.pureBtrc = ManifestToml.optionalBool(checksTable, "pure_btrc", true);
 			manifest.checks.btrcOnly = ManifestToml.optionalBool(checksTable, "btrc_only", false);
-			manifest.checks.legacySources = ManifestToml.optionalStringTable(checksTable, "legacy_sources");
 			manifest.checks.nativeSourceHash = ManifestToml.optionalString(checksTable, "native_source_hash");
-			if (!manifest.checks.btrcOnly && !manifest.checks.legacySources.isEmpty()) { throw "[checks.legacy_sources] requires btrc_only"; }
 			if ((manifest.checks.btrcOnly || !manifest.checks.nativeSourceHash.isEmpty()) && !manifest.checks.pureBtrc) { throw "Source restrictions require pure_btrc"; }
 			manifest.checks.pureRoots = ManifestToml.optionalStringArray(checksTable, "pure_roots");
 			manifest.checks.pureAllowPaths = ManifestToml.optionalStringArray(checksTable, "pure_allow_paths");

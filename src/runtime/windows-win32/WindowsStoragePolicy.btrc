@@ -2,6 +2,11 @@
 //! the chain and the leaf on each operation. A failed native release leaves
 //! the owner poisoned and held, even when opening the leaf failed.
 
+@noThrow struct WosFailure wosNative(uint32_t stage, uint32_t code);
+@noThrow struct WosFailure wosArgument(uint32_t stage);
+@noThrow struct WosFailure wosRefusal(uint32_t stage, uint32_t code);
+@noThrow struct WosFailure wosFailure(uint32_t stage, uint32_t domain, uint32_t code);
+
 @noThrow void* malloc(size_t bytes);
 @noThrow void* calloc(size_t count, size_t width);
 @noThrow void free(void* address);
@@ -26,7 +31,12 @@
 @noThrow void storageOwnership(void* error, uint32_t ownership);
 @noThrow bool storageDeleteRefused(int status);
 @noThrow bool storageSurrogate(long long tag);
-@noThrow int storagePathHandle(void* parent, const char* name, int mode, void** output, void* error);
+@noThrow bool daemonPathValid(const unsigned char* data, size_t size);
+@noThrow bool daemonValidPid(uint32_t pid);
+@noThrow size_t daemonRecord(unsigned char* bytes, size_t capacity, const unsigned char* token, uint32_t pid);
+@noThrow void bootstrapWipe(void* buffer, size_t size);
+@noThrow int wosPublish(void* error, struct WosFailure failure);
+@noThrow int btrcWinPrivateDescriptor(int container, void** result);
 @noThrow int storageCloneHandle(void* source, void** output, void* error);
 @noThrow int storageNativeIdentity(void* handle, uint64_t* volume, unsigned char* id, void* error);
 
@@ -40,6 +50,97 @@ enum {
 	WS_NATIVE, WS_LAST_ERROR, WS_NO_MEMORY, WS_ALLOCATION, WS_INVALID, WS_POISONED, WS_CLOSED,
 	WS_DISPOSED, WS_INACCESSIBLE, WS_CHANGED, WS_MISMATCH, WS_DELETED, WS_SMALL, WS_DENIED, WS_UNSUPPORTED
 };
+
+@noThrow
+struct WosFailure storageStatus(int status, uint32_t nativeCode) {
+	if (nativeCode != 0U) {
+		return wosFailure(BTRC_WOS_STAGE_DIRECTORY, BTRC_WOS_DOMAIN_NTSTATUS, nativeCode);
+	}
+	if (status > 0) { return wosNative(BTRC_WOS_STAGE_DIRECTORY, (uint32_t)status); }
+	return wosArgument(BTRC_WOS_STAGE_DIRECTORY);
+}
+
+@noThrow
+struct WosFailure storageDiagnostic(int reason, int status, uint32_t lastError) {
+	uint32_t stage = BTRC_WOS_STAGE_DIRECTORY;
+	switch (reason) {
+	case WS_NATIVE: return storageStatus(status, 0U);
+	case WS_LAST_ERROR: return wosNative(stage, lastError);
+	case WS_INVALID: return wosArgument(stage);
+	case WS_NO_MEMORY: return wosNative(stage, BTRC_WOS_ERROR_NOT_ENOUGH_MEMORY);
+	case WS_ALLOCATION: return wosNative(BTRC_WOS_STAGE_ALLOCATION, BTRC_WOS_ERROR_NOT_ENOUGH_MEMORY);
+	case WS_POISONED: return wosNative(stage, BTRC_WOS_ERROR_INVALID_HANDLE);
+	case WS_SMALL: return wosNative(stage, BTRC_WOS_ERROR_INSUFFICIENT_BUFFER);
+	case WS_MISMATCH: return wosNative(stage, BTRC_WOS_ERROR_FILE_INVALID);
+	case WS_DELETED: return wosNative(stage, BTRC_WOS_ERROR_DELETE_PENDING);
+	case WS_CLOSED: return wosRefusal(stage, BTRC_WOS_ERROR_INVALID_HANDLE);
+	case WS_DISPOSED: return wosRefusal(stage, BTRC_WOS_ERROR_DELETE_PENDING);
+	case WS_INACCESSIBLE: return wosRefusal(stage, BTRC_WOS_ERROR_CANT_ACCESS_FILE);
+	case WS_CHANGED: return wosRefusal(stage, BTRC_WOS_ERROR_FILE_INVALID);
+	case WS_DENIED: return wosRefusal(stage, BTRC_WOS_ERROR_ACCESS_DENIED);
+	case WS_UNSUPPORTED: return wosRefusal(stage, BTRC_WOS_ERROR_NOT_SUPPORTED);
+	default: return wosRefusal(stage, (uint32_t)status);
+	}
+}
+
+// Only these access bits vary by request. The host always asks for
+// attributes, security metadata and synchronization on the opened handle.
+enum {
+	WS_READ_DATA = 1, WS_WRITE_DATA = 2, WS_APPEND_DATA = 4, WS_TRAVERSE = 32, WS_DELETE = 65536,
+	WS_OPEN_EXISTING = 1, WS_CREATE_NEW = 2, WS_OPEN_OR_CREATE = 3,
+	WS_ANY_SHAPE = 0, WS_DIRECTORY_SHAPE = 1, WS_FILE_SHAPE = 2
+};
+
+struct WosOpenMode {
+	int shape;
+	int rights;
+	int disposition;
+	bool shareWrites;
+};
+
+@noThrow
+struct WosOpenMode storageMode(int mode) {
+	struct WosOpenMode plan = {WS_ANY_SHAPE, 0, WS_OPEN_EXISTING, true};
+	if (mode == WS_PROBE) { return plan; }
+	if (mode == WS_ANCESTOR || mode == WS_MKDIR || mode == WS_DIRECTORY) {
+		plan.shape = WS_DIRECTORY_SHAPE;
+		plan.rights = WS_TRAVERSE;
+		if (mode != WS_ANCESTOR) { plan.rights |= WS_READ_DATA; }
+		if (mode == WS_MKDIR) { plan.disposition = WS_OPEN_OR_CREATE; }
+		return plan;
+	}
+	plan.shape = WS_FILE_SHAPE;
+	if (mode == WS_LOG) {
+		plan.rights = WS_APPEND_DATA;
+		plan.disposition = WS_OPEN_OR_CREATE;
+		return plan;
+	}
+	plan.shareWrites = false;
+	plan.rights = WS_READ_DATA;
+	if (mode == WS_CREATE || mode == WS_REMOVE) { plan.rights |= WS_DELETE; }
+	if (mode == WS_CREATE) {
+		plan.rights |= WS_WRITE_DATA;
+		plan.disposition = WS_CREATE_NEW;
+	}
+	return plan;
+}
+
+@noThrow int storageNativeOpen(void* parent, const char* name, struct WosOpenMode plan,
+	void* descriptor, void** output, void* error);
+
+@noThrow
+int storagePathHandle(void* parent, const char* name, int mode, void** output, void* error) {
+	struct WosOpenMode plan = storageMode(mode);
+	void* descriptor = null;
+	int status = 0;
+	if (plan.disposition != WS_OPEN_EXISTING) {
+		status = btrcWinPrivateDescriptor(plan.shape == WS_DIRECTORY_SHAPE ? 1 : 0, &descriptor);
+	}
+	int result = status == 0 ? storageNativeOpen(parent, name, plan, descriptor, output, error)
+		: wosPublish(error, storageStatus(status, 0U));
+	free(descriptor);
+	return result;
+}
 
 struct WosAncestor {
 	void* handle;
@@ -105,6 +206,22 @@ int storageRelease(struct WosStorage* file, void* error) {
 bool storageSameIdentity(const long long* a, const long long* b) {
 	return a[WS_VOLUME] == b[WS_VOLUME] && a[WS_ID] == b[WS_ID] &&
 		a[WS_HIGH] == b[WS_HIGH] && a[WS_TAG] == b[WS_TAG];
+}
+
+// Reopening the path of the suspended child can race a replacement.
+// Compare both live file identities before allowing the child to resume.
+@noThrow
+int storageMatchImage(void* verified, void* observed, void* error) {
+	long long expected[WS_FIELDS];
+	long long actual[WS_FIELDS];
+	int status = btrcWinDescribeHandle(verified, expected);
+	if (status == 0) { status = btrcWinDescribeHandle(observed, actual); }
+	if (status != 0) { return wosPublish(error, storageStatus(status, 0U)); }
+	if (expected[WS_KIND] != 0LL || actual[WS_KIND] != 0LL ||
+		expected[WS_PENDING] != 0LL || actual[WS_PENDING] != 0LL || !storageSameIdentity(expected, actual)) {
+		return wosPublish(error, wosRefusal(BTRC_WOS_STAGE_REFUSED, BTRC_WOS_ERROR_FILE_INVALID));
+	}
+	return 0;
 }
 
 @noThrow
@@ -293,6 +410,33 @@ int storageOpen(struct WosStorage* directory, const unsigned char* name, size_t 
 	return status;
 }
 
+// Access is an ABI value. Validate it before a caller can select an
+// internal mode such as WS_ANCESTOR or fall back to an absolute open.
+enum { WS_CONTROL_PATH, WS_CONTROL_CHILD, WS_LOG_PATH, WS_DIRECTORY_PATH };
+
+@noThrow
+int storageRequest(int kind, struct WosStorage* directory, const unsigned char* name, size_t size,
+	uint32_t access, const struct WosEntry* expected, struct WosStorage** output, void* error) {
+	if (output != null) { *output = null; }
+	if (kind == WS_DIRECTORY_PATH) {
+		if (access > 1U) { return storageError(error, WS_INVALID, 0, 0U); }
+		access = access == 0U ? WS_DIRECTORY : WS_MKDIR;
+	} else if (kind == WS_LOG_PATH) {
+		access = WS_LOG;
+	} else if (access > WS_REMOVE) {
+		return storageError(error, WS_INVALID, 0, 0U);
+	}
+	if (kind == WS_CONTROL_CHILD) {
+		if (output == null || directory == null || !daemonPathValid(name, size) ||
+			(expected != null && (access == WS_CREATE || expected->present != 1U || expected->kind != 0U))) {
+			return storageError(error, WS_INVALID, 0, 0U);
+		}
+	} else if (output == null || !daemonPathValid(name, size)) {
+		return wosPublish(error, wosArgument(BTRC_WOS_STAGE_VALIDATION));
+	}
+	return storageOpen(directory, name, size, access, expected, output, error);
+}
+
 @noThrow
 int storagePath(struct WosStorage* directory, unsigned char* buffer, size_t capacity, size_t* required, void* error) {
 	if (required != null) { *required = (size_t)0; }
@@ -421,6 +565,52 @@ int storageTransfer(struct WosStorage* file, uint64_t offset, unsigned char* des
 	*transferred = (size_t)count;
 	if (status != 0) { return storageError(error, WS_NATIVE, status, 1U); }
 	return 0;
+}
+
+// The extra byte in the read distinguishes an exact record from a valid
+// prefix followed by untrusted data. The record holds a 15-byte prefix,
+// 32 hex digits, two newlines and at most ten decimal PID digits.
+enum { WS_RECORD_CAPACITY = 15 + 32 + 2 + 10 + 1 };
+
+@noThrow
+bool storageSameRecord(Span<const unsigned char> expected, Span<const unsigned char> received) {
+	if (received.length != expected.length) { return false; }
+	unsigned int difference = 0U;
+	size_t index = 0;
+	for value in expected {
+		difference |= (unsigned int)value ^ (unsigned int)received.getOr(index, (unsigned char)0);
+		index++;
+	}
+	return difference == 0U;
+}
+
+@noThrow
+int storageOpenRecord(const unsigned char* path, size_t size, const unsigned char* token, uint32_t pid,
+	struct WosStorage** output, void* error) {
+	if (output != null) { *output = null; }
+	if (output == null || token == null || !daemonValidPid(pid)) {
+		return wosPublish(error, wosArgument(BTRC_WOS_STAGE_VALIDATION));
+	}
+	if (storageRequest(WS_CONTROL_PATH, null, path, size, WS_READ, null, output, error) != 0) { return -1; }
+	unsigned char expected[WS_RECORD_CAPACITY];
+	unsigned char received[WS_RECORD_CAPACITY];
+	size_t length = daemonRecord(expected, sizeof(expected), token, pid);
+	size_t got = 0;
+	int status = 0;
+	if (length > (size_t)0 && length < sizeof(received)) {
+		status = storageTransfer(*output, 0ULL, received, null, length + (size_t)1, &got, false, error);
+	}
+	if (status == 0 && (length == (size_t)0 || length >= sizeof(received) || got != length ||
+		!storageSameRecord(Span((const unsigned char*)expected, length), Span((const unsigned char*)received, got)))) {
+		status = wosPublish(error, wosRefusal(BTRC_WOS_STAGE_DIRECTORY, BTRC_WOS_ERROR_INVALID_DATA));
+	}
+	bootstrapWipe(expected, sizeof(expected));
+	bootstrapWipe(received, sizeof(received));
+	if (status != 0) {
+		if (storageRelease(*output, null) == 0) { *output = null; }
+		storageOwnership(error, storageClaim(*output));
+	}
+	return status;
 }
 
 @noThrow

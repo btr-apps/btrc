@@ -29,11 +29,9 @@ void* os_load_symbol(void* library, const char* name) { return (void*)0; }
 @noThrow
 void os_close_library(void* library) { }
 @noThrow
-void os_workspace_bind(void* bridge, void* lookup, void* selector, void* send) { }
+void os_workspace_bind(struct BtrcWorkspace* bridge, void* lookup, void* selector, void* send) { }
 @noThrow
-long long os_language_bind(void* source, void* copy, void* count, void* value, void* convert, void* dispose) { return -1LL; }
-@noThrow
-void os_language_finish(void* source) { }
+long long os_language_bind(struct BtrcLanguageSource* source, void* copy, void* count, void* value, void* convert, void* dispose) { return -1LL; }
 @noThrow
 int os_getcwd_result(char* buffer, int capacity) { return -1; }
 @noThrow
@@ -70,42 +68,57 @@ int os_stat_probe(const char* path, int follow, int* nativeError, int* mode,
 }
 
 @noThrow
-int os_language_tag(void* source, long long index, char* tag, int capacity) {
-	if (capacity < 3 || index == 1LL) { return 0; }
-	tag[0] = index == 0LL ? 'e' : 'f';
-	tag[1] = index == 0LL ? 'n' : 'r';
+const void* languageValue(const void* values, long index) {
+	if (index == 1) { return null; }
+	return index == 0 ? (const void*)"en" : (const void*)"fr";
+}
+@noThrow
+unsigned char languageConvert(const void* value, char* tag, long capacity, uint32_t encoding) {
+	if (capacity < 3 || encoding != 0x08000100U) { return 0; }
+	const char* text = (const char*)value;
+	tag[0] = text[0];
+	tag[1] = text[1];
 	tag[2] = (char)0;
 	return 1;
 }
 
-// The bridge records bundle loading, URL opening, reveal and pool drain
-// in four separate slots. A failed URL conversion must still drain.
+// The fake runtime records bundle load, open, reveal and pool drain.
+int calls[5] = {0, 0, 0, 0, 0};
 @noThrow
-void* os_workspace_class(void* bridge, const char* name) {
-	int* calls = (int*)bridge;
-	if (os_prefix(name, "NSWorkspace") != 0 && calls[0] == 0) { return (void*)0; }
-	return bridge;
+void* workspaceLookup(const char* name) {
+	if (os_prefix(name, "NSWorkspace") != 0 && calls[0] == 0) { return null; }
+	return (void*)&calls[0];
 }
 @noThrow
-void* os_workspace_string(void* bridge, void* textClass, const char* text) { return textClass; }
+void* workspaceSelector(const char* name) { return (void*)name; }
 @noThrow
-void* os_workspace_id(void* bridge, void* receiver, const char* selector, void* argument) {
-	int* calls = (int*)bridge;
-	if (os_prefix(selector, "fileURLWithPath:") != 0 && calls[4] != 0) { return (void*)0; }
+void* workspaceMakeString(void* receiver, void* selector, const char* text) { return receiver; }
+@noThrow
+void* workspaceId0(void* receiver, void* selector) { return receiver; }
+@noThrow
+void* workspaceId1(void* receiver, void* selector, void* argument) {
+	if (os_prefix((const char*)selector, "fileURLWithPath:") != 0 && calls[4] != 0) { return null; }
 	return receiver;
 }
 @noThrow
-int os_workspace_bool(void* bridge, void* receiver, const char* selector, void* argument) {
-	int* calls = (int*)bridge;
-	if (os_prefix(selector, "load") != 0 && argument == null) { calls[0]++; return 1; }
-	if (os_prefix(selector, "openURL:") != 0 && argument != null) { calls[1]++; return 1; }
-	return 0;
+signed char workspaceBool0(void* receiver, void* selector) {
+	if (os_prefix((const char*)selector, "load") == 0) { return 0; }
+	calls[0]++;
+	return 1;
 }
 @noThrow
-void os_workspace_send(void* bridge, void* receiver, const char* selector, void* argument) {
-	int* calls = (int*)bridge;
-	if (os_prefix(selector, "activateFileViewerSelectingURLs:") != 0 && argument != null) { calls[2]++; }
-	if (os_prefix(selector, "drain") != 0 && argument == null) { calls[3]++; }
+signed char workspaceBool1(void* receiver, void* selector, void* argument) {
+	if (os_prefix((const char*)selector, "openURL:") == 0 || argument == null) { return 0; }
+	calls[1]++;
+	return 1;
+}
+@noThrow
+void workspaceSend0(void* receiver, void* selector) {
+	if (os_prefix((const char*)selector, "drain") != 0) { calls[3]++; }
+}
+@noThrow
+void workspaceSend1(void* receiver, void* selector, void* argument) {
+	if (os_prefix((const char*)selector, "activateFileViewerSelectingURLs:") != 0 && argument != null) { calls[2]++; }
 }
 
 @noThrow
@@ -214,13 +227,20 @@ int main() {
 		os_memory_bytes(9223372036854775807LL, 3LL) != 0ULL || os_memory_bytes(4294967296LL, 4294967296LL) != 0ULL) { return 33; }
 	if (posix_hostname(output, 1) != -1 || posix_hostname(output, 3) != 0 ||
 		output[0] != 'h' || output[1] != 'h' || output[2] != 0) { return 34; }
-	if (os_language_list(null, 4LL, output, 6) != 5 || os_prefix(output, "en\nfr") == 0 || output[5] != 0) { return 35; }
+	struct BtrcLanguageSource languages;
+	languages.languages = null;
+	languages.value = languageValue;
+	languages.convert = languageConvert;
+	if (os_language_list(&languages, 4LL, output, 6) != 5 || os_prefix(output, "en\nfr") == 0 || output[5] != 0) { return 35; }
 	if (os_linux_desktop("/path", 0, 1U) != 0 || os_linux_desktop("/path", 1, 1U) != 0 || os_linux_name() != null) { return 36; }
-	int calls[5] = {0, 0, 0, 0, 0};
-	if (os_workspace_open(&calls[0], "/path", 0) != 1 || calls[0] != 1 || calls[1] != 1 || calls[2] != 0 || calls[3] != 1) { return 37; }
-	if (os_workspace_open(&calls[0], "/path", 1) != 1 || calls[0] != 1 || calls[1] != 1 || calls[2] != 1 || calls[3] != 2) { return 38; }
+	struct BtrcWorkspace bridge = {
+		workspaceLookup, workspaceSelector, workspaceId0, workspaceId1, workspaceMakeString,
+		workspaceBool0, workspaceBool1, workspaceSend0, workspaceSend1,
+	};
+	if (os_workspace_open(&bridge, "/path", 0) != 1 || calls[0] != 1 || calls[1] != 1 || calls[2] != 0 || calls[3] != 1) { return 37; }
+	if (os_workspace_open(&bridge, "/path", 1) != 1 || calls[0] != 1 || calls[1] != 1 || calls[2] != 1 || calls[3] != 2) { return 38; }
 	calls[4] = 1;
-	if (os_workspace_open(&calls[0], "/path", 0) != 0 || calls[1] != 1 || calls[3] != 3) { return 39; }
+	if (os_workspace_open(&bridge, "/path", 0) != 0 || calls[1] != 1 || calls[3] != 3) { return 39; }
 	return 0;
 }
 

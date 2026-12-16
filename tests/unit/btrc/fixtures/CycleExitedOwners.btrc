@@ -6,23 +6,20 @@ int exercise_cycle_storage(int overflow) {
 	int limit = (int)((~0U) >> 1);
 	if (overflow == 1) {
 		graph.vertex_count = limit;
-		cycle_grow_vertices(&graph, 1, (void*)0, sizeof(void*));
+		cycle_grow_vertices(&graph, 1, sizeof(void*));
 		return 35;
 	}
 	if (overflow == 2) {
 		graph.edge_count = limit - 1;
-		cycle_grow_edges(&graph, 2, (void*)0, sizeof(void*));
+		cycle_grow_edges(&graph, 2);
 		return 36;
 	}
-	void* callbacks = cycle_grow_vertices(&graph, 257, (void*)0, sizeof(void*));
-	void* slots = cycle_grow_edges(&graph, 257, (void*)0, sizeof(void*));
+	cycle_grow_vertices(&graph, 257, sizeof(void*));
+	cycle_grow_edges(&graph, 257);
 	cycle_graph_reset(&graph);
 	if (graph.vertex_cap != 512 || graph.edge_cap != 512 || graph.queue == (int*)0) { return 19; }
-	safe_realloc(graph.vertices, (size_t)0);
-	safe_realloc(graph.edges, (size_t)0);
-	safe_realloc(callbacks, (size_t)0);
-	safe_realloc(slots, (size_t)0);
-	safe_realloc(graph.queue, (size_t)0);
+	if (graph.callbacks == null || graph.slots == null) { return 20; }
+	cycle_release_graph(&graph);
 	struct BtrcCycleExits exits = {};
 	cycle_defer_exit(&exits, (void*)0);
 	if (exits.count != 0 || exits.contexts != (void**)0) { return 32; }

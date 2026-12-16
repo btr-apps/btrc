@@ -7,7 +7,6 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -278,15 +277,12 @@ static const struct wl_interface shellInterfaces[] = {
     {"xdg_toplevel", 6, 14, toplevelRequests, 4, toplevelEvents}
 };
 
-static const struct wl_interface *typeNamed(BtrcWaylandGPUWire *gpu, const char *name) {
-    for (size_t i = 0; i < sizeof(shellInterfaces) / sizeof(shellInterfaces[0]); i++) {
-        if (!strcmp(name, shellInterfaces[i].name)) { return &shellInterfaces[i]; }
-    }
-    char symbol[80];
-    int size = snprintf(symbol, sizeof(symbol), "%s_interface", name);
-    if (size < 0 || (size_t)size >= sizeof(symbol)) { return NULL; }
-    return dlsym(gpu->library, symbol);
-}
+static size_t proxyShellCount(void) { return sizeof shellInterfaces / sizeof shellInterfaces[0]; }
+static const char *proxyShellName(size_t i) { return shellInterfaces[i].name; }
+static const void *proxyShellType(size_t i) { return &shellInterfaces[i]; }
+
+struct ProxySymbol;
+static const void *proxyCoreType(BtrcWaylandGPUWire *gpu, const struct ProxySymbol *symbol);
 
 /* Keep dlsym's POSIX function-pointer conversion outside ISO C casts. */
 static bool loadFunction(void *library, const char *name, void *slot, size_t size) {
@@ -312,26 +308,18 @@ static bool loadAPI(BtrcWaylandGPUWire *gpu) {
 
 static const char *proxyName(const Object *object) { return object->interface; }
 static int proxyDispatch(BtrcWaylandGPUWire *gpu) { return gpu->dispatch(gpu->display, gpu->queue); }
-static int proxyPrepare(BtrcWaylandGPUWire *gpu) {
-    if (gpu->prepare(gpu->display, gpu->queue) == 0) { return 0; }
-    return gpu->error(gpu->display) ? -1 : 1;
-}
+static int proxyPrepare(BtrcWaylandGPUWire *gpu) { return gpu->prepare(gpu->display, gpu->queue); }
+static int proxyError(BtrcWaylandGPUWire *gpu) { return gpu->error(gpu->display); }
 
 static void *proxyLibrary(void) { return dlopen("libwayland-client.so.0", RTLD_NOW | RTLD_LOCAL); }
 static bool proxyPair(int *pair) { return socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) == 0; }
 static bool proxyReplace(int original, int copy) { return dup3(original, copy, O_CLOEXEC) == copy; }
 static int proxyDuplicate(int fd) { return fcntl(fd, F_DUPFD_CLOEXEC, 0); }
 
-static bool proxyConnect(BtrcWaylandGPUWire *gpu, int fd) {
-    gpu->display = gpu->connect(fd);
-    if (gpu->display) { gpu->queue = gpu->createQueue(gpu->display); }
-    return gpu->queue != NULL;
-}
-
-static void proxyDisconnect(BtrcWaylandGPUWire *gpu) {
-    if (gpu->queue) { gpu->destroyQueue(gpu->queue); }
-    if (gpu->display) { gpu->disconnect(gpu->display); }
-}
+static void *proxyConnect(BtrcWaylandGPUWire *gpu, int fd) { return gpu->connect(fd); }
+static void *proxyCreateQueue(BtrcWaylandGPUWire *gpu) { return gpu->createQueue(gpu->display); }
+static void proxyDestroyQueue(BtrcWaylandGPUWire *gpu) { gpu->destroyQueue(gpu->queue); }
+static void proxyDisconnect(BtrcWaylandGPUWire *gpu) { gpu->disconnect(gpu->display); }
 
 static void *proxyCreate(BtrcWaylandGPUWire *gpu, const void *type) {
     return gpu->create((struct wl_proxy *)gpu->display, type);
@@ -341,10 +329,10 @@ static void proxyDestroy(BtrcWaylandGPUWire *gpu, void *handle) { gpu->destroy(h
 static uint32_t proxyId(BtrcWaylandGPUWire *gpu, void *handle) { return gpu->id(handle); }
 static int dispatchOffer(BtrcWaylandGPUWire *gpu) { return gpu->dispatchBlocking(gpu->display, gpu->queue); }
 
-static bool sendOffer(int peer, const uint32_t *message, size_t size) {
-    ssize_t sent;
-    do { sent = send(peer, message, size, MSG_NOSIGNAL); } while (sent < 0 && errno == EINTR);
-    return sent >= 0 && (size_t)sent == size;
+static bool proxyInterrupted(void) { return errno == EINTR; }
+
+static ssize_t sendOffer(int peer, const uint32_t *message, size_t size) {
+    return send(peer, message, size, MSG_NOSIGNAL);
 }
 
 static int forwardEvent(const void *, void *, uint32_t, const struct wl_message *, union wl_argument *);
@@ -386,46 +374,53 @@ static int pollWire(BtrcWaylandWire *w, int timeout, bool writing, bool *readabl
     return (fds[1].revents & POLLIN) ? 2 : 1;
 }
 
-static bool proxyWake(int fd) {
+static ssize_t proxyReadWake(int fd) {
     uint64_t count;
-    ssize_t n;
-    do { n = read(fd, &count, sizeof(count)); } while (n < 0 && errno == EINTR);
-    return n == sizeof(count);
+    return read(fd, &count, sizeof count);
+}
+
+/* va_list and wl_argument have platform-specific layouts. The policy
+ * checks the signature and slot bounds before consuming each argument. */
+struct ProxyCall {
+    va_list args;
+    union wl_argument values[16];
+};
+
+static const char *proxyMethod(const void *type, unsigned opcode) {
+    const struct wl_interface *interface = type;
+    return interface->method_count > 0 && opcode < (unsigned)interface->method_count ? interface->methods[opcode].signature : NULL;
+}
+
+static uint32_t proxyObjectId(struct ProxyCall *call) { return va_arg(call->args, uint32_t); }
+
+static void proxySetObject(struct ProxyCall *call, size_t index, void *object) {
+    call->values[index].o = object;
+}
+
+static void proxySetInteger(struct ProxyCall *call, size_t i) { call->values[i].i = va_arg(call->args, int32_t); }
+static void proxySetFixed(struct ProxyCall *call, size_t i) { call->values[i].f = va_arg(call->args, int32_t); }
+static void proxySetUnsigned(struct ProxyCall *call, size_t i) { call->values[i].u = va_arg(call->args, uint32_t); }
+static void proxySetFd(struct ProxyCall *call, size_t i) { call->values[i].h = va_arg(call->args, int); }
+static void proxySetText(struct ProxyCall *call, size_t i) { call->values[i].s = va_arg(call->args, const char *); }
+
+static void proxyMarshal(BtrcWaylandGPUWire *gpu, void *target, unsigned opcode, struct ProxyCall *call) {
+    gpu->marshal(target, opcode, NULL, 0, 0, call->values);
 }
 
 #include "GPUConnectionPolicy.generated.h"
+
+static const void *proxyCoreType(BtrcWaylandGPUWire *gpu, const ProxySymbol *symbol) {
+    return dlsym(gpu->library, symbol->text);
+}
 
 static int forwardEvent(const void *context, void *target, uint32_t opcode, const struct wl_message *message, union wl_argument *values) {
     return proxyEvent((BtrcWaylandGPUWire *)context, target, opcode, message->signature, message, values);
 }
 
 bool btrcWaylandGPUSend(BtrcWaylandGPUWire *gpu, uint32_t id, unsigned opcode, const char *signature, va_list args) {
-    Proxy *slot = proxySlot(gpu, id, false);
-    if (!slot || !slot->handle || opcode >= (unsigned)slot->type->method_count) { return false; }
-    Proxy proxy = *slot;
-    const char *spec = proxy.type->methods[opcode].signature;
-    union wl_argument values[16] = {0};
-    unsigned count = 0;
-    for (const char *s = spec; *s; s++) {
-        if (proxyModifier(*s)) { continue; }
-        if (count == sizeof(values) / sizeof(values[0]) || !proxyArgument(*s, signature[count])) { return false; }
-        union wl_argument *arg = &values[count++];
-        switch (*s) {
-        case 'n':
-        case 'o': {
-            uint32_t object = va_arg(args, uint32_t);
-            arg->o = btrcWaylandGPUProxy(gpu, object);
-            if (object && !arg->o) { return false; }
-            break;
-        }
-        case 'i': arg->i = va_arg(args, int32_t); break;
-        case 'f': arg->f = va_arg(args, int32_t); break;
-        case 'u': arg->u = va_arg(args, uint32_t); break;
-        case 'h': arg->h = va_arg(args, int); break;
-        case 's': arg->s = va_arg(args, const char *); break;
-        }
-    }
-    if (signature[count]) { return false; }
-    gpu->marshal(proxy.handle, opcode, NULL, 0, 0, values);
-    return !gpu->error(gpu->display) && btrcWaylandGPUFlush(gpu);
+    struct ProxyCall call = {0};
+    va_copy(call.args, args);
+    bool sent = proxySend(gpu, id, opcode, signature, &call, sizeof call.values / sizeof call.values[0]);
+    va_end(call.args);
+    return sent;
 }

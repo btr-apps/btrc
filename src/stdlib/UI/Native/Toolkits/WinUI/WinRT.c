@@ -126,32 +126,36 @@ HSTRING btrcRtWide(const wchar_t* text) {
 	return string;
 }
 
-HSTRING btrcRtString(const char* utf8) {
-	if (utf8 == NULL) { utf8 = ""; }
-	int length = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
-	if (length <= 0) { return NULL; }
-	wchar_t* wide = malloc((size_t)length * sizeof *wide);
-	if (wide == NULL) { return NULL; }
-	(void)MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide, length);
-	HSTRING string = btrcRtWide(wide);
-	free(wide);
-	return string;
-}
-
 void btrcRtDrop(HSTRING string) {
 	if (string != NULL && rt.started) { (void)rt.drop(string); }
 }
 
-char* btrcRtNarrow(HSTRING string) {
-	UINT32 length = 0u;
-	const wchar_t* wide = string == NULL || !rt.started ? NULL : rt.raw(string, &length);
-	int bytes = wide == NULL || length == 0u ? 0 : WideCharToMultiByte(CP_UTF8, 0, wide, (int)length, NULL, 0, NULL, NULL);
-	char* text = malloc((size_t)bytes + 1u);
-	if (text == NULL) { return NULL; }
-	if (bytes > 0) { (void)WideCharToMultiByte(CP_UTF8, 0, wide, (int)length, text, bytes, NULL, NULL); }
-	text[bytes] = '\0';
-	return text;
+#define rtWideLength(text, output, capacity) MultiByteToWideChar(CP_UTF8, 0, text, -1, output, capacity)
+#define rtBytes(text, length, output, capacity) WideCharToMultiByte(CP_UTF8, 0, text, length, output, capacity, NULL, NULL)
+
+/* Metadata files and COM calls. */
+static IMetaDataDispenser* rtDispenser(void) {
+	IMetaDataDispenser* dispenser = NULL;
+	return SUCCEEDED(rt.dispenser(&btrcRtCorMetaDataDispenser, &btrcRtIMetaDataDispenser, (void**)&dispenser)) ? dispenser : NULL;
 }
+
+static HANDLE rtFindFirst(const wchar_t* path, WIN32_FIND_DATAW* data) {
+	HANDLE search = FindFirstFileW(path, data);
+	return search == INVALID_HANDLE_VALUE ? NULL : search;
+}
+
+static bool rtOpenScope(IMetaDataDispenser* dispenser, const wchar_t* path, int index) {
+	IUnknown* scope = NULL;
+	if (FAILED(dispenser->lpVtbl->OpenScope(dispenser, path, 0u, &btrcRtIMetaDataImport, &scope)) || scope == NULL) { return false; }
+	scopes[index] = (IMetaDataImport*)scope;
+	return true;
+}
+
+static void* propertyValues(void);
+static void* rtBoxString(void* statics, HSTRING text);
+static HRESULT rtGetString(void* receiver, int method, void** text);
+typedef HRESULT(STDMETHODCALLTYPE* BtrcRtComposeFn)(void* self, void* outer, void** inner, void** instance);
+typedef HRESULT(STDMETHODCALLTYPE* BtrcRtStringFn)(void* self, HSTRING value);
 
 /* Metadata. */
 
@@ -180,11 +184,27 @@ static void missingMethod(int index, int method, char* reason, size_t size) {
 _Static_assert(sizeof(IID) == 16, "WinRT metadata stores a 16-byte IID");
 #define interfaceName(index) interfaceNames[index]
 #define requiredMethod(index) methodNames[index]
+static struct RtMetadata* rtCatalog(void);
+#define rtFileName(data) (((WIN32_FIND_DATAW*)(data))->cFileName)
+#define rtMethodOwner(method) methodOwners[method]
+#define rtNoInterface() E_NOINTERFACE
+#define rtOutOfMemory() E_OUTOFMEMORY
+#define rtCompose(factory, method, outer, nested, instance) ((BtrcRtComposeFn)btrcRtMethod(factory, method))(factory, outer, nested, instance)
+#define rtSetString(receiver, method, text) ((BtrcRtStringFn)btrcRtMethod(receiver, method))(receiver, text)
 #include "WinRTPolicy.generated.h"
 #undef interfaceName
 #undef requiredMethod
 
+HSTRING btrcRtString(const char* utf8) { return rtString(utf8); }
+
+char* btrcRtNarrow(HSTRING string) {
+	UINT32 length = 0u;
+	const wchar_t* wide = string == NULL || !rt.started ? NULL : rt.raw(string, &length);
+	return rtNarrow(wide, length);
+}
+
 static RtMetadata metadata;
+static RtMetadata* rtCatalog(void) { return &metadata; }
 _Static_assert(sizeof metadata.first / sizeof metadata.first[0] == BTRC_RT_INTERFACE_COUNT, "WinRT interface table mismatch");
 _Static_assert(sizeof metadata.slots / sizeof metadata.slots[0] == BTRC_RT_METHOD_COUNT, "WinRT method table mismatch");
 
@@ -210,28 +230,8 @@ static void openScopesBeside(HMODULE module) {
 	if (module == NULL || rt.dispenser == NULL || scopeCount > 0) { return; }
 	wchar_t directory[MAX_PATH];
 	DWORD length = GetModuleFileNameW(module, directory, MAX_PATH);
-	if (length == 0u || length >= MAX_PATH) { return; }
-	wchar_t* slash = wcsrchr(directory, L'\\');
-	if (slash == NULL) { return; }
-	slash[1] = L'\0';
-	wchar_t pattern[MAX_PATH];
-	if (_snwprintf(pattern, MAX_PATH, L"%ls*.winmd", directory) < 0) { return; }
-	IMetaDataDispenser* dispenser = NULL;
-	if (FAILED(rt.dispenser(&btrcRtCorMetaDataDispenser, &btrcRtIMetaDataDispenser, (void**)&dispenser)) || dispenser == NULL) { return; }
-	WIN32_FIND_DATAW found;
-	HANDLE search = FindFirstFileW(pattern, &found);
-	if (search != INVALID_HANDLE_VALUE) {
-		do {
-			wchar_t path[MAX_PATH];
-			IUnknown* scope = NULL;
-			if (scopeCount < BTRC_RT_SCOPES && _snwprintf(path, MAX_PATH, L"%ls%ls", directory, found.cFileName) >= 0 &&
-			    SUCCEEDED(dispenser->lpVtbl->OpenScope(dispenser, path, 0u, &btrcRtIMetaDataImport, &scope)) && scope != NULL) {
-				scopes[scopeCount++] = (IMetaDataImport*)scope;
-			}
-		} while (FindNextFileW(search, &found));
-		FindClose(search);
-	}
-	dispenser->lpVtbl->Release(dispenser);
+	WIN32_FIND_DATAW data;
+	scopeCount = rtCollectScopes(directory, MAX_PATH, length, &data, BTRC_RT_SCOPES);
 }
 
 static int systemType(BtrcRtScan* scan, const char* full) {
@@ -298,18 +298,12 @@ void btrcRtRetain(void* object) {
 
 void* btrcRtAs(void* object, int interfaceIndex) {
 	void* result = NULL;
-	if (object == NULL || interfaceIndex < 0 || interfaceIndex >= BTRC_RT_INTERFACE_COUNT || !metadata.resolved[interfaceIndex]) { return NULL; }
+	if (object == NULL || !rtResolved(interfaceIndex)) { return NULL; }
 	if (FAILED(unknownOf(object)->QueryInterface(object, &iids[interfaceIndex], &result))) { return NULL; }
 	return result;
 }
 
-const IID* btrcRtIid(int interfaceIndex) { return metadata.resolved[interfaceIndex] ? &iids[interfaceIndex] : NULL; }
-
-int btrcRtInterfaceOf(int method) { return methodOwners[method]; }
-
-bool btrcRtHas(int method) { return metadata.slots[method] != 0; }
-
-int btrcRtSlotOf(int method) { return metadata.slots[method]; }
+const IID* btrcRtIid(int interfaceIndex) { return rtResolved(interfaceIndex) ? &iids[interfaceIndex] : NULL; }
 
 BtrcRtSlot btrcRtMethod(void* object, int method) {
 	BtrcRtSlot const* const* table = (BtrcRtSlot const* const*)object;
@@ -357,33 +351,12 @@ void* btrcRtFactoryAs(const wchar_t* className, const IID* iid) {
 	return SUCCEEDED(got) ? factory : NULL;
 }
 
-void* btrcRtFactory(const wchar_t* className, int interfaceIndex) { return metadata.resolved[interfaceIndex] ? btrcRtFactoryAs(className, &iids[interfaceIndex]) : NULL; }
-
-typedef HRESULT(STDMETHODCALLTYPE* BtrcRtComposeFn)(void* self, void* outer, void** inner, void** instance);
-
-void* btrcRtComposeWith(const wchar_t* className, int factoryIndex, int createMethod, void* outer, void** inner) {
-	void* factory = btrcRtFactory(className, factoryIndex);
-	if (factory == NULL || !btrcRtHas(createMethod)) { btrcRtRelease(factory); return NULL; }
-	void* instance = NULL;
-	void* innerObject = NULL;
-	HRESULT made = ((BtrcRtComposeFn)btrcRtMethod(factory, createMethod))(factory, outer, &innerObject, &instance);
-	btrcRtRelease(factory);
-	if (FAILED(made)) { return NULL; }
-	if (inner != NULL) {
-		*inner = innerObject;
-	} else {
-		btrcRtRelease(innerObject);
-	}
-	return instance;
-}
-
-void* btrcRtCompose(const wchar_t* className, int factoryIndex, int createMethod) { return btrcRtComposeWith(className, factoryIndex, createMethod, NULL, NULL); }
+void* btrcRtFactory(const wchar_t* className, int interfaceIndex) { return rtResolved(interfaceIndex) ? btrcRtFactoryAs(className, &iids[interfaceIndex]) : NULL; }
 
 /* Calls of the common shapes. */
 
 typedef HRESULT(STDMETHODCALLTYPE* BtrcRtNoneFn)(void* self);
 typedef HRESULT(STDMETHODCALLTYPE* BtrcRtObjectFn)(void* self, void* value);
-typedef HRESULT(STDMETHODCALLTYPE* BtrcRtStringFn)(void* self, HSTRING value);
 typedef HRESULT(STDMETHODCALLTYPE* BtrcRtDoubleFn)(void* self, double value);
 typedef HRESULT(STDMETHODCALLTYPE* BtrcRtIntFn)(void* self, INT32 value);
 typedef HRESULT(STDMETHODCALLTYPE* BtrcRtBoolFn)(void* self, boolean value);
@@ -394,12 +367,6 @@ typedef HRESULT(STDMETHODCALLTYPE* BtrcRtOutBoolFn)(void* self, boolean* value);
 typedef HRESULT(STDMETHODCALLTYPE* BtrcRtOutStringFn)(void* self, HSTRING* value);
 typedef HRESULT(STDMETHODCALLTYPE* BtrcRtListenFn)(void* self, void* handler, INT64* token);
 typedef HRESULT(STDMETHODCALLTYPE* BtrcRtUnlistenFn)(void* self, INT64 token);
-
-/* The object as the method's interface, or null. */
-static void* owner(void* object, int method) {
-	if (object == NULL || !btrcRtHas(method)) { return NULL; }
-	return btrcRtAs(object, methodOwners[method]);
-}
 
 #define BTRC_RT_CALL(Fn, ...) \
 	void* self = owner(object, method); \
@@ -426,22 +393,6 @@ HRESULT btrcRtGetInt(void* object, int method, INT32* value) { BTRC_RT_CALL(Btrc
 HRESULT btrcRtListen(void* object, int method, void* handler, INT64* token) { BTRC_RT_CALL(BtrcRtListenFn, handler, token); }
 HRESULT btrcRtUnlisten(void* object, int method, INT64 token) { BTRC_RT_CALL(BtrcRtUnlistenFn, token); }
 
-HRESULT btrcRtSetText(void* object, int method, const char* utf8) {
-	HSTRING text = btrcRtString(utf8);
-	HRESULT result = E_OUTOFMEMORY;
-	if (text != NULL || utf8 == NULL || utf8[0] == '\0') {
-		void* self = owner(object, method);
-		if (self == NULL) {
-			result = E_NOINTERFACE;
-		} else {
-			result = ((BtrcRtStringFn)btrcRtMethod(self, method))(self, text);
-			btrcRtRelease(self);
-		}
-	}
-	btrcRtDrop(text);
-	return result;
-}
-
 HRESULT btrcRtGetBool(void* object, int method, bool* value) {
 	boolean raw = 0;
 	void* self = owner(object, method);
@@ -452,15 +403,10 @@ HRESULT btrcRtGetBool(void* object, int method, bool* value) {
 	return result;
 }
 
-HRESULT btrcRtGetText(void* object, int method, char** value) {
+static HRESULT rtGetString(void* receiver, int method, void** value) {
 	HSTRING text = NULL;
-	*value = NULL;
-	void* self = owner(object, method);
-	if (self == NULL) { return E_NOINTERFACE; }
-	HRESULT result = ((BtrcRtOutStringFn)btrcRtMethod(self, method))(self, &text);
-	btrcRtRelease(self);
-	if (SUCCEEDED(result)) { *value = btrcRtNarrow(text); }
-	btrcRtDrop(text);
+	HRESULT result = ((BtrcRtOutStringFn)btrcRtMethod(receiver, method))(receiver, &text);
+	*value = text;
 	return result;
 }
 
@@ -475,12 +421,9 @@ static void* propertyValues(void) {
 	return statics;
 }
 
-void* btrcRtBoxText(const char* utf8) {
-	void* statics = propertyValues();
-	HSTRING text = btrcRtString(utf8);
+static void* rtBoxString(void* statics, HSTRING text) {
 	void* boxed = NULL;
-	if (statics != NULL) { (void)((BtrcRtBoxStringFn)btrcRtMethod(statics, BTRC_RT_M_PropertyValueStatics_CreateString))(statics, text, &boxed); }
-	btrcRtDrop(text);
+	(void)((BtrcRtBoxStringFn)btrcRtMethod(statics, BTRC_RT_M_PropertyValueStatics_CreateString))(statics, text, &boxed);
 	return boxed;
 }
 

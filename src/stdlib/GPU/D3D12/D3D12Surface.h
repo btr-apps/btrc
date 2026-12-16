@@ -40,7 +40,6 @@ static bool bdx_valid_target(const void* pointer) {
 }
 
 static bool bdx_tearable(BtrcGpuDevice* device) { return device->tearing; }
-static bool bdx_device_lost(BtrcGpuDevice* device) { return atomic_load(&device->lost); }
 
 static UINT bdx_swap_flags(const BtrcGpuSurface* surface) {
     return DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT | (surface->tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u);
@@ -152,7 +151,7 @@ static uint32_t bdx_present(BtrcGpuSurface* surface, uint32_t interval, bool tea
     }
     if (SUCCEEDED(result)) { return BTRC_GPU_OK; }
     if (bdx_hresult((uint32_t)result).status == BTRC_GPU_DEVICE_LOST) {
-        atomic_store(&surface->device->lost, true);
+        bdx_mark_lost(surface->device);
         return BTRC_GPU_DEVICE_LOST;
     }
     return BTRC_GPU_SURFACE_OUTDATED;

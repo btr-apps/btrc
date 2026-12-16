@@ -6,7 +6,6 @@
 @noThrow int strcmp(const char* left, const char* right);
 @noThrow size_t strlen(const char* text);
 @noThrow void* memset(void* target, int value, size_t bytes);
-@noThrow void* memcpy(void* target, const void* source, size_t bytes);
 
 enum {
     MODEL_PORTS = 8, MODEL_SENDS = 16, MODEL_MESSAGE = 8192, MODEL_TEXT = 64,
@@ -15,18 +14,18 @@ enum {
 };
 
 struct ModelSend {
-    unsigned char bytes[8192];
+    unsigned char bytes[MODEL_MESSAGE];
     int length;
 };
 
 struct ModelPort {
-    char id[64];
-    char name[64];
-    char maker[64];
+    char id[MODEL_TEXT];
+    char name[MODEL_TEXT];
+    char maker[MODEL_TEXT];
     int input;
     int present;
     int handle;
-    struct ModelSend sent[16];
+    struct ModelSend sent[MODEL_SENDS];
     int first;
     int count;
 };
@@ -37,10 +36,16 @@ struct WebMidiModel {
     int sysex;
     double changes;
     double now;
-    struct ModelPort ports[8];
-    int snapshot[8];
+    struct ModelPort ports[MODEL_PORTS];
+    int snapshot[MODEL_PORTS];
     int snapshotCount;
 };
+
+@noThrow void modelReset(struct WebMidiModel* model) {
+    memset(model, 0, sizeof(struct WebMidiModel));
+    model->answer = MODEL_GRANTED;
+    model->sysex = 1;
+}
 
 @noThrow struct ModelPort* modelPort(struct WebMidiModel* model, const char* id) {
     for (int index = 0; index < MODEL_PORTS; index++) {
@@ -78,11 +83,15 @@ struct WebMidiModel {
     double milliseconds, unsigned char* scratch, int capacity) {
     struct ModelPort* port = modelPort(model, id);
     if (port == null || port->input == 0 || port->handle == 0) { return 0; }
-    int at = 0;
-    while (at < length) {
-        int piece = length - at < capacity ? length - at : capacity;
-        memcpy(scratch, bytes + at, (size_t)piece);
-        btrcWebMidiDeliverFromJs(port->handle, piece, milliseconds);
+    if (length <= 0 || bytes == null || scratch == null || capacity <= 0) { return 0; }
+    Span<const unsigned char> source = Span(bytes, (size_t)length);
+    Span<unsigned char> buffer = Span(scratch, (size_t)capacity);
+    size_t at = (size_t)0;
+    while (at < source.length) {
+        size_t remaining = source.length - at;
+        size_t piece = remaining < buffer.length ? remaining : buffer.length;
+        if (!buffer.sliceOrEmpty((size_t)0, piece).copyFrom(source.sliceOrEmpty(at, piece))) { return 0; }
+        btrcWebMidiDeliverFromJs(port->handle, (int)piece, milliseconds);
         at += piece;
     }
     return 1;
@@ -93,7 +102,7 @@ struct WebMidiModel {
     if (port == null || port->count == 0 || size < 0) { return -1; }
     struct ModelSend* sent = &port->sent[port->first];
     int length = sent->length < size ? sent->length : size;
-    if (length > 0) { memcpy(bytes, sent->bytes, (size_t)length); }
+    if (length > 0 && (bytes == null || !Span(bytes, (size_t)size).copyFrom(Span(sent->bytes, (size_t)length)))) { return -1; }
     port->first = (port->first + 1) & (MODEL_SENDS - 1);
     port->count--;
     return length;
@@ -153,10 +162,11 @@ struct WebMidiModel {
     for (int index = 0; index < MODEL_PORTS; index++) {
         struct ModelPort* port = &model->ports[index];
         if (port->present == 0 || port->input != 0 || port->handle != handle) { continue; }
+        if (length > 0 && bytes == null) { return MODEL_FAILED; }
         if (length > 0 && bytes[0] == 0xF0 && model->sysex == 0) { return MODEL_DENIED; }
         if (port->count == MODEL_SENDS || length < 0 || length > MODEL_MESSAGE) { return MODEL_FAILED; }
         struct ModelSend* sent = &port->sent[(port->first + port->count) & (MODEL_SENDS - 1)];
-        if (length > 0) { memcpy(sent->bytes, bytes, (size_t)length); }
+        if (length > 0 && !Span(sent->bytes).copyFrom(Span(bytes, (size_t)length))) { return MODEL_FAILED; }
         sent->length = length;
         port->count++;
         return 0;

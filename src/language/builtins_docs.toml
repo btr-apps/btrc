@@ -551,6 +551,11 @@ name = "compareExchangeStrong"
 doc = "Strong compare-exchange with exact C11 ordering"
 
 [[members]]
+type = "Atomic"
+name = "compareExchangeWeak"
+doc = "Compare and exchange in a retry loop. A failed attempt updates expected and may fail even on a match."
+
+[[members]]
 type = "Span"
 name = "length"
 doc = "Borrowed element count"

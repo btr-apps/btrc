@@ -74,26 +74,6 @@ struct BtrcShimEvent {
     unsigned int touchPhase;
 };
 
-struct BtrcShimMenuItem {
-    int parent;
-    int kind;
-    int id;
-    bool enabled;
-    bool checked;
-    char* title;
-    char* key;
-    char* shortcut;
-    unsigned int modifiers;
-};
-
-struct BtrcShimMenu {
-    int token;
-    int count;
-    bool bar;
-    struct BtrcShimMenuItem* items;
-    void* platform;
-};
-
 struct BtrcGraphemes {
     uint32_t* byteOffsets;
     size_t count;
@@ -117,7 +97,6 @@ struct BtrcLineBreaks {
 };
 
 enum { BTRC_TEXT_UNBOUNDED, BTRC_TEXT_ELLIPSIZE_END };
-enum { BTRC_MENU_ACTION, BTRC_MENU_SEPARATOR, BTRC_MENU_SUBMENU, BTRC_MENU_STANDARD_EDIT };
 enum { KEY_PAGEUP = 104, KEY_PAGEDOWN = 109 };
 enum { BTRC_LINE_BREAK_OK = 0 };
 

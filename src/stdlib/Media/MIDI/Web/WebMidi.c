@@ -93,10 +93,9 @@ EM_JS(int, btrcWebMidiJsPortText, (int index, int field, char *text, int size), 
     var m = globalThis.__btrcMidi;
     var row = m ? m.rows[index] : null;
     var value = row ? (field === 0 ? row.id : field === 1 ? row.name : row.maker) : "";
-    var bytes = new TextEncoder().encode(value);
-    var count = Math.min(bytes.length, size - 1);
-    while (count > 0 && count < bytes.length && (bytes[count] & 0xC0) === 0x80) count--;
-    HEAPU8.set(bytes.subarray(0, count), text);
+    if (size <= 0) return 0;
+    var encoder = m ? (m.encoder || (m.encoder = new TextEncoder())) : new TextEncoder();
+    var count = encoder.encodeInto(value, HEAPU8.subarray(text, text + size - 1)).written;
     HEAPU8[text + count] = 0;
     return count;
 })
@@ -174,10 +173,8 @@ EM_JS(int, btrcWebMidiJsSend, (int handle, const unsigned char *bytes, int lengt
 static WebMidiModel model = {.answer = BTRC_WEB_MIDI_GRANTED, .sysex = 1};
 
 void btrcWebMidiTestReset(void) {
-    memset(&model, 0, sizeof model);
-    memset(&ports, 0, sizeof ports);
-    model.answer = BTRC_WEB_MIDI_GRANTED;
-    model.sysex = 1;
+    webMidiReset(&ports);
+    modelReset(&model);
 }
 
 void btrcWebMidiTestAnswer(int state) { model.answer = state; }

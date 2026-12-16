@@ -17,6 +17,14 @@ typedef struct WinFileSelection WinFileSelection;
 #define BTRC_FWD_WinFilters
 typedef struct WinFilters WinFilters;
 #endif
+#ifndef BTRC_FWD_WinScreenRect
+#define BTRC_FWD_WinScreenRect
+typedef struct WinScreenRect WinScreenRect;
+#endif
+#ifndef BTRC_FWD_WinExtent
+#define BTRC_FWD_WinExtent
+typedef struct WinExtent WinExtent;
+#endif
 #ifndef BTRC_FWD_WinAbsolutePointer
 #define BTRC_FWD_WinAbsolutePointer
 typedef struct WinAbsolutePointer WinAbsolutePointer;
@@ -41,13 +49,13 @@ typedef struct WinKeyboard WinKeyboard;
 #define BTRC_FWD_WinDisplay
 typedef struct WinDisplay WinDisplay;
 #endif
+#ifndef BTRC_FWD_BtrcShimFileDialog
+#define BTRC_FWD_BtrcShimFileDialog
+typedef struct BtrcShimFileDialog BtrcShimFileDialog;
+#endif
 #ifndef BTRC_FWD_WinPoint
 #define BTRC_FWD_WinPoint
 typedef struct WinPoint WinPoint;
-#endif
-#ifndef BTRC_FWD_WinScreenRect
-#define BTRC_FWD_WinScreenRect
-typedef struct WinScreenRect WinScreenRect;
 #endif
 #ifndef BTRC_FWD_WinFullScreen
 #define BTRC_FWD_WinFullScreen
@@ -61,6 +69,10 @@ typedef struct WinPointerLock WinPointerLock;
 #define BTRC_FWD_btrc_Span_char
 typedef struct btrc_Span_char btrc_Span_char;
 #endif
+#ifndef BTRC_FWD_btrc_Span_char_p1
+#define BTRC_FWD_btrc_Span_char_p1
+typedef struct btrc_Span_char_p1 btrc_Span_char_p1;
+#endif
 #ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
 #define BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
 typedef struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0;
@@ -73,6 +85,14 @@ typedef struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0
 #define BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
 typedef struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0;
 #endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0
+typedef struct btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0 btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0;
+#endif
 #ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t50_b34_434f4d444c475f46494c54455253504543p0n0o0a0q0k0
 #define BTRC_FWD_btrc_ZQgb8_5370616ek1t50_b34_434f4d444c475f46494c54455253504543p0n0o0a0q0k0
 typedef struct btrc_ZQgb8_5370616ek1t50_b34_434f4d444c475f46494c54455253504543p0n0o0a0q0k0 btrc_ZQgb8_5370616ek1t50_b34_434f4d444c475f46494c54455253504543p0n0o0a0q0k0;
@@ -83,11 +103,25 @@ enum {
 };
 
 enum {
+    WIN_SWP_NOSIZE = 1,
+    WIN_SWP_NOMOVE = 2,
+    WIN_SWP_NOZORDER = 4,
+    WIN_SWP_NOACTIVATE = 16
+};
+
+enum {
     WIN_FALLBACK_MILLIHERTZ = 120000
 };
 
 enum {
-    WIN_FIRST_BUTTON = 1000
+    WIN_FIRST_BUTTON = 1000,
+    WIN_LABEL_SEPARATOR = 31,
+    WIN_IDYES = 6,
+    WIN_IDNO = 7,
+    WIN_MB_OKCANCEL = 1,
+    WIN_MB_YESNOCANCEL = 3,
+    WIN_MB_QUESTION = 32,
+    WIN_MB_INFORMATION = 64
 };
 
 enum {
@@ -195,13 +229,23 @@ enum {
     WIN_MINIMIZED = 2,
     WIN_MAXIMIZED = 3,
     WIN_NOACTIVATE = 4,
-    WIN_MINNOACTIVE = 7
+    WIN_SHOW = 5,
+    WIN_MINNOACTIVE = 7,
+    WIN_RESTORE = 9
 };
 
 #ifndef BTRC_DECL_btrc_Span_char
 #define BTRC_DECL_btrc_Span_char
 struct btrc_Span_char {
     char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_Span_char_p1
+#define BTRC_DECL_btrc_Span_char_p1
+struct btrc_Span_char_p1 {
+    char** data;
     size_t length;
 };
 #endif
@@ -226,6 +270,22 @@ struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 {
 #define BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
 struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 {
     const unsigned char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0
+struct btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0 {
+    unsigned short* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0 {
+    const unsigned short* data;
     size_t length;
 };
 #endif
@@ -268,6 +328,18 @@ struct WinFilters {
     unsigned short* firstExtension;
 };
 
+struct WinScreenRect {
+    int left;
+    int top;
+    int right;
+    int bottom;
+};
+
+struct WinExtent {
+    int width;
+    int height;
+};
+
 struct WinAbsolutePointer {
     bool placed;
     double x;
@@ -308,17 +380,17 @@ struct WinDisplay {
     double maxLuminance;
 };
 
+struct BtrcShimFileDialog {
+    long refCount;
+    long state;
+    long cancelled;
+    WinFileSelection file;
+};
+
 struct WinPoint {
     int x;
     int y;
     bool valid;
-};
-
-struct WinScreenRect {
-    int left;
-    int top;
-    int right;
-    int bottom;
 };
 
 struct WinFullScreen {
@@ -335,8 +407,9 @@ struct WinPointerLock {
 };
 
 static inline bool winActivateControls(void);
+static inline WinExtent winAdjustFrame(void* handle, unsigned int dpi, int width, int height, bool initial, bool minimum);
 static inline void winApplyFrame(void* handle, intptr_t frame);
-static inline void winCenterSheet(void* handle, void* parent);
+static inline WinPoint winClientPointer(void* handle);
 static inline WinScreenRect winClientScreen(void* handle);
 static inline WinScreenRect winClipArea(void);
 static inline bool winClipPoint(int x, int y);
@@ -345,27 +418,29 @@ static inline bool winClipboardPublish(void* memory);
 static inline void* winClipboardText(void);
 static inline bool winCopyClient(void* dc, void* source, int width, int height);
 static inline void winCoverMonitor(BtrcShimWindow* window, WinScreenRect area, bool entering);
-static inline void winCreateContent(BtrcShimWindow* window);
+static inline void winCreateContent(BtrcShimWindow* window, WinExtent size);
 static inline void* winCreateTop(const unsigned short* title, int width, int height);
 static inline void* winCursorBuffer(int width, int height, unsigned char** pixels);
 static inline void* winCursorIcon(void* bitmap, int width, int height, int x, int y);
 static inline WinPoint winCursorPoint(void);
 static inline void* winDib(void* dc, int width, int height, unsigned char** bits);
+static inline int winDigitizer(void);
 static inline void* winDxAdapter(void* factory, unsigned int index);
 static inline WinDisplay winDxDescription(void* output);
 static inline void* winDxFactory(void* module);
 static inline void* winDxLibrary(void);
 static inline void* winDxOutput(void* adapter, unsigned int index);
+static inline void* winFrontWindow(void);
 static inline void* winInstallHook(void);
 static inline void winInvalidateRate(BtrcShimWindow* window);
+static inline bool winIsTextEdit(void* focus);
 static inline void winLiveResize(BtrcShimWindow* window);
 static inline void* winLoadCursor(int kind);
 static inline bool winLockOnExit(void);
-static inline void winMessageBox(void* owner, const unsigned short* title, const unsigned short* message);
 static inline void* winMonitor(void* handle);
 static inline bool winMonitorBounds(void* handle, WinScreenRect* area);
+static inline bool winMousePresent(void);
 static inline bool winNeedsFit(void* handle, WinScreenRect area);
-static inline bool winPickerCancelled(void* dialog);
 static inline unsigned int winPickerCount(void* items);
 static inline void* winPickerCreate(bool save);
 static inline void winPickerDirectory(void* picker, const unsigned short* directory);
@@ -379,10 +454,10 @@ static inline void winPickerTitle(void* picker, const unsigned short* title);
 static inline bool winPointerInside(void* handle);
 static inline bool winPrepareDpi(void);
 static inline bool winPrintClient(void* handle, void* dc, bool full);
-static inline void winPromptButton(void* dialog, int id, const unsigned short* text);
 static inline void winPromptHint(void* edit, const unsigned short* placeholder);
 static inline void winPromptSelect(void* edit);
 static inline bool winRawInput(void* target);
+static inline bool winReadBounds(void* handle, bool client, WinScreenRect* rect);
 static inline unsigned int winReadHertz(void* monitor);
 static inline void winRedraw(void* handle);
 static inline void winRegisterResize(void);
@@ -392,17 +467,19 @@ static inline void winReleaseSurfaces(BtrcShimWindow* window);
 static inline void winRestoreFrame(BtrcShimWindow* window, int show, bool restoreMaximized);
 static inline bool winRightShift(unsigned int scan);
 static inline bool winSaveFrame(BtrcShimWindow* window, bool* maximized);
+static inline void winSetMinimum(intptr_t limits, WinExtent frame);
+static inline void winSetTaskButton(void* buttons, int index, int id, const unsigned short* labels, size_t offset);
 static inline void winSheetOwner(void* handle, void* parent);
 static inline bool winShowPrompt(void* owner, WinPrompt* prompt);
-static inline void winSizeFrame(void* handle, int width, int height, bool initial);
 static inline void* winStartDisplayThread(BtrcShimWindow* window);
+static inline void* winStartPicker(BtrcShimFileDialog* dialog);
 static inline void winStoreRate(BtrcShimWindow* window, int rate);
-static inline int winTaskDialog(void* owner, const unsigned short* title, const unsigned short* message, unsigned short** labels, int count);
+static inline void* winTaskButtons(int count);
+static inline bool winTaskDialog(void* owner, const unsigned short* title, const unsigned short* message, const void* buttons, int count, int* pressed);
 static inline void winTextDraw(void* dc, const unsigned short* text, int length, int top);
 static inline void* winTextFont(int pixels, bool bold);
 static inline void winTextMeasure(void* dc, const unsigned short* text, int length, int* width, int* height);
 static inline bool winTrackLeave(void* source);
-static inline void winTrackSize(BtrcShimWindow* window, intptr_t limits);
 static inline void winValidatePaint(void* handle);
 static inline void winWaitMessages(bool wake, int timeout);
 static inline char* winCopyRange(const char* text, size_t length);
@@ -433,23 +510,27 @@ static inline bool winAddFilter(WinFilters* filters, const char* label, const ch
 static inline bool winFilterRow(WinFilters* filters, const char* line, size_t length);
 static inline void winDropFilterNames(btrc_ZQgb8_5370616ek1t50_b34_434f4d444c475f46494c54455253504543p0n0o0a0q0k0 items);
 static inline void winApplyFilters(void* picker, const char* filters, bool save);
-static inline char* winButtonLabel(const char** next);
 static inline void winAttach(BtrcShimWindow** first, BtrcShimWindow* window, unsigned int id, int width, int height);
 static inline void winDetach(BtrcShimWindow** first, BtrcShimWindow* window);
 static inline void winDetachSheets(BtrcShimWindow* first, BtrcShimWindow* parent);
 static inline BtrcShimWindow* winWindowById(BtrcShimWindow* first, unsigned int id);
 static inline BtrcShimWindow* winWindowByHandle(BtrcShimWindow* first, void* handle);
 static inline int winWindowCount(BtrcShimWindow* first);
-static inline void winMinimumSize(BtrcShimWindow* window, int width, int height);
+void btrcShimWindowSetMinimumSize(BtrcShimWindow* window, int width, int height);
 static inline void winWindowEvent(BtrcShimWindow* window, unsigned int type);
 static inline void winModeEvent(BtrcShimWindow* window, int mode, bool on, int reason);
-static inline bool winSupportsMode(int mode);
+bool btrcShimWindowSupportsMode(BtrcShimWindow* window, int mode);
 static inline bool winModeActive(int mode, bool fullScreen, bool locked, bool grabbed);
 static inline void winRequestMode(BtrcShimWindow* window, WinFullScreen* screen, int mode, bool on, bool active);
 static inline void winReleaseModes(BtrcShimWindow* window, BtrcShimWindow** lockOwner, BtrcShimWindow** grabOwner, bool report);
 static inline void winFocus(BtrcShimWindow* window, bool active);
 static inline void winShow(BtrcShimWindow* window, bool shown, BtrcShimWindow** lockOwner, BtrcShimWindow** grabOwner);
 static inline void winSizeMove(BtrcShimWindow* window, bool moving);
+static inline WinExtent winFrame(void* handle, int width, int height, bool initial, bool minimum);
+static inline void winSizeFrame(void* handle, int width, int height, bool initial);
+static inline WinExtent winClientExtent(void* handle);
+int btrcShimWindowPixelWidth(BtrcShimWindow* window);
+int btrcShimWindowPixelHeight(BtrcShimWindow* window);
 static inline void winSizeChanged(BtrcShimWindow* window, bool minimized);
 static inline void winClientSize(BtrcShimWindow* window, int pixelsWide, int pixelsHigh, double scale);
 static inline void winEnter(BtrcShimWindow* window);
@@ -464,22 +545,19 @@ static inline void winAbsoluteMotion(WinAbsolutePointer* pointer, double* dx, do
 static inline void winRelativeEvent(BtrcShimWindow* window, double dx, double dy, double scale);
 static inline double winHeadroom(double headroom, double luminance);
 static inline int winInputModality(bool touch, bool pointer);
-static inline unsigned long long winTicksNs(long long counter, long long frequency);
 static inline int winRefreshRate(unsigned int hertz);
 static inline unsigned int winDisplayWait(int millihertz);
 static inline unsigned long long winFramePeriod(int millihertz);
 static inline void winDisplayFrame(BtrcShimWindow* window, unsigned long long now, int millihertz, double scale);
-static inline int winPoll(BtrcShimEvent* out);
-static inline int winWait(BtrcShimEvent* out, int timeout);
+int btrcShimPollEvent(BtrcShimEvent* out);
+int btrcShimWaitEvent(BtrcShimEvent* out, int timeout);
 static inline bool winWake(void);
-static inline int winAwait(unsigned long serial, int timeout);
+int btrcShimAutomationAwait(unsigned long serial, int timeout);
 static inline bool btrcWinOpenClipboardWithRetry(void* owner);
 static inline void winPromptPrepare(WinPrompt* prompt, const char* title, const char* message, const char* defaultValue, const char* placeholder, const char* confirmLabel, const char* cancelLabel);
 static inline char* winPromptFinish(WinPrompt* prompt, bool accepted);
-static inline int winButtonLabels(unsigned short** labels, const char* packed, int count);
-static inline void winDropLabels(unsigned short** labels, int count);
-static inline int winButtonIndex(int pressed, int count);
-static inline int winMessageChoice(int count, bool yes, bool no, bool cancel);
+static inline int winButtonCount(btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0 labels, int limit);
+static inline void winSplitButtons(void* buttons, int count, unsigned short* packed, size_t length);
 static inline bool winAppAppearance(WinAppearance* app, bool dark);
 static inline void winWindowAppearance(WinAppearance* app, BtrcShimWindow* window, bool dark, bool inherit);
 static inline bool winWindowIsDark(const WinAppearance* app, const BtrcShimWindow* window);
@@ -495,25 +573,27 @@ static inline bool winSetPixelCursor(BtrcShimWindow* window, WinPixelCursor* cur
 static inline bool winObserve(BtrcShimWindow* window, void* source, unsigned int message, uintptr_t wide, intptr_t value, BtrcShimWindow** lockOwner);
 static inline bool winRefreshMonitor(BtrcShimWindow* window, bool force);
 static inline intptr_t winWindowMessage(BtrcShimWindow* window, void* handle, unsigned int message, uintptr_t wide, intptr_t value, BtrcShimWindow** lockOwner, BtrcShimWindow** grabOwner, WinPixelCursor* cursor);
-static inline void winSetTitle(BtrcShimWindow* window, const char* title);
+void btrcShimWindowSetTitle(BtrcShimWindow* window, const char* title);
 static inline void winPromptOpen(void* dialog, WinPrompt* prompt);
 static inline void winPromptRead(void* dialog, WinPrompt* prompt);
 static inline bool winPromptMessage(void* dialog, WinPrompt* prompt, unsigned int message, unsigned int command);
-static inline int winConfirm(BtrcShimWindow* window, const char* title, const char* message, const char* packed, int count);
-static inline bool winSetClipboard(BtrcShimWindow* first, const char* text);
-static inline char* winGetClipboard(BtrcShimWindow* first);
+static inline int winConfirm(void* owner, const unsigned short* heading, const unsigned short* body, unsigned short* labels, int limit);
+int btrcShimWindowConfirm(BtrcShimWindow* window, const char* title, const char* message, const char* packed, int count);
+bool btrcShimSetClipboardText(const char* text);
+static inline char* winClipboardRead(const unsigned short* wide, size_t bytes);
+char* btrcShimGetClipboardText(void);
 static inline unsigned char* winDrawLine(void* dc, const unsigned short* text, int lineHeight, int* width, int* height);
-static inline unsigned char* winRasterize(const char* text, double pixelSize, bool bold, int lineHeight, int* width, int* height);
-static inline bool winCaptureClient(void* handle, void* source, int width, int height, unsigned char* rgba);
-static inline unsigned char* winCapture(BtrcShimWindow* first, unsigned int id, int* width, int* height);
+unsigned char* btrcShimRasterizeText(const char* text, double pixelSize, bool bold, int lineHeight, int* width, int* height);
+static inline bool winCaptureClient(void* handle, void* source, int width, int height, btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 rgba);
+unsigned char* btrcShimCaptureWindowRgba(unsigned int id, int* width, int* height);
 static inline void winEnableParent(BtrcShimWindow* parent, bool activate);
 static inline void winUnparent(BtrcShimWindow* window, bool destroying);
-static inline bool winPresentSheet(BtrcShimWindow* window, BtrcShimWindow* parent);
+bool btrcShimWindowPresentSheet(BtrcShimWindow* window, BtrcShimWindow* parent);
 static inline void winDestroy(BtrcShimWindow** first, BtrcShimWindow* window, BtrcShimWindow** lockOwner, BtrcShimWindow** grabOwner, WinPixelCursor* cursor);
-static inline unsigned int winNamed(BtrcShimWindow* first, const char* title);
+unsigned int btrcShimWindowNamed(const char* title);
 static inline bool winInitialize(unsigned long* thread);
 static inline BtrcShimWindow* winCreate(BtrcShimWindow** first, unsigned int* nextId, const WinAppearance* appearance, size_t stateBytes, const char* title, int width, int height);
-static inline void winResize(BtrcShimWindow* window, int width, int height);
+void btrcShimWindowSetSize(BtrcShimWindow* window, int width, int height);
 static inline unsigned int winKey(unsigned int virtualKey, unsigned int flags);
 static inline unsigned int winScancode(unsigned int virtualKey);
 static inline void winPushKey(BtrcShimWindow* window, bool down, unsigned int key, unsigned int flags);
@@ -523,13 +603,14 @@ static inline bool winSystemShortcut(unsigned int key, bool alt);
 static inline bool winGrabMessage(WinKeyboard* keyboard, unsigned int message, unsigned int key, unsigned int scan, bool extended, bool alt);
 static inline void winEndGrab(WinKeyboard* keyboard, bool report, int reason);
 static inline void winBeginGrab(WinKeyboard* keyboard, BtrcShimWindow* window);
-static inline int winWindowRate(BtrcShimWindow* window);
+int btrcShimWindowRefreshRateMillihertz(BtrcShimWindow* window);
 static inline void winRunDisplay(BtrcShimWindow* window);
-static inline void winDisplayActive(BtrcShimWindow* window, bool active);
+void btrcShimWindowSetDisplayFrameActive(BtrcShimWindow* window, bool active);
 static inline double winDisplayHeadroom(BtrcShimWindow* window, bool potential);
+static inline bool winPickerCancelled(BtrcShimFileDialog* dialog);
 static inline void winPreparePicker(void* picker, const WinFileSelection* file);
 static inline bool winCollectPaths(void* picker, WinFileSelection* file);
-static inline int winChooseFiles(void* dialog, WinFileSelection* file);
+static inline int winChooseFiles(BtrcShimFileDialog* dialog, WinFileSelection* file);
 static inline void winFitFullScreen(BtrcShimWindow* window, WinFullScreen* screen);
 static inline void winEnterFullScreen(BtrcShimWindow* window, WinFullScreen* screen);
 static inline void winLeaveFullScreen(BtrcShimWindow* window, WinFullScreen* screen);
@@ -540,10 +621,43 @@ static inline bool winTryLock(WinPointerLock* lock, BtrcShimWindow* window);
 static inline void winBeginLock(WinPointerLock* lock, BtrcShimWindow* window);
 static inline void winRawMotion(WinPointerLock* lock, BtrcShimWindow* window, double dx, double dy, bool absolute, int width, int height);
 static inline void* winResolveCursor(const BtrcShimWindow* window, const WinPointerLock* lock);
-static inline char* winPrompt(BtrcShimWindow* window, const char* title, const char* message, const char* defaultValue, const char* placeholder, const char* confirmLabel, const char* cancelLabel);
-static inline void winMessage(BtrcShimWindow* window, const char* title, const char* message);
+char* btrcShimWindowPrompt(BtrcShimWindow* window, const char* title, const char* message, const char* defaultValue, const char* placeholder, const char* confirmLabel, const char* cancelLabel);
+void btrcShimWindowShowMessage(BtrcShimWindow* window, const char* title, const char* message);
+static inline void winPickerDrop(BtrcShimFileDialog* dialog);
+static inline void winPickerFinish(BtrcShimFileDialog* dialog, int result);
+BtrcShimFileDialog* btrcShimFileDialogOpen(BtrcShimWindow* window, int mode, const char* title, const char* initialDirectory, const char* defaultName, const char* filters, bool canCreateDirectories);
+int btrcShimFileDialogState(BtrcShimFileDialog* dialog);
+int btrcShimFileDialogPathCount(const BtrcShimFileDialog* dialog);
+const char* btrcShimFileDialogPathAt(const BtrcShimFileDialog* dialog, int index);
+void btrcShimFileDialogRelease(BtrcShimFileDialog* dialog);
+bool btrcShimApplicationActivate(void);
+bool btrcShimWindowShow(BtrcShimWindow* window);
+bool btrcShimWindowHide(BtrcShimWindow* window);
+bool btrcShimWindowIsHidden(BtrcShimWindow* window);
+bool btrcShimWindowIsMinimized(BtrcShimWindow* window);
+unsigned int btrcShimWindowId(BtrcShimWindow* window);
+int btrcShimWindowWidth(BtrcShimWindow* window);
+int btrcShimWindowHeight(BtrcShimWindow* window);
+double btrcShimWindowPixelDensity(BtrcShimWindow* window);
+long long btrcShimWindowDisplayId(BtrcShimWindow* window);
+void btrcShimWindowSafeAreaInsets(BtrcShimWindow* window, double* top, double* bottom, double* left, double* right);
+int btrcShimInputModality(void);
+void btrcShimWindowSetExtendedDynamicRange(BtrcShimWindow* window, bool enabled);
+void btrcShimWindowSetColorSpace(BtrcShimWindow* window, int colorSpace);
+double btrcShimWindowCurrentEdrHeadroom(BtrcShimWindow* window);
+double btrcShimWindowPotentialEdrHeadroom(BtrcShimWindow* window);
+bool btrcShimWindowSupportsSoftware(BtrcShimWindow* window);
+bool btrcShimWindowShowsPictures(BtrcShimWindow* window);
+void btrcShimWindowShowPicture(BtrcShimWindow* window, const unsigned char* pixels, int pixelWidth, int pixelHeight);
+void btrcShimFree(char* text);
+void btrcShimFreePixels(unsigned char* pixels);
+int btrcShimAutomationDisplay(void);
+int btrcShimAutomationWindows(void);
+int btrcShimAutomationPointer(unsigned int id, double* x, double* y);
+int btrcShimAutomationTextFocused(unsigned int id);
 static inline bool Win32ShimPolicy___btrc_span_copy_from_btrc_Span_char(btrc_Span_char dst, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 src);
 static inline bool Win32ShimPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 dst, btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 src);
+static inline bool Win32ShimPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0 dst, btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0 src);
 
 static inline char* winCopyRange(const char* text, size_t length) {
     char* copy = ((char*)malloc((length + ((size_t)1))));
@@ -1051,10 +1165,13 @@ static inline int winFileConfigure(WinFileSelection* file, int mode, const char*
 }
 
 static inline void winFileClearPaths(WinFileSelection* file) {
-    while (file->pathCount > 0) {
-        (void)((file->pathCount--));
-        (void)(free(file->paths[file->pathCount]));
+    btrc_Span_char_p1 __span_1 = (btrc_Span_char_p1){.data = file->paths, .length = ((size_t)file->pathCount)};
+    for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
+        char* path = __span_1.data[__i_2];
+        (void)(path);
+        (void)(free(path));
     }
+    (void)((file->pathCount = 0));
 }
 
 static inline void winFileDrop(WinFileSelection* file) {
@@ -1107,10 +1224,21 @@ static inline int winFileResult(WinFileSelection* file, bool cancelled, bool col
 }
 
 static inline const char* winFilePath(const WinFileSelection* file, int index) {
-    if ((index < 0) || (index >= file->pathCount)) {
+    if (index < 0) {
         return "";
     }
-    return file->paths[index];
+    btrc_Span_char_p1 __btrc_call_operand_1;
+    size_t __btrc_call_operand_2;
+    char* __btrc_call_operand_3;
+    char* __btrc_call_result_7;
+    btrc_Span_char_p1 __btrc_span_4;
+    uint64_t __btrc_span_index_5;
+    char* __btrc_span_fallback_6;
+    char* path = ((__btrc_call_operand_1 = (btrc_Span_char_p1){.data = file->paths, .length = ((size_t)file->pathCount)}), (__btrc_call_operand_2 = ((size_t)index)), (__btrc_call_operand_3 = ((char*)NULL)), (__btrc_call_result_7 = ((__btrc_span_4 = __btrc_call_operand_1), (__btrc_span_index_5 = __btrc_call_operand_2), (__btrc_span_fallback_6 = __btrc_call_operand_3), (((__btrc_span_4.data != NULL) && (__btrc_span_index_5 < __btrc_span_4.length)) ? __btrc_span_4.data[__btrc_span_index_5] : __btrc_span_fallback_6))), __btrc_call_result_7);
+    if (path == NULL) {
+        return "";
+    }
+    return path;
 }
 
 static inline unsigned int winFilterCapacity(const char* filters) {
@@ -1213,21 +1341,32 @@ static inline bool winFilterRow(WinFilters* filters, const char* line, size_t le
                 char* __btrc_storage_receiver_20;
                 size_t __btrc_storage_index_21;
                 (void)(((__btrc_call_operand_18 = pattern), (__btrc_call_operand_19 = (used++)), (__btrc_call_result_22 = ((__btrc_storage_receiver_20 = __btrc_call_operand_18), (__btrc_storage_index_21 = __btrc_call_operand_19), (__btrc_storage_receiver_20[__btrc_storage_index_21] = '.'))), __btrc_call_result_22));
-                (void)(memcpy((pattern + used), (line + start), bytes));
-                size_t __btrc_update_old_23;
-                size_t __btrc_update_rhs_24;
-                size_t __btrc_update_new_25;
-                (void)(((__btrc_update_old_23 = used), (__btrc_update_rhs_24 = bytes), (__btrc_update_new_25 = (__btrc_update_old_23 + __btrc_update_rhs_24)), (used = __btrc_update_new_25), __btrc_update_new_25));
+                btrc_Span_char __btrc_call_operand_23;
+                btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_24;
+                bool __btrc_call_result_25;
+                (void)((__btrc_call_operand_23 = (btrc_Span_char){.data = (pattern + used), .length = bytes}));
+                (void)((__btrc_call_operand_24 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = (line + start), .length = bytes}));
+                (void)((__btrc_call_result_25 = Win32ShimPolicy___btrc_span_copy_from_btrc_Span_char(__btrc_call_operand_23, __btrc_call_operand_24)));
+                if (!__btrc_call_result_25) {
+                    (void)(free(label));
+                    (void)(free(pattern));
+                    (void)(free(extension));
+                    return false;
+                }
+                size_t __btrc_update_old_26;
+                size_t __btrc_update_rhs_27;
+                size_t __btrc_update_new_28;
+                (void)(((__btrc_update_old_26 = used), (__btrc_update_rhs_27 = bytes), (__btrc_update_new_28 = (__btrc_update_old_26 + __btrc_update_rhs_27)), (used = __btrc_update_new_28), __btrc_update_new_28));
             }
             (void)((cursor++));
         }
-        char* __btrc_storage_receiver_26;
-        size_t __btrc_storage_index_27;
-        (void)(((__btrc_storage_receiver_26 = pattern), (__btrc_storage_index_27 = used), (__btrc_storage_receiver_26[__btrc_storage_index_27] = 0)));
+        char* __btrc_storage_receiver_29;
+        size_t __btrc_storage_index_30;
+        (void)(((__btrc_storage_receiver_29 = pattern), (__btrc_storage_index_30 = used), (__btrc_storage_receiver_29[__btrc_storage_index_30] = 0)));
         if (used != ((size_t)0)) {
-            bool __btrc_call_result_28;
-            (void)((__btrc_call_result_28 = winAddFilter(filters, label, pattern, extension)));
-            (void)((accepted = __btrc_call_result_28));
+            bool __btrc_call_result_31;
+            (void)((__btrc_call_result_31 = winAddFilter(filters, label, pattern, extension)));
+            (void)((accepted = __btrc_call_result_31));
         }
     }
     (void)(free(label));
@@ -1286,22 +1425,6 @@ static inline void winApplyFilters(void* picker, const char* filters, bool save)
     (void)(winDropFilterNames((btrc_ZQgb8_5370616ek1t50_b34_434f4d444c475f46494c54455253504543p0n0o0a0q0k0){.data = list.items, .length = ((size_t)list.count)}));
     (void)(free(list.items));
     return;
-}
-
-static inline char* winButtonLabel(const char** next) {
-    const char* start = (*next);
-    size_t length = ((size_t)0);
-    while ((((int)start[length]) != ((int)0)) && (((int)start[length]) != ((int)31))) {
-        (void)((length++));
-    }
-    if (((int)start[length]) == ((int)0)) {
-        (void)(((*next) = NULL));
-    } else {
-        (void)(((*next) = ((start + length) + ((size_t)1))));
-    }
-    char* __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = winCopyRange(start, length)));
-    return __btrc_call_result_1;
 }
 
 static inline void winAttach(BtrcShimWindow** first, BtrcShimWindow* window, unsigned int id, int width, int height) {
@@ -1371,7 +1494,7 @@ static inline int winWindowCount(BtrcShimWindow* first) {
     return count;
 }
 
-static inline void winMinimumSize(BtrcShimWindow* window, int width, int height) {
+void btrcShimWindowSetMinimumSize(BtrcShimWindow* window, int width, int height) {
     (void)((window->minimumWidth = width));
     (void)((window->minimumHeight = height));
     int w = ((window->width < width) ? width : window->width);
@@ -1401,7 +1524,8 @@ static inline void winModeEvent(BtrcShimWindow* window, int mode, bool on, int r
     return;
 }
 
-static inline bool winSupportsMode(int mode) {
+bool btrcShimWindowSupportsMode(BtrcShimWindow* window, int mode) {
+    (void)(((void)window));
     return (((mode == BTRC_SHIM_WINDOW_MODE_FULL_SCREEN) || (mode == BTRC_SHIM_WINDOW_MODE_POINTER_LOCK)) || (mode == BTRC_SHIM_WINDOW_MODE_KEYBOARD_GRAB));
 }
 
@@ -1502,6 +1626,58 @@ static inline void winSizeMove(BtrcShimWindow* window, bool moving) {
     return;
 }
 
+static inline WinExtent winFrame(void* handle, int width, int height, bool initial, bool minimum) {
+    unsigned int __btrc_cond_value_1;
+    if (handle == NULL) {
+        unsigned int __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = GetDpiForSystem()));
+        __btrc_cond_value_1 = __btrc_call_result_2;
+    } else {
+        unsigned int __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = GetDpiForWindow(handle)));
+        __btrc_cond_value_1 = __btrc_call_result_3;
+    }
+    unsigned int dpi = __btrc_cond_value_1;
+    if (dpi == 0U) {
+        (void)((dpi = 96U));
+    }
+    double scale = winDensity(dpi);
+    double rounding = (minimum ? 0.0 : 0.5);
+    WinExtent __btrc_call_result_4;
+    (void)((__btrc_call_result_4 = winAdjustFrame(handle, dpi, ((int)((((double)width) * scale) + rounding)), ((int)((((double)height) * scale) + rounding)), initial, minimum)));
+    return __btrc_call_result_4;
+}
+
+static inline void winSizeFrame(void* handle, int width, int height, bool initial) {
+    WinExtent frame = winFrame(handle, width, height, initial, false);
+    (void)(SetWindowPos(handle, NULL, 0, 0, frame.width, frame.height, ((unsigned int)((WIN_SWP_NOMOVE | WIN_SWP_NOZORDER) | WIN_SWP_NOACTIVATE))));
+    return;
+}
+
+static inline WinExtent winClientExtent(void* handle) {
+    WinScreenRect rect = (WinScreenRect){0};
+    WinExtent size = (WinExtent){0};
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = winReadBounds(handle, true, (&rect))));
+    if (__btrc_call_result_1) {
+        (void)((size.width = (rect.right - rect.left)));
+        (void)((size.height = (rect.bottom - rect.top)));
+    }
+    return size;
+}
+
+int btrcShimWindowPixelWidth(BtrcShimWindow* window) {
+    WinExtent __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = winClientExtent(window->handle)));
+    return __btrc_call_result_1.width;
+}
+
+int btrcShimWindowPixelHeight(BtrcShimWindow* window) {
+    WinExtent __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = winClientExtent(window->handle)));
+    return __btrc_call_result_1.height;
+}
+
 static inline void winSizeChanged(BtrcShimWindow* window, bool minimized) {
     if (minimized != window->minimized) {
         (void)((window->minimized = minimized));
@@ -1510,7 +1686,20 @@ static inline void winSizeChanged(BtrcShimWindow* window, bool minimized) {
     if (minimized) {
         return;
     }
-    (void)(btrcWinResized(window));
+    WinScreenRect client = (WinScreenRect){0};
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = winReadBounds(window->handle, true, (&client))));
+    if (!__btrc_call_result_1) {
+        return;
+    }
+    int width = (client.right - client.left);
+    int height = (client.bottom - client.top);
+    double scale = btrcWinScale(window->handle);
+    if (window->content != NULL) {
+        (void)(MoveWindow(window->content, 0, 0, width, height, 0));
+    }
+    (void)(btrcWinViewsResized(window));
+    (void)(winClientSize(window, width, height, scale));
     if (((window->inSizeMove && (!window->programmaticResize)) && (window->width > 0)) && (window->height > 0)) {
         (void)(winLiveResize(window));
     }
@@ -1730,15 +1919,6 @@ static inline int winInputModality(bool touch, bool pointer) {
     return (touch ? (pointer ? 2 : 1) : 0);
 }
 
-static inline unsigned long long winTicksNs(long long counter, long long frequency) {
-    uint64_t ticks = ((uint64_t)counter);
-    uint64_t rate = ((uint64_t)frequency);
-    if (((unsigned long long)rate) == ((unsigned long long)0)) {
-        return 0ULL;
-    }
-    return ((((unsigned long long)(ticks / rate)) * ((unsigned long long)1000000000ULL)) + (((unsigned long long)(((unsigned long long)(ticks % rate)) * ((unsigned long long)1000000000ULL))) / ((unsigned long long)rate)));
-}
-
 static inline int winRefreshRate(unsigned int hertz) {
     return ((hertz > 1U) ? (((int)hertz) * 1000) : WIN_FALLBACK_MILLIHERTZ);
 }
@@ -1785,7 +1965,7 @@ static inline void winDisplayFrame(BtrcShimWindow* window, unsigned long long no
     return;
 }
 
-static inline int winPoll(BtrcShimEvent* out) {
+int btrcShimPollEvent(BtrcShimEvent* out) {
     while (1) {
         bool __btrc_call_result_1;
         (void)((__btrc_call_result_1 = btrcWinPumpOne()));
@@ -1800,15 +1980,15 @@ static inline int winPoll(BtrcShimEvent* out) {
     return __btrc_call_result_2;
 }
 
-static inline int winWait(BtrcShimEvent* out, int timeout) {
+int btrcShimWaitEvent(BtrcShimEvent* out, int timeout) {
     int __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = winPoll(out)));
+    (void)((__btrc_call_result_1 = btrcShimPollEvent(out)));
     if (__btrc_call_result_1 != 0) {
         return 1;
     }
     (void)(winWaitMessages(true, timeout));
     int __btrc_call_result_2;
-    (void)((__btrc_call_result_2 = winPoll(out)));
+    (void)((__btrc_call_result_2 = btrcShimPollEvent(out)));
     return __btrc_call_result_2;
 }
 
@@ -1820,7 +2000,7 @@ static inline bool winWake(void) {
     return __btrc_call_result_1;
 }
 
-static inline int winAwait(unsigned long serial, int timeout) {
+int btrcShimAutomationAwait(unsigned long serial, int timeout) {
     unsigned long long __btrc_call_operand_1;
     unsigned long long __btrc_call_operand_2;
     unsigned long long __btrc_call_result_3;
@@ -1937,61 +2117,46 @@ static inline char* winPromptFinish(WinPrompt* prompt, bool accepted) {
     return NULL;
 }
 
-static inline int winButtonLabels(unsigned short** labels, const char* packed, int count) {
-    int parsed = 0;
-    const char* next = packed;
-    while ((parsed < count) && (next != NULL)) {
-        char* chunk = winButtonLabel((&next));
-        unsigned short** __btrc_call_operand_1;
-        int __btrc_call_operand_2;
-        unsigned short* __btrc_call_result_5;
-        unsigned short** __btrc_storage_receiver_3;
-        int __btrc_storage_index_4;
-        (void)((__btrc_call_operand_1 = labels));
-        (void)((__btrc_call_operand_2 = parsed));
-        (void)((__btrc_storage_receiver_3 = __btrc_call_operand_1));
-        (void)((__btrc_storage_index_4 = __btrc_call_operand_2));
-        unsigned short* __btrc_cond_value_6;
-        if (chunk != NULL) {
-            unsigned short* __btrc_call_result_7;
-            (void)((__btrc_call_result_7 = winWide(chunk)));
-            __btrc_cond_value_6 = __btrc_call_result_7;
-        } else {
-            __btrc_cond_value_6 = NULL;
+static inline int winButtonCount(btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0 labels, int limit) {
+    int count = 1;
+    btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0 __span_1 = labels;
+    for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
+        unsigned short unit = __span_1.data[__i_2];
+        (void)(unit);
+        if ((count >= limit) || (count >= (2147483647 - WIN_FIRST_BUTTON))) {
+            break;
         }
-        (void)((__btrc_call_result_5 = (__btrc_storage_receiver_3[__btrc_storage_index_4] = __btrc_cond_value_6)));
-        (void)(__btrc_call_result_5);
-        (void)(free(chunk));
-        (void)((parsed++));
+        if (((int)unit) == ((int)WIN_LABEL_SEPARATOR)) {
+            (void)((count++));
+        }
     }
-    return parsed;
+    return count;
 }
 
-static inline void winDropLabels(unsigned short** labels, int count) {
+static inline void winSplitButtons(void* buttons, int count, unsigned short* packed, size_t length) {
+    btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0 labels = (btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0){.data = packed, .length = length};
+    int index = 0;
+    (void)(winSetTaskButton(buttons, index, WIN_FIRST_BUTTON, packed, ((size_t)0)));
     {
-        int i = 0;
-        for (; (i < count); ((void)(i++))) {
-            (void)(free(labels[i]));
+        size_t i = 0;
+        for (; (i < labels.length); ((void)(i++))) {
+            btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0 __btrc_span_1;
+            uint64_t __btrc_span_index_2;
+            unsigned short __btrc_span_fallback_3;
+            if (((int)((__btrc_span_1 = labels), (__btrc_span_index_2 = i), (__btrc_span_fallback_3 = ((unsigned short)0)), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? __btrc_span_1.data[__btrc_span_index_2] : __btrc_span_fallback_3))) != ((int)WIN_LABEL_SEPARATOR)) {
+                continue;
+            }
+            btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0 __btrc_span_4;
+            size_t __btrc_span_index_5;
+            (void)(((__btrc_span_4 = labels), (__btrc_span_index_5 = i), (((__btrc_span_4.data != NULL) && (__btrc_span_index_5 < __btrc_span_4.length)) ? ((__btrc_span_4.data[__btrc_span_index_5] = ((unsigned short)0)), true) : false)));
+            (void)((index++));
+            if (index >= count) {
+                break;
+            }
+            (void)(winSetTaskButton(buttons, index, (WIN_FIRST_BUTTON + index), packed, (i + ((size_t)1))));
         }
     }
-    (void)(free(labels));
-}
-
-static inline int winButtonIndex(int pressed, int count) {
-    if ((pressed < WIN_FIRST_BUTTON) || ((pressed - WIN_FIRST_BUTTON) >= count)) {
-        return (-1);
-    }
-    return (pressed - WIN_FIRST_BUTTON);
-}
-
-static inline int winMessageChoice(int count, bool yes, bool no, bool cancel) {
-    if (yes) {
-        return 0;
-    }
-    if (no || ((count == 2) && cancel)) {
-        return 1;
-    }
-    return (((count >= 3) && cancel) ? 2 : (-1));
+    return;
 }
 
 static inline bool winAppAppearance(WinAppearance* app, bool dark) {
@@ -2420,7 +2585,11 @@ static inline intptr_t winWindowMessage(BtrcShimWindow* window, void* handle, un
         }
         case WIN_WM_GETMINMAXINFO:
         {
-            (void)(winTrackSize(window, value));
+            intptr_t __btrc_call_operand_11;
+            WinExtent __btrc_call_operand_12;
+            (void)((__btrc_call_operand_11 = value));
+            (void)((__btrc_call_operand_12 = winFrame(handle, window->minimumWidth, window->minimumHeight, false, true)));
+            (void)(winSetMinimum(__btrc_call_operand_11, __btrc_call_operand_12));
             return 0;
         }
         case WIN_WM_ACTIVATE:
@@ -2437,22 +2606,22 @@ static inline intptr_t winWindowMessage(BtrcShimWindow* window, void* handle, un
         }
         case WIN_WM_SETCURSOR:
         {
-            bool __btrc_cond_value_12;
-            __btrc_cond_value_12 = (!(!(((unsigned int)(((unsigned int)value) & 0xffffU)) == ((unsigned int)WIN_HTCLIENT))));
-            if (__btrc_cond_value_12) {
-                bool __btrc_cond_value_13;
-                __btrc_cond_value_13 = (!(!(((const void*)((void*)wide)) == ((const void*)handle))));
-                if (!__btrc_cond_value_13) {
-                    int __btrc_call_result_14;
-                    (void)((__btrc_call_result_14 = IsChild(handle, ((void*)wide))));
-                    __btrc_cond_value_13 = (!(!(__btrc_call_result_14 != 0)));
+            bool __btrc_cond_value_14;
+            __btrc_cond_value_14 = (!(!(((unsigned int)(((unsigned int)value) & 0xffffU)) == ((unsigned int)WIN_HTCLIENT))));
+            if (__btrc_cond_value_14) {
+                bool __btrc_cond_value_15;
+                __btrc_cond_value_15 = (!(!(((const void*)((void*)wide)) == ((const void*)handle))));
+                if (!__btrc_cond_value_15) {
+                    int __btrc_call_result_16;
+                    (void)((__btrc_call_result_16 = IsChild(handle, ((void*)wide))));
+                    __btrc_cond_value_15 = (!(!(__btrc_call_result_16 != 0)));
                 }
-                __btrc_cond_value_12 = (!(!__btrc_cond_value_13));
+                __btrc_cond_value_14 = (!(!__btrc_cond_value_15));
             }
-            if (__btrc_cond_value_12) {
-                void* __btrc_call_result_11;
-                (void)((__btrc_call_result_11 = btrcWinResolveCursor(window)));
-                (void)(SetCursor(__btrc_call_result_11));
+            if (__btrc_cond_value_14) {
+                void* __btrc_call_result_13;
+                (void)((__btrc_call_result_13 = btrcWinResolveCursor(window)));
+                (void)(SetCursor(__btrc_call_result_13));
                 return 1;
             }
             break;
@@ -2470,20 +2639,20 @@ static inline intptr_t winWindowMessage(BtrcShimWindow* window, void* handle, un
         default:
         {
             (void)((answer = 0));
-            bool __btrc_call_result_15;
-            (void)((__btrc_call_result_15 = btrcWinControlMessage(window, handle, message, wide, value, (&answer))));
-            if (__btrc_call_result_15) {
+            bool __btrc_call_result_17;
+            (void)((__btrc_call_result_17 = btrcWinControlMessage(window, handle, message, wide, value, (&answer))));
+            if (__btrc_call_result_17) {
                 return answer;
             }
             break;
         }
     }
-    intptr_t __btrc_call_result_16;
-    (void)((__btrc_call_result_16 = DefWindowProcW(handle, message, wide, value)));
-    return __btrc_call_result_16;
+    intptr_t __btrc_call_result_18;
+    (void)((__btrc_call_result_18 = DefWindowProcW(handle, message, wide, value)));
+    return __btrc_call_result_18;
 }
 
-static inline void winSetTitle(BtrcShimWindow* window, const char* title) {
+void btrcShimWindowSetTitle(BtrcShimWindow* window, const char* title) {
     unsigned short* name = winWide(title);
     if (name == NULL) {
         return;
@@ -2506,8 +2675,8 @@ static inline void winPromptOpen(void* dialog, WinPrompt* prompt) {
         (void)(winPromptSelect(edit));
         (void)(SetFocus(edit));
     }
-    (void)(winPromptButton(dialog, WIN_IDOK, prompt->confirmLabel));
-    (void)(winPromptButton(dialog, WIN_IDCANCEL, prompt->cancelLabel));
+    (void)(SetDlgItemTextW(dialog, WIN_IDOK, prompt->confirmLabel));
+    (void)(SetDlgItemTextW(dialog, WIN_IDCANCEL, prompt->cancelLabel));
     return;
 }
 
@@ -2570,32 +2739,61 @@ static inline bool winPromptMessage(void* dialog, WinPrompt* prompt, unsigned in
     return true;
 }
 
-static inline int winConfirm(BtrcShimWindow* window, const char* title, const char* message, const char* packed, int count) {
+static inline int winConfirm(void* owner, const unsigned short* heading, const unsigned short* body, unsigned short* labels, int limit) {
+    if (((heading == NULL) || (body == NULL)) || (labels == NULL)) {
+        return (-1);
+    }
+    size_t length = wcslen(labels);
+    btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0 __btrc_call_operand_1;
+    int __btrc_call_operand_2;
+    int __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = (btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0){.data = labels, .length = length}));
+    (void)((__btrc_call_operand_2 = limit));
+    (void)((__btrc_call_result_3 = winButtonCount(__btrc_call_operand_1, __btrc_call_operand_2)));
+    int count = __btrc_call_result_3;
+    void* buttons = winTaskButtons(count);
+    if (buttons == NULL) {
+        return (-1);
+    }
+    (void)(winSplitButtons(buttons, count, labels, length));
+    int pressed = 0;
+    bool available = winTaskDialog(owner, heading, body, buttons, count, (&pressed));
+    (void)(free(buttons));
+    if (available) {
+        if ((pressed < WIN_FIRST_BUTTON) || ((pressed - WIN_FIRST_BUTTON) >= count)) {
+            return (-1);
+        }
+        return (pressed - WIN_FIRST_BUTTON);
+    }
+    int flags = ((count >= 3) ? WIN_MB_YESNOCANCEL : ((count == 2) ? WIN_MB_OKCANCEL : 0));
+    int answer = MessageBoxW(owner, body, heading, ((unsigned int)(flags | WIN_MB_QUESTION)));
+    if ((answer == WIN_IDOK) || (answer == WIN_IDYES)) {
+        return 0;
+    }
+    if ((answer == WIN_IDNO) || ((count == 2) && (answer == WIN_IDCANCEL))) {
+        return 1;
+    }
+    return (((count >= 3) && (answer == WIN_IDCANCEL)) ? 2 : (-1));
+}
+
+int btrcShimWindowConfirm(BtrcShimWindow* window, const char* title, const char* message, const char* packed, int count) {
     if ((count <= 0) || (packed == NULL)) {
         (void)(btrcShimWindowShowMessage(window, title, message));
         return 0;
     }
     unsigned short* heading = winWide(title);
     unsigned short* body = winWide(message);
-    unsigned short** labels = ((unsigned short**)calloc(((size_t)count), sizeof(unsigned short*)));
-    int __btrc_cond_value_1;
-    if (labels == NULL) {
-        __btrc_cond_value_1 = 0;
-    } else {
-        int __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = winButtonLabels(labels, packed, count)));
-        __btrc_cond_value_1 = __btrc_call_result_2;
-    }
-    int parsed = __btrc_cond_value_1;
+    unsigned short* labels = winWide(packed);
     void* owner = ((window == NULL) ? NULL : window->handle);
-    int chosen = winTaskDialog(owner, heading, body, labels, parsed);
-    (void)(winDropLabels(labels, parsed));
+    int chosen = winConfirm(owner, heading, body, labels, count);
+    (void)(free(labels));
     (void)(free(heading));
     (void)(free(body));
     return chosen;
 }
 
-static inline bool winSetClipboard(BtrcShimWindow* first, const char* text) {
+bool btrcShimSetClipboardText(const char* text) {
+    BtrcShimWindow* first = btrcWinFirstWindow();
     if (text == NULL) {
         return false;
     }
@@ -2612,17 +2810,25 @@ static inline bool winSetClipboard(BtrcShimWindow* first, const char* text) {
     }
     size_t __btrc_call_result_2;
     (void)((__btrc_call_result_2 = wcslen(wide)));
-    size_t bytes = ((__btrc_call_result_2 + ((size_t)1)) * sizeof(unsigned short));
-    void* memory = winClipboardBlock(bytes);
+    size_t units = (__btrc_call_result_2 + ((size_t)1));
+    void* memory = winClipboardBlock((units * sizeof(unsigned short)));
     bool published = false;
     if (memory != NULL) {
         void* target = GlobalLock(memory);
         if (target != NULL) {
-            (void)(memcpy(target, wide, bytes));
+            btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0 __btrc_call_operand_3;
+            btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0 __btrc_call_operand_4;
+            bool __btrc_call_result_5;
+            (void)((__btrc_call_operand_3 = (btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0){.data = ((unsigned short*)target), .length = units}));
+            (void)((__btrc_call_operand_4 = (btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0){.data = ((const unsigned short*)wide), .length = units}));
+            (void)((__btrc_call_result_5 = Win32ShimPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0(__btrc_call_operand_3, __btrc_call_operand_4)));
+            bool copied = __btrc_call_result_5;
             (void)(GlobalUnlock(memory));
-            bool __btrc_call_result_3;
-            (void)((__btrc_call_result_3 = winClipboardPublish(memory)));
-            (void)((published = __btrc_call_result_3));
+            if (copied) {
+                bool __btrc_call_result_6;
+                (void)((__btrc_call_result_6 = winClipboardPublish(memory)));
+                (void)((published = __btrc_call_result_6));
+            }
         }
         if (!published) {
             (void)(GlobalFree(memory));
@@ -2633,7 +2839,23 @@ static inline bool winSetClipboard(BtrcShimWindow* first, const char* text) {
     return published;
 }
 
-static inline char* winGetClipboard(BtrcShimWindow* first) {
+static inline char* winClipboardRead(const unsigned short* wide, size_t bytes) {
+    btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0 units = (btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0){.data = wide, .length = (bytes >> ((size_t)1))};
+    btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0 __span_1 = units;
+    for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
+        const unsigned short unit = __span_1.data[__i_2];
+        (void)(unit);
+        if (((int)unit) == ((int)0)) {
+            char* __btrc_call_result_3;
+            (void)((__btrc_call_result_3 = winNarrow(wide)));
+            return __btrc_call_result_3;
+        }
+    }
+    return NULL;
+}
+
+char* btrcShimGetClipboardText(void) {
+    BtrcShimWindow* first = btrcWinFirstWindow();
     void* owner = ((first == NULL) ? NULL : first->handle);
     bool __btrc_call_result_1;
     (void)((__btrc_call_result_1 = btrcWinOpenClipboardWithRetry(owner)));
@@ -2645,9 +2867,13 @@ static inline char* winGetClipboard(BtrcShimWindow* first) {
     if (memory != NULL) {
         const unsigned short* wide = ((const unsigned short*)GlobalLock(memory));
         if (wide != NULL) {
-            char* __btrc_call_result_2;
-            (void)((__btrc_call_result_2 = winNarrow(wide)));
-            (void)((text = __btrc_call_result_2));
+            const unsigned short* __btrc_call_operand_2;
+            size_t __btrc_call_operand_3;
+            char* __btrc_call_result_4;
+            (void)((__btrc_call_operand_2 = wide));
+            (void)((__btrc_call_operand_3 = GlobalSize(memory)));
+            (void)((__btrc_call_result_4 = winClipboardRead(__btrc_call_operand_2, __btrc_call_operand_3)));
+            (void)((text = __btrc_call_result_4));
             (void)(GlobalUnlock(memory));
         }
     }
@@ -2685,7 +2911,7 @@ static inline unsigned char* winDrawLine(void* dc, const unsigned short* text, i
     return pixels;
 }
 
-static inline unsigned char* winRasterize(const char* text, double pixelSize, bool bold, int lineHeight, int* width, int* height) {
+unsigned char* btrcShimRasterizeText(const char* text, double pixelSize, bool bold, int lineHeight, int* width, int* height) {
     if ((((text == NULL) || (width == NULL)) || (height == NULL)) || (!((pixelSize > 0.0) && (pixelSize <= 2147483647.0)))) {
         (void)(btrcWinFail("invalid text run"));
         return NULL;
@@ -2716,7 +2942,11 @@ static inline unsigned char* winRasterize(const char* text, double pixelSize, bo
     return pixels;
 }
 
-static inline bool winCaptureClient(void* handle, void* source, int width, int height, unsigned char* rgba) {
+static inline bool winCaptureClient(void* handle, void* source, int width, int height, btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 rgba) {
+    size_t bytes = winPixelBytes(width, height);
+    if ((bytes == ((size_t)0)) || (bytes != rgba.length)) {
+        return false;
+    }
     void* dc = CreateCompatibleDC(source);
     if (dc == NULL) {
         return false;
@@ -2744,11 +2974,10 @@ static inline bool winCaptureClient(void* handle, void* source, int width, int h
         }
         (void)((captured = __btrc_cond_value_1));
         if (captured) {
-            size_t bytes = winPixelBytes(width, height);
             btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_call_operand_6;
             btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 __btrc_call_operand_7;
             bool __btrc_call_operand_8;
-            (void)((__btrc_call_operand_6 = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = rgba, .length = bytes}));
+            (void)((__btrc_call_operand_6 = rgba));
             (void)((__btrc_call_operand_7 = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0){.data = ((const unsigned char*)bits), .length = bytes}));
             (void)((__btrc_call_operand_8 = true));
             (void)(winSwapRedBlue(__btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8));
@@ -2760,7 +2989,8 @@ static inline bool winCaptureClient(void* handle, void* source, int width, int h
     return captured;
 }
 
-static inline unsigned char* winCapture(BtrcShimWindow* first, unsigned int id, int* width, int* height) {
+unsigned char* btrcShimCaptureWindowRgba(unsigned int id, int* width, int* height) {
+    BtrcShimWindow* first = btrcWinFirstWindow();
     if ((width == NULL) || (height == NULL)) {
         return NULL;
     }
@@ -2770,8 +3000,9 @@ static inline unsigned char* winCapture(BtrcShimWindow* first, unsigned int id, 
     if ((window == NULL) || (window->handle == NULL)) {
         return NULL;
     }
-    int w = btrcShimWindowPixelWidth(window);
-    int h = btrcShimWindowPixelHeight(window);
+    WinExtent size = winClientExtent(window->handle);
+    int w = size.width;
+    int h = size.height;
     size_t bytes = winPixelBytes(w, h);
     if (bytes == ((size_t)0)) {
         return NULL;
@@ -2783,9 +3014,19 @@ static inline unsigned char* winCapture(BtrcShimWindow* first, unsigned int id, 
     void* source = GetDC(window->handle);
     bool captured = false;
     if (source != NULL) {
-        bool __btrc_call_result_1;
-        (void)((__btrc_call_result_1 = winCaptureClient(window->handle, source, w, h, rgba)));
-        (void)((captured = __btrc_call_result_1));
+        void* __btrc_call_operand_1;
+        void* __btrc_call_operand_2;
+        int __btrc_call_operand_3;
+        int __btrc_call_operand_4;
+        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_call_operand_5;
+        bool __btrc_call_result_6;
+        (void)((__btrc_call_operand_1 = window->handle));
+        (void)((__btrc_call_operand_2 = source));
+        (void)((__btrc_call_operand_3 = w));
+        (void)((__btrc_call_operand_4 = h));
+        (void)((__btrc_call_operand_5 = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = rgba, .length = bytes}));
+        (void)((__btrc_call_result_6 = winCaptureClient(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5)));
+        (void)((captured = __btrc_call_result_6));
         (void)(ReleaseDC(window->handle, source));
     }
     if (!captured) {
@@ -2826,7 +3067,7 @@ static inline void winUnparent(BtrcShimWindow* window, bool destroying) {
     return;
 }
 
-static inline bool winPresentSheet(BtrcShimWindow* window, BtrcShimWindow* parent) {
+bool btrcShimWindowPresentSheet(BtrcShimWindow* window, BtrcShimWindow* parent) {
     if (((((window == NULL) || (parent == NULL)) || (((const void*)window) == ((const void*)parent))) || (window->handle == NULL)) || (parent->handle == NULL)) {
         return false;
     }
@@ -2835,11 +3076,26 @@ static inline bool winPresentSheet(BtrcShimWindow* window, BtrcShimWindow* paren
     }
     (void)((window->sheetParent = parent));
     (void)(winSheetOwner(window->handle, parent->handle));
-    (void)(winCenterSheet(window->handle, parent->handle));
+    WinScreenRect owner = (WinScreenRect){0};
+    WinScreenRect sheet = (WinScreenRect){0};
+    bool __btrc_cond_value_1;
+    bool __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = winReadBounds(parent->handle, false, (&owner))));
+    __btrc_cond_value_1 = (!(!__btrc_call_result_2));
+    if (__btrc_cond_value_1) {
+        bool __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = winReadBounds(window->handle, false, (&sheet))));
+        __btrc_cond_value_1 = (!(!__btrc_call_result_3));
+    }
+    if (__btrc_cond_value_1) {
+        int x = winSheetOrigin(owner.left, owner.right, (sheet.right - sheet.left));
+        int y = winSheetOrigin(owner.top, owner.bottom, (sheet.bottom - sheet.top));
+        (void)(SetWindowPos(window->handle, NULL, x, y, 0, 0, ((unsigned int)((WIN_SWP_NOSIZE | WIN_SWP_NOZORDER) | WIN_SWP_NOACTIVATE))));
+    }
     (void)(EnableWindow(parent->handle, 0));
-    bool __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = btrcShimWindowShow(window)));
-    return __btrc_call_result_1;
+    bool __btrc_call_result_4;
+    (void)((__btrc_call_result_4 = btrcShimWindowShow(window)));
+    return __btrc_call_result_4;
 }
 
 static inline void winDestroy(BtrcShimWindow** first, BtrcShimWindow* window, BtrcShimWindow** lockOwner, BtrcShimWindow** grabOwner, WinPixelCursor* cursor) {
@@ -2865,7 +3121,8 @@ static inline void winDestroy(BtrcShimWindow** first, BtrcShimWindow* window, Bt
     return;
 }
 
-static inline unsigned int winNamed(BtrcShimWindow* first, const char* title) {
+unsigned int btrcShimWindowNamed(const char* title) {
+    BtrcShimWindow* first = btrcWinFirstWindow();
     unsigned short* wanted = winWide(title);
     if (wanted == NULL) {
         return 0;
@@ -2958,11 +3215,12 @@ static inline BtrcShimWindow* winCreate(BtrcShimWindow** first, unsigned int* ne
     unsigned int __btrc_update_rhs_2;
     unsigned int __btrc_update_new_3;
     (void)(((__btrc_update_old_1 = (*nextId)), (__btrc_update_rhs_2 = 1U), (__btrc_update_new_3 = (__btrc_update_old_1 + __btrc_update_rhs_2)), ((*nextId) = __btrc_update_new_3), __btrc_update_new_3));
+    WinExtent frame = winFrame(NULL, width, height, true, false);
     BtrcShimWindow* __btrc_call_operand_4;
     void* __btrc_call_result_5;
     (void)((__btrc_call_operand_4 = window));
     void* __btrc_call_result_6;
-    (void)((__btrc_call_result_6 = winCreateTop(name, width, height)));
+    (void)((__btrc_call_result_6 = winCreateTop(name, frame.width, frame.height)));
     (void)((__btrc_call_result_5 = (__btrc_call_operand_4->handle = __btrc_call_result_6)));
     (void)(__btrc_call_result_5);
     (void)(free(name));
@@ -2972,19 +3230,23 @@ static inline BtrcShimWindow* winCreate(BtrcShimWindow** first, unsigned int* ne
         (void)(btrcWinFail("the window cannot be created"));
         return NULL;
     }
-    (void)(winCreateContent(window));
-    void* __btrc_call_operand_7;
-    bool __btrc_call_operand_8;
-    (void)((__btrc_call_operand_7 = window->handle));
-    (void)((__btrc_call_operand_8 = winWindowIsDark(appearance, window)));
-    (void)(btrcWinLookWindow(__btrc_call_operand_7, __btrc_call_operand_8));
+    BtrcShimWindow* __btrc_call_operand_7;
+    WinExtent __btrc_call_operand_8;
+    (void)((__btrc_call_operand_7 = window));
+    (void)((__btrc_call_operand_8 = winClientExtent(window->handle)));
+    (void)(winCreateContent(__btrc_call_operand_7, __btrc_call_operand_8));
+    void* __btrc_call_operand_9;
+    bool __btrc_call_operand_10;
+    (void)((__btrc_call_operand_9 = window->handle));
+    (void)((__btrc_call_operand_10 = winWindowIsDark(appearance, window)));
+    (void)(btrcWinLookWindow(__btrc_call_operand_9, __btrc_call_operand_10));
     (void)(winSizeFrame(window->handle, width, height, true));
     (void)((window->width = width));
     (void)((window->height = height));
     (void)(btrcWinTouchAttach(window));
-    bool __btrc_call_result_9;
-    (void)((__btrc_call_result_9 = btrcWinMenuAttach(window->handle)));
-    if (!__btrc_call_result_9) {
+    bool __btrc_call_result_11;
+    (void)((__btrc_call_result_11 = btrcWinMenuAttach(window->handle)));
+    if (!__btrc_call_result_11) {
         (void)(btrcShimWindowDestroy(window));
         (void)(btrcWinFail("Cannot attach the window menu"));
         return NULL;
@@ -2993,7 +3255,7 @@ static inline BtrcShimWindow* winCreate(BtrcShimWindow** first, unsigned int* ne
     return window;
 }
 
-static inline void winResize(BtrcShimWindow* window, int width, int height) {
+void btrcShimWindowSetSize(BtrcShimWindow* window, int width, int height) {
     (void)((window->width = width));
     (void)((window->height = height));
     (void)((window->programmaticResize = true));
@@ -3333,7 +3595,7 @@ static inline void winBeginGrab(WinKeyboard* keyboard, BtrcShimWindow* window) {
     return;
 }
 
-static inline int winWindowRate(BtrcShimWindow* window) {
+int btrcShimWindowRefreshRateMillihertz(BtrcShimWindow* window) {
     if ((window == NULL) || (window->handle == NULL)) {
         return 0;
     }
@@ -3374,7 +3636,7 @@ static inline void winRunDisplay(BtrcShimWindow* window) {
             (void)((__btrc_call_result_2 = DwmFlush()));
             if (((long)__btrc_call_result_2) < ((long)0)) {
                 int __btrc_call_result_3;
-                (void)((__btrc_call_result_3 = winWindowRate(window)));
+                (void)((__btrc_call_result_3 = btrcShimWindowRefreshRateMillihertz(window)));
                 unsigned int __btrc_call_result_4;
                 (void)((__btrc_call_result_4 = winDisplayWait(__btrc_call_result_3)));
                 __btrc_cond_value_1 = __btrc_call_result_4;
@@ -3388,7 +3650,7 @@ static inline void winRunDisplay(BtrcShimWindow* window) {
                 break;
             }
             unsigned long long now = btrcShimTicksNS();
-            int rate = winWindowRate(window);
+            int rate = btrcShimWindowRefreshRateMillihertz(window);
             double __btrc_cond_value_6;
             if (window->handle == NULL) {
                 __btrc_cond_value_6 = 1.0;
@@ -3404,7 +3666,7 @@ static inline void winRunDisplay(BtrcShimWindow* window) {
     return;
 }
 
-static inline void winDisplayActive(BtrcShimWindow* window, bool active) {
+void btrcShimWindowSetDisplayFrameActive(BtrcShimWindow* window, bool active) {
     if (window == NULL) {
         return;
     }
@@ -3501,6 +3763,12 @@ static inline double winDisplayHeadroom(BtrcShimWindow* window, bool potential) 
     return headroom;
 }
 
+static inline bool winPickerCancelled(BtrcShimFileDialog* dialog) {
+    long __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = InterlockedCompareExchange((&dialog->cancelled), 0L, 0L)));
+    return (__btrc_call_result_1 != 0L);
+}
+
 static inline void winPreparePicker(void* picker, const WinFileSelection* file) {
     (void)(winPickerOptions(picker, file->save, file->folders, file->multiple));
     if (file->title != NULL) {
@@ -3574,7 +3842,7 @@ static inline bool winCollectPaths(void* picker, WinFileSelection* file) {
     return complete;
 }
 
-static inline int winChooseFiles(void* dialog, WinFileSelection* file) {
+static inline int winChooseFiles(BtrcShimFileDialog* dialog, WinFileSelection* file) {
     void* picker = winPickerCreate(file->save);
     if (picker == NULL) {
         return 3;
@@ -3851,24 +4119,318 @@ static inline void* winResolveCursor(const BtrcShimWindow* window, const WinPoin
     return __btrc_call_result_2;
 }
 
-static inline char* winPrompt(BtrcShimWindow* window, const char* title, const char* message, const char* defaultValue, const char* placeholder, const char* confirmLabel, const char* cancelLabel) {
+char* btrcShimWindowPrompt(BtrcShimWindow* window, const char* title, const char* message, const char* defaultValue, const char* placeholder, const char* confirmLabel, const char* cancelLabel) {
     WinPrompt state;
     (void)(winPromptPrepare((&state), title, message, defaultValue, placeholder, confirmLabel, cancelLabel));
-    bool accepted = winShowPrompt(((window != NULL) ? window->handle : NULL), (&state));
-    char* __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = winPromptFinish((&state), accepted)));
-    return __btrc_call_result_1;
+    bool __btrc_cond_value_1;
+    __btrc_cond_value_1 = (!(!((state.confirmLabel != NULL) && (state.cancelLabel != NULL))));
+    if (__btrc_cond_value_1) {
+        bool __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = winShowPrompt(((window != NULL) ? window->handle : NULL), (&state))));
+        __btrc_cond_value_1 = (!(!__btrc_call_result_2));
+    }
+    bool accepted = __btrc_cond_value_1;
+    char* __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = winPromptFinish((&state), accepted)));
+    return __btrc_call_result_3;
 }
 
-static inline void winMessage(BtrcShimWindow* window, const char* title, const char* message) {
+void btrcShimWindowShowMessage(BtrcShimWindow* window, const char* title, const char* message) {
     unsigned short* heading = winWide(title);
     unsigned short* body = winWide(message);
     if ((heading != NULL) && (body != NULL)) {
-        (void)(winMessageBox(((window != NULL) ? window->handle : NULL), heading, body));
+        (void)(MessageBoxW(((window != NULL) ? window->handle : NULL), body, heading, ((unsigned int)WIN_MB_INFORMATION)));
     }
     (void)(free(heading));
     (void)(free(body));
     return;
+}
+
+static inline void winPickerDrop(BtrcShimFileDialog* dialog) {
+    long __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = InterlockedDecrement((&dialog->refCount))));
+    if (__btrc_call_result_1 > 0L) {
+        return;
+    }
+    (void)(winFileDrop((&dialog->file)));
+    (void)(free(dialog));
+    return;
+}
+
+static inline void winPickerFinish(BtrcShimFileDialog* dialog, int result) {
+    (void)(InterlockedExchange((&dialog->state), ((long)result)));
+    (void)(btrcShimPushWake());
+    (void)(winPickerDrop(dialog));
+    return;
+}
+
+BtrcShimFileDialog* btrcShimFileDialogOpen(BtrcShimWindow* window, int mode, const char* title, const char* initialDirectory, const char* defaultName, const char* filters, bool canCreateDirectories) {
+    (void)(((void)window));
+    (void)(((void)canCreateDirectories));
+    BtrcShimFileDialog* dialog = ((BtrcShimFileDialog*)calloc(((size_t)1), sizeof(BtrcShimFileDialog)));
+    if (dialog == NULL) {
+        return NULL;
+    }
+    (void)((dialog->refCount = 1L));
+    int state = winFileConfigure((&dialog->file), mode, title, initialDirectory, defaultName, filters);
+    if (state != 0) {
+        if (state == 4) {
+            (void)(btrcWinFail("Windows file dialogs cannot select files and folders together"));
+        } else {
+            (void)(btrcWinFail("invalid file picker mode"));
+        }
+        (void)((dialog->state = ((long)state)));
+        return dialog;
+    }
+    (void)((dialog->refCount = 2L));
+    void* thread = winStartPicker(dialog);
+    if (thread == NULL) {
+        (void)((dialog->refCount = 1L));
+        (void)((dialog->state = 3L));
+        (void)(btrcWinFail("cannot start file dialog thread"));
+    } else {
+        (void)(CloseHandle(thread));
+    }
+    return dialog;
+}
+
+int btrcShimFileDialogState(BtrcShimFileDialog* dialog) {
+    int __btrc_cond_value_1;
+    if (dialog == NULL) {
+        __btrc_cond_value_1 = 3;
+    } else {
+        long __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = InterlockedCompareExchange((&dialog->state), 0L, 0L)));
+        __btrc_cond_value_1 = ((int)__btrc_call_result_2);
+    }
+    return __btrc_cond_value_1;
+}
+
+int btrcShimFileDialogPathCount(const BtrcShimFileDialog* dialog) {
+    return ((dialog == NULL) ? 0 : dialog->file.pathCount);
+}
+
+const char* btrcShimFileDialogPathAt(const BtrcShimFileDialog* dialog, int index) {
+    if (dialog == NULL) {
+        return "";
+    }
+    const char* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = winFilePath((&dialog->file), index)));
+    return __btrc_call_result_1;
+}
+
+void btrcShimFileDialogRelease(BtrcShimFileDialog* dialog) {
+    if (dialog == NULL) {
+        return;
+    }
+    (void)(InterlockedExchange((&dialog->cancelled), 1L));
+    (void)(winPickerDrop(dialog));
+    return;
+}
+
+bool btrcShimApplicationActivate(void) {
+    void* front = winFrontWindow();
+    if (front == NULL) {
+        return false;
+    }
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = IsIconic(front)));
+    if (__btrc_call_result_1 != 0) {
+        (void)(ShowWindow(front, WIN_RESTORE));
+    }
+    (void)(SetForegroundWindow(front));
+    return true;
+}
+
+bool btrcShimWindowShow(BtrcShimWindow* window) {
+    (void)(ShowWindow(window->handle, (window->minimized ? WIN_RESTORE : WIN_SHOW)));
+    (void)(SetForegroundWindow(window->handle));
+    (void)(UpdateWindow(window->handle));
+    return true;
+}
+
+bool btrcShimWindowHide(BtrcShimWindow* window) {
+    (void)(winUnparent(window, false));
+    (void)(ShowWindow(window->handle, WIN_HIDE));
+    return true;
+}
+
+bool btrcShimWindowIsHidden(BtrcShimWindow* window) {
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = IsWindowVisible(window->handle)));
+    return (__btrc_call_result_1 == 0);
+}
+
+bool btrcShimWindowIsMinimized(BtrcShimWindow* window) {
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = IsIconic(window->handle)));
+    return (__btrc_call_result_1 != 0);
+}
+
+unsigned int btrcShimWindowId(BtrcShimWindow* window) {
+    return window->id;
+}
+
+int btrcShimWindowWidth(BtrcShimWindow* window) {
+    return window->width;
+}
+
+int btrcShimWindowHeight(BtrcShimWindow* window) {
+    return window->height;
+}
+
+double btrcShimWindowPixelDensity(BtrcShimWindow* window) {
+    double __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = btrcWinScale(window->handle)));
+    return __btrc_call_result_1;
+}
+
+long long btrcShimWindowDisplayId(BtrcShimWindow* window) {
+    if ((window == NULL) || (window->handle == NULL)) {
+        return 0LL;
+    }
+    void* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = winMonitor(window->handle)));
+    return ((long long)((intptr_t)__btrc_call_result_1));
+}
+
+void btrcShimWindowSafeAreaInsets(BtrcShimWindow* window, double* top, double* bottom, double* left, double* right) {
+    (void)(((void)window));
+    if (top != NULL) {
+        (void)(((*top) = 0.0));
+    }
+    if (bottom != NULL) {
+        (void)(((*bottom) = 0.0));
+    }
+    if (left != NULL) {
+        (void)(((*left) = 0.0));
+    }
+    if (right != NULL) {
+        (void)(((*right) = 0.0));
+    }
+}
+
+int btrcShimInputModality(void) {
+    int digitizer = winDigitizer();
+    bool touch = (((digitizer & 3) != 0) && ((digitizer & 128) != 0));
+    bool __btrc_call_operand_1;
+    bool __btrc_call_operand_2;
+    int __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = touch));
+    (void)((__btrc_call_operand_2 = winMousePresent()));
+    (void)((__btrc_call_result_3 = winInputModality(__btrc_call_operand_1, __btrc_call_operand_2)));
+    return __btrc_call_result_3;
+}
+
+void btrcShimWindowSetExtendedDynamicRange(BtrcShimWindow* window, bool enabled) {
+    if (window != NULL) {
+        (void)((window->edrEnabled = enabled));
+    }
+}
+
+void btrcShimWindowSetColorSpace(BtrcShimWindow* window, int colorSpace) {
+    if (window != NULL) {
+        (void)((window->extendedSpace = (colorSpace == 3)));
+    }
+}
+
+double btrcShimWindowCurrentEdrHeadroom(BtrcShimWindow* window) {
+    double __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = winDisplayHeadroom(window, false)));
+    return __btrc_call_result_1;
+}
+
+double btrcShimWindowPotentialEdrHeadroom(BtrcShimWindow* window) {
+    double __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = winDisplayHeadroom(window, true)));
+    return __btrc_call_result_1;
+}
+
+bool btrcShimWindowSupportsSoftware(BtrcShimWindow* window) {
+    (void)(((void)window));
+    return false;
+}
+
+bool btrcShimWindowShowsPictures(BtrcShimWindow* window) {
+    (void)(((void)window));
+    return false;
+}
+
+void btrcShimWindowShowPicture(BtrcShimWindow* window, const unsigned char* pixels, int pixelWidth, int pixelHeight) {
+    (void)(((void)window));
+    (void)(((void)pixels));
+    (void)(((void)pixelWidth));
+    (void)(((void)pixelHeight));
+}
+
+void btrcShimFree(char* text) {
+    (void)(free(text));
+}
+
+void btrcShimFreePixels(unsigned char* pixels) {
+    (void)(free(pixels));
+}
+
+int btrcShimAutomationDisplay(void) {
+    return BTRC_SHIM_DISPLAY_WIN32;
+}
+
+int btrcShimAutomationWindows(void) {
+    BtrcShimWindow* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = btrcWinFirstWindow()));
+    int __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = winWindowCount(__btrc_call_result_1)));
+    return __btrc_call_result_2;
+}
+
+int btrcShimAutomationPointer(unsigned int id, double* x, double* y) {
+    BtrcShimWindow* __btrc_call_operand_1;
+    unsigned int __btrc_call_operand_2;
+    BtrcShimWindow* __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = btrcWinFirstWindow()));
+    (void)((__btrc_call_operand_2 = id));
+    (void)((__btrc_call_result_3 = winWindowById(__btrc_call_operand_1, __btrc_call_operand_2)));
+    BtrcShimWindow* window = __btrc_call_result_3;
+    if (((window == NULL) || (x == NULL)) || (y == NULL)) {
+        return 0;
+    }
+    WinPoint point = winClientPointer(window->handle);
+    if (!point.valid) {
+        return 0;
+    }
+    double scale = btrcWinScale(window->handle);
+    (void)(((*x) = (((double)point.x) / scale)));
+    (void)(((*y) = (((double)point.y) / scale)));
+    return 1;
+}
+
+int btrcShimAutomationTextFocused(unsigned int id) {
+    BtrcShimWindow* __btrc_call_operand_1;
+    unsigned int __btrc_call_operand_2;
+    BtrcShimWindow* __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = btrcWinFirstWindow()));
+    (void)((__btrc_call_operand_2 = id));
+    (void)((__btrc_call_result_3 = winWindowById(__btrc_call_operand_1, __btrc_call_operand_2)));
+    BtrcShimWindow* window = __btrc_call_result_3;
+    if (window == NULL) {
+        return 0;
+    }
+    void* focus = GetFocus();
+    bool __btrc_cond_value_4;
+    bool __btrc_cond_value_5;
+    __btrc_cond_value_5 = (!(!(focus != NULL)));
+    if (__btrc_cond_value_5) {
+        int __btrc_call_result_6;
+        (void)((__btrc_call_result_6 = IsChild(window->handle, focus)));
+        __btrc_cond_value_5 = (!(!(__btrc_call_result_6 != 0)));
+    }
+    __btrc_cond_value_4 = (!(!__btrc_cond_value_5));
+    if (__btrc_cond_value_4) {
+        bool __btrc_call_result_7;
+        (void)((__btrc_call_result_7 = winIsTextEdit(focus)));
+        __btrc_cond_value_4 = (!(!__btrc_call_result_7));
+    }
+    return (__btrc_cond_value_4 ? 1 : 0);
 }
 
 static inline bool Win32ShimPolicy___btrc_span_copy_from_btrc_Span_char(btrc_Span_char dst, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 src) {
@@ -3896,5 +4458,19 @@ static inline bool Win32ShimPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t4
         return false;
     }
     (void)(memmove(dst.data, src.data, (src.length * sizeof(unsigned char))));
+    return true;
+}
+
+static inline bool Win32ShimPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0 dst, btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0 src) {
+    if ((((dst.data == NULL) && (dst.length != 0)) || ((src.data == NULL) && (src.length != 0))) || (src.length > dst.length)) {
+        return false;
+    }
+    if (src.length == 0) {
+        return true;
+    }
+    if (src.length > (((size_t)(-1)) / sizeof(unsigned short))) {
+        return false;
+    }
+    (void)(memmove(dst.data, src.data, (src.length * sizeof(unsigned short))));
     return true;
 }

@@ -1,5 +1,5 @@
 //! EGL import and conversion policy. The platform owns the current
-//! context, extension entry points and shader programs.
+//! context, shader sources and extension entry points.
 struct Device {
 	void* handle;
 	void* display;
@@ -28,7 +28,6 @@ struct FrameConversion {
 };
 
 @noThrow size_t strlen(const char* text);
-@noThrow const char* strstr(const char* text, const char* needle);
 @noThrow bool load();
 @noThrow int queryDevices(void** handles, int capacity);
 @noThrow void* malloc(size_t bytes);
@@ -42,24 +41,62 @@ struct FrameConversion {
 @noThrow bool activate(const struct Device* device, struct Previous* previous);
 @noThrow void restore(const struct Previous* previous, void* display);
 @noThrow const char* textureExtensions(int* limit);
-@noThrow unsigned int buildProgram(bool conversion);
+@noThrow unsigned int vertexShader();
+@noThrow unsigned int fragmentShader(bool conversion);
+@noThrow void deleteShader(unsigned int shader);
+@noThrow unsigned int createProgram();
+@noThrow bool linkProgram(unsigned int program, unsigned int vertex, unsigned int fragment);
+@noThrow void deleteProgram(unsigned int program);
+@noThrow void selectProgram(unsigned int program);
+@noThrow void bindSampler(unsigned int program, const char* name, int unit);
 @noThrow void* createImage(void* display, const int32_t* attributes);
 @noThrow void destroyImage(void* display, void* image);
-@noThrow void useProgram(unsigned int program, uint32_t width, uint32_t height, const struct FrameConversion* conversion);
-@noThrow bool draw(void** images, int count, uint32_t width, uint32_t height, unsigned char* rows);
+@noThrow void uniformFloat(unsigned int program, const char* name, float value);
+@noThrow void uniformPair(unsigned int program, const char* name, float x, float y);
+@noThrow void createTextures(int count, unsigned int* textures);
+@noThrow void bindInput(int unit, unsigned int texture, void* image);
+@noThrow unsigned int bindTarget(int unit, unsigned int texture, uint32_t width, uint32_t height);
+@noThrow bool targetComplete();
+@noThrow bool readTarget(uint32_t width, uint32_t height, unsigned char* rows);
+@noThrow void releaseTarget(unsigned int framebuffer, int count, const unsigned int* textures);
 
 @noThrow
 bool listed(const char* extensions, const char* name) {
-	size_t length = strlen(name);
-	if (length == (size_t)0) { return false; }
-	const char* at = extensions;
-	while (at != null) {
-		at = strstr(at, name);
-		if (at == null) { return false; }
-		if ((at == extensions || at[-1] == ' ') && (at[length] == ' ' || at[length] == '\0')) { return true; }
-		at = at + length;
+	if (!extensions || !name) { return false; }
+	Span<const char> list = Span(extensions, strlen(extensions));
+	Span<const char> wanted = Span(name, strlen(name));
+	if (wanted.length == (size_t)0) { return false; }
+	size_t start = 0;
+	for (size_t end = 0; end <= list.length; end++) {
+		if (end < list.length && list.getOr(end, (char)0) != ' ') { continue; }
+		if (end - start == wanted.length && list.sliceOrEmpty(start, wanted.length).compare(wanted) == 0) { return true; }
+		start = end + (size_t)1;
 	}
 	return false;
+}
+
+@noThrow
+unsigned int buildProgram(bool conversion) {
+	var vertex = vertexShader();
+	if (vertex == 0U) { return 0U; }
+	var fragment = fragmentShader(conversion);
+	if (fragment == 0U) { deleteShader(vertex); return 0U; }
+	var program = createProgram();
+	bool linked = program != 0U && linkProgram(program, vertex, fragment);
+	deleteShader(vertex);
+	deleteShader(fragment);
+	if (!linked) {
+		if (program != 0U) { deleteProgram(program); }
+		return 0U;
+	}
+	selectProgram(program);
+	if (conversion) {
+		bindSampler(program, "luma", 0);
+		bindSampler(program, "chroma", 1);
+	} else {
+		bindSampler(program, "image", 0);
+	}
+	return program;
 }
 
 @noThrow
@@ -116,6 +153,17 @@ bool openDevice(void* handle, struct Device* device) {
 }
 
 @noThrow
+void useProgram(unsigned int program, uint32_t width, uint32_t height, const struct FrameConversion* conversion) {
+	selectProgram(program);
+	if (!conversion) { return; }
+	uniformFloat(program, "scale", conversion->scale);
+	uniformPair(program, "size", (float)width, (float)height);
+	uniformPair(program, "offsets", conversion->black, conversion->center);
+	uniformPair(program, "ranges", conversion->luma, conversion->chroma);
+	uniformPair(program, "weights", conversion->kr, conversion->kb);
+}
+
+@noThrow
 unsigned char* renderImages(const struct Device* device, uint32_t width, uint32_t height,
 	void* first, void* second, const struct FrameConversion* conversion) {
 	// Both dimensions fit the signed GL texture limit. Guard 32-bit size_t.
@@ -125,12 +173,19 @@ unsigned char* renderImages(const struct Device* device, uint32_t width, uint32_
 	if (!rows) { return null; }
 	struct Previous previous;
 	if (!activate(device, &previous)) { free(rows); return null; }
-	void* images[2];
-	images[0] = first;
-	images[1] = second;
+	// Each input occupies one texture unit. The RGBA target takes the next.
 	bool planar = conversion != null;
+	int target = planar ? 2 : 1;
+	unsigned int textures[3];
+	Span<unsigned int> names = Span(textures);
+	names.fill(0U);
 	useProgram(planar ? device->planes : device->program, width, height, conversion);
-	bool ok = draw(images, planar ? 2 : 1, width, height, rows);
+	createTextures(target + 1, textures);
+	bindInput(0, names.getOr(0, 0U), first);
+	if (planar) { bindInput(1, names.getOr(1, 0U), second); }
+	var framebuffer = bindTarget(target, names.getOr(target, 0U), width, height);
+	bool ok = framebuffer != 0U && targetComplete() && readTarget(width, height, rows);
+	releaseTarget(framebuffer, target + 1, textures);
 	restore(&previous, device->display);
 	if (!ok) { free(rows); return null; }
 	return rows;
@@ -257,12 +312,15 @@ unsigned char* btrcLinuxFrameReadGles(const struct BtrcDmaBufFrame* frame, bool*
 		if (current != null) { return current; }
 	}
 	void* handles[FRAME_DEVICE_LIMIT];
-	int count = queryDevices(handles, FRAME_DEVICE_LIMIT);
+	Span<void*> devices = Span(handles);
+	int count = queryDevices(handles, (int)devices.length);
+	if (count < 0 || (size_t)count > devices.length) { return null; }
 	for (int i = 0; i < count; i++) {
+		var handle = devices.getOr(i, (void*)0);
 		// Opening the same display twice would close it on a failed probe.
-		if (device->display != null && handles[i] == device->handle) { continue; }
+		if (device->display != null && handle == device->handle) { continue; }
 		struct Device candidate;
-		if (!openDevice(handles[i], &candidate)) { continue; }
+		if (!handle || !openDevice(handle, &candidate)) { continue; }
 		unsigned char* rows = readOn(&candidate, frame, yuv, planes);
 		if (rows != null) {
 			if (device->display != null) { closeDevice(device); }

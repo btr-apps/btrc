@@ -11,22 +11,17 @@
 //! its signed length, including the header, in the low half. A zero
 //! word is free. Padding absorbs the tail so records never wrap.
 
-@noThrow uint64_t shmLoad(void* address);
-@noThrow void shmStore(void* address, uint64_t value);
-@noThrow void shmClear(void* address);
-@noThrow int shmReplace(void* address, uint64_t* expected, uint64_t value);
-@noThrow uint32_t shmSequence(void* address);
-@noThrow uint32_t shmAdd(void* address, uint32_t delta);
 @noThrow void* shmSlot(void* header, int index);
-@noThrow void* shmState(void* slot);
-@noThrow void* shmToken(void* slot);
-@noThrow void* shmClaim(void* slot);
+@noThrow Atomic<uint64_t>* shmState(void* slot);
+@noThrow Atomic<uint64_t>* shmToken(void* slot);
+@noThrow Atomic<uint64_t>* shmClaim(void* slot);
 @noThrow uint64_t btrcShmPlatformProcessToken(uint32_t processId);
 @noThrow uint64_t btrcShmPlatformNowMilliseconds();
 @noThrow int btrcShmPlatformCapabilities();
-@noThrow void btrcShmPlatformWait(void* mapping, int which, void* sequence, uint32_t expected, int milliseconds);
-@noThrow void btrcShmPlatformWake(void* mapping, int which, void* sequence);
-@noThrow void* memcpy(void* destination, const void* source, size_t bytes);
+@noThrow void btrcShmPlatformWait(void* mapping, int which, Atomic<uint32_t>* sequence, uint32_t expected, int milliseconds);
+@noThrow void btrcShmPlatformWake(void* mapping, int which, Atomic<uint32_t>* sequence);
+@noThrow void* calloc(size_t count, size_t bytes);
+@noThrow void free(void* address);
 @noThrow void* realloc(void* address, size_t bytes);
 
 enum {
@@ -62,12 +57,12 @@ struct ShmRingEndpoint {
 	void* header;
 	char* words;
 	void* slot;
-	void* writePosition;
-	void* readPosition;
-	void* dataSequence;
-	void* dataWaiters;
-	void* spaceSequence;
-	void* spaceWaiters;
+	Atomic<uint64_t>* writePosition;
+	Atomic<uint64_t>* readPosition;
+	Atomic<uint32_t>* dataSequence;
+	Atomic<uint32_t>* dataWaiters;
+	Atomic<uint32_t>* spaceSequence;
+	Atomic<uint32_t>* spaceWaiters;
 	uint32_t capacity;
 	uint32_t mask;
 	uint32_t maxMessage;
@@ -81,6 +76,23 @@ struct ShmRingEndpoint {
 	size_t messageCapacity;
 	int messageLength;
 };
+
+// The producer and consumer use the same total order for claims,
+// publication and reclamation. Only unpublished payload clears are relaxed.
+@noThrow
+uint64_t shmLoad(Atomic<uint64_t>* word) {
+	return word[0].load(MemoryOrder.SEQ_CST);
+}
+
+@noThrow
+void shmStore(Atomic<uint64_t>* word, uint64_t value) {
+	word[0].store(value, MemoryOrder.SEQ_CST);
+}
+
+@noThrow
+bool shmReplace(Atomic<uint64_t>* word, uint64_t* expected, uint64_t value) {
+	return word[0].compareExchangeStrong(expected, value, MemoryOrder.SEQ_CST, MemoryOrder.SEQ_CST);
+}
 
 @noThrow
 uint32_t roundCapacity(int capacityBytes) {
@@ -184,16 +196,16 @@ uint64_t recordHeader(uint64_t kind, uint32_t length) { return (kind << 32) | le
 uint64_t claimedHeader(uint32_t processId, uint32_t length) { return ((uint64_t)processId << 32) | (uint32_t)(-(int32_t)length); }
 
 @noThrow
-char* wordAt(struct ShmRingEndpoint* ring, uint64_t position) {
-	return ring->words + (position & ring->mask);
+Atomic<uint64_t>* wordAt(struct ShmRingEndpoint* ring, uint64_t position) {
+	return (Atomic<uint64_t>*)(ring->words + (position & ring->mask));
 }
 
 @noThrow
 void ringSignal(struct ShmRingEndpoint* ring, int which) {
-	void* sequence = which == SHM_WAIT_DATA ? ring->dataSequence : ring->spaceSequence;
-	void* waiters = which == SHM_WAIT_DATA ? ring->dataWaiters : ring->spaceWaiters;
-	shmAdd(sequence, 1U);
-	if (shmSequence(waiters) != 0U) { btrcShmPlatformWake(ring->mapping, which, sequence); }
+	Atomic<uint32_t>* sequence = which == SHM_WAIT_DATA ? ring->dataSequence : ring->spaceSequence;
+	Atomic<uint32_t>* waiters = which == SHM_WAIT_DATA ? ring->dataWaiters : ring->spaceWaiters;
+	sequence[0].fetchAdd(1U, MemoryOrder.SEQ_CST);
+	if (waiters[0].load(MemoryOrder.SEQ_CST) != 0U) { btrcShmPlatformWake(ring->mapping, which, sequence); }
 }
 
 @noThrow
@@ -279,7 +291,10 @@ int ringClaim(struct ShmRingEndpoint* ring, const char* data, uint32_t length, i
 		if (!shmReplace(wordAt(ring, recordPosition), &expected, claimed)) { continue; }
 		shmStore(shmClaim(slot), ~(uint64_t)0);
 		if (stop == WRITE_STOP_AFTER_HEADER) { return 1; }
-		if (length != 0u) { memcpy(wordAt(ring, recordPosition) + RING_WORD, data, length); }
+		if (length != 0u) {
+			var target = Span((char*)wordAt(ring, recordPosition) + RING_WORD, (size_t)length);
+			target.copyFrom(Span(data, (size_t)length));
+		}
 		if (!shmReplace(wordAt(ring, recordPosition), &claimed, recordHeader(RECORD_MESSAGE, recordLength))) { continue; }
 		ringSignal(ring, SHM_WAIT_DATA);
 		return 1;
@@ -299,6 +314,7 @@ int writeFault(struct ShmRingEndpoint* ring, int length) {
 int ringTryWrite(struct ShmRingEndpoint* ring, const char* data, int length) {
 	int fault = writeFault(ring, length);
 	if (fault != 0) { return fault; }
+	if (length > 0 && data == null) { return SHM_FAULT_MEMORY; }
 	return ringClaim(ring, data, (uint32_t)length, WRITE_WHOLE);
 }
 
@@ -333,18 +349,19 @@ int waitSlice(int timeoutMilliseconds, uint64_t deadline) {
 int ringWrite(struct ShmRingEndpoint* ring, const char* data, int length, int timeoutMilliseconds) {
 	int fault = writeFault(ring, length);
 	if (fault != 0) { return fault; }
+	if (length > 0 && data == null) { return SHM_FAULT_MEMORY; }
 	uint64_t deadline = waitDeadline(timeoutMilliseconds);
 	while (true) {
-		uint32_t sequence = shmSequence(ring->spaceSequence);
+		uint32_t sequence = ring->spaceSequence[0].load(MemoryOrder.SEQ_CST);
 		if (ringClaim(ring, data, (uint32_t)length, WRITE_WHOLE)) { return SHM_OK; }
 		int peer = slotPeerState(shmSlot(ring->header, -1));
 		if (peer == SHM_PEER_CLOSED || peer == SHM_PEER_GONE) { return peer; }
 		int slice = waitSlice(timeoutMilliseconds, deadline);
 		if (slice <= 0) { return slice == 0 ? SHM_TIMEOUT : slice; }
-		shmAdd(ring->spaceWaiters, 1u);
+		ring->spaceWaiters[0].fetchAdd(1U, MemoryOrder.SEQ_CST);
 		int written = ringClaim(ring, data, (uint32_t)length, WRITE_WHOLE);
 		if (!written) { btrcShmPlatformWait(ring->mapping, SHM_WAIT_SPACE, ring->spaceSequence, sequence, slice); }
-		uint32_t others = shmAdd(ring->spaceWaiters, ~0U) - 1u;
+		uint32_t others = ring->spaceWaiters[0].fetchSub(1U, MemoryOrder.SEQ_CST) - 1u;
 		if (written) {
 			/* A wake may reach one waiter only; pass it on. */
 			if (others != 0u) { btrcShmPlatformWake(ring->mapping, SHM_WAIT_SPACE, ring->spaceSequence); }
@@ -381,8 +398,8 @@ int claimantLive(struct ShmRingEndpoint* ring, uint32_t processId) {
 /* Zeroes a record and moves the read position past it, header word last. */
 @noThrow
 void ringRelease(struct ShmRingEndpoint* ring, uint64_t position, uint32_t bytes) {
-	char* record = wordAt(ring, position);
-	for (uint32_t i = bytes >> 3; i-- > 1u;) { shmClear(record + i * RING_WORD); }
+	var record = wordAt(ring, position);
+	for (uint32_t i = bytes >> 3; i-- > 1u;) { record[i].store((uint64_t)0, MemoryOrder.RELAXED); }
 	shmStore(record, 0);
 	ring->readLocal = position + bytes;
 	shmStore(ring->readPosition, ring->readLocal);
@@ -416,7 +433,7 @@ void ringSkipDeadClaim(struct ShmRingEndpoint* ring, uint64_t position, uint64_t
 int ringTake(struct ShmRingEndpoint* ring, char* destination, size_t room, int internal) {
 	while (true) {
 		uint64_t position = ring->readLocal;
-		char* record = wordAt(ring, position);
+		var record = wordAt(ring, position);
 		uint64_t word = shmLoad(record);
 		if (word == 0) {
 			uint64_t write = shmLoad(ring->writePosition);
@@ -452,8 +469,10 @@ int ringTake(struct ShmRingEndpoint* ring, char* destination, size_t room, int i
 			ring->message = grown;
 			ring->messageCapacity = capacity;
 		}
-		if (internal) { destination = ring->message; }
-		if (payload != (size_t)0) { memcpy(destination, record + RING_WORD, payload); }
+		if (payload != (size_t)0) {
+			var target = internal ? Span(ring->message, ring->messageCapacity) : Span(destination, room);
+			if (!target.copyFrom(Span((const char*)record + RING_WORD, payload))) { return SHM_FAULT_MEMORY; }
+		}
 		ring->messageLength = (int)payload;
 		/* Marked consumed before it is zeroed: a consumer that dies half way
 		 * leaves padding behind, not a message with a hole in it. */
@@ -484,7 +503,7 @@ int ringRead(struct ShmRingEndpoint* ring, char* destination, size_t room, int i
 	if (!ring->consumer) { return SHM_FAULT_ROLE; }
 	uint64_t deadline = waitDeadline(timeoutMilliseconds);
 	while (true) {
-		uint32_t sequence = shmSequence(ring->dataSequence);
+		uint32_t sequence = ring->dataSequence[0].load(MemoryOrder.SEQ_CST);
 		int taken = ringTake(ring, destination, room, internal);
 		if (taken != 0) { return takenStatus(taken); }
 		int peer = ringPeerState(ring);
@@ -496,10 +515,175 @@ int ringRead(struct ShmRingEndpoint* ring, char* destination, size_t room, int i
 		}
 		int slice = waitSlice(timeoutMilliseconds, deadline);
 		if (slice <= 0) { return slice == 0 ? SHM_TIMEOUT : slice; }
-		shmAdd(ring->dataWaiters, 1u);
+		ring->dataWaiters[0].fetchAdd(1U, MemoryOrder.SEQ_CST);
 		taken = ringTake(ring, destination, room, internal);
 		if (taken == 0) { btrcShmPlatformWait(ring->mapping, SHM_WAIT_DATA, ring->dataSequence, sequence, slice); }
-		shmAdd(ring->dataWaiters, ~0U);
+		ring->dataWaiters[0].fetchSub(1U, MemoryOrder.SEQ_CST);
 		if (taken != 0) { return takenStatus(taken); }
 	}
 }
+
+// A successful attach moves the mapping into the endpoint. Every failure
+// releases the same mapping before reporting the thread's last error.
+struct BtrcShmRing {
+	struct BtrcShmMapping mapping;
+	struct ShmRingEndpoint endpoint;
+};
+
+enum {
+	SHM_ERROR_NONE = 0, SHM_ERROR_NAME = 1, SHM_ERROR_CAPACITY = 2,
+	SHM_ERROR_ABSENT = 4, SHM_ERROR_FORMAT = 7, SHM_ERROR_ROLE_TAKEN = 8, SHM_ERROR_MEMORY = 9
+};
+
+@noThrow int btrcShmPlatformNameValid(const char* name);
+@noThrow int btrcShmPlatformCreate(const char* name, size_t bytes, struct BtrcShmMapping* mapping, int* systemError);
+@noThrow int btrcShmPlatformCreateAnonymous(size_t bytes, struct BtrcShmMapping* mapping, int* systemError);
+@noThrow int btrcShmPlatformOpen(const char* name, struct BtrcShmMapping* mapping, int* systemError);
+@noThrow int btrcShmPlatformOpenDescriptor(int descriptor, struct BtrcShmMapping* mapping, int* systemError);
+@noThrow void btrcShmPlatformUnmap(struct BtrcShmMapping* mapping);
+@noThrow int btrcShmPlatformRemove(const char* name, int* systemError);
+@noThrow uint32_t btrcShmPlatformProcessId();
+@noThrow void shmResult(int error, int systemError);
+@noThrow struct ShmRingFormat* shmFormat(void* header);
+@noThrow void shmBindWords(struct ShmRingEndpoint* endpoint);
+
+@noThrow uint64_t ringMagic() { return 0x3147524D48535442ULL; } // BTSHMRG1
+
+@noThrow int headerValid(const struct BtrcShmMapping* mapping) {
+	if (mapping->bytes < (size_t)RING_HEADER_BYTES) { return SHM_ERROR_ABSENT; }
+	// The creator publishes the first atomic word after the format is complete.
+	uint64_t magic = shmLoad((Atomic<uint64_t>*)mapping->base);
+	if (magic == 0) { return SHM_ERROR_ABSENT; }
+	if (magic != ringMagic() || !ringFormatValid(shmFormat(mapping->base), mapping->bytes)) { return SHM_ERROR_FORMAT; }
+	return SHM_ERROR_NONE;
+}
+
+@noThrow struct BtrcShmRing* ringAttach(struct BtrcShmMapping* mapping, int consumer) {
+	var ring = (struct BtrcShmRing*)calloc((size_t)1, sizeof(struct BtrcShmRing));
+	if (ring == null) {
+		btrcShmPlatformUnmap(mapping);
+		shmResult(SHM_ERROR_MEMORY, 0);
+		return null;
+	}
+	ring->mapping = *mapping;
+	ring->endpoint.mapping = &ring->mapping;
+	ring->endpoint.header = mapping->base;
+	ring->endpoint.words = (char*)mapping->base + RING_HEADER_BYTES;
+	shmBindWords(&ring->endpoint);
+	if (!ringBind(&ring->endpoint, shmFormat(mapping->base), consumer, btrcShmPlatformProcessId())) {
+		btrcShmPlatformUnmap(&ring->mapping);
+		free(ring);
+		shmResult(SHM_ERROR_ROLE_TAKEN, 0);
+		return null;
+	}
+	shmResult(SHM_ERROR_NONE, 0);
+	return ring;
+}
+
+@noThrow struct BtrcShmRing* ringCreate(const char* name, int capacityBytes, int multiProducer, int consumer) {
+	var capacity = roundCapacity(capacityBytes);
+	if (capacity == 0u) {
+		shmResult(SHM_ERROR_CAPACITY, 0);
+		return null;
+	}
+	struct BtrcShmMapping mapping = {null, (size_t)0, -1, null};
+	int systemError = 0;
+	size_t bytes = (size_t)RING_HEADER_BYTES + (size_t)capacity;
+	int error = name != null ? btrcShmPlatformCreate(name, bytes, &mapping, &systemError)
+		: btrcShmPlatformCreateAnonymous(bytes, &mapping, &systemError);
+	if (error != SHM_ERROR_NONE) {
+		shmResult(error, systemError);
+		return null;
+	}
+	ringFormat(shmFormat(mapping.base), capacity, multiProducer);
+	shmStore((Atomic<uint64_t>*)mapping.base, ringMagic());
+	return ringAttach(&mapping, consumer);
+}
+
+@noThrow bool ringNameValid(const char* name) {
+	if (btrcShmPlatformNameValid(name)) { return true; }
+	shmResult(SHM_ERROR_NAME, 0);
+	return false;
+}
+
+@noThrow struct BtrcShmRing* btrcShmRingCreate(const char* name, int capacityBytes, int multiProducer, int consumer) {
+	if (!ringNameValid(name)) { return null; }
+	return ringCreate(name, capacityBytes, multiProducer, consumer);
+}
+
+@noThrow struct BtrcShmRing* btrcShmRingCreateAnonymous(int capacityBytes, int multiProducer, int consumer) {
+	return ringCreate(null, capacityBytes, multiProducer, consumer);
+}
+
+@noThrow struct BtrcShmRing* ringOpenMapped(const char* name, int descriptor, int consumer) {
+	struct BtrcShmMapping mapping = {null, (size_t)0, -1, null};
+	int systemError = 0;
+	int error = name != null ? btrcShmPlatformOpen(name, &mapping, &systemError)
+		: btrcShmPlatformOpenDescriptor(descriptor, &mapping, &systemError);
+	if (error != SHM_ERROR_NONE) {
+		shmResult(error, systemError);
+		return null;
+	}
+	error = headerValid(&mapping);
+	if (error != SHM_ERROR_NONE) {
+		btrcShmPlatformUnmap(&mapping);
+		shmResult(error, 0);
+		return null;
+	}
+	return ringAttach(&mapping, consumer);
+}
+
+@noThrow struct BtrcShmRing* btrcShmRingOpen(const char* name, int consumer) {
+	if (!ringNameValid(name)) { return null; }
+	return ringOpenMapped(name, -1, consumer);
+}
+
+@noThrow struct BtrcShmRing* btrcShmRingOpenDescriptor(int descriptor, int consumer) {
+	return ringOpenMapped(null, descriptor, consumer);
+}
+
+@noThrow int btrcShmRingRemove(const char* name) {
+	if (!ringNameValid(name)) { return 0; }
+	int systemError = 0;
+	int error = btrcShmPlatformRemove(name, &systemError);
+	shmResult(error, systemError);
+	return error == SHM_ERROR_NONE ? 1 : 0;
+}
+
+@noThrow void btrcShmRingClose(struct BtrcShmRing* ring) {
+	if (ring == null) { return; }
+	ringDetach(&ring->endpoint);
+	btrcShmPlatformUnmap(&ring->mapping);
+	free(ring->endpoint.message);
+	free(ring);
+}
+
+@noThrow int btrcShmRingDescriptor(const struct BtrcShmRing* ring) { return ring->mapping.descriptor; }
+@noThrow int btrcShmRingCapacity(const struct BtrcShmRing* ring) { return (int)ring->endpoint.capacity; }
+@noThrow int btrcShmRingMaxMessage(const struct BtrcShmRing* ring) { return (int)ring->endpoint.maxMessage; }
+@noThrow int btrcShmRingIsMultiProducer(const struct BtrcShmRing* ring) { return ring->endpoint.multiProducer; }
+@noThrow int btrcShmRingIsConsumer(const struct BtrcShmRing* ring) { return ring->endpoint.consumer; }
+
+@noThrow int btrcShmRingPendingBytes(const struct BtrcShmRing* ring) { return ringPendingBytes(&ring->endpoint); }
+@noThrow int btrcShmRingPeerState(struct BtrcShmRing* ring) { return ringPeerState(&ring->endpoint); }
+@noThrow int btrcShmRingTryWrite(struct BtrcShmRing* ring, const char* data, int length) {
+	return ringTryWrite(&ring->endpoint, data, length);
+}
+@noThrow int btrcShmRingWrite(struct BtrcShmRing* ring, const char* data, int length, int timeoutMilliseconds) {
+	return ringWrite(&ring->endpoint, data, length, timeoutMilliseconds);
+}
+@noThrow int btrcShmRingAbandonClaim(struct BtrcShmRing* ring, int payloadBytes, int headerWritten) {
+	return ringAbandonClaim(&ring->endpoint, payloadBytes, headerWritten);
+}
+@noThrow int btrcShmRingTryRead(struct BtrcShmRing* ring) { return ringTryRead(&ring->endpoint); }
+@noThrow int btrcShmRingTryReadTo(struct BtrcShmRing* ring, char* destination, int room) {
+	return ringTryReadTo(&ring->endpoint, destination, room);
+}
+@noThrow int btrcShmRingRead(struct BtrcShmRing* ring, int timeoutMilliseconds) {
+	return ringRead(&ring->endpoint, null, 0, 1, timeoutMilliseconds);
+}
+@noThrow int btrcShmRingReadTo(struct BtrcShmRing* ring, char* destination, int room, int timeoutMilliseconds) {
+	return ringRead(&ring->endpoint, destination, room > 0 ? (size_t)room : (size_t)0, 0, timeoutMilliseconds);
+}
+@noThrow const void* btrcShmRingMessage(struct BtrcShmRing* ring) { return ring->endpoint.message; }
+@noThrow int btrcShmRingMessageLength(struct BtrcShmRing* ring) { return ring->endpoint.messageLength; }

@@ -188,7 +188,7 @@ static bool bvk_surface_configure(BtrcGpuSurface* surface, const BtrcGpuSurfaceC
 
     bool extended = false;
     VkSurfaceFormatKHR format;
-    if (!bvk_surface_format(formats, formatCount, configuration, bvk_format(configuration->format)->format,
+    if (!bvk_surface_format(formats, formatCount, configuration, bvk_format(configuration->format).format,
             bvk.extendedColorSpace, &format, &extended)) {
         free(formats);
         if (configuration->colorSpace == BTRC_GPU_COLOR_SPACE_REC2020) {

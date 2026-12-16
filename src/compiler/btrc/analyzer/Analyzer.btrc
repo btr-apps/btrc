@@ -75,6 +75,7 @@ class SemanticAnalyzer {
 	private Vector<FeLine> userLines = [];
 	private DspLowerer? dspLowerer = null;
 	private string sdkDirectory = "";
+	private bool unsafeEnabled = false;
 	private bool warnNullable = false;
 	/* The #define/#undef name rules conditioning shares (M1-M4). */
 	private SourceMacroRules macroRules;
@@ -192,7 +193,7 @@ class SemanticAnalyzer {
 	@TimedPhase("a-register")
 	private void registerAndWeave(Node program, HostedAbiRepository hostedAbi) {
 		self.declarations.registerProgram(program, self.parallelBodyRunner);
-		UnsafeSource(self.analysis, hostedAbi, self.sdkDirectory, self.stdlibLineCount, self.userLines).validate(program);
+		UnsafeSource(self.analysis, hostedAbi, self.sdkDirectory, self.stdlibLineCount, self.userLines, self.unsafeEnabled).validate(program);
 		AspectWeaver(self.analysis).weaveProgram(program);
 		StateAndLambdaLowerer(self.analysis, self.declarations).lowerProgram(program);
 		DspLowerer dspLow = DspLowerer(self.analysis, self.declarations);
@@ -201,6 +202,8 @@ class SemanticAnalyzer {
 	}
 
 	public void configureStdlibBodies(StdlibClassification keys) { self.stdlibKeys = keys; }
+
+	public void configureUnsafe(bool enabled) { self.unsafeEnabled = enabled; }
 
 	public void configureSdkDirectory(string directory) { self.sdkDirectory = directory; }
 

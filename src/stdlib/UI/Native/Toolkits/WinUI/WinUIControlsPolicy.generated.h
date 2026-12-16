@@ -20,6 +20,14 @@ typedef struct XamlSegment XamlSegment;
 #define BTRC_FWD_BtrcXamlControl
 typedef struct BtrcXamlControl BtrcXamlControl;
 #endif
+#ifndef BTRC_FWD_XamlAttachment
+#define BTRC_FWD_XamlAttachment
+typedef struct XamlAttachment XamlAttachment;
+#endif
+#ifndef BTRC_FWD_btrc_Span_XamlSegment
+#define BTRC_FWD_btrc_Span_XamlSegment
+typedef struct btrc_Span_XamlSegment btrc_Span_XamlSegment;
+#endif
 #ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
 #define BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
 typedef struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0;
@@ -61,6 +69,14 @@ enum {
     XAML_SWITCH_TOGGLED,
     XAML_SEGMENTED_CLICK
 };
+
+#ifndef BTRC_DECL_btrc_Span_XamlSegment
+#define BTRC_DECL_btrc_Span_XamlSegment
+struct btrc_Span_XamlSegment {
+    XamlSegment* data;
+    size_t length;
+};
+#endif
 
 #ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
 #define BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
@@ -120,6 +136,18 @@ struct BtrcXamlControl {
     bool controlEnabled;
 };
 
+struct XamlAttachment {
+    void* service;
+    void* target;
+};
+
+static inline XamlAttachment attachment(void* service, void* element, int index);
+static inline void releaseAttachment(XamlAttachment pair);
+static inline void setAutomationName(void* element, const char* label);
+static inline void setTooltip(void* element, void* text);
+static inline void setNumerals(void* element, int alignment);
+static inline void setPosition(void* element, double left, double top);
+static inline int measureElement(BtrcXamlControl* xaml, int width, bool height);
 static inline void push(BtrcXamlControl* xaml, int type, int data, double value, const char* text);
 static inline void* textBrush(void);
 static inline void setBrush(void* element, int method, void* brush);
@@ -213,6 +241,7 @@ static inline void onSwitchToggled(void* context, void* sender, void* args);
 BtrcShimControl* btrcXamlSwitchCreate(unsigned int id, bool on);
 void btrcXamlSwitchSet(BtrcShimControl* control, bool on);
 static inline void selectSegment(BtrcXamlControl* xaml, int index);
+static inline int clickedSegment(btrc_Span_XamlSegment segments, void* sender);
 static inline void onSegmentedClick(void* context, void* sender, void* args);
 BtrcShimControl* btrcXamlSegmentedCreate(unsigned int id);
 void btrcXamlSegmentedClear(BtrcShimControl* control);
@@ -220,6 +249,91 @@ void btrcXamlSegmentedAppend(BtrcShimControl* control, const char* label, const 
 void btrcXamlSegmentedSetSelected(BtrcShimControl* control, int index);
 void btrcXamlSegmentedSetSegmentIcon(BtrcShimControl* control, int index, const char* symbol);
 void btrcXamlSegmentedSetSegmentEnabled(BtrcShimControl* control, int index, bool enabled);
+
+static inline XamlAttachment attachment(void* service, void* element, int index) {
+    XamlAttachment pair = (XamlAttachment){0};
+    if (service == NULL) {
+        return pair;
+    }
+    void* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = btrcRtAs(element, index)));
+    (void)((pair.target = __btrc_call_result_1));
+    if (pair.target != NULL) {
+        (void)((pair.service = service));
+    } else {
+        (void)(btrcRtRelease(service));
+    }
+    return pair;
+}
+
+static inline void releaseAttachment(XamlAttachment pair) {
+    (void)(btrcRtRelease(pair.target));
+    (void)(btrcRtRelease(pair.service));
+    return;
+}
+
+static inline void setAutomationName(void* element, const char* label) {
+    void* service = xamlFactory("Microsoft.UI.Xaml.Automation.AutomationProperties", BTRC_RT_AutomationPropertiesStatics);
+    XamlAttachment pair = attachment(service, element, BTRC_RT_DependencyObject);
+    if (pair.target == NULL) {
+        return;
+    }
+    void* name = btrcRtString(label);
+    (void)(attachText(pair.service, BTRC_RT_M_AutomationPropertiesStatics_SetName, pair.target, name));
+    (void)(btrcRtDrop(name));
+    (void)(releaseAttachment(pair));
+    return;
+}
+
+static inline void setTooltip(void* element, void* text) {
+    void* service = xamlFactory("Microsoft.UI.Xaml.Controls.ToolTipService", BTRC_RT_ToolTipServiceStatics);
+    XamlAttachment pair = attachment(service, element, BTRC_RT_DependencyObject);
+    if (pair.target == NULL) {
+        return;
+    }
+    (void)(attachObject(pair.service, BTRC_RT_M_ToolTipServiceStatics_SetToolTip, pair.target, text));
+    (void)(releaseAttachment(pair));
+    return;
+}
+
+static inline void setNumerals(void* element, int alignment) {
+    void* service = xamlFactory("Microsoft.UI.Xaml.Documents.Typography", BTRC_RT_TypographyStatics);
+    XamlAttachment pair = attachment(service, element, BTRC_RT_DependencyObject);
+    if (pair.target == NULL) {
+        return;
+    }
+    (void)(attachInt(pair.service, BTRC_RT_M_TypographyStatics_SetNumeralAlignment, pair.target, alignment));
+    (void)(releaseAttachment(pair));
+    return;
+}
+
+static inline void setPosition(void* element, double left, double top) {
+    void* service = xamlFactory("Microsoft.UI.Xaml.Controls.Canvas", BTRC_RT_CanvasStatics);
+    XamlAttachment pair = attachment(service, element, BTRC_RT_UIElement);
+    if (pair.target == NULL) {
+        return;
+    }
+    (void)(attachDouble(pair.service, BTRC_RT_M_CanvasStatics_SetLeft, pair.target, left));
+    (void)(attachDouble(pair.service, BTRC_RT_M_CanvasStatics_SetTop, pair.target, top));
+    (void)(releaseAttachment(pair));
+    return;
+}
+
+static inline int measureElement(BtrcXamlControl* xaml, int width, bool height) {
+    void* element = btrcRtAs(xaml->element, BTRC_RT_UIElement);
+    if (element == NULL) {
+        return 0;
+    }
+    double x = 0.0;
+    double y = 0.0;
+    bool measured = desiredSize(element, width, (&x), (&y));
+    (void)(btrcRtRelease(element));
+    double points = (height ? y : x);
+    if ((!measured) || (!((points > 0.0) && (points <= 2147483647.0)))) {
+        return 0;
+    }
+    return ((int)ceil(points));
+}
 
 static inline void push(BtrcXamlControl* xaml, int type, int data, double value, const char* text) {
     if (xaml->quiet == 0) {
@@ -303,16 +417,26 @@ static inline void listenHandled(BtrcXamlControl* xaml, int getter, int callback
     if (event == NULL) {
         return;
     }
-    void* handler = boxedPointerHandler(xaml, callback);
+    void* delegate = eventHandler(xaml, BTRC_RT_PointerEventHandler, callback);
     void* __btrc_cond_value_1;
-    if (handler == NULL) {
+    if (delegate == NULL) {
         __btrc_cond_value_1 = NULL;
     } else {
         void* __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = btrcRtAs(xaml->element, BTRC_RT_UIElement)));
+        (void)((__btrc_call_result_2 = boxPointer(delegate)));
         __btrc_cond_value_1 = __btrc_call_result_2;
     }
-    void* element = __btrc_cond_value_1;
+    void* handler = __btrc_cond_value_1;
+    (void)(btrcRtRelease(delegate));
+    void* __btrc_cond_value_3;
+    if (handler == NULL) {
+        __btrc_cond_value_3 = NULL;
+    } else {
+        void* __btrc_call_result_4;
+        (void)((__btrc_call_result_4 = btrcRtAs(xaml->element, BTRC_RT_UIElement)));
+        __btrc_cond_value_3 = __btrc_call_result_4;
+    }
+    void* element = __btrc_cond_value_3;
     if (element != NULL) {
         (void)(addHandled(element, event, handler));
     }
@@ -340,11 +464,12 @@ static inline void releaseSegButtons(BtrcXamlControl* xaml) {
     if (xaml == NULL) {
         return;
     }
-    {
-        int i = 0;
-        for (; (i < xaml->segCount); ((void)(i++))) {
-            (void)(btrcRtRelease(xaml->segments[i].button));
-        }
+    btrc_Span_XamlSegment segments = (btrc_Span_XamlSegment){.data = xaml->segments, .length = ((size_t)xaml->segCount)};
+    btrc_Span_XamlSegment __span_1 = segments;
+    for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
+        XamlSegment segment = __span_1.data[__i_2];
+        (void)(segment);
+        (void)(btrcRtRelease(segment.button));
     }
     (void)((xaml->segCount = 0));
     (void)((xaml->segSelected = (-1)));
@@ -491,12 +616,12 @@ void btrcXamlControlSetEnabled(BtrcShimControl* control, bool enabled) {
     if (xaml != NULL) {
         (void)((xaml->controlEnabled = enabled));
         if (xaml->kind == XAML_SEGMENTED) {
-            {
-                int i = 0;
-                for (; (i < xaml->segCount); ((void)(i++))) {
-                    bool allow = (enabled && xaml->segments[i].enabled);
-                    (void)(btrcRtSetBool(xaml->segments[i].button, BTRC_RT_M_Control_put_IsEnabled, allow));
-                }
+            btrc_Span_XamlSegment segments = (btrc_Span_XamlSegment){.data = xaml->segments, .length = ((size_t)xaml->segCount)};
+            btrc_Span_XamlSegment __span_1 = segments;
+            for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
+                XamlSegment segment = __span_1.data[__i_2];
+                (void)(segment);
+                (void)(btrcRtSetBool(segment.button, BTRC_RT_M_Control_put_IsEnabled, (enabled && segment.enabled)));
             }
         } else {
             (void)(btrcRtSetBool(xaml->element, BTRC_RT_M_Control_put_IsEnabled, enabled));
@@ -1597,29 +1722,50 @@ void btrcXamlPictureSet(BtrcShimControl* picture, const unsigned char* pixels, i
         (void)(btrcRtSetObject(xaml->pictureImage, BTRC_RT_M_Image_put_Source, NULL));
         return;
     }
-    void* bitmap = newBitmap(width, height);
+    uint64_t required = ((((uint64_t)width) * ((uint64_t)height)) * ((uint64_t)4));
+    if (required > ((uint64_t)0xffffffffu)) {
+        return;
+    }
+    void* factory = xamlFactory("Microsoft.UI.Xaml.Media.Imaging.WriteableBitmap", BTRC_RT_WriteableBitmapFactory);
+    if (factory == NULL) {
+        return;
+    }
+    void* bitmap = NULL;
+    int result = createBitmap(factory, BTRC_RT_M_WriteableBitmapFactory_CreateInstanceWithDimensions, width, height, (&bitmap));
+    (void)(btrcRtRelease(factory));
+    if ((result < 0) || (bitmap == NULL)) {
+        return;
+    }
     void* buffer = NULL;
     void* access = NULL;
     unsigned char* bytes = NULL;
-    bool __btrc_cond_value_2;
-    __btrc_cond_value_2 = (!(!(bitmap != NULL)));
-    if (__btrc_cond_value_2) {
-        int __btrc_call_result_3;
-        (void)((__btrc_call_result_3 = btrcRtGetObject(bitmap, BTRC_RT_M_WriteableBitmap_get_PixelBuffer, (&buffer))));
-        __btrc_cond_value_2 = (!(!(__btrc_call_result_3 >= 0)));
+    uint64_t __btrc_call_operand_1;
+    uint64_t __btrc_call_operand_2;
+    bool __btrc_call_result_3;
+    bool __btrc_cond_value_5;
+    int __btrc_call_result_6;
+    (void)((__btrc_call_result_6 = btrcRtGetObject(bitmap, BTRC_RT_M_WriteableBitmap_get_PixelBuffer, (&buffer))));
+    __btrc_cond_value_5 = (!(!((__btrc_call_result_6 >= 0) && (buffer != NULL))));
+    if (__btrc_cond_value_5) {
+        unsigned int __btrc_call_result_7;
+        (void)((__btrc_call_result_7 = bufferCapacity(buffer)));
+        (void)((__btrc_call_operand_1 = ((uint64_t)__btrc_call_result_7)));
+        (void)((__btrc_call_operand_2 = required));
+        (void)((__btrc_call_result_3 = (__btrc_call_operand_1 >= __btrc_call_operand_2)));
+        __btrc_cond_value_5 = (!(!__btrc_call_result_3));
     }
-    if (__btrc_cond_value_2 && (buffer != NULL)) {
-        unsigned char* __btrc_call_result_1;
-        (void)((__btrc_call_result_1 = bufferBytes(buffer, (&access))));
-        (void)((bytes = __btrc_call_result_1));
+    if (__btrc_cond_value_5) {
+        unsigned char* __btrc_call_result_4;
+        (void)((__btrc_call_result_4 = bufferBytes(buffer, (&access))));
+        (void)((bytes = __btrc_call_result_4));
     }
     if (bytes != NULL) {
-        size_t length = ((((size_t)width) * ((size_t)height)) * ((size_t)4));
-        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 __btrc_call_operand_4;
-        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_call_operand_5;
-        (void)((__btrc_call_operand_4 = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0){.data = pixels, .length = length}));
-        (void)((__btrc_call_operand_5 = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = bytes, .length = length}));
-        (void)(writeBitmap(__btrc_call_operand_4, __btrc_call_operand_5));
+        size_t length = ((size_t)required);
+        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 __btrc_call_operand_8;
+        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_call_operand_9;
+        (void)((__btrc_call_operand_8 = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0){.data = pixels, .length = length}));
+        (void)((__btrc_call_operand_9 = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = bytes, .length = length}));
+        (void)(writeBitmap(__btrc_call_operand_8, __btrc_call_operand_9));
         (void)(btrcRtCall(bitmap, BTRC_RT_M_WriteableBitmap_Invalidate));
         void* source = btrcRtAs(bitmap, BTRC_RT_ImageSource);
         (void)(btrcRtSetObject(xaml->pictureImage, BTRC_RT_M_Image_put_Source, source));
@@ -1817,26 +1963,63 @@ static inline void selectSegment(BtrcXamlControl* xaml, int index) {
     return;
 }
 
+static inline int clickedSegment(btrc_Span_XamlSegment segments, void* sender) {
+    if (sender == NULL) {
+        return (-1);
+    }
+    int index = 0;
+    btrc_Span_XamlSegment __span_1 = segments;
+    for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
+        XamlSegment segment = __span_1.data[__i_2];
+        (void)(segment);
+        if (((const void*)sender) == ((const void*)segment.button)) {
+            return (segment.enabled ? index : (-1));
+        }
+        (void)((index++));
+    }
+    void* identity = objectIdentity(sender);
+    if (identity == NULL) {
+        return (-1);
+    }
+    int found = (-1);
+    (void)((index = 0));
+    btrc_Span_XamlSegment __span_3 = segments;
+    for (size_t __i_4 = 0; (__i_4 < __span_3.length); (__i_4++)) {
+        XamlSegment segment = __span_3.data[__i_4];
+        (void)(segment);
+        void* candidate = objectIdentity(segment.button);
+        bool same = (((const void*)identity) == ((const void*)candidate));
+        (void)(btrcRtRelease(candidate));
+        if (same) {
+            if (segment.enabled) {
+                (void)((found = index));
+            }
+            break;
+        }
+        (void)((index++));
+    }
+    (void)(btrcRtRelease(identity));
+    return found;
+}
+
 static inline void onSegmentedClick(void* context, void* sender, void* args) {
     (void)(((void)args));
     BtrcXamlControl* xaml = ((BtrcXamlControl*)context);
     if (((xaml == NULL) || (xaml->quiet > 0)) || (!xaml->controlEnabled)) {
         return;
     }
-    {
-        int i = 0;
-        for (; (i < xaml->segCount); ((void)(i++))) {
-            bool __btrc_call_result_1;
-            (void)((__btrc_call_result_1 = sameXamlObject(sender, xaml->segments[i].button)));
-            if (__btrc_call_result_1) {
-                if (xaml->segments[i].enabled) {
-                    (void)(selectSegment(xaml, i));
-                    (void)(push(xaml, BTRC_SHIM_EVENT_CONTROL_ACTIVATED, i, 0.0, NULL));
-                }
-                return;
-            }
-        }
+    btrc_Span_XamlSegment __btrc_call_operand_1;
+    void* __btrc_call_operand_2;
+    int __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = (btrc_Span_XamlSegment){.data = xaml->segments, .length = ((size_t)xaml->segCount)}));
+    (void)((__btrc_call_operand_2 = sender));
+    (void)((__btrc_call_result_3 = clickedSegment(__btrc_call_operand_1, __btrc_call_operand_2)));
+    int index = __btrc_call_result_3;
+    if (index < 0) {
+        return;
     }
+    (void)(selectSegment(xaml, index));
+    (void)(push(xaml, BTRC_SHIM_EVENT_CONTROL_ACTIVATED, index, 0.0, NULL));
     return;
 }
 

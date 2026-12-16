@@ -14,28 +14,6 @@ static inline void lockBackend(void) {
 
 static inline void unlockBackend(void) { atomic_flag_clear_explicit(&backendLock, memory_order_release); }
 
-static inline unsigned midiQueueOwn(void *word) {
-    return atomic_load_explicit((atomic_uint *)word, memory_order_relaxed);
-}
-
-static inline unsigned midiQueuePublished(void *word) {
-    return atomic_load_explicit((atomic_uint *)word, memory_order_acquire);
-}
-
-static inline void midiQueueAdvance(void *word, unsigned value) {
-    atomic_store_explicit((atomic_uint *)word, value, memory_order_release);
-}
-
-static inline void midiQueueDropped(void *word) {
-    atomic_fetch_add_explicit((atomic_ullong *)word, 1, memory_order_relaxed);
-}
-
-static inline void midiStoreRecord(void *slots, unsigned at, const void *record, unsigned flags) {
-    BtrcMidiRecord *slot = &((BtrcMidiRecord *)slots)[at];
-    *slot = *(const BtrcMidiRecord *)record;
-    slot->flags = flags;
-}
-
 typedef struct MidiReceiver {
     BtrcMidiSink sink;
     void *context;
@@ -98,19 +76,18 @@ void btrcMidiCopyText(char *target, size_t size, const char *source) { midiCopyT
 int btrcMidiQueuePop(void *opaque, void *message) {
     BtrcMidiQueue *queue = opaque;
     if (!queue || !message) return 0;
-    return midiPop((unsigned char *)queue->slots, queue->mask, &queue->head, &queue->tail, message);
+    return midiPop(queue->slots, queue->mask, &queue->head, &queue->tail, message);
 }
 
 unsigned btrcMidiQueueLength(void *opaque) {
     BtrcMidiQueue *queue = opaque;
     if (!queue) return 0;
-    unsigned head = midiQueuePublished(&queue->head);
-    return midiQueuePublished(&queue->tail) - head;
+    return midiQueueLength(&queue->head, &queue->tail);
 }
 
 unsigned long long btrcMidiQueueDropped(void *opaque) {
     BtrcMidiQueue *queue = opaque;
-    return queue ? atomic_load_explicit(&queue->dropped, memory_order_relaxed) : 0ULL;
+    return queue ? midiQueueDropped(&queue->dropped) : 0ULL;
 }
 
 void btrcMidiParse(BtrcMidiParser *parser, const unsigned char *bytes, size_t length, unsigned long long timestamp,
@@ -124,7 +101,7 @@ void btrcMidiParse(BtrcMidiParser *parser, const unsigned char *bytes, size_t le
 void btrcMidiDeliverRecord(BtrcMidiInputPort port, const BtrcMidiRecord *record) {
     BtrcMidiQueue *queue = &port->queue;
     midiPush(queue->slots, queue->mask, &queue->head, &queue->tail,
-             &queue->dropped, &queue->overflowed, record, record->flags);
+             &queue->dropped, &queue->overflowed, record);
 }
 
 static void deliverSink(void *context, const BtrcMidiRecord *record) {

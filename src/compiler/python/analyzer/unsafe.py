@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 from pathlib import Path
 
 from ..frontend.native.models import NativeGeneratedSource, NativeHeaderSource
 from ..frontend.sources import CompilerStdlibSource
 from ..syntax.ast import generated as ast
 from ..syntax.ast.binary_schema import CONSTRUCTORS
+from ..frontend.protected import protected_source
 
 
 # Walk only child-bearing fields, in the same order as the self-host AST.
@@ -41,25 +43,27 @@ def _valid_target(node, owner) -> bool:
     )
 
 
-def _stdlib_source(source, root, owners) -> bool:
+def stdlib_source(source: str | None, root: str | None) -> bool:
     # Imported files have an authenticated stamp. A direct compilation of
     # an SDK file is a user root to the importer, so check its real owner.
     if CompilerStdlibSource.authenticated(source):
         return True
     if not source or not root:
         return False
-    if source not in owners:
-        owners[source] = Path(source).resolve().is_relative_to(Path(root).resolve())
-    return owners[source]
+    try:
+        return Path(source).resolve().is_relative_to(Path(root).resolve())
+    except (OSError, ValueError, RuntimeError):
+        return True
 
 
-def _check_target(session, node, owner, stdlib_root, owners) -> None:
+def _check_target(session, node, owner, restriction) -> None:
     seen = False
     for dec in node.decorators:
         if dec.name != "unsafe":
             continue
-        if session.provider_abi or _stdlib_source(session.current_source_file, stdlib_root, owners):
-            session.error("@unsafe is forbidden in the standard library", dec.line, dec.col)
+        reason = restriction(session.current_source_file)
+        if reason:
+            session.error(reason, dec.line, dec.col)
         elif not _valid_target(node, owner):
             session.error("@unsafe applies only to functions and methods", dec.line, dec.col)
         elif dec.args:
@@ -69,16 +73,31 @@ def _check_target(session, node, owner, stdlib_root, owners) -> None:
         seen = True
 
 
-def check_source(session, program, types, stdlib_root) -> None:
+def check_source(session, program, types, stdlib_root, *, unsafe: bool = False) -> None:
     """Check source spellings before rewriting classes, lambdas and state.
 
     A source star is significant even on a class. Later the compiler adds
     pointer layers for managed references, so resolved checks also need the
     nominal type. A lambda is a new callable, even inside an unsafe body.
     """
-    owners: dict[str, bool] = {}
+    # Compiler-stamped paths can compare equal to ordinary strings. Keep the
+    # distinction and forget all ownership decisions at the end of this pass.
+    @lru_cache(maxsize=None, typed=True)
+    def restriction(source: str | None) -> str:
+        if isinstance(source, _NATIVE):
+            return "@unsafe is forbidden in protected code"
+        if session.provider_abi or stdlib_source(source, stdlib_root):
+            return "@unsafe is forbidden in the standard library"
+        if protected_source(source):
+            return "@unsafe is forbidden in protected code"
+        return "" if unsafe else "@unsafe requires --unsafe"
+
     for declaration in session.declarations(program):
         if isinstance(session.current_source_file, _NATIVE):
+            # A binding projects ABI types. It cannot opt in to unsafe calls.
+            for node in (declaration, *getattr(declaration, "members", ()), *getattr(declaration, "methods", ())):
+                if getattr(node, "decorators", None):
+                    _check_target(session, node, declaration, restriction)
             continue
         if isinstance(declaration, ast.AnnotationDecl) or (
             isinstance(declaration, ast.ClassDecl) and declaration.is_aspect
@@ -90,7 +109,7 @@ def check_source(session, program, types, stdlib_root) -> None:
         while pending:
             node, owner, allowed, shadowed = pending.pop()
             if getattr(node, "decorators", None):
-                _check_target(session, node, declaration, stdlib_root, owners)
+                _check_target(session, node, declaration, restriction)
             if isinstance(node, (ast.MethodDecl, ast.FunctionDecl, ast.LambdaExpr)):
                 owner = node
                 allowed = declared_unsafe(node)
@@ -127,16 +146,22 @@ def raw_value(value, index) -> bool:
     return value.pointer_depth > 1 or (value.base not in index.class_table and value.base not in index.interface_table)
 
 
-def _permitted(session) -> bool:
+def _unsafe_caller(session) -> bool:
+    # ABI projections may represent raw storage, but only an explicitly
+    # annotated function may take responsibility for an unsafe call.
+    return declared_unsafe(session.current_callable) and not session.lambda_capture_contexts
+
+
+def _raw_storage_allowed(session) -> bool:
     return (
         session.provider_abi
         or isinstance(session.current_source_file, _NATIVE)
-        or (declared_unsafe(session.current_callable) and not session.lambda_capture_contexts)
+        or _unsafe_caller(session)
     )
 
 
 def require_raw(session, node) -> None:
-    if _permitted(session):
+    if _raw_storage_allowed(session):
         return
     key = id(session.current_callable or node)
     if key not in session.raw_pointer_reports:
@@ -150,5 +175,5 @@ def check_call(session, target, line, col, *, direct=True) -> None:
     if not direct:
         # A bare callback type cannot carry this calling obligation.
         session.error("An @unsafe callable must be called directly", line, col)
-    elif not _permitted(session):
+    elif not _unsafe_caller(session):
         session.error(UNSAFE_CALL, line, col)

@@ -45,16 +45,16 @@
 #include <stdbool.h>
 
 static inline int awCpuCount(const char* key);
-static inline void* awExchange(BtrcRealtimePlatform* platform, void* group);
-static inline void* awCurrent(BtrcRealtimePlatform* platform);
-static inline uint32_t awGeneration(BtrcRealtimePlatform* platform);
-static inline void awPublish(BtrcRealtimePlatform* platform, int kind);
-static inline void awProtect(BtrcRealtimePlatform* platform, int index, void* group);
-static inline void* awProtected(BtrcRealtimePlatform* platform, int index);
-static inline void awLeave(BtrcRealtimePlatform* platform, int index);
-static inline int awJoin(BtrcRealtimePlatform* platform, int index, void* group);
+struct AppleMember;
+static inline struct AppleMember *awBind(BtrcRealtimePlatform *platform, int index);
+static inline struct AppleMember *awMember(BtrcRealtimePlatform *platform, int index);
+struct AppleGroups;
+static inline struct AppleGroups *awGroups(BtrcRealtimePlatform *platform);
+static inline void awStart(void *group, uint64_t start, uint64_t deadline);
+static inline void awFinish(void *group);
 static inline void awRetain(void* group);
 static inline void awRelease(void* group);
+static inline int awSupportsDevices(void) { return TARGET_OS_OSX; }
 static inline unsigned int awDeviceCount(void);
 static inline unsigned int awDevices(uint32_t* devices, unsigned int capacity);
 static inline int awUid(uint32_t device, char* text, int capacity);
@@ -63,9 +63,15 @@ static inline uint32_t awDefaultDevice(void);
 static inline void* awDeviceGroup(uint32_t device);
 static inline void* awNewInterval(void);
 
+struct WorkerLayout;
+struct WorkerThreads;
+static inline struct WorkerLayout wtLayout(void);
+static inline struct WorkerThreads *wtRoster(BtrcRealtimePlatform *platform);
+static inline int wtPrepare(BtrcRealtimePlatform *platform);
+static inline void wtDispose(BtrcRealtimePlatform *platform);
 struct WorkerSleep;
 static inline struct WorkerSleep wtNap(struct WorkerSleep duration);
-static inline int wtCreate(BtrcRealtimePlatform *platform, int slot, struct WorkerThreadStart *start);
+static inline int wtCreate(BtrcRealtimePlatform *platform, int slot, void *(*entry)(void *), void *argument);
 static inline void wtJoin(BtrcRealtimePlatform *platform, int slot);
 static inline void wtWake(BtrcRealtimePlatform *platform, void *word, int count);
 
@@ -79,26 +85,22 @@ typedef int (*AddressWake)(void *address, size_t size, uint32_t flags);
 /* What one worker joined. */
 typedef struct WorkerJoin {
     pthread_t thread;
-    os_workgroup_t workgroup;
+    AppleMember member;
     os_workgroup_join_token_s token;
-    _Atomic(os_workgroup_t) protectedGroup;
-    uint32_t generation;
+    _Atomic(void *) protectedGroup;
 } WorkerJoin;
 
 struct BtrcRealtimePlatform {
     WorkerThreads roster;
-    uint64_t periodTicks;
     semaphore_t semaphore;
     int hasSemaphore;
     AddressWait addressWait;
     AddressWake addressWake;
     AddressWake addressWakeAll;
-    _Atomic(os_workgroup_t) workgroup;
+    _Atomic(void *) workgroup;
     _Atomic uint32_t workgroupGeneration;
-    int workgroupKind;
     AppleGroups groups;
     /* The interval the calling thread joined, and its token. */
-    os_workgroup_t intervalJoined;
     os_workgroup_join_token_s intervalToken;
     WorkerJoin joins[];
 };
@@ -124,8 +126,6 @@ static inline WorkerSleep wtNap(WorkerSleep duration) {
     }
     return (WorkerSleep){0};
 }
-
-void btrcRealtimePlatformSleep(long long nanoseconds) { workerThreadSleep(nanoseconds); }
 
 static uint64_t nanosecondsToTicks(long long nanoseconds) {
     mach_timebase_info_data_t timebase;
@@ -155,17 +155,18 @@ static inline int awCpuCount(const char *key) {
     return sysctlbyname(key, &count, &length, NULL, 0) == 0 ? count : 0;
 }
 
-int btrcRealtimePlatformPerformanceCores(void) { return appleCores(); }
+static inline WorkerLayout wtLayout(void) {
+    return (WorkerLayout){sizeof(BtrcRealtimePlatform), sizeof(WorkerJoin)};
+}
 
-BtrcRealtimePlatform *btrcRealtimePlatformOpen(int workers, long long periodNanoseconds) {
-    BtrcRealtimePlatform *platform = workerThreadStorage(workers, sizeof *platform, sizeof(WorkerJoin));
-    if (platform == NULL) { return NULL; }
-    atomic_init(&platform->workgroup, (os_workgroup_t)NULL);
-    atomic_init(&platform->workgroupGeneration, 0u);
-    platform->roster = workerThreads(workers, periodNanoseconds);
-    platform->groups.workers = workers;
-    for (int i = 0; i < workers; i++) { atomic_init(&platform->joins[i].protectedGroup, (os_workgroup_t)NULL); }
-    platform->periodTicks = nanosecondsToTicks(periodNanoseconds);
+static inline WorkerThreads *wtRoster(BtrcRealtimePlatform *platform) { return &platform->roster; }
+
+static inline int wtPrepare(BtrcRealtimePlatform *platform) {
+    platform->groups.current = &platform->workgroup;
+    platform->groups.generation = &platform->workgroupGeneration;
+    platform->groups.caller.token = &platform->intervalToken;
+    appleInit(platform, &platform->groups);
+    platform->groups.periodTicks = nanosecondsToTicks(platform->roster.period);
     /* dlsym returns an object pointer; ISO C has no cast from it to a function
      * pointer, so the bits are copied. */
     void *wait = dlsym(RTLD_DEFAULT, "os_sync_wait_on_address_with_timeout");
@@ -178,34 +179,22 @@ BtrcRealtimePlatform *btrcRealtimePlatformOpen(int workers, long long periodNano
     } else if (semaphore_create(mach_task_self(), &platform->semaphore, SYNC_POLICY_FIFO, 0) == KERN_SUCCESS) {
         platform->hasSemaphore = 1;
     } else {
-        btrcRealtimePlatformClose(platform);
-        return NULL;
+        return 0;
     }
-    return platform;
+    return 1;
 }
 
-void btrcRealtimePlatformClose(BtrcRealtimePlatform *platform) {
-    if (platform == NULL) { return; }
+static inline void wtDispose(BtrcRealtimePlatform *platform) {
     btrcRealtimePlatformClearWorkgroup(platform);
     if (platform->hasSemaphore) { semaphore_destroy(mach_task_self(), platform->semaphore); }
-    free(platform);
 }
 
-static inline int wtCreate(BtrcRealtimePlatform *platform, int slot, struct WorkerThreadStart *start) {
-    return pthread_create(&platform->joins[slot].thread, NULL, start->entry, start->argument);
+static inline int wtCreate(BtrcRealtimePlatform *platform, int slot, void *(*entry)(void *), void *argument) {
+    return pthread_create(&platform->joins[slot].thread, NULL, entry, argument);
 }
 
 static inline void wtJoin(BtrcRealtimePlatform *platform, int slot) {
     pthread_join(platform->joins[slot].thread, NULL);
-}
-
-int btrcRealtimePlatformStart(BtrcRealtimePlatform *platform, int index, void *(*entry)(void *), void *argument) {
-    struct WorkerThreadStart start = {entry, argument};
-    return workerThreadStart(&platform->roster, platform, index, &start);
-}
-
-void btrcRealtimePlatformJoin(BtrcRealtimePlatform *platform, int index) {
-    workerThreadJoin(&platform->roster, platform, index);
 }
 
 int btrcRealtimePlatformWorkerBegin(BtrcRealtimePlatform *platform, int index) {
@@ -215,59 +204,15 @@ int btrcRealtimePlatformWorkerBegin(BtrcRealtimePlatform *platform, int index) {
     return btrcRealtimePlatformPromoteCurrent(platform->roster.period);
 }
 
-static inline void *awExchange(BtrcRealtimePlatform *platform, void *group) {
-    return atomic_exchange_explicit(&platform->workgroup, (os_workgroup_t)group, memory_order_seq_cst);
-}
-
-static inline void *awCurrent(BtrcRealtimePlatform *platform) {
-    return atomic_load_explicit(&platform->workgroup, memory_order_seq_cst);
-}
-
-static inline uint32_t awGeneration(BtrcRealtimePlatform *platform) {
-    return atomic_load_explicit(&platform->workgroupGeneration, memory_order_acquire);
-}
-
-static inline void awPublish(BtrcRealtimePlatform *platform, int kind) {
-    platform->workgroupKind = kind;
-    atomic_fetch_add_explicit(&platform->workgroupGeneration, 1u, memory_order_acq_rel);
-}
-
-static inline void awProtect(BtrcRealtimePlatform *platform, int index, void *group) {
-    atomic_store_explicit(&platform->joins[index].protectedGroup, (os_workgroup_t)group, memory_order_seq_cst);
-}
-
-static inline void *awProtected(BtrcRealtimePlatform *platform, int index) {
-    return atomic_load_explicit(&platform->joins[index].protectedGroup, memory_order_seq_cst);
-}
-
-static inline void awLeave(BtrcRealtimePlatform *platform, int index) {
-    if (index < 0) {
-        if (platform->intervalJoined != NULL) {
-            os_workgroup_leave(platform->intervalJoined, &platform->intervalToken);
-            platform->intervalJoined = NULL;
-        }
-        return;
-    }
+static inline AppleMember *awBind(BtrcRealtimePlatform *platform, int index) {
     WorkerJoin *join = &platform->joins[index];
-    if (join->workgroup != NULL) {
-        os_workgroup_leave(join->workgroup, &join->token);
-        os_release(join->workgroup);
-        join->workgroup = NULL;
-    }
+    join->member.token = &join->token;
+    join->member.pin = &join->protectedGroup;
+    return &join->member;
 }
 
-void btrcRealtimePlatformWorkerEnd(BtrcRealtimePlatform *platform, int index) {
-    awLeave(platform, index - 1);
-}
-
-static inline int awJoin(BtrcRealtimePlatform *platform, int index, void *group) {
-    os_workgroup_t workgroup = group;
-    WorkerJoin *join = index < 0 ? NULL : &platform->joins[index];
-    os_workgroup_join_token_s *token = join ? &join->token : &platform->intervalToken;
-    if (os_workgroup_join(workgroup, token) != 0) { return 0; }
-    if (join) { join->workgroup = workgroup; }
-    else { platform->intervalJoined = workgroup; }
-    return 1;
+static inline AppleMember *awMember(BtrcRealtimePlatform *platform, int index) {
+    return &platform->joins[index].member;
 }
 
 static inline void awRetain(void *raw) {
@@ -284,11 +229,6 @@ void btrcRealtimePlatformAfterStart(BtrcRealtimePlatform *platform, int workers,
     (void)platform;
     (void)workers;
     (void)promoted;
-}
-
-void btrcRealtimePlatformWorkerIdle(BtrcRealtimePlatform *platform, int index) {
-    WorkerJoin *join = &platform->joins[index - 1];
-    join->generation = appleRefresh(platform, index - 1, join->generation);
 }
 
 void btrcRealtimePlatformWait(BtrcRealtimePlatform *platform, _Atomic uint32_t *word, uint32_t expected, long long timeoutNanoseconds) {
@@ -383,42 +323,16 @@ static inline uint32_t awDefaultDevice(void) { return 0; }
 static inline void *awDeviceGroup(uint32_t device) { (void)device; return NULL; }
 #endif
 
-int btrcRealtimePlatformUseDevice(BtrcRealtimePlatform *platform, const char *deviceId) {
-#if TARGET_OS_OSX
-    return appleDevice(platform, &platform->groups, deviceId);
-#else
-    (void)platform;
-    (void)deviceId;
-    return 0;
-#endif
-}
-
 static inline void *awNewInterval(void) {
     return AudioWorkIntervalCreate("btrc.realtime", OS_CLOCK_MACH_ABSOLUTE_TIME, NULL);
 }
 
-int btrcRealtimePlatformUseInterval(BtrcRealtimePlatform *platform) {
-    return appleInterval(platform, &platform->groups);
+static inline AppleGroups *awGroups(BtrcRealtimePlatform *platform) { return &platform->groups; }
+
+static inline void awStart(void *group, uint64_t start, uint64_t deadline) {
+    (void)os_workgroup_interval_start((os_workgroup_interval_t)group, start, deadline, NULL);
 }
 
-void btrcRealtimePlatformClearWorkgroup(BtrcRealtimePlatform *platform) {
-    appleClear(platform, &platform->groups);
-}
-
-int btrcRealtimePlatformWorkgroupKind(BtrcRealtimePlatform *platform) { return platform->workgroupKind; }
-
-void btrcRealtimePlatformPeriodBegin(BtrcRealtimePlatform *platform, long long now) {
-    (void)now;
-    if (platform->workgroupKind != BTRC_REALTIME_WORKGROUP_INTERVAL || platform->periodTicks == 0u) { return; }
-    os_workgroup_t workgroup = atomic_load_explicit(&platform->workgroup, memory_order_relaxed);
-    if (workgroup == NULL) { return; }
-    uint64_t start = mach_absolute_time();
-    (void)os_workgroup_interval_start((os_workgroup_interval_t)workgroup, start, start + platform->periodTicks, NULL);
-}
-
-void btrcRealtimePlatformPeriodEnd(BtrcRealtimePlatform *platform, long long now) {
-    (void)now;
-    if (platform->workgroupKind != BTRC_REALTIME_WORKGROUP_INTERVAL) { return; }
-    os_workgroup_t workgroup = atomic_load_explicit(&platform->workgroup, memory_order_relaxed);
-    if (workgroup != NULL) { (void)os_workgroup_interval_finish((os_workgroup_interval_t)workgroup, NULL); }
+static inline void awFinish(void *group) {
+    (void)os_workgroup_interval_finish((os_workgroup_interval_t)group, NULL);
 }

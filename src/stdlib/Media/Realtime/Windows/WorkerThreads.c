@@ -19,6 +19,7 @@
 #include "../Native/WorkerPoolPlatform.h"
 
 #include <windows.h>
+#include "../../../System/Platform/Windows/PerformanceClock.h"
 #include <avrt.h>
 #include <stdlib.h>
 #include <stdbool.h>
@@ -30,6 +31,8 @@ typedef VOID(WINAPI *BtrcWakeByAddressAllFn)(PVOID);
 
 static inline int wtOnline(void);
 static inline unsigned int wtTopology(unsigned char* records, unsigned int capacity);
+struct WinWorker;
+static inline struct WinWorker *wtWorker(BtrcRealtimePlatform *platform, int slot);
 struct WinCore;
 struct WinEnrollment;
 struct WorkerPriority;
@@ -43,9 +46,15 @@ static inline uint32_t wtTask(BtrcRealtimePlatform* platform);
 static inline void wtPublish(BtrcRealtimePlatform* platform, uint32_t task);
 static inline void wtSleep(unsigned int milliseconds);
 
+struct WorkerLayout;
+struct WorkerThreads;
+static inline struct WorkerLayout wtLayout(void);
+static inline struct WorkerThreads *wtRoster(BtrcRealtimePlatform *platform);
+static inline int wtPrepare(BtrcRealtimePlatform *platform);
+static inline void wtDispose(BtrcRealtimePlatform *platform);
 struct WorkerSleep;
 static inline struct WorkerSleep wtNap(struct WorkerSleep duration);
-static inline int wtCreate(BtrcRealtimePlatform *platform, int slot, struct WorkerThreadStart *start);
+static inline int wtCreate(BtrcRealtimePlatform *platform, int slot, void *(*entry)(void *), void *argument);
 static inline void wtJoin(BtrcRealtimePlatform *platform, int slot);
 static inline void wtWake(BtrcRealtimePlatform *platform, void *word, int count);
 
@@ -55,7 +64,7 @@ _Static_assert(WORKER_THREADS == BTRC_REALTIME_MAX_WORKERS, "worker slot capacit
 
 typedef struct WorkerSlot {
     HANDLE thread;
-    HANDLE mmcss;
+    WinWorker worker;
     struct WorkerThreadStart start;
 } WorkerSlot;
 
@@ -72,21 +81,6 @@ struct BtrcRealtimePlatform {
     WorkerSlot slots[];
 };
 
-/* QueryPerformanceFrequency and QueryPerformanceCounter read shared memory and
- * cannot fail on Windows XP and later. */
-long long btrcRealtimePlatformNow(void) {
-    LARGE_INTEGER frequency;
-    LARGE_INTEGER counter;
-    QueryPerformanceFrequency(&frequency);
-    QueryPerformanceCounter(&counter);
-    LONGLONG ticks = frequency.QuadPart > 0 ? frequency.QuadPart : 1;
-    LONGLONG seconds = counter.QuadPart / ticks;
-    LONGLONG rest = counter.QuadPart % ticks;
-    return (long long)(seconds * 1000000000LL + rest * 1000000000LL / ticks);
-}
-
-long long btrcRealtimeMonotonicNanoseconds(void) { return btrcRealtimePlatformNow(); }
-
 long long btrcRealtimeCpuNanoseconds(int process) {
     FILETIME created, exited, kernel, user;
     BOOL ok = process ? GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user)
@@ -101,8 +95,6 @@ static inline WorkerSleep wtNap(WorkerSleep duration) {
     wtSleep(winMilliseconds(duration));
     return (WorkerSleep){0};
 }
-
-void btrcRealtimePlatformSleep(long long nanoseconds) { workerThreadSleep(nanoseconds); }
 
 static inline WinEnrollment wtRegister(uint32_t task) {
     DWORD id = (DWORD)task;
@@ -158,12 +150,13 @@ static inline WinCore wtCore(const unsigned char *records, unsigned int offset, 
     return (WinCore){(unsigned int)entry->Size, entry->Processor.EfficiencyClass};
 }
 
-int btrcRealtimePlatformPerformanceCores(void) { return winCores(); }
+static inline WorkerLayout wtLayout(void) {
+    return (WorkerLayout){sizeof(BtrcRealtimePlatform), sizeof(WorkerSlot)};
+}
 
-BtrcRealtimePlatform *btrcRealtimePlatformOpen(int workers, long long periodNanoseconds) {
-    BtrcRealtimePlatform *platform = workerThreadStorage(workers, sizeof *platform, sizeof(WorkerSlot));
-    if (platform == NULL) { return NULL; }
-    platform->roster = workerThreads(workers, periodNanoseconds);
+static inline WorkerThreads *wtRoster(BtrcRealtimePlatform *platform) { return &platform->roster; }
+
+static inline int wtPrepare(BtrcRealtimePlatform *platform) {
     HMODULE synch = GetModuleHandleW(L"kernelbase.dll");
     if (synch == NULL) { synch = GetModuleHandleW(L"api-ms-win-core-synch-l1-2-0.dll"); }
     if (synch != NULL) {
@@ -171,13 +164,10 @@ BtrcRealtimePlatform *btrcRealtimePlatformOpen(int workers, long long periodNano
         platform->wakeByAddressSingle = (BtrcWakeByAddressSingleFn)(void (*)(void))GetProcAddress(synch, "WakeByAddressSingle");
         platform->wakeByAddressAll = (BtrcWakeByAddressAllFn)(void (*)(void))GetProcAddress(synch, "WakeByAddressAll");
     }
-    return platform;
+    return 1;
 }
 
-void btrcRealtimePlatformClose(BtrcRealtimePlatform *platform) {
-    if (platform == NULL) { return; }
-    free(platform);
-}
+static inline void wtDispose(BtrcRealtimePlatform *platform) { (void)platform; }
 
 static DWORD WINAPI workerThread(LPVOID raw) {
     struct WorkerThreadStart *start = raw;
@@ -185,9 +175,9 @@ static DWORD WINAPI workerThread(LPVOID raw) {
     return 0;
 }
 
-static inline int wtCreate(BtrcRealtimePlatform *platform, int slot, struct WorkerThreadStart *start) {
+static inline int wtCreate(BtrcRealtimePlatform *platform, int slot, void *(*entry)(void *), void *argument) {
     WorkerSlot *worker = &platform->slots[slot];
-    worker->start = *start;
+    worker->start = (struct WorkerThreadStart){entry, argument};
     worker->thread = CreateThread(NULL, 0, workerThread, &worker->start, 0, NULL);
     return worker->thread != NULL ? 0 : -1;
 }
@@ -198,24 +188,8 @@ static inline void wtJoin(BtrcRealtimePlatform *platform, int slot) {
     CloseHandle(thread);
 }
 
-int btrcRealtimePlatformStart(BtrcRealtimePlatform *platform, int index, void *(*entry)(void *), void *argument) {
-    struct WorkerThreadStart start = {entry, argument};
-    return workerThreadStart(&platform->roster, platform, index, &start);
-}
-
-void btrcRealtimePlatformJoin(BtrcRealtimePlatform *platform, int index) {
-    workerThreadJoin(&platform->roster, platform, index);
-}
-
-int btrcRealtimePlatformWorkerBegin(BtrcRealtimePlatform *platform, int index) {
-    WinEnrollment worker = winEnroll(platform, index);
-    platform->slots[index - 1].mmcss = worker.handle;
-    return worker.promoted;
-}
-
-void btrcRealtimePlatformWorkerEnd(BtrcRealtimePlatform *platform, int index) {
-    winLeave(platform->slots[index - 1].mmcss);
-    platform->slots[index - 1].mmcss = NULL;
+static inline WinWorker *wtWorker(BtrcRealtimePlatform *platform, int slot) {
+    return &platform->slots[slot].worker;
 }
 
 void btrcRealtimePlatformAfterStart(BtrcRealtimePlatform *platform, int workers, int *promoted) {

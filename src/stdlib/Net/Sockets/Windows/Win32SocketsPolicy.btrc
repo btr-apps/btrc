@@ -12,8 +12,12 @@ enum {
     WNS_READ = 1, WNS_WRITE = 2, WNS_ACCEPT = 8, WNS_CONNECT = 16, WNS_CLOSE = 32,
     WNS_INVALID = -1, WNS_BAD_TOKEN = -2, WNS_NO_MEMORY = -3, WNS_LIMIT = -4,
     WNS_CANCELLED = -5, WNS_TIMED_OUT = -6, WNS_NOT_CONNECTED = -7,
-    WNS_NO_DELAY = 0, WNS_KEEP_ALIVE = 1, WNS_BROADCAST = 2, WNS_MAX_RETRY = 3,
-    WNS_PROBES = 4, WNS_EXCLUSIVE = 5,
+    WNS_NO_DELAY = 1, WNS_KEEP_ALIVE = 8, WNS_BROADCAST = 32, WNS_MAX_RETRY = 5,
+    WNS_PROBES = 16, WNS_EXCLUSIVE = -5,
+    WNS_INTERRUPT = 10004, WNS_BLOCKED = 10035, WNS_PROGRESS = 10036,
+    WNS_UNSUPPORTED = 10042, WNS_RESET = 10054,
+    WNS_POLL_READ = 0x0100, WNS_POLL_WRITE = 0x0010, WNS_POLL_ERROR = 0x0007,
+    WNS_READ_SET = 0, WNS_WRITE_SET = 1, WNS_EXCEPT_SET = 2,
     WNS_LISTENER = 0, WNS_CLIENT = 1, WNS_DATAGRAM = 2
 };
 
@@ -45,13 +49,9 @@ struct WinRegistry {
 @noThrow void wsCleanup();
 @noThrow int wsFail(int error);
 @noThrow int wsError();
-@noThrow bool wsRetry(int error);
-@noThrow bool wsReset(int error);
-@noThrow bool wsInProgress(int error);
-@noThrow bool wsUnsupported(int error);
 @noThrow uintptr_t wsCreate(bool datagram);
 @noThrow int wsInherit(uintptr_t socket, bool clear);
-@noThrow int wsSet(uintptr_t socket, int option, int value);
+@noThrow int wsSet(uintptr_t socket, bool tcp, int option, int value);
 @noThrow int wsTiming(uintptr_t socket, uint32_t idle, uint32_t interval);
 @noThrow void wsDisableReset(uintptr_t socket);
 @noThrow int wsAddress(uintptr_t socket, uint32_t host, int port, bool client);
@@ -64,7 +64,12 @@ struct WinRegistry {
 @noThrow void wsReleaseSocket(uintptr_t socket);
 @noThrow uint64_t wsNow();
 @noThrow int wsWait(void** handles, int count, int timeout, int* signaled);
-@noThrow int wsSelect(const uintptr_t* sockets, const int* masks, int count, int* ready);
+struct WinDescriptors;
+struct WinWaitSet;
+@noThrow int wsSelect(struct WinWaitSet* set, int count);
+@noThrow void wsAdd(struct WinDescriptors* sets, int group, uintptr_t socket);
+@noThrow int wsSelectNow(struct WinDescriptors* sets);
+@noThrow bool wsContains(struct WinDescriptors* sets, int group, uintptr_t socket);
 @noThrow int wsPoll(uintptr_t socket, int events);
 @noThrow uintptr_t wsAccept(uintptr_t socket, long long* peer);
 @noThrow int wsPort(uintptr_t socket, int* port);
@@ -76,6 +81,10 @@ struct WinRegistry {
 @noThrow void* wsResolve(const char* host);
 @noThrow void* wsAddressNext(void* item, long long* result);
 @noThrow void wsFreeAddresses(void* items);
+
+@noThrow bool socketRetry(int error) {
+    return error == WNS_BLOCKED || error == WNS_INTERRUPT;
+}
 
 // Startup remains live while an operation opens a socket or resolves a
 // name, even if another thread closes the last published token meanwhile.
@@ -245,7 +254,7 @@ struct WinRegistry {
     int error = wsObserve(socket, network, WNS_CONNECT | WNS_READ | WNS_WRITE | WNS_CLOSE);
     if (error != 0) { return error; }
     error = wsAddress(socket, host, port, true);
-    if (!wsRetry(error) && !wsInProgress(error)) { return error; }
+    if (!socketRetry(error) && error != WNS_PROGRESS) { return error; }
     uint64_t deadline = socketDeadline(milliseconds);
     while (true) {
         int signaled = -1;
@@ -303,7 +312,7 @@ struct WinRegistry {
             // ICMP Port Unreachable must not poison the next datagram.
             wsDisableReset(socket);
         } else {
-            error = wsSet(socket, WNS_EXCLUSIVE, 1);
+            error = wsSet(socket, false, WNS_EXCLUSIVE, 1);
         }
         if (error == 0) { error = wsAddress(socket, (uint32_t)host, port, false); }
         if (error == 0 && kind == WNS_LISTENER) { error = wsListen(socket, backlog); }
@@ -376,7 +385,7 @@ struct WinRegistry {
         int error = wsError();
         socketReturn(registry, slot);
         // A peer may have reset a pending connection before accept.
-        if (wsRetry(error) || wsReset(error)) { return WNS_WOULD_BLOCK; }
+        if (socketRetry(error) || error == WNS_RESET) { return WNS_WOULD_BLOCK; }
         return wsFail(error);
     }
     int error = socketRegister(registry, socket, 0, token);
@@ -443,6 +452,7 @@ struct WinRegistry {
     if (registry == null) { return wsFail(WNS_NO_MEMORY); }
     int error = socketBegin(registry);
     if (error != 0) { return wsFail(error); }
+    Span<long long> found = Span(addresses, (size_t)capacity);
     void* items = wsResolve(host);
     void* current = items;
     int count = 0;
@@ -452,15 +462,12 @@ struct WinRegistry {
         if (address < 0LL) { continue; }
         bool duplicate = false;
         for (int index = 0; index < count; index++) {
-            if (addresses[index] == address) {
+            if (found.getOr((size_t)index, -1LL) == address) {
                 duplicate = true;
                 break;
             }
         }
-        if (!duplicate) {
-            addresses[count] = address;
-            count++;
-        }
+        if (!duplicate && found.trySet((size_t)count, address)) { count++; }
     }
     if (items != null) { wsFreeAddresses(items); }
     socketEnd(registry);
@@ -481,7 +488,7 @@ struct WinRegistry {
         *transferred = count;
         return WNS_DONE;
     }
-    return wsRetry(error) ? WNS_WOULD_BLOCK : wsFail(error);
+    return socketRetry(error) ? WNS_WOULD_BLOCK : wsFail(error);
 }
 
 @noThrow int socketStream(void** root, int token, char* data, int size, int* transferred, bool writing) {
@@ -541,7 +548,7 @@ struct WinRegistry {
     struct WinRegistry* registry = null;
     struct WinSocketSlot* slot = socketBorrow(root, token, &registry);
     if (slot == null) { return WNS_FAILED; }
-    int error = wsSet(slot->socket, option, value);
+    int error = wsSet(slot->socket, option == WNS_NO_DELAY || option == WNS_MAX_RETRY, option, value);
     socketReturn(registry, slot);
     return error == 0 ? WNS_DONE : wsFail(error);
 }
@@ -553,8 +560,8 @@ struct WinRegistry {
     if (slot == null) { return WNS_FAILED; }
     int error = wsTiming(slot->socket, (uint32_t)idle * 1000u, (uint32_t)interval * 1000u);
     if (error == 0) {
-        error = wsSet(slot->socket, WNS_PROBES, probes);
-        if (wsUnsupported(error)) { error = 0; }
+        error = wsSet(slot->socket, true, WNS_PROBES, probes);
+        if (error == WNS_UNSUPPORTED) { error = 0; }
     }
     socketReturn(registry, slot);
     return error == 0 ? WNS_DONE : wsFail(error);
@@ -607,13 +614,13 @@ struct WinWaitSet {
 };
 
 @noThrow int socketPinSet(struct WinRegistry* registry, struct WinWaitSet* set,
-    const int* tokens, const int* masks, int count, int* observed) {
+    Span<const int> tokens, Span<const int> masks, int count, Span<int> observed) {
     wsLock(registry);
     for (int i = 0; i < count; i++) {
-        struct WinSocketSlot* slot = socketLookup(registry, tokens[i]);
+        struct WinSocketSlot* slot = socketLookup(registry, tokens.getOr((size_t)i, -1));
         if (slot == null) {
             wsUnlock(registry);
-            if (observed != null) { observed[i] = WNS_READABLE; }
+            observed.trySet((size_t)i, WNS_READABLE);
             return wsFail(WNS_BAD_TOKEN);
         }
         set->slots[i] = slot;
@@ -625,7 +632,7 @@ struct WinWaitSet {
     set->handleCount = 0;
     for (int i = 0; i < count; i++) {
         struct WinSocketSlot* slot = set->slots[i];
-        set->wanted[i] = socketWanted(slot, masks[i]);
+        set->wanted[i] = socketWanted(slot, masks.getOr((size_t)i, 0));
         set->first[i] = i;
         for (int j = 0; j < i; j++) {
             if (set->slots[j] == slot) {
@@ -644,14 +651,52 @@ struct WinWaitSet {
     return WNS_DONE;
 }
 
+// Each socket enters a native set at most once. The first occurrence
+// carries the union of all requested interests, including listener accepts.
+@noThrow int socketSelect(struct WinWaitSet* set, int count, struct WinDescriptors* sets) {
+    int active = 0;
+    for (int i = 0; i < count; i++) {
+        if (set->first[i] != i || set->sockets[i] == (uintptr_t)(-1)) { continue; }
+        uintptr_t socket = set->sockets[i];
+        int interest = set->interest[i];
+        if ((interest & (WNS_READ | WNS_ACCEPT)) != 0) { wsAdd(sets, WNS_READ_SET, socket); }
+        if ((interest & WNS_WRITE) != 0) { wsAdd(sets, WNS_WRITE_SET, socket); }
+        wsAdd(sets, WNS_EXCEPT_SET, socket);
+        active++;
+    }
+    if (active == 0) { return 0; }
+    int selected = wsSelectNow(sets);
+    if (selected <= 0) { return selected; }
+    for (int i = 0; i < count; i++) {
+        if (set->first[i] != i) { continue; }
+        uintptr_t socket = set->sockets[i];
+        int level = 0;
+        if (socket != (uintptr_t)(-1)) {
+            if (wsContains(sets, WNS_READ_SET, socket)) { level |= WNS_READABLE; }
+            if (wsContains(sets, WNS_WRITE_SET, socket)) { level |= WNS_WRITABLE; }
+            if (wsContains(sets, WNS_EXCEPT_SET, socket)) { level |= WNS_EXCEPTION; }
+        }
+        set->level[i] = level;
+    }
+    return selected;
+}
+
+@noThrow int socketPoll(uintptr_t socket, int mask) {
+    int interests = 0;
+    if ((mask & WNS_READABLE) != 0) { interests |= WNS_POLL_READ; }
+    if ((mask & WNS_WRITABLE) != 0) { interests |= WNS_POLL_WRITE; }
+    int events = wsPoll(socket, interests);
+    int ready = 0;
+    if ((events & (WNS_POLL_READ | WNS_POLL_ERROR)) != 0) { ready |= WNS_READABLE; }
+    if ((events & WNS_POLL_WRITE) != 0) { ready |= WNS_WRITABLE; }
+    return ready;
+}
+
 @noThrow int socketProbeSet(struct WinRegistry* registry, struct WinWaitSet* set,
-    const int* masks, int count, int* observed) {
+    Span<const int> masks, int count, Span<int> observed) {
     for (int i = 0; i < count; i++) {
         struct WinSocketSlot* slot = set->slots[i];
-        if (set->first[i] != i) {
-            set->sockets[i] = set->sockets[set->first[i]];
-            continue;
-        }
+        if (set->first[i] != i) { continue; }
         wsLock(registry);
         if (slot->state == WNS_OPEN) {
             wsCollect(slot->socket, slot->network, &slot->pending, null);
@@ -666,24 +711,26 @@ struct WinWaitSet {
         }
         wsUnlock(registry);
     }
-    int selected = wsSelect(set->sockets, masks, count, set->level);
+    int selected = wsSelect(set, count);
     int ready = 0;
     for (int i = 0; i < count; i++) {
-        int pending = set->pending[set->first[i]] & set->wanted[i];
+        int owner = set->first[i];
+        int requested = masks.getOr((size_t)i, 0);
+        int pending = set->pending[owner] & set->wanted[i];
         int mask = 0;
         if ((pending & (WNS_READ | WNS_ACCEPT | WNS_CLOSE)) != 0) { mask |= WNS_READABLE; }
         if ((pending & WNS_WRITE) != 0) { mask |= WNS_WRITABLE; }
         if (selected > 0) {
             // select reports a socket once, even when several callers
             // watch it with distinct masks. Errors always wake the reader.
-            mask |= set->level[i] & masks[i] & (WNS_READABLE | WNS_WRITABLE);
-            if ((set->level[i] & WNS_EXCEPTION) != 0) { mask |= WNS_READABLE; }
-        } else if (selected < 0 && set->sockets[i] != (uintptr_t)(-1)) {
+            mask |= set->level[owner] & requested & (WNS_READABLE | WNS_WRITABLE);
+            if ((set->level[owner] & WNS_EXCEPTION) != 0) { mask |= WNS_READABLE; }
+        } else if (selected < 0 && set->sockets[owner] != (uintptr_t)(-1)) {
             // A local socket and a TCP wake socket may use different
             // Winsock providers. Some providers reject a mixed select.
-            mask |= wsPoll(set->sockets[i], masks[i]);
+            mask |= socketPoll(set->sockets[owner], requested);
         }
-        if (observed != null) { observed[i] = mask; }
+        observed.trySet((size_t)i, mask);
         if (mask != 0) { ready++; }
     }
     return ready;
@@ -692,18 +739,19 @@ struct WinWaitSet {
 @noThrow int btrcWinSocketWaitReady(void** root, const int* tokens, const int* masks, int count, int milliseconds, int* observed) {
     if (count <= 0) { return 0; }
     if (count > WNS_MAX_WAIT || tokens == null || masks == null) { return wsFail(WNS_INVALID); }
-    if (observed != null) {
-        for (int i = 0; i < count; i++) { observed[i] = 0; }
-    }
+    Span<const int> entries = Span(tokens, (size_t)count);
+    Span<const int> requests = Span(masks, (size_t)count);
+    Span<int> results = Span(observed, observed == null ? (size_t)0 : (size_t)count);
+    results.fill(0);
     struct WinRegistry* registry = wsRegistry(root);
     if (registry == null) { return wsFail(WNS_NO_MEMORY); }
     struct WinWaitSet set;
-    if (socketPinSet(registry, &set, tokens, masks, count, observed) != WNS_DONE) { return WNS_FAILED; }
+    if (socketPinSet(registry, &set, entries, requests, count, results) != WNS_DONE) { return WNS_FAILED; }
     uint64_t deadline = socketDeadline(milliseconds);
     int result = 0;
     int error = 0;
     while (true) {
-        result = socketProbeSet(registry, &set, masks, count, observed);
+        result = socketProbeSet(registry, &set, requests, count, results);
         if (result > 0 || milliseconds == 0) { break; }
         int remaining = milliseconds < 0 ? -1 : socketRemaining(deadline);
         if (remaining == 0) { break; }

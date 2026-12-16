@@ -3,9 +3,32 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <limits.h>
+#include <stdatomic.h>
 
+#ifndef BTRC_FWD_MidiParserFields
+#define BTRC_FWD_MidiParserFields
 typedef struct MidiParserFields MidiParserFields;
+#endif
+#ifndef BTRC_FWD_MidiOutputBatch
+#define BTRC_FWD_MidiOutputBatch
 typedef struct MidiOutputBatch MidiOutputBatch;
+#endif
+#ifndef BTRC_FWD_btrc_Span_BtrcMidiRecord
+#define BTRC_FWD_btrc_Span_BtrcMidiRecord
+typedef struct btrc_Span_BtrcMidiRecord btrc_Span_BtrcMidiRecord;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t44_b28_427472634d6964695265636f7264p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t44_b28_427472634d6964695265636f7264p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t44_b28_427472634d6964695265636f7264p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t44_b28_427472634d6964695265636f7264p0n0o0a0q1k0;
+#endif
+
+enum {
+    MidiPolicy___btrc_atomic_lock_free_btrc_ZQgb12_41746f6d6963k1t40_b24_756e7369676e656420696e74p0n0o0a0q0k0 = (1 / (ATOMIC_INT_LOCK_FREE == 2))
+};
+
+enum {
+    MidiPolicy___btrc_atomic_lock_free_btrc_ZQgb12_41746f6d6963k1t52_b36_756e7369676e6564206c6f6e67206c6f6e67p0n0o0a0q0k0 = (1 / (ATOMIC_LLONG_LOCK_FREE == 2))
+};
 
 enum {
     MIDI_SUCCESS = 0,
@@ -22,6 +45,22 @@ enum {
     MIDI_BATCH = 32,
     MIDI_NAME_BYTES = 256
 };
+
+#ifndef BTRC_DECL_btrc_Span_BtrcMidiRecord
+#define BTRC_DECL_btrc_Span_BtrcMidiRecord
+struct btrc_Span_BtrcMidiRecord {
+    BtrcMidiRecord* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t44_b28_427472634d6964695265636f7264p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t44_b28_427472634d6964695265636f7264p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t44_b28_427472634d6964695265636f7264p0n0o0a0q1k0 {
+    const BtrcMidiRecord* data;
+    size_t length;
+};
+#endif
 
 struct MidiParserFields {
     unsigned char* status;
@@ -45,8 +84,10 @@ static inline int midiRetain(unsigned long long* users);
 static inline void midiRelease(unsigned long long* users);
 static inline void midiCopyText(char* target, size_t size, const char* source);
 static inline unsigned int midiCapacity(unsigned int requested);
-static inline void midiPush(void* slots, unsigned int mask, void* head, void* tail, void* dropped, int* overflow, const void* record, unsigned int flags);
-static inline int midiPop(unsigned char* slots, unsigned int mask, void* head, void* tail, void* destination);
+static inline void midiPush(BtrcMidiRecord* slots, unsigned int mask, _Atomic(unsigned int)* head, _Atomic(unsigned int)* tail, _Atomic(unsigned long long)* dropped, int* overflow, const BtrcMidiRecord* record);
+static inline int midiPop(const BtrcMidiRecord* slots, unsigned int mask, _Atomic(unsigned int)* head, _Atomic(unsigned int)* tail, void* destination);
+static inline unsigned long long midiQueueDropped(_Atomic(unsigned long long)* dropped);
+static inline unsigned int midiQueueLength(_Atomic(unsigned int)* head, _Atomic(unsigned int)* tail);
 static inline void midiChunk(MidiParserFields* state, unsigned int flags, unsigned long long timestamp, void* sink);
 static inline void midiParse(MidiParserFields* state, const unsigned char* bytes, size_t length, unsigned long long timestamp, void* sink);
 static inline void midiOutputRecord(MidiOutputBatch* batch, const void* record, unsigned int length, unsigned int flags);
@@ -114,38 +155,68 @@ static inline unsigned int midiCapacity(unsigned int requested) {
     return slots;
 }
 
-static inline void midiPush(void* slots, unsigned int mask, void* head, void* tail, void* dropped, int* overflow, const void* record, unsigned int flags) {
-    unsigned int next = midiQueueOwn(tail);
-    unsigned int first = midiQueuePublished(head);
+static inline void midiPush(BtrcMidiRecord* slots, unsigned int mask, _Atomic(unsigned int)* head, _Atomic(unsigned int)* tail, _Atomic(unsigned long long)* dropped, int* overflow, const BtrcMidiRecord* record) {
+    unsigned int next = atomic_load_explicit((&tail[0]), memory_order_relaxed);
+    unsigned int first = atomic_load_explicit((&head[0]), memory_order_acquire);
     if (((unsigned int)(next - first)) > ((unsigned int)mask)) {
-        (void)(midiQueueDropped(dropped));
+        (void)(atomic_fetch_add_explicit((&dropped[0]), 1ULL, memory_order_relaxed));
         (void)(((*overflow) = 1));
         return;
     }
+    BtrcMidiRecord message = (*record);
     if ((*overflow) != 0) {
-        (void)((flags = (flags | MIDI_AFTER_OVERFLOW)));
+        unsigned int __btrc_update_old_1;
+        int __btrc_update_rhs_2;
+        unsigned int __btrc_update_new_3;
+        (void)(((__btrc_update_old_1 = message.flags), (__btrc_update_rhs_2 = MIDI_AFTER_OVERFLOW), (__btrc_update_new_3 = (__btrc_update_old_1 | __btrc_update_rhs_2)), (message.flags = __btrc_update_new_3), __btrc_update_new_3));
         (void)(((*overflow) = 0));
     }
-    (void)(midiStoreRecord(slots, (next & mask), record, flags));
-    (void)(midiQueueAdvance(tail, (next + 1U)));
-    return;
+    btrc_Span_BtrcMidiRecord __btrc_call_operand_4;
+    size_t __btrc_call_operand_5;
+    BtrcMidiRecord __btrc_call_operand_6;
+    bool __btrc_call_result_9;
+    btrc_Span_BtrcMidiRecord __btrc_span_7;
+    size_t __btrc_span_index_8;
+    if (!((__btrc_call_operand_4 = (btrc_Span_BtrcMidiRecord){.data = slots, .length = (((size_t)mask) + ((size_t)1))}), (__btrc_call_operand_5 = ((size_t)(next & mask))), (__btrc_call_operand_6 = message), (__btrc_call_result_9 = ((__btrc_span_7 = __btrc_call_operand_4), (__btrc_span_index_8 = __btrc_call_operand_5), (((__btrc_span_7.data != NULL) && (__btrc_span_index_8 < __btrc_span_7.length)) ? ((__btrc_span_7.data[__btrc_span_index_8] = __btrc_call_operand_6), true) : false))), __btrc_call_result_9)) {
+        return;
+    }
+    (void)(atomic_store_explicit((&tail[0]), (next + 1U), memory_order_release));
 }
 
-static inline int midiPop(unsigned char* slots, unsigned int mask, void* head, void* tail, void* destination) {
-    unsigned int first = midiQueueOwn(head);
+static inline int midiPop(const BtrcMidiRecord* slots, unsigned int mask, _Atomic(unsigned int)* head, _Atomic(unsigned int)* tail, void* destination) {
+    unsigned int first = atomic_load_explicit((&head[0]), memory_order_relaxed);
     unsigned int __btrc_call_operand_1;
     unsigned int __btrc_call_operand_2;
     bool __btrc_call_result_3;
-    (void)((__btrc_call_operand_1 = first));
-    (void)((__btrc_call_operand_2 = midiQueuePublished(tail)));
-    (void)((__btrc_call_result_3 = (__btrc_call_operand_1 == __btrc_call_operand_2)));
-    if (__btrc_call_result_3) {
+    if ((__btrc_call_operand_1 = first), (__btrc_call_operand_2 = atomic_load_explicit((&tail[0]), memory_order_acquire)), (__btrc_call_result_3 = (__btrc_call_operand_1 == __btrc_call_operand_2)), __btrc_call_result_3) {
         return 0;
     }
-    size_t offset = (((size_t)(first & mask)) * ((size_t)MIDI_RECORD_BYTES));
-    (void)(memcpy(destination, (slots + offset), ((size_t)MIDI_RECORD_BYTES)));
-    (void)(midiQueueAdvance(head, (first + 1U)));
+    BtrcMidiRecord message;
+    btrc_ZQgb8_5370616ek1t44_b28_427472634d6964695265636f7264p0n0o0a0q1k0 __btrc_call_operand_4;
+    size_t __btrc_call_operand_5;
+    BtrcMidiRecord* __btrc_call_operand_6;
+    bool __btrc_call_result_10;
+    btrc_ZQgb8_5370616ek1t44_b28_427472634d6964695265636f7264p0n0o0a0q1k0 __btrc_span_7;
+    size_t __btrc_span_index_8;
+    BtrcMidiRecord* __btrc_span_output_9;
+    if (!((__btrc_call_operand_4 = (btrc_ZQgb8_5370616ek1t44_b28_427472634d6964695265636f7264p0n0o0a0q1k0){.data = slots, .length = (((size_t)mask) + ((size_t)1))}), (__btrc_call_operand_5 = ((size_t)(first & mask))), (__btrc_call_operand_6 = (&message)), (__btrc_call_result_10 = ((__btrc_span_7 = __btrc_call_operand_4), (__btrc_span_index_8 = __btrc_call_operand_5), (__btrc_span_output_9 = __btrc_call_operand_6), ((((__btrc_span_7.data != NULL) && (__btrc_span_index_8 < __btrc_span_7.length)) && (__btrc_span_output_9 != NULL)) ? (((*__btrc_span_output_9) = __btrc_span_7.data[__btrc_span_index_8]), true) : false))), __btrc_call_result_10)) {
+        return 0;
+    }
+    (void)(memcpy(destination, (&message), sizeof(BtrcMidiRecord)));
+    (void)(atomic_store_explicit((&head[0]), (first + 1U), memory_order_release));
     return 1;
+}
+
+static inline unsigned long long midiQueueDropped(_Atomic(unsigned long long)* dropped) {
+    return atomic_load_explicit((&dropped[0]), memory_order_relaxed);
+}
+
+static inline unsigned int midiQueueLength(_Atomic(unsigned int)* head, _Atomic(unsigned int)* tail) {
+    unsigned int first = atomic_load_explicit((&head[0]), memory_order_acquire);
+    unsigned int __btrc_call_operand_1;
+    unsigned int __btrc_call_operand_2;
+    unsigned int __btrc_call_result_3;
+    return ((__btrc_call_operand_1 = atomic_load_explicit((&tail[0]), memory_order_acquire)), (__btrc_call_operand_2 = first), (__btrc_call_result_3 = (__btrc_call_operand_1 - __btrc_call_operand_2)), __btrc_call_result_3);
 }
 
 static inline void midiChunk(MidiParserFields* state, unsigned int flags, unsigned long long timestamp, void* sink) {

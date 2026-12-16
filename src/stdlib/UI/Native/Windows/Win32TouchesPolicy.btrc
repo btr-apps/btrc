@@ -7,7 +7,10 @@
 @noThrow unsigned int btrcShimModState();
 @noThrow void btrcWinPushTouchFrame(const struct BtrcShimEvent* events, unsigned int count);
 
+struct BtrcWinPad;
+
 struct BtrcShimWindow {
+	struct BtrcWinPad* pads;
 	unsigned int id;
 	int width;
 	int height;
@@ -76,9 +79,26 @@ struct WinPadState {
 	struct WinPadScan scans[2];
 };
 
+struct BtrcWinPad {
+	struct BtrcWinPad* next;
+	void* device;
+	struct WinPadState state;
+	void* descriptor;
+	void* fingers;
+	int fingerCount;
+	unsigned short* buttons;
+	unsigned int buttonCapacity;
+	unsigned int readers;
+	bool removed;
+};
+
+@noThrow struct BtrcWinPad* openPad(void* device);
+@noThrow void readReport(unsigned int window, struct BtrcWinPad* pad, char* report, unsigned int length);
+
 // The event filter may reenter message dispatch. Lend the shared storage
 // only once, and keep it alive even if the filter removes the device.
 struct WinTouchPool {
+	unsigned int nextDevice;
 	struct BtrcShimEvent events[WIN_PAD_EVENTS];
 	bool busy;
 };
@@ -112,8 +132,9 @@ bool winPadBegin(struct WinPadState* pad, unsigned int count, unsigned int scan)
 
 @noThrow
 bool winPadTip(const unsigned short* usages, unsigned int count, unsigned short tip) {
-	for (unsigned int i = 0; i < count; i++) {
-		if (usages[i] == tip) { return true; }
+	var buttons = Span(usages, (size_t)count);
+	for (size_t i = 0; i < buttons.length; i++) {
+		if (buttons.getOr(i, (unsigned short)0) == tip) { return true; }
 	}
 	return false;
 }
@@ -121,11 +142,8 @@ bool winPadTip(const unsigned short* usages, unsigned int count, unsigned short 
 @noThrow
 bool winPadAdd(struct WinPadState* pad, unsigned int id, bool down, double x, double y) {
 	struct WinPadScan* scan = &pad->scans[pad->pending];
-	struct WinPadContact* contact = &scan->contacts[scan->count];
-	contact->id = id;
-	contact->down = down;
-	contact->x = x;
-	contact->y = y;
+	struct WinPadContact contact = {id, down, x, y};
+	if (!Span(scan->contacts).trySet((size_t)scan->count, contact)) { return false; }
 	scan->count++;
 	return scan->count == pad->wanted;
 }
@@ -154,6 +172,7 @@ void winPadEmit(struct WinTouchPool* pool, struct WinPadState* pad, unsigned int
 	if (cancel) { current->count = 0; }
 	struct BtrcShimEvent* events = winBorrowEvents(pool, current->count + previous->count);
 	if (events == null) { pad->wanted = 0; return; }
+	var output = Span(events, (size_t)(current->count + previous->count));
 	unsigned int used = 0;
 	double now = (double)btrcShimTicksNS() / 1000000000.0;
 	for (unsigned int i = 0; i < current->count + previous->count; i++) {
@@ -172,7 +191,7 @@ void winPadEmit(struct WinTouchPool* pool, struct WinPadState* pad, unsigned int
 		event.touchWidth = pad->width;
 		event.touchHeight = pad->height;
 		event.touchTime = now;
-		events[used] = event;
+		output.trySet((size_t)used, event);
 		used++;
 	}
 	for (unsigned int i = 0; i < used; i++) { events[i].touchRemaining = used - i - 1U; }
@@ -180,6 +199,70 @@ void winPadEmit(struct WinTouchPool* pool, struct WinPadState* pad, unsigned int
 	pad->wanted = 0;
 	if (used != 0) { pad->delivered = true; }
 	winPublishEvents(pool, events, used);
+}
+
+@noThrow
+void freePad(struct BtrcWinPad* pad) {
+	free(pad->descriptor);
+	free(pad->buttons);
+	free(pad->fingers);
+	free(pad);
+}
+
+// A callback may reset the window or remove the device while its batch
+// is being delivered. Unlink immediately and let the last reader free it.
+@noThrow
+void winPadRemove(struct WinTouchPool* pool, struct BtrcShimWindow* window, void* device) {
+	struct BtrcWinPad** link = &window->pads;
+	while (*link != null) {
+		struct BtrcWinPad* pad = *link;
+		if (pad->device == device) {
+			*link = pad->next;
+			pad->removed = true;
+			winPadEmit(pool, &pad->state, window->id, true);
+			if (pad->readers == 0U) { freePad(pad); }
+			return;
+		}
+		link = &pad->next;
+	}
+}
+
+@noThrow
+void winTouchReset(struct BtrcShimWindow* window) {
+	while (window->pads != null) {
+		struct BtrcWinPad* pad = window->pads;
+		window->pads = pad->next;
+		pad->removed = true;
+		if (pad->readers == 0U) { freePad(pad); }
+	}
+	window->pointerPadActive = false;
+	window->lastPointerDevice = null;
+}
+
+@noThrow
+void winPadReports(struct WinTouchPool* pool, struct BtrcShimWindow* window, void* device,
+		char* reports, size_t bytes, unsigned int stride, unsigned int count) {
+	if (stride == 0U || (uint64_t)stride * (uint64_t)count > (uint64_t)bytes) { return; }
+	struct BtrcWinPad* pad = window->pads;
+	while (pad != null && pad->device != device) { pad = pad->next; }
+	if (pad == null) {
+		pad = openPad(device);
+		if (pad == null) { return; }
+		pad->device = device;
+		pad->state.serial = pool->nextDevice;
+		pool->nextDevice++;
+		pad->next = window->pads;
+		window->pads = pad;
+	}
+	// Keep a pointer gesture on its original source until the last lift.
+	if (window->pointerPadActive) { return; }
+	unsigned int id = window->id;
+	pad->readers++;
+	for (unsigned int i = 0; i < count && !pad->removed; i++) {
+		readReport(id, pad, reports + (size_t)i * (size_t)stride, stride);
+	}
+	pad->readers--;
+	if (pad->removed && pad->readers == 0U) { freePad(pad); }
 }
 
 struct WinPointerFrame {
@@ -196,7 +279,12 @@ struct WinPointerFrame {
 };
 
 @noThrow
-bool winPointerAccept(const struct BtrcShimWindow* window, void* device, unsigned int frame) {
+bool winPointerAccept(const struct BtrcShimWindow* window, void* device, unsigned int frame, bool indirect) {
+	if (indirect && !window->pointerPadActive) {
+		for (struct BtrcWinPad* pad = window->pads; pad != null; pad = pad->next) {
+			if (pad->state.delivered) { return false; }
+		}
+	}
 	return window->lastPointerDevice != device || window->lastPointerFrame != frame;
 }
 
@@ -245,11 +333,11 @@ void winPointerContact(struct WinPointerFrame* frame, const struct BtrcShimWindo
 		event.touchWidth = (double)window->width;
 		event.touchHeight = (double)window->height;
 	}
-	frame->events[index] = event;
+	Span(frame->events, (size_t)frame->count).trySet((size_t)index, event);
 }
 
 @noThrow
 void winPointerFinish(struct WinTouchPool* pool, const struct WinPointerFrame* frame, struct BtrcShimWindow* window) {
-	winPublishEvents(pool, frame->events, frame->count);
 	if (frame->indirect) { window->pointerPadActive = frame->active != 0; }
+	winPublishEvents(pool, frame->events, frame->count);
 }

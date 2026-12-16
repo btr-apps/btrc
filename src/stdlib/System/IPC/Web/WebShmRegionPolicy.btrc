@@ -19,7 +19,6 @@ struct WebRegion {
 
 @noThrow struct WebRegion** webRegionsLock();
 @noThrow void webRegionsUnlock();
-@noThrow int btrcShmPortableName(const char* name);
 @noThrow int strcmp(const char* first, const char* second);
 @noThrow char* strcpy(char* target, const char* source);
 @noThrow void* calloc(size_t count, size_t bytes);

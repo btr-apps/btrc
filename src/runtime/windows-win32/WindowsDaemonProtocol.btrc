@@ -93,6 +93,12 @@ int daemonTextValid(struct DaemonText text) {
 }
 
 @noThrow
+bool daemonPathValid(const unsigned char* data, size_t size) {
+	struct DaemonText text = {data, size};
+	return size != (size_t)0 && daemonTextValid(text) != 0;
+}
+
+@noThrow
 const unsigned char* daemonRead(struct DaemonReader* reader, size_t size) {
 	if (reader->valid == 0 || size > reader->remaining) {
 		reader->valid = 0;
