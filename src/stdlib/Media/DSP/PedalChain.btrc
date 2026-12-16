@@ -762,7 +762,8 @@ class PedalChain {
 	}
 
 	/// Re-enter a tone without carrying over nonlinear or filter history.
-	/// Running oscillators, delay planes, reverb and edit ramps keep their place.
+	/// This preserves the oscillator phase, delay planes, reverb and current
+	/// position of each edit ramp, including time spent rendering spillover.
 	@realtime
 	class void resetDry(struct PedalChainState* chain) {
 		if (chain == null || !PedalChain.current(chain)) { return; }
@@ -1135,16 +1136,26 @@ class PedalChain {
 		return out;
 	}
 
+	// The pending model takes the silent path at the endpoint. Its fade
+	// begins on the next sample, whether or not we render the dry signal.
 	@realtime
-	private class struct EffectStereoFrame fadeDrive(struct PedalStage* s, float left, float right, bool stereo) {
+	private class bool advanceDriveFade(struct PedalStage* s) {
 		struct PedalDriveFade* fade = s->driveFade;
-		float t = EffectControls.next(&fade->blend);
+		EffectControls.next(&fade->blend);
 		if (fade->blend.remaining == 0) {
 			if (fade->blend.target == 1.0f) { s->pair = fade->incoming; }
 			EffectControls.reset(&fade->blend, 0.0f);
 			if (fade->pendingFrames > 0) { PedalChain.editDrive(s, &fade->pending, fade->pendingFrames); }
-			return PedalChain.renderPair(s->kind, &s->pair, left, right, stereo);
+			return false;
 		}
+		return true;
+	}
+
+	@realtime
+	private class struct EffectStereoFrame fadeDrive(struct PedalStage* s, float left, float right, bool stereo) {
+		if (!PedalChain.advanceDriveFade(s)) { return PedalChain.renderPair(s->kind, &s->pair, left, right, stereo); }
+		struct PedalDriveFade* fade = s->driveFade;
+		float t = fade->blend.value;
 		var a = PedalChain.renderPair(s->kind, &s->pair, left, right, stereo);
 		var b = PedalChain.renderPair(s->kind, &fade->incoming, left, right, stereo);
 		a.left = RealtimeEffectMath.interpolate(a.left, b.left, t);
@@ -1180,15 +1191,35 @@ class PedalChain {
 	// it by exactly the missing input frames without running an inaudible
 	// oscillator or feedback network. Stop touching the plane once empty.
 	@realtime
-	private class void ageTap(struct PedalStage* s, int elapsed) {
-		if (s->sampleFloats == 0) { return; }
-		struct StereoDelayLine* line;
-		if (s->kind == PEDAL_STAGE_SWEEP) { line = &s->sweep.voice.line; }
-		else if (s->kind == PEDAL_STAGE_MOTION) { line = &s->motion.line; }
-		else { return; }
+	private class void ageTap(struct StereoDelayLine* line, int elapsed) {
 		if (line->written == 0) { return; }
 		if (elapsed >= line->capacity) { StereoDelayLines.reset(line); }
 		else { StereoDelayLines.writeFinite(line, 0.0f, 0.0f); }
+	}
+
+	// A tone can return before its last echo. Match the deadlines of a
+	// continuously rendered voice without filtering silent input, running
+	// the oversamplers or changing the parked oscillator's phase.
+	@realtime
+	private class void advanceParked(struct PedalStage* s, int elapsed) {
+		if (s->active.remaining > 0) {
+			if (EffectControls.next(&s->active) == 0.0f) { PedalChain.resetStage(s); return; }
+		} else if (s->active.value == 0.0f) { return; }
+		if (s->kind == PEDAL_STAGE_SWEEP) {
+			PedalSweep.advanceParked(&s->sweep);
+			PedalChain.ageTap(&s->sweep.voice.line, elapsed);
+		} else if (s->kind == PEDAL_STAGE_MOTION) {
+			PedalMotion.advanceControls(&s->motion);
+			if (s->sampleFloats > 0) { PedalChain.ageTap(&s->motion.line, elapsed); }
+		} else if (s->kind == PEDAL_STAGE_CABINET) {
+			PedalCabinet.advanceFade(&s->cabinet);
+		} else if (s->kind != PEDAL_STAGE_UNAVAILABLE) {
+			if (s->kind == PEDAL_STAGE_DRIVE && s->driveFade->blend.remaining > 0 && PedalChain.advanceDriveFade(s)) {
+				var incoming = &s->driveFade->incoming;
+				if (incoming->remaining > 0) { PedalChain.advance(s->kind, incoming); }
+			}
+			if (s->pair.remaining > 0) { PedalChain.advance(s->kind, &s->pair); }
+		}
 	}
 
 	@realtime
@@ -1226,10 +1257,7 @@ class PedalChain {
 			struct PedalStage* s = PedalChain.history(chain, PedalChain.slot(chain, i));
 			if (tails) {
 				if (!PedalChain.tailStage(s->kind)) {
-					// Bypass still has an absolute deadline while a pedal is
-					// inaudible. Leave its oscillator and dry filters parked.
-					if (s->active.remaining > 0 && EffectControls.next(&s->active) == 0.0f) { PedalChain.resetStage(s); }
-					PedalChain.ageTap(s, chain->spillFrames);
+					PedalChain.advanceParked(s, chain->spillFrames);
 					continue;
 				}
 			} else if (tailPath) {
@@ -1309,7 +1337,8 @@ class PedalChain {
 	}
 
 	/// Feed silence through only the departing tone's delays and reverbs, in
-	/// order. Do this once the host is no longer rendering that tone normally.
+	/// order. Other pedals advance control ramps while their audio paths rest.
+	/// Call once per frame after the host stops rendering this tone normally.
 	@realtime
 	class struct EffectStereoFrame processSpillover(struct PedalChainState* chain) {
 		return PedalChain.render(chain, 0.0f, 0.0f, true, 0.0f);

@@ -5,6 +5,7 @@
 import Library.Core.Collections.Array;
 import Library.Core.Collections.Vector;
 import Library.Core.Math;
+import Library.Core.Text.StringBuilder;
 import Library.Interop.Callback;
 import Library.System.Concurrency.TaskScheduler;
 import Library.System.Concurrency.TaskSlots;
@@ -700,6 +701,69 @@ class SceneLabelSet {
 	}
 
 	public bool close() { self._closing = true; return self.font.close(); }
+}
+
+/// A short provisional label for a cold viewport. Keep the selected face
+/// resident as individual printable ASCII marks. Replace the whole label
+/// with the shaped run as soon as it arrives. Never split UTF-8 clusters.
+class SceneCompactText {
+	private SceneLayer _layer;
+	private SceneLabelSet _marks;
+	private int _limit;
+
+	public SceneCompactText(SceneLayer layer, TextFont source, bool background = true, int limit = 64) {
+		if (limit <= 0) { throw "Compact text needs a positive length limit"; }
+		self._layer = layer;
+		self._limit = limit;
+		Vector<string> marks = [];
+		var builder = StringBuilder();
+		for (int code = 33; code <= 126; code++) {
+			builder.clear();
+			builder.appendChar((char)code);
+			marks.push(builder.toString());
+		}
+		self._marks = SceneLabelSet(layer, marks, 32.0, false, source, 1024, background);
+	}
+
+	public bool pending() { return self._marks.pending(); }
+	public bool poll() { return self._marks.poll(); }
+	public bool close() { return self._marks.close(); }
+
+	/// Fit a complete line around the supplied center. Check the entire
+	/// vocabulary and plane budget before appending the first visible mark.
+	public bool place(string text, double x, double y, double width, double height, RGBA tint) {
+		int length = text.length;
+		if (length == 0 || length > self._limit || !(width > 0.0 && height > 0.0)) { return false; }
+		int available = self._layer.capacity() - self._layer.count();
+		int visible = 0;
+		double advance = 0.0;
+		double line = 0.0;
+		for (int i = 0; i < length; i++) {
+			int code = (int)text[i];
+			if (code == 32) { advance += 8.0; continue; }
+			if (code < 33 || code > 126 || visible == available) { return false; }
+			var glyph = self._marks.at(code - 33);
+			if (glyph == null || glyph.width <= 0 || glyph.height <= 0) { return false; }
+			advance += (double)glyph.width;
+			if ((double)glyph.height > line) { line = (double)glyph.height; }
+			visible++;
+		}
+		if (visible == 0) { return false; }
+		double scale = Math.minDouble(width / advance, height / line);
+		if (!(scale > 0.0) || !Math.isFinite(scale)) { return false; }
+		double left = x - advance * scale * 0.5;
+		for (int i = 0; i < length; i++) {
+			int code = (int)text[i];
+			if (code == 32) { left += 8.0 * scale; continue; }
+			var glyph = self._marks.at(code - 33);
+			if (glyph == null) { return false; }
+			double w = (double)glyph.width * scale;
+			double h = (double)glyph.height * scale;
+			if (!self._marks.font.place(glyph, left, y - h * 0.5, w, h, tint)) { return false; }
+			left += w;
+		}
+		return true;
+	}
 }
 
 /// One reusable label in a scene's visible window. Positions and font

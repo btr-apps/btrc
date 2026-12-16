@@ -270,10 +270,13 @@ class PedalCabinet {
 		return out;
 	}
 
+	/// Commit a model on the last frame of its fade, including when the
+	/// cabinet is parked. A queued fade starts on the following frame.
+	/// Return true only when this frame needs both filter paths.
 	@realtime
-	class struct EffectStereoFrame processFrame(struct PedalCabinetState* s, float left, float right, bool stereo) {
-		if (s->blend.remaining == 0) { return PedalCabinet.render(&s->current, left, right, stereo); }
-		float t = EffectControls.next(&s->blend);
+	class bool advanceFade(struct PedalCabinetState* s) {
+		if (s->blend.remaining == 0) { return false; }
+		EffectControls.next(&s->blend);
 		if (s->blend.remaining == 0) {
 			if (s->blend.target == 1.0f) { PedalCabinet.accept(s); }
 			EffectControls.reset(&s->blend, 0.0f);
@@ -282,8 +285,15 @@ class PedalCabinet {
 				PedalCabinet.begin(s, &s->pending, s->pendingFrames, common);
 				s->pendingFrames = 0;
 			}
-			return PedalCabinet.render(&s->current, left, right, stereo);
+			return false;
 		}
+		return true;
+	}
+
+	@realtime
+	class struct EffectStereoFrame processFrame(struct PedalCabinetState* s, float left, float right, bool stereo) {
+		if (!PedalCabinet.advanceFade(s)) { return PedalCabinet.render(&s->current, left, right, stereo); }
+		float t = s->blend.value;
 		int prefix = s->sharedFilters;
 		if (prefix > 0) {
 			left = PedalCabinet.filters(&s->current.left, &s->current.params, left, 0, prefix);

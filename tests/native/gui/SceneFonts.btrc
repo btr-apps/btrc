@@ -421,6 +421,23 @@ void checkMixedSheet(TextFont installed, TextFont packaged, TextFont second) {
 	}
 }
 
+void checkCompactText(TextFont source) {
+	var layer = SceneLayer(4);
+	var label = SceneCompactText(layer, source, false);
+	var tint = RGBA(255, 255, 255);
+	Expect.isFalse(label.pending());
+	Expect.isFalse(label.place("Am♥", 64.0, 32.0, 100.0, 24.0, tint));
+	Expect.isTrue(layer.count() == 0);
+	Expect.isTrue(label.place("A 12", 64.0, 32.0, 100.0, 24.0, tint));
+	Expect.isTrue(layer.count() == 3 && layer.runs() == 1);
+	Expect.isFalse(label.place("Em", 64.0, 32.0, 100.0, 24.0, tint));
+	Expect.isTrue(layer.count() == 3 && !layer.overflowed());
+	layer.reset();
+	Expect.isTrue(label.place("Em", 64.0, 32.0, 100.0, 24.0, tint));
+	Expect.isTrue(label.close());
+	Expect.isFalse(label.place("E", 64.0, 32.0, 100.0, 24.0, tint));
+}
+
 void checkFixedLabels(TextFont source, bool background) {
 	var layer = SceneLayer(4);
 	// Repeat complete windows of cached labels before a new run. Progress
@@ -540,6 +557,7 @@ int main() {
 		checkMixedSheet(installed, packaged, second);
 		checkFixedLabels(packaged, false);
 		checkFixedLabels(installed, true);
+		checkCompactText(installed);
 		string sample = "Chorus 012";
 		var full = TextCache(2, TextFont.installed("Georgia Bold")).getMask(sample, 28.0);
 		var postscript = TextCache(2, TextFont.installed("Georgia-Bold")).getMask(sample, 28.0);

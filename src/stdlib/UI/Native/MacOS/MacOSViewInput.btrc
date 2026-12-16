@@ -162,11 +162,13 @@ class MacOSGestureMonitor implements IAppKitEventMonitor, IMacOSInputFocus, IMac
 			if (self._routes.has(node)) {
 				for input in self._routes.get(node) {
 					if (!input.acceptsGesture(wheel)) { continue; }
-					if (input.invoke(event) == null) {
-						stream.consumed = true;
-						if (input.ownsGesture(window)) { self.setOwner(wheel, input); }
-						return null;
-					}
+					// Opening a panel in the first sample can resign this window
+					// synchronously. Route that loss to the candidate while it
+					// decides, before the normal captured stream begins.
+					self.setOwner(wheel, input);
+					bool accepted = input.invoke(event) == null;
+					if (!accepted || !input.ownsGesture(window)) { self.setOwner(wheel, null); }
+					if (accepted) { stream.consumed = true; return null; }
 				}
 			}
 			// Give an unhandled wheel back to the native scroll view
@@ -260,8 +262,8 @@ class MacOSViewInput implements IAppKitEventMonitor, ICallbackRegistration, IMac
 			self._tracking = NSTrackingArea.initWithRect(view.bounds(), NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect, view, null);
 			if (self._tracking == null) { throw "Cannot create native view tracking area"; }
 			view.addTrackingArea(self._tracking);
-			MacOSViewFocus.watch(self, self._native);
 		}
+		if (self._pointer != null || self._touch != null) { MacOSViewFocus.watch(self, self._native); }
 		if (self._scroll != null || self._magnify != null || self._contextAction != null) {
 			var monitor = (IMacOSGestureRoutes?)self._context.gestureMonitor;
 			if (monitor == null) { monitor = MacOSGestureMonitor(self._context); }
@@ -627,6 +629,8 @@ class MacOSViewInput implements IAppKitEventMonitor, ICallbackRegistration, IMac
 			if (wheel && scroll != null && self.scroll(scroll, AppScrollEvent(native.scrollingDeltaX(), native.scrollingDeltaY(), self._x, self._y, self._precise, stream.direct, stream.momentum, self._modifiers))) { return null; }
 			if (!wheel && magnify != null && self.magnify(magnify, AppMagnifyEvent(native.magnification(), self._x, self._y, self.gesturePhase(stream.direct), self._modifiers))) { return null; }
 			if (stream.consumed) { return null; }
+			// A declined first sample owns no interaction to cancel.
+			self._terminalGesture = false;
 			self._gestureActive = false;
 			self._interactionWindow = null;
 			return native;
@@ -638,13 +642,19 @@ class MacOSViewInput implements IAppKitEventMonitor, ICallbackRegistration, IMac
 			if (inside) { self._interactionWindow = window; } else if (self._captured == APP_POINTER_BUTTON_NONE) { self._interactionWindow = null; }
 			consumed = self.pointer(inside ? APP_POINTER_ENTERED : APP_POINTER_EXITED);
 		}
-		if (!self._open || !self._state.effectiveEligible()) { return consumed ? null : native; }
+		if (!self._open || self._terminalPending || !self._state.effectiveEligible()) { return consumed ? null : native; }
 		if (type == NSEventTypeMouseMoved) { if (inside) { consumed = self.pointer(APP_POINTER_MOVED) || consumed; } }
 		else if (type == NSEventTypeLeftMouseDown || type == NSEventTypeRightMouseDown || type == NSEventTypeOtherMouseDown) {
 			if (inside) {
 				var button = self.button(native.buttonNumber());
 				bool pressed = self.pointer(APP_POINTER_PRESSED, button, (int)native.clickCount());
-				if (pressed && self._open && self._state.effectiveEligible() && self._captured == APP_POINTER_BUTTON_NONE) { self._captured = button; }
+				if (pressed && self._captured == APP_POINTER_BUTTON_NONE) {
+					// An interruption inside pointer() has already queued Exit.
+					// Settle an accepted press before it instead of recapturing.
+					if (self._terminalPending) {
+						if (self._terminalButton == APP_POINTER_BUTTON_NONE) { self._terminalButton = button; }
+					} else if (self._open && self._state.effectiveEligible()) { self._captured = button; }
+				}
 				consumed = pressed || consumed;
 			}
 		} else if (type == NSEventTypeLeftMouseUp || type == NSEventTypeRightMouseUp || type == NSEventTypeOtherMouseUp) {

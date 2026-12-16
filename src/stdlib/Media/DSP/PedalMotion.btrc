@@ -184,8 +184,10 @@ class PedalMotion {
 		if (s->remaining == 0) { s->params = params; }
 	}
 
+	/// Advance the edit clock without moving a parked oscillator or filter.
 	@realtime
-	private class void advance(struct PedalMotionState* s) {
+	class void advanceControls(struct PedalMotionState* s) {
+		if (s->remaining == 0) { return; }
 		struct PedalMotionParams* p = &s->params;
 		struct PedalMotionParams* b = &s->target;
 		if (s->rate.remaining > 0) {
@@ -301,7 +303,7 @@ class PedalMotion {
 	/// The chain prepares the oscillator and binds any required delay planes.
 	@realtime
 	class struct EffectStereoFrame processFrame(struct PedalMotionState* s, float left, float right) {
-		if (s->remaining > 0) { PedalMotion.advance(s); }
+		PedalMotion.advanceControls(s);
 		struct PedalMotionParams* p = &s->params;
 		float cosine = Math.fclamp((float)s->cosine, -1.0f, 1.0f);
 		float wave = Math.fclamp((float)s->sine, -1.0f, 1.0f);

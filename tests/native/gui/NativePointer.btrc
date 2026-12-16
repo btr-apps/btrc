@@ -73,6 +73,42 @@ class ScrollReceiver implements IViewScrollHandler {
 	}
 }
 
+// Opening another window can resign the key window inside the first
+// callback. Cancellation must follow the accepted event, never nest in it.
+class InterruptedInput implements IViewPointerHandler, IViewScrollHandler {
+	private MacOSWindow _window;
+	private bool _inside = false;
+	public int presses = 0;
+	public int scrolls = 0;
+	public int drags = 0;
+
+	public InterruptedInput(MacOSWindow window) { self._window = window; }
+
+	private void interrupt() {
+		self._inside = true;
+		NativePointerEvents.loseFocus(self._window.nativeWindow());
+		self._inside = false;
+	}
+
+	public bool pointer(AppPointerEvent event) {
+		Expect.isFalse(self._inside);
+		if (event.action == APP_POINTER_PRESSED) { self.interrupt(); }
+		if (event.action == APP_POINTER_CANCELLED) { self.presses++; }
+		if (event.action == APP_POINTER_DRAGGED) { self.drags++; }
+		return true;
+	}
+
+	public bool scroll(AppScrollEvent event) {
+		Expect.isFalse(self._inside);
+		if (event.momentumPhase == APP_SCROLL_BEGAN) { self.interrupt(); }
+		if (event.momentumPhase == APP_SCROLL_CANCELLED) {
+			Expect.isTrue(event.deltaX == 0.0 && event.deltaY == 0.0 && event.precise && event.modifiers.shift);
+			self.scrolls++;
+		}
+		return true;
+	}
+}
+
 void sendPointer(MacOSWindow window, unsigned long type, double x, double y) {
 	var location = window.nativeWindow().frame().origin;
 	location.x = x; location.y = window.contentHeight() - y;
@@ -173,6 +209,18 @@ int main() {
 	Expect.isTrue(receiver.cancelled == 2 && !registration.isOpen());
 	sendPointer(native, NSEventTypeLeftMouseDragged, 60.0, 70.0);
 	Expect.isTrue(receiver.drags == 1);
+	var temporary = CallbackScope();
+	var interruption = InterruptedInput(native);
+	view.onPointer(interruption, temporary);
+	view.onScroll(interruption, temporary);
+	NativePointerEvents.scroll(native.nativeWindow(), 45.0, 60.0);
+	Expect.intEq(interruption.scrolls, 1, "the first momentum sample can lose focus");
+	sendPointer(native, NSEventTypeLeftMouseDown, 45.0, 60.0);
+	Expect.intEq(interruption.presses, 1, "the press was cancelled after its handler returned");
+	sendPointer(native, NSEventTypeLeftMouseDragged, 210.0, 190.0);
+	NativePointerEvents.loseFocus(native.nativeWindow());
+	Expect.isTrue(interruption.drags == 0 && interruption.presses == 1 && interruption.scrolls == 1, "no stale capture or duplicate cancellation");
+	Expect.isTrue(temporary.cancel() == CALLBACK_CANCELLATION_COMPLETE);
 	var next = CallbackScope();
 	view.onPointer(receiver, next);
 	sendPointer(native, NSEventTypeLeftMouseDown, 50.0, 60.0);

@@ -18,7 +18,8 @@ import Library.Core.Text.Strings;
 ///     if (b.indexOf("bridge") != 0 || b.at(1) != "full") { return 1; }
 class PersistentMap<T> {
 	private string _key = "";
-	private T? _value = null;
+	// Only occupied nodes have a value. The shared empty subtree has size zero.
+	private T _value;
 	private PersistentMap<T>? _left = null;
 	private PersistentMap<T>? _right = null;
 	private int _size = 0;
@@ -38,23 +39,32 @@ class PersistentMap<T> {
 	private PersistentMap<T> right() { return self._right ?? self; }
 
 	private T value() {
-		var item = self._value;
-		if (item == null) { throw "Empty map entry"; }
-		return item;
+		if (self._size == 0) { throw "Missing map key"; }
+		return self._value;
+	}
+
+	// A miss ends on the existing empty subtree.
+	private PersistentMap<T> lookup(string key) {
+		var cursor = self;
+		while (cursor._size != 0) {
+			int order = Strings.compare(key, cursor._key);
+			if (order == 0) { return cursor; }
+			cursor = order < 0 ? cursor.left() : cursor.right();
+		}
+		return cursor;
 	}
 
 	/// Look up a key without creating an entry.
 	public T? get(string key) {
-		var cursor = self;
-		while (cursor._size != 0) {
-			int order = Strings.compare(key, cursor._key);
-			if (order == 0) { return cursor._value; }
-			cursor = order < 0 ? cursor.left() : cursor.right();
-		}
-		return null;
+		var found = self.lookup(key);
+		if (found._size == 0) { return null; }
+		return found._value;
 	}
 
-	public bool has(string key) { return self.get(key) != null; }
+	/// Return the value or throw if the key is absent.
+	public T require(string key) { return self.lookup(key).value(); }
+
+	public bool has(string key) { return self.lookup(key)._size != 0; }
 
 	/// Keys added, replaced or removed since a retained snapshot, in key
 	/// order. This compares stored values, so never mutate an entry in place.
@@ -86,7 +96,8 @@ class PersistentMap<T> {
 		}
 		bool aligned = prior._key == self._key;
 		self.left().changes(aligned ? prior.left() : prior, low, self._key, keys);
-		if (self._value != prior.get(self._key)) { keys.push(self._key); }
+		var found = prior.lookup(self._key);
+		if (found._size == 0 || self._value != found._value) { keys.push(self._key); }
 		self.right().changes(aligned ? prior.right() : prior, self._key, high, keys);
 	}
 

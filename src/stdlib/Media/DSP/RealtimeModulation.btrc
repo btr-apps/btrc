@@ -327,14 +327,22 @@ class RealtimeModulation {
 		return dry;
 	}
 
+	/// A pedal chorus has a native mix and depth glide even when no
+	/// explicit edit ramp is running. The LFO has its own clock.
 	@realtime
-	private class struct EffectStereoFrame pedalChorusTap(struct RealtimeModulationState* s) {
+	class void advanceChorusControls(struct RealtimeModulationState* s) {
 		struct RealtimeModulationParams* p = &s->params;
-		s->primed = true;
 		if (s->depth != p->depth || s->mix != p->mix) {
 			s->depth = EffectControls.smooth(s->depth, p->depth, p->smoothingPole);
 			s->mix = EffectControls.smooth(s->mix, p->mix, p->smoothingPole);
 		}
+	}
+
+	@realtime
+	private class struct EffectStereoFrame pedalChorusTap(struct RealtimeModulationState* s) {
+		struct RealtimeModulationParams* p = &s->params;
+		s->primed = true;
+		RealtimeModulation.advanceChorusControls(s);
 		float travel = p->depthFrames * s->depth;
 		float dl = p->baseFrames + s->phase * travel;
 		float dr = p->baseFrames - s->phase * travel;
@@ -654,6 +662,12 @@ class PedalSweep {
 		}
 		s->remaining--;
 		if (s->remaining == 0) { *p = *b; }
+	}
+
+	@realtime
+	class void advanceParked(struct PedalSweepState* s) {
+		if (s->remaining > 0) { PedalSweep.advance(s); }
+		if (s->target.mode == 0) { RealtimeModulation.advanceChorusControls(&s->voice); }
 	}
 
 	@realtime

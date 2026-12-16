@@ -15,6 +15,7 @@ void checkOrder(PersistentMap<PracticeMark> tree, Vector<string> expected) {
 		Expect.strEq(tree.keyAt(i), key);
 		Expect.intEq(tree.indexOf(key), i);
 		Expect.isTrue(tree.at(i) == tree.get(key));
+		Expect.isTrue(tree.require(key) == tree.at(i));
 	}
 	Expect.intEq(tree.indexOf("absent"), -1);
 	Expect.isTrue(!tree.has("absent") && tree.sameRoot(tree.remove("absent")));
@@ -22,6 +23,7 @@ void checkOrder(PersistentMap<PracticeMark> tree, Vector<string> expected) {
 
 int main() {
 	var empty = new PersistentMap<PracticeMark>();
+	Expect.isTrue(empty.get("") == null && !empty.has(""));
 	var practice = empty;
 	Vector<string> keys = ["f", "d", "e", "b", "c", "a", "g", "i", "h", "k", "j"];
 	for (int i = 0; i < keys.length; i++) { practice = practice.put(keys.get(i), PracticeMark(i)); }
@@ -56,9 +58,13 @@ int main() {
 	bool rejected = false;
 	try { edited.at(edited.count()); } catch (string failure) { rejected = true; }
 	Expect.isTrue(rejected);
+	rejected = false;
+	try { edited.require("a"); } catch (string failure) { rejected = true; }
+	Expect.isTrue(rejected && edited.get("a") == null);
 	var titles = new PersistentMap<string>();
 	titles = titles.put("é", "accent").put("", "empty").put("z", "last ASCII");
 	Expect.strEq(titles.keyAt(0), "");
+	Expect.strEq(titles.require(""), "empty");
 	Expect.strEq(titles.at(2), "accent");
 	var registry = new PersistentRegistry<PracticeMark>();
 	for (int i = 0; i < keys.length; i++) { registry = registry.put(keys.get(i), PracticeMark(i)); }

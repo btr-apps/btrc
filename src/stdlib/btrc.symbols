@@ -1,4 +1,4 @@
-btrc-symbols 1 d501bfb0-10594202-634
+btrc-symbols 1 dffac7cf-10599322-634
 ACCESSIBLE_ACTION_CANCEL	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_DECREMENT	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_FOCUS	UI/Native/AccessibilityTree.btrc
@@ -3693,6 +3693,7 @@ SamplePlane	Media/Realtime/RealtimeVoice.btrc
 Scalar25519	Crypto/Primitives/Ed25519.btrc
 Scene	Game/Scene/Scene.btrc
 SceneCapture	Game/UI/SceneView.btrc
+SceneCompactText	Game/UI/SceneFont.btrc
 SceneComponent	Game/Scene/Scene.btrc
 SceneFont	Game/UI/SceneFont.btrc
 SceneFontRasterizer	Game/UI/SceneFont.btrc

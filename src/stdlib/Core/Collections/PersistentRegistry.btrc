@@ -51,9 +51,7 @@ class PersistentRegistry<T> {
 	public Vector<T> valuesByKey() {
 		Vector<T> result = [];
 		for position in self._positions.values() {
-			var value = self._values.get(position);
-			if (value == null) { throw "Missing registry value"; }
-			result.push(value);
+			result.push(self._values.require(position));
 		}
 		return result;
 	}

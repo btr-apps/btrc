@@ -293,6 +293,49 @@ int sparsePedalBanks() {
 	return 0;
 }
 
+// Two gestures closer together than the model fade queue a third model
+// in both the drive and the cabinet. Return during that second fade.
+int parkedModelFades() {
+	var drive = EffectCatalog.preset("pedal.drive");
+	drive.setParameter("model", 1.0f);
+	var cab = EffectCatalog.preset("pedal.cabinet");
+	cab.setParameter("cutoff_hz", 4300.0f);
+	var program = PedalChainPreset(PedalChain.toJson([oneFrame(), drive, cab]));
+	var live = PedalVoice(program, 48000);
+	var offline = PedalVoice(program, 48000);
+	var controls = PedalSnapshot(program, 48000);
+	var edits = controls.view();
+	var a = live.view();
+	var b = offline.view();
+	var liveBoard = live.chain();
+	var bounceBoard = offline.chain();
+	int mode = drive.indexOf("model");
+	int cutoff = cab.indexOf("cutoff_hz");
+	int sizes[4] = {3, 1, 4, 2};
+	float silence[8] = {};
+	unsigned long long before = RuntimeCounters.allocations();
+	for (int part = 0; part < 4; part++) {
+		if (part < 2) {
+			if (!PedalVoices.automate(edits, 1, mode, part == 0 ? 2.0f : 4.0f) ||
+				!PedalVoices.automate(edits, 2, cutoff, part == 0 ? 1900.0f : 2900.0f)) { return 415; }
+			if (!PedalVoices.apply(a, edits, false, 8) || !PedalVoices.apply(b, edits, false, 8)) { return 416; }
+		}
+		int count = sizes[part];
+		if (!PedalVoices.processBlock(b, Span(silence), 2, count)) { return 417; }
+		for (int i = 0; i < count; i++) { PedalVoices.processDepartureFrame(a, 0.0f, 0.0f, 0.0f); }
+	}
+	PedalChain.resetDry(liveBoard.view());
+	PedalChain.resetDry(bounceBoard.view());
+	bool heard = false;
+	for (int i = 0; i < 16; i++) {
+		var x = PedalVoices.processFrame(a, 0.4f, -0.2f);
+		var y = PedalVoices.processFrame(b, 0.4f, -0.2f);
+		if (x.left != y.left || x.right != y.right) { return 418; }
+		if (x.left != 0.0f) { heard = true; }
+	}
+	return heard && RuntimeCounters.allocationsSince(before) == 0ULL ? 0 : 419;
+}
+
 int typedPedalBanks() {
 	var editor = PedalChainPreset(PedalChain.toJson([oneFrame(), oneFrame()]));
 	try { PedalVoice(editor, 8000, 0); return 136; } catch (string reason) {}
@@ -1544,6 +1587,17 @@ int overlappingKnobs(string model, string first, float destination, string secon
 		var y = PedalChain.processFrame(board, 0.25f, -0.5f);
 		if (x.left != y.left || x.right != y.right) { return 392; }
 	}
+	// Start a live edit, leave after one frame and come back with one
+	// frame remaining. A parked oscillator retains its original phase.
+	if (!PedalVoices.automate(edits, 0, a, original) || !PedalVoices.apply(voice, edits, false, 0)) { return 420; }
+	if (!PedalVoices.automate(edits, 0, a, destination) || !PedalVoices.apply(voice, edits, false, 8)) { return 421; }
+	PedalVoices.processMono(voice, 0.0f);
+	double phase = s->kind == PEDAL_STAGE_MOTION ? s->motion.sine : 0.0;
+	for (int i = 0; i < 6; i++) { PedalChain.processSpillover(chain.view()); }
+	PedalChain.resetDry(chain.view());
+	if (firstKnobArrived(s, &both) || (s->kind == PEDAL_STAGE_MOTION && s->motion.sine != phase)) { return 422; }
+	PedalVoices.processMono(voice, 0.0f);
+	if (!firstKnobArrived(s, &both)) { return 423; }
 	return RuntimeCounters.allocationsSince(before) == 0ULL ? 0 : 393;
 }
 
@@ -1566,6 +1620,14 @@ int nativeChorusMix() {
 		// Taps are still empty, so any output difference is a gain error.
 		if (PedalChain.processMono(a, 0.5f).left != PedalChain.processMono(b, 0.5f).left) { return 396; }
 	}
+	var parked = PedalChain.stageAt(a, 0);
+	var sounding = PedalChain.stageAt(b, 0);
+	float phase = parked->sweep.voice.phase;
+	for (int i = 0; i < 13; i++) {
+		PedalChain.processSpillover(a);
+		PedalChain.processMono(b, 0.0f);
+	}
+	if (parked->sweep.voice.phase != phase || parked->sweep.voice.mix != sounding->sweep.voice.mix) { return 424; }
 	return 0;
 }
 
@@ -1653,6 +1715,8 @@ int main() {
 	result = typedPedalBanks();
 	if (result != 0) { return result; }
 	result = sparsePedalBanks();
+	if (result != 0) { return result; }
+	result = parkedModelFades();
 	if (result != 0) { return result; }
 	result = twinDriveRecall();
 	if (result != 0) { return result; }
