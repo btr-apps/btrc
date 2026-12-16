@@ -619,7 +619,8 @@ int positionHandoff() {
 }
 
 // Change a steady chorus return to a cold phaser. The first delivered
-// frame stays close to the previous one without advancing the frozen ring.
+// frame stays close to the previous one. Keep the ring available for a
+// reversal until the last fade frame, then retire the old chorus history.
 @realtime
 int modulationEdits() {
 	float left[256];
@@ -634,7 +635,9 @@ int modulationEdits() {
 		if (!RealtimeModulation.setParams(&s, phaser)) { return 116; }
 		var y = RealtimeModulation.processFrame(&s, 0.25f, -0.25f);
 		if (i == 0 && (y.left < 0.22f || y.right > -0.22f)) { return 117; }
-		if (s.transition.fade.remaining != 7 - i || s.line.written != 240 || s.line.cursor != 240) { return 118; }
+		int remaining = 7 - i;
+		int history = remaining > 0 ? 240 : 0;
+		if (s.transition.fade.remaining != remaining || s.retireIn != remaining || s.line.written != history || s.line.cursor != history) { return 118; }
 	}
 	if (s.phase <= phase || !RealtimeModulation.setParams(&s, chorus)) { return 119; }
 	RealtimeModulation.reset(&s);
